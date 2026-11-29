@@ -293,10 +293,12 @@ def test_painel_zoom_e_ficha_nascem_com_os_controles_do_padrao(pagina):
     assert re.search(r'<button[^>]*hidden><span class="so-leitor">Recolher camadas</span>', html)  # o JavaScript libera
     assert re.search(r'<button[^>]*data-reabrir-camadas hidden>', html)
     for rotulo in ('Aproximar', 'Afastar', 'Enquadrar a fazenda'):
-        assert f'aria-label="{rotulo}"' in html
+        assert f'<span class="so-leitor">{rotulo}</span>' in html  # nome do botão vem do texto visível para leitor de tela (WCAG 2.5.3)
+        assert f'aria-label="{rotulo}"' not in html  # negativo: sem aria-label que diverge do texto
     assert 'class="ag-botao ag-mapa-zoom-botao"' in html  # botão de zoom com a classe do padrão (teste de componentes)
     assert 'data-coordenadas' in html
     assert re.search(r'<aside[^>]*data-ficha-flutuante hidden>', html)  # a ficha só aparece depois de um toque no mapa
+    assert re.search(r'<h2 class="ag-ficha-nome" data-ficha-nome>[^<]+</h2>', html)  # título com texto antes do JavaScript; vazio não é título acessível
     assert 'data-campo="unidade"' in html  # o décimo campo da ficha (contrato 003 R23)
     assert 'style="' not in html  # CSP: nenhum estilo inline no mapa (R12)
 

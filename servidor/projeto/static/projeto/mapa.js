@@ -106,7 +106,8 @@ export const TRACO_POR_GRUPO = {
 const TIPO_DE_FEICAO = { Polygon: ['polígono', 'polígonos'], MultiPolygon: ['polígono', 'polígonos'], LineString: ['linha', 'linhas'], MultiLineString: ['linha', 'linhas'], Point: ['ponto', 'pontos'], MultiPoint: ['ponto', 'pontos'] };
 export function detalheDaCamada(feicoes) {
   const tipos = [...new Set(feicoes.map((f) => TIPO_DE_FEICAO[f.geometry.type]?.[1] ?? 'feições'))];
-  const quantidade = feicoes.length === 1 ? `1 ${TIPO_DE_FEICAO[feicoes[0].geometry.type]?.[0] ?? 'feição'}` : `${feicoes.length} ${tipos.length === 1 ? tipos[0] : 'feições'}`;
+  const plural = tipos.length === 1 ? tipos[0] : 'feições';
+  const quantidade = feicoes.length === 1 ? `1 ${TIPO_DE_FEICAO[feicoes[0].geometry.type]?.[0] ?? 'feição'}` : `${feicoes.length} ${plural}`;
   const situacoes = [...new Set(feicoes.map((f) => f.properties.situacao))].filter((s) => String(s).toLowerCase() !== 'vigente');
   return [quantidade, ...situacoes].join(' · ');
 }
@@ -338,9 +339,9 @@ function montarPainelDeCamadas(estado, aoMudar) {
     estado.ordem.forEach((id, posicao) => {
       const { item, subir, descer } = itens.get(id);
       const { grupo } = estado.camadas.get(id);
-      if (grupo !== grupoAnterior) lista.insertBefore(elemento('p', 'ag-camadas-grupo', grupo), rodape);
+      if (grupo !== grupoAnterior) rodape.before(elemento('p', 'ag-camadas-grupo', grupo));
       grupoAnterior = grupo;
-      lista.insertBefore(item, rodape);
+      rodape.before(item);
       subir.disabled = posicao === 0;
       descer.disabled = posicao === estado.ordem.length - 1;
     });
@@ -388,7 +389,12 @@ const flutuante = () => document.querySelector('[data-ficha-flutuante]');
 const estreita = () => window.matchMedia('(max-width: 48rem)').matches;
 function mostrarFlutuante(ligado) {
   flutuante().hidden = !ligado;
-  for (const cobertos of ['.ag-camadas', '.ag-mapa-controles']) document.querySelector(cobertos).inert = ligado && estreita();
+  atualizarInert();
+}
+// Recalcula o `inert` pela visibilidade atual da ficha e pela largura: a mudança de tamanho com a ficha aberta também conta.
+function atualizarInert() {
+  const aberta = !flutuante().hidden;
+  for (const cobertos of ['.ag-camadas', '.ag-mapa-controles']) document.querySelector(cobertos).inert = aberta && estreita();
 }
 
 // Tom do selo da ficha (spec 012, R22, telas §4 item 137): o componente Selo com o tom da situação do dado. Situação fora da lista é neutra.
@@ -410,7 +416,17 @@ function mostrarFicha(propriedades) {
   flutuante().querySelector('[data-ficha-situacao]').textContent = propriedades.situacao;
 }
 
-function mostrarConsulta(itens, lngLat) {
+// Ponto sem feição: o topo da ficha sai junto com o corpo, para não sobrar o nome da consulta anterior.
+function limparCabecalhoDaFicha() {
+  const topo = flutuante();
+  topo.querySelector('[data-ficha-pai]').textContent = '';
+  topo.querySelector('[data-ficha-nome]').textContent = 'Ficha técnica';
+  topo.querySelector('[data-ficha-selo]').dataset.tom = 'neutro';
+  topo.querySelector('[data-ficha-situacao]').textContent = '';
+}
+
+// `aoEscolher(feicao)` acompanha a escolha do item da lista: o contorno de seleção segue a feição que a ficha mostra.
+function mostrarConsulta(itens, lngLat, aoEscolher) {
   mostrarFlutuante(true);
   const { conteudo } = regiao('consulta');
   const coordenadas = elemento('p', 'consulta-coordenadas');
@@ -421,18 +437,20 @@ function mostrarConsulta(itens, lngLat) {
     definirEstado('consulta', 'sem_informacao');
     definirEstado('ficha', 'vazio', TEXTO_FICHA);
     regiao('ficha').conteudo.replaceChildren();
+    limparCabecalhoDaFicha();
     return;
   }
   limparEstado('consulta');
   const lista = elemento('ul', 'lista-consulta');
   lista.dataset.listaConsulta = '';
-  for (const { properties: p } of itens) {
+  for (const feicao of itens) {
+    const p = feicao.properties;
     const item = elemento('li', 'consulta-item');
     const b = elemento('button', 'ag-botao consulta-botao', `${p.camada}: ${p.atributo}, ${p.valor} (${p.situacao}, ${p.origem})`);
     b.dataset.variante = 'secundario';
     b.dataset.tamanho = 'md';
     b.type = 'button';
-    b.addEventListener('click', () => mostrarFicha(p));
+    b.addEventListener('click', () => { mostrarFicha(p); aoEscolher(feicao); });
     item.append(b);
     lista.append(item);
   }
@@ -513,6 +531,7 @@ function ligarControlesDoMapa(mapa) {
   document.querySelector('[data-fechar-ficha]').addEventListener('click', () => mostrarFlutuante(false));
   // Esc fecha a folha abaixo de 48 rem (telas.md §4, linha 140); acima, a ficha só fecha pelo botão, como antes.
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !flutuante().hidden && estreita()) mostrarFlutuante(false); });
+  window.matchMedia('(max-width: 48rem)').addEventListener('change', atualizarInert);
 }
 
 // Recolher o painel: o botão "Recolher camadas" (nasce oculto) esconde o painel e o "Camadas" o devolve.
@@ -596,7 +615,7 @@ function ligarCamadas(mapa, alvo, colecao, imagem) {
       ...(emLinhaOuPonto.length ? mapa.queryRenderedFeatures(caixa, { layers: emLinhaOuPonto }) : []),
     ];
     const consultadas = ordenarConsulta(achadas, ligadas);
-    mostrarConsulta(consultadas, e.lngLat);
+    mostrarConsulta(consultadas, e.lngLat, (feicao) => marcarSelecao(mapa, feicao));
     marcarSelecao(mapa, consultadas[0]);
     // Abaixo de 48 rem a folha cobre a metade de baixo: o toque vai para o centro do topo à vista (25% da altura, decisão de 2026-11-29).
     if (estreita()) mapa.easeTo({ center: e.lngLat, padding: { bottom: Math.round(mapa.getContainer().clientHeight * 0.75) } });
@@ -721,11 +740,17 @@ function prepararSatelite(mapa, alvo, troca, aoMudar) {
     base.setAttribute('aria-pressed', String(ativa === 'base'));
   };
   satelite.disabled = true; // nasce desabilitado: habilita com o mapa pronto
+  let desejado = 'base'; // a última escolha da pessoa: o satélite só entra se ela ainda o quer quando o fundo chega
   async function ligar() {
     satelite.disabled = true;
     const online = await carregarFundoOnline(alvo, troca);
     if (!online) {
       satelite.disabled = false; // `carregarFundoOnline` já avisou; a pessoa pode tentar de novo
+      return;
+    }
+    if (desejado !== 'satelite') {
+      online.parar?.(); // carregado à toa: não renova sessão nem consulta crédito
+      satelite.disabled = false;
       return;
     }
     troca.usarOnline(online);
@@ -747,20 +772,35 @@ function prepararSatelite(mapa, alvo, troca, aoMudar) {
     alvo.parentElement.querySelector('[data-mapa-fundo-aviso]')?.setAttribute('hidden', '');
     aoMudar();
   }
-  satelite.addEventListener('click', () => { if (troca.estado().ativo !== 'online') ligar(); });
-  base.addEventListener('click', () => { if (troca.estado().ativo === 'online') voltar(); });
+  function desligar(texto) {
+    if (troca.estado().ativo !== 'online') return;
+    troca.falhouOnline(); // para o fundo online (sem renovar sessão nem consultar crédito) e recoloca o da fazenda
+    atribuicao.hidden = true;
+    alvo.dataset.mapaSatelite = 'nao';
+    marcar('base');
+    satelite.disabled = false;
+    avisarFundo(alvo, texto.replace('{fundo}', nomeDoFundo(troca)));
+    aoMudar();
+  }
+  // Falha que escapa de `carregarFundoOnline` (ex.: ao pôr o fundo no mapa): sem o `catch`, o satélite ficaria desabilitado e o fundo pela metade.
+  // Se o fundo online já tinha entrado no `troca`, `desligar` devolve o de base; se a falha veio antes, só o aviso e o botão voltam.
+  const FALHA_SATELITE = 'O satélite não abriu. Mostrando o {fundo}.';
+  satelite.addEventListener('click', () => {
+    desejado = 'satelite';
+    if (troca.estado().ativo === 'online') return;
+    ligar().catch(() => {
+      satelite.disabled = false;
+      if (troca.estado().ativo === 'online') desligar(FALHA_SATELITE);
+      else avisarFundo(alvo, FALHA_SATELITE.replace('{fundo}', nomeDoFundo(troca)));
+    });
+  });
+  base.addEventListener('click', () => {
+    desejado = 'base';
+    if (troca.estado().ativo === 'online') voltar();
+  });
   return {
     habilitar() { satelite.disabled = false; },
-    desligar(texto) {
-      if (troca.estado().ativo !== 'online') return;
-      troca.falhouOnline(); // para o fundo online (sem renovar sessão nem consultar crédito) e recoloca o da fazenda
-      atribuicao.hidden = true;
-      alvo.dataset.mapaSatelite = 'nao';
-      marcar('base');
-      satelite.disabled = false;
-      avisarFundo(alvo, texto.replace('{fundo}', nomeDoFundo(troca)));
-      aoMudar();
-    },
+    desligar,
   };
 }
 

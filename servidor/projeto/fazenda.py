@@ -10,6 +10,7 @@ from django.views.decorators.http import require_GET
 from pacote.pagina import fundo_da_pagina
 from permissao.pode import com_permissao, permissoes_efetivas, pode
 from projeto.escopo import resolver_escopo
+from projeto.ficha import SEM_INFORMACAO
 from projeto.mapa import chave_google, com_politica_do_mapa, mapa_ativo
 from projeto.paginas_autenticadas import exige_acao, exige_entrada, renderizar_na_casca
 from projeto.templatetags.componentes import selo_rotulo
@@ -59,20 +60,46 @@ def _ficha_da_area(empresa, fazenda, area, todas):
         rotulo_pai, pai = 'Fazenda', fazenda.nome
     else:
         visivel = next((s for s in todas if s.pk == area.pai_id), None)
-        rotulo_pai, pai = nome_do_nivel(empresa, area.nivel - 1), visivel.nome if visivel else 'Sem informação'
-    return [('Área', 'Sem dados'), ('Cultura', 'Sem informação'), (rotulo_pai, pai), ('Fonte', 'Sem informação')]
+        rotulo_pai, pai = nome_do_nivel(empresa, area.nivel - 1), visivel.nome if visivel else SEM_INFORMACAO
+    return [('Área', 'Sem dados'), ('Cultura', SEM_INFORMACAO), (rotulo_pai, pai), ('Fonte', SEM_INFORMACAO)]
 
 
 def _linhas_da_tabela(versoes):
     """Células da tabela de camadas (`COLUNAS_CAMADAS`). Situação pelo mesmo rótulo do Selo; sem rótulo conhecido, "Sem informação"."""
     return [
-        [v.camada, f'v{v.numero}', str(v.feicoes), selo_rotulo(v.estado) or 'Sem informação',
-         timezone.localtime(v.enviada_em).strftime('%d/%m/%Y'), v.enviada_por or 'Sem informação']
+        [v.camada, f'v{v.numero}', str(v.feicoes), selo_rotulo(v.estado) or SEM_INFORMACAO,
+         timezone.localtime(v.enviada_em).strftime('%d/%m/%Y'), v.enviada_por or SEM_INFORMACAO]
         for v in versoes
     ]
 
 
 ABAS = ('mapa', 'divisao', 'camadas')  # spec 012, R21: a aba desconhecida cai na primeira, como o filtro de situação
+
+
+def _arquivadas(requisicao, empresa, escopo, arquivada):
+    """Sub-áreas arquivadas da fazenda. "Restaurar" só vale quando o pai não segue arquivado (`ancestral_arquivado`): sem botão que falha.
+    Fazenda arquivada não tem seção separada (R11): a árvore já mostra tudo, então a lista sai vazia."""
+    consultar = _destino_da_sub_area(empresa, escopo, 'sub_area')
+    desarquivar = _destino_da_sub_area(empresa, escopo, 'sub_area_desarquivar')
+    arquivadas_da_fazenda = [] if arquivada else sub_areas_da_fazenda(requisicao.user, escopo, arquivadas=True)
+    ids_arquivados = {s.pk for s in arquivadas_da_fazenda}
+    return [
+        {'nome': s.nome, 'consulta': consultar(s), 'destino': desarquivar(s) if s.pai_id not in ids_arquivados and pode(requisicao.user, 'desarquivar', s) else None}
+        for s in arquivadas_da_fazenda
+    ]
+
+
+def _secao_divisao(requisicao, empresa, escopo, sub_areas):
+    """Área escolhida em `?area=`, a ficha dela e o subtítulo da Divisão. A escolha vale para a árvore e para as arquivadas, por isso
+    usa todas as sub-áreas que a pessoa alcança."""
+    todas = sub_areas_da_fazenda(requisicao.user, escopo, arquivadas=None)
+    area = _area_escolhida(requisicao.GET.get('area'), todas)
+    with com_permissao(requisicao.user, 'ver'):
+        nivel_um = nome_do_nivel(empresa, 1)
+        ficha = _ficha_da_area(empresa, escopo, area, todas) if area is not None else None
+    nas_areas = len(sub_areas)
+    subtitulo = f'{sum(1 for s in sub_areas if s.nivel == 1)} {nivel_um} · {nas_areas} {"área" if nas_areas == 1 else "áreas"}'
+    return area, ficha, subtitulo
 
 
 @require_GET
@@ -91,14 +118,7 @@ def fazenda(requisicao, empresa_id, fazenda_id):
     sub_areas = sub_areas_da_fazenda(requisicao.user, escopo, arquivadas=None if arquivada else False)
     arvore = _arvore(sub_areas, _destino_da_escolha(empresa, escopo))
     consultar = _destino_da_sub_area(empresa, escopo, 'sub_area')
-    desarquivar = _destino_da_sub_area(empresa, escopo, 'sub_area_desarquivar')
-    arquivadas_da_fazenda = [] if arquivada else sub_areas_da_fazenda(requisicao.user, escopo, arquivadas=True)
-    ids_arquivados = {s.pk for s in arquivadas_da_fazenda}
-    # Restaurar só vale quando o pai não segue arquivado (`ancestral_arquivado`): sem botão que falha.
-    arquivadas = [
-        {'nome': s.nome, 'consulta': consultar(s), 'destino': desarquivar(s) if s.pai_id not in ids_arquivados and pode(requisicao.user, 'desarquivar', s) else None}
-        for s in arquivadas_da_fazenda
-    ]
+    arquivadas = _arquivadas(requisicao, empresa, escopo, arquivada)
     cadastrar = next((a for a in acoes if a['rotulo'] == 'Cadastrar sub-área'), None)
     # Contadores das abas respeitam o alcance (R21): só o que a pessoa lê (`sub_areas` já vem filtrada; camadas por `catalogo.alcance`).
     abas = [
@@ -106,15 +126,7 @@ def fazenda(requisicao, empresa_id, fazenda_id):
         {'valor': 'divisao', 'rotulo': 'Divisão', 'icone': 'git-fork', 'contador': len(sub_areas)},
         {'valor': 'camadas', 'rotulo': 'Camadas', 'icone': 'layers', 'contador': camadas_no_alcance(requisicao.user, escopo)},
     ]
-    area, ficha, subtitulo_divisao = None, None, None
-    if aba == 'divisao':
-        todas = sub_areas_da_fazenda(requisicao.user, escopo, arquivadas=None)  # a escolha vale para a árvore e para as arquivadas
-        area = _area_escolhida(requisicao.GET.get('area'), todas)
-        with com_permissao(requisicao.user, 'ver'):
-            nivel_um = nome_do_nivel(empresa, 1)
-            ficha = _ficha_da_area(empresa, escopo, area, todas) if area is not None else None
-        nas_areas = len(sub_areas)
-        subtitulo_divisao = f'{sum(1 for s in sub_areas if s.nivel == 1)} {nivel_um} · {nas_areas} {"área" if nas_areas == 1 else "áreas"}'
+    area, ficha, subtitulo_divisao = _secao_divisao(requisicao, empresa, escopo, sub_areas) if aba == 'divisao' else (None, None, None)
     versoes = versoes_da_fazenda(requisicao.user, escopo) if aba == 'camadas' else []
     # `area_da_fazenda` é None até a spec de vigência: o cabeçalho mostra "área sem dados", nunca zero.
     # shortcut: área numérica sai sem vírgula decimal nem separador de milhar (R6), quando a vigência trouxer área: formatar no template ou num filtro.

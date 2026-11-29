@@ -224,6 +224,36 @@ test('sem rede: o satélite se desliga inteiro, o fundo neutro fica sozinho e as
   await expect(page.locator('[data-valor="satelite"]')).toBeEnabled();
 });
 
+test('falha ao pôr o fundo no mapa (fora da rede): o satélite volta a ser clicável e o fundo neutro segue, sem promessa rejeitada', async ({ page }) => {
+  // Dublê do módulo: `criarFundo` entrega um fundo cujo `aoCriarMapa` lança. Antes da correção a falha escapava do clique e o botão ficava desabilitado.
+  await page.route(/\/fundo-google\.js(\?.*)?$/, (rota) => rota.fulfill({ status: 200, contentType: 'text/javascript', body: 'export async function criarFundo() { return { fontes: {}, camadas: [], aoCriarMapa() { throw new Error("falha sintetica"); } }; }' }));
+  await abrir(page);
+  const mapa = page.locator('[data-mapa]');
+  await ativarSatelite(page);
+  await expect(page.getByText('O satélite não abriu. Mostrando o fundo neutro.')).toBeVisible();
+  await expect(page.locator('[data-valor="satelite"]')).toBeEnabled();
+  await expect(page.locator('[data-valor="satelite"]')).toHaveAttribute('aria-pressed', 'false');
+  await expect(mapa).toHaveAttribute('data-mapa-satelite', 'nao');
+  expect(await page.evaluate(() => document.querySelector('[data-mapa]').mapa.getSource('fundo-online')), 'o Google não entrou no mapa').toBeUndefined();
+});
+
+test('Base escolhida enquanto o satélite carrega: o satélite não entra depois, e o botão segue livre', async ({ page }) => {
+  // O dublê do módulo espera 1,5 s: a pessoa clica em Base antes de o fundo online chegar.
+  await page.route(/\/fundo-google\.js(\?.*)?$/, async (rota) => {
+    await new Promise((resolver) => setTimeout(resolver, 1500));
+    return rota.fulfill({ status: 200, contentType: 'text/javascript', body: 'export async function criarFundo() { return { fontes: {}, camadas: [], aoCriarMapa() {} }; }' });
+  });
+  await abrir(page);
+  const mapa = page.locator('[data-mapa]');
+  await expect(mapa).toHaveAttribute('data-mapa-pronto', 'sim');
+  await page.locator('[data-valor="satelite"]').click();
+  await page.locator('[data-valor="base"]').click();
+  await expect(page.locator('[data-valor="satelite"]')).toBeEnabled();
+  await expect(mapa).not.toHaveAttribute('data-mapa-satelite', 'sim'); // sem o atributo (nunca ligou) ou 'nao'
+  await expect(page.locator('[data-valor="satelite"]')).toHaveAttribute('aria-pressed', 'false');
+  expect(await page.evaluate(() => document.querySelector('[data-mapa]').mapa.getSource('fundo-online')), 'o Google não entrou no mapa').toBeUndefined();
+});
+
 test('depois de desligar por falta de rede, o mesmo botão liga o satélite de novo, sem duplicar fonte nem camada', async ({ page }) => {
   const vistas = await dublarGoogle(page);
   let falhar = true;

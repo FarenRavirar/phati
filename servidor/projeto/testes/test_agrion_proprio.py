@@ -44,10 +44,9 @@ def _hrefs(texto):
 def _alvo_de_44(texto):
     """Botão e campo com 44 px (`--controle-lg`) abaixo de 64rem, e os mesmos nas telas públicas."""
     media = _bloco(texto, '(max-width: 64rem)') or ''
-    return all('var(--controle-lg)' in (corpo or '') for corpo in (
+    return _zoom_44_vence_a_base(texto) and all('var(--controle-lg)' in (corpo or '') for corpo in (
         _corpo(media, '.ag-botao'),
         _corpo(media, '.ag-controle'),
-        _corpo(media, '.ag-mapa-zoom .ag-mapa-zoom-botao'),
         _corpo(texto, '.ag-publica .ag-botao'),
         _corpo(texto, '.ag-publica .ag-controle'),
     ))
@@ -193,6 +192,20 @@ def test_meta_da_arvore_troca_para_o_texto_secundario_no_hover_e_no_selecionado(
 def test_alvo_de_44_px_abaixo_de_64rem_e_nas_telas_publicas():
     assert _alvo_de_44(PROPRIO.read_text(encoding='utf-8'))
     assert not _alvo_de_44('@media (max-width: 64rem) { .ag-botao { --h: 36px; } .ag-controle { height: 36px; } }')
+
+
+def _zoom_44_vence_a_base(texto):
+    """O botão de zoom de 44 px em @media 64rem vem depois da regra base (`.ag-mapa-zoom .ag-mapa-zoom-botao`, 0,2,0): com a mesma especificidade, a última ganha."""
+    limpo = _sem_comentarios(texto)
+    base = limpo.find('.ag-mapa-zoom .ag-mapa-zoom-botao {')
+    fim_da_media = [m.start() for m in re.finditer(r'@media\s*\(max-width: 64rem\)\s*\{[^{}]*\.ag-mapa-zoom \.ag-mapa-zoom-botao \{[^}]*var\(--controle-lg\)', limpo)]
+    return base >= 0 and bool(fim_da_media) and fim_da_media[-1] > base
+
+
+def test_zoom_44_px_abaixo_de_64rem_vence_a_regra_base_na_cascata():
+    assert _zoom_44_vence_a_base(PROPRIO.read_text(encoding='utf-8'))
+    # negativo: a mesma regra de 64rem antes da base perde na cascata (o bug medido no navegador: 36 px em 320 px)
+    assert not _zoom_44_vence_a_base('@media (max-width: 64rem) { .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-lg); } } .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-md); }')
 
 
 def _sm_em_44_abaixo_de_64rem(texto):

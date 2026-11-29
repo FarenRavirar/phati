@@ -420,7 +420,8 @@ def test_pagina_da_sub_area_mostra_nivel_o_que_ha_dentro_e_as_acoes_do_administr
         assert texto in html
     # telas.md §4 Sub-área: as ações ficam no "Mais ações" do cabeçalho, com selo de Ativa e o painel "Dentro desta".
     assert 'aria-label="Mais ações"' in html
-    assert '<span class="ag-selo" data-tom="sucesso">' in html and 'Ativa</span>' in html
+    assert '<span class="ag-selo" data-tom="sucesso">' in html
+    assert 'Ativa</span>' in html
     assert '<h2>Dentro desta</h2>' in html
 
 

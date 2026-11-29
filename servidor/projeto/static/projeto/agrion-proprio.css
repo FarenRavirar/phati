@@ -23,7 +23,6 @@ a { text-decoration: underline; text-underline-offset: 0.2em; }
   .ag-botao, .ag-botao[data-tamanho="sm"] { --h: var(--controle-lg); }
   .ag-controle { height: var(--controle-lg); }
   .lista-atalhos a { min-height: var(--controle-lg); }
-  .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-lg); height: var(--controle-lg); }
   .ag-sidebar { overflow-y: auto; }
 }
 .ag-publica .ag-botao { --h: var(--controle-lg); }
@@ -197,6 +196,9 @@ fieldset.ag-segmentado { border: 0; margin: 0; min-inline-size: 0; }
 .ag-mapa-controles > * { pointer-events: auto; }
 /* `.ag-mapa-zoom button` do pacote (0,1,1) vence a classe: o seletor composto (0,2,0) põe o tamanho do botão de zoom. */
 .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-md); height: var(--controle-md); }
+@media (max-width: 64rem) {
+  .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-lg); height: var(--controle-lg); } /* depois da base: a cascata põe 44 px abaixo de 64rem */
+}
 .ag-mapa-reabrir { top: var(--espaco-4); left: var(--espaco-4); z-index: var(--z-mapa-controle); }
 .ag-camada-ordem { grid-column: 2 / 4; display: flex; gap: var(--espaco-1); }
 .ag-ficha-flutuante-texto { display: grid; gap: var(--espaco-1); min-width: 0; }

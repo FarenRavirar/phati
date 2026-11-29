@@ -50,7 +50,7 @@ function aoClicar(documento, evento) {
   const botaoFechar = alvo.closest('.ag-aviso-fechar');
   if (botaoFechar) return fecharAviso(botaoFechar);
   if (alvo.closest('[data-copiar-link]')) {
-    copiarLink(documento);
+    void copiarLink(documento); // trata a própria falha (try/catch dentro de copiarLink): nada a propagar
     return true;
   }
   const abrir = alvo.closest('[data-dialogo-abrir]');

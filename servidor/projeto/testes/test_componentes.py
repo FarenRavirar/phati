@@ -1068,7 +1068,8 @@ def test_mais_acoes_sem_item_nao_aparece_e_com_item_lista_os_links():
 
 def test_painel_repassa_o_icone_da_acao_e_sem_icone_o_botao_segue_igual():
     com = _renderizar('componentes/painel.html', titulo='Divisão', acoes=[{'rotulo': 'Sub-área', 'destino': '/s/', 'icone': 'plus'}])
-    assert 'Sub-área' in com and 'href="/s/"' in com
+    assert 'Sub-área' in com
+    assert 'href="/s/"' in com
     assert '<svg' in com  # o ícone da ação chega ao botão
     sem = _renderizar('componentes/painel.html', titulo='Divisão', acoes=[{'rotulo': 'Sub-área', 'destino': '/s/'}])
     assert '<svg' not in sem  # negativo: sem ícone na ação, o botão não ganha ícone
@@ -1079,8 +1080,10 @@ def test_tabela_alinha_a_direita_so_as_colunas_pedidas():
     html = _renderizar('componentes/tabela.html', legenda='Camadas', colunas=['Camada', 'Feições', 'Situação'], linhas=[['A', '3', 'Em análise']], alinhar=[1])
     assert '<th scope="col" data-alinhar="direita">Feições</th>' in html
     assert '<td data-alinhar="direita">3</td>' in html
-    assert '<th scope="col">Camada</th>' in html and '<th scope="col">Situação</th>' in html  # negativo: as outras colunas seguem à esquerda
-    assert '<td>A</td>' in html and '<td>Em análise</td>' in html
+    assert '<th scope="col">Camada</th>' in html  # negativo: as outras colunas seguem à esquerda
+    assert '<th scope="col">Situação</th>' in html
+    assert '<td>A</td>' in html
+    assert '<td>Em análise</td>' in html
 
 
 def test_tabela_sem_alinhar_ou_com_indice_fora_nao_marca_coluna():

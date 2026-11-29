@@ -41,13 +41,15 @@ def test_422_do_contrato_nao_depende_da_frase_da_biblioteca_padrao(monkeypatch):
     # Em Python 3.15 o `http.client` diz 'Unprocessable Content' para 422; o contrato commitado segue 'Unprocessable Entity'.
     monkeypatch.setitem(http.client.responses, 422, 'Unprocessable Content')
     descricoes = _descricoes_do_status(api_do_projeto.api.get_openapi_schema(), '422')
-    assert descricoes and set(descricoes) == {'Unprocessable Entity'}
+    assert descricoes
+    assert set(descricoes) == {'Unprocessable Entity'}
 
 
 def test_outro_status_segue_a_descricao_da_biblioteca(monkeypatch):
     monkeypatch.setitem(http.client.responses, 200, 'Trocado')
     descricoes = _descricoes_do_status(api_do_projeto.api.get_openapi_schema(), '200')
-    assert descricoes and set(descricoes) == {'Trocado'}
+    assert descricoes
+    assert set(descricoes) == {'Trocado'}
 
 
 def test_erro_de_entrada_nao_devolve_o_valor_recusado():

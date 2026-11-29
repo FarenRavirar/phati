@@ -133,4 +133,5 @@ def test_grupo_do_painel_vem_do_dado_da_camada():
 
 def test_grupo_e_texto_nunca_vazio_ou_nulo():
     for feicao in sintetico.geojson()['features']:
-        assert isinstance(feicao['properties']['grupo'], str) and feicao['properties']['grupo']
+        assert isinstance(feicao['properties']['grupo'], str)
+        assert feicao['properties']['grupo']

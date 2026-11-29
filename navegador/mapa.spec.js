@@ -221,6 +221,61 @@ test('tocar onde não há feição mostra sem informação, as coordenadas e lim
   await expect(page.locator('[data-estado-de="ficha"]')).toContainText('A ficha, as fontes e as ressalvas aparecem aqui.');
 });
 
+test('tocar num ponto vazio depois de uma consulta limpa o cabeçalho da ficha e a seleção da consulta anterior', async ({ page, baseURL }) => {
+  await abrirComCamadas(page, baseURL);
+  await tocar(page, P1);
+  await expect(page.locator('[data-ficha-pai]')).toHaveText('Camada A');
+  await expect(page.locator('[data-ficha-situacao]')).toHaveText('Vigente');
+  const [x, y] = await cantoVazio(page);
+  await page.mouse.click(x, y);
+  await expect(page.locator('[data-estado-de="consulta"]')).toContainText('Sem informação.');
+  await expect(page.locator('[data-ficha-pai]')).toBeEmpty(); // negativo: o nome da camada anterior não fica no topo
+  await expect(page.locator('[data-ficha-nome]')).toHaveText('Ficha técnica');
+  await expect(page.locator('[data-ficha-situacao]')).toBeEmpty();
+  await expect(page.locator('[data-ficha-selo]')).toHaveAttribute('data-tom', 'neutro');
+  expect(await noMapa(page, (m) => m.getSource('selecao').serialize().data.features.length), 'o contorno da consulta anterior saiu').toBe(0);
+});
+
+test('escolher outra feição da consulta move o contorno de seleção para a feição escolhida', async ({ page, baseURL }) => {
+  await abrirComCamadas(page, baseURL);
+  await tocar(page, P1);
+  const itens = itensDaConsulta(page);
+  await expect(itens).toHaveCount(3);
+  const geometriaDo = (atributo) => noMapa(page, (m, nome) => JSON.stringify(m.querySourceFeatures('camadas').find((f) => f.properties.atributo === nome).geometry), atributo);
+  const geometriaA = await geometriaDo('Teor de argila');
+  const geometriaB = await geometriaDo('Acidez do solo');
+  expect(geometriaB, 'as duas feições precisam ter geometria diferente para o teste apontar a errada').not.toBe(geometriaA);
+  expect(await noMapa(page, (m) => JSON.stringify(m.getSource('selecao').serialize().data.features[0].geometry))).toBe(geometriaA); // o primeiro item é o padrão
+  await itens.nth(1).click();
+  await expect(page.locator('[data-campo="origem"]')).toHaveText('Estimativa'); // a ficha é a da escolha
+  expect(await noMapa(page, (m) => JSON.stringify(m.getSource('selecao').serialize().data.features[0].geometry)), 'o contorno acompanha a escolha').toBe(geometriaB);
+});
+
+test('botões de zoom: 44 px abaixo de 64 rem e 36 px acima (a regra responsiva vence a base na cascata)', async ({ page, baseURL }) => {
+  await abrirComCamadas(page, baseURL);
+  const largura = page.viewportSize().width;
+  const esperado = largura <= 1024 ? 44 : 36; // 64 rem = 1024 px; controle-lg 44 px, controle-md 36 px (spacing.css)
+  for (const zoom of ['mais', 'menos', 'enquadrar']) {
+    const medida = await page.locator(`[data-zoom="${zoom}"]`).evaluate((el) => el.getBoundingClientRect().width);
+    expect(medida, `botão ${zoom} a ${largura} px`).toBeCloseTo(esperado, 0);
+  }
+});
+
+test('ficha aberta: ao cruzar 48 rem o painel e os controles viram inertes (ou livres), e fechar a ficha libera os dois', async ({ page, baseURL }) => {
+  await abrirComCamadas(page, baseURL);
+  await tocar(page, P1);
+  const estreito = page.viewportSize().width <= 768;
+  const painel = page.locator('.ag-camadas');
+  const controles = page.locator('.ag-mapa-controles');
+  await expect(painel).toHaveJSProperty('inert', estreito);
+  await page.setViewportSize(estreito ? { width: 1280, height: 720 } : { width: 320, height: 568 }); // muda o lado do limite com a ficha aberta
+  await expect(painel).toHaveJSProperty('inert', !estreito);
+  await expect(controles).toHaveJSProperty('inert', !estreito);
+  await page.evaluate(() => document.querySelector('[data-fechar-ficha]').click());
+  await expect(painel).toHaveJSProperty('inert', false);
+  await expect(controles).toHaveJSProperty('inert', false);
+});
+
 test('nome de camada com HTML aparece como texto, no painel e na ficha, sem executar', async ({ page, baseURL }) => {
   const hostil = '<script>alert(1)</script>';
   await page.route('**/camadas.geojson', async (rota) => {
@@ -575,9 +630,14 @@ test('abaixo de 48 rem a ficha é folha de 25% da altura do mapa até 48 px da b
 
 test('abaixo de 48 rem o toque centraliza a área escolhida no topo à vista; acima, o mapa não se move', async ({ page, baseURL }) => {
   await abrirComCamadas(page, baseURL);
-  // O ponto começa no centro do mapa, onde a folha o cobriria; sem o enquadramento do toque ele ficaria ali (o enquadramento inicial já o
-  // põe perto do topo, então sem este passo o teste não distinguiria as duas coisas).
-  await noMapa(page, (m, ponto) => m.jumpTo({ center: ponto }), P1);
+  // O ponto começa abaixo do centro do mapa, onde a folha o cobriria e onde não há botão de zoom (os botões de 44 px abaixo de 64 rem
+  // ocupam a faixa do centro: um toque ali cairia no controle, não no mapa). Sem o enquadramento do toque ele ficaria ali (o enquadramento
+  // inicial já o põe perto do topo, então sem este passo o teste não distinguiria as duas coisas).
+  await noMapa(page, (m, ponto) => {
+    m.jumpTo({ center: ponto });
+    const c = m.getContainer();
+    m.jumpTo({ center: m.unproject([c.clientWidth / 2, c.clientHeight / 2 + 90]) }); // P1 fica 90 px acima do centro
+  }, P1);
   const centroAntes = await noMapa(page, (m) => m.getCenter());
   await tocar(page, P1);
   await esperarOcioso(page);

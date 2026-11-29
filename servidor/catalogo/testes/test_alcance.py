@@ -76,7 +76,8 @@ def test_camadas_visiveis_so_as_com_feicao_no_alcance(cenario, fabrica_pessoa, c
     no_t1 = _camada(cenario.f1, enviou, nos=(cenario.t1, cenario.g2))
     visiveis = set(camadas_visiveis(t1, cenario.f1))
     assert visiveis == {no_t1}  # negativo: a da G2 e a da fazenda inteira não existem para quem só vê o T1
-    assert so_g2 not in visiveis and da_fazenda not in visiveis
+    assert so_g2 not in visiveis
+    assert da_fazenda not in visiveis
 
 
 def test_camadas_visiveis_de_pessoa_sem_no_e_vazio(cenario, fabrica_pessoa):
