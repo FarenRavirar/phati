@@ -36,7 +36,7 @@ def test_registro_sem_um_campo_do_contrato_e_recusado(campo):
 
 def test_ficha_sintetica_traz_cada_campo_em_texto():
     assert montar_ficha(SINTETICO) == {
-        'camada': 'Camada Sintetica 1', 'atributo': 'Atributo Sintetico', 'valor': '12,5 ha', 'fonte': 'Fonte Sintetica',
+        'camada': 'Camada Sintetica 1', 'atributo': 'Atributo Sintetico', 'valor': '12,5 ha', 'unidade': 'ha', 'fonte': 'Fonte Sintetica',
         'data': '15/01/2026', 'situacao': 'Vigente', 'ressalva': 'Ressalva sintetica.', 'origem': 'Medição de campo',
         'metodo': SEM_INFORMACAO,
     }
@@ -55,6 +55,18 @@ def test_zero_medido_aparece_como_zero_e_ausente_como_sem_informacao():
 @pytest.mark.parametrize('vazio', [None, ''])
 def test_valor_vazio_nao_mostra_so_a_unidade(vazio):
     assert montar_ficha({**SINTETICO, 'valor': vazio})['valor'] == SEM_INFORMACAO
+
+
+def test_unidade_ausente_aparece_como_sem_informacao_e_nao_some_da_ficha():
+    ficha = montar_ficha({**SINTETICO, 'unidade': None})
+    assert (ficha['unidade'], ficha['valor']) == (SEM_INFORMACAO, '12,5 (sem informação de unidade)')
+
+
+def test_ficha_do_mapa_traz_os_dez_campos_do_contrato_e_so_eles():
+    html = render_to_string('componentes/ficha.html', {'ficha': montar_ficha(SINTETICO)})
+    # Um `dd` por campo do contrato; a ordem visual é a da ficha de 003 (origem e método logo após o valor), não a da tabela.
+    assert sorted(re.findall(r'data-campo="(\w+)"', html)) == sorted(CAMPOS)
+    assert '<dd data-campo="unidade">ha</dd>' in html
 
 
 def test_valor_sem_unidade_nao_inventa_unidade():

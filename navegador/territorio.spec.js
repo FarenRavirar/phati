@@ -49,35 +49,45 @@ test('plataforma cria empresa; o Administrador cadastra, nomeia níveis, renomei
   await page.getByLabel('Nome da fazenda').fill(nome);
   await page.getByRole('button', { name: 'Cadastrar fazenda' }).click();
   await expect(page.getByRole('heading', { name: nome, level: 1, exact: true })).toBeVisible();
+  // A página abre na aba Mapa; a árvore e o "Sem sub-áreas" são da aba Divisão (spec 012, R21).
+  await page.getByRole('navigation', { name: 'Seções da fazenda' }).getByRole('link', { name: 'Divisão' }).click();
   await expect(page.getByText('Sem sub-áreas cadastradas.')).toBeVisible();
   await conferirTela(page);
 
-  await page.getByRole('link', { name: 'Cadastrar sub-área' }).first().click();
+  await page.locator('summary[aria-label="Mais ações"]').click();
+  await page.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Cadastrar sub-área' }).click();
   await expect(page.getByRole('heading', { name: 'Nova sub-área', level: 1 })).toBeVisible();
   await expect(page.getByLabel('Nome de quadra')).toBeVisible(); // o nome do nível configurado aparece na criação (R10)
   await conferirTela(page);
   await page.getByLabel('Nome de quadra').fill('Quadra E2E');
   await page.getByRole('button', { name: 'Cadastrar quadra' }).click();
+  await page.getByRole('navigation', { name: 'Seções da fazenda' }).getByRole('link', { name: 'Divisão' }).click();
   await expect(page.getByRole('link', { name: 'Quadra E2E' })).toBeVisible();
 
-  await page.getByRole('link', { name: 'Quadra E2E' }).click(); // todo nó da árvore leva à página da sub-área
+  await page.getByRole('link', { name: 'Quadra E2E' }).click(); // o nó escolhe a área na própria aba (telas.md §4 Divisão)
+  await expect(page.locator('.ag-ficha-area')).toBeVisible();
+  await page.getByRole('link', { name: 'Abrir', exact: true }).click(); // "Abrir" da ficha leva à página da sub-área
   await expect(page.getByRole('heading', { name: 'Quadra E2E', level: 1, exact: true })).toBeVisible();
+  await page.locator('summary[aria-label="Mais ações"]').click(); // as ações da sub-área ficam no "Mais ações" do cabeçalho
   await expect(page.getByRole('link', { name: 'Cadastrar dentro desta' })).toBeVisible();
   await conferirTela(page);
   await page.getByRole('link', { name: 'Voltar à fazenda' }).click();
 
-  await page.getByRole('link', { name: 'Renomear fazenda' }).click();
+  await page.locator('summary[aria-label="Mais ações"]').click();
+  await page.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Renomear fazenda' }).click();
   await conferirTela(page);
   await page.getByLabel('Nome', { exact: true }).fill(renomeada);
   await page.getByRole('button', { name: 'Salvar nome' }).click();
   await expect(page.getByRole('heading', { name: renomeada, level: 1, exact: true })).toBeVisible();
 
-  await page.getByRole('link', { name: 'Arquivar fazenda' }).click();
+  await page.locator('summary[aria-label="Mais ações"]').click();
+  await page.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Arquivar fazenda' }).click();
   await expect(page.getByText('Nada é apagado.')).toBeVisible();
   await conferirTela(page);
   await page.getByRole('button', { name: 'Arquivar' }).click();
-  await expect(page.getByText('Esta fazenda está arquivada: só leitura.')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Renomear fazenda' })).toHaveCount(0);
+  await expect(page.getByText('Fazenda arquivada', { exact: true })).toBeVisible();
+  await expect(page.getByText('Só leitura. Desarquive para editar.')).toBeVisible();
+  await expect(page.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Renomear fazenda' })).toHaveCount(0);
   await conferirTela(page);
 
   await page.goto('/arquivadas/');
@@ -87,8 +97,9 @@ test('plataforma cria empresa; o Administrador cadastra, nomeia níveis, renomei
   await page.getByRole('link', { name: 'Desarquivar' }).first().click();
   await page.getByRole('button', { name: 'Desarquivar' }).click();
   await expect(page.getByRole('heading', { name: renomeada, level: 1, exact: true })).toBeVisible(); // a página da fazenda, não a confirmação
-  await expect(page.getByText('Esta fazenda está arquivada: só leitura.')).toHaveCount(0);
-  await expect(page.getByRole('link', { name: 'Renomear fazenda' })).toBeVisible();
+  await expect(page.getByText('Fazenda arquivada', { exact: true })).toHaveCount(0);
+  await page.locator('summary[aria-label="Mais ações"]').click();
+  await expect(page.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Renomear fazenda' })).toBeVisible();
 });
 
 test('pessoa só de leitura não vê ações e recebe 403 por URL direta; sem acesso recebe 404', async ({ page }, informacoes) => {

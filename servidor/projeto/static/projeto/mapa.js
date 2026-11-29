@@ -8,7 +8,8 @@ import { criarTroca } from './troca-fundo.js';
 // Área rural de Porto Nacional (TO), em terra para o fundo online ter imagem; mesmo ponto de LON0, LAT0 em camadas_sinteticas.py. Só vale até as camadas chegarem; depois o mapa enquadra a extensão delas.
 export const CENTRO_INICIAL = [-48.30, -10.75];
 export const ZOOM_INICIAL = 12;
-export const TRANSPARENCIA_INICIAL = 40; // percentual; a opacidade é o complemento (R9)
+export const OPACIDADE_INICIAL = 60; // percentual (spec 012, R22): antes era transparência 40, que dá a mesma opacidade
+export const OPACIDADE_ORTOFOTO = 100; // a ortofoto nasce opaca (antes transparência 0)
 
 export function montarEstilo(fundo) {
   const objeto = (valor) => typeof valor === 'object' && valor !== null;
@@ -29,7 +30,7 @@ export function criarMapa(maplibre, elemento, fundo) {
 
 // Dado externo (a rota de camadas) é desconfiado até conferir a forma; o que falta é erro, nunca camada vazia calada.
 // Achado real (review PR #36, Greptile e Sourcery, média): confere também a geometria e todo campo que a ficha mostra.
-export const CAMPOS_DA_FICHA = ['camada', 'atributo', 'valor', 'fonte', 'data', 'situacao', 'ressalva', 'origem', 'metodo'];
+export const CAMPOS_DA_FICHA = ['camada', 'atributo', 'valor', 'unidade', 'fonte', 'data', 'situacao', 'ressalva', 'origem', 'metodo'];
 
 const ehPosicao = (p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90;
 const ehAnel = (anel) => Array.isArray(anel) && anel.length >= 4 && anel.every(ehPosicao);
@@ -54,8 +55,8 @@ export function validarColecao(colecao) {
   }
   for (const feicao of colecao.features) {
     const p = feicao?.properties;
-    if (typeof p !== 'object' || p === null || typeof p.camada_id !== 'string' || typeof p.cor !== 'string') {
-      throw new Error('feição sem camada_id, camada ou cor');
+    if (typeof p !== 'object' || p === null || typeof p.camada_id !== 'string' || typeof p.cor !== 'string' || typeof p.grupo !== 'string') {
+      throw new Error('feição sem camada_id, camada, cor ou grupo');
     }
     const g = feicao.geometry;
     if (!Object.hasOwn(GEOMETRIAS_ACEITAS, g?.type) || !GEOMETRIAS_ACEITAS[g.type](g.coordinates)) {
@@ -71,7 +72,7 @@ export function validarColecao(colecao) {
 export function camadasDaColecao(colecao) {
   const vistas = new Map();
   for (const { properties: p } of colecao.features) {
-    if (!vistas.has(p.camada_id)) vistas.set(p.camada_id, { id: p.camada_id, nome: p.camada, cor: p.cor });
+    if (!vistas.has(p.camada_id)) vistas.set(p.camada_id, { id: p.camada_id, nome: p.camada, cor: p.cor, grupo: p.grupo });
   }
   return [...vistas.values()];
 }
@@ -85,7 +86,30 @@ export const idsDeDesenho = (id) => (id === ID_ORTOFOTO ? { imagem: id } : {
 // Tolerância do toque em linha e ponto, em pixels: uma linha de 2 px e um ponto de 10 px não se acham só no pixel exato.
 export const TOLERANCIA_DE_TOQUE_PX = 6;
 
-export const opacidadeDe = (transparencia) => Math.min(1, Math.max(0, 1 - Number(transparencia) / 100));
+// Opacidade do controle (percentual de 0 a 100) vira a do motor (fração), presa entre 0 e 1.
+// Valor que não é número não vira opacidade: sai 0 (a camada some em vez de aparecer com um valor inventado).
+export const opacidadeDe = (percentual) => (Number.isFinite(Number(percentual)) ? Math.min(1, Math.max(0, Number(percentual) / 100)) : 0);
+
+// Número da cor de camada (`--cor-camada-provisoria-N` -> "N") para `data-cor`; nome fora da paleta não ganha cor (null).
+export const corDaCamada = (nome) => /^--cor-camada-provisoria-[1-6]$/.exec(nome)?.[0].slice(-1) ?? null;
+
+// Traços por grupo do painel (spec 012, R22, telas §4 linha 136): talhões (Divisão) e pivôs (Infraestrutura). Cada valor é um token
+// de camadas.css, não cor literal. Grupo fora desta lista usa a cor da camada, como antes. `fator` é a parte da opacidade do preenchimento.
+export const TRACO_POR_GRUPO = {
+  Divisão: { preenchimento: '--mapa-talhao-preenchimento', linha: '--mapa-talhao-linha', larguraLinha: 1.5, fator: 0.45 },
+  Infraestrutura: { preenchimento: '--mapa-pivo-preenchimento', linha: '--mapa-pivo-linha', larguraLinha: 2, fator: 1 },
+};
+
+// Detalhe do item do painel: "N polígonos" (ou linhas, pontos) e a situação. `vigente` fica de fora, em qualquer caixa (a API manda
+// "Vigente", capitalizada, e o contrato diz "vigente"): não há vigência nesta fase (spec 012, R22, telas.md §4), então a situação não afirma vigência.
+// shortcut: some quando a spec de vigência trouxer a situação real.
+const TIPO_DE_FEICAO = { Polygon: ['polígono', 'polígonos'], MultiPolygon: ['polígono', 'polígonos'], LineString: ['linha', 'linhas'], MultiLineString: ['linha', 'linhas'], Point: ['ponto', 'pontos'], MultiPoint: ['ponto', 'pontos'] };
+export function detalheDaCamada(feicoes) {
+  const tipos = [...new Set(feicoes.map((f) => TIPO_DE_FEICAO[f.geometry.type]?.[1] ?? 'feições'))];
+  const quantidade = feicoes.length === 1 ? `1 ${TIPO_DE_FEICAO[feicoes[0].geometry.type]?.[0] ?? 'feição'}` : `${feicoes.length} ${tipos.length === 1 ? tipos[0] : 'feições'}`;
+  const situacoes = [...new Set(feicoes.map((f) => f.properties.situacao))].filter((s) => String(s).toLowerCase() !== 'vigente');
+  return [quantidade, ...situacoes].join(' · ');
+}
 
 // `ordem` vai do topo para baixo; o desenho vai de baixo para cima, e cada camada leva o contorno logo acima do preenchimento.
 export function ordemDeDesenho(ordem) {
@@ -115,6 +139,14 @@ export function ordenarConsulta(feicoes, ordem) {
     return true;
   });
   return unicas.sort((a, b) => ordem.indexOf(a.properties.camada_id) - ordem.indexOf(b.properties.camada_id));
+}
+
+// Margem do enquadramento (spec 012, R22): a fazenda cabe na parte do mapa que o painel de camadas não cobre. Pela largura da
+// JANELA (não do mapa, que o menu lateral encolhe): acima de 48 rem o painel fica à esquerda (300 px mais folga); abaixo, na base,
+// com 45% da altura (telas.md §4, linha 140).
+export const LARGURA_DO_PAINEL = 336;
+export function margemDoEnquadramento(largura, altura) {
+  return largura > 768 ? { top: 24, right: 24, bottom: 24, left: LARGURA_DO_PAINEL } : { top: 24, right: 24, left: 24, bottom: Math.round(altura * 0.45) + 24 };
 }
 
 // Caixa [[oeste, sul], [leste, norte]] de todos os vértices, para enquadrar (R6).
@@ -216,6 +248,7 @@ const TEXTO_FICHA = 'A ficha, as fontes e as ressalvas aparecem aqui.';
 
 // Achado real (review PR #36, Sourcery, média): consulta e ficha voltam ao vazio, porque o resultado antigo não vale para as camadas ligadas e a ordem de agora.
 function limparConsulta() {
+  mostrarFlutuante(false);
   for (const [id, texto] of [['consulta', TEXTO_CONSULTA], ['ficha', TEXTO_FICHA]]) {
     definirEstado(id, 'vazio', texto);
     regiao(id).conteudo.replaceChildren();
@@ -239,75 +272,129 @@ function botao(texto, rotulo, aoClicar) {
   return b;
 }
 
+// Ícones de olho vêm do servidor (`<template data-icone>` em mapa.html): o JavaScript não embute SVG.
+const icone = (nome) => document.querySelector(`template[data-icone="${nome}"]`).content.firstElementChild.cloneNode(true);
+
+// Painel de camadas (spec 012, R22): o shell é `componentes/painel_camadas.html`; aqui entram os itens e a legenda.
+// Cada controle nasce uma vez; mudança de estado só troca texto, ícone e atributos (recriar o que está focado perde o foco).
 function montarPainelDeCamadas(estado, aoMudar) {
   const { conteudo } = regiao('camadas');
-  const lista = elemento('ul', 'lista-camadas');
-  const legenda = elemento('ul', 'legenda');
-  lista.dataset.listaCamadas = '';
-  legenda.dataset.legenda = '';
-  conteudo.replaceChildren(lista, elemento('h3', 'legenda-titulo', 'Legenda (cores provisórias)'), legenda);
-
-  // Achado real (review PR #36, Codex, Greptile, Sourcery e Qodo, alta): cada controle nasce uma vez; recriar o que está sendo arrastado ou focado interrompe o ajuste.
+  // A legenda é o último filho da lista (spec 012, R22): rola junto com as camadas, em vez de tomar a altura delas.
+  const rodape = elemento('div', 'ag-camadas-rodape');
+  conteudo.replaceChildren(rodape);
   const itens = new Map(estado.ordem.map((id) => {
     const camada = estado.camadas.get(id);
-    const item = elemento('li', 'camada');
+    const item = elemento('div', 'ag-camada');
     item.dataset.camada = id;
-    const rotulo = elemento('label', 'camada-nome');
-    const caixa = document.createElement('input');
-    caixa.type = 'checkbox';
-    caixa.checked = estado.ligadas.has(id);
-    caixa.addEventListener('change', () => aoMudar({ tipo: 'ligar', id, ligada: caixa.checked }));
-    rotulo.append(caixa, ' ', camada.nome);
-    const transparencia = document.createElement('input');
-    transparencia.type = 'range';
-    transparencia.min = '0';
-    transparencia.max = '100';
-    transparencia.value = String(estado.transparencia.get(id));
-    transparencia.setAttribute('aria-label', `Transparência de ${camada.nome}, em porcentagem`);
-    transparencia.addEventListener('input', () => aoMudar({ tipo: 'transparencia', id, valor: Number(transparencia.value) }));
+    if (camada.numeroCor) { // a ortofoto é imagem: sem amostra de cor
+      const amostra = elemento('span', 'ag-camada-amostra');
+      amostra.dataset.cor = camada.numeroCor;
+      amostra.setAttribute('aria-hidden', 'true');
+      item.append(amostra);
+    }
+    const nome = elemento('span', 'ag-camada-nome');
+    nome.append(elemento('b', '', camada.nome), elemento('span', '', camada.detalhe));
+    const olho = elemento('button', 'ag-botao');
+    olho.type = 'button';
+    olho.dataset.variante = 'fantasma';
+    olho.dataset.tamanho = 'sm';
+    olho.addEventListener('click', () => aoMudar({ tipo: 'ligar', id, ligada: !estado.ligadas.has(id) }));
+    const controle = elemento('label', 'ag-camada-opacidade');
+    const faixa = document.createElement('input');
+    faixa.type = 'range';
+    faixa.min = '0';
+    faixa.max = '100';
+    faixa.setAttribute('aria-label', `Opacidade de ${camada.nome}, em porcentagem`);
+    faixa.addEventListener('input', () => aoMudar({ tipo: 'opacidade', id, valor: Number(faixa.value) }));
+    const valor = elemento('span', 'ag-camada-opacidade-valor');
+    controle.append(faixa, valor);
     const subir = botao('Subir', `Subir ${camada.nome} na ordem de desenho`, () => aoMudar({ tipo: 'mover', id, passo: -1 }));
     const descer = botao('Descer', `Descer ${camada.nome} na ordem de desenho`, () => aoMudar({ tipo: 'mover', id, passo: 1 }));
-    item.append(rotulo, transparencia, subir, descer);
-    return [id, { item, subir, descer }];
+    const ordem = elemento('div', 'ag-camada-ordem');
+    ordem.append(subir, descer);
+    item.append(nome, olho, controle, ordem);
+    return [id, { item, olho, controle, faixa, valor, subir, descer }];
   }));
 
+  // Olho e faixa refletem o estado: oculta vira `data-oculta` (o nome e a amostra saem do foco) e some com o controle de opacidade.
+  function sincronizar(id) {
+    const { item, olho, controle, faixa, valor } = itens.get(id);
+    const { nome } = estado.camadas.get(id);
+    const visivel = estado.ligadas.has(id);
+    const percentual = estado.opacidade.get(id);
+    item.toggleAttribute('data-oculta', !visivel);
+    olho.replaceChildren(elemento('span', 'so-leitor', `${visivel ? 'Ocultar' : 'Mostrar'} ${nome}`), icone(visivel ? 'eye' : 'eye-off'));
+    controle.hidden = !visivel;
+    faixa.value = String(percentual);
+    valor.textContent = `${percentual}%`;
+  }
+
+  // Os cabeçalhos de grupo (R22, item 124) são refeitos a cada ordenação: uma linha de cabeçalho antes de cada sequência do mesmo grupo.
   function ordenarLista() {
+    const lista = conteudo;
     const foco = document.activeElement;
+    lista.querySelectorAll(':scope > .ag-camadas-grupo').forEach((cabecalho) => cabecalho.remove());
+    let grupoAnterior;
     estado.ordem.forEach((id, posicao) => {
       const { item, subir, descer } = itens.get(id);
-      lista.append(item);
+      const { grupo } = estado.camadas.get(id);
+      if (grupo !== grupoAnterior) lista.insertBefore(elemento('p', 'ag-camadas-grupo', grupo), rodape);
+      grupoAnterior = grupo;
+      lista.insertBefore(item, rodape);
       subir.disabled = posicao === 0;
       descer.disabled = posicao === estado.ordem.length - 1;
     });
-    // Mover o nó tira o foco do botão; devolve a ele, ou ao outro botão do item quando a ponta o desabilitou.
+    // Mover o item tira o foco do botão; devolve a ele, ou ao outro botão do item quando a ponta o desabilitou.
     if (foco instanceof HTMLElement && lista.contains(foco)) {
-      const alvo = foco.disabled ? foco.closest('li')?.querySelector('button:not(:disabled)') : foco;
+      const alvo = foco.disabled ? foco.closest('.ag-camada-ordem')?.querySelector('button:not(:disabled)') : foco; // o olho não entra: o foco segue a ordem
       alvo?.focus();
     }
   }
 
+  // Legenda do rodapé: título e itens das camadas visíveis; sem camada visível, o rodapé some (R22).
   function desenharLegenda() {
-    legenda.replaceChildren(...ligadasNaOrdem(estado.ordem, estado.ligadas).map((id) => {
+    const visiveis = ligadasNaOrdem(estado.ordem, estado.ligadas).filter((id) => estado.camadas.get(id).numeroCor);
+    rodape.hidden = visiveis.length === 0;
+    const legenda = elemento('div', 'ag-legenda');
+    legenda.dataset.legenda = '';
+    legenda.append(elemento('p', 'ag-camadas-grupo ag-legenda-titulo', 'Legenda'));
+    for (const id of visiveis) {
       const camada = estado.camadas.get(id);
-      const item = elemento('li', 'legenda-item');
-      if (!camada.raster) { // a ortofoto é imagem: não tem cor de legenda
-        const amostra = elemento('span', 'legenda-amostra');
-        amostra.style.backgroundColor = camada.corResolvida;
-        amostra.setAttribute('aria-hidden', 'true');
-        item.append(amostra, ' ');
-      }
-      item.append(camada.nome);
-      return item;
-    }));
+      const item = elemento('span', 'ag-legenda-item');
+      const cor = elemento('i');
+      cor.dataset.cor = camada.numeroCor;
+      cor.setAttribute('aria-hidden', 'true');
+      item.append(cor, camada.nome);
+      legenda.append(item);
+    }
+    rodape.replaceChildren(legenda);
   }
 
+  conteudo.dataset.listaCamadas = '';
   ordenarLista();
+  estado.ordem.forEach(sincronizar);
   desenharLegenda();
   return (mudanca) => {
     if (mudanca.tipo === 'mover') ordenarLista();
-    if (mudanca.tipo !== 'transparencia') desenharLegenda();
+    if (mudanca.tipo === 'ligar' || mudanca.tipo === 'opacidade') sincronizar(mudanca.id);
+    desenharLegenda();
   };
 }
+
+// Flutuante da consulta e da ficha (spec 012, R22): nasce oculto e só aparece depois de um toque no mapa.
+const flutuante = () => document.querySelector('[data-ficha-flutuante]');
+// Abaixo de 48 rem a ficha é folha sobre o painel e a faixa de controles (telas.md §4, linha 140): esses dois ficam inertes enquanto ela
+// está aberta, para o foco não cair em controle encoberto (WCAG 2.4.11). Acima de 48 rem nada muda.
+const estreita = () => window.matchMedia('(max-width: 48rem)').matches;
+function mostrarFlutuante(ligado) {
+  flutuante().hidden = !ligado;
+  for (const cobertos of ['.ag-camadas', '.ag-mapa-controles']) document.querySelector(cobertos).inert = ligado && estreita();
+}
+
+// Tom do selo da ficha (spec 012, R22, telas §4 item 137): o componente Selo com o tom da situação do dado. Situação fora da lista é neutra.
+// A ficha já traz a situação capitalizada (`ficha.py`: `.capitalize()`), por isso as chaves são essas.
+const TOM_DA_SITUACAO = { Vigente: 'sucesso', 'Em análise': 'aviso', 'Substituída': 'neutro', Arquivada: 'neutro' };
+export const tomDaSituacao = (situacao) => (Object.hasOwn(TOM_DA_SITUACAO, situacao) ? TOM_DA_SITUACAO[situacao] : 'neutro');
 
 function mostrarFicha(propriedades) {
   const { conteudo } = regiao('ficha');
@@ -315,12 +402,19 @@ function mostrarFicha(propriedades) {
   const ficha = modelo('ficha');
   for (const dd of ficha.querySelectorAll('[data-campo]')) dd.textContent = propriedades[dd.dataset.campo];
   conteudo.replaceChildren(ficha);
+  // Topo da ficha: nível pai (a camada da feição), nome (o atributo) e selo (a situação, como o dado traz).
+  flutuante().querySelector('[data-ficha-pai]').textContent = propriedades.camada;
+  flutuante().querySelector('[data-ficha-nome]').textContent = propriedades.atributo;
+  const selo = flutuante().querySelector('[data-ficha-selo]');
+  selo.dataset.tom = tomDaSituacao(propriedades.situacao);
+  flutuante().querySelector('[data-ficha-situacao]').textContent = propriedades.situacao;
 }
 
 function mostrarConsulta(itens, lngLat) {
+  mostrarFlutuante(true);
   const { conteudo } = regiao('consulta');
   const coordenadas = elemento('p', 'consulta-coordenadas');
-  coordenadas.dataset.coordenadas = '';
+  coordenadas.dataset.coordenadasConsulta = ''; // não é o `[data-coordenadas]` do ponteiro: são dois lugares
   coordenadas.textContent = `Latitude ${formatarCoordenada(lngLat.lat)}, longitude ${formatarCoordenada(lngLat.lng)}`;
   if (itens.length === 0) {
     conteudo.replaceChildren(coordenadas);
@@ -348,23 +442,36 @@ function mostrarConsulta(itens, lngLat) {
 
 // ---- Montagem -------------------------------------------------------------------------------------------------------
 
+// Seleção (R22): a feição da consulta ganha contorno branco de 3,5 px, em camada própria e sempre por cima das camadas.
+const SELECAO = { fonte: 'selecao', camada: 'selecao-contorno' };
+function marcarSelecao(mapa, feicao) {
+  mapa.getSource(SELECAO.fonte).setData({ type: 'FeatureCollection', features: feicao ? [{ type: 'Feature', geometry: feicao.geometry, properties: {} }] : [] });
+}
+
 function desenharCamadas(mapa, colecao, estado, imagem) {
   mapa.addSource('camadas', { type: 'geojson', data: colecao });
+  mapa.addSource(SELECAO.fonte, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   for (const id of [...estado.ordem].reverse()) {
     if (id === ID_ORTOFOTO) { // a ortofoto entra desligada (`ortofotoDoPacote`) e com a opacidade do painel
       for (const [fonte, definicao] of Object.entries(imagem.fontes)) mapa.addSource(fonte, definicao);
-      for (const camada of imagem.camadas) mapa.addLayer({ ...camada, paint: { ...camada.paint, 'raster-opacity': opacidadeDe(estado.transparencia.get(id)) } });
+      for (const camada of imagem.camadas) mapa.addLayer({ ...camada, paint: { ...camada.paint, 'raster-opacity': opacidadeDe(estado.opacidade.get(id)) } });
       continue;
     }
     const { preenchimento, contorno, linhas, pontos } = idsDeDesenho(id);
-    const cor = estado.camadas.get(id).corResolvida;
-    const opacidade = opacidadeDe(estado.transparencia.get(id));
+    const { preenchimento: corDoPreenchimento, linha, larguraLinha, fator } = estado.camadas.get(id);
+    const opacidade = opacidadeDe(estado.opacidade.get(id));
     const daCamada = (tipo) => ['all', ['==', ['get', 'camada_id'], id], ['==', ['geometry-type'], tipo]];
-    mapa.addLayer({ id: preenchimento, type: 'fill', source: 'camadas', filter: daCamada('Polygon'), paint: { 'fill-color': cor, 'fill-opacity': opacidade } });
-    mapa.addLayer({ id: contorno, type: 'line', source: 'camadas', filter: daCamada('Polygon'), paint: { 'line-color': cor, 'line-width': 2, 'line-opacity': opacidade } });
-    mapa.addLayer({ id: linhas, type: 'line', source: 'camadas', filter: daCamada('LineString'), paint: { 'line-color': cor, 'line-width': 3, 'line-opacity': opacidade } });
-    mapa.addLayer({ id: pontos, type: 'circle', source: 'camadas', filter: daCamada('Point'), paint: { 'circle-color': cor, 'circle-radius': 5, 'circle-opacity': opacidade } });
+    mapa.addLayer({ id: preenchimento, type: 'fill', source: 'camadas', filter: daCamada('Polygon'), paint: { 'fill-color': corDoPreenchimento, 'fill-opacity': opacidade * fator } });
+    mapa.addLayer({ id: contorno, type: 'line', source: 'camadas', filter: daCamada('Polygon'), paint: { 'line-color': linha, 'line-width': larguraLinha, 'line-opacity': opacidade } });
+    mapa.addLayer({ id: linhas, type: 'line', source: 'camadas', filter: daCamada('LineString'), paint: { 'line-color': corDoPreenchimento, 'line-width': 3, 'line-opacity': opacidade } });
+    mapa.addLayer({ id: pontos, type: 'circle', source: 'camadas', filter: daCamada('Point'), paint: { 'circle-color': corDoPreenchimento, 'circle-radius': 5, 'circle-opacity': opacidade } });
+    // Ponteiro de mão sobre feição clicável (R22): só nas camadas que a consulta lê (polígono, linha e ponto).
+    for (const clicavel of [preenchimento, linhas, pontos]) {
+      mapa.on('mouseenter', clicavel, () => { mapa.getCanvas().style.cursor = 'pointer'; });
+      mapa.on('mouseleave', clicavel, () => { mapa.getCanvas().style.cursor = ''; });
+    }
   }
+  mapa.addLayer({ id: SELECAO.camada, type: 'line', source: SELECAO.fonte, paint: { 'line-color': estado.selecao, 'line-width': 3.5 } });
 }
 
 function aplicar(mapa, estado, mudanca) {
@@ -373,12 +480,12 @@ function aplicar(mapa, estado, mudanca) {
   if (mudanca.tipo === 'ligar') {
     estado.ligadas[mudanca.ligada ? 'add' : 'delete'](id);
     for (const camada of Object.values(idsDeDesenho(id))) mapa.setLayoutProperty(camada, 'visibility', mudanca.ligada ? 'visible' : 'none');
-  } else if (mudanca.tipo === 'transparencia') {
-    estado.transparencia.set(id, mudanca.valor);
+  } else if (mudanca.tipo === 'opacidade') {
+    estado.opacidade.set(id, mudanca.valor);
     if (imagem) {
       mapa.setPaintProperty(imagem, 'raster-opacity', opacidadeDe(mudanca.valor));
     } else {
-      mapa.setPaintProperty(preenchimento, 'fill-opacity', opacidadeDe(mudanca.valor));
+      mapa.setPaintProperty(preenchimento, 'fill-opacity', opacidadeDe(mudanca.valor) * estado.camadas.get(id).fator);
       mapa.setPaintProperty(contorno, 'line-opacity', opacidadeDe(mudanca.valor));
       mapa.setPaintProperty(linhas, 'line-opacity', opacidadeDe(mudanca.valor));
       mapa.setPaintProperty(pontos, 'circle-opacity', opacidadeDe(mudanca.valor));
@@ -386,14 +493,43 @@ function aplicar(mapa, estado, mudanca) {
   } else if (mudanca.tipo === 'mover') {
     estado.ordem = moverNaOrdem(estado.ordem, id, mudanca.passo);
     for (const camada of ordemDeDesenho(estado.ordem)) mapa.moveLayer(camada);
+    mapa.moveLayer(SELECAO.camada);
   }
+}
+
+let limitesDaFazenda = null; // caixa das camadas carregadas: "Enquadrar a fazenda" volta a ela
+
+// Zoom, enquadrar, coordenadas e fechar a ficha (R22): as coordenadas começam no centro e seguem o ponteiro; sem camada, enquadrar não faz nada.
+function ligarControlesDoMapa(mapa) {
+  const coordenadas = document.querySelector('[data-coordenadas]');
+  const escrever = (lngLat) => { coordenadas.textContent = `${formatarCoordenada(lngLat.lat)}, ${formatarCoordenada(lngLat.lng)}`; };
+  escrever(mapa.getCenter());
+  mapa.on('mousemove', (e) => escrever(e.lngLat));
+  document.querySelector('[data-zoom="mais"]').addEventListener('click', () => mapa.zoomIn());
+  document.querySelector('[data-zoom="menos"]').addEventListener('click', () => mapa.zoomOut());
+  document.querySelector('[data-zoom="enquadrar"]').addEventListener('click', () => {
+    if (limitesDaFazenda) mapa.fitBounds(limitesDaFazenda, { padding: margemDoEnquadramento(window.innerWidth, mapa.getContainer().clientHeight) });
+  });
+  document.querySelector('[data-fechar-ficha]').addEventListener('click', () => mostrarFlutuante(false));
+  // Esc fecha a folha abaixo de 48 rem (telas.md §4, linha 140); acima, a ficha só fecha pelo botão, como antes.
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !flutuante().hidden && estreita()) mostrarFlutuante(false); });
+}
+
+// Recolher o painel: o botão "Recolher camadas" (nasce oculto) esconde o painel e o "Camadas" o devolve.
+function ligarRecolherCamadas() {
+  const painel = document.querySelector('.ag-camadas');
+  const recolher = painel.querySelector('button');
+  const reabrir = document.querySelector('[data-reabrir-camadas]');
+  recolher.hidden = false;
+  recolher.addEventListener('click', () => { painel.hidden = true; reabrir.hidden = false; recolher.blur(); });
+  reabrir.addEventListener('click', () => { painel.hidden = false; reabrir.hidden = true; });
 }
 
 let recentralizado = false; // achado real (review PR #36, Sourcery, média): a pessoa já escolheu o centro, o enquadramento inicial não o desfaz
 
 // Crédito da ortofoto (R8): aparece enquanto a camada está ligada, sobre qualquer fundo, abaixo do mapa como o do fundo.
 function mostrarAtribuicaoDaOrtofoto(alvo, imagem, ligada) {
-  const caixa = alvo.parentElement.querySelector('[data-atribuicao-ortofoto]');
+  const caixa = regiaoDoMapa(alvo).querySelector('[data-atribuicao-ortofoto]');
   if (!caixa) return;
   caixa.textContent = imagem?.atribuicao ?? '';
   caixa.hidden = !ligada || !imagem?.atribuicao;
@@ -407,33 +543,44 @@ export function textoDoTruncamento(colecao) {
 
 function ligarCamadas(mapa, alvo, colecao, imagem) {
   const lista = camadasDaColecao(colecao);
-  const avisoDeCorte = alvo.parentElement.querySelector('[data-mapa-truncado]');
+  const avisoDeCorte = regiaoDoMapa(alvo).querySelector('[data-mapa-truncado]');
   if (avisoDeCorte) {
     avisoDeCorte.textContent = textoDoTruncamento(colecao) ?? '';
     avisoDeCorte.hidden = textoDoTruncamento(colecao) === null;
   }
   const estilo = getComputedStyle(document.documentElement);
   const camadas = new Map(lista.map((c) => {
-    const corResolvida = estilo.getPropertyValue(c.cor).trim();
-    if (!corResolvida) throw new Error(`cor ${c.cor} sem valor em camadas.css`);
-    return [c.id, { ...c, corResolvida }];
+    const resolver = (nome) => {
+      const valor = estilo.getPropertyValue(nome).trim();
+      if (!valor) throw new Error(`cor ${nome} sem valor em camadas.css`);
+      return valor;
+    };
+    const corResolvida = resolver(c.cor);
+    const traco = TRACO_POR_GRUPO[c.grupo];
+    const detalhe = detalheDaCamada(colecao.features.filter((f) => f.properties.camada_id === c.id));
+    const visual = traco
+      ? { preenchimento: resolver(traco.preenchimento), linha: resolver(traco.linha), larguraLinha: traco.larguraLinha, fator: traco.fator }
+      : { preenchimento: corResolvida, linha: corResolvida, larguraLinha: 2, fator: 1 };
+    return [c.id, { ...c, corResolvida, ...visual, numeroCor: corDaCamada(c.cor), detalhe }];
   }));
   const estado = {
     camadas, ordem: lista.map((c) => c.id), ligadas: new Set(lista.map((c) => c.id)),
-    transparencia: new Map(lista.map((c) => [c.id, TRANSPARENCIA_INICIAL])),
+    opacidade: new Map(lista.map((c) => [c.id, OPACIDADE_INICIAL])), selecao: estilo.getPropertyValue('--mapa-selecao').trim(),
   };
+  if (!estado.selecao) throw new Error('--mapa-selecao sem valor em camadas.css');
   if (imagem) { // ortofoto do pacote: a camada mais baixa do produto, desligada e opaca, até a pessoa ligar (R8)
-    camadas.set(ID_ORTOFOTO, { id: ID_ORTOFOTO, nome: imagem.nome, raster: true });
+    camadas.set(ID_ORTOFOTO, { id: ID_ORTOFOTO, nome: imagem.nome, raster: true, numeroCor: null, detalhe: 'imagem', grupo: 'Imagem' });
     estado.ordem.push(ID_ORTOFOTO);
-    estado.transparencia.set(ID_ORTOFOTO, 0);
+    estado.opacidade.set(ID_ORTOFOTO, OPACIDADE_ORTOFOTO);
   }
   desenharCamadas(mapa, colecao, estado, imagem);
-  if (!recentralizado) mapa.fitBounds(limitesDaColecao(colecao), { padding: 24, duration: 0 });
+  limitesDaFazenda = limitesDaColecao(colecao);
+  if (!recentralizado) mapa.fitBounds(limitesDaFazenda, { padding: margemDoEnquadramento(window.innerWidth, alvo.clientHeight), duration: 0 });
   const atualizarPainel = montarPainelDeCamadas(estado, (mudanca) => {
     aplicar(mapa, estado, mudanca);
     if (mudanca.tipo === 'ligar' && mudanca.id === ID_ORTOFOTO) mostrarAtribuicaoDaOrtofoto(alvo, imagem, mudanca.ligada);
     atualizarPainel(mudanca);
-    if (mudanca.tipo !== 'transparencia') limparConsulta();
+    if (mudanca.tipo !== 'opacidade') { limparConsulta(); marcarSelecao(mapa, null); }
   });
   limparEstado('camadas');
   mapa.on('click', (e) => {
@@ -448,7 +595,11 @@ function ligarCamadas(mapa, alvo, colecao, imagem) {
       ...(emPoligono.length ? mapa.queryRenderedFeatures(e.point, { layers: emPoligono }) : []),
       ...(emLinhaOuPonto.length ? mapa.queryRenderedFeatures(caixa, { layers: emLinhaOuPonto }) : []),
     ];
-    mostrarConsulta(ordenarConsulta(achadas, ligadas), e.lngLat);
+    const consultadas = ordenarConsulta(achadas, ligadas);
+    mostrarConsulta(consultadas, e.lngLat);
+    marcarSelecao(mapa, consultadas[0]);
+    // Abaixo de 48 rem a folha cobre a metade de baixo: o toque vai para o centro do topo à vista (25% da altura, decisão de 2026-11-29).
+    if (estreita()) mapa.easeTo({ center: e.lngLat, padding: { bottom: Math.round(mapa.getContainer().clientHeight * 0.75) } });
   });
   alvo.dataset.mapaCamadas = String(lista.length);
 }
@@ -527,6 +678,9 @@ export function comPrazo(promessa, ms) {
 
 // Fundo online opcional: a página só entrega chave e módulo com a flag ligada. O módulo vem do atributo, então este
 // arquivo não conhece o provedor (A10). Falha na sessão = fundo neutro e aviso, nunca mapa quebrado (R12).
+// Atribuições e o aviso de corte ficam no rodapé da região do mapa, fora do quadro (o painel de camadas não as cobre em tela estreita).
+const regiaoDoMapa = (alvo) => alvo.closest('.regiao-mapa') ?? alvo.parentElement;
+
 // Aviso do fundo em região própria: o `[data-mapa-mensagem]` é da posição do aparelho, que o apaga ao clicar (review PR #43, Qodo).
 function avisarFundo(alvo, texto) {
   const caixa = alvo.parentElement.querySelector('[data-mapa-fundo-aviso]');
@@ -551,20 +705,27 @@ async function carregarFundoOnline(alvo, troca) {
 }
 
 // O satélite só carrega quando a pessoa o liga: cada tile do fundo online é cobrado, então quem abre a fazenda para outra coisa não paga.
-// Antes do clique o mapa tem só o fundo da fazenda (ou o neutro, sem pacote): 0 sessão, 0 tile. Depois de ligado, o cache que o provedor
+// Antes do clique o mapa tem só o fundo de base (o da fazenda, ou o neutro sem pacote): 0 sessão, 0 tile. Depois de ligado, o cache que o provedor
 // autoriza (HTTP, pelos cabeçalhos, 24 h) segue valendo: tile fresco aparece mesmo sem rede. Faltando serviço (sem rede, sessão
-// recusada, cota), o satélite se desliga inteiro e o fundo da fazenda volta; fundo online e fundo próprio nunca juntos (D088; R9, R10,
-// R22 da 004b), por `troca-fundo.js`. Com pacote, o mesmo botão volta ao fundo da fazenda (escolha manual nos dois sentidos, R9).
+// recusada, cota), o satélite se desliga inteiro e o fundo de base volta; fundo online e fundo próprio nunca juntos (D088; R9, R10,
+// R22 da 004b), por `troca-fundo.js`. O segmentado "Fundo do mapa" (componentes/segmentado.html) tem as duas opções; a de base volta por ele.
 // Devolve `habilitar` (mapa pronto) e `desligar(texto)`; `{fundo}` no texto vira o nome do fundo que ficou.
 function prepararSatelite(mapa, alvo, troca, aoMudar) {
-  const botao = document.querySelector('[data-satelite]');
-  if (!botao) return { habilitar() {}, desligar() {} };
-  const atribuicao = alvo.parentElement.querySelector('[data-mapa-atribuicao]');
+  const opcoes = document.querySelector('.ag-mapa-fundo-seletor');
+  const satelite = opcoes?.querySelector('[data-valor="satelite"]');
+  if (!satelite) return { habilitar() {}, desligar() {} };
+  const base = opcoes.querySelector('[data-valor="base"]');
+  const atribuicao = regiaoDoMapa(alvo).querySelector('[data-mapa-atribuicao]');
+  const marcar = (ativa) => {
+    satelite.setAttribute('aria-pressed', String(ativa === 'satelite'));
+    base.setAttribute('aria-pressed', String(ativa === 'base'));
+  };
+  satelite.disabled = true; // nasce desabilitado: habilita com o mapa pronto
   async function ligar() {
-    botao.disabled = true;
+    satelite.disabled = true;
     const online = await carregarFundoOnline(alvo, troca);
     if (!online) {
-      botao.disabled = false; // `carregarFundoOnline` já avisou; a pessoa pode tentar de novo
+      satelite.disabled = false; // `carregarFundoOnline` já avisou; a pessoa pode tentar de novo
       return;
     }
     troca.usarOnline(online);
@@ -574,29 +735,29 @@ function prepararSatelite(mapa, alvo, troca, aoMudar) {
     delete alvo.dataset.fundoOnlineErro; // recuperou: o erro da tentativa anterior não vale mais (achado Sourcery, baixa)
     delete alvo.dataset.fundoOnlineSessao;
     alvo.dataset.mapaSatelite = 'sim';
-    const temProprio = troca.temProprio(); // pacote ausente ou que já falhou: não há fundo da fazenda para onde voltar
-    botao.textContent = temProprio ? 'Voltar ao fundo da fazenda' : 'Satélite ativado';
-    botao.disabled = !temProprio; // o botão fica parado, como na 004
+    satelite.disabled = false;
+    marcar('satelite');
     aoMudar();
   }
   function voltar() {
     troca.usarProprio({ manual: true });
     atribuicao.hidden = true;
     alvo.dataset.mapaSatelite = 'nao';
-    botao.textContent = 'Ativar satélite';
+    marcar('base');
     alvo.parentElement.querySelector('[data-mapa-fundo-aviso]')?.setAttribute('hidden', '');
     aoMudar();
   }
-  botao.addEventListener('click', () => (troca.estado().ativo === 'online' ? voltar() : ligar()));
+  satelite.addEventListener('click', () => { if (troca.estado().ativo !== 'online') ligar(); });
+  base.addEventListener('click', () => { if (troca.estado().ativo === 'online') voltar(); });
   return {
-    habilitar() { botao.disabled = false; },
+    habilitar() { satelite.disabled = false; },
     desligar(texto) {
       if (troca.estado().ativo !== 'online') return;
       troca.falhouOnline(); // para o fundo online (sem renovar sessão nem consultar crédito) e recoloca o da fazenda
       atribuicao.hidden = true;
       alvo.dataset.mapaSatelite = 'nao';
-      botao.textContent = 'Ativar satélite';
-      botao.disabled = false;
+      marcar('base');
+      satelite.disabled = false;
       avisarFundo(alvo, texto.replace('{fundo}', nomeDoFundo(troca)));
       aoMudar();
     },
@@ -630,7 +791,7 @@ async function prepararPacote(maplibre, alvo) {
 
 // Atribuição do fundo ativo (R10): a do OpenStreetMap só enquanto o fundo da fazenda é o ativo; a do fundo online o `prepararSatelite` mostra.
 function mostrarAtribuicaoAberta(alvo, troca) {
-  const caixa = alvo.parentElement.querySelector('[data-atribuicao-aberta]');
+  const caixa = regiaoDoMapa(alvo).querySelector('[data-atribuicao-aberta]');
   alvo.dataset.fundoAtivo = troca.estado().ativo;
   if (!caixa) return;
   caixa.textContent = alvo.dataset.pacoteAtribuicao ?? '';
@@ -663,6 +824,8 @@ async function iniciar() {
     alvo.mapa = mapa; // os testes de navegador projetam coordenadas e consultam o estilo por aqui
     esconderAviso(alvo);
     ligarRecentralizar(mapa);
+    ligarControlesDoMapa(mapa);
+    ligarRecolherCamadas();
     mapa.once('load', async () => {
       alvo.dataset.mapaFundo = mapa.getPaintProperty('fundo-neutro', 'background-color');
       troca.usarProprio();

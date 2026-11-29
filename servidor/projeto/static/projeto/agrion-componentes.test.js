@@ -25,7 +25,9 @@ function no(tipo, { classes = [], pai = null, dataset = {}, filhos = {}, ...rest
       return null;
     },
     querySelector: (seletor) => filhos[seletor] || null,
+    classList: { contains: (classe) => classes.includes(classe) },
     setAttribute(nome, valor) { n.atributos[nome] = valor; },
+    hasAttribute(nome) { return nome in n.atributos; },
     removeAttribute(nome) { delete n.atributos[nome]; },
     click() { n.cliques += 1; },
     close() { n.fechado += 1; },
@@ -41,15 +43,32 @@ function evento(alvo, resto = {}) {
   return e;
 }
 
-function documento(dialogos = {}, botoesFechar = [], selecao = '') {
+function documento(dialogos = {}, botoesFechar = [], selecao = '', copiar = [], clipboard = undefined) {
   const janelas = [];
   return {
     janelas,
     getElementById: (id) => dialogos[id] || null,
-    querySelectorAll: (seletor) => (seletor === '.ag-aviso-fechar' ? botoesFechar : []),
+    querySelectorAll: (seletor) => {
+      if (seletor === '.ag-aviso-fechar') return botoesFechar;
+      return seletor === '[data-copiar-link]' ? copiar : [];
+    },
     addEventListener() {},
     getSelection: () => ({ toString: () => selecao }),
-    defaultView: { open: (...args) => janelas.push(args) },
+    location: { href: 'https://portal.exemplo/empresa/1/fazenda/2/?aba=divisao' },
+    defaultView: { open: (...args) => janelas.push(args), navigator: { clipboard } },
+  };
+}
+
+// Clipboard fake: grava o que foi copiado; `falha` faz a promessa recusar (permissão negada, contexto sem HTTPS).
+function area(falha = false) {
+  const copiados = [];
+  return {
+    copiados,
+    writeText(texto) {
+      if (falha) return Promise.reject(new Error('negado'));
+      copiados.push(texto);
+      return Promise.resolve();
+    },
   };
 }
 
@@ -206,4 +225,142 @@ test('linha sem marca data-clicavel, ou sem link na primeira célula, não é tr
   const semLink = no('tr', { dataset: { clicavel: '' }, filhos: {} });
   assert.equal(componentes.aoClicar(documento(), evento(no('td', { pai: semLink }))), false);
   assert.equal(link.cliques, 0);
+});
+
+// Espera as promessas pendentes do `copiarLink` (o clipboard fake resolve ou recusa na hora).
+const esperar = () => new Promise((resolver) => setImmediate(resolver));
+
+test('Compartilhar copia o endereço da página e mostra o aviso de sucesso', async () => {
+  const sucesso = no('div', { hidden: true });
+  const erro = no('div', { hidden: true });
+  const clipboard = area();
+  const doc = documento({ 'link-copiado': sucesso, 'link-nao-copiado': erro }, [], '', [], clipboard);
+  await componentes.copiarLink(doc);
+  assert.deepEqual(clipboard.copiados, ['https://portal.exemplo/empresa/1/fazenda/2/?aba=divisao']);
+  assert.equal(sucesso.hidden, false);
+  assert.equal(erro.hidden, true);
+});
+
+test('Compartilhar com a cópia recusada mostra o erro e esconde o sucesso (negativo)', async () => {
+  const sucesso = no('div', { hidden: true });
+  const erro = no('div', { hidden: true });
+  const doc = documento({ 'link-copiado': sucesso, 'link-nao-copiado': erro }, [], '', [], area(true));
+  await componentes.copiarLink(doc);
+  assert.equal(sucesso.hidden, true);
+  assert.equal(erro.hidden, false);
+});
+
+test('navegador sem a API de área de transferência mostra o erro, sem quebrar (negativo)', async () => {
+  const erro = no('div', { hidden: true });
+  const doc = documento({ 'link-nao-copiado': erro }, [], '', [], undefined);
+  await componentes.copiarLink(doc);
+  assert.equal(erro.hidden, false);
+});
+
+test('clique no botão Compartilhar copia; clique fora dele não copia (negativo)', async () => {
+  const clipboard = area();
+  const botao = no('button', { dataset: { copiarLink: '' } });
+  const doc = documento({}, [], '', [botao], clipboard);
+  assert.equal(componentes.aoClicar(doc, evento(botao)), true);
+  await esperar();
+  assert.equal(clipboard.copiados.length, 1);
+  assert.equal(componentes.aoClicar(doc, evento(no('p'))), false);
+  assert.equal(clipboard.copiados.length, 1);
+});
+
+test('ao carregar, o script libera o botão Compartilhar que nasce hidden (sem JS ele segue escondido)', () => {
+  const botao = no('button', { dataset: { copiarLink: '' }, hidden: true });
+  componentes.iniciar(documento({}, [], '', [botao]));
+  assert.equal(botao.hidden, false);
+});
+
+// Nó da árvore como `componentes/arvore.html`: o link leva a seta, e o ramo (`ul.ag-arvore`) é o irmão seguinte.
+function noDaArvore({ escolhido = false, comFilhos = true } = {}) {
+  const seta = no('span', { classes: ['ag-arvore-seta'], dataset: comFilhos ? { aberto: '' } : {} });
+  const ramo = comFilhos ? no('ul', { classes: ['ag-arvore'] }) : null;
+  const atributos = escolhido ? { 'aria-current': 'true' } : {};
+  const link = no('a', { classes: ['ag-arvore-no'], atributos, nextElementSibling: ramo, filhos: { '.ag-arvore-seta': seta } });
+  seta.pai = link;
+  return { link, seta, ramo, nome: no('span', { pai: link }) };
+}
+
+test('seta de nó com filhos recolhe o ramo sem seguir o link, e a segunda abre de novo', () => {
+  const { link, seta, ramo } = noDaArvore();
+  const e = evento(seta);
+  assert.equal(componentes.aoClicar(documento(), e), true);
+  assert.equal(e.prevenido, 1); // o link em volta da seta não navega
+  assert.equal(ramo.hidden, true);
+  assert.equal(link.atributos['aria-expanded'], 'false');
+  assert.equal('aberto' in seta.dataset, false); // a rotação da seta depende de data-aberto
+  componentes.aoClicar(documento(), evento(seta));
+  assert.equal(ramo.hidden, false);
+  assert.equal(link.atributos['aria-expanded'], 'true');
+  assert.equal(seta.dataset.aberto, '');
+});
+
+test('seta de nó sem filhos segue o link: sem ramo, o script não impede a navegação (negativo)', () => {
+  const { seta } = noDaArvore({ comFilhos: false });
+  const e = evento(seta);
+  assert.equal(componentes.aoClicar(documento(), e), false);
+  assert.equal(e.prevenido, 0);
+});
+
+test('clique no nome do nó não recolhe o ramo: o nome escolhe pelo link (negativo)', () => {
+  const { ramo, nome } = noDaArvore();
+  const e = evento(nome);
+  assert.equal(componentes.aoClicar(documento(), e), false);
+  assert.equal(e.prevenido, 0);
+  assert.equal(ramo.hidden, false);
+});
+
+test('alternarNo com estado fixo abre ou recolhe como pedido, sem inverter', () => {
+  const { link, seta, ramo } = noDaArvore();
+  assert.equal(componentes.alternarNo(link, false), true);
+  assert.equal(componentes.alternarNo(link, false), true); // já recolhido: continua recolhido
+  assert.equal(ramo.hidden, true);
+  componentes.alternarNo(link, true);
+  assert.equal(ramo.hidden, false);
+  assert.equal(seta.dataset.aberto, '');
+});
+
+test('alternarNo em nó sem ramo não mexe em nada e avisa que não tratou (negativo)', () => {
+  const { link, seta } = noDaArvore({ comFilhos: false });
+  assert.equal(componentes.alternarNo(link), false);
+  assert.equal(link.atributos['aria-expanded'], undefined);
+  assert.equal('aberto' in seta.dataset, false);
+});
+
+test('seta para a direita abre e para a esquerda recolhe, com o teclado; a tecla é consumida', () => {
+  const { link, ramo } = noDaArvore();
+  const esquerda = evento(link, { key: 'ArrowLeft' });
+  assert.equal(componentes.aoTeclarNo(esquerda), true);
+  assert.equal(esquerda.prevenido, 1);
+  assert.equal(ramo.hidden, true);
+  assert.equal(componentes.aoTeclarNo(evento(link, { key: 'ArrowRight' })), true);
+  assert.equal(ramo.hidden, false);
+});
+
+test('teclas que não são setas, nó sem filhos e foco fora da árvore não são tratados (negativo)', () => {
+  const { link, ramo } = noDaArvore();
+  assert.equal(componentes.aoTeclarNo(evento(link, { key: 'Enter' })), false);
+  assert.equal(ramo.hidden, false);
+  const folha = noDaArvore({ comFilhos: false }).link;
+  const e = evento(folha, { key: 'ArrowLeft' });
+  assert.equal(componentes.aoTeclarNo(e), false);
+  assert.equal(e.prevenido, 0);
+  assert.equal(componentes.aoTeclarNo(evento(no('button'), { key: 'ArrowLeft' })), false);
+});
+
+test('ao carregar, o nó escolhido nasce recolhido e os demais com filhos abertos; folha não ganha estado', () => {
+  const escolhido = noDaArvore({ escolhido: true });
+  const aberto = noDaArvore();
+  const folha = noDaArvore({ comFilhos: false });
+  const doc = { querySelectorAll: (seletor) => (seletor === '.ag-arvore-no' ? [escolhido.link, aberto.link, folha.link] : []) };
+  componentes.iniciarArvore(doc);
+  assert.equal(escolhido.ramo.hidden, true);
+  assert.equal(escolhido.link.atributos['aria-expanded'], 'false');
+  assert.equal('aberto' in escolhido.seta.dataset, false);
+  assert.equal(aberto.ramo.hidden, false);
+  assert.equal(aberto.link.atributos['aria-expanded'], 'true');
+  assert.equal(folha.link.atributos['aria-expanded'], undefined);
 });

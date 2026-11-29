@@ -1,6 +1,7 @@
 """Mapa de teste de layout (004 R1, R3, R21; A1, A3): flag, acesso e política de conteúdo só na resposta que leva o mapa."""
 
 import re
+from unittest.mock import patch
 
 import pytest
 from django.test import Client, override_settings
@@ -130,7 +131,9 @@ def test_flag_do_google_entrega_chave_modulo_e_atribuicao_na_pagina(pagina):
     assert re.search(r'data-fundo-online-modulo="/static/projeto/fundo-google\.js"', html)
     assert re.search(r'<p class="mapa-atribuicao" data-mapa-atribuicao hidden>.*Google Maps', html, re.S)  # só aparece depois de ligar o satélite
     assert re.search(r'<img[^>]*data-atribuicao-logo[^>]*src="/static/projeto/google-maps-logo[^"]*\.svg"[^>]*alt="Google Maps"', html)  # logo oficial, com rótulo de acessibilidade
-    assert re.search(r'<button[^>]*data-satelite disabled[^>]*>Ativar satélite</button>', html)  # nasce desabilitado: habilita com o mapa pronto
+    # Segmentado "Fundo do mapa" (componente): a opção de satélite nasce desligada; o JS a habilita com o mapa pronto.
+    assert re.search(r'<button[^>]*aria-pressed="false"[^>]*data-valor="satelite"[^>]*>', html)
+    assert '<legend class="so-leitor">Fundo do mapa</legend>' in html
     assert re.search(r'<div data-mapa-fundo-aviso hidden>', html)  # aviso próprio: o da posição do aparelho o apagaria
 
 
@@ -153,6 +156,7 @@ def test_flag_do_google_manda_so_a_origem_como_referenciador_e_o_resto_segue_sam
 def test_sem_a_flag_do_google_a_pagina_nao_traz_botao_nem_atribuicao_do_satelite(pagina):
     with override_settings(MAPA_TESTE_ATIVO=True):
         html = pagina().content.decode()
+    assert 'data-valor="satelite"' not in html
     assert 'data-satelite' not in html
     assert 'data-mapa-atribuicao' not in html
 
@@ -279,3 +283,46 @@ def test_camadas_com_if_unmodified_since_valido_e_sem_last_modified_dao_200_e_na
     assert resposta.json()['type'] == 'FeatureCollection'
     com_if_match = cliente_logado.get(_camadas(cenario.x, cenario.f1), headers={'If-Match': '"outro"'})
     assert com_if_match.status_code == 412
+
+
+@override_settings(MAPA_TESTE_ATIVO=True)
+def test_painel_zoom_e_ficha_nascem_com_os_controles_do_padrao(pagina):
+    # Spec 012, R22: painel (shell do componente), zoom com três botões rotulados, coordenadas e ficha oculta até um toque.
+    html = pagina().content.decode()
+    assert '<aside class="ag-mapa-flutuante ag-camadas" aria-label="Camadas">' in html
+    assert re.search(r'<button[^>]*hidden><span class="so-leitor">Recolher camadas</span>', html)  # o JavaScript libera
+    assert re.search(r'<button[^>]*data-reabrir-camadas hidden>', html)
+    for rotulo in ('Aproximar', 'Afastar', 'Enquadrar a fazenda'):
+        assert f'aria-label="{rotulo}"' in html
+    assert 'class="ag-botao ag-mapa-zoom-botao"' in html  # botão de zoom com a classe do padrão (teste de componentes)
+    assert 'data-coordenadas' in html
+    assert re.search(r'<aside[^>]*data-ficha-flutuante hidden>', html)  # a ficha só aparece depois de um toque no mapa
+    assert 'data-campo="unidade"' in html  # o décimo campo da ficha (contrato 003 R23)
+    assert 'style="' not in html  # CSP: nenhum estilo inline no mapa (R12)
+
+
+@override_settings(MAPA_TESTE_ATIVO=True)
+def test_seletor_de_fundo_some_com_um_fundo_so(pagina):
+    # Sem chave do Google, o fundo é um só (o da fazenda ou o neutro): o seletor não aparece (R22).
+    assert 'ag-mapa-fundo-seletor' not in pagina().content.decode()
+
+
+@com_google
+def test_seletor_de_fundo_no_topo_com_satelite(pagina):
+    html = pagina().content.decode()
+    assert '<div class="ag-mapa-flutuante ag-mapa-fundo-seletor">' in html
+    assert '<fieldset class="ag-segmentado">' in html
+    assert re.search(r'<button[^>]*aria-pressed="false"[^>]*data-valor="satelite"[^>]*>', html)
+
+
+@com_google
+def test_base_do_seletor_e_a_fazenda_com_pacote_e_o_neutro_sem_ele(pagina):
+    # Negativo junto: sem pacote a base não se chama "Fazenda" (o fundo é o neutro e volta por ele).
+    with patch('projeto.fazenda.fundo_da_pagina', return_value={'fundo': '/pacote/fundo.pmtiles', 'atribuicao': 'OSM'}):
+        com_pacote = pagina().content.decode()
+    with patch('projeto.fazenda.fundo_da_pagina', return_value=None):
+        sem_pacote = pagina().content.decode()
+    assert re.search(r'aria-pressed="true"[^>]*data-valor="base"[^>]*>.*?Fazenda</button>', com_pacote, re.S)
+    assert 'Neutro' not in com_pacote
+    assert re.search(r'aria-pressed="true"[^>]*data-valor="base"[^>]*>.*?Neutro</button>', sem_pacote, re.S)
+    assert 'Fazenda</button>' not in sem_pacote

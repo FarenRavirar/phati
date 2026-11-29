@@ -47,6 +47,7 @@ def _alvo_de_44(texto):
     return all('var(--controle-lg)' in (corpo or '') for corpo in (
         _corpo(media, '.ag-botao'),
         _corpo(media, '.ag-controle'),
+        _corpo(media, '.ag-mapa-zoom .ag-mapa-zoom-botao'),
         _corpo(texto, '.ag-publica .ag-botao'),
         _corpo(texto, '.ag-publica .ag-controle'),
     ))
@@ -57,14 +58,33 @@ def _alvo_de_24_no_desktop(texto):
     return re.search(r'\.lista-atalhos a \{[^}]*display:\s*inline-flex[^}]*min-height:\s*1\.5rem', _sem_comentarios(texto)) is not None
 
 
+def _todos_os_blocos(texto, condicao):
+    """Conteúdo de todo `@media <condicao> { ... }` (um arquivo pode ter mais de um), na ordem em que aparecem."""
+    return [m.group(1) for m in re.finditer(rf'@media\s*{re.escape(condicao)}\s*\{{((?:[^{{}}]*\{{[^{{}}]*\}})*)\s*\}}', _sem_comentarios(texto))]
+
+
+def _vem_depois_da_base(texto, seletor):
+    """A regra de tela estreita do seletor vem depois da regra base dele: com a mesma especificidade, a última ganha."""
+    limpo = _sem_comentarios(texto)
+    base = limpo.find(seletor + ' {')
+    for m in re.finditer(r'@media\s*\(max-width: 48rem\)\s*\{((?:[^{}]*\{[^{}]*\})*)\s*\}', limpo):
+        if seletor + ' {' in m.group(1):
+            return base >= 0 and m.start() > base
+    return False
+
+
 def _sem_sobreposicao_estreita(texto):
-    """Em tela estreita: camadas na base (40%), ficha abaixo do seletor de fundo e zoom acima do painel."""
-    estreita = _bloco(texto, '(max-width: 48rem)') or ''
+    """Em tela estreita (spec 012, R22 e linha 140): camadas na base com 45% da altura, ficha abaixo do seletor de fundo e o grupo
+    de controles (coordenadas, posição e zoom) acima do painel."""
+    estreita = ''.join(_todos_os_blocos(texto, '(max-width: 48rem)'))
     return (
-        'max-height: 40%' in (_corpo(estreita, '.ag-camadas') or '')
+        'max-height: 45%' in (_corpo(estreita, '.ag-camadas') or '')
         and 'bottom: 0' in (_corpo(estreita, '.ag-camadas') or '')
-        and 'top: calc(var(--espaco-12) + var(--espaco-3))' in (_corpo(estreita, '.ag-ficha-flutuante') or '')
-        and 'bottom: calc(40% + var(--espaco-3))' in (_corpo(estreita, '.ag-mapa-zoom') or '')
+        and 'top: 25%' in (_corpo(estreita, '.ag-ficha-flutuante') or '')
+        and 'bottom: 0' in (_corpo(estreita, '.ag-ficha-flutuante') or '')
+        and 'overflow-y: auto' in (_corpo(estreita, '.ag-ficha-flutuante') or '')
+        and 'bottom: calc(45% + var(--espaco-3))' in (_corpo(estreita, '.ag-mapa-controles') or '')
+        and _vem_depois_da_base(texto, '.ag-mapa-controles')
     )
 
 
@@ -215,6 +235,28 @@ def test_link_de_atalho_e_alvo_de_24_px_e_44_abaixo_de_64rem():
 def test_mapa_sem_sobreposicao_em_tela_estreita():
     assert _sem_sobreposicao_estreita(PROPRIO.read_text(encoding='utf-8'))
     assert not _sem_sobreposicao_estreita('@media (max-width: 48rem) { .ag-camadas { bottom: 0; } }')
+    # Caso negativo da ordem: regra de tela estreita antes da base perde para a base e reprova.
+    assert not _vem_depois_da_base('@media (max-width: 48rem) { .ag-mapa-controles { bottom: 0; } } .ag-mapa-controles { bottom: 1px; }', '.ag-mapa-controles')
+    assert _vem_depois_da_base('.ag-mapa-controles { bottom: 1px; } @media (max-width: 48rem) { .ag-mapa-controles { bottom: 0; } }', '.ag-mapa-controles')
+
+
+def test_painel_em_tela_estreita_cabe_a_primeira_camada_e_a_atribuicao_sai_dele():
+    # Painel de 45%: topo e cabeçalho de grupo mais justos, para a primeira camada caber (spec 012, R22). Em tela estreita a atribuição do
+    # MapLibre vai para o topo, fora do painel e acima da folha. Caso negativo: sem essas regras a atribuição fica sob o painel e toca o
+    # botão "Descer" (medido em 320×568). A legenda rolar junto com a lista é conferida no navegador (`navegador/mapa.spec.js`).
+    texto = _sem_comentarios(PROPRIO.read_text(encoding='utf-8'))
+    estreita = ''.join(_todos_os_blocos(texto, '(max-width: 48rem)'))
+    assert '.ag-camadas-topo { padding-block: var(--espaco-2); }' in estreita
+    assert '.ag-camadas-lista > .ag-camadas-grupo { margin: 0; padding-top: var(--espaco-2); }' in estreita
+    assert '.regiao-mapa .maplibregl-ctrl-bottom-right { top: var(--espaco-16); bottom: auto; }' in estreita
+
+
+def test_ficha_encolhe_ate_a_folga_do_painel_e_nao_cobre_as_camadas():
+    # R11: painel (300 px + margem 16), seletor do topo e ficha não se sobrepõem; a ficha desce do seletor e para acima da faixa de controles. Caso negativo: sem a regra, a ficha de 360 px cobre.
+    texto = PROPRIO.read_text(encoding='utf-8')
+    assert re.search(r'@media \(min-width: 48\.0625rem\) \{ \.ag-ficha-flutuante \{ top: calc\(var\(--espaco-4\) \+ 44px\); width: min\(var\(--largura-painel\), calc\(100% - 352px\)\); max-height: calc\(100% - 144px\); \} \}', _sem_comentarios(texto))
+    assert re.search(r'@media \(min-width: 48\.0625rem\) \{ \.ag-camadas \{[^}]*\} \.ag-mapa-fundo-seletor \{ left: calc', _sem_comentarios(texto))
+    assert not re.search(r'@media \(min-width: 48\.0625rem\) \{ \.ag-ficha-flutuante', _sem_comentarios('.ag-ficha-flutuante { width: 360px; }'))
 
 
 def test_pacote_zera_movimento_com_reduced_motion():
@@ -224,3 +266,12 @@ def test_pacote_zera_movimento_com_reduced_motion():
 
     assert zera((AGRION / 'styles' / 'base.css').read_text(encoding='utf-8'))
     assert not zera('.x { transition: all 1s; }')
+
+
+def test_seta_da_arvore_so_gira_com_movimento_permitido():
+    # telas.md §4 (Divisão): a seta gira com transição só em no-preference; o transition do pacote (componentes.css) é zerado aqui.
+    texto = PROPRIO.read_text(encoding='utf-8')
+    assert 'transition-property: none' in (_corpo(texto, '.ag-arvore-seta') or '')
+    blocos = [m.group(0) for m in re.finditer(PREFERENCIA, texto)]
+    assert any('.ag-arvore-seta' in bloco and 'transition: transform' in bloco for bloco in blocos)
+    assert _violacoes_de_estilo('.ag-arvore-seta { transition: transform 1s; }') == ['movimento fora de no-preference']  # negativo

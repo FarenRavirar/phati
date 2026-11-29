@@ -324,9 +324,10 @@ def ler_geometria(envio, limite):
     return {
         'type': 'FeatureCollection',  # GeoJSON: a chave é `type`, como o `validarColecao` do mapa.js espera
         'features': [
-            # Contrato do `mapa.js` (`validarColecao`): `camada_id` e `cor` strings, e todo campo da ficha string. O envio não tem
+            # Contrato do `mapa.js` (`validarColecao`): `camada_id`, `cor` e `grupo` strings, e todo campo da ficha string. O envio não tem
+            # tema (grupo do painel) ainda: vai "Sem informação". O envio não tem
             # fonte, data, situação nem origem: vai "Sem informação" (ausente, nunca zero), como na ficha das camadas publicadas.
-            {'type': 'Feature', 'properties': {**FICHA_DA_PREVIA, 'indice': indice, 'camada_id': str(envio.publico_id), 'cor': COR_DA_PREVIA},
+            {'type': 'Feature', 'properties': {**FICHA_DA_PREVIA, 'indice': indice, 'camada_id': str(envio.publico_id), 'cor': COR_DA_PREVIA, 'grupo': SEM_INFORMACAO},
              'geometry': json.loads(feicao.geometria.transform(4326, clone=True).json)}
             for indice, feicao in enumerate(feicoes[:limite], start=1)
         ],

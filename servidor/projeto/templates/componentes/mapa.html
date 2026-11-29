@@ -1,18 +1,45 @@
-{% load static %}{% comment %}Mapa de teste de layout (004). Só entra na página com a flag ligada (`mapa_ativo`). O MapLibre vem embutido, sem CDN; `mapa.js` o carrega como módulo, esconde o aviso de falha (que nasce visível) e marca `data-mapa-pronto` quando o mapa abre. Os `<template>` são os modelos de estado e de ficha: o JavaScript só os clona e troca o texto por `textContent`.{% endcomment %}<section class="regiao regiao-mapa" aria-labelledby="regiao-mapa-titulo">
-<h2 class="regiao-titulo" id="regiao-mapa-titulo">Mapa</h2>
-<p class="mapa-ferramentas"><button type="button" class="ag-botao" data-variante="secundario" data-tamanho="md" data-recentralizar disabled>Centralizar na minha posição</button>{% if chave_google %} <button type="button" class="ag-botao" data-variante="secundario" data-tamanho="md" data-satelite disabled>Ativar satélite</button>{% endif %}</p>
+{% load static %}{% comment %}Mapa de teste de layout (004, spec 012 R22). Só entra na página com a flag ligada (`mapa_ativo`). O MapLibre vem embutido, sem CDN; `mapa.js` o carrega como módulo, esconde o aviso de falha (que nasce visível) e marca `data-mapa-pronto` quando o mapa abre. Painel de camadas (PainelCamadas) e ficha (Ficha) são os componentes da casca; o flutuante de consulta e ficha nasce oculto. Os `<template>` são os modelos de estado, de ficha e dos ícones de olho: o JavaScript só os clona e troca o texto por `textContent`.{% endcomment %}<section class="regiao regiao-mapa" aria-labelledby="regiao-mapa-titulo">
+<h2 class="so-leitor" id="regiao-mapa-titulo">Mapa</h2>
+<div class="ag-mapa-quadro">
+{% if chave_google %}<div class="ag-mapa-flutuante ag-mapa-fundo-seletor">{% include "componentes/segmentado.html" with opcoes=opcoes_fundo valor="base" rotulo="Fundo do mapa" only %}</div>{% endif %}
 <div data-mapa-mensagem hidden>{% include "componentes/aviso.html" with tipo="erro" texto="" only %}</div>
 {% if chave_google or pacote %}<div data-mapa-fundo-aviso hidden>{% include "componentes/aviso.html" with tipo="aviso" texto="" only %}</div>{% endif %}
-<section class="mapa" data-mapa data-camadas-url="{% if camadas_url %}{{ camadas_url }}{% else %}{% url 'mapa_camadas' empresa_id=empresa.pk fazenda_id=fazenda.pk %}{% endif %}" data-camadas-tempo-limite="15000"{% if chave_google %} data-fundo-online-chave="{{ chave_google }}" data-fundo-online-modulo="{% static 'projeto/fundo-google.js' %}"{% endif %}{% if pacote %} data-pacote-fundo="{{ pacote.fundo }}" data-pacote-atribuicao="{{ pacote.atribuicao }}"{% if pacote.ortofoto %} data-pacote-ortofoto="{{ pacote.ortofoto }}" data-pacote-ortofoto-data="{{ pacote.ortofoto_capturada_em }}" data-pacote-ortofoto-atribuicao="{{ pacote.ortofoto_atribuicao }}"{% endif %} data-pacote-estilo="{% static 'projeto/estilo_base.json' %}"{% endif %} aria-label="Mapa de teste de layout"></section>
+<section class="mapa" data-mapa data-camadas-url="{% if camadas_url %}{{ camadas_url }}{% else %}{% url 'mapa_camadas' empresa_id=empresa.pk fazenda_id=fazenda.pk %}{% endif %}" data-camadas-tempo-limite="15000"{% if chave_google %} data-fundo-online-chave="{{ chave_google }}" data-fundo-online-modulo="{% static 'projeto/fundo-google.js' %}"{% endif %}{% if pacote %} data-pacote-fundo="{{ pacote.fundo }}" data-pacote-atribuicao="{{ pacote.atribuicao }}"{% if pacote.ortofoto %} data-pacote-ortofoto="{{ pacote.ortofoto }}" data-pacote-ortofoto-data="{{ pacote.ortofoto_capturada_em }}" data-pacote-ortofoto-atribuicao="{{ pacote.ortofoto_atribuicao }}"{% endif %} data-pacote-estilo="{% static 'projeto/estilo_base.json' %}"{% endif %} aria-label="Mapa da fazenda"></section>
+{% include "componentes/painel_camadas.html" with grupos=None only %}
+<button type="button" class="ag-botao ag-mapa-flutuante ag-mapa-reabrir" data-variante="secundario" data-tamanho="md" data-reabrir-camadas hidden>{% icone "layers" %}Camadas</button>
+<div class="ag-mapa-controles">
+<span class="ag-mapa-coordenadas" data-coordenadas></span>
+<button type="button" class="ag-botao" data-variante="secundario" data-tamanho="md" data-recentralizar disabled>Centralizar na minha posição</button>
+<div class="ag-mapa-flutuante ag-mapa-zoom">
+<button type="button" class="ag-botao ag-mapa-zoom-botao" data-variante="secundario" data-tamanho="md" data-zoom="mais" aria-label="Aproximar">{% icone "plus" %}</button>
+<button type="button" class="ag-botao ag-mapa-zoom-botao" data-variante="secundario" data-tamanho="md" data-zoom="menos" aria-label="Afastar">{% icone "minus" %}</button>
+<button type="button" class="ag-botao ag-mapa-zoom-botao" data-variante="secundario" data-tamanho="md" data-zoom="enquadrar" aria-label="Enquadrar a fazenda">{% icone "scan" %}</button>
+</div>
+</div>
+<aside class="ag-mapa-flutuante ag-ficha-flutuante" aria-label="Consulta e ficha técnica" data-ficha-flutuante hidden>
+<div class="ag-ficha-flutuante-topo">
+<div class="ag-ficha-flutuante-texto"><span class="ag-ficha-pai" data-ficha-pai></span><h2 class="ag-ficha-nome" data-ficha-nome></h2><span class="ag-selo" data-tom="neutro" data-ficha-selo><span class="ag-selo-ponto" aria-hidden="true"></span><span data-ficha-situacao></span></span></div>
+<button type="button" class="ag-botao" data-variante="fantasma" data-tamanho="sm" data-fechar-ficha><span class="so-leitor">Fechar ficha</span>{% icone "x" tamanho=16 %}</button>
+</div>
+<div class="ag-ficha-flutuante-corpo">
+<div data-estado-de="consulta" aria-live="polite">{% include "componentes/vazio.html" with texto="Escolha um ponto no mapa para consultar." only %}</div>
+<div data-conteudo-de="consulta"></div>
+<div data-estado-de="ficha" aria-live="polite">{% include "componentes/vazio.html" with texto="A ficha, as fontes e as ressalvas aparecem aqui." only %}</div>
+<div data-conteudo-de="ficha"></div>
+</div>
+</aside>
+<div data-mapa-aviso>{% include "componentes/aviso.html" with tipo="aviso" texto="Não foi possível abrir o mapa neste navegador." only %}</div>
+</div>
 {% if pacote %}<p class="mapa-atribuicao" data-atribuicao-aberta hidden></p>{% endif %}
 {% if pacote.ortofoto %}<p class="mapa-atribuicao" data-atribuicao-ortofoto hidden></p>{% endif %}
 {% if chave_google %}<p class="mapa-atribuicao" data-mapa-atribuicao hidden><img class="mapa-logo-google" data-atribuicao-logo src="{% static 'projeto/google-maps-logo.svg' %}" alt="Google Maps" width="98" height="18"> <span data-atribuicao-marca>Google Maps</span> <span data-atribuicao-dados></span></p>{% endif %}
 <output class="ag-ajuda" data-mapa-truncado hidden></output>
-<div data-mapa-aviso>{% include "componentes/aviso.html" with tipo="aviso" texto="Não foi possível abrir o mapa neste navegador." only %}</div>
 <template data-modelo="vazio">{% include "componentes/vazio.html" with texto="" only %}</template>
 <template data-modelo="sem_informacao">{% include "componentes/vazio.html" with texto="Sem informação." only %}</template>
 <template data-modelo="carregando"><output class="regiao-carregando">Carregando…</output></template>
 <template data-modelo="erro">{% include "componentes/aviso.html" with tipo="erro" texto="" only %}</template>
 <template data-modelo="sem_permissao">{% include "componentes/aviso.html" with tipo="info" texto="Você não tem permissão para ver esta região." only %}</template>
 <template data-modelo="ficha">{% include "componentes/ficha.html" with ficha=None %}</template>
+<template data-icone="eye">{% icone "eye" tamanho=16 %}</template>
+<template data-icone="eye-off">{% icone "eye-off" tamanho=16 %}</template>
 </section>

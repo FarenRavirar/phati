@@ -152,6 +152,8 @@ def test_geometria_feliz_devolve_feicoes_em_4326_com_total_e_sem_truncado(camada
         for campo in CAMPOS:
             assert isinstance(feicao['properties'][campo], str), campo
         assert feicao['properties']['fonte'] == SEM_INFORMACAO
+    # Contrato do painel (`grupo`, spec 012 R22): texto em toda feição; a prévia não tem tema, então "Sem informação", nunca grupo inventado.
+    assert all(f['properties']['grupo'] == SEM_INFORMACAO for f in corpo['features'])
     assert corpo['features'][0]['geometry']['type'] == 'Point'
     assert corpo['features'][0]['geometry']['coordinates'] == pytest.approx([-48.3, -10.7], abs=1e-4)
 
@@ -476,3 +478,26 @@ def test_no_arquivado_com_ver_continua_lendo_as_proprias_feicoes(camadas, mundo,
     resposta = _ler(leitor, f'camadas/{camada.publico_id}/versoes/1/feicoes')
     assert resposta.status_code == 200
     assert [i['valores']['no'] for i in resposta.json()['itens']] == ['G1']
+
+
+def test_camada_sem_feicao_no_alcance_e_404_igual_a_inexistente_e_a_alcancada_segue_200(camadas, mundo, cenario, fabrica_pessoa, conceder_direto):
+    # Regra única (catalogo/alcance.py): quem tem `ver` só no G1 não vê a camada que tem feição só na G2. Antes, a rota
+    # respondia 200 com lista vazia; agora é 404 igual ao de camada inexistente (R11). A camada com feição no G1 segue 200.
+    from django.contrib.gis.geos import GEOSGeometry  # noqa: PLC0415 (import local: só este teste usa geometria)
+
+    camada_do_g1 = _camada_com_feicoes_por_no(mundo, cenario)
+    so_g2 = Camada.objects.create(estudo=mundo.estudo, empresa=cenario.x, fazenda=cenario.f1, nome='So G2')
+    versao = VersaoCamada.objects.create(camada=so_g2, empresa=cenario.x, fazenda=cenario.f1, numero=1, sistema_original='WGS 84',
+                                         origem='Sintético', enviada_por=mundo.operador)
+    quadrado = 'POLYGON((-48.3 -10.7, -48.29 -10.7, -48.29 -10.69, -48.3 -10.69, -48.3 -10.7))'
+    Feicao.objects.create(versao=versao, empresa=cenario.x, fazenda=cenario.f1, sub_area=cenario.g2,
+                          geometria=GEOSGeometry(quadrado, srid=4674), valores={})
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Ver no G1 (alcance)', base='usuario')
+    CargoPermissao.objects.create(cargo=cargo, permissao_id='ver')
+    so_g1 = fabrica_pessoa('So G1 (alcance)')
+    conceder_direto(so_g1, cargo, cenario.g1)
+    de_fora = _ler(so_g1, f'camadas/{so_g2.publico_id}/versoes/1/feicoes')
+    inexistente = _ler(so_g1, f'camadas/{uuid4()}/versoes/1/feicoes')
+    assert de_fora.status_code == inexistente.status_code == 404  # negativo: a camada da G2 não existe para quem só vê o G1
+    assert de_fora.json() == inexistente.json() == NAO_ENCONTRADO
+    assert _ler(so_g1, f'camadas/{camada_do_g1.publico_id}/versoes/1/feicoes').status_code == 200  # positivo: tem feição no G1

@@ -1,0 +1,4 @@
+{% comment %}Mais ações (telas.md §4). Menu de links de gestão do cabeçalho da fazenda e da sub-área. Parâmetro acoes (lista de {rotulo, destino}); sem item, o menu não aparece. Chamar com `only`.{% endcomment %}{% if acoes %}<details class="ag-mais-acoes">
+<summary class="ag-botao" data-variante="secundario" data-tamanho="md" aria-label="Mais ações" title="Mais ações">{% icone "ellipsis" %}</summary>
+<ul class="ag-mais-acoes-lista">{% for acao in acoes %}<li><a href="{{ acao.destino }}">{{ acao.rotulo }}</a></li>{% endfor %}</ul>
+</details>{% endif %}

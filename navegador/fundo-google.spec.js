@@ -3,7 +3,7 @@
 // chave sintética, e só com PHATI_PROVA_GOOGLE=1 (ver `playwright.config.js`). Nenhuma requisição chega ao Google: todo o
 // tráfego para `tile.googleapis.com` é atendido por um dublê de rede, e o teste confere que cada requisição foi atendida por ele.
 const { test, expect } = require('@playwright/test');
-const { dados, entrar, semRolagemHorizontal, acessivel } = require('./apoio.js');
+const { dados, entrar, semRolagemHorizontal, acessivel, tocar } = require('./apoio.js');
 
 const ORIGEM = 'https://tile.googleapis.com';
 const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
@@ -82,7 +82,7 @@ async function abrir(page) {
 // O satélite só carrega depois do clique (custo: cada tile é cobrado): espera o mapa pronto, clica e espera o fundo entrar.
 async function ativarSatelite(page) {
   await expect(page.locator('[data-mapa]')).toHaveAttribute('data-mapa-pronto', 'sim');
-  const botao = page.locator('[data-satelite]');
+  const botao = page.locator('[data-valor="satelite"]');
   await expect(botao).toBeEnabled();
   await botao.click();
 }
@@ -93,11 +93,11 @@ test('a prova roda com a flag do Google ligada no servidor', async ({ page }) =>
   await expect(page.locator('[data-mapa]'), 'suba o app com PHATI_MAPA_FUNDO_GOOGLE_ATIVO=1 e uma chave sintética').toHaveAttribute('data-fundo-online-chave', /.+/);
 });
 
-test('sem clicar em Ativar satélite, nada sai para o Google e a atribuição não aparece', async ({ page }) => {
+test('sem clicar em Satélite, nada sai para o Google e a atribuição não aparece', async ({ page }) => {
   const vistas = await dublarGoogle(page);
   const { googleVisto } = await abrir(page);
   await expect(page.locator('[data-mapa]')).toHaveAttribute('data-mapa-pronto', 'sim');
-  await expect(page.locator('[data-satelite]')).toBeEnabled();
+  await expect(page.locator('[data-valor="satelite"]')).toBeEnabled();
   await page.waitForTimeout(2000); // dá tempo de um pedido indevido aparecer
   expect(googleVisto, 'pedido ao Google sem a pessoa ligar o satélite').toEqual([]);
   expect(vistas.atendidas).toBe(0);
@@ -177,7 +177,7 @@ test('sessão recusada: o mapa fica de pé no fundo neutro e a página avisa', a
   const mapa = page.locator('[data-mapa]');
   await ativarSatelite(page);
   await expect(mapa).toHaveAttribute('data-fundo-online-erro', 'sim');
-  await expect(page.locator('[data-satelite]'), 'a pessoa pode tentar de novo').toBeEnabled();
+  await expect(page.locator('[data-valor="satelite"]'), 'a pessoa pode tentar de novo').toBeEnabled();
   await expect(mapa).toHaveAttribute('data-mapa-fundo', '#e8ecef');
   await expect(page.getByText('O fundo do mapa está indisponível. Mostrando o fundo neutro.')).toBeVisible();
 });
@@ -201,8 +201,8 @@ test('tile com 401 (sessão recusada): desliga o satélite, esquece a sessão gu
   await ativarSatelite(page);
   await expect(page.getByText('A sessão do satélite não vale mais. Ative o satélite de novo.')).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem('phati.fundo-google.sessao')), 'a sessão recusada ficou guardada').toBeNull();
-  await expect(page.locator('[data-satelite]')).toBeEnabled();
-  await expect(page.locator('[data-satelite]')).toHaveText('Ativar satélite');
+  await expect(page.locator('[data-valor="satelite"]')).toBeEnabled();
+  await expect(page.locator('[data-valor="satelite"]')).toHaveAttribute('aria-pressed', 'false');
   expect(await page.evaluate(() => document.querySelector('[data-mapa]').mapa.getSource('fundo-online')), 'o Google ficou no mapa').toBeUndefined();
   await expect(page.locator('[data-mapa-atribuicao]')).toBeHidden();
   await expect(page.locator('[data-mapa]')).toHaveAttribute('data-mapa-camadas', '3');
@@ -221,7 +221,7 @@ test('sem rede: o satélite se desliga inteiro, o fundo neutro fica sozinho e as
   await expect(mapa).not.toHaveAttribute('data-mapa-erro', /.*/); // tile mudo não marca o mapa como quebrado
   expect(await page.evaluate(() => { const m = document.querySelector('[data-mapa]').mapa; return [m.getSource('fundo-online'), m.getLayer('fundo-online-tiles')]; }), 'Google e neutro juntos').toEqual([undefined, undefined]);
   await expect(page.locator('[data-mapa-atribuicao]')).toBeHidden();
-  await expect(page.locator('[data-satelite]')).toBeEnabled();
+  await expect(page.locator('[data-valor="satelite"]')).toBeEnabled();
 });
 
 test('depois de desligar por falta de rede, o mesmo botão liga o satélite de novo, sem duplicar fonte nem camada', async ({ page }) => {
@@ -290,22 +290,24 @@ test('com pacote: o satélite tira o fundo da fazenda, a atribuição acompanha 
   expect(vistas.atendidas, 'o Google foi chamado sem a pessoa ligar').toBe(0);
   expect(await fundos(page)).toEqual({ proprio: true, online: false });
 
-  await page.locator('[data-satelite]').click();
+  await page.locator('[data-valor="satelite"]').click();
   await expect(mapa).toHaveAttribute('data-fundo-ativo', 'online');
   expect(await fundos(page), 'os dois fundos no estilo').toEqual({ proprio: false, online: true });
   await expect(osm).toBeHidden();
   await expect(googleAtribuicao).toBeVisible();
-  await expect(page.locator('[data-satelite]')).toHaveText('Voltar ao fundo da fazenda');
+  await expect(page.locator('[data-valor="satelite"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-valor="base"]')).toHaveAttribute('aria-pressed', 'false');
   await expect(mapa).toHaveAttribute('data-mapa-camadas', '3');
 
   for (let volta = 0; volta < 2; volta += 1) { // escolha manual nos dois sentidos, repetida
-    await page.locator('[data-satelite]').click(); // volta ao fundo da fazenda
+    await page.locator('[data-valor="base"]').click(); // volta ao fundo da fazenda pela opção de base do segmentado
     await expect(mapa).toHaveAttribute('data-fundo-ativo', 'proprio');
     expect(await fundos(page)).toEqual({ proprio: true, online: false });
     await expect(osm).toBeVisible();
     await expect(googleAtribuicao).toBeHidden();
-    await expect(page.locator('[data-satelite]')).toHaveText('Ativar satélite');
-    await page.locator('[data-satelite]').click(); // liga de novo
+    await expect(page.locator('[data-valor="satelite"]')).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('[data-valor="base"]')).toHaveAttribute('aria-pressed', 'true');
+    await page.locator('[data-valor="satelite"]').click(); // liga de novo
     await expect(mapa).toHaveAttribute('data-fundo-ativo', 'online');
     expect(await fundos(page)).toEqual({ proprio: false, online: true });
   }
@@ -316,11 +318,11 @@ test('com pacote: o satélite tira o fundo da fazenda, a atribuição acompanha 
 test('com pacote: sessão recusada deixa o fundo da fazenda de pé, com aviso', async ({ page }) => {
   await dublarGoogle(page, { recusarSessao: true });
   const mapa = await abrirComPacote(page);
-  await page.locator('[data-satelite]').click();
+  await page.locator('[data-valor="satelite"]').click();
   await expect(page.getByText(`O fundo do mapa está indisponível. Mostrando o ${FUNDO_DA_FAZENDA}.`)).toBeVisible();
   await expect(mapa).toHaveAttribute('data-fundo-ativo', 'proprio');
   expect(await fundos(page)).toEqual({ proprio: true, online: false });
-  await expect(page.locator('[data-satelite]')).toBeEnabled();
+  await expect(page.locator('[data-valor="satelite"]')).toBeEnabled();
   expect(await juntos(page)).toBe(0);
 });
 
@@ -329,19 +331,16 @@ test('com pacote: sem rede o satélite cai para o fundo da fazenda sem recarrega
   let falhar = false;
   await page.route(`${ORIGEM}/v1/2dtiles/**`, (rota) => (falhar ? rota.abort() : rota.fallback()));
   const mapa = await abrirComPacote(page);
-  await page.locator('[data-satelite]').click();
+  await page.locator('[data-valor="satelite"]').click();
   await expect(mapa).toHaveAttribute('data-fundo-ativo', 'online');
   // Consulta feita com o satélite ligado: a ficha já carregada continua na tela quando o fundo muda.
-  await page.evaluate(() => document.querySelector('[data-mapa]').mapa.jumpTo({ center: [-48.30, -10.75], zoom: 12 }));
+  // O painel de camadas cobre a esquerda do mapa: o centro da vista fica à direita dele (spec 012, R22).
+  // Acima de 48 rem o painel fica à esquerda; abaixo, o painel vai à base (o recuo é o do fundo.spec.js).
+  const largura = page.viewportSize()?.width ?? 1280;
+  const recuo = largura > 768 ? { left: 336 } : { bottom: 250 };
+  await page.evaluate((r) => document.querySelector('[data-mapa]').mapa.jumpTo({ center: [-48.30, -10.75], zoom: 12, padding: { top: 0, right: 0, bottom: 0, left: 0, ...r } }), recuo);
   await page.waitForFunction(() => { const m = document.querySelector('[data-mapa]').mapa; return m.loaded() && !m.isMoving(); });
-  await page.locator('[data-mapa]').scrollIntoViewIfNeeded(); // rola antes de projetar o ponto: a posição na tela muda com a rolagem
-  const alvo = await page.evaluate(() => {
-    const e = document.querySelector('[data-mapa]');
-    const p = e.mapa.project([-48.30, -10.75]);
-    const c = e.getBoundingClientRect();
-    return { x: c.left + p.x, y: c.top + p.y };
-  });
-  await page.mouse.click(alvo.x, alvo.y);
+  await tocar(page, [-48.30, -10.75]); // o helper rola o mapa para baixo do topo antes de projetar o ponto
   await expect(page.locator('[data-lista-consulta] li button').first()).toBeVisible();
   falhar = true;
   await page.evaluate(() => document.querySelector('[data-mapa]').mapa.jumpTo({ zoom: 15 })); // tiles novos, todos recusados
@@ -363,7 +362,7 @@ test('com pacote: erro de cota do Google (429) no tile troca para o fundo da faz
   await page.route(`${ORIGEM}/v1/2dtiles/**`, (rota) => { respostas429 += 1; return rota.fulfill({ status: 429, headers: CORS, json: { error: { status: 'RESOURCE_EXHAUSTED' } } }); });
   const mapa = await abrirComPacote(page);
   await page.evaluate(() => { window.__marca = 'sem-recarregar'; });
-  await page.locator('[data-satelite]').click();
+  await page.locator('[data-valor="satelite"]').click();
   // Sem isto o teste passaria com o clique sem efeito: o fundo próprio já é o estado antes do clique.
   await expect.poll(() => respostas429, 'nenhum tile do Google foi pedido').toBeGreaterThan(0);
   await expect(page.getByText(`o mapa voltou ao ${FUNDO_DA_FAZENDA}.`, { exact: false })).toBeVisible();
@@ -372,15 +371,15 @@ test('com pacote: erro de cota do Google (429) no tile troca para o fundo da faz
   expect(await fundos(page)).toEqual({ proprio: true, online: false });
   expect(await page.evaluate(() => window.__marca), 'a página recarregou').toBe('sem-recarregar');
   await expect(mapa).toHaveAttribute('data-mapa-camadas', '3');
-  await expect(page.locator('[data-satelite]')).toBeEnabled();
+  await expect(page.locator('[data-valor="satelite"]')).toBeEnabled();
   expect(await juntos(page)).toBe(0);
 });
 
 test('com pacote: a ortofoto ligada fica por cima do satélite, como camada', async ({ page }) => {
   await dublarGoogle(page);
   const mapa = await abrirComPacote(page);
-  await page.locator('[data-camada="camada-ortofoto"]').getByRole('checkbox').check();
-  await page.locator('[data-satelite]').click();
+  await page.locator('[data-camada="camada-ortofoto"]').getByRole('button', { name: /^Mostrar Ortofoto/ }).click();
+  await page.locator('[data-valor="satelite"]').click();
   await expect(mapa).toHaveAttribute('data-fundo-ativo', 'online');
   await expect(page.locator('[data-atribuicao-ortofoto]'), 'crédito da ortofoto sumiu com o satélite').toBeVisible();
   const ordem = await page.evaluate(() => {

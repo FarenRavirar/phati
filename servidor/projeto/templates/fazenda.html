@@ -2,26 +2,37 @@
 {% load static %}
 {% block titulo %}{{ fazenda.nome }}{% endblock %}
 {% block conteudo %}
-{% include "componentes/cabecalho_pagina.html" with titulo=fazenda.nome %}
-{% if fazenda.arquivada_em %}{% include "componentes/aviso.html" with tipo="aviso" texto="Esta fazenda está arquivada: só leitura." only %}{% endif %}
-{% include "componentes/acoes.html" with acoes=acoes %}
-<h2>Divisão da fazenda</h2>
-{% if arvore %}{% include "componentes/arvore.html" with nos=arvore %}{% else %}{% include "componentes/vazio.html" with texto="Sem sub-áreas cadastradas." acao_rotulo=cadastrar.rotulo acao_destino=cadastrar.destino only %}{% endif %}
-{% if arquivadas %}<h2>Arquivadas</h2>
-<ul class="lista-arquivadas">
-{% for item in arquivadas %}<li><a href="{{ item.consulta }}">{{ item.nome }}</a>{% if item.destino %} <a class="ag-botao" data-variante="secundario" data-tamanho="md" href="{{ item.destino }}">Desarquivar</a>{% endif %}</li>
-{% endfor %}</ul>{% endif %}
-<div class="regioes">
-{% if mapa_ativo %}{% include "componentes/mapa.html" %}{% else %}{% include "componentes/regiao.html" with id="mapa" titulo="Mapa" estado="vazio" texto="O mapa aparece quando a fazenda tiver camadas." %}{% endif %}
-{% if mapa_ativo %}{% include "componentes/regiao_dinamica.html" with id="camadas" titulo="Camadas" texto="Sem camadas ainda." %}
-{% include "componentes/regiao_dinamica.html" with id="consulta" titulo="Consulta" texto="Escolha um ponto no mapa para consultar." %}
-{% include "componentes/regiao_dinamica.html" with id="ficha" titulo="Ficha técnica" texto="A ficha, as fontes e as ressalvas aparecem aqui." %}
-{% else %}{% include "componentes/regiao.html" with id="camadas" titulo="Camadas" estado="vazio" texto="Sem camadas ainda." recolhivel=True %}
-{% include "componentes/regiao.html" with id="consulta" titulo="Consulta" estado="vazio" texto="Escolha um ponto no mapa para consultar." recolhivel=True %}
-{% include "componentes/regiao.html" with id="ficha" titulo="Ficha técnica" estado="vazio" texto="A ficha, as fontes e as ressalvas aparecem aqui." recolhivel=True %}
-{% endif %}
+<header class="ag-fazenda-cabecalho">
+<div class="ag-fazenda-cabecalho-linha">
+<div class="ag-fazenda-identidade">
+<div class="ag-fazenda-titulo"><h1>{{ fazenda.nome }}</h1>{% if fazenda.arquivada_em %}{% include "componentes/selo.html" with tom="neutro" texto="Arquivada" only %}{% else %}{% include "componentes/selo.html" with tom="sucesso" texto="Ativa" only %}{% endif %}</div>
+<p class="ag-fazenda-meta">{{ fazenda.municipio|default:"município sem dados" }} · {% if linha.area is None %}área sem dados{% else %}{{ linha.area }} ha{% endif %} · atualizado em {{ linha.atualizado|date:"d/m/Y" }}</p>
 </div>
+<div class="ag-fazenda-acoes">
+<button type="button" class="ag-botao" data-variante="secundario" data-tamanho="md" data-copiar-link hidden>{% icone "share-2" %}Compartilhar</button>
+{% if enviar_camada %}{% include "componentes/botao.html" with texto="Enviar camada" href=url_enviar icone="upload" only %}{% endif %}
+{% include "componentes/mais_acoes.html" with acoes=acoes only %}
+</div>
+</div>
+{% include "componentes/abas.html" with abas=abas atual=aba rotulo="Seções da fazenda" only %}
+</header>
+{% include "componentes/aviso.html" with tipo="sucesso" texto="Link copiado." id="link-copiado" oculto=True fechavel=True only %}
+{% include "componentes/aviso.html" with tipo="erro" texto="Não foi possível copiar o link." id="link-nao-copiado" oculto=True fechavel=True only %}
+{% if fazenda.arquivada_em %}{% include "componentes/aviso.html" with tipo="aviso" titulo="Fazenda arquivada" texto="Só leitura. Desarquive para editar." only %}{% endif %}
+{% if aba == 'divisao' %}
+<div class="ag-divisao">
+{% include "componentes/painel.html" with titulo="Divisão da fazenda" subtitulo=subtitulo_divisao acoes=acoes_divisao corpo="fazenda_divisao_corpo.html" %}
+{% include "componentes/painel.html" with titulo=area.nome|default:"Ficha técnica" acoes=acoes_ficha corpo="fazenda_ficha_corpo.html" %}
+</div>
+{% if arquivadas %}{% include "componentes/painel.html" with titulo="Arquivadas" acoes=None corpo="fazenda_arquivadas_corpo.html" %}{% endif %}
+{% elif aba == 'camadas' %}
+{% include "componentes/painel.html" with titulo="Camadas da fazenda" acoes=acoes_camadas corpo="fazenda_camadas_corpo.html" %}
+{% else %}
+<div class="regioes regioes-uma-coluna">
+{% if mapa_ativo %}{% include "componentes/mapa.html" %}{% else %}<section class="regiao regiao-mapa" aria-labelledby="regiao-mapa-titulo"><h2 class="so-leitor" id="regiao-mapa-titulo">Mapa</h2>{% include "componentes/vazio.html" with titulo="Mapa indisponível" texto="O mapa aparece quando a fazenda tiver camadas." only %}</section>{% endif %}
+</div>
+{% endif %}
 {% endblock %}
-{% block scripts %}{% if mapa_ativo %}<link rel="stylesheet" href="{% static 'projeto/terceiros/maplibre/maplibre-gl.css' %}" {% csp_nonce_attr %}>
+{% block scripts %}{% if mapa_ativo and aba == 'mapa' %}<link rel="stylesheet" href="{% static 'projeto/terceiros/maplibre/maplibre-gl.css' %}" {% csp_nonce_attr %}>
 {% if pacote %}<script src="{% static 'projeto/terceiros/pmtiles/pmtiles.js' %}" {% csp_nonce_attr %}></script>{% endif %}
 <script type="module" src="{% static 'projeto/mapa.js' %}" {% csp_nonce_attr %}></script>{% endif %}{% endblock %}

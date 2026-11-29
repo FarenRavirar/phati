@@ -7,6 +7,7 @@ from django.core.exceptions import PermissionDenied
 from django.core.paginator import Page, Paginator
 from django.db.models import Count, Exists, F, Max, OuterRef, Q
 
+from catalogo.alcance import alcance_de_feicoes, camadas_visiveis, filtro_de_alcance
 from catalogo.models import Feicao, VersaoCamada
 from permissao.pode import com_permissao, escopos_da_acao, pode
 from territorio.models import Empresa, Fazenda, SubArea
@@ -103,6 +104,50 @@ def area_da_fazenda(_fazenda):
     """Área (ha) da fazenda. Sem vigência ainda: `None` = "Sem dados", nunca 0.
     shortcut: área vem da revisão vigente quando a spec de vigência existir (spec 012, plan.md, Dados novos)."""
     return None
+
+
+@dataclass(frozen=True)
+class LinhaVersao:
+    camada: str
+    numero: int
+    feicoes: int
+    estado: str
+    enviada_em: datetime
+    enviada_por: str | None
+
+
+def camadas_no_alcance(pessoa, fazenda) -> int:
+    """Contador da aba Camadas (spec 012, R21): as camadas que `catalogo.alcance.camadas_visiveis` deixa a pessoa ler,
+    a mesma regra da API e da tabela. Zero é contagem real."""
+    with com_permissao(pessoa, 'ver'):
+        return camadas_visiveis(pessoa, fazenda).count()
+
+
+def versoes_da_fazenda(pessoa, fazenda) -> list[LinhaVersao]:
+    """Tabela da aba Camadas (spec 012, R23): cada versão das camadas visíveis, com as feições que a pessoa lê nela.
+    Duas consultas, sem consulta por linha. Zero é contagem real; quem enviou sem nome vira None ("Sem informação")."""
+    with com_permissao(pessoa, 'ver'):
+        alcance = alcance_de_feicoes(pessoa, fazenda)
+        versoes = list(
+            VersaoCamada.objects.filter(camada__in=camadas_visiveis(pessoa, fazenda))
+            .select_related('camada', 'enviada_por').order_by('camada__nome', 'camada_id', '-numero')
+        )
+        contagem = dict(
+            Feicao.objects.filter(versao__in=versoes).filter(filtro_de_alcance(alcance))
+            .order_by().values('versao_id').annotate(n=Count('pk')).values_list('versao_id', 'n')
+        )
+        return [
+            LinhaVersao(camada=v.camada.nome, numero=v.numero, feicoes=contagem.get(v.pk, 0), estado=v.estado,
+                        enviada_em=v.criada_em, enviada_por=v.enviada_por.nome or None)
+            for v in versoes
+        ]
+
+
+def linha_da_fazenda(pessoa, fazenda) -> 'LinhaFazenda':  # a classe fica abaixo, no módulo
+    """Linha de uma fazenda que a pessoa vê (área, talhões e última atualização), a mesma da listagem."""
+    escopos = escopos_da_acao(pessoa, 'ver')
+    with com_permissao(pessoa, 'ver'):
+        return _linhas(escopos, [fazenda])[0]
 
 
 def _texto_da_busca(bruto):

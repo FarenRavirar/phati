@@ -2,8 +2,10 @@
 
 import copy
 import json
+import re
 from decimal import Decimal
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -94,3 +96,41 @@ def test_geojson_nao_altera_o_dado_original_entre_chamadas():
     sintetico.geojson()
     assert sintetico.camadas() == antes
     assert sintetico.DATA == date(2026, 1, 15)
+
+
+# Paleta da web (spec 012, Q25, T6.2a): a cor de camada da web vem de `--camada-*`; o nome da API e do aplicativo não muda.
+ESTATICOS = Path(__file__).resolve().parent.parent / 'static' / 'projeto'
+
+
+def _cores_da_web():
+    return dict(re.findall(r'(--cor-camada-provisoria-\d+):\s*([^;]+);', (ESTATICOS / 'camadas.css').read_text(encoding='utf-8')))
+
+
+def test_cada_nome_de_cor_da_api_aponta_para_a_paleta_do_produto():
+    paleta = set(re.findall(r'(--camada-\d+):', (ESTATICOS / 'agrion' / 'tokens' / 'colors.css').read_text(encoding='utf-8')))
+    assert _cores_da_web() == {f'--cor-camada-provisoria-{n}': f'var(--camada-{n})' for n in range(1, 5)}
+    assert {f'--camada-{n}' for n in range(1, 5)} <= paleta
+
+
+def test_contrato_do_aplicativo_mantem_os_nomes_de_cor_da_api():
+    nomes = {feicao['properties']['cor'] for feicao in sintetico.geojson()['features']}
+    assert nomes == {'--cor-camada-provisoria-1', '--cor-camada-provisoria-2', '--cor-camada-provisoria-3'}
+    assert nomes <= set(_cores_da_web())  # negativo: nome que a web não declara não ganha cor
+
+
+def test_nome_fora_da_paleta_nao_ganha_cor_na_web():
+    assert '--cor-camada-provisoria-9' not in _cores_da_web()
+
+
+
+
+# Grupo do painel (spec 012, R22, item 124): texto por feição, vindo do dado da camada. "Divisão" só para a camada com
+# `coluna_no`; as outras levam o `tema`. Campo novo e só de acréscimo ao contrato, que o aplicativo lê.
+def test_grupo_do_painel_vem_do_dado_da_camada():
+    grupos = {f['properties']['camada_id']: f['properties']['grupo'] for f in sintetico.geojson()['features']}
+    assert grupos == {'camada-a': 'Divisão', 'camada-b': 'Infraestrutura', 'camada-c': 'Ambiental'}
+
+
+def test_grupo_e_texto_nunca_vazio_ou_nulo():
+    for feicao in sintetico.geojson()['features']:
+        assert isinstance(feicao['properties']['grupo'], str) and feicao['properties']['grupo']

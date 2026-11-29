@@ -1,0 +1,1 @@
+{% comment %}Corpo do painel "Dentro desta" da sub-área (telas.md §4 Sub-área): a árvore do que há dentro, ou o vazio.{% endcomment %}{% if arvore %}{% include "componentes/arvore.html" with nos=arvore only %}{% else %}{% include "componentes/vazio.html" with texto="Nada cadastrado dentro desta sub-área." only %}{% endif %}
