@@ -368,3 +368,26 @@ test('o selo da ficha leva o tom da situação do dado; situação fora da lista
   assert.equal(tomDaSituacao('__proto__'), 'neutro'); // hostil: nome de propriedade do objeto não vira tom
   assert.equal(tomDaSituacao('constructor'), 'neutro');
 });
+
+// Seleção de ponto (R22, telas §4 linha 136): a feição tocada ganha anel branco de 3,5 px também quando é Point/MultiPoint.
+test('a seleção tem anel de círculo para ponto e contorno de linha para polígono e linha, sem desenhar em dobro', async () => {
+  const { camadasDaSelecao } = await import('./mapa.js');
+  const [contorno, pontos] = camadasDaSelecao('#FFFFFF');
+  assert.deepEqual([contorno.id, contorno.type, contorno.source], ['selecao-contorno', 'line', 'selecao']);
+  assert.deepEqual(contorno.filter, ['!=', ['geometry-type'], 'Point']); // negativo: ponto não ganha contorno de linha
+  assert.deepEqual([pontos.id, pontos.type, pontos.source], ['selecao-pontos', 'circle', 'selecao']);
+  assert.deepEqual(pontos.filter, ['==', ['geometry-type'], 'Point']);
+  assert.equal(pontos.paint['circle-stroke-color'], '#FFFFFF');
+  assert.equal(pontos.paint['circle-stroke-width'], 3.5);
+  assert.equal(pontos.paint['circle-color'], 'rgba(0, 0, 0, 0)'); // o miolo não cobre o ponto
+});
+
+test('marcarSelecao põe a feição (linha, polígono ou ponto) na mesma fonte e limpa com nulo', async () => {
+  const { marcarSelecao, SELECAO } = await import('./mapa.js');
+  let dados;
+  const mapa = { getSource: (id) => { assert.equal(id, SELECAO.fonte); return { setData: (d) => { dados = d; } }; } };
+  marcarSelecao(mapa, { geometry: { type: 'Point', coordinates: [1, 2] } });
+  assert.deepEqual(dados.features[0].geometry, { type: 'Point', coordinates: [1, 2] });
+  marcarSelecao(mapa, null);
+  assert.deepEqual(dados, { type: 'FeatureCollection', features: [] }); // negativo: sem feição, nada fica desenhado
+});

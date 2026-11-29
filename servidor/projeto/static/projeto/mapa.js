@@ -461,9 +461,17 @@ function mostrarConsulta(itens, lngLat, aoEscolher) {
 // ---- Montagem -------------------------------------------------------------------------------------------------------
 
 // Seleção (R22): a feição da consulta ganha contorno branco de 3,5 px, em camada própria e sempre por cima das camadas.
-const SELECAO = { fonte: 'selecao', camada: 'selecao-contorno' };
-function marcarSelecao(mapa, feicao) {
+export const SELECAO = { fonte: 'selecao', camada: 'selecao-contorno', pontos: 'selecao-pontos' };
+export function marcarSelecao(mapa, feicao) {
   mapa.getSource(SELECAO.fonte).setData({ type: 'FeatureCollection', features: feicao ? [{ type: 'Feature', geometry: feicao.geometry, properties: {} }] : [] });
+}
+// Uma fonte, duas camadas: o contorno de linha desenha polígono e linha; o anel de círculo desenha ponto (Point e MultiPoint).
+// Cada uma filtra o próprio tipo, para a feição não sair em dobro.
+export function camadasDaSelecao(cor) {
+  return [
+    { id: SELECAO.camada, type: 'line', source: SELECAO.fonte, filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': cor, 'line-width': 3.5 } },
+    { id: SELECAO.pontos, type: 'circle', source: SELECAO.fonte, filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': 'rgba(0, 0, 0, 0)', 'circle-radius': 8, 'circle-stroke-color': cor, 'circle-stroke-width': 3.5 } },
+  ];
 }
 
 function desenharCamadas(mapa, colecao, estado, imagem) {
@@ -489,7 +497,7 @@ function desenharCamadas(mapa, colecao, estado, imagem) {
       mapa.on('mouseleave', clicavel, () => { mapa.getCanvas().style.cursor = ''; });
     }
   }
-  mapa.addLayer({ id: SELECAO.camada, type: 'line', source: SELECAO.fonte, paint: { 'line-color': estado.selecao, 'line-width': 3.5 } });
+  for (const camada of camadasDaSelecao(estado.selecao)) mapa.addLayer(camada);
 }
 
 function aplicar(mapa, estado, mudanca) {
@@ -512,6 +520,7 @@ function aplicar(mapa, estado, mudanca) {
     estado.ordem = moverNaOrdem(estado.ordem, id, mudanca.passo);
     for (const camada of ordemDeDesenho(estado.ordem)) mapa.moveLayer(camada);
     mapa.moveLayer(SELECAO.camada);
+    mapa.moveLayer(SELECAO.pontos);
   }
 }
 
