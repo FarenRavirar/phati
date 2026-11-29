@@ -129,12 +129,20 @@ export function moverNaOrdem(ordem, id, passo) {
 
 export const ligadasNaOrdem = (ordem, ligadas) => ordem.filter((id) => ligadas.has(id));
 
-// Consulta: o MapLibre pode devolver a mesma feição mais de uma vez (feição cortada entre tiles). Fica uma por `id`,
+// Identidade da feição: a camada mais o `id` (ou, sem `id` no GeoJSON, as propriedades ordenadas: o motor devolve o mesmo
+// conteúdo, mas não garante a ordem das chaves). Serve à deduplicação da consulta e a achar a feição inteira na coleção.
+const chaveDaFeicao = (f) => {
+  const p = f.properties;
+  const porId = f.id ?? JSON.stringify(Object.keys(p).sort().map((k) => [k, p[k]]));
+  return `${p.camada_id}\u0000${porId}`;
+};
+
+// Consulta: o MapLibre pode devolver a mesma feição mais de uma vez (feição cortada entre tiles). Fica uma por feição,
 // na ordem de desenho do próprio código (a do retorno do motor não é documentada, e no Android também não).
 export function ordenarConsulta(feicoes, ordem) {
   const vistos = new Set();
   const unicas = feicoes.filter((f) => {
-    const chave = f.id ?? JSON.stringify(f.properties);
+    const chave = chaveDaFeicao(f);
     if (vistos.has(chave) || !ordem.includes(f.properties.camada_id)) return false;
     vistos.add(chave);
     return true;
@@ -462,6 +470,11 @@ function mostrarConsulta(itens, lngLat, aoEscolher) {
 
 // Seleção (R22): a feição da consulta ganha contorno branco de 3,5 px, em camada própria e sempre por cima das camadas.
 export const SELECAO = { fonte: 'selecao', camada: 'selecao-contorno', pontos: 'selecao-pontos' };
+// A consulta devolve o fragmento que o tile cortou; a seleção desenha a feição inteira da coleção carregada. Sem achar, nada.
+export function feicaoDaColecao(colecao, consultada) {
+  const chave = chaveDaFeicao(consultada);
+  return colecao.features.find((f) => f.properties.camada_id === consultada.properties.camada_id && chaveDaFeicao(f) === chave);
+}
 export function marcarSelecao(mapa, feicao) {
   mapa.getSource(SELECAO.fonte).setData({ type: 'FeatureCollection', features: feicao ? [{ type: 'Feature', geometry: feicao.geometry, properties: {} }] : [] });
 }
@@ -624,8 +637,9 @@ function ligarCamadas(mapa, alvo, colecao, imagem) {
       ...(emLinhaOuPonto.length ? mapa.queryRenderedFeatures(caixa, { layers: emLinhaOuPonto }) : []),
     ];
     const consultadas = ordenarConsulta(achadas, ligadas);
-    mostrarConsulta(consultadas, e.lngLat, (feicao) => marcarSelecao(mapa, feicao));
-    marcarSelecao(mapa, consultadas[0]);
+    const selecionar = (consultada) => marcarSelecao(mapa, consultada && feicaoDaColecao(colecao, consultada));
+    mostrarConsulta(consultadas, e.lngLat, selecionar);
+    selecionar(consultadas[0]);
     // Abaixo de 48 rem a folha cobre a metade de baixo: o toque vai para o centro do topo à vista (25% da altura, decisão de 2026-11-29).
     if (estreita()) mapa.easeTo({ center: e.lngLat, padding: { bottom: Math.round(mapa.getContainer().clientHeight * 0.75) } });
   });

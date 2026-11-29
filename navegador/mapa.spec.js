@@ -241,7 +241,9 @@ test('escolher outra feição da consulta move o contorno de seleção para a fe
   await tocar(page, P1);
   const itens = itensDaConsulta(page);
   await expect(itens).toHaveCount(3);
-  const geometriaDo = (atributo) => noMapa(page, (m, nome) => JSON.stringify(m.querySourceFeatures('camadas').find((f) => f.properties.atributo === nome).geometry), atributo);
+  // A geometria esperada é a da coleção inteira do servidor: `querySourceFeatures` devolve o fragmento do tile (quantizado e cortado).
+  const colecao = await page.evaluate(async () => (await fetch(document.querySelector('[data-mapa]').dataset.camadasUrl)).json());
+  const geometriaDo = (atributo) => JSON.stringify(colecao.features.find((f) => f.properties.atributo === atributo).geometry);
   const geometriaA = await geometriaDo('Teor de argila');
   const geometriaB = await geometriaDo('Acidez do solo');
   expect(geometriaB, 'as duas feições precisam ter geometria diferente para o teste apontar a errada').not.toBe(geometriaA);

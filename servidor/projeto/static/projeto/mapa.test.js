@@ -391,3 +391,42 @@ test('marcarSelecao põe a feição (linha, polígono ou ponto) na mesma fonte e
   marcarSelecao(mapa, null);
   assert.deepEqual(dados, { type: 'FeatureCollection', features: [] }); // negativo: sem feição, nada fica desenhado
 });
+
+// Regressão (achado do review, mapa.js marcarSelecao): a consulta devolve o fragmento do tile; a seleção tem de desenhar a feição inteira.
+const fragmento = (id, camada_id, coordenadas, extra = {}) => ({ ...feicao(id, camada_id, extra), geometry: { type: 'Polygon', coordinates: [coordenadas] } });
+const INTEIRA = [[[0, 0], [10, 0], [10, 10], [0, 0]]];
+const CORTADA = [[[0, 0], [5, 0], [5, 5], [0, 0]]];
+
+test('a seleção acha a feição inteira na coleção pelo id e pela camada, nunca pelo fragmento do tile', async () => {
+  const { feicaoDaColecao } = await import('./mapa.js');
+  const colecao = { type: 'FeatureCollection', features: [{ ...feicao(1, 'a'), geometry: { type: 'Polygon', coordinates: INTEIRA } }, { ...feicao(1, 'b'), geometry: { type: 'Polygon', coordinates: CORTADA } }] };
+  const achada = feicaoDaColecao(colecao, fragmento(1, 'a', CORTADA));
+  assert.deepEqual(achada.geometry.coordinates, INTEIRA); // o id 1 existe em duas camadas: a da camada 'a' é a que vale
+  assert.deepEqual(feicaoDaColecao(colecao, fragmento(1, 'b', INTEIRA)).geometry.coordinates, CORTADA);
+  assert.equal(feicaoDaColecao(colecao, fragmento(9, 'a', CORTADA)), undefined); // negativo: id que não está na coleção
+  assert.equal(feicaoDaColecao(colecao, fragmento(1, 'z', CORTADA)), undefined); // negativo: camada que não está na coleção
+});
+
+test('sem id no GeoJSON, a feição é achada pelas propriedades, mesmo se o motor devolver as chaves em outra ordem', async () => {
+  const { feicaoDaColecao } = await import('./mapa.js');
+  const { id, ...semId } = feicao(1, 'a', { indice: 2 });
+  const colecao = { type: 'FeatureCollection', features: [{ ...semId, geometry: { type: 'Polygon', coordinates: INTEIRA } }] };
+  const { properties } = colecao.features[0];
+  const invertida = { ...Object.fromEntries(Object.entries(properties).reverse()) };
+  assert.deepEqual(feicaoDaColecao(colecao, { geometry: { type: 'Polygon', coordinates: CORTADA }, properties: invertida }).geometry.coordinates, INTEIRA);
+  assert.equal(feicaoDaColecao(colecao, { properties: { ...properties, indice: 3 } }), undefined); // negativo: outro índice é outra feição
+});
+
+test('a consulta não colapsa feições de camadas diferentes com o mesmo id, e colapsa o mesmo fragmento repetido', async () => {
+  const { ordenarConsulta } = await import('./mapa.js');
+  const achadas = [feicao(1, 'a'), feicao(1, 'b'), feicao(1, 'a')];
+  assert.deepEqual(ordenarConsulta(achadas, ['a', 'b']).map((f) => f.properties.camada_id), ['a', 'b']);
+});
+
+test('limpar a seleção com feição não encontrada deixa a fonte vazia, sem desenhar fragmento', async () => {
+  const { marcarSelecao, feicaoDaColecao, SELECAO } = await import('./mapa.js');
+  let dados;
+  const mapa = { getSource: (id) => { assert.equal(id, SELECAO.fonte); return { setData: (d) => { dados = d; } }; } };
+  marcarSelecao(mapa, feicaoDaColecao({ type: 'FeatureCollection', features: [] }, fragmento(1, 'a', CORTADA)));
+  assert.deepEqual(dados, { type: 'FeatureCollection', features: [] }); // negativo: nada da coleção, nada desenhado
+});

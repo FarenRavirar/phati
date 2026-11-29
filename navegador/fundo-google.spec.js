@@ -238,19 +238,28 @@ test('falha ao pôr o fundo no mapa (fora da rede): o satélite volta a ser clic
 });
 
 test('Base escolhida enquanto o satélite carrega: o satélite não entra depois, e o botão segue livre', async ({ page }) => {
-  // O dublê do módulo espera 1,5 s: a pessoa clica em Base antes de o fundo online chegar.
+  // Sem espera fixa: o teste segura a resposta do módulo até a pessoa clicar em Base, e só então a libera.
+  let chegouAoDublê;
+  const interceptado = new Promise((resolver) => { chegouAoDublê = resolver; });
+  let liberar;
+  const liberado = new Promise((resolver) => { liberar = resolver; });
   await page.route(/\/fundo-google\.js(\?.*)?$/, async (rota) => {
-    await new Promise((resolver) => setTimeout(resolver, 1500));
+    chegouAoDublê();
+    await liberado;
     return rota.fulfill({ status: 200, contentType: 'text/javascript', body: 'export async function criarFundo() { return { fontes: {}, camadas: [], aoCriarMapa() {} }; }' });
   });
   await abrir(page);
   const mapa = page.locator('[data-mapa]');
+  const satelite = page.locator('[data-valor="satelite"]');
   await expect(mapa).toHaveAttribute('data-mapa-pronto', 'sim');
-  await page.locator('[data-valor="satelite"]').click();
+  await satelite.click();
+  await interceptado; // o módulo do fundo foi pedido e está preso no dublê
+  await expect(satelite, 'o satélite não está carregando').toBeDisabled();
   await page.locator('[data-valor="base"]').click();
-  await expect(page.locator('[data-valor="satelite"]')).toBeEnabled();
+  liberar();
+  await expect(satelite, 'o carregamento não terminou').toBeEnabled(); // espera o fim do carregamento, não um tempo
   await expect(mapa).not.toHaveAttribute('data-mapa-satelite', 'sim'); // sem o atributo (nunca ligou) ou 'nao'
-  await expect(page.locator('[data-valor="satelite"]')).toHaveAttribute('aria-pressed', 'false');
+  await expect(satelite).toHaveAttribute('aria-pressed', 'false');
   expect(await page.evaluate(() => document.querySelector('[data-mapa]').mapa.getSource('fundo-online')), 'o Google não entrou no mapa').toBeUndefined();
 });
 
