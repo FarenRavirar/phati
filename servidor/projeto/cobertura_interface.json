@@ -86,6 +86,8 @@
     "territorio.listagem.exportar_fazendas": "Exportar fazendas em CSV — 012 R30 (rota GET /fazendas.csv; sem paginação, uma decisão de exportar por fazenda)",
     "territorio.listagem.pode_exportar_fazendas": "Botão Exportar da tela Fazendas — 012 R30; sem rota própria (a rota é GET /fazendas.csv, já listada)",
     "territorio.listagem.empresas_com_nova_fazenda": "Botão Nova fazenda e escolha de empresa da tela Fazendas — 012 R20 (Q17); sem rota própria (o formulário é fazenda_nova, por empresa)",
+    "territorio.listagem.fazendas_recentes": "Painel Fazendas do Início — 012 R19 e telas.md §2: as quatro mais atualizadas da empresa escolhida, sem arquivadas",
+    "territorio.indicadores.indicadores_do_escopo": "Indicadores do Início — 012 R19, Q9 e Q18: Área mapeada, Talhões, Camadas pendentes e Última ortofoto; ausente vira 'Sem dados' na tela, zero é número",
     "territorio.exportacao.neutralizar": "Sem tela: neutraliza célula que começa com fórmula no CSV — 012 R30",
     "territorio.exportacao.csv_das_fazendas": "Sem tela: texto do CSV de fazendas (Excel pt-BR, BOM, Sem dados) — 012 R30 (rota GET /fazendas.csv)",
     "territorio.exportacao.registrar_exportacao": "Sem tela: um evento de auditoria por empresa exportada, sem a busca — 012 R30 (rota GET /fazendas.csv)",
@@ -159,6 +161,8 @@
     "permissao.delegacao.criar_pessoa_e_conceder": "Sem tela: efeito interno de pessoas_convidar (CPF novo) — 003",
     "territorio.niveis.limpar_nivel": "Nomes dos níveis da divisão (campo em branco) — 003 R10; sem rota na API",
     "territorio.cadastro.nome_unico": "Sem tela: traduz a restrição de nome único entre irmãos ativos em `nome_duplicado` nas funções de criar, renomear e desarquivar — 003 R9",
+    "permissao.atividade.atividade_visivel": "Seção Atividade recente do painel Início — 012 R28 e T8.3 (lista de eventos por lugar e nível, sem CPF)",
+    "permissao.atividade.pode_ver_atividade": "Painel Atividade recente do Início — 012 Q8 e telas.md §2: some sem ver_atividade na empresa escolhida; mesma regra da leitura",
     "permissao.auditoria_leitura.consultar": "Lista da auditoria — 005 R6 (tela /auditoria/; a rota GET /api/v1/auditoria chama a mesma função)",
     "permissao.auditoria_leitura.pode_ver_auditoria": "Teste de acesso da página /auditoria/ — 005 R6 (usa o mesmo helper de consultar)",
     "permissao.auditoria_leitura.pessoas_citadas": "Opções dos selects Quem agiu e Pessoa afetada da tela /auditoria/ — 005 R6 (pessoas da atividade que quem lê vê, não do diretório)",
@@ -200,7 +204,8 @@
     "arquivar": "003 R11 (tela de confirmação e API); só a base Administrador",
     "desarquivar": "003 R11 (tela de confirmação, seção Arquivadas e API); só a base Administrador",
     "ver_auditoria": "005 R6 (tela /auditoria/ e GET /api/v1/auditoria; só o Administrador)",
-    "exportar_dados": "012 R30 e R34: rota GET /fazendas.csv (botão Exportar na tela Fazendas, em /empresas/ e /empresa/<id>/); não delegável (Q20); cargo Administrador e Curador de base"
+    "exportar_dados": "012 R30 e R34: rota GET /fazendas.csv (botão Exportar na tela Fazendas, em /empresas/ e /empresa/<id>/); não delegável (Q20); cargo Administrador e Curador de base",
+    "ver_atividade": "012 R28, R34 e T8.3: painel Início, seção Atividade recente (filtro `permissao.atividade.atividade_visivel`); não delegável (Q20); cargo Administrador e Curador de base"
   },
   "sem_acao": {}
 }

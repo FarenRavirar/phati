@@ -48,13 +48,13 @@ _TIPOS_SEM_NOME = {'Concessao': 'Acesso', 'Convite': 'Convite'}
 # não a nomeia. O alvo do convite fica só "Convite"; quem recusou aparece como "Pessoa convidada"; e os filtros por pessoa
 # não casam esses eventos, senão o filtro viraria uma pergunta "esta conta foi convidada?" (Greptile e Sourcery, PR #55).
 SEM_VINCULO = 'Pessoa convidada'
-_RECUSA = 'convite_recusado'
-_ACEITE = 'convite_aceito'
+RECUSA = 'convite_recusado'
+ACEITE = 'convite_aceito'
 # Colunas `detalhes` que apontam a pessoa afetada: `pessoa_id` (concessão, convite, titular novo) e `de` (titular que saiu).
 _PESSOA_DO_DETALHE = ('pessoa_id', 'de')
 # Convite sem vínculo: a pessoa convidada não aparece em filtro nem em select (R24 da 003). O aceite já tem vínculo, então fica.
-_CONVITE_SEM_VINCULO = Q(alvo_tipo='Convite') & ~Q(acao=_ACEITE)
-_CONSULTA = 'auditoria_consultada'  # o próprio registro de leitura: o `detalhes.pessoa_id` dele é o filtro, não um afetado
+CONVITE_SEM_VINCULO = Q(alvo_tipo='Convite') & ~Q(acao=ACEITE)
+CONSULTA = 'auditoria_consultada'  # o próprio registro de leitura: o `detalhes.pessoa_id` dele é o filtro, não um afetado
 
 
 def _id_inteiro(valor):
@@ -86,17 +86,17 @@ def _filtrar(escopos, desde, ate, acao, pessoa_id, alvo_pessoa_id, empresa_id):
     if acao:
         eventos = eventos.filter(acao=acao)  # a rota só aceita nome de `ACOES`; aqui a função segue segura com qualquer texto
     if pessoa_id is not None:
-        eventos = eventos.filter(pessoa_id=pessoa_id).exclude(acao=_RECUSA)
+        eventos = eventos.filter(pessoa_id=pessoa_id).exclude(acao=RECUSA)
     if alvo_pessoa_id is not None:
         # Pessoa como alvo direto, ou citada em `detalhes.pessoa_id` (concessão, titular novo) ou `detalhes.de` (titular
         # que saiu). O texto do JSON casa com os índices de expressão da migração 0003. Convite sem vínculo fica de fora, e
-        # `auditoria_consultada` também (ver `_CONSULTA`).
+        # `auditoria_consultada` também (ver `CONSULTA`).
         achada = Q(alvo_tipo='Pessoa', alvo_id=alvo_pessoa_id)
         for chave in _PESSOA_DO_DETALHE:
             achada |= Q(**{f'pessoa_do_detalhe_{chave}': str(alvo_pessoa_id)})
         eventos = eventos.annotate(
             **{f'pessoa_do_detalhe_{chave}': KeyTextTransform(chave, 'detalhes') for chave in _PESSOA_DO_DETALHE}
-        ).filter(achada).exclude(_CONVITE_SEM_VINCULO).exclude(acao=_CONSULTA)
+        ).filter(achada).exclude(CONVITE_SEM_VINCULO).exclude(acao=CONSULTA)
     return eventos
 
 
@@ -104,7 +104,7 @@ def _nomes(eventos):
     """Nome de cada id da página, em poucas consultas (nunca uma por linha). Sem CPF: o campo nem é lido."""
     pessoas, empresas, por_tipo = set(), set(), {tipo: set() for tipo in _TIPOS}
     for e in eventos:
-        if e.acao != _RECUSA:
+        if e.acao != RECUSA:
             pessoas.add(e.pessoa_id)
         empresas.add(e.empresa_id)
         if e.alvo_tipo != 'Convite' and isinstance(e.detalhes, dict):
@@ -141,7 +141,7 @@ def _linha(evento, nomes):
     rotulo, resumo = rotulo_e_resumo(evento.acao, evento.detalhes)
     if evento.pessoa_id is None:
         quem = SISTEMA
-    elif evento.acao == _RECUSA:
+    elif evento.acao == RECUSA:
         quem = SEM_VINCULO
     else:
         quem = nomes['Pessoa'].get(evento.pessoa_id, REMOVIDA)
@@ -214,8 +214,8 @@ def pessoas_citadas(quem):
         raise ObjectDoesNotExist
     escopos = escopos_da_acao(quem, ACAO)
     base = _do_escopo(escopos)
-    alvos = base.exclude(_CONVITE_SEM_VINCULO).exclude(acao=_CONSULTA)
-    quem_agiu = base.exclude(acao=_RECUSA).order_by().values_list('pessoa_id', flat=True).distinct()
+    alvos = base.exclude(CONVITE_SEM_VINCULO).exclude(acao=CONSULTA)
+    quem_agiu = base.exclude(acao=RECUSA).order_by().values_list('pessoa_id', flat=True).distinct()
     alvo_direto = alvos.filter(alvo_tipo='Pessoa').order_by().values_list('alvo_id', flat=True).distinct()
     no_detalhe = [alvos.order_by().values_list(f'detalhes__{chave}', flat=True).distinct() for chave in _PESSOA_DO_DETALHE]
     ids = {_id_inteiro(valor) for valor in chain(quem_agiu, alvo_direto, *no_detalhe)} - {None}

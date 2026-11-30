@@ -10,6 +10,8 @@ feição (R7) não tem endpoint: a prévia mostra o resumo, os avisos, as coluna
 a sugestão ou a divisão por coluna.
 """
 
+import re
+
 from django.http import Http404
 from django.urls import reverse
 from django.utils import timezone
@@ -25,6 +27,7 @@ from projeto.paginas_autenticadas import campo, exige_acao, exige_entrada, exigi
 from territorio.models import Fazenda
 
 ACAO = 'publicar_camada'
+EMPRESA_DA_LISTA = re.compile(r'\d{1,18}')  # `?empresa=` da escolha de fazenda: só dígitos, como `EMPRESA_DO_SELETOR`
 # Id do envio no molde das URLs: `camadas.js` troca pelo id real. Igual ao de `camadas.js` (ENVIO_MODELO).
 ENVIO_MODELO = '00000000-0000-0000-0000-000000000000'
 # Texto e `accept` da zona de envio saem daqui e vão ao template; o limite vem de `LIMITES_PADRAO` (o mesmo da ingestão).
@@ -140,7 +143,7 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
 def pendencias(requisicao):
     """Camadas aguardando publicação (012 R25, Q11): envios não publicados e não vencidos das fazendas em que a pessoa publica.
     Quem não publica em fazenda ou sub-área alguma recebe 404, por URL direta, como as telas de envio. Quem só tem sub-área vê a
-    lista vazia. "Enviar camada" aparece só com uma fazenda que a pessoa publica: escolher a fazenda antes é da T8.4a."""
+    lista vazia. "Enviar camada" leva ao envio com uma fazenda que a pessoa publica, e à escolha (T8.4a) com mais de uma."""
     if not age_em_algum_escopo(requisicao.user, ACAO):
         raise Http404
     fazendas = fazendas_que_publicam(requisicao.user)
@@ -155,4 +158,35 @@ def pendencias(requisicao):
     url_enviar = None
     if len(fazendas) == 1:
         url_enviar = reverse('camadas_novo', kwargs={'empresa_id': fazendas[0].empresa_id, 'fazenda_id': fazendas[0].pk})
+    elif fazendas:
+        url_enviar = reverse('camadas_escolher_fazenda')
     return renderizar_na_casca(requisicao, 'camadas_pendencias.html', {'linhas': linhas, 'url_enviar': url_enviar})
+
+
+@require_GET
+@exige_entrada
+@exige_acao(ACAO)
+def escolher_fazenda(requisicao):
+    """Escolha da fazenda antes do envio, com mais de uma que a pessoa publica (012 T8.4a; telas.md §2 e §5). Só lista fazendas
+    de `fazendas_que_publicam`, então a fazenda de outra empresa nunca aparece nem é aceita pela rota do envio, que checa a
+    permissão de novo. `?empresa=` só restringe essa lista (dígitos; outro valor é ignorado). Sem `publicar_camada` em lugar
+    algum: 404; só com sub-área, a lista sai vazia (a mesma regra da lista de pendências)."""
+    if not age_em_algum_escopo(requisicao.user, ACAO):
+        raise Http404
+    fazendas = fazendas_que_publicam(requisicao.user)
+    escolhida = requisicao.GET.get('empresa', '')
+    # Zeros à esquerda valem (`007` é a empresa 7); até 18 dígitos, para o `int` nunca estourar; outro texto não filtra.
+    if EMPRESA_DA_LISTA.fullmatch(escolhida):
+        fazendas = [fazenda for fazenda in fazendas if fazenda.empresa_id == int(escolhida)]
+    itens = [
+        {
+            'rotulo': f'{fazenda.nome} · {fazenda.empresa.nome}',
+            'destino': reverse('camadas_novo', kwargs={'empresa_id': fazenda.empresa_id, 'fazenda_id': fazenda.pk}),
+        }
+        for fazenda in fazendas
+    ]
+    contexto = {
+        'titulo': 'Enviar camada', 'subtitulo': 'Escolha a fazenda da camada.', 'voltar': reverse('inicio'),
+        'busca': None, 'pagina': None, 'consulta': '', 'itens': itens, 'vazio': 'Nenhuma fazenda disponível para enviar camada.',
+    }
+    return renderizar_na_casca(requisicao, 'escolher_lugar.html', contexto)

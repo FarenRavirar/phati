@@ -1,0 +1,327 @@
+"""Atividade recente (012 R28, Q8; T8.3): quem vê o quê, por lugar e nível, sem as exclusões da auditoria e sem CPF."""
+
+from datetime import timedelta
+from uuid import uuid4
+
+import pytest
+from django.utils import timezone
+
+from comum.auditoria import ACOES, auditar
+from comum.models import EventoAuditoria
+from territorio.models import Fazenda
+from identidade import cpf as modulo_cpf
+from permissao import atividade
+from permissao.atividade import ACOES_DA_ATIVIDADE, atividade_visivel, pode_ver_atividade
+from permissao.models import Convite
+from permissao.pode import com_permissao, esquecer, pode
+
+pytestmark = pytest.mark.django_db
+
+
+def _ler(quem, empresa, limite=20):
+    esquecer(quem)
+    with com_permissao(quem, 'ver_atividade'):
+        return atividade_visivel(quem, empresa.pk, limite)
+
+
+def _ids(quem, empresa, limite=20):
+    return {linha['id'] for linha in _ler(quem, empresa, limite)}
+
+
+def _antigo(acao, autor, empresa, alvo=None):
+    """Evento de versão anterior: sem `fazenda_id` nem `sub_area_id` (grava as colunas nulas, como o banco faria)."""
+    return EventoAuditoria.objects.create(
+        acao=acao, pessoa_id=getattr(autor, 'pk', None), empresa_id=empresa.pk,
+        alvo_tipo=type(alvo).__name__ if alvo is not None else '', alvo_id=getattr(alvo, 'pk', None),
+    )
+
+
+def _quem(fabrica_pessoa, conceder_direto, cargo, escopo, nome):
+    pessoa = fabrica_pessoa(nome)
+    if cargo is not None:
+        conceder_direto(pessoa, cargo, escopo)
+    return pessoa
+
+
+@pytest.fixture
+def eventos(cenario, fabrica_pessoa, conceder_direto):
+    """Um evento por lugar de X, feito por um Técnico de empresa inteira: nível menor que o do Curador e o do Administrador,
+    então todos os leitores de X o veem (a regra de nível é testada à parte)."""
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Técnico X')
+    x = cenario.x
+    return {
+        'f1': auditar('fazenda_criada', tecnico, cenario.f1, x.pk, {'nome': 'F1'}).pk,
+        'g1': auditar('sub_area_criada', tecnico, cenario.g1, x.pk, {'nome': 'G1'}).pk,
+        't1': auditar('sub_area_criada', tecnico, cenario.t1, x.pk, {'nome': 'T1'}).pk,
+        'g2': auditar('sub_area_criada', tecnico, cenario.g2, x.pk, {'nome': 'G2'}).pk,
+        'f2': auditar('fazenda_criada', tecnico, cenario.f2, x.pk, {'nome': 'F2'}).pk,
+        'fy': auditar('fazenda_criada', tecnico, cenario.fy, cenario.y.pk, {'nome': 'FY'}).pk,
+    }
+
+
+# --- Quem não tem a permissão não vê nada (o painel some) ---------------------------------------------------------
+
+@pytest.mark.parametrize('base', ['tecnico', 'usuario'])
+def test_cargo_base_sem_ver_atividade_nao_recebe_nada(cenario, fabrica_pessoa, conceder_direto, eventos, base):
+    pessoa = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x[base], cenario.x, 'Sem Painel')
+    assert _ler(pessoa, cenario.x) == []
+
+
+def test_pessoa_sem_concessao_nao_recebe_nada(cenario, fabrica_pessoa, eventos):
+    assert _ler(fabrica_pessoa('Sem Vínculo'), cenario.x) == []
+
+
+def test_limite_zero_ou_negativo_e_erro(cenario, plataforma):
+    with pytest.raises(ValueError, match='limite'):
+        _ler(plataforma, cenario.x, limite=0)
+    with pytest.raises(ValueError, match='limite'):
+        _ler(plataforma, cenario.x, limite=-3)
+
+
+# --- Administrador vê o escopo inteiro, mas só o da própria empresa --------------------------------------------------
+
+def test_administrador_de_empresa_ve_todos_os_lugares_dela_e_nada_de_outra(cenario, fabrica_pessoa, conceder_direto, eventos):
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    assert {linha['id'] for linha in _ler(admin, cenario.x)} == {
+        eventos[k] for k in ('f1', 'g1', 't1', 'g2', 'f2')
+    }
+    assert _ids(admin, cenario.y) == set()  # outra empresa: nem o nome nem o id passam
+
+
+def test_plataforma_ve_todas_as_empresas_pelo_parametro(cenario, plataforma, eventos):
+    assert _ids(plataforma, cenario.y) == {eventos['fy']}
+    assert eventos['f1'] in _ids(plataforma, cenario.x)
+
+
+def test_administrador_de_outra_empresa_nao_ve_a_empresa_x(cenario, fabrica_pessoa, conceder_direto, eventos):
+    admin_y = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_y['administrador'], cenario.y, 'Admin Y')
+    assert _ids(admin_y, cenario.x) == set()
+
+
+# --- Fazenda e sub-área: o lugar do evento decide ----------------------------------------------------------------------
+
+def test_curador_de_fazenda_ve_o_lugar_da_fazenda_e_as_sub_areas_dela(cenario, fabrica_pessoa, conceder_direto, eventos):
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    ids = _ids(curador, cenario.x)
+    assert {eventos['f1'], eventos['g1'], eventos['t1'], eventos['g2']} <= ids
+
+
+def test_curador_de_fazenda_nao_ve_outra_fazenda_nem_evento_antigo_sem_fazenda(cenario, fabrica_pessoa, conceder_direto, eventos):
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    antigo = _antigo('fazenda_criada', curador, cenario.x)  # o próprio autor: ainda assim sem lugar, fica de fora
+    ids = _ids(curador, cenario.x)
+    assert eventos['f2'] not in ids
+    assert antigo.pk not in ids
+
+
+def test_curador_de_sub_area_ve_a_sub_area_e_as_descendentes_e_nenhuma_irma(cenario, fabrica_pessoa, conceder_direto, eventos):
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.g1, 'Curador G1')
+    ids = _ids(curador, cenario.x)
+    assert {eventos['g1'], eventos['t1']} <= ids
+    assert eventos['g2'] not in ids  # irmã da mesma fazenda
+    assert eventos['f1'] not in ids  # evento da fazenda inteira não é da sub-área
+    assert eventos['f2'] not in ids
+
+
+def test_proprio_evento_fora_do_lugar_do_leitor_nao_aparece(cenario, fabrica_pessoa, conceder_direto):
+    # Autor é o próprio leitor, mas o evento é da fazenda inteira e o leitor só tem a sub-área G1: fica de fora.
+    curador_g1 = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.g1, 'Curador G1')
+    de_fazenda = auditar('fazenda_criada', curador_g1, cenario.f1, cenario.x.pk).pk
+    de_sub_area = auditar('sub_area_criada', curador_g1, cenario.g1, cenario.x.pk).pk
+    ids = _ids(curador_g1, cenario.x)
+    assert de_sub_area in ids
+    assert de_fazenda not in ids
+
+
+def test_curador_de_outra_empresa_nao_ve_nada_daqui(cenario, fabrica_pessoa, conceder_direto, eventos):
+    curador_y = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_y['curador'], cenario.y, 'Curador Y')
+    assert _ids(curador_y, cenario.x) == set()
+
+
+# --- Nível: autor igual, superior, menor ou sem nível no lugar ----------------------------------------------------
+
+def test_autor_de_nivel_menor_no_mesmo_lugar_aparece_e_igual_ou_superior_nao(cenario, fabrica_pessoa, conceder_direto):
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.f1, 'Técnico F1')
+    outro_curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Outro Curador F1')
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.f1, 'Admin F1')
+    de_tecnico = auditar('fazenda_criada', tecnico, cenario.f1, cenario.x.pk).pk
+    de_igual = auditar('fazenda_criada', outro_curador, cenario.f1, cenario.x.pk).pk
+    de_superior = auditar('fazenda_criada', admin, cenario.f1, cenario.x.pk).pk
+    minha = auditar('fazenda_criada', curador, cenario.f1, cenario.x.pk).pk
+    ids = _ids(curador, cenario.x)
+    assert de_tecnico in ids
+    assert minha in ids
+    assert de_igual not in ids
+    assert de_superior not in ids
+
+
+def test_autor_sem_nivel_no_lugar_fica_oculto_mesmo_com_nivel_em_outra_fazenda(cenario, fabrica_pessoa, conceder_direto):
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    tecnico_de_f2 = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.f2, 'Técnico F2')
+    sem_vinculo = fabrica_pessoa('Sem Vínculo')
+    de_f2 = auditar('concessao_criada', tecnico_de_f2, cenario.f1, cenario.x.pk).pk  # o autor não tem nível em F1
+    de_sem_vinculo = auditar('fazenda_criada', sem_vinculo, cenario.f1, cenario.x.pk).pk
+    ids = _ids(curador, cenario.x)
+    assert de_f2 not in ids
+    assert de_sem_vinculo not in ids
+
+
+def test_evento_do_sistema_fica_oculto_para_quem_nao_e_administrador(cenario, fabrica_pessoa, conceder_direto):
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    sistema = auditar('fazenda_criada', None, cenario.f1, cenario.x.pk).pk
+    assert sistema not in _ids(curador, cenario.x)
+    linha = next(linha for linha in _ler(admin, cenario.x) if linha['id'] == sistema)
+    assert linha['quem'] == 'Sistema'  # o Administrador vê o escopo inteiro, autor sem nível ou sistema
+
+
+# --- Evento antigo (sem fazenda) só para escopo de empresa inteira ou plataforma ---------------------------------
+
+def test_evento_antigo_so_passa_a_quem_cobre_a_empresa_inteira(cenario, fabrica_pessoa, conceder_direto):
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Técnico X')
+    antigo = _antigo('fazenda_criada', tecnico, cenario.x).pk
+    assert antigo in _ids(admin, cenario.x)  # empresa inteira, autor de nível menor
+    curador_f1 = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    assert antigo not in _ids(curador_f1, cenario.x)
+
+
+def test_evento_antigo_do_proprio_leitor_some_para_quem_so_tem_fazenda(cenario, fabrica_pessoa, conceder_direto):
+    curador_f1 = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    antigo = _antigo('fazenda_criada', curador_f1, cenario.x).pk
+    assert antigo not in _ids(curador_f1, cenario.x)
+
+
+def test_evento_antigo_de_autor_sem_nivel_em_empresa_inteira_fica_oculto(cenario, fabrica_pessoa, conceder_direto):
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    sem_nivel = fabrica_pessoa('Sem Nível')
+    antigo = _antigo('fazenda_criada', sem_nivel, cenario.x).pk
+    assert antigo not in _ids(_quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.x, 'Curador X'), cenario.x)
+    assert antigo in _ids(admin, cenario.x)  # o Administrador vê o escopo inteiro
+
+
+# --- Exclusões da auditoria: convite sem vínculo, recusa e consulta -----------------------------------------------
+
+def _convite(cenario, admin, pessoa, cargo_base='curador'):
+    return Convite.objects.create(
+        pessoa=pessoa, convidado_por=admin, cargo=cenario.cargos_x[cargo_base], empresa=cenario.x, fazenda=cenario.f1,
+        empresa_nome=cenario.x.nome, cargo_nome='Curador', expira_em=timezone.now() + timedelta(days=7),
+    )
+
+
+def test_convite_sem_vinculo_nao_aparece(cenario, fabrica_pessoa, conceder_direto):
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    convidada = fabrica_pessoa('Convidada')
+    convite = _convite(cenario, admin, convidada)
+    criado = auditar('convite_criado', admin, convite, cenario.x.pk, {'pessoa_id': convidada.pk}).pk
+    assert criado not in _ids(admin, cenario.x)
+
+
+def test_convite_aceito_aparece_porque_ja_ha_vinculo(cenario, fabrica_pessoa, conceder_direto):
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    convidada = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Convidada')  # já tem o acesso
+    convite = _convite(cenario, admin, convidada)
+    aceito = auditar('convite_aceito', convidada, convite, cenario.x.pk, {'pessoa_id': convidada.pk}).pk
+    linha = next(linha for linha in _ler(admin, cenario.x) if linha['id'] == aceito)
+    assert linha['acao'] == 'convite_aceito'
+
+
+def test_recusa_e_consulta_de_auditoria_nunca_aparecem(cenario, fabrica_pessoa, conceder_direto):
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    convidada = fabrica_pessoa('Recusou')
+    convite = _convite(cenario, admin, convidada)
+    recusa = auditar('convite_recusado', convidada, convite, cenario.x.pk, {'pessoa_id': convidada.pk}).pk
+    consulta = auditar('auditoria_consultada', admin, None, cenario.x.pk, {'pessoa_id': admin.pk}).pk
+    ids = _ids(admin, cenario.x)
+    assert recusa not in ids
+    assert consulta not in ids
+
+
+def test_lista_fechada_deixa_de_fora_as_acoes_de_seguranca_e_as_exclusoes():
+    assert ACOES_DA_ATIVIDADE <= ACOES
+    excluidas = {'convite_recusado', 'auditoria_consultada', 'redefinicao_pedida', 'redefinicao_confirmada', 'conta_bloqueada', 'acesso_reutilizado'}
+    assert ACOES_DA_ATIVIDADE.isdisjoint(excluidas)
+    assert ACOES - ACOES_DA_ATIVIDADE == excluidas
+
+
+def test_acao_fora_da_lista_nao_aparece_mesmo_para_administrador(cenario, fabrica_pessoa, conceder_direto):
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    de_seguranca = auditar('conta_bloqueada', None, None, cenario.x.pk, {'segundos': 60}).pk
+    assert de_seguranca not in _ids(admin, cenario.x)
+
+
+# --- Nomes e saída: só dentro do escopo, sem CPF ---------------------------------------------------------------
+
+def test_nome_de_fazenda_so_aparece_a_quem_ve_a_fazenda(cenario, fabrica_pessoa, conceder_direto, eventos):
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    alvo = fabrica_pessoa('Pessoa Alvo')
+    pessoa_criada = auditar('pessoa_criada', admin, alvo, cenario.x.pk).pk
+    assert {linha['id']: linha['alvo'] for linha in _ler(curador, cenario.x)}[eventos['f1']] == 'Fazenda: F1'
+    linhas = {linha['id']: linha for linha in _ler(admin, cenario.x)}
+    assert linhas[pessoa_criada]['alvo'] == 'Pessoa'  # o nome do alvo pessoa nunca sai
+    assert 'Pessoa Alvo' not in str(linhas[pessoa_criada])
+
+
+def test_saida_tem_so_as_chaves_da_tela_e_nunca_cpf(cenario, fabrica_pessoa, conceder_direto, eventos):
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    cpf = modulo_cpf.decifrar(curador.cpf_cifrado)
+    propria = auditar('fazenda_renomeada', curador, cenario.f1, cenario.x.pk).pk  # ação do próprio Curador: sempre visível a ele
+    linhas = _ler(curador, cenario.x)
+    assert propria in {linha['id'] for linha in linhas}  # sem isso, o teste de CPF passaria com a saída vazia
+    for linha in linhas:
+        assert set(linha) == {'id', 'hora', 'acao', 'rotulo', 'resumo', 'quem', 'alvo'}
+        assert cpf not in str(linha)
+        assert cpf.replace('.', '').replace('-', '') not in str(linha)
+
+
+# --- Limite e paginação ------------------------------------------------------------------------------------------
+
+def test_limite_corta_pelos_mais_recentes(cenario, plataforma, eventos):
+    assert [linha['id'] for linha in _ler(plataforma, cenario.x, limite=2)] == [eventos['f2'], eventos['g2']]
+
+
+def test_lotes_pequenos_nao_perdem_nem_repetem_eventos(cenario, plataforma, eventos, monkeypatch):
+    monkeypatch.setattr(atividade, 'TAMANHO_DO_LOTE', 2)  # força a leitura em vários lotes sobre os 5 de X
+    ids = [linha['id'] for linha in _ler(plataforma, cenario.x, limite=50)]
+    assert ids == sorted(ids, reverse=True)
+    assert len(ids) == len(set(ids)) == 5
+
+
+def test_ver_atividade_vale_em_fazenda_arquivada(cenario, fabrica_pessoa, conceder_direto):
+    # ACOES_DE_LEITURA (pode.py): leitura continua em fazenda arquivada, como `exportar_dados` (R34).
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    Fazenda.objects.filter(pk=cenario.f1.pk).update(arquivada_em=timezone.now(), arquivada_por=curador, arquivamento=uuid4())
+    esquecer(curador)
+    with com_permissao(curador, 'ver_atividade'):
+        assert pode(curador, 'ver_atividade', cenario.f1) is True
+
+
+# --- O painel do Início só aparece com `ver_atividade` na empresa (012 Q8, T8.3) -----------------------------------------
+
+def test_pode_ver_atividade_so_na_empresa_que_tem_a_permissao(cenario, fabrica_pessoa, conceder_direto):
+    admin = fabrica_pessoa('Admin de X para o painel')
+    conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
+    assert pode_ver_atividade(admin, cenario.x.pk) is True
+    assert pode_ver_atividade(admin, cenario.y.pk) is False  # outra empresa: o painel some
+
+
+@pytest.mark.parametrize('base', ['tecnico', 'usuario'])
+def test_cargo_sem_ver_atividade_nao_pode_ver_o_painel(cenario, fabrica_pessoa, conceder_direto, base):
+    pessoa = fabrica_pessoa('Sem ver atividade')
+    conceder_direto(pessoa, cenario.cargos_x[base], cenario.x)
+    assert pode_ver_atividade(pessoa, cenario.x.pk) is False
+
+
+def test_pessoa_sem_concessao_nao_pode_ver_o_painel(cenario, fabrica_pessoa):
+    assert pode_ver_atividade(fabrica_pessoa('Sem concessao'), cenario.x.pk) is False
+
+
+def test_pode_ver_atividade_e_a_mesma_regra_que_a_leitura(cenario, fabrica_pessoa, conceder_direto):
+    """Sem a permissão no lugar, a leitura devolve lista vazia; com ela, o painel aparece (a regra é uma só)."""
+    tecnico = fabrica_pessoa('Tecnico sem o painel')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.x)
+    assert pode_ver_atividade(tecnico, cenario.x.pk) is False
+    with com_permissao(tecnico, 'ver_atividade'):
+        assert atividade_visivel(tecnico, cenario.x.pk) == []

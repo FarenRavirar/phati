@@ -1,0 +1,6 @@
+{% comment %}Corpo do painel "Atividade recente" (telas.md §2, Q8): quem, ação, alvo e quando, do mais recente ao mais antigo. A hora relativa usa o
+filtro `hora_relativa`; a data completa fica no `title` e no `datetime`. Sem evento visível, Vazio. Parâmetro: atividade (lista de dicts).{% endcomment %}
+{% if atividade %}<ul class="ag-atividade-lista">
+{% for item in atividade %}<li class="ag-atividade-item">{% include "componentes/avatar.html" with nome=item.quem tamanho="sm" only %}<div class="ag-atividade-texto"><p class="ag-atividade-linha"><span class="ag-atividade-quem">{{ item.quem }}</span> <span class="ag-atividade-acao">{{ item.rotulo }}</span> {% if item.alvo %}<span class="ag-atividade-quem">{{ item.alvo }}</span>{% endif %}</p><time class="ag-atividade-quando" datetime="{{ item.hora|date:'c' }}" title="{{ item.hora|date:'d/m/Y H:i' }}">{{ item.hora|hora_relativa }}</time></div></li>
+{% endfor %}</ul>
+{% else %}{% include "componentes/vazio.html" with texto="Nenhuma atividade recente." only %}{% endif %}

@@ -1,46 +1,25 @@
 {% extends "casca.html" %}
 {% block titulo %}Início{% endblock %}
 {% block conteudo %}
-{% include "componentes/cabecalho_pagina.html" with titulo="Início" %}
-{% if erro %}{% include "componentes/aviso.html" with tipo="erro" texto=erro only %}{% endif %}
-{% if convites %}
-<h2>Convites</h2>
-{% include "componentes/lista_convites.html" %}
+{% include "componentes/cabecalho_pagina.html" with titulo=saudacao subtitulo=descricao acoes_template="inicio_acoes.html" acoes=acoes only %}
+{% for mensagem in messages %}{% if mensagem.level_tag == 'success' %}<div class="ag-aviso-resultado">{% include "componentes/aviso.html" with tipo="sucesso" texto=mensagem.message fechavel=True only %}</div>{% endif %}{% endfor %}
+{% if erro %}<div class="ag-aviso-resultado">{% include "componentes/aviso.html" with tipo="erro" texto=erro only %}</div>{% endif %}
+{% if indicadores %}
+<div class="kit-grade-4 ag-inicio-indicadores">
+{% for ind in indicadores %}{% include "componentes/indicador.html" with icone=ind.icone rotulo=ind.rotulo valor=ind.valor unidade=ind.unidade rodape=ind.rodape destino=ind.destino only %}{% endfor %}
+</div>
 {% endif %}
-{% if atalhos %}
-<h2>Atalhos</h2>
-<ul class="lista-atalhos">
-{% for atalho in atalhos %}<li><a href="{{ atalho.caminho }}">{{ atalho.nome }}</a>
-<form method="post" action="/atalhos/{{ atalho.acao }}" class="controles-atalho">{% csrf_token %}
-{% if not atalho.fixo %}{% if atalho.fixado %}<button class="ag-botao" data-variante="secundario" data-tamanho="sm" name="estado" value="desafixar">Desafixar {{ atalho.nome }}</button>{% else %}<button class="ag-botao" data-variante="secundario" data-tamanho="sm" name="estado" value="fixar">Fixar {{ atalho.nome }}</button>{% endif %}{% endif %}
-<button class="ag-botao" data-variante="secundario" data-tamanho="sm" name="estado" value="ocultar">Ocultar {{ atalho.nome }}</button></form></li>
-{% endfor %}</ul>
+<div class="kit-grade-2-1">
+<div class="ag-inicio-pilha">
+{% if convites %}{% include "componentes/painel.html" with titulo="Convites para você" subtitulo=convites_subtitulo sem_margem=True corpo="inicio_convites.html" convites=convites csrf_token=csrf_token only %}{% endif %}
+{% if fazendas is not None %}{% include "componentes/painel.html" with titulo="Fazendas" acoes=acoes_fazendas sem_margem=True corpo="inicio_fazendas.html" tabela=fazendas only %}{% endif %}
+</div>
+<div>
+{% if atividade is not None %}{% include "componentes/painel.html" with titulo="Atividade recente" corpo="inicio_atividade.html" atividade=atividade only %}{% endif %}
+</div>
+</div>
+{% if atalhos or atalhos_ocultos or atalhos_disponiveis %}
+<div class="ag-inicio-atalhos">{% include "componentes/painel.html" with titulo="Atalhos" corpo="inicio_atalhos.html" atalhos=atalhos atalhos_ocultos=atalhos_ocultos atalhos_disponiveis=atalhos_disponiveis csrf_token=csrf_token only %}</div>
 {% endif %}
-{% if atalhos_ocultos %}
-<h2>Atalhos ocultos</h2>
-<ul class="lista-atalhos">
-{% for acao, nome in atalhos_ocultos %}<li>{{ nome }}
-<form method="post" action="/atalhos/{{ acao }}" class="controles-atalho">{% csrf_token %}<button class="ag-botao" data-variante="secundario" data-tamanho="sm" name="estado" value="mostrar">Mostrar {{ nome }}</button></form></li>
-{% endfor %}</ul>
-{% endif %}
-{% if atalhos_disponiveis %}
-<h2>Mais atalhos</h2>
-<ul class="lista-atalhos">
-{% for acao, nome in atalhos_disponiveis %}<li>{{ nome }}
-<form method="post" action="/atalhos/{{ acao }}" class="controles-atalho">{% csrf_token %}<button class="ag-botao" data-variante="secundario" data-tamanho="sm" name="estado" value="fixar">Fixar {{ nome }}</button></form></li>
-{% endfor %}</ul>
-{% endif %}
-{% if empresas %}
-<h2>Empresas</h2>
-<ul class="lista-fazendas">
-{% for item in empresas %}<li><a href="/empresa/{{ item.pk }}/">{{ item.nome }}</a></li>
-{% endfor %}</ul>
-{% endif %}
-{% if fazendas %}
-<h2>Suas fazendas</h2>
-<ul class="lista-fazendas">
-{% for item in fazendas %}<li><a href="/empresa/{{ item.empresa_id }}/fazenda/{{ item.pk }}/">{{ item.nome }}</a></li>
-{% endfor %}</ul>
-{% endif %}
-{% if not convites and not atalhos and not atalhos_ocultos and not atalhos_disponiveis and not empresas and not fazendas %}{% include "componentes/vazio.html" with texto="Sem pendências." only %}{% endif %}
+{% if vazio %}{% include "componentes/vazio.html" with texto="Sem pendências." only %}{% endif %}
 {% endblock %}

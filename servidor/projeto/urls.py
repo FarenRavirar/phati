@@ -74,6 +74,7 @@ urlpatterns = [path('api/v1/', api.urls), path('painel/', admin.site.urls),
                path('monitor-google', monitor_google.monitor, name='monitor_google'),
                path('auditoria/', auditoria_paginas.auditoria, name='auditoria'),
                path('camadas/', camadas_paginas.pendencias, name='camadas_pendencias'),  # 012 R25: envios aguardando publicação
+               path('camadas/nova/', camadas_paginas.escolher_fazenda, name='camadas_escolher_fazenda'),  # 012 T8.4a: fazenda antes do envio
                path('', include('pacote.urls')),
                *TERRITORIO, *CAMADAS, *PESSOAS, *CARGOS]
 

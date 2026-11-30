@@ -1,0 +1,25 @@
+{% comment %}Corpo do painel "Atalhos" (R27, telas.md §2): atalhos mostrados, ocultos (Mostrar) e disponíveis (Fixar). Cada atalho é uma linha: o link
+à esquerda e os botões pequenos à direita, com os mesmos rótulos acessíveis de antes ("Fixar X", "Desafixar X", "Ocultar X", "Mostrar X").
+Os formulários são POST com CSRF para `/atalhos/<acao>`. Parâmetros: atalhos, atalhos_ocultos, atalhos_disponiveis e csrf_token.{% endcomment %}
+{% if atalhos %}
+<ul class="lista-atalhos ag-atalhos">
+{% for atalho in atalhos %}<li class="ag-atalho"><a href="{{ atalho.caminho }}">{{ atalho.nome }}</a>
+<form method="post" action="/atalhos/{{ atalho.acao }}" class="controles-atalho ag-atalho-acoes">{% csrf_token %}
+{% if not atalho.fixo %}{% if atalho.fixado %}<button class="ag-botao" data-variante="secundario" data-tamanho="sm" name="estado" value="desafixar">Desafixar {{ atalho.nome }}</button>{% else %}<button class="ag-botao" data-variante="secundario" data-tamanho="sm" name="estado" value="fixar">Fixar {{ atalho.nome }}</button>{% endif %}{% endif %}
+<button class="ag-botao" data-variante="secundario" data-tamanho="sm" name="estado" value="ocultar">Ocultar {{ atalho.nome }}</button></form></li>
+{% endfor %}</ul>
+{% endif %}
+{% if atalhos_ocultos %}
+<h3>Atalhos ocultos</h3>
+<ul class="lista-atalhos ag-atalhos">
+{% for acao, nome in atalhos_ocultos %}<li class="ag-atalho"><span>{{ nome }}</span>
+<form method="post" action="/atalhos/{{ acao }}" class="controles-atalho ag-atalho-acoes">{% csrf_token %}<button class="ag-botao" data-variante="secundario" data-tamanho="sm" name="estado" value="mostrar">Mostrar {{ nome }}</button></form></li>
+{% endfor %}</ul>
+{% endif %}
+{% if atalhos_disponiveis %}
+<h3>Mais atalhos</h3>
+<ul class="lista-atalhos ag-atalhos">
+{% for acao, nome in atalhos_disponiveis %}<li class="ag-atalho"><span>{{ nome }}</span>
+<form method="post" action="/atalhos/{{ acao }}" class="controles-atalho ag-atalho-acoes">{% csrf_token %}<button class="ag-botao" data-variante="secundario" data-tamanho="sm" name="estado" value="fixar">Fixar {{ nome }}</button></form></li>
+{% endfor %}</ul>
+{% endif %}

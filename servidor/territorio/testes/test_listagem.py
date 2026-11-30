@@ -16,8 +16,8 @@ from territorio.cadastro import arquivar, criar_fazenda
 from django.core.exceptions import PermissionDenied
 
 from territorio.listagem import (
-    empresas_autorizadas, empresas_com_nova_fazenda, exportar_fazendas, fazendas_autorizadas, listar_fazendas, pode_exportar_fazendas,
-    sub_areas_da_fazenda,
+    empresas_autorizadas, empresas_com_nova_fazenda, exportar_fazendas, fazendas_autorizadas, fazendas_recentes, listar_fazendas,
+    pode_exportar_fazendas, sub_areas_da_fazenda,
 )
 from territorio.models import Empresa, Fazenda, NivelDivisao, SubArea
 
@@ -131,7 +131,7 @@ def test_pessoa_sem_concessao_lista_zero_empresas(cenario, fabrica_pessoa):
 @pytest.fixture
 def catalogo(db):
     """Teste transacional esvazia o catálogo carregado pela migração; recria antes do `cenario` (mesmo molde de test_api)."""
-    for codigo, descricao, delegavel in (*import_module('permissao.migrations.0001_initial').ACOES, *import_module('permissao.migrations.0012_cargo_de_base').ACOES):
+    for codigo, descricao, delegavel in (*import_module('permissao.migrations.0001_initial').ACOES, *import_module('permissao.migrations.0012_cargo_de_base').ACOES, *import_module('permissao.migrations.0013_ver_atividade').ACOES):
         Permissao.objects.get_or_create(codigo=codigo, defaults={'descricao': descricao, 'delegavel': delegavel})
 
 
@@ -756,3 +756,46 @@ def test_quem_enviou_sem_nome_vira_none_e_nao_texto_vazio(cenario, fabrica_pesso
     linha = versoes_da_fazenda(admin, cenario.f1)[0]
     assert linha.enviada_por is None
     assert linha.feicoes == 0
+
+
+def test_fazendas_recentes_ordena_pelo_atualizado_e_limita(cenario, fabrica_pessoa, conceder_direto):
+    admin = fabrica_pessoa('Admin recente')
+    conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
+    base = timezone.now() - timedelta(days=30)
+    for dias in range(4):
+        criar_fazenda(admin, cenario.x, f'Nova {dias}')
+        Fazenda.objects.filter(empresa=cenario.x, nome=f'Nova {dias}').update(criada_em=base + timedelta(days=dias))
+    Fazenda.objects.filter(pk=cenario.f1.pk).update(criada_em=base - timedelta(days=5))
+    Fazenda.objects.filter(pk=cenario.f2.pk).update(criada_em=base - timedelta(days=4))
+    recentes = [linha.fazenda.nome for linha in fazendas_recentes(admin, cenario.x.pk)]
+    assert recentes == ['Nova 3', 'Nova 2', 'Nova 1', 'Nova 0']  # quatro, da mais recente
+    assert [linha.fazenda.nome for linha in fazendas_recentes(admin, cenario.x.pk, limite=2)] == ['Nova 3', 'Nova 2']
+
+
+def test_fazendas_recentes_sem_acesso_ou_de_outra_empresa_ou_arquivada_nao_entram(cenario, fabrica_pessoa, conceder_direto):
+    admin_y = fabrica_pessoa('Admin da Y recente')
+    conceder_direto(admin_y, cenario.cargos_y['administrador'], cenario.y)
+    assert fazendas_recentes(admin_y, cenario.x.pk) == []  # outra empresa: zero, não a lista dela
+    sem_acesso = fabrica_pessoa('Sem acesso recente')
+    assert fazendas_recentes(sem_acesso, cenario.x.pk) == []
+    admin = fabrica_pessoa('Admin de X recente')
+    conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
+    arquivar(admin, cenario.f2)
+    assert [linha.fazenda.nome for linha in fazendas_recentes(admin, cenario.x.pk)] == ['F1']
+
+
+def test_fazendas_recentes_conta_a_versao_de_camada_como_atualizacao(cenario, fabrica_pessoa, conceder_direto):
+    # F1 foi criada antes de F2, mas recebeu camada depois: o "atualizado" dela é a versão, e F1 vem primeiro.
+    admin = fabrica_pessoa('Admin versao recente')
+    conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
+    base = timezone.now() - timedelta(days=30)
+    Fazenda.objects.filter(pk=cenario.f1.pk).update(criada_em=base - timedelta(days=5))
+    Fazenda.objects.filter(pk=cenario.f2.pk).update(criada_em=base - timedelta(days=4))
+    _versao(fabrica_pessoa('Enviou F1'), cenario.f1, base)  # posterior à criada_em de F2
+    assert [linha.fazenda.nome for linha in fazendas_recentes(admin, cenario.x.pk)] == ['F1', 'F2']
+
+
+def test_fazendas_recentes_com_concessao_so_na_f1_lista_so_a_f1(cenario, fabrica_pessoa, conceder_direto):
+    curador_f1 = fabrica_pessoa('Curador F1 recente')
+    conceder_direto(curador_f1, cenario.cargos_x['curador'], cenario.f1)
+    assert [linha.fazenda.nome for linha in fazendas_recentes(curador_f1, cenario.x.pk)] == ['F1']

@@ -17,6 +17,10 @@ class EventoAuditoria(models.Model):
     alvo_tipo = models.CharField(max_length=60, blank=True)
     alvo_id = models.BigIntegerField(null=True)
     empresa_id = models.BigIntegerField(null=True)
+    # Lugar do alvo (012 R28, Q8): fazenda e sub-área, preenchidas por `auditar` a partir do alvo. Nulas em evento antigo:
+    # sem lugar, só o escopo de empresa inteira ou a plataforma o veem. Sem chave estrangeira, como os demais ids.
+    fazenda_id = models.BigIntegerField(null=True)
+    sub_area_id = models.BigIntegerField(null=True)
     detalhes = models.JSONField(default=dict)
     hora_servidor = models.DateTimeField(db_default=Now())
 

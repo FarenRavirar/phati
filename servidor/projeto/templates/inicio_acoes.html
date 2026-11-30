@@ -1,0 +1,3 @@
+{% comment %}Ações do cabeçalho do Início (telas.md §2). Parâmetro: acoes (lista de {rotulo, destino, variante, icone}), montada por `projeto/inicio.py`
+com a permissão da pessoa na empresa escolhida. Sem ação, nada sai. Incluído pelo cabeçalho, que passa `acoes` com `only`.{% endcomment %}
+{% for acao in acoes %}{% include "componentes/botao.html" with texto=acao.rotulo href=acao.destino variante=acao.variante icone=acao.icone only %}{% endfor %}

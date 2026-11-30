@@ -211,3 +211,23 @@ fieldset.ag-segmentado { border: 0; margin: 0; min-inline-size: 0; }
 @media (max-width: 48rem) {
   .ag-mapa-controles { right: var(--espaco-3); bottom: calc(45% + var(--espaco-3)); flex-direction: column; align-items: flex-end; }
 }
+
+/* Início (spec 012, telas.md §2): estilos inline do protótipo viram classe (R12). Vão, margens e tipo vêm dos tokens. */
+.ag-inicio-indicadores { margin-bottom: var(--espaco-6); }
+/* Cartão sem rodapé: o grid do pacote estica as linhas e o conteúdo sobra para o meio; alinhado no topo, todos ficam na mesma altura de rótulo. */
+.ag-inicio-indicadores > .ag-indicador { align-content: start; }
+/* Atalhos (telas.md §2): cada atalho é uma linha, link à esquerda e botões pequenos à direita; o painel tem espaço acima dele. */
+.ag-inicio-atalhos { margin-top: var(--espaco-6); }
+.ag-atalhos { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.ag-atalho { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--espaco-2) var(--espaco-4); padding: var(--espaco-2) 0; border-bottom: 1px solid var(--borda-sutil); }
+.ag-atalho:last-child { border-bottom: 0; }
+.ag-atalho-acoes { display: flex; flex-wrap: wrap; gap: var(--espaco-2); }
+.ag-inicio-pilha { display: grid; gap: var(--espaco-6); align-content: start; min-width: 0; }
+.ag-aviso-resultado { margin-bottom: var(--espaco-5); }
+.ag-atividade-lista { display: grid; gap: var(--espaco-4); margin: 0; padding: 0; list-style: none; }
+.ag-atividade-item { display: flex; gap: var(--espaco-3); align-items: flex-start; }
+.ag-atividade-texto { display: grid; flex: 1; min-width: 0; font-size: var(--texto-sm); line-height: 1.45; }
+.ag-atividade-linha { margin: 0; overflow-wrap: anywhere; }
+.ag-atividade-quem { font-weight: var(--peso-medio); }
+.ag-atividade-acao { color: var(--texto-secundario); }
+.ag-atividade-quando { color: var(--texto-terciario); font-size: var(--texto-xs); }

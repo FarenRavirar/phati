@@ -89,7 +89,10 @@ def _relativa(local, agora):
     if segundos < 3600:
         return f'há {int(segundos // 60)} min'
     if local.date() == agora.date():
-        return f'há {int(segundos // 3600)} h'
+        # Prazo de três horas: "há 2 h" para o recente e "Hoje, 08:12" para o resto do dia (telas.md §0 e o protótipo). Inferência a confirmar.
+        if segundos < 3 * 3600:
+            return f'há {int(segundos // 3600)} h'
+        return f'Hoje, {local:%H:%M}'
     if (agora.date() - local.date()).days == 1:
         return 'ontem'
     return local.strftime('%d/%m' if local.year == agora.year else '%d/%m/%Y')

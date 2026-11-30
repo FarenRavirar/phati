@@ -24,8 +24,21 @@ CAMPOS_PERMITIDOS = {
 }
 
 
+def _lugar_do_alvo(alvo):
+    """(fazenda_id, sub_area_id) do lugar que o alvo ocupa (012 R28). Tipo sem lugar (empresa, pessoa, cargo, nível) dá
+    (None, None): o evento fica no escopo de empresa. Único ponto que deriva o lugar; os chamadores só passam o alvo."""
+    tipo = type(alvo).__name__
+    if tipo == 'Fazenda':
+        return alvo.pk, None
+    if tipo == 'SubArea':
+        return alvo.fazenda_id, alvo.pk
+    if tipo in ('Concessao', 'Convite', 'VersaoCamada'):
+        return alvo.fazenda_id, getattr(alvo, 'sub_area_id', None)
+    return None, None
+
+
 def auditar(acao, pessoa=None, alvo=None, empresa_id=None, detalhes=None):
-    """Grava o evento. `alvo` é o objeto afetado (tipo e id viram colunas); `detalhes` só com dado não secreto.
+    """Grava o evento. `alvo` é o objeto afetado (tipo, id e lugar viram colunas); `detalhes` só com dado não secreto.
 
     Chame dentro da `transaction.atomic()` da ação: o evento e a ação valem juntos ou nenhum dos dois.
     """
@@ -34,11 +47,14 @@ def auditar(acao, pessoa=None, alvo=None, empresa_id=None, detalhes=None):
     detalhes = detalhes or {}
     if acao in CAMPOS_PERMITIDOS:
         detalhes = {chave: valor for chave, valor in detalhes.items() if chave in CAMPOS_PERMITIDOS[acao]}
+    fazenda_id, sub_area_id = _lugar_do_alvo(alvo)
     return EventoAuditoria.objects.create(
         pessoa_id=pessoa.pk if pessoa is not None else None,
         acao=acao,
         alvo_tipo=type(alvo).__name__ if alvo is not None else '',
         alvo_id=alvo.pk if alvo is not None else None,
         empresa_id=empresa_id,
+        fazenda_id=fazenda_id,
+        sub_area_id=sub_area_id,
         detalhes=detalhes,
     )

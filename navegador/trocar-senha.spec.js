@@ -27,6 +27,6 @@ test('senha temporária leva à troca, recusa a senha curta e aceita a válida',
   await expect(page.getByText('Senha alterada. Entre de novo com a senha nova.', { exact: true })).toBeVisible();
 
   await entrar(page, troca.cpf, CREDENCIAL_NOVA);
-  await expect(page.getByRole('heading', { name: 'Início', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /^Bom dia|^Boa (tarde|noite)/, level: 1 })).toBeVisible();
   expect(dados.senha).not.toBe(CREDENCIAL_NOVA);
 });

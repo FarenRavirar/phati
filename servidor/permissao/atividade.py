@@ -1,0 +1,151 @@
+"""Atividade recente do Início (012 R28, Q8; T8.3): uma só função de escopo e de texto para o painel.
+
+Molde de `permissao/auditoria_leitura.py`: as exclusões (convite sem vínculo, recusa, consulta de auditoria) e o texto
+(`rotulo_e_resumo`) são os da auditoria. Diferença: o escopo vale pelo lugar do evento (empresa, fazenda, sub-área), e o
+autor precisa ter nível menor que o do leitor naquele lugar (`NIVEL_DA_BASE`). Sem `ver_atividade` no lugar, nada sai.
+
+Chame dentro de `com_permissao` (o painel já o faz): os nomes de fazenda e sub-área passam pela RLS delas, então um nome
+fora do escopo do leitor não aparece. Os nomes de pessoa só saem de eventos já aprovados pela regra de nível.
+"""
+
+from dataclasses import dataclass
+
+from comum.auditoria_rotulos import rotulo_e_resumo
+from comum.models import EventoAuditoria
+from identidade.models import Pessoa
+from permissao.auditoria_leitura import CONVITE_SEM_VINCULO, REMOVIDA, SISTEMA
+from permissao.models import NIVEL_DA_BASE
+from permissao.pode import Alvo, escopos_da_acao, memoria_de
+from territorio.models import Empresa, Fazenda, SubArea
+
+ACAO = 'ver_atividade'
+# Lista fechada (012 R28): ação nova do catálogo de auditoria fica de fora até entrar aqui. Ficam de fora de propósito:
+# recusa de convite (`convite_recusado`), consulta da auditoria (`auditoria_consultada`) e os eventos de acesso e de
+# senha (`redefinicao_*`, `conta_bloqueada`, `acesso_reutilizado`), que são de segurança e não de atividade.
+ACOES_DA_ATIVIDADE = frozenset({
+    'empresa_criada', 'fazenda_criada', 'sub_area_criada', 'pessoa_criada', 'concessao_criada', 'concessao_revogada',
+    'titularidade_transferida', 'cargo_alterado', 'convite_criado', 'convite_aceito', 'convite_cancelado',
+    'empresa_renomeada', 'fazenda_renomeada', 'sub_area_renomeada', 'territorio_arquivado', 'territorio_desarquivado',
+    'nivel_definido', 'pacote_gerado', 'dados_exportados', 'camada_publicada', 'sistema_confirmado', 'no_trocado',
+    'atributo_ocultado',
+})
+_NIVEL_ADMINISTRADOR = NIVEL_DA_BASE['administrador']
+# shortcut: lotes de 100 eventos, lidos até achar `limite` visíveis; cada lote acrescenta leituras de pessoa e de sub-área.
+# Subir o lote, ou indexar (fazenda_id, -id), quando o painel ficar lento em empresa com muito evento.
+TAMANHO_DO_LOTE = 100
+_NOMEADOS = {'Empresa': Empresa, 'Fazenda': Fazenda, 'SubArea': SubArea}
+_ROTULO_DO_ALVO = {
+    'Empresa': 'Empresa', 'Fazenda': 'Fazenda', 'SubArea': 'Sub-área', 'Concessao': 'Acesso', 'Convite': 'Convite',
+    'Pessoa': 'Pessoa', 'Cargo': 'Cargo', 'NivelDivisao': 'Nível', 'VersaoCamada': 'Camada',
+}
+
+
+@dataclass(frozen=True)
+class _Leitor:
+    pessoa: object
+    plataforma: bool
+    concessoes: tuple  # vínculos com `ver_atividade`: são eles que dão o escopo e o nível de quem lê
+
+
+def _nivel_no_lugar(vinculos, lugar):
+    """Maior nível (`NIVEL_DA_BASE`) dos vínculos que cobrem o lugar; 0 quando nenhum cobre."""
+    return max((NIVEL_DA_BASE[vinculo.base] for vinculo in vinculos if vinculo.cobre(lugar)), default=0)
+
+
+def _lugar(evento, caminhos):
+    """Alvo do evento para `Vinculo.cobre`. Sub-área sem caminho conhecido (a RLS não a mostrou) fica com caminho vazio:
+    só casa a própria sub-área, nunca as descendentes (lado seguro)."""
+    caminho = '/' if evento.sub_area_id is None else caminhos.get(evento.sub_area_id, '')
+    return Alvo(evento.empresa_id, evento.fazenda_id, evento.sub_area_id, caminho)
+
+
+def _pode_ver(evento, leitor, caminhos, autores):
+    if leitor.plataforma:
+        return True
+    lugar = _lugar(evento, caminhos)
+    nivel_do_leitor = _nivel_no_lugar(leitor.concessoes, lugar)
+    if nivel_do_leitor == 0:  # fora do escopo; evento antigo (sem fazenda) só passa a quem cobre a empresa inteira
+        return False
+    if nivel_do_leitor == _NIVEL_ADMINISTRADOR or evento.pessoa_id == leitor.pessoa.pk:
+        return True  # Administrador vê todo o escopo; as próprias ações o leitor sempre vê
+    if evento.pessoa_id is None or evento.pessoa_id not in autores:
+        return False  # sistema, ou autor que não é mais pessoa: sem nível para comparar
+    nivel_do_autor = _nivel_no_lugar(memoria_de(autores[evento.pessoa_id]).vinculos, lugar)
+    return 0 < nivel_do_autor < nivel_do_leitor
+
+
+def _candidatos(empresa_id, escopos):
+    eventos = EventoAuditoria.objects.filter(empresa_id=empresa_id, acao__in=ACOES_DA_ATIVIDADE).exclude(CONVITE_SEM_VINCULO)
+    if not escopos.plataforma and empresa_id not in escopos.empresas:
+        # Filtro grosso só para não ler lote inteiro de outra fazenda; a decisão é `_pode_ver`, lugar a lugar.
+        eventos = eventos.filter(fazenda_id__in=escopos.fazendas | escopos.fazendas_das_sub_areas)
+    return eventos
+
+
+def _visiveis(lote, leitor):
+    caminhos = dict(SubArea.objects.filter(pk__in={e.sub_area_id for e in lote if e.sub_area_id is not None}).values_list('pk', 'caminho'))
+    autores = {
+        pessoa.pk: pessoa
+        for pessoa in Pessoa.objects.filter(pk__in={e.pessoa_id for e in lote if e.pessoa_id is not None} - {leitor.pessoa.pk})
+    }
+    return [e for e in lote if _pode_ver(e, leitor, caminhos, autores)]
+
+
+def _alvo_texto(evento, nomes_do_alvo):
+    rotulo = _ROTULO_DO_ALVO.get(evento.alvo_tipo, '')
+    if evento.alvo_tipo not in _NOMEADOS:
+        return rotulo  # pessoa, cargo e convite: sem nome, porque o nome pode ser de fora do escopo de quem lê
+    nome = nomes_do_alvo[evento.alvo_tipo].get(evento.alvo_id)
+    return f'{rotulo}: {nome}' if nome else rotulo
+
+
+def _formatar(eventos):
+    nomes_de_pessoa = dict(Pessoa.objects.filter(pk__in={e.pessoa_id for e in eventos if e.pessoa_id is not None}).values_list('pk', 'nome'))
+    nomes_do_alvo = {
+        tipo: dict(modelo.objects.filter(pk__in={e.alvo_id for e in eventos if e.alvo_tipo == tipo}).values_list('pk', 'nome'))
+        for tipo, modelo in _NOMEADOS.items()
+    }
+    linhas = []
+    for evento in eventos:
+        rotulo, resumo = rotulo_e_resumo(evento.acao, evento.detalhes)
+        if evento.pessoa_id is None:
+            quem = SISTEMA
+        else:
+            quem = nomes_de_pessoa.get(evento.pessoa_id, REMOVIDA)
+        linhas.append({
+            'id': evento.pk, 'hora': evento.hora_servidor, 'acao': evento.acao, 'rotulo': rotulo, 'resumo': resumo,
+            'quem': quem, 'alvo': _alvo_texto(evento, nomes_do_alvo),
+        })
+    return linhas
+
+
+def pode_ver_atividade(pessoa, empresa_id):
+    """Tem `ver_atividade` em algum lugar da empresa `empresa_id` (ou é Administrador da plataforma). Quem não tem, o painel
+    do Início some; quem tem e não vê evento nenhum recebe lista vazia (telas.md §2, Q8)."""
+    escopos = escopos_da_acao(pessoa, ACAO)
+    return escopos.plataforma or empresa_id in escopos.empresas | escopos.empresas_das_fazendas
+
+
+def atividade_visivel(pessoa, empresa_id, limite=20):
+    """Até `limite` eventos da empresa `empresa_id` que `pessoa` pode ver, do mais recente ao mais antigo, como dicts
+    (`id`, `hora`, `acao`, `rotulo`, `resumo`, `quem`, `alvo`). Sem `ver_atividade` na empresa, lista vazia: o painel some.
+    """
+    if limite < 1:
+        raise ValueError('limite precisa ser pelo menos 1')
+    if not pode_ver_atividade(pessoa, empresa_id):
+        return []
+    escopos = escopos_da_acao(pessoa, ACAO)
+    concessoes = tuple(vinculo for vinculo in memoria_de(pessoa).vinculos if ACAO in vinculo.permissoes)
+    leitor = _Leitor(pessoa, escopos.plataforma, concessoes)
+    base = _candidatos(empresa_id, escopos)
+    achados, cursor = [], None
+    while len(achados) < limite:
+        lote = base if cursor is None else base.filter(pk__lt=cursor)
+        linhas = list(lote.order_by('-id')[:TAMANHO_DO_LOTE])
+        if not linhas:
+            break
+        achados += _visiveis(linhas, leitor)
+        cursor = linhas[-1].pk
+        if len(linhas) < TAMANHO_DO_LOTE:
+            break
+    return _formatar(achados[:limite])
