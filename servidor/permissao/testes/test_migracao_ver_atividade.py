@@ -17,7 +17,9 @@ def _tem(cargo):
 
 
 def _antes_da_carga():
+    # Sem a Permissao, a carga só testaria a ligação: a ação precisa nascer dentro do teste, como na migração.
     CargoPermissao.objects.filter(permissao_id='ver_atividade').delete()
+    Permissao.objects.filter(codigo='ver_atividade').delete()
 
 
 def test_carga_liga_a_acao_so_aos_cargos_base_administrador_e_curador(cenario):

@@ -309,6 +309,39 @@ def test_escolha_filtra_pela_empresa_pedida_e_ignora_valor_hostil(cliente_logado
     assert _destino_do_envio(cenario, cenario.f2) in hostil.content.decode()
 
 
+def test_escolha_aceita_zeros_a_esquerda_no_empresa(cliente_logado, conta, cenario, conceder_direto):
+    _publica_na_empresa_x(conta, cenario, conceder_direto)
+    com_zeros = cliente_logado.get(_url_escolher(f'empresa=00{cenario.x.pk}')).content.decode()
+    assert _destino_do_envio(cenario, cenario.f1) in com_zeros  # `007` é a empresa 7: a lista não some
+    assert _destino_do_envio(cenario, cenario.f2) in com_zeros
+    outra = cliente_logado.get(_url_escolher(f'empresa=00{cenario.y.pk}')).content.decode()
+    assert _destino_do_envio(cenario, cenario.f1) not in outra  # zeros não mudam o lugar: outra empresa segue vazia
+    assert 'Nenhuma fazenda disponível para enviar camada.' in outra
+
+
+def test_escolha_com_digitos_demais_nao_filtra_e_nao_estoura(cliente_logado, conta, cenario, conceder_direto):
+    _publica_na_empresa_x(conta, cenario, conceder_direto)
+    resposta = cliente_logado.get(_url_escolher('empresa=' + '9' * 5000))
+    assert resposta.status_code == 200  # mais de 18 dígitos é entrada inválida: ignorada, sem `int` gigante
+    assert _destino_do_envio(cenario, cenario.f1) in resposta.content.decode()
+
+
+@pytest.fixture
+def publica_na_x_antes_do_app(conta, cenario, conceder_direto):
+    """Concessão gravada como dono: depois de `como_app` a escrita passaria pela RLS."""
+    _publica_na_empresa_x(conta, cenario, conceder_direto)
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_escolha_e_pendencias_sob_o_papel_app_leem_empresa_e_fazenda(catalogo, cliente_logado, publica_na_x_antes_do_app, cenario, como_app):
+    # Sob RLS, o rótulo "fazenda · empresa" e o link de cada linha saem sem consulta fora de `com_permissao` (PR 106, 2a).
+    html = cliente_logado.get(_url_escolher()).content.decode()
+    assert _destino_do_envio(cenario, cenario.f1) in html
+    assert f'{cenario.f1.nome} · {cenario.x.nome}' in html
+    resposta = cliente_logado.get(_url_pendencias())
+    assert resposta.status_code == 200
+
+
 def test_escolha_com_uma_fazenda_so_ainda_lista_a_dela(cliente_logado, publicador, cenario):
     html = cliente_logado.get(_url_escolher()).content.decode()
     assert _destino_do_envio(cenario, cenario.f1) in html

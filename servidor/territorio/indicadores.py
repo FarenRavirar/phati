@@ -67,10 +67,10 @@ def _talhoes(pessoa, fazendas) -> Talhoes:
 def _ultima_ortofoto(pessoa, fazendas) -> UltimaOrtofoto:
     """Mais recente `capturada_em` entre os pacotes vigentes das fazendas com `ver` na fazenda inteira (mesma regra de
     `pacote/pagina.py`: manifesto válido e com fundo). Empate: a fazenda de maior pk."""
-    inteiras = {f.pk: f for f in fazendas if pode(pessoa, 'ver', f)}
-    if not inteiras:
-        return UltimaOrtofoto(capturada_em=None, fazenda=None)
-    with com_permissao(pessoa, 'ver'):
+    with com_permissao(pessoa, 'ver'):  # `pode()` consulta arquivamento na RLS: também dentro do bloco (PR 106, achado 2a)
+        inteiras = {f.pk: f for f in fazendas if pode(pessoa, 'ver', f)}
+        if not inteiras:
+            return UltimaOrtofoto(capturada_em=None, fazenda=None)
         versoes = list(VersaoPacote.objects.filter(fazenda_id__in=list(inteiras), vigente=True))
     candidatos = []
     for versao in versoes:

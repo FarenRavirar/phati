@@ -198,6 +198,8 @@ def aceitar(pessoa, convite_id):
             if not pode_conceder(convidador, proposta, categorias):
                 raise ValidationError('Quem convidou não pode mais conceder isto.', code='convite_sem_autoridade')
             concessao = concessao_igual(pessoa, proposta, categorias) or _gravar(convidador, proposta, pessoa, categorias)
+            # A empresa sai dentro do bloco: fora dele o papel app não a vê, e o Início lê o nome dela (PR 106, P1).
+            concessao = Concessao.objects.select_related('empresa').get(pk=concessao.pk)
         convite.aceito_em = timezone.now()
         convite.save(update_fields=['aceito_em'])
         auditar('convite_aceito', pessoa, convite, convite.empresa_id, {'concessao_id': concessao.pk, 'pessoa_id': pessoa.pk})

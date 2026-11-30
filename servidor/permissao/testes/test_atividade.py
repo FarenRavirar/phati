@@ -267,8 +267,9 @@ def test_nome_de_fazenda_so_aparece_a_quem_ve_a_fazenda(cenario, fabrica_pessoa,
 def test_saida_tem_so_as_chaves_da_tela_e_nunca_cpf(cenario, fabrica_pessoa, conceder_direto, eventos):
     curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
     cpf = modulo_cpf.decifrar(curador.cpf_cifrado)
+    propria = auditar('fazenda_renomeada', curador, cenario.f1, cenario.x.pk).pk  # ação do próprio Curador: sempre visível a ele
     linhas = _ler(curador, cenario.x)
-    assert linhas
+    assert propria in {linha['id'] for linha in linhas}  # sem isso, o teste de CPF passaria com a saída vazia
     for linha in linhas:
         assert set(linha) == {'id', 'hora', 'acao', 'rotulo', 'resumo', 'quem', 'alvo'}
         assert cpf not in str(linha)

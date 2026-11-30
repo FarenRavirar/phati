@@ -115,8 +115,10 @@ def test_outra_empresa_nao_entra_mesmo_com_pacote_e_talhao_la(cenario, fabrica_p
 
     indicadores = _indicadores(usuario, cenario.y)
 
-    assert indicadores.area.fazendas == 0 and indicadores.area.valor is None
-    assert indicadores.talhoes.valor == 0 and indicadores.talhoes.fazendas == 0
+    assert indicadores.area.fazendas == 0
+    assert indicadores.area.valor is None
+    assert indicadores.talhoes.valor == 0
+    assert indicadores.talhoes.fazendas == 0
     assert indicadores.ultima_ortofoto.capturada_em is None
 
 
@@ -143,7 +145,8 @@ def test_concessao_so_de_sub_area_ve_o_talhao_dela_mas_nao_a_ortofoto(cenario, f
     indicadores = _indicadores(sub, cenario.x)
 
     assert indicadores.area.fazendas == 1  # a fazenda que contém a sub-área aparece
-    assert indicadores.talhoes.valor == 1 and indicadores.talhoes.fazendas == 1  # só T1
+    assert indicadores.talhoes.valor == 1  # só T1
+    assert indicadores.talhoes.fazendas == 1
     assert indicadores.ultima_ortofoto.capturada_em is None  # sem `ver` na fazenda inteira, sem ortofoto
 
 

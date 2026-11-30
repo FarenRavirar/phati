@@ -782,3 +782,20 @@ def test_fazendas_recentes_sem_acesso_ou_de_outra_empresa_ou_arquivada_nao_entra
     conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
     arquivar(admin, cenario.f2)
     assert [linha.fazenda.nome for linha in fazendas_recentes(admin, cenario.x.pk)] == ['F1']
+
+
+def test_fazendas_recentes_conta_a_versao_de_camada_como_atualizacao(cenario, fabrica_pessoa, conceder_direto):
+    # F1 foi criada antes de F2, mas recebeu camada depois: o "atualizado" dela é a versão, e F1 vem primeiro.
+    admin = fabrica_pessoa('Admin versao recente')
+    conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
+    base = timezone.now() - timedelta(days=30)
+    Fazenda.objects.filter(pk=cenario.f1.pk).update(criada_em=base - timedelta(days=5))
+    Fazenda.objects.filter(pk=cenario.f2.pk).update(criada_em=base - timedelta(days=4))
+    _versao(fabrica_pessoa('Enviou F1'), cenario.f1, base)  # posterior à criada_em de F2
+    assert [linha.fazenda.nome for linha in fazendas_recentes(admin, cenario.x.pk)] == ['F1', 'F2']
+
+
+def test_fazendas_recentes_com_concessao_so_na_f1_lista_so_a_f1(cenario, fabrica_pessoa, conceder_direto):
+    curador_f1 = fabrica_pessoa('Curador F1 recente')
+    conceder_direto(curador_f1, cenario.cargos_x['curador'], cenario.f1)
+    assert [linha.fazenda.nome for linha in fazendas_recentes(curador_f1, cenario.x.pk)] == ['F1']

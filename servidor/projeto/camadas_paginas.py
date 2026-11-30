@@ -10,6 +10,8 @@ feição (R7) não tem endpoint: a prévia mostra o resumo, os avisos, as coluna
 a sugestão ou a divisão por coluna.
 """
 
+import re
+
 from django.http import Http404
 from django.urls import reverse
 from django.utils import timezone
@@ -25,6 +27,7 @@ from projeto.paginas_autenticadas import campo, exige_acao, exige_entrada, exigi
 from territorio.models import Fazenda
 
 ACAO = 'publicar_camada'
+EMPRESA_DA_LISTA = re.compile(r'\d{1,18}')  # `?empresa=` da escolha de fazenda: só dígitos, como `EMPRESA_DO_SELETOR`
 # Id do envio no molde das URLs: `camadas.js` troca pelo id real. Igual ao de `camadas.js` (ENVIO_MODELO).
 ENVIO_MODELO = '00000000-0000-0000-0000-000000000000'
 # Texto e `accept` da zona de envio saem daqui e vão ao template; o limite vem de `LIMITES_PADRAO` (o mesmo da ingestão).
@@ -172,8 +175,9 @@ def escolher_fazenda(requisicao):
         raise Http404
     fazendas = fazendas_que_publicam(requisicao.user)
     escolhida = requisicao.GET.get('empresa', '')
-    if escolhida.isdigit():
-        fazendas = [fazenda for fazenda in fazendas if str(fazenda.empresa_id) == escolhida]
+    # Zeros à esquerda valem (`007` é a empresa 7); até 18 dígitos, para o `int` nunca estourar; outro texto não filtra.
+    if EMPRESA_DA_LISTA.fullmatch(escolhida):
+        fazendas = [fazenda for fazenda in fazendas if fazenda.empresa_id == int(escolhida)]
     itens = [
         {
             'rotulo': f'{fazenda.nome} · {fazenda.empresa.nome}',

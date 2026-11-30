@@ -41,7 +41,12 @@ LIMITE_DA_ATIVIDADE = 5  # telas.md §2 não fixa; o painel mostra as últimas c
 
 def saudacao(nome, hora):
     """'Bom dia, <primeiro nome>' até 11h59, 'Boa tarde' até 17h59 e 'Boa noite' depois (telas.md §2). Sem nome, só o período."""
-    periodo = 'Bom dia' if hora < 12 else 'Boa tarde' if hora < 18 else 'Boa noite'
+    if hora < 12:
+        periodo = 'Bom dia'
+    elif hora < 18:
+        periodo = 'Boa tarde'
+    else:
+        periodo = 'Boa noite'
     partes = (nome or '').split()
     return f'{periodo}, {partes[0]}' if partes else periodo
 

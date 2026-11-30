@@ -424,3 +424,61 @@ def test_descricao_sem_empresa_nao_inventa_nome(cliente_logado):
     html = cliente_logado.get('/').content.decode()
     assert 'O que precisa da sua atenção.' in html
     assert 'O que precisa da sua atenção na' not in html
+
+
+# Papel `app` (produção, com RLS): o Início e as respostas de Aceitar e Recusar não podem ler empresa, fazenda ou
+# convite fora de `com_permissao`. Sem as variáveis de RLS o banco devolve zero linhas e a página cai em 500 (PR 106, P1).
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_aceitar_pelo_inicio_sob_o_papel_app_mostra_o_aviso(catalogo, cliente_logado, convite_pendente, cenario, como_app):
+    resposta = cliente_logado.post(f'/convites/{convite_pendente.pk}/aceitar', follow=True)
+    assert resposta.status_code == 200
+    assert f'Convite aceito. A {cenario.x.nome} já aparece no seletor.' in resposta.content.decode()
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_recusar_pelo_inicio_sob_o_papel_app_mostra_o_aviso(catalogo, cliente_logado, convite_pendente, como_app):
+    resposta = cliente_logado.post(f'/convites/{convite_pendente.pk}/recusar', follow=True)
+    assert resposta.status_code == 200
+    assert 'Convite recusado.' in resposta.content.decode()
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_aceitar_ou_recusar_convite_inexistente_sob_o_papel_app_da_404(catalogo, cliente_logado, como_app):
+    assert cliente_logado.post('/convites/999999/aceitar').status_code == 404
+    assert cliente_logado.post('/convites/999999/recusar').status_code == 404
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_aceitar_duas_vezes_sob_o_papel_app_volta_com_o_motivo(catalogo, cliente_logado, convite_pendente, como_app):
+    cliente_logado.post(f'/convites/{convite_pendente.pk}/aceitar')
+    resposta = cliente_logado.post(f'/convites/{convite_pendente.pk}/aceitar', follow=True)
+    assert resposta.status_code == 200
+    assert 'Convite já respondido.' in resposta.content.decode()
+
+
+@pytest.fixture
+def admin_de_x_antes_do_app(conta, cenario, conceder_direto):
+    """Concessão gravada como dono: depois de `como_app` a escrita passaria pela RLS (`concessao` não aceita o papel app)."""
+    _admin_x(conta, cenario, conceder_direto)
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_inicio_com_admin_da_empresa_sob_o_papel_app_renderiza_tudo(catalogo, cliente_logado, admin_de_x_antes_do_app, convite_pendente, como_app):
+    # Admin de X: indicadores, fazendas recentes, atividade (o convite criado gera evento) e convite pendente na mesma página.
+    resposta = cliente_logado.get('/')
+    html = resposta.content.decode()
+    assert resposta.status_code == 200
+    assert 'O que precisa da sua atenção na Empresa X.' in html
+    assert f'/convites/{convite_pendente.pk}/aceitar' in html
+
+
+@pytest.fixture
+def usuario_de_f1_antes_do_app(conta, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['usuario'], cenario.f1)
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_inicio_com_usuario_de_fazenda_sob_o_papel_app_mostra_a_fazenda(catalogo, cliente_logado, usuario_de_f1_antes_do_app, como_app):
+    resposta = cliente_logado.get('/')
+    assert resposta.status_code == 200
+    assert 'F1' in resposta.content.decode()
