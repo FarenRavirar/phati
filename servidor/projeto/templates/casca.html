@@ -50,7 +50,7 @@
 </details>
 <div class="ag-sidebar-pe">
 {% include "componentes/avatar.html" with nome=request.user.nome only %}
-<span class="ag-sidebar-pe-texto"><b>{{ request.user.nome }}</b><span>{% if cargos_da_empresa %}{{ cargos_da_empresa.0 }}{% if cargos_da_empresa|length > 1 %} <span class="ag-nav-contador">+{{ cargos_da_empresa|length|add:"-1" }}</span>{% endif %}{% endif %}</span></span>
+<span class="ag-sidebar-pe-texto"><b>{{ request.user.nome }}</b><span>{% if cargos_da_empresa %}{{ cargos_da_empresa.0 }}{% if cargos_da_empresa|length > 1 %} <span class="ag-nav-contador">+{{ cargos_da_empresa|length|add:"-1" }}</span>{% endif %}{% elif request.user.administrador_plataforma %}Administrador da plataforma{% else %}Sem cargo{% endif %}</span></span>
 <form method="post" action="/sair">{% csrf_token %}<button class="ag-botao" data-variante="fantasma" data-tamanho="sm" data-icone="" type="submit" title="Sair"><span class="so-leitor">Sair</span>{% icone "log-out" %}</button></form>
 </div>
 </aside>

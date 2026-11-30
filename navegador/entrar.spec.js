@@ -22,7 +22,7 @@ test('senha errada mostra o erro e não entra, igual para CPF inexistente e cont
 
 test('entra e cai no Início', async ({ page }) => {
   await entrar(page, dados.sem_acesso.cpf);
-  await expect(page.getByRole('heading', { name: 'Início', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /^Bom dia|^Boa (tarde|noite)/, level: 1 })).toBeVisible();
 });
 
 test('volta à página pedida depois do login (R8)', async ({ page }) => {
@@ -39,7 +39,7 @@ test('destino externo é ignorado e a pessoa cai em / do próprio site', async (
   await page.getByLabel('CPF', { exact: true }).fill(dados.sem_acesso.cpf);
   await page.getByLabel('Senha', { exact: true }).fill(dados.senha);
   await page.getByRole('button', { name: 'Entrar' }).click();
-  await expect(page.getByRole('heading', { name: 'Início', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /^Bom dia|^Boa (tarde|noite)/, level: 1 })).toBeVisible();
   // Origem e caminho exatos: qualquer outro host que terminasse em "/" não passa.
   expect(page.url()).toBe(new URL('/', informacoesDoTeste.project.use.baseURL).href);
 });

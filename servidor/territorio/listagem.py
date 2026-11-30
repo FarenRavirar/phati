@@ -247,6 +247,16 @@ def listar_fazendas(pessoa, busca: object = '', situacao: object = 'todas', empr
         )
 
 
+def fazendas_recentes(pessoa, empresa_id, limite=4) -> list[LinhaFazenda]:
+    """Até `limite` fazendas de trabalho da empresa `empresa_id`, da mais recentemente atualizada (Início, telas.md §2).
+    Ordena todas as da empresa em memória: a lista da tela já pagina por nome, então não serve para isso."""
+    escopos = escopos_da_acao(pessoa, 'ver')
+    with com_permissao(pessoa, 'ver'):
+        fazendas = list(_consulta_fazendas(escopos, empresa_id=empresa_id, arquivadas=False).select_related('empresa'))
+        linhas = _linhas(escopos, fazendas)
+    return sorted(linhas, key=lambda linha: (linha.atualizado, linha.fazenda.pk), reverse=True)[:limite]
+
+
 def pode_exportar_fazendas(pessoa, empresa_id=None) -> bool:
     """Tem `exportar_dados` numa fazenda inteira da tela (`empresa_id`, ou todas as que vê): pela empresa ou pela própria
     fazenda concedida. Concessão só de sub-área não conta, como em `pode()`, que exige a fazenda inteira. Quem não tem

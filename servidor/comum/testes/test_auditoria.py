@@ -2,7 +2,7 @@
 
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import ProgrammingError, connections, transaction
+from django.db import ProgrammingError, connection, connections, transaction
 
 from comum.auditoria import ACOES, auditar
 from comum.models import EventoAuditoria
@@ -174,3 +174,41 @@ def test_papel_app_insere_e_le_a_auditoria():
         consulta.execute('SELECT count(*) FROM evento_auditoria')
         assert consulta.fetchone()[0] >= 1
         transaction.set_rollback(True)
+
+
+# --- Lugar do evento (012 T8.2, R28): fazenda e sub-área vêm do alvo, num só lugar (comum/auditoria._lugar_do_alvo) ---
+
+def test_alvo_fazenda_grava_a_fazenda_e_nenhuma_sub_area(cenario, plataforma):
+    evento = auditar('fazenda_criada', plataforma, cenario.f1, cenario.x.pk)
+    assert (evento.fazenda_id, evento.sub_area_id) == (cenario.f1.pk, None)
+
+
+def test_alvo_sub_area_grava_a_fazenda_dela_e_a_propria_sub_area(cenario, plataforma):
+    evento = auditar('sub_area_criada', plataforma, cenario.t1, cenario.x.pk)
+    assert (evento.fazenda_id, evento.sub_area_id) == (cenario.f1.pk, cenario.t1.pk)
+
+
+def test_alvo_concessao_grava_o_lugar_do_acesso(cenario, plataforma, fabrica_pessoa, conceder_direto):
+    pessoa = fabrica_pessoa('Acesso no G1')
+    concessao = conceder_direto(pessoa, cenario.cargos_x['tecnico'], cenario.g1)
+    evento = auditar('concessao_criada', plataforma, concessao, cenario.x.pk)
+    assert (evento.fazenda_id, evento.sub_area_id) == (cenario.f1.pk, cenario.g1.pk)
+
+
+def test_alvo_sem_lugar_fica_sem_fazenda_nem_sub_area(cenario, plataforma):
+    # Empresa, pessoa e alvo nulo não têm lugar: o evento fica só no escopo de empresa (negativo de R28).
+    empresa = auditar('empresa_criada', plataforma, cenario.x, cenario.x.pk)
+    pessoa = auditar('pessoa_criada', plataforma, plataforma, cenario.x.pk)
+    sem_alvo = auditar('dados_exportados', plataforma, None, cenario.x.pk, {'quantidade': 2})
+    assert [(e.fazenda_id, e.sub_area_id) for e in (empresa, pessoa, sem_alvo)] == [(None, None)] * 3
+
+
+def test_insert_sem_as_colunas_novas_continua_valido_e_grava_nulo(cenario):
+    # Versão anterior do app: INSERT sem `fazenda_id` e `sub_area_id` (expand-only, comum/0004).
+    with connection.cursor() as consulta:
+        consulta.execute(
+            'INSERT INTO evento_auditoria (acao, alvo_tipo, alvo_id, empresa_id, detalhes) VALUES (%s, %s, %s, %s, %s)',
+            ['fazenda_criada', 'Fazenda', cenario.f1.pk, cenario.x.pk, '{}'],
+        )
+    evento = EventoAuditoria.objects.get(acao='fazenda_criada', alvo_id=cenario.f1.pk)
+    assert (evento.fazenda_id, evento.sub_area_id) == (None, None)

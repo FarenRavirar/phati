@@ -24,6 +24,7 @@ COMPOSICAO = {
         'convidar_pessoa',
         'revogar_acesso',
         'exportar_dados',  # não delegável: o Curador a exerce pelo próprio cargo, não a repassa (Q20; delegação barra)
+        'ver_atividade',  # não delegável (Q20), como `exportar_dados`; o Administrador a leva por todo o catálogo
     ),
     'tecnico': _TECNICO,
     'usuario': _LEITURA,

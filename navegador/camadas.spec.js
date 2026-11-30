@@ -376,6 +376,27 @@ test('a página da fazenda leva à publicação pela ação, e quem não publica
   await conferirTela(page);
 });
 
+// Escolha da fazenda antes do envio (012 T8.4a): com mais de uma fazenda que a pessoa publica, "Enviar camada" abre a lista da empresa.
+test('escolha da fazenda: com mais de uma, Enviar camada abre a lista da empresa e leva ao envio', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await page.getByRole('link', { name: 'Enviar camada' }).click();
+  await expect(page).toHaveURL(/\/camadas\/nova\/\?empresa=\d+$/);
+  await expect(page.getByRole('heading', { name: 'Enviar camada', level: 1 })).toBeVisible();
+  await conferirTela(page);
+  await page.locator('.lista-lugares a').first().click();
+  await expect(page).toHaveURL(/\/camadas\/novo$/);
+  await expect(page.locator('#formulario-envio')).toBeVisible();
+  await conferirTela(page);
+});
+
+test('escolha da fazenda: quem não publica recebe 404 por URL direta, sem texto técnico', async ({ page }) => {
+  await entrar(page, dados.sem_acesso.cpf);
+  const resposta = await page.goto('/camadas/nova/');
+  expect(resposta.status()).toBe(404);
+  await expect(page.getByText('object (')).toHaveCount(0);
+  await conferirTela(page);
+});
+
 // Lista de camadas aguardando publicação (012 T7.2; R25, Q11): o item do menu leva à lista, e quem não publica não a alcança.
 test('pendências: o envio que a pessoa acabou de mandar aparece em Camadas, com Retomar e o contador no menu', async ({ page }) => {
   await entrar(page, dados.administradora_a.cpf);

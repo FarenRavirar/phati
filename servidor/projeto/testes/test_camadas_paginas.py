@@ -266,10 +266,77 @@ def test_com_uma_fazenda_publicavel_a_pagina_oferece_enviar_camada(cliente_logad
     assert '>Enviar camada</a>' in html
 
 
-def test_com_varias_fazendas_publicaveis_nao_oferece_enviar_camada_antes_da_escolha(cliente_logado, conta, cenario, conceder_direto):
+def test_com_varias_fazendas_publicaveis_leva_a_escolha_da_fazenda_antes_do_envio(cliente_logado, conta, cenario, conceder_direto):
     _publica_na_empresa_x(conta, cenario, conceder_direto)
     html = cliente_logado.get(_url_pendencias()).content.decode()
-    assert 'Enviar camada' not in html  # escolher a fazenda antes do envio é da T8.4a
+    assert 'href="/camadas/nova/"' in html  # T8.4a: a escolha da fazenda vem antes do envio
+    assert '>Enviar camada</a>' in html
+    assert f'href="/empresa/{cenario.x.pk}/fazenda/{cenario.f1.pk}/camadas/novo"' not in html
+
+
+# --- Escolha da fazenda antes do envio (012 T8.4a): `camadas_escolher_fazenda` ---------------------------------------
+
+ESCOLHER = 'camadas_escolher_fazenda'
+
+
+def _url_escolher(query=''):
+    return reverse(ESCOLHER) + (f'?{query}' if query else '')
+
+
+def _destino_do_envio(cenario, fazenda):
+    return f'href="/empresa/{cenario.x.pk}/fazenda/{fazenda.pk}/camadas/novo"'
+
+
+def test_escolha_lista_so_as_fazendas_que_a_pessoa_publica(cliente_logado, conta, cenario, conceder_direto):
+    _publica_na_empresa_x(conta, cenario, conceder_direto)
+    resposta = cliente_logado.get(_url_escolher())
+    html = resposta.content.decode()
+    assert resposta.status_code == 200
+    assert _destino_do_envio(cenario, cenario.f1) in html
+    assert _destino_do_envio(cenario, cenario.f2) in html
+    assert f'/fazenda/{cenario.fy.pk}/' not in html  # fazenda de outra empresa não aparece (negativo)
+
+
+def test_escolha_filtra_pela_empresa_pedida_e_ignora_valor_hostil(cliente_logado, conta, cenario, conceder_direto):
+    _publica_na_empresa_x(conta, cenario, conceder_direto)
+    so_x = cliente_logado.get(_url_escolher(f'empresa={cenario.x.pk}')).content.decode()
+    assert _destino_do_envio(cenario, cenario.f1) in so_x
+    outra = cliente_logado.get(_url_escolher(f'empresa={cenario.y.pk}')).content.decode()
+    assert _destino_do_envio(cenario, cenario.f1) not in outra  # empresa de outro lugar: nenhuma fazenda da lista
+    assert 'Nenhuma fazenda disponível para enviar camada.' in outra
+    hostil = cliente_logado.get(_url_escolher('empresa=<script>x</script>'))
+    assert hostil.status_code == 200  # valor que não são dígitos é ignorado, a lista segue a da pessoa
+    assert _destino_do_envio(cenario, cenario.f2) in hostil.content.decode()
+
+
+def test_escolha_com_uma_fazenda_so_ainda_lista_a_dela(cliente_logado, publicador, cenario):
+    html = cliente_logado.get(_url_escolher()).content.decode()
+    assert _destino_do_envio(cenario, cenario.f1) in html
+
+
+def test_escolha_sem_permissao_em_lugar_algum_e_404_por_url_direta(cliente_logado, cenario):
+    assert cliente_logado.get(_url_escolher()).status_code == 404
+
+
+def test_escolha_so_ver_a_fazenda_nao_basta(cliente_logado, so_ver, cenario):
+    assert cliente_logado.get(_url_escolher()).status_code == 404
+
+
+def test_escolha_concessao_so_em_subarea_nao_alcanca_o_envio(cliente_logado, conta, cenario, conceder_direto):
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Publicador de sub-area', base='curador')
+    CargoPermissao.objects.bulk_create(CargoPermissao(cargo=cargo, permissao_id=acao) for acao in ('ver', 'publicar_camada'))
+    conceder_direto(conta.pessoa, cargo, cenario.g1)
+    resposta = cliente_logado.get(_url_escolher())
+    assert resposta.status_code == 200  # como a lista de pendências: sub-área vê a página vazia
+    html = resposta.content.decode()
+    assert 'Nenhuma fazenda disponível para enviar camada.' in html
+    assert '/camadas/novo"' not in html  # nenhuma fazenda, nenhum envio
+
+
+def test_escolha_visitante_sem_sessao_vai_ao_login(cenario):
+    resposta = Client().get(_url_escolher())
+    assert resposta.status_code == 302
+    assert resposta['Location'].startswith('/entrar')
 
 
 # --- caminho infeliz ---

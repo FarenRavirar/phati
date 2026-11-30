@@ -2,10 +2,13 @@
 
 import re
 
+import pytest
 from django.test import Client
 from django.utils import timezone
 
+from comum.auditoria import auditar
 from permissao.models import Concessao, Convite
+from projeto.inicio import alvo_visivel, saudacao
 from projeto.testes.conftest import SENHA
 
 
@@ -39,7 +42,7 @@ def test_sem_convite_nem_fazenda_diz_sem_pendencias(cliente_logado):
 def test_convite_aparece_com_empresa_cargo_validade_e_os_dois_botoes(cliente_logado, convite_pendente):
     html = cliente_logado.get('/').content.decode()
     assert 'Empresa X' in html
-    assert 'Cargo: Usuário' in html
+    assert 'Cargo Usuário · vale até' in html
     assert f'/convites/{convite_pendente.pk}/aceitar' in html
     assert f'/convites/{convite_pendente.pk}/recusar' in html
     assert 'Sem pendências.' not in html
@@ -132,13 +135,14 @@ def test_senha_temporaria_so_alcanca_a_troca(cliente_logado, conta):
     assert cliente_logado.post('/convites/1/aceitar')['Location'].startswith('/trocar-senha')
 
 
-def test_administrador_da_plataforma_ve_as_empresas_e_nao_a_lista_de_fazendas(cliente_logado, conta, cenario):
+def test_administrador_da_plataforma_escolhe_a_empresa_no_seletor_e_o_inicio_nao_lista_empresas(cliente_logado, conta, cenario):
+    """A lista de empresas do Início saiu (telas.md §2): o seletor do menu cobre as duas empresas (Q24)."""
     conta.pessoa.administrador_plataforma = True
     conta.pessoa.save(update_fields=['administrador_plataforma'])
     html = cliente_logado.get('/').content.decode()
-    assert '<h2>Empresas</h2>' in html
-    assert f'/empresa/{cenario.x.pk}/"' in html
-    assert 'Suas fazendas' not in html
+    assert '<h2>Empresas</h2>' not in html
+    assert f'name="escolhida" value="{cenario.x.pk}"' in html
+    assert f'name="escolhida" value="{cenario.y.pk}"' in html
 
 
 def test_atalho_aparece_so_a_quem_tem_a_acao(cliente_logado, conta, cenario, conceder_direto, monkeypatch):
@@ -150,7 +154,7 @@ def test_atalho_aparece_so_a_quem_tem_a_acao(cliente_logado, conta, cenario, con
     html = cliente_logado.get('/').content.decode()
     assert '<h2>Atalhos</h2>' in html
     assert '<a href="/x/">Convidar pessoa</a>' in html
-    assert html.count('Suas fazendas') == 1  # o bloco de fazendas não se repete (A28)
+    assert html.count('<h2>Atalhos</h2>') == 1  # o painel de atalhos não se repete (A28)
 
 
 def _admin_x(conta, cenario, conceder_direto):
@@ -168,7 +172,7 @@ def test_inicio_mostra_atalho_de_frequencia_e_os_controles(cliente_logado, conta
     assert 'Ocultar Cargos' in html
     assert 'Ocultar Convidar pessoa' in html
     assert 'Fixar Convidar pessoa' not in html  # fixo do papel só oculta
-    assert f'/empresa/{cenario.x.pk}/fazenda/nova' not in html  # sem uso e sem fixar: fora da lista de atalhos
+    assert '>Cadastrar fazenda</a>' not in html  # sem uso e sem fixar: fora da lista de atalhos (o botão Nova fazenda é outro)
     assert 'Mais atalhos' in html
     assert 'Fixar Cadastrar fazenda' in html  # mas pode ser fixado mesmo sem nunca ter sido usado
 
@@ -184,7 +188,7 @@ def test_fixar_ocultar_e_mostrar_pelo_inicio(cliente_logado, conta, cenario, con
     html = cliente_logado.get('/').content.decode()
     assert 'Mostrar Cadastrar fazenda' in html
     assert 'Atalhos ocultos' in html
-    assert f'/empresa/{cenario.x.pk}/fazenda/nova' not in html
+    assert '>Cadastrar fazenda</a>' not in html
     cliente_logado.post('/atalhos/criar_fazenda', {'estado': 'mostrar'})
     html = cliente_logado.get('/').content.decode()
     assert 'Atalhos ocultos' not in html
@@ -224,3 +228,199 @@ def test_escolher_atalho_grava_so_na_linha_da_propria_pessoa(cliente_logado, con
     cliente_logado.post('/atalhos/criar_fazenda', {'estado': 'ocultar'})
     assert list(UsoAcao.objects.values_list('pessoa_id', 'oculto')) == [(conta.pessoa.pk, True)]
     assert not UsoAcao.objects.filter(pessoa=outra).exists()
+
+
+# --- Início da spec 012 (T8.4): saudação, indicadores, fazendas, atividade, avisos e botões de envio ---------------------
+
+@pytest.mark.parametrize(('nome', 'hora', 'esperado'), [
+    ('Ana Paula Souza', 0, 'Bom dia, Ana'),
+    ('Ana Paula Souza', 11, 'Bom dia, Ana'),
+    ('Ana', 12, 'Boa tarde, Ana'),
+    ('Ana', 17, 'Boa tarde, Ana'),
+    ('Ana', 18, 'Boa noite, Ana'),
+    ('Ana', 23, 'Boa noite, Ana'),
+    ('   ', 9, 'Bom dia'),  # nome só de espaço: sem primeiro nome, só o período
+    (None, 20, 'Boa noite'),
+])
+def test_saudacao_muda_com_a_hora_e_usa_o_primeiro_nome(nome, hora, esperado):
+    assert saudacao(nome, hora) == esperado
+
+
+def test_sem_empresa_escolhida_nao_ha_indicadores_nem_fazendas(cliente_logado):
+    html = cliente_logado.get('/').content.decode()
+    assert 'Área mapeada' not in html  # painel de empresa oculto: ausente, não zero
+    assert 'Fazendas recentes' not in html
+    assert 'Atividade recente' not in html
+
+
+def test_com_empresa_mostra_os_quatro_indicadores_com_sem_dados_e_zero_como_numero(cliente_logado, conta, cenario, conceder_direto):
+    _admin_x(conta, cenario, conceder_direto)
+    html = cliente_logado.get('/').content.decode()
+    for rotulo in ('Área mapeada', 'Talhões', 'Camadas pendentes', 'Última ortofoto'):
+        assert rotulo in html
+    assert 'data-sem-dado=""' in html  # área sem vigência e ortofoto sem envio: "Sem dados", nunca zero
+    assert 'Nenhuma ortofoto enviada' in html
+    assert '<span class="ag-indicador-valor">1</span>' in html  # o talhão T1 da F1
+    assert '<span class="ag-indicador-valor">0</span>' in html  # nenhuma camada pendente é zero, não "Sem dados"
+    assert 'Revisar agora' not in html  # sem pendência, sem link
+
+
+def test_camadas_pendentes_com_contagem_mostram_revisar_agora_com_link(cliente_logado, conta, cenario, conceder_direto, monkeypatch):
+    from territorio import indicadores
+
+    _admin_x(conta, cenario, conceder_direto)
+    monkeypatch.setattr(indicadores, 'contar_pendencias', lambda pessoa: 2)
+    html = cliente_logado.get('/').content.decode()
+    assert '<a class="ag-indicador-rodape" href="/camadas/">Revisar agora</a>' in html
+    assert '<span class="ag-indicador-valor">2</span>' in html
+
+
+def test_fazendas_recentes_sao_so_da_empresa_escolhida(cliente_logado, conta, cenario, conceder_direto):
+    _admin_x(conta, cenario, conceder_direto)
+    html = cliente_logado.get('/').content.decode()
+    assert f'href="/empresa/{cenario.x.pk}/fazenda/{cenario.f1.pk}/"' in html
+    assert f'href="/empresa/{cenario.x.pk}/fazenda/{cenario.f2.pk}/"' in html
+    assert f'/fazenda/{cenario.fy.pk}/' not in html  # fazenda de outra empresa fica de fora (negativo)
+    assert 'Ver todas' in html
+
+
+def test_atividade_aparece_com_ver_atividade_e_o_evento_visivel_entra(cliente_logado, conta, cenario, conceder_direto):
+    _admin_x(conta, cenario, conceder_direto)
+    html = cliente_logado.get('/').content.decode()
+    assert 'Atividade recente' in html
+    assert 'Nenhuma atividade recente.' in html  # tem a permissão e não há evento: o painel fica, vazio
+    auditar('fazenda_criada', conta.pessoa, cenario.f1, cenario.x.pk, {'nome': 'F1'})
+    html = cliente_logado.get('/').content.decode()
+    assert 'Fazenda: F1' in html
+    assert 'Nenhuma atividade recente.' not in html
+
+
+def test_sem_ver_atividade_o_painel_some(cliente_logado, conta, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['usuario'], cenario.x)  # o Usuário vê a empresa, mas não a atividade
+    html = cliente_logado.get('/').content.decode()
+    assert 'Área mapeada' in html
+    assert 'Atividade recente' not in html
+
+
+def test_aceitar_mostra_o_aviso_com_o_nome_da_empresa_uma_vez(cliente_logado, convite_pendente):
+    resposta = cliente_logado.post(f'/convites/{convite_pendente.pk}/aceitar')
+    assert resposta['Location'] == '/'
+    assert 'Convite aceito. A Empresa X já aparece no seletor.' in cliente_logado.get('/').content.decode()
+    assert 'Convite aceito.' not in cliente_logado.get('/').content.decode()  # o aviso sai depois de mostrado
+
+
+def test_recusar_mostra_o_aviso_de_recusa(cliente_logado, convite_pendente):
+    cliente_logado.post(f'/convites/{convite_pendente.pk}/recusar')
+    assert 'Convite recusado.' in cliente_logado.get('/').content.decode()
+
+
+def test_resposta_recusada_nao_mostra_aviso_de_sucesso(cliente_logado, convite_pendente):
+    cliente_logado.post(f'/convites/{convite_pendente.pk}/recusar')
+    resposta = cliente_logado.post(f'/convites/{convite_pendente.pk}/aceitar')
+    assert resposta['Location'] == '/?erro=convite_encerrado'
+    html = cliente_logado.get(resposta['Location']).content.decode()
+    assert 'Convite já respondido.' in html
+    assert 'Convite aceito.' not in html
+
+
+def test_enviar_camada_com_varias_fazendas_leva_a_escolha_da_empresa(cliente_logado, conta, cenario, conceder_direto):
+    _admin_x(conta, cenario, conceder_direto)  # o Administrador publica nas duas fazendas da empresa X
+    html = cliente_logado.get('/').content.decode()
+    assert f'href="/camadas/nova/?empresa={cenario.x.pk}"' in html
+    assert '>Enviar camada</a>' in html
+
+
+def test_enviar_camada_com_uma_fazenda_vai_direto_ao_envio_dela(cliente_logado, conta, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.f1)  # só F1
+    html = cliente_logado.get('/').content.decode()
+    assert f'href="/empresa/{cenario.x.pk}/fazenda/{cenario.f1.pk}/camadas/novo"' in html
+    assert 'Nova fazenda' not in html  # criar fazenda é da empresa inteira: só F1 não basta
+
+
+def test_nova_fazenda_com_criar_fazenda_leva_ao_formulario_da_empresa(cliente_logado, conta, cenario, conceder_direto):
+    _admin_x(conta, cenario, conceder_direto)
+    html = cliente_logado.get('/').content.decode()
+    assert f'href="/empresa/{cenario.x.pk}/fazenda/nova"' in html
+    assert '>Nova fazenda</a>' in html
+
+
+def test_sem_permissao_nao_ha_botao_de_envio_nem_de_nova_fazenda(cliente_logado, conta, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['usuario'], cenario.x)
+    html = cliente_logado.get('/').content.decode()
+    assert 'Enviar camada' not in html
+    assert 'Nova fazenda' not in html
+
+
+def test_inicio_nao_tem_o_nome_antigo_do_produto_nem_estilo_inline(cliente_logado, conta, cenario, conceder_direto):
+    _admin_x(conta, cenario, conceder_direto)
+    html = cliente_logado.get('/').content.decode()
+    assert html.count('<html') == 1
+    assert 'phati' not in html.lower()
+    assert 'style="' not in html
+
+
+def test_formularios_de_convite_e_de_atalho_levam_o_token_csrf_na_pagina(cliente_logado, conta, cenario, conceder_direto, convite_pendente):
+    """Regressão (E012, `only` no include do painel): o cliente de teste não checa CSRF, então a presença do token é conferida aqui.
+    Um formulário sem `csrfmiddlewaretoken` dá "Formulário vencido" no navegador, e não aparece nos testes de POST."""
+    _admin_x(conta, cenario, conceder_direto)
+    html = cliente_logado.get('/').content.decode()
+    formularios = re.findall(r'<form method="post" action="/(?:atalhos|convites)/[^"]+"[^>]*>(.{0,200})', html, re.S)
+    assert len(formularios) >= 3  # Aceitar, Recusar e ao menos um atalho
+    assert all('name="csrfmiddlewaretoken"' in formulario for formulario in formularios)
+
+
+@pytest.mark.parametrize(('alvo', 'esperado'), [
+    ('Fazenda: F1', 'Fazenda: F1'),  # alvo com nome sai
+    ('Acesso', ''),  # rótulo nu, sem nome, só repetiria o rótulo da linha
+    ('Pessoa', ''),
+    ('', ''),
+])
+def test_alvo_so_aparece_com_nome(alvo, esperado):
+    assert alvo_visivel(alvo) == esperado
+
+
+def test_atividade_nao_repete_o_rotulo_do_alvo_sem_nome(cliente_logado, conta, cenario, conceder_direto):
+    _admin_x(conta, cenario, conceder_direto)
+    auditar('pessoa_criada', conta.pessoa, conta.pessoa, cenario.x.pk, {'nome': 'Fulana'})
+    html = cliente_logado.get('/').content.decode()
+    assert 'ag-atividade-item' in html  # o evento entrou
+    assert '<span class="ag-atividade-quem">Pessoa</span>' not in html
+
+
+def test_pe_da_casca_mostra_sem_cargo_ou_administrador_da_plataforma(cliente_logado, conta, cenario, conceder_direto):
+    html = cliente_logado.get('/').content.decode()
+    assert 'Sem cargo' in html  # sem concessão e sem empresa
+    conta.pessoa.administrador_plataforma = True
+    conta.pessoa.save(update_fields=['administrador_plataforma'])
+    html = cliente_logado.get('/').content.decode()
+    assert 'Administrador da plataforma' in html
+    assert 'Sem cargo' not in html
+
+
+def test_fazendas_recentes_tem_municipio_embaixo_selo_e_legenda_so_para_leitor(cliente_logado, conta, cenario, conceder_direto):
+    _admin_x(conta, cenario, conceder_direto)
+    html = cliente_logado.get('/').content.decode()
+    assert '<caption class="so-leitor">Fazendas recentes</caption>' in html
+    assert '<th scope="col">Situação</th>' in html
+    assert '<th scope="col">Município</th>' not in html  # o município fica na segunda linha de Fazenda
+    assert 'class="ag-celula-sub">Sem dados</div>' in html
+    assert 'data-clicavel=""' in html  # a linha inteira abre a fazenda (JS da tela Fazendas)
+
+
+def test_atalhos_sao_linhas_e_o_painel_tem_espaco_acima_da_grade(cliente_logado, conta, cenario, conceder_direto):
+    _admin_x(conta, cenario, conceder_direto)
+    html = cliente_logado.get('/').content.decode()
+    assert '<div class="ag-inicio-atalhos">' in html
+    assert '<li class="ag-atalho"><a href=' in html
+    assert 'Ocultar Convidar pessoa' in html  # rótulos acessíveis de antes
+
+
+def test_descricao_do_cabecalho_nomeia_a_empresa_escolhida(cliente_logado, conta, cenario, conceder_direto):
+    _admin_x(conta, cenario, conceder_direto)
+    assert 'O que precisa da sua atenção na Empresa X.' in cliente_logado.get('/').content.decode()
+
+
+def test_descricao_sem_empresa_nao_inventa_nome(cliente_logado):
+    html = cliente_logado.get('/').content.decode()
+    assert 'O que precisa da sua atenção.' in html
+    assert 'O que precisa da sua atenção na' not in html

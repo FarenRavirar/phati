@@ -1,0 +1,14 @@
+{% comment %}Corpo do painel "Fazendas" (telas.md §2): as quatro fazendas mais atualizadas da empresa escolhida, com o markup da tela Fazendas (Fazenda
+com município embaixo, Área (ha) à direita e Selo de situação). A legenda da tabela é só para leitor de tela; a linha inteira abre a fazenda
+pelo mesmo JS da tela Fazendas (`data-clicavel`). Parâmetro: tabela (lista de {nome, municipio, area, url}); vazia, Vazio.{% endcomment %}
+{% if tabela %}<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">Fazendas recentes</caption>
+<thead><tr><th scope="col">Fazenda</th><th scope="col" data-alinhar="direita">Área (ha)</th><th scope="col">Situação</th></tr></thead>
+<tbody>
+{% for linha in tabela %}<tr data-clicavel="">
+<td><div class="ag-celula-principal"><a href="{{ linha.url }}">{{ linha.nome }}</a></div><div class="ag-celula-sub">{{ linha.municipio }}</div></td>
+<td data-alinhar="direita">{{ linha.area }}</td>
+<td>{% include "componentes/selo.html" with tom="sucesso" texto="Ativa" only %}</td>
+</tr>
+{% endfor %}</tbody></table></div>
+{% else %}{% include "componentes/vazio.html" with texto="Nenhuma fazenda disponível." only %}{% endif %}

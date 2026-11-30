@@ -28,6 +28,8 @@ AGORA = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
     (AGORA + timedelta(minutes=5), 'agora'),  # relógio do banco à frente não vira "há -5 min"
     (AGORA - timedelta(minutes=5), 'há 5 min'),
     (AGORA - timedelta(hours=2), 'há 2 h'),
+    (AGORA - timedelta(hours=3), 'Hoje, 09:00'),  # a partir de três horas, no mesmo dia, o horário fixo
+    (AGORA - timedelta(hours=5), 'Hoje, 07:00'),
     (AGORA - timedelta(hours=13), 'ontem'),
     (AGORA - timedelta(days=2), '25/11'),
     (datetime(2025, 3, 12, 8, 12, tzinfo=timezone.utc), '12/03/2025'),
@@ -625,11 +627,19 @@ def test_indicador_com_rodape_e_texto_hostil_escapado():
     assert 'ag-indicador-rodape' not in _renderizar('componentes/indicador.html', rotulo='X', valor=1)
 
 
+def test_indicador_com_destino_vira_link_no_rodape_e_sem_destino_fica_texto():
+    html = _renderizar('componentes/indicador.html', rotulo='Camadas pendentes', valor=2, rodape='Revisar agora', destino='/camadas/')
+    assert '<a class="ag-indicador-rodape" href="/camadas/">Revisar agora</a>' in html
+    sem = _renderizar('componentes/indicador.html', rotulo='Camadas pendentes', valor=0, rodape='Revisar agora')
+    assert '<span class="ag-indicador-rodape">Revisar agora</span>' in sem
+    assert 'href=' not in sem  # sem destino não há link
+
+
 def test_lista_de_convites_vazia_nao_tem_item_e_ausente_vira_sem_informacao():
     assert 'class="ag-convite"' not in _renderizar('componentes/lista_convites.html', convites=[])
     convites = [{'id': 9, 'empresa_nome': 'Empresa B', 'cargo_nome': '', 'expira_em': None}]
     html = _renderizar('componentes/lista_convites.html', convites=convites)
-    assert 'Cargo: Sem informação · válido até Sem informação' in html
+    assert 'Cargo Sem informação · vale até Sem informação' in html
     assert '<span class="ag-avatar" data-tamanho="md" aria-hidden="true">EB</span>' in html
     assert html.index('Recusar') < html.index('Aceitar')  # Recusar secundário antes do Aceitar primário, como no protótipo
 

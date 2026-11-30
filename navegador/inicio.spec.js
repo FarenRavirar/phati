@@ -23,6 +23,13 @@ test('convites e fazendas aparecem; aceitar libera a fazenda e recusar não', as
   const deB = convites.filter({ hasText: 'Empresa Inventada B' });
   const deA2 = convites.filter({ hasText: 'Empresa Inventada A' });
   await deB.getByRole('button', { name: 'Aceitar' }).click();
+  // Com duas empresas, o Início mostra as fazendas da empresa escolhida no seletor (telas.md §2): a B entra por ele.
+  await expect(page.getByText('Convite aceito. A Empresa Inventada B já aparece no seletor.')).toBeVisible();
+  // Abaixo de 64 rem o seletor fica na gaveta, fechada: abre antes (o botão só existe nesse tamanho).
+  const abrirMenu = page.getByRole('button', { name: 'Abrir menu' });
+  if (await abrirMenu.isVisible()) await abrirMenu.click();
+  await page.locator('[data-escopo-abrir]').click();
+  await page.locator('#escopo-lista button', { hasText: 'Empresa Inventada B' }).click();
   await expect(page.getByRole('link', { name: 'Fazenda Inventada B1' })).toBeVisible();
 
   await deA2.getByRole('button', { name: 'Recusar' }).click();
@@ -46,4 +53,20 @@ test('atalho do Início: ocultar leva à lista de ocultos e mostrar devolve (R27
   await page.getByRole('button', { name: /^Mostrar Convidar pessoa/ }).first().click();
   await expect(page.getByRole('heading', { name: 'Atalhos ocultos' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: /^Convidar pessoa/ }).first()).toBeVisible();
+});
+
+test('indicadores com o rótulo no topo do cartão e a linha da fazenda abre a fazenda (telas.md §2)', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  // Cada cartão: a distância do topo do cartão ao valor é a mesma nos quatro (sem centralizar o que tem menos conteúdo).
+  const distancias = await page.locator('.ag-inicio-indicadores .ag-indicador').evaluateAll((cartoes) => cartoes.map((cartao) => {
+    const topo = cartao.getBoundingClientRect().top;
+    return Math.round(cartao.querySelector('.ag-indicador-valor').getBoundingClientRect().top - topo);
+  }));
+  expect(distancias).toHaveLength(4);
+  expect(new Set(distancias).size).toBe(1);
+  await semRolagemHorizontal(page);
+  await acessivel(page);
+
+  await page.locator('.ag-inicio-pilha table tbody tr').first().locator('td').nth(1).click();
+  await expect(page).toHaveURL(/\/empresa\/\d+\/fazenda\/\d+\/$/);
 });
