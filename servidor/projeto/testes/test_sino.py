@@ -13,6 +13,8 @@ from permissao.models import Cargo, CargoPermissao, Convite
 from projeto.sino import LIMITE_DE_PENDENCIAS
 
 NENHUMA = 'Nenhuma notificação.'
+HOSTIL = '<img src=x onerror=alert(1)>"'
+ESCAPADO = '&lt;img src=x onerror=alert(1)&gt;&quot;'  # o que o Django emite para HOSTIL no HTML
 
 
 @pytest.fixture
@@ -141,3 +143,40 @@ def test_sino_sob_o_papel_app_com_convite_mostra_o_convite(catalogo, cliente_log
     resposta = cliente_logado.get(reverse('sino'))
     assert resposta.status_code == 200
     assert 'Usuário em Empresa X, vale até' in resposta.content.decode()
+
+
+# --- dado hostil gravado no banco: nome da camada, da fazenda, do cargo e da empresa saem escapados ---
+
+
+def _grupo(html, titulo):
+    """Trecho do grupo `titulo`: do cabeçalho dele até o próximo cabeçalho de grupo (ou o fim). Falta o grupo: falha."""
+    inicio = html.index(f'>{titulo}</h3>')
+    fim = html.find('<h3 ', inicio + 1)
+    return html[inicio:] if fim == -1 else html[inicio:fim]
+
+
+def test_dado_hostil_gravado_no_banco_sai_escapado_no_sino(cliente_logado, publicador_da_x, cenario, convite_pendente):
+    from catalogo.models import EnvioCamada
+    from permissao.models import Convite
+    from territorio.models import Fazenda
+
+    # Valor hostil gravado no banco: cargo e empresa do convite (colunas-snapshot), fazenda e nome da camada.
+    Convite.objects.filter(pk=convite_pendente.pk).update(empresa_nome=f'Empresa {HOSTIL}', cargo_nome=f'Cargo {HOSTIL}')
+    Fazenda.objects.filter(pk=cenario.f1.pk).update(nome=f'Fazenda {HOSTIL}')
+    envio = _envio(publicador_da_x, cenario.f1, 'Camada sintetica')
+    EnvioCamada.objects.filter(pk=envio.pk).update(nome_camada=f'Camada {HOSTIL}')
+    html = cliente_logado.get(reverse('sino')).content.decode()
+    assert '<img' not in html  # o HTML cru nunca sai
+    assert f'Cargo {ESCAPADO} em Empresa {ESCAPADO}, vale até' in _grupo(html, 'Convites para você')  # cargo e empresa do convite
+    assert f'>Camada {ESCAPADO}</a>' in _grupo(html, 'Camadas aguardando publicação')  # nome da camada
+    assert f'<span class="ag-celula-sub">Fazenda {ESCAPADO}</span>' in _grupo(html, 'Camadas aguardando publicação')  # nome da fazenda
+
+
+def test_dado_hostil_gravado_no_banco_nao_vaza_sem_notificacao(cliente_logado, cenario):
+    # Negativo: dado hostil gravado numa fazenda sem envio nem convite: o sino diz "Nenhuma notificação." e não mostra o dado.
+    from territorio.models import Fazenda
+
+    Fazenda.objects.filter(pk=cenario.f1.pk).update(nome=f'Fazenda {HOSTIL}')
+    html = cliente_logado.get(reverse('sino')).content.decode()
+    assert '<img' not in html
+    assert NENHUMA in html

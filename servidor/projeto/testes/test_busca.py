@@ -10,6 +10,8 @@ from django.urls import reverse
 from projeto.busca import LIMITE_POR_GRUPO, buscar
 
 SEM_RESULTADO = 'Nenhum resultado.'
+HOSTIL = '<img src=x onerror=alert(1)>"'
+ESCAPADO = '&lt;img src=x onerror=alert(1)&gt;&quot;'  # o que o Django emite para HOSTIL no HTML
 
 
 def _url(texto):
@@ -180,3 +182,42 @@ def test_botao_nativo_de_limpar_da_busca_sai_da_paleta():
     # Regressão: o X nativo do Chromium saía azul e colado no selo "/". A regra própria zera a aparência nativa (sem cor fora do token).
     css = (Path(__file__).resolve().parents[1] / 'static' / 'projeto' / 'agrion-proprio.css').read_text(encoding='utf-8')
     assert re.search(r'::-webkit-search-cancel-button\s*\{\s*-webkit-appearance:\s*none', css) is not None
+
+
+# --- dado hostil gravado no banco: cada campo que o fragmento mostra sai escapado, em cada grupo ---
+
+
+def _grupo(html, titulo):
+    """Trecho do grupo `titulo`: do cabeçalho dele até o próximo cabeçalho de grupo (ou o fim). Falta o grupo: falha."""
+    inicio = html.index(f'>{titulo}</h3>')
+    fim = html.find('<h3 ', inicio + 1)
+    return html[inicio:] if fim == -1 else html[inicio:fim]
+
+
+def test_dado_hostil_gravado_no_banco_sai_escapado_nos_tres_grupos(cliente_logado, admin_de_x, cenario, fabrica_pessoa, conceder_direto):
+    from territorio.models import Empresa, Fazenda, SubArea
+
+    nome = f'Hostil {HOSTIL}'
+    # Valor hostil gravado no banco nos quatro campos que a busca mostra: empresa (detalhe), fazenda, sub-área e pessoa.
+    Empresa.objects.filter(pk=cenario.x.pk).update(nome=f'Empresa {nome}')
+    Fazenda.objects.filter(pk=cenario.f1.pk).update(nome=nome)
+    SubArea.objects.filter(pk=cenario.g1.pk).update(nome=nome)
+    conceder_direto(fabrica_pessoa(nome), cenario.cargos_x['tecnico'], cenario.f1)
+    html = cliente_logado.get(_url('Hostil')).content.decode()
+    assert '<img' not in html  # o HTML cru nunca sai
+    assert f'<span>Hostil {ESCAPADO}</span>' in _grupo(html, 'Fazendas')  # nome da fazenda
+    assert f'<span class="ag-celula-sub">Empresa Hostil {ESCAPADO}</span>' in _grupo(html, 'Fazendas')  # nome da empresa
+    assert f'<span>Hostil {ESCAPADO}</span>' in _grupo(html, 'Áreas')  # nome da sub-área
+    assert f'<span class="ag-celula-sub">Hostil {ESCAPADO}</span>' in _grupo(html, 'Áreas')  # nome da fazenda da sub-área
+    assert f'<span>Hostil {ESCAPADO}</span>' in _grupo(html, 'Pessoas')  # nome da pessoa
+    assert f'<span class="ag-celula-sub">Empresa Hostil {ESCAPADO}</span>' in _grupo(html, 'Pessoas')  # nome da empresa da pessoa
+
+
+def test_dado_hostil_gravado_no_banco_nao_vaza_quando_nao_casa(cliente_logado, admin_de_x, cenario):
+    # Negativo: valor hostil gravado, busca que não casa com ele: o fragmento diz "Nenhum resultado." e não mostra o dado.
+    from territorio.models import Fazenda
+
+    Fazenda.objects.filter(pk=cenario.f1.pk).update(nome=f'Oculta {HOSTIL}')
+    html = cliente_logado.get(_url('zzz-nada')).content.decode()
+    assert '<img' not in html
+    assert SEM_RESULTADO in html
