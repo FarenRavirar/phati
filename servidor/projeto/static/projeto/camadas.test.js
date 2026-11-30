@@ -7,6 +7,7 @@ const path = require('node:path');
 const {
   mensagemDoErro, urlDoEnvio, montarPublicacao, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha,
   resultadoDaPublicacao, montarNos, opcoesDeNo, rotuloDaRevisao, LIMITE_DE_ITENS_DE_REVISAO, montarItemDeRevisao, pendenciasDeEscolha, avisoDeBloqueio,
+  erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna, rotuloDoServidor, iniciarEnvio,
 } = require('./camadas.js');
 
 const PROJETO = path.join(__dirname, '..', '..');
@@ -64,10 +65,106 @@ test('prévia sem nós sugeridos ou sem confirmação de sistema não quebra a m
 
 test('resumo mostra ausente como "Sem dados" e zero como zero (R10: ausente nunca vira zero)', () => {
   const linhas = Object.fromEntries(linhasDoResumo({ formato: 'shapefile', sistema: null, contagem: 0, transformacao: '' }));
-  assert.equal(linhas['Sistema de referência'], 'Sem dados');
+  assert.equal(linhas.Referência, 'Sem dados');
   assert.equal(linhas.Feições, '0');
-  assert.equal(linhas.Transformação, '');
-  assert.equal(linhas.Formato, 'shapefile');
+  assert.equal(linhas.Transformação, 'Sem dados'); // texto vazio do servidor é ausente, não valor
+  assert.equal(linhas.Formato, 'Shapefile');
+});
+
+test('resumo de envio antigo mostra "Sem informação" no arquivo, nome e tipo, e "Sem dados" na área ausente', () => {
+  const linhas = Object.fromEntries(linhasDoResumo({
+    nome_original: null, nome_camada: null, tipo_camada: null, area_somada_m2: null, contagem: 3, tipo: 'Polygon',
+    sistema: null, transformacao: null, nos_sugeridos: [], nos_da_fazenda: [],
+  }));
+  assert.equal(linhas.Arquivo, 'Sem informação');
+  assert.equal(linhas['Nome da camada'], 'Sem informação');
+  assert.equal(linhas.Tipo, 'Sem informação');
+  assert.equal(linhas['Área somada'], 'Sem dados');
+  assert.equal(linhas.Feições, '3 · Polygon');
+  assert.equal(linhas.Transformação, 'Sem dados');
+  assert.equal(linhas['Nós atingidos'], 'Nenhum nó');
+});
+
+test('resumo com dado mostra o arquivo, o nome, o tipo e a área somada como vieram', () => {
+  const linhas = Object.fromEntries(linhasDoResumo({
+    nome_original: 'camada.zip', nome_camada: 'APP 2026', tipo_camada: 'Ambiental', area_somada_m2: 1234.5, contagem: 2,
+    tipo: null, sistema: 'SIRGAS 2000', nos_sugeridos: [], nos_da_fazenda: [],
+  }));
+  assert.equal(linhas.Arquivo, 'camada.zip');
+  assert.equal(linhas['Nome da camada'], 'APP 2026');
+  assert.equal(linhas.Tipo, 'Ambiental');
+  assert.equal(linhas['Área somada'], '0,12 ha'); // 1234,5 m² em hectares
+  assert.equal(linhas.Feições, '2');
+  assert.equal(linhas.Referência, 'SIRGAS 2000');
+  assert.equal(linhas['Dentro da fazenda'], 'Sem dados');
+});
+
+test('erroDoArquivo recusa o que a API recusaria (sem arquivo, tipo, vazio, tamanho) e aceita o arquivo válido', () => {
+  const aceita = '.zip,.kml,.kmz,.geojson,.json';
+  const limite = 50 * 1024 * 1024;
+  assert.equal(erroDoArquivo(null, aceita, limite), 'Escolha um arquivo para enviar.');
+  assert.match(erroDoArquivo({ name: 'camada.shp', size: 10 }, aceita, limite), /^Formato de arquivo não aceito/);
+  assert.match(erroDoArquivo({ name: 'semextensao', size: 10 }, aceita, limite), /^Formato de arquivo não aceito/);
+  assert.equal(erroDoArquivo({ name: 'camada.geojson', size: 0 }, aceita, limite), 'O arquivo está vazio. Escolha outro arquivo.');
+  assert.match(erroDoArquivo({ name: 'camada.zip', size: limite + 1 }, aceita, limite), /grande demais/);
+  assert.equal(erroDoArquivo({ name: 'CAMADA.ZIP', size: limite }, aceita, limite), null);
+});
+
+test('erroDoArquivo lista os formatos aceitos separados por vírgula com espaço', () => {
+  assert.equal(erroDoArquivo({ name: 'camada.shp', size: 10 }, '.zip,.kml', 1000),
+    'Formato de arquivo não aceito. Envie um destes: .zip, .kml.');
+});
+
+test('formatarArea: ausente vira "Sem dados"; zero continua zero (R10); a área sai em hectares, a unidade da tabela de fazendas', () => {
+  assert.equal(formatarArea(null), 'Sem dados');
+  assert.equal(formatarArea(undefined), 'Sem dados');
+  assert.equal(formatarArea(0), '0 ha');
+  assert.equal(formatarArea(12345678), '1.234,57 ha');
+});
+
+test('rotuloDoServidor põe em português os valores da API na tela e deixa o valor sem entrada como veio', () => {
+  assert.equal(rotuloDoServidor('poligono'), 'polígono');
+  assert.equal(rotuloDoServidor('equivalencia'), 'equivalência');
+  assert.equal(rotuloDoServidor('geojson'), 'GeoJSON');
+  assert.equal(rotuloDoServidor('valor_novo'), 'valor_novo');
+});
+
+test('nosAtingidos lista os nós das feições pelo nome do servidor, sem repetir nem trazer nó de fora', () => {
+  const previa = { nos_sugeridos: [7, null, 7, 9], nos_da_fazenda: [{ no: 7, nome: 'Retiro Norte' }, { no: 8, nome: 'Retiro Sul' }, { no: 9, nome: 'Gleba' }] };
+  assert.equal(nosAtingidos(previa), 'Retiro Norte, Gleba');
+  assert.equal(nosAtingidos({ nos_sugeridos: [null], nos_da_fazenda: [] }), 'Nenhum nó');
+  assert.equal(nosAtingidos({}), 'Nenhum nó');
+});
+
+test('nosAtingidos inclui o segundo nó da feição que cruza dois nós e os dois nós do empate (sugerido nulo)', () => {
+  const nosDaFazenda = [{ no: 7, nome: 'Retiro Norte' }, { no: 8, nome: 'Retiro Sul' }, { no: 9, nome: 'Gleba' }];
+  // cruzamento: feição 1 sugere o nó 7 e também cruza o 8; empate: feição 2 sem sugerido, entre o 8 e o 9
+  const cruzamento = { nos_sugeridos: [7], nos_da_fazenda: nosDaFazenda, revisao: [
+    { indice: 1, motivo: 'maior_area', sugerido: 7, areas: [{ no: 7, nome: 'Retiro Norte', area: 10 }, { no: 8, nome: 'Retiro Sul', area: 5 }] },
+  ] };
+  assert.equal(nosAtingidos(cruzamento), 'Retiro Norte, Retiro Sul');
+  const empate = { nos_sugeridos: [null], nos_da_fazenda: nosDaFazenda, revisao: [
+    { indice: 1, motivo: 'empate', sugerido: null, areas: [{ no: 8, nome: 'Retiro Sul', area: 5 }, { no: 9, nome: 'Gleba', area: 5 }] },
+  ] };
+  assert.equal(nosAtingidos(empate), 'Retiro Sul, Gleba');
+  // "Nenhum nó" só quando não há interseção alguma: feição fora de todos os nós (sem áreas) não entra
+  const semIntersecao = { nos_sugeridos: [null], nos_da_fazenda: nosDaFazenda, revisao: [
+    { indice: 1, motivo: 'sem_intersecao', sugerido: null, areas: [] },
+  ] };
+  assert.equal(nosAtingidos(semIntersecao), 'Nenhum nó');
+});
+
+test('linhaDaColuna põe nome, tipo e preenchidas por textContent; tipo ausente vira "Sem dados"', () => {
+  const documento = { createElement: (marcador) => ({ marcador, children: [], className: '', append(...nos) { this.children.push(...nos); } }) };
+  const li = linhaDaColuna(documento, { nome: '<b>x</b>', tipo: null, preenchidas: 2 });
+  assert.equal(li.marcador, 'li');
+  assert.equal(li.children[0].textContent, '<b>x</b>');
+  assert.equal(li.children[0].className, 'ag-mono');
+  assert.equal(li.children[1].textContent, 'Sem dados');
+  assert.equal(li.children[2].textContent, '2 preenchidas');
+  const uma = linhaDaColuna(documento, { nome: 'valor', tipo: 'numero', preenchidas: 1 });
+  assert.equal(uma.children[1].textContent, 'número');
+  assert.equal(uma.children[2].textContent, '1 preenchida');
 });
 
 test('contagem de nós separa feição com sugestão de feição sem nó', () => {
@@ -110,22 +207,81 @@ test('tratarFalha mostra o aviso quando a promessa rejeita, e não mostra quando
 });
 
 // Sequência de publicação: uma tentativa recusada (422) e depois aceita (201). O erro antigo não pode ficar na tela.
-function documentoComAvisosDePublicacao() {
-  const caixas = {
+function documentoDaPublicacao() {
+  const elementos = {
     'publicacao-erro': { hidden: true, querySelector: () => ({ textContent: '' }) },
-    'publicacao-sucesso': { hidden: true, querySelector: () => ({ textContent: '' }) },
+    'publicacao-passos': { hidden: false },
+    'formulario-publicacao': { hidden: false },
+    'final-nome': { textContent: '' },
+    'publicacao-final': { hidden: true },
   };
-  return { caixas, getElementById: (id) => caixas[id] };
+  return { elementos, getElementById: (id) => elementos[id] };
 }
 
-test('uma publicação recusada e depois aceita deixa só o sucesso na tela', () => {
-  const documento = documentoComAvisosDePublicacao();
-  resultadoDaPublicacao(documento, 422, { erros: ['tema do arquivo diferente do tema do estudo'] });
-  assert.equal(documento.caixas['publicacao-erro'].hidden, false);
-  assert.equal(documento.caixas['publicacao-sucesso'].hidden, true);
-  resultadoDaPublicacao(documento, 201, { versao: 2 });
-  assert.equal(documento.caixas['publicacao-erro'].hidden, true);
-  assert.equal(documento.caixas['publicacao-sucesso'].hidden, false);
+test('uma publicação recusada e depois aceita leva à tela final e tira o erro antigo', () => {
+  const documento = documentoDaPublicacao();
+  resultadoDaPublicacao(documento, 422, { erros: ['tema do arquivo diferente do tema do estudo'] }, 'APP 2026');
+  assert.equal(documento.elementos['publicacao-erro'].hidden, false);
+  assert.equal(documento.elementos['publicacao-final'].hidden, true);
+  assert.equal(documento.elementos['formulario-publicacao'].hidden, false);
+  resultadoDaPublicacao(documento, 201, { versao: 2 }, 'APP 2026');
+  assert.equal(documento.elementos['publicacao-erro'].hidden, true);
+  assert.equal(documento.elementos['publicacao-final'].hidden, false);
+  assert.equal(documento.elementos['final-nome'].textContent, 'APP 2026');
+});
+
+test('mostrarFinal esconde o formulário e as etapas, e põe o nome só por textContent (R21)', () => {
+  const elementos = {
+    'publicacao-passos': { hidden: false }, 'formulario-publicacao': { hidden: false },
+    'final-nome': { textContent: '' }, 'publicacao-final': { hidden: true },
+  };
+  mostrarFinal({ getElementById: (id) => elementos[id] }, '<img src=x onerror=alert(1)>');
+  assert.equal(elementos['publicacao-passos'].hidden, true);
+  assert.equal(elementos['formulario-publicacao'].hidden, true);
+  assert.equal(elementos['publicacao-final'].hidden, false);
+  assert.equal(elementos['final-nome'].textContent, '<img src=x onerror=alert(1)>');
+});
+
+test('marcarOcupado troca o ícone pelo giro e desabilita; livre devolve o ícone', () => {
+  const icone = { replaceWith(novo) { this.substituto = novo; } };
+  let giroAtual = null;
+  const botao = {
+    disabled: false, atributos: {},
+    querySelector: (seletor) => (seletor === 'svg' ? icone : seletor === '.ag-giro' ? giroAtual : null),
+    setAttribute(nome, valor) { this.atributos[nome] = valor; },
+    removeAttribute(nome) { delete this.atributos[nome]; },
+    prepend() { throw new Error('com ícone, o giro troca o ícone e não vai na frente'); },
+  };
+  const documento = { createElement: () => ({ className: '', setAttribute() {}, replaceWith(novo) { this.substituto = novo; } }) };
+  marcarOcupado(documento, botao, true);
+  assert.equal(botao.disabled, true);
+  assert.equal(botao.atributos['aria-busy'], 'true');
+  assert.equal(icone.substituto.className, 'ag-giro');
+  giroAtual = icone.substituto;
+  marcarOcupado(documento, botao, false);
+  assert.equal(botao.disabled, false);
+  assert.equal(botao.atributos['aria-busy'], undefined);
+  assert.equal(giroAtual.substituto, icone);
+});
+
+test('marcarOcupado sem ícone põe o giro na frente e o tira no fim', () => {
+  let giro = null;
+  const botao = {
+    disabled: false, atributos: {},
+    querySelector: (seletor) => (seletor === '.ag-giro' ? giro : null),
+    setAttribute() {}, removeAttribute() {}, prepend(no) { giro = no; },
+  };
+  const documento = { createElement: () => ({ className: '', setAttribute() {}, remove() { this.removido = true; } }) };
+  marcarOcupado(documento, botao, true);
+  assert.equal(giro.className, 'ag-giro');
+  marcarOcupado(documento, botao, false);
+  assert.equal(giro.removido, true);
+});
+
+test('a tela final traz "Camada publicada" e a frase de análise, sem dizer que a versão está vigente', () => {
+  const final = fs.readFileSync(path.join(TEMPLATES, 'camadas_confirmacao.html'), 'utf8');
+  assert.ok(final.includes('Camada publicada'));
+  assert.ok(final.includes('A versão vigente não muda até a aprovação.'));
 });
 
 // Escolha de nó por feição da revisão (R7): a escolha da pessoa vence a sugestão só nas feições da lista; o resto segue a
@@ -230,4 +386,103 @@ test('avisoDeBloqueio devolve o texto só quando falta escolha de empate (bloque
 test('rotuloDaRevisao diz "fora de todos os nós" também para o abaixo do limiar, e o de comprimento e contagem como cruzamento', () => {
   assert.match(rotuloDaRevisao({ indice: 4, motivo: 'abaixo_do_limiar', areas: [{}] }), /fora de todos os nós/);
   assert.match(rotuloDaRevisao({ indice: 5, motivo: 'maior_comprimento', areas: [{}, {}] }), /cruza 2 nós/);
+});
+
+// --- envio com POST em andamento (T4.1): o arquivo fica travado até a resposta ---
+
+// Documento falso do formulário de envio: só os ids e métodos que `iniciarEnvio` usa. O `fetch` fica pendente até a teste responder.
+function cenarioDeEnvio() {
+  const criar = (extra = {}) => ({ hidden: false, disabled: false, dataset: {}, textContent: '', value: '', className: '',
+    listeners: {}, addEventListener(evento, fn) { this.listeners[evento] = fn; }, setAttribute() {}, removeAttribute() {},
+    querySelector: () => null, prepend() {}, ...extra });
+  const textoAviso = { textContent: '' };
+  const elementos = {
+    'zona-envio': criar(), 'arquivo-nome': criar(), 'arquivo-escolhido': criar({ hidden: true }), enviar: criar({ disabled: true }),
+    campo_arquivo: criar({ files: [] }), 'remover-arquivo': criar(), 'campo_nome_camada': criar(), campo_tipo: criar(),
+    'aviso-envio': criar({ hidden: true, querySelector: () => textoAviso }),
+    'formulario-envio': criar({ querySelector: () => ({ value: 'token' }) }),
+  };
+  const documento = {
+    getElementById: (id) => elementos[id], querySelector: () => criar(), createElement: () => criar(),
+  };
+  const secao = { dataset: { aceita: '.zip', limiteBytes: '1000', apiCriar: '/api/criar', urlPrevia: '/previa/x' } };
+  const pendentes = [];
+  const chamadas = [];
+  globalThis.fetch = (url) => { chamadas.push(url); return new Promise((resolver, rejeitar) => pendentes.push({ resolver, rejeitar })); };
+  iniciarEnvio(documento, secao);
+  const arquivo = (nome) => Object.assign(new Blob(['x']), { name: nome });
+  const escolher = (nome) => { elementos.campo_arquivo.files = [arquivo(nome)]; elementos.campo_arquivo.listeners.change(); };
+  const submeter = () => elementos['formulario-envio'].listeners.submit({ preventDefault() {} });
+  return { elementos, textoAviso, chamadas, pendentes, escolher, submeter };
+}
+
+test('remover o arquivo durante o POST não o tira da tela', async () => {
+  const cenario = cenarioDeEnvio();
+  const { elementos, escolher, submeter, pendentes } = cenario;
+  const originalFetch = globalThis.fetch;
+  try {
+    escolher('camada.zip');
+    const envio = submeter();
+    elementos['remover-arquivo'].listeners.click();
+    assert.equal(elementos['arquivo-escolhido'].hidden, false);
+    assert.equal(elementos['arquivo-nome'].textContent, 'camada.zip');
+    pendentes[0].resolver({ status: 422, json: async () => ({ detalhe: 'entrada_invalida' }) });
+    await envio;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('selecionar outro arquivo durante o POST não troca o nome nem reabilita o envio', async () => {
+  const cenario = cenarioDeEnvio();
+  const { elementos, escolher, submeter, pendentes } = cenario;
+  const originalFetch = globalThis.fetch;
+  try {
+    escolher('camada.zip');
+    const envio = submeter();
+    escolher('outra.zip');
+    assert.equal(elementos['arquivo-nome'].textContent, 'camada.zip');
+    assert.equal(elementos.enviar.disabled, true);
+    pendentes[0].resolver({ status: 422, json: async () => ({ detalhe: 'entrada_invalida' }) });
+    await envio;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('submissão repetida durante o POST é ignorada: uma só requisição', async () => {
+  const cenario = cenarioDeEnvio();
+  const { escolher, submeter, pendentes, chamadas } = cenario;
+  const originalFetch = globalThis.fetch;
+  try {
+    escolher('camada.zip');
+    const primeira = submeter();
+    submeter();  // sem `await`: se a segunda entrar, o fetch dela fica pendente e o teste falha em vez de travar
+    assert.equal(chamadas.length, 1);
+    pendentes[0].resolver({ status: 422, json: async () => ({ detalhe: 'entrada_invalida' }) });
+    await primeira;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('falha de rede durante o POST libera o envio: aviso, arquivo e botão voltam, e nova tentativa sai', async () => {
+  const cenario = cenarioDeEnvio();
+  const { elementos, textoAviso, escolher, submeter, pendentes, chamadas } = cenario;
+  const originalFetch = globalThis.fetch;
+  try {
+    escolher('camada.zip');
+    const primeira = submeter();
+    pendentes[0].rejeitar(new TypeError('network'));
+    await primeira;
+    assert.equal(textoAviso.textContent, 'Sem conexão com o servidor. Tente de novo.');
+    assert.equal(elementos['remover-arquivo'].disabled, false);
+    assert.equal(elementos.enviar.disabled, false);
+    const segunda = submeter();
+    assert.equal(chamadas.length, 2);
+    pendentes[1].resolver({ status: 422, json: async () => ({ detalhe: 'entrada_invalida' }) });
+    await segunda;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

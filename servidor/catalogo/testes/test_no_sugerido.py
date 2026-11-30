@@ -7,9 +7,10 @@ import uuid
 
 import pytest
 from django.contrib.gis.geos import GEOSGeometry
+from django.db import connection
 from django.utils import timezone
 
-from catalogo.no_sugerido import LimiarNo, contornos_da_divisao, nos_da_fazenda, sugerir_no
+from catalogo.no_sugerido import LimiarNo, area_somada, contornos_da_divisao, nos_da_fazenda, sugerir_no
 from territorio.models import SubArea
 
 pytestmark = pytest.mark.django_db  # sugerir_no consulta o PostGIS para as áreas
@@ -261,3 +262,39 @@ def test_multiponto_com_pontos_repetidos_distribuidos_conta_por_ocorrencia():
     resultado = sugerir_no(multi, [(1, no(-48.31, -48.30)), (2, no(-48.30, -48.29))])
     assert resultado.sub_area_id == 1
     assert resultado.motivo == 'maior_contagem'
+
+
+# --- área somada da prévia (spec 012 T7.1, R24): mesmo método de `_SQL_TOTAL_AREA` (ST_Area sobre geography) ----------------
+
+PONTO = GEOSGeometry('POINT(-48.3 -10.7)', srid=4674)
+LINHA = GEOSGeometry('LINESTRING(-48.30 -10.70,-48.29 -10.69)', srid=4674)
+
+
+def _area_pelo_banco(geometria):
+    """Área do mesmo método, numa consulta à parte: confere o valor sem reproduzir a conta do código."""
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT ST_Area(ST_GeomFromEWKT(%s)::geography)', [geometria.ewkt])
+        return float(cursor.fetchone()[0])
+
+
+def test_area_somada_de_poligono_e_area_geodesica_em_metros():
+    area = area_somada([FEICAO])
+    assert area is not None
+    assert area == pytest.approx(_area_pelo_banco(FEICAO), rel=1e-12)
+    assert 1.1e6 < area < 1.3e6  # ~0,01° × 0,01° a -10,7°: ~1,2 km²; em graus daria ~1e-4 (método errado)
+
+
+def test_area_somada_soma_as_feicoes_de_poligono():
+    unica = area_somada([FEICAO])
+    assert unica is not None
+    assert area_somada([FEICAO, FEICAO]) == pytest.approx(2 * unica, rel=1e-12)
+
+
+def test_sem_poligono_a_area_e_ausente_nao_zero():
+    assert area_somada([PONTO]) is None
+    assert area_somada([LINHA, PONTO]) is None
+    assert area_somada([]) is None
+
+
+def test_mistura_poligono_e_linha_soma_so_o_poligono():
+    assert area_somada([FEICAO, LINHA]) == pytest.approx(area_somada([FEICAO]), rel=1e-12)

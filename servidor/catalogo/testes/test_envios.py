@@ -183,3 +183,97 @@ def test_envio_valido_nao_cria_versao_nem_feicao(camadas, mundo):
     depois = (VersaoCamada.objects.count(), Feicao.objects.count())
     assert depois == antes
 
+
+
+# --- nome do arquivo, nome da camada e tipo (spec 012 T7.0, R24, Q22) -------------------------------------------------
+
+@pytest.mark.parametrize(('bruto', 'esperado'), [
+    ('../../etc/passwd', 'passwd'),  # caminho POSIX: só o último componente
+    ('..\\..\\windows\\evil.kml', 'evil.kml'),  # caminho Windows
+    ('<script>alert(1)</script>.geojson', 'script.geojson'),  # `<>` some; a barra separa o componente antes
+    ('camada\x00.kml', 'camada.kml'),  # byte nulo some
+    ('linha\nquebra.kml', 'linhaquebra.kml'),  # controle some
+    ('  espaços.kml  ', 'espaços.kml'),
+    ('', None),  # vazio vira NULL, nunca string vazia
+    ('   ', None),
+    ('..', None),
+    ('.', None),
+    ('/', None),
+    (None, None),  # ausente
+])
+def test_nome_original_e_sanitizado_antes_de_gravar(camadas, mundo, bruto, esperado):
+    envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), nome_original=bruto)
+    envio.refresh_from_db()
+    assert envio.nome_original == esperado
+    assert envio.nome_original not in ('', '.', '..')
+
+
+def test_nome_original_longo_e_cortado_no_limite_do_campo(camadas, mundo):
+    envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), nome_original='a' * 300 + '.geojson')
+    envio.refresh_from_db()
+    assert envio.nome_original == 'a' * 255  # cortado, não recusado
+    assert _arquivos(camadas) == [envio.arquivo_temporario]
+
+
+def test_envio_sem_os_campos_novos_fica_com_nulos(camadas, mundo):
+    # Envio antigo (ou chamada sem os campos): a linha existe e os três campos ficam NULL.
+    envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido())
+    envio.refresh_from_db()
+    assert (envio.nome_original, envio.nome_camada, envio.tipo) == (None, None, None)
+
+
+def test_envio_com_os_campos_novos_grava_os_tres(camadas, mundo):
+    envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), nome_original='divisao.geojson',
+                               nome_camada='APP 2026', tipo='Divisão')
+    envio.refresh_from_db()
+    assert (envio.nome_original, envio.nome_camada, envio.tipo) == ('divisao.geojson', 'APP 2026', 'Divisão')
+    assert EnvioCamada.objects.get(pk=envio.pk).tipo == 'Divisão'  # lido de volta do banco, não do objeto em memória
+
+
+@pytest.mark.parametrize('tipo', ['Divisão', 'Ambiental', 'Infraestrutura'])
+def test_cada_tipo_permitido_e_aceito(camadas, mundo, tipo):
+    envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), tipo=tipo)
+    envio.refresh_from_db()
+    assert envio.tipo == tipo
+
+
+@pytest.mark.parametrize('tipo', ['divisão', 'DIVISÃO', 'Solo', 'Divisão ', ['Divisão'], 0])
+def test_tipo_fora_da_lista_e_recusado_sem_arquivo_nem_linha(camadas, mundo, tipo):
+    antes = EnvioCamada.objects.count()
+    dados = _envio_valido()
+    with pytest.raises(RecusaIngestao) as excinfo:
+        envios.criar_envio(mundo.operador, mundo.f1, dados, tipo=tipo)
+    assert excinfo.value.erros == ['tipo inválido']
+    assert _arquivos(camadas) == []
+    assert EnvioCamada.objects.count() == antes
+
+
+def test_tipo_em_branco_vira_nulo(camadas, mundo):
+    envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), tipo='   ')
+    envio.refresh_from_db()
+    assert envio.tipo is None
+
+
+@pytest.mark.parametrize(('bruto', 'esperado'), [('APP 2026', 'APP 2026'), ('   ', None), ('', None), (None, None)])
+def test_nome_da_camada_valido_ou_ausente(camadas, mundo, bruto, esperado):
+    envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), nome_camada=bruto)
+    envio.refresh_from_db()
+    assert envio.nome_camada == esperado
+
+
+@pytest.mark.parametrize('bruto', ['x' * 201, 'nome\x00hostil', 123])
+def test_nome_da_camada_invalido_e_recusado_sem_arquivo_nem_linha(camadas, mundo, bruto):
+    antes = EnvioCamada.objects.count()
+    dados = _envio_valido()
+    with pytest.raises(RecusaIngestao):
+        envios.criar_envio(mundo.operador, mundo.f1, dados, nome_camada=bruto)
+    assert _arquivos(camadas) == []
+    assert EnvioCamada.objects.count() == antes
+
+
+def test_sem_permissao_nao_valida_nem_grava_os_campos_novos(camadas, mundo):
+    # Permissão vem antes da validação: quem não pode enviar recebe PermissionDenied, não a recusa do campo.
+    dados = _envio_valido()
+    with pytest.raises(PermissionDenied):
+        envios.criar_envio(mundo.sem_permissao, mundo.f1, dados, tipo='tipo errado')
+    assert _arquivos(camadas) == []

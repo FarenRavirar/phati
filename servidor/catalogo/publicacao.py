@@ -30,7 +30,7 @@ from catalogo.envios import ACAO
 from catalogo.ingestao import ingerir_envio
 from catalogo.metadados import atributos_da_previa, montar_previa
 from catalogo.models import ESTADO_EM_ANALISE, AtributoVersao, Camada, EnvioCamada, Estudo, Feicao, VersaoCamada
-from catalogo.no_sugerido import SugestaoNo, contornos_da_divisao, nos_da_fazenda, sugerir_no
+from catalogo.no_sugerido import SugestaoNo, area_somada, contornos_da_divisao, nos_da_fazenda, sugerir_no
 from comum.auditoria import auditar
 from projeto.ficha import CAMPOS, SEM_INFORMACAO
 from permissao.pode import com_permissao, escopo_arquivado, esquecer, pode
@@ -279,10 +279,34 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, oc
     return versao
 
 
+def _preenchida(valor):
+    """Preenchida: não é ausente, nem string vazia ou só espaço. Zero e falso contam (ausente ≠ zero, R10)."""
+    return valor is not None and not (isinstance(valor, str) and not valor.strip())
+
+
+def _tipo_da_coluna(valores):
+    """Tipo pelos valores preenchidos: 'booleano', 'numero' ou 'texto' (mistura também é 'texto'). Sem valor preenchido, None."""
+    tipos = {'booleano' if isinstance(v, bool) else 'numero' if isinstance(v, (int, float)) else 'texto'
+             for v in valores if _preenchida(v)}
+    if not tipos:
+        return None
+    return tipos.pop() if len(tipos) == 1 else 'texto'
+
+
+def _colunas_detalhe(previa):
+    """Por coluna do arquivo, na ordem dele: nome, tipo derivado e quantidade de valores preenchidos (R24)."""
+    detalhe = []
+    for nome in previa.campos:
+        valores = [feicao.valores.get(nome) for feicao in previa.feicoes]
+        detalhe.append({'nome': nome, 'tipo': _tipo_da_coluna(valores), 'preenchidas': sum(_preenchida(v) for v in valores)})
+    return detalhe
+
+
 def ler_previa(envio):
     """Prévia de um envio já guardado (R12): relê o original com hash, ingere de novo e sugere nós. Sem valor de atributo:
-    só colunas, sistema, transformação, avisos, contagem e o nó sugerido de cada feição. Envio vencido é recusado (mesma regra de
-    `publicar_envio`: `expira_em <= agora`)."""
+    colunas (nome, tipo e quantidade preenchida), sistema, transformação, avisos, contagem, área somada (ausente sem polígono) e o
+    nó sugerido de cada feição; e nome do arquivo, nome da camada e tipo do envio (nulos em envio antigo). Envio vencido é recusado
+    (mesma regra de `publicar_envio`: `expira_em <= agora`)."""
     if _vencido(envio):
         raise RecusaPublicacao(['envio vencido'])
     previa = _ingerir_original(envio)
@@ -301,6 +325,8 @@ def ler_previa(envio):
         'formato': previa.formato, 'tipo': previa.tipo, 'sistema': previa.sistema,
         'origem_sistema': previa.origem_sistema, 'transformacao': previa.transformacao,
         'avisos': list(previa.avisos), 'contagem': previa.contagem, 'colunas': list(previa.campos),
+        'colunas_detalhe': _colunas_detalhe(previa), 'area_somada_m2': area_somada([f.geometria for f in previa.feicoes]),
+        'nome_original': envio.nome_original, 'nome_camada': envio.nome_camada, 'tipo_camada': envio.tipo,
         'nos_sugeridos': [sugestao.sub_area_id for sugestao in sugestoes],
         'nos_da_fazenda': [{'no': no, 'nome': nome} for no, nome in nomes.items()],
         'revisao': revisao,

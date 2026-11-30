@@ -225,3 +225,30 @@ def test_camada_divisao_de_outra_fazenda_e_aceita(cenario, camada):
     estudo_f2 = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f2, tema=tema, nome='F2')
     segunda = Camada.objects.create(estudo=estudo_f2, empresa=cenario.x, fazenda=cenario.f2, nome='divisao F2', coluna_no='no')
     assert segunda.pk is not None
+
+
+def _envio_com(cenario, pessoa, **campos):
+    from django.utils import timezone
+
+    return EnvioCamada.objects.create(criado_por=pessoa, empresa=cenario.x, fazenda=cenario.f1, arquivo_temporario='a' * 32 + '.bin',
+                                      hash_original='0' * 64, expira_em=timezone.now(), **campos)
+
+
+def test_campos_novos_do_envio_aceitam_nulo_e_os_valores_validos(cenario, pessoa):
+    # Envio antigo: os três campos nulos. Valores válidos: os tipos da lista e nome sem espaço sobrando.
+    assert _envio_com(cenario, pessoa).nome_camada is None
+    assert _envio_com(cenario, pessoa, nome_original='a.kml', nome_camada='APP', tipo='Ambiental').tipo == 'Ambiental'
+
+
+@pytest.mark.parametrize('campos', [
+    {'nome_original': ''},
+    {'nome_original': '   '},
+    {'nome_camada': ''},
+    {'nome_camada': '  '},
+    {'tipo': 'divisão'},  # caixa diferente: a CHECK é exata, como o choices
+    {'tipo': ''},
+])
+def test_campos_novos_fora_da_regra_sao_recusados_pelo_banco(cenario, pessoa, campos):
+    # Vazio vira NULL e tipo só entra da lista: o banco recusa o que o serviço deixaria passar por engano.
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _envio_com(cenario, pessoa, **campos)

@@ -62,22 +62,25 @@ class PreviaCompleta:
     atributos: tuple
 
 
-def _texto(bruto, campo, limite, erros, obrigatorio):
+def verificar_texto(bruto, campo, limite, obrigatorio):
+    """Devolve `(valor, erro)`: `erro` é None quando o texto vale. Ausente ou em branco vira `(None, None)`, salvo obrigatório."""
     valor = bruto.get(campo)
     if valor is None or (isinstance(valor, str) and not valor.strip()):
-        if obrigatorio:
-            erros.append(f'{campo} é obrigatório')
-        return None
+        return None, (f'{campo} é obrigatório' if obrigatorio else None)
     if not isinstance(valor, str):
-        erros.append(f'{campo} deve ser texto, não {type(valor).__name__}')
-        return None
+        return None, f'{campo} deve ser texto, não {type(valor).__name__}'
     if '\x00' in valor:
-        erros.append(f'{campo} com caractere nulo')
-        return None
+        return None, f'{campo} com caractere nulo'
     if len(valor) > limite:
-        erros.append(f'{campo} acima de {limite} caracteres')
-        return None
-    return valor.strip()
+        return None, f'{campo} acima de {limite} caracteres'
+    return valor.strip(), None
+
+
+def validar_texto(bruto, campo, limite, erros, obrigatorio):
+    valor, erro = verificar_texto(bruto, campo, limite, obrigatorio)
+    if erro:
+        erros.append(erro)
+    return valor
 
 
 def _data_valida(texto):
@@ -97,8 +100,8 @@ def validar_metadados(bruto):
     desconhecidos = set(bruto) - set(OBRIGATORIOS) - set(OPCIONAIS)
     if desconhecidos:
         erros.append('metadado desconhecido: ' + ', '.join(sorted(str(c) for c in desconhecidos)))
-    obrigatorios = {campo: _texto(bruto, campo, LIMITE_NOME if campo in ('nome', 'tema') else LIMITE_TEXTO, erros, True) for campo in OBRIGATORIOS}
-    opcionais = {campo: _texto(bruto, campo, LIMITE_TEXTO, erros, False) for campo in OPCIONAIS}
+    obrigatorios = {campo: validar_texto(bruto, campo, LIMITE_NOME if campo in ('nome', 'tema') else LIMITE_TEXTO, erros, True) for campo in OBRIGATORIOS}
+    opcionais = {campo: validar_texto(bruto, campo, LIMITE_TEXTO, erros, False) for campo in OPCIONAIS}
     for campo in DATAS:
         texto = opcionais[campo]
         if texto is None:

@@ -45,3 +45,23 @@
    10 à esquerda, à direita e em cima e 5 embaixo; o texto "Google Maps" e os provedores de dado seguem ao lado (crédito do viewport). */
 .mapa-atribuicao { display: flex; flex-wrap: wrap; align-items: center; gap: var(--espaco-2); margin: var(--espaco-2) 0 0; padding: 10px 10px 5px; font-size: 0.875rem; color: var(--texto-secundario); }
 .mapa-logo-google { height: 18px; width: auto; }
+
+/* Telas de envio, prévia e publicação (spec 012, telas.md §5): o painel das etapas tem largura máxima de 720 px; as cores vêm
+   dos tokens da interface. Seletores simples nas regras com `display` (test_componentes limita a especificidade). */
+.camadas-etapa { max-width: 720px; }
+.camadas-campos { display: grid; grid-template-columns: 1fr 1fr; gap: var(--espaco-4); margin-bottom: var(--espaco-4); }
+.camadas-arquivo { display: flex; align-items: center; gap: var(--espaco-3); margin-bottom: var(--espaco-4); padding: var(--espaco-3); border: 1px solid var(--borda-padrao); border-radius: var(--raio-lg); }
+.camadas-arquivo-icone { display: grid; place-items: center; flex: 0 0 36px; width: 36px; height: 36px; border-radius: var(--raio-lg); background: var(--bg-superficie); border: 1px solid var(--borda-padrao); color: var(--texto-marca); }
+.camadas-arquivo-texto { display: grid; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.camadas-resumo-topo { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--espaco-2); }
+.camadas-resumo { display: grid; grid-template-columns: max-content 1fr; gap: var(--espaco-2) var(--espaco-4); margin: var(--espaco-3) 0; }
+.camadas-resumo dd { margin: 0; overflow-wrap: anywhere; }
+.camadas-colunas { margin: 0; padding: 0; list-style: none; }
+.camadas-colunas li { display: flex; align-items: center; gap: var(--espaco-2); padding: var(--espaco-2) 0; border-bottom: 1px solid var(--borda-sutil); }
+.camadas-colunas li span:first-child { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.ag-envio:focus-within { box-shadow: var(--anel-foco); }
+@media (max-width: 40rem) { .camadas-campos { grid-template-columns: 1fr; } }
+/* Espaçamento das telas de envio, prévia e publicação (telas.md §5: etapas com margem de 24 px; campos e painéis com vão). */
+.camadas-etapas { margin-bottom: var(--espaco-6); }
+.camadas-pilha { display: grid; gap: var(--espaco-6); }
+.camadas-formulario { display: grid; gap: var(--espaco-4); }

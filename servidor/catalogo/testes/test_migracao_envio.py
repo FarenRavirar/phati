@@ -55,3 +55,13 @@ def test_check_recusa_hash_que_nao_e_sha256_em_hex_minusculo(cenario, fabrica_pe
         with pytest.raises(IntegrityError), transaction.atomic():
             criar(hash_ruim)
     assert criar('a' * 64).publico_id is not None
+
+
+def test_colunas_novas_do_envio_herdam_o_grant_do_papel_app_e_a_coluna_existe():
+    # Migração 0002 (T7.0): colunas novas herdam o grant da tabela; o papel app lê e grava os três campos.
+    assert {'nome_original', 'nome_camada', 'tipo'} <= _colunas('catalogo_envio_camada')
+    with connection.cursor() as consulta:
+        for coluna in ('nome_original', 'nome_camada', 'tipo'):
+            consulta.execute('SELECT has_column_privilege(%s, %s, %s, %s), has_column_privilege(%s, %s, %s, %s)',
+                             [APP, 'catalogo_envio_camada', coluna, 'INSERT', APP, 'catalogo_envio_camada', coluna, 'SELECT'])
+            assert consulta.fetchone() == (True, True), coluna

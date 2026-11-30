@@ -2,6 +2,7 @@
 // Testes de navegador da tela de camadas do Administrador (008 T4.2; R18, R21; A8): envio, prévia e publicação, nos dois
 // tamanhos exigidos (1280×720 e 320×568, em `playwright.config.js`). Dado inventado: o envio sai da API com um GeoJSON
 // sintético, e os estados de erro e de carregamento vêm de `page.route`, então nenhum teste grava dado de negócio além do envio.
+const fs = require('node:fs');
 const { test, expect } = require('@playwright/test');
 const { dados, entrar, semRolagemHorizontal, acessivel, turmaDe } = require('./apoio.js');
 
@@ -13,6 +14,7 @@ const ARQUIVO_SINTETICO = Buffer.from(JSON.stringify({
 const RESPOSTA_DA_PREVIA = {
   formato: 'GeoJSON', tipo: 'Point', sistema: 'WGS 84', origem_sistema: 'formato', transformacao: 'equivalencia',
   avisos: [], contagem: 1, colunas: ['<img src=x onerror="alert(1)">'], nos_sugeridos: [null],
+  colunas_detalhe: [{ nome: '<img src=x onerror="alert(1)">', tipo: 'texto', preenchidas: 1 }],
 };
 
 const FAZENDA = dados.fazendas_a[0];
@@ -111,20 +113,90 @@ test('pela interface: envia o arquivo, vê a prévia, publica e a versão fica e
   await page.locator('#campo_tema').fill('Tema sintético'); // igual ao tema do estudo: a publicação recusa tema diferente
   await page.locator('#campo_origem').fill('Levantamento sintético');
   await page.locator('#campo_sistema_confirmado').check();
-  await page.getByRole('button', { name: 'Publicar em análise' }).click();
-  await expect(page.locator('#publicacao-sucesso')).toContainText('Versão 1 criada em análise.');
+  await page.getByRole('button', { name: 'Publicar camada' }).click();
+  await expect(page.locator('#publicacao-final')).toContainText('Camada publicada');
   await conferirTela(page);
 });
 
-test('envio inválido: o erro aparece na tela, a página segue no formulário e sem rolagem', async ({ page }) => {
-  await entrar(page, dados.administradora_a.cpf);
+// Arquivo recusado antes do envio (012 T7.3): o aviso sai na escolha, o arquivo não fica escolhido e "Ler arquivo" segue
+// desabilitado. Nenhuma requisição chega à API, então a página não muda de endereço.
+async function escolherArquivoInvalido(page, arquivo, mensagem) {
   await page.goto(urlDaFazendaComEstudo('camadas/novo'));
-  await page.locator('#campo_arquivo').setInputFiles({ name: 'vazio.geojson', mimeType: 'application/geo+json', buffer: Buffer.from('') });
-  await page.locator('#enviar').click();
+  await page.locator('#campo_arquivo').setInputFiles(arquivo);
   await expect(page.locator('#aviso-envio')).toBeVisible();
-  await expect(page.locator('#aviso-envio .ag-aviso-texto')).not.toHaveText('');
+  await expect(page.locator('#aviso-envio .ag-aviso-texto')).toContainText(mensagem);
+  await expect(page.locator('#arquivo-escolhido')).toBeHidden();
+  await expect(page.locator('#enviar')).toBeDisabled();
   await expect(page).toHaveURL(/\/camadas\/novo$/);
   await expect(page.locator('#formulario-envio')).toBeVisible();
+  await conferirTela(page);
+}
+
+test('envio inválido: arquivo vazio mostra o erro na tela, sem sair do formulário e sem rolagem', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await escolherArquivoInvalido(page, { name: 'vazio.geojson', mimeType: 'application/geo+json', buffer: Buffer.from('') }, 'O arquivo está vazio');
+});
+
+test('envio inválido: tipo fora da lista (.shp solto) é recusado antes da API', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await escolherArquivoInvalido(page, { name: 'camada.shp', mimeType: 'application/octet-stream', buffer: Buffer.from('sintetico') }, 'Formato de arquivo não aceito');
+});
+
+test('envio inválido: arquivo acima de 50 MB é recusado no navegador, sem ir à API', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  // 50 MiB + 1 byte, do limite de `LIMITES_PADRAO`. Acima de 50 MB o Playwright não aceita buffer: vai por arquivo no diretório do teste.
+  const caminho = test.info().outputPath('grande.geojson');
+  fs.writeFileSync(caminho, Buffer.alloc(50 * 1024 * 1024 + 1, 0x20));
+  await escolherArquivoInvalido(page, caminho, 'O arquivo é grande demais');
+});
+
+test('envio: nome e tipo da camada seguem ao servidor e aparecem na prévia; arquivo escolhido pode ser removido', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await page.goto(urlDaFazendaComEstudo('camadas/novo'));
+  await page.locator('#campo_nome_camada').fill('APP 2026 sintetica');
+  await page.locator('#campo_tipo').selectOption('Ambiental');
+  await page.locator('#campo_arquivo').setInputFiles({ name: 'camada-sintetica.geojson', mimeType: 'application/geo+json', buffer: GEOJSON_DE_POLIGONO });
+  await expect(page.locator('#arquivo-nome')).toHaveText('camada-sintetica.geojson');
+  await expect(page.locator('#enviar')).toBeEnabled();
+  await page.locator('#remover-arquivo').click();
+  await expect(page.locator('#zona-envio')).toBeVisible();
+  await expect(page.locator('#enviar')).toBeDisabled();
+  await page.locator('#campo_arquivo').setInputFiles({ name: 'camada-sintetica.geojson', mimeType: 'application/geo+json', buffer: GEOJSON_DE_POLIGONO });
+  await page.locator('#enviar').click();
+  await page.waitForURL(/\/camadas\/envio\/[0-9a-f-]{36}$/);
+  await expect(page.locator('#previa-resumo')).toContainText('APP 2026 sintetica');
+  await expect(page.locator('#previa-resumo')).toContainText('Ambiental');
+  await expect(page.locator('#previa-resumo')).toContainText(' ha'); // o GeoJSON é de polígono: a área somada vem preenchida, em hectares
+  await conferirTela(page);
+});
+
+test('envio: Enter e Espaço pedem a escolha de arquivo, e arrastar um arquivo destaca a zona e o escolhe', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await page.goto(urlDaFazendaComEstudo('camadas/novo'));
+  await page.locator('#campo_arquivo').focus();
+  // O contrato da tela é: Enter e Espaço pedem o clique no campo de arquivo. A janela do navegador depende do gesto do teclado e
+  // falha de vez em quando até num input nativo (medido: 18 de 20 em página mínima, sem código do projeto), então o teste conta o clique.
+  await page.evaluate(() => {
+    window.cliquesDoCampo = 0;
+    document.getElementById('campo_arquivo').addEventListener('click', () => { window.cliquesDoCampo += 1; });
+  });
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Space');
+  await expect.poll(() => page.evaluate(() => window.cliquesDoCampo)).toBe(2);
+  await page.locator('#campo_arquivo').setInputFiles({ name: 'pelo-teclado.geojson', mimeType: 'application/geo+json', buffer: GEOJSON_DE_POLIGONO });
+  await expect(page.locator('#arquivo-nome')).toHaveText('pelo-teclado.geojson');
+  await page.locator('#remover-arquivo').click();
+  const zona = page.locator('#zona-envio .ag-envio');
+  await zona.dispatchEvent('dragover', { dataTransfer: await page.evaluateHandle(() => new DataTransfer()) });
+  await expect(zona).toHaveAttribute('data-arrastando', '');
+  const arrastado = await page.evaluateHandle(() => {
+    const transferencia = new DataTransfer();
+    transferencia.items.add(new File(['{"type":"FeatureCollection","features":[]}'], 'arrastado.geojson', { type: 'application/geo+json' }));
+    return transferencia;
+  });
+  await zona.dispatchEvent('drop', { dataTransfer: arrastado });
+  await expect(page.locator('#arquivo-nome')).toHaveText('arrastado.geojson');
+  await expect(zona).not.toHaveAttribute('data-arrastando', '');
   await conferirTela(page);
 });
 
@@ -153,7 +225,7 @@ async function preencherEPublicar(page, informacoes) {
   await page.locator('#campo_tema').fill('Tema sintético');
   await page.locator('#campo_origem').fill('Levantamento sintético');
   await page.locator('#campo_sistema_confirmado').check();
-  await page.getByRole('button', { name: 'Publicar em análise' }).click();
+  await page.getByRole('button', { name: 'Publicar camada' }).click();
 }
 
 test('trocar nó e publicar: a feição que cruza dois nós recebe o nó escolhido na lista', async ({ page }, informacoes) => {
@@ -163,7 +235,7 @@ test('trocar nó e publicar: a feição que cruza dois nós recebe o nó escolhi
   await conferirTela(page); // com a revisão aberta: axe (rótulo ligado ao select) e sem rolagem horizontal
   await page.locator('#revisao_no_1').selectOption({ label: 'Talhão A3-2' });
   await preencherEPublicar(page, informacoes);
-  await expect(page.locator('#publicacao-sucesso')).toContainText('Versão 1 criada em análise.');
+  await expect(page.locator('#publicacao-final')).toContainText('Camada publicada');
   await conferirTela(page);
 });
 
@@ -172,7 +244,7 @@ test('fora de nós: a feição fica na própria fazenda e publica sem escolher',
   await enviarEPrevia(page, geojsonDeRevisao([dados.camadas.fora]));
   await expect(page.locator('#revisao_no_1')).toHaveValue('');
   await preencherEPublicar(page, informacoes);
-  await expect(page.locator('#publicacao-sucesso')).toContainText('Versão 1 criada em análise.');
+  await expect(page.locator('#publicacao-final')).toContainText('Camada publicada');
   await conferirTela(page);
 });
 
@@ -238,7 +310,7 @@ test('escolha explícita de Própria fazenda numa feição que cruza: publica, e
   expect(texto).toContain('ficam na própria fazenda');
   await page.locator('#revisao_no_1').selectOption({ label: 'Própria fazenda' });
   await preencherEPublicar(page, informacoes);
-  await expect(page.locator('#publicacao-sucesso')).toContainText('Versão 1 criada em análise.');
+  await expect(page.locator('#publicacao-final')).toContainText('Camada publicada');
   await conferirTela(page);
 });
 
@@ -255,8 +327,8 @@ test('empate: sem escolher, o aviso aparece e nada é publicado; escolhendo, pub
   await expect(page.locator('#publicacao-sucesso')).toBeHidden();
   await conferirTela(page);
   await select.selectOption({ label: 'Talhão A3-1' });
-  await page.getByRole('button', { name: 'Publicar em análise' }).click();
-  await expect(page.locator('#publicacao-sucesso')).toContainText('Versão 1 criada em análise.');
+  await page.getByRole('button', { name: 'Publicar camada' }).click();
+  await expect(page.locator('#publicacao-final')).toContainText('Camada publicada');
   await conferirTela(page);
 });
 
@@ -271,7 +343,7 @@ test('ponto dentro do nó: publica sem lista (vai ao nó que o contém)', async 
   await enviarEPrevia(page, conteudo);
   await expect(page.locator('#revisao-bloco')).toBeHidden();  // ponto dentro de um nó não entra na lista
   await preencherEPublicar(page, informacoes);
-  await expect(page.locator('#publicacao-sucesso')).toContainText('Versão 1 criada em análise.');
+  await expect(page.locator('#publicacao-final')).toContainText('Camada publicada');
   await conferirTela(page);
 });
 
@@ -285,7 +357,7 @@ test('linha que cruza dois nós: entra na lista com o rótulo de cruzamento e pu
   await expect(page.locator('#revisao-nos label').first()).toContainText('cruza 2 nós');
   await conferirTela(page);
   await preencherEPublicar(page, informacoes);
-  await expect(page.locator('#publicacao-sucesso')).toContainText('Versão 1 criada em análise.');
+  await expect(page.locator('#publicacao-final')).toContainText('Camada publicada');
   await conferirTela(page);
 });
 
@@ -301,5 +373,31 @@ test('a página da fazenda leva à publicação pela ação, e quem não publica
   await entrar(page, turmaDe(informacoes).usuaria.cpf);
   await page.goto(urlDaFazenda(''));
   await expect(page.getByRole('link', { name: 'Enviar camada' })).toHaveCount(0);
+  await conferirTela(page);
+});
+
+// Lista de camadas aguardando publicação (012 T7.2; R25, Q11): o item do menu leva à lista, e quem não publica não a alcança.
+test('pendências: o envio que a pessoa acabou de mandar aparece em Camadas, com Retomar e o contador no menu', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await criarEnvio(page);
+  await page.goto('/camadas/');
+  await expect(page.getByRole('heading', { name: 'Camadas', level: 1 })).toBeVisible();
+  const tabela = page.getByRole('table', { name: 'Camadas aguardando publicação' });
+  await expect(tabela.getByText('Sem informação', { exact: true }).first()).toBeVisible();
+  await expect(tabela.getByRole('link', { name: 'Retomar' }).first()).toBeVisible();
+  // Abaixo de 64 rem o menu fica na gaveta, fechada: abre antes de procurar o item (o botão só existe nesse tamanho).
+  const abrirMenu = page.getByRole('button', { name: 'Abrir menu' });
+  if (await abrirMenu.isVisible()) await abrirMenu.click();
+  // O contador é a quantidade de pendências de todas as empresas da pessoa (Q11), não só do envio desta prova: confere com as linhas.
+  const linhas = await tabela.locator('tbody tr').count();
+  await expect(page.getByRole('navigation', { name: 'Menu principal' }).getByRole('link', { name: 'Camadas' })).toContainText(String(linhas));
+  await conferirTela(page);
+});
+
+test('pendências: quem não publica recebe 404 em /camadas/, sem texto técnico', async ({ page }) => {
+  await entrar(page, dados.sem_acesso.cpf);
+  const resposta = await page.goto('/camadas/');
+  expect(resposta.status()).toBe(404);
+  await expect(page.getByText('object (')).toHaveCount(0);
   await conferirTela(page);
 });
