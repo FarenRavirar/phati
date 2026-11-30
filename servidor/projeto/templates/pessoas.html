@@ -5,7 +5,8 @@
 {% if aviso %}{% include "componentes/aviso.html" with tipo="sucesso" texto=aviso only %}{% endif %}
 {% include "componentes/abas.html" with abas=abas atual=aba rotulo="Seções de pessoas" only %}
 <section class="ag-painel" data-sem-margem="">
-{% if itens %}
+{% if url_limpar_filtro %}<p class="ag-celula-sub ag-pessoas-filtro">Filtrada por uma pessoa da busca. <a href="{{ url_limpar_filtro }}">Limpar filtro</a></p>
+{% endif %}{% if itens %}
 <div class="ag-tabela-wrap"><table class="ag-tabela">
 <caption class="so-leitor">Pessoas</caption>
 <thead><tr><th scope="col">Pessoa</th><th scope="col">Cargo</th><th scope="col">Onde</th><th scope="col">Situação</th>{% if mostrar_ultimo_acesso %}<th scope="col">Último acesso</th>{% endif %}<th scope="col" class="ag-coluna-acoes"><span class="so-leitor">Ações</span></th></tr></thead>
@@ -23,7 +24,7 @@
 </ul></details>{% endif %}</td>
 </tr>
 {% endfor %}</tbody></table></div>
-{% include "pessoas_paginacao.html" with pagina=pagina rotulo="pessoas" url_anterior=url_anterior url_proxima=url_proxima only %}
+{% include "pessoas_paginacao.html" with pagina=pagina rotulo="pessoas" singular="pessoa" url_anterior=url_anterior url_proxima=url_proxima only %}
 {% else %}
 {% include "componentes/vazio.html" with texto="Nenhuma pessoa com acesso a esta empresa." acao_rotulo=vazio_rotulo acao_destino=vazio_destino only %}
 {% endif %}

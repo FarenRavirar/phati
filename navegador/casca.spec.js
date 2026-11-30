@@ -319,3 +319,169 @@ test('botões da casca com texto de dado longo quebram sem rolagem horizontal (r
   expect(caixa.width, 'item do seletor de escopo passa da largura da lista').toBeLessThanOrEqual(caixaLista.width + 0.5);
   await semRolagemHorizontal(page);
 });
+
+// Sino e busca do topo (spec 012, R32 e R33): o fragmento vem do servidor; a busca some abaixo de 64 rem (no pacote) e a tecla `/` a foca no computador.
+const TERMO_DE_FAZENDA = 'Inventada A1';
+const TERMO_DE_PESSOA = 'Usuaria Gama';
+
+async function abrirSino(pagina) {
+  await pagina.locator('[data-sino-abrir]').click();
+  await expect(pagina.locator('[data-sino-painel]')).toBeVisible();
+}
+
+// Dado garantido para o sino: a camada entra pela mesma API que a tela de envio usa (POST de envios, como camadas.spec.js).
+async function criarPendencia(pagina) {
+  await pagina.goto(`/empresa/${dados.empresa_a}/fazenda/${dados.fazendas_a[0]}/camadas/novo`);
+  const token = await pagina.locator('#formulario-envio input[name="csrfmiddlewaretoken"]').inputValue();
+  const conteudo = Buffer.from(JSON.stringify({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: { valor: 1 }, geometry: { type: 'Point', coordinates: [-48.3, -10.7] } }] }));
+  const resposta = await pagina.request.post(`/api/v1/fazendas/${dados.fazendas_a[0]}/envios`, {
+    headers: { 'X-CSRFToken': token },
+    multipart: { arquivo: { name: 'camada-sintetica.geojson', mimeType: 'application/geo+json', buffer: conteudo } },
+  });
+  expect(resposta.status()).toBe(201);
+}
+
+// O painel do sino cabe na janela inteira (320 px também): nem sai pela esquerda nem pela direita.
+async function painelCabeNaJanela(pagina) {
+  const caixa = await pagina.locator('[data-sino-painel]').boundingBox();
+  const largura = pagina.viewportSize().width;
+  expect(caixa.x, 'painel do sino sai pela esquerda').toBeGreaterThanOrEqual(0);
+  expect(caixa.x + caixa.width, 'painel do sino sai pela direita').toBeLessThanOrEqual(largura);
+}
+
+test('sino de quem publica lista a camada aguardando, com Ver todas, sem rolagem e com axe (R32)', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await criarPendencia(page);
+  await page.goto('/');
+  await abrirSino(page);
+  await expect(page.locator('[data-sino-abrir]')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('[data-sino-conteudo]')).toContainText('Camadas aguardando publicação');
+  await expect(page.locator('[data-sino-conteudo] a', { hasText: 'Ver todas' })).toBeVisible();
+  await painelCabeNaJanela(page);
+  await semRolagemHorizontal(page);
+  await acessivel(page);
+  await capturar(page, 'sino-camada');
+});
+
+test('sino sem convite nem camada mostra o vazio (R32, caminho sem dado)', async ({ page }) => {
+  await entrar(page, dados.sem_acesso.cpf);
+  await page.goto('/');
+  await abrirSino(page);
+  await expect(page.locator('[data-sino-conteudo]')).toContainText('Nenhuma notificação.');
+  await painelCabeNaJanela(page);
+  await capturar(page, 'sino-vazio');
+});
+
+test('Esc fecha o sino e devolve o foco ao botão; clique fora também fecha (R32)', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await page.goto('/');
+  await abrirSino(page);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-sino-painel]')).toBeHidden();
+  await expect(page.locator('[data-sino-abrir]')).toBeFocused();
+  await abrirSino(page);
+  await page.locator('.ag-conteudo').click({ position: { x: 4, y: 4 } });
+  await expect(page.locator('[data-sino-painel]')).toBeHidden();
+});
+
+test('a busca some abaixo de 64 rem; no computador aparece e a tecla / foca o campo (R33)', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await page.goto('/');
+  const campo = page.locator('[data-busca-campo]');
+  await expect(campo).toHaveAttribute('placeholder', 'Buscar fazenda, talhão, pessoa');
+  await expect(campo).toHaveAttribute('aria-label', 'Buscar');
+  if (estreita(page)) {
+    await expect(page.locator('[data-busca]')).toBeHidden();
+    await page.keyboard.press('/');
+    await expect(campo, 'a tecla / focou uma busca escondida').not.toBeFocused();
+    await capturar(page, 'busca-escondida');
+    return;
+  }
+  await expect(page.locator('[data-busca]')).toBeVisible();
+  await page.keyboard.press('/');
+  await expect(campo).toBeFocused();
+  await capturar(page, 'busca-campo');
+  // Regressão: o placeholder saía cortado ("pes") porque o selo "/" e o ícone tomavam a largura. Mede o texto com a fonte do campo.
+  const medida = await campo.evaluate((input) => {
+    const estilo = getComputedStyle(input);
+    const texto = document.createElement('span');
+    texto.textContent = input.placeholder;
+    for (const propriedade of ['fontFamily', 'fontSize', 'fontWeight', 'letterSpacing']) texto.style[propriedade] = estilo[propriedade];
+    texto.style.position = 'absolute';
+    texto.style.visibility = 'hidden';
+    texto.style.whiteSpace = 'nowrap';
+    document.body.append(texto);
+    const largura = texto.getBoundingClientRect().width;
+    texto.remove();
+    const disponivel = input.clientWidth - parseFloat(estilo.paddingLeft) - parseFloat(estilo.paddingRight);
+    return { largura, disponivel };
+  });
+  expect(medida.largura, 'placeholder da busca passa da largura do campo').toBeLessThanOrEqual(medida.disponivel);
+});
+
+test('a busca acha fazenda e pessoa, leva a elas, mostra o vazio e Esc fecha os resultados (R33, computador)', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await page.goto('/');
+  if (estreita(page)) return; // em 320 a busca está escondida (teste acima); o caminho feliz roda no computador
+  const campo = page.locator('[data-busca-campo]');
+  const resultados = page.locator('[data-busca-resultados]');
+  await campo.fill(TERMO_DE_FAZENDA);
+  await expect(resultados.locator('.ag-busca-item', { hasText: 'Fazenda Inventada A1' })).toBeVisible();
+  await expect(resultados).toContainText('Fazendas');
+  await acessivel(page);
+  await capturar(page, 'busca-resultados');
+  await campo.fill(TERMO_DE_PESSOA);
+  await resultados.locator('.ag-busca-item', { hasText: TERMO_DE_PESSOA }).first().click();
+  await expect(page).toHaveURL(/\/empresa\/1\/pessoas\/\?pessoa=\d+$/);
+  await expect(page.getByText('Limpar filtro')).toBeVisible();
+  await expect(page.locator('.ag-tabela')).toContainText(TERMO_DE_PESSOA);
+  await capturar(page, 'pessoas-filtrada');
+  await page.goto('/');
+  await page.locator('[data-busca-campo]').fill('zzz nada aqui');
+  await expect(page.locator('[data-busca-resultados]')).toContainText('Nenhum resultado.');
+  await capturar(page, 'busca-sem-resultado');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-busca-resultados]')).toBeHidden();
+  await expect(page.locator('[data-busca-campo]')).toBeFocused();
+});
+
+test('Pessoas por URL direta de quem não tem alcance: 404, com captura (R16, caminho infeliz)', async ({ page }) => {
+  await entrar(page, dados.sem_acesso.cpf);
+  const resposta = await page.goto('/empresa/1/pessoas/');
+  expect(resposta.status()).toBe(404);
+  await capturar(page, 'acesso-negado');
+});
+
+test('CPF não acha pessoa na busca, e quem não tem alcance vê o vazio (R33, negativo)', async ({ page }) => {
+  await entrar(page, dados.sem_acesso.cpf);
+  await page.goto('/');
+  if (estreita(page)) return;
+  await page.locator('[data-busca-campo]').fill(TERMO_DE_FAZENDA);
+  await expect(page.locator('[data-busca-resultados]')).toContainText('Nenhum resultado.');
+  await page.locator('[data-busca-campo]').fill(dados.administradora_a.cpf);
+  await expect(page.locator('[data-busca-resultados]')).toContainText('Nenhum resultado.');
+});
+
+test('resposta recusada da busca (sessão expirada) mostra erro e nunca injeta a página de login (R33, caminho infeliz)', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await page.goto('/');
+  if (estreita(page)) return;
+  await page.route('**/busca/**', (rota) => rota.fulfill({ status: 302, headers: { location: '/entrar?expirou=1' }, body: '' }));
+  await page.locator('[data-busca-campo]').fill(TERMO_DE_FAZENDA);
+  await expect(page.locator('[data-busca-erro]')).toBeVisible();
+  await expect(page.locator('[data-busca-resultados] form')).toHaveCount(0);
+  await capturar(page, 'busca-erro');
+  await expect(page.locator('[data-busca-resultados] input[name=senha]')).toHaveCount(0);
+});
+
+test('sino e busca por URL direta: sem sessão vão ao login, e POST é recusado (R32, R33, R16)', async ({ browser }) => {
+  const anonimo = await browser.newContext();
+  for (const rota of ['/sino/', '/busca/?q=Inventada']) {
+    const resposta = await anonimo.request.get(rota, { maxRedirects: 0 });
+    expect(resposta.status(), `status de ${rota} sem sessão`).toBe(302);
+    expect(resposta.headers().location, `destino de ${rota}`).toMatch(/^\/entrar/);
+  }
+  const recusado = await anonimo.request.post('/sino/', { form: {} });
+  expect([403, 405], 'POST em /sino/').toContain(recusado.status());
+  await anonimo.close();
+});

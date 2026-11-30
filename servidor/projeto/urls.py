@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 
-from projeto import auditoria_paginas, camadas_paginas, cargos_paginas, empresas, fazenda, inicio, mapa, monitor_google, paginas, paginas_acesso, pessoas_paginas, saude, termos, territorio_paginas
+from projeto import auditoria_paginas, busca, camadas_paginas, cargos_paginas, empresas, fazenda, inicio, mapa, monitor_google, paginas, paginas_acesso, pessoas_paginas, saude, sino, termos, territorio_paginas
 from projeto.api import api
 
 _EMPRESA = 'empresa/<int:empresa_id>/'
@@ -62,6 +62,8 @@ urlpatterns = [path('api/v1/', api.urls), path('painel/', admin.site.urls),
                path('convites/<int:convite_id>/aceitar', inicio.aceitar_convite, name='aceitar_convite'),
                path('convites/<int:convite_id>/recusar', inicio.recusar_convite, name='recusar_convite'),
                path('atalhos/<str:acao>', inicio.escolher_atalho, name='escolher_atalho'),
+               path('sino/', sino.sino, name='sino'),  # 012 R32: fragmento do sino do topo
+               path('busca/', busca.busca, name='busca'),  # 012 R33: fragmento da busca do topo (`?q=`)
                path('escolher-empresa', inicio.escolher_empresa, name='escolher_empresa'),
                path('empresas/', empresas.empresas, name='empresas'),
                path('empresas/nova', territorio_paginas.empresa_nova, name='empresa_nova'),

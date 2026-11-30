@@ -16,8 +16,8 @@ from territorio.cadastro import arquivar, criar_fazenda
 from django.core.exceptions import PermissionDenied
 
 from territorio.listagem import (
-    empresas_autorizadas, empresas_com_nova_fazenda, exportar_fazendas, fazendas_autorizadas, fazendas_recentes, listar_fazendas,
-    pode_exportar_fazendas, sub_areas_da_fazenda,
+    buscar_fazendas_e_areas, empresas_autorizadas, empresas_com_nova_fazenda, exportar_fazendas, fazendas_autorizadas, fazendas_recentes,
+    listar_fazendas, pode_exportar_fazendas, sub_areas_da_fazenda,
 )
 from territorio.models import Empresa, Fazenda, NivelDivisao, SubArea
 
@@ -799,3 +799,65 @@ def test_fazendas_recentes_com_concessao_so_na_f1_lista_so_a_f1(cenario, fabrica
     curador_f1 = fabrica_pessoa('Curador F1 recente')
     conceder_direto(curador_f1, cenario.cargos_x['curador'], cenario.f1)
     assert [linha.fazenda.nome for linha in fazendas_recentes(curador_f1, cenario.x.pk)] == ['F1']
+
+
+# Busca do topo (012 R33, Q15): fazenda e sub-área que a pessoa vê, por nome (fazenda também por município), sem arquivadas.
+def _nomes_da_busca(pessoa, texto, limite=5):
+    fazendas, areas = buscar_fazendas_e_areas(pessoa, texto, limite)
+    return [f.nome for f in fazendas], [a.nome for a in areas]
+
+
+def test_busca_sem_texto_nao_consulta_nada(cenario, plataforma, django_assert_num_queries):
+    with django_assert_num_queries(0):
+        assert buscar_fazendas_e_areas(plataforma, '', 5) == ([], [])
+
+
+def test_plataforma_acha_fazenda_e_sub_area_pelo_nome(cenario, plataforma):
+    assert _nomes_da_busca(plataforma, 'f') == (['F1', 'F2', 'FY'], [])
+    assert _nomes_da_busca(plataforma, 'g') == ([], ['G1', 'G2'])
+
+
+def test_fazenda_acha_pelo_municipio_sem_acento(cenario, plataforma):
+    Fazenda.objects.filter(pk=cenario.f2.pk).update(municipio='São Félix')
+    assert _nomes_da_busca(plataforma, 'sao felix') == (['F2'], [])
+
+
+def test_concessao_de_sub_area_acha_so_ela_e_a_descendente_e_nao_a_irma(cenario, fabrica_pessoa, conceder_direto):
+    na_g1 = fabrica_pessoa('Na G1')
+    conceder_direto(na_g1, cenario.cargos_x['usuario'], cenario.g1)
+    assert _nomes_da_busca(na_g1, 'g') == ([], ['G1'])  # G2, a irmã, fica de fora
+    assert _nomes_da_busca(na_g1, 't') == ([], ['T1'])  # descendente de G1 entra (D121)
+    assert _nomes_da_busca(na_g1, 'f') == (['F1'], [])  # a fazenda que contém a sub-área concedida aparece
+
+
+def test_pessoa_sem_concessao_nao_acha_nada(cenario, fabrica_pessoa):
+    assert _nomes_da_busca(fabrica_pessoa('Sem Nada'), 'f') == ([], [])
+
+
+def test_fazenda_arquivada_sai_da_busca_com_as_sub_areas(cenario, plataforma):
+    from territorio.cadastro import arquivar
+
+    arquivar(plataforma, cenario.f1)
+    assert _nomes_da_busca(plataforma, 'f') == (['F2', 'FY'], [])
+    assert _nomes_da_busca(plataforma, 'g') == ([], [])
+
+
+def test_limite_corta_cada_grupo(cenario, plataforma):
+    for n in range(7):
+        Fazenda.objects.create(empresa=cenario.x, nome=f'Lote {n}')
+    fazendas, _ = buscar_fazendas_e_areas(plataforma, 'lote', 5)
+    assert len(fazendas) == 5
+
+
+def test_texto_com_curinga_nao_vira_coringa(cenario, plataforma):
+    # `%` e `_` são literais: sem isso, o LIKE acharia tudo (negativo de injeção de padrão).
+    assert _nomes_da_busca(plataforma, '%') == ([], [])
+    assert _nomes_da_busca(plataforma, '_') == ([], [])
+    assert _nomes_da_busca(plataforma, '<script>') == ([], [])
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_busca_sob_o_papel_app_so_acha_o_que_o_escopo_alcanca(catalogo, cenario, pessoas_do_papel_app, como_app):
+    sem_nada, na_g1 = pessoas_do_papel_app
+    assert _nomes_da_busca(sem_nada, 'g') == ([], [])
+    assert _nomes_da_busca(na_g1, 'g') == ([], ['G1'])

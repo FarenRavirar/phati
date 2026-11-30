@@ -231,3 +231,28 @@ fieldset.ag-segmentado { border: 0; margin: 0; min-inline-size: 0; }
 .ag-atividade-quem { font-weight: var(--peso-medio); }
 .ag-atividade-acao { color: var(--texto-secundario); }
 .ag-atividade-quando { color: var(--texto-terciario); font-size: var(--texto-xs); }
+
+/* Sino e busca do topo (spec 012, R32, R33, R36): painéis de resultado sobre o topo, na composição do Painel e dos tokens.
+   Os dois são `hidden` no HTML e o casca.js os mostra; abaixo de 64rem a busca some pela regra do pacote (agrion/styles/casca.css). */
+.ag-topo-busca { position: relative; width: 300px; }
+.ag-topo-busca .ag-controle { padding-right: var(--espaco-8); }
+/* Chromium pinta o X nativo em azul, fora da paleta, colado no selo "/": a aparência nativa sai (o campo já tem o selo). */
+.ag-topo-busca .ag-controle::-webkit-search-cancel-button { -webkit-appearance: none; }
+/* Respiro do aviso "Filtrada por uma pessoa da busca": sem ele o texto encostava na borda do painel. */
+.ag-pessoas-filtro { padding: var(--espaco-2) var(--espaco-5); }
+.ag-topo-sino { position: relative; flex: none; }
+.ag-sino-painel, .ag-busca-resultados {
+  position: absolute; top: calc(100% + var(--espaco-2)); z-index: var(--z-dropdown); overflow-y: auto; overscroll-behavior: contain;
+  max-height: calc(100dvh - var(--altura-topo) - var(--espaco-8)); border: 1px solid var(--borda-padrao); border-radius: var(--raio-md);
+  background: var(--bg-superficie); box-shadow: var(--sombra-md);
+}
+.ag-sino-painel { right: 0; width: min(360px, calc(100vw - var(--espaco-8))); }
+.ag-busca-resultados { left: 0; right: 0; min-width: 320px; }
+.ag-sino-painel .ag-painel, .ag-busca-resultados .ag-painel { border: 0; box-shadow: none; }
+.ag-sino-grupo, .ag-busca-grupo { margin: var(--espaco-3) var(--espaco-4) var(--espaco-1); font-size: var(--texto-sm); font-weight: var(--peso-medio); color: var(--texto-secundario); }
+.ag-sino-lista, .ag-busca-lista { display: grid; gap: var(--espaco-1); margin: 0 var(--espaco-2) var(--espaco-2); padding: 0; list-style: none; }
+.ag-sino-lista li { padding: var(--espaco-2) var(--espaco-2); font-size: var(--texto-sm); }
+.ag-sino-todas { margin: var(--espaco-2) var(--espaco-4) var(--espaco-3); font-size: var(--texto-sm); }
+.ag-busca-item { display: flex; flex-direction: column; gap: var(--espaco-1); padding: var(--espaco-2); border-radius: var(--raio-md); text-decoration: none; color: var(--texto-primario); }
+.ag-busca-item:hover, .ag-busca-item:focus-visible { background: var(--bg-sutil); }
+@media (prefers-reduced-motion: no-preference) { .ag-busca-item { transition: background var(--duracao-rapida) var(--curva-padrao); } }

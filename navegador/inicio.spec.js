@@ -1,5 +1,6 @@
 'use strict';
 // Início (R9): convites com Aceitar e Recusar, fazendas e o estado vazio. A usuária é da turma do projeto.
+const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { dados, turmaDe, entrar, semRolagemHorizontal, acessivel } = require('./apoio.js');
 
@@ -18,6 +19,19 @@ test('convites e fazendas aparecem; aceitar libera a fazenda e recusar não', as
   await expect(page.getByRole('button', { name: 'Aceitar' })).toHaveCount(2);
   await semRolagemHorizontal(page);
   await acessivel(page);
+  // O sino (R32) lista os mesmos convites, antes de qualquer aceite: este teste é o único que os lê no mesmo estado (serial no arquivo).
+  await page.locator('[data-sino-abrir]').click();
+  await expect(page.locator('[data-sino-conteudo]')).toContainText('Convites para você');
+  await expect(page.locator('[data-sino-conteudo] a', { hasText: 'Responder no Início' })).toHaveCount(2);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-sino-painel]')).toBeHidden();
+  // Captura do sino com convite (PHATI_CAPTURAS_DIR, quando definido): o painel aberto com os dois convites.
+  if (process.env.PHATI_CAPTURAS_DIR) {
+    await page.locator('[data-sino-abrir]').click();
+    await expect(page.locator('[data-sino-painel]')).toBeVisible();
+    await page.screenshot({ path: path.join(process.env.PHATI_CAPTURAS_DIR, `sino-convite-${test.info().project.name}.png`) });
+    await page.keyboard.press('Escape');
+  }
 
   const convites = page.locator('.ag-convite');
   const deB = convites.filter({ hasText: 'Empresa Inventada B' });

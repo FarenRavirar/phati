@@ -257,6 +257,29 @@ def fazendas_recentes(pessoa, empresa_id, limite=4) -> list[LinhaFazenda]:
     return sorted(linhas, key=lambda linha: (linha.atualizado, linha.fazenda.pk), reverse=True)[:limite]
 
 
+def buscar_fazendas_e_areas(pessoa, texto, limite):
+    """Fazendas e sub-áreas de trabalho que a pessoa vê e cujo nome contém `texto` (a fazenda também pelo município), até
+    `limite` de cada (busca do topo, 012 R33). Sub-área segue o alcance de D121 (`_alcance_sub_areas`); arquivada fica de fora.
+    `texto` já vem limpo por `_texto_da_busca`; vazio não consulta nada."""
+    if not texto:
+        return [], []
+    escopos = escopos_da_acao(pessoa, 'ver')
+    with com_permissao(pessoa, 'ver'):
+        _, consulta = _consulta_filtrada(escopos, texto, False, None)
+        fazendas = list(consulta.select_related('empresa').order_by('nome', 'pk')[:limite])
+        # `_alcance_sub_areas` precisa das fazendas de acesso total (empresa ou fazenda inteira), não das que têm só sub-área.
+        # Plataforma não precisa da lista: o alcance dela é tudo (`Q()`).
+        # shortcut: carrega as fazendas de acesso total da pessoa para decidir a sub-área; subir para uma consulta de ids se a lista crescer.
+        inteiras = [] if escopos.plataforma else list(_consulta_fazendas(replace(escopos, fazendas_das_sub_areas=frozenset()), arquivadas=False))
+        areas = list(
+            SubArea.objects.filter(
+                _alcance_sub_areas(escopos, inteiras), arquivada_em__isnull=True, fazenda__arquivada_em__isnull=True,
+                nome__unaccent__icontains=texto,
+            ).select_related('fazenda').order_by('nome', 'pk')[:limite]
+        )
+        return fazendas, areas
+
+
 def pode_exportar_fazendas(pessoa, empresa_id=None) -> bool:
     """Tem `exportar_dados` numa fazenda inteira da tela (`empresa_id`, ou todas as que vê): pela empresa ou pela própria
     fazenda concedida. Concessão só de sub-área não conta, como em `pode()`, que exige a fazenda inteira. Quem não tem

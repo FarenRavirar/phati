@@ -8,7 +8,7 @@
 <section class="ag-painel" data-sem-margem="">
 {% if itens %}
 {% include "componentes/lista_convites.html" with convites=itens enviados=True %}
-{% include "pessoas_paginacao.html" with pagina=pagina rotulo="convites" url_anterior=url_anterior url_proxima=url_proxima only %}
+{% include "pessoas_paginacao.html" with pagina=pagina rotulo="convites" singular="convite" url_anterior=url_anterior url_proxima=url_proxima only %}
 {% else %}
 {% include "componentes/vazio.html" with texto="Nenhum convite sem resposta." acao_rotulo=vazio_rotulo acao_destino=vazio_destino only %}
 {% endif %}
