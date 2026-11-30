@@ -458,7 +458,11 @@ test('CPF não acha pessoa na busca, e quem não tem alcance vê o vazio (R33, n
   if (estreita(page)) return;
   await page.locator('[data-busca-campo]').fill(TERMO_DE_FAZENDA);
   await expect(page.locator('[data-busca-resultados]')).toContainText('Nenhum resultado.');
+  // A resposta antiga (da consulta anterior) também diz "Nenhum resultado.": espera a do CPF antes de afirmar.
+  const respondeuAoCpf = page.waitForResponse((r) => new URL(r.url()).pathname === '/busca/' && new URL(r.url()).searchParams.get('q') === dados.administradora_a.cpf);
   await page.locator('[data-busca-campo]').fill(dados.administradora_a.cpf);
+  await respondeuAoCpf;
+  await expect(page.locator('[data-busca-resultados] .ag-busca-item')).toHaveCount(0);
   await expect(page.locator('[data-busca-resultados]')).toContainText('Nenhum resultado.');
 });
 

@@ -118,7 +118,7 @@ function iniciarCasca(documento, dependencias = {}) {
     if (sinoAberto()) return fecharSino(true);
     painelSino.hidden = false;
     sino.setAttribute('aria-expanded', 'true');
-    carregarSino.carregar('/sino/');
+    void carregarSino.carregar('/sino/');
   });
 
   // Busca do topo (R33): tecla `/` foca o campo; a consulta espera a última tecla e cancela a anterior.
@@ -133,12 +133,14 @@ function iniciarCasca(documento, dependencias = {}) {
     if (resultados) resultados.hidden = true;
     if (devolverFoco && campoBusca) campoBusca.focus();
   };
+  // Busca ainda no prazo (temporizador pendente): os resultados estão escondidos, mas clique fora e Esc já a cancelam.
+  const buscaAtiva = () => buscaAberta() || temporizadorDaBusca !== null;
   const consultarBusca = () => {
     temporizadorDaBusca = null;
     const texto = campoBusca.value.trim();
     if (!texto) return fecharBusca(false);
     resultados.hidden = false;
-    carregarBusca.carregar(`/busca/?q=${encodeURIComponent(texto)}`);
+    void carregarBusca.carregar(`/busca/?q=${encodeURIComponent(texto)}`);
   };
   if (campoBusca) campoBusca.addEventListener('input', () => {
     cancelarAgendado(temporizadorDaBusca);
@@ -148,7 +150,7 @@ function iniciarCasca(documento, dependencias = {}) {
   // Clique fora fecha o sino e os resultados; clique dentro deixa como está.
   documento.addEventListener('click', (evento) => {
     if (sinoAberto() && !dentro(evento.target, '[data-sino-caixa]')) fecharSino(false);
-    if (buscaAberta() && !dentro(evento.target, '[data-busca]')) fecharBusca(false);
+    if (buscaAtiva() && !dentro(evento.target, '[data-busca]')) fecharBusca(false);
   });
   documento.addEventListener('keydown', (evento) => {
     if (evento.key === '/' && !evento.ctrlKey && !evento.metaKey && !evento.altKey && !editavel(evento.target) && buscaDisponivel()) {
@@ -159,7 +161,7 @@ function iniciarCasca(documento, dependencias = {}) {
     if (evento.key !== 'Escape') return;
     if (escopoAberto()) fecharEscopo(true);
     else if (sinoAberto()) fecharSino(true);
-    else if (buscaAberta()) fecharBusca(true);
+    else if (buscaAtiva()) fecharBusca(true);
     else if (gavetaAberta()) fecharGaveta(true);
   });
   return { fecharGaveta, fecharEscopo, gavetaAberta, escopoAberto, fecharSino, sinoAberto, fecharBusca, buscaAberta };

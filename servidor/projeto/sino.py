@@ -23,8 +23,7 @@ LIMITE_DE_PENDENCIAS = 10
 def sino(requisicao):
     pessoa = requisicao.user
     convites = convite.convites_da_pessoa(pessoa)
-    # shortcut: `pendencias_da_pessoa` traz todas e o corte de dez é em Python; cortar no banco se a lista de pendências crescer.
-    pendencias = linhas_de_pendencia(pendencias_da_pessoa(pessoa)[:LIMITE_DE_PENDENCIAS])
+    pendencias = linhas_de_pendencia(pendencias_da_pessoa(pessoa, limite=LIMITE_DE_PENDENCIAS))
     contexto = {
         'convites': convites, 'pendencias': pendencias,
         'url_inicio': reverse('inicio'), 'url_camadas': reverse('camadas_pendencias'),

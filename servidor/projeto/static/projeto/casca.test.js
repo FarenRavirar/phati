@@ -354,3 +354,40 @@ test('Esc fecha os resultados da busca e devolve o foco ao campo; clique fora ta
   c.documento.clique(c.raiz);
   assert.equal(c.resultados.hidden, true);
 });
+
+test('clique fora cancela a consulta ainda no prazo: os resultados não abrem depois (negativo)', () => {
+  const c = cascaCompleta();
+  c.iniciar();
+  c.campo.value = 'ana';
+  c.campo.dispara('input'); // resultados ainda escondidos, só o temporizador pendente
+  c.documento.clique(c.raiz);
+  assert.equal(c.temporizador.agendados[0].cancelado, true);
+  c.temporizador.rodar();
+  assert.equal(c.rede.chamadas.length, 0);
+  assert.equal(c.resultados.hidden, true);
+});
+
+test('Esc cancela a consulta ainda no prazo, devolve o foco ao campo e não abre os resultados depois (negativo)', () => {
+  const c = cascaCompleta();
+  c.iniciar();
+  c.campo.value = 'ana';
+  c.campo.dispara('input');
+  c.documento.tecla('Escape');
+  assert.equal(c.temporizador.agendados[0].cancelado, true);
+  assert.equal(c.campo.foco, 1);
+  c.temporizador.rodar();
+  assert.equal(c.rede.chamadas.length, 0);
+  assert.equal(c.resultados.hidden, true);
+});
+
+test('Esc com busca pendente fecha a busca antes da gaveta, na mesma ordem de antes', () => {
+  const c = cascaCompleta();
+  c.iniciar();
+  c.raiz.dataset.gaveta = '';
+  c.campo.value = 'ana';
+  c.campo.dispara('input');
+  c.documento.tecla('Escape');
+  assert.equal(('gaveta' in c.raiz.dataset), true); // a gaveta fica aberta: o Esc foi da busca
+  c.documento.tecla('Escape');
+  assert.equal(('gaveta' in c.raiz.dataset), false);
+});

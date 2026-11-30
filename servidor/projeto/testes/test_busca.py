@@ -171,7 +171,8 @@ def test_casca_traz_busca_e_sino_escondidos_para_o_js_mostrar(cliente_logado, ad
     assert 'aria-label="Buscar"' in html
     assert '<span class="ag-tecla" aria-hidden="true">/</span>' in html
     assert 'data-sino-abrir hidden' in html
-    assert 'aria-label="Notificações"' in html
+    assert '<span class="so-leitor">Notificações</span>' in html  # nome acessível como nos outros botões só-ícone
+    assert 'aria-label="Notificações"' not in html  # negativo: o nome não fica num atributo que o texto visível não reflete
     assert ' style="' not in html
 
 

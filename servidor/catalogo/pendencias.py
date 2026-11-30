@@ -36,16 +36,18 @@ def _consulta_pendencias(pessoa, agora):
     return EnvioCamada.objects.filter(fazenda__in=fazendas, expira_em__gt=agora)
 
 
-def pendencias_da_pessoa(pessoa, agora=None):
+def pendencias_da_pessoa(pessoa, agora=None, limite=None):
     """Envios não publicados e não vencidos das fazendas de `fazendas_que_publicam`, de qualquer autor, mais antigos primeiro.
 
-    Quem não publica em fazenda alguma recebe lista vazia, sem consultar envio. O custo é fixo: não cresce com o número de fazendas.
+    `limite` corta na própria consulta (LIMIT do banco); None traz tudo. Quem não publica em fazenda alguma recebe lista
+    vazia, sem consultar envio. O custo é fixo: não cresce com o número de fazendas.
     """
     consulta = _consulta_pendencias(pessoa, agora or timezone.now())
     if consulta is None:
         return []
     with com_permissao(pessoa, ACAO):
-        return list(consulta.select_related('fazenda', 'criado_por').order_by('criado_em', 'pk'))
+        pendentes = consulta.select_related('fazenda', 'criado_por').order_by('criado_em', 'pk')
+        return list(pendentes if limite is None else pendentes[:limite])
 
 
 def contar_pendencias(pessoa, agora=None):
