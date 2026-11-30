@@ -237,3 +237,22 @@ test('escolher a sub-área do convite em duas etapas, com filtro, leva ao formul
   await expect(page.getByLabel('Onde vale')).toHaveValue(/^sub-area-\d+$/);
   await conferirTela(page);
 });
+
+// Regressão: o aviso "Filtrada por uma pessoa da busca" encostava na borda do painel (sem respiro). O texto tem que ficar
+// dentro do painel, com folga, nos dois tamanhos.
+test('aviso do filtro de pessoa fica com respiro dentro do painel (R33)', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await page.goto('/empresa/1/pessoas/?pessoa=1');
+  const aviso = page.locator('.ag-pessoas-filtro');
+  await expect(aviso).toBeVisible();
+  const folga = await aviso.evaluate((p) => {
+    const painel = p.parentElement.getBoundingClientRect();
+    // O texto, não a caixa do parágrafo: a caixa começa na borda do painel e o respiro fica dentro dela.
+    const intervalo = document.createRange();
+    intervalo.selectNodeContents(p);
+    const texto = intervalo.getBoundingClientRect();
+    return { esquerda: texto.left - painel.left, direita: painel.right - texto.right };
+  });
+  expect(folga.esquerda, 'aviso de filtro encosta na borda esquerda do painel').toBeGreaterThanOrEqual(12);
+  expect(folga.direita, 'aviso de filtro encosta na borda direita do painel').toBeGreaterThanOrEqual(0);
+});

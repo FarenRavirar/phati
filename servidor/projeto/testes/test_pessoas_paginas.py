@@ -1340,3 +1340,85 @@ def test_convites_pendentes_tem_as_abas_e_o_cabecalho_sem_diálogo(cliente_logad
     assert 'style=' not in html
     assert 'id="convidar-pessoa"' not in html  # a página de convites não tem diálogo: o botão leva à página do convite
     assert f'href="{_casa(cenario)}pessoas/convidar"' in html
+
+
+# --- `?pessoa=<id>`: a busca do topo abre a lista filtrada por uma pessoa (012 R33). Só dentro de `_da_empresa` ---
+
+
+def _contador_de_todas(html):
+    achado = re.search(r'aria-current="page">Todas<span class="ag-aba-contador">(\d+)</span>', html)
+    assert achado is not None
+    return int(achado.group(1))
+
+
+def test_pessoa_pedida_filtra_a_lista_mostra_o_limpar_e_mantem_o_total_da_aba(cliente_logado, administradora, cenario, alvo, fabrica_pessoa, conceder_direto):
+    outra = fabrica_pessoa('Outra Dentro')
+    conceder_direto(outra, cenario.cargos_x['usuario'], cenario.f2)
+    sem_filtro = cliente_logado.get(_casa(cenario) + 'pessoas/').content.decode()
+    total = _contador_de_todas(sem_filtro)
+    resposta = cliente_logado.get(_casa(cenario) + 'pessoas/', {'pessoa': alvo[0].pk})
+    html = resposta.content.decode()
+    assert resposta.status_code == 200
+    assert 'Alvo Tecnico' in html
+    assert 'Outra Dentro' not in html
+    assert 'Limpar filtro' in html
+    assert _contador_de_todas(html) == total  # a aba segue com o total da empresa, não com o filtrado
+    assert 'Limpar filtro' not in sem_filtro
+
+
+@pytest.mark.parametrize('pedida', ['999999999999999999999', '-1', 'abc', '', '0', '%27%20OR%201%3D1'])
+def test_pessoa_pedida_invalida_ou_gigante_da_lista_vazia_sem_erro(cliente_logado, administradora, cenario, alvo, pedida):
+    resposta = cliente_logado.get(_casa(cenario) + 'pessoas/', {'pessoa': pedida})
+    html = resposta.content.decode()
+    assert resposta.status_code == 200  # nunca 500 (negativo de entrada hostil)
+    assert 'Alvo Tecnico' not in html
+    assert 'Nenhuma pessoa com acesso a esta empresa.' in html
+
+
+def test_pessoa_de_outra_empresa_nao_aparece_pelo_id_direto(cliente_logado, administradora, cenario, fabrica_pessoa, conceder_direto):
+    de_y = fabrica_pessoa('Pessoa da Y')
+    conceder_direto(de_y, cenario.cargos_y['administrador'], cenario.y)
+    resposta = cliente_logado.get(_casa(cenario) + 'pessoas/', {'pessoa': de_y.pk})
+    assert resposta.status_code == 200
+    assert 'Pessoa da Y' not in resposta.content.decode()  # negativo: o id existe, mas está fora do alcance
+
+
+# Papel `app` (produção, com RLS): a contagem da aba "Todas" e o filtro `?pessoa=` leem concessão dentro de `com_permissao`.
+# A contagem saía fora do bloco e dava zero sob a RLS (regressão achada na revisão da busca do topo, 012 R33).
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_lista_de_pessoas_sob_o_papel_app_conta_e_filtra_dentro_da_rls(catalogo, cliente_logado, administradora, cenario, alvo, como_app):
+    resposta = cliente_logado.get(_casa(cenario) + 'pessoas/')
+    html = resposta.content.decode()
+    assert resposta.status_code == 200
+    assert _contador_de_todas(html) == 2  # a administradora e o técnico, não zero
+    assert 'Alvo Tecnico' in html
+    filtrada = cliente_logado.get(_casa(cenario) + 'pessoas/', {'pessoa': alvo[0].pk}).content.decode()
+    assert 'Alvo Tecnico' in filtrada
+    assert _contador_de_todas(filtrada) == 2
+
+
+# --- regressões da revisão visual da busca (012 R33): singular no rodapé, respiro do aviso de filtro ---
+
+
+def test_rodape_de_pessoas_com_uma_so_diz_pessoa_no_singular(cliente_logado, administradora, cenario):
+    html = cliente_logado.get(_casa(cenario) + 'pessoas/').content.decode()
+    assert '1 pessoa</span>' in html
+    assert '1 pessoas' not in html  # regressão: o rodapé dizia "1 pessoas"
+
+
+def test_rodape_de_pessoas_com_duas_diz_pessoas_no_plural(cliente_logado, administradora, cenario, alvo):
+    html = cliente_logado.get(_casa(cenario) + 'pessoas/').content.decode()
+    assert '2 pessoas</span>' in html
+
+
+def test_rodape_de_convites_enviados_com_um_diz_convite_no_singular(cliente_logado, convite_enviado, cenario):
+    html = cliente_logado.get(_casa(cenario) + 'pessoas/convites').content.decode()
+    assert '1 convite</span>' in html
+    assert '1 convites' not in html
+
+
+def test_aviso_do_filtro_tem_classe_com_respiro_no_css_proprio(cliente_logado, administradora, cenario):
+    html = cliente_logado.get(_casa(cenario) + 'pessoas/', {'pessoa': administradora.pk}).content.decode()
+    assert re.search(r'class="[^"]*\bag-pessoas-filtro\b[^"]*"', html) is not None
+    css = (Path(__file__).resolve().parents[1] / 'static' / 'projeto' / 'agrion-proprio.css').read_text(encoding='utf-8')
+    assert re.search(r'\.ag-pessoas-filtro\s*\{[^}]*padding', css) is not None

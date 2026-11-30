@@ -213,3 +213,39 @@ def test_consultas_da_contagem_nao_crescem_com_o_numero_de_envios(publicador, ce
     with CaptureQueriesContext(connection) as varias:
         assert contar_pendencias(pessoa) == 5
     assert len(varias) == len(uma)
+
+
+# --- limite (sino, R32): corta na consulta, mesma ordem ---
+
+
+def test_limite_corta_na_consulta_e_preserva_a_ordem(publicador, cenario, fabrica_pessoa):
+    pessoa = publicador('Quem publica', cenario.x)
+    criados = [_envio(fabrica_pessoa(f'Autor {n}'), cenario.f1, nome_camada=f'Camada {n}') for n in range(4)]
+    todas = [e.pk for e in pendencias_da_pessoa(pessoa)]
+    assert todas == [e.pk for e in criados]
+    with CaptureQueriesContext(connection) as consultas:
+        cortadas = pendencias_da_pessoa(pessoa, limite=2)
+    assert [e.pk for e in cortadas] == todas[:2]
+    assert any('LIMIT 2' in consulta['sql'] for consulta in consultas.captured_queries)  # o corte é no banco, não em Python
+
+
+def test_sem_limite_traz_todas_as_pendencias(publicador, cenario, fabrica_pessoa):
+    pessoa = publicador('Quem publica', cenario.x)
+    for n in range(4):
+        _envio(fabrica_pessoa(f'Autor {n}'), cenario.f1)
+    assert len(pendencias_da_pessoa(pessoa)) == 4
+    assert len(pendencias_da_pessoa(pessoa, limite=None)) == 4
+
+
+def test_limite_zero_e_limite_acima_do_total_nao_quebram(publicador, cenario, fabrica_pessoa):
+    pessoa = publicador('Quem publica', cenario.x)
+    for n in range(2):
+        _envio(fabrica_pessoa(f'Autor {n}'), cenario.f1)
+    assert pendencias_da_pessoa(pessoa, limite=0) == []  # borda: zero corta tudo
+    assert len(pendencias_da_pessoa(pessoa, limite=50)) == 2  # negativo: limite acima do total não corta nada
+
+
+def test_limite_sem_permissao_segue_vazio(fabrica_pessoa, cenario):
+    pessoa = fabrica_pessoa('Sem permissao')
+    _envio(fabrica_pessoa('Autor'), cenario.f1)
+    assert pendencias_da_pessoa(pessoa, limite=10) == []  # negativo: o corte não abre acesso

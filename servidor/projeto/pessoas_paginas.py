@@ -76,6 +76,15 @@ def _da_empresa(quem, empresa):
     return pessoas_do_escopo(quem, ACOES_DE_PESSOAS, futuras=True).filter(Q(pk__in=vigentes.values('pessoa_id')) | Q(empresa_origem_id=empresa.pk))
 
 
+def _so_a_pessoa_pedida(requisicao, consulta):
+    """`?pessoa=<id>` (a busca do topo, 012 R33): só essa pessoa, dentro da lista da empresa. Id inválido ou fora do alcance
+    dá lista vazia, nunca erro: `_e_id` tira o que não cabe no banco, e o `filter` só enxerga o que `consulta` já enxerga."""
+    pedida = requisicao.GET.get('pessoa')
+    if pedida is None:
+        return consulta
+    return consulta.filter(pk=int(pedida)) if _e_id(pedida) else consulta.none()
+
+
 def _pessoa_a_conceder(requisicao, empresa, pessoa_id):
     """A pessoa da lista que também está no alcance de `convidar_pessoa`, ou None. A lista junta o alcance de convidar,
     revogar e redefinir; conceder segue o de convidar, como a rota da API (Qodo, PR #31)."""
@@ -209,7 +218,10 @@ def pessoas(requisicao, empresa_id):
         _com_alcance(requisicao, empresa, *ACOES_DE_PESSOAS)
         lugares = _escopos_do_convite(requisicao, empresa)
         pode_convidar = bool(lugares) or bool(_fazendas_com_sub_areas(requisicao, empresa))  # em algum lugar da empresa, não só nela inteira
-        pagina_de_pessoas = Paginator(_da_empresa(requisicao.user, empresa), ITENS_POR_PAGINA).get_page(requisicao.GET.get('pagina'))
+        da_empresa = _da_empresa(requisicao.user, empresa)
+        total_de_pessoas = da_empresa.count()  # dentro da RLS: fora do bloco, a contagem da aba sai zero sob o papel `app`
+        filtrada = _so_a_pessoa_pedida(requisicao, da_empresa)
+        pagina_de_pessoas = Paginator(filtrada, ITENS_POR_PAGINA).get_page(requisicao.GET.get('pagina'))
         por_pessoa = _concessoes_visiveis(requisicao, empresa, [p.pk for p in pagina_de_pessoas])
         # Último acesso (Q19) só para Administrador da plataforma ou da empresa. Quem não pode ver não tem a chave no dado.
         ver_ultimo = requisicao.user.administrador_plataforma or administrador_da_empresa(requisicao.user, empresa.pk)
@@ -221,9 +233,10 @@ def pessoas(requisicao, empresa_id):
         campos = _campos_convite_da_lista(empresa, lugares) if pode_convidar else []
     contexto = {
         'itens': itens, 'pagina': pagina_de_pessoas, 'acoes': acoes, 'aviso': _aviso_do_endereco(requisicao),
-        'abas': _abas(empresa, pagina_de_pessoas.paginator.count, total_convites), 'aba': 'todas',
+        'abas': _abas(empresa, total_de_pessoas, total_convites), 'aba': 'todas',
         'campos_do_convite': campos, 'dialogo': True, 'mostrar_ultimo_acesso': ver_ultimo,
         'vazio_rotulo': TITULO_CONVIDAR if pode_convidar else None, 'vazio_destino': _caminho('pessoas_convidar', empresa),
+        'url_limpar_filtro': _caminho('pessoas', empresa) if 'pessoa' in requisicao.GET else None,
         **_cabecalho_da_lista(empresa, pode_convidar), **_paginacao(pagina_de_pessoas),
     }
     return renderizar_na_casca(requisicao, 'pessoas.html', contexto, empresa=empresa)

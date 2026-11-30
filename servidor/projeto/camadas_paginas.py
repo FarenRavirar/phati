@@ -137,6 +137,18 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
         return _pagina(requisicao, 'camadas_confirmacao.html', fazenda, contexto)
 
 
+def linhas_de_pendencia(envios):
+    """Linhas da lista de pendências, a mesma da tela e do sino (012 R25 e R32): nome, fazenda, autor, datas e a prévia."""
+    return [
+        {
+            'nome': envio.nome_camada or SEM_INFORMACAO, 'fazenda': envio.fazenda.nome, 'autor': envio.criado_por.nome,
+            'criado_em': envio.criado_em, 'expira_em': envio.expira_em,
+            'url': reverse('camadas_previa', kwargs={'empresa_id': envio.empresa_id, 'fazenda_id': envio.fazenda_id, 'envio_id': envio.publico_id}),
+        }
+        for envio in envios
+    ]
+
+
 @require_GET
 @exige_entrada
 @exige_acao(ACAO)
@@ -147,14 +159,7 @@ def pendencias(requisicao):
     if not age_em_algum_escopo(requisicao.user, ACAO):
         raise Http404
     fazendas = fazendas_que_publicam(requisicao.user)
-    linhas = [
-        {
-            'nome': envio.nome_camada or SEM_INFORMACAO, 'fazenda': envio.fazenda.nome, 'autor': envio.criado_por.nome,
-            'criado_em': envio.criado_em, 'expira_em': envio.expira_em,
-            'url': reverse('camadas_previa', kwargs={'empresa_id': envio.empresa_id, 'fazenda_id': envio.fazenda_id, 'envio_id': envio.publico_id}),
-        }
-        for envio in pendencias_da_pessoa(requisicao.user)
-    ]
+    linhas = linhas_de_pendencia(pendencias_da_pessoa(requisicao.user))
     url_enviar = None
     if len(fazendas) == 1:
         url_enviar = reverse('camadas_novo', kwargs={'empresa_id': fazendas[0].empresa_id, 'fazenda_id': fazendas[0].pk})
