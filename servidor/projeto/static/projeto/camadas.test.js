@@ -7,7 +7,7 @@ const path = require('node:path');
 const {
   mensagemDoErro, urlDoEnvio, montarPublicacao, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha,
   resultadoDaPublicacao, montarNos, opcoesDeNo, rotuloDaRevisao, LIMITE_DE_ITENS_DE_REVISAO, montarItemDeRevisao, pendenciasDeEscolha, avisoDeBloqueio,
-  erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna, rotuloDoServidor,
+  erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna, rotuloDoServidor, iniciarEnvio,
 } = require('./camadas.js');
 
 const PROJETO = path.join(__dirname, '..', '..');
@@ -110,6 +110,11 @@ test('erroDoArquivo recusa o que a API recusaria (sem arquivo, tipo, vazio, tama
   assert.equal(erroDoArquivo({ name: 'CAMADA.ZIP', size: limite }, aceita, limite), null);
 });
 
+test('erroDoArquivo lista os formatos aceitos separados por vírgula com espaço', () => {
+  assert.equal(erroDoArquivo({ name: 'camada.shp', size: 10 }, '.zip,.kml', 1000),
+    'Formato de arquivo não aceito. Envie um destes: .zip, .kml.');
+});
+
 test('formatarArea: ausente vira "Sem dados"; zero continua zero (R10); a área sai em hectares, a unidade da tabela de fazendas', () => {
   assert.equal(formatarArea(null), 'Sem dados');
   assert.equal(formatarArea(undefined), 'Sem dados');
@@ -129,6 +134,24 @@ test('nosAtingidos lista os nós das feições pelo nome do servidor, sem repeti
   assert.equal(nosAtingidos(previa), 'Retiro Norte, Gleba');
   assert.equal(nosAtingidos({ nos_sugeridos: [null], nos_da_fazenda: [] }), 'Nenhum nó');
   assert.equal(nosAtingidos({}), 'Nenhum nó');
+});
+
+test('nosAtingidos inclui o segundo nó da feição que cruza dois nós e os dois nós do empate (sugerido nulo)', () => {
+  const nosDaFazenda = [{ no: 7, nome: 'Retiro Norte' }, { no: 8, nome: 'Retiro Sul' }, { no: 9, nome: 'Gleba' }];
+  // cruzamento: feição 1 sugere o nó 7 e também cruza o 8; empate: feição 2 sem sugerido, entre o 8 e o 9
+  const cruzamento = { nos_sugeridos: [7], nos_da_fazenda: nosDaFazenda, revisao: [
+    { indice: 1, motivo: 'maior_area', sugerido: 7, areas: [{ no: 7, nome: 'Retiro Norte', area: 10 }, { no: 8, nome: 'Retiro Sul', area: 5 }] },
+  ] };
+  assert.equal(nosAtingidos(cruzamento), 'Retiro Norte, Retiro Sul');
+  const empate = { nos_sugeridos: [null], nos_da_fazenda: nosDaFazenda, revisao: [
+    { indice: 1, motivo: 'empate', sugerido: null, areas: [{ no: 8, nome: 'Retiro Sul', area: 5 }, { no: 9, nome: 'Gleba', area: 5 }] },
+  ] };
+  assert.equal(nosAtingidos(empate), 'Retiro Sul, Gleba');
+  // "Nenhum nó" só quando não há interseção alguma: feição fora de todos os nós (sem áreas) não entra
+  const semIntersecao = { nos_sugeridos: [null], nos_da_fazenda: nosDaFazenda, revisao: [
+    { indice: 1, motivo: 'sem_intersecao', sugerido: null, areas: [] },
+  ] };
+  assert.equal(nosAtingidos(semIntersecao), 'Nenhum nó');
 });
 
 test('linhaDaColuna põe nome, tipo e preenchidas por textContent; tipo ausente vira "Sem dados"', () => {
@@ -257,7 +280,8 @@ test('marcarOcupado sem ícone põe o giro na frente e o tira no fim', () => {
 
 test('a tela final traz "Camada publicada" e a frase de análise, sem dizer que a versão está vigente', () => {
   const final = fs.readFileSync(path.join(TEMPLATES, 'camadas_confirmacao.html'), 'utf8');
-  assert.ok(final.includes('Camada publicada') && final.includes('A versão vigente não muda até a aprovação.'));
+  assert.ok(final.includes('Camada publicada'));
+  assert.ok(final.includes('A versão vigente não muda até a aprovação.'));
 });
 
 // Escolha de nó por feição da revisão (R7): a escolha da pessoa vence a sugestão só nas feições da lista; o resto segue a
@@ -362,4 +386,103 @@ test('avisoDeBloqueio devolve o texto só quando falta escolha de empate (bloque
 test('rotuloDaRevisao diz "fora de todos os nós" também para o abaixo do limiar, e o de comprimento e contagem como cruzamento', () => {
   assert.match(rotuloDaRevisao({ indice: 4, motivo: 'abaixo_do_limiar', areas: [{}] }), /fora de todos os nós/);
   assert.match(rotuloDaRevisao({ indice: 5, motivo: 'maior_comprimento', areas: [{}, {}] }), /cruza 2 nós/);
+});
+
+// --- envio com POST em andamento (T4.1): o arquivo fica travado até a resposta ---
+
+// Documento falso do formulário de envio: só os ids e métodos que `iniciarEnvio` usa. O `fetch` fica pendente até a teste responder.
+function cenarioDeEnvio() {
+  const criar = (extra = {}) => ({ hidden: false, disabled: false, dataset: {}, textContent: '', value: '', className: '',
+    listeners: {}, addEventListener(evento, fn) { this.listeners[evento] = fn; }, setAttribute() {}, removeAttribute() {},
+    querySelector: () => null, prepend() {}, ...extra });
+  const textoAviso = { textContent: '' };
+  const elementos = {
+    'zona-envio': criar(), 'arquivo-nome': criar(), 'arquivo-escolhido': criar({ hidden: true }), enviar: criar({ disabled: true }),
+    campo_arquivo: criar({ files: [] }), 'remover-arquivo': criar(), 'campo_nome_camada': criar(), campo_tipo: criar(),
+    'aviso-envio': criar({ hidden: true, querySelector: () => textoAviso }),
+    'formulario-envio': criar({ querySelector: () => ({ value: 'token' }) }),
+  };
+  const documento = {
+    getElementById: (id) => elementos[id], querySelector: () => criar(), createElement: () => criar(),
+  };
+  const secao = { dataset: { aceita: '.zip', limiteBytes: '1000', apiCriar: '/api/criar', urlPrevia: '/previa/x' } };
+  const pendentes = [];
+  const chamadas = [];
+  globalThis.fetch = (url) => { chamadas.push(url); return new Promise((resolver, rejeitar) => pendentes.push({ resolver, rejeitar })); };
+  iniciarEnvio(documento, secao);
+  const arquivo = (nome) => Object.assign(new Blob(['x']), { name: nome });
+  const escolher = (nome) => { elementos.campo_arquivo.files = [arquivo(nome)]; elementos.campo_arquivo.listeners.change(); };
+  const submeter = () => elementos['formulario-envio'].listeners.submit({ preventDefault() {} });
+  return { elementos, textoAviso, chamadas, pendentes, escolher, submeter };
+}
+
+test('remover o arquivo durante o POST não o tira da tela', async () => {
+  const cenario = cenarioDeEnvio();
+  const { elementos, escolher, submeter, pendentes } = cenario;
+  const originalFetch = globalThis.fetch;
+  try {
+    escolher('camada.zip');
+    const envio = submeter();
+    elementos['remover-arquivo'].listeners.click();
+    assert.equal(elementos['arquivo-escolhido'].hidden, false);
+    assert.equal(elementos['arquivo-nome'].textContent, 'camada.zip');
+    pendentes[0].resolver({ status: 422, json: async () => ({ detalhe: 'entrada_invalida' }) });
+    await envio;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('selecionar outro arquivo durante o POST não troca o nome nem reabilita o envio', async () => {
+  const cenario = cenarioDeEnvio();
+  const { elementos, escolher, submeter, pendentes } = cenario;
+  const originalFetch = globalThis.fetch;
+  try {
+    escolher('camada.zip');
+    const envio = submeter();
+    escolher('outra.zip');
+    assert.equal(elementos['arquivo-nome'].textContent, 'camada.zip');
+    assert.equal(elementos.enviar.disabled, true);
+    pendentes[0].resolver({ status: 422, json: async () => ({ detalhe: 'entrada_invalida' }) });
+    await envio;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('submissão repetida durante o POST é ignorada: uma só requisição', async () => {
+  const cenario = cenarioDeEnvio();
+  const { escolher, submeter, pendentes, chamadas } = cenario;
+  const originalFetch = globalThis.fetch;
+  try {
+    escolher('camada.zip');
+    const primeira = submeter();
+    submeter();  // sem `await`: se a segunda entrar, o fetch dela fica pendente e o teste falha em vez de travar
+    assert.equal(chamadas.length, 1);
+    pendentes[0].resolver({ status: 422, json: async () => ({ detalhe: 'entrada_invalida' }) });
+    await primeira;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('falha de rede durante o POST libera o envio: aviso, arquivo e botão voltam, e nova tentativa sai', async () => {
+  const cenario = cenarioDeEnvio();
+  const { elementos, textoAviso, escolher, submeter, pendentes, chamadas } = cenario;
+  const originalFetch = globalThis.fetch;
+  try {
+    escolher('camada.zip');
+    const primeira = submeter();
+    pendentes[0].rejeitar(new TypeError('network'));
+    await primeira;
+    assert.equal(textoAviso.textContent, 'Sem conexão com o servidor. Tente de novo.');
+    assert.equal(elementos['remover-arquivo'].disabled, false);
+    assert.equal(elementos.enviar.disabled, false);
+    const segunda = submeter();
+    assert.equal(chamadas.length, 2);
+    pendentes[1].resolver({ status: 422, json: async () => ({ detalhe: 'entrada_invalida' }) });
+    await segunda;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

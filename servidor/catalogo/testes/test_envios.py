@@ -205,7 +205,7 @@ def test_nome_original_e_sanitizado_antes_de_gravar(camadas, mundo, bruto, esper
     envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), nome_original=bruto)
     envio.refresh_from_db()
     assert envio.nome_original == esperado
-    assert envio.nome_original is None or envio.nome_original not in ('', '.', '..')
+    assert envio.nome_original not in ('', '.', '..')
 
 
 def test_nome_original_longo_e_cortado_no_limite_do_campo(camadas, mundo):
@@ -240,8 +240,9 @@ def test_cada_tipo_permitido_e_aceito(camadas, mundo, tipo):
 @pytest.mark.parametrize('tipo', ['divisão', 'DIVISÃO', 'Solo', 'Divisão ', ['Divisão'], 0])
 def test_tipo_fora_da_lista_e_recusado_sem_arquivo_nem_linha(camadas, mundo, tipo):
     antes = EnvioCamada.objects.count()
+    dados = _envio_valido()
     with pytest.raises(RecusaIngestao) as excinfo:
-        envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), tipo=tipo)
+        envios.criar_envio(mundo.operador, mundo.f1, dados, tipo=tipo)
     assert excinfo.value.erros == ['tipo inválido']
     assert _arquivos(camadas) == []
     assert EnvioCamada.objects.count() == antes
@@ -263,14 +264,16 @@ def test_nome_da_camada_valido_ou_ausente(camadas, mundo, bruto, esperado):
 @pytest.mark.parametrize('bruto', ['x' * 201, 'nome\x00hostil', 123])
 def test_nome_da_camada_invalido_e_recusado_sem_arquivo_nem_linha(camadas, mundo, bruto):
     antes = EnvioCamada.objects.count()
+    dados = _envio_valido()
     with pytest.raises(RecusaIngestao):
-        envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), nome_camada=bruto)
+        envios.criar_envio(mundo.operador, mundo.f1, dados, nome_camada=bruto)
     assert _arquivos(camadas) == []
     assert EnvioCamada.objects.count() == antes
 
 
 def test_sem_permissao_nao_valida_nem_grava_os_campos_novos(camadas, mundo):
     # Permissão vem antes da validação: quem não pode enviar recebe PermissionDenied, não a recusa do campo.
+    dados = _envio_valido()
     with pytest.raises(PermissionDenied):
-        envios.criar_envio(mundo.sem_permissao, mundo.f1, _envio_valido(), tipo='tipo errado')
+        envios.criar_envio(mundo.sem_permissao, mundo.f1, dados, tipo='tipo errado')
     assert _arquivos(camadas) == []

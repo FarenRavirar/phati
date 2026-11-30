@@ -27,17 +27,31 @@ def fazendas_que_publicam(pessoa):
     return [fazenda for fazenda in fazendas_autorizadas(pessoa) if pode(pessoa, ACAO, fazenda, arquivado=_arquivada(fazenda))]
 
 
+def _consulta_pendencias(pessoa, agora):
+    """Único filtro das pendências (autorização e expiração), usado pela lista e pela contagem. None quando a pessoa não
+    publica em fazenda alguma: nesse caso nenhum envio é consultado. A consulta roda dentro de `com_permissao`."""
+    fazendas = fazendas_que_publicam(pessoa)
+    if not fazendas:
+        return None
+    return EnvioCamada.objects.filter(fazenda__in=fazendas, expira_em__gt=agora)
+
+
 def pendencias_da_pessoa(pessoa, agora=None):
     """Envios não publicados e não vencidos das fazendas de `fazendas_que_publicam`, de qualquer autor, mais antigos primeiro.
 
     Quem não publica em fazenda alguma recebe lista vazia, sem consultar envio. O custo é fixo: não cresce com o número de fazendas.
     """
-    agora = agora or timezone.now()
-    fazendas = fazendas_que_publicam(pessoa)
-    if not fazendas:
+    consulta = _consulta_pendencias(pessoa, agora or timezone.now())
+    if consulta is None:
         return []
     with com_permissao(pessoa, ACAO):
-        return list(
-            EnvioCamada.objects.filter(fazenda__in=fazendas, expira_em__gt=agora)
-            .select_related('fazenda', 'criado_por').order_by('criado_em', 'pk')
-        )
+        return list(consulta.select_related('fazenda', 'criado_por').order_by('criado_em', 'pk'))
+
+
+def contar_pendencias(pessoa, agora=None):
+    """Quantidade de `pendencias_da_pessoa`, sem trazer as linhas (o contador do menu). Mesmo filtro, por `_consulta_pendencias`."""
+    consulta = _consulta_pendencias(pessoa, agora or timezone.now())
+    if consulta is None:
+        return 0
+    with com_permissao(pessoa, ACAO):
+        return consulta.count()

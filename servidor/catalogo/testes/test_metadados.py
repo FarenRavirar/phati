@@ -3,7 +3,7 @@
 import pytest
 
 from catalogo.ingestao import FeicaoPrevia, Previa, RecusaIngestao, ingerir_envio
-from catalogo.metadados import OBRIGATORIOS, OPCIONAIS, atributos_da_previa, montar_previa, validar_metadados
+from catalogo.metadados import OBRIGATORIOS, OPCIONAIS, atributos_da_previa, montar_previa, validar_metadados, verificar_texto
 from catalogo.testes.test_ingestao import arquivo, geojson
 
 MINIMO = {'nome': 'Solo sintético', 'tema': 'Solo', 'origem': 'Levantamento sintético'}
@@ -173,4 +173,26 @@ def test_data_fora_do_formato_e_recusada_e_data_valida_aceita():
         validar_metadados(dict(MINIMO, data_coleta='02/05/2026'))
     assert 'data_coleta deve ser data AAAA-MM-DD' in excinfo.value.erros
     assert validar_metadados(dict(MINIMO, data_coleta='2026-05-02')).opcionais['data_coleta'] == '2026-05-02'
+
+
+def test_verificar_texto_devolve_o_valor_sem_espacos_e_erro_none():
+    assert verificar_texto({'n': '  APP 2026 '}, 'n', 200, False) == ('APP 2026', None)
+
+
+@pytest.mark.parametrize('bruto', [{}, {'n': None}, {'n': '   '}])
+def test_verificar_texto_ausente_ou_branco_nao_obrigatorio_vira_none_sem_erro(bruto):
+    assert verificar_texto(bruto, 'n', 200, False) == (None, None)
+
+
+def test_verificar_texto_obrigatorio_ausente_devolve_o_erro():
+    assert verificar_texto({}, 'n', 200, True) == (None, 'n é obrigatório')
+
+
+@pytest.mark.parametrize(('bruto', 'erro'), [
+    (7, 'n deve ser texto, não int'),
+    ('so\x00lo', 'n com caractere nulo'),
+    ('x' * 201, 'n acima de 200 caracteres'),
+])
+def test_verificar_texto_recusa_valor_hostil_com_o_motivo(bruto, erro):
+    assert verificar_texto({'n': bruto}, 'n', 200, False) == (None, erro)
 

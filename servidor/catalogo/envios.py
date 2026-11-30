@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from catalogo import original
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao, ingerir_envio
-from catalogo.metadados import validar_texto
+from catalogo.metadados import verificar_texto
 from catalogo.models import TIPOS_DA_CAMADA, EnvioCamada
 from permissao.pode import com_permissao, pode
 
@@ -36,10 +36,9 @@ def _nome_original(bruto):
 
 def _nome_camada(bruto):
     """Validação de texto de `metadados` (sem nulo, até 200 caracteres). Ausente ou em branco vira None."""
-    erros = []
-    nome = validar_texto({'nome_camada': bruto}, 'nome_camada', LIMITE_NOME_CAMADA, erros, False)
-    if erros:
-        raise RecusaIngestao(erros)
+    nome, erro = verificar_texto({'nome_camada': bruto}, 'nome_camada', LIMITE_NOME_CAMADA, False)
+    if erro:
+        raise RecusaIngestao([erro])
     return nome
 
 

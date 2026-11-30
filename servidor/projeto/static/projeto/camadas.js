@@ -82,9 +82,13 @@ function formatarArea(areaM2) {
   return `${(Number(areaM2) / M2_POR_HA).toLocaleString('pt-BR', { maximumFractionDigits: 2 })} ha`;
 }
 
-// Nós atingidos pelas feições, pelo nome vindo do servidor. Nenhum nó atingido: "Nenhum nó".
+// Nós atingidos pelas feições, pelo nome vindo do servidor: o sugerido de cada feição e, na revisão, todos os nós que ela
+// cruza (inclusive o segundo de um cruzamento e os dois de um empate, em que o sugerido é nulo). A revisão vem inteira do
+// servidor; o limite de 50 é só da tela. Nenhum nó atingido: "Nenhum nó".
 function nosAtingidos(previa) {
-  const ids = new Set((previa.nos_sugeridos || []).filter((no) => no !== null));
+  const sugeridos = (previa.nos_sugeridos || []).filter((no) => no !== null);
+  const cruzados = (previa.revisao || []).flatMap((item) => item.areas.map((area) => area.no));
+  const ids = new Set([...sugeridos, ...cruzados]);
   const nomes = (previa.nos_da_fazenda || []).filter((no) => ids.has(no.no)).map((no) => no.nome);
   return nomes.length > 0 ? nomes.join(', ') : 'Nenhum nó';
 }
@@ -147,7 +151,7 @@ function erroDoArquivo(arquivo, aceita, limiteBytes) {
   if (!arquivo) return 'Escolha um arquivo para enviar.';
   const extensao = arquivo.name.includes('.') ? arquivo.name.split('.').pop().toLowerCase() : '';
   if (!aceita.split(',').map((item) => item.trim().toLowerCase()).includes(`.${extensao}`)) {
-    return `Formato de arquivo não aceito. Envie um destes: ${aceita.split(',').join(', ')}.`;
+    return `Formato de arquivo não aceito. Envie um destes: ${aceita.replaceAll(',', ', ')}.`;
   }
   if (arquivo.size === 0) return 'O arquivo está vazio. Escolha outro arquivo.';
   if (arquivo.size > limiteBytes) return 'O arquivo é grande demais. Reduza o arquivo e envie de novo.';
@@ -184,10 +188,24 @@ function mostrarArquivo(documento, arquivo) {
   documento.getElementById('zona-envio').hidden = true;
   documento.getElementById('arquivo-nome').textContent = arquivo.name;
   documento.getElementById('arquivo-escolhido').hidden = false;
-  documento.getElementById('enviar').disabled = false;
+  documento.getElementById('enviar').disabled = enviando(documento);
+}
+
+// Envio em andamento (POST até a resposta): o arquivo não muda nem some. `formulario.dataset.enviando` é a marca (`travarEnvio`).
+function enviando(documento) {
+  return documento.getElementById('formulario-envio').dataset.enviando === 'true';
+}
+
+// Trava ou libera o envio: o botão ocupado, o campo de arquivo e o Remover. Liberar sem arquivo novo volta ao estado de antes.
+function travarEnvio(documento, botao, travado) {
+  documento.getElementById('formulario-envio').dataset.enviando = travado ? 'true' : '';
+  documento.getElementById('campo_arquivo').disabled = travado;
+  documento.getElementById('remover-arquivo').disabled = travado;
+  marcarOcupado(documento, botao, travado);
 }
 
 function limparArquivo(documento) {
+  if (enviando(documento)) return;
   documento.getElementById('campo_arquivo').value = '';
   documento.getElementById('arquivo-escolhido').hidden = true;
   documento.getElementById('zona-envio').hidden = false;
@@ -196,6 +214,7 @@ function limparArquivo(documento) {
 
 // Escolha do arquivo, por clique, por arraste ou por teclado: valida, mostra o arquivo ou o erro. Cancelar a janela não erra.
 function escolherArquivo(documento, secao) {
+  if (enviando(documento)) return;
   const arquivo = documento.getElementById('campo_arquivo').files[0];
   esconderAviso(documento, 'aviso-envio');
   if (!arquivo) return limparArquivo(documento);
@@ -215,7 +234,7 @@ function iniciarZona(documento, secao) {
   zona.addEventListener('drop', (evento) => {
     evento.preventDefault();
     delete zona.dataset.arrastando;
-    if (!evento.dataTransfer.files.length) return;
+    if (!evento.dataTransfer.files.length || enviando(documento)) return;
     campo.files = evento.dataTransfer.files;
     escolherArquivo(documento, secao);
   });
@@ -235,11 +254,13 @@ function iniciarEnvio(documento, secao) {
   const botao = documento.getElementById('enviar');
   formulario.addEventListener('submit', async (evento) => {
     evento.preventDefault();
+    if (enviando(documento)) return;  // Enter no campo de texto dispara a submissão mesmo com o botão travado: a segunda é ignorada
     const arquivo = documento.getElementById('campo_arquivo').files[0];
     const erro = erroDoArquivo(arquivo, secao.dataset.aceita, Number(secao.dataset.limiteBytes));
     esconderAviso(documento, 'aviso-envio');
     if (erro) return mostrarAviso(documento, 'aviso-envio', erro);
-    marcarOcupado(documento, botao, true);
+    travarEnvio(documento, botao, true);
+    let redirecionou = false;
     try {
       const corpo = new FormData();
       corpo.append('arquivo', arquivo);
@@ -248,12 +269,16 @@ function iniciarEnvio(documento, secao) {
       const { status, corpo: dados } = await buscarJson(secao.dataset.apiCriar, {
         method: 'POST', body: corpo, headers: { 'X-CSRFToken': tokenCsrf(formulario) },
       });
-      if (status === 201) return globalThis.location.assign(urlDoEnvio(secao.dataset.urlPrevia, dados.envio_id));
+      if (status === 201) {
+        redirecionou = true;
+        return globalThis.location.assign(urlDoEnvio(secao.dataset.urlPrevia, dados.envio_id));
+      }
       mostrarAviso(documento, 'aviso-envio', mensagemDoErro(status, dados));
     } catch {
       mostrarAviso(documento, 'aviso-envio', 'Sem conexão com o servidor. Tente de novo.');
+    } finally {
+      if (!redirecionou) travarEnvio(documento, botao, false);
     }
-    marcarOcupado(documento, botao, false);
   });
 }
 
@@ -466,5 +491,5 @@ function iniciar(documento) {
 
 if (typeof document !== 'undefined') iniciar(document);
 if (typeof module !== 'undefined') {
-  module.exports = { rotuloDoServidor, mensagemDoErro, urlDoEnvio, montarPublicacao, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha, resultadoDaPublicacao, esconderAvisosDePublicacao, montarItemDeRevisao, montarNos, opcoesDeNo, rotuloDaRevisao, pendenciasDeEscolha, avisoDeBloqueio, LIMITE_DE_ITENS_DE_REVISAO, erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna };
+  module.exports = { iniciarEnvio, rotuloDoServidor, mensagemDoErro, urlDoEnvio, montarPublicacao, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha, resultadoDaPublicacao, esconderAvisosDePublicacao, montarItemDeRevisao, montarNos, opcoesDeNo, rotuloDaRevisao, pendenciasDeEscolha, avisoDeBloqueio, LIMITE_DE_ITENS_DE_REVISAO, erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna };
 }

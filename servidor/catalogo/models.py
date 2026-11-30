@@ -12,6 +12,8 @@ from django.db.models import Q
 ESTADO_EM_ANALISE = 'em_analise'
 # Tipo do envio (spec 012 Q22): preenche o tema na publicação. Molde de `NIVEL_DA_BASE` (permissao/models.py).
 TIPOS_DA_CAMADA = ('Divisão', 'Ambiental', 'Infraestrutura')
+# Texto com pelo menos um caractere que não é espaço (regex do PostgreSQL): vazio e só espaço são recusados pelo CHECK.
+REGEX_NAO_VAZIO = r'[^[:space:]]'
 SRID_GUARDA = 4674  # SIRGAS 2000 geográfico (D114 / plan §Propostas)
 EMPRESA = 'territorio.Empresa'
 FAZENDA = 'territorio.Fazenda'
@@ -112,7 +114,7 @@ class VersaoCamada(models.Model):
             models.CheckConstraint(condition=Q(numero__gte=1), name='versao_camada_numero_positivo'),
             models.CheckConstraint(condition=Q(estado=ESTADO_EM_ANALISE), name='versao_camada_so_em_analise'),
             # `origem` não pode ser vazia nem só espaço: pelo menos um caractere que não seja espaço.
-            models.CheckConstraint(condition=Q(origem__regex=r'[^[:space:]]'), name='versao_camada_origem_nao_vazia'),
+            models.CheckConstraint(condition=Q(origem__regex=REGEX_NAO_VAZIO), name='versao_camada_origem_nao_vazia'),
             models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='versao_camada_chave_composta'),
         ]
 
@@ -175,9 +177,9 @@ class EnvioCamada(models.Model):
         constraints = [
             models.CheckConstraint(condition=Q(hash_original__regex=r'^[0-9a-f]{64}$'), name='envio_camada_hash_valido'),
             # Vazio vira NULL, nunca string vazia nem só espaço (mesmo critério de `versao_camada_origem_nao_vazia`).
-            models.CheckConstraint(condition=Q(nome_original__isnull=True) | Q(nome_original__regex=r'[^[:space:]]'),
+            models.CheckConstraint(condition=Q(nome_original__isnull=True) | Q(nome_original__regex=REGEX_NAO_VAZIO),
                                    name='envio_camada_nome_original_nao_vazio'),
-            models.CheckConstraint(condition=Q(nome_camada__isnull=True) | Q(nome_camada__regex=r'[^[:space:]]'),
+            models.CheckConstraint(condition=Q(nome_camada__isnull=True) | Q(nome_camada__regex=REGEX_NAO_VAZIO),
                                    name='envio_camada_nome_camada_nao_vazio'),
             models.CheckConstraint(condition=Q(tipo__isnull=True) | Q(tipo__in=list(TIPOS_DA_CAMADA)), name='envio_camada_tipo_valido'),
         ]

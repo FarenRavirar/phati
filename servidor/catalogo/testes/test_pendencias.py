@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from catalogo import envios, publicacao
 from catalogo.models import EnvioCamada, Estudo, Tema
-from catalogo.pendencias import fazendas_que_publicam, pendencias_da_pessoa
+from catalogo.pendencias import contar_pendencias, fazendas_que_publicam, pendencias_da_pessoa
 from catalogo.testes.test_ingestao import geojson
 from permissao.models import Cargo, CargoPermissao
 from territorio.models import Empresa, Fazenda
@@ -56,7 +56,8 @@ def test_lista_envio_de_outro_autor_na_fazenda_que_a_pessoa_publica(publicador, 
     envio = _envio(autor, cenario.f1, nome_camada='APP 2026')
     encontrado = pendencias_da_pessoa(pessoa)
     assert [e.pk for e in encontrado] == [envio.pk]
-    assert encontrado[0].fazenda.nome == 'F1' and encontrado[0].criado_por.nome == 'Quem enviou'
+    assert encontrado[0].fazenda.nome == 'F1'
+    assert encontrado[0].criado_por.nome == 'Quem enviou'
     assert encontrado[0].nome_camada == 'APP 2026'
 
 
@@ -166,4 +167,49 @@ def test_consultas_nao_crescem_com_o_numero_de_fazendas(publicador, cenario, fab
     with CaptureQueriesContext(connection) as varias:
         encontrados = pendencias_da_pessoa(pessoa)
     assert len(encontrados) == 5
+    assert len(varias) == len(uma)
+
+
+# --- contagem (o contador do menu): mesmo filtro da lista, sem trazer as linhas ---
+
+
+def test_contagem_igual_ao_tamanho_da_lista_com_envio_vencido_e_vigente(publicador, cenario, fabrica_pessoa):
+    pessoa = publicador('Quem publica')
+    agora = timezone.now()
+    _envio(fabrica_pessoa('Autor'), cenario.f1, expira_em=agora)  # vencido: fica fora da lista e da contagem
+    _envio(fabrica_pessoa('Autor'), cenario.f1, expira_em=agora + timedelta(hours=1))
+    assert contar_pendencias(pessoa, agora=agora) == len(pendencias_da_pessoa(pessoa, agora=agora)) == 1
+
+
+def test_contagem_ignora_envio_de_outra_empresa_como_a_lista(publicador, cenario, fabrica_pessoa):
+    pessoa = publicador('Da empresa X')
+    _envio(fabrica_pessoa('Autor'), cenario.fy)  # FY é da empresa Y
+    assert contar_pendencias(pessoa) == len(pendencias_da_pessoa(pessoa)) == 0
+
+
+def test_contagem_com_concessao_so_em_subarea_e_zero_e_nao_consulta_envio(publicador, cenario, fabrica_pessoa):
+    pessoa = publicador('So na sub-area', cenario.g1)
+    _envio(fabrica_pessoa('Autor'), cenario.f1)
+    with CaptureQueriesContext(connection) as consultas:
+        assert contar_pendencias(pessoa) == 0
+    assert not [q for q in consultas if 'catalogo_envio_camada' in q['sql']]
+
+
+def test_contagem_de_plataforma_conta_todas_as_empresas_como_a_lista(plataforma, cenario, fabrica_pessoa):
+    autor = fabrica_pessoa('Autor')
+    _envio(autor, cenario.f1)
+    _envio(autor, cenario.fy)
+    assert contar_pendencias(plataforma) == len(pendencias_da_pessoa(plataforma)) == 2
+
+
+def test_consultas_da_contagem_nao_crescem_com_o_numero_de_envios(publicador, cenario, fabrica_pessoa):
+    pessoa = publicador('Da empresa', cenario.x)
+    _envio(fabrica_pessoa('Autor'), cenario.f1)
+    contar_pendencias(pessoa)  # a primeira chamada carrega a memória de permissão da pessoa; a medida é a das seguintes
+    with CaptureQueriesContext(connection) as uma:
+        contar_pendencias(pessoa)
+    for _ in range(4):
+        _envio(fabrica_pessoa('Autor'), cenario.f2)
+    with CaptureQueriesContext(connection) as varias:
+        assert contar_pendencias(pessoa) == 5
     assert len(varias) == len(uma)

@@ -86,6 +86,16 @@ def test_previa_leva_a_api_do_envio_e_mostra_carregamento(cliente_logado, public
     assert 'Nada foi publicado' in html
 
 
+def test_previa_tem_titulo_da_secao_de_avisos_no_html_servido(cliente_logado, publicador, cenario, envio):
+    html = cliente_logado.get(_url('camadas_previa', cenario, envio.publico_id)).content.decode()
+    assert '<h2 id="previa-avisos-titulo">Avisos de leitura</h2>' in html  # o título tem texto antes do JS (camadas.js) rodar
+
+
+def test_previa_sem_heading_vazio_no_html_servido(cliente_logado, publicador, cenario, envio):
+    html = cliente_logado.get(_url('camadas_previa', cenario, envio.publico_id)).content.decode()
+    assert re.search(r'<h[1-6][^>]*>\s*</h[1-6]>', html) is None  # heading sem texto não tem nome acessível para o leitor de tela
+
+
 def test_publicacao_lista_estudo_e_leva_a_api_de_publicar(cliente_logado, publicador, cenario, envio, estudo):
     resposta = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id))
     html = resposta.content.decode()
@@ -233,7 +243,9 @@ def test_lista_mostra_fazenda_autor_nome_prazo_e_retomar_que_leva_a_previa(clien
     html = resposta.content.decode()
     assert resposta.status_code == 200
     assert '<caption>Camadas aguardando publicação</caption>' in html
-    assert '<td>APP 2026</td>' in html and '<td>F1</td>' in html and '<td>Autora Sintetica</td>' in html
+    assert '<td>APP 2026</td>' in html
+    assert '<td>F1</td>' in html
+    assert '<td>Autora Sintetica</td>' in html
     assert f'href="{_url_pendencias_previa(cenario, envio)}"' in html  # Retomar leva à prévia, não à lista
     assert '>Retomar</a>' in html
     assert '<time datetime=' in html  # enviada em e vence em, com a data completa no `title`
@@ -285,7 +297,8 @@ def test_concessao_so_em_subarea_ve_a_pagina_vazia_sem_enviar(cliente_logado, co
     html = resposta.content.decode()
     assert resposta.status_code == 200
     assert 'Nenhuma camada aguardando publicação' in html
-    assert 'Autora Sintetica' not in html and 'Enviar camada' not in html
+    assert 'Autora Sintetica' not in html
+    assert 'Enviar camada' not in html
 
 
 def test_vazio_honesto_quando_nao_ha_envio(cliente_logado, publicador, cenario):
@@ -298,7 +311,8 @@ def test_envio_vencido_e_de_outra_empresa_nao_aparecem(cliente_logado, publicado
     _envio_em(_autora(fabrica_pessoa), cenario.f1, nome_camada='Vencida sintetica', expira_em=timezone.now() - timedelta(minutes=1))
     _envio_em(_autora(fabrica_pessoa), cenario.fy, nome_camada='Da outra empresa')
     html = cliente_logado.get(_url_pendencias()).content.decode()
-    assert 'Vencida sintetica' not in html and 'Da outra empresa' not in html
+    assert 'Vencida sintetica' not in html
+    assert 'Da outra empresa' not in html
     assert 'Nenhuma camada aguardando publicação' in html
 
 
@@ -313,7 +327,8 @@ def test_empresa_escolhida_no_seletor_nao_filtra_a_lista(cliente_logado, conta, 
     _envio_em(_autora(fabrica_pessoa), cenario.fy, nome_camada='Camada de Y')
     assert cliente_logado.post('/escolher-empresa', {'escolhida': cenario.y.pk}).status_code == 302
     html = cliente_logado.get(_url_pendencias()).content.decode()
-    assert 'Camada de X' in html and 'Camada de Y' in html  # Fazendas e busca cobrem todas; Camadas segue a mesma regra (Q11)
+    assert 'Camada de X' in html
+    assert 'Camada de Y' in html  # Fazendas e busca cobrem todas; Camadas segue a mesma regra (Q11)
 
 
 def test_consultas_da_pagina_nao_crescem_com_o_numero_de_fazendas(cliente_logado, conta, cenario, conceder_direto, fabrica_pessoa):
@@ -341,7 +356,8 @@ def _envio_com_nome(conta, cenario, nome_camada, tipo):
 
 def test_envio_traz_nome_tipo_formatos_e_limite_lidos_do_servidor(cliente_logado, publicador, cenario):
     html = cliente_logado.get(_url('camadas_novo', cenario)).content.decode()
-    assert 'id="campo_nome_camada"' in html and 'name="nome_camada"' in html
+    assert 'id="campo_nome_camada"' in html
+    assert 'name="nome_camada"' in html
     assert 'placeholder="Ex.: APP 2026"' in html
     assert '<option value="Divisão">Divisão (talhões)</option>' in html
     assert '<option value="Ambiental">Ambiental</option>' in html
@@ -350,7 +366,8 @@ def test_envio_traz_nome_tipo_formatos_e_limite_lidos_do_servidor(cliente_logado
     assert 'Shapefile em .zip (com o arquivo de projeção), KML, KMZ ou GeoJSON · até 50 MB' in html
     assert 'data-limite-bytes="52428800"' in html  # 50 MiB, lido de `LIMITES_PADRAO`
     assert 'data-estado="atual" aria-current="step"><span class="ag-etapa-num">1</span>Enviar arquivo' in html
-    assert 'id="remover-arquivo"' in html and 'id="arquivo-escolhido" hidden' in html
+    assert 'id="remover-arquivo"' in html
+    assert 'id="arquivo-escolhido" hidden' in html
 
 
 def test_envio_sem_arquivo_nasce_com_ler_arquivo_desabilitado(cliente_logado, publicador, cenario):
@@ -363,7 +380,8 @@ def test_previa_mostra_as_tres_etapas_com_a_segunda_atual_e_o_voltar(cliente_log
     assert 'data-estado="feita"' in html  # a etapa 1 já foi
     assert 'data-estado="atual" aria-current="step"><span class="ag-etapa-num">2</span>Conferir prévia' in html
     assert 'data-estado="futura"><span class="ag-etapa-num">3</span>Publicar' in html
-    assert 'Voltar</a>' in html and 'Ir para a publicação' in html
+    assert 'Voltar</a>' in html
+    assert 'Ir para a publicação' in html
     assert 'Em análise' in html  # selo do resumo (telas.md §5)
 
 
@@ -373,12 +391,15 @@ def test_publicacao_preenche_nome_e_tema_pelo_envio_e_segue_corrigivel(cliente_l
     assert 'value="APP 2026"' in html  # Nome da camada vem do envio
     assert 'value="Ambiental"' in html  # Tipo preenche o Tema (Q22)
     assert 'data-estado="atual" aria-current="step"><span class="ag-etapa-num">3</span>Publicar' in html
-    assert 'id="publicar"' in html and 'Publicar camada' in html and 'Voltar à prévia' in html
+    assert 'id="publicar"' in html
+    assert 'Publicar camada' in html
+    assert 'Voltar à prévia' in html
 
 
 def test_publicacao_de_envio_antigo_deixa_nome_e_tema_vazios(cliente_logado, publicador, cenario, envio, estudo):
     html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
-    assert 'name="nome"' in html and 'value=""' in html  # sem nome do envio, o campo nasce vazio
+    assert 'name="nome"' in html
+    assert 'value=""' in html  # sem nome do envio, o campo nasce vazio
     assert 'APP 2026' not in html
 
 
@@ -405,7 +426,8 @@ def test_previa_ordena_avisos_resumo_colunas_nos_e_so_depois_as_acoes(cliente_lo
     ordem = [html.index(trecho) for trecho in ('id="previa-avisos-bloco"', 'id="previa-resumo"', 'id="previa-colunas"', 'id="previa-nos"')]
     assert ordem == sorted(ordem)  # telas.md §5: avisos, Resumo, colunas e nós
     assert html.index('id="previa-nos"') < html.index('A geometria sobre o mapa') < html.index('Ir para a publicação')  # sem mapa, o texto fica no fim
-    assert 'class="ag-painel"' in html and 'class="camadas-etapas"' in html  # painéis e espaço das etapas (componentes)
+    assert 'class="ag-painel"' in html
+    assert 'class="camadas-etapas"' in html  # painéis e espaço das etapas (componentes)
 
 
 def test_envio_e_publicacao_trazem_aviso_noscript_com_javascript(cliente_logado, publicador, cenario, envio, estudo):

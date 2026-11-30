@@ -7,7 +7,7 @@ da view dele (`alcance_na_empresa`, `age_na_plataforma_ou_em_empresa`, `permisso
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from catalogo.pendencias import pendencias_da_pessoa
+from catalogo.pendencias import contar_pendencias
 from permissao.pode import administrador_da_empresa, age_em_algum_escopo, age_na_plataforma_ou_em_empresa, escopos_da_acao, permissoes_efetivas
 from permissao.uso import usos_da_pessoa
 from projeto.escopo import alcance_na_empresa
@@ -40,7 +40,8 @@ class ItemDoMenu:
 
 
 def _pendentes(pessoa):
-    return len(pendencias_da_pessoa(pessoa))
+    # Busca `contar_pendencias` a cada chamada (não na definição de ITENS), para a checagem de visibilidade ser testável por substituição.
+    return contar_pendencias(pessoa)
 
 
 ITENS = (

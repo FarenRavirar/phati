@@ -173,7 +173,8 @@ def test_camadas_aparece_depois_de_fazendas_com_o_contador_de_envios_pendentes(c
 def test_camadas_com_so_sub_area_aparece_com_contador_zero(cenario, fabrica_pessoa, conceder_direto):
     pessoa = _publicador(fabrica_pessoa, conceder_direto, cenario, cenario.g1)
     item = _item_camadas(pessoa)
-    assert item is not None and item.contador == 0  # zero não aparece no HTML (telas.md §0)
+    assert item is not None
+    assert item.contador == 0  # zero não aparece no HTML (telas.md §0)
 
 
 def test_quem_nao_publica_nao_ve_o_item_nem_conta_pendencias(cenario, fabrica_pessoa, conceder_direto, monkeypatch):
@@ -182,7 +183,7 @@ def test_quem_nao_publica_nao_ve_o_item_nem_conta_pendencias(cenario, fabrica_pe
     def proibida(pessoa):
         raise AssertionError('a contagem não pode rodar para quem não vê o item')
 
-    monkeypatch.setattr(modulo, 'pendencias_da_pessoa', proibida)
+    monkeypatch.setattr(modulo, 'contar_pendencias', proibida)
     assert 'Camadas' not in _nomes(fabrica_pessoa('Sem acesso'))
     pessoa = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['usuario'], cenario.f1)
     assert 'Camadas' not in _nomes(pessoa)
