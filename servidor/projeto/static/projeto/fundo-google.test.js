@@ -367,6 +367,34 @@ test('parar: o fundo que saiu do mapa não renova sessão, não consulta crédit
   assert.deepEqual({ sessoes, viewports }, antes);
 });
 
+// Achado da coordenação: `parar` só era definido no fim de `aoCriarMapa`. Se a montagem falhava antes (aqui, ao ligar o ouvinte
+// de movimento, depois de agendar a renovação), o temporizador ficava vivo e `parar` não existia para cancelá-lo.
+test('aoCriarMapa que falha no meio deixa o fundo parável: parar cancela o agendado, nada renova nem consulta depois, e é idempotente', async () => {
+  let sessoes = 0;
+  let viewports = 0;
+  const buscar = async (url) => {
+    if (url.includes('createSession')) { sessoes += 1; return resposta({ ...sessaoOk, session: `tok${sessoes}` }); }
+    viewports += 1;
+    return resposta({ copyright: '' });
+  };
+  const agendados = [];
+  const limpos = [];
+  const relogio = { setTimeout: (f, ms) => { agendados.push({ f, ms }); return agendados.length; }, clearTimeout: (id) => limpos.push(id) };
+  const fundo = await criarFundo({ chave: CHAVE, buscar, relogio, armazem: armazemFalso() });
+  const mapa = { ...mapaFalso(), on: () => { throw new Error('motor recusou o ouvinte'); } };
+  assert.throws(() => fundo.aoCriarMapa(mapa, { dados: { textContent: '' } }), /motor recusou o ouvinte/);
+  assert.equal(agendados.length, 1); // a renovação já estava agendada quando a montagem falhou
+  assert.equal(typeof fundo.parar, 'function'); // sem `parar`, o temporizador agendado ficaria vivo
+  fundo.parar();
+  assert.ok(limpos.includes(1), 'o temporizador agendado não foi cancelado');
+  const antes = { sessoes, viewports };
+  await agendados[0].f(); // mesmo disparado, não renova
+  assert.deepEqual({ sessoes, viewports }, antes);
+  const cancelamentos = limpos.length;
+  fundo.parar(); // segunda chamada: sem efeito
+  assert.equal(limpos.length, cancelamentos);
+});
+
 test('parar: resposta que chega depois de parar não troca a fonte, o armazenamento nem o crédito da ativação seguinte', async () => {
   const adiados = [];
   const adiar = () => new Promise((resolver) => adiados.push(resolver));

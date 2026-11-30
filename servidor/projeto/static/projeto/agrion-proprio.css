@@ -28,16 +28,26 @@ a { text-decoration: underline; text-underline-offset: 0.2em; }
 .ag-publica .ag-botao { --h: var(--controle-lg); }
 .ag-publica .ag-controle { height: var(--controle-lg); }
 
+/* Topo opaco (R13, axe color-contrast): o pacote põe 92% de branco sobre o mapa rolado, e a trilha em texto terciário cai para 4,31:1
+   sobre esse tom. Superfície sólida; a cópia do pacote (agrion/styles/casca.css) fica como está, por hash. */
+.ag-topo { background: var(--bg-superficie); backdrop-filter: none; }
+
 /* Texto de dado (nome de empresa, fazenda, atalho) quebra a linha e o botão cresce: o pacote traz `nowrap` e altura fixa (`--h`).
    O mínimo do alvo continua em `--h` (44 px abaixo de 64rem). O resultado da consulta tem regra própria em camadas.css. */
 .ag-botao { height: auto; min-height: var(--h); white-space: normal; overflow-wrap: anywhere; padding-block: var(--espaco-1); line-height: 1.25; }
 
-/* R11: em tela estreita o painel de camadas fica na base, a ficha abaixo do seletor de fundo e o zoom acima do painel:
-   nenhum sobrepõe o outro. */
+/* R11: em tela estreita o painel de camadas fica na base e o zoom acima do painel. A ficha é uma folha (telas.md §4, linha 140; decisão
+   do mantenedor de 2026-11-29): começa a 25% da altura do mapa, deixando o topo à vista com a área escolhida e o seletor de fundo; cobre
+   o painel e a faixa de controles até a base; rola por dentro. A atribuição fica no topo do mapa, fora da folha. */
 @media (max-width: 48rem) {
-  .ag-camadas { top: auto; right: 0; bottom: 0; left: 0; width: auto; max-height: 40%; border-radius: 0; }
-  .ag-ficha-flutuante { top: calc(var(--espaco-12) + var(--espaco-3)); right: var(--espaco-3); left: var(--espaco-3); width: auto; max-height: 30%; }
-  .ag-mapa-zoom { right: var(--espaco-3); bottom: calc(40% + var(--espaco-3)); }
+  .ag-camadas { top: auto; right: 0; bottom: 0; left: 0; width: auto; max-height: 45%; border-radius: 0; }
+  .ag-ficha-flutuante { top: 25%; right: var(--espaco-3); bottom: 0; left: var(--espaco-3); width: auto; max-height: none; overflow-y: auto; }
+  /* Painel de 45% (234 px em 320×568): topo e cabeçalho do grupo mais justos, para a primeira camada caber inteira (medido: sobrava 20 px). */
+  .ag-camadas-topo { padding-block: var(--espaco-2); }
+  .ag-camadas-lista > .ag-camadas-grupo { margin: 0; padding-top: var(--espaco-2); }
+  /* A atribuição do MapLibre sai do canto de baixo (ali ficam o painel e a folha, que a cobrem) e vai para o topo à direita, abaixo do
+     seletor de fundo e acima da folha, que começa a 25%. Medido em 320×568: no canto de baixo ela tocava o botão "Descer" do painel. */
+  .regiao-mapa .maplibregl-ctrl-bottom-right { top: var(--espaco-16); bottom: auto; }
 }
 
 /* Estilos inline do protótipo que viram classe (spec 012, R12). */
@@ -71,6 +81,12 @@ dialog.ag-dialogo::backdrop { background: color-mix(in srgb, var(--texto-primari
 /* O pacote só estiliza button[aria-*]; a versão para link (a[aria-current]) fica aqui. Link não sublinha no nó da árvore nem na aba. */
 .ag-arvore-no, .ag-aba { text-decoration: none; }
 .ag-arvore-seta[data-sem-filhos] { visibility: hidden; }
+/* Seta da árvore (telas.md §4, Divisão): o `transition` do pacote (componentes.css) não vale aqui; a regra de baixo o põe só com movimento permitido. */
+.ag-arvore-seta { transition-property: none; }
+@media (prefers-reduced-motion: no-preference) { .ag-arvore-seta { transition: transform var(--duracao-rapida) var(--curva-padrao); } }
+/* Arquivadas (telas.md §4, linha 152): uma sub-área por linha, nome à esquerda e "Desarquivar" à direita quando há. */
+.lista-arquivadas li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--espaco-2) var(--espaco-4); padding: var(--espaco-2) 0; border-bottom: 1px solid var(--borda-sutil); }
+.lista-arquivadas li:last-child { border-bottom: 0; }
 .ag-aba[aria-current="page"] { color: var(--texto-primario); box-shadow: inset 0 -2px 0 var(--acao-primaria); }
 
 /* Cor de camada por atributo (`data-cor` de "1" a "6"): paleta `--camada-*` do pacote, sem estilo inline (R12). */
@@ -133,3 +149,65 @@ fieldset.ag-segmentado { border: 0; margin: 0; min-inline-size: 0; }
 .ag-coluna-acoes { width: 56px; }
 .ag-mais-concessoes > summary { cursor: pointer; color: var(--texto-secundario); font-size: var(--texto-sm); }
 .ag-mais-concessoes > ul { margin: 0; padding-left: var(--espaco-4); }
+/* Cabeçalho da fazenda (telas.md §4, R21): superfície com borda, nome com selo, meta em 13 px e ações à direita; as abas ficam embaixo. */
+.ag-fazenda-cabecalho { padding: var(--espaco-5) var(--espaco-6) 0; background: var(--bg-superficie); border-bottom: 1px solid var(--borda-padrao); }
+.ag-fazenda-cabecalho-linha { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--espaco-3); margin-bottom: var(--espaco-3); }
+.ag-fazenda-identidade { display: grid; gap: var(--espaco-0-5); min-width: 0; }
+.ag-fazenda-titulo { display: flex; flex-wrap: wrap; align-items: center; gap: var(--espaco-2); }
+.ag-fazenda-titulo h1 { font-size: var(--texto-xl); margin: 0; }
+.ag-fazenda-meta { margin: 0; color: var(--texto-secundario); font-size: var(--texto-sm); }
+.ag-fazenda-acoes { display: flex; flex-wrap: wrap; align-items: center; gap: var(--espaco-2); }
+
+/* Abas Divisão (spec 012, R23; telas.md §4): árvore e ficha lado a lado, 2fr/1fr com vão 24; em coluna abaixo de 40 rem. */
+.ag-divisao { display: grid; gap: var(--espaco-6); grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; }
+@media (max-width: 40rem) { .ag-divisao { grid-template-columns: minmax(0, 1fr); } }
+.ag-ficha-selo { margin-bottom: var(--espaco-3); }
+.ag-ficha-area { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--espaco-2) var(--espaco-4); margin: 0; font-size: var(--texto-sm); }
+.ag-ficha-area dt { color: var(--texto-secundario); }
+.ag-ficha-area dd { margin: 0; }
+
+/* Mapa da fazenda (spec 012, R22, R11): o botão de posição e o zoom são um bloco só, na coluna da direita, acima das coordenadas;
+   assim a altura dos botões (36 px, 44 px abaixo de 64 rem) não precisa de conta. Os flutuantes do pacote (`mapa.css`) são
+   absolutos; dentro do bloco ficam em fluxo. */
+/* Quadro do mapa (spec 012, R22): os flutuantes se ancoram ao mapa, não à seção, que tem a atribuição embaixo. */
+.ag-mapa-quadro { position: relative; flex: 1 1 auto; display: flex; flex-direction: column; min-height: 520px; }
+/* Corpo da aba Mapa (telas §0 linha 42): altura mínima da janela menos o topo. Só a altura: o `.regioes` do pacote é grade no computador
+   (componentes.css), e trocar o `display` tira o mapa da sua coluna. */
+.regioes { min-height: calc(100vh - var(--altura-topo)); }
+/* A aba Mapa tem uma região só (a ficha é flutuante, dentro do mapa): a coluna de 20 rem do pacote ficaria vazia à direita (telas §4, mapa "flex:1"). */
+.regioes.regioes-uma-coluna { grid-template-columns: minmax(0, 1fr); }
+/* R11: a ficha não cobre o painel de camadas. Com o mapa estreito (a coluna lateral come parte da janela), ela encolhe até a folga
+   à direita do painel (336 px com a margem, mesma conta de `margemDoEnquadramento` em mapa.js): 352 = 336 + a margem de 16 px. */
+@media (min-width: 48.0625rem) { .ag-ficha-flutuante { top: calc(var(--espaco-4) + 44px); width: min(var(--largura-painel), calc(100% - 352px)); max-height: calc(100% - 144px); } } /* 44 px: o seletor do topo; 144 = 16 + 44 do topo, a faixa de controles (40 + 36) e 8 de folga */
+/* Coordenadas embaixo, logo à direita do painel: o botão de atribuição do MapLibre fica no canto direito e os controles acima dele. */
+/* Faixa de baixo do mapa (R11): coordenadas e controles no mesmo grupo (em linha no desktop, em coluna abaixo de 48 rem); o painel de camadas para acima dela. */
+.ag-mapa-controles .ag-mapa-coordenadas { position: static; pointer-events: none; }
+/* Acima de 48 rem: o seletor de fundo fica no topo, à direita do painel (o painel cobriria o centro), e a ficha desce para não encostar nele. */
+@media (min-width: 48.0625rem) { .ag-camadas { bottom: calc(var(--espaco-10) + var(--controle-md) + var(--espaco-3)); } .ag-mapa-fundo-seletor { left: calc(var(--espaco-4) + 300px + var(--espaco-4)); transform: none; } }
+/* O botão de atribuição do MapLibre tem de ter 24 px (WCAG 2.5.8, axe target-size) também no estado expandido, com fundo próprio. */
+.maplibregl-ctrl-attrib-button { min-width: 24px; min-height: 24px; }
+/* Em linha no desktop: posição e zoom numa faixa só, 36 px de altura, para a ficha ter o espaço acima (max-height abaixo). */
+.ag-mapa-controles { position: absolute; z-index: var(--z-mapa-controle); right: var(--espaco-4); bottom: var(--espaco-10); display: flex; align-items: center; gap: var(--espaco-2); }
+/* `:where` zera a especificidade do grupo (test_componentes: seletor composto com display não pode vencer [hidden]). */
+:where(.ag-mapa-controles) .ag-mapa-zoom { position: static; display: flex; }
+:where(.ag-mapa-controles) .ag-mapa-zoom button + button { border-top: 0; border-left: 1px solid var(--borda-sutil); }
+/* A caixa do bloco e a da coordenada são informação ou espaço vazio: não podem tapar o toque no mapa. Só os botões recebem o toque. */
+.ag-mapa-controles, .ag-mapa-coordenadas { pointer-events: none; }
+.ag-mapa-controles > * { pointer-events: auto; }
+/* `.ag-mapa-zoom button` do pacote (0,1,1) vence a classe: o seletor composto (0,2,0) põe o tamanho do botão de zoom. */
+.ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-md); height: var(--controle-md); }
+@media (max-width: 64rem) {
+  .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-lg); height: var(--controle-lg); } /* depois da base: a cascata põe 44 px abaixo de 64rem */
+}
+.ag-mapa-reabrir { top: var(--espaco-4); left: var(--espaco-4); z-index: var(--z-mapa-controle); }
+.ag-camada-ordem { grid-column: 2 / 4; display: flex; gap: var(--espaco-1); }
+.ag-ficha-flutuante-texto { display: grid; gap: var(--espaco-1); min-width: 0; }
+.ag-ficha-pai { font-size: var(--texto-xs); color: var(--texto-terciario); }
+.ag-ficha-nome { font-size: var(--texto-lg); margin: 0; overflow-wrap: anywhere; }
+.ag-ficha-flutuante-topo .ag-botao { flex: none; }
+
+/* Mapa em tela estreita (R11, telas.md §4 linha 140): fica no fim do arquivo, depois das regras base do bloco e da coordenada, para
+   vencer a ordem de cascata (com a mesma especificidade, a regra posterior ganha). Controles e coordenada acima do painel de 45%. */
+@media (max-width: 48rem) {
+  .ag-mapa-controles { right: var(--espaco-3); bottom: calc(45% + var(--espaco-3)); flex-direction: column; align-items: flex-end; }
+}

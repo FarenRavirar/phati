@@ -69,8 +69,8 @@ test('esconderAviso some com o aviso e mostrarErro o traz de volta; sem aviso ne
 
 // ---- Fase 2: camadas, ordem, transparência, consulta e posição ------------------------------------------------------
 
-const FICHA = { atributo: 'a', valor: 'v', fonte: 'f', data: 'd', situacao: 's', ressalva: 'r', origem: 'o', metodo: 'm' };
-const feicao = (id, camada_id, extra = {}) => ({ type: 'Feature', id, geometry: { type: 'Polygon', coordinates: [[[1, 2], [3, 2], [3, 4], [1, 2]]] }, properties: { ...FICHA, camada_id, camada: camada_id.toUpperCase(), cor: '--c', ...extra } });
+const FICHA = { atributo: 'a', valor: 'v', unidade: 'u', fonte: 'f', data: 'd', situacao: 's', ressalva: 'r', origem: 'o', metodo: 'm' };
+const feicao = (id, camada_id, extra = {}) => ({ type: 'Feature', id, geometry: { type: 'Polygon', coordinates: [[[1, 2], [3, 2], [3, 4], [1, 2]]] }, properties: { ...FICHA, camada_id, camada: camada_id.toUpperCase(), cor: '--c', grupo: 'G', ...extra } });
 
 test('validarColecao aceita FeatureCollection e recusa o que foge da forma', async () => {
   const { validarColecao } = await import('./mapa.js');
@@ -81,6 +81,11 @@ test('validarColecao aceita FeatureCollection e recusa o que foge da forma', asy
     { type: 'FeatureCollection', features: [{ properties: { camada_id: 'a', camada: 'A' } }] }]) {
     assert.throws(() => validarColecao(ruim), /fora da forma|sem camada_id/);
   }
+});
+
+test('a ficha da consulta tem os dez campos do contrato: a unidade é um deles', async () => {
+  const { CAMPOS_DA_FICHA } = await import('./mapa.js');
+  assert.deepEqual(CAMPOS_DA_FICHA, ['camada', 'atributo', 'valor', 'unidade', 'fonte', 'data', 'situacao', 'ressalva', 'origem', 'metodo']);
 });
 
 test('validarColecao confere a geometria e todos os campos que a ficha mostra', async () => {
@@ -106,13 +111,67 @@ test('camadasDaColecao lista cada camada uma vez, na ordem em que aparece', asyn
   assert.equal(lista[0].nome, 'B');
 });
 
-test('transparência vira opacidade complementar, presa entre 0 e 1', async () => {
-  const { opacidadeDe } = await import('./mapa.js');
-  assert.equal(opacidadeDe(0), 1);
-  assert.equal(opacidadeDe(40), 0.6);
-  assert.equal(opacidadeDe(100), 0);
-  assert.equal(opacidadeDe(150), 0);
-  assert.equal(opacidadeDe(-10), 1);
+test('o grupo do painel vem da feição, por camada: sem grupo a feição é recusada, nunca vira grupo inventado', async () => {
+  const { validarColecao, camadasDaColecao } = await import('./mapa.js');
+  const semGrupo = { type: 'FeatureCollection', features: [feicao(1, 'a', { grupo: undefined })] };
+  assert.throws(() => validarColecao(semGrupo), /sem camada_id, camada, cor ou grupo/);
+  const grupos = camadasDaColecao({ features: [feicao(1, 'a', { grupo: 'Divisão' }), feicao(2, 'b', { grupo: 'Infraestrutura' })] });
+  assert.deepEqual(grupos.map((c) => c.grupo), ['Divisão', 'Infraestrutura']);
+});
+
+test('os traços de talhão e de pivô são tokens da paleta (talhão com 45% no preenchimento); grupo fora deles usa a cor da camada', async () => {
+  const { TRACO_POR_GRUPO } = await import('./mapa.js');
+  assert.deepEqual(TRACO_POR_GRUPO.Divisão, { preenchimento: '--mapa-talhao-preenchimento', linha: '--mapa-talhao-linha', larguraLinha: 1.5, fator: 0.45 });
+  assert.deepEqual(TRACO_POR_GRUPO.Infraestrutura, { preenchimento: '--mapa-pivo-preenchimento', linha: '--mapa-pivo-linha', larguraLinha: 2, fator: 1 });
+  assert.equal(TRACO_POR_GRUPO.Ambiental, undefined); // negativo: sem entrada, a cor da camada decide
+  for (const traco of Object.values(TRACO_POR_GRUPO)) {
+    assert.match(traco.preenchimento, /^--mapa-/);
+    assert.match(traco.linha, /^--mapa-/);
+  }
+});
+
+// Achado do CodeRabbit (mapa.js, TRACO_POR_GRUPO): grupo hostil que é propriedade herdada do Object não pode virar traço.
+test('o traço do grupo é só o próprio da lista: nome herdado do Object (constructor, __proto__, toString) cai na cor da camada', async () => {
+  const { tracoDoGrupo } = await import('./mapa.js');
+  assert.equal(tracoDoGrupo('Divisão').larguraLinha, 1.5);
+  for (const grupo of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) assert.equal(tracoDoGrupo(grupo), undefined, grupo);
+  assert.equal(tracoDoGrupo(undefined), undefined); // ausente: sem traço, a cor da camada
+  assert.equal(tracoDoGrupo(''), undefined);
+});
+
+test('o controle é opacidade em porcentagem (0 a 100), presa entre 0 e 1 no motor; o inicial é 60 e a ortofoto nasce em 100', async () => {
+  const { opacidadeDe, OPACIDADE_INICIAL, OPACIDADE_ORTOFOTO } = await import('./mapa.js');
+  assert.equal(opacidadeDe(0), 0);
+  assert.equal(opacidadeDe(60), 0.6);
+  assert.equal(opacidadeDe(100), 1);
+  assert.equal(opacidadeDe(150), 1); // acima do limite, presa em 1
+  assert.equal(opacidadeDe(-10), 0); // abaixo do limite, presa em 0
+  assert.equal(opacidadeDe('x'), 0); // valor que não é número não vira opacidade inventada
+  assert.equal(OPACIDADE_INICIAL, 60);
+  assert.equal(OPACIDADE_ORTOFOTO, 100);
+});
+
+test('a cor de camada da web sai da paleta: o número N de --cor-camada-provisoria-N, e nome fora dela não ganha cor', async () => {
+  const { corDaCamada } = await import('./mapa.js');
+  assert.equal(corDaCamada('--cor-camada-provisoria-1'), '1');
+  assert.equal(corDaCamada('--cor-camada-provisoria-4'), '4');
+  assert.equal(corDaCamada('--cor-camada-provisoria-7'), null); // fora da paleta de 6
+  assert.equal(corDaCamada('--c'), null);
+  assert.equal(corDaCamada(undefined), null);
+});
+
+test('o detalhe da camada conta as feições do tipo e não afirma vigência', async () => {
+  const { detalheDaCamada } = await import('./mapa.js');
+  const poligono = (situacao) => ({ geometry: { type: 'Polygon' }, properties: { situacao } });
+  const linha = { geometry: { type: 'LineString' }, properties: { situacao: 'em análise' } };
+  assert.equal(detalheDaCamada([poligono('vigente'), poligono('vigente')]), '2 polígonos');
+  assert.equal(detalheDaCamada([poligono('em análise')]), '1 polígono · em análise');
+  assert.equal(detalheDaCamada([poligono('vigente'), poligono('substituída')]), '2 polígonos · substituída');
+  assert.equal(detalheDaCamada([linha, linha]), '2 linhas · em análise');
+  assert.equal(detalheDaCamada([{ geometry: { type: 'Tipo novo' }, properties: { situacao: 'vigente' } }]), '1 feição');
+  // Regressão (telas.md §4): a API manda "Vigente" capitalizada, e o filtro antigo (minúsculo) deixava o rótulo passar.
+  assert.equal(detalheDaCamada([poligono('Vigente'), poligono('Vigente')]), '2 polígonos');
+  assert.equal(detalheDaCamada([poligono('Vigente'), poligono('Substituída')]), '2 polígonos · Substituída'); // negativo: só vigente sai
 });
 
 test('o desenho vai de baixo para cima e o contorno fica logo acima do preenchimento', async () => {
@@ -249,7 +308,7 @@ test('o nome da ortofoto leva a data de captura em dia/mês/ano, e sem data fica
 
 // ---- Geometria por tipo (ponto, linha e polígono): feliz e infeliz; a forma de cada tipo é a do GeoJSON --------------------
 
-const colecaoCom = (geometria) => ({ type: 'FeatureCollection', features: [{ type: 'Feature', id: 1, geometry: geometria, properties: { ...FICHA, camada: 'A', camada_id: 'a', cor: '--c' } }] });
+const colecaoCom = (geometria) => ({ type: 'FeatureCollection', features: [{ type: 'Feature', id: 1, geometry: geometria, properties: { ...FICHA, camada: 'A', camada_id: 'a', cor: '--c', grupo: 'G' } }] });
 
 test('validarColecao aceita cada tipo de geometria GeoJSON na forma certa', async () => {
   const { validarColecao } = await import('./mapa.js');
@@ -296,4 +355,96 @@ test('textoDoTruncamento diz N de M quando a geometria foi cortada, e nada quand
   assert.equal(textoDoTruncamento({ features: feicoes, total: 2, truncado: true }), 'Mapa mostra 1 de 2 feições.');
   assert.equal(textoDoTruncamento({ features: feicoes, total: 1, truncado: false }), null);
   assert.equal(textoDoTruncamento({ features: feicoes }), null); // sem a chave, não presume corte
+});
+
+test('o enquadramento deixa a fazenda fora do painel: à esquerda acima de 48 rem, na base abaixo (e nunca com número inválido)', async () => {
+  // Largura é a da janela: o painel e o CSS mudam de lugar pelo mesmo ponto de quebra (48 rem = 768 px).
+  const { margemDoEnquadramento, LARGURA_DO_PAINEL } = await import('./mapa.js');
+  assert.deepEqual(margemDoEnquadramento(1280, 600), { top: 24, right: 24, bottom: 24, left: LARGURA_DO_PAINEL });
+  assert.deepEqual(margemDoEnquadramento(320, 568), { top: 24, right: 24, left: 24, bottom: Math.round(568 * 0.45) + 24 });
+  assert.deepEqual(margemDoEnquadramento(768, 500), { top: 24, right: 24, left: 24, bottom: Math.round(500 * 0.45) + 24 }); // 48 rem: ainda na base
+  assert.deepEqual(margemDoEnquadramento(0, 0), { top: 24, right: 24, left: 24, bottom: 24 }); // contêiner sem medida não vira NaN
+});
+
+test('a margem da câmera: a da folha com a ficha aberta em tela estreita; fora disso, a do layout (fechar a ficha volta a ela)', async () => {
+  const { margemDaCamera, margemDoEnquadramento } = await import('./mapa.js');
+  assert.deepEqual(margemDaCamera(320, 500, true), { top: 24, right: 24, left: 24, bottom: 375 }); // caminho feliz: 75% de 500 embaixo
+  assert.deepEqual(margemDaCamera(320, 500, false), margemDoEnquadramento(320, 500)); // ficha fechada: a margem da base, não zero
+  assert.deepEqual(margemDaCamera(1280, 500, true), margemDoEnquadramento(1280, 500)); // larga: a ficha não muda a margem do painel à esquerda
+  assert.deepEqual(margemDaCamera(768, 500, true), { top: 24, right: 24, left: 24, bottom: 375 }); // 48 rem: ainda é estreita
+  assert.deepEqual(margemDaCamera(320, 0, true), { top: 24, right: 24, left: 24, bottom: 0 }); // contêiner sem medida não vira NaN
+});
+
+
+test('o selo da ficha leva o tom da situação do dado; situação fora da lista e nome hostil ficam neutros', async () => {
+  const { tomDaSituacao } = await import('./mapa.js');
+  assert.equal(tomDaSituacao('Vigente'), 'sucesso');
+  assert.equal(tomDaSituacao('Em análise'), 'aviso');
+  assert.equal(tomDaSituacao('Substituída'), 'neutro');
+  assert.equal(tomDaSituacao('Arquivada'), 'neutro');
+  assert.equal(tomDaSituacao('vigente'), 'neutro'); // negativo: minúscula não é a grafia da ficha, sem tom: fora da lista não ganha tom inventado
+  assert.equal(tomDaSituacao('__proto__'), 'neutro'); // hostil: nome de propriedade do objeto não vira tom
+  assert.equal(tomDaSituacao('constructor'), 'neutro');
+});
+
+// Seleção de ponto (R22, telas §4 linha 136): a feição tocada ganha anel branco de 3,5 px também quando é Point/MultiPoint.
+test('a seleção tem anel de círculo para ponto e contorno de linha para polígono e linha, sem desenhar em dobro', async () => {
+  const { camadasDaSelecao } = await import('./mapa.js');
+  const [contorno, pontos] = camadasDaSelecao('#FFFFFF');
+  assert.deepEqual([contorno.id, contorno.type, contorno.source], ['selecao-contorno', 'line', 'selecao']);
+  assert.deepEqual(contorno.filter, ['!=', ['geometry-type'], 'Point']); // negativo: ponto não ganha contorno de linha
+  assert.deepEqual([pontos.id, pontos.type, pontos.source], ['selecao-pontos', 'circle', 'selecao']);
+  assert.deepEqual(pontos.filter, ['==', ['geometry-type'], 'Point']);
+  assert.equal(pontos.paint['circle-stroke-color'], '#FFFFFF');
+  assert.equal(pontos.paint['circle-stroke-width'], 3.5);
+  assert.equal(pontos.paint['circle-color'], 'rgba(0, 0, 0, 0)'); // o miolo não cobre o ponto
+});
+
+test('marcarSelecao põe a feição (linha, polígono ou ponto) na mesma fonte e limpa com nulo', async () => {
+  const { marcarSelecao, SELECAO } = await import('./mapa.js');
+  let dados;
+  const mapa = { getSource: (id) => { assert.equal(id, SELECAO.fonte); return { setData: (d) => { dados = d; } }; } };
+  marcarSelecao(mapa, { geometry: { type: 'Point', coordinates: [1, 2] } });
+  assert.deepEqual(dados.features[0].geometry, { type: 'Point', coordinates: [1, 2] });
+  marcarSelecao(mapa, null);
+  assert.deepEqual(dados, { type: 'FeatureCollection', features: [] }); // negativo: sem feição, nada fica desenhado
+});
+
+// Regressão (achado do review, mapa.js marcarSelecao): a consulta devolve o fragmento do tile; a seleção tem de desenhar a feição inteira.
+const fragmento = (id, camada_id, coordenadas, extra = {}) => ({ ...feicao(id, camada_id, extra), geometry: { type: 'Polygon', coordinates: [coordenadas] } });
+const INTEIRA = [[[0, 0], [10, 0], [10, 10], [0, 0]]];
+const CORTADA = [[[0, 0], [5, 0], [5, 5], [0, 0]]];
+
+test('a seleção acha a feição inteira na coleção pelo id e pela camada, nunca pelo fragmento do tile', async () => {
+  const { feicaoDaColecao } = await import('./mapa.js');
+  const colecao = { type: 'FeatureCollection', features: [{ ...feicao(1, 'a'), geometry: { type: 'Polygon', coordinates: INTEIRA } }, { ...feicao(1, 'b'), geometry: { type: 'Polygon', coordinates: CORTADA } }] };
+  const achada = feicaoDaColecao(colecao, fragmento(1, 'a', CORTADA));
+  assert.deepEqual(achada.geometry.coordinates, INTEIRA); // o id 1 existe em duas camadas: a da camada 'a' é a que vale
+  assert.deepEqual(feicaoDaColecao(colecao, fragmento(1, 'b', INTEIRA)).geometry.coordinates, CORTADA);
+  assert.equal(feicaoDaColecao(colecao, fragmento(9, 'a', CORTADA)), undefined); // negativo: id que não está na coleção
+  assert.equal(feicaoDaColecao(colecao, fragmento(1, 'z', CORTADA)), undefined); // negativo: camada que não está na coleção
+});
+
+test('sem id no GeoJSON, a feição é achada pelas propriedades, mesmo se o motor devolver as chaves em outra ordem', async () => {
+  const { feicaoDaColecao } = await import('./mapa.js');
+  const { id, ...semId } = feicao(1, 'a', { indice: 2 });
+  const colecao = { type: 'FeatureCollection', features: [{ ...semId, geometry: { type: 'Polygon', coordinates: INTEIRA } }] };
+  const { properties } = colecao.features[0];
+  const invertida = { ...Object.fromEntries(Object.entries(properties).reverse()) };
+  assert.deepEqual(feicaoDaColecao(colecao, { geometry: { type: 'Polygon', coordinates: CORTADA }, properties: invertida }).geometry.coordinates, INTEIRA);
+  assert.equal(feicaoDaColecao(colecao, { properties: { ...properties, indice: 3 } }), undefined); // negativo: outro índice é outra feição
+});
+
+test('a consulta não colapsa feições de camadas diferentes com o mesmo id, e colapsa o mesmo fragmento repetido', async () => {
+  const { ordenarConsulta } = await import('./mapa.js');
+  const achadas = [feicao(1, 'a'), feicao(1, 'b'), feicao(1, 'a')];
+  assert.deepEqual(ordenarConsulta(achadas, ['a', 'b']).map((f) => f.properties.camada_id), ['a', 'b']);
+});
+
+test('limpar a seleção com feição não encontrada deixa a fonte vazia, sem desenhar fragmento', async () => {
+  const { marcarSelecao, feicaoDaColecao, SELECAO } = await import('./mapa.js');
+  let dados;
+  const mapa = { getSource: (id) => { assert.equal(id, SELECAO.fonte); return { setData: (d) => { dados = d; } }; } };
+  marcarSelecao(mapa, feicaoDaColecao({ type: 'FeatureCollection', features: [] }, fragmento(1, 'a', CORTADA)));
+  assert.deepEqual(dados, { type: 'FeatureCollection', features: [] }); // negativo: nada da coleção, nada desenhado
 });

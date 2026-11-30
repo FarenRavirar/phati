@@ -293,13 +293,13 @@ test('linha que cruza dois nós: entra na lista com o rótulo de cruzamento e pu
 test('a página da fazenda leva à publicação pela ação, e quem não publica não vê o link', async ({ page }, informacoes) => {
   await entrar(page, dados.administradora_a.cpf);
   await page.goto(urlDaFazendaComEstudo(''));
-  await page.getByRole('link', { name: 'Publicar camada' }).click();
+  await page.getByRole('link', { name: 'Enviar camada' }).click();
   await expect(page).toHaveURL(/\/camadas\/novo$/);
   await expect(page.locator('#formulario-envio')).toBeVisible();
   await conferirTela(page);
   await page.context().clearCookies();
   await entrar(page, turmaDe(informacoes).usuaria.cpf);
   await page.goto(urlDaFazenda(''));
-  await expect(page.getByRole('link', { name: 'Publicar camada' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Enviar camada' })).toHaveCount(0);
   await conferirTela(page);
 });

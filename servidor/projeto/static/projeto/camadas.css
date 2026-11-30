@@ -1,17 +1,26 @@
 /* Cor e simbologia das camadas do mapa (003 R23). Arquivo próprio: nunca em agrion/tokens/*.css, que guarda só a interface.
    PROVISÓRIO: a paleta e a simbologia vêm da Tatiane; estes valores só mantêm a legenda legível até a entrega. A 004 e a
    spec de camadas leem estas variáveis; trocar a paleta é trocar este arquivo. */
+/* Web (spec 012, Q25): o valor vem da paleta `--camada-*` de agrion/tokens/colors.css. O nome `--cor-camada-provisoria-N` é o
+   contrato da API e do aplicativo Android e não muda; só o valor aqui. Teste: test_camadas_sinteticas.py. */
 :root {
-  --cor-camada-provisoria-1: #2E7D6B;
-  --cor-camada-provisoria-2: #B5651D;
-  --cor-camada-provisoria-3: #5B6FB5;
-  --cor-camada-provisoria-4: #8E5BA6;
+  --cor-camada-provisoria-1: var(--camada-1);
+  --cor-camada-provisoria-2: var(--camada-2);
+  --cor-camada-provisoria-3: var(--camada-3);
+  --cor-camada-provisoria-4: var(--camada-4);
+  /* Traços por grupo do painel (spec 012, R22, telas §4 linha 136): talhões (Divisão) e pivôs (Infraestrutura) e a seleção.
+     Tokens da paleta, sem cor literal; `mapa.js` lê estes nomes em `TRACO_POR_GRUPO` e `--mapa-selecao`. */
+  --mapa-talhao-preenchimento: var(--camada-1);
+  --mapa-talhao-linha: var(--verde-100);
+  --mapa-pivo-preenchimento: var(--camada-3);
+  --mapa-pivo-linha: var(--azul-200);
+  --mapa-selecao: var(--cinza-0);
 }
 
 /* Mapa de teste de layout (004): o MapLibre ocupa a região; o contêiner precisa de altura própria para abrir. */
 /* A região vira coluna e o mapa ocupa o que sobra abaixo do título; `height: 100%` não resolve com o pai só com `min-height`. */
 .regiao-mapa { position: relative; display: flex; flex-direction: column; } /* seletor simples: test_componentes limita a especificidade de regra com `display` */
-.mapa { flex: 1 1 auto; width: 100%; min-height: 20rem; }
+.mapa { flex: 1 1 auto; width: 100%; min-height: 520px; }
 /* O aviso de falha nasce visível e some quando o mapa abre; sobreposto ao mapa (a região é `position: relative`), não desloca o layout ao sumir. */
 [data-mapa-aviso] { position: absolute; right: var(--espaco-4); bottom: var(--espaco-4); left: var(--espaco-4); }
 

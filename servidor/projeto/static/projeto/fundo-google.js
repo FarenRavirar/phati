@@ -151,6 +151,17 @@ export async function criarFundo({ chave, buscar = globalThis.fetch?.bind(global
       let falhas = 0;
       let parado = false;
       let renovacao; // temporizador da renovação da sessão
+      let repeticao; // temporizador da repetição pendente: uma só, nunca empilhadas (review PR #43, Greptile)
+      let atualizar; // definida abaixo; `parar` pode rodar antes, se a montagem falhar no meio
+      // O fundo saiu do mapa (troca para o neutro): sem renovar sessão, sem consultar crédito, sem repetir pedido. Disponível desde o
+      // início da montagem: se ela falha no meio, `troca-fundo` ainda para o que já foi agendado. Idempotente.
+      fundo.parar = () => {
+        if (parado) return;
+        parado = true;
+        relogio.clearTimeout?.(renovacao);
+        relogio.clearTimeout?.(repeticao);
+        if (atualizar) mapa.off('moveend', atualizar);
+      };
       const renovar = async () => {
         if (parado) return;
         try {
@@ -175,8 +186,7 @@ export async function criarFundo({ chave, buscar = globalThis.fetch?.bind(global
       agendar();
       let ultima = 0;
       let falhasDeCredito = 0;
-      let repeticao; // temporizador da repetição pendente: uma só, nunca empilhadas (review PR #43, Greptile)
-      const atualizar = async () => {
+      atualizar = async () => {
         if (parado) return;
         relogio.clearTimeout?.(repeticao);
         repeticao = undefined;
@@ -199,13 +209,6 @@ export async function criarFundo({ chave, buscar = globalThis.fetch?.bind(global
       };
       mapa.on('moveend', atualizar);
       void atualizar();
-      // O fundo saiu do mapa (troca para o neutro): sem renovar sessão, sem consultar crédito, sem repetir pedido.
-      fundo.parar = () => {
-        parado = true;
-        relogio.clearTimeout?.(renovacao);
-        relogio.clearTimeout?.(repeticao);
-        mapa.off('moveend', atualizar);
-      };
     },
   };
   return fundo;

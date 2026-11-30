@@ -654,3 +654,105 @@ def test_talhao_ativo_de_fazenda_arquivada_conta_na_contagem(cenario, plataforma
     grupo = SubArea.objects.create(empresa=cenario.x, fazenda=cenario.f2, nivel=1, nome='G novo')
     SubArea.objects.create(empresa=cenario.x, fazenda=cenario.f2, pai=grupo, nivel=2, nome='T novo')
     assert _por_nome(listar_fazendas(plataforma, situacao='arquivadas'))['F2'].talhoes == 1
+
+
+# --- cabeçalho e abas da fazenda (spec 012, R21) ---
+
+
+def test_camadas_no_alcance_conta_todas_na_fazenda_inteira_e_zero_sem_camada(cenario, plataforma, fabrica_pessoa):
+    from territorio.listagem import camadas_no_alcance
+
+    assert camadas_no_alcance(plataforma, cenario.f1) == 0  # zero aparece: não é ausente
+    _versao(fabrica_pessoa('Enviou'), cenario.f1, DATA_VERSAO, sub_area=cenario.g2)
+    _versao(fabrica_pessoa('Enviou'), cenario.f1, DATA_VERSAO)
+    assert camadas_no_alcance(plataforma, cenario.f1) == 2
+
+
+def test_camadas_no_alcance_de_sub_area_so_conta_a_que_tem_feicao_alcancada(cenario, plataforma, fabrica_pessoa, conceder_direto):
+    from territorio.listagem import camadas_no_alcance
+
+    enviou = fabrica_pessoa('Enviou')
+    _versao(enviou, cenario.f1, DATA_VERSAO, sub_area=cenario.g2)  # camada só com feição na G2
+    no_t1 = fabrica_pessoa('No T1')
+    conceder_direto(no_t1, cenario.cargos_x['usuario'], cenario.t1)
+    assert camadas_no_alcance(no_t1, cenario.f1) == 0  # negativo: a camada da G2 não entra no total de quem vê só o T1
+    na_g2 = fabrica_pessoa('Na G2')
+    conceder_direto(na_g2, cenario.cargos_x['usuario'], cenario.g2)
+    assert camadas_no_alcance(na_g2, cenario.f1) == 1
+
+
+def test_camadas_no_alcance_de_pessoa_sem_concessao_e_zero(cenario, fabrica_pessoa):
+    from territorio.listagem import camadas_no_alcance
+
+    _versao(fabrica_pessoa('Enviou'), cenario.f1, DATA_VERSAO)
+    assert camadas_no_alcance(fabrica_pessoa('Sem nada'), cenario.f1) == 0
+
+
+def test_linha_da_fazenda_sem_vigencia_mostra_area_none_e_a_data_da_linha_da_listagem(cenario, plataforma):
+    from territorio.listagem import linha_da_fazenda
+
+    Fazenda.objects.filter(pk=cenario.f1.pk).update(criada_em=DATA_ANTIGA)
+    linha = linha_da_fazenda(plataforma, Fazenda.objects.get(pk=cenario.f1.pk))  # o objeto da view vem da base, não da memória
+    assert linha.area is None  # "área sem dados": nunca zero enquanto não há vigência
+    assert linha.atualizado == DATA_ANTIGA
+    assert linha.talhoes == _por_nome(listar_fazendas(plataforma))['F1'].talhoes
+
+
+
+def test_versoes_mostram_so_as_feicoes_lidas_e_zero_e_contagem_real(cenario, fabrica_pessoa, conceder_direto):
+    # R23: a tabela conta só o que a pessoa lê. Versão sem feição no alcance mostra 0 (contagem real), nunca "Sem dados".
+    from territorio.listagem import versoes_da_fazenda
+
+    enviou = fabrica_pessoa('Enviou')
+    leitora = fabrica_pessoa('Leitora do T1')
+    conceder_direto(leitora, cenario.cargos_x['usuario'], cenario.t1)
+    v1 = _versao(enviou, cenario.f1, DATA_VERSAO, sub_area=cenario.t1)
+    v2 = VersaoCamada.objects.create(
+        camada=v1.camada, empresa=cenario.x, fazenda=cenario.f1, numero=2, sistema_original='EPSG:4674',
+        origem='Levantamento sintetico', hash_original='b' * 64, caminho_original='y.bin', enviada_por=enviou,
+    )
+    _feicao(v2, cenario.g2)  # a v2 só tem feição na G2, fora do alcance da leitora
+    linhas = [linha for linha in versoes_da_fazenda(leitora, cenario.f1) if linha.camada == v1.camada.nome]
+    assert [(linha.numero, linha.feicoes, linha.estado) for linha in linhas] == [(2, 0, 'em_analise'), (1, 1, 'em_analise')]
+
+
+def test_contador_e_tabela_nao_contam_camada_fora_do_alcance(cenario, fabrica_pessoa, conceder_direto):
+    # Negativo do total (R23): a camada só com feição na G2 não entra no contador nem na tabela de quem só vê o T1.
+    from territorio.listagem import camadas_no_alcance, versoes_da_fazenda
+
+    enviou = fabrica_pessoa('Enviou')
+    leitora = fabrica_pessoa('Leitora do T1')
+    conceder_direto(leitora, cenario.cargos_x['usuario'], cenario.t1)
+    _versao(enviou, cenario.f1, DATA_VERSAO, sub_area=cenario.g2)
+    no_t1 = _versao(enviou, cenario.f1, DATA_VERSAO, sub_area=cenario.t1)
+    assert camadas_no_alcance(leitora, cenario.f1) == 1
+    assert {linha.camada for linha in versoes_da_fazenda(leitora, cenario.f1)} == {no_t1.camada.nome}
+    admin = fabrica_pessoa('Admin')
+    conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
+    assert camadas_no_alcance(admin, cenario.f1) == 2  # quem vê a fazenda inteira conta as duas: a regra é uma só, a do alcance
+    assert len(versoes_da_fazenda(admin, cenario.f1)) == 2
+
+
+def test_contador_e_tabela_de_pessoa_sem_no_sao_zero_e_vazia(cenario, fabrica_pessoa):
+    # Zero aparece como zero (contagem real), nunca some nem vira "Sem dados".
+    from territorio.listagem import camadas_no_alcance, versoes_da_fazenda
+
+    _versao(fabrica_pessoa('Enviou'), cenario.f1, DATA_VERSAO, sub_area=cenario.g1)
+    sem_nada = fabrica_pessoa('Sem nada')
+    assert camadas_no_alcance(sem_nada, cenario.f1) == 0
+    assert versoes_da_fazenda(sem_nada, cenario.f1) == []
+
+
+def test_quem_enviou_sem_nome_vira_none_e_nao_texto_vazio(cenario, fabrica_pessoa, conceder_direto):
+    # Ausente ≠ zero: nome vazio é ausente (None); a tela escreve "Sem informação".
+    from territorio.listagem import versoes_da_fazenda
+
+    enviou = fabrica_pessoa('Enviou')
+    enviou.nome = ''
+    enviou.save(update_fields=['nome'])
+    admin = fabrica_pessoa('Admin')
+    conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
+    _versao(enviou, cenario.f1, DATA_VERSAO)  # sem feição: zero feições, contagem real
+    linha = versoes_da_fazenda(admin, cenario.f1)[0]
+    assert linha.enviada_por is None
+    assert linha.feicoes == 0

@@ -589,7 +589,7 @@ def test_etapas_padrao_zero_e_lista_vazia_nao_marcam_feita():
 def test_ficha_tem_os_campos_com_data_campo_e_modelo_vazio_para_o_mapa():
     ficha = {campo: 'Sem informação' for campo in ('camada', 'atributo', 'valor', 'origem', 'metodo', 'fonte', 'data', 'situacao', 'ressalva')}
     html = _renderizar('componentes/ficha.html', ficha=ficha)
-    assert html.count('data-campo=') == 9
+    assert html.count('data-campo=') == 10  # os dez campos do contrato (inclui Unidade, spec 012 T6.2)
     assert '<dl class="ag-ficha">' in html
     modelo = _renderizar('componentes/ficha.html', ficha=None)
     assert '<dd data-campo="camada"></dd>' in modelo  # o mapa.js preenche pelo data-campo
@@ -1056,3 +1056,40 @@ def test_casca_usa_o_mesmo_atalho_no_seletor_e_no_noscript():
     casca = (TEMPLATES / 'casca.html').read_text(encoding='utf-8')
     assert casca.count('componentes/atalhos_seletor.html') == 2
     assert 'href="/empresas/nova"' not in casca  # os links saem do modelo da casca, não ficam copiados nele
+
+
+def test_mais_acoes_sem_item_nao_aparece_e_com_item_lista_os_links():
+    assert 'ag-mais-acoes' not in _renderizar('componentes/mais_acoes.html', acoes=[])  # negativo: sem ação, sem menu
+    html = _renderizar('componentes/mais_acoes.html', acoes=[{'rotulo': 'Renomear', 'destino': '/r/'}, {'rotulo': 'Arquivar', 'destino': '/a/'}])
+    assert '<summary class="ag-botao" data-variante="secundario" data-tamanho="md" aria-label="Mais ações" title="Mais ações">' in html
+    assert '<li><a href="/r/">Renomear</a></li>' in html
+    assert '<li><a href="/a/">Arquivar</a></li>' in html
+
+
+def test_painel_repassa_o_icone_da_acao_e_sem_icone_o_botao_segue_igual():
+    com = _renderizar('componentes/painel.html', titulo='Divisão', acoes=[{'rotulo': 'Sub-área', 'destino': '/s/', 'icone': 'plus'}])
+    assert 'Sub-área' in com
+    assert 'href="/s/"' in com
+    assert '<svg' in com  # o ícone da ação chega ao botão
+    sem = _renderizar('componentes/painel.html', titulo='Divisão', acoes=[{'rotulo': 'Sub-área', 'destino': '/s/'}])
+    assert '<svg' not in sem  # negativo: sem ícone na ação, o botão não ganha ícone
+
+
+def test_tabela_alinha_a_direita_so_as_colunas_pedidas():
+    # telas.md §4, Camadas: `alinhar` (índices de 0) põe `data-alinhar="direita"` no cabeçalho e nas células da coluna.
+    html = _renderizar('componentes/tabela.html', legenda='Camadas', colunas=['Camada', 'Feições', 'Situação'], linhas=[['A', '3', 'Em análise']], alinhar=[1])
+    assert '<th scope="col" data-alinhar="direita">Feições</th>' in html
+    assert '<td data-alinhar="direita">3</td>' in html
+    assert '<th scope="col">Camada</th>' in html  # negativo: as outras colunas seguem à esquerda
+    assert '<th scope="col">Situação</th>' in html
+    assert '<td>A</td>' in html
+    assert '<td>Em análise</td>' in html
+
+
+def test_tabela_sem_alinhar_ou_com_indice_fora_nao_marca_coluna():
+    # Caminho infeliz: sem `alinhar` a tabela fica como era; índice fora das colunas não quebra nem marca nada.
+    sem = _renderizar('componentes/tabela.html', legenda='Fazendas', colunas=['Nome'], linhas=[['F1']])
+    assert 'data-alinhar' not in sem
+    fora = _renderizar('componentes/tabela.html', legenda='Fazendas', colunas=['Nome'], linhas=[['F1']], alinhar=[5])
+    assert 'data-alinhar' not in fora
+    assert '<td>F1</td>' in fora

@@ -73,19 +73,23 @@ test('esperarOcioso espera o mapa carregado e parado; tocar clica no ponto proje
   const passos = [];
   const pagina = {
     waitForFunction: async () => passos.push('ocioso'),
-    locator: () => ({ scrollIntoViewIfNeeded: async () => passos.push('rolar') }),
-    evaluate: async (_f, ponto) => { passos.push(`projetar ${ponto}`); return { x: 10, y: 20 }; },
+    evaluate: async (_f, ponto) => {
+      if (ponto === undefined) return passos.push('rolar'); // rolagem que deixa o mapa abaixo do topo, sem argumento
+      passos.push(`projetar ${ponto}`);
+      return { x: 10, y: 20 };
+    },
     mouse: { click: async (x, y) => passos.push(`clicar ${x},${y}`) },
   };
   await tocar(pagina, [LON0, LAT0]);
-  assert.deepEqual(passos, ['rolar', 'ocioso', `projetar ${LON0},${LAT0}`, 'clicar 10,20']);
+  // Depois do clique a vista assenta (o toque pode mover o mapa): a espera do fim vem por último.
+  assert.deepEqual(passos, ['rolar', 'ocioso', `projetar ${LON0},${LAT0}`, 'clicar 10,20', 'ocioso']);
 });
 
 test('tocar não clica quando a espera do mapa falha', async () => {
   const cliques = [];
   const pagina = {
     waitForFunction: async () => { throw new Error('tempo esgotado'); },
-    locator: () => ({ scrollIntoViewIfNeeded: async () => {} }),
+    evaluate: async () => {},
     mouse: { click: async () => cliques.push(1) },
   };
   await assert.rejects(tocar(pagina, [LON0, LAT0]), /tempo esgotado/);

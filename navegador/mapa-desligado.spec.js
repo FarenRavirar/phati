@@ -13,6 +13,7 @@ test('sem a flag a fazenda abre sem mapa, sem MapLibre e com o aviso de região 
   const resposta = await page.goto(url(dados.empresa_a, dados.fazendas_a[0]));
   expect(resposta.status()).toBe(200);
   await expect(page.getByRole('heading', { name: 'Fazenda Inventada A1', level: 1 })).toBeVisible();
+  await expect(page.getByText('Mapa indisponível')).toBeVisible(); // spec 012, R22: o Vazio com o título novo
   await expect(page.getByText('O mapa aparece quando a fazenda tiver camadas.')).toBeVisible();
   await expect(page.locator('[data-mapa]')).toHaveCount(0);
   await expect(page.locator('.maplibregl-canvas')).toHaveCount(0);

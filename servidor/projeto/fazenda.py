@@ -1,25 +1,33 @@
-"""Páginas da fazenda e da sub-área (R11, 003 R5, R6, R9, R11): nome, empresa e árvore de sub-áreas, as ações de gestão
-que a permissão efetiva da pessoa permite e a seção das sub-áreas arquivadas. Todo nó da árvore leva à página da
-sub-área, que existe para quem lê; o que cada pessoa pode fazer ali vem de `permissoes_efetivas`."""
+"""Páginas da fazenda e da sub-área (003 R6, R9, R11; spec 012 R21, R23; telas.md §4): nome, empresa, as abas Mapa, Divisão e
+Camadas, a árvore de sub-áreas com a ficha da área escolhida em `?area=`, a tabela de camadas e as ações que a permissão
+efetiva da pessoa permite. Na Divisão, o nó escolhe a área; a página da sub-área abre pelo "Abrir" da ficha (telas.md §4).
+O que cada pessoa pode fazer ali vem de `permissoes_efetivas`."""
 
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_GET
 
 from pacote.pagina import fundo_da_pagina
 from permissao.pode import com_permissao, permissoes_efetivas, pode
 from projeto.escopo import resolver_escopo
+from projeto.ficha import SEM_INFORMACAO
 from projeto.mapa import chave_google, com_politica_do_mapa, mapa_ativo
 from projeto.paginas_autenticadas import exige_acao, exige_entrada, renderizar_na_casca
+from projeto.templatetags.componentes import selo_rotulo
 from projeto.territorio_paginas import acoes_do_alvo, resolver_sub_area
-from territorio.listagem import sub_areas_da_fazenda
+from territorio.listagem import camadas_no_alcance, linha_da_fazenda, sub_areas_da_fazenda, versoes_da_fazenda
 from territorio.models import SubArea
 from territorio.niveis import nome_do_nivel
 
+# `?area=` com mais dígitos que isto não é id de sub-área, e `int()` nem deve tentar converter um texto assim (limite do Python).
+TAMANHO_MAXIMO_AREA = 18
+COLUNAS_CAMADAS = ['Camada', 'Versão', 'Feições', 'Situação', 'Enviada em', 'Por']
+
 
 def _arvore(sub_areas, destino_de):
-    """Aninha pela `pai`; sub-área cujo pai não veio na lista (acesso só a uma sub-área) é raiz. Cada nó é link para a
-    página da sub-área (R5)."""
-    nos = {s.pk: {'nome': s.nome, 'filhos': [], 'destino': destino_de(s)} for s in sub_areas}
+    """Aninha pela `pai`; sub-área cujo pai não veio na lista (acesso só a uma sub-área) é raiz. `id` marca o nó escolhido
+    na Divisão. Área sem vigência é "Sem dados" (spec 012, R23), nunca zero."""
+    nos = {s.pk: {'id': s.pk, 'nome': s.nome, 'filhos': [], 'destino': destino_de(s), 'meta': 'Sem dados'} for s in sub_areas}
     raizes = []
     for s in sub_areas:  # ordenadas por nível, então o pai já existe em `nos` quando vem
         (nos[s.pai_id]['filhos'] if s.pai_id in nos else raizes).append(nos[s.pk])
@@ -30,6 +38,70 @@ def _destino_da_sub_area(empresa, fazenda, nome_da_url):
     return lambda s: reverse(nome_da_url, kwargs={'empresa_id': empresa.pk, 'fazenda_id': fazenda.pk, 'sub_area_id': s.pk})
 
 
+def _destino_da_escolha(empresa, fazenda):
+    """Nó da Divisão: escolhe a área na própria aba (`?aba=divisao&area=`), sem trocar de página."""
+    return lambda s: f'{reverse("fazenda", kwargs={"empresa_id": empresa.pk, "fazenda_id": fazenda.pk})}?aba=divisao&area={s.pk}'
+
+
+def _area_escolhida(bruto, sub_areas):
+    """Sub-área de `?area=`, só se a pessoa a alcança nesta fazenda (`sub_areas`, de `sub_areas_da_fazenda`). Texto, número
+    de outra fazenda ou de outra empresa, ou fora do alcance não escolhe nada: a aba segue sem ficha e sem erro."""
+    if not isinstance(bruto, str) or not bruto.isdecimal() or len(bruto) > TAMANHO_MAXIMO_AREA:
+        return None
+    pk = int(bruto)
+    return next((s for s in sub_areas if s.pk == pk), None)
+
+
+def _ficha_da_area(empresa, fazenda, area, todas):
+    """Linhas da ficha (telas.md §4 Divisão). O modelo ainda não tem área, cultura nem fonte: "Sem dados" e "Sem informação",
+    nunca zero. Na raiz, o nível pai é a fazenda; o pai de um nó só aparece se a pessoa o alcança (`todas`). Chamar com
+    `com_permissao(..., 'ver')` aberto, porque lê o nome do nível."""
+    if area.pai_id is None:
+        rotulo_pai, pai = 'Fazenda', fazenda.nome
+    else:
+        visivel = next((s for s in todas if s.pk == area.pai_id), None)
+        rotulo_pai, pai = nome_do_nivel(empresa, area.nivel - 1), visivel.nome if visivel else SEM_INFORMACAO
+    return [('Área', 'Sem dados'), ('Cultura', SEM_INFORMACAO), (rotulo_pai, pai), ('Fonte', SEM_INFORMACAO)]
+
+
+def _linhas_da_tabela(versoes):
+    """Células da tabela de camadas (`COLUNAS_CAMADAS`). Situação pelo mesmo rótulo do Selo; sem rótulo conhecido, "Sem informação"."""
+    return [
+        [v.camada, f'v{v.numero}', str(v.feicoes), selo_rotulo(v.estado) or SEM_INFORMACAO,
+         timezone.localtime(v.enviada_em).strftime('%d/%m/%Y'), v.enviada_por or SEM_INFORMACAO]
+        for v in versoes
+    ]
+
+
+ABAS = ('mapa', 'divisao', 'camadas')  # spec 012, R21: a aba desconhecida cai na primeira, como o filtro de situação
+
+
+def _arquivadas(requisicao, empresa, escopo, arquivada):
+    """Sub-áreas arquivadas da fazenda. "Restaurar" só vale quando o pai não segue arquivado (`ancestral_arquivado`): sem botão que falha.
+    Fazenda arquivada não tem seção separada (R11): a árvore já mostra tudo, então a lista sai vazia."""
+    consultar = _destino_da_sub_area(empresa, escopo, 'sub_area')
+    desarquivar = _destino_da_sub_area(empresa, escopo, 'sub_area_desarquivar')
+    arquivadas_da_fazenda = [] if arquivada else sub_areas_da_fazenda(requisicao.user, escopo, arquivadas=True)
+    ids_arquivados = {s.pk for s in arquivadas_da_fazenda}
+    return [
+        {'nome': s.nome, 'consulta': consultar(s), 'destino': desarquivar(s) if s.pai_id not in ids_arquivados and pode(requisicao.user, 'desarquivar', s) else None}
+        for s in arquivadas_da_fazenda
+    ]
+
+
+def _secao_divisao(requisicao, empresa, escopo, sub_areas):
+    """Área escolhida em `?area=`, a ficha dela e o subtítulo da Divisão. A escolha vale para a árvore e para as arquivadas, por isso
+    usa todas as sub-áreas que a pessoa alcança."""
+    todas = sub_areas_da_fazenda(requisicao.user, escopo, arquivadas=None)
+    area = _area_escolhida(requisicao.GET.get('area'), todas)
+    with com_permissao(requisicao.user, 'ver'):
+        nivel_um = nome_do_nivel(empresa, 1)
+        ficha = _ficha_da_area(empresa, escopo, area, todas) if area is not None else None
+    nas_areas = len(sub_areas)
+    subtitulo = f'{sum(1 for s in sub_areas if s.nivel == 1)} {nivel_um} · {nas_areas} {"área" if nas_areas == 1 else "áreas"}'
+    return area, ficha, subtitulo
+
+
 @require_GET
 @exige_entrada
 @exige_acao('ver')
@@ -37,26 +109,44 @@ def fazenda(requisicao, empresa_id, fazenda_id):
     empresa, escopo = resolver_escopo(requisicao.user, empresa_id, fazenda_id)
     assert escopo is not None  # a URL traz o id da fazenda: `resolver_escopo` devolve a fazenda ou levanta 404
     efetivas = permissoes_efetivas(requisicao.user, escopo)
-    acoes = acoes_do_alvo(escopo, efetivas, pessoa=requisicao.user)
+    # "Enviar camada" é botão próprio; o menu "Mais ações" não repete (telas.md §4). Arquivada: só "Desarquivar", pela tabela.
+    acoes = acoes_do_alvo(escopo, efetivas, sem=('publicar_camada',), pessoa=requisicao.user)
+    aba = requisicao.GET.get('aba', ABAS[0])
+    aba = aba if aba in ABAS else ABAS[0]
     # Fazenda arquivada continua consultável por inteiro (R11): a árvore mostra tudo e não há seção separada.
     arquivada = escopo.arquivada_em is not None
-    arvore = _arvore(
-        sub_areas_da_fazenda(requisicao.user, escopo, arquivadas=None if arquivada else False),
-        _destino_da_sub_area(empresa, escopo, 'sub_area'),
-    )
+    sub_areas = sub_areas_da_fazenda(requisicao.user, escopo, arquivadas=None if arquivada else False)
+    arvore = _arvore(sub_areas, _destino_da_escolha(empresa, escopo))
     consultar = _destino_da_sub_area(empresa, escopo, 'sub_area')
-    desarquivar = _destino_da_sub_area(empresa, escopo, 'sub_area_desarquivar')
-    arquivadas_da_fazenda = [] if arquivada else sub_areas_da_fazenda(requisicao.user, escopo, arquivadas=True)
-    ids_arquivados = {s.pk for s in arquivadas_da_fazenda}
-    # Restaurar só vale quando o pai não segue arquivado (`ancestral_arquivado`): sem botão que falha.
-    arquivadas = [
-        {'nome': s.nome, 'consulta': consultar(s), 'destino': desarquivar(s) if s.pai_id not in ids_arquivados and pode(requisicao.user, 'desarquivar', s) else None}
-        for s in arquivadas_da_fazenda
-    ]
+    arquivadas = _arquivadas(requisicao, empresa, escopo, arquivada)
     cadastrar = next((a for a in acoes if a['rotulo'] == 'Cadastrar sub-área'), None)
+    # Contadores das abas respeitam o alcance (R21): só o que a pessoa lê (`sub_areas` já vem filtrada; camadas por `catalogo.alcance`).
+    abas = [
+        {'valor': 'mapa', 'rotulo': 'Mapa', 'icone': 'map'},
+        {'valor': 'divisao', 'rotulo': 'Divisão', 'icone': 'git-fork', 'contador': len(sub_areas)},
+        {'valor': 'camadas', 'rotulo': 'Camadas', 'icone': 'layers', 'contador': camadas_no_alcance(requisicao.user, escopo)},
+    ]
+    area, ficha, subtitulo_divisao = _secao_divisao(requisicao, empresa, escopo, sub_areas) if aba == 'divisao' else (None, None, None)
+    versoes = versoes_da_fazenda(requisicao.user, escopo) if aba == 'camadas' else []
+    # `area_da_fazenda` é None até a spec de vigência: o cabeçalho mostra "área sem dados", nunca zero.
+    # shortcut: área numérica sai sem vírgula decimal nem separador de milhar (R6), quando a vigência trouxer área: formatar no template ou num filtro.
+    pacote = fundo_da_pagina(requisicao.user, escopo) if mapa_ativo() and aba == 'mapa' else None
+    # Segmentado "Fundo do mapa" (spec 012, R22): o fundo de base é o da fazenda, ou o neutro sem pacote; o satélite só com chave.
+    opcoes_fundo = [{'valor': 'base', 'rotulo': 'Fazenda' if pacote else 'Neutro', 'icone': 'map'},
+                    {'valor': 'satelite', 'rotulo': 'Satélite', 'icone': 'satellite'}]
+    enviar_camada = 'publicar_camada' in efetivas
+    acao_enviar = {'rotulo': 'Enviar camada', 'destino': reverse('camadas_novo', kwargs={'empresa_id': escopo.empresa_id, 'fazenda_id': escopo.pk}), 'icone': 'upload'} if enviar_camada else None
     contexto = {'arvore': arvore, 'acoes': acoes, 'arquivadas': arquivadas, 'cadastrar': cadastrar, 'mapa_ativo': mapa_ativo(),
-                'chave_google': chave_google(),
-                'pacote': fundo_da_pagina(requisicao.user, escopo) if mapa_ativo() else None}
+                'chave_google': chave_google(), 'aba': aba, 'abas': abas, 'linha': linha_da_fazenda(requisicao.user, escopo),
+                'enviar_camada': enviar_camada, 'acao_enviar': acao_enviar,
+                'url_enviar': acao_enviar['destino'] if acao_enviar else None,
+                'pacote': pacote, 'opcoes_fundo': opcoes_fundo,
+                'area': area, 'area_id': area.pk if area is not None else None, 'ficha': ficha,
+                'acoes_ficha': [{'rotulo': 'Abrir', 'destino': consultar(area), 'icone': 'arrow-right'}] if area is not None else [],
+                'acoes_divisao': [{'rotulo': 'Sub-área', 'destino': cadastrar['destino'], 'icone': 'plus'}] if cadastrar else [],
+                'subtitulo_divisao': subtitulo_divisao, 'acoes_camadas': [acao_enviar] if acao_enviar else [],
+                'colunas_camadas': COLUNAS_CAMADAS, 'linhas_camadas': _linhas_da_tabela(versoes),
+                'alinhar_camadas': [COLUNAS_CAMADAS.index('Feições')]}
     return com_politica_do_mapa(renderizar_na_casca(requisicao, 'fazenda.html', contexto, empresa=empresa, fazenda=escopo))
 
 

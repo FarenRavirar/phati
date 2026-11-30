@@ -18,6 +18,7 @@ from ninja.errors import HttpError
 from ninja.files import UploadedFile
 
 from catalogo import envios, publicacao
+from catalogo.alcance import alcance_de_feicoes, camada_visivel, filtro_de_alcance
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao
 from catalogo.models import AtributoVersao, Camada, EnvioCamada, Feicao, VersaoCamada
 from catalogo.publicacao import EnvioNaoEncontrado, RecusaPublicacao, publicar_envio
@@ -64,30 +65,18 @@ def _envio_visivel(acao):
     return obter
 
 
-def _alcance_de_feicoes(pessoa, fazenda):
-    """Feições que a pessoa lê na camada da fazenda (plan.md:63, R11; decisão do mantenedor). `None`: todas (`ver` na fazenda).
-    Senão, só as dos nós em que `pode(ver)` vale (descendentes incluídos pela regra de `pode`). Feição da fazenda (nó None)
-    só com `ver` na fazenda. Lista vazia: a pessoa não lê nenhuma feição desta camada."""
-    if pode(pessoa, 'ver', fazenda):
-        return None
-    # Nó arquivado entra: `ver` é ação de leitura e vale em escopo arquivado (`ACOES_DE_LEITURA`, pode.py:33).
-    nos = SubArea.objects.filter(fazenda=fazenda).order_by('pk')
-    return [no.pk for no in nos if pode(pessoa, 'ver', no)]
-
-
 def _camada_visivel(acao):
-    """Alvo da rota por camada: a fazenda (ver na fazenda) ou um nó visível (plan.md:63: alvo SubArea ou Fazenda). Sem nenhum:
-    404 igual ao de camada inexistente (R11)."""
+    """Alvo da rota por camada: a fazenda (ver na fazenda) ou um nó visível (plan.md:63: alvo SubArea ou Fazenda). Sem nenhum,
+    ou camada sem feição no alcance da pessoa: 404 igual ao de camada inexistente (R11; regra de `catalogo.alcance`)."""
     def obter(requisicao, camada_id, **_):
         camada = Camada.objects.filter(publico_id=camada_id).select_related('fazenda').first()
-        if camada is None:
+        if camada is None or not camada_visivel(requisicao.user, camada):
             raise Camada.DoesNotExist()
         if pode(requisicao.user, acao, camada.fazenda):
             return camada.fazenda
-        visiveis = _alcance_de_feicoes(requisicao.user, camada.fazenda)
-        if not visiveis:
-            raise Camada.DoesNotExist()
-        return SubArea.objects.get(pk=visiveis[0])
+        alcance = alcance_de_feicoes(requisicao.user, camada.fazenda)
+        assert alcance, 'camada visível sem nó alcançado: `camada_visivel` deveria ter barrado'  # lista não vazia aqui
+        return SubArea.objects.get(pk=alcance[0])
     return obter
 
 
@@ -190,9 +179,9 @@ def feicoes(request, camada_id: UUID, numero: int, limite: Annotated[int, parame
             busca: str | None = None):
     camada = Camada.objects.get(publico_id=camada_id)
     versao = VersaoCamada.objects.get(camada=camada, numero=numero)
-    alcance = _alcance_de_feicoes(request.user, camada.fazenda)
-    # Filtro único de leitura: o ordinal também conta só o alcance, para não vazar a posição das feições de outros nós.
-    filtro = Q() if alcance is None else Q(sub_area_id__in=alcance)
+    alcance = alcance_de_feicoes(request.user, camada.fazenda)
+    # Filtro único de leitura (`catalogo.alcance`): o ordinal também conta só o alcance, para não vazar a posição das feições de outros nós.
+    filtro = filtro_de_alcance(alcance)
     visiveis = sorted(AtributoVersao.objects.filter(versao=versao, visivel=True).values_list('nome', flat=True))
     if coluna is not None and (coluna not in visiveis or valor is None):
         raise HttpError(422, 'filtro_invalido')  # coluna oculta ou inexistente: 422, nunca "sem resultado" (R9)

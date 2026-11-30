@@ -110,7 +110,8 @@ async function esperarOcioso(pagina) {
 
 // Clica na tela no ponto [lon, lat] do mapa.
 async function tocar(pagina, [lon, lat]) {
-  await pagina.locator('[data-mapa]').scrollIntoViewIfNeeded();
+  // O mapa fica 120 px abaixo do topo sticky (56 px): sem essa folga, em 320 px o toque cai no topo e não chega ao mapa.
+  await pagina.evaluate(() => { const topo = document.querySelector('[data-mapa]').getBoundingClientRect().top; window.scrollBy(0, topo - 120); });
   await esperarOcioso(pagina);
   const alvo = await pagina.evaluate(([x, y]) => {
     const elemento = document.querySelector('[data-mapa]');
@@ -119,6 +120,9 @@ async function tocar(pagina, [lon, lat]) {
     return { x: caixa.left + ponto.x, y: caixa.top + ponto.y };
   }, [lon, lat]);
   await pagina.mouse.click(alvo.x, alvo.y);
+  // O toque pode mover a vista (abaixo de 48 rem a folha centraliza o ponto tocado): espera a vista assentar antes do próximo passo, senão
+  // um `jumpTo` do teste roda no meio da animação e a animação o desfaz.
+  await esperarOcioso(pagina);
 }
 
 module.exports = {

@@ -82,6 +82,7 @@ test('plataforma cria e edita cargo, concede o cargo e o acesso aparece', async 
   await page.goto(`${casa}fazenda/nova`);
   await page.getByLabel('Nome da fazenda').fill('Fazenda Cargos');
   await page.getByRole('button', { name: 'Cadastrar fazenda' }).click();
+  await page.locator('summary[aria-label="Mais ações"]').click(); // o menu da fazenda fica fechado até abrir
   await page.getByRole('link', { name: 'Cadastrar sub-área' }).first().click();
   await page.getByLabel('Nome de gleba').fill('Gleba Cargos');
   await page.getByRole('button', { name: 'Cadastrar gleba' }).click();

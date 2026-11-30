@@ -1,5 +1,5 @@
-// Comportamento dos componentes AgriOn que precisam de JS (spec 012, R37): fechar aviso, arrastar e soltar na zona de envio, diálogo nativo e linha de tabela clicável.
-// Sem este script: o botão Fechar aviso segue escondido, arrastar e soltar não funciona, o link de diálogo vai para a página de formulário e a linha só vale pelo link da primeira célula.
+// Comportamento dos componentes AgriOn que precisam de JS (spec 012, R37): fechar aviso, arrastar e soltar na zona de envio, diálogo nativo, linha de tabela clicável e árvore da Divisão (telas.md §4).
+// Sem este script: o botão Fechar aviso segue escondido, arrastar e soltar não funciona, o link de diálogo vai para a página de formulário, a linha só vale pelo link da primeira célula e a árvore fica toda aberta.
 // A zona de envio é um <label> ligado ao input de arquivo: clique e teclado são do navegador, sem código aqui.
 function fecharAviso(botao) {
   const aviso = botao.closest('.ag-aviso');
@@ -25,10 +25,34 @@ function aoClicarLinha(documento, evento) {
   return true;
 }
 
+// "Compartilhar" (spec 012, R31): copia o endereço da página e confirma em Aviso; sem a API do navegador, o erro aparece.
+async function copiarLink(documento) {
+  const sucesso = documento.getElementById('link-copiado');
+  const erro = documento.getElementById('link-nao-copiado');
+  try {
+    await documento.defaultView.navigator.clipboard.writeText(documento.location.href);
+    if (erro) erro.hidden = true;
+    if (sucesso) sucesso.hidden = false;
+  } catch {
+    if (sucesso) sucesso.hidden = true;
+    if (erro) erro.hidden = false;
+  }
+}
+
 function aoClicar(documento, evento) {
   const alvo = evento.target;
+  // Seta de nó com filhos recolhe o ramo sem seguir o link (que está em volta dela); seta de nó sem filhos segue o link.
+  const seta = alvo.closest('.ag-arvore-seta');
+  if (seta && alternarNo(seta.closest('.ag-arvore-no'))) {
+    evento.preventDefault();
+    return true;
+  }
   const botaoFechar = alvo.closest('.ag-aviso-fechar');
   if (botaoFechar) return fecharAviso(botaoFechar);
+  if (alvo.closest('[data-copiar-link]')) {
+    void copiarLink(documento); // trata a própria falha (try/catch dentro de copiarLink): nada a propagar
+    return true;
+  }
   const abrir = alvo.closest('[data-dialogo-abrir]');
   if (abrir) {
     const dialogo = documento.getElementById(abrir.dataset.dialogoAbrir);
@@ -75,17 +99,53 @@ function aoSoltar(evento) {
   return true;
 }
 
+// Árvore da Divisão (telas.md §4, linha 147): a seta, ou a tecla da seta, abre e recolhe o ramo sem trocar de página; o nome
+// escolhe (é o link). O nó escolhido nasce recolhido, então o clique que o escolhe também recolhe o ramo. `aberto` (opcional)
+// fixa o estado; sem ele, inverte. Devolve false quando o nó não tem ramo: a seta então segue o link, como antes.
+function alternarNo(no, aberto) {
+  const ramo = no.nextElementSibling;
+  if (!ramo?.classList.contains('ag-arvore')) return false;
+  const expandir = aberto === undefined ? ramo.hidden : aberto;
+  ramo.hidden = !expandir;
+  no.setAttribute('aria-expanded', String(expandir));
+  const seta = no.querySelector('.ag-arvore-seta');
+  if (seta) {
+    if (expandir) seta.dataset.aberto = '';
+    else delete seta.dataset.aberto;
+  }
+  return true;
+}
+
+// Teclado (WAI-ARIA, árvore): seta para a direita abre, seta para a esquerda recolhe; Enter segue o link do próprio navegador.
+function aoTeclarNo(evento) {
+  if (evento.key !== 'ArrowRight' && evento.key !== 'ArrowLeft') return false;
+  const no = evento.target.closest('.ag-arvore-no');
+  if (!no) return false;
+  if (!alternarNo(no, evento.key === 'ArrowRight')) return false;
+  evento.preventDefault();
+  return true;
+}
+
+function iniciarArvore(documento) {
+  // Nó escolhido (aria-current) nasce recolhido; os outros com filhos, abertos.
+  for (const no of documento.querySelectorAll('.ag-arvore-no')) alternarNo(no, !no.hasAttribute('aria-current'));
+}
+
 function iniciar(documento) {
   documento.addEventListener('click', (evento) => aoClicar(documento, evento));
+  documento.addEventListener('keydown', aoTeclarNo);
   documento.addEventListener('dragover', (evento) => aoArrastar(evento, true));
   documento.addEventListener('dragleave', (evento) => aoArrastar(evento, false));
   documento.addEventListener('drop', aoSoltar);
+  iniciarArvore(documento);
   // O botão Fechar aviso nasce `hidden` no HTML: sem este script ele não aparece.
   for (const botao of documento.querySelectorAll('.ag-aviso-fechar')) botao.hidden = false;
+  // Compartilhar também depende de JS: sem o script, o botão não aparece.
+  for (const botao of documento.querySelectorAll('[data-copiar-link]')) botao.hidden = false;
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { fecharAviso, aoClicar, aoClicarLinha, aoArrastar, aoSoltar, iniciar };
+  module.exports = { fecharAviso, aoClicar, aoClicarLinha, aoArrastar, aoSoltar, copiarLink, alternarNo, aoTeclarNo, iniciarArvore, iniciar };
 } else {
   iniciar(document);
 }

@@ -44,7 +44,7 @@ def _hrefs(texto):
 def _alvo_de_44(texto):
     """Botão e campo com 44 px (`--controle-lg`) abaixo de 64rem, e os mesmos nas telas públicas."""
     media = _bloco(texto, '(max-width: 64rem)') or ''
-    return all('var(--controle-lg)' in (corpo or '') for corpo in (
+    return _zoom_44_vence_a_base(texto) and all('var(--controle-lg)' in (corpo or '') for corpo in (
         _corpo(media, '.ag-botao'),
         _corpo(media, '.ag-controle'),
         _corpo(texto, '.ag-publica .ag-botao'),
@@ -57,14 +57,43 @@ def _alvo_de_24_no_desktop(texto):
     return re.search(r'\.lista-atalhos a \{[^}]*display:\s*inline-flex[^}]*min-height:\s*1\.5rem', _sem_comentarios(texto)) is not None
 
 
+def _todos_os_blocos(texto, condicao):
+    """Conteúdo de todo `@media <condicao> { ... }` (um arquivo pode ter mais de um), na ordem em que aparecem."""
+    return [m.group(1) for m in re.finditer(rf'@media\s*{re.escape(condicao)}\s*\{{((?:[^{{}}]*\{{[^{{}}]*\}})*)\s*\}}', _sem_comentarios(texto))]
+
+
+def _regras_do_seletor(texto, seletor, condicao):
+    """(dentro_da_media, posicao, corpo) de cada regra do seletor, na ordem do texto. `dentro_da_media` = dentro de `@media <condicao>`."""
+    limpo = _sem_comentarios(texto)
+    medias = [m.span() for m in re.finditer(rf'@media\s*{re.escape(condicao)}\s*\{{(?:[^{{}}]*\{{[^{{}}]*\}})*\s*\}}', limpo)]
+    achados = []
+    for m in re.finditer(r'([^{}]+)\{([^{}]*)\}', limpo):
+        if seletor in [parte.strip() for parte in m.group(1).split(',')]:
+            achados.append((any(ini <= m.start() < fim for ini, fim in medias), m.start(), m.group(2)))
+    return achados
+
+
+def _vem_depois_da_base(texto, seletor, condicao='(max-width: 48rem)'):
+    """A regra da média do seletor vem depois de TODAS as regras base dele: com a mesma especificidade, a última declaração ganha.
+    Base depois da média reverte a média, então reprova."""
+    regras = _regras_do_seletor(texto, seletor, condicao)
+    base = [pos for dentro, pos, _ in regras if not dentro]
+    na_media = [pos for dentro, pos, _ in regras if dentro]
+    return bool(base) and bool(na_media) and max(na_media) > max(base)
+
+
 def _sem_sobreposicao_estreita(texto):
-    """Em tela estreita: camadas na base (40%), ficha abaixo do seletor de fundo e zoom acima do painel."""
-    estreita = _bloco(texto, '(max-width: 48rem)') or ''
+    """Em tela estreita (spec 012, R22 e linha 140): camadas na base com 45% da altura, ficha abaixo do seletor de fundo e o grupo
+    de controles (coordenadas, posição e zoom) acima do painel."""
+    estreita = ''.join(_todos_os_blocos(texto, '(max-width: 48rem)'))
     return (
-        'max-height: 40%' in (_corpo(estreita, '.ag-camadas') or '')
+        'max-height: 45%' in (_corpo(estreita, '.ag-camadas') or '')
         and 'bottom: 0' in (_corpo(estreita, '.ag-camadas') or '')
-        and 'top: calc(var(--espaco-12) + var(--espaco-3))' in (_corpo(estreita, '.ag-ficha-flutuante') or '')
-        and 'bottom: calc(40% + var(--espaco-3))' in (_corpo(estreita, '.ag-mapa-zoom') or '')
+        and 'top: 25%' in (_corpo(estreita, '.ag-ficha-flutuante') or '')
+        and 'bottom: 0' in (_corpo(estreita, '.ag-ficha-flutuante') or '')
+        and 'overflow-y: auto' in (_corpo(estreita, '.ag-ficha-flutuante') or '')
+        and 'bottom: calc(45% + var(--espaco-3))' in (_corpo(estreita, '.ag-mapa-controles') or '')
+        and _vem_depois_da_base(texto, '.ag-mapa-controles')
     )
 
 
@@ -175,6 +204,23 @@ def test_alvo_de_44_px_abaixo_de_64rem_e_nas_telas_publicas():
     assert not _alvo_de_44('@media (max-width: 64rem) { .ag-botao { --h: 36px; } .ag-controle { height: 36px; } }')
 
 
+def _zoom_44_vence_a_base(texto):
+    """O botão de zoom de 44 px em @media 64rem vem depois da regra base (`.ag-mapa-zoom .ag-mapa-zoom-botao`, 0,2,0): com a mesma especificidade, a última ganha."""
+    seletor = '.ag-mapa-zoom .ag-mapa-zoom-botao'
+    na_media = sorted((pos, corpo) for dentro, pos, corpo in _regras_do_seletor(texto, seletor, '(max-width: 64rem)') if dentro)
+    return _vem_depois_da_base(texto, seletor, '(max-width: 64rem)') and 'var(--controle-lg)' in na_media[-1][1]
+
+
+def test_zoom_44_px_abaixo_de_64rem_vence_a_regra_base_na_cascata():
+    assert _zoom_44_vence_a_base(PROPRIO.read_text(encoding='utf-8'))
+    # negativo: a mesma regra de 64rem antes da base perde na cascata (o bug medido no navegador: 36 px em 320 px)
+    assert not _zoom_44_vence_a_base('@media (max-width: 64rem) { .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-lg); } } .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-md); }')
+    # negativo: base → média → base; a última base vence na cascata
+    assert not _zoom_44_vence_a_base('.ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-md); } @media (max-width: 64rem) { .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-lg); } } .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-md); }')
+    # positivo: base → média com 44 px
+    assert _zoom_44_vence_a_base('.ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-md); } @media (max-width: 64rem) { .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-lg); } }')
+
+
 def _sm_em_44_abaixo_de_64rem(texto):
     """`.ag-botao[data-tamanho="sm"]` com `--controle-lg` no @media: sem regra própria, a especificidade 0,2,0 do sm vence o 0,1,0 do botão."""
     media = _bloco(texto, '(max-width: 64rem)') or ''
@@ -215,6 +261,40 @@ def test_link_de_atalho_e_alvo_de_24_px_e_44_abaixo_de_64rem():
 def test_mapa_sem_sobreposicao_em_tela_estreita():
     assert _sem_sobreposicao_estreita(PROPRIO.read_text(encoding='utf-8'))
     assert not _sem_sobreposicao_estreita('@media (max-width: 48rem) { .ag-camadas { bottom: 0; } }')
+    # Caso negativo da ordem: regra de tela estreita antes da base perde para a base e reprova.
+    assert not _vem_depois_da_base('@media (max-width: 48rem) { .ag-mapa-controles { bottom: 0; } } .ag-mapa-controles { bottom: 1px; }', '.ag-mapa-controles')
+    assert _vem_depois_da_base('.ag-mapa-controles { bottom: 1px; } @media (max-width: 48rem) { .ag-mapa-controles { bottom: 0; } }', '.ag-mapa-controles')
+
+
+def test_vem_depois_da_base_olha_todas_as_base_e_nao_so_a_primeira():
+    # Achado do CodeRabbit: base → média → base. A última base vence a média na cascata, então reprova (o helper antigo, que
+    # lia só a primeira ocorrência da base, aprovava este caso).
+    assert not _vem_depois_da_base('.ag-mapa-controles { bottom: 1px; } @media (max-width: 48rem) { .ag-mapa-controles { bottom: 0; } } .ag-mapa-controles { bottom: 2px; }', '.ag-mapa-controles')
+    # negativo: sem regra base do seletor, a média sozinha não conta
+    assert not _vem_depois_da_base('@media (max-width: 48rem) { .ag-mapa-controles { bottom: 0; } }', '.ag-mapa-controles')
+    # negativo: a média de outra largura não é a de 48rem
+    assert not _vem_depois_da_base('.ag-mapa-controles { bottom: 1px; } @media (max-width: 64rem) { .ag-mapa-controles { bottom: 0; } }', '.ag-mapa-controles')
+    # seletor que só aparece dentro de outro seletor não é a regra do seletor
+    assert not _vem_depois_da_base('.outro .ag-mapa-controles { bottom: 1px; } @media (max-width: 48rem) { .outro .ag-mapa-controles { bottom: 0; } }', '.ag-mapa-controles')
+
+
+def test_painel_em_tela_estreita_cabe_a_primeira_camada_e_a_atribuicao_sai_dele():
+    # Painel de 45%: topo e cabeçalho de grupo mais justos, para a primeira camada caber (spec 012, R22). Em tela estreita a atribuição do
+    # MapLibre vai para o topo, fora do painel e acima da folha. Caso negativo: sem essas regras a atribuição fica sob o painel e toca o
+    # botão "Descer" (medido em 320×568). A legenda rolar junto com a lista é conferida no navegador (`navegador/mapa.spec.js`).
+    texto = _sem_comentarios(PROPRIO.read_text(encoding='utf-8'))
+    estreita = ''.join(_todos_os_blocos(texto, '(max-width: 48rem)'))
+    assert '.ag-camadas-topo { padding-block: var(--espaco-2); }' in estreita
+    assert '.ag-camadas-lista > .ag-camadas-grupo { margin: 0; padding-top: var(--espaco-2); }' in estreita
+    assert '.regiao-mapa .maplibregl-ctrl-bottom-right { top: var(--espaco-16); bottom: auto; }' in estreita
+
+
+def test_ficha_encolhe_ate_a_folga_do_painel_e_nao_cobre_as_camadas():
+    # R11: painel (300 px + margem 16), seletor do topo e ficha não se sobrepõem; a ficha desce do seletor e para acima da faixa de controles. Caso negativo: sem a regra, a ficha de 360 px cobre.
+    texto = PROPRIO.read_text(encoding='utf-8')
+    assert re.search(r'@media \(min-width: 48\.0625rem\) \{ \.ag-ficha-flutuante \{ top: calc\(var\(--espaco-4\) \+ 44px\); width: min\(var\(--largura-painel\), calc\(100% - 352px\)\); max-height: calc\(100% - 144px\); \} \}', _sem_comentarios(texto))
+    assert re.search(r'@media \(min-width: 48\.0625rem\) \{ \.ag-camadas \{[^}]*\} \.ag-mapa-fundo-seletor \{ left: calc', _sem_comentarios(texto))
+    assert not re.search(r'@media \(min-width: 48\.0625rem\) \{ \.ag-ficha-flutuante', _sem_comentarios('.ag-ficha-flutuante { width: 360px; }'))
 
 
 def test_pacote_zera_movimento_com_reduced_motion():
@@ -224,3 +304,12 @@ def test_pacote_zera_movimento_com_reduced_motion():
 
     assert zera((AGRION / 'styles' / 'base.css').read_text(encoding='utf-8'))
     assert not zera('.x { transition: all 1s; }')
+
+
+def test_seta_da_arvore_so_gira_com_movimento_permitido():
+    # telas.md §4 (Divisão): a seta gira com transição só em no-preference; o transition do pacote (componentes.css) é zerado aqui.
+    texto = PROPRIO.read_text(encoding='utf-8')
+    assert 'transition-property: none' in (_corpo(texto, '.ag-arvore-seta') or '')
+    blocos = [m.group(0) for m in re.finditer(PREFERENCIA, texto)]
+    assert any('.ag-arvore-seta' in bloco and 'transition: transform' in bloco for bloco in blocos)
+    assert _violacoes_de_estilo('.ag-arvore-seta { transition: transform 1s; }') == ['movimento fora de no-preference']  # negativo

@@ -248,9 +248,29 @@ def test_desarquivar_com_ancestral_arquivado_mostra_o_motivo_e_nao_restaura(clie
 
 def test_sub_area_arquivada_aparece_na_secao_da_fazenda_com_desarquivar(cliente_logado, administradora, cenario):
     arquivar(administradora, SubArea.objects.get(pk=cenario.g2.pk))
-    html = cliente_logado.get(_fazenda(cenario)).content.decode()
+    html = cliente_logado.get(_fazenda(cenario) + '?aba=divisao').content.decode()  # a árvore e as arquivadas são da aba Divisão
     assert '<h2>Arquivadas</h2>' in html
     assert f'{_sub_area(cenario, cenario.g2)}desarquivar' in html
+
+
+def test_arquivadas_e_segundo_painel_depois_da_arvore(cliente_logado, administradora, cenario):
+    # telas.md §4, linha 152: "Arquivadas" é um painel próprio (cabeçalho de painel), depois da árvore e da ficha.
+    arquivar(administradora, SubArea.objects.get(pk=cenario.g2.pk))
+    html = cliente_logado.get(_fazenda(cenario) + '?aba=divisao').content.decode()
+    assert '<section class="ag-painel"><header class="ag-painel-topo"><div><h2>Arquivadas</h2></div></header>' in html  # sem botões: as ações da fazenda não vazam para o painel
+    assert html.index('<h2>Arquivadas</h2>') > html.index('<ul class="ag-arvore">')
+    assert html.count('<section class="ag-painel">') == 3  # Divisão, ficha e Arquivadas
+
+
+def test_sem_sub_area_arquivada_nao_ha_painel_arquivadas(cliente_logado, administradora, cenario):
+    # Negativo: sem nada arquivado dentro da fazenda, o painel não aparece (nem o título nem a lista). A administradora vê a
+    # página; sem ela, a ausência valeria por um 403/302 e o teste passaria sem olhar a aba.
+    resposta = cliente_logado.get(_fazenda(cenario) + '?aba=divisao')
+    assert resposta.status_code == 200
+    html = resposta.content.decode()
+    assert '<ul class="ag-arvore">' in html  # a aba Divisão de fato renderizou
+    assert '<h2>Arquivadas</h2>' not in html
+    assert 'lista-arquivadas' not in html
 
 
 def test_so_leitura_nao_ve_links_de_gestao(cliente_logado, conta, cenario, conceder_direto):
@@ -311,7 +331,7 @@ def test_pai_no_nivel_3_da_404_em_vez_de_formulario_que_so_falha(cliente_logado,
 def test_administrador_so_de_sub_area_ve_desarquivar_da_sub_area_dele(cliente_logado, conta, cenario, conceder_direto, plataforma):
     conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.g2)
     arquivar(plataforma, SubArea.objects.get(pk=cenario.g2.pk))
-    html = cliente_logado.get(_fazenda(cenario)).content.decode()
+    html = cliente_logado.get(_fazenda(cenario) + '?aba=divisao').content.decode()
     assert f'{_sub_area(cenario, cenario.g2)}desarquivar' in html
 
 
@@ -330,7 +350,7 @@ def test_secao_arquivadas_nao_oferece_restaurar_o_que_o_ancestral_arquivado_barr
 
 def test_sub_area_filha_arquivada_junto_nao_ganha_botao_enquanto_o_pai_segue_arquivado(cliente_logado, administradora, cenario):
     arquivar(administradora, SubArea.objects.get(pk=cenario.g1.pk))  # G1 e T1 no mesmo ato
-    html = cliente_logado.get(_fazenda(cenario)).content.decode()
+    html = cliente_logado.get(_fazenda(cenario) + '?aba=divisao').content.decode()
     assert f'{_sub_area(cenario, cenario.g1)}desarquivar' in html
     assert f'{_sub_area(cenario, cenario.t1)}desarquivar' not in html
 
@@ -399,9 +419,14 @@ def test_pagina_da_sub_area_mostra_nivel_o_que_ha_dentro_e_as_acoes_do_administr
     assert '<h1>G1</h1>' in html
     assert 'Nível 1' in html
     assert f'{_sub_area(cenario, cenario.t1)}">' in html
-    assert '<span>T1</span></a>' in html
+    assert '<span>T1</span><span class="ag-arvore-meta">Sem dados</span></a>' in html  # "Dentro desta": área sem vigência é "Sem dados"
     for texto in ('Cadastrar dentro desta', 'Renomear sub-área', 'Arquivar sub-área'):
         assert texto in html
+    # telas.md §4 Sub-área: as ações ficam no "Mais ações" do cabeçalho, com selo de Ativa e o painel "Dentro desta".
+    assert 'aria-label="Mais ações"' in html
+    assert '<span class="ag-selo" data-tom="sucesso">' in html
+    assert 'Ativa</span>' in html
+    assert '<h2>Dentro desta</h2>' in html
 
 
 def test_quem_so_cria_sub_area_ve_cadastrar_dentro_mas_nao_renomear_nem_arquivar(cliente_logado, conta, cenario, conceder_direto):
@@ -430,6 +455,7 @@ def test_leitor_ve_a_pagina_da_sub_area_sem_acoes_e_sub_area_de_nivel_3_nao_ofer
     assert '<h1>G1</h1>' in leitor
     for texto in ('Cadastrar dentro desta', 'Renomear sub-área', 'Arquivar sub-área'):
         assert texto not in leitor
+    assert 'aria-label="Mais ações"' not in leitor  # sem ação de gestão, o menu nem aparece
 
 
 def test_sub_area_arquivada_mostra_aviso_e_so_desarquivar(cliente_logado, administradora, cenario):
@@ -458,7 +484,7 @@ def test_pagina_da_sub_area_mostra_o_nome_do_nivel_configurado_sob_o_papel_app(c
 def test_sub_area_arquivada_tem_link_de_consulta_mesmo_sem_poder_desarquivar(cliente_logado, conta, cenario, conceder_direto, plataforma):
     conceder_direto(conta.pessoa, cenario.cargos_x['usuario'], cenario.x)
     arquivar(plataforma, SubArea.objects.get(pk=cenario.g2.pk))
-    html = cliente_logado.get(_fazenda(cenario)).content.decode()
+    html = cliente_logado.get(_fazenda(cenario) + '?aba=divisao').content.decode()
     assert f'<a href="{_sub_area(cenario, cenario.g2)}">G2</a>' in html
     assert f'{_sub_area(cenario, cenario.g2)}desarquivar' not in html
     assert cliente_logado.get(_sub_area(cenario, cenario.g2)).status_code == 200

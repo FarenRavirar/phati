@@ -49,7 +49,16 @@ export function criarTroca(mapa, { proprio = null, antes = () => undefined } = {
     usarOnline(fundo, { manual = true } = {}) {
       tirarOnline();
       if (proprio) tirar(proprio);
-      colocar(fundo);
+      try {
+        colocar(fundo);
+      } catch (erro) {
+        // Carregamento parcial (fonte ou camada entrou antes da falha): para o online, tira o que sobrou e volta ao fundo de base,
+        // sem fonte órfã nem camada repetida na próxima tentativa. Modo igual ao de antes da tentativa.
+        fundo.parar?.();
+        tirar(fundo);
+        usarProprio({ manual: modo === 'manual' });
+        throw erro;
+      }
       online = fundo;
       ativo = 'online';
       modo = manual ? 'manual' : 'automatico';

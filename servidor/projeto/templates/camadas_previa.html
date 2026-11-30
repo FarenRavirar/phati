@@ -8,7 +8,6 @@
 <p class="acoes-pagina"><a class="ag-botao" data-variante="secundario" data-tamanho="md" href="{{ urls.novo }}">Enviar outro arquivo</a></p>
 {% else %}
 {% if mapa %}{% include "componentes/mapa.html" with camadas_url=urls.geometria %}
-{% include "componentes/regiao_dinamica.html" with id="camadas" titulo="Camadas" texto="Sem camadas ainda." %}
 {% include "componentes/regiao_dinamica.html" with id="consulta" titulo="Consulta" texto="Escolha um ponto no mapa para consultar." %}
 {% include "componentes/regiao_dinamica.html" with id="ficha" titulo="Ficha técnica" texto="A ficha, as fontes e as ressalvas aparecem aqui." %}{% else %}<p class="ag-ajuda">A geometria sobre o mapa não está disponível neste ambiente. A prévia segue só com o resumo.</p>{% endif %}
 <section data-camadas="previa" data-api-previa="{{ urls.api_previa }}" aria-labelledby="titulo-previa">

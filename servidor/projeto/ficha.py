@@ -52,9 +52,10 @@ def _conferir(registro):
 def montar_ficha(registro):
     _conferir(registro)
     data = registro['data']
+    # `unidade` é campo próprio (o 10º do contrato); `valor` segue composto com a unidade, porque o GeoJSON é lido pelo aplicativo.
     return {
         'camada': _texto(registro['camada']), 'atributo': _texto(registro['atributo']),
-        'valor': _valor_exibido(registro['valor'], registro['unidade']),
+        'valor': _valor_exibido(registro['valor'], registro['unidade']), 'unidade': _texto(registro['unidade']),
         'fonte': _texto(registro['fonte']), 'data': data.strftime('%d/%m/%Y') if data else SEM_INFORMACAO,
         'situacao': registro['situacao'].capitalize(), 'ressalva': _texto(registro['ressalva']),
         'origem': ORIGENS[registro['origem']], 'metodo': _texto(registro['metodo']),

@@ -63,14 +63,16 @@ test('a ortofoto é uma camada desligada com a data de captura, que liga, muda d
   await mapaPronto(page);
   const item = page.locator('[data-camada="camada-ortofoto"]');
   await expect(item).toContainText('Ortofoto (captura em 15/01/2026)'); // a data de captura aparece na tela
-  const caixa = item.getByRole('checkbox');
-  await expect(caixa).not.toBeChecked();
+  // Spec 012, R22: o controle de ligar é o olho ("Mostrar"/"Ocultar"), não mais um checkbox.
+  const ligar = () => item.getByRole('button', { name: /^Mostrar Ortofoto/ }).click();
+  const desligar = () => item.getByRole('button', { name: /^Ocultar Ortofoto/ }).click();
+  await expect(item.getByRole('button', { name: /^Mostrar Ortofoto/ })).toBeVisible(); // desligada: o olho diz Mostrar
   expect(await noMapa(page, (m) => m.getLayoutProperty('camada-ortofoto', 'visibility'))).toBe('none');
   // Medido (2026-11-06): com a camada desligada o motor ainda lê o cabeçalho do PMTiles (um Range), mas nenhum tile.
 
   const credito = page.locator('[data-atribuicao-ortofoto]');
   await expect(credito).toBeHidden(); // sem a camada ligada não há crédito de ortofoto
-  await caixa.check();
+  await ligar();
   expect(await noMapa(page, (m) => m.getLayoutProperty('camada-ortofoto', 'visibility'))).toBe('visible');
   await expect(credito).toHaveText('Ortofoto da própria empresa');
   await expect(credito).toBeVisible();
@@ -81,11 +83,11 @@ test('a ortofoto é uma camada desligada com a data de captura, que liga, muda d
   await esperarOcioso(page);
   const canvas = page.locator('[data-mapa] canvas');
   const ligada = await canvas.screenshot();
-  await caixa.uncheck();
+  await desligar();
   await esperarOcioso(page);
   const desligada = await canvas.screenshot();
   expect(Buffer.compare(ligada, desligada), 'a ortofoto ligada não mudou nenhum pixel do mapa').not.toBe(0);
-  await caixa.check();
+  await ligar();
   await esperarOcioso(page);
 
   await item.getByRole('slider').fill('50');
@@ -98,7 +100,11 @@ test('a ortofoto é uma camada desligada com a data de captura, que liga, muda d
   expect(await posicao(), 'subir não levou a ortofoto acima da camada mais baixa').toBeGreaterThan(0);
 
   // A consulta lista só feição vetorial: sem valor de raster, a ortofoto nunca aparece nela.
-  await noMapa(page, (m) => m.jumpTo({ center: [-48.30, -10.75], zoom: 12 }));
+  // O painel de camadas cobre a esquerda do mapa: o centro da vista fica à direita dele, como no enquadramento da página (spec 012, R22).
+  const largura = page.viewportSize()?.width ?? 1280;
+  // Acima de 48 rem o painel fica à esquerda; abaixo, o painel vai à base e o grupo de controles (à direita) cobre o centro.
+  const recuo = largura > 768 ? { left: 336 } : { bottom: 160, right: 230 };
+  await noMapa(page, (m, r) => m.jumpTo({ center: [-48.30, -10.75], zoom: 12, padding: { top: 0, right: 0, bottom: 0, left: 0, ...r } }), recuo);
   await tocar(page, P1);
   const consulta = page.locator('[data-lista-consulta] li button');
   await expect(consulta.first()).toBeVisible();
@@ -140,7 +146,7 @@ test('ortofoto que não carrega: avisa e as outras camadas seguem', async ({ pag
   await page.route('**/pacote/arquivo/ortofoto.pmtiles*', (rota) => rota.fulfill({ status: 404, body: '' }));
   await abrir(page, baseURL);
   const mapa = await mapaPronto(page);
-  await page.locator('[data-camada="camada-ortofoto"]').getByRole('checkbox').check();
+  await page.locator('[data-camada="camada-ortofoto"]').getByRole('button', { name: /^Mostrar Ortofoto/ }).click();
   await noMapa(page, (m) => m.jumpTo({ center: [-48.30, -10.75], zoom: 16 }));
   await expect(page.getByText('A ortofoto não carregou. As outras camadas seguem normais.')).toBeVisible();
   await expect(mapa).not.toHaveAttribute('data-mapa-erro', /.*/);
