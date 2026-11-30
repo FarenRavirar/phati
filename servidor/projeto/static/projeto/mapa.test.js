@@ -130,6 +130,15 @@ test('os traços de talhão e de pivô são tokens da paleta (talhão com 45% no
   }
 });
 
+// Achado do CodeRabbit (mapa.js, TRACO_POR_GRUPO): grupo hostil que é propriedade herdada do Object não pode virar traço.
+test('o traço do grupo é só o próprio da lista: nome herdado do Object (constructor, __proto__, toString) cai na cor da camada', async () => {
+  const { tracoDoGrupo } = await import('./mapa.js');
+  assert.equal(tracoDoGrupo('Divisão').larguraLinha, 1.5);
+  for (const grupo of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) assert.equal(tracoDoGrupo(grupo), undefined, grupo);
+  assert.equal(tracoDoGrupo(undefined), undefined); // ausente: sem traço, a cor da camada
+  assert.equal(tracoDoGrupo(''), undefined);
+});
+
 test('o controle é opacidade em porcentagem (0 a 100), presa entre 0 e 1 no motor; o inicial é 60 e a ortofoto nasce em 100', async () => {
   const { opacidadeDe, OPACIDADE_INICIAL, OPACIDADE_ORTOFOTO } = await import('./mapa.js');
   assert.equal(opacidadeDe(0), 0);
@@ -355,6 +364,15 @@ test('o enquadramento deixa a fazenda fora do painel: à esquerda acima de 48 re
   assert.deepEqual(margemDoEnquadramento(320, 568), { top: 24, right: 24, left: 24, bottom: Math.round(568 * 0.45) + 24 });
   assert.deepEqual(margemDoEnquadramento(768, 500), { top: 24, right: 24, left: 24, bottom: Math.round(500 * 0.45) + 24 }); // 48 rem: ainda na base
   assert.deepEqual(margemDoEnquadramento(0, 0), { top: 24, right: 24, left: 24, bottom: 24 }); // contêiner sem medida não vira NaN
+});
+
+test('a margem da câmera: a da folha com a ficha aberta em tela estreita; fora disso, a do layout (fechar a ficha volta a ela)', async () => {
+  const { margemDaCamera, margemDoEnquadramento } = await import('./mapa.js');
+  assert.deepEqual(margemDaCamera(320, 500, true), { top: 24, right: 24, left: 24, bottom: 375 }); // caminho feliz: 75% de 500 embaixo
+  assert.deepEqual(margemDaCamera(320, 500, false), margemDoEnquadramento(320, 500)); // ficha fechada: a margem da base, não zero
+  assert.deepEqual(margemDaCamera(1280, 500, true), margemDoEnquadramento(1280, 500)); // larga: a ficha não muda a margem do painel à esquerda
+  assert.deepEqual(margemDaCamera(768, 500, true), { top: 24, right: 24, left: 24, bottom: 375 }); // 48 rem: ainda é estreita
+  assert.deepEqual(margemDaCamera(320, 0, true), { top: 24, right: 24, left: 24, bottom: 0 }); // contêiner sem medida não vira NaN
 });
 
 

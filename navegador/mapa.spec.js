@@ -278,6 +278,73 @@ test('ficha aberta: ao cruzar 48 rem o painel e os controles viram inertes (ou l
   await expect(controles).toHaveJSProperty('inert', false);
 });
 
+// Margem que a câmera guarda (`getPadding`). A altura é a do contêiner do mapa. Com a folha aberta em tela estreita: 24 nos lados e 75% de
+// baixo; fora disso, a do layout (margemDoEnquadramento em mapa.js): 336 à esquerda no computador, 45% + 24 embaixo na tela estreita.
+const margemGuardada = (page) => noMapa(page, (m) => m.getPadding());
+async function margemEsperada(page, fichaAberta) {
+  const altura = await noMapa(page, (m) => m.getContainer().clientHeight);
+  if (page.viewportSize().width <= 768) {
+    return fichaAberta ? { top: 24, right: 24, left: 24, bottom: Math.round(altura * 0.75) } : { top: 24, right: 24, left: 24, bottom: Math.round(altura * 0.45) + 24 };
+  }
+  return { top: 24, right: 24, bottom: 24, left: 336 };
+}
+
+test('a margem guardada acompanha a ficha: a folha pede 75% de baixo, e fechá-la pelo botão devolve a zero', async ({ page, baseURL }) => {
+  await abrirComCamadas(page, baseURL);
+  await tocar(page, P1);
+  await expect.poll(() => margemGuardada(page)).toEqual(await margemEsperada(page, true));
+  await page.getByRole('button', { name: 'Fechar ficha' }).click();
+  await expect.poll(() => margemGuardada(page)).toEqual(await margemEsperada(page, false));
+});
+
+test('a margem volta também pela tecla Esc (só fecha em tela estreita) e a ficha aberta no computador mantém a margem do painel', async ({ page, baseURL }) => {
+  await abrirComCamadas(page, baseURL);
+  await tocar(page, P1);
+  const estreito = page.viewportSize().width <= 768;
+  await page.keyboard.press('Escape');
+  const ficha = page.locator('[data-ficha-flutuante]');
+  if (estreito) await expect(ficha).toBeHidden();
+  else await expect(ficha).toBeVisible();
+  await expect.poll(() => margemGuardada(page)).toEqual(await margemEsperada(page, !estreito));
+});
+
+test('ocultar a camada com a ficha aberta fecha a ficha e devolve a margem da tela', async ({ page, baseURL }) => {
+  await abrirComCamadas(page, baseURL);
+  await tocar(page, P1);
+  // Em tela estreita a folha deixa o painel inerte (o foco não o alcança): o clique por código exercita o mesmo caminho de fechamento.
+  await page.locator('[data-camada="camada-a"] > button').evaluate((b) => b.click());
+  await expect(page.locator('[data-ficha-flutuante]')).toBeHidden();
+  await expect.poll(() => margemGuardada(page)).toEqual(await margemEsperada(page, false));
+});
+
+test('cruzar 48 rem com a ficha aberta leva a margem do lado novo, sem sobrar a da folha', async ({ page, baseURL }) => {
+  await abrirComCamadas(page, baseURL);
+  await tocar(page, P1);
+  const estreito = page.viewportSize().width <= 768;
+  await page.setViewportSize(estreito ? { width: 1280, height: 720 } : { width: 320, height: 568 });
+  await expect.poll(() => margemGuardada(page)).toEqual(await margemEsperada(page, true));
+});
+
+// Enquadrar com a ficha aberta: a caixa da fazenda (a mesma de `cobre` acima) cai na parte visível. Medido em pixels do contêiner.
+test('enquadrar com a ficha aberta deixa a fazenda fora da folha (tela estreita) e fora do painel (computador)', async ({ page, baseURL }) => {
+  await abrirComCamadas(page, baseURL);
+  await tocar(page, P1);
+  await page.locator('[data-zoom="enquadrar"]').evaluate((b) => b.click()); // em tela estreita a folha deixa os controles inertes
+  await esperarOcioso(page);
+  const tela = await noMapa(page, (m, [oeste, leste]) => {
+    const sw = m.project(oeste);
+    const ne = m.project(leste);
+    return { esquerda: sw.x, direita: ne.x, base: sw.y, topo: ne.y, largura: m.getContainer().clientWidth, altura: m.getContainer().clientHeight };
+  }, [[LON0 - 0.034, LAT0 - 0.034], [LON0 + 0.034, LAT0 + 0.014]]);
+  if (tela.largura <= 768) {
+    expect(tela.base, 'a base da fazenda sobe acima da folha (75% de baixo)').toBeLessThanOrEqual(tela.altura * 0.25 + 2);
+    expect(tela.topo, 'o topo da fazenda respeita a margem de 24 px').toBeGreaterThanOrEqual(22);
+  } else {
+    expect(tela.esquerda, 'a fazenda não entra no painel à esquerda (336 px)').toBeGreaterThanOrEqual(334);
+    expect(tela.direita, 'a fazenda respeita a margem de 24 px à direita').toBeLessThanOrEqual(tela.largura - 22);
+  }
+});
+
 test('nome de camada com HTML aparece como texto, no painel e na ficha, sem executar', async ({ page, baseURL }) => {
   const hostil = '<script>alert(1)</script>';
   await page.route('**/camadas.geojson', async (rota) => {
@@ -638,7 +705,10 @@ test('abaixo de 48 rem o toque centraliza a área escolhida no topo à vista; ac
   await noMapa(page, (m, ponto) => {
     m.jumpTo({ center: ponto });
     const c = m.getContainer();
-    m.jumpTo({ center: m.unproject([c.clientWidth / 2, c.clientHeight / 2 + 90]) }); // P1 fica 90 px acima do centro
+    const p = m.getPadding(); // a câmera guarda a margem do layout: o centro da área visível não é o do contêiner
+    const centroVisivel = (p.top + (c.clientHeight - p.bottom)) / 2;
+    // P1 fica em 33% da altura: abaixo do centro visível e fora da faixa dos botões de zoom (no centro do contêiner).
+    m.jumpTo({ center: m.unproject([c.clientWidth / 2, 2 * centroVisivel - c.clientHeight * 0.33]) });
   }, P1);
   const centroAntes = await noMapa(page, (m) => m.getCenter());
   await tocar(page, P1);

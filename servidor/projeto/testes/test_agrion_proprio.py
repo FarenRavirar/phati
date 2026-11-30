@@ -62,14 +62,24 @@ def _todos_os_blocos(texto, condicao):
     return [m.group(1) for m in re.finditer(rf'@media\s*{re.escape(condicao)}\s*\{{((?:[^{{}}]*\{{[^{{}}]*\}})*)\s*\}}', _sem_comentarios(texto))]
 
 
-def _vem_depois_da_base(texto, seletor):
-    """A regra de tela estreita do seletor vem depois da regra base dele: com a mesma especificidade, a última ganha."""
+def _regras_do_seletor(texto, seletor, condicao):
+    """(dentro_da_media, posicao, corpo) de cada regra do seletor, na ordem do texto. `dentro_da_media` = dentro de `@media <condicao>`."""
     limpo = _sem_comentarios(texto)
-    base = limpo.find(seletor + ' {')
-    for m in re.finditer(r'@media\s*\(max-width: 48rem\)\s*\{((?:[^{}]*\{[^{}]*\})*)\s*\}', limpo):
-        if seletor + ' {' in m.group(1):
-            return base >= 0 and m.start() > base
-    return False
+    medias = [m.span() for m in re.finditer(rf'@media\s*{re.escape(condicao)}\s*\{{(?:[^{{}}]*\{{[^{{}}]*\}})*\s*\}}', limpo)]
+    achados = []
+    for m in re.finditer(r'([^{}]+)\{([^{}]*)\}', limpo):
+        if seletor in [parte.strip() for parte in m.group(1).split(',')]:
+            achados.append((any(ini <= m.start() < fim for ini, fim in medias), m.start(), m.group(2)))
+    return achados
+
+
+def _vem_depois_da_base(texto, seletor, condicao='(max-width: 48rem)'):
+    """A regra da média do seletor vem depois de TODAS as regras base dele: com a mesma especificidade, a última declaração ganha.
+    Base depois da média reverte a média, então reprova."""
+    regras = _regras_do_seletor(texto, seletor, condicao)
+    base = [pos for dentro, pos, _ in regras if not dentro]
+    na_media = [pos for dentro, pos, _ in regras if dentro]
+    return bool(base) and bool(na_media) and max(na_media) > max(base)
 
 
 def _sem_sobreposicao_estreita(texto):
@@ -196,16 +206,19 @@ def test_alvo_de_44_px_abaixo_de_64rem_e_nas_telas_publicas():
 
 def _zoom_44_vence_a_base(texto):
     """O botão de zoom de 44 px em @media 64rem vem depois da regra base (`.ag-mapa-zoom .ag-mapa-zoom-botao`, 0,2,0): com a mesma especificidade, a última ganha."""
-    limpo = _sem_comentarios(texto)
-    base = limpo.find('.ag-mapa-zoom .ag-mapa-zoom-botao {')
-    fim_da_media = [m.start() for m in re.finditer(r'@media\s*\(max-width: 64rem\)\s*\{[^{}]*\.ag-mapa-zoom \.ag-mapa-zoom-botao \{[^}]*var\(--controle-lg\)', limpo)]
-    return base >= 0 and bool(fim_da_media) and fim_da_media[-1] > base
+    seletor = '.ag-mapa-zoom .ag-mapa-zoom-botao'
+    na_media = sorted((pos, corpo) for dentro, pos, corpo in _regras_do_seletor(texto, seletor, '(max-width: 64rem)') if dentro)
+    return _vem_depois_da_base(texto, seletor, '(max-width: 64rem)') and 'var(--controle-lg)' in na_media[-1][1]
 
 
 def test_zoom_44_px_abaixo_de_64rem_vence_a_regra_base_na_cascata():
     assert _zoom_44_vence_a_base(PROPRIO.read_text(encoding='utf-8'))
     # negativo: a mesma regra de 64rem antes da base perde na cascata (o bug medido no navegador: 36 px em 320 px)
     assert not _zoom_44_vence_a_base('@media (max-width: 64rem) { .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-lg); } } .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-md); }')
+    # negativo: base → média → base; a última base vence na cascata
+    assert not _zoom_44_vence_a_base('.ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-md); } @media (max-width: 64rem) { .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-lg); } } .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-md); }')
+    # positivo: base → média com 44 px
+    assert _zoom_44_vence_a_base('.ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-md); } @media (max-width: 64rem) { .ag-mapa-zoom .ag-mapa-zoom-botao { width: var(--controle-lg); } }')
 
 
 def _sm_em_44_abaixo_de_64rem(texto):
@@ -251,6 +264,18 @@ def test_mapa_sem_sobreposicao_em_tela_estreita():
     # Caso negativo da ordem: regra de tela estreita antes da base perde para a base e reprova.
     assert not _vem_depois_da_base('@media (max-width: 48rem) { .ag-mapa-controles { bottom: 0; } } .ag-mapa-controles { bottom: 1px; }', '.ag-mapa-controles')
     assert _vem_depois_da_base('.ag-mapa-controles { bottom: 1px; } @media (max-width: 48rem) { .ag-mapa-controles { bottom: 0; } }', '.ag-mapa-controles')
+
+
+def test_vem_depois_da_base_olha_todas_as_base_e_nao_so_a_primeira():
+    # Achado do CodeRabbit: base → média → base. A última base vence a média na cascata, então reprova (o helper antigo, que
+    # lia só a primeira ocorrência da base, aprovava este caso).
+    assert not _vem_depois_da_base('.ag-mapa-controles { bottom: 1px; } @media (max-width: 48rem) { .ag-mapa-controles { bottom: 0; } } .ag-mapa-controles { bottom: 2px; }', '.ag-mapa-controles')
+    # negativo: sem regra base do seletor, a média sozinha não conta
+    assert not _vem_depois_da_base('@media (max-width: 48rem) { .ag-mapa-controles { bottom: 0; } }', '.ag-mapa-controles')
+    # negativo: a média de outra largura não é a de 48rem
+    assert not _vem_depois_da_base('.ag-mapa-controles { bottom: 1px; } @media (max-width: 64rem) { .ag-mapa-controles { bottom: 0; } }', '.ag-mapa-controles')
+    # seletor que só aparece dentro de outro seletor não é a regra do seletor
+    assert not _vem_depois_da_base('.outro .ag-mapa-controles { bottom: 1px; } @media (max-width: 48rem) { .outro .ag-mapa-controles { bottom: 0; } }', '.ag-mapa-controles')
 
 
 def test_painel_em_tela_estreita_cabe_a_primeira_camada_e_a_atribuicao_sai_dele():

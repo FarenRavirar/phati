@@ -262,9 +262,13 @@ def test_arquivadas_e_segundo_painel_depois_da_arvore(cliente_logado, administra
     assert html.count('<section class="ag-painel">') == 3  # Divisão, ficha e Arquivadas
 
 
-def test_sem_sub_area_arquivada_nao_ha_painel_arquivadas(cliente_logado, cenario):
-    # Negativo: sem nada arquivado dentro da fazenda, o painel não aparece (nem o título nem a lista).
-    html = cliente_logado.get(_fazenda(cenario) + '?aba=divisao').content.decode()
+def test_sem_sub_area_arquivada_nao_ha_painel_arquivadas(cliente_logado, administradora, cenario):
+    # Negativo: sem nada arquivado dentro da fazenda, o painel não aparece (nem o título nem a lista). A administradora vê a
+    # página; sem ela, a ausência valeria por um 403/302 e o teste passaria sem olhar a aba.
+    resposta = cliente_logado.get(_fazenda(cenario) + '?aba=divisao')
+    assert resposta.status_code == 200
+    html = resposta.content.decode()
+    assert '<ul class="ag-arvore">' in html  # a aba Divisão de fato renderizou
     assert '<h2>Arquivadas</h2>' not in html
     assert 'lista-arquivadas' not in html
 

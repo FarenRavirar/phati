@@ -209,3 +209,47 @@ test('trocar o online por outro online para o primeiro', async () => {
   troca.usarOnline(google());
   assert.equal(primeiro.parar.mock.callCount(), 1);
 });
+
+// Achado do CodeRabbit (PR #102, mapa.js): falha no meio do carregamento do online não pode deixar fonte órfã, camada repetida
+// nem o mapa sem fundo de base. O online falho tem uma camada que o motor recusa depois de a primeira entrar.
+test('falha no meio de pôr o online desfaz o carregamento parcial, para o online e volta ao próprio', async () => {
+  const { mapa, troca } = await montar();
+  troca.usarProprio();
+  const falho = { fontes: { 'fundo-online': { type: 'raster' } }, camadas: [{ id: 'fundo-online', type: 'raster', source: 'fundo-online' }, { id: 'fundo-online-recusada', type: 'raster', source: 'fundo-online' }], parar: test.mock.fn() };
+  const addLayer = mapa.addLayer;
+  mapa.addLayer = (camada, antes) => {
+    if (camada.id === 'fundo-online-recusada') throw new Error('motor recusou a camada');
+    return addLayer(camada, antes);
+  };
+  assert.throws(() => troca.usarOnline(falho), /motor recusou a camada/);
+  mapa.addLayer = addLayer;
+  nuncaJuntos(mapa);
+  assert.equal(falho.parar.mock.callCount(), 1);
+  assert.equal(mapa.fontes.has('fundo-online'), false); // sem fonte órfã
+  assert.deepEqual(mapa.ids(), ['fundo-neutro', 'fundo-terra', 'fundo-estrada', 'camada-a-preenchimento', 'camada-ortofoto']);
+  assert.deepEqual(troca.estado(), { ativo: 'proprio', modo: 'automatico' });
+  assert.equal(troca.online(), null);
+  // a nova tentativa entra limpa: sem duplicar camada nem fonte
+  troca.usarOnline(google());
+  nuncaJuntos(mapa);
+  assert.deepEqual(mapa.ids(), ['fundo-neutro', 'fundo-online', 'camada-a-preenchimento', 'camada-ortofoto']);
+  assert.equal(mapa.fontes.has('fundo'), false);
+});
+
+test('falha no meio sem fundo de base deixa o neutro, sem fonte órfã', async () => {
+  const { criarTroca } = await import('./troca-fundo.js');
+  const { mapa } = iniciar();
+  const troca = criarTroca(mapa, { antes: () => 'camada-a-preenchimento' });
+  troca.usarProprio();
+  const falho = { fontes: { 'fundo-online': { type: 'raster' } }, camadas: [{ id: 'fundo-online', type: 'raster', source: 'fundo-online' }, { id: 'fundo-online-recusada', type: 'raster', source: 'fundo-online' }], parar: test.mock.fn() };
+  const addLayer = mapa.addLayer;
+  mapa.addLayer = (camada, antes) => {
+    if (camada.id === 'fundo-online-recusada') throw new Error('motor recusou a camada');
+    return addLayer(camada, antes);
+  };
+  assert.throws(() => troca.usarOnline(falho), /motor recusou a camada/);
+  mapa.addLayer = addLayer;
+  assert.equal(mapa.fontes.has('fundo-online'), false);
+  assert.deepEqual(mapa.ids(), ['fundo-neutro', 'camada-a-preenchimento', 'camada-ortofoto']);
+  assert.deepEqual(troca.estado(), { ativo: 'neutro', modo: 'automatico' });
+});

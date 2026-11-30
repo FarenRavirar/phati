@@ -321,6 +321,12 @@ def test_aba_camadas_so_conta_e_so_lista_a_camada_com_feicao_no_alcance(cliente_
     conceder_direto(conta.pessoa, cenario.cargos_x['usuario'], cenario.t1)
     so_g2 = _camada_na_fazenda(cenario.f1, conta.pessoa, sub_area=cenario.g2)
     da_fazenda = _camada_na_fazenda(cenario.f1, conta.pessoa)
+    # Feição da fazenda inteira (sub_area=None): o helper só cria feição com sub-área, então sem esta a exclusão valeria por nada.
+    Feicao.objects.create(
+        versao=VersaoCamada.objects.get(camada=da_fazenda), empresa=cenario.f1.empresa, fazenda=cenario.f1, sub_area=None, valores={},
+        geometria=GEOSGeometry('POLYGON((-48.40 -10.80,-48.30 -10.80,-48.30 -10.60,-48.40 -10.60,-48.40 -10.80))', srid=4674),
+    )
+    assert Feicao.objects.filter(versao__camada=da_fazenda, sub_area=None).count() == 1  # pré-condição: a exclusão tem o que excluir
     no_t1 = _camada_na_fazenda(cenario.f1, conta.pessoa, sub_area=cenario.t1)
     html = _aba_camadas(cliente_logado, cenario)
     assert no_t1.nome in html

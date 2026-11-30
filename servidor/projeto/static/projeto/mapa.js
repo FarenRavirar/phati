@@ -99,6 +99,8 @@ export const TRACO_POR_GRUPO = {
   Divisão: { preenchimento: '--mapa-talhao-preenchimento', linha: '--mapa-talhao-linha', larguraLinha: 1.5, fator: 0.45 },
   Infraestrutura: { preenchimento: '--mapa-pivo-preenchimento', linha: '--mapa-pivo-linha', larguraLinha: 2, fator: 1 },
 };
+// Próprio da lista, não herdado: `constructor`, `toString` ou `__proto__` vindos do grupo da camada não viram traço.
+export const tracoDoGrupo = (grupo) => (Object.hasOwn(TRACO_POR_GRUPO, grupo) ? TRACO_POR_GRUPO[grupo] : undefined);
 
 // Detalhe do item do painel: "N polígonos" (ou linhas, pontos) e a situação. `vigente` fica de fora, em qualquer caixa (a API manda
 // "Vigente", capitalizada, e o contrato diz "vigente"): não há vigência nesta fase (spec 012, R22, telas.md §4), então a situação não afirma vigência.
@@ -133,7 +135,7 @@ export const ligadasNaOrdem = (ordem, ligadas) => ordem.filter((id) => ligadas.h
 // conteúdo, mas não garante a ordem das chaves). Serve à deduplicação da consulta e a achar a feição inteira na coleção.
 const chaveDaFeicao = (f) => {
   const p = f.properties;
-  const porId = f.id ?? JSON.stringify(Object.keys(p).sort().map((k) => [k, p[k]]));
+  const porId = f.id ?? JSON.stringify(Object.keys(p).sort((a, b) => a.localeCompare(b)).map((k) => [k, p[k]]));
   return `${p.camada_id}\u0000${porId}`;
 };
 
@@ -156,6 +158,12 @@ export function ordenarConsulta(feicoes, ordem) {
 export const LARGURA_DO_PAINEL = 336;
 export function margemDoEnquadramento(largura, altura) {
   return largura > 768 ? { top: 24, right: 24, bottom: 24, left: LARGURA_DO_PAINEL } : { top: 24, right: 24, left: 24, bottom: Math.round(altura * 0.45) + 24 };
+}
+// Margem que a câmera guarda agora: a da folha aberta em tela estreita (75% de baixo, decisão de 2026-11-29: o toque vai para o topo à
+// vista); fora disso, a do layout (o painel de camadas). Fechar a ficha volta a esta. O `fitBounds` só a usa de forma absoluta.
+export function margemDaCamera(largura, altura, fichaAberta) {
+  if (largura > 768 || !fichaAberta) return margemDoEnquadramento(largura, altura);
+  return { top: 24, right: 24, left: 24, bottom: Math.round(altura * 0.75) };
 }
 
 // Caixa [[oeste, sul], [leste, norte]] de todos os vértices, para enquadrar (R6).
@@ -398,6 +406,17 @@ const estreita = () => window.matchMedia('(max-width: 48rem)').matches;
 function mostrarFlutuante(ligado) {
   flutuante().hidden = !ligado;
   atualizarInert();
+  if (!ligado) ajustarMargem();
+}
+// Mapa da tela, para a margem da câmera acompanhar a ficha. Nasce nulo: antes do mapa, não há câmera para ajustar.
+let mapaDaTela = null;
+// Fechar a ficha ou cruzar 48 rem devolve a câmera à margem da tela: só a margem muda (zoom e centro ficam). Sem diferença, não anima:
+// um `easeTo` novo cortaria o enquadramento em curso (Enquadrar) ao ocultar uma camada.
+function ajustarMargem() {
+  if (!mapaDaTela) return;
+  const alvo = margemDaCamera(window.innerWidth, mapaDaTela.getContainer().clientHeight, !flutuante().hidden);
+  const atual = mapaDaTela.getPadding();
+  if (['top', 'right', 'bottom', 'left'].some((lado) => atual[lado] !== alvo[lado])) mapaDaTela.easeTo({ padding: alvo });
 }
 // Recalcula o `inert` pela visibilidade atual da ficha e pela largura: a mudança de tamanho com a ficha aberta também conta.
 function atualizarInert() {
@@ -541,6 +560,7 @@ let limitesDaFazenda = null; // caixa das camadas carregadas: "Enquadrar a fazen
 
 // Zoom, enquadrar, coordenadas e fechar a ficha (R22): as coordenadas começam no centro e seguem o ponteiro; sem camada, enquadrar não faz nada.
 function ligarControlesDoMapa(mapa) {
+  mapaDaTela = mapa;
   const coordenadas = document.querySelector('[data-coordenadas]');
   const escrever = (lngLat) => { coordenadas.textContent = `${formatarCoordenada(lngLat.lat)}, ${formatarCoordenada(lngLat.lng)}`; };
   escrever(mapa.getCenter());
@@ -548,12 +568,13 @@ function ligarControlesDoMapa(mapa) {
   document.querySelector('[data-zoom="mais"]').addEventListener('click', () => mapa.zoomIn());
   document.querySelector('[data-zoom="menos"]').addEventListener('click', () => mapa.zoomOut());
   document.querySelector('[data-zoom="enquadrar"]').addEventListener('click', () => {
-    if (limitesDaFazenda) mapa.fitBounds(limitesDaFazenda, { padding: margemDoEnquadramento(window.innerWidth, mapa.getContainer().clientHeight) });
+    // Absoluta: a câmera já guarda a margem atual, e a relativa somaria as duas (medido: a fazenda ficava sob a folha).
+    if (limitesDaFazenda) mapa.fitBounds(limitesDaFazenda, { padding: margemDaCamera(window.innerWidth, mapa.getContainer().clientHeight, !flutuante().hidden), absolutePadding: true });
   });
   document.querySelector('[data-fechar-ficha]').addEventListener('click', () => mostrarFlutuante(false));
   // Esc fecha a folha abaixo de 48 rem (telas.md §4, linha 140); acima, a ficha só fecha pelo botão, como antes.
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !flutuante().hidden && estreita()) mostrarFlutuante(false); });
-  window.matchMedia('(max-width: 48rem)').addEventListener('change', atualizarInert);
+  window.matchMedia('(max-width: 48rem)').addEventListener('change', () => { atualizarInert(); ajustarMargem(); });
 }
 
 // Recolher o painel: o botão "Recolher camadas" (nasce oculto) esconde o painel e o "Camadas" o devolve.
@@ -597,7 +618,7 @@ function ligarCamadas(mapa, alvo, colecao, imagem) {
       return valor;
     };
     const corResolvida = resolver(c.cor);
-    const traco = TRACO_POR_GRUPO[c.grupo];
+    const traco = tracoDoGrupo(c.grupo);
     const detalhe = detalheDaCamada(colecao.features.filter((f) => f.properties.camada_id === c.id));
     const visual = traco
       ? { preenchimento: resolver(traco.preenchimento), linha: resolver(traco.linha), larguraLinha: traco.larguraLinha, fator: traco.fator }
@@ -616,7 +637,7 @@ function ligarCamadas(mapa, alvo, colecao, imagem) {
   }
   desenharCamadas(mapa, colecao, estado, imagem);
   limitesDaFazenda = limitesDaColecao(colecao);
-  if (!recentralizado) mapa.fitBounds(limitesDaFazenda, { padding: margemDoEnquadramento(window.innerWidth, alvo.clientHeight), duration: 0 });
+  if (!recentralizado) mapa.fitBounds(limitesDaFazenda, { padding: margemDaCamera(window.innerWidth, alvo.clientHeight, false), absolutePadding: true, duration: 0 });
   const atualizarPainel = montarPainelDeCamadas(estado, (mudanca) => {
     aplicar(mapa, estado, mudanca);
     if (mudanca.tipo === 'ligar' && mudanca.id === ID_ORTOFOTO) mostrarAtribuicaoDaOrtofoto(alvo, imagem, mudanca.ligada);
@@ -640,8 +661,8 @@ function ligarCamadas(mapa, alvo, colecao, imagem) {
     const selecionar = (consultada) => marcarSelecao(mapa, consultada && feicaoDaColecao(colecao, consultada));
     mostrarConsulta(consultadas, e.lngLat, selecionar);
     selecionar(consultadas[0]);
-    // Abaixo de 48 rem a folha cobre a metade de baixo: o toque vai para o centro do topo à vista (25% da altura, decisão de 2026-11-29).
-    if (estreita()) mapa.easeTo({ center: e.lngLat, padding: { bottom: Math.round(mapa.getContainer().clientHeight * 0.75) } });
+    // Abaixo de 48 rem a folha cobre a metade de baixo: o toque vai para o centro da faixa visível do topo (0 a 25% da altura; padding de baixo de 75% põe o centro em 12,5%, decisão de 2026-11-29).
+    if (estreita()) mapa.easeTo({ center: e.lngLat, padding: margemDaCamera(window.innerWidth, mapa.getContainer().clientHeight, !flutuante().hidden) });
   });
   alvo.dataset.mapaCamadas = String(lista.length);
 }
