@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
 from django.test import Client
 from django.utils import timezone
 
@@ -501,3 +502,133 @@ def test_camada_sem_feicao_no_alcance_e_404_igual_a_inexistente_e_a_alcancada_se
     assert de_fora.status_code == inexistente.status_code == 404  # negativo: a camada da G2 não existe para quem só vê o G1
     assert de_fora.json() == inexistente.json() == NAO_ENCONTRADO
     assert _ler(so_g1, f'camadas/{camada_do_g1.publico_id}/versoes/1/feicoes').status_code == 200  # positivo: tem feição no G1
+
+
+# --- campos novos do envio (spec 012 T7.0, R24, Q22): opcionais, sem quebra da API Android -----------------------------
+
+def _subir_com_campos(pessoa, fazenda_id, dados, nome='camada.geojson', **campos):
+    arquivo = SimpleUploadedFile(nome, dados, content_type='application/geo+json')
+    return Client().post(f'/api/v1/fazendas/{fazenda_id}/envios', data={'arquivo': arquivo, **campos}, headers=_cabecalho(pessoa))
+
+
+def test_envio_so_com_arquivo_segue_201_e_os_campos_novos_ficam_nulos(camadas, mundo):
+    resposta = _subir(mundo.operador, mundo.f1.pk, _pontos(), nome='antigo.geojson')
+    assert resposta.status_code == 201
+    envio = EnvioCamada.objects.get(publico_id=resposta.json()['envio_id'])
+    assert (envio.nome_original, envio.nome_camada, envio.tipo) == ('antigo.geojson', None, None)
+
+
+def test_envio_com_nome_da_camada_e_tipo_grava_os_campos(camadas, mundo):
+    resposta = _subir_com_campos(mundo.operador, mundo.f1.pk, _pontos(), nome='divisao.geojson',
+                                 nome_camada='APP 2026', tipo='Infraestrutura')
+    assert resposta.status_code == 201, resposta.content
+    envio = EnvioCamada.objects.get(publico_id=resposta.json()['envio_id'])
+    assert (envio.nome_original, envio.nome_camada, envio.tipo) == ('divisao.geojson', 'APP 2026', 'Infraestrutura')
+
+
+def test_tipo_fora_da_lista_e_recusado_pela_api_sem_arquivo_nem_linha(camadas, mundo):
+    antes = EnvioCamada.objects.count()
+    resposta = _subir_com_campos(mundo.operador, mundo.f1.pk, _pontos(), tipo='Solo')
+    assert resposta.status_code == 422
+    assert resposta.json() == {'detalhe': 'recusado', 'erros': ['tipo inválido']}
+    assert EnvioCamada.objects.count() == antes
+    assert list(camadas.iterdir()) == []
+
+
+def test_nome_hostil_no_upload_e_sanitizado_antes_de_gravar(camadas, mundo):
+    resposta = _subir(mundo.operador, mundo.f1.pk, _pontos(), nome='../../<script>x.geojson')
+    assert resposta.status_code == 201
+    envio = EnvioCamada.objects.get(publico_id=resposta.json()['envio_id'])
+    assert envio.nome_original == 'scriptx.geojson'
+
+
+def test_envio_sem_permissao_nao_aceita_os_campos_novos(camadas, mundo):
+    resposta = _subir_com_campos(mundo.sem_permissao, mundo.f1.pk, _pontos(), nome_camada='APP 2026')
+    assert resposta.status_code == 404  # `_fazenda_visivel`: sem permissão, a mesma resposta de inexistente (R11)
+    assert resposta.json() == NAO_ENCONTRADO
+    assert not EnvioCamada.objects.filter(nome_camada='APP 2026').exists()
+
+
+# --- prévia com área, colunas preenchidas e nomes do envio (spec 012 T7.1, R24) ----------------------------------------
+
+
+def _poligono(valor=0, obs=''):
+    """Quadrado sintético de ~0,01° × 0,01° (~1,2 km²) em SRID 4674, como o da publicação."""
+    return {'type': 'Feature', 'properties': {'valor': valor, 'obs': obs},
+            'geometry': {'type': 'Polygon', 'coordinates': [[[-48.30, -10.70], [-48.29, -10.70], [-48.29, -10.69],
+                                                             [-48.30, -10.69], [-48.30, -10.70]]]}}
+
+
+def _linha():
+    return {'type': 'Feature', 'properties': {'valor': 1, 'obs': 'linha'},
+            'geometry': {'type': 'LineString', 'coordinates': [[-48.30, -10.70], [-48.29, -10.69]]}}
+
+
+def _area_do_banco_wkt():
+    """Área do quadrado pelo mesmo método (ST_Area sobre geography), numa consulta independente do código."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT ST_Area(ST_GeomFromText('POLYGON((-48.30 -10.70,-48.29 -10.70,-48.29 -10.69,-48.30 -10.69,"
+                       "-48.30 -10.70))', 4674)::geography)")
+        return float(cursor.fetchone()[0])
+
+
+def test_previa_feliz_traz_area_colunas_detalhadas_e_nomes_do_envio(camadas, mundo):
+    dados = geojson([_poligono(valor=0, obs=''), _poligono(valor=5, obs='sintetico')])
+    envio = _subir_com_campos(mundo.operador, mundo.f1.pk, dados, nome_camada='APP 2026', tipo='Ambiental')
+    assert envio.status_code == 201, envio.content
+    resposta = _ler(mundo.operador, f'envios/{envio.json()["envio_id"]}')
+    assert resposta.status_code == 200
+    corpo = resposta.json()
+    assert corpo['colunas'] == ['valor', 'obs']  # o campo antigo segue igual
+    assert corpo['tipo'] == 'poligono'  # `tipo` da prévia é a família da geometria: não foi trocado pelo tipo da camada
+    assert corpo['area_somada_m2'] == pytest.approx(2 * _area_do_banco_wkt(), rel=1e-9)
+    assert corpo['colunas_detalhe'] == [
+        {'nome': 'valor', 'tipo': 'numero', 'preenchidas': 2},  # 0 conta como preenchido
+        {'nome': 'obs', 'tipo': 'texto', 'preenchidas': 1},  # '' não conta
+    ]
+    assert corpo['nome_original'] == 'camada.geojson'
+    assert corpo['nome_camada'] == 'APP 2026'
+    assert corpo['tipo_camada'] == 'Ambiental'
+
+
+def test_previa_de_ponto_e_de_linha_responde_area_ausente_e_nao_zero(camadas, mundo):
+    for dados in (_pontos(), geojson([_linha()])):
+        envio_id = _envio_do_operador(mundo, dados)
+        corpo = _ler(mundo.operador, f'envios/{envio_id}').json()
+        assert corpo['area_somada_m2'] is None
+        assert corpo['tipo'] in ('ponto', 'linha')
+
+
+def test_mistura_de_poligono_e_linha_e_recusada_na_criacao_do_envio(camadas, mundo):
+    envio = _subir(mundo.operador, mundo.f1.pk, geojson([_poligono(), _linha()]))
+    assert envio.status_code == 422
+    assert any('tipo misturado na mesma camada' in erro for erro in envio.json()['erros'])
+    assert EnvioCamada.objects.count() == 0  # recusa sem linha de envio (R13)
+
+
+def test_coluna_vazia_e_coluna_com_zero_na_previa(camadas, mundo):
+    dados = geojson([
+        {'type': 'Feature', 'properties': {'valor': 0, 'vazia': '  '}, 'geometry': {'type': 'Point', 'coordinates': [-48.3, -10.7]}},
+        {'type': 'Feature', 'properties': {'valor': None, 'vazia': None}, 'geometry': {'type': 'Point', 'coordinates': [-48.29, -10.69]}},
+    ])
+    corpo = _ler(mundo.operador, f'envios/{_envio_do_operador(mundo, dados)}').json()
+    assert corpo['colunas_detalhe'] == [
+        {'nome': 'valor', 'tipo': 'numero', 'preenchidas': 1},
+        {'nome': 'vazia', 'tipo': None, 'preenchidas': 0},
+    ]
+
+
+def test_envio_antigo_sem_os_campos_novos_responde_nulos(camadas, mundo):
+    envio_id = _envio_do_operador(mundo)
+    EnvioCamada.objects.filter(publico_id=envio_id).update(nome_original=None, nome_camada=None, tipo=None)
+    corpo = _ler(mundo.operador, f'envios/{envio_id}').json()
+    assert (corpo['nome_original'], corpo['nome_camada'], corpo['tipo_camada']) == (None, None, None)
+
+
+def test_acesso_negado_por_url_nao_mostra_previa_nem_area(camadas, mundo):
+    envio_id = _envio_do_operador(mundo, geojson([_poligono()]))
+    for pessoa in (mundo.intrusa, mundo.sem_permissao):
+        resposta = _ler(pessoa, f'envios/{envio_id}')
+        assert resposta.status_code == 404
+        assert resposta.json() == NAO_ENCONTRADO
+        assert 'area_somada_m2' not in resposta.json()

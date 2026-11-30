@@ -10,6 +10,8 @@ from django.db import models
 from django.db.models import Q
 
 ESTADO_EM_ANALISE = 'em_analise'
+# Tipo do envio (spec 012 Q22): preenche o tema na publicação. Molde de `NIVEL_DA_BASE` (permissao/models.py).
+TIPOS_DA_CAMADA = ('Divisão', 'Ambiental', 'Infraestrutura')
 SRID_GUARDA = 4674  # SIRGAS 2000 geográfico (D114 / plan §Propostas)
 EMPRESA = 'territorio.Empresa'
 FAZENDA = 'territorio.Fazenda'
@@ -160,6 +162,10 @@ class EnvioCamada(models.Model):
     hash_original = models.CharField(max_length=64)  # sha256 do original em CAMADAS_DIR (R15): a confirmação confere sem reler o envio
     expira_em = models.DateTimeField()
     criado_em = models.DateTimeField(auto_now_add=True)
+    # Spec 012 R24/Q22, nulos: envio antigo (anterior à migração 0002) fica sem estes campos e a tela mostra "Sem informação".
+    nome_original = models.CharField(max_length=255, null=True)  # nome do arquivo sanitizado por `envios.criar_envio`
+    nome_camada = models.CharField(max_length=200, null=True)
+    tipo = models.CharField(max_length=20, null=True, choices=[(tipo, tipo) for tipo in TIPOS_DA_CAMADA])
     criado_por_id: int
     empresa_id: int
     fazenda_id: int
@@ -168,4 +174,10 @@ class EnvioCamada(models.Model):
         db_table = 'catalogo_envio_camada'
         constraints = [
             models.CheckConstraint(condition=Q(hash_original__regex=r'^[0-9a-f]{64}$'), name='envio_camada_hash_valido'),
+            # Vazio vira NULL, nunca string vazia nem só espaço (mesmo critério de `versao_camada_origem_nao_vazia`).
+            models.CheckConstraint(condition=Q(nome_original__isnull=True) | Q(nome_original__regex=r'[^[:space:]]'),
+                                   name='envio_camada_nome_original_nao_vazio'),
+            models.CheckConstraint(condition=Q(nome_camada__isnull=True) | Q(nome_camada__regex=r'[^[:space:]]'),
+                                   name='envio_camada_nome_camada_nao_vazio'),
+            models.CheckConstraint(condition=Q(tipo__isnull=True) | Q(tipo__in=list(TIPOS_DA_CAMADA)), name='envio_camada_tipo_valido'),
         ]

@@ -78,7 +78,8 @@ def _envio_vencido(administrador, fazenda):
     conteudo = json.dumps({'type': 'FeatureCollection', 'features': [
         {'type': 'Feature', 'properties': {'valor': 1}, 'geometry': {'type': 'Point', 'coordinates': [-48.3, -10.7]}},
     ]}).encode()
-    envio = criar_envio(administrador, fazenda, conteudo)
+    envio = criar_envio(administrador, fazenda, conteudo, nome_original='camada_vencida_sintetica.geojson',
+                        nome_camada='Camada vencida sintética', tipo='Divisão')
     EnvioCamada.objects.filter(pk=envio.pk).update(expira_em=timezone.now() - timedelta(minutes=1))
     return str(envio.publico_id)
 

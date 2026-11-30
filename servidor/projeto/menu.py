@@ -4,8 +4,10 @@ Esconder o item não protege a rota: ela responde 404 ou 403 a quem não pode (R
 da view dele (`alcance_na_empresa`, `age_na_plataforma_ou_em_empresa`, `permissoes_efetivas`). A 003 acrescenta itens a `ITENS`.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
+from catalogo.pendencias import pendencias_da_pessoa
 from permissao.pode import administrador_da_empresa, age_em_algum_escopo, age_na_plataforma_ou_em_empresa, escopos_da_acao, permissoes_efetivas
 from permissao.uso import usos_da_pessoa
 from projeto.escopo import alcance_na_empresa
@@ -31,12 +33,23 @@ class ItemDoMenu:
     em_empresa: bool = False
     # 'alcance': alguma ação no alcance da empresa, como a tela de pessoas; 'inteira': só com a empresa inteira, como cargos (003 R18).
     na_empresa: str = ''
-    contador: int = 0  # zero não aparece (telas.md §0); nenhum item tem fonte de contagem nesta fase
+    contador: int = 0  # zero não aparece (telas.md §0); preenchido por `contagem` nos itens que têm uma
+    # 'em_algum_escopo': a ação vale em alguma fazenda, sub-área ou empresa (não só na plataforma), como o envio de camada.
+    em_algum_escopo: bool = False
+    contagem: Callable[[object], int] | None = None  # quantidade de `pessoa` para o contador; sem ela, o item não tem contador
+
+
+def _pendentes(pessoa):
+    return len(pendencias_da_pessoa(pessoa))
 
 
 ITENS = (
     ItemDoMenu('Início', '/', icone='house'),
     ItemDoMenu('Fazendas', '/empresas/', icone='map', prefixos=('/empresa/', '/fazendas/')),
+    ItemDoMenu(
+        'Camadas', '/camadas/', icone='layers', acoes=('publicar_camada',), em_algum_escopo=True, contagem=_pendentes,
+        prefixos=('/camadas/',),  # envios não publicados que a pessoa pode publicar (012 R25, Q11); o contador é a quantidade
+    ),
     ItemDoMenu(
         'Pessoas', CAMINHO_PESSOAS, icone='users', grupo=GRUPO_GESTAO, acoes=ACOES_DE_PESSOAS, na_empresa='alcance',
         prefixos=(CAMINHO_PESSOAS, '/empresa/{empresa_id}/pessoa/', '/empresa/{empresa_id}/titularidade'),
@@ -132,7 +145,7 @@ def itens_do_menu(pessoa, escopo=None, caminho=None, empresa=None):
     efetivas = permissoes_efetivas(pessoa, escopo)
     visiveis = [_no_escopo(item, empresa) for item in ITENS if _visivel(item, pessoa, efetivas, empresa)]
     atuais = _atuais(visiveis, caminho)
-    return [replace(item, atual=atuais.get(item.nome, '')) for item in visiveis]
+    return [replace(item, atual=atuais.get(item.nome, ''), contador=item.contagem(pessoa) if item.contagem else 0) for item in visiveis]
 
 
 def trilha_da(itens, empresa=None, fazenda=None, sub_area=None, etapa=''):
@@ -177,6 +190,8 @@ def _atuais(itens, caminho):
 def _visivel(item, pessoa, efetivas, empresa):
     if item.na_empresa:
         return empresa is not None and alcance_na_empresa(pessoa, empresa, item.acoes, inteira=item.na_empresa == 'inteira')
+    if item.em_algum_escopo:
+        return age_em_algum_escopo(pessoa, *item.acoes)
     if not item.acoes:
         return True
     if item.em_empresa:

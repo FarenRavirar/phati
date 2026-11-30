@@ -90,6 +90,8 @@ def test_pagina_de_terceiro_declara_a_acao_do_catalogo_e_as_da_pessoa_declaram_a
         'auditoria': 'ver_auditoria',
         # Telas de camadas (008 T4.1): envio, prévia e publicação, as ações que a API exige para as mesmas operações.
         'camadas_novo': 'publicar_camada', 'camadas_previa': 'publicar_camada', 'camadas_confirmacao': 'publicar_camada',
+        # Lista de camadas aguardando publicação (012 R25): a ação da lista e do contador do menu.
+        'camadas_pendencias': 'publicar_camada',
     }
     assert {nome: getattr(por_nome[nome], 'acao_exigida') for nome in esperadas} == esperadas
 

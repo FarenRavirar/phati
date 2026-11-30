@@ -53,7 +53,8 @@ def fazendas_autorizadas(pessoa, pk=None, empresa_id=None, arquivadas: bool | No
     # Avaliada dentro de `com_permissao`: o papel `app` não vê fazenda sem as variáveis, e a lista preguiçosa
     # só consultaria o banco depois de o bloco terminar.
     with com_permissao(pessoa, 'ver'):
-        return list(_consulta_fazendas(escopos, pk, empresa_id, arquivadas).order_by('nome', 'pk'))
+        # `select_related('empresa')`: quem decide arquivamento por fazenda (pendências, 012 T7.2) lê a empresa sem consulta por linha.
+        return list(_consulta_fazendas(escopos, pk, empresa_id, arquivadas).select_related('empresa').order_by('nome', 'pk'))
 
 
 def empresas_autorizadas(pessoa, pk=None, arquivadas: bool | None = False):

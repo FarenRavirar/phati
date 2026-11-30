@@ -17,7 +17,7 @@ def _nomes(pessoa, empresa=None):
 def test_administrador_da_empresa_ve_pessoas_e_cargos_na_ordem_da_gestao(cenario, fabrica_pessoa, conceder_direto):
     pessoa = fabrica_pessoa('Pessoa')
     conceder_direto(pessoa, cenario.cargos_x['administrador'], cenario.x)
-    assert _nomes(pessoa, cenario.x) == ['Início', 'Fazendas', 'Pessoas', 'Cargos', 'Auditoria']
+    assert _nomes(pessoa, cenario.x) == ['Início', 'Fazendas', 'Camadas', 'Pessoas', 'Cargos', 'Auditoria']  # 012 R25: o Administrador publica camadas
 
 
 def test_administrador_so_de_fazenda_ve_pessoas_mas_nao_cargos(cenario, fabrica_pessoa, conceder_direto):
@@ -40,7 +40,7 @@ def test_sem_empresa_escolhida_nao_ha_pessoas_nem_cargos(cenario, fabrica_pessoa
     pessoa = fabrica_pessoa('Pessoa')
     conceder_direto(pessoa, cenario.cargos_x['administrador'], cenario.x)
     conceder_direto(pessoa, cenario.cargos_y['usuario'], cenario.y)
-    assert _nomes(pessoa) == ['Início', 'Fazendas', 'Auditoria']  # Auditoria é da empresa, não da escolha: aparece sem empresa
+    assert _nomes(pessoa) == ['Início', 'Fazendas', 'Camadas', 'Auditoria']  # Auditoria e Camadas são da empresa, não da escolha: aparecem sem empresa
 
 
 def test_empresa_sem_acesso_nao_abre_pessoas_nem_cargos(cenario, fabrica_pessoa, conceder_direto):

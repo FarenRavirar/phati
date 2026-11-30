@@ -837,3 +837,42 @@ def test_interseccao_positiva_abaixo_de_um_por_cento_entra_na_revisao_como_fora_
     assert [item['motivo'] for item in previa['revisao']] == ['abaixo_do_limiar']
     assert previa['revisao'][0]['sugerido'] is None
     assert previa['nos_sugeridos'] == [None]
+
+
+# --- colunas da prévia (spec 012 T7.1, R24): preenchida, tipo derivado e quantidade ------------------------------------------
+
+@pytest.mark.parametrize('valor', [0, 0.0, False, 'x', ' x '])
+def test_valor_preenchido_inclui_zero_e_falso(valor):
+    assert publicacao._preenchida(valor) is True
+
+
+@pytest.mark.parametrize('valor', [None, '', '   ', '\t'])
+def test_ausente_vazio_ou_so_espaco_nao_conta_como_preenchido(valor):
+    assert publicacao._preenchida(valor) is False
+
+
+@pytest.mark.parametrize(('valores', 'tipo'), [
+    ([1, 2.5, None], 'numero'),
+    ([0, 0], 'numero'),  # zero é número preenchido (ausente ≠ zero)
+    ([True, None, False], 'booleano'),
+    (['a', '', None], 'texto'),
+    ([1, 'a'], 'texto'),  # mistura: texto
+    ([True, 1], 'texto'),  # bool não é número: mistura vira texto
+    ([None, '', '  '], None),  # coluna vazia: sem tipo, não é texto
+    ([], None),
+])
+def test_tipo_da_coluna_vem_dos_valores_preenchidos(valores, tipo):
+    assert publicacao._tipo_da_coluna(valores) == tipo
+
+
+def test_colunas_detalhe_conta_preenchidas_e_mantem_a_ordem_do_arquivo():
+    previa = SimpleNamespace(campos=('valor', 'obs', 'vazia'), feicoes=[
+        SimpleNamespace(valores={'valor': 0, 'obs': 'sintetico', 'vazia': ''}),
+        SimpleNamespace(valores={'valor': None, 'obs': '  ', 'vazia': None}),
+        SimpleNamespace(valores={'valor': 3, 'obs': None, 'vazia': ' '}),
+    ])
+    assert publicacao._colunas_detalhe(previa) == [
+        {'nome': 'valor', 'tipo': 'numero', 'preenchidas': 2},
+        {'nome': 'obs', 'tipo': 'texto', 'preenchidas': 1},
+        {'nome': 'vazia', 'tipo': None, 'preenchidas': 0},
+    ]

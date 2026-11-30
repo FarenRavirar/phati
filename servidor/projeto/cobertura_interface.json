@@ -90,6 +90,8 @@
     "territorio.exportacao.csv_das_fazendas": "Sem tela: texto do CSV de fazendas (Excel pt-BR, BOM, Sem dados) — 012 R30 (rota GET /fazendas.csv)",
     "territorio.exportacao.registrar_exportacao": "Sem tela: um evento de auditoria por empresa exportada, sem a busca — 012 R30 (rota GET /fazendas.csv)",
     "territorio.listagem.area_da_fazenda": "Área (ha) da linha de Fazendas (012 R20, R7): sempre None até a vigência, nunca 0; sem rota própria",
+    "catalogo.pendencias.fazendas_que_publicam": "Lista de camadas aguardando publicação e contador do menu Camadas — 012 R25, Q11 (tela /camadas/, `projeto/camadas_paginas.py`)",
+    "catalogo.pendencias.pendencias_da_pessoa": "Lista de camadas aguardando publicação e contador do menu Camadas — 012 R25, Q11 (tela /camadas/; o sino de 012 R32 usa a mesma função)",
     "territorio.listagem.camadas_no_alcance": "Contador Camadas das abas da página da fazenda — 012 R21; conta `catalogo.alcance.camadas_visiveis`, a mesma regra da API e da tabela; sem rota própria",
     "territorio.listagem.versoes_da_fazenda": "Tabela Camadas da aba da fazenda (Camada, Versão, Feições, Situação, Enviada em, Por) — 012 R23; só as camadas visíveis e as feições lidas; sem rota própria",
     "territorio.listagem.linha_da_fazenda": "Cabeçalho da página da fazenda (nome, município, área, atualizado) — 012 R21; sem rota própria",

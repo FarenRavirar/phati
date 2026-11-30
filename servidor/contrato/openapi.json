@@ -2085,12 +2085,34 @@
                     "format": "binary",
                     "title": "Arquivo",
                     "type": "string"
+                  },
+                  "nome_camada": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Nome Camada"
+                  },
+                  "tipo": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Tipo"
                   }
                 },
                 "required": [
                   "arquivo"
                 ],
-                "title": "FileParams",
+                "title": "MultiPartBodyParams",
                 "type": "object"
               }
             }

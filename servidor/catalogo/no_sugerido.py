@@ -102,6 +102,22 @@ TIPOS_DE_PONTO = frozenset({'Point', 'MultiPoint'})
 TIPOS_DE_LINHA = frozenset({'LineString', 'MultiLineString'})
 
 
+# Área somada da prévia (R24): o mesmo `ST_Area` sobre geography de `_SQL_TOTAL_AREA`, numa consulta só para a lista inteira.
+_SQL_AREA_SOMADA = ('SELECT COALESCE(SUM(ST_Area(feicao.f::geography)), 0) FROM unnest(%s::text[]) AS t(ewkt) '
+                    'CROSS JOIN LATERAL (SELECT ST_GeomFromEWKT(t.ewkt) AS f) AS feicao')
+
+
+def area_somada(geometrias):
+    """Área somada, em m², só das feições de polígono. Ponto e linha não entram. Sem polígono devolve None: a área é
+    ausente, nunca zero (R24, ausente ≠ zero)."""
+    ewkts = [geometria.ewkt for geometria in geometrias if geometria.geom_type in ('Polygon', 'MultiPolygon')]
+    if not ewkts:
+        return None
+    with connection.cursor() as cursor:
+        cursor.execute(_SQL_AREA_SOMADA, [ewkts])
+        return float(cursor.fetchone()[0])
+
+
 def _total(cursor, ewkt, tipo):
     """Medida total da feição (área, comprimento ou quantidade de componentes). 0 para tipo sem medida (coleção mista)."""
     consulta = _TOTAL_POR_TIPO.get(tipo)

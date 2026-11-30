@@ -62,7 +62,7 @@ class PreviaCompleta:
     atributos: tuple
 
 
-def _texto(bruto, campo, limite, erros, obrigatorio):
+def validar_texto(bruto, campo, limite, erros, obrigatorio):
     valor = bruto.get(campo)
     if valor is None or (isinstance(valor, str) and not valor.strip()):
         if obrigatorio:
@@ -97,8 +97,8 @@ def validar_metadados(bruto):
     desconhecidos = set(bruto) - set(OBRIGATORIOS) - set(OPCIONAIS)
     if desconhecidos:
         erros.append('metadado desconhecido: ' + ', '.join(sorted(str(c) for c in desconhecidos)))
-    obrigatorios = {campo: _texto(bruto, campo, LIMITE_NOME if campo in ('nome', 'tema') else LIMITE_TEXTO, erros, True) for campo in OBRIGATORIOS}
-    opcionais = {campo: _texto(bruto, campo, LIMITE_TEXTO, erros, False) for campo in OPCIONAIS}
+    obrigatorios = {campo: validar_texto(bruto, campo, LIMITE_NOME if campo in ('nome', 'tema') else LIMITE_TEXTO, erros, True) for campo in OBRIGATORIOS}
+    opcionais = {campo: validar_texto(bruto, campo, LIMITE_TEXTO, erros, False) for campo in OPCIONAIS}
     for campo in DATAS:
         texto = opcionais[campo]
         if texto is None:

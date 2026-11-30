@@ -34,8 +34,8 @@ def test_pessoa_sem_concessao_ve_so_inicio_e_fazendas(cenario, fabrica_pessoa):
 def test_ninguem_ve_a_ponte_de_gestao(cenario, fabrica_pessoa, conceder_direto, plataforma):
     # R24: o item sai do menu de todos os papéis; o painel é endereço, não link.
     administrador = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
-    assert _nomes(administrador, cenario.x) == ['Início', 'Fazendas', 'Auditoria']  # 005 R6: o Administrador de empresa lê a auditoria
-    assert _nomes(plataforma) == ['Início', 'Fazendas', 'Auditoria', 'Uso do Google']  # 004b R13: só a plataforma vê o monitor; telas.md §0 põe Auditoria antes
+    assert _nomes(administrador, cenario.x) == ['Início', 'Fazendas', 'Camadas', 'Auditoria']  # 005 R6: o Administrador de empresa lê a auditoria; 012 R25: e publica camadas
+    assert _nomes(plataforma) == ['Início', 'Fazendas', 'Camadas', 'Auditoria', 'Uso do Google']  # 004b R13: só a plataforma vê o monitor; telas.md §0 põe Auditoria antes
 
 
 @pytest.mark.parametrize('base', ['curador', 'tecnico', 'usuario'])
@@ -138,3 +138,51 @@ def test_atalho_nao_lista_empresa_arquivada(cenario, fabrica_pessoa, conceder_di
     pessoa = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
     arquivar(pessoa, cenario.x, efeitos_do_arquivamento(cenario.x))
     assert atalhos_do_inicio(pessoa) == []
+
+
+# --- item Camadas com contador (012 T7.2; R25, Q11) ---
+
+
+def _publicador(fabrica_pessoa, conceder_direto, cenario, escopo):
+    from permissao.models import Cargo, CargoPermissao
+
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Publicador de menu', base='curador')
+    CargoPermissao.objects.bulk_create(CargoPermissao(cargo=cargo, permissao_id=acao) for acao in ('ver', 'publicar_camada'))
+    return _com(fabrica_pessoa, conceder_direto, cargo, escopo)
+
+
+def _item_camadas(pessoa, escopo=None):
+    return next((item for item in itens_do_menu(pessoa, escopo) if item.nome == 'Camadas'), None)
+
+
+def test_camadas_aparece_depois_de_fazendas_com_o_contador_de_envios_pendentes(cenario, fabrica_pessoa, conceder_direto):
+    from catalogo.models import EnvioCamada
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    pessoa = _publicador(fabrica_pessoa, conceder_direto, cenario, cenario.f1)
+    EnvioCamada.objects.create(criado_por=pessoa, empresa=cenario.x, fazenda=cenario.f1, arquivo_temporario='menu-sintetico.bin',
+                               hash_original='0' * 64, expira_em=timezone.now() + timedelta(hours=1))
+    assert _nomes(pessoa) == ['Início', 'Fazendas', 'Camadas']
+    item = _item_camadas(pessoa)
+    assert item is not None
+    assert (item.caminho, item.icone, item.contador) == ('/camadas/', 'layers', 1)
+
+
+def test_camadas_com_so_sub_area_aparece_com_contador_zero(cenario, fabrica_pessoa, conceder_direto):
+    pessoa = _publicador(fabrica_pessoa, conceder_direto, cenario, cenario.g1)
+    item = _item_camadas(pessoa)
+    assert item is not None and item.contador == 0  # zero não aparece no HTML (telas.md §0)
+
+
+def test_quem_nao_publica_nao_ve_o_item_nem_conta_pendencias(cenario, fabrica_pessoa, conceder_direto, monkeypatch):
+    from projeto import menu as modulo
+
+    def proibida(pessoa):
+        raise AssertionError('a contagem não pode rodar para quem não vê o item')
+
+    monkeypatch.setattr(modulo, 'pendencias_da_pessoa', proibida)
+    assert 'Camadas' not in _nomes(fabrica_pessoa('Sem acesso'))
+    pessoa = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['usuario'], cenario.f1)
+    assert 'Camadas' not in _nomes(pessoa)

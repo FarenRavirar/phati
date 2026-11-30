@@ -2,17 +2,26 @@
 {% load static %}
 {% block titulo %}Enviar camada{% endblock %}
 {% block conteudo %}
-{% include "componentes/cabecalho_pagina.html" with titulo="Enviar camada" subtitulo="Envie um arquivo de camada vetorial da fazenda. Ele fica em análise: a prévia mostra o que foi lido antes de qualquer publicação." %}
-<section data-camadas="envio" data-api-criar="{{ urls.api_criar }}" data-url-previa="{{ urls.previa }}" aria-labelledby="titulo-envio">
+<noscript>{% include "componentes/aviso.html" with tipo="aviso" texto="Esta tela precisa de JavaScript para enviar e publicar camadas. Ative o JavaScript e recarregue a página." only %}</noscript>
+{% include "componentes/cabecalho_pagina.html" with titulo="Enviar camada" subtitulo="O arquivo fica em análise. Nada é publicado antes da sua confirmação." %}
+<section class="camadas-etapa" data-camadas="envio" data-api-criar="{{ urls.api_criar }}" data-url-previa="{{ urls.previa }}" data-aceita="{{ aceita }}" data-limite-bytes="{{ limite_bytes }}" aria-labelledby="titulo-envio">
+<div class="camadas-etapas">{% include "componentes/etapas.html" with etapas=etapas atual=atual only %}</div>
 <form id="formulario-envio" method="post" enctype="multipart/form-data" novalidate>
 {% csrf_token %}
-<div class="ag-campo">
-<label class="ag-rotulo" for="campo_arquivo">Arquivo</label>
-<input class="ag-controle" id="campo_arquivo" name="arquivo" type="file" accept=".zip,.kml,.kmz,.geojson,.json" required aria-describedby="ajuda-arquivo">
-<p class="ag-ajuda" id="ajuda-arquivo">Shapefile compactado em .zip (com o arquivo de projeção), KML, KMZ ou GeoJSON.</p>
+<div class="camadas-campos">
+{% include "componentes/campo.html" with id="campo_nome_camada" nome="nome_camada" rotulo="Nome da camada" placeholder="Ex.: APP 2026" only %}
+{% include "componentes/campo.html" with id="campo_tipo" nome="tipo" rotulo="Tipo" tipo="select" opcoes=opcoes_tipo only %}
+</div>
+<div id="zona-envio">
+{% include "componentes/envio_arquivo.html" with id="campo_arquivo" nome="arquivo" aceita=aceita ajuda=ajuda_zona only %}
+</div>
+<div class="camadas-arquivo" id="arquivo-escolhido" hidden>
+<span class="camadas-arquivo-icone">{% icone "file-archive" tamanho=16 %}</span>
+<div class="camadas-arquivo-texto"><b id="arquivo-nome"></b><span class="ag-celula-sub">Pronto para leitura</span></div>
+{% include "componentes/botao.html" with variante="fantasma" tamanho="sm" icone="trash-2" so_icone=True rotulo="Remover arquivo" id="remover-arquivo" only %}
 </div>
 {% include "componentes/aviso.html" with tipo="erro" texto="" id="aviso-envio" oculto=True only %}
-<p class="acoes-pagina"><button class="ag-botao" data-variante="primario" data-tamanho="md" id="enviar" type="submit">Enviar para prévia</button></p>
+<p class="acoes-pagina">{% include "componentes/botao.html" with variante="secundario" texto="Cancelar" href=urls.fazenda only %} {% include "componentes/botao.html" with texto="Ler arquivo" tipo="submit" icone_fim="arrow-right" desabilitado=True id="enviar" only %}</p>
 </form>
 </section>
 {% endblock %}

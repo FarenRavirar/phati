@@ -109,13 +109,15 @@ def _camada_pk(camada_publica):
 
 @roteador.post('fazendas/{fazenda_id}/envios', url_name='catalogo_criar_envio', response={201: dict, 422: dict})
 @exige_permissao('publicar_camada', _fazenda_visivel('publicar_camada'))
-def criar_envio(request, fazenda_id: int, arquivo: Annotated[UploadedFile, parametros.File()]):
+def criar_envio(request, fazenda_id: int, arquivo: Annotated[UploadedFile, parametros.File()],
+                nome_camada: Annotated[str | None, parametros.Form()] = None, tipo: Annotated[str | None, parametros.Form()] = None):
+    # `nome_camada` e `tipo` são campos novos e opcionais: o app que só manda `arquivo` segue igual (sem quebra da API Android).
     dados = _ler_limitado(arquivo)
     if dados is None:
         return _recusado([MENSAGEM_TAMANHO])
     fazenda = Fazenda.objects.get(pk=fazenda_id)
     try:
-        envio = envios.criar_envio(request.user, fazenda, dados)
+        envio = envios.criar_envio(request.user, fazenda, dados, nome_original=arquivo.name, nome_camada=nome_camada, tipo=tipo)
     except RecusaIngestao as erro:
         return _recusado(erro.erros)
     return Status(201, {'envio_id': str(envio.publico_id)})

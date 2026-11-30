@@ -2,6 +2,7 @@
 {% load static %}
 {% block titulo %}Publicar camada{% endblock %}
 {% block conteudo %}
+<noscript>{% include "componentes/aviso.html" with tipo="aviso" texto="Esta tela precisa de JavaScript para enviar e publicar camadas. Ative o JavaScript e recarregue a página." only %}</noscript>
 {% include "componentes/cabecalho_pagina.html" with titulo="Publicar camada" subtitulo="A publicação cria uma versão em análise. Ela não vira vigente nesta etapa." %}
 {% if vencido %}
 {% include "componentes/aviso.html" with tipo="erro" texto="Este envio expirou. Envie o arquivo de novo." only %}
@@ -9,11 +10,11 @@
 {% elif sem_estudo %}
 {% include "componentes/vazio.html" with texto="Esta fazenda não tem estudo cadastrado. A publicação precisa de um estudo existente." only %}
 {% else %}
-<section data-camadas="confirmacao" data-api-previa="{{ urls.api_previa }}" data-api-publicar="{{ urls.api_publicar }}">
+<section class="camadas-etapa" data-camadas="confirmacao" data-api-previa="{{ urls.api_previa }}" data-api-publicar="{{ urls.api_publicar }}">
+<div id="publicacao-passos" class="camadas-etapas">{% include "componentes/etapas.html" with etapas=etapas atual=atual only %}</div>
 <output id="publicacao-carregando">Carregando a prévia…</output>
 {% include "componentes/aviso.html" with tipo="erro" texto="" id="publicacao-erro" oculto=True only %}
-{% include "componentes/aviso.html" with tipo="sucesso" texto="" id="publicacao-sucesso" oculto=True only %}
-<form id="formulario-publicacao" hidden>
+<form id="formulario-publicacao" class="camadas-formulario" hidden>
 {% csrf_token %}
 {% for c in campos %}{% include "componentes/campo.html" with id=c.id nome=c.nome rotulo=c.rotulo valor=c.valor erro=c.erro ajuda=c.ajuda tipo=c.tipo opcoes=c.opcoes obrigatorio=c.obrigatorio only %}
 {% endfor %}
@@ -30,8 +31,17 @@
 <div class="ag-campo">
 <label class="ag-caixa"><input type="checkbox" id="campo_sistema_confirmado" name="sistema_confirmado"> Confirmo o sistema de referência mostrado na prévia</label>
 </div>
-<p class="acoes-pagina"><button class="ag-botao" data-variante="primario" data-tamanho="md" id="publicar" type="submit">Publicar em análise</button> <a class="ag-botao" data-variante="secundario" data-tamanho="md" href="{{ urls.previa }}">Voltar à prévia</a></p>
+<p class="acoes-pagina">{% include "componentes/botao.html" with texto="Publicar camada" tipo="submit" icone="check" id="publicar" only %} {% include "componentes/botao.html" with variante="secundario" texto="Voltar à prévia" href=urls.previa only %}</p>
 </form>
+<div id="publicacao-final" hidden>
+<div class="camadas-etapas">{% include "componentes/etapas.html" with etapas=etapas atual=3 only %}</div>
+<div class="ag-vazio">
+<span class="ag-vazio-icone">{% icone "circle-check" tamanho=20 %}</span>
+<p class="ag-vazio-titulo">Camada publicada</p>
+<p class="ag-vazio-texto"><span id="final-nome"></span> está em análise. A versão vigente não muda até a aprovação.</p>
+<div class="ag-vazio-acoes">{% include "componentes/botao.html" with variante="secundario" texto="Enviar outra" href=urls.novo only %} {% include "componentes/botao.html" with texto="Ver camadas" icone="layers" href=urls.camadas_fazenda only %}</div>
+</div>
+</div>
 </section>
 {% endif %}
 {% endblock %}

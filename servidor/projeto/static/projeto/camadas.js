@@ -61,17 +61,51 @@ function rotuloDaRevisao(item) {
   return `Feição ${item.indice}: cruza ${item.areas.length} nós. Confira o nó sugerido.`;
 }
 
-// Pares rótulo e valor do resumo. Valor ausente vira "Sem dados", nunca zero (R10).
+const SEM_INFORMACAO = 'Sem informação';
+const SEM_DADOS = 'Sem dados';
+
+// Rótulo na tela para os valores que a API devolve (os valores em si não mudam). Sem entrada aqui, mostra o valor como veio.
+const ROTULOS_DO_SERVIDOR = {
+  shapefile: 'Shapefile', kml: 'KML', kmz: 'KMZ', geojson: 'GeoJSON',
+  ponto: 'ponto', linha: 'linha', poligono: 'polígono',
+  nenhuma: 'nenhuma', equivalencia: 'equivalência', aproximada: 'aproximada',
+  numero: 'número', texto: 'texto', booleano: 'booleano',
+};
+function rotuloDoServidor(valor) {
+  return Object.hasOwn(ROTULOS_DO_SERVIDOR, valor) ? ROTULOS_DO_SERVIDOR[valor] : valor;
+}
+
+// Área somada em hectares, a unidade da tabela de fazendas ("Área (ha)"): m² ÷ 10 000. Ausente vira "Sem dados"; zero é zero (R10).
+const M2_POR_HA = 10000;
+function formatarArea(areaM2) {
+  if (areaM2 === null || areaM2 === undefined) return SEM_DADOS;
+  return `${(Number(areaM2) / M2_POR_HA).toLocaleString('pt-BR', { maximumFractionDigits: 2 })} ha`;
+}
+
+// Nós atingidos pelas feições, pelo nome vindo do servidor. Nenhum nó atingido: "Nenhum nó".
+function nosAtingidos(previa) {
+  const ids = new Set((previa.nos_sugeridos || []).filter((no) => no !== null));
+  const nomes = (previa.nos_da_fazenda || []).filter((no) => ids.has(no.no)).map((no) => no.nome);
+  return nomes.length > 0 ? nomes.join(', ') : 'Nenhum nó';
+}
+
+// Pares rótulo e valor do resumo (telas.md §5). Ausente vira "Sem dados"; nome e tipo do envio antigo, "Sem informação".
 function linhasDoResumo(previa) {
-  const campos = [
-    ['Formato', previa.formato],
-    ['Tipo de geometria', previa.tipo],
-    ['Sistema de referência', previa.sistema],
-    ['Origem do sistema', previa.origem_sistema],
-    ['Transformação', previa.transformacao],
-    ['Feições', previa.contagem],
+  const valor = (bruto, ausente = SEM_DADOS) => (bruto === null || bruto === undefined ? ausente : String(bruto));
+  const feicoes = previa.tipo ? `${valor(previa.contagem)} · ${rotuloDoServidor(previa.tipo)}` : valor(previa.contagem);
+  return [
+    ['Arquivo', valor(previa.nome_original, SEM_INFORMACAO)],
+    ['Nome da camada', valor(previa.nome_camada, SEM_INFORMACAO)],
+    ['Tipo', valor(previa.tipo_camada, SEM_INFORMACAO)],
+    ['Feições', feicoes],
+    ['Área somada', formatarArea(previa.area_somada_m2)],
+    ['Referência', valor(previa.sistema)],
+    ['Dentro da fazenda', SEM_DADOS],
+    ['Nós atingidos', nosAtingidos(previa)],
+    ['Formato', previa.formato ? rotuloDoServidor(previa.formato) : SEM_DADOS],
+    ['Origem do sistema', valor(previa.origem_sistema)],
+    ['Transformação', previa.transformacao ? rotuloDoServidor(previa.transformacao) : SEM_DADOS],
   ];
-  return campos.map(([rotulo, valor]) => [rotulo, valor === null || valor === undefined ? 'Sem dados' : String(valor)]);
 }
 
 function contarNos(nosSugeridos) {
@@ -108,18 +142,109 @@ function mostrarAviso(documento, id, texto) {
   caixa.hidden = false;
 }
 
+// Erro do arquivo antes do envio (telas.md §5): tipo, vazio e tamanho. O servidor confere de novo; isto só poupa a viagem.
+function erroDoArquivo(arquivo, aceita, limiteBytes) {
+  if (!arquivo) return 'Escolha um arquivo para enviar.';
+  const extensao = arquivo.name.includes('.') ? arquivo.name.split('.').pop().toLowerCase() : '';
+  if (!aceita.split(',').map((item) => item.trim().toLowerCase()).includes(`.${extensao}`)) {
+    return `Formato de arquivo não aceito. Envie um destes: ${aceita.split(',').join(', ')}.`;
+  }
+  if (arquivo.size === 0) return 'O arquivo está vazio. Escolha outro arquivo.';
+  if (arquivo.size > limiteBytes) return 'O arquivo é grande demais. Reduza o arquivo e envie de novo.';
+  return null;
+}
+
+function esconderAviso(documento, id) {
+  documento.getElementById(id).hidden = true;
+}
+
+// Botão ocupado: o giro (`ag-giro`, o mesmo do botão do servidor) troca o ícone e o botão fica desabilitado. Só nós, sem innerHTML.
+const ICONE_GUARDADO = new WeakMap();
+function marcarOcupado(documento, botao, ocupado) {
+  botao.disabled = ocupado;
+  if (ocupado) botao.setAttribute('aria-busy', 'true');
+  else botao.removeAttribute('aria-busy');
+  const giro = botao.querySelector('.ag-giro');
+  if (ocupado) {
+    if (giro) return;
+    const giroNovo = documento.createElement('span');
+    giroNovo.className = 'ag-giro';
+    giroNovo.setAttribute('aria-hidden', 'true');
+    const icone = botao.querySelector('svg');
+    if (icone) { ICONE_GUARDADO.set(botao, icone); icone.replaceWith(giroNovo); } else botao.prepend(giroNovo);
+    return;
+  }
+  if (!giro) return;
+  const icone = ICONE_GUARDADO.get(botao);
+  if (icone) giro.replaceWith(icone); else giro.remove();
+}
+
+// Mostra o arquivo escolhido no lugar da zona, com "Remover arquivo" (telas.md §5). Texto do arquivo só por textContent (R21).
+function mostrarArquivo(documento, arquivo) {
+  documento.getElementById('zona-envio').hidden = true;
+  documento.getElementById('arquivo-nome').textContent = arquivo.name;
+  documento.getElementById('arquivo-escolhido').hidden = false;
+  documento.getElementById('enviar').disabled = false;
+}
+
+function limparArquivo(documento) {
+  documento.getElementById('campo_arquivo').value = '';
+  documento.getElementById('arquivo-escolhido').hidden = true;
+  documento.getElementById('zona-envio').hidden = false;
+  documento.getElementById('enviar').disabled = true;
+}
+
+// Escolha do arquivo, por clique, por arraste ou por teclado: valida, mostra o arquivo ou o erro. Cancelar a janela não erra.
+function escolherArquivo(documento, secao) {
+  const arquivo = documento.getElementById('campo_arquivo').files[0];
+  esconderAviso(documento, 'aviso-envio');
+  if (!arquivo) return limparArquivo(documento);
+  const erro = erroDoArquivo(arquivo, secao.dataset.aceita, Number(secao.dataset.limiteBytes));
+  if (erro) {
+    limparArquivo(documento);
+    return mostrarAviso(documento, 'aviso-envio', erro);
+  }
+  return mostrarArquivo(documento, arquivo);
+}
+
+function iniciarZona(documento, secao) {
+  const zona = documento.querySelector('#zona-envio .ag-envio');
+  const campo = documento.getElementById('campo_arquivo');
+  zona.addEventListener('dragover', (evento) => { evento.preventDefault(); zona.dataset.arrastando = ''; });
+  zona.addEventListener('dragleave', () => { delete zona.dataset.arrastando; });
+  zona.addEventListener('drop', (evento) => {
+    evento.preventDefault();
+    delete zona.dataset.arrastando;
+    if (!evento.dataTransfer.files.length) return;
+    campo.files = evento.dataTransfer.files;
+    escolherArquivo(documento, secao);
+  });
+  // Enter e Espaço abrem a janela de escolha (a zona é um rótulo do campo de arquivo, que fica só no leitor de tela)
+  campo.addEventListener('keydown', (evento) => {
+    if (evento.key !== 'Enter' && evento.key !== ' ') return;
+    evento.preventDefault();
+    campo.click();
+  });
+  campo.addEventListener('change', () => escolherArquivo(documento, secao));
+  documento.getElementById('remover-arquivo').addEventListener('click', () => limparArquivo(documento));
+}
+
 function iniciarEnvio(documento, secao) {
+  iniciarZona(documento, secao);
   const formulario = documento.getElementById('formulario-envio');
   const botao = documento.getElementById('enviar');
   formulario.addEventListener('submit', async (evento) => {
     evento.preventDefault();
     const arquivo = documento.getElementById('campo_arquivo').files[0];
-    if (!arquivo) return mostrarAviso(documento, 'aviso-envio', 'Escolha um arquivo para enviar.');
-    botao.disabled = true;
-    botao.textContent = 'Enviando…';
+    const erro = erroDoArquivo(arquivo, secao.dataset.aceita, Number(secao.dataset.limiteBytes));
+    esconderAviso(documento, 'aviso-envio');
+    if (erro) return mostrarAviso(documento, 'aviso-envio', erro);
+    marcarOcupado(documento, botao, true);
     try {
       const corpo = new FormData();
       corpo.append('arquivo', arquivo);
+      corpo.append('nome_camada', documento.getElementById('campo_nome_camada').value);
+      corpo.append('tipo', documento.getElementById('campo_tipo').value);
       const { status, corpo: dados } = await buscarJson(secao.dataset.apiCriar, {
         method: 'POST', body: corpo, headers: { 'X-CSRFToken': tokenCsrf(formulario) },
       });
@@ -128,8 +253,7 @@ function iniciarEnvio(documento, secao) {
     } catch {
       mostrarAviso(documento, 'aviso-envio', 'Sem conexão com o servidor. Tente de novo.');
     }
-    botao.disabled = false;
-    botao.textContent = 'Enviar para prévia';
+    marcarOcupado(documento, botao, false);
   });
 }
 
@@ -146,13 +270,31 @@ async function carregarPrevia(documento, secao, idCarregando) {
   }
 }
 
+function plural(quantidade, singular, pluralForma) {
+  return `${quantidade} ${quantidade === 1 ? singular : pluralForma}`;
+}
+
+// Uma coluna do arquivo: nome em mono, tipo derivado e quantidade preenchida. Tipo ausente (sem valor) vira "Sem dados".
+function linhaDaColuna(documento, coluna) {
+  const li = documento.createElement('li');
+  const nome = criarNo(documento, 'span', coluna.nome);
+  nome.className = 'ag-mono';
+  li.append(nome, criarNo(documento, 'span', coluna.tipo ? rotuloDoServidor(coluna.tipo) : SEM_DADOS), criarNo(documento, 'span', plural(coluna.preenchidas, 'preenchida', 'preenchidas')));
+  return li;
+}
+
 function desenharPrevia(documento, previa) {
   const resumo = documento.getElementById('previa-resumo');
   resumo.replaceChildren(...linhasDoResumo(previa).flatMap(([rotulo, valor]) => [
     criarNo(documento, 'dt', rotulo), criarNo(documento, 'dd', valor),
   ]));
-  documento.getElementById('previa-avisos').replaceChildren(...previa.avisos.map((aviso) => criarNo(documento, 'li', aviso)));
-  documento.getElementById('previa-colunas').replaceChildren(...previa.colunas.map((coluna) => criarNo(documento, 'li', coluna)));
+  const avisos = previa.avisos || [];
+  documento.getElementById('previa-avisos-bloco').hidden = avisos.length === 0;
+  documento.getElementById('previa-avisos-titulo').textContent = plural(avisos.length, 'aviso de leitura', 'avisos de leitura');
+  documento.getElementById('previa-avisos').replaceChildren(...avisos.map((aviso) => criarNo(documento, 'li', aviso)));
+  const colunas = previa.colunas_detalhe || [];
+  documento.getElementById('previa-colunas-total').textContent = plural(colunas.length, 'coluna', 'colunas');
+  documento.getElementById('previa-colunas').replaceChildren(...colunas.map((coluna) => linhaDaColuna(documento, coluna)));
   documento.getElementById('previa-nos').textContent = textoDosNos(previa.nos_sugeridos);
   documento.getElementById('previa-conteudo').hidden = false;
 }
@@ -198,15 +340,23 @@ function lerCampos(documento) {
   };
 }
 
-// Some com os dois avisos da publicação: o de erro e o de sucesso de uma tentativa anterior.
+// Some com o aviso de erro de uma tentativa anterior.
 function esconderAvisosDePublicacao(documento) {
-  for (const id of ['publicacao-erro', 'publicacao-sucesso']) documento.getElementById(id).hidden = true;
+  documento.getElementById('publicacao-erro').hidden = true;
 }
 
-// Mostra o resultado de uma tentativa: 201 é a versão criada em análise; qualquer outro status é o erro dela.
-function resultadoDaPublicacao(documento, status, corpo) {
+// Tela final (telas.md §5): sai o formulário e as etapas da publicação, entra "Camada publicada" com o nome por textContent.
+function mostrarFinal(documento, nome) {
+  documento.getElementById('publicacao-passos').hidden = true;
+  documento.getElementById('formulario-publicacao').hidden = true;
+  documento.getElementById('final-nome').textContent = nome;
+  documento.getElementById('publicacao-final').hidden = false;
+}
+
+// 201 vai para a tela final; qualquer outro status é o erro da tentativa.
+function resultadoDaPublicacao(documento, status, corpo, nome) {
   esconderAvisosDePublicacao(documento);
-  if (status === 201) return mostrarAviso(documento, 'publicacao-sucesso', `Versão ${corpo.versao} criada em análise.`);
+  if (status === 201) return mostrarFinal(documento, nome);
   return mostrarAviso(documento, 'publicacao-erro', mensagemDoErro(status, corpo));
 }
 
@@ -286,20 +436,18 @@ async function iniciarConfirmacao(documento, secao) {
     esconderAvisosDePublicacao(documento); // aviso de uma tentativa anterior não fica na tela
     const bloqueio = avisoDeBloqueio(documento);
     if (bloqueio) return mostrarAviso(documento, 'publicacao-erro', bloqueio);
-    botao.disabled = true;
-    botao.textContent = 'Publicando…';
+    marcarOcupado(documento, botao, true);
+    const campos = lerCampos(documento);
     try {
       const { status, corpo } = await buscarJson(secao.dataset.apiPublicar, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': tokenCsrf(formulario) },
-        body: JSON.stringify(montarPublicacao({ ...lerCampos(documento), escolhas: lerEscolhasDeNo(documento) }, previa)),
+        body: JSON.stringify(montarPublicacao({ ...campos, escolhas: lerEscolhasDeNo(documento) }, previa)),
       });
-      resultadoDaPublicacao(documento, status, corpo);
-      if (status === 201) formulario.hidden = true;
+      resultadoDaPublicacao(documento, status, corpo, campos.nome);
     } catch {
       mostrarAviso(documento, 'publicacao-erro', 'Sem conexão com o servidor. A publicação pode não ter sido feita; confira antes de tentar de novo.');
     }
-    botao.disabled = false;
-    botao.textContent = 'Publicar em análise';
+    marcarOcupado(documento, botao, false);
   });
 }
 
@@ -318,5 +466,5 @@ function iniciar(documento) {
 
 if (typeof document !== 'undefined') iniciar(document);
 if (typeof module !== 'undefined') {
-  module.exports = { mensagemDoErro, urlDoEnvio, montarPublicacao, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha, resultadoDaPublicacao, esconderAvisosDePublicacao, montarItemDeRevisao, montarNos, opcoesDeNo, rotuloDaRevisao, pendenciasDeEscolha, avisoDeBloqueio, LIMITE_DE_ITENS_DE_REVISAO };
+  module.exports = { rotuloDoServidor, mensagemDoErro, urlDoEnvio, montarPublicacao, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha, resultadoDaPublicacao, esconderAvisosDePublicacao, montarItemDeRevisao, montarNos, opcoesDeNo, rotuloDaRevisao, pendenciasDeEscolha, avisoDeBloqueio, LIMITE_DE_ITENS_DE_REVISAO, erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna };
 }
