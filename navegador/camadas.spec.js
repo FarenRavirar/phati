@@ -422,3 +422,18 @@ test('pendências: quem não publica recebe 404 em /camadas/, sem texto técnico
   await expect(page.getByText('object (')).toHaveCount(0);
   await conferirTela(page);
 });
+
+// Regressão (revisão da PR 108): a barra "Enviar camada" encostava na tabela de pendências (vão de 0 px). A tabela tem de
+// ficar a 16 px (`--espaco-4`) da barra, nos dois tamanhos; o caminho vazio não entra aqui, porque o vazio já tem o próprio padding.
+test('pendências: a tabela fica afastada da barra "Enviar camada"', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await criarEnvio(page);
+  await page.goto('/camadas/');
+  const vao = await page.evaluate(() => {
+    const barra = [...document.querySelectorAll('.ag-painel-acoes')].find((el) => el.textContent.includes('Enviar camada'));
+    const tabela = document.querySelector('.ag-tabela-wrap');
+    return tabela.getBoundingClientRect().top - barra.getBoundingClientRect().bottom;
+  });
+  expect(vao).toBeGreaterThanOrEqual(16);
+  await conferirTela(page);
+});

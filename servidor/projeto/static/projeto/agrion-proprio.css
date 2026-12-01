@@ -73,6 +73,8 @@ dialog.ag-dialogo::backdrop { background: color-mix(in srgb, var(--texto-primari
 /* Corpo de painel de formulário e confirmação (spec 012 T10.2, telas.md §7): a linha de botões tem vão acima; os links de gestão, logo depois do formulário, também. */
 .ag-acoes-corpo { margin-top: var(--espaco-4); }
 form + .ag-painel-acoes { margin-top: var(--espaco-3); }
+/* Barra de ações seguida de tabela (pendências de camadas): sem isto a tabela encosta na barra (0 px, medido em 1280×720 e 320×568). */
+.ag-painel-acoes + .ag-tabela-wrap { margin-top: var(--espaco-4); }
 .ag-efeitos { display: grid; gap: var(--espaco-2); margin: var(--espaco-3) 0; padding-left: var(--espaco-4); }
 /* Célula de botões de linha (Desarquivar, em Arquivadas): o texto do botão não quebra, o nome da linha é que quebra (320 px, T10.2). */
 .ag-celula-acoes { white-space: nowrap; }

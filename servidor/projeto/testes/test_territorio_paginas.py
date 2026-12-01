@@ -264,7 +264,8 @@ def test_arquivadas_vira_tabela_no_painel_com_tipo_e_desarquivar(cliente_logado,
     assert '<th scope="col">Tipo</th>' in html
     assert '<td>Fazenda</td>' in html
     assert f'<a class="ag-botao" data-variante="secundario" data-tamanho="sm" href="{_fazenda(cenario)}desarquivar">Desarquivar</a>' in html
-    assert 'lista-arquivadas' not in html and 'tipo-arquivada' not in html
+    assert 'lista-arquivadas' not in html
+    assert 'tipo-arquivada' not in html
 
 
 def test_arquivadas_vazia_mostra_nada_arquivado_sem_tabela(cliente_logado, administradora):
@@ -330,7 +331,9 @@ def test_empresa_criada_mostra_a_senha_em_ag_mono_e_abrir_no_painel(cliente_loga
     resposta = cliente_logado.post('/empresas/nova', campos)
     html = resposta.content.decode()
     achado = re.search(r'<strong class="ag-mono" translate="no">([^<]+)</strong>', html)
-    assert resposta.status_code == 200 and achado and len(achado.group(1)) >= 8
+    assert resposta.status_code == 200
+    assert achado
+    assert len(achado.group(1)) >= 8
     assert 'senha-temporaria' not in html
     assert re.search(r'<div class="ag-painel-acoes ag-acoes-corpo"><a class="ag-botao" data-variante="primario" data-tamanho="md" href="[^"]+">Abrir a empresa</a>', html)
 

@@ -54,7 +54,8 @@ def test_classe_do_estilo_antigo_convertida_nao_volta_ao_template(classe):
 
 def test_painel_de_atalhos_usa_classes_do_pacote():
     marcacao = (RAIZ / 'templates' / 'inicio_atalhos.html').read_text(encoding='utf-8')
-    assert _usa(marcacao, 'ag-atalhos') and _usa(marcacao, 'ag-atalho-acoes')
+    assert _usa(marcacao, 'ag-atalhos')
+    assert _usa(marcacao, 'ag-atalho-acoes')
 
 
 def test_uso_sem_regra_e_reprovado():
