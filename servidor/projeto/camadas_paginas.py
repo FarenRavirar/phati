@@ -32,7 +32,7 @@ EMPRESA_DA_LISTA = re.compile(r'\d{1,18}')  # `?empresa=` da escolha de fazenda:
 ENVIO_MODELO = '00000000-0000-0000-0000-000000000000'
 # Texto e `accept` da zona de envio saem daqui e vão ao template; o limite vem de `LIMITES_PADRAO` (o mesmo da ingestão).
 ACEITA_NO_ENVIO = '.zip,.kml,.kmz,.geojson,.json'
-FORMATOS_DO_ENVIO = 'Shapefile em .zip (com o arquivo de projeção), KML, KMZ ou GeoJSON'
+FORMATOS_DO_ENVIO = 'Shapefile em .zip (com .prj), KML, KMZ ou GeoJSON'  # telas.md §5, linha 174 (troca o texto de camadas_envio.html, linha 290)
 ETAPAS = ('Enviar arquivo', 'Conferir prévia', 'Publicar')  # telas.md §5: a etapa da tela é o índice nesta lista
 ROTULOS_DO_TIPO = {'Divisão': 'Divisão (talhões)'}  # telas.md §5, Q22
 

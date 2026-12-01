@@ -23,7 +23,7 @@ Regras:
 - Valor derivado (interpolação, sensoriamento) vem com `origem: estimativa` e nunca aparece como medição.
 - Ficha e ressalva são texto visível, nunca tooltip.
 - A cor de cada camada vive em `static/projeto/camadas.css`, nunca em `agrion/tokens/`. Paleta e simbologia vêm da Tatiane; até lá a cor é provisória.
-- Estados de cada região: vazio, carregando, erro, sem permissão e sem informação (`componentes/regiao.html`).
+- Estados de cada região: vazio, carregando, erro, sem permissão e sem informação (`<template data-modelo>` em `componentes/mapa.html`; `mapa.js` troca o estado).
 
 Propriedades da feição fora da ficha (acréscimo da spec 012, R22; o aplicativo ignora o que não conhece):
 

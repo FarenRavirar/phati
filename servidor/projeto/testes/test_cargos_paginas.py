@@ -7,8 +7,10 @@ from django.test import Client
 
 from comum.models import EventoAuditoria
 from permissao.cargo import gerenciar_cargo
-from permissao.models import Cargo, CargoPermissao
+from permissao.models import Cargo, CargoPermissao, Permissao
 from permissao.models import UsoAcao
+from permissao.pode import ACOES_DA_PLATAFORMA
+from projeto.cargos_paginas import AVISO_EM_BREVE, COBERTURA, _acoes_em_breve
 
 
 def _casa(cenario):
@@ -366,3 +368,53 @@ def test_coluna_de_acoes_da_lista_nao_fica_estreita_para_a_nota_de_leitura(clien
     html = _html(cliente_logado.get(_casa(cenario) + 'cargos/'))
     assert 'Somente leitura' in html
     assert 'ag-coluna-acoes' not in html
+
+
+# --- permissões sem função ainda: aviso "em breve", marcáveis e gravadas (spec 012 R27) ---
+
+
+def _caixa(html, codigo):
+    """O `<label>` da caixa do código: aviso e marcação ficam dentro dele, ligados à caixa."""
+    achado = re.search(rf'<label class="ag-caixa">(?:(?!</label>).)*value="{codigo}"(?:(?!</label>).)*</label>', html, re.S)
+    assert achado, f'sem caixa para {codigo}'
+    return achado.group(0)
+
+
+def test_permissao_reservada_tem_aviso_dentro_da_caixa_marcavel_e_grava_na_criacao(cliente_logado, administradora, cenario):
+    html = _html(cliente_logado.get(_casa(cenario) + 'cargos/novo'))
+    caixa = _caixa(html, 'validar_registro')
+    assert AVISO_EM_BREVE in caixa
+    assert '<input type="checkbox" name="permissoes" value="validar_registro">' in caixa  # sem `disabled`, sem `checked`
+    resposta = cliente_logado.post(_casa(cenario) + 'cargos/novo', {'nome': 'Campo 4', 'base': 'tecnico', 'permissoes': ['ver', 'validar_registro']})
+    assert resposta.status_code == 302
+    cargo = Cargo.objects.get(empresa=cenario.x, nome='Campo 4')
+    assert set(CargoPermissao.objects.filter(cargo=cargo).values_list('permissao_id', flat=True)) == {'ver', 'validar_registro'}
+
+
+def test_permissao_reservada_marcada_volta_marcada_na_edicao_e_segue_com_aviso(cliente_logado, administradora, cenario):
+    cargo = gerenciar_cargo(administradora, cenario.x, 'Campo 5', ['ver', 'validar_registro'], base='tecnico')
+    caixa = _caixa(_html(cliente_logado.get(_casa(cenario) + f'cargos/{cargo.pk}/editar')), 'validar_registro')
+    assert AVISO_EM_BREVE in caixa
+    assert ' checked' in caixa
+
+
+def test_permissao_com_funcao_nao_tem_aviso_e_segue_como_era(cliente_logado, administradora, cenario):
+    html = _html(cliente_logado.get(_casa(cenario) + 'cargos/novo'))
+    for codigo in ('ver', 'ver_auditoria', 'exportar_dados'):  # o último é não delegável: sem aviso, só a regra de quem concede
+        caixa = _caixa(html, codigo)
+        assert AVISO_EM_BREVE not in caixa, codigo
+        assert '<input type="checkbox" name="permissoes" value="%s">' % codigo in caixa, codigo
+
+
+def test_so_as_reservadas_do_catalogo_levam_aviso_e_a_fonte_e_o_json():
+    em_breve = _acoes_em_breve()
+    assert {'validar_registro', 'baixar_documento'} <= em_breve
+    assert not {'ver', 'publicar_camada', 'gerenciar_cargo', 'ver_auditoria'} & em_breve
+    assert COBERTURA.is_file()
+
+
+def test_formulario_mostra_um_aviso_por_reservada_do_catalogo(cliente_logado, administradora, cenario):
+    html = _html(cliente_logado.get(_casa(cenario) + 'cargos/novo'))
+    esperadas = Permissao.objects.filter(codigo__in=_acoes_em_breve()).exclude(codigo__in=ACOES_DA_PLATAFORMA).count()
+    assert esperadas > 0
+    assert html.count(AVISO_EM_BREVE) == esperadas

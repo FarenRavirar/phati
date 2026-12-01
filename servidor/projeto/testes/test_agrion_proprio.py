@@ -154,8 +154,8 @@ def test_moldes_carregam_pacote_fontes_e_o_proprio_por_ultimo():
     for molde in ('casca.html', 'publica.html'):
         hrefs = _hrefs((TEMPLATES / molde).read_text(encoding='utf-8'))
         assert hrefs[-1] == 'projeto/agrion-proprio.css', molde
-        # Primeiro CSS do projeto no molde (base na casca; componentes na publica, sem base): o pacote e as fontes vêm antes dele.
-        primeiro = next(h for h in hrefs if h in ('projeto/base.css', 'projeto/componentes.css'))
+        # Primeiro CSS do projeto no molde (base na casca; na publica, sem CSS antigo, o próprio): o pacote e as fontes vêm antes dele.
+        primeiro = next((h for h in hrefs if h in ('projeto/base.css', 'projeto/componentes.css', 'projeto/casca.css')), 'projeto/agrion-proprio.css')
         assert hrefs.index('projeto/agrion/tokens/colors.css') < hrefs.index(primeiro), molde
         assert hrefs.index('projeto/fontes.css') < hrefs.index(primeiro), molde
 

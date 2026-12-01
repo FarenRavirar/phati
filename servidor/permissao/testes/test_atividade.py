@@ -10,6 +10,7 @@ from comum.auditoria import ACOES, auditar
 from comum.models import EventoAuditoria
 from territorio.models import Fazenda
 from identidade import cpf as modulo_cpf
+from identidade.models import Pessoa
 from permissao import atividade
 from permissao.atividade import ACOES_DA_ATIVIDADE, atividade_visivel, pode_ver_atividade
 from permissao.models import Convite
@@ -266,14 +267,18 @@ def test_nome_de_fazenda_so_aparece_a_quem_ve_a_fazenda(cenario, fabrica_pessoa,
 
 def test_saida_tem_so_as_chaves_da_tela_e_nunca_cpf(cenario, fabrica_pessoa, conceder_direto, eventos):
     curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
-    cpf = modulo_cpf.decifrar(curador.cpf_cifrado)
     propria = auditar('fazenda_renomeada', curador, cenario.f1, cenario.x.pk).pk  # ação do próprio Curador: sempre visível a ele
     linhas = _ler(curador, cenario.x)
     assert propria in {linha['id'] for linha in linhas}  # sem isso, o teste de CPF passaria com a saída vazia
+    # CPF de todos os autores dos eventos do cenário: o Curador e o Técnico X que fez os eventos de X.
+    autores = EventoAuditoria.objects.filter(pk__in=[*eventos.values(), propria]).values_list('pessoa_id', flat=True)
+    cpfs = {modulo_cpf.decifrar(p.cpf_cifrado) for p in Pessoa.objects.filter(pk__in=set(autores))}
+    assert len(cpfs) == 2  # Curador e Técnico X: sem isso, a lista de CPF proibidos ficaria vazia por engano
     for linha in linhas:
         assert set(linha) == {'id', 'hora', 'acao', 'rotulo', 'resumo', 'quem', 'alvo'}
-        assert cpf not in str(linha)
-        assert cpf.replace('.', '').replace('-', '') not in str(linha)
+        for cpf in cpfs:
+            assert cpf not in str(linha)
+            assert cpf.replace('.', '').replace('-', '') not in str(linha)
 
 
 # --- Limite e paginação ------------------------------------------------------------------------------------------

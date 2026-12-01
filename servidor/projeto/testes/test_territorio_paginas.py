@@ -159,6 +159,16 @@ def test_renomear_com_nome_vazio_volta_com_400(cliente_logado, administradora, c
     assert Fazenda.objects.get(pk=cenario.f1.pk).nome == 'F1'
 
 
+# telas.md §4 e §7: as ações do alvo ficam em "Mais ações"; o formulário de renomear não tem faixa de botões abaixo dele.
+@pytest.mark.parametrize(('chave', 'rotulo'), [('fazenda_editar', 'Arquivar fazenda'), ('empresa_editar', 'Arquivar empresa'), ('sub_area_editar', 'Arquivar sub-área')])
+def test_renomear_nao_mostra_faixa_de_acoes_nem_no_get_nem_no_400(cliente_logado, administradora, cenario, chave, rotulo):
+    for resposta in (cliente_logado.get(_telas(cenario)[chave]), cliente_logado.post(_telas(cenario)[chave], {'nome': ' '})):
+        html = resposta.content.decode()
+        assert rotulo not in html
+        assert 'class="ag-painel-acoes"' not in html
+        assert '<form method="post">' in html  # o formulário segue na tela
+
+
 def test_sub_area_nova_mostra_o_nome_do_nivel_e_grava_a_filha(cliente_logado, administradora, cenario):
     NivelDivisao.objects.create(empresa=cenario.x, nivel=1, nome='Gleba')
     NivelDivisao.objects.create(empresa=cenario.x, nivel=2, nome='Talhão')
@@ -199,7 +209,7 @@ def test_arquivar_pede_confirmacao_que_diz_o_que_atinge_e_so_o_post_arquiva(clie
     )
     pagina = cliente_logado.get(_fazenda(cenario) + 'arquivar').content.decode()
     assert '3 sub-áreas arquivadas junto.' in pagina
-    assert '1 convite pendente cancelado' in pagina
+    assert '1 convite pendente cancelado; ele não volta ao desarquivar.' in pagina
     assert 'Nada é apagado.' in pagina
     assert 'name="efeitos" value="0,3,1"' in pagina
     assert Fazenda.objects.get(pk=cenario.f1.pk).arquivada_em is None  # o GET não arquiva
@@ -207,6 +217,56 @@ def test_arquivar_pede_confirmacao_que_diz_o_que_atinge_e_so_o_post_arquiva(clie
     assert (resposta.status_code, resposta['Location']) == (302, _fazenda(cenario))
     assert Fazenda.objects.get(pk=cenario.f1.pk).arquivada_em is not None
     assert Convite.objects.get(pessoa=convidada).cancelado_em is not None
+
+
+NADA_APAGADO = 'Nada é apagado. Acessos e dados ficam como estão, só em leitura.'
+
+
+def _linhas_de_efeitos(html):
+    bloco = re.search(r'<ul class="ag-efeitos">(.*?)</ul>', html, re.S)
+    return re.findall(r'<li>(.*?)</li>', bloco.group(1), re.S) if bloco else None
+
+
+def test_efeitos_de_arquivar_zero_omitem_as_linhas_de_contagem_e_mantem_nada_apagado(cliente_logado, administradora, cenario):
+    # decisão do mantenedor (2026-12-01): contagem zero não aparece; "Nada é apagado..." sempre aparece
+    html = cliente_logado.get(_fazenda(cenario, cenario.f2) + 'arquivar').content.decode()
+    assert _linhas_de_efeitos(html) == [NADA_APAGADO]
+    assert 'name="efeitos" value="0,0,0"' in html  # o token segue com a contagem real, zeros inclusive
+
+
+def test_efeitos_de_arquivar_zero_que_mudou_mostra_a_linha_nova_e_nao_arquiva(cliente_logado, administradora, cenario):
+    SubArea.objects.create(empresa=cenario.x, fazenda=cenario.f2, nivel=1, nome='Chegou depois')  # entre o GET e o POST
+    resposta = cliente_logado.post(_fazenda(cenario, cenario.f2) + 'arquivar', {'efeitos': '0,0,0'})
+    assert resposta.status_code == 409
+    html = resposta.content.decode()
+    assert _linhas_de_efeitos(html) == ['1 sub-área arquivada junto.', NADA_APAGADO]
+    assert 'name="efeitos" value="0,1,0"' in html
+    assert Fazenda.objects.get(pk=cenario.f2.pk).arquivada_em is None
+
+
+def test_efeitos_de_arquivar_com_um_usam_singular(cliente_logado, administradora, cenario):
+    arquivar(administradora, cenario.f2)  # sai da contagem da empresa; sobra só a F1
+    html = cliente_logado.get(_casa(cenario) + 'arquivar').content.decode()
+    assert _linhas_de_efeitos(html) == ['1 fazenda arquivada junto.', '3 sub-áreas arquivadas junto.', NADA_APAGADO]
+
+
+def test_efeitos_de_arquivar_com_varios_usam_plural(cliente_logado, administradora, cenario, fabrica_pessoa):
+    from django.utils import timezone
+
+    for nome in ('Convidada A', 'Convidada B'):
+        pessoa = fabrica_pessoa(nome)
+        Convite.objects.create(
+            pessoa=pessoa, convidado_por=pessoa, cargo=cenario.cargos_x['usuario'], empresa=cenario.x, fazenda=cenario.f1,
+            empresa_nome='Empresa X', cargo_nome='Usuário', expira_em=timezone.now() + timedelta(days=2),
+        )
+    html = cliente_logado.get(_fazenda(cenario) + 'arquivar').content.decode()
+    assert _linhas_de_efeitos(html) == [
+        '3 sub-áreas arquivadas junto.',
+        '2 convites pendentes cancelados; eles não voltam ao desarquivar.',
+        NADA_APAGADO,
+    ]
+    html = cliente_logado.get(_casa(cenario) + 'arquivar').content.decode()
+    assert _linhas_de_efeitos(html)[:2] == ['2 fazendas arquivadas junto.', '3 sub-áreas arquivadas junto.']
 
 
 def test_fazenda_arquivada_segue_consultavel_aparece_em_todas_sai_das_ativas_e_nega_escrita(cliente_logado, administradora, cenario):

@@ -418,13 +418,6 @@ def test_campo_com_teclado_leva_inputmode_e_sem_corretor():
     assert 'inputmode' not in _renderizar('componentes/campo.html', id='cpf', nome='cpf', rotulo='CPF')
 
 
-def _declaracoes(seletor):
-    css = (ESTATICOS / 'componentes.css').read_text(encoding='utf-8')
-    achado = re.search(rf'(?m)^{re.escape(seletor)}\s*\{{([^}}]*)\}}', css)
-    assert achado is not None, seletor
-    return achado.group(1)
-
-
 def _declaracoes_do_pacote(seletor):
     # A árvore é do pacote (agrion/styles): a aninhada leva recuo e linha guia.
     css = (AGRION / 'styles' / 'componentes.css').read_text(encoding='utf-8')
@@ -433,9 +426,8 @@ def _declaracoes_do_pacote(seletor):
     return achado.group(1)
 
 
-def test_lista_de_fazendas_em_grade_e_arvore_aninhada_leva_recuo_e_linha_guia():
+def test_arvore_aninhada_do_pacote_leva_recuo_e_linha_guia():
     # Sem o recuo e a linha, a árvore de 3 níveis vira uma lista plana (R11); a estrutura HTML sozinha não pega isso.
-    assert 'display: grid' in _declaracoes('.lista-fazendas, .lista-atalhos')
     aninhada = _declaracoes_do_pacote('.ag-arvore .ag-arvore')
     for declaracao in ('margin-left:', 'padding-left:', 'border-left:'):
         assert declaracao in aninhada
@@ -688,21 +680,6 @@ def test_tabela_sem_linhas_e_com_celula_hostil_escapada():
     assert '<td>' not in vazia
     assert '<th scope="col">Nome</th>' in vazia
     html = _renderizar('componentes/tabela.html', legenda='F', colunas=['Nome'], linhas=[[HOSTIL]], destinos=['/f/1'])
-    assert HOSTIL not in html
-    assert '&lt;script&gt;' in html
-
-
-def test_legenda_cor_valida_entra_por_data_cor_e_invalida_fica_sem_cor():
-    itens = [{'rotulo': 'APP', 'cor': '2'}, {'rotulo': 'Sem cor', 'cor': '9'}]
-    html = _renderizar('componentes/legenda.html', itens=itens, titulo='Legenda')
-    assert '<i data-cor="2"></i>APP' in html
-    assert '<i data-cor=""></i>Sem cor' in html  # cor fora de 1 a 6 não ganha cor inventada
-    assert '<p class="ag-camadas-grupo ag-legenda-titulo">Legenda</p>' in html
-
-
-def test_legenda_sem_itens_nao_aparece_e_rotulo_hostil_sai_escapado():
-    assert _renderizar('componentes/legenda.html', itens=[]).strip() == ''
-    html = _renderizar('componentes/legenda.html', itens=[{'rotulo': HOSTIL, 'cor': '1'}])
     assert HOSTIL not in html
     assert '&lt;script&gt;' in html
 

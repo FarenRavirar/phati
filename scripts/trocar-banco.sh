@@ -4,7 +4,7 @@
 # `wal_level=logical` (decisões 2 e 12 do plan.md §Registro R15), RESUME. Sempre lógico: soma `compose.troca-logica.yaml`.
 # `trocar --modo fisica|logica` (padrão fisica, spec 009 R15, S2b). Dois modos:
 #   fisica: standby físico por pg_basebackup do banco ativo, sem `preparar` e sem reiniciar a origem. Não soma o override.
-#     Pré-requisitos: volume dados_banco_novo vazio e mesmo major da origem. Promove o standby (pg_promote) e troca o host.
+#     Pré-requisitos: volume `${projeto}_dados_banco_novo` (padrão `phati_dados_banco_novo`) vazio e mesmo major da origem. Promove o standby (pg_promote) e troca o host.
 #   logica: o fluxo abaixo (publicação e assinatura lógica). Soma `compose.troca-logica.yaml` (o `banco` é recriado com
 #     `wal_level=logical`) e exige `preparar` antes.
 # `trocar` (modo lógico): sobe o `banco_novo`, backup verificado, esquema (recusa se o destino já tem tabelas de usuário), publicação com
@@ -140,6 +140,11 @@ recusar() {
   echo "ERRO: $*" >&2
   exit 1
 }
+# Marcador de troca interrompida: `preparar` e `trocar` recusam com ele antes de qualquer PAUSE, `up` ou Docker, e não o apagam
+# (o `erro` apaga o marcador; por isso não passa por ele).
+checar_sem_marcador() {
+  [[ ! -e "$marcador" ]] || recusar "troca anterior interrompida (marcador $marcador): confira os PgBouncer (SHOW DATABASES, estado de pausa), a origem e o banco_novo, e remova o marcador depois de reconciliar"
+}
 # Direção da troca (desenho da volta): ORIG = banco ativo, NOVO = o outro do par. Com marcador, o marcador manda (grava origem e
 # destino); marcador sem os dois (formato anterior) recusa e não é apagado. Sem marcador, ORIG vem de banco-ativo e o destino do
 # `.env` (vazio conta como banco, o padrão do compose) tem de ser ORIG: divergência recusa. Nunca recalcula a direção de um
@@ -182,15 +187,21 @@ guarda_inativo() {
 
 # Compose com os mesmos arquivos do implantar.sh. O `PHATI_ALVO_DIR` é exigido pelo compose (monta o nginx), então é exportado.
 # O override de wal_level entra só no modo lógico ou no `preparar` (sempre lógico): ele recria o `banco` no `up`.
-# $1 = segundos de limite ("" = sem limite): `timeout N` na frente do `docker` (PHATI_TIMEOUT). Sem o comando, AVISO e segue sem limite.
+# $1 = segundos de limite ("" = sem limite): `timeout -k 30 N` na frente do `docker` (ver `prefixo_limite`, PHATI_TIMEOUT).
 compor_limite() {
-  local limite="$1" t="${PHATI_TIMEOUT:-timeout}" pre=() extra=()
+  local limite="$1" extra=()
   shift
-  if [[ -n "$limite" ]]; then
-    if command -v "$t" >/dev/null 2>&1; then pre=("$t" "$limite"); else echo "AVISO: '$t' ausente: sem limite de tempo no console do PgBouncer" >&2; fi
-  fi
+  prefixo_limite "$limite"
   if [[ "$sub" == preparar || "$modo" == logica ]]; then extra=(-f "$dir/repo/servidor/compose.troca-logica.yaml"); fi
-  ${pre[@]+"${pre[@]}"} "$docker" compose --env-file "$dir/.env" -f "$dir/repo/servidor/compose.yaml" -f "$dir/repo/servidor/compose.implantacao.yaml" ${extra[@]+"${extra[@]}"} "$@"
+  ${PREFIXO[@]+"${PREFIXO[@]}"} "$docker" compose --env-file "$dir/.env" -f "$dir/repo/servidor/compose.yaml" -f "$dir/repo/servidor/compose.implantacao.yaml" ${extra[@]+"${extra[@]}"} "$@"
+}
+# Prefixo de tempo máximo (PREFIXO, array; vazio sem limite): `timeout -k 30 N`. O `-k 30` manda KILL 30 s depois do TERM, porque um
+# contêiner ou psql preso pode ignorar o TERM e segurar a trava. Sem o comando `timeout`, AVISO e segue sem limite.
+prefixo_limite() {
+  local limite="$1" t="${PHATI_TIMEOUT:-timeout}"
+  PREFIXO=()
+  [[ -n "$limite" ]] || return 0
+  if command -v "$t" >/dev/null 2>&1; then PREFIXO=("$t" -k 30 "$limite"); else echo "AVISO: '$t' ausente: sem limite de tempo no console do PgBouncer" >&2; fi
 }
 compor() { compor_limite "" "$@"; }
 # Ordem: ambiente, `.env` da VM, padrão $dir/alvo (igual ao implantar.sh e ao backup.sh).
@@ -272,7 +283,8 @@ ini_no_host_origem() {
 # o volume em escrita (pgb1 e pgb2 montam em leitura). `--no-deps` evita subir o banco. $1 = `banco` ou `banco_novo` (valores fixos).
 gravar_destino_pgb() {
   local valor="$1"
-  compor run --rm --no-deps -T --entrypoint sh pgb_auth -c "printf '%s\n' $valor > /cfg/banco-destino"
+  # Escrita atômica: temporário no mesmo volume (/cfg) e `mv` (rename no mesmo sistema de arquivos). Se algo falha, o temporário sai.
+  compor run --rm --no-deps -T --entrypoint sh pgb_auth -c "printf '%s\n' $valor > /cfg/banco-destino.tmp && mv -f /cfg/banco-destino.tmp /cfg/banco-destino || { rm -f /cfg/banco-destino.tmp; false; }"
 }
 # Aborto: o PgBouncer tem de voltar ao banco ativo ($ORIG). Grava $ORIG no arquivo e não o apaga: sem o arquivo, o reinício lê o
 # ambiente do contêiner, que pode ainda dizer o outro banco (na volta, o descartável). Só se a gravação foi tentada e só antes do
@@ -481,6 +493,7 @@ backup_verificado() {
 
 preparar() {
   passo=precondicoes
+  checar_sem_marcador
   checar_vm
   wal="$(consultar_wal)" || erro "não consegui ler wal_level do banco"
   [[ "$wal" == logical ]] && ja_logical=1
@@ -685,7 +698,7 @@ saida_run() { grep -v '^#[0-9]' || true; }
 checar_volume_vazio() {
   local conteudo
   conteudo="$(compor run --rm -T --no-deps --entrypoint sh "$NOVO" -c 'ls -A /var/lib/postgresql' | saida_run)" || erro "não consegui ler o volume do $NOVO"
-  [[ -z "$conteudo" ]] || erro "dados_$NOVO não está vazio: use limpar-destino $NOVO antes de trocar (nada foi alterado)"
+  [[ -z "$conteudo" ]] || erro "${projeto}_dados_$NOVO não está vazio: use limpar-destino $NOVO antes de trocar (nada foi alterado)"
 }
 # Destino limpo antes de qualquer escrita, nos dois modos (desenho item 2): a segunda troca logo após um sucesso cai aqui, porque o
 # banco da origem antiga ainda tem dado. Só o `limpar-destino` apaga volume. O build vem antes do `run` (saída do BuildKit).
@@ -695,7 +708,7 @@ checar_destino_limpo() {
   passo=build
   local rc=0 limite="${PHATI_BUILD_LIMITE:-900}"
   compor_limite "$limite" build "$NOVO" >/dev/null 2>&1 || rc=$?
-  (( rc != 124 )) || erro "build do $NOVO passou de $limite s (PHATI_BUILD_LIMITE): nada foi alterado"
+  (( rc != 124 )) || erro "build do $NOVO passou de $limite s (PHATI_BUILD_LIMITE): nada foi alterado. Para repetir à mão: COMPOSE_PROFILES=troca-banco $docker compose -p $projeto --env-file $dir/.env -f $dir/repo/servidor/compose.yaml -f $dir/repo/servidor/compose.implantacao.yaml build $NOVO"
   (( rc == 0 )) || erro "build do $NOVO falhou: nada foi alterado"
   passo=volume
   checar_volume_vazio
@@ -752,12 +765,12 @@ limpar_fisico() {
     fi
   fi
   if [[ "$promovido" == 1 ]]; then
-    echo "AVISO: $NOVO foi promovido e o host voltou para $ORIG: descarte o $NOVO (compose rm -sfv $NOVO e remova o volume dados_$NOVO)" >&2
+    echo "AVISO: $NOVO foi promovido e o host voltou para $ORIG: descarte o $NOVO (compose rm -sfv $NOVO e remova o volume ${projeto}_dados_$NOVO)" >&2
     return 0
   fi
   if [[ "$novo_criado" == 1 ]]; then
     guarda_inativo "$NOVO" && compor rm -sfv "$NOVO" >/dev/null 2>&1 || echo "AVISO: não consegui remover o $NOVO: rode compose rm -sfv $NOVO" >&2
-    echo "AVISO: remova o volume dados_$NOVO antes de tentar de novo (o modo físico exige volume vazio)" >&2
+    echo "AVISO: remova o volume ${projeto}_dados_$NOVO antes de tentar de novo (o modo físico exige volume vazio)" >&2
   fi
 }
 # Build da imagem do banco_novo antes de qualquer `run` capturado: sem ela, o `run` do volume ou da versão constrói a imagem e o
@@ -838,7 +851,7 @@ trocar() {
   [[ "$margem" =~ ^[0-9]{1,15}$ ]] || { echo "ERRO: PHATI_MARGEM_SEQ inválida: use inteiro maior ou igual a 0" >&2; exit 1; }
   # Antes do marcador: uma troca que já passou do ponto sem volta só completa a persistência (e o marcador sai com ela).
   completar_persistencia && return 0
-  [[ ! -e "$marcador" ]] || { echo "ERRO: troca anterior interrompida (marcador $marcador): confira os PgBouncer (SHOW DATABASES, estado de pausa), a origem e o banco_novo, e remova o marcador depois de reconciliar" >&2; exit 1; }
+  checar_sem_marcador
   checar_vm
   # Único papel que o pgb_auth grava no userlist.txt: o do app (compose: PHATI_BANCO_APP_USUARIO). Nome validado antes de qualquer SQL.
   papel_app="${PHATI_BANCO_APP_USUARIO:-}"
@@ -868,7 +881,7 @@ trocar() {
       | sql_em "$NOVO" -f - || erro "esquema não aplicado no $NOVO"
   else
     # Recusa antes da publicação e do PAUSE: tabelas de uma tentativa abortada fariam a cópia do lógico colidir em chave duplicada.
-    erro "$NOVO já tem tabelas de usuário em public: remova o volume dados_$NOVO antes de repetir o modo lógico (nada foi alterado)"
+    erro "$NOVO já tem tabelas de usuário em public: remova o volume ${projeto}_dados_$NOVO antes de repetir o modo lógico (nada foi alterado)"
   fi
 
   passo=publicacao
@@ -1031,10 +1044,13 @@ limpar_destino() {
   backup_verificado
   passo=remover
   guarda_inativo "$alvo" || erro "guarda: $alvo é o banco ativo: nada foi removido"
-  compor rm -sfv "$alvo" >/dev/null 2>&1 || erro "não consegui remover o contêiner $alvo: o volume ficou (rode compose rm -sfv $alvo)"
+  # Remoção com tempo máximo (PHATI_LIMPEZA_LIMITE): contêiner ou volume preso não segura a trava. Em falha ou estouro, o erro
+  # registra o passo e mostra o comando à mão; nada mais é apagado depois dele.
+  compor_limite "${PHATI_LIMPEZA_LIMITE:-300}" rm -sfv "$alvo" >/dev/null 2>&1 || erro "não consegui remover o contêiner $alvo: o volume ficou (rode compose rm -sfv $alvo)"
   passo=volume
   if [[ "$vol_rc" == 0 ]]; then
-    "$docker" volume rm "$vol" >/dev/null 2>&1 || erro "não consegui remover o volume $vol: rode docker volume rm $vol"
+    prefixo_limite "${PHATI_LIMPEZA_LIMITE:-300}"
+    ${PREFIXO[@]+"${PREFIXO[@]}"} "$docker" volume rm "$vol" >/dev/null 2>&1 || erro "não consegui remover o volume $vol: rode docker volume rm $vol"
   fi
   registrar "OK alvo=$alvo"
   echo "limpar_destino_ok alvo=$alvo"
@@ -1073,6 +1089,7 @@ else
 fi
 [[ "${PHATI_PAUSA_LIMITE:-30}" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "ERRO: PHATI_PAUSA_LIMITE inválida: use inteiro positivo (segundos)" >&2; exit 1; }
 [[ "${PHATI_BUILD_LIMITE:-900}" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "ERRO: PHATI_BUILD_LIMITE inválida: use inteiro positivo (segundos)" >&2; exit 1; }
+[[ "${PHATI_LIMPEZA_LIMITE:-300}" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "ERRO: PHATI_LIMPEZA_LIMITE inválida: use inteiro positivo (segundos)" >&2; exit 1; }
 projeto="${PHATI_PROJETO:-phati}"
 [[ "$projeto" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "ERRO: PHATI_PROJETO inválido" >&2; exit 1; }
 # Nome do banco, como o compose (PHATI_BANCO_NOME): ambiente, depois `.env`, padrão phati. Resolvido uma vez, validado antes do

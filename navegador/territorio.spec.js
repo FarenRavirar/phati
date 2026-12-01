@@ -94,7 +94,8 @@ test('plataforma cria empresa; o Administrador cadastra, nomeia níveis, renomei
   await expect(page.getByRole('link', { name: renomeada })).toBeVisible();
   await conferirTela(page);
 
-  await page.getByRole('link', { name: 'Desarquivar' }).first().click();
+  // A lista de arquivadas é compartilhada pelos projetos e por rodadas antigas: o Desarquivar é o da linha desta fazenda.
+  await page.getByRole('row').filter({ has: page.getByRole('link', { name: renomeada, exact: true }) }).getByRole('link', { name: 'Desarquivar' }).click();
   await page.getByRole('button', { name: 'Desarquivar' }).click();
   await expect(page.getByRole('heading', { name: renomeada, level: 1, exact: true })).toBeVisible(); // a página da fazenda, não a confirmação
   await expect(page.getByText('Fazenda arquivada', { exact: true })).toHaveCount(0);
@@ -156,7 +157,8 @@ test('telas de empresa e território no molde AgriOn: formulário no painel, arq
   await page.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Arquivar fazenda' }).click();
   const confirmar = page.getByRole('button', { name: 'Arquivar', exact: true });
   await expect(confirmar).toHaveAttribute('data-variante', 'perigo');
-  await expect(page.locator('ul.ag-efeitos li')).toHaveCount(4);
+  // Fazenda recém-criada não tem sub-área nem convite: só a linha "Nada é apagado..." (decisão de 2026-12-01).
+  await expect(page.locator('ul.ag-efeitos li')).toHaveCount(1);
   await conferirTela(page);
   await confirmar.click();
   await expect(page.getByText('Fazenda arquivada', { exact: true })).toBeVisible();

@@ -17,7 +17,7 @@ from django.utils.safestring import SafeString
 register = template.Library()
 
 PASTA_ICONES = Path(__file__).resolve().parent.parent / 'static' / 'projeto' / 'agrion' / 'icones'
-TAMANHOS = (12, 14, 16, 18, 20, 36)
+TAMANHOS = (12, 14, 16, 18, 20)  # R4 da spec 012; 36 saiu por não ter uso (medido: zero `tamanho=36` nos templates)
 TAMANHO_PADRAO = 16
 TRACO_PADRAO = 1.75
 # Só minúsculas, dígitos e hífen: barra, ponto, `..` e vazio não casam, então a leitura nunca sai da pasta.

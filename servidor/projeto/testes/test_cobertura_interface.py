@@ -6,6 +6,7 @@ Greptile e do CodeRabbit, PR #22). Cada validação é uma função; os casos ne
 matriz adulterada, então remover a validação os reprova.
 """
 
+import ast
 import importlib
 import inspect
 import json
@@ -52,7 +53,9 @@ def _rotas_de_dados_da_web(padroes=None):
 
 
 def _rotas_cobertas():
-    return _rotas_da_api() | _rotas_de_dados_da_web()
+    """Toda rota nomeada de `projeto/urls.py` (inclui os `include()`, sem API e painel) e da API: cada uma exige linha.
+    Antes só valiam a API e as rotas de dado, e as telas HTML escapavam da matriz; agora a lista sai da própria URLconf."""
+    return _rotas_da_api() | {padrao.name for padrao in _padroes_da_web(get_resolver().url_patterns) if padrao.name}
 
 
 def _importa(caminho):
@@ -148,6 +151,44 @@ def test_acao_sem_linha_ou_linha_sem_acao_ou_sem_texto_e_detectada():
     assert _problemas_das_acoes(sem_linha) == ['ação do catálogo sem linha: ver']
     assert _problemas_das_acoes({**acoes, 'acao_que_nao_existe': 'x'}) == ['linha sem ação no catálogo: acao_que_nao_existe']
     assert _problemas_das_acoes({**acoes, 'ver': ''}) == ['ação sem texto: ver']
+
+
+def _acoes_passadas_a_permissao(codigos, raiz=RAIZ):
+    """Códigos de ação que aparecem como argumento direto de uma chamada no código de produção (`pode`, `com_permissao`,
+    `exige_acao`, consultas): é a rota ou a consulta que declara a ação. Tupla de cargo-base e lista da matriz não contam;
+    testes e migrações ficam de fora."""
+    achados = set()
+    for arquivo in raiz.rglob('*.py'):
+        partes = arquivo.relative_to(raiz).parts
+        if partes[0].startswith('.') or {'testes', 'migrations'} & set(partes) or arquivo.name.startswith(('test_', 'conftest')):
+            continue
+        for chamada in ast.walk(ast.parse(arquivo.read_text(encoding='utf-8'))):
+            if isinstance(chamada, ast.Call):
+                for argumento in [*chamada.args, *(k.value for k in chamada.keywords)]:
+                    if isinstance(argumento, ast.Constant) and argumento.value in codigos:
+                        achados.add(argumento.value)
+    return achados
+
+
+def _reservadas_que_o_codigo_declara(acoes, codigos, raiz=RAIZ):
+    reservadas = {nome for nome, texto in acoes.items() if texto.startswith('Reservada')}
+    return sorted(reservadas & _acoes_passadas_a_permissao(codigos, raiz))
+
+
+@pytest.mark.django_db
+def test_acao_declarada_por_rota_ou_consulta_nao_consta_como_reservada():
+    codigos = set(Permissao.objects.values_list('codigo', flat=True))
+    assert _reservadas_que_o_codigo_declara(_matriz()['acoes'], codigos) == []
+
+
+def test_acao_reservada_declarada_no_codigo_e_detectada(tmp_path):
+    (tmp_path / 'rota.py').write_text("@exige_acao('baixar_pacote_offline')\ndef v(r):\n    return pode(r.user, 'ver', None)\n", encoding='utf-8')
+    (tmp_path / 'cargo.py').write_text("PREDEFINIDO = ('validar_registro',)\n", encoding='utf-8')
+    (tmp_path / 'testes').mkdir()
+    (tmp_path / 'testes' / 'test_x.py').write_text("pode(pessoa, 'validar_registro')\n", encoding='utf-8')
+    acoes = {'baixar_pacote_offline': 'Reservada: x', 'validar_registro': 'Reservada: y', 'sem_uso': 'Reservada: z', 'ver': 'x'}
+    codigos = {'ver', 'baixar_pacote_offline', 'validar_registro', 'sem_uso'}
+    assert _reservadas_que_o_codigo_declara(acoes, codigos, tmp_path) == ['baixar_pacote_offline']
 
 
 def test_rota_de_dados_da_web_marcada_exige_linha_na_matriz():

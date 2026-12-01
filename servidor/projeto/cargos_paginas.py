@@ -6,6 +6,10 @@ alcance e entrega a gravação a `gerenciar_cargo`, a mesma função da API e do
 não mudam depois de criado (gatilho do banco, D075): na edição aparecem como texto, não como campo.
 """
 
+import functools
+import json
+from pathlib import Path
+
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Count
 from django.http import Http404
@@ -38,6 +42,16 @@ GRUPOS_DE_PERMISSOES = (
      'Quem tem estas permissões controla o acesso de outras pessoas.'),
 )
 AJUDA_DA_MATRIZ = 'Você só marca o que o seu próprio acesso permite.'
+AVISO_EM_BREVE = 'Em breve: a permissão fica marcada e gravada, mas nenhuma tela ainda a usa.'
+COBERTURA = Path(__file__).resolve().parent / 'cobertura_interface.json'
+
+
+@functools.cache
+def _acoes_em_breve():
+    """Códigos cuja linha da matriz de cobertura começa com "Reservada" (spec 012 R27): a fonte é o próprio JSON, sem lista aqui."""
+    with COBERTURA.open(encoding='utf-8') as arquivo:
+        acoes = json.load(arquivo)['acoes']
+    return frozenset(codigo for codigo, texto in acoes.items() if texto.startswith('Reservada'))
 # Código da `ValidationError` do serviço → campo da tela que mostra o texto (o resto vai para o aviso do topo).
 CAMPO_DO_ERRO = {'nome_invalido': 'nome', 'nome_duplicado': 'nome', 'permissao_invalida': 'permissoes', 'base_invalida': 'base'}
 
@@ -89,7 +103,8 @@ def _campos(dados, erros, catalogo, base_fixa=None):
     grupos = [
         campo('permissoes', titulo, tipo='caixas', id='campo_permissoes' if i == 0 else f'campo_permissoes_{i}',
               erro=erros.get('permissoes') if i == 0 else None, ajuda=aviso,
-              opcoes=[{'valor': p.pk, 'rotulo': p.descricao, 'marcada': p.pk in marcadas} for p in permissoes])
+              opcoes=[{'valor': p.pk, 'rotulo': p.descricao, 'marcada': p.pk in marcadas,
+                       'descricao': AVISO_EM_BREVE if p.pk in _acoes_em_breve() else None} for p in permissoes])
         for i, (titulo, permissoes, aviso) in enumerate(_grupos_da_matriz(catalogo))
     ]
     return [
