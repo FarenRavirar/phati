@@ -334,7 +334,7 @@ def arquivar(requisicao, empresa_id, fazenda_id=None, sub_area_id=None):
             'Nada é apagado. Acessos e dados ficam como estão, só em leitura.',
         ]
         return _confirmacao(
-            requisicao, empresa, fazenda, alvo, titulo=f'Arquivar {alvo.nome}?', efeitos=efeitos, botao='Arquivar',
+            requisicao, empresa, fazenda, alvo, titulo=f'Arquivar {alvo.nome}?', efeitos=efeitos, botao='Arquivar', perigo=True,
             texto='Arquivado, o item sai das listas de trabalho e não aceita mais alteração, mas segue consultável.',
             escondidos={'efeitos': ','.join(str(n) for n in contagem)}, erro=erro_de_efeitos, codigo_http=409 if erro_de_efeitos else 200,
         )

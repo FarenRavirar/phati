@@ -90,10 +90,22 @@ def test_editar_cargo_de_outra_empresa_pela_url_de_x_e_404_e_nao_muda_nada(clien
 
 def test_lista_mostra_cada_cargo_com_empresa_nivel_e_total_em_portugues(cliente_logado, administradora, cenario, campo):
     html = _html(cliente_logado.get(_casa(cenario) + 'cargos/'))
-    for esperado in ('Campo', 'Empresa X', 'nível Técnico', 'nível Administrador', 'Criar cargo', f'cargos/{campo.pk}/editar'):
+    for esperado in ('Campo', 'Empresa X', 'Técnico', 'Administrador', f'cargos/{campo.pk}/editar'):
         assert esperado in html, esperado
     assert 'Empresa Y' not in html
     assert not re.search(r'object \(|Select an option', html)
+
+
+def test_criar_cargo_e_botao_primario_no_cabecalho_da_lista(cliente_logado, administradora, cenario):
+    html = _html(cliente_logado.get(_casa(cenario) + 'cargos/'))
+    assert re.search(r'<a class="ag-botao" data-variante="primario" data-tamanho="md" href="[^"]*cargos/novo"', html)
+
+
+def test_nome_de_cargo_hostil_sai_escapado_na_lista(cliente_logado, administradora, cenario):
+    gerenciar_cargo(administradora, cenario.x, '<b>x</b>', ['ver'], base='tecnico')
+    html = _html(cliente_logado.get(_casa(cenario) + 'cargos/'))
+    assert '&lt;b&gt;x&lt;/b&gt;' in html
+    assert '<b>x</b>' not in html
 
 
 # --- criar (R18) ---
@@ -257,7 +269,8 @@ def test_gerenciar_cargo_so_na_fazenda_nao_abre_as_telas_de_cargos(cliente_logad
 
 def test_lista_mostra_o_total_de_permissoes_de_cada_cargo(cliente_logado, administradora, cenario, campo):
     html = _html(cliente_logado.get(_casa(cenario) + 'cargos/'))
-    assert 'nível Técnico · 2 permissões' in html
+    linha = re.search(r'<td><div class="ag-celula-principal">Campo</div></td>\s*<td>Empresa X</td>\s*<td>Técnico</td>\s*<td data-alinhar="direita">2</td>', html)
+    assert linha, 'o cargo Campo não sai com empresa, nível e 2 permissões na mesma linha'
 
 
 def test_cargo_administrador_aparece_como_somente_leitura_e_a_edicao_e_negada(cliente_logado, administradora, cenario):
@@ -346,3 +359,10 @@ def test_falha_ao_contar_nao_derruba_criar_cargo(cliente_logado, administradora,
     resposta = cliente_logado.post(_casa(cenario) + 'cargos/novo', {'nome': 'Campo 3', 'base': 'tecnico', 'permissoes': ['ver']})
     assert resposta.status_code == 302
     assert Cargo.objects.filter(empresa=cenario.x, nome='Campo 3').exists()
+
+
+def test_coluna_de_acoes_da_lista_nao_fica_estreita_para_a_nota_de_leitura(cliente_logado, administradora, cenario):
+    """`ag-coluna-acoes` fixa 56 px (ícone). Com a nota "Somente leitura: …" a coluna ficava estreita e o texto quebrava em 5 linhas."""
+    html = _html(cliente_logado.get(_casa(cenario) + 'cargos/'))
+    assert 'Somente leitura' in html
+    assert 'ag-coluna-acoes' not in html

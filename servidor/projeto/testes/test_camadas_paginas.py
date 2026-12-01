@@ -534,3 +534,58 @@ def test_envio_e_publicacao_trazem_aviso_noscript_com_javascript(cliente_logado,
     for nome, args in (('camadas_novo', {}), ('camadas_confirmacao', {'envio_id': envio.publico_id})):
         html = cliente_logado.get(_url(nome, cenario, **args)).content.decode()
         assert re.search(r'<noscript>.*JavaScript.*</noscript>', html, re.S), nome  # sem JS, a tela avisa em vez de falhar calada
+
+
+def _tokens_de_class(html):
+    """Um conjunto de tokens por atributo `class`: `acoes-pagina` só conta como classe se for um token exato."""
+    return [set(valor.split()) for valor in re.findall(r'class="([^"]*)"', html)]
+
+
+def test_acoes_das_telas_de_camadas_ficam_no_molde_do_painel_e_nao_no_estilo_antigo(cliente_logado, publicador, cenario, envio, estudo):
+    # telas.md §5 e §7 (T10.3): as ações das etapas de envio, prévia e publicação usam o molde AgriOn, sem `acoes-pagina`.
+    # Confirmação com envio vencido e com formulário de publicação (fazenda com estudo) são os ramos que sobram.
+    envio.expira_em = timezone.now() - timedelta(minutes=1)
+    envio.save(update_fields=['expira_em'])
+    casos = (
+        ('camadas_novo', {}),
+        ('camadas_previa', {'envio_id': envio.publico_id}),
+        ('camadas_confirmacao', {'envio_id': envio.publico_id}),  # envio vencido (ramo do aviso)
+    )
+    for nome, args in casos:
+        html = cliente_logado.get(_url(nome, cenario, **args)).content.decode()
+        assert not any('acoes-pagina' in tokens for tokens in _tokens_de_class(html)), nome
+    envio.expira_em = timezone.now() + timedelta(hours=1)
+    envio.save(update_fields=['expira_em'])
+    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio_id=envio.publico_id)).content.decode()
+    assert 'id="formulario-publicacao"' in html  # formulário de publicação, com estudo
+    assert not any('acoes-pagina' in tokens for tokens in _tokens_de_class(html))
+    # A classe nova continua conferida nas telas que têm ações.
+    for nome, args in (('camadas_novo', {}), ('camadas_previa', {'envio_id': envio.publico_id})):
+        assert 'ag-painel-acoes' in cliente_logado.get(_url(nome, cenario, **args)).content.decode(), nome
+
+
+def test_barra_de_acoes_da_confirmacao_so_existe_no_vencido_e_no_formulario(cliente_logado, publicador, cenario, envio, estudo):
+    # Feliz: com estudo, a barra é a do formulário de publicação (Publicar + Voltar à prévia), com o molde AgriOn.
+    def barras(html):
+        return [tokens for tokens in _tokens_de_class(html) if 'ag-painel-acoes' in tokens]
+
+    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio_id=envio.publico_id)).content.decode()
+    assert 'id="formulario-publicacao"' in html
+    assert barras(html) == [{'ag-painel-acoes', 'ag-acoes-corpo'}]  # exatamente o molde, sem classe extra
+    assert 'Publicar camada' in html and 'Voltar à prévia' in html
+
+    # Caminho do vencido: sem formulário, só a barra com "Enviar outro arquivo".
+    envio.expira_em = timezone.now() - timedelta(minutes=1)
+    envio.save(update_fields=['expira_em'])
+    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio_id=envio.publico_id)).content.decode()
+    assert 'id="formulario-publicacao"' not in html
+    assert barras(html) == [{'ag-painel-acoes', 'ag-acoes-corpo'}]  # exatamente o molde, sem classe extra
+    assert 'Enviar outro arquivo' in html
+
+
+def test_confirmacao_sem_estudo_nao_renderiza_barra_de_acoes(cliente_logado, publicador, cenario, envio):
+    # Caminho infeliz: sem estudo, o ramo mostra só o vazio; nenhuma barra de ação, nem no molde novo nem no antigo.
+    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio_id=envio.publico_id)).content.decode()
+    assert 'Esta fazenda não tem estudo cadastrado' in html
+    assert 'id="formulario-publicacao"' not in html
+    assert not any({'ag-painel-acoes', 'acoes-pagina'} & tokens for tokens in _tokens_de_class(html))

@@ -256,3 +256,80 @@ test('aviso do filtro de pessoa fica com respiro dentro do painel (R33)', async 
   expect(folga.esquerda, 'aviso de filtro encosta na borda esquerda do painel').toBeGreaterThanOrEqual(12);
   expect(folga.direita, 'aviso de filtro encosta na borda direita do painel').toBeGreaterThanOrEqual(0);
 });
+
+// Telas de pessoas no molde AgriOn (spec 012 T10.3, telas.md §6, §7 e §10): convite criado com a senha em `ag-mono` dentro do
+// painel, revogar com botão de perigo, redefinição pedida no painel, histórico do conceder em lista e a escolha da sub-área em
+// tabela. Nos dois tamanhos, com axe e sem rolagem horizontal.
+test('pessoas no molde AgriOn: senha em ag-mono, revogar com perigo, redefinição no painel, lista e tabela', async ({ page }, informacoes) => {
+  const projeto = informacoes.project.name;
+  const computador = projeto.startsWith('computador');
+  const rodada = 730000000 + (Date.now() % 9000000) * 2 + (computador ? 0 : 1);
+  await entrar(page, dados.plataforma.cpf);
+  await page.goto('/empresas/nova');
+  await page.getByLabel('Nome da empresa').fill(`Empresa T103 Pessoas ${projeto} ${rodada}`);
+  await page.getByLabel('Nome do primeiro Administrador').fill('Administrador T103');
+  await page.getByLabel('E-mail do Administrador').fill(`t103-pessoas-${projeto}-${rodada}@exemplo.test`);
+  await page.getByLabel('CPF do Administrador').fill(cpfSintetico(rodada));
+  await page.getByRole('button', { name: 'Criar empresa' }).click();
+  await page.getByRole('link', { name: 'Abrir a empresa' }).click();
+  await abrirMenu(page);
+  await page.getByRole('navigation', { name: 'Menu principal' }).getByRole('link', { name: 'Pessoas', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Pessoas', level: 1 })).toBeVisible();
+
+  // Convite com CPF novo: a senha temporária sai em `ag-mono`, dentro do painel, com o "Voltar às pessoas" no rodapé do painel.
+  await page.getByRole('link', { name: 'Convidar pessoa' }).first().click();
+  await page.getByLabel('Nome', { exact: true }).fill('Convidada T103');
+  await page.getByLabel('E-mail').fill(`convidada-t103-${projeto}-${rodada}@exemplo.test`);
+  await page.getByLabel('CPF').fill(cpfSintetico(rodada + 2));
+  await page.getByLabel('Cargo').selectOption({ label: 'Usuário' });
+  await page.getByLabel('Onde vale').selectOption({ label: 'Empresa inteira' });
+  await page.getByRole('button', { name: 'Enviar convite' }).click();
+  await expect(page.getByRole('heading', { name: 'Convite enviado', level: 1 })).toBeVisible();
+  await expect(page.locator('section.ag-painel strong.ag-mono')).toHaveCount(1);
+  expect((await page.locator('strong.ag-mono').textContent()).trim().length).toBeGreaterThanOrEqual(8);
+  await expect(page.locator('.ag-painel-acoes').getByRole('link', { name: 'Voltar às pessoas' })).toBeVisible();
+  await conferirTela(page);
+  await page.getByRole('link', { name: 'Voltar às pessoas' }).click();
+
+  // O Administrador criado com a empresa é o titular, e o titular não tem revogar de Administrador (só sai por transferência).
+  // Por isso concede um Técnico a ele e revoga esse acesso: o botão de confirmar é o de perigo; Cancelar volta sem revogar.
+  await page.locator('summary[aria-label="Ações para Administrador T103"]').click();
+  await page.getByRole('link', { name: 'Conceder cargo' }).first().click();
+  await page.getByLabel('Cargo').selectOption({ label: 'Técnico' });
+  await page.getByLabel('Onde vale').selectOption({ label: 'Empresa inteira' });
+  await page.getByRole('button', { name: 'Conceder', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Pessoas', level: 1 })).toBeVisible();
+  await page.locator('summary[aria-label="Ações para Administrador T103"]').click();
+  await page.getByRole('link', { name: 'Revogar Técnico · Empresa inteira', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Revogar acesso' })).toHaveAttribute('data-variante', 'perigo');
+  await conferirTela(page);
+  await page.locator('section.ag-painel').getByRole('link', { name: 'Cancelar' }).click();
+
+  // Redefinir senha: a tela de pedido vira "Redefinição pedida" dentro do painel.
+  await page.locator('summary[aria-label="Ações para Administrador T103"]').click();
+  await page.getByRole('link', { name: 'Redefinir senha', exact: true }).click();
+  await page.getByRole('button', { name: 'Enviar link' }).click();
+  await expect(page.getByRole('heading', { name: 'Redefinição pedida', level: 1 })).toBeVisible();
+  await expect(page.locator('section.ag-painel')).toBeVisible();
+  await conferirTela(page);
+  await page.getByRole('link', { name: 'Voltar às pessoas' }).click();
+
+  // Conceder: o histórico do acesso aparece como lista dentro de um painel.
+  await page.locator('summary[aria-label="Ações para Administrador T103"]').click();
+  await page.getByRole('link', { name: 'Conceder cargo' }).first().click();
+  await expect(page.locator('section.ag-painel ul.ag-efeitos li').first()).toBeVisible();
+  await conferirTela(page);
+});
+
+test('escolher a sub-área do convite: a lista de lugares é tabela no painel', async ({ page }) => {
+  const casa = `/empresa/${dados.empresa_a}/`;
+  await entrar(page, dados.plataforma.cpf);
+  await page.goto(`${casa}pessoas/convidar`);
+  await page.getByRole('link', { name: 'Escolher uma sub-área' }).click();
+  await expect(page.getByRole('heading', { name: 'Escolher a fazenda', level: 1 })).toBeVisible();
+  await expect(page.locator('section.ag-painel table.ag-tabela tbody a').first()).toBeVisible();
+  await conferirTela(page);
+  await page.getByRole('link', { name: 'Fazenda Inventada A1' }).click();
+  await expect(page.locator('section.ag-painel table.ag-tabela tbody a').first()).toBeVisible();
+  await conferirTela(page);
+});

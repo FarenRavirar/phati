@@ -42,6 +42,22 @@ def test_classe_propria_usada_em_template_tem_regra_css(classe):
     assert classe not in sem_regra(_marcacao(), _css())
 
 
+# Classes do estilo antigo (`componentes.css` do projeto) que o painel de atalhos usava até a T10.4. Some dos templates;
+# o CSS antigo sai só na T11.1. Teste de regressão: com `inicio_atalhos.html` no estilo antigo, reprova.
+CLASSES_DO_ESTILO_ANTIGO_CONVERTIDAS = ('lista-atalhos', 'controles-atalho')
+
+
+@pytest.mark.parametrize('classe', CLASSES_DO_ESTILO_ANTIGO_CONVERTIDAS)
+def test_classe_do_estilo_antigo_convertida_nao_volta_ao_template(classe):
+    assert not _usa(_marcacao(), classe)
+
+
+def test_painel_de_atalhos_usa_classes_do_pacote():
+    marcacao = (RAIZ / 'templates' / 'inicio_atalhos.html').read_text(encoding='utf-8')
+    assert _usa(marcacao, 'ag-atalhos')
+    assert _usa(marcacao, 'ag-atalho-acoes')
+
+
 def test_uso_sem_regra_e_reprovado():
     assert sem_regra('<p class="convite-titulo">x</p>', '.outra { color: red; }') == ['convite-titulo']
 

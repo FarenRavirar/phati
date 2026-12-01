@@ -2,20 +2,25 @@
 {% block titulo %}{{ titulo }}{% endblock %}
 {% block conteudo %}
 {% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo %}
-{% if busca %}<form method="get" role="search" class="busca-lugar">
+{% if busca %}<section class="ag-painel"><div class="ag-painel-corpo">
+<form method="get" role="search">
 <div class="ag-campo"><label class="ag-rotulo" for="busca-q">Filtrar pelo nome</label>
 <input class="ag-controle" id="busca-q" name="q" type="search" value="{{ busca.q }}" autocomplete="off"></div>
 {% if busca.pessoa %}<input type="hidden" name="pessoa" value="{{ busca.pessoa }}">{% endif %}
-<p class="acoes-pagina">{% include "componentes/botao.html" with texto="Filtrar" tipo="submit" only %}</p>
-</form>{% endif %}
-{% if itens %}<ul class="lista-lugares">
-{% for item in itens %}<li><a href="{{ item.destino }}">{{ item.rotulo }}</a></li>
-{% endfor %}</ul>
-{% if pagina.has_other_pages %}<nav class="paginacao" aria-label="Páginas da lista"><p class="acoes-pagina">
+<div class="ag-painel-acoes ag-acoes-corpo">{% include "componentes/botao.html" with texto="Filtrar" tipo="submit" only %}</div>
+</form>
+</div></section>{% endif %}
+<section class="ag-painel" data-sem-margem="">
+{% if itens %}<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">{{ titulo }}</caption>
+<thead><tr><th scope="col">Lugar</th></tr></thead>
+<tbody>{% for item in itens %}<tr><td><a href="{{ item.destino }}">{{ item.rotulo }}</a></td></tr>{% endfor %}</tbody></table></div>
+{% if pagina.has_other_pages %}<nav class="paginacao" aria-label="Páginas da lista"><div class="ag-fazendas-rodape"><span class="ag-fazendas-paginas">
 {% if pagina.has_previous %}<a class="ag-botao" data-variante="secundario" data-tamanho="md" href="?{% if consulta %}{{ consulta }}&amp;{% endif %}pagina={{ pagina.previous_page_number }}">Anterior</a>{% endif %}
-<span class="tipo-arquivada">Página {{ pagina.number }} de {{ pagina.paginator.num_pages }}</span>
+<span>Página {{ pagina.number }} de {{ pagina.paginator.num_pages }}</span>
 {% if pagina.has_next %}<a class="ag-botao" data-variante="secundario" data-tamanho="md" href="?{% if consulta %}{{ consulta }}&amp;{% endif %}pagina={{ pagina.next_page_number }}">Próxima</a>{% endif %}
-</p></nav>{% endif %}
+</span></div></nav>{% endif %}
 {% else %}{% include "componentes/vazio.html" with texto=vazio only %}{% endif %}
-<p class="acoes-pagina"><a class="ag-botao" data-variante="secundario" data-tamanho="md" href="{{ voltar }}">Voltar</a></p>
+</section>
+<div class="ag-painel-acoes ag-acoes-corpo"><a class="ag-botao" data-variante="secundario" data-tamanho="md" href="{{ voltar }}">Voltar</a></div>
 {% endblock %}

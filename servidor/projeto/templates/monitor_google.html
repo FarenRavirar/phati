@@ -2,5 +2,7 @@
 {% block titulo %}Uso do Google{% endblock %}
 {% block conteudo %}
 {% include "componentes/cabecalho_pagina.html" with titulo="Uso do Google" subtitulo="Tiles do fundo Google do mapa, nas duas janelas de cobrança." %}
+<section class="ag-painel" data-sem-margem="">
 {% include "componentes/tabela.html" with legenda="Uso de tiles do Google por janela" colunas=colunas linhas=linhas %}
+</section>
 {% endblock %}

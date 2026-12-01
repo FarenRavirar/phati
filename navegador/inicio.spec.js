@@ -53,7 +53,7 @@ test('convites e fazendas aparecem; aceitar libera a fazenda e recusar não', as
 
 test('atalho do Início: ocultar leva à lista de ocultos e mostrar devolve (R27)', async ({ page }) => {
   await entrar(page, dados.administradora_a.cpf);
-  const lista = page.locator('.lista-atalhos').first();
+  const lista = page.locator('.ag-atalhos').first();
   await expect(lista.getByRole('link', { name: /^Convidar pessoa/ }).first()).toBeVisible();
   await semRolagemHorizontal(page);
   await acessivel(page);

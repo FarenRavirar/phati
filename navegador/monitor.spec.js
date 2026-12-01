@@ -22,6 +22,8 @@ test('a plataforma vê as duas janelas com total, renovação e origem; sem cont
     await expect(linha.locator('td').nth(4), 'porcentagem').toHaveText('não medido');
     await expect(linha.locator('td').nth(5), 'origem').toHaveText('não medido');
   }
+  // telas.md §7 (T10.3): a tabela fica dentro do painel AgriOn, sem margem própria.
+  await expect(page.locator('section.ag-painel[data-sem-margem] table.ag-tabela')).toBeVisible();
   await semRolagemHorizontal(page);
   await acessivel(page);
 });

@@ -64,7 +64,7 @@ def cargos(requisicao, empresa_id):
              'editar': None if c['base'] in servico.BASES_FIXAS else _caminho('cargo_editar', empresa, cargo_id=c['pk'])}
             for c in lista
         ]
-    contexto = {'itens': itens, 'aviso': _aviso_do_endereco(requisicao), 'acoes': [{'rotulo': TITULO_CRIAR, 'destino': _caminho('cargo_novo', empresa)}]}
+    contexto = {'itens': itens, 'aviso': _aviso_do_endereco(requisicao), 'destino_criar': _caminho('cargo_novo', empresa)}
     return renderizar_na_casca(requisicao, 'cargos.html', contexto, empresa=empresa)
 
 

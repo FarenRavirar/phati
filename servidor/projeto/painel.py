@@ -78,7 +78,9 @@ class PainelSite(AdminSite):
         return interna
 
     def login(self, request, extra_context=None):
-        resposta = super().login(request, extra_context)
+        # "Você está autenticado como …" usa `get_username()`, que aqui é o índice cego do CPF: mostra-se o nome.
+        extra = {'username': getattr(request.user, 'nome', ''), **(extra_context or {})}
+        resposta = super().login(request, extra)
         # Login válido redireciona; senha errada devolve 200. Carimbar só no redirecionamento: quem já estava logado e
         # erra a senha continuaria `is_authenticated` e renovaria o teto de 12 h sem saber a senha (Codex, PR #16).
         if request.method == 'POST' and resposta.status_code == 302 and request.user.is_authenticated:

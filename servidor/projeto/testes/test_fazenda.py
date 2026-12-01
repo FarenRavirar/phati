@@ -159,6 +159,18 @@ def test_no_da_arvore_do_administrador_escolhe_a_area_na_propria_aba(cliente_log
     assert '/sub-area/' not in arvore
 
 
+def test_sub_areas_arquivadas_da_fazenda_viram_tabela_com_desarquivar_na_coluna_de_acoes(cliente_logado, conta, cenario, conceder_direto):
+    # telas.md §4 (linha 152) e §10 (T10.3): o painel Arquivadas da Divisão é tabela, sem o `lista-arquivadas` antigo.
+    from territorio.cadastro import arquivar
+
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    arquivar(conta.pessoa, SubArea.objects.get(pk=cenario.g2.pk))
+    html = cliente_logado.get(_caminho(cenario.x, cenario.f1) + '?aba=divisao').content.decode()  # o painel Arquivadas é da aba Divisão
+    assert '<table class="ag-tabela ag-tabela-arquivadas">' in html
+    assert 'lista-arquivadas' not in html
+    assert re.search(r'<td class="ag-celula-acoes"><a class="ag-botao" data-variante="secundario" data-tamanho="sm" href="[^"]+">Desarquivar</a></td>', html)
+
+
 def test_fazenda_arquivada_mostra_aviso_e_so_a_acao_de_desarquivar(cliente_logado, conta, cenario, conceder_direto):
     from territorio.cadastro import arquivar
 

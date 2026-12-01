@@ -211,7 +211,7 @@ def test_convidar_cpf_novo_cria_a_pessoa_e_a_senha_aparece_uma_vez_sem_cache_log
     html = resposta.content.decode()
     assert resposta.status_code == 200
     assert 'no-store' in resposta['Cache-Control']
-    achada = re.search(r'class="senha-temporaria" translate="no">([^<]+)<', html)
+    achada = re.search(r'class="ag-mono" translate="no">([^<]+)<', html)
     assert achada is not None
     temporaria = achada.group(1)
     pessoa = Pessoa.objects.get(nome='Pessoa Convidada')
@@ -1422,3 +1422,70 @@ def test_aviso_do_filtro_tem_classe_com_respiro_no_css_proprio(cliente_logado, a
     assert re.search(r'class="[^"]*\bag-pessoas-filtro\b[^"]*"', html) is not None
     css = (Path(__file__).resolve().parents[1] / 'static' / 'projeto' / 'agrion-proprio.css').read_text(encoding='utf-8')
     assert re.search(r'\.ag-pessoas-filtro\s*\{[^}]*padding', css) is not None
+
+
+# --- molde AgriOn das telas de pessoas (spec 012 T10.3, telas.md §6, §7 e §10): feliz e infeliz ---
+
+PAINEL = '<section class="ag-painel"><div class="ag-painel-corpo">'
+
+
+def test_convite_com_cpf_novo_mostra_a_senha_em_ag_mono_dentro_do_painel(cliente_logado, administradora, cenario, cpf_novo):
+    html = cliente_logado.post(_casa(cenario) + 'pessoas/convidar', _dados(cenario, cpf_novo())).content.decode()
+    assert PAINEL in html
+    assert re.search(r'<strong class="ag-mono" translate="no">[^<]{8,}</strong>', html)
+    assert re.search(r'<div class="ag-painel-acoes ag-acoes-corpo"><a class="ag-botao" [^>]*>Voltar às pessoas</a></div>', html)
+    assert 'senha-temporaria' not in html
+
+
+def test_convite_de_cpf_existente_fica_no_painel_e_nao_mostra_senha(cliente_logado, administradora, cenario, cpf_novo):
+    cpf = cpf_novo()
+    Pessoa.objects.criar(nome='Ja Cadastrada T103', email='ja103@exemplo.test', cpf=cpf)
+    html = cliente_logado.post(_casa(cenario) + 'pessoas/convidar', _dados(cenario, cpf)).content.decode()
+    assert PAINEL in html
+    assert 'ag-mono' not in html
+    assert 'Convite enviado. Ele vale por 7 dias.' in html
+
+
+def test_redefinicao_pedida_fica_no_painel_com_voltar_no_rodape(cliente_logado, administradora, cenario, alvo):
+    pessoa, _ = alvo
+    resposta = cliente_logado.post(_casa(cenario) + f'pessoa/{pessoa.pk}/redefinir-senha')
+    html = resposta.content.decode()
+    assert resposta.status_code == 200
+    assert PAINEL in html
+    assert re.search(r'<div class="ag-painel-acoes ag-acoes-corpo"><a class="ag-botao" [^>]*>Voltar às pessoas</a></div>', html)
+    assert 'Ninguém, além da própria pessoa, vê a senha nova.' in html
+
+
+def test_revogar_pede_com_botao_de_perigo(cliente_logado, administradora, cenario, alvo):
+    pessoa, concessao = alvo
+    html = cliente_logado.get(_casa(cenario) + f'pessoa/{pessoa.pk}/revogar/{concessao.pk}').content.decode()
+    assert re.search(r'data-variante="perigo"[^>]*type="submit"[^>]*>\s*Revogar acesso', html)
+
+
+def test_redefinir_senha_pede_com_botao_comum_e_nao_de_perigo(cliente_logado, administradora, cenario, alvo):
+    pessoa, _ = alvo
+    html = cliente_logado.get(_casa(cenario) + f'pessoa/{pessoa.pk}/redefinir-senha').content.decode()
+    assert re.search(r'data-variante="primario"[^>]*type="submit"[^>]*>\s*Enviar link', html)
+    assert 'data-variante="perigo"' not in html
+
+
+def test_conceder_mostra_o_historico_em_lista_dentro_do_painel(cliente_logado, administradora, cenario, alvo):
+    pessoa, _ = alvo
+    html = cliente_logado.get(_casa(cenario) + f'pessoa/{pessoa.pk}/conceder').content.decode()
+    assert PAINEL in html
+    assert 'lista-historico' not in html
+    assert '<ul class="ag-efeitos"><li>' in html
+
+
+def test_escolher_sub_area_vira_tabela_no_painel(cliente_logado, administradora, cenario):
+    html = cliente_logado.get(_casa(cenario) + 'pessoas/convidar/sub-area/').content.decode()
+    assert 'Escolher a fazenda' in html
+    assert '<table class="ag-tabela">' in html
+    assert 'lista-lugares' not in html
+    assert 'acoes-pagina' not in html
+
+
+def test_usuario_sem_permissao_nao_abre_a_confirmacao_de_revogar(cliente_logado, conta, cenario, conceder_direto, alvo):
+    conceder_direto(conta.pessoa, cenario.cargos_x['usuario'], cenario.f1)
+    pessoa, concessao = alvo
+    assert cliente_logado.get(_casa(cenario) + f'pessoa/{pessoa.pk}/revogar/{concessao.pk}').status_code == 403

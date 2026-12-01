@@ -88,7 +88,7 @@ test('título do grupo sem margem e item atual com a altura do pacote (R12, regr
 test('botões Fixar, Ocultar e Mostrar do Início usam o estilo da casca (regressão: saíam nativos)', async ({ page }) => {
   await entrar(page, dados.administradora_a.cpf);
   await page.goto('/');
-  const botoes = page.locator('.controles-atalho button');
+  const botoes = page.locator('.ag-atalho-acoes button');
   await expect(botoes.first()).toBeVisible();
   const sem = await botoes.evaluateAll((els) => els.filter((e) => !e.classList.contains('ag-botao')).map((e) => e.textContent.trim()));
   expect(sem, 'botões de atalho sem ag-botao').toEqual([]);
@@ -294,7 +294,7 @@ test('botões da casca com texto de dado longo quebram sem rolagem horizontal (r
   await entrar(page, dados.administradora_a.cpf);
   await page.goto('/');
   // Atalho do Início: o nome vem de dado, então o rótulo "Ocultar X" cresce com ele.
-  const atalho = page.locator('.controles-atalho button').first();
+  const atalho = page.locator('.ag-atalho-acoes button').first();
   await expect(atalho).toBeVisible();
   await atalho.evaluate((b, t) => { b.textContent = t; }, `Ocultar ${TEXTO_LONGO}`);
   const medidaAtalho = await caberNoBotao(atalho);

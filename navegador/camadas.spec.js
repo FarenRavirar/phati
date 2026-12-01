@@ -383,7 +383,7 @@ test('escolha da fazenda: com mais de uma, Enviar camada abre a lista da empresa
   await expect(page).toHaveURL(/\/camadas\/nova\/\?empresa=\d+$/);
   await expect(page.getByRole('heading', { name: 'Enviar camada', level: 1 })).toBeVisible();
   await conferirTela(page);
-  await page.locator('.lista-lugares a').first().click();
+  await page.locator('.ag-tabela tbody a').first().click();
   await expect(page).toHaveURL(/\/camadas\/novo$/);
   await expect(page.locator('#formulario-envio')).toBeVisible();
   await conferirTela(page);
@@ -420,5 +420,20 @@ test('pendências: quem não publica recebe 404 em /camadas/, sem texto técnico
   const resposta = await page.goto('/camadas/');
   expect(resposta.status()).toBe(404);
   await expect(page.getByText('object (')).toHaveCount(0);
+  await conferirTela(page);
+});
+
+// Regressão (revisão da PR 108): a barra "Enviar camada" encostava na tabela de pendências (vão de 0 px). A tabela tem de
+// ficar a 16 px (`--espaco-4`) da barra, nos dois tamanhos; o caminho vazio não entra aqui, porque o vazio já tem o próprio padding.
+test('pendências: a tabela fica afastada da barra "Enviar camada"', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await criarEnvio(page);
+  await page.goto('/camadas/');
+  const vao = await page.evaluate(() => {
+    const barra = [...document.querySelectorAll('.ag-painel-acoes')].find((el) => el.textContent.includes('Enviar camada'));
+    const tabela = document.querySelector('.ag-tabela-wrap');
+    return tabela.getBoundingClientRect().top - barra.getBoundingClientRect().bottom;
+  });
+  expect(vao).toBeGreaterThanOrEqual(16);
   await conferirTela(page);
 });

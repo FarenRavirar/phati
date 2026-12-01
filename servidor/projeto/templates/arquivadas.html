@@ -2,13 +2,23 @@
 {% block titulo %}Arquivadas{% endblock %}
 {% block conteudo %}
 {% include "componentes/cabecalho_pagina.html" with titulo="Arquivadas" subtitulo="Seguem consultáveis, mas não aceitam alteração." %}
-{% if itens %}<ul class="lista-arquivadas">
-{% for item in itens %}<li><a href="{{ item.caminho }}">{{ item.nome }}</a> <span class="tipo-arquivada">{{ item.tipo }}</span>{% include "componentes/acoes.html" with acoes=item.acoes %}</li>
-{% endfor %}</ul>
-{% if pagina.has_other_pages %}<nav class="paginacao" aria-label="Páginas de arquivadas"><p class="acoes-pagina">
+<section class="ag-painel" data-sem-margem="">
+{% if itens %}
+<div class="ag-tabela-wrap"><table class="ag-tabela ag-tabela-arquivadas">
+<caption class="so-leitor">Arquivadas</caption>
+<thead><tr><th scope="col">Nome</th><th scope="col">Tipo</th><th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
+<tbody>
+{% for item in itens %}<tr>
+<td><div class="ag-celula-principal"><a href="{{ item.caminho }}">{{ item.nome }}</a></div></td>
+<td>{{ item.tipo }}</td>
+<td class="ag-celula-acoes">{% for acao in item.acoes %}<a class="ag-botao" data-variante="secundario" data-tamanho="sm" href="{{ acao.destino }}">{{ acao.rotulo }}</a>{% endfor %}</td>
+</tr>
+{% endfor %}</tbody></table></div>
+{% if pagina.has_other_pages %}<nav class="paginacao" aria-label="Páginas de arquivadas"><div class="ag-fazendas-rodape"><span class="ag-fazendas-paginas">
 {% if pagina.has_previous %}<a class="ag-botao" data-variante="secundario" data-tamanho="md" href="?pagina={{ pagina.previous_page_number }}">Anterior</a>{% endif %}
-<span class="tipo-arquivada">Página {{ pagina.number }} de {{ pagina.paginator.num_pages }}</span>
+<span>Página {{ pagina.number }} de {{ pagina.paginator.num_pages }}</span>
 {% if pagina.has_next %}<a class="ag-botao" data-variante="secundario" data-tamanho="md" href="?pagina={{ pagina.next_page_number }}">Próxima</a>{% endif %}
-</p></nav>{% endif %}
+</span></div></nav>{% endif %}
 {% else %}{% include "componentes/vazio.html" with texto="Nada arquivado." only %}{% endif %}
+</section>
 {% endblock %}

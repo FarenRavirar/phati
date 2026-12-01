@@ -15,14 +15,14 @@ a { text-decoration: underline; text-underline-offset: 0.2em; }
 
 /* R11: link de atalho é alvo de toque (WCAG 2.5.8). Link inline não tem altura de alvo: 24 px no desktop. Fica antes do @media:
    a regra de baixo (44 px) só vence se vier depois, com a mesma especificidade. */
-.lista-atalhos a { display: inline-flex; align-items: center; min-height: 1.5rem; }
+.ag-atalhos a { display: inline-flex; align-items: center; min-height: 1.5rem; }
 
 /* R11: alvo de 44 px abaixo de 64rem; nas telas públicas, botão e campo sempre. Acima disso o pacote usa 36 px (controle-md). */
 @media (max-width: 64rem) {
   /* `[data-tamanho="sm"]` (0,2,0) vence `.ag-botao` (0,1,0) do pacote: precisa da mesma regra. */
   .ag-botao, .ag-botao[data-tamanho="sm"] { --h: var(--controle-lg); }
   .ag-controle { height: var(--controle-lg); }
-  .lista-atalhos a { min-height: var(--controle-lg); }
+  .ag-atalhos a { min-height: var(--controle-lg); }
   .ag-sidebar { overflow-y: auto; }
 }
 .ag-publica .ag-botao { --h: var(--controle-lg); }
@@ -70,6 +70,29 @@ dialog.ag-dialogo::backdrop { background: color-mix(in srgb, var(--texto-primari
 /* Estilos inline do protótipo que viram classe, componentes da fase 2 (spec 012, R12). */
 .ag-cabecalho-titulo { display: flex; flex-wrap: wrap; align-items: center; gap: var(--espaco-2); }
 .ag-painel-acoes { display: flex; flex-wrap: wrap; gap: var(--espaco-2); }
+/* Corpo de painel de formulário e confirmação (spec 012 T10.2, telas.md §7): a linha de botões tem vão acima; os links de gestão, logo depois do formulário, também. */
+.ag-acoes-corpo { margin-top: var(--espaco-4); }
+form + .ag-painel-acoes { margin-top: var(--espaco-3); }
+/* Barra de ações seguida de tabela (pendências de camadas): sem isto a tabela encosta na barra (0 px, medido em 1280×720 e 320×568). */
+.ag-painel-acoes + .ag-tabela-wrap { margin-top: var(--espaco-4); }
+.ag-efeitos { display: grid; gap: var(--espaco-2); margin: var(--espaco-3) 0; padding-left: var(--espaco-4); }
+/* Célula de botões de linha (Desarquivar, em Arquivadas): o texto do botão não quebra, o nome da linha é que quebra (320 px, T10.2). */
+.ag-celula-acoes { white-space: nowrap; }
+.ag-celula-acoes .ag-botao { overflow-wrap: normal; white-space: nowrap; }
+/* Arquivadas em 320 px (spec 012 T10.3, telas.md §10): a tabela cabe na largura da tela, sem rolar, e Desarquivar segue na última
+   coluna. O nome quebra em qualquer ponto (nome sem espaço não empurra a coluna das ações) e o recuo lateral encolhe. */
+@media (max-width: 40rem) {
+  .ag-tabela-arquivadas th, .ag-tabela-arquivadas td { padding-inline: var(--espaco-2); }
+  .ag-tabela-arquivadas .ag-celula-principal { overflow-wrap: anywhere; }
+}
+/* Trilha do topo fixo de 56 px (spec 012 T10.3, telas.md §10): uma linha só; cada nível corta com reticências e o nome inteiro
+   continua no texto (leitor de tela e busca). Separador não encolhe. */
+.ag-topo-trilha .ag-trilha { flex-wrap: nowrap; min-width: 0; }
+.ag-topo-trilha .ag-trilha > li { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-topo-trilha .ag-trilha > li[aria-hidden] { flex: none; }
+/* Filtros da Auditoria em grade: colunas de no mínimo a largura do painel (token), uma coluna no celular; a barra de ações ocupa a linha toda. */
+.ag-filtros-auditoria { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--largura-painel)), 1fr)); gap: var(--espaco-3) var(--espaco-4); align-items: end; }
+.ag-filtros-auditoria .ag-painel-acoes { grid-column: 1 / -1; }
 .ag-camadas-acoes { display: flex; gap: var(--espaco-1); }
 .ag-legenda-titulo { padding: 0; }
 .ag-camada-opacidade-valor { width: 2rem; text-align: right; }
@@ -129,7 +152,7 @@ fieldset.ag-segmentado { border: 0; margin: 0; min-inline-size: 0; }
 /* "Mais ações" (telas.md §0, R39): `details` sem JS; o resumo é o botão só com ícone e a lista é o menu. */
 .ag-mais-acoes { position: relative; display: inline-block; }
 .ag-mais-acoes > summary { display: inline-flex; cursor: pointer; }
-.ag-mais-acoes-lista { position: absolute; right: 0; z-index: 10; min-width: 12rem; margin: var(--espaco-1) 0 0; padding: var(--espaco-1); list-style: none; background: var(--bg-superficie); border: 1px solid var(--borda-padrao); border-radius: var(--raio-sm); box-shadow: var(--sombra-sm); }
+.ag-mais-acoes-lista { position: absolute; right: 0; z-index: var(--z-dropdown); min-width: 12rem; margin: var(--espaco-1) 0 0; padding: var(--espaco-1); list-style: none; background: var(--bg-superficie); border: 1px solid var(--borda-padrao); border-radius: var(--raio-sm); box-shadow: var(--sombra-sm); }
 /* `:where` zera a especificidade (0,1,0): a lista não é `hidden`, então não precisa do teto de `html [hidden]` (0,1,1). */
 :where(.ag-mais-acoes:not([open])) > .ag-mais-acoes-lista { display: none; }
 .ag-mais-acoes-lista a { display: block; padding: var(--espaco-2) var(--espaco-3); border-radius: var(--raio-sm); color: var(--texto-primario); text-decoration: none; white-space: nowrap; }

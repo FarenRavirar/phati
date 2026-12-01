@@ -442,3 +442,17 @@ def test_id_alheio_forjado_no_filtro_nao_vira_opcao_do_select(cliente_logado, co
     resposta = cliente_logado.get(CAMINHO)
     assert str(alheia.pk) not in dict(_pessoas_nos_selects(resposta))
     assert 'Alheia Forjada' not in resposta.content.decode()
+
+
+def test_tela_fica_no_painel_sem_a_classe_antiga_das_acoes(cliente_logado, plataforma_logada, cenario):
+    html = cliente_logado.get(CAMINHO).content.decode()
+    assert '<section class="ag-painel"' in html
+    assert '<div class="ag-painel-acoes">' in html
+    assert 'acoes-pagina' not in html
+
+
+def test_filtros_ficam_em_painel_com_padding_e_grade(cliente_logado, plataforma_logada, cenario):
+    """Sem `data-sem-margem` no painel, o corpo dos filtros mantém o padding do painel (senão ficam colados na borda)."""
+    html = cliente_logado.get(CAMINHO).content.decode()
+    assert '<section class="ag-painel">' in html
+    assert re.search(r'<div class="ag-painel-corpo">\s*<form method="get"[^>]*class="ag-filtros-auditoria"', html)
