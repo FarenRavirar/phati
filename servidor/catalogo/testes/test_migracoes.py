@@ -130,3 +130,21 @@ def test_colunas_de_metadado_herdam_o_grant_do_papel_app_pela_tabela():
     # O grant é por tabela (0001): coluna nova não precisa de grant próprio. Medido com has_column_privilege.
     assert _app_coluna('catalogo_versao_camada', 'origem', 'INSERT')
     assert _app_coluna('catalogo_versao_camada', 'data_publicacao', 'UPDATE')
+
+
+def test_aplicar_e_reverter_a_0003_tira_camada_esperada_politica_grant_e_chave_composta():
+    # Antes (medido): a tabela nova tem RLS, política de leitura por fazenda, grant do papel app e a FK composta.
+    assert _existe_tabela('catalogo_camada_esperada')
+    assert _rls_ligado('catalogo_camada_esperada')
+    assert _existe_politica('catalogo_camada_esperada', 'leitura_por_fazenda')
+    assert _app_tabela('catalogo_camada_esperada', 'SELECT')
+    assert _existe_restricao('camada_esperada_tema_da_empresa')
+    assert _existe_indice('catalogo_tema_nome_ativo_unico')
+    with transaction.atomic():
+        MigrationExecutor(connection).migrate([('catalogo', '0002_envio_nome_camada_tipo')])
+        assert not _existe_tabela('catalogo_camada_esperada')
+        assert 'descricao' not in _colunas('catalogo_tema')
+        assert not _existe_indice('catalogo_tema_nome_ativo_unico')
+        assert _existe_indice('tema_nome_unico_na_empresa')  # a restrição antiga volta ao reverter
+        transaction.set_rollback(True)
+    assert _existe_tabela('catalogo_camada_esperada')  # a transação desfeita devolve a tabela da 0003

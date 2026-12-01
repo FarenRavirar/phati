@@ -345,7 +345,7 @@ ACOES_DE_ESCRITA = frozenset({
     'tornar_revisao_vigente', 'publicar_camada', 'subir_documento', 'definir_validade_documento', 'convidar_pessoa',
     'configurar_prazos_escalada', 'configurar_categorias_campos', 'configurar_niveis_divisao',
     'ajustar_expiracao_pacote', 'criar_empresa', 'criar_fazenda', 'criar_sub_area', 'gerenciar_cargo', 'renomear',
-    'arquivar', 'ver_monitor_google',
+    'arquivar', 'ver_monitor_google', 'criar_estudo', 'gerenciar_tipo_estudo',
 })
 
 

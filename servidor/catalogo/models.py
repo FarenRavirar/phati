@@ -6,8 +6,12 @@ a CHECK abaixo impede qualquer outro estado; tornar vigente é da spec de revis�
 import uuid
 
 from django.contrib.gis.db import models as gis
+from django.contrib.postgres.fields import ArrayField
 from django.db import models
 from django.db.models import Q
+from django.db.models.functions import Lower
+
+from territorio.models import Arquivavel, _arquivamento_coerente, _nome_ativo_unico
 
 ESTADO_EM_ANALISE = 'em_analise'
 # Tipo do envio (spec 012 Q22): preenche o tema na publicação. Molde de `NIVEL_DA_BASE` (permissao/models.py).
@@ -17,24 +21,62 @@ REGEX_NAO_VAZIO = r'[^[:space:]]'
 SRID_GUARDA = 4674  # SIRGAS 2000 geográfico (D114 / plan §Propostas)
 EMPRESA = 'territorio.Empresa'
 FAZENDA = 'territorio.Fazenda'
+# Geometrias aceitas por camada esperada (spec 014, R2). O CHECK do banco usa a mesma lista (migração 0003 copia os valores).
+GEOMETRIAS = ('ponto', 'linha', 'poligono', 'raster')
+OBRIGATORIEDADES = ('obrigatoria', 'opcional', 'quando_aplicavel')
 
 
-class Tema(models.Model):
-    """Tema de estudo, dentro de uma empresa."""
+class Tema(Arquivavel):
+    """Tipo de estudo, dentro de uma empresa (spec 014, R1): nome e descrição editáveis, arquivado e nunca apagado."""
     empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
     nome = models.CharField(max_length=200)
+    descricao = models.TextField(blank=True, default='')
     empresa_id: int  # anotação para o pyright: o Django cria `empresa_id`
 
-    class Meta:
+    class Meta(Arquivavel.Meta):
         db_table = 'catalogo_tema'
         constraints = [
-            models.UniqueConstraint(fields=['empresa', 'nome'], name='tema_nome_unico_na_empresa'),
+            _arquivamento_coerente('catalogo_tema'),
+            _nome_ativo_unico('catalogo_tema', 'empresa'),
             # Chave que o estudo referencia (FK composta, migração 0001): tema e empresa não andam separados.
             models.UniqueConstraint(fields=['id', 'empresa'], name='tema_chave_composta'),
         ]
 
 
-class Estudo(models.Model):
+class CamadaEsperada(Arquivavel):
+    """Camada que um tipo de estudo prevê (spec 014, R2). Arquivada, nunca apagada; a empresa é a do tema (FK composta, migração 0003)."""
+    tema = models.ForeignKey(Tema, on_delete=models.PROTECT, related_name='camadas_esperadas')
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    sigla = models.CharField(max_length=30)
+    nome = models.CharField(max_length=200)
+    descricao = models.TextField(blank=True, default='')
+    geometrias = ArrayField(models.CharField(max_length=10))
+    obrigatoriedade = models.CharField(max_length=20, choices=[(valor, valor) for valor in OBRIGATORIEDADES])
+    ordem_cadastro = models.PositiveIntegerField()
+    ordem_desenho = models.PositiveIntegerField()
+    tema_id: int
+    empresa_id: int
+
+    class Meta(Arquivavel.Meta):
+        db_table = 'catalogo_camada_esperada'
+        constraints = [
+            _arquivamento_coerente('catalogo_camada_esperada'),
+            # Sigla única no tipo entre as ativas (R2); arquivada libera a sigla.
+            models.UniqueConstraint(Lower('sigla'), 'tema', condition=Q(arquivada_em__isnull=True),
+                                    name='camada_esperada_sigla_ativa_unica'),
+            models.CheckConstraint(condition=Q(geometrias__len__gte=1), name='camada_esperada_geometria_nao_vazia'),
+            models.CheckConstraint(condition=Q(geometrias__contained_by=list(GEOMETRIAS)),
+                                   name='camada_esperada_geometria_conhecida'),
+            models.CheckConstraint(condition=Q(obrigatoriedade__in=list(OBRIGATORIEDADES)),
+                                   name='camada_esperada_obrigatoriedade_valida'),
+            models.CheckConstraint(condition=Q(ordem_cadastro__gte=1), name='camada_esperada_ordem_cadastro_positiva'),
+            models.CheckConstraint(condition=Q(ordem_desenho__gte=1), name='camada_esperada_ordem_desenho_positiva'),
+            # Chave que a camada referencia (FK composta, migração 0003): a camada não aponta camada esperada de outra empresa.
+            models.UniqueConstraint(fields=['id', 'empresa'], name='camada_esperada_chave_composta'),
+        ]
+
+
+class Estudo(Arquivavel):
     """Estudo de uma fazenda, com identificador público opaco (R1)."""
     publico_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
@@ -45,9 +87,12 @@ class Estudo(models.Model):
     fazenda_id: int
     tema_id: int
 
-    class Meta:
+    class Meta(Arquivavel.Meta):
         db_table = 'catalogo_estudo'
         constraints = [
+            _arquivamento_coerente('catalogo_estudo'),
+            # Nome único entre os ativos da fazenda (spec 014, R5); vários estudos do mesmo tema são permitidos.
+            _nome_ativo_unico('catalogo_estudo', 'fazenda'),
             # Chave que os filhos referenciam (FK composta, migração 0001): empresa e fazenda não andam separadas.
             models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='estudo_chave_composta'),
         ]
@@ -61,9 +106,12 @@ class Camada(models.Model):
     fazenda = models.ForeignKey(FAZENDA,on_delete=models.PROTECT, related_name='+')
     nome = models.CharField(max_length=200)
     coluna_no = models.TextField(null=True, blank=True)  # D119: coluna do arquivo com o nome do nó; marca a divisão da fazenda
+    # Nula = "não prevista" no tipo (spec 014, R7).
+    camada_esperada = models.ForeignKey(CamadaEsperada, null=True, blank=True, on_delete=models.PROTECT, related_name='camadas')
     estudo_id: int
     empresa_id: int
     fazenda_id: int
+    camada_esperada_id: int | None  # anotação para o pyright: FK nulável
 
     class Meta:
         db_table = 'catalogo_camada'

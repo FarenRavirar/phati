@@ -459,10 +459,12 @@ def test_reverter_a_migracao_remove_politicas_funcoes_e_gatilhos_definer():
     uso = import_module('permissao.migrations.0009_uso_acao')  # a política do uso depende de `app_contexto()`
     pacote = import_module('pacote.migrations.0001_initial')  # idem a de `versao_pacote`
     catalogo = import_module('catalogo.migrations.0001_initial')  # idem as do catálogo (008 T1.3)
+    catalogo_esperada = import_module('catalogo.migrations.0003_tipo_estudo_camada_esperada')  # idem a camada esperada (spec 014)
     with connection.schema_editor() as editor:
         pacote.desproteger(None, editor)
         uso.desligar_rls(None, editor)
         catalogo._desfazer_politicas(None, editor)
+        catalogo_esperada._desfazer_rls_e_chave(None, editor)
         contexto.remover(None, editor)
         migracao.remover(None, editor)
     try:
@@ -489,6 +491,7 @@ def test_reverter_a_migracao_remove_politicas_funcoes_e_gatilhos_definer():
             uso.ligar_rls(None, editor)
             pacote.proteger(None, editor)
             catalogo._politicas(None, editor)
+            catalogo_esperada._rls_e_chave(None, editor)
     assert _tabelas_sem_rls_nem_excecao() == set()
 
 

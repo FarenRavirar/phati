@@ -5,8 +5,10 @@ import uuid
 import pytest
 from django.contrib.gis.geos import GEOSGeometry
 from django.db import IntegrityError, transaction
+from django.db.models import ProtectedError
+from django.utils import timezone
 
-from catalogo.models import AtributoVersao, Camada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.models import GEOMETRIAS, AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada
 from identidade.models import Pessoa
 
 POLIGONO = 'POLYGON((-48.30 -10.70,-48.29 -10.70,-48.29 -10.69,-48.30 -10.69,-48.30 -10.70))'
@@ -122,7 +124,7 @@ def test_feicao_com_sub_area_da_mesma_fazenda_e_sem_sub_area_sao_aceitas(cenario
 
 
 def test_tema_com_nome_repetido_na_empresa_e_recusado(cenario):
-    # Revisão PR #66: nome de tema único por empresa (tema_nome_unico_na_empresa).
+    # Revisão PR #66: nome de tema único por empresa; desde a spec 014, só entre os ativos (catalogo_tema_nome_ativo_unico).
     Tema.objects.create(empresa=cenario.x, nome='Repetido')
     with pytest.raises(IntegrityError), transaction.atomic():
         Tema.objects.create(empresa=cenario.x, nome='Repetido')
@@ -252,3 +254,160 @@ def test_campos_novos_fora_da_regra_sao_recusados_pelo_banco(cenario, pessoa, ca
     # Vazio vira NULL e tipo só entra da lista: o banco recusa o que o serviço deixaria passar por engano.
     with pytest.raises(IntegrityError), transaction.atomic():
         _envio_com(cenario, pessoa, **campos)
+
+
+# Spec 014 (T1.1 a T1.3): tipo de estudo arquivável, camada esperada e estudo com nome único entre os ativos.
+
+
+def _arquivar(modelo, objeto, pessoa):
+    # Arquivamento direto no banco: as três colunas andam juntas (`*_arquivamento_coerente`).
+    modelo.objects.filter(pk=objeto.pk).update(arquivada_em=timezone.now(), arquivada_por=pessoa, arquivamento=uuid.uuid4())
+
+
+def _camada_esperada(tema, **extra):
+    campos = {'sigla': 'APP', 'nome': 'Área de preservação permanente', 'geometrias': ['poligono'],
+              'obrigatoriedade': 'obrigatoria', 'ordem_cadastro': 1, 'ordem_desenho': 1}
+    campos.update(extra)
+    return CamadaEsperada.objects.create(tema=tema, empresa=tema.empresa, **campos)
+
+
+def test_tema_nasce_com_descricao_vazia(cenario):
+    assert Tema.objects.create(empresa=cenario.x, nome='Solo').descricao == ''
+
+
+def test_tema_com_nome_repetido_com_outra_caixa_na_empresa_e_recusado(cenario):
+    Tema.objects.create(empresa=cenario.x, nome='Solo')
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Tema.objects.create(empresa=cenario.x, nome='SOLO')
+
+
+def test_tema_arquivado_libera_o_nome(cenario, pessoa):
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    _arquivar(Tema, tema, pessoa)
+    assert Tema.objects.create(empresa=cenario.x, nome='Solo').pk is not None
+
+
+def test_tema_com_arquivamento_incompleto_e_recusado(cenario):
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Tema.objects.create(empresa=cenario.x, nome='Solo', arquivada_em=timezone.now())
+
+
+def test_camada_esperada_com_sigla_repetida_no_tema_e_recusada(cenario):
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    _camada_esperada(tema)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _camada_esperada(tema, sigla='app')  # sem diferenciar maiúscula (`Lower('sigla')`)
+
+
+def test_mesma_sigla_em_outro_tema_e_aceita(cenario):
+    _camada_esperada(Tema.objects.create(empresa=cenario.x, nome='Solo'))
+    assert _camada_esperada(Tema.objects.create(empresa=cenario.x, nome='Água')).pk is not None
+
+
+def test_sigla_de_camada_arquivada_libera_a_sigla_no_tema(cenario, pessoa):
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    _arquivar(CamadaEsperada, _camada_esperada(tema), pessoa)
+    assert _camada_esperada(tema).pk is not None
+
+
+def test_camada_esperada_aceita_todas_as_geometrias_conhecidas(cenario):
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    camada = _camada_esperada(tema, geometrias=list(GEOMETRIAS))
+    camada.refresh_from_db()
+    assert camada.geometrias == ['ponto', 'linha', 'poligono', 'raster']
+
+
+@pytest.mark.parametrize('geometrias', [[], ['superficie'], ['ponto', 'superficie'], ['Ponto']],
+                         ids=['vazia', 'desconhecida', 'mista_com_desconhecida', 'caixa_diferente'])
+def test_geometria_vazia_ou_fora_da_lista_e_recusada_pelo_banco(cenario, geometrias):
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _camada_esperada(tema, geometrias=geometrias)
+
+
+@pytest.mark.parametrize('obrigatoriedade', ['talvez', 'Obrigatoria', ''])
+def test_obrigatoriedade_fora_da_lista_e_recusada_pelo_banco(cenario, obrigatoriedade):
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _camada_esperada(tema, obrigatoriedade=obrigatoriedade)
+
+
+@pytest.mark.parametrize('campo', ['ordem_cadastro', 'ordem_desenho'])
+def test_ordem_zero_e_recusada_pelo_banco(cenario, campo):
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _camada_esperada(tema, **{campo: 0})
+
+
+def test_camada_esperada_com_empresa_diferente_da_do_tema_e_recusada_pelo_banco(cenario):
+    tema_x = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    with pytest.raises(IntegrityError), transaction.atomic():
+        CamadaEsperada.objects.create(tema=tema_x, empresa=cenario.y, sigla='APP', nome='Divergente', geometrias=['poligono'],
+                                      obrigatoriedade='obrigatoria', ordem_cadastro=1, ordem_desenho=1)
+
+
+def test_camada_esperada_com_arquivamento_incompleto_e_recusada(cenario):
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _camada_esperada(tema, arquivada_em=timezone.now())
+
+
+def test_camada_sem_camada_esperada_e_aceita_como_nao_prevista(camada):
+    camada.refresh_from_db()
+    assert camada.camada_esperada_id is None
+
+
+def test_camada_ligada_a_camada_esperada_do_tema_e_aceita(camada):
+    esperada = _camada_esperada(camada.estudo.tema)
+    camada.camada_esperada = esperada
+    camada.save(update_fields=['camada_esperada'])
+    camada.refresh_from_db()
+    assert camada.camada_esperada_id == esperada.pk
+
+
+def test_camada_com_camada_esperada_de_outra_empresa_e_recusada_pelo_banco(camada, cenario):
+    esperada_de_y = _camada_esperada(Tema.objects.create(empresa=cenario.y, nome='Solo'))
+    camada.camada_esperada = esperada_de_y
+    with pytest.raises(IntegrityError), transaction.atomic():
+        camada.save(update_fields=['camada_esperada'])
+
+
+def test_camada_esperada_em_uso_nao_pode_ser_apagada(camada):
+    esperada = _camada_esperada(camada.estudo.tema)
+    camada.camada_esperada = esperada
+    camada.save(update_fields=['camada_esperada'])
+    with pytest.raises(ProtectedError):
+        esperada.delete()
+
+
+def test_dois_estudos_do_mesmo_tema_na_fazenda_sao_aceitos(cenario):
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Uso do solo 1')
+    assert Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Uso do solo 2').pk is not None
+
+
+@pytest.mark.parametrize('nome', ['Uso do solo', 'USO DO SOLO'])
+def test_estudo_com_nome_repetido_na_fazenda_e_recusado(cenario, nome):
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Uso do solo')
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome=nome)
+
+
+def test_estudo_com_nome_repetido_em_outra_fazenda_e_aceito(cenario):
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Uso do solo')
+    assert Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f2, tema=tema, nome='Uso do solo').pk is not None
+
+
+def test_estudo_arquivado_libera_o_nome_na_fazenda(cenario, pessoa):
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    antigo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Uso do solo')
+    _arquivar(Estudo, antigo, pessoa)
+    assert Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Uso do solo').pk is not None
+
+
+def test_estudo_com_arquivamento_incompleto_e_recusado(cenario):
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Uso do solo', arquivada_em=timezone.now())

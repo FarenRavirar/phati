@@ -24,6 +24,8 @@ test('sessão principal + código em servidor/ é negada e manda ao executor', (
   assert.ok(motivo, 'deveria negar');
   assert.match(motivo, /executor/);
   assert.match(motivo, /subagent_type=executor/);
+  assert.match(motivo, /phati-executor-codex/);
+  assert.match(motivo, /phati-executor-deepseek/);
 });
 
 test('sessão principal + Write em navegador/ e scripts/ é negada', () => {

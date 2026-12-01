@@ -47,7 +47,8 @@ function decidir(entrada, raiz) {
   return (
     `[delegar-executor-gate] ${entrada.tool_name} em código (${rel.split(path.sep).join('/')}) na sessão principal. `
     + 'Delegue ao executor (Agent subagent_type=executor) com objetivo, arquivos, '
-    + 'comando de verificação e limites. A sessão principal só planeja e confere a saída.'
+    + 'comando de verificação e limites; quando o mantenedor pedir, use os wrappers '
+    + '`phati-executor-codex` ou `phati-executor-deepseek`. A sessão principal só planeja e confere a saída.'
   );
 }
 
