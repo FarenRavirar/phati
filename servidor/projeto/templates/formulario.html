@@ -3,13 +3,15 @@
 {% block conteudo %}
 {% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo %}
 {% if erro %}{% include "componentes/aviso.html" with tipo="erro" texto=erro only %}{% endif %}
+<section class="ag-painel"><div class="ag-painel-corpo">
 <form method="post">{% csrf_token %}
 {% for nome, valor in escondidos.items %}<input type="hidden" name="{{ nome }}" value="{{ valor }}">
 {% endfor %}{% for c in campos %}{% include "componentes/campo.html" with id=c.id nome=c.nome rotulo=c.rotulo valor=c.valor erro=c.erro ajuda=c.ajuda tipo=c.tipo autocomplete=c.autocomplete teclado=c.teclado obrigatorio=c.obrigatorio opcoes=c.opcoes only %}
-{% endfor %}<p class="acoes-pagina">{% include "componentes/botao.html" with texto=botao tipo="submit" only %}<a class="ag-botao" data-variante="secundario" data-tamanho="md" href="{{ cancelar }}">Cancelar</a></p>
+{% endfor %}<div class="ag-painel-acoes ag-acoes-corpo">{% include "componentes/botao.html" with texto=botao tipo="submit" only %}<a class="ag-botao" data-variante="secundario" data-tamanho="md" href="{{ cancelar }}">Cancelar</a></div>
 </form>
 {% include "componentes/acoes.html" with acoes=acoes %}
-{% if historico %}<section aria-labelledby="historico-titulo"><h2 id="historico-titulo">{{ historico.titulo }}</h2>
-{% if historico.linhas %}<ul class="lista-historico">{% for linha in historico.linhas %}<li>{{ linha }}</li>
-{% endfor %}</ul>{% else %}<p>{{ historico.vazio }}</p>{% endif %}</section>{% endif %}
+</div></section>
+{% if historico %}<section class="ag-painel" aria-labelledby="historico-titulo"><div class="ag-painel-corpo"><h2 id="historico-titulo">{{ historico.titulo }}</h2>
+{% if historico.linhas %}<ul class="ag-efeitos">{% for linha in historico.linhas %}<li>{{ linha }}</li>
+{% endfor %}</ul>{% else %}<p>{{ historico.vazio }}</p>{% endif %}</div></section>{% endif %}
 {% endblock %}

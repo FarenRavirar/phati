@@ -12,5 +12,5 @@
 </header>
 {% if sub_area.arquivada_em %}{% include "componentes/aviso.html" with tipo="aviso" texto="Esta sub-área está arquivada: só leitura." only %}{% endif %}
 {% include "componentes/painel.html" with titulo="Dentro desta" acoes=None corpo="sub_area_dentro_corpo.html" %}
-<p><a href="{% url 'fazenda' empresa.pk fazenda.pk %}">Voltar à fazenda</a></p>
+<div class="ag-painel-acoes ag-acoes-corpo"><a class="ag-botao" data-variante="secundario" data-tamanho="md" href="{% url 'fazenda' empresa.pk fazenda.pk %}">Voltar à fazenda</a></div>
 {% endblock %}

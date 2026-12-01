@@ -253,6 +253,88 @@ def test_sub_area_arquivada_aparece_na_secao_da_fazenda_com_desarquivar(cliente_
     assert f'{_sub_area(cenario, cenario.g2)}desarquivar' in html
 
 
+# --- molde AgriOn das telas de território (spec 012 T10.2, telas.md §7 e §10): feliz e infeliz ---
+
+
+def test_arquivadas_vira_tabela_no_painel_com_tipo_e_desarquivar(cliente_logado, administradora, cenario):
+    arquivar(administradora, cenario.f1)
+    html = cliente_logado.get('/arquivadas/').content.decode()
+    assert '<section class="ag-painel" data-sem-margem="">' in html
+    assert '<table class="ag-tabela ag-tabela-arquivadas">' in html  # a classe põe a tabela em 320 px sem rolagem (CSS)
+    assert '<th scope="col">Tipo</th>' in html
+    assert '<td>Fazenda</td>' in html
+    assert f'<a class="ag-botao" data-variante="secundario" data-tamanho="sm" href="{_fazenda(cenario)}desarquivar">Desarquivar</a>' in html
+    assert 'lista-arquivadas' not in html and 'tipo-arquivada' not in html
+
+
+def test_arquivadas_vazia_mostra_nada_arquivado_sem_tabela(cliente_logado, administradora):
+    html = cliente_logado.get('/arquivadas/').content.decode()
+    assert 'Nada arquivado.' in html
+    assert '<table' not in html
+
+
+def test_arquivadas_nao_lista_o_que_outra_empresa_arquivou(cliente_logado, administradora, cenario, conta):
+    from uuid import uuid4
+
+    from django.utils import timezone
+
+    Fazenda.objects.create(empresa=cenario.y, nome='Velha Y', arquivada_em=timezone.now(), arquivada_por=conta.pessoa, arquivamento=uuid4())
+    html = cliente_logado.get('/arquivadas/').content.decode()
+    assert 'Velha Y' not in html
+    assert 'Nada arquivado.' in html
+
+
+def test_formulario_vai_no_painel_com_acoes_no_rodape_do_painel(cliente_logado, administradora, cenario):
+    html = cliente_logado.get(_casa(cenario) + 'fazenda/nova').content.decode()
+    assert re.search(r'<section class="ag-painel"><div class="ag-painel-corpo">\s*<form method="post">', html)
+    assert '<div class="ag-painel-acoes ag-acoes-corpo">' in html
+    assert 'acoes-pagina' not in html
+
+
+def test_formulario_com_erro_mostra_o_aviso_antes_do_painel(cliente_logado, administradora, cenario):
+    resposta = cliente_logado.post(_casa(cenario) + 'fazenda/nova', {'nome': ''})
+    html = resposta.content.decode()
+    assert resposta.status_code == 400
+    assert html.index('role="alert"') < html.index('<div class="ag-painel-corpo">')
+    assert 'id="campo_nome-descricao"' in html
+
+
+def test_confirmacao_de_arquivar_tem_botao_perigo_e_efeitos_em_lista(cliente_logado, administradora, cenario):
+    html = cliente_logado.get(_fazenda(cenario) + 'arquivar').content.decode()
+    assert 'data-variante="perigo" data-tamanho="md" type="submit"' in html
+    assert '<ul class="ag-efeitos">' in html
+    assert '<li>3 sub-áreas arquivadas junto.</li>' in html
+    assert 'acoes-pagina' not in html
+
+
+def test_confirmacao_de_desarquivar_nao_usa_perigo(cliente_logado, administradora, cenario):
+    arquivar(administradora, cenario.f1)
+    html = cliente_logado.get(_fazenda(cenario) + 'desarquivar').content.decode()
+    assert 'data-variante="primario" data-tamanho="md" type="submit"' in html
+    assert 'data-variante="perigo"' not in html
+
+
+def test_arquivar_com_efeitos_que_mudaram_pede_de_novo_com_o_botao_perigo(cliente_logado, administradora, cenario):
+    resposta = cliente_logado.post(_fazenda(cenario) + 'arquivar', {'efeitos': '9,9,9'})
+    html = resposta.content.decode()
+    assert resposta.status_code == 409
+    assert 'role="alert"' in html
+    assert 'data-variante="perigo" data-tamanho="md" type="submit"' in html
+    assert Fazenda.objects.get(pk=cenario.f1.pk).arquivada_em is None
+
+
+def test_empresa_criada_mostra_a_senha_em_ag_mono_e_abrir_no_painel(cliente_logado, conta, cpf_novo):
+    conta.pessoa.administrador_plataforma = True
+    conta.pessoa.save(update_fields=['administrador_plataforma'])
+    campos = {'nome': 'Empresa Monospace', 'nome_administrador': 'Ana', 'email_administrador': 'ana@exemplo.test', 'cpf_administrador': cpf_novo()}
+    resposta = cliente_logado.post('/empresas/nova', campos)
+    html = resposta.content.decode()
+    achado = re.search(r'<strong class="ag-mono" translate="no">([^<]+)</strong>', html)
+    assert resposta.status_code == 200 and achado and len(achado.group(1)) >= 8
+    assert 'senha-temporaria' not in html
+    assert re.search(r'<div class="ag-painel-acoes ag-acoes-corpo"><a class="ag-botao" data-variante="primario" data-tamanho="md" href="[^"]+">Abrir a empresa</a>', html)
+
+
 def test_arquivadas_e_segundo_painel_depois_da_arvore(cliente_logado, administradora, cenario):
     # telas.md §4, linha 152: "Arquivadas" é um painel próprio (cabeçalho de painel), depois da árvore e da ficha.
     arquivar(administradora, SubArea.objects.get(pk=cenario.g2.pk))
@@ -405,11 +487,11 @@ def test_secao_arquivadas_pagina_e_so_a_pagina_atual_paga_as_consultas(cliente_l
         for n in range(30)
     )
     primeira = cliente_logado.get('/arquivadas/').content.decode()
-    assert primeira.count('tipo-arquivada">Fazenda</span>') == 25
+    assert primeira.count('<td>Fazenda</td>') == 25
     assert '?pagina=2' in primeira
     assert 'Anterior' not in primeira
     segunda = cliente_logado.get('/arquivadas/?pagina=2').content.decode()
-    assert segunda.count('tipo-arquivada">Fazenda</span>') == 5
+    assert segunda.count('<td>Fazenda</td>') == 5
     assert 'Anterior' in segunda
     assert cliente_logado.get('/arquivadas/?pagina=999').status_code == 200  # página fora do intervalo cai na última
 

@@ -116,3 +116,147 @@ test('pessoa só de leitura não vê ações e recebe 403 por URL direta; sem ac
   await entrar(page, dados.sem_acesso.cpf);
   expect((await page.goto(`${casa}fazenda/nova`)).status()).toBe(404);
 });
+
+// Telas da T10.2 no molde AgriOn (spec 012, telas.md §7 e §10): formulário dentro do painel, confirmação de arquivar com botão
+// de perigo e os efeitos em lista, arquivadas em tabela, senha temporária em `ag-mono`; nos dois tamanhos, com axe e sem
+// rolagem horizontal. A pessoa de leitura recebe 403 por URL direta na tela de criar empresa.
+test('telas de empresa e território no molde AgriOn: formulário no painel, arquivar com perigo, arquivadas em tabela', async ({ page }, informacoes) => {
+  const projeto = informacoes.project.name;
+  const computador = projeto.startsWith('computador');
+  const rodada = 710000000 + (Date.now() % 9000000) * 2 + (computador ? 0 : 1);
+  const empresa = `Empresa T102 ${projeto} ${rodada}`;
+  const fazenda = `Fazenda T102 ${projeto} ${rodada}`;
+  await entrar(page, dados.plataforma.cpf);
+
+  await page.goto('/empresas/nova');
+  await expect(page.locator('section.ag-painel form')).toBeVisible();
+  await conferirTela(page);
+  await page.getByLabel('Nome da empresa').fill(empresa);
+  await page.getByLabel('Nome do primeiro Administrador').fill('Administrador T102');
+  await page.getByLabel('E-mail do Administrador').fill(`t102-${projeto}-${rodada}@exemplo.test`);
+  await page.getByLabel('CPF do Administrador').fill(cpfSintetico(rodada));
+  await page.getByRole('button', { name: 'Criar empresa' }).click();
+  await expect(page.getByRole('heading', { name: 'Empresa criada', level: 1 })).toBeVisible();
+  // A senha temporária sai em `ag-mono` (telas.md §7): texto de oito caracteres ou mais, sem espaço.
+  expect((await page.locator('strong.ag-mono').textContent()).trim().length).toBeGreaterThanOrEqual(8);
+  await expect(page.locator('.ag-painel-acoes').getByRole('link', { name: 'Abrir a empresa' })).toBeVisible();
+  await conferirTela(page);
+  await page.getByRole('link', { name: 'Abrir a empresa' }).click();
+
+  await page.locator('summary[aria-label="Mais ações"]').click();
+  await page.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Cadastrar fazenda' }).click();
+  await expect(page.locator('section.ag-painel form')).toBeVisible();
+  await conferirTela(page);
+  await page.getByLabel('Nome da fazenda').fill(fazenda);
+  await page.getByRole('button', { name: 'Cadastrar fazenda' }).click();
+  await expect(page.getByRole('heading', { name: fazenda, level: 1, exact: true })).toBeVisible();
+
+  // Confirmação de arquivar: o botão de confirmar é o de perigo, e os efeitos saem em lista.
+  await page.locator('summary[aria-label="Mais ações"]').click();
+  await page.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Arquivar fazenda' }).click();
+  const confirmar = page.getByRole('button', { name: 'Arquivar', exact: true });
+  await expect(confirmar).toHaveAttribute('data-variante', 'perigo');
+  await expect(page.locator('ul.ag-efeitos li')).toHaveCount(4);
+  await conferirTela(page);
+  await confirmar.click();
+  await expect(page.getByText('Fazenda arquivada', { exact: true })).toBeVisible();
+
+  // Arquivadas em tabela: a linha da fazenda traz o botão Desarquivar, e a página segue sem rolagem horizontal.
+  await page.goto('/arquivadas/');
+  const linha = page.getByRole('row', { name: new RegExp(fazenda) });
+  await expect(linha.getByRole('link', { name: 'Desarquivar' })).toBeVisible();
+  // Regressão (320 px): a coluna estreita não pode quebrar o texto do botão letra por letra; uma linha tem de caber.
+  const altura = await linha.getByRole('link', { name: 'Desarquivar' }).evaluate((botao) => botao.getBoundingClientRect().height);
+  expect(altura, 'o botão Desarquivar quebra o texto na coluna de ações').toBeLessThan(56);
+  await conferirTela(page);
+
+  // Pessoa de leitura: a tela de criar empresa é 403 por URL direta, com a sessão dela.
+  await page.context().clearCookies();
+  await entrar(page, turmaDe(informacoes).usuaria.cpf);
+  expect((await page.goto('/empresas/nova')).status()).toBe(403);
+});
+
+// Regressões da T10.3 (spec 012, telas.md §10), dois defeitos de 320 px: o botão Desarquivar só aparecia depois de rolar a
+// tabela, e a trilha de três níveis cortava sob o topo fixo de 56 px quando a sub-área tem nome longo. Cada projeto cria a
+// própria empresa, então a rodada anterior não interfere.
+async function criarEmpresaComFazenda(page, informacoes, fazenda) {
+  const projeto = informacoes.project.name;
+  const computador = projeto.startsWith('computador');
+  const rodada = 720000000 + (Date.now() % 9000000) * 2 + (computador ? 0 : 1);
+  const empresa = `Empresa T103 ${projeto} ${rodada}`;
+  await entrar(page, dados.plataforma.cpf);
+  await page.goto('/empresas/nova');
+  await page.getByLabel('Nome da empresa').fill(empresa);
+  await page.getByLabel('Nome do primeiro Administrador').fill('Administrador T103');
+  await page.getByLabel('E-mail do Administrador').fill(`t103-${projeto}-${rodada}@exemplo.test`);
+  await page.getByLabel('CPF do Administrador').fill(cpfSintetico(rodada));
+  await page.getByRole('button', { name: 'Criar empresa' }).click();
+  await page.getByRole('link', { name: 'Abrir a empresa' }).click();
+  await page.locator('summary[aria-label="Mais ações"]').click();
+  await page.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Cadastrar fazenda' }).click();
+  await page.getByLabel('Nome da fazenda').fill(fazenda);
+  await page.getByRole('button', { name: 'Cadastrar fazenda' }).click();
+  await expect(page.getByRole('heading', { name: fazenda, level: 1, exact: true })).toBeVisible();
+  return rodada;
+}
+
+test('arquivadas em 320 px: Desarquivar aparece sem rolar a tabela e sem perder a coluna', async ({ page }, informacoes) => {
+  // O nome leva a hora: cada rodada arquiva uma fazenda nova, e a linha de uma rodada anterior não pode casar com a desta.
+  const fazenda = `Fazenda T103 arquivada ${informacoes.project.name} ${Date.now()} com um nome longo para a tabela de Arquivadas`;
+  await criarEmpresaComFazenda(page, informacoes, fazenda);
+  await page.locator('summary[aria-label="Mais ações"]').click();
+  await page.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Arquivar fazenda' }).click();
+  await page.getByRole('button', { name: 'Arquivar', exact: true }).click();
+  await expect(page.getByText('Fazenda arquivada', { exact: true })).toBeVisible();
+
+  await page.goto('/arquivadas/');
+  const desarquivar = page.getByRole('row', { name: new RegExp(fazenda) }).getByRole('link', { name: 'Desarquivar' });
+  await expect(desarquivar).toBeVisible();
+  // A tabela não rola na horizontal (o botão fica dentro da caixa) e o botão cabe na janela sem rolagem.
+  const tabela = await page.locator('.ag-tabela-wrap').evaluate((caixa) => ({ rolagem: caixa.scrollWidth, largura: caixa.clientWidth }));
+  expect(tabela.rolagem, 'a tabela de Arquivadas rola na horizontal e esconde o botão Desarquivar').toBeLessThanOrEqual(tabela.largura);
+  const caixa = await desarquivar.boundingBox();
+  expect(caixa.x + caixa.width, 'Desarquivar fica fora da janela').toBeLessThanOrEqual(page.viewportSize().width);
+  await expect(page.getByRole('columnheader', { name: 'Tipo' })).toBeVisible();
+  await conferirTela(page);
+});
+
+// Regressão (T10.3, 1280 px): o menu "Mais ações" aberto na aba Mapa ficava sob o painel de camadas do mapa (z-index 10, o mesmo
+// do mapa), e o clique no item caía no mapa. Nenhum item aberto pode estar coberto por outro elemento.
+test('o menu Mais ações da aba Mapa fica por cima do mapa: o item aberto não é coberto', async ({ page }, informacoes) => {
+  await criarEmpresaComFazenda(page, informacoes, `Fazenda T103 menu ${informacoes.project.name} ${Date.now()}`);
+  await page.locator('summary[aria-label="Mais ações"]').click();
+  const item = page.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Arquivar fazenda' });
+  await expect(item).toBeVisible();
+  const coberto = await item.evaluate((el) => {
+    const caixa = el.getBoundingClientRect();
+    const topo = document.elementFromPoint(caixa.left + caixa.width / 2, caixa.top + caixa.height / 2);
+    return !(topo === el || el.contains(topo));
+  });
+  expect(coberto, 'o mapa cobre o item Arquivar fazenda do menu aberto').toBe(false);
+  await semRolagemHorizontal(page);
+});
+
+test('trilha de três níveis em 320 px: cabe sob o topo de 56 px e o nome completo segue no texto', async ({ page }, informacoes) => {
+  const fazenda = `Fazenda T103 trilha ${informacoes.project.name}`;
+  const quadra = `Quadra T103 ${informacoes.project.name} com um nome longo que não cabe na trilha do topo estreito`;
+  await criarEmpresaComFazenda(page, informacoes, fazenda);
+  await page.getByRole('navigation', { name: 'Seções da fazenda' }).getByRole('link', { name: 'Divisão' }).click();
+  await page.locator('summary[aria-label="Mais ações"]').click();
+  await page.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Cadastrar sub-área' }).click();
+  await page.getByLabel('Nome de gleba').fill(quadra);
+  await page.getByRole('button', { name: 'Cadastrar gleba' }).click();
+  await page.getByRole('navigation', { name: 'Seções da fazenda' }).getByRole('link', { name: 'Divisão' }).click();
+  await page.getByRole('link', { name: quadra }).click();
+  await page.getByRole('link', { name: 'Abrir', exact: true }).click();
+  await expect(page.getByRole('heading', { name: quadra, level: 1, exact: true })).toBeVisible();
+
+  const topo = await page.locator('.ag-topo').boundingBox();
+  const trilha = await page.locator('.ag-topo-trilha .ag-trilha').boundingBox();
+  expect(trilha.y + trilha.height, 'a trilha passa do topo fixo e corta sob ele').toBeLessThanOrEqual(topo.y + topo.height);
+  // Truncada com reticências: o nome inteiro continua no texto (leitor de tela e busca), só o visual é que corta.
+  const atual = page.locator('.ag-topo-trilha [aria-current="page"]');
+  await expect(atual).toHaveText(quadra);
+  expect(await atual.evaluate((el) => getComputedStyle(el).textOverflow)).toBe('ellipsis');
+  await conferirTela(page);
+});

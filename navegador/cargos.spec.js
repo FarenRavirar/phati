@@ -29,7 +29,7 @@ test('plataforma cria e edita cargo, concede o cargo e o acesso aparece', async 
   await abrirMenu(page);
   await page.getByRole('navigation', { name: 'Menu principal' }).getByRole('link', { name: 'Cargos', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Cargos', level: 1 })).toBeVisible();
-  await expect(page.getByText('nível Administrador').first()).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Administrador', exact: true }).first()).toBeVisible();
   await conferirTela(page);
 
   // Nome repetido: a recusa aparece uma vez, no campo.
@@ -46,7 +46,7 @@ test('plataforma cria e edita cargo, concede o cargo e o acesso aparece', async 
   await page.getByLabel('Nome do cargo').fill('Campo');
   await page.getByRole('button', { name: 'Criar cargo' }).click();
   await expect(page.getByText('Cargo criado.')).toBeVisible();
-  await expect(page.getByText('1 permissão')).toBeVisible();
+  await expect(page.getByRole('row', { name: /Campo/ }).getByRole('cell', { name: '1', exact: true })).toBeVisible();
   await conferirTela(page);
 
   // Editar: o nível aparece como texto, não como campo.

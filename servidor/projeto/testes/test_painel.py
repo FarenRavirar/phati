@@ -42,6 +42,22 @@ def test_pessoa_sem_acesso_nao_abre_o_painel(cenario, fabrica_pessoa, entrar_no_
     assert entrar_no_painel(fabrica_pessoa('Sem acesso')).get('/painel/').status_code == 302
 
 
+def test_login_de_quem_nao_tem_acesso_mostra_o_nome_e_nao_o_indice_do_cpf(cenario, fabrica_pessoa, entrar_no_painel):
+    # O Django escreve "autenticado como" com `get_username()`, que aqui é o índice cego do CPF (64 hex): mostra-se o nome.
+    pessoa = fabrica_pessoa('Nome Sintetico Visivel')
+    tela = entrar_no_painel(pessoa).get('/painel/login/').content.decode()
+    assert 'autenticado como' in tela
+    assert 'Nome Sintetico Visivel' in tela
+    assert pessoa.cpf_busca not in tela
+
+
+def test_login_sem_sessao_nao_mostra_o_bloco_de_autenticado(cenario):
+    # Caminho infeliz: anônimo não tem nome para mostrar, e o bloco "autenticado como" não aparece.
+    tela = Client().get('/painel/login/').content.decode()
+    assert 'Nome Sintetico' not in tela
+    assert 'authenticated as' not in tela and 'autenticado como' not in tela
+
+
 def test_senha_errada_e_senha_temporaria_nao_entram(plataforma):
     admin = plataforma
     texto = senha.emitir_senha_temporaria(admin)  # deve_trocar_senha: a troca é da API

@@ -1,14 +1,24 @@
 {% extends "casca.html" %}
 {% block titulo %}Cargos{% endblock %}
 {% block conteudo %}
-{% include "componentes/cabecalho_pagina.html" with titulo="Cargos" subtitulo=empresa.nome %}
+{% include "componentes/cabecalho_pagina.html" with titulo="Cargos" subtitulo=empresa.nome acoes_template="componentes/acoes_cargos.html" destino_criar=destino_criar only %}
 {% if aviso %}{% include "componentes/aviso.html" with tipo="sucesso" texto=aviso only %}{% endif %}
-{% include "componentes/acoes.html" with acoes=acoes %}
-<ul class="lista-pessoas">
-{% for cargo in itens %}<li class="pessoa">
-<p class="pessoa-nome">{{ cargo.nome }}</p>
-<p class="pessoa-detalhe">{{ cargo.empresa }} · nível {{ cargo.base }} · {{ cargo.total }} permiss{{ cargo.total|pluralize:"ão,ões" }}</p>
-{% if cargo.editar %}<p><a href="{{ cargo.editar }}" aria-label="Editar o cargo {{ cargo.nome }}">Editar</a></p>{% else %}<p class="pessoa-detalhe">Somente leitura: acompanha todas as permissões.</p>{% endif %}
-</li>
-{% endfor %}</ul>
+<section class="ag-painel" data-sem-margem="">
+{% if itens %}
+<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">Cargos</caption>
+<thead><tr><th scope="col">Cargo</th><th scope="col">Empresa</th><th scope="col">Nível</th><th scope="col" data-alinhar="direita">Permissões</th><th scope="col" ><span class="so-leitor">Ações</span></th></tr></thead>
+<tbody>
+{% for cargo in itens %}<tr>
+<td><div class="ag-celula-principal">{{ cargo.nome }}</div></td>
+<td>{{ cargo.empresa }}</td>
+<td>{{ cargo.base }}</td>
+<td data-alinhar="direita">{{ cargo.total }}</td>
+<td>{% if cargo.editar %}<a href="{{ cargo.editar }}" aria-label="Editar o cargo {{ cargo.nome }}">Editar</a>{% else %}<span class="ag-celula-sub">Somente leitura: acompanha todas as permissões.</span>{% endif %}</td>
+</tr>
+{% endfor %}</tbody></table></div>
+{% else %}
+{% include "componentes/vazio.html" with texto="Nenhum cargo nesta empresa." only %}
+{% endif %}
+</section>
 {% endblock %}

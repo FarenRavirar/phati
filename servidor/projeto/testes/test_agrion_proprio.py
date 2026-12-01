@@ -54,7 +54,7 @@ def _alvo_de_44(texto):
 
 def _alvo_de_24_no_desktop(texto):
     """Link de atalho inline-flex com 24 px (`1.5rem`) fora de `@media`: a regra da tela larga, não a da estreita."""
-    return re.search(r'\.lista-atalhos a \{[^}]*display:\s*inline-flex[^}]*min-height:\s*1\.5rem', _sem_comentarios(texto)) is not None
+    return re.search(r'\.ag-atalhos a \{[^}]*display:\s*inline-flex[^}]*min-height:\s*1\.5rem', _sem_comentarios(texto)) is not None
 
 
 def _todos_os_blocos(texto, condicao):
@@ -154,8 +154,16 @@ def test_moldes_carregam_pacote_fontes_e_o_proprio_por_ultimo():
     for molde in ('casca.html', 'publica.html'):
         hrefs = _hrefs((TEMPLATES / molde).read_text(encoding='utf-8'))
         assert hrefs[-1] == 'projeto/agrion-proprio.css', molde
-        assert hrefs.index('projeto/agrion/tokens/colors.css') < hrefs.index('projeto/base.css'), molde
-        assert hrefs.index('projeto/fontes.css') < hrefs.index('projeto/base.css'), molde
+        # Primeiro CSS do projeto no molde (base na casca; componentes na publica, sem base): o pacote e as fontes vêm antes dele.
+        primeiro = next(h for h in hrefs if h in ('projeto/base.css', 'projeto/componentes.css'))
+        assert hrefs.index('projeto/agrion/tokens/colors.css') < hrefs.index(primeiro), molde
+        assert hrefs.index('projeto/fontes.css') < hrefs.index(primeiro), molde
+
+
+def test_publica_nao_carrega_base_antigo_com_efeito_visivel():
+    # Medido no navegador (2026-11-30): só o `projeto/base.css` mudava o estilo computado de página pública (altura do
+    # cabeçalho, 1 px, em todas as páginas e nos dois tamanhos). `componentes.css` e `casca.css` não mudavam nada.
+    assert 'projeto/base.css' not in _hrefs((TEMPLATES / 'publica.html').read_text(encoding='utf-8'))
 
 
 def test_casca_carrega_toda_copia_do_pacote():
@@ -250,12 +258,12 @@ def test_link_de_atalho_e_alvo_de_24_px_e_44_abaixo_de_64rem():
     # Link inline não tem altura de alvo: com 14 px de corpo a medição deu 113x18 e axe reprovou (target-size).
     texto = PROPRIO.read_text(encoding='utf-8')
     assert _alvo_de_24_no_desktop(texto)
-    assert 'var(--controle-lg)' in (_corpo(_bloco(texto, '(max-width: 64rem)') or '', '.lista-atalhos a') or '')
+    assert 'var(--controle-lg)' in (_corpo(_bloco(texto, '(max-width: 64rem)') or '', '.ag-atalhos a') or '')
     # Ordem: a regra de 24 px vem antes do @media; depois dele venceria a de 44 px só na tela larga (regra de cascata).
     limpo = _sem_comentarios(texto)
-    assert limpo.index('.lista-atalhos a {') < limpo.index('@media (max-width: 64rem)')
+    assert limpo.index('.ag-atalhos a {') < limpo.index('@media (max-width: 64rem)')
     # Caso negativo: link inline sem altura mínima, como estava antes da correção, reprova.
-    assert not _alvo_de_24_no_desktop('.lista-atalhos a { display: inline; }')
+    assert not _alvo_de_24_no_desktop('.ag-atalhos a { display: inline; }')
 
 
 def test_mapa_sem_sobreposicao_em_tela_estreita():

@@ -2,7 +2,9 @@
 {% block titulo %}Redefinição pedida{% endblock %}
 {% block conteudo %}
 {% include "componentes/cabecalho_pagina.html" with titulo="Redefinição pedida" %}
+<section class="ag-painel"><div class="ag-painel-corpo">
 {% include "componentes/aviso.html" with tipo="sucesso" texto="O pedido foi registrado. A pessoa recebe por e-mail um link para escolher a senha nova; ele vale 10 minutos e funciona uma vez. Um pedido feito há menos de 1 minuto continua valendo no lugar deste." only %}
 <p>Ninguém, além da própria pessoa, vê a senha nova.</p>
-<p><a class="ag-botao" data-variante="primario" data-tamanho="md" href="{{ destino }}">Voltar às pessoas</a></p>
+<div class="ag-painel-acoes ag-acoes-corpo"><a class="ag-botao" data-variante="primario" data-tamanho="md" href="{{ destino }}">Voltar às pessoas</a></div>
+</div></section>
 {% endblock %}

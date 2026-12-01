@@ -96,3 +96,12 @@ def test_fonte_repassa_o_projeto_monitorado_so_quando_configurado(settings):
     com_projeto = monitor_google._fonte()
     assert com_projeto is not None
     assert com_projeto._projeto == 'projeto-cobrado'
+
+
+def test_monitor_fica_no_painel_com_a_tabela_e_as_seis_colunas(cliente_logado, plataforma_logada):
+    # telas.md §7: tabela Janela, Usados, Total, Renova em, Usado (%), Origem do número, dentro do painel AgriOn.
+    html = cliente_logado.get(CAMINHO).content.decode()
+    assert '<section class="ag-painel" data-sem-margem="">' in html
+    assert '<table class="ag-tabela">' in html
+    for titulo in ('Janela', 'Usados', 'Total', 'Renova em', 'Usado (%)', 'Origem do número'):
+        assert f'>{titulo}</th>' in html, titulo

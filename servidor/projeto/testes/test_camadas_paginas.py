@@ -534,3 +534,13 @@ def test_envio_e_publicacao_trazem_aviso_noscript_com_javascript(cliente_logado,
     for nome, args in (('camadas_novo', {}), ('camadas_confirmacao', {'envio_id': envio.publico_id})):
         html = cliente_logado.get(_url(nome, cenario, **args)).content.decode()
         assert re.search(r'<noscript>.*JavaScript.*</noscript>', html, re.S), nome  # sem JS, a tela avisa em vez de falhar calada
+
+
+def test_acoes_das_telas_de_camadas_ficam_no_molde_do_painel_e_nao_no_estilo_antigo(cliente_logado, publicador, cenario, envio):
+    # telas.md §5 e §7 (T10.3): as ações das etapas de envio, prévia e publicação usam o molde AgriOn, sem `acoes-pagina`.
+    for nome, args in (('camadas_novo', {}), ('camadas_previa', {'envio_id': envio.publico_id}), ('camadas_confirmacao', {'envio_id': envio.publico_id})):
+        html = cliente_logado.get(_url(nome, cenario, **args)).content.decode()
+        assert 'class="acoes-pagina"' not in html, nome
+    # A confirmação, com este envio de teste, cai no ramo sem estudo (sem ações): o molde se confere nas duas outras.
+    for nome, args in (('camadas_novo', {}), ('camadas_previa', {'envio_id': envio.publico_id})):
+        assert 'ag-painel-acoes' in cliente_logado.get(_url(nome, cenario, **args)).content.decode(), nome

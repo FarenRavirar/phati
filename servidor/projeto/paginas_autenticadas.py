@@ -149,10 +149,11 @@ def formulario(requisicao, titulo, campos, botao, cancelar, *, subtitulo=None, e
     return resposta
 
 
-def confirmacao(requisicao, cancelar, *, titulo, texto, efeitos, botao, empresa=None, fazenda=None, escondidos=None, erro=None, codigo_http=200):
+def confirmacao(requisicao, cancelar, *, titulo, texto, efeitos, botao, empresa=None, fazenda=None, escondidos=None, erro=None, codigo_http=200, perigo=False):
+    """`perigo=True` põe o botão de confirmar na variante de perigo (telas.md §7: arquivar)."""
     contexto = {
         'titulo': titulo, 'texto': texto, 'efeitos': efeitos, 'botao': botao, 'cancelar': cancelar,
-        'escondidos': escondidos or {}, 'erro': erro,
+        'escondidos': escondidos or {}, 'erro': erro, 'variante': 'perigo' if perigo else 'primario',
     }
     resposta = renderizar_na_casca(requisicao, 'confirmacao.html', contexto, empresa=empresa, fazenda=fazenda)
     resposta.status_code = codigo_http

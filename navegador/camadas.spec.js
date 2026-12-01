@@ -383,7 +383,7 @@ test('escolha da fazenda: com mais de uma, Enviar camada abre a lista da empresa
   await expect(page).toHaveURL(/\/camadas\/nova\/\?empresa=\d+$/);
   await expect(page.getByRole('heading', { name: 'Enviar camada', level: 1 })).toBeVisible();
   await conferirTela(page);
-  await page.locator('.lista-lugares a').first().click();
+  await page.locator('.ag-tabela tbody a').first().click();
   await expect(page).toHaveURL(/\/camadas\/novo$/);
   await expect(page.locator('#formulario-envio')).toBeVisible();
   await conferirTela(page);

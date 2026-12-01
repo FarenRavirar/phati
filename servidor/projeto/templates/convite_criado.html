@@ -2,9 +2,11 @@
 {% block titulo %}Convite enviado{% endblock %}
 {% block conteudo %}
 {% include "componentes/cabecalho_pagina.html" with titulo="Convite enviado" %}
+<section class="ag-painel"><div class="ag-painel-corpo">
 {% if senha_temporaria %}<p>A pessoa foi cadastrada e recebeu o acesso.</p>
 {% include "componentes/aviso.html" with tipo="aviso" texto="Anote a senha temporária agora: ela aparece só nesta página e a pessoa precisa trocá-la no primeiro acesso." only %}
-<p>Senha temporária: <strong class="senha-temporaria" translate="no">{{ senha_temporaria }}</strong></p>
+<p>Senha temporária: <strong class="ag-mono" translate="no">{{ senha_temporaria }}</strong></p>
 {% else %}<p>Convite enviado. Ele vale por {{ dias_de_validade }} dias.</p>{% endif %}
-<p><a class="ag-botao" data-variante="primario" data-tamanho="md" href="{{ destino }}">Voltar às pessoas</a></p>
+<div class="ag-painel-acoes ag-acoes-corpo"><a class="ag-botao" data-variante="primario" data-tamanho="md" href="{{ destino }}">Voltar às pessoas</a></div>
+</div></section>
 {% endblock %}

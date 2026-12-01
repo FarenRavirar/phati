@@ -674,7 +674,7 @@ def revogar(requisicao, empresa_id, pessoa_id, concessao_id):
                 'Os outros acessos da pessoa não mudam.',
                 'Para dar o acesso de novo, é preciso conceder outra vez.',
             ],
-            botao='Revogar acesso', erro=erro, codigo_http=400 if erro else 200,
+            botao='Revogar acesso', erro=erro, codigo_http=400 if erro else 200, perigo=True,
         )
 
 
