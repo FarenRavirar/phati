@@ -542,9 +542,13 @@ def test_tela_final_tem_as_tres_etapas_feitas_enviar_outra_e_ver_camadas_na_aba(
     assert f'href="{_url("camadas_novo", cenario)}"' in html
     final = html[html.index('id="publicacao-final"'):]
     assert final.count('data-estado="feita"') == 3  # as três etapas feitas na tela final
-    # Os rótulos dos dois links, e o destino de "Ver camadas" (a aba da fazenda, não a lista de pendências; telas.md §5).
-    assert f'href="{_url("camadas_novo", cenario)}"' in final and '>Enviar outra</a>' in final
-    assert f'href="/empresa/{cenario.x.pk}/fazenda/{cenario.f1.pk}/?aba=camadas"' in final and '>Ver camadas</a>' in final
+    # Um `<a>` por link, com destino e rótulo no mesmo elemento: trocar os dois hrefs entre si tem que falhar (telas.md §5, a aba da fazenda).
+    # O conteúdo pode trazer ícone (svg) antes do rótulo; só não pode passar do `</a>` deste link.
+    def link(destino, rotulo):
+        return rf'<a\b[^>]*href="{re.escape(destino)}"[^>]*>(?:(?!</a>).)*?{re.escape(rotulo)}</a>'
+
+    assert re.search(link(_url('camadas_novo', cenario), 'Enviar outra'), final, re.S)
+    assert re.search(link(f'/empresa/{cenario.x.pk}/fazenda/{cenario.f1.pk}/?aba=camadas', 'Ver camadas'), final, re.S)
     assert 'href="/camadas/"' not in final
 
 

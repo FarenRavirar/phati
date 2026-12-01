@@ -266,7 +266,9 @@ def test_efeitos_de_arquivar_com_varios_usam_plural(cliente_logado, administrado
         NADA_APAGADO,
     ]
     html = cliente_logado.get(_casa(cenario) + 'arquivar').content.decode()
-    assert _linhas_de_efeitos(html)[:2] == ['2 fazendas arquivadas junto.', '3 sub-áreas arquivadas junto.']
+    linhas = _linhas_de_efeitos(html)
+    assert linhas is not None, 'bloco ag-efeitos ausente na confirmação de arquivar a casa'
+    assert linhas[:2] == ['2 fazendas arquivadas junto.', '3 sub-áreas arquivadas junto.']
 
 
 def test_fazenda_arquivada_segue_consultavel_aparece_em_todas_sai_das_ativas_e_nega_escrita(cliente_logado, administradora, cenario):

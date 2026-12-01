@@ -134,7 +134,8 @@ def test_modelo_de_estado_do_mapa_traz_o_texto_do_contrato(estado, esperado):
 def test_erro_do_mapa_e_alerta_com_texto_vazio_que_o_javascript_preenche():
     # Texto vazio de propósito: `mapa.js` (falharRegioes) põe a mensagem de cada falha; sem ela o alerta sairia em branco.
     erro = _modelos_de_estado_do_mapa()['erro']
-    assert 'role="alert"' in erro and 'class="ag-aviso-texto"></p>' in erro
+    assert 'role="alert"' in erro
+    assert 'class="ag-aviso-texto"></p>' in erro
 
 
 def test_sem_informacao_do_mapa_nunca_vira_zero():
@@ -142,11 +143,48 @@ def test_sem_informacao_do_mapa_nunca_vira_zero():
         assert '>0<' not in corpo
 
 
+def _estados_que_o_js_usa(js):
+    """Estados que o mapa.js põe numa região, sem lista fixa: o literal de `definirEstado(id, 'x')`, o de `falharRegioes('x', ...)`
+    e os que `estadoDaResposta` devolve. O `pronto` é o sucesso que o próprio JS testa com `estado !== 'pronto'` antes de ir à região."""
+    achado = re.search(r'export function estadoDaResposta[\s\S]*?\n\}', js)
+    assert achado is not None, 'estadoDaResposta não encontrada no mapa.js'
+    corpo_resposta = achado.group(0)
+    devolvidos = re.findall(r"'(\w+)'", corpo_resposta)
+    passados = re.findall(r"definirEstado\([^,)]+, '(\w+)'", js) + re.findall(r"falharRegioes\('(\w+)'", js)
+    return (set(devolvidos) | set(passados)) - set(re.findall(r"estado !== '(\w+)'", js))
+
+
+def test_extracao_sem_estadoDaResposta_falha_alto_em_vez_de_none():
+    # Caso negativo: JS sem `estadoDaResposta` tem que parar o teste com mensagem clara, não com AttributeError.
+    with pytest.raises(AssertionError, match='estadoDaResposta não encontrada'):
+        _estados_que_o_js_usa("function outra() { definirEstado('camadas', 'vazio'); }")
+
+
 def test_estado_que_o_mapa_js_usa_tem_modelo_no_html():
     # Um estado escrito no JavaScript sem modelo no HTML quebra a troca em produção, então o teste o acusa antes.
     js = (PROJETO / 'static' / 'projeto' / 'mapa.js').read_text(encoding='utf-8')
-    usados = set(re.findall(r"'(vazio|carregando|erro|sem_permissao|sem_informacao)'", js))
-    assert usados and usados <= set(_modelos_de_estado_do_mapa())
+    usados = _estados_que_o_js_usa(js)
+    assert set(ESTADOS_DE_REGIAO) <= usados  # os cinco atuais seguem na extração: se sumirem, a extração quebrou
+    assert usados <= set(_modelos_de_estado_do_mapa())
+
+
+def test_estado_inventado_no_js_sintetico_e_acusado_sem_modelo():
+    # Caso negativo: estado que não está na lista de ninguém (nem nos cinco) tem que sair como sem modelo.
+    js = """export function estadoDaResposta(status) {
+if (status === 503) return 'manutencao';
+if (status >= 300) return 'erro';
+return 'pronto';
+}
+function atualizar() {
+const estado = estadoDaResposta(200);
+if (estado !== 'pronto') falharRegioes(estado);
+definirEstado('camadas', 'inventado');
+definirEstado('ficha', 'vazio', 'texto');
+}
+"""
+    usados = _estados_que_o_js_usa(js)
+    assert {'manutencao', 'inventado'} <= usados
+    assert usados - set(_modelos_de_estado_do_mapa()) == {'manutencao', 'inventado'}
 
 
 def test_regiao_dinamica_recolhivel_tem_titulo_fora_do_summary_e_vazio_visivel_sem_javascript():

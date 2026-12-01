@@ -998,6 +998,9 @@ limpar_destino() {
   local alvo="$1" pgb_dest svc
   export COMPOSE_PROFILES=troca-banco
   passo=precondicoes
+  # Sem o comando de timeout a remoção rodaria sem limite de tempo (`prefixo_limite` só avisa, e aqui é a única ação que apaga volume):
+  # recusa antes de qualquer ação, em vez de seguir sem limite.
+  command -v "${PHATI_TIMEOUT:-timeout}" >/dev/null 2>&1 || recusar "'${PHATI_TIMEOUT:-timeout}' ausente: limpar-destino exige o comando de timeout para a remoção; nada foi removido"
   [[ ! -e "$marcador" ]] || recusar "troca anterior interrompida (marcador $marcador): reconcilie antes de remover um banco; nada foi removido"
   [[ "$alvo" != "$ORIG" ]] || recusar "não remove o banco ativo ($ORIG): nada foi removido"
   checar_vm sem-replicador

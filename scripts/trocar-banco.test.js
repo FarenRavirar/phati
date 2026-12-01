@@ -204,13 +204,12 @@ case "$args" in
   *"srsubstate"*) echo "\${DUBLE_SINCRONIA:-5/5}" ;;
   *"string_agg"*) [[ "\${DUBLE_TABELAS_VAZIA:-0}" == 1 ]] || echo "public.fazenda" ;;
   *"exec -T $novo "*"count(*)"*) echo "\${DUBLE_TABELAS_DESTINO:-0}" ;;
-  # Destino do PgBouncer gravado pelo one-off (printf: o valor vai ao arquivo $VM/banco-destino). DUBLE_GRAVA_FALHA=1 falha sem gravar;
-  # DUBLE_GRAVA_FALHA_APOS=1 grava e falha uma vez (resposta perdida), para o aborto ter o arquivo já com o destino novo.
-  *"printf"*"/cfg/banco-destino"*) [[ "\${DUBLE_GRAVA_FALHA:-0}" == 1 ]] && exit 1
-    # Escrita atômica (temporário + mv): o efeito final só sai se o mv passa. DUBLE_DESTINO_MV_FALHA=1 falha o mv e deixa o temporário.
-    if [[ "$args" == *"banco_novo > /cfg"* ]]; then echo banco_novo > "$VM/banco-destino.tmp"; else echo banco > "$VM/banco-destino.tmp"; fi
-    [[ "\${DUBLE_DESTINO_MV_FALHA:-0}" == 1 ]] && exit 1
-    mv -f "$VM/banco-destino.tmp" "$VM/banco-destino"
+  # Destino do PgBouncer gravado pelo one-off do pgb_auth: roda o comando real que o script gerou (escrita atômica: temporário + mv),
+  # com /cfg trocado pelo diretório do teste ($VM) e o mv do PATH valendo (shim, como em DUBLE_MV_FALHA). DUBLE_GRAVA_FALHA=1 falha sem
+  # gravar; DUBLE_GRAVA_FALHA_APOS=1 grava e falha uma vez (resposta perdida), para o aborto ter o arquivo já com o destino novo.
+  *"pgb_auth -c printf"*) [[ "\${DUBLE_GRAVA_FALHA:-0}" == 1 ]] && exit 1
+    cmd_real="$(printf '%s' "\${@: -1}" | sed "s#/cfg/#$VM/#g")"
+    sh -c "$cmd_real" || exit $?
     touch "$VM/.destino-gravado"
     if [[ "\${DUBLE_GRAVA_FALHA_APOS:-0}" == 1 && ! -e "$VM/.grava-falhou" ]]; then touch "$VM/.grava-falhou"; exit 1; fi ;;
   # Remoção do passfile no banco_novo: o arquivo sai de $VM/pgpass-gravado para $VM/pgpass-removido (guarda o conteúdo para o teste).
@@ -2231,17 +2230,32 @@ test('destino do PgBouncer: gravado em temporário no mesmo volume e trocado por
   }
 });
 
-test('destino do PgBouncer: falha do mv não troca o destino (arquivo ausente segue ausente) e manda remover o temporário', () => {
+test('destino do PgBouncer: falha do mv não troca o destino (arquivo ausente segue ausente) e remove o temporário', () => {
   const v = criarVm();
   try {
-    const r = trocar(v, { DUBLE_DESTINO_MV_FALHA: '1' });
+    const r = trocar(v, { PATH: `${shimMv(v)}:${process.env.PATH}`, DUBLE_MV_FALHA: 'banco-destino' });
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.equal(fs.existsSync(path.join(v.vm, 'banco-destino')), false, 'destino trocado com mv falho');
+    assert.deepEqual(temporarios(v, 'banco-destino.tmp'), [], 'temporário do destino sobrou');
     nadaTrocado(v);
     assert.ok(
       v.lerChamadas().some((l) => l.includes('|| { rm -f /cfg/banco-destino.tmp; false; }')),
       'comando de gravação sem a limpeza do temporário',
     );
+  } finally {
+    v.limpar();
+  }
+});
+
+test('destino do PgBouncer: mv que falha com destino já gravado deixa o conteúdo anterior, nunca vazio nem truncado', () => {
+  const v = criarVm();
+  try {
+    fs.writeFileSync(path.join(v.vm, 'banco-destino'), 'banco\n');
+    const r = trocar(v, { PATH: `${shimMv(v)}:${process.env.PATH}`, DUBLE_MV_FALHA: 'banco-destino' });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(fs.readFileSync(path.join(v.vm, 'banco-destino'), 'utf8'), 'banco\n', 'destino vazio ou truncado depois do mv falho');
+    assert.deepEqual(temporarios(v, 'banco-destino.tmp'), [], 'temporário do destino sobrou');
+    semSegredo(v, r);
   } finally {
     v.limpar();
   }
@@ -3065,6 +3079,21 @@ test('limpar-destino: PHATI_LIMPEZA_LIMITE inválida recusa antes de qualquer ch
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.match(r.stderr, /ERRO: PHATI_LIMPEZA_LIMITE inválida: use inteiro positivo/);
     assert.equal(v.lerChamadas().length, 0, 'chamou o Docker com limite inválido');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('limpar-destino sem o comando de timeout: recusa antes de qualquer chamada ao Docker e não remove nada', () => {
+  const v = criarVm();
+  try {
+    fs.writeFileSync(path.join(v.vm, '.vol-banco_novo'), '');
+    const r = v.rodar(['limpar-destino', 'banco_novo'], { DUBLE_HOST: 'banco', PHATI_TIMEOUT: 'nao-existe-timeout-9x' });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /ERRO: 'nao-existe-timeout-9x' ausente: limpar-destino exige o comando de timeout para a remoção; nada foi removido/);
+    assert.equal(v.lerChamadas().length, 0, 'chamou o Docker sem o comando de timeout');
+    assert.ok(fs.existsSync(path.join(v.vm, '.vol-banco_novo')), 'volume removido sem o comando de timeout');
+    assert.doesNotMatch(v.registro(), /limpar-destino OK/);
   } finally {
     v.limpar();
   }
