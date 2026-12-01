@@ -21,6 +21,44 @@ TABELA = 'catalogo_camada_esperada'
 POLITICA_POR_EMPRESA = "app_lista_contem('app.empresas', empresa_id)"
 LEITURA_POR_FAZENDA = "app_lista_contem('app.empresas_de_fazendas', empresa_id)"
 
+# Auxiliares congelados, copiados de territorio/0006 (não importados do código vivo): banco que já tinha temas ativos repetidos
+# por caixa na mesma empresa, ou estudos ativos com o mesmo nome na mesma fazenda, faria os índices únicos parciais abaixo
+# falharem. O mais antigo (menor id) mantém o nome; os demais ganham ` (2)`, ` (3)`... Nada é apagado nem arquivado e nenhuma
+# referência é tocada (só o nome muda).
+TAMANHO_MAXIMO = 200  # `nome` de `catalogo_tema` e `catalogo_estudo`
+
+
+def _livre(nome, usados):
+    """`nome (2)`, `nome (3)`... o primeiro que ninguém do mesmo lugar usa (sem diferenciar maiúscula)."""
+    numero = 2
+    while True:
+        sufixo = f' ({numero})'
+        candidato = nome[: TAMANHO_MAXIMO - len(sufixo)] + sufixo
+        if candidato.lower() not in usados:
+            return candidato
+        numero += 1
+
+
+def renomear_repetidos(modelo, escopo):
+    """Entre itens ativos do mesmo lugar, o mais antigo (menor id) fica com o nome e os demais ganham ` (2)`, ` (3)`."""
+    por_lugar = {}
+    for item in modelo.objects.filter(arquivada_em__isnull=True).order_by('pk'):
+        por_lugar.setdefault(tuple(getattr(item, campo) for campo in escopo), []).append(item)
+    for itens in por_lugar.values():
+        usados = {item.nome.lower() for item in itens}
+        vistos = set()
+        for item in itens:
+            if item.nome.lower() in vistos:
+                novo = _livre(item.nome, usados)
+                usados.add(novo.lower())
+                modelo.objects.filter(pk=item.pk).update(nome=novo)
+            vistos.add(item.nome.lower())
+
+
+def resolver_repetidos(apps, schema_editor):
+    renomear_repetidos(apps.get_model('catalogo', 'Tema'), ('empresa_id',))
+    renomear_repetidos(apps.get_model('catalogo', 'Estudo'), ('fazenda_id',))
+
 
 def _rls_e_chave(apps, schema_editor):
     app = schema_editor.quote_name(settings.DATABASES['app']['USER'])
@@ -128,6 +166,8 @@ class Migration(migrations.Migration):
             model_name='estudo',
             constraint=models.CheckConstraint(condition=models.Q(models.Q(('arquivada_em__isnull', True), ('arquivada_por__isnull', True), ('arquivamento__isnull', True)), models.Q(('arquivada_em__isnull', False), ('arquivada_por__isnull', False), ('arquivamento__isnull', False)), _connector='OR'), name='catalogo_estudo_arquivamento_coerente'),
         ),
+        # Antes dos índices únicos parciais: renomeia repetidos que eram válidos sem caixa única (sem reversão do dado).
+        migrations.RunPython(resolver_repetidos, migrations.RunPython.noop),
         migrations.AddConstraint(
             model_name='estudo',
             constraint=models.UniqueConstraint(django.db.models.functions.text.Lower('nome'), models.F('fazenda'), condition=models.Q(('arquivada_em__isnull', True)), name='catalogo_estudo_nome_ativo_unico', nulls_distinct=True),

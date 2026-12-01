@@ -107,6 +107,15 @@
       {
         "matcher": "Edit|Write|NotebookEdit",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/delegar-executor-gate.js\"" }]
+      },
+      {
+        "matcher": "Agent|Bash|AskUserQuestion",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" }]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" }]
       }
     ]
   },

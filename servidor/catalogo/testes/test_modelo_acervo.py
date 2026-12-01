@@ -42,8 +42,11 @@ def test_camadas_do_modelo_tem_geometria_conhecida_obrigatoriedade_valida_e_sigl
     siglas = [sigla.lower() for sigla, *_ in camadas]
     assert len(set(siglas)) == len(siglas), nome  # sigla única no tipo (sem caixa), como no índice do banco
     for sigla, nome_camada, descricao, geometrias, obrigatoriedade in camadas:
-        assert sigla and nome_camada and descricao
-        assert geometrias and set(geometrias) <= set(GEOMETRIAS)  # nunca vazia, nunca fora da lista do banco
+        assert sigla
+        assert nome_camada
+        assert descricao
+        assert geometrias  # nunca vazia
+        assert set(geometrias) <= set(GEOMETRIAS)  # nunca fora da lista do banco
         assert len(set(geometrias)) == len(geometrias)
         assert obrigatoriedade in OBRIGATORIEDADES
 
@@ -66,7 +69,7 @@ def test_carregar_duas_vezes_nao_duplica(cenario):
     antes = (Tema.objects.count(), CamadaEsperada.objects.count())
     carregar_modelo_acervo(cenario.x)
     assert antes == (6, TOTAL_DE_CAMADAS)
-    assert (Tema.objects.count(), CamadaEsperada.objects.count()) == antes
+    assert antes == (Tema.objects.count(), CamadaEsperada.objects.count())
 
 
 @pytest.mark.django_db
@@ -85,7 +88,8 @@ def test_tema_arquivado_com_o_mesmo_nome_nao_bloqueia_a_carga(cenario, plataform
     )
     carregar_modelo_acervo(cenario.x)
     ativos = Tema.objects.filter(empresa=cenario.x, nome='Infraestrutura', arquivada_em__isnull=True)
-    assert ativos.count() == 1 and ativos.get().pk != arquivado.pk  # o arquivado segue como estava
+    assert ativos.count() == 1
+    assert ativos.get().pk != arquivado.pk  # o arquivado segue como estava
 
 
 @pytest.mark.django_db

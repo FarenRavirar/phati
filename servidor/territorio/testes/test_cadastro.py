@@ -788,8 +788,9 @@ def test_empresa_nova_nasce_com_os_seis_tipos_e_o_uso_do_solo_com_quatorze_camad
 
 def test_sem_permissao_nao_cria_empresa_nem_tipos(fabrica_pessoa, cpf_novo):
     quem = fabrica_pessoa('Quem Quer')
+    cpf = cpf_novo()
     with pytest.raises(PermissionDenied):
-        criar_empresa(quem, 'Empresa Intrusa', 'Ivo Intruso', 'ivo@exemplo.test', cpf_novo())
+        criar_empresa(quem, 'Empresa Intrusa', 'Ivo Intruso', 'ivo@exemplo.test', cpf)
     assert not Tema.objects.exists()
 
 

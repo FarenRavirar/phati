@@ -70,8 +70,8 @@ test('codex-pretooluse devolve bloqueio sintético', () => {
 });
 
 test('plugin OpenCode lança em deny e aplica args reescritos', async () => {
-  const plugin = require('/home/ubuntu/.config/phati-opencode-deepseek/plugin-gates.js');
-  const hooks = await plugin();
+  const { PhatiGates } = require('/home/ubuntu/.config/phati-opencode-deepseek/plugin-gates.js');
+  const hooks = await PhatiGates({ directory: RAIZ });
   const antes = hooks['tool.execute.before'];
   await assert.rejects(() => antes({ tool: 'bash', cwd: RAIZ }, { args: { command: 'git push --force' } }), /push --force/);
   const output = { args: { command: 'ls' } };
