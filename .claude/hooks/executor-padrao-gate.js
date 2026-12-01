@@ -244,12 +244,40 @@ function coletarTexto(valor, acc) {
   else if (valor && typeof valor === 'object') Object.values(valor).forEach((v) => coletarTexto(v, acc));
 }
 
+// Uma pergunta só pede autorização do DeepSeek quando "deepseek" está perto
+// (~40 caracteres) de "autoriz" ou de um verbo de uso, na mesma frase. Pergunta
+// de commit/merge/push/PR nunca é sobre o executor, mesmo citando o wrapper.
+const JANELA_DEEPSEEK = 40;
+const VERBO_USO_DEEPSEEK = 'usar|use|usa|chamar|chamo|chame|executar|executa|executo|acionar|aciona|invocar|invoca|utilizar|utiliza|rodar|roda';
+const PEDIDO_AUTORIZACAO = 'autoriz|posso|pode|podemos|poderia|permiss[ãa]o|libera|aprova';
+const AUTORIZACAO_OUTRA = 'commit|merge|push|\\bpr\\b|pull\\s*request';
+
+function proximo(a, b, janela) {
+  return new RegExp(
+    `(?:${a})[\\s\\S]{0,${janela}}?(?:${b})|(?:${b})[\\s\\S]{0,${janela}}?(?:${a})`,
+    'i',
+  );
+}
+
+const DEEPSEEK_PERTO_AUTORIZ = proximo('deepseek', 'autoriz', JANELA_DEEPSEEK);
+const DEEPSEEK_PERTO_VERBO = proximo('deepseek', VERBO_USO_DEEPSEEK, JANELA_DEEPSEEK);
+const PEDIDO_AUTORIZACAO_RE = new RegExp(`(?:${PEDIDO_AUTORIZACAO})`, 'i');
+const AUTORIZACAO_OUTRA_RE = new RegExp(`(?:${AUTORIZACAO_OUTRA})`, 'i');
+
+function sentencaPedeAutorizacaoDeepSeek(sentenca) {
+  if (!sentenca.includes('deepseek')) return false;
+  if (AUTORIZACAO_OUTRA_RE.test(sentenca)) return false;
+  if (DEEPSEEK_PERTO_AUTORIZ.test(sentenca)) return true;
+  return PEDIDO_AUTORIZACAO_RE.test(sentenca) && DEEPSEEK_PERTO_VERBO.test(sentenca);
+}
+
 function decidirAskUserQuestion(input, efetivo) {
   if (efetivo !== 'deepseek') return null;
   const partes = [];
   coletarTexto(input, partes);
   const texto = partes.join(' ').toLowerCase();
-  if (texto.includes('deepseek') && texto.includes('autoriz')) {
+  const pede = texto.split(/[.!?\n;]+/).some(sentencaPedeAutorizacaoDeepSeek);
+  if (pede) {
     return 'DeepSeek é o executor do chat; não pedir autorização por tarefa.';
   }
   return null;

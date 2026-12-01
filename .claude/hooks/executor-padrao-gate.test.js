@@ -226,6 +226,49 @@ test('AskUserQuestion sem pedido de autorização DeepSeek é permitido', () => 
   }));
 });
 
+test('AskUserQuestion de commit citando deepseek no relato é permitido', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use deepseek como padrão');
+
+  const input = {
+    questions: [{
+      question: 'Sobre o uso do phati-executor-deepseek no relato, autoriza commit novo e push na PR #110?',
+      header: 'Aprovação',
+      options: [
+        { label: 'Autorizo', description: 'commit e push' },
+        { label: 'Não', description: 'parar' },
+      ],
+    }],
+  };
+  permitido(pre(home, ID, 'AskUserQuestion', input));
+
+  const multiSentenca = {
+    questions: [{
+      question: 'Relato: usei o phati-executor-deepseek na tarefa. Autoriza commit novo e push na PR #110?',
+      options: [{ label: 'Sim', description: 'commit' }],
+    }],
+  };
+  permitido(pre(home, ID, 'AskUserQuestion', multiSentenca));
+});
+
+test('AskUserQuestion pedindo uso do DeepSeek é negado em variações', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use deepseek como padrão');
+
+  const negados = [
+    'Autoriza usar o DeepSeek nesta tarefa?',
+    'Posso chamar o DeepSeek?',
+    'Autorização para a tarefa paga do DeepSeek?',
+    'Autoriza o DeepSeek?',
+  ];
+  for (const q of negados) {
+    const r = pre(home, ID, 'AskUserQuestion', {
+      questions: [{ question: q, options: [{ label: 'Sim', description: 'ok' }] }],
+    });
+    assert.match(motivo(r), /executor do chat/, q);
+  }
+});
+
 // --- Pedido de tarefa versus padrão ---------------------------------------
 
 test('pedido "use haiku" vale na tarefa e some no prompt seguinte', () => {
