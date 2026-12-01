@@ -36,7 +36,7 @@ def test_tamanho_e_traco_viram_atributos_svg():
     assert 'stroke-width="2.5"' in html
 
 
-@pytest.mark.parametrize('tamanho', [12, 14, 16, 18, 20, 36])
+@pytest.mark.parametrize('tamanho', [12, 14, 16, 18, 20])
 def test_todo_tamanho_permitido_renderiza(tamanho):
     html = _renderizar('{% icone "house" tamanho=tamanho %}', tamanho=tamanho)
     assert f'width="{tamanho}" height="{tamanho}"' in html
@@ -93,7 +93,7 @@ def test_nome_inexistente_levanta_erro():
         _renderizar('{% icone "nao-existe" %}')
 
 
-@pytest.mark.parametrize('tamanho', [13, 0, '16', 16.0, True, None])
+@pytest.mark.parametrize('tamanho', [13, 0, '16', 16.0, True, None, 36])  # 36: fora do R4 desde a remoção do uso morto
 def test_tamanho_fora_da_lista_levanta_erro(tamanho):
     with pytest.raises(TemplateSyntaxError, match='tamanho'):
         icones.icone('house', tamanho=tamanho)

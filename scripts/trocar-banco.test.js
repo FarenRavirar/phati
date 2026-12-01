@@ -204,10 +204,12 @@ case "$args" in
   *"srsubstate"*) echo "\${DUBLE_SINCRONIA:-5/5}" ;;
   *"string_agg"*) [[ "\${DUBLE_TABELAS_VAZIA:-0}" == 1 ]] || echo "public.fazenda" ;;
   *"exec -T $novo "*"count(*)"*) echo "\${DUBLE_TABELAS_DESTINO:-0}" ;;
-  # Destino do PgBouncer gravado pelo one-off (printf: o valor vai ao arquivo $VM/banco-destino). DUBLE_GRAVA_FALHA=1 falha sem gravar;
-  # DUBLE_GRAVA_FALHA_APOS=1 grava e falha uma vez (resposta perdida), para o aborto ter o arquivo já com o destino novo.
-  *"printf"*"/cfg/banco-destino"*) [[ "\${DUBLE_GRAVA_FALHA:-0}" == 1 ]] && exit 1
-    if [[ "$args" == *"banco_novo > /cfg"* ]]; then echo banco_novo > "$VM/banco-destino"; else echo banco > "$VM/banco-destino"; fi
+  # Destino do PgBouncer gravado pelo one-off do pgb_auth: roda o comando real que o script gerou (escrita atômica: temporário + mv),
+  # com /cfg trocado pelo diretório do teste ($VM) e o mv do PATH valendo (shim, como em DUBLE_MV_FALHA). DUBLE_GRAVA_FALHA=1 falha sem
+  # gravar; DUBLE_GRAVA_FALHA_APOS=1 grava e falha uma vez (resposta perdida), para o aborto ter o arquivo já com o destino novo.
+  *"pgb_auth -c printf"*) [[ "\${DUBLE_GRAVA_FALHA:-0}" == 1 ]] && exit 1
+    cmd_real="$(printf '%s' "\${@: -1}" | sed "s#/cfg/#$VM/#g")"
+    sh -c "$cmd_real" || exit $?
     touch "$VM/.destino-gravado"
     if [[ "\${DUBLE_GRAVA_FALHA_APOS:-0}" == 1 && ! -e "$VM/.grava-falhou" ]]; then touch "$VM/.grava-falhou"; exit 1; fi ;;
   # Remoção do passfile no banco_novo: o arquivo sai de $VM/pgpass-gravado para $VM/pgpass-removido (guarda o conteúdo para o teste).
@@ -794,7 +796,7 @@ test('trocar: destino já com tabelas de usuário recusa antes da publicação e
   try {
     const r = trocar(v, { DUBLE_TABELAS_DESTINO: '3' });
     assert.equal(r.status, 1, r.stdout);
-    assert.match(r.stderr, /ERRO: banco_novo já tem tabelas de usuário em public: remova o volume dados_banco_novo antes de repetir o modo lógico \(nada foi alterado\)/);
+    assert.match(r.stderr, /ERRO: banco_novo já tem tabelas de usuário em public: remova o volume phati_dados_banco_novo antes de repetir o modo lógico \(nada foi alterado\)/);
     assert.equal(v.contar('--schema-only'), 0, 'esquema não deve ser aplicado');
     assert.equal(v.contar('#sql:publicacao'), 0, 'publicação não criada');
     assert.equal(v.contar('#sql:assinatura'), 0, 'assinatura não criada');
@@ -1446,13 +1448,48 @@ test('trocar físico: regra do pg_hba que não entra aborta antes do basebackup,
   }
 });
 
+// Comando à mão tem de ser colável: o nome do volume é `${projeto}_dados_<serviço>` (PHATI_PROJETO), não `dados_<serviço>`.
+test('volume não vazio (trocar): mensagem traz o nome real do volume com o projeto', () => {
+  const v = criarVm();
+  try {
+    const r = trocar(v, { DUBLE_VOLUME_CHEIO: '1', PHATI_PROJETO: 'outro' });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /outro_dados_banco_novo não está vazio: use limpar-destino banco_novo antes de trocar/);
+    assert.equal(v.contar('up -d --no-deps banco_novo'), 0, 'subiu o banco_novo com volume sujo');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('tabelas no destino (trocar): mensagem traz o nome real do volume com o projeto', () => {
+  const v = criarVm();
+  try {
+    const r = trocar(v, { DUBLE_TABELAS_DESTINO: '3', PHATI_PROJETO: 'outro' });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /remova o volume outro_dados_banco_novo antes de repetir o modo lógico/);
+  } finally {
+    v.limpar();
+  }
+});
+
+test('trocar físico: falha do pg_basebackup avisa o volume com o nome real (com o projeto)', () => {
+  const v = criarVm();
+  try {
+    const r = fisica(v, { DUBLE_BASE_FALHA: '1', PHATI_PROJETO: 'outro' });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /remova o volume outro_dados_banco_novo antes de tentar de novo/);
+  } finally {
+    v.limpar();
+  }
+});
+
 test('trocar físico: pg_basebackup falha sem vazar a senha, remove o slot e avisa o volume; nada pausado', () => {
   const v = criarVm();
   try {
     const r = fisica(v, { DUBLE_BASE_FALHA: '1' });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /pg_basebackup falhou/);
-    assert.match(r.stderr, /remova o volume dados_banco_novo/);
+    assert.match(r.stderr, /remova o volume phati_dados_banco_novo/);
     assert.equal(v.contar('up -d --no-deps banco_novo'), 0);
     assert.ok(slotRemovido(v), 'slot parcial precisa ser removido');
     assert.equal(v.contar('stop banco_novo'), 0, 'standby não iniciado: sem parada');
@@ -1500,9 +1537,10 @@ test('trocar físico: atraso que não chega a zero faz RESUME, não promove nem 
 test('trocar físico: pg_promote falha: RESUME, host original, AVISO de descarte e destino volta ao banco ativo', () => {
   const v = criarVm();
   try {
-    const r = fisica(v, { DUBLE_PROMOTE_FALHA: '1' });
+    const r = fisica(v, { DUBLE_PROMOTE_FALHA: '1', PHATI_PROJETO: 'outro' });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /pg_promote falhou: nada trocado/);
+    assert.match(r.stderr, /descarte o banco_novo \(compose rm -sfv banco_novo e remova o volume outro_dados_banco_novo\)/);
     // A ida ao banco_novo não roda; a volta roda por garantia (um PgBouncer que reinicie lendo o destino já estaria no banco_novo).
     assert.equal(v.indice('s/host=banco /host=banco_novo /'), -1, 'host não trocado');
     assert.ok(v.contar(RESTAURA) >= 1, 'host devolvido à origem no aborto');
@@ -2031,13 +2069,15 @@ test('C2: PHATI_PAUSA_LIMITE inválido recusa antes de qualquer chamada Docker',
 test('C2: PAUSE leva PHATI_PAUSA_LIMITE e RESUME leva 20 s, pelo comando de PHATI_TIMEOUT', () => {
   const v = criarVm();
   try {
+    // O espião recebe `-k 30 N comando...` (a forma de `prefixo_limite`): registra o KILL e o limite, depois roda o comando.
     const espiao = path.join(v.vm, 'timeout-espiao.sh');
-    fs.writeFileSync(espiao, '#!/usr/bin/env bash\necho "limite $*" >> "$CHAMADAS"\nshift\nexec "$@"\n', { mode: 0o755 });
+    fs.writeFileSync(espiao, '#!/usr/bin/env bash\n[[ "$1" == -k ]] && { echo "kill $2" >> "$CHAMADAS"; shift 2; }\necho "limite $*" >> "$CHAMADAS"\nshift\nexec "$@"\n', { mode: 0o755 });
     const r = trocar(v, { PHATI_TIMEOUT: unix(espiao), PHATI_PAUSA_LIMITE: '30' });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const linhas = v.lerChamadas();
     assert.equal(linhas.filter((l) => l.startsWith('limite 30 ') && l.includes('-c PAUSE')).length, 2, 'PAUSE sem o limite');
     assert.equal(linhas.filter((l) => l.startsWith('limite 20 ') && l.includes('-c RESUME')).length, 2, 'RESUME sem o limite');
+    assert.ok(linhas.includes('kill 30'), 'timeout sem o -k 30 (KILL depois do TERM)');
   } finally {
     v.limpar();
   }
@@ -2147,6 +2187,75 @@ test('C4: marcador de troca interrompida recusa sem Docker e não é removido', 
     );
     assert.equal(v.lerChamadas().length, 0, 'chamada Docker com marcador presente');
     assert.ok(fs.existsSync(marcador), 'o marcador foi removido pela recusa');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('C4: preparar recusa com marcador de troca interrompida, sem PAUSE nem up, e não remove o marcador', () => {
+  const v = criarVm();
+  try {
+    const marcador = path.join(v.vm, 'troca-banco-em-curso');
+    fs.writeFileSync(marcador, 'origem=banco destino=banco_novo modo=logica passo=pausa\n');
+    const r = v.rodar(['preparar']);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(
+      r.stderr,
+      /troca anterior interrompida \(marcador .*troca-banco-em-curso\): confira os PgBouncer \(SHOW DATABASES, estado de pausa\), a origem e o banco_novo, e remova o marcador depois de reconciliar/,
+    );
+    assert.equal(v.lerChamadas().length, 0, 'preparar chamou o Docker com marcador presente');
+    assert.ok(fs.existsSync(marcador), 'o marcador foi removido pela recusa do preparar');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('destino do PgBouncer: gravado em temporário no mesmo volume e trocado por mv (escrita atômica)', () => {
+  const v = criarVm();
+  try {
+    const r = trocar(v);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const linhas = v.lerChamadas();
+    assert.ok(
+      linhas.some((l) => l.includes('printf') && l.includes('> /cfg/banco-destino.tmp')),
+      'o destino não foi gravado no temporário',
+    );
+    assert.ok(
+      linhas.some((l) => l.includes('mv -f /cfg/banco-destino.tmp /cfg/banco-destino')),
+      'o temporário não foi trocado por mv no destino',
+    );
+    assert.equal(fs.readFileSync(path.join(v.vm, 'banco-destino'), 'utf8'), 'banco_novo\n');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('destino do PgBouncer: falha do mv não troca o destino (arquivo ausente segue ausente) e remove o temporário', () => {
+  const v = criarVm();
+  try {
+    const r = trocar(v, { PATH: `${shimMv(v)}:${process.env.PATH}`, DUBLE_MV_FALHA: 'banco-destino' });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(fs.existsSync(path.join(v.vm, 'banco-destino')), false, 'destino trocado com mv falho');
+    assert.deepEqual(temporarios(v, 'banco-destino.tmp'), [], 'temporário do destino sobrou');
+    nadaTrocado(v);
+    assert.ok(
+      v.lerChamadas().some((l) => l.includes('|| { rm -f /cfg/banco-destino.tmp; false; }')),
+      'comando de gravação sem a limpeza do temporário',
+    );
+  } finally {
+    v.limpar();
+  }
+});
+
+test('destino do PgBouncer: mv que falha com destino já gravado deixa o conteúdo anterior, nunca vazio nem truncado', () => {
+  const v = criarVm();
+  try {
+    fs.writeFileSync(path.join(v.vm, 'banco-destino'), 'banco\n');
+    const r = trocar(v, { PATH: `${shimMv(v)}:${process.env.PATH}`, DUBLE_MV_FALHA: 'banco-destino' });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(fs.readFileSync(path.join(v.vm, 'banco-destino'), 'utf8'), 'banco\n', 'destino vazio ou truncado depois do mv falho');
+    assert.deepEqual(temporarios(v, 'banco-destino.tmp'), [], 'temporário do destino sobrou');
+    semSegredo(v, r);
   } finally {
     v.limpar();
   }
@@ -2940,6 +3049,77 @@ test('limpar-destino feliz com ativo=banco: PgBouncer sem destino gravado (ausen
     assert.equal(v.contar('rm -sfv banco_novo'), 1);
     assert.equal(v.contar('rm -sfv banco '), 0);
     semSegredo(v, r);
+  } finally {
+    v.limpar();
+  }
+});
+
+// ---- Limites de tempo na remoção (item 5 e 6): contêiner e volume saem com `timeout -k 30 N`, e o estouro ou a falha param antes do próximo passo ----
+test('limpar-destino: rm -sfv e volume rm saem com limite de PHATI_LIMPEZA_LIMITE e KILL 30 s depois do TERM', () => {
+  const v = criarVm();
+  try {
+    fs.writeFileSync(path.join(v.vm, '.vol-banco_novo'), '');
+    const espiao = path.join(v.vm, 'timeout-espiao.sh');
+    fs.writeFileSync(espiao, '#!/usr/bin/env bash\n[[ "$1" == -k ]] && { echo "kill $2" >> "$CHAMADAS"; shift 2; }\necho "limite $*" >> "$CHAMADAS"\nshift\nexec "$@"\n', { mode: 0o755 });
+    const r = v.rodar(['limpar-destino', 'banco_novo'], { DUBLE_HOST: 'banco', PHATI_TIMEOUT: unix(espiao), PHATI_LIMPEZA_LIMITE: '120' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const linhas = v.lerChamadas();
+    assert.ok(linhas.includes('kill 30'), 'remoção sem o -k 30');
+    assert.ok(linhas.some((l) => l.startsWith('limite 120 ') && l.includes('rm -sfv banco_novo')), 'compose rm sem o limite');
+    assert.ok(linhas.some((l) => l.startsWith('limite 120 ') && l.includes('volume rm phati_dados_banco_novo')), 'volume rm sem o limite');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('limpar-destino: PHATI_LIMPEZA_LIMITE inválida recusa antes de qualquer chamada ao Docker', () => {
+  const v = criarVm();
+  try {
+    const r = v.rodar(['limpar-destino', 'banco_novo'], { DUBLE_HOST: 'banco', PHATI_LIMPEZA_LIMITE: 'x1' });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /ERRO: PHATI_LIMPEZA_LIMITE inválida: use inteiro positivo/);
+    assert.equal(v.lerChamadas().length, 0, 'chamou o Docker com limite inválido');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('limpar-destino sem o comando de timeout: recusa antes de qualquer chamada ao Docker e não remove nada', () => {
+  const v = criarVm();
+  try {
+    fs.writeFileSync(path.join(v.vm, '.vol-banco_novo'), '');
+    const r = v.rodar(['limpar-destino', 'banco_novo'], { DUBLE_HOST: 'banco', PHATI_TIMEOUT: 'nao-existe-timeout-9x' });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /ERRO: 'nao-existe-timeout-9x' ausente: limpar-destino exige o comando de timeout para a remoção; nada foi removido/);
+    assert.equal(v.lerChamadas().length, 0, 'chamou o Docker sem o comando de timeout');
+    assert.ok(fs.existsSync(path.join(v.vm, '.vol-banco_novo')), 'volume removido sem o comando de timeout');
+    assert.doesNotMatch(v.registro(), /limpar-destino OK/);
+  } finally {
+    v.limpar();
+  }
+});
+
+test('limpar-destino: falha do volume rm para antes de nada mais, fica o volume e o registro mostra o passo', () => {
+  const v = criarVm();
+  try {
+    fs.writeFileSync(path.join(v.vm, '.vol-banco_novo'), '');
+    const r = v.rodar(['limpar-destino', 'banco_novo'], { DUBLE_HOST: 'banco', DUBLE_VOLUME_RM_FALHA: '1' });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /não consegui remover o volume phati_dados_banco_novo: rode docker volume rm phati_dados_banco_novo/);
+    assert.ok(fs.existsSync(path.join(v.vm, '.vol-banco_novo')), 'o volume sumiu com a falha do rm');
+    assert.match(v.registro(), /troca-banco limpar-destino FALHOU: não consegui remover o volume/);
+  } finally {
+    v.limpar();
+  }
+});
+
+test('build do destino com estouro de PHATI_BUILD_LIMITE: mensagem traz o comando à mão e nada é alterado', () => {
+  const v = criarVm();
+  try {
+    const r = trocar(v, { DUBLE_BUILD_LENTO: '1', PHATI_BUILD_LIMITE: '1' });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /build do banco_novo passou de 1 s \(PHATI_BUILD_LIMITE\): nada foi alterado\. Para repetir à mão: COMPOSE_PROFILES=troca-banco .* build banco_novo/);
+    assert.equal(fs.existsSync(path.join(v.vm, 'banco-ativo')), false, 'banco-ativo gravado com build estourado');
   } finally {
     v.limpar();
   }

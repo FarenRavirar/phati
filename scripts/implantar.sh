@@ -161,9 +161,6 @@ else
   [[ "$destino_arq" != banco_novo ]] || erro "estado de banco divergente: .env aponta banco_novo, banco-ativo não"
   [[ -z "$destino_arq" || "$destino_arq" == banco ]] || erro "estado de banco divergente: .env aponta $destino_arq, banco-ativo banco"
 fi
-# O valor conferido é o que o compose recebe: o ambiente exportado vence o `.env` também lá.
-export PHATI_BANCO_DESTINO="$banco_srv"
-
 # Uma implantação ou restauração por vez (o workflow já serializa, mas o SSH direto e o restaurar.sh não). O script roda
 # de novo dentro de `flock -w <limite> -E 75 <arquivo> comando`: o sistema solta a trava quando o processo morre, sem trava
 # presa e sem corrida na limpeza (Greptile, PR #46; a versão com `mkdir` e `kill -0` apagava a trava nova de quem a
@@ -193,6 +190,9 @@ travar() {
 # Falha cedo e com instrução, antes de qualquer passo: o implantar.sh instalado sem o backup.sh ao lado pararia no backup.
 [[ -f "$(dirname "$0")/backup.sh" ]] || erro "backup.sh ausente ao lado de $0; instale-o junto, como administrador"
 travar "$@"
+# Exporta só depois da trava: o re-exec sob `flock` herdaria o valor lido antes da espera (banco-ativo pode mudar enquanto espera)
+# e a checagem do re-exec o confrontaria com o estado novo. O valor conferido é o que o compose recebe: o ambiente exportado vence o `.env` também lá.
+export PHATI_BANCO_DESTINO="$banco_srv"
 
 # Host público para o `Host:` da verificação pelo nginx: o primeiro de PHATI_HOSTS_PERMITIDOS (lido, nunca impresso).
 host_publico() {

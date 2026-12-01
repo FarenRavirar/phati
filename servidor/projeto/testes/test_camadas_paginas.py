@@ -388,6 +388,29 @@ def test_visitante_sem_sessao_vai_ao_login(cenario):
     assert Client().get(_url_pendencias()).status_code == 302
 
 
+def _telas_de_publicacao(cenario, envio):
+    return [reverse(PENDENCIAS), reverse(ESCOLHER), _url('camadas_novo', cenario), _url('camadas_previa', cenario, envio.publico_id), _url('camadas_confirmacao', cenario, envio.publico_id)]
+
+
+# GET de quem não publica dá o 404 de rota inexistente (A5). POST dá 405: `require_GET` roda antes da checagem de permissão
+# dentro do corpo (medido: `exige_acao` só declara a ação). A negativa vale (nenhuma tela, nenhuma ação); o 405 que revela a
+# rota fica registrado como resíduo, não como 404 (ver relatório 012, item 5).
+@pytest.mark.parametrize('metodo', ['get', 'post'])
+def test_sem_publicar_camada_por_url_direta_e_negado(cliente_logado, so_ver, cenario, envio, metodo):
+    for url in _telas_de_publicacao(cenario, envio):
+        resposta = getattr(cliente_logado, metodo)(url)
+        assert resposta.status_code == (404 if metodo == 'get' else 405), url
+        assert 'Publicar camada' not in resposta.content.decode(errors='ignore'), url
+
+
+@pytest.mark.parametrize('metodo', ['get', 'post'])
+def test_sem_nenhuma_concessao_por_url_direta_e_negado(cliente_logado, cenario, envio, metodo):
+    for url in _telas_de_publicacao(cenario, envio):
+        resposta = getattr(cliente_logado, metodo)(url)
+        assert resposta.status_code == (404 if metodo == 'get' else 405), url
+        assert 'Publicar camada' not in resposta.content.decode(errors='ignore'), url
+
+
 def test_concessao_so_em_subarea_ve_a_pagina_vazia_sem_enviar(cliente_logado, conta, cenario, conceder_direto, fabrica_pessoa):
     cargo = Cargo.objects.create(empresa=cenario.x, nome='Publicador de sub-area', base='curador')
     CargoPermissao.objects.bulk_create(CargoPermissao(cargo=cargo, permissao_id=acao) for acao in ('ver', 'publicar_camada'))
@@ -463,7 +486,7 @@ def test_envio_traz_nome_tipo_formatos_e_limite_lidos_do_servidor(cliente_logado
     assert '<option value="Ambiental">Ambiental</option>' in html
     assert '<option value="Infraestrutura">Infraestrutura</option>' in html
     assert 'accept=".zip,.kml,.kmz,.geojson,.json"' in html  # o mesmo que a zona aceita
-    assert 'Shapefile em .zip (com o arquivo de projeção), KML, KMZ ou GeoJSON · até 50 MB' in html
+    assert 'Shapefile em .zip (com .prj), KML, KMZ ou GeoJSON · até 50 MB' in html  # telas.md §5, linha 174
     assert 'data-limite-bytes="52428800"' in html  # 50 MiB, lido de `LIMITES_PADRAO`
     assert 'data-estado="atual" aria-current="step"><span class="ag-etapa-num">1</span>Enviar arquivo' in html
     assert 'id="remover-arquivo"' in html
@@ -519,6 +542,14 @@ def test_tela_final_tem_as_tres_etapas_feitas_enviar_outra_e_ver_camadas_na_aba(
     assert f'href="{_url("camadas_novo", cenario)}"' in html
     final = html[html.index('id="publicacao-final"'):]
     assert final.count('data-estado="feita"') == 3  # as três etapas feitas na tela final
+    # Um `<a>` por link, com destino e rótulo no mesmo elemento: trocar os dois hrefs entre si tem que falhar (telas.md §5, a aba da fazenda).
+    # O conteúdo pode trazer ícone (svg) antes do rótulo; só não pode passar do `</a>` deste link.
+    def link(destino, rotulo):
+        return rf'<a\b[^>]*href="{re.escape(destino)}"[^>]*>(?:(?!</a>).)*?{re.escape(rotulo)}</a>'
+
+    assert re.search(link(_url('camadas_novo', cenario), 'Enviar outra'), final, re.S)
+    assert re.search(link(f'/empresa/{cenario.x.pk}/fazenda/{cenario.f1.pk}/?aba=camadas', 'Ver camadas'), final, re.S)
+    assert 'href="/camadas/"' not in final
 
 
 def test_previa_ordena_avisos_resumo_colunas_nos_e_so_depois_as_acoes(cliente_logado, publicador, cenario, envio):

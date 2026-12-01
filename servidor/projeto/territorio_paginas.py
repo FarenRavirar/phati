@@ -242,15 +242,15 @@ def renomear(requisicao, empresa_id, fazenda_id=None, sub_area_id=None):
             campos.append(campo('municipio', 'Município', (alvo.municipio if municipio is None else municipio) or ''))
             extra = {'municipio': municipio}
         sub_area = alvo if isinstance(alvo, SubArea) else None  # trilha: Fazendas / fazenda / sub-área
-        acoes = acoes_do_alvo(alvo, permissoes_efetivas(requisicao.user, alvo), sem=('renomear',), pessoa=requisicao.user)
+        # Sem faixa de ações: as ações do alvo ficam em "Mais ações" (telas.md §4, §7: molde único de formulário).
         if requisicao.method == 'POST':
             try:
                 funcao(requisicao.user, alvo, nome, **extra)
             except ValidationError as erro:
                 _marcar_erro(campos, erro)
-                return formulario(requisicao, f'Renomear {alvo.nome}', campos, 'Salvar nome', caminho_de(alvo), empresa=empresa, fazenda=fazenda, sub_area=sub_area, acoes=acoes, codigo_http=400)
+                return formulario(requisicao, f'Renomear {alvo.nome}', campos, 'Salvar nome', caminho_de(alvo), empresa=empresa, fazenda=fazenda, sub_area=sub_area, codigo_http=400)
             return redirect(caminho_de(alvo))
-        return formulario(requisicao, f'Renomear {alvo.nome}', campos, 'Salvar nome', caminho_de(alvo), empresa=empresa, fazenda=fazenda, sub_area=sub_area, acoes=acoes)
+        return formulario(requisicao, f'Renomear {alvo.nome}', campos, 'Salvar nome', caminho_de(alvo), empresa=empresa, fazenda=fazenda, sub_area=sub_area)
 
 
 def _gravar_niveis(pessoa, empresa, campos, valores, atuais):
@@ -327,12 +327,17 @@ def arquivar(requisicao, empresa_id, fazenda_id=None, sub_area_id=None):
                 return redirect(caminho_de(alvo))
         contagem = cadastro.efeitos_do_arquivamento(alvo)
         fazendas, sub_areas, convites = contagem
-        efeitos = [
-            f'{_plural(fazendas, "fazenda arquivada junto", "fazendas arquivadas junto")}.',
-            f'{_plural(sub_areas, "sub-área arquivada junto", "sub-áreas arquivadas junto")}.',
-            f'{_plural(convites, "convite pendente cancelado", "convites pendentes cancelados")}; ele não volta ao desarquivar.',
-            'Nada é apagado. Acessos e dados ficam como estão, só em leitura.',
-        ]
+        # decisão do mantenedor (2026-12-01): contagem zero não entra na lista; "Nada é apagado..." sempre entra
+        efeitos = []
+        if fazendas:
+            efeitos.append(f'{_plural(fazendas, "fazenda arquivada junto", "fazendas arquivadas junto")}.')
+        if sub_areas:
+            efeitos.append(f'{_plural(sub_areas, "sub-área arquivada junto", "sub-áreas arquivadas junto")}.')
+        if convites == 1:
+            efeitos.append('1 convite pendente cancelado; ele não volta ao desarquivar.')
+        elif convites:
+            efeitos.append(f'{convites} convites pendentes cancelados; eles não voltam ao desarquivar.')
+        efeitos.append('Nada é apagado. Acessos e dados ficam como estão, só em leitura.')
         return _confirmacao(
             requisicao, empresa, fazenda, alvo, titulo=f'Arquivar {alvo.nome}?', efeitos=efeitos, botao='Arquivar', perigo=True,
             texto='Arquivado, o item sai das listas de trabalho e não aceita mais alteração, mas segue consultável.',

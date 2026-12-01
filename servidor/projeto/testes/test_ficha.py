@@ -107,30 +107,91 @@ def test_ficha_renderiza_cada_campo_como_texto_visivel(situacao):
     assert 'title=' not in html  # ficha e ressalva nunca em tooltip (R22)
 
 
+def _modelos_de_estado_do_mapa():
+    # `mapa.html` é o único lugar com os cinco estados de região em produção (regiao.html saiu: nenhuma página o incluía).
+    html = render_to_string('componentes/mapa.html', {'camadas_url': '/x/'})
+    return dict(re.findall(r'<template data-modelo="(\w+)">(.*?)</template>', html, re.S))
+
+
+ESTADOS_DE_REGIAO = ('vazio', 'carregando', 'erro', 'sem_permissao', 'sem_informacao')
+
+
+def test_mapa_tem_um_modelo_para_cada_estado_de_regiao():
+    assert set(ESTADOS_DE_REGIAO) <= set(_modelos_de_estado_do_mapa())
+
+
 @pytest.mark.parametrize(
     ('estado', 'esperado'),
     [
-        ('vazio', 'Sem camadas ainda.'), ('carregando', 'Carregando…'), ('erro', 'Não foi possível carregar esta região.'),
-        ('sem_permissao', 'Você não tem permissão para ver esta região.'), ('sem_informacao', 'Sem informação.'),
-        ('inventado', 'Estado de região fora do contrato.'),
+        ('sem_informacao', 'Sem informação.'), ('carregando', 'Carregando…'),
+        ('sem_permissao', 'Você não tem permissão para ver esta região.'),
     ],
 )
-def test_regiao_tem_um_texto_proprio_para_cada_estado_e_estado_desconhecido_e_erro(estado, esperado):
-    texto = 'Sem camadas ainda.' if estado == 'vazio' else ''
-    html = render_to_string('componentes/regiao.html', {'id': 'camadas', 'titulo': 'Camadas', 'estado': estado, 'texto': texto})
-    assert esperado in html
-    assert '>0<' not in html  # sem informação nunca vira zero
+def test_modelo_de_estado_do_mapa_traz_o_texto_do_contrato(estado, esperado):
+    assert esperado in _modelos_de_estado_do_mapa()[estado]
 
 
-def test_carregando_usa_output_erro_e_anunciado_e_titulo_fica_fora_do_summary():
-    carregando = render_to_string('componentes/regiao.html', {'id': 'ficha', 'titulo': 'Ficha', 'estado': 'carregando'})
-    assert '<output class="regiao-carregando">Carregando…</output>' in carregando
-    erro = render_to_string('componentes/regiao.html', {'id': 'ficha', 'titulo': 'Ficha', 'estado': 'erro', 'recolhivel': True})
+def test_erro_do_mapa_e_alerta_com_texto_vazio_que_o_javascript_preenche():
+    # Texto vazio de propósito: `mapa.js` (falharRegioes) põe a mensagem de cada falha; sem ela o alerta sairia em branco.
+    erro = _modelos_de_estado_do_mapa()['erro']
     assert 'role="alert"' in erro
-    assert '<h2 class="regiao-titulo" id="regiao-ficha-titulo">Ficha</h2>' in erro
-    assert '<details class="regiao-recolhivel" open><summary>Mostrar ou ocultar ficha</summary>' in erro  # h2 em summary perde o papel de título
-    fixa = render_to_string('componentes/regiao.html', {'id': 'mapa', 'titulo': 'Mapa', 'estado': 'vazio', 'texto': 'x'})
-    assert '<details' not in fixa
+    assert 'class="ag-aviso-texto"></p>' in erro
+
+
+def test_sem_informacao_do_mapa_nunca_vira_zero():
+    for corpo in _modelos_de_estado_do_mapa().values():
+        assert '>0<' not in corpo
+
+
+def _estados_que_o_js_usa(js):
+    """Estados que o mapa.js põe numa região, sem lista fixa: o literal de `definirEstado(id, 'x')`, o de `falharRegioes('x', ...)`
+    e os que `estadoDaResposta` devolve. O `pronto` é o sucesso que o próprio JS testa com `estado !== 'pronto'` antes de ir à região."""
+    achado = re.search(r'export function estadoDaResposta[\s\S]*?\n\}', js)
+    assert achado is not None, 'estadoDaResposta não encontrada no mapa.js'
+    corpo_resposta = achado.group(0)
+    devolvidos = re.findall(r"'(\w+)'", corpo_resposta)
+    passados = re.findall(r"definirEstado\([^,)]+, '(\w+)'", js) + re.findall(r"falharRegioes\('(\w+)'", js)
+    return (set(devolvidos) | set(passados)) - set(re.findall(r"estado !== '(\w+)'", js))
+
+
+def test_extracao_sem_estadoDaResposta_falha_alto_em_vez_de_none():
+    # Caso negativo: JS sem `estadoDaResposta` tem que parar o teste com mensagem clara, não com AttributeError.
+    with pytest.raises(AssertionError, match='estadoDaResposta não encontrada'):
+        _estados_que_o_js_usa("function outra() { definirEstado('camadas', 'vazio'); }")
+
+
+def test_estado_que_o_mapa_js_usa_tem_modelo_no_html():
+    # Um estado escrito no JavaScript sem modelo no HTML quebra a troca em produção, então o teste o acusa antes.
+    js = (PROJETO / 'static' / 'projeto' / 'mapa.js').read_text(encoding='utf-8')
+    usados = _estados_que_o_js_usa(js)
+    assert set(ESTADOS_DE_REGIAO) <= usados  # os cinco atuais seguem na extração: se sumirem, a extração quebrou
+    assert usados <= set(_modelos_de_estado_do_mapa())
+
+
+def test_estado_inventado_no_js_sintetico_e_acusado_sem_modelo():
+    # Caso negativo: estado que não está na lista de ninguém (nem nos cinco) tem que sair como sem modelo.
+    js = """export function estadoDaResposta(status) {
+if (status === 503) return 'manutencao';
+if (status >= 300) return 'erro';
+return 'pronto';
+}
+function atualizar() {
+const estado = estadoDaResposta(200);
+if (estado !== 'pronto') falharRegioes(estado);
+definirEstado('camadas', 'inventado');
+definirEstado('ficha', 'vazio', 'texto');
+}
+"""
+    usados = _estados_que_o_js_usa(js)
+    assert {'manutencao', 'inventado'} <= usados
+    assert usados - set(_modelos_de_estado_do_mapa()) == {'manutencao', 'inventado'}
+
+
+def test_regiao_dinamica_recolhivel_tem_titulo_fora_do_summary_e_vazio_visivel_sem_javascript():
+    html = render_to_string('componentes/regiao_dinamica.html', {'id': 'ficha', 'titulo': 'Ficha', 'texto': 'A ficha aparece aqui.'})
+    assert '<h2 class="regiao-titulo" id="regiao-ficha-titulo">Ficha</h2>' in html
+    assert '<details class="regiao-recolhivel" open><summary>Mostrar ou ocultar ficha</summary>' in html  # h2 em summary perde o papel de título
+    assert 'A ficha aparece aqui.' in html  # sem JavaScript o vazio segue à vista, nunca região em branco
 
 
 def test_cor_de_camada_mora_so_em_camadas_css():

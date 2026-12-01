@@ -36,6 +36,9 @@ test('plataforma cria e edita cargo, concede o cargo e o acesso aparece', async 
   await page.getByRole('link', { name: 'Criar cargo' }).click();
   await expect(page.getByRole('heading', { name: 'Criar cargo', level: 1 })).toBeVisible();
   await conferirTela(page);
+  // Permissão sem função ainda: o "Em breve" fica dentro da caixa dela; a que tem função não leva aviso.
+  await expect(page.locator('label.ag-caixa', { hasText: 'Validar registro de campo' })).toContainText('Em breve');
+  await expect(page.locator('label.ag-caixa', { hasText: 'Ver o território e seus dados' })).not.toContainText('Em breve');
   await page.getByLabel('Nome do cargo').fill('Técnico');
   await page.getByLabel('Nível do cargo').selectOption({ label: 'Técnico' });
   await page.getByLabel('Ver o território e seus dados').check();
@@ -54,10 +57,16 @@ test('plataforma cria e edita cargo, concede o cargo e o acesso aparece', async 
   await expect(page.getByRole('heading', { name: 'Editar Campo', level: 1 })).toBeVisible();
   await expect(page.getByLabel('Nível do cargo')).toHaveCount(0);
   await conferirTela(page);
+  // Marca a permissão sem função: grava, e a edição seguinte a mostra marcada, ainda com o aviso.
+  await page.getByLabel('Validar registro de campo').check();
   await page.getByLabel('Nome do cargo').fill('Campo novo');
   await page.getByRole('button', { name: 'Salvar cargo' }).click();
   await expect(page.getByText('Cargo alterado.')).toBeVisible();
   await expect(page.getByText('Campo novo', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'Editar o cargo Campo novo' }).click();
+  await expect(page.getByLabel('Validar registro de campo')).toBeChecked();
+  await expect(page.locator('label.ag-caixa', { hasText: 'Validar registro de campo' })).toContainText('Em breve');
+  await conferirTela(page);
 
   // Conceder o cargo novo a quem já está na empresa; o acesso aparece na lista.
   await page.goto(page.url().replace(/cargos\/.*/, 'pessoas/'));

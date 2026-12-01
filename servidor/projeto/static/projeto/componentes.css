@@ -1,26 +1,5 @@
-/* Componentes base (R15): botão, campo, aviso, estado vazio e seletor de fazenda. Cabeçalho, tabela, convites, ficha e árvore vêm do pacote agrion/ (fase 2). */
-
-/* Seletor de fazenda (R10, R11). */
-.lista-fazendas, .lista-atalhos { display: grid; gap: var(--espaco-2); }
-.grupo-empresa { margin-top: var(--espaco-4); }
-.busca-vazia { color: var(--texto-secundario); }
-
-/* Ações de gestão da página e telas de confirmação (003 R9, R11). */
-.acoes-pagina { display: flex; flex-wrap: wrap; gap: var(--espaco-2); margin: var(--espaco-4) 0; }
-.efeitos { display: grid; gap: var(--espaco-2); margin: var(--espaco-3) 0; padding-left: var(--espaco-4); }
-.lista-arquivadas { display: grid; gap: var(--espaco-3); }
-.tipo-arquivada { color: var(--texto-secundario); font-size: var(--texto-sm); }
-
-/* Pessoas (003 R13 a R16). */
-.lista-pessoas { display: grid; gap: var(--espaco-3); }
-.pessoa-nome { margin: 0; font-weight: 600; }
-.pessoa-detalhe { margin: 0; color: var(--texto-secundario); font-size: var(--texto-sm); }
-.pessoa-concessoes { display: grid; gap: var(--espaco-1); margin: var(--espaco-2) 0; padding-left: var(--espaco-4); }
-
-/* Escolher o lugar do convite: lista com a trilha de cada sub-área (003 R13). */
-.lista-lugares { display: grid; gap: var(--espaco-2); }
-
-/* Regiões do mapa na página da fazenda (003 R22): o mapa é o foco; os painéis ficam ao lado no desktop e abaixo no celular. */
+/* Regiões do mapa na página da fazenda (003 R22): o mapa é o foco; os painéis ficam ao lado no desktop e abaixo no celular.
+   Só as regiões ficaram aqui: as demais classes deste arquivo não tinham uso (T11.1, test_css_classes.py). */
 .regioes { display: grid; gap: var(--espaco-4); grid-template-columns: minmax(0, 1fr); margin-top: var(--espaco-6); }
 .regiao { min-width: 0; padding: var(--espaco-4); border: 1px solid var(--borda-padrao); border-radius: var(--raio-md); background: var(--bg-superficie); }
 .regiao-mapa { min-height: 16rem; }
@@ -32,12 +11,3 @@
   .regioes { grid-template-columns: minmax(0, 1fr) 20rem; align-items: start; }
   .regiao-mapa { grid-row: 1 / span 3; min-height: 24rem; }
 }
-.controles-atalho { display: flex; flex-wrap: wrap; gap: var(--espaco-2); }
-.lista-convites { display: grid; gap: var(--espaco-3); }
-.convite {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--espaco-3);
-  padding: var(--espaco-4); border: 1px solid var(--borda-padrao); border-radius: var(--raio-md); background: var(--bg-superficie);
-}
-.convite-titulo { margin: 0; font-weight: 600; }
-.convite-detalhe { margin: 0; color: var(--texto-secundario); font-size: var(--texto-sm); }
-.convite-acoes { display: flex; flex-wrap: wrap; gap: var(--espaco-2); }
