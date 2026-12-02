@@ -15,7 +15,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
-from catalogo.models import Estudo, EnvioCamada, Tema
+from catalogo.models import CamadaEsperada, Estudo, EnvioCamada, Tema
 from permissao.models import Cargo, CargoPermissao
 from territorio.models import Fazenda
 
@@ -626,3 +626,80 @@ def test_confirmacao_sem_estudo_nao_renderiza_barra_de_acoes(cliente_logado, pub
     assert 'Esta fazenda não tem estudo cadastrado' in html
     assert 'id="formulario-publicacao"' not in html
     assert not any({'ag-painel-acoes', 'acoes-pagina'} & tokens for tokens in _tokens_de_class(html))
+
+
+# --- 014 R7: Estudo e Camada esperada na confirmação da publicação ---
+
+
+@pytest.fixture
+def esperada(cenario):
+    tema = Tema.objects.create(empresa=cenario.x, nome='Tema da camada esperada')
+    return CamadaEsperada.objects.create(
+        tema=tema, empresa=cenario.x, sigla='APP', nome='Área de Preservação', geometrias=['poligono'],
+        obrigatoriedade='obrigatoria', ordem_cadastro=1, ordem_desenho=1,
+    )
+
+
+def _envio_com_contexto(publicador, cenario, estudo=None, camada_esperada=None):
+    return EnvioCamada.objects.create(
+        criado_por=publicador.pessoa, empresa=cenario.x, fazenda=cenario.f1, arquivo_temporario='camada-sintetica.bin',
+        hash_original='0' * 64, expira_em=timezone.now() + timedelta(hours=1), nome_camada='APP 2026',
+        estudo=estudo, camada_esperada=camada_esperada,
+    )
+
+
+def test_envio_com_estudo_nasce_com_o_estudo_selecionado(cliente_logado, publicador, cenario, estudo):
+    envio = _envio_com_contexto(publicador, cenario, estudo=estudo)
+    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
+    assert f'<option value="{estudo.pk}" selected>Estudo sintético</option>' in html
+
+
+def test_envio_sem_estudo_nao_seleciona_nenhum(cliente_logado, publicador, cenario, estudo):
+    envio = _envio_com_contexto(publicador, cenario)
+    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
+    assert f'<option value="{estudo.pk}" selected>' not in html
+    assert f'<option value="{estudo.pk}">Estudo sintético</option>' in html  # a opção existe, só não selecionada
+
+
+def test_envio_com_camada_esperada_nasce_com_a_camada_selecionada(cliente_logado, publicador, cenario, estudo, esperada):
+    # A camada esperada do envio é do tema do estudo.
+    Estudo.objects.filter(pk=estudo.pk).update(tema=esperada.tema)
+    estudo.refresh_from_db()
+    envio = _envio_com_contexto(publicador, cenario, estudo=estudo, camada_esperada=esperada)
+    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
+    assert f'<option value="{esperada.pk}" selected>APP · Área de Preservação</option>' in html
+    assert 'data-camadas-por-estudo=' in html
+    assert f'&quot;{estudo.pk}&quot;' in html and f'&quot;{esperada.pk}&quot;' in html  # JSON do estudo com a camada
+    assert '&quot;tema&quot;: &quot;Tema da camada esperada&quot;' in html  # o tema vai por estudo no mesmo JSON
+
+
+def test_confirmacao_mantem_o_tema_do_estudo(cliente_logado, publicador, cenario, estudo):
+    envio = _envio_com_contexto(publicador, cenario, estudo=estudo)
+    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
+    assert 'name="tema"' in html
+    assert 'value="Tema sintético"' in html
+    assert 'name="camada_esperada"' in html
+
+
+def test_estudo_arquivado_sai_do_select_da_confirmacao(cliente_logado, publicador, cenario, estudo):
+    estudo.arquivada_em = timezone.now()
+    estudo.arquivada_por = publicador.pessoa
+    estudo.arquivamento = uuid.uuid4()
+    estudo.save(update_fields=['arquivada_em', 'arquivada_por', 'arquivamento'])
+    envio = _envio_com_contexto(publicador, cenario, estudo=estudo)
+    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
+    assert f'<option value="{estudo.pk}" selected>' not in html
+    assert 'Esta fazenda não tem estudo cadastrado' in html  # sem estudo ativo, o formulário não abre
+
+
+def test_envio_aberto_pela_janela_leva_estudo_e_camada_esperada_nos_dados(cliente_logado, publicador, cenario, estudo, esperada):
+    # R7: o "Enviar camada" da janela chega ao envio com estudo e camada esperada; o `camadas.js` leva os dois à API.
+    Estudo.objects.filter(pk=estudo.pk).update(tema=esperada.tema)
+    estudo.refresh_from_db()
+    html = cliente_logado.get(f'{_url("camadas_novo", cenario)}?estudo={estudo.pk}&camada_esperada={esperada.pk}').content.decode()
+    assert f'data-estudo="{estudo.pk}"' in html
+    assert f'data-camada-esperada="{esperada.pk}"' in html
+    # Contexto inválido (estudo inexistente) é ignorado, como o `?area=` da Divisão.
+    html = cliente_logado.get(f'{_url("camadas_novo", cenario)}?estudo=999999&camada_esperada=999999').content.decode()
+    assert 'data-estudo=""' in html
+    assert 'data-camada-esperada=""' in html

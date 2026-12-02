@@ -249,7 +249,7 @@ silêncio"). É o que o gate de fase relê.>
 
 ### tasks.md
 
-Spec pequena (uma entrega só) usa a forma linear abaixo. Spec com mais de uma frente usa fases, **uma por PR**, cada fase com seu 🔁 gate.
+Spec pequena (uma entrega só) usa a forma linear abaixo. Spec com mais de uma frente usa fases, **uma por PR**, cada fase com seu 🔁 gate. **Toda spec com tela traz a fase de front completo, que é a antepenúltima da spec, antes do gate final:** telas no padrão da 012 (`specs/012-front-agrion/`) e no modelo já presente, uma task de cruzamento feita por agente conferindo tela a tela contra a spec e a 012, e teste no navegador em 1280×720 e 320×568 antes do gate. Backend sem esse front não fecha a spec. A fase de front usa numeração normal, no mesmo molde das demais fases — não tem nome fixo "Fase F".
 
 ```markdown
 # Tasks — NNN
@@ -302,6 +302,30 @@ quem implementa tende a ficar preso na checklist.
       e §"<seção>" do `plan.md`; confirmar <2-5 pontos objetivamente verificáveis>.
       Divergência = corrigir ou perguntar, nunca seguir calado.
 - [ ] T1.4 — Verde local (`rtk tsc`/lint/test, `pnpm verify:api` se tocar rota) + PR.
+
+## Fase N-2 — Front completo (antepenúltima; antes da validação no navegador; obrigatória em toda spec com tela; PR próprio)
+
+- [ ] T(N-2).1 — Telas <nomes> no padrão da 012 (`specs/012-front-agrion/`) e no modelo já
+      presente: tokens, componentes, estados e movimento; atende **R<n>**. · feito quando:
+      cada tela é página real para o usuário, não rascunho.
+- [ ] T(N-2).2 — 🔁 **CRUZAMENTO DO FRONT (feito por agente)** — conferir tela a tela contra os
+      requisitos da `spec.md` e o padrão de `specs/012-front-agrion/`; divergência =
+      corrigir ou perguntar ao mantenedor, nunca seguir calado. · feito quando: achado por
+      tela e rota registrado, com o que foi corrigido.
+- [ ] T(N-2).3 — 🔁 **GATE DE FASE — cruzar com `spec.md` e `plan.md`.** Reler **R<n>, R<m>**
+      e §"<seção>" do `plan.md`; confirmar <2-5 pontos objetivamente verificáveis>.
+      Divergência = corrigir ou perguntar, nunca seguir calado.
+- [ ] T(N-2).4 — Verde local (`rtk tsc`/lint/test, `pnpm verify:api` se tocar rota) + PR.
+
+## Fase N-1 — Validação no navegador (penúltima; PR próprio)
+
+- [ ] T(N-1).1 — Teste no navegador: cada tela nova em **1280×720 e 320×568**, ação principal
+      e acesso negado percorridos, captura e resultado citados. · feito quando: aceite
+      medido nos dois tamanhos, sem rolagem horizontal, erro de CSP nem violação de axe.
+- [ ] T(N-1).2 — 🔁 **GATE DA VALIDAÇÃO NO NAVEGADOR** — reler **R<n>, R<m>** e §"<seção>" do
+      `plan.md`; conferir o aceite de tela nos dois tamanhos e o acesso negado por URL direta.
+      Divergência = corrigir ou perguntar, nunca seguir calado.
+- [ ] T(N-1).3 — Verde local (`rtk tsc`/lint/test, `pnpm verify:api` se tocar rota) + PR.
 
 ## Fase N — Validação final e fechamento
 

@@ -12,6 +12,10 @@ ACOES = frozenset({
     'nivel_definido', 'pacote_gerado', 'auditoria_consultada', 'dados_exportados',
     # Catálogo de camadas (008 R14): nunca leva valor de atributo nem dado pessoal no detalhe.
     'camada_publicada', 'sistema_confirmado', 'no_trocado', 'atributo_ocultado',
+    # Estudos por fazenda (014 R10): tipo de estudo, camada esperada e estudo, com o desarquivar em ação própria.
+    'tipo_estudo_criado', 'tipo_estudo_alterado', 'tipo_estudo_arquivado', 'tipo_estudo_desarquivado',
+    'camada_esperada_criada', 'camada_esperada_alterada', 'camada_esperada_arquivada', 'camada_esperada_desarquivada',
+    'estudo_criado', 'estudo_arquivado', 'estudo_desarquivado',
 })
 
 # Chaves que cada ação do catálogo pode gravar no detalhe (008 R14). Chave fora da lista é descartada antes de gravar,
@@ -21,6 +25,18 @@ CAMPOS_PERMITIDOS = {
     'sistema_confirmado': frozenset({'camada', 'versao', 'sistema'}),
     'no_trocado': frozenset({'camada', 'versao', 'quantidade'}),
     'atributo_ocultado': frozenset({'nome_atributo', 'versao', 'camada'}),
+    # 014 R10: só ids, sigla, nome e o identificador do ato; nunca valor de atributo nem dado pessoal.
+    'tipo_estudo_criado': frozenset({'tema_id', 'nome'}),
+    'tipo_estudo_alterado': frozenset({'tema_id', 'nome', 'nome_antigo'}),
+    'tipo_estudo_arquivado': frozenset({'tema_id', 'nome', 'arquivamento'}),
+    'tipo_estudo_desarquivado': frozenset({'tema_id', 'nome'}),
+    'camada_esperada_criada': frozenset({'camada_esperada_id', 'tema_id', 'sigla', 'nome'}),
+    'camada_esperada_alterada': frozenset({'camada_esperada_id', 'tema_id', 'sigla', 'nome'}),
+    'camada_esperada_arquivada': frozenset({'camada_esperada_id', 'tema_id', 'sigla', 'nome', 'arquivamento'}),
+    'camada_esperada_desarquivada': frozenset({'camada_esperada_id', 'tema_id', 'sigla', 'nome'}),
+    'estudo_criado': frozenset({'estudo_id', 'fazenda_id', 'tema_id', 'nome'}),
+    'estudo_arquivado': frozenset({'estudo_id', 'fazenda_id', 'nome', 'arquivamento'}),
+    'estudo_desarquivado': frozenset({'estudo_id', 'fazenda_id', 'nome'}),
 }
 
 

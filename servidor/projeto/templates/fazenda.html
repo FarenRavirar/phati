@@ -27,6 +27,9 @@
 {% if arquivadas %}{% include "componentes/painel.html" with titulo="Arquivadas" acoes=None corpo="fazenda_arquivadas_corpo.html" %}{% endif %}
 {% elif aba == 'camadas' %}
 {% include "componentes/painel.html" with titulo="Camadas da fazenda" acoes=acoes_camadas corpo="fazenda_camadas_corpo.html" %}
+{% elif aba == 'estudos' %}
+{% include "componentes/painel.html" with titulo="Estudos da fazenda" acoes=acoes_estudos corpo="fazenda_estudos_corpo.html" %}
+{% if linhas_estudos_arquivados %}{% include "componentes/painel.html" with titulo="Estudos arquivados" acoes=None corpo="fazenda_estudos_arquivados_corpo.html" %}{% endif %}
 {% else %}
 <div class="regioes regioes-uma-coluna">
 {% if mapa_ativo %}{% include "componentes/mapa.html" %}{% else %}<section class="regiao regiao-mapa" aria-labelledby="regiao-mapa-titulo"><h2 class="so-leitor" id="regiao-mapa-titulo">Mapa</h2>{% include "componentes/vazio.html" with titulo="Mapa indisponível" texto="O mapa aparece quando a fazenda tiver camadas." only %}</section>{% endif %}

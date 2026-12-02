@@ -7,6 +7,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET
 
+from catalogo.estudos import linhas_de_estudo
 from pacote.pagina import fundo_da_pagina
 from permissao.pode import com_permissao, permissoes_efetivas, pode
 from projeto.escopo import resolver_escopo
@@ -73,7 +74,7 @@ def _linhas_da_tabela(versoes):
     ]
 
 
-ABAS = ('mapa', 'divisao', 'camadas')  # spec 012, R21: a aba desconhecida cai na primeira, como o filtro de situação
+ABAS = ('mapa', 'divisao', 'camadas', 'estudos')  # spec 012, R21 e 014 R5: a desconhecida cai na primeira, como o filtro de situação
 
 
 def _arquivadas(requisicao, empresa, escopo, arquivada):
@@ -125,9 +126,26 @@ def fazenda(requisicao, empresa_id, fazenda_id):
         {'valor': 'mapa', 'rotulo': 'Mapa', 'icone': 'map'},
         {'valor': 'divisao', 'rotulo': 'Divisão', 'icone': 'git-fork', 'contador': len(sub_areas)},
         {'valor': 'camadas', 'rotulo': 'Camadas', 'icone': 'layers', 'contador': camadas_no_alcance(requisicao.user, escopo)},
+        {'valor': 'estudos', 'rotulo': 'Estudos', 'icone': 'grid-2x2'},
     ]
     area, ficha, subtitulo_divisao = _secao_divisao(requisicao, empresa, escopo, sub_areas) if aba == 'divisao' else (None, None, None)
     versoes = versoes_da_fazenda(requisicao.user, escopo) if aba == 'camadas' else []
+    # Aba Estudos (014 R5): lista com nome, tipo e a contagem do checklist; criar/arquivar/restaurar exigem `criar_estudo`.
+    pode_criar_estudo = pode(requisicao.user, 'criar_estudo', escopo) and not arquivada
+    linhas_estudos, linhas_estudos_arquivados = [], []
+    if aba == 'estudos':
+        with com_permissao(requisicao.user, 'ver'):
+            linhas_estudos = linhas_de_estudo(escopo)
+            linhas_estudos_arquivados = [] if arquivada else linhas_de_estudo(escopo, arquivados=True)
+        for linha in linhas_estudos:
+            linha['consulta'] = reverse('estudo', kwargs={'empresa_id': empresa.pk, 'fazenda_id': escopo.pk, 'estudo_id': linha['estudo'].pk})
+            linha['arquivar'] = reverse('estudo_arquivar', kwargs={'empresa_id': empresa.pk, 'fazenda_id': escopo.pk, 'estudo_id': linha['estudo'].pk}) if pode_criar_estudo else None
+        for linha in linhas_estudos_arquivados:
+            linha['restaurar'] = reverse('estudo_desarquivar', kwargs={'empresa_id': empresa.pk, 'fazenda_id': escopo.pk, 'estudo_id': linha['estudo'].pk}) if pode_criar_estudo else None
+    acoes_estudos = [{'rotulo': 'Novo estudo', 'destino': reverse('estudo_novo', kwargs={'empresa_id': empresa.pk, 'fazenda_id': escopo.pk}),
+                      'icone': 'plus', 'variante': 'primario'}] if pode_criar_estudo else []
+    texto_vazio_estudos = ('Crie um estudo para usar o checklist das camadas esperadas.' if pode_criar_estudo
+                           else 'Nenhum estudo cadastrado nesta fazenda.')
     # `area_da_fazenda` é None até a spec de vigência: o cabeçalho mostra "área sem dados", nunca zero.
     # shortcut: área numérica sai sem vírgula decimal nem separador de milhar (R6), quando a vigência trouxer área: formatar no template ou num filtro.
     pacote = fundo_da_pagina(requisicao.user, escopo) if mapa_ativo() and aba == 'mapa' else None
@@ -146,7 +164,9 @@ def fazenda(requisicao, empresa_id, fazenda_id):
                 'acoes_divisao': [{'rotulo': 'Sub-área', 'destino': cadastrar['destino'], 'icone': 'plus'}] if cadastrar else [],
                 'subtitulo_divisao': subtitulo_divisao, 'acoes_camadas': [acao_enviar] if acao_enviar else [],
                 'colunas_camadas': COLUNAS_CAMADAS, 'linhas_camadas': _linhas_da_tabela(versoes),
-                'alinhar_camadas': [COLUNAS_CAMADAS.index('Feições')]}
+                'alinhar_camadas': [COLUNAS_CAMADAS.index('Feições')],
+                'linhas_estudos': linhas_estudos, 'linhas_estudos_arquivados': linhas_estudos_arquivados,
+                'acoes_estudos': acoes_estudos, 'texto_vazio_estudos': texto_vazio_estudos}
     return com_politica_do_mapa(renderizar_na_casca(requisicao, 'fazenda.html', contexto, empresa=empresa, fazenda=escopo))
 
 

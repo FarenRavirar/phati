@@ -29,6 +29,9 @@ def test_acoes_de_auditoria_sao_as_do_r16():
         'empresa_renomeada', 'fazenda_renomeada', 'sub_area_renomeada', 'territorio_arquivado', 'territorio_desarquivado',
         'nivel_definido', 'pacote_gerado', 'auditoria_consultada', 'dados_exportados',
         'camada_publicada', 'sistema_confirmado', 'no_trocado', 'atributo_ocultado',  # 008 R14 (catálogo)
+        'tipo_estudo_criado', 'tipo_estudo_alterado', 'tipo_estudo_arquivado', 'tipo_estudo_desarquivado',
+        'camada_esperada_criada', 'camada_esperada_alterada', 'camada_esperada_arquivada', 'camada_esperada_desarquivada',
+        'estudo_criado', 'estudo_arquivado', 'estudo_desarquivado',  # 014 R10 (estudos)
     }
 
 

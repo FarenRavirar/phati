@@ -111,15 +111,21 @@ def _camada_pk(camada_publica):
 @roteador.post('fazendas/{fazenda_id}/envios', url_name='catalogo_criar_envio', response={201: dict, 422: dict})
 @exige_permissao('publicar_camada', _fazenda_visivel('publicar_camada'))
 def criar_envio(request, fazenda_id: int, arquivo: Annotated[UploadedFile, parametros.File()],
-                nome_camada: Annotated[str | None, parametros.Form()] = None):
+                nome_camada: Annotated[str | None, parametros.Form()] = None,
+                estudo_id: Annotated[int | None, parametros.Form()] = None,
+                camada_esperada_id: Annotated[int | None, parametros.Form()] = None):
     # `nome_camada` é campo opcional: o app que só manda `arquivo` segue igual (sem quebra da API Android). O antigo
-    # `tipo` saiu do envio (spec 014, R7); cliente que ainda o mande tem o campo extra ignorado.
+    # `tipo` saiu do envio (spec 014, R7); cliente que ainda o mande tem o campo extra ignorado. `estudo_id` e
+    # `camada_esperada_id` vêm da janela do estudo (R7) e são nulos no envio solto; `criar_envio` confere o contexto.
     dados = _ler_limitado(arquivo)
     if dados is None:
         return _recusado([MENSAGEM_TAMANHO])
     fazenda = Fazenda.objects.get(pk=fazenda_id)
     try:
-        envio = envios.criar_envio(request.user, fazenda, dados, nome_original=arquivo.name, nome_camada=nome_camada)
+        envio = envios.criar_envio(
+            request.user, fazenda, dados, nome_original=arquivo.name, nome_camada=nome_camada,
+            estudo_id=estudo_id, camada_esperada_id=camada_esperada_id,
+        )
     except RecusaIngestao as erro:
         return _recusado(erro.erros)
     return Status(201, {'envio_id': str(envio.publico_id)})

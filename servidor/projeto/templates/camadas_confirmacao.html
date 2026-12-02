@@ -10,7 +10,7 @@
 {% elif sem_estudo %}
 {% include "componentes/vazio.html" with texto="Esta fazenda não tem estudo cadastrado. A publicação precisa de um estudo existente." only %}
 {% else %}
-<section class="camadas-etapa" data-camadas="confirmacao" data-api-previa="{{ urls.api_previa }}" data-api-publicar="{{ urls.api_publicar }}">
+<section class="camadas-etapa" data-camadas="confirmacao" data-api-previa="{{ urls.api_previa }}" data-api-publicar="{{ urls.api_publicar }}" data-camadas-por-estudo="{{ camadas_por_estudo }}">
 <div id="publicacao-passos" class="camadas-etapas">{% include "componentes/etapas.html" with etapas=etapas atual=atual only %}</div>
 <output id="publicacao-carregando">Carregando a prévia…</output>
 {% include "componentes/aviso.html" with tipo="erro" texto="" id="publicacao-erro" oculto=True only %}

@@ -1,0 +1,27 @@
+{% extends "casca.html" %}
+{% block titulo %}{{ estudo.nome }}{% endblock %}
+{% block conteudo %}
+{% include "componentes/cabecalho_pagina.html" with titulo=estudo.nome subtitulo=subtitulo %}
+{% if arquivado %}
+{% include "componentes/aviso.html" with tipo="aviso" titulo="Estudo arquivado" texto="Só leitura. Restaure para enviar camada." only %}
+{% endif %}
+<section class="ag-painel" data-sem-margem="">
+<header class="ag-painel-topo"><div><h2>Checklist do estudo</h2><p class="ag-painel-sub">{{ tipo.nome }}</p></div></header>
+<div class="ag-painel-corpo">
+{% if linhas %}
+<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">Checklist das camadas esperadas</caption>
+<thead><tr><th scope="col">Camada esperada</th><th scope="col">Sigla</th><th scope="col">Obrigatoriedade</th><th scope="col">Estado</th><th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
+<tbody>{% for linha in linhas %}<tr>
+<td><div class="ag-celula-principal">{{ linha.nome }}</div></td>
+<td>{{ linha.sigla }}</td>
+<td>{{ linha.obrigatoriedade }}</td>
+<td>{% include "componentes/selo.html" with tom=linha.tom texto=linha.rotulo only %}</td>
+<td class="ag-celula-acoes">{% if linha.enviar %}<a href="{{ linha.enviar }}">Enviar camada</a>{% elif linha.apenas_raster and not arquivado %}{% include "componentes/aviso.html" with tipo="info" texto="raster ainda não aceito" only %}{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}
+{% include "componentes/vazio.html" with icone="layers" titulo="Checklist vazio" texto="Este tipo de estudo ainda não tem camadas esperadas." only %}
+{% endif %}
+</div>
+</section>
+{% endblock %}

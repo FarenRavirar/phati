@@ -92,14 +92,14 @@ def exige_entrada(visao):
     return interna
 
 
-def renderizar_na_casca(requisicao, modelo, contexto=None, empresa=None, fazenda=None, sub_area=None, etapa=''):
+def renderizar_na_casca(requisicao, modelo, contexto=None, empresa=None, fazenda=None, sub_area=None, etapa='', estudo=None):
     """Renderiza `modelo` (que estende `casca.html`) com o menu da pessoa no escopo atual (a fazenda, ou a empresa).
     Sem empresa na URL, a escolhida no seletor (R17) vale para Pessoas e Cargos; a da URL prevalece (D063).
-    `sub_area` e `etapa` completam a trilha (telas.md §0)."""
+    `sub_area`, `estudo` e `etapa` completam a trilha (telas.md §0)."""
     escolhida = empresa or empresa_lembrada(requisicao)
     itens = itens_do_menu(requisicao.user, fazenda or empresa, requisicao.path, empresa=escolhida)
     base = {
-        'itens_menu': itens, 'trilha_do_topo': trilha_da(itens, empresa, fazenda, sub_area, etapa), 'empresa': empresa, 'fazenda': fazenda,
+        'itens_menu': itens, 'trilha_do_topo': trilha_da(itens, empresa, fazenda, sub_area, etapa, estudo), 'empresa': empresa, 'fazenda': fazenda,
         'empresa_escolhida': escolhida, 'seletor': seletor_da_pessoa(requisicao.user), 'cargos_da_empresa': cargos_na_empresa(requisicao.user, escolhida),
         'cor_do_tema': _cor_do_tema(),
     }

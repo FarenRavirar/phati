@@ -4,7 +4,7 @@
 {% block conteudo %}
 <noscript>{% include "componentes/aviso.html" with tipo="aviso" texto="Esta tela precisa de JavaScript para enviar e publicar camadas. Ative o JavaScript e recarregue a página." only %}</noscript>
 {% include "componentes/cabecalho_pagina.html" with titulo="Enviar camada" subtitulo="O arquivo fica em análise. Nada é publicado antes da sua confirmação." %}
-<section class="camadas-etapa" data-camadas="envio" data-api-criar="{{ urls.api_criar }}" data-url-previa="{{ urls.previa }}" data-aceita="{{ aceita }}" data-limite-bytes="{{ limite_bytes }}" aria-labelledby="titulo-envio">
+<section class="camadas-etapa" data-camadas="envio" data-api-criar="{{ urls.api_criar }}" data-url-previa="{{ urls.previa }}" data-aceita="{{ aceita }}" data-limite-bytes="{{ limite_bytes }}" data-estudo="{{ estudo_id }}" data-camada-esperada="{{ camada_esperada_id }}" aria-labelledby="titulo-envio">
 <div class="camadas-etapas">{% include "componentes/etapas.html" with etapas=etapas atual=atual only %}</div>
 <form id="formulario-envio" method="post" enctype="multipart/form-data" novalidate>
 {% csrf_token %}

@@ -28,6 +28,10 @@ ACOES_DA_ATIVIDADE = frozenset({
     'empresa_renomeada', 'fazenda_renomeada', 'sub_area_renomeada', 'territorio_arquivado', 'territorio_desarquivado',
     'nivel_definido', 'pacote_gerado', 'dados_exportados', 'camada_publicada', 'sistema_confirmado', 'no_trocado',
     'atributo_ocultado',
+    # Estudos por fazenda (014 R10): criar, editar, arquivar e restaurar tipo, camada esperada e estudo.
+    'tipo_estudo_criado', 'tipo_estudo_alterado', 'tipo_estudo_arquivado', 'tipo_estudo_desarquivado',
+    'camada_esperada_criada', 'camada_esperada_alterada', 'camada_esperada_arquivada', 'camada_esperada_desarquivada',
+    'estudo_criado', 'estudo_arquivado', 'estudo_desarquivado',
 })
 _NIVEL_ADMINISTRADOR = NIVEL_DA_BASE['administrador']
 # shortcut: lotes de 100 eventos, lidos até achar `limite` visíveis; cada lote acrescenta leituras de pessoa e de sub-área.
@@ -37,6 +41,7 @@ _NOMEADOS = {'Empresa': Empresa, 'Fazenda': Fazenda, 'SubArea': SubArea}
 _ROTULO_DO_ALVO = {
     'Empresa': 'Empresa', 'Fazenda': 'Fazenda', 'SubArea': 'Sub-área', 'Concessao': 'Acesso', 'Convite': 'Convite',
     'Pessoa': 'Pessoa', 'Cargo': 'Cargo', 'NivelDivisao': 'Nível', 'VersaoCamada': 'Camada',
+    'Tema': 'Tipo de estudo', 'CamadaEsperada': 'Camada esperada', 'Estudo': 'Estudo',
 }
 
 

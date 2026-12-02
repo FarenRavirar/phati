@@ -1,0 +1,10 @@
+{% comment %}Corpo do painel "Estudos da fazenda" (014 R5, telas.md §4): tabela ou vazio. "Novo estudo" fica no topo do painel; o vazio não repete um primário.{% endcomment %}{% if linhas_estudos %}<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">Estudos da fazenda</caption>
+<thead><tr><th scope="col">Estudo</th><th scope="col">Tipo</th><th scope="col" data-alinhar="direita">Publicadas / esperadas</th><th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
+<tbody>{% for linha in linhas_estudos %}<tr>
+<td><div class="ag-celula-principal"><a href="{{ linha.consulta }}">{{ linha.nome }}</a></div></td>
+<td>{{ linha.tipo }}</td>
+<td data-alinhar="direita">{{ linha.publicadas }} / {{ linha.esperadas }}</td>
+<td class="ag-celula-acoes">{% if linha.arquivar %}<a href="{{ linha.arquivar }}">Arquivar</a>{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}{% include "componentes/vazio.html" with icone="grid-2x2" titulo="Sem estudos ainda" texto=texto_vazio_estudos only %}{% endif %}

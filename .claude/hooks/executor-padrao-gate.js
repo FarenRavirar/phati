@@ -29,6 +29,45 @@ const EXEC = '(deepseek|haiku|codex|luna|gpt)';
 const WRAPPER_DEEPSEEK = 'phati-executor-deepseek';
 const WRAPPER_CODEX = 'phati-executor-codex';
 
+const PICO_DEEPSEEK_MSG = 'entrou no horário de pico DeepSeek; pergunte ao mantenedor por AskUserQuestion se quer continuar e, se sim, repita com --pico-aprovado';
+
+// Pico comercial asiático da DeepSeek: seg-sex UTC em [01:00,04:00) e
+// [06:00,10:00). `agora` é ISO 8601 injetável (PHATI_AGORA_UTC) para teste.
+function calcularJanelaPico(agora) {
+  let quando;
+  if (typeof agora === 'string' && agora.trim() !== '') {
+    quando = new Date(agora);
+    if (Number.isNaN(quando.getTime())) quando = new Date();
+  } else {
+    quando = new Date();
+  }
+  const diaSemana = quando.getUTCDay();
+  if (diaSemana === 0 || diaSemana === 6) return null;
+  const hora = quando.getUTCHours();
+  let inicio;
+  if (hora >= 1 && hora < 4) inicio = '01';
+  else if (hora >= 6 && hora < 10) inicio = '06';
+  else return null;
+  return { id: `${quando.toISOString().slice(0, 10)}T${inicio}`, inicio };
+}
+
+function dirEstadoPico(home) {
+  return process.env.PHATI_ESTADO_PICO_DIR
+    || path.join(home, '.claude', 'state', 'deepseek-pico');
+}
+
+// Arquivo ilegível ou JSON quebrado conta como não aprovado.
+function janelaPicoAprovada(base, janela) {
+  if (!janela) return false;
+  const arq = path.join(dirEstadoPico(base), `${janela.id}.json`);
+  try {
+    const dados = JSON.parse(fs.readFileSync(arq, 'utf8'));
+    return Boolean(dados && dados.aprovado === true);
+  } catch {
+    return false;
+  }
+}
+
 // "use X como padrão", "defina X como padrão".
 const PADRAO_VERBO = new RegExp(
   `\\b(?:use|usar|utilize|usa|defina|define|definir|escolha|configure|selecione)\\s+${EXEC}\\s+como\\s+(?:o\\s+)?padr[ãa]o\\b`,
@@ -173,20 +212,21 @@ function tokenizar(comando) {
 }
 
 // Separa os argumentos de um wrapper. `--aprovado` consome o valor seguinte;
-// as demais flags (--deploy-phati-dev, --simular-indisponivel, ...) não.
+// as demais flags (--pico-aprovado, --deploy-phati-dev, ...) não.
 function separarArgs(args) {
   const posicionais = [];
+  const flags = new Set();
   let i = 0;
   while (i < args.length) {
     const t = args[i];
     if (OPERADORES.has(t) || t.startsWith('>') || t.startsWith('<')) break;
     if (t === '--aprovado') { i += 2; continue; }
-    if (t.startsWith('--aprovado=')) { i += 1; continue; }
-    if (t.startsWith('-')) { i += 1; continue; }
+    if (t.startsWith('--aprovado=')) { flags.add('--aprovado'); i += 1; continue; }
+    if (t.startsWith('-')) { flags.add(t); i += 1; continue; }
     posicionais.push(t);
     i += 1;
   }
-  return posicionais;
+  return { posicionais, flags };
 }
 
 // Uma invocação por wrapper encontrado. O diretório é o primeiro posicional; um
@@ -198,11 +238,24 @@ function analisarInvocacoes(comando) {
   for (let i = 0; i < tokens.length; i += 1) {
     const wrapper = path.basename(tokens[i]);
     if (wrapper !== WRAPPER_DEEPSEEK && wrapper !== WRAPPER_CODEX) continue;
-    const posicionais = separarArgs(tokens.slice(i + 1));
+    const { posicionais, flags } = separarArgs(tokens.slice(i + 1));
     const temTimeout = posicionais.length >= 2 && /^[0-9]+$/.test(posicionais[1]);
-    invocacoes.push({ wrapper, posicionais, temTimeout });
+    invocacoes.push({ wrapper, posicionais, temTimeout, picoAprovado: flags.has('--pico-aprovado') });
   }
   return invocacoes;
+}
+
+// No pico, chamada ao wrapper DeepSeek sem --pico-aprovado e com a janela ainda
+// não aprovada é negada. Flag, janela aprovada ou fora do pico não mudam nada.
+function decidirPicoBash(comando, janela, home) {
+  if (!janela) return null;
+  if (janelaPicoAprovada(home, janela)) return null;
+  for (const inv of analisarInvocacoes(comando)) {
+    if (inv.wrapper !== WRAPPER_DEEPSEEK) continue;
+    if (inv.picoAprovado) continue;
+    return PICO_DEEPSEEK_MSG;
+  }
+  return null;
 }
 
 function motivoExecutor(executor) {
@@ -271,24 +324,32 @@ function sentencaPedeAutorizacaoDeepSeek(sentenca) {
   return PEDIDO_AUTORIZACAO_RE.test(sentenca) && DEEPSEEK_PERTO_VERBO.test(sentenca);
 }
 
-function decidirAskUserQuestion(input, efetivo) {
+function decidirAskUserQuestion(input, efetivo, janela, home) {
   if (efetivo !== 'deepseek') return null;
   const partes = [];
   coletarTexto(input, partes);
   const texto = partes.join(' ').toLowerCase();
   const pede = texto.split(/[.!?\n;]+/).some(sentencaPedeAutorizacaoDeepSeek);
-  if (pede) {
-    return 'DeepSeek é o executor do chat; não pedir autorização por tarefa.';
-  }
-  return null;
+  if (!pede) return null;
+  // Exceção do pico: a pergunta que cita o pico é justamente a autorizada.
+  if (janela && !janelaPicoAprovada(home, janela) && /\bpico\b/.test(texto)) return null;
+  return 'DeepSeek é o executor do chat; não pedir autorização por tarefa.';
 }
 
-function decidirPreToolUse(entrada, estado) {
+function decidirPreToolUse(entrada, estado, home, agora) {
   if (!entrada || typeof entrada !== 'object') return null;
+  const base = home || process.env.HOME || os.homedir();
   const efetivo = (estado && (estado.pedido_tarefa || estado.padrao)) || null;
-  if (!efetivo) return null;
-
   const input = entrada.tool_input && typeof entrada.tool_input === 'object' ? entrada.tool_input : {};
+  const janela = calcularJanelaPico(agora ?? process.env.PHATI_AGORA_UTC);
+
+  // A trava do pico vale mesmo sem executor padrão definido.
+  if (entrada.tool_name === 'Bash') {
+    const pico = decidirPicoBash(input.command, janela, base);
+    if (pico) return pico;
+  }
+
+  if (!efetivo) return null;
 
   if (entrada.tool_name === 'Agent') {
     const sub = input.subagent_type;
@@ -303,16 +364,19 @@ function decidirPreToolUse(entrada, estado) {
   }
 
   if (entrada.tool_name === 'AskUserQuestion') {
-    return decidirAskUserQuestion(input, efetivo);
+    return decidirAskUserQuestion(input, efetivo, janela, base);
   }
 
   return null;
 }
 
 function processarPreToolUse(entrada, home) {
-  if (!sessaoValida(entrada.session_id)) return null;
-  const estado = lerEstado(caminhoEstado(home, entrada.session_id));
-  const motivo = decidirPreToolUse(entrada, estado);
+  if (!entrada || typeof entrada !== 'object') return null;
+  // Sessão inválida não lê estado, mas a trava do pico não depende dela.
+  const estado = sessaoValida(entrada.session_id)
+    ? lerEstado(caminhoEstado(home, entrada.session_id))
+    : { padrao: null, pedido_tarefa: null };
+  const motivo = decidirPreToolUse(entrada, estado, home);
   if (!motivo) return null;
   return {
     hookSpecificOutput: {
@@ -348,6 +412,10 @@ module.exports = {
   caminhoEstado,
   lerEstado,
   salvarEstado,
+  calcularJanelaPico,
+  dirEstadoPico,
+  janelaPicoAprovada,
+  PICO_DEEPSEEK_MSG,
 };
 
 if (require.main === module) {

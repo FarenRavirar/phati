@@ -8,6 +8,7 @@ const {
   mensagemDoErro, urlDoEnvio, montarPublicacao, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha,
   resultadoDaPublicacao, montarNos, opcoesDeNo, rotuloDaRevisao, LIMITE_DE_ITENS_DE_REVISAO, montarItemDeRevisao, pendenciasDeEscolha, avisoDeBloqueio,
   erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna, rotuloDoServidor, iniciarEnvio,
+  camadasPorEstudo, preencherCamadasEsperadas, preencherTemaDoEstudo, iniciarConfirmacao,
 } = require('./camadas.js');
 
 const PROJETO = path.join(__dirname, '..', '..');
@@ -44,7 +45,7 @@ test('publicação sem divisão por coluna leva a sugestão de nó da prévia, f
   const corpo = montarPublicacao(campos, { nos_sugeridos: [4, null, 9] });
   assert.deepEqual(corpo, {
     estudo_id: 7, metadados: { nome: 'Solos sintéticos', tema: 'Solo', origem: 'Levantamento sintético' },
-    camada_id: null, ocultos: ['cpf_sintetico'], coluna_no: null, nos: [4, null, 9], sistema_confirmado: true,
+    camada_id: null, camada_esperada_id: null, ocultos: ['cpf_sintetico'], coluna_no: null, nos: [4, null, 9], sistema_confirmado: true,
   });
 });
 
@@ -61,6 +62,89 @@ test('prévia sem nós sugeridos ou sem confirmação de sistema não quebra a m
   const corpo = montarPublicacao({ estudo_id: '1', ocultos: [], coluna_no: '' }, {});
   assert.deepEqual(corpo.nos, []);
   assert.equal(corpo.sistema_confirmado, false);
+});
+
+test('publicação leva camada_esperada_id quando há seleção e null quando "Não prevista"', () => {
+  const base = { estudo_id: '1', ocultos: [], coluna_no: '' };
+  assert.equal(montarPublicacao({ ...base, camada_esperada_id: '3' }, {}).camada_esperada_id, 3);
+  assert.equal(montarPublicacao({ ...base, camada_esperada_id: '' }, {}).camada_esperada_id, null);
+  assert.equal(montarPublicacao(base, {}).camada_esperada_id, null);
+});
+
+// Lista de camadas esperadas por estudo (014 R7): o servidor manda um JSON num `data-`; o JS troca as opções sem rota nova.
+function documentoComCamadaEsperada() {
+  const seletor = { value: '', children: [], replaceChildren(...filhos) { this.children = filhos; } };
+  return {
+    seletor,
+    getElementById: (id) => (id === 'campo_camada_esperada' ? seletor : null),
+    createElement: (tag) => ({ tagName: tag, value: '', textContent: '' }),
+  };
+}
+
+test('camadasPorEstudo lê o JSON do data- e devolve objeto vazio quando ausente ou inválido', () => {
+  assert.deepEqual(
+    camadasPorEstudo({ dataset: { camadasPorEstudo: '{"7":{"tema":"Uso do Solo","camadas":[{"valor":"3","rotulo":"APP · Área"}]}}' } }),
+    { 7: { tema: 'Uso do Solo', camadas: [{ valor: '3', rotulo: 'APP · Área' }] } },
+  );
+  assert.deepEqual(camadasPorEstudo({ dataset: {} }), {});
+  assert.deepEqual(camadasPorEstudo({ dataset: { camadasPorEstudo: '{quebrado' } }), {});
+});
+
+test('preencherCamadasEsperadas põe "Não prevista" primeiro, troca pelo estudo e seleciona a camada do envio', () => {
+  const porEstudo = { 7: { tema: 'Uso do Solo', camadas: [{ valor: '3', rotulo: 'APP · Área' }] }, 8: { tema: 'Topografia', camadas: [] } };
+  const documento = documentoComCamadaEsperada();
+  preencherCamadasEsperadas(documento, porEstudo, '7', '3');
+  assert.deepEqual(documento.seletor.children.map((opcao) => [opcao.value, opcao.textContent]), [
+    ['', 'Não prevista'], ['3', 'APP · Área'],
+  ]);
+  assert.equal(documento.seletor.value, '3');
+  preencherCamadasEsperadas(documento, porEstudo, '8', '3'); // estudo trocado: a camada antiga não pertence a ele
+  assert.deepEqual(documento.seletor.children.map((opcao) => opcao.value), ['']);
+  assert.equal(documento.seletor.value, '');
+});
+
+test('preencherTemaDoEstudo troca o tema pelo do estudo escolhido e limpa quando não há estudo', () => {
+  const seletor = { value: 'Tema antigo' };
+  const documento = { getElementById: (id) => (id === 'campo_tema' ? seletor : null) };
+  const porEstudo = { 7: { tema: 'Uso do Solo', camadas: [] }, 8: { tema: 'Topografia', camadas: [] } };
+  preencherTemaDoEstudo(documento, porEstudo, '8');
+  assert.equal(seletor.value, 'Topografia');
+  preencherTemaDoEstudo(documento, porEstudo, '');
+  assert.equal(seletor.value, '');
+  preencherTemaDoEstudo(documento, porEstudo, '9');
+  assert.equal(seletor.value, '');
+});
+
+test('trocar o estudo na confirmação atualiza o campo de tema na tela', async () => {
+  const criar = (extra = {}) => ({
+    hidden: false, value: '', checked: false, dataset: {}, children: [], listeners: {},
+    addEventListener(evento, fn) { this.listeners[evento] = fn; },
+    append(...filhos) { this.children.push(...filhos); },
+    replaceChildren(...filhos) { this.children = filhos; },
+    querySelector: () => criar(), setAttribute() {}, removeAttribute() {},
+    ...extra,
+  });
+  const elementos = {
+    'publicacao-carregando': criar(), 'campo-ocultos': criar(), 'campo_coluna_no': criar(), 'revisao-nos': criar(),
+    'campo_estudo_id': criar({ value: '7' }), 'campo_camada_esperada': criar({ value: '' }),
+    'campo_tema': criar({ value: 'Tema antigo' }), 'formulario-publicacao': criar(), 'publicar': criar(),
+  };
+  const documento = { getElementById: (id) => elementos[id], createElement: () => criar(), querySelectorAll: () => [] };
+  const secao = { dataset: {
+    apiPrevia: '/previa',
+    camadasPorEstudo: JSON.stringify({ 7: { tema: 'Uso do Solo', camadas: [] }, 8: { tema: 'Topografia', camadas: [] } }),
+  } };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ status: 200, json: async () => ({ colunas: [] }) });
+  try {
+    await iniciarConfirmacao(documento, secao);
+    assert.equal(elementos.campo_tema.value, 'Uso do Solo');
+    elementos.campo_estudo_id.value = '8';
+    elementos.campo_estudo_id.listeners.change();
+    assert.equal(elementos.campo_tema.value, 'Topografia');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('resumo mostra ausente como "Sem dados" e zero como zero (R10: ausente nunca vira zero)', () => {
