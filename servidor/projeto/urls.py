@@ -72,6 +72,7 @@ _ESTUDOS = _FAZENDA + 'estudo/'
 ESTUDOS = [
     path(_ESTUDOS + 'novo', estudos_paginas.estudo_novo, name='estudo_novo'),
     path(_ESTUDOS + '<int:estudo_id>', estudos_paginas.estudo, name='estudo'),
+    path(_ESTUDOS + '<int:estudo_id>/editar', estudos_paginas.estudo_editar, name='estudo_editar'),
     path(_ESTUDOS + '<int:estudo_id>/arquivar', estudos_paginas.estudo_arquivar, name='estudo_arquivar'),
     path(_ESTUDOS + '<int:estudo_id>/desarquivar', estudos_paginas.estudo_desarquivar, name='estudo_desarquivar'),
 ]

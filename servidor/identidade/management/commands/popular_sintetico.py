@@ -66,8 +66,13 @@ def _turma(indice, credencial, administrador_a, administrador_b, empresa_a, empr
     troca = Pessoa.objects.criar(f'Pessoa Troca {TURMAS[indice]}', f'pessoa{base + 1}@exemplo.test', cpf_sintetico(base + 1))
     # Conta que só serve para errar a senha: a falha de login não pode bloquear as pessoas dos outros testes.
     _pessoa(f'Pessoa Errada {TURMAS[indice]}', base + 2, credencial)
+    # Técnico da empresa A com concessão na A2 (não na A1: a A1 segue sem estudo e sem mudança para os outros testes). Sem
+    # `gerenciar_tipo_estudo` nem `criar_estudo`, prova o acesso negado das telas novas por URL direta.
+    tecnico = _pessoa(f'Tecnico Gama {TURMAS[indice]}', 40 + indice, credencial)
+    delegacao.conceder(administrador_a, tecnico, Cargo.objects.get(empresa=empresa_a, base='tecnico'), fazendas_a[1])
     return {
         'usuaria': {'cpf': cpf_sintetico(base)},
+        'tecnico': {'cpf': cpf_sintetico(40 + indice)},
         'troca': {'cpf': cpf_sintetico(base + 1), 'senha_temporaria': senha.emitir_senha_temporaria(troca)},
         'errada': {'cpf': cpf_sintetico(base + 2)},
     }

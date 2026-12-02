@@ -1,9 +1,8 @@
-{% comment %}Corpo do painel "Estudos arquivados" (014 R5, telas.md §4): nome com link de consulta em leitura, tipo e "Restaurar" só com `criar_estudo`.{% endcomment %}<div class="ag-tabela-wrap"><table class="ag-tabela">
+{% comment %}Corpo do painel "Estudos arquivados" (014 R5, telas.md §4): nome com link de consulta em leitura, tipo em `ag-celula-sub` e "Restaurar" só com `criar_estudo`.{% endcomment %}<div class="ag-tabela-wrap"><table class="ag-tabela ag-tabela-arquivadas">
 <caption class="so-leitor">Estudos arquivados</caption>
-<thead><tr><th scope="col">Estudo</th><th scope="col">Tipo</th><th scope="col">Situação</th><th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
+<thead><tr><th scope="col">Estudo</th><th scope="col">Situação</th><th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
 <tbody>{% for linha in linhas_estudos_arquivados %}<tr>
-<td><div class="ag-celula-principal"><a href="{{ linha.consulta }}">{{ linha.nome }}</a></div></td>
-<td>{{ linha.tipo }}</td>
+<td><div class="ag-celula-principal"><a href="{{ linha.consulta }}">{{ linha.nome }}</a></div><div class="ag-celula-sub">{{ linha.tipo }}</div></td>
 <td>{% include "componentes/selo.html" with tom="neutro" texto="Arquivado" only %}</td>
-<td class="ag-celula-acoes">{% if linha.restaurar %}<a href="{{ linha.restaurar }}">Restaurar</a>{% endif %}</td>
+<td class="ag-celula-acoes">{% if linha.restaurar %}<a href="{{ linha.restaurar }}" aria-label="Restaurar o estudo {{ linha.nome }}">Restaurar</a>{% endif %}</td>
 </tr>{% endfor %}</tbody></table></div>

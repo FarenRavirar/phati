@@ -15,7 +15,7 @@ ACOES = frozenset({
     # Estudos por fazenda (014 R10): tipo de estudo, camada esperada e estudo, com o desarquivar em ação própria.
     'tipo_estudo_criado', 'tipo_estudo_alterado', 'tipo_estudo_arquivado', 'tipo_estudo_desarquivado',
     'camada_esperada_criada', 'camada_esperada_alterada', 'camada_esperada_arquivada', 'camada_esperada_desarquivada',
-    'estudo_criado', 'estudo_arquivado', 'estudo_desarquivado',
+    'estudo_criado', 'estudo_alterado', 'estudo_arquivado', 'estudo_desarquivado',
 })
 
 # Chaves que cada ação do catálogo pode gravar no detalhe (008 R14). Chave fora da lista é descartada antes de gravar,
@@ -35,6 +35,7 @@ CAMPOS_PERMITIDOS = {
     'camada_esperada_arquivada': frozenset({'camada_esperada_id', 'tema_id', 'sigla', 'nome', 'arquivamento'}),
     'camada_esperada_desarquivada': frozenset({'camada_esperada_id', 'tema_id', 'sigla', 'nome'}),
     'estudo_criado': frozenset({'estudo_id', 'fazenda_id', 'tema_id', 'nome'}),
+    'estudo_alterado': frozenset({'estudo_id', 'fazenda_id', 'nome', 'nome_antigo'}),
     'estudo_arquivado': frozenset({'estudo_id', 'fazenda_id', 'nome', 'arquivamento'}),
     'estudo_desarquivado': frozenset({'estudo_id', 'fazenda_id', 'nome'}),
 }

@@ -23,6 +23,9 @@ a { text-decoration: underline; text-underline-offset: 0.2em; }
   .ag-botao, .ag-botao[data-tamanho="sm"] { --h: var(--controle-lg); }
   .ag-controle { height: var(--controle-lg); }
   .ag-atalhos a { min-height: var(--controle-lg); }
+  /* R11: o link de ação da tabela (Enviar camada, Editar, Arquivar, Abrir) também é alvo de toque em tela estreita.
+     `:where` zera a especificidade do grupo: a regra não vence o `html [hidden]` (test_componentes). */
+  :where(.ag-celula-acoes) a { display: inline-flex; align-items: center; min-height: var(--controle-lg); }
   .ag-sidebar { overflow-y: auto; }
 }
 .ag-publica .ag-botao { --h: var(--controle-lg); }
@@ -70,6 +73,14 @@ dialog.ag-dialogo::backdrop { background: color-mix(in srgb, var(--texto-primari
 /* Estilos inline do protótipo que viram classe, componentes da fase 2 (spec 012, R12). */
 .ag-cabecalho-titulo { display: flex; flex-wrap: wrap; align-items: center; gap: var(--espaco-2); }
 .ag-painel-acoes { display: flex; flex-wrap: wrap; gap: var(--espaco-2); }
+/* Topo de painel (spec 014 V1): em tela estreita o título e a ação não cabem na mesma linha. O topo quebra como o
+   cabeçalho e as barras do projeto, e a ação desce inteira. O botão do topo quebra só nos espaços: a quebra em qualquer
+   ponto da regra de `.ag-botao` acima existe para nome de dado, não para o rótulo fixo de uma ação de painel. */
+.ag-painel-topo { flex-wrap: wrap; }
+.ag-painel-topo .ag-botao { overflow-wrap: normal; }
+/* Aviso de página (spec 014 V3): irmão do cabeçalho e do painel, o aviso sem margem encosta no bloco seguinte. O vão é o
+   token de bloco das outras telas. Só o filho direto do conteúdo: aviso dentro de diálogo ou sobre o mapa não muda. */
+.ag-conteudo > .ag-aviso { margin-bottom: var(--espaco-6); }
 /* Corpo de painel de formulário e confirmação (spec 012 T10.2, telas.md §7): a linha de botões tem vão acima; os links de gestão, logo depois do formulário, também. */
 .ag-acoes-corpo { margin-top: var(--espaco-4); }
 form + .ag-painel-acoes { margin-top: var(--espaco-3); }
@@ -83,7 +94,12 @@ form + .ag-painel-acoes { margin-top: var(--espaco-3); }
    coluna. O nome quebra em qualquer ponto (nome sem espaço não empurra a coluna das ações) e o recuo lateral encolhe. */
 @media (max-width: 40rem) {
   .ag-tabela-arquivadas th, .ag-tabela-arquivadas td { padding-inline: var(--espaco-2); }
-  .ag-tabela-arquivadas .ag-celula-principal { overflow-wrap: anywhere; }
+  .ag-tabela-arquivadas th { white-space: normal; }
+  .ag-tabela-arquivadas .ag-celula-principal, .ag-tabela-arquivadas .ag-celula-sub { overflow-wrap: anywhere; }
+  /* Ação de linha quebra em vez de empurrar a tabela: em 320 px o nome, o estado e o link continuam dentro da viewport. */
+  .ag-tabela-arquivadas .ag-celula-acoes, .ag-tabela-arquivadas .ag-celula-acoes a { white-space: normal; }
+  /* O selo também quebra: "Quando aplicável" e "raster ainda não aceito" deixam de ditar a largura mínima da coluna. */
+  .ag-tabela-arquivadas .ag-selo { height: auto; min-height: var(--espaco-6); white-space: normal; }
 }
 /* Trilha do topo fixo de 56 px (spec 012 T10.3, telas.md §10): uma linha só; cada nível corta com reticências e o nome inteiro
    continua no texto (leitor de tela e busca). Separador não encolhe. */
@@ -238,6 +254,7 @@ fieldset.ag-segmentado { border: 0; margin: 0; min-inline-size: 0; }
 .ag-inicio-indicadores > .ag-indicador { align-content: start; }
 /* Atalhos (telas.md §2): cada atalho é uma linha, link à esquerda e botões pequenos à direita; o painel tem espaço acima dele. */
 .ag-inicio-atalhos { margin-top: var(--espaco-6); }
+.ag-vazio-acoes { flex-wrap: wrap; justify-content: center; }
 .ag-atalhos { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
 .ag-atalho { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--espaco-2) var(--espaco-4); padding: var(--espaco-2) 0; border-bottom: 1px solid var(--borda-sutil); }
 .ag-atalho:last-child { border-bottom: 0; }

@@ -67,6 +67,11 @@ def _mensagem_no_alerta(html):
     return [m.group(1) for m in re.finditer(r'role="alert".*?<p class="ag-aviso-texto">(.*?)</p>', html, re.S)]
 
 
+def _sem_tokens(html):
+    """Remove CSRF e nonce aleatórios antes de afirmar ausência de texto curto (E012)."""
+    return re.sub(r'name="csrfmiddlewaretoken" value="[^"]+"| nonce="[^"]*"', '', html)
+
+
 def _porta(cenario, tipo=None):
     kwargs = {'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk}
     if tipo is not None:
@@ -85,7 +90,7 @@ def test_aba_estudos_mostra_nome_tipo_e_contagem(cliente_logado, gestor, cenario
     assert 'href="?aba=estudos" aria-current="page"' in abas
     assert abas.count('aria-current="page"') == 1
     assert f'href="{_estudo_url(cenario, estudo)}">Estudo do APP</a>' in html
-    assert '<td>Uso do Solo</td>' in html
+    assert '<div class="ag-celula-sub">Uso do Solo</div>' in html
     assert '<td data-alinhar="direita">1 / 1</td>' in html
     assert 'Novo estudo' in html
     assert 'Faltando' not in html  # o "faltando" é só da janela
@@ -121,7 +126,7 @@ def test_criar_estudo_redireciona_para_a_janela(cliente_logado, gestor, cenario,
     resposta = cliente_logado.post(reverse('estudo_novo', kwargs=_porta(cenario)), {'nome': 'Estudo novo', 'tema_id': tipo.pk})
     estudo = Estudo.objects.get(fazenda=cenario.f1, nome='Estudo novo')
     assert resposta.status_code == 302
-    assert resposta['Location'] == _estudo_url(cenario, estudo)
+    assert resposta['Location'] == _estudo_url(cenario, estudo) + '?feito=estudo_criado'
 
 
 def test_criar_estudo_com_nome_repetido_volta_com_erro_no_campo(cliente_logado, gestor, cenario, tipo, estudo):
@@ -191,6 +196,25 @@ def test_janela_usa_a_fazenda_e_o_tipo_no_subtitulo(cliente_logado, gestor, cena
     assert '<p class="ag-cabecalho-descricao">F1 · Uso do Solo</p>' in html
 
 
+def test_ficha_e_mapa_nao_mostram_faltando_nem_a_camada_esperada(cliente_logado, gestor, cenario, tipo, estudo):
+    # A5 (R6): obrigatória sem camada aparece só na janela; a ficha (Divisão) e o mapa da fazenda não mudam.
+    esperada = estudos.criar_camada_esperada(
+        gestor.pessoa, tipo, 'OBRIGSEMCAMADA', 'Área obrigatória sem envio', ['poligono'], 'obrigatoria', 1, 1,
+    )
+    janela = cliente_logado.get(_estudo_url(cenario, estudo))
+    assert janela.status_code == 200
+    assert 'Faltando' in janela.content.decode()  # o cenário do A5 existe de fato
+
+    for aba in ('mapa', 'divisao'):
+        resposta = cliente_logado.get(_fazenda_url(cenario, aba))
+        assert resposta.status_code == 200
+        html = _sem_tokens(resposta.content.decode())
+        assert 'Faltando' not in html
+        assert esperada.nome not in html
+        assert esperada.sigla not in html
+
+
+
 def test_janela_de_estudo_arquivado_e_leitura_sem_envio(cliente_logado, gestor, cenario, tipo, estudo):
     estudos.criar_camada_esperada(gestor.pessoa, tipo, 'APP', 'Área', ['poligono'], 'obrigatoria', 1, 1)
     estudos.arquivar_estudo(gestor.pessoa, estudo)
@@ -204,7 +228,7 @@ def test_raster_nao_tem_link_de_envio_e_mostra_o_aviso(cliente_logado, gestor, c
     hips = estudos.criar_camada_esperada(gestor.pessoa, tipo, 'HIPS', 'Hipsometria', ['raster', 'poligono'], 'opcional', 2, 2)
     html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
     assert 'raster ainda não aceito' in html
-    assert 'data-tipo="info"' in html  # aviso do componente, não um texto solto na célula
+    assert 'data-tom="info"' in html  # selo do componente, não o aviso grande dentro da célula (L9c)
     assert f'camada_esperada={raster.pk}' not in html  # só raster: sem envio
     assert f'camada_esperada={hips.pk}' in html  # raster + polígono: o vetor pode ser enviado
 
@@ -364,3 +388,153 @@ def test_estudos_arquivados_e_consulta_sob_o_papel_app(
     assert f'href="{_estudo_url(cenario, estudo)}">Estudo arquivado</a>' in html
     janela = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
     assert 'Só leitura. Restaure para enviar camada.' in janela
+
+
+# --- 014 (lacunas de front): editar, ações da janela, descrições e saídas sem tipo ---
+
+
+@pytest.mark.parametrize('base', ['curador', 'tecnico', 'usuario'])
+def test_editar_estudo_sem_criar_estudo_e_404_por_url_direta(cliente_logado, conta, cenario, conceder_direto, base):
+    tipo = Tema.objects.create(empresa=cenario.x, nome='Tipo existente')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tipo, nome='Estudo existente')
+    conceder_direto(conta.pessoa, cenario.cargos_x[base], cenario.f1)
+    url = reverse('estudo_editar', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': estudo.pk})
+    assert cliente_logado.get(url).status_code == 404
+    assert cliente_logado.post(url, {'nome': 'Nome novo'}).status_code == 404
+
+
+def test_editar_estudo_pela_tela_troca_o_nome_e_mostra_o_aviso(cliente_logado, gestor, cenario, estudo):
+    url = reverse('estudo_editar', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': estudo.pk})
+    form = cliente_logado.get(url)
+    assert form.status_code == 200
+    assert 'value="Estudo do APP"' in form.content.decode()
+    resposta = cliente_logado.post(url, {'nome': 'Estudo renomeado'})
+    assert resposta.status_code == 302
+    assert resposta['Location'] == _estudo_url(cenario, estudo) + '?feito=estudo_alterado'
+    estudo.refresh_from_db()
+    assert estudo.nome == 'Estudo renomeado'
+    html = cliente_logado.get(resposta['Location']).content.decode()
+    assert 'Estudo alterado.' in html and '<h1>Estudo renomeado</h1>' in html
+
+
+def test_editar_estudo_com_nome_repetido_volta_com_erro_no_campo(cliente_logado, gestor, cenario, tipo, estudo):
+    estudos.criar_estudo(gestor.pessoa, cenario.f1, tipo, 'Outro estudo')
+    url = reverse('estudo_editar', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': estudo.pk})
+    resposta = cliente_logado.post(url, {'nome': 'outro estudo'})
+    assert resposta.status_code == 400
+    html = resposta.content.decode()
+    assert 'Já existe um estudo com esse nome nesta fazenda.' in html
+    assert 'id="campo_nome"' in html and 'aria-invalid="true"' in html
+    estudo.refresh_from_db()
+    assert estudo.nome == 'Estudo do APP'
+
+
+def test_editar_estudo_arquivado_e_recusado_pela_tela(cliente_logado, gestor, cenario, estudo):
+    estudos.arquivar_estudo(gestor.pessoa, estudo)
+    url = reverse('estudo_editar', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': estudo.pk})
+    resposta = cliente_logado.post(url, {'nome': 'Nome novo'})
+    assert resposta.status_code == 400
+    assert 'Estudo arquivado: restaure o estudo antes de alterá-lo.' in resposta.content.decode()
+    estudo.refresh_from_db()
+    assert estudo.nome == 'Estudo do APP'
+
+
+def test_editar_estudo_de_outra_fazenda_e_404_para_quem_so_cria_na_f1(
+        cliente_logado, conta, cenario, conceder_direto):
+    from permissao.models import Cargo, CargoPermissao
+
+    tipo = Tema.objects.create(empresa=cenario.x, nome='Tipo existente')
+    estudo_f2 = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f2, tema=tipo, nome='Estudo da F2')
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Cria só na F1', base='tecnico')
+    CargoPermissao.objects.bulk_create(CargoPermissao(cargo=cargo, permissao_id=acao) for acao in ('ver', 'criar_estudo'))
+    conceder_direto(conta.pessoa, cargo, cenario.f1)
+    url = reverse('estudo_editar', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f2.pk, 'estudo_id': estudo_f2.pk})
+    assert cliente_logado.get(url).status_code == 404
+
+
+def test_janela_do_estudo_mostra_editar_e_arquivar_no_cabecalho(cliente_logado, gestor, cenario, estudo):
+    html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
+    assert '>Editar estudo</a>' in html
+    assert '>Arquivar estudo</a>' in html
+    assert '>Restaurar estudo</a>' not in html
+    assert 'ag-cabecalho-acoes' in html  # ações no lugar do cabeçalho (L9b)
+
+
+def test_janela_do_estudo_arquivado_so_restaura(cliente_logado, gestor, cenario, estudo):
+    estudos.arquivar_estudo(gestor.pessoa, estudo)
+    html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
+    assert '>Restaurar estudo</a>' in html
+    assert '>Editar estudo</a>' not in html
+    assert '>Arquivar estudo</a>' not in html
+
+
+def test_janela_sem_criar_estudo_nao_mostra_acoes(cliente_logado, leitor, cenario, estudo_antes_do_app):
+    html = cliente_logado.get(_estudo_url(cenario, estudo_antes_do_app)).content.decode()
+    assert '>Editar estudo</a>' not in html
+    assert '>Arquivar estudo</a>' not in html
+    assert '>Restaurar estudo</a>' not in html
+
+
+def test_janela_de_fazenda_arquivada_nao_mostra_acoes(cliente_logado, gestor, cenario, estudo):
+    from territorio.cadastro import arquivar
+
+    arquivar(gestor.pessoa, cenario.f1)
+    html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
+    assert '>Editar estudo</a>' not in html
+    assert '>Arquivar estudo</a>' not in html
+
+
+def test_janela_mostra_descricao_geometrias_e_camada_publicada_escapadas(
+        cliente_logado, gestor, cenario, tipo, estudo):
+    esperada = estudos.criar_camada_esperada(
+        gestor.pessoa, tipo, 'APP', 'Área de Preservação', ['ponto', 'poligono'], 'obrigatoria', 1, 1,
+        '<script>alert("x")</script>',
+    )
+    Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
+                          nome='Camada publicada <b>APP</b>', camada_esperada=esperada)
+    html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
+    assert '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;' in html
+    assert '<script>alert' not in html
+    assert 'Geometrias aceitas: Ponto, Polígono' in html
+    assert 'Camada publicada: Camada publicada &lt;b&gt;APP&lt;/b&gt;' in html
+
+
+def test_detalhe_do_tipo_mostra_descricao_do_tipo_e_da_camada_escapadas(
+        cliente_logado, gestor, cenario):
+    tipo = estudos.criar_tipo_estudo(gestor.pessoa, cenario.x, 'Tipo com descrição', '<script>alert("tipo")</script>')
+    estudos.criar_camada_esperada(
+        gestor.pessoa, tipo, 'APP', 'Área', ['poligono'], 'obrigatoria', 1, 1, '<script>alert("camada")</script>',
+    )
+    html = cliente_logado.get(reverse('tipo_estudo', kwargs={'empresa_id': cenario.x.pk, 'tema_id': tipo.pk})).content.decode()
+    assert '&lt;script&gt;alert(&quot;tipo&quot;)&lt;/script&gt;' in html
+    assert '&lt;script&gt;alert(&quot;camada&quot;)&lt;/script&gt;' in html
+    assert '<script>alert' not in html
+
+
+def test_tipo_arquivado_na_lista_abre_o_detalhe_em_leitura(cliente_logado, gestor, cenario, tipo):
+    estudos.arquivar_tipo_estudo(gestor.pessoa, tipo)
+    html = cliente_logado.get(reverse('tipos_de_estudo', kwargs={'empresa_id': cenario.x.pk})).content.decode()
+    consulta = reverse('tipo_estudo', kwargs={'empresa_id': cenario.x.pk, 'tema_id': tipo.pk})
+    assert f'href="{consulta}">Uso do Solo</a>' in html
+    assert '>Arquivada</span>' in html
+    assert cliente_logado.get(consulta).status_code == 200
+
+
+def test_estudo_sem_tipo_oferece_tipos_de_estudo_so_com_gerenciar(cliente_logado, gestor, cenario):
+    url = reverse('estudo_novo', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk})
+    html = cliente_logado.get(url).content.decode()
+    destino = reverse('tipos_de_estudo', kwargs={'empresa_id': cenario.x.pk})
+    assert 'Tipos de estudo' in html and f'href="{destino}"' in html
+
+
+def test_estudo_sem_tipo_sem_gerenciar_nao_linka_para_rota_404(
+        cliente_logado, conta, cenario, conceder_direto):
+    from permissao.models import Cargo, CargoPermissao
+
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Cria estudo sem gerenciar tipo', base='tecnico')
+    CargoPermissao.objects.bulk_create(CargoPermissao(cargo=cargo, permissao_id=acao) for acao in ('ver', 'criar_estudo'))
+    conceder_direto(conta.pessoa, cargo, cenario.f1)
+    url = reverse('estudo_novo', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk})
+    html = cliente_logado.get(url).content.decode()
+    assert 'Nenhum tipo de estudo ativo' in html
+    assert reverse('tipos_de_estudo', kwargs={'empresa_id': cenario.x.pk}) not in html

@@ -39,7 +39,7 @@ def _pessoa(dados, cpf):
 
 def test_pessoas_com_senha_definida_entram_sem_troca_pendente(dados):
     cpfs = [dados[papel]['cpf'] for papel in ('plataforma', 'administradora_a', 'administrador_b', 'sem_acesso')]
-    cpfs += [turma['usuaria']['cpf'] for turma in dados['turmas'].values()]
+    cpfs += [turma[papel]['cpf'] for turma in dados['turmas'].values() for papel in ('usuaria', 'tecnico')]
     pessoas = [_pessoa(dados, cpf) for cpf in cpfs]
     entraram = [pessoa for pessoa in pessoas if pessoa is not None]
     assert len(entraram) == len(cpfs)
@@ -55,10 +55,21 @@ def test_pessoa_de_troca_entra_so_com_a_senha_temporaria_e_deve_trocar(dados):
 
 
 def test_cada_turma_tem_pessoas_proprias(dados):
-    cpfs = [turma[papel]['cpf'] for turma in dados['turmas'].values() for papel in ('usuaria', 'troca', 'errada')]
+    cpfs = [turma[papel]['cpf'] for turma in dados['turmas'].values() for papel in ('usuaria', 'tecnico', 'troca', 'errada')]
     assert len(set(cpfs)) == len(cpfs)
-    assert len(cpfs) == 6
+    assert len(cpfs) == 8
     assert Pessoa.objects.count() == 4 + len(cpfs)
+
+
+def test_cada_turma_tem_tecnico_na_a2_sem_as_acoes_das_telas_novas(dados):
+    # O Técnico serve ao acesso negado da 014 (h): entra, vê a A2 e não tem `gerenciar_tipo_estudo` nem `criar_estudo`.
+    from permissao.pode import pode
+
+    for turma in dados['turmas'].values():
+        tecnico = _pessoa(dados, turma['tecnico']['cpf'])
+        assert [fazenda.pk for fazenda in fazendas_autorizadas(tecnico)] == [dados['fazendas_a'][1]]
+        assert not pode(tecnico, 'gerenciar_tipo_estudo', Empresa.objects.get(pk=dados['empresa_a']))
+        assert not pode(tecnico, 'criar_estudo', Fazenda.objects.get(pk=dados['fazendas_a'][1]))
 
 
 def test_conta_errada_existe_e_so_entra_com_a_senha_certa(dados):

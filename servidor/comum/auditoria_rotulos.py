@@ -80,6 +80,11 @@ def _estudo(detalhes):
     return f'Estudo "{_valor(detalhes, "nome")}".'
 
 
+def _estudo_alterado(detalhes):
+    antigo, novo = _valor(detalhes, 'nome_antigo'), _valor(detalhes, 'nome')
+    return f'De "{antigo}" para "{novo}".' if antigo and antigo != novo else _estudo(detalhes)
+
+
 def _bloqueio(detalhes):
     return f'Bloqueada por {_valor(detalhes, "segundos")} segundos.' if 'segundos' in detalhes else _SEM_RESUMO
 
@@ -192,6 +197,7 @@ ROTULOS = {
     'camada_esperada_arquivada': ('Camada esperada arquivada', _camada_esperada),
     'camada_esperada_desarquivada': ('Camada esperada restaurada', _camada_esperada),
     'estudo_criado': ('Estudo criado', _estudo),
+    'estudo_alterado': ('Estudo alterado', _estudo_alterado),
     'estudo_arquivado': ('Estudo arquivado', _estudo),
     'estudo_desarquivado': ('Estudo restaurado', _estudo),
 }

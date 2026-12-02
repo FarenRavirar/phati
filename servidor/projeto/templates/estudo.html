@@ -1,7 +1,8 @@
 {% extends "casca.html" %}
 {% block titulo %}{{ estudo.nome }}{% endblock %}
 {% block conteudo %}
-{% include "componentes/cabecalho_pagina.html" with titulo=estudo.nome subtitulo=subtitulo %}
+{% include "componentes/cabecalho_pagina.html" with titulo=estudo.nome subtitulo=subtitulo acoes_template="componentes/acoes.html" acoes=acoes_estudo %}
+{% if aviso %}{% include "componentes/aviso.html" with tipo="sucesso" texto=aviso only %}{% endif %}
 {% if arquivado %}
 {% include "componentes/aviso.html" with tipo="aviso" titulo="Estudo arquivado" texto="Só leitura. Restaure para enviar camada." only %}
 {% endif %}
@@ -9,15 +10,20 @@
 <header class="ag-painel-topo"><div><h2>Checklist do estudo</h2><p class="ag-painel-sub">{{ tipo.nome }}</p></div></header>
 <div class="ag-painel-corpo">
 {% if linhas %}
-<div class="ag-tabela-wrap"><table class="ag-tabela">
+<div class="ag-tabela-wrap"><table class="ag-tabela ag-tabela-arquivadas">
 <caption class="so-leitor">Checklist das camadas esperadas</caption>
-<thead><tr><th scope="col">Camada esperada</th><th scope="col">Sigla</th><th scope="col">Obrigatoriedade</th><th scope="col">Estado</th><th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
+<thead><tr><th scope="col">Camada esperada</th><th scope="col">Estado</th><th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
 <tbody>{% for linha in linhas %}<tr>
-<td><div class="ag-celula-principal">{{ linha.nome }}</div></td>
-<td>{{ linha.sigla }}</td>
-<td>{{ linha.obrigatoriedade }}</td>
+<td>
+<div class="ag-celula-principal">{{ linha.nome }}</div>
+{% if linha.sigla or linha.obrigatoriedade %}<div class="ag-celula-sub">{% if linha.sigla %}{{ linha.sigla }}{% endif %}{% if linha.sigla and linha.obrigatoriedade %} · {% endif %}{{ linha.obrigatoriedade }}</div>{% endif %}
+{% if linha.descricao %}<div class="ag-celula-sub">{{ linha.descricao }}</div>{% endif %}
+{% if linha.geometrias_rotulo %}<div class="ag-celula-sub">Geometrias aceitas: {{ linha.geometrias_rotulo }}</div>{% endif %}
+{% if linha.camada_nome and linha.camada_nome != linha.nome %}<div class="ag-celula-sub">Camada publicada: {{ linha.camada_nome }}</div>{% endif %}
+{% if linha.apenas_raster and not arquivado %}<div class="ag-celula-sub">{% include "componentes/selo.html" with tom="info" texto="raster ainda não aceito" only %}</div>{% endif %}
+</td>
 <td>{% include "componentes/selo.html" with tom=linha.tom texto=linha.rotulo only %}</td>
-<td class="ag-celula-acoes">{% if linha.enviar %}<a href="{{ linha.enviar }}">Enviar camada</a>{% elif linha.apenas_raster and not arquivado %}{% include "componentes/aviso.html" with tipo="info" texto="raster ainda não aceito" only %}{% endif %}</td>
+<td class="ag-celula-acoes">{% if linha.enviar %}<a href="{{ linha.enviar }}" aria-label="{% if linha.estado == 'publicada' %}Enviar nova versão{% else %}Enviar camada{% endif %}: {{ linha.sigla }} · {{ linha.nome }}">{% if linha.estado == 'publicada' %}Enviar nova versão{% else %}Enviar camada{% endif %}</a>{% endif %}</td>
 </tr>{% endfor %}</tbody></table></div>
 {% else %}
 {% include "componentes/vazio.html" with icone="layers" titulo="Checklist vazio" texto="Este tipo de estudo ainda não tem camadas esperadas." only %}

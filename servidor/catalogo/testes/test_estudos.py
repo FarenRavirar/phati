@@ -176,6 +176,57 @@ def test_criar_dois_estudos_do_mesmo_tipo_e_nome_repetido_recusado(admin, cenari
     assert recusa.value.code == 'nome_duplicado'
 
 
+def test_alterar_estudo_troca_so_o_nome_e_audita_sem_dado_a_mais(admin, cenario):
+    tipo = _tipo(admin, cenario)
+    estudo = _estudo(admin, cenario, tipo, 'Estudo A')
+    tema_antes = estudo.tema_id
+    estudos.alterar_estudo(admin, estudo, 'Estudo A novo')
+    estudo.refresh_from_db()
+    assert (estudo.nome, estudo.tema_id) == ('Estudo A novo', tema_antes)  # R5: o tipo não muda
+    evento = EventoAuditoria.objects.get(acao='estudo_alterado')
+    assert set(evento.detalhes) <= CAMPOS_PERMITIDOS['estudo_alterado']
+    assert evento.detalhes == {'estudo_id': estudo.pk, 'fazenda_id': cenario.f1.pk,
+                               'nome': 'Estudo A novo', 'nome_antigo': 'Estudo A'}
+    assert all('atributo' not in chave and 'cpf' not in chave for chave in evento.detalhes)
+
+
+def test_alterar_estudo_com_nome_repetido_entre_ativos_e_recusado(admin, cenario):
+    tipo = _tipo(admin, cenario)
+    _estudo(admin, cenario, tipo, 'Estudo A')
+    segundo = _estudo(admin, cenario, tipo, 'Estudo B')
+    with pytest.raises(ValidationError) as recusa:
+        estudos.alterar_estudo(admin, segundo, 'estudo a')
+    assert recusa.value.code == 'nome_duplicado'
+    segundo.refresh_from_db()
+    assert segundo.nome == 'Estudo B'  # nada mudou
+
+
+def test_alterar_estudo_arquivado_e_recusado(admin, cenario):
+    tipo = _tipo(admin, cenario)
+    estudo = _estudo(admin, cenario, tipo, 'Estudo A')
+    estudos.arquivar_estudo(admin, estudo)
+    with pytest.raises(ValidationError) as recusa:
+        estudos.alterar_estudo(admin, estudo, 'Estudo novo')
+    assert recusa.value.code == 'estudo_arquivado'
+    estudo.refresh_from_db()
+    assert (estudo.nome, estudo.arquivada_em is not None) == ('Estudo A', True)
+
+
+def test_alterar_estudo_de_outra_fazenda_e_sem_acao_sao_negados(admin, usuario, cenario, fabrica_pessoa, conceder_direto):
+    from permissao.models import Cargo, CargoPermissao
+
+    tipo = _tipo(admin, cenario)
+    estudo_f2 = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f2, tema=tipo, nome='Estudo da F2')
+    so_f1 = fabrica_pessoa('Cria estudo só na F1')
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Criador sintético', base='tecnico')
+    CargoPermissao.objects.bulk_create(CargoPermissao(cargo=cargo, permissao_id=acao) for acao in ('ver', 'criar_estudo'))
+    conceder_direto(so_f1, cargo, cenario.f1)
+    with pytest.raises(PermissionDenied):
+        estudos.alterar_estudo(so_f1, estudo_f2, 'Nome novo')
+    with pytest.raises(PermissionDenied):
+        estudos.alterar_estudo(usuario, _estudo(admin, cenario, tipo, 'Estudo da F1'), 'Nome novo')
+
+
 def test_restaurar_estudo_com_nome_ocupado_por_ativo_e_recusado(admin, cenario):
     tipo = _tipo(admin, cenario)
     antigo = _estudo(admin, cenario, tipo, 'Estudo A')
@@ -192,6 +243,79 @@ def test_sem_criar_estudo_e_negado(usuario, cenario):
     tipo = Tema.objects.create(empresa=cenario.x, nome='Tipo da X')
     with pytest.raises(PermissionDenied):
         estudos.criar_estudo(usuario, cenario.f1, tipo, 'Sem ação')
+
+
+# --- auditoria (R10, A7) ---
+
+
+def _conferir_evento(acao, alvo, pessoa):
+    """Um evento por ação, com pessoa, data/hora, alvo e detalhe restrito a `CAMPOS_PERMITIDOS` (R10, A7)."""
+    eventos = EventoAuditoria.objects.filter(acao=acao)
+    assert eventos.count() == 1
+    evento = eventos.get()
+    assert evento.pessoa_id == pessoa.pk
+    assert evento.hora_servidor is not None
+    assert (evento.alvo_tipo, evento.alvo_id) == (type(alvo).__name__, alvo.pk)
+    assert set(evento.detalhes) <= CAMPOS_PERMITIDOS[acao]
+    assert all('atributo' not in chave and 'cpf' not in chave for chave in evento.detalhes)
+    return evento
+
+
+def test_camada_esperada_e_estudo_criados_auditam_um_evento_por_acao(admin, cenario):
+    tipo = _tipo(admin, cenario)
+    esperada = _esperada(admin, tipo, sigla='APP', nome='Área de Preservação')
+    estudo = _estudo(admin, cenario, tipo, 'Estudo A')
+
+    da_camada = _conferir_evento('camada_esperada_criada', esperada, admin)
+    assert da_camada.detalhes == {
+        'camada_esperada_id': esperada.pk, 'tema_id': tipo.pk, 'sigla': 'APP', 'nome': 'Área de Preservação',
+    }
+    assert da_camada.empresa_id == cenario.x.pk
+
+    do_estudo = _conferir_evento('estudo_criado', estudo, admin)
+    assert do_estudo.detalhes == {
+        'estudo_id': estudo.pk, 'fazenda_id': cenario.f1.pk, 'tema_id': tipo.pk, 'nome': 'Estudo A',
+    }
+    assert (do_estudo.empresa_id, do_estudo.fazenda_id) == (cenario.x.pk, cenario.f1.pk)
+
+
+def test_arquivar_e_desarquivar_camada_e_estudo_auditam_um_evento_por_acao(admin, cenario):
+    tipo = _tipo(admin, cenario)
+    esperada = _esperada(admin, tipo, sigla='APP')
+    estudo = _estudo(admin, cenario, tipo, 'Estudo A')
+
+    estudos.arquivar_camada_esperada(admin, esperada)
+    da_camada = _conferir_evento('camada_esperada_arquivada', esperada, admin)
+    assert da_camada.detalhes['arquivamento']
+    estudos.desarquivar_camada_esperada(admin, esperada)
+    restaurada = _conferir_evento('camada_esperada_desarquivada', esperada, admin)
+    assert 'arquivamento' not in restaurada.detalhes
+
+    estudos.arquivar_estudo(admin, estudo)
+    do_estudo = _conferir_evento('estudo_arquivado', estudo, admin)
+    assert do_estudo.detalhes['arquivamento']
+    assert do_estudo.fazenda_id == cenario.f1.pk
+    estudos.desarquivar_estudo(admin, estudo)
+    restaurado = _conferir_evento('estudo_desarquivado', estudo, admin)
+    assert 'arquivamento' not in restaurado.detalhes
+
+
+def test_acao_recusada_nao_gera_evento(admin, usuario, cenario):
+    tipo = _tipo(admin, cenario)
+    esperada = _esperada(admin, tipo, sigla='APP')
+    estudo = _estudo(admin, cenario, tipo, 'Estudo A')
+    antes = EventoAuditoria.objects.count()
+
+    with pytest.raises(ValidationError) as recusa:
+        _estudo(admin, cenario, tipo, 'estudo a')  # nome repetido entre ativos
+    assert recusa.value.code == 'nome_duplicado'
+    with pytest.raises(ValidationError) as recusa:
+        estudos.desarquivar_estudo(admin, estudo)  # estudo não está arquivado
+    assert recusa.value.code == 'nao_arquivado'
+    with pytest.raises(PermissionDenied):
+        estudos.arquivar_camada_esperada(usuario, esperada)  # sem a ação
+
+    assert EventoAuditoria.objects.count() == antes
 
 
 # --- checklist: os seis estados ---
@@ -362,6 +486,8 @@ def test_funcoes_de_estudo_sob_o_papel_app_criam_editam_arquivam_e_restauram(
     tipo = estudos.criar_tipo_estudo(admin, cenario.x, 'Uso do Solo', 'Descrição')
     esperada = estudos.criar_camada_esperada(admin, tipo, 'APP', 'Área de Preservação', ['poligono'], 'obrigatoria', 1, 2)
     estudo = estudos.criar_estudo(admin, cenario.f1, tipo, 'Estudo A')
+    estudo = estudos.alterar_estudo(admin, estudo, 'Estudo A novo')
+    assert estudo.nome == 'Estudo A novo'
 
     tipo = estudos.alterar_tipo_estudo(admin, tipo, 'Uso do Solo Novo', 'Outra descrição')
     assert tipo.nome == 'Uso do Solo Novo'
@@ -391,6 +517,8 @@ def test_funcoes_de_estudo_sem_acao_sob_o_papel_app_sao_negadas(
         estudos.criar_camada_esperada(usuario, tipo_antes_do_app, 'APP', 'Área', ['poligono'], 'obrigatoria', 1, 1)
     with pytest.raises(PermissionDenied):
         estudos.criar_estudo(usuario, cenario.f1, tipo_antes_do_app, 'Novo estudo')
+    with pytest.raises(PermissionDenied):
+        estudos.alterar_estudo(usuario, estudo_antes_do_app, 'Outro nome')
     with pytest.raises(PermissionDenied):
         estudos.arquivar_estudo(usuario, estudo_antes_do_app)
 

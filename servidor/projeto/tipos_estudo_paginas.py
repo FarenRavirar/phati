@@ -16,6 +16,7 @@ from catalogo import estudos
 from catalogo.models import GEOMETRIAS, OBRIGATORIEDADES, CamadaEsperada, Tema
 from permissao.pode import com_permissao
 from projeto.paginas_autenticadas import campo, confirmacao, exigir, formulario, pagina, renderizar_na_casca, texto_do_erro
+from projeto.pessoas_paginas import _aviso_do_endereco
 from territorio.models import Empresa
 
 ACAO = 'gerenciar_tipo_estudo'
@@ -59,7 +60,7 @@ def _caminho_tipo(empresa, tipo):
 
 def _linha_camada(empresa, tipo, esperada):
     return {
-        'sigla': esperada.sigla, 'nome': esperada.nome,
+        'sigla': esperada.sigla, 'nome': esperada.nome, 'descricao': esperada.descricao,
         'geometrias': ', '.join(ROTULOS_DA_GEOMETRIA[g] for g in esperada.geometrias),
         'obrigatoriedade': estudos.ROTULOS_DA_OBRIGATORIEDADE[esperada.obrigatoriedade],
         'ordem_cadastro': esperada.ordem_cadastro, 'ordem_desenho': esperada.ordem_desenho,
@@ -91,11 +92,13 @@ def tipos_de_estudo(requisicao, empresa_id):
         for tipo in ativos
     ]
     linhas_arquivadas = [
-        {'nome': tipo.nome, 'restaurar': reverse('tipo_estudo_desarquivar', kwargs={'empresa_id': empresa.pk, 'tema_id': tipo.pk})}
+        {'nome': tipo.nome, 'consulta': _caminho_tipo(empresa, tipo),
+         'restaurar': reverse('tipo_estudo_desarquivar', kwargs={'empresa_id': empresa.pk, 'tema_id': tipo.pk})}
         for tipo in arquivados
     ]
     contexto = {'linhas': linhas, 'linhas_arquivadas': linhas_arquivadas,
-                'destino_criar': reverse('tipo_estudo_novo', kwargs={'empresa_id': empresa.pk})}
+                'destino_criar': reverse('tipo_estudo_novo', kwargs={'empresa_id': empresa.pk}),
+                'aviso': _aviso_do_endereco(requisicao)}
     return renderizar_na_casca(requisicao, 'tipos_estudo.html', contexto, empresa=empresa)
 
 
@@ -107,6 +110,7 @@ def tipo_estudo(requisicao, empresa_id, tema_id):
     with com_permissao(requisicao.user, ACAO):
         ativas = list(CamadaEsperada.objects.filter(tema_id=tipo.pk, arquivada_em__isnull=True).order_by('ordem_cadastro', 'pk'))
         arquivadas = list(CamadaEsperada.objects.filter(tema_id=tipo.pk, arquivada_em__isnull=False).order_by('sigla', 'pk'))
+    restaurar_tipo = reverse('tipo_estudo_desarquivar', kwargs={'empresa_id': empresa.pk, 'tema_id': tipo.pk})
     contexto = {
         'tipo': tipo, 'linhas': [_linha_camada(empresa, tipo, e) for e in ativas],
         'linhas_arquivadas': [
@@ -114,12 +118,12 @@ def tipo_estudo(requisicao, empresa_id, tema_id):
                 'empresa_id': empresa.pk, 'tema_id': tipo.pk, 'camada_esperada_id': e.pk})}
             for e in arquivadas
         ],
-        'acoes': [] if tipo.arquivada_em is not None else [
+        'acoes': ([{'rotulo': 'Restaurar tipo', 'destino': restaurar_tipo}] if tipo.arquivada_em is not None else [
             {'rotulo': 'Editar tipo', 'destino': reverse('tipo_estudo_editar', kwargs={'empresa_id': empresa.pk, 'tema_id': tipo.pk})},
             {'rotulo': 'Arquivar tipo', 'destino': reverse('tipo_estudo_arquivar', kwargs={'empresa_id': empresa.pk, 'tema_id': tipo.pk})},
-        ],
-        'restaurar_tipo': reverse('tipo_estudo_desarquivar', kwargs={'empresa_id': empresa.pk, 'tema_id': tipo.pk}) if tipo.arquivada_em is not None else None,
+        ]),
         'destino_criar': reverse('camada_esperada_nova', kwargs={'empresa_id': empresa.pk, 'tema_id': tipo.pk}) if tipo.arquivada_em is None else None,
+        'aviso': _aviso_do_endereco(requisicao),
     }
     return renderizar_na_casca(requisicao, 'tipo_estudo.html', contexto, empresa=empresa)
 
@@ -151,7 +155,8 @@ def _formulario_tipo(requisicao, empresa, tipo=None):
         alvo = 'descricao' if erro.code == 'descricao_invalida' else 'nome'
         next(c for c in campos if c['nome'] == alvo)['erro'] = texto_do_erro(erro)
         return formulario(requisicao, titulo, campos, botao, cancelar, empresa=empresa, codigo_http=400)
-    return redirect(_caminho_tipo(empresa, novo))
+    feito = 'tipo_estudo_alterado' if tipo is not None else 'tipo_estudo_criado'
+    return redirect(_caminho_tipo(empresa, novo) + f'?feito={feito}')
 
 
 @pagina(ACAO)
@@ -272,7 +277,8 @@ def _formulario_camada(requisicao, empresa, tipo, esperada=None):
     except ValidationError as erro:
         _marcar_erro_da_camada(campos, erro)
         return formulario(requisicao, titulo, campos, botao, cancelar, subtitulo=tipo.nome, empresa=empresa, codigo_http=400)
-    return redirect(_caminho_tipo(empresa, tipo))
+    feito = 'camada_esperada_alterada' if esperada is not None else 'camada_esperada_criada'
+    return redirect(_caminho_tipo(empresa, tipo) + f'?feito={feito}')
 
 
 _CAMPO_DO_ERRO = {

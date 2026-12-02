@@ -3,5 +3,5 @@
 {% block conteudo %}
 {% include "componentes/cabecalho_pagina.html" with titulo="Novo estudo" subtitulo="Nenhum tipo de estudo ativo" %}
 {% include "componentes/vazio.html" with icone="folder" titulo="Nenhum tipo de estudo ativo" texto="Ative um tipo de estudo antes de criar um estudo nesta fazenda." only %}
-<div class="ag-painel-acoes ag-acoes-corpo"><a class="ag-botao" data-variante="secundario" data-tamanho="md" href="{{ cancelar }}">Cancelar</a></div>
+<div class="ag-painel-acoes ag-acoes-corpo">{% if tipos_de_estudo %}{% include "componentes/botao.html" with texto="Tipos de estudo" href=tipos_de_estudo variante="secundario" only %}{% endif %}{% include "componentes/botao.html" with texto="Cancelar" href=cancelar variante="secundario" only %}</div>
 {% endblock %}

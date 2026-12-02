@@ -18,13 +18,15 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET
 
+from catalogo.alcance import camadas_visiveis
 from catalogo.ingestao import LIMITES_PADRAO
 from catalogo.models import Camada, CamadaEsperada, EnvioCamada, Estudo
 from catalogo.pendencias import fazendas_que_publicam, pendencias_da_pessoa
-from permissao.pode import age_em_algum_escopo, com_permissao
+from permissao.pode import age_em_algum_escopo, com_permissao, permissoes_efetivas
 from projeto.ficha import SEM_INFORMACAO
 from projeto.mapa import com_politica_do_mapa, mapa_ativo
 from projeto.paginas_autenticadas import campo, exige_acao, exige_entrada, exigir, renderizar_na_casca
+from projeto.tipos_estudo_paginas import ROTULOS_DA_GEOMETRIA
 from territorio.models import Fazenda
 
 ACAO = 'publicar_camada'
@@ -104,12 +106,18 @@ def envio(requisicao, empresa_id, fazenda_id):
         fazenda = _fazenda_que_publica(requisicao, empresa_id, fazenda_id)
         limite_mb = LIMITES_PADRAO.tamanho_bytes // (1024 * 1024)
         estudo, camada_esperada = _contexto_pedido(fazenda, requisicao.GET.get('estudo'), requisicao.GET.get('camada_esperada'))
+        urls = _urls(empresa_id, fazenda.pk)
         contexto = {
-            'urls': _urls(empresa_id, fazenda.pk), 'etapas': ETAPAS, 'atual': 0, 'aceita': ACEITA_NO_ENVIO,
+            'urls': urls, 'etapas': ETAPAS, 'atual': 0, 'aceita': ACEITA_NO_ENVIO,
             'formatos': FORMATOS_DO_ENVIO, 'limite_mb': limite_mb,
             'limite_bytes': LIMITES_PADRAO.tamanho_bytes, 'ajuda_zona': f'{FORMATOS_DO_ENVIO} · até {limite_mb} MB',
             # Contexto da janela do estudo (R7): o `camadas.js` leva os dois à criação do envio.
             'estudo_id': estudo.pk if estudo is not None else '', 'camada_esperada_id': camada_esperada.pk if camada_esperada is not None else '',
+            # L5: aberto pela janela, o envio mostra o estudo e a camada esperada; Cancelar volta à janela.
+            'estudo_contexto': estudo.nome if estudo is not None else '',
+            'camada_contexto': f'{camada_esperada.sigla} · {camada_esperada.nome}' if camada_esperada is not None else '',
+            'geometrias_contexto': ', '.join(ROTULOS_DA_GEOMETRIA[g] for g in camada_esperada.geometrias) if camada_esperada is not None else '',
+            'cancelar': reverse('estudo', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk, 'estudo_id': estudo.pk}) if estudo is not None else urls['fazenda'],
         }
         return _pagina(requisicao, 'camadas_envio.html', fazenda, contexto)
 
@@ -140,7 +148,11 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
         envio = _envio_da_fazenda(fazenda, envio_id)
         # Só estudo ativo entra na publicação (014 R5); estudo arquivado depois do envio não volta à lista.
         estudos = list(Estudo.objects.filter(fazenda=fazenda, arquivada_em__isnull=True).select_related('tema').order_by('nome', 'pk'))
-        camadas = Camada.objects.filter(fazenda=fazenda).order_by('nome', 'pk')
+        # L4: só as camadas que a pessoa alcança (`catalogo.alcance`), sem vazar camada de outra sub-área.
+        camadas = list(camadas_visiveis(requisicao.user, fazenda).select_related('camada_esperada').order_by('nome', 'pk'))
+        por_estudo_camadas = {}
+        for camada in camadas:
+            por_estudo_camadas.setdefault(camada.estudo_id, []).append(camada)
         esperadas = list(
             CamadaEsperada.objects.filter(tema_id__in={e.tema_id for e in estudos}, arquivada_em__isnull=True)
             .order_by('tema_id', 'ordem_cadastro', 'pk')
@@ -148,25 +160,39 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
         por_tema = {}
         for esperada in esperadas:
             por_tema.setdefault(esperada.tema_id, []).append({'valor': str(esperada.pk), 'rotulo': f'{esperada.sigla} · {esperada.nome}'})
-        # Lista de camadas esperadas e o tema por estudo (R7): o `camadas.js` troca as opções e o tema quando o estudo
-        # muda, sem rota nova.
-        camadas_por_estudo = {
-            str(estudo.pk): {'tema': estudo.tema.nome, 'camadas': por_tema.get(estudo.tema_id, [])} for estudo in estudos
-        }
+        # Lista de camadas esperadas, as camadas existentes de cada estudo e o tema por estudo (R7/L4): o `camadas.js`
+        # troca as opções e o tema quando o estudo muda, sem rota nova.
+        camadas_por_estudo = {}
+        for estudo in estudos:
+            camadas_por_estudo[str(estudo.pk)] = {
+                'tema': estudo.tema.nome,
+                'camadas': por_tema.get(estudo.tema_id, []),
+                'camadas_do_estudo': [
+                    {'valor': str(c.publico_id), 'rotulo': c.nome, 'camada_esperada': c.camada_esperada_id}
+                    for c in por_estudo_camadas.get(estudo.pk, [])
+                ],
+                'url': reverse('estudo', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk, 'estudo_id': estudo.pk}),
+            }
         estudo_ativo = next((e for e in estudos if e.pk == envio.estudo_id), None)
         estudo_inicial = estudo_ativo or (estudos[0] if estudos else None)
         opcoes_camada = [{'valor': '', 'rotulo': 'Não prevista'},
                          *((camadas_por_estudo.get(str(estudo_inicial.pk), {}).get('camadas', [])) if estudo_inicial else [])]
         camada_do_envio = str(envio.camada_esperada_id) if envio.camada_esperada_id is not None else ''
         valor_camada = camada_do_envio if any(opcao['valor'] == camada_do_envio for opcao in opcoes_camada) else ''
+        camadas_iniciais = camadas_por_estudo.get(str(estudo_inicial.pk), {}).get('camadas_do_estudo', []) if estudo_inicial else []
+        # L4: aberto pela linha "Publicada", a camada existente daquela camada esperada já vem escolhida e com o mesmo nome.
+        camada_existente = next(
+            (c for c in camadas_iniciais if valor_camada and str(c['camada_esperada']) == valor_camada), None,
+        ) if valor_camada else None
+        valor_camada_id = str(camada_existente['valor']) if camada_existente is not None else ''
+        opcoes_camada_id = [{'valor': '', 'rotulo': 'Nova camada'}, *camadas_iniciais]
         campos = [
             campo('estudo_id', 'Estudo', valor=str(envio.estudo_id) if estudo_ativo is not None else '', tipo='select', obrigatorio=True,
                   opcoes=[{'valor': e.pk, 'rotulo': e.nome} for e in estudos]),
             campo('camada_esperada', 'Camada esperada', valor=valor_camada, tipo='select', opcoes=opcoes_camada),
-            campo('camada_id', 'Camada', tipo='select',
-                  opcoes=[{'valor': '', 'rotulo': 'Nova camada'}, *({'valor': str(c.publico_id), 'rotulo': c.nome} for c in camadas)]),
+            campo('camada_id', 'Camada', valor=valor_camada_id, tipo='select', opcoes=opcoes_camada_id),
             # O campo Tipo saiu do envio (spec 014, R7). O Tema segue corrigível e vem do estudo, quando já houver.
-            campo('nome', 'Nome da camada', valor=envio.nome_camada or '', obrigatorio=True),
+            campo('nome', 'Nome da camada', valor=camada_existente['rotulo'] if camada_existente is not None else (envio.nome_camada or ''), obrigatorio=True),
             campo('tema', 'Tema', valor=envio.estudo.tema.nome if envio.estudo_id else '', obrigatorio=True),
             campo('origem', 'Origem', obrigatorio=True),
             # As colunas do arquivo entram depois, por `camadas.js`, da prévia; aqui só a opção "sem divisão".
@@ -174,6 +200,12 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
         ]
         contexto = {'urls': _urls(empresa_id, fazenda.pk, envio.publico_id), 'vencido': envio.expira_em <= timezone.now(),
                     'sem_estudo': not estudos, 'campos': campos, 'etapas': ETAPAS, 'atual': 2,
+                    'estudo_inicial_url': camadas_por_estudo.get(str(estudo_inicial.pk), {}).get('url', '') if estudo_inicial else '',
+                    'pode_criar_estudo': 'criar_estudo' in permissoes_efetivas(requisicao.user, fazenda),
+                    'novo_estudo': reverse('estudo_novo', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk}),
+                    # Nome que a pessoa digitou no envio: o campo pode nascer com o nome da camada existente, e o JS
+                    # devolve este nome quando a escolha volta a "Nova camada" (spec 014 V4).
+                    'nome_camada_envio': envio.nome_camada or '',
                     'camadas_por_estudo': json.dumps(camadas_por_estudo, ensure_ascii=False)}
         return _pagina(requisicao, 'camadas_confirmacao.html', fazenda, contexto)
 
