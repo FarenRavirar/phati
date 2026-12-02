@@ -192,12 +192,14 @@ def _camada_da_publicacao(estudo, camada_id, nome):
 def _camada_esperada_da_publicacao(envio, estudo, camada_esperada_id, previa, camada=None):
     """Camada esperada do envio (R8), travada depois do estudo e antes dos nós.
 
-    Sem `camada_esperada_id`, a camada existente mantém a sua e a camada nova nasce "não prevista" (nula). Com o id,
-    confere existência, arquivamento, o tema do estudo e a geometria do arquivo; divergência recusa antes de gravar.
-    Envio vetorial nunca casa `raster`: `previa.tipo` já é a família da ingestão (Point/MultiPoint -> ponto,
-    LineString/MultiLineString -> linha, Polygon/MultiPolygon -> poligono)."""
+    O id efetivo é o informado ou, quando omitido, o `camada_esperada_id` da camada existente; nulo é "não prevista".
+    Qualquer id passa pelo mesmo caminho: confere existência, arquivamento, o tema do estudo e a geometria do arquivo;
+    divergência recusa antes de gravar. Envio vetorial nunca casa `raster`: `previa.tipo` já é a família da ingestão
+    (Point/MultiPoint -> ponto, LineString/MultiLineString -> linha, Polygon/MultiPolygon -> poligono)."""
+    if camada_esperada_id is None and camada is not None:
+        camada_esperada_id = camada.camada_esperada_id
     if camada_esperada_id is None:
-        return camada.camada_esperada if camada is not None else None
+        return None
     esperada = CamadaEsperada.objects.select_for_update().filter(pk=camada_esperada_id, empresa_id=envio.empresa_id).first()
     if esperada is None:
         raise RecusaPublicacao(['camada esperada não encontrada'])
@@ -280,7 +282,8 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, ca
     `nos`: um id de nó (ou None) por feição, na ordem da prévia (sem `coluna_no`). `coluna_no`: marca a camada como divisão
     da fazenda e liga cada feição ao nó pelo nome dessa coluna; `nos`, se vier, tem de bater com o que o nome dá.
     `camada_esperada_id`: camada do dicionário do estudo (R8); nulo = "não prevista". A camada existente escolhida para
-    nova versão mantém a sua camada esperada, salvo se um id diferente vier, quando a mesma conferência é refeita.
+    nova versão mantém a sua camada esperada, conferida como as outras (existe, não arquivada, tema e geometria), ou troca
+    para o id informado, com a mesma conferência.
     `ocultos`: nomes de coluna a ocultar (R9). `sistema_confirmado`: obrigatório fora de SIRGAS 2000 (R4).
     Sugestão de nó: pelos contornos da divisão marcada da fazenda (D119); sem divisão, não há sugestão.
     `agora` (opcional) é tomado depois da trava: a espera pela trava conta para a expiração (R12).

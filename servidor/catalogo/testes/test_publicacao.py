@@ -360,6 +360,31 @@ def test_nova_versao_mantem_a_camada_esperada_da_camada_existente(camadas, mundo
     assert segunda.camada.camada_esperada_id == esperada.pk
 
 
+def test_nova_versao_de_pontos_recusa_camada_esperada_so_de_poligono_mesmo_sem_id(camadas, mundo):
+    # Regressão: com o id omitido, a camada existente mantém a sua camada esperada, mas conferida como as demais.
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=esperada.pk)
+    envio = _criar(mundo)  # pontos
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio, camada_id=primeira.camada_id)
+    assert excinfo.value.erros == ['geometria do arquivo (ponto) não aceita por esta camada esperada']
+    assert _contagem() == antes  # sem versão nem camada parcial
+
+
+def test_nova_versao_recusa_camada_esperada_arquivada_mesmo_sem_id(camadas, mundo):
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=esperada.pk)
+    CamadaEsperada.objects.filter(pk=esperada.pk).update(
+        arquivada_em=timezone.now(), arquivada_por=mundo.sem_permissao, arquivamento=uuid.uuid4())
+    envio = _criar(mundo, _poligonos())
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio, camada_id=primeira.camada_id)
+    assert excinfo.value.erros == ['camada esperada arquivada']
+    assert _contagem() == antes  # sem versão nem camada parcial
+
+
 def test_nova_versao_troca_a_camada_esperada_quando_vem_outra_compativel(camadas, mundo):
     primeira_esperada = _esperada(mundo, geometrias=('poligono',))
     primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=primeira_esperada.pk)

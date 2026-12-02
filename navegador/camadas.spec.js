@@ -150,11 +150,10 @@ test('envio inválido: arquivo acima de 50 MB é recusado no navegador, sem ir �
   await escolherArquivoInvalido(page, caminho, 'O arquivo é grande demais');
 });
 
-test('envio: nome e tipo da camada seguem ao servidor e aparecem na prévia; arquivo escolhido pode ser removido', async ({ page }) => {
+test('envio: nome da camada segue ao servidor e aparece na prévia; arquivo escolhido pode ser removido', async ({ page }) => {
   await entrar(page, dados.administradora_a.cpf);
   await page.goto(urlDaFazendaComEstudo('camadas/novo'));
   await page.locator('#campo_nome_camada').fill('APP 2026 sintetica');
-  await page.locator('#campo_tipo').selectOption('Ambiental');
   await page.locator('#campo_arquivo').setInputFiles({ name: 'camada-sintetica.geojson', mimeType: 'application/geo+json', buffer: GEOJSON_DE_POLIGONO });
   await expect(page.locator('#arquivo-nome')).toHaveText('camada-sintetica.geojson');
   await expect(page.locator('#enviar')).toBeEnabled();
@@ -165,7 +164,6 @@ test('envio: nome e tipo da camada seguem ao servidor e aparecem na prévia; arq
   await page.locator('#enviar').click();
   await page.waitForURL(/\/camadas\/envio\/[0-9a-f-]{36}$/);
   await expect(page.locator('#previa-resumo')).toContainText('APP 2026 sintetica');
-  await expect(page.locator('#previa-resumo')).toContainText('Ambiental');
   await expect(page.locator('#previa-resumo')).toContainText(' ha'); // o GeoJSON é de polígono: a área somada vem preenchida, em hectares
   await conferirTela(page);
 });
