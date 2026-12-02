@@ -256,7 +256,9 @@
     "desarquivar": "003 R11 (tela de confirmação, seção Arquivadas e API); só a base Administrador",
     "ver_auditoria": "005 R6 (tela /auditoria/ e GET /api/v1/auditoria; só o Administrador)",
     "exportar_dados": "012 R30 e R34: rota GET /fazendas.csv (botão Exportar na tela Fazendas, em /empresas/ e /empresa/<id>/); não delegável (Q20); cargo Administrador e Curador de base",
-    "ver_atividade": "012 R28, R34 e T8.3: painel Início, seção Atividade recente (filtro `permissao.atividade.atividade_visivel`); não delegável (Q20); cargo Administrador e Curador de base"
+    "ver_atividade": "012 R28, R34 e T8.3: painel Início, seção Atividade recente (filtro `permissao.atividade.atividade_visivel`); não delegável (Q20); cargo Administrador e Curador de base",
+    "criar_estudo": "Reservada: tela e API chegam na fase 3 da spec 014; sem rota ainda",
+    "gerenciar_tipo_estudo": "Reservada: tela e API chegam na fase 3 da spec 014; sem rota ainda"
   },
   "sem_acao": {}
 }

@@ -37,6 +37,7 @@ GRUPOS_DE_PERMISSOES = (
     ('Validação e aprovação', ('validar_registro', 'validar_atributo', 'conferir_revisao_enviada', 'enviar_revisao_camada',
                                'aprovar_atributo', 'aprovar_geometria', 'tornar_revisao_vigente', 'publicar_camada'), None),
     ('Território', ('criar_fazenda', 'criar_sub_area', 'renomear', 'arquivar', 'desarquivar', 'configurar_niveis_divisao'), None),
+    ('Estudos', ('criar_estudo', 'gerenciar_tipo_estudo'), None),
     ('Configurações', ('configurar_prazos_escalada', 'configurar_categorias_campos', 'ajustar_expiracao_pacote'), None),
     ('Pessoas e cargos', ('convidar_pessoa', 'revogar_acesso', 'redefinir_senha', 'gerenciar_cargo', 'ver_auditoria'),
      'Quem tem estas permissões controla o acesso de outras pessoas.'),

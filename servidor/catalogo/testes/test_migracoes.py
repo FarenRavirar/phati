@@ -130,3 +130,92 @@ def test_colunas_de_metadado_herdam_o_grant_do_papel_app_pela_tabela():
     # O grant é por tabela (0001): coluna nova não precisa de grant próprio. Medido com has_column_privilege.
     assert _app_coluna('catalogo_versao_camada', 'origem', 'INSERT')
     assert _app_coluna('catalogo_versao_camada', 'data_publicacao', 'UPDATE')
+
+
+def test_aplicar_e_reverter_a_0003_tira_camada_esperada_politica_grant_e_chave_composta():
+    # Antes (medido): a tabela nova tem RLS, política de leitura por fazenda, grant do papel app e a FK composta.
+    assert _existe_tabela('catalogo_camada_esperada')
+    assert _rls_ligado('catalogo_camada_esperada')
+    assert _existe_politica('catalogo_camada_esperada', 'leitura_por_fazenda')
+    assert _app_tabela('catalogo_camada_esperada', 'SELECT')
+    assert _existe_restricao('camada_esperada_tema_da_empresa')
+    assert _existe_indice('catalogo_tema_nome_ativo_unico')
+    with transaction.atomic():
+        MigrationExecutor(connection).migrate([('catalogo', '0002_envio_nome_camada_tipo')])
+        assert not _existe_tabela('catalogo_camada_esperada')
+        assert 'descricao' not in _colunas('catalogo_tema')
+        assert not _existe_indice('catalogo_tema_nome_ativo_unico')
+        assert _existe_indice('tema_nome_unico_na_empresa')  # a restrição antiga volta ao reverter
+        transaction.set_rollback(True)
+    assert _existe_tabela('catalogo_camada_esperada')  # a transação desfeita devolve a tabela da 0003
+
+
+ANTES_DOS_INDICES = ('catalogo', '0002_envio_nome_camada_tipo')
+DEPOIS_DOS_INDICES = ('catalogo', '0003_tipo_estudo_camada_esperada')
+
+
+def _migrar_para(alvo):
+    executor = MigrationExecutor(connection)
+    executor.migrate([alvo])
+    return executor.loader.project_state([alvo]).apps
+
+
+def _restaurar_migracoes():
+    executor = MigrationExecutor(connection)
+    executor.migrate(executor.loader.graph.leaf_nodes())
+
+
+@pytest.mark.django_db(transaction=True)
+def test_temas_e_estudos_ativos_repetidos_sem_caixa_sao_renomeados_antes_dos_indices_unicos():
+    # Repetido por caixa era válido antes: o índice antigo do tema era sensível à caixa e o estudo não tinha um.
+    try:
+        antigos = _migrar_para(ANTES_DOS_INDICES)
+        Empresa = antigos.get_model('territorio', 'Empresa')
+        Fazenda = antigos.get_model('territorio', 'Fazenda')
+        Tema = antigos.get_model('catalogo', 'Tema')
+        Estudo = antigos.get_model('catalogo', 'Estudo')
+        empresa = Empresa.objects.create(nome='Empresa Repetida')
+        fazenda = Fazenda.objects.create(empresa=empresa, nome='Fazenda Norte')
+        solo = Tema.objects.create(empresa=empresa, nome='Solo')
+        Tema.objects.create(empresa=empresa, nome='SOLO')
+        Estudo.objects.create(empresa=empresa, fazenda=fazenda, tema=solo, nome='Estudo A')
+        Estudo.objects.create(empresa=empresa, fazenda=fazenda, tema=solo, nome='Estudo A')
+        ids_temas = list(Tema.objects.order_by('pk').values_list('pk', flat=True))
+        ids_estudos = list(Estudo.objects.order_by('pk').values_list('pk', flat=True))
+
+        novos = _migrar_para(DEPOIS_DOS_INDICES)
+        TemaNovo = novos.get_model('catalogo', 'Tema')
+        EstudoNovo = novos.get_model('catalogo', 'Estudo')
+        # Nada é apagado: mesma contagem e mesmos ids.
+        assert list(TemaNovo.objects.order_by('pk').values_list('pk', flat=True)) == ids_temas
+        assert list(EstudoNovo.objects.order_by('pk').values_list('pk', flat=True)) == ids_estudos
+        nomes_temas = list(TemaNovo.objects.order_by('pk').values_list('nome', flat=True))
+        nomes_estudos = list(EstudoNovo.objects.order_by('pk').values_list('nome', flat=True))
+        # O primeiro (menor id) mantém o nome; o resto ganha sufixo no formato da 0006.
+        assert nomes_temas == ['Solo', 'SOLO (2)']
+        assert nomes_estudos == ['Estudo A', 'Estudo A (2)']
+        # Únicos sem diferenciar caixa, como no índice do banco.
+        assert len({nome.lower() for nome in nomes_temas}) == len(nomes_temas)
+        assert len({nome.lower() for nome in nomes_estudos}) == len(nomes_estudos)
+    finally:
+        _restaurar_migracoes()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sem_repetidos_nenhum_nome_muda_na_migracao():
+    try:
+        antigos = _migrar_para(ANTES_DOS_INDICES)
+        Empresa = antigos.get_model('territorio', 'Empresa')
+        Fazenda = antigos.get_model('territorio', 'Fazenda')
+        Tema = antigos.get_model('catalogo', 'Tema')
+        Estudo = antigos.get_model('catalogo', 'Estudo')
+        empresa = Empresa.objects.create(nome='Empresa Unica')
+        fazenda = Fazenda.objects.create(empresa=empresa, nome='Fazenda Sul')
+        solo = Tema.objects.create(empresa=empresa, nome='Solo')
+        Estudo.objects.create(empresa=empresa, fazenda=fazenda, tema=solo, nome='Estudo A')
+
+        novos = _migrar_para(DEPOIS_DOS_INDICES)
+        assert list(novos.get_model('catalogo', 'Tema').objects.values_list('nome', flat=True)) == ['Solo']
+        assert list(novos.get_model('catalogo', 'Estudo').objects.values_list('nome', flat=True)) == ['Estudo A']
+    finally:
+        _restaurar_migracoes()

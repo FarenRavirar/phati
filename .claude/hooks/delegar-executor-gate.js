@@ -18,15 +18,28 @@
 // Notebook (.ipynb) e arquivo de código fora dessas pastas passam; subir a lista se
 // isso virar brecha.
 
+const os = require('node:os');
 const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
+const { sessaoValida, caminhoEstado, lerEstado } = require(path.join(__dirname, 'executor-padrao-gate.js'));
 
 const FERRAMENTAS = new Set(['Edit', 'Write', 'NotebookEdit']);
 const EXTENSOES_CODIGO = new Set(['.py', '.js', '.ts', '.html', '.css', '.json', '.yaml', '.yml', '.sql', '.sh']);
 const PASTAS_CODIGO = new Set(['servidor', 'navegador', 'scripts', 'testes', 'tests']);
 const PASTAS_LIVRES = new Set(['specs', '.specify', 'sessoes', 'docs', '.claude', '.agents']);
 
-function decidir(entrada, raiz) {
+// Executor efetivo do chat (pedido da tarefa ou padrão) quando ele é externo
+// (deepseek/codex). Sem estado, estado inválido, session_id hostil ou haiku:
+// null, e a mensagem padrão (subagent_type=executor) continua valendo.
+function executorDoChat(entrada, home) {
+  if (!entrada || !sessaoValida(entrada.session_id)) return null;
+  const base = home || process.env.HOME || os.homedir();
+  const estado = lerEstado(caminhoEstado(base, entrada.session_id));
+  const efetivo = estado.pedido_tarefa || estado.padrao;
+  return efetivo === 'deepseek' || efetivo === 'codex' ? efetivo : null;
+}
+
+function decidir(entrada, raiz, home) {
   if (!entrada || typeof entrada !== 'object') return null;
   if (entrada.agent_id) return null;
   if (!FERRAMENTAS.has(entrada.tool_name)) return null;
@@ -44,11 +57,15 @@ function decidir(entrada, raiz) {
   if (!EXTENSOES_CODIGO.has(path.extname(rel).toLowerCase())) return null;
   if (!partes.some((p) => PASTAS_CODIGO.has(p))) return null;
 
-  return (
-    `[delegar-executor-gate] ${entrada.tool_name} em código (${rel.split(path.sep).join('/')}) na sessão principal. `
-    + 'Delegue ao executor (Agent subagent_type=executor) com objetivo, arquivos, '
-    + 'comando de verificação e limites. A sessão principal só planeja e confere a saída.'
-  );
+  const executor = executorDoChat(entrada, home);
+  const instrucao = executor
+    ? `Delegue ao executor do chat: phati-executor-${executor} pelo Bash `
+      + `(phati-executor-${executor} [--aprovado <cmd>]... <diretorio> <tarefa>, sem timeout).`
+    : 'Delegue ao executor (Agent subagent_type=executor) com objetivo, arquivos, '
+      + 'comando de verificação e limites; quando o mantenedor pedir, use os wrappers '
+      + '`phati-executor-codex` ou `phati-executor-deepseek`. A sessão principal só planeja e confere a saída.';
+
+  return `[delegar-executor-gate] ${entrada.tool_name} em código (${rel.split(path.sep).join('/')}) na sessão principal. ${instrucao}`;
 }
 
 module.exports = { decidir };

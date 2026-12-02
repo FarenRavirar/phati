@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from django.db import DatabaseError, IntegrityError, connections, transaction
 
-from catalogo.models import AtributoVersao, Camada, Estudo, Feicao, Tema, VersaoCamada, EnvioCamada
+from catalogo.models import AtributoVersao, Camada, CamadaEsperada, Estudo, Feicao, Tema, VersaoCamada, EnvioCamada
 from django.contrib.gis.geos import GEOSGeometry
 from identidade.models import Pessoa
 from permissao.contexto import fixar_contexto
@@ -168,3 +168,57 @@ def test_select_related_do_tema_no_escopo_de_fazenda(mundo):
         estudos = list(Estudo.objects.using('app').select_related('tema'))
     assert [e.pk for e in estudos] == [mundo.estudo_x1.pk]
     assert estudos[0].tema.nome == 'Solo'
+
+
+# Camada esperada (spec 014, T1.2): não tem coluna de fazenda, então fica fora de TABELAS. Lê por empresa e, como o tema,
+# por fazenda (`leitura_por_fazenda`); escreve só pela empresa.
+
+TABELA_ESPERADA = 'catalogo_camada_esperada'
+
+
+@pytest.fixture
+def esperadas(mundo):
+    campos = {'sigla': 'APP', 'nome': 'Área de preservação', 'geometrias': ['poligono'], 'obrigatoriedade': 'obrigatoria',
+              'ordem_cadastro': 1, 'ordem_desenho': 1}
+    mundo.ce_x = CamadaEsperada.objects.create(tema=mundo.tema_x, empresa=mundo.x, **campos)
+    mundo.ce_y = CamadaEsperada.objects.create(tema=mundo.tema_y, empresa=mundo.y, **campos)
+    return mundo
+
+
+def test_camada_esperada_sem_assinatura_le_zero_linhas(esperadas):
+    assert _ids_visiveis(TABELA_ESPERADA, empresas=str(esperadas.x.pk), assinado=False) == set()
+
+
+def test_camada_esperada_do_escopo_de_empresa_le_a_dela_e_so_ela(esperadas):
+    esperado = _ids_do_dono(TABELA_ESPERADA, empresa_id=esperadas.x.pk)
+    assert esperado == {esperadas.ce_x.pk}
+    assert _ids_visiveis(TABELA_ESPERADA, empresas=str(esperadas.x.pk)) == esperado
+
+
+def test_empresa_b_nao_le_camada_esperada_da_empresa_a(esperadas):
+    assert esperadas.ce_x.pk not in _ids_visiveis(TABELA_ESPERADA, empresas=str(esperadas.y.pk))
+
+
+def test_escopo_so_de_fazenda_le_a_camada_esperada_da_empresa(esperadas):
+    with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
+        fixar_contexto(consulta, '', '', str(esperadas.x.pk), str(esperadas.f1.pk))
+        consulta.execute(f'SELECT id FROM {TABELA_ESPERADA}')
+        visiveis = {linha[0] for linha in consulta.fetchall()}
+    assert visiveis == {esperadas.ce_x.pk}
+
+
+def test_escopo_so_de_fazenda_nao_cria_camada_esperada(esperadas):
+    # Escrita segue a empresa: a leitura por fazenda não libera INSERT (negativo, RLS recusa).
+    with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
+        fixar_contexto(consulta, '', '', str(esperadas.x.pk), str(esperadas.f1.pk))
+        with pytest.raises(DatabaseError, match='row-level security'), transaction.atomic(using='app'):
+            consulta.execute('INSERT INTO catalogo_camada_esperada (tema_id, empresa_id, sigla, nome, descricao, geometrias, '
+                             'obrigatoriedade, ordem_cadastro, ordem_desenho) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)',
+                             [esperadas.tema_x.pk, esperadas.x.pk, 'NOV', 'Nova', '', ['poligono'], 'opcional', 1, 1])
+
+
+def test_camada_esperada_com_tema_de_outra_empresa_e_recusada(mundo):
+    # FK composta (tema_id, empresa_id) da migração 0003: a empresa da camada esperada é a do tema, sem gatilho.
+    with pytest.raises(IntegrityError), transaction.atomic():
+        CamadaEsperada.objects.create(tema=mundo.tema_y, empresa=mundo.x, sigla='APP', nome='Divergente', geometrias=['poligono'],
+                                      obrigatoriedade='obrigatoria', ordem_cadastro=1, ordem_desenho=1)

@@ -11,6 +11,8 @@ from datetime import timedelta
 from django.db import IntegrityError, connections, transaction
 from django.utils import timezone
 
+from catalogo.models import CamadaEsperada, Tema
+from catalogo.modelo_acervo import TIPOS
 from comum.models import EventoAuditoria
 from identidade import email
 from identidade.models import Pessoa
@@ -18,7 +20,7 @@ from permissao.models import Cargo, CargoPermissao, Concessao, Convite, Permissa
 from permissao.cargo import gerenciar_cargo
 from permissao.convite import convidar_por_cpf
 from permissao.delegacao import conceder
-from permissao.pode import pode
+from permissao.pode import com_permissao, pode
 from territorio.cadastro import (
     arquivar, criar_empresa, criar_fazenda, criar_sub_area, desarquivar, efeitos_do_arquivamento, renomear_empresa,
     municipio_valido, renomear_fazenda, renomear_sub_area,
@@ -772,3 +774,42 @@ def test_municipio_e_nome_sem_nul_continuam_validos():
     # Caminho feliz junto do negativo: o NUL é recusado, texto comum e vazio não.
     assert municipio_valido('  Sertão  ') == 'Sertão'
     assert municipio_valido('') == ''
+
+
+def test_empresa_nova_nasce_com_os_seis_tipos_e_o_uso_do_solo_com_quatorze_camadas(plataforma, cpf_novo):
+    empresa, _, _ = criar_empresa(plataforma, 'Empresa Acervo', 'Ana Administradora', 'ana@exemplo.test', cpf_novo())
+    temas = list(Tema.objects.filter(empresa=empresa).order_by('id'))
+    assert len(temas) == 6
+    assert [t.nome for t in temas] == [nome for nome, _, _ in TIPOS]
+    assert not any('Gestão Agrícola' in t.nome for t in temas)  # o tipo 07 fica para a frente H
+    uso = Tema.objects.get(empresa=empresa, nome='Uso e Ocupação do Solo')
+    assert CamadaEsperada.objects.filter(tema=uso).count() == 14
+
+
+def test_sem_permissao_nao_cria_empresa_nem_tipos(fabrica_pessoa, cpf_novo):
+    quem = fabrica_pessoa('Quem Quer')
+    cpf = cpf_novo()
+    with pytest.raises(PermissionDenied):
+        criar_empresa(quem, 'Empresa Intrusa', 'Ivo Intruso', 'ivo@exemplo.test', cpf)
+    assert not Tema.objects.exists()
+
+
+def test_cpf_duplicado_desfaz_a_carga_junto_com_a_empresa(plataforma, cpf_novo):
+    # A carga roda antes do administrador: a falha do CPF tem que desfazer também os tipos, na mesma transação.
+    cpf = cpf_novo()
+    criar_empresa(plataforma, 'Primeira', 'Ana Administradora', 'ana@exemplo.test', cpf)
+    antes = Tema.objects.count()
+    with pytest.raises(ValidationError):
+        criar_empresa(plataforma, 'Segunda', 'Ana Outra', 'ana2@exemplo.test', cpf)
+    assert Tema.objects.count() == antes
+    assert not Empresa.objects.filter(nome='Segunda').exists()
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+# O teste transacional esvazia o catálogo de permissões (`Permissao`): a fixture o recarrega antes.
+def test_criar_empresa_sob_o_papel_app_grava_a_carga_pela_politica_escopo(catalogo_da_corrida, plataforma, cpf_novo, como_app):
+    # Sob o papel `app`, com a plataforma no contexto: a RLS de catálogo deixa gravar a carga, sem desligá-la.
+    with com_permissao(plataforma, 'criar_empresa', usando='app'):
+        empresa, _, _ = criar_empresa(plataforma, 'Empresa RLS', 'Ana Administradora', 'ana@exemplo.test', cpf_novo())
+        assert Tema.objects.filter(empresa=empresa).count() == 6
+        assert CamadaEsperada.objects.filter(empresa=empresa).count() == 39

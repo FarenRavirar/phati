@@ -8,6 +8,8 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { decidir } = require('./delegar-executor-gate.js');
@@ -24,6 +26,8 @@ test('sessão principal + código em servidor/ é negada e manda ao executor', (
   assert.ok(motivo, 'deveria negar');
   assert.match(motivo, /executor/);
   assert.match(motivo, /subagent_type=executor/);
+  assert.match(motivo, /phati-executor-codex/);
+  assert.match(motivo, /phati-executor-deepseek/);
 });
 
 test('sessão principal + Write em navegador/ e scripts/ é negada', () => {
@@ -76,6 +80,54 @@ test('entrada malformada não derruba: sem tool_input, sem caminho, nula, texto'
 test('NotebookEdit usa notebook_path; .ipynb não é código da lista e passa', () => {
   const entrada = { tool_name: 'NotebookEdit', tool_input: { notebook_path: arq('servidor', 'a.ipynb') }, cwd: RAIZ };
   assert.equal(decidir(entrada, RAIZ), null);
+});
+
+// --- Mensagem lê o executor padrão do chat (HOME temporário) --------------
+
+function homeTemp() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'delegar-executor-'));
+}
+
+function gravarEstado(home, id, estado) {
+  const pasta = path.join(home, '.claude', 'state', 'executor-padrao');
+  fs.mkdirSync(pasta, { recursive: true });
+  fs.writeFileSync(path.join(pasta, `${id}.json`), JSON.stringify(estado));
+}
+
+test('estado deepseek cita phati-executor-deepseek', () => {
+  const home = homeTemp();
+  gravarEstado(home, 'sessao-ok', { padrao: 'deepseek', pedido_tarefa: null });
+  const entrada = { ...sessaoPrincipal('Edit', arq('servidor', 'x.py')), session_id: 'sessao-ok' };
+  const motivo = decidir(entrada, RAIZ, home);
+  assert.ok(motivo, 'deveria negar');
+  assert.match(motivo, /Delegue ao executor do chat: phati-executor-deepseek pelo Bash/);
+  assert.doesNotMatch(motivo, /subagent_type=executor/);
+});
+
+test('pedido de tarefa deepseek também cita o wrapper', () => {
+  const home = homeTemp();
+  gravarEstado(home, 'sessao-ok', { padrao: 'haiku', pedido_tarefa: 'deepseek' });
+  const entrada = { ...sessaoPrincipal('Edit', arq('servidor', 'x.py')), session_id: 'sessao-ok' };
+  assert.match(decidir(entrada, RAIZ, home), /phati-executor-deepseek pelo Bash/);
+});
+
+test('sem estado cita subagent_type=executor', () => {
+  const home = homeTemp();
+  const entrada = { ...sessaoPrincipal('Edit', arq('servidor', 'x.py')), session_id: 'sessao-sem-estado' };
+  const motivo = decidir(entrada, RAIZ, home);
+  assert.ok(motivo, 'deveria negar');
+  assert.match(motivo, /subagent_type=executor/);
+  assert.doesNotMatch(motivo, /Delegue ao executor do chat/);
+});
+
+test('session_id hostil cai na mensagem padrão', () => {
+  const home = homeTemp();
+  gravarEstado(home, 'sessao-ok', { padrao: 'deepseek', pedido_tarefa: null });
+  const entrada = { ...sessaoPrincipal('Edit', arq('servidor', 'x.py')), session_id: '../x' };
+  const motivo = decidir(entrada, RAIZ, home);
+  assert.ok(motivo, 'deveria negar');
+  assert.match(motivo, /subagent_type=executor/);
+  assert.doesNotMatch(motivo, /Delegue ao executor do chat/);
 });
 
 // Ponta a ponta: stdin real, env real. Cobre o que o Claude Code de fato executa.

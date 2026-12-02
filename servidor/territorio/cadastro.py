@@ -12,6 +12,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from catalogo.modelo_acervo import carregar_modelo_acervo
 from comum.auditoria import auditar
 from identidade import senha
 from identidade.models import Pessoa
@@ -81,6 +82,7 @@ def criar_empresa(solicitante, nome, nome_administrador, email_administrador, cp
         )
         auditar('empresa_criada', solicitante, empresa, empresa.pk)
         cargos = criar_cargos_base(empresa)
+        carregar_modelo_acervo(empresa)  # spec 014, R4: os tipos 01 a 06 nascem com a empresa, na mesma transação
         administrador = Pessoa.objects.criar(
             nome_administrador, email_administrador, cpf_administrador, empresa_origem=empresa
         )

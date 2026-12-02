@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+'use strict';
+
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const path = require('node:path');
+const { test } = require('node:test');
+
+const RAIZ = '/home/ubuntu/phati-dev';
+const ALVO = path.join(__dirname, 'codex-pretooluse.js');
+const { normalizar, emitir } = require('./codex-pretooluse.js');
+
+process.stdin.removeAllListeners('data');
+process.stdin.removeAllListeners('end');
+process.stdin.pause();
+
+function executar(payload, envExtra = {}) {
+  const entrada = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const processo = spawnSync('node', [ALVO], {
+    input: entrada,
+    encoding: 'utf8',
+    env: { ...process.env, PHATI_APROVADOS: '', ...envExtra },
+  });
+  return { status: processo.status, json: JSON.parse(processo.stdout) };
+}
+
+function capturarEmitir(veredito) {
+  const original = process.stdout.write;
+  let capturado = '';
+  process.stdout.write = (trecho) => { capturado += trecho; return true; };
+  try { emitir(veredito); } finally { process.stdout.write = original; }
+  return JSON.parse(capturado);
+}
+
+test('normalizar mapeia shell para Bash e apply_patch para Edit', () => {
+  assert.equal(normalizar({ tool_name: 'shell', tool_input: { command: 'ls' }, cwd: '/x' }).tool_name, 'Bash');
+  assert.equal(normalizar({ tool_name: 'apply_patch', tool_input: {}, cwd: '/x' }).tool_name, 'Edit');
+  assert.equal(normalizar({ tool_name: 'Bash', tool_input: {}, cwd: '/x' }).tool_name, 'Bash');
+});
+
+test('normalizar preserva tool_input e cwd sem mutar o original', () => {
+  const original = { tool_name: 'shell', tool_input: { command: 'ls' }, cwd: '/tmp', extra: 'mantido' };
+  const saida = normalizar(original);
+  assert.deepEqual(saida.tool_input, { command: 'ls' });
+  assert.equal(saida.cwd, '/tmp');
+  assert.equal(saida.extra, 'mantido');
+  assert.equal(original.tool_name, 'shell');
+});
+
+test('normalizar devolve null para entrada não-objeto', () => {
+  for (const hostil of [null, undefined, 'texto', 42, true]) {
+    assert.equal(normalizar(hostil), null);
+  }
+});
+
+test('emitir deny inclui motivo', () => {
+  const saida = capturarEmitir({ decisao: 'deny', motivo: 'bloqueado' });
+  assert.deepEqual(saida, {
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: 'bloqueado',
+    },
+  });
+});
+
+test('emitir allow omite motivo e updatedInput ausentes', () => {
+  const saida = capturarEmitir({ decisao: 'allow' });
+  assert.equal(saida.hookSpecificOutput.permissionDecision, 'allow');
+  assert.equal('permissionDecisionReason' in saida.hookSpecificOutput, false);
+  assert.equal('updatedInput' in saida.hookSpecificOutput, false);
+});
+
+test('emitir repassa decisão ask e updatedInput', () => {
+  const saida = capturarEmitir({ decisao: 'ask', motivo: 'confirmar', updatedInput: { command: 'ls' } });
+  assert.equal(saida.hookSpecificOutput.permissionDecision, 'ask');
+  assert.equal(saida.hookSpecificOutput.permissionDecisionReason, 'confirmar');
+  assert.deepEqual(saida.hookSpecificOutput.updatedInput, { command: 'ls' });
+});
+
+test('emitir trata motivo vazio como ausente', () => {
+  const saida = capturarEmitir({ decisao: 'deny', motivo: '' });
+  assert.equal('permissionDecisionReason' in saida.hookSpecificOutput, false);
+});
+
+test('processo: comando permitido recebe allow', () => {
+  const { status, json } = executar({ tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: RAIZ });
+  assert.equal(status, 0);
+  assert.equal(json.hookSpecificOutput.hookEventName, 'PreToolUse');
+  assert.equal(json.hookSpecificOutput.permissionDecision, 'allow');
+});
+
+test('processo: shell é tratado como Bash e herda o deny', () => {
+  const { json } = executar({ tool_name: 'shell', tool_input: { command: 'git push --force' }, cwd: RAIZ });
+  assert.equal(json.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(json.hookSpecificOutput.permissionDecisionReason, /push --force/);
+});
+
+test('processo: decisão deny do hook é repassada', () => {
+  const { json } = executar({ tool_name: 'Bash', tool_input: { command: 'git push --force' }, cwd: RAIZ });
+  assert.equal(json.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('processo: pedido ask vira deny APROVACAO_PENDENTE', () => {
+  const { json } = executar({ tool_name: 'Bash', tool_input: { command: 'git commit -m x' }, cwd: RAIZ });
+  assert.equal(json.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(json.hookSpecificOutput.permissionDecisionReason, /^APROVACAO_PENDENTE: git commit -m x/);
+});
+
+test('processo: JSON quebrado falha fechado', () => {
+  for (const bruto of ['{', '']) {
+    const { status, json } = executar(bruto);
+    assert.equal(status, 0);
+    assert.equal(json.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(json.hookSpecificOutput.permissionDecisionReason, /JSON/);
+  }
+});
+
+test('processo: campo ausente falha fechado', () => {
+  const casos = [
+    { tool_input: { command: 'ls' }, cwd: RAIZ },
+    { tool_name: 'Bash', cwd: RAIZ },
+    { tool_name: 'Bash', tool_input: { command: 'ls' } },
+  ];
+  for (const payload of casos) {
+    const { json } = executar(payload);
+    assert.equal(json.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(json.hookSpecificOutput.permissionDecisionReason, /payload inválido/);
+  }
+});
+
+test('processo: valor hostil falha fechado', () => {
+  const casos = [
+    { tool_name: 'Bash', tool_input: 'hostil', cwd: RAIZ },
+    { tool_name: 'Bash', tool_input: ['ls'], cwd: RAIZ },
+    { tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: 42 },
+    [],
+    null,
+  ];
+  for (const payload of casos) {
+    const { json } = executar(payload);
+    assert.equal(json.hookSpecificOutput.permissionDecision, 'deny');
+  }
+});
