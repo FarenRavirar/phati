@@ -466,6 +466,31 @@ def test_escopo_so_de_outra_fazenda_nao_publica_pelo_papel_app(camadas, mundo, f
     assert _contagem() == antes
 
 
+def test_escopo_so_de_fazenda_publica_com_camada_esperada_pelo_papel_app(camadas, mundo, fabrica_pessoa, conceder_direto):
+    # Regressão: o `SELECT FOR UPDATE` na camada esperada aplicava também a política de UPDATE, que é só de empresa;
+    # quem publica só na fazenda recebia None e a publicação era recusada como "camada esperada não encontrada".
+    so_f1 = fabrica_pessoa('Publicadora so de F1')
+    conceder_direto(so_f1, mundo.cargos['administrador'], mundo.f1)
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    envio = _criar(mundo, _poligonos(), pessoa=so_f1)
+    with _papel_app():
+        versao = _publicar(mundo, envio, pessoa=so_f1, camada_esperada_id=esperada.pk)
+    assert versao.camada.camada_esperada_id == esperada.pk
+    assert Camada.objects.get(pk=versao.camada_id).camada_esperada_id == esperada.pk
+
+
+def test_nova_versao_so_de_fazenda_mantem_camada_esperada_sem_id_pelo_papel_app(camadas, mundo, fabrica_pessoa, conceder_direto):
+    # Mesmo caminho com o id omitido: a camada existente traz a camada esperada, lida sem trava, e o vínculo continua.
+    so_f1 = fabrica_pessoa('Publicadora so de F1')
+    conceder_direto(so_f1, mundo.cargos['administrador'], mundo.f1)
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=esperada.pk)
+    envio = _criar(mundo, _poligonos(), pessoa=so_f1)
+    with _papel_app():
+        segunda = _publicar(mundo, envio, pessoa=so_f1, camada_id=primeira.camada_id)
+    assert segunda.camada.camada_esperada_id == esperada.pk
+
+
 # --- duas publicações simultâneas (transações reais, R13) ------------------------------------------------------------
 
 ESPERA_DE_TRAVA = '10s'  # teto de espera de trava por conexão de teste: um impasse vira erro, não teste pendurado

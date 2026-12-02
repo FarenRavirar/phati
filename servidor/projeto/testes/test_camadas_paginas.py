@@ -519,8 +519,16 @@ def test_publicacao_preenche_nome_pelo_envio_e_tema_pelo_estudo_segue_corrigivel
 
 def test_publicacao_de_envio_antigo_deixa_nome_e_tema_vazios(cliente_logado, publicador, cenario, envio, estudo):
     html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
-    assert 'name="nome"' in html
-    assert 'value=""' in html  # sem nome do envio, o campo nasce vazio
+
+    def valor_do_campo(nome):
+        """Valor do `<input>` com `name` dado, lido do próprio campo (não de qualquer `value=""` da página)."""
+        tag = re.search(rf'<input\b[^>]*\bname="{nome}"[^>]*>', html)
+        assert tag, f'campo {nome} não encontrado'
+        valor = re.search(r'\bvalue="([^"]*)"', tag.group(0))
+        return valor.group(1) if valor else None
+
+    assert valor_do_campo('nome') == ''  # sem nome do envio, o campo nasce vazio
+    assert valor_do_campo('tema') == ''  # envio antigo não tem estudo, então o tema nasce vazio
     assert 'APP 2026' not in html
 
 

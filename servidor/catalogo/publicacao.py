@@ -6,9 +6,10 @@ camada e versão, atributos, feições, auditoria e, por último, a linha do env
 `caminho_original` da versão (R15).
 
 Trava (R13): `select_for_update` no envio (publicar o mesmo envio duas vezes; e a limpeza de vencidos pula o envio travado),
-no estudo (dois envios da mesma camada, ou a criação de camada nova com o mesmo nome, não calculam o mesmo número), na
-camada esperada (arquivamento ou troca concorrente não passa) e nos nós escolhidos ou lidos (arquivamento concorrente não
-passa). Ordem fixa: envio, estudo, camada esperada, nós por pk, para não haver impasse.
+no estudo (dois envios da mesma camada, ou a criação de camada nova com o mesmo nome, não calculam o mesmo número) e nos nós
+escolhidos ou lidos (arquivamento concorrente não passa). A camada esperada é lida sem trava: `FOR UPDATE` exigiria a política
+de UPDATE, que só o escopo de empresa tem; arquivamento concorrente cai no estado "camada de item arquivado" do checklist da
+spec 014. Ordem fixa: envio, estudo, camada esperada (leitura), nós por pk, para não haver impasse.
 Doc: Django 6.1, `QuerySet.select_for_update()`; PostgreSQL 18, "Explicit Locking" (linha travada até o COMMIT).
 Uma divisão por fazenda é garantida pelo índice único parcial (`camada_divisao_unica_por_fazenda`), que cobre a corrida
 entre estudos diferentes da mesma fazenda que a trava do estudo não serializa.
@@ -190,7 +191,7 @@ def _camada_da_publicacao(estudo, camada_id, nome):
 
 
 def _camada_esperada_da_publicacao(envio, estudo, camada_esperada_id, previa, camada=None):
-    """Camada esperada do envio (R8), travada depois do estudo e antes dos nós.
+    """Camada esperada do envio (R8), lida depois do estudo e antes dos nós, sem trava.
 
     O id efetivo é o informado ou, quando omitido, o `camada_esperada_id` da camada existente; nulo é "não prevista".
     Qualquer id passa pelo mesmo caminho: confere existência, arquivamento, o tema do estudo e a geometria do arquivo;
@@ -200,7 +201,8 @@ def _camada_esperada_da_publicacao(envio, estudo, camada_esperada_id, previa, ca
         camada_esperada_id = camada.camada_esperada_id
     if camada_esperada_id is None:
         return None
-    esperada = CamadaEsperada.objects.select_for_update().filter(pk=camada_esperada_id, empresa_id=envio.empresa_id).first()
+    # Sem trava: FOR UPDATE exigiria a política de UPDATE (só empresa); arquivamento concorrente cai em "camada de item arquivado" (checklist da spec 014).
+    esperada = CamadaEsperada.objects.filter(pk=camada_esperada_id, empresa_id=envio.empresa_id).first()
     if esperada is None:
         raise RecusaPublicacao(['camada esperada não encontrada'])
     if esperada.arquivada_em is not None:
