@@ -102,6 +102,7 @@
     "camada_esperada_desarquivar": "Restaurar camada esperada (/empresa/<id>/tipos-de-estudo/<id>/camadas/<id>/desarquivar) — 014 R2, R10 e telas.md §3",
     "estudo": "Janela do estudo com o checklist das camadas esperadas (/empresa/<id>/fazenda/<id>/estudo/<id>) — 014 R6 e telas.md §5",
     "estudo_novo": "Criar estudo (/empresa/<id>/fazenda/<id>/estudo/novo) — 014 R5, R10 e telas.md §4",
+    "estudo_editar": "Editar o nome do estudo (/empresa/<id>/fazenda/<id>/estudo/<id>/editar) — 014 R5, R10 e telas.md §4",
     "estudo_arquivar": "Arquivar estudo (/empresa/<id>/fazenda/<id>/estudo/<id>/arquivar) — 014 R5, R10 e telas.md §4",
     "estudo_desarquivar": "Restaurar estudo (/empresa/<id>/fazenda/<id>/estudo/<id>/desarquivar) — 014 R5, R10 e telas.md §4"
   },

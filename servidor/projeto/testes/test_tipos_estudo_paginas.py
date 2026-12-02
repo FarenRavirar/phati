@@ -61,7 +61,7 @@ def test_lista_mostra_tipo_ativo_com_contagem_e_o_botao_de_criar(cliente_logado,
     html = _html(cliente_logado, _url('tipos_de_estudo', cenario))
     assert '<h1>Tipos de estudo</h1>' in html
     assert f'href="{_url("tipo_estudo", cenario, tipo)}">Uso do Solo</a>' in html
-    assert 'data-alinhar="direita">1</td>' in html  # uma camada esperada ativa
+    assert 'Camadas esperadas: 1' in html  # uma camada esperada ativa
     assert f'href="{_url("tipo_estudo_novo", cenario)}"' in html
     assert 'Criar tipo de estudo' in html
 
@@ -77,7 +77,8 @@ def test_tipo_arquivado_aparece_com_selo_e_restaurar(cliente_logado, gestor, cen
     html = _html(cliente_logado, _url('tipos_de_estudo', cenario))
     assert 'Arquivados' in html
     assert 'Arquivada' in html
-    assert f'href="{_url("tipo_estudo_desarquivar", cenario, tipo)}">Restaurar</a>' in html
+    assert f'href="{_url("tipo_estudo_desarquivar", cenario, tipo)}"' in html
+    assert 'aria-label="Restaurar o tipo Uso do Solo">Restaurar</a>' in html
     assert 'Uso do Solo' in html
 
 
@@ -86,8 +87,8 @@ def test_detalhe_mostra_as_camadas_esperadas_na_ordem(cliente_logado, gestor, ce
     estudos.criar_camada_esperada(gestor.pessoa, tipo, 'APP', 'Área de Preservação', ['poligono'], 'obrigatoria', 1, 2)
     html = _html(cliente_logado, _url('tipo_estudo', cenario, tipo))
     assert '<h1>Uso do Solo</h1>' in html
-    assert html.index('>APP<') < html.index('>TALH<')
-    assert 'Área de Preservação' in html
+    assert html.index('Área de Preservação') < html.index('Talhonamento')
+    assert 'APP ·' in html and 'TALH ·' in html
     assert 'Talhonamento' in html
     assert 'Nova camada esperada' in html
 
@@ -111,13 +112,15 @@ def test_detalhe_de_tipo_arquivado_mostra_camadas_em_leitura_sem_botoes_de_edica
 def test_tipo_ativo_mostra_restaurar_das_camadas_arquivadas(cliente_logado, gestor, cenario, tipo, esperada):
     estudos.arquivar_camada_esperada(gestor.pessoa, esperada)
     html = _html(cliente_logado, _url('tipo_estudo', cenario, tipo))
-    assert f'href="{_url("camada_esperada_desarquivar", cenario, tipo, esperada)}">Restaurar</a>' in html
+    assert f'href="{_url("camada_esperada_desarquivar", cenario, tipo, esperada)}"' in html
+    assert 'aria-label="Restaurar: APP · Área de Preservação">Restaurar</a>' in html
 
 
 def test_lista_acao_da_linha_abre_o_detalhe_em_vez_de_editar(cliente_logado, gestor, cenario, tipo):
     html = _html(cliente_logado, _url('tipos_de_estudo', cenario))
-    assert f'href="{_url("tipo_estudo", cenario, tipo)}">Abrir</a>' in html
-    assert f'href="{_url("tipo_estudo_editar", cenario, tipo)}">Editar</a>' not in html
+    assert f'href="{_url("tipo_estudo", cenario, tipo)}"' in html
+    assert 'aria-label="Abrir o tipo Uso do Solo">Abrir</a>' in html
+    assert f'href="{_url("tipo_estudo_editar", cenario, tipo)}"' not in html
 
 
 # --- criar, editar, arquivar e restaurar o tipo ---
@@ -139,7 +142,7 @@ def test_criar_e_editar_tipo_redirecionam_para_o_detalhe(cliente_logado, gestor,
     resposta = cliente_logado.post(_url('tipo_estudo_novo', cenario), {'nome': 'Topografia', 'descricao': 'Relevo'})
     novo = Tema.objects.get(empresa=cenario.x, nome='Topografia')
     assert resposta.status_code == 302
-    assert resposta['Location'] == _url('tipo_estudo', cenario, novo)
+    assert resposta['Location'] == _url('tipo_estudo', cenario, novo) + '?feito=tipo_estudo_criado'
     resposta = cliente_logado.post(_url('tipo_estudo_editar', cenario, novo), {'nome': 'Topografia Nova', 'descricao': 'Relevo'})
     novo.refresh_from_db()
     assert resposta.status_code == 302
@@ -200,7 +203,7 @@ def test_criar_e_editar_camada_esperada_redirecionam_para_o_tipo(cliente_logado,
     resposta = cliente_logado.post(_url('camada_esperada_nova', cenario, tipo), campos)
     nova = CamadaEsperada.objects.get(tema=tipo, sigla='TALH')
     assert resposta.status_code == 302
-    assert resposta['Location'] == _url('tipo_estudo', cenario, tipo)
+    assert resposta['Location'] == _url('tipo_estudo', cenario, tipo) + '?feito=camada_esperada_criada'
     assert nova.geometrias == ['poligono', 'raster']
     resposta = cliente_logado.post(_url('camada_esperada_editar', cenario, tipo, nova), {**campos, 'sigla': 'TALH2'})
     nova.refresh_from_db()
@@ -379,3 +382,36 @@ def test_sem_gerenciar_tipo_estudo_sob_o_papel_app_a_url_direta_e_404(
         _url('camada_esperada_nova', cenario, tipo_existente),
     ):
         assert cliente_logado.get(url).status_code == 404, url
+
+
+# --- 014 (lacunas de front): avisos de sucesso e rótulos acessíveis ---
+
+
+def test_criar_e_editar_tipo_mostram_o_aviso_de_sucesso(cliente_logado, gestor, cenario):
+    criado = cliente_logado.post(_url('tipo_estudo_novo', cenario), {'nome': 'Topografia', 'descricao': ''})
+    assert 'Tipo de estudo criado.' in cliente_logado.get(criado['Location']).content.decode()
+    tipo = Tema.objects.get(empresa=cenario.x, nome='Topografia')
+    alterado = cliente_logado.post(_url('tipo_estudo_editar', cenario, tipo), {'nome': 'Topografia Nova', 'descricao': ''})
+    assert 'Tipo de estudo alterado.' in cliente_logado.get(alterado['Location']).content.decode()
+    # Arquivar e restaurar seguem sem aviso, como o território: a tela equivalente não mostra confirmação de sucesso.
+    arquivado = cliente_logado.post(_url('tipo_estudo_arquivar', cenario, tipo))
+    assert 'Tipo de estudo arquivado.' not in cliente_logado.get(arquivado['Location']).content.decode()
+
+
+def test_criar_e_editar_camada_esperada_mostram_o_aviso_de_sucesso(cliente_logado, gestor, cenario, tipo):
+    campos = {'sigla': 'TALH', 'nome': 'Talhonamento', 'descricao': '', 'geometrias': ['poligono'],
+              'obrigatoriedade': 'opcional', 'ordem_cadastro': '2', 'ordem_desenho': '2'}
+    criada = cliente_logado.post(_url('camada_esperada_nova', cenario, tipo), campos)
+    assert 'Camada esperada criada.' in cliente_logado.get(criada['Location']).content.decode()
+    nova = CamadaEsperada.objects.get(tema=tipo, sigla='TALH')
+    alterada = cliente_logado.post(_url('camada_esperada_editar', cenario, tipo, nova), {**campos, 'sigla': 'TALH2'})
+    assert 'Camada esperada alterada.' in cliente_logado.get(alterada['Location']).content.decode()
+
+
+def test_links_repetidos_da_lista_e_do_detalhe_levam_o_nome_do_item(cliente_logado, gestor, cenario, tipo, esperada):
+    lista = cliente_logado.get(_url('tipos_de_estudo', cenario)).content.decode()
+    assert 'aria-label="Abrir o tipo Uso do Solo"' in lista
+    assert 'aria-label="Arquivar o tipo Uso do Solo"' in lista
+    detalhe = cliente_logado.get(_url('tipo_estudo', cenario, tipo)).content.decode()
+    assert 'aria-label="Editar: APP · Área de Preservação"' in detalhe
+    assert 'aria-label="Arquivar: APP · Área de Preservação"' in detalhe

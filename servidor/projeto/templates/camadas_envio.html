@@ -4,6 +4,14 @@
 {% block conteudo %}
 <noscript>{% include "componentes/aviso.html" with tipo="aviso" texto="Esta tela precisa de JavaScript para enviar e publicar camadas. Ative o JavaScript e recarregue a página." only %}</noscript>
 {% include "componentes/cabecalho_pagina.html" with titulo="Enviar camada" subtitulo="O arquivo fica em análise. Nada é publicado antes da sua confirmação." %}
+{% if estudo_contexto %}
+<section class="ag-painel"><div class="ag-painel-corpo">
+<p class="ag-rotulo">Enviando para o estudo</p>
+<p>{{ estudo_contexto }}</p>
+{% if camada_contexto %}<p class="ag-celula-sub">Camada esperada: {{ camada_contexto }}</p>{% endif %}
+{% if geometrias_contexto %}<p class="ag-celula-sub">Geometrias aceitas: {{ geometrias_contexto }}</p>{% endif %}
+</div></section>
+{% endif %}
 <section class="camadas-etapa" data-camadas="envio" data-api-criar="{{ urls.api_criar }}" data-url-previa="{{ urls.previa }}" data-aceita="{{ aceita }}" data-limite-bytes="{{ limite_bytes }}" data-estudo="{{ estudo_id }}" data-camada-esperada="{{ camada_esperada_id }}" aria-labelledby="titulo-envio">
 <div class="camadas-etapas">{% include "componentes/etapas.html" with etapas=etapas atual=atual only %}</div>
 <form id="formulario-envio" method="post" enctype="multipart/form-data" novalidate>
@@ -20,7 +28,7 @@
 {% include "componentes/botao.html" with variante="fantasma" tamanho="sm" icone="trash-2" so_icone=True rotulo="Remover arquivo" id="remover-arquivo" only %}
 </div>
 {% include "componentes/aviso.html" with tipo="erro" texto="" id="aviso-envio" oculto=True only %}
-<div class="ag-painel-acoes ag-acoes-corpo">{% include "componentes/botao.html" with variante="secundario" texto="Cancelar" href=urls.fazenda only %} {% include "componentes/botao.html" with texto="Ler arquivo" tipo="submit" icone_fim="arrow-right" desabilitado=True id="enviar" only %}</div>
+<div class="ag-painel-acoes ag-acoes-corpo">{% include "componentes/botao.html" with variante="secundario" texto="Cancelar" href=cancelar only %} {% include "componentes/botao.html" with texto="Ler arquivo" tipo="submit" icone_fim="arrow-right" desabilitado=True id="enviar" only %}</div>
 </form>
 </section>
 {% endblock %}

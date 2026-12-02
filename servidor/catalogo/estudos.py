@@ -321,6 +321,31 @@ def criar_estudo(pessoa, fazenda, tipo, nome):
     return estudo
 
 
+def alterar_estudo(pessoa, estudo, nome):
+    """Edita o nome do estudo (R5): o tipo não muda. Trava a linha, recusa estudo arquivado e nome repetido entre os ativos."""
+    nome = _texto(nome, ROTULO_NOME, TAMANHO_NOME, 'nome_invalido')
+    with com_permissao(pessoa, 'criar_estudo'):
+        if not pode(pessoa, 'criar_estudo', _fazenda_de(estudo)):
+            raise PermissionDenied
+        antigo = estudo.nome
+        try:
+            with transaction.atomic():
+                estudo = Estudo.objects.select_for_update().get(pk=estudo.pk)
+                if estudo.arquivada_em is not None:
+                    raise ValidationError('Estudo arquivado: restaure o estudo antes de alterá-lo.', code='estudo_arquivado')
+                if Estudo.objects.filter(fazenda_id=estudo.fazenda_id, arquivada_em__isnull=True, nome__iexact=nome).exclude(pk=estudo.pk).exists():
+                    raise ValidationError(_RESTRICOES['catalogo_estudo_nome_ativo_unico'][1], code='nome_duplicado')
+                antigo = estudo.nome
+                estudo.nome = nome
+                estudo.save(update_fields=['nome'])
+        except IntegrityError as erro:
+            estudo.nome = antigo
+            _traduzir(erro)
+        auditar('estudo_alterado', pessoa, estudo, estudo.empresa_id,
+                {'estudo_id': estudo.pk, 'fazenda_id': estudo.fazenda_id, 'nome': estudo.nome, 'nome_antigo': antigo})
+    return estudo
+
+
 def arquivar_estudo(pessoa, estudo):
     with com_permissao(pessoa, 'criar_estudo'):
         if not pode(pessoa, 'criar_estudo', _fazenda_de(estudo)):

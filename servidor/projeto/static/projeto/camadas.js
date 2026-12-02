@@ -76,6 +76,75 @@ function preencherCamadasEsperadas(documento, porEstudo, estudoId, selecionada) 
   seletor.value = opcoes.some((opcao) => opcao.valor === desejado) ? desejado : '';
 }
 
+// Camadas existentes de um estudo (L4): o servidor manda só as que a pessoa alcança (`catalogo.alcance`).
+function camadasDoEstudo(porEstudo, estudoId) {
+  const dados = porEstudo?.[String(estudoId)] || {};
+  return dados.camadas_do_estudo || [];
+}
+
+// Camada existente ligada a uma camada esperada, ou null. É a que a linha "Publicada" deve pré-selecionar.
+function camadaDaEsperada(porEstudo, estudoId, camadaEsperadaId) {
+  if (camadaEsperadaId === null || camadaEsperadaId === undefined || camadaEsperadaId === '') return null;
+  return camadasDoEstudo(porEstudo, estudoId)
+    .find((camada) => String(camada.camada_esperada) === String(camadaEsperadaId)) || null;
+}
+
+// Camada existente pelo valor do select "Camada", ou null para "Nova camada" (valor vazio).
+function camadaPorId(porEstudo, estudoId, camadaId) {
+  if (camadaId === null || camadaId === undefined || camadaId === '') return null;
+  return camadasDoEstudo(porEstudo, estudoId)
+    .find((camada) => String(camada.valor) === String(camadaId)) || null;
+}
+
+// Nome que a pessoa digitou para "Nova camada" (ou o `nome_camada` do envio, quando o servidor pré-seleciona a camada
+// existente e sobrescreve o campo). Guardado por documento para não virar nome da camada existente nem sumir.
+const nomeDaPessoaPorDocumento = new WeakMap();
+
+function guardarNomeDaPessoa(documento, nome) {
+  nomeDaPessoaPorDocumento.set(documento, String(nome ?? ''));
+}
+
+function nomeDaPessoa(documento) {
+  return nomeDaPessoaPorDocumento.get(documento) ?? '';
+}
+
+// Nome inicial da pessoa: o `nome_camada` do envio, que o servidor guarda no `data-` porque o campo pode nascer com o
+// nome da camada existente; sem o `data-`, vale o que já está no campo.
+function iniciarNomeDaPessoa(documento, secao) {
+  const campoNome = documento.getElementById('campo_nome');
+  const doEnvio = secao?.dataset?.nomeCamada;
+  guardarNomeDaPessoa(documento, doEnvio === undefined ? (campoNome ? campoNome.value : '') : doEnvio);
+}
+
+// Troca as opções de "Camada" ao mudar o estudo ou a camada esperada (L4): só as camadas do estudo escolhido, mais
+// "Nova camada". Sem `selecionada`, a camada ligada à camada esperada vem escolhida; sem ligação, fica "Nova camada".
+function preencherCamadasDoEstudo(documento, porEstudo, estudoId, selecionada, camadaEsperadaId) {
+  const seletor = documento.getElementById('campo_camada_id');
+  if (!seletor) return;
+  const camadas = camadasDoEstudo(porEstudo, estudoId);
+  const opcoes = [{ valor: '', rotulo: 'Nova camada' }, ...camadas.map((camada) => ({ valor: String(camada.valor), rotulo: camada.rotulo }))];
+  seletor.replaceChildren(...opcoes.map(({ valor, rotulo }) => {
+    const opcao = documento.createElement('option');
+    opcao.value = valor;
+    opcao.textContent = rotulo;
+    return opcao;
+  }));
+  const casada = camadaDaEsperada(porEstudo, estudoId, camadaEsperadaId);
+  const desejado = selecionada === null || selecionada === undefined || selecionada === ''
+    ? (casada ? String(casada.valor) : '')
+    : String(selecionada);
+  seletor.value = opcoes.some((opcao) => opcao.valor === desejado) ? desejado : '';
+}
+
+// Nome da camada coerente com a escolha (L4): com camada existente, o nome dela; com "Nova camada" (ou camada esperada
+// sem camada), devolve o nome da pessoa, nunca o da camada antiga. Não apaga o que ela digitou à mão em "Nova camada".
+function preencherNomeDaCamada(documento, porEstudo, estudoId, camadaId) {
+  const campoNome = documento.getElementById('campo_nome');
+  if (!campoNome) return;
+  const camada = camadaPorId(porEstudo, estudoId, camadaId);
+  campoNome.value = camada ? camada.rotulo : nomeDaPessoa(documento);
+}
+
 // O tema acompanha o estudo escolhido (R7): o mesmo JSON das camadas esperadas traz o tema de cada estudo.
 function preencherTemaDoEstudo(documento, porEstudo, estudoId) {
   const seletor = documento.getElementById('campo_tema');
@@ -407,17 +476,27 @@ function esconderAvisosDePublicacao(documento) {
 }
 
 // Tela final (telas.md §5): sai o formulário e as etapas da publicação, entra "Camada publicada" com o nome por textContent.
-function mostrarFinal(documento, nome) {
+// L6: "Voltar ao estudo" aponta para o estudo escolhido no select, não só para o do envio.
+function mostrarFinal(documento, nome, urlEstudo) {
   documento.getElementById('publicacao-passos').hidden = true;
   documento.getElementById('formulario-publicacao').hidden = true;
   documento.getElementById('final-nome').textContent = nome;
+  const voltar = documento.getElementById('final-estudo');
+  if (voltar) {
+    if (urlEstudo) {
+      voltar.href = urlEstudo;
+      voltar.hidden = false;
+    } else {
+      voltar.hidden = true;
+    }
+  }
   documento.getElementById('publicacao-final').hidden = false;
 }
 
 // 201 vai para a tela final; qualquer outro status é o erro da tentativa.
-function resultadoDaPublicacao(documento, status, corpo, nome) {
+function resultadoDaPublicacao(documento, status, corpo, nome, urlEstudo) {
   esconderAvisosDePublicacao(documento);
-  if (status === 201) return mostrarFinal(documento, nome);
+  if (status === 201) return mostrarFinal(documento, nome, urlEstudo);
   return mostrarAviso(documento, 'publicacao-erro', mensagemDoErro(status, corpo));
 }
 
@@ -489,15 +568,38 @@ async function iniciarConfirmacao(documento, secao) {
   marcarOcultos(documento, previa.colunas);
   preencherDivisao(documento, previa.colunas);
   montarRevisao(documento, previa);
-  // Estudo escolhido e camada esperada (R7): a lista segue o estudo; a seleção inicial vem do servidor.
+  // Estudo escolhido, camada esperada e camada existente (R7/L4): as listas seguem o estudo; a seleção inicial vem do servidor.
   const porEstudo = camadasPorEstudo(secao);
   const seletorEstudo = documento.getElementById('campo_estudo_id');
   const seletorCamada = documento.getElementById('campo_camada_esperada');
+  const seletorCamadaId = documento.getElementById('campo_camada_id');
+  const campoNome = documento.getElementById('campo_nome');
+  iniciarNomeDaPessoa(documento, secao);
   preencherCamadasEsperadas(documento, porEstudo, seletorEstudo.value, seletorCamada.value);
   preencherTemaDoEstudo(documento, porEstudo, seletorEstudo.value);
+  preencherCamadasDoEstudo(documento, porEstudo, seletorEstudo.value, seletorCamadaId?.value, seletorCamada.value);
+  preencherNomeDaCamada(documento, porEstudo, seletorEstudo.value, seletorCamadaId?.value);
+  // Só o texto digitado em "Nova camada" é o nome da pessoa: com camada existente escolhida, o campo é o nome dela.
+  campoNome?.addEventListener('input', () => {
+    if (!seletorCamadaId || seletorCamadaId.value === '') guardarNomeDaPessoa(documento, campoNome.value);
+  });
   seletorEstudo.addEventListener('change', () => {
     preencherCamadasEsperadas(documento, porEstudo, seletorEstudo.value, '');
     preencherTemaDoEstudo(documento, porEstudo, seletorEstudo.value);
+    preencherCamadasDoEstudo(documento, porEstudo, seletorEstudo.value, '', '');
+    preencherNomeDaCamada(documento, porEstudo, seletorEstudo.value, seletorCamadaId?.value);
+  });
+  seletorCamada.addEventListener('change', () => {
+    preencherCamadasDoEstudo(documento, porEstudo, seletorEstudo.value, '', seletorCamada.value);
+    preencherNomeDaCamada(documento, porEstudo, seletorEstudo.value, seletorCamadaId?.value);
+  });
+  seletorCamadaId?.addEventListener('change', () => {
+    const camada = camadaPorId(porEstudo, seletorEstudo.value, seletorCamadaId.value);
+    if (camada && camada.camada_esperada !== null && camada.camada_esperada !== undefined) {
+      const opcao = [...(seletorCamada.options || [])].find((item) => String(item.value) === String(camada.camada_esperada));
+      if (opcao) seletorCamada.value = String(camada.camada_esperada);
+    }
+    preencherNomeDaCamada(documento, porEstudo, seletorEstudo.value, seletorCamadaId.value);
   });
   const formulario = documento.getElementById('formulario-publicacao');
   formulario.hidden = false;
@@ -514,7 +616,7 @@ async function iniciarConfirmacao(documento, secao) {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': tokenCsrf(formulario) },
         body: JSON.stringify(montarPublicacao({ ...campos, escolhas: lerEscolhasDeNo(documento) }, previa)),
       });
-      resultadoDaPublicacao(documento, status, corpo, campos.nome);
+      resultadoDaPublicacao(documento, status, corpo, campos.nome, (porEstudo[String(seletorEstudo.value)] || {}).url);
     } catch {
       mostrarAviso(documento, 'publicacao-erro', 'Sem conexão com o servidor. A publicação pode não ter sido feita; confira antes de tentar de novo.');
     }
@@ -537,5 +639,6 @@ function iniciar(documento) {
 
 if (typeof document !== 'undefined') iniciar(document);
 if (typeof module !== 'undefined') {
-  module.exports = { iniciarEnvio, rotuloDoServidor, mensagemDoErro, urlDoEnvio, montarPublicacao, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha, resultadoDaPublicacao, esconderAvisosDePublicacao, montarItemDeRevisao, montarNos, opcoesDeNo, rotuloDaRevisao, pendenciasDeEscolha, avisoDeBloqueio, LIMITE_DE_ITENS_DE_REVISAO, erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna, camadasPorEstudo, preencherCamadasEsperadas, preencherTemaDoEstudo, iniciarConfirmacao };
+  module.exports = { iniciarEnvio, rotuloDoServidor, mensagemDoErro, urlDoEnvio, montarPublicacao, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha, resultadoDaPublicacao, esconderAvisosDePublicacao, montarItemDeRevisao, montarNos, opcoesDeNo, rotuloDaRevisao, pendenciasDeEscolha, avisoDeBloqueio, LIMITE_DE_ITENS_DE_REVISAO, erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna, camadasPorEstudo, preencherCamadasEsperadas, preencherTemaDoEstudo, camadasDoEstudo, camadaDaEsperada,
+  preencherCamadasDoEstudo, preencherNomeDaCamada, camadaPorId, guardarNomeDaPessoa, nomeDaPessoa, iniciarNomeDaPessoa, iniciarConfirmacao };
 }

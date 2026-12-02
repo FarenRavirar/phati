@@ -8,7 +8,8 @@ const {
   mensagemDoErro, urlDoEnvio, montarPublicacao, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha,
   resultadoDaPublicacao, montarNos, opcoesDeNo, rotuloDaRevisao, LIMITE_DE_ITENS_DE_REVISAO, montarItemDeRevisao, pendenciasDeEscolha, avisoDeBloqueio,
   erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna, rotuloDoServidor, iniciarEnvio,
-  camadasPorEstudo, preencherCamadasEsperadas, preencherTemaDoEstudo, iniciarConfirmacao,
+  camadasPorEstudo, preencherCamadasEsperadas, preencherTemaDoEstudo, camadasDoEstudo, camadaDaEsperada,
+  preencherCamadasDoEstudo, preencherNomeDaCamada, guardarNomeDaPessoa, nomeDaPessoa, iniciarConfirmacao,
 } = require('./camadas.js');
 
 const PROJETO = path.join(__dirname, '..', '..');
@@ -101,6 +102,82 @@ test('preencherCamadasEsperadas põe "Não prevista" primeiro, troca pelo estudo
   preencherCamadasEsperadas(documento, porEstudo, '8', '3'); // estudo trocado: a camada antiga não pertence a ele
   assert.deepEqual(documento.seletor.children.map((opcao) => opcao.value), ['']);
   assert.equal(documento.seletor.value, '');
+});
+
+// Camada existente por camada esperada (L4): o select "Camada" só lista as do estudo escolhido.
+function documentoComCamadas() {
+  const criarSeletor = (id) => ({ id, value: '', children: [], replaceChildren(...filhos) { this.children = filhos; } });
+  const seletorCamada = criarSeletor('campo_camada_id');
+  const seletorNome = { value: 'Nome digitado' };
+  return {
+    seletorCamada, seletorNome,
+    getElementById: (id) => ({ campo_camada_id: seletorCamada, campo_nome: seletorNome }[id] || null),
+    createElement: (tag) => ({ tagName: tag, value: '', textContent: '' }),
+  };
+}
+
+const POR_ESTUDO_COM_CAMADAS = {
+  7: { tema: 'Uso do Solo', camadas: [], camadas_do_estudo: [
+    { valor: 'publico-1', rotulo: 'APP 2025', camada_esperada: 3 },
+    { valor: 'publico-2', rotulo: 'APP 2026', camada_esperada: 4 },
+  ] },
+  8: { tema: 'Topografia', camadas: [], camadas_do_estudo: [] },
+};
+
+test('camadasDoEstudo e camadaDaEsperada leem só as camadas do estudo escolhido', () => {
+  assert.equal(camadasDoEstudo(POR_ESTUDO_COM_CAMADAS, '7').length, 2);
+  assert.equal(camadasDoEstudo(POR_ESTUDO_COM_CAMADAS, '8').length, 0);
+  assert.equal(camadaDaEsperada(POR_ESTUDO_COM_CAMADAS, '7', 4).rotulo, 'APP 2026');
+  assert.equal(camadaDaEsperada(POR_ESTUDO_COM_CAMADAS, '7', 99), null);
+  assert.equal(camadaDaEsperada(POR_ESTUDO_COM_CAMADAS, '8', 3), null);
+});
+
+test('preencherCamadasDoEstudo lista o estudo escolhido e seleciona a camada ligada à esperada', () => {
+  const documento = documentoComCamadas();
+  preencherCamadasDoEstudo(documento, POR_ESTUDO_COM_CAMADAS, '7', '', 4);
+  assert.deepEqual(documento.seletorCamada.children.map((opcao) => [opcao.value, opcao.textContent]), [
+    ['', 'Nova camada'], ['publico-1', 'APP 2025'], ['publico-2', 'APP 2026'],
+  ]);
+  assert.equal(documento.seletorCamada.value, 'publico-2');  // a camada da camada esperada 4
+  preencherCamadasDoEstudo(documento, POR_ESTUDO_COM_CAMADAS, '8', '', 4);
+  assert.deepEqual(documento.seletorCamada.children.map((opcao) => opcao.value), ['']);
+  assert.equal(documento.seletorCamada.value, '');
+});
+
+test('preencherNomeDaCamada usa o nome da camada existente e devolve o nome da pessoa em Nova camada', () => {
+  const documento = documentoComCamadas();
+  guardarNomeDaPessoa(documento, 'Nome da pessoa');
+  preencherNomeDaCamada(documento, POR_ESTUDO_COM_CAMADAS, '7', 'publico-2');
+  assert.equal(documento.seletorNome.value, 'APP 2026');
+  preencherNomeDaCamada(documento, POR_ESTUDO_COM_CAMADAS, '7', '');  // sem camada: volta o nome da pessoa
+  assert.equal(documento.seletorNome.value, 'Nome da pessoa');
+  assert.equal(nomeDaPessoa(documento), 'Nome da pessoa');
+});
+
+test('mostrarFinal aponta "Voltar ao estudo" para o estudo escolhido e esconde sem URL', () => {
+  const link = { hidden: true, href: '/inicial' };
+  const elementos = {
+    'publicacao-passos': { hidden: false }, 'formulario-publicacao': { hidden: false },
+    'final-nome': { textContent: '' }, 'publicacao-final': { hidden: true }, 'final-estudo': link,
+  };
+  const documento = { getElementById: (id) => elementos[id] };
+  mostrarFinal(documento, 'APP', '/empresa/1/fazenda/2/estudo/9');
+  assert.equal(link.href, '/empresa/1/fazenda/2/estudo/9');
+  assert.equal(link.hidden, false);
+  mostrarFinal(documento, 'APP', '');
+  assert.equal(link.hidden, true);
+});
+
+test('resultadoDaPublicacao repassa a URL do estudo escolhido para a tela final', () => {
+  const link = { hidden: true, href: '' };
+  const elementos = {
+    'publicacao-erro': { hidden: true, querySelector: () => ({ textContent: '' }) },
+    'publicacao-passos': { hidden: false }, 'formulario-publicacao': { hidden: false },
+    'final-nome': { textContent: '' }, 'publicacao-final': { hidden: true }, 'final-estudo': link,
+  };
+  resultadoDaPublicacao({ getElementById: (id) => elementos[id] }, 201, {}, 'APP', '/estudo/9');
+  assert.equal(link.href, '/estudo/9');
+  assert.equal(elementos['publicacao-final'].hidden, false);
 });
 
 test('preencherTemaDoEstudo troca o tema pelo do estudo escolhido e limpa quando não há estudo', () => {
@@ -569,4 +646,118 @@ test('falha de rede durante o POST libera o envio: aviso, arquivo e botão volta
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+// --- V4 (spec 014): o nome da pessoa volta quando a escolha deixa de ser uma camada existente ---
+
+// Molde mínimo da confirmação: os ids que `iniciarConfirmacao` usa, com `options` no select, como o DOM real.
+function elementoFalso(extra = {}) {
+  const elemento = {
+    hidden: false, disabled: false, value: '', checked: false, textContent: '',
+    dataset: {}, children: [], listeners: {},
+    addEventListener(evento, funcao) { this.listeners[evento] = funcao; },
+    append(...filhos) { this.children.push(...filhos); },
+    replaceChildren(...filhos) { this.children = filhos; },
+    querySelector: () => null, setAttribute() {}, removeAttribute() {},
+    ...extra,
+  };
+  Object.defineProperty(elemento, 'options', { get() { return this.children; } });
+  return elemento;
+}
+
+const POR_ESTUDO_V4 = {
+  7: { tema: 'Uso do Solo', camadas: [
+    { valor: '3', rotulo: 'POL · Polígono' },
+    { valor: '4', rotulo: 'OUT · Outra' },
+    { valor: '5', rotulo: 'SEM · Sem camada' },
+  ], camadas_do_estudo: [
+    { valor: 'publico-1', rotulo: 'APP 2025', camada_esperada: 3 },
+    { valor: 'publico-2', rotulo: 'APP 2026', camada_esperada: 4 },
+  ] },
+  8: { tema: 'Topografia', camadas: [], camadas_do_estudo: [] },
+};
+
+function cenarioDaConfirmacao({ estudoId = '7', camadaEsperada = '3', camadaId = 'publico-1', nome = 'APP 2025', nomeEnvio = 'Nome do envio' } = {}) {
+  const elementos = {
+    'publicacao-carregando': elementoFalso(), 'campo-ocultos': elementoFalso(), 'campo_coluna_no': elementoFalso(),
+    'revisao-nos': elementoFalso(), 'revisao-bloco': elementoFalso({ hidden: true }), 'revisao-aviso': elementoFalso({ hidden: true }),
+    'campo_estudo_id': elementoFalso({ value: estudoId }), 'campo_camada_esperada': elementoFalso({ value: camadaEsperada }),
+    'campo_camada_id': elementoFalso({ value: camadaId }), 'campo_nome': elementoFalso({ value: nome }),
+    'campo_tema': elementoFalso(), 'formulario-publicacao': elementoFalso({ hidden: true }), 'publicar': elementoFalso(),
+    'publicacao-erro': elementoFalso({ hidden: true, querySelector: () => ({ textContent: '' }) }),
+    'publicacao-passos': elementoFalso(), 'final-nome': elementoFalso(), 'publicacao-final': elementoFalso({ hidden: true }),
+    'campo_sistema_confirmado': elementoFalso(),
+  };
+  return {
+    elementos,
+    documento: { getElementById: (id) => elementos[id] || null, createElement: () => elementoFalso(), querySelectorAll: () => [] },
+    secao: { dataset: { apiPrevia: '/previa', camadasPorEstudo: JSON.stringify(POR_ESTUDO_V4), nomeCamada: nomeEnvio } },
+  };
+}
+
+async function abrirCenarioDaConfirmacao(opcoes) {
+  const cenario = cenarioDaConfirmacao(opcoes);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ status: 200, json: async () => ({ colunas: [] }) });
+  try {
+    await iniciarConfirmacao(cenario.documento, cenario.secao);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  return cenario;
+}
+
+function trocarEscolha(elemento, valor) {
+  elemento.value = valor;
+  elemento.listeners.change();
+}
+
+function digitarNome(elemento, valor) {
+  elemento.value = valor;
+  elemento.listeners.input();
+}
+
+test('V4: com camada existente o nome é o dela, e Nova camada devolve o nome do envio', async () => {
+  const { elementos } = await abrirCenarioDaConfirmacao({ nome: 'APP 2025', nomeEnvio: 'Nome do envio' });
+  assert.equal(elementos.campo_nome.value, 'APP 2025');
+  trocarEscolha(elementos.campo_camada_id, '');
+  assert.equal(elementos.campo_nome.value, 'Nome do envio');
+});
+
+test('V4: Não prevista devolve o nome da pessoa, sem deixar o nome da camada antiga', async () => {
+  const { elementos } = await abrirCenarioDaConfirmacao({ nome: 'APP 2025', nomeEnvio: 'Nome do envio' });
+  trocarEscolha(elementos.campo_camada_esperada, '');
+  assert.equal(elementos.campo_nome.value, 'Nome do envio');
+});
+
+test('V4: outra camada esperada sem camada devolve o nome da pessoa', async () => {
+  const { elementos } = await abrirCenarioDaConfirmacao({ nome: 'APP 2025', nomeEnvio: 'Nome do envio' });
+  trocarEscolha(elementos.campo_camada_esperada, '5');
+  assert.equal(elementos.campo_nome.value, 'Nome do envio');
+});
+
+test('V4: trocar o estudo devolve o nome da pessoa, sem manter o nome da camada do estudo antigo', async () => {
+  const { elementos } = await abrirCenarioDaConfirmacao({ nome: 'APP 2025', nomeEnvio: 'Nome do envio' });
+  trocarEscolha(elementos.campo_estudo_id, '8');
+  assert.equal(elementos.campo_nome.value, 'Nome do envio');
+  assert.equal(elementos.campo_camada_id.value, '');
+});
+
+test('V4: escolher outra camada existente preenche o nome dela e voltar a Nova camada devolve o nome da pessoa', async () => {
+  const { elementos } = await abrirCenarioDaConfirmacao({ nome: 'APP 2025', nomeEnvio: 'Nome do envio' });
+  trocarEscolha(elementos.campo_camada_id, 'publico-2');
+  assert.equal(elementos.campo_nome.value, 'APP 2026');
+  trocarEscolha(elementos.campo_camada_id, '');
+  assert.equal(elementos.campo_nome.value, 'Nome do envio');
+});
+
+test('V4: texto digitado com Nova camada é guardado e devolvido, inclusive ao trocar o estudo', async () => {
+  const { elementos } = await abrirCenarioDaConfirmacao({ camadaEsperada: '', camadaId: '', nome: 'Nome do envio', nomeEnvio: 'Nome do envio' });
+  digitarNome(elementos.campo_nome, 'Nome manual');
+  trocarEscolha(elementos.campo_camada_id, 'publico-1');
+  assert.equal(elementos.campo_nome.value, 'APP 2025');
+  trocarEscolha(elementos.campo_camada_id, '');
+  assert.equal(elementos.campo_nome.value, 'Nome manual');
+  trocarEscolha(elementos.campo_estudo_id, '8');
+  assert.equal(elementos.campo_nome.value, 'Nome manual');
 });

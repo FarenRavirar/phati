@@ -2,15 +2,15 @@
 {% block titulo %}Tipos de estudo{% endblock %}
 {% block conteudo %}
 {% include "componentes/cabecalho_pagina.html" with titulo="Tipos de estudo" subtitulo=empresa.nome acoes_template="componentes/acoes_tipos_estudo.html" destino_criar=destino_criar only %}
+{% if aviso %}{% include "componentes/aviso.html" with tipo="sucesso" texto=aviso only %}{% endif %}
 <section class="ag-painel" data-sem-margem="">
 {% if linhas %}
-<div class="ag-tabela-wrap"><table class="ag-tabela">
+<div class="ag-tabela-wrap"><table class="ag-tabela ag-tabela-arquivadas">
 <caption class="so-leitor">Tipos de estudo</caption>
-<thead><tr><th scope="col">Tipo de estudo</th><th scope="col" data-alinhar="direita">Camadas esperadas</th><th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
+<thead><tr><th scope="col">Tipo de estudo</th><th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
 <tbody>{% for linha in linhas %}<tr>
-<td><div class="ag-celula-principal"><a href="{{ linha.consulta }}">{{ linha.nome }}</a></div></td>
-<td data-alinhar="direita">{{ linha.total }}</td>
-<td class="ag-celula-acoes"><a href="{{ linha.consulta }}">Abrir</a> · <a href="{{ linha.arquivar }}">Arquivar</a></td>
+<td><div class="ag-celula-principal"><a href="{{ linha.consulta }}">{{ linha.nome }}</a></div><div class="ag-celula-sub">Camadas esperadas: {{ linha.total }}</div></td>
+<td class="ag-celula-acoes"><a href="{{ linha.consulta }}" aria-label="Abrir o tipo {{ linha.nome }}">Abrir</a> · <a href="{{ linha.arquivar }}" aria-label="Arquivar o tipo {{ linha.nome }}">Arquivar</a></td>
 </tr>{% endfor %}</tbody></table></div>
 {% else %}
 {% include "componentes/vazio.html" with icone="folder" titulo="Nenhum tipo de estudo" texto="Crie o primeiro tipo para organizar as camadas do acervo." only %}
@@ -20,13 +20,13 @@
 <section class="ag-painel" aria-labelledby="tipos-arquivados">
 <header class="ag-painel-topo"><div><h2 id="tipos-arquivados">Arquivados</h2></div></header>
 <div class="ag-painel-corpo">
-<div class="ag-tabela-wrap"><table class="ag-tabela">
+<div class="ag-tabela-wrap"><table class="ag-tabela ag-tabela-arquivadas">
 <caption class="so-leitor">Tipos de estudo arquivados</caption>
 <thead><tr><th scope="col">Tipo de estudo</th><th scope="col">Situação</th><th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
 <tbody>{% for linha in linhas_arquivadas %}<tr>
-<td><div class="ag-celula-principal">{{ linha.nome }}</div></td>
+<td><div class="ag-celula-principal"><a href="{{ linha.consulta }}">{{ linha.nome }}</a></div></td>
 <td>{% include "componentes/selo.html" with tom="neutro" texto="Arquivada" only %}</td>
-<td class="ag-celula-acoes"><a href="{{ linha.restaurar }}">Restaurar</a></td>
+<td class="ag-celula-acoes"><a href="{{ linha.restaurar }}" aria-label="Restaurar o tipo {{ linha.nome }}">Restaurar</a></td>
 </tr>{% endfor %}</tbody></table></div>
 </div>
 </section>

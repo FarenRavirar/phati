@@ -8,9 +8,13 @@
 {% include "componentes/aviso.html" with tipo="erro" texto="Este envio expirou. Envie o arquivo de novo." only %}
 <div class="ag-painel-acoes ag-acoes-corpo"><a class="ag-botao" data-variante="secundario" data-tamanho="md" href="{{ urls.novo }}">Enviar outro arquivo</a></div>
 {% elif sem_estudo %}
-{% include "componentes/vazio.html" with texto="Esta fazenda não tem estudo cadastrado. A publicação precisa de um estudo existente." only %}
+{% if pode_criar_estudo %}
+{% include "componentes/vazio.html" with texto="Esta fazenda não tem estudo cadastrado. Crie o primeiro estudo para publicar esta camada." acao_rotulo="Novo estudo" acao_destino=novo_estudo only %}
 {% else %}
-<section class="camadas-etapa" data-camadas="confirmacao" data-api-previa="{{ urls.api_previa }}" data-api-publicar="{{ urls.api_publicar }}" data-camadas-por-estudo="{{ camadas_por_estudo }}">
+{% include "componentes/vazio.html" with texto="Esta fazenda não tem estudo cadastrado. Peça a quem administra a fazenda para criar um estudo antes de publicar." only %}
+{% endif %}
+{% else %}
+<section class="camadas-etapa" data-camadas="confirmacao" data-api-previa="{{ urls.api_previa }}" data-api-publicar="{{ urls.api_publicar }}" data-camadas-por-estudo="{{ camadas_por_estudo }}" data-nome-camada="{{ nome_camada_envio }}">
 <div id="publicacao-passos" class="camadas-etapas">{% include "componentes/etapas.html" with etapas=etapas atual=atual only %}</div>
 <output id="publicacao-carregando">Carregando a prévia…</output>
 {% include "componentes/aviso.html" with tipo="erro" texto="" id="publicacao-erro" oculto=True only %}
@@ -39,7 +43,7 @@
 <span class="ag-vazio-icone">{% icone "circle-check" tamanho=20 %}</span>
 <p class="ag-vazio-titulo">Camada publicada</p>
 <p class="ag-vazio-texto"><span id="final-nome"></span> está em análise. A versão vigente não muda até a aprovação.</p>
-<div class="ag-vazio-acoes">{% include "componentes/botao.html" with variante="secundario" texto="Enviar outra" href=urls.novo only %} {% include "componentes/botao.html" with texto="Ver camadas" icone="layers" href=urls.camadas_fazenda only %}</div>
+<div class="ag-vazio-acoes">{% include "componentes/botao.html" with variante="secundario" texto="Enviar outra" href=urls.novo only %} {% if estudo_inicial_url %}{% include "componentes/botao.html" with variante="secundario" texto="Voltar ao estudo" href=estudo_inicial_url id="final-estudo" only %}{% endif %} {% include "componentes/botao.html" with texto="Ver camadas" icone="layers" href=urls.camadas_fazenda only %}</div>
 </div>
 </div>
 </section>

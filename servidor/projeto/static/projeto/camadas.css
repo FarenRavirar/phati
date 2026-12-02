@@ -41,7 +41,9 @@
 
 /* Telas de envio, prévia e publicação (spec 012, telas.md §5): o painel das etapas tem largura máxima de 720 px; as cores vêm
    dos tokens da interface. Seletores simples nas regras com `display` (test_componentes limita a especificidade). */
-.camadas-etapa { max-width: 720px; }
+/* O bloco das etapas guarda o vão de bloco das outras telas quando vem depois do painel de contexto (spec 014 V2); o
+   `margin-bottom` de `.camadas-etapas` e o `margin-bottom` do cabeçalho colapsam com este `margin-top`, sem dobrar. */
+.camadas-etapa { max-width: 720px; margin-top: var(--espaco-6); }
 .camadas-campos { display: grid; grid-template-columns: 1fr 1fr; gap: var(--espaco-4); margin-bottom: var(--espaco-4); }
 .camadas-arquivo { display: flex; align-items: center; gap: var(--espaco-3); margin-bottom: var(--espaco-4); padding: var(--espaco-3); border: 1px solid var(--borda-padrao); border-radius: var(--raio-lg); }
 .camadas-arquivo-icone { display: grid; place-items: center; flex: 0 0 36px; width: 36px; height: 36px; border-radius: var(--raio-lg); background: var(--bg-superficie); border: 1px solid var(--borda-padrao); color: var(--texto-marca); }

@@ -44,6 +44,10 @@ ESCOLHA_VAZIA = {'valor': '', 'rotulo': 'Escolha uma opção'}
 AVISOS = {
     'cancelado': 'Convite cancelado.', 'reenviado': 'Convite reenviado.', 'revogado': 'Acesso revogado.',
     'titularidade': 'Titularidade transferida.', 'concedido': 'Acesso concedido.', 'criado': 'Cargo criado.', 'alterado': 'Cargo alterado.',
+    # Estudos por fazenda (014 R1, R2, R5, R10): só criar e editar mostram aviso, como Cargos; arquivar e restaurar não.
+    'tipo_estudo_criado': 'Tipo de estudo criado.', 'tipo_estudo_alterado': 'Tipo de estudo alterado.',
+    'camada_esperada_criada': 'Camada esperada criada.', 'camada_esperada_alterada': 'Camada esperada alterada.',
+    'estudo_criado': 'Estudo criado.', 'estudo_alterado': 'Estudo alterado.',
 }
 SEM_ALCANCE = 'Você não pode conceder este cargo neste lugar.'
 
