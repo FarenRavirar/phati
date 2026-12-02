@@ -30,6 +30,7 @@ const WRAPPER_DEEPSEEK = 'phati-executor-deepseek';
 const WRAPPER_CODEX = 'phati-executor-codex';
 
 const PICO_DEEPSEEK_MSG = 'entrou no horário de pico DeepSeek; pergunte ao mantenedor por AskUserQuestion se quer continuar e, se sim, repita com --pico-aprovado';
+const RECUSA_DEEPSEEK_MSG = 'o mantenedor recusou o DeepSeek nesta janela de pico; siga a tarefa com o Haiku (Agent subagent_type executor; ajudante-haiku para leitura), sem perguntar de novo';
 
 // Pico comercial asiático da DeepSeek: seg-sex UTC em [01:00,04:00) e
 // [06:00,10:00). `agora` é ISO 8601 injetável (PHATI_AGORA_UTC) para teste.
@@ -56,25 +57,45 @@ function dirEstadoPico(home) {
     || path.join(home, '.claude', 'state', 'deepseek-pico');
 }
 
-// Arquivo ilegível ou JSON quebrado conta como não aprovado.
-function janelaPicoAprovada(base, janela) {
-  if (!janela) return false;
-  const arq = path.join(dirEstadoPico(base), `${janela.id}.json`);
+// Arquivo ilegível ou JSON quebrado conta como sem decisão (nem aprovado nem recusado).
+function estadoPico(base, janela) {
+  if (!janela) return null;
   try {
-    const dados = JSON.parse(fs.readFileSync(arq, 'utf8'));
-    return Boolean(dados && dados.aprovado === true);
+    return JSON.parse(fs.readFileSync(path.join(dirEstadoPico(base), `${janela.id}.json`), 'utf8'));
   } catch {
-    return false;
+    return null;
   }
 }
 
-// "use X como padrão", "defina X como padrão".
-const PADRAO_VERBO = new RegExp(
-  `\\b(?:use|usar|utilize|usa|defina|define|definir|escolha|configure|selecione)\\s+${EXEC}\\s+como\\s+(?:o\\s+)?padr[ãa]o\\b`,
+function janelaPicoAprovada(base, janela) {
+  const dados = estadoPico(base, janela);
+  return Boolean(dados && dados.aprovado === true);
+}
+
+// Recusa do mantenedor vale para a janela inteira: o DeepSeek fica negado até ela fechar.
+function janelaPicoRecusada(base, janela) {
+  const dados = estadoPico(base, janela);
+  return Boolean(dados && dados.recusado === true);
+}
+
+function gravarDecisaoPico(base, janela, aprovado) {
+  const conteudo = aprovado
+    ? { aprovado: true, janela: janela.id }
+    : { aprovado: false, recusado: true, janela: janela.id };
+  try {
+    fs.mkdirSync(dirEstadoPico(base), { recursive: true });
+    fs.writeFileSync(path.join(dirEstadoPico(base), `${janela.id}.json`), JSON.stringify(conteudo));
+  } catch {
+    // falha de escrita não pode derrubar a sessão
+  }
+}
+
+// "X como padrão (deste chat)", com substantivo opcional:
+// "X como modelo padrão", "X como o executor padrão", "X como subagente padrão".
+const PADRAO_COMO = new RegExp(
+  `\\b${EXEC}\\s+como\\s+(?:o\\s+)?(?:(?:modelo|executor|agente|subagente)\\s+)?padr[ãa]o\\b`,
   'i',
 );
-// "X como padrão (deste chat)".
-const PADRAO_COMO = new RegExp(`\\b${EXEC}\\s+como\\s+(?:o\\s+)?padr[ãa]o\\b`, 'i');
 // "a partir do próximo use X", "a partir de agora use X".
 const PADRAO_PARTIR = new RegExp(`\\ba\\s+partir\\s+(?:de|do|da|deste|desta|dos|das)\\b[^.\\n]{0,40}?\\b${EXEC}\\b`, 'i');
 // "use X" (sem padrão/a partir) = pedido só desta tarefa.
@@ -141,7 +162,7 @@ function interpretarPrompt(prompt) {
     return { mudou: true, padrao: null };
   }
 
-  for (const re of [PADRAO_VERBO, PADRAO_COMO, PADRAO_PARTIR]) {
+  for (const re of [PADRAO_COMO, PADRAO_PARTIR]) {
     const m = re.exec(prompt);
     if (m) {
       const executor = normalizarExecutor(m[1]);
@@ -229,29 +250,74 @@ function separarArgs(args) {
   return { posicionais, flags };
 }
 
+const ATRIBUICAO = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const SHELL_C = /^-[a-zA-Z]*c[a-zA-Z]*$/;
+
+// Comando que o segmento executa: pula `rtk [bypass]`, `env [-opt] VAR=v` e
+// atribuições `VAR=v`. Devolve [] se não sobrar comando.
+function comandoExecutado(tokens) {
+  let i = 0;
+  while (i < tokens.length) {
+    const t = tokens[i];
+    if (ATRIBUICAO.test(t)) { i += 1; continue; }
+    const base = path.basename(t);
+    if (base === 'rtk') { i += tokens[i + 1] === 'bypass' ? 2 : 1; continue; }
+    if (base === 'env') {
+      i += 1;
+      while (i < tokens.length && (ATRIBUICAO.test(tokens[i]) || tokens[i].startsWith('-'))) i += 1;
+      continue;
+    }
+    return tokens.slice(i);
+  }
+  return [];
+}
+
+// Só conta wrapper que é o comando executado de um segmento. Citado como
+// argumento (ls, cat, grep...) ou dentro de texto entre aspas não conta.
+// `bash|sh -c '<texto>'` é analisado como um comando novo.
+function coletarWrappers(comando, acc) {
+  const tokens = tokenizar(comando);
+  let segmento = [];
+  const processar = () => {
+    const cmd = comandoExecutado(segmento);
+    segmento = [];
+    if (cmd.length === 0) return;
+    const base = path.basename(cmd[0]);
+    if ((base === 'bash' || base === 'sh') && cmd.length >= 3 && SHELL_C.test(cmd[1])) {
+      coletarWrappers(cmd[2], acc);
+    } else if (base === WRAPPER_DEEPSEEK || base === WRAPPER_CODEX) {
+      acc.push({ wrapper: base, args: cmd.slice(1) });
+    }
+  };
+  for (const t of tokens) {
+    if (OPERADORES.has(t)) processar();
+    else segmento.push(t);
+  }
+  processar();
+  return acc;
+}
+
 // Uma invocação por wrapper encontrado. O diretório é o primeiro posicional; um
 // posicional puramente numérico logo depois dele é a forma antiga com timeout.
 function analisarInvocacoes(comando) {
   if (typeof comando !== 'string' || comando === '') return [];
-  const tokens = tokenizar(comando);
-  const invocacoes = [];
-  for (let i = 0; i < tokens.length; i += 1) {
-    const wrapper = path.basename(tokens[i]);
-    if (wrapper !== WRAPPER_DEEPSEEK && wrapper !== WRAPPER_CODEX) continue;
-    const { posicionais, flags } = separarArgs(tokens.slice(i + 1));
+  return coletarWrappers(comando, []).map(({ wrapper, args }) => {
+    const { posicionais, flags } = separarArgs(args);
     const temTimeout = posicionais.length >= 2 && /^[0-9]+$/.test(posicionais[1]);
-    invocacoes.push({ wrapper, posicionais, temTimeout, picoAprovado: flags.has('--pico-aprovado') });
-  }
-  return invocacoes;
+    return { wrapper, posicionais, temTimeout, picoAprovado: flags.has('--pico-aprovado') };
+  });
 }
 
 // No pico, chamada ao wrapper DeepSeek sem --pico-aprovado e com a janela ainda
-// não aprovada é negada. Flag, janela aprovada ou fora do pico não mudam nada.
+// não aprovada é negada. Janela recusada nega sempre, até com --pico-aprovado.
+// Janela aprovada ou fora do pico não mudam nada.
 function decidirPicoBash(comando, janela, home) {
   if (!janela) return null;
-  if (janelaPicoAprovada(home, janela)) return null;
+  const recusada = janelaPicoRecusada(home, janela);
+  if (!recusada && janelaPicoAprovada(home, janela)) return null;
   for (const inv of analisarInvocacoes(comando)) {
     if (inv.wrapper !== WRAPPER_DEEPSEEK) continue;
+    if (recusada) return RECUSA_DEEPSEEK_MSG;
     if (inv.picoAprovado) continue;
     return PICO_DEEPSEEK_MSG;
   }
@@ -324,11 +390,34 @@ function sentencaPedeAutorizacaoDeepSeek(sentenca) {
   return PEDIDO_AUTORIZACAO_RE.test(sentenca) && DEEPSEEK_PERTO_VERBO.test(sentenca);
 }
 
-function decidirAskUserQuestion(input, efetivo, janela, home) {
-  if (efetivo !== 'deepseek') return null;
+function textoPergunta(input) {
   const partes = [];
   coletarTexto(input, partes);
-  const texto = partes.join(' ').toLowerCase();
+  return partes.join(' ').toLowerCase();
+}
+
+// Pergunta que pede ao mantenedor para USAR o DeepSeek no pico: cita pico e
+// DeepSeek, e alguma opção oferece continuar/usar (rótulo "Sim..." ou com
+// "continuar"/"usar o DeepSeek"). Pergunta de outro assunto que só cita os termos não entra.
+function perguntaPicoDeepSeek(q) {
+  if (!q || typeof q.question !== 'string') return false;
+  const texto = q.question.toLowerCase();
+  if (!/\bpico\b/.test(texto) || !/deepseek/.test(texto)) return false;
+  const opcoes = Array.isArray(q.options) ? q.options : [];
+  return opcoes.some((o) => o && typeof o.label === 'string'
+    && /^sim\b|continuar|usar o deepseek/.test(o.label.toLowerCase()));
+}
+
+// Janela recusada: a pergunta de pico do DeepSeek não é reaberta.
+function decidirRecusaAskUser(input, janela, home) {
+  if (!janela || !janelaPicoRecusada(home, janela)) return null;
+  const perguntas = Array.isArray(input.questions) ? input.questions : [];
+  return perguntas.some(perguntaPicoDeepSeek) ? RECUSA_DEEPSEEK_MSG : null;
+}
+
+function decidirAskUserQuestion(input, efetivo, janela, home) {
+  if (efetivo !== 'deepseek') return null;
+  const texto = textoPergunta(input);
   const pede = texto.split(/[.!?\n;]+/).some(sentencaPedeAutorizacaoDeepSeek);
   if (!pede) return null;
   // Exceção do pico: a pergunta que cita o pico é justamente a autorizada.
@@ -349,11 +438,18 @@ function decidirPreToolUse(entrada, estado, home, agora) {
     if (pico) return pico;
   }
 
+  if (entrada.tool_name === 'AskUserQuestion') {
+    const recusa = decidirRecusaAskUser(input, janela, base);
+    if (recusa) return recusa;
+  }
+
   if (!efetivo) return null;
 
   if (entrada.tool_name === 'Agent') {
     const sub = input.subagent_type;
     if ((sub === 'executor' || sub === 'ajudante-haiku') && (efetivo === 'deepseek' || efetivo === 'codex')) {
+      // Mantenedor recusou o DeepSeek nesta janela de pico: o Haiku é o caminho.
+      if (efetivo === 'deepseek' && janelaPicoRecusada(base, janela)) return null;
       return motivoExecutor(efetivo);
     }
     return null;
@@ -387,6 +483,35 @@ function processarPreToolUse(entrada, home) {
   };
 }
 
+// Resposta à pergunta de pico vira decisão da janela. Só conta pergunta que cita
+// pico e DeepSeek, e resposta clara (sim ou não); ambígua não grava nada.
+function classificarRespostaPico(resposta) {
+  if (typeof resposta !== 'string') return null;
+  const texto = resposta.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+  if (/^nao\b|\besperar\b|\bnao usar\b/.test(texto)) return false;
+  if (/^sim\b|\bcontinuar\b/.test(texto)) return true;
+  return null;
+}
+
+// Formato esperado: tool_response.answers = { "<texto da pergunta>": "<opção escolhida>" }.
+// Não conferido contra a doc do Claude Code; validar num disparo real de pico.
+function processarPostToolUse(entrada, home) {
+  if (!entrada || typeof entrada !== 'object' || entrada.tool_name !== 'AskUserQuestion') return;
+  const janela = calcularJanelaPico(process.env.PHATI_AGORA_UTC);
+  if (!janela) return;
+  const input = entrada.tool_input && typeof entrada.tool_input === 'object' ? entrada.tool_input : {};
+  const resposta = entrada.tool_response && typeof entrada.tool_response === 'object' ? entrada.tool_response : {};
+  const respostas = resposta.answers && typeof resposta.answers === 'object' ? resposta.answers : {};
+  const perguntas = Array.isArray(input.questions) ? input.questions : [];
+  for (const q of perguntas) {
+    if (!perguntaPicoDeepSeek(q)) continue;
+    const aprovado = classificarRespostaPico(respostas[q.question]);
+    if (aprovado === null) continue;
+    gravarDecisaoPico(home, janela, aprovado);
+    return;
+  }
+}
+
 function executar(entrada) {
   if (!entrada || typeof entrada !== 'object' || Array.isArray(entrada)) return;
   const home = process.env.HOME || os.homedir();
@@ -398,6 +523,8 @@ function executar(entrada) {
     if (saida) process.stdout.write(JSON.stringify(saida));
   } else if (evento === 'UserPromptSubmit') {
     processarPrompt(entrada, home);
+  } else if (evento === 'PostToolUse') {
+    processarPostToolUse(entrada, home);
   }
 }
 
@@ -415,7 +542,11 @@ module.exports = {
   calcularJanelaPico,
   dirEstadoPico,
   janelaPicoAprovada,
+  janelaPicoRecusada,
+  processarPostToolUse,
+  classificarRespostaPico,
   PICO_DEEPSEEK_MSG,
+  RECUSA_DEEPSEEK_MSG,
 };
 
 if (require.main === module) {
