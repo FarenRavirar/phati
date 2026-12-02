@@ -14,8 +14,6 @@ from django.db.models.functions import Lower
 from territorio.models import Arquivavel, _arquivamento_coerente, _nome_ativo_unico
 
 ESTADO_EM_ANALISE = 'em_analise'
-# Tipo do envio (spec 012 Q22): preenche o tema na publicação. Molde de `NIVEL_DA_BASE` (permissao/models.py).
-TIPOS_DA_CAMADA = ('Divisão', 'Ambiental', 'Infraestrutura')
 # Texto com pelo menos um caractere que não é espaço (regex do PostgreSQL): vazio e só espaço são recusados pelo CHECK.
 REGEX_NAO_VAZIO = r'[^[:space:]]'
 SRID_GUARDA = 4674  # SIRGAS 2000 geográfico (D114 / plan §Propostas)
@@ -206,19 +204,23 @@ class EnvioCamada(models.Model):
     `publico_id` é o identificador da URL (opaco, R11); o nome interno do arquivo nunca sai pela API (R15)."""
     publico_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     criado_por = models.ForeignKey('identidade.Pessoa', on_delete=models.PROTECT, related_name='+')
-    empresa = models.ForeignKey(EMPRESA,on_delete=models.PROTECT, related_name='+')
-    fazenda = models.ForeignKey(FAZENDA,on_delete=models.PROTECT, related_name='+')
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    # Contexto da janela do estudo (spec 014, R7): nulos no envio solto; a publicação confere estudo e camada esperada (R8).
+    estudo = models.ForeignKey(Estudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    camada_esperada = models.ForeignKey(CamadaEsperada, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     arquivo_temporario = models.CharField(max_length=300)
     hash_original = models.CharField(max_length=64)  # sha256 do original em CAMADAS_DIR (R15): a confirmação confere sem reler o envio
     expira_em = models.DateTimeField()
     criado_em = models.DateTimeField(auto_now_add=True)
-    # Spec 012 R24/Q22, nulos: envio antigo (anterior à migração 0002) fica sem estes campos e a tela mostra "Sem informação".
+    # Spec 012 R24/Q22, nulos: envio antigo fica sem estes campos e a tela mostra "Sem informação".
     nome_original = models.CharField(max_length=255, null=True)  # nome do arquivo sanitizado por `envios.criar_envio`
     nome_camada = models.CharField(max_length=200, null=True)
-    tipo = models.CharField(max_length=20, null=True, choices=[(tipo, tipo) for tipo in TIPOS_DA_CAMADA])
     criado_por_id: int
     empresa_id: int
     fazenda_id: int
+    estudo_id: int | None  # anotação para o pyright: FK nulável
+    camada_esperada_id: int | None
 
     class Meta:
         db_table = 'catalogo_envio_camada'
@@ -229,5 +231,4 @@ class EnvioCamada(models.Model):
                                    name='envio_camada_nome_original_nao_vazio'),
             models.CheckConstraint(condition=Q(nome_camada__isnull=True) | Q(nome_camada__regex=REGEX_NAO_VAZIO),
                                    name='envio_camada_nome_camada_nao_vazio'),
-            models.CheckConstraint(condition=Q(tipo__isnull=True) | Q(tipo__in=list(TIPOS_DA_CAMADA)), name='envio_camada_tipo_valido'),
         ]

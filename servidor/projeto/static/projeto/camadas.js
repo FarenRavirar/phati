@@ -93,14 +93,13 @@ function nosAtingidos(previa) {
   return nomes.length > 0 ? nomes.join(', ') : 'Nenhum nó';
 }
 
-// Pares rótulo e valor do resumo (telas.md §5). Ausente vira "Sem dados"; nome e tipo do envio antigo, "Sem informação".
+// Pares rótulo e valor do resumo (telas.md §5). Ausente vira "Sem dados"; nome do envio antigo, "Sem informação".
 function linhasDoResumo(previa) {
   const valor = (bruto, ausente = SEM_DADOS) => (bruto === null || bruto === undefined ? ausente : String(bruto));
   const feicoes = previa.tipo ? `${valor(previa.contagem)} · ${rotuloDoServidor(previa.tipo)}` : valor(previa.contagem);
   return [
     ['Arquivo', valor(previa.nome_original, SEM_INFORMACAO)],
     ['Nome da camada', valor(previa.nome_camada, SEM_INFORMACAO)],
-    ['Tipo', valor(previa.tipo_camada, SEM_INFORMACAO)],
     ['Feições', feicoes],
     ['Área somada', formatarArea(previa.area_somada_m2)],
     ['Referência', valor(previa.sistema)],
@@ -265,7 +264,6 @@ function iniciarEnvio(documento, secao) {
       const corpo = new FormData();
       corpo.append('arquivo', arquivo);
       corpo.append('nome_camada', documento.getElementById('campo_nome_camada').value);
-      corpo.append('tipo', documento.getElementById('campo_tipo').value);
       const { status, corpo: dados } = await buscarJson(secao.dataset.apiCriar, {
         method: 'POST', body: corpo, headers: { 'X-CSRFToken': tokenCsrf(formulario) },
       });

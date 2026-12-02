@@ -14,7 +14,7 @@ from django.utils import timezone
 from catalogo import original
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao, ingerir_envio
 from catalogo.metadados import verificar_texto
-from catalogo.models import TIPOS_DA_CAMADA, EnvioCamada
+from catalogo.models import EnvioCamada
 from permissao.pode import com_permissao, pode
 
 # shortcut: validade inicial da prévia, a confirmar com o mantenedor (prazo de produto, não medido).
@@ -42,20 +42,12 @@ def _nome_camada(bruto):
     return nome
 
 
-def _tipo(bruto):
-    """Um dos `TIPOS_DA_CAMADA` (exato, sem caixa). Ausente ou em branco vira None; qualquer outro valor é recusado."""
-    if isinstance(bruto, str) and not bruto.strip():
-        return None
-    if bruto is not None and bruto not in TIPOS_DA_CAMADA:
-        raise RecusaIngestao(['tipo inválido'])
-    return bruto
-
-
-def criar_envio(pessoa, fazenda, dados, agora=None, *, nome_original=None, nome_camada=None, tipo=None):
+def criar_envio(pessoa, fazenda, dados, agora=None, *, nome_original=None, nome_camada=None):
     """Cria a prévia. Recusa (ingestão, permissão ou banco) não deixa arquivo nem linha.
 
-    `nome_original`, `nome_camada` e `tipo` são opcionais (envio sem eles fica com NULL). Nome e tipo são validados
-    antes de gravar o original, então recusa deles também não deixa arquivo."""
+    `nome_original` e `nome_camada` são opcionais (envio sem eles fica com NULL). São validados antes de gravar o
+    original, então recusa deles também não deixa arquivo. O antigo campo `tipo` saiu do envio (spec 014, R7): o tipo
+    vem do estudo escolhido na publicação."""
     agora = agora or timezone.now()
     nome = None
     try:
@@ -64,7 +56,7 @@ def criar_envio(pessoa, fazenda, dados, agora=None, *, nome_original=None, nome_
                 raise PermissionDenied
             if len(dados) > LIMITES_PADRAO.tamanho_bytes:  # antes de gravar: mesma recusa de ingerir_envio
                 raise RecusaIngestao([MENSAGEM_TAMANHO])
-            campos = {'nome_original': _nome_original(nome_original), 'nome_camada': _nome_camada(nome_camada), 'tipo': _tipo(tipo)}
+            campos = {'nome_original': _nome_original(nome_original), 'nome_camada': _nome_camada(nome_camada)}
             nome, digest = original.gravar(dados)
             ingerir_envio(original.caminho_interno(nome))  # valida; o original fica se passar
             with transaction.atomic():
