@@ -393,23 +393,24 @@ def _telas_de_publicacao(cenario, envio):
     return [reverse(PENDENCIAS), reverse(ESCOLHER), _url('camadas_novo', cenario), _url('camadas_previa', cenario, envio.publico_id), _url('camadas_confirmacao', cenario, envio.publico_id)]
 
 
+def _conferir_acesso_negado_as_telas(cliente_logado, cenario, envio, metodo):
+    for url in _telas_de_publicacao(cenario, envio):
+        resposta = getattr(cliente_logado, metodo)(url)
+        assert resposta.status_code == (404 if metodo == 'get' else 405), url
+        assert 'Publicar camada' not in resposta.content.decode(errors='ignore'), url
+
+
 # GET de quem não publica dá o 404 de rota inexistente (A5). POST dá 405: `require_GET` roda antes da checagem de permissão
 # dentro do corpo (medido: `exige_acao` só declara a ação). A negativa vale (nenhuma tela, nenhuma ação); o 405 que revela a
 # rota fica registrado como resíduo, não como 404 (ver relatório 012, item 5).
 @pytest.mark.parametrize('metodo', ['get', 'post'])
 def test_sem_publicar_camada_por_url_direta_e_negado(cliente_logado, so_ver, cenario, envio, metodo):
-    for url in _telas_de_publicacao(cenario, envio):
-        resposta = getattr(cliente_logado, metodo)(url)
-        assert resposta.status_code == (404 if metodo == 'get' else 405), url
-        assert 'Publicar camada' not in resposta.content.decode(errors='ignore'), url
+    _conferir_acesso_negado_as_telas(cliente_logado, cenario, envio, metodo)
 
 
 @pytest.mark.parametrize('metodo', ['get', 'post'])
 def test_sem_nenhuma_concessao_por_url_direta_e_negado(cliente_logado, cenario, envio, metodo):
-    for url in _telas_de_publicacao(cenario, envio):
-        resposta = getattr(cliente_logado, metodo)(url)
-        assert resposta.status_code == (404 if metodo == 'get' else 405), url
-        assert 'Publicar camada' not in resposta.content.decode(errors='ignore'), url
+    _conferir_acesso_negado_as_telas(cliente_logado, cenario, envio, metodo)
 
 
 def test_concessao_so_em_subarea_ve_a_pagina_vazia_sem_enviar(cliente_logado, conta, cenario, conceder_direto, fabrica_pessoa):
@@ -641,11 +642,11 @@ def esperada(cenario):
     )
 
 
-def _envio_com_contexto(publicador, cenario, estudo=None, camada_esperada=None, nome_camada='APP 2026'):
+def _envio_com_contexto(publicador, cenario, estudo=None, camada_esperada=None, camada=None, nome_camada='APP 2026'):
     return EnvioCamada.objects.create(
         criado_por=publicador.pessoa, empresa=cenario.x, fazenda=cenario.f1, arquivo_temporario='camada-sintetica.bin',
         hash_original='0' * 64, expira_em=timezone.now() + timedelta(hours=1), nome_camada=nome_camada,
-        estudo=estudo, camada_esperada=camada_esperada,
+        estudo=estudo, camada_esperada=camada_esperada, camada=camada,
     )
 
 
@@ -694,17 +695,30 @@ def test_estudo_arquivado_sai_do_select_da_confirmacao(cliente_logado, publicado
     assert 'Esta fazenda não tem estudo cadastrado' in html  # sem estudo ativo, o formulário não abre
 
 
-def test_envio_aberto_pela_janela_leva_estudo_e_camada_esperada_nos_dados(cliente_logado, publicador, cenario, estudo, esperada):
-    # R7: o "Enviar camada" da janela chega ao envio com estudo e camada esperada; o `camadas.js` leva os dois à API.
+def test_envio_aberto_pela_janela_leva_estudo_camada_esperada_e_camada_nos_dados(cliente_logado, publicador, cenario, estudo, esperada):
+    # R7: o "Enviar camada"/"Enviar nova versão" chega ao envio com estudo, camada esperada e a camada publicada do link;
+    # o `camadas.js` leva os três à API.
     Estudo.objects.filter(pk=estudo.pk).update(tema=esperada.tema)
     estudo.refresh_from_db()
-    html = cliente_logado.get(f'{_url("camadas_novo", cenario)}?estudo={estudo.pk}&camada_esperada={esperada.pk}').content.decode()
+    camada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
+                                   nome='APP 2026', camada_esperada=esperada)
+    html = cliente_logado.get(
+        f'{_url("camadas_novo", cenario)}?estudo={estudo.pk}&camada_esperada={esperada.pk}&camada={camada.publico_id}',
+    ).content.decode()
     assert f'data-estudo="{estudo.pk}"' in html
     assert f'data-camada-esperada="{esperada.pk}"' in html
+    assert f'data-camada="{camada.publico_id}"' in html
     # Contexto inválido (estudo inexistente) é ignorado, como o `?area=` da Divisão.
-    html = cliente_logado.get(f'{_url("camadas_novo", cenario)}?estudo=999999&camada_esperada=999999').content.decode()
+    html = cliente_logado.get(f'{_url("camadas_novo", cenario)}?estudo=999999&camada_esperada=999999&camada={camada.publico_id}').content.decode()
     assert 'data-estudo=""' in html
     assert 'data-camada-esperada=""' in html
+    assert 'data-camada=""' in html
+    # Camada de outra empresa (ou inexistente) não passa: o id não chega ao envio nem o nome vaza.
+    html = cliente_logado.get(
+        f'{_url("camadas_novo", cenario)}?estudo={estudo.pk}&camada_esperada={esperada.pk}&camada={uuid.uuid4()}',
+    ).content.decode()
+    assert 'data-camada=""' in html
+    assert str(camada.publico_id) not in html
 
 
 # --- 014 (lacunas de front): camada existente, contexto do envio, fim da publicação e saídas ---
@@ -731,29 +745,89 @@ def _pescoco_do_select(html, id_campo):
     return html[inicio:html.index('</select>', inicio)]
 
 
-@pytest.fixture
-def camada_na_esperada(publicador, cenario, estudo, esperada):
+def _estudo_no_tema_da_esperada(estudo, esperada):
     Estudo.objects.filter(pk=estudo.pk).update(tema=esperada.tema)
     estudo.refresh_from_db()
+
+
+def _url_do_estudo(cenario, estudo):
+    return reverse('estudo', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': estudo.pk})
+
+
+def _abrir_confirmacao(cliente_logado, publicador, cenario, **contexto):
+    envio = _envio_com_contexto(publicador, cenario, **contexto)
+    return cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
+
+
+@pytest.fixture
+def camada_na_esperada(publicador, cenario, estudo, esperada):
+    _estudo_no_tema_da_esperada(estudo, esperada)
     return Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
                                  nome='APP 2026', camada_esperada=esperada)
 
 
 def test_linha_publicada_abre_a_confirmacao_com_a_camada_existente_e_o_nome_dela(
         cliente_logado, publicador, cenario, estudo, esperada, camada_na_esperada):
-    envio = _envio_com_contexto(publicador, cenario, estudo=estudo, camada_esperada=esperada)
-    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
+    html = _abrir_confirmacao(cliente_logado, publicador, cenario, estudo=estudo, camada_esperada=esperada)
     assert f'<option value="{camada_na_esperada.publico_id}" selected>APP 2026</option>' in html
     assert 'id="campo_nome"' in html and 'value="APP 2026"' in html
     assert '&quot;camadas_do_estudo&quot;' in html
     assert f'&quot;camada_esperada&quot;: {esperada.pk}' in html  # a ligação com a camada esperada
 
 
+def test_confirmacao_usa_a_camada_do_link_mesmo_com_outra_na_mesma_esperada(
+        cliente_logado, publicador, cenario, estudo, esperada):
+    # Duas camadas na mesma esperada: a do link manda, não a primeira que o select encontraria pela ordem do nome.
+    _estudo_no_tema_da_esperada(estudo, esperada)
+    primeira = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
+                                     nome='APP 2025', camada_esperada=esperada)
+    do_link = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
+                                    nome='APP 2026', camada_esperada=esperada)
+    html = _abrir_confirmacao(cliente_logado, publicador, cenario, estudo=estudo, camada_esperada=esperada, camada=do_link)
+    assert f'<option value="{do_link.publico_id}" selected>APP 2026</option>' in html
+    assert f'<option value="{primeira.publico_id}" selected>' not in html
+    assert 'data-camada-invalida="false"' in html
+
+
+def test_camada_do_link_com_vinculo_trocado_nao_pre_seleciona_outra_e_pede_nova_escolha(
+        cliente_logado, publicador, cenario, estudo, esperada):
+    _estudo_no_tema_da_esperada(estudo, esperada)
+    outra = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
+                                  nome='APP 2025', camada_esperada=esperada)
+    trocada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
+                                    nome='APP 2026', camada_esperada=esperada)
+    outra_esperada = CamadaEsperada.objects.create(
+        tema=esperada.tema, empresa=cenario.x, sigla='OUT', nome='Outra', geometrias=['poligono'],
+        obrigatoriedade='opcional', ordem_cadastro=2, ordem_desenho=2,
+    )
+    Camada.objects.filter(pk=trocada.pk).update(camada_esperada=outra_esperada)
+    trocada.refresh_from_db()
+    html = _abrir_confirmacao(cliente_logado, publicador, cenario, estudo=estudo, camada_esperada=esperada, camada=trocada)
+    assert 'data-camada-invalida="true"' in html
+    assert 'A camada que abriu este envio não existe mais ou mudou de vínculo' in html
+    assert f'<option value="{trocada.publico_id}" selected>' not in html
+    assert f'<option value="{outra.publico_id}">' in html  # a camada da esperada continua listada
+    assert f'<option value="{outra.publico_id}" selected>' not in html  # mas nada é pré-selecionado no lugar
+
+
+def test_camada_do_link_de_outro_estudo_nao_pre_seleciona_nada(
+        cliente_logado, publicador, cenario, estudo, esperada):
+    _estudo_no_tema_da_esperada(estudo, esperada)
+    outro = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=esperada.tema, nome='Outro estudo')
+    de_outro = Camada.objects.create(estudo=outro, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
+                                     nome='APP 2026', camada_esperada=esperada)
+    html = _abrir_confirmacao(cliente_logado, publicador, cenario, estudo=estudo, camada_esperada=esperada, camada=de_outro)
+    assert 'data-camada-invalida="true"' in html
+    opcoes = _pescoco_do_select(html, 'campo_camada_id')
+    assert str(de_outro.publico_id) not in opcoes  # nem a camada do outro estudo aparece
+    assert 'APP 2026' not in opcoes  # e o nome dela não vaza para o select
+
+
 def test_confirmacao_guarda_o_nome_do_envio_para_devolver_em_nova_camada(
         cliente_logado, publicador, cenario, estudo, esperada, camada_na_esperada):
     # O campo nasce com o nome da camada existente, mas o nome da pessoa (o do envio) fica no data- para o JS devolver.
-    envio = _envio_com_contexto(publicador, cenario, estudo=estudo, camada_esperada=esperada, nome_camada='Nome digitado')
-    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
+    html = _abrir_confirmacao(cliente_logado, publicador, cenario, estudo=estudo, camada_esperada=esperada,
+                              nome_camada='Nome digitado')
     assert 'id="campo_nome"' in html and 'value="APP 2026"' in html
     assert 'data-nome-camada="Nome digitado"' in html
 
@@ -761,8 +835,7 @@ def test_confirmacao_guarda_o_nome_do_envio_para_devolver_em_nova_camada(
 def test_select_de_camada_lista_so_as_camadas_do_estudo_escolhido(
         cliente_logado, publicador, cenario, estudo, esperada, camada_na_esperada):
     outro = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=esperada.tema, nome='Outro estudo')
-    envio = _envio_com_contexto(publicador, cenario, estudo=outro, camada_esperada=esperada)
-    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
+    html = _abrir_confirmacao(cliente_logado, publicador, cenario, estudo=outro, camada_esperada=esperada)
     opcoes = _pescoco_do_select(html, 'campo_camada_id')
     assert 'Nova camada' in opcoes
     assert str(camada_na_esperada.publico_id) not in opcoes  # camada do outro estudo
@@ -778,27 +851,23 @@ def test_camada_de_outra_sub_area_nao_vaza_para_a_confirmacao(
     ve_g1 = Cargo.objects.create(empresa=cenario.x, nome='Vê só a G1', base='usuario')
     CargoPermissao.objects.create(cargo=ve_g1, permissao_id='ver')
     conceder_direto(conta.pessoa, ve_g1, cenario.g1)
-    Estudo.objects.filter(pk=estudo.pk).update(tema=esperada.tema)
-    estudo.refresh_from_db()
+    _estudo_no_tema_da_esperada(estudo, esperada)
     da_g1 = _camada_com_feicao(estudo, esperada, cenario.g1, 'Visível na G1', conta.pessoa)
     da_g2 = _camada_com_feicao(estudo, None, cenario.g2, 'Escondida na G2', conta.pessoa)
-    envio = _envio_com_contexto(conta, cenario, estudo=estudo, camada_esperada=esperada)
-    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
+    html = _abrir_confirmacao(cliente_logado, conta, cenario, estudo=estudo, camada_esperada=esperada)
     assert str(da_g1.publico_id) in html
     assert str(da_g2.publico_id) not in html
 
 
 def test_envio_aberto_pela_janela_mostra_estudo_e_camada_esperada_e_cancelar_volta(
         cliente_logado, publicador, cenario, estudo, esperada):
-    Estudo.objects.filter(pk=estudo.pk).update(tema=esperada.tema)
-    estudo.refresh_from_db()
+    _estudo_no_tema_da_esperada(estudo, esperada)
     html = cliente_logado.get(f'{_url("camadas_novo", cenario)}?estudo={estudo.pk}&camada_esperada={esperada.pk}').content.decode()
     assert 'Enviando para o estudo' in html
     assert 'Estudo sintético' in html
     assert 'Camada esperada: APP · Área de Preservação' in html
     assert 'Geometrias aceitas: Polígono' in html
-    destino = reverse('estudo', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': estudo.pk})
-    assert f'href="{destino}"' in html  # L5: Cancelar volta à janela do estudo
+    assert f'href="{_url_do_estudo(cenario, estudo)}"' in html  # L5: Cancelar volta à janela do estudo
 
 
 def test_envio_solto_continua_sem_contexto_e_cancelar_volta_para_a_fazenda(cliente_logado, publicador, cenario):
@@ -810,26 +879,22 @@ def test_envio_solto_continua_sem_contexto_e_cancelar_volta_para_a_fazenda(clien
 
 def test_final_da_publicacao_oferece_voltar_ao_estudo_escolhido(
         cliente_logado, publicador, cenario, estudo):
-    envio = _envio_com_contexto(publicador, cenario, estudo=estudo)
-    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
-    destino = reverse('estudo', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': estudo.pk})
-    assert 'id="final-estudo"' in html and f'href="{destino}"' in html
+    html = _abrir_confirmacao(cliente_logado, publicador, cenario, estudo=estudo)
+    assert 'id="final-estudo"' in html and f'href="{_url_do_estudo(cenario, estudo)}"' in html
     assert 'Voltar ao estudo' in html
 
 
 def test_sem_estudo_com_criar_estudo_oferece_novo_estudo(
         cliente_logado, publicador, cenario, conceder_direto):
     conceder_direto(publicador.pessoa, cenario.cargos_x['administrador'], cenario.f1)
-    envio = _envio_com_contexto(publicador, cenario)
-    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
+    html = _abrir_confirmacao(cliente_logado, publicador, cenario)
     destino = reverse('estudo_novo', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk})
     assert 'Novo estudo' in html and f'href="{destino}"' in html
 
 
 def test_sem_estudo_sem_criar_estudo_orienta_a_pedir_a_quem_administra(
         cliente_logado, publicador, cenario):
-    envio = _envio_com_contexto(publicador, cenario)
-    html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
+    html = _abrir_confirmacao(cliente_logado, publicador, cenario)
     assert 'Peça a quem administra a fazenda' in html
     assert 'Novo estudo' not in html
     assert reverse('estudo_novo', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk}) not in html
@@ -837,7 +902,7 @@ def test_sem_estudo_sem_criar_estudo_orienta_a_pedir_a_quem_administra(
 
 def test_envio_continua_retomavel_pelas_pendencias_depois_de_criar_o_estudo(
         cliente_logado, publicador, cenario, conceder_direto):
-    envio = _envio_com_contexto(publicador, cenario)
+    _envio_com_contexto(publicador, cenario)
     pendencias = reverse('camadas_pendencias')
     html = cliente_logado.get(pendencias).content.decode()
     assert 'APP 2026' in html

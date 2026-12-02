@@ -1,0 +1,9 @@
+{
+  "name": "@phati/servidor",
+  "private": true,
+  "description": "Aplicação Django; tarefas de pytest e de tipos.",
+  "scripts": {
+    "testes:python": "bash ../scripts/turbo/testes-python.sh",
+    "tipos": "bash ../scripts/turbo/tipos.sh"
+  }
+}

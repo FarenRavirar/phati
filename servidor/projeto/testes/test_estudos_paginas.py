@@ -191,6 +191,16 @@ def test_janela_mostra_o_checklist_com_selos_e_link_de_envio(cliente_logado, ges
     assert '<li aria-current="page">Estudo do APP</li>' in html  # trilha: Fazendas / F1 / estudo
 
 
+def test_linha_publicada_leva_a_camada_publica_no_link_de_envio(cliente_logado, gestor, cenario, tipo, estudo):
+    esperada = estudos.criar_camada_esperada(gestor.pessoa, tipo, 'APP', 'Área de Preservação', ['poligono'], 'obrigatoria', 1, 1)
+    camada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
+                                   nome='APP 2026', camada_esperada=esperada)
+    vazia = estudos.criar_camada_esperada(gestor.pessoa, tipo, 'OPC', 'Opcional', ['poligono'], 'opcional', 2, 2)
+    html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
+    assert f'?estudo={estudo.pk}&amp;camada_esperada={esperada.pk}&amp;camada={camada.publico_id}' in html
+    assert f'camada_esperada={vazia.pk}&amp;camada=' not in html  # sem camada publicada, o link não leva identidade
+
+
 def test_janela_usa_a_fazenda_e_o_tipo_no_subtitulo(cliente_logado, gestor, cenario, tipo, estudo):
     html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
     assert '<p class="ag-cabecalho-descricao">F1 · Uso do Solo</p>' in html

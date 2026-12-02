@@ -1,0 +1,8 @@
+{
+  "name": "@phati/githooks",
+  "private": true,
+  "description": "Hooks de pré-commit (vazamento e par arquivo–teste).",
+  "scripts": {
+    "testes:node": "cd .. && node --test .githooks/verificar-par-teste.test.js .githooks/verificar-vazamento.test.js"
+  }
+}

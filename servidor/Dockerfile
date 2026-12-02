@@ -18,9 +18,10 @@ FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87
 ENV PATH=/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PROJ_NETWORK=OFF CPL_VSIL_CURL_ALLOWED_EXTENSIONS=.nunca
 # `libexpat1`: o `rio` (rasterio, wheel com GDAL embutido) não importa sem ela na imagem slim; medido com `ldd`, é a única que falta.
 # Aprovada pelo mantenedor em 2026-11-06 (pacote Debian da própria base, sem fixar versão).
+# `jq`: `test_ci_portas` executa dentro desta imagem o passo do CI que faz `docker compose config | jq`.
 # `/pacotes` e `/camadas` (PHATI_PACOTES_DIR e PHATI_CAMADAS_DIR padrão) nascem do `aplicacao`; em outro caminho, os serviços `pacotes_dono` e `camadas_dono` do compose acertam o dono do volume.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libexpat1 libgdal36 libgeos-c1t64 libproj25 \
+    && apt-get install -y --no-install-recommends libexpat1 libgdal36 libgeos-c1t64 libproj25 jq \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --no-create-home aplicacao \
     && mkdir /pacotes /camadas && chown aplicacao /pacotes /camadas

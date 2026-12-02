@@ -350,13 +350,16 @@ def arquivar_estudo(pessoa, estudo):
     with com_permissao(pessoa, 'criar_estudo'):
         if not pode(pessoa, 'criar_estudo', _fazenda_de(estudo)):
             raise PermissionDenied
-        estudo.refresh_from_db()
-        if estudo.arquivada_em is not None:
-            raise ValidationError('O estudo já está arquivado.', code='nao_arquivado')
-        ato = uuid.uuid4()
-        Estudo.objects.filter(pk=estudo.pk).update(arquivada_em=timezone.now(), arquivada_por=pessoa, arquivamento=ato)
-        auditar('estudo_arquivado', pessoa, estudo, estudo.empresa_id,
-                {'estudo_id': estudo.pk, 'fazenda_id': estudo.fazenda_id, 'nome': estudo.nome, 'arquivamento': str(ato)})
+        # Trava a linha na mesma transação do update e da auditoria (molde de `alterar_estudo`): o evento leva o nome
+        # atual mesmo se outro pedido o renomear entre a leitura e o arquivamento.
+        with transaction.atomic():
+            estudo = Estudo.objects.select_for_update().get(pk=estudo.pk)
+            if estudo.arquivada_em is not None:
+                raise ValidationError('O estudo já está arquivado.', code='nao_arquivado')
+            ato = uuid.uuid4()
+            Estudo.objects.filter(pk=estudo.pk).update(arquivada_em=timezone.now(), arquivada_por=pessoa, arquivamento=ato)
+            auditar('estudo_arquivado', pessoa, estudo, estudo.empresa_id,
+                    {'estudo_id': estudo.pk, 'fazenda_id': estudo.fazenda_id, 'nome': estudo.nome, 'arquivamento': str(ato)})
         estudo.refresh_from_db()
     return estudo
 
@@ -365,18 +368,19 @@ def desarquivar_estudo(pessoa, estudo):
     with com_permissao(pessoa, 'criar_estudo'):
         if not pode(pessoa, 'criar_estudo', _fazenda_de(estudo)):
             raise PermissionDenied
-        estudo.refresh_from_db()
-        if estudo.arquivada_em is None:
-            raise ValidationError('O estudo não está arquivado.', code='nao_arquivado')
-        if Estudo.objects.filter(fazenda_id=estudo.fazenda_id, arquivada_em__isnull=True, nome__iexact=estudo.nome).exclude(pk=estudo.pk).exists():
-            raise ValidationError(_RESTRICOES['catalogo_estudo_nome_ativo_unico'][1], code='nome_duplicado')
         try:
+            # Mesmo molde do arquivamento: a checagem de nome repetido e a auditoria correm sob a trava da linha.
             with transaction.atomic():
+                estudo = Estudo.objects.select_for_update().get(pk=estudo.pk)
+                if estudo.arquivada_em is None:
+                    raise ValidationError('O estudo não está arquivado.', code='nao_arquivado')
+                if Estudo.objects.filter(fazenda_id=estudo.fazenda_id, arquivada_em__isnull=True, nome__iexact=estudo.nome).exclude(pk=estudo.pk).exists():
+                    raise ValidationError(_RESTRICOES['catalogo_estudo_nome_ativo_unico'][1], code='nome_duplicado')
                 Estudo.objects.filter(pk=estudo.pk).update(arquivada_em=None, arquivada_por=None, arquivamento=None)
+                auditar('estudo_desarquivado', pessoa, estudo, estudo.empresa_id,
+                        {'estudo_id': estudo.pk, 'fazenda_id': estudo.fazenda_id, 'nome': estudo.nome})
         except IntegrityError as erro:
             _traduzir(erro)
-        auditar('estudo_desarquivado', pessoa, estudo, estudo.empresa_id,
-                {'estudo_id': estudo.pk, 'fazenda_id': estudo.fazenda_id, 'nome': estudo.nome})
         estudo.refresh_from_db()
     return estudo
 

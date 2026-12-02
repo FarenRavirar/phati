@@ -1,0 +1,10 @@
+# Override só dos testes de navegador do Turborepo: portas efêmeras em 127.0.0.1, para não colidir com a
+# homologação (que não publica porta) nem com outra pilha de teste. O projeto compose sempre tem prefixo
+# `phati-teste-turbo` e é derrubado pelo script que o sobe.
+services:
+  app_azul:
+    ports: !override
+      - "127.0.0.1::8000"
+  nginx:
+    ports: !override
+      - "127.0.0.1::8080"

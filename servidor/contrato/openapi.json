@@ -2108,6 +2108,18 @@
                     ],
                     "title": "Camada Esperada Id"
                   },
+                  "camada_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Camada Id"
+                  },
                   "estudo_id": {
                     "anyOf": [
                       {

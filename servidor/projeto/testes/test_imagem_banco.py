@@ -8,6 +8,7 @@ COMPOSE = (RAIZ / 'compose.yaml').read_text(encoding='utf-8')
 DOCKERFILE = (RAIZ / 'banco' / 'Dockerfile').read_text(encoding='utf-8')
 SCRIPT = (RAIZ / 'banco' / 'criar-postgis.sh').read_text(encoding='utf-8')
 CI = (RAIZ.parent / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
+LIB_TESTES_PYTHON = (RAIZ.parent / 'scripts' / 'turbo' / 'lib.sh').read_text(encoding='utf-8')
 ATUALIZAR = (RAIZ / 'banco' / 'atualizar-postgis.sh').read_text(encoding='utf-8')
 # Versão pgdg do PostGIS (ex.: número+dfsg-N.pgdgN+N); o número antes do '+' não pode repetir em outro arquivo versionado.
 VERSAO_PGDG = re.compile(r'^\d+\.\d+\.\d+\+dfsg-\d+\.pgdg\d+\+\d+$')
@@ -86,8 +87,12 @@ def test_script_cria_postgis_em_template1_e_roda_no_init():
 
 
 def test_ci_nao_usa_imagem_de_terceiro_para_o_banco():
+    # A pilha descartável do pytest é montada pelo script do Turborepo, mas continua sendo build do Dockerfile do
+    # repositório (nunca `postgres:18` de terceiro).
     assert 'postgres:18@sha256' not in CI
-    assert 'docker build -t phati-banco-ci banco' in CI
+    assert 'postgres:18@sha256' not in LIB_TESTES_PYTHON
+    assert 'docker build' in LIB_TESTES_PYTHON
+    assert '"$RAIZ/servidor/banco"' in LIB_TESTES_PYTHON
 
 
 def test_ci_instala_gdal_geos_proj_do_sistema_para_geodjango():

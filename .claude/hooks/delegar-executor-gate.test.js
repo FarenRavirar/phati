@@ -1,4 +1,4 @@
-// Suíte do delegar-executor-gate. Rodar: `node --test .claude/hooks/delegar-executor-gate.test.js`.
+// Suíte do delegar-executor-gate. Rodar: `npm run testes:node -- --filter=@phati/hooks-claude`.
 //
 // Um gate sem teste ou nega demais (e é desligado na primeira vez que atrapalha) ou
 // não nega nada. Por isso a suíte cobre os dois lados, a entrada malformada e o

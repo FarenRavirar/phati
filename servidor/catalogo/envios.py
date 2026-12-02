@@ -12,6 +12,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from catalogo import original
+from catalogo.alcance import camadas_visiveis
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao, ingerir_envio
 from catalogo.metadados import verificar_texto
 from catalogo.models import CamadaEsperada, EnvioCamada, Estudo
@@ -42,9 +43,11 @@ def _nome_camada(bruto):
     return nome
 
 
-def _contexto_da_janela(fazenda, estudo_id, camada_esperada_id):
-    """Estudo e camada esperada que a janela do estudo passou ao envio (spec 014, R7). Fora da fazenda, arquivado ou de
-    outro tema, a recusa é a mesma da publicação; nenhum contexto estranho chega a gravar a linha."""
+def _contexto_da_janela(pessoa, fazenda, estudo_id, camada_esperada_id, camada_id):
+    """Estudo, camada esperada e camada publicada que a janela do estudo passou ao envio (spec 014, R7). Fora da
+    fazenda, arquivado ou de outro tema, a recusa é a mesma da publicação; nenhum contexto estranho chega a gravar a
+    linha. A camada do link precisa ser da fazenda e do estudo, visível à pessoa (`camadas_visiveis`) e vinculada à
+    camada esperada: o valor inválido ou de outra empresa recebe a mesma recusa, sem vazar o nome."""
     estudo = None
     if estudo_id is not None:
         estudo = Estudo.objects.filter(pk=estudo_id, fazenda=fazenda, arquivada_em__isnull=True).first()
@@ -55,16 +58,24 @@ def _contexto_da_janela(fazenda, estudo_id, camada_esperada_id):
         esperada = CamadaEsperada.objects.filter(pk=camada_esperada_id, arquivada_em__isnull=True).first()
         if esperada is None or estudo is None or esperada.tema_id != estudo.tema_id:
             raise RecusaIngestao(['camada esperada não encontrada neste estudo'])
-    return estudo, esperada
+    camada = None
+    if camada_id is not None:
+        camada = camadas_visiveis(pessoa, fazenda).filter(
+            publico_id=camada_id, estudo=estudo, camada_esperada=esperada,
+        ).first()
+        if camada is None:
+            raise RecusaIngestao(['camada não encontrada neste estudo'])
+    return estudo, esperada, camada
 
 
-def criar_envio(pessoa, fazenda, dados, agora=None, *, nome_original=None, nome_camada=None, estudo_id=None, camada_esperada_id=None):
+def criar_envio(pessoa, fazenda, dados, agora=None, *, nome_original=None, nome_camada=None, estudo_id=None, camada_esperada_id=None,
+                camada_id=None):
     """Cria a prévia. Recusa (ingestão, permissão ou banco) não deixa arquivo nem linha.
 
     `nome_original` e `nome_camada` são opcionais (envio sem eles fica com NULL). São validados antes de gravar o
     original, então recusa deles também não deixa arquivo. O antigo campo `tipo` saiu do envio (spec 014, R7): o tipo
-    vem do estudo escolhido. `estudo_id` e `camada_esperada_id` vêm da janela do estudo (R7) e são conferidos antes de
-    gravar; nulos são o envio solto."""
+    vem do estudo escolhido. `estudo_id`, `camada_esperada_id` e `camada_id` vêm da janela do estudo (R7) e são
+    conferidos antes de gravar; nulos são o envio solto."""
     agora = agora or timezone.now()
     nome = None
     try:
@@ -73,9 +84,9 @@ def criar_envio(pessoa, fazenda, dados, agora=None, *, nome_original=None, nome_
                 raise PermissionDenied
             if len(dados) > LIMITES_PADRAO.tamanho_bytes:  # antes de gravar: mesma recusa de ingerir_envio
                 raise RecusaIngestao([MENSAGEM_TAMANHO])
-            estudo, camada_esperada = _contexto_da_janela(fazenda, estudo_id, camada_esperada_id)
+            estudo, camada_esperada, camada = _contexto_da_janela(pessoa, fazenda, estudo_id, camada_esperada_id, camada_id)
             campos = {'nome_original': _nome_original(nome_original), 'nome_camada': _nome_camada(nome_camada),
-                      'estudo': estudo, 'camada_esperada': camada_esperada}
+                      'estudo': estudo, 'camada_esperada': camada_esperada, 'camada': camada}
             nome, digest = original.gravar(dados)
             ingerir_envio(original.caminho_interno(nome))  # valida; o original fica se passar
             with transaction.atomic():

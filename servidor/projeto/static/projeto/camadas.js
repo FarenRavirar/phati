@@ -99,6 +99,9 @@ function camadaPorId(porEstudo, estudoId, camadaId) {
 // Nome que a pessoa digitou para "Nova camada" (ou o `nome_camada` do envio, quando o servidor pré-seleciona a camada
 // existente e sobrescreve o campo). Guardado por documento para não virar nome da camada existente nem sumir.
 const nomeDaPessoaPorDocumento = new WeakMap();
+// Camada escolhida à mão no select "Camada". Só ela é preservada quando a camada esperada muda para uma sem camada
+// própria (inclusive "Não prevista"): a seleção automática pela camada esperada é só preenchimento.
+const camadaExplicitaPorDocumento = new WeakMap();
 
 function guardarNomeDaPessoa(documento, nome) {
   nomeDaPessoaPorDocumento.set(documento, String(nome ?? ''));
@@ -106,6 +109,14 @@ function guardarNomeDaPessoa(documento, nome) {
 
 function nomeDaPessoa(documento) {
   return nomeDaPessoaPorDocumento.get(documento) ?? '';
+}
+
+function guardarCamadaExplicita(documento, camadaId) {
+  camadaExplicitaPorDocumento.set(documento, String(camadaId ?? ''));
+}
+
+function camadaExplicita(documento) {
+  return camadaExplicitaPorDocumento.get(documento) ?? '';
 }
 
 // Nome inicial da pessoa: o `nome_camada` do envio, que o servidor guarda no `data-` porque o campo pode nascer com o
@@ -117,8 +128,10 @@ function iniciarNomeDaPessoa(documento, secao) {
 }
 
 // Troca as opções de "Camada" ao mudar o estudo ou a camada esperada (L4): só as camadas do estudo escolhido, mais
-// "Nova camada". Sem `selecionada`, a camada ligada à camada esperada vem escolhida; sem ligação, fica "Nova camada".
-function preencherCamadasDoEstudo(documento, porEstudo, estudoId, selecionada, camadaEsperadaId) {
+// "Nova camada". Sem `selecionada` e com `autoSelecionar`, a camada ligada à camada esperada vem escolhida; sem ligação,
+// fica "Nova camada". A confirmação desliga `autoSelecionar` quando a camada do link deixou de valer: a tela pede nova
+// escolha e não pode pré-selecionar outra camada sozinha.
+function preencherCamadasDoEstudo(documento, porEstudo, estudoId, selecionada, camadaEsperadaId, autoSelecionar = true) {
   const seletor = documento.getElementById('campo_camada_id');
   if (!seletor) return;
   const camadas = camadasDoEstudo(porEstudo, estudoId);
@@ -129,7 +142,7 @@ function preencherCamadasDoEstudo(documento, porEstudo, estudoId, selecionada, c
     opcao.textContent = rotulo;
     return opcao;
   }));
-  const casada = camadaDaEsperada(porEstudo, estudoId, camadaEsperadaId);
+  const casada = autoSelecionar ? camadaDaEsperada(porEstudo, estudoId, camadaEsperadaId) : null;
   const desejado = selecionada === null || selecionada === undefined || selecionada === ''
     ? (casada ? String(casada.valor) : '')
     : String(selecionada);
@@ -371,6 +384,8 @@ function iniciarEnvio(documento, secao) {
       // Contexto da janela do estudo (014 R7): `data-estudo`/`data-camada-esperada` vazios = envio solto.
       if (secao.dataset.estudo) corpo.append('estudo_id', secao.dataset.estudo);
       if (secao.dataset.camadaEsperada) corpo.append('camada_esperada_id', secao.dataset.camadaEsperada);
+      // Camada publicada que a linha do checklist levou (014 R7): o servidor confere de novo antes de gravar.
+      if (secao.dataset.camada) corpo.append('camada_id', secao.dataset.camada);
       const { status, corpo: dados } = await buscarJson(secao.dataset.apiCriar, {
         method: 'POST', body: corpo, headers: { 'X-CSRFToken': tokenCsrf(formulario) },
       });
@@ -575,25 +590,34 @@ async function iniciarConfirmacao(documento, secao) {
   const seletorCamadaId = documento.getElementById('campo_camada_id');
   const campoNome = documento.getElementById('campo_nome');
   iniciarNomeDaPessoa(documento, secao);
+  // A camada do link deixou de valer: nada de pré-selecionar outra; o aviso do servidor já pede a nova escolha.
+  const camadaDoLinkInvalida = secao.dataset.camadaInvalida === 'true';
   preencherCamadasEsperadas(documento, porEstudo, seletorEstudo.value, seletorCamada.value);
   preencherTemaDoEstudo(documento, porEstudo, seletorEstudo.value);
-  preencherCamadasDoEstudo(documento, porEstudo, seletorEstudo.value, seletorCamadaId?.value, seletorCamada.value);
+  preencherCamadasDoEstudo(documento, porEstudo, seletorEstudo.value, camadaDoLinkInvalida ? '' : seletorCamadaId?.value,
+    seletorCamada.value, !camadaDoLinkInvalida);
   preencherNomeDaCamada(documento, porEstudo, seletorEstudo.value, seletorCamadaId?.value);
   // Só o texto digitado em "Nova camada" é o nome da pessoa: com camada existente escolhida, o campo é o nome dela.
   campoNome?.addEventListener('input', () => {
     if (!seletorCamadaId || seletorCamadaId.value === '') guardarNomeDaPessoa(documento, campoNome.value);
   });
   seletorEstudo.addEventListener('change', () => {
+    guardarCamadaExplicita(documento, '');
     preencherCamadasEsperadas(documento, porEstudo, seletorEstudo.value, '');
     preencherTemaDoEstudo(documento, porEstudo, seletorEstudo.value);
     preencherCamadasDoEstudo(documento, porEstudo, seletorEstudo.value, '', '');
     preencherNomeDaCamada(documento, porEstudo, seletorEstudo.value, seletorCamadaId?.value);
   });
   seletorCamada.addEventListener('change', () => {
-    preencherCamadasDoEstudo(documento, porEstudo, seletorEstudo.value, '', seletorCamada.value);
+    // Camada esperada com camada própria seleciona a dela; sem camada própria, a camada escolhida à mão continua
+    // (mudar para "Não prevista" desvincula sem voltar para "Nova camada"). A busca automática só preenche o que falta.
+    const casada = camadaDaEsperada(porEstudo, seletorEstudo.value, seletorCamada.value);
+    const selecionada = casada ? String(casada.valor) : camadaExplicita(documento);
+    preencherCamadasDoEstudo(documento, porEstudo, seletorEstudo.value, selecionada, seletorCamada.value);
     preencherNomeDaCamada(documento, porEstudo, seletorEstudo.value, seletorCamadaId?.value);
   });
   seletorCamadaId?.addEventListener('change', () => {
+    guardarCamadaExplicita(documento, seletorCamadaId.value);
     const camada = camadaPorId(porEstudo, seletorEstudo.value, seletorCamadaId.value);
     if (camada && camada.camada_esperada !== null && camada.camada_esperada !== undefined) {
       const opcao = [...(seletorCamada.options || [])].find((item) => String(item.value) === String(camada.camada_esperada));
@@ -616,7 +640,8 @@ async function iniciarConfirmacao(documento, secao) {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': tokenCsrf(formulario) },
         body: JSON.stringify(montarPublicacao({ ...campos, escolhas: lerEscolhasDeNo(documento) }, previa)),
       });
-      resultadoDaPublicacao(documento, status, corpo, campos.nome, (porEstudo[String(seletorEstudo.value)] || {}).url);
+      // L6: a URL usa o estudo capturado antes do POST; trocar o select durante a espera não muda o destino.
+      resultadoDaPublicacao(documento, status, corpo, campos.nome, (porEstudo[String(campos.estudo_id)] || {}).url);
     } catch {
       mostrarAviso(documento, 'publicacao-erro', 'Sem conexão com o servidor. A publicação pode não ter sido feita; confira antes de tentar de novo.');
     }

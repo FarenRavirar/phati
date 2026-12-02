@@ -1,4 +1,4 @@
-// Suíte do executor-padrao-gate. Rodar: `node --test .claude/hooks/executor-padrao-gate.test.js`.
+// Suíte do executor-padrao-gate. Rodar: `npm run testes:node -- --filter=@phati/hooks-claude`.
 //
 // Cobre os dois modos (UserPromptSubmit e PreToolUse), o caminho feliz e o infeliz
 // de cada regra, e o estado em disco com HOME temporário. Ponta a ponta pelo stdin,

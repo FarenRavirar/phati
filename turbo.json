@@ -1,0 +1,146 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "noUpdateNotifier": true,
+  "remoteCache": {
+    "enabled": false
+  },
+  "globalEnv": [
+    "CI"
+  ],
+  "tasks": {
+    "transito": {
+      "dependsOn": [
+        "^transito"
+      ]
+    },
+    "testes:python": {
+      "cache": true,
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/servidor/**",
+        "$TURBO_ROOT$/scripts/turbo/**",
+        "$TURBO_ROOT$/.github/**",
+        "!$TURBO_ROOT$/servidor/**/*.test.js",
+        "!$TURBO_ROOT$/servidor/**/*.spec.js",
+        "!$TURBO_ROOT$/servidor/coverage.xml",
+        "!$TURBO_ROOT$/servidor/.coverage",
+        "!$TURBO_ROOT$/servidor/.pytest_cache/**",
+        "!$TURBO_ROOT$/servidor/**/__pycache__/**",
+        "!$TURBO_ROOT$/**/.turbo/**",
+        "!$TURBO_ROOT$/servidor/segredos/**",
+        "!$TURBO_ROOT$/servidor/.env",
+        "!$TURBO_ROOT$/servidor/.env.*",
+        "!$TURBO_ROOT$/.githooks/*.local",
+        "!$TURBO_ROOT$/.githooks/*.local.*"
+      ],
+      "outputs": [
+        "coverage.xml",
+        ".coverage"
+      ],
+      "env": [
+        "PHATI_PYTHON",
+        "PHATI_PYRIGHT"
+      ]
+    },
+    "tipos": {
+      "cache": true,
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/servidor/**",
+        "$TURBO_ROOT$/scripts/turbo/**",
+        "!$TURBO_ROOT$/servidor/coverage.xml",
+        "!$TURBO_ROOT$/servidor/.coverage",
+        "!$TURBO_ROOT$/servidor/.pytest_cache/**",
+        "!$TURBO_ROOT$/servidor/**/__pycache__/**",
+        "!$TURBO_ROOT$/**/.turbo/**",
+        "!$TURBO_ROOT$/servidor/segredos/**",
+        "!$TURBO_ROOT$/servidor/.env",
+        "!$TURBO_ROOT$/servidor/.env.*",
+        "!$TURBO_ROOT$/.githooks/*.local",
+        "!$TURBO_ROOT$/.githooks/*.local.*"
+      ],
+      "env": [
+        "PHATI_PYTHON",
+        "PHATI_PYRIGHT"
+      ]
+    },
+    "testes:node": {
+      "cache": true,
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/servidor/**",
+        "$TURBO_ROOT$/.github/**",
+        "$TURBO_ROOT$/.githooks/**",
+        "$TURBO_ROOT$/.claude/**",
+        "$TURBO_ROOT$/scripts/**",
+        "$TURBO_ROOT$/navegador/**",
+        "$TURBO_ROOT$/playwright.config.js",
+        "$TURBO_ROOT$/playwright.config.test.js",
+        "$TURBO_ROOT$/turbo.json",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/.gitignore",
+        "!$TURBO_ROOT$/servidor/coverage.xml",
+        "!$TURBO_ROOT$/servidor/.coverage",
+        "!$TURBO_ROOT$/servidor/.pytest_cache/**",
+        "!$TURBO_ROOT$/servidor/**/__pycache__/**",
+        "!$TURBO_ROOT$/navegador/dados.json",
+        "!$TURBO_ROOT$/navegador/test-results/**",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/.turbo/**",
+        "!$TURBO_ROOT$/servidor/segredos/**",
+        "!$TURBO_ROOT$/servidor/.env",
+        "!$TURBO_ROOT$/servidor/.env.*",
+        "!$TURBO_ROOT$/.githooks/*.local",
+        "!$TURBO_ROOT$/.githooks/*.local.*"
+      ]
+    },
+    "testes:flock": {
+      "cache": true,
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!$TURBO_ROOT$/**/.turbo/**",
+        "!$TURBO_ROOT$/servidor/segredos/**",
+        "!$TURBO_ROOT$/servidor/.env",
+        "!$TURBO_ROOT$/servidor/.env.*",
+        "!$TURBO_ROOT$/.githooks/*.local",
+        "!$TURBO_ROOT$/.githooks/*.local.*"
+      ]
+    },
+    "testes:navegador": {
+      "dependsOn": [
+        "transito"
+      ],
+      "cache": true,
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/servidor/**",
+        "$TURBO_ROOT$/navegador/**",
+        "$TURBO_ROOT$/playwright.config.js",
+        "$TURBO_ROOT$/scripts/turbo/**",
+        "!$TURBO_ROOT$/servidor/coverage.xml",
+        "!$TURBO_ROOT$/servidor/.coverage",
+        "!$TURBO_ROOT$/servidor/.pytest_cache/**",
+        "!$TURBO_ROOT$/servidor/**/__pycache__/**",
+        "!$TURBO_ROOT$/navegador/dados.json",
+        "!$TURBO_ROOT$/navegador/test-results/**",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/.turbo/**",
+        "!$TURBO_ROOT$/servidor/segredos/**",
+        "!$TURBO_ROOT$/servidor/.env",
+        "!$TURBO_ROOT$/servidor/.env.*",
+        "!$TURBO_ROOT$/.githooks/*.local",
+        "!$TURBO_ROOT$/.githooks/*.local.*"
+      ],
+      "env": [
+        "PLAYWRIGHT_BROWSERS_PATH"
+      ],
+      "passThroughEnv": [
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "PLAYWRIGHT_BROWSERS_REGISTRY",
+        "PLAYWRIGHT_DOWNLOAD_HOST",
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT"
+      ]
+    }
+  }
+}

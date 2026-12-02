@@ -552,7 +552,7 @@ test('rotuloDaRevisao diz "fora de todos os nós" também para o abaixo do limia
 // --- envio com POST em andamento (T4.1): o arquivo fica travado até a resposta ---
 
 // Documento falso do formulário de envio: só os ids e métodos que `iniciarEnvio` usa. O `fetch` fica pendente até a teste responder.
-function cenarioDeEnvio() {
+function cenarioDeEnvio(dados = {}) {
   const criar = (extra = {}) => ({ hidden: false, disabled: false, dataset: {}, textContent: '', value: '', className: '',
     listeners: {}, addEventListener(evento, fn) { this.listeners[evento] = fn; }, setAttribute() {}, removeAttribute() {},
     querySelector: () => null, prepend() {}, ...extra });
@@ -566,10 +566,10 @@ function cenarioDeEnvio() {
   const documento = {
     getElementById: (id) => elementos[id], querySelector: () => criar(), createElement: () => criar(),
   };
-  const secao = { dataset: { aceita: '.zip', limiteBytes: '1000', apiCriar: '/api/criar', urlPrevia: '/previa/x' } };
+  const secao = { dataset: { aceita: '.zip', limiteBytes: '1000', apiCriar: '/api/criar', urlPrevia: '/previa/x', ...dados } };
   const pendentes = [];
   const chamadas = [];
-  globalThis.fetch = (url) => { chamadas.push(url); return new Promise((resolver, rejeitar) => pendentes.push({ resolver, rejeitar })); };
+  globalThis.fetch = (url, opcoes) => { chamadas.push({ url, opcoes }); return new Promise((resolver, rejeitar) => pendentes.push({ resolver, rejeitar })); };
   iniciarEnvio(documento, secao);
   const arquivo = (nome) => Object.assign(new Blob(['x']), { name: nome });
   const escolher = (nome) => { elementos.campo_arquivo.files = [arquivo(nome)]; elementos.campo_arquivo.listeners.change(); };
@@ -604,6 +604,39 @@ test('selecionar outro arquivo durante o POST não troca o nome nem reabilita o 
     escolher('outra.zip');
     assert.equal(elementos['arquivo-nome'].textContent, 'camada.zip');
     assert.equal(elementos.enviar.disabled, true);
+    pendentes[0].resolver({ status: 422, json: async () => ({ detalhe: 'entrada_invalida' }) });
+    await envio;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('envio leva estudo, camada esperada e camada publicada do link ao criar o envio', async () => {
+  const cenario = cenarioDeEnvio({ estudo: '7', camadaEsperada: '3', camada: ENVIO });
+  const { elementos, escolher, submeter, pendentes, chamadas } = cenario;
+  const originalFetch = globalThis.fetch;
+  try {
+    escolher('camada.zip');
+    const envio = submeter();
+    assert.equal(chamadas.length, 1);
+    assert.equal(chamadas[0].opcoes.body.get('estudo_id'), '7');
+    assert.equal(chamadas[0].opcoes.body.get('camada_esperada_id'), '3');
+    assert.equal(chamadas[0].opcoes.body.get('camada_id'), ENVIO);
+    pendentes[0].resolver({ status: 422, json: async () => ({ detalhe: 'entrada_invalida' }) });
+    await envio;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('envio sem camada no link não manda camada_id', async () => {
+  const cenario = cenarioDeEnvio({ estudo: '7', camadaEsperada: '3' });
+  const { escolher, submeter, pendentes, chamadas } = cenario;
+  const originalFetch = globalThis.fetch;
+  try {
+    escolher('camada.zip');
+    const envio = submeter();
+    assert.equal(chamadas[0].opcoes.body.has('camada_id'), false);
     pendentes[0].resolver({ status: 422, json: async () => ({ detalhe: 'entrada_invalida' }) });
     await envio;
   } finally {
@@ -657,6 +690,7 @@ function elementoFalso(extra = {}) {
     dataset: {}, children: [], listeners: {},
     addEventListener(evento, funcao) { this.listeners[evento] = funcao; },
     append(...filhos) { this.children.push(...filhos); },
+    prepend(...filhos) { this.children.unshift(...filhos); },
     replaceChildren(...filhos) { this.children = filhos; },
     querySelector: () => null, setAttribute() {}, removeAttribute() {},
     ...extra,
@@ -666,7 +700,7 @@ function elementoFalso(extra = {}) {
 }
 
 const POR_ESTUDO_V4 = {
-  7: { tema: 'Uso do Solo', camadas: [
+  7: { tema: 'Uso do Solo', url: '/empresa/1/fazenda/2/estudo/7', camadas: [
     { valor: '3', rotulo: 'POL · Polígono' },
     { valor: '4', rotulo: 'OUT · Outra' },
     { valor: '5', rotulo: 'SEM · Sem camada' },
@@ -674,24 +708,26 @@ const POR_ESTUDO_V4 = {
     { valor: 'publico-1', rotulo: 'APP 2025', camada_esperada: 3 },
     { valor: 'publico-2', rotulo: 'APP 2026', camada_esperada: 4 },
   ] },
-  8: { tema: 'Topografia', camadas: [], camadas_do_estudo: [] },
+  8: { tema: 'Topografia', url: '/empresa/1/fazenda/2/estudo/8', camadas: [], camadas_do_estudo: [] },
 };
 
-function cenarioDaConfirmacao({ estudoId = '7', camadaEsperada = '3', camadaId = 'publico-1', nome = 'APP 2025', nomeEnvio = 'Nome do envio' } = {}) {
+function cenarioDaConfirmacao({ estudoId = '7', camadaEsperada = '3', camadaId = 'publico-1', nome = 'APP 2025', nomeEnvio = 'Nome do envio', camadaInvalida = false } = {}) {
   const elementos = {
     'publicacao-carregando': elementoFalso(), 'campo-ocultos': elementoFalso(), 'campo_coluna_no': elementoFalso(),
     'revisao-nos': elementoFalso(), 'revisao-bloco': elementoFalso({ hidden: true }), 'revisao-aviso': elementoFalso({ hidden: true }),
     'campo_estudo_id': elementoFalso({ value: estudoId }), 'campo_camada_esperada': elementoFalso({ value: camadaEsperada }),
     'campo_camada_id': elementoFalso({ value: camadaId }), 'campo_nome': elementoFalso({ value: nome }),
-    'campo_tema': elementoFalso(), 'formulario-publicacao': elementoFalso({ hidden: true }), 'publicar': elementoFalso(),
+    'campo_tema': elementoFalso(), 'campo_origem': elementoFalso(),
+    'formulario-publicacao': elementoFalso({ hidden: true, querySelector: () => ({ value: 'token' }) }), 'publicar': elementoFalso(),
     'publicacao-erro': elementoFalso({ hidden: true, querySelector: () => ({ textContent: '' }) }),
     'publicacao-passos': elementoFalso(), 'final-nome': elementoFalso(), 'publicacao-final': elementoFalso({ hidden: true }),
+    'final-estudo': elementoFalso({ hidden: true, href: '' }),
     'campo_sistema_confirmado': elementoFalso(),
   };
   return {
     elementos,
     documento: { getElementById: (id) => elementos[id] || null, createElement: () => elementoFalso(), querySelectorAll: () => [] },
-    secao: { dataset: { apiPrevia: '/previa', camadasPorEstudo: JSON.stringify(POR_ESTUDO_V4), nomeCamada: nomeEnvio } },
+    secao: { dataset: { apiPrevia: '/previa', camadasPorEstudo: JSON.stringify(POR_ESTUDO_V4), nomeCamada: nomeEnvio, camadaInvalida: String(camadaInvalida) } },
   };
 }
 
@@ -760,4 +796,60 @@ test('V4: texto digitado com Nova camada é guardado e devolvido, inclusive ao t
   assert.equal(elementos.campo_nome.value, 'Nome manual');
   trocarEscolha(elementos.campo_estudo_id, '8');
   assert.equal(elementos.campo_nome.value, 'Nome manual');
+});
+
+// Camada do link que deixou de valer: o servidor manda `data-camada-invalida`, e o JS não pode pré-selecionar outra
+// camada (nem a que casa com a camada esperada) por conta própria.
+test('V4: camada inválida no link não é trocada por outra na abertura da confirmação', async () => {
+  const { elementos } = await abrirCenarioDaConfirmacao({ camadaEsperada: '3', camadaId: '', camadaInvalida: true });
+  assert.equal(elementos.campo_camada_esperada.value, '3');  // a camada esperada do link continua
+  assert.equal(elementos.campo_camada_id.value, '');  // mas nenhuma camada é escolhida sozinha
+});
+
+test('V4: sem a marca de camada inválida, a camada ligada à esperada é pré-selecionada como antes', async () => {
+  const { elementos } = await abrirCenarioDaConfirmacao({ camadaEsperada: '3', camadaId: '' });
+  assert.equal(elementos.campo_camada_id.value, 'publico-1');
+});
+
+// Item 1 da revisão da PR #119: desvincular a camada esperada ("Não prevista") mantém a camada existente escolhida.
+test('V4: Não prevista mantém a camada existente e o envio manda camada_id dela com camada_esperada_id null', async () => {
+  const cenario = await abrirCenarioDaConfirmacao({ camadaEsperada: '3', camadaId: 'publico-1', nome: 'APP 2025', nomeEnvio: 'Nome do envio' });
+  const { elementos } = cenario;
+  trocarEscolha(elementos.campo_camada_id, 'publico-1');  // escolha explícita da camada existente
+  trocarEscolha(elementos.campo_camada_esperada, '');
+  assert.equal(elementos.campo_camada_id.value, 'publico-1');
+
+  const corpos = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opcoes) => {
+    corpos.push(JSON.parse(opcoes.body));
+    return { status: 201, json: async () => ({}) };
+  };
+  try {
+    await elementos['formulario-publicacao'].listeners.submit({ preventDefault() {} });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(corpos.length, 1);
+  assert.equal(corpos[0].camada_id, 'publico-1');
+  assert.equal(corpos[0].camada_esperada_id, null);
+});
+
+// Item 2 da revisão da PR #119: trocar o estudo durante o POST não muda a URL de "Voltar ao estudo".
+test('V4: a URL de Voltar ao estudo usa o estudo capturado antes do POST', async () => {
+  const cenario = await abrirCenarioDaConfirmacao();
+  const { elementos } = cenario;
+  const pendentes = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () => new Promise((resolver) => pendentes.push(resolver));
+  try {
+    const envio = elementos['formulario-publicacao'].listeners.submit({ preventDefault() {} });
+    elementos.campo_estudo_id.value = '8';
+    pendentes[0]({ status: 201, json: async () => ({}) });
+    await envio;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(elementos['final-estudo'].href, '/empresa/1/fazenda/2/estudo/7');
+  assert.equal(elementos['final-estudo'].hidden, false);
 });

@@ -146,6 +146,8 @@ Delegue tarefas fechadas. Cada subagente deve receber:
 
 Nunca delegue “faça o que achar melhor”.
 
+Teste: a delegação manda rodar só o teste do arquivo alterado (ou caso/afetado); a suíte completa roda uma vez, no fim total do trabalho; na dúvida, pergunte ao mantenedor antes de delegar a suíte.
+
 **No máximo 2 subagentes simultâneos.** A terceira tarefa espera um dos dois
 voltar. Com mais em voo, as saídas chegam juntas e a consolidação piora; e cada
 subagente abre processos de LSP, MCP e teste na máquina do mantenedor.

@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+// Suíte do lembrete-suite-teste. Cobre os três desfechos (restrito passa, completo
+// pergunta, duvidoso lembra), as formas que o shell-analise entrega (rtk, rtk bypass,
+// bash/sh -c, cd encadeado) e a garantia central: nenhum caminho devolve deny.
+//
+// Rodar só este arquivo: `node --test .claude/hooks/lembrete-suite-teste.test.js`.
+
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { analisarComando } = require('./lembrete-suite-teste.js');
+
+const HOOK = path.join(__dirname, 'lembrete-suite-teste.js');
+const RAIZ = fs.mkdtempSync(path.join(os.tmpdir(), 'lembrete-suite-'));
+
+fs.mkdirSync(path.join(RAIZ, 'a'), { recursive: true });
+fs.mkdirSync(path.join(RAIZ, 'tests'), { recursive: true });
+fs.mkdirSync(path.join(RAIZ, 'scripts', 'turbo'), { recursive: true });
+fs.writeFileSync(path.join(RAIZ, 'a', 'test_x.py'), '');
+fs.writeFileSync(path.join(RAIZ, 'a', 'b.test.js'), '');
+fs.writeFileSync(path.join(RAIZ, 'a', 'e.spec.js'), '');
+fs.writeFileSync(path.join(RAIZ, 'scripts', 'turbo', 'testes-python.sh'), '');
+fs.writeFileSync(path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador.sh'), '');
+fs.writeFileSync(path.join(RAIZ, 'scripts', 'turbo', 'tipos.sh'), '');
+
+function rodar(comando, extras = {}) {
+  const entrada = { tool_name: 'Bash', tool_input: { command: comando }, cwd: RAIZ, ...extras };
+  const processo = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(entrada), encoding: 'utf8' });
+  assert.equal(processo.status, 0, `hook deve sair com 0 em: ${comando}`);
+  const saida = processo.stdout.trim();
+  return saida ? JSON.parse(saida) : null;
+}
+
+function desfecho(comando) {
+  const saida = rodar(comando);
+  const especifico = saida?.hookSpecificOutput;
+  if (!especifico) return 'passa';
+  if (especifico.permissionDecision === 'ask') return 'pergunta';
+  if (especifico.additionalContext) return 'lembra';
+  return `outro:${JSON.stringify(especifico)}`;
+}
+
+const RESTRITOS = [
+  ['pytest por arquivo', 'pytest a/test_x.py'],
+  ['pytest por caso', 'pytest a/test_x.py::test_x'],
+  ['pytest por -k', 'pytest -k test_x'],
+  ['pytest com --cov e arquivo', 'pytest --cov a a/test_x.py'],
+  ['node --test por arquivo', 'node --test a/b.test.js'],
+  ['node --test por vários arquivos', 'node --test a/b.test.js a/b.test.js'],
+  ['playwright por arquivo', 'npx playwright test a/e.spec.js'],
+  ['playwright por caso com --grep', 'npx playwright test --grep login'],
+  ['node --test por caso', "node --test --test-name-pattern 'soma'"],
+  ['npm com alvo depois de --', 'npm run testes:python -- -- a/test_x.py'],
+  ['turbo com alvo depois de --', 'turbo run testes:python -- -- a/test_x.py'],
+  ['rtk pytest', 'rtk pytest a/test_x.py'],
+  ['rtk bypass pytest', 'rtk bypass pytest a/test_x.py'],
+  ['bash -c', "bash -c 'pytest a/test_x.py'"],
+  ['sh -c com cd', 'sh -c "cd a && pytest test_x.py"'],
+  ['cd encadeado', 'cd a && pytest test_x.py'],
+  ['npm run build não é teste', 'npm run build'],
+  ['echo pytest é dado, não comando', 'echo pytest'],
+  ['rg pytest é dado, não comando', 'rg pytest .'],
+];
+
+const COMPLETOS = [
+  ['pytest sem alvo', 'pytest'],
+  ['pytest com flags e sem alvo', 'pytest -q'],
+  ['node --test sem alvo', 'node --test'],
+  ['node --test com todos os globs', "node --test '*.test.js'"],
+  ['playwright test sem arquivo', 'npx playwright test'],
+  ['npm run testes', 'npm run testes'],
+  ['npm run testes:python', 'npm run testes:python'],
+  ['npm test', 'npm test'],
+  ['pnpm test', 'pnpm test'],
+  ['turbo run testes:node', 'turbo run testes:node'],
+  ['turbo run testes', 'turbo run testes'],
+  ['npx turbo run testes', 'npx turbo run testes'],
+  ['bash em scripts/turbo', 'bash scripts/turbo/testes-python.sh'],
+  ['execução direta em scripts/turbo', './scripts/turbo/testes-python.sh'],
+  ['sh em scripts/turbo', 'sh scripts/turbo/testes-python.sh'],
+  ['rtk bypass npm run testes', 'rtk bypass npm run testes'],
+  ['bash -lc', "bash -lc 'pytest'"],
+  ['rtk bypass bash -c', "rtk bypass bash -c 'pytest'"],
+  ['cd encadeado com pytest sem alvo', 'cd a && pytest'],
+];
+
+const DUVIDOSOS = [
+  ['pytest com pasta', 'pytest a'],
+  ['pytest com pasta com barra', 'pytest tests/'],
+  ['pytest com glob', 'pytest *'],
+  ['node --test com glob parcial', "node --test 'a/*.test.js'"],
+  ['playwright com pasta', 'npx playwright test a'],
+  ['npm com filtro por pacote', 'npm run testes -- --filter=@phati/estaticos'],
+  ['npm com afetado', "npm run testes -- --filter='...[origin/dev]'"],
+  ['turbo com filtro por pacote', 'turbo run testes:node --filter=@phati/estaticos'],
+  ['pnpm com filtro por pacote', 'pnpm --filter @phati/x test'],
+  ['playwright com filtro de projeto', 'pnpm playwright test --project=chromium'],
+];
+
+for (const [nome, comando] of RESTRITOS) {
+  test(`restrito passa sem nada: ${nome}`, () => {
+    assert.equal(desfecho(comando), 'passa');
+    assert.equal(analisarComando(comando, RAIZ), null);
+  });
+}
+
+for (const [nome, comando] of COMPLETOS) {
+  test(`completo pergunta: ${nome}`, () => {
+    assert.equal(desfecho(comando), 'pergunta');
+    assert.equal(analisarComando(comando, RAIZ)?.decisao, 'completa');
+  });
+}
+
+for (const [nome, comando] of DUVIDOSOS) {
+  test(`duvidoso lembra: ${nome}`, () => {
+    assert.equal(desfecho(comando), 'lembra');
+    assert.equal(analisarComando(comando, RAIZ)?.decisao, 'duvida');
+  });
+}
+
+test('a pergunta diz a regra e pergunta se é o fim total', () => {
+  const motivo = rodar('pytest').hookSpecificOutput.permissionDecisionReason;
+  assert.match(motivo, /suíte completa/);
+  assert.match(motivo, /fim total/);
+  assert.match(motivo, /arquivo alterado/);
+});
+
+test('o lembrete manda perguntar ao mantenedor na dúvida', () => {
+  const contexto = rodar('pytest a').hookSpecificOutput.additionalContext;
+  assert.match(contexto, /suíte completa/);
+  assert.match(contexto, /fim total/);
+  assert.match(contexto, /mantenedor/);
+});
+
+test('nenhum caminho devolve deny', () => {
+  for (const [, comando] of [...RESTRITOS, ...COMPLETOS, ...DUVIDOSOS]) {
+    const especifico = rodar(comando)?.hookSpecificOutput;
+    assert.notEqual(especifico?.permissionDecision, 'deny', `deny indevido em: ${comando}`);
+  }
+});
+
+test('entrada malformada, ferramenta errada e comando vazio não atrapalham', () => {
+  for (const entrada of ['{nao é json', JSON.stringify({ tool_name: 'Read' }), JSON.stringify({ tool_name: 'Bash', tool_input: {} })]) {
+    const processo = spawnSync(process.execPath, [HOOK], { input: entrada, encoding: 'utf8' });
+    assert.equal(processo.status, 0);
+    assert.equal(processo.stdout.trim(), '');
+  }
+});
+
+test('payload de gancho de outro evento não vira deny', () => {
+  const processo = spawnSync(process.execPath, [HOOK], {
+    input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'x' }),
+    encoding: 'utf8',
+  });
+  assert.equal(processo.status, 0);
+  assert.equal(processo.stdout.trim(), '');
+});
+
+fs.rmSync(RAIZ, { recursive: true, force: true });

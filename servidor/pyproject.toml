@@ -18,6 +18,7 @@ dev = [
     "pytest==9.2.0",
     "pytest-django==4.14.0",
     "pytest-cov==7.1.0",
+    "pytest-xdist==3.8.0",
     "diff-cover==11.0.4",
     "pyright==1.1.414",
     "django-stubs==6.1.2",
@@ -26,6 +27,8 @@ dev = [
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "projeto.settings"
 pythonpath = ["."]
+# Suíte em paralelo nos 4 núcleos da VM de homologação; cada worker recebe seu banco de teste.
+addopts = "-n 4"
 # `docker`: precisa do daemon Docker e da imagem nginx local (spec 009, A9). Sem eles, rodar com -m "not docker".
 markers = ["docker: precisa do daemon Docker e da imagem nginx local; deselecionar com -m 'not docker'"]
 # testpaths explícito: o pytest coleta teste de qualquer pasta (armadilha medida na prova de conceito).

@@ -12,6 +12,7 @@ a sugestão ou a divisão por coluna.
 
 import json
 import re
+from uuid import UUID
 
 from django.http import Http404
 from django.urls import reverse
@@ -51,7 +52,7 @@ def _fazenda_que_publica(requisicao, empresa_id, fazenda_id):
 
 def _envio_da_fazenda(fazenda, envio_id):
     """Envio da fazenda da URL. Envio de outra fazenda ou inexistente: 404, o mesmo da permissão negada."""
-    envio = EnvioCamada.objects.filter(publico_id=envio_id, fazenda=fazenda).first()
+    envio = EnvioCamada.objects.filter(publico_id=envio_id, fazenda=fazenda).select_related('camada').first()
     if envio is None:
         raise Http404
     return envio
@@ -85,16 +86,27 @@ def _pk(bruto):
     return int(bruto)
 
 
-def _contexto_pedido(fazenda, estudo_bruto, camada_bruta):
-    """Estudo ativo da fazenda e, se for do tema dele, a camada esperada ativa. Contexto inválido é ignorado (sem erro),
-    como o `?area=` da Divisão; o servidor confere de novo na criação do envio e na publicação (R8)."""
+def _contexto_pedido(pessoa, fazenda, estudo_bruto, camada_bruta, camada_publica_bruta):
+    """Estudo ativo da fazenda, a camada esperada do tema e, se o link a trouxe, a camada publicada visível à pessoa e
+    vinculada à mesma camada esperada. Contexto inválido é ignorado (sem erro e sem vazar nome), como o `?area=` da
+    Divisão; o servidor confere de novo na criação do envio e na confirmação (R7/R8)."""
     estudo_id = _pk(estudo_bruto)
     estudo = Estudo.objects.filter(pk=estudo_id, fazenda=fazenda, arquivada_em__isnull=True).first() if estudo_id else None
     if estudo is None:
-        return None, None
+        return None, None, None
     camada_id = _pk(camada_bruta)
     camada = CamadaEsperada.objects.filter(pk=camada_id, tema_id=estudo.tema_id, arquivada_em__isnull=True).first() if camada_id else None
-    return estudo, camada
+    publicada = None
+    if camada is not None:
+        try:
+            publico_id = UUID(camada_publica_bruta)
+        except (TypeError, ValueError, AttributeError):
+            publico_id = None
+        if publico_id is not None:
+            publicada = camadas_visiveis(pessoa, fazenda).filter(
+                publico_id=publico_id, estudo=estudo, camada_esperada=camada,
+            ).first()
+    return estudo, camada, publicada
 
 
 @require_GET
@@ -105,7 +117,10 @@ def envio(requisicao, empresa_id, fazenda_id):
     with com_permissao(requisicao.user, ACAO):
         fazenda = _fazenda_que_publica(requisicao, empresa_id, fazenda_id)
         limite_mb = LIMITES_PADRAO.tamanho_bytes // (1024 * 1024)
-        estudo, camada_esperada = _contexto_pedido(fazenda, requisicao.GET.get('estudo'), requisicao.GET.get('camada_esperada'))
+        estudo, camada_esperada, camada_publicada = _contexto_pedido(
+            requisicao.user, fazenda, requisicao.GET.get('estudo'), requisicao.GET.get('camada_esperada'),
+            requisicao.GET.get('camada'),
+        )
         urls = _urls(empresa_id, fazenda.pk)
         contexto = {
             'urls': urls, 'etapas': ETAPAS, 'atual': 0, 'aceita': ACEITA_NO_ENVIO,
@@ -113,6 +128,8 @@ def envio(requisicao, empresa_id, fazenda_id):
             'limite_bytes': LIMITES_PADRAO.tamanho_bytes, 'ajuda_zona': f'{FORMATOS_DO_ENVIO} · até {limite_mb} MB',
             # Contexto da janela do estudo (R7): o `camadas.js` leva os dois à criação do envio.
             'estudo_id': estudo.pk if estudo is not None else '', 'camada_esperada_id': camada_esperada.pk if camada_esperada is not None else '',
+            # A camada publicada do link só segue quando é visível e está vinculada à camada esperada (R7).
+            'camada_id': str(camada_publicada.publico_id) if camada_publicada is not None else '',
             # L5: aberto pela janela, o envio mostra o estudo e a camada esperada; Cancelar volta à janela.
             'estudo_contexto': estudo.nome if estudo is not None else '',
             'camada_contexto': f'{camada_esperada.sigla} · {camada_esperada.nome}' if camada_esperada is not None else '',
@@ -181,9 +198,22 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
         valor_camada = camada_do_envio if any(opcao['valor'] == camada_do_envio for opcao in opcoes_camada) else ''
         camadas_iniciais = camadas_por_estudo.get(str(estudo_inicial.pk), {}).get('camadas_do_estudo', []) if estudo_inicial else []
         # L4: aberto pela linha "Publicada", a camada existente daquela camada esperada já vem escolhida e com o mesmo nome.
-        camada_existente = next(
-            (c for c in camadas_iniciais if valor_camada and str(c['camada_esperada']) == valor_camada), None,
-        ) if valor_camada else None
+        # Com a camada no link, vale a identidade que veio; se ela sumiu, saiu do alcance ou mudou de vínculo, nenhuma
+        # camada é pré-selecionada (o aviso pede nova escolha; o JS não preenche sozinho).
+        camada_existente = None
+        camada_do_link_invalida = False
+        if envio.camada_id is not None:
+            camada_existente = next(
+                (c for c in camadas_iniciais if str(c['valor']) == str(envio.camada.publico_id)), None,
+            )
+            if (envio.camada_esperada_id is None or camada_existente is None
+                    or str(camada_existente['camada_esperada']) != str(envio.camada_esperada_id)):
+                camada_existente = None
+                camada_do_link_invalida = True
+        elif valor_camada:
+            camada_existente = next(
+                (c for c in camadas_iniciais if str(c['camada_esperada']) == valor_camada), None,
+            )
         valor_camada_id = str(camada_existente['valor']) if camada_existente is not None else ''
         opcoes_camada_id = [{'valor': '', 'rotulo': 'Nova camada'}, *camadas_iniciais]
         campos = [
@@ -206,6 +236,7 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
                     # Nome que a pessoa digitou no envio: o campo pode nascer com o nome da camada existente, e o JS
                     # devolve este nome quando a escolha volta a "Nova camada" (spec 014 V4).
                     'nome_camada_envio': envio.nome_camada or '',
+                    'camada_do_link_invalida': camada_do_link_invalida,
                     'camadas_por_estudo': json.dumps(camadas_por_estudo, ensure_ascii=False)}
         return _pagina(requisicao, 'camadas_confirmacao.html', fazenda, contexto)
 

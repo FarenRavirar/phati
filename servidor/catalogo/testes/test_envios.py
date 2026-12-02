@@ -12,7 +12,7 @@ from django.db import connections, transaction
 
 from catalogo import envios, original
 from catalogo.ingestao import Limites, RecusaIngestao
-from catalogo.models import EnvioCamada, Feicao, VersaoCamada
+from catalogo.models import Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada
 from catalogo.testes.test_ingestao import geojson, kml, placemark_poligono, placemark_ponto, ponto_geojson, shapefile, zip_com
 from permissao.contexto import fixar_contexto
 
@@ -252,6 +252,58 @@ def test_envio_nasce_sem_estudo_e_sem_camada_esperada(camadas, mundo):
     envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido())
     envio.refresh_from_db()
     assert (envio.estudo_id, envio.camada_esperada_id) == (None, None)
+
+
+def _estudo_com_esperada(mundo, tema=None, fazenda=None, nome='Estudo sintético', sigla='APP'):
+    fazenda = fazenda or mundo.f1
+    tema = tema or Tema.objects.create(empresa=mundo.x, nome='Tema sintético')
+    estudo = Estudo.objects.create(empresa=mundo.x, fazenda=fazenda, tema=tema, nome=nome)
+    esperada = CamadaEsperada.objects.create(
+        tema=tema, empresa=mundo.x, sigla=sigla, nome='Área de Preservação', geometrias=['poligono'],
+        obrigatoriedade='obrigatoria', ordem_cadastro=1, ordem_desenho=1,
+    )
+    return estudo, esperada
+
+
+def test_envio_com_camada_publicada_grava_o_vinculo(camadas, mundo):
+    estudo, esperada = _estudo_com_esperada(mundo)
+    camada = Camada.objects.create(estudo=estudo, empresa=mundo.x, fazenda=mundo.f1, nome='APP 2026',
+                                   camada_esperada=esperada)
+    envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), estudo_id=estudo.pk,
+                               camada_esperada_id=esperada.pk, camada_id=camada.publico_id)
+    envio.refresh_from_db()
+    assert (envio.estudo_id, envio.camada_esperada_id, envio.camada_id) == (estudo.pk, esperada.pk, camada.pk)
+
+
+@pytest.mark.parametrize('caso', ['outro_estudo', 'sem_vinculo'])
+def test_envio_com_camada_invalida_recusa_sem_arquivo_nem_linha(camadas, mundo, caso):
+    estudo, esperada = _estudo_com_esperada(mundo)
+    if caso == 'outro_estudo':
+        outro, _ = _estudo_com_esperada(mundo, tema=esperada.tema, nome='Outro estudo', sigla='OUT')
+        camada = Camada.objects.create(estudo=outro, empresa=mundo.x, fazenda=mundo.f1, nome='APP 2026',
+                                       camada_esperada=esperada)
+    else:
+        camada = Camada.objects.create(estudo=estudo, empresa=mundo.x, fazenda=mundo.f1, nome='APP 2026')
+    antes = EnvioCamada.objects.count()
+    with pytest.raises(RecusaIngestao) as erro:
+        envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), estudo_id=estudo.pk,
+                           camada_esperada_id=esperada.pk, camada_id=camada.publico_id)
+    assert erro.value.erros == ['camada não encontrada neste estudo']
+    assert _arquivos(camadas) == []
+    assert EnvioCamada.objects.count() == antes
+
+
+def test_envio_com_camada_de_outra_fazenda_recusa_sem_vazar(camadas, mundo):
+    tema = Tema.objects.create(empresa=mundo.x, nome='Tema sintético')
+    estudo_f2, esperada_f2 = _estudo_com_esperada(mundo, tema=tema, fazenda=mundo.f2, nome='Estudo F2')
+    camada_f2 = Camada.objects.create(estudo=estudo_f2, empresa=mundo.x, fazenda=mundo.f2, nome='Nome secreto',
+                                      camada_esperada=esperada_f2)
+    estudo_f1, esperada_f1 = _estudo_com_esperada(mundo, tema=tema, sigla='OUT')
+    with pytest.raises(RecusaIngestao) as erro:
+        envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), estudo_id=estudo_f1.pk,
+                           camada_esperada_id=esperada_f1.pk, camada_id=camada_f2.publico_id)
+    assert erro.value.erros == ['camada não encontrada neste estudo']
+    assert 'Nome secreto' not in str(erro.value.erros)
 
 
 @pytest.mark.parametrize(('bruto', 'esperado'), [('APP 2026', 'APP 2026'), ('   ', None), ('', None), (None, None)])

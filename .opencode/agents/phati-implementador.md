@@ -112,7 +112,7 @@ Você só executa a task autorizada pelo orquestrador.
 - **Mudou contrato → atualize os testes no mesmo passo.** Contrato inclui: novo Provider/Context obrigatório, props alteradas/removidas, export removido/renomeado, nome acessível (`aria-label`/label) alterado.
 - **Mexeu em código compartilhado → rode os testes de TODOS os consumidores afetados.** Blast radius é o ponto do código compartilhado.
 - **Teste que não pode falhar não conta:** conferir que o teste detecta o defeito (remover a correção e ver falhar) antes de aceitá-lo.
-- **Validação repo-wide só no fim, um comando por vez, nunca encadeado nem em paralelo.** Durante o trabalho, o teste do arquivo afetado.
+- **Teste durante o trabalho é só o do arquivo alterado (ou caso/afetado); a suíte completa roda uma vez, no fim total do trabalho; na dúvida, perguntar ao mantenedor.** Validação repo-wide só no fim total, um comando por vez, nunca encadeado nem em paralelo.
 - Se um teste falhar e você não puder corrigir no escopo, **não declare concluído**: devolva ao orquestrador como bloqueio com o log do erro.
 
 # Débitos

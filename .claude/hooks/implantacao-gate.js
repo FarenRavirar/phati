@@ -91,6 +91,8 @@ const SSH_COM_ARG = new Set(['-p', '-i', '-l', '-o', '-F', '-J', '-b', '-c', '-D
 const ATRIBUICAO = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // Verbos que só leem, listam ou checam. Só valem para segmento que cita script protegido.
 const LEITURA = new Set(['rg', 'grep', 'cat', 'head', 'tail', 'less', 'ls', 'wc', 'stat', 'file', 'echo', 'printf', 'shellcheck', 'read']);
+// Tarefas do Turborepo que só executam teste/tipo: rodam o próprio código, como `node --test`.
+const TESTE_TAREFAS = new Set(['testes', 'testes:python', 'testes:node', 'testes:flock', 'testes:navegador', 'tipos']);
 // git add/commit/push/status/restore só mexem em índice, histórico ou rede: o nome do script é caminho
 // ou mensagem, não execução. `checkout` só vale com `--` (restaura arquivo, não troca de branch).
 const GIT_LEITURA = new Set(['log', 'diff', 'show', 'grep', 'blame', 'status', 'add', 'commit', 'push', 'restore']);
@@ -169,6 +171,23 @@ function ehLeitura(e) {
   if (e.cmd === 'git') return GIT_LEITURA.has(args[0]) || (args[0] === 'checkout' && args.includes('--'));
   if (e.cmd === 'gh') return args[0] === 'pr' && GH_PR_LEITURA.has(args[1]);
   if (e.cmd === 'node') return args[0] === '--test';
+  return ehComandoDeTeste(e.cmd, args);
+}
+
+// `turbo run <tarefas>` só é teste quando TODAS as tarefas pedidas são de teste/tipo. Argumento depois de `--`
+// vai para a tarefa (ex.: filtro do pytest), não é tarefa: não decide. Qualquer tarefa fora da lista nega.
+function ehTurboDeTeste(args) {
+  if (args[0] !== 'run') return false;
+  const corte = args.indexOf('--');
+  const pedidas = args.slice(1, corte === -1 ? undefined : corte).filter((t) => !t.startsWith('-'));
+  return pedidas.length > 0 && pedidas.every((t) => TESTE_TAREFAS.has(t));
+}
+
+// Reconhece os invólucros reais do repo: `npm run testes[:x]`, `npx turbo run ...` e o binário local `turbo run ...`.
+function ehComandoDeTeste(cmd, args) {
+  if (cmd === 'npm') return args[0] === 'run' && TESTE_TAREFAS.has(args[1]);
+  if (cmd === 'npx') return args[0] === 'turbo' && ehTurboDeTeste(args.slice(1));
+  if (cmd === 'turbo') return ehTurboDeTeste(args);
   return false;
 }
 

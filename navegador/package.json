@@ -1,0 +1,12 @@
+{
+  "name": "@phati/navegador",
+  "private": true,
+  "description": "Testes Playwright e seus auxiliares; dependem dos estáticos e do servidor.",
+  "dependencies": {
+    "@phati/estaticos": "*"
+  },
+  "scripts": {
+    "testes:node": "node --test apoio.test.js axe.test.js ../playwright.config.test.js",
+    "testes:navegador": "bash ../scripts/turbo/testes-navegador.sh"
+  }
+}

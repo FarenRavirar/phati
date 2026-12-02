@@ -209,6 +209,8 @@ class EnvioCamada(models.Model):
     # Contexto da janela do estudo (spec 014, R7): nulos no envio solto; a publicação confere estudo e camada esperada (R8).
     estudo = models.ForeignKey(Estudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     camada_esperada = models.ForeignKey(CamadaEsperada, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    # Camada que a linha "Publicada" levou no link (spec 014, R7): identidade conferida de novo na confirmação.
+    camada = models.ForeignKey(Camada, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     arquivo_temporario = models.CharField(max_length=300)
     hash_original = models.CharField(max_length=64)  # sha256 do original em CAMADAS_DIR (R15): a confirmação confere sem reler o envio
     expira_em = models.DateTimeField()
@@ -221,6 +223,7 @@ class EnvioCamada(models.Model):
     fazenda_id: int
     estudo_id: int | None  # anotação para o pyright: FK nulável
     camada_esperada_id: int | None
+    camada_id: int | None
 
     class Meta:
         db_table = 'catalogo_envio_camada'

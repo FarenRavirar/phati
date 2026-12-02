@@ -120,6 +120,19 @@ async function criarEstudo(pagina, fazendaId, nome, tipoNome) {
   return pagina.url().match(/estudo\/(\d+)(?:\?|$)/)[1];
 }
 
+// Login do Administrador sintético e cenário básico do teste: tipo com camadas, fazenda e estudo. O prefixo entra nos
+// nomes únicos; o nome do projeto e a hora já separam as rodadas e os dois tamanhos.
+async function prepararEstudo(pagina, informacoes, prefixo, camadas) {
+  EMPRESA = EMPRESA_TESTE;
+  await entrar(pagina, ADMIN_TESTE.cpf, ADMIN_TESTE.senha);
+  const tipo = nomeUnico(`Tipo ${prefixo}`, informacoes);
+  const tipoId = await criarTipoComCamadas(pagina, tipo, camadas);
+  const fazendaId = await criarFazenda(pagina, nomeUnico(`Fazenda ${prefixo}`, informacoes));
+  const estudo = nomeUnico(`Estudo ${prefixo}`, informacoes);
+  const estudoId = await criarEstudo(pagina, fazendaId, estudo, tipo);
+  return { tipo, tipoId, fazendaId, estudo, estudoId };
+}
+
 // Envio pela tela real: escolhe o arquivo no formulário e segue para a prévia com o id do envio.
 async function enviarArquivo(pagina, fazendaId, conteudo, parametros = {}) {
   await pagina.goto(urlEnvioNovo(fazendaId, parametros));
@@ -417,15 +430,9 @@ test('c. Janela do estudo mostra Faltando e raster sem envio, envia pela linha e
 // --- d. Envio solto com estudo escolhido e "Não prevista" ---
 
 test('d. Envio solto com estudo escolhido e Não prevista aparece na janela como Não prevista', async ({ page }, informacoes) => {
-  EMPRESA = EMPRESA_TESTE;
-  await entrar(page, ADMIN_TESTE.cpf, ADMIN_TESTE.senha);
-  const tipo = nomeUnico('Tipo D', informacoes);
-  await criarTipoComCamadas(page, tipo, [
+  const { fazendaId, estudo, estudoId } = await prepararEstudo(page, informacoes, 'D', [
     { sigla: 'OBR', nome: 'Obrigatória', geometrias: ['Polígono'], obrigatoriedade: 'Obrigatória', cadastro: 1, desenho: 1 },
   ]);
-  const fazendaId = await criarFazenda(page, nomeUnico('Fazenda D', informacoes));
-  const estudo = nomeUnico('Estudo D', informacoes);
-  const estudoId = await criarEstudo(page, fazendaId, estudo, tipo);
 
   const envioId = await enviarArquivo(page, fazendaId, POLIGONO);
   await irDaPreviaParaPublicacao(page);
@@ -445,15 +452,9 @@ test('d. Envio solto com estudo escolhido e Não prevista aparece na janela como
 // --- e. Ponto em camada esperada só de polígono ---
 
 test('e. Ponto enviado para camada esperada só de polígono é recusado na tela e a linha segue Faltando', async ({ page }, informacoes) => {
-  EMPRESA = EMPRESA_TESTE;
-  await entrar(page, ADMIN_TESTE.cpf, ADMIN_TESTE.senha);
-  const tipo = nomeUnico('Tipo E', informacoes);
-  await criarTipoComCamadas(page, tipo, [
+  const { fazendaId, estudoId } = await prepararEstudo(page, informacoes, 'E', [
     { sigla: 'POL', nome: 'Somente polígono', geometrias: ['Polígono'], obrigatoriedade: 'Obrigatória', cadastro: 1, desenho: 1 },
   ]);
-  const fazendaId = await criarFazenda(page, nomeUnico('Fazenda E', informacoes));
-  const estudo = nomeUnico('Estudo E', informacoes);
-  const estudoId = await criarEstudo(page, fazendaId, estudo, tipo);
 
   await page.goto(urlEstudo(fazendaId, estudoId));
   await linha(page, 'POL').getByRole('link', { name: 'Enviar camada' }).click();
@@ -480,14 +481,9 @@ test('e. Ponto enviado para camada esperada só de polígono é recusado na tela
 // --- f. "Faltando" só existe na janela ---
 
 test('f. Faltando não aparece no mapa nem nas outras abas da fazenda', async ({ page }, informacoes) => {
-  EMPRESA = EMPRESA_TESTE;
-  await entrar(page, ADMIN_TESTE.cpf, ADMIN_TESTE.senha);
-  const tipo = nomeUnico('Tipo F', informacoes);
-  await criarTipoComCamadas(page, tipo, [
+  const { fazendaId } = await prepararEstudo(page, informacoes, 'F', [
     { sigla: 'OBR', nome: 'Obrigatória', geometrias: ['Polígono'], obrigatoriedade: 'Obrigatória', cadastro: 1, desenho: 1 },
   ]);
-  const fazendaId = await criarFazenda(page, nomeUnico('Fazenda F', informacoes));
-  await criarEstudo(page, fazendaId, nomeUnico('Estudo F', informacoes), tipo);
 
   for (const aba of ['mapa', 'divisao', 'camadas', 'estudos']) {
     await page.goto(urlFazenda(fazendaId, aba));
@@ -499,15 +495,9 @@ test('f. Faltando não aparece no mapa nem nas outras abas da fazenda', async ({
 // --- g. Dicionário vivo ---
 
 test('g. Camada esperada nova entra no estudo já criado; a arquivada sai e a publicada nela vira Item arquivado', async ({ page }, informacoes) => {
-  EMPRESA = EMPRESA_TESTE;
-  await entrar(page, ADMIN_TESTE.cpf, ADMIN_TESTE.senha);
-  const tipo = nomeUnico('Tipo G', informacoes);
-  const tipoId = await criarTipoComCamadas(page, tipo, [
+  const { tipoId, fazendaId, estudoId } = await prepararEstudo(page, informacoes, 'G', [
     { sigla: 'OBR', nome: 'Obrigatória', geometrias: ['Polígono'], obrigatoriedade: 'Obrigatória', cadastro: 1, desenho: 1 },
   ]);
-  const fazendaId = await criarFazenda(page, nomeUnico('Fazenda G', informacoes));
-  const estudo = nomeUnico('Estudo G', informacoes);
-  const estudoId = await criarEstudo(page, fazendaId, estudo, tipo);
 
   // Camada nova no dicionário do tipo aparece no checklist do estudo já criado.
   await page.goto(urlTipo(tipoId));
@@ -579,15 +569,9 @@ test('h. Técnico recebe 404 por URL direta e não vê o menu nem Novo estudo', 
 // --- i. Acessibilidade, movimento reduzido e alvos de toque nas telas ---
 
 test('i. Telas novas passam em axe e sem rolagem; reducedMotion zera o movimento e 320 px tem alvo de 44 px', async ({ page }, informacoes) => {
-  EMPRESA = EMPRESA_TESTE;
-  await entrar(page, ADMIN_TESTE.cpf, ADMIN_TESTE.senha);
-  const tipo = nomeUnico('Tipo I', informacoes);
-  const tipoId = await criarTipoComCamadas(page, tipo, [
+  const { tipoId, fazendaId, estudoId } = await prepararEstudo(page, informacoes, 'I', [
     { sigla: 'OBR', nome: 'Obrigatória', geometrias: ['Polígono'], obrigatoriedade: 'Obrigatória', cadastro: 1, desenho: 1 },
   ]);
-  const fazendaId = await criarFazenda(page, nomeUnico('Fazenda I', informacoes));
-  const estudo = nomeUnico('Estudo I', informacoes);
-  const estudoId = await criarEstudo(page, fazendaId, estudo, tipo);
   const envioId = await enviarArquivo(page, fazendaId, POLIGONO);
 
   const celular = informacoes.project.name.startsWith('celular');
@@ -631,15 +615,9 @@ test('i. Telas novas passam em axe e sem rolagem; reducedMotion zera o movimento
 // --- j. L1/L2/L8: editar o estudo, ações da janela e rótulos ---
 
 test('j. Editar o estudo pela janela; arquivar mostra só Restaurar; ações ficam no cabeçalho', async ({ page }, informacoes) => {
-  EMPRESA = EMPRESA_TESTE;
-  await entrar(page, ADMIN_TESTE.cpf, ADMIN_TESTE.senha);
-  const tipo = nomeUnico('Tipo J', informacoes);
-  await criarTipoComCamadas(page, tipo, [
+  const { fazendaId, estudo, estudoId } = await prepararEstudo(page, informacoes, 'J', [
     { sigla: 'OBR', nome: 'Obrigatória de polígono', geometrias: ['Polígono'], obrigatoriedade: 'Obrigatória', cadastro: 1, desenho: 1 },
   ]);
-  const fazendaId = await criarFazenda(page, nomeUnico('Fazenda J', informacoes));
-  const estudo = nomeUnico('Estudo J', informacoes);
-  const estudoId = await criarEstudo(page, fazendaId, estudo, tipo);
 
   const acoes = page.locator('.ag-cabecalho-acoes');
   await expect(acoes.getByRole('link', { name: 'Editar estudo' })).toBeVisible();
@@ -678,15 +656,9 @@ test('j. Editar o estudo pela janela; arquivar mostra só Restaurar; ações fic
 // --- k. L4/L5/L6: contexto do envio, nova versão pela linha publicada e Voltar ao estudo ---
 
 test('k. Envio pela janela mostra o contexto; a linha publicada envia nova versão da mesma camada', async ({ page }, informacoes) => {
-  EMPRESA = EMPRESA_TESTE;
-  await entrar(page, ADMIN_TESTE.cpf, ADMIN_TESTE.senha);
-  const tipo = nomeUnico('Tipo K', informacoes);
-  await criarTipoComCamadas(page, tipo, [
+  const { fazendaId, estudo, estudoId } = await prepararEstudo(page, informacoes, 'K', [
     { sigla: 'POL', nome: 'Polígono obrigatório', geometrias: ['Polígono'], obrigatoriedade: 'Obrigatória', cadastro: 1, desenho: 1 },
   ]);
-  const fazendaId = await criarFazenda(page, nomeUnico('Fazenda K', informacoes));
-  const estudo = nomeUnico('Estudo K', informacoes);
-  const estudoId = await criarEstudo(page, fazendaId, estudo, tipo);
   const nomeCamada = nomeUnico('Camada K', informacoes);
 
   await linha(page, 'POL').getByRole('link', { name: 'Enviar camada' }).click();
@@ -830,15 +802,9 @@ test('n. V1: em 320 o botão Nova camada esperada desce inteiro, sem palavra cor
 });
 
 test('o. V2: o painel Enviando para o estudo tem o vão do token até as etapas', async ({ page }, informacoes) => {
-  EMPRESA = EMPRESA_TESTE;
-  await entrar(page, ADMIN_TESTE.cpf, ADMIN_TESTE.senha);
-  const tipo = nomeUnico('Tipo O', informacoes);
-  await criarTipoComCamadas(page, tipo, [
+  const { fazendaId, estudoId } = await prepararEstudo(page, informacoes, 'O', [
     { sigla: 'POL', nome: 'Polígono obrigatório', geometrias: ['Polígono'], obrigatoriedade: 'Obrigatória', cadastro: 1, desenho: 1 },
   ]);
-  const fazendaId = await criarFazenda(page, nomeUnico('Fazenda O', informacoes));
-  const estudo = nomeUnico('Estudo O', informacoes);
-  const estudoId = await criarEstudo(page, fazendaId, estudo, tipo);
   await page.goto(urlEstudo(fazendaId, estudoId));
   await linha(page, 'POL').getByRole('link', { name: 'Enviar camada' }).click();
   await expect(page.getByText('Enviando para o estudo')).toBeVisible();
@@ -849,15 +815,9 @@ test('o. V2: o painel Enviando para o estudo tem o vão do token até as etapas'
 });
 
 test('p. V3: avisos seguidos e aviso antes do checklist têm o vão do token', async ({ page }, informacoes) => {
-  EMPRESA = EMPRESA_TESTE;
-  await entrar(page, ADMIN_TESTE.cpf, ADMIN_TESTE.senha);
-  const tipo = nomeUnico('Tipo P', informacoes);
-  await criarTipoComCamadas(page, tipo, [
+  const { fazendaId, estudoId } = await prepararEstudo(page, informacoes, 'P', [
     { sigla: 'OBR', nome: 'Obrigatória de polígono', geometrias: ['Polígono'], obrigatoriedade: 'Obrigatória', cadastro: 1, desenho: 1 },
   ]);
-  const fazendaId = await criarFazenda(page, nomeUnico('Fazenda P', informacoes));
-  const estudo = nomeUnico('Estudo P', informacoes);
-  const estudoId = await criarEstudo(page, fazendaId, estudo, tipo);
   await page.goto(urlEstudoArquivar(fazendaId, estudoId));
   await page.getByRole('button', { name: 'Arquivar', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Estudos da fazenda', level: 2 })).toBeVisible();
@@ -872,17 +832,11 @@ test('p. V3: avisos seguidos e aviso antes do checklist têm o vão do token', a
 });
 
 test('q. V4: o nome da pessoa volta ao escolher Nova camada, Não prevista, outra esperada ou outro estudo', async ({ page }, informacoes) => {
-  EMPRESA = EMPRESA_TESTE;
-  await entrar(page, ADMIN_TESTE.cpf, ADMIN_TESTE.senha);
-  const tipo = nomeUnico('Tipo Q', informacoes);
-  await criarTipoComCamadas(page, tipo, [
+  const { tipo, fazendaId, estudoId: estudo1Id } = await prepararEstudo(page, informacoes, 'Q', [
     { sigla: 'POL', nome: 'Polígono obrigatório', geometrias: ['Polígono'], obrigatoriedade: 'Obrigatória', cadastro: 1, desenho: 1 },
     { sigla: 'OUT', nome: 'Outra camada', geometrias: ['Polígono'], obrigatoriedade: 'Opcional', cadastro: 2, desenho: 2 },
   ]);
-  const fazendaId = await criarFazenda(page, nomeUnico('Fazenda Q', informacoes));
-  const estudo1 = nomeUnico('Estudo Q um', informacoes);
   const estudo2 = nomeUnico('Estudo Q dois', informacoes);
-  const estudo1Id = await criarEstudo(page, fazendaId, estudo1, tipo);
   await criarEstudo(page, fazendaId, estudo2, tipo);
   const camadaExistente = nomeUnico('Camada Q publicada', informacoes);
   const nomeDoEnvio = nomeUnico('Nome do envio Q', informacoes);
@@ -916,13 +870,17 @@ test('q. V4: o nome da pessoa volta ao escolher Nova camada, Não prevista, outr
   await page.locator('#campo_camada_id').selectOption({ label: camadaExistente });
   await expect(page.locator('#campo_nome')).toHaveValue(camadaExistente);
 
-  // Outra camada esperada sem camada (OUT) e "Não prevista" devolvem o nome da pessoa.
+  // Camada escolhida à mão continua quando a camada esperada vira uma sem camada própria (OUT) e em "Não prevista".
   await page.locator('#campo_camada_esperada').selectOption({ label: 'OUT · Outra camada' });
-  await expect(page.locator('#campo_nome')).toHaveValue(nomeDoEnvio);
+  await expect(page.locator('#campo_camada_id option:checked')).toHaveText(camadaExistente);
+  await expect(page.locator('#campo_nome')).toHaveValue(camadaExistente);
   await page.locator('#campo_camada_esperada').selectOption({ label: 'Não prevista' });
-  await expect(page.locator('#campo_nome')).toHaveValue(nomeDoEnvio);
+  await expect(page.locator('#campo_camada_id option:checked')).toHaveText(camadaExistente);
+  await expect(page.locator('#campo_nome')).toHaveValue(camadaExistente);
 
-  // Texto digitado com "Nova camada" escolhida é guardado e devolvido depois de ida e volta a uma camada existente.
+  // "Nova camada" à mão devolve o nome da pessoa; o texto digitado é guardado e devolvido depois da ida e volta.
+  await page.locator('#campo_camada_id').selectOption({ label: 'Nova camada' });
+  await expect(page.locator('#campo_nome')).toHaveValue(nomeDoEnvio);
   await page.locator('#campo_nome').fill(nomeManual);
   await page.locator('#campo_camada_id').selectOption({ label: camadaExistente });
   await expect(page.locator('#campo_nome')).toHaveValue(camadaExistente);
@@ -944,17 +902,11 @@ test('q. V4: o nome da pessoa volta ao escolher Nova camada, Não prevista, outr
 });
 
 test('m. Nome, estado e ação cabem na tabela em 320 px; o raster vira selo de informação', async ({ page }, informacoes) => {
-  EMPRESA = EMPRESA_TESTE;
-  await entrar(page, ADMIN_TESTE.cpf, ADMIN_TESTE.senha);
-  const tipo = nomeUnico('Tipo M com um nome longo para forçar a quebra', informacoes);
-  await criarTipoComCamadas(page, tipo, [
+  const { tipo, fazendaId, estudo, estudoId } = await prepararEstudo(page, informacoes, 'M com nome longo', [
     { sigla: 'POL', nome: 'Polígono obrigatório com nome longo para a tabela', geometrias: ['Polígono'], obrigatoriedade: 'Obrigatória', cadastro: 1, desenho: 1 },
     { sigla: 'QUA', nome: 'Quando aplicável com nome longo para a tabela', geometrias: ['Polígono'], obrigatoriedade: 'Quando aplicável', cadastro: 2, desenho: 2 },
     { sigla: 'RAS', nome: 'Raster opcional com nome longo para a tabela', geometrias: ['Raster'], obrigatoriedade: 'Opcional', cadastro: 3, desenho: 3 },
   ]);
-  const fazendaId = await criarFazenda(page, nomeUnico('Fazenda M com nome longo', informacoes));
-  const estudo = nomeUnico('Estudo M com um nome longo para a tabela', informacoes);
-  const estudoId = await criarEstudo(page, fazendaId, estudo, tipo);
 
   await page.goto(urlTipos());
   await conferirTela(page);

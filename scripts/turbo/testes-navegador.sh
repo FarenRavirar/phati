@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Playwright autossuficiente: sobe a pilha descartável (app, banco, PgBouncer, nginx), popula com dado sintético,
+# roda a rodada comum e as duas provas à parte (fundo Google e mapa desligado), e derruba tudo.
+# Segredos sintéticos são gerados na hora; nada é impresso. Tudo com prefixo `phati-teste-turbo`.
+set -euo pipefail
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+
+sufixo=""
+if [ -n "${PHATI_SHARD_INDICE:-}" ]; then
+  sufixo="-${PHATI_SHARD_INDICE}"
+fi
+PROJETO="phati-teste-turbo-navegador${sufixo}"
+COMPOSE=(
+  docker compose
+  --project-name "$PROJETO"
+  --project-directory "$RAIZ/servidor"
+  --ansi never
+  -f "$RAIZ/servidor/compose.yaml"
+  -f "$RAIZ/scripts/turbo/compose.teste.yaml"
+)
+
+compose() {
+  "${COMPOSE[@]}" "$@"
+}
+
+TEMP_SEGREDOS="$(mktemp -d "${TMPDIR:-/tmp}/phati-teste-turbo-segredos.XXXXXX")"
+limpar() {
+  local status=$?
+  compose down -v --remove-orphans --timeout 20 >/dev/null 2>&1 || true
+  rm -rf "$TEMP_SEGREDOS"
+  exit "$status"
+}
+trap limpar EXIT INT TERM
+
+export PHATI_CHAVE_SECRETA="$(segredo_hex)"
+export PHATI_CHAVE_CPF="$(segredo_base64_32)"
+export PHATI_SEGREDO_RLS="$(segredo_base64_32)"
+export PHATI_BANCO_SUPER_SENHA="$(segredo_hex)"
+export PHATI_BANCO_NOME=phati
+export PHATI_BANCO_DONO_USUARIO=dono
+export PHATI_BANCO_DONO_SENHA="$(segredo_hex)"
+export PHATI_BANCO_APP_USUARIO=app
+export PHATI_BANCO_APP_SENHA="$(segredo_hex)"
+export PHATI_BANCO_REPLICADOR_SENHA="$(segredo_hex)"
+export PHATI_AMBIENTE=teste
+export PHATI_MAPA_TESTE_ATIVO=1
+export PHATI_MAPA_FUNDO_GOOGLE_ATIVO=0
+export PHATI_MAPA_GOOGLE_CHAVE=
+export PHATI_IMPLANTACAO=0
+export PHATI_SEGREDOS_DIR="$TEMP_SEGREDOS"
+
+porta_nginx() {
+  compose port nginx 8080 | sed -n 's/^127\.0\.0\.1://p' | head -n1
+}
+
+esperar_entrar() {
+  local url="http://127.0.0.1:$(porta_nginx)/entrar"
+  local tentativa
+  for tentativa in $(seq 1 60); do
+    if curl -fsS -o /dev/null "$url"; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "a pilha descartável não respondeu em /entrar" >&2
+  return 1
+}
+
+# A pilha é sempre derrubada antes, para o teste começar do zero mesmo após uma execução interrompida.
+compose down -v --remove-orphans --timeout 20 >/dev/null 2>&1 || true
+
+compose up -d --build
+esperar_entrar
+
+# Dado sintético do ambiente de navegador (nunca dado de cliente).
+compose run --rm --no-deps -T migracao python manage.py popular_sintetico >"$RAIZ/navegador/dados.json"
+
+# Chromium já instalado no runner; localmente, instala só o navegador se faltar (as dependências de sistema são do CI).
+if ! node -e "const {chromium}=require('@playwright/test'); process.exit(require('node:fs').existsSync(chromium.executablePath())?0:1)" >/dev/null 2>&1; then
+  "$RAIZ/node_modules/.bin/playwright" install chromium
+fi
+
+rodar_playwright() {
+  local url="http://127.0.0.1:$(porta_nginx)"
+  local argumentos=(test)
+  if [ -n "${PHATI_SHARD:-}" ]; then
+    argumentos+=("--shard=$PHATI_SHARD")
+  fi
+  if [ -n "${PHATI_SHARD_INDICE:-}" ]; then
+    argumentos+=("--output=$RAIZ/test-results/shard-$PHATI_SHARD_INDICE")
+  fi
+  ( cd "$RAIZ" && PHATI_URL_NAVEGADOR="$url" "$RAIZ/node_modules/.bin/playwright" "${argumentos[@]}" )
+}
+
+rodar_playwright
+
+# Fundo Google (004 Fase 3): recria o app com a flag e uma chave sintética; o dublê de rede nunca deixa sair para o Google.
+export PHATI_MAPA_FUNDO_GOOGLE_ATIVO=1
+export PHATI_MAPA_GOOGLE_CHAVE=chave-sintetica-turbo
+compose up -d app_azul >/dev/null
+compose restart nginx >/dev/null
+esperar_entrar
+PHATI_PROVA_GOOGLE=1 rodar_playwright
+
+# Mapa desligado (004 T5.3): mesmo teste de navegador com o padrão de produção.
+export PHATI_MAPA_FUNDO_GOOGLE_ATIVO=0
+export PHATI_MAPA_GOOGLE_CHAVE=
+export PHATI_MAPA_TESTE_ATIVO=0
+compose up -d app_azul >/dev/null
+compose restart nginx >/dev/null
+esperar_entrar
+PHATI_PROVA_MAPA_DESLIGADO=1 rodar_playwright
