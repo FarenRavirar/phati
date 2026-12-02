@@ -21,7 +21,7 @@ from catalogo import envios, publicacao
 from catalogo.alcance import alcance_de_feicoes, camada_visivel, filtro_de_alcance
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao
 from catalogo.models import AtributoVersao, Camada, EnvioCamada, Feicao, VersaoCamada
-from catalogo.publicacao import EnvioNaoEncontrado, RecusaPublicacao, publicar_envio
+from catalogo.publicacao import AUSENTE, EnvioNaoEncontrado, RecusaPublicacao, publicar_envio
 from permissao.pode import exige_permissao, pode
 from territorio.models import Fazenda, SubArea
 
@@ -34,7 +34,7 @@ class EntradaPublicacao(Schema):
     estudo_id: int
     metadados: dict
     camada_id: UUID | None = None  # id público (R1), o mesmo que a API devolve
-    camada_esperada_id: int | None = None  # nulo = "não prevista" (spec 014, R7)
+    camada_esperada_id: int | None = None  # omitido = mantém o vínculo; nulo = remove e vira "não prevista" (spec 014, R7)
     ocultos: list[str] = []
     nos: list[int | None] = []
     coluna_no: str | None = None
@@ -111,15 +111,21 @@ def _camada_pk(camada_publica):
 @roteador.post('fazendas/{fazenda_id}/envios', url_name='catalogo_criar_envio', response={201: dict, 422: dict})
 @exige_permissao('publicar_camada', _fazenda_visivel('publicar_camada'))
 def criar_envio(request, fazenda_id: int, arquivo: Annotated[UploadedFile, parametros.File()],
-                nome_camada: Annotated[str | None, parametros.Form()] = None):
+                nome_camada: Annotated[str | None, parametros.Form()] = None,
+                estudo_id: Annotated[int | None, parametros.Form()] = None,
+                camada_esperada_id: Annotated[int | None, parametros.Form()] = None):
     # `nome_camada` é campo opcional: o app que só manda `arquivo` segue igual (sem quebra da API Android). O antigo
-    # `tipo` saiu do envio (spec 014, R7); cliente que ainda o mande tem o campo extra ignorado.
+    # `tipo` saiu do envio (spec 014, R7); cliente que ainda o mande tem o campo extra ignorado. `estudo_id` e
+    # `camada_esperada_id` vêm da janela do estudo (R7) e são nulos no envio solto; `criar_envio` confere o contexto.
     dados = _ler_limitado(arquivo)
     if dados is None:
         return _recusado([MENSAGEM_TAMANHO])
     fazenda = Fazenda.objects.get(pk=fazenda_id)
     try:
-        envio = envios.criar_envio(request.user, fazenda, dados, nome_original=arquivo.name, nome_camada=nome_camada)
+        envio = envios.criar_envio(
+            request.user, fazenda, dados, nome_original=arquivo.name, nome_camada=nome_camada,
+            estudo_id=estudo_id, camada_esperada_id=camada_esperada_id,
+        )
     except RecusaIngestao as erro:
         return _recusado(erro.erros)
     return Status(201, {'envio_id': str(envio.publico_id)})
@@ -152,10 +158,13 @@ def geometria(request, envio_id: UUID,
 @exige_permissao('publicar_camada', _envio_visivel('publicar_camada'))
 def publicar(request, envio_id: UUID, dados: EntradaPublicacao):
     envio = EnvioCamada.objects.get(publico_id=envio_id)
+    # Ausente e nulo explícito têm significados diferentes (spec 014, R7): omitido mantém o vínculo da camada existente;
+    # nulo remove e vira "não prevista". O schema não distingue sozinho; `model_fields_set` diz se o cliente mandou o campo.
+    camada_esperada_id = dados.camada_esperada_id if 'camada_esperada_id' in dados.model_fields_set else AUSENTE
     try:
         versao = publicar_envio(
             request.user, envio.pk, estudo_id=dados.estudo_id, metadados=dados.metadados, camada_id=_camada_pk(dados.camada_id),
-            camada_esperada_id=dados.camada_esperada_id, ocultos=tuple(dados.ocultos), nos=dados.nos,
+            camada_esperada_id=camada_esperada_id, ocultos=tuple(dados.ocultos), nos=dados.nos,
             coluna_no=dados.coluna_no, sistema_confirmado=dados.sistema_confirmado,
         )
     except EnvioNaoEncontrado:

@@ -67,7 +67,7 @@ def test_acao_declarada_existe_no_catalogo_ou_e_da_propria_pessoa():
         for migracao in ('permissao.migrations.0001_initial', 'permissao.migrations.0007_acoes_territorio',
                          'permissao.migrations.0010_acao_monitor_google', 'permissao.migrations.0011_ver_auditoria',
                          'permissao.migrations.0012_cargo_de_base',
-                         'permissao.migrations.0013_ver_atividade')
+                         'permissao.migrations.0013_ver_atividade', 'permissao.migrations.0014_acoes_estudo')
         for codigo, _, _ in import_module(migracao).ACOES
     }
     assert {getattr(visao, 'acao_exigida') for _, visao, _ in _autenticadas()} <= catalogo | {PROPRIA_PESSOA}
@@ -93,6 +93,14 @@ def test_pagina_de_terceiro_declara_a_acao_do_catalogo_e_as_da_pessoa_declaram_a
         'camadas_novo': 'publicar_camada', 'camadas_previa': 'publicar_camada', 'camadas_confirmacao': 'publicar_camada',
         # Lista de camadas aguardando publicação (012 R25): a ação da lista e do contador do menu.
         'camadas_pendencias': 'publicar_camada',
+        # Tipos de estudo e camadas esperadas (014 R1, R2, R9): a mesma ação da empresa inteira.
+        'tipos_de_estudo': 'gerenciar_tipo_estudo', 'tipo_estudo': 'gerenciar_tipo_estudo',
+        'tipo_estudo_novo': 'gerenciar_tipo_estudo', 'tipo_estudo_editar': 'gerenciar_tipo_estudo',
+        'tipo_estudo_arquivar': 'gerenciar_tipo_estudo', 'tipo_estudo_desarquivar': 'gerenciar_tipo_estudo',
+        'camada_esperada_nova': 'gerenciar_tipo_estudo', 'camada_esperada_editar': 'gerenciar_tipo_estudo',
+        'camada_esperada_arquivar': 'gerenciar_tipo_estudo', 'camada_esperada_desarquivar': 'gerenciar_tipo_estudo',
+        # Estudos da fazenda (014 R5, R6): a janela lê com `ver`; criar, arquivar e restaurar com `criar_estudo`.
+        'estudo': 'ver', 'estudo_novo': 'criar_estudo', 'estudo_arquivar': 'criar_estudo', 'estudo_desarquivar': 'criar_estudo',
     }
     assert {nome: getattr(por_nome[nome], 'acao_exigida') for nome in esperadas} == esperadas
 
@@ -100,8 +108,12 @@ def test_pagina_de_terceiro_declara_a_acao_do_catalogo_e_as_da_pessoa_declaram_a
 def test_pagina_de_terceiro_com_alvo_na_url_nega_a_quem_nao_tem_acesso(cliente_logado, cenario):
     # A declaração sozinha não prova a checagem (Qodo, PR #21): quem declara uma ação do catálogo e recebe 200 de
     # quem não tem concessão está declarando sem checar.
+    from catalogo.models import Estudo, Tema
+
+    tema = Tema.objects.create(empresa=cenario.x, nome='Tema da varredura')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo da varredura')
     ids = {'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'sub_area_id': cenario.g1.pk, 'pessoa_id': 1, 'concessao_id': 1, 'convite_id': 1, 'cargo_id': 1, 'nome': 'fundo.pmtiles',
-           'envio_id': '00000000-0000-0000-0000-000000000001'}
+           'envio_id': '00000000-0000-0000-0000-000000000001', 'tema_id': tema.pk, 'camada_esperada_id': 1, 'estudo_id': estudo.pk}
     de_terceiro = [(nome, parametros) for nome, visao, parametros in _autenticadas()
                    if getattr(visao, 'acao_exigida') != PROPRIA_PESSOA and parametros]
     assert de_terceiro

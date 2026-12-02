@@ -348,6 +348,37 @@ def test_publicacao_sem_camada_esperada_id_publica_como_nao_prevista(camadas, mu
     assert versao.camada.camada_esperada_id is None  # "não prevista" (R7)
 
 
+def test_publicacao_em_estudo_arquivado_recusa_responde_422_sem_gravar(camadas, mundo):
+    envio_id = _envio_do_operador(mundo)
+    Estudo.objects.filter(pk=mundo.estudo.pk).update(
+        arquivada_em=timezone.now(), arquivada_por=mundo.operador, arquivamento=uuid4())
+    resposta = _publicar(mundo.operador, envio_id, estudo_id=mundo.estudo.pk, nos=[mundo.g1.pk, mundo.g1.pk])
+    assert resposta.status_code == 422
+    assert resposta.json()['erros'] == ['estudo arquivado']
+    assert not Camada.objects.exists()
+    assert not VersaoCamada.objects.exists()
+
+
+def test_camada_esperada_ausente_mantem_e_nula_remove_o_vinculo(camadas, mundo):
+    esperada = _camada_esperada(mundo, geometrias=('ponto',))
+    nos = [mundo.g1.pk, mundo.g1.pk]
+    primeira = _publicar(mundo.operador, _envio_do_operador(mundo), estudo_id=mundo.estudo.pk,
+                         camada_esperada_id=esperada.pk, nos=nos)
+    assert primeira.status_code == 201, primeira.content
+    camada_id = primeira.json()['camada_id']
+
+    sem_campo = _publicar(mundo.operador, _envio_do_operador(mundo), estudo_id=mundo.estudo.pk, camada_id=camada_id, nos=nos)
+    assert sem_campo.status_code == 201, sem_campo.content
+    assert Camada.objects.get(publico_id=camada_id).camada_esperada_id == esperada.pk  # ausente mantém
+
+    CamadaEsperada.objects.filter(pk=esperada.pk).update(
+        arquivada_em=timezone.now(), arquivada_por=mundo.operador, arquivamento=uuid4())
+    nula = _publicar(mundo.operador, _envio_do_operador(mundo), estudo_id=mundo.estudo.pk, camada_id=camada_id,
+                     camada_esperada_id=None, nos=nos)
+    assert nula.status_code == 201, nula.content
+    assert Camada.objects.get(publico_id=camada_id).camada_esperada_id is None  # nulo remove, mesmo com a anterior arquivada
+
+
 def test_envio_pelo_navegador_exige_o_token_csrf(camadas, mundo):
     # Sessão de navegador (cookie) com CSRF conferido: POST sem token é 403; com o token do cookie, 201.
     senha_texto = 'uma senha longa e unica 2026'
@@ -574,6 +605,57 @@ def test_tipo_extra_no_formulario_e_ignorado_sem_quebrar_a_api(camadas, mundo):
     assert resposta.status_code == 201, resposta.content
     envio = EnvioCamada.objects.get(publico_id=resposta.json()['envio_id'])
     assert (envio.estudo_id, envio.camada_esperada_id) == (None, None)
+
+
+def test_envio_com_estudo_e_camada_esperada_grava_o_contexto_da_janela(camadas, mundo):
+    esperada = CamadaEsperada.objects.create(
+        tema=mundo.tema, empresa=mundo.x, sigla='APP', nome='Área', geometrias=['poligono'],
+        obrigatoriedade='obrigatoria', ordem_cadastro=1, ordem_desenho=1,
+    )
+    resposta = _subir_com_campos(mundo.operador, mundo.f1.pk, _pontos(), estudo_id=mundo.estudo.pk, camada_esperada_id=esperada.pk)
+    assert resposta.status_code == 201, resposta.content
+    envio = EnvioCamada.objects.get(publico_id=resposta.json()['envio_id'])
+    assert (envio.estudo_id, envio.camada_esperada_id) == (mundo.estudo.pk, esperada.pk)
+
+
+def test_envio_com_estudo_de_outra_fazenda_recusa_sem_gravar(camadas, mundo):
+    outro = Estudo.objects.create(empresa=mundo.x, fazenda=mundo.f2, tema=mundo.tema, nome='Estudo F2')
+    antes = EnvioCamada.objects.count()
+    resposta = _subir_com_campos(mundo.operador, mundo.f1.pk, _pontos(), estudo_id=outro.pk)
+    assert resposta.status_code == 422
+    assert resposta.json()['erros'] == ['estudo não encontrado nesta fazenda']
+    assert not EnvioCamada.objects.filter(estudo_id=outro.pk).exists()
+    assert EnvioCamada.objects.count() == antes
+    assert list(camadas.iterdir()) == []
+
+
+def test_envio_com_camada_esperada_de_outro_tema_recusa_sem_gravar(camadas, mundo):
+    outro_tema = Tema.objects.create(empresa=mundo.x, nome='Outro tema')
+    esperada = CamadaEsperada.objects.create(
+        tema=outro_tema, empresa=mundo.x, sigla='OUT', nome='Outra', geometrias=['poligono'],
+        obrigatoriedade='opcional', ordem_cadastro=1, ordem_desenho=1,
+    )
+    antes = EnvioCamada.objects.count()
+    resposta = _subir_com_campos(mundo.operador, mundo.f1.pk, _pontos(), estudo_id=mundo.estudo.pk, camada_esperada_id=esperada.pk)
+    assert resposta.status_code == 422
+    assert resposta.json()['erros'] == ['camada esperada não encontrada neste estudo']
+    assert not EnvioCamada.objects.filter(camada_esperada_id=esperada.pk).exists()
+    assert EnvioCamada.objects.count() == antes
+    assert list(camadas.iterdir()) == []
+
+
+def test_envio_com_camada_esperada_arquivada_recusa_sem_gravar(camadas, mundo):
+    esperada = CamadaEsperada.objects.create(
+        tema=mundo.tema, empresa=mundo.x, sigla='ARQ', nome='Arquivada', geometrias=['poligono'],
+        obrigatoriedade='obrigatoria', ordem_cadastro=1, ordem_desenho=1,
+        arquivada_em=timezone.now(), arquivada_por=mundo.operador, arquivamento=uuid4(),
+    )
+    antes = EnvioCamada.objects.count()
+    resposta = _subir_com_campos(mundo.operador, mundo.f1.pk, _pontos(), estudo_id=mundo.estudo.pk, camada_esperada_id=esperada.pk)
+    assert resposta.status_code == 422
+    assert not EnvioCamada.objects.filter(camada_esperada_id=esperada.pk).exists()
+    assert EnvioCamada.objects.count() == antes
+    assert list(camadas.iterdir()) == []
 
 
 def test_nome_hostil_no_upload_e_sanitizado_antes_de_gravar(camadas, mundo):

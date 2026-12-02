@@ -42,11 +42,46 @@ function montarPublicacao(campos, previa) {
     estudo_id: Number(campos.estudo_id),
     metadados: { nome: campos.nome, tema: campos.tema, origem: campos.origem },
     camada_id: campos.camada_id || null,
+    camada_esperada_id: campos.camada_esperada_id ? Number(campos.camada_esperada_id) : null,
     ocultos: campos.ocultos,
     coluna_no: campos.coluna_no || null,
     nos: campos.coluna_no ? [] : montarNos(previa, campos.escolhas || {}),
     sistema_confirmado: Boolean(campos.sistema_confirmado),
   };
+}
+
+// Lista de camadas esperadas por estudo veio do servidor num `data-` da seção (sem rota nova, R7).
+function camadasPorEstudo(secao) {
+  try {
+    return JSON.parse(secao.dataset.camadasPorEstudo || '{}');
+  } catch {
+    return {};
+  }
+}
+
+// Troca as opções de "Camada esperada" ao mudar o estudo. A primeira é sempre "Não prevista" (R7); a seleção inicial
+// vem do servidor e, ao trocar o estudo, volta para "Não prevista" porque a camada antiga pode ser de outro tema.
+function preencherCamadasEsperadas(documento, porEstudo, estudoId, selecionada) {
+  const seletor = documento.getElementById('campo_camada_esperada');
+  if (!seletor) return;
+  const dados = porEstudo?.[String(estudoId)] || {};
+  const opcoes = [{ valor: '', rotulo: 'Não prevista' }, ...(dados.camadas || [])];
+  seletor.replaceChildren(...opcoes.map(({ valor, rotulo }) => {
+    const opcao = documento.createElement('option');
+    opcao.value = String(valor);
+    opcao.textContent = rotulo;
+    return opcao;
+  }));
+  const desejado = selecionada === null || selecionada === undefined ? '' : String(selecionada);
+  seletor.value = opcoes.some((opcao) => opcao.valor === desejado) ? desejado : '';
+}
+
+// O tema acompanha o estudo escolhido (R7): o mesmo JSON das camadas esperadas traz o tema de cada estudo.
+function preencherTemaDoEstudo(documento, porEstudo, estudoId) {
+  const seletor = documento.getElementById('campo_tema');
+  if (!seletor) return;
+  const dados = porEstudo?.[String(estudoId)] || {};
+  seletor.value = dados.tema || '';
 }
 
 // Opções do select de uma feição: a própria fazenda (nó nulo) e os nós ativos da fazenda, vindos do servidor.
@@ -264,6 +299,9 @@ function iniciarEnvio(documento, secao) {
       const corpo = new FormData();
       corpo.append('arquivo', arquivo);
       corpo.append('nome_camada', documento.getElementById('campo_nome_camada').value);
+      // Contexto da janela do estudo (014 R7): `data-estudo`/`data-camada-esperada` vazios = envio solto.
+      if (secao.dataset.estudo) corpo.append('estudo_id', secao.dataset.estudo);
+      if (secao.dataset.camadaEsperada) corpo.append('camada_esperada_id', secao.dataset.camadaEsperada);
       const { status, corpo: dados } = await buscarJson(secao.dataset.apiCriar, {
         method: 'POST', body: corpo, headers: { 'X-CSRFToken': tokenCsrf(formulario) },
       });
@@ -356,8 +394,8 @@ function preencherDivisao(documento, colunas) {
 function lerCampos(documento) {
   const valor = (id) => documento.getElementById(id).value;
   return {
-    estudo_id: valor('campo_estudo_id'), camada_id: valor('campo_camada_id'), nome: valor('campo_nome'), tema: valor('campo_tema'),
-    origem: valor('campo_origem'), coluna_no: valor('campo_coluna_no'),
+    estudo_id: valor('campo_estudo_id'), camada_id: valor('campo_camada_id'), camada_esperada_id: valor('campo_camada_esperada'),
+    nome: valor('campo_nome'), tema: valor('campo_tema'), origem: valor('campo_origem'), coluna_no: valor('campo_coluna_no'),
     ocultos: [...documento.querySelectorAll('input[name="ocultos"]:checked')].map((caixa) => caixa.value),
     sistema_confirmado: documento.getElementById('campo_sistema_confirmado').checked,
   };
@@ -451,6 +489,16 @@ async function iniciarConfirmacao(documento, secao) {
   marcarOcultos(documento, previa.colunas);
   preencherDivisao(documento, previa.colunas);
   montarRevisao(documento, previa);
+  // Estudo escolhido e camada esperada (R7): a lista segue o estudo; a seleção inicial vem do servidor.
+  const porEstudo = camadasPorEstudo(secao);
+  const seletorEstudo = documento.getElementById('campo_estudo_id');
+  const seletorCamada = documento.getElementById('campo_camada_esperada');
+  preencherCamadasEsperadas(documento, porEstudo, seletorEstudo.value, seletorCamada.value);
+  preencherTemaDoEstudo(documento, porEstudo, seletorEstudo.value);
+  seletorEstudo.addEventListener('change', () => {
+    preencherCamadasEsperadas(documento, porEstudo, seletorEstudo.value, '');
+    preencherTemaDoEstudo(documento, porEstudo, seletorEstudo.value);
+  });
   const formulario = documento.getElementById('formulario-publicacao');
   formulario.hidden = false;
   const botao = documento.getElementById('publicar');
@@ -489,5 +537,5 @@ function iniciar(documento) {
 
 if (typeof document !== 'undefined') iniciar(document);
 if (typeof module !== 'undefined') {
-  module.exports = { iniciarEnvio, rotuloDoServidor, mensagemDoErro, urlDoEnvio, montarPublicacao, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha, resultadoDaPublicacao, esconderAvisosDePublicacao, montarItemDeRevisao, montarNos, opcoesDeNo, rotuloDaRevisao, pendenciasDeEscolha, avisoDeBloqueio, LIMITE_DE_ITENS_DE_REVISAO, erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna };
+  module.exports = { iniciarEnvio, rotuloDoServidor, mensagemDoErro, urlDoEnvio, montarPublicacao, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha, resultadoDaPublicacao, esconderAvisosDePublicacao, montarItemDeRevisao, montarNos, opcoesDeNo, rotuloDaRevisao, pendenciasDeEscolha, avisoDeBloqueio, LIMITE_DE_ITENS_DE_REVISAO, erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna, camadasPorEstudo, preencherCamadasEsperadas, preencherTemaDoEstudo, iniciarConfirmacao };
 }

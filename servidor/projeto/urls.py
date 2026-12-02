@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 
-from projeto import auditoria_paginas, busca, camadas_paginas, cargos_paginas, empresas, fazenda, inicio, mapa, monitor_google, paginas, paginas_acesso, pessoas_paginas, saude, sino, termos, territorio_paginas
+from projeto import auditoria_paginas, busca, camadas_paginas, cargos_paginas, empresas, estudos_paginas, fazenda, inicio, mapa, monitor_google, paginas, paginas_acesso, pessoas_paginas, saude, sino, termos, territorio_paginas, tipos_estudo_paginas
 from projeto.api import api
 
 _EMPRESA = 'empresa/<int:empresa_id>/'
@@ -50,6 +50,32 @@ CARGOS = [
     path(_EMPRESA + 'cargos/<int:cargo_id>/editar', cargos_paginas.cargo_editar, name='cargo_editar'),
 ]
 
+# Tipos de estudo e camadas esperadas (014 R1, R2, R9, T3.1): da empresa, no molde de Cargos.
+_TIPOS = _EMPRESA + 'tipos-de-estudo/'
+_TIPO = _TIPOS + '<int:tema_id>/'
+_CAMADA_ESPERADA = _TIPO + 'camadas/<int:camada_esperada_id>/'
+TIPOS_DE_ESTUDO = [
+    path(_TIPOS, tipos_estudo_paginas.tipos_de_estudo, name='tipos_de_estudo'),
+    path(_TIPOS + 'novo', tipos_estudo_paginas.tipo_estudo_novo, name='tipo_estudo_novo'),
+    path(_TIPO, tipos_estudo_paginas.tipo_estudo, name='tipo_estudo'),
+    path(_TIPO + 'editar', tipos_estudo_paginas.tipo_estudo_editar, name='tipo_estudo_editar'),
+    path(_TIPO + 'arquivar', tipos_estudo_paginas.tipo_estudo_arquivar, name='tipo_estudo_arquivar'),
+    path(_TIPO + 'desarquivar', tipos_estudo_paginas.tipo_estudo_desarquivar, name='tipo_estudo_desarquivar'),
+    path(_TIPO + 'camadas/nova', tipos_estudo_paginas.camada_esperada_nova, name='camada_esperada_nova'),
+    path(_CAMADA_ESPERADA + 'editar', tipos_estudo_paginas.camada_esperada_editar, name='camada_esperada_editar'),
+    path(_CAMADA_ESPERADA + 'arquivar', tipos_estudo_paginas.camada_esperada_arquivar, name='camada_esperada_arquivar'),
+    path(_CAMADA_ESPERADA + 'desarquivar', tipos_estudo_paginas.camada_esperada_desarquivar, name='camada_esperada_desarquivar'),
+]
+
+# Estudos da fazenda (014 R5, R6, R10, T3.2 e T3.3): a janela lê com `ver`; criar, arquivar e restaurar pedem `criar_estudo`.
+_ESTUDOS = _FAZENDA + 'estudo/'
+ESTUDOS = [
+    path(_ESTUDOS + 'novo', estudos_paginas.estudo_novo, name='estudo_novo'),
+    path(_ESTUDOS + '<int:estudo_id>', estudos_paginas.estudo, name='estudo'),
+    path(_ESTUDOS + '<int:estudo_id>/arquivar', estudos_paginas.estudo_arquivar, name='estudo_arquivar'),
+    path(_ESTUDOS + '<int:estudo_id>/desarquivar', estudos_paginas.estudo_desarquivar, name='estudo_desarquivar'),
+]
+
 urlpatterns = [path('api/v1/', api.urls), path('painel/', admin.site.urls),
                path('redefinir-senha', paginas.redefinir_senha, name='redefinir_senha'),
                path('saude', saude.saude, name='saude'),
@@ -78,7 +104,7 @@ urlpatterns = [path('api/v1/', api.urls), path('painel/', admin.site.urls),
                path('camadas/', camadas_paginas.pendencias, name='camadas_pendencias'),  # 012 R25: envios aguardando publicação
                path('camadas/nova/', camadas_paginas.escolher_fazenda, name='camadas_escolher_fazenda'),  # 012 T8.4a: fazenda antes do envio
                path('', include('pacote.urls')),
-               *TERRITORIO, *CAMADAS, *PESSOAS, *CARGOS]
+               *TERRITORIO, *CAMADAS, *PESSOAS, *CARGOS, *TIPOS_DE_ESTUDO, *ESTUDOS]
 
 # O padrão do Django renderiza o 500 sem a requisição, e sem ela o molde não leva o nonce da política de conteúdo.
 handler500 = 'projeto.paginas.erro_500'

@@ -1,0 +1,171 @@
+"""Telas de estudo da fazenda (spec 014, R5, R6, R10; T3.2 e T3.3).
+
+A aba Estudos e a janela do estudo leem com `ver` na fazenda; criar, arquivar e restaurar exigem `criar_estudo` na fazenda e
+respondem 404 sem ela, inclusive por URL direta (D063). O estado do checklist vem de `catalogo.estudos.checklist_do_estudo`,
+a mesma função que o teste lê.
+"""
+
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.http import Http404
+from django.shortcuts import redirect
+from django.urls import reverse
+
+from catalogo import estudos
+from catalogo.models import Estudo, Tema
+from permissao.pode import com_permissao, permissoes_efetivas
+from projeto.escopo import resolver_escopo
+from projeto.paginas_autenticadas import campo, confirmacao, exigir, formulario, pagina, renderizar_na_casca, texto_do_erro
+from territorio.models import Empresa, Fazenda
+
+ACAO = 'criar_estudo'
+ROTULO_NOVO = 'Novo estudo'
+ROTULO_CRIAR = 'Criar estudo'
+
+
+def _fazenda(empresa_id, fazenda_id):
+    empresa = Empresa.objects.filter(pk=empresa_id).first()
+    if empresa is None:
+        raise Http404
+    fazenda = Fazenda.objects.filter(pk=fazenda_id, empresa_id=empresa_id).first()
+    if fazenda is None:
+        raise Http404
+    return empresa, fazenda
+
+
+def _fazenda_que_cria(requisicao, empresa_id, fazenda_id):
+    """Empresa e fazenda da URL lidas dentro da RLS da ação; sem ela, 404 igual ao de alvo inexistente (D063)."""
+    with com_permissao(requisicao.user, ACAO, 'ver'):
+        empresa, fazenda = _fazenda(empresa_id, fazenda_id)
+        exigir(requisicao, ACAO, fazenda, nao_encontrado=True)
+    return empresa, fazenda
+
+
+def _estudo(requisicao, fazenda, estudo_id):
+    with com_permissao(requisicao.user, 'ver'):
+        estudo = Estudo.objects.filter(pk=estudo_id, fazenda_id=fazenda.pk).select_related('tema').first()
+    if estudo is None:
+        raise Http404
+    return estudo
+
+
+def _caminho_fazenda(empresa, fazenda):
+    return f"{reverse('fazenda', kwargs={'empresa_id': empresa.pk, 'fazenda_id': fazenda.pk})}?aba=estudos"
+
+
+def _caminho_estudo(empresa, fazenda, estudo):
+    return reverse('estudo', kwargs={'empresa_id': empresa.pk, 'fazenda_id': fazenda.pk, 'estudo_id': estudo.pk})
+
+
+def _tipos_ativos(requisicao, empresa):
+    with com_permissao(requisicao.user, ACAO, 'ver'):
+        return list(Tema.objects.filter(empresa_id=empresa.pk, arquivada_em__isnull=True).order_by('nome', 'pk'))
+
+
+@pagina(ACAO)
+def estudo_novo(requisicao, empresa_id, fazenda_id):
+    empresa, fazenda = _fazenda_que_cria(requisicao, empresa_id, fazenda_id)
+    tipos = _tipos_ativos(requisicao, empresa)
+    cancelar = _caminho_fazenda(empresa, fazenda)
+    if not tipos:
+        return renderizar_na_casca(requisicao, 'estudo_sem_tipo.html', {'cancelar': cancelar}, empresa=empresa, fazenda=fazenda)
+    dados = requisicao.POST if requisicao.method == 'POST' else {}
+    nome = dados.get('nome', '')
+    tema_id = dados.get('tema_id', '')
+    campos = [
+        campo('nome', 'Nome do estudo', nome, obrigatorio=True),
+        campo('tema_id', 'Tipo de estudo', tema_id, tipo='select', obrigatorio=True,
+              opcoes=[{'valor': '', 'rotulo': 'Escolha o tipo'}, *({'valor': t.pk, 'rotulo': t.nome} for t in tipos)]),
+    ]
+    titulo = 'Novo estudo'
+    if requisicao.method == 'GET':
+        return formulario(requisicao, titulo, campos, ROTULO_CRIAR, cancelar, subtitulo=fazenda.nome, empresa=empresa, fazenda=fazenda)
+    tipo = next((t for t in tipos if str(t.pk) == tema_id), None)
+    if tipo is None:
+        next(c for c in campos if c['nome'] == 'tema_id')['erro'] = 'Escolha um tipo de estudo ativo.'
+        return formulario(requisicao, titulo, campos, ROTULO_CRIAR, cancelar, subtitulo=fazenda.nome, empresa=empresa, fazenda=fazenda, codigo_http=400)
+    try:
+        estudo = estudos.criar_estudo(requisicao.user, fazenda, tipo, nome)
+    except PermissionDenied:
+        raise Http404 from None
+    except ValidationError as erro:
+        alvo = 'tema_id' if erro.code in ('tema_arquivado', 'tema_de_outra_empresa') else 'nome'
+        next(c for c in campos if c['nome'] == alvo)['erro'] = texto_do_erro(erro)
+        return formulario(requisicao, titulo, campos, ROTULO_CRIAR, cancelar, subtitulo=fazenda.nome, empresa=empresa, fazenda=fazenda, codigo_http=400)
+    return redirect(_caminho_estudo(empresa, fazenda, estudo))
+
+
+@pagina(ACAO)
+def estudo_arquivar(requisicao, empresa_id, fazenda_id, estudo_id):
+    empresa, fazenda = _fazenda_que_cria(requisicao, empresa_id, fazenda_id)
+    estudo = _estudo(requisicao, fazenda, estudo_id)
+    if requisicao.method == 'POST':
+        try:
+            estudos.arquivar_estudo(requisicao.user, estudo)
+        except PermissionDenied:
+            raise Http404 from None
+        except ValidationError as erro:
+            return _recusa(requisicao, empresa, fazenda, estudo, erro, restaurar=False)
+        return redirect(_caminho_fazenda(empresa, fazenda))
+    return confirmacao(
+        requisicao, _caminho_estudo(empresa, fazenda, estudo), titulo=f'Arquivar {estudo.nome}?',
+        texto='O estudo sai das listas de trabalho; as camadas dele continuam guardadas. Nada é apagado.',
+        efeitos=[], botao='Arquivar', perigo=True, empresa=empresa, fazenda=fazenda,
+    )
+
+
+@pagina(ACAO)
+def estudo_desarquivar(requisicao, empresa_id, fazenda_id, estudo_id):
+    empresa, fazenda = _fazenda_que_cria(requisicao, empresa_id, fazenda_id)
+    estudo = _estudo(requisicao, fazenda, estudo_id)
+    if requisicao.method == 'POST':
+        try:
+            estudos.desarquivar_estudo(requisicao.user, estudo)
+        except PermissionDenied:
+            raise Http404 from None
+        except ValidationError as erro:
+            return _recusa(requisicao, empresa, fazenda, estudo, erro, restaurar=True)
+        return redirect(_caminho_fazenda(empresa, fazenda))
+    return confirmacao(
+        requisicao, _caminho_fazenda(empresa, fazenda), titulo=f'Restaurar {estudo.nome}?',
+        texto='O estudo volta às listas de trabalho. O nome precisa estar livre entre os estudos ativos da fazenda.',
+        efeitos=[], botao='Restaurar', empresa=empresa, fazenda=fazenda,
+    )
+
+
+def _recusa(requisicao, empresa, fazenda, estudo, erro, *, restaurar):
+    cancelar = _caminho_fazenda(empresa, fazenda) if restaurar else _caminho_estudo(empresa, fazenda, estudo)
+    titulo = f'Restaurar {estudo.nome}?' if restaurar else f'Arquivar {estudo.nome}?'
+    resposta = confirmacao(
+        requisicao, cancelar, titulo=titulo, texto='', erro=texto_do_erro(erro), efeitos=[], botao='Tentar de novo',
+        empresa=empresa, fazenda=fazenda,
+    )
+    resposta.status_code = 400
+    return resposta
+
+
+def _url_de_envio(empresa, fazenda, estudo, linha):
+    """Link de envio por linha do checklist: leva estudo e camada esperada na URL, sem rota nova."""
+    base = reverse('camadas_novo', kwargs={'empresa_id': empresa.pk, 'fazenda_id': fazenda.pk})
+    if linha['camada_esperada_id'] is None:
+        return None
+    return f'{base}?estudo={estudo.pk}&camada_esperada={linha["camada_esperada_id"]}'
+
+
+@pagina('ver')
+def estudo(requisicao, empresa_id, fazenda_id, estudo_id):
+    empresa, fazenda = resolver_escopo(requisicao.user, empresa_id, fazenda_id)
+    assert fazenda is not None  # a URL traz a fazenda: `resolver_escopo` devolve ou levanta 404
+    alvo = _estudo(requisicao, fazenda, estudo_id)
+    with com_permissao(requisicao.user, 'ver'):
+        linhas = estudos.checklist_do_estudo(requisicao.user, alvo)
+        tipo = alvo.tema
+    publica = 'publicar_camada' in permissoes_efetivas(requisicao.user, fazenda) and alvo.arquivada_em is None
+    for linha in linhas:
+        linha['enviar'] = (
+            _url_de_envio(empresa, fazenda, alvo, linha)
+            if publica and not linha['apenas_raster'] and linha['estado'] in ('publicada', 'faltando', 'opcional', 'quando_aplicavel')
+            else None
+        )
+    contexto = {'estudo': alvo, 'tipo': tipo, 'linhas': linhas, 'publica': publica, 'arquivado': alvo.arquivada_em is not None,
+                'subtitulo': f'{fazenda.nome} · {tipo.nome}'}
+    return renderizar_na_casca(requisicao, 'estudo.html', contexto, empresa=empresa, fazenda=fazenda, estudo=alvo)

@@ -62,6 +62,24 @@ def _camada_publicada(detalhes):
     return f'Camada "{_valor(detalhes, "nome_camada")}", versão {_valor(detalhes, "versao")}, em análise.'
 
 
+def _tipo_de_estudo(detalhes):
+    return f'Tipo de estudo "{_valor(detalhes, "nome")}".'
+
+
+def _tipo_de_estudo_alterado(detalhes):
+    antigo, novo = _valor(detalhes, 'nome_antigo'), _valor(detalhes, 'nome')
+    return f'De "{antigo}" para "{novo}".' if antigo and antigo != novo else _tipo_de_estudo(detalhes)
+
+
+def _camada_esperada(detalhes):
+    sigla, nome = _valor(detalhes, 'sigla'), _valor(detalhes, 'nome')
+    return f'Camada esperada "{sigla} · {nome}".' if sigla else f'Camada esperada "{nome}".'
+
+
+def _estudo(detalhes):
+    return f'Estudo "{_valor(detalhes, "nome")}".'
+
+
 def _bloqueio(detalhes):
     return f'Bloqueada por {_valor(detalhes, "segundos")} segundos.' if 'segundos' in detalhes else _SEM_RESUMO
 
@@ -165,6 +183,17 @@ ROTULOS = {
     'pacote_gerado': ('Pacote offline gerado', _pacote),
     'auditoria_consultada': ('Auditoria consultada', _consulta),
     'dados_exportados': ('Dados exportados', _exportacao),
+    'tipo_estudo_criado': ('Tipo de estudo criado', _tipo_de_estudo),
+    'tipo_estudo_alterado': ('Tipo de estudo alterado', _tipo_de_estudo_alterado),
+    'tipo_estudo_arquivado': ('Tipo de estudo arquivado', _tipo_de_estudo),
+    'tipo_estudo_desarquivado': ('Tipo de estudo restaurado', _tipo_de_estudo),
+    'camada_esperada_criada': ('Camada esperada criada', _camada_esperada),
+    'camada_esperada_alterada': ('Camada esperada alterada', _camada_esperada),
+    'camada_esperada_arquivada': ('Camada esperada arquivada', _camada_esperada),
+    'camada_esperada_desarquivada': ('Camada esperada restaurada', _camada_esperada),
+    'estudo_criado': ('Estudo criado', _estudo),
+    'estudo_arquivado': ('Estudo arquivado', _estudo),
+    'estudo_desarquivado': ('Estudo restaurado', _estudo),
 }
 
 

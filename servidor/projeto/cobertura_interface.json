@@ -89,7 +89,21 @@
     "pessoa_conceder": "Página de conceder cargo (/empresa/<id>/pessoa/<id>/conceder) — 012 telas.md §6 e §7 (telas.md §9)",
     "pessoa_revogar": "Página de revogar acesso (/empresa/<id>/pessoa/<id>/revogar/<id>) — 012 telas.md §6 e §7 (telas.md §9)",
     "pessoa_redefinir_senha": "Página de redefinir a senha de outra pessoa (/empresa/<id>/pessoa/<id>/redefinir-senha) — 012 telas.md §6 e §7 (telas.md §9)",
-    "titularidade": "Titularidade da empresa (/empresa/<id>/titularidade) — 012 telas.md §6 e §7 (telas.md §9)"
+    "titularidade": "Titularidade da empresa (/empresa/<id>/titularidade) — 012 telas.md §6 e §7 (telas.md §9)",
+    "tipos_de_estudo": "Tipos de estudo da empresa (/empresa/<id>/tipos-de-estudo/) — 014 R1, R2, R9 e telas.md §1",
+    "tipo_estudo": "Detalhe do tipo de estudo com as camadas esperadas (/empresa/<id>/tipos-de-estudo/<id>/) — 014 R1, R2 e telas.md §2 e §3",
+    "tipo_estudo_novo": "Criar tipo de estudo (/empresa/<id>/tipos-de-estudo/novo) — 014 R1, R10 e telas.md §2",
+    "tipo_estudo_editar": "Editar tipo de estudo (/empresa/<id>/tipos-de-estudo/<id>/editar) — 014 R1, R10 e telas.md §2",
+    "tipo_estudo_arquivar": "Arquivar tipo de estudo (/empresa/<id>/tipos-de-estudo/<id>/arquivar) — 014 R1, R10 e telas.md §2",
+    "tipo_estudo_desarquivar": "Restaurar tipo de estudo (/empresa/<id>/tipos-de-estudo/<id>/desarquivar) — 014 R1, R10 e telas.md §2",
+    "camada_esperada_nova": "Criar camada esperada (/empresa/<id>/tipos-de-estudo/<id>/camadas/nova) — 014 R2, R10 e telas.md §3",
+    "camada_esperada_editar": "Editar camada esperada (/empresa/<id>/tipos-de-estudo/<id>/camadas/<id>/editar) — 014 R2, R10 e telas.md §3",
+    "camada_esperada_arquivar": "Arquivar camada esperada (/empresa/<id>/tipos-de-estudo/<id>/camadas/<id>/arquivar) — 014 R2, R3, R10 e telas.md §3",
+    "camada_esperada_desarquivar": "Restaurar camada esperada (/empresa/<id>/tipos-de-estudo/<id>/camadas/<id>/desarquivar) — 014 R2, R10 e telas.md §3",
+    "estudo": "Janela do estudo com o checklist das camadas esperadas (/empresa/<id>/fazenda/<id>/estudo/<id>) — 014 R6 e telas.md §5",
+    "estudo_novo": "Criar estudo (/empresa/<id>/fazenda/<id>/estudo/novo) — 014 R5, R10 e telas.md §4",
+    "estudo_arquivar": "Arquivar estudo (/empresa/<id>/fazenda/<id>/estudo/<id>/arquivar) — 014 R5, R10 e telas.md §4",
+    "estudo_desarquivar": "Restaurar estudo (/empresa/<id>/fazenda/<id>/estudo/<id>/desarquivar) — 014 R5, R10 e telas.md §4"
   },
   "funcoes": {
     "permissao.uso.registrar_uso": "Contador dos atalhos do Início — 003 R26 (sem tela própria: roda depois de convidar, criar ou editar cargo e criar fazenda)",
@@ -257,8 +271,8 @@
     "ver_auditoria": "005 R6 (tela /auditoria/ e GET /api/v1/auditoria; só o Administrador)",
     "exportar_dados": "012 R30 e R34: rota GET /fazendas.csv (botão Exportar na tela Fazendas, em /empresas/ e /empresa/<id>/); não delegável (Q20); cargo Administrador e Curador de base",
     "ver_atividade": "012 R28, R34 e T8.3: painel Início, seção Atividade recente (filtro `permissao.atividade.atividade_visivel`); não delegável (Q20); cargo Administrador e Curador de base",
-    "criar_estudo": "Reservada: tela e API chegam na fase 3 da spec 014; sem rota ainda",
-    "gerenciar_tipo_estudo": "Reservada: tela e API chegam na fase 3 da spec 014; sem rota ainda"
+    "criar_estudo": "Estudos da fazenda — 014 R5, R9: aba Estudos, Novo estudo e Restaurar (telas estudo_novo, estudo_arquivar e estudo_desarquivar)",
+    "gerenciar_tipo_estudo": "Tipos de estudo e camadas esperadas — 014 R1, R2, R9: telas tipos_de_estudo, tipo_estudo e camadas esperadas (criar, editar, arquivar e restaurar)"
   },
   "sem_acao": {}
 }

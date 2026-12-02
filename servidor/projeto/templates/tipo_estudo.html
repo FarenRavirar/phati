@@ -1,0 +1,52 @@
+{% extends "casca.html" %}
+{% block titulo %}{{ tipo.nome }}{% endblock %}
+{% block conteudo %}
+{% include "componentes/cabecalho_pagina.html" with titulo=tipo.nome subtitulo=empresa.nome %}
+{% if tipo.arquivada_em %}
+{% include "componentes/aviso.html" with tipo="aviso" titulo="Tipo de estudo arquivado" texto="Só leitura. Restaure para criar estudos e camadas esperadas." only %}
+<div class="ag-painel-acoes ag-acoes-corpo"><a class="ag-botao" data-variante="secundario" data-tamanho="md" href="{{ restaurar_tipo }}">Restaurar tipo</a></div>
+{% else %}
+{% include "componentes/acoes.html" with acoes=acoes %}
+{% endif %}
+<section class="ag-painel" data-sem-margem="">
+<header class="ag-painel-topo"><div><h2>Camadas esperadas</h2></div>{% if not tipo.arquivada_em %}<div class="ag-painel-acoes">{% include "componentes/botao.html" with texto="Nova camada esperada" href=destino_criar icone="plus" variante="secundario" tamanho="sm" only %}</div>{% endif %}</header>
+<div class="ag-painel-corpo">
+{% if linhas %}
+<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">Camadas esperadas do tipo</caption>
+<thead><tr><th scope="col">Sigla</th><th scope="col">Nome</th><th scope="col">Geometrias</th><th scope="col">Obrigatoriedade</th><th scope="col" data-alinhar="direita">Cadastro</th><th scope="col" data-alinhar="direita">Desenho</th><th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
+<tbody>{% for linha in linhas %}<tr>
+<td>{{ linha.sigla }}</td>
+<td><div class="ag-celula-principal">{{ linha.nome }}</div></td>
+<td>{{ linha.geometrias }}</td>
+<td>{{ linha.obrigatoriedade }}</td>
+<td data-alinhar="direita">{{ linha.ordem_cadastro }}</td>
+<td data-alinhar="direita">{{ linha.ordem_desenho }}</td>
+<td class="ag-celula-acoes">{% if not tipo.arquivada_em %}<a href="{{ linha.editar }}">Editar</a> · <a href="{{ linha.arquivar }}">Arquivar</a>{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}
+{% if tipo.arquivada_em %}
+{% include "componentes/vazio.html" with icone="layers" titulo="Nenhuma camada esperada" texto="Este tipo não tem camadas esperadas." only %}
+{% else %}
+{% include "componentes/vazio.html" with icone="layers" titulo="Nenhuma camada esperada" texto="Cadastre as camadas que este tipo de estudo prevê." only %}
+{% endif %}
+{% endif %}
+</div>
+</section>
+{% if linhas_arquivadas %}
+<section class="ag-painel" aria-labelledby="camadas-arquivadas">
+<header class="ag-painel-topo"><div><h2 id="camadas-arquivadas">Arquivadas</h2></div></header>
+<div class="ag-painel-corpo">
+<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">Camadas esperadas arquivadas</caption>
+<thead><tr><th scope="col">Sigla</th><th scope="col">Nome</th><th scope="col">Situação</th><th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
+<tbody>{% for linha in linhas_arquivadas %}<tr>
+<td>{{ linha.sigla }}</td>
+<td><div class="ag-celula-principal">{{ linha.nome }}</div></td>
+<td>{% include "componentes/selo.html" with tom="neutro" texto="Arquivada" only %}</td>
+<td class="ag-celula-acoes">{% if not tipo.arquivada_em %}<a href="{{ linha.restaurar }}">Restaurar</a>{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+</div>
+</section>
+{% endif %}
+{% endblock %}

@@ -17,7 +17,7 @@ def _nomes(pessoa, empresa=None):
 def test_administrador_da_empresa_ve_pessoas_e_cargos_na_ordem_da_gestao(cenario, fabrica_pessoa, conceder_direto):
     pessoa = fabrica_pessoa('Pessoa')
     conceder_direto(pessoa, cenario.cargos_x['administrador'], cenario.x)
-    assert _nomes(pessoa, cenario.x) == ['Início', 'Fazendas', 'Camadas', 'Pessoas', 'Cargos', 'Auditoria']  # 012 R25: o Administrador publica camadas
+    assert _nomes(pessoa, cenario.x) == ['Início', 'Fazendas', 'Camadas', 'Pessoas', 'Cargos', 'Tipos de estudo', 'Auditoria']  # 012 R25: o Administrador publica camadas; 014 R9: gerencia tipos de estudo
 
 
 def test_administrador_so_de_fazenda_ve_pessoas_mas_nao_cargos(cenario, fabrica_pessoa, conceder_direto):

@@ -2097,6 +2097,28 @@
                     "title": "Arquivo",
                     "type": "string"
                   },
+                  "camada_esperada_id": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Camada Esperada Id"
+                  },
+                  "estudo_id": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Estudo Id"
+                  },
                   "nome_camada": {
                     "anyOf": [
                       {

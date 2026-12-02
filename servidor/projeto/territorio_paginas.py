@@ -50,6 +50,7 @@ _ACOES_DA_PAGINA = {
         ('criar_fazenda', ROTULO_CADASTRAR_FAZENDA, 'fazenda_nova'),
         (ACOES_DE_PESSOAS, 'Pessoas', 'pessoas'),
         ('gerenciar_cargo', 'Cargos', 'cargos'),
+        ('gerenciar_tipo_estudo', 'Tipos de estudo', 'tipos_de_estudo'),
         ('renomear', 'Renomear empresa', 'empresa_editar'),
         ('configurar_niveis_divisao', TITULO_NIVEIS, 'empresa_niveis'),
         ('arquivar', 'Arquivar empresa', 'empresa_arquivar'),

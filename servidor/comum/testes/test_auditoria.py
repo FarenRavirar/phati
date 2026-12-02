@@ -4,6 +4,7 @@ import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import ProgrammingError, connection, connections, transaction
 
+from catalogo.models import Estudo, Tema
 from comum.auditoria import ACOES, auditar
 from comum.models import EventoAuditoria
 from identidade import login, redefinicao
@@ -29,6 +30,9 @@ def test_acoes_de_auditoria_sao_as_do_r16():
         'empresa_renomeada', 'fazenda_renomeada', 'sub_area_renomeada', 'territorio_arquivado', 'territorio_desarquivado',
         'nivel_definido', 'pacote_gerado', 'auditoria_consultada', 'dados_exportados',
         'camada_publicada', 'sistema_confirmado', 'no_trocado', 'atributo_ocultado',  # 008 R14 (catálogo)
+        'tipo_estudo_criado', 'tipo_estudo_alterado', 'tipo_estudo_arquivado', 'tipo_estudo_desarquivado',
+        'camada_esperada_criada', 'camada_esperada_alterada', 'camada_esperada_arquivada', 'camada_esperada_desarquivada',
+        'estudo_criado', 'estudo_arquivado', 'estudo_desarquivado',  # 014 R10 (estudos)
     }
 
 
@@ -193,6 +197,13 @@ def test_alvo_concessao_grava_o_lugar_do_acesso(cenario, plataforma, fabrica_pes
     concessao = conceder_direto(pessoa, cenario.cargos_x['tecnico'], cenario.g1)
     evento = auditar('concessao_criada', plataforma, concessao, cenario.x.pk)
     assert (evento.fazenda_id, evento.sub_area_id) == (cenario.f1.pk, cenario.g1.pk)
+
+
+def test_alvo_estudo_grava_a_fazenda_dele(cenario, plataforma):
+    tipo = Tema.objects.create(empresa=cenario.x, nome='Uso do Solo')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tipo, nome='Estudo sintético')
+    evento = auditar('estudo_criado', plataforma, estudo, cenario.x.pk)
+    assert (evento.fazenda_id, evento.sub_area_id) == (cenario.f1.pk, None)
 
 
 def test_alvo_sem_lugar_fica_sem_fazenda_nem_sub_area(cenario, plataforma):

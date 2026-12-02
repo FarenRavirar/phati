@@ -16,6 +16,7 @@ from territorio.listagem import empresas_autorizadas
 
 CAMINHO_PESSOAS = '/empresa/{empresa_id}/pessoas/'
 CAMINHO_CARGOS = '/empresa/{empresa_id}/cargos/'
+CAMINHO_TIPOS_DE_ESTUDO = '/empresa/{empresa_id}/tipos-de-estudo/'
 GRUPO_GESTAO = 'Gestão'
 
 
@@ -58,6 +59,10 @@ ITENS = (
     ItemDoMenu(
         'Cargos', CAMINHO_CARGOS, icone='shield', grupo=GRUPO_GESTAO, acoes=('gerenciar_cargo',), na_empresa='inteira',
         prefixos=(CAMINHO_CARGOS,),
+    ),
+    ItemDoMenu(
+        'Tipos de estudo', CAMINHO_TIPOS_DE_ESTUDO, icone='folder', grupo=GRUPO_GESTAO, acoes=('gerenciar_tipo_estudo',),
+        na_empresa='inteira', prefixos=(CAMINHO_TIPOS_DE_ESTUDO,),  # 014 R1/R9: igual a Cargos, na empresa inteira
     ),
     ItemDoMenu('Auditoria', '/auditoria/', icone='scroll-text', grupo=GRUPO_GESTAO, acoes=('ver_auditoria',), em_empresa=True),  # 005 R6: a plataforma e o Administrador de empresa
     ItemDoMenu('Uso do Google', '/monitor-google', icone='gauge', grupo=GRUPO_GESTAO, acoes=('ver_monitor_google',)),  # só o Administrador da plataforma (004b R13)
@@ -149,9 +154,9 @@ def itens_do_menu(pessoa, escopo=None, caminho=None, empresa=None):
     return [replace(item, atual=atuais.get(item.nome, ''), contador=item.contagem(pessoa) if item.contagem else 0) for item in visiveis]
 
 
-def trilha_da(itens, empresa=None, fazenda=None, sub_area=None, etapa=''):
-    """Trilha do topo (telas.md §0): grupo e página. Em Fazendas: empresa ou fazenda, depois sub-área ou a etapa do envio
-    ("Enviar camada"); sub-área e etapa só valem com a fazenda aberta."""
+def trilha_da(itens, empresa=None, fazenda=None, sub_area=None, etapa='', estudo=None):
+    """Trilha do topo (telas.md §0): grupo e página. Em Fazendas: empresa ou fazenda, depois sub-área, estudo ou a etapa
+    do envio ("Enviar camada"); sub-área, estudo e etapa só valem com a fazenda aberta."""
     atual = next((item for item in itens if item.atual), None)
     if atual is None:
         return []
@@ -160,6 +165,8 @@ def trilha_da(itens, empresa=None, fazenda=None, sub_area=None, etapa=''):
         trilha = ['Fazendas', lugar.nome] if lugar else ['Fazendas']
         if fazenda and sub_area:
             trilha.append(sub_area.nome)
+        if fazenda and estudo:
+            trilha.append(estudo.nome)
         if fazenda and etapa:
             trilha.append(etapa)
         return trilha
