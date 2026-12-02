@@ -86,6 +86,26 @@ test('luna e gpt viram codex', () => {
   assert.equal(ler(comGpt, ID).padrao, 'codex');
 });
 
+test('reconhece substantivo entre "como" e "padrão"', () => {
+  const casos = [
+    ['ative o deepseek como modelo padrão de subagente', 'deepseek'],
+    ['use o haiku como executor padrão', 'haiku'],
+    ['codex como o modelo padrão', 'codex'],
+  ];
+  for (const [frase, esperado] of casos) {
+    const home = homeTemp();
+    prompt(home, ID, frase);
+    assert.deepEqual(ler(home, ID), { padrao: esperado, pedido_tarefa: null }, frase);
+  }
+});
+
+test('menção a modelo sem "padrão" não muda o padrão', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use deepseek como padrão');
+  prompt(home, ID, 'o deepseek como modelo é caro');
+  assert.deepEqual(ler(home, ID), { padrao: 'deepseek', pedido_tarefa: null });
+});
+
 test('desfaz o padrão', () => {
   const home = homeTemp();
   prompt(home, ID, 'use deepseek como padrão');
@@ -436,4 +456,254 @@ test('AskUserQuestion de pico é permitida só na janela de pico não aprovada',
   prompt(aprovada, ID, 'use deepseek como padrão');
   gravarPico(aprovada, '2026-12-02T06', '{"aprovado":true}');
   assert.match(motivo(pre(aprovada, ID, 'AskUserQuestion', pergunta, PICO_06)), /executor do chat/);
+});
+
+// --- Resposta do mantenedor à pergunta de pico (PostToolUse) --------------
+
+const PERGUNTA_PICO = 'Posso continuar usando o DeepSeek no horário de pico?';
+const RECUSA_06 = '{"aprovado":false,"recusado":true,"janela":"2026-12-02T06"}';
+
+function posAskUser(home, id, resposta, envExtra = {}, pergunta = PERGUNTA_PICO) {
+  return rodar({
+    hook_event_name: 'PostToolUse',
+    session_id: id,
+    tool_name: 'AskUserQuestion',
+    tool_input: { questions: [{ question: pergunta, options: [{ label: 'Sim', description: 'continuar' }] }] },
+    tool_response: { answers: { [pergunta]: resposta } },
+  }, home, envExtra);
+}
+
+function lerPico(home, janela) {
+  const p = path.join(home, '.claude', 'state', 'deepseek-pico', `${janela}.json`);
+  if (!fs.existsSync(p)) return null;
+  return JSON.parse(fs.readFileSync(p, 'utf8'));
+}
+
+test('resposta negativa à pergunta de pico grava recusa da janela', () => {
+  for (const resposta of ['Não', 'Não usar o DeepSeek agora', 'Esperar a próxima janela']) {
+    const home = homeTemp();
+    const r = posAskUser(home, ID, resposta, PICO_06);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, '', resposta);
+    assert.deepEqual(lerPico(home, '2026-12-02T06'), { aprovado: false, recusado: true, janela: '2026-12-02T06' }, resposta);
+  }
+});
+
+test('resposta positiva à pergunta de pico grava aprovação da janela', () => {
+  for (const resposta of ['Sim', 'Sim, continuar']) {
+    const home = homeTemp();
+    posAskUser(home, ID, resposta, PICO_06);
+    assert.deepEqual(lerPico(home, '2026-12-02T06'), { aprovado: true, janela: '2026-12-02T06' }, resposta);
+  }
+});
+
+test('pergunta sem pico, sem DeepSeek, com resposta ambígua ou fora do pico não grava nada', () => {
+  const home = homeTemp();
+  posAskUser(home, ID, 'Não', PICO_06, 'Qual a cor?');
+  posAskUser(home, ID, 'Não', PICO_06, 'Posso continuar no horário de pico?');
+  posAskUser(home, ID, 'Talvez', PICO_06);
+  posAskUser(home, ID, 'Não');
+  const outraFerramenta = rodar({
+    hook_event_name: 'PostToolUse',
+    session_id: ID,
+    tool_name: 'Bash',
+    tool_input: { questions: [{ question: PERGUNTA_PICO }] },
+    tool_response: { answers: { [PERGUNTA_PICO]: 'Não' } },
+  }, home, PICO_06);
+  assert.equal(outraFerramenta.status, 0);
+  assert.equal(fs.existsSync(path.join(home, '.claude', 'state', 'deepseek-pico')), false);
+});
+
+test('PostToolUse sem resposta medida, malformado ou quebrado não derruba nem grava', () => {
+  const home = homeTemp();
+  const semAnswers = rodar({
+    hook_event_name: 'PostToolUse',
+    session_id: ID,
+    tool_name: 'AskUserQuestion',
+    tool_input: { questions: [{ question: PERGUNTA_PICO }] },
+    tool_response: null,
+  }, home, PICO_06);
+  assert.equal(semAnswers.status, 0);
+  assert.equal(semAnswers.stdout, '');
+
+  const semInput = rodar({ hook_event_name: 'PostToolUse', session_id: ID, tool_name: 'AskUserQuestion', tool_response: { answers: { x: 'Não' } } }, home, PICO_06);
+  assert.equal(semInput.status, 0);
+
+  const quebrado = rodar('{não é json', home, PICO_06);
+  assert.equal(quebrado.status, 0);
+  assert.equal(fs.existsSync(path.join(home, '.claude', 'state', 'deepseek-pico')), false);
+});
+
+test('janela recusada nega o wrapper DeepSeek, mesmo com --pico-aprovado', () => {
+  const home = homeTemp();
+  gravarPico(home, '2026-12-02T06', RECUSA_06);
+  const sem = motivo(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }, PICO_06));
+  assert.equal(sem, gate.RECUSA_DEEPSEEK_MSG);
+  assert.match(sem, /o mantenedor recusou o DeepSeek nesta janela de pico/);
+  assert.match(sem, /siga a tarefa com o Haiku \(Agent subagent_type executor; ajudante-haiku para leitura\)/);
+  assert.match(sem, /sem perguntar de novo/);
+
+  const com = motivo(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek --pico-aprovado /dir "tarefa"' }, PICO_06));
+  assert.equal(com, gate.RECUSA_DEEPSEEK_MSG);
+});
+
+test('recusa não muda outra janela nem o wrapper de outro executor', () => {
+  const home = homeTemp();
+  gravarPico(home, '2026-12-02T06', RECUSA_06);
+  assert.equal(
+    motivo(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' }, { PHATI_AGORA_UTC: '2026-12-02T01:00:00Z' })),
+    gate.PICO_DEEPSEEK_MSG,
+  );
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' }, PICO_06));
+});
+
+test('resposta positiva depois da recusa libera a janela', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use deepseek como padrão');
+  posAskUser(home, ID, 'Não', PICO_06);
+  assert.equal(motivo(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' }, PICO_06)), gate.RECUSA_DEEPSEEK_MSG);
+  posAskUser(home, ID, 'Sim', PICO_06);
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' }, PICO_06));
+});
+
+test('janela recusada libera Agent executor com padrão deepseek; sem recusa ou com padrão codex segue negado', () => {
+  const recusada = homeTemp();
+  prompt(recusada, ID, 'use deepseek como padrão');
+  gravarPico(recusada, '2026-12-02T06', RECUSA_06);
+  permitido(pre(recusada, ID, 'Agent', { subagent_type: 'executor' }, PICO_06));
+  permitido(pre(recusada, ID, 'Agent', { subagent_type: 'ajudante-haiku' }, PICO_06));
+
+  const semRecusa = homeTemp();
+  prompt(semRecusa, ID, 'use deepseek como padrão');
+  motivo(pre(semRecusa, ID, 'Agent', { subagent_type: 'executor' }, PICO_06));
+
+  const codex = homeTemp();
+  prompt(codex, ID, 'use codex como padrão');
+  gravarPico(codex, '2026-12-02T06', RECUSA_06);
+  motivo(pre(codex, ID, 'Agent', { subagent_type: 'executor' }, PICO_06));
+});
+
+// --- Wrapper só conta quando é o comando executado do segmento -------------
+
+test('wrapper citado como argumento ou texto não é chamada; comando executado é', () => {
+  const naoChamada = [
+    'ls -la /home/ubuntu/.local/bin/phati-executor-deepseek',
+    'cat /x/phati-executor-deepseek',
+    'wc -l /x/phati-executor-deepseek',
+    'stat /x/phati-executor-deepseek',
+    'grep phati-executor-deepseek /x/arquivo',
+    'mv /x/phati-executor-deepseek /y/',
+    'cp /x/phati-executor-deepseek /y/',
+    'head /x/phati-executor-deepseek',
+    'bash -n /x/phati-executor-deepseek',
+    "bash -lc 'ls /x/phati-executor-deepseek'",
+    'echo "rode phati-executor-deepseek /dir tarefa"',
+    'git commit -m "usei phati-executor-deepseek"',
+  ];
+  for (const cmd of naoChamada) assert.equal(gate.analisarInvocacoes(cmd).length, 0, cmd);
+
+  const chamada = [
+    "phati-executor-deepseek /dir 'x'",
+    "cd /a && phati-executor-deepseek /dir 'x'",
+    "rtk phati-executor-deepseek /dir 'x'",
+    "rtk bypass phati-executor-deepseek /dir 'x'",
+    '/home/ubuntu/.local/bin/phati-executor-deepseek /dir x',
+    'X=1 phati-executor-deepseek /dir x',
+    'env X=1 phati-executor-deepseek /dir x',
+    "bash -lc 'cd /a && phati-executor-deepseek /dir x'",
+    "sh -c 'phati-executor-deepseek /dir x'",
+  ];
+  for (const cmd of chamada) {
+    const inv = gate.analisarInvocacoes(cmd);
+    assert.equal(inv.length, 1, cmd);
+    assert.equal(inv[0].wrapper, 'phati-executor-deepseek', cmd);
+  }
+});
+
+test('ls do wrapper não dispara negação, nem com padrão haiku nem no pico sem aprovação', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use haiku como padrão');
+  const ls = { command: 'ls -la /home/ubuntu/.local/bin/phati-executor-deepseek' };
+  permitido(pre(home, ID, 'Bash', ls));
+  permitido(pre(home, ID, 'Bash', ls, PICO_06));
+  // Chamada de verdade continua negada com o mesmo padrão.
+  motivo(pre(home, ID, 'Bash', { command: 'cd /a && phati-executor-deepseek /dir "t"' }));
+});
+
+// --- Janela recusada e pergunta sobre o pico do DeepSeek -------------------
+
+test('janela recusada nega AskUserQuestion que cita o pico do DeepSeek, com ou sem padrão', () => {
+  const pergunta = { questions: [{ question: PERGUNTA_PICO, options: [{ label: 'Sim', description: 'continuar' }] }] };
+
+  const home = homeTemp();
+  prompt(home, ID, 'use deepseek como padrão');
+  gravarPico(home, '2026-12-02T06', RECUSA_06);
+  assert.equal(motivo(pre(home, ID, 'AskUserQuestion', pergunta, PICO_06)), gate.RECUSA_DEEPSEEK_MSG);
+
+  const semPadrao = homeTemp();
+  gravarPico(semPadrao, '2026-12-02T06', RECUSA_06);
+  assert.equal(motivo(pre(semPadrao, ID, 'AskUserQuestion', pergunta, PICO_06)), gate.RECUSA_DEEPSEEK_MSG);
+
+  // Recusada, mas a pergunta não cita o pico: segue a regra de autorização.
+  assert.match(motivo(pre(home, ID, 'AskUserQuestion', {
+    questions: [{ question: 'Posso usar o DeepSeek nesta tarefa?', options: [{ label: 'Sim', description: 'ok' }] }],
+  }, PICO_06)), /executor do chat/);
+});
+
+test('janela não recusada mantém a exceção do pico na AskUserQuestion', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use deepseek como padrão');
+  const pergunta = { questions: [{ question: PERGUNTA_PICO, options: [{ label: 'Sim', description: 'continuar' }] }] };
+  permitido(pre(home, ID, 'AskUserQuestion', pergunta, PICO_06));
+});
+
+// --- Só a pergunta que pede para usar o DeepSeek no pico conta --------------
+
+function perguntaComOpcoes(texto, labels) {
+  return { questions: [{ question: texto, options: labels.map((label) => ({ label, description: label })) }] };
+}
+
+function posPergunta(home, input, resposta) {
+  return rodar({
+    hook_event_name: 'PostToolUse',
+    session_id: ID,
+    tool_name: 'AskUserQuestion',
+    tool_input: input,
+    tool_response: { answers: { [input.questions[0].question]: resposta } },
+  }, home, PICO_06);
+}
+
+const PERGUNTA_COMMIT = perguntaComOpcoes(
+  'Autorizo o commit da branch feat/acervo-estudos-telas? Os testes do pico do DeepSeek ficaram verdes.',
+  ['Commite e push (Recomendado)', 'Branch e PR próprias', 'Não agora'],
+);
+
+test('pergunta de commit que cita pico do DeepSeek passa na janela recusada', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use deepseek como padrão');
+  gravarPico(home, '2026-12-02T06', RECUSA_06);
+  permitido(pre(home, ID, 'AskUserQuestion', PERGUNTA_COMMIT, PICO_06));
+});
+
+test('resposta a pergunta de commit com pico do DeepSeek não grava recusa de pico', () => {
+  const home = homeTemp();
+  const r = posPergunta(home, PERGUNTA_COMMIT, 'Não agora');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(lerPico(home, '2026-12-02T06'), null);
+});
+
+test('pergunta real de pico na janela recusada segue negada e a resposta negativa grava recusa', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use deepseek como padrão');
+  gravarPico(home, '2026-12-02T06', RECUSA_06);
+  const real = perguntaComOpcoes(
+    'Quer continuar usando o DeepSeek nesta janela de pico?',
+    ['Sim, continuar no pico', 'Não, esperar 10h UTC'],
+  );
+  assert.equal(motivo(pre(home, ID, 'AskUserQuestion', real, PICO_06)), gate.RECUSA_DEEPSEEK_MSG);
+
+  const outraHome = homeTemp();
+  const r = posPergunta(outraHome, real, 'Não, esperar 10h UTC');
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(lerPico(outraHome, '2026-12-02T06'), { aprovado: false, recusado: true, janela: '2026-12-02T06' });
 });
