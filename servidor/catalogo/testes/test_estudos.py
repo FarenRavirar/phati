@@ -310,10 +310,11 @@ def test_arquivar_estudo_trava_a_linha_na_transacao_e_audita_o_nome_atual(admin,
 
     tipo = _tipo(admin, cenario)
     estudo = _estudo(admin, cenario, tipo, 'Estudo A')
+    Estudo.objects.filter(pk=estudo.pk).update(nome='Estudo Renomeado')
     with CaptureQueriesContext(connection) as consultas:
         estudos.arquivar_estudo(admin, estudo)
     assert _consultas_com_trava(consultas, Estudo._meta.db_table), [item['sql'] for item in consultas.captured_queries]
-    assert EventoAuditoria.objects.get(acao='estudo_arquivado').detalhes['nome'] == 'Estudo A'
+    assert EventoAuditoria.objects.get(acao='estudo_arquivado').detalhes['nome'] == 'Estudo Renomeado'
 
 
 def test_desarquivar_estudo_trava_a_linha_na_transacao_e_audita_o_nome_atual(admin, cenario):
@@ -323,10 +324,11 @@ def test_desarquivar_estudo_trava_a_linha_na_transacao_e_audita_o_nome_atual(adm
     tipo = _tipo(admin, cenario)
     estudo = _estudo(admin, cenario, tipo, 'Estudo A')
     estudos.arquivar_estudo(admin, estudo)
+    Estudo.objects.filter(pk=estudo.pk).update(nome='Estudo Renomeado')
     with CaptureQueriesContext(connection) as consultas:
         estudos.desarquivar_estudo(admin, estudo)
     assert _consultas_com_trava(consultas, Estudo._meta.db_table), [item['sql'] for item in consultas.captured_queries]
-    assert EventoAuditoria.objects.get(acao='estudo_desarquivado').detalhes['nome'] == 'Estudo A'
+    assert EventoAuditoria.objects.get(acao='estudo_desarquivado').detalhes['nome'] == 'Estudo Renomeado'
 
 
 def test_acao_recusada_nao_gera_evento(admin, usuario, cenario):

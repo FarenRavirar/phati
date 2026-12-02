@@ -22,7 +22,9 @@ const REGRAS = [
   [/^servidor\/.*\/static\/.*\.js$/, ['python', 'node', 'docker', 'navegador']],
   // Outros arquivos do servidor (compose, nginx, Dockerfile, css, json, html, pmtiles de referência) são lidos por pytest e por testes Node.
   [/^servidor\//, ['python', 'node', 'docker', 'navegador']],
-  [/^(navegador\/|playwright\.config\.|turbo\.jsonc?$|package(-lock)?\.json$)/, ['node', 'navegador']],
+  [/^(navegador\/|playwright\.config\.|package(-lock)?\.json$)/, ['node', 'navegador']],
+  // O turbo.json define as tarefas de pytest (python), node/flock e navegador, e os inputs de cada uma.
+  [/^turbo\.jsonc?$/, ['python', 'node', 'navegador']],
   // Scripts do Turborepo: o de pytest aciona python; o de navegador e o override do compose acionam navegador.
   [/^scripts\/turbo\//, ['python', 'node', 'navegador']],
   [/^(scripts|\.githooks|\.claude)\//, ['node']],

@@ -285,10 +285,27 @@ def test_envio_com_camada_invalida_recusa_sem_arquivo_nem_linha(camadas, mundo, 
     else:
         camada = Camada.objects.create(estudo=estudo, empresa=mundo.x, fazenda=mundo.f1, nome='APP 2026')
     antes = EnvioCamada.objects.count()
+    dados = _envio_valido()
     with pytest.raises(RecusaIngestao) as erro:
-        envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), estudo_id=estudo.pk,
+        envios.criar_envio(mundo.operador, mundo.f1, dados, estudo_id=estudo.pk,
                            camada_esperada_id=esperada.pk, camada_id=camada.publico_id)
     assert erro.value.erros == ['camada não encontrada neste estudo']
+    assert _arquivos(camadas) == []
+    assert EnvioCamada.objects.count() == antes
+
+
+@pytest.mark.parametrize('com_estudo', [True, False])
+def test_envio_com_camada_sem_camada_esperada_recusa_sem_arquivo_nem_linha(camadas, mundo, com_estudo):
+    # O `camada_id` vem do link da linha do checklist, que só existe junto da camada esperada (R7). Sozinho, não há
+    # vínculo a conferir, e a camada não pode ser pré-selecionada na confirmação sem camada esperada.
+    estudo, _ = _estudo_com_esperada(mundo)
+    camada = Camada.objects.create(estudo=estudo, empresa=mundo.x, fazenda=mundo.f1, nome='APP 2026')
+    antes = EnvioCamada.objects.count()
+    dados = _envio_valido()
+    with pytest.raises(RecusaIngestao) as erro:
+        envios.criar_envio(mundo.operador, mundo.f1, dados, estudo_id=estudo.pk if com_estudo else None,
+                           camada_id=camada.publico_id)
+    assert erro.value.erros == ['camada do envio exige camada esperada']
     assert _arquivos(camadas) == []
     assert EnvioCamada.objects.count() == antes
 
@@ -299,8 +316,9 @@ def test_envio_com_camada_de_outra_fazenda_recusa_sem_vazar(camadas, mundo):
     camada_f2 = Camada.objects.create(estudo=estudo_f2, empresa=mundo.x, fazenda=mundo.f2, nome='Nome secreto',
                                       camada_esperada=esperada_f2)
     estudo_f1, esperada_f1 = _estudo_com_esperada(mundo, tema=tema, sigla='OUT')
+    dados = _envio_valido()
     with pytest.raises(RecusaIngestao) as erro:
-        envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), estudo_id=estudo_f1.pk,
+        envios.criar_envio(mundo.operador, mundo.f1, dados, estudo_id=estudo_f1.pk,
                            camada_esperada_id=esperada_f1.pk, camada_id=camada_f2.publico_id)
     assert erro.value.erros == ['camada não encontrada neste estudo']
     assert 'Nome secreto' not in str(erro.value.erros)

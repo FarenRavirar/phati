@@ -21,7 +21,7 @@ ENV PATH=/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PROJ_NETWO
 # `jq`: `test_ci_portas` executa dentro desta imagem o passo do CI que faz `docker compose config | jq`.
 # `/pacotes` e `/camadas` (PHATI_PACOTES_DIR e PHATI_CAMADAS_DIR padrão) nascem do `aplicacao`; em outro caminho, os serviços `pacotes_dono` e `camadas_dono` do compose acertam o dono do volume.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libexpat1 libgdal36 libgeos-c1t64 libproj25 jq \
+    && apt-get install -y --no-install-recommends jq libexpat1 libgdal36 libgeos-c1t64 libproj25 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --no-create-home aplicacao \
     && mkdir /pacotes /camadas && chown aplicacao /pacotes /camadas

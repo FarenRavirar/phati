@@ -6,7 +6,7 @@ const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const { test } = require('node:test');
 
-const RAIZ = '/home/ubuntu/phati-dev';
+const RAIZ = path.join(__dirname, '..', '..');
 const ALVO = path.join(__dirname, 'codex-pretooluse.js');
 const { normalizar, emitir } = require('./codex-pretooluse.js');
 

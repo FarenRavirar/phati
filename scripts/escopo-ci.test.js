@@ -67,9 +67,9 @@ test('package.json da raiz: navegador e node true, docker false', () => {
   assert.equal(r.docker, false);
 });
 
-test('turbo.json: node e navegador true, docker e python false', () => {
+test('turbo.json: python, node e navegador true, docker false', () => {
   for (const arquivo of ['turbo.json', 'turbo.jsonc']) {
-    assert.deepEqual(rodar([arquivo]), { python: false, node: true, docker: false, navegador: true }, arquivo);
+    assert.deepEqual(rodar([arquivo]), { python: true, node: true, docker: false, navegador: true }, arquivo);
   }
 });
 

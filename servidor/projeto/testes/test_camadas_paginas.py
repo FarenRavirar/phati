@@ -880,7 +880,8 @@ def test_envio_solto_continua_sem_contexto_e_cancelar_volta_para_a_fazenda(clien
 def test_final_da_publicacao_oferece_voltar_ao_estudo_escolhido(
         cliente_logado, publicador, cenario, estudo):
     html = _abrir_confirmacao(cliente_logado, publicador, cenario, estudo=estudo)
-    assert 'id="final-estudo"' in html and f'href="{_url_do_estudo(cenario, estudo)}"' in html
+    assert 'id="final-estudo"' in html
+    assert f'href="{_url_do_estudo(cenario, estudo)}"' in html
     assert 'Voltar ao estudo' in html
 
 
@@ -889,7 +890,8 @@ def test_sem_estudo_com_criar_estudo_oferece_novo_estudo(
     conceder_direto(publicador.pessoa, cenario.cargos_x['administrador'], cenario.f1)
     html = _abrir_confirmacao(cliente_logado, publicador, cenario)
     destino = reverse('estudo_novo', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk})
-    assert 'Novo estudo' in html and f'href="{destino}"' in html
+    assert 'Novo estudo' in html
+    assert f'href="{destino}"' in html
 
 
 def test_sem_estudo_sem_criar_estudo_orienta_a_pedir_a_quem_administra(

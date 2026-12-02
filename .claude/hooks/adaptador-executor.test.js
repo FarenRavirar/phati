@@ -4,11 +4,12 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { adaptar } = require('./adaptador-executor.js');
 
-const RAIZ = '/home/ubuntu/phati-dev';
+const RAIZ = path.join(__dirname, '..', '..');
 const entrada = (tool_name, tool_input, extras = {}) => ({ tool_name, tool_input, cwd: RAIZ, ...extras });
 const ambiente = (aprovados) => ({ ...process.env, ...(aprovados === undefined ? { PHATI_APROVADOS: '' } : { PHATI_APROVADOS: aprovados }) });
 
@@ -69,14 +70,21 @@ test('codex-pretooluse devolve bloqueio sintético', () => {
   assert.equal(saida.hookSpecificOutput.permissionDecision, 'deny');
 });
 
-test('plugin OpenCode lança em deny e aplica args reescritos', async () => {
-  const { PhatiGates } = require('/home/ubuntu/.config/phati-opencode-deepseek/plugin-gates.js');
-  const hooks = await PhatiGates({ directory: RAIZ });
-  const antes = hooks['tool.execute.before'];
-  await assert.rejects(() => antes({ tool: 'bash', cwd: RAIZ }, { args: { command: 'git push --force' } }), /push --force/);
-  const output = { args: { command: 'ls' } };
-  await antes({ tool: 'bash', cwd: RAIZ }, output);
-  assert.equal(output.args.command, 'ls');
+test('adaptador aplica updatedInput do hook (contrato do plugin OpenCode)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-'));
+  try {
+    const gancho = path.join(dir, 'gancho.js');
+    const saida = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'allow', updatedInput: { command: 'ls' } } });
+    fs.writeFileSync(gancho, `process.stdout.write(${JSON.stringify(saida)});`);
+    const settingsPath = path.join(dir, 'settings.json');
+    const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(gancho)}` }] }] } };
+    fs.writeFileSync(settingsPath, JSON.stringify(settings));
+    const veredito = adaptar(entrada('Bash', { command: 'git status' }, { cwd: dir }), { settingsPath });
+    assert.equal(veredito.decisao, 'allow');
+    assert.deepEqual(veredito.updatedInput, { command: 'ls' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('settings continua sendo a única fonte de hooks', () => {

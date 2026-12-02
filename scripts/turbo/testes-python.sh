@@ -9,13 +9,13 @@ TEMP_TMP=""
 TEMP_ENV=""
 limpar() {
   derrubar_banco_descartavel
-  if [ -n "${RUNNER_CONTEINER:-}" ]; then
+  if [[ -n "${RUNNER_CONTEINER:-}" ]]; then
     docker rm -f "$RUNNER_CONTEINER" >/dev/null 2>&1 || true
   fi
-  if [ -n "$TEMP_TMP" ]; then
+  if [[ -n "$TEMP_TMP" ]]; then
     rm -rf "$TEMP_TMP"
   fi
-  if [ -n "$TEMP_ENV" ]; then
+  if [[ -n "$TEMP_ENV" ]]; then
     rm -f "$TEMP_ENV"
   fi
 }
@@ -29,14 +29,13 @@ docker build --quiet --tag "$IMAGEM" "$RAIZ/servidor" >/dev/null
 # `test_nginx_alvo` roda `docker run --pull never` com a referência fixada no compose: no CI a imagem ainda não existe.
 # Puxa só quando falta; localmente a presença é conferida sem rede.
 imagem_nginx="$(sed -n 's/^ *image: *\(nginx:[^ ]*\)$/\1/p' "$RAIZ/servidor/compose.yaml")"
-[ "$(printf '%s\n' "$imagem_nginx" | grep -c .)" -eq 1 ] || { echo "compose.yaml: esperava uma linha nginx" >&2; exit 1; }
+[[ "$(printf '%s\n' "$imagem_nginx" | grep -c .)" -eq 1 ]] || { echo "compose.yaml: esperava uma linha nginx" >&2; exit 1; }
 docker image inspect "$imagem_nginx" >/dev/null 2>&1 || docker pull "$imagem_nginx" >/dev/null
 
 # O TMPDIR fica dentro do repositório montado: o `tmp_path` do pytest precisa existir também no host, porque o
 # `test_nginx_alvo` o usa como origem de bind mount para o Docker do host.
-TEMP_TMP="$RAIZ/.turbo/tmp-pytest"
-rm -rf "$TEMP_TMP"
-mkdir -p "$TEMP_TMP"
+mkdir -p "$RAIZ/.turbo"
+TEMP_TMP="$(mktemp -d "$RAIZ/.turbo/tmp-pytest.XXXXXX")"
 
 RUNNER_CONTEINER="phati-teste-turbo-pytest-runner-$$-${RANDOM}"
 socket_gid="$(stat -c '%g' /var/run/docker.sock)"

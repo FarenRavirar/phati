@@ -47,7 +47,9 @@ def _contexto_da_janela(pessoa, fazenda, estudo_id, camada_esperada_id, camada_i
     """Estudo, camada esperada e camada publicada que a janela do estudo passou ao envio (spec 014, R7). Fora da
     fazenda, arquivado ou de outro tema, a recusa é a mesma da publicação; nenhum contexto estranho chega a gravar a
     linha. A camada do link precisa ser da fazenda e do estudo, visível à pessoa (`camadas_visiveis`) e vinculada à
-    camada esperada: o valor inválido ou de outra empresa recebe a mesma recusa, sem vazar o nome."""
+    camada esperada: o valor inválido ou de outra empresa recebe a mesma recusa, sem vazar o nome. `camada_id` sem
+    `camada_esperada_id` não tem vínculo a conferir e é recusado: o link do checklist só traz a camada junto da
+    esperada (R7)."""
     estudo = None
     if estudo_id is not None:
         estudo = Estudo.objects.filter(pk=estudo_id, fazenda=fazenda, arquivada_em__isnull=True).first()
@@ -60,6 +62,8 @@ def _contexto_da_janela(pessoa, fazenda, estudo_id, camada_esperada_id, camada_i
             raise RecusaIngestao(['camada esperada não encontrada neste estudo'])
     camada = None
     if camada_id is not None:
+        if esperada is None:
+            raise RecusaIngestao(['camada do envio exige camada esperada'])
         camada = camadas_visiveis(pessoa, fazenda).filter(
             publico_id=camada_id, estudo=estudo, camada_esperada=esperada,
         ).first()

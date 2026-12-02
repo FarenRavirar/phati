@@ -132,7 +132,9 @@
         "!$TURBO_ROOT$/.githooks/*.local.*"
       ],
       "env": [
-        "PLAYWRIGHT_BROWSERS_PATH"
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "PHATI_SHARD",
+        "PHATI_SHARD_INDICE"
       ],
       "passThroughEnv": [
         "PLAYWRIGHT_BROWSERS_PATH",

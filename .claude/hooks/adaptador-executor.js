@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 
-const RAIZ = '/home/ubuntu/phati-dev';
+const RAIZ = path.resolve(__dirname, '..', '..');
 const SETTINGS = path.join(RAIZ, '.claude', 'settings.json');
 
 function negado(motivo) { return { decisao: 'deny', motivo: String(motivo || 'hook sem motivo') }; }

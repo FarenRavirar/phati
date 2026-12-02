@@ -641,7 +641,7 @@ async function iniciarConfirmacao(documento, secao) {
         body: JSON.stringify(montarPublicacao({ ...campos, escolhas: lerEscolhasDeNo(documento) }, previa)),
       });
       // L6: a URL usa o estudo capturado antes do POST; trocar o select durante a espera não muda o destino.
-      resultadoDaPublicacao(documento, status, corpo, campos.nome, (porEstudo[String(campos.estudo_id)] || {}).url);
+      resultadoDaPublicacao(documento, status, corpo, campos.nome, porEstudo[String(campos.estudo_id)]?.url);
     } catch {
       mostrarAviso(documento, 'publicacao-erro', 'Sem conexão com o servidor. A publicação pode não ter sido feita; confira antes de tentar de novo.');
     }

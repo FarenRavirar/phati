@@ -6,7 +6,7 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 sufixo=""
-if [ -n "${PHATI_SHARD_INDICE:-}" ]; then
+if [[ -n "${PHATI_SHARD_INDICE:-}" ]]; then
   sufixo="-${PHATI_SHARD_INDICE}"
 fi
 PROJETO="phati-teste-turbo-navegador${sufixo}"
@@ -83,10 +83,10 @@ fi
 rodar_playwright() {
   local url="http://127.0.0.1:$(porta_nginx)"
   local argumentos=(test)
-  if [ -n "${PHATI_SHARD:-}" ]; then
+  if [[ -n "${PHATI_SHARD:-}" ]]; then
     argumentos+=("--shard=$PHATI_SHARD")
   fi
-  if [ -n "${PHATI_SHARD_INDICE:-}" ]; then
+  if [[ -n "${PHATI_SHARD_INDICE:-}" ]]; then
     argumentos+=("--output=$RAIZ/test-results/shard-$PHATI_SHARD_INDICE")
   fi
   ( cd "$RAIZ" && PHATI_URL_NAVEGADOR="$url" "$RAIZ/node_modules/.bin/playwright" "${argumentos[@]}" )
