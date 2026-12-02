@@ -237,9 +237,10 @@ def _envio_com(cenario, pessoa, **campos):
 
 
 def test_campos_novos_do_envio_aceitam_nulo_e_os_valores_validos(cenario, pessoa):
-    # Envio antigo: os três campos nulos. Valores válidos: os tipos da lista e nome sem espaço sobrando.
-    assert _envio_com(cenario, pessoa).nome_camada is None
-    assert _envio_com(cenario, pessoa, nome_original='a.kml', nome_camada='APP', tipo='Ambiental').tipo == 'Ambiental'
+    # Envio antigo: os dois nomes e o contexto do estudo ficam nulos. Valor válido: nome sem espaço sobrando.
+    envio = _envio_com(cenario, pessoa)
+    assert (envio.nome_camada, envio.estudo_id, envio.camada_esperada_id) == (None, None, None)
+    assert _envio_com(cenario, pessoa, nome_original='a.kml', nome_camada='APP').nome_camada == 'APP'
 
 
 @pytest.mark.parametrize('campos', [
@@ -247,11 +248,9 @@ def test_campos_novos_do_envio_aceitam_nulo_e_os_valores_validos(cenario, pessoa
     {'nome_original': '   '},
     {'nome_camada': ''},
     {'nome_camada': '  '},
-    {'tipo': 'divisão'},  # caixa diferente: a CHECK é exata, como o choices
-    {'tipo': ''},
 ])
 def test_campos_novos_fora_da_regra_sao_recusados_pelo_banco(cenario, pessoa, campos):
-    # Vazio vira NULL e tipo só entra da lista: o banco recusa o que o serviço deixaria passar por engano.
+    # Vazio vira NULL: o banco recusa o que o serviço deixaria passar por engano.
     with pytest.raises(IntegrityError), transaction.atomic():
         _envio_com(cenario, pessoa, **campos)
 

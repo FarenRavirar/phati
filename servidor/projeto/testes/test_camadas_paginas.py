@@ -470,21 +470,19 @@ def test_consultas_da_pagina_nao_crescem_com_o_numero_de_fazendas(cliente_logado
 # --- 012 T7.3: três etapas, zona de envio, prévia com resumo e tela final ---
 
 
-def _envio_com_nome(conta, cenario, nome_camada, tipo):
+def _envio_com_nome(conta, cenario, nome_camada, estudo=None):
     return EnvioCamada.objects.create(
         criado_por=conta.pessoa, empresa=cenario.x, fazenda=cenario.f1, arquivo_temporario='camada-sintetica.bin',
-        hash_original='0' * 64, expira_em=timezone.now() + timedelta(hours=1), nome_camada=nome_camada, tipo=tipo,
+        hash_original='0' * 64, expira_em=timezone.now() + timedelta(hours=1), nome_camada=nome_camada, estudo=estudo,
     )
 
 
-def test_envio_traz_nome_tipo_formatos_e_limite_lidos_do_servidor(cliente_logado, publicador, cenario):
+def test_envio_traz_nome_formatos_e_limite_lidos_do_servidor(cliente_logado, publicador, cenario):
     html = cliente_logado.get(_url('camadas_novo', cenario)).content.decode()
     assert 'id="campo_nome_camada"' in html
     assert 'name="nome_camada"' in html
     assert 'placeholder="Ex.: APP 2026"' in html
-    assert '<option value="Divisão">Divisão (talhões)</option>' in html
-    assert '<option value="Ambiental">Ambiental</option>' in html
-    assert '<option value="Infraestrutura">Infraestrutura</option>' in html
+    assert 'name="tipo"' not in html  # o campo Tipo saiu do envio (spec 014, R7)
     assert 'accept=".zip,.kml,.kmz,.geojson,.json"' in html  # o mesmo que a zona aceita
     assert 'Shapefile em .zip (com .prj), KML, KMZ ou GeoJSON · até 50 MB' in html  # telas.md §5, linha 174
     assert 'data-limite-bytes="52428800"' in html  # 50 MiB, lido de `LIMITES_PADRAO`
@@ -508,11 +506,11 @@ def test_previa_mostra_as_tres_etapas_com_a_segunda_atual_e_o_voltar(cliente_log
     assert 'Em análise' in html  # selo do resumo (telas.md §5)
 
 
-def test_publicacao_preenche_nome_e_tema_pelo_envio_e_segue_corrigivel(cliente_logado, publicador, cenario, estudo):
-    envio = _envio_com_nome(publicador, cenario, 'APP 2026', 'Ambiental')
+def test_publicacao_preenche_nome_pelo_envio_e_tema_pelo_estudo_segue_corrigivel(cliente_logado, publicador, cenario, estudo):
+    envio = _envio_com_nome(publicador, cenario, 'APP 2026', estudo)
     html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
     assert 'value="APP 2026"' in html  # Nome da camada vem do envio
-    assert 'value="Ambiental"' in html  # Tipo preenche o Tema (Q22)
+    assert 'value="Tema sintético"' in html  # Tema vem do estudo (spec 014, R7)
     assert 'data-estado="atual" aria-current="step"><span class="ag-etapa-num">3</span>Publicar' in html
     assert 'id="publicar"' in html
     assert 'Publicar camada' in html
@@ -521,13 +519,21 @@ def test_publicacao_preenche_nome_e_tema_pelo_envio_e_segue_corrigivel(cliente_l
 
 def test_publicacao_de_envio_antigo_deixa_nome_e_tema_vazios(cliente_logado, publicador, cenario, envio, estudo):
     html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
-    assert 'name="nome"' in html
-    assert 'value=""' in html  # sem nome do envio, o campo nasce vazio
+
+    def valor_do_campo(nome):
+        """Valor do `<input>` com `name` dado, lido do próprio campo (não de qualquer `value=""` da página)."""
+        tag = re.search(rf'<input\b[^>]*\bname="{nome}"[^>]*>', html)
+        assert tag, f'campo {nome} não encontrado'
+        valor = re.search(r'\bvalue="([^"]*)"', tag.group(0))
+        return valor.group(1) if valor else None
+
+    assert valor_do_campo('nome') == ''  # sem nome do envio, o campo nasce vazio
+    assert valor_do_campo('tema') == ''  # envio antigo não tem estudo, então o tema nasce vazio
     assert 'APP 2026' not in html
 
 
 def test_nome_do_envio_com_marcacao_aparece_escapado_no_campo(cliente_logado, publicador, cenario, estudo):
-    envio = _envio_com_nome(publicador, cenario, '<img src=x onerror="alert(1)">', None)
+    envio = _envio_com_nome(publicador, cenario, '<img src=x onerror="alert(1)">')
     html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
     assert '<img src=x' not in html
     assert '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;' in html

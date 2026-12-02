@@ -6,8 +6,10 @@ camada e versão, atributos, feições, auditoria e, por último, a linha do env
 `caminho_original` da versão (R15).
 
 Trava (R13): `select_for_update` no envio (publicar o mesmo envio duas vezes; e a limpeza de vencidos pula o envio travado),
-no estudo (dois envios da mesma camada, ou a criação de camada nova com o mesmo nome, não calculam o mesmo número) e nos
-nós escolhidos ou lidos (arquivamento concorrente não passa). Ordem fixa: envio, estudo, nós por pk, para não haver impasse.
+no estudo (dois envios da mesma camada, ou a criação de camada nova com o mesmo nome, não calculam o mesmo número) e nos nós
+escolhidos ou lidos (arquivamento concorrente não passa). A camada esperada é lida sem trava: `FOR UPDATE` exigiria a política
+de UPDATE, que só o escopo de empresa tem; arquivamento concorrente cai no estado "camada de item arquivado" do checklist da
+spec 014. Ordem fixa: envio, estudo, camada esperada (leitura), nós por pk, para não haver impasse.
 Doc: Django 6.1, `QuerySet.select_for_update()`; PostgreSQL 18, "Explicit Locking" (linha travada até o COMMIT).
 Uma divisão por fazenda é garantida pelo índice único parcial (`camada_divisao_unica_por_fazenda`), que cobre a corrida
 entre estudos diferentes da mesma fazenda que a trava do estudo não serializa.
@@ -29,7 +31,8 @@ from catalogo import original
 from catalogo.envios import ACAO
 from catalogo.ingestao import ingerir_envio
 from catalogo.metadados import atributos_da_previa, montar_previa
-from catalogo.models import ESTADO_EM_ANALISE, AtributoVersao, Camada, EnvioCamada, Estudo, Feicao, VersaoCamada
+from catalogo.models import (ESTADO_EM_ANALISE, AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao,
+                             VersaoCamada)
 from catalogo.no_sugerido import SugestaoNo, area_somada, contornos_da_divisao, nos_da_fazenda, sugerir_no
 from comum.auditoria import auditar
 from projeto.ficha import CAMPOS, SEM_INFORMACAO
@@ -187,10 +190,35 @@ def _camada_da_publicacao(estudo, camada_id, nome):
     return camada
 
 
-def _conferir_previa(estudo, previa, completa, ocultos, sistema_confirmado):
-    """Regras da prévia contra o estudo e a entrada. Devolve os nomes de atributo do arquivo."""
-    if completa.metadados.obrigatorios['tema'] != estudo.tema.nome:
-        raise RecusaPublicacao(['tema do arquivo diferente do tema do estudo'])
+def _camada_esperada_da_publicacao(envio, estudo, camada_esperada_id, previa, camada=None):
+    """Camada esperada do envio (R8), lida depois do estudo e antes dos nós, sem trava.
+
+    O id efetivo é o informado ou, quando omitido, o `camada_esperada_id` da camada existente; nulo é "não prevista".
+    Qualquer id passa pelo mesmo caminho: confere existência, arquivamento, o tema do estudo e a geometria do arquivo;
+    divergência recusa antes de gravar. Envio vetorial nunca casa `raster`: `previa.tipo` já é a família da ingestão
+    (Point/MultiPoint -> ponto, LineString/MultiLineString -> linha, Polygon/MultiPolygon -> poligono)."""
+    if camada_esperada_id is None and camada is not None:
+        camada_esperada_id = camada.camada_esperada_id
+    if camada_esperada_id is None:
+        return None
+    # Sem trava: FOR UPDATE exigiria a política de UPDATE (só empresa); arquivamento concorrente cai em "camada de item arquivado" (checklist da spec 014).
+    esperada = CamadaEsperada.objects.filter(pk=camada_esperada_id, empresa_id=envio.empresa_id).first()
+    if esperada is None:
+        raise RecusaPublicacao(['camada esperada não encontrada'])
+    if esperada.arquivada_em is not None:
+        raise RecusaPublicacao(['camada esperada arquivada'])
+    if esperada.tema_id != estudo.tema_id:
+        raise RecusaPublicacao(['camada esperada de outro tema do estudo'])
+    if previa.tipo not in esperada.geometrias:
+        raise RecusaPublicacao([f'geometria do arquivo ({previa.tipo}) não aceita por esta camada esperada'])
+    return esperada
+
+
+def _conferir_previa(previa, completa, ocultos, sistema_confirmado):
+    """Regras da prévia contra a entrada. Devolve os nomes de atributo do arquivo.
+
+    O tema do arquivo não é mais conferido com o do estudo (spec 014, R8): o tipo vem do estudo escolhido e a camada
+    esperada, quando informada, é conferida em `_camada_esperada_da_publicacao`."""
     if previa.transformacao != 'nenhuma' and not sistema_confirmado:
         raise RecusaPublicacao([f'sistema de referência {previa.sistema} exige confirmação antes de publicar'])
     atributos = {a.nome for a in completa.atributos}
@@ -249,12 +277,15 @@ def _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos):
         auditar('no_trocado', pessoa, versao, envio.empresa_id, {'camada': camada.pk, 'versao': numero, 'quantidade': trocados})
 
 
-def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, ocultos=(), nos=(), coluna_no=None,
-                   sistema_confirmado=False, agora=None):
+def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, camada_esperada_id=None, ocultos=(), nos=(),
+                   coluna_no=None, sistema_confirmado=False, agora=None):
     """Publica o envio como versão "em análise" (R2). Qualquer recusa ou falha deixa o banco como estava (R13).
 
     `nos`: um id de nó (ou None) por feição, na ordem da prévia (sem `coluna_no`). `coluna_no`: marca a camada como divisão
     da fazenda e liga cada feição ao nó pelo nome dessa coluna; `nos`, se vier, tem de bater com o que o nome dá.
+    `camada_esperada_id`: camada do dicionário do estudo (R8); nulo = "não prevista". A camada existente escolhida para
+    nova versão mantém a sua camada esperada, conferida como as outras (existe, não arquivada, tema e geometria), ou troca
+    para o id informado, com a mesma conferência.
     `ocultos`: nomes de coluna a ocultar (R9). `sistema_confirmado`: obrigatório fora de SIRGAS 2000 (R4).
     Sugestão de nó: pelos contornos da divisão marcada da fazenda (D119); sem divisão, não há sugestão.
     `agora` (opcional) é tomado depois da trava: a espera pela trava conta para a expiração (R12).
@@ -267,11 +298,15 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, oc
         estudo = _estudo_da_fazenda(envio, estudo_id)
         previa = _ingerir_original(envio)
         completa = montar_previa(previa, metadados)
-        atributos = _conferir_previa(estudo, previa, completa, ocultos, sistema_confirmado)
+        atributos = _conferir_previa(previa, completa, ocultos, sistema_confirmado)
+        camada = _camada_da_publicacao(estudo, camada_id, completa.metadados.obrigatorios['nome'])
+        camada_esperada = _camada_esperada_da_publicacao(envio, estudo, camada_esperada_id, previa, camada)
+        if camada.camada_esperada_id != (camada_esperada.pk if camada_esperada is not None else None):
+            camada.camada_esperada = camada_esperada
+            camada.save(update_fields=['camada_esperada'])
         nos = _nos_da_publicacao(envio, previa, atributos, nos, coluna_no)
         contornos = {} if coluna_no is not None else contornos_da_divisao(envio.fazenda)
         sugeridos = _sugeridos(envio, previa.feicoes, contornos)
-        camada = _camada_da_publicacao(estudo, camada_id, completa.metadados.obrigatorios['nome'])
         _alinhar_divisao(camada, coluna_no)
         versao = _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos)
         _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos)
@@ -305,7 +340,7 @@ def _colunas_detalhe(previa):
 def ler_previa(envio):
     """Prévia de um envio já guardado (R12): relê o original com hash, ingere de novo e sugere nós. Sem valor de atributo:
     colunas (nome, tipo e quantidade preenchida), sistema, transformação, avisos, contagem, área somada (ausente sem polígono) e o
-    nó sugerido de cada feição; e nome do arquivo, nome da camada e tipo do envio (nulos em envio antigo). Envio vencido é recusado
+    nó sugerido de cada feição; e nome do arquivo e nome da camada (nulos em envio antigo). Envio vencido é recusado
     (mesma regra de `publicar_envio`: `expira_em <= agora`)."""
     if _vencido(envio):
         raise RecusaPublicacao(['envio vencido'])
@@ -326,7 +361,7 @@ def ler_previa(envio):
         'origem_sistema': previa.origem_sistema, 'transformacao': previa.transformacao,
         'avisos': list(previa.avisos), 'contagem': previa.contagem, 'colunas': list(previa.campos),
         'colunas_detalhe': _colunas_detalhe(previa), 'area_somada_m2': area_somada([f.geometria for f in previa.feicoes]),
-        'nome_original': envio.nome_original, 'nome_camada': envio.nome_camada, 'tipo_camada': envio.tipo,
+        'nome_original': envio.nome_original, 'nome_camada': envio.nome_camada,
         'nos_sugeridos': [sugestao.sub_area_id for sugestao in sugestoes],
         'nos_da_fazenda': [{'no': no, 'nome': nome} for no, nome in nomes.items()],
         'revisao': revisao,

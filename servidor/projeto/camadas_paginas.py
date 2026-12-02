@@ -18,7 +18,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET
 
 from catalogo.ingestao import LIMITES_PADRAO
-from catalogo.models import TIPOS_DA_CAMADA, Camada, EnvioCamada, Estudo
+from catalogo.models import Camada, EnvioCamada, Estudo
 from catalogo.pendencias import fazendas_que_publicam, pendencias_da_pessoa
 from permissao.pode import age_em_algum_escopo, com_permissao
 from projeto.ficha import SEM_INFORMACAO
@@ -34,7 +34,6 @@ ENVIO_MODELO = '00000000-0000-0000-0000-000000000000'
 ACEITA_NO_ENVIO = '.zip,.kml,.kmz,.geojson,.json'
 FORMATOS_DO_ENVIO = 'Shapefile em .zip (com .prj), KML, KMZ ou GeoJSON'  # telas.md §5, linha 174 (troca o texto de camadas_envio.html, linha 290)
 ETAPAS = ('Enviar arquivo', 'Conferir prévia', 'Publicar')  # telas.md §5: a etapa da tela é o índice nesta lista
-ROTULOS_DO_TIPO = {'Divisão': 'Divisão (talhões)'}  # telas.md §5, Q22
 
 
 def _fazenda_que_publica(requisicao, empresa_id, fazenda_id):
@@ -88,8 +87,6 @@ def envio(requisicao, empresa_id, fazenda_id):
             'urls': _urls(empresa_id, fazenda.pk), 'etapas': ETAPAS, 'atual': 0, 'aceita': ACEITA_NO_ENVIO,
             'formatos': FORMATOS_DO_ENVIO, 'limite_mb': limite_mb,
             'limite_bytes': LIMITES_PADRAO.tamanho_bytes, 'ajuda_zona': f'{FORMATOS_DO_ENVIO} · até {limite_mb} MB',
-            # Tipo (Q22): o valor é o de `TIPOS_DA_CAMADA` (a API recusa o resto); o rótulo do protótipo só enfeita o primeiro.
-            'opcoes_tipo': [{'valor': '', 'rotulo': 'Sem tipo'}, *({'valor': t, 'rotulo': ROTULOS_DO_TIPO.get(t, t)} for t in TIPOS_DA_CAMADA)],
         }
         return _pagina(requisicao, 'camadas_envio.html', fazenda, contexto)
 
@@ -125,9 +122,9 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
                   opcoes=[{'valor': e.pk, 'rotulo': e.nome} for e in estudos]),
             campo('camada_id', 'Camada', tipo='select',
                   opcoes=[{'valor': '', 'rotulo': 'Nova camada'}, *({'valor': str(c.publico_id), 'rotulo': c.nome} for c in camadas)]),
-            # Nome e Tipo vêm do envio (Q22): o Tipo preenche o Tema, e os dois seguem corrigíveis.
+            # O campo Tipo saiu do envio (spec 014, R7). O Tema segue corrigível e vem do estudo, quando já houver.
             campo('nome', 'Nome da camada', valor=envio.nome_camada or '', obrigatorio=True),
-            campo('tema', 'Tema', valor=envio.tipo or '', obrigatorio=True),
+            campo('tema', 'Tema', valor=envio.estudo.tema.nome if envio.estudo_id else '', obrigatorio=True),
             campo('origem', 'Origem', obrigatorio=True),
             # As colunas do arquivo entram depois, por `camadas.js`, da prévia; aqui só a opção "sem divisão".
             campo('coluna_no', 'Divisão da fazenda por coluna', tipo='select', opcoes=[{'valor': '', 'rotulo': 'Sem divisão por coluna'}]),

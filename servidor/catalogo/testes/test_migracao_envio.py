@@ -58,10 +58,12 @@ def test_check_recusa_hash_que_nao_e_sha256_em_hex_minusculo(cenario, fabrica_pe
 
 
 def test_colunas_novas_do_envio_herdam_o_grant_do_papel_app_e_a_coluna_existe():
-    # Migração 0002 (T7.0): colunas novas herdam o grant da tabela; o papel app lê e grava os três campos.
-    assert {'nome_original', 'nome_camada', 'tipo'} <= _colunas('catalogo_envio_camada')
+    # Migrações 0002 e 0005: colunas novas herdam o grant da tabela; o papel app lê e grava os campos. O antigo `tipo`
+    # saiu do envio (spec 014, R7).
+    assert {'nome_original', 'nome_camada', 'estudo_id', 'camada_esperada_id'} <= _colunas('catalogo_envio_camada')
+    assert 'tipo' not in _colunas('catalogo_envio_camada')
     with connection.cursor() as consulta:
-        for coluna in ('nome_original', 'nome_camada', 'tipo'):
+        for coluna in ('nome_original', 'nome_camada', 'estudo_id', 'camada_esperada_id'):
             consulta.execute('SELECT has_column_privilege(%s, %s, %s, %s), has_column_privilege(%s, %s, %s, %s)',
                              [APP, 'catalogo_envio_camada', coluna, 'INSERT', APP, 'catalogo_envio_camada', coluna, 'SELECT'])
             assert consulta.fetchone() == (True, True), coluna

@@ -272,6 +272,17 @@
       },
       "EntradaPublicacao": {
         "properties": {
+          "camada_esperada_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Camada Esperada Id"
+          },
           "camada_id": {
             "anyOf": [
               {
@@ -2096,17 +2107,6 @@
                       }
                     ],
                     "title": "Nome Camada"
-                  },
-                  "tipo": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ],
-                    "title": "Tipo"
                   }
                 },
                 "required": [

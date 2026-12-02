@@ -17,7 +17,7 @@ from django.test import Client
 from django.utils import timezone
 
 from catalogo.ingestao import Limites, MENSAGEM_TAMANHO
-from catalogo.models import AtributoVersao, Camada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.models import AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada
 from catalogo.testes.test_ingestao import geojson
 from identidade import cpf as modulo_cpf
 from projeto.ficha import CAMPOS, SEM_INFORMACAO
@@ -297,13 +297,55 @@ def test_kml_hostil_e_recusado_ponta_a_ponta_sem_caminho_interno(camadas, mundo)
     assert list(camadas.iterdir()) == []
 
 
-def test_publicacao_recusada_responde_422_com_a_lista_de_erros(camadas, mundo):
-    envio_id = _envio_do_operador(mundo)
-    resposta = _publicar(mundo.operador, envio_id, estudo_id=mundo.estudo.pk, nos=[mundo.g1.pk, mundo.g1.pk],
-                         metadados={'nome': 'Camada sintetica', 'tema': 'Outro', 'origem': 'x'})
+def _camada_esperada(mundo, *, geometrias=('poligono',), tema=None, arquivada=False):
+    tema = tema or mundo.tema
+    esperada = CamadaEsperada.objects.create(
+        tema=tema, empresa=tema.empresa, sigla=f'CE{uuid4().hex[:8]}', nome='Camada esperada sintética',
+        geometrias=list(geometrias), obrigatoriedade='opcional', ordem_cadastro=1, ordem_desenho=1,
+    )
+    if arquivada:
+        CamadaEsperada.objects.filter(pk=esperada.pk).update(
+            arquivada_em=timezone.now(), arquivada_por=mundo.operador, arquivamento=uuid4())
+        esperada.refresh_from_db()
+    return esperada
+
+
+def test_publicacao_com_geometria_incompativel_responde_422_sem_gravar(camadas, mundo):
+    # Ponto enviado para camada esperada só de polígono: a API recusa no mesmo caminho de `_recusado` (R8).
+    esperada = _camada_esperada(mundo, geometrias=('poligono',))
+    envio_id = _envio_do_operador(mundo)  # dois pontos
+    resposta = _publicar(mundo.operador, envio_id, estudo_id=mundo.estudo.pk, camada_esperada_id=esperada.pk,
+                         nos=[mundo.g1.pk, mundo.g1.pk])
     assert resposta.status_code == 422
-    assert resposta.json()['erros'] == ['tema do arquivo diferente do tema do estudo']
+    assert resposta.json() == {'detalhe': 'recusado', 'erros': ['geometria do arquivo (ponto) não aceita por esta camada esperada']}
     assert not VersaoCamada.objects.exists()
+    assert not Camada.objects.exists()
+
+
+def test_publicacao_com_camada_esperada_de_outro_tema_responde_422(camadas, mundo):
+    outro_tema = Tema.objects.create(empresa=mundo.x, nome='Outro tema')
+    esperada = _camada_esperada(mundo, tema=outro_tema)
+    resposta = _publicar(mundo.operador, _envio_do_operador(mundo), estudo_id=mundo.estudo.pk, camada_esperada_id=esperada.pk,
+                         nos=[mundo.g1.pk, mundo.g1.pk])
+    assert resposta.status_code == 422
+    assert resposta.json()['erros'] == ['camada esperada de outro tema do estudo']
+    assert not VersaoCamada.objects.exists()
+
+
+def test_publicacao_com_camada_esperada_arquivada_responde_422(camadas, mundo):
+    esperada = _camada_esperada(mundo, arquivada=True)
+    resposta = _publicar(mundo.operador, _envio_do_operador(mundo), estudo_id=mundo.estudo.pk, camada_esperada_id=esperada.pk,
+                         nos=[mundo.g1.pk, mundo.g1.pk])
+    assert resposta.status_code == 422
+    assert resposta.json()['erros'] == ['camada esperada arquivada']
+    assert not VersaoCamada.objects.exists()
+
+
+def test_publicacao_sem_camada_esperada_id_publica_como_nao_prevista(camadas, mundo):
+    resposta = _publicar(mundo.operador, _envio_do_operador(mundo), estudo_id=mundo.estudo.pk, nos=[mundo.g1.pk, mundo.g1.pk])
+    assert resposta.status_code == 201, resposta.content
+    versao = VersaoCamada.objects.get()
+    assert versao.camada.camada_esperada_id is None  # "não prevista" (R7)
 
 
 def test_envio_pelo_navegador_exige_o_token_csrf(camadas, mundo):
@@ -515,24 +557,23 @@ def test_envio_so_com_arquivo_segue_201_e_os_campos_novos_ficam_nulos(camadas, m
     resposta = _subir(mundo.operador, mundo.f1.pk, _pontos(), nome='antigo.geojson')
     assert resposta.status_code == 201
     envio = EnvioCamada.objects.get(publico_id=resposta.json()['envio_id'])
-    assert (envio.nome_original, envio.nome_camada, envio.tipo) == ('antigo.geojson', None, None)
+    assert (envio.nome_original, envio.nome_camada) == ('antigo.geojson', None)
+    assert (envio.estudo_id, envio.camada_esperada_id) == (None, None)
 
 
-def test_envio_com_nome_da_camada_e_tipo_grava_os_campos(camadas, mundo):
-    resposta = _subir_com_campos(mundo.operador, mundo.f1.pk, _pontos(), nome='divisao.geojson',
-                                 nome_camada='APP 2026', tipo='Infraestrutura')
+def test_envio_com_nome_da_camada_grava_o_campo(camadas, mundo):
+    resposta = _subir_com_campos(mundo.operador, mundo.f1.pk, _pontos(), nome='divisao.geojson', nome_camada='APP 2026')
     assert resposta.status_code == 201, resposta.content
     envio = EnvioCamada.objects.get(publico_id=resposta.json()['envio_id'])
-    assert (envio.nome_original, envio.nome_camada, envio.tipo) == ('divisao.geojson', 'APP 2026', 'Infraestrutura')
+    assert (envio.nome_original, envio.nome_camada) == ('divisao.geojson', 'APP 2026')
 
 
-def test_tipo_fora_da_lista_e_recusado_pela_api_sem_arquivo_nem_linha(camadas, mundo):
-    antes = EnvioCamada.objects.count()
+def test_tipo_extra_no_formulario_e_ignorado_sem_quebrar_a_api(camadas, mundo):
+    # Spec 014, R7: o campo Tipo saiu do envio; cliente antigo que ainda o mande não quebra (campo extra ignorado).
     resposta = _subir_com_campos(mundo.operador, mundo.f1.pk, _pontos(), tipo='Solo')
-    assert resposta.status_code == 422
-    assert resposta.json() == {'detalhe': 'recusado', 'erros': ['tipo inválido']}
-    assert EnvioCamada.objects.count() == antes
-    assert list(camadas.iterdir()) == []
+    assert resposta.status_code == 201, resposta.content
+    envio = EnvioCamada.objects.get(publico_id=resposta.json()['envio_id'])
+    assert (envio.estudo_id, envio.camada_esperada_id) == (None, None)
 
 
 def test_nome_hostil_no_upload_e_sanitizado_antes_de_gravar(camadas, mundo):
@@ -574,13 +615,13 @@ def _area_do_banco_wkt():
 
 def test_previa_feliz_traz_area_colunas_detalhadas_e_nomes_do_envio(camadas, mundo):
     dados = geojson([_poligono(valor=0, obs=''), _poligono(valor=5, obs='sintetico')])
-    envio = _subir_com_campos(mundo.operador, mundo.f1.pk, dados, nome_camada='APP 2026', tipo='Ambiental')
+    envio = _subir_com_campos(mundo.operador, mundo.f1.pk, dados, nome_camada='APP 2026')
     assert envio.status_code == 201, envio.content
     resposta = _ler(mundo.operador, f'envios/{envio.json()["envio_id"]}')
     assert resposta.status_code == 200
     corpo = resposta.json()
     assert corpo['colunas'] == ['valor', 'obs']  # o campo antigo segue igual
-    assert corpo['tipo'] == 'poligono'  # `tipo` da prévia é a família da geometria: não foi trocado pelo tipo da camada
+    assert corpo['tipo'] == 'poligono'  # `tipo` da prévia é a família da geometria, não o removido tipo do envio
     assert corpo['area_somada_m2'] == pytest.approx(2 * _area_do_banco_wkt(), rel=1e-9)
     assert corpo['colunas_detalhe'] == [
         {'nome': 'valor', 'tipo': 'numero', 'preenchidas': 2},  # 0 conta como preenchido
@@ -588,7 +629,7 @@ def test_previa_feliz_traz_area_colunas_detalhadas_e_nomes_do_envio(camadas, mun
     ]
     assert corpo['nome_original'] == 'camada.geojson'
     assert corpo['nome_camada'] == 'APP 2026'
-    assert corpo['tipo_camada'] == 'Ambiental'
+    assert 'tipo_camada' not in corpo  # o tipo do envio saiu (spec 014, R7)
 
 
 def test_previa_de_ponto_e_de_linha_responde_area_ausente_e_nao_zero(camadas, mundo):
@@ -620,9 +661,10 @@ def test_coluna_vazia_e_coluna_com_zero_na_previa(camadas, mundo):
 
 def test_envio_antigo_sem_os_campos_novos_responde_nulos(camadas, mundo):
     envio_id = _envio_do_operador(mundo)
-    EnvioCamada.objects.filter(publico_id=envio_id).update(nome_original=None, nome_camada=None, tipo=None)
+    EnvioCamada.objects.filter(publico_id=envio_id).update(nome_original=None, nome_camada=None)
     corpo = _ler(mundo.operador, f'envios/{envio_id}').json()
-    assert (corpo['nome_original'], corpo['nome_camada'], corpo['tipo_camada']) == (None, None, None)
+    assert (corpo['nome_original'], corpo['nome_camada']) == (None, None)
+    assert 'tipo_camada' not in corpo
 
 
 def test_acesso_negado_por_url_nao_mostra_previa_nem_area(camadas, mundo):

@@ -10,7 +10,6 @@
 {% csrf_token %}
 <div class="camadas-campos">
 {% include "componentes/campo.html" with id="campo_nome_camada" nome="nome_camada" rotulo="Nome da camada" placeholder="Ex.: APP 2026" only %}
-{% include "componentes/campo.html" with id="campo_tipo" nome="tipo" rotulo="Tipo" tipo="select" opcoes=opcoes_tipo only %}
 </div>
 <div id="zona-envio">
 {% include "componentes/envio_arquivo.html" with id="campo_arquivo" nome="arquivo" aceita=aceita ajuda=ajuda_zona only %}

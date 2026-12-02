@@ -216,42 +216,42 @@ def test_nome_original_longo_e_cortado_no_limite_do_campo(camadas, mundo):
 
 
 def test_envio_sem_os_campos_novos_fica_com_nulos(camadas, mundo):
-    # Envio antigo (ou chamada sem os campos): a linha existe e os três campos ficam NULL.
+    # Envio antigo (ou chamada sem os campos): a linha existe, os dois nomes ficam NULL e o contexto do estudo também.
     envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido())
     envio.refresh_from_db()
-    assert (envio.nome_original, envio.nome_camada, envio.tipo) == (None, None, None)
+    assert (envio.nome_original, envio.nome_camada) == (None, None)
+    assert (envio.estudo_id, envio.camada_esperada_id) == (None, None)
 
 
-def test_envio_com_os_campos_novos_grava_os_tres(camadas, mundo):
+def test_envio_com_os_campos_novos_grava_nome_e_nome_da_camada(camadas, mundo):
     envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), nome_original='divisao.geojson',
-                               nome_camada='APP 2026', tipo='Divisão')
+                               nome_camada='APP 2026')
     envio.refresh_from_db()
-    assert (envio.nome_original, envio.nome_camada, envio.tipo) == ('divisao.geojson', 'APP 2026', 'Divisão')
-    assert EnvioCamada.objects.get(pk=envio.pk).tipo == 'Divisão'  # lido de volta do banco, não do objeto em memória
+    assert (envio.nome_original, envio.nome_camada) == ('divisao.geojson', 'APP 2026')
+    assert EnvioCamada.objects.get(pk=envio.pk).nome_camada == 'APP 2026'  # lido de volta do banco, não do objeto em memória
 
 
-@pytest.mark.parametrize('tipo', ['Divisão', 'Ambiental', 'Infraestrutura'])
-def test_cada_tipo_permitido_e_aceito(camadas, mundo, tipo):
-    envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), tipo=tipo)
-    envio.refresh_from_db()
-    assert envio.tipo == tipo
+def test_tipo_do_envio_foi_removido_do_modelo():
+    # Spec 014, R7: o campo `tipo` saiu do envio; o tipo vem do estudo escolhido na publicação.
+    assert 'tipo' not in {campo.name for campo in EnvioCamada._meta.get_fields()}
 
 
-@pytest.mark.parametrize('tipo', ['divisão', 'DIVISÃO', 'Solo', 'Divisão ', ['Divisão'], 0])
-def test_tipo_fora_da_lista_e_recusado_sem_arquivo_nem_linha(camadas, mundo, tipo):
+def test_criar_envio_nao_aceita_mais_o_parametro_tipo(camadas, mundo):
     antes = EnvioCamada.objects.count()
     dados = _envio_valido()
-    with pytest.raises(RecusaIngestao) as excinfo:
-        envios.criar_envio(mundo.operador, mundo.f1, dados, tipo=tipo)
-    assert excinfo.value.erros == ['tipo inválido']
+    with pytest.raises(TypeError):
+        # Chamada no molde antigo, montada por dicionário: o pyright não a trata como assinatura válida, e o `TypeError`
+        # confirma que o parâmetro saiu de vez (spec 014, R7).
+        envios.criar_envio(mundo.operador, mundo.f1, dados, **{'tipo': 'Divisão'})
     assert _arquivos(camadas) == []
     assert EnvioCamada.objects.count() == antes
 
 
-def test_tipo_em_branco_vira_nulo(camadas, mundo):
-    envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), tipo='   ')
+def test_envio_nasce_sem_estudo_e_sem_camada_esperada(camadas, mundo):
+    # Envio solto (R7): sem contexto, os dois campos ficam nulos; "não prevista" é a camada publicada sem camada esperada.
+    envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido())
     envio.refresh_from_db()
-    assert envio.tipo is None
+    assert (envio.estudo_id, envio.camada_esperada_id) == (None, None)
 
 
 @pytest.mark.parametrize(('bruto', 'esperado'), [('APP 2026', 'APP 2026'), ('   ', None), ('', None), (None, None)])
@@ -275,5 +275,5 @@ def test_sem_permissao_nao_valida_nem_grava_os_campos_novos(camadas, mundo):
     # Permissão vem antes da validação: quem não pode enviar recebe PermissionDenied, não a recusa do campo.
     dados = _envio_valido()
     with pytest.raises(PermissionDenied):
-        envios.criar_envio(mundo.sem_permissao, mundo.f1, dados, tipo='tipo errado')
+        envios.criar_envio(mundo.sem_permissao, mundo.f1, dados, nome_camada='x' * 201)
     assert _arquivos(camadas) == []

@@ -16,7 +16,7 @@ from django.db import connections, transaction
 from django.utils import timezone
 
 from catalogo import envios, original, publicacao
-from catalogo.models import AtributoVersao, Camada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada)
 from catalogo.no_sugerido import contornos_da_divisao
 from catalogo.publicacao import EnvioNaoEncontrado, RecusaPublicacao, ler_previa, publicar_envio
 from catalogo.testes.test_ingestao import geojson, ponto_geojson
@@ -106,6 +106,20 @@ def _papel_app():
 def _arquivar(no, mundo):
     """Arquiva o nó com as três colunas juntas, como a CHECK `sub_area_arquivamento_coerente` exige."""
     SubArea.objects.filter(pk=no.pk).update(arquivada_em=timezone.now(), arquivada_por=mundo.sem_permissao, arquivamento=uuid.uuid4())
+
+
+def _esperada(mundo, *, geometrias=('poligono',), tema=None, arquivada=False):
+    """Camada esperada sintética do dicionário do estudo (spec 014, R2), com sigla única."""
+    tema = tema or mundo.tema
+    esperada = CamadaEsperada.objects.create(
+        tema=tema, empresa=tema.empresa, sigla=f'CE{uuid.uuid4().hex[:8]}', nome='Camada esperada sintética',
+        geometrias=list(geometrias), obrigatoriedade='opcional', ordem_cadastro=1, ordem_desenho=1,
+    )
+    if arquivada:
+        CamadaEsperada.objects.filter(pk=esperada.pk).update(
+            arquivada_em=timezone.now(), arquivada_por=mundo.sem_permissao, arquivamento=uuid.uuid4())
+        esperada.refresh_from_db()
+    return esperada
 
 
 def _contagem():
@@ -287,14 +301,96 @@ def test_quantidade_de_nos_diferente_das_feicoes_recusa(camadas, mundo):
         _publicar(mundo, envio, nos=[mundo.g1.pk])
 
 
-def test_tema_do_arquivo_diferente_do_estudo_recusa(camadas, mundo):
+def test_tema_do_arquivo_nao_precisa_bater_com_o_estudo(camadas, mundo):
+    # Spec 014, R8: o tema do arquivo deixa de ser conferido; o tipo vem do estudo escolhido e a camada esperada,
+    # quando informada, é conferida contra o tema dele.
+    envio = _criar(mundo)
+    versao = publicar_envio(mundo.operador, envio.pk, estudo_id=mundo.estudo.pk, nos=[mundo.g1.pk, mundo.g1.pk],
+                            metadados={**METADADOS, 'tema': 'Outro'}, sistema_confirmado=True)
+    assert versao.camada.camada_esperada_id is None
+
+
+def test_ponto_em_camada_esperada_so_de_poligono_recusa_sem_gravar(camadas, mundo):
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    envio = _criar(mundo)  # pontos, criado antes da contagem: a recusa não deixa versão nem camada
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio, camada_esperada_id=esperada.pk)
+    assert excinfo.value.erros == ['geometria do arquivo (ponto) não aceita por esta camada esperada']
+    assert _contagem() == antes  # sem versão nem camada parcial
+
+
+def test_camada_esperada_de_outro_tema_recusa(camadas, mundo):
+    outro_tema = Tema.objects.create(empresa=mundo.x, nome='Outro tema')
+    esperada = _esperada(mundo, tema=outro_tema)
     envio = _criar(mundo)
     antes = _contagem()
     with pytest.raises(RecusaPublicacao) as excinfo:
-        publicar_envio(mundo.operador, envio.pk, estudo_id=mundo.estudo.pk, nos=[mundo.g1.pk, mundo.g1.pk],
-                       metadados={**METADADOS, 'tema': 'Outro'}, sistema_confirmado=True)
-    assert excinfo.value.erros == ['tema do arquivo diferente do tema do estudo']
+        _publicar(mundo, envio, camada_esperada_id=esperada.pk)
+    assert excinfo.value.erros == ['camada esperada de outro tema do estudo']
     assert _contagem() == antes
+
+
+def test_camada_esperada_arquivada_recusa(camadas, mundo):
+    esperada = _esperada(mundo, arquivada=True)
+    envio = _criar(mundo)
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio, camada_esperada_id=esperada.pk)
+    assert excinfo.value.erros == ['camada esperada arquivada']
+    assert _contagem() == antes
+
+
+def test_sem_camada_esperada_publica_como_nao_prevista(camadas, mundo):
+    versao = _publicar(mundo, _criar(mundo))
+    assert versao.camada.camada_esperada_id is None  # "não prevista" (R7)
+
+
+def test_camada_esperada_compativel_grava_o_vinculo_na_camada(camadas, mundo):
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    versao = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=esperada.pk)
+    assert versao.camada.camada_esperada_id == esperada.pk
+    assert Camada.objects.get(pk=versao.camada_id).camada_esperada_id == esperada.pk
+
+
+def test_nova_versao_mantem_a_camada_esperada_da_camada_existente(camadas, mundo):
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=esperada.pk)
+    segunda = _publicar(mundo, _criar(mundo, _poligonos()), camada_id=primeira.camada_id)
+    assert segunda.camada.camada_esperada_id == esperada.pk
+
+
+def test_nova_versao_de_pontos_recusa_camada_esperada_so_de_poligono_mesmo_sem_id(camadas, mundo):
+    # Regressão: com o id omitido, a camada existente mantém a sua camada esperada, mas conferida como as demais.
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=esperada.pk)
+    envio = _criar(mundo)  # pontos
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio, camada_id=primeira.camada_id)
+    assert excinfo.value.erros == ['geometria do arquivo (ponto) não aceita por esta camada esperada']
+    assert _contagem() == antes  # sem versão nem camada parcial
+
+
+def test_nova_versao_recusa_camada_esperada_arquivada_mesmo_sem_id(camadas, mundo):
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=esperada.pk)
+    CamadaEsperada.objects.filter(pk=esperada.pk).update(
+        arquivada_em=timezone.now(), arquivada_por=mundo.sem_permissao, arquivamento=uuid.uuid4())
+    envio = _criar(mundo, _poligonos())
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio, camada_id=primeira.camada_id)
+    assert excinfo.value.erros == ['camada esperada arquivada']
+    assert _contagem() == antes  # sem versão nem camada parcial
+
+
+def test_nova_versao_troca_a_camada_esperada_quando_vem_outra_compativel(camadas, mundo):
+    primeira_esperada = _esperada(mundo, geometrias=('poligono',))
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=primeira_esperada.pk)
+    nova_esperada = _esperada(mundo, geometrias=('poligono',))
+    segunda = _publicar(mundo, _criar(mundo, _poligonos()), camada_id=primeira.camada_id, camada_esperada_id=nova_esperada.pk)
+    assert segunda.camada.camada_esperada_id == nova_esperada.pk
 
 
 def test_atributo_a_ocultar_inexistente_recusa(camadas, mundo):
@@ -368,6 +464,31 @@ def test_escopo_so_de_outra_fazenda_nao_publica_pelo_papel_app(camadas, mundo, f
     with _papel_app(), pytest.raises(EnvioNaoEncontrado):
         _publicar(mundo, envio, pessoa=so_f2)
     assert _contagem() == antes
+
+
+def test_escopo_so_de_fazenda_publica_com_camada_esperada_pelo_papel_app(camadas, mundo, fabrica_pessoa, conceder_direto):
+    # Regressão: o `SELECT FOR UPDATE` na camada esperada aplicava também a política de UPDATE, que é só de empresa;
+    # quem publica só na fazenda recebia None e a publicação era recusada como "camada esperada não encontrada".
+    so_f1 = fabrica_pessoa('Publicadora so de F1')
+    conceder_direto(so_f1, mundo.cargos['administrador'], mundo.f1)
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    envio = _criar(mundo, _poligonos(), pessoa=so_f1)
+    with _papel_app():
+        versao = _publicar(mundo, envio, pessoa=so_f1, camada_esperada_id=esperada.pk)
+    assert versao.camada.camada_esperada_id == esperada.pk
+    assert Camada.objects.get(pk=versao.camada_id).camada_esperada_id == esperada.pk
+
+
+def test_nova_versao_so_de_fazenda_mantem_camada_esperada_sem_id_pelo_papel_app(camadas, mundo, fabrica_pessoa, conceder_direto):
+    # Mesmo caminho com o id omitido: a camada existente traz a camada esperada, lida sem trava, e o vínculo continua.
+    so_f1 = fabrica_pessoa('Publicadora so de F1')
+    conceder_direto(so_f1, mundo.cargos['administrador'], mundo.f1)
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=esperada.pk)
+    envio = _criar(mundo, _poligonos(), pessoa=so_f1)
+    with _papel_app():
+        segunda = _publicar(mundo, envio, pessoa=so_f1, camada_id=primeira.camada_id)
+    assert segunda.camada.camada_esperada_id == esperada.pk
 
 
 # --- duas publicações simultâneas (transações reais, R13) ------------------------------------------------------------

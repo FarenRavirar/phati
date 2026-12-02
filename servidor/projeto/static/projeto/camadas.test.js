@@ -71,28 +71,28 @@ test('resumo mostra ausente como "Sem dados" e zero como zero (R10: ausente nunc
   assert.equal(linhas.Formato, 'Shapefile');
 });
 
-test('resumo de envio antigo mostra "Sem informação" no arquivo, nome e tipo, e "Sem dados" na área ausente', () => {
+test('resumo de envio antigo mostra "Sem informação" no arquivo e no nome, e "Sem dados" na área ausente', () => {
   const linhas = Object.fromEntries(linhasDoResumo({
-    nome_original: null, nome_camada: null, tipo_camada: null, area_somada_m2: null, contagem: 3, tipo: 'Polygon',
+    nome_original: null, nome_camada: null, area_somada_m2: null, contagem: 3, tipo: 'Polygon',
     sistema: null, transformacao: null, nos_sugeridos: [], nos_da_fazenda: [],
   }));
   assert.equal(linhas.Arquivo, 'Sem informação');
   assert.equal(linhas['Nome da camada'], 'Sem informação');
-  assert.equal(linhas.Tipo, 'Sem informação');
+  assert.equal(linhas.Tipo, undefined); // o tipo do envio saiu (spec 014, R7)
   assert.equal(linhas['Área somada'], 'Sem dados');
   assert.equal(linhas.Feições, '3 · Polygon');
   assert.equal(linhas.Transformação, 'Sem dados');
   assert.equal(linhas['Nós atingidos'], 'Nenhum nó');
 });
 
-test('resumo com dado mostra o arquivo, o nome, o tipo e a área somada como vieram', () => {
+test('resumo com dado mostra o arquivo, o nome e a área somada como vieram', () => {
   const linhas = Object.fromEntries(linhasDoResumo({
-    nome_original: 'camada.zip', nome_camada: 'APP 2026', tipo_camada: 'Ambiental', area_somada_m2: 1234.5, contagem: 2,
+    nome_original: 'camada.zip', nome_camada: 'APP 2026', area_somada_m2: 1234.5, contagem: 2,
     tipo: null, sistema: 'SIRGAS 2000', nos_sugeridos: [], nos_da_fazenda: [],
   }));
   assert.equal(linhas.Arquivo, 'camada.zip');
   assert.equal(linhas['Nome da camada'], 'APP 2026');
-  assert.equal(linhas.Tipo, 'Ambiental');
+  assert.equal(linhas.Tipo, undefined);
   assert.equal(linhas['Área somada'], '0,12 ha'); // 1234,5 m² em hectares
   assert.equal(linhas.Feições, '2');
   assert.equal(linhas.Referência, 'SIRGAS 2000');
@@ -398,7 +398,7 @@ function cenarioDeEnvio() {
   const textoAviso = { textContent: '' };
   const elementos = {
     'zona-envio': criar(), 'arquivo-nome': criar(), 'arquivo-escolhido': criar({ hidden: true }), enviar: criar({ disabled: true }),
-    campo_arquivo: criar({ files: [] }), 'remover-arquivo': criar(), 'campo_nome_camada': criar(), campo_tipo: criar(),
+    campo_arquivo: criar({ files: [] }), 'remover-arquivo': criar(), 'campo_nome_camada': criar(),
     'aviso-envio': criar({ hidden: true, querySelector: () => textoAviso }),
     'formulario-envio': criar({ querySelector: () => ({ value: 'token' }) }),
   };
