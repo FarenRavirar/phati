@@ -48,7 +48,7 @@ def _lugar_do_alvo(alvo):
         return alvo.pk, None
     if tipo == 'SubArea':
         return alvo.fazenda_id, alvo.pk
-    if tipo in ('Concessao', 'Convite', 'VersaoCamada'):
+    if tipo in ('Concessao', 'Convite', 'VersaoCamada', 'Estudo'):
         return alvo.fazenda_id, getattr(alvo, 'sub_area_id', None)
     return None, None
 

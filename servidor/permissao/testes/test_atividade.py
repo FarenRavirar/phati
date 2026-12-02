@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from django.utils import timezone
 
+from catalogo.models import Estudo, Tema
 from comum.auditoria import ACOES, auditar
 from comum.models import EventoAuditoria
 from territorio.models import Fazenda
@@ -132,6 +133,19 @@ def test_proprio_evento_fora_do_lugar_do_leitor_nao_aparece(cenario, fabrica_pes
     ids = _ids(curador_g1, cenario.x)
     assert de_sub_area in ids
     assert de_fazenda not in ids
+
+
+def test_evento_de_estudo_aparece_para_quem_ve_atividade_so_na_fazenda(cenario, fabrica_pessoa, conceder_direto):
+    # O lugar do evento de estudo vem da fazenda do estudo (`_lugar_do_alvo`); sem ele a atividade de quem só tem
+    # `ver_atividade` na fazenda não mostraria o estudo.
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.f1, 'Técnico F1')
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    tipo = Tema.objects.create(empresa=cenario.x, nome='Uso do Solo')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tipo, nome='Estudo sintético')
+    criado = auditar('estudo_criado', tecnico, estudo, cenario.x.pk, {
+        'estudo_id': estudo.pk, 'fazenda_id': cenario.f1.pk, 'tema_id': tipo.pk, 'nome': estudo.nome,
+    }).pk
+    assert criado in _ids(curador, cenario.x)
 
 
 def test_curador_de_outra_empresa_nao_ve_nada_daqui(cenario, fabrica_pessoa, conceder_direto, eventos):

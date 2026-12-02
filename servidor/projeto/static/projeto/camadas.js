@@ -64,7 +64,7 @@ function camadasPorEstudo(secao) {
 function preencherCamadasEsperadas(documento, porEstudo, estudoId, selecionada) {
   const seletor = documento.getElementById('campo_camada_esperada');
   if (!seletor) return;
-  const dados = (porEstudo || {})[String(estudoId)] || {};
+  const dados = porEstudo?.[String(estudoId)] || {};
   const opcoes = [{ valor: '', rotulo: 'Não prevista' }, ...(dados.camadas || [])];
   seletor.replaceChildren(...opcoes.map(({ valor, rotulo }) => {
     const opcao = documento.createElement('option');
@@ -80,7 +80,7 @@ function preencherCamadasEsperadas(documento, porEstudo, estudoId, selecionada) 
 function preencherTemaDoEstudo(documento, porEstudo, estudoId) {
   const seletor = documento.getElementById('campo_tema');
   if (!seletor) return;
-  const dados = (porEstudo || {})[String(estudoId)] || {};
+  const dados = porEstudo?.[String(estudoId)] || {};
   seletor.value = dados.tema || '';
 }
 

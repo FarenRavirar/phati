@@ -12,14 +12,19 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
+from catalogo.alcance import camadas_visiveis
 from catalogo.models import GEOMETRIAS, OBRIGATORIEDADES, Camada, CamadaEsperada, Estudo, Tema
 from comum.auditoria import auditar
-from permissao.pode import pode
-from territorio.models import Empresa
+from permissao.pode import com_permissao, pode
+from territorio.models import Empresa, Fazenda
+
+ROTULO_NOME = 'um nome'
+MENSAGEM_TIPO_ARQUIVADO = 'Tipo de estudo arquivado: restaure o tipo antes de alterá-lo.'
 
 TAMANHO_NOME = 200
 TAMANHO_SIGLA = 30
 TAMANHO_DESCRICAO = 2000
+MAXIMO_ORDEM = 2_147_483_647  # limite do PositiveIntegerField do PostgreSQL
 
 # Estado do checklist (R6), o rótulo e o tom do Selo. `faltando` só existe nesta tela.
 ROTULOS_DO_ESTADO = {
@@ -75,7 +80,7 @@ def _ordem(valor, rotulo, codigo):
         numero = int(str(valor).strip())
     except (TypeError, ValueError):
         raise ValidationError(f'Informe {rotulo} como número inteiro positivo.', code=codigo) from None
-    if numero < 1:
+    if not 1 <= numero <= MAXIMO_ORDEM:
         raise ValidationError(f'Informe {rotulo} como número inteiro positivo.', code=codigo)
     return numero
 
@@ -106,13 +111,23 @@ def _empresa_de(objeto):
     return Empresa(pk=objeto.empresa_id)
 
 
+def _fazenda_de(objeto):
+    return Fazenda(pk=objeto.fazenda_id, empresa_id=objeto.empresa_id)
+
+
+def _conferir_tipo_ativo(tipo):
+    """Recusa mexer no dicionário de um tipo arquivado. Quem chama relê o tipo do banco antes."""
+    if tipo.arquivada_em is not None:
+        raise ValidationError(MENSAGEM_TIPO_ARQUIVADO, code='tema_arquivado')
+
+
 # --- tipo de estudo (Tema) ---
 
 
 def criar_tipo_estudo(pessoa, empresa, nome, descricao=''):
-    nome = _texto(nome, 'um nome', TAMANHO_NOME, 'nome_invalido')
+    nome = _texto(nome, ROTULO_NOME, TAMANHO_NOME, 'nome_invalido')
     descricao = _descricao(descricao)
-    with transaction.atomic():
+    with com_permissao(pessoa, 'gerenciar_tipo_estudo'):
         if not pode(pessoa, 'gerenciar_tipo_estudo', empresa):
             raise PermissionDenied
         if Tema.objects.filter(empresa_id=empresa.pk, arquivada_em__isnull=True, nome__iexact=nome).exists():
@@ -127,12 +142,13 @@ def criar_tipo_estudo(pessoa, empresa, nome, descricao=''):
 
 
 def alterar_tipo_estudo(pessoa, tipo, nome, descricao=''):
-    nome = _texto(nome, 'um nome', TAMANHO_NOME, 'nome_invalido')
+    nome = _texto(nome, ROTULO_NOME, TAMANHO_NOME, 'nome_invalido')
     descricao = _descricao(descricao)
-    with transaction.atomic():
-        tipo.refresh_from_db()
+    with com_permissao(pessoa, 'gerenciar_tipo_estudo'):
         if not pode(pessoa, 'gerenciar_tipo_estudo', _empresa_de(tipo)):
             raise PermissionDenied
+        tipo.refresh_from_db()
+        _conferir_tipo_ativo(tipo)
         if Tema.objects.filter(empresa_id=tipo.empresa_id, arquivada_em__isnull=True, nome__iexact=nome).exclude(pk=tipo.pk).exists():
             raise ValidationError(_RESTRICOES['catalogo_tema_nome_ativo_unico'][1], code='nome_duplicado')
         antigo = tipo.nome
@@ -149,25 +165,25 @@ def alterar_tipo_estudo(pessoa, tipo, nome, descricao=''):
 
 
 def arquivar_tipo_estudo(pessoa, tipo):
-    with transaction.atomic():
-        tipo.refresh_from_db()
+    with com_permissao(pessoa, 'gerenciar_tipo_estudo'):
         if not pode(pessoa, 'gerenciar_tipo_estudo', _empresa_de(tipo)):
             raise PermissionDenied
+        tipo.refresh_from_db()
         if tipo.arquivada_em is not None:
             raise ValidationError('O tipo de estudo já está arquivado.', code='nao_arquivado')
         ato = uuid.uuid4()
         Tema.objects.filter(pk=tipo.pk).update(arquivada_em=timezone.now(), arquivada_por=pessoa, arquivamento=ato)
         auditar('tipo_estudo_arquivado', pessoa, tipo, tipo.empresa_id,
                 {'tema_id': tipo.pk, 'nome': tipo.nome, 'arquivamento': str(ato)})
-    tipo.refresh_from_db()
+        tipo.refresh_from_db()
     return tipo
 
 
 def desarquivar_tipo_estudo(pessoa, tipo):
-    with transaction.atomic():
-        tipo.refresh_from_db()
+    with com_permissao(pessoa, 'gerenciar_tipo_estudo'):
         if not pode(pessoa, 'gerenciar_tipo_estudo', _empresa_de(tipo)):
             raise PermissionDenied
+        tipo.refresh_from_db()
         if tipo.arquivada_em is None:
             raise ValidationError('O tipo de estudo não está arquivado.', code='nao_arquivado')
         if Tema.objects.filter(empresa_id=tipo.empresa_id, arquivada_em__isnull=True, nome__iexact=tipo.nome).exclude(pk=tipo.pk).exists():
@@ -178,7 +194,7 @@ def desarquivar_tipo_estudo(pessoa, tipo):
         except IntegrityError as erro:
             _traduzir(erro)
         auditar('tipo_estudo_desarquivado', pessoa, tipo, tipo.empresa_id, {'tema_id': tipo.pk, 'nome': tipo.nome})
-    tipo.refresh_from_db()
+        tipo.refresh_from_db()
     return tipo
 
 
@@ -187,15 +203,17 @@ def desarquivar_tipo_estudo(pessoa, tipo):
 
 def criar_camada_esperada(pessoa, tipo, sigla, nome, geometrias, obrigatoriedade, ordem_cadastro, ordem_desenho, descricao=''):
     sigla = _texto(sigla, 'uma sigla', TAMANHO_SIGLA, 'sigla_invalida')
-    nome = _texto(nome, 'um nome', TAMANHO_NOME, 'nome_invalido')
+    nome = _texto(nome, ROTULO_NOME, TAMANHO_NOME, 'nome_invalido')
     descricao = _descricao(descricao)
     geometrias = _geometrias(geometrias)
     obrigatoriedade = _obrigatoriedade(obrigatoriedade)
     ordem_cadastro = _ordem(ordem_cadastro, 'a ordem de cadastro', 'ordem_cadastro_invalida')
     ordem_desenho = _ordem(ordem_desenho, 'a ordem de desenho', 'ordem_desenho_invalida')
-    with transaction.atomic():
+    with com_permissao(pessoa, 'gerenciar_tipo_estudo'):
         if not pode(pessoa, 'gerenciar_tipo_estudo', _empresa_de(tipo)):
             raise PermissionDenied
+        tipo.refresh_from_db()
+        _conferir_tipo_ativo(tipo)
         if CamadaEsperada.objects.filter(tema_id=tipo.pk, arquivada_em__isnull=True, sigla__iexact=sigla).exists():
             raise ValidationError(_RESTRICOES['camada_esperada_sigla_ativa_unica'][1], code='sigla_duplicada')
         try:
@@ -214,16 +232,17 @@ def criar_camada_esperada(pessoa, tipo, sigla, nome, geometrias, obrigatoriedade
 
 def alterar_camada_esperada(pessoa, esperada, sigla, nome, geometrias, obrigatoriedade, ordem_cadastro, ordem_desenho, descricao=''):
     sigla = _texto(sigla, 'uma sigla', TAMANHO_SIGLA, 'sigla_invalida')
-    nome = _texto(nome, 'um nome', TAMANHO_NOME, 'nome_invalido')
+    nome = _texto(nome, ROTULO_NOME, TAMANHO_NOME, 'nome_invalido')
     descricao = _descricao(descricao)
     geometrias = _geometrias(geometrias)
     obrigatoriedade = _obrigatoriedade(obrigatoriedade)
     ordem_cadastro = _ordem(ordem_cadastro, 'a ordem de cadastro', 'ordem_cadastro_invalida')
     ordem_desenho = _ordem(ordem_desenho, 'a ordem de desenho', 'ordem_desenho_invalida')
-    with transaction.atomic():
-        esperada.refresh_from_db()
+    with com_permissao(pessoa, 'gerenciar_tipo_estudo'):
         if not pode(pessoa, 'gerenciar_tipo_estudo', _empresa_de(esperada)):
             raise PermissionDenied
+        esperada.refresh_from_db()
+        _conferir_tipo_ativo(esperada.tema)
         if CamadaEsperada.objects.filter(tema_id=esperada.tema_id, arquivada_em__isnull=True, sigla__iexact=sigla).exclude(pk=esperada.pk).exists():
             raise ValidationError(_RESTRICOES['camada_esperada_sigla_ativa_unica'][1], code='sigla_duplicada')
         esperada.sigla, esperada.nome, esperada.descricao = sigla, nome, descricao
@@ -240,10 +259,10 @@ def alterar_camada_esperada(pessoa, esperada, sigla, nome, geometrias, obrigator
 
 
 def arquivar_camada_esperada(pessoa, esperada):
-    with transaction.atomic():
-        esperada.refresh_from_db()
+    with com_permissao(pessoa, 'gerenciar_tipo_estudo'):
         if not pode(pessoa, 'gerenciar_tipo_estudo', _empresa_de(esperada)):
             raise PermissionDenied
+        esperada.refresh_from_db()
         if esperada.arquivada_em is not None:
             raise ValidationError('A camada esperada já está arquivada.', code='nao_arquivado')
         ato = uuid.uuid4()
@@ -251,15 +270,15 @@ def arquivar_camada_esperada(pessoa, esperada):
         auditar('camada_esperada_arquivada', pessoa, esperada, esperada.empresa_id,
                 {'camada_esperada_id': esperada.pk, 'tema_id': esperada.tema_id, 'sigla': esperada.sigla, 'nome': esperada.nome,
                  'arquivamento': str(ato)})
-    esperada.refresh_from_db()
+        esperada.refresh_from_db()
     return esperada
 
 
 def desarquivar_camada_esperada(pessoa, esperada):
-    with transaction.atomic():
-        esperada.refresh_from_db()
+    with com_permissao(pessoa, 'gerenciar_tipo_estudo'):
         if not pode(pessoa, 'gerenciar_tipo_estudo', _empresa_de(esperada)):
             raise PermissionDenied
+        esperada.refresh_from_db()
         if esperada.arquivada_em is None:
             raise ValidationError('A camada esperada não está arquivada.', code='nao_arquivado')
         if CamadaEsperada.objects.filter(tema_id=esperada.tema_id, arquivada_em__isnull=True, sigla__iexact=esperada.sigla).exclude(pk=esperada.pk).exists():
@@ -271,7 +290,7 @@ def desarquivar_camada_esperada(pessoa, esperada):
             _traduzir(erro)
         auditar('camada_esperada_desarquivada', pessoa, esperada, esperada.empresa_id,
                 {'camada_esperada_id': esperada.pk, 'tema_id': esperada.tema_id, 'sigla': esperada.sigla, 'nome': esperada.nome})
-    esperada.refresh_from_db()
+        esperada.refresh_from_db()
     return esperada
 
 
@@ -279,10 +298,13 @@ def desarquivar_camada_esperada(pessoa, esperada):
 
 
 def criar_estudo(pessoa, fazenda, tipo, nome):
-    nome = _texto(nome, 'um nome', TAMANHO_NOME, 'nome_invalido')
-    with transaction.atomic():
+    nome = _texto(nome, ROTULO_NOME, TAMANHO_NOME, 'nome_invalido')
+    with com_permissao(pessoa, 'criar_estudo'):
         if not pode(pessoa, 'criar_estudo', fazenda):
             raise PermissionDenied
+        # Relê sem trava: `FOR UPDATE` exigiria a política de UPDATE do tema, que é de escopo empresa; quem cria estudo
+        # pode ter concessão só na fazenda (mesmo motivo registrado no plan.md §Publicação para a camada esperada).
+        tipo.refresh_from_db()
         if tipo.arquivada_em is not None:
             raise ValidationError('Tipo de estudo arquivado: escolha um tipo ativo.', code='tema_arquivado')
         if tipo.empresa_id != fazenda.empresa_id:
@@ -300,25 +322,25 @@ def criar_estudo(pessoa, fazenda, tipo, nome):
 
 
 def arquivar_estudo(pessoa, estudo):
-    with transaction.atomic():
-        estudo.refresh_from_db()
-        if not pode(pessoa, 'criar_estudo', estudo.fazenda):
+    with com_permissao(pessoa, 'criar_estudo'):
+        if not pode(pessoa, 'criar_estudo', _fazenda_de(estudo)):
             raise PermissionDenied
+        estudo.refresh_from_db()
         if estudo.arquivada_em is not None:
             raise ValidationError('O estudo já está arquivado.', code='nao_arquivado')
         ato = uuid.uuid4()
         Estudo.objects.filter(pk=estudo.pk).update(arquivada_em=timezone.now(), arquivada_por=pessoa, arquivamento=ato)
         auditar('estudo_arquivado', pessoa, estudo, estudo.empresa_id,
                 {'estudo_id': estudo.pk, 'fazenda_id': estudo.fazenda_id, 'nome': estudo.nome, 'arquivamento': str(ato)})
-    estudo.refresh_from_db()
+        estudo.refresh_from_db()
     return estudo
 
 
 def desarquivar_estudo(pessoa, estudo):
-    with transaction.atomic():
-        estudo.refresh_from_db()
-        if not pode(pessoa, 'criar_estudo', estudo.fazenda):
+    with com_permissao(pessoa, 'criar_estudo'):
+        if not pode(pessoa, 'criar_estudo', _fazenda_de(estudo)):
             raise PermissionDenied
+        estudo.refresh_from_db()
         if estudo.arquivada_em is None:
             raise ValidationError('O estudo não está arquivado.', code='nao_arquivado')
         if Estudo.objects.filter(fazenda_id=estudo.fazenda_id, arquivada_em__isnull=True, nome__iexact=estudo.nome).exclude(pk=estudo.pk).exists():
@@ -330,7 +352,7 @@ def desarquivar_estudo(pessoa, estudo):
             _traduzir(erro)
         auditar('estudo_desarquivado', pessoa, estudo, estudo.empresa_id,
                 {'estudo_id': estudo.pk, 'fazenda_id': estudo.fazenda_id, 'nome': estudo.nome})
-    estudo.refresh_from_db()
+        estudo.refresh_from_db()
     return estudo
 
 
@@ -355,15 +377,16 @@ def _linha(esperada, estado, camada):
     }
 
 
-def checklist_do_estudo(estudo):
+def checklist_do_estudo(pessoa, estudo):
     """Checklist da janela do estudo (R6): camadas esperadas do tipo na ordem de cadastro, depois as não previstas.
 
     Camada esperada ativa com camada = "publicada"; obrigatória sem camada = "faltando"; opcional e quando aplicável sem
     camada = o próprio rótulo; camada esperada arquivada com camada publicada = "Item arquivado". Camada do estudo sem
-    camada esperada = "Não prevista". Função única: a tela e o teste leem daqui.
+    camada esperada = "Não prevista". Só entram as camadas que a pessoa alcança (`catalogo.alcance`): a de outra sub-área
+    não existe para ela. Função única: a tela e o teste leem daqui.
     """
     esperadas = list(CamadaEsperada.objects.filter(tema_id=estudo.tema_id).order_by('ordem_cadastro', 'pk'))
-    camadas = list(Camada.objects.filter(estudo_id=estudo.pk).order_by('nome', 'pk'))
+    camadas = list(camadas_visiveis(pessoa, _fazenda_de(estudo)).filter(estudo_id=estudo.pk).order_by('nome', 'pk'))
     por_esperada = {}
     nao_previstas = []
     for camada in camadas:
@@ -387,15 +410,15 @@ def checklist_do_estudo(estudo):
     return linhas
 
 
-def resumo_do_estudo(estudo):
-    """(publicadas, esperadas) da linha da aba Estudos: esperadas ativas do tipo e quantas delas já têm camada."""
-    linhas = checklist_do_estudo(estudo)
+def resumo_do_estudo(pessoa, estudo):
+    """(publicadas, esperadas) da linha da aba Estudos: esperadas ativas do tipo e quantas delas já têm camada no alcance."""
+    linhas = checklist_do_estudo(pessoa, estudo)
     publicadas = sum(1 for linha in linhas if linha['estado'] == 'publicada')
     esperadas = sum(1 for linha in linhas if linha['estado'] in ('publicada', 'faltando', 'opcional', 'quando_aplicavel'))
     return publicadas, esperadas
 
 
-def linhas_de_estudo(fazenda, arquivados=False):
+def linhas_de_estudo(pessoa, fazenda, arquivados=False):
     """Linhas da aba Estudos: nome, tipo e a contagem "publicadas / esperadas" de cada estudo ativo ou arquivado."""
     estudos = list(
         Estudo.objects.filter(fazenda_id=fazenda.pk, arquivada_em__isnull=not arquivados)
@@ -403,7 +426,7 @@ def linhas_de_estudo(fazenda, arquivados=False):
     )
     linhas = []
     for estudo in estudos:
-        publicadas, esperadas = resumo_do_estudo(estudo)
+        publicadas, esperadas = resumo_do_estudo(pessoa, estudo)
         linhas.append({'estudo': estudo, 'nome': estudo.nome, 'tipo': estudo.tema.nome,
                        'publicadas': publicadas, 'esperadas': esperadas})
     return linhas

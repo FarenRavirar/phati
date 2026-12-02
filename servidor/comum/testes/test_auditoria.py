@@ -4,6 +4,7 @@ import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import ProgrammingError, connection, connections, transaction
 
+from catalogo.models import Estudo, Tema
 from comum.auditoria import ACOES, auditar
 from comum.models import EventoAuditoria
 from identidade import login, redefinicao
@@ -196,6 +197,13 @@ def test_alvo_concessao_grava_o_lugar_do_acesso(cenario, plataforma, fabrica_pes
     concessao = conceder_direto(pessoa, cenario.cargos_x['tecnico'], cenario.g1)
     evento = auditar('concessao_criada', plataforma, concessao, cenario.x.pk)
     assert (evento.fazenda_id, evento.sub_area_id) == (cenario.f1.pk, cenario.g1.pk)
+
+
+def test_alvo_estudo_grava_a_fazenda_dele(cenario, plataforma):
+    tipo = Tema.objects.create(empresa=cenario.x, nome='Uso do Solo')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tipo, nome='Estudo sintético')
+    evento = auditar('estudo_criado', plataforma, estudo, cenario.x.pk)
+    assert (evento.fazenda_id, evento.sub_area_id) == (cenario.f1.pk, None)
 
 
 def test_alvo_sem_lugar_fica_sem_fazenda_nem_sub_area(cenario, plataforma):

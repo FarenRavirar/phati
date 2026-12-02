@@ -435,6 +435,47 @@ def test_falha_no_meio_deixa_o_banco_como_estava_e_o_envio_serve_de_novo(camadas
     assert _publicar(mundo, envio).numero == 1  # o envio não foi consumido
 
 
+def test_publicar_em_estudo_arquivado_recusa_sem_gravar(camadas, mundo):
+    envio = _criar(mundo)
+    Estudo.objects.filter(pk=mundo.estudo.pk).update(
+        arquivada_em=timezone.now(), arquivada_por=mundo.sem_permissao, arquivamento=uuid.uuid4())
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio)
+    assert excinfo.value.erros == ['estudo arquivado']
+    assert _contagem() == antes  # nenhuma Camada ou VersaoCamada
+    assert EnvioCamada.objects.filter(pk=envio.pk).exists()
+
+
+def test_nova_versao_com_camada_esperada_nula_remove_o_vinculo(camadas, mundo):
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=esperada.pk)
+    segunda = _publicar(mundo, _criar(mundo, _poligonos()), camada_id=primeira.camada_id, camada_esperada_id=None)
+    assert segunda.camada.camada_esperada_id is None  # nulo explícito = "não prevista"
+
+
+def test_nula_remove_o_vinculo_mesmo_com_a_camada_esperada_anterior_arquivada(camadas, mundo):
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=esperada.pk)
+    CamadaEsperada.objects.filter(pk=esperada.pk).update(
+        arquivada_em=timezone.now(), arquivada_por=mundo.sem_permissao, arquivamento=uuid.uuid4())
+    segunda = _publicar(mundo, _criar(mundo, _poligonos()), camada_id=primeira.camada_id, camada_esperada_id=None)
+    assert segunda.camada.camada_esperada_id is None
+
+
+def test_segunda_camada_nova_na_mesma_camada_esperada_e_recusada_sem_gravar(camadas, mundo):
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()), nome='Camada A', camada_esperada_id=esperada.pk)
+    envio = _criar(mundo, _poligonos())
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio, nome='Camada B', camada_esperada_id=esperada.pk)
+    assert 'publique como nova versão da camada existente' in excinfo.value.erros[0]
+    assert _contagem() == antes
+    segunda = _publicar(mundo, _criar(mundo, _poligonos()), nome='Camada A', camada_id=primeira.camada_id)
+    assert segunda.numero == 2  # nova versão da própria camada segue permitida
+
+
 # --- controle de acesso pelo papel `app` (RLS, R11) ------------------------------------------------------------------
 
 def test_publica_com_o_papel_app_e_a_auditoria_passa_pela_rls(camadas, mundo):
@@ -443,6 +484,15 @@ def test_publica_com_o_papel_app_e_a_auditoria_passa_pela_rls(camadas, mundo):
         versao = _publicar(mundo, envio, ocultos=('obs',))
     assert versao.estado == 'em_analise'
     assert len(_eventos('camada_publicada')) == 1
+
+
+def test_nula_remove_o_vinculo_pelo_papel_app(camadas, mundo):
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=esperada.pk)
+    envio = _criar(mundo, _poligonos())
+    with _papel_app():
+        segunda = _publicar(mundo, envio, camada_id=primeira.camada_id, camada_esperada_id=None)
+    assert segunda.camada.camada_esperada_id is None
 
 
 def test_publicador_de_outra_empresa_nao_publica_envio_de_x_pelo_papel_app(camadas, mundo, fabrica_pessoa, conceder_direto,

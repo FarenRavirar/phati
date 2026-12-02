@@ -21,7 +21,7 @@ from catalogo import envios, publicacao
 from catalogo.alcance import alcance_de_feicoes, camada_visivel, filtro_de_alcance
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao
 from catalogo.models import AtributoVersao, Camada, EnvioCamada, Feicao, VersaoCamada
-from catalogo.publicacao import EnvioNaoEncontrado, RecusaPublicacao, publicar_envio
+from catalogo.publicacao import AUSENTE, EnvioNaoEncontrado, RecusaPublicacao, publicar_envio
 from permissao.pode import exige_permissao, pode
 from territorio.models import Fazenda, SubArea
 
@@ -34,7 +34,7 @@ class EntradaPublicacao(Schema):
     estudo_id: int
     metadados: dict
     camada_id: UUID | None = None  # id público (R1), o mesmo que a API devolve
-    camada_esperada_id: int | None = None  # nulo = "não prevista" (spec 014, R7)
+    camada_esperada_id: int | None = None  # omitido = mantém o vínculo; nulo = remove e vira "não prevista" (spec 014, R7)
     ocultos: list[str] = []
     nos: list[int | None] = []
     coluna_no: str | None = None
@@ -158,10 +158,13 @@ def geometria(request, envio_id: UUID,
 @exige_permissao('publicar_camada', _envio_visivel('publicar_camada'))
 def publicar(request, envio_id: UUID, dados: EntradaPublicacao):
     envio = EnvioCamada.objects.get(publico_id=envio_id)
+    # Ausente e nulo explícito têm significados diferentes (spec 014, R7): omitido mantém o vínculo da camada existente;
+    # nulo remove e vira "não prevista". O schema não distingue sozinho; `model_fields_set` diz se o cliente mandou o campo.
+    camada_esperada_id = dados.camada_esperada_id if 'camada_esperada_id' in dados.model_fields_set else AUSENTE
     try:
         versao = publicar_envio(
             request.user, envio.pk, estudo_id=dados.estudo_id, metadados=dados.metadados, camada_id=_camada_pk(dados.camada_id),
-            camada_esperada_id=dados.camada_esperada_id, ocultos=tuple(dados.ocultos), nos=dados.nos,
+            camada_esperada_id=camada_esperada_id, ocultos=tuple(dados.ocultos), nos=dados.nos,
             coluna_no=dados.coluna_no, sistema_confirmado=dados.sistema_confirmado,
         )
     except EnvioNaoEncontrado:

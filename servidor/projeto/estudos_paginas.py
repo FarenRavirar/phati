@@ -19,6 +19,7 @@ from territorio.models import Empresa, Fazenda
 
 ACAO = 'criar_estudo'
 ROTULO_NOVO = 'Novo estudo'
+ROTULO_CRIAR = 'Criar estudo'
 
 
 def _fazenda(empresa_id, fazenda_id):
@@ -32,8 +33,10 @@ def _fazenda(empresa_id, fazenda_id):
 
 
 def _fazenda_que_cria(requisicao, empresa_id, fazenda_id):
-    empresa, fazenda = _fazenda(empresa_id, fazenda_id)
-    exigir(requisicao, ACAO, fazenda, nao_encontrado=True)
+    """Empresa e fazenda da URL lidas dentro da RLS da ação; sem ela, 404 igual ao de alvo inexistente (D063)."""
+    with com_permissao(requisicao.user, ACAO, 'ver'):
+        empresa, fazenda = _fazenda(empresa_id, fazenda_id)
+        exigir(requisicao, ACAO, fazenda, nao_encontrado=True)
     return empresa, fazenda
 
 
@@ -75,11 +78,11 @@ def estudo_novo(requisicao, empresa_id, fazenda_id):
     ]
     titulo = 'Novo estudo'
     if requisicao.method == 'GET':
-        return formulario(requisicao, titulo, campos, 'Criar estudo', cancelar, subtitulo=fazenda.nome, empresa=empresa, fazenda=fazenda)
+        return formulario(requisicao, titulo, campos, ROTULO_CRIAR, cancelar, subtitulo=fazenda.nome, empresa=empresa, fazenda=fazenda)
     tipo = next((t for t in tipos if str(t.pk) == tema_id), None)
     if tipo is None:
         next(c for c in campos if c['nome'] == 'tema_id')['erro'] = 'Escolha um tipo de estudo ativo.'
-        return formulario(requisicao, titulo, campos, 'Criar estudo', cancelar, subtitulo=fazenda.nome, empresa=empresa, fazenda=fazenda, codigo_http=400)
+        return formulario(requisicao, titulo, campos, ROTULO_CRIAR, cancelar, subtitulo=fazenda.nome, empresa=empresa, fazenda=fazenda, codigo_http=400)
     try:
         estudo = estudos.criar_estudo(requisicao.user, fazenda, tipo, nome)
     except PermissionDenied:
@@ -87,7 +90,7 @@ def estudo_novo(requisicao, empresa_id, fazenda_id):
     except ValidationError as erro:
         alvo = 'tema_id' if erro.code in ('tema_arquivado', 'tema_de_outra_empresa') else 'nome'
         next(c for c in campos if c['nome'] == alvo)['erro'] = texto_do_erro(erro)
-        return formulario(requisicao, titulo, campos, 'Criar estudo', cancelar, subtitulo=fazenda.nome, empresa=empresa, fazenda=fazenda, codigo_http=400)
+        return formulario(requisicao, titulo, campos, ROTULO_CRIAR, cancelar, subtitulo=fazenda.nome, empresa=empresa, fazenda=fazenda, codigo_http=400)
     return redirect(_caminho_estudo(empresa, fazenda, estudo))
 
 
@@ -154,7 +157,7 @@ def estudo(requisicao, empresa_id, fazenda_id, estudo_id):
     assert fazenda is not None  # a URL traz a fazenda: `resolver_escopo` devolve ou levanta 404
     alvo = _estudo(requisicao, fazenda, estudo_id)
     with com_permissao(requisicao.user, 'ver'):
-        linhas = estudos.checklist_do_estudo(alvo)
+        linhas = estudos.checklist_do_estudo(requisicao.user, alvo)
         tipo = alvo.tema
     publica = 'publicar_camada' in permissoes_efetivas(requisicao.user, fazenda) and alvo.arquivada_em is None
     for linha in linhas:

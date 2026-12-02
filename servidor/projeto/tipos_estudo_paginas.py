@@ -24,11 +24,12 @@ TITULO = 'Tipos de estudo'
 
 
 def _empresa(requisicao, empresa_id):
-    """Empresa da URL; sem a ação, 404 igual ao de empresa inexistente (D063)."""
-    empresa = Empresa.objects.filter(pk=empresa_id).first()
-    if empresa is None:
-        raise Http404
-    exigir(requisicao, ACAO, empresa, nao_encontrado=True)
+    """Empresa da URL; sem a ação, 404 igual ao de empresa inexistente (D063). Lida dentro da RLS da ação."""
+    with com_permissao(requisicao.user, ACAO, 'ver'):
+        empresa = Empresa.objects.filter(pk=empresa_id).first()
+        if empresa is None:
+            raise Http404
+        exigir(requisicao, ACAO, empresa, nao_encontrado=True)
     return empresa
 
 
@@ -256,9 +257,11 @@ def _formulario_camada(requisicao, empresa, tipo, esperada=None):
     cancelar = _caminho_tipo(empresa, tipo)
     if requisicao.method == 'GET':
         return formulario(requisicao, titulo, campos, botao, cancelar, subtitulo=tipo.nome, empresa=empresa)
-    argumentos = dict(sigla=valores['sigla'], nome=valores['nome'], geometrias=valores['geometrias'],
-                      obrigatoriedade=valores['obrigatoriedade'], ordem_cadastro=valores['ordem_cadastro'],
-                      ordem_desenho=valores['ordem_desenho'], descricao=valores['descricao'])
+    argumentos = {
+        'sigla': valores['sigla'], 'nome': valores['nome'], 'geometrias': valores['geometrias'],
+        'obrigatoriedade': valores['obrigatoriedade'], 'ordem_cadastro': valores['ordem_cadastro'],
+        'ordem_desenho': valores['ordem_desenho'], 'descricao': valores['descricao'],
+    }
     try:
         if esperada is None:
             estudos.criar_camada_esperada(requisicao.user, tipo, **argumentos)

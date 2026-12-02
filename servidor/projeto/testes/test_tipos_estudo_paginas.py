@@ -12,12 +12,13 @@ from django.urls import reverse
 
 from catalogo import estudos
 from catalogo.models import Camada, CamadaEsperada, Tema
-from permissao.pode import permissoes_efetivas
+from permissao.pode import com_permissao, permissoes_efetivas
 from projeto.menu import itens_do_menu
 from projeto.territorio_paginas import acoes_do_alvo
 from territorio.models import Empresa
 
 pytestmark = pytest.mark.django_db
+ACAO_LIDA = 'gerenciar_tipo_estudo'
 
 
 @pytest.fixture
@@ -86,7 +87,8 @@ def test_detalhe_mostra_as_camadas_esperadas_na_ordem(cliente_logado, gestor, ce
     html = _html(cliente_logado, _url('tipo_estudo', cenario, tipo))
     assert '<h1>Uso do Solo</h1>' in html
     assert html.index('>APP<') < html.index('>TALH<')
-    assert 'Área de Preservação' in html and 'Talhonamento' in html
+    assert 'Área de Preservação' in html
+    assert 'Talhonamento' in html
     assert 'Nova camada esperada' in html
 
 
@@ -239,6 +241,40 @@ def test_camada_publicada_no_item_arquivado_continua_no_checklist(cliente_logado
     assert 'Item arquivado' in html  # marcada como camada de item arquivado (R3)
 
 
+def test_ordem_acima_do_limite_volta_com_erro_no_campo_sem_gravar(cliente_logado, gestor, cenario, tipo):
+    resposta = cliente_logado.post(_url('camada_esperada_nova', cenario, tipo), {
+        'sigla': 'APP', 'nome': 'Área', 'descricao': '', 'geometrias': ['poligono'],
+        'obrigatoriedade': 'obrigatoria', 'ordem_cadastro': '2147483648', 'ordem_desenho': '1',
+    })
+    corpo = resposta.content.decode()
+    assert resposta.status_code == 400
+    assert 'Informe a ordem de cadastro como número inteiro positivo.' in corpo
+    assert not CamadaEsperada.objects.filter(tema=tipo).exists()
+
+
+def test_tipo_arquivado_recusa_editar_o_tipo_e_as_camadas_pela_tela(cliente_logado, gestor, cenario, tipo, esperada):
+    estudos.arquivar_tipo_estudo(gestor.pessoa, tipo)
+    nome_original = tipo.nome
+    resposta = cliente_logado.post(_url('tipo_estudo_editar', cenario, tipo), {'nome': 'Outro nome', 'descricao': ''})
+    assert resposta.status_code == 400
+    assert 'Tipo de estudo arquivado' in resposta.content.decode()
+    tipo.refresh_from_db()
+    assert tipo.nome == nome_original
+
+    campos = {'sigla': 'TALH', 'nome': 'Talhonamento', 'descricao': '', 'geometrias': ['poligono'],
+              'obrigatoriedade': 'opcional', 'ordem_cadastro': '2', 'ordem_desenho': '2'}
+    resposta = cliente_logado.post(_url('camada_esperada_nova', cenario, tipo), campos)
+    assert resposta.status_code == 400
+    assert 'Tipo de estudo arquivado' in resposta.content.decode()
+    assert not CamadaEsperada.objects.filter(tema=tipo, sigla='TALH').exists()
+
+    resposta = cliente_logado.post(_url('camada_esperada_editar', cenario, tipo, esperada), {**campos, 'sigla': 'APP2'})
+    assert resposta.status_code == 400
+    assert 'Tipo de estudo arquivado' in resposta.content.decode()
+    esperada.refresh_from_db()
+    assert esperada.sigla == 'APP'
+
+
 # --- menu, "Mais ações" e acesso negado ---
 
 
@@ -272,3 +308,74 @@ def test_sem_gerenciar_tipo_estudo_a_url_direta_e_404(cliente_logado, conta, cen
 
 def test_tela_nao_aceita_post_onde_so_le(cliente_logado, gestor, cenario):
     assert cliente_logado.post(_url('tipos_de_estudo', cenario)).status_code == 405
+
+
+# --- RLS do processo web (papel `app`): leitura e gravação dentro de `com_permissao` ---
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_telas_de_tipos_sob_o_papel_app_criam_editam_arquivam_e_restauram(
+        catalogo_da_corrida, cliente_logado, gestor, cenario, como_app):
+    # Antes da correção, a empresa era lida fora de `com_permissao` e o papel `app` devolvia 404 já na lista.
+    html = _html(cliente_logado, _url('tipos_de_estudo', cenario))
+    assert '<h1>Tipos de estudo</h1>' in html
+
+    resposta = cliente_logado.post(_url('tipo_estudo_novo', cenario), {'nome': 'Uso do Solo', 'descricao': ''})
+    assert resposta.status_code == 302
+    with com_permissao(gestor.pessoa, ACAO_LIDA):
+        tipo = Tema.objects.get(empresa=cenario.x, nome='Uso do Solo')
+
+    resposta = cliente_logado.post(_url('tipo_estudo_editar', cenario, tipo), {'nome': 'Uso do Solo Novo', 'descricao': ''})
+    assert resposta.status_code == 302
+    with com_permissao(gestor.pessoa, ACAO_LIDA):
+        tipo.refresh_from_db()
+    assert tipo.nome == 'Uso do Solo Novo'
+
+    campos = {'sigla': 'APP', 'nome': 'Área de Preservação', 'descricao': 'Descrição', 'geometrias': ['poligono'],
+              'obrigatoriedade': 'obrigatoria', 'ordem_cadastro': '1', 'ordem_desenho': '2'}
+    resposta = cliente_logado.post(_url('camada_esperada_nova', cenario, tipo), campos)
+    assert resposta.status_code == 302
+    with com_permissao(gestor.pessoa, ACAO_LIDA):
+        esperada = CamadaEsperada.objects.get(tema=tipo, sigla='APP')
+
+    resposta = cliente_logado.post(_url('camada_esperada_editar', cenario, tipo, esperada), {**campos, 'sigla': 'APP2'})
+    assert resposta.status_code == 302
+    with com_permissao(gestor.pessoa, ACAO_LIDA):
+        esperada.refresh_from_db()
+    assert esperada.sigla == 'APP2'
+
+    assert cliente_logado.post(_url('camada_esperada_arquivar', cenario, tipo, esperada)).status_code == 302
+    assert cliente_logado.post(_url('camada_esperada_desarquivar', cenario, tipo, esperada)).status_code == 302
+    assert cliente_logado.post(_url('tipo_estudo_arquivar', cenario, tipo)).status_code == 302
+    assert cliente_logado.post(_url('tipo_estudo_desarquivar', cenario, tipo)).status_code == 302
+    with com_permissao(gestor.pessoa, ACAO_LIDA):
+        tipo.refresh_from_db()
+        esperada.refresh_from_db()
+    assert (tipo.arquivada_em, esperada.arquivada_em) == (None, None)
+
+
+@pytest.fixture(params=['curador', 'tecnico', 'usuario'])
+def pessoa_sem_gerenciar_tipo(request, conta, cenario, conceder_direto):
+    """Concessão gravada como dono, antes de `como_app`: a escrita sob o papel `app` passaria pela RLS."""
+    conceder_direto(conta.pessoa, cenario.cargos_x[request.param], cenario.x)
+    return conta
+
+
+@pytest.fixture
+def tipo_existente(cenario):
+    return Tema.objects.create(empresa=cenario.x, nome='Tipo existente')
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_sem_gerenciar_tipo_estudo_sob_o_papel_app_a_url_direta_e_404(
+        catalogo_da_corrida, cliente_logado, pessoa_sem_gerenciar_tipo, tipo_existente, cenario, como_app):
+    for url in (
+        _url('tipos_de_estudo', cenario),
+        _url('tipo_estudo', cenario, tipo_existente),
+        _url('tipo_estudo_novo', cenario),
+        _url('tipo_estudo_editar', cenario, tipo_existente),
+        _url('tipo_estudo_arquivar', cenario, tipo_existente),
+        _url('tipo_estudo_desarquivar', cenario, tipo_existente),
+        _url('camada_esperada_nova', cenario, tipo_existente),
+    ):
+        assert cliente_logado.get(url).status_code == 404, url

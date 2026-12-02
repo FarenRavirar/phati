@@ -103,6 +103,63 @@ def _secao_divisao(requisicao, empresa, escopo, sub_areas):
     return area, ficha, subtitulo
 
 
+def _abas(requisicao, escopo, sub_areas):
+    return [
+        {'valor': 'mapa', 'rotulo': 'Mapa', 'icone': 'map'},
+        {'valor': 'divisao', 'rotulo': 'Divisão', 'icone': 'git-fork', 'contador': len(sub_areas)},
+        {'valor': 'camadas', 'rotulo': 'Camadas', 'icone': 'layers', 'contador': camadas_no_alcance(requisicao.user, escopo)},
+        {'valor': 'estudos', 'rotulo': 'Estudos', 'icone': 'grid-2x2'},
+    ]
+
+
+def _opcoes_de_fundo(pacote):
+    """Segmentado "Fundo do mapa" (spec 012, R22): o fundo de base é o da fazenda, ou o neutro sem pacote; o satélite só com chave."""
+    return [{'valor': 'base', 'rotulo': 'Fazenda' if pacote else 'Neutro', 'icone': 'map'},
+            {'valor': 'satelite', 'rotulo': 'Satélite', 'icone': 'satellite'}]
+
+
+def _linhas_da_aba_estudos(requisicao, empresa, escopo, pode_criar_estudo):
+    """Linhas da aba Estudos com os links de consultar/arquivar/restaurar; a leitura roda dentro da RLS de `ver`.
+
+    Estudo arquivado continua consultável pela janela em leitura, inclusive para quem não tem `criar_estudo`; restaurar
+    só aparece com a ação."""
+    with com_permissao(requisicao.user, 'ver'):
+        linhas_estudos = linhas_de_estudo(requisicao.user, escopo)
+        linhas_estudos_arquivados = linhas_de_estudo(requisicao.user, escopo, arquivados=True)
+    for linha in linhas_estudos:
+        linha['consulta'] = reverse('estudo', kwargs={'empresa_id': empresa.pk, 'fazenda_id': escopo.pk, 'estudo_id': linha['estudo'].pk})
+        linha['arquivar'] = reverse('estudo_arquivar', kwargs={'empresa_id': empresa.pk, 'fazenda_id': escopo.pk, 'estudo_id': linha['estudo'].pk}) if pode_criar_estudo else None
+    for linha in linhas_estudos_arquivados:
+        linha['consulta'] = reverse('estudo', kwargs={'empresa_id': empresa.pk, 'fazenda_id': escopo.pk, 'estudo_id': linha['estudo'].pk})
+        linha['restaurar'] = reverse('estudo_desarquivar', kwargs={'empresa_id': empresa.pk, 'fazenda_id': escopo.pk, 'estudo_id': linha['estudo'].pk}) if pode_criar_estudo else None
+    return linhas_estudos, linhas_estudos_arquivados
+
+
+def _dados_dos_estudos(requisicao, empresa, escopo, *, pode_criar_estudo, aba):
+    """Linhas da aba Estudos e as ações de criar/arquivar (014 R5)."""
+    if aba == 'estudos':
+        linhas_estudos, linhas_estudos_arquivados = _linhas_da_aba_estudos(
+            requisicao, empresa, escopo, pode_criar_estudo,
+        )
+    else:
+        linhas_estudos, linhas_estudos_arquivados = [], []
+    acoes = [{'rotulo': 'Novo estudo', 'destino': reverse('estudo_novo', kwargs={'empresa_id': empresa.pk, 'fazenda_id': escopo.pk}),
+              'icone': 'plus', 'variante': 'primario'}] if pode_criar_estudo else []
+    texto_vazio = ('Crie um estudo para usar o checklist das camadas esperadas.' if pode_criar_estudo
+                   else 'Nenhum estudo cadastrado nesta fazenda.')
+    return linhas_estudos, linhas_estudos_arquivados, acoes, texto_vazio
+
+
+def _dados_das_acoes(area, consultar, cadastrar, acao_enviar):
+    """Ações de ficha, de divisão e de camadas, com o destino de envio (014 R5, 012 R22)."""
+    return {
+        'url_enviar': acao_enviar['destino'] if acao_enviar else None,
+        'acoes_ficha': [{'rotulo': 'Abrir', 'destino': consultar(area), 'icone': 'arrow-right'}] if area is not None else [],
+        'acoes_divisao': [{'rotulo': 'Sub-área', 'destino': cadastrar['destino'], 'icone': 'plus'}] if cadastrar else [],
+        'acoes_camadas': [acao_enviar] if acao_enviar else [],
+    }
+
+
 @require_GET
 @exige_entrada
 @exige_acao('ver')
@@ -122,49 +179,29 @@ def fazenda(requisicao, empresa_id, fazenda_id):
     arquivadas = _arquivadas(requisicao, empresa, escopo, arquivada)
     cadastrar = next((a for a in acoes if a['rotulo'] == 'Cadastrar sub-área'), None)
     # Contadores das abas respeitam o alcance (R21): só o que a pessoa lê (`sub_areas` já vem filtrada; camadas por `catalogo.alcance`).
-    abas = [
-        {'valor': 'mapa', 'rotulo': 'Mapa', 'icone': 'map'},
-        {'valor': 'divisao', 'rotulo': 'Divisão', 'icone': 'git-fork', 'contador': len(sub_areas)},
-        {'valor': 'camadas', 'rotulo': 'Camadas', 'icone': 'layers', 'contador': camadas_no_alcance(requisicao.user, escopo)},
-        {'valor': 'estudos', 'rotulo': 'Estudos', 'icone': 'grid-2x2'},
-    ]
+    abas = _abas(requisicao, escopo, sub_areas)
     area, ficha, subtitulo_divisao = _secao_divisao(requisicao, empresa, escopo, sub_areas) if aba == 'divisao' else (None, None, None)
     versoes = versoes_da_fazenda(requisicao.user, escopo) if aba == 'camadas' else []
     # Aba Estudos (014 R5): lista com nome, tipo e a contagem do checklist; criar/arquivar/restaurar exigem `criar_estudo`.
     pode_criar_estudo = pode(requisicao.user, 'criar_estudo', escopo) and not arquivada
-    linhas_estudos, linhas_estudos_arquivados = [], []
-    if aba == 'estudos':
-        with com_permissao(requisicao.user, 'ver'):
-            linhas_estudos = linhas_de_estudo(escopo)
-            linhas_estudos_arquivados = [] if arquivada else linhas_de_estudo(escopo, arquivados=True)
-        for linha in linhas_estudos:
-            linha['consulta'] = reverse('estudo', kwargs={'empresa_id': empresa.pk, 'fazenda_id': escopo.pk, 'estudo_id': linha['estudo'].pk})
-            linha['arquivar'] = reverse('estudo_arquivar', kwargs={'empresa_id': empresa.pk, 'fazenda_id': escopo.pk, 'estudo_id': linha['estudo'].pk}) if pode_criar_estudo else None
-        for linha in linhas_estudos_arquivados:
-            linha['restaurar'] = reverse('estudo_desarquivar', kwargs={'empresa_id': empresa.pk, 'fazenda_id': escopo.pk, 'estudo_id': linha['estudo'].pk}) if pode_criar_estudo else None
-    acoes_estudos = [{'rotulo': 'Novo estudo', 'destino': reverse('estudo_novo', kwargs={'empresa_id': empresa.pk, 'fazenda_id': escopo.pk}),
-                      'icone': 'plus', 'variante': 'primario'}] if pode_criar_estudo else []
-    texto_vazio_estudos = ('Crie um estudo para usar o checklist das camadas esperadas.' if pode_criar_estudo
-                           else 'Nenhum estudo cadastrado nesta fazenda.')
+    linhas_estudos, linhas_estudos_arquivados, acoes_estudos, texto_vazio_estudos = _dados_dos_estudos(
+        requisicao, empresa, escopo, pode_criar_estudo=pode_criar_estudo, aba=aba,
+    )
     # `area_da_fazenda` é None até a spec de vigência: o cabeçalho mostra "área sem dados", nunca zero.
     # shortcut: área numérica sai sem vírgula decimal nem separador de milhar (R6), quando a vigência trouxer área: formatar no template ou num filtro.
     pacote = fundo_da_pagina(requisicao.user, escopo) if mapa_ativo() and aba == 'mapa' else None
-    # Segmentado "Fundo do mapa" (spec 012, R22): o fundo de base é o da fazenda, ou o neutro sem pacote; o satélite só com chave.
-    opcoes_fundo = [{'valor': 'base', 'rotulo': 'Fazenda' if pacote else 'Neutro', 'icone': 'map'},
-                    {'valor': 'satelite', 'rotulo': 'Satélite', 'icone': 'satellite'}]
+    opcoes_fundo = _opcoes_de_fundo(pacote)
     enviar_camada = 'publicar_camada' in efetivas
     acao_enviar = {'rotulo': 'Enviar camada', 'destino': reverse('camadas_novo', kwargs={'empresa_id': escopo.empresa_id, 'fazenda_id': escopo.pk}), 'icone': 'upload'} if enviar_camada else None
     contexto = {'arvore': arvore, 'acoes': acoes, 'arquivadas': arquivadas, 'cadastrar': cadastrar, 'mapa_ativo': mapa_ativo(),
                 'chave_google': chave_google(), 'aba': aba, 'abas': abas, 'linha': linha_da_fazenda(requisicao.user, escopo),
                 'enviar_camada': enviar_camada, 'acao_enviar': acao_enviar,
-                'url_enviar': acao_enviar['destino'] if acao_enviar else None,
                 'pacote': pacote, 'opcoes_fundo': opcoes_fundo,
                 'area': area, 'area_id': area.pk if area is not None else None, 'ficha': ficha,
-                'acoes_ficha': [{'rotulo': 'Abrir', 'destino': consultar(area), 'icone': 'arrow-right'}] if area is not None else [],
-                'acoes_divisao': [{'rotulo': 'Sub-área', 'destino': cadastrar['destino'], 'icone': 'plus'}] if cadastrar else [],
-                'subtitulo_divisao': subtitulo_divisao, 'acoes_camadas': [acao_enviar] if acao_enviar else [],
+                'subtitulo_divisao': subtitulo_divisao,
                 'colunas_camadas': COLUNAS_CAMADAS, 'linhas_camadas': _linhas_da_tabela(versoes),
                 'alinhar_camadas': [COLUNAS_CAMADAS.index('Feições')],
+                **_dados_das_acoes(area, consultar, cadastrar, acao_enviar),
                 'linhas_estudos': linhas_estudos, 'linhas_estudos_arquivados': linhas_estudos_arquivados,
                 'acoes_estudos': acoes_estudos, 'texto_vazio_estudos': texto_vazio_estudos}
     return com_politica_do_mapa(renderizar_na_casca(requisicao, 'fazenda.html', contexto, empresa=empresa, fazenda=escopo))

@@ -669,7 +669,8 @@ def test_envio_com_camada_esperada_nasce_com_a_camada_selecionada(cliente_logado
     html = cliente_logado.get(_url('camadas_confirmacao', cenario, envio.publico_id)).content.decode()
     assert f'<option value="{esperada.pk}" selected>APP · Área de Preservação</option>' in html
     assert 'data-camadas-por-estudo=' in html
-    assert f'&quot;{estudo.pk}&quot;' in html and f'&quot;{esperada.pk}&quot;' in html  # JSON do estudo com a camada
+    assert f'&quot;{estudo.pk}&quot;' in html
+    assert f'&quot;{esperada.pk}&quot;' in html  # JSON do estudo com a camada
     assert '&quot;tema&quot;: &quot;Tema da camada esperada&quot;' in html  # o tema vai por estudo no mesmo JSON
 
 
