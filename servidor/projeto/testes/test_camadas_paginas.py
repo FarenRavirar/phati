@@ -708,17 +708,44 @@ def test_envio_aberto_pela_janela_leva_estudo_camada_esperada_e_camada_nos_dados
     assert f'data-estudo="{estudo.pk}"' in html
     assert f'data-camada-esperada="{esperada.pk}"' in html
     assert f'data-camada="{camada.publico_id}"' in html
+    assert 'A camada que abriu este envio não existe mais ou mudou de vínculo' not in html
     # Contexto inválido (estudo inexistente) é ignorado, como o `?area=` da Divisão.
     html = cliente_logado.get(f'{_url("camadas_novo", cenario)}?estudo=999999&camada_esperada=999999&camada={camada.publico_id}').content.decode()
     assert 'data-estudo=""' in html
     assert 'data-camada-esperada=""' in html
     assert 'data-camada=""' in html
-    # Camada de outra empresa (ou inexistente) não passa: o id não chega ao envio nem o nome vaza.
+    # Camada de outra empresa (ou inexistente) não passa: o id não chega ao envio nem o nome vaza, e o link é recusado.
     html = cliente_logado.get(
         f'{_url("camadas_novo", cenario)}?estudo={estudo.pk}&camada_esperada={esperada.pk}&camada={uuid.uuid4()}',
     ).content.decode()
     assert 'data-camada=""' in html
+    assert 'data-camada-esperada=""' in html  # sem fallback para a camada esperada na confirmação
     assert str(camada.publico_id) not in html
+    assert 'A camada que abriu este envio não existe mais ou mudou de vínculo' in html
+
+
+def test_camada_do_link_que_mudou_de_vinculo_e_recusada_no_envio(
+        cliente_logado, publicador, cenario, estudo, esperada):
+    # A camada mudou de vínculo antes do GET: o link não pode virar um envio "sem camada" e cair no fallback da
+    # camada esperada na confirmação. O estudo segue, mas a camada esperada e a camada do link são recusadas.
+    _estudo_no_tema_da_esperada(estudo, esperada)
+    outra_esperada = CamadaEsperada.objects.create(
+        tema=esperada.tema, empresa=cenario.x, sigla='OUT', nome='Outra', geometrias=['poligono'],
+        obrigatoriedade='opcional', ordem_cadastro=2, ordem_desenho=2,
+    )
+    trocada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
+                                    nome='APP 2026', camada_esperada=outra_esperada)
+    resposta = cliente_logado.get(
+        f'{_url("camadas_novo", cenario)}?estudo={estudo.pk}&camada_esperada={esperada.pk}&camada={trocada.publico_id}',
+    )
+    html = resposta.content.decode()
+    assert resposta.status_code == 200
+    assert 'A camada que abriu este envio não existe mais ou mudou de vínculo' in html
+    assert 'id="formulario-envio"' in html  # o arquivo ainda pode ser enviado, para escolher a camada de novo
+    assert f'data-estudo="{estudo.pk}"' in html
+    assert 'data-camada-esperada=""' in html
+    assert 'data-camada=""' in html
+    assert f'<option value="{esperada.pk}"' not in html  # o contexto recusado não volta pela camada esperada
 
 
 # --- 014 (lacunas de front): camada existente, contexto do envio, fim da publicação e saídas ---
@@ -873,6 +900,7 @@ def test_envio_aberto_pela_janela_mostra_estudo_e_camada_esperada_e_cancelar_vol
 def test_envio_solto_continua_sem_contexto_e_cancelar_volta_para_a_fazenda(cliente_logado, publicador, cenario):
     html = cliente_logado.get(_url('camadas_novo', cenario)).content.decode()
     assert 'Enviando para o estudo' not in html
+    assert 'A camada que abriu este envio não existe mais ou mudou de vínculo' not in html  # link sem camada não é recusado
     fazenda = reverse('fazenda', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk})
     assert f'href="{fazenda}"' in html
 

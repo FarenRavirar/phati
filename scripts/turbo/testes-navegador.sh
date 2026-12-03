@@ -5,9 +5,11 @@
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
-sufixo=""
+# Identidade exclusiva por execução: dois checkouts no mesmo daemon Docker não podem compartilhar o projeto Compose,
+# senão o `down -v` de um derruba a pilha do outro. O shard entra junto para manter a partição identificável.
+sufixo="-$$-${RANDOM}"
 if [[ -n "${PHATI_SHARD_INDICE:-}" ]]; then
-  sufixo="-${PHATI_SHARD_INDICE}"
+  sufixo="${sufixo}-${PHATI_SHARD_INDICE}"
 fi
 PROJETO="phati-teste-turbo-navegador${sufixo}"
 COMPOSE=(

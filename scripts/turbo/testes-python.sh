@@ -19,7 +19,10 @@ limpar() {
     rm -f "$TEMP_ENV"
   fi
 }
-trap limpar EXIT INT TERM
+# A limpeza roda só no EXIT; INT e TERM encerram o processo com status não zero, sem continuar até o runner.
+trap limpar EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 subir_banco_descartavel pytest
 
 # Imagem do servidor com as dependências de teste e as bibliotecas geoespaciais do sistema (mesma do compose/CI).

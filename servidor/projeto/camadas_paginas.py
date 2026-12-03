@@ -88,12 +88,14 @@ def _pk(bruto):
 
 def _contexto_pedido(pessoa, fazenda, estudo_bruto, camada_bruta, camada_publica_bruta):
     """Estudo ativo da fazenda, a camada esperada do tema e, se o link a trouxe, a camada publicada visível à pessoa e
-    vinculada à mesma camada esperada. Contexto inválido é ignorado (sem erro e sem vazar nome), como o `?area=` da
-    Divisão; o servidor confere de novo na criação do envio e na confirmação (R7/R8)."""
+    vinculada à mesma camada esperada. Estudo inválido é ignorado (sem erro e sem vazar nome), como o `?area=` da
+    Divisão; o servidor confere de novo na criação do envio e na confirmação (R7/R8). A camada do link que não existe
+    mais, saiu do alcance ou mudou de vínculo é recusada com aviso (R7): sem isso ela viraria um link sem camada e a
+    confirmação pré-selecionaria outra pela camada esperada."""
     estudo_id = _pk(estudo_bruto)
     estudo = Estudo.objects.filter(pk=estudo_id, fazenda=fazenda, arquivada_em__isnull=True).first() if estudo_id else None
     if estudo is None:
-        return None, None, None
+        return None, None, None, False
     camada_id = _pk(camada_bruta)
     camada = CamadaEsperada.objects.filter(pk=camada_id, tema_id=estudo.tema_id, arquivada_em__isnull=True).first() if camada_id else None
     publicada = None
@@ -106,7 +108,8 @@ def _contexto_pedido(pessoa, fazenda, estudo_bruto, camada_bruta, camada_publica
             publicada = camadas_visiveis(pessoa, fazenda).filter(
                 publico_id=publico_id, estudo=estudo, camada_esperada=camada,
             ).first()
-    return estudo, camada, publicada
+    camada_do_link_invalida = bool(camada_publica_bruta) and publicada is None
+    return estudo, camada, publicada, camada_do_link_invalida
 
 
 @require_GET
@@ -117,10 +120,15 @@ def envio(requisicao, empresa_id, fazenda_id):
     with com_permissao(requisicao.user, ACAO):
         fazenda = _fazenda_que_publica(requisicao, empresa_id, fazenda_id)
         limite_mb = LIMITES_PADRAO.tamanho_bytes // (1024 * 1024)
-        estudo, camada_esperada, camada_publicada = _contexto_pedido(
+        estudo, camada_esperada, camada_publicada, camada_do_link_invalida = _contexto_pedido(
             requisicao.user, fazenda, requisicao.GET.get('estudo'), requisicao.GET.get('camada_esperada'),
             requisicao.GET.get('camada'),
         )
+        if camada_do_link_invalida:
+            # O vínculo do link não vale mais: o envio segue com o estudo, mas sem a camada esperada e a camada do link.
+            # Sem a esperada, a confirmação não pré-seleciona outra camada por fallback; a pessoa escolhe de novo (R7).
+            camada_esperada = None
+            camada_publicada = None
         urls = _urls(empresa_id, fazenda.pk)
         contexto = {
             'urls': urls, 'etapas': ETAPAS, 'atual': 0, 'aceita': ACEITA_NO_ENVIO,
@@ -130,6 +138,7 @@ def envio(requisicao, empresa_id, fazenda_id):
             'estudo_id': estudo.pk if estudo is not None else '', 'camada_esperada_id': camada_esperada.pk if camada_esperada is not None else '',
             # A camada publicada do link só segue quando é visível e está vinculada à camada esperada (R7).
             'camada_id': str(camada_publicada.publico_id) if camada_publicada is not None else '',
+            'camada_do_link_invalida': camada_do_link_invalida,
             # L5: aberto pela janela, o envio mostra o estudo e a camada esperada; Cancelar volta à janela.
             'estudo_contexto': estudo.nome if estudo is not None else '',
             'camada_contexto': f'{camada_esperada.sigla} · {camada_esperada.nome}' if camada_esperada is not None else '',

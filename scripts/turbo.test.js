@@ -296,12 +296,12 @@ exit 0
     fs.chmodSync(docker, 0o755);
     const script = `
       set -euo pipefail
-      source "${path.join(RAIZ, 'scripts', 'turbo', 'lib.sh')}"
+      source "$1"
       limpar() { derrubar_banco_descartavel; }
       trap limpar EXIT
       subir_banco_descartavel regressao
     `;
-    const r = spawnSync('bash', ['-c', script], {
+    const r = spawnSync('bash', ['-c', script, 'bash', path.join(RAIZ, 'scripts', 'turbo', 'lib.sh')], {
       encoding: 'utf8',
       env: { ...process.env, PATH: `${pasta}:${process.env.PATH}`, FAKE_DOCKER_LOG: log },
     });
@@ -340,12 +340,12 @@ exit 0
     fs.chmodSync(dormir, 0o755);
     const script = `
       set -euo pipefail
-      source "${path.join(RAIZ, 'scripts', 'turbo', 'lib.sh')}"
+      source "$1"
       limpar() { derrubar_banco_descartavel; }
       trap limpar EXIT
       subir_banco_descartavel prontidao
     `;
-    const r = spawnSync('bash', ['-c', script], {
+    const r = spawnSync('bash', ['-c', script, 'bash', path.join(RAIZ, 'scripts', 'turbo', 'lib.sh')], {
       encoding: 'utf8',
       env: { ...process.env, PATH: `${pasta}:${process.env.PATH}`, FAKE_DOCKER_LOG: log },
     });
@@ -519,6 +519,98 @@ test('testes-navegador.sh derruba a pilha e apaga os segredos quando o Playwrigh
       `compose down não foi chamado: ${chamadas.join(' | ')}`);
     assert.deepEqual(fs.readdirSync(path.join(pasta, 'tmp')), [], 'TEMP_SEGREDOS ficou no disco');
     assert.ok(fs.readFileSync(playwright, 'utf8').includes('test'), 'o Playwright não foi executado');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('testes-navegador.sh usa um projeto Compose exclusivo por execução', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-projeto-'));
+  const log = path.join(pasta, 'docker.log');
+  const playwright = path.join(pasta, 'playwright.log');
+  try {
+    const bin = prepararNavegador(pasta);
+    const rodar = () => new Promise((resolve) => {
+      const filho = spawn('bash', [path.join(pasta, 'scripts', 'turbo', 'testes-navegador.sh')], {
+        env: {
+          ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
+          FAKE_DOCKER_LOG: log, FAKE_PLAYWRIGHT_LOG: playwright,
+        },
+      });
+      let erro = '';
+      filho.stderr.on('data', (parte) => { erro += parte; });
+      filho.on('close', (status) => resolve({ status, erro }));
+    });
+    const [a, b] = await Promise.all([rodar(), rodar()]);
+    assert.equal(a.status, 0, a.erro);
+    assert.equal(b.status, 0, b.erro);
+    const projetos = new Set(fs.readFileSync(log, 'utf8').split('\n')
+      .map((linha) => /--project-name (\S+)/.exec(linha)?.[1])
+      .filter(Boolean));
+    assert.equal(projetos.size, 2, `as duas execuções usaram o mesmo projeto: ${[...projetos].join(' | ')}`);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('testes-python.sh encerra no SIGTERM sem iniciar o runner depois da limpeza', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-sinal-'));
+  const bin = path.join(pasta, 'bin');
+  const log = path.join(pasta, 'docker.log');
+  try {
+    prepararScripts(pasta);
+    fs.mkdirSync(bin);
+    fs.mkdirSync(path.join(pasta, 'servidor', 'banco'), { recursive: true });
+    fs.writeFileSync(path.join(pasta, 'servidor', 'compose.yaml'), 'services:\n  nginx:\n    image: nginx:1.27-alpine\n');
+    fs.mkdirSync(path.join(pasta, 'tmp'));
+    executavel(path.join(bin, 'docker'), `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "$1" in
+  build) sleep "\${FAKE_BUILD_SLEEP:-0.6}" ;;
+  port) printf '127.0.0.1:54321\\n' ;;
+esac
+exit 0
+`);
+    executavel(path.join(bin, 'stat'), '#!/usr/bin/env bash\nprintf \'0\\n\'\n');
+    const filho = spawn('bash', [path.join(pasta, 'scripts', 'turbo', 'testes-python.sh')], {
+      env: {
+        ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log,
+      },
+    });
+    let erro = '';
+    filho.stderr.on('data', (parte) => { erro += parte; });
+    const inicio = Date.now();
+    while (!(fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes('build'))) {
+      if (Date.now() - inicio > 3000) throw new Error(`o primeiro build não começou: ${erro}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    filho.kill('SIGTERM');
+    const status = await new Promise((resolve) => filho.on('close', resolve));
+    assert.equal(status, 143, 'SIGTERM deveria encerrar com 143');
+    const chamadas = fs.readFileSync(log, 'utf8');
+    assert.doesNotMatch(chamadas, /--name phati-teste-turbo-pytest-runner-/, 'o runner iniciou depois do sinal');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('tipos.sh encaminha --pythonpath e os argumentos ao pyright', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-tipos-'));
+  const log = path.join(pasta, 'pyright.log');
+  const pyright = path.join(pasta, 'pyright');
+  try {
+    executavel(pyright, `#!/usr/bin/env bash
+printf '%s\\n' "$@" > "$FAKE_PYRIGHT_LOG"
+exit 3
+`);
+    const pythonComEspaco = path.join(pasta, 'python com espaço');
+    const r = spawnSync('bash', [path.join(RAIZ, 'scripts', 'turbo', 'tipos.sh'), '--level', 'error'], {
+      encoding: 'utf8',
+      env: { ...process.env, PHATI_PYRIGHT: pyright, PHATI_PYTHON: pythonComEspaco, FAKE_PYRIGHT_LOG: log },
+    });
+    assert.equal(r.status, 3, r.stderr); // `exec` preserva o status do pyright
+    assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'),
+      ['--pythonpath', pythonComEspaco, '--level', 'error']);
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }

@@ -4,6 +4,9 @@
 {% block conteudo %}
 <noscript>{% include "componentes/aviso.html" with tipo="aviso" texto="Esta tela precisa de JavaScript para enviar e publicar camadas. Ative o JavaScript e recarregue a página." only %}</noscript>
 {% include "componentes/cabecalho_pagina.html" with titulo="Enviar camada" subtitulo="O arquivo fica em análise. Nada é publicado antes da sua confirmação." %}
+{% if camada_do_link_invalida %}
+{% include "componentes/aviso.html" with tipo="aviso" texto="A camada que abriu este envio não existe mais ou mudou de vínculo. Depois de enviar o arquivo, escolha a camada de novo antes de publicar." only %}
+{% endif %}
 {% if estudo_contexto %}
 <section class="ag-painel"><div class="ag-painel-corpo">
 <p class="ag-rotulo">Enviando para o estudo</p>
