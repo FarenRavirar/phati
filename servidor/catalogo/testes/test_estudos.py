@@ -460,6 +460,43 @@ def test_checklist_le_o_vinculo_do_item_em_analise_para_quem_ve_a_revisao(admin,
     assert (sem_ver['PUB']['estado'], sem_ver['PUB']['camada_nome']) == ('faltando', '')
 
 
+def test_camada_retirada_da_revisao_de_trabalho_nao_volta_pela_reserva(admin, usuario, cenario):
+    # Regressão: camada retirada da revisão em análise (sem item) não pode reaparecer pela reserva
+    # `Camada.camada_esperada`, nem contar como publicada, nem virar "não prevista".
+    tipo = _tipo(admin, cenario)
+    esperada = _esperada(admin, tipo, sigla='PUB', ordem_cadastro=1)
+    estudo = _estudo(admin, cenario, tipo)
+    camada = _camada(estudo, esperada, 'Camada retirada')  # a reserva está preenchida de propósito
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, numero=1,
+        sistema_original='EPSG:4674', origem='Levantamento sintetico', hash_original='c' * 64,
+        caminho_original='r.bin', enviada_por=admin, estudo=estudo,
+    )
+    vigente = RevisaoEstudo.objects.create(
+        empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, estudo=estudo, numero=1, estado='vigente',
+        criada_por=admin, resumo_mudanca='Vigente', decidida_por=admin, decidida_em=timezone.now(),
+        justificativa='Aprovação sintética',
+    )
+    ItemRevisao.objects.create(revisao=vigente, camada=camada, versao=versao, estudo=estudo,
+                               camada_esperada=esperada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id)
+    RevisaoEstudo.objects.create(
+        empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, estudo=estudo, numero=2, estado='em_analise',
+        criada_por=admin,
+    )  # sem item: a camada foi retirada da revisão de trabalho
+
+    # Administrador vê a revisão em análise: a camada retirada não aparece em nenhum estado e não soma no resumo.
+    assert [(linha['sigla'], linha['estado']) for linha in estudos.checklist_do_estudo(admin, estudo)] == [
+        ('PUB', 'faltando'),
+    ]
+    assert estudos.resumo_do_estudo(admin, estudo) == (0, 1)
+
+    # Sem ver a revisão em análise, o trabalho é a vigente: a camada continua publicada, como antes.
+    assert [(linha['sigla'], linha['estado']) for linha in estudos.checklist_do_estudo(usuario, estudo)] == [
+        ('PUB', 'publicada'),
+    ]
+    assert estudos.resumo_do_estudo(usuario, estudo) == (1, 1)
+
+
 # --- tradução das restrições de unicidade (R1, R2, R5) ---
 
 

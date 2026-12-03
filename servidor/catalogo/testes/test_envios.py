@@ -313,8 +313,9 @@ def test_envio_com_camada_de_item_de_outra_esperada_recusa(camadas, mundo):
     )
     camada = _item_em_analise(estudo, outra, mundo.operador)
     antes = EnvioCamada.objects.count()
+    dados = _envio_valido()
     with pytest.raises(RecusaIngestao) as erro:
-        envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), estudo_id=estudo.pk,
+        envios.criar_envio(mundo.operador, mundo.f1, dados, estudo_id=estudo.pk,
                            camada_esperada_id=esperada.pk, camada_id=camada.publico_id)
     assert erro.value.erros == ['camada não encontrada neste estudo']
     assert _arquivos(camadas) == []

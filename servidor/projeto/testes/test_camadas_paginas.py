@@ -742,6 +742,15 @@ def test_camada_com_vinculo_so_no_item_da_revisao_abre_o_envio_e_a_confirmacao(
     assert f'&quot;camada_esperada&quot;: {esperada.pk}' in html  # o vínculo vem do item, não da reserva nula
 
 
+def test_confirmacao_leva_a_divisao_atual_da_camada_para_o_manter(cliente_logado, publicador, cenario, estudo, esperada):
+    # R15/C2: o JS abre o select em "Manter" a partir da divisão atual do item, em vez de mandar nulo e retirar a marca.
+    _estudo_no_tema_da_esperada(estudo, esperada)
+    camada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, nome='APP 2026')
+    _item_em_analise(estudo, camada, esperada, publicador.pessoa, coluna_no='no')
+    html = _abrir_confirmacao(cliente_logado, publicador, cenario, estudo=estudo, camada_esperada=esperada)
+    assert '&quot;coluna_no&quot;: &quot;no&quot;' in html
+
+
 def test_camada_do_link_que_mudou_de_vinculo_e_recusada_no_envio(
         cliente_logado, publicador, cenario, estudo, esperada):
     # A camada mudou de vínculo antes do GET: o link não pode virar um envio "sem camada" e cair no fallback da
@@ -795,7 +804,7 @@ def _estudo_no_tema_da_esperada(estudo, esperada):
     estudo.refresh_from_db()
 
 
-def _item_em_analise(estudo, camada, esperada, pessoa):
+def _item_em_analise(estudo, camada, esperada, pessoa, coluna_no=''):
     """Versão e item em análise: o vínculo só no item, como a publicação da Fase 2 grava."""
     versao = VersaoCamada.objects.create(
         camada=camada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, numero=1,
@@ -807,7 +816,8 @@ def _item_em_analise(estudo, camada, esperada, pessoa):
         estado='em_analise', criada_por=pessoa,
     )
     ItemRevisao.objects.create(revisao=revisao_estudo, camada=camada, versao=versao, estudo=estudo,
-                               camada_esperada=esperada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id)
+                               camada_esperada=esperada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
+                               coluna_no=coluna_no)
 
 
 def _url_do_estudo(cenario, estudo):

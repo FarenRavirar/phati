@@ -204,6 +204,79 @@ def camadas_esperadas_de_trabalho(estudo, pessoa):
                 .values_list('camada_id', 'camada_esperada_id'))
 
 
+def itens_de_trabalho(estudo, pessoa):
+    """{id da camada: item} dos itens da revisão de trabalho, em lote (mesma revisão de `camada_esperada_de_trabalho`)."""
+    revisao = revisao_de_trabalho(estudo, pessoa)
+    if revisao is None:
+        return {}
+    return {item.camada_id: item for item in ItemRevisao.objects.filter(revisao=revisao, estudo=estudo)}
+
+
+def _efetiva_no(coluna_no, item_anterior, atributos, tipo):
+    """Coluna do nó efetiva: ausente herda, nulo remove, texto define; validada contra o arquivo novo (A44)."""
+    anterior = item_anterior.coluna_no if item_anterior is not None else ''
+    if coluna_no is AUSENTE:
+        efetiva = anterior
+    elif coluna_no is None:
+        efetiva = ''
+    else:
+        efetiva = (coluna_no or '').strip()
+    if efetiva:
+        if efetiva not in atributos:
+            raise RecusaRevisao(['coluna do nó não existe no arquivo'])
+        if tipo != 'poligono':
+            raise RecusaRevisao([f'a divisão da fazenda precisa de polígonos, não de {tipo}'])
+    return efetiva
+
+
+def _efetiva_limite(limite, item_anterior, tipo, revisao, camada):
+    """Limite efetivo: ausente herda, nulo/falso remove. Só polígono e no máximo um limite por revisão."""
+    anterior = item_anterior.limite if item_anterior is not None else False
+    if limite is AUSENTE:
+        efetiva = anterior
+    else:
+        efetiva = bool(limite)
+    if efetiva:
+        if tipo != 'poligono':
+            raise RecusaRevisao(['limite só vale para camada de polígono'])
+        if ItemRevisao.objects.filter(revisao=revisao, limite=True).exclude(camada=camada).exists():
+            raise RecusaRevisao(['já existe limite nesta revisão'])
+    return efetiva
+
+
+def _validar_cultura(coluna, atributos, ocultos):
+    """Cultura informada existe no arquivo e não está oculta, na mesma ordem das recusas do envio."""
+    if coluna not in atributos:
+        raise RecusaRevisao(['coluna de cultura não existe no arquivo'])
+    if coluna in ocultos:
+        raise RecusaRevisao(['coluna de cultura oculta'])
+
+
+def _efetiva_cultura(coluna_cultura, item_anterior, atributos, ocultos, efetiva_no):
+    """Cultura efetiva: ausente herda, nulo remove, texto define; só no item que é divisão, em coluna existente e visível."""
+    anterior = item_anterior.coluna_cultura if item_anterior is not None else ''
+    informada = coluna_cultura is not AUSENTE
+    if coluna_cultura is AUSENTE:
+        efetiva = anterior
+    elif coluna_cultura is None:
+        efetiva = ''
+    else:
+        efetiva = (coluna_cultura or '').strip()
+
+    if not efetiva_no:
+        # Sem divisão a cultura não existe. A herdada é limpa antes de conferir a coluna no arquivo novo (A44); a
+        # informada explicitamente continua recusada, com a mesma conferência de coluna.
+        if not informada:
+            return ''
+        if efetiva:
+            _validar_cultura(efetiva, atributos, ocultos)
+            raise RecusaRevisao(['coluna de cultura só vale no item que é divisão'])
+        return ''
+    if efetiva:
+        _validar_cultura(efetiva, atributos, ocultos)
+    return efetiva
+
+
 def _marcas_da_publicacao(*, coluna_no, limite, coluna_cultura, item_anterior, atributos, ocultos, tipo, revisao,
                           camada):
     """Regra única das marcas (R15): ausente herda o item anterior, nulo/falso remove, texto define.
@@ -211,59 +284,9 @@ def _marcas_da_publicacao(*, coluna_no, limite, coluna_cultura, item_anterior, a
     A marca herdada é validada contra o arquivo novo (A44). Divisão só de polígono; no máximo um limite por revisão;
     cultura só no item que é divisão e em coluna existente e visível. Levanta `RecusaRevisao` antes de qualquer escrita.
     """
-    anterior_no = item_anterior.coluna_no if item_anterior is not None else ''
-    anterior_cultura = item_anterior.coluna_cultura if item_anterior is not None else ''
-    anterior_limite = item_anterior.limite if item_anterior is not None else False
-
-    if coluna_no is AUSENTE:
-        efetiva_no = anterior_no
-    elif coluna_no is None:
-        efetiva_no = ''
-    else:
-        efetiva_no = (coluna_no or '').strip()
-
-    if efetiva_no:
-        if efetiva_no not in atributos:
-            raise RecusaRevisao(['coluna do nó não existe no arquivo'])
-        if tipo != 'poligono':
-            raise RecusaRevisao([f'a divisão da fazenda precisa de polígonos, não de {tipo}'])
-
-    if limite is AUSENTE:
-        efetiva_limite = anterior_limite
-    else:
-        efetiva_limite = bool(limite)
-    if efetiva_limite:
-        if tipo != 'poligono':
-            raise RecusaRevisao(['limite só vale para camada de polígono'])
-        if ItemRevisao.objects.filter(revisao=revisao, limite=True).exclude(camada=camada).exists():
-            raise RecusaRevisao(['já existe limite nesta revisão'])
-
-    if coluna_cultura is AUSENTE:
-        efetiva_cultura = anterior_cultura
-    elif coluna_cultura is None:
-        efetiva_cultura = ''
-    else:
-        efetiva_cultura = (coluna_cultura or '').strip()
-
-    if not efetiva_no:
-        # Sem divisão a cultura não existe. A herdada é limpa antes de conferir a coluna no arquivo novo (A44); a
-        # informada explicitamente continua recusada, com a mesma conferência de coluna.
-        if coluna_cultura is AUSENTE:
-            efetiva_cultura = ''
-        elif efetiva_cultura:
-            if efetiva_cultura not in atributos:
-                raise RecusaRevisao(['coluna de cultura não existe no arquivo'])
-            if efetiva_cultura in ocultos:
-                raise RecusaRevisao(['coluna de cultura oculta'])
-            raise RecusaRevisao(['coluna de cultura só vale no item que é divisão'])
-        else:
-            efetiva_cultura = ''
-    elif efetiva_cultura:
-        if efetiva_cultura not in atributos:
-            raise RecusaRevisao(['coluna de cultura não existe no arquivo'])
-        if efetiva_cultura in ocultos:
-            raise RecusaRevisao(['coluna de cultura oculta'])
-
+    efetiva_no = _efetiva_no(coluna_no, item_anterior, atributos, tipo)
+    efetiva_limite = _efetiva_limite(limite, item_anterior, tipo, revisao, camada)
+    efetiva_cultura = _efetiva_cultura(coluna_cultura, item_anterior, atributos, ocultos, efetiva_no)
     return Marcas(coluna_no=efetiva_no, coluna_cultura=efetiva_cultura, limite=efetiva_limite)
 
 

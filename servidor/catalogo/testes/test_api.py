@@ -428,6 +428,75 @@ def test_camada_esperada_ausente_mantem_e_nula_remove_o_vinculo(camadas, mundo):
     assert item.camada_esperada_id is None  # nulo remove, mesmo com a anterior arquivada
 
 
+# --- marcas da publicação pela URL real: omitido herda, nulo/falso remove, texto/verdadeiro define (R15) ---------------
+
+
+def _poligonos_das_marcas():
+    return geojson([_poligono(no='G1', cult='Soja', cult2='Milho'), _poligono(no='G2', cult='Soja', cult2='Milho')])
+
+
+def _item_em_analise_da(camada_id):
+    return ItemRevisao.objects.get(camada__publico_id=camada_id, revisao__estado='em_analise')
+
+
+def test_publicacao_http_campos_omitidos_herdam_divisao_limite_e_cultura(camadas, mundo):
+    primeira = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                         coluna_no='no', limite=True, coluna_cultura='cult')
+    assert primeira.status_code == 201, primeira.content
+    camada_id = primeira.json()['camada_id']
+    # Segundo envio sem nenhuma das três marcas: herda o item anterior da camada (R15).
+    segunda = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                        camada_id=camada_id)
+    assert segunda.status_code == 201, segunda.content
+    item = _item_em_analise_da(camada_id)
+    assert (item.coluna_no, item.coluna_cultura, item.limite) == ('no', 'cult', True)
+
+
+def test_publicacao_http_coluna_no_nula_remove_divisao_e_cultura(camadas, mundo):
+    primeira = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                         coluna_no='no', coluna_cultura='cult')
+    assert primeira.status_code == 201, primeira.content
+    camada_id = primeira.json()['camada_id']
+    # Nulo explícito retira a divisão; a cultura herdada cai junto, sem ser informada (R15).
+    segunda = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                        camada_id=camada_id, coluna_no=None, nos=[mundo.g1.pk, mundo.g1.pk])
+    assert segunda.status_code == 201, segunda.content
+    item = _item_em_analise_da(camada_id)
+    assert (item.coluna_no, item.coluna_cultura) == ('', '')
+
+
+def test_publicacao_http_coluna_cultura_nula_limpa_e_texto_define(camadas, mundo):
+    primeira = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                         coluna_no='no', coluna_cultura='cult')
+    assert primeira.status_code == 201, primeira.content
+    camada_id = primeira.json()['camada_id']
+    # Nulo explícito limpa a cultura, mantendo a divisão herdada.
+    nula = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                     camada_id=camada_id, coluna_cultura=None)
+    assert nula.status_code == 201, nula.content
+    item = _item_em_analise_da(camada_id)
+    assert (item.coluna_no, item.coluna_cultura) == ('no', '')
+    # Texto define outra coluna de cultura, com a divisão ainda herdada.
+    texto = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                      camada_id=camada_id, coluna_cultura='cult2')
+    assert texto.status_code == 201, texto.content
+    item = _item_em_analise_da(camada_id)
+    assert (item.coluna_no, item.coluna_cultura) == ('no', 'cult2')
+
+
+def test_publicacao_http_limite_verdadeiro_e_falso_define_a_marca(camadas, mundo):
+    primeira = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                         limite=True, nos=[mundo.g1.pk, mundo.g1.pk])
+    assert primeira.status_code == 201, primeira.content
+    camada_id = primeira.json()['camada_id']
+    assert _item_em_analise_da(camada_id).limite is True
+    # Falso explícito remove o limite.
+    segunda = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                        camada_id=camada_id, limite=False, nos=[mundo.g1.pk, mundo.g1.pk])
+    assert segunda.status_code == 201, segunda.content
+    assert _item_em_analise_da(camada_id).limite is False
+
+
 def test_envio_pelo_navegador_exige_o_token_csrf(camadas, mundo):
     # Sessão de navegador (cookie) com CSRF conferido: POST sem token é 403; com o token do cookie, 201.
     senha_texto = 'uma senha longa e unica 2026'
@@ -756,9 +825,9 @@ def test_envio_sem_permissao_nao_aceita_os_campos_novos(camadas, mundo):
 # --- prévia com área, colunas preenchidas e nomes do envio (spec 012 T7.1, R24) ----------------------------------------
 
 
-def _poligono(valor=0, obs=''):
+def _poligono(valor=0, obs='', **extras):
     """Quadrado sintético de ~0,01° × 0,01° (~1,2 km²) em SRID 4674, como o da publicação."""
-    return {'type': 'Feature', 'properties': {'valor': valor, 'obs': obs},
+    return {'type': 'Feature', 'properties': {'valor': valor, 'obs': obs, **extras},
             'geometry': {'type': 'Polygon', 'coordinates': [[[-48.30, -10.70], [-48.29, -10.70], [-48.29, -10.69],
                                                              [-48.30, -10.69], [-48.30, -10.70]]]}}
 

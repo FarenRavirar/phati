@@ -5,7 +5,6 @@ concorrência com duas transações reais. Dado sintético.
 """
 
 import threading
-import time
 import uuid
 from types import SimpleNamespace
 
@@ -149,10 +148,12 @@ def test_perfil_cartografico_torna_vigente_sem_publicar_camada(mundo):
 def test_curador_tecnico_usuario_nao_tornam_nem_recusam(mundo, pessoa):
     camada = _camada(mundo.estudo)
     nova = _analise(mundo.estudo, mundo.admin, camada, _versao(camada, mundo.admin))
+    pessoa_do_caso = getattr(mundo, pessoa)
+    edicao = _edicao(nova)
     with pytest.raises(PermissionDenied):
-        revisao.tornar_vigente(getattr(mundo, pessoa), nova, 'Tentativa', _edicao(nova))
+        revisao.tornar_vigente(pessoa_do_caso, nova, 'Tentativa', edicao)
     with pytest.raises(PermissionDenied):
-        revisao.recusar(getattr(mundo, pessoa), nova, 'Tentativa', _edicao(nova))
+        revisao.recusar(pessoa_do_caso, nova, 'Tentativa', edicao)
     assert RevisaoEstudo.objects.get(pk=nova.pk).estado == 'em_analise'
 
 
@@ -169,15 +170,26 @@ def test_recusar_arquiva_com_decisao_e_proximo_envio_abre_outra(mundo):
 def test_aprovacao_sem_resumo_justificativa_ou_item_e_recusada_sem_gravar(mundo):
     camada = _camada(mundo.estudo)
     vazia = _revisao(mundo.estudo, mundo.admin)
+    edicao_vazia = _edicao(vazia)
     with pytest.raises(RecusaRevisao, match='resumo'):
-        revisao.tornar_vigente(mundo.admin, vazia, 'Justificativa', _edicao(vazia))
+        revisao.tornar_vigente(mundo.admin, vazia, 'Justificativa', edicao_vazia)
     # Outro estudo: um estudo tem no máximo uma revisão em análise (índice).
     camada_b = _camada(mundo.estudo_b)
     com_item = _analise(mundo.estudo_b, mundo.admin, camada_b, _versao(camada_b, mundo.admin))
+    edicao_com_item = _edicao(com_item)
     with pytest.raises(RecusaRevisao, match='justificativa'):
-        revisao.tornar_vigente(mundo.admin, com_item, '   ', _edicao(com_item))
+        revisao.tornar_vigente(mundo.admin, com_item, '   ', edicao_com_item)
     assert RevisaoEstudo.objects.get(pk=vazia.pk).estado == 'em_analise'
     assert RevisaoEstudo.objects.get(pk=com_item.pk).estado == 'em_analise'
+
+
+def test_aprovacao_com_resumo_e_justificativa_sem_item_e_recusada(mundo):
+    # Resumo e justificativa preenchidos não bastam: sem item, a aprovação recusa e a revisão continua em análise (R5).
+    sem_item = _revisao(mundo.estudo, mundo.admin, resumo_mudanca='Resumo sintético')
+    edicao = _edicao(sem_item)
+    with pytest.raises(RecusaRevisao, match='ao menos um item'):
+        revisao.tornar_vigente(mundo.admin, sem_item, 'Justificativa', edicao)
+    assert RevisaoEstudo.objects.get(pk=sem_item.pk).estado == 'em_analise'
 
 
 def test_edicao_vista_desatualizada_recusa_sem_gravar(mundo):
@@ -199,8 +211,9 @@ def test_falha_entre_as_marcas_desfaz_a_aprovacao(mundo, monkeypatch):
         raise RuntimeError('falha simulada depois de substituir a vigente')
 
     monkeypatch.setattr(revisao, '_marcar_vigente', falha)
+    edicao = _edicao(nova)
     with pytest.raises(RuntimeError):
-        revisao.tornar_vigente(mundo.admin, nova, 'Aprovação', _edicao(nova))
+        revisao.tornar_vigente(mundo.admin, nova, 'Aprovação', edicao)
     antiga.refresh_from_db()
     nova.refresh_from_db()
     assert (antiga.estado, nova.estado) == ('vigente', 'em_analise')
@@ -212,13 +225,14 @@ def test_estudo_arquivado_recusa_transicoes(mundo):
     nova = _analise(mundo.estudo, mundo.admin, camada, _versao(camada, mundo.admin, 2), numero=2)
     Estudo.objects.filter(pk=mundo.estudo.pk).update(
         arquivada_em=timezone.now(), arquivada_por=mundo.admin, arquivamento=uuid.uuid4())
+    edicao = _edicao(nova)
     for chamada in (
         lambda: revisao.abrir_em_analise(mundo.estudo, mundo.admin),
-        lambda: revisao.tornar_vigente(mundo.admin, nova, 'Aprovação', _edicao(nova)),
-        lambda: revisao.recusar(mundo.admin, nova, 'Recusa', _edicao(nova)),
-        lambda: revisao.editar(mundo.admin, nova, 'Resumo', '', '', _edicao(nova)),
+        lambda: revisao.tornar_vigente(mundo.admin, nova, 'Aprovação', edicao),
+        lambda: revisao.recusar(mundo.admin, nova, 'Recusa', edicao),
+        lambda: revisao.editar(mundo.admin, nova, 'Resumo', '', '', edicao),
         lambda: revisao.nova_a_partir_de(mundo.admin, vigente),
-        lambda: revisao.conferir(mundo.curador, nova, 'Ok', _edicao(nova)),
+        lambda: revisao.conferir(mundo.curador, nova, 'Ok', edicao),
     ):
         with pytest.raises(RecusaRevisao, match='estudo arquivado'):
             chamada()
@@ -252,8 +266,9 @@ def test_nova_a_partir_da_propria_vigente_usa_base_igual_precedente(mundo):
 def test_nova_revisao_sem_publicar_camada_e_negada(mundo, pessoa):
     camada = _camada(mundo.estudo)
     vigente = _vigente(mundo.estudo, mundo.admin, camada, _versao(camada, mundo.admin))
+    pessoa_do_caso = getattr(mundo, pessoa)
     with pytest.raises(PermissionDenied):
-        revisao.nova_a_partir_de(getattr(mundo, pessoa), vigente)
+        revisao.nova_a_partir_de(pessoa_do_caso, vigente)
 
 
 # --- conferência (R25, A24) -------------------------------------------------------------------------------------------
@@ -276,8 +291,10 @@ def test_curador_confere_e_conferir_de_novo_sobrescreve_sem_mudar_edicao(mundo):
 def test_tecnico_e_usuario_nao_conferem(mundo, pessoa):
     camada = _camada(mundo.estudo)
     nova = _analise(mundo.estudo, mundo.admin, camada, _versao(camada, mundo.admin))
+    pessoa_do_caso = getattr(mundo, pessoa)
+    edicao = _edicao(nova)
     with pytest.raises(PermissionDenied):
-        revisao.conferir(getattr(mundo, pessoa), nova, 'Tentativa', _edicao(nova))
+        revisao.conferir(pessoa_do_caso, nova, 'Tentativa', edicao)
 
 
 # --- item: vínculo, divisão e cultura (R7, R15, A43, A45) -------------------------------------------------------------
@@ -293,8 +310,9 @@ def test_editar_item_troca_camada_esperada_em_tres_passos(mundo):
     item_b = _item(revisao_analise, camada_b, _versao(camada_b, mundo.admin), camada_esperada=esperada_y)
 
     # B ainda tem Y: A não pode assumir Y antes de B liberar (índice `item_uma_camada_esperada`).
+    edicao = _edicao(revisao_analise)
     with pytest.raises(RecusaRevisao, match='já ligada'):
-        revisao.editar_item(mundo.admin, revisao_analise, item_a, _edicao(revisao_analise), vinculo=esperada_y)
+        revisao.editar_item(mundo.admin, revisao_analise, item_a, edicao, vinculo=esperada_y)
     revisao.editar_item(mundo.admin, revisao_analise, item_b, _edicao(revisao_analise), vinculo=None)
     item_b = ItemRevisao.objects.get(revisao=revisao_analise, camada=camada_b)
     revisao.editar_item(mundo.admin, revisao_analise, item_a, _edicao(revisao_analise), vinculo=esperada_y)
@@ -324,8 +342,9 @@ def test_editar_item_nunca_marca_divisao(mundo):
     camada = _camada(mundo.estudo)
     nova = _analise(mundo.estudo, mundo.admin, camada, _versao(camada, mundo.admin))
     item = ItemRevisao.objects.get(revisao=nova)
+    edicao = _edicao(nova)
     with pytest.raises(RecusaRevisao, match='não marca divisão'):
-        revisao.editar_item(mundo.admin, nova, item, _edicao(nova), coluna_no='no')
+        revisao.editar_item(mundo.admin, nova, item, edicao, coluna_no='no')
     assert ItemRevisao.objects.get(pk=item.pk).coluna_no == ''
 
 
@@ -336,8 +355,9 @@ def test_editar_item_limite_em_camada_nao_poligono_e_recusado(mundo):
                           geometria=GEOSGeometry('POINT(-48.3 -10.7)', srid=4674), sub_area=mundo.g1, valores={})
     nova = _analise(mundo.estudo, mundo.admin, camada, versao)
     item = ItemRevisao.objects.get(revisao=nova)
+    edicao = _edicao(nova)
     with pytest.raises(RecusaRevisao, match='polígono'):
-        revisao.editar_item(mundo.admin, nova, item, _edicao(nova), limite=True)
+        revisao.editar_item(mundo.admin, nova, item, edicao, limite=True)
     assert ItemRevisao.objects.get(pk=item.pk).limite is False
 
 
@@ -377,8 +397,9 @@ def test_restaurar_estudo_com_divisao_ou_limite_vigente_em_outro_estudo_e_recusa
         arquivada_em=timezone.now(), arquivada_por=mundo.admin, arquivamento=uuid.uuid4())
     camada_b = _camada(mundo.estudo_b, 'Divisão B')
     _vigente(mundo.estudo_b, mundo.admin, camada_b, _versao(camada_b, mundo.admin), coluna_no='no')
+    estudo_a = Estudo.objects.get(pk=mundo.estudo.pk)
     with pytest.raises(Exception) as recusa:
-        estudos.desarquivar_estudo(mundo.admin, Estudo.objects.get(pk=mundo.estudo.pk))
+        estudos.desarquivar_estudo(mundo.admin, estudo_a)
     assert 'já vigente em outro estudo desta fazenda' in str(recusa.value)
     assert Estudo.objects.get(pk=mundo.estudo.pk).arquivada_em is not None
 
@@ -475,15 +496,16 @@ def test_item_trava_a_revisao_contra_a_promocao(mundo, monkeypatch):
     camada = _camada(mundo.estudo)
     nova = _analise(mundo.estudo, mundo.admin, camada, _versao(camada, mundo.admin))
     versao_nova = _versao(camada, mundo.admin, 2)
-    evento = threading.Event()
+    travou = threading.Event()
+    liberar = threading.Event()
     original = revisao._item_substituido
 
-    def lento(*args, **kwargs):
-        evento.set()
-        time.sleep(0.5)
+    def segura(*args, **kwargs):
+        travou.set()
+        assert liberar.wait(timeout=10), 'o teste não liberou a trava da revisão'
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(revisao, '_item_substituido', lento)
+    monkeypatch.setattr(revisao, '_item_substituido', segura)
 
     def inserir():
         try:
@@ -495,29 +517,54 @@ def test_item_trava_a_revisao_contra_a_promocao(mundo, monkeypatch):
 
     fio = threading.Thread(target=inserir)
     fio.start()
-    assert evento.wait(timeout=5)
-    inicio = time.monotonic()
-    with transaction.atomic():
-        RevisaoEstudo.objects.filter(pk=nova.pk).update(edicao=F('edicao'))
-    esperou = time.monotonic() - inicio
-    fio.join(timeout=60)
-    assert not fio.is_alive()
-    assert esperou >= 0.4, f'a promoção não esperou a trava da revisão ({esperou:.3f}s)'
+    assert travou.wait(timeout=10)
+
+    tentou = threading.Event()
+    promoveu = threading.Event()
+    ordem = []
+    falhas = []
+
+    def promover():
+        try:
+            tentou.set()
+            with transaction.atomic():
+                RevisaoEstudo.objects.filter(pk=nova.pk).update(edicao=F('edicao'))
+            ordem.append('promocao')
+        except BaseException as erro:  # noqa: BLE001 — o teste confere o que a promoção recebeu
+            falhas.append(erro)
+        finally:
+            promoveu.set()
+            connections.close_all()
+
+    fio_promocao = threading.Thread(target=promover)
+    fio_promocao.start()
+    assert tentou.wait(timeout=10)
+    # Enquanto a inserção segura a linha, a promoção fica bloqueada: só termina depois da liberação.
+    assert not promoveu.wait(timeout=2), 'a promoção não esperou a trava da revisão'
+    ordem.append('liberacao')
+    liberar.set()
+    assert promoveu.wait(timeout=10)
+    fio.join(timeout=10)
+    fio_promocao.join(timeout=10)
+    assert not fio.is_alive() and not fio_promocao.is_alive()
+    assert falhas == []
+    assert ordem == ['liberacao', 'promocao']
 
 
 def test_arquivar_fazenda_espera_a_trava_da_aprovacao(mundo, monkeypatch):
     camada = _camada(mundo.estudo)
     nova = _analise(mundo.estudo, mundo.admin, camada, _versao(camada, mundo.admin))
-    evento = threading.Event()
+    travou = threading.Event()
+    liberar = threading.Event()
     original = revisao._travar_fazenda
 
-    def lenta(estudo):
+    def segura(estudo):
         fazenda = original(estudo)
-        evento.set()
-        time.sleep(0.5)
+        travou.set()
+        assert liberar.wait(timeout=10), 'o teste não liberou a trava da fazenda'
         return fazenda
 
-    monkeypatch.setattr(revisao, '_travar_fazenda', lenta)
+    monkeypatch.setattr(revisao, '_travar_fazenda', segura)
 
     def aprovar():
         try:
@@ -528,11 +575,35 @@ def test_arquivar_fazenda_espera_a_trava_da_aprovacao(mundo, monkeypatch):
 
     fio = threading.Thread(target=aprovar)
     fio.start()
-    assert evento.wait(timeout=5)
-    inicio = time.monotonic()
-    from territorio.models import Fazenda
-    cadastro.arquivar(mundo.admin, Fazenda.objects.get(pk=mundo.f1.pk))
-    esperou = time.monotonic() - inicio
-    fio.join(timeout=60)
-    assert not fio.is_alive()
-    assert esperou >= 0.4, f'o arquivamento não esperou a trava da fazenda ({esperou:.3f}s)'
+    assert travou.wait(timeout=10)
+
+    tentou = threading.Event()
+    arquivou = threading.Event()
+    ordem = []
+    resultados = []
+
+    def arquivar_fazenda():
+        try:
+            from territorio.models import Fazenda
+            tentou.set()
+            resultados.append(cadastro.arquivar(mundo.admin, Fazenda.objects.get(pk=mundo.f1.pk)))
+            ordem.append('arquivamento')
+        except BaseException as erro:  # noqa: BLE001 — o teste confere o que o arquivamento recebeu
+            resultados.append(erro)
+        finally:
+            arquivou.set()
+            connections.close_all()
+
+    fio_arquivar = threading.Thread(target=arquivar_fazenda)
+    fio_arquivar.start()
+    assert tentou.wait(timeout=10)
+    # Enquanto a aprovação segura a fazenda, o arquivamento fica bloqueado: só termina depois da liberação.
+    assert not arquivou.wait(timeout=2), 'o arquivamento não esperou a trava da fazenda'
+    ordem.append('liberacao')
+    liberar.set()
+    assert arquivou.wait(timeout=10)
+    fio.join(timeout=10)
+    fio_arquivar.join(timeout=10)
+    assert not fio.is_alive() and not fio_arquivar.is_alive()
+    assert ordem == ['liberacao', 'arquivamento']
+    assert resultados and not isinstance(resultados[0], BaseException)

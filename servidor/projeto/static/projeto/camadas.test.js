@@ -10,6 +10,7 @@ const {
   erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna, rotuloDoServidor, iniciarEnvio,
   camadasPorEstudo, preencherCamadasEsperadas, preencherTemaDoEstudo, camadasDoEstudo, camadaDaEsperada,
   preencherCamadasDoEstudo, preencherNomeDaCamada, guardarNomeDaPessoa, nomeDaPessoa, iniciarConfirmacao,
+  MANTER_DIVISAO,
 } = require('./camadas.js');
 
 const PROJETO = path.join(__dirname, '..', '..');
@@ -70,6 +71,17 @@ test('publicação leva camada_esperada_id quando há seleção e null quando "N
   assert.equal(montarPublicacao({ ...base, camada_esperada_id: '3' }, {}).camada_esperada_id, 3);
   assert.equal(montarPublicacao({ ...base, camada_esperada_id: '' }, {}).camada_esperada_id, null);
   assert.equal(montarPublicacao(base, {}).camada_esperada_id, null);
+});
+
+test('C2: manter divisão omite coluna_no e nos; "Sem divisão" continua mandando null explícito', () => {
+  const manter = montarPublicacao(
+    { estudo_id: '1', ocultos: [], coluna_no: MANTER_DIVISAO, escolhas: { 1: 2 } }, { nos_sugeridos: [7] },
+  );
+  assert.equal(Object.hasOwn(manter, 'coluna_no'), false);
+  assert.equal(Object.hasOwn(manter, 'nos'), false);
+  const sem = montarPublicacao({ estudo_id: '1', ocultos: [], coluna_no: '' }, { nos_sugeridos: [7] });
+  assert.equal(sem.coluna_no, null);
+  assert.deepEqual(sem.nos, [7]);
 });
 
 // Lista de camadas esperadas por estudo (014 R7): o servidor manda um JSON num `data-`; o JS troca as opções sem rota nova.
@@ -705,8 +717,8 @@ const POR_ESTUDO_V4 = {
     { valor: '4', rotulo: 'OUT · Outra' },
     { valor: '5', rotulo: 'SEM · Sem camada' },
   ], camadas_do_estudo: [
-    { valor: 'publico-1', rotulo: 'APP 2025', camada_esperada: 3 },
-    { valor: 'publico-2', rotulo: 'APP 2026', camada_esperada: 4 },
+    { valor: 'publico-1', rotulo: 'APP 2025', camada_esperada: 3, coluna_no: 'no' },
+    { valor: 'publico-2', rotulo: 'APP 2026', camada_esperada: 4, coluna_no: '' },
   ] },
   8: { tema: 'Topografia', url: '/empresa/1/fazenda/2/estudo/8', camadas: [], camadas_do_estudo: [] },
 };
@@ -833,6 +845,52 @@ test('V4: Não prevista mantém a camada existente e o envio manda camada_id del
   assert.equal(corpos.length, 1);
   assert.equal(corpos[0].camada_id, 'publico-1');
   assert.equal(corpos[0].camada_esperada_id, null);
+});
+
+// C2: repúblicação sem alteração. A camada escolhida já é divisão: o select abre em "Manter" e o corpo não leva
+// `coluna_no` nem `nos`, para o servidor herdar a divisão (e a cultura) do item anterior (R15).
+test('C2: repúblicação sem alteração abre em Manter e omite coluna_no e nos', async () => {
+  const { elementos } = await abrirCenarioDaConfirmacao({ camadaEsperada: '3', camadaId: 'publico-1' });
+  assert.equal(elementos.campo_coluna_no.value, MANTER_DIVISAO);
+  const corpos = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opcoes) => {
+    corpos.push(JSON.parse(opcoes.body));
+    return { status: 201, json: async () => ({}) };
+  };
+  try {
+    await elementos['formulario-publicacao'].listeners.submit({ preventDefault() {} });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(corpos.length, 1);
+  assert.equal(Object.hasOwn(corpos[0], 'coluna_no'), false);
+  assert.equal(Object.hasOwn(corpos[0], 'nos'), false);
+});
+
+test('C2: trocar para camada sem divisão volta o select para "Sem divisão"', async () => {
+  const { elementos } = await abrirCenarioDaConfirmacao({ camadaEsperada: '3', camadaId: 'publico-1' });
+  assert.equal(elementos.campo_coluna_no.value, MANTER_DIVISAO);
+  trocarEscolha(elementos.campo_camada_id, 'publico-2');
+  assert.equal(elementos.campo_coluna_no.value, '');
+});
+
+test('C2: escolher "Sem divisão" de propósito manda coluna_no null', async () => {
+  const { elementos } = await abrirCenarioDaConfirmacao({ camadaEsperada: '3', camadaId: 'publico-1' });
+  elementos.campo_coluna_no.value = '';
+  const corpos = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opcoes) => {
+    corpos.push(JSON.parse(opcoes.body));
+    return { status: 201, json: async () => ({}) };
+  };
+  try {
+    await elementos['formulario-publicacao'].listeners.submit({ preventDefault() {} });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(corpos[0].coluna_no, null);
+  assert.ok(Array.isArray(corpos[0].nos));
 });
 
 // Item 2 da revisão da PR #119: trocar o estudo durante o POST não muda a URL de "Voltar ao estudo".

@@ -1096,7 +1096,7 @@ def test_publicar_com_vigente_existente_nao_altera_a_vigente(camadas, mundo):
     antes = (item_vigente.pk, item_vigente.versao_id)
     segunda = _publicar(mundo, _criar(mundo, _poligonos()), camada_id=primeira.camada_id)
     item_vigente.refresh_from_db()
-    assert (item_vigente.pk, item_vigente.versao_id) == antes
+    assert antes == (item_vigente.pk, item_vigente.versao_id)
     assert segunda.revisao_de_entrada_id != vigente.pk
     assert _item_da(segunda).versao_id == segunda.pk
 

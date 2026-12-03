@@ -432,16 +432,24 @@ def checklist_do_estudo(pessoa, estudo):
 
     Camada esperada ativa com camada = "publicada"; obrigatória sem camada = "faltando"; opcional e quando aplicável sem
     camada = o próprio rótulo; camada esperada arquivada com camada publicada = "Item arquivado". Camada do estudo sem
-    camada esperada = "Não prevista". Só entram as camadas que a pessoa alcança (`catalogo.alcance`): a de outra sub-área
-    não existe para ela. Função única: a tela e o teste leem daqui.
+    camada esperada = "Não prevista". Com revisão no estudo, camada sem item na revisão de trabalho está retirada e não
+    aparece: a ausência de item não é ausência de revisão, então a reserva `Camada.camada_esperada` só vale sem revisão.
+    Só entram as camadas que a pessoa alcança (`catalogo.alcance`): a de outra sub-área não existe para ela. Função única:
+    a tela e o teste leem daqui.
     """
     esperadas = list(CamadaEsperada.objects.filter(tema_id=estudo.tema_id).order_by('ordem_cadastro', 'pk'))
     camadas = list(camadas_visiveis(pessoa, _fazenda_de(estudo)).filter(estudo_id=estudo.pk).order_by('nome', 'pk'))
+    tem_revisao = RevisaoEstudo.objects.filter(estudo=estudo).exists()
     trabalho = camadas_esperadas_de_trabalho(estudo, pessoa)
     por_esperada = {}
     nao_previstas = []
     for camada in camadas:
-        esperada_id = trabalho.get(camada.pk, camada.camada_esperada_id)
+        if tem_revisao:
+            if camada.pk not in trabalho:
+                continue  # retirada da revisão de trabalho: não é publicada nem "não prevista"
+            esperada_id = trabalho[camada.pk]
+        else:
+            esperada_id = camada.camada_esperada_id
         if esperada_id is None:
             nao_previstas.append(camada)
         else:

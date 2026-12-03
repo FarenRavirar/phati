@@ -23,7 +23,7 @@ from catalogo.alcance import camadas_visiveis
 from catalogo.ingestao import LIMITES_PADRAO
 from catalogo.models import Camada, CamadaEsperada, EnvioCamada, Estudo
 from catalogo.pendencias import fazendas_que_publicam, pendencias_da_pessoa
-from catalogo.revisao import camada_esperada_de_trabalho, camadas_esperadas_de_trabalho
+from catalogo.revisao import camada_esperada_de_trabalho, itens_de_trabalho
 from permissao.pode import age_em_algum_escopo, com_permissao, permissoes_efetivas
 from projeto.ficha import SEM_INFORMACAO
 from projeto.mapa import com_politica_do_mapa, mapa_ativo
@@ -87,30 +87,44 @@ def _pk(bruto):
     return int(bruto)
 
 
+def _estudo_pedido(fazenda, estudo_bruto):
+    """Estudo ativo da fazenda do `?estudo=`; id inválido ou de outra fazenda vira None, sem erro."""
+    estudo_id = _pk(estudo_bruto)
+    return Estudo.objects.filter(pk=estudo_id, fazenda=fazenda, arquivada_em__isnull=True).first() if estudo_id else None
+
+
+def _camada_esperada_pedida(estudo, camada_bruta):
+    """Camada esperada ativa do tema do estudo; id inválido ou de outro tema vira None."""
+    camada_id = _pk(camada_bruta)
+    return CamadaEsperada.objects.filter(pk=camada_id, tema_id=estudo.tema_id, arquivada_em__isnull=True).first() if camada_id else None
+
+
+def _camada_publicada_do_link(pessoa, fazenda, estudo, camada, camada_publica_bruta):
+    """Camada publicada do link, se visível à pessoa e vinculada à mesma camada esperada; senão None."""
+    try:
+        publico_id = UUID(camada_publica_bruta)
+    except (TypeError, ValueError, AttributeError):
+        return None
+    candidata = camadas_visiveis(pessoa, fazenda).filter(publico_id=publico_id, estudo=estudo).first()
+    if candidata is None:
+        return None
+    atual = camada_esperada_de_trabalho(candidata, estudo, pessoa)
+    if atual is not None and atual.pk == camada.pk:
+        return candidata
+    return None
+
+
 def _contexto_pedido(pessoa, fazenda, estudo_bruto, camada_bruta, camada_publica_bruta):
     """Estudo ativo da fazenda, a camada esperada do tema e, se o link a trouxe, a camada publicada visível à pessoa e
     vinculada à mesma camada esperada. Estudo inválido é ignorado (sem erro e sem vazar nome), como o `?area=` da
     Divisão; o servidor confere de novo na criação do envio e na confirmação (R7/R8). A camada do link que não existe
     mais, saiu do alcance ou mudou de vínculo é recusada com aviso (R7): sem isso ela viraria um link sem camada e a
     confirmação pré-selecionaria outra pela camada esperada."""
-    estudo_id = _pk(estudo_bruto)
-    estudo = Estudo.objects.filter(pk=estudo_id, fazenda=fazenda, arquivada_em__isnull=True).first() if estudo_id else None
+    estudo = _estudo_pedido(fazenda, estudo_bruto)
     if estudo is None:
         return None, None, None, False
-    camada_id = _pk(camada_bruta)
-    camada = CamadaEsperada.objects.filter(pk=camada_id, tema_id=estudo.tema_id, arquivada_em__isnull=True).first() if camada_id else None
-    publicada = None
-    if camada is not None:
-        try:
-            publico_id = UUID(camada_publica_bruta)
-        except (TypeError, ValueError, AttributeError):
-            publico_id = None
-        if publico_id is not None:
-            candidata = camadas_visiveis(pessoa, fazenda).filter(publico_id=publico_id, estudo=estudo).first()
-            if candidata is not None:
-                atual = camada_esperada_de_trabalho(candidata, estudo, pessoa)
-                if atual is not None and atual.pk == camada.pk:
-                    publicada = candidata
+    camada = _camada_esperada_pedida(estudo, camada_bruta)
+    publicada = _camada_publicada_do_link(pessoa, fazenda, estudo, camada, camada_publica_bruta) if camada is not None else None
     camada_do_link_invalida = bool(camada_publica_bruta) and publicada is None
     return estudo, camada, publicada, camada_do_link_invalida
 
@@ -193,13 +207,15 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
         # troca as opções e o tema quando o estudo muda, sem rota nova.
         camadas_por_estudo = {}
         for estudo in estudos:
-            trabalho = camadas_esperadas_de_trabalho(estudo, requisicao.user)
+            itens = itens_de_trabalho(estudo, requisicao.user)
             camadas_por_estudo[str(estudo.pk)] = {
                 'tema': estudo.tema.nome,
                 'camadas': por_tema.get(estudo.tema_id, []),
                 'camadas_do_estudo': [
                     {'valor': str(c.publico_id), 'rotulo': c.nome,
-                     'camada_esperada': trabalho.get(c.pk, c.camada_esperada_id)}
+                     'camada_esperada': itens[c.pk].camada_esperada_id if c.pk in itens else c.camada_esperada_id,
+                     # Divisão atual do item de trabalho: o JS abre em "Manter" e omite a marca, em vez de removê-la.
+                     'coluna_no': itens[c.pk].coluna_no if c.pk in itens else ''}
                     for c in por_estudo_camadas.get(estudo.pk, [])
                 ],
                 'url': reverse('estudo', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk, 'estudo_id': estudo.pk}),
