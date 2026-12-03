@@ -171,11 +171,11 @@ def _camada_da_publicacao(estudo, camada_id, nome):
     return camada
 
 
-def _camada_esperada_efetiva(camada, estudo, camada_esperada_id):
+def _camada_esperada_efetiva(camada, estudo, camada_esperada_id, pessoa):
     """Id efetivo: informado, ou o do item de trabalho quando omitido; sem item, a reserva `Camada.camada_esperada` (R3)."""
     if camada_esperada_id is not AUSENTE:
         return camada_esperada_id
-    esperada = camada_esperada_de_trabalho(camada, estudo)
+    esperada = camada_esperada_de_trabalho(camada, estudo, pessoa)
     return esperada.pk if esperada is not None else None
 
 
@@ -268,7 +268,7 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, ca
         try:
             revisao = revisao_em_analise(estudo) or abrir_em_analise(estudo, pessoa)
             item_anterior = ItemRevisao.objects.filter(revisao=revisao, camada=camada).first()
-            esperada_id = _camada_esperada_efetiva(camada, estudo, camada_esperada_id)
+            esperada_id = _camada_esperada_efetiva(camada, estudo, camada_esperada_id, pessoa)
             camada_esperada = validar_camada_esperada(esperada_id, envio.empresa_id, estudo, previa.tipo)
             # Uma camada esperada já ligada a outra camada da revisão: publicar como nova versão da existente (R3, A28).
             if camada_esperada is not None and ItemRevisao.objects.filter(

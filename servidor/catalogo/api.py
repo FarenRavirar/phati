@@ -20,7 +20,7 @@ from ninja.files import UploadedFile
 from catalogo import envios, publicacao
 from catalogo.alcance import alcance_de_feicoes, camada_visivel, filtro_de_alcance
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao
-from catalogo.models import AtributoVersao, Camada, EnvioCamada, Feicao, VersaoCamada
+from catalogo.models import (ESTADO_VIGENTE, AtributoVersao, Camada, EnvioCamada, Feicao, ItemRevisao, VersaoCamada)
 from catalogo.publicacao import AUSENTE, EnvioNaoEncontrado, RecusaPublicacao, publicar_envio
 from permissao.pode import exige_permissao, pode
 from territorio.models import Fazenda, SubArea
@@ -187,9 +187,17 @@ def publicar(request, envio_id: UUID, dados: EntradaPublicacao):
 @exige_permissao('ver', _fazenda_visivel('ver'))
 def camadas(request, fazenda_id: int, limite: Annotated[int, parametros.Query(ge=1, le=LIMITE_MAXIMO)] = LIMITE_PADRAO,
             deslocamento: Annotated[int, parametros.Query(ge=0)] = 0):
+    camadas_pagina = list(
+        Camada.objects.filter(fazenda_id=fazenda_id).order_by('id')[deslocamento:deslocamento + limite]
+    )
+    # A divisão é a marca do item da revisão VIGENTE: item em análise nunca conta (R15). Só a página pedida é consultada.
+    com_divisao = set(
+        ItemRevisao.objects.filter(camada_id__in=[c.pk for c in camadas_pagina], revisao__estado=ESTADO_VIGENTE)
+        .exclude(coluna_no='').values_list('camada_id', flat=True)
+    )
     itens = [
-        {'camada_id': str(c.publico_id), 'nome': c.nome, 'divisao': c.coluna_no is not None}
-        for c in Camada.objects.filter(fazenda_id=fazenda_id).order_by('id')[deslocamento:deslocamento + limite]
+        {'camada_id': str(c.publico_id), 'nome': c.nome, 'divisao': c.pk in com_divisao}
+        for c in camadas_pagina
     ]
     return {'itens': itens, 'limite': limite, 'deslocamento': deslocamento}
 

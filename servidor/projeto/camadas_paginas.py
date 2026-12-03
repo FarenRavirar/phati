@@ -23,6 +23,7 @@ from catalogo.alcance import camadas_visiveis
 from catalogo.ingestao import LIMITES_PADRAO
 from catalogo.models import Camada, CamadaEsperada, EnvioCamada, Estudo
 from catalogo.pendencias import fazendas_que_publicam, pendencias_da_pessoa
+from catalogo.revisao import camada_esperada_de_trabalho, camadas_esperadas_de_trabalho
 from permissao.pode import age_em_algum_escopo, com_permissao, permissoes_efetivas
 from projeto.ficha import SEM_INFORMACAO
 from projeto.mapa import com_politica_do_mapa, mapa_ativo
@@ -105,9 +106,11 @@ def _contexto_pedido(pessoa, fazenda, estudo_bruto, camada_bruta, camada_publica
         except (TypeError, ValueError, AttributeError):
             publico_id = None
         if publico_id is not None:
-            publicada = camadas_visiveis(pessoa, fazenda).filter(
-                publico_id=publico_id, estudo=estudo, camada_esperada=camada,
-            ).first()
+            candidata = camadas_visiveis(pessoa, fazenda).filter(publico_id=publico_id, estudo=estudo).first()
+            if candidata is not None:
+                atual = camada_esperada_de_trabalho(candidata, estudo, pessoa)
+                if atual is not None and atual.pk == camada.pk:
+                    publicada = candidata
     camada_do_link_invalida = bool(camada_publica_bruta) and publicada is None
     return estudo, camada, publicada, camada_do_link_invalida
 
@@ -190,11 +193,13 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
         # troca as opções e o tema quando o estudo muda, sem rota nova.
         camadas_por_estudo = {}
         for estudo in estudos:
+            trabalho = camadas_esperadas_de_trabalho(estudo, requisicao.user)
             camadas_por_estudo[str(estudo.pk)] = {
                 'tema': estudo.tema.nome,
                 'camadas': por_tema.get(estudo.tema_id, []),
                 'camadas_do_estudo': [
-                    {'valor': str(c.publico_id), 'rotulo': c.nome, 'camada_esperada': c.camada_esperada_id}
+                    {'valor': str(c.publico_id), 'rotulo': c.nome,
+                     'camada_esperada': trabalho.get(c.pk, c.camada_esperada_id)}
                     for c in por_estudo_camadas.get(estudo.pk, [])
                 ],
                 'url': reverse('estudo', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk, 'estudo_id': estudo.pk}),

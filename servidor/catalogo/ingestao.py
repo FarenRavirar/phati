@@ -371,12 +371,16 @@ def _caminho_seguro(caminho, pasta):
     return texto
 
 
-def _familia(geometria):
-    nome = geometria.geom_type.name
+def familia_da_geometria(nome):
+    """Família ('ponto', 'linha', 'poligono') do nome da geometria, com o `Multi` normalizado; sem família, None."""
     for prefixo, familia in FAMILIAS:
         if nome.replace('Multi', '', 1).startswith(prefixo):
             return familia
     return None
+
+
+def _familia(geometria):
+    return familia_da_geometria(geometria.geom_type.name)
 
 
 def _pontos(tupla):

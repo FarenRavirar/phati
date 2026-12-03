@@ -754,6 +754,37 @@ def test_reenvio_sem_coluna_no_mantem_a_divisao_do_item(camadas, mundo):
     assert _item_da(terceira).coluna_no == ''
 
 
+def _divisao_com_cultura(mapa):
+    return geojson([
+        {'type': 'Feature', 'properties': {'no': nome, 'cult': 'Soja'},
+         'geometry': {'type': 'Polygon', 'coordinates': [anel]}}
+        for nome, anel in mapa.items()
+    ])
+
+
+def test_retirar_divisao_limpa_cultura_herdada_antes_de_conferir_a_coluna(camadas, mundo):
+    # A44: o arquivo novo sem a coluna de cultura anterior não pode barrar a retirada da divisão. A cultura herdada é
+    # limpa antes da conferência da coluna.
+    primeira = _publicar(mundo, _criar(mundo, _divisao_com_cultura({'G1': BIG})), nos=(), coluna_no='no',
+                         coluna_cultura='cult', nome='Divisao')
+    assert (_item_da(primeira).coluna_no, _item_da(primeira).coluna_cultura) == ('no', 'cult')
+    envio = _criar(mundo, _divisao({'G1': BIG}))
+    segunda = _publicar(mundo, envio, camada_id=primeira.camada_id, nome='Divisao', nos=[mundo.g1.pk],
+                        coluna_no=None)
+    item = _item_da(segunda)
+    assert (item.coluna_no, item.coluna_cultura) == ('', '')
+
+
+@pytest.mark.parametrize('retirar', [True, False])
+def test_cultura_explicita_sem_divisao_continua_recusada(camadas, mundo, retirar):
+    # Nulo explícito e campo omitido sem item anterior: cultura não vazia sem divisão é recusada com a mensagem própria.
+    envio = _criar(mundo, _cultura_e_divisao())
+    kwargs = {'coluna_no': None} if retirar else {}
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio, nos=(), coluna_cultura='cult', nome='Divisao', **kwargs)
+    assert excinfo.value.erros == ['coluna de cultura só vale no item que é divisão']
+
+
 def test_sugestao_por_maior_area_usa_a_divisao_publicada(camadas, mundo):
     _publicar(mundo, _criar(mundo, _divisao({'G1': BIG, 'G2': FAR})), nos=(), coluna_no='no', nome='Divisao')
     versao = _publicar(mundo, _criar(mundo, _poligonos(1)), nos=[mundo.g2.pk])  # o contorno de G1 cobre a feição

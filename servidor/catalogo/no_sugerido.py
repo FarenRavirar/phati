@@ -40,11 +40,15 @@ def nos_da_fazenda(fazenda):
 def contornos_da_divisao(fazenda):
     """{id do nó: geometria} da divisão da fazenda (spec 015, R15): marca do item da revisão de trabalho.
 
-    Vale a divisão da revisão vigente de estudo não arquivado; sem vigente, a da revisão em análise. Se houver mais de
-    uma, a de `criada_em` mais recente, desempate por `id`. A versão é a do item com `coluna_no`; uma divisão republicada
-    troca o contorno sem apagar a anterior. Sem revisão, sem item de divisão ou sem feição ligada a nó, devolve {}: sem
-    divisão, sem sugestão. Feição com o mesmo nó várias vezes entra como união. A RLS é a do chamador."""
-    consulta = RevisaoEstudo.objects.filter(estudo__fazenda=fazenda, estudo__arquivada_em__isnull=True)
+    Vale a divisão da revisão vigente de estudo não arquivado; sem vigente, a da revisão em análise. Só entram revisões
+    com item de divisão: uma vigente mais recente sem divisão não esconde a de outro estudo. Se houver mais de uma, a de
+    `criada_em` mais recente, desempate por `id`. A versão é a do item com `coluna_no`; uma divisão republicada troca o
+    contorno sem apagar a anterior. Sem revisão, sem item de divisão ou sem feição ligada a nó, devolve {}: sem divisão,
+    sem sugestão. Feição com o mesmo nó várias vezes entra como união. A RLS é a do chamador."""
+    com_divisao = ItemRevisao.objects.exclude(coluna_no='').values('revisao_id')
+    consulta = RevisaoEstudo.objects.filter(
+        estudo__fazenda=fazenda, estudo__arquivada_em__isnull=True, pk__in=com_divisao,
+    )
     revisao = consulta.filter(estado=ESTADO_VIGENTE).order_by('-criada_em', '-id').first()
     if revisao is None:
         revisao = consulta.filter(estado=ESTADO_EM_ANALISE).order_by('-criada_em', '-id').first()

@@ -101,6 +101,25 @@ def _espelho(estudo, pessoa, nome='Esperada'):
                                          ordem_cadastro=1, ordem_desenho=1)
 
 
+# --- família da geometria da versão (R3/R8) --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(('wkt', 'familia'), [
+    ('POINT(-48.3 -10.7)', 'ponto'),
+    ('MULTIPOINT((-48.3 -10.7),(-48.29 -10.69))', 'ponto'),
+    ('LINESTRING(-48.3 -10.7,-48.29 -10.69)', 'linha'),
+    ('MULTILINESTRING((-48.3 -10.7,-48.29 -10.69),(-48.28 -10.68,-48.27 -10.67))', 'linha'),
+    ('POLYGON((-48.4 -10.8,-48.3 -10.8,-48.3 -10.6,-48.4 -10.6,-48.4 -10.8))', 'poligono'),
+    ('MULTIPOLYGON(((-48.4 -10.8,-48.3 -10.8,-48.3 -10.6,-48.4 -10.6,-48.4 -10.8)))', 'poligono'),
+])
+def test_tipo_da_versao_normaliza_as_geometrias_multi(mundo, wkt, familia):
+    camada = _camada(mundo.estudo)
+    versao = _versao(camada, mundo.admin)
+    Feicao.objects.create(versao=versao, empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk,
+                          geometria=GEOSGeometry(wkt, srid=4674), valores={})
+    assert revisao.tipo_da_versao(versao) == familia
+
+
 # --- transições básicas (R5, R6, R8) ---------------------------------------------------------------------------------
 
 
@@ -320,6 +339,32 @@ def test_editar_item_limite_em_camada_nao_poligono_e_recusado(mundo):
     with pytest.raises(RecusaRevisao, match='polígono'):
         revisao.editar_item(mundo.admin, nova, item, _edicao(nova), limite=True)
     assert ItemRevisao.objects.get(pk=item.pk).limite is False
+
+
+def test_retirar_item_remove_incrementa_edicao_e_audita(mundo):
+    camada = _camada(mundo.estudo)
+    nova = _analise(mundo.estudo, mundo.admin, camada, _versao(camada, mundo.admin))
+    item = ItemRevisao.objects.get(revisao=nova)
+    antes = _edicao(nova)
+    revisao.retirar_item(mundo.admin, nova, item, antes)
+    assert not ItemRevisao.objects.filter(pk=item.pk).exists()
+    assert _edicao(nova) == antes + 1
+    evento = EventoAuditoria.objects.get(acao='revisao_item_retirado', alvo_id=nova.pk)
+    assert evento.detalhes['camada'] == camada.pk
+    assert evento.detalhes['nome'] == camada.nome
+
+
+def test_retirar_item_com_edicao_vista_desatualizada_recusa_sem_gravar(mundo):
+    camada = _camada(mundo.estudo)
+    nova = _analise(mundo.estudo, mundo.admin, camada, _versao(camada, mundo.admin))
+    item = ItemRevisao.objects.get(revisao=nova)
+    vista = _edicao(nova)
+    revisao.editar(mundo.admin, nova, 'Resumo novo', '', '', vista)
+    atual = _edicao(nova)
+    with pytest.raises(RecusaRevisao, match='recarregue'):
+        revisao.retirar_item(mundo.admin, nova, item, vista)
+    assert ItemRevisao.objects.filter(pk=item.pk).exists()
+    assert _edicao(nova) == atual
 
 
 # --- estudo arquivado e restauração (R22, A27, A27b) ------------------------------------------------------------------

@@ -16,9 +16,10 @@ from django.db import connection
 from django.test import Client
 from django.utils import timezone
 
+from catalogo import revisao
 from catalogo.ingestao import Limites, MENSAGEM_TAMANHO
-from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao, Tema,
-                             VersaoCamada)
+from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao,
+                             RevisaoEstudo, Tema, VersaoCamada)
 from catalogo.testes.test_ingestao import geojson
 from identidade import cpf as modulo_cpf
 from projeto.ficha import CAMPOS, SEM_INFORMACAO
@@ -121,6 +122,51 @@ def test_feliz_envia_le_previa_publica_lista_e_le_feicoes(camadas, mundo):
     assert [i['indice'] for i in v2['itens']] == [1, 2]
     pks = list(Feicao.objects.filter(versao__camada__publico_id=camada_id, versao__numero=2).order_by('id').values_list('id', flat=True))
     assert pks[0] > 2
+
+
+# --- divisão na listagem: só a marca do item vigente ----------------------------------------------------------------
+
+def _camada_com_divisao(mundo, *, estado, coluna_no, numero=1):
+    camada = Camada.objects.create(estudo=mundo.estudo, empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk,
+                                   nome=f'Divisão {numero}')
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintetico', hash_original='a' * 64, caminho_original='d.bin', enviada_por=mundo.operador,
+        estudo_id=mundo.estudo.pk,
+    )
+    revisao_estudo = RevisaoEstudo.objects.create(
+        empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk, estudo=mundo.estudo, numero=numero, estado=estado,
+        criada_por=mundo.operador, resumo_mudanca='Resumo sintético',
+    )
+    ItemRevisao.objects.create(revisao=revisao_estudo, camada=camada, versao=versao, estudo=mundo.estudo,
+                               empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk, coluna_no=coluna_no)
+    return camada, revisao_estudo
+
+
+def _divisao_da_lista(mundo):
+    return {item['nome']: item['divisao']
+            for item in _ler(mundo.operador, f'fazendas/{mundo.f1.pk}/camadas').json()['itens']}
+
+
+def _edicao_de(revisao_estudo):
+    return RevisaoEstudo.objects.get(pk=revisao_estudo.pk).edicao
+
+
+def test_lista_de_camadas_mostra_divisao_so_do_item_vigente(camadas, mundo):
+    _, em_analise = _camada_com_divisao(mundo, estado='em_analise', coluna_no='no')
+    # Item em análise nunca conta, mesmo com a coluna marcada: a listagem é da vigente (R15).
+    assert _divisao_da_lista(mundo) == {'Divisão 1': False}
+    revisao.tornar_vigente(mundo.operador, em_analise, 'Aprovação sintética', _edicao_de(em_analise))
+    assert _divisao_da_lista(mundo) == {'Divisão 1': True}
+    # A retirada também só vale depois de aprovada: a revisão em análise ainda não muda a listagem.
+    vigente = RevisaoEstudo.objects.get(pk=em_analise.pk)
+    nova = revisao.nova_a_partir_de(mundo.operador, vigente)
+    item = ItemRevisao.objects.get(revisao=nova)
+    revisao.editar_item(mundo.operador, nova, item, _edicao_de(nova), retirar_divisao=True)
+    assert _divisao_da_lista(mundo) == {'Divisão 1': True}
+    revisao.editar(mundo.operador, nova, 'Retira a divisão', '', '', _edicao_de(nova))
+    revisao.tornar_vigente(mundo.operador, nova, 'Retirada aprovada', _edicao_de(nova))
+    assert _divisao_da_lista(mundo) == {'Divisão 1': False}
 
 
 # --- geometria da prévia para o mapa (R12) -----------------------------------------------------------------------------

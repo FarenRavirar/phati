@@ -10,6 +10,7 @@ FOR NO KEY UPDATE, e sem essa trava a leitura da política `item_so_em_analise_i
 (achado de revisão da entrega das fases 0 e 1).
 """
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import cast
 
@@ -18,6 +19,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import F, Max
 from django.utils import timezone
 
+from catalogo.ingestao import familia_da_geometria
 from catalogo.metadados import LIMITE_TEXTO
 from catalogo.models import (ESTADO_ARQUIVADA, ESTADO_EM_ANALISE, ESTADO_SUBSTITUIDA, ESTADO_VIGENTE, AtributoVersao,
                              CamadaEsperada, Estudo, Feicao, ItemRevisao, RevisaoEstudo)
@@ -26,7 +28,6 @@ from permissao.pode import com_permissao, esquecer, pode
 from territorio.models import Fazenda
 
 _ESTADOS_DECIDIDOS = (ESTADO_SUBSTITUIDA, ESTADO_ARQUIVADA, ESTADO_VIGENTE)
-_FAMILIA_DA_GEOMETRIA = {'Point': 'ponto', 'LineString': 'linha', 'Polygon': 'poligono'}
 
 
 class RecusaRevisao(Exception):
@@ -99,6 +100,24 @@ def _travar_revisao(revisao):
     return RevisaoEstudo.objects.select_for_update().get(pk=revisao.pk)
 
 
+@contextmanager
+def _transicao(pessoa, revisao, acao, *, edicao_vista=AUSENTE, mensagem='editar',
+               estado='revisão não está em análise', travar_fazenda=False):
+    """Trava estudo (e fazenda quando a transição muda vigência), relê a permissão e confere estado e edição."""
+    with com_permissao(pessoa, acao):
+        estudo = _travar_estudo(Estudo(pk=revisao.estudo_id))
+        if travar_fazenda:
+            _travar_fazenda(estudo)
+        _conferir_permissao(pessoa, acao, estudo)
+        _conferir_estudo_ativo(estudo)
+        revisao = _travar_revisao(RevisaoEstudo(pk=revisao.pk))
+        if revisao.estado != ESTADO_EM_ANALISE:
+            raise RecusaRevisao([estado])
+        if edicao_vista is not AUSENTE and edicao_vista != revisao.edicao:
+            raise RecusaRevisao([f'a revisão mudou: recarregue a página antes de {mensagem}'])
+        yield estudo, revisao
+
+
 def _vigente(estudo):
     return RevisaoEstudo.objects.filter(estudo=estudo, estado=ESTADO_VIGENTE).first()
 
@@ -131,9 +150,12 @@ def revisao_em_analise(estudo):
 
 
 def tipo_da_versao(versao):
-    """Família da geometria da versão ('ponto', 'linha', 'poligono') ou None quando não há feição."""
+    """Família da geometria da versão ('ponto', 'linha', 'poligono') ou None quando não há feição.
+
+    Usa a mesma normalização da ingestão (`familia_da_geometria`): `MultiPoint`, `MultiLineString` e `MultiPolygon`
+    caem na família do tipo simples."""
     geometria = Feicao.objects.filter(versao_id=versao.pk).values_list('geometria', flat=True).first()
-    return None if geometria is None else _FAMILIA_DA_GEOMETRIA.get(geometria.geom_type)
+    return None if geometria is None else familia_da_geometria(geometria.geom_type)
 
 
 def validar_camada_esperada(esperada_id, empresa_id, estudo, tipo):
@@ -152,16 +174,34 @@ def validar_camada_esperada(esperada_id, empresa_id, estudo, tipo):
     return esperada
 
 
-def camada_esperada_de_trabalho(camada, estudo):
-    """Camada esperada do item de trabalho: em análise, senão vigente; sem item, a reserva `Camada.camada_esperada`."""
-    for estado in (ESTADO_EM_ANALISE, ESTADO_VIGENTE):
-        revisao = RevisaoEstudo.objects.filter(estudo=estudo, estado=estado).first()
-        if revisao is not None:
-            item = ItemRevisao.objects.filter(revisao=revisao, camada=camada).first()
-            if item is not None:
-                return item.camada_esperada
-            break
+def revisao_de_trabalho(estudo, pessoa):
+    """Revisão de trabalho: a em análise quando a pessoa a vê (`ver_revisao_em_analise`), senão a vigente."""
+    if pode(pessoa, 'ver_revisao_em_analise', _fazenda_de(estudo)):
+        em_analise = revisao_em_analise(estudo)
+        if em_analise is not None:
+            return em_analise
+    return _vigente(estudo)
+
+
+def camada_esperada_de_trabalho(camada, estudo, pessoa):
+    """Camada esperada do item de trabalho: em análise (se visível), senão a vigente; sem item, a reserva
+    `Camada.camada_esperada`."""
+    revisao = revisao_de_trabalho(estudo, pessoa)
+    if revisao is not None:
+        item = ItemRevisao.objects.filter(revisao=revisao, camada=camada).first()
+        if item is not None:
+            return item.camada_esperada
     return camada.camada_esperada
+
+
+def camadas_esperadas_de_trabalho(estudo, pessoa):
+    """{id da camada: id da camada esperada} dos itens da revisão de trabalho, em lote (mesma regra de
+    `camada_esperada_de_trabalho`)."""
+    revisao = revisao_de_trabalho(estudo, pessoa)
+    if revisao is None:
+        return {}
+    return dict(ItemRevisao.objects.filter(revisao=revisao, estudo=estudo)
+                .values_list('camada_id', 'camada_esperada_id'))
 
 
 def _marcas_da_publicacao(*, coluna_no, limite, coluna_cultura, item_anterior, atributos, ocultos, tipo, revisao,
@@ -205,15 +245,24 @@ def _marcas_da_publicacao(*, coluna_no, limite, coluna_cultura, item_anterior, a
     else:
         efetiva_cultura = (coluna_cultura or '').strip()
 
-    if efetiva_cultura:
+    if not efetiva_no:
+        # Sem divisão a cultura não existe. A herdada é limpa antes de conferir a coluna no arquivo novo (A44); a
+        # informada explicitamente continua recusada, com a mesma conferência de coluna.
+        if coluna_cultura is AUSENTE:
+            efetiva_cultura = ''
+        elif efetiva_cultura:
+            if efetiva_cultura not in atributos:
+                raise RecusaRevisao(['coluna de cultura não existe no arquivo'])
+            if efetiva_cultura in ocultos:
+                raise RecusaRevisao(['coluna de cultura oculta'])
+            raise RecusaRevisao(['coluna de cultura só vale no item que é divisão'])
+        else:
+            efetiva_cultura = ''
+    elif efetiva_cultura:
         if efetiva_cultura not in atributos:
             raise RecusaRevisao(['coluna de cultura não existe no arquivo'])
         if efetiva_cultura in ocultos:
             raise RecusaRevisao(['coluna de cultura oculta'])
-    if not efetiva_no:
-        if coluna_cultura is not AUSENTE and efetiva_cultura:
-            raise RecusaRevisao(['coluna de cultura só vale no item que é divisão'])
-        efetiva_cultura = ''  # divisão retirada limpa a cultura (CHECK do banco)
 
     return Marcas(coluna_no=efetiva_no, coluna_cultura=efetiva_cultura, limite=efetiva_limite)
 
@@ -264,13 +313,7 @@ def _item_substituido(revisao, versao, camada_esperada, marcas):
 
 def acrescentar_item(pessoa, revisao, versao, camada_esperada=None, *, marcas):
     """Troca o item da camada na revisão em análise (DELETE e INSERT), sob a trava da revisão e do estudo (R3, R26)."""
-    with com_permissao(pessoa, 'publicar_camada'):
-        estudo = _travar_estudo(Estudo(pk=revisao.estudo_id))
-        _conferir_permissao(pessoa, 'publicar_camada', estudo)
-        _conferir_estudo_ativo(estudo)
-        revisao = _travar_revisao(revisao)
-        if revisao.estado != ESTADO_EM_ANALISE:
-            raise RecusaRevisao(['revisão não está em análise'])
+    with _transicao(pessoa, revisao, 'publicar_camada') as (_, revisao):
         if camada_esperada is not None and ItemRevisao.objects.filter(
                 revisao=revisao, camada_esperada=camada_esperada).exclude(camada_id=versao.camada_id).exists():
             raise RecusaRevisao(['já existe camada desta camada esperada neste estudo'])
@@ -284,15 +327,7 @@ def editar_item(pessoa, revisao, item, edicao_vista, *, vinculo: CamadaEsperada 
     """Edita vínculo, limite e cultura e retira a divisão, trocando o item (R7). Nunca marca divisão (R15)."""
     if extras:
         raise RecusaRevisao(['editar item não marca divisão'])
-    with com_permissao(pessoa, 'publicar_camada'):
-        estudo = _travar_estudo(Estudo(pk=revisao.estudo_id))
-        _conferir_permissao(pessoa, 'publicar_camada', estudo)
-        _conferir_estudo_ativo(estudo)
-        revisao = _travar_revisao(revisao)
-        if revisao.estado != ESTADO_EM_ANALISE:
-            raise RecusaRevisao(['revisão não está em análise'])
-        if edicao_vista != revisao.edicao:
-            raise RecusaRevisao(['a revisão mudou: recarregue a página antes de editar'])
+    with _transicao(pessoa, revisao, 'publicar_camada', edicao_vista=edicao_vista, mensagem='editar') as (estudo, revisao):
         item = ItemRevisao.objects.filter(pk=item.pk, revisao=revisao).first()
         if item is None:
             raise RecusaRevisao(['item não pertence a esta revisão'])
@@ -324,15 +359,7 @@ def editar_item(pessoa, revisao, item, edicao_vista, *, vinculo: CamadaEsperada 
 
 def retirar_item(pessoa, revisao, item, edicao_vista):
     """Retira só o item da revisão em análise; versão, arquivo e camada ficam (R4)."""
-    with com_permissao(pessoa, 'publicar_camada'):
-        estudo = _travar_estudo(Estudo(pk=revisao.estudo_id))
-        _conferir_permissao(pessoa, 'publicar_camada', estudo)
-        _conferir_estudo_ativo(estudo)
-        revisao = _travar_revisao(revisao)
-        if revisao.estado != ESTADO_EM_ANALISE:
-            raise RecusaRevisao(['revisão não está em análise'])
-        if edicao_vista != revisao.edicao:
-            raise RecusaRevisao(['a revisão mudou: recarregue a página antes de editar'])
+    with _transicao(pessoa, revisao, 'publicar_camada', edicao_vista=edicao_vista, mensagem='editar') as (_, revisao):
         item = ItemRevisao.objects.filter(pk=item.pk, revisao=revisao).first()
         if item is None:
             raise RecusaRevisao(['item não pertence a esta revisão'])
@@ -348,15 +375,7 @@ def editar(pessoa, revisao, resumo, motivacao, referencia, edicao_vista):
     resumo = _texto(resumo, 'resumo')
     motivacao = _texto(motivacao, 'motivação')
     referencia = _texto(referencia, 'referência da autorização')
-    with com_permissao(pessoa, 'publicar_camada'):
-        estudo = _travar_estudo(Estudo(pk=revisao.estudo_id))
-        _conferir_permissao(pessoa, 'publicar_camada', estudo)
-        _conferir_estudo_ativo(estudo)
-        revisao = _travar_revisao(revisao)
-        if revisao.estado != ESTADO_EM_ANALISE:
-            raise RecusaRevisao(['revisão não está em análise'])
-        if edicao_vista != revisao.edicao:
-            raise RecusaRevisao(['a revisão mudou: recarregue a página antes de editar'])
+    with _transicao(pessoa, revisao, 'publicar_camada', edicao_vista=edicao_vista, mensagem='editar') as (_, revisao):
         RevisaoEstudo.objects.filter(pk=revisao.pk).update(
             resumo_mudanca=resumo, motivacao=motivacao, referencia_autorizacao=referencia, edicao=F('edicao') + 1,
         )
@@ -370,15 +389,8 @@ def editar(pessoa, revisao, resumo, motivacao, referencia, edicao_vista):
 def conferir(pessoa, revisao, observacao, edicao_vista):
     """Registra a conferência do Curador nas colunas da própria revisão (R25); não muda `edicao` nem o estado."""
     observacao = _texto(observacao, 'observação da conferência')
-    with com_permissao(pessoa, 'conferir_revisao_enviada'):
-        estudo = _travar_estudo(Estudo(pk=revisao.estudo_id))
-        _conferir_permissao(pessoa, 'conferir_revisao_enviada', estudo)
-        _conferir_estudo_ativo(estudo)
-        revisao = _travar_revisao(revisao)
-        if revisao.estado != ESTADO_EM_ANALISE:
-            raise RecusaRevisao(['só revisão em análise é conferida'])
-        if edicao_vista != revisao.edicao:
-            raise RecusaRevisao(['a revisão mudou: recarregue a página antes de conferir'])
+    with _transicao(pessoa, revisao, 'conferir_revisao_enviada', edicao_vista=edicao_vista,
+                    mensagem='conferir', estado='só revisão em análise é conferida') as (_, revisao):
         agora = timezone.now()
         RevisaoEstudo.objects.filter(pk=revisao.pk).update(
             conferida_por=pessoa, conferida_em=agora, edicao_conferida=edicao_vista,
@@ -390,18 +402,24 @@ def conferir(pessoa, revisao, observacao, edicao_vista):
         return revisao
 
 
-def _conferir_conflito(revisao, estudo):
-    """Uma divisão e um limite por fazenda, entre estudos não arquivados (R22). Mensagem própria de conflito."""
+def conflito_de_divisao_ou_limite(estudo, revisao):
+    """Divisão ou limite da revisão já vigente em outro estudo não arquivado da fazenda (R22)."""
     itens = ItemRevisao.objects.filter(revisao=revisao)
     tem_divisao = itens.exclude(coluna_no='').exists()
     tem_limite = itens.filter(limite=True).exists()
     if not (tem_divisao or tem_limite):
-        return
+        return False
     outras = ItemRevisao.objects.filter(
         revisao__fazenda_id=estudo.fazenda_id, revisao__estado=ESTADO_VIGENTE,
         revisao__estudo__arquivada_em__isnull=True,
     ).exclude(revisao__estudo_id=estudo.pk)
-    if (tem_divisao and outras.exclude(coluna_no='').exists()) or (tem_limite and outras.filter(limite=True).exists()):
+    return bool((tem_divisao and outras.exclude(coluna_no='').exists())
+                or (tem_limite and outras.filter(limite=True).exists()))
+
+
+def _conferir_conflito(revisao, estudo):
+    """Uma divisão e um limite por fazenda, entre estudos não arquivados (R22). Mensagem própria de conflito."""
+    if conflito_de_divisao_ou_limite(estudo, revisao):
         raise RecusaRevisao(['divisão (ou limite) já vigente em outro estudo desta fazenda'])
 
 
@@ -421,16 +439,8 @@ def _marcar_vigente(revisao, pessoa, justificativa, agora):
 def tornar_vigente(pessoa, revisao, justificativa, edicao_vista):
     """Aprova a revisão em análise: a vigente anterior vira substituída antes, na mesma transação (R5, R8, E5)."""
     justificativa = _texto(justificativa, 'justificativa', obrigatorio=True)
-    with com_permissao(pessoa, 'tornar_revisao_vigente'):
-        estudo = _travar_estudo(Estudo(pk=revisao.estudo_id))
-        _travar_fazenda(estudo)
-        _conferir_permissao(pessoa, 'tornar_revisao_vigente', estudo)
-        _conferir_estudo_ativo(estudo)
-        revisao = _travar_revisao(RevisaoEstudo(pk=revisao.pk))
-        if revisao.estado != ESTADO_EM_ANALISE:
-            raise RecusaRevisao(['revisão não está em análise'])
-        if edicao_vista != revisao.edicao:
-            raise RecusaRevisao(['a revisão mudou: recarregue a página antes de aprovar'])
+    with _transicao(pessoa, revisao, 'tornar_revisao_vigente', edicao_vista=edicao_vista,
+                    mensagem='aprovar', travar_fazenda=True) as (estudo, revisao):
         if not (revisao.resumo_mudanca or '').strip():
             raise RecusaRevisao(['resumo é obrigatório para tornar vigente'])
         if not ItemRevisao.objects.filter(revisao=revisao).exists():
@@ -450,16 +460,8 @@ def tornar_vigente(pessoa, revisao, justificativa, edicao_vista):
 def recusar(pessoa, revisao, justificativa, edicao_vista):
     """Recusa a revisão em análise (arquivada), com decisão completa (R6)."""
     justificativa = _texto(justificativa, 'justificativa', obrigatorio=True)
-    with com_permissao(pessoa, 'tornar_revisao_vigente'):
-        estudo = _travar_estudo(Estudo(pk=revisao.estudo_id))
-        _travar_fazenda(estudo)
-        _conferir_permissao(pessoa, 'tornar_revisao_vigente', estudo)
-        _conferir_estudo_ativo(estudo)
-        revisao = _travar_revisao(RevisaoEstudo(pk=revisao.pk))
-        if revisao.estado != ESTADO_EM_ANALISE:
-            raise RecusaRevisao(['revisão não está em análise'])
-        if edicao_vista != revisao.edicao:
-            raise RecusaRevisao(['a revisão mudou: recarregue a página antes de recusar'])
+    with _transicao(pessoa, revisao, 'tornar_revisao_vigente', edicao_vista=edicao_vista,
+                    mensagem='recusar', travar_fazenda=True) as (_, revisao):
         agora = timezone.now()
         RevisaoEstudo.objects.filter(pk=revisao.pk).update(
             estado=ESTADO_ARQUIVADA, decidida_por=pessoa, decidida_em=agora, justificativa=justificativa,

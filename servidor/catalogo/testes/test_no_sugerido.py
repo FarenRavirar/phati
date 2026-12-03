@@ -4,6 +4,7 @@ Geometrias sintéticas em SRID 4674 perto de (-48,3; -10,7). A feição tem 0,01
 em frações exatas, e a área de uma faixa de longitude é proporcional à largura no mesmo intervalo de latitude."""
 
 import uuid
+from datetime import timedelta
 
 import pytest
 from django.contrib.gis.geos import GEOSGeometry
@@ -336,6 +337,43 @@ def test_divisao_em_analise_nao_muda_a_sugestao_enquanto_a_vigente_existe(cenari
                                empresa=cenario.x, fazenda=cenario.f1, coluna_no='no')
     Feicao.objects.create(versao=versao_analise, empresa=cenario.x, fazenda=cenario.f1, geometria=direita,
                           sub_area=cenario.g1)
+
+    contorno = contornos_da_divisao(cenario.f1)[cenario.g1.pk]
+    assert contorno.equals(esquerda)
+
+
+def test_vigente_mais_recente_sem_divisao_nao_esconde_a_divisao_de_outro_estudo(cenario, fabrica_pessoa):
+    # Regressão: a revisão escolhida precisa ter item de divisão; estudo B (mais recente, sem divisão) não esconde o A.
+    from catalogo.models import Camada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
+    pessoa = fabrica_pessoa('Autora da divisão')
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    estudo_a = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo A')
+    estudo_b = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo B')
+    esquerda = GEOSGeometry('POLYGON((-48.40 -10.80,-48.30 -10.80,-48.30 -10.60,-48.40 -10.60,-48.40 -10.80))', srid=4674)
+
+    camada_a = Camada.objects.create(estudo=estudo_a, empresa=cenario.x, fazenda=cenario.f1, nome='Divisão A')
+    versao_a = VersaoCamada.objects.create(
+        camada=camada_a, empresa=cenario.x, fazenda=cenario.f1, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintetico', hash_original='a' * 64, caminho_original='a.bin', enviada_por=pessoa)
+    vigente_a = RevisaoEstudo.objects.create(
+        empresa=cenario.x, fazenda=cenario.f1, estudo=estudo_a, numero=1, estado='vigente', criada_por=pessoa,
+        resumo_mudanca='Vigente A', decidida_por=pessoa, decidida_em=timezone.now(), justificativa='Aprovada')
+    ItemRevisao.objects.create(revisao=vigente_a, camada=camada_a, versao=versao_a, estudo=estudo_a,
+                               empresa=cenario.x, fazenda=cenario.f1, coluna_no='no')
+    Feicao.objects.create(versao=versao_a, empresa=cenario.x, fazenda=cenario.f1, geometria=esquerda,
+                          sub_area=cenario.g1)
+    # Estudo B: revisão vigente mais recente, sem item de divisão.
+    RevisaoEstudo.objects.filter(pk=vigente_a.pk).update(criada_em=timezone.now() - timedelta(days=1))
+
+    camada_b = Camada.objects.create(estudo=estudo_b, empresa=cenario.x, fazenda=cenario.f1, nome='Camada B')
+    versao_b = VersaoCamada.objects.create(
+        camada=camada_b, empresa=cenario.x, fazenda=cenario.f1, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintetico', hash_original='b' * 64, caminho_original='b.bin', enviada_por=pessoa)
+    vigente_b = RevisaoEstudo.objects.create(
+        empresa=cenario.x, fazenda=cenario.f1, estudo=estudo_b, numero=1, estado='vigente', criada_por=pessoa,
+        resumo_mudanca='Vigente B', decidida_por=pessoa, decidida_em=timezone.now(), justificativa='Aprovada')
+    ItemRevisao.objects.create(revisao=vigente_b, camada=camada_b, versao=versao_b, estudo=estudo_b,
+                               empresa=cenario.x, fazenda=cenario.f1, coluna_no='')
 
     contorno = contornos_da_divisao(cenario.f1)[cenario.g1.pk]
     assert contorno.equals(esquerda)

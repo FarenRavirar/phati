@@ -72,6 +72,23 @@ def _camada_com_feicao(estudo, esperada, no, nome, enviou):
     return camada
 
 
+def _camada_em_revisao(estudo, esperada, pessoa, nome='Camada em análise'):
+    """Camada com versão e item em análise: o vínculo fica só no item, como a publicação da Fase 2 grava."""
+    camada = Camada.objects.create(estudo=estudo, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, nome=nome)
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, numero=1,
+        sistema_original='EPSG:4674', origem='Levantamento sintetico', hash_original='b' * 64,
+        caminho_original='y.bin', enviada_por=pessoa,
+    )
+    revisao_estudo = RevisaoEstudo.objects.create(
+        empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, estudo=estudo, numero=1,
+        estado='em_analise', criada_por=pessoa,
+    )
+    ItemRevisao.objects.create(revisao=revisao_estudo, camada=camada, versao=versao, estudo=estudo,
+                               camada_esperada=esperada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id)
+    return camada
+
+
 # --- tipo de estudo ---
 
 
@@ -427,6 +444,20 @@ def test_camada_esperada_arquivada_sem_camada_sai_do_checklist(admin, cenario):
     estudo = _estudo(admin, cenario, tipo)
     estudos.arquivar_camada_esperada(admin, esperada)
     assert estudos.checklist_do_estudo(admin, estudo) == []
+
+
+def test_checklist_le_o_vinculo_do_item_em_analise_para_quem_ve_a_revisao(admin, usuario, cenario):
+    # Regressão da Fase 2: a publicação grava o vínculo só no item; `Camada.camada_esperada` fica nula.
+    tipo = _tipo(admin, cenario)
+    esperada = _esperada(admin, tipo, sigla='PUB', ordem_cadastro=1)
+    estudo = _estudo(admin, cenario, tipo)
+    _camada_em_revisao(estudo, esperada, admin)
+
+    por_sigla = {linha['sigla']: linha for linha in estudos.checklist_do_estudo(admin, estudo)}
+    assert (por_sigla['PUB']['estado'], por_sigla['PUB']['camada_nome']) == ('publicada', 'Camada em análise')
+    # Sem `ver_revisao_em_analise`, o vínculo em análise não vaza: a esperada segue sem camada.
+    sem_ver = {linha['sigla']: linha for linha in estudos.checklist_do_estudo(usuario, estudo)}
+    assert (sem_ver['PUB']['estado'], sem_ver['PUB']['camada_nome']) == ('faltando', '')
 
 
 # --- tradução das restrições de unicidade (R1, R2, R5) ---

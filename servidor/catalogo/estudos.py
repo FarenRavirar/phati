@@ -14,7 +14,8 @@ from django.utils import timezone
 
 from catalogo.alcance import camadas_visiveis
 from catalogo.models import (ESTADO_VIGENTE, GEOMETRIAS, OBRIGATORIEDADES, Camada, CamadaEsperada, Estudo,
-                             ItemRevisao, RevisaoEstudo, Tema)
+                             RevisaoEstudo, Tema)
+from catalogo.revisao import camadas_esperadas_de_trabalho, conflito_de_divisao_ou_limite
 from comum.auditoria import auditar
 from permissao.pode import com_permissao, esquecer, pode
 from territorio.models import Empresa, Fazenda
@@ -374,18 +375,7 @@ def arquivar_estudo(pessoa, estudo):
 def _conferir_conflito_ao_restaurar(estudo):
     """Reconfere a divisão e o limite da vigente do estudo arquivado contra as vigentes não arquivadas da fazenda (R22)."""
     revisao = RevisaoEstudo.objects.filter(estudo=estudo, estado=ESTADO_VIGENTE).first()
-    if revisao is None:
-        return
-    itens = ItemRevisao.objects.filter(revisao=revisao)
-    tem_divisao = itens.exclude(coluna_no='').exists()
-    tem_limite = itens.filter(limite=True).exists()
-    if not (tem_divisao or tem_limite):
-        return
-    outras = ItemRevisao.objects.filter(
-        revisao__fazenda_id=estudo.fazenda_id, revisao__estado=ESTADO_VIGENTE,
-        revisao__estudo__arquivada_em__isnull=True,
-    ).exclude(revisao__estudo_id=estudo.pk)
-    if (tem_divisao and outras.exclude(coluna_no='').exists()) or (tem_limite and outras.filter(limite=True).exists()):
+    if revisao is not None and conflito_de_divisao_ou_limite(estudo, revisao):
         raise ValidationError('divisão (ou limite) já vigente em outro estudo desta fazenda', code='conflito_vigencia')
 
 
@@ -447,13 +437,15 @@ def checklist_do_estudo(pessoa, estudo):
     """
     esperadas = list(CamadaEsperada.objects.filter(tema_id=estudo.tema_id).order_by('ordem_cadastro', 'pk'))
     camadas = list(camadas_visiveis(pessoa, _fazenda_de(estudo)).filter(estudo_id=estudo.pk).order_by('nome', 'pk'))
+    trabalho = camadas_esperadas_de_trabalho(estudo, pessoa)
     por_esperada = {}
     nao_previstas = []
     for camada in camadas:
-        if camada.camada_esperada_id is None:
+        esperada_id = trabalho.get(camada.pk, camada.camada_esperada_id)
+        if esperada_id is None:
             nao_previstas.append(camada)
         else:
-            por_esperada.setdefault(camada.camada_esperada_id, []).append(camada)
+            por_esperada.setdefault(esperada_id, []).append(camada)
     linhas = []
     for esperada in esperadas:
         existentes = por_esperada.get(esperada.pk, [])

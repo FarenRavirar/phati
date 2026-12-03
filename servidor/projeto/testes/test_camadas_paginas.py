@@ -16,7 +16,8 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
-from catalogo.models import Camada, CamadaEsperada, Estudo, EnvioCamada, Feicao, Tema, VersaoCamada
+from catalogo.models import (Camada, CamadaEsperada, Estudo, EnvioCamada, Feicao, ItemRevisao, RevisaoEstudo, Tema,
+                             VersaoCamada)
 from permissao.models import Cargo, CargoPermissao
 from territorio.models import Fazenda
 
@@ -27,9 +28,10 @@ PAGINAS = ('camadas_novo', 'camadas_previa', 'camadas_confirmacao')
 
 @pytest.fixture
 def publicador(conta, cenario, conceder_direto):
-    """Cargo com `ver` e `publicar_camada`, concedido a `conta` na fazenda F1."""
+    """Cargo com `ver`, `publicar_camada` e `ver_revisao_em_analise` (R18), concedido a `conta` na fazenda F1."""
     cargo = Cargo.objects.create(empresa=cenario.x, nome='Publicador sintético', base='curador')
-    CargoPermissao.objects.bulk_create(CargoPermissao(cargo=cargo, permissao_id=acao) for acao in ('ver', 'publicar_camada'))
+    CargoPermissao.objects.bulk_create(
+        CargoPermissao(cargo=cargo, permissao_id=acao) for acao in ('ver', 'publicar_camada', 'ver_revisao_em_analise'))
     conceder_direto(conta.pessoa, cargo, cenario.f1)
     return conta
 
@@ -724,6 +726,22 @@ def test_envio_aberto_pela_janela_leva_estudo_camada_esperada_e_camada_nos_dados
     assert 'A camada que abriu este envio não existe mais ou mudou de vínculo' in html
 
 
+def test_camada_com_vinculo_so_no_item_da_revisao_abre_o_envio_e_a_confirmacao(
+        cliente_logado, publicador, cenario, estudo, esperada):
+    # Regressão da Fase 2: a publicação grava o vínculo só no item; o link e a confirmação precisam ler o item.
+    _estudo_no_tema_da_esperada(estudo, esperada)
+    camada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, nome='APP 2026')
+    _item_em_analise(estudo, camada, esperada, publicador.pessoa)
+    html = cliente_logado.get(
+        f'{_url("camadas_novo", cenario)}?estudo={estudo.pk}&camada_esperada={esperada.pk}&camada={camada.publico_id}',
+    ).content.decode()
+    assert f'data-camada="{camada.publico_id}"' in html
+    assert f'data-camada-esperada="{esperada.pk}"' in html
+    assert 'A camada que abriu este envio não existe mais ou mudou de vínculo' not in html
+    html = _abrir_confirmacao(cliente_logado, publicador, cenario, estudo=estudo, camada_esperada=esperada)
+    assert f'&quot;camada_esperada&quot;: {esperada.pk}' in html  # o vínculo vem do item, não da reserva nula
+
+
 def test_camada_do_link_que_mudou_de_vinculo_e_recusada_no_envio(
         cliente_logado, publicador, cenario, estudo, esperada):
     # A camada mudou de vínculo antes do GET: o link não pode virar um envio "sem camada" e cair no fallback da
@@ -775,6 +793,21 @@ def _pescoco_do_select(html, id_campo):
 def _estudo_no_tema_da_esperada(estudo, esperada):
     Estudo.objects.filter(pk=estudo.pk).update(tema=esperada.tema)
     estudo.refresh_from_db()
+
+
+def _item_em_analise(estudo, camada, esperada, pessoa):
+    """Versão e item em análise: o vínculo só no item, como a publicação da Fase 2 grava."""
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, numero=1,
+        sistema_original='EPSG:4674', origem='Levantamento sintetico', hash_original='c' * 64,
+        caminho_original='z.bin', enviada_por=pessoa,
+    )
+    revisao_estudo = RevisaoEstudo.objects.create(
+        empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, estudo=estudo, numero=1,
+        estado='em_analise', criada_por=pessoa,
+    )
+    ItemRevisao.objects.create(revisao=revisao_estudo, camada=camada, versao=versao, estudo=estudo,
+                               camada_esperada=esperada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id)
 
 
 def _url_do_estudo(cenario, estudo):
