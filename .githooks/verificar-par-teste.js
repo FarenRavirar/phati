@@ -79,7 +79,8 @@ function principal() {
   // `git add -N` põe o arquivo no índice vazio, mas ele não entra no commit. `--ita-invisible-in-index` o mostra
   // como "A" no diff do disco contra o índice em qualquer versão do git (achado do CodeRabbit, PR #1).
   // Com `<base>`, o que vale é a árvore de HEAD: o stage do CI não conta (achado do CodeRabbit, PR #2).
-  const soIntencao = new Set(listar(raiz, ['diff', '--ita-invisible-in-index', '--name-only', '--diff-filter=A', '-z']));
+  // `--no-renames`: sem ele, teste renomeado com `add -N` vira R (medido: R100) e sai deste conjunto, contando como rastreado.
+  const soIntencao = new Set(listar(raiz, ['diff', '--ita-invisible-in-index', '--name-only', '--no-renames', '--diff-filter=A', '-z']));
   const rastreados = process.argv[2]
     ? listar(raiz, ['ls-tree', '-r', '-z', '--name-only', 'HEAD'])
     : listar(raiz, ['ls-files', '-z']).filter((c) => !soIntencao.has(c));

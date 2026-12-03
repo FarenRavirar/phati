@@ -1,9 +1,11 @@
-"""Envio por contexto: sai o tipo, entram o estudo e a camada esperada (spec 014, T2.1; R7).
+"""Envio por contexto: o tipo sai do estado, entram o estudo e a camada esperada (spec 014, T2.1; R7).
 
-O campo `tipo` (spec 012, Q22) é descartado sem cópia: o tipo passa a vir do estudo escolhido na publicação. As duas FKs
-novas são nulas (envio solto continua), com `PROTECT`, e ganham chave composta no molde da 0001/0003 (D115): estudo e
-camada esperada não podem ser de outra empresa/fazenda que a do envio. A reversão tira as chaves compostas antes de o
-Django derrubar as colunas; o `tipo` não é recopiado (a volta o recria vazio, como qualquer `RemoveField` invertido).
+O campo `tipo` (spec 012, Q22) sai só do estado do Django: a coluna física (nula) e a CHECK `envio_camada_tipo_valido`
+ficam no banco, para a versão anterior seguir lendo e gravando (expand-only, spec 009 R4). A coluna sai em migração
+posterior, quando nenhuma pilha a usar. As duas FKs novas são nulas (envio solto continua), com `PROTECT`, e ganham chave
+composta no molde da 0001/0003 (D115): estudo e camada esperada não podem ser de outra empresa/fazenda que a do envio.
+A reversão tira as chaves compostas antes de o Django derrubar as colunas novas; a volta do estado não recria o `tipo`
+no banco, porque ele já existe.
 """
 
 import django.db.models.deletion
@@ -33,13 +35,17 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.RemoveConstraint(
-            model_name='enviocamada',
-            name='envio_camada_tipo_valido',
-        ),
-        migrations.RemoveField(
-            model_name='enviocamada',
-            name='tipo',
+        migrations.SeparateDatabaseAndState(
+            state_operations=[
+                migrations.RemoveConstraint(
+                    model_name='enviocamada',
+                    name='envio_camada_tipo_valido',
+                ),
+                migrations.RemoveField(
+                    model_name='enviocamada',
+                    name='tipo',
+                ),
+            ],
         ),
         migrations.AddField(
             model_name='enviocamada',

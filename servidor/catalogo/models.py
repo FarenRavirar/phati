@@ -28,7 +28,7 @@ class Tema(Arquivavel):
     """Tipo de estudo, dentro de uma empresa (spec 014, R1): nome e descrição editáveis, arquivado e nunca apagado."""
     empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
     nome = models.CharField(max_length=200)
-    descricao = models.TextField(blank=True, default='')
+    descricao = models.TextField(blank=True, default='', db_default='')  # db_default: a versão anterior insere sem a coluna
     empresa_id: int  # anotação para o pyright: o Django cria `empresa_id`
 
     class Meta(Arquivavel.Meta):

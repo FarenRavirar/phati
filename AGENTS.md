@@ -145,6 +145,7 @@ Repositório **público**: tudo que entra num commit é público e permanece no 
 - Bug se resolve na causa raiz; escopo mínimo vale para abrangência, nunca para profundidade.
 - Comentário que explica decisão não se apaga ao editar: preservar ou reescrever citando a origem.
 - Compartilhado por padrão: buscar o que já existe antes de escrever.
+- **Migração é aditiva** (spec 009 R4 e R5): coluna nula ou com `db_default`; nada de remover, renomear ou estreitar na mesma entrega; a remoção física vai para entrega posterior, depois que nenhuma pilha usar. Antes de fechar a tarefa, `python3 -m comum.compat_migracao <arquivo>` rodado em `servidor/` sai com rc 0. Exceção só com o marcador `# bluegreen: incompativel-por-design` e aprovação do mantenedor. O pré-commit e o teste de barreira repetem a conferência.
 
 ### Testes (pétrea)
 
@@ -223,7 +224,9 @@ Trabalho grande segue: `specs/NNN-slug/` com `spec.md` (o quê/porquê, requisit
 
 ## Erros conhecidos
 
-Ao encontrar erro: parar de repetir tentativas, consultar `.specify/memory/errors.md`, aplicar solução documentada ou diagnosticar e registrar o aprendizado validado.
+Ao encontrar erro: parar de repetir tentativas, consultar `.specify/memory/errors.md` e aplicar a solução documentada.
+
+Aprendizado validado vira barreira executável no mesmo trabalho: teste no CI, pré-commit, hook, verificação de workflow ou restrição no banco. Texto em doc não basta. O teste da barreira precisa provar que ela pega o erro original. Toda entrada de `errors.md` traz a linha `Barreira:` com o caminho do arquivo que a impede. Sem barreira possível, a linha diz `Barreira: nenhuma` e o motivo medido. O hook `aprendizado-vira-barreira` (`PostToolUse` em Edit|Write) cobra a linha nas entradas novas ou alteradas.
 
 ## Ferramentas
 

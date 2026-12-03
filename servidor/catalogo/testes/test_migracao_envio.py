@@ -73,10 +73,9 @@ def test_chave_composta_do_envio_recusa_camada_de_outra_fazenda(cenario, fabrica
 
 
 def test_colunas_novas_do_envio_herdam_o_grant_do_papel_app_e_a_coluna_existe():
-    # Migrações 0002 e 0005: colunas novas herdam o grant da tabela; o papel app lê e grava os campos. O antigo `tipo`
-    # saiu do envio (spec 014, R7).
-    assert {'nome_original', 'nome_camada', 'estudo_id', 'camada_esperada_id', 'camada_id'} <= _colunas('catalogo_envio_camada')
-    assert 'tipo' not in _colunas('catalogo_envio_camada')
+    # Migrações 0002 e 0005: colunas novas herdam o grant da tabela; o papel app lê e grava os campos. O `tipo` segue na
+    # coluna física (nula) até a migração posterior; a 0005 só o tira do estado (spec 014, R7; expand-only, spec 009 R4).
+    assert {'nome_original', 'nome_camada', 'estudo_id', 'camada_esperada_id', 'camada_id', 'tipo'} <= _colunas('catalogo_envio_camada')
     with connection.cursor() as consulta:
         for coluna in ('nome_original', 'nome_camada', 'estudo_id', 'camada_esperada_id', 'camada_id'):
             consulta.execute('SELECT has_column_privilege(%s, %s, %s, %s), has_column_privilege(%s, %s, %s, %s)',

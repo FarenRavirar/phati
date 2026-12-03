@@ -7,6 +7,10 @@ Uso: python -m comum.compat_migracao <arquivo>...  (só `.py` dentro do diretór
 Códigos: 0 todos compatíveis; 1 alguma reprovada; 2 erro de uso, leitura, sintaxe ou caminho recusado; 3 só reprovadas marcadas com
 `# bluegreen: incompativel-por-design` (caminho antigo, R5). Precedência: 2 > 1 > 3 > 0.
 
+Exceção nominal: RemoveConstraint é reprovado, salvo o par exato de `REMOCOES_REVISADAS` (arquivo, model e nome literais).
+Qualquer outra remoção fica reprovada, inclusive a mesma restrição em outro arquivo, app, model ou nome. Item novo só entra
+com revisão humana na PR.
+
 Limite conhecido: AddConstraint é aprovado; uma constraint nova pode recusar INSERT da versão anterior. Não checado
 pelo verificador; revisão humana na PR.
 """
@@ -50,6 +54,12 @@ REPROVADAS = {
 EXTENSAO_SEM_VOLTA = 'ExtensaoUnaccentSemVolta'
 APROVADAS = frozenset({
     'CreateModel', 'AddIndex', 'AddIndexConcurrently', 'AddConstraint', 'AlterModelOptions',
+})
+# Exceção nominal (AGENTS.md §Código, migração aditiva). Cada item: (app, arquivo da migração, model_name, name).
+# Motivo medido no commit 35b9ef6 (versão no ar): só o comando popular_sintetico cria Tema, e nenhum caminho da aplicação
+# busca Tema por nome (`git grep -n "Tema" 35b9ef6 -- 'servidor/*.py'`). Item novo só com revisão humana na PR.
+REMOCOES_REVISADAS = frozenset({
+    ('catalogo', '0003_tipo_estudo_camada_esperada.py', 'tema', 'tema_nome_unico_na_empresa'),
 })
 
 PADROES_SQL = (
@@ -231,6 +241,8 @@ def _analisar_elemento(no: ast.expr, ctx: _Ctx) -> list[Violacao]:
 
 def _analisar_operacao(no: ast.Call, ctx: _Ctx) -> list[Violacao]:
     nome = _nome_chamada(no)
+    if nome == 'RemoveConstraint' and _remocao_revisada(no, ctx):
+        return []
     if nome in REPROVADAS:
         return [_viol(ctx, no, nome, REPROVADAS[nome])]
     if any(isinstance(a, ast.Starred) for a in no.args) or any(k.arg is None for k in no.keywords):
@@ -248,6 +260,24 @@ def _analisar_operacao(no: ast.Call, ctx: _Ctx) -> list[Violacao]:
     if nome == 'SeparateDatabaseAndState':
         return _separate(no, ctx)
     return [_viol(ctx, no, nome, 'operação não listada nas regras de compatibilidade: não analisável')]
+
+
+def _remocao_revisada(no: ast.Call, ctx: _Ctx) -> bool:
+    # Só RemoveConstraint com exatamente dois argumentos literais, no arquivo `<app>/migrations/<arquivo>` da lista.
+    if len(no.args) + len(no.keywords) != 2 or any(isinstance(a, ast.Starred) for a in no.args):
+        return False
+    if any(k.arg is None for k in no.keywords):
+        return False
+    modelo = _literal_str(_arg(no, 0, 'model_name'))
+    nome = _literal_str(_arg(no, 1, 'name'))
+    partes = Path(ctx.arquivo).parts
+    if modelo is None or nome is None or len(partes) < 3 or partes[-2] != 'migrations':
+        return False
+    return (partes[-3], partes[-1], modelo, nome) in REMOCOES_REVISADAS
+
+
+def _literal_str(no: ast.expr | None) -> str | None:
+    return no.value if isinstance(no, ast.Constant) and isinstance(no.value, str) else None
 
 
 def _extensao_sem_volta(no: ast.Call, ctx: _Ctx) -> list[Violacao]:
