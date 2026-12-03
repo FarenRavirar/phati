@@ -70,6 +70,13 @@ def _existe_indice(nome):
         return consulta.fetchone()[0]
 
 
+def _apagar_revisao_como_app(consulta):
+    # O atomic fica na função auxiliar: dentro do `pytest.raises` só a chamada que deve falhar, e o erro desfaz o
+    # savepoint antes de a exceção ser capturada (Sonar: uma única invocação que pode lançar).
+    with transaction.atomic(using='app'):
+        consulta.execute('DELETE FROM catalogo_revisao_estudo WHERE id = 0')
+
+
 def test_reverter_as_politicas_tira_os_grants_do_papel_app_e_a_rls():
     migracao = importlib.import_module('catalogo.migrations.0001_initial')
     # Antes: o grant e a RLS existem (medido, não presumido).
@@ -235,9 +242,9 @@ def test_papel_app_nao_atualiza_a_tabela_de_revisao_nem_a_de_item():
 def test_papel_app_nao_apaga_revisao():
     # A revisão nunca é apagada (R1): DELETE é falso e a operação dá permission denied.
     assert not _app_tabela('catalogo_revisao_estudo', 'DELETE')
-    with pytest.raises(DatabaseError, match='permission denied'):
-        with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
-            consulta.execute('DELETE FROM catalogo_revisao_estudo WHERE id = 0')
+    with connections['app'].cursor() as consulta:
+        with pytest.raises(DatabaseError, match='permission denied'):
+            _apagar_revisao_como_app(consulta)
 
 
 def test_papel_app_atualiza_so_as_colunas_mutaveis_da_revisao():

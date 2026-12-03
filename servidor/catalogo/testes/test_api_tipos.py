@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from django.test import Client
 
+from catalogo import estudos
 from catalogo.models import CamadaEsperada, Tema
 from identidade import sessao
 
@@ -144,6 +145,39 @@ def test_patch_de_camada_esperada_preserva_descricao_omitida_e_substitui_quando_
     vazia = _patch(mundo.admin, _url(mundo.x, tipo_id, 'camadas-esperadas', camada_id), {**corpo, 'descricao': ''})
     assert vazia.status_code == 200, vazia.content
     assert vazia.json()['descricao'] == ''
+
+
+def test_patch_de_tipo_omisso_preserva_descricao_alterada_em_concorrencia(mundo, monkeypatch):
+    tipo_id = _criar_tipo(mundo)  # descricao 'Descrição sintética'
+    original = estudos.alterar_tipo_estudo
+
+    def alterar_com_corrida(pessoa, tipo, nome, descricao=None):
+        # Outro pedido altera a descrição entre a leitura da rota e a gravação do serviço.
+        Tema.objects.filter(pk=tipo_id).update(descricao='Alterada em paralelo')
+        return original(pessoa, tipo, nome, descricao)
+
+    monkeypatch.setattr(estudos, 'alterar_tipo_estudo', alterar_com_corrida)
+    resposta = _patch(mundo.admin, _url(mundo.x, tipo_id), {'nome': 'Outro nome'})
+    assert resposta.status_code == 200, resposta.content
+    assert Tema.objects.get(pk=tipo_id).descricao == 'Alterada em paralelo'
+
+
+def test_patch_de_camada_omisso_preserva_descricao_alterada_em_concorrencia(mundo, monkeypatch):
+    tipo_id = _criar_tipo(mundo)
+    camada_id = _criar_camada(mundo, tipo_id)  # descricao 'x'
+    original = estudos.alterar_camada_esperada
+
+    def alterar_com_corrida(pessoa, esperada, sigla, nome, geometrias, obrigatoriedade, ordem_cadastro,
+                            ordem_desenho, descricao=None):
+        CamadaEsperada.objects.filter(pk=camada_id).update(descricao='Alterada em paralelo')
+        return original(pessoa, esperada, sigla, nome, geometrias, obrigatoriedade, ordem_cadastro,
+                        ordem_desenho, descricao)
+
+    monkeypatch.setattr(estudos, 'alterar_camada_esperada', alterar_com_corrida)
+    corpo = {chave: valor for chave, valor in ENTRADA_CAMADA.items() if chave != 'descricao'}
+    resposta = _patch(mundo.admin, _url(mundo.x, tipo_id, 'camadas-esperadas', camada_id), corpo)
+    assert resposta.status_code == 200, resposta.content
+    assert CamadaEsperada.objects.get(pk=camada_id).descricao == 'Alterada em paralelo'
 
 
 def test_lista_de_tipos_pagina_por_limite_e_deslocamento(mundo):

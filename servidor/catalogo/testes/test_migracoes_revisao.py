@@ -62,6 +62,24 @@ def _item(mundo, revisao, **extra):
     )
 
 
+def _inserir_item_como_app(consulta, revisao, mundo):
+    # O atomic fica na função auxiliar: dentro do `pytest.raises` só a chamada que deve falhar, e o erro desfaz o
+    # savepoint antes de a exceção ser capturada (Sonar: uma única invocação que pode lançar).
+    with transaction.atomic(using='app'):
+        consulta.execute(
+            'INSERT INTO catalogo_item_revisao '
+            '(revisao_id, camada_id, versao_id, estudo_id, empresa_id, fazenda_id, limite) '
+            'VALUES (%s, %s, %s, %s, %s, %s, false)',
+            [revisao.pk, mundo.camada.pk, mundo.versao.pk, mundo.estudo.pk, mundo.estudo.empresa_id,
+             mundo.estudo.fazenda_id],
+        )
+
+
+def _atualizar_coluna_como_app(consulta, coluna, valor, revisao_pk):
+    with transaction.atomic(using='app'):
+        consulta.execute(f'UPDATE catalogo_revisao_estudo SET {coluna} = %s WHERE id = %s', [valor, revisao_pk])
+
+
 @contextmanager
 def _como_app(mundo):
     """Transação com o papel `app` no escopo da fazenda, como a aplicação roda em produção."""
@@ -128,14 +146,7 @@ def test_item_inserido_em_revisao_decidida_viola_a_politica(mundo, estado):
     revisao = _decidida(mundo, estado)
     with _como_app(mundo) as consulta:
         with pytest.raises(DatabaseError, match='row-level security'):
-            with transaction.atomic(using='app'):
-                consulta.execute(
-                    'INSERT INTO catalogo_item_revisao '
-                    '(revisao_id, camada_id, versao_id, estudo_id, empresa_id, fazenda_id, limite) '
-                    'VALUES (%s, %s, %s, %s, %s, %s, false)',
-                    [revisao.pk, mundo.camada.pk, mundo.versao.pk, mundo.estudo.pk, mundo.estudo.empresa_id,
-                     mundo.estudo.fazenda_id],
-                )
+            _inserir_item_como_app(consulta, revisao, mundo)
 
 
 @pytest.mark.parametrize('estado', ['vigente', 'substituida', 'arquivada'])
@@ -177,8 +188,7 @@ def test_base_e_precedente_nao_recebem_update_do_papel_app(mundo):
     with _como_app(mundo) as consulta:
         for coluna, valor in (('base_id', base.pk), ('precedente_id', base.pk), ('criada_por_id', mundo.pessoa.pk)):
             with pytest.raises(DatabaseError, match='permission denied'):
-                with transaction.atomic(using='app'):
-                    consulta.execute(f'UPDATE catalogo_revisao_estudo SET {coluna} = %s WHERE id = %s', [valor, revisao.pk])
+                _atualizar_coluna_como_app(consulta, coluna, valor, revisao.pk)
 
 
 def test_reversao_da_0007_roda_em_banco_de_teste():

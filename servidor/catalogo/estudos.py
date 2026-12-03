@@ -141,9 +141,10 @@ def criar_tipo_estudo(pessoa, empresa, nome, descricao=''):
     return tipo
 
 
-def alterar_tipo_estudo(pessoa, tipo, nome, descricao=''):
+def alterar_tipo_estudo(pessoa, tipo, nome, descricao=None):
     nome = _texto(nome, ROTULO_NOME, TAMANHO_NOME, 'nome_invalido')
-    descricao = _descricao(descricao)
+    # `None` = campo omitido: vale o valor relido no momento da gravação, não o que o chamador leu antes (corrida).
+    descricao = _descricao(descricao) if descricao is not None else None
     with com_permissao(pessoa, 'gerenciar_tipo_estudo'):
         if not pode(pessoa, 'gerenciar_tipo_estudo', _empresa_de(tipo)):
             raise PermissionDenied
@@ -152,7 +153,9 @@ def alterar_tipo_estudo(pessoa, tipo, nome, descricao=''):
         if Tema.objects.filter(empresa_id=tipo.empresa_id, arquivada_em__isnull=True, nome__iexact=nome).exclude(pk=tipo.pk).exists():
             raise ValidationError(_RESTRICOES['catalogo_tema_nome_ativo_unico'][1], code='nome_duplicado')
         antigo = tipo.nome
-        tipo.nome, tipo.descricao = nome, descricao
+        tipo.nome = nome
+        if descricao is not None:
+            tipo.descricao = descricao
         try:
             with transaction.atomic():
                 tipo.save(update_fields=['nome', 'descricao'])
@@ -230,10 +233,11 @@ def criar_camada_esperada(pessoa, tipo, sigla, nome, geometrias, obrigatoriedade
     return esperada
 
 
-def alterar_camada_esperada(pessoa, esperada, sigla, nome, geometrias, obrigatoriedade, ordem_cadastro, ordem_desenho, descricao=''):
+def alterar_camada_esperada(pessoa, esperada, sigla, nome, geometrias, obrigatoriedade, ordem_cadastro, ordem_desenho, descricao=None):
     sigla = _texto(sigla, 'uma sigla', TAMANHO_SIGLA, 'sigla_invalida')
     nome = _texto(nome, ROTULO_NOME, TAMANHO_NOME, 'nome_invalido')
-    descricao = _descricao(descricao)
+    # `None` = campo omitido: vale o valor relido no momento da gravação, não o que o chamador leu antes (corrida).
+    descricao = _descricao(descricao) if descricao is not None else None
     geometrias = _geometrias(geometrias)
     obrigatoriedade = _obrigatoriedade(obrigatoriedade)
     ordem_cadastro = _ordem(ordem_cadastro, 'a ordem de cadastro', 'ordem_cadastro_invalida')
@@ -245,7 +249,9 @@ def alterar_camada_esperada(pessoa, esperada, sigla, nome, geometrias, obrigator
         _conferir_tipo_ativo(esperada.tema)
         if CamadaEsperada.objects.filter(tema_id=esperada.tema_id, arquivada_em__isnull=True, sigla__iexact=sigla).exclude(pk=esperada.pk).exists():
             raise ValidationError(_RESTRICOES['camada_esperada_sigla_ativa_unica'][1], code='sigla_duplicada')
-        esperada.sigla, esperada.nome, esperada.descricao = sigla, nome, descricao
+        esperada.sigla, esperada.nome = sigla, nome
+        if descricao is not None:
+            esperada.descricao = descricao
         esperada.geometrias, esperada.obrigatoriedade = geometrias, obrigatoriedade
         esperada.ordem_cadastro, esperada.ordem_desenho = ordem_cadastro, ordem_desenho
         try:

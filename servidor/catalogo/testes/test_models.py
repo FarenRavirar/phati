@@ -560,16 +560,21 @@ def test_item_com_versao_da_propria_camada_e_aceito(cenario, camada, pessoa):
     ).pk is not None
 
 
+def _atualizar_entrada_da_versao(versao_pk, revisao, estudo):
+    with transaction.atomic():
+        VersaoCamada.objects.filter(pk=versao_pk).update(revisao_de_entrada=revisao, estudo=estudo)
+
+
 def test_versao_recusa_revisao_de_entrada_de_outro_estudo(cenario, camada, pessoa):
     # A revisão de entrada tem de ser do estudo da camada da versão (R2); a FK composta confere no banco.
     versao = _versao(camada, pessoa)
     outro = _outro_estudo(cenario, camada)
     outra_camada = Camada.objects.create(estudo=outro, empresa=cenario.x, fazenda=cenario.f1, nome='Camada do outro estudo')
     revisao_do_outro = _revisao(outra_camada, pessoa)
-    with pytest.raises(IntegrityError), transaction.atomic():
-        VersaoCamada.objects.filter(pk=versao.pk).update(
-            revisao_de_entrada=revisao_do_outro, estudo=camada.estudo,
-        )
+    with pytest.raises(IntegrityError):
+        # O atomic fica na função auxiliar: dentro do `pytest.raises` só a chamada que deve falhar, e o erro desfaz o
+        # savepoint antes de a exceção ser capturada (Sonar: uma única invocação que pode lançar).
+        _atualizar_entrada_da_versao(versao.pk, revisao_do_outro, camada.estudo)
 
 
 def test_versao_aceita_revisao_de_entrada_do_proprio_estudo_e_nula(camada, pessoa):

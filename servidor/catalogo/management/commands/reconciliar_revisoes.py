@@ -60,7 +60,13 @@ def _reconciliar(estudo, operador):
             atual.delete()
         # Uma divisão e uma camada esperada por revisão: só marca se o lugar estiver livre.
         ja_tem_divisao = ItemRevisao.objects.filter(revisao=revisao, coluna_no__isnull=False).exclude(camada_id=camada_id).exists()
-        coluna_no = camada.coluna_no if camada.coluna_no and not ja_tem_divisao else None
+        # Mesma regra da carga da 0007: a coluna legada não tinha CHECK, então vazio ou só espaço vira nulo, nunca
+        # string vazia (R14, R15; `item_coluna_no_nao_vazia`).
+        coluna_no = (
+            camada.coluna_no
+            if camada.coluna_no is not None and camada.coluna_no.strip() and not ja_tem_divisao
+            else None
+        )
         ja_tem_esperada = (
             camada.camada_esperada_id is not None
             and ItemRevisao.objects.filter(revisao=revisao, camada_esperada_id=camada.camada_esperada_id).exclude(camada_id=camada_id).exists()

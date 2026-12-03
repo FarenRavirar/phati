@@ -58,6 +58,14 @@ def test_cria_revisao_em_analise_com_item_e_revisao_de_entrada(cenario, platafor
     assert versao.revisao_de_entrada_id == revisao.pk
 
 
+def test_coluna_no_so_com_espaco_vira_nula_no_item(cenario, plataforma):
+    # A camada legada não tinha CHECK; a carga da 0007 e o comando normalizam igual para não violar item_coluna_no_nao_vazia.
+    _legado(cenario, plataforma, coluna_no='   ')
+    _rodar(plataforma)
+    item = ItemRevisao.objects.get(revisao__estudo=cenario.estudo)
+    assert item.coluna_no is None
+
+
 def test_rodar_duas_vezes_nao_duplica(cenario, plataforma):
     _legado(cenario, plataforma)
     _rodar(plataforma)

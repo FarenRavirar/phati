@@ -118,26 +118,26 @@ def _desfazer_rls_e_privilegios(apps, schema_editor):
 
 
 def carregar_revisoes(apps, schema_editor):
-    Estudo = apps.get_model('catalogo', 'Estudo')
-    Camada = apps.get_model('catalogo', 'Camada')
-    Versao = apps.get_model('catalogo', 'VersaoCamada')
-    Revisao = apps.get_model('catalogo', 'RevisaoEstudo')
-    Item = apps.get_model('catalogo', 'ItemRevisao')
+    modelo_estudo = apps.get_model('catalogo', 'Estudo')
+    modelo_camada = apps.get_model('catalogo', 'Camada')
+    modelo_versao = apps.get_model('catalogo', 'VersaoCamada')
+    modelo_revisao = apps.get_model('catalogo', 'RevisaoEstudo')
+    modelo_item = apps.get_model('catalogo', 'ItemRevisao')
 
     estudo_ids = (
-        Versao.objects.order_by().values_list('camada__estudo_id', flat=True).distinct()
+        modelo_versao.objects.order_by().values_list('camada__estudo_id', flat=True).distinct()
     )
     for estudo_id in estudo_ids:
-        if Revisao.objects.filter(estudo_id=estudo_id).exists():
+        if modelo_revisao.objects.filter(estudo_id=estudo_id).exists():
             continue  # a migração roda de novo sem duplicar
-        estudo = Estudo.objects.get(pk=estudo_id)
+        estudo = modelo_estudo.objects.get(pk=estudo_id)
         versoes = list(
-            Versao.objects.filter(camada__estudo_id=estudo_id).order_by('-numero', '-pk')
+            modelo_versao.objects.filter(camada__estudo_id=estudo_id).order_by('-numero', '-pk')
         )
         if not versoes:
             continue
         mais_recente = max(versoes, key=lambda versao: (versao.criada_em, versao.pk))
-        revisao = Revisao.objects.create(
+        revisao = modelo_revisao.objects.create(
             empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, estudo_id=estudo.pk,
             numero=1, estado='em_analise', criada_por_id=mais_recente.enviada_por_id, edicao=1,
         )
@@ -145,7 +145,7 @@ def carregar_revisoes(apps, schema_editor):
         por_camada = {}
         for versao in versoes:
             por_camada.setdefault(versao.camada_id, versao)
-        camadas = Camada.objects.filter(pk__in=por_camada).in_bulk()
+        camadas = modelo_camada.objects.filter(pk__in=por_camada).in_bulk()
         # Duplicata de camada esperada: a camada da versão mais recente mantém o vínculo; a outra vira "não prevista".
         escolhidas = sorted(
             por_camada.items(),
@@ -163,12 +163,12 @@ def carregar_revisoes(apps, schema_editor):
                     vinculos_usados.add(camada_esperada_id)
             # A CHECK do item recusa vazio e só espaço; a coluna legada não tinha CHECK, então normaliza para nulo.
             coluna_no = camada.coluna_no if camada.coluna_no is not None and camada.coluna_no.strip() else None
-            Item.objects.create(
+            modelo_item.objects.create(
                 revisao_id=revisao.pk, camada_id=camada_id, versao_id=versao.pk, estudo_id=estudo.pk,
                 camada_esperada_id=camada_esperada_id, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
                 coluna_no=coluna_no, coluna_cultura=None, limite=False,
             )
-        Versao.objects.filter(camada__estudo_id=estudo_id, revisao_de_entrada__isnull=True).update(
+        modelo_versao.objects.filter(camada__estudo_id=estudo_id, revisao_de_entrada__isnull=True).update(
             revisao_de_entrada_id=revisao.pk
         )
 

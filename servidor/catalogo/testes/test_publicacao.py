@@ -140,6 +140,7 @@ def test_publica_em_analise_guarda_original_e_consome_o_envio(camadas, mundo):
     versao = _publicar(mundo, envio, nos=[mundo.g1.pk, mundo.g1.pk])
     assert versao.estado == 'em_analise'  # R2: nunca vigente
     assert versao.numero == 1
+    assert versao.estudo_id == mundo.estudo.pk  # a versão pertence ao estudo escolhido na publicação
     assert versao.hash_original == hash_original
     assert versao.caminho_original == nome_original  # R15: o original é a versão, não some
     assert versao.sistema_original.startswith('EPSG:4326')

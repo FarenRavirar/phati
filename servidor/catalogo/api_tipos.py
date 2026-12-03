@@ -126,9 +126,10 @@ def criar_tipo(request, empresa_id: int, dados: EntradaTipoEstudo):
 @exige_permissao(ACAO, _empresa_visivel(ACAO))
 def alterar_tipo(request, empresa_id: int, tema_id: int, dados: EntradaTipoEstudo):
     tipo = _tipo(Empresa.objects.get(pk=empresa_id), tema_id)
-    # PATCH: `descricao` omitida preserva a armazenada; enviada (mesmo vazia) substitui. O default do schema não
-    # distingue; `model_fields_set` diz se o cliente mandou o campo (mesmo molde de `catalogo/api.py`).
-    descricao = dados.descricao if 'descricao' in dados.model_fields_set else tipo.descricao
+    # PATCH: `descricao` omitida preserva a armazenada e é repassada como `None` (o serviço relê no momento da
+    # gravação); enviada (mesmo vazia) substitui. O default do schema não distingue; `model_fields_set` diz se o
+    # cliente mandou o campo (mesmo molde de `catalogo/api.py`).
+    descricao = dados.descricao if 'descricao' in dados.model_fields_set else None
     try:
         tipo = estudos.alterar_tipo_estudo(request.user, tipo, dados.nome, descricao)
     except ValidationError as erro:
@@ -197,8 +198,8 @@ def alterar_camada_esperada(request, empresa_id: int, tema_id: int, camada_esper
                             dados: EntradaCamadaEsperada):
     tipo = _tipo(Empresa.objects.get(pk=empresa_id), tema_id)
     esperada = _esperada(tipo, camada_esperada_id)
-    # Mesma regra do tipo: `descricao` omitida preserva, enviada (mesmo vazia) substitui.
-    descricao = dados.descricao if 'descricao' in dados.model_fields_set else esperada.descricao
+    # Mesma regra do tipo: `descricao` omitida preserva (repassada como `None`), enviada (mesmo vazia) substitui.
+    descricao = dados.descricao if 'descricao' in dados.model_fields_set else None
     try:
         esperada = estudos.alterar_camada_esperada(
             request.user, esperada, dados.sigla, dados.nome, dados.geometrias, dados.obrigatoriedade,
