@@ -14,6 +14,10 @@ from django.db.models.functions import Lower
 from territorio.models import Arquivavel, _arquivamento_coerente, _nome_ativo_unico
 
 ESTADO_EM_ANALISE = 'em_analise'
+ESTADO_VIGENTE = 'vigente'
+ESTADO_SUBSTITUIDA = 'substituida'
+ESTADO_ARQUIVADA = 'arquivada'
+ESTADOS_DA_REVISAO = (ESTADO_EM_ANALISE, ESTADO_VIGENTE, ESTADO_SUBSTITUIDA, ESTADO_ARQUIVADA)
 # Texto com pelo menos um caractere que não é espaço (regex do PostgreSQL): vazio e só espaço são recusados pelo CHECK.
 REGEX_NAO_VAZIO = r'[^[:space:]]'
 SRID_GUARDA = 4674  # SIRGAS 2000 geográfico (D114 / plan §Propostas)
@@ -96,6 +100,94 @@ class Estudo(Arquivavel):
         ]
 
 
+class RevisaoEstudo(models.Model):
+    """Revisão numerada de um estudo (spec 015, R1, R2). A situação é da revisão, nunca da versão; revisão nunca é apagada."""
+    publico_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    estudo = models.ForeignKey(Estudo, on_delete=models.PROTECT, related_name='revisoes')
+    numero = models.PositiveIntegerField()
+    estado = models.CharField(max_length=20, choices=[(valor, valor) for valor in ESTADOS_DA_REVISAO], default=ESTADO_EM_ANALISE)
+    # `base` e `precedente` são gravadas na abertura e imutáveis por privilégio de coluna (R26); nulas só quando a origem não existe.
+    base = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    precedente = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    resumo_mudanca = models.TextField(null=True, blank=True)
+    motivacao = models.TextField(null=True, blank=True)
+    referencia_autorizacao = models.TextField(null=True, blank=True)
+    criada_por = models.ForeignKey('identidade.Pessoa', on_delete=models.PROTECT, related_name='+')
+    criada_em = models.DateTimeField(auto_now_add=True)
+    decidida_por = models.ForeignKey('identidade.Pessoa', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    decidida_em = models.DateTimeField(null=True, blank=True)
+    justificativa = models.TextField(null=True, blank=True)
+    substituida_em = models.DateTimeField(null=True, blank=True)
+    edicao = models.PositiveIntegerField(default=1)
+    # Conferência do Curador (R25): quatro colunas da própria revisão, sem tabela nova.
+    conferida_por = models.ForeignKey('identidade.Pessoa', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    conferida_em = models.DateTimeField(null=True, blank=True)
+    edicao_conferida = models.PositiveIntegerField(null=True, blank=True)
+    observacao_conferencia = models.TextField(null=True, blank=True)
+    estudo_id: int
+    empresa_id: int
+    fazenda_id: int
+    base_id: int | None  # anotação para o pyright: FK nulável
+    precedente_id: int | None
+    criada_por_id: int
+    decidida_por_id: int | None
+    conferida_por_id: int | None
+
+    class Meta:
+        db_table = 'catalogo_revisao_estudo'
+        constraints = [
+            models.UniqueConstraint(fields=['estudo', 'numero'], name='revisao_numero_unico_no_estudo'),
+            # Chave que `base` e `precedente` referenciam (FK composta, migração 0007): mesma empresa, fazenda e estudo.
+            models.UniqueConstraint(fields=['id', 'estudo', 'empresa', 'fazenda'], name='revisao_chave_composta'),
+            # Chave que os itens e a versão de entrada referenciam: revisão da mesma empresa e fazenda.
+            models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='revisao_estudo_chave_composta'),
+            # Uma vigente e uma em análise por estudo, garantidas pelo banco (R1, R8).
+            models.UniqueConstraint(fields=['estudo'], condition=Q(estado=ESTADO_VIGENTE), name='revisao_uma_vigente_por_estudo'),
+            models.UniqueConstraint(fields=['estudo'], condition=Q(estado=ESTADO_EM_ANALISE), name='revisao_uma_em_analise_por_estudo'),
+            models.CheckConstraint(condition=Q(numero__gte=1), name='revisao_numero_positivo'),
+            models.CheckConstraint(condition=Q(edicao__gte=1), name='revisao_edicao_positiva'),
+            # Vigente e substituída exigem decisão completa e resumo não vazio; arquivada, decisão completa (R1, R5, R6).
+            models.CheckConstraint(
+                condition=~Q(estado__in=[ESTADO_VIGENTE, ESTADO_SUBSTITUIDA])
+                | Q(decidida_por__isnull=False, decidida_em__isnull=False, justificativa__regex=REGEX_NAO_VAZIO,
+                    resumo_mudanca__regex=REGEX_NAO_VAZIO),
+                name='revisao_vigente_e_substituida_decididas',
+            ),
+            models.CheckConstraint(
+                condition=~Q(estado=ESTADO_ARQUIVADA)
+                | Q(decidida_por__isnull=False, decidida_em__isnull=False, justificativa__regex=REGEX_NAO_VAZIO),
+                name='revisao_arquivada_decidida',
+            ),
+            models.CheckConstraint(
+                condition=~Q(estado=ESTADO_SUBSTITUIDA) | Q(substituida_em__isnull=False),
+                name='revisao_substituida_com_data',
+            ),
+            models.CheckConstraint(
+                condition=~Q(estado=ESTADO_EM_ANALISE)
+                | Q(decidida_por__isnull=True, decidida_em__isnull=True, justificativa__isnull=True, substituida_em__isnull=True),
+                name='revisao_em_analise_sem_decisao',
+            ),
+            # Texto opcional é nulo ou não vazio (nunca string vazia nem só espaço).
+            *(
+                models.CheckConstraint(
+                    condition=Q(**{f'{campo}__isnull': True}) | Q(**{f'{campo}__regex': REGEX_NAO_VAZIO}),
+                    name=f'revisao_{campo}_nao_vazio',
+                )
+                for campo in ('resumo_mudanca', 'motivacao', 'referencia_autorizacao', 'justificativa', 'observacao_conferencia')
+            ),
+            # As três colunas da conferência são todas nulas ou todas preenchidas (R25).
+            models.CheckConstraint(
+                condition=(
+                    Q(conferida_por__isnull=True, conferida_em__isnull=True, edicao_conferida__isnull=True)
+                    | Q(conferida_por__isnull=False, conferida_em__isnull=False, edicao_conferida__isnull=False)
+                ),
+                name='revisao_conferencia_coerente',
+            ),
+        ]
+
+
 class Camada(models.Model):
     """Camada de um estudo, com identificador público opaco (R1)."""
     publico_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
@@ -148,10 +240,13 @@ class VersaoCamada(models.Model):
     caminho_original = models.CharField(max_length=300)  # interno, nunca servido por rota (R15)
     enviada_por = models.ForeignKey('identidade.Pessoa', on_delete=models.PROTECT, related_name='+')
     criada_em = models.DateTimeField(auto_now_add=True)
+    # Revisão para a qual a versão foi enviada (spec 015, R2): gravada pelo código novo e pela migração de dados.
+    revisao_de_entrada = models.ForeignKey('RevisaoEstudo', null=True, blank=True, on_delete=models.PROTECT, related_name='versoes_de_entrada')
     camada_id: int
     empresa_id: int
     fazenda_id: int
     enviada_por_id: int
+    revisao_de_entrada_id: int | None
 
     class Meta:
         db_table = 'catalogo_versao_camada'
@@ -162,6 +257,51 @@ class VersaoCamada(models.Model):
             # `origem` não pode ser vazia nem só espaço: pelo menos um caractere que não seja espaço.
             models.CheckConstraint(condition=Q(origem__regex=REGEX_NAO_VAZIO), name='versao_camada_origem_nao_vazia'),
             models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='versao_camada_chave_composta'),
+        ]
+
+
+class ItemRevisao(models.Model):
+    """Item de uma revisão: a versão publicada de uma camada (spec 015, R2, R3). Sem UPDATE: trocar é remover e inserir."""
+    revisao = models.ForeignKey(RevisaoEstudo, on_delete=models.PROTECT, related_name='itens')
+    camada = models.ForeignKey(Camada, on_delete=models.PROTECT, related_name='+')
+    versao = models.ForeignKey(VersaoCamada, on_delete=models.PROTECT, related_name='+')
+    # Nula = "não prevista" no tipo (R3, spec 014 R7).
+    camada_esperada = models.ForeignKey(CamadaEsperada, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    # Marcas da revisão (R15): divisão, coluna de cultura (só com divisão) e limite, por item.
+    coluna_no = models.TextField(null=True, blank=True)
+    coluna_cultura = models.TextField(null=True, blank=True)
+    limite = models.BooleanField(default=False)
+    revisao_id: int
+    camada_id: int
+    versao_id: int
+    camada_esperada_id: int | None
+    empresa_id: int
+    fazenda_id: int
+
+    class Meta:
+        db_table = 'catalogo_item_revisao'
+        constraints = [
+            # Uma camada e uma camada esperada por item na revisão; uma divisão e um limite por revisão (R3, R15).
+            models.UniqueConstraint(fields=['revisao', 'camada'], name='item_uma_camada_na_revisao'),
+            models.UniqueConstraint(fields=['revisao', 'camada_esperada'], condition=Q(camada_esperada__isnull=False),
+                                    name='item_uma_camada_esperada'),
+            models.UniqueConstraint(fields=['revisao'], condition=Q(coluna_no__isnull=False),
+                                    name='item_uma_divisao_por_revisao'),
+            models.UniqueConstraint(fields=['revisao'], condition=Q(limite=True), name='item_um_limite_por_revisao'),
+            # Chaves compostas (FKs da migração 0007): revisão, camada, versão e camada esperada da mesma empresa/fazenda.
+            models.UniqueConstraint(fields=['revisao', 'empresa', 'fazenda'], name='item_revisao_chave_composta'),
+            models.UniqueConstraint(fields=['camada', 'empresa', 'fazenda'], name='item_camada_chave_composta'),
+            models.UniqueConstraint(fields=['versao', 'empresa', 'fazenda'], name='item_versao_chave_composta'),
+            models.UniqueConstraint(fields=['camada_esperada', 'empresa'], name='item_camada_esperada_chave_composta'),
+            # Cultura só existe no item que é divisão (R14, R15); texto opcional nunca vazio.
+            models.CheckConstraint(condition=Q(coluna_cultura__isnull=True) | Q(coluna_no__isnull=False),
+                                   name='item_cultura_so_com_divisao'),
+            models.CheckConstraint(condition=Q(coluna_no__isnull=True) | Q(coluna_no__regex=REGEX_NAO_VAZIO),
+                                   name='item_coluna_no_nao_vazia'),
+            models.CheckConstraint(condition=Q(coluna_cultura__isnull=True) | Q(coluna_cultura__regex=REGEX_NAO_VAZIO),
+                                   name='item_coluna_cultura_nao_vazia'),
         ]
 
 

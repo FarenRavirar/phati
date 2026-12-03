@@ -7,7 +7,7 @@ import importlib
 
 import pytest
 from django.conf import settings
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, connections, transaction
 from django.db.migrations.executor import MigrationExecutor
 
 pytestmark = pytest.mark.django_db
@@ -219,3 +219,36 @@ def test_sem_repetidos_nenhum_nome_muda_na_migracao():
         assert list(novos.get_model('catalogo', 'Estudo').objects.values_list('nome', flat=True)) == ['Estudo A']
     finally:
         _restaurar_migracoes()
+
+
+# Spec 015, T1.2, T1.6, A30: privilégio mínimo da revisão e do item no papel `app`.
+
+
+def test_papel_app_nao_atualiza_a_tabela_de_revisao_nem_a_de_item():
+    assert not _app_tabela('catalogo_revisao_estudo', 'UPDATE')
+    assert not _app_tabela('catalogo_item_revisao', 'UPDATE')
+    assert _app_tabela('catalogo_revisao_estudo', 'SELECT')
+    assert _app_tabela('catalogo_item_revisao', 'INSERT')
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_papel_app_nao_apaga_revisao():
+    # A revisão nunca é apagada (R1): DELETE é falso e a operação dá permission denied.
+    assert not _app_tabela('catalogo_revisao_estudo', 'DELETE')
+    with pytest.raises(DatabaseError, match='permission denied'):
+        with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
+            consulta.execute('DELETE FROM catalogo_revisao_estudo WHERE id = 0')
+
+
+def test_papel_app_atualiza_so_as_colunas_mutaveis_da_revisao():
+    for coluna in ('estado', 'justificativa', 'motivacao', 'substituida_em', 'edicao', 'conferida_em',
+                   'edicao_conferida', 'observacao_conferencia', 'decidida_por_id', 'conferida_por_id'):
+        assert _app_coluna('catalogo_revisao_estudo', coluna, 'UPDATE'), coluna
+    for coluna in ('base_id', 'precedente_id', 'criada_por_id', 'criada_em', 'numero', 'publico_id', 'estudo_id'):
+        assert not _app_coluna('catalogo_revisao_estudo', coluna, 'UPDATE'), coluna
+
+
+def test_papel_app_grava_item_mas_nunca_o_atualiza():
+    for coluna in ('coluna_no', 'coluna_cultura', 'limite', 'versao_id', 'camada_esperada_id'):
+        assert _app_coluna('catalogo_item_revisao', coluna, 'INSERT'), coluna
+        assert not _app_coluna('catalogo_item_revisao', coluna, 'UPDATE'), coluna

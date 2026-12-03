@@ -11,7 +11,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { analisar, interpretar, mensagemSpec, MIGRACAO, SPEC } = require('./lembrete-migracao.js');
+const {
+  analisar, interpretar, mensagemSpec, shaDeployado, conferirDeploy, migracaoAnterior, MIGRACAO, SPEC,
+} = require('./lembrete-migracao.js');
 
 const HOOKS = __dirname;
 const SERVIDOR_REAL = path.resolve(__dirname, '..', '..', 'servidor', 'comum');
@@ -108,6 +110,22 @@ test('spec que cita migração injeta o lembrete de aditiva', () => {
   assert.match(texto, /toda mudança de esquema é aditiva/);
 });
 
+test('spec que cita só "migrações" injeta o lembrete de aditiva', () => {
+  const repo = montarRepo();
+  const arquivo = gravar(repo, 'specs/014-catalogo/spec.md', 'As migrações organizam o banco.\n');
+  const texto = rodar(repo, { tool_name: 'Write', tool_input: { file_path: arquivo, content: 'As migrações organizam o banco.\n' } });
+  assert.match(texto, /Mudança de esquema citada/);
+  assert.match(texto, /toda mudança de esquema é aditiva/);
+});
+
+test('spec que cita só "migração" injeta o lembrete de aditiva', () => {
+  const repo = montarRepo();
+  const arquivo = gravar(repo, 'specs/014-catalogo/spec.md', 'A migração organiza o banco.\n');
+  const texto = rodar(repo, { tool_name: 'Write', tool_input: { file_path: arquivo, content: 'A migração organiza o banco.\n' } });
+  assert.match(texto, /Mudança de esquema citada/);
+  assert.match(texto, /toda mudança de esquema é aditiva/);
+});
+
 test('spec que não cita esquema não injeta nada', () => {
   const repo = montarRepo();
   const arquivo = gravar(repo, 'specs/014-catalogo/spec.md', 'Requisito: o usuário vê o mapa.\n');
@@ -158,4 +176,129 @@ test('interpretar: rc 0, 1, 2, 3 e rc ausente têm texto próprio e nunca nega',
   assert.match(interpretar(2, 'ERRO x'), /rc 2/);
   assert.match(interpretar(3, 'FORA_DO_FLUXO x'), /incompativel-por-design/);
   assert.match(interpretar(null, 'ENOENT'), /não rodou/);
+});
+
+function depsDoRepo(repo, extra = {}) {
+  return { raiz: repo, servidor: path.join(repo, 'servidor'), ...extra };
+}
+
+test('shaDeployado lê o headSha do último run success e devolve null quando gh falha, volta vazio ou vem inválido', () => {
+  assert.equal(shaDeployado(() => ({ ok: true, stdout: '[{"headSha":"abc123"}]' })), 'abc123');
+  assert.equal(shaDeployado(() => ({ ok: false, stdout: '' })), null);
+  assert.equal(shaDeployado(() => ({ ok: true, stdout: '[]' })), null);
+  assert.equal(shaDeployado(() => ({ ok: true, stdout: '[{}]' })), null);
+  assert.equal(shaDeployado(() => ({ ok: true, stdout: 'não é json' })), null);
+});
+
+test('conferirDeploy: deployada, não deployada e indeterminado (sem SHA, SHA ausente no clone)', () => {
+  const shaDeploy = () => 'sha-ativo';
+  assert.equal(conferirDeploy('servidor/app/migrations/0001_a.py', {
+    shaDeployado: shaDeploy, shaExiste: () => true, contemNoSha: () => true,
+  }).estado, 'deployada');
+  assert.equal(conferirDeploy('servidor/app/migrations/0001_a.py', {
+    shaDeployado: shaDeploy, shaExiste: () => true, contemNoSha: () => false,
+  }).estado, 'nao_deployada');
+  assert.equal(conferirDeploy('servidor/app/migrations/0001_a.py', { shaDeployado: () => null }).estado, 'indeterminado');
+  const ausente = conferirDeploy('servidor/app/migrations/0001_a.py', { shaDeployado: shaDeploy, shaExiste: () => false });
+  assert.equal(ausente.estado, 'indeterminado');
+  assert.match(ausente.motivo, /não existe neste clone/);
+});
+
+test('migracaoAnterior devolve a migração imediatamente anterior pela ordem numérica', () => {
+  const repo = montarRepo();
+  const pasta = path.join('servidor', 'app', 'migrations');
+  const anteriores = ['0001_a.py', '0002_b.py', '0010_c.py'].map((nome) => gravar(repo, path.join(pasta, nome), fonte(ADITIVA)));
+  assert.equal(migracaoAnterior(anteriores[1]), anteriores[0]);
+  assert.equal(migracaoAnterior(anteriores[2]), anteriores[1]);
+  assert.equal(migracaoAnterior(anteriores[0]), null);
+});
+
+test('migração nova com a anterior não deployada bloqueia mandando apagar a nova e editar a anterior', () => {
+  const repo = montarRepo();
+  gravar(repo, 'servidor/app/migrations/0001_a.py', fonte(ADITIVA));
+  const nova = gravar(repo, 'servidor/app/migrations/0002_b.py', fonte(ADITIVA));
+  const resultado = analisar(
+    { tool_name: 'Edit', tool_input: { file_path: nova } },
+    depsDoRepo(repo, { rastreado: false, conferirDeploy: () => ({ estado: 'nao_deployada', sha: 'sha-ativo' }) }),
+  );
+  assert.equal(resultado.decision, 'block');
+  assert.match(resultado.reason, /A migração anterior \(servidor\/app\/migrations\/0001_a\.py\) não está no deploy/);
+  assert.match(resultado.reason, /Apague servidor\/app\/migrations\/0002_b\.py e edite servidor\/app\/migrations\/0001_a\.py/);
+});
+
+test('editar a última migração ainda não deployada não bloqueia', () => {
+  const repo = montarRepo();
+  gravar(repo, 'servidor/app/migrations/0001_a.py', fonte(ADITIVA));
+  const ultima = gravar(repo, 'servidor/app/migrations/0002_b.py', fonte(ADITIVA));
+  const resultado = analisar(
+    { tool_name: 'Edit', tool_input: { file_path: ultima } },
+    depsDoRepo(repo, { rastreado: true, conferirDeploy: () => ({ estado: 'nao_deployada' }) }),
+  );
+  assert.notEqual(resultado && resultado.decision, 'block');
+});
+
+test('editar migração já deployada avisa para criar uma nova, sem bloquear', () => {
+  const repo = montarRepo();
+  const arquivo = gravar(repo, 'servidor/app/migrations/0001_a.py', fonte(ADITIVA));
+  const resultado = analisar(
+    { tool_name: 'Edit', tool_input: { file_path: arquivo } },
+    depsDoRepo(repo, { rastreado: true, conferirDeploy: () => ({ estado: 'deployada', sha: 'sha-ativo' }) }),
+  );
+  assert.notEqual(resultado && resultado.decision, 'block');
+  assert.match(resultado.texto, /já está no deploy ativo/);
+  assert.match(resultado.texto, /crie uma migração nova/);
+});
+
+test('migração nova sem conseguir conferir o deploy não bloqueia e avisa que não conferiu', () => {
+  const repo = montarRepo();
+  gravar(repo, 'servidor/app/migrations/0001_a.py', fonte(ADITIVA));
+  const nova = gravar(repo, 'servidor/app/migrations/0002_b.py', fonte(ADITIVA));
+  const resultado = analisar(
+    { tool_name: 'Edit', tool_input: { file_path: nova } },
+    depsDoRepo(repo, {
+      rastreado: false,
+      conferirDeploy: () => ({ estado: 'indeterminado', motivo: 'gh não devolveu o SHA' }),
+    }),
+  );
+  assert.notEqual(resultado && resultado.decision, 'block');
+  assert.match(resultado.texto, /Não conferi se a migração anterior/);
+  assert.match(resultado.texto, /gh não devolveu o SHA/);
+});
+
+test('migração nova com a anterior deployada não bloqueia nem avisa falta de conferência', () => {
+  const repo = montarRepo();
+  gravar(repo, 'servidor/app/migrations/0001_a.py', fonte(ADITIVA));
+  const nova = gravar(repo, 'servidor/app/migrations/0002_b.py', fonte(ADITIVA));
+  const resultado = analisar(
+    { tool_name: 'Edit', tool_input: { file_path: nova } },
+    depsDoRepo(repo, { rastreado: false, conferirDeploy: () => ({ estado: 'deployada', sha: 'sha-ativo' }) }),
+  );
+  assert.notEqual(resultado && resultado.decision, 'block');
+  assert.doesNotMatch((resultado && resultado.texto) || '', /Não conferi/);
+});
+
+test('primeira migração do app não consulta deploy nem bloqueia', () => {
+  const repo = montarRepo();
+  const primeira = gravar(repo, 'servidor/app/migrations/0001_a.py', fonte(ADITIVA));
+  const resultado = analisar(
+    { tool_name: 'Write', tool_input: { file_path: primeira } },
+    depsDoRepo(repo, { rastreado: false, conferirDeploy: () => { throw new Error('não devia consultar'); } }),
+  );
+  assert.notEqual(resultado && resultado.decision, 'block');
+});
+
+test('makemigrations com migração nova sobre anterior não deployada bloqueia', () => {
+  const repo = montarRepo();
+  gravar(repo, 'servidor/app/migrations/0001_a.py', fonte(ADITIVA));
+  gravar(repo, 'servidor/app/migrations/0002_b.py', fonte(ADITIVA));
+  const resultado = analisar(
+    { tool_name: 'Bash', tool_input: { command: 'python manage.py makemigrations app' } },
+    depsDoRepo(repo, {
+      conferirDeploy: (relativo) => (relativo.endsWith('0001_a.py')
+        ? { estado: 'nao_deployada', sha: 'sha-ativo' }
+        : { estado: 'deployada', sha: 'sha-ativo' }),
+    }),
+  );
+  assert.equal(resultado.decision, 'block');
+  assert.match(resultado.reason, /Apague servidor\/app\/migrations\/0002_b\.py e edite servidor\/app\/migrations\/0001_a\.py/);
 });

@@ -28,12 +28,26 @@ function comEnv(env, fn) {
 }
 
 test('Bash commit pede aprovação exata e depois passa', () => {
-  const comando = 'git commit -m x';
-  const negado = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: comando })));
-  assert.equal(negado.decisao, 'deny');
-  assert.match(negado.motivo, /^APROVACAO_PENDENTE: git commit -m x/);
-  const aceito = comEnv({ ...ambiente(comando), PHATI_GATE_BRANCH: '0' }, () => adaptar(entrada('Bash', { command: comando })));
-  assert.equal(aceito.decisao, 'allow');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-aprovacao-'));
+  try {
+    // Só o gate de autorização: o commit aprovado passa aqui. No settings real ele segue para o
+    // `delegar-executor-gate`, que manda `git commit` ao executor (verificado no fim do teste).
+    const settingsPath = path.join(dir, 'settings.json');
+    const autorizacao = path.join(__dirname, 'autorizacao-gate.js');
+    const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(autorizacao)}` }] }] } };
+    fs.writeFileSync(settingsPath, JSON.stringify(settings));
+    const comando = 'git commit -m x';
+    const negado = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
+    assert.equal(negado.decisao, 'deny');
+    assert.match(negado.motivo, /^APROVACAO_PENDENTE: git commit -m x/);
+    const aceito = comEnv(ambiente(comando), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
+    assert.equal(aceito.decisao, 'allow');
+    const delegado = comEnv(ambiente(comando), () => adaptar(entrada('Bash', { command: comando })));
+    assert.equal(delegado.decisao, 'deny');
+    assert.match(delegado.motivo, /delegar-executor-gate/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('push force continua negado, ls passa', () => {

@@ -357,6 +357,13 @@ def test_toda_acao_do_catalogo_esta_classificada_de_proposito():
     assert not ACOES_DE_ESCRITA & (ACOES_DE_LEITURA | ACOES_VALIDAS_ARQUIVADO)
 
 
+def test_ver_revisao_em_analise_e_acao_de_leitura():
+    # 015 R18: a ação nova é de leitura, então vale em escopo arquivado e nunca entra em ACOES_DE_ESCRITA.
+    assert 'ver_revisao_em_analise' in ACOES_DE_LEITURA
+    assert 'ver_revisao_em_analise' not in ACOES_DE_ESCRITA
+    assert 'ver_revisao_em_analise' not in ACOES_VALIDAS_ARQUIVADO
+
+
 def test_em_escopo_arquivado_so_leitura_e_as_acoes_validas_passam(pessoa, cenario, conceder_direto, plataforma):
     conceder_direto(pessoa, cenario.cargos_x['administrador'], cenario.x)
     pessoa = _recarregar(pessoa)

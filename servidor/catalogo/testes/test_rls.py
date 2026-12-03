@@ -7,7 +7,9 @@ from types import SimpleNamespace
 import pytest
 from django.db import DatabaseError, IntegrityError, connections, transaction
 
-from catalogo.models import AtributoVersao, Camada, CamadaEsperada, Estudo, Feicao, Tema, VersaoCamada, EnvioCamada
+from catalogo.models import (
+    AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada,
+)
 from django.contrib.gis.geos import GEOSGeometry
 from identidade.models import Pessoa
 from permissao.contexto import fixar_contexto
@@ -222,3 +224,33 @@ def test_camada_esperada_com_tema_de_outra_empresa_e_recusada(mundo):
     with pytest.raises(IntegrityError), transaction.atomic():
         CamadaEsperada.objects.create(tema=mundo.tema_y, empresa=mundo.x, sigla='APP', nome='Divergente', geometrias=['poligono'],
                                       obrigatoriedade='obrigatoria', ordem_cadastro=1, ordem_desenho=1)
+
+
+# Revisão e item (spec 015, T1.1, T1.6): a política `escopo` vale para as duas tabelas novas.
+
+
+def _revisao_com_item(mundo):
+    camada = Camada.objects.filter(estudo=mundo.estudo_x1).first()
+    versao = VersaoCamada.objects.filter(camada=camada).first()
+    revisao = RevisaoEstudo.objects.create(
+        empresa=mundo.x, fazenda=mundo.f1, estudo=mundo.estudo_x1, numero=1, criada_por=mundo.pessoa,
+    )
+    ItemRevisao.objects.create(
+        revisao=revisao, camada=camada, versao=versao, empresa=mundo.x, fazenda=mundo.f1,
+    )
+    return revisao
+
+
+@pytest.mark.parametrize('tabela', ('catalogo_revisao_estudo', 'catalogo_item_revisao'))
+def test_empresa_b_nao_le_revisao_nem_item_da_empresa_a(mundo, tabela):
+    revisao = _revisao_com_item(mundo)
+    da_empresa_y = _ids_visiveis(tabela, empresas=str(mundo.y.pk))
+    assert not (da_empresa_y & {revisao.pk})
+    assert not (da_empresa_y & _ids_do_dono(tabela, empresa_id=mundo.x.pk))
+
+
+def test_escopo_de_empresa_le_a_revisao_e_o_item_dela(mundo):
+    revisao = _revisao_com_item(mundo)
+    assert _ids_visiveis('catalogo_revisao_estudo', empresas=str(mundo.x.pk)) == _ids_do_dono('catalogo_revisao_estudo', empresa_id=mundo.x.pk)
+    assert _ids_visiveis('catalogo_item_revisao', empresas=str(mundo.x.pk)) == _ids_do_dono('catalogo_item_revisao', empresa_id=mundo.x.pk)
+    assert revisao.pk in _ids_do_dono('catalogo_revisao_estudo', empresa_id=mundo.x.pk)

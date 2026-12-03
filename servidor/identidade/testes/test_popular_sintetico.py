@@ -7,7 +7,7 @@ import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
-from catalogo.models import Camada, EnvioCamada, Estudo, Feicao
+from catalogo.models import Camada, EnvioCamada, Estudo, Feicao, ItemRevisao, RevisaoEstudo
 from django.utils import timezone
 from identidade import login
 from identidade.models import Pessoa
@@ -179,3 +179,16 @@ def test_a3_tem_divisao_com_dois_nos_e_feicoes_que_cruzam_e_ficam_fora(dados):
     assert len(dados['camadas']['empate']) == 5  # feição em empate exportada para o Playwright (R7)
     assert len(dados['camadas']['linha']) == 2  # linha que cruza os dois nós (R7)
     assert len(dados['camadas']['ponto']) == 2  # ponto dentro do nó 1 (R7)
+
+
+def test_a3_tem_revisao_vigente_com_item_e_marca_nos_dois_lugares(dados):
+    # Spec 015, T1.5 e R19: a revisão nasce em análise, recebe o item e vira vigente; a Fase 1 mantém os dois lugares.
+    revisao = RevisaoEstudo.objects.get(estudo__fazenda_id=dados['fazendas_a'][2], estado='vigente')
+    item = ItemRevisao.objects.get(revisao=revisao)
+    assert revisao.numero == 1
+    assert revisao.resumo_mudanca
+    assert revisao.decidida_por_id is not None
+    assert item.coluna_no == 'no'
+    assert item.limite is False
+    assert item.versao.revisao_de_entrada_id == revisao.pk
+    assert Camada.objects.get(pk=item.camada_id).coluna_no == 'no'
