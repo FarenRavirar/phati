@@ -57,13 +57,28 @@ def test_check_recusa_hash_que_nao_e_sha256_em_hex_minusculo(cenario, fabrica_pe
     assert criar('a' * 64).publico_id is not None
 
 
+def test_chave_composta_do_envio_recusa_camada_de_outra_fazenda(cenario, fabrica_pessoa):
+    # Migração 0006: (camada_id, empresa_id, fazenda_id) impede a linha de apontar camada de outra fazenda.
+    from catalogo.models import Camada, EnvioCamada, Estudo, Tema
+
+    pessoa = fabrica_pessoa()
+    tema = Tema.objects.create(empresa=cenario.x, nome='Tema da chave composta')
+    estudo_f2 = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f2, tema=tema, nome='Estudo F2')
+    camada_f2 = Camada.objects.create(estudo=estudo_f2, empresa=cenario.x, fazenda=cenario.f2, nome='Camada F2')
+    with pytest.raises(IntegrityError), transaction.atomic():
+        EnvioCamada.objects.create(
+            criado_por=pessoa, empresa=cenario.x, fazenda=cenario.f1, arquivo_temporario='x.gpkg',
+            hash_original='a' * 64, expira_em='2099-01-01T00:00:00Z', camada=camada_f2,
+        )
+
+
 def test_colunas_novas_do_envio_herdam_o_grant_do_papel_app_e_a_coluna_existe():
     # Migrações 0002 e 0005: colunas novas herdam o grant da tabela; o papel app lê e grava os campos. O antigo `tipo`
     # saiu do envio (spec 014, R7).
-    assert {'nome_original', 'nome_camada', 'estudo_id', 'camada_esperada_id'} <= _colunas('catalogo_envio_camada')
+    assert {'nome_original', 'nome_camada', 'estudo_id', 'camada_esperada_id', 'camada_id'} <= _colunas('catalogo_envio_camada')
     assert 'tipo' not in _colunas('catalogo_envio_camada')
     with connection.cursor() as consulta:
-        for coluna in ('nome_original', 'nome_camada', 'estudo_id', 'camada_esperada_id'):
+        for coluna in ('nome_original', 'nome_camada', 'estudo_id', 'camada_esperada_id', 'camada_id'):
             consulta.execute('SELECT has_column_privilege(%s, %s, %s, %s), has_column_privilege(%s, %s, %s, %s)',
                              [APP, 'catalogo_envio_camada', coluna, 'INSERT', APP, 'catalogo_envio_camada', coluna, 'SELECT'])
             assert consulta.fetchone() == (True, True), coluna

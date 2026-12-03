@@ -28,6 +28,15 @@ test('só scripts/implantar.sh: navegador e docker ficam falsos', () => {
   assert.equal(r.node, true);
 });
 
+test('scripts do Turborepo acionam python e navegador, sem docker', () => {
+  for (const arquivo of ['scripts/turbo/testes-python.sh', 'scripts/turbo/testes-navegador.sh', 'scripts/turbo/compose.teste.yaml']) {
+    const r = rodar([arquivo]);
+    assert.equal(r.python, true, arquivo);
+    assert.equal(r.navegador, true, arquivo);
+    assert.equal(r.docker, false, arquivo);
+  }
+});
+
 test('só view Python do servidor: navegador false, backend e docker true', () => {
   const r = rodar(['servidor/projeto/views.py']);
   assert.equal(r.navegador, false);
@@ -56,6 +65,12 @@ test('package.json da raiz: navegador e node true, docker false', () => {
   assert.equal(r.navegador, true);
   assert.equal(r.node, true);
   assert.equal(r.docker, false);
+});
+
+test('turbo.json: python, node e navegador true, docker false', () => {
+  for (const arquivo of ['turbo.json', 'turbo.jsonc']) {
+    assert.deepEqual(rodar([arquivo]), { python: true, node: true, docker: false, navegador: true }, arquivo);
+  }
 });
 
 test('.github muda: tudo roda', () => {

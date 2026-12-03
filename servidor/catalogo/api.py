@@ -113,10 +113,12 @@ def _camada_pk(camada_publica):
 def criar_envio(request, fazenda_id: int, arquivo: Annotated[UploadedFile, parametros.File()],
                 nome_camada: Annotated[str | None, parametros.Form()] = None,
                 estudo_id: Annotated[int | None, parametros.Form()] = None,
-                camada_esperada_id: Annotated[int | None, parametros.Form()] = None):
+                camada_esperada_id: Annotated[int | None, parametros.Form()] = None,
+                camada_id: Annotated[UUID | None, parametros.Form()] = None):
     # `nome_camada` é campo opcional: o app que só manda `arquivo` segue igual (sem quebra da API Android). O antigo
-    # `tipo` saiu do envio (spec 014, R7); cliente que ainda o mande tem o campo extra ignorado. `estudo_id` e
-    # `camada_esperada_id` vêm da janela do estudo (R7) e são nulos no envio solto; `criar_envio` confere o contexto.
+    # `tipo` saiu do envio (spec 014, R7); cliente que ainda o mande tem o campo extra ignorado. `estudo_id`,
+    # `camada_esperada_id` e `camada_id` vêm da janela do estudo (R7) e são nulos no envio solto; `criar_envio` confere
+    # o contexto, inclusive a camada publicada que o link levou.
     dados = _ler_limitado(arquivo)
     if dados is None:
         return _recusado([MENSAGEM_TAMANHO])
@@ -124,7 +126,7 @@ def criar_envio(request, fazenda_id: int, arquivo: Annotated[UploadedFile, param
     try:
         envio = envios.criar_envio(
             request.user, fazenda, dados, nome_original=arquivo.name, nome_camada=nome_camada,
-            estudo_id=estudo_id, camada_esperada_id=camada_esperada_id,
+            estudo_id=estudo_id, camada_esperada_id=camada_esperada_id, camada_id=camada_id,
         )
     except RecusaIngestao as erro:
         return _recusado(erro.erros)

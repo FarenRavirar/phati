@@ -37,9 +37,17 @@ monta o link de redefinição; `PHATI_EMAIL_*` configuram o SMTP (padrão `local
 
 ## Testes
 
-    python -m pytest -q
+Tudo pelo Turborepo, da raiz do repositório. Durante o trabalho, só o teste do arquivo ou do pacote afetado; a
+suíte inteira roda uma vez no fim:
 
-A suíte cria o banco `test_phati` com o papel `dono`; os papéis precisam existir.
+    npm run testes:python -- -- <caminho>                      # um arquivo de pytest
+    npm run testes:node -- --filter=@phati/estaticos           # um pacote
+    npm run testes -- --filter='...[origin/dev]'               # só o afetado
+    npm run testes                                             # tudo
+    npm run testes -- --force                                  # fura o cache
+
+`testes:python` sobe um PostgreSQL 18 descartável e roda o pytest em paralelo (`pytest-xdist`, 4 workers); cada
+worker cria o próprio banco `test_*` com o papel `dono`. `testes:navegador` sobe a pilha completa e a derruba ao fim.
 
 ## Contêineres (Docker Compose)
 

@@ -14,10 +14,13 @@
 {% include "componentes/vazio.html" with texto="Esta fazenda não tem estudo cadastrado. Peça a quem administra a fazenda para criar um estudo antes de publicar." only %}
 {% endif %}
 {% else %}
-<section class="camadas-etapa" data-camadas="confirmacao" data-api-previa="{{ urls.api_previa }}" data-api-publicar="{{ urls.api_publicar }}" data-camadas-por-estudo="{{ camadas_por_estudo }}" data-nome-camada="{{ nome_camada_envio }}">
+<section class="camadas-etapa" data-camadas="confirmacao" data-api-previa="{{ urls.api_previa }}" data-api-publicar="{{ urls.api_publicar }}" data-camadas-por-estudo="{{ camadas_por_estudo }}" data-nome-camada="{{ nome_camada_envio }}" data-camada-invalida="{% if camada_do_link_invalida %}true{% else %}false{% endif %}">
 <div id="publicacao-passos" class="camadas-etapas">{% include "componentes/etapas.html" with etapas=etapas atual=atual only %}</div>
 <output id="publicacao-carregando">Carregando a prévia…</output>
 {% include "componentes/aviso.html" with tipo="erro" texto="" id="publicacao-erro" oculto=True only %}
+{% if camada_do_link_invalida %}
+{% include "componentes/aviso.html" with tipo="aviso" texto="A camada que abriu este envio não existe mais ou mudou de vínculo. Escolha a camada de novo antes de publicar." only %}
+{% endif %}
 <form id="formulario-publicacao" class="camadas-formulario" hidden>
 {% csrf_token %}
 {% for c in campos %}{% include "componentes/campo.html" with id=c.id nome=c.nome rotulo=c.rotulo valor=c.valor erro=c.erro ajuda=c.ajuda tipo=c.tipo opcoes=c.opcoes obrigatorio=c.obrigatorio only %}

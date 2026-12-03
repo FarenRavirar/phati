@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Suíte do regra-negada-explicada. Roda com: node --test .claude/hooks/regra-negada-explicada.test.js
+// Suíte do regra-negada-explicada. Roda com: npm run testes:node -- --filter=@phati/hooks-claude
 //
 // Metade negativa é obrigatória: um hook que nega comando legítimo, ou que
 // explica a regra errada, é desligado na primeira vez que atrapalha. Os casos

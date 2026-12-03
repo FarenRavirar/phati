@@ -22,3 +22,9 @@ def test_env_continua_fora_do_contexto_de_build():
 def test_o_volume_de_segredos_do_compose_aponta_para_a_pasta_ignorada():
     compose = (DOCKERIGNORE.parent / 'compose.yaml').read_text(encoding='utf-8')
     assert '${PHATI_SEGREDOS_DIR:-./segredos}:/segredos:ro' in compose
+
+
+def test_dependencias_cache_e_relatorios_ficam_fora_do_contexto_de_build():
+    linhas = _linhas()
+    for entrada in ['node_modules', '.turbo', 'coverage.xml', 'test-results']:
+        assert entrada in linhas, entrada

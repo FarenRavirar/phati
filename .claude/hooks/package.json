@@ -1,3 +1,9 @@
 {
-  "type": "commonjs"
+  "name": "@phati/hooks-claude",
+  "private": true,
+  "type": "commonjs",
+  "description": "Hooks do Claude Code; testes de unidade em node --test.",
+  "scripts": {
+    "testes:node": "node --test *.test.js"
+  }
 }

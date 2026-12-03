@@ -173,11 +173,15 @@ def _recusa(requisicao, empresa, fazenda, estudo, erro, *, restaurar):
 
 
 def _url_de_envio(empresa, fazenda, estudo, linha):
-    """Link de envio por linha do checklist: leva estudo e camada esperada na URL, sem rota nova."""
+    """Link de envio por linha do checklist: leva estudo, camada esperada e, na linha publicada, a identidade pública da
+    camada (`publico_id`), sem rota nova. A camada volta a ser conferida na criação do envio e na confirmação."""
     base = reverse('camadas_novo', kwargs={'empresa_id': empresa.pk, 'fazenda_id': fazenda.pk})
     if linha['camada_esperada_id'] is None:
         return None
-    return f'{base}?estudo={estudo.pk}&camada_esperada={linha["camada_esperada_id"]}'
+    url = f'{base}?estudo={estudo.pk}&camada_esperada={linha["camada_esperada_id"]}'
+    if linha.get('camada_publica_id'):
+        url += f'&camada={linha["camada_publica_id"]}'
+    return url
 
 
 @pagina('ver')

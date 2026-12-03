@@ -300,6 +300,37 @@ def test_arquivar_e_desarquivar_camada_e_estudo_auditam_um_evento_por_acao(admin
     assert 'arquivamento' not in restaurado.detalhes
 
 
+def _consultas_com_trava(consultas, tabela):
+    return [item['sql'] for item in consultas.captured_queries if tabela in item['sql'] and 'FOR UPDATE' in item['sql'].upper()]
+
+
+def test_arquivar_estudo_trava_a_linha_na_transacao_e_audita_o_nome_atual(admin, cenario):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    tipo = _tipo(admin, cenario)
+    estudo = _estudo(admin, cenario, tipo, 'Estudo A')
+    Estudo.objects.filter(pk=estudo.pk).update(nome='Estudo Renomeado')
+    with CaptureQueriesContext(connection) as consultas:
+        estudos.arquivar_estudo(admin, estudo)
+    assert _consultas_com_trava(consultas, Estudo._meta.db_table), [item['sql'] for item in consultas.captured_queries]
+    assert EventoAuditoria.objects.get(acao='estudo_arquivado').detalhes['nome'] == 'Estudo Renomeado'
+
+
+def test_desarquivar_estudo_trava_a_linha_na_transacao_e_audita_o_nome_atual(admin, cenario):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    tipo = _tipo(admin, cenario)
+    estudo = _estudo(admin, cenario, tipo, 'Estudo A')
+    estudos.arquivar_estudo(admin, estudo)
+    Estudo.objects.filter(pk=estudo.pk).update(nome='Estudo Renomeado')
+    with CaptureQueriesContext(connection) as consultas:
+        estudos.desarquivar_estudo(admin, estudo)
+    assert _consultas_com_trava(consultas, Estudo._meta.db_table), [item['sql'] for item in consultas.captured_queries]
+    assert EventoAuditoria.objects.get(acao='estudo_desarquivado').detalhes['nome'] == 'Estudo Renomeado'
+
+
 def test_acao_recusada_nao_gera_evento(admin, usuario, cenario):
     tipo = _tipo(admin, cenario)
     esperada = _esperada(admin, tipo, sigla='APP')

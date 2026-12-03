@@ -1,7 +1,11 @@
 .env
 .venv
+node_modules
+.turbo
 **/__pycache__
 .pytest_cache
 .coverage
+coverage.xml
+test-results
 segredos
 **/segredos

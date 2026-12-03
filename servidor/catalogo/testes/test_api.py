@@ -618,6 +618,38 @@ def test_envio_com_estudo_e_camada_esperada_grava_o_contexto_da_janela(camadas, 
     assert (envio.estudo_id, envio.camada_esperada_id) == (mundo.estudo.pk, esperada.pk)
 
 
+def test_envio_com_camada_publicada_grava_o_vinculo(camadas, mundo):
+    esperada = CamadaEsperada.objects.create(
+        tema=mundo.tema, empresa=mundo.x, sigla='APP', nome='Área', geometrias=['poligono'],
+        obrigatoriedade='obrigatoria', ordem_cadastro=1, ordem_desenho=1,
+    )
+    camada = Camada.objects.create(estudo=mundo.estudo, empresa=mundo.x, fazenda=mundo.f1, nome='APP 2026',
+                                   camada_esperada=esperada)
+    resposta = _subir_com_campos(mundo.operador, mundo.f1.pk, _pontos(), estudo_id=mundo.estudo.pk,
+                                 camada_esperada_id=esperada.pk, camada_id=camada.publico_id)
+    assert resposta.status_code == 201, resposta.content
+    envio = EnvioCamada.objects.get(publico_id=resposta.json()['envio_id'])
+    assert (envio.estudo_id, envio.camada_esperada_id, envio.camada_id) == (mundo.estudo.pk, esperada.pk, camada.pk)
+
+
+def test_envio_com_camada_de_outro_estudo_recusa_sem_gravar_e_sem_vazar_nome(camadas, mundo):
+    esperada = CamadaEsperada.objects.create(
+        tema=mundo.tema, empresa=mundo.x, sigla='APP', nome='Área', geometrias=['poligono'],
+        obrigatoriedade='obrigatoria', ordem_cadastro=1, ordem_desenho=1,
+    )
+    outro = Estudo.objects.create(empresa=mundo.x, fazenda=mundo.f1, tema=mundo.tema, nome='Outro estudo')
+    camada = Camada.objects.create(estudo=outro, empresa=mundo.x, fazenda=mundo.f1, nome='Nome secreto',
+                                   camada_esperada=esperada)
+    antes = EnvioCamada.objects.count()
+    resposta = _subir_com_campos(mundo.operador, mundo.f1.pk, _pontos(), estudo_id=mundo.estudo.pk,
+                                 camada_esperada_id=esperada.pk, camada_id=camada.publico_id)
+    assert resposta.status_code == 422
+    assert resposta.json()['erros'] == ['camada não encontrada neste estudo']
+    assert 'Nome secreto' not in resposta.content.decode()
+    assert EnvioCamada.objects.count() == antes
+    assert list(camadas.iterdir()) == []
+
+
 def test_envio_com_estudo_de_outra_fazenda_recusa_sem_gravar(camadas, mundo):
     outro = Estudo.objects.create(empresa=mundo.x, fazenda=mundo.f2, tema=mundo.tema, nome='Estudo F2')
     antes = EnvioCamada.objects.count()

@@ -1,5 +1,5 @@
 'use strict';
-// Suíte do verificar-vazamento. Roda com: node --test .githooks/
+// Suíte do verificar-vazamento. Roda com: npm run testes:node -- --filter=@phati/githooks
 // Valores sensíveis são MONTADOS por concatenação: o literal inteiro no arquivo
 // faria o próprio hook bloquear o commit desta suíte.
 

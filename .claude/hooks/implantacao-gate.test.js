@@ -128,6 +128,12 @@ const NEGADOS = [
   // aspa simples não esconde `$(` nem crase: o texto substituído é executado, então falha fechada
   "rtk rg '$(scripts/implantar.sh x)' f",
   "rtk rg '`scripts/implantar.sh x`' f",
+  // turbo/npm só liberam tarefa de teste: tarefa fora da lista, argumento que viraria tarefa ou script npm
+  // desconhecido continuam negando (sem enfraquecer o bloqueio)
+  'npx turbo run build scripts/implantar.sh',
+  'turbo run testes:python scripts/implantar.sh',
+  'npm run implantar -- scripts/restaurar.sh',
+  'npx turbo run testes:python; bash scripts/implantar.sh',
 ];
 
 for (const comando of NEGADOS) {
@@ -171,6 +177,12 @@ const LIBERADOS = [
   'rtk sudo bash -n scripts/implantar.sh',
   'gh workflow run implantar -f sha=abc',
   'node --test scripts/implantar.test.js',
+  // o teste agora sai pelo Turborepo: tarefa de teste lê/escreve só o próprio código, como o `node --test`
+  'npx turbo run testes:python -- --grep implantar.sh',
+  'npm run testes -- --grep restaurar.sh',
+  './node_modules/.bin/turbo run testes:navegador --filter=@phati/navegador -- backup.sh',
+  'rtk npx turbo run testes:flock -- --grep trocar-banco.sh',
+  'npx turbo run testes:python testes:node tipos',
   'cat scripts/implantar.sh',
   'shellcheck scripts/implantar.sh',
   'rtk head -20 scripts/restaurar.sh',

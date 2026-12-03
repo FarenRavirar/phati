@@ -1,5 +1,5 @@
 'use strict';
-// Suíte do verificar-par-teste. Roda com: node --test .githooks/
+// Suíte do verificar-par-teste. Roda com: npm run testes:node -- --filter=@phati/githooks
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
