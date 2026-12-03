@@ -1,19 +1,17 @@
 """`gerenciar_cargo` (R8, R10, R16; T5.5b item 1): nível, escopo, permissões delegáveis e evento `cargo_alterado`."""
 
-from importlib import import_module
-
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
 
 from comum.models import EventoAuditoria
 from permissao.cargo import gerenciar_cargo
-from permissao.models import Cargo, Permissao
+from permissao.models import Cargo
+from permissao.testes.suporte import recarregar_catalogo
 
 
 @pytest.fixture(autouse=True)
 def catalogo(db):
-    for codigo, descricao, delegavel in import_module('permissao.migrations.0001_initial').ACOES:
-        Permissao.objects.get_or_create(codigo=codigo, defaults={'descricao': descricao, 'delegavel': delegavel})
+    recarregar_catalogo()
 
 
 def _com(fabrica_pessoa, conceder_direto, cargo, escopo, nome='Pessoa'):

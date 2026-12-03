@@ -16,7 +16,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from catalogo.envios import criar_envio
-from catalogo.models import Camada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.models import Camada, EnvioCamada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
 from comum.sintetico import cpf_sintetico
 from django.contrib.gis.geos import GEOSGeometry
 from identidade import senha
@@ -121,6 +121,21 @@ def _divisao_da_a3(administrador, empresa, fazenda, estudo):
     camada = Camada.objects.create(estudo=estudo, empresa=empresa, fazenda=fazenda, nome='Divisão sintética', coluna_no='no')
     versao = VersaoCamada.objects.create(camada=camada, empresa=empresa, fazenda=fazenda, numero=1,
                                          sistema_original='WGS 84', origem='Divisão sintética', enviada_por=administrador)
+    # Spec 015, R19: revisão nasce em análise, recebe o item e só então vira vigente; a marca de divisão vai no item
+    # (a Fase 1 ainda mantém `Camada.coluna_no`, porque os leitores atuais o usam até a T2.5).
+    revisao = RevisaoEstudo.objects.create(
+        empresa=empresa, fazenda=fazenda, estudo=estudo, numero=1, estado='em_analise',
+        criada_por=administrador, resumo_mudanca='Revisão inicial sintética', edicao=1,
+    )
+    ItemRevisao.objects.create(
+        revisao=revisao, camada=camada, versao=versao, estudo=estudo, empresa=empresa, fazenda=fazenda,
+        coluna_no='no', limite=False,
+    )
+    RevisaoEstudo.objects.filter(pk=revisao.pk).update(
+        estado='vigente', decidida_por=administrador, decidida_em=timezone.now(),
+        justificativa='Carga sintética para o ambiente de teste',
+    )
+    VersaoCamada.objects.filter(pk=versao.pk).update(revisao_de_entrada=revisao, estudo=estudo)
     for no, geometria in nos:
         Feicao.objects.create(versao=versao, empresa=empresa, fazenda=fazenda, sub_area=no, geometria=geometria, valores={'no': no.nome})
     return [no.pk for no, _ in nos]

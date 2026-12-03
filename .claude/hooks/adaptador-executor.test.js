@@ -28,12 +28,44 @@ function comEnv(env, fn) {
 }
 
 test('Bash commit pede aprovação exata e depois passa', () => {
-  const comando = 'git commit -m x';
-  const negado = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: comando })));
-  assert.equal(negado.decisao, 'deny');
-  assert.match(negado.motivo, /^APROVACAO_PENDENTE: git commit -m x/);
-  const aceito = comEnv({ ...ambiente(comando), PHATI_GATE_BRANCH: '0' }, () => adaptar(entrada('Bash', { command: comando })));
-  assert.equal(aceito.decisao, 'allow');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-aprovacao-'));
+  try {
+    // Só o gate de autorização: o commit aprovado passa aqui. No settings real o
+    // `delegar-executor-gate` não se aplica porque o adaptador marca o processo
+    // como caminho do executor (verificado no fim do teste).
+    const settingsPath = path.join(dir, 'settings.json');
+    const autorizacao = path.join(__dirname, 'autorizacao-gate.js');
+    const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(autorizacao)}` }] }] } };
+    fs.writeFileSync(settingsPath, JSON.stringify(settings));
+    const comando = 'git commit -m x';
+    const negado = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
+    assert.equal(negado.decisao, 'deny');
+    assert.match(negado.motivo, /^APROVACAO_PENDENTE: git commit -m x/);
+    const aceito = comEnv(ambiente(comando), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
+    assert.equal(aceito.decisao, 'allow');
+    const executado = comEnv(ambiente(comando), () => adaptar(entrada('Bash', { command: comando })));
+    assert.equal(executado.decisao, 'allow');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Bash push pede aprovação exata e depois passa', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-push-'));
+  try {
+    const settingsPath = path.join(dir, 'settings.json');
+    const autorizacao = path.join(__dirname, 'autorizacao-gate.js');
+    const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(autorizacao)}` }] }] } };
+    fs.writeFileSync(settingsPath, JSON.stringify(settings));
+    const comando = 'git push -u origin feat/x';
+    const negado = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
+    assert.equal(negado.decisao, 'deny');
+    assert.match(negado.motivo, /^APROVACAO_PENDENTE: git push -u origin feat\/x/);
+    const aceito = comEnv(ambiente(comando), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
+    assert.equal(aceito.decisao, 'allow');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('push force continua negado, ls passa', () => {
@@ -46,12 +78,27 @@ test('rtk-enforce bloqueia comando cru e não deixa passar', () => {
   assert.equal(veredito.decisao, 'deny');
 });
 
-test('Edit de código sem agent_id é negado e com agent_id passa', () => {
+test('Edit no caminho do adaptador (executor) passa, com ou sem agent_id', () => {
   const arquivo = path.join(RAIZ, 'servidor', 'sintetico.py');
-  const negado = adaptar(entrada('Edit', { file_path: arquivo }));
-  assert.equal(negado.decisao, 'deny');
-  const aceito = adaptar(entrada('Edit', { file_path: arquivo }, { agent_id: 'executor-sintetico' }));
-  assert.equal(aceito.decisao, 'allow');
+  assert.equal(adaptar(entrada('Edit', { file_path: arquivo })).decisao, 'allow');
+  assert.equal(adaptar(entrada('Edit', { file_path: arquivo }, { agent_id: 'executor-sintetico' })).decisao, 'allow');
+});
+
+test('adaptador marca o processo do hook como caminho do executor', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-marca-'));
+  try {
+    const saida = path.join(dir, 'marca.txt');
+    const gancho = path.join(dir, 'gancho.js');
+    fs.writeFileSync(gancho, `require('node:fs').writeFileSync(${JSON.stringify(saida)}, String(process.env.PHATI_EXECUTOR_ADAPTADOR));`);
+    const settingsPath = path.join(dir, 'settings.json');
+    const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(gancho)}` }] }] } };
+    fs.writeFileSync(settingsPath, JSON.stringify(settings));
+    const veredito = adaptar(entrada('Bash', { command: 'ls' }), { settingsPath });
+    assert.equal(veredito.decisao, 'allow');
+    assert.equal(fs.readFileSync(saida, 'utf8'), '1');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('payload inválido falha fechado', () => {

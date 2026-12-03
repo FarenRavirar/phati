@@ -2,7 +2,6 @@
 
 from datetime import datetime, timedelta, timezone as fuso_horario
 from uuid import uuid4
-from importlib import import_module
 
 import pytest
 from django.contrib.gis.geos import GEOSGeometry
@@ -11,7 +10,8 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from catalogo.models import Camada, Estudo, Feicao, Tema, VersaoCamada
-from permissao.models import Cargo, CargoPermissao, Permissao
+from permissao.models import Cargo, CargoPermissao
+from permissao.testes.suporte import recarregar_catalogo
 from territorio.cadastro import arquivar, criar_fazenda
 from django.core.exceptions import PermissionDenied
 
@@ -130,9 +130,8 @@ def test_pessoa_sem_concessao_lista_zero_empresas(cenario, fabrica_pessoa):
 
 @pytest.fixture
 def catalogo(db):
-    """Teste transacional esvazia o catálogo carregado pela migração; recria antes do `cenario` (mesmo molde de test_api)."""
-    for codigo, descricao, delegavel in (*import_module('permissao.migrations.0001_initial').ACOES, *import_module('permissao.migrations.0012_cargo_de_base').ACOES, *import_module('permissao.migrations.0013_ver_atividade').ACOES):
-        Permissao.objects.get_or_create(codigo=codigo, defaults={'descricao': descricao, 'delegavel': delegavel})
+    """Teste transacional esvazia o catálogo carregado pela migração; recria antes do `cenario`."""
+    recarregar_catalogo()
 
 
 @pytest.fixture

@@ -28,9 +28,11 @@
 // declarativa ja cobre bem nao se duplica aqui: duplicar espalha a manutencao e
 // faz as duas divergirem com o tempo.
 //
-// Decisao do mantenedor: COMMIT e MERGE (`git merge`, `gh pr merge`) pedem autorizacao nominal, por acao. `git push` e
-// `gh pr create` nao aparecem abaixo, porque so acontecem depois de um commit autorizado; o merge tambem fica no
-// `permissions.ask` de .claude/settings.json (segunda camada). Sem regra de SQL: nao ha banco de producao local.
+// Decisao do mantenedor: COMMIT, PUSH e MERGE (`git merge`, `gh pr merge`) pedem autorizacao nominal, por acao. O
+// executor recebe a lista de `--aprovado` e o adaptador so libera o comando exato; por isso push tambem entra aqui —
+// sem esta regra, o executor empurrava a branch sem autorizacao. `gh pr create` continua fora: a abertura de PR
+// decorre do push autorizado. O merge tambem fica no `permissions.ask` de .claude/settings.json (segunda camada).
+// Sem regra de SQL: nao ha banco de producao local.
 //
 // Falha aberta, deliberadamente: payload ilegivel ou erro interno sai com 0. Um
 // gate que derruba o turno e desligado na primeira vez que atrapalha, e ai nao
@@ -139,6 +141,12 @@ const REGRAS = [
     decisao: 'ask',
     test: /\bgit\s+commit\b/,
     porque: 'AGENTS.md §Decisao, pausa e duvida: cada commit exige autorizacao nominal do mantenedor — nao acumula entre commits, mesmo em branch ja pushada, mesmo no mesmo PR, mesmo na mesma conversa. "pode seguir"/"corrija"/"documente" NAO autorizam commit.',
+  },
+  {
+    nome: 'push-sem-autorizacao',
+    decisao: 'ask',
+    test: /\bgit\s+push(?![\w-])/,
+    porque: 'AGENTS.md §Decisao, pausa e duvida: push de branch pelo executor exige autorizacao nominal do mantenedor, por acao — o wrapper so libera com --aprovado do comando exato. "pode seguir"/"corrija" NAO autorizam push.',
   },
   {
     nome: 'merge-sem-autorizacao',

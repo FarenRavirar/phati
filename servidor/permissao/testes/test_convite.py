@@ -3,7 +3,6 @@
 import json
 import threading
 from datetime import timedelta
-from importlib import import_module
 
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -17,13 +16,13 @@ from identidade import sessao
 from identidade.models import Pessoa
 from permissao import convite as servico
 from permissao import delegacao
-from permissao.models import CategoriaDado, Convite, Concessao, Permissao
+from permissao.models import CategoriaDado, Convite, Concessao
+from permissao.testes.suporte import recarregar_catalogo
 
 
 @pytest.fixture(autouse=True)
 def catalogo(db):
-    for codigo, descricao, delegavel in (*import_module('permissao.migrations.0001_initial').ACOES, *import_module('permissao.migrations.0012_cargo_de_base').ACOES, *import_module('permissao.migrations.0013_ver_atividade').ACOES):
-        Permissao.objects.get_or_create(codigo=codigo, defaults={'descricao': descricao, 'delegavel': delegavel})
+    recarregar_catalogo()
 
 
 def _com(fabrica_pessoa, conceder_direto, cargo, escopo, nome='Pessoa'):

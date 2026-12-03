@@ -49,6 +49,7 @@
     ],
     "ask": [
       "Bash(git commit:*)",
+      "Bash(git push:*)",
       "Bash(git merge:*)",
       "Bash(gh pr merge:*)"
     ],
@@ -106,7 +107,7 @@
         ]
       },
       {
-        "matcher": "Edit|Write|NotebookEdit",
+        "matcher": "Bash|Edit|Write|NotebookEdit",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/delegar-executor-gate.js\"" }]
       },
       {

@@ -5,7 +5,6 @@ responde 404 em vez de 403: as duas respostas são negação). Nenhuma expectati
 """
 
 import json
-from importlib import import_module
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +12,7 @@ from django.test import Client
 
 from identidade import sessao
 from permissao.cargos_base import criar_cargos_base
-from permissao.models import Permissao
+from permissao.testes.suporte import recarregar_catalogo
 from territorio.models import Empresa, Fazenda
 
 pytestmark = pytest.mark.django_db(transaction=True, databases=['default', 'app'])
@@ -63,8 +62,7 @@ MATRIZ = {
 
 @pytest.fixture
 def mundo(fabrica_pessoa, conceder_direto, plataforma):
-    for codigo, descricao, delegavel in (*import_module('permissao.migrations.0001_initial').ACOES, *import_module('permissao.migrations.0012_cargo_de_base').ACOES, *import_module('permissao.migrations.0013_ver_atividade').ACOES):
-        Permissao.objects.get_or_create(codigo=codigo, defaults={'descricao': descricao, 'delegavel': delegavel})
+    recarregar_catalogo()
     x, y = Empresa.objects.create(nome='Empresa X'), Empresa.objects.create(nome='Empresa Y')
     cargos_x, cargos_y = criar_cargos_base(x), criar_cargos_base(y)
     f1, fy = Fazenda.objects.create(empresa=x, nome='F1'), Fazenda.objects.create(empresa=y, nome='FY')
