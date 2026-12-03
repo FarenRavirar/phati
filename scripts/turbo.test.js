@@ -301,7 +301,8 @@ exit 0
       trap limpar EXIT
       subir_banco_descartavel regressao
     `;
-    const r = spawnSync('bash', ['-c', script, 'bash', path.join(RAIZ, 'scripts', 'turbo', 'lib.sh')], {
+    const r = spawnSync('bash', ['-c', script, 'bash', 'scripts/turbo/lib.sh'], {
+      cwd: RAIZ,
       encoding: 'utf8',
       env: { ...process.env, PATH: `${pasta}:${process.env.PATH}`, FAKE_DOCKER_LOG: log },
     });
@@ -345,7 +346,8 @@ exit 0
       trap limpar EXIT
       subir_banco_descartavel prontidao
     `;
-    const r = spawnSync('bash', ['-c', script, 'bash', path.join(RAIZ, 'scripts', 'turbo', 'lib.sh')], {
+    const r = spawnSync('bash', ['-c', script, 'bash', 'scripts/turbo/lib.sh'], {
+      cwd: RAIZ,
       encoding: 'utf8',
       env: { ...process.env, PATH: `${pasta}:${process.env.PATH}`, FAKE_DOCKER_LOG: log },
     });
@@ -423,7 +425,8 @@ exit 0
 `);
     executavel(path.join(bin, 'stat'), '#!/usr/bin/env bash\nprintf \'0\\n\'\n');
     const rodar = () => new Promise((resolve) => {
-      const filho = spawn('bash', [path.join(pasta, 'scripts', 'turbo', 'testes-python.sh')], {
+      const filho = spawn('bash', ['scripts/turbo/testes-python.sh'], {
+        cwd: pasta,
         env: {
           ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
           FAKE_DOCKER_LOG: log, FAKE_DOCKER_TMPDIRS: temporarios,
@@ -481,7 +484,8 @@ test('testes-navegador.sh derruba a pilha e apaga os segredos quando a preparaç
   const playwright = path.join(pasta, 'playwright.log');
   try {
     const bin = prepararNavegador(pasta);
-    const r = spawnSync('bash', [path.join(pasta, 'scripts', 'turbo', 'testes-navegador.sh')], {
+    const r = spawnSync('bash', ['scripts/turbo/testes-navegador.sh'], {
+      cwd: pasta,
       encoding: 'utf8',
       env: {
         ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
@@ -506,7 +510,8 @@ test('testes-navegador.sh derruba a pilha e apaga os segredos quando o Playwrigh
   const playwright = path.join(pasta, 'playwright.log');
   try {
     const bin = prepararNavegador(pasta);
-    const r = spawnSync('bash', [path.join(pasta, 'scripts', 'turbo', 'testes-navegador.sh')], {
+    const r = spawnSync('bash', ['scripts/turbo/testes-navegador.sh'], {
+      cwd: pasta,
       encoding: 'utf8',
       env: {
         ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
@@ -531,7 +536,8 @@ test('testes-navegador.sh usa um projeto Compose exclusivo por execução', asyn
   try {
     const bin = prepararNavegador(pasta);
     const rodar = () => new Promise((resolve) => {
-      const filho = spawn('bash', [path.join(pasta, 'scripts', 'turbo', 'testes-navegador.sh')], {
+      const filho = spawn('bash', ['scripts/turbo/testes-navegador.sh'], {
+        cwd: pasta,
         env: {
           ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
           FAKE_DOCKER_LOG: log, FAKE_PLAYWRIGHT_LOG: playwright,
@@ -572,7 +578,8 @@ esac
 exit 0
 `);
     executavel(path.join(bin, 'stat'), '#!/usr/bin/env bash\nprintf \'0\\n\'\n');
-    const filho = spawn('bash', [path.join(pasta, 'scripts', 'turbo', 'testes-python.sh')], {
+    const filho = spawn('bash', ['scripts/turbo/testes-python.sh'], {
+      cwd: pasta,
       env: {
         ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log,
       },
@@ -604,7 +611,8 @@ printf '%s\\n' "$@" > "$FAKE_PYRIGHT_LOG"
 exit 3
 `);
     const pythonComEspaco = path.join(pasta, 'python com espaço');
-    const r = spawnSync('bash', [path.join(RAIZ, 'scripts', 'turbo', 'tipos.sh'), '--level', 'error'], {
+    const r = spawnSync('bash', ['scripts/turbo/tipos.sh', '--level', 'error'], {
+      cwd: RAIZ,
       encoding: 'utf8',
       env: { ...process.env, PHATI_PYRIGHT: pyright, PHATI_PYTHON: pythonComEspaco, FAKE_PYRIGHT_LOG: log },
     });
