@@ -112,6 +112,14 @@ def test_dono_do_volume_dos_pacotes_e_acertado_no_caminho_configurado():
     assert 'useradd --system --uid 10001' in dockerfile
 
 
+def test_gunicorn_sem_control_socket_no_cmd_do_dockerfile():
+    # Gunicorn 27 tenta criar o control socket em `/home/aplicacao` (sem permissão) e loga erro a cada partida; o socket não é usado.
+    dockerfile = (CAMINHO.parents[1] / 'Dockerfile').read_text(encoding='utf-8')
+    cmd = [linha for linha in dockerfile.splitlines() if linha.startswith('CMD ["gunicorn"')]
+    assert len(cmd) == 1
+    assert '"--no-control-socket"' in cmd[0]
+
+
 def test_estaticos_vao_para_o_volume_que_o_nginx_serve(monkeypatch):
     # D070 e spec 009: `collectstatic` grava no volume da pilha (`estaticos_azul`), que o nginx monta somente leitura.
     monkeypatch.delenv('PHATI_ESTATICOS', raising=False)

@@ -290,7 +290,7 @@ test('dependências do MCP fixadas em versão exata e com lockfile', () => {
   const pasta = path.join(__dirname);
   const pacote = JSON.parse(fs.readFileSync(path.join(pasta, 'package.json'), 'utf8'));
   assert.deepEqual(pacote.dependencies, {
-    '@upstash/context7-mcp': '4.4.4',
+    '@upstash/context7-mcp': '4.9.2',
     '@21st-dev/magic': '0.2.3',
   });
   const lock = fs.readFileSync(path.join(pasta, 'package-lock.json'), 'utf8');
