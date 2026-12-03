@@ -118,11 +118,11 @@ def _divisao_da_a3(administrador, empresa, fazenda, estudo):
     for nome, anel in NOS_DA_A3:
         no = cadastro.criar_sub_area(administrador, fazenda, nome)
         nos.append((no, GEOSGeometry('POLYGON((%s))' % ', '.join(f'{x} {y}' for x, y in anel), srid=4674)))
-    camada = Camada.objects.create(estudo=estudo, empresa=empresa, fazenda=fazenda, nome='Divisão sintética', coluna_no='no')
+    camada = Camada.objects.create(estudo=estudo, empresa=empresa, fazenda=fazenda, nome='Divisão sintética')
     versao = VersaoCamada.objects.create(camada=camada, empresa=empresa, fazenda=fazenda, numero=1,
                                          sistema_original='WGS 84', origem='Divisão sintética', enviada_por=administrador)
-    # Spec 015, R19: revisão nasce em análise, recebe o item e só então vira vigente; a marca de divisão vai no item
-    # (a Fase 1 ainda mantém `Camada.coluna_no`, porque os leitores atuais o usam até a T2.5).
+    # Spec 015, R19: revisão nasce em análise, recebe o item e só então vira vigente; a marca de divisão vai só no item
+    # (Fase 2, T2.5: `Camada.coluna_no` deixa de ser gravado; leitores usam o item da revisão).
     revisao = RevisaoEstudo.objects.create(
         empresa=empresa, fazenda=fazenda, estudo=estudo, numero=1, estado='em_analise',
         criada_por=administrador, resumo_mudanca='Revisão inicial sintética', edicao=1,

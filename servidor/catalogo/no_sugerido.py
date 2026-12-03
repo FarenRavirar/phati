@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from django.db import connection
 
-from catalogo.models import Camada, Feicao, VersaoCamada
+from catalogo.models import ESTADO_EM_ANALISE, ESTADO_VIGENTE, Feicao, ItemRevisao, RevisaoEstudo
 from territorio.models import SubArea
 
 
@@ -38,19 +38,23 @@ def nos_da_fazenda(fazenda):
 
 
 def contornos_da_divisao(fazenda):
-    """{id do nó: geometria} da divisão da fazenda (D119): a camada marcada (`coluna_no`) e a versão mais recente dela.
+    """{id do nó: geometria} da divisão da fazenda (spec 015, R15): marca do item da revisão de trabalho.
 
-    A versão mais recente é a que vale para a sugestão: uma divisão republicada troca o contorno sem apagar a anterior. Sem
-    camada marcada (ou sem versão, ou sem feição ligada a nó), devolve {}: sem divisão, sem sugestão. Feição com o mesmo nó
-    várias vezes entra como união. A RLS é a do chamador: fora do escopo, a consulta não traz linha."""
-    divisao = Camada.objects.filter(fazenda=fazenda, coluna_no__isnull=False).first()
-    if divisao is None:
+    Vale a divisão da revisão vigente de estudo não arquivado; sem vigente, a da revisão em análise. Se houver mais de
+    uma, a de `criada_em` mais recente, desempate por `id`. A versão é a do item com `coluna_no`; uma divisão republicada
+    troca o contorno sem apagar a anterior. Sem revisão, sem item de divisão ou sem feição ligada a nó, devolve {}: sem
+    divisão, sem sugestão. Feição com o mesmo nó várias vezes entra como união. A RLS é a do chamador."""
+    consulta = RevisaoEstudo.objects.filter(estudo__fazenda=fazenda, estudo__arquivada_em__isnull=True)
+    revisao = consulta.filter(estado=ESTADO_VIGENTE).order_by('-criada_em', '-id').first()
+    if revisao is None:
+        revisao = consulta.filter(estado=ESTADO_EM_ANALISE).order_by('-criada_em', '-id').first()
+    if revisao is None:
         return {}
-    ultima = VersaoCamada.objects.filter(camada=divisao).order_by('-numero').first()
-    if ultima is None:
+    item = ItemRevisao.objects.filter(revisao=revisao).exclude(coluna_no='').first()
+    if item is None:
         return {}
     contornos = {}
-    for feicao in Feicao.objects.filter(versao=ultima, sub_area__isnull=False).order_by('id'):
+    for feicao in Feicao.objects.filter(versao_id=item.versao_id, sub_area__isnull=False).order_by('id'):
         atual = contornos.get(feicao.sub_area_id)
         contornos[feicao.sub_area_id] = feicao.geometria if atual is None else atual.union(feicao.geometria)
     return contornos

@@ -33,6 +33,8 @@ def test_acoes_de_auditoria_sao_as_do_r16():
         'tipo_estudo_criado', 'tipo_estudo_alterado', 'tipo_estudo_arquivado', 'tipo_estudo_desarquivado',
         'camada_esperada_criada', 'camada_esperada_alterada', 'camada_esperada_arquivada', 'camada_esperada_desarquivada',
         'estudo_criado', 'estudo_alterado', 'estudo_arquivado', 'estudo_desarquivado',  # 014 R10 (estudos)
+        'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado', 'revisao_tornada_vigente',
+        'revisao_recusada', 'revisao_conferida',  # 015 R17 (revisão de estudo)
     }
 
 

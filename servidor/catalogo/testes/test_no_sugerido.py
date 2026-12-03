@@ -195,14 +195,19 @@ def test_contornos_sem_divisao_marcada_devolvem_vazio(cenario):
 
 
 def test_contorno_de_no_com_duas_feicoes_e_a_uniao(cenario, fabrica_pessoa):
-    from catalogo.models import Camada, Estudo, Feicao, Tema, VersaoCamada
+    from catalogo.models import Camada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
     pessoa = fabrica_pessoa('Autora Sintetica')
     tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
     estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo F1')
-    camada = Camada.objects.create(estudo=estudo, empresa=cenario.x, fazenda=cenario.f1, nome='Divisao', coluna_no='no')
+    camada = Camada.objects.create(estudo=estudo, empresa=cenario.x, fazenda=cenario.f1, nome='Divisao')
     versao = VersaoCamada.objects.create(camada=camada, empresa=cenario.x, fazenda=cenario.f1, numero=1,
                                          sistema_original='EPSG:4674', origem='Levantamento sintetico',
                                          hash_original='a' * 64, caminho_original='x.bin', enviada_por=pessoa)
+    # Spec 015, R15: a marca da divisão vive no item da revisão; `Camada.coluna_no` não é mais lido.
+    revisao = RevisaoEstudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, estudo=estudo, numero=1,
+                                           estado='em_analise', criada_por=pessoa)
+    ItemRevisao.objects.create(revisao=revisao, camada=camada, versao=versao, estudo=estudo, empresa=cenario.x,
+                               fazenda=cenario.f1, coluna_no='no')
     esquerda = GEOSGeometry('POLYGON((-48.40 -10.80,-48.30 -10.80,-48.30 -10.60,-48.40 -10.60,-48.40 -10.80))', srid=4674)
     direita = GEOSGeometry('POLYGON((-48.30 -10.80,-48.20 -10.80,-48.20 -10.60,-48.30 -10.60,-48.30 -10.80))', srid=4674)
     for geometria in (esquerda, direita):
@@ -298,3 +303,39 @@ def test_sem_poligono_a_area_e_ausente_nao_zero():
 
 def test_mistura_poligono_e_linha_soma_so_o_poligono():
     assert area_somada([FEICAO, LINHA]) == pytest.approx(area_somada([FEICAO]), rel=1e-12)
+
+
+def test_divisao_em_analise_nao_muda_a_sugestao_enquanto_a_vigente_existe(cenario, fabrica_pessoa):
+    # A11/R15: a sugestão de nó lê a divisão da vigente; a marca em análise não a substitui.
+    from catalogo.models import Camada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
+    pessoa = fabrica_pessoa('Autora da vigente')
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo A11')
+    esquerda = GEOSGeometry('POLYGON((-48.40 -10.80,-48.30 -10.80,-48.30 -10.60,-48.40 -10.60,-48.40 -10.80))', srid=4674)
+    direita = GEOSGeometry('POLYGON((-48.20 -10.80,-48.10 -10.80,-48.10 -10.60,-48.20 -10.60,-48.20 -10.80))', srid=4674)
+
+    camada_vigente = Camada.objects.create(estudo=estudo, empresa=cenario.x, fazenda=cenario.f1, nome='Divisão vigente')
+    versao_vigente = VersaoCamada.objects.create(
+        camada=camada_vigente, empresa=cenario.x, fazenda=cenario.f1, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintetico', hash_original='a' * 64, caminho_original='x.bin', enviada_por=pessoa)
+    vigente = RevisaoEstudo.objects.create(
+        empresa=cenario.x, fazenda=cenario.f1, estudo=estudo, numero=1, estado='vigente', criada_por=pessoa,
+        resumo_mudanca='Vigente', decidida_por=pessoa, decidida_em=timezone.now(), justificativa='Aprovada')
+    ItemRevisao.objects.create(revisao=vigente, camada=camada_vigente, versao=versao_vigente, estudo=estudo,
+                               empresa=cenario.x, fazenda=cenario.f1, coluna_no='no')
+    Feicao.objects.create(versao=versao_vigente, empresa=cenario.x, fazenda=cenario.f1, geometria=esquerda,
+                          sub_area=cenario.g1)
+
+    camada_analise = Camada.objects.create(estudo=estudo, empresa=cenario.x, fazenda=cenario.f1, nome='Divisão em análise')
+    versao_analise = VersaoCamada.objects.create(
+        camada=camada_analise, empresa=cenario.x, fazenda=cenario.f1, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintetico', hash_original='b' * 64, caminho_original='y.bin', enviada_por=pessoa)
+    analise = RevisaoEstudo.objects.create(
+        empresa=cenario.x, fazenda=cenario.f1, estudo=estudo, numero=2, estado='em_analise', criada_por=pessoa)
+    ItemRevisao.objects.create(revisao=analise, camada=camada_analise, versao=versao_analise, estudo=estudo,
+                               empresa=cenario.x, fazenda=cenario.f1, coluna_no='no')
+    Feicao.objects.create(versao=versao_analise, empresa=cenario.x, fazenda=cenario.f1, geometria=direita,
+                          sub_area=cenario.g1)
+
+    contorno = contornos_da_divisao(cenario.f1)[cenario.g1.pk]
+    assert contorno.equals(esquerda)

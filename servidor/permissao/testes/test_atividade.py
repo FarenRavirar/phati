@@ -256,8 +256,14 @@ def test_recusa_e_consulta_de_auditoria_nunca_aparecem(cenario, fabrica_pessoa, 
 def test_lista_fechada_deixa_de_fora_as_acoes_de_seguranca_e_as_exclusoes():
     assert ACOES_DA_ATIVIDADE <= ACOES
     excluidas = {'convite_recusado', 'auditoria_consultada', 'redefinicao_pedida', 'redefinicao_confirmada', 'conta_bloqueada', 'acesso_reutilizado'}
-    assert ACOES_DA_ATIVIDADE.isdisjoint(excluidas)
-    assert ACOES - ACOES_DA_ATIVIDADE == excluidas
+    # 015 R17/T3.5: os eventos de revisão entram na atividade na Fase 3, com o alcance de R9
+    # (`ver_revisao_em_analise`). Até lá ficam fora da lista fechada, para revisão em análise não vazar.
+    revisao_na_fase_3 = {
+        'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado',
+        'revisao_tornada_vigente', 'revisao_recusada', 'revisao_conferida',
+    }
+    assert ACOES_DA_ATIVIDADE.isdisjoint(excluidas | revisao_na_fase_3)
+    assert ACOES - ACOES_DA_ATIVIDADE == excluidas | revisao_na_fase_3
 
 
 def test_acao_fora_da_lista_nao_aparece_mesmo_para_administrador(cenario, fabrica_pessoa, conceder_direto):

@@ -14,7 +14,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from catalogo import estudos
-from catalogo.models import Camada, CamadaEsperada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.models import (Camada, CamadaEsperada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada)
 from comum.auditoria import CAMPOS_PERMITIDOS
 from comum.models import EventoAuditoria
 from permissao.pode import com_permissao
@@ -237,6 +237,38 @@ def test_restaurar_estudo_com_nome_ocupado_por_ativo_e_recusado(admin, cenario):
     assert recusa.value.code == 'nome_duplicado'
     antigo.refresh_from_db()
     assert antigo.arquivada_em is not None
+
+
+def _vigente_com_divisao(estudo, pessoa):
+    camada = Camada.objects.create(estudo=estudo, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
+                                   nome='Divisão')
+    versao = VersaoCamada.objects.create(camada=camada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
+                                         numero=1, sistema_original='EPSG:4674', origem='Levantamento sintetico',
+                                         hash_original='a' * 64, caminho_original='x.bin', enviada_por=pessoa,
+                                         estudo=estudo)
+    revisao = RevisaoEstudo.objects.create(
+        empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, estudo=estudo, numero=1, estado='vigente',
+        criada_por=pessoa, resumo_mudanca='Vigente', decidida_por=pessoa, decidida_em=timezone.now(),
+        justificativa='Aprovada')
+    ItemRevisao.objects.create(revisao=revisao, camada=camada, versao=versao, estudo=estudo,
+                               empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, coluna_no='no')
+    return revisao
+
+
+def test_restaurar_estudo_com_divisao_ja_vigente_em_outro_estudo_e_recusado(admin, cenario):
+    # A27/R22: a restauração reconfere a divisão e o limite sob a trava da Fazenda, com a mensagem própria de conflito.
+    tipo = _tipo(admin, cenario)
+    estudo_a = _estudo(admin, cenario, tipo, 'Estudo A')
+    _vigente_com_divisao(estudo_a, admin)
+    estudos.arquivar_estudo(admin, estudo_a)
+    estudo_b = _estudo(admin, cenario, tipo, 'Estudo B')
+    _vigente_com_divisao(estudo_b, admin)
+    with pytest.raises(ValidationError) as recusa:
+        estudos.desarquivar_estudo(admin, estudo_a)
+    assert recusa.value.code == 'conflito_vigencia'
+    assert 'já vigente em outro estudo desta fazenda' in recusa.value.messages[0]
+    estudo_a.refresh_from_db()
+    assert estudo_a.arquivada_em is not None
 
 
 def test_sem_criar_estudo_e_negado(usuario, cenario):

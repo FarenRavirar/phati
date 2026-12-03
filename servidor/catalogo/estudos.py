@@ -13,9 +13,10 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from catalogo.alcance import camadas_visiveis
-from catalogo.models import GEOMETRIAS, OBRIGATORIEDADES, Camada, CamadaEsperada, Estudo, Tema
+from catalogo.models import (ESTADO_VIGENTE, GEOMETRIAS, OBRIGATORIEDADES, Camada, CamadaEsperada, Estudo,
+                             ItemRevisao, RevisaoEstudo, Tema)
 from comum.auditoria import auditar
-from permissao.pode import com_permissao, pode
+from permissao.pode import com_permissao, esquecer, pode
 from territorio.models import Empresa, Fazenda
 
 ROTULO_NOME = 'um nome'
@@ -370,18 +371,42 @@ def arquivar_estudo(pessoa, estudo):
     return estudo
 
 
+def _conferir_conflito_ao_restaurar(estudo):
+    """Reconfere a divisão e o limite da vigente do estudo arquivado contra as vigentes não arquivadas da fazenda (R22)."""
+    revisao = RevisaoEstudo.objects.filter(estudo=estudo, estado=ESTADO_VIGENTE).first()
+    if revisao is None:
+        return
+    itens = ItemRevisao.objects.filter(revisao=revisao)
+    tem_divisao = itens.exclude(coluna_no='').exists()
+    tem_limite = itens.filter(limite=True).exists()
+    if not (tem_divisao or tem_limite):
+        return
+    outras = ItemRevisao.objects.filter(
+        revisao__fazenda_id=estudo.fazenda_id, revisao__estado=ESTADO_VIGENTE,
+        revisao__estudo__arquivada_em__isnull=True,
+    ).exclude(revisao__estudo_id=estudo.pk)
+    if (tem_divisao and outras.exclude(coluna_no='').exists()) or (tem_limite and outras.filter(limite=True).exists()):
+        raise ValidationError('divisão (ou limite) já vigente em outro estudo desta fazenda', code='conflito_vigencia')
+
+
 def desarquivar_estudo(pessoa, estudo):
     with com_permissao(pessoa, 'criar_estudo'):
-        if not pode(pessoa, 'criar_estudo', _fazenda_de(estudo)):
-            raise PermissionDenied
         try:
-            # Mesmo molde do arquivamento: a checagem de nome repetido e a auditoria correm sob a trava da linha.
+            # Ordem da trava (R8): estudo, depois a linha da Fazenda; a permissão é relida depois das duas.
             with transaction.atomic():
-                estudo = Estudo.objects.select_for_update().get(pk=estudo.pk)
+                estudo = Estudo.objects.select_for_update().filter(pk=estudo.pk).first()
+                if estudo is None:
+                    raise PermissionDenied
+                if Fazenda.objects.select_for_update(no_key=True).filter(pk=estudo.fazenda_id).first() is None:
+                    raise PermissionDenied
+                esquecer(pessoa)
+                if not pode(pessoa, 'criar_estudo', _fazenda_de(estudo)):
+                    raise PermissionDenied
                 if estudo.arquivada_em is None:
                     raise ValidationError('O estudo não está arquivado.', code='nao_arquivado')
                 if Estudo.objects.filter(fazenda_id=estudo.fazenda_id, arquivada_em__isnull=True, nome__iexact=estudo.nome).exclude(pk=estudo.pk).exists():
                     raise ValidationError(_RESTRICOES['catalogo_estudo_nome_ativo_unico'][1], code='nome_duplicado')
+                _conferir_conflito_ao_restaurar(estudo)
                 Estudo.objects.filter(pk=estudo.pk).update(arquivada_em=None, arquivada_por=None, arquivamento=None)
                 auditar('estudo_desarquivado', pessoa, estudo, estudo.empresa_id,
                         {'estudo_id': estudo.pk, 'fazenda_id': estudo.fazenda_id, 'nome': estudo.nome})

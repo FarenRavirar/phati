@@ -71,6 +71,25 @@ def test_cargo_personalizado_gerencia_so_abaixo_e_so_o_que_tem(cenario, fabrica_
     assert not Cargo.objects.filter(nome='Alto').exists()
 
 
+def test_acao_de_revisao_inclui_ver_revisao_em_analise_no_cargo(cenario, fabrica_pessoa, conceder_direto):
+    # A37/R18: cargo salvo com uma das três ações de revisão ganha `ver_revisao_em_analise` junto.
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    cargo = gerenciar_cargo(admin, cenario.x, 'Publica', ['ver', 'publicar_camada'], base='tecnico')
+    assert _codigos(cargo) == {'ver', 'publicar_camada', 'ver_revisao_em_analise'}
+
+
+def test_gerenciador_sem_ver_revisao_nao_salva_cargo_com_acao_de_revisao(cenario, fabrica_pessoa, conceder_direto):
+    # A37: a inclusão automática não pode virar escalada; quem salva precisa ter a ação nova.
+    from permissao.models import CargoPermissao
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    gestor = gerenciar_cargo(admin, cenario.x, 'Gestor', ['ver', 'gerenciar_cargo', 'publicar_camada'], base='curador')
+    CargoPermissao.objects.filter(cargo=gestor, permissao_id='ver_revisao_em_analise').delete()
+    pessoa = _com(fabrica_pessoa, conceder_direto, gestor, cenario.x, 'Gestora')
+    with pytest.raises(PermissionDenied):
+        gerenciar_cargo(pessoa, cenario.x, 'Alto', ['ver', 'publicar_camada'], base='tecnico')
+    assert not Cargo.objects.filter(nome='Alto').exists()
+
+
 def test_acao_nao_delegavel_so_o_administrador_concede(cenario, fabrica_pessoa, conceder_direto):
     admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
     gestor = gerenciar_cargo(admin, cenario.x, 'Gestor', ['ver', 'gerenciar_cargo', 'aprovar_geometria'], base='curador')

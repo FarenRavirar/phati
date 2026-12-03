@@ -17,7 +17,8 @@ from django.test import Client
 from django.utils import timezone
 
 from catalogo.ingestao import Limites, MENSAGEM_TAMANHO
-from catalogo.models import AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao, Tema,
+                             VersaoCamada)
 from catalogo.testes.test_ingestao import geojson
 from identidade import cpf as modulo_cpf
 from projeto.ficha import CAMPOS, SEM_INFORMACAO
@@ -369,14 +370,16 @@ def test_camada_esperada_ausente_mantem_e_nula_remove_o_vinculo(camadas, mundo):
 
     sem_campo = _publicar(mundo.operador, _envio_do_operador(mundo), estudo_id=mundo.estudo.pk, camada_id=camada_id, nos=nos)
     assert sem_campo.status_code == 201, sem_campo.content
-    assert Camada.objects.get(publico_id=camada_id).camada_esperada_id == esperada.pk  # ausente mantém
+    item = ItemRevisao.objects.get(camada__publico_id=camada_id, revisao__estado='em_analise')
+    assert item.camada_esperada_id == esperada.pk  # ausente mantém a do item (R3)
 
     CamadaEsperada.objects.filter(pk=esperada.pk).update(
         arquivada_em=timezone.now(), arquivada_por=mundo.operador, arquivamento=uuid4())
     nula = _publicar(mundo.operador, _envio_do_operador(mundo), estudo_id=mundo.estudo.pk, camada_id=camada_id,
                      camada_esperada_id=None, nos=nos)
     assert nula.status_code == 201, nula.content
-    assert Camada.objects.get(publico_id=camada_id).camada_esperada_id is None  # nulo remove, mesmo com a anterior arquivada
+    item = ItemRevisao.objects.get(camada__publico_id=camada_id, revisao__estado='em_analise')
+    assert item.camada_esperada_id is None  # nulo remove, mesmo com a anterior arquivada
 
 
 def test_envio_pelo_navegador_exige_o_token_csrf(camadas, mundo):

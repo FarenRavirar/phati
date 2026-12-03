@@ -85,6 +85,30 @@ def _estudo_alterado(detalhes):
     return f'De "{antigo}" para "{novo}".' if antigo and antigo != novo else _estudo(detalhes)
 
 
+def _revisao_aberta(detalhes):
+    return f'Revisão {_valor(detalhes, "numero")} do estudo "{_valor(detalhes, "nome")}".'
+
+
+def _revisao_alterada(detalhes):
+    return f'Revisão {_valor(detalhes, "numero")}, edição {_valor(detalhes, "edicao")}.'
+
+
+def _revisao_item_retirado(detalhes):
+    return f'Camada "{_valor(detalhes, "nome")}" retirada da revisão {_valor(detalhes, "numero")}.'
+
+
+def _revisao_tornada_vigente(detalhes):
+    return f'Revisão {_valor(detalhes, "numero")} tornada vigente.'
+
+
+def _revisao_recusada(detalhes):
+    return f'Revisão {_valor(detalhes, "numero")} recusada.'
+
+
+def _revisao_conferida(detalhes):
+    return f'Revisão {_valor(detalhes, "numero")} conferida.'
+
+
 def _bloqueio(detalhes):
     return f'Bloqueada por {_valor(detalhes, "segundos")} segundos.' if 'segundos' in detalhes else _SEM_RESUMO
 
@@ -200,6 +224,12 @@ ROTULOS = {
     'estudo_alterado': ('Estudo alterado', _estudo_alterado),
     'estudo_arquivado': ('Estudo arquivado', _estudo),
     'estudo_desarquivado': ('Estudo restaurado', _estudo),
+    'revisao_aberta': ('Revisão aberta', _revisao_aberta),
+    'revisao_alterada': ('Revisão alterada', _revisao_alterada),
+    'revisao_item_retirado': ('Camada retirada da revisão', _revisao_item_retirado),
+    'revisao_tornada_vigente': ('Revisão tornada vigente', _revisao_tornada_vigente),
+    'revisao_recusada': ('Revisão recusada', _revisao_recusada),
+    'revisao_conferida': ('Revisão conferida', _revisao_conferida),
 }
 
 
