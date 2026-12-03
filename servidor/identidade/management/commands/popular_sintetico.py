@@ -128,14 +128,14 @@ def _divisao_da_a3(administrador, empresa, fazenda, estudo):
         criada_por=administrador, resumo_mudanca='Revisão inicial sintética', edicao=1,
     )
     ItemRevisao.objects.create(
-        revisao=revisao, camada=camada, versao=versao, empresa=empresa, fazenda=fazenda,
+        revisao=revisao, camada=camada, versao=versao, estudo=estudo, empresa=empresa, fazenda=fazenda,
         coluna_no='no', limite=False,
     )
     RevisaoEstudo.objects.filter(pk=revisao.pk).update(
         estado='vigente', decidida_por=administrador, decidida_em=timezone.now(),
         justificativa='Carga sintética para o ambiente de teste',
     )
-    VersaoCamada.objects.filter(pk=versao.pk).update(revisao_de_entrada=revisao)
+    VersaoCamada.objects.filter(pk=versao.pk).update(revisao_de_entrada=revisao, estudo=estudo)
     for no, geometria in nos:
         Feicao.objects.create(versao=versao, empresa=empresa, fazenda=fazenda, sub_area=no, geometria=geometria, valores={'no': no.nome})
     return [no.pk for no, _ in nos]

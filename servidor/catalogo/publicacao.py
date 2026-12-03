@@ -258,7 +258,7 @@ def _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos):
         camada=camada, empresa_id=envio.empresa_id, fazenda_id=envio.fazenda_id, numero=numero,
         estado=ESTADO_EM_ANALISE, sistema_original=f'{previa.sistema}; {previa.origem_sistema}',
         origem=m.obrigatorios['origem'], hash_original=envio.hash_original,
-        caminho_original=envio.arquivo_temporario, enviada_por=pessoa, **m.opcionais,
+        caminho_original=envio.arquivo_temporario, enviada_por=pessoa, estudo=camada.estudo, **m.opcionais,
     )
     AtributoVersao.objects.bulk_create([
         AtributoVersao(versao=versao, empresa_id=envio.empresa_id, fazenda_id=envio.fazenda_id,

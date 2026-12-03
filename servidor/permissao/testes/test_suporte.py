@@ -2,7 +2,7 @@
 
 from importlib import import_module
 
-from permissao.models import Permissao
+from permissao.models import CargoPermissao, Permissao
 from permissao.testes.suporte import migracoes_com_acoes, recarregar_catalogo
 
 
@@ -24,3 +24,13 @@ def test_recarrega_toda_acao_declarada_e_e_idempotente(db):
     gravadas = set(Permissao.objects.values_list('codigo', flat=True))
     assert declaradas <= gravadas
     assert Permissao.objects.filter(codigo='ver_revisao_em_analise').count() == 1
+
+    # Falta e volta: uma ação declarada sem vínculo de cargo é apagada e o recarregamento a recria.
+    sem_vinculo = (Permissao.objects.filter(codigo__in=declaradas)
+                   .exclude(codigo__in=CargoPermissao.objects.values('permissao_id')).first())
+    assert sem_vinculo is not None
+    codigo = sem_vinculo.codigo
+    sem_vinculo.delete()
+    assert not Permissao.objects.filter(codigo=codigo).exists()
+    recarregar_catalogo()
+    assert Permissao.objects.filter(codigo=codigo).exists()

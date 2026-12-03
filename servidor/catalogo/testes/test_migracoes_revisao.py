@@ -11,7 +11,7 @@ from django.db import DatabaseError, IntegrityError, connections, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
 
-from catalogo.models import Camada, Estudo, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
+from catalogo.models import Camada, CamadaEsperada, Estudo, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
 from identidade.models import Pessoa
 from permissao.contexto import fixar_contexto
 
@@ -57,8 +57,8 @@ def _item(mundo, revisao, **extra):
     campos = {'coluna_no': None, 'coluna_cultura': None, 'limite': False}
     campos.update(extra)
     return ItemRevisao.objects.create(
-        revisao=revisao, camada=mundo.camada, versao=mundo.versao, empresa=mundo.estudo.empresa,
-        fazenda=mundo.estudo.fazenda, **campos,
+        revisao=revisao, camada=mundo.camada, versao=mundo.versao, estudo=mundo.estudo,
+        empresa=mundo.estudo.empresa, fazenda=mundo.estudo.fazenda, **campos,
     )
 
 
@@ -73,6 +73,30 @@ def _como_app(mundo):
 def test_revisao_vigente_sem_decisao_e_recusada_pelo_banco(mundo):
     with pytest.raises(IntegrityError), transaction.atomic():
         _revisao(mundo, estado='vigente', decidida_por=None, decidida_em=None, justificativa=None)
+
+
+@pytest.mark.parametrize('estado,campo', [
+    ('vigente', 'justificativa'),
+    ('vigente', 'resumo_mudanca'),
+    ('substituida', 'justificativa'),
+    ('substituida', 'resumo_mudanca'),
+    ('arquivada', 'justificativa'),
+])
+def test_decisao_recusa_campo_obrigatorio_nulo(mundo, estado, campo):
+    # Regex sobre NULL dá UNKNOWN e o CHECK aceita UNKNOWN: só o `isnull=False` recusa cada ausência isolada (R1).
+    extra = {'substituida_em': timezone.now()} if estado == 'substituida' else {}
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _revisao(mundo, numero=1, estado=estado, **{campo: None}, **extra)
+
+
+def test_arquivada_aceita_resumo_nulo_porque_so_exige_justificativa(mundo):
+    revisao = _revisao(mundo, estado='arquivada', resumo_mudanca=None)
+    assert revisao.resumo_mudanca is None
+
+
+def test_estado_desconhecido_e_recusado_pelo_banco(mundo):
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _revisao(mundo, estado='desconhecido')
 
 
 def test_segunda_revisao_em_analise_e_recusada_pelo_banco(mundo):
@@ -107,8 +131,10 @@ def test_item_inserido_em_revisao_decidida_viola_a_politica(mundo, estado):
             with transaction.atomic(using='app'):
                 consulta.execute(
                     'INSERT INTO catalogo_item_revisao '
-                    '(revisao_id, camada_id, versao_id, empresa_id, fazenda_id, limite) VALUES (%s, %s, %s, %s, %s, false)',
-                    [revisao.pk, mundo.camada.pk, mundo.versao.pk, mundo.estudo.empresa_id, mundo.estudo.fazenda_id],
+                    '(revisao_id, camada_id, versao_id, estudo_id, empresa_id, fazenda_id, limite) '
+                    'VALUES (%s, %s, %s, %s, %s, %s, false)',
+                    [revisao.pk, mundo.camada.pk, mundo.versao.pk, mundo.estudo.pk, mundo.estudo.empresa_id,
+                     mundo.estudo.fazenda_id],
                 )
 
 
@@ -128,8 +154,10 @@ def test_item_entra_e_sai_de_revisao_em_analise(mundo):
         with transaction.atomic(using='app'):
             consulta.execute(
                 'INSERT INTO catalogo_item_revisao '
-                '(revisao_id, camada_id, versao_id, empresa_id, fazenda_id, limite) VALUES (%s, %s, %s, %s, %s, false)',
-                [em_analise.pk, mundo.camada.pk, mundo.versao.pk, mundo.estudo.empresa_id, mundo.estudo.fazenda_id],
+                '(revisao_id, camada_id, versao_id, estudo_id, empresa_id, fazenda_id, limite) '
+                'VALUES (%s, %s, %s, %s, %s, %s, false)',
+                [em_analise.pk, mundo.camada.pk, mundo.versao.pk, mundo.estudo.pk, mundo.estudo.empresa_id,
+                 mundo.estudo.fazenda_id],
             )
         consulta.execute('DELETE FROM catalogo_item_revisao WHERE revisao_id = %s', [em_analise.pk])
         assert consulta.rowcount == 1
@@ -167,9 +195,9 @@ def test_migracao_unica_aplica_sobre_0006_com_estudo_e_versoes_e_reverte(mundo):
     # Dado real do deploy: o estudo e a versão existem em transação já commitada antes da migração. Assim o ALTER TABLE
     # e a carga da 0007 não dividem transação com o INSERT, e não há gatilho de FK pendente para a 0007 encontrar.
     executor = MigrationExecutor(connections['default'])
-    executor.migrate([('catalogo', '0006_envio_camada_vinculada')])
-    assert not _existe_tabela('catalogo_revisao_estudo')
     try:
+        executor.migrate([('catalogo', '0006_envio_camada_vinculada')])
+        assert not _existe_tabela('catalogo_revisao_estudo')
         executor = MigrationExecutor(connections['default'])
         executor.migrate(executor.loader.graph.leaf_nodes())
         revisao = RevisaoEstudo.objects.get(estudo=mundo.estudo)
@@ -187,6 +215,96 @@ def test_migracao_unica_aplica_sobre_0006_com_estudo_e_versoes_e_reverte(mundo):
         executor.migrate([('catalogo', '0006_envio_camada_vinculada')])
         assert not _existe_tabela('catalogo_revisao_estudo')
         assert not _existe_tabela('catalogo_item_revisao')
+    finally:
+        executor = MigrationExecutor(connections['default'])
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
+
+def test_migracao_carrega_duas_camadas_do_mesmo_estudo_na_mesma_revisao(mundo):
+    # A revisão tem um item por camada: a carga não pode barrar a segunda camada (R2, R19).
+    outra = Camada.objects.create(
+        estudo=mundo.estudo, empresa=mundo.estudo.empresa, fazenda=mundo.estudo.fazenda, nome='Camada 2',
+    )
+    VersaoCamada.objects.create(
+        camada=outra, empresa=mundo.estudo.empresa, fazenda=mundo.estudo.fazenda, numero=1,
+        sistema_original='EPSG:4674', origem='Levantamento sintético', hash_original='b' * 64,
+        caminho_original='originais/y.bin', enviada_por=mundo.pessoa,
+    )
+    executor = MigrationExecutor(connections['default'])
+    try:
+        executor.migrate([('catalogo', '0006_envio_camada_vinculada')])
+        executor = MigrationExecutor(connections['default'])
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        assert ItemRevisao.objects.filter(revisao__estudo=mundo.estudo).count() == 2
+    finally:
+        executor = MigrationExecutor(connections['default'])
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
+
+def test_migracao_trata_coluna_no_so_espaco_como_nula(mundo):
+    # A coluna legada não tinha CHECK; a CHECK do item recusa vazio e só espaço, então a carga normaliza para nulo.
+    Camada.objects.filter(pk=mundo.camada.pk).update(coluna_no='   ')
+    executor = MigrationExecutor(connections['default'])
+    try:
+        executor.migrate([('catalogo', '0006_envio_camada_vinculada')])
+        executor = MigrationExecutor(connections['default'])
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        item = ItemRevisao.objects.get(revisao__estudo=mundo.estudo)
+        assert item.coluna_no is None
+    finally:
+        executor = MigrationExecutor(connections['default'])
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
+
+def test_migracao_carrega_so_a_versao_mais_recente_da_camada(mundo):
+    # Duas versões na mesma camada: a carga cria um item só, com a de maior número (R2, R19).
+    segunda = VersaoCamada.objects.create(
+        camada=mundo.camada, empresa=mundo.estudo.empresa, fazenda=mundo.estudo.fazenda, numero=2,
+        sistema_original='EPSG:4674', origem='Levantamento sintético novo', hash_original='c' * 64,
+        caminho_original='originais/z.bin', enviada_por=mundo.pessoa,
+    )
+    executor = MigrationExecutor(connections['default'])
+    try:
+        executor.migrate([('catalogo', '0006_envio_camada_vinculada')])
+        executor = MigrationExecutor(connections['default'])
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        itens = list(ItemRevisao.objects.filter(revisao__estudo=mundo.estudo))
+        assert len(itens) == 1
+        assert itens[0].versao_id == segunda.pk
+    finally:
+        executor = MigrationExecutor(connections['default'])
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
+
+def test_migracao_desempata_camada_esperada_por_criada_em_e_pk(mundo):
+    # Duas camadas disputando a mesma camada esperada: a versão mais recente (criada_em, pk) mantém o vínculo,
+    # a outra vira "não prevista" (R3, E21, A28).
+    esperada = CamadaEsperada.objects.create(
+        tema=mundo.tema, empresa=mundo.estudo.empresa, sigla='ESP', nome='Esperada sintética',
+        geometrias=['poligono'], obrigatoriedade='obrigatoria', ordem_cadastro=1, ordem_desenho=1,
+    )
+    Camada.objects.filter(pk=mundo.camada.pk).update(camada_esperada=esperada)
+    outra = Camada.objects.create(
+        estudo=mundo.estudo, empresa=mundo.estudo.empresa, fazenda=mundo.estudo.fazenda,
+        nome='Camada 2', camada_esperada=esperada,
+    )
+    segunda = VersaoCamada.objects.create(
+        camada=outra, empresa=mundo.estudo.empresa, fazenda=mundo.estudo.fazenda, numero=1,
+        sistema_original='EPSG:4674', origem='Levantamento sintético', hash_original='d' * 64,
+        caminho_original='originais/w.bin', enviada_por=mundo.pessoa,
+    )
+    momento = timezone.now()
+    VersaoCamada.objects.filter(pk__in=[mundo.versao.pk, segunda.pk]).update(criada_em=momento)
+    executor = MigrationExecutor(connections['default'])
+    try:
+        executor.migrate([('catalogo', '0006_envio_camada_vinculada')])
+        executor = MigrationExecutor(connections['default'])
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        itens = {item.camada_id: item for item in ItemRevisao.objects.filter(revisao__estudo=mundo.estudo)}
+        assert len(itens) == 2
+        # `segunda` tem pk maior; com `criada_em` igual, ela vence o desempate.
+        assert itens[outra.pk].camada_esperada_id == esperada.pk
+        assert itens[mundo.camada.pk].camada_esperada_id is None
     finally:
         executor = MigrationExecutor(connections['default'])
         executor.migrate(executor.loader.graph.leaf_nodes())

@@ -15,6 +15,12 @@
 // veredito usa só `agent_id`, não `agent_type` (que também existe com `--agent`).
 // Subagente passa inteiro: `executor`, `phati-executor-*` e afins continuam livres.
 //
+// O executor externo (DeepSeek/Codex) NÃO é subagente do Claude Code: ele roda
+// pelo adaptador, que põe a marca `PHATI_EXECUTOR_ADAPTADOR=1` no ambiente do
+// processo do hook. Com a marca, este gate não se aplica: o executor precisa
+// editar e commitar (o que fica barrado pelo `autorizacao-gate`). A marca é do
+// processo, não do `tool_input`; comando do agente não a forja.
+//
 // Bash é lista de PERMISSÃO, não de negação:
 //   - wrapper do executor (`phati-executor-codex` / `phati-executor-deepseek`) como
 //     comando único; o argumento entre aspas é opaco e não é inspecionado;
@@ -39,6 +45,14 @@ const LEITURA = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'date'
 const GIT_LEITURA = new Set(['status', 'diff', 'log']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'fish']);
 const SCRATCHPAD = '/tmp/claude-';
+const MARCA_EXECUTOR = 'PHATI_EXECUTOR_ADAPTADOR';
+
+// Marca posta pelo adaptador no ambiente do processo do hook. Só o caminho do
+// executor a recebe; a sessão principal do Claude Code roda os hooks direto, sem
+// ela, e o texto do comando não muda o ambiente do processo do hook.
+function vemDoExecutor() {
+  return process.env[MARCA_EXECUTOR] === '1';
+}
 
 // Executor efetivo do chat (pedido da tarefa ou padrão) quando ele é externo
 // (deepseek/codex). Sem estado, estado inválido, session_id hostil ou haiku:
@@ -316,6 +330,7 @@ function bashPermitido(texto) {
 
 function decidir(entrada, raiz, home) {
   if (!entrada || typeof entrada !== 'object') return null;
+  if (vemDoExecutor()) return null; // executor externo: delegar não se aplica
   if (entrada.agent_id) return null; // subagente: livre
 
   const ferramenta = entrada.tool_name;

@@ -92,6 +92,7 @@ def test_administrador_cria_renomeia_arquiva_e_restaura_tipo(mundo):
     alterado = _patch(mundo.admin, _url(mundo.x, tipo_id), {'nome': 'Uso e Ocupação'})
     assert alterado.status_code == 200, alterado.content
     assert alterado.json()['nome'] == 'Uso e Ocupação'
+    assert alterado.json()['descricao'] == 'Descrição sintética'  # omitida preserva a armazenada
 
     arquivado = _post(mundo.admin, _url(mundo.x, tipo_id, 'arquivar'))
     assert arquivado.status_code == 200, arquivado.content
@@ -123,13 +124,36 @@ def test_administrador_cria_altera_arquiva_e_restaura_camada_esperada(mundo):
     assert restaurada.json()['arquivada'] is False
 
 
+def test_patch_de_tipo_preserva_descricao_omitida_e_substitui_quando_enviada(mundo):
+    tipo_id = _post(mundo.admin, _url(mundo.x), ENTRADA_TIPO).json()['id']
+    omitida = _patch(mundo.admin, _url(mundo.x, tipo_id), {'nome': 'Outro nome'})
+    assert omitida.status_code == 200, omitida.content
+    assert omitida.json()['descricao'] == 'Descrição sintética'
+    vazia = _patch(mundo.admin, _url(mundo.x, tipo_id), {'nome': 'Outro nome', 'descricao': ''})
+    assert vazia.status_code == 200, vazia.content
+    assert vazia.json()['descricao'] == ''
+
+
+def test_patch_de_camada_esperada_preserva_descricao_omitida_e_substitui_quando_enviada(mundo):
+    tipo_id = _criar_tipo(mundo)
+    camada_id = _criar_camada(mundo, tipo_id)  # descricao 'x'
+    corpo = {chave: valor for chave, valor in ENTRADA_CAMADA.items() if chave != 'descricao'}
+    omitida = _patch(mundo.admin, _url(mundo.x, tipo_id, 'camadas-esperadas', camada_id), corpo)
+    assert omitida.status_code == 200, omitida.content
+    assert omitida.json()['descricao'] == 'x'
+    vazia = _patch(mundo.admin, _url(mundo.x, tipo_id, 'camadas-esperadas', camada_id), {**corpo, 'descricao': ''})
+    assert vazia.status_code == 200, vazia.content
+    assert vazia.json()['descricao'] == ''
+
+
 def test_lista_de_tipos_pagina_por_limite_e_deslocamento(mundo):
     for nome in ('A', 'B', 'C'):
         _criar_tipo(mundo, nome=nome)
     lista = _get(mundo.admin, _url(mundo.x), limite=1, deslocamento=1)
     assert lista.status_code == 200, lista.content
     corpo = lista.json()
-    assert corpo['limite'] == 1 and corpo['deslocamento'] == 1
+    assert corpo['limite'] == 1
+    assert corpo['deslocamento'] == 1
     assert [item['nome'] for item in corpo['itens']] == ['B']
 
 

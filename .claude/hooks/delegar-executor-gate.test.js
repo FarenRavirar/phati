@@ -68,6 +68,30 @@ test('subagente (agent_id presente) escreve no repositório: passa', () => {
   assert.equal(decidir(entrada, RAIZ), null);
 });
 
+test('executor do adaptador (marca de ambiente) edita, commita e dá push: passa', () => {
+  const anterior = process.env.PHATI_EXECUTOR_ADAPTADOR;
+  process.env.PHATI_EXECUTOR_ADAPTADOR = '1';
+  try {
+    assert.equal(decidir(sessaoPrincipal('Edit', { file_path: arq('servidor', 'comum', 'x.py') }), RAIZ), null);
+    assert.equal(decidir(bash('git commit -m x'), RAIZ), null);
+    assert.equal(decidir(bash('git push -u origin feat/x'), RAIZ), null);
+    assert.equal(decidir(bash('bash /tmp/opencode/run-commit.sh'), RAIZ), null);
+  } finally {
+    if (anterior === undefined) delete process.env.PHATI_EXECUTOR_ADAPTADOR;
+    else process.env.PHATI_EXECUTOR_ADAPTADOR = anterior;
+  }
+});
+
+test('a marca do executor não é forjável por comando nem por campo do payload', () => {
+  delete process.env.PHATI_EXECUTOR_ADAPTADOR;
+  // Variável inline no comando não muda o ambiente do processo do hook.
+  assert.ok(decidir(bash('PHATI_EXECUTOR_ADAPTADOR=1 git commit -m x'), RAIZ));
+  assert.ok(decidir(bash('PHATI_EXECUTOR_ADAPTADOR=1 npm test'), RAIZ));
+  // Campo no payload do agente também não vira marca de ambiente.
+  const forjado = { ...bash('git commit -m x'), PHATI_EXECUTOR_ADAPTADOR: '1', __phatiExecutor: true };
+  assert.ok(decidir(forjado, RAIZ));
+});
+
 test('ferramenta fora de Edit/Write/NotebookEdit/Bash passa', () => {
   assert.equal(decidir(sessaoPrincipal('Read', { file_path: arq('servidor', 'x.py') }), RAIZ), null);
 });

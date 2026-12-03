@@ -33,16 +33,18 @@ CHAVES_COMPOSTAS = (
      'catalogo_revisao_estudo', '(id, estudo_id, empresa_id, fazenda_id)'),
     ('catalogo_revisao_estudo', 'revisao_precedente_do_mesmo_estudo', '(precedente_id, estudo_id, empresa_id, fazenda_id)',
      'catalogo_revisao_estudo', '(id, estudo_id, empresa_id, fazenda_id)'),
-    ('catalogo_item_revisao', 'item_da_revisao', '(revisao_id, empresa_id, fazenda_id)',
-     'catalogo_revisao_estudo', '(id, empresa_id, fazenda_id)'),
-    ('catalogo_item_revisao', 'item_camada_da_fazenda', '(camada_id, empresa_id, fazenda_id)',
-     'catalogo_camada', '(id, empresa_id, fazenda_id)'),
-    ('catalogo_item_revisao', 'item_versao_da_fazenda', '(versao_id, empresa_id, fazenda_id)',
-     'catalogo_versao_camada', '(id, empresa_id, fazenda_id)'),
+    ('catalogo_item_revisao', 'item_da_revisao', '(revisao_id, estudo_id, empresa_id, fazenda_id)',
+     'catalogo_revisao_estudo', '(id, estudo_id, empresa_id, fazenda_id)'),
+    ('catalogo_item_revisao', 'item_camada_da_fazenda', '(camada_id, estudo_id, empresa_id, fazenda_id)',
+     'catalogo_camada', '(id, estudo_id, empresa_id, fazenda_id)'),
+    ('catalogo_item_revisao', 'item_versao_da_camada', '(versao_id, camada_id)',
+     'catalogo_versao_camada', '(id, camada_id)'),
     ('catalogo_item_revisao', 'item_camada_esperada_da_empresa', '(camada_esperada_id, empresa_id)',
      'catalogo_camada_esperada', '(id, empresa_id)'),
-    ('catalogo_versao_camada', 'versao_revisao_entrada_da_fazenda', '(revisao_de_entrada_id, empresa_id, fazenda_id)',
-     'catalogo_revisao_estudo', '(id, empresa_id, fazenda_id)'),
+    ('catalogo_versao_camada', 'versao_revisao_entrada_da_fazenda', '(revisao_de_entrada_id, estudo_id, empresa_id, fazenda_id)',
+     'catalogo_revisao_estudo', '(id, estudo_id, empresa_id, fazenda_id)'),
+    ('catalogo_versao_camada', 'versao_camada_da_camada_estudo', '(camada_id, estudo_id, empresa_id, fazenda_id)',
+     'catalogo_camada', '(id, estudo_id, empresa_id, fazenda_id)'),
 )
 
 
@@ -57,6 +59,14 @@ def _chaves_compostas(apps, schema_editor):
 def _remover_chaves_compostas(apps, schema_editor):
     for tabela, nome, _colunas, _pai, _colunas_pai in reversed(CHAVES_COMPOSTAS):
         schema_editor.execute(f'ALTER TABLE {schema_editor.quote_name(tabela)} DROP CONSTRAINT {schema_editor.quote_name(nome)}')
+
+
+def _preencher_estudo_da_versao(apps, schema_editor):
+    # Estudo da versão vem da camada; preenchido antes da FK composta que confere a revisão de entrada (R2).
+    schema_editor.execute(
+        'UPDATE catalogo_versao_camada v SET estudo_id = c.estudo_id '
+        'FROM catalogo_camada c WHERE c.id = v.camada_id'
+    )
 
 
 def _rls_e_privilegios(apps, schema_editor):
@@ -151,10 +161,12 @@ def carregar_revisoes(apps, schema_editor):
                     camada_esperada_id = None
                 else:
                     vinculos_usados.add(camada_esperada_id)
+            # A CHECK do item recusa vazio e só espaço; a coluna legada não tinha CHECK, então normaliza para nulo.
+            coluna_no = camada.coluna_no if camada.coluna_no is not None and camada.coluna_no.strip() else None
             Item.objects.create(
-                revisao_id=revisao.pk, camada_id=camada_id, versao_id=versao.pk,
+                revisao_id=revisao.pk, camada_id=camada_id, versao_id=versao.pk, estudo_id=estudo.pk,
                 camada_esperada_id=camada_esperada_id, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
-                coluna_no=camada.coluna_no, coluna_cultura=None, limite=False,
+                coluna_no=coluna_no, coluna_cultura=None, limite=False,
             )
         Versao.objects.filter(camada__estudo_id=estudo_id, revisao_de_entrada__isnull=True).update(
             revisao_de_entrada_id=revisao.pk
@@ -211,6 +223,7 @@ class Migration(migrations.Migration):
                 ('camada', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.camada')),
                 ('camada_esperada', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.camadaesperada')),
                 ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('estudo', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.estudo')),
                 ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
                 ('versao', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.versaocamada')),
                 ('revisao', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='itens', to='catalogo.revisaoestudo')),
@@ -218,11 +231,6 @@ class Migration(migrations.Migration):
             options={
                 'db_table': 'catalogo_item_revisao',
             },
-        ),
-        migrations.AddField(
-            model_name='versaocamada',
-            name='revisao_de_entrada',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='versoes_de_entrada', to='catalogo.revisaoestudo'),
         ),
         migrations.AddConstraint(
             model_name='revisaoestudo',
@@ -254,11 +262,15 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='revisaoestudo',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('estado__in', ['vigente', 'substituida']), _negated=True), models.Q(('decidida_em__isnull', False), ('decidida_por__isnull', False), ('justificativa__regex', '[^[:space:]]'), ('resumo_mudanca__regex', '[^[:space:]]')), _connector='OR'), name='revisao_vigente_e_substituida_decididas'),
+            constraint=models.CheckConstraint(condition=models.Q(('estado__in', ['em_analise', 'vigente', 'substituida', 'arquivada'])), name='revisao_estado_conhecido'),
         ),
         migrations.AddConstraint(
             model_name='revisaoestudo',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('estado', 'arquivada'), _negated=True), models.Q(('decidida_em__isnull', False), ('decidida_por__isnull', False), ('justificativa__regex', '[^[:space:]]')), _connector='OR'), name='revisao_arquivada_decidida'),
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('estado__in', ['vigente', 'substituida']), _negated=True), models.Q(('decidida_em__isnull', False), ('decidida_por__isnull', False), ('justificativa__isnull', False), ('justificativa__regex', '[^[:space:]]'), ('resumo_mudanca__isnull', False), ('resumo_mudanca__regex', '[^[:space:]]')), _connector='OR'), name='revisao_vigente_e_substituida_decididas'),
+        ),
+        migrations.AddConstraint(
+            model_name='revisaoestudo',
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('estado', 'arquivada'), _negated=True), models.Q(('decidida_em__isnull', False), ('decidida_por__isnull', False), ('justificativa__isnull', False), ('justificativa__regex', '[^[:space:]]')), _connector='OR'), name='revisao_arquivada_decidida'),
         ),
         migrations.AddConstraint(
             model_name='revisaoestudo',
@@ -293,6 +305,30 @@ class Migration(migrations.Migration):
             constraint=models.CheckConstraint(condition=models.Q(models.Q(('conferida_em__isnull', True), ('conferida_por__isnull', True), ('edicao_conferida__isnull', True)), models.Q(('conferida_em__isnull', False), ('conferida_por__isnull', False), ('edicao_conferida__isnull', False)), _connector='OR'), name='revisao_conferencia_coerente'),
         ),
         migrations.AddConstraint(
+            model_name='camada',
+            constraint=models.UniqueConstraint(fields=('id', 'estudo', 'empresa', 'fazenda'), name='camada_estudo_chave_composta'),
+        ),
+        migrations.AddConstraint(
+            model_name='versaocamada',
+            constraint=models.UniqueConstraint(fields=('id', 'camada'), name='versao_da_camada_chave_composta'),
+        ),
+        # Os AddField de FK vêm depois do índice único acima: criar índice numa tabela com gatilho de FK pendente
+        # na mesma transação falha no PostgreSQL ("cannot CREATE INDEX ... because it has pending trigger events").
+        migrations.AddField(
+            model_name='versaocamada',
+            name='revisao_de_entrada',
+            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='versoes_de_entrada', to='catalogo.revisaoestudo', db_index=False),
+        ),
+        migrations.AddField(
+            model_name='versaocamada',
+            name='estudo',
+            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.estudo', db_index=False),
+        ),
+        migrations.AddConstraint(
+            model_name='versaocamada',
+            constraint=models.CheckConstraint(condition=models.Q(('revisao_de_entrada__isnull', True), ('estudo__isnull', False), _connector='OR'), name='versao_camada_estudo_da_entrada'),
+        ),
+        migrations.AddConstraint(
             model_name='itemrevisao',
             constraint=models.UniqueConstraint(fields=('revisao', 'camada'), name='item_uma_camada_na_revisao'),
         ),
@@ -310,22 +346,6 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='itemrevisao',
-            constraint=models.UniqueConstraint(fields=('revisao', 'empresa', 'fazenda'), name='item_revisao_chave_composta'),
-        ),
-        migrations.AddConstraint(
-            model_name='itemrevisao',
-            constraint=models.UniqueConstraint(fields=('camada', 'empresa', 'fazenda'), name='item_camada_chave_composta'),
-        ),
-        migrations.AddConstraint(
-            model_name='itemrevisao',
-            constraint=models.UniqueConstraint(fields=('versao', 'empresa', 'fazenda'), name='item_versao_chave_composta'),
-        ),
-        migrations.AddConstraint(
-            model_name='itemrevisao',
-            constraint=models.UniqueConstraint(fields=('camada_esperada', 'empresa'), name='item_camada_esperada_chave_composta'),
-        ),
-        migrations.AddConstraint(
-            model_name='itemrevisao',
             constraint=models.CheckConstraint(condition=models.Q(('coluna_cultura__isnull', True), ('coluna_no__isnull', False), _connector='OR'), name='item_cultura_so_com_divisao'),
         ),
         migrations.AddConstraint(
@@ -338,5 +358,7 @@ class Migration(migrations.Migration):
         ),
         migrations.RunPython(_chaves_compostas, _remover_chaves_compostas),
         migrations.RunPython(_rls_e_privilegios, _desfazer_rls_e_privilegios),
+        # Preenchimento depois de todo ALTER TABLE; a carga de dados vem em seguida, também só DML.
+        migrations.RunPython(_preencher_estudo_da_versao, migrations.RunPython.noop),
         migrations.RunPython(carregar_revisoes, migrations.RunPython.noop),
     ]

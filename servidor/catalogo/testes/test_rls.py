@@ -236,7 +236,7 @@ def _revisao_com_item(mundo):
         empresa=mundo.x, fazenda=mundo.f1, estudo=mundo.estudo_x1, numero=1, criada_por=mundo.pessoa,
     )
     ItemRevisao.objects.create(
-        revisao=revisao, camada=camada, versao=versao, empresa=mundo.x, fazenda=mundo.f1,
+        revisao=revisao, camada=camada, versao=versao, estudo=mundo.estudo_x1, empresa=mundo.x, fazenda=mundo.f1,
     )
     return revisao
 

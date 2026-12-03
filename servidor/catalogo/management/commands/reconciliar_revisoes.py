@@ -30,7 +30,7 @@ def _trabalho(estudo, operador):
     if vigente is not None:
         for item in ItemRevisao.objects.filter(revisao=vigente):
             ItemRevisao.objects.create(
-                revisao=revisao, camada_id=item.camada_id, versao_id=item.versao_id,
+                revisao=revisao, camada_id=item.camada_id, versao_id=item.versao_id, estudo_id=item.estudo_id,
                 camada_esperada_id=item.camada_esperada_id, empresa_id=item.empresa_id, fazenda_id=item.fazenda_id,
                 coluna_no=item.coluna_no, coluna_cultura=item.coluna_cultura, limite=item.limite,
             )
@@ -66,12 +66,14 @@ def _reconciliar(estudo, operador):
             and ItemRevisao.objects.filter(revisao=revisao, camada_esperada_id=camada.camada_esperada_id).exclude(camada_id=camada_id).exists()
         )
         ItemRevisao.objects.create(
-            revisao=revisao, camada_id=camada_id, versao_id=versao.pk,
+            revisao=revisao, camada_id=camada_id, versao_id=versao.pk, estudo_id=estudo.pk,
             camada_esperada_id=None if ja_tem_esperada else camada.camada_esperada_id,
             empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
             coluna_no=coluna_no, coluna_cultura=None, limite=False,
         )
-    VersaoCamada.objects.filter(pk__in=[versao.pk for versao in legadas]).update(revisao_de_entrada=revisao)
+    VersaoCamada.objects.filter(pk__in=[versao.pk for versao in legadas]).update(
+        revisao_de_entrada=revisao, estudo_id=estudo.pk
+    )
     return len(legadas)
 
 

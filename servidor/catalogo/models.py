@@ -23,6 +23,7 @@ REGEX_NAO_VAZIO = r'[^[:space:]]'
 SRID_GUARDA = 4674  # SIRGAS 2000 geográfico (D114 / plan §Propostas)
 EMPRESA = 'territorio.Empresa'
 FAZENDA = 'territorio.Fazenda'
+PESSOA = 'identidade.Pessoa'
 # Geometrias aceitas por camada esperada (spec 014, R2). O CHECK do banco usa a mesma lista (migração 0003 copia os valores).
 GEOMETRIAS = ('ponto', 'linha', 'poligono', 'raster')
 OBRIGATORIEDADES = ('obrigatoria', 'opcional', 'quando_aplicavel')
@@ -114,15 +115,15 @@ class RevisaoEstudo(models.Model):
     resumo_mudanca = models.TextField(null=True, blank=True)
     motivacao = models.TextField(null=True, blank=True)
     referencia_autorizacao = models.TextField(null=True, blank=True)
-    criada_por = models.ForeignKey('identidade.Pessoa', on_delete=models.PROTECT, related_name='+')
+    criada_por = models.ForeignKey(PESSOA, on_delete=models.PROTECT, related_name='+')
     criada_em = models.DateTimeField(auto_now_add=True)
-    decidida_por = models.ForeignKey('identidade.Pessoa', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    decidida_por = models.ForeignKey(PESSOA, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     decidida_em = models.DateTimeField(null=True, blank=True)
     justificativa = models.TextField(null=True, blank=True)
     substituida_em = models.DateTimeField(null=True, blank=True)
     edicao = models.PositiveIntegerField(default=1)
     # Conferência do Curador (R25): quatro colunas da própria revisão, sem tabela nova.
-    conferida_por = models.ForeignKey('identidade.Pessoa', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    conferida_por = models.ForeignKey(PESSOA, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     conferida_em = models.DateTimeField(null=True, blank=True)
     edicao_conferida = models.PositiveIntegerField(null=True, blank=True)
     observacao_conferencia = models.TextField(null=True, blank=True)
@@ -148,16 +149,22 @@ class RevisaoEstudo(models.Model):
             models.UniqueConstraint(fields=['estudo'], condition=Q(estado=ESTADO_EM_ANALISE), name='revisao_uma_em_analise_por_estudo'),
             models.CheckConstraint(condition=Q(numero__gte=1), name='revisao_numero_positivo'),
             models.CheckConstraint(condition=Q(edicao__gte=1), name='revisao_edicao_positiva'),
+            # O estado só assume os quatro valores conhecidos (choices não valem no banco).
+            models.CheckConstraint(condition=Q(estado__in=list(ESTADOS_DA_REVISAO)), name='revisao_estado_conhecido'),
             # Vigente e substituída exigem decisão completa e resumo não vazio; arquivada, decisão completa (R1, R5, R6).
+            # O `isnull=False` é redundante ao regex no caso feliz, mas necessário: regex sobre NULL dá UNKNOWN, e o CHECK
+            # aceita UNKNOWN; sem ele, decisão com justificativa ou resumo nulos passaria (R1).
             models.CheckConstraint(
                 condition=~Q(estado__in=[ESTADO_VIGENTE, ESTADO_SUBSTITUIDA])
-                | Q(decidida_por__isnull=False, decidida_em__isnull=False, justificativa__regex=REGEX_NAO_VAZIO,
-                    resumo_mudanca__regex=REGEX_NAO_VAZIO),
+                | Q(decidida_por__isnull=False, decidida_em__isnull=False,
+                    justificativa__isnull=False, justificativa__regex=REGEX_NAO_VAZIO,
+                    resumo_mudanca__isnull=False, resumo_mudanca__regex=REGEX_NAO_VAZIO),
                 name='revisao_vigente_e_substituida_decididas',
             ),
             models.CheckConstraint(
                 condition=~Q(estado=ESTADO_ARQUIVADA)
-                | Q(decidida_por__isnull=False, decidida_em__isnull=False, justificativa__regex=REGEX_NAO_VAZIO),
+                | Q(decidida_por__isnull=False, decidida_em__isnull=False,
+                    justificativa__isnull=False, justificativa__regex=REGEX_NAO_VAZIO),
                 name='revisao_arquivada_decidida',
             ),
             models.CheckConstraint(
@@ -208,6 +215,8 @@ class Camada(models.Model):
         constraints = [
             models.UniqueConstraint(fields=['estudo', 'nome'], name='camada_nome_unico_no_estudo'),
             models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='camada_chave_composta'),
+            # Chave que item e versão referenciam (FK composta, migração 0007): o estudo acompanha a camada.
+            models.UniqueConstraint(fields=['id', 'estudo', 'empresa', 'fazenda'], name='camada_estudo_chave_composta'),
             # Índice único parcial (PostgreSQL: CREATE UNIQUE INDEX ... WHERE): uma divisão por fazenda.
             models.UniqueConstraint(fields=['fazenda'], condition=Q(coluna_no__isnull=False), name='camada_divisao_unica_por_fazenda'),
         ]
@@ -238,15 +247,21 @@ class VersaoCamada(models.Model):
     data_publicacao = models.DateField(null=True, blank=True)
     hash_original = models.CharField(max_length=64)
     caminho_original = models.CharField(max_length=300)  # interno, nunca servido por rota (R15)
-    enviada_por = models.ForeignKey('identidade.Pessoa', on_delete=models.PROTECT, related_name='+')
+    enviada_por = models.ForeignKey(PESSOA, on_delete=models.PROTECT, related_name='+')
     criada_em = models.DateTimeField(auto_now_add=True)
     # Revisão para a qual a versão foi enviada (spec 015, R2): gravada pelo código novo e pela migração de dados.
-    revisao_de_entrada = models.ForeignKey('RevisaoEstudo', null=True, blank=True, on_delete=models.PROTECT, related_name='versoes_de_entrada')
+    # Sem índice próprio: a FK composta da migração 0007 já referencia a revisão, e criar índice depois de um AddField
+    # de FK na mesma transação falha no PostgreSQL (gatilho de FK pendente).
+    revisao_de_entrada = models.ForeignKey('RevisaoEstudo', null=True, blank=True, on_delete=models.PROTECT, related_name='versoes_de_entrada', db_index=False)
+    # Estudo da camada, preenchido junto com `revisao_de_entrada`; a FK composta da migração 0007 confere que a
+    # revisão de entrada é do mesmo estudo (NULL enquanto a versão não foi ligada a uma revisão).
+    estudo = models.ForeignKey(Estudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+', db_index=False)
     camada_id: int
     empresa_id: int
     fazenda_id: int
     enviada_por_id: int
     revisao_de_entrada_id: int | None
+    estudo_id: int | None
 
     class Meta:
         db_table = 'catalogo_versao_camada'
@@ -257,6 +272,11 @@ class VersaoCamada(models.Model):
             # `origem` não pode ser vazia nem só espaço: pelo menos um caractere que não seja espaço.
             models.CheckConstraint(condition=Q(origem__regex=REGEX_NAO_VAZIO), name='versao_camada_origem_nao_vazia'),
             models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='versao_camada_chave_composta'),
+            # Chave que o item referencia (FK composta, migração 0007): versão e camada não andam separadas.
+            models.UniqueConstraint(fields=['id', 'camada'], name='versao_da_camada_chave_composta'),
+            # A revisão de entrada e o estudo andam juntos; a FK composta confere que a revisão é do estudo da camada.
+            models.CheckConstraint(condition=Q(revisao_de_entrada__isnull=True) | Q(estudo__isnull=False),
+                                   name='versao_camada_estudo_da_entrada'),
         ]
 
 
@@ -265,6 +285,8 @@ class ItemRevisao(models.Model):
     revisao = models.ForeignKey(RevisaoEstudo, on_delete=models.PROTECT, related_name='itens')
     camada = models.ForeignKey(Camada, on_delete=models.PROTECT, related_name='+')
     versao = models.ForeignKey(VersaoCamada, on_delete=models.PROTECT, related_name='+')
+    # Estudo comum à revisão e à camada (FK compostas da migração 0007): item, camada e revisão no mesmo estudo.
+    estudo = models.ForeignKey(Estudo, on_delete=models.PROTECT, related_name='+')
     # Nula = "não prevista" no tipo (R3, spec 014 R7).
     camada_esperada = models.ForeignKey(CamadaEsperada, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
@@ -276,6 +298,7 @@ class ItemRevisao(models.Model):
     revisao_id: int
     camada_id: int
     versao_id: int
+    estudo_id: int
     camada_esperada_id: int | None
     empresa_id: int
     fazenda_id: int
@@ -290,11 +313,8 @@ class ItemRevisao(models.Model):
             models.UniqueConstraint(fields=['revisao'], condition=Q(coluna_no__isnull=False),
                                     name='item_uma_divisao_por_revisao'),
             models.UniqueConstraint(fields=['revisao'], condition=Q(limite=True), name='item_um_limite_por_revisao'),
-            # Chaves compostas (FKs da migração 0007): revisão, camada, versão e camada esperada da mesma empresa/fazenda.
-            models.UniqueConstraint(fields=['revisao', 'empresa', 'fazenda'], name='item_revisao_chave_composta'),
-            models.UniqueConstraint(fields=['camada', 'empresa', 'fazenda'], name='item_camada_chave_composta'),
-            models.UniqueConstraint(fields=['versao', 'empresa', 'fazenda'], name='item_versao_chave_composta'),
-            models.UniqueConstraint(fields=['camada_esperada', 'empresa'], name='item_camada_esperada_chave_composta'),
+            # Chaves compostas (FKs da migração 0007) vivem no banco, não como unicidade aqui: o item repete revisão,
+            # camada e versão entre revisões (R2, R7), então unicidade nesses campos barraria a própria carga de dados.
             # Cultura só existe no item que é divisão (R14, R15); texto opcional nunca vazio.
             models.CheckConstraint(condition=Q(coluna_cultura__isnull=True) | Q(coluna_no__isnull=False),
                                    name='item_cultura_so_com_divisao'),
@@ -343,7 +363,7 @@ class EnvioCamada(models.Model):
     """Envio em prévia: linha temporária com expiração, não versão (R12). O arquivo temporário expira com ela.
     `publico_id` é o identificador da URL (opaco, R11); o nome interno do arquivo nunca sai pela API (R15)."""
     publico_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
-    criado_por = models.ForeignKey('identidade.Pessoa', on_delete=models.PROTECT, related_name='+')
+    criado_por = models.ForeignKey(PESSOA, on_delete=models.PROTECT, related_name='+')
     empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
     fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
     # Contexto da janela do estudo (spec 014, R7): nulos no envio solto; a publicação confere estudo e camada esperada (R8).

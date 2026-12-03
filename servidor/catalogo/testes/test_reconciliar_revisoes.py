@@ -90,9 +90,10 @@ def test_item_retirado_ou_versao_trocada_nao_volta(cenario, plataforma):
     nova = VersaoCamada.objects.create(
         camada=camada, empresa=cenario.x, fazenda=cenario.f1, numero=2, sistema_original='EPSG:4674',
         origem='Reenvio sintético', hash_original='c' * 64, caminho_original='originais/z.bin', enviada_por=plataforma,
-        revisao_de_entrada=revisao,
+        revisao_de_entrada=revisao, estudo=cenario.estudo,
     )
-    ItemRevisao.objects.create(revisao=revisao, camada=camada, versao=nova, empresa=cenario.x, fazenda=cenario.f1)
+    ItemRevisao.objects.create(revisao=revisao, camada=camada, versao=nova, estudo=cenario.estudo,
+                               empresa=cenario.x, fazenda=cenario.f1)
     _rodar(plataforma)
     assert list(ItemRevisao.objects.filter(revisao=revisao).values_list('versao_id', flat=True)) == [nova.pk]
 

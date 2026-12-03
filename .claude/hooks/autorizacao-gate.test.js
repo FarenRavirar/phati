@@ -90,8 +90,16 @@ const CASOS = [
 
   // --- PASSA: abrir PR sozinho nao empurra (o push e que pergunta) ---
   ['gh pr create --base dev --title x', null],
-  ['git push origin feat/x', null],
-  ['rtk git push -u origin feat/x', null],
+
+  // --- BLOQUEIA: push de branch (o executor exige --aprovado do comando) ---
+  ['git push origin feat/x', 'push-sem-autorizacao'],
+  ['rtk git push -u origin feat/x', 'push-sem-autorizacao'],
+  ['git -C . push origin feat/x', 'push-sem-autorizacao'],
+  ['/usr/bin/git push origin feat/x', 'push-sem-autorizacao'],
+  ['sudo -n git push origin feat/x', 'push-sem-autorizacao'],
+  ['env -i git push origin feat/x', 'push-sem-autorizacao'],
+  ["bash -lc 'cd /tmp && git push origin feat/x'", 'push-sem-autorizacao'],
+  ['echo "$(git push origin feat/x)"', 'push-sem-autorizacao'],
 
   // --- PASSA: trabalho comum ---
   ['rtk rg "termo" servidor', null],
@@ -186,6 +194,8 @@ const DECISOES = [
   ['git push --' + 'force origin dev', 'deny'],
   ['git commit -m x', 'ask'],
   ['rtk git commit -F m.txt', 'ask'],
+  ['git push origin feat/x', 'ask'],
+  ['rtk git push -u origin feat/x', 'ask'],
   ['sudo apt install foo', 'ask'],
   ['git merge origin/dev', 'ask'],
   ['rtk gh pr merge 78', 'ask'],
@@ -202,7 +212,7 @@ const DECISOES = [
 // .claude/settings.json. Checagem de presenca na lista, nao simulacao do casamento de
 // wildcard do Claude Code: prova que a entrada existe, nao que casa o comando.
 const PERMISSOES = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'settings.json'), 'utf8')).permissions;
-const DEVE_PERGUNTAR = ['Bash(git commit:*)', 'Bash(git merge:*)', 'Bash(gh pr merge:*)'];
+const DEVE_PERGUNTAR = ['Bash(git commit:*)', 'Bash(git push:*)', 'Bash(git merge:*)', 'Bash(gh pr merge:*)'];
 const DEVE_NEGAR = ['Bash(*commit --amend*)', 'Bash(*push --force*)', 'Bash(*ssh maruko*shutdown*)', 'Bash(*poweroff*)', 'Bash(*reboot*)'];
 const total = CASOS.length + DECISOES.length + DEVE_PERGUNTAR.length + DEVE_NEGAR.length;
 

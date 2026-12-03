@@ -242,9 +242,11 @@ def test_papel_app_nao_apaga_revisao():
 
 def test_papel_app_atualiza_so_as_colunas_mutaveis_da_revisao():
     for coluna in ('estado', 'justificativa', 'motivacao', 'substituida_em', 'edicao', 'conferida_em',
-                   'edicao_conferida', 'observacao_conferencia', 'decidida_por_id', 'conferida_por_id'):
+                   'edicao_conferida', 'observacao_conferencia', 'decidida_por_id', 'conferida_por_id',
+                   'decidida_em', 'resumo_mudanca', 'referencia_autorizacao'):
         assert _app_coluna('catalogo_revisao_estudo', coluna, 'UPDATE'), coluna
-    for coluna in ('base_id', 'precedente_id', 'criada_por_id', 'criada_em', 'numero', 'publico_id', 'estudo_id'):
+    for coluna in ('base_id', 'precedente_id', 'criada_por_id', 'criada_em', 'numero', 'publico_id', 'estudo_id',
+                   'empresa_id', 'fazenda_id'):
         assert not _app_coluna('catalogo_revisao_estudo', coluna, 'UPDATE'), coluna
 
 
