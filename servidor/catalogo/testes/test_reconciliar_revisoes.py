@@ -9,7 +9,7 @@ from django.core.management.base import CommandError
 from django.db import connections
 from django.utils import timezone
 
-from catalogo.models import Camada, Estudo, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
+from catalogo.models import Camada, CamadaEsperada, Estudo, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
 
 pytestmark = pytest.mark.django_db
 
@@ -58,12 +58,12 @@ def test_cria_revisao_em_analise_com_item_e_revisao_de_entrada(cenario, platafor
     assert versao.revisao_de_entrada_id == revisao.pk
 
 
-def test_coluna_no_so_com_espaco_vira_nula_no_item(cenario, plataforma):
+def test_coluna_no_so_com_espaco_vira_vazia_no_item(cenario, plataforma):
     # A camada legada não tinha CHECK; a carga da 0007 e o comando normalizam igual para não violar item_coluna_no_nao_vazia.
     _legado(cenario, plataforma, coluna_no='   ')
     _rodar(plataforma)
     item = ItemRevisao.objects.get(revisao__estudo=cenario.estudo)
-    assert item.coluna_no is None
+    assert item.coluna_no == ''
 
 
 def test_rodar_duas_vezes_nao_duplica(cenario, plataforma):
@@ -127,6 +127,30 @@ def test_estudo_arquivado_e_reconciliado_do_mesmo_jeito(cenario, plataforma):
     Estudo.objects.filter(pk=cenario.estudo.pk).update(arquivada_em=timezone.now(), arquivada_por=plataforma, arquivamento=uuid.uuid4())
     _rodar(plataforma)
     assert RevisaoEstudo.objects.filter(estudo=cenario.estudo, estado='em_analise').exists()
+
+
+def test_duas_camadas_legadas_na_mesma_camada_esperada_ficam_na_revisao(cenario, plataforma):
+    # Duas camadas disputando a mesma camada esperada: as duas viram item; uma mantém o vínculo e a outra fica None
+    # (a ordem não é garantida, então o teste não fixa qual). A unique parcial (revisao, camada_esperada) não barra.
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo duplicado')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo duplicado')
+    esperada = CamadaEsperada.objects.create(
+        tema=tema, empresa=cenario.x, sigla='DUP', nome='Esperada duplicada', geometrias=['poligono'],
+        obrigatoriedade='obrigatoria', ordem_cadastro=1, ordem_desenho=1,
+    )
+    for numero, nome in enumerate(('Camada A', 'Camada B'), start=1):
+        camada = Camada.objects.create(
+            estudo=estudo, empresa=cenario.x, fazenda=cenario.f1, nome=nome, camada_esperada=esperada,
+        )
+        VersaoCamada.objects.create(
+            camada=camada, empresa=cenario.x, fazenda=cenario.f1, numero=1, sistema_original='EPSG:4674',
+            origem='Levantamento sintético', hash_original=f'{numero}' * 64, caminho_original=f'originais/{numero}.bin',
+            enviada_por=plataforma,
+        )
+    _rodar(plataforma)
+    itens = list(ItemRevisao.objects.filter(revisao__estudo=estudo))
+    assert len(itens) == 2
+    assert {item.camada_esperada_id for item in itens} == {None, esperada.pk}
 
 
 @pytest.mark.django_db(transaction=True, databases=['default', 'app'])

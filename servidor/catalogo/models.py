@@ -112,21 +112,21 @@ class RevisaoEstudo(models.Model):
     # `base` e `precedente` são gravadas na abertura e imutáveis por privilégio de coluna (R26); nulas só quando a origem não existe.
     base = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     precedente = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
-    resumo_mudanca = models.TextField(null=True, blank=True)
-    motivacao = models.TextField(null=True, blank=True)
-    referencia_autorizacao = models.TextField(null=True, blank=True)
+    resumo_mudanca = models.TextField(blank=True, default='', db_default='')
+    motivacao = models.TextField(blank=True, default='', db_default='')
+    referencia_autorizacao = models.TextField(blank=True, default='', db_default='')
     criada_por = models.ForeignKey(PESSOA, on_delete=models.PROTECT, related_name='+')
     criada_em = models.DateTimeField(auto_now_add=True)
     decidida_por = models.ForeignKey(PESSOA, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     decidida_em = models.DateTimeField(null=True, blank=True)
-    justificativa = models.TextField(null=True, blank=True)
+    justificativa = models.TextField(blank=True, default='', db_default='')
     substituida_em = models.DateTimeField(null=True, blank=True)
     edicao = models.PositiveIntegerField(default=1)
     # Conferência do Curador (R25): quatro colunas da própria revisão, sem tabela nova.
     conferida_por = models.ForeignKey(PESSOA, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     conferida_em = models.DateTimeField(null=True, blank=True)
     edicao_conferida = models.PositiveIntegerField(null=True, blank=True)
-    observacao_conferencia = models.TextField(null=True, blank=True)
+    observacao_conferencia = models.TextField(blank=True, default='', db_default='')
     estudo_id: int
     empresa_id: int
     fazenda_id: int
@@ -152,19 +152,18 @@ class RevisaoEstudo(models.Model):
             # O estado só assume os quatro valores conhecidos (choices não valem no banco).
             models.CheckConstraint(condition=Q(estado__in=list(ESTADOS_DA_REVISAO)), name='revisao_estado_conhecido'),
             # Vigente e substituída exigem decisão completa e resumo não vazio; arquivada, decisão completa (R1, R5, R6).
-            # O `isnull=False` é redundante ao regex no caso feliz, mas necessário: regex sobre NULL dá UNKNOWN, e o CHECK
-            # aceita UNKNOWN; sem ele, decisão com justificativa ou resumo nulos passaria (R1).
+            # Texto ausente é '' (não NULL): o regex recusa '' e só espaço, então a decisão exige texto de verdade (R1).
             models.CheckConstraint(
                 condition=~Q(estado__in=[ESTADO_VIGENTE, ESTADO_SUBSTITUIDA])
                 | Q(decidida_por__isnull=False, decidida_em__isnull=False,
-                    justificativa__isnull=False, justificativa__regex=REGEX_NAO_VAZIO,
-                    resumo_mudanca__isnull=False, resumo_mudanca__regex=REGEX_NAO_VAZIO),
+                    justificativa__regex=REGEX_NAO_VAZIO,
+                    resumo_mudanca__regex=REGEX_NAO_VAZIO),
                 name='revisao_vigente_e_substituida_decididas',
             ),
             models.CheckConstraint(
                 condition=~Q(estado=ESTADO_ARQUIVADA)
                 | Q(decidida_por__isnull=False, decidida_em__isnull=False,
-                    justificativa__isnull=False, justificativa__regex=REGEX_NAO_VAZIO),
+                    justificativa__regex=REGEX_NAO_VAZIO),
                 name='revisao_arquivada_decidida',
             ),
             models.CheckConstraint(
@@ -173,13 +172,13 @@ class RevisaoEstudo(models.Model):
             ),
             models.CheckConstraint(
                 condition=~Q(estado=ESTADO_EM_ANALISE)
-                | Q(decidida_por__isnull=True, decidida_em__isnull=True, justificativa__isnull=True, substituida_em__isnull=True),
+                | Q(decidida_por__isnull=True, decidida_em__isnull=True, justificativa='', substituida_em__isnull=True),
                 name='revisao_em_analise_sem_decisao',
             ),
-            # Texto opcional é nulo ou não vazio (nunca string vazia nem só espaço).
+            # Texto opcional é vazio ou não vazio ('' é "não informado"; nunca só espaço).
             *(
                 models.CheckConstraint(
-                    condition=Q(**{f'{campo}__isnull': True}) | Q(**{f'{campo}__regex': REGEX_NAO_VAZIO}),
+                    condition=Q(**{campo: ''}) | Q(**{f'{campo}__regex': REGEX_NAO_VAZIO}),
                     name=f'revisao_{campo}_nao_vazio',
                 )
                 for campo in ('resumo_mudanca', 'motivacao', 'referencia_autorizacao', 'justificativa', 'observacao_conferencia')
@@ -292,8 +291,8 @@ class ItemRevisao(models.Model):
     empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
     fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
     # Marcas da revisão (R15): divisão, coluna de cultura (só com divisão) e limite, por item.
-    coluna_no = models.TextField(null=True, blank=True)
-    coluna_cultura = models.TextField(null=True, blank=True)
+    coluna_no = models.TextField(blank=True, default='', db_default='')
+    coluna_cultura = models.TextField(blank=True, default='', db_default='')
     limite = models.BooleanField(default=False)
     revisao_id: int
     camada_id: int
@@ -310,17 +309,17 @@ class ItemRevisao(models.Model):
             models.UniqueConstraint(fields=['revisao', 'camada'], name='item_uma_camada_na_revisao'),
             models.UniqueConstraint(fields=['revisao', 'camada_esperada'], condition=Q(camada_esperada__isnull=False),
                                     name='item_uma_camada_esperada'),
-            models.UniqueConstraint(fields=['revisao'], condition=Q(coluna_no__isnull=False),
+            models.UniqueConstraint(fields=['revisao'], condition=~Q(coluna_no=''),
                                     name='item_uma_divisao_por_revisao'),
             models.UniqueConstraint(fields=['revisao'], condition=Q(limite=True), name='item_um_limite_por_revisao'),
             # Chaves compostas (FKs da migração 0007) vivem no banco, não como unicidade aqui: o item repete revisão,
             # camada e versão entre revisões (R2, R7), então unicidade nesses campos barraria a própria carga de dados.
-            # Cultura só existe no item que é divisão (R14, R15); texto opcional nunca vazio.
-            models.CheckConstraint(condition=Q(coluna_cultura__isnull=True) | Q(coluna_no__isnull=False),
+            # Cultura só existe no item que é divisão (R14, R15); texto opcional é vazio ou não vazio.
+            models.CheckConstraint(condition=Q(coluna_cultura='') | ~Q(coluna_no=''),
                                    name='item_cultura_so_com_divisao'),
-            models.CheckConstraint(condition=Q(coluna_no__isnull=True) | Q(coluna_no__regex=REGEX_NAO_VAZIO),
+            models.CheckConstraint(condition=Q(coluna_no='') | Q(coluna_no__regex=REGEX_NAO_VAZIO),
                                    name='item_coluna_no_nao_vazia'),
-            models.CheckConstraint(condition=Q(coluna_cultura__isnull=True) | Q(coluna_cultura__regex=REGEX_NAO_VAZIO),
+            models.CheckConstraint(condition=Q(coluna_cultura='') | Q(coluna_cultura__regex=REGEX_NAO_VAZIO),
                                    name='item_coluna_cultura_nao_vazia'),
         ]
 

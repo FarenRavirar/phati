@@ -54,7 +54,7 @@ def _decidida(mundo, estado, numero=1):
 
 
 def _item(mundo, revisao, **extra):
-    campos = {'coluna_no': None, 'coluna_cultura': None, 'limite': False}
+    campos = {'coluna_no': '', 'coluna_cultura': '', 'limite': False}
     campos.update(extra)
     return ItemRevisao.objects.create(
         revisao=revisao, camada=mundo.camada, versao=mundo.versao, estudo=mundo.estudo,
@@ -100,16 +100,59 @@ def test_revisao_vigente_sem_decisao_e_recusada_pelo_banco(mundo):
     ('substituida', 'resumo_mudanca'),
     ('arquivada', 'justificativa'),
 ])
-def test_decisao_recusa_campo_obrigatorio_nulo(mundo, estado, campo):
-    # Regex sobre NULL dá UNKNOWN e o CHECK aceita UNKNOWN: só o `isnull=False` recusa cada ausência isolada (R1).
+def test_decisao_recusa_campo_obrigatorio_vazio(mundo, estado, campo):
+    # '' é "não informado"; a decisão exige texto não vazio (R1). Antes a coluna era nula e o mesmo CHECK recusava NULL.
     extra = {'substituida_em': timezone.now()} if estado == 'substituida' else {}
     with pytest.raises(IntegrityError), transaction.atomic():
-        _revisao(mundo, numero=1, estado=estado, **{campo: None}, **extra)
+        _revisao(mundo, numero=1, estado=estado, **{campo: ''}, **extra)
 
 
-def test_arquivada_aceita_resumo_nulo_porque_so_exige_justificativa(mundo):
-    revisao = _revisao(mundo, estado='arquivada', resumo_mudanca=None)
-    assert revisao.resumo_mudanca is None
+def test_arquivada_aceita_resumo_vazio_porque_so_exige_justificativa(mundo):
+    revisao = _revisao(mundo, estado='arquivada', resumo_mudanca='')
+    assert revisao.resumo_mudanca == ''
+
+
+def test_textos_ausentes_nascem_vazios_e_nunca_nulos(mundo):
+    # Convenção Django (Sonar): ausente é '' (a única representação de "não informado"), nunca NULL.
+    revisao = _revisao(mundo)
+    assert (revisao.resumo_mudanca, revisao.motivacao, revisao.referencia_autorizacao,
+            revisao.justificativa, revisao.observacao_conferencia) == ('', '', '', '', '')
+    item = _item(mundo, revisao)
+    assert (item.coluna_no, item.coluna_cultura) == ('', '')
+
+
+def test_texto_opcional_aceita_vazio_e_recusa_so_espaco(mundo):
+    revisao = _revisao(mundo, motivacao='')
+    assert revisao.motivacao == ''
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _revisao(mundo, numero=2, estado='arquivada', motivacao='   ')
+
+
+def test_divisao_e_cultura_vazias_sao_aceitas_e_so_espaco_recusado(mundo):
+    revisao = _revisao(mundo)
+    item = _item(mundo, revisao, coluna_no='', coluna_cultura='')
+    assert (item.coluna_no, item.coluna_cultura) == ('', '')
+    decidida = _decidida(mundo, 'arquivada', numero=2)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _item(mundo, decidida, coluna_no='   ')
+
+
+def test_duas_divisoes_vazias_na_mesma_revisao_nao_disputam_o_indice(mundo):
+    # O índice parcial de divisão vale só com coluna_no <> ''; vazio não é divisão.
+    revisao = _revisao(mundo)
+    outra = Camada.objects.create(
+        estudo=mundo.estudo, empresa=mundo.estudo.empresa, fazenda=mundo.estudo.fazenda, nome='Camada 2',
+    )
+    outra_versao = VersaoCamada.objects.create(
+        camada=outra, empresa=mundo.estudo.empresa, fazenda=mundo.estudo.fazenda, numero=1,
+        sistema_original='EPSG:4674', origem='Levantamento sintético', hash_original='b' * 64,
+        caminho_original='originais/y.bin', enviada_por=mundo.pessoa,
+    )
+    _item(mundo, revisao, coluna_no='')
+    assert ItemRevisao.objects.create(
+        revisao=revisao, camada=outra, versao=outra_versao, estudo=mundo.estudo,
+        empresa=mundo.estudo.empresa, fazenda=mundo.estudo.fazenda, coluna_no='', coluna_cultura='', limite=False,
+    ).pk is not None
 
 
 def test_estado_desconhecido_e_recusado_pelo_banco(mundo):
@@ -217,7 +260,7 @@ def test_migracao_unica_aplica_sobre_0006_com_estudo_e_versoes_e_reverte(mundo):
         item = ItemRevisao.objects.get(revisao=revisao)
         assert item.camada_id == mundo.camada.pk
         assert item.versao_id == mundo.versao.pk
-        assert item.coluna_no is None
+        assert item.coluna_no == ''
         mundo.versao.refresh_from_db()
         assert mundo.versao.revisao_de_entrada_id == revisao.pk
 
@@ -251,8 +294,8 @@ def test_migracao_carrega_duas_camadas_do_mesmo_estudo_na_mesma_revisao(mundo):
         executor.migrate(executor.loader.graph.leaf_nodes())
 
 
-def test_migracao_trata_coluna_no_so_espaco_como_nula(mundo):
-    # A coluna legada não tinha CHECK; a CHECK do item recusa vazio e só espaço, então a carga normaliza para nulo.
+def test_migracao_trata_coluna_no_so_espaco_como_vazia(mundo):
+    # A coluna legada não tinha CHECK; a CHECK do item recusa só espaço, então a carga normaliza para vazio.
     Camada.objects.filter(pk=mundo.camada.pk).update(coluna_no='   ')
     executor = MigrationExecutor(connections['default'])
     try:
@@ -260,7 +303,7 @@ def test_migracao_trata_coluna_no_so_espaco_como_nula(mundo):
         executor = MigrationExecutor(connections['default'])
         executor.migrate(executor.loader.graph.leaf_nodes())
         item = ItemRevisao.objects.get(revisao__estudo=mundo.estudo)
-        assert item.coluna_no is None
+        assert item.coluna_no == ''
     finally:
         executor = MigrationExecutor(connections['default'])
         executor.migrate(executor.loader.graph.leaf_nodes())

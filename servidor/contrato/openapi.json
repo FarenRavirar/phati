@@ -47,6 +47,58 @@
         "title": "EntradaCamadaEsperada",
         "type": "object"
       },
+      "EntradaCamadaEsperadaAlterar": {
+        "properties": {
+          "descricao": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Descricao"
+          },
+          "geometrias": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Geometrias",
+            "type": "array"
+          },
+          "nome": {
+            "title": "Nome",
+            "type": "string"
+          },
+          "obrigatoriedade": {
+            "title": "Obrigatoriedade",
+            "type": "string"
+          },
+          "ordem_cadastro": {
+            "title": "Ordem Cadastro",
+            "type": "integer"
+          },
+          "ordem_desenho": {
+            "title": "Ordem Desenho",
+            "type": "integer"
+          },
+          "sigla": {
+            "title": "Sigla",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sigla",
+          "nome",
+          "geometrias",
+          "obrigatoriedade",
+          "ordem_cadastro",
+          "ordem_desenho"
+        ],
+        "title": "EntradaCamadaEsperadaAlterar",
+        "type": "object"
+      },
       "EntradaConcessao": {
         "properties": {
           "cargo_id": {
@@ -464,6 +516,30 @@
           "nome"
         ],
         "title": "EntradaTipoEstudo",
+        "type": "object"
+      },
+      "EntradaTipoEstudoAlterar": {
+        "properties": {
+          "descricao": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Descricao"
+          },
+          "nome": {
+            "title": "Nome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nome"
+        ],
+        "title": "EntradaTipoEstudoAlterar",
         "type": "object"
       },
       "EntradaTrocarSenha": {
@@ -2060,7 +2136,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EntradaTipoEstudo"
+                "$ref": "#/components/schemas/EntradaTipoEstudoAlterar"
               }
             }
           },
@@ -2344,7 +2420,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EntradaCamadaEsperada"
+                "$ref": "#/components/schemas/EntradaCamadaEsperadaAlterar"
               }
             }
           },

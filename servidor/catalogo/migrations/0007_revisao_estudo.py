@@ -161,12 +161,12 @@ def carregar_revisoes(apps, schema_editor):
                     camada_esperada_id = None
                 else:
                     vinculos_usados.add(camada_esperada_id)
-            # A CHECK do item recusa vazio e só espaço; a coluna legada não tinha CHECK, então normaliza para nulo.
-            coluna_no = camada.coluna_no if camada.coluna_no is not None and camada.coluna_no.strip() else None
+            # A CHECK do item recusa só espaço; a coluna legada não tinha CHECK, então normaliza para vazio.
+            coluna_no = camada.coluna_no if camada.coluna_no is not None and camada.coluna_no.strip() else ''
             modelo_item.objects.create(
                 revisao_id=revisao.pk, camada_id=camada_id, versao_id=versao.pk, estudo_id=estudo.pk,
                 camada_esperada_id=camada_esperada_id, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
-                coluna_no=coluna_no, coluna_cultura=None, limite=False,
+                coluna_no=coluna_no, coluna_cultura='', limite=False,
             )
         modelo_versao.objects.filter(camada__estudo_id=estudo_id, revisao_de_entrada__isnull=True).update(
             revisao_de_entrada_id=revisao.pk
@@ -189,17 +189,17 @@ class Migration(migrations.Migration):
                 ('publico_id', models.UUIDField(default=uuid.uuid4, editable=False, unique=True)),
                 ('numero', models.PositiveIntegerField()),
                 ('estado', models.CharField(choices=[('em_analise', 'em_analise'), ('vigente', 'vigente'), ('substituida', 'substituida'), ('arquivada', 'arquivada')], default='em_analise', max_length=20)),
-                ('resumo_mudanca', models.TextField(blank=True, null=True)),
-                ('motivacao', models.TextField(blank=True, null=True)),
-                ('referencia_autorizacao', models.TextField(blank=True, null=True)),
+                ('resumo_mudanca', models.TextField(blank=True, db_default='', default='')),
+                ('motivacao', models.TextField(blank=True, db_default='', default='')),
+                ('referencia_autorizacao', models.TextField(blank=True, db_default='', default='')),
                 ('criada_em', models.DateTimeField(auto_now_add=True)),
                 ('decidida_em', models.DateTimeField(blank=True, null=True)),
-                ('justificativa', models.TextField(blank=True, null=True)),
+                ('justificativa', models.TextField(blank=True, db_default='', default='')),
                 ('substituida_em', models.DateTimeField(blank=True, null=True)),
                 ('edicao', models.PositiveIntegerField(default=1)),
                 ('conferida_em', models.DateTimeField(blank=True, null=True)),
                 ('edicao_conferida', models.PositiveIntegerField(blank=True, null=True)),
-                ('observacao_conferencia', models.TextField(blank=True, null=True)),
+                ('observacao_conferencia', models.TextField(blank=True, db_default='', default='')),
                 ('base', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.revisaoestudo')),
                 ('conferida_por', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to=settings.AUTH_USER_MODEL)),
                 ('criada_por', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to=settings.AUTH_USER_MODEL)),
@@ -217,8 +217,8 @@ class Migration(migrations.Migration):
             name='ItemRevisao',
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('coluna_no', models.TextField(blank=True, null=True)),
-                ('coluna_cultura', models.TextField(blank=True, null=True)),
+                ('coluna_no', models.TextField(blank=True, db_default='', default='')),
+                ('coluna_cultura', models.TextField(blank=True, db_default='', default='')),
                 ('limite', models.BooleanField(default=False)),
                 ('camada', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.camada')),
                 ('camada_esperada', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.camadaesperada')),
@@ -266,11 +266,11 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='revisaoestudo',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('estado__in', ['vigente', 'substituida']), _negated=True), models.Q(('decidida_em__isnull', False), ('decidida_por__isnull', False), ('justificativa__isnull', False), ('justificativa__regex', '[^[:space:]]'), ('resumo_mudanca__isnull', False), ('resumo_mudanca__regex', '[^[:space:]]')), _connector='OR'), name='revisao_vigente_e_substituida_decididas'),
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('estado__in', ['vigente', 'substituida']), _negated=True), models.Q(('decidida_em__isnull', False), ('decidida_por__isnull', False), ('justificativa__regex', '[^[:space:]]'), ('resumo_mudanca__regex', '[^[:space:]]')), _connector='OR'), name='revisao_vigente_e_substituida_decididas'),
         ),
         migrations.AddConstraint(
             model_name='revisaoestudo',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('estado', 'arquivada'), _negated=True), models.Q(('decidida_em__isnull', False), ('decidida_por__isnull', False), ('justificativa__isnull', False), ('justificativa__regex', '[^[:space:]]')), _connector='OR'), name='revisao_arquivada_decidida'),
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('estado', 'arquivada'), _negated=True), models.Q(('decidida_em__isnull', False), ('decidida_por__isnull', False), ('justificativa__regex', '[^[:space:]]')), _connector='OR'), name='revisao_arquivada_decidida'),
         ),
         migrations.AddConstraint(
             model_name='revisaoestudo',
@@ -278,27 +278,27 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='revisaoestudo',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('estado', 'em_analise'), _negated=True), models.Q(('decidida_em__isnull', True), ('decidida_por__isnull', True), ('justificativa__isnull', True), ('substituida_em__isnull', True)), _connector='OR'), name='revisao_em_analise_sem_decisao'),
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('estado', 'em_analise'), _negated=True), models.Q(('decidida_em__isnull', True), ('decidida_por__isnull', True), ('justificativa', ''), ('substituida_em__isnull', True)), _connector='OR'), name='revisao_em_analise_sem_decisao'),
         ),
         migrations.AddConstraint(
             model_name='revisaoestudo',
-            constraint=models.CheckConstraint(condition=models.Q(('resumo_mudanca__isnull', True), ('resumo_mudanca__regex', '[^[:space:]]'), _connector='OR'), name='revisao_resumo_mudanca_nao_vazio'),
+            constraint=models.CheckConstraint(condition=models.Q(('resumo_mudanca', ''), ('resumo_mudanca__regex', '[^[:space:]]'), _connector='OR'), name='revisao_resumo_mudanca_nao_vazio'),
         ),
         migrations.AddConstraint(
             model_name='revisaoestudo',
-            constraint=models.CheckConstraint(condition=models.Q(('motivacao__isnull', True), ('motivacao__regex', '[^[:space:]]'), _connector='OR'), name='revisao_motivacao_nao_vazio'),
+            constraint=models.CheckConstraint(condition=models.Q(('motivacao', ''), ('motivacao__regex', '[^[:space:]]'), _connector='OR'), name='revisao_motivacao_nao_vazio'),
         ),
         migrations.AddConstraint(
             model_name='revisaoestudo',
-            constraint=models.CheckConstraint(condition=models.Q(('referencia_autorizacao__isnull', True), ('referencia_autorizacao__regex', '[^[:space:]]'), _connector='OR'), name='revisao_referencia_autorizacao_nao_vazio'),
+            constraint=models.CheckConstraint(condition=models.Q(('referencia_autorizacao', ''), ('referencia_autorizacao__regex', '[^[:space:]]'), _connector='OR'), name='revisao_referencia_autorizacao_nao_vazio'),
         ),
         migrations.AddConstraint(
             model_name='revisaoestudo',
-            constraint=models.CheckConstraint(condition=models.Q(('justificativa__isnull', True), ('justificativa__regex', '[^[:space:]]'), _connector='OR'), name='revisao_justificativa_nao_vazio'),
+            constraint=models.CheckConstraint(condition=models.Q(('justificativa', ''), ('justificativa__regex', '[^[:space:]]'), _connector='OR'), name='revisao_justificativa_nao_vazio'),
         ),
         migrations.AddConstraint(
             model_name='revisaoestudo',
-            constraint=models.CheckConstraint(condition=models.Q(('observacao_conferencia__isnull', True), ('observacao_conferencia__regex', '[^[:space:]]'), _connector='OR'), name='revisao_observacao_conferencia_nao_vazio'),
+            constraint=models.CheckConstraint(condition=models.Q(('observacao_conferencia', ''), ('observacao_conferencia__regex', '[^[:space:]]'), _connector='OR'), name='revisao_observacao_conferencia_nao_vazio'),
         ),
         migrations.AddConstraint(
             model_name='revisaoestudo',
@@ -338,7 +338,7 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='itemrevisao',
-            constraint=models.UniqueConstraint(condition=models.Q(('coluna_no__isnull', False)), fields=('revisao',), name='item_uma_divisao_por_revisao'),
+            constraint=models.UniqueConstraint(condition=models.Q(('coluna_no', ''), _negated=True), fields=('revisao',), name='item_uma_divisao_por_revisao'),
         ),
         migrations.AddConstraint(
             model_name='itemrevisao',
@@ -346,15 +346,15 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='itemrevisao',
-            constraint=models.CheckConstraint(condition=models.Q(('coluna_cultura__isnull', True), ('coluna_no__isnull', False), _connector='OR'), name='item_cultura_so_com_divisao'),
+            constraint=models.CheckConstraint(condition=models.Q(('coluna_cultura', ''), models.Q(('coluna_no', ''), _negated=True), _connector='OR'), name='item_cultura_so_com_divisao'),
         ),
         migrations.AddConstraint(
             model_name='itemrevisao',
-            constraint=models.CheckConstraint(condition=models.Q(('coluna_no__isnull', True), ('coluna_no__regex', '[^[:space:]]'), _connector='OR'), name='item_coluna_no_nao_vazia'),
+            constraint=models.CheckConstraint(condition=models.Q(('coluna_no', ''), ('coluna_no__regex', '[^[:space:]]'), _connector='OR'), name='item_coluna_no_nao_vazia'),
         ),
         migrations.AddConstraint(
             model_name='itemrevisao',
-            constraint=models.CheckConstraint(condition=models.Q(('coluna_cultura__isnull', True), ('coluna_cultura__regex', '[^[:space:]]'), _connector='OR'), name='item_coluna_cultura_nao_vazia'),
+            constraint=models.CheckConstraint(condition=models.Q(('coluna_cultura', ''), ('coluna_cultura__regex', '[^[:space:]]'), _connector='OR'), name='item_coluna_cultura_nao_vazia'),
         ),
         migrations.RunPython(_chaves_compostas, _remover_chaves_compostas),
         migrations.RunPython(_rls_e_privilegios, _desfazer_rls_e_privilegios),

@@ -27,6 +27,13 @@ class EntradaTipoEstudo(Schema):
     descricao: str = ''
 
 
+class EntradaTipoEstudoAlterar(Schema):
+    # PATCH: `descricao` ausente ou nula mantém a armazenada (o serviço relê no momento da gravação). Por isso o
+    # schema de alteração não publica default "": o vazio explícito é uma substituição, não a ausência.
+    nome: str
+    descricao: str | None = None
+
+
 class SaidaTipoEstudo(Schema):
     id: int
     empresa_id: int
@@ -43,6 +50,17 @@ class EntradaCamadaEsperada(Schema):
     ordem_cadastro: int
     ordem_desenho: int
     descricao: str = ''
+
+
+class EntradaCamadaEsperadaAlterar(Schema):
+    # Mesma regra do tipo: no PATCH, ausente/nula preserva; enviada (mesmo vazia) substitui.
+    sigla: str
+    nome: str
+    geometrias: list[str]
+    obrigatoriedade: str
+    ordem_cadastro: int
+    ordem_desenho: int
+    descricao: str | None = None
 
 
 class SaidaCamadaEsperada(Schema):
@@ -124,14 +142,12 @@ def criar_tipo(request, empresa_id: int, dados: EntradaTipoEstudo):
 @roteador.patch('empresas/{empresa_id}/tipos-estudo/{tema_id}', url_name='catalogo_tipo_alterar',
                 response={200: SaidaTipoEstudo, 422: dict})
 @exige_permissao(ACAO, _empresa_visivel(ACAO))
-def alterar_tipo(request, empresa_id: int, tema_id: int, dados: EntradaTipoEstudo):
+def alterar_tipo(request, empresa_id: int, tema_id: int, dados: EntradaTipoEstudoAlterar):
     tipo = _tipo(Empresa.objects.get(pk=empresa_id), tema_id)
-    # PATCH: `descricao` omitida preserva a armazenada e é repassada como `None` (o serviço relê no momento da
-    # gravação); enviada (mesmo vazia) substitui. O default do schema não distingue; `model_fields_set` diz se o
-    # cliente mandou o campo (mesmo molde de `catalogo/api.py`).
-    descricao = dados.descricao if 'descricao' in dados.model_fields_set else None
+    # PATCH: `descricao` ausente/nula preserva a armazenada e é repassada como `None` (o serviço relê no momento da
+    # gravação); enviada (mesmo vazia) substitui. O schema de alteração não distingue; o default None já diz "manter".
     try:
-        tipo = estudos.alterar_tipo_estudo(request.user, tipo, dados.nome, descricao)
+        tipo = estudos.alterar_tipo_estudo(request.user, tipo, dados.nome, dados.descricao)
     except ValidationError as erro:
         return _recusado(list(erro.messages))
     return _saida_tipo(tipo)
@@ -195,15 +211,14 @@ def criar_camada_esperada(request, empresa_id: int, tema_id: int, dados: Entrada
                 url_name='catalogo_camada_esperada_alterar', response={200: SaidaCamadaEsperada, 422: dict})
 @exige_permissao(ACAO, _empresa_visivel(ACAO))
 def alterar_camada_esperada(request, empresa_id: int, tema_id: int, camada_esperada_id: int,
-                            dados: EntradaCamadaEsperada):
+                            dados: EntradaCamadaEsperadaAlterar):
     tipo = _tipo(Empresa.objects.get(pk=empresa_id), tema_id)
     esperada = _esperada(tipo, camada_esperada_id)
-    # Mesma regra do tipo: `descricao` omitida preserva (repassada como `None`), enviada (mesmo vazia) substitui.
-    descricao = dados.descricao if 'descricao' in dados.model_fields_set else None
+    # Mesma regra do tipo: `descricao` ausente/nula preserva; enviada (mesmo vazia) substitui.
     try:
         esperada = estudos.alterar_camada_esperada(
             request.user, esperada, dados.sigla, dados.nome, dados.geometrias, dados.obrigatoriedade,
-            dados.ordem_cadastro, dados.ordem_desenho, descricao,
+            dados.ordem_cadastro, dados.ordem_desenho, dados.descricao,
         )
     except ValidationError as erro:
         return _recusado(list(erro.messages))

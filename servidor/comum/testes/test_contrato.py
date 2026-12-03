@@ -24,3 +24,12 @@ def test_contrato_nao_expoe_o_valor_de_nenhum_segredo():
     texto = CONTRATO.read_text(encoding='utf-8')
     assert 'senha_temporaria' in texto  # o campo existe (R4); valor nenhum vive no contrato
     assert settings.SECRET_KEY not in texto
+
+
+def test_entrada_de_patch_nao_publica_default_vazio():
+    # No PATCH, `descricao` ausente mantém a armazenada: o schema de alteração não pode publicar default "" (criação pode).
+    schemas = json.loads(json.dumps(api.get_openapi_schema(), cls=NinjaJSONEncoder))['components']['schemas']
+    for nome in ('EntradaTipoEstudoAlterar', 'EntradaCamadaEsperadaAlterar'):
+        assert schemas[nome]['properties']['descricao'].get('default') != '', nome
+    for nome in ('EntradaTipoEstudo', 'EntradaCamadaEsperada'):
+        assert schemas[nome]['properties']['descricao'].get('default') == '', nome

@@ -58,14 +58,14 @@ def _reconciliar(estudo, operador):
         camada = versao.camada
         if atual is not None:
             atual.delete()
-        # Uma divisão e uma camada esperada por revisão: só marca se o lugar estiver livre.
-        ja_tem_divisao = ItemRevisao.objects.filter(revisao=revisao, coluna_no__isnull=False).exclude(camada_id=camada_id).exists()
-        # Mesma regra da carga da 0007: a coluna legada não tinha CHECK, então vazio ou só espaço vira nulo, nunca
-        # string vazia (R14, R15; `item_coluna_no_nao_vazia`).
+        # Uma divisão e uma camada esperada por revisão: só marca se o lugar estiver livre. A coluna vazia não é divisão.
+        ja_tem_divisao = ItemRevisao.objects.filter(revisao=revisao).exclude(coluna_no='').exclude(camada_id=camada_id).exists()
+        # Mesma regra da carga da 0007: a coluna legada não tinha CHECK, então vazio ou só espaço vira '' (nunca NULL),
+        # a única representação de "não informado" no item (R14, R15; `item_coluna_no_nao_vazia`).
         coluna_no = (
             camada.coluna_no
             if camada.coluna_no is not None and camada.coluna_no.strip() and not ja_tem_divisao
-            else None
+            else ''
         )
         ja_tem_esperada = (
             camada.camada_esperada_id is not None
@@ -75,7 +75,7 @@ def _reconciliar(estudo, operador):
             revisao=revisao, camada_id=camada_id, versao_id=versao.pk, estudo_id=estudo.pk,
             camada_esperada_id=None if ja_tem_esperada else camada.camada_esperada_id,
             empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
-            coluna_no=coluna_no, coluna_cultura=None, limite=False,
+            coluna_no=coluna_no, coluna_cultura='', limite=False,
         )
     VersaoCamada.objects.filter(pk__in=[versao.pk for versao in legadas]).update(
         revisao_de_entrada=revisao, estudo_id=estudo.pk
