@@ -7,6 +7,12 @@ Uso: python -m comum.compat_migracao <arquivo>...  (só `.py` dentro do diretór
 Códigos: 0 todos compatíveis; 1 alguma reprovada; 2 erro de uso, leitura, sintaxe ou caminho recusado; 3 só reprovadas marcadas com
 `# bluegreen: incompativel-por-design` (caminho antigo, R5). Precedência: 2 > 1 > 3 > 0.
 
+Exceção estreita: RemoveConstraint é reprovado, salvo troca de unicidade. Aprovado só quando (a) a mesma lista `operations`
+adiante tem AddConstraint literal de UniqueConstraint no mesmo model, e (b) a restrição removida foi definida como
+UniqueConstraint literal, com o mesmo nome e no mesmo model, em migração anterior (número menor) da mesma pasta, lida por
+AST. Qualquer dúvida fica reprovada (falha fechada). Motivo: trocar unicidade só afrouxa a escrita para a versão anterior;
+o código dela não usa ON CONFLICT nessa restrição (medido).
+
 Limite conhecido: AddConstraint é aprovado; uma constraint nova pode recusar INSERT da versão anterior. Não checado
 pelo verificador; revisão humana na PR.
 """
@@ -94,6 +100,7 @@ class _Ctx:
     criados: frozenset[str]
     constantes: dict[str, ast.expr]
     arvore: ast.Module
+    depois: tuple[ast.expr, ...] = ()  # irmãos seguintes na lista `operations` do topo (regra da troca de unicidade)
 
 
 def verificar_arquivo(caminho: str | Path) -> list[Violacao]:
@@ -136,12 +143,13 @@ def _tabelas_criadas(no: ast.expr) -> set[str]:
     return set()
 
 
-def _analisar_sequencia(elementos: list[ast.expr], ctx: _Ctx) -> list[Violacao]:
-    # Cada operação vê só as tabelas criadas antes dela na ordem do arquivo.
+def _analisar_sequencia(elementos: list[ast.expr], ctx: _Ctx, topo: bool = False) -> list[Violacao]:
+    # Cada operação vê só as tabelas criadas antes dela na ordem do arquivo. `depois` só vale na lista `operations` do topo.
     violacoes: list[Violacao] = []
     criados: set[str] = set()
-    for elemento in elementos:
-        violacoes += _analisar_elemento(elemento, replace(ctx, criados=frozenset(criados)))
+    for posicao, elemento in enumerate(elementos):
+        depois = tuple(elementos[posicao + 1:]) if topo else ()
+        violacoes += _analisar_elemento(elemento, replace(ctx, criados=frozenset(criados), depois=depois))
         criados |= _tabelas_criadas(elemento)
     return violacoes
 
@@ -212,7 +220,7 @@ def _analisar_classe(classe: ast.ClassDef, arvore: ast.Module, ctx: _Ctx) -> lis
     if len(referencias) != 1 or not isinstance(valor, (ast.List, ast.Tuple)):
         texto = 'operations ausente, montada ou alterada por código: não analisável'
         return [Violacao(ctx.arquivo, classe.lineno, '(operations)', f'(operations): {texto}')]
-    return _analisar_sequencia(list(valor.elts), ctx)
+    return _analisar_sequencia(list(valor.elts), ctx, topo=True)
 
 
 def _atribui(no: ast.stmt, nome: str) -> bool:
@@ -231,6 +239,8 @@ def _analisar_elemento(no: ast.expr, ctx: _Ctx) -> list[Violacao]:
 
 def _analisar_operacao(no: ast.Call, ctx: _Ctx) -> list[Violacao]:
     nome = _nome_chamada(no)
+    if nome == 'RemoveConstraint' and _troca_de_unicidade(no, ctx):
+        return []
     if nome in REPROVADAS:
         return [_viol(ctx, no, nome, REPROVADAS[nome])]
     if any(isinstance(a, ast.Starred) for a in no.args) or any(k.arg is None for k in no.keywords):
@@ -248,6 +258,70 @@ def _analisar_operacao(no: ast.Call, ctx: _Ctx) -> list[Violacao]:
     if nome == 'SeparateDatabaseAndState':
         return _separate(no, ctx)
     return [_viol(ctx, no, nome, 'operação não listada nas regras de compatibilidade: não analisável')]
+
+
+def _troca_de_unicidade(no: ast.Call, ctx: _Ctx) -> bool:
+    # Regra estreita (ver a docstring do módulo): o único RemoveConstraint aprovado. Qualquer dúvida devolve False.
+    modelo = _literal_str(_arg(no, 0, 'model_name'))
+    nome = _literal_str(_arg(no, 1, 'name'))
+    if modelo is None or nome is None:
+        return False
+    if not any(_adiciona_unicidade(outro, modelo) for outro in ctx.depois):
+        return False
+    return _definida_como_unicidade_antes(Path(ctx.arquivo), modelo, nome)
+
+
+def _adiciona_unicidade(no: ast.expr, modelo: str) -> bool:
+    constraint = _arg(no, 1, 'constraint') if isinstance(no, ast.Call) else None
+    return (
+        isinstance(no, ast.Call) and _nome_chamada(no) == 'AddConstraint'
+        and _literal_str(_arg(no, 0, 'model_name')) == modelo
+        and isinstance(constraint, ast.Call) and _nome_chamada(constraint) == 'UniqueConstraint'
+    )
+
+
+def _definida_como_unicidade_antes(arquivo: Path, modelo: str, nome: str) -> bool:
+    # Lê as migrações de número menor da mesma pasta por AST. Uma única definição do nome no model, e ela é UniqueConstraint.
+    numero = _numero_migracao(arquivo.name)
+    if numero is None:
+        return False
+    definicoes: list[ast.Call] = []
+    for anterior in sorted(arquivo.parent.glob('*.py')):
+        numero_anterior = _numero_migracao(anterior.name)
+        if numero_anterior is None or numero_anterior >= numero:
+            continue
+        try:
+            arvore = ast.parse(_ler(str(anterior)), filename=str(anterior))
+        except (ErroAnalise, SyntaxError, ValueError, RecursionError, MemoryError):
+            return False  # ilegível ou não analisável: falha fechada
+        for no in ast.walk(arvore):
+            if not (isinstance(no, ast.Call) and _nome_chamada(no) == 'AddConstraint'):
+                continue
+            modelo_anterior = _literal_str(_arg(no, 0, 'model_name'))
+            if modelo_anterior is None:
+                return False  # modelo não literal em AddConstraint anterior: ambíguo
+            if modelo_anterior != modelo:
+                continue
+            constraint = _arg(no, 1, 'constraint')
+            if not isinstance(constraint, ast.Call):
+                return False
+            if not any(k.arg == 'name' for k in constraint.keywords):
+                continue
+            nome_definido = _literal_str(next(k.value for k in constraint.keywords if k.arg == 'name'))
+            if nome_definido is None:
+                return False  # nome não literal: ambíguo
+            if nome_definido == nome:
+                definicoes.append(constraint)
+    return len(definicoes) == 1 and _nome_chamada(definicoes[0]) == 'UniqueConstraint'
+
+
+def _numero_migracao(nome: str) -> int | None:
+    casamento = re.match(r'(\d{4})_', nome)
+    return int(casamento.group(1)) if casamento else None
+
+
+def _literal_str(no: ast.expr | None) -> str | None:
+    return no.value if isinstance(no, ast.Constant) and isinstance(no.value, str) else None
 
 
 def _extensao_sem_volta(no: ast.Call, ctx: _Ctx) -> list[Violacao]:

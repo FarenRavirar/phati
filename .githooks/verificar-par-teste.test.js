@@ -170,7 +170,7 @@ test('o pre-commit propaga a falha de cada verificador (vazamento e par)', () =>
   const { git, escrever, executar, limpar, repositorio } = criarRepositorio();
   try {
     git('init', '-q');
-    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js']) {
+    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js']) {
       fs.mkdirSync(path.join(repositorio, '.githooks'), { recursive: true });
       fs.copyFileSync(path.join(__dirname, arquivo), path.join(repositorio, '.githooks', arquivo));
     }

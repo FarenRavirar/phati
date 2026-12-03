@@ -117,6 +117,8 @@ class Migration(migrations.Migration):
                 ('obrigatoriedade', models.CharField(choices=[('obrigatoria', 'obrigatoria'), ('opcional', 'opcional'), ('quando_aplicavel', 'quando_aplicavel')], max_length=20)),
                 ('ordem_cadastro', models.PositiveIntegerField()),
                 ('ordem_desenho', models.PositiveIntegerField()),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('tema', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='camadas_esperadas', to='catalogo.tema')),
             ],
             options={
                 'db_table': 'catalogo_camada_esperada',
@@ -160,7 +162,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='tema',
             name='descricao',
-            field=models.TextField(blank=True, default=''),
+            field=models.TextField(blank=True, default='', db_default=''),
         ),
         migrations.AddConstraint(
             model_name='estudo',
@@ -184,16 +186,6 @@ class Migration(migrations.Migration):
             model_name='camadaesperada',
             name='arquivada_por',
             field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to=settings.AUTH_USER_MODEL),
-        ),
-        migrations.AddField(
-            model_name='camadaesperada',
-            name='empresa',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa'),
-        ),
-        migrations.AddField(
-            model_name='camadaesperada',
-            name='tema',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='camadas_esperadas', to='catalogo.tema'),
         ),
         migrations.AddField(
             model_name='camada',

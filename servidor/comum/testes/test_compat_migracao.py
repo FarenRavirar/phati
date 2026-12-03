@@ -25,6 +25,7 @@ def _fonte(*elementos, antes=''):
 
 def _arquivo(tmp_path, conteudo, nome='0005_teste.py'):
     caminho = tmp_path / nome
+    caminho.parent.mkdir(parents=True, exist_ok=True)
     caminho.write_text(conteudo, encoding='utf-8')
     return caminho
 
@@ -666,3 +667,174 @@ def test_extensao_unaccent_sem_volta_fora_da_regra_e_reprovada(tmp_path, antes):
     violacoes = _verificar(tmp_path, 'ExtensaoUnaccentSemVolta()', antes=CABECALHO_UNACCENT + '\n' + antes)
     assert len(violacoes) == 1
     assert violacoes[0].operacao == 'ExtensaoUnaccentSemVolta'
+
+
+# --- Troca de unicidade (RemoveConstraint aprovado só com o par anterior/posterior literal) --------------------
+
+_UNICA_ANTERIOR = "migrations.AddConstraint(model_name='tema', constraint=models.UniqueConstraint(fields=('empresa', 'nome'), name='tema_nome_unico'))"
+_REMOCAO = "migrations.RemoveConstraint(model_name='tema', name='tema_nome_unico')"
+_UNICA_NOVA = "migrations.AddConstraint(model_name='tema', constraint=models.UniqueConstraint(fields=('empresa', 'nome'), name='tema_nome_ativo_unico'))"
+
+
+def _troca(tmp_path, *, antes=(), depois=(), anterior: str | None = _UNICA_ANTERIOR, arquivo_anterior='0001_base.py', atual='0003_troca.py'):
+    if anterior is not None:
+        _arquivo(tmp_path, _fonte(anterior), arquivo_anterior)
+    return verificar_arquivo(_arquivo(tmp_path, _fonte(*antes, _REMOCAO, *depois), atual))
+
+
+def test_troca_de_unicidade_com_par_literal_e_aprovada(tmp_path):
+    assert _troca(tmp_path, depois=[_UNICA_NOVA]) == []
+
+
+def test_troca_sem_addconstraint_depois_e_reprovada(tmp_path):
+    (violacao,) = _troca(tmp_path)
+    assert violacao.operacao == 'RemoveConstraint'
+
+
+def test_troca_com_addconstraint_so_antes_da_remocao_e_reprovada(tmp_path):
+    (violacao,) = _troca(tmp_path, antes=[_UNICA_NOVA])
+    assert violacao.operacao == 'RemoveConstraint'
+
+
+def test_troca_com_checkconstraint_depois_e_reprovada(tmp_path):
+    check = "migrations.AddConstraint(model_name='tema', constraint=models.CheckConstraint(condition=models.Q(nome__gte=1), name='x'))"
+    (violacao,) = _troca(tmp_path, depois=[check])
+    assert violacao.operacao == 'RemoveConstraint'
+
+
+def test_troca_com_addconstraint_de_outro_modelo_e_reprovada(tmp_path):
+    outro = _UNICA_NOVA.replace("model_name='tema'", "model_name='camada'")
+    (violacao,) = _troca(tmp_path, depois=[outro])
+    assert violacao.operacao == 'RemoveConstraint'
+
+
+def test_troca_com_restricao_removida_que_era_check_e_reprovada(tmp_path):
+    anterior = "migrations.AddConstraint(model_name='tema', constraint=models.CheckConstraint(condition=models.Q(nome__gte=1), name='tema_nome_unico'))"
+    (violacao,) = _troca(tmp_path, depois=[_UNICA_NOVA], anterior=anterior)
+    assert violacao.operacao == 'RemoveConstraint'
+
+
+def test_troca_com_restricao_nao_achada_na_pasta_e_reprovada(tmp_path):
+    (violacao,) = _troca(tmp_path, depois=[_UNICA_NOVA], anterior=None)
+    assert violacao.operacao == 'RemoveConstraint'
+
+
+def test_troca_com_definicao_ambigua_na_pasta_e_reprovada(tmp_path):
+    _arquivo(tmp_path, _fonte(_UNICA_ANTERIOR, _UNICA_ANTERIOR), '0001_base.py')
+    (violacao,) = verificar_arquivo(_arquivo(tmp_path, _fonte(_REMOCAO, _UNICA_NOVA), '0003_troca.py'))
+    assert violacao.operacao == 'RemoveConstraint'
+
+
+def test_troca_com_modelo_nao_literal_na_migracao_anterior_e_reprovada(tmp_path):
+    anterior = "migrations.AddConstraint(model_name=MODELO, constraint=models.UniqueConstraint(fields=('empresa',), name='tema_nome_unico'))"
+    _arquivo(tmp_path, _fonte(anterior, antes='MODELO = "tema"'), '0001_base.py')
+    (violacao,) = verificar_arquivo(_arquivo(tmp_path, _fonte(_REMOCAO, _UNICA_NOVA), '0003_troca.py'))
+    assert violacao.operacao == 'RemoveConstraint'
+
+
+def test_troca_com_migracao_anterior_ilegivel_e_reprovada(tmp_path):
+    (tmp_path / '0001_base.py').write_bytes(b'\xff\xfe\x00 invalido')
+    (violacao,) = verificar_arquivo(_arquivo(tmp_path, _fonte(_REMOCAO, _UNICA_NOVA), '0003_troca.py'))
+    assert violacao.operacao == 'RemoveConstraint'
+
+
+def test_troca_com_migracao_anterior_com_sintaxe_quebrada_e_reprovada(tmp_path):
+    (tmp_path / '0001_base.py').write_text('def (', encoding='utf-8')
+    (violacao,) = verificar_arquivo(_arquivo(tmp_path, _fonte(_REMOCAO, _UNICA_NOVA), '0003_troca.py'))
+    assert violacao.operacao == 'RemoveConstraint'
+
+
+def test_troca_com_migracao_posterior_como_definicao_nao_conta(tmp_path):
+    # A definição tem de vir de número menor: a mesma restrição definida em 0009 não autoriza a 0003.
+    _arquivo(tmp_path, _fonte(_UNICA_ANTERIOR), '0009_depois.py')
+    (violacao,) = verificar_arquivo(_arquivo(tmp_path, _fonte(_REMOCAO, _UNICA_NOVA), '0003_troca.py'))
+    assert violacao.operacao == 'RemoveConstraint'
+
+
+def test_troca_em_arquivo_sem_numero_de_migracao_e_reprovada(tmp_path):
+    _arquivo(tmp_path, _fonte(_UNICA_ANTERIOR), '0001_base.py')
+    (violacao,) = verificar_arquivo(_arquivo(tmp_path, _fonte(_REMOCAO, _UNICA_NOVA), 'troca.py'))
+    assert violacao.operacao == 'RemoveConstraint'
+
+
+def test_remove_constraint_isolado_continua_reprovado_com_definicao_unica(tmp_path):
+    # Mesmo com a definição anterior literal, sem o par depois a remoção segue reprovada.
+    (violacao,) = _troca(tmp_path)
+    assert violacao.motivo.startswith('RemoveConstraint: ')
+
+
+# --- Barreira: toda migração do repositório é compatível com a versão no ar (spec 009 R4 e R5) ------------------
+
+# Lista congelada de migrações JÁ IMPLANTADAS (existem no commit 35b9ef6, na homologação) que reprovam hoje. Medido com
+# `git ls-tree` e o verificador: só esta. Nenhuma migração posterior a 35b9ef6 entra aqui; cada item sai quando a migração
+# ganha forma aditiva.
+EXCECOES_IMPLANTADAS = frozenset({'permissao/migrations/0006_cargo_versao.py'})
+
+
+def _problemas_de_compatibilidade(raiz: Path, excecoes: frozenset[str]) -> list[str]:
+    problemas = []
+    for arquivo in sorted(raiz.glob('*/migrations/[0-9]*.py')):
+        nome = arquivo.relative_to(raiz).as_posix()
+        try:
+            resultado = analisar_arquivo(arquivo)
+        except ErroAnalise as erro:
+            problemas.append(f'{nome}: não analisável ({erro})')
+            continue
+        reprovada = bool(resultado.violacoes) and not resultado.marcado
+        if reprovada and nome not in excecoes:
+            problemas.append(
+                f'{nome}: reprovada pelo verificador. Torne a migração aditiva: coluna nula ou com db_default, sem remover, '
+                f'renomear nem estreitar na mesma entrega (a remoção física vai para entrega posterior). Se não der para tornar '
+                f'aditiva, marque com `{MARCADOR}` e peça aprovação do mantenedor.'
+            )
+        if nome in excecoes and not reprovada:
+            problemas.append(f'{nome}: está na lista de exceções, mas não reprova mais. Tire o item da lista.')
+    for nome in sorted(excecoes):
+        if not (raiz / nome).is_file():
+            problemas.append(f'{nome}: citada na lista de exceções, mas o arquivo não existe. Tire o item da lista.')
+    return problemas
+
+
+def test_migracoes_do_repositorio_sao_compativeis_com_a_versao_no_ar():
+    assert list(SERVIDOR.glob('*/migrations/[0-9]*.py')), 'nenhuma migração encontrada: o teste não está olhando o lugar certo'
+    problemas = _problemas_de_compatibilidade(SERVIDOR, EXCECOES_IMPLANTADAS)
+    assert not problemas, '\n'.join(problemas)
+
+
+def test_barreira_passa_sem_problemas_quando_a_migracao_e_aditiva(tmp_path):
+    _arquivo(tmp_path / 'app' / 'migrations', _fonte("migrations.AddField(model_name='a', name='b', field=models.TextField(null=True))"), '0001_a.py')
+    assert _problemas_de_compatibilidade(tmp_path, frozenset()) == []
+
+
+def test_barreira_reprova_migracao_nao_aditiva_fora_da_lista(tmp_path):
+    _arquivo(tmp_path / 'app' / 'migrations', _fonte("migrations.RemoveField(model_name='a', name='b')"), '0001_a.py')
+    (problema,) = _problemas_de_compatibilidade(tmp_path, frozenset())
+    assert problema.startswith('app/migrations/0001_a.py: reprovada pelo verificador')
+
+
+def test_barreira_aceita_reprovada_que_esta_na_lista_de_implantadas(tmp_path):
+    _arquivo(tmp_path / 'app' / 'migrations', _fonte("migrations.RemoveField(model_name='a', name='b')"), '0001_a.py')
+    assert _problemas_de_compatibilidade(tmp_path, frozenset({'app/migrations/0001_a.py'})) == []
+
+
+def test_barreira_reprova_excecao_que_ja_passa(tmp_path):
+    _arquivo(tmp_path / 'app' / 'migrations', _fonte("migrations.AddField(model_name='a', name='b', field=models.TextField(null=True))"), '0001_a.py')
+    (problema,) = _problemas_de_compatibilidade(tmp_path, frozenset({'app/migrations/0001_a.py'}))
+    assert 'não reprova mais' in problema
+
+
+def test_barreira_reprova_excecao_citada_que_nao_existe(tmp_path):
+    (problema,) = _problemas_de_compatibilidade(tmp_path, frozenset({'app/migrations/0009_sumiu.py'}))
+    assert 'o arquivo não existe' in problema
+
+
+def test_barreira_aceita_migracao_marcada_com_rc_3_sem_entrar_na_lista(tmp_path):
+    conteudo = _fonte("migrations.RemoveField(model_name='a', name='b')").replace('class Migration', f'{MARCADOR}\nclass Migration')
+    _arquivo(tmp_path / 'app' / 'migrations', conteudo, '0001_a.py')
+    assert _problemas_de_compatibilidade(tmp_path, frozenset()) == []
+
+
+def test_barreira_reprova_migracao_nao_analisavel(tmp_path):
+    _arquivo(tmp_path / 'app' / 'migrations', 'def (', '0001_a.py')
+    (problema,) = _problemas_de_compatibilidade(tmp_path, frozenset())
+    assert 'não analisável' in problema

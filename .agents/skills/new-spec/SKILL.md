@@ -24,6 +24,7 @@ Use em trabalho SDD Completo: `packages/*`, infra, tunnel/DNS, `accounts.`, SSO,
 * **Correção de review de bot é documentada em comentário NO PRÓPRIO CÓDIGO, referenciando a origem** — não em sessão, não em arquivo de review. Ver §Review de bot abaixo.
 * Nunca responder, comentar, resolver thread ou reagir no PR (`AGENTS.md`: o agente não escreve na conversa do PR; isso é do mantenedor).
 * **Levantar decisões de arquitetura/produto ANTES de escrever os três arquivos.** Se a spec tem ponto que muda o raio da implementação (rota, pacote compartilhado, fórmula/cálculo, escopo de sort/filtro), perguntar via `AskUserQuestion` (lotes de até 4) **na hora**, antes de redigir. **Spec só está pronta quando zero decisão de produto/arquitetura ficou em aberto** — "decisão pendente" dentro do arquivo final é sinal de spec incompleta, não de spec entregável. Exceção: achado técnico que só aparece **durante** a investigação pode gerar pergunta nova a qualquer momento — mas sai do "pendente" assim que respondida.
+* **Migração é aditiva** (spec 009 R4): coluna nula ou com `db_default`; nada de remover, renomear ou estreitar na mesma entrega; a remoção física vai para entrega posterior, depois que nenhuma pilha usar. O verificador `python3 -m comum.compat_migracao` (rodado em `servidor/`) tem de sair com rc 0 antes de fechar a tarefa; exceção só com o marcador `# bluegreen: incompativel-por-design` e aprovação do mantenedor.
 * Débito acionável que sair desta spec vai pra `specs/backlog.md`.
 * **Débito ou achado que toca frontend/backend do escopo da spec é resolvido NA PRÓPRIA SPEC**, não empurrado pra backlog "pra depois". O agente não decide adiar; na dúvida, pergunta ao mantenedor (regra do mantenedor, 2026-07-25). Backlog é pra o que o mantenedor mandou sair, ou pro que é genuinamente de outra frente.
 * Atualize sessão em `sessoes/`.
@@ -236,6 +237,12 @@ silêncio"). É o que o gate de fase relê.>
 
 ## Impacto em consumidores
 
+## Compatibilidade da migração com a versão no ar
+
+<Operações de esquema da entrega, uma por linha; como a versão anterior segue lendo e gravando; o que sai em entrega
+posterior (remoção física, quando nenhuma pilha usar); resultado do verificador (`comando` e rc). Ou escrever
+"sem migração".>
+
 ## Rollback
 
 <Marcar explicitamente o que NÃO é reversível automaticamente e a mitigação.>
@@ -271,6 +278,9 @@ quem implementa tende a ficar preso na checklist.
 - **Nunca** fechar fase com requisito não atendido nem "atendido em parte".
 - Débito descoberto que toca o frontend/backend do escopo **é resolvido nesta
   spec**; o agente não decide adiar — na dúvida, pergunta.
+- Fase com migração: o gate confere o verificador (`python3 -m comum.compat_migracao`
+  em `servidor/`, rc 0, ou marcador com aprovação) e a seção "Compatibilidade da
+  migração com a versão no ar" do `plan.md`.
 
 ## Pendências técnicas nomeadas (não bloqueiam começar, bloqueiam fechar)
 
