@@ -166,6 +166,23 @@ test('de ponta a ponta: par adicionado só com git add -N não conta', () => {
   }
 });
 
+test('de ponta a ponta: teste renomeado só com git add -N não conta (sem --no-renames o rename vira R e escapa)', () => {
+  const { git, escrever, executarHook, limpar, repositorio } = criarRepositorio();
+  try {
+    git('init', '-q');
+    escrever('servidor/x/testes/test_antigo.py');
+    git('add', '.');
+    git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base', '--no-verify');
+    escrever('servidor/x/y.py');
+    git('add', 'servidor/x/y.py');
+    fs.renameSync(path.join(repositorio, 'servidor/x/testes/test_antigo.py'), path.join(repositorio, 'servidor/x/testes/test_y.py'));
+    git('add', '-N', 'servidor/x/testes/test_y.py');
+    assert.equal(executarHook(), 1, 'teste renomeado só com git add -N não entra no commit');
+  } finally {
+    limpar();
+  }
+});
+
 test('o pre-commit propaga a falha de cada verificador (vazamento e par)', () => {
   const { git, escrever, executar, limpar, repositorio } = criarRepositorio();
   try {

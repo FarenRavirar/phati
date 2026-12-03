@@ -44,6 +44,10 @@ function rodar(repo) {
   return spawnSync(process.execPath, [SCRIPT], { cwd: repo, encoding: 'utf8' });
 }
 
+function commitar(repo, mensagem) {
+  execFileSync('git', ['-c', 'user.name=teste', '-c', 'user.email=teste@example.invalid', 'commit', '-q', '-m', mensagem], { cwd: repo });
+}
+
 function comDiretorio(repo, funcao) {
   const anterior = process.cwd();
   process.chdir(repo);
@@ -122,30 +126,37 @@ test('migração marcada com rc 3 passa com aviso de parada do site', () => {
   assert.match(resultado.stderr, /AVISO: migração marcada/);
 });
 
-test('troca de unicidade só passa com a migração anterior do índice como contexto', () => {
-  const anterior = fonte("migrations.AddConstraint(model_name='tema', constraint=models.UniqueConstraint(fields=('empresa', 'nome'), name='tema_nome_unico'))");
-  const troca = fonte(
-    "migrations.RemoveConstraint(model_name='tema', name='tema_nome_unico')",
-    "migrations.AddConstraint(model_name='tema', constraint=models.UniqueConstraint(fields=('empresa', 'nome'), name='tema_nome_ativo_unico'))",
-  );
+const REMOCAO_TEMA = "migrations.RemoveConstraint(model_name='tema', name='tema_nome_unico_na_empresa')";
+
+test('remoção revisada da 0003 passa no pré-commit, só no caminho exato', () => {
   const repo = criarRepositorio();
-  gravar(repo, 'servidor/app/migrations/0001_a.py', anterior);
-  adicionar(repo, ['servidor/app/migrations/0001_a.py']);
-  execFileSync('git', ['-c', 'user.name=teste', '-c', 'user.email=teste@example.invalid', 'commit', '-q', '-m', 'base'], { cwd: repo });
-  gravar(repo, 'servidor/app/migrations/0002_troca.py', troca);
-  adicionar(repo, ['servidor/app/migrations/0002_troca.py']);
+  gravar(repo, 'servidor/catalogo/migrations/0003_tipo_estudo_camada_esperada.py', fonte(REMOCAO_TEMA));
+  adicionar(repo, ['servidor/catalogo/migrations/0003_tipo_estudo_camada_esperada.py']);
   assert.equal(rodar(repo).status, 0);
 });
 
-test('sem a migração anterior no índice, a mesma troca de unicidade bloqueia (falha fechada)', () => {
-  const troca = fonte(
-    "migrations.RemoveConstraint(model_name='tema', name='tema_nome_unico')",
-    "migrations.AddConstraint(model_name='tema', constraint=models.UniqueConstraint(fields=('empresa', 'nome'), name='tema_nome_ativo_unico'))",
-  );
+test('a mesma remoção fora do caminho revisado bloqueia o commit', () => {
   const repo = criarRepositorio();
-  gravar(repo, 'servidor/app/migrations/0002_troca.py', troca);
-  adicionar(repo, ['servidor/app/migrations/0002_troca.py']);
-  assert.equal(rodar(repo).status, 1);
+  gravar(repo, 'servidor/outro/migrations/0003_tipo_estudo_camada_esperada.py', fonte(REMOCAO_TEMA));
+  adicionar(repo, ['servidor/outro/migrations/0003_tipo_estudo_camada_esperada.py']);
+  const resultado = rodar(repo);
+  assert.equal(resultado.status, 1);
+  assert.match(resultado.stderr, /RemoveConstraint: remove restrição/);
+});
+
+test('migração renomeada e alterada no índice é bloqueada, citando o arquivo de destino', () => {
+  // Migração grande para o git detectar o rename (similaridade acima de 50%); a remoção entra só depois do rename.
+  const preambulo = Array.from({ length: 80 }, (_, i) => `# linha de contexto ${i}, sem alteração\n`).join('');
+  const repo = criarRepositorio();
+  gravar(repo, 'servidor/app/migrations/0001_a.py', preambulo + fonte(ADITIVA));
+  adicionar(repo, ['servidor/app/migrations/0001_a.py']);
+  commitar(repo, 'base');
+  execFileSync('git', ['mv', 'servidor/app/migrations/0001_a.py', 'servidor/app/migrations/0002_b.py'], { cwd: repo });
+  gravar(repo, 'servidor/app/migrations/0002_b.py', preambulo + fonte(ADITIVA, REMOCAO));
+  adicionar(repo, ['servidor/app/migrations/0002_b.py']);
+  const resultado = rodar(repo);
+  assert.equal(resultado.status, 1, resultado.stderr);
+  assert.match(resultado.stderr, /servidor\/app\/migrations\/0002_b\.py:\d+ RemoveField: remove coluna/);
 });
 
 test('migração staged com python ausente bloqueia pelo principal (falha fechada)', () => {

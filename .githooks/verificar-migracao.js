@@ -3,10 +3,11 @@
 // Barreira de pré-commit das migrações (spec 009 R4 e R5; AGENTS.md §Código).
 //
 // Pega as migrações adicionadas ou modificadas no índice e roda `python3 -m comum.compat_migracao` sobre o conteúdo do
-// índice (o blob), não sobre o disco. O verificador lê as migrações anteriores da pasta (a troca de unicidade depende
-// delas), então o hook copia para um diretório temporário todas as migrações `.py` das pastas envolvidas, como estão no
-// índice. rc 1 e 2 bloqueiam; rc 3 passa com aviso (marcador de caminho antigo: exige parada do site e aprovação do
-// mantenedor). python3 ausente bloqueia (falha fechada). Sem migração no commit, sai 0 sem chamar o python.
+// índice (o blob), não sobre o disco. Copia para um diretório temporário só essas migrações, como estão no índice e com o
+// mesmo caminho relativo: o verificador não lê as migrações vizinhas. `--no-renames` faz a migração renomeada aparecer como
+// adição (AM), senão um rename alterado sairia como R e escaparia da checagem. rc 1 e 2 bloqueiam; rc 3 passa com aviso
+// (marcador de caminho antigo: exige parada do site e aprovação do mantenedor). python3 ausente bloqueia (falha fechada).
+// Sem migração no commit, sai 0 sem chamar o python.
 
 const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -43,18 +44,11 @@ function listar(cwd, argumentos) {
   return git(argumentos, cwd, 'utf8').split('\0').filter(Boolean);
 }
 
-// Copia para um diretório temporário as migrações do índice das pastas envolvidas e roda o verificador sobre `alvos`.
+// Copia para um diretório temporário só as migrações `alvos`, como estão no índice, e roda o verificador sobre elas.
 function verificarNoIndice(raiz, alvos, python) {
-  const pastas = [...new Set(alvos.map((caminho) => path.posix.dirname(caminho)))];
-  const contexto = new Set();
-  for (const pasta of pastas) {
-    for (const arquivo of listar(raiz, ['ls-files', '-z', '--', pasta])) {
-      if (arquivo.endsWith('.py')) contexto.add(arquivo);
-    }
-  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-migracoes-'));
   try {
-    for (const arquivo of contexto) {
+    for (const arquivo of alvos) {
       const destino = path.join(dir, arquivo);
       fs.mkdirSync(path.dirname(destino), { recursive: true });
       fs.writeFileSync(destino, git(['show', `:${arquivo}`], raiz, 'buffer'));
@@ -76,7 +70,7 @@ function verificarNoIndice(raiz, alvos, python) {
 
 function principal(python = 'python3') {
   const raiz = git(['rev-parse', '--show-toplevel'], process.cwd(), 'utf8').trim();
-  const migracoes = listar(raiz, ['diff', '--cached', '--name-only', '--diff-filter=AM', '-z']).filter(ehMigracao);
+  const migracoes = listar(raiz, ['diff', '--cached', '--name-only', '--no-renames', '--diff-filter=AM', '-z']).filter(ehMigracao);
   if (migracoes.length === 0) return 0;
   const decisao = verificarNoIndice(raiz, migracoes, python);
   if (!decisao.bloqueia) {

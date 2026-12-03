@@ -1,5 +1,6 @@
 """Compatibilidade expand-only das migrações (spec 009, R4, R5 e A4). Sem banco: o verificador só lê texto."""
 
+import ast
 import os
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import pytest
 
 from comum.compat_migracao import (
     MARCADOR,
+    REMOCOES_REVISADAS,
     TAMANHO_MAXIMO,
     ErroAnalise,
     analisar_arquivo,
@@ -669,98 +671,84 @@ def test_extensao_unaccent_sem_volta_fora_da_regra_e_reprovada(tmp_path, antes):
     assert violacoes[0].operacao == 'ExtensaoUnaccentSemVolta'
 
 
-# --- Troca de unicidade (RemoveConstraint aprovado só com o par anterior/posterior literal) --------------------
+# --- Remoção revisada: RemoveConstraint aprovado só pelo par exato de REMOCOES_REVISADAS -----------------------------
 
-_UNICA_ANTERIOR = "migrations.AddConstraint(model_name='tema', constraint=models.UniqueConstraint(fields=('empresa', 'nome'), name='tema_nome_unico'))"
-_REMOCAO = "migrations.RemoveConstraint(model_name='tema', name='tema_nome_unico')"
-_UNICA_NOVA = "migrations.AddConstraint(model_name='tema', constraint=models.UniqueConstraint(fields=('empresa', 'nome'), name='tema_nome_ativo_unico'))"
-
-
-def _troca(tmp_path, *, antes=(), depois=(), anterior: str | None = _UNICA_ANTERIOR, arquivo_anterior='0001_base.py', atual='0003_troca.py'):
-    if anterior is not None:
-        _arquivo(tmp_path, _fonte(anterior), arquivo_anterior)
-    return verificar_arquivo(_arquivo(tmp_path, _fonte(*antes, _REMOCAO, *depois), atual))
+_ARQUIVO_0003 = '0003_tipo_estudo_camada_esperada.py'
+_REMOCAO_TEMA = "migrations.RemoveConstraint(model_name='tema', name='tema_nome_unico_na_empresa')"
 
 
-def test_troca_de_unicidade_com_par_literal_e_aprovada(tmp_path):
-    assert _troca(tmp_path, depois=[_UNICA_NOVA]) == []
+def _em_migracao(tmp_path, *elementos, app='catalogo', nome=_ARQUIVO_0003):
+    return verificar_arquivo(_arquivo(tmp_path / app / 'migrations', _fonte(*elementos), nome))
 
 
-def test_troca_sem_addconstraint_depois_e_reprovada(tmp_path):
-    (violacao,) = _troca(tmp_path)
+def _remocoes_de(caminho):
+    arvore = ast.parse(caminho.read_text(encoding='utf-8'))
+    achados = set()
+    for no in ast.walk(arvore):
+        if isinstance(no, ast.Call) and isinstance(no.func, ast.Attribute) and no.func.attr == 'RemoveConstraint':
+            literais = {k.arg: k.value.value for k in no.keywords if isinstance(k.value, ast.Constant)}
+            achados.add((literais.get('model_name'), literais.get('name')))
+    return achados
+
+
+def test_remocao_revisada_da_0003_real_e_aprovada():
+    assert verificar_arquivo(SERVIDOR / 'catalogo' / 'migrations' / _ARQUIVO_0003) == []
+
+
+def test_remocao_revisada_com_argumentos_posicionais_e_aprovada(tmp_path):
+    assert _em_migracao(tmp_path, "migrations.RemoveConstraint('tema', 'tema_nome_unico_na_empresa')") == []
+
+
+@pytest.mark.parametrize('elemento', [
+    "migrations.RemoveConstraint(model_name='tema', name='outro_nome')",
+    "migrations.RemoveConstraint(model_name='camada', name='tema_nome_unico_na_empresa')",
+    "migrations.RemoveConstraint('tema', 'tema_nome_unico_na_empresa', model_name='tema')",
+])
+def test_remocao_com_outro_nome_modelo_ou_argumentos_e_reprovada(tmp_path, elemento):
+    (violacao,) = _em_migracao(tmp_path, elemento)
     assert violacao.operacao == 'RemoveConstraint'
 
 
-def test_troca_com_addconstraint_so_antes_da_remocao_e_reprovada(tmp_path):
-    (violacao,) = _troca(tmp_path, antes=[_UNICA_NOVA])
+def test_mesma_remocao_em_outro_arquivo_do_mesmo_app_e_reprovada(tmp_path):
+    (violacao,) = _em_migracao(tmp_path, _REMOCAO_TEMA, nome='0006_outra.py')
     assert violacao.operacao == 'RemoveConstraint'
 
 
-def test_troca_com_checkconstraint_depois_e_reprovada(tmp_path):
-    check = "migrations.AddConstraint(model_name='tema', constraint=models.CheckConstraint(condition=models.Q(nome__gte=1), name='x'))"
-    (violacao,) = _troca(tmp_path, depois=[check])
+def test_mesma_remocao_em_outro_app_e_reprovada(tmp_path):
+    (violacao,) = _em_migracao(tmp_path, _REMOCAO_TEMA, app='territorio')
     assert violacao.operacao == 'RemoveConstraint'
 
 
-def test_troca_com_addconstraint_de_outro_modelo_e_reprovada(tmp_path):
-    outro = _UNICA_NOVA.replace("model_name='tema'", "model_name='camada'")
-    (violacao,) = _troca(tmp_path, depois=[outro])
+def test_remocao_com_nome_nao_literal_e_reprovada(tmp_path):
+    antes = "NOME = 'tema_nome_unico_na_empresa'"
+    conteudo = _fonte("migrations.RemoveConstraint(model_name='tema', name=NOME)", antes=antes)
+    (violacao,) = verificar_arquivo(_arquivo(tmp_path / 'catalogo' / 'migrations', conteudo, _ARQUIVO_0003))
     assert violacao.operacao == 'RemoveConstraint'
 
 
-def test_troca_com_restricao_removida_que_era_check_e_reprovada(tmp_path):
-    anterior = "migrations.AddConstraint(model_name='tema', constraint=models.CheckConstraint(condition=models.Q(nome__gte=1), name='tema_nome_unico'))"
-    (violacao,) = _troca(tmp_path, depois=[_UNICA_NOVA], anterior=anterior)
+def test_caso_do_revisor_troca_por_unicidade_em_id_e_reprovado(tmp_path):
+    remocao = "migrations.RemoveConstraint(model_name='versaocamada', name='versao_camada_numero_unico')"
+    nova = "migrations.AddConstraint(model_name='versaocamada', constraint=models.UniqueConstraint(fields=('id',), name='versao_camada_chave_id'))"
+    (violacao,) = _em_migracao(tmp_path, remocao, nova, nome='0007_troca.py')
     assert violacao.operacao == 'RemoveConstraint'
 
 
-def test_troca_com_restricao_nao_achada_na_pasta_e_reprovada(tmp_path):
-    (violacao,) = _troca(tmp_path, depois=[_UNICA_NOVA], anterior=None)
-    assert violacao.operacao == 'RemoveConstraint'
+def test_remocao_extra_de_campo_dentro_do_arquivo_da_0003_e_reprovada(tmp_path):
+    extra = "migrations.RemoveField(model_name='tema', name='nome')"
+    assert [v.operacao for v in _em_migracao(tmp_path, _REMOCAO_TEMA, extra)] == ['RemoveField']
 
 
-def test_troca_com_definicao_ambigua_na_pasta_e_reprovada(tmp_path):
-    _arquivo(tmp_path, _fonte(_UNICA_ANTERIOR, _UNICA_ANTERIOR), '0001_base.py')
-    (violacao,) = verificar_arquivo(_arquivo(tmp_path, _fonte(_REMOCAO, _UNICA_NOVA), '0003_troca.py'))
-    assert violacao.operacao == 'RemoveConstraint'
+def test_remocao_extra_de_restricao_dentro_do_arquivo_da_0003_e_reprovada(tmp_path):
+    extra = "migrations.RemoveConstraint(model_name='tema', name='tema_chave_composta')"
+    assert [v.operacao for v in _em_migracao(tmp_path, _REMOCAO_TEMA, extra)] == ['RemoveConstraint']
 
 
-def test_troca_com_modelo_nao_literal_na_migracao_anterior_e_reprovada(tmp_path):
-    anterior = "migrations.AddConstraint(model_name=MODELO, constraint=models.UniqueConstraint(fields=('empresa',), name='tema_nome_unico'))"
-    _arquivo(tmp_path, _fonte(anterior, antes='MODELO = "tema"'), '0001_base.py')
-    (violacao,) = verificar_arquivo(_arquivo(tmp_path, _fonte(_REMOCAO, _UNICA_NOVA), '0003_troca.py'))
-    assert violacao.operacao == 'RemoveConstraint'
-
-
-def test_troca_com_migracao_anterior_ilegivel_e_reprovada(tmp_path):
-    (tmp_path / '0001_base.py').write_bytes(b'\xff\xfe\x00 invalido')
-    (violacao,) = verificar_arquivo(_arquivo(tmp_path, _fonte(_REMOCAO, _UNICA_NOVA), '0003_troca.py'))
-    assert violacao.operacao == 'RemoveConstraint'
-
-
-def test_troca_com_migracao_anterior_com_sintaxe_quebrada_e_reprovada(tmp_path):
-    (tmp_path / '0001_base.py').write_text('def (', encoding='utf-8')
-    (violacao,) = verificar_arquivo(_arquivo(tmp_path, _fonte(_REMOCAO, _UNICA_NOVA), '0003_troca.py'))
-    assert violacao.operacao == 'RemoveConstraint'
-
-
-def test_troca_com_migracao_posterior_como_definicao_nao_conta(tmp_path):
-    # A definição tem de vir de número menor: a mesma restrição definida em 0009 não autoriza a 0003.
-    _arquivo(tmp_path, _fonte(_UNICA_ANTERIOR), '0009_depois.py')
-    (violacao,) = verificar_arquivo(_arquivo(tmp_path, _fonte(_REMOCAO, _UNICA_NOVA), '0003_troca.py'))
-    assert violacao.operacao == 'RemoveConstraint'
-
-
-def test_troca_em_arquivo_sem_numero_de_migracao_e_reprovada(tmp_path):
-    _arquivo(tmp_path, _fonte(_UNICA_ANTERIOR), '0001_base.py')
-    (violacao,) = verificar_arquivo(_arquivo(tmp_path, _fonte(_REMOCAO, _UNICA_NOVA), 'troca.py'))
-    assert violacao.operacao == 'RemoveConstraint'
-
-
-def test_remove_constraint_isolado_continua_reprovado_com_definicao_unica(tmp_path):
-    # Mesmo com a definição anterior literal, sem o par depois a remoção segue reprovada.
-    (violacao,) = _troca(tmp_path)
-    assert violacao.motivo.startswith('RemoveConstraint: ')
+def test_item_de_remocoes_revisadas_aponta_arquivo_que_contem_a_remocao():
+    assert REMOCOES_REVISADAS, 'a lista não pode ficar vazia sem o teste perceber'
+    for app, arquivo, modelo, nome in REMOCOES_REVISADAS:
+        caminho = SERVIDOR / app / 'migrations' / arquivo
+        assert caminho.is_file(), f'{caminho} não existe'
+        assert (modelo, nome) in _remocoes_de(caminho), f'{caminho} não remove {nome} de {modelo}'
 
 
 # --- Barreira: toda migração do repositório é compatível com a versão no ar (spec 009 R4 e R5) ------------------
