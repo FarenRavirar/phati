@@ -5,7 +5,9 @@ pergunta a permissão (com alcance e sem a ação, 403) e chama a mesma função
 da exceção do serviço. Arquivar e desarquivar têm tela de confirmação que diz o que o ato atinge; nada é apagado.
 """
 
-from django.core.exceptions import ValidationError
+import json
+
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.core.paginator import Paginator
 from django.http import Http404, HttpResponse, HttpResponseBadRequest
@@ -13,6 +15,8 @@ from django.shortcuts import redirect
 from django.urls import reverse
 from django.views.decorators.http import require_GET
 
+from catalogo.exportacao_area import RecusaExportacao, exportar_area
+from catalogo.models import Estudo
 from permissao.pode import com_permissao, permissoes_efetivas, unir_escopos
 from permissao.uso import registrar_uso
 from projeto.escopo import resolver_escopo
@@ -414,3 +418,32 @@ def fazendas_csv(requisicao):
 
 
 setattr(fazendas_csv, 'dados_da_web', True)  # entra na matriz de cobertura: a resposta é dado (R21)
+
+
+# --- exportação de área em GeoJSON (spec 015, R16) ---
+
+
+@require_GET
+@exige_entrada
+def estudo_exportar(requisicao, empresa_id, fazenda_id, estudo_id):
+    """GeoJSON da divisão ou do limite vigente do estudo. Sem `exportar_dados` a resposta é 404 (D063), igual à de alvo
+    inexistente; acima do teto, 400 com a mensagem. A rota não usa `exige_permissao` (403) nem `exige_acao`, que só
+    declara a ação: a checagem fica em `exportar_area`, a mesma dos demais serviços."""
+    _, fazenda = resolver_escopo(requisicao.user, empresa_id, fazenda_id)
+    assert fazenda is not None
+    estudo = Estudo.objects.filter(pk=estudo_id, fazenda_id=fazenda.pk, empresa_id=empresa_id).first()
+    if estudo is None:
+        raise Http404
+    try:
+        colecao = exportar_area(requisicao.user, estudo, requisicao.GET.get('tipo', 'divisao'))
+    except PermissionDenied:
+        raise Http404 from None
+    except RecusaExportacao as erro:
+        return HttpResponseBadRequest(str(erro))
+    resposta = HttpResponse(json.dumps(colecao, ensure_ascii=False), content_type='application/geo+json')
+    resposta['Content-Disposition'] = 'attachment; filename="area.geojson"'
+    return resposta
+
+
+setattr(estudo_exportar, 'dados_da_web', True)  # a resposta é dado: entra na matriz de cobertura (R21)
+setattr(estudo_exportar, 'acao_exigida', 'exportar_dados')  # a varredura de views lê a ação, mas não a checa sozinha

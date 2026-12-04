@@ -174,7 +174,11 @@ def _consulta(detalhes):
 
 def _exportacao(detalhes):
     quantidade = detalhes.get('quantidade')
-    return f'{quantidade} fazendas exportadas em CSV.' if quantidade is not None else _SEM_RESUMO
+    if quantidade is None:
+        return _SEM_RESUMO
+    if detalhes.get('formato') == 'geojson':
+        return f'{quantidade} feições exportadas em GeoJSON.'
+    return f'{quantidade} fazendas exportadas em CSV.'
 
 
 def _titularidade(detalhes):

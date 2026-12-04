@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from catalogo.models import EnvioCamada
 from catalogo.pendencias import contar_pendencias
+from catalogo.testes.suporte_area import feicao, item, nova_camada, revisao
 from pacote.models import VersaoPacote
 from permissao.models import Cargo, CargoPermissao
 from territorio.cadastro import arquivar
@@ -90,6 +91,24 @@ def test_administrador_ve_area_sem_dado_talhoes_e_a_ortofoto_mais_recente(cenari
     assert indicadores.camadas_pendentes == 0  # zero real: nenhum envio
     assert indicadores.ultima_ortofoto.capturada_em == date(2026, 3, 2)
     assert indicadores.ultima_ortofoto.fazenda == 'F2'
+
+
+def test_area_soma_tudo_ou_nada_e_sem_limite_vira_sem_dados(cenario, fabrica_pessoa, conceder_direto):
+    admin = fabrica_pessoa('Admin da area')
+    conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
+    estudo, camada, versao = nova_camada(cenario.f1, admin)
+    feicao(versao)
+    item(revisao(estudo, admin), camada, versao, limite=True)
+
+    parcial = _indicadores(admin, cenario.x)
+    assert parcial.area.valor is None  # F2 sem área: o total é "Sem dados", nunca a soma parcial
+
+    estudo2, camada2, versao2 = nova_camada(cenario.f2, admin)
+    feicao(versao2)
+    item(revisao(estudo2, admin), camada2, versao2, limite=True)
+    completo = _indicadores(admin, cenario.x)
+
+    assert completo.area.valor is not None and completo.area.valor > 0
 
 
 def test_camadas_pendentes_e_a_mesma_contagem_do_menu_sem_envio_vencido(cenario, fabrica_pessoa, conceder_direto):

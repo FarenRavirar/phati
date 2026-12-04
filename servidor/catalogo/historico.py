@@ -1,0 +1,94 @@
+"""Histórico do estudo (spec 015, R11): o que mudou entre a revisão e a precedente.
+
+`o_que_mudou` compara com `precedente` — a vigente gravada na abertura da revisão (R1) —, nunca com `base`, que pode ser
+outra revisão. Cada camada entra como acrescentada, retirada, trocada (com os dois números de versão) ou mantida, com a
+contagem de feições que a pessoa lê (filtro de alcance). A lista de revisões é paginada pelo mesmo `ITENS_POR_PAGINA`
+da listagem (E22) e lê a classe consultável (`revisoes_consultaveis`), que já aplica a permissão de R9.
+"""
+
+from dataclasses import dataclass
+
+from django.core.paginator import Paginator
+from django.db.models import Count
+
+from catalogo.alcance import alcance_de_feicoes, filtro_de_alcance, revisoes_consultaveis
+from catalogo.models import Feicao, ItemRevisao
+from permissao.pode import com_permissao
+from territorio.listagem import ITENS_POR_PAGINA
+from territorio.models import Fazenda
+
+ACRESCENTADA = 'acrescentada'
+RETIRADA = 'retirada'
+TROCADA = 'trocada'
+MANTIDA = 'mantida'
+
+
+@dataclass(frozen=True)
+class Mudanca:
+    """Uma camada no "o que mudou": versões e contagem de feições de cada lado, quando existem."""
+
+    camada: str
+    situacao: str
+    versao_anterior: int | None
+    versao_atual: int | None
+    feicoes_anterior: int | None
+    feicoes_atual: int | None
+
+
+def _itens(revisao):
+    if revisao is None:
+        return {}
+    return {item.camada_id: item for item in ItemRevisao.objects.filter(revisao=revisao).select_related('camada', 'versao')}
+
+
+def _contagem(versao_ids, alcance):
+    """{id da versão: feições que a pessoa lê} em uma consulta, sem consulta por camada."""
+    if not versao_ids:
+        return {}
+    return dict(
+        Feicao.objects.filter(versao_id__in=versao_ids).filter(filtro_de_alcance(alcance))
+        .order_by().values('versao_id').annotate(n=Count('pk')).values_list('versao_id', 'n')
+    )
+
+
+def _situacao(anterior, atual):
+    if anterior is None:
+        return ACRESCENTADA
+    if atual is None:
+        return RETIRADA
+    if anterior.versao_id != atual.versao_id:
+        return TROCADA
+    return MANTIDA
+
+
+def o_que_mudou(atual, precedente, pessoa):
+    """Lista de `Mudanca`, uma por camada da união das duas revisões, em ordem de nome (R11, A14, A16)."""
+    with com_permissao(pessoa, 'ver'):
+        fazenda = Fazenda(pk=atual.fazenda_id, empresa_id=atual.empresa_id)
+        alcance = alcance_de_feicoes(pessoa, fazenda)
+        itens_atual = _itens(atual)
+        itens_anterior = _itens(precedente)
+        contagem = _contagem(
+            {item.versao_id for item in (*itens_atual.values(), *itens_anterior.values())}, alcance,
+        )
+        mudancas = []
+        for camada_id in set(itens_atual) | set(itens_anterior):
+            anterior, novo = itens_anterior.get(camada_id), itens_atual.get(camada_id)
+            referencia = novo or anterior
+            assert referencia is not None  # a chave veio de um dos dois dicionários
+            mudancas.append(Mudanca(
+                camada=referencia.camada.nome,
+                situacao=_situacao(anterior, novo),
+                versao_anterior=anterior.versao.numero if anterior is not None else None,
+                versao_atual=novo.versao.numero if novo is not None else None,
+                feicoes_anterior=contagem.get(anterior.versao_id, 0) if anterior is not None else None,
+                feicoes_atual=contagem.get(novo.versao_id, 0) if novo is not None else None,
+            ))
+        return sorted(mudancas, key=lambda mudanca: mudanca.camada)
+
+
+def revisoes_do_estudo(pessoa, estudo, pagina=None):
+    """Página de revisões consultáveis do estudo, da mais recente para a mais antiga (R11, E22)."""
+    with com_permissao(pessoa, 'ver'):
+        consulta = revisoes_consultaveis(pessoa, estudo.fazenda).filter(estudo_id=estudo.pk).order_by('-numero')
+        return Paginator(consulta, ITENS_POR_PAGINA).get_page(pagina)

@@ -40,6 +40,12 @@ def test_resumos_mostram_so_o_que_importa_em_portugues():
     assert rotulo_e_resumo('auditoria_consultada', {'acao': 'pessoa_criada', 'empresa_id': 4})[1] == 'Filtros: acao=pessoa_criada, empresa_id=4.'
 
 
+def test_resumo_da_exportacao_distingue_csv_de_geojson():
+    assert rotulo_e_resumo('dados_exportados', {'quantidade': 3})[1] == '3 fazendas exportadas em CSV.'
+    assert rotulo_e_resumo('dados_exportados', {'quantidade': 3, 'formato': 'geojson'})[1] == '3 feições exportadas em GeoJSON.'
+    assert rotulo_e_resumo('dados_exportados', {'formato': 'geojson'})[1] == ''
+
+
 def test_resumo_nao_mostra_o_dado_que_o_detalhe_guarda_e_a_tela_nao_precisa():
     _, resumo = rotulo_e_resumo('titularidade_transferida', {'de': 1, 'para': 2, 'justificativa': 'texto livre do administrador'})
     assert 'texto livre' not in resumo

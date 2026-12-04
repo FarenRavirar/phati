@@ -10,6 +10,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from catalogo.models import Camada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.testes.suporte_area import feicao, item, nova_camada, revisao
 from catalogo.testes.suporte_revisao import na_revisao_vigente
 from permissao.models import Cargo, CargoPermissao
 from permissao.testes.suporte import recarregar_catalogo
@@ -292,6 +293,19 @@ def test_listagem_feliz_traz_linhas_talhoes_e_contagens(cenario, plataforma):
 
 def test_area_sem_vigencia_e_none_nunca_zero(cenario, plataforma):
     assert {linha.area for linha in listar_fazendas(plataforma).linhas} == {None}
+
+
+def test_listagem_mostra_area_do_limite_vigente_e_sem_dados_sem_limite(cenario, plataforma):
+    estudo, camada, versao = nova_camada(cenario.f1, plataforma)
+    feicao(versao, sub_area=cenario.t1)
+    revisao_ = revisao(estudo, plataforma)
+    item(revisao_, camada, versao, limite=True)
+
+    linhas = _por_nome(listar_fazendas(plataforma))
+
+    assert linhas['F1'].area is not None  # limite vigente: área calculada, nunca "Sem dados"
+    assert linhas['F2'].area is None  # sem limite: "Sem dados", nunca zero
+    assert linhas['FY'].area is None
 
 
 def test_atualizado_e_a_data_mais_recente_entre_criacao_e_versao(cenario, plataforma, fabrica_pessoa):

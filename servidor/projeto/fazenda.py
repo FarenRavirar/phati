@@ -5,8 +5,10 @@ O que cada pessoa pode fazer ali vem de `permissoes_efetivas`."""
 
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.formats import number_format
 from django.views.decorators.http import require_GET
 
+from catalogo.area import area_da_sub_area, cultura_da_sub_area, fonte_e_data
 from catalogo.estudos import linhas_de_estudo
 from pacote.pagina import fundo_da_pagina
 from permissao.pode import com_permissao, permissoes_efetivas, pode
@@ -53,16 +55,24 @@ def _area_escolhida(bruto, sub_areas):
     return next((s for s in sub_areas if s.pk == pk), None)
 
 
-def _ficha_da_area(empresa, fazenda, area, todas):
-    """Linhas da ficha (telas.md §4 Divisão). O modelo ainda não tem área, cultura nem fonte: "Sem dados" e "Sem informação",
-    nunca zero. Na raiz, o nível pai é a fazenda; o pai de um nó só aparece se a pessoa o alcança (`todas`). Chamar com
-    `com_permissao(..., 'ver')` aberto, porque lê o nome do nível."""
+def _ficha_da_area(empresa, fazenda, area, todas, pessoa):
+    """Linhas da ficha (telas.md §4 Divisão). Área e cultura vêm da divisão vigente (`catalogo/area.py`), com fonte e
+    data; sem dado, "Sem dados" e "Sem informação", nunca zero. Na raiz, o nível pai é a fazenda; o pai de um nó só
+    aparece se a pessoa o alcança (`todas`). Chamar com `com_permissao(..., 'ver')` aberto, porque lê o nome do nível."""
     if area.pai_id is None:
         rotulo_pai, pai = 'Fazenda', fazenda.nome
     else:
         visivel = next((s for s in todas if s.pk == area.pai_id), None)
         rotulo_pai, pai = nome_do_nivel(empresa, area.nivel - 1), visivel.nome if visivel else SEM_INFORMACAO
-    return [('Área', 'Sem dados'), ('Cultura', SEM_INFORMACAO), (rotulo_pai, pai), ('Fonte', SEM_INFORMACAO)]
+    calculada = area_da_sub_area(pessoa, area)
+    cultura = cultura_da_sub_area(pessoa, area)
+    valor_area = 'Sem dados' if calculada is None else f'{number_format(calculada.valor)} ha (calculada)'
+    valor_cultura = SEM_INFORMACAO if cultura is None else ', '.join(cultura.valores)
+    fonte, data = fonte_e_data(calculada, cultura)
+    metodo = f' · {calculada.metodo}' if calculada is not None else ''
+    valor_fonte = (f'{fonte} · {data.strftime("%d/%m/%Y") if data else SEM_INFORMACAO}{metodo}'
+                   if fonte is not None else SEM_INFORMACAO)
+    return [('Área', valor_area), ('Cultura', valor_cultura), (rotulo_pai, pai), ('Fonte', valor_fonte)]
 
 
 def _linhas_da_tabela(versoes):
@@ -97,7 +107,7 @@ def _secao_divisao(requisicao, empresa, escopo, sub_areas):
     area = _area_escolhida(requisicao.GET.get('area'), todas)
     with com_permissao(requisicao.user, 'ver'):
         nivel_um = nome_do_nivel(empresa, 1)
-        ficha = _ficha_da_area(empresa, escopo, area, todas) if area is not None else None
+        ficha = _ficha_da_area(empresa, escopo, area, todas, requisicao.user) if area is not None else None
     nas_areas = len(sub_areas)
     subtitulo = f'{sum(1 for s in sub_areas if s.nivel == 1)} {nivel_um} · {nas_areas} {"área" if nas_areas == 1 else "áreas"}'
     return area, ficha, subtitulo
@@ -187,8 +197,8 @@ def fazenda(requisicao, empresa_id, fazenda_id):
     linhas_estudos, linhas_estudos_arquivados, acoes_estudos, texto_vazio_estudos = _dados_dos_estudos(
         requisicao, empresa, escopo, pode_criar_estudo=pode_criar_estudo, aba=aba,
     )
-    # `area_da_fazenda` é None até a spec de vigência: o cabeçalho mostra "área sem dados", nunca zero.
-    # shortcut: área numérica sai sem vírgula decimal nem separador de milhar (R6), quando a vigência trouxer área: formatar no template ou num filtro.
+    # A área do cabeçalho vem de `catalogo.area` (limite vigente); sem limite vigente, `None` e a tela mostra "Sem dados", nunca zero.
+    # shortcut: área numérica sai sem vírgula decimal nem separador de milhar (R6): formatar no template ou num filtro.
     pacote = fundo_da_pagina(requisicao.user, escopo) if mapa_ativo() and aba == 'mapa' else None
     opcoes_fundo = _opcoes_de_fundo(pacote)
     enviar_camada = 'publicar_camada' in efetivas

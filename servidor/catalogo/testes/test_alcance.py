@@ -11,9 +11,11 @@ from django.contrib.gis.geos import GEOSGeometry
 from django.utils import timezone
 
 from catalogo.alcance import (alcance_de_feicoes, camadas_do_estudo_para_publicar, camadas_visiveis,
-                              classe_consultavel_da_camada, filtro_de_alcance, revisoes_atuais, versoes_visiveis)
+                              classe_consultavel_da_camada, filtro_de_alcance, revisoes_atuais, tem_acesso_integral,
+                              versoes_visiveis)
 from catalogo.models import Camada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
 from permissao.models import Cargo, CargoPermissao
+from permissao.pode import escopos_da_acao
 
 pytestmark = pytest.mark.django_db
 
@@ -65,6 +67,16 @@ def test_alcance_de_quem_ve_a_fazenda_inteira_e_none(cenario, fabrica_pessoa, co
     admin = fabrica_pessoa('Admin')
     conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
     assert alcance_de_feicoes(admin, cenario.f1) is None  # None: todas as feições, sem filtro
+
+
+def test_acesso_integral_distingue_fazenda_de_concessao_so_de_no(cenario, fabrica_pessoa, conceder_direto):
+    admin = fabrica_pessoa('Admin')
+    conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
+    so_no = fabrica_pessoa('So no')
+    conceder_direto(so_no, cenario.cargos_x['usuario'], cenario.t1)
+
+    assert tem_acesso_integral(escopos_da_acao(admin, 'ver'), cenario.f1) is True
+    assert tem_acesso_integral(escopos_da_acao(so_no, 'ver'), cenario.f1) is False
 
 
 def test_alcance_de_no_inclui_os_descendentes_e_nao_o_irmao(cenario, fabrica_pessoa, conceder_direto):

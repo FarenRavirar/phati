@@ -10,11 +10,12 @@ from datetime import date
 
 from django.db.models import Count
 
+from catalogo.area import areas_das_fazendas
 from catalogo.pendencias import contar_pendencias
 from pacote import manifesto as contrato
 from pacote.models import VersaoPacote
 from permissao.pode import com_permissao, escopos_da_acao, pode
-from territorio.listagem import NIVEL_TALHAO, _alcance_sub_areas, area_da_fazenda, fazendas_autorizadas
+from territorio.listagem import NIVEL_TALHAO, _alcance_sub_areas, fazendas_autorizadas
 from territorio.models import SubArea
 
 
@@ -44,10 +45,10 @@ class Indicadores:
     ultima_ortofoto: UltimaOrtofoto
 
 
-def _area(fazendas) -> Area:
-    areas = [area_da_fazenda(fazenda) for fazenda in fazendas]
-    conhecidas = [area for area in areas if area is not None]
-    valor = sum(conhecidas) if areas and len(conhecidas) == len(areas) else None
+def _area(pessoa, fazendas) -> Area:
+    areas = areas_das_fazendas(pessoa, fazendas)
+    conhecidas = [areas[fazenda.pk].valor for fazenda in fazendas if fazenda.pk in areas]
+    valor = sum(conhecidas) if fazendas and len(conhecidas) == len(fazendas) else None
     return Area(valor=valor, fazendas=len(fazendas))
 
 
@@ -96,7 +97,7 @@ def indicadores_do_escopo(pessoa, empresa) -> Indicadores | None:
         return None
     fazendas = fazendas_autorizadas(pessoa, empresa_id=empresa.pk)
     return Indicadores(
-        area=_area(fazendas),
+        area=_area(pessoa, fazendas),
         talhoes=_talhoes(pessoa, fazendas),
         camadas_pendentes=contar_pendencias(pessoa),
         ultima_ortofoto=_ultima_ortofoto(pessoa, fazendas),
