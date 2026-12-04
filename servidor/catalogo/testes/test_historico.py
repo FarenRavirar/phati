@@ -6,6 +6,7 @@ Dado sintético.
 """
 
 import pytest
+from django.core.exceptions import PermissionDenied
 
 from catalogo.historico import ACRESCENTADA, MANTIDA, RETIRADA, TROCADA, o_que_mudou, revisoes_do_estudo
 from catalogo.models import VersaoCamada
@@ -62,11 +63,50 @@ def test_o_que_mudou_compara_com_a_precedente_e_nao_com_a_base(cenario, fabrica_
 
 def test_revisao_sem_precedente_lista_tudo_como_acrescentada(cenario, fabrica_pessoa, conceder_direto):
     admin = _admin(cenario, fabrica_pessoa, conceder_direto)
-    _, _, _, rev4, *resto = _cenario_historico(cenario, admin)
+    estudo, camada, versao = nova_camada(cenario.f1, admin)
+    rev = revisao(estudo, admin)
+    item(rev, camada, versao)
 
-    mudancas = o_que_mudou(rev4, None, admin)
+    mudancas = o_que_mudou(rev, None, admin)
     assert {mudanca.situacao for mudanca in mudancas} == {ACRESCENTADA}
-    assert len(mudancas) == 3  # os itens da própria revisão 4; sem precedente não há lado antigo
+    assert len(mudancas) == 1  # sem precedente não há lado antigo
+
+
+def test_o_que_mudou_recusa_precedente_diferente_da_gravada(cenario, fabrica_pessoa, conceder_direto):
+    admin = _admin(cenario, fabrica_pessoa, conceder_direto)
+    _, rev2, rev3, rev4, *_ = _cenario_historico(cenario, admin)
+
+    with pytest.raises(ValueError):
+        o_que_mudou(rev4, rev2, admin)  # rev4.precedente é a rev3
+
+
+def test_o_que_mudou_recusa_revisao_nao_consultavel(cenario, fabrica_pessoa, conceder_direto):
+    admin = _admin(cenario, fabrica_pessoa, conceder_direto)
+    estudo, camada, versao = nova_camada(cenario.f1, admin)
+    rev = revisao(estudo, admin, estado='em_analise')
+    item(rev, camada, versao)
+    leitor = fabrica_pessoa('Leitor sem ver revisao em analise')
+    conceder_direto(leitor, cenario.cargos_x['usuario'], cenario.x)  # `ver` na fazenda, sem a ação da revisão
+
+    with pytest.raises(PermissionDenied):
+        o_que_mudou(rev, None, leitor)
+
+
+def test_o_que_mudou_nao_expoe_camada_fora_do_alcance_de_no(cenario, fabrica_pessoa, conceder_direto):
+    admin = _admin(cenario, fabrica_pessoa, conceder_direto)
+    estudo, camada_a, versao_a = nova_camada(cenario.f1, admin, nome='A')
+    _, camada_b, versao_b = nova_camada(cenario.f1, admin, nome='B', estudo=estudo)
+    feicao(versao_a, sub_area=cenario.t1)
+    feicao(versao_b, sub_area=cenario.g2)  # fora do alcance do leitor de T1
+    rev = revisao(estudo, admin)
+    item(rev, camada_a, versao_a)
+    item(rev, camada_b, versao_b)
+    leitor = fabrica_pessoa('Leitor de T1')
+    conceder_direto(leitor, cenario.cargos_x['usuario'], cenario.t1)
+
+    nomes = {mudanca.camada for mudanca in o_que_mudou(rev, None, leitor)}
+
+    assert nomes == {camada_a.nome}  # a camada da G2 não aparece nem pelo nome
 
 
 def test_contagem_de_feicoes_respeita_o_alcance_de_no(cenario, fabrica_pessoa, conceder_direto):
@@ -77,7 +117,7 @@ def test_contagem_de_feicoes_respeita_o_alcance_de_no(cenario, fabrica_pessoa, c
     leitor = fabrica_pessoa('Leitor de T1')
     conceder_direto(leitor, cenario.cargos_x['usuario'], cenario.t1)
 
-    mudancas = {mudanca.camada: mudanca for mudanca in o_que_mudou(rev3, None, leitor)}
+    mudancas = {mudanca.camada: mudanca for mudanca in o_que_mudou(rev3, rev3.precedente, leitor)}
 
     assert mudancas[camada_a.nome].feicoes_atual == 1
 
@@ -105,3 +145,23 @@ def test_lista_de_revisoes_e_paginada_em_ordem_decrescente(cenario, fabrica_pess
     assert primeira.paginator.count == 27
     assert [rev.numero for rev in primeira] == list(range(27, 2, -1))
     assert [rev.numero for rev in segunda] == [2, 1]
+
+
+@pytest.fixture
+def historico_antes_do_app(catalogo_da_corrida, cenario, fabrica_pessoa, conceder_direto):
+    admin = _admin(cenario, fabrica_pessoa, conceder_direto)
+    estudo, _, _ = nova_camada(cenario.f1, admin)
+    for numero in range(1, 4):
+        revisao(estudo, admin, numero=numero, estado='substituida')
+    return admin, estudo
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_revisoes_do_estudo_sob_o_papel_app_materializa_a_pagina(
+        catalogo_da_corrida, historico_antes_do_app, como_app):
+    # Antes da correção, a fatia preguiçosa do Paginator era lida fora de `com_permissao` e voltava vazia sob RLS.
+    admin, estudo = historico_antes_do_app
+    pagina = revisoes_do_estudo(admin, estudo)
+
+    assert pagina.paginator.count == 3
+    assert [rev.numero for rev in pagina] == [3, 2, 1]

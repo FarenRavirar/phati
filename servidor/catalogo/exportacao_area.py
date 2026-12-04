@@ -13,19 +13,30 @@ from django.db import transaction
 
 from catalogo.alcance import alcance_de_feicoes, filtro_de_alcance
 from catalogo.ingestao import LIMITES_PADRAO
-from catalogo.models import ESTADO_VIGENTE, AtributoVersao, Feicao, ItemRevisao
+from catalogo.models import ESTADO_VIGENTE, AtributoVersao, Estudo, Feicao, ItemRevisao
 from comum.auditoria import auditar
 from permissao.pode import com_permissao, pode
 
 TIPOS = ('divisao', 'limite')
+MENSAGEM_GENERICA = 'exportação recusada'
+MENSAGENS_DA_RECUSA = {
+    'tipo': 'tipo de exportação desconhecido',
+    'teto': 'exportação acima do limite de feições',
+}
 
 
 class RecusaExportacao(Exception):
     """Exportação recusada por regra; `erros` tem uma linha por problema, para a tela."""
 
-    def __init__(self, erros):
+    def __init__(self, erros, codigo='recusada'):
         super().__init__('; '.join(erros))
         self.erros = list(erros)
+        self.codigo = codigo
+
+
+def mensagem_de_recusa(recusa):
+    """Mensagem controlada para a resposta HTTP: só constantes do módulo, nunca o texto da exceção (CodeQL)."""
+    return MENSAGENS_DA_RECUSA.get(recusa.codigo, MENSAGEM_GENERICA)
 
 
 def _item(estudo, tipo):
@@ -39,12 +50,16 @@ def _item(estudo, tipo):
 
 
 def _feature(feicao, visiveis, fonte, data):
-    """Uma feição GeoJSON com os atributos visíveis; `fonte` e `data` não podem ser sobrescritos pelo arquivo."""
+    """Uma feição GeoJSON em WGS 84 (RFC 7946 §4), no molde da prévia de publicação (`catalogo/publicacao.py`).
+
+    `fonte` e `data` não podem ser sobrescritos pelo arquivo.
+    """
     valores = feicao.valores if isinstance(feicao.valores, dict) else {}
     atributos = {chave: valor for chave, valor in valores.items() if chave in visiveis}
     atributos['fonte'] = fonte
     atributos['data'] = data
-    return {'type': 'Feature', 'geometry': json.loads(feicao.geometria.json), 'properties': atributos}
+    geometria = feicao.geometria.transform(4326, clone=True)
+    return {'type': 'Feature', 'geometry': json.loads(geometria.json), 'properties': atributos}
 
 
 def exportar_area(pessoa, estudo, tipo, limites=LIMITES_PADRAO):
@@ -52,11 +67,16 @@ def exportar_area(pessoa, estudo, tipo, limites=LIMITES_PADRAO):
 
     `estudo` arquivado não entra (R22). Acima de `limites.feicoes`, levanta `RecusaExportacao` antes de montar a resposta.
     """
-    if tipo not in TIPOS:
-        raise RecusaExportacao(['tipo de exportação desconhecido'])
     with transaction.atomic(), com_permissao(pessoa, 'exportar_dados'):
-        if estudo.arquivada_em is not None or not pode(pessoa, 'exportar_dados', estudo.fazenda):
+        # Relê o estudo dentro da transação: o objeto recebido pode ter sido arquivado depois da leitura da rota (R22).
+        estudo = Estudo.objects.select_for_update().filter(
+            pk=estudo.pk, fazenda_id=estudo.fazenda_id, empresa_id=estudo.empresa_id,
+        ).first()
+        # A permissão vem antes do tipo: sem `exportar_dados` a resposta é sempre 404, nunca um 400 por parâmetro.
+        if estudo is None or estudo.arquivada_em is not None or not pode(pessoa, 'exportar_dados', estudo.fazenda):
             raise PermissionDenied
+        if tipo not in TIPOS:
+            raise RecusaExportacao(['tipo de exportação desconhecido'], codigo='tipo')
         item = _item(estudo, tipo)
         if item is None:
             return {'type': 'FeatureCollection', 'features': []}
@@ -65,7 +85,7 @@ def exportar_area(pessoa, estudo, tipo, limites=LIMITES_PADRAO):
         feicoes = Feicao.objects.filter(versao=versao).filter(filtro_de_alcance(alcance)).order_by('pk')
         total = feicoes.count()
         if total > limites.feicoes:
-            raise RecusaExportacao([f'exportação acima do limite de {limites.feicoes} feições'])
+            raise RecusaExportacao([f'exportação acima do limite de {limites.feicoes} feições'], codigo='teto')
         visiveis = set(AtributoVersao.objects.filter(versao=versao, visivel=True).values_list('nome', flat=True))
         data = versao.data_referencia.isoformat() if versao.data_referencia else None
         features = [_feature(feicao, visiveis, versao.origem, data) for feicao in feicoes]

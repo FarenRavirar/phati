@@ -15,7 +15,7 @@ from django.shortcuts import redirect
 from django.urls import reverse
 from django.views.decorators.http import require_GET
 
-from catalogo.exportacao_area import RecusaExportacao, exportar_area
+from catalogo.exportacao_area import RecusaExportacao, exportar_area, mensagem_de_recusa
 from catalogo.models import Estudo
 from permissao.pode import com_permissao, permissoes_efetivas, unir_escopos
 from permissao.uso import registrar_uso
@@ -431,7 +431,9 @@ def estudo_exportar(requisicao, empresa_id, fazenda_id, estudo_id):
     declara a ação: a checagem fica em `exportar_area`, a mesma dos demais serviços."""
     _, fazenda = resolver_escopo(requisicao.user, empresa_id, fazenda_id)
     assert fazenda is not None
-    estudo = Estudo.objects.filter(pk=estudo_id, fazenda_id=fazenda.pk, empresa_id=empresa_id).first()
+    # O estudo é lido sob o contexto de `ver`: com o papel `app`, fora de `com_permissao` a RLS devolve nenhuma linha.
+    with com_permissao(requisicao.user, 'ver'):
+        estudo = Estudo.objects.filter(pk=estudo_id, fazenda_id=fazenda.pk, empresa_id=empresa_id).first()
     if estudo is None:
         raise Http404
     try:
@@ -439,7 +441,8 @@ def estudo_exportar(requisicao, empresa_id, fazenda_id, estudo_id):
     except PermissionDenied:
         raise Http404 from None
     except RecusaExportacao as erro:
-        return HttpResponseBadRequest(str(erro))
+        # Resposta com mensagem fixa do módulo: o texto da exceção não vira corpo da resposta (CodeQL).
+        return HttpResponseBadRequest(mensagem_de_recusa(erro))
     resposta = HttpResponse(json.dumps(colecao, ensure_ascii=False), content_type='application/geo+json')
     resposta['Content-Disposition'] = 'attachment; filename="area.geojson"'
     return resposta

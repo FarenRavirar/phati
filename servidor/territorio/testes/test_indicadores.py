@@ -10,6 +10,7 @@ from datetime import date, timedelta
 import pytest
 from django.utils import timezone
 
+from catalogo.area import area_da_fazenda
 from catalogo.models import EnvioCamada
 from catalogo.pendencias import contar_pendencias
 from catalogo.testes.suporte_area import feicao, item, nova_camada, revisao
@@ -108,7 +109,10 @@ def test_area_soma_tudo_ou_nada_e_sem_limite_vira_sem_dados(cenario, fabrica_pes
     item(revisao(estudo2, admin), camada2, versao2, limite=True)
     completo = _indicadores(admin, cenario.x)
 
-    assert completo.area.valor is not None and completo.area.valor > 0
+    f1 = area_da_fazenda(admin, cenario.f1)
+    f2 = area_da_fazenda(admin, cenario.f2)
+    assert f1 is not None and f2 is not None
+    assert completo.area.valor == pytest.approx(f1.valor + f2.valor)
 
 
 def test_camadas_pendentes_e_a_mesma_contagem_do_menu_sem_envio_vencido(cenario, fabrica_pessoa, conceder_direto):

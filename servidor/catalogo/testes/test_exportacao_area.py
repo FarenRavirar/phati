@@ -6,12 +6,14 @@ Cultura oculta não sai. O evento `dados_exportados` leva a quantidade, sem valo
 
 import pytest
 from datetime import date
+from types import SimpleNamespace
 from uuid import uuid4
 
+from django.contrib.gis.geos import GEOSGeometry
 from django.core.exceptions import PermissionDenied
 from django.utils import timezone
 
-from catalogo.exportacao_area import RecusaExportacao, exportar_area
+from catalogo.exportacao_area import RecusaExportacao, _feature, exportar_area
 from catalogo.ingestao import Limites
 from catalogo.models import Estudo, VersaoCamada
 from catalogo.testes.suporte_area import atributo, feicao, item, nova_camada, revisao
@@ -95,6 +97,18 @@ def test_estudo_arquivado_nao_exporta(cenario, fabrica_pessoa, conceder_direto):
         exportar_area(admin, estudo, 'divisao')
 
 
+def test_estudo_arquivado_depois_da_leitura_nao_exporta(cenario, fabrica_pessoa, conceder_direto):
+    """A instância da rota pode estar velha: o serviço relê o estudo dentro da transação (R22)."""
+    admin = _admin(cenario, fabrica_pessoa, conceder_direto)
+    estudo, _ = _divisao(cenario.f1, admin)
+    Estudo.objects.filter(pk=estudo.pk).update(arquivada_em=timezone.now(), arquivada_por=admin, arquivamento=uuid4())
+    # Sem `refresh_from_db`: o objeto ainda diz `arquivada_em=None`, e a leitura nova dentro do serviço é que barra.
+    assert estudo.arquivada_em is None
+
+    with pytest.raises(PermissionDenied):
+        exportar_area(admin, estudo, 'divisao')
+
+
 def test_sem_item_vigente_devolve_colecao_vazia(cenario, fabrica_pessoa, conceder_direto):
     admin = _admin(cenario, fabrica_pessoa, conceder_direto)
     estudo, _ = _divisao(cenario.f1, admin, tipo='limite')
@@ -121,3 +135,24 @@ def test_tipo_desconhecido_e_recusado(cenario, fabrica_pessoa, conceder_direto):
 
     with pytest.raises(RecusaExportacao):
         exportar_area(admin, estudo, 'poligono')
+
+
+def test_sem_exportar_dados_tipo_desconhecido_continua_negado(cenario, fabrica_pessoa, conceder_direto):
+    """A permissão vem antes do tipo: sem a ação, a resposta é 404, nunca um 400 de parâmetro."""
+    leitor = fabrica_pessoa('Leitor sem exportar')
+    conceder_direto(leitor, cenario.cargos_x['usuario'], cenario.x)
+    estudo, _ = _divisao(cenario.f1, leitor)
+
+    with pytest.raises(PermissionDenied):
+        exportar_area(leitor, estudo, 'poligono')
+
+
+def test_feicao_exportada_converte_para_wgs84():
+    """RFC 7946 §4: a geometria sai em WGS 84, como a prévia de publicação; coordenada projetada não vaza."""
+    utm = GEOSGeometry('POINT(500000 1000000)', srid=31982)
+
+    feature = _feature(SimpleNamespace(geometria=utm, valores={}), set(), 'fonte', None)
+
+    longitude, latitude = feature['geometry']['coordinates']
+    assert -180 <= longitude <= 180
+    assert -90 <= latitude <= 90

@@ -105,7 +105,8 @@ def test_area_da_sub_area_vem_da_divisao_vigente(cenario, fabrica_pessoa, conced
     medida = area_da_sub_area(admin, cenario.t1)
 
     assert medida is not None
-    assert medida.valor > 0
+    # Mesmo QUADRADO do limite: 0,1° x 0,2° em SIRGAS 2000 fica na casa de 24 mil hectares.
+    assert 20_000 < medida.valor < 30_000
     assert area_da_sub_area(admin, cenario.g1) is None  # nó sem feição da divisão
 
 

@@ -8,7 +8,7 @@ from django.utils import timezone
 from django.utils.formats import number_format
 from django.views.decorators.http import require_GET
 
-from catalogo.area import area_da_sub_area, cultura_da_sub_area, fonte_e_data
+from catalogo.area import fonte_e_data, medidas_da_sub_area
 from catalogo.estudos import linhas_de_estudo
 from pacote.pagina import fundo_da_pagina
 from permissao.pode import com_permissao, permissoes_efetivas, pode
@@ -64,8 +64,8 @@ def _ficha_da_area(empresa, fazenda, area, todas, pessoa):
     else:
         visivel = next((s for s in todas if s.pk == area.pai_id), None)
         rotulo_pai, pai = nome_do_nivel(empresa, area.nivel - 1), visivel.nome if visivel else SEM_INFORMACAO
-    calculada = area_da_sub_area(pessoa, area)
-    cultura = cultura_da_sub_area(pessoa, area)
+    # Uma resolução só do item vigente para a área e a cultura: as duas leem a mesma revisão.
+    calculada, cultura = medidas_da_sub_area(pessoa, area)
     valor_area = 'Sem dados' if calculada is None else f'{number_format(calculada.valor)} ha (calculada)'
     valor_cultura = SEM_INFORMACAO if cultura is None else ', '.join(cultura.valores)
     fonte, data = fonte_e_data(calculada, cultura)

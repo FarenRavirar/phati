@@ -104,24 +104,18 @@ def area_da_fazenda(pessoa, fazenda):
     return areas_das_fazendas(pessoa, [fazenda]).get(fazenda.pk)
 
 
-def area_da_sub_area(pessoa, sub_area):
-    """Área (ha) da feição do nó na divisão vigente; `None` sem divisão vigente, sem feição no nó ou sem `ver` no nó."""
-    with com_permissao(pessoa, 'ver'):
-        if not pode(pessoa, 'ver', sub_area):
-            return None
-        item = _item_vigente(sub_area.fazenda_id, divisao=True)
-        if item is None:
-            return None
-        with connection.cursor() as consulta:
-            consulta.execute(
-                'SELECT ST_Area(ST_Union(f.geometria)::geography) '
-                'FROM catalogo_feicao f WHERE f.versao_id = %s AND f.sub_area_id = %s',
-                [item.versao_id, sub_area.pk],
-            )
-            linha = consulta.fetchone()
-        if linha is None or linha[0] is None:
-            return None
-        return Area(valor=linha[0] / 10_000, fonte=_fonte(item), data=item.versao.data_referencia)
+def _area_do_item(item, sub_area):
+    """Área (ha) das feições do nó na versão do item da divisão vigente; `None` sem feição no nó."""
+    with connection.cursor() as consulta:
+        consulta.execute(
+            'SELECT ST_Area(ST_Union(f.geometria)::geography) '
+            'FROM catalogo_feicao f WHERE f.versao_id = %s AND f.sub_area_id = %s',
+            [item.versao_id, sub_area.pk],
+        )
+        linha = consulta.fetchone()
+    if linha is None or linha[0] is None:
+        return None
+    return Area(valor=linha[0] / 10_000, fonte=_fonte(item), data=item.versao.data_referencia)
 
 
 def _texto_do_valor(valor):
@@ -135,26 +129,47 @@ def _texto_do_valor(valor):
     return ''
 
 
-def cultura_da_sub_area(pessoa, sub_area):
-    """Cultura do nó na divisão vigente, com fonte e data; `None` sem coluna marcada, coluna oculta ou nenhum valor (R14)."""
+def _cultura_do_item(item, sub_area):
+    """Cultura do nó na versão do item da divisão vigente; `None` sem coluna, coluna oculta ou nenhum valor (R14)."""
+    if not item.coluna_cultura:
+        return None
+    if not AtributoVersao.objects.filter(versao_id=item.versao_id, nome=item.coluna_cultura, visivel=True).exists():
+        return None
+    valores = set()
+    for mapa in Feicao.objects.filter(versao_id=item.versao_id, sub_area_id=sub_area.pk).values_list('valores', flat=True):
+        if not isinstance(mapa, dict):
+            continue
+        texto = _texto_do_valor(mapa.get(item.coluna_cultura))
+        if texto:
+            valores.add(texto)
+    if not valores:
+        return None
+    return Cultura(valores=tuple(sorted(valores)), fonte=_fonte(item), data=item.versao.data_referencia)
+
+
+def medidas_da_sub_area(pessoa, sub_area):
+    """Área e cultura do nó resolvendo a divisão vigente uma vez (R13, R14); `(None, None)` sem acesso ou sem divisão.
+
+    A ficha da área usa esta função para não resolver o item vigente em duas consultas separadas, que poderiam ler
+    revisões diferentes sob aprovação concorrente.
+    """
     with com_permissao(pessoa, 'ver'):
         if not pode(pessoa, 'ver', sub_area):
-            return None
+            return None, None
         item = _item_vigente(sub_area.fazenda_id, divisao=True)
-        if item is None or not item.coluna_cultura:
-            return None
-        if not AtributoVersao.objects.filter(versao_id=item.versao_id, nome=item.coluna_cultura, visivel=True).exists():
-            return None
-        valores = set()
-        for mapa in Feicao.objects.filter(versao_id=item.versao_id, sub_area_id=sub_area.pk).values_list('valores', flat=True):
-            if not isinstance(mapa, dict):
-                continue
-            texto = _texto_do_valor(mapa.get(item.coluna_cultura))
-            if texto:
-                valores.add(texto)
-        if not valores:
-            return None
-        return Cultura(valores=tuple(sorted(valores)), fonte=_fonte(item), data=item.versao.data_referencia)
+        if item is None:
+            return None, None
+        return _area_do_item(item, sub_area), _cultura_do_item(item, sub_area)
+
+
+def area_da_sub_area(pessoa, sub_area):
+    """Área (ha) da feição do nó na divisão vigente; `None` sem divisão vigente, sem feição no nó ou sem `ver` no nó."""
+    return medidas_da_sub_area(pessoa, sub_area)[0]
+
+
+def cultura_da_sub_area(pessoa, sub_area):
+    """Cultura do nó na divisão vigente, com fonte e data; `None` sem coluna marcada, coluna oculta ou nenhum valor (R14)."""
+    return medidas_da_sub_area(pessoa, sub_area)[1]
 
 
 def fonte_e_data(area=None, cultura=None):
