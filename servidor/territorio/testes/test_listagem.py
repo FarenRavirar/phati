@@ -1,6 +1,6 @@
 """A7 (R7, R14): a listagem de fazendas devolve só as autorizadas."""
 
-from datetime import datetime, timedelta, timezone as fuso_horario
+from datetime import date, datetime, timedelta, timezone as fuso_horario
 from uuid import uuid4
 
 import pytest
@@ -296,14 +296,18 @@ def test_area_sem_vigencia_e_none_nunca_zero(cenario, plataforma):
 
 
 def test_listagem_mostra_area_do_limite_vigente_e_sem_dados_sem_limite(cenario, plataforma):
-    estudo, camada, versao = nova_camada(cenario.f1, plataforma)
+    estudo, camada, versao = nova_camada(cenario.f1, plataforma, data_referencia=date(2026, 1, 15))
     feicao(versao, sub_area=cenario.t1)
     revisao_ = revisao(estudo, plataforma)
     item(revisao_, camada, versao, limite=True)
 
     linhas = _por_nome(listar_fazendas(plataforma))
 
-    assert linhas['F1'].area is not None  # limite vigente: área calculada, nunca "Sem dados"
+    medida = linhas['F1'].area
+    assert medida is not None  # limite vigente: área calculada, nunca "Sem dados"
+    assert medida.fonte.startswith('Camada')  # fonte (camada e revisão) vem de `catalogo/area.py`
+    assert medida.data == date(2026, 1, 15)  # data de referência da versão
+    assert ',' in medida.formatada and '.' in medida.formatada  # pt-BR: vírgula decimal e ponto de milhar
     assert linhas['F2'].area is None  # sem limite: "Sem dados", nunca zero
     assert linhas['FY'].area is None
 

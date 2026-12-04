@@ -9,7 +9,7 @@ from django.db.models import Count, Exists, F, Max, OuterRef, Q
 
 from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, filtro_de_alcance, revisoes_atuais, revisoes_atuais_q,
                               tem_acesso_integral)
-from catalogo.area import areas_das_fazendas
+from catalogo.area import Area, areas_das_fazendas
 from catalogo.models import Feicao, ItemRevisao, VersaoCamada
 from permissao.pode import com_permissao, escopos_da_acao, pode
 from territorio.models import Empresa, Fazenda, SubArea
@@ -162,7 +162,7 @@ def _situacao(bruta):
 @dataclass(frozen=True)
 class LinhaFazenda:
     fazenda: Fazenda
-    area: float | None
+    area: Area | None
     talhoes: int
     atualizado: datetime
 
@@ -222,7 +222,7 @@ def _linhas(pessoa, escopos, fazendas):
     return [
         LinhaFazenda(
             fazenda=fazenda,
-            area=areas[fazenda.pk].valor if fazenda.pk in areas else None,
+            area=areas.get(fazenda.pk),
             talhoes=talhoes.get(fazenda.pk, 0),
             atualizado=max(v for v in (fazenda.criada_em, ultimas.get(fazenda.pk)) if v is not None),
         )

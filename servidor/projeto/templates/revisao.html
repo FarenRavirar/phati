@@ -1,0 +1,112 @@
+{% extends "casca.html" %}
+{% block titulo %}{{ titulo }}{% endblock %}
+{% block conteudo %}
+{% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo acoes_template="componentes/acoes.html" acoes=acoes %}
+{% if erro %}{% include "componentes/aviso.html" with tipo="erro" titulo="Não foi possível concluir" texto=erro only %}{% endif %}
+{% if estudo_arquivado %}{% include "componentes/aviso.html" with tipo="aviso" titulo="Estudo arquivado" texto="Só leitura. Restaure o estudo para alterar a revisão." only %}{% endif %}
+{% if edicao_mudou %}{% include "componentes/aviso.html" with tipo="aviso" titulo="A revisão mudou" texto="Recarregue a página antes de editar ou decidir." only %}{% endif %}
+
+<section class="ag-painel">
+<header class="ag-painel-topo"><div><h2>Revisão {{ revisao.numero }}</h2><p class="ag-painel-sub">{{ estudo.nome }} · {{ revisao.criada_por.nome }}</p></div><div class="ag-painel-acoes">{% include "componentes/selo.html" with tom=tom texto=rotulo only %}</div></header>
+<div class="ag-painel-corpo">
+<p><strong>Resumo da mudança:</strong> {% if revisao.resumo_mudanca %}{{ revisao.resumo_mudanca }}{% else %}Sem informação{% endif %}</p>
+<p><strong>Motivação:</strong> {% if revisao.motivacao %}{{ revisao.motivacao }}{% else %}Sem informação{% endif %}</p>
+<p><strong>Referência da autorização:</strong> {% if revisao.referencia_autorizacao %}{{ revisao.referencia_autorizacao }}{% else %}Sem informação{% endif %}</p>
+<p><strong>Aberta em:</strong> {{ revisao.criada_em|date:"d/m/Y H:i" }}</p>
+<p><strong>Base:</strong> {% if revisao.base_id %}Revisão {{ revisao.base.numero }}{% else %}Sem revisão anterior{% endif %}</p>
+<p><strong>Precedente:</strong> {% if revisao.precedente_id %}Revisão {{ revisao.precedente.numero }}{% else %}Sem revisão anterior{% endif %}</p>
+{% if revisao.decidida_por %}
+<p><strong>{% if revisao.estado == 'arquivada' %}Motivo da recusa{% else %}Justificativa{% endif %}:</strong> {{ revisao.justificativa }}</p>
+<p><strong>Decidida por:</strong> {{ revisao.decidida_por.nome }}{% if revisao.decidida_em %} em {{ revisao.decidida_em|date:"d/m/Y H:i" }}{% endif %}</p>
+{% endif %}
+{% if revisao.substituida_em %}<p><strong>Substituída em:</strong> {{ revisao.substituida_em|date:"d/m/Y H:i" }}</p>{% endif %}
+</div>
+</section>
+
+{% if pode_aprovar or pode_conferir or pode_editar or pode_nova %}
+<section class="ag-painel">
+<header class="ag-painel-topo"><div><h2>Ações da revisão</h2></div></header>
+<div class="ag-painel-corpo"><div class="ag-painel-acoes">
+{% if pode_aprovar %}<a class="ag-botao" data-variante="primario" data-tamanho="md" data-dialogo-abrir="dialogo-tornar" href="{{ url_tornar }}">Tornar vigente</a>
+<a class="ag-botao" data-variante="perigo" data-tamanho="md" data-dialogo-abrir="dialogo-recusar" href="{{ url_recusar }}">Recusar</a>{% endif %}
+{% if pode_conferir %}<a class="ag-botao" data-variante="secundario" data-tamanho="md" data-dialogo-abrir="dialogo-conferir" href="{{ url_conferir }}">Conferir</a>{% endif %}
+{% if pode_editar %}{% include "componentes/botao.html" with texto="Editar resumo, motivação e referência" href=url_editar variante="secundario" only %}{% endif %}
+{% if pode_nova %}{% include "componentes/botao.html" with texto="Nova revisão a partir desta" href=url_nova variante="secundario" only %}{% endif %}
+</div></div>
+</section>
+{% endif %}
+
+{% if em_analise %}
+<section class="ag-painel">
+<header class="ag-painel-topo"><div><h2>Checklist de aprovação</h2><p class="ag-painel-sub">A aprovação exige resumo, justificativa e ao menos um item.</p></div></header>
+<div class="ag-painel-corpo"><ul class="ag-efeitos">
+<li>Resumo da mudança: {% if resumo_preenchido %}preenchido{% else %}pendente{% endif %}</li>
+<li>Camadas na revisão: {% if tem_itens %}ao menos uma{% else %}pendente{% endif %}</li>
+<li>Justificativa: informada no diálogo de aprovação</li>
+</ul></div>
+</section>
+{% endif %}
+
+<section class="ag-painel">
+<header class="ag-painel-topo"><div><h2>Itens da revisão</h2><p class="ag-painel-sub">A situação é da revisão; a versão não muda.</p></div></header>
+<div class="ag-painel-corpo">
+{% if linhas %}
+<div class="ag-tabela-wrap"><table class="ag-tabela ag-tabela-arquivadas">
+<caption class="so-leitor">Itens da revisão</caption>
+<thead><tr><th scope="col">Camada</th><th scope="col">Versão</th><th scope="col">Feições</th><th scope="col">Marcas</th><th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
+<tbody>{% for linha in linhas %}<tr>
+<td><div class="ag-celula-principal">{{ linha.item.camada.nome }}</div><div class="ag-celula-sub">{% if linha.item.camada_esperada %}{{ linha.item.camada_esperada.sigla }} · {{ linha.item.camada_esperada.nome }}{% else %}Não prevista{% endif %}</div></td>
+<td>{{ linha.item.versao.numero }}</td>
+<td>{{ linha.feicoes }}</td>
+<td>{% if linha.marcas %}{{ linha.marcas|join:" · " }}{% else %}Sem marcas{% endif %}</td>
+<td class="ag-celula-acoes">{% if pode_editar %}{% include "componentes/botao.html" with texto="Editar item" href=linha.url_editar variante="secundario" tamanho="sm" only %} {% include "componentes/botao.html" with texto="Retirar camada" href=linha.url_retirar variante="perigo" tamanho="sm" only %}{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}
+{% include "componentes/vazio.html" with icone="layers" titulo="Sem itens" texto="Esta revisão ainda não tem camada." only %}
+{% endif %}
+</div>
+</section>
+
+<section class="ag-painel">
+<header class="ag-painel-topo"><div><h2>O que mudou</h2><p class="ag-painel-sub">Comparação com a revisão precedente, a vigente na abertura.</p></div></header>
+<div class="ag-painel-corpo">
+{% if erro_mudancas %}{% include "componentes/aviso.html" with tipo="aviso" texto=erro_mudancas only %}{% endif %}
+{% if mudancas %}
+<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">Mudanças em relação à revisão precedente</caption>
+<thead><tr><th scope="col">Camada</th><th scope="col">Mudança</th><th scope="col">Versão anterior</th><th scope="col">Versão atual</th><th scope="col">Feições antes</th><th scope="col">Feições agora</th></tr></thead>
+<tbody>{% for mudanca in mudancas %}<tr>
+<td>{{ mudanca.camada }}</td>
+<td>{{ mudanca.situacao|capfirst }}</td>
+<td>{% if mudanca.versao_anterior %}{{ mudanca.versao_anterior }}{% else %}—{% endif %}</td>
+<td>{% if mudanca.versao_atual %}{{ mudanca.versao_atual }}{% else %}—{% endif %}</td>
+<td>{% if mudanca.feicoes_anterior is not None %}{{ mudanca.feicoes_anterior }}{% else %}—{% endif %}</td>
+<td>{% if mudanca.feicoes_atual is not None %}{{ mudanca.feicoes_atual }}{% else %}—{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% elif not erro_mudancas %}
+{% include "componentes/vazio.html" with icone="git-fork" titulo="Sem mudanças" texto="Nenhuma camada para comparar." only %}
+{% endif %}
+</div>
+</section>
+
+{% if revisao.conferida_em or pode_conferir %}
+<section class="ag-painel">
+<header class="ag-painel-topo"><div><h2>Conferência do Curador</h2><p class="ag-painel-sub">A conferência não bloqueia a aprovação.</p></div></header>
+<div class="ag-painel-corpo">
+{% if revisao.conferida_em %}
+<p><strong>Conferida por:</strong> {{ revisao.conferida_por.nome }} em {{ revisao.conferida_em|date:"d/m/Y H:i" }}</p>
+<p><strong>Observação:</strong> {% if revisao.observacao_conferencia %}{{ revisao.observacao_conferencia }}{% else %}Sem informação{% endif %}</p>
+{% if conferencia_desatualizada %}{% include "componentes/aviso.html" with tipo="aviso" titulo="Conferência desatualizada" texto="O conteúdo mudou depois da conferência." only %}{% endif %}
+{% else %}<p>Sem conferência registrada.</p>{% endif %}
+</div>
+</section>
+{% endif %}
+
+{% if pode_aprovar %}
+{% include "componentes/dialogo.html" with id="dialogo-tornar" titulo="Tornar vigente" descricao="A vigente anterior passa a substituída na mesma transação." corpo="revisao_dialogo_corpo.html" dialogo_destino=url_tornar dialogo_campo_id="dialogo-tornar-justificativa" dialogo_campo="justificativa" dialogo_rotulo="Justificativa" dialogo_ajuda="A pessoa, a data e a justificativa ficam registradas na revisão." dialogo_botao="Tornar vigente" dialogo_variante="primario" dialogo_obrigatorio=True %}
+{% include "componentes/dialogo.html" with id="dialogo-recusar" titulo="Recusar revisão" descricao="A revisão fica arquivada com o motivo da recusa." corpo="revisao_dialogo_corpo.html" dialogo_destino=url_recusar dialogo_campo_id="dialogo-recusar-justificativa" dialogo_campo="justificativa" dialogo_rotulo="Motivo da recusa" dialogo_ajuda="O motivo fica registrado com a pessoa e a data." dialogo_botao="Recusar" dialogo_variante="perigo" dialogo_obrigatorio=True %}
+{% endif %}
+{% if pode_conferir %}
+{% include "componentes/dialogo.html" with id="dialogo-conferir" titulo="Conferir revisão" descricao="Registra a conferência do Curador na revisão em análise." corpo="revisao_dialogo_corpo.html" dialogo_destino=url_conferir dialogo_campo_id="dialogo-conferir-observacao" dialogo_campo="observacao" dialogo_rotulo="Observação da conferência" dialogo_ajuda="Opcional. A conferência não bloqueia a aprovação." dialogo_botao="Conferir" dialogo_variante="secundario" dialogo_obrigatorio=False %}
+{% endif %}
+{% endblock %}

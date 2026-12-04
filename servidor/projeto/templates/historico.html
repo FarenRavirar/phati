@@ -1,0 +1,34 @@
+{% extends "casca.html" %}
+{% block titulo %}Histórico do estudo{% endblock %}
+{% block conteudo %}
+{% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo acoes_template="componentes/acoes.html" acoes=acoes %}
+{% if estudo.arquivada_em %}{% include "componentes/aviso.html" with tipo="aviso" titulo="Estudo arquivado" texto="Só leitura. Restaure o estudo para alterar as revisões." only %}{% endif %}
+<section class="ag-painel">
+<header class="ag-painel-topo"><div><h2>Revisões</h2><p class="ag-painel-sub">Da mais recente para a mais antiga.</p></div></header>
+<div class="ag-painel-corpo">
+{% if linhas %}
+<div class="ag-tabela-wrap"><table class="ag-tabela ag-tabela-arquivadas">
+<caption class="so-leitor">Revisões do estudo</caption>
+<thead><tr><th scope="col">Número</th><th scope="col">Situação</th><th scope="col">Período</th><th scope="col">Preparada por</th><th scope="col">Decidida por</th><th scope="col">Resumo</th><th scope="col">Justificativa</th></tr></thead>
+<tbody>{% for linha in linhas %}<tr>
+<td><div class="ag-celula-principal"><a href="{% url 'estudo_revisao' empresa.pk fazenda.pk estudo.pk linha.revisao.numero %}">Revisão {{ linha.revisao.numero }}</a></div><div class="ag-celula-sub">Aberta em {{ linha.revisao.criada_em|date:"d/m/Y H:i" }}</div></td>
+<td>{% include "componentes/selo.html" with tom=linha.tom texto=linha.rotulo only %}</td>
+<td>{{ linha.revisao.criada_em|date:"d/m/Y H:i" }}{% if linha.revisao.substituida_em %} · até {{ linha.revisao.substituida_em|date:"d/m/Y H:i" }}{% else %} · em aberto{% endif %}</td>
+<td>{{ linha.revisao.criada_por.nome }}</td>
+<td>{% if linha.revisao.decidida_por %}{{ linha.revisao.decidida_por.nome }}<div class="ag-celula-sub">{% if linha.revisao.decidida_em %}{{ linha.revisao.decidida_em|date:"d/m/Y H:i" }}{% endif %}</div>{% else %}Sem decisão{% endif %}</td>
+<td>{% if linha.revisao.resumo_mudanca %}{{ linha.revisao.resumo_mudanca }}{% else %}Sem informação{% endif %}</td>
+<td>{% if linha.revisao.justificativa %}{{ linha.revisao.justificativa }}{% else %}Sem informação{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% if pagina_de_revisoes.has_other_pages %}
+<nav class="paginacao" aria-label="Páginas do histórico"><div class="ag-fazendas-rodape"><span class="ag-fazendas-paginas">
+{% if pagina_de_revisoes.has_previous %}<a class="ag-botao" data-variante="secundario" data-tamanho="md" href="?pagina={{ pagina_de_revisoes.previous_page_number }}">Anterior</a>{% endif %}
+<span>Página {{ pagina_de_revisoes.number }} de {{ pagina_de_revisoes.paginator.num_pages }}</span>
+{% if pagina_de_revisoes.has_next %}<a class="ag-botao" data-variante="secundario" data-tamanho="md" href="?pagina={{ pagina_de_revisoes.next_page_number }}">Próxima</a>{% endif %}
+</span></div></nav>
+{% endif %}
+{% else %}
+{% include "componentes/vazio.html" with icone="scroll-text" titulo="Sem revisões" texto="Este estudo ainda não tem revisão." only %}
+{% endif %}
+</div>
+</section>
+{% endblock %}

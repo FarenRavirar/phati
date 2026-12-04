@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from django.db import connection
+from django.utils.formats import number_format
 
 from catalogo.alcance import tem_acesso_integral
 from catalogo.models import ESTADO_VIGENTE, AtributoVersao, Feicao, ItemRevisao
@@ -30,6 +31,11 @@ class Area:
     fonte: str
     data: date | None
     metodo: str = METODO_AREA
+
+    @property
+    def formatada(self) -> str:
+        """Área em hectare no padrão pt-BR (vírgula decimal e ponto de milhar), como o Início."""
+        return number_format(self.valor, decimal_pos=1, force_grouping=True)
 
 
 @dataclass(frozen=True)
@@ -104,6 +110,18 @@ def area_da_fazenda(pessoa, fazenda):
     return areas_das_fazendas(pessoa, [fazenda]).get(fazenda.pk)
 
 
+def item_do_limite_vigente(pessoa, fazenda):
+    """Item que é o limite vigente da fazenda, para a exportação da ficha (R16); `None` sem `ver` ou sem limite.
+
+    Usa a mesma consulta de `area_da_fazenda` (`_item_vigente`): o estudo pode ser outro, e o link aponta para o estudo
+    do próprio item, que é o que a rota de exportação resolve.
+    """
+    with com_permissao(pessoa, 'ver'):
+        if not pode(pessoa, 'ver', fazenda):
+            return None
+        return _item_vigente(fazenda.pk)
+
+
 def _area_do_item(item, sub_area):
     """Área (ha) das feições do nó na versão do item da divisão vigente; `None` sem feição no nó."""
     with connection.cursor() as consulta:
@@ -147,19 +165,26 @@ def _cultura_do_item(item, sub_area):
     return Cultura(valores=tuple(sorted(valores)), fonte=_fonte(item), data=item.versao.data_referencia)
 
 
-def medidas_da_sub_area(pessoa, sub_area):
-    """Área e cultura do nó resolvendo a divisão vigente uma vez (R13, R14); `(None, None)` sem acesso ou sem divisão.
+def resolver_divisao(pessoa, sub_area):
+    """Área, cultura e item da divisão vigente do nó, resolvendo o item uma vez (R13, R14); `(None, None, None)` sem
+    acesso ou sem divisão.
 
-    A ficha da área usa esta função para não resolver o item vigente em duas consultas separadas, que poderiam ler
-    revisões diferentes sob aprovação concorrente.
+    A ficha da área usa o item devolvido para os atalhos de histórico e exportação do estudo da divisão, sem uma segunda
+    leitura do item vigente (que poderia cair em outra revisão sob aprovação concorrente).
     """
     with com_permissao(pessoa, 'ver'):
         if not pode(pessoa, 'ver', sub_area):
-            return None, None
+            return None, None, None
         item = _item_vigente(sub_area.fazenda_id, divisao=True)
         if item is None:
-            return None, None
-        return _area_do_item(item, sub_area), _cultura_do_item(item, sub_area)
+            return None, None, None
+        return _area_do_item(item, sub_area), _cultura_do_item(item, sub_area), item
+
+
+def medidas_da_sub_area(pessoa, sub_area):
+    """Área e cultura do nó resolvendo a divisão vigente uma vez (R13, R14); `(None, None)` sem acesso ou sem divisão."""
+    area, cultura, _ = resolver_divisao(pessoa, sub_area)
+    return area, cultura
 
 
 def area_da_sub_area(pessoa, sub_area):

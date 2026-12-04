@@ -17,8 +17,9 @@ from django.utils import timezone
 from comum.auditoria import auditar
 from permissao.pode import com_permissao
 
-CABECALHO = ('Fazenda', 'Empresa', 'Município', 'Área (ha)', 'Talhões', 'Situação', 'Atualizado')
+CABECALHO = ('Fazenda', 'Empresa', 'Município', 'Área (ha)', 'Fonte da área', 'Data da área', 'Talhões', 'Situação', 'Atualizado')
 SEM_DADOS = 'Sem dados'
+SEM_INFORMACAO = 'Sem informação'
 _INICIO_PERIGOSO = ('=', '+', '-', '@', '\t', '\r', '\n')
 _BOM = '﻿'
 
@@ -31,9 +32,17 @@ def _texto(valor):
     return SEM_DADOS if valor in (None, '') else str(valor)
 
 
-def _area(valor):
+def _area(media):
     # Vírgula decimal, como o Excel pt-BR lê como número; ausente segue "Sem dados", nunca 0.
-    return SEM_DADOS if valor is None else f'{valor:.2f}'.replace('.', ',')
+    return SEM_DADOS if media is None else f'{media.valor:.2f}'.replace('.', ',')
+
+
+def _fonte_da_area(media):
+    return SEM_INFORMACAO if media is None else media.fonte
+
+
+def _data_da_area(media):
+    return SEM_INFORMACAO if media is None or media.data is None else media.data.strftime('%d/%m/%Y')
 
 
 def _celulas(linha):
@@ -43,6 +52,8 @@ def _celulas(linha):
         fazenda.empresa.nome,
         _texto(fazenda.municipio),
         _area(linha.area),
+        _fonte_da_area(linha.area),
+        _data_da_area(linha.area),
         str(linha.talhoes),
         'Arquivada' if fazenda.arquivada_em else 'Ativa',
         timezone.localtime(linha.atualizado).strftime('%d/%m/%Y'),

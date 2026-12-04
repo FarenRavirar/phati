@@ -35,6 +35,8 @@ ACAO = 'publicar_camada'
 EMPRESA_DA_LISTA = re.compile(r'\d{1,18}')  # `?empresa=` da escolha de fazenda: só dígitos, como `EMPRESA_DO_SELETOR`
 # Id do envio no molde das URLs: `camadas.js` troca pelo id real. Igual ao de `camadas.js` (ENVIO_MODELO).
 ENVIO_MODELO = '00000000-0000-0000-0000-000000000000'
+# Valor dos selects de marca que mantém a do item anterior (R15/T5.3): `camadas.js` omite a chave nesse caso.
+MANTER_MARCA = '__manter__'
 # Texto e `accept` da zona de envio saem daqui e vão ao template; o limite vem de `LIMITES_PADRAO` (o mesmo da ingestão).
 ACEITA_NO_ENVIO = '.zip,.kml,.kmz,.geojson,.json'
 FORMATOS_DO_ENVIO = 'Shapefile em .zip (com .prj), KML, KMZ ou GeoJSON'  # telas.md §5, linha 174 (troca o texto de camadas_envio.html, linha 290)
@@ -217,9 +219,12 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
                     {'valor': str(c.publico_id), 'rotulo': c.nome,
                      'camada_esperada': (itens[c.pk].camada_esperada_id if c.pk in itens
                                          else None if tem_trabalho else c.camada_esperada_id),
-                     # Divisão atual do item de trabalho: o JS abre em "Manter" e omite a marca, em vez de removê-la.
-                     'coluna_no': itens[c.pk].coluna_no if c.pk in itens else ''}
-                    for c in por_estudo_camadas.get(estudo.pk, [])
+                     # Marcas atuais do item de trabalho: o JS abre em "Manter" e omite a chave, em vez de removê-la.
+                     'coluna_no': itens[c.pk].coluna_no if c.pk in itens else '',
+                     'coluna_cultura': itens[c.pk].coluna_cultura if c.pk in itens else '',
+                     'limite': bool(itens[c.pk].limite) if c.pk in itens else None,
+                     'tem_item': c.pk in itens}
+                     for c in por_estudo_camadas.get(estudo.pk, [])
                 ],
                 'url': reverse('estudo', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk, 'estudo_id': estudo.pk}),
             }
@@ -249,6 +254,15 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
             )
         valor_camada_id = str(camada_existente['valor']) if camada_existente is not None else ''
         opcoes_camada_id = [{'valor': '', 'rotulo': 'Nova camada'}, *camadas_iniciais]
+        # Marcas (T5.3, R15): reenvio de item existente abre em "Manter" (o JS omite a chave); camada nova não tem
+        # "Manter". As colunas reais de divisão e cultura entram pelo `camadas.js`, a partir da prévia.
+        camada_tem_item = bool(camada_existente is not None and camada_existente.get('tem_item'))
+        valor_limite = MANTER_MARCA if camada_tem_item else ''
+        opcoes_limite = ([{'valor': MANTER_MARCA, 'rotulo': 'Manter limite atual'}] if camada_tem_item else []) + [
+            {'valor': '', 'rotulo': 'Sem limite'}, {'valor': 'sim', 'rotulo': 'Marcar como limite'}]
+        valor_cultura = MANTER_MARCA if camada_tem_item else ''
+        opcoes_cultura = ([{'valor': MANTER_MARCA, 'rotulo': 'Manter coluna de cultura atual'}] if camada_tem_item else []) + [
+            {'valor': '', 'rotulo': 'Sem coluna de cultura'}]
         campos = [
             campo('estudo_id', 'Estudo', valor=str(envio.estudo_id) if estudo_ativo is not None else '', tipo='select', obrigatorio=True,
                   opcoes=[{'valor': e.pk, 'rotulo': e.nome} for e in estudos]),
@@ -260,6 +274,12 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
             campo('origem', 'Origem', obrigatorio=True),
             # As colunas do arquivo entram depois, por `camadas.js`, da prévia; aqui só a opção "sem divisão".
             campo('coluna_no', 'Divisão da fazenda por coluna', tipo='select', opcoes=[{'valor': '', 'rotulo': 'Sem divisão por coluna'}]),
+            # Só para polígono: o `camadas.js` esconde em ponto ou linha, pela prévia (T5.3).
+            campo('limite', 'Limite da fazenda', valor=valor_limite, tipo='select', opcoes=opcoes_limite,
+                  ajuda='Só vale para camada de polígono.'),
+            # Habilitada só com divisão efetiva: o `camadas.js` liga e desliga pela escolha da divisão (T5.3).
+            campo('coluna_cultura', 'Coluna de cultura', valor=valor_cultura, tipo='select', opcoes=opcoes_cultura,
+                  ajuda='Só vale no item que é divisão.'),
         ]
         contexto = {'urls': _urls(empresa_id, fazenda.pk, envio.publico_id), 'vencido': envio.expira_em <= timezone.now(),
                     'sem_estudo': not estudos, 'campos': campos, 'etapas': ETAPAS, 'atual': 2,

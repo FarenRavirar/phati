@@ -13,6 +13,8 @@ from django.urls import reverse
 
 from catalogo import estudos
 from catalogo.models import Camada, CamadaEsperada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.testes.suporte_area import item as item_de_revisao
+from catalogo.testes.suporte_area import revisao as revisao_de
 from catalogo.testes.suporte_revisao import na_revisao_vigente, pessoa_sintetica
 from permissao.pode import com_permissao
 
@@ -279,6 +281,33 @@ def test_leitor_ve_a_janela_mas_nao_o_link_de_envio(cliente_logado, leitor, cena
     html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
     assert 'Faltando' in html
     assert 'Enviar camada' not in html
+    # A9 (R10, R12): sem vigente e sem ver a em análise, o aviso aparece e nenhuma linha sai como publicada.
+    assert 'Sem revisão vigente' in html
+    assert 'Publicada' not in html
+    assert reverse('estudo_historico', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': estudo.pk}) in html
+
+
+def test_janela_mostra_selo_e_atalhos_da_revisao_em_analise(cliente_logado, gestor, cenario, tipo, estudo):
+    esperada = estudos.criar_camada_esperada(gestor.pessoa, tipo, 'APP', 'Área', ['poligono'], 'obrigatoria', 1, 1)
+    camada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
+                                   nome='Camada em análise', camada_esperada=esperada)
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintetico', hash_original='a' * 64, caminho_original='x.bin',
+        enviada_por=pessoa_sintetica(), estudo=estudo,
+    )
+    revisao_em_analise = revisao_de(estudo, gestor.pessoa, estado='em_analise')
+    item_de_revisao(revisao_em_analise, camada, versao, camada_esperada=esperada)
+
+    html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
+    url_revisao = reverse('estudo_revisao', kwargs={
+        'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': estudo.pk, 'numero': revisao_em_analise.numero,
+    })
+    assert 'Em análise' in html  # selo da revisão de trabalho
+    assert url_revisao in html and 'Ver revisão em análise' in html
+    assert 'Aprovar revisão' in html
+    assert 'em análise' in html  # marca da linha publicada no checklist (R12)
+    assert 'Sem revisão vigente' not in html
 
 
 # --- fazenda arquivada, link de consulta e alcance por sub-área ---
