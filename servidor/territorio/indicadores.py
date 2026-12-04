@@ -23,6 +23,8 @@ from territorio.models import SubArea
 class Area:
     valor: float | None  # ha; `None` = sem dado. Soma só quando todas as fazendas têm área (parcial mentiria).
     fazendas: int
+    fonte: str | None = None  # só quando as áreas somadas têm a mesma fonte e data
+    data: date | None = None
 
 
 @dataclass(frozen=True)
@@ -47,9 +49,12 @@ class Indicadores:
 
 def _area(pessoa, fazendas) -> Area:
     areas = areas_das_fazendas(pessoa, fazendas)
-    conhecidas = [areas[fazenda.pk].valor for fazenda in fazendas if fazenda.pk in areas]
-    valor = sum(conhecidas) if fazendas and len(conhecidas) == len(fazendas) else None
-    return Area(valor=valor, fazendas=len(fazendas))
+    medidas = [areas[fazenda.pk] for fazenda in fazendas if fazenda.pk in areas]
+    valor = sum(medida.valor for medida in medidas) if fazendas and len(medidas) == len(fazendas) else None
+    # A fonte e a data só são uma só quando todas as áreas somadas vieram da mesma versão; senão, "Sem informação".
+    procedencias = {(medida.fonte, medida.data) for medida in medidas}
+    fonte, data = next(iter(procedencias)) if valor is not None and len(procedencias) == 1 else (None, None)
+    return Area(valor=valor, fazendas=len(fazendas), fonte=fonte, data=data)
 
 
 def _talhoes(pessoa, fazendas) -> Talhoes:

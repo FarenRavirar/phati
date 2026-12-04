@@ -11,7 +11,8 @@ from django.shortcuts import redirect
 from django.urls import reverse
 
 from catalogo import estudos
-from catalogo.models import Estudo, Tema
+from catalogo.models import ESTADO_EM_ANALISE, Estudo, Tema
+from catalogo.revisao import revisao_de_trabalho
 from permissao.pode import com_permissao, permissoes_efetivas
 from projeto.escopo import resolver_escopo
 from projeto.paginas_autenticadas import campo, confirmacao, exigir, formulario, pagina, renderizar_na_casca, texto_do_erro
@@ -192,6 +193,8 @@ def estudo(requisicao, empresa_id, fazenda_id, estudo_id):
     with com_permissao(requisicao.user, 'ver'):
         linhas = estudos.checklist_do_estudo(requisicao.user, alvo)
         tipo = alvo.tema
+        revisao_trabalho = revisao_de_trabalho(alvo, requisicao.user)
+        sem_revisao_vigente = estudos.aviso_do_checklist(requisicao.user, alvo)
     publica = 'publicar_camada' in permissoes_efetivas(requisicao.user, fazenda) and alvo.arquivada_em is None
     for linha in linhas:
         linha['geometrias_rotulo'] = ', '.join(ROTULOS_DA_GEOMETRIA[g] for g in linha['geometrias'])
@@ -200,6 +203,15 @@ def estudo(requisicao, empresa_id, fazenda_id, estudo_id):
             if publica and not linha['apenas_raster'] and linha['estado'] in ('publicada', 'faltando', 'opcional', 'quando_aplicavel')
             else None
         )
+    # Revisão de trabalho (R10, R12): selo da situação, atalhos e aviso "Sem revisão vigente"; a marca "em análise" vem
+    # do próprio checklist.
+    em_analise = revisao_trabalho is not None and revisao_trabalho.estado == ESTADO_EM_ANALISE
+    pode_aprovar = em_analise and alvo.arquivada_em is None and 'tornar_revisao_vigente' in permissoes_efetivas(requisicao.user, fazenda)
+    kwargs_revisao = {'empresa_id': empresa.pk, 'fazenda_id': fazenda.pk, 'estudo_id': alvo.pk,
+                      'numero': revisao_trabalho.numero} if revisao_trabalho is not None else None
+    url_revisao_trabalho = reverse('estudo_revisao', kwargs=kwargs_revisao) if kwargs_revisao else None
+    url_aprovar = reverse('estudo_revisao_tornar', kwargs=kwargs_revisao) if pode_aprovar else None
+    url_historico = reverse('estudo_historico', kwargs={'empresa_id': empresa.pk, 'fazenda_id': fazenda.pk, 'estudo_id': alvo.pk})
     # Ações de cabeçalho (R5, R10): editar e arquivar com `criar_estudo`; arquivado só restaura; fazenda arquivada nenhuma.
     pode_criar = ACAO in permissoes_efetivas(requisicao.user, fazenda) and fazenda.arquivada_em is None
     if pode_criar and alvo.arquivada_em is not None:
@@ -214,7 +226,11 @@ def estudo(requisicao, empresa_id, fazenda_id, estudo_id):
         ]
     else:
         acoes_estudo = []
+    acoes_estudo.append({'rotulo': 'Histórico', 'destino': url_historico})
     contexto = {'estudo': alvo, 'tipo': tipo, 'linhas': linhas, 'publica': publica, 'arquivado': alvo.arquivada_em is not None,
                 'acoes_estudo': acoes_estudo, 'aviso': _aviso_do_endereco(requisicao),
+                'revisao_trabalho': revisao_trabalho, 'em_analise': em_analise,
+                'sem_revisao_vigente': sem_revisao_vigente, 'url_revisao_trabalho': url_revisao_trabalho,
+                'url_aprovar': url_aprovar, 'url_historico': url_historico,
                 'subtitulo': f'{fazenda.nome} · {tipo.nome}'}
     return renderizar_na_casca(requisicao, 'estudo.html', contexto, empresa=empresa, fazenda=fazenda, estudo=alvo)

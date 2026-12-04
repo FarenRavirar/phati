@@ -752,6 +752,32 @@ def test_confirmacao_leva_a_divisao_atual_da_camada_para_o_manter(cliente_logado
     assert '&quot;coluna_no&quot;: &quot;no&quot;' in html
 
 
+def test_confirmacao_leva_limite_e_cultura_do_item_para_o_manter(
+        cliente_logado, publicador, cenario, estudo, esperada):
+    # T5.3/R15: reenvio de item que é divisão abre limite e cultura em "Manter"; o JS omite as chaves.
+    _estudo_no_tema_da_esperada(estudo, esperada)
+    camada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, nome='APP 2026')
+    _item_em_analise(estudo, camada, esperada, publicador.pessoa, coluna_no='no', coluna_cultura='cult', limite=True)
+    html = _abrir_confirmacao(cliente_logado, publicador, cenario, estudo=estudo, camada_esperada=esperada)
+    assert '&quot;limite&quot;: true' in html
+    assert '&quot;coluna_cultura&quot;: &quot;cult&quot;' in html
+    assert 'Manter limite atual' in html
+    assert 'Manter coluna de cultura atual' in html
+    assert 'id="campo_limite"' in html
+    assert 'id="campo_coluna_cultura"' in html
+
+
+def test_confirmacao_de_camada_nova_nao_oferece_manter_nas_marcas(
+        cliente_logado, publicador, cenario, estudo, esperada):
+    # T5.3: sem item anterior (camada nova), não há "Manter" para limite, divisão nem cultura.
+    _estudo_no_tema_da_esperada(estudo, esperada)
+    html = _abrir_confirmacao(cliente_logado, publicador, cenario, estudo=estudo, camada_esperada=esperada)
+    assert 'Manter limite atual' not in html
+    assert 'Manter coluna de cultura atual' not in html
+    assert 'Marcar como limite' in html
+    assert 'Sem coluna de cultura' in html
+
+
 def test_camada_do_link_que_mudou_de_vinculo_e_recusada_no_envio(
         cliente_logado, publicador, cenario, estudo, esperada):
     # A camada mudou de vínculo antes do GET: o link não pode virar um envio "sem camada" e cair no fallback da
@@ -841,7 +867,7 @@ def _estudo_no_tema_da_esperada(estudo, esperada):
     estudo.refresh_from_db()
 
 
-def _item_em_analise(estudo, camada, esperada, pessoa, coluna_no=''):
+def _item_em_analise(estudo, camada, esperada, pessoa, coluna_no='', coluna_cultura='', limite=False):
     """Versão e item em análise: o vínculo só no item, como a publicação da Fase 2 grava."""
     versao = VersaoCamada.objects.create(
         camada=camada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, numero=1,
@@ -854,7 +880,8 @@ def _item_em_analise(estudo, camada, esperada, pessoa, coluna_no=''):
     )
     ItemRevisao.objects.create(revisao=revisao_estudo, camada=camada, versao=versao, estudo=estudo,
                                camada_esperada=esperada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
-                               coluna_no=coluna_no)
+                               coluna_no=coluna_no, coluna_cultura=coluna_cultura, limite=limite)
+    return revisao_estudo
 
 
 def _url_do_estudo(cenario, estudo):

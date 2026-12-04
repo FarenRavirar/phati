@@ -31,11 +31,13 @@ _ESTADOS_DECIDIDOS = (ESTADO_SUBSTITUIDA, ESTADO_ARQUIVADA, ESTADO_VIGENTE)
 
 
 class RecusaRevisao(Exception):
-    """Recusa de regra da revisão. `erros` tem uma linha por problema, para a tela."""
+    """Recusa de regra da revisão. `erros` tem uma linha por problema, para a tela; `codigo` distingue a recusa por
+    `edicao` vista (`'edicao'`), que a tela trata como pedido de releitura (R8), das demais regras."""
 
-    def __init__(self, erros):
+    def __init__(self, erros, codigo=None):
         super().__init__('; '.join(erros))
         self.erros = list(erros)
+        self.codigo = codigo
 
 
 class _Ausente:
@@ -114,7 +116,7 @@ def _transicao(pessoa, revisao, acao, *, edicao_vista=AUSENTE, mensagem='editar'
         if revisao.estado != ESTADO_EM_ANALISE:
             raise RecusaRevisao([estado])
         if edicao_vista is not AUSENTE and edicao_vista != revisao.edicao:
-            raise RecusaRevisao([f'a revisão mudou: recarregue a página antes de {mensagem}'])
+            raise RecusaRevisao([f'a revisão mudou: recarregue a página antes de {mensagem}'], codigo='edicao')
         yield estudo, revisao
 
 

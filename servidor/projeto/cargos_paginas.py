@@ -44,6 +44,8 @@ GRUPOS_DE_PERMISSOES = (
 )
 AJUDA_DA_MATRIZ = 'Você só marca o que o seu próprio acesso permite.'
 AVISO_EM_BREVE = 'Em breve: a permissão fica marcada e gravada, mas nenhuma tela ainda a usa.'
+# R18/T5.4: ao salvar cargo com publicação, conferência ou aprovação de revisão, `ver_revisao_em_analise` entra junto.
+AVISO_REVISAO = 'A permissão Ver revisão em análise foi incluída no cargo porque ele publica, confere ou aprova revisão.'
 COBERTURA = Path(__file__).resolve().parent / 'cobertura_interface.json'
 
 
@@ -59,6 +61,26 @@ CAMPO_DO_ERRO = {'nome_invalido': 'nome', 'nome_duplicado': 'nome', 'permissao_i
 
 def _contexto(requisicao):
     return com_permissao(requisicao.user, 'gerenciar_cargo', 'ver')
+
+
+def _incluiu_revisao_automaticamente(dados):
+    """O serviço acrescenta `ver_revisao_em_analise` quando o cargo tem uma das ações de revisão (R18, E17). O aviso
+    da lista só aparece quando a inclusão não foi uma escolha explícita da pessoa."""
+    codigos = set(dados.getlist('permissoes')) if hasattr(dados, 'getlist') else set(dados.get('permissoes', ()))
+    return bool(codigos & set(servico.CARGO_COM_REVISAO)) and 'ver_revisao_em_analise' not in codigos
+
+
+def _destino_da_lista(caminho, dados, feito):
+    marca = '&revisao=1' if _incluiu_revisao_automaticamente(dados) else ''
+    return f'{caminho}?feito={feito}{marca}'
+
+
+def _aviso_da_lista(requisicao):
+    """Aviso de sucesso do endereço; com `revisao=1`, soma o aviso da inclusão automática de R18."""
+    aviso = _aviso_do_endereco(requisicao)
+    if requisicao.GET.get('revisao') == '1':
+        return ' '.join(parte for parte in (aviso, AVISO_REVISAO) if parte)
+    return aviso
 
 
 def _com_alcance(requisicao, empresa):
@@ -79,7 +101,7 @@ def cargos(requisicao, empresa_id):
              'editar': None if c['base'] in servico.BASES_FIXAS else _caminho('cargo_editar', empresa, cargo_id=c['pk'])}
             for c in lista
         ]
-    contexto = {'itens': itens, 'aviso': _aviso_do_endereco(requisicao), 'destino_criar': _caminho('cargo_novo', empresa)}
+    contexto = {'itens': itens, 'aviso': _aviso_da_lista(requisicao), 'destino_criar': _caminho('cargo_novo', empresa)}
     return renderizar_na_casca(requisicao, 'cargos.html', contexto, empresa=empresa)
 
 
@@ -156,7 +178,7 @@ def cargo_novo(requisicao, empresa_id):
         if codigo != 200:
             return tela(dados, erros, erro, codigo)
     registrar_uso(requisicao.user, 'gerenciar_cargo')
-    return redirect(cancelar + '?feito=criado')
+    return redirect(_destino_da_lista(cancelar, dados, 'criado'))
 
 
 @pagina('gerenciar_cargo')
@@ -191,4 +213,4 @@ def cargo_editar(requisicao, empresa_id, cargo_id):
         if codigo != 200:
             return tela(requisicao.POST, erros, erro, codigo, versao=requisicao.POST.get('versao', ''))
     registrar_uso(requisicao.user, 'gerenciar_cargo')
-    return redirect(cancelar + '?feito=alterado')
+    return redirect(_destino_da_lista(cancelar, requisicao.POST, 'alterado'))

@@ -6,7 +6,7 @@
 <div class="ag-fazenda-cabecalho-linha">
 <div class="ag-fazenda-identidade">
 <div class="ag-fazenda-titulo"><h1>{{ fazenda.nome }}</h1>{% if fazenda.arquivada_em %}{% include "componentes/selo.html" with tom="neutro" texto="Arquivada" only %}{% else %}{% include "componentes/selo.html" with tom="sucesso" texto="Ativa" only %}{% endif %}</div>
-<p class="ag-fazenda-meta">{{ fazenda.municipio|default:"município sem dados" }} · {% if linha.area is None %}área sem dados{% else %}{{ linha.area }} ha{% endif %} · atualizado em {{ linha.atualizado|date:"d/m/Y" }}</p>
+<p class="ag-fazenda-meta">{{ fazenda.municipio|default:"município sem dados" }} · {% if linha.area is None %}área sem dados{% else %}{{ linha.area.formatada }} ha (calculada) · {{ linha.area.fonte }} · {% if linha.area.data %}{{ linha.area.data|date:"d/m/Y" }}{% else %}Sem informação{% endif %}{% endif %} · atualizado em {{ linha.atualizado|date:"d/m/Y" }}</p>
 </div>
 <div class="ag-fazenda-acoes">
 <button type="button" class="ag-botao" data-variante="secundario" data-tamanho="md" data-copiar-link hidden>{% icone "share-2" %}Compartilhar</button>

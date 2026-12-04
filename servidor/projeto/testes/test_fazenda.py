@@ -173,10 +173,47 @@ def test_ficha_da_area_mostra_area_calculada_cultura_com_fonte_e_data(cliente_lo
 
     html = cliente_logado.get(f'{_divisao(cenario.x, cenario.f1)}&area={cenario.t1.pk}').content.decode()
 
-    assert re.search(r'<dt>Área</dt><dd>[\d.,]+ ha \(calculada\)</dd>', html)
+    assert re.search(r'<dt>Área</dt><dd>\d{1,3}(?:\.\d{3})*,\d ha \(calculada\)</dd>', html)  # pt-BR, nunca float cru
     assert '<dt>Cultura</dt><dd>Milho, Soja</dd>' in html  # distintos, em ordem alfabética
     assert '<dt>Fonte</dt><dd>' in html
     assert '15/01/2026' in html
+    # Atalhos da divisão vigente: histórico do estudo da divisão e exportação só com `exportar_dados` (R11, R16).
+    assert f'href="/empresa/{cenario.x.pk}/fazenda/{cenario.f1.pk}/estudo/{estudo.pk}/historico"' in html
+    assert f'href="/empresa/{cenario.x.pk}/fazenda/{cenario.f1.pk}/estudo/{estudo.pk}/exportar.geojson?tipo=divisao"' in html
+
+
+def test_ficha_exporta_o_limite_vigente_que_esta_em_outro_estudo(cliente_logado, conta, cenario, conceder_direto):
+    # R16: a ficha expõe a exportação do limite vigente, que pode estar em estudo diferente da divisão.
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    estudo_divisao, camada, versao = nova_camada(cenario.f1, conta.pessoa)
+    feicao(versao, sub_area=cenario.t1)
+    item(revisao(estudo_divisao, conta.pessoa), camada, versao, coluna_no='NOME')
+    estudo_limite, camada_limite, versao_limite = nova_camada(cenario.f1, conta.pessoa)
+    feicao(versao_limite)
+    item(revisao(estudo_limite, conta.pessoa), camada_limite, versao_limite, limite=True)
+
+    html = cliente_logado.get(f'{_divisao(cenario.x, cenario.f1)}&area={cenario.t1.pk}').content.decode()
+
+    assert f'/estudo/{estudo_divisao.pk}/exportar.geojson?tipo=divisao' in html
+    assert f'/estudo/{estudo_limite.pk}/exportar.geojson?tipo=limite' in html
+    assert 'Exportar limite' in html
+
+
+def test_ficha_esconde_exportar_sem_exportar_dados_e_mantem_o_historico(
+        cliente_logado, conta, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['usuario'], cenario.f1)
+    estudo, camada, versao = nova_camada(cenario.f1, conta.pessoa)
+    feicao(versao, sub_area=cenario.t1)
+    item(revisao(estudo, conta.pessoa), camada, versao, coluna_no='NOME')
+    estudo_limite, camada_limite, versao_limite = nova_camada(cenario.f1, conta.pessoa)
+    item(revisao(estudo_limite, conta.pessoa), camada_limite, versao_limite, limite=True)
+
+    html = cliente_logado.get(f'{_divisao(cenario.x, cenario.f1)}&area={cenario.t1.pk}').content.decode()
+
+    assert f'/estudo/{estudo.pk}/historico' in html  # `ver` na fazenda basta para o histórico
+    assert '/exportar.geojson' not in html  # sem `exportar_dados`, nem a divisão nem o limite aparecem
+    assert 'Exportar limite' not in html
+
 
 
 def test_sub_areas_arquivadas_da_fazenda_viram_tabela_com_desarquivar_na_coluna_de_acoes(cliente_logado, conta, cenario, conceder_direto):
@@ -311,6 +348,17 @@ def test_cabecalho_mostra_o_municipio_cadastrado(cliente_logado, conta, cenario,
     assert 'Cidade Sintetica · área sem dados · atualizado em' in html
 
 
+def test_cabecalho_mostra_a_area_formatada_em_ptbr_com_fonte_e_data(cliente_logado, conta, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['usuario'], cenario.f1)
+    estudo, camada, versao = nova_camada(cenario.f1, conta.pessoa, data_referencia=date(2026, 1, 15))
+    feicao(versao, sub_area=cenario.t1)
+    item(revisao(estudo, conta.pessoa), camada, versao, limite=True)
+    html = cliente_logado.get(_caminho(cenario.x, cenario.f1)).content.decode()
+    # Área do limite vigente em pt-BR (vírgula decimal e ponto de milhar), com a fonte e a data; nunca o float cru.
+    assert re.search(r'\d{1,3}(?:\.\d{3})*,\d ha \(calculada\) · Camada .+ · 15/01/2026 · atualizado em \d{2}/\d{2}/\d{4}', html)
+    assert ' 0 ha' not in html
+
+
 def test_abas_marcam_a_aba_aberta_e_o_mapa_e_o_padrao(cliente_logado, conta, cenario, conceder_direto):
     conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
     html = cliente_logado.get(_caminho(cenario.x, cenario.f1)).content.decode()
@@ -341,8 +389,10 @@ def test_aba_camadas_mostra_a_tabela_de_todas_para_quem_ve_a_fazenda_inteira(cli
     assert 'href="?aba=camadas" aria-current="page"' in html
     assert '<ul class="ag-arvore">' not in html
     assert 'regiao-mapa' not in html
-    assert f'<td>{da_fazenda.nome}</td><td>v1</td><td data-alinhar="direita">0</td><td>Vigente</td>' in html  # situação da revisão
-    assert f'<td>{da_g2.nome}</td><td>v1</td><td data-alinhar="direita">1</td><td>Vigente</td>' in html
+    assert (f'<td>{da_fazenda.nome}</td><td>v1</td><td data-alinhar="direita">0</td>'
+            '<td><span class="ag-selo" data-tom="sucesso">') in html  # situação em Selo, não texto solto
+    assert (f'<td>{da_g2.nome}</td><td>v1</td><td data-alinhar="direita">1</td>'
+            '<td><span class="ag-selo" data-tom="sucesso">') in html
     assert f'<td>{conta.pessoa.nome}</td>' in html  # "Por": quem enviou
     assert 'Em análise' not in html  # sem revisão em análise criada, nenhuma linha sai como em análise
     assert 'Camadas da fazenda' in html
@@ -403,7 +453,8 @@ def test_aba_camadas_sem_nome_de_quem_enviou_mostra_sem_informacao(cliente_logad
     conta.pessoa.nome = ''
     conta.pessoa.save(update_fields=['nome'])
     html = _aba_camadas(cliente_logado, cenario)
-    assert f'<td>{camada.nome}</td><td>v1</td><td data-alinhar="direita">0</td><td>Vigente</td>' in html
+    assert (f'<td>{camada.nome}</td><td>v1</td><td data-alinhar="direita">0</td>'
+            '<td><span class="ag-selo" data-tom="sucesso">') in html
     assert '<td>Sem informação</td></tr>' in html
 
 

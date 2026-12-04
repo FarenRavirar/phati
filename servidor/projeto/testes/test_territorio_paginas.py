@@ -823,6 +823,18 @@ def test_exportacao_de_area_entrega_geojson_e_audita(administradora, cliente_log
     assert EventoAuditoria.objects.filter(acao='dados_exportados', alvo_id=estudo.pk).exists()
 
 
+def test_exportacao_de_area_do_limite_entrega_geojson(administradora, cliente_logado, cenario):
+    estudo, camada, versao = nova_camada(cenario.f1, administradora)
+    feicao(versao, valores={'cultura': 'Soja'})
+    item(revisao(estudo, administradora), camada, versao, limite=True)
+
+    resposta = cliente_logado.get(_rota_da_area(cenario, estudo, tipo='limite'))
+
+    assert resposta.status_code == 200
+    assert resposta['Content-Type'] == 'application/geo+json'
+    assert len(json.loads(resposta.content)['features']) == 1
+
+
 def test_exportacao_de_area_sem_exportar_dados_da_404_por_url_direta(conta, cliente_logado, cenario, conceder_direto):
     conceder_direto(conta.pessoa, cenario.cargos_x['usuario'], cenario.x)
     estudo = _divisao_vigente(cenario, conta.pessoa)
