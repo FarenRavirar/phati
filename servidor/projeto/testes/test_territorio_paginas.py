@@ -1,11 +1,13 @@
 """Telas de gestão do território (003 R9 a R12, R28, R33; A6, A27): caso feliz, validação, acesso negado e escape de HTML."""
 
+import json
 import re
 from datetime import timedelta
 
 import pytest
 from django.test import Client
 
+from catalogo.testes.suporte_area import feicao, item, nova_camada, revisao
 from comum.models import EventoAuditoria
 from permissao.models import Convite
 from permissao.models import UsoAcao
@@ -793,3 +795,84 @@ def test_csv_registra_quantidade_e_nao_a_busca_quando_ha_linhas(administradora, 
     eventos = list(EventoAuditoria.objects.filter(acao='dados_exportados').values_list('empresa_id', 'detalhes'))
     assert eventos == [(cenario.x.pk, {'quantidade': 2})]
     assert 'busca' not in str(eventos)
+
+
+# --- exportação de área em GeoJSON (spec 015, R16) ---
+
+
+def _rota_da_area(cenario, estudo, tipo='divisao'):
+    return f'{_fazenda(cenario)}estudo/{estudo.pk}/exportar.geojson?tipo={tipo}'
+
+
+def _divisao_vigente(cenario, pessoa):
+    estudo, camada, versao = nova_camada(cenario.f1, pessoa)
+    feicao(versao, sub_area=cenario.t1, valores={'cultura': 'Soja'})
+    item(revisao(estudo, pessoa), camada, versao, coluna_no='NOME')
+    return estudo
+
+
+def test_exportacao_de_area_entrega_geojson_e_audita(administradora, cliente_logado, cenario):
+    estudo = _divisao_vigente(cenario, administradora)
+
+    resposta = cliente_logado.get(_rota_da_area(cenario, estudo))
+
+    assert resposta.status_code == 200
+    assert resposta['Content-Type'] == 'application/geo+json'
+    assert resposta['Content-Disposition'] == 'attachment; filename="area.geojson"'
+    assert len(json.loads(resposta.content)['features']) == 1
+    assert EventoAuditoria.objects.filter(acao='dados_exportados', alvo_id=estudo.pk).exists()
+
+
+def test_exportacao_de_area_sem_exportar_dados_da_404_por_url_direta(conta, cliente_logado, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['usuario'], cenario.x)
+    estudo = _divisao_vigente(cenario, conta.pessoa)
+
+    resposta = cliente_logado.get(_rota_da_area(cenario, estudo))
+
+    assert resposta.status_code == 404
+
+
+def test_exportacao_de_area_de_outra_empresa_da_404(conta, cliente_logado, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    estudo, camada, versao = nova_camada(cenario.fy, conta.pessoa)
+    item(revisao(estudo, conta.pessoa), camada, versao, coluna_no='NOME')
+
+    resposta = cliente_logado.get(_rota_da_area(cenario, estudo))
+
+    assert resposta.status_code == 404
+
+
+def test_exportacao_de_area_com_tipo_invalido_sem_exportar_dados_da_404(conta, cliente_logado, cenario, conceder_direto):
+    """Sem `exportar_dados` a resposta é sempre 404; o tipo inválido não vira 400 antes da permissão."""
+    conceder_direto(conta.pessoa, cenario.cargos_x['usuario'], cenario.x)
+    estudo = _divisao_vigente(cenario, conta.pessoa)
+
+    resposta = cliente_logado.get(_rota_da_area(cenario, estudo, tipo='poligono'))
+
+    assert resposta.status_code == 404
+
+
+def test_exportacao_de_area_com_tipo_invalido_com_acao_da_400(administradora, cliente_logado, cenario):
+    estudo = _divisao_vigente(cenario, administradora)
+
+    resposta = cliente_logado.get(_rota_da_area(cenario, estudo, tipo='poligono'))
+
+    assert resposta.status_code == 400
+    # Mensagem fixa do módulo, não o texto da exceção (CodeQL).
+    assert resposta.content.decode() == 'tipo de exportação desconhecido'
+
+
+@pytest.fixture
+def divisao_antes_do_app(catalogo_da_corrida, conta, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    return _divisao_vigente(cenario, conta.pessoa)
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_exportacao_de_area_sob_o_papel_app_entrega_geojson(
+        catalogo_da_corrida, cliente_logado, cenario, divisao_antes_do_app, como_app):
+    # Antes da correção, a rota lia o Estudo fora de `com_permissao` e a RLS devolvia 404 para quem podia exportar.
+    resposta = cliente_logado.get(_rota_da_area(cenario, divisao_antes_do_app))
+
+    assert resposta.status_code == 200
+    assert len(json.loads(resposta.content)['features']) == 1

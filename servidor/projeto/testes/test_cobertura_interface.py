@@ -192,7 +192,7 @@ def test_acao_reservada_declarada_no_codigo_e_detectada(tmp_path):
 
 
 def test_rota_de_dados_da_web_marcada_exige_linha_na_matriz():
-    dados = {'mapa_camadas', 'saude', 'pacote_manifesto', 'pacote_camadas', 'pacote_arquivo', 'fazendas_csv', 'sino', 'busca'}
+    dados = {'mapa_camadas', 'saude', 'pacote_manifesto', 'pacote_camadas', 'pacote_arquivo', 'fazendas_csv', 'estudo_exportar', 'sino', 'busca'}
     assert _rotas_de_dados_da_web() == dados
     rotas = _matriz()['rotas']
     sem_linha = {nome: texto for nome, texto in rotas.items() if nome not in dados}

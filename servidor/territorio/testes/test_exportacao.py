@@ -9,9 +9,10 @@ import pytest
 
 from comum.auditoria_rotulos import rotulo_e_resumo
 from comum.models import EventoAuditoria
+from catalogo.testes.suporte_area import feicao, item, nova_camada, revisao
 from territorio import exportacao
 from territorio.exportacao import csv_das_fazendas, neutralizar, registrar_exportacao
-from territorio.listagem import LinhaFazenda
+from territorio.listagem import LinhaFazenda, exportar_fazendas
 
 pytestmark = pytest.mark.django_db
 
@@ -83,8 +84,22 @@ def test_registrar_exportacao_sem_linhas_nao_grava_evento(cenario, plataforma):
 
 def test_rotulo_do_evento_de_exportacao_em_portugues():
     assert rotulo_e_resumo('dados_exportados', {'quantidade': 3}) == ('Dados exportados', '3 fazendas exportadas em CSV.')
+    assert rotulo_e_resumo('dados_exportados', {'quantidade': 3, 'formato': 'geojson'}) == ('Dados exportados', '3 feições exportadas em GeoJSON.')
     assert rotulo_e_resumo('dados_exportados', {}) == ('Dados exportados', '')  # sem contagem: resumo padrão, sem número
     assert rotulo_e_resumo('dados_exportados', {'quantidade': None}) == ('Dados exportados', '')
+
+
+def test_csv_usa_a_area_do_limite_vigente_e_sem_limite_vira_sem_dados(cenario, plataforma):
+    estudo, camada, versao = nova_camada(cenario.f1, plataforma)
+    feicao(versao)
+    item(revisao(estudo, plataforma), camada, versao, limite=True)
+
+    linhas = exportar_fazendas(plataforma)
+    texto = csv_das_fazendas(linhas)
+    por_nome = {linha[0]: linha for linha in _lido(texto)[1:]}
+
+    assert por_nome['F1'][3] != 'Sem dados'  # limite vigente: área calculada
+    assert por_nome['F2'][3] == 'Sem dados'  # sem limite: nunca zero
 
 
 def test_modulo_expoe_so_o_que_a_matriz_cobre():

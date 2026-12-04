@@ -7,7 +7,9 @@ from django.core.exceptions import PermissionDenied
 from django.core.paginator import Page, Paginator
 from django.db.models import Count, Exists, F, Max, OuterRef, Q
 
-from catalogo.alcance import alcance_de_feicoes, camadas_visiveis, filtro_de_alcance, revisoes_atuais, revisoes_atuais_q
+from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, filtro_de_alcance, revisoes_atuais, revisoes_atuais_q,
+                              tem_acesso_integral)
+from catalogo.area import areas_das_fazendas
 from catalogo.models import Feicao, ItemRevisao, VersaoCamada
 from permissao.pode import com_permissao, escopos_da_acao, pode
 from territorio.models import Empresa, Fazenda, SubArea
@@ -75,7 +77,7 @@ def empresas_autorizadas(pessoa, pk=None, arquivadas: bool | None = False):
 
 def _tem_acesso_total(escopos, fazenda):
     """Vê todas as sub-áreas da fazenda: plataforma, empresa dela ou a própria fazenda concedida."""
-    return escopos.plataforma or fazenda.empresa_id in escopos.empresas or fazenda.pk in escopos.fazendas
+    return tem_acesso_integral(escopos, fazenda)
 
 
 def _alcance_sub_areas(escopos, fazendas):
@@ -99,12 +101,6 @@ def sub_areas_da_fazenda(pessoa, fazenda, arquivadas: bool | None = False):
     consulta = _filtrar_arquivadas(SubArea.objects.filter(fazenda_id=fazenda.pk), arquivadas)
     with com_permissao(pessoa, 'ver'):
         return list(consulta.filter(_alcance_sub_areas(escopos, [fazenda])).order_by('nivel', 'nome', 'pk'))
-
-
-def area_da_fazenda(_fazenda):
-    """Área (ha) da fazenda. Sem vigência ainda: `None` = "Sem dados", nunca 0.
-    shortcut: área vem da revisão vigente quando a spec de vigência existir (spec 012, plan.md, Dados novos)."""
-    return None
 
 
 @dataclass(frozen=True)
@@ -222,10 +218,11 @@ def _linhas(pessoa, escopos, fazendas):
         VersaoCamada.objects.filter(fazenda_id__in=ids, pk__in=atuais).filter(alcance_versao)
         .order_by().values('fazenda_id').annotate(ultima=Max('criada_em')).values_list('fazenda_id', 'ultima')
     )
+    areas = areas_das_fazendas(pessoa, fazendas)
     return [
         LinhaFazenda(
             fazenda=fazenda,
-            area=area_da_fazenda(fazenda),
+            area=areas[fazenda.pk].valor if fazenda.pk in areas else None,
             talhoes=talhoes.get(fazenda.pk, 0),
             atualizado=max(v for v in (fazenda.criada_em, ultimas.get(fazenda.pk)) if v is not None),
         )

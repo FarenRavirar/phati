@@ -29,6 +29,12 @@ def alcance_de_feicoes(pessoa, fazenda):
     return [no.pk for no in nos if pode(pessoa, 'ver', no)]
 
 
+def tem_acesso_integral(escopos, fazenda):
+    """`ver` na fazenda inteira (plataforma, empresa ou a própria fazenda concedida); concessão só de sub-área não conta.
+    Regra única de "vê a fazenda inteira" (spec 015, R13): a listagem e a área usam esta função."""
+    return escopos.plataforma or fazenda.empresa_id in escopos.empresas or fazenda.pk in escopos.fazendas
+
+
 def filtro_de_alcance(alcance):
     """Filtro de `Feicao` que a pessoa lê: nenhum para `None` (todas), senão só as feições dos nós do alcance."""
     return Q() if alcance is None else Q(sub_area_id__in=alcance)

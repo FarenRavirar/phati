@@ -2,6 +2,7 @@
 com ações e abas (Mapa, Divisão e Camadas) cujos contadores respeitam o alcance."""
 
 import re
+from datetime import date
 from uuid import uuid4
 
 import pytest
@@ -9,6 +10,7 @@ from django.contrib.gis.geos import GEOSGeometry
 from django.test import Client
 
 from catalogo.models import Camada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.testes.suporte_area import atributo, feicao, item, nova_camada, revisao
 from catalogo.testes.suporte_revisao import na_revisao_vigente
 from territorio.models import Fazenda, SubArea
 
@@ -159,6 +161,22 @@ def test_no_da_arvore_do_administrador_escolhe_a_area_na_propria_aba(cliente_log
     assert f'<a class="ag-arvore-no" href="/empresa/{cenario.x.pk}/fazenda/{cenario.f1.pk}/?aba=divisao&amp;area={cenario.g1.pk}"' in arvore
     assert '<span>G1</span><span class="ag-arvore-meta">Sem dados</span></a>' in arvore
     assert '/sub-area/' not in arvore
+
+
+def test_ficha_da_area_mostra_area_calculada_cultura_com_fonte_e_data(cliente_logado, conta, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    estudo, camada, versao = nova_camada(cenario.f1, conta.pessoa, data_referencia=date(2026, 1, 15))
+    atributo(versao, 'cultura')
+    feicao(versao, sub_area=cenario.t1, valores={'cultura': 'Soja'})
+    feicao(versao, sub_area=cenario.t1, valores={'cultura': 'Milho'})
+    item(revisao(estudo, conta.pessoa), camada, versao, coluna_no='NOME', coluna_cultura='cultura')
+
+    html = cliente_logado.get(f'{_divisao(cenario.x, cenario.f1)}&area={cenario.t1.pk}').content.decode()
+
+    assert re.search(r'<dt>Área</dt><dd>[\d.,]+ ha \(calculada\)</dd>', html)
+    assert '<dt>Cultura</dt><dd>Milho, Soja</dd>' in html  # distintos, em ordem alfabética
+    assert '<dt>Fonte</dt><dd>' in html
+    assert '15/01/2026' in html
 
 
 def test_sub_areas_arquivadas_da_fazenda_viram_tabela_com_desarquivar_na_coluna_de_acoes(cliente_logado, conta, cenario, conceder_direto):
