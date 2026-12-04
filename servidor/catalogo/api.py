@@ -21,7 +21,7 @@ from catalogo import envios, publicacao
 from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, classe_consultavel_da_camada, filtro_de_alcance,
                               revisoes_atuais, versoes_visiveis)
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao
-from catalogo.models import (ESTADO_EM_ANALISE, ESTADO_VIGENTE, AtributoVersao, Camada, EnvioCamada, Feicao, ItemRevisao,
+from catalogo.models import (ESTADO_EM_ANALISE, AtributoVersao, Camada, EnvioCamada, Feicao, ItemRevisao,
                              VersaoCamada)
 from catalogo.publicacao import AUSENTE, EnvioNaoEncontrado, RecusaPublicacao, publicar_envio
 from permissao.pode import exige_permissao, pode

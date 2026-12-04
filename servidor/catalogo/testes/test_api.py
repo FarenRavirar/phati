@@ -191,6 +191,27 @@ def test_revisao_em_analise_some_da_lista_e_da_feicao_sem_a_acao(camadas, mundo,
     assert _ler(mundo.operador, f'camadas/{em_analise.publico_id}/versoes/1/feicoes').status_code == 200
 
 
+def test_versao_em_analise_da_mesma_camada_so_abre_com_a_acao_e_404_igual_ao_inexistente(camadas, mundo, cenario, fabrica_pessoa, conceder_direto):
+    # A7 (URL direta, spec 015 R9): a camada tem a v1 vigente e a v2 só em análise. A checagem da versão pedida pelo número
+    # (api.py, `versoes_visiveis(consultaveis=True)`) é que barra a v2 do Técnico; a camada, sozinha, já passa.
+    tecnico = fabrica_pessoa('Técnico sem análise')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1)
+    camada = _camada_com_feicoes_por_no(mundo, cenario)  # v1 numa revisão vigente
+    v2 = VersaoCamada.objects.create(camada=camada, empresa=cenario.x, fazenda=cenario.f1, numero=2,
+                                     sistema_original='WGS 84', origem='Sintético', enviada_por=mundo.operador)
+    em_analise = RevisaoEstudo.objects.create(empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, estudo=mundo.estudo, numero=2,
+                                              estado='em_analise', criada_por=mundo.operador, resumo_mudanca='Resumo sintético')
+    ItemRevisao.objects.create(revisao=em_analise, camada=camada, versao=v2, estudo=mundo.estudo, empresa_id=cenario.x.pk,
+                               fazenda_id=cenario.f1.pk, coluna_no='')
+    url = f'camadas/{camada.publico_id}/versoes'
+    assert _ler(tecnico, f'{url}/1/feicoes').status_code == 200  # a vigente é legível
+    sem_acao = _ler(tecnico, f'{url}/2/feicoes')
+    inexistente = _ler(tecnico, f'{url}/9/feicoes')
+    assert sem_acao.status_code == inexistente.status_code == 404  # negativo: em análise sem a ação é igual a inexistente
+    assert sem_acao.json() == inexistente.json() == NAO_ENCONTRADO
+    assert _ler(mundo.operador, f'{url}/2/feicoes').status_code == 200  # com `ver_revisao_em_analise`, a em análise abre
+
+
 # --- geometria da prévia para o mapa (R12) -----------------------------------------------------------------------------
 
 def _geometria(pessoa, envio_id, consulta=''):

@@ -708,6 +708,7 @@ def test_versoes_mostram_so_as_feicoes_lidas_e_zero_e_contagem_real(cenario, fab
     leitora = fabrica_pessoa('Leitora do T1')
     conceder_direto(leitora, cenario.cargos_x['usuario'], cenario.t1)
     v1 = _versao(enviou, cenario.f1, DATA_VERSAO, sub_area=cenario.t1)
+    _feicao(v1, cenario.g2)  # a v1 também tem feição na G2: fora do alcance da leitora, não entra na contagem (filtro_de_alcance)
     v2 = VersaoCamada.objects.create(
         camada=v1.camada, empresa=cenario.x, fazenda=cenario.f1, numero=2, sistema_original='EPSG:4674',
         origem='Levantamento sintetico', hash_original='b' * 64, caminho_original='y.bin', enviada_por=enviou,
