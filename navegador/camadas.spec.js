@@ -4,7 +4,7 @@
 // sintético, e os estados de erro e de carregamento vêm de `page.route`, então nenhum teste grava dado de negócio além do envio.
 const fs = require('node:fs');
 const { test, expect } = require('@playwright/test');
-const { dados, entrar, semRolagemHorizontal, acessivel, turmaDe } = require('./apoio.js');
+const { dados, entrar, semRolagemHorizontal, acessivel, turmaDe, cpfSintetico } = require('./apoio.js');
 
 const ENVIO_INEXISTENTE = '00000000-0000-0000-0000-000000000001';
 const ARQUIVO_SINTETICO = Buffer.from(JSON.stringify({
@@ -433,5 +433,110 @@ test('pendências: a tabela fica afastada da barra "Enviar camada"', async ({ pa
     return tabela.getBoundingClientRect().top - barra.getBoundingClientRect().bottom;
   });
   expect(vao).toBeGreaterThanOrEqual(16);
+  await conferirTela(page);
+});
+
+// Spec 015, T5.3 e T6.1: envio com limite, divisão e coluna de cultura. Empresa própria do teste, porque o estudo
+// sintético da empresa A já tem uma divisão na vigente (uma divisão por revisão no banco). Ao publicar, o item nasce
+// com as três marcas e aparece assim na revisão em análise.
+test('envio com limite e cultura: as marcas aparecem no item da revisão em análise', async ({ page }, informacoes) => {
+  const projeto = informacoes.project.name;
+  const base = 100000000 + Math.floor(Math.random() * 800000000);
+  const cpf = cpfSintetico(base);
+  const senha = `T53-${require('node:crypto').randomBytes(12).toString('hex')}`;
+  await entrar(page, dados.plataforma.cpf);
+  await page.goto('/empresas/nova');
+  const empresaNome = `Empresa Marcas ${projeto} ${Date.now()}`;
+  await page.getByLabel('Nome da empresa').fill(empresaNome);
+  await page.getByLabel('Nome do primeiro Administrador').fill('Administrador Marcas');
+  await page.getByLabel('E-mail do Administrador').fill(`marcas-${projeto}-${Date.now()}@exemplo.test`);
+  await page.getByLabel('CPF do Administrador').fill(cpf);
+  await page.getByRole('button', { name: 'Criar empresa' }).click();
+  const temporaria = (await page.locator('strong.ag-mono').textContent()).trim();
+  await page.getByRole('link', { name: 'Abrir a empresa' }).click();
+  const empresa = page.url().match(/empresa\/(\d+)\//)[1];
+  await page.context().clearCookies();
+  await entrar(page, cpf, temporaria);
+  await expect(page.getByRole('heading', { name: 'Trocar senha', level: 1 })).toBeVisible();
+  await page.getByLabel('Senha atual').fill(temporaria);
+  await page.getByLabel('Senha nova', { exact: true }).fill(senha);
+  await page.getByLabel('Repita a senha nova').fill(senha);
+  await page.getByRole('button', { name: 'Salvar senha' }).click();
+  await expect(page.getByText(/Senha alterada/)).toBeVisible();
+  await entrar(page, cpf, senha);
+
+  // Tipo de estudo com uma camada esperada de polígono, fazenda e estudo.
+  const tipo = `Tipo Marcas ${projeto} ${Date.now()}`;
+  await page.goto(`/empresa/${empresa}/tipos-de-estudo/`);
+  await page.getByRole('link', { name: 'Criar tipo de estudo' }).click();
+  await page.getByLabel('Nome do tipo').fill(tipo);
+  await page.getByLabel('Descrição').fill('Tipo sintético das marcas');
+  await page.getByRole('button', { name: 'Criar tipo' }).click();
+  await page.getByRole('link', { name: 'Nova camada esperada' }).click();
+  await page.getByLabel('Sigla', { exact: true }).fill('MAR');
+  await page.getByLabel('Nome', { exact: true }).fill('Camada das marcas');
+  await page.getByLabel('Polígono', { exact: true }).check();
+  await page.getByLabel('Obrigatoriedade').selectOption({ label: 'Obrigatória' });
+  await page.getByLabel('Ordem de cadastro').fill('1');
+  await page.getByLabel('Ordem de desenho').fill('1');
+  await page.getByRole('button', { name: 'Criar camada' }).click();
+
+  await page.goto(`/empresa/${empresa}/`);
+  await page.locator('summary[aria-label="Mais ações"]').click();
+  await page.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Cadastrar fazenda' }).click();
+  const fazendaNome = `Fazenda Marcas ${projeto} ${Date.now()}`;
+  await page.getByLabel('Nome da fazenda').fill(fazendaNome);
+  await page.getByRole('button', { name: 'Cadastrar fazenda' }).click();
+  const fazenda = page.url().match(/fazenda\/(\d+)\//)[1];
+  // A divisão por coluna liga cada feição ao nó com o mesmo nome do valor: o arquivo sintético usa `talhao = Norte`.
+  await page.goto(`/empresa/${empresa}/fazenda/${fazenda}/?aba=divisao`);
+  await page.locator('summary[aria-label="Mais ações"]').click();
+  await page.getByRole('link', { name: 'Cadastrar sub-área' }).first().click();
+  await page.getByLabel('Nome de gleba').fill('Norte');
+  await page.getByRole('button', { name: 'Cadastrar gleba' }).click();
+  await page.goto(`/empresa/${empresa}/fazenda/${fazenda}/?aba=estudos`);
+  await page.getByRole('link', { name: 'Novo estudo' }).click();
+  await page.getByLabel('Nome do estudo').fill(`Estudo Marcas ${projeto} ${Date.now()}`);
+  await page.getByLabel('Tipo de estudo').selectOption({ label: tipo });
+  await page.getByRole('button', { name: 'Criar estudo' }).click();
+  await expect(page.getByRole('heading', { name: /Estudo Marcas/, level: 1 })).toBeVisible();
+  const estudo = page.url().match(/estudo\/(\d+)(?:\?|$)/)[1];
+
+  // Envio com as três colunas do arquivo e publicação com divisão, limite e cultura.
+  await page.getByRole('link', { name: 'Enviar camada', exact: false }).first().click();
+  await page.locator('#campo_arquivo').setInputFiles({
+    name: `marcas-${Date.now()}.geojson`,
+    mimeType: 'application/geo+json',
+    buffer: Buffer.from(JSON.stringify({
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', properties: { talhao: 'Norte', cultura: 'Soja' }, geometry: { type: 'Polygon', coordinates: [dados.camadas.fora] } }],
+    })),
+  });
+  await page.locator('#enviar').click();
+  await page.waitForURL(/\/camadas\/envio\/[0-9a-f-]{36}$/);
+  await expect(page.locator('#previa-conteudo')).toBeVisible();
+  await page.getByRole('link', { name: 'Ir para a publicação' }).click();
+  await expect(page.locator('#formulario-publicacao')).toBeVisible();
+  await expect(page.locator('#campo_coluna_no option', { hasText: 'talhao' })).toHaveCount(1);
+  const nomeCamada = `Camada Marcas ${projeto} ${Date.now()}`;
+  await page.locator('#campo_nome').fill(nomeCamada);
+  await page.locator('#campo_origem').fill('Levantamento sintético do navegador');
+  await page.locator('#campo_coluna_no').selectOption({ label: 'talhao' });
+  await expect(page.locator('#campo_coluna_cultura')).toBeEnabled();
+  await page.locator('#campo_coluna_cultura').selectOption({ label: 'cultura' });
+  await page.locator('#campo_limite').selectOption({ label: 'Marcar como limite' });
+  await page.locator('#campo_sistema_confirmado').check();
+  await page.getByRole('button', { name: 'Publicar camada' }).click();
+  await expect(page.locator('#publicacao-final')).toBeVisible();
+  await expect(page.locator('#publicacao-final')).toContainText('Camada publicada');
+  await conferirTela(page);
+
+  // A revisão em análise mostra o item com as três marcas.
+  await page.goto(`/empresa/${empresa}/fazenda/${fazenda}/estudo/${estudo}`);
+  await page.getByRole('link', { name: 'Ver revisão em análise' }).click();
+  const linha = page.getByRole('table', { name: 'Itens da revisão' }).getByRole('row', { name: new RegExp(nomeCamada) });
+  await expect(linha).toContainText('Divisão: talhao');
+  await expect(linha).toContainText('Limite da fazenda');
+  await expect(linha).toContainText('Cultura: cultura');
   await conferirTela(page);
 });

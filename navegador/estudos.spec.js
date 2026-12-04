@@ -927,3 +927,41 @@ test('m. Nome, estado e ação cabem na tabela em 320 px; o raster vira selo de 
   await expect(linha(page, 'RAS').locator('.ag-selo[data-tom="info"]')).toBeVisible();
   await conferirTabelaSemRolagem(page, 'Checklist das camadas esperadas', linha(page, 'POL').getByRole('link', { name: /Enviar camada/ }));
 });
+
+// --- k. Janela do estudo com revisão em análise (spec 015, R10, R12; T5.2 e T6.1) ---
+
+test('k. Janela do estudo mostra a revisão em análise, a marca no checklist e os atalhos para revisão e histórico', async ({ page }, informacoes) => {
+  const { fazendaId, estudoId } = await prepararEstudo(page, informacoes, 'K', [
+    { sigla: 'POL', nome: 'Polígono obrigatório', geometrias: ['Polígono'], obrigatoriedade: 'Obrigatória', cadastro: 1, desenho: 1 },
+  ]);
+  const envioId = await enviarArquivo(page, fazendaId, POLIGONO);
+  await irDaPreviaParaPublicacao(page);
+  // A camada é publicada na camada esperada POL: a linha do checklist passa a "Publicada" com a marca "em análise".
+  await page.locator('#campo_camada_esperada').selectOption({ label: 'POL · Polígono obrigatório' });
+  await publicar(page, nomeUnico('Camada K', informacoes));
+
+  await page.goto(urlEstudo(fazendaId, estudoId));
+  // Selo da revisão em análise e os dois atalhos, além do link de abrir a revisão.
+  await expect(page.getByText('Em análise', { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Ver revisão em análise' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Aprovar revisão' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'abrir revisão' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Histórico' })).toBeVisible();
+  // O checklist mostra a camada publicada com a marca "em análise".
+  const linhaPublicada = linha(page, 'POL');
+  await expect(linhaPublicada.getByText('Publicada', { exact: true })).toBeVisible();
+  await expect(linhaPublicada.getByText('em análise', { exact: true })).toBeVisible();
+  await conferirTela(page);
+
+  // O botão Histórico leva à lista de revisões, com a revisão em análise.
+  await page.getByRole('link', { name: 'Histórico' }).click();
+  await expect(page.getByRole('heading', { name: 'Histórico do estudo', level: 1 })).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Revisões do estudo' }).getByRole('row', { name: /Revisão 1/ })).toContainText('Em análise');
+  await conferirTela(page);
+
+  // O atalho da janela abre a revisão.
+  await page.goto(urlEstudo(fazendaId, estudoId));
+  await page.getByRole('link', { name: 'Ver revisão em análise' }).click();
+  await expect(page.getByRole('heading', { name: 'Revisão 1', level: 1 })).toBeVisible();
+  await conferirTela(page);
+});
