@@ -16,8 +16,10 @@ from django.db import connection
 from django.test import Client
 from django.utils import timezone
 
+from catalogo import revisao
 from catalogo.ingestao import Limites, MENSAGEM_TAMANHO
-from catalogo.models import AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao,
+                             RevisaoEstudo, Tema, VersaoCamada)
 from catalogo.testes.test_ingestao import geojson
 from identidade import cpf as modulo_cpf
 from projeto.ficha import CAMPOS, SEM_INFORMACAO
@@ -120,6 +122,51 @@ def test_feliz_envia_le_previa_publica_lista_e_le_feicoes(camadas, mundo):
     assert [i['indice'] for i in v2['itens']] == [1, 2]
     pks = list(Feicao.objects.filter(versao__camada__publico_id=camada_id, versao__numero=2).order_by('id').values_list('id', flat=True))
     assert pks[0] > 2
+
+
+# --- divisão na listagem: só a marca do item vigente ----------------------------------------------------------------
+
+def _camada_com_divisao(mundo, *, estado, coluna_no, numero=1):
+    camada = Camada.objects.create(estudo=mundo.estudo, empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk,
+                                   nome=f'Divisão {numero}')
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintetico', hash_original='a' * 64, caminho_original='d.bin', enviada_por=mundo.operador,
+        estudo_id=mundo.estudo.pk,
+    )
+    revisao_estudo = RevisaoEstudo.objects.create(
+        empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk, estudo=mundo.estudo, numero=numero, estado=estado,
+        criada_por=mundo.operador, resumo_mudanca='Resumo sintético',
+    )
+    ItemRevisao.objects.create(revisao=revisao_estudo, camada=camada, versao=versao, estudo=mundo.estudo,
+                               empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk, coluna_no=coluna_no)
+    return camada, revisao_estudo
+
+
+def _divisao_da_lista(mundo):
+    return {item['nome']: item['divisao']
+            for item in _ler(mundo.operador, f'fazendas/{mundo.f1.pk}/camadas').json()['itens']}
+
+
+def _edicao_de(revisao_estudo):
+    return RevisaoEstudo.objects.get(pk=revisao_estudo.pk).edicao
+
+
+def test_lista_de_camadas_mostra_divisao_so_do_item_vigente(camadas, mundo):
+    _, em_analise = _camada_com_divisao(mundo, estado='em_analise', coluna_no='no')
+    # Item em análise nunca conta, mesmo com a coluna marcada: a listagem é da vigente (R15).
+    assert _divisao_da_lista(mundo) == {'Divisão 1': False}
+    revisao.tornar_vigente(mundo.operador, em_analise, 'Aprovação sintética', _edicao_de(em_analise))
+    assert _divisao_da_lista(mundo) == {'Divisão 1': True}
+    # A retirada também só vale depois de aprovada: a revisão em análise ainda não muda a listagem.
+    vigente = RevisaoEstudo.objects.get(pk=em_analise.pk)
+    nova = revisao.nova_a_partir_de(mundo.operador, vigente)
+    item = ItemRevisao.objects.get(revisao=nova)
+    revisao.editar_item(mundo.operador, nova, item, _edicao_de(nova), retirar_divisao=True)
+    assert _divisao_da_lista(mundo) == {'Divisão 1': True}
+    revisao.editar(mundo.operador, nova, 'Retira a divisão', '', '', _edicao_de(nova))
+    revisao.tornar_vigente(mundo.operador, nova, 'Retirada aprovada', _edicao_de(nova))
+    assert _divisao_da_lista(mundo) == {'Divisão 1': False}
 
 
 # --- geometria da prévia para o mapa (R12) -----------------------------------------------------------------------------
@@ -369,14 +416,85 @@ def test_camada_esperada_ausente_mantem_e_nula_remove_o_vinculo(camadas, mundo):
 
     sem_campo = _publicar(mundo.operador, _envio_do_operador(mundo), estudo_id=mundo.estudo.pk, camada_id=camada_id, nos=nos)
     assert sem_campo.status_code == 201, sem_campo.content
-    assert Camada.objects.get(publico_id=camada_id).camada_esperada_id == esperada.pk  # ausente mantém
+    item = ItemRevisao.objects.get(camada__publico_id=camada_id, revisao__estado='em_analise')
+    assert item.camada_esperada_id == esperada.pk  # ausente mantém a do item (R3)
 
     CamadaEsperada.objects.filter(pk=esperada.pk).update(
         arquivada_em=timezone.now(), arquivada_por=mundo.operador, arquivamento=uuid4())
     nula = _publicar(mundo.operador, _envio_do_operador(mundo), estudo_id=mundo.estudo.pk, camada_id=camada_id,
                      camada_esperada_id=None, nos=nos)
     assert nula.status_code == 201, nula.content
-    assert Camada.objects.get(publico_id=camada_id).camada_esperada_id is None  # nulo remove, mesmo com a anterior arquivada
+    item = ItemRevisao.objects.get(camada__publico_id=camada_id, revisao__estado='em_analise')
+    assert item.camada_esperada_id is None  # nulo remove, mesmo com a anterior arquivada
+
+
+# --- marcas da publicação pela URL real: omitido herda, nulo/falso remove, texto/verdadeiro define (R15) ---------------
+
+
+def _poligonos_das_marcas():
+    return geojson([_poligono(no='G1', cult='Soja', cult2='Milho'), _poligono(no='G2', cult='Soja', cult2='Milho')])
+
+
+def _item_em_analise_da(camada_id):
+    return ItemRevisao.objects.get(camada__publico_id=camada_id, revisao__estado='em_analise')
+
+
+def test_publicacao_http_campos_omitidos_herdam_divisao_limite_e_cultura(camadas, mundo):
+    primeira = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                         coluna_no='no', limite=True, coluna_cultura='cult')
+    assert primeira.status_code == 201, primeira.content
+    camada_id = primeira.json()['camada_id']
+    # Segundo envio sem nenhuma das três marcas: herda o item anterior da camada (R15).
+    segunda = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                        camada_id=camada_id)
+    assert segunda.status_code == 201, segunda.content
+    item = _item_em_analise_da(camada_id)
+    assert (item.coluna_no, item.coluna_cultura, item.limite) == ('no', 'cult', True)
+
+
+def test_publicacao_http_coluna_no_nula_remove_divisao_e_cultura(camadas, mundo):
+    primeira = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                         coluna_no='no', coluna_cultura='cult')
+    assert primeira.status_code == 201, primeira.content
+    camada_id = primeira.json()['camada_id']
+    # Nulo explícito retira a divisão; a cultura herdada cai junto, sem ser informada (R15).
+    segunda = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                        camada_id=camada_id, coluna_no=None, nos=[mundo.g1.pk, mundo.g1.pk])
+    assert segunda.status_code == 201, segunda.content
+    item = _item_em_analise_da(camada_id)
+    assert (item.coluna_no, item.coluna_cultura) == ('', '')
+
+
+def test_publicacao_http_coluna_cultura_nula_limpa_e_texto_define(camadas, mundo):
+    primeira = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                         coluna_no='no', coluna_cultura='cult')
+    assert primeira.status_code == 201, primeira.content
+    camada_id = primeira.json()['camada_id']
+    # Nulo explícito limpa a cultura, mantendo a divisão herdada.
+    nula = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                     camada_id=camada_id, coluna_cultura=None)
+    assert nula.status_code == 201, nula.content
+    item = _item_em_analise_da(camada_id)
+    assert (item.coluna_no, item.coluna_cultura) == ('no', '')
+    # Texto define outra coluna de cultura, com a divisão ainda herdada.
+    texto = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                      camada_id=camada_id, coluna_cultura='cult2')
+    assert texto.status_code == 201, texto.content
+    item = _item_em_analise_da(camada_id)
+    assert (item.coluna_no, item.coluna_cultura) == ('no', 'cult2')
+
+
+def test_publicacao_http_limite_verdadeiro_e_falso_define_a_marca(camadas, mundo):
+    primeira = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                         limite=True, nos=[mundo.g1.pk, mundo.g1.pk])
+    assert primeira.status_code == 201, primeira.content
+    camada_id = primeira.json()['camada_id']
+    assert _item_em_analise_da(camada_id).limite is True
+    # Falso explícito remove o limite.
+    segunda = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                        camada_id=camada_id, limite=False, nos=[mundo.g1.pk, mundo.g1.pk])
+    assert segunda.status_code == 201, segunda.content
+    assert _item_em_analise_da(camada_id).limite is False
 
 
 def test_envio_pelo_navegador_exige_o_token_csrf(camadas, mundo):
@@ -707,9 +825,9 @@ def test_envio_sem_permissao_nao_aceita_os_campos_novos(camadas, mundo):
 # --- prévia com área, colunas preenchidas e nomes do envio (spec 012 T7.1, R24) ----------------------------------------
 
 
-def _poligono(valor=0, obs=''):
+def _poligono(valor=0, obs='', **extras):
     """Quadrado sintético de ~0,01° × 0,01° (~1,2 km²) em SRID 4674, como o da publicação."""
-    return {'type': 'Feature', 'properties': {'valor': valor, 'obs': obs},
+    return {'type': 'Feature', 'properties': {'valor': valor, 'obs': obs, **extras},
             'geometry': {'type': 'Polygon', 'coordinates': [[[-48.30, -10.70], [-48.29, -10.70], [-48.29, -10.69],
                                                              [-48.30, -10.69], [-48.30, -10.70]]]}}
 

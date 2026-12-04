@@ -112,3 +112,21 @@ def test_edicao_com_nome_e_municipio_mostra_os_dois_e_sem_municipio_no_detalhe_n
     assert resumo == 'De "F1" para "F2". Município de "A" para "B".'
     assert 'Município' not in rotulo_e_resumo('fazenda_renomeada', {'nome_antigo': 'F1', 'nome_novo': 'F2'})[1]
 
+
+@pytest.mark.parametrize(('acao', 'detalhes', 'esperado'), [
+    ('revisao_aberta', {'numero': 3, 'nome': 'Estudo Solo'},
+     ('Revisão aberta', 'Revisão 3 do estudo "Estudo Solo".')),
+    ('revisao_alterada', {'numero': 2, 'edicao': 5},
+     ('Revisão alterada', 'Revisão 2, edição 5.')),
+    ('revisao_item_retirado', {'numero': 2, 'nome': 'Camada A'},
+     ('Camada retirada da revisão', 'Camada "Camada A" retirada da revisão 2.')),
+    ('revisao_tornada_vigente', {'numero': 2, 'numero_substituida': 1},
+     ('Revisão tornada vigente', 'Revisão 2 tornada vigente.')),
+    ('revisao_recusada', {'numero': 2},
+     ('Revisão recusada', 'Revisão 2 recusada.')),
+    ('revisao_conferida', {'numero': 2, 'edicao_conferida': 4},
+     ('Revisão conferida', 'Revisão 2 conferida.')),
+])
+def test_texto_exato_das_acoes_da_revisao_de_estudo(acao, detalhes, esperado):
+    assert rotulo_e_resumo(acao, detalhes) == esperado
+

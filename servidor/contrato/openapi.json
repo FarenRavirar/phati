@@ -393,6 +393,17 @@
             ],
             "title": "Camada Id"
           },
+          "coluna_cultura": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coluna Cultura"
+          },
           "coluna_no": {
             "anyOf": [
               {
@@ -407,6 +418,17 @@
           "estudo_id": {
             "title": "Estudo Id",
             "type": "integer"
+          },
+          "limite": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limite"
           },
           "metadados": {
             "additionalProperties": true,

@@ -23,7 +23,6 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
-from django.db import IntegrityError, transaction
 from django.db.models import Max
 from django.utils import timezone
 
@@ -31,9 +30,11 @@ from catalogo import original
 from catalogo.envios import ACAO
 from catalogo.ingestao import ingerir_envio
 from catalogo.metadados import atributos_da_previa, montar_previa
-from catalogo.models import (ESTADO_EM_ANALISE, AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao,
+from catalogo.models import (ESTADO_EM_ANALISE, AtributoVersao, Camada, EnvioCamada, Estudo, Feicao, ItemRevisao,
                              VersaoCamada)
 from catalogo.no_sugerido import SugestaoNo, area_somada, contornos_da_divisao, nos_da_fazenda, sugerir_no
+from catalogo.revisao import (AUSENTE, RecusaRevisao, _marcas_da_publicacao, abrir_em_analise, acrescentar_item,
+                              camada_esperada_de_trabalho, revisao_em_analise, validar_camada_esperada)
 from comum.auditoria import auditar
 from projeto.ficha import CAMPOS, SEM_INFORMACAO
 from permissao.pode import com_permissao, escopo_arquivado, esquecer, pode
@@ -50,13 +51,6 @@ class RecusaPublicacao(Exception):
     def __init__(self, erros):
         super().__init__('; '.join(erros))
         self.erros = list(erros)
-
-
-class _Ausente:
-    """Marca `camada_esperada_id` omitido, diferente de nulo explícito (spec 014, R7; decisão do mantenedor 2026-12-02)."""
-
-
-AUSENTE = _Ausente()
 
 
 def _envio_da_confirmacao(pessoa, envio_id):
@@ -143,28 +137,6 @@ def _nos_pelo_nome(envio, coluna, atributos, feicoes):
     return ids
 
 
-def _alinhar_divisao(camada, coluna):
-    """Marca a camada como divisão da fazenda, ou confere a marca que ela já tem (D119). Uma divisão por fazenda.
-
-    Corrida: duas publicações de estudos diferentes da mesma fazenda podem passar pelo `exists()` antes de qualquer uma
-    gravar. Quem grava por último bate no índice único parcial (Django: `UniqueConstraint(condition=...)` vira
-    `CREATE UNIQUE INDEX`; PostgreSQL: índice parcial). O `IntegrityError` vira recusa, num ponto de salvamento."""
-    if camada.coluna_no is None:
-        if coluna is None:
-            return
-        if Camada.objects.filter(fazenda_id=camada.fazenda_id, coluna_no__isnull=False).exists():
-            raise RecusaPublicacao(['já existe divisão desta fazenda'])
-        camada.coluna_no = coluna
-        try:
-            with transaction.atomic():
-                camada.save(update_fields=['coluna_no'])
-        except IntegrityError:
-            raise RecusaPublicacao(['já existe divisão desta fazenda']) from None
-        return
-    if coluna != camada.coluna_no:
-        raise RecusaPublicacao(['camada é a divisão da fazenda: publique com a coluna do nó marcada'])
-
-
 def _sugestoes(envio, feicoes, contornos):
     """Sugestão completa de cada feição (motivo e área por nó), recalculada aqui e não confiada ao cliente (R7).
     Sem divisão, toda feição fica sem sugestão."""
@@ -199,29 +171,12 @@ def _camada_da_publicacao(estudo, camada_id, nome):
     return camada
 
 
-def _camada_esperada_da_publicacao(envio, estudo, camada_esperada_id, previa, camada=None):
-    """Camada esperada do envio (R8), lida depois do estudo e antes dos nós, sem trava.
-
-    O id efetivo é o informado, o `camada_esperada_id` da camada existente quando o campo é omitido (`AUSENTE`), ou nulo
-    explícito, que remove o vínculo e vira "não prevista". Qualquer id passa pelo mesmo caminho: confere existência,
-    arquivamento, o tema do estudo e a geometria do arquivo; divergência recusa antes de gravar. Envio vetorial nunca casa
-    `raster`: `previa.tipo` já é a família da ingestão (Point/MultiPoint -> ponto, LineString/MultiLineString -> linha,
-    Polygon/MultiPolygon -> poligono)."""
-    if camada_esperada_id is AUSENTE:
-        camada_esperada_id = camada.camada_esperada_id if camada is not None else None
-    if camada_esperada_id is None:
-        return None
-    # Sem trava: FOR UPDATE exigiria a política de UPDATE (só empresa); arquivamento concorrente cai em "camada de item arquivado" (checklist da spec 014).
-    esperada = CamadaEsperada.objects.filter(pk=camada_esperada_id, empresa_id=envio.empresa_id).first()
-    if esperada is None:
-        raise RecusaPublicacao(['camada esperada não encontrada'])
-    if esperada.arquivada_em is not None:
-        raise RecusaPublicacao(['camada esperada arquivada'])
-    if esperada.tema_id != estudo.tema_id:
-        raise RecusaPublicacao(['camada esperada de outro tema do estudo'])
-    if previa.tipo not in esperada.geometrias:
-        raise RecusaPublicacao([f'geometria do arquivo ({previa.tipo}) não aceita por esta camada esperada'])
-    return esperada
+def _camada_esperada_efetiva(camada, estudo, camada_esperada_id, pessoa):
+    """Id efetivo: informado, ou o do item de trabalho quando omitido; sem item, a reserva `Camada.camada_esperada` (R3)."""
+    if camada_esperada_id is not AUSENTE:
+        return camada_esperada_id
+    esperada = camada_esperada_de_trabalho(camada, estudo, pessoa)
+    return esperada.pk if esperada is not None else None
 
 
 def _conferir_previa(previa, completa, ocultos, sistema_confirmado):
@@ -250,7 +205,7 @@ def _nos_da_publicacao(envio, previa, atributos, nos, coluna_no):
     return nos_da_coluna
 
 
-def _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos):
+def _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos, revisao):
     """Versão "em análise" com atributos e feições. Chamado com o estudo travado (o número depende disso)."""
     m = completa.metadados
     numero = _proximo_numero(camada)
@@ -258,7 +213,8 @@ def _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos):
         camada=camada, empresa_id=envio.empresa_id, fazenda_id=envio.fazenda_id, numero=numero,
         estado=ESTADO_EM_ANALISE, sistema_original=f'{previa.sistema}; {previa.origem_sistema}',
         origem=m.obrigatorios['origem'], hash_original=envio.hash_original,
-        caminho_original=envio.arquivo_temporario, enviada_por=pessoa, estudo=camada.estudo, **m.opcionais,
+        caminho_original=envio.arquivo_temporario, enviada_por=pessoa, estudo=camada.estudo,
+        revisao_de_entrada=revisao, **m.opcionais,
     )
     AtributoVersao.objects.bulk_create([
         AtributoVersao(versao=versao, empresa_id=envio.empresa_id, fazenda_id=envio.fazenda_id,
@@ -288,17 +244,15 @@ def _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos):
 
 
 def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, camada_esperada_id=AUSENTE, ocultos=(), nos=(),
-                   coluna_no=None, sistema_confirmado=False, agora=None):
-    """Publica o envio como versão "em análise" (R2). Qualquer recusa ou falha deixa o banco como estava (R13).
+                   coluna_no=AUSENTE, limite=AUSENTE, coluna_cultura=AUSENTE, sistema_confirmado=False, agora=None):
+    """Publica o envio como versão "em análise", na revisão de trabalho (R2, R3, R15). Recusa desfaz tudo, inclusive a
+    revisão aberta nesta transação.
 
-    `nos`: um id de nó (ou None) por feição, na ordem da prévia (sem `coluna_no`). `coluna_no`: marca a camada como divisão
-    da fazenda e liga cada feição ao nó pelo nome dessa coluna; `nos`, se vier, tem de bater com o que o nome dá.
-    `camada_esperada_id`: camada do dicionário do estudo (R8). Omitido, a camada existente mantém o vínculo; nulo
-    explícito remove o vínculo ("não prevista"); um id troca para ele, com a mesma conferência (existe, não arquivada,
-    tema e geometria). Uma camada esperada só recebe uma camada nova por estudo: a segunda publicação recusa e orienta
-    publicar como nova versão da camada existente.
+    `nos`: um id de nó (ou None) por feição, na ordem da prévia. `coluna_no`, `limite` e `coluna_cultura` seguem a regra
+    de `_marcas_da_publicacao`: ausente herda o item anterior da camada, nulo/falso remove, texto/verdadeiro define.
+    `camada_esperada_id` omitido vem do item de trabalho (em análise, senão vigente); sem item, da reserva
+    `Camada.camada_esperada`. Um id troca para ele, com a mesma conferência (existe, não arquivada, tema e geometria).
     `ocultos`: nomes de coluna a ocultar (R9). `sistema_confirmado`: obrigatório fora de SIRGAS 2000 (R4).
-    Sugestão de nó: pelos contornos da divisão marcada da fazenda (D119); sem divisão, não há sugestão.
     `agora` (opcional) é tomado depois da trava: a espera pela trava conta para a expiração (R12).
     """
     with com_permissao(pessoa, ACAO):
@@ -311,21 +265,28 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, ca
         completa = montar_previa(previa, metadados)
         atributos = _conferir_previa(previa, completa, ocultos, sistema_confirmado)
         camada = _camada_da_publicacao(estudo, camada_id, completa.metadados.obrigatorios['nome'])
-        camada_esperada = _camada_esperada_da_publicacao(envio, estudo, camada_esperada_id, previa, camada)
-        # Decisão do mantenedor (2026-12-02): uma camada por item. Uma camada esperada já ligada a outra camada do estudo
-        # recebe nova versão da existente, não uma segunda camada nova.
-        if camada_id is None and camada_esperada is not None and Camada.objects.filter(
-                estudo=estudo, camada_esperada=camada_esperada).exists():
-            raise RecusaPublicacao(['já existe camada desta camada esperada neste estudo: publique como nova versão da camada existente'])
-        if camada.camada_esperada_id != (camada_esperada.pk if camada_esperada is not None else None):
-            camada.camada_esperada = camada_esperada
-            camada.save(update_fields=['camada_esperada'])
-        nos = _nos_da_publicacao(envio, previa, atributos, nos, coluna_no)
-        contornos = {} if coluna_no is not None else contornos_da_divisao(envio.fazenda)
-        sugeridos = _sugeridos(envio, previa.feicoes, contornos)
-        _alinhar_divisao(camada, coluna_no)
-        versao = _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos)
-        _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos)
+        try:
+            revisao = revisao_em_analise(estudo) or abrir_em_analise(estudo, pessoa)
+            item_anterior = ItemRevisao.objects.filter(revisao=revisao, camada=camada).first()
+            esperada_id = _camada_esperada_efetiva(camada, estudo, camada_esperada_id, pessoa)
+            camada_esperada = validar_camada_esperada(esperada_id, envio.empresa_id, estudo, previa.tipo)
+            # Uma camada esperada já ligada a outra camada da revisão: publicar como nova versão da existente (R3, A28).
+            if camada_esperada is not None and ItemRevisao.objects.filter(
+                    revisao=revisao, camada_esperada=camada_esperada).exclude(camada=camada).exists():
+                raise RecusaRevisao(['já existe camada desta camada esperada neste estudo: publique como nova versão da camada existente'])
+            marcas = _marcas_da_publicacao(
+                coluna_no=coluna_no, limite=limite, coluna_cultura=coluna_cultura, item_anterior=item_anterior,
+                atributos=atributos, ocultos=set(ocultos), tipo=previa.tipo, revisao=revisao, camada=camada,
+            )
+            coluna_efetiva = marcas.coluna_no or None
+            nos = _nos_da_publicacao(envio, previa, atributos, nos, coluna_efetiva)
+            contornos = {} if coluna_efetiva is not None else contornos_da_divisao(envio.fazenda)
+            sugeridos = _sugeridos(envio, previa.feicoes, contornos)
+            versao = _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos, revisao)
+            acrescentar_item(pessoa, revisao, versao, camada_esperada, marcas=marcas)
+            _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos)
+        except RecusaRevisao as erro:
+            raise RecusaPublicacao(erro.erros) from None
         envio.delete()  # o original fica: é `caminho_original` da versão (R15); só a linha do envio sai
     return versao
 

@@ -28,6 +28,11 @@ function urlDoEnvio(modelo, envioId) {
 const LIMITE_DE_ITENS_DE_REVISAO = 50;
 const ROTULO_PROPRIA_FAZENDA = 'Própria fazenda';
 const ROTULO_ESCOLHA_NO = 'Escolha o nó';
+// Valor do select de divisão que mantém a marca do item anterior: `montarPublicacao` omite `coluna_no` e `nos` (R15).
+const MANTER_DIVISAO = '__manter__';
+// Prefixo dos valores de opção das colunas reais: distingue o comando "Manter" de uma coluna chamada `__manter__` (achado
+// de revisão), e `lerCampos` retira o prefixo antes de enviar.
+const PREFIXO_COLUNA = 'coluna:';
 
 // Nó de cada feição para a publicação. Feição da revisão recebe a escolha da pessoa (`null` = própria fazenda); as demais, a
 // sugestão da prévia. Sem escolha, vale a sugestão.
@@ -38,16 +43,24 @@ function montarNos(previa, escolhas) {
 }
 
 function montarPublicacao(campos, previa) {
-  return {
+  const corpo = {
     estudo_id: Number(campos.estudo_id),
     metadados: { nome: campos.nome, tema: campos.tema, origem: campos.origem },
     camada_id: campos.camada_id || null,
     camada_esperada_id: campos.camada_esperada_id ? Number(campos.camada_esperada_id) : null,
     ocultos: campos.ocultos,
-    coluna_no: campos.coluna_no || null,
-    nos: campos.coluna_no ? [] : montarNos(previa, campos.escolhas || {}),
     sistema_confirmado: Boolean(campos.sistema_confirmado),
   };
+  // "Manter" não manda `coluna_no` nem `nos`: o servidor herda a divisão (e a cultura) do item anterior (R15). "Sem
+  // divisão" manda `null` explícito, que retira a marca. `manter_divisao` vem do select e não colide com uma coluna
+  // chamada `__manter__`; sem ele (chamada direta), o valor do comando ainda vale por compatibilidade.
+  const manterDivisao = campos.manter_divisao === true
+    || (campos.manter_divisao === undefined && campos.coluna_no === MANTER_DIVISAO);
+  if (!manterDivisao) {
+    corpo.coluna_no = campos.coluna_no || null;
+    corpo.nos = campos.coluna_no ? [] : montarNos(previa, campos.escolhas || {});
+  }
+  return corpo;
 }
 
 // Lista de camadas esperadas por estudo veio do servidor num `data-` da seção (sem rota nova, R7).
@@ -465,21 +478,41 @@ function marcarOcultos(documento, colunas) {
   });
 }
 
-function preencherDivisao(documento, colunas) {
+function preencherDivisao(documento, colunas, atual = '') {
   const seletor = documento.getElementById('campo_coluna_no');
-  colunas.forEach((coluna) => {
+  if (!seletor) return;
+  const opcoes = [];
+  if (atual) opcoes.push({ valor: MANTER_DIVISAO, rotulo: `Manter divisão atual (${atual})` });
+  opcoes.push({ valor: '', rotulo: 'Sem divisão por coluna' });
+  colunas.forEach((coluna) => opcoes.push({ valor: PREFIXO_COLUNA + coluna, rotulo: coluna }));
+  seletor.replaceChildren(...opcoes.map(({ valor, rotulo }) => {
     const opcao = documento.createElement('option');
-    opcao.value = coluna;
-    opcao.textContent = coluna;
-    seletor.append(opcao);
-  });
+    opcao.value = valor;
+    opcao.textContent = rotulo;
+    return opcao;
+  }));
+  seletor.value = atual ? MANTER_DIVISAO : '';
+}
+
+// Divisão atual do item de trabalho da camada existente escolhida; sem item (camada nova ou retirada), vazia.
+function divisaoDaCamada(porEstudo, estudoId, camadaId) {
+  const camada = camadaPorId(porEstudo, estudoId, camadaId);
+  return camada?.coluna_no ? String(camada.coluna_no) : '';
+}
+
+function atualizarDivisao(documento, colunas, porEstudo, estudoId, camadaId) {
+  preencherDivisao(documento, colunas, divisaoDaCamada(porEstudo, estudoId, camadaId));
 }
 
 function lerCampos(documento) {
   const valor = (id) => documento.getElementById(id).value;
+  const colunaBruta = valor('campo_coluna_no');
   return {
     estudo_id: valor('campo_estudo_id'), camada_id: valor('campo_camada_id'), camada_esperada_id: valor('campo_camada_esperada'),
-    nome: valor('campo_nome'), tema: valor('campo_tema'), origem: valor('campo_origem'), coluna_no: valor('campo_coluna_no'),
+    nome: valor('campo_nome'), tema: valor('campo_tema'), origem: valor('campo_origem'),
+    // `manter_divisao` separa o comando "Manter" de uma coluna real `__manter__`; o prefixo das colunas é retirado aqui.
+    coluna_no: colunaBruta.startsWith(PREFIXO_COLUNA) ? colunaBruta.slice(PREFIXO_COLUNA.length) : colunaBruta,
+    manter_divisao: colunaBruta === MANTER_DIVISAO,
     ocultos: [...documento.querySelectorAll('input[name="ocultos"]:checked')].map((caixa) => caixa.value),
     sistema_confirmado: documento.getElementById('campo_sistema_confirmado').checked,
   };
@@ -581,7 +614,6 @@ async function iniciarConfirmacao(documento, secao) {
   const { previa, erro } = await carregarPrevia(documento, secao, 'publicacao-carregando');
   if (erro) return mostrarAviso(documento, 'publicacao-erro', erro);
   marcarOcultos(documento, previa.colunas);
-  preencherDivisao(documento, previa.colunas);
   montarRevisao(documento, previa);
   // Estudo escolhido, camada esperada e camada existente (R7/L4): as listas seguem o estudo; a seleção inicial vem do servidor.
   const porEstudo = camadasPorEstudo(secao);
@@ -597,6 +629,16 @@ async function iniciarConfirmacao(documento, secao) {
   preencherCamadasDoEstudo(documento, porEstudo, seletorEstudo.value, camadaDoLinkInvalida ? '' : seletorCamadaId?.value,
     seletorCamada.value, !camadaDoLinkInvalida);
   preencherNomeDaCamada(documento, porEstudo, seletorEstudo.value, seletorCamadaId?.value);
+  // Reconstrói o seletor de divisão só quando a camada muda: mudar apenas o vínculo preserva a escolha (inclusive "Sem
+  // divisão"), em vez de voltar para "Manter" e restaurar a divisão que a pessoa retirou (achado de revisão).
+  let camadaDaDivisao;
+  const sincronizarDivisao = () => {
+    const camadaId = seletorCamadaId?.value ?? '';
+    if (camadaId === camadaDaDivisao) return;
+    camadaDaDivisao = camadaId;
+    atualizarDivisao(documento, previa.colunas, porEstudo, seletorEstudo.value, camadaId);
+  };
+  sincronizarDivisao();
   // Só o texto digitado em "Nova camada" é o nome da pessoa: com camada existente escolhida, o campo é o nome dela.
   campoNome?.addEventListener('input', () => {
     if (!seletorCamadaId || seletorCamadaId.value === '') guardarNomeDaPessoa(documento, campoNome.value);
@@ -607,6 +649,7 @@ async function iniciarConfirmacao(documento, secao) {
     preencherTemaDoEstudo(documento, porEstudo, seletorEstudo.value);
     preencherCamadasDoEstudo(documento, porEstudo, seletorEstudo.value, '', '');
     preencherNomeDaCamada(documento, porEstudo, seletorEstudo.value, seletorCamadaId?.value);
+    sincronizarDivisao();
   });
   seletorCamada.addEventListener('change', () => {
     // Camada esperada com camada própria seleciona a dela; sem camada própria, a camada escolhida à mão continua
@@ -615,6 +658,7 @@ async function iniciarConfirmacao(documento, secao) {
     const selecionada = casada ? String(casada.valor) : camadaExplicita(documento);
     preencherCamadasDoEstudo(documento, porEstudo, seletorEstudo.value, selecionada, seletorCamada.value);
     preencherNomeDaCamada(documento, porEstudo, seletorEstudo.value, seletorCamadaId?.value);
+    sincronizarDivisao();
   });
   seletorCamadaId?.addEventListener('change', () => {
     guardarCamadaExplicita(documento, seletorCamadaId.value);
@@ -624,6 +668,7 @@ async function iniciarConfirmacao(documento, secao) {
       if (opcao) seletorCamada.value = String(camada.camada_esperada);
     }
     preencherNomeDaCamada(documento, porEstudo, seletorEstudo.value, seletorCamadaId.value);
+    sincronizarDivisao();
   });
   const formulario = documento.getElementById('formulario-publicacao');
   formulario.hidden = false;
@@ -664,6 +709,6 @@ function iniciar(documento) {
 
 if (typeof document !== 'undefined') iniciar(document);
 if (typeof module !== 'undefined') {
-  module.exports = { iniciarEnvio, rotuloDoServidor, mensagemDoErro, urlDoEnvio, montarPublicacao, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha, resultadoDaPublicacao, esconderAvisosDePublicacao, montarItemDeRevisao, montarNos, opcoesDeNo, rotuloDaRevisao, pendenciasDeEscolha, avisoDeBloqueio, LIMITE_DE_ITENS_DE_REVISAO, erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna, camadasPorEstudo, preencherCamadasEsperadas, preencherTemaDoEstudo, camadasDoEstudo, camadaDaEsperada,
+  module.exports = { iniciarEnvio, rotuloDoServidor, mensagemDoErro, urlDoEnvio, montarPublicacao, MANTER_DIVISAO, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha, resultadoDaPublicacao, esconderAvisosDePublicacao, montarItemDeRevisao, montarNos, opcoesDeNo, rotuloDaRevisao, pendenciasDeEscolha, avisoDeBloqueio, LIMITE_DE_ITENS_DE_REVISAO, erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna, camadasPorEstudo, preencherCamadasEsperadas, preencherTemaDoEstudo, camadasDoEstudo, camadaDaEsperada,
   preencherCamadasDoEstudo, preencherNomeDaCamada, camadaPorId, guardarNomeDaPessoa, nomeDaPessoa, iniciarNomeDaPessoa, iniciarConfirmacao };
 }

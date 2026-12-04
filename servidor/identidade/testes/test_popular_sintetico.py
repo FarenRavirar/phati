@@ -167,11 +167,11 @@ def test_envio_vencido_da_tela_de_camadas_ja_nasce_vencido(dados):
 
 
 def test_a3_tem_divisao_com_dois_nos_e_feicoes_que_cruzam_e_ficam_fora(dados):
-    # Feliz: a divisão da A3 tem os dois nós, a camada marcada com `coluna_no`, e a exportação traz as coordenadas do Playwright.
+    # Feliz: a divisão da A3 tem os dois nós, a marca no item da revisão, e a exportação traz as coordenadas do Playwright.
     nos = dados['camadas']['nos_a3']
     assert len(nos) == 2
     assert SubArea.objects.filter(pk__in=nos, fazenda_id=dados['fazendas_a'][2]).count() == 2
-    assert Camada.objects.filter(fazenda_id=dados['fazendas_a'][2], coluna_no='no').count() == 1
+    assert ItemRevisao.objects.filter(revisao__estudo__fazenda_id=dados['fazendas_a'][2], coluna_no='no').count() == 1
     assert Feicao.objects.filter(versao__camada__fazenda_id=dados['fazendas_a'][2], sub_area__isnull=False).count() == 2
     assert len(dados['camadas']['cruza']) == 5  # anel de cinco posições
     assert dados['camadas']['cruza'][0] == dados['camadas']['cruza'][-1]  # anel fechado
@@ -181,8 +181,8 @@ def test_a3_tem_divisao_com_dois_nos_e_feicoes_que_cruzam_e_ficam_fora(dados):
     assert len(dados['camadas']['ponto']) == 2  # ponto dentro do nó 1 (R7)
 
 
-def test_a3_tem_revisao_vigente_com_item_e_marca_nos_dois_lugares(dados):
-    # Spec 015, T1.5 e R19: a revisão nasce em análise, recebe o item e vira vigente; a Fase 1 mantém os dois lugares.
+def test_a3_tem_revisao_vigente_com_item_e_marca_so_no_item(dados):
+    # Spec 015, R19 e T2.5: a revisão nasce em análise, recebe o item e vira vigente; a marca vive só no item.
     revisao = RevisaoEstudo.objects.get(estudo__fazenda_id=dados['fazendas_a'][2], estado='vigente')
     item = ItemRevisao.objects.get(revisao=revisao)
     assert revisao.numero == 1
@@ -191,4 +191,4 @@ def test_a3_tem_revisao_vigente_com_item_e_marca_nos_dois_lugares(dados):
     assert item.coluna_no == 'no'
     assert item.limite is False
     assert item.versao.revisao_de_entrada_id == revisao.pk
-    assert Camada.objects.get(pk=item.camada_id).coluna_no == 'no'
+    assert Camada.objects.get(pk=item.camada_id).coluna_no is None

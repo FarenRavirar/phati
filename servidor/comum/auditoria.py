@@ -16,6 +16,9 @@ ACOES = frozenset({
     'tipo_estudo_criado', 'tipo_estudo_alterado', 'tipo_estudo_arquivado', 'tipo_estudo_desarquivado',
     'camada_esperada_criada', 'camada_esperada_alterada', 'camada_esperada_arquivada', 'camada_esperada_desarquivada',
     'estudo_criado', 'estudo_alterado', 'estudo_arquivado', 'estudo_desarquivado',
+    # Revisão de estudo (015 R17): detalhe só com ids, número, nome e edição; nunca justificativa nem valor de atributo.
+    'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado', 'revisao_tornada_vigente', 'revisao_recusada',
+    'revisao_conferida',
 })
 
 # Chaves que cada ação do catálogo pode gravar no detalhe (008 R14). Chave fora da lista é descartada antes de gravar,
@@ -38,6 +41,13 @@ CAMPOS_PERMITIDOS = {
     'estudo_alterado': frozenset({'estudo_id', 'fazenda_id', 'nome', 'nome_antigo'}),
     'estudo_arquivado': frozenset({'estudo_id', 'fazenda_id', 'nome', 'arquivamento'}),
     'estudo_desarquivado': frozenset({'estudo_id', 'fazenda_id', 'nome'}),
+    # 015 R17: justificativa e resumo ficam na revisão, nunca no evento.
+    'revisao_aberta': frozenset({'estudo_id', 'fazenda_id', 'numero', 'nome', 'base_numero', 'precedente_numero'}),
+    'revisao_alterada': frozenset({'estudo_id', 'numero', 'edicao'}),
+    'revisao_item_retirado': frozenset({'estudo_id', 'numero', 'camada', 'nome'}),
+    'revisao_tornada_vigente': frozenset({'estudo_id', 'numero', 'numero_substituida'}),
+    'revisao_recusada': frozenset({'estudo_id', 'numero'}),
+    'revisao_conferida': frozenset({'estudo_id', 'numero', 'edicao_conferida'}),
 }
 
 
@@ -49,7 +59,7 @@ def _lugar_do_alvo(alvo):
         return alvo.pk, None
     if tipo == 'SubArea':
         return alvo.fazenda_id, alvo.pk
-    if tipo in ('Concessao', 'Convite', 'VersaoCamada', 'Estudo'):
+    if tipo in ('Concessao', 'Convite', 'VersaoCamada', 'Estudo', 'RevisaoEstudo'):
         return alvo.fazenda_id, getattr(alvo, 'sub_area_id', None)
     return None, None
 

@@ -13,9 +13,11 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from catalogo.alcance import camadas_visiveis
-from catalogo.models import GEOMETRIAS, OBRIGATORIEDADES, Camada, CamadaEsperada, Estudo, Tema
+from catalogo.models import (ESTADO_VIGENTE, GEOMETRIAS, OBRIGATORIEDADES, Camada, CamadaEsperada, Estudo,
+                             RevisaoEstudo, Tema)
+from catalogo.revisao import camadas_esperadas_de_trabalho, conflito_de_divisao_ou_limite
 from comum.auditoria import auditar
-from permissao.pode import com_permissao, pode
+from permissao.pode import com_permissao, esquecer, pode
 from territorio.models import Empresa, Fazenda
 
 ROTULO_NOME = 'um nome'
@@ -370,18 +372,31 @@ def arquivar_estudo(pessoa, estudo):
     return estudo
 
 
+def _conferir_conflito_ao_restaurar(estudo):
+    """Reconfere a divisão e o limite da vigente do estudo arquivado contra as vigentes não arquivadas da fazenda (R22)."""
+    revisao = RevisaoEstudo.objects.filter(estudo=estudo, estado=ESTADO_VIGENTE).first()
+    if revisao is not None and conflito_de_divisao_ou_limite(estudo, revisao):
+        raise ValidationError('divisão (ou limite) já vigente em outro estudo desta fazenda', code='conflito_vigencia')
+
+
 def desarquivar_estudo(pessoa, estudo):
     with com_permissao(pessoa, 'criar_estudo'):
-        if not pode(pessoa, 'criar_estudo', _fazenda_de(estudo)):
-            raise PermissionDenied
         try:
-            # Mesmo molde do arquivamento: a checagem de nome repetido e a auditoria correm sob a trava da linha.
+            # Ordem da trava (R8): estudo, depois a linha da Fazenda; a permissão é relida depois das duas.
             with transaction.atomic():
-                estudo = Estudo.objects.select_for_update().get(pk=estudo.pk)
+                estudo = Estudo.objects.select_for_update().filter(pk=estudo.pk).first()
+                if estudo is None:
+                    raise PermissionDenied
+                if Fazenda.objects.select_for_update(no_key=True).filter(pk=estudo.fazenda_id).first() is None:
+                    raise PermissionDenied
+                esquecer(pessoa)
+                if not pode(pessoa, 'criar_estudo', _fazenda_de(estudo)):
+                    raise PermissionDenied
                 if estudo.arquivada_em is None:
                     raise ValidationError('O estudo não está arquivado.', code='nao_arquivado')
                 if Estudo.objects.filter(fazenda_id=estudo.fazenda_id, arquivada_em__isnull=True, nome__iexact=estudo.nome).exclude(pk=estudo.pk).exists():
                     raise ValidationError(_RESTRICOES['catalogo_estudo_nome_ativo_unico'][1], code='nome_duplicado')
+                _conferir_conflito_ao_restaurar(estudo)
                 Estudo.objects.filter(pk=estudo.pk).update(arquivada_em=None, arquivada_por=None, arquivamento=None)
                 auditar('estudo_desarquivado', pessoa, estudo, estudo.empresa_id,
                         {'estudo_id': estudo.pk, 'fazenda_id': estudo.fazenda_id, 'nome': estudo.nome})
@@ -412,23 +427,40 @@ def _linha(esperada, estado, camada):
     }
 
 
+def _agrupar_por_camada_esperada(camadas, tem_revisao, trabalho):
+    """{id da camada esperada: [camada]} e as camadas sem vínculo (não previstas). Com revisão, camada sem item na
+    revisão de trabalho foi retirada e não entra em nenhum dos dois (R12)."""
+    por_esperada = {}
+    nao_previstas = []
+    for camada in camadas:
+        if tem_revisao:
+            if camada.pk not in trabalho:
+                continue  # retirada da revisão de trabalho: não é publicada nem "não prevista"
+            esperada_id = trabalho[camada.pk]
+        else:
+            esperada_id = camada.camada_esperada_id
+        if esperada_id is None:
+            nao_previstas.append(camada)
+        else:
+            por_esperada.setdefault(esperada_id, []).append(camada)
+    return por_esperada, nao_previstas
+
+
 def checklist_do_estudo(pessoa, estudo):
     """Checklist da janela do estudo (R6): camadas esperadas do tipo na ordem de cadastro, depois as não previstas.
 
     Camada esperada ativa com camada = "publicada"; obrigatória sem camada = "faltando"; opcional e quando aplicável sem
     camada = o próprio rótulo; camada esperada arquivada com camada publicada = "Item arquivado". Camada do estudo sem
-    camada esperada = "Não prevista". Só entram as camadas que a pessoa alcança (`catalogo.alcance`): a de outra sub-área
-    não existe para ela. Função única: a tela e o teste leem daqui.
+    camada esperada = "Não prevista". Com revisão no estudo, camada sem item na revisão de trabalho está retirada e não
+    aparece: a ausência de item não é ausência de revisão, então a reserva `Camada.camada_esperada` só vale sem revisão.
+    Só entram as camadas que a pessoa alcança (`catalogo.alcance`): a de outra sub-área não existe para ela. Função única:
+    a tela e o teste leem daqui.
     """
     esperadas = list(CamadaEsperada.objects.filter(tema_id=estudo.tema_id).order_by('ordem_cadastro', 'pk'))
     camadas = list(camadas_visiveis(pessoa, _fazenda_de(estudo)).filter(estudo_id=estudo.pk).order_by('nome', 'pk'))
-    por_esperada = {}
-    nao_previstas = []
-    for camada in camadas:
-        if camada.camada_esperada_id is None:
-            nao_previstas.append(camada)
-        else:
-            por_esperada.setdefault(camada.camada_esperada_id, []).append(camada)
+    tem_revisao = RevisaoEstudo.objects.filter(estudo=estudo).exists()
+    trabalho = camadas_esperadas_de_trabalho(estudo, pessoa)
+    por_esperada, nao_previstas = _agrupar_por_camada_esperada(camadas, tem_revisao, trabalho)
     linhas = []
     for esperada in esperadas:
         existentes = por_esperada.get(esperada.pk, [])
