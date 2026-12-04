@@ -81,7 +81,8 @@ def test_sobreposicao_conta_uma_vez_com_union(cenario, fabrica_pessoa, conceder_
     feicao(versao, geometria=QUADRADO)  # mesma geometria de novo: a união não soma duas vezes
     duas = area_da_fazenda(admin, cenario.f1)
 
-    assert uma is not None and duas is not None
+    assert uma is not None
+    assert duas is not None
     assert duas.valor == pytest.approx(uma.valor)
 
 

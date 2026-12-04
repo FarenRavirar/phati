@@ -111,7 +111,8 @@ def test_area_soma_tudo_ou_nada_e_sem_limite_vira_sem_dados(cenario, fabrica_pes
 
     f1 = area_da_fazenda(admin, cenario.f1)
     f2 = area_da_fazenda(admin, cenario.f2)
-    assert f1 is not None and f2 is not None
+    assert f1 is not None
+    assert f2 is not None
     assert completo.area.valor == pytest.approx(f1.valor + f2.valor)
 
 

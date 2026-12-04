@@ -55,6 +55,14 @@ def _area_escolhida(bruto, sub_areas):
     return next((s for s in sub_areas if s.pk == pk), None)
 
 
+def _valor_da_fonte(fonte, data, calculada):
+    if fonte is None:
+        return SEM_INFORMACAO
+    data_formatada = data.strftime('%d/%m/%Y') if data else SEM_INFORMACAO
+    metodo = f' · {calculada.metodo}' if calculada is not None else ''
+    return f'{fonte} · {data_formatada}{metodo}'
+
+
 def _ficha_da_area(empresa, fazenda, area, todas, pessoa):
     """Linhas da ficha (telas.md §4 Divisão). Área e cultura vêm da divisão vigente (`catalogo/area.py`), com fonte e
     data; sem dado, "Sem dados" e "Sem informação", nunca zero. Na raiz, o nível pai é a fazenda; o pai de um nó só
@@ -69,9 +77,7 @@ def _ficha_da_area(empresa, fazenda, area, todas, pessoa):
     valor_area = 'Sem dados' if calculada is None else f'{number_format(calculada.valor)} ha (calculada)'
     valor_cultura = SEM_INFORMACAO if cultura is None else ', '.join(cultura.valores)
     fonte, data = fonte_e_data(calculada, cultura)
-    metodo = f' · {calculada.metodo}' if calculada is not None else ''
-    valor_fonte = (f'{fonte} · {data.strftime("%d/%m/%Y") if data else SEM_INFORMACAO}{metodo}'
-                   if fonte is not None else SEM_INFORMACAO)
+    valor_fonte = _valor_da_fonte(fonte, data, calculada)
     return [('Área', valor_area), ('Cultura', valor_cultura), (rotulo_pai, pai), ('Fonte', valor_fonte)]
 
 

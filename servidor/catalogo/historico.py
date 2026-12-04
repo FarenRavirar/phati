@@ -69,14 +69,39 @@ def _situacao(anterior, atual):
     return MANTIDA
 
 
+def _validar_precedente(atual, precedente):
+    if (atual.precedente_id or None) != (precedente.pk if precedente is not None else None):
+        raise ValueError('precedente diferente da revisão gravada na abertura')
+
+
+def _numero_da_versao(item):
+    return item.versao.numero if item is not None else None
+
+
+def _feicoes_da_versao(item, contagem):
+    return contagem.get(item.versao_id, 0) if item is not None else None
+
+
+def _mudanca_de_camada(anterior, novo, contagem):
+    referencia = novo or anterior
+    assert referencia is not None  # a chave veio de um dos dois dicionários
+    return Mudanca(
+        camada=referencia.camada.nome,
+        situacao=_situacao(anterior, novo),
+        versao_anterior=_numero_da_versao(anterior),
+        versao_atual=_numero_da_versao(novo),
+        feicoes_anterior=_feicoes_da_versao(anterior, contagem),
+        feicoes_atual=_feicoes_da_versao(novo, contagem),
+    )
+
+
 def o_que_mudou(atual, precedente, pessoa):
     """Lista de `Mudanca`, uma por camada da união das duas revisões, em ordem de nome (R11, A14, A16).
 
     `precedente` precisa ser a revisão gravada em `atual.precedente` (R1) e as duas precisam ser consultáveis pela
     pessoa (`revisoes_consultaveis`, R9); qualquer outra leitura é recusada.
     """
-    if (atual.precedente_id or None) != (precedente.pk if precedente is not None else None):
-        raise ValueError('precedente diferente da revisão gravada na abertura')
+    _validar_precedente(atual, precedente)
     with com_permissao(pessoa, 'ver'):
         fazenda = Fazenda(pk=atual.fazenda_id, empresa_id=atual.empresa_id)
         consultaveis = revisoes_consultaveis(pessoa, fazenda)
@@ -90,19 +115,10 @@ def o_que_mudou(atual, precedente, pessoa):
         contagem = _contagem(
             {item.versao_id for item in (*itens_atual.values(), *itens_anterior.values())}, alcance,
         )
-        mudancas = []
-        for camada_id in set(itens_atual) | set(itens_anterior):
-            anterior, novo = itens_anterior.get(camada_id), itens_atual.get(camada_id)
-            referencia = novo or anterior
-            assert referencia is not None  # a chave veio de um dos dois dicionários
-            mudancas.append(Mudanca(
-                camada=referencia.camada.nome,
-                situacao=_situacao(anterior, novo),
-                versao_anterior=anterior.versao.numero if anterior is not None else None,
-                versao_atual=novo.versao.numero if novo is not None else None,
-                feicoes_anterior=contagem.get(anterior.versao_id, 0) if anterior is not None else None,
-                feicoes_atual=contagem.get(novo.versao_id, 0) if novo is not None else None,
-            ))
+        mudancas = [
+            _mudanca_de_camada(itens_anterior.get(camada_id), itens_atual.get(camada_id), contagem)
+            for camada_id in set(itens_atual) | set(itens_anterior)
+        ]
         return sorted(mudancas, key=lambda mudanca: mudanca.camada)
 
 
