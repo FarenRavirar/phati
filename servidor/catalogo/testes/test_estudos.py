@@ -15,6 +15,7 @@ from django.utils import timezone
 
 from catalogo import estudos
 from catalogo.models import (Camada, CamadaEsperada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada)
+from catalogo.testes.suporte_revisao import na_revisao_vigente, pessoa_sintetica
 from comum.auditoria import CAMPOS_PERMITIDOS
 from comum.models import EventoAuditoria
 from permissao.pode import com_permissao
@@ -52,8 +53,16 @@ def _estudo(pessoa, cenario, tipo, nome='Estudo sintético'):
 
 
 def _camada(estudo, esperada, nome='Camada publicada'):
-    return Camada.objects.create(estudo=estudo, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
-                                 nome=nome, camada_esperada=esperada)
+    """Camada publicada: versão e item na revisão vigente (spec 015, R9; a leitura só vê camada com item atual)."""
+    camada = Camada.objects.create(estudo=estudo, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
+                                   nome=nome, camada_esperada=esperada)
+    VersaoCamada.objects.create(
+        camada=camada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, numero=1,
+        sistema_original='EPSG:4674', origem='Levantamento sintetico', hash_original='a' * 64,
+        caminho_original='x.bin', enviada_por=pessoa_sintetica(), estudo=estudo,
+    )
+    na_revisao_vigente(camada)
+    return camada
 
 
 QUADRADO = GEOSGeometry('POLYGON((-48.40 -10.80,-48.30 -10.80,-48.30 -10.60,-48.40 -10.60,-48.40 -10.80))', srid=4674)
@@ -62,11 +71,7 @@ QUADRADO = GEOSGeometry('POLYGON((-48.40 -10.80,-48.30 -10.80,-48.30 -10.60,-48.
 def _camada_com_feicao(estudo, esperada, no, nome, enviou):
     """Camada publicada com uma feição no nó: é o que a regra de alcance enxerga."""
     camada = _camada(estudo, esperada, nome)
-    versao = VersaoCamada.objects.create(
-        camada=camada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, numero=1,
-        sistema_original='EPSG:4674', origem='Levantamento sintetico', hash_original='a' * 64,
-        caminho_original='x.bin', enviada_por=enviou,
-    )
+    versao = VersaoCamada.objects.get(camada=camada)
     Feicao.objects.create(versao=versao, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
                           geometria=QUADRADO, sub_area=no, valores={})
     return camada
@@ -411,7 +416,7 @@ def test_checklist_tem_os_seis_estados_na_ordem_de_cadastro(admin, cenario):
     estudo = _estudo(admin, cenario, tipo)
     _camada(estudo, publicada, 'Camada da PUB')
     _camada(estudo, arquivada, 'Camada da ARQ')
-    Camada.objects.create(estudo=estudo, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, nome='Camada solta')
+    _camada(estudo, None, 'Camada solta')  # sem camada esperada: "não prevista" no checklist
     estudos.arquivar_camada_esperada(admin, arquivada)
 
     linhas = estudos.checklist_do_estudo(admin, estudo)
@@ -460,25 +465,31 @@ def test_checklist_le_o_vinculo_do_item_em_analise_para_quem_ve_a_revisao(admin,
     assert (sem_ver['PUB']['estado'], sem_ver['PUB']['camada_nome']) == ('faltando', '')
 
 
+def test_aviso_sem_revisao_vigente_e_marca_em_analise_no_checklist(admin, cenario, fabrica_pessoa, conceder_direto):
+    """A9 (spec 015, R10 e R12): sem vigente, Técnico vê "Sem revisão vigente" e nenhuma linha publicada; Administrador
+    vê a camada em análise publicada e marcada como "em análise". O aviso é a regra; o texto da tela vem na Fase 5."""
+    tipo = _tipo(admin, cenario)
+    esperada = _esperada(admin, tipo, sigla='PUB', ordem_cadastro=1, obrigatoriedade='obrigatoria')
+    estudo = _estudo(admin, cenario, tipo)
+    _camada_em_revisao(estudo, esperada, admin)
+    tecnico = fabrica_pessoa('Técnico sem análise')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1)
+    assert estudos.aviso_do_checklist(tecnico, estudo) == 'Sem revisão vigente'
+    assert [(linha['sigla'], linha['estado'], linha['em_analise']) for linha in estudos.checklist_do_estudo(tecnico, estudo)] == [
+        ('PUB', 'faltando', False),  # negativo: a camada em análise não é publicada para quem não a vê
+    ]
+    assert estudos.aviso_do_checklist(admin, estudo) is None
+    linha, = estudos.checklist_do_estudo(admin, estudo)
+    assert (linha['estado'], linha['em_analise']) == ('publicada', True)
+
+
 def test_camada_retirada_da_revisao_de_trabalho_nao_volta_pela_reserva(admin, usuario, cenario):
     # Regressão: camada retirada da revisão em análise (sem item) não pode reaparecer pela reserva
     # `Camada.camada_esperada`, nem contar como publicada, nem virar "não prevista".
     tipo = _tipo(admin, cenario)
     esperada = _esperada(admin, tipo, sigla='PUB', ordem_cadastro=1)
     estudo = _estudo(admin, cenario, tipo)
-    camada = _camada(estudo, esperada, 'Camada retirada')  # a reserva está preenchida de propósito
-    versao = VersaoCamada.objects.create(
-        camada=camada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, numero=1,
-        sistema_original='EPSG:4674', origem='Levantamento sintetico', hash_original='c' * 64,
-        caminho_original='r.bin', enviada_por=admin, estudo=estudo,
-    )
-    vigente = RevisaoEstudo.objects.create(
-        empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, estudo=estudo, numero=1, estado='vigente',
-        criada_por=admin, resumo_mudanca='Vigente', decidida_por=admin, decidida_em=timezone.now(),
-        justificativa='Aprovação sintética',
-    )
-    ItemRevisao.objects.create(revisao=vigente, camada=camada, versao=versao, estudo=estudo,
-                               camada_esperada=esperada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id)
+    camada = _camada(estudo, esperada, 'Camada retirada')  # a reserva está preenchida de propósito; item na vigente (numero 1)
     RevisaoEstudo.objects.create(
         empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, estudo=estudo, numero=2, estado='em_analise',
         criada_por=admin,

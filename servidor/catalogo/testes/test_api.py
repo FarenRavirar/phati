@@ -20,6 +20,7 @@ from catalogo import revisao
 from catalogo.ingestao import Limites, MENSAGEM_TAMANHO
 from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao,
                              RevisaoEstudo, Tema, VersaoCamada)
+from catalogo.testes.suporte_revisao import na_revisao_vigente
 from catalogo.testes.test_ingestao import geojson
 from identidade import cpf as modulo_cpf
 from projeto.ficha import CAMPOS, SEM_INFORMACAO
@@ -143,30 +144,51 @@ def _camada_com_divisao(mundo, *, estado, coluna_no, numero=1):
     return camada, revisao_estudo
 
 
-def _divisao_da_lista(mundo):
+def _divisao_da_lista(mundo, quem=None):
+    quem = quem or mundo.operador
     return {item['nome']: item['divisao']
-            for item in _ler(mundo.operador, f'fazendas/{mundo.f1.pk}/camadas').json()['itens']}
+            for item in _ler(quem, f'fazendas/{mundo.f1.pk}/camadas').json()['itens']}
 
 
 def _edicao_de(revisao_estudo):
     return RevisaoEstudo.objects.get(pk=revisao_estudo.pk).edicao
 
 
-def test_lista_de_camadas_mostra_divisao_so_do_item_vigente(camadas, mundo):
+def test_lista_de_camadas_mostra_divisao_do_item_atual_visivel(camadas, mundo, cenario, fabrica_pessoa, conceder_direto):
+    # R9/E10: a divisão é a marca do item atual visível. Quem vê a em análise (operador) vê a dela; quem não vê, a da vigente.
+    tecnico = fabrica_pessoa('Técnico sem análise')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1)
     _, em_analise = _camada_com_divisao(mundo, estado='em_analise', coluna_no='no')
-    # Item em análise nunca conta, mesmo com a coluna marcada: a listagem é da vigente (R15).
-    assert _divisao_da_lista(mundo) == {'Divisão 1': False}
+    assert _divisao_da_lista(mundo) == {'Divisão 1': True}  # operador vê a em análise com a divisão marcada
+    assert _divisao_da_lista(mundo, tecnico) == {}  # negativo: sem vigente, o Técnico não vê a camada
     revisao.tornar_vigente(mundo.operador, em_analise, 'Aprovação sintética', _edicao_de(em_analise))
-    assert _divisao_da_lista(mundo) == {'Divisão 1': True}
-    # A retirada também só vale depois de aprovada: a revisão em análise ainda não muda a listagem.
+    assert _divisao_da_lista(mundo, tecnico) == {'Divisão 1': True}
+    # A retirada da divisão em análise aparece para quem vê a análise; o Técnico segue com a vigente, que ainda tem divisão.
     vigente = RevisaoEstudo.objects.get(pk=em_analise.pk)
     nova = revisao.nova_a_partir_de(mundo.operador, vigente)
     item = ItemRevisao.objects.get(revisao=nova)
     revisao.editar_item(mundo.operador, nova, item, _edicao_de(nova), retirar_divisao=True)
-    assert _divisao_da_lista(mundo) == {'Divisão 1': True}
+    assert _divisao_da_lista(mundo) == {'Divisão 1': False}
+    assert _divisao_da_lista(mundo, tecnico) == {'Divisão 1': True}
     revisao.editar(mundo.operador, nova, 'Retira a divisão', '', '', _edicao_de(nova))
     revisao.tornar_vigente(mundo.operador, nova, 'Retirada aprovada', _edicao_de(nova))
-    assert _divisao_da_lista(mundo) == {'Divisão 1': False}
+    assert _divisao_da_lista(mundo, tecnico) == {'Divisão 1': False}
+
+
+def test_revisao_em_analise_some_da_lista_e_da_feicao_sem_a_acao(camadas, mundo, cenario, fabrica_pessoa, conceder_direto):
+    # A7 (URL direta, spec 015 R9): sem `ver_revisao_em_analise`, a camada só em análise não entra na lista e a versão dela dá
+    # 404 igual ao de inexistente. Com a ação (operador), entra e lê. A camada vigente segue visível para os dois.
+    tecnico = fabrica_pessoa('Técnico sem análise')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1)
+    vigente = _camada_com_feicoes_por_no(mundo, cenario)
+    em_analise, _ = _camada_com_divisao(mundo, estado='em_analise', coluna_no='', numero=2)
+    lista_do_tecnico = {item['camada_id'] for item in _ler(tecnico, f'fazendas/{mundo.f1.pk}/camadas').json()['itens']}
+    assert str(vigente.publico_id) in lista_do_tecnico
+    assert str(em_analise.publico_id) not in lista_do_tecnico  # negativo: a em análise não existe para o Técnico
+    assert _ler(tecnico, f'camadas/{em_analise.publico_id}/versoes/1/feicoes').status_code == 404
+    lista_do_operador = {item['camada_id'] for item in _ler(mundo.operador, f'fazendas/{mundo.f1.pk}/camadas').json()['itens']}
+    assert str(em_analise.publico_id) in lista_do_operador
+    assert _ler(mundo.operador, f'camadas/{em_analise.publico_id}/versoes/1/feicoes').status_code == 200
 
 
 # --- geometria da prévia para o mapa (R12) -----------------------------------------------------------------------------
@@ -626,6 +648,7 @@ def _camada_com_feicoes_por_no(mundo, cenario):
     for no in (cenario.g2, cenario.g1, None):  # G2 antes de G1: a feição proibida vem antes da permitida (ordinal, T3.8)
         Feicao.objects.create(versao=versao, empresa=cenario.x, fazenda=cenario.f1, sub_area=no,
                               geometria=GEOSGeometry(quadrado, srid=4674), valores={'no': no.nome if no else 'fazenda'})
+    na_revisao_vigente(camada, mundo.operador)  # spec 015, R9: a leitura só vê camada com item na revisão atual
     return camada
 
 
@@ -684,6 +707,7 @@ def test_camada_sem_feicao_no_alcance_e_404_igual_a_inexistente_e_a_alcancada_se
     quadrado = 'POLYGON((-48.3 -10.7, -48.29 -10.7, -48.29 -10.69, -48.3 -10.69, -48.3 -10.7))'
     Feicao.objects.create(versao=versao, empresa=cenario.x, fazenda=cenario.f1, sub_area=cenario.g2,
                           geometria=GEOSGeometry(quadrado, srid=4674), valores={})
+    na_revisao_vigente(so_g2, mundo.operador)
     cargo = Cargo.objects.create(empresa=cenario.x, nome='Ver no G1 (alcance)', base='usuario')
     CargoPermissao.objects.create(cargo=cargo, permissao_id='ver')
     so_g1 = fabrica_pessoa('So G1 (alcance)')

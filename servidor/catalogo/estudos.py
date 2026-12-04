@@ -13,9 +13,9 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from catalogo.alcance import camadas_visiveis
-from catalogo.models import (ESTADO_VIGENTE, GEOMETRIAS, OBRIGATORIEDADES, Camada, CamadaEsperada, Estudo,
+from catalogo.models import (ESTADO_EM_ANALISE, ESTADO_VIGENTE, GEOMETRIAS, OBRIGATORIEDADES, Camada, CamadaEsperada, Estudo,
                              RevisaoEstudo, Tema)
-from catalogo.revisao import camadas_esperadas_de_trabalho, conflito_de_divisao_ou_limite
+from catalogo.revisao import camadas_esperadas_de_trabalho, conflito_de_divisao_ou_limite, revisao_de_trabalho
 from comum.auditoria import auditar
 from permissao.pode import com_permissao, esquecer, pode
 from territorio.models import Empresa, Fazenda
@@ -446,6 +446,15 @@ def _agrupar_por_camada_esperada(camadas, tem_revisao, trabalho):
     return por_esperada, nao_previstas
 
 
+SEM_REVISAO_VIGENTE = 'Sem revisão vigente'
+
+
+def aviso_do_checklist(pessoa, estudo):
+    """Aviso do topo do checklist (spec 015, R12): "Sem revisão vigente" quando não há revisão de trabalho para a pessoa,
+    ou seja, nem vigente nem em análise visível a ela. Senão, None."""
+    return None if revisao_de_trabalho(estudo, pessoa) is not None else SEM_REVISAO_VIGENTE
+
+
 def checklist_do_estudo(pessoa, estudo):
     """Checklist da janela do estudo (R6): camadas esperadas do tipo na ordem de cadastro, depois as não previstas.
 
@@ -461,6 +470,9 @@ def checklist_do_estudo(pessoa, estudo):
     tem_revisao = RevisaoEstudo.objects.filter(estudo=estudo).exists()
     trabalho = camadas_esperadas_de_trabalho(estudo, pessoa)
     por_esperada, nao_previstas = _agrupar_por_camada_esperada(camadas, tem_revisao, trabalho)
+    # Marca "em análise" (R12): publicada ou não prevista numa revisão em análise que a pessoa vê.
+    revisao = revisao_de_trabalho(estudo, pessoa)
+    em_analise = revisao is not None and revisao.estado == ESTADO_EM_ANALISE
     linhas = []
     for esperada in esperadas:
         existentes = por_esperada.get(esperada.pk, [])
@@ -474,6 +486,8 @@ def checklist_do_estudo(pessoa, estudo):
             estado = _ESTADO_DA_OBRIGATORIEDADE[esperada.obrigatoriedade]
         linhas.append(_linha(esperada, estado, existentes[0] if existentes else None))
     linhas.extend(_linha(None, 'nao_prevista', camada) for camada in nao_previstas)
+    for linha in linhas:
+        linha['em_analise'] = em_analise and linha['estado'] in ('publicada', 'nao_prevista')
     return linhas
 
 

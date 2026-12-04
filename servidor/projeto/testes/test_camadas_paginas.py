@@ -18,6 +18,7 @@ from django.utils import timezone
 
 from catalogo.models import (Camada, CamadaEsperada, Estudo, EnvioCamada, Feicao, ItemRevisao, RevisaoEstudo, Tema,
                              VersaoCamada)
+from catalogo.testes.suporte_revisao import na_revisao_vigente
 from permissao.models import Cargo, CargoPermissao
 from territorio.models import Fazenda
 
@@ -826,6 +827,7 @@ def _camada_com_feicao(estudo, esperada, no, nome, enviou):
     )
     Feicao.objects.create(versao=versao, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
                           geometria=QUADRADO, sub_area=no, valores={})
+    na_revisao_vigente(camada, enviou)  # spec 015, R9: a leitura só vê camada com item na revisão atual
     return camada
 
 

@@ -19,7 +19,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET
 
-from catalogo.alcance import camadas_visiveis
+from catalogo.alcance import camadas_do_estudo_para_publicar
 from catalogo.ingestao import LIMITES_PADRAO
 from catalogo.models import Camada, CamadaEsperada, EnvioCamada, Estudo
 from catalogo.pendencias import fazendas_que_publicam, pendencias_da_pessoa
@@ -105,7 +105,7 @@ def _camada_publicada_do_link(pessoa, fazenda, estudo, camada, camada_publica_br
         publico_id = UUID(camada_publica_bruta)
     except (TypeError, ValueError, AttributeError):
         return None
-    candidata = camadas_visiveis(pessoa, fazenda).filter(publico_id=publico_id, estudo=estudo).first()
+    candidata = camadas_do_estudo_para_publicar(pessoa, estudo).filter(publico_id=publico_id).first()
     if candidata is None:
         return None
     atual = camada_esperada_para_link(candidata, estudo, pessoa)
@@ -192,10 +192,10 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
         # Só estudo ativo entra na publicação (014 R5); estudo arquivado depois do envio não volta à lista.
         estudos = list(Estudo.objects.filter(fazenda=fazenda, arquivada_em__isnull=True).select_related('tema').order_by('nome', 'pk'))
         # L4: só as camadas que a pessoa alcança (`catalogo.alcance`), sem vazar camada de outra sub-área.
-        camadas = list(camadas_visiveis(requisicao.user, fazenda).select_related('camada_esperada').order_by('nome', 'pk'))
-        por_estudo_camadas = {}
-        for camada in camadas:
-            por_estudo_camadas.setdefault(camada.estudo_id, []).append(camada)
+        por_estudo_camadas = {
+            estudo.pk: list(camadas_do_estudo_para_publicar(requisicao.user, estudo).select_related('camada_esperada').order_by('nome', 'pk'))
+            for estudo in estudos
+        }
         esperadas = list(
             CamadaEsperada.objects.filter(tema_id__in={e.tema_id for e in estudos}, arquivada_em__isnull=True)
             .order_by('tema_id', 'ordem_cadastro', 'pk')

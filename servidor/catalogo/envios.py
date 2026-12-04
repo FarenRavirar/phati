@@ -12,7 +12,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from catalogo import original
-from catalogo.alcance import camadas_visiveis
+from catalogo.alcance import camadas_do_estudo_para_publicar
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao, ingerir_envio
 from catalogo.metadados import verificar_texto
 from catalogo.models import CamadaEsperada, EnvioCamada, Estudo
@@ -70,7 +70,7 @@ def _camada_da_janela(pessoa, fazenda, estudo, esperada, camada_id):
         return None
     if esperada is None:
         raise RecusaIngestao(['camada do envio exige camada esperada'])
-    candidata = camadas_visiveis(pessoa, fazenda).filter(publico_id=camada_id, estudo=estudo).first()
+    candidata = camadas_do_estudo_para_publicar(pessoa, estudo).filter(publico_id=camada_id).first()
     if candidata is not None:
         atual = camada_esperada_para_link(candidata, estudo, pessoa)
         if atual is not None and atual.pk == esperada.pk:
@@ -81,7 +81,7 @@ def _camada_da_janela(pessoa, fazenda, estudo, esperada, camada_id):
 def _contexto_da_janela(pessoa, fazenda, estudo_id, camada_esperada_id, camada_id):
     """Estudo, camada esperada e camada publicada que a janela do estudo passou ao envio (spec 014, R7). Fora da
     fazenda, arquivado ou de outro tema, a recusa é a mesma da publicação; nenhum contexto estranho chega a gravar a
-    linha. A camada do link precisa ser da fazenda e do estudo, visível à pessoa (`camadas_visiveis`) e vinculada à
+    linha. A camada do link precisa ser do estudo, de quem tem `publicar_camada` (`camadas_do_estudo_para_publicar`) e vinculada à
     camada esperada: o vínculo vem do item da revisão de trabalho (`camada_esperada_para_link`), com a reserva
     `Camada.camada_esperada` só quando não há revisão de trabalho; camada retirada não volta pela reserva (spec 015,
     R3/A41). O valor inválido ou de outra empresa recebe a mesma recusa,

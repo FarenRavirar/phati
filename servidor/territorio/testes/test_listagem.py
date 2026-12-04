@@ -10,6 +10,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from catalogo.models import Camada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.testes.suporte_revisao import na_revisao_vigente
 from permissao.models import Cargo, CargoPermissao
 from permissao.testes.suporte import recarregar_catalogo
 from territorio.cadastro import arquivar, criar_fazenda
@@ -270,6 +271,7 @@ def _versao(enviou, fazenda, criada_em, sub_area=None):
     VersaoCamada.objects.filter(pk=versao.pk).update(criada_em=criada_em)
     if sub_area is not None:
         _feicao(versao, sub_area)
+    na_revisao_vigente(camada, enviou)  # spec 015, R9: a leitura só vê versão com item na revisão atual
     return versao
 
 
@@ -710,9 +712,9 @@ def test_versoes_mostram_so_as_feicoes_lidas_e_zero_e_contagem_real(cenario, fab
         camada=v1.camada, empresa=cenario.x, fazenda=cenario.f1, numero=2, sistema_original='EPSG:4674',
         origem='Levantamento sintetico', hash_original='b' * 64, caminho_original='y.bin', enviada_por=enviou,
     )
-    _feicao(v2, cenario.g2)  # a v2 só tem feição na G2, fora do alcance da leitora
+    _feicao(v2, cenario.g2)  # a v2 só tem feição na G2, e nenhuma revisão a leva: não aparece na tabela
     linhas = [linha for linha in versoes_da_fazenda(leitora, cenario.f1) if linha.camada == v1.camada.nome]
-    assert [(linha.numero, linha.feicoes, linha.estado) for linha in linhas] == [(2, 0, 'em_analise'), (1, 1, 'em_analise')]
+    assert [(linha.numero, linha.feicoes, linha.estado) for linha in linhas] == [(1, 1, 'vigente')]  # negativo: v2 fora
 
 
 def test_contador_e_tabela_nao_contam_camada_fora_do_alcance(cenario, fabrica_pessoa, conceder_direto):
