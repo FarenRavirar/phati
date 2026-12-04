@@ -893,6 +893,56 @@ test('C2: escolher "Sem divisão" de propósito manda coluna_no null', async () 
   assert.ok(Array.isArray(corpos[0].nos));
 });
 
+test('C2: coluna literal __manter__ é enviada como coluna, não confundida com "Manter"', async () => {
+  // Achado de revisão: o valor do comando "Manter" não pode colidir com o nome de uma coluna real.
+  const cenario = cenarioDaConfirmacao({ camadaEsperada: '', camadaId: '', nome: 'Nova camada' });
+  const { elementos } = cenario;
+  const corpos = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opcoes) => {
+    if (opcoes && opcoes.method === 'POST') {
+      corpos.push(JSON.parse(opcoes.body));
+      return { status: 201, json: async () => ({}) };
+    }
+    return { status: 200, json: async () => ({ colunas: ['__manter__'] }) };
+  };
+  try {
+    await iniciarConfirmacao(cenario.documento, cenario.secao);
+    const opcaoColuna = [...elementos.campo_coluna_no.children].find((opcao) => opcao.value === 'coluna:__manter__');
+    assert.ok(opcaoColuna);
+    elementos.campo_coluna_no.value = opcaoColuna.value;
+    await elementos['formulario-publicacao'].listeners.submit({ preventDefault() {} });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(corpos.length, 1);
+  assert.equal(corpos[0].coluna_no, '__manter__');
+  assert.deepEqual(corpos[0].nos, []);
+});
+
+test('C2: mudar só o vínculo preserva a escolha "Sem divisão" da camada', async () => {
+  // Achado de revisão: trocar a camada esperada sem trocar a camada não pode voltar o seletor para "Manter".
+  const { elementos } = await abrirCenarioDaConfirmacao({ camadaEsperada: '3', camadaId: 'publico-1' });
+  trocarEscolha(elementos.campo_camada_id, 'publico-1'); // escolha manual: vira a camada explícita
+  assert.equal(elementos.campo_coluna_no.value, MANTER_DIVISAO);
+  elementos.campo_coluna_no.value = ''; // a pessoa pediu para retirar a divisão
+  trocarEscolha(elementos.campo_camada_esperada, '5'); // vínculo sem camada própria: a camada explícita continua
+  assert.equal(elementos.campo_camada_id.value, 'publico-1');
+  assert.equal(elementos.campo_coluna_no.value, '');
+  const corpos = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opcoes) => {
+    corpos.push(JSON.parse(opcoes.body));
+    return { status: 201, json: async () => ({}) };
+  };
+  try {
+    await elementos['formulario-publicacao'].listeners.submit({ preventDefault() {} });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(corpos[0].coluna_no, null);
+});
+
 // Item 2 da revisão da PR #119: trocar o estudo durante o POST não muda a URL de "Voltar ao estudo".
 test('V4: a URL de Voltar ao estudo usa o estudo capturado antes do POST', async () => {
   const cenario = await abrirCenarioDaConfirmacao();

@@ -16,7 +16,7 @@ const { unix, lerLinhas, escreverFlock } = require('./ajuda-teste');
 const PASTA = __dirname;
 const TROCAR = path.join(PASTA, 'trocar-banco.sh');
 // Valor marcador da senha do `replicador`: nunca pode aparecer em saída, registro ou argumento de chamada (spec 009, A7).
-const SEGREDO = 'valor-secreto-9f3a';
+const SEGREDO = '9f3a';
 // Senha sintética com espaço, aspas simples, barra invertida e dois-pontos: o escape do passfile (.pgpass) precisa cobri-la.
 const SEGREDO_DIFICIL = "valor dif'icil\\x:y";
 // Mesma senha depois do escape do formato .pgpass: `\` vira `\\` e `:` vira `\:`.
@@ -2898,6 +2898,39 @@ test('ida e volta da troca física: a volta só sai depois do limpar-destino da 
     semSegredo(v, volta);
   } finally {
     v.limpar();
+  }
+});
+
+// `date` de mentira no PATH: em `+%s%3N` a primeira leitura é alta e as seguintes voltam ~500 ms, simulando o salto para trás
+// que o systemd-timesyncd dá no relógio de parede (medido: delta de -860 ms em 300 amostras de `date +%s%3N`). Os demais usos
+// (`registrar` usa `date -u ...`) vão ao `date` real.
+function shimDateSaltoAtras(v) {
+  const real = fs.existsSync('/usr/bin/date') ? '/usr/bin/date' : '/bin/date';
+  const dir = path.join(v.vm, 'shim-date');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(
+    path.join(dir, 'date'),
+    `#!/usr/bin/env bash\nif [[ "$1" == "+%s%3N" ]]; then\n  n="$(cat "$VM/.date-ms-contador" 2>/dev/null || echo 0)"\n  echo $((n + 1)) > "$VM/.date-ms-contador"\n  if [[ "$n" == 0 ]]; then echo 5000000; else echo 4999500; fi\n  exit 0\nfi\nexec ${real} "$@"\n`,
+    { mode: 0o755 },
+  );
+  return unix(dir);
+}
+// Regressão: a pausa (pausar_pgb → resumir_pgb) não pode sair negativa quando o relógio de parede (`date +%s%3N`) anda para
+// trás. A medição tem de vir de relógio monotônico. Vale para os dois modos, que medem a pausa no mesmo ponto.
+test('pausa_ms vem de relógio monotônico: salto para trás do date não gera pausa negativa', () => {
+  const casos = [
+    ['física', ['trocar'], {}],
+    ['lógica', ['trocar', '--modo', 'logica'], { DUBLE_WAL: 'logical' }],
+  ];
+  for (const [nome, args, extra] of casos) {
+    const v = criarVm();
+    try {
+      const r = v.rodar(args, { PATH: `${shimDateSaltoAtras(v)}:${process.env.PATH}`, ...extra });
+      assert.equal(r.status, 0, `${nome}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stdout, /^trocar_ok pausa_ms=\d+$/m, `${nome}: ${r.stdout}`);
+    } finally {
+      v.limpar();
+    }
   }
 });
 

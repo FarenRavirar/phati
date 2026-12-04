@@ -16,7 +16,7 @@ from catalogo.alcance import camadas_visiveis
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao, ingerir_envio
 from catalogo.metadados import verificar_texto
 from catalogo.models import CamadaEsperada, EnvioCamada, Estudo
-from catalogo.revisao import camada_esperada_de_trabalho
+from catalogo.revisao import camada_esperada_para_link
 from permissao.pode import com_permissao, pode
 
 # shortcut: validade inicial da prévia, a confirmar com o mantenedor (prazo de produto, não medido).
@@ -72,7 +72,7 @@ def _camada_da_janela(pessoa, fazenda, estudo, esperada, camada_id):
         raise RecusaIngestao(['camada do envio exige camada esperada'])
     candidata = camadas_visiveis(pessoa, fazenda).filter(publico_id=camada_id, estudo=estudo).first()
     if candidata is not None:
-        atual = camada_esperada_de_trabalho(candidata, estudo, pessoa)
+        atual = camada_esperada_para_link(candidata, estudo, pessoa)
         if atual is not None and atual.pk == esperada.pk:
             return candidata
     raise RecusaIngestao(['camada não encontrada neste estudo'])
@@ -82,8 +82,9 @@ def _contexto_da_janela(pessoa, fazenda, estudo_id, camada_esperada_id, camada_i
     """Estudo, camada esperada e camada publicada que a janela do estudo passou ao envio (spec 014, R7). Fora da
     fazenda, arquivado ou de outro tema, a recusa é a mesma da publicação; nenhum contexto estranho chega a gravar a
     linha. A camada do link precisa ser da fazenda e do estudo, visível à pessoa (`camadas_visiveis`) e vinculada à
-    camada esperada: o vínculo vem do item da revisão de trabalho (`camada_esperada_de_trabalho`), com a reserva
-    `Camada.camada_esperada` como fallback (spec 015, R3). O valor inválido ou de outra empresa recebe a mesma recusa,
+    camada esperada: o vínculo vem do item da revisão de trabalho (`camada_esperada_para_link`), com a reserva
+    `Camada.camada_esperada` só quando não há revisão de trabalho; camada retirada não volta pela reserva (spec 015,
+    R3/A41). O valor inválido ou de outra empresa recebe a mesma recusa,
     sem vazar o nome. `camada_id` sem `camada_esperada_id` não tem vínculo a conferir e é recusado: o link do checklist
     só traz a camada junto da esperada (R7)."""
     estudo = _estudo_da_janela(fazenda, estudo_id)

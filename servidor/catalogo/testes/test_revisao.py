@@ -507,11 +507,18 @@ def test_item_trava_a_revisao_contra_a_promocao(mundo, monkeypatch):
 
     monkeypatch.setattr(revisao, '_item_substituido', segura)
 
+    resultados: list[object] = []
+
     def inserir():
         try:
             from identidade.models import Pessoa
-            return revisao.acrescentar_item(Pessoa.objects.get(pk=mundo.admin.pk), nova, versao_nova,
-                                            camada_esperada=None, marcas=revisao.Marcas('', '', False))
+            resultado = revisao.acrescentar_item(Pessoa.objects.get(pk=mundo.admin.pk), nova, versao_nova,
+                                                 camada_esperada=None, marcas=revisao.Marcas('', '', False))
+            resultados.append(resultado)
+            return resultado
+        except BaseException as erro:  # noqa: BLE001 — o teste confere o que a inserção recebeu
+            resultados.append(erro)
+            raise
         finally:
             connections.close_all()
 
@@ -546,8 +553,12 @@ def test_item_trava_a_revisao_contra_a_promocao(mundo, monkeypatch):
     assert promoveu.wait(timeout=10)
     fio.join(timeout=10)
     fio_promocao.join(timeout=10)
-    assert not fio.is_alive() and not fio_promocao.is_alive()
+    assert not fio.is_alive()
+    assert not fio_promocao.is_alive()
     assert falhas == []
+    assert resultados and not isinstance(resultados[0], BaseException), resultados
+    assert isinstance(resultados[0], ItemRevisao)
+    assert resultados[0].versao_id == versao_nova.pk
     assert ordem == ['liberacao', 'promocao']
 
 
@@ -604,6 +615,8 @@ def test_arquivar_fazenda_espera_a_trava_da_aprovacao(mundo, monkeypatch):
     assert arquivou.wait(timeout=10)
     fio.join(timeout=10)
     fio_arquivar.join(timeout=10)
-    assert not fio.is_alive() and not fio_arquivar.is_alive()
+    assert not fio.is_alive()
+    assert not fio_arquivar.is_alive()
     assert ordem == ['liberacao', 'arquivamento']
     assert resultados and not isinstance(resultados[0], BaseException)
+    assert RevisaoEstudo.objects.get(pk=nova.pk).estado == 'vigente'

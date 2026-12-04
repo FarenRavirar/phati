@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from django.contrib.gis.geos import GEOSGeometry
 from django.db import connections, transaction
+from django.db.models import Sum
 from django.utils import timezone
 
 from catalogo import envios, original, publicacao, revisao
@@ -129,9 +130,10 @@ def _esperada(mundo, *, geometrias=('poligono',), tema=None, arquivada=False):
 
 
 def _contagem():
-    """Linhas de tudo que a publicação toca. Falha no meio tem de deixar tudo igual (R13)."""
+    """Linhas de tudo que a publicação toca, inclusive revisão, item e edição. Falha no meio deixa tudo igual (R13)."""
     return (VersaoCamada.objects.count(), Feicao.objects.count(), AtributoVersao.objects.count(), Camada.objects.count(),
-            EventoAuditoria.objects.count(), EnvioCamada.objects.count())
+            EventoAuditoria.objects.count(), EnvioCamada.objects.count(), RevisaoEstudo.objects.count(),
+            ItemRevisao.objects.count(), RevisaoEstudo.objects.aggregate(total=Sum('edicao'))['total'])
 
 
 def _eventos(acao):

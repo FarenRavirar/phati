@@ -775,6 +775,41 @@ def test_camada_do_link_que_mudou_de_vinculo_e_recusada_no_envio(
     assert f'<option value="{esperada.pk}"' not in html  # o contexto recusado não volta pela camada esperada
 
 
+def _revisao_em_analise_sem_itens(estudo, pessoa):
+    return RevisaoEstudo.objects.create(
+        empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, estudo=estudo, numero=1,
+        estado='em_analise', criada_por=pessoa,
+    )
+
+
+def test_camada_retirada_da_revisao_de_trabalho_nao_volta_pelo_link(
+        cliente_logado, publicador, cenario, estudo, esperada):
+    # Achado de revisão: retirada da revisão de trabalho, a camada não volta pela reserva no link do envio.
+    _estudo_no_tema_da_esperada(estudo, esperada)
+    retirada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
+                                     nome='Retirada', camada_esperada=esperada)
+    _revisao_em_analise_sem_itens(estudo, publicador.pessoa)
+    html = cliente_logado.get(
+        f'{_url("camadas_novo", cenario)}?estudo={estudo.pk}&camada_esperada={esperada.pk}&camada={retirada.publico_id}',
+    ).content.decode()
+    assert 'data-camada=""' in html
+    assert 'data-camada-esperada=""' in html
+    assert 'A camada que abriu este envio não existe mais ou mudou de vínculo' in html
+
+
+def test_confirmacao_nao_pre_seleciona_camada_retirada_pela_reserva(
+        cliente_logado, publicador, cenario, estudo, esperada):
+    # Achado de revisão: com revisão de trabalho, camada sem item foi retirada; a reserva não a pré-seleciona.
+    _estudo_no_tema_da_esperada(estudo, esperada)
+    retirada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
+                                     nome='Retirada', camada_esperada=esperada)
+    _revisao_em_analise_sem_itens(estudo, publicador.pessoa)
+    html = _abrir_confirmacao(cliente_logado, publicador, cenario, estudo=estudo, camada_esperada=esperada)
+    opcoes = _pescoco_do_select(html, 'campo_camada_id')
+    assert str(retirada.publico_id) in opcoes  # continua ofertada para o reenvio deliberado (A41)
+    assert f'<option value="{retirada.publico_id}" selected>' not in html  # mas não pré-selecionada pela reserva
+
+
 # --- 014 (lacunas de front): camada existente, contexto do envio, fim da publicação e saídas ---
 
 

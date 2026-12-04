@@ -427,6 +427,25 @@ def _linha(esperada, estado, camada):
     }
 
 
+def _agrupar_por_camada_esperada(camadas, tem_revisao, trabalho):
+    """{id da camada esperada: [camada]} e as camadas sem vínculo (não previstas). Com revisão, camada sem item na
+    revisão de trabalho foi retirada e não entra em nenhum dos dois (R12)."""
+    por_esperada = {}
+    nao_previstas = []
+    for camada in camadas:
+        if tem_revisao:
+            if camada.pk not in trabalho:
+                continue  # retirada da revisão de trabalho: não é publicada nem "não prevista"
+            esperada_id = trabalho[camada.pk]
+        else:
+            esperada_id = camada.camada_esperada_id
+        if esperada_id is None:
+            nao_previstas.append(camada)
+        else:
+            por_esperada.setdefault(esperada_id, []).append(camada)
+    return por_esperada, nao_previstas
+
+
 def checklist_do_estudo(pessoa, estudo):
     """Checklist da janela do estudo (R6): camadas esperadas do tipo na ordem de cadastro, depois as não previstas.
 
@@ -441,19 +460,7 @@ def checklist_do_estudo(pessoa, estudo):
     camadas = list(camadas_visiveis(pessoa, _fazenda_de(estudo)).filter(estudo_id=estudo.pk).order_by('nome', 'pk'))
     tem_revisao = RevisaoEstudo.objects.filter(estudo=estudo).exists()
     trabalho = camadas_esperadas_de_trabalho(estudo, pessoa)
-    por_esperada = {}
-    nao_previstas = []
-    for camada in camadas:
-        if tem_revisao:
-            if camada.pk not in trabalho:
-                continue  # retirada da revisão de trabalho: não é publicada nem "não prevista"
-            esperada_id = trabalho[camada.pk]
-        else:
-            esperada_id = camada.camada_esperada_id
-        if esperada_id is None:
-            nao_previstas.append(camada)
-        else:
-            por_esperada.setdefault(esperada_id, []).append(camada)
+    por_esperada, nao_previstas = _agrupar_por_camada_esperada(camadas, tem_revisao, trabalho)
     linhas = []
     for esperada in esperadas:
         existentes = por_esperada.get(esperada.pk, [])

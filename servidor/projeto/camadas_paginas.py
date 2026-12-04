@@ -23,7 +23,7 @@ from catalogo.alcance import camadas_visiveis
 from catalogo.ingestao import LIMITES_PADRAO
 from catalogo.models import Camada, CamadaEsperada, EnvioCamada, Estudo
 from catalogo.pendencias import fazendas_que_publicam, pendencias_da_pessoa
-from catalogo.revisao import camada_esperada_de_trabalho, itens_de_trabalho
+from catalogo.revisao import camada_esperada_para_link, itens_de_trabalho, revisao_de_trabalho
 from permissao.pode import age_em_algum_escopo, com_permissao, permissoes_efetivas
 from projeto.ficha import SEM_INFORMACAO
 from projeto.mapa import com_politica_do_mapa, mapa_ativo
@@ -108,7 +108,7 @@ def _camada_publicada_do_link(pessoa, fazenda, estudo, camada, camada_publica_br
     candidata = camadas_visiveis(pessoa, fazenda).filter(publico_id=publico_id, estudo=estudo).first()
     if candidata is None:
         return None
-    atual = camada_esperada_de_trabalho(candidata, estudo, pessoa)
+    atual = camada_esperada_para_link(candidata, estudo, pessoa)
     if atual is not None and atual.pk == camada.pk:
         return candidata
     return None
@@ -208,12 +208,15 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
         camadas_por_estudo = {}
         for estudo in estudos:
             itens = itens_de_trabalho(estudo, requisicao.user)
+            tem_trabalho = revisao_de_trabalho(estudo, requisicao.user) is not None
             camadas_por_estudo[str(estudo.pk)] = {
                 'tema': estudo.tema.nome,
                 'camadas': por_tema.get(estudo.tema_id, []),
                 'camadas_do_estudo': [
+                    # Com revisão de trabalho, camada sem item foi retirada: não herda a reserva (achado de revisão).
                     {'valor': str(c.publico_id), 'rotulo': c.nome,
-                     'camada_esperada': itens[c.pk].camada_esperada_id if c.pk in itens else c.camada_esperada_id,
+                     'camada_esperada': (itens[c.pk].camada_esperada_id if c.pk in itens
+                                         else None if tem_trabalho else c.camada_esperada_id),
                      # Divisão atual do item de trabalho: o JS abre em "Manter" e omite a marca, em vez de removê-la.
                      'coluna_no': itens[c.pk].coluna_no if c.pk in itens else ''}
                     for c in por_estudo_camadas.get(estudo.pk, [])

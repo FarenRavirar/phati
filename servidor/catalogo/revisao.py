@@ -185,13 +185,24 @@ def revisao_de_trabalho(estudo, pessoa):
 
 def camada_esperada_de_trabalho(camada, estudo, pessoa):
     """Camada esperada do item de trabalho: em análise (se visível), senão a vigente; sem item, a reserva
-    `Camada.camada_esperada`."""
+    `Camada.camada_esperada` (usada pela publicação, R3/A41)."""
     revisao = revisao_de_trabalho(estudo, pessoa)
     if revisao is not None:
         item = ItemRevisao.objects.filter(revisao=revisao, camada=camada).first()
         if item is not None:
             return item.camada_esperada
     return camada.camada_esperada
+
+
+def camada_esperada_para_link(camada, estudo, pessoa):
+    """Vínculo da camada para o link e a confirmação do envio: o item da revisão de trabalho; a reserva
+    `Camada.camada_esperada` só quando não há revisão de trabalho. Camada retirada não volta pela reserva: o link que a
+    trazia fica inválido e a confirmação não a pré-seleciona (achado de revisão, spec 015 R3/A41)."""
+    revisao = revisao_de_trabalho(estudo, pessoa)
+    if revisao is None:
+        return camada.camada_esperada
+    item = ItemRevisao.objects.filter(revisao=revisao, camada=camada).first()
+    return item.camada_esperada if item is not None else None
 
 
 def camadas_esperadas_de_trabalho(estudo, pessoa):
