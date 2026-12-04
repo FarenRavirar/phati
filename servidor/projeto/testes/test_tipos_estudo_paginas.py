@@ -11,7 +11,8 @@ import pytest
 from django.urls import reverse
 
 from catalogo import estudos
-from catalogo.models import Camada, CamadaEsperada, Tema
+from catalogo.models import Camada, CamadaEsperada, Tema, VersaoCamada
+from catalogo.testes.suporte_revisao import na_revisao_vigente
 from permissao.pode import com_permissao, permissoes_efetivas
 from projeto.menu import itens_do_menu
 from projeto.territorio_paginas import acoes_do_alvo
@@ -237,7 +238,11 @@ def test_restaurar_camada_esperada_com_sigla_ocupada_mostra_o_erro(cliente_logad
 
 def test_camada_publicada_no_item_arquivado_continua_no_checklist(cliente_logado, gestor, cenario, tipo, esperada):
     estudo = estudos.criar_estudo(gestor.pessoa, cenario.f1, tipo, 'Estudo do APP')
-    Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, nome='APP publicada', camada_esperada=esperada)
+    camada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, nome='APP publicada', camada_esperada=esperada)
+    VersaoCamada.objects.create(camada=camada, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, numero=1, sistema_original='EPSG:4674',
+                                origem='Levantamento sintetico', hash_original='a' * 64, caminho_original='x.bin',
+                                enviada_por=gestor.pessoa, estudo=estudo)
+    na_revisao_vigente(camada, gestor.pessoa)  # spec 015, R9: a leitura só vê camada com item na revisão atual
     estudos.arquivar_camada_esperada(gestor.pessoa, esperada)
     html = _html(cliente_logado, reverse('estudo', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': estudo.pk}))
     assert 'Área de Preservação' in html  # a linha da camada esperada arquivada continua no checklist

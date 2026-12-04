@@ -10,6 +10,7 @@ fora do escopo do leitor não aparece. Os nomes de pessoa só saem de eventos j�
 
 from dataclasses import dataclass
 
+from catalogo.alcance import ACAO_REVISAO_EM_ANALISE, estados_de_revisoes, exige_ver_revisao_em_analise, versoes_aprovadas
 from comum.auditoria_rotulos import rotulo_e_resumo
 from comum.models import EventoAuditoria
 from identidade.models import Pessoa
@@ -32,6 +33,9 @@ ACOES_DA_ATIVIDADE = frozenset({
     'tipo_estudo_criado', 'tipo_estudo_alterado', 'tipo_estudo_arquivado', 'tipo_estudo_desarquivado',
     'camada_esperada_criada', 'camada_esperada_alterada', 'camada_esperada_arquivada', 'camada_esperada_desarquivada',
     'estudo_criado', 'estudo_alterado', 'estudo_arquivado', 'estudo_desarquivado',
+    # Revisão de estudo (spec 015, R17): a visibilidade do evento segue a situação da revisão (`_exige_analise`).
+    'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado', 'revisao_tornada_vigente', 'revisao_recusada',
+    'revisao_conferida',
 })
 _NIVEL_ADMINISTRADOR = NIVEL_DA_BASE['administrador']
 # shortcut: lotes de 100 eventos, lidos até achar `limite` visíveis; cada lote acrescenta leituras de pessoa e de sub-área.
@@ -41,7 +45,7 @@ _NOMEADOS = {'Empresa': Empresa, 'Fazenda': Fazenda, 'SubArea': SubArea}
 _ROTULO_DO_ALVO = {
     'Empresa': 'Empresa', 'Fazenda': 'Fazenda', 'SubArea': 'Sub-área', 'Concessao': 'Acesso', 'Convite': 'Convite',
     'Pessoa': 'Pessoa', 'Cargo': 'Cargo', 'NivelDivisao': 'Nível', 'VersaoCamada': 'Camada',
-    'Tema': 'Tipo de estudo', 'CamadaEsperada': 'Camada esperada', 'Estudo': 'Estudo',
+    'Tema': 'Tipo de estudo', 'CamadaEsperada': 'Camada esperada', 'Estudo': 'Estudo', 'RevisaoEstudo': 'Revisão',
 }
 
 
@@ -50,6 +54,7 @@ class _Leitor:
     pessoa: object
     plataforma: bool
     concessoes: tuple  # vínculos com `ver_atividade`: são eles que dão o escopo e o nível de quem lê
+    analise: tuple  # vínculos com `ver_revisao_em_analise`: o evento de revisão em análise exige um deles no lugar
 
 
 def _nivel_no_lugar(vinculos, lugar):
@@ -64,10 +69,12 @@ def _lugar(evento, caminhos):
     return Alvo(evento.empresa_id, evento.fazenda_id, evento.sub_area_id, caminho)
 
 
-def _pode_ver(evento, leitor, caminhos, autores):
+def _pode_ver(evento, leitor, caminhos, autores, exige_analise=False):
     if leitor.plataforma:
         return True
     lugar = _lugar(evento, caminhos)
+    if exige_analise and not any(vinculo.cobre(lugar) for vinculo in leitor.analise):
+        return False  # sem `ver_revisao_em_analise` no lugar do evento, o evento de revisão em análise não existe
     nivel_do_leitor = _nivel_no_lugar(leitor.concessoes, lugar)
     if nivel_do_leitor == 0:  # fora do escopo; evento antigo (sem fazenda) só passa a quem cobre a empresa inteira
         return False
@@ -93,7 +100,10 @@ def _visiveis(lote, leitor):
         pessoa.pk: pessoa
         for pessoa in Pessoa.objects.filter(pk__in={e.pessoa_id for e in lote if e.pessoa_id is not None} - {leitor.pessoa.pk})
     }
-    return [e for e in lote if _pode_ver(e, leitor, caminhos, autores)]
+    # Duas consultas fixas por lote, independentes do número de eventos (spec 015, §"Atividade recente"), na regra de alcance.
+    aprovadas = versoes_aprovadas({e.alvo_id for e in lote if e.alvo_tipo == 'VersaoCamada'})
+    estados = estados_de_revisoes({e.alvo_id for e in lote if e.alvo_tipo == 'RevisaoEstudo'})
+    return [e for e in lote if _pode_ver(e, leitor, caminhos, autores, exige_ver_revisao_em_analise(e.alvo_tipo, e.alvo_id, aprovadas, estados))]
 
 
 def _alvo_texto(evento, nomes_do_alvo):
@@ -140,8 +150,10 @@ def atividade_visivel(pessoa, empresa_id, limite=20):
     if not pode_ver_atividade(pessoa, empresa_id):
         return []
     escopos = escopos_da_acao(pessoa, ACAO)
-    concessoes = tuple(vinculo for vinculo in memoria_de(pessoa).vinculos if ACAO in vinculo.permissoes)
-    leitor = _Leitor(pessoa, escopos.plataforma, concessoes)
+    vinculos = memoria_de(pessoa).vinculos
+    concessoes = tuple(vinculo for vinculo in vinculos if ACAO in vinculo.permissoes)
+    analise = tuple(vinculo for vinculo in vinculos if ACAO_REVISAO_EM_ANALISE in vinculo.permissoes)
+    leitor = _Leitor(pessoa, escopos.plataforma, concessoes, analise)
     base = _candidatos(empresa_id, escopos)
     achados, cursor = [], None
     while len(achados) < limite:

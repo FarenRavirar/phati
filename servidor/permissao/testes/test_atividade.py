@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from django.utils import timezone
 
-from catalogo.models import Estudo, Tema
+from catalogo.models import Camada, Estudo, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
 from comum.auditoria import ACOES, auditar
 from comum.models import EventoAuditoria
 from territorio.models import Fazenda
@@ -14,7 +14,7 @@ from identidade import cpf as modulo_cpf
 from identidade.models import Pessoa
 from permissao import atividade
 from permissao.atividade import ACOES_DA_ATIVIDADE, atividade_visivel, pode_ver_atividade
-from permissao.models import Convite
+from permissao.models import Cargo, CargoPermissao, Convite
 from permissao.pode import com_permissao, esquecer, pode
 
 pytestmark = pytest.mark.django_db
@@ -256,14 +256,14 @@ def test_recusa_e_consulta_de_auditoria_nunca_aparecem(cenario, fabrica_pessoa, 
 def test_lista_fechada_deixa_de_fora_as_acoes_de_seguranca_e_as_exclusoes():
     assert ACOES_DA_ATIVIDADE <= ACOES
     excluidas = {'convite_recusado', 'auditoria_consultada', 'redefinicao_pedida', 'redefinicao_confirmada', 'conta_bloqueada', 'acesso_reutilizado'}
-    # 015 R17/T3.5: os eventos de revisão entram na atividade na Fase 3, com o alcance de R9
-    # (`ver_revisao_em_analise`). Até lá ficam fora da lista fechada, para revisão em análise não vazar.
-    revisao_na_fase_3 = {
+    # 015 R17/T3.5: os eventos de revisão entram na atividade, com a visibilidade de R9 (`ver_revisao_em_analise`, `_exige_analise`).
+    revisao = {
         'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado',
         'revisao_tornada_vigente', 'revisao_recusada', 'revisao_conferida',
     }
-    assert ACOES_DA_ATIVIDADE.isdisjoint(excluidas | revisao_na_fase_3)
-    assert ACOES - ACOES_DA_ATIVIDADE == excluidas | revisao_na_fase_3
+    assert revisao <= ACOES_DA_ATIVIDADE
+    assert ACOES_DA_ATIVIDADE.isdisjoint(excluidas)
+    assert ACOES - ACOES_DA_ATIVIDADE == excluidas
 
 
 def test_acao_fora_da_lista_nao_aparece_mesmo_para_administrador(cenario, fabrica_pessoa, conceder_direto):
@@ -350,3 +350,48 @@ def test_pode_ver_atividade_e_a_mesma_regra_que_a_leitura(cenario, fabrica_pesso
     assert pode_ver_atividade(tecnico, cenario.x.pk) is False
     with com_permissao(tecnico, 'ver_atividade'):
         assert atividade_visivel(tecnico, cenario.x.pk) == []
+
+
+# --- revisão em análise na atividade (015 R9, R17; A39) ---------------------------------------------------------------
+
+def _versao_em_revisao(cenario, enviou, estado):
+    """Versão com item numa revisão do `estado`, que o teste pode virar vigente depois (um item, um estudo)."""
+    sufixo = uuid4().hex
+    tema = Tema.objects.create(empresa=cenario.x, nome=f'Tema {sufixo}')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome=f'Estudo {sufixo}')
+    camada = Camada.objects.create(estudo=estudo, empresa=cenario.x, fazenda=cenario.f1, nome=f'Camada {sufixo}')
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa=cenario.x, fazenda=cenario.f1, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintetico', hash_original='a' * 64, caminho_original='x.bin', enviada_por=enviou, estudo=estudo,
+    )
+    revisao = RevisaoEstudo.objects.create(
+        empresa=cenario.x, fazenda=cenario.f1, estudo=estudo, numero=1, estado=estado, criada_por=enviou, edicao=1,
+    )
+    ItemRevisao.objects.create(revisao=revisao, camada=camada, versao=versao, estudo=estudo, empresa=cenario.x, fazenda=cenario.f1)
+    return versao, revisao
+
+
+def test_evento_de_revisao_em_analise_so_para_quem_ve_a_analise(cenario, fabrica_pessoa, conceder_direto):
+    """A39: `camada_publicada` e `revisao_aberta` de revisão em análise somem de quem não tem `ver_revisao_em_analise`;
+    viram visíveis quando a revisão vira vigente. Administrador vê os dois o tempo todo."""
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Técnico X')
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    sem_analise = fabrica_pessoa('Curador sem análise')
+    base_curador = Cargo.objects.create(empresa=cenario.x, nome='Atividade sem análise', base='curador')
+    for codigo in ('ver', 'ver_atividade'):
+        CargoPermissao.objects.create(cargo=base_curador, permissao_id=codigo)
+    conceder_direto(sem_analise, base_curador, cenario.f1)
+    versao, revisao = _versao_em_revisao(cenario, tecnico, 'em_analise')
+    evento_versao = auditar('camada_publicada', tecnico, versao, cenario.x.pk, {'nome_camada': 'Camada', 'versao': 1}).pk
+    evento_revisao = auditar('revisao_aberta', tecnico, revisao, cenario.x.pk, {'estudo_id': revisao.estudo_id}).pk
+    assert {evento_versao, evento_revisao} <= _ids(admin, cenario.x)
+    ids = _ids(sem_analise, cenario.x)
+    assert evento_versao not in ids  # negativo: versão só em análise não aparece sem a ação
+    assert evento_revisao not in ids  # negativo: revisão em análise não aparece sem a ação
+    RevisaoEstudo.objects.filter(pk=revisao.pk).update(
+        estado='vigente', decidida_por=tecnico, decidida_em=timezone.now(), justificativa='Aprovação sintética',
+        resumo_mudanca='Resumo sintético',
+    )
+    ids = _ids(sem_analise, cenario.x)
+    assert evento_versao in ids  # a versão virou vigente: consultável por `ver`
+    assert evento_revisao in ids  # a revisão virou vigente: o evento segue a regra de `ver`

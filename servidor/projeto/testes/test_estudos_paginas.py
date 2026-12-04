@@ -13,6 +13,7 @@ from django.urls import reverse
 
 from catalogo import estudos
 from catalogo.models import Camada, CamadaEsperada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.testes.suporte_revisao import na_revisao_vigente, pessoa_sintetica
 from permissao.pode import com_permissao
 
 pytestmark = pytest.mark.django_db
@@ -60,6 +61,19 @@ def _camada_com_feicao(estudo, esperada, no, nome, enviou):
     )
     Feicao.objects.create(versao=versao, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
                           geometria=QUADRADO, sub_area=no, valores={})
+    na_revisao_vigente(camada, enviou)  # spec 015, R9: a leitura só vê camada com item na revisão atual
+    return camada
+
+
+def _camada_publicada(cenario, estudo, esperada, nome):
+    """Camada com versão e item na revisão vigente: a janela só mostra "publicada" quando a leitura a vê (spec 015, R9)."""
+    camada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, nome=nome, camada_esperada=esperada)
+    VersaoCamada.objects.create(
+        camada=camada, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintetico', hash_original='a' * 64, caminho_original='x.bin', enviada_por=pessoa_sintetica(),
+        estudo=estudo,
+    )
+    na_revisao_vigente(camada)
     return camada
 
 
@@ -84,7 +98,7 @@ def _porta(cenario, tipo=None):
 
 def test_aba_estudos_mostra_nome_tipo_e_contagem(cliente_logado, gestor, cenario, tipo, estudo):
     esperada = estudos.criar_camada_esperada(gestor.pessoa, tipo, 'APP', 'Área de Preservação', ['poligono'], 'obrigatoria', 1, 1)
-    Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, nome='APP publicada', camada_esperada=esperada)
+    _camada_publicada(cenario, estudo, esperada, 'APP publicada')
     html = cliente_logado.get(_fazenda_url(cenario)).content.decode()
     abas = html.split('<nav class="ag-abas"')[1].split('</nav>')[0]
     assert 'href="?aba=estudos" aria-current="page"' in abas
@@ -193,8 +207,7 @@ def test_janela_mostra_o_checklist_com_selos_e_link_de_envio(cliente_logado, ges
 
 def test_linha_publicada_leva_a_camada_publica_no_link_de_envio(cliente_logado, gestor, cenario, tipo, estudo):
     esperada = estudos.criar_camada_esperada(gestor.pessoa, tipo, 'APP', 'Área de Preservação', ['poligono'], 'obrigatoria', 1, 1)
-    camada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
-                                   nome='APP 2026', camada_esperada=esperada)
+    camada = _camada_publicada(cenario, estudo, esperada, 'APP 2026')
     vazia = estudos.criar_camada_esperada(gestor.pessoa, tipo, 'OPC', 'Opcional', ['poligono'], 'opcional', 2, 2)
     html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
     assert f'?estudo={estudo.pk}&amp;camada_esperada={esperada.pk}&amp;camada={camada.publico_id}' in html
@@ -500,8 +513,7 @@ def test_janela_mostra_descricao_geometrias_e_camada_publicada_escapadas(
         gestor.pessoa, tipo, 'APP', 'Área de Preservação', ['ponto', 'poligono'], 'obrigatoria', 1, 1,
         '<script>alert("x")</script>',
     )
-    Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
-                          nome='Camada publicada <b>APP</b>', camada_esperada=esperada)
+    _camada_publicada(cenario, estudo, esperada, 'Camada publicada <b>APP</b>')
     html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
     assert '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;' in html
     assert '<script>alert' not in html

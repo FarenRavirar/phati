@@ -9,6 +9,7 @@ from django.contrib.gis.geos import GEOSGeometry
 from django.test import Client
 
 from catalogo.models import Camada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.testes.suporte_revisao import na_revisao_vigente
 from territorio.models import Fazenda, SubArea
 
 
@@ -51,6 +52,7 @@ def _camada_na_fazenda(fazenda, enviou, sub_area=None):
     if sub_area is not None:
         geometria = GEOSGeometry('POLYGON((-48.40 -10.80,-48.30 -10.80,-48.30 -10.60,-48.40 -10.60,-48.40 -10.80))', srid=4674)
         Feicao.objects.create(versao=versao, empresa=fazenda.empresa, fazenda=fazenda, geometria=geometria, sub_area=sub_area, valores={})
+    na_revisao_vigente(camada, enviou)  # spec 015, R9: a leitura só vê camada com item na revisão atual
     return camada
 
 
@@ -321,10 +323,10 @@ def test_aba_camadas_mostra_a_tabela_de_todas_para_quem_ve_a_fazenda_inteira(cli
     assert 'href="?aba=camadas" aria-current="page"' in html
     assert '<ul class="ag-arvore">' not in html
     assert 'regiao-mapa' not in html
-    assert f'<td>{da_fazenda.nome}</td><td>v1</td><td data-alinhar="direita">0</td><td>Em análise</td>' in html
-    assert f'<td>{da_g2.nome}</td><td>v1</td><td data-alinhar="direita">1</td><td>Em análise</td>' in html
+    assert f'<td>{da_fazenda.nome}</td><td>v1</td><td data-alinhar="direita">0</td><td>Vigente</td>' in html  # situação da revisão
+    assert f'<td>{da_g2.nome}</td><td>v1</td><td data-alinhar="direita">1</td><td>Vigente</td>' in html
     assert f'<td>{conta.pessoa.nome}</td>' in html  # "Por": quem enviou
-    assert 'Vigente' not in html  # sem vigência, a camada nunca aparece como vigente
+    assert 'Em análise' not in html  # sem revisão em análise criada, nenhuma linha sai como em análise
     assert 'Camadas da fazenda' in html
 
 
@@ -383,7 +385,7 @@ def test_aba_camadas_sem_nome_de_quem_enviou_mostra_sem_informacao(cliente_logad
     conta.pessoa.nome = ''
     conta.pessoa.save(update_fields=['nome'])
     html = _aba_camadas(cliente_logado, cenario)
-    assert f'<td>{camada.nome}</td><td>v1</td><td data-alinhar="direita">0</td><td>Em análise</td>' in html
+    assert f'<td>{camada.nome}</td><td>v1</td><td data-alinhar="direita">0</td><td>Vigente</td>' in html
     assert '<td>Sem informação</td></tr>' in html
 
 
