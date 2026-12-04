@@ -36,6 +36,9 @@ SITUACOES = {
     ESTADO_ARQUIVADA: ('neutro', 'Arquivada'),
 }
 ESTADOS_DECIDIDOS = (ESTADO_VIGENTE, ESTADO_SUBSTITUIDA, ESTADO_ARQUIVADA)
+BOTAO_SALVAR_ITEM = 'Salvar item'
+SEM_CULTURA = 'nenhuma'
+PREFIXO_ATRIBUTO_CULTURA = 'coluna:'
 
 
 def _empresa_e_fazenda(requisicao, empresa_id, fazenda_id):
@@ -258,7 +261,7 @@ def _decisao(requisicao, empresa_id, fazenda_id, estudo_id, numero, *, recusar):
         if releitura is not None:
             return releitura
         return formulario(requisicao, titulo, campos, botao, cancelar, erro=_texto_da_recusa(erro),
-                          escondidos={'edicao': alvo.edicao}, subtitulo=f'{estudo.nome} · {fazenda.nome}',
+                          escondidos={'edicao': edicao_vista}, subtitulo=f'{estudo.nome} · {fazenda.nome}',
                           empresa=empresa, fazenda=fazenda, codigo_http=400, historico=conferencia)
     return redirect(cancelar + '?feito=revisao_decidida')
 
@@ -296,7 +299,7 @@ def conferir(requisicao, empresa_id, fazenda_id, estudo_id, numero):
         if releitura is not None:
             return releitura
         return formulario(requisicao, titulo, campos, 'Conferir', cancelar, erro=_texto_da_recusa(erro),
-                          escondidos={'edicao': alvo.edicao}, subtitulo=f'{estudo.nome} · {fazenda.nome}',
+                          escondidos={'edicao': edicao_vista}, subtitulo=f'{estudo.nome} · {fazenda.nome}',
                           empresa=empresa, fazenda=fazenda, codigo_http=400)
     return redirect(cancelar + '?feito=revisao_conferida')
 
@@ -328,7 +331,7 @@ def editar(requisicao, empresa_id, fazenda_id, estudo_id, numero):
         if releitura is not None:
             return releitura
         return formulario(requisicao, titulo, campos, 'Salvar revisão', cancelar, erro=_texto_da_recusa(erro),
-                          escondidos={'edicao': alvo.edicao}, subtitulo=f'{estudo.nome} · {fazenda.nome}',
+                          escondidos={'edicao': edicao_vista}, subtitulo=f'{estudo.nome} · {fazenda.nome}',
                           empresa=empresa, fazenda=fazenda, codigo_http=400)
     return redirect(cancelar + '?feito=revisao_editada')
 
@@ -367,8 +370,8 @@ def _opcoes_de_vinculo(estudo):
 
 def _opcoes_de_cultura(item):
     atributos = AtributoVersao.objects.filter(versao=item.versao, visivel=True).order_by('nome')
-    return [{'valor': '', 'rotulo': 'Manter coluna de cultura'}, {'valor': 'nenhuma', 'rotulo': 'Sem coluna de cultura'},
-            *({'valor': atributo.nome, 'rotulo': atributo.nome} for atributo in atributos)]
+    return [{'valor': '', 'rotulo': 'Manter coluna de cultura'}, {'valor': SEM_CULTURA, 'rotulo': 'Sem coluna de cultura'},
+            *({'valor': f'{PREFIXO_ATRIBUTO_CULTURA}{atributo.nome}', 'rotulo': atributo.nome} for atributo in atributos)]
 
 
 @pagina('publicar_camada')
@@ -383,64 +386,88 @@ def item_editar(requisicao, empresa_id, fazenda_id, estudo_id, numero, item_id):
         return _montar_item_editar(requisicao, empresa, fazenda, estudo, alvo, item_id)
 
 
-def _montar_item_editar(requisicao, empresa, fazenda, estudo, alvo, item_id):
-    item = _item_da_revisao(alvo, item_id)
+def _valor_enviado(requisicao, chave):
+    return requisicao.POST.get(chave, '') if requisicao.method == 'POST' else ''
+
+
+def _campos_do_item_editar(requisicao, estudo, item):
     campos = [
-        campo('camada_esperada_id', 'Camada esperada', requisicao.POST.get('camada_esperada_id', '') if requisicao.method == 'POST' else '',
+        campo('camada_esperada_id', 'Camada esperada', _valor_enviado(requisicao, 'camada_esperada_id'),
               tipo='select', opcoes=_opcoes_de_vinculo(estudo)),
-        campo('limite', 'Limite da fazenda', requisicao.POST.get('limite', '') if requisicao.method == 'POST' else '',
+        campo('limite', 'Limite da fazenda', _valor_enviado(requisicao, 'limite'),
               tipo='select', opcoes=[
                   {'valor': '', 'rotulo': 'Manter limite'}, {'valor': 'nao', 'rotulo': 'Sem limite'},
                   {'valor': 'sim', 'rotulo': 'Marcar como limite'},
               ], ajuda='Só vale para camada de polígono.'),
-        campo('coluna_cultura', 'Coluna de cultura', requisicao.POST.get('coluna_cultura', '') if requisicao.method == 'POST' else '',
+        campo('coluna_cultura', 'Coluna de cultura', _valor_enviado(requisicao, 'coluna_cultura'),
               tipo='select', opcoes=_opcoes_de_cultura(item), ajuda='Só vale no item que é a divisão.'),
     ]
     if item.coluna_no:
         campos.append(campo(
-            'retirar_divisao', 'Divisão da fazenda',
-            requisicao.POST.get('retirar_divisao', '') if requisicao.method == 'POST' else '',
+            'retirar_divisao', 'Divisão da fazenda', _valor_enviado(requisicao, 'retirar_divisao'),
             tipo='select', opcoes=[{'valor': '', 'rotulo': 'Manter divisão'}, {'valor': 'sim', 'rotulo': 'Retirar divisão'}],
             ajuda='A divisão entra só pelo envio; aqui ela só pode ser retirada.',
         ))
+    return campos
+
+
+def _vinculo_marca(requisicao, estudo):
+    vinculo = requisicao.POST.get('camada_esperada_id', '')
+    if vinculo == '':
+        return AUSENTE, False
+    if vinculo == 'nenhuma':
+        return None, False
+    try:
+        vinculo_id = int(vinculo)
+    except (TypeError, ValueError):
+        vinculo_id = None
+    marca = (CamadaEsperada.objects.filter(pk=vinculo_id, empresa_id=estudo.empresa_id).first()
+             if vinculo_id is not None else None)
+    return marca, marca is None
+
+
+def _marca_de_limite(requisicao):
+    limite = requisicao.POST.get('limite', '')
+    return AUSENTE if limite == '' else limite == 'sim'
+
+
+def _marca_de_cultura(requisicao):
+    cultura = requisicao.POST.get('coluna_cultura', '')
+    if cultura == '':
+        return AUSENTE
+    if cultura == SEM_CULTURA:
+        return None
+    if cultura.startswith(PREFIXO_ATRIBUTO_CULTURA):
+        return cultura[len(PREFIXO_ATRIBUTO_CULTURA):]
+    return cultura
+
+
+def _montar_item_editar(requisicao, empresa, fazenda, estudo, alvo, item_id):
+    item = _item_da_revisao(alvo, item_id)
+    campos = _campos_do_item_editar(requisicao, estudo, item)
     cancelar = _url_revisao(empresa, fazenda, estudo, alvo)
     titulo = f'Editar {item.camada.nome} na revisão {alvo.numero}'
     if requisicao.method == 'GET':
-        return formulario(requisicao, titulo, campos, 'Salvar item', cancelar, escondidos={'edicao': alvo.edicao},
+        return formulario(requisicao, titulo, campos, BOTAO_SALVAR_ITEM, cancelar, escondidos={'edicao': alvo.edicao},
                           subtitulo=f'{estudo.nome} · {fazenda.nome}', empresa=empresa, fazenda=fazenda)
-    vinculo = requisicao.POST.get('camada_esperada_id', '')
-    if vinculo == '':
-        vinculo_marca = AUSENTE
-    elif vinculo == 'nenhuma':
-        vinculo_marca = None
-    else:
-        try:
-            vinculo_id = int(vinculo)
-        except (TypeError, ValueError):
-            vinculo_id = None
-        vinculo_marca = (CamadaEsperada.objects.filter(pk=vinculo_id, empresa_id=estudo.empresa_id).first()
-                         if vinculo_id is not None else None)
-        if vinculo_marca is None:
-            return formulario(requisicao, titulo, campos, 'Salvar item', cancelar,
-                              erro='Camada esperada não encontrada.', escondidos={'edicao': alvo.edicao},
-                              subtitulo=f'{estudo.nome} · {fazenda.nome}', empresa=empresa, fazenda=fazenda, codigo_http=400)
-    limite = requisicao.POST.get('limite', '')
-    limite_marca = AUSENTE if limite == '' else limite == 'sim'
-    cultura = requisicao.POST.get('coluna_cultura', '')
-    cultura_marca = AUSENTE if cultura == '' else (None if cultura == 'nenhuma' else cultura)
-    retirar_divisao = requisicao.POST.get('retirar_divisao', '') == 'sim'
     edicao_vista = _edicao_vista(requisicao)
+    vinculo_marca, vinculo_invalido = _vinculo_marca(requisicao, estudo)
+    if vinculo_invalido:
+        return formulario(requisicao, titulo, campos, BOTAO_SALVAR_ITEM, cancelar,
+                          erro='Camada esperada não encontrada.', escondidos={'edicao': edicao_vista},
+                          subtitulo=f'{estudo.nome} · {fazenda.nome}', empresa=empresa, fazenda=fazenda, codigo_http=400)
     try:
-        editar_item(requisicao.user, alvo, item, edicao_vista, vinculo=vinculo_marca, limite=limite_marca,
-                    coluna_cultura=cultura_marca, retirar_divisao=retirar_divisao)
+        editar_item(requisicao.user, alvo, item, edicao_vista, vinculo=vinculo_marca, limite=_marca_de_limite(requisicao),
+                    coluna_cultura=_marca_de_cultura(requisicao),
+                    retirar_divisao=requisicao.POST.get('retirar_divisao', '') == 'sim')
     except PermissionDenied:
         raise Http404 from None
     except RecusaRevisao as erro:
         releitura = _resposta_de_releitura(empresa, fazenda, estudo, alvo, erro, edicao_vista)
         if releitura is not None:
             return releitura
-        return formulario(requisicao, titulo, campos, 'Salvar item', cancelar, erro=_texto_da_recusa(erro),
-                          escondidos={'edicao': alvo.edicao}, subtitulo=f'{estudo.nome} · {fazenda.nome}',
+        return formulario(requisicao, titulo, campos, BOTAO_SALVAR_ITEM, cancelar, erro=_texto_da_recusa(erro),
+                          escondidos={'edicao': edicao_vista}, subtitulo=f'{estudo.nome} · {fazenda.nome}',
                           empresa=empresa, fazenda=fazenda, codigo_http=400)
     return redirect(cancelar + '?feito=item_editado')
 

@@ -763,7 +763,8 @@ def test_confirmacao_leva_limite_e_cultura_do_item_para_o_manter(
     assert '&quot;coluna_cultura&quot;: &quot;cult&quot;' in html
     assert 'Manter limite atual' in html
     assert 'Manter coluna de cultura atual' in html
-    assert 'id="campo_limite"' in html and 'id="campo_coluna_cultura"' in html
+    assert 'id="campo_limite"' in html
+    assert 'id="campo_coluna_cultura"' in html
 
 
 def test_confirmacao_de_camada_nova_nao_oferece_manter_nas_marcas(

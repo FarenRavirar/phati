@@ -546,7 +546,10 @@ function preencherCultura(documento, colunas, temItem, atual) {
   const seletor = documento.getElementById('campo_coluna_cultura');
   if (!seletor) return;
   const opcoes = [];
-  if (temItem) opcoes.push({ valor: MANTER_CULTURA, rotulo: `Manter coluna de cultura atual${atual ? ` (${atual})` : ''}` });
+  if (temItem) {
+    const complemento = atual ? ' (' + atual + ')' : '';
+    opcoes.push({ valor: MANTER_CULTURA, rotulo: `Manter coluna de cultura atual${complemento}` });
+  }
   opcoes.push({ valor: '', rotulo: 'Sem coluna de cultura' });
   colunas.forEach((coluna) => opcoes.push({ valor: PREFIXO_COLUNA + coluna, rotulo: coluna }));
   seletor.replaceChildren(...opcoes.map(({ valor, rotulo }) => {

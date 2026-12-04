@@ -307,7 +307,8 @@ def test_listagem_mostra_area_do_limite_vigente_e_sem_dados_sem_limite(cenario, 
     assert medida is not None  # limite vigente: área calculada, nunca "Sem dados"
     assert medida.fonte.startswith('Camada')  # fonte (camada e revisão) vem de `catalogo/area.py`
     assert medida.data == date(2026, 1, 15)  # data de referência da versão
-    assert ',' in medida.formatada and '.' in medida.formatada  # pt-BR: vírgula decimal e ponto de milhar
+    assert ',' in medida.formatada  # pt-BR: vírgula decimal
+    assert '.' in medida.formatada  # pt-BR: ponto de milhar
     assert linhas['F2'].area is None  # sem limite: "Sem dados", nunca zero
     assert linhas['FY'].area is None
 

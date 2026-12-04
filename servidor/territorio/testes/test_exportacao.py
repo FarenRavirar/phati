@@ -105,7 +105,8 @@ def test_csv_usa_a_area_do_limite_vigente_e_sem_limite_vira_sem_dados(cenario, p
     por_nome = {linha[0]: linha for linha in _lido(texto)[1:]}
 
     assert por_nome['F1'][3] != 'Sem dados'  # limite vigente: área calculada
-    assert por_nome['F1'][4].startswith('Camada') and por_nome['F1'][5]  # fonte e data da área
+    assert por_nome['F1'][4].startswith('Camada')  # fonte da área
+    assert por_nome['F1'][5]  # data da área
     assert por_nome['F2'][3] == 'Sem dados'  # sem limite: nunca zero
     assert por_nome['F2'][4:6] == ['Sem informação', 'Sem informação']
 

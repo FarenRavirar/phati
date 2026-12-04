@@ -23,6 +23,12 @@ ACAO_ESCRITA = 'criar_estudo'
 QUADRADO = GEOSGeometry('POLYGON((-48.40 -10.80,-48.30 -10.80,-48.30 -10.60,-48.40 -10.60,-48.40 -10.80))', srid=4674)
 
 
+def _celula_de_estado_do_checklist(html, nome):
+    """Célula de estado da linha do checklist: o segundo `<td>` do `<tr>` da camada esperada `nome`."""
+    linha = html.split(f'<div class="ag-celula-principal">{nome}</div>', 1)[1].split('</tr>', 1)[0]
+    return linha.split('<td>', 1)[1].split('</td>', 1)[0]
+
+
 @pytest.fixture
 def gestor(conta, cenario, conceder_direto):
     conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
@@ -304,9 +310,12 @@ def test_janela_mostra_selo_e_atalhos_da_revisao_em_analise(cliente_logado, gest
         'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': estudo.pk, 'numero': revisao_em_analise.numero,
     })
     assert 'Em análise' in html  # selo da revisão de trabalho
-    assert url_revisao in html and 'Ver revisão em análise' in html
+    assert url_revisao in html
+    assert 'Ver revisão em análise' in html
     assert 'Aprovar revisão' in html
-    assert 'em análise' in html  # marca da linha publicada no checklist (R12)
+    # O selo "em análise" tem de estar na célula de estado do checklist, não no texto do atalho da revisão.
+    assert ('<span class="ag-selo" data-tom="aviso">'
+            '<span class="ag-selo-ponto" aria-hidden="true"></span>em análise</span>') in _celula_de_estado_do_checklist(html, 'Área')
     assert 'Sem revisão vigente' not in html
 
 

@@ -133,10 +133,14 @@ def test_historico_lista_revisoes_com_situacao_periodo_e_decisao(admin, cenario,
     _vigente(estudo, admin.pessoa, numero=2)
     _analise(estudo, admin.pessoa, numero=3)
     html = admin.cliente.get(_url_historico(cenario, estudo)).content.decode()
-    assert 'Revisão 3' in html and 'Em análise' in html
-    assert 'Revisão 2' in html and 'Vigente' in html
-    assert 'Revisão 1' in html and 'Substituída' in html
-    assert 'Aberta em' in html and 'Aprovação sintética' in html
+    assert 'Revisão 3' in html
+    assert 'Em análise' in html
+    assert 'Revisão 2' in html
+    assert 'Vigente' in html
+    assert 'Revisão 1' in html
+    assert 'Substituída' in html
+    assert 'Aberta em' in html
+    assert 'Aprovação sintética' in html
     assert _url_revisao(cenario, estudo, RevisaoEstudo.objects.get(estudo=estudo, numero=3)) in html
 
 
@@ -160,9 +164,11 @@ def test_historico_e_paginado(admin, cenario, estudo, monkeypatch):
     html = admin.cliente.get(_url_historico(cenario, estudo)).content.decode()
     assert 'Página 1 de 2' in html
     assert 'Próxima' in html
-    assert 'Revisão 3' in html and 'Revisão 2' in html
+    assert 'Revisão 3' in html
+    assert 'Revisão 2' in html
     html2 = admin.cliente.get(_url_historico(cenario, estudo) + '?pagina=2').content.decode()
-    assert 'Página 2 de 2' in html2 and 'Revisão 1' in html2
+    assert 'Página 2 de 2' in html2
+    assert 'Revisão 1' in html2
 
 
 def test_revisao_em_analise_mostra_motivacao_referencia_e_o_que_mudou(admin, cenario, estudo):
@@ -188,9 +194,14 @@ def test_revisao_em_analise_mostra_motivacao_referencia_e_o_que_mudou(admin, cen
     html = admin.cliente.get(_url_revisao(cenario, estudo, atual)).content.decode()
     assert 'Motivo sintético' in html
     assert 'Referência 123' in html
-    assert 'Trocada' in html and 'Acrescentada' in html and 'Retirada' in html
-    assert 'Camada A' in html and 'Camada B' in html and 'Camada C' in html
-    assert '>1</td>' in html and '>2</td>' in html
+    assert 'Trocada' in html
+    assert 'Acrescentada' in html
+    assert 'Retirada' in html
+    assert 'Camada A' in html
+    assert 'Camada B' in html
+    assert 'Camada C' in html
+    assert '>1</td>' in html
+    assert '>2</td>' in html
 
 
 def test_revisao_arquivada_mostra_motivo_da_recusa_e_escapa_script(admin, cenario, estudo):
@@ -234,7 +245,8 @@ def test_curador_ve_em_analise_e_confere_mas_nao_torna_nem_recusa(curador, cenar
     assert curador.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'), dados).status_code == 404
     assert curador.cliente.post(_url_acao(cenario, estudo, revisao, 'recusar'), dados).status_code == 404
     revisao.refresh_from_db()
-    assert revisao.estado == 'em_analise' and revisao.decidida_por_id is None
+    assert revisao.estado == 'em_analise'
+    assert revisao.decidida_por_id is None
 
     resposta = curador.cliente.post(_url_acao(cenario, estudo, revisao, 'conferir'),
                                     {'observacao': 'Conferência sintética', 'edicao': revisao.edicao})
@@ -280,8 +292,10 @@ def test_administrador_torna_vigente_pela_tela(admin, cenario, estudo):
     assert resposta.status_code == 302
     anterior.refresh_from_db()
     nova.refresh_from_db()
-    assert anterior.estado == 'substituida' and anterior.substituida_em is not None
-    assert nova.estado == 'vigente' and nova.justificativa == 'Aprovação sintética'
+    assert anterior.estado == 'substituida'
+    assert anterior.substituida_em is not None
+    assert nova.estado == 'vigente'
+    assert nova.justificativa == 'Aprovação sintética'
 
 
 def test_recusar_pela_tela_arquiva_com_motivo(admin, cenario, estudo):
@@ -294,7 +308,8 @@ def test_recusar_pela_tela_arquiva_com_motivo(admin, cenario, estudo):
                                   {'justificativa': 'Motivo da recusa', 'edicao': revisao.edicao})
     assert resposta.status_code == 302
     revisao.refresh_from_db()
-    assert revisao.estado == 'arquivada' and revisao.justificativa == 'Motivo da recusa'
+    assert revisao.estado == 'arquivada'
+    assert revisao.justificativa == 'Motivo da recusa'
 
 
 @pytest.mark.parametrize('papel', ['tecnico', 'usuario'])
@@ -400,6 +415,54 @@ def test_editar_item_com_vinculo_invalido_volta_erro_sem_gravar(admin, cenario, 
     assert revisao.edicao == 1
 
 
+def test_editar_item_com_vinculo_invalido_mantem_a_edicao_vista(admin, cenario, estudo):
+    # R8: o 400 devolve o formulário com a edição que a pessoa viu, não a que está no banco depois da alteração concorrente.
+    camada = _camada(estudo)
+    versao = _versao(camada, admin.pessoa)
+    revisao = _analise(estudo, admin.pessoa, numero=1)
+    item = _item(revisao, camada, versao)
+    RevisaoEstudo.objects.filter(pk=revisao.pk).update(edicao=2)
+    url = _url_acao(cenario, estudo, revisao, 'item_editar', item_id=item.pk)
+
+    resposta = admin.cliente.post(url, {
+        'camada_esperada_id': 'nao-e-numero', 'limite': '', 'coluna_cultura': '', 'edicao': 1,
+    })
+    assert resposta.status_code == 400
+    html = resposta.content.decode()
+    assert 'name="edicao" value="1"' in html
+    assert 'name="edicao" value="2"' not in html
+
+    retry = admin.cliente.post(url, {
+        'camada_esperada_id': '', 'limite': '', 'coluna_cultura': '', 'edicao': 1,
+    })
+    assert retry.status_code == 302
+    assert retry.url.endswith('?edicao=1')
+    revisao.refresh_from_db()
+    assert revisao.edicao == 2
+    assert ItemRevisao.objects.filter(pk=item.pk).exists()
+
+
+def test_editar_item_separa_o_comando_sem_cultura_da_coluna_chamada_nenhuma(admin, cenario, estudo):
+    # R15: o comando "sem cultura" não pode colidir com uma coluna do arquivo chamada "nenhuma".
+    camada = _camada(estudo)
+    versao = _versao(camada, admin.pessoa)
+    _feicao(versao)
+    AtributoVersao.objects.create(versao=versao, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
+                                  nome='nenhuma', rotulo='Nenhuma')
+    revisao = _analise(estudo, admin.pessoa, numero=1)
+    item = _item(revisao, camada, versao, coluna_no='nenhuma')
+    url = _url_acao(cenario, estudo, revisao, 'item_editar', item_id=item.pk)
+    html = admin.cliente.get(url).content.decode()
+    assert 'value="coluna:nenhuma"' in html  # a coluna vai prefixada, separada do comando
+
+    resposta = admin.cliente.post(url, {
+        'camada_esperada_id': '', 'limite': '', 'coluna_cultura': 'coluna:nenhuma', 'edicao': revisao.edicao,
+    })
+    assert resposta.status_code == 302
+    novo = ItemRevisao.objects.get(revisao=revisao, camada=camada)
+    assert novo.coluna_cultura == 'nenhuma'  # gravou a coluna, não o comando "sem coluna de cultura"
+
+
 def test_nova_revisao_a_partir_da_vigente(admin, cenario, estudo):
     camada = _camada(estudo)
     versao = _versao(camada, admin.pessoa)
@@ -434,7 +497,8 @@ def test_edicao_desatualizada_avisa_e_recusa_sem_gravar(admin, cenario, estudo):
     _item(revisao, camada, versao)
 
     html = admin.cliente.get(_url_revisao(cenario, estudo, revisao) + '?edicao=0').content.decode()
-    assert 'A revisão mudou' in html and 'Recarregue a página' in html
+    assert 'A revisão mudou' in html
+    assert 'Recarregue a página' in html
     resposta = admin.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
                                   {'justificativa': 'Aprovação sintética', 'edicao': 0})
     assert resposta.status_code == 302
@@ -442,7 +506,8 @@ def test_edicao_desatualizada_avisa_e_recusa_sem_gravar(admin, cenario, estudo):
     revisao.refresh_from_db()
     assert revisao.estado == 'em_analise'
     html = admin.cliente.get(resposta.url).content.decode()
-    assert 'A revisão mudou' in html and 'Recarregue a página' in html
+    assert 'A revisão mudou' in html
+    assert 'Recarregue a página' in html
 
 
 @pytest.mark.parametrize('acao', ['tornar', 'recusar', 'conferir', 'editar'])
@@ -511,6 +576,41 @@ def test_justificativa_acima_do_limite_e_recusada_sem_gravar(admin, cenario, est
     assert (revisao.estado, revisao.justificativa) == ('em_analise', '')
 
 
+@pytest.mark.parametrize(
+    ('acao', 'campo_invalido'),
+    [('tornar', 'justificativa'), ('recusar', 'justificativa'), ('conferir', 'observacao'), ('editar', 'resumo')],
+)
+def test_erro_400_mantem_a_edicao_vista_e_a_nova_tentativa_recusa_a_concorrente(
+        acao, campo_invalido, admin, cenario, estudo):
+    # R8/R25: a validação vem antes da conferência de edição; o formulário de 400 tem de devolver a edição que a pessoa viu.
+    from catalogo.metadados import LIMITE_TEXTO
+
+    camada = _camada(estudo)
+    versao = _versao(camada, admin.pessoa)
+    revisao = _analise(estudo, admin.pessoa, numero=1)
+    _item(revisao, camada, versao)
+    RevisaoEstudo.objects.filter(pk=revisao.pk).update(edicao=2)
+    url = _url_acao(cenario, estudo, revisao, acao)
+    invalidos = {'justificativa': '', 'observacao': '', 'resumo': '', 'motivacao': '', 'referencia': '', 'edicao': 1}
+    invalidos[campo_invalido] = 'x' * (LIMITE_TEXTO + 1)
+
+    resposta = admin.cliente.post(url, invalidos)
+    assert resposta.status_code == 400
+    html = resposta.content.decode()
+    assert 'name="edicao" value="1"' in html
+    assert 'name="edicao" value="2"' not in html
+
+    # A nova tentativa parte da edição vista: recusa por releitura, sem gravar por cima da alteração concorrente.
+    validos = {'justificativa': 'Justificativa sintética', 'observacao': 'Observação sintética',
+               'resumo': 'Resumo sintético', 'motivacao': '', 'referencia': '', 'edicao': 1}
+    retry = admin.cliente.post(url, validos)
+    assert retry.status_code == 302
+    assert retry.url.endswith('?edicao=1')
+    revisao.refresh_from_db()
+    assert revisao.edicao == 2
+    assert revisao.estado == 'em_analise'
+
+
 def test_historico_e_revisao_sem_ver_sao_404_por_url_direta(cpf_novo, cenario, estudo):
     # T5.7 (a): as duas rotas de leitura declaram `ver`; sem a ação, 404 igual ao de alvo inexistente (R21).
     cpf = cpf_novo()
@@ -559,7 +659,8 @@ def test_revisao_sob_o_papel_app_le_itens_contagem_e_precedente(
     assert 'Camada App' in html
     assert 'Sem itens' not in html
     assert '>1</td>' in html  # feições lidas do item
-    assert 'Precedente:' in html and 'Revisão 1' in html
+    assert 'Precedente:' in html
+    assert 'Revisão 1' in html
 
 
 @pytest.mark.django_db(transaction=True, databases=['default', 'app'])
@@ -567,8 +668,10 @@ def test_historico_sob_o_papel_app_lista_as_revisoes(
         catalogo, cliente_logado, administrador_de_x_antes_do_app, revisao_vigente_e_analise_antes_do_app,
         cenario, estudo, como_app):
     html = cliente_logado.get(_url_historico(cenario, estudo)).content.decode()
-    assert 'Revisão 1' in html and 'Vigente' in html
-    assert 'Revisão 2' in html and 'Em análise' in html
+    assert 'Revisão 1' in html
+    assert 'Vigente' in html
+    assert 'Revisão 2' in html
+    assert 'Em análise' in html
 
 
 @pytest.fixture
