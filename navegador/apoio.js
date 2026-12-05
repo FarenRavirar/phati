@@ -152,7 +152,9 @@ async function movimentoAcimaDoPiso(pagina, piso = PISO_DE_MOVIMENTO_MS) {
   return pagina.evaluate((limite) => {
     const emMilissegundos = (duracao) => {
       const numero = Number.parseFloat(duracao);
-      return Number.isFinite(numero) ? numero * (duracao.trim().endsWith('ms') ? 1 : 1000) : 0;
+      if (!Number.isFinite(numero)) return 0;
+      const fator = duracao.trim().endsWith('ms') ? 1 : 1000;
+      return numero * fator;
     };
     const achados = [];
     for (const elemento of document.querySelectorAll('*')) {
@@ -233,7 +235,7 @@ async function prepararEmpresaComTipo(browser, informacoes, { rotulo, prefixoSen
   const pagina = await contexto.newPage();
   const projeto = informacoes.project.name;
   // CPF aleatório de 9 dígitos, por projeto: o cadastro recusa CPF repetido entre as rodadas.
-  const cpf = cpfSintetico(100000000 + Math.floor(Math.random() * 800000000));
+  const cpf = cpfSintetico(crypto.randomInt(100000000, 900000000));
   const criada = await criarEmpresaComAdministrador(pagina, {
     nomeEmpresa: `Empresa ${rotulo} ${projeto} ${Date.now()}`,
     nomeAdministrador: `Administrador ${rotulo}`,

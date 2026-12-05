@@ -4,6 +4,7 @@
 // dois tamanhos. O acesso negado usa um Técnico de verdade (convidado para a fazenda), não o CPF sem acesso: ele tem
 // `ver` na fazenda e continua sem `ver_revisao_em_analise`, então a revisão em análise é 404 por URL direta.
 // Dado sintético; empresa própria do arquivo, como em `estudos.spec.js`.
+const crypto = require('node:crypto');
 const { test, expect } = require('@playwright/test');
 const {
   dados, entrar, cpfSintetico, nomeUnico, capturar, conferirTela, movimentoAcimaDoPiso,
@@ -86,7 +87,7 @@ test.beforeAll(async ({ browser }, testInfo) => {
   // Divisão por coluna liga cada feição ao nó com o mesmo nome do valor da coluna: o arquivo sintético usa `talhao = Norte`.
   await criarSubArea(pagina, fazendaId, 'Norte');
 
-  const base = 100000000 + Math.floor(Math.random() * 800000000);
+  const base = crypto.randomInt(100000000, 900000000);
   const curadorTemporaria = await convidar(pagina, {
     nome: 'Curador Revisao', email: `curador-${testInfo.project.name}-${Date.now()}@exemplo.test`,
     cpf: cpfSintetico(base), cargo: 'Curador',

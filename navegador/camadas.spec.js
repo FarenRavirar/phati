@@ -2,6 +2,7 @@
 // Testes de navegador da tela de camadas do Administrador (008 T4.2; R18, R21; A8): envio, prévia e publicação, nos dois
 // tamanhos exigidos (1280×720 e 320×568, em `playwright.config.js`). Dado inventado: o envio sai da API com um GeoJSON
 // sintético, e os estados de erro e de carregamento vêm de `page.route`, então nenhum teste grava dado de negócio além do envio.
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const { test, expect } = require('@playwright/test');
 const {
@@ -441,7 +442,7 @@ test('envio com limite e cultura: as marcas aparecem no item da revisão em aná
     nomeEmpresa: `Empresa Marcas ${projeto} ${Date.now()}`,
     nomeAdministrador: 'Administrador Marcas',
     email: `marcas-${projeto}-${Date.now()}@exemplo.test`,
-    cpf: cpfSintetico(100000000 + Math.floor(Math.random() * 800000000)),
+    cpf: cpfSintetico(crypto.randomInt(100000000, 900000000)),
     prefixoSenha: 'T53',
   });
   const empresa = criada.empresaId;

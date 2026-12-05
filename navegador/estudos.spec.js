@@ -5,6 +5,7 @@
 // publicações saem das telas reais. Cada teste cria os próprios dados com o nome do projeto e a hora, porque os dois
 // tamanhos (computador 1280×720 e celular 320×568) usam o mesmo banco e não podem casar nome com a rodada anterior. A
 // fazenda A1 nunca recebe estudo: `camadas.spec.js` depende dela vazia.
+const crypto = require('node:crypto');
 const { test, expect } = require('@playwright/test');
 const {
   dados, turmaDe, entrar, abrirMenu, cpfSintetico, conferirTela, criarFazenda, criarEstudo, movimentoAcimaDoPiso,
@@ -164,10 +165,10 @@ test.beforeAll(async ({ browser }, testInfo) => {
   const baseURL = process.env.PHATI_URL_NAVEGADOR || 'http://127.0.0.1:8080';
   const contexto = await browser.newContext({ baseURL });
   const pagina = await contexto.newPage();
-  const base = 100000000 + (Date.now() % 700000000) + (testInfo.project.name.startsWith('celular') ? 50000000 : 0) + Math.floor(Math.random() * 1000);
+  const base = 100000000 + (Date.now() % 700000000) + (testInfo.project.name.startsWith('celular') ? 50000000 : 0) + crypto.randomInt(0, 1000);
   const cpf = cpfSintetico(base);
   // Sem nome, e-mail, CPF ou nome do produto (a política de senha recusa): só um prefixo e bytes aleatórios.
-  const senha = `T41-${require('node:crypto').randomBytes(12).toString('hex')}`;
+  const senha = `T41-${crypto.randomBytes(12).toString('hex')}`;
   await entrar(pagina, dados.plataforma.cpf);
   await pagina.goto('/empresas/nova');
   await pagina.getByLabel('Nome da empresa').fill(`Empresa Estudos ${testInfo.project.name} ${base}`);
