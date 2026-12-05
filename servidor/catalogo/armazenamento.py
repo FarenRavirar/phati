@@ -33,6 +33,9 @@ API_CLOUDINARY = 'https://api.cloudinary.com/v1_1'
 _RESPOSTA_INVALIDA = 'Resposta inválida do armazenamento.'
 _INDISPONIVEL = 'Armazenamento indisponível: rede ou prazo estourado.'
 _CLOUDINARY_URL = re.compile(r'cloudinary://(?P<chave>[^:/@\s]+):(?P<segredo>[^@/\s]+)@(?P<nuvem>[A-Za-z0-9_-]+)/?')
+# `public_id` e tags entram no corpo multipart: sem charset estrito, CR/LF/aspas injetam cabeçalho (R5, R12).
+_PUBLIC_ID_VALIDO = re.compile(r'anexos/(?:[A-Za-z0-9][A-Za-z0-9_.-]*/)*[A-Za-z0-9][A-Za-z0-9_.-]*')
+_TAG_VALIDA = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*')
 
 
 class AnexosDesligados(Exception):
@@ -178,8 +181,12 @@ class CloudinaryArmazenamento(ArmazenamentoDeAnexos):
     def enviar(self, dados: bytes, *, public_id: str, resource_type: str, tags: tuple[str, ...]) -> Resultado:
         if not isinstance(public_id, str) or not public_id.startswith(PREFIXO_ANEXOS):
             raise ValueError('public_id de anexo precisa começar com anexos/')
+        if _PUBLIC_ID_VALIDO.fullmatch(public_id) is None:
+            raise ValueError('public_id de anexo tem caractere não permitido')
         if resource_type not in TIPOS_DE_RECURSO_LISTADOS:
             raise ValueError('resource_type de anexo inválido')
+        if not all(isinstance(tag, str) and _TAG_VALIDA.fullmatch(tag) for tag in tags):
+            raise ValueError('tag de anexo tem caractere não permitido')
         if len(dados) > self._tamanho_maximo:
             raise FalhaDeArmazenamento('Arquivo acima do limite de anexo.')  # antes de qualquer chamada (R3)
         tags = tuple(dict.fromkeys((*tags, TAG_ANEXO)))  # a limpeza só apaga asset marcado (R5, R11)

@@ -268,6 +268,32 @@ def test_enviar_raw_sem_extensao_e_recusado():
     assert transporte.requisicoes == []
 
 
+@pytest.mark.parametrize('public_id', [
+    'anexos/x.\r\nContent-Disposition: form-data; name="y"',  # CR/LF quebrariam o filename multipart
+    'anexos/x"\r\n',
+    'anexos/../fora',
+    'anexos/minha pasta',
+])
+def test_enviar_recusa_public_id_com_caractere_nao_permitido(public_id):
+    adaptador, transporte = _adaptador()
+    with pytest.raises(ValueError, match='caractere'):
+        adaptador.enviar(b'x', public_id=public_id, resource_type='raw', tags=(TAG_ANEXO,))
+    assert transporte.requisicoes == []
+
+
+@pytest.mark.parametrize('tags', [
+    ('tag"\r\nX: y',),  # CR/LF/aspas no valor de `tags` do multipart
+    ('tag,outra',),  # vírgula separaria tags no provedor
+    ('tag com espaço',),
+    ('ok', 2),
+])
+def test_enviar_recusa_tag_com_caractere_nao_permitido(tags):
+    adaptador, transporte = _adaptador()
+    with pytest.raises(ValueError, match='tag'):
+        adaptador.enviar(b'x', public_id=PUBLIC_ID, resource_type='image', tags=tags)
+    assert transporte.requisicoes == []
+
+
 def test_enviar_recusa_arquivo_acima_do_teto_sem_chamar_o_provedor():
     adaptador, transporte = _adaptador()
     with pytest.raises(FalhaDeArmazenamento, match='limite'):
