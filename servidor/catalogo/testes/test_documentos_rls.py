@@ -3,7 +3,7 @@
 Banco transacional com os dois aliases; o ORM roda como `app` pelo fixture `como_app`. Dado sintético. Caso negativo:
 empresa B não lê nem baixa documento da A, e a plataforma vê o total das duas."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -35,7 +35,20 @@ def mundo(catalogo_da_corrida, cenario, fabrica_pessoa, conceder_direto, platafo
     categoria = CategoriaDocumento.objects.create(empresa=cenario.x, nome='Laudo', validade_usual_dias=None)
     dado = CategoriaDado.objects.create(empresa=cenario.x, nome='Dado sintético')
     documento = documentos.enviar_documento(admin_x, cenario.f1, PDF, 'laudo.pdf', categoria, dado, agora=AGORA)
-    return {'cenario': cenario, 'admin_x': admin_x, 'admin_y': admin_y, 'plataforma': plataforma, 'documento': documento}
+    return {'cenario': cenario, 'admin_x': admin_x, 'admin_y': admin_y, 'plataforma': plataforma,
+            'documento': documento, 'categoria': categoria, 'dado': dado}
+
+
+@pytest.fixture
+def gestor_sem_ver(mundo, fabrica_pessoa, conceder_direto):
+    """Cargo com `gerenciar_categoria_documento` e sem `ver`, criado como dono (antes do `como_app`): #11."""
+    from permissao.models import Cargo, CargoPermissao
+
+    gestor = fabrica_pessoa('Gestor sem ver')
+    cargo = Cargo.objects.create(empresa=mundo['cenario'].x, nome='Só categoria', base='curador', de_base=False)
+    CargoPermissao.objects.create(cargo=cargo, permissao_id='gerenciar_categoria_documento')
+    conceder_direto(gestor, cargo, mundo['cenario'].x)
+    return gestor
 
 
 def test_administrador_da_empresa_le_o_proprio_documento_pelo_papel_app(mundo, como_app):
@@ -91,3 +104,31 @@ def test_categoria_do_gestor_funciona_pelo_papel_app_sem_contexto_do_teste(mundo
     arquivada = documentos.arquivar_categoria(mundo['admin_x'], editada, agora=AGORA)
     assert arquivada.arquivada_em is not None
     assert all(c.pk != categoria.pk for c in documentos.listar_categorias(mundo['admin_x'], mundo['cenario'].x))
+
+
+def test_categoria_de_gestor_sem_ver_funciona_pelo_papel_app(mundo, gestor_sem_ver, como_app):
+    """#11: cargo com `gerenciar_categoria_documento` e sem `ver` não pode ser negado pela leitura da empresa. O contexto
+    de leitura precisa unir o escopo da ação de categoria."""
+    esquecer(gestor_sem_ver)
+    categoria = documentos.criar_categoria(gestor_sem_ver, mundo['cenario'].x, 'Categoria do gestor', 15)
+    assert categoria.nome == 'Categoria do gestor'
+
+
+def test_envio_do_administrador_funciona_pelo_papel_app(mundo, como_app):
+    """#14: exercita `enviar_documento` sob o papel `app` (INSERT e UPDATE do documento sujeitos à RLS), não só a
+    leitura montada pelo fixture."""
+    esquecer(mundo['admin_x'])
+    novo = documentos.enviar_documento(
+        mundo['admin_x'], mundo['cenario'].f1, PDF, 'laudo-2.pdf', mundo['categoria'], mundo['dado'], agora=AGORA)
+    assert novo.estado == 'ativo'
+    assert novo.fazenda_id == mundo['cenario'].f1.pk
+
+
+def test_arquivar_e_alterar_validade_funcionam_pelo_papel_app(mundo, como_app):
+    """#6: `select_for_update(of=('self',))` sob o papel `app`: travar só a linha do documento, sem exigir trava nas
+    tabelas relacionadas, e devolver o estado gravado."""
+    esquecer(mundo['admin_x'])
+    alterado = documentos.alterar_validade(mundo['admin_x'], mundo['documento'], date(2027, 1, 1))
+    assert alterado.validade_em == date(2027, 1, 1)
+    arquivado = documentos.arquivar_documento(mundo['admin_x'], alterado, agora=AGORA)
+    assert arquivado.estado == 'arquivado'

@@ -107,14 +107,16 @@ function canonico(texto) {
 const BRANCHES_PROTEGIDAS = new Set(['dev', 'main']);
 
 // Lê os argumentos de cada `git push` do texto canônico (um trecho por comando simples).
-// Nega: --delete/-d, refspec `:ref` (delete), refspec `+ref` (force) e destino dev/main,
-// inclusive `HEAD:main` e `refs/heads/dev`. Argumento que não é refspec (remote, -u) passa.
+// Nega: --all/--branches/--mirror (alcançam dev/main), --delete/-d, refspec `:ref` (delete), refspec `+ref`
+// (force) e destino dev/main, inclusive `HEAD:main` e `refs/heads/dev`. Argumento que não é refspec (remote, -u) passa.
 function pushProibido(alvo) {
   return alvo.split(' ; ').some((trecho) => {
     const t = trecho.split(' ');
     const i = t.findIndex((p, k) => p === 'git' && t[k + 1] === 'push');
     if (i < 0) return false;
     return t.slice(i + 2).some((arg) => {
+      // `--all`/`--branches` empurram toda ref/head e `--mirror`, todo o repositório: alcançam dev/main.
+      if (arg === '--all' || arg === '--branches' || arg === '--mirror') return true;
       if (arg === '--delete' || arg === '-d' || arg.startsWith(':') || arg.startsWith('+')) return true;
       const destino = arg.includes(':') ? arg.slice(arg.lastIndexOf(':') + 1) : arg;
       return BRANCHES_PROTEGIDAS.has(destino.replace(/^refs\/heads\//, ''));
@@ -169,7 +171,7 @@ const REGRAS = [
     nome: 'push-proibido',
     decisao: 'deny',
     casa: (ctx) => pushProibido(ctx.alvo) || pushSemDestinoProtegido(ctx.command, ctx.cwd),
-    porque: 'AGENTS.md §Git: push direto para dev ou main (inclusive sem destino, com a branch atual dev ou main), push --delete, refspec `:ref` (apaga branch) e refspec `+ref` (força) são proibidos. Dev entra só por merge de PR; main só por promoção pelo workflow.',
+    porque: 'AGENTS.md §Git: push direto para dev ou main (inclusive sem destino, com a branch atual dev ou main), push --all/--branches/--mirror, push --delete, refspec `:ref` (apaga branch) e refspec `+ref` (força) são proibidos. Dev entra só por merge de PR; main só por promoção pelo workflow.',
   },
 
   // --- `ask`: exige autorizacao nominal por acao (§Decisao, pausa e duvida) ---

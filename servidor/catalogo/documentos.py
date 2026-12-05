@@ -11,16 +11,18 @@ from datetime import date, timedelta
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import DEFAULT_DB_ALIAS, IntegrityError, connections, transaction
-from django.db.models import Sum
+from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
 from catalogo.alcance import revisoes_atuais, revisoes_consultaveis
-from catalogo.armazenamento import TAG_ANEXO, AnexosDesligados, FalhaDeArmazenamento, PREFIXO_ANEXOS, armazenamento_atual
+from catalogo.armazenamento import (
+    MENSAGEM_ANEXOS_DESLIGADOS, PREFIXO_ANEXOS, TAG_ANEXO, AnexosDesligados, FalhaDeArmazenamento, armazenamento_atual,
+)
 from catalogo.conteudo_documento import ConteudoRecusado, RECURSO_BRUTO, validar
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento
 from comum.auditoria import auditar
-from permissao.pode import com_permissao, com_permissao_categoria, pode, pode_gerenciar_categoria
-from territorio.models import Empresa, Fazenda
+from permissao.pode import com_permissao, com_permissao_categoria, escopo_arquivado, pode, pode_gerenciar_categoria
+from territorio.models import Empresa
 
 # Estados que reservam cota (R24/R25): `falhou` e `eliminado` não somam. Download nunca consulta a cota.
 ESTADOS_QUE_RESERVAM = ('pendente', 'ativo', 'arquivado')
@@ -55,6 +57,12 @@ def _cota_da_fazenda(fazenda):
     """Cota em bytes; None quando não há linha ou a linha é nula (sem limite, nunca zero)."""
     cota = CotaArmazenamento.objects.filter(fazenda=fazenda).first()
     return cota.cota_bytes if cota is not None else None
+
+
+def _estudo_para_escrita(estudo, fazenda):
+    """Estudo aceito na escrita: da própria fazenda e não arquivado (`plan` §Visibilidade). Uma só regra para envio,
+    arquivamento e validade; documento sem estudo passa."""
+    return estudo is None or (estudo.fazenda_id == fazenda.pk and estudo.arquivada_em is None)
 
 
 def _revisao_visivel(pessoa, fazenda, revisao_id, *, para_escrita):
@@ -160,10 +168,10 @@ def enviar_documento(pessoa, fazenda, dados, nome, categoria, categoria_dado, *,
     agora = agora or timezone.now()
     arm = armazenamento_atual()
     if not arm.disponivel():
-        raise AnexosDesligados('Anexos desligados: configure CLOUDINARY_URL no servidor')
+        raise AnexosDesligados(MENSAGEM_ANEXOS_DESLIGADOS)
     if revisao is not None and estudo is None:
         estudo = revisao.estudo
-    if estudo is not None and (estudo.fazenda_id != fazenda.pk or estudo.arquivada_em is not None):
+    if not _estudo_para_escrita(estudo, fazenda):
         raise PermissionDenied  # estudo de outra fazenda ou arquivado: escrita negada (plan §Visibilidade)
     with com_permissao(pessoa, 'subir_documento'):
         _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao)
@@ -244,11 +252,14 @@ def arquivar_documento(pessoa, documento, agora=None):
     """Arquiva um anexo `ativo` com `subir_documento` no mesmo alvo (R8). Não apaga e não libera cota."""
     agora = agora or timezone.now()
     with com_permissao(pessoa, 'subir_documento'), transaction.atomic():
-        atual = Documento.objects.select_for_update().select_related('fazenda', 'categoria_dado').get(pk=documento.pk)
+        atual = (Documento.objects.select_for_update(of=('self',))
+                 .select_related('fazenda', 'estudo', 'categoria_dado').get(pk=documento.pk))
         if not pode(pessoa, 'subir_documento', atual.fazenda, categoria=atual.categoria_dado):
             raise PermissionDenied
         if not _revisao_visivel(pessoa, atual.fazenda, atual.revisao_id, para_escrita=True):
             raise PermissionDenied
+        if not _estudo_para_escrita(atual.estudo, atual.fazenda):
+            raise PermissionDenied  # estudo arquivado: mesma regra do envio, mesmo com `revisao_id` nulo
         if atual.estado != 'ativo':
             raise DocumentoRecusado('Só documento ativo pode ser arquivado.')
         Documento.objects.filter(pk=atual.pk).update(estado='arquivado', arquivado_por=pessoa, arquivado_em=agora)
@@ -263,11 +274,14 @@ def alterar_validade(pessoa, documento, validade_em):
     if validade_em is not None and not isinstance(validade_em, date):
         raise DocumentoRecusado('Validade inválida.')
     with com_permissao(pessoa, 'definir_validade_documento'), transaction.atomic():
-        atual = Documento.objects.select_for_update().select_related('fazenda', 'categoria_dado').get(pk=documento.pk)
+        atual = (Documento.objects.select_for_update(of=('self',))
+                 .select_related('fazenda', 'estudo', 'categoria_dado').get(pk=documento.pk))
         if not pode(pessoa, 'definir_validade_documento', atual.fazenda, categoria=atual.categoria_dado):
             raise PermissionDenied
         if not _revisao_visivel(pessoa, atual.fazenda, atual.revisao_id, para_escrita=True):
             raise PermissionDenied  # revisão em análise/arquivada: escrita exige `ver_revisao_em_analise` (R8)
+        if not _estudo_para_escrita(atual.estudo, atual.fazenda):
+            raise PermissionDenied  # estudo arquivado: mesma regra do envio, mesmo com `revisao_id` nulo
         if atual.estado not in ('ativo', 'arquivado'):
             raise DocumentoRecusado('Validade só muda em documento ativo ou arquivado.')
         Documento.objects.filter(pk=atual.pk).update(validade_em=validade_em)
@@ -279,15 +293,16 @@ def alterar_validade(pessoa, documento, validade_em):
 def _pode_eliminar(pessoa, fazenda):
     """Eliminação exige empresa ou plataforma, como a função `documento_eliminar` e a RLS. O Administrador só de
     fazenda tem a ação no alvo fazenda, mas não passa aqui: a mesma checagem de escopo, sobre `Empresa`, sem segundo
-    mecanismo. Também nega empresa arquivada (a ação é escrita)."""
+    mecanismo. Empresa ou fazenda arquivada nega (a ação é escrita), antes de qualquer chamada ao provedor."""
     empresa = Empresa.objects.filter(pk=fazenda.empresa_id).first()
-    return empresa is not None and pode(pessoa, 'eliminar_documento', empresa)
+    return empresa is not None and pode(pessoa, 'eliminar_documento', empresa) and not escopo_arquivado(fazenda)
 
 
 def eliminar_documento(pessoa, documento, justificativa):
-    """Elimina definitivamente (R23): só com `eliminar_documento` na empresa e justificativa. Apaga o asset no provedor
-    antes de zerar a linha, porque a função de banco zera `cloud_public_id`. Deixa só o registro-sombra."""
-    if not isinstance(justificativa, str) or not justificativa.strip():
+    """Elimina definitivamente (R23): só com `eliminar_documento` na empresa e justificativa. Numa só transação, roda a
+    função de banco e a auditoria e só então apaga o asset no provedor, antes do commit: falha de SQL ou da auditoria
+    não apaga nada; falha do apagar desfaz a linha. Deixa só o registro-sombra."""
+    if not isinstance(justificativa, str) or '\x00' in justificativa or not justificativa.strip():
         raise DocumentoRecusado('Justificativa obrigatória para eliminar.')
     with com_permissao(pessoa, 'eliminar_documento'):
         atual = Documento.objects.select_related('fazenda').filter(pk=documento.pk).exclude(estado='eliminado').first()
@@ -298,20 +313,20 @@ def eliminar_documento(pessoa, documento, justificativa):
         if atual.estado == 'pendente':  # envio em curso: eliminar agora apagaria um asset que pode estar subindo
             raise DocumentoRecusado('Envio em andamento: não é possível eliminar agora.')
         public_id, recurso = atual.cloud_public_id, atual.cloud_resource_type
-    if public_id:
-        arm = armazenamento_atual()
-        if not arm.disponivel():
+        arm = armazenamento_atual() if public_id else None
+        if arm is not None and not arm.disponivel():
             # `ArmazenamentoDesligado.apagar` é no-op: interromper antes de zerar a linha, senão a sombra perde o asset.
-            raise AnexosDesligados('Anexos desligados: configure CLOUDINARY_URL no servidor')
-        arm.apagar(public_id, recurso)  # falha aqui: a linha fica como estava, e a eliminação é refeita
-    with com_permissao(pessoa, 'eliminar_documento'), transaction.atomic(), connections[DEFAULT_DB_ALIAS].cursor() as consulta:
-        consulta.execute('SELECT documento_eliminar(%s, %s, %s)', [atual.pk, pessoa.pk, justificativa.strip()])
-        if not consulta.fetchone()[0]:
-            raise PermissionDenied
-        auditar('documento_eliminado', pessoa, atual, empresa_id=atual.empresa_id,
-                detalhes={'documento_id': atual.pk, 'justificativa': justificativa.strip()})
-        # dentro do contexto: sob o papel `app` a linha-sombra só é lida com a RLS da pessoa (achado A)
-        atual.refresh_from_db()
+            raise AnexosDesligados(MENSAGEM_ANEXOS_DESLIGADOS)
+        with transaction.atomic(), connections[DEFAULT_DB_ALIAS].cursor() as consulta:
+            consulta.execute('SELECT documento_eliminar(%s, %s, %s)', [atual.pk, pessoa.pk, justificativa.strip()])
+            if not consulta.fetchone()[0]:
+                raise PermissionDenied
+            auditar('documento_eliminado', pessoa, atual, empresa_id=atual.empresa_id,
+                    detalhes={'documento_id': atual.pk, 'justificativa': justificativa.strip()})
+            if arm is not None:
+                arm.apagar(public_id, recurso)  # antes do commit: falha aqui desfaz a linha já zerada
+            # dentro do contexto: sob o papel `app` a linha-sombra só é lida com a RLS da pessoa (achado A)
+            atual.refresh_from_db()
     return atual
 
 
@@ -401,16 +416,20 @@ def uso_por_empresa(pessoa):
     with com_permissao(pessoa, 'ver_armazenamento_plataforma'):
         usos = {linha['empresa_id']: linha['total'] for linha in Documento.objects.filter(
             estado__in=ESTADOS_QUE_RESERVAM).values('empresa_id').annotate(total=Sum('tamanho_bytes'))}
-        resposta = []
-        for empresa in Empresa.objects.order_by('nome'):
-            fazendas = Fazenda.objects.filter(empresa=empresa).count()
-            com_cota = CotaArmazenamento.objects.filter(empresa=empresa, cota_bytes__isnull=False)
-            resposta.append({
-                'empresa_id': empresa.pk, 'nome': empresa.nome, 'uso_bytes': usos.get(empresa.pk, 0),
-                'fazendas': fazendas, 'fazendas_com_cota': com_cota.count(), 'fazendas_sem_limite': fazendas - com_cota.count(),
-                'soma_cotas_bytes': com_cota.aggregate(total=Sum('cota_bytes'))['total'] or 0,
-            })
-        return resposta
+        # Fazendas, fazendas com cota e soma das cotas numa só consulta (snapshot consistente); a contagem de fazenda sem
+        # limite deriva das duas, sem consulta por empresa que possa ver estados diferentes.
+        empresas = Empresa.objects.order_by('nome').annotate(
+            total_fazendas=Count('fazenda', distinct=True),
+            fazendas_com_cota=Count('fazenda', distinct=True,
+                                    filter=Q(fazenda__cota_armazenamento__cota_bytes__isnull=False)),
+            soma_cotas_bytes=Sum('fazenda__cota_armazenamento__cota_bytes'),
+        ).values('id', 'nome', 'total_fazendas', 'fazendas_com_cota', 'soma_cotas_bytes')
+        return [{
+            'empresa_id': linha['id'], 'nome': linha['nome'], 'uso_bytes': usos.get(linha['id'], 0),
+            'fazendas': linha['total_fazendas'], 'fazendas_com_cota': linha['fazendas_com_cota'],
+            'fazendas_sem_limite': linha['total_fazendas'] - linha['fazendas_com_cota'],
+            'soma_cotas_bytes': linha['soma_cotas_bytes'] or 0,
+        } for linha in empresas]
 
 
 def resumo_da_plataforma(pessoa):
@@ -478,7 +497,7 @@ def limpar_anexos_orfaos(pessoa, agora=None, idade_minima_segundos=IDADE_MINIMA_
     limite = agora - timedelta(seconds=_idade_minima_efetiva(idade_minima_segundos))
     arm = armazenamento_atual()
     if not arm.disponivel():
-        raise AnexosDesligados('Anexos desligados: configure CLOUDINARY_URL no servidor')
+        raise AnexosDesligados(MENSAGEM_ANEXOS_DESLIGADOS)
     por_linha = sem_linha = ignorados = 0
     with com_permissao(pessoa, 'ver_armazenamento_plataforma'):
         if not pode(pessoa, 'ver_armazenamento_plataforma'):

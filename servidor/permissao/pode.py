@@ -388,9 +388,10 @@ def pode_gerenciar_categoria(pessoa, empresa_id):
 def com_permissao_categoria(pessoa, empresa_id, *, usando=DEFAULT_DB_ALIAS):
     """Abre a transação com `app.empresas_categoria` assinado para a escrita de categoria da `empresa_id`, e com o
     contexto comum da pessoa (`com_permissao`) para ler a empresa e devolver a linha no INSERT/UPDATE (RETURNING usa a
-    política de SELECT). Sem `pode_gerenciar_categoria` levanta `PermissionDenied` antes de qualquer SQL de escrita: a
-    variável só existe depois da checagem."""
-    with com_permissao(pessoa, usando=usando):  # sem a RLS da pessoa, o papel `app` não lê a empresa da checagem
+    política de SELECT). O contexto de leitura une `ver` e `gerenciar_categoria_documento`: cargo com a ação e sem `ver`
+    não pode ser negado pela RLS. Sem `pode_gerenciar_categoria` levanta `PermissionDenied` antes de qualquer SQL de
+    escrita: a variável só existe depois da checagem."""
+    with com_permissao(pessoa, 'ver', ACAO_GERENCIAR_CATEGORIA_DOCUMENTO, usando=usando):
         if not pode_gerenciar_categoria(pessoa, empresa_id):
             raise PermissionDenied
         with transaction.atomic(using=usando), connections[usando].cursor() as consulta:

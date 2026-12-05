@@ -2747,7 +2747,11 @@ test('smoke nunca fica pronto: reprova dentro do prazo total, sem passar dele', 
   const { r, saudes } = await comSaude({ falhas: Infinity }, (url) => smoke(url, { SMOKE_PRAZO: '3', SMOKE_INTERVALO: '1' }));
   const decorrido = Date.now() - inicio;
   assert.equal(r.status, 1, r.stderr);
-  assert.ok(saudes >= 2, `mais de uma consulta dentro do prazo: ${saudes}`);
+  // O prazo é provado pela agenda de consultas (0 s, 1 s, 2 s): com o prazo certo, a terceira consulta roda antes do teto.
+  // `decorrido` tem piso e teto: o piso pega o prazo encurtado (3 s que dura ~2 s) e o teto, o laço travado; o spawn do bash
+  // e a carga do runner só aumentam `decorrido`, nunca o encurtam abaixo do prazo.
+  // Regressão medida: com `$SECONDS` inteiro o prazo de 3 s caía para ~2 s e esta agenda perdia a terceira consulta.
+  assert.ok(saudes >= 3, `o prazo de 3 s com intervalo de 1 s pede ao menos três consultas: ${saudes}`);
   assert.match(r.stderr, /FALHA \/saude devolve estado ok/);
   assert.match(r.stderr, /não ficou pronto em 3 s/);
   assert.ok(decorrido >= 2500, `o prazo de 3 s foi usado: ${decorrido} ms`);

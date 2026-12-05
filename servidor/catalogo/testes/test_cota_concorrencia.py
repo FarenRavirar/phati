@@ -74,16 +74,22 @@ def _envio(cenario_de_disputa, conteudo):
 
 def test_trava_faz_o_segundo_envio_esperar_e_ver_o_primeiro(cenario_de_disputa, arm, monkeypatch):
     uso_real = documentos.uso_bytes
-    dentro = threading.Event()
-    liberar = threading.Event()
-    primeira = []
+    dentro = threading.Event()  # A leu o uso e está parado na seção crítica
+    liberar = threading.Event()  # libera A
+    b_leu = threading.Event()  # B chegou a ler o uso: só acontece sem a trava, antes de A commitar
+    chamadas = []
+    trava = threading.Lock()
 
     def uso_com_pausa(fazenda):
         valor = uso_real(fazenda)  # valor lido agora, antes do envio A gravar a própria linha
-        if not primeira:
-            primeira.append(True)
+        with trava:
+            chamadas.append(True)
+            primeira = len(chamadas) == 1
+        if primeira:
             dentro.set()
             liberar.wait(timeout=30)  # A fica parado na seção crítica enquanto B tenta entrar
+        else:
+            b_leu.set()
         return valor
 
     monkeypatch.setattr(documentos, 'uso_bytes', uso_com_pausa)
@@ -95,7 +101,9 @@ def test_trava_faz_o_segundo_envio_esperar_e_ver_o_primeiro(cenario_de_disputa, 
     assert dentro.wait(timeout=30)  # A está dentro da seção crítica
     b = threading.Thread(target=lambda: resultado.update(b=_executar({'b': _envio(cenario_de_disputa, PDF_B)})['b']))
     b.start()
-    b.join(timeout=3)  # com trava, B espera aqui; sem trava, B já teria concluído
+    # Determinístico sem depender de agendamento: com a trava, B fica bloqueado no advisory lock e não chega a ler o uso;
+    # sem a trava, B lê o uso antigo e sinaliza `b_leu`, e o teste cai aqui mesmo que B ainda não tenha terminado.
+    assert not b_leu.wait(timeout=2), 'o segundo envio leu o uso antes de a trava liberar: falta a trava por fazenda'
     liberar.set()
     a.join(timeout=60)
     b.join(timeout=60)

@@ -114,6 +114,11 @@ const CASOS = [
   ['git push -u origin dev', 'push-proibido'],
   ['rtk git push -u origin main', 'push-proibido'],
   ["bash -lc 'git push origin dev'", 'push-proibido'],
+  // Empurram toda ref/head e alcançam dev/main: negados mesmo sem destino explícito.
+  ['git push --all origin', 'push-proibido'],
+  ['git push --branches', 'push-proibido'],
+  ['git push --mirror origin', 'push-proibido'],
+  ['rtk git push --all', 'push-proibido'],
   ['git push --force-with-lease origin feat/x', 'push-force'],
 
   // --- PASSA: trabalho comum ---
@@ -218,6 +223,9 @@ const DECISOES = [
   ['git push --delete origin feat/x', 'deny'],
   ['git push origin +feat/x', 'deny'],
   ['git push origin HEAD:main', 'deny'],
+  ['git push --all origin', 'deny'],
+  ['git push --branches', 'deny'],
+  ['git push --mirror origin', 'deny'],
   ['git push --force-with-lease origin feat/x', 'deny'],
   ['git merge origin/dev', 'ask'],
   ['rtk gh pr merge 78', 'ask'],

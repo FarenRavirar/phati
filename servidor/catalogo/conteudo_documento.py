@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from dataclasses import dataclass
+from xml.parsers import expat
 
 from catalogo.envios import CARACTERE_PROIBIDO, COMPONENTE_DE_CAMINHO, LIMITE_NOME_ORIGINAL
 
@@ -39,7 +40,6 @@ _PREFIXO_ZIP = b'PK\x03\x04'
 _ENTRADA_DOCX = 'word/document.xml'
 _ENTRADA_XLSX = 'xl/workbook.xml'
 _CONTENT_TYPES = '[Content_Types].xml'
-_MACRO = re.compile(rb'macroEnabled', re.IGNORECASE)
 # Construções perigosas por nome qualificado de elemento (não substring): palavra só no texto é aceita (016 R4).
 _CONSTRUCOES_PERIGOSAS = frozenset({'altChunk', 'attachedTemplate'})
 # Só métodos de compressão sem código nativo/incomum: stored (0) e deflated (8). BZIP2/LZMA são recusados.
@@ -108,7 +108,7 @@ def _inspecionar_ooxml(zf):
     if _CONTENT_TYPES not in nomes:
         raise ConteudoRecusado(MENSAGEM_NAO_ACEITO)  # OOXML válido traz os tipos de conteúdo (R4)
     partes = _ler_partes(zf)
-    if _MACRO.search(partes.get(_CONTENT_TYPES, b'')):
+    if _tem_macro_habilitada(partes.get(_CONTENT_TYPES, b'')):
         raise ConteudoRecusado('Arquivo com macro habilitada.')
     _conferir_relacoes(partes)
     for nome, dados in partes.items():
@@ -117,23 +117,32 @@ def _inspecionar_ooxml(zf):
     return tipo
 
 
-def _texto_para_checagem(dados):
-    """Texto para achar DTD/entidade no XML, tolerando UTF-16 com BOM ou sem BOM (NUL nos bytes ASCII). O parse em si
-    fica no ElementTree (bytes)."""
-    if dados[:2] in (b'\xff\xfe', b'\xfe\xff') or dados[:1] == b'\x00' or dados[1:2] == b'\x00':
-        return dados.decode('utf-16', errors='replace')
-    return dados.decode('utf-8', errors='replace')
+def _recusar_dtd(*_):
+    raise ConteudoRecusado('Arquivo com DTD ou entidade não aceito.')
 
 
 def _xml_seguro(dados):
-    """Analisa XML recusando DTD e entidade antes de o parser expandir qualquer coisa (sem dependência nova)."""
-    texto = _texto_para_checagem(dados).upper()
-    if '<!DOCTYPE' in texto or '<!ENTITY' in texto:
-        raise ConteudoRecusado('Arquivo com DTD ou entidade não aceito.')
+    """Analisa XML recusando DTD e entidade no próprio parser (expat), que descobre a codificação pelos bytes: UTF-16
+    LE/BE, com ou sem BOM, e referência de caractere não escapam do handler. Só depois devolve a árvore do
+    ElementTree. Sem dependência nova."""
+    analisador = expat.ParserCreate()
+    analisador.StartDoctypeDeclHandler = _recusar_dtd
+    analisador.EntityDeclHandler = _recusar_dtd
+    analisador.UnparsedEntityDeclHandler = _recusar_dtd
     try:
+        analisador.Parse(dados, True)
         return ET.fromstring(dados)
-    except ET.ParseError:
+    except ConteudoRecusado:
+        raise
+    except (expat.ExpatError, ET.ParseError, LookupError, ValueError):
         raise ConteudoRecusado(MENSAGEM_NAO_ACEITO) from None
+
+
+def _tem_macro_habilitada(dados):
+    """`macroEnabled` pela análise XML dos atributos `ContentType`, não por busca em bytes: vale UTF-16 e referência de
+    caractere, e a palavra fora de `ContentType` não recusa (016 R4)."""
+    raiz = _xml_seguro(dados)
+    return any('macroenabled' in (elemento.get('ContentType') or '').lower() for elemento in raiz.iter())
 
 
 def _nome_local(tag):
@@ -178,7 +187,7 @@ def _ler_partes(zf):
                     conteudo += bloco
         except (zipfile.BadZipFile, zlib.error, RuntimeError, EOFError):
             raise ConteudoRecusado(MENSAGEM_NAO_ACEITO) from None
-        if info.filename.endswith('.xml') or info.filename.endswith('.rels'):
+        if info.filename.endswith(('.xml', '.rels')):
             partes[info.filename] = bytes(conteudo)
     return partes
 

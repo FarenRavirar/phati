@@ -141,6 +141,23 @@ def test_docx_com_macro_habilitada_no_content_types_e_recusado():
         validar(entrada, 'contrato.docx')
 
 
+def test_docx_com_macro_habilitada_utf16_sem_bom_e_recusada():
+    """A análise é XML dos atributos `ContentType`: em UTF-16 a busca em bytes não acharia `macroEnabled` (016 R4)."""
+    habilitado = CONTENT_TYPES_DOCX.replace(b'wordprocessingml.document.main', b'ms-word.document.macroEnabled.main')
+    rels = habilitado.decode('utf-8').encode('utf-16-be')  # BE sem BOM: o parser descobre pelos bytes
+    entrada = _zip({'[Content_Types].xml': rels, 'word/document.xml': DOCUMENTO_DOCX})
+    with pytest.raises(ConteudoRecusado, match='macro habilitada'):
+        validar(entrada, 'contrato.docx')
+
+
+def test_docx_com_macro_habilitada_por_referencia_de_caractere_e_recusada():
+    """`&#109;acroEnabled` vale `macroEnabled` depois da decodificação da entidade pelo parser (016 R4)."""
+    habilitado = CONTENT_TYPES_DOCX.replace(b'wordprocessingml.document.main', b'ms-word.document.&#109;acroEnabled.main')
+    entrada = _zip({'[Content_Types].xml': habilitado, 'word/document.xml': DOCUMENTO_DOCX})
+    with pytest.raises(ConteudoRecusado, match='macro habilitada'):
+        validar(entrada, 'contrato.docx')
+
+
 def test_docx_com_altchunk_no_documento_e_recusado():
     documento = DOCUMENTO_DOCX.replace(b'</w:body>', b'<w:altChunk r:id="rId9"/></w:body>')
     entrada = _docx(**{'word/document.xml': documento})
@@ -212,6 +229,32 @@ def test_relacao_com_dtd_ou_entidade_e_recusada():
         validar(entrada, 'contrato.docx')
 
 
+@pytest.mark.parametrize('codec', ['utf-16', 'utf-16-le', 'utf-16-be'])
+def test_dtd_ou_entidade_em_utf16_com_e_sem_bom_e_recusada(codec):
+    """UTF-16 LE/BE, com BOM (`utf-16`) e sem BOM: a recusa vem do parser do expat, não de decodificar o texto (016 R4)."""
+    rels = ('<!DOCTYPE Relationships [<!ENTITY x "External">]><Relationships>'
+            '<Relationship Id="r1" Type="x" Target="a" TargetMode="&x;"/></Relationships>').encode(codec)
+    entrada = _docx(**{'word/_rels/document.xml.rels': rels})
+    with pytest.raises(ConteudoRecusado, match='DTD ou entidade'):
+        validar(entrada, 'contrato.docx')
+
+
+@pytest.mark.parametrize('codec', ['utf-16-le', 'utf-16-be'])
+def test_relacao_externa_utf16_sem_bom_e_recusada(codec):
+    rels = ('<?xml version="1.0" encoding="UTF-16"?><Relationships><Relationship Id="r1" Type="x" '
+            'Target="http://exemplo.invalido/a" TargetMode="External"/></Relationships>').encode(codec)
+    entrada = _docx(**{'word/_rels/document.xml.rels': rels})
+    with pytest.raises(ConteudoRecusado, match='relação externa'):
+        validar(entrada, 'contrato.docx')
+
+
+def test_rels_com_codificacao_desconhecida_vira_conteudo_recusado():
+    """`LookupError` do parser (codificação que ele não conhece) vira `ConteudoRecusado`, não vaza para o chamador."""
+    rels = b'<?xml version="1.0" encoding="X-NAO-EXISTE"?><Relationships/>'
+    with pytest.raises(ConteudoRecusado):
+        validar(_docx(**{'word/_rels/document.xml.rels': rels}), 'contrato.docx')
+
+
 def test_xlsx_com_vbaproject_e_recusado():
     entrada = _xlsx(**{'xl/vbaProject.bin': b'macro'})
     with pytest.raises(ConteudoRecusado, match='macro, objeto incorporado'):
@@ -241,7 +284,8 @@ def test_ooxml_com_entradas_demais_e_recusado(monkeypatch):
 
 
 def test_ooxml_com_tamanho_descompactado_acima_do_teto_e_recusado(monkeypatch):
-    monkeypatch.setattr(conteudo_documento, 'TAMANHO_DESCOMPACTADO_MAXIMO', 100)
+    # Teto acima das duas partes de controle e abaixo da mídia: a recusa vem da mídia, não de [Content_Types].xml.
+    monkeypatch.setattr(conteudo_documento, 'TAMANHO_DESCOMPACTADO_MAXIMO', len(CONTENT_TYPES_DOCX) + len(DOCUMENTO_DOCX))
     entrada = _docx(**{'word/media/grande.bin': b'0' * 5000})
     with pytest.raises(ConteudoRecusado, match='descompactado grande demais'):
         validar(entrada, 'contrato.docx')
@@ -269,15 +313,24 @@ def test_ooxml_com_tamanho_declarado_adulterado_e_recusado():
         validar(adulterado, 'contrato.docx')
 
 
+def _adulterar_metodo_de_compressao(dados, nome, metodo):
+    """Troca o método de compressão na central directory da entrada, sem recomprimir (o leitor confere antes de abrir)."""
+    data = bytearray(dados)
+    pos = 0
+    while (pos := data.find(b'PK\x01\x02', pos)) != -1:
+        comprimento = int.from_bytes(data[pos + 28:pos + 30], 'little')
+        if bytes(data[pos + 46:pos + 46 + comprimento]).decode() == nome:
+            data[pos + 10:pos + 12] = metodo.to_bytes(2, 'little')
+            return bytes(data)
+        pos += 4
+    raise AssertionError('entrada não encontrada')
+
+
 def test_ooxml_com_metodo_de_compressao_nao_aceito_e_recusado():
-    pytest.importorskip('bz2')
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_BZIP2) as zf:
-        zf.writestr('[Content_Types].xml', CONTENT_TYPES_DOCX)
-        zf.writestr('word/document.xml', DOCUMENTO_DOCX)
-    dados = buffer.getvalue()
+    """Método fora de stored/deflated é recusado antes de descomprimir, sem depender do módulo bz2 do Python."""
+    adulterado = _adulterar_metodo_de_compressao(_docx(), 'word/document.xml', 99)
     with pytest.raises(ConteudoRecusado, match='compressão'):
-        validar(dados, 'contrato.docx')
+        validar(adulterado, 'contrato.docx')
 
 
 def test_ooxml_com_nome_de_entrada_duplicado_e_recusado():

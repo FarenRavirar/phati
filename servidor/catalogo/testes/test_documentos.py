@@ -391,6 +391,30 @@ def test_arquivar_so_documento_ativo(base, arm, admin):
         documentos.arquivar_documento(admin, documento, agora=AGORA)
 
 
+def _arquivar_estudo(estudo, pessoa):
+    Estudo.objects.filter(pk=estudo.pk).update(
+        arquivada_em=timezone.now(), arquivada_por=pessoa, arquivamento=uuid.uuid4())
+
+
+def test_arquivar_documento_de_estudo_arquivado_e_negado_mesmo_sem_revisao(base, arm, admin):
+    """Mesma regra do envio (uma só função): estudo arquivado nega a escrita mesmo com `revisao_id` nulo."""
+    documento = _enviar(admin, base, estudo=base['estudo'])
+    assert documento.estudo_id == base['estudo'].pk and documento.revisao_id is None
+    _arquivar_estudo(base['estudo'], admin)
+    with pytest.raises(PermissionDenied):
+        documentos.arquivar_documento(admin, documento, agora=AGORA)
+    assert Documento.objects.get(pk=documento.pk).estado == 'ativo'
+
+
+def test_alterar_validade_de_documento_de_estudo_arquivado_e_negado_mesmo_sem_revisao(base, arm, admin):
+    documento = _enviar(admin, base, estudo=base['estudo'])
+    assert documento.estudo_id == base['estudo'].pk and documento.revisao_id is None
+    _arquivar_estudo(base['estudo'], admin)
+    with pytest.raises(PermissionDenied):
+        documentos.alterar_validade(admin, documento, AGORA.date())
+    assert Documento.objects.get(pk=documento.pk).validade_em == documento.validade_em
+
+
 # --- Eliminação (R23) ----------------------------------------------------------------------------------------------------
 
 
@@ -451,6 +475,57 @@ def test_eliminar_envio_em_andamento_recusado(base, arm, admin):
     Documento.objects.filter(pk=documento.pk).update(estado='pendente')
     with pytest.raises(DocumentoRecusado, match='Envio em andamento'):
         documentos.eliminar_documento(admin, documento, 'Motivo')
+
+
+def test_eliminar_documento_de_fazenda_arquivada_negado_antes_do_provedor(base, arm, admin):
+    """Fazenda arquivada não tem documento eliminado: negar antes do provedor mantendo a exigência de empresa/plataforma."""
+    from territorio.models import Fazenda as FazendaModelo
+
+    documento = _enviar(admin, base)
+    FazendaModelo.objects.filter(pk=base['cenario'].f1.pk).update(
+        arquivada_em=timezone.now(), arquivada_por=admin, arquivamento=uuid.uuid4())
+    with pytest.raises(PermissionDenied):
+        documentos.eliminar_documento(admin, documento, 'Motivo')
+    assert arm.chamadas['apagar'] == 0
+    assert Documento.objects.get(pk=documento.pk).estado == 'ativo'
+
+
+def test_eliminar_com_nul_na_justificativa_recusado_antes_de_tudo(base, arm, admin, usuario):
+    """NUL na justificativa é recusado pela validação, antes de permissão ou provedor, mesmo para quem não eliminaria."""
+    documento = _enviar(admin, base)
+    with pytest.raises(DocumentoRecusado):
+        documentos.eliminar_documento(usuario, documento, 'Motivo\x00injetado')
+    assert arm.chamadas['apagar'] == 0
+    assert Documento.objects.get(pk=documento.pk).estado == 'ativo'
+
+
+def test_eliminar_falha_na_auditoria_nao_apaga_no_provedor(base, arm, admin, monkeypatch):
+    """SQL/auditoria dentro da transação: falha ali desfaz a linha e não chega a apagar no provedor."""
+    documento = _enviar(admin, base)
+
+    def falha(*_args, **_kwargs):
+        raise RuntimeError('auditoria falhou')
+
+    monkeypatch.setattr(documentos, 'auditar', falha)
+    with pytest.raises(RuntimeError):
+        documentos.eliminar_documento(admin, documento, 'Motivo')
+    assert arm.chamadas['apagar'] == 0
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo'
+    assert documento.cloud_public_id is not None
+    assert not EventoAuditoria.objects.filter(acao='documento_eliminado').exists()
+
+
+def test_eliminar_falha_do_apagar_reverte_a_linha(base, arm, admin):
+    """Falha do provedor antes do commit desfaz o `documento_eliminar` e a auditoria: a linha volta ao estado anterior."""
+    documento = _enviar(admin, base)
+    arm.falhar_em = 'apagar'
+    with pytest.raises(FalhaDeArmazenamento):
+        documentos.eliminar_documento(admin, documento, 'Motivo')
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo'
+    assert documento.cloud_public_id is not None
+    assert not EventoAuditoria.objects.filter(acao='documento_eliminado').exists()
 
 
 # --- Categorias (R21) ----------------------------------------------------------------------------------------------------

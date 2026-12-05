@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 PREFIXO_ANEXOS = 'anexos/'  # constante de código, não configuração (R5): o delete e a limpeza dependem dele
 TAG_ANEXO = 'phati-anexo'  # marca de todo upload; a limpeza só apaga asset com esta tag
 TIPO_AUTENTICADO = 'authenticated'  # protege o original e os derivados (Cloudinary, "Authenticated media assets")
+MENSAGEM_ANEXOS_DESLIGADOS = 'Anexos desligados: configure CLOUDINARY_URL no servidor'  # uma só mensagem (R2)
 TIPOS_DE_RECURSO_LISTADOS = ('image', 'raw')  # PDF/JPG/PNG são `image`; DOCX/XLSX são `raw` (R5)
 TAMANHO_DE_PAGINA = 100
 API_CLOUDINARY = 'https://api.cloudinary.com/v1_1'
@@ -95,10 +96,10 @@ class ArmazenamentoDesligado(ArmazenamentoDeAnexos):
         return False
 
     def enviar(self, dados: bytes, *, public_id: str, resource_type: str, tags: tuple[str, ...]) -> Resultado:
-        raise AnexosDesligados('Anexos desligados: configure CLOUDINARY_URL no servidor')
+        raise AnexosDesligados(MENSAGEM_ANEXOS_DESLIGADOS)
 
     def url_de_download(self, public_id: str, resource_type: str, formato: str, expires_em: int) -> str:
-        raise AnexosDesligados('Anexos desligados: configure CLOUDINARY_URL no servidor')
+        raise AnexosDesligados(MENSAGEM_ANEXOS_DESLIGADOS)
 
     def apagar(self, public_id: str, resource_type: str) -> None:
         return None

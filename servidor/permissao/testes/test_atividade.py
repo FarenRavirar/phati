@@ -468,13 +468,19 @@ def test_evento_de_cota_so_para_o_administrador_da_empresa_inteira(cenario, fabr
 def test_evento_de_categoria_aparece_ao_administrador_e_nao_ao_tecnico(cenario, fabrica_pessoa, conceder_direto):
     from comum.auditoria import auditar
 
-    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
-    evento = auditar('documento_categoria_criada', curador, _falso('CategoriaDocumento', 4), cenario.x.pk,
+    # Técnico com `ver_atividade` e autor do próprio evento: sem esse ajuste, o negativo seria só a falta de
+    # `ver_atividade` (ou a regra de nível), e não o portão de categoria (`gerenciar_categoria_documento`).
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Técnico com painel', base='tecnico', de_base=False)
+    CargoPermissao.objects.bulk_create(
+        CargoPermissao(cargo=cargo, permissao_id=c) for c in ('ver', 'ver_atividade'))
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cargo, cenario.x, 'Técnico com painel')
+    evento = auditar('documento_categoria_criada', tecnico, _falso('CategoriaDocumento', 4), cenario.x.pk,
                      {'categoria_documento_id': 4}).pk
     admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
-    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Técnico X')
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.x, 'Curador X')
     assert evento in _ids(admin, cenario.x)
-    assert evento not in _ids(tecnico, cenario.x)
+    assert evento in _ids(curador, cenario.x)  # o Curador tem `gerenciar_categoria_documento`
+    assert evento not in _ids(tecnico, cenario.x)  # com `ver_atividade` e sendo o autor, só o portão de categoria barra
 
 
 def test_linha_da_atividade_nao_leva_nome_url_nem_hash(cenario, fabrica_pessoa, conceder_direto):

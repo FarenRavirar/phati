@@ -376,6 +376,42 @@ test('calcularJanelaPico cobre as bordas e os dias da semana', () => {
   assert.equal(gate.calcularJanelaPico('2026-12-02T09:59:00Z').id, '2026-12-02T06');
 });
 
+test('feriado chinês é off-peak; dia útil vizinho em pico pede', () => {
+  // 2027-01-01 (sexta) e 2027-05-04 (terça) estão na lista de feriados da config.
+  for (const t of ['2027-01-01T01:00:00Z', '2027-01-01T06:00:00Z', '2027-01-01T09:59:00Z', '2027-05-04T01:00:00Z']) {
+    assert.equal(gate.calcularJanelaPico(t), null, t);
+  }
+  // 2027-01-04 (segunda), fora da lista, é pico normal.
+  assert.ok(gate.calcularJanelaPico('2027-01-04T06:00:00Z'));
+  assert.equal(gate.calcularJanelaPico('2027-01-04T06:00:00Z').id, '2027-01-04T06');
+});
+
+test('config ausente cai no padrão conservador: dia útil em pico pede, fim de semana não', () => {
+  const anterior = process.env.PHATI_DEEPSEEK_HORARIO;
+  process.env.PHATI_DEEPSEEK_HORARIO = '/nao/existe/deepseek-horario.json';
+  try {
+    assert.ok(gate.calcularJanelaPico('2026-12-02T06:00:00Z'));
+    assert.equal(gate.calcularJanelaPico('2026-12-05T06:00:00Z'), null);
+  } finally {
+    if (anterior === undefined) delete process.env.PHATI_DEEPSEEK_HORARIO;
+    else process.env.PHATI_DEEPSEEK_HORARIO = anterior;
+  }
+});
+
+test('sábado, domingo e feriado permitem a chamada ao wrapper sem --pico-aprovado', () => {
+  const home = homeTemp();
+  const datas = [
+    '2026-12-05T06:00:00Z', // sábado
+    '2026-12-06T06:00:00Z', // domingo
+    '2027-02-13T06:00:00Z', // sábado de trabalho compensatório chinês
+    '2027-01-01T06:00:00Z', // feriado (sexta)
+    '2027-05-04T01:00:00Z', // feriado (terça)
+  ];
+  for (const agora of datas) {
+    permitido(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' }, { PHATI_AGORA_UTC: agora }));
+  }
+});
+
 test('pico sem flag e sem aprovação nega a chamada ao wrapper DeepSeek', () => {
   const home = homeTemp();
   const r = pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }, PICO_06);
