@@ -4,6 +4,7 @@ Spec 015: a situação é da revisão. Técnico e Usuário não veem revisão em
 nó não lê a versão só em análise (A8); camada sem item na revisão atual não existe para a leitura (A25).
 """
 
+from unittest import mock
 from uuid import uuid4
 
 import pytest
@@ -15,7 +16,8 @@ from catalogo.alcance import (alcance_de_feicoes, camadas_do_estudo_para_publica
                               versoes_visiveis)
 from catalogo.models import Camada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
 from permissao.models import Cargo, CargoPermissao
-from permissao.pode import escopos_da_acao
+from permissao.pode import escopos_da_acao, esquecer
+from permissao.pode import pode as pode_real
 
 pytestmark = pytest.mark.django_db
 
@@ -237,3 +239,28 @@ def test_aviso_so_aparece_sem_revisao_de_trabalho_para_quem_lê(cenario, fabrica
     assert estudos.aviso_do_checklist(tecnico, com_vigente.estudo) is None  # feliz: há vigente para quem lê
     sem_vigente = _camada(cenario.f1, enviou, estado='em_analise')
     assert estudos.aviso_do_checklist(tecnico, sem_vigente.estudo) == 'Sem revisão vigente'  # infeliz: só em análise
+
+
+def test_alcance_repetido_na_requisicao_nao_refaz_o_pode_por_no(cenario, fabrica_pessoa, conceder_direto):
+    """PR #131 (Sourcery, médio): camadas e decorador calculavam o mesmo alcance em laço. Na mesma requisição, a segunda
+    chamada sai da memória: nenhum `pode` por sub-área de novo."""
+    leitor = _leitor_de(fabrica_pessoa, conceder_direto, cenario, cenario.g1)
+    assert set(alcance_de_feicoes(leitor, cenario.f1)) == {cenario.g1.pk, cenario.t1.pk}
+    with mock.patch('catalogo.alcance.pode', wraps=pode_real) as chamadas:
+        assert set(alcance_de_feicoes(leitor, cenario.f1)) == {cenario.g1.pk, cenario.t1.pk}
+    assert chamadas.call_count == 0  # negativo de custo: sem o memo, seriam 1 + N chamadas de `pode` de novo
+
+
+def test_alcance_so_muda_depois_de_esquecer_como_o_pode(cenario, fabrica_pessoa, conceder_direto):
+    """A memória da requisição vale até `esquecer` (a mesma invalidação de `pode`): concessão nova só aparece depois dele."""
+    pessoa = fabrica_pessoa('Ganha no depois')
+    assert alcance_de_feicoes(pessoa, cenario.f1) == []  # negativo: sem concessão, lista vazia
+    conceder_direto(pessoa, cenario.cargos_x['usuario'], cenario.g1)
+    assert alcance_de_feicoes(pessoa, cenario.f1) == []  # memória da requisição ainda vale
+    esquecer(pessoa)
+    assert set(alcance_de_feicoes(pessoa, cenario.f1)) == {cenario.g1.pk, cenario.t1.pk}  # positivo: depois de esquecer
+
+
+def test_alcance_sem_pessoa_identificada_e_lista_vazia(cenario):
+    """Caminho infeliz: sem pessoa autenticada não há memória para guardar e o alcance é vazio (como `pode`, que nega)."""
+    assert alcance_de_feicoes(None, cenario.f1) == []

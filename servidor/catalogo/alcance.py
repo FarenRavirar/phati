@@ -13,7 +13,7 @@ from django.db.models import Q
 
 from catalogo.models import (ESTADO_ARQUIVADA, ESTADO_EM_ANALISE, ESTADO_SUBSTITUIDA, ESTADO_VIGENTE, Camada, ItemRevisao,
                              RevisaoEstudo, VersaoCamada)
-from permissao.pode import escopos_da_acao, pode
+from permissao.pode import escopos_da_acao, memo_da_requisicao, pode
 from territorio.models import SubArea
 
 ACAO_REVISAO_EM_ANALISE = 'ver_revisao_em_analise'
@@ -22,7 +22,18 @@ ACAO_REVISAO_EM_ANALISE = 'ver_revisao_em_analise'
 def alcance_de_feicoes(pessoa, fazenda):
     """`None`: todas as feições (`ver` na fazenda). Senão, os ids dos nós em que `pode(ver)` vale (descendentes incluídos
     pela regra de `pode`); lista vazia: nenhuma. Feição da fazenda (nó None) só com `ver` na fazenda.
-    Nó arquivado entra: `ver` é ação de leitura e vale em escopo arquivado (003 R11, `ACOES_DE_LEITURA`)."""
+    Nó arquivado entra: `ver` é ação de leitura e vale em escopo arquivado (003 R11, `ACOES_DE_LEITURA`).
+    Memo da requisição (`memo_da_requisicao`): a lista da rota e a do decorador saem do mesmo cálculo, sem um `pode` por sub-área
+    a cada chamada (PR #131, Sourcery, médio). Sem pessoa identificada, a lista é vazia (como `pode`, que nega)."""
+    if pessoa is None or not pessoa.is_authenticated:
+        return []
+    memo = memo_da_requisicao(pessoa)
+    if fazenda.pk not in memo:
+        memo[fazenda.pk] = _alcance_sem_memo(pessoa, fazenda)
+    return memo[fazenda.pk]
+
+
+def _alcance_sem_memo(pessoa, fazenda):
     if pode(pessoa, 'ver', fazenda):
         return None
     nos = SubArea.objects.filter(fazenda=fazenda).order_by('pk')

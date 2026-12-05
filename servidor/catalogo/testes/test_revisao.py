@@ -652,8 +652,9 @@ def test_transicao_trava_estudo_e_fazenda_e_so_depois_relê_a_permissao(mundo, m
     monkeypatch.setattr(revisao, '_travar_fazenda', registra_fazenda)
     monkeypatch.setattr(revisao, '_conferir_permissao', registra_permissao)
 
+    edicao = _edicao(nova)  # lida antes do bloco: só a chamada de `tornar_vigente` pode lançar dentro do `raises` (PR #131, Sonar S5778)
     with pytest.raises(PermissionDenied):
-        revisao.tornar_vigente(mundo.admin, nova, 'Aprovação', _edicao(nova))
+        revisao.tornar_vigente(mundo.admin, nova, 'Aprovação', edicao)
 
     assert ordem == ['estudo', 'fazenda', 'permissao']
     assert RevisaoEstudo.objects.get(pk=nova.pk).estado == 'em_analise'
