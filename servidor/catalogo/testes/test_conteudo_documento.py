@@ -17,7 +17,16 @@ JPEG_COM_EXIF = b'\xff\xd8\xff\xe1\x00\x16Exif\x00\x00GPS-SINTETICO-10.0,-20.0\x
 CONTENT_TYPES_DOCX = (b'<?xml version="1.0"?><Types><Default Extension="xml" ContentType="application/xml"/>'
                       b'<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-'
                       b'officedocument.wordprocessingml.document.main+xml"/></Types>')
-DOCUMENTO_DOCX = b'<w:document><w:body><w:p><w:r><w:t>texto sintetico</w:t></w:r></w:p></w:body></w:document>'
+# Namespaces declarados como num DOCX real: o ElementTree recusa prefixo sem declaração (a análise é por elemento).
+DOCUMENTO_DOCX = (b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                  b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                  b'<w:body><w:p><w:r><w:t>texto sintetico</w:t></w:r></w:p></w:body></w:document>')
+SETTINGS_DOCX = (b'<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                 b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                 b'<w:attachedTemplate r:id="rId8"/></w:settings>')
+FOOTNOTES_DOCX = (b'<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                  b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                  b'<w:footnote w:id="1"><w:altChunk r:id="rId9"/></w:footnote></w:footnotes>')
 WORKBOOK = b'<workbook><sheets><sheet name="Plan1" sheetId="1"/></sheets></workbook>'
 
 
@@ -95,8 +104,9 @@ def test_html_e_svg_sao_recusados_como_anexo(dados):
 
 
 def test_zip_comum_sem_ooxml_e_recusado():
+    pacote = _zip({'readme.txt': b'texto'})
     with pytest.raises(ConteudoRecusado, match='Formato de arquivo não aceito'):
-        validar(_zip({'readme.txt': b'texto'}), 'pacote.docx')
+        validar(pacote, 'pacote.docx')
 
 
 def test_zip_quebrado_com_cabecalho_de_zip_e_recusado_sem_detalhe():
@@ -119,37 +129,93 @@ def test_binario_desconhecido_e_recusado():
     {'xl/activeX/activeX1.bin': b'x'},
 ])
 def test_docx_com_macro_embeddings_ole_ou_activex_e_recusado(extra):
+    entrada = _docx(**extra)
     with pytest.raises(ConteudoRecusado, match='macro, objeto incorporado'):
-        validar(_docx(**extra), 'contrato.docx')
+        validar(entrada, 'contrato.docx')
 
 
 def test_docx_com_macro_habilitada_no_content_types_e_recusado():
     habilitado = CONTENT_TYPES_DOCX.replace(b'wordprocessingml.document.main', b'ms-word.document.macroEnabled.main')
+    entrada = _zip({'[Content_Types].xml': habilitado, 'word/document.xml': DOCUMENTO_DOCX})
     with pytest.raises(ConteudoRecusado, match='macro habilitada'):
-        validar(_zip({'[Content_Types].xml': habilitado, 'word/document.xml': DOCUMENTO_DOCX}), 'contrato.docx')
+        validar(entrada, 'contrato.docx')
 
 
 def test_docx_com_altchunk_no_documento_e_recusado():
     documento = DOCUMENTO_DOCX.replace(b'</w:body>', b'<w:altChunk r:id="rId9"/></w:body>')
+    entrada = _docx(**{'word/document.xml': documento})
     with pytest.raises(ConteudoRecusado, match='construção perigosa'):
-        validar(_docx(**{'word/document.xml': documento}), 'contrato.docx')
+        validar(entrada, 'contrato.docx')
+
+
+def test_docx_com_attachedtemplate_no_settings_e_recusado():
+    """Instrução em OUTRA parte XML (settings), não só no documento principal (016 R4)."""
+    entrada = _docx(**{'word/settings.xml': SETTINGS_DOCX})
+    with pytest.raises(ConteudoRecusado, match='construção perigosa'):
+        validar(entrada, 'contrato.docx')
+
+
+def test_docx_com_altchunk_no_footnotes_e_recusado():
+    entrada = _docx(**{'word/footnotes.xml': FOOTNOTES_DOCX})
+    with pytest.raises(ConteudoRecusado, match='construção perigosa'):
+        validar(entrada, 'contrato.docx')
+
+
+def test_palavra_perigosa_so_no_texto_e_aceita():
+    """A análise é por nome de elemento: `altChunk`/`attachedTemplate` como texto comum não recusa (016 R4)."""
+    documento = DOCUMENTO_DOCX.replace(b'texto sintetico', b'texto sobre altChunk e attachedTemplate')
+    assert validar(_docx(**{'word/document.xml': documento}), 'contrato.docx').tipo == 'docx'
 
 
 def test_docx_com_attachedtemplate_no_documento_e_recusado():
     documento = DOCUMENTO_DOCX.replace(b'</w:body>', b'<w:attachedTemplate r:id="rId8"/></w:body>')
+    entrada = _docx(**{'word/document.xml': documento})
     with pytest.raises(ConteudoRecusado, match='construção perigosa'):
-        validar(_docx(**{'word/document.xml': documento}), 'contrato.docx')
+        validar(entrada, 'contrato.docx')
 
 
 def test_relacao_externa_em_rels_e_recusada():
     rels = b'<Relationships><Relationship Id="r1" Type="x" Target="http://exemplo.invalido/a" TargetMode="External"/></Relationships>'
+    entrada = _docx(**{'word/_rels/document.xml.rels': rels})
     with pytest.raises(ConteudoRecusado, match='relação externa'):
-        validar(_docx(**{'word/_rels/document.xml.rels': rels}), 'contrato.docx')
+        validar(entrada, 'contrato.docx')
+
+
+def test_relacao_externa_com_aspas_simples_e_referencia_de_caractere_e_recusada():
+    """O regex antigo só pegava aspas duplas e o texto literal; a análise XML pega aspas simples e `&#69;`."""
+    rels = (b"<Relationships><Relationship Id='r1' Type='x' Target='http://exemplo.invalido/a' "
+            b"TargetMode='Exter&#110;al'/></Relationships>")
+    entrada = _docx(**{'word/_rels/document.xml.rels': rels})
+    with pytest.raises(ConteudoRecusado, match='relação externa'):
+        validar(entrada, 'contrato.docx')
+
+
+def test_relacao_externa_em_rels_utf16_e_recusada():
+    rels = ('<?xml version="1.0" encoding="UTF-16"?><Relationships><Relationship Id="r1" Type="x" '
+            'Target="http://exemplo.invalido/a" TargetMode="External"/></Relationships>').encode('utf-16')
+    entrada = _docx(**{'word/_rels/document.xml.rels': rels})
+    with pytest.raises(ConteudoRecusado, match='relação externa'):
+        validar(entrada, 'contrato.docx')
+
+
+def test_relacao_interna_em_rels_e_aceita_como_controle():
+    rels = (b'<Relationships><Relationship Id="r1" Type="x" Target="media/imagem.png"/>'
+            b'<Relationship Id="r2" Type="y" Target="settings.xml"/></Relationships>')
+    assert validar(_docx(**{'word/_rels/document.xml.rels': rels}), 'contrato.docx').tipo == 'docx'
+
+
+def test_relacao_com_dtd_ou_entidade_e_recusada():
+    rels = (b'<!DOCTYPE Relationships [<!ENTITY x "External">]><Relationships>'
+            b'<Relationship Id="r1" Type="x" Target="a" TargetMode="&x;"/></Relationships>')
+    entrada = _docx(**{'word/_rels/document.xml.rels': rels})
+    with pytest.raises(ConteudoRecusado, match='DTD ou entidade'):
+        validar(entrada, 'contrato.docx')
 
 
 def test_xlsx_com_vbaproject_e_recusado():
+    entrada = _xlsx(**{'xl/vbaProject.bin': b'macro'})
     with pytest.raises(ConteudoRecusado, match='macro, objeto incorporado'):
-        validar(_xlsx(**{'xl/vbaProject.bin': b'macro'}), 'planilha.xlsx')
+        validar(entrada, 'planilha.xlsx')
 
 
 # --- Caminho infeliz: extensão, zip-bomb e limites --------------------------------------------------------------------
@@ -157,8 +223,9 @@ def test_xlsx_com_vbaproject_e_recusado():
 
 @pytest.mark.parametrize('nome', ['planilha.docm', 'planilha.xlsm', 'pagina.html', 'arquivo.svg', 'pacote.zip'])
 def test_extensao_perigosa_ou_que_nao_bate_com_o_conteudo_e_recusada(nome):
+    entrada = _docx()
     with pytest.raises(ConteudoRecusado, match='Extensão não corresponde'):
-        validar(_docx(), nome)
+        validar(entrada, nome)
 
 
 def test_pdf_com_nome_de_docx_e_recusado():
@@ -168,14 +235,62 @@ def test_pdf_com_nome_de_docx_e_recusado():
 
 def test_ooxml_com_entradas_demais_e_recusado(monkeypatch):
     monkeypatch.setattr(conteudo_documento, 'LIMITE_DE_ENTRADAS', 3)
+    entrada = _docx(**{'extra/1.xml': b'a', 'extra/2.xml': b'b'})
     with pytest.raises(ConteudoRecusado, match='entradas demais'):
-        validar(_docx(**{'extra/1.xml': b'a', 'extra/2.xml': b'b'}), 'contrato.docx')
+        validar(entrada, 'contrato.docx')
 
 
 def test_ooxml_com_tamanho_descompactado_acima_do_teto_e_recusado(monkeypatch):
     monkeypatch.setattr(conteudo_documento, 'TAMANHO_DESCOMPACTADO_MAXIMO', 100)
+    entrada = _docx(**{'word/media/grande.bin': b'0' * 5000})
     with pytest.raises(ConteudoRecusado, match='descompactado grande demais'):
-        validar(_docx(**{'word/media/grande.bin': b'0' * 5000}), 'contrato.docx')
+        validar(entrada, 'contrato.docx')
+
+
+def _adulterar_tamanho_declarado(dados, nome, tamanho):
+    """Reduz o `file_size` (central directory) da entrada `nome`, sem mexer nos bytes comprimidos."""
+    data = bytearray(dados)
+    pos = 0
+    while (pos := data.find(b'PK\x01\x02', pos)) != -1:
+        comprimento = int.from_bytes(data[pos + 28:pos + 30], 'little')
+        if bytes(data[pos + 46:pos + 46 + comprimento]).decode() == nome:
+            data[pos + 24:pos + 28] = tamanho.to_bytes(4, 'little')
+            return bytes(data)
+        pos += 4
+    raise AssertionError('entrada não encontrada')
+
+
+def test_ooxml_com_tamanho_declarado_adulterado_e_recusado():
+    """Não confia no `file_size`: a entrada real é grande, o declarado diz 1, e a leitura confere bytes de verdade
+    (a fraude do CRC é recusada em vez de o arquivo passar)."""
+    adulterado = _adulterar_tamanho_declarado(_docx(**{'word/media/grande.bin': b'0' * 5000}),
+                                              'word/media/grande.bin', 1)
+    with pytest.raises(ConteudoRecusado):
+        validar(adulterado, 'contrato.docx')
+
+
+def test_ooxml_com_metodo_de_compressao_nao_aceito_e_recusado():
+    pytest.importorskip('bz2')
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_BZIP2) as zf:
+        zf.writestr('[Content_Types].xml', CONTENT_TYPES_DOCX)
+        zf.writestr('word/document.xml', DOCUMENTO_DOCX)
+    dados = buffer.getvalue()
+    with pytest.raises(ConteudoRecusado, match='compressão'):
+        validar(dados, 'contrato.docx')
+
+
+def test_ooxml_com_nome_de_entrada_duplicado_e_recusado():
+    """ZIP com o mesmo nome duas vezes: o dict guarda por nome e a cópia perigosa escaparia da inspeção, então recusa."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr('[Content_Types].xml', CONTENT_TYPES_DOCX)
+        # perigosa primeiro, benigna depois: sem a recusa de duplicado, o dict ficaria com a benigna e o altChunk passaria
+        zf.writestr('word/document.xml', DOCUMENTO_DOCX.replace(b'</w:body>', b'<w:altChunk r:id="rId9"/></w:body>'))
+        zf.writestr('word/document.xml', DOCUMENTO_DOCX)
+    dados = buffer.getvalue()
+    with pytest.raises(ConteudoRecusado, match='duplicado'):
+        validar(dados, 'contrato.docx')
 
 
 # --- Nome sanitizado ----------------------------------------------------------------------------------------------------
@@ -197,4 +312,5 @@ def test_nome_sanitizado_tira_caminho_controle_e_html(bruto, esperado):
 
 def test_nome_longo_e_cortado_no_limite_de_255():
     cortado = nome_sanitizado('a' * 400 + '.pdf')
-    assert cortado is not None and len(cortado) == 255
+    assert cortado is not None
+    assert len(cortado) == 255

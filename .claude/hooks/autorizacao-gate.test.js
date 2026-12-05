@@ -91,15 +91,30 @@ const CASOS = [
   // --- PASSA: abrir PR sozinho nao empurra (o push e que pergunta) ---
   ['gh pr create --base dev --title x', null],
 
-  // --- BLOQUEIA: push de branch (o executor exige --aprovado do comando) ---
-  ['git push origin feat/x', 'push-sem-autorizacao'],
-  ['rtk git push -u origin feat/x', 'push-sem-autorizacao'],
-  ['git -C . push origin feat/x', 'push-sem-autorizacao'],
-  ['/usr/bin/git push origin feat/x', 'push-sem-autorizacao'],
-  ['sudo -n git push origin feat/x', 'push-sem-autorizacao'],
-  ['env -i git push origin feat/x', 'push-sem-autorizacao'],
-  ["bash -lc 'cd /tmp && git push origin feat/x'", 'push-sem-autorizacao'],
-  ['echo "$(git push origin feat/x)"', 'push-sem-autorizacao'],
+  // --- PASSA: push de branch de trabalho. Decorre do commit autorizado; sem pergunta própria ---
+  ['git push origin feat/x', null],
+  ['rtk git push -u origin feat/x', null],
+  ['git -C . push origin feat/x', null],
+  ['/usr/bin/git push origin feat/x', null],
+  ['sudo -n git push origin feat/x', null],
+  ['env -i git push origin feat/x', null],
+  ["bash -lc 'cd /tmp && git push origin feat/x'", null],
+  ['echo "$(git push origin feat/x)"', null],
+  ['git push origin feat/x:feat/x', null],
+  ['git push -f origin feat/x:feat/y', 'push-force'],
+
+  // --- BLOQUEIA: push proibido (dev, main, delete, refspec +ref ou :ref), com rtk, -u e bash -lc ---
+  ['git push --delete origin feat/x', 'push-proibido'],
+  ['git push -d origin feat/x', 'push-proibido'],
+  ['git push origin :feat/x', 'push-proibido'],
+  ['git push origin +feat/x', 'push-proibido'],
+  ['git push origin HEAD:main', 'push-proibido'],
+  ['git push origin feat/x:refs/heads/dev', 'push-proibido'],
+  ['git push origin main', 'push-proibido'],
+  ['git push -u origin dev', 'push-proibido'],
+  ['rtk git push -u origin main', 'push-proibido'],
+  ["bash -lc 'git push origin dev'", 'push-proibido'],
+  ['git push --force-with-lease origin feat/x', 'push-force'],
 
   // --- PASSA: trabalho comum ---
   ['rtk rg "termo" servidor', null],
@@ -194,9 +209,16 @@ const DECISOES = [
   ['git push --' + 'force origin dev', 'deny'],
   ['git commit -m x', 'ask'],
   ['rtk git commit -F m.txt', 'ask'],
-  ['git push origin feat/x', 'ask'],
-  ['rtk git push -u origin feat/x', 'ask'],
+  ['git push origin feat/x', null],
+  ['rtk git push -u origin feat/x', null],
   ['sudo apt install foo', 'ask'],
+  // Push proibido segue negado, sem pergunta (o hook é a barreira; o `ask` do push saiu).
+  ['git push origin main', 'deny'],
+  ['rtk git push -u origin dev', 'deny'],
+  ['git push --delete origin feat/x', 'deny'],
+  ['git push origin +feat/x', 'deny'],
+  ['git push origin HEAD:main', 'deny'],
+  ['git push --force-with-lease origin feat/x', 'deny'],
   ['git merge origin/dev', 'ask'],
   ['rtk gh pr merge 78', 'ask'],
   // Negativos de deny: desligar a VM e reescrever historico seguem negados por este hook.
@@ -212,9 +234,11 @@ const DECISOES = [
 // .claude/settings.json. Checagem de presenca na lista, nao simulacao do casamento de
 // wildcard do Claude Code: prova que a entrada existe, nao que casa o comando.
 const PERMISSOES = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'settings.json'), 'utf8')).permissions;
-const DEVE_PERGUNTAR = ['Bash(git commit:*)', 'Bash(git push:*)', 'Bash(git merge:*)', 'Bash(gh pr merge:*)'];
+const DEVE_PERGUNTAR = ['Bash(git commit:*)', 'Bash(git merge:*)', 'Bash(gh pr merge:*)'];
+// push saiu do ask (decisão do mantenedor, 2026-12-05): o `allow` de `git *` o libera; o hook segue negando o proibido.
+const NAO_PERGUNTAR = ['Bash(git push:*)'];
 const DEVE_NEGAR = ['Bash(*commit --amend*)', 'Bash(*push --force*)', 'Bash(*ssh maruko*shutdown*)', 'Bash(*poweroff*)', 'Bash(*reboot*)'];
-const total = CASOS.length + DECISOES.length + DEVE_PERGUNTAR.length + DEVE_NEGAR.length;
+const total = CASOS.length + DECISOES.length + DEVE_PERGUNTAR.length + NAO_PERGUNTAR.length + DEVE_NEGAR.length;
 
 for (const [cmd, esperada] of DECISOES) {
   let obtida = null;
@@ -235,6 +259,10 @@ for (const [cmd, esperada] of DECISOES) {
 for (const p of DEVE_PERGUNTAR) {
   if (PERMISSOES.ask.includes(p)) ok += 1;
   else falhas.push(`FALHA config: ask ausente  ${p}`);
+}
+for (const p of NAO_PERGUNTAR) {
+  if (!PERMISSOES.ask.includes(p)) ok += 1;
+  else falhas.push(`FALHA config: ask indevido ${p}`);
 }
 for (const p of DEVE_NEGAR) {
   if (PERMISSOES.deny.includes(p)) ok += 1;
@@ -332,4 +360,46 @@ test('commit --amend continua deny, sem o aviso de branch', () => {
   assert.equal(r.permissionDecision, 'deny');
   assert.match(r.permissionDecisionReason, /\[autorizacao-gate\/amend-proibido\]/);
   assert.ok(!r.permissionDecisionReason.includes(FRASE_CONFERENCIA));
+});
+
+// --- push sem destino explícito: o destino é a branch atual, então dev/main nega ---
+// Mesmo padrão dos testes de contexto acima: repositório temporário com a branch pedida.
+test('push sem destino em dev ou main: deny push-proibido, com git push, remoto só e HEAD', () => {
+  for (const branch of ['dev', 'main']) {
+    const dir = repoComCommit(branch);
+    for (const cmd of ['git push', 'git push origin', 'git push origin HEAD', 'git push -u origin', 'rtk git push']) {
+      const r = rodar(cmd, {}, dir);
+      assert.equal(r?.permissionDecision, 'deny', `${branch}: ${cmd}`);
+      assert.match(r.permissionDecisionReason, /\[autorizacao-gate\/push-proibido\]/, `${branch}: ${cmd}`);
+    }
+  }
+});
+
+test('push sem destino em feat/x passa; em dev com destino explícito de trabalho passa', () => {
+  const feat = repoComCommit('feat/x');
+  for (const cmd of ['git push', 'git push origin', 'git push origin HEAD', 'git push -u origin']) {
+    assert.equal(rodar(cmd, {}, feat), null, `feat/x: ${cmd}`);
+  }
+  const dev = repoComCommit('dev');
+  assert.equal(rodar('git push origin feat/x', {}, dev), null);
+});
+
+test('git -C aponta o alvo: push sem destino no repositório de dev nega, mesmo com cwd em feat/x', () => {
+  const feat = repoComCommit('feat/x');
+  const dev = repoComCommit('dev');
+  const r = rodar(`git -C ${dev} push`, {}, feat);
+  assert.equal(r?.permissionDecision, 'deny');
+  assert.equal(rodar(`git -C ${feat} push`, {}, dev), null);
+});
+
+test('cd no comando muda o alvo: push sem destino depois de cd para repositório de dev nega', () => {
+  const feat = repoComCommit('feat/x');
+  const dev = repoComCommit('dev');
+  const r = rodar(`cd ${dev} && git push`, {}, feat);
+  assert.equal(r?.permissionDecision, 'deny');
+});
+
+test('push sem destino com alvo indeterminado (variável) não nega por branch: falha aberta', () => {
+  const dev = repoComCommit('dev');
+  assert.equal(rodar('git -C "$DIR" push', {}, dev), null);
 });

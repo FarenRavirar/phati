@@ -1,6 +1,7 @@
 """Adaptador Cloudinary e interface de anexos (016 R1, R2, R5, R9, R11, R12, R18). Sem rede: transporte falso."""
 
 import base64
+from datetime import datetime, timezone
 import http.client
 import io
 import json
@@ -507,20 +508,23 @@ def test_listar_com_cursor_repetido_falha_em_vez_de_girar_para_sempre():
         _json({'resources': [], 'next_cursor': 'mesmo'}),
         _json({'resources': [], 'next_cursor': 'mesmo'}),
     )
+    itens = adaptador.listar('anexos/')
     with pytest.raises(FalhaDeArmazenamento, match='Resposta inválida'):
-        list(adaptador.listar('anexos/'))
+        list(itens)
 
 
 def test_listar_resposta_sem_lista_de_recursos_falha():
     adaptador, _ = _adaptador(_json({'erro': 'x'}))
+    itens = adaptador.listar('anexos/')
     with pytest.raises(FalhaDeArmazenamento, match='Resposta inválida'):
-        list(adaptador.listar('anexos/'))
+        list(itens)
 
 
 def test_listar_item_sem_public_id_falha():
     adaptador, _ = _adaptador(_json({'resources': [{'resource_type': 'image'}]}))
+    itens = adaptador.listar('anexos/')
     with pytest.raises(FalhaDeArmazenamento, match='Resposta inválida'):
-        list(adaptador.listar('anexos/'))
+        list(itens)
 
 
 @pytest.mark.parametrize('campo', ['public_id', 'resource_type', 'type', 'tags'])
@@ -528,15 +532,17 @@ def test_listar_item_com_campo_de_tipo_errado_falha(campo):
     recurso = _recurso('anexos/a')
     recurso[campo] = {'public_id': 1, 'resource_type': 'raw', 'type': 'private', 'tags': 'phati-anexo'}[campo]
     adaptador, _ = _adaptador(_json({'resources': [recurso]}))
+    itens = adaptador.listar('anexos/')
     with pytest.raises(FalhaDeArmazenamento, match='Resposta inválida'):
-        list(adaptador.listar('anexos/'))
+        list(itens)
 
 
 @pytest.mark.parametrize('cursor', [1, ['c1'], {'c': 1}])
 def test_listar_cursor_de_tipo_errado_falha(cursor):
     adaptador, _ = _adaptador(_json({'resources': [], 'next_cursor': cursor}))
+    itens = adaptador.listar('anexos/')
     with pytest.raises(FalhaDeArmazenamento, match='Resposta inválida'):
-        list(adaptador.listar('anexos/'))
+        list(itens)
 
 
 # --- Contrato: o mesmo para memória e para o falso S3 (R1, R18) ---
@@ -548,9 +554,10 @@ def test_contrato_das_cinco_operacoes_serve_a_mais_de_um_driver(driver):
     assert armazenamento.disponivel() is True
     armazenamento.enviar(b'pdf', public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,))
     armazenamento.enviar(b'xlsx', public_id=PUBLIC_ID_RAW, resource_type='raw', tags=(TAG_ANEXO,))
-    assert list(armazenamento.listar('anexos/')) == [
-        Item(PUBLIC_ID, 'image', TIPO_AUTENTICADO, (TAG_ANEXO,)),
-        Item(PUBLIC_ID_RAW, 'raw', TIPO_AUTENTICADO, (TAG_ANEXO,)),
+    # Compara a identidade do item: `criado_em` varia por driver (o fake grava a hora; o S3 falso não tem data).
+    assert [(i.public_id, i.resource_type, i.type, i.tags) for i in armazenamento.listar('anexos/')] == [
+        (PUBLIC_ID, 'image', TIPO_AUTENTICADO, (TAG_ANEXO,)),
+        (PUBLIC_ID_RAW, 'raw', TIPO_AUTENTICADO, (TAG_ANEXO,)),
     ]
     assert PUBLIC_ID in armazenamento.url_de_download(PUBLIC_ID, 'image', 'pdf', EXPIRA)
     for public_id, resource_type in ((PUBLIC_ID, 'image'), (PUBLIC_ID_RAW, 'raw')):
@@ -566,3 +573,58 @@ def test_armazenamento_em_memoria_injeta_falha_e_nao_guarda_o_objeto():
         armazenamento.enviar(b'x', public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,))
     assert armazenamento.objetos == {}
     assert armazenamento.chamadas['enviar'] == 1
+
+
+@pytest.mark.parametrize('dados, public_id, resource_type, formato', [
+    (b'%PDF-1.7 x', PUBLIC_ID, 'image', 'pdf'),
+    (b'\xff\xd8\xff\xe0 x', 'anexos/e3b0c442-98fc-4c14-9afb-f4c8996fb924', 'image', 'jpg'),
+    (b'\x89PNG\r\n\x1a\n x', 'anexos/d6f2a1c4-8a7d-4c6b-9e10-1234567890ab', 'image', 'png'),
+    (b'PK\x03\x04 x', PUBLIC_ID_RAW, 'raw', 'xlsx'),
+    (b'PK\x03\x04 x', 'anexos/2c9a2b1e-8a7d-4c6b-9e10-1234567890ab.docx', 'raw', 'docx'),
+])
+def test_armazenamento_em_memoria_devolve_formato_coerente_com_os_bytes(dados, public_id, resource_type, formato):
+    """O falso devolve o tipo como o provedor (016 R4/R18): assinatura em `image`, extensão do public_id em `raw`."""
+    resultado = ArmazenamentoEmMemoria().enviar(dados, public_id=public_id, resource_type=resource_type, tags=(TAG_ANEXO,))
+    assert resultado.formato == formato
+
+
+def test_armazenamento_em_memoria_listar_repassa_criado_em_e_nulo_so_sem_data():
+    armazenamento = ArmazenamentoEmMemoria()
+    armazenamento.enviar(b'%PDF-1.7 x', public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,))
+    criado = datetime(2025, 10, 26, 14, 27, 40, tzinfo=timezone.utc)
+    armazenamento.objetos[(PUBLIC_ID, 'image')]['criado_em'] = criado
+    (item,) = list(armazenamento.listar('anexos/'))
+    assert item.criado_em == criado  # data recente explícita, repassada como o provedor faria
+    armazenamento.objetos[(PUBLIC_ID, 'image')]['criado_em'] = None
+    (sem_data,) = list(armazenamento.listar('anexos/'))
+    assert sem_data.criado_em is None  # None só no caso em que o asset não tem data
+
+
+# --- Data de criação do asset (016 T3.3): a limpeza só apaga órfão com idade conferida --------------------------------
+
+
+def test_listar_paginado_devolve_criado_em_em_utc_quando_a_resposta_traz_created_at():
+    adaptador, _ = _adaptador(
+        _json({'resources': [{**_recurso('anexos/a'), 'created_at': '2025-10-26T14:27:40Z'}], 'next_cursor': 'c1'}),
+        _json({'resources': [{**_recurso('anexos/b'), 'created_at': '2025-10-27T00:00:00Z'}]}),
+        _json({'resources': []}),  # raw
+    )
+    itens = list(adaptador.listar('anexos/'))
+    assert [item.criado_em for item in itens] == [
+        datetime(2025, 10, 26, 14, 27, 40, tzinfo=timezone.utc),
+        datetime(2025, 10, 27, 0, 0, 0, tzinfo=timezone.utc),
+    ]  # data mantida em UTC, nas duas páginas
+
+
+def test_listar_sem_created_at_devolve_criado_em_nulo_sem_falhar():
+    adaptador, _ = _adaptador(_json({'resources': [_recurso('anexos/a')]}), _json({'resources': []}))
+    (item,) = list(adaptador.listar('anexos/'))
+    assert item.criado_em is None  # a limpeza não apaga sem idade
+
+
+@pytest.mark.parametrize('bruto', ['26/10/2025 14:27', '2025-10-26T14:27:40+00:00', 12345, ''])
+def test_listar_created_at_mal_formado_e_recusado(bruto):
+    adaptador, _ = _adaptador(_json({'resources': [{**_recurso('anexos/a'), 'created_at': bruto}]}), _json({'resources': []}))
+    itens = adaptador.listar('anexos/')
+    with pytest.raises(FalhaDeArmazenamento, match='Resposta inválida'):
+        list(itens)

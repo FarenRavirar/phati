@@ -490,10 +490,11 @@ class Documento(models.Model):
                 condition=Q(estado='eliminado', tamanho_bytes=0) | (~Q(estado='eliminado') & Q(tamanho_bytes__gt=0)),
                 name='documento_tamanho_por_estado',
             ),
-            # Arquivamento: a data e quem arquivou andam juntos e só existem com `arquivado` ou depois dele.
+            # Arquivamento: a data e quem arquivou andam juntos e só existem em `arquivado` ou depois dele (`eliminado`
+            # de um documento que antes foi arquivado); em `pendente`/`ativo`/`falhou` os dois são nulos (016 R6).
             models.CheckConstraint(
                 condition=Q(arquivado_em__isnull=True, arquivado_por__isnull=True)
-                | Q(arquivado_em__isnull=False, arquivado_por__isnull=False),
+                | Q(arquivado_em__isnull=False, arquivado_por__isnull=False, estado__in=['arquivado', 'eliminado']),
                 name='documento_arquivamento_coerente',
             ),
             models.CheckConstraint(condition=~Q(estado='arquivado') | Q(arquivado_em__isnull=False),

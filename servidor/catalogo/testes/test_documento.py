@@ -100,6 +100,19 @@ def test_documento_recusa_valor_invalido(base, campos):
     _recusa(campos, base)
 
 
+def test_arquivamento_preenchido_fora_de_arquivado_ou_eliminado_e_recusado(base):
+    """#18: `arquivado_em`/`arquivado_por` só existem em `arquivado` (ou depois, em `eliminado`)."""
+    _recusa({'arquivado_em': timezone.now(), 'arquivado_por': base['pessoa']}, base)  # estado ativo
+
+
+def test_eliminado_pode_manter_arquivamento_de_quando_foi_arquivado(base):
+    documento = _documento(base, estado='eliminado', tamanho_bytes=0, nome_exibicao=None, extensao=None, mime=None,
+                           sha256=None, cloud_public_id=None, cloud_resource_type=None, cloud_format=None, cloud_type=None,
+                           eliminado_em=timezone.now(), eliminado_por=base['pessoa'], justificativa_eliminacao='Pedido',
+                           arquivado_em=timezone.now(), arquivado_por=base['pessoa'])
+    assert documento.pk is not None  # arquivado antes de eliminar: a sombra guarda as duas marcas
+
+
 def test_eliminado_com_identidade_preenchida_e_recusado(base):
     _recusa({'estado': 'eliminado', 'tamanho_bytes': 0, 'eliminado_em': timezone.now(), 'eliminado_por': base['pessoa'],
              'justificativa_eliminacao': 'Pedido'}, base)  # sombra com nome, hash e URL preenchidos

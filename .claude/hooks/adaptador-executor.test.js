@@ -53,7 +53,7 @@ test('Bash commit pede aprovação exata e depois passa', () => {
   }
 });
 
-test('Bash push pede aprovação exata e depois passa', () => {
+test('Bash push de branch de trabalho passa sem aprovação (decorre do commit autorizado)', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-push-'));
   try {
     const settingsPath = path.join(dir, 'settings.json');
@@ -61,11 +61,39 @@ test('Bash push pede aprovação exata e depois passa', () => {
     const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(autorizacao)}` }] }] } };
     fs.writeFileSync(settingsPath, JSON.stringify(settings));
     const comando = 'git push -u origin feat/x';
-    const negado = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
-    assert.equal(negado.decisao, 'deny');
-    assert.match(negado.motivo, /^APROVACAO_PENDENTE: git push -u origin feat\/x/);
-    const aceito = comEnv(ambiente(comando), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
-    assert.equal(aceito.decisao, 'allow');
+    const veredito = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
+    assert.equal(veredito.decisao, 'allow');
+    assert.doesNotMatch(String(veredito.motivo || ''), /APROVACAO_PENDENTE/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('push proibido continua negado no executor, mesmo com --aprovado do comando exato', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-push-neg-'));
+  try {
+    const settingsPath = path.join(dir, 'settings.json');
+    const autorizacao = path.join(__dirname, 'autorizacao-gate.js');
+    const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(autorizacao)}` }] }] } };
+    fs.writeFileSync(settingsPath, JSON.stringify(settings));
+    const proibidos = [
+      'git push --force origin feat/x',
+      'git push -f origin feat/x',
+      'git push --delete origin feat/x',
+      'git push origin :feat/x',
+      'git push origin +feat/x',
+      'git push origin main',
+      'git push -u origin dev',
+      'git push origin HEAD:main',
+      'git push origin feat/x:refs/heads/dev',
+    ];
+    for (const comando of proibidos) {
+      const semAprovacao = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
+      assert.equal(semAprovacao.decisao, 'deny', comando);
+      const comAprovacao = comEnv(ambiente(comando), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
+      assert.equal(comAprovacao.decisao, 'deny', `${comando} com --aprovado`);
+      assert.doesNotMatch(String(comAprovacao.motivo || ''), /APROVACAO_PENDENTE/, comando);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

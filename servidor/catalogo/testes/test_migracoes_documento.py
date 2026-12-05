@@ -120,13 +120,17 @@ def test_app_da_fazenda_le_a_cota_mas_nao_altera_por_update(anexos):
 
 
 def test_app_da_fazenda_nao_insere_cota(anexos):
-    with pytest.raises(DatabaseError), transaction.atomic(using='app'), connections['app'].cursor() as consulta:
-        fixar_contexto(consulta, '', '', '', str(anexos['f1'].pk))
-        consulta.execute(
-            'INSERT INTO catalogo_cota_armazenamento (fazenda_id, empresa_id, cota_bytes, ajustado_por_id, ajustado_em, criado_em) '
-            'VALUES (%s, %s, 5, %s, now(), now())',
-            [anexos['fy'].pk, anexos['y'].pk, anexos['pessoa'].pk],
-        )
+    """Fazenda NOVA da mesma empresa, ainda sem cota: o contexto só de fazenda não cria a linha (escrita exige a
+    empresa inteira, `app.empresas`). Isola a regra de escopo, sem cruzar empresa."""
+    nova = Fazenda.objects.create(empresa=anexos['x'], nome='F1 nova sem cota')
+    with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
+        fixar_contexto(consulta, '', '', '', str(nova.pk))
+        with pytest.raises(DatabaseError), transaction.atomic(using='app'):
+            consulta.execute(
+                'INSERT INTO catalogo_cota_armazenamento (fazenda_id, empresa_id, cota_bytes, ajustado_por_id, ajustado_em, criado_em) '
+                'VALUES (%s, %s, 5, %s, now(), now())',
+                [nova.pk, anexos['x'].pk, anexos['pessoa'].pk],
+            )
 
 
 # --- Categoria: escrita só pela variável assinada `app.empresas_categoria` (016 A2) -----------------------------------
@@ -175,7 +179,8 @@ def test_categoria_de_outra_empresa_nao_e_lida_sem_o_escopo_dela(anexos):
     with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
         fixar_contexto(consulta, '', str(anexos['x'].pk), '', '')
         ids = {linha[0] for linha in _papel('SELECT id FROM catalogo_categoria_documento')}
-    assert anexos['cat_x'].pk in ids and anexos['cat_y'].pk not in ids
+    assert anexos['cat_x'].pk in ids
+    assert anexos['cat_y'].pk not in ids
 
 
 # --- Compatibilidade: o verificador do repositório aceita as migrações editadas (R22) ----------------------------------
@@ -212,10 +217,12 @@ def test_carga_da_0015_liga_cada_acao_de_documento_so_aos_cargos_da_base_certa(c
     def tem(cargo, codigo):
         return CargoPermissao.objects.filter(cargo=cargo, permissao_id=codigo).exists()
 
-    assert tem(cargos['administrador'], 'eliminar_documento') and tem(cargos['administrador'], 'ajustar_cota_armazenamento')
+    assert tem(cargos['administrador'], 'eliminar_documento')
+    assert tem(cargos['administrador'], 'ajustar_cota_armazenamento')
     assert tem(cargos['administrador'], 'gerenciar_categoria_documento')
     assert tem(cargos['curador'], 'gerenciar_categoria_documento')
-    assert not tem(cargos['curador'], 'eliminar_documento') and not tem(cargos['curador'], 'ajustar_cota_armazenamento')
+    assert not tem(cargos['curador'], 'eliminar_documento')
+    assert not tem(cargos['curador'], 'ajustar_cota_armazenamento')
     assert not tem(cargos['tecnico'], 'gerenciar_categoria_documento')
     assert not tem(cargos['usuario'], 'gerenciar_categoria_documento')
     assert tem(personalizado_admin, 'ajustar_cota_armazenamento')  # base Administrador, inclusive personalizado
@@ -277,6 +284,19 @@ def test_eliminar_de_outra_empresa_devolve_falso_e_nao_altera(anexos):
     assert _estado_do_documento(anexos)[0] == 'ativo'
 
 
+def test_eliminar_de_outra_empresa_nao_trava_a_linha(anexos):
+    """#17: a autorização entra no WHERE do `SELECT ... FOR UPDATE`, então a linha de outra empresa não é travada.
+    A segunda conexão (dono) consegue travar a linha com NOWAIT; sem a correção, ficaria bloqueada."""
+    with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
+        fixar_contexto(consulta, '', str(anexos['y'].pk), '', '')
+        consulta.execute('SELECT documento_eliminar(%s, %s, %s)',
+                         [anexos['documento'].pk, anexos['pessoa'].pk, 'Motivo sintético'])
+        assert consulta.fetchone()[0] is False
+        with connections['default'].cursor() as outra:
+            outra.execute('SELECT id FROM catalogo_documento WHERE id = %s FOR UPDATE NOWAIT', [anexos['documento'].pk])
+            assert outra.fetchone() == (anexos['documento'].pk,)
+
+
 def test_eliminar_so_com_escopo_de_fazenda_devolve_falso(anexos):
     assert _eliminar_como_app(anexos, fazendas=str(anexos['f1'].pk)) is False
     assert _estado_do_documento(anexos)[0] == 'ativo'
@@ -305,8 +325,9 @@ def test_eliminar_ja_eliminado_devolve_falso_na_segunda_vez(anexos):
 
 
 def test_justificativa_vazia_e_recusada_pelo_banco_e_nao_altera(anexos):
+    empresas = str(anexos['x'].pk)
     with pytest.raises(DatabaseError):
-        _eliminar_como_app(anexos, empresas=str(anexos['x'].pk), justificativa='   ')
+        _eliminar_como_app(anexos, empresas=empresas, justificativa='   ')
     assert _estado_do_documento(anexos)[0] == 'ativo'
 
 
@@ -373,12 +394,14 @@ def test_migracao_0007_reverte_e_reaplica_tabelas_funcao_politicas_e_chaves():
     try:
         _migrar([('catalogo', '0006_envio_camada_vinculada')])
         assert not any(_existe_tabela(tabela) for tabela in TABELAS_NOVAS)
-        assert not _existe_funcao('documento_eliminar') and not _existe_funcao('app_categoria_empresas')
+        assert not _existe_funcao('documento_eliminar')
+        assert not _existe_funcao('app_categoria_empresas')
         assert not _existe_restricao('categoria_dado', 'categoria_dado_chave_composta', 'u')
         executor = MigrationExecutor(connections['default'])
         _migrar(executor.loader.graph.leaf_nodes())
         assert all(_existe_tabela(tabela) for tabela in TABELAS_NOVAS)
-        assert _existe_funcao('documento_eliminar') and _existe_funcao('app_categoria_empresas')
+        assert _existe_funcao('documento_eliminar')
+        assert _existe_funcao('app_categoria_empresas')
         assert _existe_politica('catalogo_documento', 'escopo')
         assert _existe_politica('catalogo_cota_armazenamento', 'escrita_update')
         assert _existe_restricao('categoria_dado', 'categoria_dado_chave_composta', 'u')

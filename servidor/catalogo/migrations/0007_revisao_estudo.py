@@ -71,12 +71,14 @@ DECLARE
 BEGIN
     -- Sem assinatura, `app_contexto()` devolve uma linha de NULLs (função SQL sem SETOF): o coalesce trata como falso.
     SELECT * INTO ctx FROM app_contexto();
-    SELECT empresa_id, estado INTO alvo FROM public.catalogo_documento WHERE id = p_documento_id FOR UPDATE;
+    -- A autorização (plataforma ou empresa do escopo) entra no WHERE do FOR UPDATE: linha de outra empresa não é
+    -- travada nem lida. Fazenda sozinha não casa o escopo e devolve false, sem vazar a existência.
+    SELECT empresa_id, estado INTO alvo FROM public.catalogo_documento
+        WHERE id = p_documento_id
+          AND (coalesce(ctx.de_plataforma, false)
+               OR empresa_id = ANY (coalesce(ctx.das_empresas, '{}')))
+        FOR UPDATE;
     IF NOT FOUND THEN RETURN false; END IF;
-    IF NOT (coalesce(ctx.de_plataforma, false)
-            OR coalesce(alvo.empresa_id = ANY (coalesce(ctx.das_empresas, '{}')), false)) THEN
-        RETURN false;
-    END IF;
     IF alvo.estado = 'eliminado' THEN RETURN false; END IF;
     UPDATE public.catalogo_documento SET estado = 'eliminado', tamanho_bytes = 0, nome_exibicao = NULL, extensao = NULL,
         mime = NULL, sha256 = NULL, cloud_public_id = NULL, cloud_resource_type = NULL, cloud_type = NULL,
@@ -266,7 +268,7 @@ def _documentos_rls(apps, schema_editor):
     expressao_leitura_cota = contexto._com_contexto(POLITICA_LEITURA_COTA)
     # Escrita de categoria só pela variável assinada `app.empresas_categoria` (016 A2), nunca por `app.empresas_de_fazendas`.
     schema_editor.execute(FUNCAO_CATEGORIA_EMPRESAS)
-    schema_editor.execute(f'REVOKE ALL ON FUNCTION app_categoria_empresas() FROM PUBLIC')
+    schema_editor.execute('REVOKE ALL ON FUNCTION app_categoria_empresas() FROM PUBLIC')
     schema_editor.execute(f'GRANT EXECUTE ON FUNCTION app_categoria_empresas() TO {app}')
     schema_editor.execute(FUNCAO_DOCUMENTO_ELIMINAR)
     schema_editor.execute('REVOKE ALL ON FUNCTION documento_eliminar(bigint, bigint, text) FROM PUBLIC')
@@ -644,7 +646,7 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='documento',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('arquivado_em__isnull', True), ('arquivado_por__isnull', True)), models.Q(('arquivado_em__isnull', False), ('arquivado_por__isnull', False)), _connector='OR'), name='documento_arquivamento_coerente'),
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('arquivado_em__isnull', True), ('arquivado_por__isnull', True)), models.Q(('arquivado_em__isnull', False), ('arquivado_por__isnull', False), ('estado__in', ['arquivado', 'eliminado'])), _connector='OR'), name='documento_arquivamento_coerente'),
         ),
         migrations.AddConstraint(
             model_name='documento',

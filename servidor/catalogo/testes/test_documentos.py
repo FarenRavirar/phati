@@ -4,7 +4,6 @@ Armazenamento falso (`ArmazenamentoEmMemoria`) trocado no módulo do serviço: n
 dado são sintéticos. Caminho feliz e infeliz; acesso negado é tentado com a pessoa certa, não com a plataforma."""
 
 from datetime import datetime, timedelta, timezone as fuso
-import re
 import uuid
 
 import pytest
@@ -127,7 +126,8 @@ def test_envio_audita_com_tamanho_e_sem_nome_nem_url(base, arm, admin):
     (evento,) = _eventos('documento_enviado')
     assert evento.detalhes['tamanho_bytes'] == len(PDF)
     assert evento.detalhes['documento_id'] == documento.pk
-    assert 'nome' not in evento.detalhes and 'nome_exibicao' not in evento.detalhes
+    assert 'nome' not in evento.detalhes
+    assert 'nome_exibicao' not in evento.detalhes
     assert 'cloud_public_id' not in evento.detalhes
 
 
@@ -151,6 +151,13 @@ def test_envio_sem_subir_documento_negado_sem_linha_nem_provedor(base, arm, usua
 def test_tecnico_sem_subir_documento_negado(base, arm, tecnico):
     with pytest.raises(PermissionDenied):
         _enviar(tecnico, base)
+    assert arm.chamadas['enviar'] == 0
+
+
+def test_sem_subir_documento_a_recusa_e_404_antes_de_validar_o_conteudo(base, arm, usuario):
+    """016 R7: permissão antes do conteúdo; sem `subir_documento` a recusa não vira erro de conteúdo."""
+    with pytest.raises(PermissionDenied):
+        _enviar(usuario, base, dados=HTML, nome='pagina.pdf')
     assert arm.chamadas['enviar'] == 0
 
 
@@ -227,17 +234,26 @@ def test_quem_nao_define_validade_recebe_a_usual_imposta_pelo_servidor(base, arm
     assert documento.validade_em == AGORA.date() + timedelta(days=30)
 
 
-def test_categoria_sem_validade_usual_fica_sem_validade_nula_nao_zero(base, arm, admin):
+def test_sem_definir_validade_e_sem_validade_usual_ignora_a_data_enviada(base, arm, conceder_direto):
+    """Cargo sem `definir_validade_documento`, categoria sem validade usual e data explícita no envio: o servidor impõe
+    nulo ("não informado"), nunca zero, e ignora a data mandada (R10/A14)."""
+    from permissao.models import Cargo, CargoPermissao, Permissao
+
     base['categoria'].validade_usual_dias = None
     base['categoria'].save()
-    documento = _enviar(admin, base)  # admin define validade: nula é "sem validade", não zero (A14)
+    cargo = Cargo.objects.create(empresa=base['cenario'].x, nome='Sem validade nula', base='curador', de_base=False)
+    codigos = Permissao.objects.filter(codigo__in=['ver', 'baixar_documento', 'subir_documento']).values_list('codigo', flat=True)
+    CargoPermissao.objects.bulk_create(CargoPermissao(cargo=cargo, permissao_id=codigo) for codigo in codigos)
+    pessoa = _pessoa(base, 'Sem validade e sem usual', cargo, base['cenario'].x, conceder_direto)
+    documento = _enviar(pessoa, base, validade_em=datetime(2030, 1, 1).date())
     assert documento.validade_em is None
 
 
 def test_alterar_validade_exige_definir_validade_e_nega_a_outra_pessoa(base, arm, admin, usuario):
     documento = _enviar(admin, base)
+    nova_validade = datetime(2031, 1, 1).date()
     with pytest.raises(PermissionDenied):
-        documentos.alterar_validade(usuario, documento, datetime(2031, 1, 1).date())
+        documentos.alterar_validade(usuario, documento, nova_validade)
     alterado = documentos.alterar_validade(admin, documento, datetime(2031, 1, 1).date())
     assert alterado.validade_em == datetime(2031, 1, 1).date()
     assert len(_eventos('documento_validade_alterada')) == 1
@@ -247,6 +263,25 @@ def test_validade_invalida_e_recusada(base, arm, admin):
     documento = _enviar(admin, base)
     with pytest.raises(DocumentoRecusado, match='Validade inválida'):
         documentos.alterar_validade(admin, documento, 'amanhã')
+
+
+def test_alterar_validade_de_revisao_em_analise_exige_ver_revisao_em_analise(base, arm, admin, conceder_direto):
+    """016 R8: escrita em revisão em análise exige a visibilidade dela, como em `arquivar_documento`, mesmo com
+    `definir_validade_documento` no alvo."""
+    from permissao.models import Cargo, CargoPermissao, Permissao
+
+    from catalogo.testes.suporte_area import revisao
+
+    revisao_em_analise = revisao(base['estudo'], admin, estado='em_analise')
+    documento = _enviar(admin, base, revisao=revisao_em_analise)
+    cargo = Cargo.objects.create(empresa=base['cenario'].x, nome='Validade sem análise', base='curador', de_base=False)
+    codigos = Permissao.objects.filter(
+        codigo__in=['ver', 'baixar_documento', 'definir_validade_documento']).values_list('codigo', flat=True)
+    CargoPermissao.objects.bulk_create(CargoPermissao(cargo=cargo, permissao_id=codigo) for codigo in codigos)
+    pessoa = _pessoa(base, 'Define validade sem ver análise', cargo, base['cenario'].f1, conceder_direto)
+    nova_validade = datetime(2031, 1, 1).date()
+    with pytest.raises(PermissionDenied):
+        documentos.alterar_validade(pessoa, documento, nova_validade)
 
 
 # --- Download (R9) -------------------------------------------------------------------------------------------------------
@@ -287,6 +322,19 @@ def test_baixar_com_armazenamento_desligado_responde_503_sem_link(base, arm, adm
     monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
     with pytest.raises(AnexosDesligados):
         documentos.baixar_documento(admin, documento.publico_id)
+    assert _eventos('documento_baixado') == []  # URL antes da auditoria: desligado não deixa evento (R9)
+
+
+def test_baixar_documento_eliminado_negado_sem_link_nem_evento(base, arm, admin):
+    """A linha-sombra mantém o mesmo `publico_id`, mas `eliminado` responde como não encontrado (016 R23)."""
+    documento = _enviar(admin, base)
+    publico = documento.publico_id
+    documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    urls_antes = arm.chamadas['url_de_download']
+    with pytest.raises(PermissionDenied):
+        documentos.baixar_documento(admin, publico)
+    assert arm.chamadas['url_de_download'] == urls_antes
+    assert _eventos('documento_baixado') == []
 
 
 def test_arquivado_baixa_e_sai_da_lista_ativa(base, arm, admin, tecnico):
@@ -349,14 +397,38 @@ def test_arquivar_so_documento_ativo(base, arm, admin):
 def test_eliminar_pelo_administrador_apaga_no_provedor_e_deixa_sombra(base, arm, admin):
     documento = _enviar(admin, base)
     chave = (documento.cloud_public_id, 'image')
-    documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    sombra = documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    assert sombra.estado == 'eliminado'  # devolve o registro recarregado, já sombra
+    assert sombra.cloud_public_id is None
+    assert sombra.nome_exibicao is None
     documento.refresh_from_db()
     assert documento.estado == 'eliminado'
-    assert documento.cloud_public_id is None and documento.nome_exibicao is None
-    assert documento.tamanho_bytes == 0 and documento.justificativa_eliminacao == 'Pedido do titular'
+    assert documento.tamanho_bytes == 0
+    assert documento.justificativa_eliminacao == 'Pedido do titular'
     assert chave not in arm.objetos
     (evento,) = _eventos('documento_eliminado')
     assert evento.detalhes == {'documento_id': documento.pk, 'justificativa': 'Pedido do titular'}
+
+
+def test_eliminar_administrador_so_de_fazenda_negado_antes_do_provedor(base, arm, admin, conceder_direto):
+    """A função de banco exige empresa/plataforma: negar antes de chamar o provedor, senão o asset sai e a linha fica."""
+    documento = _enviar(admin, base)
+    so_fazenda = _pessoa(base, 'Admin só da F1', base['cenario'].cargos_x['administrador'], base['cenario'].f1, conceder_direto)
+    with pytest.raises(PermissionDenied):
+        documentos.eliminar_documento(so_fazenda, documento, 'Motivo')
+    assert arm.chamadas['apagar'] == 0
+    assert Documento.objects.get(pk=documento.pk).estado == 'ativo'
+
+
+def test_eliminar_com_armazenamento_desligado_interrompe_antes_de_zerar(base, arm, admin, monkeypatch):
+    """`ArmazenamentoDesligado.apagar` é no-op: sem o provedor, não zerar a linha nem perder o public_id (016 R23)."""
+    documento = _enviar(admin, base)
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    with pytest.raises(AnexosDesligados):
+        documentos.eliminar_documento(admin, documento, 'Motivo')
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo'
+    assert documento.cloud_public_id is not None
 
 
 @pytest.mark.parametrize('justificativa', ['', '   ', None])
@@ -461,6 +533,14 @@ def test_uso_exatamente_no_limite_passa_e_um_byte_acima_recusa_sem_linha_nem_pro
     assert arm.chamadas['enviar'] == chamadas_antes
 
 
+def test_cota_menor_que_o_arquivo_em_fazenda_vazia_recusa_sem_linha_nem_provedor(base, arm, admin):
+    documentos.ajustar_cota(admin, base['cenario'].f1, len(PDF) - 1)
+    with pytest.raises(CotaExcedida):
+        _enviar(admin, base)
+    assert Documento.objects.count() == 0
+    assert arm.chamadas['enviar'] == 0
+
+
 def test_eliminar_libera_a_cota(base, arm, admin):
     documentos.ajustar_cota(admin, base['cenario'].f1, len(PDF))
     primeiro = _enviar(admin, base)
@@ -532,7 +612,8 @@ def test_resumo_da_plataforma_soma_uso_por_empresa_sem_somar_cota_como_zero(base
     assert por_empresa['Empresa X']['uso_bytes'] == len(PDF)
     assert por_empresa['Empresa Y']['uso_bytes'] == 0
     assert por_empresa['Empresa Y']['fazendas_sem_limite'] == 1  # FY existe e não tem cota: conta como sem limite, não como zero
-    assert por_empresa['Empresa X']['fazendas_com_cota'] == 0 and por_empresa['Empresa X']['soma_cotas_bytes'] == 0
+    assert por_empresa['Empresa X']['fazendas_com_cota'] == 0
+    assert por_empresa['Empresa X']['soma_cotas_bytes'] == 0
     assert resumo['uso_total_bytes'] == len(PDF)
 
 
@@ -553,7 +634,8 @@ def test_resumo_da_plataforma_conta_cotas_definidas_e_isola_empresas(base, arm, 
     assert por_empresa['Empresa X']['soma_cotas_bytes'] == 500  # a cota de X não aparece em Y
     assert por_empresa['Empresa Y']['soma_cotas_bytes'] == 0
     assert resumo['uso_total_bytes'] == len(PDF) + len(PDF_NOVO)
-    assert por_empresa['Empresa X']['fazendas_com_cota'] == 1 and por_empresa['Empresa X']['fazendas_sem_limite'] == 1
+    assert por_empresa['Empresa X']['fazendas_com_cota'] == 1
+    assert por_empresa['Empresa X']['fazendas_sem_limite'] == 1
 
 
 def test_resumo_da_plataforma_nao_soma_falhou_nem_eliminado(base, arm, admin, plataforma):
@@ -605,9 +687,11 @@ def test_categoria_com_fazenda_arquivada_nao_e_gerenciada_pelo_curador_da_fazend
 
 def test_publico_id_e_uuid_valido_e_o_link_respeita_o_relogio_congelado(base, arm, admin):
     documento = _enviar(admin, base)
-    assert str(uuid.UUID(str(documento.publico_id))) == str(documento.publico_id)
-    assert re.fullmatch(r'anexos/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', documento.cloud_public_id)
-    assert str(base['cenario'].f1.pk) not in documento.cloud_public_id  # sem id de fazenda nem nome (A5)
+    publico = uuid.UUID(str(documento.publico_id))
+    assert str(publico) == str(documento.publico_id)
+    # `public_id` é `anexos/<uuid>` exato: sem id de fazenda nem nome (A5). Comparar com o UUID evita falso positivo
+    # de `f1.pk` aparecer por acaso dentro dos dígitos do UUID.
+    assert documento.cloud_public_id == f'anexos/{publico}'
 
 
 def test_cada_clique_gera_link_com_expires_diferente_e_nada_fica_guardado(base, arm, admin):
@@ -668,6 +752,21 @@ def test_falha_ao_apagar_na_compensacao_deixa_falhou_e_o_asset_para_a_limpeza(ba
     (documento,) = Documento.objects.all()
     assert documento.estado == 'falhou'
     assert len(arm.objetos) == 1  # ficou para a limpeza pelo public_id
+
+
+def test_falha_na_auditoria_desfaz_o_ativo_e_marca_falhou_em_transacao_nova(base, arm, admin, monkeypatch):
+    """Falha de ativação/auditoria: a transação desfaz o `ativo`; a compensação, em transação nova, marca `falhou`
+    sem sobrescrever estado já confirmado, mantém o `public_id` e apaga o asset (R11)."""
+    def auditar_com_falha(*argumentos, **campos):
+        raise FalhaDeArmazenamento('auditoria fora do ar')
+
+    monkeypatch.setattr(documentos, 'auditar', auditar_com_falha)
+    with pytest.raises(FalhaDeArmazenamento):
+        _enviar(admin, base)
+    (gravado,) = Documento.objects.all()
+    assert gravado.estado == 'falhou'
+    assert gravado.cloud_public_id is not None  # mantido para a limpeza
+    assert arm.objetos == {}  # o asset do upload foi apagado
 
 
 def test_url_assinada_e_segredo_nao_vao_para_o_log(base, arm, admin, monkeypatch, caplog):

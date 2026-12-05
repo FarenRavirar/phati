@@ -63,13 +63,16 @@ def _rodar(base, *extra):
 
 
 def test_operador_sem_permissao_de_plataforma_e_recusado(base, arm):
+    operador = str(base['admin'].pk)
+    saida = io.StringIO()
     with pytest.raises(CommandError, match='sem permissão de plataforma'):
-        call_command('limpar_anexos_orfaos', '--operador', str(base['admin'].pk), stdout=io.StringIO())
+        call_command('limpar_anexos_orfaos', '--operador', operador, stdout=saida)
 
 
 def test_operador_inexistente_e_recusado(base, arm):
+    saida = io.StringIO()
     with pytest.raises(CommandError, match='operador não encontrado'):
-        call_command('limpar_anexos_orfaos', '--operador', '999999', stdout=io.StringIO())
+        call_command('limpar_anexos_orfaos', '--operador', '999999', stdout=saida)
 
 
 @pytest.mark.parametrize('idade', ['0', '-5'])
@@ -149,6 +152,38 @@ def test_corrida_com_pendente_o_envio_que_perde_nao_ativa_e_apaga_o_asset(base, 
     assert arm.objetos == {}  # o asset que o envio subiu foi apagado pela compensação
 
 
+def test_corrida_em_que_o_envio_vence_preserva_o_ativo(base, arm, monkeypatch):
+    """A limpeza selecionou a linha, mas o upload já a tornou `ativo`: a transição CAS não afeta a linha e o asset fica.
+    O `pendente` que vence a corrida não pode ser apagado por engano (#5)."""
+    documento = _enviar(base)
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo'
+    # injeta a linha, já ativa, como se tivesse sido selecionada antes de o upload terminar
+    monkeypatch.setattr(documentos, '_linhas_interrompidas',
+                        lambda limite: [(documento.pk, documento.cloud_public_id, 'image')])
+    _rodar(base)
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo'
+    assert (documento.cloud_public_id, 'image') in arm.objetos
+
+
+def test_apagar_ok_e_listar_falhar_nao_reverte_o_falhou(base, arm, monkeypatch):
+    """A transição para `falhou` commita antes do `apagar`; falha posterior da listagem não a desfaz (#5)."""
+    documento = _enviar(base)
+    Documento.objects.filter(pk=documento.pk).update(estado='pendente')
+    _envelhecer_linha(documento)
+
+    def listar_com_falha(prefixo):
+        raise FalhaDeArmazenamento('Armazenamento indisponível: rede ou prazo estourado.')
+
+    monkeypatch.setattr(arm, 'listar', listar_com_falha)
+    with pytest.raises(CommandError, match='armazenamento indisponível'):
+        _rodar(base)
+    documento.refresh_from_db()
+    assert documento.estado == 'falhou'  # já commitado, apesar da falha da listagem
+    assert (documento.cloud_public_id, 'image') not in arm.objetos
+
+
 # --- Asset sem linha ------------------------------------------------------------------------------------------------------
 
 
@@ -188,6 +223,14 @@ def test_asset_com_linha_ativa_nunca_e_apagado_mesmo_antigo(base, arm):
     assert (documento.cloud_public_id, 'image') in arm.objetos
 
 
+def test_asset_com_linha_ativa_recente_nao_conta_como_ignorado(base, arm):
+    """A existência da linha é conferida antes da idade: documento ativo recente não entra em `ignorados` (achado B)."""
+    documento = _enviar(base)  # ativo, criado agora, sem envelhecer
+    saida = _rodar(base)
+    assert (documento.cloud_public_id, 'image') in arm.objetos
+    assert '0 ignorado(s)' in saida
+
+
 def test_falha_ao_apagar_um_asset_conta_como_ignorado_e_nao_para_a_limpeza(base, arm, monkeypatch):
     arm.enviar(PDF, public_id='anexos/1/a', resource_type='image', tags=(TAG_ANEXO,))
     arm.enviar(PDF, public_id='anexos/1/b', resource_type='image', tags=(TAG_ANEXO,))
@@ -215,6 +258,14 @@ def test_idade_minima_configuravel_pelo_operador(base, arm):
     assert IDADE_MINIMA_ORFAO_SEGUNDOS == 3600  # e o padrão técnico continua 1 h
 
 
+def test_idade_minima_nunca_e_menor_que_o_prazo_do_upload(base, arm):
+    """`--idade-minima-segundos 1` não pode cancelar um envio em curso: o piso é `ANEXO_PRAZO_SEGUNDOS` (#5)."""
+    arm.enviar(PDF, public_id='anexos/1/emcurso', resource_type='image', tags=(TAG_ANEXO,))
+    arm.objetos[('anexos/1/emcurso', 'image')]['criado_em'] = timezone.now() - timedelta(seconds=5)
+    _rodar(base, '--idade-minima-segundos', '1')
+    assert ('anexos/1/emcurso', 'image') in arm.objetos  # 5 s < prazo do upload: ainda pode estar subindo
+
+
 # --- Idempotência ---------------------------------------------------------------------------------------------------------
 
 
@@ -224,7 +275,8 @@ def test_rodar_duas_vezes_nao_duplica_nem_falha(base, arm):
     _envelhecer_linha(documento)
     arm.enviar(PDF, public_id='anexos/1/orfao', resource_type='image', tags=(TAG_ANEXO,))
     _envelhecer_asset(arm, 'anexos/1/orfao')
-    _rodar(base)
+    primeira = _rodar(base)
     segunda = _rodar(base)
-    assert '0 asset(s) sem linha apagado(s)' in segunda
+    assert '1 asset(s) sem linha apagado(s)' in primeira  # a primeira rodada acha e apaga o órfão
+    assert '0 asset(s) sem linha apagado(s)' in segunda  # a segunda não acha mais nada
     assert arm.objetos.get((documento.cloud_public_id, 'image')) is None

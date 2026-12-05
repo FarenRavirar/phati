@@ -273,4 +273,4 @@ if (require.main === module) {
 }
 
 // Exportado para o regra-negada-explicada reusar a resolução de alvo (phati-specs x phati-dev).
-module.exports = { coletar, alvoDoCommit, infoSpecs, raizDoAlvo, shq };
+module.exports = { coletar, alvoDoCommit, infoSpecs, raizDoAlvo, shq, git };

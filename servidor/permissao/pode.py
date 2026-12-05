@@ -386,15 +386,18 @@ def pode_gerenciar_categoria(pessoa, empresa_id):
 
 @contextmanager
 def com_permissao_categoria(pessoa, empresa_id, *, usando=DEFAULT_DB_ALIAS):
-    """Abre a transação com `app.empresas_categoria` assinado para a escrita de categoria da `empresa_id`. Sem
-    `pode_gerenciar_categoria` levanta `PermissionDenied` antes de qualquer SQL: a variável só existe depois da checagem."""
-    if not pode_gerenciar_categoria(pessoa, empresa_id):
-        raise PermissionDenied
-    with transaction.atomic(using=usando), connections[usando].cursor() as consulta:
-        anteriores = ler_categoria(consulta)
-        fixar_categoria(consulta, str(empresa_id))
-        yield
-        restaurar_categoria(consulta, anteriores)
+    """Abre a transação com `app.empresas_categoria` assinado para a escrita de categoria da `empresa_id`, e com o
+    contexto comum da pessoa (`com_permissao`) para ler a empresa e devolver a linha no INSERT/UPDATE (RETURNING usa a
+    política de SELECT). Sem `pode_gerenciar_categoria` levanta `PermissionDenied` antes de qualquer SQL de escrita: a
+    variável só existe depois da checagem."""
+    with com_permissao(pessoa, usando=usando):  # sem a RLS da pessoa, o papel `app` não lê a empresa da checagem
+        if not pode_gerenciar_categoria(pessoa, empresa_id):
+            raise PermissionDenied
+        with transaction.atomic(using=usando), connections[usando].cursor() as consulta:
+            anteriores = ler_categoria(consulta)
+            fixar_categoria(consulta, str(empresa_id))
+            yield
+            restaurar_categoria(consulta, anteriores)
 
 
 def exige_permissao(acao, obter_alvo=None, obter_categoria=None, listagem=False):

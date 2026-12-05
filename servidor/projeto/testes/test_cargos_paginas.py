@@ -441,7 +441,11 @@ def test_permissao_com_funcao_nao_tem_aviso_e_segue_como_era(cliente_logado, adm
 
 def test_so_as_reservadas_do_catalogo_levam_aviso_e_a_fonte_e_o_json():
     em_breve = _acoes_em_breve()
-    assert {'validar_registro', 'baixar_documento'} <= em_breve
+    assert 'validar_registro' in em_breve
+    # 016 Fase 3: o serviço catalogo/documentos.py usa estas três; a matriz não as chama mais de reservadas (o detector
+    # de `test_cobertura_interface` exige). O aviso "em breve" no formulário de cargo deixa de existir para elas:
+    # pendência de produto, a decidir pelo mantenedor (ver relatório da Fase 3).
+    assert not {'baixar_documento', 'subir_documento', 'definir_validade_documento'} & em_breve
     assert not {'ver', 'publicar_camada', 'gerenciar_cargo', 'ver_auditoria'} & em_breve
     # T5.4: as ações de revisão e a de exportação têm tela/rota; não são mais "Reservada".
     assert not {'conferir_revisao_enviada', 'tornar_revisao_vigente', 'ver_revisao_em_analise', 'exportar_dados'} & em_breve

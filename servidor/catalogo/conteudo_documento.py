@@ -8,6 +8,7 @@ sem extrair nada para o disco. Recusa ZIP comum, HTML, SVG, `.docm`/`.xlsm`, mac
 import hashlib
 import io
 import re
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from dataclasses import dataclass
@@ -37,9 +38,12 @@ _ASSINATURAS = (
 _PREFIXO_ZIP = b'PK\x03\x04'
 _ENTRADA_DOCX = 'word/document.xml'
 _ENTRADA_XLSX = 'xl/workbook.xml'
-_RELS_EXTERNA = re.compile(rb'TargetMode\s*=\s*"External"', re.IGNORECASE)
+_CONTENT_TYPES = '[Content_Types].xml'
 _MACRO = re.compile(rb'macroEnabled', re.IGNORECASE)
-_CONSTRUCAO_PERIGOSA = (b'altChunk', b'attachedTemplate')
+# Construções perigosas por nome qualificado de elemento (não substring): palavra só no texto é aceita (016 R4).
+_CONSTRUCOES_PERIGOSAS = frozenset({'altChunk', 'attachedTemplate'})
+# Só métodos de compressão sem código nativo/incomum: stored (0) e deflated (8). BZIP2/LZMA são recusados.
+_METODOS_DE_COMPRESSAO = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 _NOME_PERIGOSO = re.compile(r'(?i)(vbaproject\.bin$|/embeddings/|^embeddings/|oleobject|activex)')
 _MARCADORES_DE_HTML_OU_SVG = re.compile(rb'^\s*(<!doctype|<\?xml|<html|<svg|<script)', re.IGNORECASE)
 MENSAGEM_NAO_ACEITO = 'Formato de arquivo não aceito.'
@@ -88,33 +92,95 @@ def _zip_aberto(dados):
 
 
 def _inspecionar_ooxml(zf):
-    """DOCX ou XLSX pela lista de entradas e pelo conteúdo dos poucos XML de controle, sem extrair (R4)."""
+    """DOCX ou XLSX pela lista de entradas e pelo conteúdo dos XML de controle, sem extrair (R4)."""
     infos = zf.infolist()
     if len(infos) > LIMITE_DE_ENTRADAS:
         raise ConteudoRecusado('Arquivo com entradas demais.')
-    if sum(info.file_size for info in infos) > TAMANHO_DESCOMPACTADO_MAXIMO:
-        raise ConteudoRecusado('Arquivo descompactado grande demais.')
     nomes = {info.filename for info in infos}
     if any(_NOME_PERIGOSO.search(nome) for nome in nomes):
         raise ConteudoRecusado('Arquivo com macro, objeto incorporado ou embeddings.')
     if _ENTRADA_DOCX in nomes:
-        tipo, principal = 'docx', _ENTRADA_DOCX
+        tipo = 'docx'
     elif _ENTRADA_XLSX in nomes:
-        tipo, principal = 'xlsx', _ENTRADA_XLSX
+        tipo = 'xlsx'
     else:
         raise ConteudoRecusado(MENSAGEM_NAO_ACEITO)
-    try:
-        for nome in nomes:
-            if nome.endswith('.rels') and _RELS_EXTERNA.search(zf.read(nome)):
-                raise ConteudoRecusado('Arquivo com relação externa.')
-        if _MACRO.search(zf.read('[Content_Types].xml')):
-            raise ConteudoRecusado('Arquivo com macro habilitada.')
-        xml_principal = zf.read(principal)
-        if any(marca in xml_principal for marca in _CONSTRUCAO_PERIGOSA):
+    if _CONTENT_TYPES not in nomes:
+        raise ConteudoRecusado(MENSAGEM_NAO_ACEITO)  # OOXML válido traz os tipos de conteúdo (R4)
+    partes = _ler_partes(zf)
+    if _MACRO.search(partes.get(_CONTENT_TYPES, b'')):
+        raise ConteudoRecusado('Arquivo com macro habilitada.')
+    _conferir_relacoes(partes)
+    for nome, dados in partes.items():
+        if nome.endswith('.xml') and _tem_construcao_perigosa(_xml_seguro(dados)):
             raise ConteudoRecusado('Arquivo com construção perigosa.')
-    except (zipfile.BadZipFile, zlib.error, KeyError, RuntimeError, NotImplementedError):
-        raise ConteudoRecusado(MENSAGEM_NAO_ACEITO) from None
     return tipo
+
+
+def _texto_para_checagem(dados):
+    """Texto para achar DTD/entidade no XML, tolerando UTF-16 com BOM ou sem BOM (NUL nos bytes ASCII). O parse em si
+    fica no ElementTree (bytes)."""
+    if dados[:2] in (b'\xff\xfe', b'\xfe\xff') or dados[:1] == b'\x00' or dados[1:2] == b'\x00':
+        return dados.decode('utf-16', errors='replace')
+    return dados.decode('utf-8', errors='replace')
+
+
+def _xml_seguro(dados):
+    """Analisa XML recusando DTD e entidade antes de o parser expandir qualquer coisa (sem dependência nova)."""
+    texto = _texto_para_checagem(dados).upper()
+    if '<!DOCTYPE' in texto or '<!ENTITY' in texto:
+        raise ConteudoRecusado('Arquivo com DTD ou entidade não aceito.')
+    try:
+        return ET.fromstring(dados)
+    except ET.ParseError:
+        raise ConteudoRecusado(MENSAGEM_NAO_ACEITO) from None
+
+
+def _nome_local(tag):
+    return tag.rsplit('}', 1)[-1] if isinstance(tag, str) else ''
+
+
+def _tem_construcao_perigosa(raiz):
+    """`altChunk`/`attachedTemplate` pelo nome do elemento, em qualquer parte XML (document, settings, footnotes...)."""
+    return any(_nome_local(elemento.tag) in _CONSTRUCOES_PERIGOSAS for elemento in raiz.iter())
+
+
+def _conferir_relacoes(partes):
+    """Relação externa (`.rels`) por análise XML de `Relationship/@TargetMode`, não por regex: aspas simples,
+    referências de caractere e UTF-16 valem; relação interna é aceita."""
+    for nome, dados in partes.items():
+        if not nome.endswith('.rels'):
+            continue
+        for elemento in _xml_seguro(dados).iter():
+            if _nome_local(elemento.tag) == 'Relationship' and elemento.get('TargetMode') == 'External':
+                raise ConteudoRecusado('Arquivo com relação externa.')
+
+
+def _ler_partes(zf):
+    """Lê cada entrada conferindo os bytes REALMENTE descompactados (não `file_size`) e só métodos stored/deflated.
+    Devolve o conteúdo de `.xml`/`.rels` para a inspeção; o resto é só contabilizado (zip-bomb)."""
+    partes = {}
+    total = 0
+    vistos = set()
+    for info in zf.infolist():
+        if info.filename in vistos:  # nome repetido: uma cópia ficaria fora da inspeção (o dict guarda por nome)
+            raise ConteudoRecusado('Arquivo com nome de entrada duplicado.')
+        vistos.add(info.filename)
+        if info.compress_type not in _METODOS_DE_COMPRESSAO:
+            raise ConteudoRecusado('Método de compressão não aceito.')
+        try:
+            with zf.open(info) as arquivo:
+                conteudo = bytearray()
+                while bloco := arquivo.read(65536):
+                    total += len(bloco)
+                    if total > TAMANHO_DESCOMPACTADO_MAXIMO:
+                        raise ConteudoRecusado('Arquivo descompactado grande demais.')
+                    conteudo += bloco
+        except (zipfile.BadZipFile, zlib.error, RuntimeError, EOFError):
+            raise ConteudoRecusado(MENSAGEM_NAO_ACEITO) from None
+        if info.filename.endswith('.xml') or info.filename.endswith('.rels'):
+            partes[info.filename] = bytes(conteudo)
+    return partes
 
 
 def validar(dados, nome=None):

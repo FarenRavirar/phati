@@ -14,7 +14,7 @@ from django.db.models import Q
 from catalogo.models import (ESTADO_ARQUIVADA, ESTADO_EM_ANALISE, ESTADO_SUBSTITUIDA, ESTADO_VIGENTE, Camada, ItemRevisao,
                              RevisaoEstudo, VersaoCamada)
 from permissao.pode import escopos_da_acao, memo_da_requisicao, pode
-from territorio.models import SubArea
+from territorio.models import Fazenda, SubArea
 
 ACAO_REVISAO_EM_ANALISE = 'ver_revisao_em_analise'
 
@@ -120,6 +120,22 @@ def versoes_aprovadas(versao_ids):
 def estados_de_revisoes(revisao_ids):
     """{id da revisão: estado} em uma consulta, para a atividade recente."""
     return dict(RevisaoEstudo.objects.filter(pk__in=revisao_ids).values_list('pk', 'estado'))
+
+
+def documentos_com_revisao_visivel(pessoa, documentos):
+    """Pks dos documentos cuja revisão é consultável pela pessoa (016 R8/R16); documento sem revisão entra.
+    `documentos` é um iterável de `(pk, revisao_id, fazenda_id)`. Usa a mesma regra de leitura do serviço
+    (`revisoes_consultaveis`), em lote por fazenda: a atividade recente não abre caminho paralelo de visibilidade."""
+    documentos = list(documentos)
+    por_fazenda = {}
+    for _pk, revisao_id, fazenda_id in documentos:
+        if revisao_id is not None:
+            por_fazenda.setdefault(fazenda_id, set()).add(revisao_id)
+    consultaveis = {}
+    for fazenda in Fazenda.objects.in_bulk(por_fazenda.keys()).values():
+        consultaveis[fazenda.pk] = set(revisoes_consultaveis(pessoa, fazenda).values_list('pk', flat=True))
+    return {pk for pk, revisao_id, fazenda_id in documentos
+            if revisao_id is None or revisao_id in consultaveis.get(fazenda_id, set())}
 
 
 def exige_ver_revisao_em_analise(alvo_tipo, alvo_id, versoes_aprovadas_, estados):

@@ -10,7 +10,11 @@ fora do escopo do leitor não aparece. Os nomes de pessoa só saem de eventos j�
 
 from dataclasses import dataclass
 
-from catalogo.alcance import ACAO_REVISAO_EM_ANALISE, estados_de_revisoes, exige_ver_revisao_em_analise, versoes_aprovadas
+from catalogo.alcance import (
+    ACAO_REVISAO_EM_ANALISE, documentos_com_revisao_visivel, estados_de_revisoes, exige_ver_revisao_em_analise,
+    versoes_aprovadas,
+)
+from catalogo.models import Documento
 from comum.auditoria_rotulos import rotulo_e_resumo
 from comum.models import EventoAuditoria
 from identidade.models import Pessoa
@@ -81,14 +85,14 @@ def _lugar(evento, caminhos):
     return Alvo(evento.empresa_id, evento.fazenda_id, evento.sub_area_id, caminho)
 
 
-def _acesso_ao_anexo(evento, leitor, lugar):
+def _acesso_ao_anexo(evento, leitor, lugar, documentos_visiveis):
     """Evento de anexo, categoria ou cota só existe para quem o acessa (016 R16, R24). Lado seguro: na dúvida, some.
 
     Documento: `baixar_documento` cobrindo o lugar, em cargo que não restringe por categoria (o evento não carrega a
-    categoria do dado, então o restrito fica de fora). Categoria: `gerenciar_categoria_documento` na empresa do evento.
-    Cota: só o Administrador da empresa inteira (`ajustar_cota_armazenamento` não é delegável)."""
+    categoria do dado, então o restrito fica de fora), e a revisão dele visível pela regra de leitura (`catalogo/alcance`).
+    Categoria: `gerenciar_categoria_documento` na empresa do evento. Cota: só o Administrador da empresa inteira."""
     if evento.acao in ACOES_DE_DOCUMENTO:
-        return any(
+        return evento.alvo_id in documentos_visiveis and any(
             vinculo.tem('baixar_documento') and vinculo.cobre(lugar) and vinculo.base not in BASES_COM_CATEGORIA
             for vinculo in leitor.concessoes
         )
@@ -101,11 +105,11 @@ def _acesso_ao_anexo(evento, leitor, lugar):
     return True
 
 
-def _pode_ver(evento, leitor, caminhos, autores, exige_analise=False):
+def _pode_ver(evento, leitor, caminhos, autores, documentos_visiveis, exige_analise=False):
     if leitor.plataforma:
         return True
     lugar = _lugar(evento, caminhos)
-    if not _acesso_ao_anexo(evento, leitor, lugar):
+    if not _acesso_ao_anexo(evento, leitor, lugar, documentos_visiveis):
         return False
     if exige_analise and not any(vinculo.cobre(lugar) for vinculo in leitor.analise):
         return False  # sem `ver_revisao_em_analise` no lugar do evento, o evento de revisão em análise não existe
@@ -137,7 +141,11 @@ def _visiveis(lote, leitor):
     # Duas consultas fixas por lote, independentes do número de eventos (spec 015, §"Atividade recente"), na regra de alcance.
     aprovadas = versoes_aprovadas({e.alvo_id for e in lote if e.alvo_tipo == 'VersaoCamada'})
     estados = estados_de_revisoes({e.alvo_id for e in lote if e.alvo_tipo == 'RevisaoEstudo'})
-    return [e for e in lote if _pode_ver(e, leitor, caminhos, autores, exige_ver_revisao_em_analise(e.alvo_tipo, e.alvo_id, aprovadas, estados))]
+    # Anexos: a visibilidade da revisão do documento segue a regra de leitura, em lote por fazenda (016 R8/R16).
+    documentos_visiveis = documentos_com_revisao_visivel(leitor.pessoa, Documento.objects.filter(
+        pk__in={e.alvo_id for e in lote if e.alvo_tipo == 'Documento'}).values_list('pk', 'revisao_id', 'fazenda_id'))
+    return [e for e in lote if _pode_ver(e, leitor, caminhos, autores, documentos_visiveis,
+                                         exige_ver_revisao_em_analise(e.alvo_tipo, e.alvo_id, aprovadas, estados))]
 
 
 def _alvo_texto(evento, nomes_do_alvo):

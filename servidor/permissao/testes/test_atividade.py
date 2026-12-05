@@ -255,7 +255,15 @@ def test_recusa_e_consulta_de_auditoria_nunca_aparecem(cenario, fabrica_pessoa, 
 
 def test_lista_fechada_deixa_de_fora_as_acoes_de_seguranca_e_as_exclusoes():
     assert ACOES_DA_ATIVIDADE <= ACOES
-    excluidas = {'convite_recusado', 'auditoria_consultada', 'redefinicao_pedida', 'redefinicao_confirmada', 'conta_bloqueada', 'acesso_reutilizado'}
+    # 016 R16/R24: eventos de anexo, categoria e cota entram na atividade, com visibilidade própria (`_acesso_ao_anexo`).
+    documentos = {
+        'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_validade_alterada',
+        'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
+        'documento_eliminado', 'cota_armazenamento_alterada',
+    }
+    assert documentos <= ACOES_DA_ATIVIDADE
+    excluidas = {'convite_recusado', 'auditoria_consultada', 'redefinicao_pedida', 'redefinicao_confirmada', 'conta_bloqueada',
+                 'acesso_reutilizado'}
     # 015 R17/T3.5: os eventos de revisão entram na atividade, com a visibilidade de R9 (`ver_revisao_em_analise`, `_exige_analise`).
     revisao = {
         'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado',
@@ -311,7 +319,8 @@ def test_lotes_pequenos_nao_perdem_nem_repetem_eventos(cenario, plataforma, even
     monkeypatch.setattr(atividade, 'TAMANHO_DO_LOTE', 2)  # força a leitura em vários lotes sobre os 5 de X
     ids = [linha['id'] for linha in _ler(plataforma, cenario.x, limite=50)]
     assert ids == sorted(ids, reverse=True)
-    assert len(ids) == len(set(ids)) == 5
+    assert len(ids) == 5
+    assert len(ids) == len(set(ids))
 
 
 def test_ver_atividade_vale_em_fazenda_arquivada(cenario, fabrica_pessoa, conceder_direto):
@@ -395,3 +404,135 @@ def test_evento_de_revisao_em_analise_so_para_quem_ve_a_analise(cenario, fabrica
     ids = _ids(sem_analise, cenario.x)
     assert evento_versao in ids  # a versão virou vigente: consultável por `ver`
     assert evento_revisao in ids  # a revisão virou vigente: o evento segue a regra de `ver`
+
+
+# --- Eventos de anexo, categoria e cota (016 R16, R24): visibilidade própria e sem nome/URL/hash --------------------------
+
+
+class _Falso:
+    """Objeto com `pk`/`fazenda_id` e o nome de classe que `auditar` e `_lugar_do_alvo` leem (`Documento`, `CotaArmazenamento`)."""
+
+    def __init__(self, pk, fazenda_id=None):
+        self.pk = pk
+        self.fazenda_id = fazenda_id
+
+
+def _falso(nome, pk, fazenda_id=None):
+    return type(nome, (_Falso,), {})(pk, fazenda_id)
+
+
+def _documento(cenario, autor, *, estudo=None, revisao=None):
+    """`Documento` real (a visibilidade do evento consulta a revisão do documento; alvo falso não teria linha)."""
+    from catalogo.models import CategoriaDocumento, Documento
+    from permissao.models import CategoriaDado
+
+    marca = uuid4()
+    categoria = CategoriaDocumento.objects.create(empresa=cenario.x, nome=f'Laudo {marca}', validade_usual_dias=None)
+    dado = CategoriaDado.objects.create(empresa=cenario.x, nome=f'Dado {marca}')
+    return Documento.objects.create(
+        empresa=cenario.x, fazenda=cenario.f1, estudo=estudo, revisao=revisao, categoria_documento=categoria,
+        categoria_dado=dado, estado='ativo', tamanho_bytes=60, nome_exibicao='Laudo', extensao='pdf',
+        mime='application/pdf', sha256='a' * 64, cloud_public_id=f'anexos/{marca}', cloud_resource_type='image',
+        cloud_type='authenticated', cloud_format='pdf', criado_por=autor,
+    )
+
+
+def test_baixa_de_documento_aparece_so_para_quem_le_a_fazenda_do_documento(cenario, fabrica_pessoa, conceder_direto):
+    from comum.auditoria import auditar
+
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.f1, 'Técnico F1')
+    documento = _documento(cenario, tecnico)
+    evento = auditar('documento_baixado', tecnico, documento, cenario.x.pk,
+                     {'documento_id': documento.pk, 'tamanho_bytes': 60}).pk
+    curador_f1 = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    curador_f2 = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f2, 'Curador F2')
+    usuario = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['usuario'], cenario.f1, 'Usuário F1')
+    assert evento in _ids(curador_f1, cenario.x)
+    assert evento not in _ids(curador_f2, cenario.x)  # fazenda irmã: sem leitura do documento, sem evento
+    assert evento not in _ids(usuario, cenario.x)  # sem `ver_atividade`: o painel nem lista
+
+
+def test_evento_de_cota_so_para_o_administrador_da_empresa_inteira(cenario, fabrica_pessoa, conceder_direto):
+    from comum.auditoria import auditar
+
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    evento = auditar('cota_armazenamento_alterada', admin, _falso('CotaArmazenamento', 9, cenario.f1.pk), cenario.x.pk,
+                     {'fazenda_id': cenario.f1.pk, 'cota_anterior_bytes': None, 'cota_nova_bytes': 500}).pk
+    admin_f1 = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.f1, 'Admin só F1')
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.x, 'Curador X')
+    assert evento in _ids(admin, cenario.x)
+    assert evento not in _ids(curador, cenario.x)  # cota não é do Curador (R24)
+    assert evento not in _ids(admin_f1, cenario.x)  # o Administrador só de fazenda não ajusta cota, nem a vê
+
+
+def test_evento_de_categoria_aparece_ao_administrador_e_nao_ao_tecnico(cenario, fabrica_pessoa, conceder_direto):
+    from comum.auditoria import auditar
+
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    evento = auditar('documento_categoria_criada', curador, _falso('CategoriaDocumento', 4), cenario.x.pk,
+                     {'categoria_documento_id': 4}).pk
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Técnico X')
+    assert evento in _ids(admin, cenario.x)
+    assert evento not in _ids(tecnico, cenario.x)
+
+
+def test_linha_da_atividade_nao_leva_nome_url_nem_hash(cenario, fabrica_pessoa, conceder_direto):
+    from comum.auditoria import auditar
+
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.f1, 'Técnico F1')
+    documento = _documento(cenario, tecnico)
+    auditar('documento_enviado', tecnico, documento, cenario.x.pk, {
+        'documento_id': documento.pk, 'tamanho_bytes': 60, 'nome_exibicao': 'laudo-sintetico.pdf',
+        'cloud_public_id': 'anexos/x', 'url': 'https://exemplo.invalido/assinada', 'sha256': 'a' * 64,
+    })
+    linhas = [linha for linha in _ler(curador, cenario.x) if linha['acao'] == 'documento_enviado']
+    assert len(linhas) == 1
+    texto = repr(linhas[0])
+    assert 'laudo-sintetico' not in texto
+    assert 'anexos/x' not in texto
+    assert 'exemplo.invalido' not in texto
+    assert 'a' * 64 not in texto
+    assert linhas[0]['alvo'] == 'Documento'  # sem nome de alvo: a classe não tem nome para mostrar
+
+
+def test_documento_de_revisao_em_analise_segue_a_visibilidade_da_revisao(cenario, fabrica_pessoa, conceder_direto):
+    """016 R8/R16: o evento de documento de revisão em análise some para quem não tem `ver_revisao_em_analise`,
+    pela mesma regra de leitura (`catalogo/alcance`), em lote."""
+    from catalogo.testes.suporte_area import revisao as criar_revisao
+    from comum.auditoria import auditar
+    from permissao.models import Cargo, CargoPermissao
+
+    autor = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Técnico autor')
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo sintético')
+    revisao_em_analise = criar_revisao(estudo, autor, estado='em_analise')
+    documento = _documento(cenario, autor, estudo=estudo, revisao=revisao_em_analise)
+    evento = auditar('documento_baixado', autor, documento, cenario.x.pk,
+                     {'documento_id': documento.pk, 'tamanho_bytes': 60}).pk
+    com_analise = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador com análise')
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Curador sem análise', base='curador', de_base=False)
+    CargoPermissao.objects.bulk_create(
+        CargoPermissao(cargo=cargo, permissao_id=c) for c in ('ver', 'baixar_documento', 'ver_atividade'))
+    sem_analise = _quem(fabrica_pessoa, conceder_direto, cargo, cenario.f1, 'Curador sem análise')
+    assert evento in _ids(com_analise, cenario.x)
+    assert evento not in _ids(sem_analise, cenario.x)  # sem `ver_revisao_em_analise`, a revisão em análise some
+
+
+def test_eventos_de_anexo_nao_vazam_para_leitor_de_outra_empresa(cenario, fabrica_pessoa, conceder_direto):
+    from comum.auditoria import auditar
+
+    autor = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador autor X')
+    documento = _documento(cenario, autor)
+    eventos = {
+        auditar('documento_baixado', autor, documento, cenario.x.pk,
+                {'documento_id': documento.pk, 'tamanho_bytes': 60}).pk,
+        auditar('documento_categoria_criada', autor, _falso('CategoriaDocumento', 2), cenario.x.pk,
+                {'categoria_documento_id': 2}).pk,
+        auditar('cota_armazenamento_alterada', autor, _falso('CotaArmazenamento', 3, cenario.f1.pk), cenario.x.pk,
+                {'fazenda_id': cenario.f1.pk, 'cota_anterior_bytes': None, 'cota_nova_bytes': 5}).pk,
+    }
+    admin_y = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_y['administrador'], cenario.y, 'Admin Y')
+    assert not (eventos & _ids(admin_y, cenario.y))  # lendo a própria empresa, nada da X
+    assert not (eventos & _ids(admin_y, cenario.x))  # nem pedindo a empresa X por parâmetro

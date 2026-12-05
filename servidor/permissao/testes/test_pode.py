@@ -470,12 +470,12 @@ def test_curador_de_uma_fazenda_gerencia_a_categoria_da_empresa(pessoa, cenario,
     assert pode_gerenciar_categoria(pessoa, cenario.x.pk) is True
 
 
-def test_curador_da_empresa_inteira_e_de_uma_sub_area_gerenciam_a_categoria(pessoa, cenario, conceder_direto):
-    conceder_direto(pessoa, cenario.cargos_x['curador'], cenario.x)
-    assert pode_gerenciar_categoria(pessoa, cenario.x.pk) is True
-    outra = conceder_direto(pessoa, cenario.cargos_x['curador'], cenario.g1)
+@pytest.mark.parametrize('escopo', ['empresa', 'sub_area'])
+def test_curador_de_uma_empresa_ou_sub_area_gerencia_a_categoria(pessoa, cenario, conceder_direto, escopo):
+    """Uma concessão por execução: empresa inteira e sub-área, cada uma sozinha, gerenciam a categoria da empresa."""
+    alvo = cenario.x if escopo == 'empresa' else cenario.g1
+    assert conceder_direto(pessoa, cenario.cargos_x['curador'], alvo).pk is not None
     assert pode_gerenciar_categoria(_recarregar(pessoa), cenario.x.pk) is True
-    assert outra.pk is not None
 
 
 def test_tecnico_e_usuario_sem_a_acao_nao_gerenciam_a_categoria(pessoa, cenario, conceder_direto, fabrica_pessoa):
