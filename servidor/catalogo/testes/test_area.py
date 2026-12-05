@@ -9,11 +9,14 @@ from datetime import date
 from uuid import uuid4
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from catalogo.area import area_da_fazenda, area_da_sub_area, areas_das_fazendas, cultura_da_sub_area
 from catalogo.models import Estudo
 from catalogo.testes.suporte_area import QUADRADO, atributo, feicao, item, nova_camada, revisao
+from territorio.models import Fazenda
 
 pytestmark = pytest.mark.django_db
 
@@ -174,3 +177,32 @@ def test_cultura_sem_nenhum_valor_e_sem_informacao(cenario, fabrica_pessoa, conc
     item(revisao_, camada, versao, coluna_no='NOME', coluna_cultura='CULTURA')
 
     assert cultura_da_sub_area(admin, cenario.t1) is None
+
+
+def test_consultas_da_area_nao_crescem_com_o_numero_de_fazendas(cenario, fabrica_pessoa, conceder_direto):
+    # A33: o lote de áreas faz o mesmo número de consultas com 1 ou 11 fazendas com limite vigente.
+    admin = _admin(cenario, fabrica_pessoa, conceder_direto)
+    _, _, versao, _ = _com_limite(cenario.f1, admin)
+    feicao(versao, geometria=QUADRADO)
+    areas_das_fazendas(admin, [cenario.f1])  # aquece a memória de permissão
+    with CaptureQueriesContext(connection) as pequena:
+        areas_das_fazendas(admin, [cenario.f1])
+    lote = [cenario.f1]
+    for numero in range(10):
+        fazenda = Fazenda.objects.create(empresa=cenario.x, nome=f'Area {numero:02d}')
+        _, _, versao, _ = _com_limite(fazenda, admin)
+        feicao(versao, geometria=QUADRADO)
+        lote.append(fazenda)
+    with CaptureQueriesContext(connection) as grande:
+        medidas = areas_das_fazendas(admin, lote)
+    assert len(medidas) == 11
+    assert len(grande.captured_queries) == len(pequena.captured_queries)
+
+
+def test_lote_sem_limite_em_algumas_fazendas_deixa_so_as_que_tem(cenario, fabrica_pessoa, conceder_direto):
+    # Infeliz: a fazenda sem limite vigente fica de fora do lote ("Sem dados"), sem zero no lugar.
+    admin = _admin(cenario, fabrica_pessoa, conceder_direto)
+    _, _, versao, _ = _com_limite(cenario.f1, admin)
+    feicao(versao, geometria=QUADRADO)
+    medidas = areas_das_fazendas(admin, [cenario.f1, cenario.f2])
+    assert set(medidas) == {cenario.f1.pk}

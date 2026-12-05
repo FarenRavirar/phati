@@ -78,6 +78,21 @@ def test_acao_de_revisao_inclui_ver_revisao_em_analise_no_cargo(cenario, fabrica
     assert _codigos(cargo) == {'ver', 'publicar_camada', 'ver_revisao_em_analise'}
 
 
+@pytest.mark.parametrize('acao', ['publicar_camada', 'conferir_revisao_enviada', 'tornar_revisao_vigente'])
+def test_cada_acao_de_revisao_do_cargo_traz_ver_revisao_em_analise(cenario, fabrica_pessoa, conceder_direto, acao):
+    # A37/R18 (E17): a lista CARGO_COM_REVISAO é o ponto único; cada uma das três ações dispara a inclusão.
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    cargo = gerenciar_cargo(admin, cenario.x, 'Revisa', ['ver', acao], base='tecnico')
+    assert 'ver_revisao_em_analise' in _codigos(cargo)
+
+
+def test_cargo_sem_acao_de_revisao_nao_ganha_ver_revisao_em_analise(cenario, fabrica_pessoa, conceder_direto):
+    # Negativo: a inclusão não é automática para qualquer cargo; só as ações de revisão a disparam.
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    cargo = gerenciar_cargo(admin, cenario.x, 'Campo', ['ver', 'baixar_documento'], base='tecnico')
+    assert _codigos(cargo) == {'ver', 'baixar_documento'}
+
+
 def test_gerenciador_sem_ver_revisao_nao_salva_cargo_com_acao_de_revisao(cenario, fabrica_pessoa, conceder_direto):
     # A37: a inclusão automática não pode virar escalada; quem salva precisa ter a ação nova.
     from permissao.models import CargoPermissao

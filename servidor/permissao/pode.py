@@ -7,7 +7,7 @@ comando) chama `esquecer()` depois de mudar concessões.
 """
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import wraps
 
 from django.core.exceptions import PermissionDenied
@@ -109,6 +109,7 @@ class Vinculo:
 class Memoria:
     catalogo: dict[str, bool]  # código da ação → delegável
     vinculos: tuple[Vinculo, ...]
+    memo: dict = field(default_factory=dict)  # resultados da requisição que dependem só das concessões (ver `memo_da_requisicao`)
 
 
 def memoria_de(pessoa):
@@ -142,6 +143,12 @@ def memoria_de(pessoa):
 def esquecer(pessoa):
     if hasattr(pessoa, _ATRIBUTO_MEMORIA):
         delattr(pessoa, _ATRIBUTO_MEMORIA)
+
+
+def memo_da_requisicao(pessoa):
+    """Dicionário de resultados que dependem só das concessões (alcance de nó, `catalogo/alcance.py`). Vive na memória
+    de `pode`: `esquecer` o descarta junto, então não há segunda invalidação. Exige pessoa identificada."""
+    return memoria_de(pessoa).memo
 
 
 def _identificada(pessoa):

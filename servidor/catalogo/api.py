@@ -50,13 +50,19 @@ def _recusado(erros):
     return Status(422, {'detalhe': 'recusado', 'erros': erros})
 
 
-def _fazenda_visivel(acao):
-    """Alvo da rota por fazenda. Sem `pode` ou inexistente: 404 igual (R11)."""
+def _fazenda_visivel(acao, pelo_alcance=False):
+    """Alvo da rota por fazenda. Sem `pode` ou inexistente: 404 igual (R11). `pelo_alcance`: a leitura também vale com
+    `ver` só num nó da fazenda (spec 015, R9/A31: a lista de camadas mostra as que o nó alcança)."""
     def obter(requisicao, fazenda_id, **_):
         fazenda = Fazenda.objects.filter(pk=fazenda_id).first()
-        if fazenda is None or not pode(requisicao.user, acao, fazenda):
+        if fazenda is None:
             raise Fazenda.DoesNotExist()
-        return fazenda
+        if pode(requisicao.user, acao, fazenda):
+            return fazenda
+        alcance = alcance_de_feicoes(requisicao.user, fazenda) if pelo_alcance else None
+        if not alcance:  # sem nó alcançado: 404 igual ao de inexistente (R11)
+            raise Fazenda.DoesNotExist()
+        return SubArea.objects.get(pk=alcance[0])  # o alvo é um nó que a pessoa lê (como em `_camada_visivel`)
     return obter
 
 
@@ -186,7 +192,7 @@ def publicar(request, envio_id: UUID, dados: EntradaPublicacao):
 
 
 @roteador.get('fazendas/{fazenda_id}/camadas', url_name='catalogo_camadas_listar', response={200: dict})
-@exige_permissao('ver', _fazenda_visivel('ver'))
+@exige_permissao('ver', _fazenda_visivel('ver', pelo_alcance=True))
 def camadas(request, fazenda_id: int, limite: Annotated[int, parametros.Query(ge=1, le=LIMITE_MAXIMO)] = LIMITE_PADRAO,
             deslocamento: Annotated[int, parametros.Query(ge=0)] = 0):
     fazenda = Fazenda.objects.get(pk=fazenda_id)

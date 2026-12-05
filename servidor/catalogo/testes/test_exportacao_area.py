@@ -109,12 +109,30 @@ def test_estudo_arquivado_depois_da_leitura_nao_exporta(cenario, fabrica_pessoa,
         exportar_area(admin, estudo, 'divisao')
 
 
+def test_exportacao_atendida_sem_feicoes_audita_quantidade_zero(cenario, fabrica_pessoa, conceder_direto):
+    """R16: exportação atendida com 0 feições ainda grava `dados_exportados` com `quantidade` 0."""
+    admin = _admin(cenario, fabrica_pessoa, conceder_direto)
+    estudo, _ = _divisao(cenario.f1, admin)
+
+    colecao = exportar_area(admin, estudo, 'divisao')
+
+    assert colecao == {'type': 'FeatureCollection', 'features': []}
+    evento = EventoAuditoria.objects.get(acao='dados_exportados')
+    assert evento.detalhes == {'quantidade': 0, 'formato': 'geojson', 'tipo': 'divisao'}
+
+
 def test_sem_item_vigente_devolve_colecao_vazia(cenario, fabrica_pessoa, conceder_direto):
+    """Sem divisão vigente a resposta é um arquivo vazio, e ele é exportação atendida: audita quantidade 0.
+
+    R16 vale para toda exportação atendida; o retorno antecipado sem item não pode pular a auditoria.
+    """
     admin = _admin(cenario, fabrica_pessoa, conceder_direto)
     estudo, _ = _divisao(cenario.f1, admin, tipo='limite')
 
     assert exportar_area(admin, estudo, 'divisao') == {'type': 'FeatureCollection', 'features': []}
-    assert not EventoAuditoria.objects.filter(acao='dados_exportados').exists()
+    evento = EventoAuditoria.objects.get(acao='dados_exportados')
+    assert evento.detalhes == {'quantidade': 0, 'formato': 'geojson', 'tipo': 'divisao'}
+    assert evento.alvo_id == estudo.pk
 
 
 def test_acima_do_teto_recusa_sem_exportar(cenario, fabrica_pessoa, conceder_direto):

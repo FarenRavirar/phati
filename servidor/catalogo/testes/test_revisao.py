@@ -20,7 +20,7 @@ from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, Estudo, Fei
                              VersaoCamada)
 from catalogo.revisao import RecusaRevisao
 from comum.models import EventoAuditoria
-from permissao.models import Cargo, CargoPermissao
+from permissao.models import Cargo, CargoPermissao, Concessao
 from territorio import cadastro
 
 # Transação real: `catalogo_da_corrida` e os testes de concorrência precisam de commit e flush entre testes.
@@ -430,7 +430,7 @@ def test_estudo_arquivado_com_divisao_nao_conflita_quando_outro_e_aprovado(mundo
     assert RevisaoEstudo.objects.get(pk=nova.pk).estado == 'vigente'
 
 
-# --- concorrência com transações reais (A4, A6 não, A21, A29, achado de revisão) --------------------------------------
+# --- concorrência com transações reais (A4, A21, A29 e o achado de inserção x promoção; o A6 é monkeypatch, em `test_falha_entre_as_marcas_desfaz_a_aprovacao`, fora desta seção) --------------------------------------
 
 ESPERA_DE_TRAVA = '10s'
 
@@ -620,3 +620,41 @@ def test_arquivar_fazenda_espera_a_trava_da_aprovacao(mundo, monkeypatch):
     assert ordem == ['liberacao', 'arquivamento']
     assert resultados and not isinstance(resultados[0], BaseException)
     assert RevisaoEstudo.objects.get(pk=nova.pk).estado == 'vigente'
+
+
+def test_transicao_trava_estudo_e_fazenda_e_so_depois_relê_a_permissao(mundo, monkeypatch):
+    # Ordem de `_transicao`: estudo, Fazenda (quando muda vigência), depois a permissão. Quem perde o acesso enquanto
+    # espera a trava não aprova: a permissão é relida depois da trava, não antes.
+    camada = _camada(mundo.estudo)
+    nova = _analise(mundo.estudo, mundo.admin, camada, _versao(camada, mundo.admin))
+    ordem = []
+    original_estudo, original_fazenda = revisao._travar_estudo, revisao._travar_fazenda
+    original_permissao = revisao._conferir_permissao
+
+    def registra_estudo(estudo):
+        ordem.append('estudo')
+        return original_estudo(estudo)
+
+    def registra_fazenda(estudo):
+        ordem.append('fazenda')
+        fazenda = original_fazenda(estudo)
+        # Revoga a concessão do administrador depois de ele travar a fazenda, na mesma transação.
+        for concessao in Concessao.objects.filter(pessoa=mundo.admin, empresa=mundo.x, revogada_em__isnull=True):
+            concessao.revogada_em, concessao.revogada_por = timezone.now(), mundo.admin
+            concessao.save(update_fields=['revogada_em', 'revogada_por'])
+        return fazenda
+
+    def registra_permissao(pessoa, acao, estudo):
+        ordem.append('permissao')
+        return original_permissao(pessoa, acao, estudo)
+
+    monkeypatch.setattr(revisao, '_travar_estudo', registra_estudo)
+    monkeypatch.setattr(revisao, '_travar_fazenda', registra_fazenda)
+    monkeypatch.setattr(revisao, '_conferir_permissao', registra_permissao)
+
+    edicao = _edicao(nova)  # lida antes do bloco: só a chamada de `tornar_vigente` pode lançar dentro do `raises` (PR #131, Sonar S5778)
+    with pytest.raises(PermissionDenied):
+        revisao.tornar_vigente(mundo.admin, nova, 'Aprovação', edicao)
+
+    assert ordem == ['estudo', 'fazenda', 'permissao']
+    assert RevisaoEstudo.objects.get(pk=nova.pk).estado == 'em_analise'
