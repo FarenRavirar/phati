@@ -78,18 +78,19 @@ def exportar_area(pessoa, estudo, tipo, limites=LIMITES_PADRAO):
         if tipo not in TIPOS:
             raise RecusaExportacao(['tipo de exportação desconhecido'], codigo='tipo')
         item = _item(estudo, tipo)
-        if item is None:
-            return {'type': 'FeatureCollection', 'features': []}
-        versao = item.versao
-        alcance = alcance_de_feicoes(pessoa, estudo.fazenda)
-        feicoes = Feicao.objects.filter(versao=versao).filter(filtro_de_alcance(alcance)).order_by('pk')
-        total = feicoes.count()
-        if total > limites.feicoes:
-            raise RecusaExportacao([f'exportação acima do limite de {limites.feicoes} feições'], codigo='teto')
-        visiveis = set(AtributoVersao.objects.filter(versao=versao, visivel=True).values_list('nome', flat=True))
-        data = versao.data_referencia.isoformat() if versao.data_referencia else None
-        features = [_feature(feicao, visiveis, versao.origem, data) for feicao in feicoes]
-        if features:
-            auditar('dados_exportados', pessoa, estudo, estudo.empresa_id,
-                    {'quantidade': len(features), 'formato': 'geojson', 'tipo': tipo})
+        features = []
+        # Sem item vigente o arquivo sai vazio, mas continua exportação atendida: o mesmo ponto de auditoria abaixo o registra (R16).
+        if item is not None:
+            versao = item.versao
+            alcance = alcance_de_feicoes(pessoa, estudo.fazenda)
+            feicoes = Feicao.objects.filter(versao=versao).filter(filtro_de_alcance(alcance)).order_by('pk')
+            total = feicoes.count()
+            if total > limites.feicoes:
+                raise RecusaExportacao([f'exportação acima do limite de {limites.feicoes} feições'], codigo='teto')
+            visiveis = set(AtributoVersao.objects.filter(versao=versao, visivel=True).values_list('nome', flat=True))
+            data = versao.data_referencia.isoformat() if versao.data_referencia else None
+            features = [_feature(feicao, visiveis, versao.origem, data) for feicao in feicoes]
+        # R16: exportação atendida audita sempre, inclusive com 0 feições.
+        auditar('dados_exportados', pessoa, estudo, estudo.empresa_id,
+                {'quantidade': len(features), 'formato': 'geojson', 'tipo': tipo})
         return {'type': 'FeatureCollection', 'features': features}

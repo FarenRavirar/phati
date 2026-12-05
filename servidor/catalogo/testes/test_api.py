@@ -688,6 +688,52 @@ def test_no_com_ver_le_so_as_feicoes_do_proprio_no(camadas, mundo, cenario, fabr
     assert 'G2' not in resposta.content.decode() and 'fazenda' not in resposta.content.decode()
 
 
+def _camada_por_no(mundo, cenario, nos, estado='vigente'):
+    # Camada com uma feição por nó de `nos`. `vigente`: item na revisão vigente; `em_analise`: item só na revisão em análise.
+    from django.contrib.gis.geos import GEOSGeometry  # noqa: PLC0415 (import local: só estes testes usam geometria)
+    camada = Camada.objects.create(estudo=mundo.estudo, empresa=cenario.x, fazenda=cenario.f1, nome=f'Camada {uuid4().hex[:8]}')
+    versao = VersaoCamada.objects.create(camada=camada, empresa=cenario.x, fazenda=cenario.f1, numero=1,
+                                         sistema_original='WGS 84', origem='Sintético', enviada_por=mundo.operador)
+    quadrado = 'POLYGON((-48.3 -10.7, -48.29 -10.7, -48.29 -10.69, -48.3 -10.69, -48.3 -10.7))'
+    AtributoVersao.objects.create(versao=versao, empresa=cenario.x, fazenda=cenario.f1, nome='no')
+    for no in nos:
+        Feicao.objects.create(versao=versao, empresa=cenario.x, fazenda=cenario.f1, sub_area=no,
+                              geometria=GEOSGeometry(quadrado, srid=4674), valores={'no': no.nome})
+    if estado == 'vigente':
+        na_revisao_vigente(camada, mundo.operador)
+    else:
+        revisao_analise = RevisaoEstudo.objects.create(
+            empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, estudo=mundo.estudo, numero=2, estado='em_analise',
+            criada_por=mundo.operador, resumo_mudanca='Resumo sintético')
+        ItemRevisao.objects.create(revisao=revisao_analise, camada=camada, versao=versao, estudo=mundo.estudo,
+                                   empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, coluna_no='')
+    return camada
+
+
+def test_lista_de_camadas_do_no_so_as_com_feicao_no_alcance(camadas, mundo, cenario, fabrica_pessoa, conceder_direto):
+    # A31 (R9, R10; URL direta): quem tem `ver` só no G1 lista a camada com feição no G1 e não a só da G2 nem a só em análise
+    # (sem `ver_revisao_em_analise`). Em feição, a camada com G1 e G2 devolve só a feição do G1.
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Ver no G1 (lista)', base='usuario')
+    CargoPermissao.objects.create(cargo=cargo, permissao_id='ver')
+    so_g1 = fabrica_pessoa('So G1 lista')
+    conceder_direto(so_g1, cargo, cenario.g1)
+    com_g1 = _camada_por_no(mundo, cenario, nos=(cenario.g1,))
+    com_g1_e_g2 = _camada_por_no(mundo, cenario, nos=(cenario.g1, cenario.g2))
+    so_g2 = _camada_por_no(mundo, cenario, nos=(cenario.g2,))
+    em_analise = _camada_por_no(mundo, cenario, nos=(cenario.g1,), estado='em_analise')
+    lista = {item['camada_id'] for item in _ler(so_g1, f'fazendas/{mundo.f1.pk}/camadas').json()['itens']}
+    assert {str(com_g1.publico_id), str(com_g1_e_g2.publico_id)} <= lista
+    sem_nada = fabrica_pessoa('Sem nada na fazenda')
+    assert _ler(sem_nada, f'fazendas/{mundo.f1.pk}/camadas').status_code == 404  # negativo: sem nó nem fazenda, 404 igual
+    assert str(so_g2.publico_id) not in lista  # negativo: a da G2 não existe para quem só vê o G1
+    assert str(em_analise.publico_id) not in lista  # negativo: a só em análise some sem `ver_revisao_em_analise`
+    assert _ler(so_g1, f'camadas/{so_g2.publico_id}/versoes/1/feicoes').status_code == 404
+    assert _ler(so_g1, f'camadas/{em_analise.publico_id}/versoes/1/feicoes').status_code == 404
+    feicoes = _ler(so_g1, f'camadas/{com_g1_e_g2.publico_id}/versoes/1/feicoes')
+    assert feicoes.status_code == 200
+    assert [i['valores']['no'] for i in feicoes.json()['itens']] == ['G1']  # o filtro de alcance tira a feição da G2
+
+
 def test_admin_da_fazenda_le_todas_as_feicoes_inclusive_da_fazenda(camadas, mundo, cenario):
     camada = _camada_com_feicoes_por_no(mundo, cenario)
     itens = _ler(mundo.operador, f'camadas/{camada.publico_id}/versoes/1/feicoes').json()['itens']
