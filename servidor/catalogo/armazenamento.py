@@ -7,6 +7,7 @@ Cloudinary: a URL do provedor, a assinatura e o HTTP. O adaptador S3 da 017 entr
 import abc
 import base64
 import hashlib
+import http.client
 import json
 import logging
 import re
@@ -25,10 +26,12 @@ log = logging.getLogger(__name__)
 
 PREFIXO_ANEXOS = 'anexos/'  # constante de código, não configuração (R5): o delete e a limpeza dependem dele
 TAG_ANEXO = 'phati-anexo'  # marca de todo upload; a limpeza só apaga asset com esta tag
-TIPO_PRIVADO = 'private'
+TIPO_AUTENTICADO = 'authenticated'  # protege o original e os derivados (Cloudinary, "Authenticated media assets")
 TIPOS_DE_RECURSO_LISTADOS = ('image', 'raw')  # PDF/JPG/PNG são `image`; DOCX/XLSX são `raw` (R5)
 TAMANHO_DE_PAGINA = 100
 API_CLOUDINARY = 'https://api.cloudinary.com/v1_1'
+_RESPOSTA_INVALIDA = 'Resposta inválida do armazenamento.'
+_INDISPONIVEL = 'Armazenamento indisponível: rede ou prazo estourado.'
 _CLOUDINARY_URL = re.compile(r'cloudinary://(?P<chave>[^:/@\s]+):(?P<segredo>[^@/\s]+)@(?P<nuvem>[A-Za-z0-9_-]+)/?')
 
 
@@ -110,6 +113,11 @@ def _mensagem_do_codigo(codigo: int) -> str:
     return 'Falha no armazenamento.'
 
 
+def _extensao(public_id: str) -> str:
+    ultimo = public_id.rsplit('/', 1)[-1]
+    return ultimo.rsplit('.', 1)[1].lower() if '.' in ultimo else ''
+
+
 class CloudinaryArmazenamento(ArmazenamentoDeAnexos):
     """Adaptador REST da Cloudinary com `urllib` (decisão registrada no plan.md, §Registro das escolhas)."""
 
@@ -119,6 +127,9 @@ class CloudinaryArmazenamento(ArmazenamentoDeAnexos):
         chave: str,
         segredo: str,
         prazo_segundos: int,
+        *,
+        tamanho_maximo: int,
+        link_segundos: int,
         transporte: Callable[..., Any] = urllib.request.urlopen,
         relogio: Callable[[], float] = time.time,
     ):
@@ -126,15 +137,19 @@ class CloudinaryArmazenamento(ArmazenamentoDeAnexos):
         self._chave = chave
         self._segredo = segredo
         self._prazo = prazo_segundos
+        self._tamanho_maximo = tamanho_maximo
+        self._link_segundos = link_segundos
         self._transporte = transporte
         self._relogio = relogio
 
     @classmethod
-    def de_url(cls, url: str, prazo_segundos: int, **opcoes: Any) -> 'CloudinaryArmazenamento':
+    def de_url(cls, url: str, prazo_segundos: int, *, tamanho_maximo: int, link_segundos: int,
+               **opcoes: Any) -> 'CloudinaryArmazenamento':
         casa = _CLOUDINARY_URL.fullmatch(url)
         if casa is None:
             raise ValueError('CLOUDINARY_URL malformada')  # a mensagem não cita o valor (segredo)
-        return cls(casa['nuvem'], casa['chave'], casa['segredo'], prazo_segundos, **opcoes)
+        return cls(casa['nuvem'], casa['chave'], casa['segredo'], prazo_segundos,
+                   tamanho_maximo=tamanho_maximo, link_segundos=link_segundos, **opcoes)
 
     def disponivel(self) -> bool:
         return True
@@ -154,46 +169,73 @@ class CloudinaryArmazenamento(ArmazenamentoDeAnexos):
                 bruto = resposta.read()
         except urllib.error.HTTPError as erro:
             raise FalhaDeArmazenamento(_mensagem_do_codigo(erro.code), codigo=erro.code) from None
-        except (urllib.error.URLError, OSError):  # inclui timeout e DNS; `from None` tira a URL do traceback
-            raise FalhaDeArmazenamento('Armazenamento indisponível: rede ou prazo estourado.') from None
+        except http.client.HTTPException:  # resposta truncada/incompleta; sem repetição automática (R12)
+            raise FalhaDeArmazenamento(_INDISPONIVEL) from None
+        except OSError:  # inclui URLError, timeout, DNS e TLS; `from None` tira a URL do traceback
+            raise FalhaDeArmazenamento(_INDISPONIVEL) from None
         return _json_de_objeto(bruto)
 
     def enviar(self, dados: bytes, *, public_id: str, resource_type: str, tags: tuple[str, ...]) -> Resultado:
+        if not isinstance(public_id, str) or not public_id.startswith(PREFIXO_ANEXOS):
+            raise ValueError('public_id de anexo precisa começar com anexos/')
+        if resource_type not in TIPOS_DE_RECURSO_LISTADOS:
+            raise ValueError('resource_type de anexo inválido')
+        if len(dados) > self._tamanho_maximo:
+            raise FalhaDeArmazenamento('Arquivo acima do limite de anexo.')  # antes de qualquer chamada (R3)
+        tags = tuple(dict.fromkeys((*tags, TAG_ANEXO)))  # a limpeza só apaga asset marcado (R5, R11)
+        extensao = _extensao(public_id)
+        if resource_type == 'raw' and not extensao:
+            raise ValueError('public_id de raw precisa da extensão')  # em raw a extensão faz parte do ID
+        nome_do_arquivo = f'anexo.{extensao}' if resource_type == 'raw' else 'anexo'
         fronteira = uuid.uuid4().hex.encode()
-        campos = {'public_id': public_id.encode(), 'type': TIPO_PRIVADO.encode(), 'tags': ','.join(tags).encode()}
+        campos = {
+            'public_id': public_id.encode(),
+            'type': TIPO_AUTENTICADO.encode(),
+            'tags': ','.join(tags).encode(),
+            'overwrite': b'false',  # upload assinado sobrescreve por padrão; o anexo nunca sobrescreve (R5)
+        }
         corpo = b''.join(
             b'--' + fronteira + b'\r\nContent-Disposition: form-data; name="' + nome.encode() + b'"\r\n\r\n' + valor + b'\r\n'
             for nome, valor in campos.items()
         )
-        corpo += (b'--' + fronteira + b'\r\nContent-Disposition: form-data; name="file"; filename="anexo"\r\n'
-                  b'Content-Type: application/octet-stream\r\n\r\n' + dados + b'\r\n--' + fronteira + b'--\r\n')
+        corpo += (b'--' + fronteira + b'\r\nContent-Disposition: form-data; name="file"; filename="'
+                  + nome_do_arquivo.encode() + b'"\r\nContent-Type: application/octet-stream\r\n\r\n'
+                  + dados + b'\r\n--' + fronteira + b'--\r\n')
         resposta = self._chamar('POST', f'{resource_type}/upload', corpo=corpo,
                                 cabecalhos={'Content-Type': f'multipart/form-data; boundary={fronteira.decode()}'})
-        if resposta.get('public_id') != public_id or resposta.get('resource_type') != resource_type:
-            raise FalhaDeArmazenamento('Resposta inválida do armazenamento.')
+        if (resposta.get('public_id') != public_id or resposta.get('resource_type') != resource_type
+                or resposta.get('type') != TIPO_AUTENTICADO):
+            raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
         tamanho = resposta.get('bytes')
-        if not isinstance(tamanho, int) or tamanho <= 0:
-            raise FalhaDeArmazenamento('Resposta inválida do armazenamento.')
-        return Resultado(public_id, resource_type, str(resposta.get('format', '')), tamanho)
+        if isinstance(tamanho, bool) or not isinstance(tamanho, int) or tamanho <= 0:
+            raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
+        formato = resposta.get('format')
+        if not isinstance(formato, str) or not formato:
+            raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
+        return Resultado(public_id, resource_type, formato, tamanho)
 
     def url_de_download(self, public_id: str, resource_type: str, formato: str, expires_em: int) -> str:
-        # Assinatura igual à do SDK 1.47.0 (`private_download_url`, signature_version 2): cada `k=v` com `&` trocado por
-        # `%26`, ordenado, unido por `&`, com o segredo no fim, SHA-1. Todos os parâmetros não nulos entram (R9, T1.4).
+        # Assinatura igual à do SDK 1.47.0 (`private_download_url`, signature_version 2, `signature_algorithm='sha256'`):
+        # cada `k=v` com `&` trocado por `%26`, ordenado, unido por `&`, com o segredo no fim, SHA-256. A Cloudinary
+        # valida SHA-1 e SHA-256 por padrão, então SHA-256 não exige configuração na conta. Todos os parâmetros não
+        # nulos entram (R9, T1.4).
+        agora = int(self._relogio())
+        expira = min(int(expires_em), agora + self._link_segundos)  # o chamador nunca emite link maior que o configurado
         parametros = {
-            'timestamp': str(int(self._relogio())),
+            'timestamp': str(agora),
             'public_id': public_id,
             'format': formato,
-            'type': TIPO_PRIVADO,
+            'type': TIPO_AUTENTICADO,
             'attachment': '1',
-            'expires_at': str(int(expires_em)),
+            'expires_at': str(expira),
         }
         para_assinar = '&'.join(sorted(f'{k}={v.replace("&", "%26")}' for k, v in parametros.items() if v))
-        assinatura = hashlib.sha1((para_assinar + self._segredo).encode()).hexdigest()
+        assinatura = hashlib.sha256((para_assinar + self._segredo).encode()).hexdigest()
         query = {**parametros, 'signature': assinatura, 'api_key': self._chave}
         return f'{API_CLOUDINARY}/{self._nuvem}/{resource_type}/download?' + urllib.parse.urlencode(query)
 
     def apagar(self, public_id: str, resource_type: str) -> None:
-        corpo = urllib.parse.urlencode({'public_id': public_id, 'type': TIPO_PRIVADO, 'invalidate': 'true'}).encode()
+        corpo = urllib.parse.urlencode({'public_id': public_id, 'type': TIPO_AUTENTICADO, 'invalidate': 'true'}).encode()
         resposta = self._chamar('POST', f'{resource_type}/destroy', corpo=corpo,
                                 cabecalhos={'Content-Type': 'application/x-www-form-urlencoded'})
         # `not found` é sucesso: apagar de novo não pode falhar (idempotente, R11/R12).
@@ -202,42 +244,69 @@ class CloudinaryArmazenamento(ArmazenamentoDeAnexos):
 
     def listar(self, prefixo: str) -> Iterator[Item]:
         for tipo in TIPOS_DE_RECURSO_LISTADOS:
-            cursor: str | None = None
-            vistos: set[str] = set()
-            while True:
-                query = {'prefix': prefixo, 'max_results': str(TAMANHO_DE_PAGINA), 'tags': 'true'}
-                if cursor:
-                    query['next_cursor'] = cursor
-                pagina = self._chamar('GET', f'resources/{tipo}/{TIPO_PRIVADO}', query=query)
-                recursos = pagina.get('resources')
-                if not isinstance(recursos, list):
-                    raise FalhaDeArmazenamento('Resposta inválida do armazenamento.')
-                for recurso in recursos:
-                    yield _item_de(recurso, tipo)
-                cursor = pagina.get('next_cursor')
-                if not cursor:
-                    break
-                if cursor in vistos:  # cursor repetido: sem teto, a listagem giraria para sempre
-                    raise FalhaDeArmazenamento('Resposta inválida do armazenamento.')
-                vistos.add(cursor)
+            yield from self._listar_tipo(prefixo, tipo)
+
+    def _listar_tipo(self, prefixo: str, tipo: str) -> Iterator[Item]:
+        cursor: str | None = None
+        vistos: set[str] = set()
+        while True:
+            pagina = self._pagina(prefixo, tipo, cursor)
+            recursos = pagina.get('resources')
+            if not isinstance(recursos, list):
+                raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
+            for recurso in recursos:
+                yield _item_de(recurso, tipo)
+            cursor = _cursor_de(pagina)
+            if cursor is None:
+                return
+            if cursor in vistos:  # cursor repetido: sem teto, a listagem giraria para sempre
+                raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
+            vistos.add(cursor)
+
+    def _pagina(self, prefixo: str, tipo: str, cursor: str | None) -> dict[str, Any]:
+        query = {'prefix': prefixo, 'max_results': str(TAMANHO_DE_PAGINA), 'tags': 'true'}
+        if cursor:
+            query['next_cursor'] = cursor
+        return self._chamar('GET', f'resources/{tipo}/{TIPO_AUTENTICADO}', query=query)
 
 
 def _json_de_objeto(bruto: bytes) -> dict[str, Any]:
     try:
         dados = json.loads(bruto)
     except ValueError:
-        raise FalhaDeArmazenamento('Resposta inválida do armazenamento.') from None
+        raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA) from None
     if not isinstance(dados, dict):
-        raise FalhaDeArmazenamento('Resposta inválida do armazenamento.')
+        raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
     return dados
 
 
+def _cursor_de(pagina: dict[str, Any]) -> str | None:
+    cursor = pagina.get('next_cursor')
+    if cursor in (None, ''):
+        return None
+    if not isinstance(cursor, str):  # resposta externa: tipo conferido, nunca convertido (R12)
+        raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
+    return cursor
+
+
 def _item_de(recurso: Any, tipo: str) -> Item:
-    if not isinstance(recurso, dict) or not isinstance(recurso.get('public_id'), str):
-        raise FalhaDeArmazenamento('Resposta inválida do armazenamento.')
-    tags = recurso.get('tags') or []
-    return Item(recurso['public_id'], str(recurso.get('resource_type', tipo)), str(recurso.get('type', TIPO_PRIVADO)),
-                tuple(str(t) for t in tags))
+    if not isinstance(recurso, dict):
+        raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
+    public_id = recurso.get('public_id')
+    resource_type = recurso.get('resource_type')
+    tipo_entrega = recurso.get('type')
+    tags = recurso.get('tags', [])
+    if not isinstance(public_id, str) or not public_id:
+        raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
+    if not isinstance(resource_type, str) or resource_type != tipo:
+        raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
+    if not isinstance(tipo_entrega, str) or tipo_entrega != TIPO_AUTENTICADO:
+        raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
+    if tags is None:
+        tags = []
+    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+        raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
+    return Item(public_id, resource_type, tipo_entrega, tuple(tags))
 
 
 def armazenamento_atual() -> ArmazenamentoDeAnexos:
@@ -245,7 +314,12 @@ def armazenamento_atual() -> ArmazenamentoDeAnexos:
     if not url:
         return ArmazenamentoDesligado()
     try:
-        return CloudinaryArmazenamento.de_url(url, prazo_segundos=settings.ANEXO_PRAZO_SEGUNDOS)
+        return CloudinaryArmazenamento.de_url(
+            url,
+            prazo_segundos=settings.ANEXO_PRAZO_SEGUNDOS,
+            tamanho_maximo=settings.ANEXO_TAMANHO_MAXIMO_BYTES,
+            link_segundos=settings.ANEXO_LINK_SEGUNDOS,
+        )
     except ValueError:
         log.warning('Anexos desligados: CLOUDINARY_URL inválida')  # sem o valor, sem o segredo
         return ArmazenamentoDesligado()

@@ -440,3 +440,13 @@ def test_limite_de_anexo_invalido_derruba_o_servidor(monkeypatch, nome, valor):
     monkeypatch.setenv(nome, valor)
     with pytest.raises(ImproperlyConfigured, match=nome):
         runpy.run_path(str(CAMINHO))
+
+
+def test_cloudinary_so_vai_aos_conteineres_do_app():
+    # Achado do Codex: o segredo do provedor não precisa chegar a `migracao` nem a `estaticos_*`, que não usam anexos.
+    compose = (CAMINHO.parents[1] / 'compose.yaml').read_text(encoding='utf-8')
+    ancora = compose.split('x-ambiente-app: &ambiente_app', 1)[1].split('# Definição comum das duas pilhas do app.', 1)[0]
+    assert 'CLOUDINARY_URL' not in ancora
+    app = compose.split('x-app: &app', 1)[1].split('\nservices:', 1)[0]
+    for nome in _VARIAVEIS_ANEXO:
+        assert f'{nome}:' in app

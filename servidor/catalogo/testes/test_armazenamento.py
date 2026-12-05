@@ -1,6 +1,7 @@
 """Adaptador Cloudinary e interface de anexos (016 R1, R2, R5, R9, R11, R12, R18). Sem rede: transporte falso."""
 
 import base64
+import http.client
 import io
 import json
 import logging
@@ -18,6 +19,7 @@ from catalogo.armazenamento import (
     Item,
     Resultado,
     TAG_ANEXO,
+    TIPO_AUTENTICADO,
     armazenamento_atual,
 )
 from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria, ArmazenamentoFalsoS3
@@ -37,6 +39,9 @@ SENHA_NAO_PODE_VAZAR = _juntar('SEGREDO_NAO_', 'PODE_VAZAR')
 RELOGIO = 1767571000.0
 EXPIRA = 1767571200
 PUBLIC_ID = 'anexos/3f2b1c4e-8a7d-4c6b-9e10-1234567890ab'
+PUBLIC_ID_RAW = f'{PUBLIC_ID}.xlsx'
+LIMITE = 10_000_000
+LINK_SEGUNDOS = 300
 
 
 class Resposta:
@@ -70,9 +75,35 @@ class TransporteFalso:
         return Resposta(proxima)
 
 
+class RespostaIncompleta:
+    """Resposta cujo corpo é interrompido no meio da leitura (R12)."""
+
+    def read(self) -> bytes:
+        raise http.client.IncompleteRead(b'meio-corpo', 100)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+class TransporteIncompleto:
+    def __init__(self):
+        self.chamadas = 0
+
+    def __call__(self, requisicao, timeout):
+        self.chamadas += 1
+        return RespostaIncompleta()
+
+
 def _adaptador(*respostas):
     transporte = TransporteFalso(*respostas)
-    adaptador = CloudinaryArmazenamento(NUVEM, CHAVE, SEGREDO, 15, transporte=transporte, relogio=lambda: RELOGIO)
+    adaptador = CloudinaryArmazenamento(
+        NUVEM, CHAVE, SEGREDO, 15,
+        tamanho_maximo=LIMITE, link_segundos=LINK_SEGUNDOS,
+        transporte=transporte, relogio=lambda: RELOGIO,
+    )
     return adaptador, transporte
 
 
@@ -87,7 +118,8 @@ def _json(objeto) -> bytes:
 # --- Configuração: CLOUDINARY_URL ---
 
 def test_url_valida_extrai_nuvem_chave_e_segredo():
-    adaptador = CloudinaryArmazenamento.de_url(URL_FALSA, prazo_segundos=15)
+    adaptador = CloudinaryArmazenamento.de_url(
+        URL_FALSA, prazo_segundos=15, tamanho_maximo=LIMITE, link_segundos=LINK_SEGUNDOS)
     assert (adaptador._nuvem, adaptador._chave, adaptador._segredo) == (NUVEM, CHAVE, SEGREDO)
 
 
@@ -101,7 +133,8 @@ def test_url_valida_extrai_nuvem_chave_e_segredo():
 ])
 def test_url_malformada_e_recusada_sem_citar_o_segredo(malformada):
     with pytest.raises(ValueError, match='malformada') as erro:
-        CloudinaryArmazenamento.de_url(malformada, prazo_segundos=15)
+        CloudinaryArmazenamento.de_url(
+            malformada, prazo_segundos=15, tamanho_maximo=LIMITE, link_segundos=LINK_SEGUNDOS)
     assert SEGREDO not in str(erro.value)
 
 
@@ -136,20 +169,22 @@ def test_desligado_recusa_envio_e_link_com_mensagem_e_nao_faz_nada_no_delete():
     assert list(desligado.listar('anexos/')) == []
 
 
-# --- URL de download (vetor conferido com cloudinary==1.47.0, `private_download_url`) ---
+# --- URL de download (vetor conferido com cloudinary==1.47.0, `private_download_url`, SHA-256) ---
 
-@pytest.mark.parametrize(('recurso', 'formato', 'assinatura', 'tipo'), [
-    ('image', 'pdf', '4d2f8595845ea0e94bc892f064d21db7b8696fdf', 'image'),
-    ('raw', 'xlsx', 'c8e3ffd87837613cd37d0e66b4928991e1300dd9', 'raw'),
+@pytest.mark.parametrize(('recurso', 'public_id', 'formato', 'assinatura'), [
+    ('image', PUBLIC_ID, 'pdf', '7634ba07bbac907582d4431d7a91817594d5e895aae68ccf395563e46783d52b'),
+    ('raw', PUBLIC_ID_RAW, 'xlsx', '53f2e44950463430d4f7c46adbe17032f56f3e54501ac969ab374578d8eaa851'),
 ])
-def test_url_de_download_bate_com_o_vetor_do_sdk(recurso, formato, assinatura, tipo):
+def test_url_de_download_bate_com_o_vetor_do_sdk(recurso, public_id, formato, assinatura):
     adaptador, _ = _adaptador()
+    id_codificado = public_id.replace('/', '%2F')
     esperada = (
-        f'https://api.cloudinary.com/v1_1/{NUVEM}/{tipo}/download?timestamp=1767571000'
-        f'&public_id=anexos%2F3f2b1c4e-8a7d-4c6b-9e10-1234567890ab&format={formato}&type=private&attachment=1'
+        f'https://api.cloudinary.com/v1_1/{NUVEM}/{recurso}/download?timestamp=1767571000'
+        f'&public_id={id_codificado}&format={formato}&type={TIPO_AUTENTICADO}&attachment=1'
         f'&expires_at={EXPIRA}&signature={assinatura}&api_key={CHAVE}'
     )
-    assert adaptador.url_de_download(PUBLIC_ID, recurso, formato, EXPIRA) == esperada
+    assert adaptador.url_de_download(public_id, recurso, formato, EXPIRA) == esperada
+    assert len(assinatura) == 64  # SHA-256: sem o hotspot SHA-1 do Sonar
 
 
 def test_url_de_download_muda_de_assinatura_quando_o_prazo_muda():
@@ -158,10 +193,23 @@ def test_url_de_download_muda_de_assinatura_quando_o_prazo_muda():
         PUBLIC_ID, 'image', 'pdf', EXPIRA + 60)
 
 
+def test_url_de_download_nunca_passa_do_prazo_configurado():
+    adaptador, _ = _adaptador()
+    url = adaptador.url_de_download(PUBLIC_ID, 'image', 'pdf', int(RELOGIO) + 100_000)
+    assert f'expires_at={int(RELOGIO) + LINK_SEGUNDOS}' in url
+
+
+def test_url_de_download_respeita_prazo_menor_que_o_teto():
+    adaptador, _ = _adaptador()
+    url = adaptador.url_de_download(PUBLIC_ID, 'image', 'pdf', int(RELOGIO) + 60)
+    assert f'expires_at={int(RELOGIO) + 60}' in url
+
+
 # --- Envio ---
 
-def test_enviar_manda_multipart_privado_com_basic_e_tag():
-    resposta = _json({'public_id': PUBLIC_ID, 'resource_type': 'image', 'format': 'pdf', 'bytes': 12, 'type': 'private'})
+def test_enviar_manda_multipart_autenticado_com_basic_escrita_unica_e_tag():
+    resposta = _json({'public_id': PUBLIC_ID, 'resource_type': 'image', 'format': 'pdf', 'bytes': 12,
+                      'type': TIPO_AUTENTICADO})
     adaptador, transporte = _adaptador(resposta)
     resultado = adaptador.enviar(b'%PDF-1.4 teste', public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,))
     requisicao = transporte.requisicoes[0]
@@ -171,27 +219,94 @@ def test_enviar_manda_multipart_privado_com_basic_e_tag():
     assert requisicao.get_header('Authorization') == esperado_auth
     assert requisicao.get_header('Content-type').startswith('multipart/form-data; boundary=')
     corpo = requisicao.data
-    assert b'name="type"\r\n\r\nprivate' in corpo
+    assert b'name="type"\r\n\r\nauthenticated' in corpo
     assert b'name="tags"\r\n\r\nphati-anexo' in corpo
+    assert b'name="overwrite"\r\n\r\nfalse' in corpo
     assert PUBLIC_ID.encode() in corpo
     assert b'%PDF-1.4 teste' in corpo
     assert resultado == Resultado(PUBLIC_ID, 'image', 'pdf', 12)
     assert transporte.timeouts == [15]
 
 
+def test_enviar_raw_usa_a_extensao_do_public_id_no_nome_do_arquivo():
+    resposta = _json({'public_id': PUBLIC_ID_RAW, 'resource_type': 'raw', 'format': 'xlsx', 'bytes': 12,
+                      'type': TIPO_AUTENTICADO})
+    adaptador, transporte = _adaptador(resposta)
+    resultado = adaptador.enviar(b'PK', public_id=PUBLIC_ID_RAW, resource_type='raw', tags=(TAG_ANEXO,))
+    corpo = transporte.requisicoes[0].data
+    assert b'filename="anexo.xlsx"' in corpo
+    assert resultado == Resultado(PUBLIC_ID_RAW, 'raw', 'xlsx', 12)
+
+
+def test_enviar_acrescenta_a_tag_de_anexo_mesmo_se_o_chamador_esquecer():
+    resposta = _json({'public_id': PUBLIC_ID, 'resource_type': 'image', 'format': 'pdf', 'bytes': 12,
+                      'type': TIPO_AUTENTICADO})
+    adaptador, transporte = _adaptador(resposta)
+    adaptador.enviar(b'x', public_id=PUBLIC_ID, resource_type='image', tags=('outra-tag',))
+    assert b'name="tags"\r\n\r\noutra-tag,phati-anexo' in transporte.requisicoes[0].data
+
+
+@pytest.mark.parametrize('public_id', ['fora-da-pasta', '', 'anexos'])
+def test_enviar_recusa_public_id_sem_o_prefixo(public_id):
+    adaptador, transporte = _adaptador()
+    with pytest.raises(ValueError, match='prefixo|anexos'):
+        adaptador.enviar(b'x', public_id=public_id, resource_type='image', tags=(TAG_ANEXO,))
+    assert transporte.requisicoes == []
+
+
+def test_enviar_recusa_resource_type_desconhecido():
+    adaptador, transporte = _adaptador()
+    with pytest.raises(ValueError, match='resource_type'):
+        adaptador.enviar(b'x', public_id=PUBLIC_ID, resource_type='video', tags=(TAG_ANEXO,))
+    assert transporte.requisicoes == []
+
+
+def test_enviar_raw_sem_extensao_e_recusado():
+    adaptador, transporte = _adaptador()
+    with pytest.raises(ValueError, match='extensão'):
+        adaptador.enviar(b'x', public_id=PUBLIC_ID, resource_type='raw', tags=(TAG_ANEXO,))
+    assert transporte.requisicoes == []
+
+
+def test_enviar_recusa_arquivo_acima_do_teto_sem_chamar_o_provedor():
+    adaptador, transporte = _adaptador()
+    with pytest.raises(FalhaDeArmazenamento, match='limite'):
+        adaptador.enviar(b'x' * (LIMITE + 1), public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,))
+    assert transporte.requisicoes == []
+
+
 def test_enviar_resposta_com_public_id_diferente_falha():
-    resposta = _json({'public_id': 'anexos/outro', 'resource_type': 'image', 'format': 'pdf', 'bytes': 12})
+    resposta = _json({'public_id': 'anexos/outro', 'resource_type': 'image', 'format': 'pdf', 'bytes': 12,
+                      'type': TIPO_AUTENTICADO})
     adaptador, _ = _adaptador(resposta)
     with pytest.raises(FalhaDeArmazenamento, match='Resposta inválida'):
         adaptador.enviar(b'x', public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,))
 
 
-@pytest.mark.parametrize('bytes_informados', [None, 0, '12'])
-def test_enviar_resposta_sem_tamanho_valido_falha(bytes_informados):
-    resposta = _json({'public_id': PUBLIC_ID, 'resource_type': 'raw', 'format': 'xlsx', 'bytes': bytes_informados})
+@pytest.mark.parametrize('tipo', ['upload', 'private', None, 1])
+def test_enviar_resposta_com_type_diferente_do_autenticado_falha(tipo):
+    resposta = _json({'public_id': PUBLIC_ID, 'resource_type': 'image', 'format': 'pdf', 'bytes': 12, 'type': tipo})
     adaptador, _ = _adaptador(resposta)
     with pytest.raises(FalhaDeArmazenamento, match='Resposta inválida'):
-        adaptador.enviar(b'x', public_id=PUBLIC_ID, resource_type='raw', tags=(TAG_ANEXO,))
+        adaptador.enviar(b'x', public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,))
+
+
+@pytest.mark.parametrize('formato', [None, '', 1, ['pdf']])
+def test_enviar_resposta_sem_formato_de_texto_falha(formato):
+    resposta = _json({'public_id': PUBLIC_ID, 'resource_type': 'image', 'format': formato, 'bytes': 12,
+                      'type': TIPO_AUTENTICADO})
+    adaptador, _ = _adaptador(resposta)
+    with pytest.raises(FalhaDeArmazenamento, match='Resposta inválida'):
+        adaptador.enviar(b'x', public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,))
+
+
+@pytest.mark.parametrize('bytes_informados', [None, 0, '12', True])
+def test_enviar_resposta_sem_tamanho_valido_falha(bytes_informados):
+    resposta = _json({'public_id': PUBLIC_ID_RAW, 'resource_type': 'raw', 'format': 'xlsx',
+                      'bytes': bytes_informados, 'type': TIPO_AUTENTICADO})
+    adaptador, _ = _adaptador(resposta)
+    with pytest.raises(FalhaDeArmazenamento, match='Resposta inválida'):
+        adaptador.enviar(b'x', public_id=PUBLIC_ID_RAW, resource_type='raw', tags=(TAG_ANEXO,))
 
 
 def test_enviar_resposta_que_nao_e_json_falha():
@@ -211,6 +326,20 @@ def test_enviar_com_falha_de_dns_vira_indisponibilidade():
     adaptador, _ = _adaptador(urllib.error.URLError('nome não resolvido'))
     with pytest.raises(FalhaDeArmazenamento, match='rede ou prazo'):
         adaptador.enviar(b'x', public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,))
+
+
+def test_resposta_incompleta_vira_falha_sem_dados_e_sem_repeticao():
+    transporte = TransporteIncompleto()
+    adaptador = CloudinaryArmazenamento(
+        NUVEM, CHAVE, SEGREDO, 15,
+        tamanho_maximo=LIMITE, link_segundos=LINK_SEGUNDOS,
+        transporte=transporte, relogio=lambda: RELOGIO,
+    )
+    with pytest.raises(FalhaDeArmazenamento, match='rede ou prazo') as erro:
+        adaptador.enviar(b'x', public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,))
+    assert 'meio-corpo' not in str(erro.value)
+    assert erro.value.__cause__ is None
+    assert transporte.chamadas == 1  # sem retry automático (R12)
 
 
 @pytest.mark.parametrize('codigo', [420, 429])
@@ -249,13 +378,13 @@ def test_credencial_recusada_vira_mensagem_sem_o_segredo(caplog):
 
 # --- Delete ---
 
-def test_apagar_chama_destroy_com_invalidate_e_tipo_privado():
+def test_apagar_chama_destroy_com_invalidate_e_tipo_autenticado():
     adaptador, transporte = _adaptador(_json({'result': 'ok'}))
-    adaptador.apagar(PUBLIC_ID, 'raw')
+    adaptador.apagar(PUBLIC_ID_RAW, 'raw')
     requisicao = transporte.requisicoes[0]
     assert requisicao.full_url == f'https://api.cloudinary.com/v1_1/{NUVEM}/raw/destroy'
     assert b'invalidate=true' in requisicao.data
-    assert b'type=private' in requisicao.data
+    assert b'type=authenticated' in requisicao.data
     assert b'public_id=anexos%2F3f2b1c4e' in requisicao.data
 
 
@@ -279,7 +408,7 @@ def test_apagar_com_erro_do_provedor_falha():
 # --- Listagem por prefixo, nos dois tipos, com paginação ---
 
 def _recurso(public_id, tipo='image'):
-    return {'public_id': public_id, 'resource_type': tipo, 'type': 'private', 'tags': [TAG_ANEXO]}
+    return {'public_id': public_id, 'resource_type': tipo, 'type': TIPO_AUTENTICADO, 'tags': [TAG_ANEXO]}
 
 
 def test_listar_percorre_image_e_raw_com_paginacao_ate_o_fim():
@@ -290,15 +419,15 @@ def test_listar_percorre_image_e_raw_com_paginacao_ate_o_fim():
     )
     itens = list(adaptador.listar('anexos/'))
     assert itens == [
-        Item('anexos/a', 'image', 'private', (TAG_ANEXO,)),
-        Item('anexos/b', 'image', 'private', (TAG_ANEXO,)),
-        Item('anexos/c.xlsx', 'raw', 'private', (TAG_ANEXO,)),
+        Item('anexos/a', 'image', TIPO_AUTENTICADO, (TAG_ANEXO,)),
+        Item('anexos/b', 'image', TIPO_AUTENTICADO, (TAG_ANEXO,)),
+        Item('anexos/c.xlsx', 'raw', TIPO_AUTENTICADO, (TAG_ANEXO,)),
     ]
     urls = [r.full_url for r in transporte.requisicoes]
-    assert urls[0].startswith(f'https://api.cloudinary.com/v1_1/{NUVEM}/resources/image/private?')
+    assert urls[0].startswith(f'https://api.cloudinary.com/v1_1/{NUVEM}/resources/image/authenticated?')
     assert 'prefix=anexos%2F' in urls[0]
     assert 'next_cursor=c1' in urls[1]
-    assert urls[2].startswith(f'https://api.cloudinary.com/v1_1/{NUVEM}/resources/raw/private?')
+    assert urls[2].startswith(f'https://api.cloudinary.com/v1_1/{NUVEM}/resources/raw/authenticated?')
 
 
 def test_listar_com_cursor_repetido_falha_em_vez_de_girar_para_sempre():
@@ -322,6 +451,22 @@ def test_listar_item_sem_public_id_falha():
         list(adaptador.listar('anexos/'))
 
 
+@pytest.mark.parametrize('campo', ['public_id', 'resource_type', 'type', 'tags'])
+def test_listar_item_com_campo_de_tipo_errado_falha(campo):
+    recurso = _recurso('anexos/a')
+    recurso[campo] = {'public_id': 1, 'resource_type': 'raw', 'type': 'private', 'tags': 'phati-anexo'}[campo]
+    adaptador, _ = _adaptador(_json({'resources': [recurso]}))
+    with pytest.raises(FalhaDeArmazenamento, match='Resposta inválida'):
+        list(adaptador.listar('anexos/'))
+
+
+@pytest.mark.parametrize('cursor', [1, ['c1'], {'c': 1}])
+def test_listar_cursor_de_tipo_errado_falha(cursor):
+    adaptador, _ = _adaptador(_json({'resources': [], 'next_cursor': cursor}))
+    with pytest.raises(FalhaDeArmazenamento, match='Resposta inválida'):
+        list(adaptador.listar('anexos/'))
+
+
 # --- Contrato: o mesmo para memória e para o falso S3 (R1, R18) ---
 
 @pytest.mark.parametrize('driver', [ArmazenamentoEmMemoria, ArmazenamentoFalsoS3])
@@ -330,10 +475,15 @@ def test_contrato_das_cinco_operacoes_serve_a_mais_de_um_driver(driver):
     assert isinstance(armazenamento, ArmazenamentoDeAnexos)
     assert armazenamento.disponivel() is True
     armazenamento.enviar(b'pdf', public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,))
-    assert [i.public_id for i in armazenamento.listar('anexos/')] == [PUBLIC_ID]
+    armazenamento.enviar(b'xlsx', public_id=PUBLIC_ID_RAW, resource_type='raw', tags=(TAG_ANEXO,))
+    assert list(armazenamento.listar('anexos/')) == [
+        Item(PUBLIC_ID, 'image', TIPO_AUTENTICADO, (TAG_ANEXO,)),
+        Item(PUBLIC_ID_RAW, 'raw', TIPO_AUTENTICADO, (TAG_ANEXO,)),
+    ]
     assert PUBLIC_ID in armazenamento.url_de_download(PUBLIC_ID, 'image', 'pdf', EXPIRA)
-    armazenamento.apagar(PUBLIC_ID, 'image')
-    armazenamento.apagar(PUBLIC_ID, 'image')  # idempotente
+    for public_id, resource_type in ((PUBLIC_ID, 'image'), (PUBLIC_ID_RAW, 'raw')):
+        armazenamento.apagar(public_id, resource_type)
+        armazenamento.apagar(public_id, resource_type)  # idempotente
     assert list(armazenamento.listar('anexos/')) == []
 
 
