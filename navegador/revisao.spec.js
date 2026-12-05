@@ -6,8 +6,8 @@
 // Dado sintético; empresa própria do arquivo, como em `estudos.spec.js`.
 const { test, expect } = require('@playwright/test');
 const {
-  dados, entrar, cpfSintetico, nomeUnico, capturar, conferirTela, movimentoAcimaDoPiso, criarTipo,
-  criarFazenda, criarEstudo, definirSenha, criarEmpresaComAdministrador, conferirRotaNegada,
+  dados, entrar, cpfSintetico, nomeUnico, capturar, conferirTela, movimentoAcimaDoPiso,
+  criarFazenda, criarEstudo, definirSenha, conferirRotaNegada, prepararEmpresaComTipo,
 } = require('./apoio.js');
 
 let EMPRESA;
@@ -72,26 +72,15 @@ async function convidar(pagina, { nome, email, cpf, cargo }) {
 let FAZENDA_NOME;
 
 test.beforeAll(async ({ browser }, testInfo) => {
-  const baseURL = process.env.PHATI_URL_NAVEGADOR || 'http://127.0.0.1:8080';
-  const contexto = await browser.newContext({ baseURL });
-  const pagina = await contexto.newPage();
-  const projeto = testInfo.project.name;
-  // CPF aleatório de 9 dígitos, por projeto: o cadastro recusa CPF repetido entre as rodadas.
-  const cpf = cpfSintetico(100000000 + Math.floor(Math.random() * 800000000));
-  const criada = await criarEmpresaComAdministrador(pagina, {
-    nomeEmpresa: `Empresa Revisao ${projeto} ${Date.now()}`,
-    nomeAdministrador: 'Administrador Revisao',
-    email: `revisao-${projeto}-${Date.now()}@exemplo.test`,
-    cpf,
-    prefixoSenha: 'T61',
+  const ambiente = await prepararEmpresaComTipo(browser, testInfo, {
+    rotulo: 'Revisao', prefixoSenha: 'T61', descricaoDoTipo: 'Tipo sintético da revisão',
   });
-  EMPRESA = Number(criada.empresaId);
-  ADMIN = criada.admin;
-  await entrar(pagina, ADMIN.cpf, ADMIN.senha);
-  TIPO = `Tipo Revisao ${projeto} ${Date.now()}`;
-  await criarTipo(pagina, `${urlEmpresa()}tipos-de-estudo/`, TIPO, 'Tipo sintético da revisão');
+  const pagina = ambiente.pagina;
+  EMPRESA = ambiente.empresaId;
+  ADMIN = ambiente.admin;
+  TIPO = ambiente.tipo;
   await criarCamada(pagina, { sigla: 'REV', nome: 'Camada da revisão' });
-  FAZENDA_NOME = `Fazenda Revisao ${projeto} ${Date.now()}`;
+  FAZENDA_NOME = `Fazenda Revisao ${testInfo.project.name} ${Date.now()}`;
   const fazendaId = await criarFazenda(pagina, urlEmpresa(), FAZENDA_NOME);
   FAZENDA = Number(fazendaId);
   // Divisão por coluna liga cada feição ao nó com o mesmo nome do valor da coluna: o arquivo sintético usa `talhao = Norte`.
@@ -99,7 +88,7 @@ test.beforeAll(async ({ browser }, testInfo) => {
 
   const base = 100000000 + Math.floor(Math.random() * 800000000);
   const curadorTemporaria = await convidar(pagina, {
-    nome: 'Curador Revisao', email: `curador-${projeto}-${Date.now()}@exemplo.test`,
+    nome: 'Curador Revisao', email: `curador-${testInfo.project.name}-${Date.now()}@exemplo.test`,
     cpf: cpfSintetico(base), cargo: 'Curador',
   });
   const curadorSenha = `C61-${require('node:crypto').randomBytes(12).toString('hex')}`;
@@ -109,13 +98,13 @@ test.beforeAll(async ({ browser }, testInfo) => {
   await pagina.context().clearCookies();
   await entrar(pagina, ADMIN.cpf, ADMIN.senha);
   const tecnicoTemporaria = await convidar(pagina, {
-    nome: 'Tecnico Revisao', email: `tecnico-${projeto}-${Date.now()}@exemplo.test`,
+    nome: 'Tecnico Revisao', email: `tecnico-${testInfo.project.name}-${Date.now()}@exemplo.test`,
     cpf: cpfSintetico(base + 1), cargo: 'Técnico',
   });
   const tecnicoSenha = `T61-${require('node:crypto').randomBytes(12).toString('hex')}`;
   await definirSenha(pagina, cpfSintetico(base + 1), tecnicoTemporaria, tecnicoSenha);
   TECNICO = { cpf: cpfSintetico(base + 1), senha: tecnicoSenha };
-  await contexto.close();
+  await ambiente.contexto.close();
 });
 
 // Envio pela interface com divisão, limite e cultura, e a publicação que abre a revisão em análise.
@@ -305,10 +294,11 @@ test('acesso negado: Técnico com ver na fazenda recebe 404 na revisão em anál
     await conferirRotaNegada(page, caminho);
   }
 
-  // As ações de escrita também negam por POST; o laço de GET não exercitava o método (PR #130, Sourcery médio).
+  // As ações de escrita também negam por POST; o laço de GET não exercitava o método (PR #130, Sourcery médio). A rota
+  // `/nova` também é POST (o GET e o POST abrem a revisão), então entra no laço de escrita (PR #130, Greptile P2).
   const token = (await page.context().cookies()).find((cookie) => cookie.name === 'csrftoken')?.value;
   expect(token, 'cookie csrftoken depois do login do Técnico').toBeTruthy();
-  for (const caminho of [...acoes.map((acao) => `${revisao1}${acao}`), editarItem, retirarItem]) {
+  for (const caminho of [...acoes.map((acao) => `${revisao1}${acao}`), `${revisao1}/nova`, editarItem, retirarItem]) {
     const resposta = await page.request.post(caminho, { headers: { 'X-CSRFToken': token }, form: {} });
     expect(resposta.status(), `POST ${caminho}`).toBe(404);
     expect(await resposta.text(), `texto técnico no POST ${caminho}`).not.toContain('object (');

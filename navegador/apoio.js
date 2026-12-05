@@ -224,6 +224,29 @@ async function criarEmpresaComAdministrador(pagina, { nomeEmpresa, nomeAdministr
   return { empresaId, admin: { cpf, senha } };
 }
 
+// Base comum das specs de revisão e histórico (spec 015): empresa, primeiro Administrador, sessão e tipo de estudo.
+// Ficava copiada no `beforeAll` das duas specs; o SonarQube Cloud reprovou a duplicação na PR #130 (4,4% em código
+// novo, limite 3%). `rotulo` nomeia empresa, pessoa, e-mail e tipo; `prefixoSenha` distingue a senha gerada.
+async function prepararEmpresaComTipo(browser, informacoes, { rotulo, prefixoSenha, descricaoDoTipo }) {
+  const baseURL = process.env.PHATI_URL_NAVEGADOR || 'http://127.0.0.1:8080';
+  const contexto = await browser.newContext({ baseURL });
+  const pagina = await contexto.newPage();
+  const projeto = informacoes.project.name;
+  // CPF aleatório de 9 dígitos, por projeto: o cadastro recusa CPF repetido entre as rodadas.
+  const cpf = cpfSintetico(100000000 + Math.floor(Math.random() * 800000000));
+  const criada = await criarEmpresaComAdministrador(pagina, {
+    nomeEmpresa: `Empresa ${rotulo} ${projeto} ${Date.now()}`,
+    nomeAdministrador: `Administrador ${rotulo}`,
+    email: `${rotulo.toLowerCase()}-${projeto}-${Date.now()}@exemplo.test`,
+    cpf,
+    prefixoSenha,
+  });
+  await entrar(pagina, criada.admin.cpf, criada.admin.senha);
+  const tipo = `Tipo ${rotulo} ${projeto} ${Date.now()}`;
+  await criarTipo(pagina, `/empresa/${criada.empresaId}/tipos-de-estudo/`, tipo, descricaoDoTipo);
+  return { contexto, pagina, empresaId: Number(criada.empresaId), admin: criada.admin, tipo };
+}
+
 // Acesso negado por URL direta: 404 e sem texto técnico no corpo de CADA resposta (PR #130, Sourcery, média: a espera
 // depois do laço só olhava a última URL e deixava passar vazamento nas anteriores).
 async function conferirRotaNegada(pagina, caminho) {
@@ -261,5 +284,6 @@ module.exports = {
   criarEstudo,
   definirSenha,
   criarEmpresaComAdministrador,
+  prepararEmpresaComTipo,
   conferirRotaNegada,
 };

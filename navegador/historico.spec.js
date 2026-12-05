@@ -4,8 +4,8 @@
 // estudo arquivado com o aviso de só leitura. Empresa própria do arquivo, como em `estudos.spec.js`; só dado sintético.
 const { test, expect } = require('@playwright/test');
 const {
-  dados, entrar, cpfSintetico, nomeUnico, capturar, conferirTela, movimentoAcimaDoPiso, criarTipo,
-  criarFazenda, criarEstudo, criarEmpresaComAdministrador,
+  dados, entrar, nomeUnico, capturar, conferirTela, movimentoAcimaDoPiso,
+  criarFazenda, criarEstudo, prepararEmpresaComTipo,
 } = require('./apoio.js');
 
 let EMPRESA;
@@ -42,26 +42,15 @@ async function criarCamada(pagina) {
 }
 
 test.beforeAll(async ({ browser }, testInfo) => {
-  const baseURL = process.env.PHATI_URL_NAVEGADOR || 'http://127.0.0.1:8080';
-  const contexto = await browser.newContext({ baseURL });
-  const pagina = await contexto.newPage();
-  const projeto = testInfo.project.name;
-  const cpf = cpfSintetico(100000000 + Math.floor(Math.random() * 800000000));
-  const criada = await criarEmpresaComAdministrador(pagina, {
-    nomeEmpresa: `Empresa Historico ${projeto} ${Date.now()}`,
-    nomeAdministrador: 'Administrador Historico',
-    email: `historico-${projeto}-${Date.now()}@exemplo.test`,
-    cpf,
-    prefixoSenha: 'T62',
+  const ambiente = await prepararEmpresaComTipo(browser, testInfo, {
+    rotulo: 'Historico', prefixoSenha: 'T62', descricaoDoTipo: 'Tipo sintético do histórico',
   });
-  EMPRESA = Number(criada.empresaId);
-  ADMIN = criada.admin;
-  await entrar(pagina, ADMIN.cpf, ADMIN.senha);
-  TIPO = `Tipo Historico ${projeto} ${Date.now()}`;
-  await criarTipo(pagina, `${urlEmpresa()}tipos-de-estudo/`, TIPO, 'Tipo sintético do histórico');
-  await criarCamada(pagina);
-  FAZENDA = Number(await criarFazenda(pagina, urlEmpresa(), `Fazenda Historico ${projeto} ${Date.now()}`));
-  await contexto.close();
+  EMPRESA = ambiente.empresaId;
+  ADMIN = ambiente.admin;
+  TIPO = ambiente.tipo;
+  await criarCamada(ambiente.pagina);
+  FAZENDA = Number(await criarFazenda(ambiente.pagina, urlEmpresa(), `Fazenda Historico ${testInfo.project.name} ${Date.now()}`));
+  await ambiente.contexto.close();
 });
 
 async function publicar(pagina, fazendaId, estudoId, nomeCamada) {
