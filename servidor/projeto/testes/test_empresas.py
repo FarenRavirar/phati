@@ -3,6 +3,7 @@ vazio, filtro, página inválida, outra empresa invisível, botões por permiss�
 segue com o mesmo template de lista até a T4.4a."""
 
 import re
+from datetime import date
 from uuid import uuid4
 
 import pytest
@@ -10,6 +11,10 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
+from catalogo.testes.suporte_area import feicao as feicao_sintetica
+from catalogo.testes.suporte_area import item as item_de_revisao
+from catalogo.testes.suporte_area import nova_camada
+from catalogo.testes.suporte_area import revisao as revisao_de
 from projeto.escopo import CHAVE_EMPRESA
 from territorio.models import Empresa, Fazenda, NivelDivisao
 
@@ -21,6 +26,12 @@ def _sem_nonce(resposta):
 def _conteudo(html):
     """Só o conteúdo da página: o seletor da sidebar repete nomes de empresa e fazenda, fora do `<main>`."""
     return html.split('<main')[1]
+
+
+def _celula_de_area(html, nome):
+    """Célula "Área (ha)" da linha da fazenda `nome`: o primeiro `<td data-alinhar="direita">` do `<tr>` dela."""
+    linha = html.split(f'>{nome}</a>', 1)[1].split('</tr>', 1)[0]
+    return linha.split('<td data-alinhar="direita">', 1)[1].split('</td>', 1)[0]
 
 
 @pytest.fixture
@@ -242,6 +253,29 @@ def test_municipio_preenchido_aparece_na_lista_e_so_o_vazio_vira_sem_dados(admin
     html = _conteudo(admin_de_x.get('/empresas/').content.decode())
     assert '<td>Sorriso</td>' in html
     assert html.count('<td>Sem dados</td>') == 14
+
+
+def test_area_mostra_fonte_e_data_formatada_ou_sem_informacao(admin_de_x, conta, cenario):
+    # R13: a célula de área traz a fonte e a data de referência da versão; sem data, "Sem informação" (não zero).
+    estudo_f1, camada_f1, versao_f1 = nova_camada(cenario.f1, conta.pessoa, data_referencia=date(2026, 1, 15))
+    feicao_sintetica(versao_f1)
+    item_de_revisao(revisao_de(estudo_f1, conta.pessoa), camada_f1, versao_f1, limite=True)
+
+    estudo_f2, camada_f2, versao_f2 = nova_camada(cenario.f2, conta.pessoa, data_referencia=None)
+    feicao_sintetica(versao_f2)
+    item_de_revisao(revisao_de(estudo_f2, conta.pessoa), camada_f2, versao_f2, limite=True)
+
+    html = _conteudo(admin_de_x.get('/empresas/').content.decode())
+    area_f1 = _celula_de_area(html, 'F1')
+    assert 'Sem dados' not in area_f1
+    assert camada_f1.nome in area_f1
+    assert '15/01/2026' in area_f1
+    assert ',' in area_f1  # área no padrão pt-BR
+
+    area_f2 = _celula_de_area(html, 'F2')
+    assert 'Sem dados' not in area_f2  # há área; falta só a data de referência
+    assert camada_f2.nome in area_f2
+    assert 'Sem informação' in area_f2
 
 
 def test_deslogado_vai_a_entrada_e_senha_temporaria_vai_a_troca(cliente_logado, conta, cenario):

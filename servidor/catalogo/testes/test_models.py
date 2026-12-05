@@ -8,7 +8,10 @@ from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
 from django.utils import timezone
 
-from catalogo.models import GEOMETRIAS, AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.models import (
+    GEOMETRIAS, AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema,
+    VersaoCamada,
+)
 from identidade.models import Pessoa
 
 POLIGONO = 'POLYGON((-48.30 -10.70,-48.29 -10.70,-48.29 -10.69,-48.30 -10.69,-48.30 -10.70))'
@@ -410,3 +413,174 @@ def test_estudo_com_arquivamento_incompleto_e_recusado(cenario):
     tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
     with pytest.raises(IntegrityError), transaction.atomic():
         Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Uso do solo', arquivada_em=timezone.now())
+
+
+# Spec 015 (T1.1, R1, R2): revisão numerada, item e `revisao_de_entrada` na versão.
+
+
+def _revisao(camada, pessoa, numero=1, **extra):
+    return RevisaoEstudo.objects.create(
+        empresa=camada.empresa, fazenda=camada.fazenda, estudo=camada.estudo, numero=numero,
+        criada_por=pessoa, **extra,
+    )
+
+
+def test_revisao_nasce_em_analise_com_edicao_um(camada, pessoa):
+    revisao = _revisao(camada, pessoa)
+    assert revisao.estado == 'em_analise'
+    assert revisao.edicao == 1
+    assert revisao.publico_id != revisao.pk
+    assert isinstance(revisao.publico_id, uuid.UUID)
+
+
+def test_revisao_tem_identificador_publico_opaco_e_unico(cenario, camada, pessoa):
+    uma = _revisao(camada, pessoa, numero=1)
+    outro = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=camada.estudo.tema, nome='Estudo da outra revisão')
+    outra_camada = Camada.objects.create(estudo=outro, empresa=cenario.x, fazenda=cenario.f1, nome='Camada da outra revisão')
+    outra = _revisao(outra_camada, pessoa, numero=1)
+    assert uma.publico_id != outra.publico_id
+    assert isinstance(uma.publico_id, uuid.UUID)
+
+
+def test_numero_de_revisao_e_unico_no_estudo(camada, pessoa):
+    _revisao(camada, pessoa, numero=1)
+    # A segunda entra em estado válido (arquivada, com decisão) para que o número seja a única causa da recusa;
+    # duas em análise cairia no índice parcial antes de chegar ao número.
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _revisao(camada, pessoa, numero=1, estado='arquivada', decidida_por=pessoa,
+                 decidida_em=timezone.now(), justificativa='Decisão sintética')
+
+
+def test_mesmo_numero_de_revisao_em_outro_estudo_e_aceito(cenario, camada, pessoa):
+    outro = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=camada.estudo.tema, nome='Outro estudo')
+    outra_camada = Camada.objects.create(estudo=outro, empresa=cenario.x, fazenda=cenario.f1, nome='Outra camada')
+    _revisao(camada, pessoa, numero=1)
+    assert _revisao(outra_camada, pessoa, numero=1).numero == 1
+
+
+def test_versao_nasce_sem_revisao_de_entrada_e_recebe_a_revisao(camada, pessoa):
+    versao = _versao(camada, pessoa)
+    assert versao.revisao_de_entrada_id is None
+    revisao = _revisao(camada, pessoa)
+    VersaoCamada.objects.filter(pk=versao.pk).update(revisao_de_entrada=revisao, estudo=camada.estudo)
+    versao.refresh_from_db()
+    assert versao.revisao_de_entrada_id == revisao.pk
+
+
+def test_segunda_revisao_em_analise_no_mesmo_estudo_e_recusada(camada, pessoa):
+    _revisao(camada, pessoa, numero=1)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _revisao(camada, pessoa, numero=2)
+
+
+def test_mesma_versao_pode_estar_em_duas_revisoes(camada, pessoa):
+    # R2: camada não reenviada é herdada, então a versão aparece na revisão nova e na anterior.
+    versao = _versao(camada, pessoa)
+    em_analise = _revisao(camada, pessoa, numero=1)
+    ItemRevisao.objects.create(revisao=em_analise, camada=camada, versao=versao, estudo=camada.estudo,
+                               empresa=camada.empresa, fazenda=camada.fazenda)
+    vigente = _revisao(camada, pessoa, numero=2, estado='vigente', decidida_por=pessoa,
+                       decidida_em=timezone.now(), justificativa='Decisão sintética', resumo_mudanca='Resumo sintético')
+    assert ItemRevisao.objects.create(revisao=vigente, camada=camada, versao=versao, estudo=camada.estudo,
+                                      empresa=camada.empresa, fazenda=camada.fazenda).pk is not None
+
+
+def test_item_repete_a_camada_na_revisao_e_e_recusado(camada, pessoa):
+    revisao = _revisao(camada, pessoa)
+    versao = _versao(camada, pessoa)
+    ItemRevisao.objects.create(revisao=revisao, camada=camada, versao=versao, estudo=camada.estudo, empresa=camada.empresa, fazenda=camada.fazenda)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        ItemRevisao.objects.create(revisao=revisao, camada=camada, versao=versao, estudo=camada.estudo, empresa=camada.empresa, fazenda=camada.fazenda)
+
+
+def test_cultura_sem_divisao_e_recusada_pelo_banco(camada, pessoa):
+    revisao = _revisao(camada, pessoa)
+    versao = _versao(camada, pessoa)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        ItemRevisao.objects.create(revisao=revisao, camada=camada, versao=versao, estudo=camada.estudo, empresa=camada.empresa,
+                                   fazenda=camada.fazenda, coluna_cultura='cultura')
+
+
+def test_versao_nunca_nasce_vigente_e_identificador_e_numero_seguem_a_regra(camada, pessoa):
+    # Fecha o teste de versão vigente pendente da 008 T1.5: a situação é da revisão, não da versão.
+    versao = _versao(camada, pessoa)
+    assert versao.estado == 'em_analise'
+    assert isinstance(versao.camada.publico_id, uuid.UUID)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _versao(camada, pessoa, numero=versao.numero)
+
+
+# Spec 015 (T1.2, R2): chaves compostas que prendem item, camada, versão e revisão ao mesmo estudo.
+
+
+def _outro_estudo(cenario, camada, nome='Outro estudo'):
+    return Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=camada.estudo.tema, nome=nome)
+
+
+def test_item_de_camada_de_outro_estudo_e_recusado(cenario, camada, pessoa):
+    # Mesma empresa e fazenda, estudo diferente: a FK composta com estudo_id recusa (R2).
+    revisao = _revisao(camada, pessoa)
+    outro = _outro_estudo(cenario, camada)
+    outra_camada = Camada.objects.create(estudo=outro, empresa=cenario.x, fazenda=cenario.f1, nome='Camada do outro estudo')
+    outra_versao = _versao(outra_camada, pessoa)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        ItemRevisao.objects.create(revisao=revisao, camada=outra_camada, versao=outra_versao, estudo=camada.estudo,
+                                   empresa=camada.empresa, fazenda=camada.fazenda)
+
+
+def test_dois_estudos_na_mesma_fazenda_tem_itens_proprios(cenario, camada, pessoa):
+    # O caminho feliz: cada estudo tem a sua revisão e o seu item, mesmo com empresa e fazenda iguais.
+    primeiro = _revisao(camada, pessoa)
+    ItemRevisao.objects.create(revisao=primeiro, camada=camada, versao=_versao(camada, pessoa), estudo=camada.estudo,
+                               empresa=camada.empresa, fazenda=camada.fazenda)
+    outro = _outro_estudo(cenario, camada)
+    outra_camada = Camada.objects.create(estudo=outro, empresa=cenario.x, fazenda=cenario.f1, nome='Camada do outro estudo')
+    segundo = _revisao(outra_camada, pessoa)
+    assert ItemRevisao.objects.create(
+        revisao=segundo, camada=outra_camada, versao=_versao(outra_camada, pessoa), estudo=outro,
+        empresa=cenario.x, fazenda=cenario.f1,
+    ).pk is not None
+
+
+def test_item_com_versao_de_outra_camada_do_mesmo_estudo_e_recusado(cenario, camada, pessoa):
+    # A versão tem de ser da camada do item (FK composta id, camada_id), não só da mesma fazenda (R2).
+    revisao = _revisao(camada, pessoa)
+    outra_camada = Camada.objects.create(estudo=camada.estudo, empresa=camada.empresa, fazenda=camada.fazenda, nome='Camada 2')
+    outra_versao = _versao(outra_camada, pessoa)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        ItemRevisao.objects.create(revisao=revisao, camada=camada, versao=outra_versao, estudo=camada.estudo,
+                                   empresa=camada.empresa, fazenda=camada.fazenda)
+
+
+def test_item_com_versao_da_propria_camada_e_aceito(cenario, camada, pessoa):
+    revisao = _revisao(camada, pessoa)
+    assert ItemRevisao.objects.create(
+        revisao=revisao, camada=camada, versao=_versao(camada, pessoa), estudo=camada.estudo,
+        empresa=camada.empresa, fazenda=camada.fazenda,
+    ).pk is not None
+
+
+def _atualizar_entrada_da_versao(versao_pk, revisao, estudo):
+    with transaction.atomic():
+        VersaoCamada.objects.filter(pk=versao_pk).update(revisao_de_entrada=revisao, estudo=estudo)
+
+
+def test_versao_recusa_revisao_de_entrada_de_outro_estudo(cenario, camada, pessoa):
+    # A revisão de entrada tem de ser do estudo da camada da versão (R2); a FK composta confere no banco.
+    versao = _versao(camada, pessoa)
+    outro = _outro_estudo(cenario, camada)
+    outra_camada = Camada.objects.create(estudo=outro, empresa=cenario.x, fazenda=cenario.f1, nome='Camada do outro estudo')
+    revisao_do_outro = _revisao(outra_camada, pessoa)
+    with pytest.raises(IntegrityError):
+        # O atomic fica na função auxiliar: dentro do `pytest.raises` só a chamada que deve falhar, e o erro desfaz o
+        # savepoint antes de a exceção ser capturada (Sonar: uma única invocação que pode lançar).
+        _atualizar_entrada_da_versao(versao.pk, revisao_do_outro, camada.estudo)
+
+
+def test_versao_aceita_revisao_de_entrada_do_proprio_estudo_e_nula(camada, pessoa):
+    versao = _versao(camada, pessoa)
+    assert versao.revisao_de_entrada_id is None  # nulo permitido antes da reconciliação
+    revisao = _revisao(camada, pessoa)
+    VersaoCamada.objects.filter(pk=versao.pk).update(revisao_de_entrada=revisao, estudo=camada.estudo)
+    versao.refresh_from_db()
+    assert versao.revisao_de_entrada_id == revisao.pk

@@ -40,7 +40,14 @@ x-ambiente-app: &ambiente_app
 # Definição comum das duas pilhas do app. Porta publicada só no `app_azul` (no verde colidiria na 8000).
 x-app: &app
   build: .
-  environment: *ambiente_app
+  environment:
+    <<: *ambiente_app
+    # Anexos (016): só os contêineres do app usam anexos; migração e estáticos não recebem o segredo. A URL vazia desliga
+    # o recurso; os limites têm padrão no `settings.py`.
+    CLOUDINARY_URL: ${CLOUDINARY_URL:-}
+    PHATI_ANEXO_TAMANHO_MAXIMO_BYTES: ${PHATI_ANEXO_TAMANHO_MAXIMO_BYTES:-}
+    PHATI_ANEXO_LINK_SEGUNDOS: ${PHATI_ANEXO_LINK_SEGUNDOS:-}
+    PHATI_ANEXO_PRAZO_SEGUNDOS: ${PHATI_ANEXO_PRAZO_SEGUNDOS:-}
   volumes:
     - pacotes:${PHATI_PACOTES_DIR:-/pacotes}  # versões do pacote offline (004b); sem volume sumiriam a cada recriação do contêiner
     - camadas:${PHATI_CAMADAS_DIR:-/camadas}  # originais e prévias de camada (008 D114 c); disco privado, sem rota pública

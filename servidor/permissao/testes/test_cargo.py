@@ -1,19 +1,17 @@
 """`gerenciar_cargo` (R8, R10, R16; T5.5b item 1): nível, escopo, permissões delegáveis e evento `cargo_alterado`."""
 
-from importlib import import_module
-
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
 
 from comum.models import EventoAuditoria
 from permissao.cargo import gerenciar_cargo
-from permissao.models import Cargo, Permissao
+from permissao.models import Cargo
+from permissao.testes.suporte import recarregar_catalogo
 
 
 @pytest.fixture(autouse=True)
 def catalogo(db):
-    for codigo, descricao, delegavel in import_module('permissao.migrations.0001_initial').ACOES:
-        Permissao.objects.get_or_create(codigo=codigo, defaults={'descricao': descricao, 'delegavel': delegavel})
+    recarregar_catalogo()
 
 
 def _com(fabrica_pessoa, conceder_direto, cargo, escopo, nome='Pessoa'):
@@ -70,6 +68,40 @@ def test_cargo_personalizado_gerencia_so_abaixo_e_so_o_que_tem(cenario, fabrica_
     for base, codigos in (('curador', ['ver']), ('administrador', ['ver']), ('usuario', ['ver', 'revogar_acesso'])):
         with pytest.raises(PermissionDenied):
             gerenciar_cargo(pessoa, cenario.x, 'Alto', codigos, base=base)
+    assert not Cargo.objects.filter(nome='Alto').exists()
+
+
+def test_acao_de_revisao_inclui_ver_revisao_em_analise_no_cargo(cenario, fabrica_pessoa, conceder_direto):
+    # A37/R18: cargo salvo com uma das três ações de revisão ganha `ver_revisao_em_analise` junto.
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    cargo = gerenciar_cargo(admin, cenario.x, 'Publica', ['ver', 'publicar_camada'], base='tecnico')
+    assert _codigos(cargo) == {'ver', 'publicar_camada', 'ver_revisao_em_analise'}
+
+
+@pytest.mark.parametrize('acao', ['publicar_camada', 'conferir_revisao_enviada', 'tornar_revisao_vigente'])
+def test_cada_acao_de_revisao_do_cargo_traz_ver_revisao_em_analise(cenario, fabrica_pessoa, conceder_direto, acao):
+    # A37/R18 (E17): a lista CARGO_COM_REVISAO é o ponto único; cada uma das três ações dispara a inclusão.
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    cargo = gerenciar_cargo(admin, cenario.x, 'Revisa', ['ver', acao], base='tecnico')
+    assert 'ver_revisao_em_analise' in _codigos(cargo)
+
+
+def test_cargo_sem_acao_de_revisao_nao_ganha_ver_revisao_em_analise(cenario, fabrica_pessoa, conceder_direto):
+    # Negativo: a inclusão não é automática para qualquer cargo; só as ações de revisão a disparam.
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    cargo = gerenciar_cargo(admin, cenario.x, 'Campo', ['ver', 'baixar_documento'], base='tecnico')
+    assert _codigos(cargo) == {'ver', 'baixar_documento'}
+
+
+def test_gerenciador_sem_ver_revisao_nao_salva_cargo_com_acao_de_revisao(cenario, fabrica_pessoa, conceder_direto):
+    # A37: a inclusão automática não pode virar escalada; quem salva precisa ter a ação nova.
+    from permissao.models import CargoPermissao
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    gestor = gerenciar_cargo(admin, cenario.x, 'Gestor', ['ver', 'gerenciar_cargo', 'publicar_camada'], base='curador')
+    CargoPermissao.objects.filter(cargo=gestor, permissao_id='ver_revisao_em_analise').delete()
+    pessoa = _com(fabrica_pessoa, conceder_direto, gestor, cenario.x, 'Gestora')
+    with pytest.raises(PermissionDenied):
+        gerenciar_cargo(pessoa, cenario.x, 'Alto', ['ver', 'publicar_camada'], base='tecnico')
     assert not Cargo.objects.filter(nome='Alto').exists()
 
 

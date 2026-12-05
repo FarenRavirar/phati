@@ -33,6 +33,11 @@ def test_acoes_de_auditoria_sao_as_do_r16():
         'tipo_estudo_criado', 'tipo_estudo_alterado', 'tipo_estudo_arquivado', 'tipo_estudo_desarquivado',
         'camada_esperada_criada', 'camada_esperada_alterada', 'camada_esperada_arquivada', 'camada_esperada_desarquivada',
         'estudo_criado', 'estudo_alterado', 'estudo_arquivado', 'estudo_desarquivado',  # 014 R10 (estudos)
+        'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado', 'revisao_tornada_vigente',
+        'revisao_recusada', 'revisao_conferida',  # 015 R17 (revisão de estudo)
+        'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_validade_alterada',  # 016 R16 (anexos)
+        'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
+        'documento_eliminado', 'cota_armazenamento_alterada',  # 016 R24 (cota)
     }
 
 
@@ -223,3 +228,61 @@ def test_insert_sem_as_colunas_novas_continua_valido_e_grava_nulo(cenario):
         )
     evento = EventoAuditoria.objects.get(acao='fazenda_criada', alvo_id=cenario.f1.pk)
     assert (evento.fazenda_id, evento.sub_area_id) == (None, None)
+
+
+
+# --- Anexos de fazenda (016 T3.4, R16, R24) ------------------------------------------------------------------------------
+
+
+class _DocumentoFalso:
+    """Objeto com `pk` e `fazenda_id`, de classe chamada `Documento`: é o que `_lugar_do_alvo` e `auditar` leem."""
+
+    def __init__(self, pk=7, fazenda_id=3):
+        self.pk = pk
+        self.fazenda_id = fazenda_id
+
+
+_DocumentoFalso.__name__ = 'Documento'
+
+
+def test_auditoria_de_documento_tem_lugar_da_fazenda_sem_sub_area():
+    from comum.auditoria import _lugar_do_alvo
+
+    assert _lugar_do_alvo(_DocumentoFalso(fazenda_id=3)) == (3, None)
+
+
+class _CotaFalsa:
+    """`CotaArmazenamento` também ocupa a fazenda (sem sub-área): o evento de cota fica no escopo dela (016 R24)."""
+
+    def __init__(self, pk=9, fazenda_id=5):
+        self.pk = pk
+        self.fazenda_id = fazenda_id
+
+
+_CotaFalsa.__name__ = 'CotaArmazenamento'
+
+
+def test_auditoria_de_cota_tem_lugar_da_fazenda_sem_sub_area():
+    from comum.auditoria import _lugar_do_alvo
+
+    assert _lugar_do_alvo(_CotaFalsa(fazenda_id=5)) == (5, None)
+
+
+def test_evento_de_envio_descarta_nome_url_e_hash_fora_da_lista():
+    """Campo fora de `CAMPOS_PERMITIDOS` não chega ao banco: nome do arquivo, URL e identificador da nuvem ficam de fora."""
+    auditar('documento_enviado', alvo=_DocumentoFalso(), detalhes={
+        'documento_id': 7, 'tamanho_bytes': 60, 'nome_exibicao': 'laudo.pdf', 'cloud_public_id': 'anexos/3/abc',
+        'url': 'https://exemplo.invalido/assinada', 'sha256': 'a' * 64,
+    })
+    (evento,) = EventoAuditoria.objects.filter(acao='documento_enviado')
+    assert evento.detalhes == {'documento_id': 7, 'tamanho_bytes': 60}
+    assert evento.fazenda_id == 3
+    assert evento.sub_area_id is None
+
+
+def test_evento_de_cota_grava_os_dois_valores_e_nulo_como_sem_limite():
+    auditar('cota_armazenamento_alterada', alvo=_DocumentoFalso(pk=9), detalhes={
+        'fazenda_id': 3, 'cota_anterior_bytes': None, 'cota_nova_bytes': 500, 'outro': 'x',
+    })
+    (evento,) = EventoAuditoria.objects.filter(acao='cota_armazenamento_alterada')
+    assert evento.detalhes == {'fazenda_id': 3, 'cota_anterior_bytes': None, 'cota_nova_bytes': 500}

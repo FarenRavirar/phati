@@ -192,7 +192,7 @@ def test_acao_reservada_declarada_no_codigo_e_detectada(tmp_path):
 
 
 def test_rota_de_dados_da_web_marcada_exige_linha_na_matriz():
-    dados = {'mapa_camadas', 'saude', 'pacote_manifesto', 'pacote_camadas', 'pacote_arquivo', 'fazendas_csv', 'sino', 'busca'}
+    dados = {'mapa_camadas', 'saude', 'pacote_manifesto', 'pacote_camadas', 'pacote_arquivo', 'fazendas_csv', 'estudo_exportar', 'sino', 'busca'}
     assert _rotas_de_dados_da_web() == dados
     rotas = _matriz()['rotas']
     sem_linha = {nome: texto for nome, texto in rotas.items() if nome not in dados}
@@ -248,3 +248,9 @@ def test_view_de_dado_sob_include_e_com_http_response_tambem_e_vista():
     ]
     assert _entregam_dado_sem_marca(padroes) == ['esquecida']
     assert _rotas_de_dados_da_web(padroes) == {'marcada'}
+
+
+@pytest.mark.django_db
+def test_acao_ver_revisao_em_analise_entra_na_matriz_com_texto():
+    # Spec 015 T1.4: a ação nova do catálogo tem linha e texto na matriz (a tela vem na Fase 5).
+    assert _matriz()['acoes']['ver_revisao_em_analise'].strip()

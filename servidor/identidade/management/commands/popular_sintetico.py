@@ -8,6 +8,7 @@ as credenciais do dono do banco (serviço `migracao` do compose): o papel `app` 
 import json
 import os
 import secrets
+import uuid
 from datetime import timedelta
 
 from django.conf import settings
@@ -16,14 +17,16 @@ from django.db import transaction
 from django.utils import timezone
 
 from catalogo.envios import criar_envio
-from catalogo.models import Camada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.models import (
+    Camada, CategoriaDocumento, Documento, EnvioCamada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada,
+)
 from comum.sintetico import cpf_sintetico
 from django.contrib.gis.geos import GEOSGeometry
 from identidade import senha
 from identidade.models import Pessoa
 from pacote.sintetico import instalar_referencia
 from permissao import convite, delegacao
-from permissao.models import Cargo
+from permissao.models import Cargo, CategoriaDado
 from territorio import cadastro
 from territorio.models import Empresa
 
@@ -89,6 +92,19 @@ def _envio_vencido(administrador, fazenda):
     return str(envio.publico_id)
 
 
+def _documento_sintetico(empresa, fazenda, administrador):
+    """Categoria e documento `ativo` sintéticos (016 T2.3). Sem rede: o `public_id` é inventado e não existe no provedor,
+    e o nome, o hash e o tamanho são de mentira. Só para a tela e os testes, nunca dado de cliente."""
+    categoria = CategoriaDocumento.objects.create(empresa=empresa, nome='Categoria sintética', validade_usual_dias=30)
+    dado, _ = CategoriaDado.objects.get_or_create(empresa=empresa, nome='Dado sintético')
+    return Documento.objects.create(
+        empresa=empresa, fazenda=fazenda, categoria_documento=categoria, categoria_dado=dado, estado='ativo',
+        nome_exibicao='Documento sintético', extensao='pdf', mime='application/pdf', tamanho_bytes=1024,
+        sha256='0' * 64, cloud_public_id=f'anexos/{uuid.uuid4()}', cloud_resource_type='image',
+        cloud_type='authenticated', cloud_format='pdf', criado_por=administrador,
+    )
+
+
 def _estudo(empresa, fazenda):
     """Estudo sintético na fazenda A3: a tela de publicação mostra o formulário. A A1 fica sem estudo de propósito."""
     tema = Tema.objects.create(empresa=empresa, nome='Tema sintético')
@@ -118,9 +134,24 @@ def _divisao_da_a3(administrador, empresa, fazenda, estudo):
     for nome, anel in NOS_DA_A3:
         no = cadastro.criar_sub_area(administrador, fazenda, nome)
         nos.append((no, GEOSGeometry('POLYGON((%s))' % ', '.join(f'{x} {y}' for x, y in anel), srid=4674)))
-    camada = Camada.objects.create(estudo=estudo, empresa=empresa, fazenda=fazenda, nome='Divisão sintética', coluna_no='no')
+    camada = Camada.objects.create(estudo=estudo, empresa=empresa, fazenda=fazenda, nome='Divisão sintética')
     versao = VersaoCamada.objects.create(camada=camada, empresa=empresa, fazenda=fazenda, numero=1,
                                          sistema_original='WGS 84', origem='Divisão sintética', enviada_por=administrador)
+    # Spec 015, R19: revisão nasce em análise, recebe o item e só então vira vigente; a marca de divisão vai só no item
+    # (Fase 2, T2.5: `Camada.coluna_no` deixa de ser gravado; leitores usam o item da revisão).
+    revisao = RevisaoEstudo.objects.create(
+        empresa=empresa, fazenda=fazenda, estudo=estudo, numero=1, estado='em_analise',
+        criada_por=administrador, resumo_mudanca='Revisão inicial sintética', edicao=1,
+    )
+    ItemRevisao.objects.create(
+        revisao=revisao, camada=camada, versao=versao, estudo=estudo, empresa=empresa, fazenda=fazenda,
+        coluna_no='no', limite=False,
+    )
+    RevisaoEstudo.objects.filter(pk=revisao.pk).update(
+        estado='vigente', decidida_por=administrador, decidida_em=timezone.now(),
+        justificativa='Carga sintética para o ambiente de teste',
+    )
+    VersaoCamada.objects.filter(pk=versao.pk).update(revisao_de_entrada=revisao, estudo=estudo)
     for no, geometria in nos:
         Feicao.objects.create(versao=versao, empresa=empresa, fazenda=fazenda, sub_area=no, geometria=geometria, valores={'no': no.nome})
     return [no.pk for no, _ in nos]
@@ -149,6 +180,7 @@ def popular():
         fazendas_a = [cadastro.criar_fazenda(administrador_a, empresa_a, f'Fazenda Inventada A{n}') for n in (1, 2, 3)]
         fazenda_b = cadastro.criar_fazenda(administrador_b, empresa_b, 'Fazenda Inventada B1')
         envio_vencido = _envio_vencido(administrador_a, fazendas_a[0])
+        documento_a2 = _documento_sintetico(empresa_a, fazendas_a[1], administrador_a)  # 016 T2.3: sem rede, só sintético
         estudo_a3 = _estudo(empresa_a, fazendas_a[2])  # estudo na A3 para a publicação (008 T4.2); a A1 segue sem estudo (estado vazio)
         nos_a3 = _divisao_da_a3(administrador_a, empresa_a, fazendas_a[2], estudo_a3)
         instalar_referencia(fazendas_a[1])  # pacote de referência só na A2: as fazendas A1 e A3 seguem sem pacote (testes do mapa da 004 e da 004b)
@@ -168,6 +200,7 @@ def popular():
         'turmas': turmas,
         'sem_acesso': {'cpf': cpf_sintetico(5)},
         'inexistente': {'cpf': cpf_sintetico(99)},  # CPF válido que ninguém tem: falha de login sem bloquear pessoa real
+        'documentos': {'ativo_a2': str(documento_a2.publico_id)},  # 016 T2.3: documento sintético ativo na A2
         'empresa_a': empresa_a.pk,
         'empresa_b': empresa_b.pk,
         'fazendas_a': [fazenda.pk for fazenda in fazendas_a],

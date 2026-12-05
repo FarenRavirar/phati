@@ -32,25 +32,10 @@ const WRAPPER_CODEX = 'phati-executor-codex';
 const PICO_DEEPSEEK_MSG = 'entrou no horário de pico DeepSeek; pergunte ao mantenedor por AskUserQuestion se quer continuar e, se sim, repita com --pico-aprovado';
 const RECUSA_DEEPSEEK_MSG = 'o mantenedor recusou o DeepSeek nesta janela de pico; siga a tarefa com o Haiku (Agent subagent_type executor; ajudante-haiku para leitura), sem perguntar de novo';
 
-// Pico comercial asiático da DeepSeek: seg-sex UTC em [01:00,04:00) e
-// [06:00,10:00). `agora` é ISO 8601 injetável (PHATI_AGORA_UTC) para teste.
-function calcularJanelaPico(agora) {
-  let quando;
-  if (typeof agora === 'string' && agora.trim() !== '') {
-    quando = new Date(agora);
-    if (Number.isNaN(quando.getTime())) quando = new Date();
-  } else {
-    quando = new Date();
-  }
-  const diaSemana = quando.getUTCDay();
-  if (diaSemana === 0 || diaSemana === 6) return null;
-  const hora = quando.getUTCHours();
-  let inicio;
-  if (hora >= 1 && hora < 4) inicio = '01';
-  else if (hora >= 6 && hora < 10) inicio = '06';
-  else return null;
-  return { id: `${quando.toISOString().slice(0, 10)}T${inicio}`, inicio };
-}
+// Pico DeepSeek: regra única em .claude/deepseek-horario.json, compartilhada
+// com o wrapper phati-executor-deepseek (fim de semana e feriados off-peak).
+// `agora` é ISO 8601 injetável (PHATI_AGORA_UTC) para teste.
+const { calcularJanelaPico } = require(path.join(__dirname, 'deepseek-horario.js'));
 
 function dirEstadoPico(home) {
   return process.env.PHATI_ESTADO_PICO_DIR

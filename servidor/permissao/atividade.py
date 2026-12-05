@@ -10,11 +10,16 @@ fora do escopo do leitor não aparece. Os nomes de pessoa só saem de eventos j�
 
 from dataclasses import dataclass
 
+from catalogo.alcance import (
+    ACAO_REVISAO_EM_ANALISE, documentos_com_revisao_visivel, estados_de_revisoes, exige_ver_revisao_em_analise,
+    versoes_aprovadas,
+)
+from catalogo.models import Documento
 from comum.auditoria_rotulos import rotulo_e_resumo
 from comum.models import EventoAuditoria
 from identidade.models import Pessoa
 from permissao.auditoria_leitura import CONVITE_SEM_VINCULO, REMOVIDA, SISTEMA
-from permissao.models import NIVEL_DA_BASE
+from permissao.models import BASES_COM_CATEGORIA, NIVEL_DA_BASE
 from permissao.pode import Alvo, escopos_da_acao, memoria_de
 from territorio.models import Empresa, Fazenda, SubArea
 
@@ -32,7 +37,21 @@ ACOES_DA_ATIVIDADE = frozenset({
     'tipo_estudo_criado', 'tipo_estudo_alterado', 'tipo_estudo_arquivado', 'tipo_estudo_desarquivado',
     'camada_esperada_criada', 'camada_esperada_alterada', 'camada_esperada_arquivada', 'camada_esperada_desarquivada',
     'estudo_criado', 'estudo_alterado', 'estudo_arquivado', 'estudo_desarquivado',
+    # Revisão de estudo (spec 015, R17): a visibilidade do evento segue a situação da revisão (`_exige_analise`).
+    'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado', 'revisao_tornada_vigente', 'revisao_recusada',
+    'revisao_conferida',
+    # Anexos de fazenda e cota (016 R16, R24). Visibilidade própria em `_acesso_ao_anexo`: o evento de documento só sai
+    # para quem lê o documento (`baixar_documento` no lugar, em cargo sem restrição de categoria), o de categoria para quem
+    # gere categoria, e o de cota só para o Administrador da empresa inteira. Nome, URL e hash nunca saem (CAMPOS_PERMITIDOS).
+    'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_validade_alterada', 'documento_eliminado',
+    'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
+    'cota_armazenamento_alterada',
 })
+ACOES_DE_DOCUMENTO = frozenset({
+    'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_validade_alterada', 'documento_eliminado',
+})
+ACOES_DE_CATEGORIA = frozenset({'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada'})
+ACOES_DE_COTA = frozenset({'cota_armazenamento_alterada'})
 _NIVEL_ADMINISTRADOR = NIVEL_DA_BASE['administrador']
 # shortcut: lotes de 100 eventos, lidos até achar `limite` visíveis; cada lote acrescenta leituras de pessoa e de sub-área.
 # Subir o lote, ou indexar (fazenda_id, -id), quando o painel ficar lento em empresa com muito evento.
@@ -41,7 +60,8 @@ _NOMEADOS = {'Empresa': Empresa, 'Fazenda': Fazenda, 'SubArea': SubArea}
 _ROTULO_DO_ALVO = {
     'Empresa': 'Empresa', 'Fazenda': 'Fazenda', 'SubArea': 'Sub-área', 'Concessao': 'Acesso', 'Convite': 'Convite',
     'Pessoa': 'Pessoa', 'Cargo': 'Cargo', 'NivelDivisao': 'Nível', 'VersaoCamada': 'Camada',
-    'Tema': 'Tipo de estudo', 'CamadaEsperada': 'Camada esperada', 'Estudo': 'Estudo',
+    'Tema': 'Tipo de estudo', 'CamadaEsperada': 'Camada esperada', 'Estudo': 'Estudo', 'RevisaoEstudo': 'Revisão',
+    'Documento': 'Documento', 'CotaArmazenamento': 'Cota de armazenamento', 'CategoriaDocumento': 'Categoria de documento',
 }
 
 
@@ -50,6 +70,8 @@ class _Leitor:
     pessoa: object
     plataforma: bool
     concessoes: tuple  # vínculos com `ver_atividade`: são eles que dão o escopo e o nível de quem lê
+    analise: tuple  # vínculos com `ver_revisao_em_analise`: o evento de revisão em análise exige um deles no lugar
+    todos: tuple  # todos os vínculos da pessoa: as ações de anexo e categoria valem em qualquer um, não só nos de `ver_atividade`
 
 
 def _nivel_no_lugar(vinculos, lugar):
@@ -64,10 +86,36 @@ def _lugar(evento, caminhos):
     return Alvo(evento.empresa_id, evento.fazenda_id, evento.sub_area_id, caminho)
 
 
-def _pode_ver(evento, leitor, caminhos, autores):
+def _acesso_ao_anexo(evento, leitor, lugar, documentos_visiveis):
+    """Evento de anexo, categoria ou cota só existe para quem o acessa (016 R16, R24). Lado seguro: na dúvida, some.
+
+    Documento: `baixar_documento` cobrindo o lugar, em cargo que não restringe por categoria (o evento não carrega a
+    categoria do dado, então o restrito fica de fora), e a revisão dele visível pela regra de leitura (`catalogo/alcance`).
+    Categoria: `gerenciar_categoria_documento` na empresa do evento. Cota: só o Administrador da empresa inteira.
+    As ações de anexo e categoria são avaliadas em TODOS os vínculos da pessoa, não só nos que dão `ver_atividade`; o
+    escopo e o nível de leitura continuam por `leitor.concessoes` (em `_pode_ver`)."""
+    if evento.acao in ACOES_DE_DOCUMENTO:
+        return evento.alvo_id in documentos_visiveis and any(
+            vinculo.tem('baixar_documento') and vinculo.cobre(lugar) and vinculo.base not in BASES_COM_CATEGORIA
+            for vinculo in leitor.todos
+        )
+    if evento.acao in ACOES_DE_CATEGORIA:
+        return any(vinculo.tem('gerenciar_categoria_documento') and vinculo.concessao.empresa_id == evento.empresa_id
+                   for vinculo in leitor.todos)
+    if evento.acao in ACOES_DE_COTA:
+        return any(vinculo.base == 'administrador' and vinculo.concessao.fazenda_id is None
+                   and vinculo.concessao.empresa_id == evento.empresa_id for vinculo in leitor.concessoes)
+    return True
+
+
+def _pode_ver(evento, leitor, caminhos, autores, documentos_visiveis, exige_analise=False):
     if leitor.plataforma:
         return True
     lugar = _lugar(evento, caminhos)
+    if not _acesso_ao_anexo(evento, leitor, lugar, documentos_visiveis):
+        return False
+    if exige_analise and not any(vinculo.cobre(lugar) for vinculo in leitor.analise):
+        return False  # sem `ver_revisao_em_analise` no lugar do evento, o evento de revisão em análise não existe
     nivel_do_leitor = _nivel_no_lugar(leitor.concessoes, lugar)
     if nivel_do_leitor == 0:  # fora do escopo; evento antigo (sem fazenda) só passa a quem cobre a empresa inteira
         return False
@@ -93,7 +141,14 @@ def _visiveis(lote, leitor):
         pessoa.pk: pessoa
         for pessoa in Pessoa.objects.filter(pk__in={e.pessoa_id for e in lote if e.pessoa_id is not None} - {leitor.pessoa.pk})
     }
-    return [e for e in lote if _pode_ver(e, leitor, caminhos, autores)]
+    # Duas consultas fixas por lote, independentes do número de eventos (spec 015, §"Atividade recente"), na regra de alcance.
+    aprovadas = versoes_aprovadas({e.alvo_id for e in lote if e.alvo_tipo == 'VersaoCamada'})
+    estados = estados_de_revisoes({e.alvo_id for e in lote if e.alvo_tipo == 'RevisaoEstudo'})
+    # Anexos: a visibilidade da revisão do documento segue a regra de leitura, em lote por fazenda (016 R8/R16).
+    documentos_visiveis = documentos_com_revisao_visivel(leitor.pessoa, Documento.objects.filter(
+        pk__in={e.alvo_id for e in lote if e.alvo_tipo == 'Documento'}).values_list('pk', 'revisao_id', 'fazenda_id'))
+    return [e for e in lote if _pode_ver(e, leitor, caminhos, autores, documentos_visiveis,
+                                         exige_ver_revisao_em_analise(e.alvo_tipo, e.alvo_id, aprovadas, estados))]
 
 
 def _alvo_texto(evento, nomes_do_alvo):
@@ -140,8 +195,10 @@ def atividade_visivel(pessoa, empresa_id, limite=20):
     if not pode_ver_atividade(pessoa, empresa_id):
         return []
     escopos = escopos_da_acao(pessoa, ACAO)
-    concessoes = tuple(vinculo for vinculo in memoria_de(pessoa).vinculos if ACAO in vinculo.permissoes)
-    leitor = _Leitor(pessoa, escopos.plataforma, concessoes)
+    vinculos = memoria_de(pessoa).vinculos
+    concessoes = tuple(vinculo for vinculo in vinculos if ACAO in vinculo.permissoes)
+    analise = tuple(vinculo for vinculo in vinculos if ACAO_REVISAO_EM_ANALISE in vinculo.permissoes)
+    leitor = _Leitor(pessoa, escopos.plataforma, concessoes, analise, vinculos)
     base = _candidatos(empresa_id, escopos)
     achados, cursor = [], None
     while len(achados) < limite:

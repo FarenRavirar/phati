@@ -16,8 +16,11 @@ from django.db import connection
 from django.test import Client
 from django.utils import timezone
 
+from catalogo import revisao
 from catalogo.ingestao import Limites, MENSAGEM_TAMANHO
-from catalogo.models import AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao,
+                             RevisaoEstudo, Tema, VersaoCamada)
+from catalogo.testes.suporte_revisao import na_revisao_vigente
 from catalogo.testes.test_ingestao import geojson
 from identidade import cpf as modulo_cpf
 from projeto.ficha import CAMPOS, SEM_INFORMACAO
@@ -120,6 +123,93 @@ def test_feliz_envia_le_previa_publica_lista_e_le_feicoes(camadas, mundo):
     assert [i['indice'] for i in v2['itens']] == [1, 2]
     pks = list(Feicao.objects.filter(versao__camada__publico_id=camada_id, versao__numero=2).order_by('id').values_list('id', flat=True))
     assert pks[0] > 2
+
+
+# --- divisão na listagem: só a marca do item vigente ----------------------------------------------------------------
+
+def _camada_com_divisao(mundo, *, estado, coluna_no, numero=1):
+    camada = Camada.objects.create(estudo=mundo.estudo, empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk,
+                                   nome=f'Divisão {numero}')
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintetico', hash_original='a' * 64, caminho_original='d.bin', enviada_por=mundo.operador,
+        estudo_id=mundo.estudo.pk,
+    )
+    revisao_estudo = RevisaoEstudo.objects.create(
+        empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk, estudo=mundo.estudo, numero=numero, estado=estado,
+        criada_por=mundo.operador, resumo_mudanca='Resumo sintético',
+    )
+    ItemRevisao.objects.create(revisao=revisao_estudo, camada=camada, versao=versao, estudo=mundo.estudo,
+                               empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk, coluna_no=coluna_no)
+    return camada, revisao_estudo
+
+
+def _divisao_da_lista(mundo, quem=None):
+    quem = quem or mundo.operador
+    return {item['nome']: item['divisao']
+            for item in _ler(quem, f'fazendas/{mundo.f1.pk}/camadas').json()['itens']}
+
+
+def _edicao_de(revisao_estudo):
+    return RevisaoEstudo.objects.get(pk=revisao_estudo.pk).edicao
+
+
+def test_lista_de_camadas_mostra_divisao_do_item_atual_visivel(camadas, mundo, cenario, fabrica_pessoa, conceder_direto):
+    # R9/E10: a divisão é a marca do item atual visível. Quem vê a em análise (operador) vê a dela; quem não vê, a da vigente.
+    tecnico = fabrica_pessoa('Técnico sem análise')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1)
+    _, em_analise = _camada_com_divisao(mundo, estado='em_analise', coluna_no='no')
+    assert _divisao_da_lista(mundo) == {'Divisão 1': True}  # operador vê a em análise com a divisão marcada
+    assert _divisao_da_lista(mundo, tecnico) == {}  # negativo: sem vigente, o Técnico não vê a camada
+    revisao.tornar_vigente(mundo.operador, em_analise, 'Aprovação sintética', _edicao_de(em_analise))
+    assert _divisao_da_lista(mundo, tecnico) == {'Divisão 1': True}
+    # A retirada da divisão em análise aparece para quem vê a análise; o Técnico segue com a vigente, que ainda tem divisão.
+    vigente = RevisaoEstudo.objects.get(pk=em_analise.pk)
+    nova = revisao.nova_a_partir_de(mundo.operador, vigente)
+    item = ItemRevisao.objects.get(revisao=nova)
+    revisao.editar_item(mundo.operador, nova, item, _edicao_de(nova), retirar_divisao=True)
+    assert _divisao_da_lista(mundo) == {'Divisão 1': False}
+    assert _divisao_da_lista(mundo, tecnico) == {'Divisão 1': True}
+    revisao.editar(mundo.operador, nova, 'Retira a divisão', '', '', _edicao_de(nova))
+    revisao.tornar_vigente(mundo.operador, nova, 'Retirada aprovada', _edicao_de(nova))
+    assert _divisao_da_lista(mundo, tecnico) == {'Divisão 1': False}
+
+
+def test_revisao_em_analise_some_da_lista_e_da_feicao_sem_a_acao(camadas, mundo, cenario, fabrica_pessoa, conceder_direto):
+    # A7 (URL direta, spec 015 R9): sem `ver_revisao_em_analise`, a camada só em análise não entra na lista e a versão dela dá
+    # 404 igual ao de inexistente. Com a ação (operador), entra e lê. A camada vigente segue visível para os dois.
+    tecnico = fabrica_pessoa('Técnico sem análise')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1)
+    vigente = _camada_com_feicoes_por_no(mundo, cenario)
+    em_analise, _ = _camada_com_divisao(mundo, estado='em_analise', coluna_no='', numero=2)
+    lista_do_tecnico = {item['camada_id'] for item in _ler(tecnico, f'fazendas/{mundo.f1.pk}/camadas').json()['itens']}
+    assert str(vigente.publico_id) in lista_do_tecnico
+    assert str(em_analise.publico_id) not in lista_do_tecnico  # negativo: a em análise não existe para o Técnico
+    assert _ler(tecnico, f'camadas/{em_analise.publico_id}/versoes/1/feicoes').status_code == 404
+    lista_do_operador = {item['camada_id'] for item in _ler(mundo.operador, f'fazendas/{mundo.f1.pk}/camadas').json()['itens']}
+    assert str(em_analise.publico_id) in lista_do_operador
+    assert _ler(mundo.operador, f'camadas/{em_analise.publico_id}/versoes/1/feicoes').status_code == 200
+
+
+def test_versao_em_analise_da_mesma_camada_so_abre_com_a_acao_e_404_igual_ao_inexistente(camadas, mundo, cenario, fabrica_pessoa, conceder_direto):
+    # A7 (URL direta, spec 015 R9): a camada tem a v1 vigente e a v2 só em análise. A checagem da versão pedida pelo número
+    # (api.py, `versoes_visiveis(consultaveis=True)`) é que barra a v2 do Técnico; a camada, sozinha, já passa.
+    tecnico = fabrica_pessoa('Técnico sem análise')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1)
+    camada = _camada_com_feicoes_por_no(mundo, cenario)  # v1 numa revisão vigente
+    v2 = VersaoCamada.objects.create(camada=camada, empresa=cenario.x, fazenda=cenario.f1, numero=2,
+                                     sistema_original='WGS 84', origem='Sintético', enviada_por=mundo.operador)
+    em_analise = RevisaoEstudo.objects.create(empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, estudo=mundo.estudo, numero=2,
+                                              estado='em_analise', criada_por=mundo.operador, resumo_mudanca='Resumo sintético')
+    ItemRevisao.objects.create(revisao=em_analise, camada=camada, versao=v2, estudo=mundo.estudo, empresa_id=cenario.x.pk,
+                               fazenda_id=cenario.f1.pk, coluna_no='')
+    url = f'camadas/{camada.publico_id}/versoes'
+    assert _ler(tecnico, f'{url}/1/feicoes').status_code == 200  # a vigente é legível
+    sem_acao = _ler(tecnico, f'{url}/2/feicoes')
+    inexistente = _ler(tecnico, f'{url}/9/feicoes')
+    assert sem_acao.status_code == inexistente.status_code == 404  # negativo: em análise sem a ação é igual a inexistente
+    assert sem_acao.json() == inexistente.json() == NAO_ENCONTRADO
+    assert _ler(mundo.operador, f'{url}/2/feicoes').status_code == 200  # com `ver_revisao_em_analise`, a em análise abre
 
 
 # --- geometria da prévia para o mapa (R12) -----------------------------------------------------------------------------
@@ -369,14 +459,85 @@ def test_camada_esperada_ausente_mantem_e_nula_remove_o_vinculo(camadas, mundo):
 
     sem_campo = _publicar(mundo.operador, _envio_do_operador(mundo), estudo_id=mundo.estudo.pk, camada_id=camada_id, nos=nos)
     assert sem_campo.status_code == 201, sem_campo.content
-    assert Camada.objects.get(publico_id=camada_id).camada_esperada_id == esperada.pk  # ausente mantém
+    item = ItemRevisao.objects.get(camada__publico_id=camada_id, revisao__estado='em_analise')
+    assert item.camada_esperada_id == esperada.pk  # ausente mantém a do item (R3)
 
     CamadaEsperada.objects.filter(pk=esperada.pk).update(
         arquivada_em=timezone.now(), arquivada_por=mundo.operador, arquivamento=uuid4())
     nula = _publicar(mundo.operador, _envio_do_operador(mundo), estudo_id=mundo.estudo.pk, camada_id=camada_id,
                      camada_esperada_id=None, nos=nos)
     assert nula.status_code == 201, nula.content
-    assert Camada.objects.get(publico_id=camada_id).camada_esperada_id is None  # nulo remove, mesmo com a anterior arquivada
+    item = ItemRevisao.objects.get(camada__publico_id=camada_id, revisao__estado='em_analise')
+    assert item.camada_esperada_id is None  # nulo remove, mesmo com a anterior arquivada
+
+
+# --- marcas da publicação pela URL real: omitido herda, nulo/falso remove, texto/verdadeiro define (R15) ---------------
+
+
+def _poligonos_das_marcas():
+    return geojson([_poligono(no='G1', cult='Soja', cult2='Milho'), _poligono(no='G2', cult='Soja', cult2='Milho')])
+
+
+def _item_em_analise_da(camada_id):
+    return ItemRevisao.objects.get(camada__publico_id=camada_id, revisao__estado='em_analise')
+
+
+def test_publicacao_http_campos_omitidos_herdam_divisao_limite_e_cultura(camadas, mundo):
+    primeira = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                         coluna_no='no', limite=True, coluna_cultura='cult')
+    assert primeira.status_code == 201, primeira.content
+    camada_id = primeira.json()['camada_id']
+    # Segundo envio sem nenhuma das três marcas: herda o item anterior da camada (R15).
+    segunda = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                        camada_id=camada_id)
+    assert segunda.status_code == 201, segunda.content
+    item = _item_em_analise_da(camada_id)
+    assert (item.coluna_no, item.coluna_cultura, item.limite) == ('no', 'cult', True)
+
+
+def test_publicacao_http_coluna_no_nula_remove_divisao_e_cultura(camadas, mundo):
+    primeira = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                         coluna_no='no', coluna_cultura='cult')
+    assert primeira.status_code == 201, primeira.content
+    camada_id = primeira.json()['camada_id']
+    # Nulo explícito retira a divisão; a cultura herdada cai junto, sem ser informada (R15).
+    segunda = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                        camada_id=camada_id, coluna_no=None, nos=[mundo.g1.pk, mundo.g1.pk])
+    assert segunda.status_code == 201, segunda.content
+    item = _item_em_analise_da(camada_id)
+    assert (item.coluna_no, item.coluna_cultura) == ('', '')
+
+
+def test_publicacao_http_coluna_cultura_nula_limpa_e_texto_define(camadas, mundo):
+    primeira = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                         coluna_no='no', coluna_cultura='cult')
+    assert primeira.status_code == 201, primeira.content
+    camada_id = primeira.json()['camada_id']
+    # Nulo explícito limpa a cultura, mantendo a divisão herdada.
+    nula = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                     camada_id=camada_id, coluna_cultura=None)
+    assert nula.status_code == 201, nula.content
+    item = _item_em_analise_da(camada_id)
+    assert (item.coluna_no, item.coluna_cultura) == ('no', '')
+    # Texto define outra coluna de cultura, com a divisão ainda herdada.
+    texto = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                      camada_id=camada_id, coluna_cultura='cult2')
+    assert texto.status_code == 201, texto.content
+    item = _item_em_analise_da(camada_id)
+    assert (item.coluna_no, item.coluna_cultura) == ('no', 'cult2')
+
+
+def test_publicacao_http_limite_verdadeiro_e_falso_define_a_marca(camadas, mundo):
+    primeira = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                         limite=True, nos=[mundo.g1.pk, mundo.g1.pk])
+    assert primeira.status_code == 201, primeira.content
+    camada_id = primeira.json()['camada_id']
+    assert _item_em_analise_da(camada_id).limite is True
+    # Falso explícito remove o limite.
+    segunda = _publicar(mundo.operador, _envio_do_operador(mundo, _poligonos_das_marcas()), estudo_id=mundo.estudo.pk,
+                        camada_id=camada_id, limite=False, nos=[mundo.g1.pk, mundo.g1.pk])
+    assert segunda.status_code == 201, segunda.content
+    assert _item_em_analise_da(camada_id).limite is False
 
 
 def test_envio_pelo_navegador_exige_o_token_csrf(camadas, mundo):
@@ -508,6 +669,7 @@ def _camada_com_feicoes_por_no(mundo, cenario):
     for no in (cenario.g2, cenario.g1, None):  # G2 antes de G1: a feição proibida vem antes da permitida (ordinal, T3.8)
         Feicao.objects.create(versao=versao, empresa=cenario.x, fazenda=cenario.f1, sub_area=no,
                               geometria=GEOSGeometry(quadrado, srid=4674), valores={'no': no.nome if no else 'fazenda'})
+    na_revisao_vigente(camada, mundo.operador)  # spec 015, R9: a leitura só vê camada com item na revisão atual
     return camada
 
 
@@ -524,6 +686,52 @@ def test_no_com_ver_le_so_as_feicoes_do_proprio_no(camadas, mundo, cenario, fabr
     assert itens[0]['indice'] == 1  # o ordinal conta só o que a pessoa lê: não vaza a posição das outras
     # Os valores de nó de outras feições não aparecem em nenhum lugar da resposta.
     assert 'G2' not in resposta.content.decode() and 'fazenda' not in resposta.content.decode()
+
+
+def _camada_por_no(mundo, cenario, nos, estado='vigente'):
+    # Camada com uma feição por nó de `nos`. `vigente`: item na revisão vigente; `em_analise`: item só na revisão em análise.
+    from django.contrib.gis.geos import GEOSGeometry  # noqa: PLC0415 (import local: só estes testes usam geometria)
+    camada = Camada.objects.create(estudo=mundo.estudo, empresa=cenario.x, fazenda=cenario.f1, nome=f'Camada {uuid4().hex[:8]}')
+    versao = VersaoCamada.objects.create(camada=camada, empresa=cenario.x, fazenda=cenario.f1, numero=1,
+                                         sistema_original='WGS 84', origem='Sintético', enviada_por=mundo.operador)
+    quadrado = 'POLYGON((-48.3 -10.7, -48.29 -10.7, -48.29 -10.69, -48.3 -10.69, -48.3 -10.7))'
+    AtributoVersao.objects.create(versao=versao, empresa=cenario.x, fazenda=cenario.f1, nome='no')
+    for no in nos:
+        Feicao.objects.create(versao=versao, empresa=cenario.x, fazenda=cenario.f1, sub_area=no,
+                              geometria=GEOSGeometry(quadrado, srid=4674), valores={'no': no.nome})
+    if estado == 'vigente':
+        na_revisao_vigente(camada, mundo.operador)
+    else:
+        revisao_analise = RevisaoEstudo.objects.create(
+            empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, estudo=mundo.estudo, numero=2, estado='em_analise',
+            criada_por=mundo.operador, resumo_mudanca='Resumo sintético')
+        ItemRevisao.objects.create(revisao=revisao_analise, camada=camada, versao=versao, estudo=mundo.estudo,
+                                   empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, coluna_no='')
+    return camada
+
+
+def test_lista_de_camadas_do_no_so_as_com_feicao_no_alcance(camadas, mundo, cenario, fabrica_pessoa, conceder_direto):
+    # A31 (R9, R10; URL direta): quem tem `ver` só no G1 lista a camada com feição no G1 e não a só da G2 nem a só em análise
+    # (sem `ver_revisao_em_analise`). Em feição, a camada com G1 e G2 devolve só a feição do G1.
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Ver no G1 (lista)', base='usuario')
+    CargoPermissao.objects.create(cargo=cargo, permissao_id='ver')
+    so_g1 = fabrica_pessoa('So G1 lista')
+    conceder_direto(so_g1, cargo, cenario.g1)
+    com_g1 = _camada_por_no(mundo, cenario, nos=(cenario.g1,))
+    com_g1_e_g2 = _camada_por_no(mundo, cenario, nos=(cenario.g1, cenario.g2))
+    so_g2 = _camada_por_no(mundo, cenario, nos=(cenario.g2,))
+    em_analise = _camada_por_no(mundo, cenario, nos=(cenario.g1,), estado='em_analise')
+    lista = {item['camada_id'] for item in _ler(so_g1, f'fazendas/{mundo.f1.pk}/camadas').json()['itens']}
+    assert {str(com_g1.publico_id), str(com_g1_e_g2.publico_id)} <= lista
+    sem_nada = fabrica_pessoa('Sem nada na fazenda')
+    assert _ler(sem_nada, f'fazendas/{mundo.f1.pk}/camadas').status_code == 404  # negativo: sem nó nem fazenda, 404 igual
+    assert str(so_g2.publico_id) not in lista  # negativo: a da G2 não existe para quem só vê o G1
+    assert str(em_analise.publico_id) not in lista  # negativo: a só em análise some sem `ver_revisao_em_analise`
+    assert _ler(so_g1, f'camadas/{so_g2.publico_id}/versoes/1/feicoes').status_code == 404
+    assert _ler(so_g1, f'camadas/{em_analise.publico_id}/versoes/1/feicoes').status_code == 404
+    feicoes = _ler(so_g1, f'camadas/{com_g1_e_g2.publico_id}/versoes/1/feicoes')
+    assert feicoes.status_code == 200
+    assert [i['valores']['no'] for i in feicoes.json()['itens']] == ['G1']  # o filtro de alcance tira a feição da G2
 
 
 def test_admin_da_fazenda_le_todas_as_feicoes_inclusive_da_fazenda(camadas, mundo, cenario):
@@ -566,6 +774,7 @@ def test_camada_sem_feicao_no_alcance_e_404_igual_a_inexistente_e_a_alcancada_se
     quadrado = 'POLYGON((-48.3 -10.7, -48.29 -10.7, -48.29 -10.69, -48.3 -10.69, -48.3 -10.7))'
     Feicao.objects.create(versao=versao, empresa=cenario.x, fazenda=cenario.f1, sub_area=cenario.g2,
                           geometria=GEOSGeometry(quadrado, srid=4674), valores={})
+    na_revisao_vigente(so_g2, mundo.operador)
     cargo = Cargo.objects.create(empresa=cenario.x, nome='Ver no G1 (alcance)', base='usuario')
     CargoPermissao.objects.create(cargo=cargo, permissao_id='ver')
     so_g1 = fabrica_pessoa('So G1 (alcance)')
@@ -707,9 +916,9 @@ def test_envio_sem_permissao_nao_aceita_os_campos_novos(camadas, mundo):
 # --- prévia com área, colunas preenchidas e nomes do envio (spec 012 T7.1, R24) ----------------------------------------
 
 
-def _poligono(valor=0, obs=''):
+def _poligono(valor=0, obs='', **extras):
     """Quadrado sintético de ~0,01° × 0,01° (~1,2 km²) em SRID 4674, como o da publicação."""
-    return {'type': 'Feature', 'properties': {'valor': valor, 'obs': obs},
+    return {'type': 'Feature', 'properties': {'valor': valor, 'obs': obs, **extras},
             'geometry': {'type': 'Polygon', 'coordinates': [[[-48.30, -10.70], [-48.29, -10.70], [-48.29, -10.69],
                                                              [-48.30, -10.69], [-48.30, -10.70]]]}}
 

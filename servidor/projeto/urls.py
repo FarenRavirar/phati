@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 
-from projeto import auditoria_paginas, busca, camadas_paginas, cargos_paginas, empresas, estudos_paginas, fazenda, inicio, mapa, monitor_google, paginas, paginas_acesso, pessoas_paginas, saude, sino, termos, territorio_paginas, tipos_estudo_paginas
+from projeto import auditoria_paginas, busca, camadas_paginas, cargos_paginas, empresas, estudos_paginas, fazenda, inicio, mapa, monitor_google, paginas, paginas_acesso, pessoas_paginas, revisoes_paginas, saude, sino, termos, territorio_paginas, tipos_estudo_paginas
 from projeto.api import api
 
 _EMPRESA = 'empresa/<int:empresa_id>/'
@@ -72,9 +72,20 @@ _ESTUDOS = _FAZENDA + 'estudo/'
 ESTUDOS = [
     path(_ESTUDOS + 'novo', estudos_paginas.estudo_novo, name='estudo_novo'),
     path(_ESTUDOS + '<int:estudo_id>', estudos_paginas.estudo, name='estudo'),
+    path(_ESTUDOS + '<int:estudo_id>/exportar.geojson', territorio_paginas.estudo_exportar, name='estudo_exportar'),
     path(_ESTUDOS + '<int:estudo_id>/editar', estudos_paginas.estudo_editar, name='estudo_editar'),
     path(_ESTUDOS + '<int:estudo_id>/arquivar', estudos_paginas.estudo_arquivar, name='estudo_arquivar'),
     path(_ESTUDOS + '<int:estudo_id>/desarquivar', estudos_paginas.estudo_desarquivar, name='estudo_desarquivar'),
+    # Histórico e revisão do estudo (spec 015, R11, R23, R25, T5.1).
+    path(_ESTUDOS + '<int:estudo_id>/historico', revisoes_paginas.historico, name='estudo_historico'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>', revisoes_paginas.revisao, name='estudo_revisao'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/tornar-vigente', revisoes_paginas.tornar_vigente_pagina, name='estudo_revisao_tornar'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/recusar', revisoes_paginas.recusar_pagina, name='estudo_revisao_recusar'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/conferir', revisoes_paginas.conferir, name='estudo_revisao_conferir'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/editar', revisoes_paginas.editar, name='estudo_revisao_editar'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/nova', revisoes_paginas.nova, name='estudo_revisao_nova'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/itens/<int:item_id>/editar', revisoes_paginas.item_editar, name='estudo_revisao_item_editar'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/itens/<int:item_id>/retirar', revisoes_paginas.item_retirar, name='estudo_revisao_item_retirar'),
 ]
 
 urlpatterns = [path('api/v1/', api.urls), path('painel/', admin.site.urls),

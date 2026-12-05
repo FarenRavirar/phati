@@ -10,7 +10,7 @@ from permissao.cargo import gerenciar_cargo
 from permissao.models import Cargo, CargoPermissao, Permissao
 from permissao.models import UsoAcao
 from permissao.pode import ACOES_DA_PLATAFORMA
-from projeto.cargos_paginas import AVISO_EM_BREVE, COBERTURA, _acoes_em_breve
+from projeto.cargos_paginas import AVISO_EM_BREVE, AVISO_REVISAO, COBERTURA, _acoes_em_breve
 
 
 def _casa(cenario):
@@ -131,6 +131,39 @@ def test_criar_grava_o_cargo_com_as_permissoes_e_audita(cliente_logado, administ
     assert set(CargoPermissao.objects.filter(cargo=cargo).values_list('permissao_id', flat=True)) == {'ver', 'baixar_documento'}
     assert EventoAuditoria.objects.filter(acao='cargo_alterado', alvo_id=cargo.pk).count() == 1
     assert 'Cargo criado.' in _html(cliente_logado.get(resposta['Location']))
+
+
+def test_salvar_cargo_com_acao_de_revisao_avisa_a_inclusao_automatica(cliente_logado, administradora, cenario):
+    # A37/T5.4: `gerenciar_cargo` acrescenta `ver_revisao_em_analise`; a lista avisa que ela entrou na lista.
+    resposta = cliente_logado.post(_casa(cenario) + 'cargos/novo', {
+        'nome': 'Publica revisão', 'base': 'tecnico', 'permissoes': ['ver', 'publicar_camada'],
+    })
+    assert resposta.status_code == 302
+    assert resposta['Location'].endswith('/cargos/?feito=criado&revisao=1')
+    cargo = Cargo.objects.get(empresa=cenario.x, nome='Publica revisão')
+    assert 'ver_revisao_em_analise' in set(CargoPermissao.objects.filter(cargo=cargo).values_list('permissao_id', flat=True))
+    html = _html(cliente_logado.get(resposta['Location']))
+    assert AVISO_REVISAO in html
+    assert 'Cargo criado.' in html
+
+
+def test_cargo_sem_acao_de_revisao_nao_mostra_o_aviso_de_inclusao(cliente_logado, administradora, cenario):
+    resposta = cliente_logado.post(_casa(cenario) + 'cargos/novo', {
+        'nome': 'Só leitura', 'base': 'tecnico', 'permissoes': ['ver'],
+    })
+    assert resposta.status_code == 302
+    assert resposta['Location'].endswith('/cargos/?feito=criado')
+    assert AVISO_REVISAO not in _html(cliente_logado.get(resposta['Location']))
+
+
+def test_cargo_com_as_duas_acoes_escolhidas_nao_repete_o_aviso(cliente_logado, administradora, cenario):
+    # A inclusão não foi automática: a pessoa já marcou `ver_revisao_em_analise`.
+    resposta = cliente_logado.post(_casa(cenario) + 'cargos/novo', {
+        'nome': 'Revisa e vê', 'base': 'tecnico', 'permissoes': ['ver', 'publicar_camada', 'ver_revisao_em_analise'],
+    })
+    assert resposta.status_code == 302
+    assert resposta['Location'].endswith('/cargos/?feito=criado')
+    assert AVISO_REVISAO not in _html(cliente_logado.get(resposta['Location']))
 
 
 @pytest.mark.parametrize('mudanca, campo_do_erro, texto', [
@@ -408,8 +441,14 @@ def test_permissao_com_funcao_nao_tem_aviso_e_segue_como_era(cliente_logado, adm
 
 def test_so_as_reservadas_do_catalogo_levam_aviso_e_a_fonte_e_o_json():
     em_breve = _acoes_em_breve()
-    assert {'validar_registro', 'baixar_documento'} <= em_breve
+    assert 'validar_registro' in em_breve
+    # 016 Fase 3: o serviço catalogo/documentos.py usa estas três; a matriz não as chama mais de reservadas (o detector
+    # de `test_cobertura_interface` exige). O aviso "em breve" no formulário de cargo deixa de existir para elas:
+    # pendência de produto, a decidir pelo mantenedor (ver relatório da Fase 3).
+    assert not {'baixar_documento', 'subir_documento', 'definir_validade_documento'} & em_breve
     assert not {'ver', 'publicar_camada', 'gerenciar_cargo', 'ver_auditoria'} & em_breve
+    # T5.4: as ações de revisão e a de exportação têm tela/rota; não são mais "Reservada".
+    assert not {'conferir_revisao_enviada', 'tornar_revisao_vigente', 'ver_revisao_em_analise', 'exportar_dados'} & em_breve
     assert COBERTURA.is_file()
 
 

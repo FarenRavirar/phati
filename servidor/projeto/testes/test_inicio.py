@@ -1,15 +1,18 @@
 """Início (R9, R22; A7): convites pendentes com Aceitar e Recusar, fazendas acessíveis e o estado vazio."""
 
 import re
+from datetime import date
 
 import pytest
 from django.test import Client
 from django.utils import timezone
 
+from catalogo.testes.suporte_area import feicao, item, nova_camada, revisao
 from comum.auditoria import auditar
 from permissao.models import Concessao, Convite
 from projeto.inicio import alvo_visivel, saudacao
 from projeto.testes.conftest import SENHA
+from territorio.cadastro import arquivar
 
 
 def _chave_em(html):
@@ -260,9 +263,25 @@ def test_com_empresa_mostra_os_quatro_indicadores_com_sem_dados_e_zero_como_nume
         assert rotulo in html
     assert 'data-sem-dado=""' in html  # área sem vigência e ortofoto sem envio: "Sem dados", nunca zero
     assert 'Nenhuma ortofoto enviada' in html
+    assert 'Sem informação' in html  # sem área, a fonte e a data do indicador também são ausentes
     assert '<span class="ag-indicador-valor">1</span>' in html  # o talhão T1 da F1
     assert '<span class="ag-indicador-valor">0</span>' in html  # nenhuma camada pendente é zero, não "Sem dados"
     assert 'Revisar agora' not in html  # sem pendência, sem link
+
+
+def test_indicador_de_area_mostra_valor_formatado_com_fonte_e_data(cliente_logado, conta, cenario, conceder_direto):
+    _admin_x(conta, cenario, conceder_direto)
+    arquivar(conta.pessoa, cenario.f2)  # só a F1 conta no escopo
+    estudo, camada, versao = nova_camada(cenario.f1, conta.pessoa, data_referencia=date(2026, 1, 15))
+    feicao(versao)
+    item(revisao(estudo, conta.pessoa), camada, versao, limite=True)
+
+    html = cliente_logado.get('/').content.decode()
+
+    # Área em pt-BR (vírgula decimal e ponto de milhar), com a fonte (camada e revisão) e a data da versão.
+    assert re.search(r'<span class="ag-indicador-valor">\d{1,3}(?:\.\d{3})*,\d<small>ha</small></span>', html)
+    assert 'revisão 1 · 15/01/2026' in html
+    assert 'Sem informação' not in html.split('Área mapeada', 1)[1].split('</div>', 1)[0]
 
 
 def test_camadas_pendentes_com_contagem_mostram_revisar_agora_com_link(cliente_logado, conta, cenario, conceder_direto, monkeypatch):

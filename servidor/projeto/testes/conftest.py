@@ -40,10 +40,7 @@ def convite_pendente(cenario, conta, fabrica_pessoa, conceder_direto):
 
 @pytest.fixture
 def catalogo(db):
-    """Teste transacional esvazia o catálogo carregado pela migração; recria antes do `cenario` (mesmo molde de test_convite)."""
-    from importlib import import_module
+    """Teste transacional esvazia o catálogo carregado pela migração; recria antes do `cenario`."""
+    from permissao.testes.suporte import recarregar_catalogo
 
-    from permissao.models import Permissao
-
-    for codigo, descricao, delegavel in (*import_module('permissao.migrations.0001_initial').ACOES, *import_module('permissao.migrations.0012_cargo_de_base').ACOES, *import_module('permissao.migrations.0013_ver_atividade').ACOES):
-        Permissao.objects.get_or_create(codigo=codigo, defaults={'descricao': descricao, 'delegavel': delegavel})
+    recarregar_catalogo()

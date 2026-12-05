@@ -21,6 +21,9 @@ from territorio.models import Empresa
 # impossível de completar). atalho: a regra é pela base, não por marca no cargo; se a empresa precisar de cargo Administrador
 # personalizado, o passo é marcar o cargo de base.
 BASES_FIXAS = ('administrador',)
+# Ações que, ao entrar num cargo, trazem `ver_revisao_em_analise` junto (015 R18, E17): dado declarado num só ponto,
+# aplicado por `gerenciar_cargo` e pela migração 0015.
+CARGO_COM_REVISAO = ('publicar_camada', 'conferir_revisao_enviada', 'tornar_revisao_vigente')
 
 
 def _pode_gerenciar(quem, empresa, base, codigos):
@@ -95,6 +98,9 @@ def gerenciar_cargo(quem, empresa, nome, codigos, base=None, cargo=None, versao=
     if not nome or len(nome) > 100:
         raise ValidationError('Nome do cargo inválido.', code='nome_invalido')
     codigos = _codigos_validos(codigos)
+    # Quem salva precisa ter também a ação nova (sem escalada): ela entra na lista antes de `_pode_gerenciar` conferir.
+    if set(codigos) & set(CARGO_COM_REVISAO):
+        codigos = codigos | {'ver_revisao_em_analise'}
     with transaction.atomic():
         # Trava a empresa antes de `pode()`: espera um arquivamento em curso e depois lê o estado gravado (003 R11).
         if not list(Empresa.objects.select_for_update(no_key=True).filter(pk=empresa.pk).values_list('pk', flat=True)):

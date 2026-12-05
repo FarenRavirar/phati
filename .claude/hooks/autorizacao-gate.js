@@ -28,9 +28,12 @@
 // declarativa ja cobre bem nao se duplica aqui: duplicar espalha a manutencao e
 // faz as duas divergirem com o tempo.
 //
-// Decisao do mantenedor: COMMIT e MERGE (`git merge`, `gh pr merge`) pedem autorizacao nominal, por acao. `git push` e
-// `gh pr create` nao aparecem abaixo, porque so acontecem depois de um commit autorizado; o merge tambem fica no
-// `permissions.ask` de .claude/settings.json (segunda camada). Sem regra de SQL: nao ha banco de producao local.
+// Decisao do mantenedor (2026-12-05): so COMMIT e MERGE (`git merge`, `gh pr merge`) pedem autorizacao nominal, por
+// acao. Push de branch de trabalho decorre do commit autorizado e nao pergunta mais. O que continua negado aqui e o
+// push proibido (dev, main, --delete, :ref, +ref, e push sem destino com a branch atual dev/main), regra
+// `push-proibido`; o force segue em `push-force`. O merge
+// tambem fica no `permissions.ask` de .claude/settings.json (segunda camada).
+// Sem regra de SQL: nao ha banco de producao local.
 //
 // Falha aberta, deliberadamente: payload ilegivel ou erro interno sai com 0. Um
 // gate que derruba o turno e desligado na primeira vez que atrapalha, e ai nao
@@ -42,6 +45,8 @@ const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const { percorrer, desmontarGit } = require(path.join(__dirname, 'shell-analise.js'));
+// Alvo do comando (cd, git -C, --git-dir) e leitura da branch: os mesmos do branch-gate, sem copia.
+const { coletar, git: gitNoAlvo } = require(path.join(__dirname, 'branch-gate.js'));
 
 // Lê branch atual, último commit e o aviso que vai no prompt de commit. Falha aberta:
 // qualquer erro (cwd inválido, fora de repositório, HEAD destacado) vira `null` e o
@@ -98,7 +103,44 @@ function canonico(texto) {
   return { alvo: trechos.join(' ; '), profundo };
 }
 
+// Branches protegidas pelo AGENTS.md §Git: nada se empurra direto para elas.
+const BRANCHES_PROTEGIDAS = new Set(['dev', 'main']);
+
+// Lê os argumentos de cada `git push` do texto canônico (um trecho por comando simples).
+// Nega: --all/--branches/--mirror (alcançam dev/main), --delete/-d, refspec `:ref` (delete), refspec `+ref`
+// (force) e destino dev/main, inclusive `HEAD:main` e `refs/heads/dev`. Argumento que não é refspec (remote, -u) passa.
+function pushProibido(alvo) {
+  return alvo.split(' ; ').some((trecho) => {
+    const t = trecho.split(' ');
+    const i = t.findIndex((p, k) => p === 'git' && t[k + 1] === 'push');
+    if (i < 0) return false;
+    return t.slice(i + 2).some((arg) => {
+      // `--all`/`--branches` empurram toda ref/head e `--mirror`, todo o repositório: alcançam dev/main.
+      if (arg === '--all' || arg === '--branches' || arg === '--mirror') return true;
+      if (arg === '--delete' || arg === '-d' || arg.startsWith(':') || arg.startsWith('+')) return true;
+      const destino = arg.includes(':') ? arg.slice(arg.lastIndexOf(':') + 1) : arg;
+      return BRANCHES_PROTEGIDAS.has(destino.replace(/^refs\/heads\//, ''));
+    });
+  });
+}
+
+// Push sem destino (`git push`, `git push origin`, `git push origin HEAD`) empurra a branch atual.
+// Alvo = o repositório que o comando escolhe (cd, git -C); se a branch atual for dev/main, nega.
+// Alvo indeterminado ou HEAD destacado: falha aberta (o branch-gate já nega o indeterminado no commit).
+function pushSemDestinoProtegido(command, cwd) {
+  const { achados } = coletar(command, cwd || process.cwd(), 'push');
+  return achados.some((alvo) => {
+    if (alvo.profundidade || alvo.indeterminado || !alvo.dir) return false;
+    const posicionais = alvo.resto.map((p) => p.v).filter((v) => !v.startsWith('-'));
+    const implicito = posicionais.length <= 1 || (posicionais.length === 2 && posicionais[1] === 'HEAD');
+    if (!implicito) return false;
+    const ramo = gitNoAlvo(alvo, ['symbolic-ref', '--short', '-q', 'HEAD']);
+    return ramo.status === 0 && BRANCHES_PROTEGIDAS.has(ramo.out);
+  });
+}
+
 // [nome, decisao, motivo]. Ordem importa: a primeira que casa decide.
+// Regra com `casa` (função sobre o texto canônico) em vez de `test` (regex) quando o regex não basta.
 const REGRAS = [
   // --- `deny`: bloqueio sem prompt. Nenhum pedido autoriza por interpretacao ---
   {
@@ -124,6 +166,12 @@ const REGRAS = [
     decisao: 'deny',
     test: /\bgit\s+push\b[^;&|]*(?:--force(?!-with-lease)|--force-with-lease|\s-f\b)/,
     porque: 'AGENTS.md: push que reescreve historico de branch em review exige aprovacao nominal do mantenedor, nunca por inercia.',
+  },
+  {
+    nome: 'push-proibido',
+    decisao: 'deny',
+    casa: (ctx) => pushProibido(ctx.alvo) || pushSemDestinoProtegido(ctx.command, ctx.cwd),
+    porque: 'AGENTS.md §Git: push direto para dev ou main (inclusive sem destino, com a branch atual dev ou main), push --all/--branches/--mirror, push --delete, refspec `:ref` (apaga branch) e refspec `+ref` (força) são proibidos. Dev entra só por merge de PR; main só por promoção pelo workflow.',
   },
 
   // --- `ask`: exige autorizacao nominal por acao (§Decisao, pausa e duvida) ---
@@ -196,7 +244,8 @@ lerPayload((raw) => {
   }
 
   for (const regra of regrasAtivas(process.env)) {
-    if (!regra.test.test(alvo)) continue;
+    const casa = regra.casa ? regra.casa({ alvo, command, cwd: payload?.cwd }) : regra.test.test(alvo);
+    if (!casa) continue;
 
     // Só o commit mostra branch e último commit: é a ação em que o mantenedor precisa
     // conferir a branch antes de aprovar. O `ask` do commit segue mesmo sem leitura.

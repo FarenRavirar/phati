@@ -1,21 +1,19 @@
 """Painel de acesso (T5.2): concessão, revogação e cargo pelos serviços, também sob o papel `app` com RLS."""
 
-from importlib import import_module
-
 import pytest
 from django.contrib.messages import get_messages
 
 from comum.models import EventoAuditoria
-from permissao.models import Cargo, CargoPermissao, Concessao, Permissao
+from permissao.models import Cargo, CargoPermissao, Concessao
 from permissao.pode import com_permissao
+from permissao.testes.suporte import recarregar_catalogo
 
 pytestmark = pytest.mark.usefixtures('painel_aberto_a_gestores')
 
 
 @pytest.fixture(autouse=True)
 def catalogo(db):
-    for codigo, descricao, delegavel in (*import_module('permissao.migrations.0001_initial').ACOES, *import_module('permissao.migrations.0012_cargo_de_base').ACOES, *import_module('permissao.migrations.0013_ver_atividade').ACOES):
-        Permissao.objects.get_or_create(codigo=codigo, defaults={'descricao': descricao, 'delegavel': delegavel})
+    recarregar_catalogo()
 
 
 def _com(fabrica_pessoa, conceder_direto, cargo, escopo, nome='Pessoa'):

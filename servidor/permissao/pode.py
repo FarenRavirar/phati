@@ -7,7 +7,7 @@ comando) chama `esquecer()` depois de mudar concessões.
 """
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import wraps
 
 from django.core.exceptions import PermissionDenied
@@ -15,12 +15,17 @@ from django.db import DEFAULT_DB_ALIAS, connection, connections, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from permissao.contexto import fixar_contexto, fixar_identidade, ler_contexto, limpar_identidade, restaurar_contexto
+from permissao.contexto import (
+    fixar_categoria, fixar_contexto, fixar_identidade, ler_categoria, ler_contexto, limpar_identidade,
+    restaurar_categoria, restaurar_contexto,
+)
 from permissao.models import BASES_COM_CATEGORIA, Concessao, Permissao
 from territorio.models import Empresa, Fazenda, SubArea
 
 # Ações que só o Administrador da plataforma exerce; nenhum cargo as concede, mesmo que `cargo_permissao` as traga.
-ACOES_DA_PLATAFORMA = frozenset({'criar_empresa', 'ver_monitor_google'})
+# `ver_armazenamento_plataforma` (016 R26): tela global de armazenamento, só leitura, sem alvo.
+ACOES_DA_PLATAFORMA = frozenset({'criar_empresa', 'ver_monitor_google', 'ver_armazenamento_plataforma'})
+ACAO_GERENCIAR_CATEGORIA_DOCUMENTO = 'gerenciar_categoria_documento'
 # O Administrador conta como quem tem estas, mesmo que o cargo personalizado não as liste (D043); o escopo de RLS
 # delas segue a mesma regra, senão o papel `app` barraria o que `pode_conceder` autoriza.
 ACOES_DE_DELEGACAO = frozenset({'convidar_pessoa', 'revogar_acesso'})
@@ -30,7 +35,10 @@ _CONTA_PELO_NIVEL = ACOES_DE_DELEGACAO | ACOES_DO_ADMINISTRADOR
 # Em escopo arquivado (alvo ou ancestral) `pode()` nega toda ação fora destas duas listas (003 R11). Ação nova do
 # catálogo conta como escrita até entrar aqui: o lado seguro. `desarquivar`, `revogar_acesso` e `redefinir_senha`
 # valem em arquivado para desfazer o ato e desligar quem saiu da empresa (inferência a confirmar).
-ACOES_DE_LEITURA = frozenset({'ver', 'baixar_pacote_offline', 'baixar_documento', 'ver_auditoria', 'exportar_dados', 'ver_atividade'})
+ACOES_DE_LEITURA = frozenset({
+    'ver', 'baixar_pacote_offline', 'baixar_documento', 'ver_auditoria', 'exportar_dados', 'ver_atividade',
+    'ver_revisao_em_analise',
+})
 ACOES_VALIDAS_ARQUIVADO = frozenset({'desarquivar', 'revogar_acesso', 'redefinir_senha'})
 _ATRIBUTO_MEMORIA = '_memoria_do_pode'
 
@@ -106,6 +114,7 @@ class Vinculo:
 class Memoria:
     catalogo: dict[str, bool]  # código da ação → delegável
     vinculos: tuple[Vinculo, ...]
+    memo: dict = field(default_factory=dict)  # resultados da requisição que dependem só das concessões (ver `memo_da_requisicao`)
 
 
 def memoria_de(pessoa):
@@ -139,6 +148,12 @@ def memoria_de(pessoa):
 def esquecer(pessoa):
     if hasattr(pessoa, _ATRIBUTO_MEMORIA):
         delattr(pessoa, _ATRIBUTO_MEMORIA)
+
+
+def memo_da_requisicao(pessoa):
+    """Dicionário de resultados que dependem só das concessões (alcance de nó, `catalogo/alcance.py`). Vive na memória
+    de `pode`: `esquecer` o descarta junto, então não há segunda invalidação. Exige pessoa identificada."""
+    return memoria_de(pessoa).memo
 
 
 def _identificada(pessoa):
@@ -335,6 +350,55 @@ def com_permissao(pessoa, *acoes, usando=DEFAULT_DB_ALIAS):
         fixar_contexto(consulta, *novos)
         yield
         restaurar_contexto(consulta, anteriores)
+
+
+def _concessao_arquivada(concessao):
+    """A concessão está em escopo arquivado (sub-área, fazenda ou empresa, com ancestrais). Usa a mesma regra de `pode()`."""
+    if concessao.sub_area_id is not None:
+        return escopo_arquivado(SubArea.objects.get(pk=concessao.sub_area_id))
+    if concessao.fazenda_id is not None:
+        return escopo_arquivado(Fazenda.objects.get(pk=concessao.fazenda_id))
+    return escopo_arquivado(Empresa.objects.get(pk=concessao.empresa_id))
+
+
+def pode_gerenciar_categoria(pessoa, empresa_id):
+    """Criar, editar e arquivar categoria de documento da empresa (016 R21, decisão 9): passa quem tem
+    `gerenciar_categoria_documento` em qualquer concessão ativa dentro da empresa (empresa inteira, fazenda ou sub-área),
+    inclusive o Curador com concessão só de uma fazenda. Concessão em escopo arquivado não conta. Empresa arquivada ou
+    inexistente nega a todos, inclusive a plataforma (003 R11, mesma regra de `pode()`). A decisão lê a permissão
+    do cargo, nunca o nome do cargo nem a base: é a única checagem desta ação (a RLS da categoria usa a mesma)."""
+    if not _identificada(pessoa):
+        return False
+    empresa = Empresa.objects.filter(pk=empresa_id).first()
+    if empresa is None or escopo_arquivado(empresa):
+        return False
+    if pessoa.administrador_plataforma:
+        return True
+    if ACAO_GERENCIAR_CATEGORIA_DOCUMENTO not in memoria_de(pessoa).catalogo:
+        return False
+    return any(
+        vinculo.concessao.empresa_id == empresa_id
+        and ACAO_GERENCIAR_CATEGORIA_DOCUMENTO in vinculo.permissoes
+        and not _concessao_arquivada(vinculo.concessao)
+        for vinculo in memoria_de(pessoa).vinculos
+    )
+
+
+@contextmanager
+def com_permissao_categoria(pessoa, empresa_id, *, usando=DEFAULT_DB_ALIAS):
+    """Abre a transação com `app.empresas_categoria` assinado para a escrita de categoria da `empresa_id`, e com o
+    contexto comum da pessoa (`com_permissao`) para ler a empresa e devolver a linha no INSERT/UPDATE (RETURNING usa a
+    política de SELECT). O contexto de leitura une `ver` e `gerenciar_categoria_documento`: cargo com a ação e sem `ver`
+    não pode ser negado pela RLS. Sem `pode_gerenciar_categoria` levanta `PermissionDenied` antes de qualquer SQL de
+    escrita: a variável só existe depois da checagem."""
+    with com_permissao(pessoa, 'ver', ACAO_GERENCIAR_CATEGORIA_DOCUMENTO, usando=usando):
+        if not pode_gerenciar_categoria(pessoa, empresa_id):
+            raise PermissionDenied
+        with transaction.atomic(using=usando), connections[usando].cursor() as consulta:
+            anteriores = ler_categoria(consulta)
+            fixar_categoria(consulta, str(empresa_id))
+            yield
+            restaurar_categoria(consulta, anteriores)
 
 
 def exige_permissao(acao, obter_alvo=None, obter_categoria=None, listagem=False):

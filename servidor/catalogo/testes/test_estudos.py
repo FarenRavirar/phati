@@ -14,7 +14,8 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from catalogo import estudos
-from catalogo.models import Camada, CamadaEsperada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.models import (Camada, CamadaEsperada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada)
+from catalogo.testes.suporte_revisao import na_revisao_vigente, pessoa_sintetica
 from comum.auditoria import CAMPOS_PERMITIDOS
 from comum.models import EventoAuditoria
 from permissao.pode import com_permissao
@@ -52,8 +53,16 @@ def _estudo(pessoa, cenario, tipo, nome='Estudo sintético'):
 
 
 def _camada(estudo, esperada, nome='Camada publicada'):
-    return Camada.objects.create(estudo=estudo, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
-                                 nome=nome, camada_esperada=esperada)
+    """Camada publicada: versão e item na revisão vigente (spec 015, R9; a leitura só vê camada com item atual)."""
+    camada = Camada.objects.create(estudo=estudo, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
+                                   nome=nome, camada_esperada=esperada)
+    VersaoCamada.objects.create(
+        camada=camada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, numero=1,
+        sistema_original='EPSG:4674', origem='Levantamento sintetico', hash_original='a' * 64,
+        caminho_original='x.bin', enviada_por=pessoa_sintetica(), estudo=estudo,
+    )
+    na_revisao_vigente(camada)
+    return camada
 
 
 QUADRADO = GEOSGeometry('POLYGON((-48.40 -10.80,-48.30 -10.80,-48.30 -10.60,-48.40 -10.60,-48.40 -10.80))', srid=4674)
@@ -62,13 +71,26 @@ QUADRADO = GEOSGeometry('POLYGON((-48.40 -10.80,-48.30 -10.80,-48.30 -10.60,-48.
 def _camada_com_feicao(estudo, esperada, no, nome, enviou):
     """Camada publicada com uma feição no nó: é o que a regra de alcance enxerga."""
     camada = _camada(estudo, esperada, nome)
-    versao = VersaoCamada.objects.create(
-        camada=camada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, numero=1,
-        sistema_original='EPSG:4674', origem='Levantamento sintetico', hash_original='a' * 64,
-        caminho_original='x.bin', enviada_por=enviou,
-    )
+    versao = VersaoCamada.objects.get(camada=camada)
     Feicao.objects.create(versao=versao, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
                           geometria=QUADRADO, sub_area=no, valores={})
+    return camada
+
+
+def _camada_em_revisao(estudo, esperada, pessoa, nome='Camada em análise'):
+    """Camada com versão e item em análise: o vínculo fica só no item, como a publicação da Fase 2 grava."""
+    camada = Camada.objects.create(estudo=estudo, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, nome=nome)
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, numero=1,
+        sistema_original='EPSG:4674', origem='Levantamento sintetico', hash_original='b' * 64,
+        caminho_original='y.bin', enviada_por=pessoa,
+    )
+    revisao_estudo = RevisaoEstudo.objects.create(
+        empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, estudo=estudo, numero=1,
+        estado='em_analise', criada_por=pessoa,
+    )
+    ItemRevisao.objects.create(revisao=revisao_estudo, camada=camada, versao=versao, estudo=estudo,
+                               camada_esperada=esperada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id)
     return camada
 
 
@@ -239,6 +261,38 @@ def test_restaurar_estudo_com_nome_ocupado_por_ativo_e_recusado(admin, cenario):
     assert antigo.arquivada_em is not None
 
 
+def _vigente_com_divisao(estudo, pessoa):
+    camada = Camada.objects.create(estudo=estudo, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
+                                   nome='Divisão')
+    versao = VersaoCamada.objects.create(camada=camada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
+                                         numero=1, sistema_original='EPSG:4674', origem='Levantamento sintetico',
+                                         hash_original='a' * 64, caminho_original='x.bin', enviada_por=pessoa,
+                                         estudo=estudo)
+    revisao = RevisaoEstudo.objects.create(
+        empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, estudo=estudo, numero=1, estado='vigente',
+        criada_por=pessoa, resumo_mudanca='Vigente', decidida_por=pessoa, decidida_em=timezone.now(),
+        justificativa='Aprovada')
+    ItemRevisao.objects.create(revisao=revisao, camada=camada, versao=versao, estudo=estudo,
+                               empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, coluna_no='no')
+    return revisao
+
+
+def test_restaurar_estudo_com_divisao_ja_vigente_em_outro_estudo_e_recusado(admin, cenario):
+    # A27/R22: a restauração reconfere a divisão e o limite sob a trava da Fazenda, com a mensagem própria de conflito.
+    tipo = _tipo(admin, cenario)
+    estudo_a = _estudo(admin, cenario, tipo, 'Estudo A')
+    _vigente_com_divisao(estudo_a, admin)
+    estudos.arquivar_estudo(admin, estudo_a)
+    estudo_b = _estudo(admin, cenario, tipo, 'Estudo B')
+    _vigente_com_divisao(estudo_b, admin)
+    with pytest.raises(ValidationError) as recusa:
+        estudos.desarquivar_estudo(admin, estudo_a)
+    assert recusa.value.code == 'conflito_vigencia'
+    assert 'já vigente em outro estudo desta fazenda' in recusa.value.messages[0]
+    estudo_a.refresh_from_db()
+    assert estudo_a.arquivada_em is not None
+
+
 def test_sem_criar_estudo_e_negado(usuario, cenario):
     tipo = Tema.objects.create(empresa=cenario.x, nome='Tipo da X')
     with pytest.raises(PermissionDenied):
@@ -362,7 +416,7 @@ def test_checklist_tem_os_seis_estados_na_ordem_de_cadastro(admin, cenario):
     estudo = _estudo(admin, cenario, tipo)
     _camada(estudo, publicada, 'Camada da PUB')
     _camada(estudo, arquivada, 'Camada da ARQ')
-    Camada.objects.create(estudo=estudo, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, nome='Camada solta')
+    _camada(estudo, None, 'Camada solta')  # sem camada esperada: "não prevista" no checklist
     estudos.arquivar_camada_esperada(admin, arquivada)
 
     linhas = estudos.checklist_do_estudo(admin, estudo)
@@ -395,6 +449,63 @@ def test_camada_esperada_arquivada_sem_camada_sai_do_checklist(admin, cenario):
     estudo = _estudo(admin, cenario, tipo)
     estudos.arquivar_camada_esperada(admin, esperada)
     assert estudos.checklist_do_estudo(admin, estudo) == []
+
+
+def test_checklist_le_o_vinculo_do_item_em_analise_para_quem_ve_a_revisao(admin, usuario, cenario):
+    # Regressão da Fase 2: a publicação grava o vínculo só no item; `Camada.camada_esperada` fica nula.
+    tipo = _tipo(admin, cenario)
+    esperada = _esperada(admin, tipo, sigla='PUB', ordem_cadastro=1)
+    estudo = _estudo(admin, cenario, tipo)
+    _camada_em_revisao(estudo, esperada, admin)
+
+    por_sigla = {linha['sigla']: linha for linha in estudos.checklist_do_estudo(admin, estudo)}
+    assert (por_sigla['PUB']['estado'], por_sigla['PUB']['camada_nome']) == ('publicada', 'Camada em análise')
+    # Sem `ver_revisao_em_analise`, o vínculo em análise não vaza: a esperada segue sem camada.
+    sem_ver = {linha['sigla']: linha for linha in estudos.checklist_do_estudo(usuario, estudo)}
+    assert (sem_ver['PUB']['estado'], sem_ver['PUB']['camada_nome']) == ('faltando', '')
+
+
+def test_aviso_sem_revisao_vigente_e_marca_em_analise_no_checklist(admin, cenario, fabrica_pessoa, conceder_direto):
+    """A9 (spec 015, R10 e R12): sem vigente, Técnico vê "Sem revisão vigente" e nenhuma linha publicada; Administrador
+    vê a camada em análise publicada e marcada como "em análise". O aviso é a regra; o texto da tela vem na Fase 5."""
+    tipo = _tipo(admin, cenario)
+    esperada = _esperada(admin, tipo, sigla='PUB', ordem_cadastro=1, obrigatoriedade='obrigatoria')
+    estudo = _estudo(admin, cenario, tipo)
+    _camada_em_revisao(estudo, esperada, admin)
+    tecnico = fabrica_pessoa('Técnico sem análise')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1)
+    assert estudos.aviso_do_checklist(tecnico, estudo) == 'Sem revisão vigente'
+    assert [(linha['sigla'], linha['estado'], linha['em_analise']) for linha in estudos.checklist_do_estudo(tecnico, estudo)] == [
+        ('PUB', 'faltando', False),  # negativo: a camada em análise não é publicada para quem não a vê
+    ]
+    assert estudos.aviso_do_checklist(admin, estudo) is None
+    linha, = estudos.checklist_do_estudo(admin, estudo)
+    assert (linha['estado'], linha['em_analise']) == ('publicada', True)
+
+
+def test_camada_retirada_da_revisao_de_trabalho_nao_volta_pela_reserva(admin, usuario, cenario):
+    # Regressão: camada retirada da revisão em análise (sem item) não pode reaparecer pela reserva
+    # `Camada.camada_esperada`, nem contar como publicada, nem virar "não prevista".
+    tipo = _tipo(admin, cenario)
+    esperada = _esperada(admin, tipo, sigla='PUB', ordem_cadastro=1)
+    estudo = _estudo(admin, cenario, tipo)
+    camada = _camada(estudo, esperada, 'Camada retirada')  # a reserva está preenchida de propósito; item na vigente (numero 1)
+    RevisaoEstudo.objects.create(
+        empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, estudo=estudo, numero=2, estado='em_analise',
+        criada_por=admin,
+    )  # sem item: a camada foi retirada da revisão de trabalho
+
+    # Administrador vê a revisão em análise: a camada retirada não aparece em nenhum estado e não soma no resumo.
+    assert [(linha['sigla'], linha['estado']) for linha in estudos.checklist_do_estudo(admin, estudo)] == [
+        ('PUB', 'faltando'),
+    ]
+    assert estudos.resumo_do_estudo(admin, estudo) == (0, 1)
+
+    # Sem ver a revisão em análise, o trabalho é a vigente: a camada continua publicada, como antes.
+    assert [(linha['sigla'], linha['estado']) for linha in estudos.checklist_do_estudo(usuario, estudo)] == [
+        ('PUB', 'publicada'),
+    ]
+    assert estudos.resumo_do_estudo(usuario, estudo) == (1, 1)
 
 
 # --- tradução das restrições de unicidade (R1, R2, R5) ---

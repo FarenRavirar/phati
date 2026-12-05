@@ -9,11 +9,13 @@ from territorio.models import Fazenda, SubArea
 
 pytestmark = pytest.mark.django_db
 
-NAO_DELEGAVEIS = {'aprovar_geometria', 'tornar_revisao_vigente', 'criar_empresa', 'renomear', 'arquivar', 'desarquivar', 'ver_monitor_google', 'ver_auditoria', 'exportar_dados', 'ver_atividade'}
+NAO_DELEGAVEIS = {'aprovar_geometria', 'tornar_revisao_vigente', 'criar_empresa', 'renomear', 'arquivar', 'desarquivar', 'ver_monitor_google', 'ver_auditoria', 'exportar_dados', 'ver_atividade',
+                   'eliminar_documento', 'ajustar_cota_armazenamento', 'ver_armazenamento_plataforma'}  # 016 T2.4
 
 
-def test_catalogo_tem_36_acoes():
-    assert Permissao.objects.count() == 36
+def test_catalogo_tem_41_acoes():
+    # 37 antes da 016 + gerenciar_categoria_documento, eliminar_documento, ajustar_cota_armazenamento, ver_armazenamento_plataforma.
+    assert Permissao.objects.count() == 41
 
 
 def test_so_as_nao_delegaveis_do_catalogo():
@@ -24,7 +26,7 @@ def test_so_as_nao_delegaveis_do_catalogo():
 def test_papel_app_le_o_catalogo_mas_nao_escreve():
     with connections['app'].cursor() as consulta:
         consulta.execute('SELECT count(*) FROM permissao')
-        assert consulta.fetchone() == (36,)
+        assert consulta.fetchone() == (41,)
         for escrita in ("INSERT INTO permissao VALUES ('x', 'x', true)", 'UPDATE permissao SET delegavel = true', 'DELETE FROM permissao'):
             # savepoint: a falha aborta a transação do teste e a próxima escrita precisa rodar.
             with pytest.raises(ProgrammingError, match='permission denied'), transaction.atomic(using='app'):

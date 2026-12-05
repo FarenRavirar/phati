@@ -1,6 +1,104 @@
 {
   "components": {
     "schemas": {
+      "EntradaCamadaEsperada": {
+        "properties": {
+          "descricao": {
+            "default": "",
+            "title": "Descricao",
+            "type": "string"
+          },
+          "geometrias": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Geometrias",
+            "type": "array"
+          },
+          "nome": {
+            "title": "Nome",
+            "type": "string"
+          },
+          "obrigatoriedade": {
+            "title": "Obrigatoriedade",
+            "type": "string"
+          },
+          "ordem_cadastro": {
+            "title": "Ordem Cadastro",
+            "type": "integer"
+          },
+          "ordem_desenho": {
+            "title": "Ordem Desenho",
+            "type": "integer"
+          },
+          "sigla": {
+            "title": "Sigla",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sigla",
+          "nome",
+          "geometrias",
+          "obrigatoriedade",
+          "ordem_cadastro",
+          "ordem_desenho"
+        ],
+        "title": "EntradaCamadaEsperada",
+        "type": "object"
+      },
+      "EntradaCamadaEsperadaAlterar": {
+        "properties": {
+          "descricao": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Descricao"
+          },
+          "geometrias": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Geometrias",
+            "type": "array"
+          },
+          "nome": {
+            "title": "Nome",
+            "type": "string"
+          },
+          "obrigatoriedade": {
+            "title": "Obrigatoriedade",
+            "type": "string"
+          },
+          "ordem_cadastro": {
+            "title": "Ordem Cadastro",
+            "type": "integer"
+          },
+          "ordem_desenho": {
+            "title": "Ordem Desenho",
+            "type": "integer"
+          },
+          "sigla": {
+            "title": "Sigla",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sigla",
+          "nome",
+          "geometrias",
+          "obrigatoriedade",
+          "ordem_cadastro",
+          "ordem_desenho"
+        ],
+        "title": "EntradaCamadaEsperadaAlterar",
+        "type": "object"
+      },
       "EntradaConcessao": {
         "properties": {
           "cargo_id": {
@@ -295,6 +393,17 @@
             ],
             "title": "Camada Id"
           },
+          "coluna_cultura": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coluna Cultura"
+          },
           "coluna_no": {
             "anyOf": [
               {
@@ -309,6 +418,17 @@
           "estudo_id": {
             "title": "Estudo Id",
             "type": "integer"
+          },
+          "limite": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limite"
           },
           "metadados": {
             "additionalProperties": true,
@@ -400,6 +520,48 @@
           "nome"
         ],
         "title": "EntradaSubArea",
+        "type": "object"
+      },
+      "EntradaTipoEstudo": {
+        "properties": {
+          "descricao": {
+            "default": "",
+            "title": "Descricao",
+            "type": "string"
+          },
+          "nome": {
+            "title": "Nome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nome"
+        ],
+        "title": "EntradaTipoEstudo",
+        "type": "object"
+      },
+      "EntradaTipoEstudoAlterar": {
+        "properties": {
+          "descricao": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Descricao"
+          },
+          "nome": {
+            "title": "Nome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nome"
+        ],
+        "title": "EntradaTipoEstudoAlterar",
         "type": "object"
       },
       "EntradaTrocarSenha": {
@@ -533,6 +695,72 @@
           }
         },
         "title": "ParametrosDaLista",
+        "type": "object"
+      },
+      "SaidaCamadaEsperada": {
+        "properties": {
+          "arquivada": {
+            "title": "Arquivada",
+            "type": "boolean"
+          },
+          "descricao": {
+            "title": "Descricao",
+            "type": "string"
+          },
+          "empresa_id": {
+            "title": "Empresa Id",
+            "type": "integer"
+          },
+          "geometrias": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Geometrias",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "nome": {
+            "title": "Nome",
+            "type": "string"
+          },
+          "obrigatoriedade": {
+            "title": "Obrigatoriedade",
+            "type": "string"
+          },
+          "ordem_cadastro": {
+            "title": "Ordem Cadastro",
+            "type": "integer"
+          },
+          "ordem_desenho": {
+            "title": "Ordem Desenho",
+            "type": "integer"
+          },
+          "sigla": {
+            "title": "Sigla",
+            "type": "string"
+          },
+          "tema_id": {
+            "title": "Tema Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "tema_id",
+          "empresa_id",
+          "sigla",
+          "nome",
+          "descricao",
+          "geometrias",
+          "obrigatoriedade",
+          "ordem_cadastro",
+          "ordem_desenho",
+          "arquivada"
+        ],
+        "title": "SaidaCamadaEsperada",
         "type": "object"
       },
       "SaidaCargo": {
@@ -1058,6 +1286,39 @@
           "arquivada"
         ],
         "title": "SaidaTerritorio",
+        "type": "object"
+      },
+      "SaidaTipoEstudo": {
+        "properties": {
+          "arquivado": {
+            "title": "Arquivado",
+            "type": "boolean"
+          },
+          "descricao": {
+            "title": "Descricao",
+            "type": "string"
+          },
+          "empresa_id": {
+            "title": "Empresa Id",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "nome": {
+            "title": "Nome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "empresa_id",
+          "nome",
+          "descricao",
+          "arquivado"
+        ],
+        "title": "SaidaTipoEstudo",
         "type": "object"
       }
     },
@@ -1742,6 +2003,687 @@
         "summary": "Criar Fazenda",
         "tags": [
           "territorio"
+        ]
+      }
+    },
+    "/api/v1/empresas/{empresa_id}/tipos-estudo": {
+      "get": {
+        "operationId": "catalogo_api_tipos_listar_tipos",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "empresa_id",
+            "required": true,
+            "schema": {
+              "title": "Empresa Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limite",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limite",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "deslocamento",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Deslocamento",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Listar Tipos",
+        "tags": [
+          "catalogo"
+        ]
+      },
+      "post": {
+        "operationId": "catalogo_api_tipos_criar_tipo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "empresa_id",
+            "required": true,
+            "schema": {
+              "title": "Empresa Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntradaTipoEstudo"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaidaTipoEstudo"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Criar Tipo",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/empresas/{empresa_id}/tipos-estudo/{tema_id}": {
+      "patch": {
+        "operationId": "catalogo_api_tipos_alterar_tipo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "empresa_id",
+            "required": true,
+            "schema": {
+              "title": "Empresa Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tema_id",
+            "required": true,
+            "schema": {
+              "title": "Tema Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntradaTipoEstudoAlterar"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaidaTipoEstudo"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Alterar Tipo",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/empresas/{empresa_id}/tipos-estudo/{tema_id}/arquivar": {
+      "post": {
+        "operationId": "catalogo_api_tipos_arquivar_tipo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "empresa_id",
+            "required": true,
+            "schema": {
+              "title": "Empresa Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tema_id",
+            "required": true,
+            "schema": {
+              "title": "Tema Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaidaTipoEstudo"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Arquivar Tipo",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/empresas/{empresa_id}/tipos-estudo/{tema_id}/camadas-esperadas": {
+      "get": {
+        "operationId": "catalogo_api_tipos_listar_camadas_esperadas",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "empresa_id",
+            "required": true,
+            "schema": {
+              "title": "Empresa Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tema_id",
+            "required": true,
+            "schema": {
+              "title": "Tema Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limite",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limite",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "deslocamento",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Deslocamento",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Listar Camadas Esperadas",
+        "tags": [
+          "catalogo"
+        ]
+      },
+      "post": {
+        "operationId": "catalogo_api_tipos_criar_camada_esperada",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "empresa_id",
+            "required": true,
+            "schema": {
+              "title": "Empresa Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tema_id",
+            "required": true,
+            "schema": {
+              "title": "Tema Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntradaCamadaEsperada"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaidaCamadaEsperada"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Criar Camada Esperada",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/empresas/{empresa_id}/tipos-estudo/{tema_id}/camadas-esperadas/{camada_esperada_id}": {
+      "patch": {
+        "operationId": "catalogo_api_tipos_alterar_camada_esperada",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "empresa_id",
+            "required": true,
+            "schema": {
+              "title": "Empresa Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tema_id",
+            "required": true,
+            "schema": {
+              "title": "Tema Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "camada_esperada_id",
+            "required": true,
+            "schema": {
+              "title": "Camada Esperada Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntradaCamadaEsperadaAlterar"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaidaCamadaEsperada"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Alterar Camada Esperada",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/empresas/{empresa_id}/tipos-estudo/{tema_id}/camadas-esperadas/{camada_esperada_id}/arquivar": {
+      "post": {
+        "operationId": "catalogo_api_tipos_arquivar_camada_esperada",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "empresa_id",
+            "required": true,
+            "schema": {
+              "title": "Empresa Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tema_id",
+            "required": true,
+            "schema": {
+              "title": "Tema Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "camada_esperada_id",
+            "required": true,
+            "schema": {
+              "title": "Camada Esperada Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaidaCamadaEsperada"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Arquivar Camada Esperada",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/empresas/{empresa_id}/tipos-estudo/{tema_id}/camadas-esperadas/{camada_esperada_id}/desarquivar": {
+      "post": {
+        "operationId": "catalogo_api_tipos_desarquivar_camada_esperada",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "empresa_id",
+            "required": true,
+            "schema": {
+              "title": "Empresa Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tema_id",
+            "required": true,
+            "schema": {
+              "title": "Tema Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "camada_esperada_id",
+            "required": true,
+            "schema": {
+              "title": "Camada Esperada Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaidaCamadaEsperada"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Desarquivar Camada Esperada",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/empresas/{empresa_id}/tipos-estudo/{tema_id}/desarquivar": {
+      "post": {
+        "operationId": "catalogo_api_tipos_desarquivar_tipo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "empresa_id",
+            "required": true,
+            "schema": {
+              "title": "Empresa Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tema_id",
+            "required": true,
+            "schema": {
+              "title": "Tema Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaidaTipoEstudo"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Desarquivar Tipo",
+        "tags": [
+          "catalogo"
         ]
       }
     },

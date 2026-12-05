@@ -10,6 +10,7 @@ const {
   erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna, rotuloDoServidor, iniciarEnvio,
   camadasPorEstudo, preencherCamadasEsperadas, preencherTemaDoEstudo, camadasDoEstudo, camadaDaEsperada,
   preencherCamadasDoEstudo, preencherNomeDaCamada, guardarNomeDaPessoa, nomeDaPessoa, iniciarConfirmacao,
+  MANTER_DIVISAO, MANTER_LIMITE, MANTER_CULTURA,
 } = require('./camadas.js');
 
 const PROJETO = path.join(__dirname, '..', '..');
@@ -70,6 +71,17 @@ test('publicação leva camada_esperada_id quando há seleção e null quando "N
   assert.equal(montarPublicacao({ ...base, camada_esperada_id: '3' }, {}).camada_esperada_id, 3);
   assert.equal(montarPublicacao({ ...base, camada_esperada_id: '' }, {}).camada_esperada_id, null);
   assert.equal(montarPublicacao(base, {}).camada_esperada_id, null);
+});
+
+test('C2: manter divisão omite coluna_no e nos; "Sem divisão" continua mandando null explícito', () => {
+  const manter = montarPublicacao(
+    { estudo_id: '1', ocultos: [], coluna_no: MANTER_DIVISAO, escolhas: { 1: 2 } }, { nos_sugeridos: [7] },
+  );
+  assert.equal(Object.hasOwn(manter, 'coluna_no'), false);
+  assert.equal(Object.hasOwn(manter, 'nos'), false);
+  const sem = montarPublicacao({ estudo_id: '1', ocultos: [], coluna_no: '' }, { nos_sugeridos: [7] });
+  assert.equal(sem.coluna_no, null);
+  assert.deepEqual(sem.nos, [7]);
 });
 
 // Lista de camadas esperadas por estudo (014 R7): o servidor manda um JSON num `data-`; o JS troca as opções sem rota nova.
@@ -705,8 +717,8 @@ const POR_ESTUDO_V4 = {
     { valor: '4', rotulo: 'OUT · Outra' },
     { valor: '5', rotulo: 'SEM · Sem camada' },
   ], camadas_do_estudo: [
-    { valor: 'publico-1', rotulo: 'APP 2025', camada_esperada: 3 },
-    { valor: 'publico-2', rotulo: 'APP 2026', camada_esperada: 4 },
+    { valor: 'publico-1', rotulo: 'APP 2025', camada_esperada: 3, coluna_no: 'no', coluna_cultura: 'cult', limite: true, tem_item: true },
+    { valor: 'publico-2', rotulo: 'APP 2026', camada_esperada: 4, coluna_no: '', coluna_cultura: '', limite: null, tem_item: false },
   ] },
   8: { tema: 'Topografia', url: '/empresa/1/fazenda/2/estudo/8', camadas: [], camadas_do_estudo: [] },
 };
@@ -714,6 +726,7 @@ const POR_ESTUDO_V4 = {
 function cenarioDaConfirmacao({ estudoId = '7', camadaEsperada = '3', camadaId = 'publico-1', nome = 'APP 2025', nomeEnvio = 'Nome do envio', camadaInvalida = false } = {}) {
   const elementos = {
     'publicacao-carregando': elementoFalso(), 'campo-ocultos': elementoFalso(), 'campo_coluna_no': elementoFalso(),
+    'campo_limite': elementoFalso(), 'campo_coluna_cultura': elementoFalso(),
     'revisao-nos': elementoFalso(), 'revisao-bloco': elementoFalso({ hidden: true }), 'revisao-aviso': elementoFalso({ hidden: true }),
     'campo_estudo_id': elementoFalso({ value: estudoId }), 'campo_camada_esperada': elementoFalso({ value: camadaEsperada }),
     'campo_camada_id': elementoFalso({ value: camadaId }), 'campo_nome': elementoFalso({ value: nome }),
@@ -731,10 +744,10 @@ function cenarioDaConfirmacao({ estudoId = '7', camadaEsperada = '3', camadaId =
   };
 }
 
-async function abrirCenarioDaConfirmacao(opcoes) {
+async function abrirCenarioDaConfirmacao(opcoes, previa = { colunas: [], tipo: 'poligono' }) {
   const cenario = cenarioDaConfirmacao(opcoes);
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => ({ status: 200, json: async () => ({ colunas: [] }) });
+  globalThis.fetch = async () => ({ status: 200, json: async () => previa });
   try {
     await iniciarConfirmacao(cenario.documento, cenario.secao);
   } finally {
@@ -833,6 +846,185 @@ test('V4: Não prevista mantém a camada existente e o envio manda camada_id del
   assert.equal(corpos.length, 1);
   assert.equal(corpos[0].camada_id, 'publico-1');
   assert.equal(corpos[0].camada_esperada_id, null);
+});
+
+// C2: repúblicação sem alteração. A camada escolhida já é divisão: o select abre em "Manter" e o corpo não leva
+// `coluna_no` nem `nos`, para o servidor herdar a divisão (e a cultura) do item anterior (R15).
+test('C2: repúblicação sem alteração abre em Manter e omite coluna_no e nos', async () => {
+  const { elementos } = await abrirCenarioDaConfirmacao({ camadaEsperada: '3', camadaId: 'publico-1' });
+  assert.equal(elementos.campo_coluna_no.value, MANTER_DIVISAO);
+  const corpos = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opcoes) => {
+    corpos.push(JSON.parse(opcoes.body));
+    return { status: 201, json: async () => ({}) };
+  };
+  try {
+    await elementos['formulario-publicacao'].listeners.submit({ preventDefault() {} });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(corpos.length, 1);
+  assert.equal(Object.hasOwn(corpos[0], 'coluna_no'), false);
+  assert.equal(Object.hasOwn(corpos[0], 'nos'), false);
+});
+
+test('C2: trocar para camada sem divisão volta o select para "Sem divisão"', async () => {
+  const { elementos } = await abrirCenarioDaConfirmacao({ camadaEsperada: '3', camadaId: 'publico-1' });
+  assert.equal(elementos.campo_coluna_no.value, MANTER_DIVISAO);
+  trocarEscolha(elementos.campo_camada_id, 'publico-2');
+  assert.equal(elementos.campo_coluna_no.value, '');
+});
+
+test('C2: escolher "Sem divisão" de propósito manda coluna_no null', async () => {
+  const { elementos } = await abrirCenarioDaConfirmacao({ camadaEsperada: '3', camadaId: 'publico-1' });
+  elementos.campo_coluna_no.value = '';
+  const corpos = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opcoes) => {
+    corpos.push(JSON.parse(opcoes.body));
+    return { status: 201, json: async () => ({}) };
+  };
+  try {
+    await elementos['formulario-publicacao'].listeners.submit({ preventDefault() {} });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(corpos[0].coluna_no, null);
+  assert.ok(Array.isArray(corpos[0].nos));
+});
+
+test('C2: coluna literal __manter__ é enviada como coluna, não confundida com "Manter"', async () => {
+  // Achado de revisão: o valor do comando "Manter" não pode colidir com o nome de uma coluna real.
+  const cenario = cenarioDaConfirmacao({ camadaEsperada: '', camadaId: '', nome: 'Nova camada' });
+  const { elementos } = cenario;
+  const corpos = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opcoes) => {
+    if (opcoes && opcoes.method === 'POST') {
+      corpos.push(JSON.parse(opcoes.body));
+      return { status: 201, json: async () => ({}) };
+    }
+    return { status: 200, json: async () => ({ colunas: ['__manter__'] }) };
+  };
+  try {
+    await iniciarConfirmacao(cenario.documento, cenario.secao);
+    const opcaoColuna = [...elementos.campo_coluna_no.children].find((opcao) => opcao.value === 'coluna:__manter__');
+    assert.ok(opcaoColuna);
+    elementos.campo_coluna_no.value = opcaoColuna.value;
+    await elementos['formulario-publicacao'].listeners.submit({ preventDefault() {} });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(corpos.length, 1);
+  assert.equal(corpos[0].coluna_no, '__manter__');
+  assert.deepEqual(corpos[0].nos, []);
+});
+
+test('C2: mudar só o vínculo preserva a escolha "Sem divisão" da camada', async () => {
+  // Achado de revisão: trocar a camada esperada sem trocar a camada não pode voltar o seletor para "Manter".
+  const { elementos } = await abrirCenarioDaConfirmacao({ camadaEsperada: '3', camadaId: 'publico-1' });
+  trocarEscolha(elementos.campo_camada_id, 'publico-1'); // escolha manual: vira a camada explícita
+  assert.equal(elementos.campo_coluna_no.value, MANTER_DIVISAO);
+  elementos.campo_coluna_no.value = ''; // a pessoa pediu para retirar a divisão
+  trocarEscolha(elementos.campo_camada_esperada, '5'); // vínculo sem camada própria: a camada explícita continua
+  assert.equal(elementos.campo_camada_id.value, 'publico-1');
+  assert.equal(elementos.campo_coluna_no.value, '');
+  const corpos = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opcoes) => {
+    corpos.push(JSON.parse(opcoes.body));
+    return { status: 201, json: async () => ({}) };
+  };
+  try {
+    await elementos['formulario-publicacao'].listeners.submit({ preventDefault() {} });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(corpos[0].coluna_no, null);
+});
+
+// T5.3: limite e coluna de cultura no mesmo molde de "Manter". O corpo só leva a chave quando a marca é explícita;
+// "Manter" omite para o servidor herdar o item anterior (R15, A44). "Sem..." manda o nulo/falso explícito.
+async function corposDaPublicacao(cenario) {
+  const corpos = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, opcoes) => {
+    corpos.push(JSON.parse(opcoes.body));
+    return { status: 201, json: async () => ({}) };
+  };
+  try {
+    await cenario.elementos['formulario-publicacao'].listeners.submit({ preventDefault() {} });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  return corpos;
+}
+
+test('T5.3: reenvio abre limite e cultura em Manter e o corpo omite as chaves', async () => {
+  const cenario = await abrirCenarioDaConfirmacao({ camadaEsperada: '3', camadaId: 'publico-1' });
+  assert.equal(cenario.elementos.campo_limite.value, MANTER_LIMITE);
+  assert.equal(cenario.elementos.campo_coluna_cultura.value, MANTER_CULTURA);
+  const corpos = await corposDaPublicacao(cenario);
+  assert.equal(corpos.length, 1);
+  assert.equal(Object.hasOwn(corpos[0], 'limite'), false);
+  assert.equal(Object.hasOwn(corpos[0], 'coluna_cultura'), false);
+});
+
+test('T5.3: Sem limite manda false explícito', async () => {
+  const cenario = await abrirCenarioDaConfirmacao({ camadaEsperada: '3', camadaId: 'publico-1' });
+  cenario.elementos.campo_limite.value = '';
+  const corpos = await corposDaPublicacao(cenario);
+  assert.equal(corpos[0].limite, false);
+  assert.equal(Object.hasOwn(corpos[0], 'coluna_cultura'), false);
+});
+
+test('T5.3: Marcar como limite manda true', async () => {
+  const cenario = await abrirCenarioDaConfirmacao({ camadaEsperada: '3', camadaId: 'publico-1' });
+  cenario.elementos.campo_limite.value = 'sim';
+  const corpos = await corposDaPublicacao(cenario);
+  assert.equal(corpos[0].limite, true);
+});
+
+test('T5.3: Sem coluna de cultura manda null e coluna X manda o texto', async () => {
+  const cenario = await abrirCenarioDaConfirmacao(
+    { camadaEsperada: '3', camadaId: 'publico-1' }, { colunas: ['no', 'cult'], tipo: 'poligono' });
+  cenario.elementos.campo_coluna_cultura.value = '';
+  assert.equal((await corposDaPublicacao(cenario))[0].coluna_cultura, null);
+
+  const segundo = await abrirCenarioDaConfirmacao(
+    { camadaEsperada: '3', camadaId: 'publico-1' }, { colunas: ['no', 'cult'], tipo: 'poligono' });
+  segundo.elementos.campo_coluna_cultura.value = 'coluna:cult';
+  assert.equal((await corposDaPublicacao(segundo))[0].coluna_cultura, 'cult');
+});
+
+test('T5.3: camada sem item não tem "Manter" e manda false/null nas marcas', async () => {
+  const cenario = await abrirCenarioDaConfirmacao({ camadaEsperada: '4', camadaId: 'publico-2', nome: 'APP 2026' });
+  const opcoesLimite = cenario.elementos.campo_limite.children.map((opcao) => opcao.value);
+  assert.equal(opcoesLimite.includes(MANTER_LIMITE), false);
+  assert.equal(cenario.elementos.campo_limite.value, '');
+  const corpos = await corposDaPublicacao(cenario);
+  assert.equal(corpos[0].limite, false);
+  assert.equal(Object.hasOwn(corpos[0], 'coluna_cultura'), false); // sem divisão, a cultura fica desabilitada
+});
+
+test('T5.3: divisão desabilita a coluna de cultura e a nova divisão reabilita', async () => {
+  const cenario = await abrirCenarioDaConfirmacao(
+    { camadaEsperada: '3', camadaId: 'publico-1' }, { colunas: ['no', 'cult'], tipo: 'poligono' });
+  cenario.elementos.campo_coluna_no.value = '';
+  cenario.elementos.campo_coluna_no.listeners.change();
+  assert.equal(cenario.elementos.campo_coluna_cultura.disabled, true);
+  cenario.elementos.campo_coluna_no.value = 'coluna:no';
+  cenario.elementos.campo_coluna_no.listeners.change();
+  assert.equal(cenario.elementos.campo_coluna_cultura.disabled, false);
+});
+
+test('T5.3: limite só aparece em polígono; em ponto fica desabilitado e a chave é omitida', async () => {
+  const cenario = await abrirCenarioDaConfirmacao(
+    { camadaEsperada: '3', camadaId: 'publico-1' }, { colunas: [], tipo: 'ponto' });
+  assert.equal(cenario.elementos.campo_limite.disabled, true);
+  const corpos = await corposDaPublicacao(cenario);
+  assert.equal(Object.hasOwn(corpos[0], 'limite'), false);
 });
 
 // Item 2 da revisão da PR #119: trocar o estudo durante o POST não muda a URL de "Voltar ao estudo".

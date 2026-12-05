@@ -1,24 +1,49 @@
-"""Alcance de leitura das camadas (spec 012, R23; 008 R11): a única regra de quais camadas e feições a pessoa lê.
+"""Alcance de leitura das camadas (spec 012, R23; 008 R11; spec 015, R9): a única regra de quais camadas, versões e feições a pessoa lê.
 
-Usada pela API do catálogo (acesso à camada e filtro das feições), pelo contador da aba Camadas e pela tabela da aba.
-Antes havia duas cópias (`catalogo.api` e `territorio.listagem`) que divergiam em detalhe; não existe mais a segunda.
+Usada pela API do catálogo (acesso à camada, lista e filtro das feições), pelo contador e pela tabela da aba Camadas,
+pelo checklist, pela confirmação do envio e pela atividade recente. Antes havia duas cópias (`catalogo.api` e
+`territorio.listagem`) que divergiam em detalhe; não existe mais a segunda.
+
+Situação (spec 015, R9, E7): a revisão atual é a vigente e, com `ver_revisao_em_analise`, a em análise. A consultável
+acrescenta a substituída (com alcance de leitura) e a arquivada (com `ver_revisao_em_analise`). Nenhum outro módulo
+decide por situação; quem precisa de lista em lote usa `revisoes_atuais_q` com o mesmo filtro.
 """
 
 from django.db.models import Q
 
-from catalogo.models import Camada
-from permissao.pode import pode
-from territorio.models import SubArea
+from catalogo.models import (ESTADO_ARQUIVADA, ESTADO_EM_ANALISE, ESTADO_SUBSTITUIDA, ESTADO_VIGENTE, Camada, ItemRevisao,
+                             RevisaoEstudo, VersaoCamada)
+from permissao.pode import escopos_da_acao, memo_da_requisicao, pode
+from territorio.models import Fazenda, SubArea
+
+ACAO_REVISAO_EM_ANALISE = 'ver_revisao_em_analise'
 
 
 def alcance_de_feicoes(pessoa, fazenda):
     """`None`: todas as feições (`ver` na fazenda). Senão, os ids dos nós em que `pode(ver)` vale (descendentes incluídos
     pela regra de `pode`); lista vazia: nenhuma. Feição da fazenda (nó None) só com `ver` na fazenda.
-    Nó arquivado entra: `ver` é ação de leitura e vale em escopo arquivado (003 R11, `ACOES_DE_LEITURA`)."""
+    Nó arquivado entra: `ver` é ação de leitura e vale em escopo arquivado (003 R11, `ACOES_DE_LEITURA`).
+    Memo da requisição (`memo_da_requisicao`): a lista da rota e a do decorador saem do mesmo cálculo, sem um `pode` por sub-área
+    a cada chamada (PR #131, Sourcery, médio). Sem pessoa identificada, a lista é vazia (como `pode`, que nega)."""
+    if pessoa is None or not pessoa.is_authenticated:
+        return []
+    memo = memo_da_requisicao(pessoa)
+    if fazenda.pk not in memo:
+        memo[fazenda.pk] = _alcance_sem_memo(pessoa, fazenda)
+    return memo[fazenda.pk]
+
+
+def _alcance_sem_memo(pessoa, fazenda):
     if pode(pessoa, 'ver', fazenda):
         return None
     nos = SubArea.objects.filter(fazenda=fazenda).order_by('pk')
     return [no.pk for no in nos if pode(pessoa, 'ver', no)]
+
+
+def tem_acesso_integral(escopos, fazenda):
+    """`ver` na fazenda inteira (plataforma, empresa ou a própria fazenda concedida); concessão só de sub-área não conta.
+    Regra única de "vê a fazenda inteira" (spec 015, R13): a listagem e a área usam esta função."""
+    return escopos.plataforma or fazenda.empresa_id in escopos.empresas or fazenda.pk in escopos.fazendas
 
 
 def filtro_de_alcance(alcance):
@@ -26,16 +51,114 @@ def filtro_de_alcance(alcance):
     return Q() if alcance is None else Q(sub_area_id__in=alcance)
 
 
-def camadas_visiveis(pessoa, fazenda):
-    """Camadas da fazenda que a pessoa vê: todas com `ver` na fazenda inteira; as demais, só as que têm alguma feição no
-    alcance. Sem nó alcançado, consulta vazia (a camada não existe para ela, R11)."""
+def fazendas_com_revisao_em_analise(pessoa, fazendas):
+    """Ids das `fazendas` em que `pessoa` tem `ver_revisao_em_analise` no alvo da fazenda ou da empresa. Sub-área não
+    conta (a revisão é da fazenda, E7). Uma consulta de escopo, sem consulta por fazenda."""
+    escopos = escopos_da_acao(pessoa, ACAO_REVISAO_EM_ANALISE)
+    return {f.pk for f in fazendas if escopos.plataforma or f.empresa_id in escopos.empresas or f.pk in escopos.fazendas}
+
+
+def revisoes_atuais_q(pessoa, fazendas, prefixo=''):
+    """Filtro de situação atual (R9) sobre `prefixo` (`''` para a própria revisão; `'revisao__'` para o item): a vigente
+    sempre, e a em análise só onde a pessoa tem `ver_revisao_em_analise`. Usado em lote pelas listas."""
+    analise = fazendas_com_revisao_em_analise(pessoa, fazendas)
+    return (Q(**{f'{prefixo}estado': ESTADO_VIGENTE})
+            | Q(**{f'{prefixo}estado': ESTADO_EM_ANALISE, f'{prefixo}fazenda_id__in': analise}))
+
+
+def revisoes_atuais(pessoa, fazenda):
+    """Revisões atuais da fazenda: a vigente e, se a pessoa tem `ver_revisao_em_analise`, a em análise (R9).
+    Substituída e arquivada não entram: são só consultáveis."""
+    return RevisaoEstudo.objects.filter(fazenda_id=fazenda.pk).filter(revisoes_atuais_q(pessoa, [fazenda]))
+
+
+def revisoes_consultaveis(pessoa, fazenda):
+    """Revisões atuais, mais a substituída (com alcance de leitura na fazenda ou em algum nó) e a arquivada (com
+    `ver_revisao_em_analise`). Usada pelo histórico e pela leitura de versão pedida pelo número (R9, A42)."""
+    filtro = revisoes_atuais_q(pessoa, [fazenda])
+    if alcance_de_feicoes(pessoa, fazenda) != []:
+        filtro |= Q(estado=ESTADO_SUBSTITUIDA)
+    if fazenda.pk in fazendas_com_revisao_em_analise(pessoa, [fazenda]):
+        filtro |= Q(estado=ESTADO_ARQUIVADA)
+    return RevisaoEstudo.objects.filter(fazenda_id=fazenda.pk).filter(filtro)
+
+
+def versoes_visiveis(pessoa, fazenda, consultaveis=False):
+    """Versões de itens das revisões atuais (ou consultáveis, com `consultaveis=True`) da fazenda."""
+    revisoes = revisoes_consultaveis(pessoa, fazenda) if consultaveis else revisoes_atuais(pessoa, fazenda)
+    return VersaoCamada.objects.filter(fazenda_id=fazenda.pk, pk__in=ItemRevisao.objects.filter(revisao__in=revisoes).values('versao_id'))
+
+
+def _camadas(pessoa, fazenda, revisoes):
+    """Camadas com item nas `revisoes`; sem alcance de fazenda inteira, só as com feição no alcance de nó. Camada sem item
+    na revisão (retirada, ou nunca publicada) não existe para a leitura."""
     alcance = alcance_de_feicoes(pessoa, fazenda)
-    consulta = Camada.objects.filter(fazenda_id=fazenda.pk)
-    if alcance is None:
-        return consulta
-    return consulta.filter(versoes__feicoes__sub_area_id__in=alcance).distinct()
+    itens = ItemRevisao.objects.filter(revisao__in=revisoes)
+    if alcance is not None:
+        itens = itens.filter(versao__feicoes__sub_area_id__in=alcance)
+    return Camada.objects.filter(fazenda_id=fazenda.pk, pk__in=itens.values('camada_id'))
 
 
-def camada_visivel(pessoa, camada):
-    """Se a `camada` entra em `camadas_visiveis` da pessoa. Uma consulta de existência."""
-    return camadas_visiveis(pessoa, camada.fazenda).filter(pk=camada.pk).exists()
+def camadas_visiveis(pessoa, fazenda):
+    """Camadas da fazenda que a pessoa lê nas revisões atuais: aba Camadas, contador, lista da API e checklist."""
+    return _camadas(pessoa, fazenda, revisoes_atuais(pessoa, fazenda))
+
+
+def classe_consultavel_da_camada(pessoa, camada):
+    """Se a `camada` é lida pela rota de feições: tem item numa revisão consultável e feição no alcance da pessoa (A42).
+    Versão pedida pelo número é conferida à parte, com `versoes_visiveis(consultaveis=True)`."""
+    return _camadas(pessoa, camada.fazenda, revisoes_consultaveis(pessoa, camada.fazenda)).filter(pk=camada.pk).exists()
+
+
+def versoes_aprovadas(versao_ids):
+    """Ids das versões que têm item em revisão vigente ou substituída (já aprovada: consultável por `ver`, spec 015 R17).
+    Uma consulta, em lote, para a atividade recente."""
+    return set(ItemRevisao.objects.filter(versao_id__in=versao_ids, revisao__estado__in=(ESTADO_VIGENTE, ESTADO_SUBSTITUIDA))
+               .values_list('versao_id', flat=True))
+
+
+def estados_de_revisoes(revisao_ids):
+    """{id da revisão: estado} em uma consulta, para a atividade recente."""
+    return dict(RevisaoEstudo.objects.filter(pk__in=revisao_ids).values_list('pk', 'estado'))
+
+
+def documentos_com_revisao_visivel(pessoa, documentos):
+    """Pks dos documentos cuja revisão é consultável pela pessoa (016 R8/R16); documento sem revisão entra.
+    `documentos` é um iterável de `(pk, revisao_id, fazenda_id)`. Usa a mesma regra de leitura do serviço
+    (`revisoes_consultaveis`), em lote por fazenda: a atividade recente não abre caminho paralelo de visibilidade."""
+    documentos = list(documentos)
+    por_fazenda = {}
+    for _pk, revisao_id, fazenda_id in documentos:
+        if revisao_id is not None:
+            por_fazenda.setdefault(fazenda_id, set()).add(revisao_id)
+    consultaveis = {}
+    for fazenda in Fazenda.objects.in_bulk(por_fazenda.keys()).values():
+        ids_usados = por_fazenda[fazenda.pk]
+        consultaveis[fazenda.pk] = set(revisoes_consultaveis(pessoa, fazenda).filter(pk__in=ids_usados)
+                                       .values_list('pk', flat=True))
+    return {pk for pk, revisao_id, fazenda_id in documentos
+            if revisao_id is None or revisao_id in consultaveis.get(fazenda_id, set())}
+
+
+def exige_ver_revisao_em_analise(alvo_tipo, alvo_id, versoes_aprovadas_, estados):
+    """Se um evento de auditoria só existe para quem tem `ver_revisao_em_analise` (R17). Evento de versão exige a ação quando
+    a versão não foi aprovada (só em análise, arquivada ou sem item); evento de revisão, quando ela está em análise ou
+    arquivada. Outros alvos não exigem."""
+    if alvo_tipo == 'VersaoCamada':
+        return alvo_id not in versoes_aprovadas_
+    if alvo_tipo == 'RevisaoEstudo':
+        return estados.get(alvo_id) in (ESTADO_EM_ANALISE, ESTADO_ARQUIVADA)
+    return False
+
+
+def camadas_do_estudo_para_publicar(pessoa, estudo):
+    """Camadas do estudo que quem tem `publicar_camada` na fazenda alcança, com ou sem item atual, para reenviar uma camada
+    retirada pelo mesmo nome (A41). O alcance de nó vale sobre qualquer versão da camada (L4: sem vazar a de outra
+    sub-área). Sem a ação, nenhuma."""
+    if not pode(pessoa, 'publicar_camada', estudo.fazenda):
+        return Camada.objects.none()
+    consulta = Camada.objects.filter(estudo=estudo)
+    alcance = alcance_de_feicoes(pessoa, estudo.fazenda)
+    if alcance is not None:
+        consulta = consulta.filter(pk__in=VersaoCamada.objects.filter(feicoes__sub_area_id__in=alcance).values('camada_id'))
+    return consulta

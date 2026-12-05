@@ -460,11 +460,14 @@ def test_reverter_a_migracao_remove_politicas_funcoes_e_gatilhos_definer():
     pacote = import_module('pacote.migrations.0001_initial')  # idem a de `versao_pacote`
     catalogo = import_module('catalogo.migrations.0001_initial')  # idem as do catálogo (008 T1.3)
     catalogo_esperada = import_module('catalogo.migrations.0003_tipo_estudo_camada_esperada')  # idem a camada esperada (spec 014)
+    catalogo_revisao = import_module('catalogo.migrations.0007_revisao_estudo')  # idem as políticas da revisão (spec 015)
     with connection.schema_editor() as editor:
         pacote.desproteger(None, editor)
         uso.desligar_rls(None, editor)
         catalogo._desfazer_politicas(None, editor)
         catalogo_esperada._desfazer_rls_e_chave(None, editor)
+        catalogo_revisao._desfazer_rls_e_privilegios(None, editor)
+        catalogo_revisao._documentos_rls_reverso(None, editor)  # 016 T2.2: as políticas de documento também dependem de `app_contexto()`
         contexto.remover(None, editor)
         migracao.remover(None, editor)
     try:
@@ -492,6 +495,8 @@ def test_reverter_a_migracao_remove_politicas_funcoes_e_gatilhos_definer():
             pacote.proteger(None, editor)
             catalogo._politicas(None, editor)
             catalogo_esperada._rls_e_chave(None, editor)
+            catalogo_revisao._rls_e_privilegios(None, editor)
+            catalogo_revisao._documentos_rls(None, editor)  # 016 T2.2: a volta também recria as políticas de documento
     assert _tabelas_sem_rls_nem_excecao() == set()
 
 

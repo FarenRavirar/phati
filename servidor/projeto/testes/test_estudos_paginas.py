@@ -13,11 +13,20 @@ from django.urls import reverse
 
 from catalogo import estudos
 from catalogo.models import Camada, CamadaEsperada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.testes.suporte_area import item as item_de_revisao
+from catalogo.testes.suporte_area import revisao as revisao_de
+from catalogo.testes.suporte_revisao import na_revisao_vigente, pessoa_sintetica
 from permissao.pode import com_permissao
 
 pytestmark = pytest.mark.django_db
 ACAO_ESCRITA = 'criar_estudo'
 QUADRADO = GEOSGeometry('POLYGON((-48.40 -10.80,-48.30 -10.80,-48.30 -10.60,-48.40 -10.60,-48.40 -10.80))', srid=4674)
+
+
+def _celula_de_estado_do_checklist(html, nome):
+    """Célula de estado da linha do checklist: o segundo `<td>` do `<tr>` da camada esperada `nome`."""
+    linha = html.split(f'<div class="ag-celula-principal">{nome}</div>', 1)[1].split('</tr>', 1)[0]
+    return linha.split('<td>', 1)[1].split('</td>', 1)[0]
 
 
 @pytest.fixture
@@ -60,6 +69,19 @@ def _camada_com_feicao(estudo, esperada, no, nome, enviou):
     )
     Feicao.objects.create(versao=versao, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
                           geometria=QUADRADO, sub_area=no, valores={})
+    na_revisao_vigente(camada, enviou)  # spec 015, R9: a leitura só vê camada com item na revisão atual
+    return camada
+
+
+def _camada_publicada(cenario, estudo, esperada, nome):
+    """Camada com versão e item na revisão vigente: a janela só mostra "publicada" quando a leitura a vê (spec 015, R9)."""
+    camada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, nome=nome, camada_esperada=esperada)
+    VersaoCamada.objects.create(
+        camada=camada, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintetico', hash_original='a' * 64, caminho_original='x.bin', enviada_por=pessoa_sintetica(),
+        estudo=estudo,
+    )
+    na_revisao_vigente(camada)
     return camada
 
 
@@ -84,7 +106,7 @@ def _porta(cenario, tipo=None):
 
 def test_aba_estudos_mostra_nome_tipo_e_contagem(cliente_logado, gestor, cenario, tipo, estudo):
     esperada = estudos.criar_camada_esperada(gestor.pessoa, tipo, 'APP', 'Área de Preservação', ['poligono'], 'obrigatoria', 1, 1)
-    Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, nome='APP publicada', camada_esperada=esperada)
+    _camada_publicada(cenario, estudo, esperada, 'APP publicada')
     html = cliente_logado.get(_fazenda_url(cenario)).content.decode()
     abas = html.split('<nav class="ag-abas"')[1].split('</nav>')[0]
     assert 'href="?aba=estudos" aria-current="page"' in abas
@@ -193,8 +215,7 @@ def test_janela_mostra_o_checklist_com_selos_e_link_de_envio(cliente_logado, ges
 
 def test_linha_publicada_leva_a_camada_publica_no_link_de_envio(cliente_logado, gestor, cenario, tipo, estudo):
     esperada = estudos.criar_camada_esperada(gestor.pessoa, tipo, 'APP', 'Área de Preservação', ['poligono'], 'obrigatoria', 1, 1)
-    camada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
-                                   nome='APP 2026', camada_esperada=esperada)
+    camada = _camada_publicada(cenario, estudo, esperada, 'APP 2026')
     vazia = estudos.criar_camada_esperada(gestor.pessoa, tipo, 'OPC', 'Opcional', ['poligono'], 'opcional', 2, 2)
     html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
     assert f'?estudo={estudo.pk}&amp;camada_esperada={esperada.pk}&amp;camada={camada.publico_id}' in html
@@ -266,6 +287,36 @@ def test_leitor_ve_a_janela_mas_nao_o_link_de_envio(cliente_logado, leitor, cena
     html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
     assert 'Faltando' in html
     assert 'Enviar camada' not in html
+    # A9 (R10, R12): sem vigente e sem ver a em análise, o aviso aparece e nenhuma linha sai como publicada.
+    assert 'Sem revisão vigente' in html
+    assert 'Publicada' not in html
+    assert reverse('estudo_historico', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': estudo.pk}) in html
+
+
+def test_janela_mostra_selo_e_atalhos_da_revisao_em_analise(cliente_logado, gestor, cenario, tipo, estudo):
+    esperada = estudos.criar_camada_esperada(gestor.pessoa, tipo, 'APP', 'Área', ['poligono'], 'obrigatoria', 1, 1)
+    camada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
+                                   nome='Camada em análise', camada_esperada=esperada)
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintetico', hash_original='a' * 64, caminho_original='x.bin',
+        enviada_por=pessoa_sintetica(), estudo=estudo,
+    )
+    revisao_em_analise = revisao_de(estudo, gestor.pessoa, estado='em_analise')
+    item_de_revisao(revisao_em_analise, camada, versao, camada_esperada=esperada)
+
+    html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
+    url_revisao = reverse('estudo_revisao', kwargs={
+        'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': estudo.pk, 'numero': revisao_em_analise.numero,
+    })
+    assert 'Em análise' in html  # selo da revisão de trabalho
+    assert url_revisao in html
+    assert 'Ver revisão em análise' in html
+    assert 'Aprovar revisão' in html
+    # O selo "em análise" tem de estar na célula de estado do checklist, não no texto do atalho da revisão.
+    assert ('<span class="ag-selo" data-tom="aviso">'
+            '<span class="ag-selo-ponto" aria-hidden="true"></span>em análise</span>') in _celula_de_estado_do_checklist(html, 'Área')
+    assert 'Sem revisão vigente' not in html
 
 
 # --- fazenda arquivada, link de consulta e alcance por sub-área ---
@@ -500,8 +551,7 @@ def test_janela_mostra_descricao_geometrias_e_camada_publicada_escapadas(
         gestor.pessoa, tipo, 'APP', 'Área de Preservação', ['ponto', 'poligono'], 'obrigatoria', 1, 1,
         '<script>alert("x")</script>',
     )
-    Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk,
-                          nome='Camada publicada <b>APP</b>', camada_esperada=esperada)
+    _camada_publicada(cenario, estudo, esperada, 'Camada publicada <b>APP</b>')
     html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
     assert '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;' in html
     assert '<script>alert' not in html

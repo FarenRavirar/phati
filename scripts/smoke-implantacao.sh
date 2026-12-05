@@ -43,21 +43,42 @@ confere() { # descrição, código de saída da condição (0 = ok)
 status() { curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${host_args[@]}" "$@"; }
 cabecalhos() { curl -s -D - -o /dev/null --max-time 10 "${host_args[@]}" "$@"; }
 
-# $SECONDS são segundos inteiros desde o início do shell: só importa a diferença. A primeira consulta sempre roda,
-# com prazo >= 1, então --max-time nunca é 0 (0 seria sem limite no curl).
-fim_espera=$((SECONDS + prazo))
-restante=$prazo
+# O prazo é contado em milissegundos de relógio monotônico. `$SECONDS` do bash é a diferença entre dois segundos inteiros
+# (`floor` de cada ponta), então `SECONDS + prazo` cai num limite inteiro do relógio de parede e o prazo real varia de
+# `prazo - 1` a `prazo` s; medido, o prazo de 3 s durou 2036 ms. `/proc/uptime` (centésimos) não corta a fração e não anda
+# para trás (`date +%s%3N` anda). Sem `/proc/uptime`, cai em `$SECONDS` (grosso, mas avança: o laço termina). A primeira
+# consulta sempre roda: o `--max-time` mínimo é 1 ms (0 no curl seria sem limite).
+agora_ms() {
+  # Costura de teste: com SMOKE_RELOGIO_MS apontando para um arquivo, o relógio é o valor dele. O teste de agenda o
+  # avança por um `sleep` falso no PATH, provando a sequência de consultas sem margem de relógio real.
+  if [[ -n "${SMOKE_RELOGIO_MS:-}" ]]; then
+    cat "$SMOKE_RELOGIO_MS"
+    return
+  fi
+  local s inteiro frac
+  if read -r s _ < /proc/uptime; then
+    inteiro="${s%.*}"
+    frac="${s#*.}00"
+    printf '%s\n' "$(( inteiro * 1000 + 10#${frac:0:2} * 10 ))"
+  else
+    printf '%s\n' "$(( SECONDS * 1000 ))"
+  fi
+}
+# Milissegundos em segundos com três casas: `--max-time` e `sleep` aceitam fração.
+segundos() { printf '%d.%03d' "$(( $1 / 1000 ))" "$(( $1 % 1000 ))"; }
+
+fim_espera=$(( $(agora_ms) + prazo * 1000 ))
 corpo=""
 while :; do
-  maximo_consulta=$(( restante < 10 ? restante : 10 ))
+  restante=$(( fim_espera - $(agora_ms) ))
+  if (( restante <= 0 )); then break; fi
+  maximo_consulta=$(segundos "$(( restante < 10000 ? restante : 10000 ))")
   corpo="$(curl -s --max-time "$maximo_consulta" "${host_args[@]}" "$base/saude" || true)"
   if [[ "$corpo" == *'"estado": "ok"'* ]]; then break; fi
-  restante=$((fim_espera - SECONDS))
+  restante=$(( fim_espera - $(agora_ms) ))
   if (( restante <= 0 )); then break; fi
-  pausa=$(( restante < intervalo ? restante : intervalo ))
+  pausa=$(segundos "$(( restante < intervalo * 1000 ? restante : intervalo * 1000 ))")
   sleep "$pausa"
-  restante=$((fim_espera - SECONDS))
-  if (( restante <= 0 )); then break; fi
 done
 [[ "$corpo" == *'"estado": "ok"'* ]] && ok=0 || ok=1
 confere "/saude devolve estado ok" "$ok"

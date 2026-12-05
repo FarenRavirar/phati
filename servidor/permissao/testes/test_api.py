@@ -2,7 +2,6 @@
 
 import json
 from datetime import timedelta
-from importlib import import_module
 
 import pytest
 from django.test import Client
@@ -11,12 +10,12 @@ from django.utils import timezone
 from identidade import sessao
 from identidade.models import PedidoRedefinicao, Pessoa
 from permissao.models import Cargo, CargoPermissao, CategoriaDado, Concessao, Permissao
+from permissao.testes.suporte import recarregar_catalogo
 
 
 @pytest.fixture(autouse=True)
 def catalogo(db):
-    for codigo, descricao, delegavel in (*import_module('permissao.migrations.0001_initial').ACOES, *import_module('permissao.migrations.0012_cargo_de_base').ACOES, *import_module('permissao.migrations.0013_ver_atividade').ACOES):
-        Permissao.objects.get_or_create(codigo=codigo, defaults={'descricao': descricao, 'delegavel': delegavel})
+    recarregar_catalogo()
 
 
 def _enviar(pessoa, rota, corpo=None, metodo='post'):
