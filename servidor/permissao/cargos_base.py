@@ -26,6 +26,7 @@ COMPOSICAO = {
         'exportar_dados',  # não delegável: o Curador a exerce pelo próprio cargo, não a repassa (Q20; delegação barra)
         'ver_atividade',  # não delegável (Q20), como `exportar_dados`; o Administrador a leva por todo o catálogo
         'ver_revisao_em_analise',  # 015 R18: o gerente da fazenda confere a revisão em análise
+        'gerenciar_categoria_documento',  # 016 R21 (decisão 9): categoria da empresa, por qualquer Curador da empresa
     ),
     'tecnico': _TECNICO,
     'usuario': _LEITURA,

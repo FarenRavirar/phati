@@ -13,6 +13,8 @@ import importlib
 import uuid
 
 import django.db.models.deletion
+import django.db.models.functions.text
+import django.utils.timezone
 from django.conf import settings
 from django.db import migrations, models
 
@@ -21,6 +23,72 @@ contexto = importlib.import_module('permissao.migrations.0004_contexto_assinado'
 POLITICA_POR_FAZENDA = "app_lista_contem('app.empresas', empresa_id) OR app_lista_contem('app.fazendas', fazenda_id)"
 REVISAO = 'catalogo_revisao_estudo'
 ITEM = 'catalogo_item_revisao'
+# Anexos de documento (016, T2.2): tabelas novas, sem alterar as existentes. Chaves compostas, RLS e privilégios em
+# `_documentos_chaves` e `_documentos_rls`. A categoria de dado (`categoria_dado`, da `permissao`) ganha UNIQUE(id, empresa)
+# aqui, só para a FK composta do documento (plan.md §Modelo de dados); o `id` já é PK, então a UNIQUE nova não recusa linha.
+TABELA_CATEGORIA_DADO = 'categoria_dado'
+CHAVE_CATEGORIA_DADO = 'categoria_dado_chave_composta'
+TABELA_CATEGORIA_DOCUMENTO = 'catalogo_categoria_documento'
+TABELA_DOCUMENTO = 'catalogo_documento'
+TABELA_COTA = 'catalogo_cota_armazenamento'
+CHAVES_COMPOSTAS_DOCUMENTO = (
+    (TABELA_DOCUMENTO, 'documento_categoria_dado_da_empresa', '(categoria_dado_id, empresa_id)', TABELA_CATEGORIA_DADO,
+     '(id, empresa_id)'),
+    (TABELA_DOCUMENTO, 'documento_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
+    (TABELA_DOCUMENTO, 'documento_estudo_da_fazenda', '(estudo_id, empresa_id, fazenda_id)', 'catalogo_estudo',
+     '(id, empresa_id, fazenda_id)'),
+    (TABELA_DOCUMENTO, 'documento_revisao_do_estudo', '(revisao_id, estudo_id, empresa_id, fazenda_id)', REVISAO,
+     '(id, estudo_id, empresa_id, fazenda_id)'),
+    (TABELA_DOCUMENTO, 'documento_categoria_da_empresa', '(categoria_documento_id, empresa_id)', TABELA_CATEGORIA_DOCUMENTO,
+     '(id, empresa_id)'),
+    (TABELA_COTA, 'cota_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
+)
+COLUNAS_MUTAVEIS_DOCUMENTO = (
+    'estado', 'validade_em', 'arquivado_por_id', 'arquivado_em', 'eliminado_por_id', 'eliminado_em', 'justificativa_eliminacao',
+)
+COLUNAS_MUTAVEIS_CATEGORIA = ('nome', 'validade_usual_dias', 'arquivada_em', 'arquivada_por_id', 'arquivamento')
+COLUNAS_MUTAVEIS_COTA = ('cota_bytes', 'ajustado_por_id', 'ajustado_em')
+# Função que lê a empresa do contexto de categoria só com assinatura válida (mesmo molde de `app_contexto`, 0004).
+FUNCAO_CATEGORIA_EMPRESAS = """
+CREATE FUNCTION app_categoria_empresas() RETURNS bigint[]
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+    SELECT CASE WHEN coalesce(current_setting('app.assinatura_categoria', true), '') = encode(hmac(convert_to(
+        pg_current_xact_id()::text || '|categoria|' || coalesce(current_setting('app.empresas_categoria', true), ''), 'UTF8'),
+        (SELECT valor FROM public.rls_segredo), 'sha256'), 'hex')
+    THEN string_to_array(nullif(current_setting('app.empresas_categoria', true), ''), ',')::bigint[] END
+$$
+"""
+# Eliminação do documento (plan.md §Modelo de dados): o papel `app` não tem UPDATE nos campos pessoais nem DELETE, então a
+# zeragem roda como dono. Não confia em parâmetro: lê o escopo por `app_contexto()` (só devolve linha com assinatura
+# válida, 0004) e exige empresa ou plataforma, como as políticas. Fazenda sozinha não elimina. Sem linha, fora do escopo
+# ou já eliminado devolve false, sem dizer qual dos três (não vaza a existência). A justificativa vazia cai na CHECK.
+FUNCAO_DOCUMENTO_ELIMINAR = """
+CREATE FUNCTION documento_eliminar(p_documento_id bigint, p_usuario_id bigint, p_justificativa text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+DECLARE
+    ctx record;
+    alvo record;
+BEGIN
+    -- Sem assinatura, `app_contexto()` devolve uma linha de NULLs (função SQL sem SETOF): o coalesce trata como falso.
+    SELECT * INTO ctx FROM app_contexto();
+    SELECT empresa_id, estado INTO alvo FROM public.catalogo_documento WHERE id = p_documento_id FOR UPDATE;
+    IF NOT FOUND THEN RETURN false; END IF;
+    IF NOT (coalesce(ctx.de_plataforma, false)
+            OR coalesce(alvo.empresa_id = ANY (coalesce(ctx.das_empresas, '{}')), false)) THEN
+        RETURN false;
+    END IF;
+    IF alvo.estado = 'eliminado' THEN RETURN false; END IF;
+    UPDATE public.catalogo_documento SET estado = 'eliminado', tamanho_bytes = 0, nome_exibicao = NULL, extensao = NULL,
+        mime = NULL, sha256 = NULL, cloud_public_id = NULL, cloud_resource_type = NULL, cloud_type = NULL,
+        cloud_format = NULL, eliminado_por_id = p_usuario_id, eliminado_em = now(), justificativa_eliminacao = p_justificativa
+        WHERE id = p_documento_id;
+    RETURN true;
+END
+$$
+"""
+POLITICA_LEITURA_CATEGORIA = "app_lista_contem('app.empresas', empresa_id) OR app_lista_contem('app.empresas_de_fazendas', empresa_id)"
+POLITICA_ESCRITA_COTA = "app_lista_contem('app.empresas', empresa_id)"
+POLITICA_LEITURA_COTA = "app_lista_contem('app.empresas', empresa_id) OR app_lista_contem('app.fazendas', fazenda_id)"
 COLUNAS_MUTAVEIS = (
     'estado', 'decidida_por_id', 'decidida_em', 'justificativa', 'substituida_em', 'resumo_mudanca', 'motivacao',
     'referencia_autorizacao', 'edicao', 'conferida_por_id', 'conferida_em', 'edicao_conferida', 'observacao_conferencia',
@@ -173,11 +241,95 @@ def carregar_revisoes(apps, schema_editor):
         )
 
 
+def _documentos_chaves(apps, schema_editor):
+    q = schema_editor.quote_name
+    schema_editor.execute(f'ALTER TABLE {q(TABELA_CATEGORIA_DADO)} ADD CONSTRAINT {q(CHAVE_CATEGORIA_DADO)} UNIQUE (id, empresa_id)')
+    for tabela, nome, colunas, pai, colunas_pai in CHAVES_COMPOSTAS_DOCUMENTO:
+        schema_editor.execute(
+            f'ALTER TABLE {q(tabela)} ADD CONSTRAINT {q(nome)} FOREIGN KEY {colunas} REFERENCES {q(pai)} {colunas_pai}'
+        )
+
+
+def _documentos_chaves_reverso(apps, schema_editor):
+    q = schema_editor.quote_name
+    for tabela, nome, _colunas, _pai, _colunas_pai in reversed(CHAVES_COMPOSTAS_DOCUMENTO):
+        schema_editor.execute(f'ALTER TABLE {q(tabela)} DROP CONSTRAINT {q(nome)}')
+    schema_editor.execute(f'ALTER TABLE {q(TABELA_CATEGORIA_DADO)} DROP CONSTRAINT {q(CHAVE_CATEGORIA_DADO)}')
+
+
+def _documentos_rls(apps, schema_editor):
+    app = schema_editor.quote_name(settings.DATABASES['app']['USER'])
+    q = schema_editor.quote_name
+    expressao_fazenda = contexto._com_contexto(POLITICA_POR_FAZENDA)
+    expressao_leitura = contexto._com_contexto(POLITICA_LEITURA_CATEGORIA)
+    expressao_escrita_cota = contexto._com_contexto(POLITICA_ESCRITA_COTA)
+    expressao_leitura_cota = contexto._com_contexto(POLITICA_LEITURA_COTA)
+    # Escrita de categoria só pela variável assinada `app.empresas_categoria` (016 A2), nunca por `app.empresas_de_fazendas`.
+    schema_editor.execute(FUNCAO_CATEGORIA_EMPRESAS)
+    schema_editor.execute(f'REVOKE ALL ON FUNCTION app_categoria_empresas() FROM PUBLIC')
+    schema_editor.execute(f'GRANT EXECUTE ON FUNCTION app_categoria_empresas() TO {app}')
+    schema_editor.execute(FUNCAO_DOCUMENTO_ELIMINAR)
+    schema_editor.execute('REVOKE ALL ON FUNCTION documento_eliminar(bigint, bigint, text) FROM PUBLIC')
+    schema_editor.execute(f'GRANT EXECUTE ON FUNCTION documento_eliminar(bigint, bigint, text) TO {app}')
+    for tabela in (TABELA_CATEGORIA_DOCUMENTO, TABELA_DOCUMENTO, TABELA_COTA):
+        schema_editor.execute(f'ALTER TABLE {q(tabela)} ENABLE ROW LEVEL SECURITY')
+        schema_editor.execute(f'REVOKE ALL ON {q(tabela)} FROM {app}')  # tira o padrão de comum/0001 (DELETE incluso)
+    schema_editor.execute(
+        f'CREATE POLICY escopo ON {q(TABELA_DOCUMENTO)} FOR ALL USING ({contexto.PLATAFORMA_ASSINADA} OR {expressao_fazenda})'
+    )
+    schema_editor.execute(f'GRANT SELECT, INSERT ON {q(TABELA_DOCUMENTO)} TO {app}')
+    schema_editor.execute(
+        f'GRANT UPDATE ({", ".join(q(c) for c in COLUNAS_MUTAVEIS_DOCUMENTO)}) ON {q(TABELA_DOCUMENTO)} TO {app}'
+    )
+    schema_editor.execute(
+        f'CREATE POLICY leitura ON {q(TABELA_CATEGORIA_DOCUMENTO)} FOR SELECT USING ({contexto.PLATAFORMA_ASSINADA} OR {expressao_leitura})'
+    )
+    escrita = "empresa_id = ANY (coalesce(app_categoria_empresas(), '{}'))"
+    schema_editor.execute(f'CREATE POLICY escrita_insert ON {q(TABELA_CATEGORIA_DOCUMENTO)} FOR INSERT WITH CHECK ({escrita})')
+    schema_editor.execute(
+        f'CREATE POLICY escrita_update ON {q(TABELA_CATEGORIA_DOCUMENTO)} FOR UPDATE USING ({escrita}) WITH CHECK ({escrita})'
+    )
+    schema_editor.execute(f'GRANT SELECT, INSERT ON {q(TABELA_CATEGORIA_DOCUMENTO)} TO {app}')
+    schema_editor.execute(
+        f'GRANT UPDATE ({", ".join(q(c) for c in COLUNAS_MUTAVEIS_CATEGORIA)}) ON {q(TABELA_CATEGORIA_DOCUMENTO)} TO {app}'
+    )
+    # Cota: leitura por plataforma, empresa e fazenda (o envio lê a cota da fazenda); escrita só por plataforma e empresa.
+    schema_editor.execute(
+        f'CREATE POLICY leitura ON {q(TABELA_COTA)} FOR SELECT USING ({contexto.PLATAFORMA_ASSINADA} OR {expressao_leitura_cota})'
+    )
+    schema_editor.execute(
+        f'CREATE POLICY escrita_insert ON {q(TABELA_COTA)} FOR INSERT WITH CHECK ({contexto.PLATAFORMA_ASSINADA} OR {expressao_escrita_cota})'
+    )
+    schema_editor.execute(
+        f'CREATE POLICY escrita_update ON {q(TABELA_COTA)} FOR UPDATE '
+        f'USING ({contexto.PLATAFORMA_ASSINADA} OR {expressao_escrita_cota}) '
+        f'WITH CHECK ({contexto.PLATAFORMA_ASSINADA} OR {expressao_escrita_cota})'
+    )
+    schema_editor.execute(f'GRANT SELECT, INSERT ON {q(TABELA_COTA)} TO {app}')
+    schema_editor.execute(f'GRANT UPDATE ({", ".join(q(c) for c in COLUNAS_MUTAVEIS_COTA)}) ON {q(TABELA_COTA)} TO {app}')
+    for tabela in (TABELA_CATEGORIA_DOCUMENTO, TABELA_DOCUMENTO, TABELA_COTA):
+        schema_editor.execute(f'GRANT USAGE, SELECT ON SEQUENCE {q(f"{tabela}_id_seq")} TO {app}')
+
+
+def _documentos_rls_reverso(apps, schema_editor):
+    q = schema_editor.quote_name
+    for tabela, politicas in (
+        (TABELA_COTA, ('leitura', 'escrita_insert', 'escrita_update')),
+        (TABELA_CATEGORIA_DOCUMENTO, ('leitura', 'escrita_insert', 'escrita_update')),
+        (TABELA_DOCUMENTO, ('escopo',)),
+    ):
+        for politica in politicas:
+            schema_editor.execute(f'DROP POLICY {politica} ON {q(tabela)}')
+    schema_editor.execute('DROP FUNCTION documento_eliminar(bigint, bigint, text)')
+    schema_editor.execute('DROP FUNCTION app_categoria_empresas()')
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
         ('catalogo', '0006_envio_camada_vinculada'),
         ('territorio', '0008_fase_fazendas'),
+        ('permissao', '0002_cargo_concessao'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
@@ -361,4 +513,151 @@ class Migration(migrations.Migration):
         # Preenchimento depois de todo ALTER TABLE; a carga de dados vem em seguida, também só DML.
         migrations.RunPython(_preencher_estudo_da_versao, migrations.RunPython.noop),
         migrations.RunPython(carregar_revisoes, migrations.RunPython.noop),
+        # 016 T2.2: anexos de documento e cota de armazenamento (tabelas novas; nenhuma existente muda).
+        migrations.CreateModel(
+            name='CategoriaDocumento',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('arquivada_em', models.DateTimeField(blank=True, null=True)),
+                ('arquivamento', models.UUIDField(blank=True, null=True)),
+                ('nome', models.CharField(max_length=200)),
+                ('validade_usual_dias', models.PositiveIntegerField(blank=True, null=True)),
+                ('criada_em', models.DateTimeField(auto_now_add=True)),
+                ('arquivada_por', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to=settings.AUTH_USER_MODEL)),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+            ],
+            options={'db_table': TABELA_CATEGORIA_DOCUMENTO},
+        ),
+        migrations.CreateModel(
+            name='CotaArmazenamento',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('cota_bytes', models.BigIntegerField(blank=True, null=True)),
+                ('ajustado_em', models.DateTimeField(default=django.utils.timezone.now)),
+                ('criado_em', models.DateTimeField(auto_now_add=True)),
+                ('ajustado_por', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to=settings.AUTH_USER_MODEL)),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('fazenda', models.OneToOneField(on_delete=django.db.models.deletion.PROTECT, related_name='cota_armazenamento', to='territorio.fazenda')),
+            ],
+            options={'db_table': TABELA_COTA},
+        ),
+        migrations.CreateModel(
+            name='Documento',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('publico_id', models.UUIDField(default=uuid.uuid4, editable=False, unique=True)),
+                ('nome_exibicao', models.CharField(blank=True, max_length=255, null=True)),
+                ('extensao', models.CharField(blank=True, max_length=10, null=True)),
+                ('mime', models.CharField(blank=True, max_length=100, null=True)),
+                ('tamanho_bytes', models.BigIntegerField()),
+                ('sha256', models.CharField(blank=True, max_length=64, null=True)),
+                ('cloud_public_id', models.CharField(blank=True, max_length=200, null=True, unique=True)),
+                ('cloud_resource_type', models.CharField(blank=True, max_length=10, null=True)),
+                ('cloud_type', models.CharField(blank=True, max_length=20, null=True)),
+                ('cloud_format', models.CharField(blank=True, max_length=20, null=True)),
+                ('cloud_tag', models.CharField(default='phati-anexo', max_length=50)),
+                ('validade_em', models.DateField(blank=True, null=True)),
+                ('estado', models.CharField(choices=[('pendente', 'pendente'), ('ativo', 'ativo'), ('arquivado', 'arquivado'), ('falhou', 'falhou'), ('eliminado', 'eliminado')], default='pendente', max_length=20)),
+                ('criado_em', models.DateTimeField(auto_now_add=True)),
+                ('arquivado_em', models.DateTimeField(blank=True, null=True)),
+                ('eliminado_em', models.DateTimeField(blank=True, null=True)),
+                ('justificativa_eliminacao', models.TextField(blank=True, null=True)),
+                ('arquivado_por', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to=settings.AUTH_USER_MODEL)),
+                ('categoria_dado', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='permissao.categoriadado')),
+                ('categoria_documento', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='documentos', to='catalogo.categoriadocumento')),
+                ('criado_por', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to=settings.AUTH_USER_MODEL)),
+                ('eliminado_por', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to=settings.AUTH_USER_MODEL)),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('estudo', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.estudo')),
+                ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
+                ('revisao', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.revisaoestudo')),
+            ],
+            options={'db_table': TABELA_DOCUMENTO},
+        ),
+        migrations.AddConstraint(
+            model_name='categoriadocumento',
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('arquivada_em__isnull', True), ('arquivada_por__isnull', True), ('arquivamento__isnull', True)), models.Q(('arquivada_em__isnull', False), ('arquivada_por__isnull', False), ('arquivamento__isnull', False)), _connector='OR'), name='catalogo_categoria_documento_arquivamento_coerente'),
+        ),
+        migrations.AddConstraint(
+            model_name='categoriadocumento',
+            constraint=models.UniqueConstraint(django.db.models.functions.text.Lower('nome'), models.F('empresa'), condition=models.Q(('arquivada_em__isnull', True)), name='catalogo_categoria_documento_nome_ativo_unico', nulls_distinct=True),
+        ),
+        migrations.AddConstraint(
+            model_name='categoriadocumento',
+            constraint=models.UniqueConstraint(fields=('id', 'empresa'), name='categoria_documento_chave_composta'),
+        ),
+        migrations.AddConstraint(
+            model_name='categoriadocumento',
+            constraint=models.CheckConstraint(condition=models.Q(('nome__regex', '[^[:space:]]')), name='categoria_documento_nome_nao_vazio'),
+        ),
+        migrations.AddConstraint(
+            model_name='categoriadocumento',
+            constraint=models.CheckConstraint(condition=models.Q(('validade_usual_dias__isnull', True), ('validade_usual_dias__gte', 1), _connector='OR'), name='categoria_documento_validade_positiva'),
+        ),
+        migrations.AddConstraint(
+            model_name='cotaarmazenamento',
+            constraint=models.CheckConstraint(condition=models.Q(('cota_bytes__isnull', True), ('cota_bytes__gt', 0), _connector='OR'), name='cota_armazenamento_positiva'),
+        ),
+        migrations.AddIndex(
+            model_name='documento',
+            index=models.Index(fields=['fazenda', 'estado'], name='documento_fazenda_estado'),
+        ),
+        migrations.AddIndex(
+            model_name='documento',
+            index=models.Index(fields=['estudo', 'estado'], name='documento_estudo_estado'),
+        ),
+        migrations.AddIndex(
+            model_name='documento',
+            index=models.Index(fields=['revisao', 'estado'], name='documento_revisao_estado'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.UniqueConstraint(fields=('id', 'empresa', 'fazenda'), name='documento_chave_composta'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(('estado__in', ['pendente', 'ativo', 'arquivado', 'falhou', 'eliminado'])), name='documento_estado_conhecido'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(('revisao__isnull', True), ('estudo__isnull', False), _connector='OR'), name='documento_revisao_exige_estudo'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(('cloud_type__isnull', True), ('cloud_type', 'authenticated'), _connector='OR'), name='documento_cloud_type_authenticated'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(('cloud_resource_type__isnull', True), ('cloud_resource_type__in', ['image', 'raw']), _connector='OR'), name='documento_cloud_resource_conhecido'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(('sha256__isnull', True), ('sha256__regex', '^[0-9a-f]{64}$'), _connector='OR'), name='documento_sha256_valido'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(('nome_exibicao__isnull', True), ('nome_exibicao__regex', '[^[:space:]]'), _connector='OR'), name='documento_nome_exibicao_nao_vazio'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('estado', 'eliminado'), ('tamanho_bytes', 0)), models.Q(models.Q(('estado', 'eliminado'), _negated=True), ('tamanho_bytes__gt', 0)), _connector='OR'), name='documento_tamanho_por_estado'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('arquivado_em__isnull', True), ('arquivado_por__isnull', True)), models.Q(('arquivado_em__isnull', False), ('arquivado_por__isnull', False)), _connector='OR'), name='documento_arquivamento_coerente'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('estado', 'arquivado'), _negated=True), ('arquivado_em__isnull', False), _connector='OR'), name='documento_arquivado_com_data'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('cloud_format__isnull', True), ('cloud_public_id__isnull', True), ('cloud_resource_type__isnull', True), ('cloud_type__isnull', True), ('eliminado_em__isnull', False), ('eliminado_por__isnull', False), ('estado', 'eliminado'), ('extensao__isnull', True), ('justificativa_eliminacao__isnull', False), ('justificativa_eliminacao__regex', '[^[:space:]]'), ('mime__isnull', True), ('nome_exibicao__isnull', True), ('sha256__isnull', True)), models.Q(('eliminado_em__isnull', True), ('eliminado_por__isnull', True), ('estado__in', ['pendente', 'ativo', 'arquivado', 'falhou']), ('justificativa_eliminacao__isnull', True)), _connector='OR'), name='documento_eliminacao_coerente'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(('estado', 'eliminado'), models.Q(('cloud_format__isnull', False), ('cloud_public_id__isnull', False), ('cloud_resource_type__isnull', False), ('cloud_type__isnull', False), ('extensao__isnull', False), ('mime__isnull', False), ('nome_exibicao__isnull', False), ('sha256__isnull', False)), _connector='OR'), name='documento_identidade_obrigatoria'),
+        ),
+        migrations.RunPython(_documentos_chaves, _documentos_chaves_reverso),
+        migrations.RunPython(_documentos_rls, _documentos_rls_reverso),
     ]

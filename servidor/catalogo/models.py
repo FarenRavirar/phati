@@ -10,6 +10,7 @@ from django.contrib.postgres.fields import ArrayField
 from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Lower
+from django.utils import timezone
 
 from territorio.models import Arquivavel, _arquivamento_coerente, _nome_ativo_unico
 
@@ -393,4 +394,149 @@ class EnvioCamada(models.Model):
                                    name='envio_camada_nome_original_nao_vazio'),
             models.CheckConstraint(condition=Q(nome_camada__isnull=True) | Q(nome_camada__regex=REGEX_NAO_VAZIO),
                                    name='envio_camada_nome_camada_nao_vazio'),
+        ]
+
+
+ESTADOS_DOCUMENTO = ('pendente', 'ativo', 'arquivado', 'falhou', 'eliminado')
+CLOUD_TYPE_DOCUMENTO = 'authenticated'  # 016 R5: original e derivados protegidos; nunca `private` nem `upload`
+RECURSOS_CLOUD = ('image', 'raw')
+REGEX_SHA256 = r'^[0-9a-f]{64}$'
+
+
+class CategoriaDocumento(Arquivavel):
+    """Categoria de documento da empresa (016 R6, R15, R21): nome e validade usual em dias; arquivada, nunca apagada."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    nome = models.CharField(max_length=200)
+    # Nulo = sem validade usual ("não informado"), nunca zero (A14).
+    validade_usual_dias = models.PositiveIntegerField(null=True, blank=True)
+    criada_em = models.DateTimeField(auto_now_add=True)
+    empresa_id: int
+
+    class Meta(Arquivavel.Meta):
+        db_table = 'catalogo_categoria_documento'
+        constraints = [
+            _arquivamento_coerente('catalogo_categoria_documento'),
+            _nome_ativo_unico('catalogo_categoria_documento', 'empresa'),
+            # Chave que o documento referencia (FK composta, migração 0007): a categoria é da mesma empresa do anexo.
+            models.UniqueConstraint(fields=['id', 'empresa'], name='categoria_documento_chave_composta'),
+            models.CheckConstraint(condition=Q(nome__regex=REGEX_NAO_VAZIO), name='categoria_documento_nome_nao_vazio'),
+            models.CheckConstraint(condition=Q(validade_usual_dias__isnull=True) | Q(validade_usual_dias__gte=1),
+                                   name='categoria_documento_validade_positiva'),
+        ]
+
+
+class Documento(models.Model):
+    """Anexo de fazenda, estudo ou revisão (016 R6): metadado no banco; o arquivo fica no Cloudinary (`cloud_*`).
+
+    Eliminado (R23) zera os campos de identidade e pessoais e mantém só o registro-sombra. Os CHECKs são condicionais:
+    fora de `eliminado` os campos de identidade são obrigatórios; em `eliminado` são nulos e `tamanho_bytes` é zero."""
+    publico_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    estudo = models.ForeignKey(Estudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    revisao = models.ForeignKey(RevisaoEstudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    categoria_documento = models.ForeignKey(CategoriaDocumento, on_delete=models.PROTECT, related_name='documentos')
+    categoria_dado = models.ForeignKey('permissao.CategoriaDado', on_delete=models.PROTECT, related_name='+')
+    nome_exibicao = models.CharField(max_length=255, null=True, blank=True)
+    extensao = models.CharField(max_length=10, null=True, blank=True)
+    mime = models.CharField(max_length=100, null=True, blank=True)
+    tamanho_bytes = models.BigIntegerField()
+    sha256 = models.CharField(max_length=64, null=True, blank=True)
+    cloud_public_id = models.CharField(max_length=200, unique=True, null=True, blank=True)
+    cloud_resource_type = models.CharField(max_length=10, null=True, blank=True)
+    cloud_type = models.CharField(max_length=20, null=True, blank=True)
+    cloud_format = models.CharField(max_length=20, null=True, blank=True)
+    cloud_tag = models.CharField(max_length=50, default='phati-anexo')
+    validade_em = models.DateField(null=True, blank=True)
+    estado = models.CharField(max_length=20, choices=[(valor, valor) for valor in ESTADOS_DOCUMENTO], default='pendente')
+    criado_por = models.ForeignKey(PESSOA, on_delete=models.PROTECT, related_name='+')
+    criado_em = models.DateTimeField(auto_now_add=True)
+    arquivado_por = models.ForeignKey(PESSOA, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    arquivado_em = models.DateTimeField(null=True, blank=True)
+    eliminado_por = models.ForeignKey(PESSOA, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    eliminado_em = models.DateTimeField(null=True, blank=True)
+    justificativa_eliminacao = models.TextField(null=True, blank=True)
+    empresa_id: int
+    fazenda_id: int
+    estudo_id: int | None  # anotação para o pyright: FK nulável
+    revisao_id: int | None
+    categoria_documento_id: int
+    categoria_dado_id: int
+    criado_por_id: int
+    arquivado_por_id: int | None
+    eliminado_por_id: int | None
+
+    class Meta:
+        db_table = 'catalogo_documento'
+        indexes = [
+            models.Index(fields=['fazenda', 'estado'], name='documento_fazenda_estado'),
+            models.Index(fields=['estudo', 'estado'], name='documento_estudo_estado'),
+            models.Index(fields=['revisao', 'estado'], name='documento_revisao_estado'),
+        ]
+        constraints = [
+            # Chave composta com a fazenda, o estudo e a revisão (FKs compostas, migração 0007): um anexo não aponta outra empresa.
+            models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='documento_chave_composta'),
+            models.CheckConstraint(condition=Q(estado__in=list(ESTADOS_DOCUMENTO)), name='documento_estado_conhecido'),
+            models.CheckConstraint(condition=Q(revisao__isnull=True) | Q(estudo__isnull=False), name='documento_revisao_exige_estudo'),
+            models.CheckConstraint(condition=Q(cloud_type__isnull=True) | Q(cloud_type=CLOUD_TYPE_DOCUMENTO),
+                                   name='documento_cloud_type_authenticated'),
+            models.CheckConstraint(condition=Q(cloud_resource_type__isnull=True) | Q(cloud_resource_type__in=list(RECURSOS_CLOUD)),
+                                   name='documento_cloud_resource_conhecido'),
+            models.CheckConstraint(condition=Q(sha256__isnull=True) | Q(sha256__regex=REGEX_SHA256), name='documento_sha256_valido'),
+            models.CheckConstraint(condition=Q(nome_exibicao__isnull=True) | Q(nome_exibicao__regex=REGEX_NAO_VAZIO),
+                                   name='documento_nome_exibicao_nao_vazio'),
+            # `eliminado` tem tamanho zero (fora da soma de R25); os demais estados têm tamanho positivo.
+            models.CheckConstraint(
+                condition=Q(estado='eliminado', tamanho_bytes=0) | (~Q(estado='eliminado') & Q(tamanho_bytes__gt=0)),
+                name='documento_tamanho_por_estado',
+            ),
+            # Arquivamento: a data e quem arquivou andam juntos e só existem com `arquivado` ou depois dele.
+            models.CheckConstraint(
+                condition=Q(arquivado_em__isnull=True, arquivado_por__isnull=True)
+                | Q(arquivado_em__isnull=False, arquivado_por__isnull=False),
+                name='documento_arquivamento_coerente',
+            ),
+            models.CheckConstraint(condition=~Q(estado='arquivado') | Q(arquivado_em__isnull=False),
+                                   name='documento_arquivado_com_data'),
+            # Eliminação: só `eliminado` tem a data, quem eliminou e a justificativa; a sombra não guarda identidade.
+            models.CheckConstraint(
+                # `justificativa_eliminacao__isnull=False` é obrigatório: um CHECK com NULL (regex sobre nulo) passa.
+                condition=Q(estado='eliminado', eliminado_em__isnull=False, eliminado_por__isnull=False,
+                            justificativa_eliminacao__isnull=False,
+                            justificativa_eliminacao__regex=REGEX_NAO_VAZIO, nome_exibicao__isnull=True, mime__isnull=True,
+                            extensao__isnull=True, sha256__isnull=True, cloud_public_id__isnull=True,
+                            cloud_resource_type__isnull=True, cloud_format__isnull=True, cloud_type__isnull=True)
+                | Q(estado__in=[e for e in ESTADOS_DOCUMENTO if e != 'eliminado'], eliminado_em__isnull=True,
+                    eliminado_por__isnull=True, justificativa_eliminacao__isnull=True),
+                name='documento_eliminacao_coerente',
+            ),
+            # Fora de `eliminado` o arquivo existe por inteiro: identidade e tipo presentes (A4, A5).
+            models.CheckConstraint(
+                condition=Q(estado='eliminado')
+                | Q(nome_exibicao__isnull=False, mime__isnull=False, extensao__isnull=False, sha256__isnull=False,
+                    cloud_public_id__isnull=False, cloud_resource_type__isnull=False, cloud_format__isnull=False,
+                    cloud_type__isnull=False),
+                name='documento_identidade_obrigatoria',
+            ),
+        ]
+
+
+class CotaArmazenamento(models.Model):
+    """Cota de armazenamento de uma fazenda (016 R24, R25). Uma linha por fazenda, sem default: `cota_bytes` nulo = sem limite.
+
+    A linha nasce no primeiro ajuste; ausência de linha também é sem limite. Escrita só por `app.plataforma`/`app.empresas`."""
+    fazenda = models.OneToOneField(FAZENDA, on_delete=models.PROTECT, related_name='cota_armazenamento')
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    cota_bytes = models.BigIntegerField(null=True, blank=True)
+    ajustado_por = models.ForeignKey(PESSOA, on_delete=models.PROTECT, related_name='+')
+    ajustado_em = models.DateTimeField(default=timezone.now)
+    criado_em = models.DateTimeField(auto_now_add=True)
+    fazenda_id: int
+    empresa_id: int
+    ajustado_por_id: int
+
+    class Meta:
+        db_table = 'catalogo_cota_armazenamento'
+        constraints = [
+            models.CheckConstraint(condition=Q(cota_bytes__isnull=True) | Q(cota_bytes__gt=0), name='cota_armazenamento_positiva'),
         ]

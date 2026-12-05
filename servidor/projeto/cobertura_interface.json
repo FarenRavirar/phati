@@ -127,6 +127,11 @@
     "estudo_revisao_item_retirar": "Retirar a camada da revisão em análise (/empresa/<id>/fazenda/<id>/estudo/<id>/revisoes/<numero>/itens/<id>/retirar) — 015 R4 e telas.md §2"
   },
   "funcoes": {
+    "permissao.contexto.ler_categoria": "016 T2.4 — lê a variável assinada de categoria antes de o bloco mudá-la; sem tela própria",
+    "permissao.contexto.fixar_categoria": "016 T2.4 — fixa app.empresas_categoria assinado; só o bloco com pode_gerenciar_categoria chama; sem tela própria",
+    "permissao.contexto.restaurar_categoria": "016 T2.4 — devolve a variável de categoria ao valor anterior ao sair do bloco; sem tela própria",
+    "permissao.pode.pode_gerenciar_categoria": "016 R21 — checagem única de categoria de documento (ação em qualquer concessão ativa da empresa); tela na Fase 6",
+    "permissao.pode.com_permissao_categoria": "016 T2.4 — abre a escrita de categoria só com pode_gerenciar_categoria; o serviço da Fase 3 usa",
     "permissao.uso.registrar_uso": "Contador dos atalhos do Início — 003 R26 (sem tela própria: roda depois de convidar, criar ou editar cargo e criar fazenda)",
     "permissao.uso.usos_da_pessoa": "Atalhos do Início — 003 R27 (leitura do uso da própria pessoa, sem tela própria)",
     "permissao.uso.definir_estado": "Fixar e ocultar atalho — 003 R27 (botões do Início, POST /atalhos/<acao>)",
@@ -275,6 +280,10 @@
     "publicar_camada": "Enviar, publicar e ocultar atributo: telas de camadas (008 T4.1) sobre catalogo_criar_envio, catalogo_previa e catalogo_publicar (008 T3.2, D041); troca de nó por feição tem tela: lista de conferência de nós na confirmação da camada (008 T4.1)",
     "subir_documento": "Reservada: pertence às specs de camada, documento, campo e pacote (catálogo da 001, D041); sem função hoje",
     "definir_validade_documento": "Reservada: pertence às specs de camada, documento, campo e pacote (catálogo da 001, D041); sem função hoje",
+    "gerenciar_categoria_documento": "016 R21: checagem única em permissao/pode.py (pode_gerenciar_categoria); rotas e telas de categoria nas Fases 4 e 6",
+    "eliminar_documento": "016 R23: só o Administrador; serviço na Fase 3, rota na Fase 4 e tela na Fase 6",
+    "ajustar_cota_armazenamento": "016 R24: só o Administrador da empresa inteira e o da plataforma; serviço na Fase 3, rota na Fase 4 e tela na Fase 6",
+    "ver_armazenamento_plataforma": "016 R26: tela global só da plataforma (rota na Fase 4, tela na Fase 6); fora de cargo, decidida por pode() sem alvo",
     "convidar_pessoa": "003",
     "revogar_acesso": "003",
     "redefinir_senha": "003",

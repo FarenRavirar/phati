@@ -15,12 +15,17 @@ from django.db import DEFAULT_DB_ALIAS, connection, connections, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from permissao.contexto import fixar_contexto, fixar_identidade, ler_contexto, limpar_identidade, restaurar_contexto
+from permissao.contexto import (
+    fixar_categoria, fixar_contexto, fixar_identidade, ler_categoria, ler_contexto, limpar_identidade,
+    restaurar_categoria, restaurar_contexto,
+)
 from permissao.models import BASES_COM_CATEGORIA, Concessao, Permissao
 from territorio.models import Empresa, Fazenda, SubArea
 
 # Ações que só o Administrador da plataforma exerce; nenhum cargo as concede, mesmo que `cargo_permissao` as traga.
-ACOES_DA_PLATAFORMA = frozenset({'criar_empresa', 'ver_monitor_google'})
+# `ver_armazenamento_plataforma` (016 R26): tela global de armazenamento, só leitura, sem alvo.
+ACOES_DA_PLATAFORMA = frozenset({'criar_empresa', 'ver_monitor_google', 'ver_armazenamento_plataforma'})
+ACAO_GERENCIAR_CATEGORIA_DOCUMENTO = 'gerenciar_categoria_documento'
 # O Administrador conta como quem tem estas, mesmo que o cargo personalizado não as liste (D043); o escopo de RLS
 # delas segue a mesma regra, senão o papel `app` barraria o que `pode_conceder` autoriza.
 ACOES_DE_DELEGACAO = frozenset({'convidar_pessoa', 'revogar_acesso'})
@@ -345,6 +350,51 @@ def com_permissao(pessoa, *acoes, usando=DEFAULT_DB_ALIAS):
         fixar_contexto(consulta, *novos)
         yield
         restaurar_contexto(consulta, anteriores)
+
+
+def _concessao_arquivada(concessao):
+    """A concessão está em escopo arquivado (sub-área, fazenda ou empresa, com ancestrais). Usa a mesma regra de `pode()`."""
+    if concessao.sub_area_id is not None:
+        return escopo_arquivado(SubArea.objects.get(pk=concessao.sub_area_id))
+    if concessao.fazenda_id is not None:
+        return escopo_arquivado(Fazenda.objects.get(pk=concessao.fazenda_id))
+    return escopo_arquivado(Empresa.objects.get(pk=concessao.empresa_id))
+
+
+def pode_gerenciar_categoria(pessoa, empresa_id):
+    """Criar, editar e arquivar categoria de documento da empresa (016 R21, decisão 9): passa quem tem
+    `gerenciar_categoria_documento` em qualquer concessão ativa dentro da empresa (empresa inteira, fazenda ou sub-área),
+    inclusive o Curador com concessão só de uma fazenda. Concessão em escopo arquivado não conta. Empresa arquivada ou
+    inexistente nega a todos, inclusive a plataforma (003 R11, mesma regra de `pode()`). A decisão lê a permissão
+    do cargo, nunca o nome do cargo nem a base: é a única checagem desta ação (a RLS da categoria usa a mesma)."""
+    if not _identificada(pessoa):
+        return False
+    empresa = Empresa.objects.filter(pk=empresa_id).first()
+    if empresa is None or escopo_arquivado(empresa):
+        return False
+    if pessoa.administrador_plataforma:
+        return True
+    if ACAO_GERENCIAR_CATEGORIA_DOCUMENTO not in memoria_de(pessoa).catalogo:
+        return False
+    return any(
+        vinculo.concessao.empresa_id == empresa_id
+        and ACAO_GERENCIAR_CATEGORIA_DOCUMENTO in vinculo.permissoes
+        and not _concessao_arquivada(vinculo.concessao)
+        for vinculo in memoria_de(pessoa).vinculos
+    )
+
+
+@contextmanager
+def com_permissao_categoria(pessoa, empresa_id, *, usando=DEFAULT_DB_ALIAS):
+    """Abre a transação com `app.empresas_categoria` assinado para a escrita de categoria da `empresa_id`. Sem
+    `pode_gerenciar_categoria` levanta `PermissionDenied` antes de qualquer SQL: a variável só existe depois da checagem."""
+    if not pode_gerenciar_categoria(pessoa, empresa_id):
+        raise PermissionDenied
+    with transaction.atomic(using=usando), connections[usando].cursor() as consulta:
+        anteriores = ler_categoria(consulta)
+        fixar_categoria(consulta, str(empresa_id))
+        yield
+        restaurar_categoria(consulta, anteriores)
 
 
 def exige_permissao(acao, obter_alvo=None, obter_categoria=None, listagem=False):

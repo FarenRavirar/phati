@@ -69,3 +69,28 @@ def fixar_identidade(consulta, pessoa_id):
 def limpar_identidade(consulta):
     """Tira a assinatura de identidade da transação: ela vale só durante a consulta que a pediu."""
     consulta.execute(_FIXAR_IDENTIDADE, [''])
+
+
+# Escrita de categoria de documento (016 A2, decisão 9): variável própria `app.empresas_categoria`, assinada com
+# "categoria" no lugar dos quatro escopos. Só `pode_gerenciar_categoria` a fixa (`pode.com_permissao_categoria`).
+_LER_CATEGORIA = (
+    "SELECT coalesce(current_setting('app.empresas_categoria', true), ''),"
+    " coalesce(current_setting('app.assinatura_categoria', true), '')"
+)
+_FIXAR_CATEGORIA = "SELECT set_config('app.empresas_categoria', %s, true), set_config('app.assinatura_categoria', %s, true)"
+
+
+def ler_categoria(consulta):
+    """Empresas e assinatura da escrita de categoria que a sessão tem agora (vazios quando não há)."""
+    consulta.execute(_LER_CATEGORIA)
+    return consulta.fetchone()
+
+
+def fixar_categoria(consulta, empresas):
+    """Fixa a empresa de escrita de categoria e a assinatura dela na transação corrente (exige `atomic`)."""
+    consulta.execute(_FIXAR_CATEGORIA, [empresas, _assinar(_numero_da_transacao(consulta), 'categoria', empresas)])
+
+
+def restaurar_categoria(consulta, anteriores):
+    """Devolve o que `ler_categoria` leu."""
+    consulta.execute(_FIXAR_CATEGORIA, anteriores)

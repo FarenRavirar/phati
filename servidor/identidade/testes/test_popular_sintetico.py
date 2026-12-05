@@ -192,3 +192,18 @@ def test_a3_tem_revisao_vigente_com_item_e_marca_so_no_item(dados):
     assert item.limite is False
     assert item.versao.revisao_de_entrada_id == revisao.pk
     assert Camada.objects.get(pk=item.camada_id).coluna_no is None
+
+
+def test_popular_cria_categoria_e_documento_ativo_sinteticos_na_a2(dados):
+    """016 T2.3: o comando cria uma categoria e um documento `ativo` sintéticos na A2, sem chamar o provedor. O documento
+    é o único do banco e o `public_id` é inventado (prefixo `anexos/`), nunca dado de cliente."""
+    from catalogo.models import Documento
+
+    assert Documento.objects.count() == 1
+    documento = Documento.objects.get(publico_id=dados['documentos']['ativo_a2'])
+    assert documento.estado == 'ativo'
+    assert documento.fazenda_id == dados['fazendas_a'][1]
+    assert documento.cloud_type == 'authenticated'
+    assert documento.cloud_public_id.startswith('anexos/')
+    assert documento.categoria_documento.nome == 'Categoria sintética'
+    assert documento.nome_exibicao == 'Documento sintético'
