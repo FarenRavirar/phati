@@ -115,6 +115,17 @@ test('plataforma cria e edita cargo, concede o cargo e o acesso aparece', async 
   await page.getByRole('link', { name: 'Conceder cargo', exact: true }).click();
   await expect(page.getByText(/Campo novo · Fazenda Cargos › Gleba Cargos · ativa/)).toHaveCount(1);
   await conferirTela(page);
+
+  // Spec 015, R18, A37 e T6.1: salvar cargo com "Publicar camada" inclui "Ver revisão em análise" e a tela avisa.
+  await page.goto(`${casa}cargos/`);
+  await expect(page.getByRole('heading', { name: 'Cargos', level: 1 })).toBeVisible();
+  await page.getByRole('link', { name: 'Editar o cargo Campo novo' }).click();
+  await page.getByLabel('Publicar camada').check();
+  await page.getByRole('button', { name: 'Salvar cargo' }).click();
+  await expect(page.getByText('A permissão Ver revisão em análise foi incluída no cargo porque ele publica, confere ou aprova revisão.')).toBeVisible();
+  await page.getByRole('link', { name: 'Editar o cargo Campo novo' }).click();
+  await expect(page.getByLabel('Ver revisão em análise do estudo')).toBeChecked();
+  await conferirTela(page);
 });
 
 test('empresa que não existe devolve 404 nas telas de cargos, sem texto técnico', async ({ page }) => {
