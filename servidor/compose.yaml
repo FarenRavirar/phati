@@ -36,6 +36,11 @@ x-ambiente-app: &ambiente_app
   PHATI_CAMADAS_DIR: ${PHATI_CAMADAS_DIR:-/camadas}
   PHATI_PMTILES_BIN: ${PHATI_PMTILES_BIN:-pmtiles}
   PHATI_RIO_BIN: ${PHATI_RIO_BIN:-rio}
+  # Anexos (016): a URL é segredo; vazia desliga o recurso. Os limites têm padrão no `settings.py`.
+  CLOUDINARY_URL: ${CLOUDINARY_URL:-}
+  PHATI_ANEXO_TAMANHO_MAXIMO_BYTES: ${PHATI_ANEXO_TAMANHO_MAXIMO_BYTES:-}
+  PHATI_ANEXO_LINK_SEGUNDOS: ${PHATI_ANEXO_LINK_SEGUNDOS:-}
+  PHATI_ANEXO_PRAZO_SEGUNDOS: ${PHATI_ANEXO_PRAZO_SEGUNDOS:-}
 
 # Definição comum das duas pilhas do app. Porta publicada só no `app_azul` (no verde colidiria na 8000).
 x-app: &app

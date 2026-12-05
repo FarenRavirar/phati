@@ -390,3 +390,53 @@ def test_total_do_monitor_invalido_derruba_o_servidor(monkeypatch, valor):
         _com_totais(monkeypatch, valor, None)
     with pytest.raises(ImproperlyConfigured, match='PHATI_MAPA_GOOGLE_GRATIS_MENSAL'):
         _com_totais(monkeypatch, None, valor)
+
+
+# Anexos (016 R2, R3, R9, R12): o boot não depende das variáveis; limite inválido não sobe.
+_VARIAVEIS_ANEXO = ('CLOUDINARY_URL', 'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', 'PHATI_ANEXO_LINK_SEGUNDOS', 'PHATI_ANEXO_PRAZO_SEGUNDOS')
+
+
+def test_anexos_sem_variaveis_sobe_com_os_padroes(monkeypatch):
+    for nome in _VARIAVEIS_ANEXO:
+        monkeypatch.delenv(nome, raising=False)
+    configuracao = runpy.run_path(str(CAMINHO))
+    assert configuracao['CLOUDINARY_URL'] == ''
+    assert configuracao['ANEXO_TAMANHO_MAXIMO_BYTES'] == 10_000_000
+    assert configuracao['ANEXO_LINK_SEGUNDOS'] == 300
+    assert configuracao['ANEXO_PRAZO_SEGUNDOS'] == 15
+
+
+@pytest.mark.parametrize('valor', ['', '   '])
+def test_cloudinary_url_vazia_ou_so_espacos_fica_vazia_sem_erro(monkeypatch, valor):
+    monkeypatch.setenv('CLOUDINARY_URL', valor)
+    assert runpy.run_path(str(CAMINHO))['CLOUDINARY_URL'] == ''
+
+
+def test_cloudinary_url_malformada_nao_derruba_a_partida(monkeypatch):
+    # A forma da URL é conferida pelo adaptador, que desliga com aviso; o boot não pode cair por ela.
+    monkeypatch.setenv('CLOUDINARY_URL', 'nao-e-uma-url')
+    assert runpy.run_path(str(CAMINHO))['CLOUDINARY_URL'] == 'nao-e-uma-url'
+
+
+def test_teto_link_e_prazo_vem_do_ambiente(monkeypatch):
+    monkeypatch.setenv('PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', '5000000')
+    monkeypatch.setenv('PHATI_ANEXO_LINK_SEGUNDOS', '60')
+    monkeypatch.setenv('PHATI_ANEXO_PRAZO_SEGUNDOS', '20')
+    configuracao = runpy.run_path(str(CAMINHO))
+    assert (configuracao['ANEXO_TAMANHO_MAXIMO_BYTES'], configuracao['ANEXO_LINK_SEGUNDOS'], configuracao['ANEXO_PRAZO_SEGUNDOS']) == (5_000_000, 60, 20)
+
+
+@pytest.mark.parametrize('nome', _VARIAVEIS_ANEXO[1:])
+def test_espacos_em_limite_de_anexo_usam_o_padrao(monkeypatch, nome):
+    monkeypatch.setenv(nome, '   ')
+    padrao = {'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES': 10_000_000, 'PHATI_ANEXO_LINK_SEGUNDOS': 300, 'PHATI_ANEXO_PRAZO_SEGUNDOS': 15}[nome]
+    chave = {'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES': 'ANEXO_TAMANHO_MAXIMO_BYTES', 'PHATI_ANEXO_LINK_SEGUNDOS': 'ANEXO_LINK_SEGUNDOS', 'PHATI_ANEXO_PRAZO_SEGUNDOS': 'ANEXO_PRAZO_SEGUNDOS'}[nome]
+    assert runpy.run_path(str(CAMINHO))[chave] == padrao
+
+
+@pytest.mark.parametrize('valor', ['abc', '0', '-1', '1.5', '1e3', '²', '10 MB'])
+@pytest.mark.parametrize('nome', _VARIAVEIS_ANEXO[1:])
+def test_limite_de_anexo_invalido_derruba_o_servidor(monkeypatch, nome, valor):
+    monkeypatch.setenv(nome, valor)
+    with pytest.raises(ImproperlyConfigured, match=nome):
+        runpy.run_path(str(CAMINHO))

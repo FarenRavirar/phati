@@ -134,6 +134,24 @@ GOOGLE_PROJETO_MONITORADO = os.environ.get('PHATI_GOOGLE_PROJETO_MONITORADO', ''
 TERMOS_ARQUIVO = os.environ.get('PHATI_TERMOS_ARQUIVO', '').strip()
 MAPA_GOOGLE_COTA_DIARIA = _total_do_monitor('PHATI_MAPA_GOOGLE_COTA_DIARIA', 15000)
 MAPA_GOOGLE_GRATIS_MENSAL = _total_do_monitor('PHATI_MAPA_GOOGLE_GRATIS_MENSAL', 100000)
+# Anexos no Cloudinary (016 R2, R3, R9, R12). Ausente ou vazia desliga o recurso sem erro na partida; a forma da URL é
+# conferida pelo adaptador (catalogo/armazenamento.py), que desliga com aviso sem imprimir o valor.
+CLOUDINARY_URL = os.environ.get('CLOUDINARY_URL', '').strip()
+
+
+def _inteiro_positivo(nome, padrao):
+    bruto = os.environ.get(nome, '').strip()
+    if not bruto:
+        return padrao
+    if not (bruto.isascii() and bruto.isdigit()) or int(bruto) == 0:  # `isdigit` sozinho aceita '²', que `int` recusa
+        raise ImproperlyConfigured(f'{nome} deve ser um inteiro positivo.')
+    return int(bruto)
+
+
+# Teto por arquivo: 10 MB do plano Free (medido em 2026-12-04). Prazo e link: valores iniciais técnicos, não medidos.
+ANEXO_TAMANHO_MAXIMO_BYTES = _inteiro_positivo('PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', 10_000_000)
+ANEXO_LINK_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_LINK_SEGUNDOS', 300)
+ANEXO_PRAZO_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_PRAZO_SEGUNDOS', 15)
 # Só a resposta do mapa com a flag do Google usa esta política: a Map Tiles API serve sessão, viewport e tiles em
 # `tile.googleapis.com`. O MapLibre busca o tile por fetch (`connect-src`) e o desenha como blob (`img-src blob:`, já na do mapa).
 GOOGLE_TILES = 'https://tile.googleapis.com'
