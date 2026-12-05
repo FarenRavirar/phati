@@ -272,7 +272,7 @@ def _estado_do_documento(anexos):
 def test_eliminar_com_escopo_de_empresa_zera_campos_pessoais_e_grava_marcadores(anexos):
     assert _eliminar_como_app(anexos, empresas=str(anexos['x'].pk)) is True
     assert _estado_do_documento(anexos) == (
-        'eliminado', 0, None, None, None, None, None, None, None, None, anexos['pessoa'].pk, 'Motivo sintético')
+        'eliminado', 0, '', '', '', '', None, '', '', '', anexos['pessoa'].pk, 'Motivo sintético')
 
 
 def test_eliminar_pela_plataforma_passa(anexos):

@@ -399,7 +399,8 @@ def _arquivar_estudo(estudo, pessoa):
 def test_arquivar_documento_de_estudo_arquivado_e_negado_mesmo_sem_revisao(base, arm, admin):
     """Mesma regra do envio (uma só função): estudo arquivado nega a escrita mesmo com `revisao_id` nulo."""
     documento = _enviar(admin, base, estudo=base['estudo'])
-    assert documento.estudo_id == base['estudo'].pk and documento.revisao_id is None
+    assert documento.estudo_id == base['estudo'].pk
+    assert documento.revisao_id is None
     _arquivar_estudo(base['estudo'], admin)
     with pytest.raises(PermissionDenied):
         documentos.arquivar_documento(admin, documento, agora=AGORA)
@@ -408,10 +409,12 @@ def test_arquivar_documento_de_estudo_arquivado_e_negado_mesmo_sem_revisao(base,
 
 def test_alterar_validade_de_documento_de_estudo_arquivado_e_negado_mesmo_sem_revisao(base, arm, admin):
     documento = _enviar(admin, base, estudo=base['estudo'])
-    assert documento.estudo_id == base['estudo'].pk and documento.revisao_id is None
+    assert documento.estudo_id == base['estudo'].pk
+    assert documento.revisao_id is None
     _arquivar_estudo(base['estudo'], admin)
+    validade = AGORA.date()
     with pytest.raises(PermissionDenied):
-        documentos.alterar_validade(admin, documento, AGORA.date())
+        documentos.alterar_validade(admin, documento, validade)
     assert Documento.objects.get(pk=documento.pk).validade_em == documento.validade_em
 
 
@@ -424,7 +427,7 @@ def test_eliminar_pelo_administrador_apaga_no_provedor_e_deixa_sombra(base, arm,
     sombra = documentos.eliminar_documento(admin, documento, 'Pedido do titular')
     assert sombra.estado == 'eliminado'  # devolve o registro recarregado, já sombra
     assert sombra.cloud_public_id is None
-    assert sombra.nome_exibicao is None
+    assert sombra.nome_exibicao == ''
     documento.refresh_from_db()
     assert documento.estado == 'eliminado'
     assert documento.tamanho_bytes == 0
@@ -567,6 +570,36 @@ def test_concessao_vencida_nao_gerencia_categoria(base, arm, fabrica_pessoa, con
 def test_categoria_com_dado_invalido_recusada(base, arm, admin, nome, validade):
     with pytest.raises(DocumentoRecusado):
         documentos.criar_categoria(admin, base['cenario'].x, nome, validade)
+
+
+def test_criar_categoria_com_validade_que_nao_cabe_em_data_e_recusada(base, arm, admin):
+    with pytest.raises(DocumentoRecusado, match='não cabe em uma data'):
+        documentos.criar_categoria(admin, base['cenario'].x, 'Sem data', 10 ** 7)
+    assert not CategoriaDocumento.objects.filter(nome='Sem data').exists()
+
+
+def test_editar_categoria_com_validade_que_nao_cabe_em_data_e_recusada(base, arm, admin):
+    with pytest.raises(DocumentoRecusado, match='não cabe em uma data'):
+        documentos.editar_categoria(admin, base['categoria'], 'Laudo novo', 10 ** 7)
+    base['categoria'].refresh_from_db()
+    assert base['categoria'].validade_usual_dias == 30  # nada mudou
+
+
+def test_envio_com_validade_usual_persistida_que_estoura_vira_documento_recusado(base, arm, conceder_direto):
+    """Categoria gravada antes da validação (validade fora de qualquer data) não estoura no envio: vira recusa."""
+    from permissao.models import Cargo, CargoPermissao, Permissao
+
+    CategoriaDocumento.objects.filter(pk=base['categoria'].pk).update(validade_usual_dias=10 ** 7)
+    base['categoria'].refresh_from_db()
+    cargo = Cargo.objects.create(empresa=base['cenario'].x, nome='Sem definir validade estouro', base='curador', de_base=False)
+    codigos = Permissao.objects.filter(
+        codigo__in=['ver', 'baixar_documento', 'subir_documento']).values_list('codigo', flat=True)
+    CargoPermissao.objects.bulk_create(CargoPermissao(cargo=cargo, permissao_id=codigo) for codigo in codigos)
+    pessoa = _pessoa(base, 'Sem definir validade estouro', cargo, base['cenario'].x, conceder_direto)
+    with pytest.raises(DocumentoRecusado, match='não cabe em uma data'):
+        _enviar(pessoa, base)
+    assert Documento.objects.count() == 0
+    assert arm.chamadas['enviar'] == 0
 
 
 def test_nome_de_categoria_ativa_repetido_recusado(base, arm, admin):
@@ -751,6 +784,17 @@ def test_ajuste_de_cota_em_empresa_arquivada_negado_ate_ao_administrador(base, a
     assert CotaArmazenamento.objects.count() == 0
 
 
+def test_ajuste_de_cota_em_fazenda_arquivada_de_empresa_ativa_e_negado(base, arm, admin, plataforma):
+    """A empresa ativa deixaria o Administrador ajustar a cota; a fazenda arquivada dentro dela não (escrita)."""
+    from territorio.models import Fazenda as FazendaModelo
+
+    FazendaModelo.objects.filter(pk=base['cenario'].f1.pk).update(arquivada_em=timezone.now(), arquivada_por=plataforma,
+                                                                  arquivamento=uuid.uuid4())
+    with pytest.raises(PermissionDenied):
+        documentos.ajustar_cota(admin, base['cenario'].f1, 500)
+    assert CotaArmazenamento.objects.count() == 0
+
+
 def test_categoria_com_fazenda_arquivada_nao_e_gerenciada_pelo_curador_da_fazenda(base, arm, curador, plataforma):
     from territorio.models import Fazenda as FazendaModelo
 
@@ -785,6 +829,17 @@ def test_arquivo_exatamente_no_teto_passa_e_um_byte_acima_recusa(base, arm, admi
     with pytest.raises(DocumentoRecusado, match='acima do limite'):
         _enviar(admin, base, dados=PDF + b'x')
     assert arm.chamadas['enviar'] == 1
+
+
+@pytest.mark.parametrize('dados', [None, 'texto em str', 42])
+def test_envio_com_dados_de_tipo_invalido_recusa_depois_da_permissao(base, arm, admin, usuario, dados):
+    """O tipo é conferido antes de `len`; a permissão vem antes do tipo (quem não pode sobe recebe 404, não 400)."""
+    with pytest.raises(DocumentoRecusado, match='Arquivo vazio'):
+        _enviar(admin, base, dados=dados)
+    with pytest.raises(PermissionDenied):
+        _enviar(usuario, base, dados=dados)
+    assert Documento.objects.count() == 0
+    assert arm.chamadas['enviar'] == 0
 
 
 # --- Upload: formato do provedor, compensação com falha e log sem segredo (A9, A11, A12) ----------------------------------

@@ -98,15 +98,19 @@ def test_trava_faz_o_segundo_envio_esperar_e_ver_o_primeiro(cenario_de_disputa, 
     resultado = {}
     a = threading.Thread(target=lambda: resultado.update(a=_executar({'a': _envio(cenario_de_disputa, PDF_A)})['a']))
     a.start()
-    assert dentro.wait(timeout=30)  # A está dentro da seção crítica
-    b = threading.Thread(target=lambda: resultado.update(b=_executar({'b': _envio(cenario_de_disputa, PDF_B)})['b']))
-    b.start()
-    # Determinístico sem depender de agendamento: com a trava, B fica bloqueado no advisory lock e não chega a ler o uso;
-    # sem a trava, B lê o uso antigo e sinaliza `b_leu`, e o teste cai aqui mesmo que B ainda não tenha terminado.
-    assert not b_leu.wait(timeout=2), 'o segundo envio leu o uso antes de a trava liberar: falta a trava por fazenda'
-    liberar.set()
-    a.join(timeout=60)
-    b.join(timeout=60)
+    b = None
+    try:
+        assert dentro.wait(timeout=30)  # A está dentro da seção crítica
+        b = threading.Thread(target=lambda: resultado.update(b=_executar({'b': _envio(cenario_de_disputa, PDF_B)})['b']))
+        b.start()
+        # Determinístico sem depender de agendamento: com a trava, B fica bloqueado no advisory lock e não chega a ler o uso;
+        # sem a trava, B lê o uso antigo e sinaliza `b_leu`, e o teste cai aqui mesmo que B ainda não tenha terminado.
+        assert not b_leu.wait(timeout=2), 'o segundo envio leu o uso antes de a trava liberar: falta a trava por fazenda'
+    finally:
+        liberar.set()  # solta A e B mesmo se uma asserção falhar: nenhuma thread fica presa no `wait`
+        a.join(timeout=60)
+        if b is not None:
+            b.join(timeout=60)
     assert sorted(resultado.values()) == ['409', 'ok']  # um passa, o outro vê a linha do primeiro e recebe 409
     assert Documento.objects.filter(estado__in=('pendente', 'ativo', 'arquivado')).count() == 1
 
@@ -168,9 +172,11 @@ def test_linha_pendente_e_commitada_e_visivel_por_outra_conexao_durante_o_upload
 
     thread = threading.Thread(target=enviar)
     thread.start()
-    assert entrou.wait(timeout=30)  # o upload está parado, depois do commit da linha `pendente`
-    assert Documento.objects.filter(estado='pendente').count() == 1
-    assert documentos.uso_bytes(cenario_de_disputa['cenario'].f1) == len(PDF_A)
-    liberar.set()
-    thread.join(timeout=60)
+    try:
+        assert entrou.wait(timeout=30)  # o upload está parado, depois do commit da linha `pendente`
+        assert Documento.objects.filter(estado='pendente').count() == 1
+        assert documentos.uso_bytes(cenario_de_disputa['cenario'].f1) == len(PDF_A)
+    finally:
+        liberar.set()  # solta o upload mesmo se uma asserção falhar: a thread não fica presa
+        thread.join(timeout=60)
     assert resultado.get('ok') is True

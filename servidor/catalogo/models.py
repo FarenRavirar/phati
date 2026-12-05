@@ -429,7 +429,8 @@ class Documento(models.Model):
     """Anexo de fazenda, estudo ou revisão (016 R6): metadado no banco; o arquivo fica no Cloudinary (`cloud_*`).
 
     Eliminado (R23) zera os campos de identidade e pessoais e mantém só o registro-sombra. Os CHECKs são condicionais:
-    fora de `eliminado` os campos de identidade são obrigatórios; em `eliminado` são nulos e `tamanho_bytes` é zero."""
+    fora de `eliminado` os campos de identidade são obrigatórios; em `eliminado` viram '' (vazio = "não informado", mesmo
+    padrão de RevisaoEstudo), `cloud_public_id` fica nulo e `tamanho_bytes` é zero."""
     publico_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
     fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
@@ -437,15 +438,15 @@ class Documento(models.Model):
     revisao = models.ForeignKey(RevisaoEstudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     categoria_documento = models.ForeignKey(CategoriaDocumento, on_delete=models.PROTECT, related_name='documentos')
     categoria_dado = models.ForeignKey('permissao.CategoriaDado', on_delete=models.PROTECT, related_name='+')
-    nome_exibicao = models.CharField(max_length=255, null=True, blank=True)
-    extensao = models.CharField(max_length=10, null=True, blank=True)
-    mime = models.CharField(max_length=100, null=True, blank=True)
+    nome_exibicao = models.CharField(max_length=255, blank=True)
+    extensao = models.CharField(max_length=10, blank=True)
+    mime = models.CharField(max_length=100, blank=True)
     tamanho_bytes = models.BigIntegerField()
-    sha256 = models.CharField(max_length=64, null=True, blank=True)
+    sha256 = models.CharField(max_length=64, blank=True)
     cloud_public_id = models.CharField(max_length=200, unique=True, null=True, blank=True)
-    cloud_resource_type = models.CharField(max_length=10, null=True, blank=True)
-    cloud_type = models.CharField(max_length=20, null=True, blank=True)
-    cloud_format = models.CharField(max_length=20, null=True, blank=True)
+    cloud_resource_type = models.CharField(max_length=10, blank=True)
+    cloud_type = models.CharField(max_length=20, blank=True)
+    cloud_format = models.CharField(max_length=20, blank=True)
     cloud_tag = models.CharField(max_length=50, default='phati-anexo')
     validade_em = models.DateField(null=True, blank=True)
     estado = models.CharField(max_length=20, choices=[(valor, valor) for valor in ESTADOS_DOCUMENTO], default='pendente')
@@ -455,7 +456,7 @@ class Documento(models.Model):
     arquivado_em = models.DateTimeField(null=True, blank=True)
     eliminado_por = models.ForeignKey(PESSOA, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     eliminado_em = models.DateTimeField(null=True, blank=True)
-    justificativa_eliminacao = models.TextField(null=True, blank=True)
+    justificativa_eliminacao = models.TextField(blank=True)
     empresa_id: int
     fazenda_id: int
     estudo_id: int | None  # anotação para o pyright: FK nulável
@@ -478,12 +479,13 @@ class Documento(models.Model):
             models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='documento_chave_composta'),
             models.CheckConstraint(condition=Q(estado__in=list(ESTADOS_DOCUMENTO)), name='documento_estado_conhecido'),
             models.CheckConstraint(condition=Q(revisao__isnull=True) | Q(estudo__isnull=False), name='documento_revisao_exige_estudo'),
-            models.CheckConstraint(condition=Q(cloud_type__isnull=True) | Q(cloud_type=CLOUD_TYPE_DOCUMENTO),
+            models.CheckConstraint(condition=Q(estado='eliminado', cloud_type='') | Q(cloud_type=CLOUD_TYPE_DOCUMENTO),
                                    name='documento_cloud_type_authenticated'),
-            models.CheckConstraint(condition=Q(cloud_resource_type__isnull=True) | Q(cloud_resource_type__in=list(RECURSOS_CLOUD)),
+            models.CheckConstraint(condition=Q(estado='eliminado', cloud_resource_type='') | Q(cloud_resource_type__in=list(RECURSOS_CLOUD)),
                                    name='documento_cloud_resource_conhecido'),
-            models.CheckConstraint(condition=Q(sha256__isnull=True) | Q(sha256__regex=REGEX_SHA256), name='documento_sha256_valido'),
-            models.CheckConstraint(condition=Q(nome_exibicao__isnull=True) | Q(nome_exibicao__regex=REGEX_NAO_VAZIO),
+            models.CheckConstraint(condition=Q(estado='eliminado', sha256='') | Q(sha256__regex=REGEX_SHA256),
+                                   name='documento_sha256_valido'),
+            models.CheckConstraint(condition=Q(estado='eliminado', nome_exibicao='') | Q(nome_exibicao__regex=REGEX_NAO_VAZIO),
                                    name='documento_nome_exibicao_nao_vazio'),
             # `eliminado` tem tamanho zero (fora da soma de R25); os demais estados têm tamanho positivo.
             models.CheckConstraint(
@@ -499,24 +501,24 @@ class Documento(models.Model):
             ),
             models.CheckConstraint(condition=~Q(estado='arquivado') | Q(arquivado_em__isnull=False),
                                    name='documento_arquivado_com_data'),
-            # Eliminação: só `eliminado` tem a data, quem eliminou e a justificativa; a sombra não guarda identidade.
+            # Eliminação: só `eliminado` tem a data, quem eliminou e a justificativa; a sombra não guarda identidade
+            # (texto vira '', `cloud_public_id` fica nulo). Fora de `eliminado` a justificativa é '' (não informado).
             models.CheckConstraint(
-                # `justificativa_eliminacao__isnull=False` é obrigatório: um CHECK com NULL (regex sobre nulo) passa.
                 condition=Q(estado='eliminado', eliminado_em__isnull=False, eliminado_por__isnull=False,
-                            justificativa_eliminacao__isnull=False,
-                            justificativa_eliminacao__regex=REGEX_NAO_VAZIO, nome_exibicao__isnull=True, mime__isnull=True,
-                            extensao__isnull=True, sha256__isnull=True, cloud_public_id__isnull=True,
-                            cloud_resource_type__isnull=True, cloud_format__isnull=True, cloud_type__isnull=True)
+                            justificativa_eliminacao__regex=REGEX_NAO_VAZIO, nome_exibicao='', mime='', extensao='',
+                            sha256='', cloud_public_id__isnull=True, cloud_resource_type='', cloud_format='',
+                            cloud_type='')
                 | Q(estado__in=[e for e in ESTADOS_DOCUMENTO if e != 'eliminado'], eliminado_em__isnull=True,
-                    eliminado_por__isnull=True, justificativa_eliminacao__isnull=True),
+                    eliminado_por__isnull=True, justificativa_eliminacao=''),
                 name='documento_eliminacao_coerente',
             ),
-            # Fora de `eliminado` o arquivo existe por inteiro: identidade e tipo presentes (A4, A5).
+            # Fora de `eliminado` o arquivo existe por inteiro: identidade e tipo presentes e não vazios (A4, A5).
             models.CheckConstraint(
                 condition=Q(estado='eliminado')
-                | Q(nome_exibicao__isnull=False, mime__isnull=False, extensao__isnull=False, sha256__isnull=False,
-                    cloud_public_id__isnull=False, cloud_resource_type__isnull=False, cloud_format__isnull=False,
-                    cloud_type__isnull=False),
+                | Q(nome_exibicao__regex=REGEX_NAO_VAZIO, mime__regex=REGEX_NAO_VAZIO, extensao__regex=REGEX_NAO_VAZIO,
+                    sha256__regex=REGEX_SHA256, cloud_public_id__isnull=False,
+                    cloud_resource_type__in=list(RECURSOS_CLOUD), cloud_format__regex=REGEX_NAO_VAZIO,
+                    cloud_type=CLOUD_TYPE_DOCUMENTO),
                 name='documento_identidade_obrigatoria',
             ),
         ]

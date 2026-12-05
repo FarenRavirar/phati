@@ -9,7 +9,7 @@ import pytest
 
 from catalogo import documentos
 from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
-from catalogo.models import CategoriaDocumento, CotaArmazenamento
+from catalogo.models import CategoriaDocumento, CotaArmazenamento, Estudo, Tema
 from permissao.models import CategoriaDado
 from permissao.pode import com_permissao, esquecer
 
@@ -34,9 +34,11 @@ def mundo(catalogo_da_corrida, cenario, fabrica_pessoa, conceder_direto, platafo
     conceder_direto(admin_y, cenario.cargos_y['administrador'], cenario.y)
     categoria = CategoriaDocumento.objects.create(empresa=cenario.x, nome='Laudo', validade_usual_dias=None)
     dado = CategoriaDado.objects.create(empresa=cenario.x, nome='Dado sintético')
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo sintético')
     documento = documentos.enviar_documento(admin_x, cenario.f1, PDF, 'laudo.pdf', categoria, dado, agora=AGORA)
     return {'cenario': cenario, 'admin_x': admin_x, 'admin_y': admin_y, 'plataforma': plataforma,
-            'documento': documento, 'categoria': categoria, 'dado': dado}
+            'documento': documento, 'categoria': categoria, 'dado': dado, 'estudo': estudo}
 
 
 @pytest.fixture
@@ -132,3 +134,14 @@ def test_arquivar_e_alterar_validade_funcionam_pelo_papel_app(mundo, como_app):
     assert alterado.validade_em == date(2027, 1, 1)
     arquivado = documentos.arquivar_documento(mundo['admin_x'], alterado, agora=AGORA)
     assert arquivado.estado == 'arquivado'
+
+
+def test_envio_com_estudo_trava_a_linha_do_estudo_pelo_papel_app(mundo, como_app):
+    """A ativação trava a linha do estudo com `select_for_update` sob o papel `app`: a linha precisa estar visível pela
+    RLS do contexto de `subir_documento`, senão o envio com estudo seria recusado na ativação."""
+    esquecer(mundo['admin_x'])
+    novo = documentos.enviar_documento(
+        mundo['admin_x'], mundo['cenario'].f1, PDF, 'laudo-com-estudo.pdf', mundo['categoria'], mundo['dado'],
+        estudo=mundo['estudo'], agora=AGORA)
+    assert novo.estado == 'ativo'
+    assert novo.estudo_id == mundo['estudo'].pk

@@ -49,6 +49,12 @@ cabecalhos() { curl -s -D - -o /dev/null --max-time 10 "${host_args[@]}" "$@"; }
 # para trás (`date +%s%3N` anda). Sem `/proc/uptime`, cai em `$SECONDS` (grosso, mas avança: o laço termina). A primeira
 # consulta sempre roda: o `--max-time` mínimo é 1 ms (0 no curl seria sem limite).
 agora_ms() {
+  # Costura de teste: com SMOKE_RELOGIO_MS apontando para um arquivo, o relógio é o valor dele. O teste de agenda o
+  # avança por um `sleep` falso no PATH, provando a sequência de consultas sem margem de relógio real.
+  if [[ -n "${SMOKE_RELOGIO_MS:-}" ]]; then
+    cat "$SMOKE_RELOGIO_MS"
+    return
+  fi
   local s inteiro frac
   if read -r s _ < /proc/uptime; then
     inteiro="${s%.*}"

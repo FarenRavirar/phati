@@ -19,7 +19,7 @@ from catalogo.armazenamento import (
     MENSAGEM_ANEXOS_DESLIGADOS, PREFIXO_ANEXOS, TAG_ANEXO, AnexosDesligados, FalhaDeArmazenamento, armazenamento_atual,
 )
 from catalogo.conteudo_documento import ConteudoRecusado, RECURSO_BRUTO, validar
-from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento
+from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo
 from comum.auditoria import auditar
 from permissao.pode import com_permissao, com_permissao_categoria, escopo_arquivado, pode, pode_gerenciar_categoria
 from territorio.models import Empresa
@@ -76,17 +76,25 @@ def _revisao_visivel(pessoa, fazenda, revisao_id, *, para_escrita):
 
 def _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em, hoje):
     """Quem tem `definir_validade_documento` escolhe a validade (inclusive nula); os demais recebem a usual da categoria,
-    imposta pelo servidor (R10). Validade enviada fora de data é recusada."""
+    imposta pelo servidor (R10). Validade enviada fora de data é recusada. Categoria persistida com valor que não cabe em
+    data (criada antes da validação ou gravada direto no banco) vira recusa, não estouro de `timedelta`."""
     if pode(pessoa, 'definir_validade_documento', fazenda, categoria=categoria_dado):
         if validade_em is not None and not isinstance(validade_em, date):
             raise DocumentoRecusado('Validade inválida.')
         return validade_em
     usual = categoria.validade_usual_dias
-    return hoje + timedelta(days=usual) if usual else None
+    if not usual:
+        return None
+    try:
+        return hoje + timedelta(days=usual)
+    except (OverflowError, ValueError):
+        raise DocumentoRecusado('Validade usual da categoria não cabe em uma data.') from None
 
 
 def _conteudo_validado(dados, nome):
-    """Tamanho e conteúdo conferidos antes de criar linha e de chamar o provedor (R3, R4)."""
+    """Tipo, tamanho e conteúdo conferidos antes de criar linha e de chamar o provedor (R3, R4)."""
+    if not isinstance(dados, (bytes, bytearray)):
+        raise DocumentoRecusado('Arquivo vazio.')
     if len(dados) > settings.ANEXO_TAMANHO_MAXIMO_BYTES:
         raise DocumentoRecusado('Arquivo acima do limite de anexo.')
     try:
@@ -144,6 +152,12 @@ def _ativar_documento(pessoa, arm, documento, public_id, recurso, fazenda, estud
     """CAS para `ativo` e auditoria na mesma transação; falha nela usa a mesma compensação do upload (R11)."""
     try:
         with com_permissao(pessoa, 'subir_documento'), transaction.atomic():
+            # A ativação serializa com o arquivamento do estudo: a mesma linha é travada e a regra é reread sob a trava,
+            # então um estudo arquivado durante o upload não recebe o documento como `ativo`.
+            if estudo is not None:
+                estudo_travado = Estudo.objects.select_for_update().filter(pk=estudo.pk).first()
+                if estudo_travado is None or not _estudo_para_escrita(estudo_travado, fazenda):
+                    raise PermissionDenied
             # CAS: a limpeza pode ter marcado `falhou` enquanto o upload corria; então o envio não ativa e apaga o asset.
             if Documento.objects.filter(pk=documento.pk, estado='pendente').update(estado='ativo') != 1:
                 raise FalhaDeArmazenamento('Envio cancelado: a linha saiu de pendente durante o upload.')
@@ -382,6 +396,11 @@ def _validar_categoria(nome, validade_usual_dias):
     if validade_usual_dias is not None and (isinstance(validade_usual_dias, bool)
                                             or not isinstance(validade_usual_dias, int) or validade_usual_dias < 1):
         raise DocumentoRecusado('Validade usual deve ser inteiro positivo em dias, ou vazia.')
+    if validade_usual_dias is not None:
+        try:
+            _ = date.today() + timedelta(days=validade_usual_dias)
+        except (OverflowError, ValueError):
+            raise DocumentoRecusado('Validade usual não cabe em uma data.') from None
     return nome.strip(), validade_usual_dias
 
 
@@ -393,7 +412,7 @@ def ajustar_cota(pessoa, fazenda, cota_bytes):
     # A empresa é lida dentro do contexto de RLS da ação: sob o papel `app`, fora dele a linha some (achado do teste RLS).
     with com_permissao(pessoa, 'ajustar_cota_armazenamento'):
         empresa = Empresa.objects.filter(pk=fazenda.empresa_id).first()
-        if empresa is None or not pode(pessoa, 'ajustar_cota_armazenamento', empresa):
+        if empresa is None or escopo_arquivado(fazenda) or not pode(pessoa, 'ajustar_cota_armazenamento', empresa):
             raise PermissionDenied
         with transaction.atomic():
             _travar_cota(fazenda.pk)

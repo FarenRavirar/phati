@@ -483,6 +483,31 @@ def test_evento_de_categoria_aparece_ao_administrador_e_nao_ao_tecnico(cenario, 
     assert evento not in _ids(tecnico, cenario.x)  # com `ver_atividade` e sendo o autor, só o portão de categoria barra
 
 
+def test_anexo_e_categoria_avaliam_as_acoes_em_todos_os_vinculos(cenario, fabrica_pessoa, conceder_direto):
+    """016 R16/R24: `baixar_documento` e `gerenciar_categoria_documento` valem em qualquer vínculo da pessoa, sem exigir
+    que seja o mesmo vínculo de `ver_atividade`; o escopo e o nível de leitura seguem os vínculos de `ver_atividade`."""
+    from comum.auditoria import auditar
+
+    def cargo(nome, *codigos):
+        novo = Cargo.objects.create(empresa=cenario.x, nome=nome, base='curador', de_base=False)
+        CargoPermissao.objects.bulk_create(CargoPermissao(cargo=novo, permissao_id=codigo) for codigo in codigos)
+        return novo
+
+    autor = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Técnico autor')
+    leitor = fabrica_pessoa('Leitor com vínculos distintos')
+    conceder_direto(leitor, cargo('Só painel', 'ver', 'ver_atividade'), cenario.x)
+    conceder_direto(leitor, cargo('Só documento', 'ver', 'baixar_documento'), cenario.f1)
+    conceder_direto(leitor, cargo('Só categoria', 'ver', 'gerenciar_categoria_documento'), cenario.x)
+    documento = _documento(cenario, autor)
+    de_documento = auditar('documento_baixado', autor, documento, cenario.x.pk,
+                           {'documento_id': documento.pk, 'tamanho_bytes': 60}).pk
+    de_categoria = auditar('documento_categoria_criada', autor, _falso('CategoriaDocumento', 4), cenario.x.pk,
+                           {'categoria_documento_id': 4}).pk
+    ids = _ids(leitor, cenario.x)
+    assert de_documento in ids
+    assert de_categoria in ids
+
+
 def test_linha_da_atividade_nao_leva_nome_url_nem_hash(cenario, fabrica_pessoa, conceder_direto):
     from comum.auditoria import auditar
 

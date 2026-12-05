@@ -40,6 +40,11 @@ _PREFIXO_ZIP = b'PK\x03\x04'
 _ENTRADA_DOCX = 'word/document.xml'
 _ENTRADA_XLSX = 'xl/workbook.xml'
 _CONTENT_TYPES = '[Content_Types].xml'
+# Parte principal (R4): o manifesto declara o `Override` com o content type dela e a raiz do XML tem o nome esperado.
+_PARTE_PRINCIPAL = {
+    'docx': (_ENTRADA_DOCX, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml', 'document'),
+    'xlsx': (_ENTRADA_XLSX, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml', 'workbook'),
+}
 # Construções perigosas por nome qualificado de elemento (não substring): palavra só no texto é aceita (016 R4).
 _CONSTRUCOES_PERIGOSAS = frozenset({'altChunk', 'attachedTemplate'})
 # Só métodos de compressão sem código nativo/incomum: stored (0) e deflated (8). BZIP2/LZMA são recusados.
@@ -87,7 +92,7 @@ def _zip_aberto(dados):
         return None
     try:
         return zipfile.ZipFile(io.BytesIO(dados))
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, UnicodeDecodeError):
         raise ConteudoRecusado(MENSAGEM_NAO_ACEITO) from None
 
 
@@ -108,13 +113,32 @@ def _inspecionar_ooxml(zf):
     if _CONTENT_TYPES not in nomes:
         raise ConteudoRecusado(MENSAGEM_NAO_ACEITO)  # OOXML válido traz os tipos de conteúdo (R4)
     partes = _ler_partes(zf)
-    if _tem_macro_habilitada(partes.get(_CONTENT_TYPES, b'')):
+    manifesto = partes.get(_CONTENT_TYPES, b'')
+    if _tem_macro_habilitada(manifesto):
         raise ConteudoRecusado('Arquivo com macro habilitada.')
+    _conferir_parte_principal(tipo, partes)
     _conferir_relacoes(partes)
     for nome, dados in partes.items():
         if nome.endswith('.xml') and _tem_construcao_perigosa(_xml_seguro(dados)):
             raise ConteudoRecusado('Arquivo com construção perigosa.')
     return tipo
+
+
+def _conferir_parte_principal(tipo, partes):
+    """O manifesto declara o `Override` da parte principal com o content type certo e a raiz do XML é `document`/`workbook`;
+    só ter os nomes das entradas não basta (R4)."""
+    parte, content_type, raiz_esperada = _PARTE_PRINCIPAL[tipo]
+    manifesto = _xml_seguro(partes[_CONTENT_TYPES])
+    declara = any(
+        _nome_local(elemento.tag) == 'Override' and elemento.get('PartName') == f'/{parte}'
+        and elemento.get('ContentType') == content_type
+        for elemento in manifesto.iter()
+    )
+    if not declara:
+        raise ConteudoRecusado(MENSAGEM_NAO_ACEITO)
+    principal = _xml_seguro(partes[parte])
+    if _nome_local(principal.tag) != raiz_esperada:
+        raise ConteudoRecusado(MENSAGEM_NAO_ACEITO)
 
 
 def _recusar_dtd(*_):
@@ -185,7 +209,7 @@ def _ler_partes(zf):
                     if total > TAMANHO_DESCOMPACTADO_MAXIMO:
                         raise ConteudoRecusado('Arquivo descompactado grande demais.')
                     conteudo += bloco
-        except (zipfile.BadZipFile, zlib.error, RuntimeError, EOFError):
+        except (zipfile.BadZipFile, zlib.error, RuntimeError, EOFError, UnicodeDecodeError):
             raise ConteudoRecusado(MENSAGEM_NAO_ACEITO) from None
         if info.filename.endswith(('.xml', '.rels')):
             partes[info.filename] = bytes(conteudo)

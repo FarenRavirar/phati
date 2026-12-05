@@ -60,8 +60,8 @@ def test_documento_ativo_valido_e_gravado_com_estado_e_tipo_authenticated(base):
 
 
 def test_documento_eliminado_so_com_registro_sombra_e_tamanho_zero(base):
-    documento = _documento(base, estado='eliminado', tamanho_bytes=0, nome_exibicao=None, extensao=None, mime=None,
-                           sha256=None, cloud_public_id=None, cloud_resource_type=None, cloud_format=None, cloud_type=None,
+    documento = _documento(base, estado='eliminado', tamanho_bytes=0, nome_exibicao='', extensao='', mime='',
+                           sha256='', cloud_public_id=None, cloud_resource_type='', cloud_format='', cloud_type='',
                            eliminado_em=timezone.now(), eliminado_por=base['pessoa'], justificativa_eliminacao='Pedido do titular')
     assert documento.pk is not None
 
@@ -87,17 +87,26 @@ def test_categoria_sem_validade_usual_e_aceita_com_nulo(base):
 @pytest.mark.parametrize('campos', [
     {'estado': 'desconhecido'},
     {'cloud_type': 'private'},
-    {'cloud_type': None, 'cloud_format': None},  # identidade obrigatória fora de eliminado
     {'cloud_resource_type': 'auto'},
     {'sha256': 'XYZ'},
     {'tamanho_bytes': 0},  # tamanho zero só na sombra eliminada
     {'nome_exibicao': '   '},
     {'arquivado_em': timezone.now(), 'arquivado_por': None},  # arquivamento sem quem arquivou
     {'estado': 'arquivado'},  # arquivado exige a data
-    {'sha256': None},  # identidade obrigatória: sem hash não é ativo
 ])
 def test_documento_recusa_valor_invalido(base, campos):
     _recusa(campos, base)
+
+
+@pytest.mark.parametrize('campo', ['nome_exibicao', 'extensao', 'mime', 'sha256', 'cloud_resource_type', 'cloud_type',
+                                   'cloud_format'])
+def test_documento_fora_de_eliminado_recusa_identidade_vazia(base, campo):
+    # Fora da sombra a identidade é obrigatória e não vazia: '' só vale em `eliminado`.
+    _recusa({campo: ''}, base)
+
+
+def test_documento_fora_de_eliminado_recusa_justificativa_preenchida(base):
+    _recusa({'justificativa_eliminacao': 'Motivo'}, base)
 
 
 def test_arquivamento_preenchido_fora_de_arquivado_ou_eliminado_e_recusado(base):
@@ -106,8 +115,8 @@ def test_arquivamento_preenchido_fora_de_arquivado_ou_eliminado_e_recusado(base)
 
 
 def test_eliminado_pode_manter_arquivamento_de_quando_foi_arquivado(base):
-    documento = _documento(base, estado='eliminado', tamanho_bytes=0, nome_exibicao=None, extensao=None, mime=None,
-                           sha256=None, cloud_public_id=None, cloud_resource_type=None, cloud_format=None, cloud_type=None,
+    documento = _documento(base, estado='eliminado', tamanho_bytes=0, nome_exibicao='', extensao='', mime='',
+                           sha256='', cloud_public_id=None, cloud_resource_type='', cloud_format='', cloud_type='',
                            eliminado_em=timezone.now(), eliminado_por=base['pessoa'], justificativa_eliminacao='Pedido',
                            arquivado_em=timezone.now(), arquivado_por=base['pessoa'])
     assert documento.pk is not None  # arquivado antes de eliminar: a sombra guarda as duas marcas
@@ -120,8 +129,8 @@ def test_eliminado_com_identidade_preenchida_e_recusado(base):
 
 def test_eliminado_sem_justificativa_e_recusado(base):
     _recusa({'estado': 'eliminado', 'tamanho_bytes': 0, 'eliminado_em': timezone.now(), 'eliminado_por': base['pessoa'],
-             'justificativa_eliminacao': None, 'nome_exibicao': None, 'extensao': None, 'mime': None, 'sha256': None,
-             'cloud_public_id': None, 'cloud_resource_type': None, 'cloud_format': None, 'cloud_type': None}, base)
+             'justificativa_eliminacao': '', 'nome_exibicao': '', 'extensao': '', 'mime': '', 'sha256': '',
+             'cloud_public_id': None, 'cloud_resource_type': '', 'cloud_format': '', 'cloud_type': ''}, base)
 
 
 def test_revisao_sem_estudo_e_recusada(base):
@@ -151,9 +160,10 @@ def test_categoria_ativa_com_mesmo_nome_na_empresa_e_recusada_mas_arquivada_libe
 
 def test_cota_zero_negativa_e_recusada(base):
     for valor in (0, -5):
+        fazenda = Fazenda.objects.create(empresa=base['cenario'].x, nome=f'Z{valor}')
         with pytest.raises(IntegrityError), transaction.atomic():
-            CotaArmazenamento.objects.create(fazenda=Fazenda.objects.create(empresa=base['cenario'].x, nome=f'Z{valor}'),
-                                             empresa=base['cenario'].x, cota_bytes=valor, ajustado_por=base['pessoa'])
+            CotaArmazenamento.objects.create(fazenda=fazenda, empresa=base['cenario'].x, cota_bytes=valor,
+                                             ajustado_por=base['pessoa'])
 
 
 def test_cota_duplicada_na_mesma_fazenda_e_recusada(base):

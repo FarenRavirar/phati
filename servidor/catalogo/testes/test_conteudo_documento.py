@@ -17,6 +17,9 @@ JPEG_COM_EXIF = b'\xff\xd8\xff\xe1\x00\x16Exif\x00\x00GPS-SINTETICO-10.0,-20.0\x
 CONTENT_TYPES_DOCX = (b'<?xml version="1.0"?><Types><Default Extension="xml" ContentType="application/xml"/>'
                       b'<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-'
                       b'officedocument.wordprocessingml.document.main+xml"/></Types>')
+CONTENT_TYPES_XLSX = (b'<?xml version="1.0"?><Types><Default Extension="xml" ContentType="application/xml"/>'
+                      b'<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-'
+                      b'officedocument.spreadsheetml.sheet.main+xml"/></Types>')
 # Namespaces declarados como num DOCX real: o ElementTree recusa prefixo sem declaração (a análise é por elemento).
 DOCUMENTO_DOCX = (b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
                   b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
@@ -45,7 +48,7 @@ def _docx(**extra):
 
 
 def _xlsx(**extra):
-    entradas = {'[Content_Types].xml': b'<Types/>', 'xl/workbook.xml': WORKBOOK}
+    entradas = {'[Content_Types].xml': CONTENT_TYPES_XLSX, 'xl/workbook.xml': WORKBOOK}
     entradas.update(extra)
     return _zip(entradas)
 
@@ -251,14 +254,84 @@ def test_relacao_externa_utf16_sem_bom_e_recusada(codec):
 def test_rels_com_codificacao_desconhecida_vira_conteudo_recusado():
     """`LookupError` do parser (codificação que ele não conhece) vira `ConteudoRecusado`, não vaza para o chamador."""
     rels = b'<?xml version="1.0" encoding="X-NAO-EXISTE"?><Relationships/>'
+    entrada = _docx(**{'word/_rels/document.xml.rels': rels})
     with pytest.raises(ConteudoRecusado):
-        validar(_docx(**{'word/_rels/document.xml.rels': rels}), 'contrato.docx')
+        validar(entrada, 'contrato.docx')
 
 
 def test_xlsx_com_vbaproject_e_recusado():
     entrada = _xlsx(**{'xl/vbaProject.bin': b'macro'})
     with pytest.raises(ConteudoRecusado, match='macro, objeto incorporado'):
         validar(entrada, 'planilha.xlsx')
+
+
+# --- Caminho infeliz: manifesto [Content_Types].xml e raiz da parte principal (R4) ---------------------------------------
+
+
+def test_ooxml_so_com_os_nomes_sem_override_da_parte_principal_e_recusado():
+    """Ter as entradas `word/document.xml`/`xl/workbook.xml` não basta: o manifesto precisa declarar o Override."""
+    docx = _zip({'[Content_Types].xml': b'<Types/>', 'word/document.xml': DOCUMENTO_DOCX})
+    xlsx = _zip({'[Content_Types].xml': b'<Types/>', 'xl/workbook.xml': WORKBOOK})
+    for entrada, nome in ((docx, 'contrato.docx'), (xlsx, 'planilha.xlsx')):
+        with pytest.raises(ConteudoRecusado, match='Formato de arquivo não aceito'):
+            validar(entrada, nome)
+
+
+def test_docx_com_raiz_que_nao_e_document_e_recusado():
+    principal = b'<x:outra xmlns:x="http://exemplo.invalido/x"/>'
+    with pytest.raises(ConteudoRecusado, match='Formato de arquivo não aceito'):
+        validar(_docx(**{'word/document.xml': principal}), 'contrato.docx')
+
+
+def test_xlsx_com_raiz_que_nao_e_workbook_e_recusado():
+    principal = b'<outra/>'
+    with pytest.raises(ConteudoRecusado, match='Formato de arquivo não aceito'):
+        validar(_xlsx(**{'xl/workbook.xml': principal}), 'planilha.xlsx')
+
+
+def test_docx_com_override_de_content_type_errado_e_recusado():
+    manifesto = CONTENT_TYPES_DOCX.replace(b'wordprocessingml.document.main', b'wordprocessingml.template.main')
+    entrada = _zip({'[Content_Types].xml': manifesto, 'word/document.xml': DOCUMENTO_DOCX})
+    with pytest.raises(ConteudoRecusado, match='Formato de arquivo não aceito'):
+        validar(entrada, 'contrato.docx')
+
+
+def _corromper_nome_central(dados):
+    """Marca o nome no diretório central como UTF-8 e grava bytes inválidos: o `ZipFile` levanta `UnicodeDecodeError`."""
+    data = bytearray(dados)
+    pos = data.find(b'PK\x01\x02')
+    assert pos != -1
+    comprimento = int.from_bytes(data[pos + 28:pos + 30], 'little')
+    data[pos + 8:pos + 10] = (int.from_bytes(data[pos + 8:pos + 10], 'little') | 0x800).to_bytes(2, 'little')
+    data[pos + 46:pos + 46 + comprimento] = b'\xff' * comprimento
+    return bytes(data)
+
+
+def _corromper_nome_local(dados, alvo):
+    """Marca o nome no cabeçalho local como UTF-8 e grava bytes inválidos: ler a entrada levanta `UnicodeDecodeError`."""
+    data = bytearray(dados)
+    pos = 0
+    while (pos := data.find(b'PK\x01\x02', pos)) != -1:
+        comprimento = int.from_bytes(data[pos + 28:pos + 30], 'little')
+        if bytes(data[pos + 46:pos + 46 + comprimento]) == alvo.encode():
+            inicio_local = int.from_bytes(data[pos + 42:pos + 46], 'little')
+            comprimento_local = int.from_bytes(data[inicio_local + 26:inicio_local + 28], 'little')
+            data[inicio_local + 6:inicio_local + 8] = (
+                int.from_bytes(data[inicio_local + 6:inicio_local + 8], 'little') | 0x800).to_bytes(2, 'little')
+            data[inicio_local + 30:inicio_local + 30 + comprimento_local] = b'\xff' * comprimento_local
+            return bytes(data)
+        pos += 4
+    raise AssertionError('entrada não encontrada')
+
+
+def test_zip_com_nome_invalido_no_diretorio_central_vira_conteudo_recusado():
+    with pytest.raises(ConteudoRecusado, match='Formato de arquivo não aceito'):
+        validar(_corromper_nome_central(_docx()), 'contrato.docx')
+
+
+def test_zip_com_nome_invalido_no_cabecalho_local_vira_conteudo_recusado():
+    with pytest.raises(ConteudoRecusado, match='Formato de arquivo não aceito'):
+        validar(_corromper_nome_local(_docx(), 'word/document.xml'), 'contrato.docx')
 
 
 # --- Caminho infeliz: extensão, zip-bomb e limites --------------------------------------------------------------------

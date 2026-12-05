@@ -71,6 +71,7 @@ class _Leitor:
     plataforma: bool
     concessoes: tuple  # vínculos com `ver_atividade`: são eles que dão o escopo e o nível de quem lê
     analise: tuple  # vínculos com `ver_revisao_em_analise`: o evento de revisão em análise exige um deles no lugar
+    todos: tuple  # todos os vínculos da pessoa: as ações de anexo e categoria valem em qualquer um, não só nos de `ver_atividade`
 
 
 def _nivel_no_lugar(vinculos, lugar):
@@ -90,15 +91,17 @@ def _acesso_ao_anexo(evento, leitor, lugar, documentos_visiveis):
 
     Documento: `baixar_documento` cobrindo o lugar, em cargo que não restringe por categoria (o evento não carrega a
     categoria do dado, então o restrito fica de fora), e a revisão dele visível pela regra de leitura (`catalogo/alcance`).
-    Categoria: `gerenciar_categoria_documento` na empresa do evento. Cota: só o Administrador da empresa inteira."""
+    Categoria: `gerenciar_categoria_documento` na empresa do evento. Cota: só o Administrador da empresa inteira.
+    As ações de anexo e categoria são avaliadas em TODOS os vínculos da pessoa, não só nos que dão `ver_atividade`; o
+    escopo e o nível de leitura continuam por `leitor.concessoes` (em `_pode_ver`)."""
     if evento.acao in ACOES_DE_DOCUMENTO:
         return evento.alvo_id in documentos_visiveis and any(
             vinculo.tem('baixar_documento') and vinculo.cobre(lugar) and vinculo.base not in BASES_COM_CATEGORIA
-            for vinculo in leitor.concessoes
+            for vinculo in leitor.todos
         )
     if evento.acao in ACOES_DE_CATEGORIA:
         return any(vinculo.tem('gerenciar_categoria_documento') and vinculo.concessao.empresa_id == evento.empresa_id
-                   for vinculo in leitor.concessoes)
+                   for vinculo in leitor.todos)
     if evento.acao in ACOES_DE_COTA:
         return any(vinculo.base == 'administrador' and vinculo.concessao.fazenda_id is None
                    and vinculo.concessao.empresa_id == evento.empresa_id for vinculo in leitor.concessoes)
@@ -195,7 +198,7 @@ def atividade_visivel(pessoa, empresa_id, limite=20):
     vinculos = memoria_de(pessoa).vinculos
     concessoes = tuple(vinculo for vinculo in vinculos if ACAO in vinculo.permissoes)
     analise = tuple(vinculo for vinculo in vinculos if ACAO_REVISAO_EM_ANALISE in vinculo.permissoes)
-    leitor = _Leitor(pessoa, escopos.plataforma, concessoes, analise)
+    leitor = _Leitor(pessoa, escopos.plataforma, concessoes, analise, vinculos)
     base = _candidatos(empresa_id, escopos)
     achados, cursor = [], None
     while len(achados) < limite:

@@ -133,7 +133,9 @@ def documentos_com_revisao_visivel(pessoa, documentos):
             por_fazenda.setdefault(fazenda_id, set()).add(revisao_id)
     consultaveis = {}
     for fazenda in Fazenda.objects.in_bulk(por_fazenda.keys()).values():
-        consultaveis[fazenda.pk] = set(revisoes_consultaveis(pessoa, fazenda).values_list('pk', flat=True))
+        ids_usados = por_fazenda[fazenda.pk]
+        consultaveis[fazenda.pk] = set(revisoes_consultaveis(pessoa, fazenda).filter(pk__in=ids_usados)
+                                       .values_list('pk', flat=True))
     return {pk for pk, revisao_id, fazenda_id in documentos
             if revisao_id is None or revisao_id in consultaveis.get(fazenda_id, set())}
 
