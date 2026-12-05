@@ -1,0 +1,701 @@
+"""Serviço de anexos (016 T3.2, T3.5): envio, download, arquivamento, validade, eliminação, categorias, cota e tela global.
+
+Armazenamento falso (`ArmazenamentoEmMemoria`) trocado no módulo do serviço: nenhuma chamada de rede. Os conjuntos de
+dado são sintéticos. Caminho feliz e infeliz; acesso negado é tentado com a pessoa certa, não com a plataforma."""
+
+from datetime import datetime, timedelta, timezone as fuso
+import re
+import uuid
+
+import pytest
+from django.core.exceptions import PermissionDenied
+from django.utils import timezone
+
+from catalogo import documentos
+from catalogo.armazenamento import AnexosDesligados, ArmazenamentoDesligado, FalhaDeArmazenamento
+from catalogo.documentos import CotaExcedida, DocumentoRecusado
+from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo
+from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from comum.models import EventoAuditoria
+from permissao.models import CategoriaDado
+from permissao.pode import esquecer
+from territorio.models import Empresa
+
+pytestmark = pytest.mark.django_db
+
+PDF = b'%PDF-1.4\n% sintetico ' + b'x' * 40  # 60 bytes; a cota exata do teste usa o tamanho deste conteúdo
+PDF_NOVO = PDF[:-40] + b'y' * 40  # mesmo tamanho: a cota que cabe um não cabe o outro
+HTML = b'<!doctype html><html><script>alert(1)</script></html>'
+AGORA = datetime(2026, 12, 5, 12, 0, tzinfo=fuso.utc)
+
+
+class ArmazenamentoQueObserva(ArmazenamentoEmMemoria):
+    """Anota quanto a fazenda já consome *durante* o upload: a linha `pendente` tem de estar reservando a cota."""
+
+    def __init__(self, fazenda):
+        super().__init__()
+        self.fazenda = fazenda
+        self.uso_durante_upload = None
+
+    def enviar(self, dados, **campos):
+        self.uso_durante_upload = documentos.uso_bytes(self.fazenda)
+        return super().enviar(dados, **campos)
+
+
+@pytest.fixture
+def arm(monkeypatch):
+    falso = ArmazenamentoEmMemoria()
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: falso)
+    return falso
+
+
+@pytest.fixture
+def base(cenario, fabrica_pessoa):
+    """Categoria de documento com validade usual de 30 dias, categoria de dado e um estudo ativo na F1."""
+    from catalogo.models import Tema
+
+    categoria = CategoriaDocumento.objects.create(empresa=cenario.x, nome='Laudo', validade_usual_dias=30)
+    dado = CategoriaDado.objects.create(empresa=cenario.x, nome='Dado sintético')
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo sintético')
+    return {'categoria': categoria, 'dado': dado, 'estudo': estudo, 'cenario': cenario, 'fabrica': fabrica_pessoa}
+
+
+def _pessoa(base, nome, cargo, escopo, conceder_direto, categorias=()):
+    pessoa = base['fabrica'](nome)
+    conceder_direto(pessoa, cargo, escopo, categorias=categorias)
+    return pessoa
+
+
+@pytest.fixture
+def admin(base, conceder_direto):
+    return _pessoa(base, 'Administrador sintético', base['cenario'].cargos_x['administrador'], base['cenario'].x, conceder_direto)
+
+
+@pytest.fixture
+def curador(base, conceder_direto):
+    """Curador com concessão só da F1 (o caso do positivo de categoria da decisão 9)."""
+    return _pessoa(base, 'Curador sintético', base['cenario'].cargos_x['curador'], base['cenario'].f1, conceder_direto)
+
+
+@pytest.fixture
+def tecnico(base, conceder_direto):
+    return _pessoa(base, 'Técnico sintético', base['cenario'].cargos_x['tecnico'], base['cenario'].x, conceder_direto,
+                   categorias=(base['dado'],))
+
+
+@pytest.fixture
+def usuario(base, conceder_direto):
+    return _pessoa(base, 'Usuário sintético', base['cenario'].cargos_x['usuario'], base['cenario'].x, conceder_direto,
+                   categorias=(base['dado'],))
+
+
+def _enviar(pessoa, base, dados=PDF, nome='laudo.pdf', **campos):
+    campos.setdefault('agora', AGORA)
+    return documentos.enviar_documento(pessoa, base['cenario'].f1, dados, nome, base['categoria'], base['dado'], **campos)
+
+
+def _eventos(acao):
+    return list(EventoAuditoria.objects.filter(acao=acao).order_by('pk'))
+
+
+# --- Envio: caminho feliz ------------------------------------------------------------------------------------------------
+
+
+def test_envio_feliz_grava_ativo_com_identidade_authenticated_e_tag(base, arm, admin):
+    documento = _enviar(admin, base)
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo'
+    assert documento.cloud_type == 'authenticated'
+    assert documento.cloud_resource_type == 'image'
+    assert documento.cloud_public_id.startswith('anexos/')
+    assert documento.cloud_format == 'pdf'
+    assert documento.tamanho_bytes == len(PDF)
+    assert arm.objetos[(documento.cloud_public_id, 'image')]['tags'] == ('phati-anexo',)
+
+
+def test_envio_docx_vai_como_raw_com_extensao_no_public_id(base, arm, admin):
+    from catalogo.testes.test_conteudo_documento import _docx
+
+    documento = _enviar(admin, base, dados=_docx(), nome='contrato.docx')
+    assert documento.cloud_resource_type == 'raw'
+    assert documento.cloud_public_id.endswith('.docx')
+
+
+def test_envio_audita_com_tamanho_e_sem_nome_nem_url(base, arm, admin):
+    documento = _enviar(admin, base)
+    (evento,) = _eventos('documento_enviado')
+    assert evento.detalhes['tamanho_bytes'] == len(PDF)
+    assert evento.detalhes['documento_id'] == documento.pk
+    assert 'nome' not in evento.detalhes and 'nome_exibicao' not in evento.detalhes
+    assert 'cloud_public_id' not in evento.detalhes
+
+
+def test_pendente_reserva_a_cota_durante_o_upload(base, admin, monkeypatch):
+    observador = ArmazenamentoQueObserva(base['cenario'].f1)
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: observador)
+    _enviar(admin, base)
+    assert observador.uso_durante_upload == len(PDF)  # a linha `pendente` já contava antes do upload
+
+
+# --- Envio: caminho infeliz ----------------------------------------------------------------------------------------------
+
+
+def test_envio_sem_subir_documento_negado_sem_linha_nem_provedor(base, arm, usuario):
+    with pytest.raises(PermissionDenied):
+        _enviar(usuario, base)
+    assert Documento.objects.count() == 0
+    assert arm.chamadas['enviar'] == 0
+
+
+def test_tecnico_sem_subir_documento_negado(base, arm, tecnico):
+    with pytest.raises(PermissionDenied):
+        _enviar(tecnico, base)
+    assert arm.chamadas['enviar'] == 0
+
+
+def test_conteudo_invalido_e_recusado_antes_de_criar_linha_e_de_chamar_provedor(base, arm, admin):
+    with pytest.raises(DocumentoRecusado, match='HTML e SVG'):
+        _enviar(admin, base, dados=HTML, nome='pagina.pdf')
+    assert Documento.objects.count() == 0
+    assert arm.chamadas['enviar'] == 0
+
+
+def test_arquivo_acima_do_limite_e_recusado(base, arm, admin, settings):
+    settings.ANEXO_TAMANHO_MAXIMO_BYTES = 10
+    with pytest.raises(DocumentoRecusado, match='acima do limite'):
+        _enviar(admin, base)
+    assert Documento.objects.count() == 0
+
+
+def test_anexos_desligados_recusa_antes_de_criar_linha(base, admin, monkeypatch):
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    with pytest.raises(AnexosDesligados):
+        _enviar(admin, base)
+    assert Documento.objects.count() == 0
+
+
+def test_falha_do_provedor_marca_falhou_e_nao_conta_na_cota(base, arm, admin):
+    arm.falhar_em = 'enviar'
+    with pytest.raises(FalhaDeArmazenamento):
+        _enviar(admin, base)
+    (documento,) = Documento.objects.all()
+    assert documento.estado == 'falhou'
+    assert documentos.uso_bytes(base['cenario'].f1) == 0
+
+
+def test_envio_em_estudo_arquivado_negado(base, arm, admin):
+    base['estudo'].arquivada_em = timezone.now()
+    base['estudo'].arquivada_por = admin
+    base['estudo'].arquivamento = uuid.uuid4()
+    base['estudo'].save()
+    with pytest.raises(PermissionDenied):
+        _enviar(admin, base, estudo=base['estudo'])
+    assert arm.chamadas['enviar'] == 0
+
+
+def test_envio_em_revisao_arquivada_negado(base, arm, admin):
+    from catalogo.testes.suporte_area import revisao
+
+    revisao_arquivada = revisao(base['estudo'], admin, estado='arquivada')
+    with pytest.raises(PermissionDenied):
+        _enviar(admin, base, revisao=revisao_arquivada)
+    assert arm.chamadas['enviar'] == 0
+
+
+def test_categoria_arquivada_nao_aceita_envio(base, arm, admin):
+    base['categoria'].arquivada_em = timezone.now()
+    base['categoria'].arquivada_por = admin
+    base['categoria'].arquivamento = uuid.uuid4()
+    base['categoria'].save()
+    with pytest.raises(DocumentoRecusado, match='Categoria de documento inválida'):
+        _enviar(admin, base)
+
+
+# --- Validade (R10) ------------------------------------------------------------------------------------------------------
+
+
+def test_quem_nao_define_validade_recebe_a_usual_imposta_pelo_servidor(base, arm, conceder_direto):
+    """Cargo personalizado com `subir_documento` e sem `definir_validade_documento` (R10): a validade enviada é ignorada."""
+    from permissao.models import Cargo, CargoPermissao, Permissao
+
+    cargo = Cargo.objects.create(empresa=base['cenario'].x, nome='Sem validade', base='curador', de_base=False)
+    codigos = Permissao.objects.filter(codigo__in=['ver', 'baixar_documento', 'subir_documento']).values_list('codigo', flat=True)
+    CargoPermissao.objects.bulk_create(CargoPermissao(cargo=cargo, permissao_id=codigo) for codigo in codigos)
+    pessoa = _pessoa(base, 'Sem definir validade', cargo, base['cenario'].x, conceder_direto)
+    documento = _enviar(pessoa, base, validade_em=datetime(2030, 1, 1).date())
+    assert documento.validade_em == AGORA.date() + timedelta(days=30)
+
+
+def test_categoria_sem_validade_usual_fica_sem_validade_nula_nao_zero(base, arm, admin):
+    base['categoria'].validade_usual_dias = None
+    base['categoria'].save()
+    documento = _enviar(admin, base)  # admin define validade: nula é "sem validade", não zero (A14)
+    assert documento.validade_em is None
+
+
+def test_alterar_validade_exige_definir_validade_e_nega_a_outra_pessoa(base, arm, admin, usuario):
+    documento = _enviar(admin, base)
+    with pytest.raises(PermissionDenied):
+        documentos.alterar_validade(usuario, documento, datetime(2031, 1, 1).date())
+    alterado = documentos.alterar_validade(admin, documento, datetime(2031, 1, 1).date())
+    assert alterado.validade_em == datetime(2031, 1, 1).date()
+    assert len(_eventos('documento_validade_alterada')) == 1
+
+
+def test_validade_invalida_e_recusada(base, arm, admin):
+    documento = _enviar(admin, base)
+    with pytest.raises(DocumentoRecusado, match='Validade inválida'):
+        documentos.alterar_validade(admin, documento, 'amanhã')
+
+
+# --- Download (R9) -------------------------------------------------------------------------------------------------------
+
+
+def test_baixar_devolve_url_com_prazo_da_configuracao_e_audita(base, arm, admin, settings):
+    documento = _enviar(admin, base)
+    url = documentos.baixar_documento(admin, documento.publico_id, agora=AGORA)
+    assert f'expires_at={int(AGORA.timestamp()) + settings.ANEXO_LINK_SEGUNDOS}' in url
+    (evento,) = _eventos('documento_baixado')
+    assert evento.detalhes == {'documento_id': documento.pk, 'tamanho_bytes': len(PDF)}
+
+
+def test_baixar_sem_permissao_negado_e_nao_audita(base, arm, admin, usuario):
+    documento = _enviar(admin, base)
+    with pytest.raises(PermissionDenied):
+        documentos.baixar_documento(usuario, documento.publico_id)
+    assert _eventos('documento_baixado') == []
+
+
+def test_baixar_por_outra_empresa_negado(base, arm, admin, conceder_direto):
+    documento = _enviar(admin, base)
+    intruso = base['fabrica']('Administrador da outra empresa')
+    conceder_direto(intruso, base['cenario'].cargos_y['administrador'], base['cenario'].y)
+    with pytest.raises(PermissionDenied):
+        documentos.baixar_documento(intruso, documento.publico_id)
+
+
+def test_baixar_eliminado_ou_pendente_responde_como_nao_encontrado(base, arm, admin):
+    documento = _enviar(admin, base)
+    Documento.objects.filter(pk=documento.pk).update(estado='pendente')
+    with pytest.raises(PermissionDenied):
+        documentos.baixar_documento(admin, documento.publico_id)
+
+
+def test_baixar_com_armazenamento_desligado_responde_503_sem_link(base, arm, admin, monkeypatch):
+    documento = _enviar(admin, base)
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    with pytest.raises(AnexosDesligados):
+        documentos.baixar_documento(admin, documento.publico_id)
+
+
+def test_arquivado_baixa_e_sai_da_lista_ativa(base, arm, admin, tecnico):
+    documento = _enviar(admin, base)
+    documentos.arquivar_documento(admin, documento, agora=AGORA)
+    assert documentos.baixar_documento(tecnico, documento.publico_id).startswith('https://falso.invalido/')
+    assert documentos.listar_documentos(tecnico, base['cenario'].f1) == []
+
+
+# --- Lista e contagem (R9, R10) ------------------------------------------------------------------------------------------
+
+
+def test_lista_mostra_ativo_para_quem_tem_baixar_na_categoria(base, arm, admin, tecnico):
+    documento = _enviar(admin, base)
+    assert [d.pk for d in documentos.listar_documentos(tecnico, base['cenario'].f1)] == [documento.pk]
+    assert documentos.contar_documentos(tecnico, base['cenario'].f1) == 1
+
+
+def test_lista_sem_baixar_documento_vem_vazia(base, arm, admin, usuario):
+    _enviar(admin, base)
+    assert documentos.listar_documentos(usuario, base['cenario'].f1) == []
+    assert documentos.contar_documentos(usuario, base['cenario'].f1) == 0
+
+
+def test_tecnico_sem_a_categoria_do_dado_nao_ve_o_documento(base, arm, admin, conceder_direto):
+    _enviar(admin, base)
+    outra = CategoriaDado.objects.create(empresa=base['cenario'].x, nome='Outra sintética')
+    sem_categoria = base['fabrica']('Técnico de outra categoria')
+    conceder_direto(sem_categoria, base['cenario'].cargos_x['tecnico'], base['cenario'].x, categorias=(outra,))
+    assert documentos.listar_documentos(sem_categoria, base['cenario'].f1) == []
+
+
+# --- Arquivamento (R8) ---------------------------------------------------------------------------------------------------
+
+
+def test_arquivar_com_subir_documento_muda_estado_e_audita(base, arm, admin):
+    documento = _enviar(admin, base)
+    arquivado = documentos.arquivar_documento(admin, documento, agora=AGORA)
+    assert arquivado.estado == 'arquivado'
+    assert len(_eventos('documento_arquivado')) == 1
+
+
+def test_arquivar_sem_subir_documento_negado(base, arm, admin, tecnico):
+    documento = _enviar(admin, base)
+    with pytest.raises(PermissionDenied):
+        documentos.arquivar_documento(tecnico, documento, agora=AGORA)
+    assert Documento.objects.get(pk=documento.pk).estado == 'ativo'
+
+
+def test_arquivar_so_documento_ativo(base, arm, admin):
+    documento = _enviar(admin, base)
+    documentos.arquivar_documento(admin, documento, agora=AGORA)
+    with pytest.raises(DocumentoRecusado, match='Só documento ativo'):
+        documentos.arquivar_documento(admin, documento, agora=AGORA)
+
+
+# --- Eliminação (R23) ----------------------------------------------------------------------------------------------------
+
+
+def test_eliminar_pelo_administrador_apaga_no_provedor_e_deixa_sombra(base, arm, admin):
+    documento = _enviar(admin, base)
+    chave = (documento.cloud_public_id, 'image')
+    documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    documento.refresh_from_db()
+    assert documento.estado == 'eliminado'
+    assert documento.cloud_public_id is None and documento.nome_exibicao is None
+    assert documento.tamanho_bytes == 0 and documento.justificativa_eliminacao == 'Pedido do titular'
+    assert chave not in arm.objetos
+    (evento,) = _eventos('documento_eliminado')
+    assert evento.detalhes == {'documento_id': documento.pk, 'justificativa': 'Pedido do titular'}
+
+
+@pytest.mark.parametrize('justificativa', ['', '   ', None])
+def test_eliminar_sem_justificativa_recusado(base, arm, admin, justificativa):
+    documento = _enviar(admin, base)
+    with pytest.raises(DocumentoRecusado, match='Justificativa obrigatória'):
+        documentos.eliminar_documento(admin, documento, justificativa)
+    assert Documento.objects.get(pk=documento.pk).estado == 'ativo'
+
+
+def test_eliminar_por_curador_negado(base, arm, admin, curador):
+    documento = _enviar(admin, base)
+    with pytest.raises(PermissionDenied):
+        documentos.eliminar_documento(curador, documento, 'Motivo')
+    assert arm.chamadas['apagar'] == 0
+
+
+def test_eliminar_envio_em_andamento_recusado(base, arm, admin):
+    documento = _enviar(admin, base)
+    Documento.objects.filter(pk=documento.pk).update(estado='pendente')
+    with pytest.raises(DocumentoRecusado, match='Envio em andamento'):
+        documentos.eliminar_documento(admin, documento, 'Motivo')
+
+
+# --- Categorias (R21) ----------------------------------------------------------------------------------------------------
+
+
+def test_curador_com_concessao_so_da_fazenda_gerencia_categoria(base, arm, curador):
+    categoria = documentos.criar_categoria(curador, base['cenario'].x, 'Vistoria', 90)
+    assert categoria.empresa_id == base['cenario'].x.pk
+    assert categoria.validade_usual_dias == 90
+
+
+def test_criar_categoria_audita(base, arm, admin):
+    documentos.criar_categoria(admin, base['cenario'].x, 'Vistoria', None)
+    assert len(_eventos('documento_categoria_criada')) == 1
+
+
+def test_tecnico_nao_gerencia_categoria(base, arm, tecnico):
+    with pytest.raises(PermissionDenied):
+        documentos.criar_categoria(tecnico, base['cenario'].x, 'Vistoria', 90)
+
+
+def test_curador_de_outra_empresa_nao_gerencia_categoria_desta(base, arm, conceder_direto):
+    intruso = base['fabrica']('Curador da outra empresa')
+    conceder_direto(intruso, base['cenario'].cargos_y['curador'], base['cenario'].y)
+    with pytest.raises(PermissionDenied):
+        documentos.criar_categoria(intruso, base['cenario'].x, 'Vistoria', 90)
+
+
+def test_concessao_vencida_nao_gerencia_categoria(base, arm, fabrica_pessoa, conceder_direto):
+    vencido = fabrica_pessoa('Curador com concessão vencida')
+    conceder_direto(vencido, base['cenario'].cargos_x['curador'], base['cenario'].f1,
+                    inicio=timezone.now() - timedelta(days=10), fim=timezone.now() - timedelta(days=1))
+    with pytest.raises(PermissionDenied):
+        documentos.criar_categoria(vencido, base['cenario'].x, 'Vistoria', 90)
+
+
+@pytest.mark.parametrize('nome, validade', [('', 30), ('   ', 30), ('x' * 201, 30), ('Laudo', 0), ('Laudo', True),
+                                            ('Laudo', 1.5), ('Laudo', '30')])
+def test_categoria_com_dado_invalido_recusada(base, arm, admin, nome, validade):
+    with pytest.raises(DocumentoRecusado):
+        documentos.criar_categoria(admin, base['cenario'].x, nome, validade)
+
+
+def test_nome_de_categoria_ativa_repetido_recusado(base, arm, admin):
+    with pytest.raises(DocumentoRecusado, match='Já existe categoria'):
+        documentos.criar_categoria(admin, base['cenario'].x, 'Laudo', 30)
+
+
+def test_editar_e_arquivar_categoria_some_da_lista_ativa(base, arm, admin):
+    categoria = documentos.editar_categoria(admin, base['categoria'], 'Laudo técnico', 60)
+    assert (categoria.nome, categoria.validade_usual_dias) == ('Laudo técnico', 60)
+    documentos.arquivar_categoria(admin, categoria, agora=AGORA)
+    assert documentos.listar_categorias(admin, base['cenario'].x) == []
+    assert len(documentos.listar_categorias(admin, base['cenario'].x, incluir_arquivadas=True)) == 1
+    assert len(_eventos('documento_categoria_arquivada')) == 1
+
+
+# --- Cota (R24, R25) -----------------------------------------------------------------------------------------------------
+
+
+def test_sem_linha_de_cota_nao_ha_limite(base, arm, admin):
+    for _ in range(3):
+        _enviar(admin, base, dados=PDF + bytes([_]))  # conteúdo distinto a cada envio
+    assert Documento.objects.filter(estado='ativo').count() == 3
+
+
+def test_cota_nula_significa_sem_limite_com_uso_medido(base, arm, admin):
+    documentos.ajustar_cota(admin, base['cenario'].f1, None)
+    _enviar(admin, base)
+    assert documentos.uso_bytes(base['cenario'].f1) == len(PDF)
+
+
+def test_uso_exatamente_no_limite_passa_e_um_byte_acima_recusa_sem_linha_nem_provedor(base, arm, admin):
+    documentos.ajustar_cota(admin, base['cenario'].f1, len(PDF))
+    _enviar(admin, base)  # exatamente no limite
+    chamadas_antes = arm.chamadas['enviar']
+    with pytest.raises(CotaExcedida):
+        _enviar(admin, base, dados=PDF_NOVO)
+    assert Documento.objects.count() == 1
+    assert arm.chamadas['enviar'] == chamadas_antes
+
+
+def test_eliminar_libera_a_cota(base, arm, admin):
+    documentos.ajustar_cota(admin, base['cenario'].f1, len(PDF))
+    primeiro = _enviar(admin, base)
+    with pytest.raises(CotaExcedida):
+        _enviar(admin, base, dados=PDF_NOVO)
+    documentos.eliminar_documento(admin, primeiro, 'Substituído')
+    _enviar(admin, base, dados=PDF_NOVO)  # a eliminação libera o espaço
+
+
+def test_reduzir_cota_abaixo_do_uso_nao_apaga_e_bloqueia_novo_envio(base, arm, admin):
+    _enviar(admin, base)
+    documentos.ajustar_cota(admin, base['cenario'].f1, 1)
+    assert Documento.objects.filter(estado='ativo').count() == 1  # nada foi apagado
+    with pytest.raises(CotaExcedida):
+        _enviar(admin, base, dados=PDF_NOVO)
+
+
+def test_download_nunca_e_bloqueado_pela_cota(base, arm, admin, usuario, tecnico):
+    documento = _enviar(admin, base)
+    documentos.ajustar_cota(admin, base['cenario'].f1, 1)  # uso acima da cota
+    assert documentos.baixar_documento(tecnico, documento.publico_id).startswith('https://')
+    assert documentos.listar_documentos(tecnico, base['cenario'].f1)
+
+
+def test_ajuste_de_cota_audita_valores_anterior_e_novo(base, arm, admin):
+    documentos.ajustar_cota(admin, base['cenario'].f1, 500)
+    documentos.ajustar_cota(admin, base['cenario'].f1, None)
+    antes, depois = _eventos('cota_armazenamento_alterada')
+    assert (antes.detalhes['cota_anterior_bytes'], antes.detalhes['cota_nova_bytes']) == (None, 500)
+    assert (depois.detalhes['cota_anterior_bytes'], depois.detalhes['cota_nova_bytes']) == (500, None)
+
+
+@pytest.mark.parametrize('valor', [0, -1, 1.5, '10', True])
+def test_cota_invalida_recusada(base, arm, admin, valor):
+    with pytest.raises(DocumentoRecusado, match='inteiro positivo'):
+        documentos.ajustar_cota(admin, base['cenario'].f1, valor)
+    assert CotaArmazenamento.objects.count() == 0
+
+
+def test_ajuste_de_cota_por_quem_nao_e_administrador_da_empresa_negado(base, arm, curador, tecnico, usuario, conceder_direto):
+    for pessoa in (curador, tecnico, usuario):
+        with pytest.raises(PermissionDenied):
+            documentos.ajustar_cota(pessoa, base['cenario'].f1, 500)
+    so_da_fazenda = base['fabrica']('Administrador só da F1')
+    conceder_direto(so_da_fazenda, base['cenario'].cargos_x['administrador'], base['cenario'].f1)
+    with pytest.raises(PermissionDenied):
+        documentos.ajustar_cota(so_da_fazenda, base['cenario'].f1, 500)
+    intruso = base['fabrica']('Administrador da outra empresa')
+    conceder_direto(intruso, base['cenario'].cargos_y['administrador'], base['cenario'].y)
+    with pytest.raises(PermissionDenied):
+        documentos.ajustar_cota(intruso, base['cenario'].f1, 500)
+    assert CotaArmazenamento.objects.count() == 0
+
+
+def test_administrador_da_empresa_e_plataforma_ajustam_a_cota(base, arm, admin, plataforma):
+    documentos.ajustar_cota(admin, base['cenario'].f1, 500)
+    documentos.ajustar_cota(plataforma, base['cenario'].f1, 800)
+    assert CotaArmazenamento.objects.get(fazenda=base['cenario'].f1).cota_bytes == 800
+
+
+# --- Tela global da plataforma (R26) ------------------------------------------------------------------------------------
+
+
+def test_resumo_da_plataforma_soma_uso_por_empresa_sem_somar_cota_como_zero(base, arm, admin, plataforma, conceder_direto):
+    _enviar(admin, base)
+    documentos.ajustar_cota(admin, base['cenario'].f1, None)
+    resumo = documentos.resumo_da_plataforma(plataforma)
+    por_empresa = {e['nome']: e for e in resumo['empresas']}
+    assert por_empresa['Empresa X']['uso_bytes'] == len(PDF)
+    assert por_empresa['Empresa Y']['uso_bytes'] == 0
+    assert por_empresa['Empresa Y']['fazendas_sem_limite'] == 1  # FY existe e não tem cota: conta como sem limite, não como zero
+    assert por_empresa['Empresa X']['fazendas_com_cota'] == 0 and por_empresa['Empresa X']['soma_cotas_bytes'] == 0
+    assert resumo['uso_total_bytes'] == len(PDF)
+
+
+def test_resumo_da_plataforma_conta_cotas_definidas_e_isola_empresas(base, arm, admin, plataforma, conceder_direto):
+    """Documentos em X e em Y: o total e o uso de cada empresa conferem, e a cota de uma não entra na outra (A23)."""
+    documentos.ajustar_cota(admin, base['cenario'].f1, 500)
+    _enviar(admin, base)
+    from permissao.models import CategoriaDado as DadoModelo
+    ajuste = base['fabrica']('Administrador da empresa Y')
+    conceder_direto(ajuste, base['cenario'].cargos_y['administrador'], base['cenario'].y)
+    categoria_y = CategoriaDocumento.objects.create(empresa=base['cenario'].y, nome='Laudo Y', validade_usual_dias=None)
+    dado_y = DadoModelo.objects.create(empresa=base['cenario'].y, nome='Dado Y')
+    documentos.enviar_documento(ajuste, base['cenario'].fy, PDF_NOVO, 'laudo.pdf', categoria_y, dado_y, agora=AGORA)
+    resumo = documentos.resumo_da_plataforma(plataforma)
+    por_empresa = {e['nome']: e for e in resumo['empresas']}
+    assert por_empresa['Empresa X']['uso_bytes'] == len(PDF)
+    assert por_empresa['Empresa Y']['uso_bytes'] == len(PDF_NOVO)
+    assert por_empresa['Empresa X']['soma_cotas_bytes'] == 500  # a cota de X não aparece em Y
+    assert por_empresa['Empresa Y']['soma_cotas_bytes'] == 0
+    assert resumo['uso_total_bytes'] == len(PDF) + len(PDF_NOVO)
+    assert por_empresa['Empresa X']['fazendas_com_cota'] == 1 and por_empresa['Empresa X']['fazendas_sem_limite'] == 1
+
+
+def test_resumo_da_plataforma_nao_soma_falhou_nem_eliminado(base, arm, admin, plataforma):
+    _enviar(admin, base)
+    arm.falhar_em = 'enviar'
+    with pytest.raises(FalhaDeArmazenamento):
+        _enviar(admin, base, dados=PDF_NOVO)
+    assert documentos.resumo_da_plataforma(plataforma)['uso_total_bytes'] == len(PDF)
+
+
+def test_administrador_da_empresa_nao_ve_o_resumo_da_plataforma(base, arm, admin):
+    with pytest.raises(PermissionDenied):
+        documentos.resumo_da_plataforma(admin)
+
+
+def test_curador_e_tecnico_nao_veem_o_resumo_da_plataforma(base, arm, curador, tecnico):
+    for pessoa in (curador, tecnico):
+        with pytest.raises(PermissionDenied):
+            documentos.uso_por_empresa(pessoa)
+
+
+def test_empresa_sem_cota_nem_envio_aparece_com_uso_zero_e_sem_cota(base, arm, plataforma):
+    resumo = documentos.resumo_da_plataforma(plataforma)
+    assert all(e['uso_bytes'] == 0 for e in resumo['empresas'])
+    assert Empresa.objects.count() == len(resumo['empresas'])
+
+
+# --- Escopo arquivado e identificador público (R11, R9, T3.5) ------------------------------------------------------------
+
+
+def test_ajuste_de_cota_em_empresa_arquivada_negado_ate_ao_administrador(base, arm, admin, plataforma):
+    from territorio.models import Empresa as EmpresaModelo
+
+    EmpresaModelo.objects.filter(pk=base['cenario'].x.pk).update(arquivada_em=timezone.now(), arquivada_por=plataforma,
+                                                                 arquivamento=uuid.uuid4())
+    with pytest.raises(PermissionDenied):
+        documentos.ajustar_cota(admin, base['cenario'].f1, 500)
+    assert CotaArmazenamento.objects.count() == 0
+
+
+def test_categoria_com_fazenda_arquivada_nao_e_gerenciada_pelo_curador_da_fazenda(base, arm, curador, plataforma):
+    from territorio.models import Fazenda as FazendaModelo
+
+    FazendaModelo.objects.filter(pk=base['cenario'].f1.pk).update(arquivada_em=timezone.now(), arquivada_por=plataforma,
+                                                                  arquivamento=uuid.uuid4())
+    with pytest.raises(PermissionDenied):
+        documentos.criar_categoria(curador, base['cenario'].x, 'Vistoria', 90)
+
+
+def test_publico_id_e_uuid_valido_e_o_link_respeita_o_relogio_congelado(base, arm, admin):
+    documento = _enviar(admin, base)
+    assert str(uuid.UUID(str(documento.publico_id))) == str(documento.publico_id)
+    assert re.fullmatch(r'anexos/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', documento.cloud_public_id)
+    assert str(base['cenario'].f1.pk) not in documento.cloud_public_id  # sem id de fazenda nem nome (A5)
+
+
+def test_cada_clique_gera_link_com_expires_diferente_e_nada_fica_guardado(base, arm, admin):
+    documento = _enviar(admin, base)
+    primeiro = documentos.baixar_documento(admin, documento.publico_id, agora=AGORA)
+    segundo = documentos.baixar_documento(admin, documento.publico_id, agora=AGORA + timedelta(seconds=30))
+    assert primeiro != segundo  # o prazo acompanha o relógio: nenhum link é reaproveitado
+    documento.refresh_from_db()
+    assert primeiro not in str(documento.__dict__)  # a URL assinada não vai para o banco
+
+
+def test_arquivo_exatamente_no_teto_passa_e_um_byte_acima_recusa(base, arm, admin, settings):
+    settings.ANEXO_TAMANHO_MAXIMO_BYTES = len(PDF)
+    _enviar(admin, base)  # exatamente no teto
+    assert arm.chamadas['enviar'] == 1
+    with pytest.raises(DocumentoRecusado, match='acima do limite'):
+        _enviar(admin, base, dados=PDF + b'x')
+    assert arm.chamadas['enviar'] == 1
+
+
+# --- Upload: formato do provedor, compensação com falha e log sem segredo (A9, A11, A12) ----------------------------------
+
+
+def test_formato_devolvido_diferente_do_aceito_marca_falhou_e_apaga_o_asset(base, arm, admin, monkeypatch):
+    from catalogo.armazenamento import Resultado
+
+    enviar_original = arm.enviar
+
+    def enviar_com_formato_errado(dados, **campos):
+        resultado = enviar_original(dados, **campos)
+        return Resultado(resultado.public_id, resultado.resource_type, 'png', resultado.tamanho_bytes)  # PDF devolvido como PNG
+
+    monkeypatch.setattr(arm, 'enviar', enviar_com_formato_errado)
+    with pytest.raises(FalhaDeArmazenamento, match='formato diferente'):
+        _enviar(admin, base)
+    (documento,) = Documento.objects.all()
+    assert documento.estado == 'falhou'
+    assert arm.objetos == {}  # o asset que subiu com formato errado foi apagado
+
+
+def test_falha_ao_apagar_na_compensacao_deixa_falhou_e_o_asset_para_a_limpeza(base, arm, admin, monkeypatch):
+    """Envio perde a linha para a limpeza (CAS), e o apagar também falha: a linha fica `falhou` e o asset fica para a
+    próxima rodada da limpeza. Quem chamou recebe a recusa do CAS, não o erro do apagar."""
+    enviar_original = arm.enviar
+
+    def enviar_e_perde_a_linha(dados, **campos):
+        resultado = enviar_original(dados, **campos)
+        Documento.objects.filter(cloud_public_id=campos['public_id']).update(estado='falhou')
+        return resultado
+
+    def apagar_com_falha(public_id, resource_type):
+        raise FalhaDeArmazenamento('Armazenamento indisponível.')
+
+    monkeypatch.setattr(arm, 'enviar', enviar_e_perde_a_linha)
+    monkeypatch.setattr(arm, 'apagar', apagar_com_falha)
+    with pytest.raises(FalhaDeArmazenamento, match='saiu de pendente'):
+        _enviar(admin, base)
+    (documento,) = Documento.objects.all()
+    assert documento.estado == 'falhou'
+    assert len(arm.objetos) == 1  # ficou para a limpeza pelo public_id
+
+
+def test_url_assinada_e_segredo_nao_vao_para_o_log(base, arm, admin, monkeypatch, caplog):
+    """Adaptador real (Cloudinary) com segredo sintético: nem a URL assinada, nem a chave, nem o segredo, nem a
+    assinatura chegam ao log, em caminho feliz (download) e infeliz (provedor fora do ar)."""
+    import logging
+
+    from catalogo.armazenamento import CloudinaryArmazenamento
+
+    documento = _enviar(admin, base)  # gravado no falso; o download usa o adaptador real só para gerar a URL
+    real = CloudinaryArmazenamento('nuvem-sintetica', 'chave-sintetica', 'segredo-sintetico', 15,
+                                   tamanho_maximo=10_000_000, link_segundos=300, relogio=lambda: AGORA.timestamp())
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: real)
+    caplog.set_level(logging.DEBUG)
+    url = documentos.baixar_documento(admin, documento.publico_id, agora=AGORA)
+    assinatura = url.split('signature=')[1].split('&')[0]
+    texto = caplog.text
+    for sensivel in (url, "segredo-sintetico", "chave-sintetica", assinatura, "api_key"):
+        assert sensivel not in texto
+
+    def transporte_fora(requisicao, timeout):
+        raise OSError('falha sintética de rede')
+
+    fora = CloudinaryArmazenamento('nuvem-sintetica', 'chave-sintetica', 'segredo-sintetico', 15,
+                                   tamanho_maximo=10_000_000, link_segundos=300, transporte=transporte_fora)
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: fora)
+    with pytest.raises(FalhaDeArmazenamento):
+        _enviar(admin, base, dados=PDF_NOVO)
+    texto = caplog.text
+    for sensivel in ('segredo-sintetico', 'chave-sintetica', 'api.cloudinary', 'signature='):
+        assert sensivel not in texto

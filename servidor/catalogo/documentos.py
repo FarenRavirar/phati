@@ -1,0 +1,428 @@
+"""Serviço de anexos de fazenda (016 R3, R7, R8, R9, R10, R11, R15, R16, R21, R23, R24, R25, R26; T3.2).
+
+Toda ação chama `pode()` no servidor e a checagem de cota usa a mesma trava por fazenda. O envio grava a linha
+`pendente` (reserva a cota) em transação própria, faz o upload fora de qualquer transação e só então marca `ativo`.
+Atualizações usam `queryset.update` com as colunas que o papel `app` pode alterar (migração 0007): nunca `save()`.
+"""
+
+import uuid
+from datetime import date, timedelta
+
+from django.conf import settings
+from django.core.exceptions import PermissionDenied
+from django.db import DEFAULT_DB_ALIAS, IntegrityError, connections, transaction
+from django.db.models import Sum
+from django.utils import timezone
+
+from catalogo.alcance import revisoes_atuais, revisoes_consultaveis
+from catalogo.armazenamento import TAG_ANEXO, AnexosDesligados, FalhaDeArmazenamento, PREFIXO_ANEXOS, armazenamento_atual
+from catalogo.conteudo_documento import ConteudoRecusado, RECURSO_BRUTO, validar
+from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento
+from comum.auditoria import auditar
+from permissao.pode import com_permissao, com_permissao_categoria, pode, pode_gerenciar_categoria
+from territorio.models import Empresa, Fazenda
+
+# Estados que reservam cota (R24/R25): `falhou` e `eliminado` não somam. Download nunca consulta a cota.
+ESTADOS_QUE_RESERVAM = ('pendente', 'ativo', 'arquivado')
+# shortcut: prefixo da trava de cota por fazenda, distinto do de cargo (0xC0C0). Valor técnico, não medido.
+_PREFIXO_TRAVA_COTA = 0xC07A
+_NOME_CATEGORIA_MAXIMO = 200
+_ACOES_DE_LISTA = ('subir_documento', 'baixar_documento', 'gerenciar_categoria_documento')
+
+
+class CotaExcedida(Exception):
+    """Envio recusado pela cota da fazenda (409). Nada foi criado nem enviado ao provedor (R24)."""
+
+
+class DocumentoRecusado(ValueError):
+    """Entrada inválida (400): conteúdo, validade, justificativa, cota ou nome. A mensagem não traz conteúdo do arquivo."""
+
+
+def _travar_cota(fazenda_id):
+    """Trava consultiva da cota da fazenda até o fim da transação atual (R24). Chamar dentro de `transaction.atomic()`."""
+    chave = (_PREFIXO_TRAVA_COTA << 32) | (fazenda_id & 0xFFFFFFFF)
+    with connections[DEFAULT_DB_ALIAS].cursor() as consulta:
+        consulta.execute('SELECT pg_advisory_xact_lock(%s)', [chave])
+
+
+def uso_bytes(fazenda):
+    """Bytes que a fazenda consome: `pendente`, `ativo` e `arquivado` (R25). `falhou` e `eliminado` não entram."""
+    return Documento.objects.filter(fazenda=fazenda, estado__in=ESTADOS_QUE_RESERVAM).aggregate(
+        total=Sum('tamanho_bytes'))['total'] or 0
+
+
+def _cota_da_fazenda(fazenda):
+    """Cota em bytes; None quando não há linha ou a linha é nula (sem limite, nunca zero)."""
+    cota = CotaArmazenamento.objects.filter(fazenda=fazenda).first()
+    return cota.cota_bytes if cota is not None else None
+
+
+def _revisao_visivel(pessoa, fazenda, revisao_id, *, para_escrita):
+    """Revisão de documento: escrita exige a revisão atual (vigente, ou em análise com `ver_revisao_em_analise`);
+    leitura aceita também a substituída e a arquivada (015 R9, `revisoes_consultaveis`)."""
+    if revisao_id is None:
+        return True
+    conjunto = revisoes_atuais(pessoa, fazenda) if para_escrita else revisoes_consultaveis(pessoa, fazenda)
+    return conjunto.filter(pk=revisao_id).exists()
+
+
+def _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em, hoje):
+    """Quem tem `definir_validade_documento` escolhe a validade (inclusive nula); os demais recebem a usual da categoria,
+    imposta pelo servidor (R10). Validade enviada fora de data é recusada."""
+    if pode(pessoa, 'definir_validade_documento', fazenda, categoria=categoria_dado):
+        if validade_em is not None and not isinstance(validade_em, date):
+            raise DocumentoRecusado('Validade inválida.')
+        return validade_em
+    usual = categoria.validade_usual_dias
+    return hoje + timedelta(days=usual) if usual else None
+
+
+def enviar_documento(pessoa, fazenda, dados, nome, categoria, categoria_dado, *, validade_em=None, estudo=None,
+                     revisao=None, agora=None):
+    """Envia um anexo e devolve o `Documento` `ativo`. Ordem: permissão, conteúdo, cota, linha `pendente`, upload, `ativo`.
+
+    Recusa de permissão levanta `PermissionDenied` (404); conteúdo ou cota inválidos levantam `DocumentoRecusado` ou
+    `CotaExcedida` antes de criar linha e antes de chamar o provedor. Falha do provedor marca `falhou`."""
+    agora = agora or timezone.now()
+    arm = armazenamento_atual()
+    if not arm.disponivel():
+        raise AnexosDesligados('Anexos desligados: configure CLOUDINARY_URL no servidor')
+    if len(dados) > settings.ANEXO_TAMANHO_MAXIMO_BYTES:
+        raise DocumentoRecusado('Arquivo acima do limite de anexo.')
+    if revisao is not None and estudo is None:
+        estudo = revisao.estudo
+    if estudo is not None and (estudo.fazenda_id != fazenda.pk or estudo.arquivada_em is not None):
+        raise PermissionDenied  # estudo de outra fazenda ou arquivado: escrita negada (plan §Visibilidade)
+    try:
+        conteudo = validar(dados, nome)
+    except ConteudoRecusado as erro:
+        raise DocumentoRecusado(str(erro)) from None
+    publico_id = uuid.uuid4()
+    cloud_public_id = f'{PREFIXO_ANEXOS}{publico_id}'  # `anexos/<uuid>` (016 A5): sem fazenda, sem nome
+    if conteudo.recurso == RECURSO_BRUTO:
+        cloud_public_id += f'.{conteudo.extensao}'  # em `raw` a extensão faz parte do public_id (R5)
+
+    with com_permissao(pessoa, 'subir_documento'):
+        if not pode(pessoa, 'subir_documento', fazenda, categoria=categoria_dado):
+            raise PermissionDenied
+        if revisao is not None and not _revisao_visivel(pessoa, fazenda, revisao.pk, para_escrita=True):
+            raise PermissionDenied
+        if categoria.empresa_id != fazenda.empresa_id or categoria.arquivada_em is not None:
+            raise DocumentoRecusado('Categoria de documento inválida.')
+        if categoria_dado.empresa_id != fazenda.empresa_id:
+            raise PermissionDenied
+        validade = _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em, agora.date())
+        with transaction.atomic():  # commit da linha `pendente` antes do upload: ela reserva a cota (R24)
+            _travar_cota(fazenda.pk)
+            cota = _cota_da_fazenda(fazenda)
+            if cota is not None and uso_bytes(fazenda) + conteudo.tamanho_bytes > cota:
+                raise CotaExcedida('Cota de armazenamento da fazenda excedida. Novos envios bloqueados.')
+            documento = Documento.objects.create(
+                publico_id=publico_id, empresa=fazenda.empresa, fazenda=fazenda, estudo=estudo, revisao=revisao,
+                categoria_documento=categoria, categoria_dado=categoria_dado, nome_exibicao=conteudo.nome_exibicao,
+                extensao=conteudo.extensao, mime=conteudo.mime, tamanho_bytes=conteudo.tamanho_bytes,
+                sha256=conteudo.sha256, cloud_public_id=cloud_public_id, cloud_resource_type=conteudo.recurso,
+                cloud_type='authenticated', cloud_format=conteudo.tipo, cloud_tag=TAG_ANEXO, validade_em=validade,
+                estado='pendente', criado_por=pessoa,
+            )
+
+    try:
+        resultado = arm.enviar(dados, public_id=cloud_public_id, resource_type=conteudo.recurso, tags=(TAG_ANEXO,))
+        if resultado.tamanho_bytes != conteudo.tamanho_bytes:
+            raise FalhaDeArmazenamento('Armazenamento devolveu tamanho diferente do enviado.')
+        if resultado.formato != conteudo.tipo:  # o provedor tem de devolver o tipo que a validação aceitou (016 R4)
+            raise FalhaDeArmazenamento('Armazenamento devolveu formato diferente do enviado.')
+    except BaseException:  # qualquer falha do upload marca `falhou` e tenta apagar o asset que pode ter subido
+        with com_permissao(pessoa, 'subir_documento'):
+            Documento.objects.filter(pk=documento.pk).update(estado='falhou')
+        try:
+            arm.apagar(cloud_public_id, conteudo.recurso)  # idempotente; se falhar, a limpeza resolve pelo public_id
+        except FalhaDeArmazenamento:
+            pass
+        raise
+
+    try:
+        with com_permissao(pessoa, 'subir_documento'), transaction.atomic():
+            # CAS: a limpeza pode ter marcado `falhou` enquanto o upload corria; então o envio não ativa e apaga o asset.
+            if Documento.objects.filter(pk=documento.pk, estado='pendente').update(estado='ativo') != 1:
+                raise FalhaDeArmazenamento('Envio cancelado: a linha saiu de pendente durante o upload.')
+            documento.refresh_from_db()
+            auditar('documento_enviado', pessoa, documento, empresa_id=fazenda.empresa_id, detalhes={
+                'documento_id': documento.pk, 'fazenda_id': fazenda.pk,
+                'estudo_id': estudo.pk if estudo else None, 'revisao_id': revisao.pk if revisao else None,
+                'categoria_documento_id': categoria.pk, 'categoria_dado_id': categoria_dado.pk,
+                'tamanho_bytes': conteudo.tamanho_bytes, 'formato': conteudo.tipo,
+            })
+    except BaseException:
+        try:  # compensação: sem linha ativa, o asset sai; se a remoção falhar, a limpeza resolve pelo public_id
+            arm.apagar(cloud_public_id, conteudo.recurso)
+        except FalhaDeArmazenamento:
+            pass
+        raise
+    return documento
+
+
+def _listavel(pessoa, fazenda, documento):
+    """Lista e contagem: `baixar_documento` na categoria do dado e visibilidade da revisão (R10, plan §Visibilidade)."""
+    return (pode(pessoa, 'baixar_documento', fazenda, categoria=documento.categoria_dado)
+            and _revisao_visivel(pessoa, fazenda, documento.revisao_id, para_escrita=False))
+
+
+def listar_documentos(pessoa, fazenda):
+    """Anexos `ativo` que a pessoa pode ver. Sem `baixar_documento` a lista sai vazia; `arquivado` não entra (R9)."""
+    with com_permissao(pessoa, 'baixar_documento'):
+        candidatos = Documento.objects.filter(fazenda=fazenda, estado='ativo').select_related('categoria_dado', 'categoria_documento')
+        return [documento for documento in candidatos if _listavel(pessoa, fazenda, documento)]
+
+
+def contar_documentos(pessoa, fazenda):
+    return len(listar_documentos(pessoa, fazenda))
+
+
+def _documento_de_leitura(pessoa, publico_id):
+    """Documento pelo `publico_id` dentro do escopo de leitura. Eliminado e fora do escopo somem (404)."""
+    with com_permissao(pessoa, 'baixar_documento'):
+        documento = (Documento.objects.select_related('fazenda', 'categoria_dado')
+                     .filter(publico_id=publico_id).exclude(estado='eliminado').first())
+        if documento is None or documento.estado in ('pendente', 'falhou'):
+            raise PermissionDenied
+        if not pode(pessoa, 'baixar_documento', documento.fazenda, categoria=documento.categoria_dado):
+            raise PermissionDenied
+        if not _revisao_visivel(pessoa, documento.fazenda, documento.revisao_id, para_escrita=False):
+            raise PermissionDenied
+        return documento
+
+
+def visivel(pessoa, publico_id):
+    """True se a pessoa pode ler o anexo (abrir a tela dele). Não audita e não gera link."""
+    try:
+        _documento_de_leitura(pessoa, publico_id)
+    except PermissionDenied:
+        return False
+    return True
+
+
+def baixar_documento(pessoa, publico_id, agora=None):
+    """URL assinada de download (R9). Arquivado baixa (memória técnica); a cota nunca bloqueia download. Não guarda a URL."""
+    agora = agora or timezone.now()
+    documento = _documento_de_leitura(pessoa, publico_id)
+    with com_permissao(pessoa, 'baixar_documento'), transaction.atomic():
+        auditar('documento_baixado', pessoa, documento, empresa_id=documento.empresa_id,
+                detalhes={'documento_id': documento.pk, 'tamanho_bytes': documento.tamanho_bytes})
+    return armazenamento_atual().url_de_download(
+        documento.cloud_public_id, documento.cloud_resource_type, documento.cloud_format,
+        expires_em=int(agora.timestamp()) + settings.ANEXO_LINK_SEGUNDOS,
+    )
+
+
+def arquivar_documento(pessoa, documento, agora=None):
+    """Arquiva um anexo `ativo` com `subir_documento` no mesmo alvo (R8). Não apaga e não libera cota."""
+    agora = agora or timezone.now()
+    with com_permissao(pessoa, 'subir_documento'), transaction.atomic():
+        atual = Documento.objects.select_for_update().select_related('fazenda', 'categoria_dado').get(pk=documento.pk)
+        if not pode(pessoa, 'subir_documento', atual.fazenda, categoria=atual.categoria_dado):
+            raise PermissionDenied
+        if not _revisao_visivel(pessoa, atual.fazenda, atual.revisao_id, para_escrita=True):
+            raise PermissionDenied
+        if atual.estado != 'ativo':
+            raise DocumentoRecusado('Só documento ativo pode ser arquivado.')
+        Documento.objects.filter(pk=atual.pk).update(estado='arquivado', arquivado_por=pessoa, arquivado_em=agora)
+        atual.refresh_from_db()  # o `update` não mexe no objeto lido: devolve o estado gravado
+        auditar('documento_arquivado', pessoa, atual, empresa_id=atual.empresa_id,
+                detalhes={'documento_id': atual.pk, 'categoria_documento_id': atual.categoria_documento_id})
+    return atual
+
+
+def alterar_validade(pessoa, documento, validade_em):
+    """Altera a validade com `definir_validade_documento` (R10). Nula = sem validade, nunca zero."""
+    if validade_em is not None and not isinstance(validade_em, date):
+        raise DocumentoRecusado('Validade inválida.')
+    with com_permissao(pessoa, 'definir_validade_documento'), transaction.atomic():
+        atual = Documento.objects.select_for_update().select_related('fazenda', 'categoria_dado').get(pk=documento.pk)
+        if not pode(pessoa, 'definir_validade_documento', atual.fazenda, categoria=atual.categoria_dado):
+            raise PermissionDenied
+        if atual.estado not in ('ativo', 'arquivado'):
+            raise DocumentoRecusado('Validade só muda em documento ativo ou arquivado.')
+        Documento.objects.filter(pk=atual.pk).update(validade_em=validade_em)
+        atual.refresh_from_db()  # devolve a validade gravada, não a lida antes do update
+        auditar('documento_validade_alterada', pessoa, atual, empresa_id=atual.empresa_id, detalhes={'documento_id': atual.pk})
+    return atual
+
+
+def eliminar_documento(pessoa, documento, justificativa):
+    """Elimina definitivamente (R23): só com `eliminar_documento` no alvo e justificativa. Apaga o asset no provedor
+    antes de zerar a linha, porque a função de banco zera `cloud_public_id`. Deixa só o registro-sombra."""
+    if not isinstance(justificativa, str) or not justificativa.strip():
+        raise DocumentoRecusado('Justificativa obrigatória para eliminar.')
+    with com_permissao(pessoa, 'eliminar_documento'):
+        atual = Documento.objects.select_related('fazenda').filter(pk=documento.pk).exclude(estado='eliminado').first()
+        if atual is None:
+            raise PermissionDenied
+        if atual.estado == 'pendente':  # envio em curso: eliminar agora apagaria um asset que pode estar subindo
+            raise DocumentoRecusado('Envio em andamento: não é possível eliminar agora.')
+        if not pode(pessoa, 'eliminar_documento', atual.fazenda):
+            raise PermissionDenied
+        public_id, recurso = atual.cloud_public_id, atual.cloud_resource_type
+    if public_id:
+        armazenamento_atual().apagar(public_id, recurso)  # falha aqui: a linha fica como estava, e a eliminação é refeita
+    with com_permissao(pessoa, 'eliminar_documento'), transaction.atomic(), connections[DEFAULT_DB_ALIAS].cursor() as consulta:
+        consulta.execute('SELECT documento_eliminar(%s, %s, %s)', [atual.pk, pessoa.pk, justificativa.strip()])
+        eliminado = consulta.fetchone()[0]
+        if not eliminado:
+            raise PermissionDenied
+        auditar('documento_eliminado', pessoa, atual, empresa_id=atual.empresa_id,
+                detalhes={'documento_id': atual.pk, 'justificativa': justificativa.strip()})
+    return atual
+
+
+def criar_categoria(pessoa, empresa, nome, validade_usual_dias):
+    """Cria categoria da empresa com `pode_gerenciar_categoria` (R21). Validade nula = sem validade usual."""
+    nome, validade_usual_dias = _validar_categoria(nome, validade_usual_dias)
+    with com_permissao_categoria(pessoa, empresa.pk):
+        try:
+            with transaction.atomic():
+                categoria = CategoriaDocumento.objects.create(empresa=empresa, nome=nome, validade_usual_dias=validade_usual_dias)
+        except IntegrityError:
+            raise DocumentoRecusado('Já existe categoria ativa com esse nome.') from None
+        auditar('documento_categoria_criada', pessoa, categoria, empresa_id=empresa.pk,
+                detalhes={'categoria_documento_id': categoria.pk})
+    return categoria
+
+
+def editar_categoria(pessoa, categoria, nome, validade_usual_dias):
+    nome, validade_usual_dias = _validar_categoria(nome, validade_usual_dias)
+    with com_permissao_categoria(pessoa, categoria.empresa_id):
+        try:
+            with transaction.atomic():
+                CategoriaDocumento.objects.filter(pk=categoria.pk).update(nome=nome, validade_usual_dias=validade_usual_dias)
+        except IntegrityError:
+            raise DocumentoRecusado('Já existe categoria ativa com esse nome.') from None
+        auditar('documento_categoria_alterada', pessoa, categoria, empresa_id=categoria.empresa_id,
+                detalhes={'categoria_documento_id': categoria.pk})
+    categoria.refresh_from_db()
+    return categoria
+
+
+def arquivar_categoria(pessoa, categoria, agora=None):
+    agora = agora or timezone.now()
+    with com_permissao_categoria(pessoa, categoria.empresa_id), transaction.atomic():
+        CategoriaDocumento.objects.filter(pk=categoria.pk).update(
+            arquivada_em=agora, arquivada_por=pessoa, arquivamento=uuid.uuid4())
+        auditar('documento_categoria_arquivada', pessoa, categoria, empresa_id=categoria.empresa_id,
+                detalhes={'categoria_documento_id': categoria.pk})
+    categoria.refresh_from_db()
+    return categoria
+
+
+def listar_categorias(pessoa, empresa, *, incluir_arquivadas=False):
+    """Categorias da empresa para quem usa ou gere documento. Sem nenhuma dessas ações a lista sai vazia."""
+    with com_permissao(pessoa, *_ACOES_DE_LISTA):
+        consulta = CategoriaDocumento.objects.filter(empresa=empresa)
+        return list(consulta if incluir_arquivadas else consulta.filter(arquivada_em__isnull=True))
+
+
+def _validar_categoria(nome, validade_usual_dias):
+    if not isinstance(nome, str) or not nome.strip() or len(nome.strip()) > _NOME_CATEGORIA_MAXIMO or '\x00' in nome:
+        raise DocumentoRecusado('Nome de categoria inválido.')
+    if validade_usual_dias is not None and (isinstance(validade_usual_dias, bool)
+                                            or not isinstance(validade_usual_dias, int) or validade_usual_dias < 1):
+        raise DocumentoRecusado('Validade usual deve ser inteiro positivo em dias, ou vazia.')
+    return nome.strip(), validade_usual_dias
+
+
+def ajustar_cota(pessoa, fazenda, cota_bytes):
+    """Define, altera ou limpa (nulo = sem limite) a cota da fazenda (R24, R25). Só Administrador da empresa inteira
+    ou da plataforma (`pode` sobre `Empresa`). Trava por fazenda; audita os valores anterior e novo em bytes."""
+    if cota_bytes is not None and (isinstance(cota_bytes, bool) or not isinstance(cota_bytes, int) or cota_bytes < 1):
+        raise DocumentoRecusado('Informe um inteiro positivo em bytes, ou deixe vazio para sem limite.')
+    # A empresa é lida dentro do contexto de RLS da ação: sob o papel `app`, fora dele a linha some (achado do teste RLS).
+    with com_permissao(pessoa, 'ajustar_cota_armazenamento'):
+        empresa = Empresa.objects.filter(pk=fazenda.empresa_id).first()
+        if empresa is None or not pode(pessoa, 'ajustar_cota_armazenamento', empresa):
+            raise PermissionDenied
+        with transaction.atomic():
+            _travar_cota(fazenda.pk)
+            cota = CotaArmazenamento.objects.select_for_update().filter(fazenda=fazenda).first()
+            anterior = cota.cota_bytes if cota is not None else None
+            if cota is None:
+                cota = CotaArmazenamento.objects.create(fazenda=fazenda, empresa=empresa, cota_bytes=cota_bytes, ajustado_por=pessoa)
+            else:
+                CotaArmazenamento.objects.filter(pk=cota.pk).update(cota_bytes=cota_bytes, ajustado_por=pessoa, ajustado_em=timezone.now())
+            auditar('cota_armazenamento_alterada', pessoa, cota, empresa_id=empresa.pk, detalhes={
+                'fazenda_id': fazenda.pk, 'cota_anterior_bytes': anterior, 'cota_nova_bytes': cota_bytes,
+            })
+    return cota_bytes
+
+
+def uso_por_empresa(pessoa):
+    """Uso e cota de cada empresa, só para o Administrador da plataforma (R26). Fazenda sem cota não conta como zero."""
+    if not pode(pessoa, 'ver_armazenamento_plataforma'):
+        raise PermissionDenied
+    with com_permissao(pessoa, 'ver_armazenamento_plataforma'):
+        usos = {linha['empresa_id']: linha['total'] for linha in Documento.objects.filter(
+            estado__in=ESTADOS_QUE_RESERVAM).values('empresa_id').annotate(total=Sum('tamanho_bytes'))}
+        resposta = []
+        for empresa in Empresa.objects.order_by('nome'):
+            fazendas = Fazenda.objects.filter(empresa=empresa).count()
+            com_cota = CotaArmazenamento.objects.filter(empresa=empresa, cota_bytes__isnull=False)
+            resposta.append({
+                'empresa_id': empresa.pk, 'nome': empresa.nome, 'uso_bytes': usos.get(empresa.pk, 0),
+                'fazendas': fazendas, 'fazendas_com_cota': com_cota.count(), 'fazendas_sem_limite': fazendas - com_cota.count(),
+                'soma_cotas_bytes': com_cota.aggregate(total=Sum('cota_bytes'))['total'] or 0,
+            })
+        return resposta
+
+
+def resumo_da_plataforma(pessoa):
+    """Total da conta e uso por empresa (R26). O total é a soma do mesmo `SUM` da lista; nunca soma cota."""
+    empresas = uso_por_empresa(pessoa)
+    return {'uso_total_bytes': sum(empresa['uso_bytes'] for empresa in empresas), 'empresas': empresas}
+
+
+# shortcut: idade mínima técnica para a limpeza tocar em asset ou linha pendente/falhou, valor inicial não medido;
+# suba só com medição do upload real. Configurável pelo comando (`--idade-minima-segundos`).
+IDADE_MINIMA_ORFAO_SEGUNDOS = 3600
+
+
+def limpar_anexos_orfaos(pessoa, agora=None, idade_minima_segundos=IDADE_MINIMA_ORFAO_SEGUNDOS):
+    """Apaga o que sobrou de envio interrompido (016 T3.3, R1, R11, R12). Devolve (por linha, sem linha, ignorados).
+
+    1. Linhas `pendente`/`falhou` mais velhas que a idade: marca `falhou` (CAS só de `pendente`) e apaga o asset pelo
+       `public_id` (cobre a resposta perdida no upload).
+    2. Asset com a tag `phati-anexo`, sob `anexos/`, sem linha em nenhum estado e com idade maior que a mínima: apaga.
+       Asset sem `criado_em` na listagem não é apagado (sem idade não há como provar que é órfão).
+    Idempotente: apagar asset inexistente é sucesso no adaptador. Falha de um asset conta em `ignorados` e não para a
+    limpeza; a próxima rodada tenta de novo. Roda como o Administrador da plataforma (contexto de plataforma)."""
+    agora = agora or timezone.now()
+    limite = agora - timedelta(seconds=idade_minima_segundos)
+    arm = armazenamento_atual()
+    if not arm.disponivel():
+        raise AnexosDesligados('Anexos desligados: configure CLOUDINARY_URL no servidor')
+    por_linha = sem_linha = ignorados = 0
+    with com_permissao(pessoa, 'ver_armazenamento_plataforma'):
+        if not pode(pessoa, 'ver_armazenamento_plataforma'):
+            raise PermissionDenied
+        velhas = list(Documento.objects.filter(estado__in=('pendente', 'falhou'), criado_em__lt=limite)
+                      .exclude(cloud_public_id=None).values_list('pk', 'cloud_public_id', 'cloud_resource_type'))
+        for pk, public_id, recurso in velhas:
+            Documento.objects.filter(pk=pk, estado='pendente').update(estado='falhou')  # CAS: `ativo` nunca muda aqui
+            try:
+                arm.apagar(public_id, recurso)
+                por_linha += 1
+            except FalhaDeArmazenamento:
+                ignorados += 1
+        cobertos = set(Documento.objects.exclude(cloud_public_id=None).values_list('cloud_public_id', flat=True))
+        for item in list(arm.listar(PREFIXO_ANEXOS)):
+            if TAG_ANEXO not in item.tags or item.public_id in cobertos:
+                continue
+            if item.criado_em is None or item.criado_em >= limite:
+                ignorados += 1
+                continue
+            if Documento.objects.filter(cloud_public_id=item.public_id).exists():  # re-checagem antes de apagar (CAS)
+                continue
+            try:
+                arm.apagar(item.public_id, item.resource_type)
+                sem_linha += 1
+            except FalhaDeArmazenamento:
+                ignorados += 1
+    return por_linha, sem_linha, ignorados

@@ -15,7 +15,7 @@ from comum.auditoria_rotulos import rotulo_e_resumo
 from comum.models import EventoAuditoria
 from identidade.models import Pessoa
 from permissao.auditoria_leitura import CONVITE_SEM_VINCULO, REMOVIDA, SISTEMA
-from permissao.models import NIVEL_DA_BASE
+from permissao.models import BASES_COM_CATEGORIA, NIVEL_DA_BASE
 from permissao.pode import Alvo, escopos_da_acao, memoria_de
 from territorio.models import Empresa, Fazenda, SubArea
 
@@ -36,7 +36,18 @@ ACOES_DA_ATIVIDADE = frozenset({
     # Revisão de estudo (spec 015, R17): a visibilidade do evento segue a situação da revisão (`_exige_analise`).
     'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado', 'revisao_tornada_vigente', 'revisao_recusada',
     'revisao_conferida',
+    # Anexos de fazenda e cota (016 R16, R24). Visibilidade própria em `_acesso_ao_anexo`: o evento de documento só sai
+    # para quem lê o documento (`baixar_documento` no lugar, em cargo sem restrição de categoria), o de categoria para quem
+    # gere categoria, e o de cota só para o Administrador da empresa inteira. Nome, URL e hash nunca saem (CAMPOS_PERMITIDOS).
+    'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_validade_alterada', 'documento_eliminado',
+    'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
+    'cota_armazenamento_alterada',
 })
+ACOES_DE_DOCUMENTO = frozenset({
+    'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_validade_alterada', 'documento_eliminado',
+})
+ACOES_DE_CATEGORIA = frozenset({'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada'})
+ACOES_DE_COTA = frozenset({'cota_armazenamento_alterada'})
 _NIVEL_ADMINISTRADOR = NIVEL_DA_BASE['administrador']
 # shortcut: lotes de 100 eventos, lidos até achar `limite` visíveis; cada lote acrescenta leituras de pessoa e de sub-área.
 # Subir o lote, ou indexar (fazenda_id, -id), quando o painel ficar lento em empresa com muito evento.
@@ -46,6 +57,7 @@ _ROTULO_DO_ALVO = {
     'Empresa': 'Empresa', 'Fazenda': 'Fazenda', 'SubArea': 'Sub-área', 'Concessao': 'Acesso', 'Convite': 'Convite',
     'Pessoa': 'Pessoa', 'Cargo': 'Cargo', 'NivelDivisao': 'Nível', 'VersaoCamada': 'Camada',
     'Tema': 'Tipo de estudo', 'CamadaEsperada': 'Camada esperada', 'Estudo': 'Estudo', 'RevisaoEstudo': 'Revisão',
+    'Documento': 'Documento', 'CotaArmazenamento': 'Cota de armazenamento', 'CategoriaDocumento': 'Categoria de documento',
 }
 
 
@@ -69,10 +81,32 @@ def _lugar(evento, caminhos):
     return Alvo(evento.empresa_id, evento.fazenda_id, evento.sub_area_id, caminho)
 
 
+def _acesso_ao_anexo(evento, leitor, lugar):
+    """Evento de anexo, categoria ou cota só existe para quem o acessa (016 R16, R24). Lado seguro: na dúvida, some.
+
+    Documento: `baixar_documento` cobrindo o lugar, em cargo que não restringe por categoria (o evento não carrega a
+    categoria do dado, então o restrito fica de fora). Categoria: `gerenciar_categoria_documento` na empresa do evento.
+    Cota: só o Administrador da empresa inteira (`ajustar_cota_armazenamento` não é delegável)."""
+    if evento.acao in ACOES_DE_DOCUMENTO:
+        return any(
+            vinculo.tem('baixar_documento') and vinculo.cobre(lugar) and vinculo.base not in BASES_COM_CATEGORIA
+            for vinculo in leitor.concessoes
+        )
+    if evento.acao in ACOES_DE_CATEGORIA:
+        return any(vinculo.tem('gerenciar_categoria_documento') and vinculo.concessao.empresa_id == evento.empresa_id
+                   for vinculo in leitor.concessoes)
+    if evento.acao in ACOES_DE_COTA:
+        return any(vinculo.base == 'administrador' and vinculo.concessao.fazenda_id is None
+                   and vinculo.concessao.empresa_id == evento.empresa_id for vinculo in leitor.concessoes)
+    return True
+
+
 def _pode_ver(evento, leitor, caminhos, autores, exige_analise=False):
     if leitor.plataforma:
         return True
     lugar = _lugar(evento, caminhos)
+    if not _acesso_ao_anexo(evento, leitor, lugar):
+        return False
     if exige_analise and not any(vinculo.cobre(lugar) for vinculo in leitor.analise):
         return False  # sem `ver_revisao_em_analise` no lugar do evento, o evento de revisão em análise não existe
     nivel_do_leitor = _nivel_no_lugar(leitor.concessoes, lugar)
