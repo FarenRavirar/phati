@@ -121,6 +121,16 @@ def _extensao(public_id: str) -> str:
     return ultimo.rsplit('.', 1)[1].lower() if '.' in ultimo else ''
 
 
+def _validar_public_id(public_id: Any, resource_type: Any) -> None:
+    """Mesma trava do envio para toda operação que aceita `public_id`: o adaptador não assina nem apaga fora de `anexos/`."""
+    if not isinstance(public_id, str) or not public_id.startswith(PREFIXO_ANEXOS):
+        raise ValueError('public_id de anexo precisa começar com anexos/')
+    if _PUBLIC_ID_VALIDO.fullmatch(public_id) is None:
+        raise ValueError('public_id de anexo tem caractere não permitido')
+    if resource_type not in TIPOS_DE_RECURSO_LISTADOS:
+        raise ValueError('resource_type de anexo inválido')
+
+
 class CloudinaryArmazenamento(ArmazenamentoDeAnexos):
     """Adaptador REST da Cloudinary com `urllib` (decisão registrada no plan.md, §Registro das escolhas)."""
 
@@ -179,12 +189,7 @@ class CloudinaryArmazenamento(ArmazenamentoDeAnexos):
         return _json_de_objeto(bruto)
 
     def enviar(self, dados: bytes, *, public_id: str, resource_type: str, tags: tuple[str, ...]) -> Resultado:
-        if not isinstance(public_id, str) or not public_id.startswith(PREFIXO_ANEXOS):
-            raise ValueError('public_id de anexo precisa começar com anexos/')
-        if _PUBLIC_ID_VALIDO.fullmatch(public_id) is None:
-            raise ValueError('public_id de anexo tem caractere não permitido')
-        if resource_type not in TIPOS_DE_RECURSO_LISTADOS:
-            raise ValueError('resource_type de anexo inválido')
+        _validar_public_id(public_id, resource_type)
         if not all(isinstance(tag, str) and _TAG_VALIDA.fullmatch(tag) for tag in tags):
             raise ValueError('tag de anexo tem caractere não permitido')
         if len(dados) > self._tamanho_maximo:
@@ -224,6 +229,7 @@ class CloudinaryArmazenamento(ArmazenamentoDeAnexos):
         return Resultado(public_id, resource_type, formato, tamanho)
 
     def url_de_download(self, public_id: str, resource_type: str, formato: str, expires_em: int) -> str:
+        _validar_public_id(public_id, resource_type)  # não assina link para asset fora de `anexos/`
         # Assinatura igual à do SDK 1.47.0 (`private_download_url`, signature_version 2, `signature_algorithm='sha256'`):
         # cada `k=v` com `&` trocado por `%26`, ordenado, unido por `&`, com o segredo no fim, SHA-256. A Cloudinary
         # valida SHA-1 e SHA-256 por padrão, então SHA-256 não exige configuração na conta. Todos os parâmetros não
@@ -244,6 +250,7 @@ class CloudinaryArmazenamento(ArmazenamentoDeAnexos):
         return f'{API_CLOUDINARY}/{self._nuvem}/{resource_type}/download?' + urllib.parse.urlencode(query)
 
     def apagar(self, public_id: str, resource_type: str) -> None:
+        _validar_public_id(public_id, resource_type)  # o delete só alcança asset sob `anexos/`
         corpo = urllib.parse.urlencode({'public_id': public_id, 'type': TIPO_AUTENTICADO, 'invalidate': 'true'}).encode()
         resposta = self._chamar('POST', f'{resource_type}/destroy', corpo=corpo,
                                 cabecalhos={'Content-Type': 'application/x-www-form-urlencoded'})

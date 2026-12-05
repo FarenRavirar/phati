@@ -205,6 +205,29 @@ def test_url_de_download_respeita_prazo_menor_que_o_teto():
     assert f'expires_at={int(RELOGIO) + 60}' in url
 
 
+@pytest.mark.parametrize('public_id', [
+    'fora-da-pasta',
+    '',
+    'anexos',
+    'anexos/../fora',
+    'anexos/minha pasta',
+    'anexos/x"\r\n',
+])
+def test_url_de_download_recusa_public_id_fora_de_anexos_sem_gerar_link(public_id):
+    adaptador, transporte = _adaptador()
+    with pytest.raises(ValueError):
+        adaptador.url_de_download(public_id, 'image', 'pdf', EXPIRA)
+    assert transporte.requisicoes == []
+
+
+@pytest.mark.parametrize('resource_type', ['video', 'auto', None, ''])
+def test_url_de_download_recusa_resource_type_invalido_sem_gerar_link(resource_type):
+    adaptador, transporte = _adaptador()
+    with pytest.raises(ValueError, match='resource_type'):
+        adaptador.url_de_download(PUBLIC_ID, resource_type, 'pdf', EXPIRA)
+    assert transporte.requisicoes == []
+
+
 # --- Envio ---
 
 def test_enviar_manda_multipart_autenticado_com_basic_escrita_unica_e_tag():
@@ -429,6 +452,29 @@ def test_apagar_com_erro_do_provedor_falha():
     adaptador, _ = _adaptador(_http(503))
     with pytest.raises(FalhaDeArmazenamento, match='indisponível'):
         adaptador.apagar(PUBLIC_ID, 'image')
+
+
+@pytest.mark.parametrize('public_id', [
+    'fora-da-pasta',
+    '',
+    'anexos',
+    'anexos/../fora',
+    'anexos/minha pasta',
+    'anexos/x"\r\n',
+])
+def test_apagar_recusa_public_id_fora_de_anexos_sem_chamar_o_provedor(public_id):
+    adaptador, transporte = _adaptador()
+    with pytest.raises(ValueError):
+        adaptador.apagar(public_id, 'image')
+    assert transporte.requisicoes == []
+
+
+@pytest.mark.parametrize('resource_type', ['video', 'auto', None, ''])
+def test_apagar_recusa_resource_type_invalido_sem_chamar_o_provedor(resource_type):
+    adaptador, transporte = _adaptador()
+    with pytest.raises(ValueError, match='resource_type'):
+        adaptador.apagar(PUBLIC_ID, resource_type)
+    assert transporte.requisicoes == []
 
 
 # --- Listagem por prefixo, nos dois tipos, com paginação ---
