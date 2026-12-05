@@ -4,7 +4,10 @@
 // sintético, e os estados de erro e de carregamento vêm de `page.route`, então nenhum teste grava dado de negócio além do envio.
 const fs = require('node:fs');
 const { test, expect } = require('@playwright/test');
-const { dados, entrar, semRolagemHorizontal, acessivel, turmaDe, cpfSintetico } = require('./apoio.js');
+const {
+  dados, entrar, turmaDe, cpfSintetico, conferirRotaNegada, conferirTela,
+  criarEmpresaComAdministrador, criarTipo, criarFazenda, criarEstudo,
+} = require('./apoio.js');
 
 const ENVIO_INEXISTENTE = '00000000-0000-0000-0000-000000000001';
 const ARQUIVO_SINTETICO = Buffer.from(JSON.stringify({
@@ -19,11 +22,6 @@ const RESPOSTA_DA_PREVIA = {
 
 const FAZENDA = dados.fazendas_a[0];
 const urlDaFazenda = (sufixo) => `/empresa/${dados.empresa_a}/fazenda/${FAZENDA}/${sufixo}`;
-
-async function conferirTela(pagina) {
-  await semRolagemHorizontal(pagina);
-  await acessivel(pagina);
-}
 
 // O envio nasce pela API, com o token CSRF da própria tela de envio (o mesmo que `camadas.js` usa).
 async function criarEnvio(pagina, conteudo = ARQUIVO_SINTETICO) {
@@ -389,9 +387,9 @@ test('escolha da fazenda: com mais de uma, Enviar camada abre a lista da empresa
 
 test('escolha da fazenda: quem não publica recebe 404 por URL direta, sem texto técnico', async ({ page }) => {
   await entrar(page, dados.sem_acesso.cpf);
-  const resposta = await page.goto('/camadas/nova/');
-  expect(resposta.status()).toBe(404);
-  await expect(page.getByText('object (')).toHaveCount(0);
+  // Auxiliar comum: além do 404, confere o corpo de cada resposta contra texto técnico (PR #130, SonarCloud: as duas
+  // provas de acesso negado eram o clone que puxava a duplicação do código novo).
+  await conferirRotaNegada(page, '/camadas/nova/');
   await conferirTela(page);
 });
 
@@ -415,9 +413,7 @@ test('pendências: o envio que a pessoa acabou de mandar aparece em Camadas, com
 
 test('pendências: quem não publica recebe 404 em /camadas/, sem texto técnico', async ({ page }) => {
   await entrar(page, dados.sem_acesso.cpf);
-  const resposta = await page.goto('/camadas/');
-  expect(resposta.status()).toBe(404);
-  await expect(page.getByText('object (')).toHaveCount(0);
+  await conferirRotaNegada(page, '/camadas/');
   await conferirTela(page);
 });
 
@@ -441,37 +437,20 @@ test('pendências: a tabela fica afastada da barra "Enviar camada"', async ({ pa
 // com as três marcas e aparece assim na revisão em análise.
 test('envio com limite e cultura: as marcas aparecem no item da revisão em análise', async ({ page }, informacoes) => {
   const projeto = informacoes.project.name;
-  const base = 100000000 + Math.floor(Math.random() * 800000000);
-  const cpf = cpfSintetico(base);
-  const senha = `T53-${require('node:crypto').randomBytes(12).toString('hex')}`;
-  await entrar(page, dados.plataforma.cpf);
-  await page.goto('/empresas/nova');
-  const empresaNome = `Empresa Marcas ${projeto} ${Date.now()}`;
-  await page.getByLabel('Nome da empresa').fill(empresaNome);
-  await page.getByLabel('Nome do primeiro Administrador').fill('Administrador Marcas');
-  await page.getByLabel('E-mail do Administrador').fill(`marcas-${projeto}-${Date.now()}@exemplo.test`);
-  await page.getByLabel('CPF do Administrador').fill(cpf);
-  await page.getByRole('button', { name: 'Criar empresa' }).click();
-  const temporaria = (await page.locator('strong.ag-mono').textContent()).trim();
-  await page.getByRole('link', { name: 'Abrir a empresa' }).click();
-  const empresa = page.url().match(/empresa\/(\d+)\//)[1];
-  await page.context().clearCookies();
-  await entrar(page, cpf, temporaria);
-  await expect(page.getByRole('heading', { name: 'Trocar senha', level: 1 })).toBeVisible();
-  await page.getByLabel('Senha atual').fill(temporaria);
-  await page.getByLabel('Senha nova', { exact: true }).fill(senha);
-  await page.getByLabel('Repita a senha nova').fill(senha);
-  await page.getByRole('button', { name: 'Salvar senha' }).click();
-  await expect(page.getByText(/Senha alterada/)).toBeVisible();
-  await entrar(page, cpf, senha);
+  const criada = await criarEmpresaComAdministrador(page, {
+    nomeEmpresa: `Empresa Marcas ${projeto} ${Date.now()}`,
+    nomeAdministrador: 'Administrador Marcas',
+    email: `marcas-${projeto}-${Date.now()}@exemplo.test`,
+    cpf: cpfSintetico(100000000 + Math.floor(Math.random() * 800000000)),
+    prefixoSenha: 'T53',
+  });
+  const empresa = criada.empresaId;
+  await entrar(page, criada.admin.cpf, criada.admin.senha);
 
-  // Tipo de estudo com uma camada esperada de polígono, fazenda e estudo.
+  // Tipo de estudo com uma camada esperada de polígono, fazenda e estudo. Auxiliares comuns, para não repetir o
+  // cenário que o SonarQube apontou como duplicado na PR #130.
   const tipo = `Tipo Marcas ${projeto} ${Date.now()}`;
-  await page.goto(`/empresa/${empresa}/tipos-de-estudo/`);
-  await page.getByRole('link', { name: 'Criar tipo de estudo' }).click();
-  await page.getByLabel('Nome do tipo').fill(tipo);
-  await page.getByLabel('Descrição').fill('Tipo sintético das marcas');
-  await page.getByRole('button', { name: 'Criar tipo' }).click();
+  await criarTipo(page, `/empresa/${empresa}/tipos-de-estudo/`, tipo, 'Tipo sintético das marcas');
   await page.getByRole('link', { name: 'Nova camada esperada' }).click();
   await page.getByLabel('Sigla', { exact: true }).fill('MAR');
   await page.getByLabel('Nome', { exact: true }).fill('Camada das marcas');
@@ -481,26 +460,16 @@ test('envio com limite e cultura: as marcas aparecem no item da revisão em aná
   await page.getByLabel('Ordem de desenho').fill('1');
   await page.getByRole('button', { name: 'Criar camada' }).click();
 
-  await page.goto(`/empresa/${empresa}/`);
-  await page.locator('summary[aria-label="Mais ações"]').click();
-  await page.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Cadastrar fazenda' }).click();
-  const fazendaNome = `Fazenda Marcas ${projeto} ${Date.now()}`;
-  await page.getByLabel('Nome da fazenda').fill(fazendaNome);
-  await page.getByRole('button', { name: 'Cadastrar fazenda' }).click();
-  const fazenda = page.url().match(/fazenda\/(\d+)\//)[1];
+  const fazenda = await criarFazenda(page, `/empresa/${empresa}/`, `Fazenda Marcas ${projeto} ${Date.now()}`);
   // A divisão por coluna liga cada feição ao nó com o mesmo nome do valor: o arquivo sintético usa `talhao = Norte`.
   await page.goto(`/empresa/${empresa}/fazenda/${fazenda}/?aba=divisao`);
   await page.locator('summary[aria-label="Mais ações"]').click();
   await page.getByRole('link', { name: 'Cadastrar sub-área' }).first().click();
   await page.getByLabel('Nome de gleba').fill('Norte');
   await page.getByRole('button', { name: 'Cadastrar gleba' }).click();
-  await page.goto(`/empresa/${empresa}/fazenda/${fazenda}/?aba=estudos`);
-  await page.getByRole('link', { name: 'Novo estudo' }).click();
-  await page.getByLabel('Nome do estudo').fill(`Estudo Marcas ${projeto} ${Date.now()}`);
-  await page.getByLabel('Tipo de estudo').selectOption({ label: tipo });
-  await page.getByRole('button', { name: 'Criar estudo' }).click();
-  await expect(page.getByRole('heading', { name: /Estudo Marcas/, level: 1 })).toBeVisible();
-  const estudo = page.url().match(/estudo\/(\d+)(?:\?|$)/)[1];
+  const estudo = await criarEstudo(
+    page, `/empresa/${empresa}/fazenda/${fazenda}/?aba=estudos`, `Estudo Marcas ${projeto} ${Date.now()}`, tipo,
+  );
 
   // Envio com as três colunas do arquivo e publicação com divisão, limite e cultura.
   await page.getByRole('link', { name: 'Enviar camada', exact: false }).first().click();

@@ -1,9 +1,10 @@
 'use strict';
 // Auxiliares dos testes de navegador. Os dados vêm de `navegador/dados.json`, gerado por
 // `manage.py popular_sintetico` (dado inventado; o arquivo não é versionado).
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { expect } = require('@playwright/test');
+const { test, expect } = require('@playwright/test');
 const { violacoes, TAMANHO_DO_ALVO } = require('./axe.js');
 
 // Leitura preguiçosa: o teste do próprio auxiliar (`apoio.test.js`) roda no job de testes, que não tem `dados.json`.
@@ -125,6 +126,112 @@ async function tocar(pagina, [lon, lat]) {
   await esperarOcioso(pagina);
 }
 
+// Cenário de estudo, revisão e histórico (spec 015). Ficava copiado em `revisao.spec.js`, `historico.spec.js` e
+// `estudos.spec.js`; a duplicação reprovava o Quality Gate do SonarQube Cloud na PR #130 (17,9% em código novo, limite
+// 3%). Uma definição só, parametrizada pela URL de cada arquivo.
+function nomeUnico(prefixo, informacoes) {
+  return `${prefixo} ${informacoes.project.name} ${Date.now()}`;
+}
+
+async function capturar(pagina, nome) {
+  const diretorio = process.env.PHATI_CAPTURAS_DIR || test.info().outputPath('capturas');
+  fs.mkdirSync(diretorio, { recursive: true });
+  await pagina.screenshot({ path: path.join(diretorio, `${nome}-${test.info().project.name}.png`), fullPage: true });
+}
+
+async function conferirTela(pagina) {
+  await semRolagemHorizontal(pagina);
+  await acessivel(pagina);
+}
+
+const PISO_DE_MOVIMENTO_MS = 0.01;
+
+// Elementos cuja transição ou animação passa do piso de movimento (ms). Sem `reduce`, há pelo menos um botão com
+// transição; com `reduce`, nenhum elemento pode passar do piso. Traz a classe e as durações para o diagnóstico.
+async function movimentoAcimaDoPiso(pagina, piso = PISO_DE_MOVIMENTO_MS) {
+  return pagina.evaluate((limite) => {
+    const emMilissegundos = (duracao) => {
+      const numero = Number.parseFloat(duracao);
+      return Number.isFinite(numero) ? numero * (duracao.trim().endsWith('ms') ? 1 : 1000) : 0;
+    };
+    const achados = [];
+    for (const elemento of document.querySelectorAll('*')) {
+      const estilo = getComputedStyle(elemento);
+      const duracoes = [...estilo.transitionDuration.split(','), ...estilo.animationDuration.split(',')].map(emMilissegundos);
+      if (duracoes.some((duracao) => duracao > limite)) {
+        achados.push(`${elemento.tagName.toLowerCase()}.${String(elemento.className).split(' ')[0] || ''}: ${duracoes.join('ms,')}ms`);
+      }
+    }
+    return achados;
+  }, piso);
+}
+
+async function criarTipo(pagina, urlTipos, nome, descricao) {
+  await pagina.goto(urlTipos);
+  await pagina.getByRole('link', { name: 'Criar tipo de estudo' }).click();
+  await expect(pagina.getByRole('heading', { name: 'Novo tipo de estudo', level: 1 })).toBeVisible();
+  await pagina.getByLabel('Nome do tipo').fill(nome);
+  await pagina.getByLabel('Descrição').fill(descricao);
+  await pagina.getByRole('button', { name: 'Criar tipo' }).click();
+  await expect(pagina.getByRole('heading', { name: nome, level: 1, exact: true })).toBeVisible();
+}
+
+async function criarFazenda(pagina, urlEmpresa, nome) {
+  await pagina.goto(urlEmpresa);
+  await pagina.locator('summary[aria-label="Mais ações"]').click();
+  await pagina.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Cadastrar fazenda' }).click();
+  await pagina.getByLabel('Nome da fazenda').fill(nome);
+  await pagina.getByRole('button', { name: 'Cadastrar fazenda' }).click();
+  await expect(pagina.getByRole('heading', { name: nome, level: 1, exact: true })).toBeVisible();
+  return pagina.url().match(/fazenda\/(\d+)\//)[1];
+}
+
+async function criarEstudo(pagina, urlFazenda, nome, tipo) {
+  await pagina.goto(urlFazenda);
+  await pagina.getByRole('link', { name: 'Novo estudo' }).click();
+  await expect(pagina.getByRole('heading', { name: 'Novo estudo', level: 1 })).toBeVisible();
+  await pagina.getByLabel('Nome do estudo').fill(nome);
+  await pagina.getByLabel('Tipo de estudo').selectOption({ label: tipo });
+  await pagina.getByRole('button', { name: 'Criar estudo' }).click();
+  await expect(pagina.getByRole('heading', { name: nome, level: 1, exact: true })).toBeVisible();
+  return pagina.url().match(/estudo\/(\d+)(?:\?|$)/)[1];
+}
+
+async function definirSenha(pagina, cpf, temporaria, senha) {
+  await pagina.context().clearCookies();
+  await entrar(pagina, cpf, temporaria);
+  await expect(pagina.getByRole('heading', { name: 'Trocar senha', level: 1 })).toBeVisible();
+  await pagina.getByLabel('Senha atual').fill(temporaria);
+  await pagina.getByLabel('Senha nova', { exact: true }).fill(senha);
+  await pagina.getByLabel('Repita a senha nova').fill(senha);
+  await pagina.getByRole('button', { name: 'Salvar senha' }).click();
+  await expect(pagina.getByText(/Senha alterada/)).toBeVisible();
+}
+
+async function criarEmpresaComAdministrador(pagina, { nomeEmpresa, nomeAdministrador, email, cpf, prefixoSenha }) {
+  await entrar(pagina, lerDados().plataforma.cpf);
+  await pagina.goto('/empresas/nova');
+  await pagina.getByLabel('Nome da empresa').fill(nomeEmpresa);
+  await pagina.getByLabel('Nome do primeiro Administrador').fill(nomeAdministrador);
+  await pagina.getByLabel('E-mail do Administrador').fill(email);
+  await pagina.getByLabel('CPF do Administrador').fill(cpf);
+  await pagina.getByRole('button', { name: 'Criar empresa' }).click();
+  const temporaria = (await pagina.locator('strong.ag-mono').textContent()).trim();
+  await pagina.getByRole('link', { name: 'Abrir a empresa' }).click();
+  const empresaId = pagina.url().match(/empresa\/(\d+)\//)[1];
+  const senha = `${prefixoSenha}-${crypto.randomBytes(12).toString('hex')}`;
+  await definirSenha(pagina, cpf, temporaria, senha);
+  return { empresaId, admin: { cpf, senha } };
+}
+
+// Acesso negado por URL direta: 404 e sem texto técnico no corpo de CADA resposta (PR #130, Sourcery, média: a espera
+// depois do laço só olhava a última URL e deixava passar vazamento nas anteriores).
+async function conferirRotaNegada(pagina, caminho) {
+  const resposta = await pagina.goto(caminho);
+  expect(resposta.status(), caminho).toBe(404);
+  expect(await resposta.text(), `texto técnico em ${caminho}`).not.toContain('object (');
+}
+
 module.exports = {
   LON0,
   LAT0,
@@ -145,4 +252,14 @@ module.exports = {
   TEXTO_LONGO,
   abrirMenu,
   cpfSintetico,
+  nomeUnico,
+  capturar,
+  conferirTela,
+  movimentoAcimaDoPiso,
+  criarTipo,
+  criarFazenda,
+  criarEstudo,
+  definirSenha,
+  criarEmpresaComAdministrador,
+  conferirRotaNegada,
 };

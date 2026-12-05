@@ -4,11 +4,10 @@
 // dois tamanhos. O acesso negado usa um Técnico de verdade (convidado para a fazenda), não o CPF sem acesso: ele tem
 // `ver` na fazenda e continua sem `ver_revisao_em_analise`, então a revisão em análise é 404 por URL direta.
 // Dado sintético; empresa própria do arquivo, como em `estudos.spec.js`.
-const fs = require('node:fs');
-const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const {
-  dados, entrar, semRolagemHorizontal, acessivel, cpfSintetico,
+  dados, entrar, cpfSintetico, nomeUnico, capturar, conferirTela, movimentoAcimaDoPiso, criarTipo,
+  criarFazenda, criarEstudo, definirSenha, criarEmpresaComAdministrador, conferirRotaNegada,
 } = require('./apoio.js');
 
 let EMPRESA;
@@ -18,16 +17,10 @@ let FAZENDA;
 let CURADOR;
 let TECNICO;
 
-const PISO_DE_MOVIMENTO_MS = 0.01;
-
 const urlEmpresa = () => `/empresa/${EMPRESA}/`;
 const urlFazenda = (fazendaId, aba = 'estudos') => `${urlEmpresa()}fazenda/${fazendaId}/?aba=${aba}`;
 const urlEstudo = (fazendaId, estudoId) => `${urlEmpresa()}fazenda/${fazendaId}/estudo/${estudoId}`;
 const urlRevisao = (fazendaId, estudoId, numero) => `${urlEstudo(fazendaId, estudoId)}/revisoes/${numero}`;
-
-function nomeUnico(prefixo, informacoes) {
-  return `${prefixo} ${informacoes.project.name} ${Date.now()}`;
-}
 
 function geojsonComMarcas() {
   return Buffer.from(JSON.stringify({
@@ -38,43 +31,6 @@ function geojsonComMarcas() {
       geometry: { type: 'Polygon', coordinates: [dados.camadas.fora] },
     }],
   }));
-}
-
-async function capturar(pagina, nome) {
-  const diretorio = process.env.PHATI_CAPTURAS_DIR || test.info().outputPath('capturas');
-  fs.mkdirSync(diretorio, { recursive: true });
-  await pagina.screenshot({ path: path.join(diretorio, `${nome}-${test.info().project.name}.png`), fullPage: true });
-}
-
-async function conferirTela(pagina) {
-  await semRolagemHorizontal(pagina);
-  await acessivel(pagina);
-}
-
-async function movimentoAcimaDoPiso(pagina) {
-  return pagina.evaluate((piso) => {
-    const emMilissegundos = (duracao) => {
-      const numero = Number.parseFloat(duracao);
-      return Number.isFinite(numero) ? numero * (duracao.trim().endsWith('ms') ? 1 : 1000) : 0;
-    };
-    const achados = [];
-    for (const elemento of document.querySelectorAll('*')) {
-      const estilo = getComputedStyle(elemento);
-      const duracoes = [...estilo.transitionDuration.split(','), ...estilo.animationDuration.split(',')].map(emMilissegundos);
-      if (duracoes.some((duracao) => duracao > piso)) achados.push(elemento.tagName.toLowerCase());
-    }
-    return achados;
-  }, PISO_DE_MOVIMENTO_MS);
-}
-
-async function criarTipo(pagina, nome) {
-  await pagina.goto(`${urlEmpresa()}tipos-de-estudo/`);
-  await pagina.getByRole('link', { name: 'Criar tipo de estudo' }).click();
-  await expect(pagina.getByRole('heading', { name: 'Novo tipo de estudo', level: 1 })).toBeVisible();
-  await pagina.getByLabel('Nome do tipo').fill(nome);
-  await pagina.getByLabel('Descrição').fill('Tipo sintético da revisão');
-  await pagina.getByRole('button', { name: 'Criar tipo' }).click();
-  await expect(pagina.getByRole('heading', { name: nome, level: 1, exact: true })).toBeVisible();
 }
 
 async function criarCamada(pagina, { sigla, nome }) {
@@ -90,33 +46,12 @@ async function criarCamada(pagina, { sigla, nome }) {
   await expect(pagina.getByRole('row', { name: new RegExp(sigla) })).toBeVisible();
 }
 
-async function criarFazenda(pagina, nome) {
-  await pagina.goto(urlEmpresa());
-  await pagina.locator('summary[aria-label="Mais ações"]').click();
-  await pagina.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Cadastrar fazenda' }).click();
-  await pagina.getByLabel('Nome da fazenda').fill(nome);
-  await pagina.getByRole('button', { name: 'Cadastrar fazenda' }).click();
-  await expect(pagina.getByRole('heading', { name: nome, level: 1, exact: true })).toBeVisible();
-  return pagina.url().match(/fazenda\/(\d+)\//)[1];
-}
-
 async function criarSubArea(pagina, fazendaId, nome) {
   await pagina.goto(urlFazenda(fazendaId, 'divisao'));
   await pagina.locator('summary[aria-label="Mais ações"]').click();
   await pagina.getByRole('link', { name: 'Cadastrar sub-área' }).first().click();
   await pagina.getByLabel('Nome de gleba').fill(nome);
   await pagina.getByRole('button', { name: 'Cadastrar gleba' }).click();
-}
-
-async function criarEstudo(pagina, fazendaId, nome) {
-  await pagina.goto(urlFazenda(fazendaId));
-  await pagina.getByRole('link', { name: 'Novo estudo' }).click();
-  await expect(pagina.getByRole('heading', { name: 'Novo estudo', level: 1 })).toBeVisible();
-  await pagina.getByLabel('Nome do estudo').fill(nome);
-  await pagina.getByLabel('Tipo de estudo').selectOption({ label: TIPO });
-  await pagina.getByRole('button', { name: 'Criar estudo' }).click();
-  await expect(pagina.getByRole('heading', { name: nome, level: 1, exact: true })).toBeVisible();
-  return pagina.url().match(/estudo\/(\d+)(?:\?|$)/)[1];
 }
 
 async function convidar(pagina, { nome, email, cpf, cargo }) {
@@ -134,17 +69,6 @@ async function convidar(pagina, { nome, email, cpf, cargo }) {
   return (await pagina.locator('strong.ag-mono').textContent()).trim();
 }
 
-async function definirSenha(pagina, cpf, temporaria, senha) {
-  await pagina.context().clearCookies();
-  await entrar(pagina, cpf, temporaria);
-  await expect(pagina.getByRole('heading', { name: 'Trocar senha', level: 1 })).toBeVisible();
-  await pagina.getByLabel('Senha atual').fill(temporaria);
-  await pagina.getByLabel('Senha nova', { exact: true }).fill(senha);
-  await pagina.getByLabel('Repita a senha nova').fill(senha);
-  await pagina.getByRole('button', { name: 'Salvar senha' }).click();
-  await expect(pagina.getByText(/Senha alterada/)).toBeVisible();
-}
-
 let FAZENDA_NOME;
 
 test.beforeAll(async ({ browser }, testInfo) => {
@@ -154,25 +78,21 @@ test.beforeAll(async ({ browser }, testInfo) => {
   const projeto = testInfo.project.name;
   // CPF aleatório de 9 dígitos, por projeto: o cadastro recusa CPF repetido entre as rodadas.
   const cpf = cpfSintetico(100000000 + Math.floor(Math.random() * 800000000));
-  const senha = `T61-${require('node:crypto').randomBytes(12).toString('hex')}`;
-  await entrar(pagina, dados.plataforma.cpf);
-  await pagina.goto('/empresas/nova');
-  await pagina.getByLabel('Nome da empresa').fill(`Empresa Revisao ${projeto} ${Date.now()}`);
-  await pagina.getByLabel('Nome do primeiro Administrador').fill('Administrador Revisao');
-  await pagina.getByLabel('E-mail do Administrador').fill(`revisao-${projeto}-${Date.now()}@exemplo.test`);
-  await pagina.getByLabel('CPF do Administrador').fill(cpf);
-  await pagina.getByRole('button', { name: 'Criar empresa' }).click();
-  const temporaria = (await pagina.locator('strong.ag-mono').textContent()).trim();
-  await pagina.getByRole('link', { name: 'Abrir a empresa' }).click();
-  EMPRESA = pagina.url().match(/empresa\/(\d+)\//)[1];
-  await definirSenha(pagina, cpf, temporaria, senha);
-  ADMIN = { cpf, senha };
+  const criada = await criarEmpresaComAdministrador(pagina, {
+    nomeEmpresa: `Empresa Revisao ${projeto} ${Date.now()}`,
+    nomeAdministrador: 'Administrador Revisao',
+    email: `revisao-${projeto}-${Date.now()}@exemplo.test`,
+    cpf,
+    prefixoSenha: 'T61',
+  });
+  EMPRESA = Number(criada.empresaId);
+  ADMIN = criada.admin;
   await entrar(pagina, ADMIN.cpf, ADMIN.senha);
   TIPO = `Tipo Revisao ${projeto} ${Date.now()}`;
-  await criarTipo(pagina, TIPO);
+  await criarTipo(pagina, `${urlEmpresa()}tipos-de-estudo/`, TIPO, 'Tipo sintético da revisão');
   await criarCamada(pagina, { sigla: 'REV', nome: 'Camada da revisão' });
   FAZENDA_NOME = `Fazenda Revisao ${projeto} ${Date.now()}`;
-  const fazendaId = await criarFazenda(pagina, FAZENDA_NOME);
+  const fazendaId = await criarFazenda(pagina, urlEmpresa(), FAZENDA_NOME);
   FAZENDA = Number(fazendaId);
   // Divisão por coluna liga cada feição ao nó com o mesmo nome do valor da coluna: o arquivo sintético usa `talhao = Norte`.
   await criarSubArea(pagina, fazendaId, 'Norte');
@@ -252,7 +172,7 @@ async function decidir(pagina, fazendaId, estudoId, numero, { recusar = false, t
 test('revisão: editar, conferir como Curador, tornar vigente, nova a partir da vigente, retirar, recusar e nova a partir da substituída', async ({ page }, informacoes) => {
   await entrar(page, ADMIN.cpf, ADMIN.senha);
   const estudo = nomeUnico('Estudo Revisao', informacoes);
-  const estudoId = await criarEstudo(page, FAZENDA, estudo);
+  const estudoId = await criarEstudo(page, urlFazenda(FAZENDA), estudo, TIPO);
   const camada = nomeUnico('Camada Revisao', informacoes);
   await publicarComMarcas(page, FAZENDA, estudoId, camada);
 
@@ -357,8 +277,15 @@ test('revisão: editar, conferir como Curador, tornar vigente, nova a partir da 
 test('acesso negado: Técnico com ver na fazenda recebe 404 na revisão em análise por URL direta', async ({ page }, informacoes) => {
   await entrar(page, ADMIN.cpf, ADMIN.senha);
   const estudo = nomeUnico('Estudo Negado', informacoes);
-  const estudoId = await criarEstudo(page, FAZENDA, estudo);
+  const estudoId = await criarEstudo(page, urlFazenda(FAZENDA), estudo, TIPO);
   await publicarComMarcas(page, FAZENDA, estudoId, nomeUnico('Camada Negada', informacoes));
+
+  // Captura os destinos reais do item enquanto o Administrador enxerga a revisão. Fixar `/itens/1/...` batia no 404 de
+  // `_item_da_revisao` (o item 1 é da carga sintética de `popular_sintetico`), não na autorização: o teste podia passar
+  // mesmo se a permissão do Técnico regredisse (PR #130, Codex P1 e Sourcery médio).
+  await page.goto(urlRevisao(FAZENDA, estudoId, 1));
+  const editarItem = await page.getByRole('link', { name: 'Editar item' }).first().getAttribute('href');
+  const retirarItem = await page.getByRole('link', { name: 'Retirar camada', exact: true }).first().getAttribute('href');
 
   await page.context().clearCookies();
   await entrar(page, TECNICO.cpf, TECNICO.senha);
@@ -369,22 +296,23 @@ test('acesso negado: Técnico com ver na fazenda recebe 404 na revisão em anál
   await expect(page.getByText('Sem revisão vigente').first()).toBeVisible();
   await expect(page.getByRole('link', { name: 'Ver revisão em análise' })).toHaveCount(0);
 
-  // A revisão em análise não existe para ele: 404 por URL direta, em todas as ações.
-  const caminhos = [
-    urlRevisao(FAZENDA, estudoId, 1),
-    `${urlRevisao(FAZENDA, estudoId, 1)}/tornar-vigente`,
-    `${urlRevisao(FAZENDA, estudoId, 1)}/recusar`,
-    `${urlRevisao(FAZENDA, estudoId, 1)}/conferir`,
-    `${urlRevisao(FAZENDA, estudoId, 1)}/editar`,
-    `${urlRevisao(FAZENDA, estudoId, 1)}/nova`,
-    `${urlRevisao(FAZENDA, estudoId, 1)}/itens/1/editar`,
-    `${urlRevisao(FAZENDA, estudoId, 1)}/itens/1/retirar`,
-  ];
-  for (const caminho of caminhos) {
-    const resposta = await page.goto(caminho);
-    expect(resposta.status(), caminho).toBe(404);
+  // A revisão em análise não existe para ele: 404 por URL direta, em todas as ações. `conferirRotaNegada` olha o corpo
+  // de cada resposta (PR #130, Sourcery médio): a espera depois do laço só via a última URL e deixava vazar texto técnico
+  // numa página anterior.
+  const revisao1 = urlRevisao(FAZENDA, estudoId, 1);
+  const acoes = ['/tornar-vigente', '/recusar', '/conferir', '/editar'];
+  for (const caminho of [revisao1, ...acoes.map((acao) => `${revisao1}${acao}`), `${revisao1}/nova`, editarItem, retirarItem]) {
+    await conferirRotaNegada(page, caminho);
   }
-  await expect(page.getByText('object (')).toHaveCount(0);
+
+  // As ações de escrita também negam por POST; o laço de GET não exercitava o método (PR #130, Sourcery médio).
+  const token = (await page.context().cookies()).find((cookie) => cookie.name === 'csrftoken')?.value;
+  expect(token, 'cookie csrftoken depois do login do Técnico').toBeTruthy();
+  for (const caminho of [...acoes.map((acao) => `${revisao1}${acao}`), editarItem, retirarItem]) {
+    const resposta = await page.request.post(caminho, { headers: { 'X-CSRFToken': token }, form: {} });
+    expect(resposta.status(), `POST ${caminho}`).toBe(404);
+    expect(await resposta.text(), `texto técnico no POST ${caminho}`).not.toContain('object (');
+  }
 
   // O histórico abre, mas sem a revisão em análise.
   const historico = await page.goto(`${urlEstudo(FAZENDA, estudoId)}/historico`);
@@ -395,7 +323,7 @@ test('acesso negado: Técnico com ver na fazenda recebe 404 na revisão em anál
 test('acessibilidade: axe com contraste, reduced motion, sem rolagem em 320 e capturas', async ({ page }, informacoes) => {
   await entrar(page, ADMIN.cpf, ADMIN.senha);
   const estudo = nomeUnico('Estudo Acessivel', informacoes);
-  const estudoId = await criarEstudo(page, FAZENDA, estudo);
+  const estudoId = await criarEstudo(page, urlFazenda(FAZENDA), estudo, TIPO);
   await publicarComMarcas(page, FAZENDA, estudoId, nomeUnico('Camada Acessivel', informacoes));
 
   await page.goto(urlEstudo(FAZENDA, estudoId));
@@ -420,7 +348,9 @@ test('acessibilidade: axe com contraste, reduced motion, sem rolagem em 320 e ca
   await decidir(page, FAZENDA, estudoId, 1, { recusar: true, texto: 'Recusa sintética acessível' });
   await expect(page.getByText('Motivo da recusa')).toBeVisible();
   await conferirTela(page);
-  await capturar(page, 'revisao-arquivada');
+  // Nome próprio: `historico.spec.js` também captura a revisão arquivada, e um `PHATI_CAPTURAS_DIR` compartilhado
+  // sobrescrevia a evidência da outra spec (PR #130, Sourcery baixo).
+  await capturar(page, 'revisao-recusada');
   await page.goto(historico);
   await expect(page.getByText('Arquivada', { exact: true })).toBeVisible();
   await conferirTela(page);

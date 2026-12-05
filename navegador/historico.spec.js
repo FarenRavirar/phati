@@ -2,27 +2,22 @@
 // Histórico do estudo (spec 015, R11, R23, A19, A38; T6.1): lista de revisões com situação, período, quem preparou,
 // quem decidiu e justificativa, nos dois tamanhos; o estado vazio; a revisão arquivada com o motivo da recusa; e o
 // estudo arquivado com o aviso de só leitura. Empresa própria do arquivo, como em `estudos.spec.js`; só dado sintético.
-const fs = require('node:fs');
-const path = require('node:path');
 const { test, expect } = require('@playwright/test');
-const { dados, entrar, semRolagemHorizontal, acessivel, cpfSintetico } = require('./apoio.js');
+const {
+  dados, entrar, cpfSintetico, nomeUnico, capturar, conferirTela, movimentoAcimaDoPiso, criarTipo,
+  criarFazenda, criarEstudo, criarEmpresaComAdministrador,
+} = require('./apoio.js');
 
 let EMPRESA;
 let ADMIN;
 let TIPO;
 let FAZENDA;
 
-const PISO_DE_MOVIMENTO_MS = 0.01;
-
 const urlEmpresa = () => `/empresa/${EMPRESA}/`;
 const urlFazenda = (fazendaId, aba = 'estudos') => `${urlEmpresa()}fazenda/${fazendaId}/?aba=${aba}`;
 const urlEstudo = (fazendaId, estudoId) => `${urlEmpresa()}fazenda/${fazendaId}/estudo/${estudoId}`;
 const urlHistorico = (fazendaId, estudoId) => `${urlEstudo(fazendaId, estudoId)}/historico`;
 const urlRevisao = (fazendaId, estudoId, numero) => `${urlEstudo(fazendaId, estudoId)}/revisoes/${numero}`;
-
-function nomeUnico(prefixo, informacoes) {
-  return `${prefixo} ${informacoes.project.name} ${Date.now()}`;
-}
 
 const POLIGONO = Buffer.from(JSON.stringify({
   type: 'FeatureCollection',
@@ -32,43 +27,6 @@ const POLIGONO = Buffer.from(JSON.stringify({
     geometry: { type: 'Polygon', coordinates: [dados.camadas.fora] },
   }],
 }));
-
-async function capturar(pagina, nome) {
-  const diretorio = process.env.PHATI_CAPTURAS_DIR || test.info().outputPath('capturas');
-  fs.mkdirSync(diretorio, { recursive: true });
-  await pagina.screenshot({ path: path.join(diretorio, `${nome}-${test.info().project.name}.png`), fullPage: true });
-}
-
-async function conferirTela(pagina) {
-  await semRolagemHorizontal(pagina);
-  await acessivel(pagina);
-}
-
-async function movimentoAcimaDoPiso(pagina) {
-  return pagina.evaluate((piso) => {
-    const emMilissegundos = (duracao) => {
-      const numero = Number.parseFloat(duracao);
-      return Number.isFinite(numero) ? numero * (duracao.trim().endsWith('ms') ? 1 : 1000) : 0;
-    };
-    const achados = [];
-    for (const elemento of document.querySelectorAll('*')) {
-      const estilo = getComputedStyle(elemento);
-      const duracoes = [...estilo.transitionDuration.split(','), ...estilo.animationDuration.split(',')].map(emMilissegundos);
-      if (duracoes.some((duracao) => duracao > piso)) achados.push(elemento.tagName.toLowerCase());
-    }
-    return achados;
-  }, PISO_DE_MOVIMENTO_MS);
-}
-
-async function criarTipo(pagina, nome) {
-  await pagina.goto(`${urlEmpresa()}tipos-de-estudo/`);
-  await pagina.getByRole('link', { name: 'Criar tipo de estudo' }).click();
-  await expect(pagina.getByRole('heading', { name: 'Novo tipo de estudo', level: 1 })).toBeVisible();
-  await pagina.getByLabel('Nome do tipo').fill(nome);
-  await pagina.getByLabel('Descrição').fill('Tipo sintético do histórico');
-  await pagina.getByRole('button', { name: 'Criar tipo' }).click();
-  await expect(pagina.getByRole('heading', { name: nome, level: 1, exact: true })).toBeVisible();
-}
 
 async function criarCamada(pagina) {
   await pagina.getByRole('link', { name: 'Nova camada esperada' }).click();
@@ -83,58 +41,26 @@ async function criarCamada(pagina) {
   await expect(pagina.getByRole('row', { name: /HIS/ })).toBeVisible();
 }
 
-async function criarFazenda(pagina, nome) {
-  await pagina.goto(urlEmpresa());
-  await pagina.locator('summary[aria-label="Mais ações"]').click();
-  await pagina.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Cadastrar fazenda' }).click();
-  await pagina.getByLabel('Nome da fazenda').fill(nome);
-  await pagina.getByRole('button', { name: 'Cadastrar fazenda' }).click();
-  await expect(pagina.getByRole('heading', { name: nome, level: 1, exact: true })).toBeVisible();
-  return pagina.url().match(/fazenda\/(\d+)\//)[1];
-}
-
-async function criarEstudo(pagina, fazendaId, nome) {
-  await pagina.goto(urlFazenda(fazendaId));
-  await pagina.getByRole('link', { name: 'Novo estudo' }).click();
-  await expect(pagina.getByRole('heading', { name: 'Novo estudo', level: 1 })).toBeVisible();
-  await pagina.getByLabel('Nome do estudo').fill(nome);
-  await pagina.getByLabel('Tipo de estudo').selectOption({ label: TIPO });
-  await pagina.getByRole('button', { name: 'Criar estudo' }).click();
-  await expect(pagina.getByRole('heading', { name: nome, level: 1, exact: true })).toBeVisible();
-  return pagina.url().match(/estudo\/(\d+)(?:\?|$)/)[1];
-}
-
 test.beforeAll(async ({ browser }, testInfo) => {
   const baseURL = process.env.PHATI_URL_NAVEGADOR || 'http://127.0.0.1:8080';
   const contexto = await browser.newContext({ baseURL });
   const pagina = await contexto.newPage();
   const projeto = testInfo.project.name;
   const cpf = cpfSintetico(100000000 + Math.floor(Math.random() * 800000000));
-  const senha = `T62-${require('node:crypto').randomBytes(12).toString('hex')}`;
-  await entrar(pagina, dados.plataforma.cpf);
-  await pagina.goto('/empresas/nova');
-  await pagina.getByLabel('Nome da empresa').fill(`Empresa Historico ${projeto} ${Date.now()}`);
-  await pagina.getByLabel('Nome do primeiro Administrador').fill('Administrador Historico');
-  await pagina.getByLabel('E-mail do Administrador').fill(`historico-${projeto}-${Date.now()}@exemplo.test`);
-  await pagina.getByLabel('CPF do Administrador').fill(cpf);
-  await pagina.getByRole('button', { name: 'Criar empresa' }).click();
-  const temporaria = (await pagina.locator('strong.ag-mono').textContent()).trim();
-  await pagina.getByRole('link', { name: 'Abrir a empresa' }).click();
-  EMPRESA = pagina.url().match(/empresa\/(\d+)\//)[1];
-  await pagina.context().clearCookies();
-  await entrar(pagina, cpf, temporaria);
-  await expect(pagina.getByRole('heading', { name: 'Trocar senha', level: 1 })).toBeVisible();
-  await pagina.getByLabel('Senha atual').fill(temporaria);
-  await pagina.getByLabel('Senha nova', { exact: true }).fill(senha);
-  await pagina.getByLabel('Repita a senha nova').fill(senha);
-  await pagina.getByRole('button', { name: 'Salvar senha' }).click();
-  await expect(pagina.getByText(/Senha alterada/)).toBeVisible();
-  ADMIN = { cpf, senha };
+  const criada = await criarEmpresaComAdministrador(pagina, {
+    nomeEmpresa: `Empresa Historico ${projeto} ${Date.now()}`,
+    nomeAdministrador: 'Administrador Historico',
+    email: `historico-${projeto}-${Date.now()}@exemplo.test`,
+    cpf,
+    prefixoSenha: 'T62',
+  });
+  EMPRESA = Number(criada.empresaId);
+  ADMIN = criada.admin;
   await entrar(pagina, ADMIN.cpf, ADMIN.senha);
   TIPO = `Tipo Historico ${projeto} ${Date.now()}`;
-  await criarTipo(pagina, TIPO);
+  await criarTipo(pagina, `${urlEmpresa()}tipos-de-estudo/`, TIPO, 'Tipo sintético do histórico');
   await criarCamada(pagina);
-  FAZENDA = Number(await criarFazenda(pagina, `Fazenda Historico ${projeto} ${Date.now()}`));
+  FAZENDA = Number(await criarFazenda(pagina, urlEmpresa(), `Fazenda Historico ${projeto} ${Date.now()}`));
   await contexto.close();
 });
 
@@ -181,7 +107,7 @@ async function decidir(pagina, fazendaId, estudoId, numero, { recusar = false, t
 test('histórico: vazio, em análise, vigente e substituída, com período, quem preparou e quem decidiu', async ({ page }, informacoes) => {
   await entrar(page, ADMIN.cpf, ADMIN.senha);
   const estudo = nomeUnico('Estudo Historico', informacoes);
-  const estudoId = await criarEstudo(page, FAZENDA, estudo);
+  const estudoId = await criarEstudo(page, urlFazenda(FAZENDA), estudo, TIPO);
 
   // Vazio: estudo sem revisão.
   await page.goto(urlHistorico(FAZENDA, estudoId));
@@ -195,19 +121,31 @@ test('histórico: vazio, em análise, vigente e substituída, com período, quem
   await page.goto(urlHistorico(FAZENDA, estudoId));
   const tabela = page.getByRole('table', { name: 'Revisões do estudo' });
   const linha1 = tabela.getByRole('row', { name: /Revisão 1/ });
+  // Colunas: 0 Número, 1 Situação, 2 Período, 3 Preparada por, 4 Decidida por. Separar as duas células é o que faz a
+  // ausência de qualquer responsável falhar: `linha1` inteira passava só com o nome de quem preparou (PR #130,
+  // CodeRabbit menor e Sourcery médio).
+  const preparada = linha1.getByRole('cell').nth(3);
+  const decidida = linha1.getByRole('cell').nth(4);
   await expect(linha1).toContainText('Em análise');
   await expect(linha1).toContainText('em aberto');
-  await expect(linha1).toContainText('Administrador Historico');
-  await expect(linha1).toContainText('Sem decisão');
+  await expect(preparada).toContainText('Administrador Historico');
+  await expect(decidida).toHaveText('Sem decisão');
   await conferirTela(page);
 
-  // Aprovar a revisão 1 (com resumo): o histórico passa a mostrar decisão e a situação vigente.
+  // Aprovar a revisão 1 (com resumo) com OUTRA pessoa, a plataforma: só assim o histórico prova a atribuição. Com o
+  // mesmo Administrador preparando e decidindo, o nome correto na coluna errada passaria (PR #130, Sourcery médio).
   await editarRevisao(page, FAZENDA, estudoId, 1, 'Resumo da revisão 1');
+  await page.context().clearCookies();
+  await entrar(page, dados.plataforma.cpf);
   await decidir(page, FAZENDA, estudoId, 1, { texto: 'Aprovação da revisão 1' });
   await page.goto(urlHistorico(FAZENDA, estudoId));
   await expect(linha1).toContainText('Vigente');
   await expect(linha1).toContainText('Aprovação da revisão 1');
-  await expect(linha1).toContainText('Administrador Historico');
+  await expect(preparada).toContainText('Administrador Historico');
+  await expect(decidida).toContainText('Plataforma Inventada');
+  // A data da decisão fica na sub-célula da coluna "Decidida por": confirma que a decisão é lida dali, não da coluna
+  // de quem preparou.
+  await expect(decidida.locator('.ag-celula-sub')).toHaveText(/\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/);
 
   // Nova a partir da vigente e aprovação: a 1 fica substituída, com o período até a substituição.
   await page.goto(urlRevisao(FAZENDA, estudoId, 1));
@@ -232,7 +170,7 @@ test('histórico: vazio, em análise, vigente e substituída, com período, quem
 test('histórico: revisão arquivada mostra o motivo; estudo arquivado mostra o aviso de só leitura', async ({ page }, informacoes) => {
   await entrar(page, ADMIN.cpf, ADMIN.senha);
   const estudo = nomeUnico('Estudo Arquivado', informacoes);
-  const estudoId = await criarEstudo(page, FAZENDA, estudo);
+  const estudoId = await criarEstudo(page, urlFazenda(FAZENDA), estudo, TIPO);
   await publicar(page, FAZENDA, estudoId, nomeUnico('Camada Arquivada', informacoes));
 
   // Recusar a revisão 1: arquivada, com o motivo visível no histórico e na página da revisão.
@@ -245,7 +183,9 @@ test('histórico: revisão arquivada mostra o motivo; estudo arquivado mostra o 
   await expect(page.getByText('Motivo da recusa')).toBeVisible();
   await expect(page.getByText('Motivo sintético da recusa')).toBeVisible();
   await conferirTela(page);
-  await capturar(page, 'revisao-arquivada');
+  // Nome próprio: `revisao.spec.js` também captura a revisão recusada, e um `PHATI_CAPTURAS_DIR` compartilhado
+  // sobrescrevia a evidência da outra spec (PR #130, Sourcery baixo).
+  await capturar(page, 'historico-revisao-arquivada');
 
   // Arquivar o estudo: histórico e revisão mostram o aviso de só leitura, sem confundir com a revisão arquivada.
   await page.goto(urlEstudo(FAZENDA, estudoId));

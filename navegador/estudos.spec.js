@@ -7,7 +7,7 @@
 // fazenda A1 nunca recebe estudo: `camadas.spec.js` depende dela vazia.
 const { test, expect } = require('@playwright/test');
 const {
-  dados, turmaDe, entrar, semRolagemHorizontal, acessivel, abrirMenu, cpfSintetico,
+  dados, turmaDe, entrar, abrirMenu, cpfSintetico, conferirTela, criarFazenda, criarEstudo, movimentoAcimaDoPiso,
 } = require('./apoio.js');
 
 // A empresa é escolhida no começo de cada teste: os de tipo/fazenda/estudo usam uma empresa criada pela plataforma para
@@ -44,17 +44,8 @@ const PONTO = Buffer.from(JSON.stringify({
   features: [{ type: 'Feature', properties: { valor: 1 }, geometry: { type: 'Point', coordinates: dados.camadas.ponto } }],
 }));
 
-// Duração que o pacote AgriOn usa como zero em `prefers-reduced-motion: reduce` (`agrion/styles/base.css`: 0.01ms).
-// Só movimento acima desse piso conta como movimento para a pessoa que pediu menos animação.
-const PISO_DE_MOVIMENTO_MS = 0.01;
-
 function nomeUnico(prefixo, informacoes) {
   return `${prefixo} ${informacoes.project.name} ${Date.now()}`;
-}
-
-async function conferirTela(pagina) {
-  await semRolagemHorizontal(pagina);
-  await acessivel(pagina);
 }
 
 async function irParaTipos(pagina) {
@@ -99,27 +90,6 @@ async function criarTipoComCamadas(pagina, nome, camadas) {
   return tipoId;
 }
 
-async function criarFazenda(pagina, nome) {
-  await pagina.goto(urlEmpresa());
-  await pagina.locator('summary[aria-label="Mais ações"]').click();
-  await pagina.locator('.ag-mais-acoes-lista').getByRole('link', { name: 'Cadastrar fazenda' }).click();
-  await pagina.getByLabel('Nome da fazenda').fill(nome);
-  await pagina.getByRole('button', { name: 'Cadastrar fazenda' }).click();
-  await expect(pagina.getByRole('heading', { name: nome, level: 1, exact: true })).toBeVisible();
-  return pagina.url().match(/fazenda\/(\d+)\//)[1];
-}
-
-async function criarEstudo(pagina, fazendaId, nome, tipoNome) {
-  await pagina.goto(urlFazenda(fazendaId));
-  await pagina.getByRole('link', { name: 'Novo estudo' }).click();
-  await expect(pagina.getByRole('heading', { name: 'Novo estudo', level: 1 })).toBeVisible();
-  await pagina.getByLabel('Nome do estudo').fill(nome);
-  await pagina.getByLabel('Tipo de estudo').selectOption({ label: tipoNome });
-  await pagina.getByRole('button', { name: 'Criar estudo' }).click();
-  await expect(pagina.getByRole('heading', { name: nome, level: 1, exact: true })).toBeVisible();
-  return pagina.url().match(/estudo\/(\d+)(?:\?|$)/)[1];
-}
-
 // Login do Administrador sintético e cenário básico do teste: tipo com camadas, fazenda e estudo. O prefixo entra nos
 // nomes únicos; o nome do projeto e a hora já separam as rodadas e os dois tamanhos.
 async function prepararEstudo(pagina, informacoes, prefixo, camadas) {
@@ -127,9 +97,9 @@ async function prepararEstudo(pagina, informacoes, prefixo, camadas) {
   await entrar(pagina, ADMIN_TESTE.cpf, ADMIN_TESTE.senha);
   const tipo = nomeUnico(`Tipo ${prefixo}`, informacoes);
   const tipoId = await criarTipoComCamadas(pagina, tipo, camadas);
-  const fazendaId = await criarFazenda(pagina, nomeUnico(`Fazenda ${prefixo}`, informacoes));
+  const fazendaId = await criarFazenda(pagina, urlEmpresa(), nomeUnico(`Fazenda ${prefixo}`, informacoes));
   const estudo = nomeUnico(`Estudo ${prefixo}`, informacoes);
-  const estudoId = await criarEstudo(pagina, fazendaId, estudo, tipo);
+  const estudoId = await criarEstudo(pagina, urlFazenda(fazendaId), estudo, tipo);
   return { tipo, tipoId, fazendaId, estudo, estudoId };
 }
 
@@ -175,26 +145,6 @@ async function conferirTabelaSemRolagem(pagina, nomeDaTabela, acao) {
   expect(caixa, `sem caixa para a ação de ${nomeDaTabela}`).not.toBeNull();
   expect(caixa.x, `ação de ${nomeDaTabela} fora à esquerda`).toBeGreaterThanOrEqual(0);
   expect(caixa.x + caixa.width, `ação de ${nomeDaTabela} fora à direita`).toBeLessThanOrEqual(pagina.viewportSize().width);
-}
-
-// Elementos cuja transição ou animação passa do piso de movimento (ms). Sem `reduce`, há pelo menos um botão com
-// transição; com `reduce`, nenhum elemento pode passar do piso.
-async function movimentoAcimaDoPiso(pagina) {
-  return pagina.evaluate((piso) => {
-    const emMilissegundos = (duracao) => {
-      const numero = Number.parseFloat(duracao);
-      return Number.isFinite(numero) ? numero * (duracao.trim().endsWith('ms') ? 1 : 1000) : 0;
-    };
-    const achados = [];
-    for (const elemento of document.querySelectorAll('*')) {
-      const estilo = getComputedStyle(elemento);
-      const duracoes = [...estilo.transitionDuration.split(','), ...estilo.animationDuration.split(',')].map(emMilissegundos);
-      if (duracoes.some((duracao) => duracao > piso)) {
-        achados.push(`${elemento.tagName.toLowerCase()}.${String(elemento.className).split(' ')[0] || ''}: ${duracoes.join('ms,')}ms`);
-      }
-    }
-    return achados;
-  }, PISO_DE_MOVIMENTO_MS);
 }
 
 async function conferirMovimentoReduzido(pagina) {
@@ -319,7 +269,7 @@ test('b. Fazenda sem estudo não publica; dois estudos de Uso e Ocupação do So
   EMPRESA = EMPRESA_TESTE;
   await entrar(page, ADMIN_TESTE.cpf, ADMIN_TESTE.senha);
   const fazenda = nomeUnico('Fazenda B', informacoes);
-  const fazendaId = await criarFazenda(page, fazenda);
+  const fazendaId = await criarFazenda(page, urlEmpresa(), fazenda);
 
   // Envio solto numa fazenda sem estudo: a confirmação mostra o vazio, sem formulário.
   const envioId = await enviarArquivo(page, fazendaId, POLIGONO);
@@ -333,7 +283,7 @@ test('b. Fazenda sem estudo não publica; dois estudos de Uso e Ocupação do So
   await expect(page.getByText('Sem estudos ainda')).toBeVisible();
   await conferirTela(page);
   const primeiro = nomeUnico('Estudo B um', informacoes);
-  await criarEstudo(page, fazendaId, primeiro, 'Uso e Ocupação do Solo');
+  await criarEstudo(page, urlFazenda(fazendaId), primeiro, 'Uso e Ocupação do Solo');
   await expect(page.getByRole('heading', { name: primeiro, level: 1, exact: true })).toBeVisible();
 
   // Nome repetido no segundo estudo: erro no campo, sem sair do formulário.
@@ -379,11 +329,11 @@ test('c. Janela do estudo mostra Faltando e raster sem envio, envia pela linha e
     { sigla: 'QUA', nome: 'Polígono quando aplicável', geometrias: ['Polígono'], obrigatoriedade: 'Quando aplicável', cadastro: 3, desenho: 3 },
     { sigla: 'RAS', nome: 'Raster opcional', geometrias: ['Raster'], obrigatoriedade: 'Opcional', cadastro: 4, desenho: 4 },
   ]);
-  const fazendaId = await criarFazenda(page, nomeUnico('Fazenda C', informacoes));
+  const fazendaId = await criarFazenda(page, urlEmpresa(), nomeUnico('Fazenda C', informacoes));
   const primeiro = nomeUnico('Estudo C um', informacoes);
   const segundo = nomeUnico('Estudo C dois', informacoes);
-  const estudoId = await criarEstudo(page, fazendaId, primeiro, tipo);
-  await criarEstudo(page, fazendaId, segundo, tipo);
+  const estudoId = await criarEstudo(page, urlFazenda(fazendaId), primeiro, tipo);
+  await criarEstudo(page, urlFazenda(fazendaId), segundo, tipo);
 
   // Checklist inicial: obrigatória faltando, raster sem link de envio e com o aviso.
   await page.goto(urlEstudo(fazendaId, estudoId));
@@ -545,7 +495,7 @@ test('h. Técnico recebe 404 por URL direta e não vê o menu nem Novo estudo', 
   await expect(page.getByRole('heading', { name: 'Uso e Ocupação do Solo', level: 1 })).toBeVisible();
   const tipoId = page.url().match(/tipos-de-estudo\/(\d+)\//)[1];
   // Estudo real na A2 (fazenda do Técnico): a Administradora também o vê, então o 404 do Técnico é da ação, não do alvo.
-  const estudoId = await criarEstudo(page, FAZENDA_A2, nomeUnico('Estudo H', informacoes), 'Uso e Ocupação do Solo');
+  const estudoId = await criarEstudo(page, urlFazenda(FAZENDA_A2), nomeUnico('Estudo H', informacoes), 'Uso e Ocupação do Solo');
   for (const url of [urlTipos(), urlTipo(tipoId), urlTipoNovo(), urlTipoEditar(tipoId), urlTipoArquivar(tipoId), urlCamadaNova(tipoId), urlEstudoNovo(FAZENDA_A2), urlEstudoArquivar(FAZENDA_A2, estudoId)]) {
     expect((await page.goto(url)).status(), url).toBe(200);
   }
@@ -704,7 +654,7 @@ test('l. Sem estudo, a confirmação oferece Novo estudo e o envio continua reto
   await criarTipoComCamadas(page, tipo, [
     { sigla: 'POL', nome: 'Polígono obrigatório', geometrias: ['Polígono'], obrigatoriedade: 'Obrigatória', cadastro: 1, desenho: 1 },
   ]);
-  const fazendaId = await criarFazenda(page, nomeUnico('Fazenda L', informacoes));
+  const fazendaId = await criarFazenda(page, urlEmpresa(), nomeUnico('Fazenda L', informacoes));
   const nomeCamada = nomeUnico('Camada L pendente', informacoes);
   await page.goto(urlEnvioNovo(fazendaId));
   await page.locator('#campo_nome_camada').fill(nomeCamada);
@@ -837,7 +787,7 @@ test('q. V4: o nome da pessoa volta ao escolher Nova camada, Não prevista, outr
     { sigla: 'OUT', nome: 'Outra camada', geometrias: ['Polígono'], obrigatoriedade: 'Opcional', cadastro: 2, desenho: 2 },
   ]);
   const estudo2 = nomeUnico('Estudo Q dois', informacoes);
-  await criarEstudo(page, fazendaId, estudo2, tipo);
+  await criarEstudo(page, urlFazenda(fazendaId), estudo2, tipo);
   const camadaExistente = nomeUnico('Camada Q publicada', informacoes);
   const nomeDoEnvio = nomeUnico('Nome do envio Q', informacoes);
   const nomeManual = nomeUnico('Nome manual Q', informacoes);
