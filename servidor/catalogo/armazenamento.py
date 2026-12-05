@@ -210,7 +210,9 @@ class CloudinaryArmazenamento(ArmazenamentoDeAnexos):
         if isinstance(tamanho, bool) or not isinstance(tamanho, int) or tamanho <= 0:
             raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
         formato = resposta.get('format')
-        if not isinstance(formato, str) or not formato:
+        if resource_type == 'raw':
+            formato = extensao  # a resposta de upload raw não traz `format`; a extensão já exigida no public_id (R5) é o formato
+        elif not isinstance(formato, str) or not formato:
             raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
         return Resultado(public_id, resource_type, formato, tamanho)
 

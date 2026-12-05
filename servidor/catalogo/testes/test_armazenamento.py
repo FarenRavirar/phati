@@ -229,7 +229,7 @@ def test_enviar_manda_multipart_autenticado_com_basic_escrita_unica_e_tag():
 
 
 def test_enviar_raw_usa_a_extensao_do_public_id_no_nome_do_arquivo():
-    resposta = _json({'public_id': PUBLIC_ID_RAW, 'resource_type': 'raw', 'format': 'xlsx', 'bytes': 12,
+    resposta = _json({'public_id': PUBLIC_ID_RAW, 'resource_type': 'raw', 'bytes': 12,
                       'type': TIPO_AUTENTICADO})
     adaptador, transporte = _adaptador(resposta)
     resultado = adaptador.enviar(b'PK', public_id=PUBLIC_ID_RAW, resource_type='raw', tags=(TAG_ANEXO,))
