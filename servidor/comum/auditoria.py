@@ -19,6 +19,10 @@ ACOES = frozenset({
     # Revisão de estudo (015 R17): detalhe só com ids, número, nome e edição; nunca justificativa nem valor de atributo.
     'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado', 'revisao_tornada_vigente', 'revisao_recusada',
     'revisao_conferida',
+    # Anexos de fazenda (016 R3, R7, R9, R16, R24): nunca nome original, URL, hash, conteúdo nem segredo no detalhe.
+    'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_validade_alterada',
+    'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada', 'documento_eliminado',
+    'cota_armazenamento_alterada',
 })
 
 # Chaves que cada ação do catálogo pode gravar no detalhe (008 R14). Chave fora da lista é descartada antes de gravar,
@@ -48,6 +52,18 @@ CAMPOS_PERMITIDOS = {
     'revisao_tornada_vigente': frozenset({'estudo_id', 'numero', 'numero_substituida'}),
     'revisao_recusada': frozenset({'estudo_id', 'numero'}),
     'revisao_conferida': frozenset({'estudo_id', 'numero', 'edicao_conferida'}),
+    # 016 R16: `tamanho_bytes` mede a demanda real; o detalhe nunca leva nome original, URL, hash ou conteúdo.
+    'documento_enviado': frozenset({'documento_id', 'fazenda_id', 'estudo_id', 'revisao_id', 'categoria_documento_id',
+                                    'categoria_dado_id', 'tamanho_bytes', 'formato'}),
+    'documento_baixado': frozenset({'documento_id', 'tamanho_bytes'}),
+    'documento_arquivado': frozenset({'documento_id', 'categoria_documento_id'}),
+    'documento_validade_alterada': frozenset({'documento_id'}),
+    'documento_categoria_criada': frozenset({'categoria_documento_id'}),
+    'documento_categoria_alterada': frozenset({'categoria_documento_id'}),
+    'documento_categoria_arquivada': frozenset({'categoria_documento_id'}),
+    'documento_eliminado': frozenset({'documento_id', 'justificativa'}),
+    # 016 R24: valores em bytes; nulo = sem limite (nunca zero).
+    'cota_armazenamento_alterada': frozenset({'fazenda_id', 'cota_anterior_bytes', 'cota_nova_bytes'}),
 }
 
 
@@ -61,6 +77,8 @@ def _lugar_do_alvo(alvo):
         return alvo.fazenda_id, alvo.pk
     if tipo in ('Concessao', 'Convite', 'VersaoCamada', 'Estudo', 'RevisaoEstudo'):
         return alvo.fazenda_id, getattr(alvo, 'sub_area_id', None)
+    if tipo in ('Documento', 'CotaArmazenamento'):  # 016: lugar da fazenda, sem sub-área
+        return alvo.fazenda_id, None
     return None, None
 
 

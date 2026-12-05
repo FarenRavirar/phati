@@ -1,6 +1,7 @@
 """Armazenamentos falsos para os testes de anexo (016 R18): sem rede e com o mesmo contrato do adaptador real."""
 
 from collections.abc import Iterator
+from datetime import datetime, timezone
 
 from catalogo.armazenamento import (
     ArmazenamentoDeAnexos,
@@ -10,6 +11,19 @@ from catalogo.armazenamento import (
     TAG_ANEXO,
     TIPO_AUTENTICADO,
 )
+
+
+def _formato_real(dados, public_id, resource_type):
+    """Formato como o provedor o devolveria: pela assinatura em `image`, pela extensão do public_id em `raw` (adaptador)."""
+    if resource_type == 'raw':
+        return public_id.rsplit('.', 1)[-1]
+    if bytes(dados).startswith(b'%PDF-'):
+        return 'pdf'
+    if bytes(dados).startswith(b'\xff\xd8\xff'):
+        return 'jpg'
+    if bytes(dados).startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'png'
+    return ''
 
 
 class ArmazenamentoEmMemoria(ArmazenamentoDeAnexos):
@@ -30,8 +44,8 @@ class ArmazenamentoEmMemoria(ArmazenamentoDeAnexos):
 
     def enviar(self, dados: bytes, *, public_id: str, resource_type: str, tags: tuple[str, ...]) -> Resultado:
         self._checar('enviar')
-        self.objetos[(public_id, resource_type)] = {'dados': bytes(dados), 'tags': tuple(tags)}
-        return Resultado(public_id, resource_type, '', len(dados))
+        self.objetos[(public_id, resource_type)] = {'dados': bytes(dados), 'tags': tuple(tags), 'criado_em': datetime.now(timezone.utc)}
+        return Resultado(public_id, resource_type, _formato_real(dados, public_id, resource_type), len(dados))
 
     def url_de_download(self, public_id: str, resource_type: str, formato: str, expires_em: int) -> str:
         self._checar('url_de_download')
@@ -45,7 +59,7 @@ class ArmazenamentoEmMemoria(ArmazenamentoDeAnexos):
         self._checar('listar')
         for (public_id, resource_type), objeto in sorted(self.objetos.items()):
             if public_id.startswith(prefixo):
-                yield Item(public_id, resource_type, TIPO_AUTENTICADO, objeto['tags'])
+                yield Item(public_id, resource_type, TIPO_AUTENTICADO, objeto['tags'], objeto['criado_em'])
 
 
 class ArmazenamentoFalsoS3(ArmazenamentoDeAnexos):

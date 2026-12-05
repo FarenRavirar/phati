@@ -136,3 +136,25 @@ def test_edicao_com_nome_e_municipio_mostra_os_dois_e_sem_municipio_no_detalhe_n
 def test_texto_exato_das_acoes_da_revisao_de_estudo(acao, detalhes, esperado):
     assert rotulo_e_resumo(acao, detalhes) == esperado
 
+
+
+def test_cota_sem_limite_aparece_como_sem_limite_e_nunca_como_zero():
+    """016 R24: nulo é 'sem limite'; zero não é valor válido de cota e não pode aparecer no resumo."""
+    _, resumo = rotulo_e_resumo('cota_armazenamento_alterada', {'cota_anterior_bytes': None, 'cota_nova_bytes': 500})
+    assert resumo == 'Cota de armazenamento de sem limite para 500 bytes.'
+    _, resumo = rotulo_e_resumo('cota_armazenamento_alterada', {'cota_anterior_bytes': 500, 'cota_nova_bytes': None})
+    assert resumo == 'Cota de armazenamento de 500 bytes para sem limite.'
+
+
+def test_resumo_de_envio_mostra_o_tamanho_sem_nome_do_arquivo():
+    rotulo, resumo = rotulo_e_resumo('documento_enviado', {'tamanho_bytes': 60, 'nome_exibicao': 'laudo.pdf'})
+    assert rotulo == 'Documento enviado'
+    assert resumo == 'Documento de 60 bytes enviado.'
+    assert 'laudo.pdf' not in resumo
+
+
+def test_acoes_de_documento_sem_resumo_mostram_o_rotulo_sem_detalhe():
+    for acao in ('documento_arquivado', 'documento_categoria_criada', 'documento_validade_alterada'):
+        rotulo, resumo = rotulo_e_resumo(acao, {})
+        assert rotulo
+        assert resumo == ''

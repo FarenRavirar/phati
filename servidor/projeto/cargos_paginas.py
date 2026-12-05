@@ -33,7 +33,8 @@ SEM_ALCANCE = 'Você não pode criar nem alterar este cargo: ele tem nível ou p
 GRUPOS_DE_PERMISSOES = (
     ('Consulta', ('ver', 'baixar_pacote_offline', 'exportar_dados', 'ver_atividade'), None),
     ('Trabalho de campo', ('criar_registro_campo', 'propor_alteracao_atributo', 'revisar_trabalho_de_outro'), None),
-    ('Documentos', ('baixar_documento', 'subir_documento', 'definir_validade_documento'), None),
+    ('Documentos', ('baixar_documento', 'subir_documento', 'definir_validade_documento', 'gerenciar_categoria_documento',
+                    'eliminar_documento', 'ajustar_cota_armazenamento'), None),
     ('Validação e aprovação', ('validar_registro', 'validar_atributo', 'conferir_revisao_enviada', 'enviar_revisao_camada',
                                'aprovar_atributo', 'aprovar_geometria', 'tornar_revisao_vigente', 'publicar_camada'), None),
     ('Território', ('criar_fazenda', 'criar_sub_area', 'renomear', 'arquivar', 'desarquivar', 'configurar_niveis_divisao'), None),

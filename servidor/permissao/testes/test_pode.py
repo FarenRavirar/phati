@@ -12,11 +12,11 @@ from django.utils import timezone
 from permissao import pode as modulo_pode
 from permissao.models import Cargo, CargoPermissao, CategoriaDado, Permissao
 from permissao.pode import (
-    ACOES_DE_LEITURA, ACOES_VALIDAS_ARQUIVADO, administrador_da_empresa, age_na_plataforma_ou_em_empresa, com_permissao, esquecer,
-    exige_permissao, permissoes_efetivas, pode,
+    ACOES_DA_PLATAFORMA, ACOES_DE_LEITURA, ACOES_VALIDAS_ARQUIVADO, administrador_da_empresa, age_na_plataforma_ou_em_empresa,
+    com_permissao, com_permissao_categoria, esquecer, exige_permissao, permissoes_efetivas, pode, pode_gerenciar_categoria,
 )
 from territorio.cadastro import arquivar
-from territorio.models import Fazenda, SubArea
+from territorio.models import Empresa, Fazenda, SubArea
 
 pytestmark = pytest.mark.django_db
 
@@ -346,6 +346,7 @@ ACOES_DE_ESCRITA = frozenset({
     'configurar_prazos_escalada', 'configurar_categorias_campos', 'configurar_niveis_divisao',
     'ajustar_expiracao_pacote', 'criar_empresa', 'criar_fazenda', 'criar_sub_area', 'gerenciar_cargo', 'renomear',
     'arquivar', 'ver_monitor_google', 'criar_estudo', 'gerenciar_tipo_estudo',
+    'gerenciar_categoria_documento', 'eliminar_documento', 'ajustar_cota_armazenamento', 'ver_armazenamento_plataforma',
 })
 
 
@@ -459,3 +460,147 @@ def test_helper_de_empresa_nega_quem_nao_tem_a_acao_ou_nenhuma_concessao(fabrica
 
 def test_helper_sem_acao_nao_concede_nem_a_plataforma(plataforma):
     assert age_na_plataforma_ou_em_empresa(plataforma) is False
+
+
+# --- 016 T2.4: categoria de documento, eliminação, cota e armazenamento da plataforma (R7, R21, R23, R24, R26) ----------
+
+
+def test_curador_de_uma_fazenda_gerencia_a_categoria_da_empresa(pessoa, cenario, conceder_direto):
+    conceder_direto(pessoa, cenario.cargos_x['curador'], cenario.f1)
+    assert pode_gerenciar_categoria(pessoa, cenario.x.pk) is True
+
+
+@pytest.mark.parametrize('escopo', ['empresa', 'sub_area'])
+def test_curador_de_uma_empresa_ou_sub_area_gerencia_a_categoria(pessoa, cenario, conceder_direto, escopo):
+    """Uma concessão por execução: empresa inteira e sub-área, cada uma sozinha, gerenciam a categoria da empresa."""
+    alvo = cenario.x if escopo == 'empresa' else cenario.g1
+    assert conceder_direto(pessoa, cenario.cargos_x['curador'], alvo).pk is not None
+    assert pode_gerenciar_categoria(_recarregar(pessoa), cenario.x.pk) is True
+
+
+def test_tecnico_e_usuario_sem_a_acao_nao_gerenciam_a_categoria(pessoa, cenario, conceder_direto, fabrica_pessoa):
+    conceder_direto(pessoa, cenario.cargos_x['tecnico'], cenario.x)
+    assert pode_gerenciar_categoria(pessoa, cenario.x.pk) is False
+    usuario = fabrica_pessoa('Usuária sem acesso de escrita')
+    conceder_direto(usuario, cenario.cargos_x['usuario'], cenario.x)
+    assert pode_gerenciar_categoria(usuario, cenario.x.pk) is False
+
+
+def test_curador_de_outra_empresa_nao_gerencia_a_categoria_desta(pessoa, cenario, conceder_direto):
+    conceder_direto(pessoa, cenario.cargos_y['curador'], cenario.y)
+    assert pode_gerenciar_categoria(pessoa, cenario.x.pk) is False
+    assert pode_gerenciar_categoria(pessoa, cenario.y.pk) is True
+
+
+def test_concessao_vencida_ou_revogada_nao_gerencia_a_categoria(pessoa, cenario, conceder_direto, fabrica_pessoa):
+    agora = timezone.now()
+    conceder_direto(pessoa, cenario.cargos_x['curador'], cenario.f1, inicio=agora - timedelta(days=2),
+                    fim=agora - timedelta(days=1))
+    assert pode_gerenciar_categoria(_recarregar(pessoa), cenario.x.pk) is False
+    outro = fabrica_pessoa('Curador revogado')
+    concessao = conceder_direto(outro, cenario.cargos_x['curador'], cenario.f1)
+    concessao.revogada_em = timezone.now()
+    concessao.revogada_por = fabrica_pessoa('Quem revoga categoria')
+    concessao.save()
+    assert pode_gerenciar_categoria(_recarregar(outro), cenario.x.pk) is False
+
+
+def test_concessao_em_escopo_arquivado_nao_gerencia_a_categoria(pessoa, cenario, conceder_direto, plataforma):
+    conceder_direto(pessoa, cenario.cargos_x['curador'], cenario.f1)
+    arquivar(plataforma, cenario.f1)
+    assert pode_gerenciar_categoria(_recarregar(pessoa), cenario.x.pk) is False
+
+
+def test_sem_concessao_ou_anonimo_nao_gerenciam_a_categoria(pessoa, cenario):
+    assert pode_gerenciar_categoria(pessoa, cenario.x.pk) is False
+    assert pode_gerenciar_categoria(AnonymousUser(), cenario.x.pk) is False
+
+
+def test_plataforma_gerencia_a_categoria_de_qualquer_empresa(plataforma, cenario):
+    assert pode_gerenciar_categoria(plataforma, cenario.x.pk) is True
+    assert pode_gerenciar_categoria(plataforma, cenario.y.pk) is True
+
+
+def test_plataforma_nao_gerencia_categoria_de_empresa_arquivada(plataforma, cenario):
+    arquivar(plataforma, cenario.x)
+    assert pode_gerenciar_categoria(plataforma, cenario.x.pk) is False
+    with pytest.raises(PermissionDenied):
+        with com_permissao_categoria(plataforma, cenario.x.pk):
+            pass
+    assert pode_gerenciar_categoria(plataforma, cenario.y.pk) is True
+
+
+def test_empresa_inexistente_nao_gerencia_categoria_nem_a_plataforma(plataforma, cenario):
+    assert pode_gerenciar_categoria(plataforma, 999999999) is False
+    assert pode_gerenciar_categoria(_recarregar(plataforma), cenario.x.pk) is True
+
+
+def test_com_permissao_categoria_recusa_sem_a_acao_e_abre_o_contexto_com_ela(pessoa, cenario, conceder_direto):
+    conceder_direto(pessoa, cenario.cargos_x['tecnico'], cenario.x)
+    with pytest.raises(PermissionDenied):
+        with com_permissao_categoria(pessoa, cenario.x.pk):
+            pass
+    conceder_direto(pessoa, cenario.cargos_x['curador'], cenario.f1)
+    with com_permissao_categoria(_recarregar(pessoa), cenario.x.pk):
+        with connection.cursor() as consulta:
+            consulta.execute("SELECT current_setting('app.empresas_categoria', true)")
+            assert consulta.fetchone()[0] == str(cenario.x.pk)
+    with connection.cursor() as consulta:  # ao sair, a variável volta ao que era (vazia)
+        consulta.execute("SELECT coalesce(current_setting('app.empresas_categoria', true), '')")
+        assert consulta.fetchone()[0] == ''
+
+
+def test_eliminar_documento_so_o_administrador(pessoa, cenario, conceder_direto, fabrica_pessoa):
+    conceder_direto(pessoa, cenario.cargos_x['administrador'], cenario.x)
+    assert pode(pessoa, 'eliminar_documento', cenario.f1) is True
+    for cargo in ('curador', 'tecnico', 'usuario'):
+        outra = fabrica_pessoa(f'Sem eliminar {cargo}')
+        conceder_direto(outra, cenario.cargos_x[cargo], cenario.x)
+        assert pode(outra, 'eliminar_documento', cenario.f1) is False, cargo
+    assert Permissao.objects.get(codigo='eliminar_documento').delegavel is False
+
+
+def test_ajustar_cota_so_o_administrador_da_empresa_inteira_e_a_plataforma(pessoa, cenario, conceder_direto, plataforma,
+                                                                           fabrica_pessoa):
+    conceder_direto(pessoa, cenario.cargos_x['administrador'], cenario.x)
+    assert pode(pessoa, 'ajustar_cota_armazenamento', Empresa(pk=cenario.x.pk)) is True
+    assert pode(plataforma, 'ajustar_cota_armazenamento', Empresa(pk=cenario.x.pk)) is True
+
+
+def test_ajustar_cota_negado_a_admin_so_de_fazenda_ou_sub_area_e_a_outros_perfis(
+        pessoa, cenario, conceder_direto, fabrica_pessoa):
+    so_fazenda = fabrica_pessoa('Admin só de fazenda')
+    conceder_direto(so_fazenda, cenario.cargos_x['administrador'], cenario.f1)
+    assert pode(so_fazenda, 'ajustar_cota_armazenamento', Empresa(pk=cenario.x.pk)) is False
+    so_sub_area = fabrica_pessoa('Admin só de sub-área')
+    conceder_direto(so_sub_area, cenario.cargos_x['administrador'], cenario.g1)
+    assert pode(so_sub_area, 'ajustar_cota_armazenamento', Empresa(pk=cenario.x.pk)) is False
+    for cargo in ('curador', 'tecnico', 'usuario'):
+        outra = fabrica_pessoa(f'Sem cota {cargo}')
+        conceder_direto(outra, cenario.cargos_x[cargo], cenario.x)
+        assert pode(outra, 'ajustar_cota_armazenamento', Empresa(pk=cenario.x.pk)) is False, cargo
+    conceder_direto(pessoa, cenario.cargos_y['administrador'], cenario.y)
+    assert pode(pessoa, 'ajustar_cota_armazenamento', Empresa(pk=cenario.x.pk)) is False  # de outra empresa
+    assert Permissao.objects.get(codigo='ajustar_cota_armazenamento').delegavel is False
+
+
+def test_ajustar_cota_negado_em_empresa_arquivada(pessoa, cenario, conceder_direto, plataforma):
+    conceder_direto(pessoa, cenario.cargos_x['administrador'], cenario.x)
+    arquivar(plataforma, cenario.x)
+    assert pode(_recarregar(pessoa), 'ajustar_cota_armazenamento', Empresa(pk=cenario.x.pk)) is False
+
+
+def test_ver_armazenamento_plataforma_so_a_plataforma_e_sem_cargo(plataforma, pessoa, cenario, conceder_direto):
+    assert 'ver_armazenamento_plataforma' in ACOES_DA_PLATAFORMA
+    assert pode(plataforma, 'ver_armazenamento_plataforma') is True
+    conceder_direto(pessoa, cenario.cargos_x['administrador'], cenario.x)
+    assert pode(pessoa, 'ver_armazenamento_plataforma') is False  # sem alvo: nem o Administrador de empresa
+    assert pode(pessoa, 'ver_armazenamento_plataforma', cenario.x) is False
+    assert not CargoPermissao.objects.filter(permissao_id='ver_armazenamento_plataforma').exists()
+
+
+def test_gerenciar_categoria_entra_so_no_curador_de_base_e_no_administrador(cenario):
+    de_curador = set(CargoPermissao.objects.filter(cargo=cenario.cargos_x['curador'], permissao_id='gerenciar_categoria_documento'))
+    assert de_curador
+    assert not CargoPermissao.objects.filter(cargo=cenario.cargos_x['tecnico'], permissao_id='gerenciar_categoria_documento').exists()
+    assert not CargoPermissao.objects.filter(cargo=cenario.cargos_x['usuario'], permissao_id='gerenciar_categoria_documento').exists()

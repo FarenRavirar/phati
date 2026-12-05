@@ -8,11 +8,13 @@ import pytest
 from django.db import DatabaseError, IntegrityError, connections, transaction
 
 from catalogo.models import (
-    AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada,
+    AtributoVersao, Camada, CamadaEsperada, CategoriaDocumento, CotaArmazenamento, Documento, EnvioCamada, Estudo, Feicao,
+    ItemRevisao, RevisaoEstudo, Tema, VersaoCamada,
 )
 from django.contrib.gis.geos import GEOSGeometry
 from identidade.models import Pessoa
 from permissao.contexto import fixar_contexto
+from permissao.models import CategoriaDado
 from territorio.models import Empresa, Fazenda
 
 pytestmark = pytest.mark.django_db(transaction=True, databases=['default', 'app'])
@@ -254,3 +256,34 @@ def test_escopo_de_empresa_le_a_revisao_e_o_item_dela(mundo):
     assert _ids_visiveis('catalogo_revisao_estudo', empresas=str(mundo.x.pk)) == _ids_do_dono('catalogo_revisao_estudo', empresa_id=mundo.x.pk)
     assert _ids_visiveis('catalogo_item_revisao', empresas=str(mundo.x.pk)) == _ids_do_dono('catalogo_item_revisao', empresa_id=mundo.x.pk)
     assert revisao.pk in _ids_do_dono('catalogo_revisao_estudo', empresa_id=mundo.x.pk)
+
+
+# Anexos (016 T2.5, R6, R22, R24): documento e cota da empresa A não são lidos pela empresa B, nem sem assinatura.
+
+
+def _documento_e_cota_de_x(mundo):
+    dado = CategoriaDado.objects.create(empresa=mundo.x, nome='Dado RLS')
+    categoria = CategoriaDocumento.objects.create(empresa=mundo.x, nome='Categoria RLS')
+    documento = Documento.objects.create(
+        empresa=mundo.x, fazenda=mundo.f1, categoria_documento=categoria, categoria_dado=dado, estado='ativo',
+        tamanho_bytes=10, nome_exibicao='Documento sintético', extensao='pdf', mime='application/pdf', sha256='c' * 64,
+        cloud_public_id='anexos/rls-sintetico', cloud_resource_type='image', cloud_type='authenticated',
+        cloud_format='pdf', criado_por=mundo.pessoa,
+    )
+    cota = CotaArmazenamento.objects.create(fazenda=mundo.f1, empresa=mundo.x, cota_bytes=100, ajustado_por=mundo.pessoa)
+    return SimpleNamespace(documento=documento, cota=cota, categoria=categoria)
+
+
+def test_empresa_b_nao_le_documento_nem_cota_da_a(mundo):
+    anexos = _documento_e_cota_de_x(mundo)
+    assert anexos.documento.pk in _ids_visiveis('catalogo_documento', empresas=str(mundo.x.pk))  # o caso positivo existe
+    assert anexos.documento.pk not in _ids_visiveis('catalogo_documento', empresas=str(mundo.y.pk))
+    assert anexos.cota.pk not in _ids_visiveis('catalogo_cota_armazenamento', empresas=str(mundo.y.pk))
+    assert anexos.categoria.pk not in _ids_visiveis('catalogo_categoria_documento', empresas=str(mundo.y.pk))
+
+
+def test_documento_e_cota_sem_assinatura_nao_sao_lidos(mundo):
+    anexos = _documento_e_cota_de_x(mundo)
+    assert _ids_visiveis('catalogo_documento', empresas=str(mundo.x.pk), assinado=False) == set()
+    assert _ids_visiveis('catalogo_cota_armazenamento', empresas=str(mundo.x.pk), assinado=False) == set()
+    assert anexos.documento.pk in _ids_do_dono('catalogo_documento', empresa_id=mundo.x.pk)  # a linha existe

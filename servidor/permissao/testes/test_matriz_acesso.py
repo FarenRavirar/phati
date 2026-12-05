@@ -20,16 +20,17 @@ ACOES = [
     'ajustar_expiracao_pacote', 'criar_empresa', 'criar_fazenda', 'criar_sub_area', 'gerenciar_cargo',
     'renomear', 'arquivar', 'desarquivar', 'ver_monitor_google', 'ver_auditoria', 'exportar_dados', 'ver_atividade',
     'criar_estudo', 'gerenciar_tipo_estudo', 'ver_revisao_em_analise',
+    'gerenciar_categoria_documento', 'eliminar_documento', 'ajustar_cota_armazenamento', 'ver_armazenamento_plataforma',
 ]  # fmt: skip
 BASES = ['administrador', 'curador', 'tecnico', 'usuario']
 _LEITURA = {'ver', 'baixar_pacote_offline'}
 _TECNICO = _LEITURA | {'baixar_documento', 'criar_registro_campo', 'propor_alteracao_atributo', 'revisar_trabalho_de_outro'}
 PERMITIDAS = {
-    'administrador': set(ACOES) - {'criar_empresa', 'ver_monitor_google'},
+    'administrador': set(ACOES) - {'criar_empresa', 'ver_monitor_google', 'ver_armazenamento_plataforma'},
     'curador': _TECNICO | {
         'validar_registro', 'validar_atributo', 'conferir_revisao_enviada', 'aprovar_atributo', 'subir_documento',
         'definir_validade_documento', 'convidar_pessoa', 'revogar_acesso', 'exportar_dados', 'ver_atividade',
-        'ver_revisao_em_analise',
+        'ver_revisao_em_analise', 'gerenciar_categoria_documento',
     },
     'tecnico': _TECNICO,
     'usuario': _LEITURA,
@@ -38,7 +39,7 @@ PERMITIDAS = {
 
 def test_a_lista_da_matriz_e_o_catalogo():
     assert set(Permissao.objects.values_list('codigo', flat=True)) == set(ACOES)
-    assert len(ACOES) == 37
+    assert len(ACOES) == 41  # 37 antes + gerenciar_categoria_documento, eliminar_documento, ajustar_cota_armazenamento, ver_armazenamento_plataforma (016 T2.4)
 
 
 @pytest.mark.parametrize('acao', ACOES)

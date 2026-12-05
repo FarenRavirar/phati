@@ -2742,12 +2742,51 @@ test('smoke espera /saude ficar pronto: servidor que falha as primeiras consulta
   assert.equal(saudes, 3, 'duas falhas e um ok: três consultas a /saude');
 });
 
-test('smoke nunca fica pronto: reprova dentro do prazo total, sem passar dele', async () => {
+// Relógio e `sleep` controlados: um arquivo guarda o instante (ms) e um `sleep` falso no PATH avança esse arquivo.
+// A agenda da espera é provada sem depender de tempo real, sem margem de ~1 s.
+function comRelogioControlado(pasta) {
+  const relogio = path.join(pasta, 'relogio');
+  fs.writeFileSync(relogio, '1000000');
+  fs.writeFileSync(
+    path.join(pasta, 'sleep'),
+    [
+      '#!/usr/bin/env bash',
+      'ms=$(awk -v s="$1" \'BEGIN { printf "%d", s * 1000 + 0.5 }\')',
+      'atual=$(cat "$SMOKE_RELOGIO_MS")',
+      'printf "%d\\n" "$((atual + ms))" > "$SMOKE_RELOGIO_MS"',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  return { SMOKE_RELOGIO_MS: relogio, PATH: `${pasta}${path.delimiter}${process.env.PATH}` };
+}
+
+test('smoke agenda as consultas no prazo com relógio controlado', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-relogio-'));
+  try {
+    const ambiente = comRelogioControlado(pasta);
+    const { r, saudes } = await comSaude(
+      { falhas: Infinity },
+      (url) => smoke(url, { SMOKE_PRAZO: '3', SMOKE_INTERVALO: '1', ...ambiente }),
+    );
+    assert.equal(r.status, 1, r.stderr);
+    // Prazo de 3 s e intervalo de 1 s: consultas em 0 s, 1 s e 2 s; a de 3 s já está fora do prazo.
+    assert.equal(saudes, 3, `a agenda do prazo de 3 s com intervalo de 1 s: ${saudes}`);
+    assert.match(r.stderr, /FALHA \/saude devolve estado ok/);
+    assert.match(r.stderr, /não ficou pronto em 3 s/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('smoke respeita o prazo real e reprova dentro dele', async () => {
   const inicio = Date.now();
-  const { r, saudes } = await comSaude({ falhas: Infinity }, (url) => smoke(url, { SMOKE_PRAZO: '3', SMOKE_INTERVALO: '1' }));
+  const { r } = await comSaude({ falhas: Infinity }, (url) => smoke(url, { SMOKE_PRAZO: '3', SMOKE_INTERVALO: '1' }));
   const decorrido = Date.now() - inicio;
   assert.equal(r.status, 1, r.stderr);
-  assert.ok(saudes >= 2, `mais de uma consulta dentro do prazo: ${saudes}`);
+  // `decorrido` tem piso e teto: o piso pega o prazo encurtado (3 s que dura ~2 s) e o teto, o laço travado; o spawn do
+  // bash e a carga do runner só aumentam `decorrido`, nunca o encurtam abaixo do prazo. A agenda em si é provada no
+  // teste de relógio controlado, sem margem real.
   assert.match(r.stderr, /FALHA \/saude devolve estado ok/);
   assert.match(r.stderr, /não ficou pronto em 3 s/);
   assert.ok(decorrido >= 2500, `o prazo de 3 s foi usado: ${decorrido} ms`);

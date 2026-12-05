@@ -109,6 +109,25 @@ def _revisao_conferida(detalhes):
     return f'Revisão {_valor(detalhes, "numero")} conferida.'
 
 
+def _documento_enviado(detalhes):
+    return f'Documento de {_valor(detalhes, "tamanho_bytes")} bytes enviado.'
+
+
+def _documento_baixado(detalhes):
+    return f'Documento de {_valor(detalhes, "tamanho_bytes")} bytes baixado.'
+
+
+def _documento_eliminado(detalhes):
+    return f'Documento eliminado. Justificativa: {_valor(detalhes, "justificativa")}.'
+
+
+def _cota_armazenamento_alterada(detalhes):
+    anterior, nova = detalhes.get('cota_anterior_bytes'), detalhes.get('cota_nova_bytes')
+    de = 'sem limite' if anterior is None else f'{anterior} bytes'
+    para = 'sem limite' if nova is None else f'{nova} bytes'
+    return f'Cota de armazenamento de {de} para {para}.'
+
+
 def _bloqueio(detalhes):
     return f'Bloqueada por {_valor(detalhes, "segundos")} segundos.' if 'segundos' in detalhes else _SEM_RESUMO
 
@@ -234,6 +253,15 @@ ROTULOS = {
     'revisao_tornada_vigente': ('Revisão tornada vigente', _revisao_tornada_vigente),
     'revisao_recusada': ('Revisão recusada', _revisao_recusada),
     'revisao_conferida': ('Revisão conferida', _revisao_conferida),
+    'documento_enviado': ('Documento enviado', _documento_enviado),
+    'documento_baixado': ('Documento baixado', _documento_baixado),
+    'documento_arquivado': ('Documento arquivado', _vazio),
+    'documento_validade_alterada': ('Validade de documento alterada', _vazio),
+    'documento_categoria_criada': ('Categoria de documento criada', _vazio),
+    'documento_categoria_alterada': ('Categoria de documento alterada', _vazio),
+    'documento_categoria_arquivada': ('Categoria de documento arquivada', _vazio),
+    'documento_eliminado': ('Documento eliminado', _documento_eliminado),
+    'cota_armazenamento_alterada': ('Cota de armazenamento alterada', _cota_armazenamento_alterada),
 }
 
 

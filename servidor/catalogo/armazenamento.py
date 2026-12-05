@@ -18,6 +18,7 @@ import urllib.request
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 from django.conf import settings
@@ -27,6 +28,7 @@ log = logging.getLogger(__name__)
 PREFIXO_ANEXOS = 'anexos/'  # constante de código, não configuração (R5): o delete e a limpeza dependem dele
 TAG_ANEXO = 'phati-anexo'  # marca de todo upload; a limpeza só apaga asset com esta tag
 TIPO_AUTENTICADO = 'authenticated'  # protege o original e os derivados (Cloudinary, "Authenticated media assets")
+MENSAGEM_ANEXOS_DESLIGADOS = 'Anexos desligados: configure CLOUDINARY_URL no servidor'  # uma só mensagem (R2)
 TIPOS_DE_RECURSO_LISTADOS = ('image', 'raw')  # PDF/JPG/PNG são `image`; DOCX/XLSX são `raw` (R5)
 TAMANHO_DE_PAGINA = 100
 API_CLOUDINARY = 'https://api.cloudinary.com/v1_1'
@@ -64,6 +66,8 @@ class Item:
     resource_type: str
     type: str
     tags: tuple[str, ...]
+    # Data de criação do asset (`created_at`, UTC). Nulo quando a resposta não a traz: a limpeza não apaga sem idade (016 T3.3).
+    criado_em: datetime | None = None
 
 
 class ArmazenamentoDeAnexos(abc.ABC):
@@ -92,10 +96,10 @@ class ArmazenamentoDesligado(ArmazenamentoDeAnexos):
         return False
 
     def enviar(self, dados: bytes, *, public_id: str, resource_type: str, tags: tuple[str, ...]) -> Resultado:
-        raise AnexosDesligados('Anexos desligados: configure CLOUDINARY_URL no servidor')
+        raise AnexosDesligados(MENSAGEM_ANEXOS_DESLIGADOS)
 
     def url_de_download(self, public_id: str, resource_type: str, formato: str, expires_em: int) -> str:
-        raise AnexosDesligados('Anexos desligados: configure CLOUDINARY_URL no servidor')
+        raise AnexosDesligados(MENSAGEM_ANEXOS_DESLIGADOS)
 
     def apagar(self, public_id: str, resource_type: str) -> None:
         return None
@@ -322,7 +326,19 @@ def _item_de(recurso: Any, tipo: str) -> Item:
         tags = []
     if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
         raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
-    return Item(public_id, resource_type, tipo_entrega, tuple(tags))
+    return Item(public_id, resource_type, tipo_entrega, tuple(tags), _criado_em_de(recurso.get('created_at')))
+
+
+def _criado_em_de(bruto: Any) -> datetime | None:
+    """`created_at` em ISO UTC (`AAAA-MM-DDTHH:MM:SSZ`, doc da Admin API). Ausente vira None; mal formado é recusado."""
+    if bruto is None:
+        return None
+    if not isinstance(bruto, str):
+        raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
+    try:
+        return datetime.strptime(bruto, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA) from None
 
 
 def armazenamento_atual() -> ArmazenamentoDeAnexos:
