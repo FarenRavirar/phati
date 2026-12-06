@@ -19,7 +19,47 @@ function liberar(botao) {
   if (botao.dataset.textoOriginal !== undefined) botao.textContent = botao.dataset.textoOriginal;
 }
 
+// Validade do envio (016 R10, R15). A validade usual vem do servidor em `data-validade-sugerida` da categoria de documento,
+// e quem pode definir vem de `data-pode-definir-validade` da categoria de dado. O JS só reflete o que o servidor calculou:
+// quem não define fica com o campo travado no valor imposto; quem define tem o valor trocado ao mudar o select, exceto
+// quando a própria pessoa digitou outra data (`editadaPelaPessoa`).
+const SELETOR_CATEGORIA_DOCUMENTO = '#categoria_documento_id';
+const SELETOR_CATEGORIA_DADO = '#categoria_dado_id';
+const SELETOR_VALIDADE = '#validade_em';
+
+function sugeridaDaOpcao(select) {
+  const opcao = select && select.options ? select.options[select.selectedIndex] : undefined;
+  return opcao ? opcao.dataset.validadeSugerida || '' : '';
+}
+
+function sincronizarValidade(formulario) {
+  const categoriaDocumento = formulario.querySelector(SELETOR_CATEGORIA_DOCUMENTO);
+  const categoriaDado = formulario.querySelector(SELETOR_CATEGORIA_DADO);
+  const validade = formulario.querySelector(SELETOR_VALIDADE);
+  if (!categoriaDocumento || !categoriaDado || !validade) return;
+  const opcaoDado = categoriaDado.options[categoriaDado.selectedIndex];
+  const podeDefinir = !!opcaoDado && opcaoDado.dataset.podeDefinirValidade === '1';
+  validade.readOnly = !podeDefinir;
+  if (!podeDefinir || validade.dataset.editadaPelaPessoa !== '1') {
+    validade.value = sugeridaDaOpcao(categoriaDocumento);
+  }
+}
+
+function iniciarValidade(formulario) {
+  const categoriaDocumento = formulario.querySelector(SELETOR_CATEGORIA_DOCUMENTO);
+  const categoriaDado = formulario.querySelector(SELETOR_CATEGORIA_DADO);
+  const validade = formulario.querySelector(SELETOR_VALIDADE);
+  if (!categoriaDocumento || !categoriaDado || !validade) return;
+  // Valor que veio do servidor e não é a sugestão da categoria: reapresentação de erro, então a pessoa já o digitou.
+  validade.dataset.editadaPelaPessoa = validade.value !== sugeridaDaOpcao(categoriaDocumento) ? '1' : '';
+  validade.addEventListener('input', () => { validade.dataset.editadaPelaPessoa = '1'; });
+  categoriaDocumento.addEventListener('change', () => sincronizarValidade(formulario));
+  categoriaDado.addEventListener('change', () => sincronizarValidade(formulario));
+  sincronizarValidade(formulario);
+}
+
 function iniciar(documento) {
+  for (const formulario of documento.querySelectorAll('form[data-validade-envio]')) iniciarValidade(formulario);
   for (const formulario of documento.querySelectorAll('form[data-ocupar-botao]')) {
     const botao = formulario.querySelector('[type="submit"]');
     if (!botao) continue;
@@ -35,7 +75,7 @@ function iniciar(documento) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { marcarEnviando, liberar, iniciar, MENSAGEM_ENVIANDO };
+  module.exports = { marcarEnviando, liberar, iniciar, sincronizarValidade, iniciarValidade, MENSAGEM_ENVIANDO };
 } else {
   iniciar(document);
 }

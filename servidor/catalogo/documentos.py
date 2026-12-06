@@ -220,7 +220,8 @@ def _reservar_documento(pessoa, fazenda, conteudo, categoria, categoria_dado, es
     # shortcut: há janela entre esta leitura e o commit da reserva; trava compartilhada com `arquivar_categoria` se exigida.
     if not CategoriaDocumento.objects.filter(pk=categoria.pk, empresa_id=fazenda.empresa_id, arquivada_em__isnull=True).exists():
         raise DocumentoRecusado(MENSAGEM_CATEGORIA_INVALIDA)
-    validade = _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em, agora.date())
+    # Data-base local (America/Sao_Paulo), a mesma de `validade_sugerida`: envio às 22h locais não vira o dia seguinte.
+    validade = _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em, timezone.localtime(agora).date())
     _travar_cota(fazenda.pk)
     cota = _cota_da_fazenda(fazenda)
     if cota is not None and uso_bytes(fazenda) + conteudo.tamanho_bytes > cota:
@@ -338,8 +339,9 @@ def listar_documentos(pessoa, fazenda):
     Sem `baixar_documento` a lista sai vazia."""
     with com_permissao(pessoa, 'baixar_documento'):
         # Eliminado entra como linha de registro-sombra (telas §6, decisão 3); sem download, o `baixar` recusa.
+        # `fazenda` entra no select: a linha lê `fazenda` em `_acoes_da_linha`, e fora da RLS a relação some (500).
         candidatos = Documento.objects.filter(fazenda=fazenda, estado__in=('ativo', 'arquivado', 'eliminado')).select_related(
-            'categoria_dado', 'categoria_documento', 'revisao')
+            'fazenda', 'categoria_dado', 'categoria_documento', 'revisao')
         revisoes_visiveis = set(revisoes_consultaveis(pessoa, fazenda).values_list('pk', flat=True))
         return [documento for documento in candidatos if _listavel(pessoa, fazenda, documento, revisoes_visiveis)]
 
@@ -358,7 +360,8 @@ def _documento_de_leitura(pessoa, publico_id, *, incluir_eliminado=False):
     """Documento pelo `publico_id` dentro do escopo de leitura. Eliminado some (404) do download; a ficha (`incluir_eliminado`)
     o lê só para o histórico. Fora do escopo, sempre 404."""
     with com_permissao(pessoa, 'baixar_documento'):
-        consulta = Documento.objects.select_related('fazenda', 'categoria_dado', 'categoria_documento')
+        # `empresa` e `revisao` vêm no select: a ficha e o erro de download leem as duas fora deste bloco (sob a RLS somem).
+        consulta = Documento.objects.select_related('empresa', 'fazenda', 'categoria_dado', 'categoria_documento', 'revisao')
         if not incluir_eliminado:
             consulta = consulta.exclude(estado='eliminado')
         documento = consulta.filter(publico_id=publico_id).first()
@@ -433,6 +436,22 @@ def pode_subir(pessoa, fazenda, categoria=None):
     return pode(pessoa, 'subir_documento', fazenda, categoria=categoria)
 
 
+def revisao_aceita_escrita(pessoa, documento):
+    """Ações de escrita da linha (editar validade, arquivar, desarquivar) só com a revisão gravável (R7, R8): a mesma
+    `_revisao_visivel(para_escrita=True)` de `documento_para_acao`. Só a UI: cada rota decide de novo."""
+    with com_permissao(pessoa, 'baixar_documento'):
+        return _revisao_visivel(pessoa, documento.fazenda, documento.revisao_id, para_escrita=True)
+
+
+def empresa_com_ajuste_de_cota(pessoa, empresa_id):
+    """Link "Ver armazenamento da empresa" da tela global (R26): o mesmo `empresa_para_cota` que a rota usa. Sem ele, False."""
+    try:
+        empresa_para_cota(pessoa, empresa_id)
+    except PermissionDenied:
+        return False
+    return True
+
+
 # Eventos do histórico da ficha (R28, decisão 23): `documento_baixado` fica de fora de propósito (download é leitura).
 HISTORICO_ACOES = ('documento_enviado', 'documento_arquivado', 'documento_desarquivado', 'documento_validade_alterada',
                    'documento_eliminado')
@@ -503,6 +522,10 @@ def desarquivar_documento(pessoa, documento):
             raise PermissionDenied
         if not pode(pessoa, 'subir_documento', atual.fazenda, categoria=atual.categoria_dado):
             raise PermissionDenied
+        if atual.revisao_id is not None:
+            # Trava da revisão antes de checar a visibilidade, como em `_ativar_documento`: a revisão não muda sob a checagem.
+            if RevisaoEstudo.objects.select_for_update().filter(pk=atual.revisao_id).first() is None:
+                raise PermissionDenied
         if not _revisao_visivel(pessoa, atual.fazenda, atual.revisao_id, para_escrita=True):
             raise PermissionDenied
         if atual.estado != 'arquivado':
@@ -749,9 +772,10 @@ def pode_ver_armazenamento_plataforma(pessoa):
 
 
 def fazenda_com_acao(pessoa, empresa_id, fazenda_id, acao):
-    """Fazenda da URL com a `acao` exercida nela; fora do escopo ou sem a ação, `PermissionDenied` (404 na rota)."""
+    """Fazenda da URL com a `acao` exercida nela; fora do escopo ou sem a ação, `PermissionDenied` (404 na rota).
+    A empresa vem no mesmo select, dentro do contexto: a página lê `fazenda.empresa` depois de sair dele (RLS)."""
     with com_permissao(pessoa, acao):
-        fazenda = Fazenda.objects.filter(pk=fazenda_id, empresa_id=empresa_id).first()
+        fazenda = Fazenda.objects.select_related('empresa').filter(pk=fazenda_id, empresa_id=empresa_id).first()
         if fazenda is None or not pode(pessoa, acao, fazenda):
             raise PermissionDenied
     return fazenda
@@ -797,7 +821,8 @@ def documento_para_acao(pessoa, publico_id, acao):
     """Documento pelo `publico_id` para arquivar ou alterar a validade: `acao` na fazenda, a categoria do dado e a
     visibilidade de escrita da revisão/estudo (R7, R8). Fora do escopo ou negado, `PermissionDenied`."""
     with com_permissao(pessoa, acao):
-        documento = (Documento.objects.select_related('fazenda', 'estudo', 'revisao', 'categoria_dado')
+        # `empresa` no select: as confirmações e os formulários de erro leem `documento.empresa` fora deste bloco.
+        documento = (Documento.objects.select_related('empresa', 'fazenda', 'estudo', 'revisao', 'categoria_dado')
                      .filter(publico_id=publico_id).exclude(estado='eliminado').first())
         if documento is None:
             raise PermissionDenied
@@ -811,7 +836,7 @@ def documento_para_acao(pessoa, publico_id, acao):
 def documento_para_eliminar(pessoa, publico_id):
     """Documento pelo `publico_id` para a eliminação definitiva: a mesma decisão de `_pode_eliminar` (R23)."""
     with com_permissao(pessoa, 'eliminar_documento'):
-        documento = (Documento.objects.select_related('fazenda').filter(publico_id=publico_id)
+        documento = (Documento.objects.select_related('empresa', 'fazenda').filter(publico_id=publico_id)
                      .exclude(estado='eliminado').first())
         if documento is None or not _pode_eliminar(pessoa, documento.fazenda):
             raise PermissionDenied

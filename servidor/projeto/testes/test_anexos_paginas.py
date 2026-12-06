@@ -215,7 +215,8 @@ def test_nome_com_script_e_escapado_na_lista_e_na_ficha(admin, base, arm):
     # O envio já tira `<` e `>` do nome (`nome_sanitizado`): a checagem abaixo é a da entrada.
     documento = _criar(admin, base, nome='<script>alert(1)</script>.pdf')
     documento.refresh_from_db()
-    assert '<' not in documento.nome_exibicao and '>' not in documento.nome_exibicao
+    assert '<' not in documento.nome_exibicao
+    assert '>' not in documento.nome_exibicao
     # Escape de saída (R14): um nome já persistido com HTML não pode virar tag no template.
     Documento.objects.filter(pk=documento.pk).update(nome_exibicao='<script>alert(1)</script>')
     html = _html(admin.cliente.get(_url_fazenda(base['cenario'])))
@@ -238,7 +239,8 @@ def test_feito_conhecido_mostra_o_aviso_e_chave_desconhecida_nao(admin, base, ar
     url = _url_fazenda(base['cenario'])
     assert 'Anexo arquivado.' in _html(admin.cliente.get(url + '?feito=anexo_arquivado'))
     desconhecida = _html(admin.cliente.get(url + '?feito=chave_que_nao_existe'))
-    assert 'Anexo arquivado.' not in desconhecida and 'Anexo eliminado.' not in desconhecida
+    assert 'Anexo arquivado.' not in desconhecida
+    assert 'Anexo eliminado.' not in desconhecida
 
 
 def test_estudo_arquivado_segue_consultavel_com_anexos(admin, base, arm):
@@ -279,7 +281,8 @@ def test_ficha_mostra_historico_com_pessoa_e_sem_download_no_historico(admin, ba
     html = _html(resposta)
     assert resposta.status_code == 200
     assert '<h2>Histórico</h2>' in html
-    assert 'Enviado' in html and 'Arquivado' in html
+    assert 'Enviado' in html
+    assert 'Arquivado' in html
     assert 'Pessoa sintética' in html
     assert 'documento_baixado' not in html
 
@@ -319,7 +322,8 @@ def test_eliminado_na_lista_sem_download_nem_link_e_ficha_com_historico(admin, b
     documento = _criar(admin, base, nome='sumir.pdf')
     documentos.eliminar_documento(admin.pessoa, documento, 'Motivo sintético')
     html = _html(admin.cliente.get(_url_fazenda(base['cenario'])))
-    assert 'Eliminado' in html and 'Anexo eliminado' in html
+    assert 'Eliminado' in html
+    assert 'Anexo eliminado' in html
     assert 'sumir.pdf' not in html
     assert _url_anexo('anexo_baixar', documento) not in html
     assert _url_anexo('anexo_ficha', documento) not in html
@@ -327,8 +331,10 @@ def test_eliminado_na_lista_sem_download_nem_link_e_ficha_com_historico(admin, b
     ficha = admin.cliente.get(_url_anexo('anexo_ficha', documento))
     assert ficha.status_code == 200
     html_ficha = _html(ficha)
-    assert '<h2>Histórico</h2>' in html_ficha and 'Eliminado' in html_ficha
-    assert 'sumir.pdf' not in html_ficha and 'documento_baixado' not in html_ficha
+    assert '<h2>Histórico</h2>' in html_ficha
+    assert 'Eliminado' in html_ficha
+    assert 'sumir.pdf' not in html_ficha
+    assert 'documento_baixado' not in html_ficha
     assert admin.cliente.get(_url_anexo('anexo_baixar', documento)).status_code == 404
 
 
@@ -349,10 +355,13 @@ def test_envio_pre_preenche_a_validade_e_trava_quem_nao_define(sem_definir_valid
     """Telas §3 e §4 (item 4 e 5): hoje + 30 dias da categoria para todos; quem não define vê o campo só de leitura."""
     esperada = (timezone.localdate() + timedelta(days=30)).isoformat()
     travado = _html(sem_definir_validade.cliente.get(_url_envio(base)))
-    assert f'value="{esperada}"' in travado and 'name="validade_em"' in travado and 'readonly' in travado
+    assert f'value="{esperada}"' in travado
+    assert 'name="validade_em"' in travado
+    assert 'readonly' in travado
     assert 'Definida pela categoria' in travado
     livre = _html(admin.cliente.get(_url_envio(base)))
-    assert f'value="{esperada}"' in livre and 'readonly' not in livre
+    assert f'value="{esperada}"' in livre
+    assert 'readonly' not in livre
 
 
 def test_envio_get_404_sem_subir_documento(usuario, base, arm):
@@ -372,7 +381,8 @@ def test_envio_acima_do_teto_e_413_renderizado_na_casca(admin, base, arm, settin
         'categoria_dado_id': base['dado'].pk})
     html = _html(resposta)
     assert resposta.status_code == 413
-    assert '<!doctype html>' in html and 'Arquivo acima do limite de anexo.' in html
+    assert '<!doctype html>' in html
+    assert 'Arquivo acima do limite de anexo.' in html
 
 
 def test_envio_sem_categoria_e_400_na_casca(admin, base, arm):
@@ -420,7 +430,9 @@ def test_envio_get_traz_chave_oculta_nova_a_cada_renderizacao(admin, base, arm):
     """Chave de idempotência (plan §Idempotência): campo oculto com UUID gerado no servidor, diferente a cada GET."""
     primeira = _chave_do_html(_html(admin.cliente.get(_url_envio(base))))
     segunda = _chave_do_html(_html(admin.cliente.get(_url_envio(base))))
-    assert uuid.UUID(primeira) and uuid.UUID(segunda) and primeira != segunda
+    assert uuid.UUID(primeira)
+    assert uuid.UUID(segunda)
+    assert primeira != segunda
 
 
 def test_envio_mesma_chave_duas_vezes_e_um_documento_sem_500(admin, base, arm):
@@ -428,7 +440,8 @@ def test_envio_mesma_chave_duas_vezes_e_um_documento_sem_500(admin, base, arm):
     dados = {'categoria_documento_id': base['categoria'].pk, 'categoria_dado_id': base['dado'].pk, 'chave_envio': chave}
     primeiro = admin.cliente.post(_url_envio(base), {**dados, 'arquivo': SimpleUploadedFile('laudo.pdf', PDF)})
     repetido = admin.cliente.post(_url_envio(base), {**dados, 'arquivo': SimpleUploadedFile('laudo.pdf', PDF)})
-    assert primeiro.status_code == 302 and repetido.status_code == 302
+    assert primeiro.status_code == 302
+    assert repetido.status_code == 302
     assert Documento.objects.filter(fazenda=base['cenario'].f1).count() == 1
     assert arm.chamadas['enviar'] == 1  # o provedor recebeu um só upload
 
@@ -438,14 +451,17 @@ def test_envio_chave_invalida_e_400_na_casca_e_o_formulario_troca_a_chave(admin,
         'arquivo': SimpleUploadedFile('laudo.pdf', PDF), 'categoria_documento_id': base['categoria'].pk,
         'categoria_dado_id': base['dado'].pk, 'chave_envio': 'nao-e-uuid'})
     html = _html(resposta)
-    assert resposta.status_code == 400 and 'Chave de envio inválida.' in html
-    assert uuid.UUID(_chave_do_html(html)) and not Documento.objects.exists()
+    assert resposta.status_code == 400
+    assert 'Chave de envio inválida.' in html
+    assert uuid.UUID(_chave_do_html(html))
+    assert not Documento.objects.exists()
 
 
 def test_envio_erro_de_validacao_mantem_a_chave_do_formulario(admin, base, arm):
     chave = str(uuid.uuid4())
     resposta = admin.cliente.post(_url_envio(base), {'chave_envio': chave})  # sem arquivo: 400 antes de gravar
-    assert resposta.status_code == 400 and _chave_do_html(_html(resposta)) == chave
+    assert resposta.status_code == 400
+    assert _chave_do_html(_html(resposta)) == chave
 
 
 def test_envio_no_estudo_volta_ao_estudo(admin, base, arm):
@@ -552,7 +568,8 @@ def test_desarquivar_sem_subir_documento_e_404(usuario, admin, base, arm):
 def test_eliminar_get_mostra_a_justificativa_para_o_administrador_da_empresa(admin, base, arm):
     documento = _criar(admin, base)
     html = _html(admin.cliente.get(_url_anexo('anexo_eliminar', documento)))
-    assert 'Eliminar anexo?' in html and 'name="justificativa"' in html
+    assert 'Eliminar anexo?' in html
+    assert 'name="justificativa"' in html
     assert 'Eliminar é definitivo' in html
 
 
@@ -630,7 +647,8 @@ def test_desligado_aparece_sem_categoria_de_dado_mas_sem_a_secao(cenario, cpf_no
 
 def test_sem_baixar_nem_aviso_de_desligado(sem_baixar, base):
     html = _html(sem_baixar.cliente.get(_url_fazenda(base['cenario'])))
-    assert MENSAGEM_DESLIGADOS not in html and '<h2>Anexos</h2>' not in html
+    assert MENSAGEM_DESLIGADOS not in html
+    assert '<h2>Anexos</h2>' not in html
 
 
 # --- Revisão (telas §2, R8) e estudo arquivado (item 8) ---------------------------------------------------------------------
@@ -646,7 +664,8 @@ def test_revisao_mostra_a_secao_com_so_os_anexos_da_revisao(admin, base, arm):
     _criar(admin, base, nome='do_estudo.pdf', estudo=base['estudo'])
     html = _html(admin.cliente.get(_url_revisao(base)))
     assert '<h2>Anexos</h2>' in html
-    assert 'da_revisao.pdf' in html and 'do_estudo.pdf' not in html
+    assert 'da_revisao.pdf' in html
+    assert 'do_estudo.pdf' not in html
     assert 'Enviar anexo' in html  # revisão em análise é gravável
 
 
@@ -680,5 +699,6 @@ def test_estudo_arquivado_nao_herda_o_bloqueio_dos_anexos(admin, base, arm):
     estudos.arquivar_estudo(admin.pessoa, base['estudo'])
     html = _html(admin.cliente.get(_url_estudo(base)))
     assert 'Só leitura' in html
-    assert '<h2>Anexos</h2>' in html and 'Enviar anexo' in html
+    assert '<h2>Anexos</h2>' in html
+    assert 'Enviar anexo' in html
 

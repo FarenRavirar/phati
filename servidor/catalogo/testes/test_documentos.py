@@ -681,8 +681,9 @@ def test_alterar_validade_de_documento_de_estudo_arquivado_aceito(base, arm, adm
 def test_alterar_validade_de_documento_de_estudo_arquivado_sem_permissao_segue_404(base, arm, admin, tecnico):
     documento = _enviar(admin, base, estudo=base['estudo'])
     _arquivar_estudo(base['estudo'], admin)
+    validade = AGORA.date()
     with pytest.raises(PermissionDenied):
-        documentos.alterar_validade(tecnico, documento, AGORA.date())
+        documentos.alterar_validade(tecnico, documento, validade)
     assert Documento.objects.get(pk=documento.pk).validade_em == documento.validade_em
 
 

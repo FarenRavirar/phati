@@ -193,29 +193,53 @@ def _destino_do_envio(empresa_id, fazenda, estudo, revisao=None):
     return reverse('fazenda', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk})
 
 
-def _opcoes(itens):
-    return [{'valor': item.pk, 'rotulo': item.nome} for item in itens]
+def _sugerida(categoria):
+    """Validade usual do envio em ISO, a mesma conta que o servidor impõe (`validade_sugerida`); '' quando não há."""
+    try:
+        valor = documentos.validade_sugerida(categoria)
+    except DocumentoRecusado:
+        return ''
+    return valor.isoformat() if valor else ''
 
 
-def _pagina_do_envio(requisicao, fazenda, estudo, revisao=None, *, erro=None, erro_arquivo=None, erro_validade=None,
-                     codigo_http=200):
-    """Formulário de envio na casca (telas §3). Erro volta aqui, com o código HTTP da recusa, nunca como texto puro."""
-    documentos_ativas, dados = documentos.categorias_para_envio(requisicao.user, fazenda)
-    sugerida = ''
-    if documentos_ativas:
-        try:
-            valor = documentos.validade_sugerida(documentos_ativas[0])
-        except DocumentoRecusado:
-            valor = None
-        sugerida = valor.isoformat() if valor else ''
-    pode_definir = documentos.pode_definir_validade(requisicao.user, fazenda)
+def _validade_do_post(requisicao):
+    """Validade digitada no POST para reapresentar o erro: ISO válido, vazio ou '' (inválido não volta ao campo)."""
+    try:
+        valor = _data_do_post(requisicao, 'validade_em')
+    except DocumentoRecusado:
+        return ''
+    return valor.isoformat() if valor else ''
+
+
+def _opcoes(itens, atributos=None):
+    """Opções do select. `atributos(item)` põe `data-*` na `<option>` (o JS só reflete o que o servidor calculou)."""
+    return [{'valor': item.pk, 'rotulo': item.nome, 'data': atributos(item) if atributos else {}} for item in itens]
+
+
+def _pagina_do_envio(requisicao, fazenda, estudo, revisao=None, *, categoria=None, categoria_dado=None, erro=None,
+                     erro_arquivo=None, erro_validade=None, codigo_http=200):
+    """Formulário de envio na casca (telas §3). Erro volta aqui, com o código HTTP da recusa, nunca como texto puro.
+    Reapresentação (POST) mantém as categorias escolhidas e a validade digitada; o GET traz os defaults."""
+    pessoa = requisicao.user
+    documentos_ativas, dados = documentos.categorias_para_envio(pessoa, fazenda)
+    # shortcut: no GET nenhuma categoria de dado está escolhida, então a trava segue a primeira opção; o JS corrige ao trocar
+    # o select, e o envio recalcula com a categoria escolhida (`_validade_do_envio`). Sem categoria de dado, não há envio.
+    referencia = categoria_dado or (dados[0] if dados else None)
+    pode_definir = documentos.pode_definir_validade(pessoa, fazenda, referencia)
+    documento_atual = categoria or (documentos_ativas[0] if documentos_ativas else None)
+    sugerida = _sugerida(documento_atual) if documento_atual is not None else ''
+    valor_validade = _validade_do_post(requisicao) if requisicao.method == 'POST' and pode_definir else sugerida
     contexto = {
         'titulo': 'Enviar anexo', 'subtitulo': fazenda.nome, 'desligado': not documentos.anexos_ligados(),
         'erro': erro, 'erro_arquivo': erro_arquivo, 'erro_validade': erro_validade,
         'cancelar': _destino_do_envio(fazenda.empresa_id, fazenda, estudo, revisao),
         'chave_envio': _chave_para_formulario(requisicao),
-        'opcoes_documento': _opcoes(documentos_ativas), 'opcoes_dado': _opcoes(dados),
-        'pode_definir_validade': pode_definir, 'validade_travada': not pode_definir, 'validade_sugerida': sugerida,
+        'opcoes_documento': _opcoes(documentos_ativas, lambda item: {'validade-sugerida': _sugerida(item)}),
+        'opcoes_dado': _opcoes(dados, lambda item: {
+            'pode-definir-validade': '1' if documentos.pode_definir_validade(pessoa, fazenda, item) else ''}),
+        'valor_categoria_documento': categoria.pk if categoria is not None else '',
+        'valor_categoria_dado': categoria_dado.pk if categoria_dado is not None else '',
+        'pode_definir_validade': pode_definir, 'validade_travada': not pode_definir, 'validade_valor': valor_validade,
         'ajuda_validade': ('Vazio = não informado.' if pode_definir
                            else 'Definida pela categoria. Só quem define a validade pode mudar.'),  # proposta do agente
     }
@@ -235,18 +259,21 @@ def _enviar(requisicao, empresa_id, fazenda_id, estudo_id=None, revisao_id=None)
         requisicao, empresa_id, fazenda_id, estudo_id, revisao_id,
         categoria_documento_id=_inteiro_do_post(requisicao, 'categoria_documento_id'),
         categoria_dado_id=_inteiro_do_post(requisicao, 'categoria_dado_id'))
+    escolhas = {'categoria': categoria, 'categoria_dado': categoria_dado}  # reapresentação mantém o que a pessoa escolheu
     if categoria is None or categoria_dado is None:
-        return _pagina_do_envio(requisicao, fazenda, estudo, revisao, erro=_MENSAGEM_SEM_CATEGORIA, codigo_http=400)
+        return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, erro=_MENSAGEM_SEM_CATEGORIA, codigo_http=400)
     arquivo = requisicao.FILES.get('arquivo')
     if arquivo is None:
-        return _pagina_do_envio(requisicao, fazenda, estudo, revisao, erro_arquivo=_MENSAGEM_SEM_ARQUIVO, codigo_http=400)
+        return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, erro_arquivo=_MENSAGEM_SEM_ARQUIVO,
+                                codigo_http=400)
     if arquivo.size > settings.ANEXO_TAMANHO_MAXIMO_BYTES:
-        return _pagina_do_envio(requisicao, fazenda, estudo, revisao, erro=_MENSAGEM_ACIMA_DO_LIMITE, codigo_http=413)
+        return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, erro=_MENSAGEM_ACIMA_DO_LIMITE,
+                                codigo_http=413)
     recusa = _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao)
     if recusa is not None:
         codigo, texto, onde = recusa
         return _pagina_do_envio(
-            requisicao, fazenda, estudo, revisao,
+            requisicao, fazenda, estudo, revisao, **escolhas,
             erro=texto if onde is None else None,
             erro_arquivo=texto if onde == 'arquivo' else None,
             erro_validade=texto if onde == 'validade' else None,
@@ -333,7 +360,7 @@ def _confirmacao_da_acao(requisicao, documento, *, titulo, texto, botao, perigo,
                        empresa=documento.empresa, fazenda=documento.fazenda)
 
 
-def _executar_acao(requisicao, documento, executar, *, feito, falha):
+def _executar_acao(documento, executar, *, feito, falha):
     """POST de uma ação de documento: sucesso volta à fazenda com `?feito=`; erro vai a `falha(texto, código)`, na casca."""
     try:
         executar(documento)
@@ -369,7 +396,7 @@ def arquivar(requisicao, publico_id):
     def falha(texto, codigo):
         return _confirmacao_da_acao(requisicao, documento, erro=texto, codigo_http=codigo, **textos)
 
-    return _executar_acao(requisicao, documento, lambda alvo: documentos.arquivar_documento(requisicao.user, alvo),
+    return _executar_acao(documento, lambda alvo: documentos.arquivar_documento(requisicao.user, alvo),
                           feito='anexo_arquivado', falha=falha)
 
 
@@ -385,7 +412,7 @@ def desarquivar(requisicao, publico_id):
     def falha(texto, codigo):
         return _confirmacao_da_acao(requisicao, documento, erro=texto, codigo_http=codigo, **textos)
 
-    return _executar_acao(requisicao, documento, lambda alvo: documentos.desarquivar_documento(requisicao.user, alvo),
+    return _executar_acao(documento, lambda alvo: documentos.desarquivar_documento(requisicao.user, alvo),
                           feito='anexo_desarquivado', falha=falha)
 
 
@@ -416,7 +443,7 @@ def validade(requisicao, publico_id):
         return _pagina_da_validade(requisicao, documento, valor=requisicao.POST.get('validade_em', ''), erro=texto,
                                    codigo_http=codigo)
 
-    return _executar_acao(requisicao, documento, lambda alvo: documentos.alterar_validade(requisicao.user, alvo, valor),
+    return _executar_acao(documento, lambda alvo: documentos.alterar_validade(requisicao.user, alvo, valor),
                           feito='validade_salva', falha=falha)
 
 
@@ -442,7 +469,7 @@ def eliminar(requisicao, publico_id):
     def falha(texto, codigo):
         return _pagina_da_eliminacao(requisicao, documento, erro=texto, codigo_http=codigo)
 
-    return _executar_acao(requisicao, documento,
+    return _executar_acao(documento,
                           lambda alvo: documentos.eliminar_documento(requisicao.user, alvo, justificativa),
                           feito='documento_eliminado', falha=falha)
 
@@ -464,9 +491,11 @@ def _acoes_da_linha(pessoa, documento):
     fazenda, categoria = documento.fazenda, documento.categoria_dado
     # `download` marca o link de baixar (telas §7, R14): o template põe o atributo e `rel="noopener"`.
     acoes = [{'rotulo': 'Baixar', 'destino': reverse('anexo_baixar', kwargs={'publico_id': documento.publico_id}), 'download': True}]
-    if documentos.pode_definir_validade(pessoa, fazenda, categoria):
+    # Editar validade, arquivar e desarquivar exigem revisão gravável (a mesma checagem da rota); Baixar e Eliminar não.
+    gravavel = documentos.revisao_aceita_escrita(pessoa, documento)
+    if gravavel and documentos.pode_definir_validade(pessoa, fazenda, categoria):
         acoes.append({'rotulo': 'Editar validade', 'destino': reverse('anexo_validade', kwargs={'publico_id': documento.publico_id})})
-    if documentos.pode_subir(pessoa, fazenda, categoria):
+    if gravavel and documentos.pode_subir(pessoa, fazenda, categoria):
         nome = 'anexo_desarquivar' if documento.estado == 'arquivado' else 'anexo_arquivar'
         acoes.append({'rotulo': 'Desarquivar' if documento.estado == 'arquivado' else 'Arquivar',
                       'destino': reverse(nome, kwargs={'publico_id': documento.publico_id})})
@@ -545,7 +574,9 @@ def ficha(requisicao, publico_id):
     except PermissionDenied:
         raise Http404 from None
     nomes = dict(Pessoa.objects.filter(pk__in={evento['pessoa_id'] for evento in eventos}).values_list('pk', 'nome'))
-    historico = [{'data': evento['hora_servidor'].strftime('%d/%m/%Y %H:%M'), 'pessoa': nomes.get(evento['pessoa_id'], ''),
+    # Hora do servidor (UTC no banco) mostrada no fuso local, como em `auditoria_paginas`: sem isso a data sai um dia antes à noite.
+    historico = [{'data': timezone.localtime(evento['hora_servidor']).strftime('%d/%m/%Y %H:%M'),
+                  'pessoa': nomes.get(evento['pessoa_id'], ''),
                   'acao': _ROTULOS_DO_HISTORICO.get(evento['acao'], evento['acao'])} for evento in eventos]
     validade = documento.validade_em
     contexto = {
@@ -705,12 +736,15 @@ def _texto_da_situacao(situacao, uso_mb, cota_mb):
     return None
 
 
-def _linhas_de_armazenamento(empresa):
+def _linhas_de_armazenamento(pessoa, empresa):
     """Uma linha por fazenda, com uso e cota em lote: três consultas (fazendas, uso, cotas) quaisquer que sejam as fazendas.
-    Uso maior que a cota = `abaixo` (R25); uso igual = `no_limite` (telas §9); sem cota = `sem_limite`."""
+    Uso maior que a cota = `abaixo` (R25); uso igual = `no_limite` (telas §9); sem cota = `sem_limite`.
+    `pode_ajustar` é a mesma decisão da rota de ajuste: fazenda arquivada não recebe formulário (só leitura)."""
     fazendas = list(Fazenda.objects.filter(empresa_id=empresa.pk).order_by('nome', 'pk'))
     usos = documentos.uso_por_fazenda(empresa.pk)
     cotas = documentos.cotas_por_fazenda(fazendas)
+    # Uma decisão de empresa para a tela (não uma por linha): a rota nega fazenda arquivada, que é a única coisa por linha.
+    pode_ajustar_empresa = documentos.pode_ajustar_cota_da_empresa(pessoa, empresa)
     linhas = []
     for fazenda in fazendas:
         uso = usos.get(fazenda.pk, 0)
@@ -729,6 +763,7 @@ def _linhas_de_armazenamento(empresa):
             'cota_bytes': cota_bytes, 'cota_mb': cota_mb, 'situacao': situacao,
             'texto_situacao': _texto_da_situacao(situacao, uso_mb, cota_mb),
             'campo': f'cota_{fazenda.pk}',  # id do campo de ajuste desta fazenda (um formulário por linha)
+            'pode_ajustar': pode_ajustar_empresa and fazenda.arquivada_em is None,
         })
     return linhas
 
@@ -736,7 +771,7 @@ def _linhas_de_armazenamento(empresa):
 def _pagina_armazenamento(requisicao, empresa, *, erro=None, erro_fazenda=None, codigo_http=200):
     """Tela de armazenamento da empresa (telas §9). Erro de ajuste volta na linha da fazenda, no campo, na casca."""
     with com_permissao(requisicao.user, 'ajustar_cota_armazenamento'):
-        linhas = _linhas_de_armazenamento(empresa)
+        linhas = _linhas_de_armazenamento(requisicao.user, empresa)
     for linha in linhas:
         linha['erro'] = erro if linha['fazenda'].pk == erro_fazenda else None
     contexto = {'titulo': 'Armazenamento', 'subtitulo': empresa.nome, 'linhas': linhas, 'aviso_feito': aviso_do_feito(requisicao)}
@@ -756,8 +791,10 @@ def acoes_de_armazenamento(pessoa, empresa):
 def acoes_de_categorias(pessoa, empresa):
     """"Mais ações" da ficha da fazenda e da lista de empresas (telas §8): só com `gerenciar_categoria_documento` em algum
     escopo da empresa, pela mesma `pode_gerenciar_categoria` que decide a tela (R21). Sem a ação, a lista vazia some o menu."""
-    if not pode_gerenciar_categoria(pessoa, empresa.pk):
-        return []
+    # Sob o papel `app` a RLS só mostra a empresa dentro do contexto da ação (achado 11): a checagem roda ali.
+    with com_permissao(pessoa, 'ver', 'gerenciar_categoria_documento'):
+        if not pode_gerenciar_categoria(pessoa, empresa.pk):
+            return []
     return [{'rotulo': 'Categorias de documento', 'destino': reverse('documentos_categorias', kwargs={'empresa_id': empresa.pk})}]
 
 
@@ -810,7 +847,9 @@ def armazenamento_plataforma(requisicao):
         'fazendas_sem_limite': empresa['fazendas_sem_limite'],
         # Sem cota definida a soma não é zero: a célula diz que não há cota (R26, fazenda sem cota não vira zero).
         'soma_mb': _mb_texto(empresa['soma_cotas_bytes']) if empresa['fazendas_com_cota'] else None,
-        'destino': reverse('empresa_armazenamento', kwargs={'empresa_id': empresa['empresa_id']}),
+        # Link só quando a rota de cota aceita a empresa (arquivada nega): sem permissão, a linha e os valores ficam.
+        'destino': (reverse('empresa_armazenamento', kwargs={'empresa_id': empresa['empresa_id']})
+                    if documentos.empresa_com_ajuste_de_cota(requisicao.user, empresa['empresa_id']) else None),
     } for empresa in resumo['empresas']]
     contexto = {'titulo': 'Armazenamento da plataforma', 'resumo': resumo, 'linhas': linhas,
                 'total_mb': _mb_texto(resumo['uso_total_bytes'])}

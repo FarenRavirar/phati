@@ -308,7 +308,8 @@ def test_download_com_armazenamento_desligado_e_503(base, admin, arm, monkeypatc
     html = resposta.content.decode()
     assert resposta.status_code == 503
     # Página da casca com o texto de R2 e o link de volta (telas §7); sem URL do provedor.
-    assert '<!doctype html>' in html and MENSAGEM_ANEXOS_DESLIGADOS in html
+    assert '<!doctype html>' in html
+    assert MENSAGEM_ANEXOS_DESLIGADOS in html
     assert 'Voltar para a fazenda' in html
     assert 'cloudinary.com' not in html.lower()  # só o nome da variável CLOUDINARY_URL pode aparecer (R2), nunca o host
 
@@ -322,7 +323,8 @@ def test_download_com_falha_do_provedor_e_503_na_casca_sem_texto_da_excecao(base
     resposta = admin.cliente.get(_url_anexo('anexo_baixar', documento))
     html = resposta.content.decode()
     assert resposta.status_code == 503
-    assert '<!doctype html>' in html and 'Não foi possível concluir a operação de anexo agora. Tente de novo.' in html
+    assert '<!doctype html>' in html
+    assert 'Não foi possível concluir a operação de anexo agora. Tente de novo.' in html
     assert 'falha sintética' not in html  # o texto da exceção nunca vai à resposta
 
 
@@ -374,7 +376,8 @@ def test_eliminar_pelo_administrador_da_plataforma_apaga_e_deixa_sombra(base, ad
     resposta = plataforma_logada.cliente.post(_url_anexo('anexo_eliminar', documento), {'justificativa': 'Pedido do titular'})
     assert resposta.status_code == 302
     documento.refresh_from_db()
-    assert documento.estado == 'eliminado' and documento.nome_exibicao == ''
+    assert documento.estado == 'eliminado'
+    assert documento.nome_exibicao == ''
     assert arm.chamadas['apagar'] == 1
 
 
@@ -761,8 +764,10 @@ def test_texto_de_excecao_nunca_vai_a_resposta(admin, base, arm, monkeypatch, er
     html = resposta.content.decode()
     # Erro volta na casca (telas §0), com o texto fixo; o texto da exceção não aparece.
     assert resposta.status_code == status
-    assert '<!doctype html>' in html and texto in html
-    assert 'Detalhe interno sintético' not in html and 'segredo sintético' not in html
+    assert '<!doctype html>' in html
+    assert texto in html
+    assert 'Detalhe interno sintético' not in html
+    assert 'segredo sintético' not in html
 
 
 def test_duas_edicoes_com_a_mesma_versao_a_segunda_e_409_com_texto_fixo(curador_f1, cenario, base):

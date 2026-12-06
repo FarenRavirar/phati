@@ -106,7 +106,7 @@ def _verificar_formato(arm: ArmazenamentoDeAnexos, rotulo: str, resource_type: s
                        baixar: Callable[[str], bytes]) -> tuple[bool, str]:
     extensao = f'.{formato}' if resource_type == 'raw' else ''  # em raw a extensão faz parte do public_id (R5)
     public_id = f'{PREFIXO_VERIFICACAO}{uuid.uuid4().hex}{extensao}'
-    estados = {passo: 'não executado' for passo in _PASSOS}
+    estados: dict[str, str] = dict.fromkeys(_PASSOS, 'não executado')
     try:
         enviado = _tentar(estados, 'envio', lambda: arm.enviar(dados, public_id=public_id, resource_type=resource_type,
                                                               tags=(TAG_ANEXO,)))

@@ -17,10 +17,12 @@
 <td>{% if linha.cota_bytes is None %}{% include "componentes/selo.html" with tom="neutro" texto="Sem limite" only %}{% else %}{{ linha.cota_mb }} MB <span class="ag-celula-sub">{{ linha.cota_bytes }} bytes</span>{% endif %}</td>
 <td>{% if linha.situacao == 'sem_limite' %}<span class="ag-celula-sub">Sem cota definida: uso atual {{ linha.uso_mb }} MB</span>{% elif linha.situacao == 'ok' %}{% include "componentes/selo.html" with tom="sucesso" texto="Dentro da cota" only %}{% else %}{% include "componentes/aviso.html" with tipo="aviso" texto=linha.texto_situacao only %}{% endif %}</td>
 <td>
+{% if linha.pode_ajustar %}
 <form method="post" action="{% url 'empresa_armazenamento_fazenda' empresa.pk linha.fazenda.pk %}" data-ocupar-botao data-mensagem-botao="Salvando…">{% csrf_token %}
 {% include "componentes/campo.html" with id=linha.campo nome="cota_mb" rotulo="Cota (MB)" tipo="number" valor="" ajuda="Vazio = sem limite." erro=linha.erro only %}
 {% include "componentes/botao.html" with texto="Salvar cota" tipo="submit" variante="secundario" tamanho="sm" only %}
 </form>
+{% else %}<span class="ag-celula-sub">Somente leitura: fazenda arquivada</span>{% endif %}
 </td>
 </tr>{% endfor %}</tbody></table></div>
 {% else %}

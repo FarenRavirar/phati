@@ -509,6 +509,40 @@ def test_anexo_e_categoria_avaliam_as_acoes_em_todos_os_vinculos(cenario, fabric
     assert de_categoria in ids
 
 
+def test_desarquivamento_de_anexo_e_categoria_segue_a_visibilidade_do_arquivamento(cenario, fabrica_pessoa, conceder_direto):
+    """016 achado 3: `documento_desarquivado` e `documento_categoria_desarquivada` estão nas listas de visibilidade. O
+    leitor com `ver_atividade` no lugar e sem `baixar_documento` (ou `gerenciar_categoria_documento`) não vê o evento;
+    com a permissão, vê."""
+    from comum.auditoria import auditar
+
+    def cargo(nome, *codigos):
+        novo = Cargo.objects.create(empresa=cenario.x, nome=nome, base='curador', de_base=False)
+        CargoPermissao.objects.bulk_create(CargoPermissao(cargo=novo, permissao_id=codigo) for codigo in codigos)
+        return novo
+
+    # Autor com vínculo na empresa inteira: o nível dele precisa cobrir o lugar do evento de categoria (a empresa).
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Técnico X')
+    documento = _documento(cenario, tecnico)
+    de_documento = auditar('documento_desarquivado', tecnico, documento, cenario.x.pk,
+                           {'documento_id': documento.pk, 'categoria_documento_id': 4}).pk
+    de_categoria = auditar('documento_categoria_desarquivada', tecnico, _falso('CategoriaDocumento', 4), cenario.x.pk,
+                           {'categoria_documento_id': 4}).pk
+    # `ver_atividade` cobre a F1 e a X, com nível acima do autor (técnico), para que só a regra de anexo decida. A regra é
+    # um filtro sobre o painel: sem `baixar_documento` (ou `gerenciar_categoria_documento`), o evento some. Se a lista deixar
+    # de ter o evento, o painel geral o mostra e o negativo falha.
+    sem_permissao = fabrica_pessoa('Painel sem anexo')
+    conceder_direto(sem_permissao, cargo('Painel', 'ver', 'ver_atividade'), cenario.x)
+    com_documento = fabrica_pessoa('Painel com baixar')
+    conceder_direto(com_documento, cargo('Painel e baixar', 'ver', 'ver_atividade', 'baixar_documento'), cenario.f1)
+    com_categoria = fabrica_pessoa('Painel com categoria')
+    conceder_direto(com_categoria, cargo('Painel e categoria', 'ver', 'ver_atividade', 'gerenciar_categoria_documento'),
+                    cenario.x)
+    assert de_documento in _ids(com_documento, cenario.x)
+    assert de_categoria in _ids(com_categoria, cenario.x)
+    assert de_documento not in _ids(sem_permissao, cenario.x)
+    assert de_categoria not in _ids(sem_permissao, cenario.x)
+
+
 def test_linha_da_atividade_nao_leva_nome_url_nem_hash(cenario, fabrica_pessoa, conceder_direto):
     from comum.auditoria import auditar
 

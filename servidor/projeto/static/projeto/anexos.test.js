@@ -2,7 +2,7 @@
 // Script real (`anexos.js`) contra botão e formulário mínimos: envio e ajuste de cota ocupam o botão e não repetem.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { marcarEnviando, liberar, iniciar, MENSAGEM_ENVIANDO } = require('./anexos.js');
+const { marcarEnviando, liberar, iniciar, sincronizarValidade, iniciarValidade, MENSAGEM_ENVIANDO } = require('./anexos.js');
 
 function botao(texto = 'Enviar') {
   return {
@@ -109,4 +109,120 @@ test('formulário marcado sem botão de envio é ignorado sem erro', () => {
   iniciar(doc);
   assert.equal(doc.formularios[0].ouvintes.submit, undefined);
   assert.equal(doc.defaultView.ouvintes.pageshow, undefined);
+});
+
+// --- Validade do envio (achado 5): o JS só reflete o que o servidor calculou em `data-*` das opções. ----------------------
+
+// Select falso: cada opção leva o `dataset` que o servidor põe no `<option>`; `selectedIndex` é a escolha da pessoa.
+function selectComOpcoes(opcoes, indice = 0) {
+  return {
+    options: opcoes.map((dataset) => ({ dataset })),
+    selectedIndex: indice,
+    ouvintes: {},
+    addEventListener(tipo, fn) { this.ouvintes[tipo] = fn; },
+  };
+}
+
+function campoDeValidade(valor = '') {
+  return { value: valor, readOnly: false, dataset: {}, ouvintes: {}, addEventListener(tipo, fn) { this.ouvintes[tipo] = fn; } };
+}
+
+// Formulário falso com os três campos do envio pelo id; qualquer outro seletor devolve nulo.
+function formularioDeEnvio(categoriaDocumento, categoriaDado, validade) {
+  const campos = { '#categoria_documento_id': categoriaDocumento, '#categoria_dado_id': categoriaDado, '#validade_em': validade };
+  return { querySelector(seletor) { return campos[seletor] || null; } };
+}
+
+test('trocar a categoria de documento põe a validade usual dela, quando quem envia define', () => {
+  const documento = selectComOpcoes([{ validadeSugerida: '2027-01-04' }, { validadeSugerida: '2027-02-10' }]);
+  const dado = selectComOpcoes([{ podeDefinirValidade: '1' }]);
+  const validade = campoDeValidade('2027-01-04');
+  const formulario = formularioDeEnvio(documento, dado, validade);
+  sincronizarValidade(formulario);
+  documento.selectedIndex = 1;
+  sincronizarValidade(formulario);
+  assert.equal(validade.value, '2027-02-10');
+  assert.equal(validade.readOnly, false);
+});
+
+test('data que a pessoa digitou não é trocada ao mudar a categoria de documento', () => {
+  const documento = selectComOpcoes([{ validadeSugerida: '2027-01-04' }, { validadeSugerida: '2027-02-10' }]);
+  const dado = selectComOpcoes([{ podeDefinirValidade: '1' }]);
+  const validade = campoDeValidade('2027-01-04');
+  const formulario = formularioDeEnvio(documento, dado, validade);
+  iniciarValidade(formulario);
+  validade.dataset.editadaPelaPessoa = '1'; // o evento `input` marca a edição; aqui o estado que ele deixa
+  documento.selectedIndex = 1;
+  sincronizarValidade(formulario);
+  assert.equal(validade.value, '2027-01-04');
+});
+
+test('quem não define a validade: campo travado no valor que o servidor impõe, mesmo com data digitada antes', () => {
+  const documento = selectComOpcoes([{ validadeSugerida: '2027-01-04' }]);
+  const dado = selectComOpcoes([{ podeDefinirValidade: '' }]);
+  const validade = campoDeValidade('2027-09-09');
+  validade.dataset.editadaPelaPessoa = '1';
+  sincronizarValidade(formularioDeEnvio(documento, dado, validade));
+  assert.equal(validade.readOnly, true);
+  assert.equal(validade.value, '2027-01-04');
+});
+
+test('trocar a categoria de dado para quem define destrava o campo; para quem não define, trava', () => {
+  const documento = selectComOpcoes([{ validadeSugerida: '2027-01-04' }]);
+  const dado = selectComOpcoes([{ podeDefinirValidade: '' }, { podeDefinirValidade: '1' }]);
+  const validade = campoDeValidade('2027-01-04');
+  const formulario = formularioDeEnvio(documento, dado, validade);
+  sincronizarValidade(formulario);
+  assert.equal(validade.readOnly, true);
+  dado.selectedIndex = 1;
+  sincronizarValidade(formulario);
+  assert.equal(validade.readOnly, false);
+  dado.selectedIndex = 0;
+  sincronizarValidade(formulario);
+  assert.equal(validade.readOnly, true);
+});
+
+test('categoria de documento sem validade usual põe o campo vazio (não informado), nunca uma data', () => {
+  const documento = selectComOpcoes([{ validadeSugerida: '2027-01-04' }, { validadeSugerida: '' }]);
+  const dado = selectComOpcoes([{ podeDefinirValidade: '1' }]);
+  const validade = campoDeValidade('2027-01-04');
+  const formulario = formularioDeEnvio(documento, dado, validade);
+  documento.selectedIndex = 1;
+  sincronizarValidade(formulario);
+  assert.equal(validade.value, '');
+});
+
+test('reapresentação de erro com data digitada diferente da sugestão mantém a data ao iniciar', () => {
+  const documento = selectComOpcoes([{ validadeSugerida: '2027-01-04' }]);
+  const dado = selectComOpcoes([{ podeDefinirValidade: '1' }]);
+  const validade = campoDeValidade('2027-03-03');
+  iniciarValidade(formularioDeEnvio(documento, dado, validade));
+  assert.equal(validade.value, '2027-03-03');
+  assert.equal(validade.dataset.editadaPelaPessoa, '1');
+});
+
+test('valor igual à sugestão não conta como digitado: trocar a categoria atualiza o campo', () => {
+  const documento = selectComOpcoes([{ validadeSugerida: '2027-01-04' }, { validadeSugerida: '2027-02-10' }]);
+  const dado = selectComOpcoes([{ podeDefinirValidade: '1' }]);
+  const validade = campoDeValidade('2027-01-04');
+  const formulario = formularioDeEnvio(documento, dado, validade);
+  iniciarValidade(formulario);
+  assert.equal(validade.dataset.editadaPelaPessoa, '');
+  documento.selectedIndex = 1;
+  documento.ouvintes.change();
+  assert.equal(validade.value, '2027-02-10');
+});
+
+test('iniciar liga o formulário de envio marcado e sincroniza a validade logo no carregamento', () => {
+  const documento = selectComOpcoes([{ validadeSugerida: '2027-02-10' }]);
+  const dado = selectComOpcoes([{ podeDefinirValidade: '' }]);
+  const validade = campoDeValidade('');
+  const formulario = formularioDeEnvio(documento, dado, validade);
+  const doc = {
+    querySelectorAll(seletor) { return seletor === 'form[data-validade-envio]' ? [formulario] : []; },
+    defaultView: { addEventListener() {} },
+  };
+  iniciar(doc);
+  assert.equal(validade.value, '2027-02-10');
+  assert.equal(validade.readOnly, true);
 });
