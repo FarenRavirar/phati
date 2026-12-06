@@ -4,12 +4,15 @@ import math
 import re
 from pathlib import Path
 
+import pytest
 from django.conf import settings
 from django.http import HttpResponse
 from django.test import Client, RequestFactory
 
 from catalogo.ingestao import LIMITES_PADRAO
+from identidade.models import Pessoa
 from projeto.limite_corpo import FOLGA_MULTIPART, LimiteDeCorpoDoEnvio
+from projeto.testes.conftest import SENHA
 
 ROTA = '/api/v1/fazendas/1/envios'
 ACIMA = LIMITES_PADRAO.tamanho_bytes + FOLGA_MULTIPART + 1
@@ -178,3 +181,44 @@ def test_barreira_nginx_cobre_o_padrao_do_app_em_bytes(settings):
 def test_barreira_pega_o_padrao_que_sobe_sem_o_nginx(settings):
     settings.ANEXO_TAMANHO_MAXIMO_BYTES = 20_000_000  # padrão subiu, nginx fica em 11m: a barreira tem de recusar
     assert not _nginx_cobre_o_padrao_do_app()
+
+
+def _logar(cpf_novo, concedido=None):
+    cpf = cpf_novo()
+    pessoa = Pessoa.objects.criar(nome='Pessoa sintética', email='fulana@exemplo.test', cpf=cpf)
+    pessoa.set_password(SENHA)
+    pessoa.save()
+    if concedido is not None:
+        concedido(pessoa)
+    cliente = Client()
+    assert cliente.post('/entrar', {'cpf': cpf, 'senha': SENHA}).status_code == 302
+    return cliente
+
+
+@pytest.fixture
+def sem_permissao(cenario, cpf_novo):
+    """Logada, sem cargo nem concessão: não tem `subir_documento` em lugar nenhum."""
+    return _logar(cpf_novo)
+
+
+@pytest.fixture
+def autorizado(cenario, cpf_novo, conceder_direto):
+    """Logada como administradora da empresa X: tem `subir_documento`."""
+    return _logar(cpf_novo, lambda pessoa: conceder_direto(pessoa, cenario.cargos_x['administrador'], cenario.x))
+
+
+def test_sem_permissao_acima_do_teto_recebe_413_igual_ao_autorizado(sem_permissao, autorizado, settings):
+    # Precedência (016): o middleware roda antes da autorização; a recusa de tamanho não depende de permissão.
+    for cliente in (sem_permissao, autorizado):
+        for rota in ROTAS_DE_DOCUMENTO:
+            resposta = cliente.post(rota, data=b'x', content_type='multipart/form-data; boundary=x',
+                                    CONTENT_LENGTH=str(_acima_do_documento()))
+            assert (rota, resposta.status_code) == (rota, 413)
+
+
+def test_sem_permissao_sem_content_length_recebe_411_igual_ao_autorizado(sem_permissao, autorizado):
+    # `data` vazio não grava `Content-Length` no cliente de teste: a requisição chega sem o cabeçalho.
+    for cliente in (sem_permissao, autorizado):
+        for rota in ROTAS_DE_DOCUMENTO:
+            resposta = cliente.post(rota, data=b'', content_type='application/octet-stream')
+            assert (rota, resposta.status_code) == (rota, 411)

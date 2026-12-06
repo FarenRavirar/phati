@@ -167,6 +167,62 @@ def test_tecnico_com_acao_e_sem_categoria_de_dado_recebe_404(base, sem_categoria
     assert not Documento.objects.exists()
 
 
+def _url_de_envio(base, rota='documentos_fazenda'):
+    kwargs = {'empresa_id': base['cenario'].x.pk, 'fazenda_id': base['cenario'].f1.pk}
+    if rota != 'documentos_fazenda':
+        kwargs['estudo_id'] = base['estudo'].pk
+    if rota == 'documentos_revisao':
+        kwargs['revisao_id'] = base['revisao'].pk
+    return reverse(rota, kwargs=kwargs)
+
+
+def test_sem_permissao_na_categoria_recusa_404_antes_do_arquivo_mesmo_sem_arquivo_ou_acima_do_limite(
+        base, sem_categoria, arm, settings):
+    # 016 R7 (CodeRabbit 1): a categoria de dado negada é 404 antes de qualquer arquivo, nunca 400 nem 413.
+    url = _url_de_envio(base)
+    categorias = {'categoria_documento_id': base['categoria'].pk, 'categoria_dado_id': base['dado'].pk}
+    assert sem_categoria.cliente.post(url, categorias).status_code == 404
+    settings.ANEXO_TAMANHO_MAXIMO_BYTES = len(PDF)
+    acima = sem_categoria.cliente.post(url, {'arquivo': SimpleUploadedFile('laudo.pdf', PDF + b'x'), **categorias})
+    assert acima.status_code == 404
+    assert _upload(sem_categoria.cliente, base).status_code == 404
+    assert not Documento.objects.exists()
+    assert arm.chamadas['enviar'] == 0
+
+
+def test_autorizado_sem_arquivo_recebe_400_e_nao_cria_linha(admin, base, arm):
+    url = _url_de_envio(base)
+    resposta = admin.cliente.post(url, {'categoria_documento_id': base['categoria'].pk, 'categoria_dado_id': base['dado'].pk})
+    assert resposta.status_code == 400
+    assert not Documento.objects.exists()
+
+
+def test_revisao_arquivada_sem_arquivo_recebe_404_antes_do_400(admin, base, arm):
+    # Revisão que não aceita escrita nega antes da checagem de arquivo ausente (CodeRabbit 1).
+    revisao = base['revisao']
+    revisao.estado = 'arquivada'
+    revisao.decidida_por = admin.pessoa
+    revisao.decidida_em = timezone.now()
+    revisao.justificativa = 'Arquivada no teste'
+    revisao.save(update_fields=['estado', 'decidida_por', 'decidida_em', 'justificativa'])
+    url = _url_de_envio(base, 'documentos_revisao')
+    resposta = admin.cliente.post(url, {'categoria_documento_id': base['categoria'].pk, 'categoria_dado_id': base['dado'].pk})
+    assert resposta.status_code == 404
+    assert not Documento.objects.exists()
+
+
+def test_get_em_alvo_invalido_recebe_404_e_em_alvo_valido_405(admin, usuario, base, cenario):
+    # F (CodeRabbit 3): o GET confere fazenda, estudo e revisão antes do 405; só alvo autorizado chega ao 405.
+    assert admin.cliente.get(_url_de_envio(base)).status_code == 405
+    assert admin.cliente.get(_url_de_envio(base, 'documentos_estudo')).status_code == 405
+    assert admin.cliente.get(_url_de_envio(base, 'documentos_revisao')).status_code == 405
+    kwargs = {'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': 999_999}
+    assert admin.cliente.get(reverse('documentos_estudo', kwargs=kwargs)).status_code == 404
+    kwargs_revisao = {**kwargs, 'estudo_id': base['estudo'].pk, 'revisao_id': 999_999}
+    assert admin.cliente.get(reverse('documentos_revisao', kwargs=kwargs_revisao)).status_code == 404
+    assert usuario.cliente.get(_url_de_envio(base)).status_code == 404
+
+
 def test_envio_sem_categoria_no_corpo_e_400(admin, base, cenario, arm):
     kwargs = {'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk}
     resposta = admin.cliente.post(reverse('documentos_fazenda', kwargs=kwargs), {
@@ -572,7 +628,8 @@ def test_edicao_sem_campos_ocultos_recusa_com_409_e_nao_sobrescreve(curador_f1, 
 def test_formulario_de_edicao_leva_a_versao_vista_nos_campos_ocultos(curador_f1, cenario, base):
     editar = reverse('documento_categoria_editar', kwargs={'empresa_id': cenario.x.pk, 'categoria_id': base['categoria'].pk})
     html = curador_f1.cliente.get(editar).content.decode()
-    assert 'nome_visto' in html and 'validade_vista' in html
+    assert 'nome_visto' in html
+    assert 'validade_vista' in html
     assert 'Laudo' in html
 
 

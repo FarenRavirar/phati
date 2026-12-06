@@ -6,7 +6,11 @@ Sem o cabeçalho, ou com valor que não é número, a requisição segue (quem d
 
 No envio de documento (016 R13), a rota é recusada sem `Content-Length` (`411`): sem o cabeçalho não há teto antes do
 parse. O teto é `ANEXO_TAMANHO_MAXIMO_BYTES + FOLGA_MULTIPART`; acima, `413`. O arquivo em si é conferido de novo na rota
-(o app é a autoridade), e o nginx tem uma `location` própria com o mesmo teto do padrão."""
+(o app é a autoridade), e o nginx tem uma `location` própria com o mesmo teto do padrão.
+
+Precedência (016, decisão técnica): a recusa 411/413 prevalece sobre a autorização. O middleware roda antes do
+roteamento e só lê `Content-Length`, então não revela se o alvo existe nem se a pessoa pode enviar: a resposta é a mesma
+para qualquer caminho que case a regex, com ou sem `subir_documento` (testes em `projeto/testes/test_limite_corpo.py`)."""
 
 import re
 

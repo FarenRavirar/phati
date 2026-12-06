@@ -33,13 +33,17 @@ _NOME_CATEGORIA_MAXIMO = 200
 _ACOES_DE_LISTA = ('subir_documento', 'baixar_documento', 'gerenciar_categoria_documento')
 MENSAGEM_CATEGORIA_DESATUALIZADA = 'A categoria mudou desde que você abriu o formulário. Recarregue.'
 MENSAGEM_ENVIO_EM_ANDAMENTO = 'Envio já em andamento.'
+# Literais repetidos no módulo (Sonar): um nome só, para a recusa e para o conjunto `MENSAGENS_DE_RECUSA`.
+MENSAGEM_VALIDADE_INVALIDA = 'Validade inválida.'
+MENSAGEM_CATEGORIA_INVALIDA = 'Categoria de documento inválida.'
+MENSAGEM_CATEGORIA_DUPLICADA = 'Já existe categoria ativa com esse nome.'
 # Textos fixos que a rota pode devolver ao usuário (016 R3, R21; CodeQL: a resposta não repassa texto de exceção). Os
 # literais de `DocumentoRecusado` e de `ConteudoRecusado` (`conteudo_documento.py`) entram aqui; teste confere o conjunto.
 MENSAGENS_DE_RECUSA = frozenset({
-    'Validade inválida.', 'Validade usual deve ser inteiro positivo em dias, ou vazia.',
+    MENSAGEM_VALIDADE_INVALIDA, 'Validade usual deve ser inteiro positivo em dias, ou vazia.',
     'Validade usual da categoria não cabe em uma data.', 'Validade usual não cabe em uma data.',
-    'Justificativa obrigatória para eliminar.', 'Categoria de documento inválida.', 'Nome de categoria inválido.',
-    'Já existe categoria ativa com esse nome.', 'Informe um inteiro positivo em bytes, ou deixe vazio para sem limite.',
+    'Justificativa obrigatória para eliminar.', MENSAGEM_CATEGORIA_INVALIDA, 'Nome de categoria inválido.',
+    MENSAGEM_CATEGORIA_DUPLICADA, 'Informe um inteiro positivo em bytes, ou deixe vazio para sem limite.',
     'Só documento ativo pode ser arquivado.', 'Validade só muda em documento ativo ou arquivado.',
     'Envio em andamento: não é possível eliminar agora.', 'Arquivo vazio.', 'Arquivo acima do limite de anexo.',
     'HTML e SVG não são aceitos como anexo.', 'Arquivo com entradas demais.',
@@ -116,7 +120,7 @@ def _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em, 
     data (criada antes da validação ou gravada direto no banco) vira recusa, não estouro de `timedelta`."""
     if pode(pessoa, 'definir_validade_documento', fazenda, categoria=categoria_dado):
         if validade_em is not None and not isinstance(validade_em, date):
-            raise DocumentoRecusado('Validade inválida.')
+            raise DocumentoRecusado(MENSAGEM_VALIDADE_INVALIDA)
         return validade_em
     usual = categoria.validade_usual_dias
     if not usual:
@@ -139,14 +143,24 @@ def _conteudo_validado(dados, nome):
         raise DocumentoRecusado(str(erro)) from None
 
 
-def _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao):
-    """Permissão antes do conteúdo (016 R7): sem `subir_documento` a recusa é 404 mesmo com conteúdo inválido."""
+def _exigir_pode_subir(pessoa, fazenda, categoria_dado):
+    """`subir_documento` na categoria de dado (016 R7). Uma só regra: `alvos_do_envio` e `_exigir_pode_envio` usam esta."""
     if not pode(pessoa, 'subir_documento', fazenda, categoria=categoria_dado):
         raise PermissionDenied
+
+
+def _exigir_revisao_gravavel(pessoa, fazenda, revisao):
+    """Revisão aceita escrita (vigente, ou em análise com `ver_revisao_em_analise`); sem revisão informada passa."""
     if revisao is not None and not _revisao_visivel(pessoa, fazenda, revisao.pk, para_escrita=True):
         raise PermissionDenied
+
+
+def _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao):
+    """Permissão antes do conteúdo (016 R7): sem `subir_documento` a recusa é 404 mesmo com conteúdo inválido."""
+    _exigir_pode_subir(pessoa, fazenda, categoria_dado)
+    _exigir_revisao_gravavel(pessoa, fazenda, revisao)
     if categoria.empresa_id != fazenda.empresa_id or categoria.arquivada_em is not None:
-        raise DocumentoRecusado('Categoria de documento inválida.')
+        raise DocumentoRecusado(MENSAGEM_CATEGORIA_INVALIDA)
     if categoria_dado.empresa_id != fazenda.empresa_id:
         raise PermissionDenied
 
@@ -179,7 +193,7 @@ def _reservar_documento(pessoa, fazenda, conteudo, categoria, categoria_dado, es
     # papel que envia a RLS esconde a linha travada (medido: os dois testes RLS de envio caem com `select_for_update`).
     # shortcut: há janela entre esta leitura e o commit da reserva; trava compartilhada com `arquivar_categoria` se exigida.
     if not CategoriaDocumento.objects.filter(pk=categoria.pk, empresa_id=fazenda.empresa_id, arquivada_em__isnull=True).exists():
-        raise DocumentoRecusado('Categoria de documento inválida.')
+        raise DocumentoRecusado(MENSAGEM_CATEGORIA_INVALIDA)
     validade = _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em, agora.date())
     _travar_cota(fazenda.pk)
     cota = _cota_da_fazenda(fazenda)
@@ -367,7 +381,7 @@ def arquivar_documento(pessoa, documento, agora=None):
 def alterar_validade(pessoa, documento, validade_em):
     """Altera a validade com `definir_validade_documento` (R10). Nula = sem validade, nunca zero."""
     if validade_em is not None and not isinstance(validade_em, date):
-        raise DocumentoRecusado('Validade inválida.')
+        raise DocumentoRecusado(MENSAGEM_VALIDADE_INVALIDA)
     with com_permissao(pessoa, 'definir_validade_documento'), transaction.atomic():
         atual = (Documento.objects.select_for_update(of=('self',))
                  .select_related('fazenda', 'estudo', 'categoria_dado').get(pk=documento.pk))
@@ -438,7 +452,7 @@ def criar_categoria(pessoa, empresa, nome, validade_usual_dias):
             with transaction.atomic():
                 categoria = CategoriaDocumento.objects.create(empresa=empresa, nome=nome, validade_usual_dias=validade_usual_dias)
         except IntegrityError:
-            raise DocumentoRecusado('Já existe categoria ativa com esse nome.') from None
+            raise DocumentoRecusado(MENSAGEM_CATEGORIA_DUPLICADA) from None
         auditar('documento_categoria_criada', pessoa, categoria, empresa_id=empresa.pk,
                 detalhes={'categoria_documento_id': categoria.pk})
     return categoria
@@ -458,7 +472,7 @@ def editar_categoria(pessoa, categoria, nome, validade_usual_dias, *, nome_visto
                     raise CategoriaDesatualizada(MENSAGEM_CATEGORIA_DESATUALIZADA)
                 CategoriaDocumento.objects.filter(pk=categoria.pk).update(nome=nome, validade_usual_dias=validade_usual_dias)
         except IntegrityError:
-            raise DocumentoRecusado('Já existe categoria ativa com esse nome.') from None
+            raise DocumentoRecusado(MENSAGEM_CATEGORIA_DUPLICADA) from None
         auditar('documento_categoria_alterada', pessoa, categoria, empresa_id=categoria.empresa_id,
                 detalhes={'categoria_documento_id': categoria.pk})
         categoria.refresh_from_db()  # dentro do contexto: sob o papel `app` a linha só é lida com a RLS da pessoa
@@ -575,9 +589,10 @@ def alvos_do_envio(pessoa, empresa_id, fazenda_id, *, estudo_id=None, revisao_id
                    categoria_documento_id=None, categoria_dado_id=None):
     """(fazenda, estudo, revisao, categoria, categoria_dado) do POST de envio, lidos sob `subir_documento`.
 
-    A permissão fina (com a categoria de dado) continua em `enviar_documento`; aqui o alvo fora do escopo, a categoria
-    informada e inexistente/de outra empresa e a revisão incoerente negam (`PermissionDenied`). Categoria não informada
-    volta `None`: é campo ausente, recusado com 400 pela rota, e só depois de o alvo passar."""
+    Negam (`PermissionDenied`) antes de qualquer arquivo ser lido: alvo fora do escopo, categoria informada inexistente ou
+    de outra empresa, revisão incoerente ou que não aceita escrita, e `subir_documento` negado na categoria de dado
+    informada (016 R7). Categoria não informada volta `None`: é campo ausente, recusado com 400 pela rota, e só depois de
+    o alvo passar. `enviar_documento` confere de novo (a camada de serviço não depende da rota)."""
     fazenda = fazenda_com_acao(pessoa, empresa_id, fazenda_id, 'subir_documento')
     with com_permissao(pessoa, 'subir_documento'):
         estudo = revisao = None
@@ -598,6 +613,9 @@ def alvos_do_envio(pessoa, empresa_id, fazenda_id, *, estudo_id=None, revisao_id
         categoria_dado = (CategoriaDado.objects.filter(
             pk=categoria_dado_id, empresa_id=fazenda.empresa_id).first()
             if categoria_dado_id is not None else None)
+        if categoria_dado is not None:
+            _exigir_pode_subir(pessoa, fazenda, categoria_dado)
+        _exigir_revisao_gravavel(pessoa, fazenda, revisao)
     if (categoria_documento_id is not None and categoria is None) or (categoria_dado_id is not None and categoria_dado is None):
         raise PermissionDenied
     return fazenda, estudo, revisao, categoria, categoria_dado

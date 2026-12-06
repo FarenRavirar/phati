@@ -39,6 +39,7 @@ _MENSAGEM_SEM_CATEGORIA = 'Escolha a categoria de documento e a categoria de dad
 _MENSAGEM_RECUSA_GENERICA = 'Operação recusada. Confira os dados e tente de novo.'
 # Só estes textos chegam à resposta: a exceção nunca é repassada (o que não estiver aqui vira o genérico).
 _MENSAGEM_CHAVE_INVALIDA = 'Chave de envio inválida.'
+_SALVAR_CATEGORIA = 'Salvar categoria'  # rótulo do botão da edição (repetido 3x: Sonar)
 _TEXTOS_DE_RECUSA = {texto: texto for texto in (*documentos.MENSAGENS_DE_RECUSA, _MENSAGEM_COTA_INVALIDA,
                                                 _MENSAGEM_CHAVE_INVALIDA)}
 
@@ -120,29 +121,17 @@ def _categoria_da_empresa(requisicao, empresa, categoria_id):
 # --- Envio (R2, R7, R8, R13, R15) --------------------------------------------------------------------------------------
 
 
-def _enviar(requisicao, empresa_id, fazenda_id, estudo_id=None, revisao_id=None):
-    if requisicao.method != 'POST':
-        # O formulário de envio é da Fase 6; a rota é de escrita. O serviço confere o alvo para negar com 404, não 405.
-        try:
-            documentos.fazenda_com_acao(requisicao.user, empresa_id, fazenda_id, 'subir_documento')
-        except PermissionDenied:
-            raise Http404 from None
-        return HttpResponseNotAllowed(['POST'])
-    # Alvo e categorias vêm antes de campo, arquivo, tamanho e armazenamento (016 R7): sem acesso, 404 sempre.
+def _alvos_ou_404(requisicao, empresa_id, fazenda_id, estudo_id, revisao_id, **categorias):
+    """Alvos do envio sob `subir_documento`; qualquer negado ou inválido vira 404 (016 R7), nunca 405 nem 400."""
     try:
-        fazenda, estudo, revisao, categoria, categoria_dado = documentos.alvos_do_envio(
-            requisicao.user, empresa_id, fazenda_id, estudo_id=estudo_id, revisao_id=revisao_id,
-            categoria_documento_id=_inteiro_do_post(requisicao, 'categoria_documento_id'),
-            categoria_dado_id=_inteiro_do_post(requisicao, 'categoria_dado_id'))
+        return documentos.alvos_do_envio(
+            requisicao.user, empresa_id, fazenda_id, estudo_id=estudo_id, revisao_id=revisao_id, **categorias)
     except PermissionDenied:
         raise Http404 from None
-    if categoria is None or categoria_dado is None:
-        return HttpResponse(_MENSAGEM_SEM_CATEGORIA, status=400)
-    arquivo = requisicao.FILES.get('arquivo')
-    if arquivo is None:
-        return HttpResponse('Escolha um arquivo para enviar.', status=400)
-    if arquivo.size > settings.ANEXO_TAMANHO_MAXIMO_BYTES:
-        return HttpResponse('Arquivo acima do limite de anexo.', status=413)
+
+
+def _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao):
+    """Grava o envio. Devolve a resposta de recusa, ou `None` quando gravou."""
     try:
         validade = _data_do_post(requisicao, 'validade_em')
         chave = _chave_do_post(requisicao)
@@ -160,11 +149,37 @@ def _enviar(requisicao, empresa_id, fazenda_id, estudo_id=None, revisao_id=None)
         return HttpResponse(_texto_recusado(erro), status=status)
     except FalhaDeArmazenamento:
         return HttpResponse(_MENSAGEM_INDISPONIVEL, status=503)
+    return None
+
+
+def _destino_do_envio(empresa_id, fazenda, estudo):
     if estudo is not None:
-        destino = reverse('estudo', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk, 'estudo_id': estudo.pk})
-    else:
-        destino = reverse('fazenda', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk})
-    return redirect(destino + '?feito=documento_enviado')
+        return reverse('estudo', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk, 'estudo_id': estudo.pk})
+    return reverse('fazenda', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk})
+
+
+def _enviar(requisicao, empresa_id, fazenda_id, estudo_id=None, revisao_id=None):
+    # Alvo e categorias vêm antes de campo, arquivo, tamanho e armazenamento (016 R7): sem acesso, 404 sempre. O GET
+    # também confere o alvo inteiro (fazenda, estudo e revisão) antes do 405: a rota é de escrita e o formulário é da
+    # Fase 6, mas um alvo inválido não pode virar 405 para quem não tem acesso a ele.
+    if requisicao.method != 'POST':
+        _alvos_ou_404(requisicao, empresa_id, fazenda_id, estudo_id, revisao_id)
+        return HttpResponseNotAllowed(['POST'])
+    fazenda, estudo, revisao, categoria, categoria_dado = _alvos_ou_404(
+        requisicao, empresa_id, fazenda_id, estudo_id, revisao_id,
+        categoria_documento_id=_inteiro_do_post(requisicao, 'categoria_documento_id'),
+        categoria_dado_id=_inteiro_do_post(requisicao, 'categoria_dado_id'))
+    if categoria is None or categoria_dado is None:
+        return HttpResponse(_MENSAGEM_SEM_CATEGORIA, status=400)
+    arquivo = requisicao.FILES.get('arquivo')
+    if arquivo is None:
+        return HttpResponse('Escolha um arquivo para enviar.', status=400)
+    if arquivo.size > settings.ANEXO_TAMANHO_MAXIMO_BYTES:
+        return HttpResponse('Arquivo acima do limite de anexo.', status=413)
+    recusa = _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao)
+    if recusa is not None:
+        return recusa
+    return redirect(_destino_do_envio(empresa_id, fazenda, estudo) + '?feito=documento_enviado')
 
 
 @pagina('subir_documento')
@@ -318,7 +333,7 @@ def categoria_editar(requisicao, empresa_id, categoria_id):
     cancelar = reverse('documentos_categorias', kwargs={'empresa_id': empresa.pk})
     titulo = f'Editar {categoria.nome}'
     if requisicao.method != 'POST':
-        return formulario(requisicao, titulo, campos, 'Salvar categoria', cancelar,
+        return formulario(requisicao, titulo, campos, _SALVAR_CATEGORIA, cancelar,
                           subtitulo=empresa.nome, empresa=empresa, escondidos=vistos)
     try:
         documentos.editar_categoria(
@@ -328,11 +343,11 @@ def categoria_editar(requisicao, empresa_id, categoria_id):
     except PermissionDenied:
         raise Http404 from None
     except CategoriaDesatualizada:
-        return formulario(requisicao, titulo, campos, 'Salvar categoria', cancelar,
+        return formulario(requisicao, titulo, campos, _SALVAR_CATEGORIA, cancelar,
                           erro=documentos.MENSAGEM_CATEGORIA_DESATUALIZADA, subtitulo=empresa.nome, empresa=empresa,
                           codigo_http=409, escondidos=vistos)
     except DocumentoRecusado as erro:
-        return formulario(requisicao, titulo, campos, 'Salvar categoria', cancelar,
+        return formulario(requisicao, titulo, campos, _SALVAR_CATEGORIA, cancelar,
                           erro=_texto_recusado(erro), subtitulo=empresa.nome, empresa=empresa, codigo_http=400,
                           escondidos=vistos)
     return redirect(cancelar + '?feito=categoria_alterada')
