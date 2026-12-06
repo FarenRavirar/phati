@@ -277,6 +277,15 @@ def test_gestor_nao_edita_cargo_de_nivel_igual_ou_acima_e_nada_muda(cliente_loga
     assert adm.versao == 1
 
 
+def test_acoes_de_documento_da_016_ficam_no_grupo_de_documentos():
+    # 016 T4.3: as três ações de escrita da Fase 4 estão no grupo da matriz de cargos; a da plataforma não é concedida.
+    from projeto.cargos_paginas import GRUPOS_DE_PERMISSOES
+
+    grupos = {titulo: set(codigos) for titulo, codigos, _ in GRUPOS_DE_PERMISSOES}
+    assert {'gerenciar_categoria_documento', 'eliminar_documento', 'ajustar_cota_armazenamento'} <= grupos['Documentos']
+    assert 'ver_armazenamento_plataforma' not in set().union(*grupos.values())
+
+
 # --- achados de revisão da PR #31 ---
 
 

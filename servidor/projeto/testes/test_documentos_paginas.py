@@ -1,0 +1,504 @@
+"""Rotas de anexos, categorias e armazenamento (016 T4.1 a T4.3): permissão no servidor, 404 por URL direta, CSRF,
+503 sem armazenamento, 413/409/400 e as telas mínimas de leitura.
+
+Dado sintético; o armazenamento é o falso em memória de `catalogo/testes/suporte_anexos.py`, sem rede. As telas completas
+são da Fase 6; aqui os GET conferem o status e o contexto/HTML mínimo.
+"""
+
+import uuid
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import Client
+from django.urls import reverse
+from django.utils import timezone
+
+from catalogo import documentos
+from catalogo.armazenamento import ArmazenamentoDesligado
+from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo, Tema
+from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from comum.models import EventoAuditoria
+from identidade.models import Pessoa
+from permissao.models import Cargo, CargoPermissao, CategoriaDado
+from projeto.testes.conftest import SENHA
+
+pytestmark = pytest.mark.django_db
+
+PDF = b'%PDF-1.4\n% sintetico ' + b'x' * 40
+PDF_GRANDE = b'%PDF-1.4\n% sintetico ' + b'x' * 1_000_000  # > 1 MB, para a cota abaixo do uso
+
+
+@pytest.fixture
+def arm(monkeypatch):
+    falso = ArmazenamentoEmMemoria()
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: falso)
+    return falso
+
+
+@pytest.fixture
+def base(cenario, fabrica_pessoa):
+    autor = fabrica_pessoa('Autoria sintética')
+    categoria = CategoriaDocumento.objects.create(empresa=cenario.x, nome='Laudo', validade_usual_dias=30)
+    dado = CategoriaDado.objects.create(empresa=cenario.x, nome='Dado sintético')
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo sintético')
+    revisao = RevisaoEstudo.objects.create(
+        empresa=cenario.x, fazenda=cenario.f1, estudo=estudo, numero=1, criada_por=autor)
+    return {'categoria': categoria, 'dado': dado, 'estudo': estudo, 'revisao': revisao, 'cenario': cenario}
+
+
+def _entrar(cpf_novo, conceder_direto, cenario, cargo, escopo, categorias=(), **campos):
+    cpf = cpf_novo()
+    pessoa = Pessoa.objects.criar(nome='Pessoa sintética', email='fulana@exemplo.test', cpf=cpf)
+    pessoa.set_password(SENHA)
+    pessoa.save()
+    concessao = conceder_direto(pessoa, cargo, escopo, categorias=categorias, **campos)
+    cliente = Client()
+    assert cliente.post('/entrar', {'cpf': cpf, 'senha': SENHA}).status_code == 302
+    return SimpleNamespace(pessoa=pessoa, cliente=cliente, concessao=concessao)
+
+
+@pytest.fixture
+def admin(base, cenario, cpf_novo, conceder_direto):
+    return _entrar(cpf_novo, conceder_direto, cenario, cenario.cargos_x['administrador'], cenario.x)
+
+
+@pytest.fixture
+def curador_f1(base, cenario, cpf_novo, conceder_direto):
+    return _entrar(cpf_novo, conceder_direto, cenario, cenario.cargos_x['curador'], cenario.f1)
+
+
+@pytest.fixture
+def tecnico(base, cenario, cpf_novo, conceder_direto):
+    return _entrar(cpf_novo, conceder_direto, cenario, cenario.cargos_x['tecnico'], cenario.x,
+                   categorias=(base['dado'],))
+
+
+@pytest.fixture
+def usuario(base, cenario, cpf_novo, conceder_direto):
+    return _entrar(cpf_novo, conceder_direto, cenario, cenario.cargos_x['usuario'], cenario.x,
+                   categorias=(base['dado'],))
+
+
+def _cargo(cenario, nome, base_cargo, codigos):
+    cargo = Cargo.objects.create(empresa=cenario.x, nome=nome, base=base_cargo, de_base=False)
+    CargoPermissao.objects.bulk_create(CargoPermissao(cargo=cargo, permissao_id=codigo) for codigo in codigos)
+    return cargo
+
+
+@pytest.fixture
+def sem_categoria(base, cenario, cpf_novo, conceder_direto):
+    """Técnico com `subir_documento` e sem a categoria de dado: a permissão com categoria nega (404)."""
+    outra = CategoriaDado.objects.create(empresa=cenario.x, nome='Outra categoria')
+    cargo = _cargo(cenario, 'Sem categoria', 'tecnico', ('ver', 'subir_documento', 'baixar_documento'))
+    return _entrar(cpf_novo, conceder_direto, cenario, cargo, cenario.x, categorias=(outra,))
+
+
+@pytest.fixture
+def sem_validade(base, cenario, cpf_novo, conceder_direto):
+    """Cargo com `subir_documento` e sem `definir_validade_documento`: o servidor impõe a validade usual."""
+    cargo = _cargo(cenario, 'Envia sem validade', 'curador', ('ver', 'subir_documento'))
+    return _entrar(cpf_novo, conceder_direto, cenario, cargo, cenario.x)
+
+
+@pytest.fixture
+def plataforma_logada(cpf_novo):
+    cpf = cpf_novo()
+    pessoa = Pessoa.objects.criar(nome='Admin da plataforma', email='plataforma@exemplo.test', cpf=cpf)
+    pessoa.administrador_plataforma = True
+    pessoa.set_password(SENHA)
+    pessoa.save()
+    cliente = Client()
+    assert cliente.post('/entrar', {'cpf': cpf, 'senha': SENHA}).status_code == 302
+    return SimpleNamespace(pessoa=pessoa, cliente=cliente)
+
+
+def _criar_documento(admin, base, dados=PDF, **campos):
+    return documentos.enviar_documento(
+        admin.pessoa, base['cenario'].f1, dados, 'laudo.pdf', base['categoria'], base['dado'], **campos)
+
+
+def _upload(cliente, base, *, rota='documentos_fazenda', nome='laudo.pdf', dados=PDF, **extras):
+    kwargs = {'empresa_id': base['cenario'].x.pk, 'fazenda_id': base['cenario'].f1.pk}
+    if rota == 'documentos_estudo':
+        kwargs['estudo_id'] = base['estudo'].pk
+    if rota == 'documentos_revisao':
+        kwargs['estudo_id'] = base['estudo'].pk
+        kwargs['revisao_id'] = base['revisao'].pk
+    dados_post = {
+        'arquivo': SimpleUploadedFile(nome, dados), 'categoria_documento_id': base['categoria'].pk,
+        'categoria_dado_id': base['dado'].pk, **extras,
+    }
+    return cliente.post(reverse(rota, kwargs=kwargs), dados_post)
+
+
+# --- Envio (R2, R7, R8, R13, R15) -------------------------------------------------------------------------------------
+
+
+def test_envio_na_fazenda_pelo_administrador_grava_ativo_e_audita(admin, base, arm):
+    resposta = _upload(admin.cliente, base, validade_em='')
+    assert resposta.status_code == 302
+    documento = Documento.objects.get()
+    assert documento.estado == 'ativo'
+    assert EventoAuditoria.objects.filter(acao='documento_enviado', alvo_id=documento.pk).count() == 1
+
+
+def test_envio_no_estudo_e_na_revisao_gravam_o_vinculo(admin, base, arm):
+    assert _upload(admin.cliente, base, rota='documentos_estudo').status_code == 302
+    assert _upload(admin.cliente, base, rota='documentos_revisao').status_code == 302
+    vinculos = set(Documento.objects.values_list('estudo_id', 'revisao_id'))
+    assert vinculos == {(base['estudo'].pk, None), (base['estudo'].pk, base['revisao'].pk)}
+
+
+def test_envio_sem_subir_documento_e_404_e_nao_cria_linha(base, tecnico, usuario, arm):
+    for pessoa in (tecnico, usuario):
+        assert _upload(pessoa.cliente, base).status_code == 404
+    assert not Documento.objects.exists()
+
+
+def test_tecnico_com_acao_e_sem_categoria_de_dado_recebe_404(base, sem_categoria, arm):
+    assert _upload(sem_categoria.cliente, base).status_code == 404
+    assert not Documento.objects.exists()
+
+
+def test_envio_sem_categoria_no_corpo_e_400(admin, base, cenario, arm):
+    kwargs = {'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk}
+    resposta = admin.cliente.post(reverse('documentos_fazenda', kwargs=kwargs), {
+        'arquivo': SimpleUploadedFile('laudo.pdf', PDF),
+    })
+    assert resposta.status_code == 400
+    assert not Documento.objects.exists()
+
+
+def test_envio_acima_do_teto_e_413_sem_chegar_ao_adaptador(admin, base, arm, settings):
+    settings.ANEXO_TAMANHO_MAXIMO_BYTES = len(PDF)
+    resposta = _upload(admin.cliente, base, dados=PDF + b'x')
+    assert resposta.status_code == 413
+    assert arm.chamadas['enviar'] == 0
+    assert not Documento.objects.exists()
+    # Exatamente no teto passa pelo limite da rota (o conteúdo é válido).
+    assert _upload(admin.cliente, base, dados=PDF).status_code == 302
+
+
+def test_envio_sem_cloudinary_e_503(admin, base, monkeypatch):
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    resposta = _upload(admin.cliente, base)
+    assert resposta.status_code == 503
+    assert 'CLOUDINARY_URL' in resposta.content.decode()
+    assert not Documento.objects.exists()
+
+
+def test_envio_em_revisao_em_analise_sem_ver_revisao_e_404(base, cenario, cpf_novo, conceder_direto, arm):
+    cargo = _cargo(cenario, 'Sobe sem ver análise', 'tecnico', ('ver', 'subir_documento', 'baixar_documento'))
+    pessoa = _entrar(cpf_novo, conceder_direto, cenario, cargo, cenario.x, categorias=(base['dado'],))
+    assert _upload(pessoa.cliente, base, rota='documentos_revisao').status_code == 404
+    assert not Documento.objects.exists()
+
+
+def test_envio_em_revisao_arquivada_e_404(admin, base, arm):
+    revisao = base['revisao']
+    revisao.estado = 'arquivada'
+    revisao.decidida_por = admin.pessoa
+    revisao.decidida_em = timezone.now()
+    revisao.justificativa = 'Arquivada no teste'
+    revisao.save(update_fields=['estado', 'decidida_por', 'decidida_em', 'justificativa'])
+    assert _upload(admin.cliente, base, rota='documentos_revisao').status_code == 404
+    assert not Documento.objects.exists()
+
+
+def test_validade_divergente_de_quem_nao_define_e_imposta_pelo_servidor(sem_validade, base, arm):
+    assert _upload(sem_validade.cliente, base, validade_em='2000-01-01').status_code == 302
+    documento = Documento.objects.get()
+    assert documento.validade_em == timezone.now().date() + timedelta(days=30)
+
+
+def test_validade_invalida_no_envio_e_400(admin, base, arm):
+    assert _upload(admin.cliente, base, validade_em='31/12/2030').status_code == 400
+    assert not Documento.objects.exists()
+
+
+# --- Download, arquivamento, validade e eliminação (R8, R9, R10, R14, R15, R23) ------------------------------------------
+
+
+def _url_anexo(nome, documento):
+    return reverse(nome, kwargs={'publico_id': documento.publico_id})
+
+
+def test_download_devolve_302_para_rota_local_e_audita(admin, base, arm):
+    documento = _criar_documento(admin, base)
+    resposta = admin.cliente.get(_url_anexo('anexo_baixar', documento))
+    assert resposta.status_code == 302
+    assert resposta['Location'].startswith('https://falso.invalido/')
+    assert 'cloudinary.com' not in resposta['Location']
+    assert EventoAuditoria.objects.filter(acao='documento_baixado', alvo_id=documento.pk).count() == 1
+
+
+def test_download_sem_baixar_documento_e_404(base, admin, usuario, arm):
+    documento = _criar_documento(admin, base)
+    assert usuario.cliente.get(_url_anexo('anexo_baixar', documento)).status_code == 404
+    assert not EventoAuditoria.objects.filter(acao='documento_baixado').exists()
+
+
+def test_download_com_armazenamento_desligado_e_503(base, admin, arm, monkeypatch):
+    documento = _criar_documento(admin, base)
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    resposta = admin.cliente.get(_url_anexo('anexo_baixar', documento))
+    assert resposta.status_code == 503
+    assert 'https://' not in resposta.content.decode()
+
+
+def test_download_de_arquivado_funciona_mesmo_com_uso_acima_da_cota(base, admin, arm):
+    documento = _criar_documento(admin, base)
+    documentos.arquivar_documento(admin.pessoa, documento)
+    documentos.ajustar_cota(admin.pessoa, base['cenario'].f1, 1)  # cota abaixo do uso: nada é apagado
+    assert admin.cliente.get(_url_anexo('anexo_baixar', documento)).status_code == 302
+
+
+def test_arquivar_exige_subir_documento_e_mantem_ativo_sem_ele(base, admin, tecnico, arm):
+    documento = _criar_documento(admin, base)
+    assert tecnico.cliente.post(_url_anexo('anexo_arquivar', documento)).status_code == 404
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo'
+    assert admin.cliente.post(_url_anexo('anexo_arquivar', documento)).status_code == 302
+    documento.refresh_from_db()
+    assert documento.estado == 'arquivado'
+
+
+def test_validade_exige_a_acao_e_grava_a_data(base, admin, tecnico, arm):
+    documento = _criar_documento(admin, base)
+    assert tecnico.cliente.post(_url_anexo('anexo_validade', documento), {'validade_em': '2030-01-01'}).status_code == 404
+    resposta = admin.cliente.post(_url_anexo('anexo_validade', documento), {'validade_em': '2030-01-01'})
+    assert resposta.status_code == 302
+    documento.refresh_from_db()
+    assert documento.validade_em.isoformat() == '2030-01-01'
+
+
+def test_validade_com_data_invalida_e_400(base, admin, arm):
+    documento = _criar_documento(admin, base)
+    assert admin.cliente.post(_url_anexo('anexo_validade', documento), {'validade_em': 'x'}).status_code == 400
+
+
+def test_eliminar_pelo_administrador_apaga_no_provedor_e_deixa_sombra(base, admin, arm):
+    documento = _criar_documento(admin, base)
+    resposta = admin.cliente.post(_url_anexo('anexo_eliminar', documento), {'justificativa': 'Pedido do titular'})
+    assert resposta.status_code == 302
+    documento.refresh_from_db()
+    assert documento.estado == 'eliminado'
+    assert documento.nome_exibicao == ''
+    assert arm.chamadas['apagar'] == 1
+    assert EventoAuditoria.objects.filter(acao='documento_eliminado', alvo_id=documento.pk).count() == 1
+
+
+def test_eliminar_sem_justificativa_e_400_e_nada_e_apagado(base, admin, arm):
+    documento = _criar_documento(admin, base)
+    assert admin.cliente.post(_url_anexo('anexo_eliminar', documento), {'justificativa': ' '}).status_code == 400
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo'
+    assert arm.chamadas['apagar'] == 0
+
+
+def test_eliminar_por_curador_ou_administrador_so_de_fazenda_e_404(base, cenario, admin, curador_f1, cpf_novo,
+                                                                  conceder_direto, arm):
+    documento = _criar_documento(admin, base)
+    assert curador_f1.cliente.post(_url_anexo('anexo_eliminar', documento), {'justificativa': 'x'}).status_code == 404
+    so_fazenda = _entrar(cpf_novo, conceder_direto, cenario, cenario.cargos_x['administrador'], cenario.f1)
+    assert so_fazenda.cliente.post(
+        _url_anexo('anexo_eliminar', documento), {'justificativa': 'x'}).status_code == 404
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo'
+
+
+def test_documento_de_revisao_em_analise_sem_ver_revisao_nao_baixa(base, admin, tecnico, arm):
+    documento = _criar_documento(admin, base, estudo=base['estudo'], revisao=base['revisao'])
+    assert tecnico.cliente.get(_url_anexo('anexo_baixar', documento)).status_code == 404
+
+
+# --- Categorias de documento (R21) --------------------------------------------------------------------------------------
+
+
+def _url_categorias(cenario):
+    return reverse('documentos_categorias', kwargs={'empresa_id': cenario.x.pk})
+
+
+def test_curador_com_uma_fazenda_ve_e_cria_categoria(cenario, curador_f1, base):
+    resposta = curador_f1.cliente.get(_url_categorias(cenario))
+    assert resposta.status_code == 200
+    assert 'Laudo' in resposta.content.decode()
+    criada = curador_f1.cliente.post(_url_categorias(cenario), {'nome': 'Vistoria', 'validade_usual_dias': '10'})
+    assert criada.status_code == 302
+    assert CategoriaDocumento.objects.filter(empresa=cenario.x, nome='Vistoria', validade_usual_dias=10).exists()
+
+
+def test_categoria_nome_hostil_sai_escapado(cenario, curador_f1):
+    CategoriaDocumento.objects.create(empresa=cenario.x, nome='<script>alert(1)</script>')
+    html = curador_f1.cliente.get(_url_categorias(cenario)).content.decode()
+    assert '&lt;script&gt;alert(1)&lt;/script&gt;' in html
+    assert '<script>alert(1)</script>' not in html
+
+
+def test_categoria_sem_a_acao_e_404(cenario, tecnico):
+    assert tecnico.cliente.get(_url_categorias(cenario)).status_code == 404
+    assert tecnico.cliente.post(_url_categorias(cenario), {'nome': 'Invasora'}).status_code == 404
+    assert not CategoriaDocumento.objects.filter(nome='Invasora').exists()
+
+
+def test_categoria_de_outra_empresa_e_404(cenario, cpf_novo, conceder_direto):
+    pessoa = _entrar(cpf_novo, conceder_direto, cenario, cenario.cargos_y['curador'], cenario.y)
+    assert pessoa.cliente.get(_url_categorias(cenario)).status_code == 404
+
+
+def test_categoria_com_concessao_vencida_revogada_ou_em_escopo_arquivado_e_404(
+        cenario, cpf_novo, conceder_direto, fabrica_pessoa):
+    vencida = _entrar(cpf_novo, conceder_direto, cenario, cenario.cargos_x['curador'], cenario.f1,
+                      inicio=timezone.now() - timedelta(days=10), fim=timezone.now() - timedelta(days=1))
+    assert vencida.cliente.get(_url_categorias(cenario)).status_code == 404
+    revogada = _entrar(cpf_novo, conceder_direto, cenario, cenario.cargos_x['curador'], cenario.f1,
+                       revogada_em=timezone.now(), revogada_por=fabrica_pessoa('Quem revogou'))
+    assert revogada.cliente.get(_url_categorias(cenario)).status_code == 404
+    cenario.f1.arquivada_em = timezone.now()
+    cenario.f1.arquivada_por = vencida.pessoa
+    cenario.f1.arquivamento = uuid.uuid4()
+    cenario.f1.save(update_fields=['arquivada_em', 'arquivada_por', 'arquivamento'])
+    arquivada = _entrar(cpf_novo, conceder_direto, cenario, cenario.cargos_x['curador'], cenario.f1)
+    assert arquivada.cliente.get(_url_categorias(cenario)).status_code == 404
+
+
+def test_categoria_editar_e_arquivar_checam_a_acao(cenario, curador_f1, tecnico, base):
+    categoria = base['categoria']
+    editar = reverse('documento_categoria_editar', kwargs={'empresa_id': cenario.x.pk, 'categoria_id': categoria.pk})
+    arquivar = reverse('documento_categoria_arquivar', kwargs={'empresa_id': cenario.x.pk, 'categoria_id': categoria.pk})
+    assert tecnico.cliente.get(editar).status_code == 404
+    assert tecnico.cliente.post(editar, {'nome': 'Roubada'}).status_code == 404
+    assert tecnico.cliente.post(arquivar).status_code == 404
+    assert curador_f1.cliente.post(editar, {'nome': 'Laudo novo', 'validade_usual_dias': '5'}).status_code == 302
+    categoria.refresh_from_db()
+    assert (categoria.nome, categoria.validade_usual_dias) == ('Laudo novo', 5)
+    assert curador_f1.cliente.post(arquivar).status_code == 302
+    categoria.refresh_from_db()
+    assert categoria.arquivada_em is not None
+
+
+# --- Cota de armazenamento (R24, R25) -------------------------------------------------------------------------------------
+
+
+def _url_armazenamento(cenario):
+    return reverse('empresa_armazenamento', kwargs={'empresa_id': cenario.x.pk})
+
+
+def _url_armazenamento_fazenda(cenario, fazenda):
+    return reverse('empresa_armazenamento_fazenda', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': fazenda.pk})
+
+
+def test_armazenamento_mostra_sem_limite_e_uso_medido(cenario, admin):
+    resposta = admin.cliente.get(_url_armazenamento(cenario))
+    assert resposta.status_code == 200
+    linhas = resposta.context['linhas']
+    assert {(linha['fazenda'].nome, linha['cota_bytes'], linha['uso_bytes']) for linha in linhas} == {
+        ('F1', None, 0), ('F2', None, 0)}
+    assert 'Sem limite' in resposta.content.decode()
+
+
+def test_ajustar_cota_define_altera_e_limpa_com_auditoria(cenario, admin):
+    fazenda = cenario.f1
+    resposta = admin.cliente.post(_url_armazenamento_fazenda(cenario, fazenda), {'cota_mb': '2'})
+    assert resposta.status_code == 302
+    assert CotaArmazenamento.objects.get(fazenda=fazenda).cota_bytes == 2_000_000
+    eventos = EventoAuditoria.objects.filter(acao='cota_armazenamento_alterada')
+    assert eventos.count() == 1
+    assert admin.cliente.post(_url_armazenamento_fazenda(cenario, fazenda), {'cota_mb': ''}).status_code == 302
+    assert CotaArmazenamento.objects.get(fazenda=fazenda).cota_bytes is None
+
+
+@pytest.mark.parametrize('valor', ['0', '-1', '1.5', 'abc', '١'])
+def test_cota_invalida_e_400_sem_gravar(cenario, admin, valor):
+    resposta = admin.cliente.post(_url_armazenamento_fazenda(cenario, cenario.f1), {'cota_mb': valor})
+    assert resposta.status_code == 400
+    assert not CotaArmazenamento.objects.exists()
+
+
+def test_cota_exige_administrador_da_empresa_inteira(cenario, curador_f1, tecnico, cpf_novo, conceder_direto):
+    so_fazenda = _entrar(cpf_novo, conceder_direto, cenario, cenario.cargos_x['administrador'], cenario.f1)
+    for pessoa in (curador_f1, tecnico, so_fazenda):
+        assert pessoa.cliente.get(_url_armazenamento(cenario)).status_code == 404
+        assert pessoa.cliente.post(_url_armazenamento_fazenda(cenario, cenario.f1), {'cota_mb': '1'}).status_code == 404
+    assert not CotaArmazenamento.objects.exists()
+
+
+def test_envio_acima_da_cota_e_409_sem_linha_nem_provedor(cenario, admin, base, arm):
+    documentos.ajustar_cota(admin.pessoa, cenario.f1, len(PDF) - 1)
+    resposta = _upload(admin.cliente, base)
+    assert resposta.status_code == 409
+    assert arm.chamadas['enviar'] == 0
+    assert not Documento.objects.exists()
+
+
+def test_ajuste_reduz_abaixo_do_uso_nao_apaga_e_bloqueia_novo_envio(cenario, admin, base, arm):
+    documento = _criar_documento(admin, base, dados=PDF_GRANDE)  # uso > 1 MB
+    assert admin.cliente.post(_url_armazenamento_fazenda(cenario, cenario.f1), {'cota_mb': '1'}).status_code == 302
+    assert Documento.objects.filter(pk=documento.pk, estado='ativo').exists()
+    assert _upload(admin.cliente, base).status_code == 409
+    html = admin.cliente.get(_url_armazenamento(cenario)).content.decode()
+    assert 'Cota abaixo do uso' in html
+
+
+# --- Tela global da plataforma (R26) ---------------------------------------------------------------------------------------
+
+
+def test_global_so_para_o_administrador_da_plataforma(cenario, plataforma_logada, admin, curador_f1, tecnico, usuario):
+    resposta = plataforma_logada.cliente.get(reverse('armazenamento_plataforma'))
+    assert resposta.status_code == 200
+    for pessoa in (admin, curador_f1, tecnico, usuario):
+        assert pessoa.cliente.get(reverse('armazenamento_plataforma')).status_code == 404
+
+
+def test_global_total_e_uso_por_empresa_conferem(cenario, base, admin, plataforma_logada, arm):
+    documento_x = _criar_documento(admin, base)
+    cat_y = CategoriaDocumento.objects.create(empresa=cenario.y, nome='Laudo Y')
+    dado_y = CategoriaDado.objects.create(empresa=cenario.y, nome='Dado Y')
+    documento_y = documentos.enviar_documento(plataforma_logada.pessoa, cenario.fy, PDF, 'laudo.pdf', cat_y, dado_y)
+    resposta = plataforma_logada.cliente.get(reverse('armazenamento_plataforma'))
+    resumo = resposta.context['resumo']
+    assert resumo['uso_total_bytes'] == documento_x.tamanho_bytes + documento_y.tamanho_bytes
+    por_empresa = {linha['nome']: linha for linha in resumo['empresas']}
+    assert por_empresa['Empresa X']['uso_bytes'] == documento_x.tamanho_bytes
+    assert por_empresa['Empresa Y']['uso_bytes'] == documento_y.tamanho_bytes
+    assert por_empresa['Empresa Y']['fazendas_sem_limite'] == 1
+    assert por_empresa['Empresa Y']['soma_cotas_bytes'] == 0
+    html = resposta.content.decode()
+    assert 'name="cota_mb"' not in html  # só leitura: o ajuste fica na tela por empresa
+
+
+# --- CSRF e métodos -------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('nome', ['documentos_fazenda', 'documentos_estudo', 'documentos_revisao', 'documentos_categorias',
+                                  'empresa_armazenamento_fazenda', 'anexo_arquivar', 'anexo_validade', 'anexo_eliminar'])
+def test_post_sem_csrf_e_403(cenario, base, nome):
+    kwargs = {'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': base['estudo'].pk,
+              'revisao_id': base['revisao'].pk, 'categoria_id': base['categoria'].pk,
+              'publico_id': '00000000-0000-0000-0000-000000000002'}
+    caminho = reverse(nome, kwargs={chave: kwargs[chave] for chave in _parametros(nome)})
+    resposta = Client(enforce_csrf_checks=True).post(caminho, {})
+    assert (nome, resposta.status_code) == (nome, 403)
+
+
+def _parametros(nome):
+    conversores = {
+        'documentos_fazenda': ('empresa_id', 'fazenda_id'),
+        'documentos_estudo': ('empresa_id', 'fazenda_id', 'estudo_id'),
+        'documentos_revisao': ('empresa_id', 'fazenda_id', 'estudo_id', 'revisao_id'),
+        'documentos_categorias': ('empresa_id',),
+        'empresa_armazenamento_fazenda': ('empresa_id', 'fazenda_id'),
+        'anexo_arquivar': ('publico_id',), 'anexo_validade': ('publico_id',), 'anexo_eliminar': ('publico_id',),
+    }
+    return conversores[nome]
+
+
+def test_get_de_rota_de_escrita_nega_sem_permissao_com_404_e_responde_405_a_quem_pode(base, admin, usuario, arm):
+    documento = _criar_documento(admin, base)
+    assert usuario.cliente.get(_url_anexo('anexo_arquivar', documento)).status_code == 404
+    assert admin.cliente.get(_url_anexo('anexo_arquivar', documento)).status_code == 405
+    kwargs = {'empresa_id': base['cenario'].x.pk, 'fazenda_id': base['cenario'].f1.pk}
+    assert admin.cliente.get(reverse('documentos_fazenda', kwargs=kwargs)).status_code == 405

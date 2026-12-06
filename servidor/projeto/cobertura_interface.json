@@ -124,7 +124,20 @@
     "estudo_revisao_editar": "Editar resumo, motivação e referência da revisão em análise (/empresa/<id>/fazenda/<id>/estudo/<id>/revisoes/<numero>/editar) — 015 R4 e telas.md §2",
     "estudo_revisao_nova": "Abrir nova revisão a partir de uma revisão decidida ou da vigente (/empresa/<id>/fazenda/<id>/estudo/<id>/revisoes/<numero>/nova) — 015 R7 e telas.md §2",
     "estudo_revisao_item_editar": "Editar o item da revisão em análise (/empresa/<id>/fazenda/<id>/estudo/<id>/revisoes/<numero>/itens/<id>/editar) — 015 R7, R15 e telas.md §2",
-    "estudo_revisao_item_retirar": "Retirar a camada da revisão em análise (/empresa/<id>/fazenda/<id>/estudo/<id>/revisoes/<numero>/itens/<id>/retirar) — 015 R4 e telas.md §2"
+    "estudo_revisao_item_retirar": "Retirar a camada da revisão em análise (/empresa/<id>/fazenda/<id>/estudo/<id>/revisoes/<numero>/itens/<id>/retirar) — 015 R4 e telas.md §2",
+    "documentos_fazenda": "Envio de anexo na fazenda (/empresa/<id>/fazenda/<id>/documentos), POST — 016 R7, R13, R15; tela na Fase 6",
+    "documentos_estudo": "Envio de anexo no estudo (/empresa/<id>/fazenda/<id>/estudo/<id>/documentos), POST — 016 R7, R8, R13; tela na Fase 6",
+    "documentos_revisao": "Envio de anexo na revisão (/empresa/<id>/fazenda/<id>/estudo/<id>/revisao/<id>/documentos), POST — 016 R8, R13; tela na Fase 6",
+    "documentos_categorias": "Categorias de documento da empresa (/empresa/<id>/categorias-de-documento), GET e POST — 016 R21; tela mínima até a Fase 6",
+    "documento_categoria_editar": "Editar categoria de documento (/empresa/<id>/categorias-de-documento/<id>/editar) — 016 R21; tela na Fase 6",
+    "documento_categoria_arquivar": "Arquivar categoria de documento (/empresa/<id>/categorias-de-documento/<id>/arquivar) — 016 R21; tela na Fase 6",
+    "empresa_armazenamento": "Uso e cota por fazenda da empresa (/empresa/<id>/armazenamento) — 016 R24, R25; tela mínima até a Fase 6",
+    "empresa_armazenamento_fazenda": "Definir, alterar ou limpar a cota da fazenda (/empresa/<id>/armazenamento/fazenda/<id>), POST — 016 R24, R25",
+    "anexo_baixar": "Download de anexo pela rota local (/anexos/<uuid>/baixar), 302 para URL assinada — 016 R9, R14",
+    "anexo_arquivar": "Arquivar anexo (/anexos/<uuid>/arquivar), POST com `subir_documento` — 016 R10",
+    "anexo_validade": "Alterar a validade do anexo (/anexos/<uuid>/validade), POST com `definir_validade_documento` — 016 R10, R15",
+    "anexo_eliminar": "Eliminar definitivamente o anexo (/anexos/<uuid>/eliminar), POST com `eliminar_documento` no alvo `Empresa` — 016 R23",
+    "armazenamento_plataforma": "Tela global de armazenamento (/armazenamento-plataforma), só o Administrador da plataforma — 016 R26; tela mínima até a Fase 6"
   },
   "funcoes": {
     "permissao.contexto.ler_categoria": "016 T2.4 — lê a variável assinada de categoria antes de o bloco mudá-la; sem tela própria",

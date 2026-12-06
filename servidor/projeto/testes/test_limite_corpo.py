@@ -59,6 +59,99 @@ def test_outras_rotas_e_metodos_nao_sao_afetados():
     assert _passa(outra).content == b'ok'
 
 
+ROTAS_DE_DOCUMENTO = (
+    '/empresa/1/fazenda/2/documentos',
+    '/empresa/1/fazenda/2/estudo/3/documentos',
+    '/empresa/1/fazenda/2/estudo/3/revisao/4/documentos',
+)
+
+
+def _acima_do_documento():
+    return settings.ANEXO_TAMANHO_MAXIMO_BYTES + FOLGA_MULTIPART + 1
+
+
+def test_rota_de_documento_acima_do_teto_e_413_antes_do_parse(settings):
+    # O corpo é pequeno: a recusa vem do Content-Length, sem ler nem parsear o multipart (016 R13, A13).
+    for rota in ROTAS_DE_DOCUMENTO:
+        resposta = Client().post(rota, data=b'x', content_type='multipart/form-data; boundary=x',
+                                 CONTENT_LENGTH=str(_acima_do_documento()))
+        assert (rota, resposta.status_code) == (rota, 413)
+        assert 'limite de anexo' in resposta.content.decode()
+
+
+def test_rota_de_documento_no_teto_passa_o_middleware(settings):
+    # Exatamente `ANEXO_TAMANHO_MAXIMO_BYTES + FOLGA_MULTIPART` passa: o arquivo em si é conferido na rota/serviço.
+    for rota in ROTAS_DE_DOCUMENTO:
+        requisicao = RequestFactory().post(rota, data=b'', content_type='application/octet-stream')
+        requisicao.META['CONTENT_LENGTH'] = str(settings.ANEXO_TAMANHO_MAXIMO_BYTES + FOLGA_MULTIPART)
+        assert _passa(requisicao).content == b'ok'
+
+
+def test_sem_content_length_na_rota_de_documento_e_recusado_com_411():
+    # Sem o cabeçalho, o corpo não tem teto antes do parse: a rota de documento recusa (016 R13).
+    for rota in ROTAS_DE_DOCUMENTO:
+        requisicao = RequestFactory().post(rota, data=b'', content_type='application/octet-stream')
+        requisicao.META.pop('CONTENT_LENGTH', None)
+        resposta = _passa(requisicao)
+        assert (rota, resposta.status_code) == (rota, 411)
+
+
+def test_content_length_invalido_na_rota_de_documento_e_recusado():
+    for rota in ROTAS_DE_DOCUMENTO:
+        requisicao = RequestFactory().post(rota, data=b'', content_type='application/octet-stream')
+        requisicao.META['CONTENT_LENGTH'] = 'nao-e-numero'
+        assert _passa(requisicao).status_code == 411
+
+
+def test_get_da_rota_de_documento_nao_e_afetado():
+    grande = RequestFactory().get('/empresa/1/fazenda/2/documentos')
+    grande.META['CONTENT_LENGTH'] = str(_acima_do_documento())
+    assert _passa(grande).content == b'ok'
+
+
+def test_o_teto_do_documento_vem_da_configuracao_nos_dois_sentidos(settings):
+    # O app é a autoridade: com a variável menor, o que passava no padrão é recusado; com a variável maior, um corpo
+    # acima do padrão antigo passa pelo app (o nginx é que precisa ser atualizado junto).
+    abaixo = RequestFactory().post(ROTAS_DE_DOCUMENTO[0], data=b'', content_type='application/octet-stream')
+    abaixo.META['CONTENT_LENGTH'] = str(settings.ANEXO_TAMANHO_MAXIMO_BYTES + FOLGA_MULTIPART)
+    assert _passa(abaixo).content == b'ok'
+    settings.ANEXO_TAMANHO_MAXIMO_BYTES = 1000
+    assert _passa(abaixo).status_code == 413
+    settings.ANEXO_TAMANHO_MAXIMO_BYTES = 20_000_000
+    acima_do_padrao = RequestFactory().post(ROTAS_DE_DOCUMENTO[0], data=b'', content_type='application/octet-stream')
+    acima_do_padrao.META['CONTENT_LENGTH'] = str(15_000_000)
+    assert _passa(acima_do_padrao).content == b'ok'
+
+
+def _bloco_da_location_documento():
+    texto = (Path(settings.DIRETORIO_BASE) / 'nginx' / 'default.conf').read_text(encoding='utf-8')
+    bloco = re.search(r'location ~ \^/empresa/.*?/documentos\$\s*\{(.*?)\n    \}', texto, re.DOTALL)
+    assert bloco, 'location do envio de documento não encontrada'
+    return bloco.group(1)
+
+
+def test_nginx_tem_location_propria_para_o_envio_de_documento():
+    bloco = _bloco_da_location_documento()
+    assert 'limit_req zone=anexos' in bloco
+    tamanho = re.search(r'client_max_body_size\s+(\d+)m;', bloco)
+    assert tamanho, 'client_max_body_size não definido na location de documento'
+    limite_mb = int(tamanho.group(1))
+    assert limite_mb >= math.ceil((settings.ANEXO_TAMANHO_MAXIMO_BYTES + FOLGA_MULTIPART) / (1024 * 1024))
+    # `limit_req_zone ... zone=anexos` está fora da location, no topo do arquivo.
+    texto = (Path(settings.DIRETORIO_BASE) / 'nginx' / 'default.conf').read_text(encoding='utf-8')
+    assert re.search(r'limit_req_zone \$chave_anexos zone=anexos:1m rate=\d+r/s;', texto)
+
+
+def test_nginx_nao_cobre_o_teto_do_app_quando_a_variavel_sobe(settings):
+    # O nginx é fixo no padrão; subir `PHATI_ANEXO_TAMANHO_MAXIMO_BYTES` exige atualizar a `location` junto (A13). Este
+    # teste mede o descompasso para o teste acima não passar por acaso.
+    settings.ANEXO_TAMANHO_MAXIMO_BYTES = 20_000_000
+    tamanho = re.search(r'client_max_body_size\s+(\d+)m;', _bloco_da_location_documento())
+    assert tamanho, 'client_max_body_size não definido na location de documento'
+    limite_nginx = int(tamanho.group(1)) * 1024 * 1024
+    assert limite_nginx < settings.ANEXO_TAMANHO_MAXIMO_BYTES + FOLGA_MULTIPART
+
+
 def test_nginx_aceita_na_rota_de_api_o_tamanho_do_envio_mais_a_folga():
     # Sem `client_max_body_size` o padrão do nginx é 1 MB e recusa o envio antes do app.
     texto = (Path(settings.DIRETORIO_BASE) / 'nginx' / 'default.conf').read_text(encoding='utf-8')

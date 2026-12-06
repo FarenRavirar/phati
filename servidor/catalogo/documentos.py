@@ -19,10 +19,11 @@ from catalogo.armazenamento import (
     MENSAGEM_ANEXOS_DESLIGADOS, PREFIXO_ANEXOS, TAG_ANEXO, AnexosDesligados, FalhaDeArmazenamento, armazenamento_atual,
 )
 from catalogo.conteudo_documento import ConteudoRecusado, RECURSO_BRUTO, validar
-from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo
+from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo
 from comum.auditoria import auditar
+from permissao.models import CategoriaDado
 from permissao.pode import com_permissao, com_permissao_categoria, escopo_arquivado, pode, pode_gerenciar_categoria
-from territorio.models import Empresa
+from territorio.models import Empresa, Fazenda
 
 # Estados que reservam cota (R24/R25): `falhou` e `eliminado` não somam. Download nunca consulta a cota.
 ESTADOS_QUE_RESERVAM = ('pendente', 'ativo', 'arquivado')
@@ -455,6 +456,85 @@ def resumo_da_plataforma(pessoa):
     """Total da conta e uso por empresa (R26). O total é a soma do mesmo `SUM` da lista; nunca soma cota."""
     empresas = uso_por_empresa(pessoa)
     return {'uso_total_bytes': sum(empresa['uso_bytes'] for empresa in empresas), 'empresas': empresas}
+
+
+# --- Apoio às rotas de página (016 T4.1): a view pede o alvo e o serviço decide a permissão -------------------------------
+
+
+def empresa_para_cota(pessoa, empresa_id):
+    """Empresa da tela de cota: só Administrador da empresa inteira ou da plataforma (R24). `PermissionDenied` = 404."""
+    with com_permissao(pessoa, 'ajustar_cota_armazenamento'):
+        empresa = Empresa.objects.filter(pk=empresa_id).first()
+        if empresa is None or not pode(pessoa, 'ajustar_cota_armazenamento', empresa):
+            raise PermissionDenied
+    return empresa
+
+
+def fazenda_com_acao(pessoa, empresa_id, fazenda_id, acao):
+    """Fazenda da URL com a `acao` exercida nela; fora do escopo ou sem a ação, `PermissionDenied` (404 na rota)."""
+    with com_permissao(pessoa, acao):
+        fazenda = Fazenda.objects.filter(pk=fazenda_id, empresa_id=empresa_id).first()
+        if fazenda is None or not pode(pessoa, acao, fazenda):
+            raise PermissionDenied
+    return fazenda
+
+
+def alvos_do_envio(pessoa, empresa_id, fazenda_id, *, estudo_id=None, revisao_id=None,
+                   categoria_documento_id=None, categoria_dado_id=None):
+    """(fazenda, estudo, revisao, categoria, categoria_dado) do POST de envio, lidos sob `subir_documento`.
+
+    A permissão fina (com a categoria de dado) continua em `enviar_documento`; aqui o alvo fora do escopo, a categoria
+    inexistente/de outra empresa e a revisão incoerente negam antes de ler o arquivo."""
+    fazenda = fazenda_com_acao(pessoa, empresa_id, fazenda_id, 'subir_documento')
+    with com_permissao(pessoa, 'subir_documento'):
+        estudo = revisao = None
+        if estudo_id is not None:
+            estudo = Estudo.objects.filter(pk=estudo_id, fazenda_id=fazenda.pk).first()
+            if estudo is None:
+                raise PermissionDenied
+        if revisao_id is not None:
+            if estudo is None:
+                raise PermissionDenied
+            revisao = RevisaoEstudo.objects.filter(
+                pk=revisao_id, estudo_id=estudo.pk, fazenda_id=fazenda.pk).first()
+            if revisao is None:
+                raise PermissionDenied
+        categoria = (CategoriaDocumento.objects.filter(
+            pk=categoria_documento_id, empresa_id=fazenda.empresa_id).first()
+            if categoria_documento_id is not None else None)
+        categoria_dado = (CategoriaDado.objects.filter(
+            pk=categoria_dado_id, empresa_id=fazenda.empresa_id).first()
+            if categoria_dado_id is not None else None)
+    if categoria is None or categoria_dado is None:
+        raise PermissionDenied
+    return fazenda, estudo, revisao, categoria, categoria_dado
+
+
+def documento_para_acao(pessoa, publico_id, acao):
+    """Documento pelo `publico_id` para arquivar ou alterar a validade: `acao` na fazenda, a categoria do dado e a
+    visibilidade de escrita da revisão/estudo (R7, R8). Fora do escopo ou negado, `PermissionDenied`."""
+    with com_permissao(pessoa, acao):
+        documento = (Documento.objects.select_related('fazenda', 'estudo', 'revisao', 'categoria_dado')
+                     .filter(publico_id=publico_id).exclude(estado='eliminado').first())
+        if documento is None:
+            raise PermissionDenied
+        if not pode(pessoa, acao, documento.fazenda, categoria=documento.categoria_dado):
+            raise PermissionDenied
+        if not _revisao_visivel(pessoa, documento.fazenda, documento.revisao_id, para_escrita=True):
+            raise PermissionDenied
+        if not _estudo_para_escrita(documento.estudo, documento.fazenda):
+            raise PermissionDenied
+    return documento
+
+
+def documento_para_eliminar(pessoa, publico_id):
+    """Documento pelo `publico_id` para a eliminação definitiva: a mesma decisão de `_pode_eliminar` (R23)."""
+    with com_permissao(pessoa, 'eliminar_documento'):
+        documento = (Documento.objects.select_related('fazenda').filter(publico_id=publico_id)
+                     .exclude(estado='eliminado').first())
+        if documento is None or not _pode_eliminar(pessoa, documento.fazenda):
+            raise PermissionDenied
+    return documento
 
 
 # shortcut: idade mínima técnica para a limpeza tocar em asset ou linha pendente/falhou, valor inicial não medido;
