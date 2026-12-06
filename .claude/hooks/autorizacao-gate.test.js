@@ -16,6 +16,9 @@ const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 
 const HOOK = path.join(__dirname, 'autorizacao-gate.js');
+// phati-specs ao lado do phati-dev (../phati-specs). O teste exige que exista (ver o teste de phati-specs, no fim).
+const PHATI_DEV = path.join(__dirname, '..', '..');
+const SPECS = path.join(PHATI_DEV, '..', 'phati-specs');
 
 // `ambiente` sobrepõe o do processo; sem `PHATI_GATE_WORKTREE` explícita, a variável sai do ambiente do filho
 // (o teste não herda a configuração da máquina de quem roda). `cwd` vai no payload, como o Claude Code faz.
@@ -120,6 +123,24 @@ const CASOS = [
   ['git push --mirror origin', 'push-proibido'],
   ['rtk git push --all', 'push-proibido'],
   ['git push --force-with-lease origin feat/x', 'push-force'],
+
+  // --- phati-specs (decisão do mantenedor, 2026-12-06): só o destino main é isento, por comando simples ---
+  // Feliz: main no phati-specs passa. Infelizes: o resto do phati-specs e o phati-dev seguem negados.
+  [`git -C ${SPECS} push origin main`, null],
+  [`git -C ${SPECS} push origin HEAD:main`, null],
+  [`git -C ${SPECS} push origin dev`, 'push-proibido'],
+  [`git -C ${SPECS} push --force origin main`, 'push-force'],
+  [`git -C ${SPECS} push origin :main`, 'push-proibido'],
+  [`git -C ${SPECS} push origin +main`, 'push-proibido'],
+  [`git -C ${SPECS} push --all origin`, 'push-proibido'],
+  [`git -C ${SPECS} push --delete origin main`, 'push-proibido'],
+  [`git -C ${PHATI_DEV} push origin main`, 'push-proibido'],
+  [`cd ${PHATI_DEV} && git push origin main`, 'push-proibido'],
+  [`git -C ${SPECS} push origin main && git -C ${PHATI_DEV} push origin main`, 'push-proibido'],
+  [`git -C ${SPECS} push origin main && git -C ${PHATI_DEV} push origin feat/x`, null],
+  ['git -C "$DIR" push origin main', 'push-proibido'],
+  // Prefixo de caminho parecido com o phati-specs não isenta: a comparação é por realpath, não por texto.
+  [`git -C ${SPECS}-falso push origin main`, 'push-proibido'],
 
   // --- PASSA: trabalho comum ---
   ['rtk rg "termo" servidor', null],
@@ -410,4 +431,21 @@ test('cd no comando muda o alvo: push sem destino depois de cd para repositório
 test('push sem destino com alvo indeterminado (variável) não nega por branch: falha aberta', () => {
   const dev = repoComCommit('dev');
   assert.equal(rodar('git -C "$DIR" push', {}, dev), null);
+});
+
+// phati-specs: o hook resolve ../phati-specs a partir da raiz do repo, por realpath. O teste exige a pasta: sem ela
+// o caso feliz não roda, e isso é falha, não pulo.
+test('phati-specs: caminho relativo a partir do phati-dev isenta o main; alvo que não é o phati-specs nega', () => {
+  assert.ok(fs.existsSync(SPECS), `phati-specs ausente em ${SPECS}: o caso feliz não roda`);
+  assert.equal(rodar('git -C ../phati-specs push origin main', {}, PHATI_DEV), null, 'feliz: relativo');
+  const r = rodar('git -C ../phati-dev push origin main', {}, SPECS);
+  assert.equal(r?.permissionDecision, 'deny', 'phati-dev visto a partir do phati-specs continua negado');
+  assert.match(r.permissionDecisionReason, /\[autorizacao-gate\/push-proibido\]/);
+});
+
+test('phati-specs: repositório temporário com main não é isento (só o realpath do phati-specs isenta)', () => {
+  const dir = repoComCommit('main');
+  const r = rodar('git push origin main', {}, dir);
+  assert.equal(r?.permissionDecision, 'deny');
+  assert.match(r.permissionDecisionReason, /\[autorizacao-gate\/push-proibido\]/);
 });

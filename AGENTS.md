@@ -89,7 +89,7 @@ Pausa 1 — aprovação nominal, por ação e a cada vez; não acumula. Só duas
 
 A autorização do commit cobre o que decorre dele no mesmo trabalho: push da branch de trabalho (git push -u origin <tipo>/<escopo>), abertura e atualização da PR, escrita na VM maruko (inclui build) e deploy, DNS, túnel, worktree (add|move|remove), instalação de lib, pacote, imagem, plugin, skill ou MCP, e acionar outro agente de IA. Esses itens não têm pergunta própria; valem §Segurança com IA, práticas 6 e 7.
 
-Continuam proibidos (deny no autorizacao-gate e em .claude/settings.json): --amend, push --force/-f/--force-with-lease, push para dev ou main (inclusive HEAD:main e +ref), git push --delete e :ref, desligar, reiniciar ou suspender a VM maruko. push em dev só por merge de PR.
+Continuam proibidos (deny no autorizacao-gate e em .claude/settings.json): --amend, push --force/-f/--force-with-lease, push para dev ou main (inclusive HEAD:main e +ref), exceto o repo phati-specs, que recebe docs direto em main (decisão do mantenedor, 2026-12-06), git push --delete e :ref, desligar, reiniciar ou suspender a VM maruko. push em dev só por merge de PR.
 
 Regra de domínio, não pergunta de agente: alterar dado de fazenda, revisão vigente ou permissão de acesso em ambiente real.
 
