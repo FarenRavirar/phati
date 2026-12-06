@@ -98,6 +98,21 @@ def test_falha_do_provedor_ao_listar_vira_erro_do_comando(base, arm, monkeypatch
 # --- Envio interrompido: linha pendente/falhou -----------------------------------------------------------------------------
 
 
+def test_eliminado_com_falha_no_provedor_vira_orfao_e_a_limpeza_apaga(base, arm):
+    """Falha do apagar depois da eliminação: a linha fica eliminada, o asset sem linha é órfão e a limpeza o remove."""
+    documento = _enviar(base)
+    public_id = documento.cloud_public_id
+    arm.falhar_em = 'apagar'
+    documentos.eliminar_documento(base['admin'], documento, 'Motivo')
+    arm.falhar_em = None
+    assert (public_id, 'image') in arm.objetos
+    _envelhecer_asset(arm, public_id)
+    _rodar(base)
+    assert (public_id, 'image') not in arm.objetos
+    documento.refresh_from_db()
+    assert (documento.estado, documento.cloud_public_id) == ('eliminado', None)
+
+
 def test_pendente_antigo_vira_falhou_e_o_asset_sai(base, arm):
     documento = _enviar(base)
     Documento.objects.filter(pk=documento.pk).update(estado='pendente')  # resposta perdida: a linha ficou pendente

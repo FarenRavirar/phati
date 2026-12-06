@@ -43,7 +43,8 @@ def test_default_conf_resolve_o_destino_pelo_docker_com_ttl_curto():
 def test_default_conf_inclui_o_alvo_no_server_e_nao_tem_app_fixo():
     ativas = _ativas(NGINX / 'default.conf')
     assert 'include /etc/nginx/alvo/alvo.conf;' in ativas
-    assert ativas.count('proxy_pass http://$alvo:8000;') == 2
+    # Três destinos: `/api/`, `/` e a `location` do envio de documento (016 R13); todos resolvem `$alvo`.
+    assert ativas.count('proxy_pass http://$alvo:8000;') == 3
     assert not any('proxy_pass http://app:' in linha for linha in ativas)
 
 

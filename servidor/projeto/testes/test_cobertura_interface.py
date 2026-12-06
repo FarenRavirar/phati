@@ -254,3 +254,16 @@ def test_view_de_dado_sob_include_e_com_http_response_tambem_e_vista():
 def test_acao_ver_revisao_em_analise_entra_na_matriz_com_texto():
     # Spec 015 T1.4: a ação nova do catálogo tem linha e texto na matriz (a tela vem na Fase 5).
     assert _matriz()['acoes']['ver_revisao_em_analise'].strip()
+
+
+def test_rotas_de_anexo_da_016_entram_na_matriz_com_texto():
+    # 016 T4.3: as rotas novas da Fase 4 têm linha e texto na matriz, e o teste acima as confere contra o URLconf.
+    esperadas = {
+        'documentos_fazenda', 'documentos_estudo', 'documentos_revisao', 'documentos_categorias',
+        'documento_categoria_editar', 'documento_categoria_arquivar', 'empresa_armazenamento',
+        'empresa_armazenamento_fazenda', 'anexo_baixar', 'anexo_arquivar', 'anexo_validade', 'anexo_eliminar',
+        'armazenamento_plataforma',
+    }
+    rotas = _matriz()['rotas']
+    assert esperadas <= set(rotas)
+    assert all(rotas[nome].strip() for nome in esperadas)

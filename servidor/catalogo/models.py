@@ -457,6 +457,8 @@ class Documento(models.Model):
     eliminado_por = models.ForeignKey(PESSOA, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     eliminado_em = models.DateTimeField(null=True, blank=True)
     justificativa_eliminacao = models.TextField(blank=True)
+    # Chave de idempotência do envio (016): o cliente manda um UUID por envio; nula = sem idempotência. Imutável para o app.
+    chave_envio = models.UUIDField(null=True, blank=True, editable=False)
     empresa_id: int
     fazenda_id: int
     estudo_id: int | None  # anotação para o pyright: FK nulável
@@ -477,6 +479,11 @@ class Documento(models.Model):
         constraints = [
             # Chave composta com a fazenda, o estudo e a revisão (FKs compostas, migração 0007): um anexo não aponta outra empresa.
             models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='documento_chave_composta'),
+            # Reenvio com a mesma chave na mesma fazenda é o mesmo anexo: a segunda linha não entra (corrida, achado 11).
+            # `falhou` e `eliminado` saem do índice: um envio novo com a chave pode nascer depois deles (sem 500).
+            models.UniqueConstraint(fields=['fazenda', 'chave_envio'],
+                                    condition=Q(chave_envio__isnull=False) & ~Q(estado__in=['falhou', 'eliminado']),
+                                    name='documento_chave_envio_unica'),
             models.CheckConstraint(condition=Q(estado__in=list(ESTADOS_DOCUMENTO)), name='documento_estado_conhecido'),
             models.CheckConstraint(condition=Q(revisao__isnull=True) | Q(estudo__isnull=False), name='documento_revisao_exige_estudo'),
             models.CheckConstraint(condition=Q(estado='eliminado', cloud_type='') | Q(cloud_type=CLOUD_TYPE_DOCUMENTO),

@@ -1,0 +1,23 @@
+{% extends "casca.html" %}
+{% block titulo %}Categorias de documento{% endblock %}
+{% block conteudo %}
+{% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo %}
+{% if erro %}{% include "componentes/aviso.html" with tipo="erro" texto=erro only %}{% endif %}
+<section class="ag-painel">
+<header class="ag-painel-topo"><div><h2>Categorias de documento</h2><p class="ag-painel-sub">Valem para todas as fazendas da empresa.</p></div></header>
+<div class="ag-painel-corpo">
+{% if categorias %}
+<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">Categorias de documento da empresa</caption>
+<thead><tr><th scope="col">Nome</th><th scope="col">Validade usual</th><th scope="col">Ações</th></tr></thead>
+<tbody>{% for categoria in categorias %}<tr>
+<td>{{ categoria.nome }}</td>
+<td>{% if categoria.validade_usual_dias %}{{ categoria.validade_usual_dias }} dias{% else %}Sem validade usual{% endif %}</td>
+<td><a href="{% url 'documento_categoria_editar' empresa.pk categoria.pk %}">Editar</a> · <a href="{% url 'documento_categoria_arquivar' empresa.pk categoria.pk %}">Arquivar</a></td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}
+{% include "componentes/vazio.html" with titulo="Sem categorias" texto="Nenhuma categoria de documento ativa." only %}
+{% endif %}
+</div>
+</section>
+{% endblock %}

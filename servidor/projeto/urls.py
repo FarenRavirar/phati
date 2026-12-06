@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 
-from projeto import auditoria_paginas, busca, camadas_paginas, cargos_paginas, empresas, estudos_paginas, fazenda, inicio, mapa, monitor_google, paginas, paginas_acesso, pessoas_paginas, revisoes_paginas, saude, sino, termos, territorio_paginas, tipos_estudo_paginas
+from projeto import auditoria_paginas, busca, camadas_paginas, cargos_paginas, documentos_paginas, empresas, estudos_paginas, fazenda, inicio, mapa, monitor_google, paginas, paginas_acesso, pessoas_paginas, revisoes_paginas, saude, sino, termos, territorio_paginas, tipos_estudo_paginas
 from projeto.api import api
 
 _EMPRESA = 'empresa/<int:empresa_id>/'
@@ -88,6 +88,28 @@ ESTUDOS = [
     path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/itens/<int:item_id>/retirar', revisoes_paginas.item_retirar, name='estudo_revisao_item_retirar'),
 ]
 
+# Anexos de documento (016 R7, R9, R10, R21, R24, R25, R26; T4.1): envio no molde aninhado, ações pelo `publico_id`,
+# categorias e armazenamento na empresa e a tela global da plataforma. A tela completa é a Fase 6.
+DOCUMENTOS = [
+    path(_FAZENDA + 'documentos', documentos_paginas.documentos_fazenda, name='documentos_fazenda'),
+    path(_ESTUDOS + '<int:estudo_id>/documentos', documentos_paginas.documentos_estudo, name='documentos_estudo'),
+    path(_ESTUDOS + '<int:estudo_id>/revisao/<int:revisao_id>/documentos', documentos_paginas.documentos_revisao,
+         name='documentos_revisao'),
+    path(_EMPRESA + 'categorias-de-documento', documentos_paginas.categorias, name='documentos_categorias'),
+    path(_EMPRESA + 'categorias-de-documento/<int:categoria_id>/editar', documentos_paginas.categoria_editar,
+         name='documento_categoria_editar'),
+    path(_EMPRESA + 'categorias-de-documento/<int:categoria_id>/arquivar', documentos_paginas.categoria_arquivar,
+         name='documento_categoria_arquivar'),
+    path(_EMPRESA + 'armazenamento', documentos_paginas.armazenamento, name='empresa_armazenamento'),
+    path(_EMPRESA + 'armazenamento/fazenda/<int:fazenda_id>', documentos_paginas.armazenamento_fazenda,
+         name='empresa_armazenamento_fazenda'),
+    path('anexos/<uuid:publico_id>/baixar', documentos_paginas.baixar, name='anexo_baixar'),
+    path('anexos/<uuid:publico_id>/arquivar', documentos_paginas.arquivar, name='anexo_arquivar'),
+    path('anexos/<uuid:publico_id>/validade', documentos_paginas.validade, name='anexo_validade'),
+    path('anexos/<uuid:publico_id>/eliminar', documentos_paginas.eliminar, name='anexo_eliminar'),
+    path('armazenamento-plataforma', documentos_paginas.armazenamento_plataforma, name='armazenamento_plataforma'),
+]
+
 urlpatterns = [path('api/v1/', api.urls), path('painel/', admin.site.urls),
                path('redefinir-senha', paginas.redefinir_senha, name='redefinir_senha'),
                path('saude', saude.saude, name='saude'),
@@ -116,7 +138,7 @@ urlpatterns = [path('api/v1/', api.urls), path('painel/', admin.site.urls),
                path('camadas/', camadas_paginas.pendencias, name='camadas_pendencias'),  # 012 R25: envios aguardando publicação
                path('camadas/nova/', camadas_paginas.escolher_fazenda, name='camadas_escolher_fazenda'),  # 012 T8.4a: fazenda antes do envio
                path('', include('pacote.urls')),
-               *TERRITORIO, *CAMADAS, *PESSOAS, *CARGOS, *TIPOS_DE_ESTUDO, *ESTUDOS]
+               *TERRITORIO, *CAMADAS, *PESSOAS, *CARGOS, *TIPOS_DE_ESTUDO, *ESTUDOS, *DOCUMENTOS]
 
 # O padrão do Django renderiza o 500 sem a requisição, e sem ela o molde não leva o nonce da política de conteúdo.
 handler500 = 'projeto.paginas.erro_500'

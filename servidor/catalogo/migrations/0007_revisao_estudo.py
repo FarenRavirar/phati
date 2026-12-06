@@ -564,6 +564,7 @@ class Migration(migrations.Migration):
                 ('arquivado_em', models.DateTimeField(blank=True, null=True)),
                 ('eliminado_em', models.DateTimeField(blank=True, null=True)),
                 ('justificativa_eliminacao', models.TextField(blank=True)),
+                ('chave_envio', models.UUIDField(blank=True, editable=False, null=True)),
                 ('arquivado_por', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to=settings.AUTH_USER_MODEL)),
                 ('categoria_dado', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='permissao.categoriadado')),
                 ('categoria_documento', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='documentos', to='catalogo.categoriadocumento')),
@@ -575,6 +576,10 @@ class Migration(migrations.Migration):
                 ('revisao', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.revisaoestudo')),
             ],
             options={'db_table': TABELA_DOCUMENTO},
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.UniqueConstraint(condition=models.Q(('chave_envio__isnull', False), models.Q(('estado__in', ['falhou', 'eliminado']), _negated=True), _connector='AND'), fields=('fazenda', 'chave_envio'), name='documento_chave_envio_unica'),
         ),
         migrations.AddConstraint(
             model_name='categoriadocumento',

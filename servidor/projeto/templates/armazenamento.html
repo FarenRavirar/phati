@@ -1,0 +1,23 @@
+{% extends "casca.html" %}
+{% block titulo %}Armazenamento{% endblock %}
+{% block conteudo %}
+{% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo %}
+<section class="ag-painel">
+<header class="ag-painel-topo"><div><h2>Uso e cota por fazenda</h2><p class="ag-painel-sub">O uso soma os documentos guardados (pendente, ativo e arquivado). Eliminado libera.</p></div></header>
+<div class="ag-painel-corpo">
+{% if linhas %}
+<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">Uso e cota de armazenamento por fazenda</caption>
+<thead><tr><th scope="col">Fazenda</th><th scope="col">Uso</th><th scope="col">Cota</th><th scope="col">Situação</th></tr></thead>
+<tbody>{% for linha in linhas %}<tr>
+<td>{{ linha.fazenda.nome }}</td>
+<td>{{ linha.uso_mb }} MB <span class="ag-celula-sub">{{ linha.uso_bytes }} bytes</span></td>
+<td>{% if linha.cota_bytes is None %}Sem limite{% else %}{{ linha.cota_mb }} MB <span class="ag-celula-sub">{{ linha.cota_bytes }} bytes</span>{% endif %}</td>
+<td>{% if linha.situacao == 'sem_limite' %}Sem limite{% elif linha.situacao == 'acima' %}Cota abaixo do uso: novos envios bloqueados{% else %}Dentro da cota{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}
+{% include "componentes/vazio.html" with titulo="Sem fazendas" texto="A empresa ainda não tem fazenda para medir o armazenamento." only %}
+{% endif %}
+</div>
+</section>
+{% endblock %}

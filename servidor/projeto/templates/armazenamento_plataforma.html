@@ -1,0 +1,24 @@
+{% extends "casca.html" %}
+{% block titulo %}Armazenamento da plataforma{% endblock %}
+{% block conteudo %}
+{% include "componentes/cabecalho_pagina.html" with titulo=titulo %}
+<section class="ag-painel">
+<header class="ag-painel-topo"><div><h2>Total da conta</h2><p class="ag-painel-sub">{{ resumo.uso_total_bytes }} bytes guardados em documentos de todas as empresas.</p></div></header>
+<div class="ag-painel-corpo">
+{% if resumo.empresas %}
+<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">Uso e cota por empresa</caption>
+<thead><tr><th scope="col">Empresa</th><th scope="col">Uso</th><th scope="col">Fazendas com cota</th><th scope="col">Fazendas sem limite</th><th scope="col">Soma das cotas</th></tr></thead>
+<tbody>{% for empresa in resumo.empresas %}<tr>
+<td>{{ empresa.nome }}</td>
+<td>{{ empresa.uso_bytes }} bytes</td>
+<td>{{ empresa.fazendas_com_cota }} de {{ empresa.fazendas }}</td>
+<td>{{ empresa.fazendas_sem_limite }}</td>
+<td>{% if empresa.fazendas_com_cota %}{{ empresa.soma_cotas_bytes }} bytes{% else %}Sem cota definida{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}
+{% include "componentes/vazio.html" with titulo="Sem empresas" texto="Nenhuma empresa cadastrada." only %}
+{% endif %}
+</div>
+</section>
+{% endblock %}
