@@ -98,6 +98,8 @@ SECURE_CSP = {
 AMBIENTE = os.environ.get('PHATI_AMBIENTE', 'producao')
 AMBIENTES_DE_TESTE = ('local', 'homologacao', 'teste')
 MAPA_TESTE_ATIVO = os.environ.get('PHATI_MAPA_TESTE_ATIVO') == '1'
+# Anexos (016 T7.1): `memoria` troca o Cloudinary por adaptador em memória; o guard fica em catalogo/armazenamento.py.
+ARMAZENAMENTO_TESTE = os.environ.get('PHATI_ARMAZENAMENTO_TESTE', '')
 if MAPA_TESTE_ATIVO and AMBIENTE not in AMBIENTES_DE_TESTE:
     raise ImproperlyConfigured(f'PHATI_MAPA_TESTE_ATIVO=1 só vale com PHATI_AMBIENTE em {", ".join(AMBIENTES_DE_TESTE)}.')
 # Geometria da prévia sobre o mapa (008 R12): feições por resposta, padrão e teto. Passar o teto recusa com 422.
