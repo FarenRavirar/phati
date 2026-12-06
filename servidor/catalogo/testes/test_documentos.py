@@ -18,7 +18,7 @@ from catalogo import documentos
 from catalogo.armazenamento import AnexosDesligados, ArmazenamentoDesligado, FalhaDeArmazenamento
 from catalogo.documentos import CategoriaDesatualizada, CotaExcedida, DocumentoRecusado
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 from comum.models import EventoAuditoria
 from permissao.models import CategoriaDado
 from permissao.pode import esquecer

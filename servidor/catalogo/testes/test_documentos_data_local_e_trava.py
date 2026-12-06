@@ -13,7 +13,7 @@ from django.test.utils import CaptureQueriesContext
 
 from catalogo import documentos
 from catalogo.models import CategoriaDocumento, Estudo, RevisaoEstudo, Tema
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 from permissao.models import Cargo, CargoPermissao, CategoriaDado
 
 pytestmark = pytest.mark.django_db

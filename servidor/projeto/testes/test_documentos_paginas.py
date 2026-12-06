@@ -5,6 +5,7 @@ Dado sintético; o armazenamento é o falso em memória de `catalogo/testes/supo
 são da Fase 6; aqui os GET conferem o status e o contexto/HTML mínimo.
 """
 
+import re
 import uuid
 from datetime import timedelta
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ from catalogo import documentos
 from catalogo.armazenamento import MENSAGEM_ANEXOS_DESLIGADOS, AnexosDesligados, ArmazenamentoDesligado, FalhaDeArmazenamento
 from catalogo.documentos import CotaExcedida, DocumentoRecusado
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo, Tema
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 from comum.models import EventoAuditoria
 from identidade.models import Pessoa
 from permissao.models import Cargo, CargoPermissao, CategoriaDado
@@ -630,6 +631,20 @@ def test_ajustar_cota_define_altera_e_limpa_com_auditoria(cenario, admin):
 def test_cota_invalida_e_400_sem_gravar(cenario, admin, valor):
     resposta = admin.cliente.post(_url_armazenamento_fazenda(cenario, cenario.f1), {'cota_mb': valor})
     assert resposta.status_code == 400
+    assert not CotaArmazenamento.objects.exists()
+
+
+def test_cota_recusada_devolve_o_valor_digitado_em_campo_de_texto(cenario, admin):
+    """Regressão (016 T7.1): campo `type=number` apaga o texto inválido ao voltar do 400 (o navegador sanitiza). O campo é
+    texto com `inputmode=numeric`, e o servidor segue validando; o valor digitado volta no `value` da linha."""
+    resposta = admin.cliente.post(_url_armazenamento_fazenda(cenario, cenario.f1), {'cota_mb': 'dez'})
+    assert resposta.status_code == 400
+    html = resposta.content.decode()
+    achado = re.search(r'<input[^>]*name="cota_mb"[^>]*>', html)
+    assert achado is not None, 'campo cota_mb ausente na página de armazenamento'
+    campo = achado.group(0)
+    assert 'type="text"' in campo and 'inputmode="numeric"' in campo
+    assert 'value="dez"' in campo
     assert not CotaArmazenamento.objects.exists()
 
 

@@ -12,7 +12,7 @@ from django.urls import reverse
 
 from catalogo import documentos
 from catalogo.models import CategoriaDocumento, Documento
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 from identidade.models import Pessoa
 from permissao.models import CategoriaDado
 from projeto.testes.conftest import SENHA

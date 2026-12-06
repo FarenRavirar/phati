@@ -9,10 +9,7 @@ from catalogo.armazenamento import (
     TAG_ANEXO,
     TIPO_AUTENTICADO,
 )
-from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
-
-# `ArmazenamentoEmMemoria` mudou para `catalogo.armazenamento_memoria` (T7.1); reexportado aqui para os testes existentes.
-__all__ = ['ArmazenamentoEmMemoria', 'ArmazenamentoFalsoS3']
+__all__ = ['ArmazenamentoFalsoS3']
 
 
 class ArmazenamentoFalsoS3(ArmazenamentoDeAnexos):

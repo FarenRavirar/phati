@@ -738,9 +738,10 @@ def _empresa_para_cota(requisicao, empresa_id):
 
 
 def _mb_texto(valor_bytes):
+    """MB decimal com até 6 casas: 1 MB = 1.000.000 bytes, então 6 casas são exatas. Com 2, 1 byte saía "0" (016 T7.1)."""
     if valor_bytes is None:
         return None
-    return f'{valor_bytes / MB:.2f}'.rstrip('0').rstrip('.').replace('.', ',')
+    return f'{valor_bytes / MB:.6f}'.rstrip('0').rstrip('.').replace('.', ',')
 
 
 def _texto_da_situacao(situacao, uso_mb, cota_mb):

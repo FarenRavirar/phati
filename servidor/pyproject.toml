@@ -35,5 +35,8 @@ markers = ["docker: precisa do daemon Docker e da imagem nginx local; deselecion
 testpaths = ["comum", "identidade", "territorio", "permissao", "pacote", "catalogo", "projeto"]
 
 [tool.pyright]
+# venv local da raiz do repo: sem isso o Pyright do editor não acha django/pytest (medido: 874 reportMissingImports).
+venvPath = ".."
+venv = ".venv"
 include = ["comum", "identidade", "territorio", "permissao", "pacote", "catalogo", "projeto"]
 exclude = ["**/migrations"]

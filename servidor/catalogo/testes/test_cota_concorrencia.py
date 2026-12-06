@@ -15,7 +15,7 @@ from django.db import connection
 from catalogo import documentos
 from catalogo.documentos import CotaExcedida
 from catalogo.models import CategoriaDocumento, Documento
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 from comum.models import EventoAuditoria
 from permissao.models import CategoriaDado
 

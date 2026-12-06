@@ -21,7 +21,7 @@ from catalogo import documentos, estudos
 from catalogo.armazenamento import ArmazenamentoDesligado, FalhaDeArmazenamento
 from catalogo.documentos import DocumentoRecusado
 from catalogo.models import CategoriaDocumento, Documento, Estudo, RevisaoEstudo, Tema
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 from identidade.models import Pessoa
 from permissao.models import Cargo, CargoPermissao, CategoriaDado, Concessao
 from projeto.testes.conftest import SENHA

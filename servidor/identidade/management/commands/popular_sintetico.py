@@ -131,8 +131,8 @@ def _papeis_de_acesso(administrador_a, empresa_a, fazenda_a1, credencial):
     """Pessoas dos papéis da 016 T7.1, cada uma com a própria concessão (nenhuma compartilha conta com outro papel).
 
     Concessão vencida e revogada são gravadas como o produto grava (início e fim no passado; revogação com quem revogou),
-    para o acesso negado por URL direta. Técnico sem `baixar_documento` usa cargo personalizado de base `tecnico` sem
-    permissão: o cargo-base de fábrica já traz o direito."""
+    para o acesso negado por URL direta. Técnico sem `baixar_documento` usa cargo personalizado de base `tecnico` com as
+    permissões do técnico de fábrica menos esse código (copiadas do cargo de fábrica, não listadas à mão)."""
     agora = timezone.now()
     # `de_base=True`: o cargo-base de fábrica, não o personalizado de mesma base criado logo abaixo.
     curador = Cargo.objects.get(empresa=empresa_a, base='curador', de_base=True)
@@ -141,7 +141,7 @@ def _papeis_de_acesso(administrador_a, empresa_a, fazenda_a1, credencial):
     sem_baixar = Cargo.objects.create(empresa=empresa_a, nome='Técnico sem baixar sintético', base='tecnico')
     # As permissões do técnico de fábrica menos `baixar_documento`: sem `ver`, a fazenda nem aparece na lista.
     CargoPermissao.objects.bulk_create(
-        CargoPermissao(cargo=sem_baixar, permissao_id=permissao.permissao_id)
+        CargoPermissao(cargo=sem_baixar, permissao=permissao.permissao)
         for permissao in CargoPermissao.objects.filter(cargo=tecnico).exclude(permissao_id='baixar_documento')
     )
     papeis = {}

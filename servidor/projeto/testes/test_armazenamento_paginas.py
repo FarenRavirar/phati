@@ -15,9 +15,10 @@ from django.utils import timezone
 
 from catalogo import documentos
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 from identidade.models import Pessoa
 from permissao.models import CategoriaDado
+from projeto.documentos_paginas import _mb_texto
 from projeto.testes.conftest import SENHA
 
 pytestmark = pytest.mark.django_db
@@ -248,3 +249,20 @@ def test_fazenda_arquivada_nao_recebe_ajuste_e_404(cenario, admin):
     cenario.f1.save(update_fields=['arquivada_em', 'arquivada_por', 'arquivamento'])
     assert admin.cliente.post(_url_ajuste(cenario, cenario.f1), {'cota_mb': '1'}).status_code == 404
     assert not CotaArmazenamento.objects.exists()
+
+
+# Regressão (016 T7.1): uso ou cota em bytes que não chegam a 1 MB liam "0 MB" no aviso, como se fossem zero.
+# Medido no navegador: a cota de 1 byte da A3 saía "Cota (0 MB) abaixo do uso atual (0 MB)".
+@pytest.mark.parametrize(('bytes_', 'texto'), [
+    (0, '0'),
+    (1, '0,000001'),
+    (2048, '0,002048'),
+    (1_000_000, '1'),
+    (1_500_000, '1,5'),
+])
+def test_mb_texto_le_mb_exato_e_nao_arredonda_para_zero(bytes_, texto):
+    assert _mb_texto(bytes_) == texto
+
+
+def test_mb_texto_ausente_nao_vira_zero():
+    assert _mb_texto(None) is None

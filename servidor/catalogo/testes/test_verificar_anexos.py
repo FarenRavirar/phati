@@ -16,7 +16,7 @@ from django.core.management.base import CommandError
 
 from catalogo.armazenamento import MENSAGEM_ANEXOS_DESLIGADOS, TAG_ANEXO, FalhaDeArmazenamento
 from catalogo.management.commands import verificar_anexos as comando
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 
 IDS = [formato[0] for formato in comando.FORMATOS]
 SUCESSO = 'envio ok; download ok; apagar ok'

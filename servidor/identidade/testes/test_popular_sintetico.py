@@ -15,6 +15,7 @@ from django.utils import timezone
 from identidade import login
 from identidade.models import Pessoa
 from pacote.models import VersaoPacote
+from permissao.models import CargoPermissao
 from permissao.convite import convites_da_pessoa
 from permissao.pode import pode
 from territorio.listagem import fazendas_autorizadas
@@ -283,6 +284,19 @@ def test_escopo_de_cada_papel_t71(dados):
     assert fazendas('administrador_fazenda') == {a1}
     assert fazendas('tecnico_com_baixar') == {a1}
     assert fazendas('tecnico_sem_baixar') == {a1}
+
+
+def test_tecnico_sem_baixar_tem_as_permissoes_de_fabrica_menos_baixar_documento(dados):
+    # Feliz: vê a fazenda A1 e tem exatamente o conjunto do técnico de fábrica, sem `baixar_documento` (016 T7.1).
+    empresa_id = dados['empresa_a']
+    de_fabrica = set(CargoPermissao.objects.filter(cargo__empresa_id=empresa_id, cargo__base='tecnico', cargo__de_base=True)
+                     .values_list('permissao_id', flat=True))
+    sem_baixar = set(CargoPermissao.objects.filter(cargo__empresa_id=empresa_id, cargo__nome='Técnico sem baixar sintético')
+                     .values_list('permissao_id', flat=True))
+    assert 'baixar_documento' in de_fabrica  # controle: o de fábrica tem o código que o outro não pode ter
+    assert sem_baixar == de_fabrica - {'baixar_documento'}
+    pessoa = _pessoa(dados, dados['papeis']['tecnico_sem_baixar']['cpf'])
+    assert [fazenda.pk for fazenda in fazendas_autorizadas(pessoa)] == [dados['fazendas_a'][0]]
 
 
 def test_so_o_tecnico_com_o_cargo_de_fabrica_baixa_documento(dados):

@@ -14,7 +14,7 @@ from catalogo import documentos
 from catalogo.armazenamento import ArmazenamentoDesligado, FalhaDeArmazenamento, TAG_ANEXO
 from catalogo.documentos import IDADE_MINIMA_ORFAO_SEGUNDOS
 from catalogo.models import CategoriaDocumento, Documento
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 from permissao.models import CategoriaDado
 
 pytestmark = pytest.mark.django_db
