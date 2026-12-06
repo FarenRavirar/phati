@@ -161,3 +161,20 @@ def test_nginx_aceita_na_rota_de_api_o_tamanho_do_envio_mais_a_folga():
     assert tamanho, 'client_max_body_size não definido no bloco /api/'
     limite_mb = int(tamanho.group(1))
     assert limite_mb >= math.ceil((LIMITES_PADRAO.tamanho_bytes + FOLGA_MULTIPART) / (1024 * 1024))
+
+
+def _nginx_cobre_o_padrao_do_app():
+    """`client_max_body_size` da location de documento, em bytes, contra o teto do app (barreira; 016 R13)."""
+    tamanho = re.search(r'client_max_body_size\s+(\d+)m;', _bloco_da_location_documento())
+    assert tamanho, 'client_max_body_size não definido na location de documento'
+    return int(tamanho.group(1)) * 1024 * 1024 >= settings.ANEXO_TAMANHO_MAXIMO_BYTES + FOLGA_MULTIPART
+
+
+def test_barreira_nginx_cobre_o_padrao_do_app_em_bytes(settings):
+    # Se o padrão do app subir sem o nginx acompanhar, esta barreira falha antes do deploy.
+    assert _nginx_cobre_o_padrao_do_app()
+
+
+def test_barreira_pega_o_padrao_que_sobe_sem_o_nginx(settings):
+    settings.ANEXO_TAMANHO_MAXIMO_BYTES = 20_000_000  # padrão subiu, nginx fica em 11m: a barreira tem de recusar
+    assert not _nginx_cobre_o_padrao_do_app()

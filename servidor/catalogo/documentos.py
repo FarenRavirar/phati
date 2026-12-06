@@ -31,10 +31,32 @@ ESTADOS_QUE_RESERVAM = ('pendente', 'ativo', 'arquivado')
 _PREFIXO_TRAVA_COTA = 0xC07A
 _NOME_CATEGORIA_MAXIMO = 200
 _ACOES_DE_LISTA = ('subir_documento', 'baixar_documento', 'gerenciar_categoria_documento')
+MENSAGEM_CATEGORIA_DESATUALIZADA = 'A categoria mudou desde que você abriu o formulário. Recarregue.'
+MENSAGEM_ENVIO_EM_ANDAMENTO = 'Envio já em andamento.'
+# Textos fixos que a rota pode devolver ao usuário (016 R3, R21; CodeQL: a resposta não repassa texto de exceção). Os
+# literais de `DocumentoRecusado` e de `ConteudoRecusado` (`conteudo_documento.py`) entram aqui; teste confere o conjunto.
+MENSAGENS_DE_RECUSA = frozenset({
+    'Validade inválida.', 'Validade usual deve ser inteiro positivo em dias, ou vazia.',
+    'Validade usual da categoria não cabe em uma data.', 'Validade usual não cabe em uma data.',
+    'Justificativa obrigatória para eliminar.', 'Categoria de documento inválida.', 'Nome de categoria inválido.',
+    'Já existe categoria ativa com esse nome.', 'Informe um inteiro positivo em bytes, ou deixe vazio para sem limite.',
+    'Só documento ativo pode ser arquivado.', 'Validade só muda em documento ativo ou arquivado.',
+    'Envio em andamento: não é possível eliminar agora.', 'Arquivo vazio.', 'Arquivo acima do limite de anexo.',
+    'HTML e SVG não são aceitos como anexo.', 'Arquivo com entradas demais.',
+    'Arquivo com macro, objeto incorporado ou embeddings.', 'Arquivo com macro habilitada.',
+    'Arquivo com construção perigosa.', 'Arquivo com DTD ou entidade não aceito.', 'Arquivo com relação externa.',
+    'Arquivo com nome de entrada duplicado.', 'Método de compressão não aceito.',
+    'Arquivo descompactado grande demais.', 'Extensão não corresponde ao conteúdo do arquivo.',
+    'Formato de arquivo não aceito.', MENSAGEM_ENVIO_EM_ANDAMENTO,
+})
 
 
 class CotaExcedida(Exception):
     """Envio recusado pela cota da fazenda (409). Nada foi criado nem enviado ao provedor (R24)."""
+
+
+class CategoriaDesatualizada(Exception):
+    """Edição de categoria com valores vistos diferentes dos atuais (409): outra edição ganhou a corrida (R21)."""
 
 
 class DocumentoRecusado(ValueError):
@@ -52,6 +74,19 @@ def uso_bytes(fazenda):
     """Bytes que a fazenda consome: `pendente`, `ativo` e `arquivado` (R25). `falhou` e `eliminado` não entram."""
     return Documento.objects.filter(fazenda=fazenda, estado__in=ESTADOS_QUE_RESERVAM).aggregate(
         total=Sum('tamanho_bytes'))['total'] or 0
+
+
+def uso_por_fazenda(empresa_id):
+    """Bytes por fazenda da empresa numa consulta, com o mesmo filtro de `uso_bytes`. Fazenda sem linha não aparece."""
+    linhas = (Documento.objects.filter(empresa_id=empresa_id, estado__in=ESTADOS_QUE_RESERVAM)
+              .order_by().values('fazenda_id').annotate(total=Sum('tamanho_bytes')))
+    return {linha['fazenda_id']: linha['total'] for linha in linhas}
+
+
+def cotas_por_fazenda(fazendas):
+    """Cota em bytes por fazenda, numa consulta. Fazenda sem linha não aparece: sem limite, nunca zero."""
+    consulta = CotaArmazenamento.objects.filter(fazenda_id__in=[fazenda.pk for fazenda in fazendas])
+    return dict(consulta.values_list('fazenda_id', 'cota_bytes'))
 
 
 def _cota_da_fazenda(fazenda):
@@ -116,25 +151,50 @@ def _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao):
         raise PermissionDenied
 
 
-def _reservar_documento(pessoa, fazenda, conteudo, categoria, categoria_dado, estudo, revisao, validade_em, agora):
+def _documento_da_chave(fazenda, chave_envio):
+    """Documento já criado com esta chave de envio na fazenda, fora de `falhou`/`eliminado`; None se não há.
+    Chamar com a trava da fazenda (`_travar_cota`) já tomada, para que o lookup e a reserva sejam uma seção."""
+    if chave_envio is None:
+        return None
+    return Documento.objects.filter(fazenda=fazenda, chave_envio=chave_envio).exclude(
+        estado__in=('falhou', 'eliminado')).first()
+
+
+def _repetido(documento):
+    """Envio repetido com a mesma chave devolve o mesmo documento, sem linha nova, sem provedor e sem cota nova. Enquanto
+    o primeiro envio ainda está `pendente`, o repetido é recusado (409 na rota)."""
+    if documento.estado == 'pendente':
+        raise DocumentoRecusado(MENSAGEM_ENVIO_EM_ANDAMENTO)
+    return documento
+
+
+def _reservar_documento(pessoa, fazenda, conteudo, categoria, categoria_dado, estudo, revisao, validade_em, agora,
+                        chave_envio=None):
     """Cria a linha `pendente` (reserva a cota) na transação de `com_permissao`: o commit vem antes do upload (R24)."""
     publico_id = uuid.uuid4()
     cloud_public_id = f'{PREFIXO_ANEXOS}{publico_id}'  # `anexos/<uuid>` (016 A5): sem fazenda, sem nome
     if conteudo.recurso == RECURSO_BRUTO:
         cloud_public_id += f'.{conteudo.extensao}'  # em `raw` a extensão faz parte do public_id (R5)
+    # Relida na transação da reserva: arquivada depois de `alvos_do_envio` vira recusa (R21). Sem `select_for_update`: sob o
+    # papel que envia a RLS esconde a linha travada (medido: os dois testes RLS de envio caem com `select_for_update`).
+    # shortcut: há janela entre esta leitura e o commit da reserva; trava compartilhada com `arquivar_categoria` se exigida.
+    if not CategoriaDocumento.objects.filter(pk=categoria.pk, empresa_id=fazenda.empresa_id, arquivada_em__isnull=True).exists():
+        raise DocumentoRecusado('Categoria de documento inválida.')
     validade = _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em, agora.date())
     _travar_cota(fazenda.pk)
     cota = _cota_da_fazenda(fazenda)
     if cota is not None and uso_bytes(fazenda) + conteudo.tamanho_bytes > cota:
         raise CotaExcedida('Cota de armazenamento da fazenda excedida. Novos envios bloqueados.')
-    documento = Documento.objects.create(
-        publico_id=publico_id, empresa=fazenda.empresa, fazenda=fazenda, estudo=estudo, revisao=revisao,
-        categoria_documento=categoria, categoria_dado=categoria_dado, nome_exibicao=conteudo.nome_exibicao,
-        extensao=conteudo.extensao, mime=conteudo.mime, tamanho_bytes=conteudo.tamanho_bytes,
-        sha256=conteudo.sha256, cloud_public_id=cloud_public_id, cloud_resource_type=conteudo.recurso,
-        cloud_type='authenticated', cloud_format=conteudo.tipo, cloud_tag=TAG_ANEXO, validade_em=validade,
-        estado='pendente', criado_por=pessoa,
-    )
+    # Savepoint: a UNIQUE da chave (`documento_chave_envio_unica`) pode recusar a linha numa corrida; a transação segue usável.
+    with transaction.atomic():
+        documento = Documento.objects.create(
+            publico_id=publico_id, empresa=fazenda.empresa, fazenda=fazenda, estudo=estudo, revisao=revisao,
+            categoria_documento=categoria, categoria_dado=categoria_dado, nome_exibicao=conteudo.nome_exibicao,
+            extensao=conteudo.extensao, mime=conteudo.mime, tamanho_bytes=conteudo.tamanho_bytes,
+            sha256=conteudo.sha256, cloud_public_id=cloud_public_id, cloud_resource_type=conteudo.recurso,
+            cloud_type='authenticated', cloud_format=conteudo.tipo, cloud_tag=TAG_ANEXO, validade_em=validade,
+            estado='pendente', criado_por=pessoa, chave_envio=chave_envio,
+        )
     return documento, cloud_public_id
 
 
@@ -159,6 +219,12 @@ def _ativar_documento(pessoa, arm, documento, public_id, recurso, fazenda, estud
                 estudo_travado = Estudo.objects.select_for_update().filter(pk=estudo.pk).first()
                 if estudo_travado is None or not _estudo_para_escrita(estudo_travado, fazenda):
                     raise PermissionDenied
+            # A revisão também é travada e reavaliada: se deixou de aceitar escrita (arquivada, ou em análise sem
+            # `ver_revisao_em_analise`) durante o upload, o envio não ativa e a compensação apaga o asset (R8, R11).
+            if revisao is not None:
+                revisao_travada = RevisaoEstudo.objects.select_for_update().filter(pk=revisao.pk).first()
+                if revisao_travada is None or not _revisao_visivel(pessoa, fazenda, revisao.pk, para_escrita=True):
+                    raise PermissionDenied
             # CAS: a limpeza pode ter marcado `falhou` enquanto o upload corria; então o envio não ativa e apaga o asset.
             if Documento.objects.filter(pk=documento.pk, estado='pendente').update(estado='ativo') != 1:
                 raise FalhaDeArmazenamento('Envio cancelado: a linha saiu de pendente durante o upload.')
@@ -175,24 +241,38 @@ def _ativar_documento(pessoa, arm, documento, public_id, recurso, fazenda, estud
 
 
 def enviar_documento(pessoa, fazenda, dados, nome, categoria, categoria_dado, *, validade_em=None, estudo=None,
-                     revisao=None, agora=None):
-    """Envia um anexo e devolve o `Documento` `ativo`. Ordem: permissão, conteúdo, cota, linha `pendente`, upload, `ativo`.
+                     revisao=None, agora=None, chave_envio=None):
+    """Envia um anexo e devolve o `Documento` `ativo`. Ordem: permissão, armazenamento disponível, conteúdo, cota, linha
+    `pendente`, upload, `ativo`. Quem não tem a permissão recebe `PermissionDenied` antes de qualquer outra checagem.
 
     Recusa de permissão levanta `PermissionDenied` (404); conteúdo ou cota inválidos levantam `DocumentoRecusado` ou
     `CotaExcedida` antes de criar linha e antes de chamar o provedor. Falha do provedor marca `falhou`."""
     agora = agora or timezone.now()
     arm = armazenamento_atual()
-    if not arm.disponivel():
-        raise AnexosDesligados(MENSAGEM_ANEXOS_DESLIGADOS)
     if revisao is not None and estudo is None:
         estudo = revisao.estudo
     if not _estudo_para_escrita(estudo, fazenda):
         raise PermissionDenied  # estudo de outra fazenda ou arquivado: escrita negada (plan §Visibilidade)
     with com_permissao(pessoa, 'subir_documento'):
         _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao)
+        if chave_envio is not None:
+            _travar_cota(fazenda.pk)  # trava da fazenda: lookup da chave e reserva formam uma seção
+            repetido = _documento_da_chave(fazenda, chave_envio)
+            if repetido is not None:
+                return _repetido(repetido)
+        # Depois da permissão (016 R7): quem não tem acesso recebe 404 mesmo com o armazenamento desligado.
+        if not arm.disponivel():
+            raise AnexosDesligados(MENSAGEM_ANEXOS_DESLIGADOS)
         conteudo = _conteudo_validado(dados, nome)
-        documento, cloud_public_id = _reservar_documento(
-            pessoa, fazenda, conteudo, categoria, categoria_dado, estudo, revisao, validade_em, agora)
+        try:
+            documento, cloud_public_id = _reservar_documento(
+                pessoa, fazenda, conteudo, categoria, categoria_dado, estudo, revisao, validade_em, agora, chave_envio)
+        except IntegrityError:
+            # Corrida pela UNIQUE da chave: a outra requisição venceu, então este envio é o repetido.
+            repetido = _documento_da_chave(fazenda, chave_envio)
+            if repetido is None:
+                raise
+            return _repetido(repetido)
     try:
         resultado = arm.enviar(dados, public_id=cloud_public_id, resource_type=conteudo.recurso, tags=(TAG_ANEXO,))
         if resultado.tamanho_bytes != conteudo.tamanho_bytes:
@@ -315,8 +395,9 @@ def _pode_eliminar(pessoa, fazenda):
 
 def eliminar_documento(pessoa, documento, justificativa):
     """Elimina definitivamente (R23): só com `eliminar_documento` na empresa e justificativa. Numa só transação, roda a
-    função de banco e a auditoria e só então apaga o asset no provedor, antes do commit: falha de SQL ou da auditoria
-    não apaga nada; falha do apagar desfaz a linha. Deixa só o registro-sombra."""
+    função de banco e a auditoria; o asset no provedor é apagado depois do commit. Falha de SQL ou da auditoria não
+    apaga nada. Falha do provedor depois do commit não reverte a eliminação: o asset sem linha vira órfão e
+    `limpar_anexos_orfaos` o remove pela listagem (tag `phati-anexo`, idade mínima). Deixa só o registro-sombra."""
     if not isinstance(justificativa, str) or '\x00' in justificativa or not justificativa.strip():
         raise DocumentoRecusado('Justificativa obrigatória para eliminar.')
     with com_permissao(pessoa, 'eliminar_documento'):
@@ -338,10 +419,14 @@ def eliminar_documento(pessoa, documento, justificativa):
                 raise PermissionDenied
             auditar('documento_eliminado', pessoa, atual, empresa_id=atual.empresa_id,
                     detalhes={'documento_id': atual.pk, 'justificativa': justificativa.strip()})
-            if arm is not None:
-                arm.apagar(public_id, recurso)  # antes do commit: falha aqui desfaz a linha já zerada
             # dentro do contexto: sob o papel `app` a linha-sombra só é lida com a RLS da pessoa (achado A)
             atual.refresh_from_db()
+    # Fora da transação: a linha já está eliminada (`cloud_public_id` zerado pela função). `public_id` foi lido antes.
+    if arm is not None:
+        try:
+            arm.apagar(public_id, recurso)
+        except FalhaDeArmazenamento:
+            pass  # shortcut: asset órfão sem linha; `limpar_anexos_orfaos` apaga pela listagem após a idade mínima
     return atual
 
 
@@ -359,11 +444,18 @@ def criar_categoria(pessoa, empresa, nome, validade_usual_dias):
     return categoria
 
 
-def editar_categoria(pessoa, categoria, nome, validade_usual_dias):
+def editar_categoria(pessoa, categoria, nome, validade_usual_dias, *, nome_visto, validade_vista):
+    """Edita a categoria só se ela ainda está como a pessoa a viu (`nome_visto`, `validade_vista`). A linha é travada:
+    edição concorrente que já gravou vira 409 (`CategoriaDesatualizada`), sem sobrescrever em silêncio (R21)."""
     nome, validade_usual_dias = _validar_categoria(nome, validade_usual_dias)
     with com_permissao_categoria(pessoa, categoria.empresa_id):
         try:
             with transaction.atomic():
+                atual = CategoriaDocumento.objects.select_for_update().filter(pk=categoria.pk).first()
+                if atual is None:
+                    raise PermissionDenied
+                if (atual.nome, atual.validade_usual_dias) != (nome_visto, validade_vista):
+                    raise CategoriaDesatualizada(MENSAGEM_CATEGORIA_DESATUALIZADA)
                 CategoriaDocumento.objects.filter(pk=categoria.pk).update(nome=nome, validade_usual_dias=validade_usual_dias)
         except IntegrityError:
             raise DocumentoRecusado('Já existe categoria ativa com esse nome.') from None
@@ -484,7 +576,8 @@ def alvos_do_envio(pessoa, empresa_id, fazenda_id, *, estudo_id=None, revisao_id
     """(fazenda, estudo, revisao, categoria, categoria_dado) do POST de envio, lidos sob `subir_documento`.
 
     A permissão fina (com a categoria de dado) continua em `enviar_documento`; aqui o alvo fora do escopo, a categoria
-    inexistente/de outra empresa e a revisão incoerente negam antes de ler o arquivo."""
+    informada e inexistente/de outra empresa e a revisão incoerente negam (`PermissionDenied`). Categoria não informada
+    volta `None`: é campo ausente, recusado com 400 pela rota, e só depois de o alvo passar."""
     fazenda = fazenda_com_acao(pessoa, empresa_id, fazenda_id, 'subir_documento')
     with com_permissao(pessoa, 'subir_documento'):
         estudo = revisao = None
@@ -505,7 +598,7 @@ def alvos_do_envio(pessoa, empresa_id, fazenda_id, *, estudo_id=None, revisao_id
         categoria_dado = (CategoriaDado.objects.filter(
             pk=categoria_dado_id, empresa_id=fazenda.empresa_id).first()
             if categoria_dado_id is not None else None)
-    if categoria is None or categoria_dado is None:
+    if (categoria_documento_id is not None and categoria is None) or (categoria_dado_id is not None and categoria_dado is None):
         raise PermissionDenied
     return fazenda, estudo, revisao, categoria, categoria_dado
 

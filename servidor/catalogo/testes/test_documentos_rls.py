@@ -9,7 +9,7 @@ import pytest
 
 from catalogo import documentos
 from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
-from catalogo.models import CategoriaDocumento, CotaArmazenamento, Estudo, Tema
+from catalogo.models import CategoriaDocumento, CotaArmazenamento, Estudo, RevisaoEstudo, Tema
 from permissao.models import CategoriaDado
 from permissao.pode import com_permissao, esquecer
 
@@ -101,7 +101,8 @@ def test_categoria_do_gestor_funciona_pelo_papel_app_sem_contexto_do_teste(mundo
     esquecer(mundo['admin_x'])
     categoria = documentos.criar_categoria(mundo['admin_x'], mundo['cenario'].x, 'Categoria nova', 30)
     assert categoria.nome == 'Categoria nova'
-    editada = documentos.editar_categoria(mundo['admin_x'], categoria, 'Categoria editada', None)
+    editada = documentos.editar_categoria(mundo['admin_x'], categoria, 'Categoria editada', None,
+                                          nome_visto='Categoria nova', validade_vista=30)
     assert editada.nome == 'Categoria editada'
     arquivada = documentos.arquivar_categoria(mundo['admin_x'], editada, agora=AGORA)
     assert arquivada.arquivada_em is not None
@@ -134,6 +135,25 @@ def test_arquivar_e_alterar_validade_funcionam_pelo_papel_app(mundo, como_app):
     assert alterado.validade_em == date(2027, 1, 1)
     arquivado = documentos.arquivar_documento(mundo['admin_x'], alterado, agora=AGORA)
     assert arquivado.estado == 'arquivado'
+
+
+@pytest.fixture
+def revisao_vigente(mundo):
+    """Revisão vigente criada como dono, antes do `como_app` (a ordem dos fixtures conta)."""
+    return RevisaoEstudo.objects.create(
+        empresa=mundo['cenario'].x, fazenda=mundo['cenario'].f1, estudo=mundo['estudo'], numero=1, criada_por=mundo['admin_x'],
+        estado='vigente', decidida_por=mundo['admin_x'], decidida_em=AGORA, justificativa='Vigente sintético',
+        resumo_mudanca='Resumo sintético')
+
+
+def test_envio_em_revisao_vigente_pelo_papel_app_ativa_com_a_revisao_travada(mundo, revisao_vigente, como_app):
+    """A ativação trava a revisão com `select_for_update` sob o papel `app`: a linha tem de estar visível pela RLS,
+    senão o envio em revisão seria recusado na ativação (016 R8, R11)."""
+    esquecer(mundo['admin_x'])
+    novo = documentos.enviar_documento(
+        mundo['admin_x'], mundo['cenario'].f1, PDF, 'laudo-revisao.pdf', mundo['categoria'], mundo['dado'],
+        estudo=mundo['estudo'], revisao=revisao_vigente, agora=AGORA)
+    assert (novo.estado, novo.revisao_id) == ('ativo', revisao_vigente.pk)
 
 
 def test_envio_com_estudo_trava_a_linha_do_estudo_pelo_papel_app(mundo, como_app):

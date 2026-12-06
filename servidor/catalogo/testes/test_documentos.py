@@ -4,6 +4,8 @@ Armazenamento falso (`ArmazenamentoEmMemoria`) trocado no módulo do serviço: n
 dado são sintéticos. Caminho feliz e infeliz; acesso negado é tentado com a pessoa certa, não com a plataforma."""
 
 from datetime import datetime, timedelta, timezone as fuso
+from pathlib import Path
+import re
 import uuid
 
 import pytest
@@ -12,8 +14,8 @@ from django.utils import timezone
 
 from catalogo import documentos
 from catalogo.armazenamento import AnexosDesligados, ArmazenamentoDesligado, FalhaDeArmazenamento
-from catalogo.documentos import CotaExcedida, DocumentoRecusado
-from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo
+from catalogo.documentos import CategoriaDesatualizada, CotaExcedida, DocumentoRecusado
+from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo
 from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
 from comum.models import EventoAuditoria
 from permissao.models import CategoriaDado
@@ -519,16 +521,17 @@ def test_eliminar_falha_na_auditoria_nao_apaga_no_provedor(base, arm, admin, mon
     assert not EventoAuditoria.objects.filter(acao='documento_eliminado').exists()
 
 
-def test_eliminar_falha_do_apagar_reverte_a_linha(base, arm, admin):
-    """Falha do provedor antes do commit desfaz o `documento_eliminar` e a auditoria: a linha volta ao estado anterior."""
+def test_eliminar_falha_do_apagar_depois_do_commit_mantem_a_eliminacao_e_deixa_orfao(base, arm, admin):
+    """O apagar roda depois do commit: a linha já está eliminada e o asset fica sem linha para `limpar_anexos_orfaos`."""
     documento = _enviar(admin, base)
+    public_id = documento.cloud_public_id
     arm.falhar_em = 'apagar'
-    with pytest.raises(FalhaDeArmazenamento):
-        documentos.eliminar_documento(admin, documento, 'Motivo')
+    eliminado = documentos.eliminar_documento(admin, documento, 'Motivo')  # não levanta: a eliminação já commitou
+    assert eliminado.estado == 'eliminado'
     documento.refresh_from_db()
-    assert documento.estado == 'ativo'
-    assert documento.cloud_public_id is not None
-    assert not EventoAuditoria.objects.filter(acao='documento_eliminado').exists()
+    assert (documento.estado, documento.cloud_public_id) == ('eliminado', None)
+    assert len(_eventos('documento_eliminado')) == 1
+    assert (public_id, 'image') in arm.objetos  # órfão: a limpeza apaga pela listagem
 
 
 # --- Categorias (R21) ----------------------------------------------------------------------------------------------------
@@ -580,7 +583,7 @@ def test_criar_categoria_com_validade_que_nao_cabe_em_data_e_recusada(base, arm,
 
 def test_editar_categoria_com_validade_que_nao_cabe_em_data_e_recusada(base, arm, admin):
     with pytest.raises(DocumentoRecusado, match='não cabe em uma data'):
-        documentos.editar_categoria(admin, base['categoria'], 'Laudo novo', 10 ** 7)
+        documentos.editar_categoria(admin, base['categoria'], 'Laudo novo', 10 ** 7, nome_visto='Laudo', validade_vista=30)
     base['categoria'].refresh_from_db()
     assert base['categoria'].validade_usual_dias == 30  # nada mudou
 
@@ -602,13 +605,163 @@ def test_envio_com_validade_usual_persistida_que_estoura_vira_documento_recusado
     assert arm.chamadas['enviar'] == 0
 
 
+def _decisao(pessoa, justificativa='Vigente no teste'):
+    """Campos de decisão que a constraint de revisão exige fora de `em_analise`."""
+    return {'decidida_por': pessoa, 'decidida_em': AGORA, 'justificativa': justificativa, 'resumo_mudanca': 'Resumo sintético'}
+
+
+def test_revisao_arquivada_durante_o_upload_nao_ativa_e_apaga_o_asset(base, arm, admin, monkeypatch):
+    """A revisão deixa de aceitar escrita depois da checagem e antes do `ativo`: recusa e compensa (R8, R11)."""
+    revisao = RevisaoEstudo.objects.create(empresa=base['cenario'].x, fazenda=base['cenario'].f1, estudo=base['estudo'],
+                                           numero=1, criada_por=admin, estado='vigente', **_decisao(admin))
+    original = arm.enviar
+
+    def enviar_e_arquiva(dados, **campos):
+        resultado = original(dados, **campos)
+        RevisaoEstudo.objects.filter(pk=revisao.pk).update(estado='arquivada', **_decisao(admin, 'Arquivada no teste'))
+        return resultado
+
+    monkeypatch.setattr(arm, 'enviar', enviar_e_arquiva)
+    with pytest.raises(PermissionDenied):
+        _enviar(admin, base, revisao=revisao)
+    assert not Documento.objects.filter(estado='ativo').exists()
+    assert arm.objetos == {}  # a compensação apagou o asset que subiu
+
+
+def test_mesma_chave_envia_uma_vez_e_o_repetido_devolve_o_mesmo_anexo(base, arm, admin):
+    """Achado 11: dois envios com a mesma chave = 1 linha, 1 upload, cota contada uma vez, auditoria uma vez."""
+    chave = uuid.uuid4()
+    primeiro = _enviar(admin, base, chave_envio=chave)
+    segundo = _enviar(admin, base, chave_envio=chave)
+    assert segundo.pk == primeiro.pk
+    assert Documento.objects.count() == 1
+    assert arm.chamadas['enviar'] == 1
+    assert documentos.uso_bytes(base['cenario'].f1) == len(PDF)
+    assert len(_eventos('documento_enviado')) == 1
+
+
+def test_chaves_diferentes_criam_dois_anexos(base, arm, admin):
+    _enviar(admin, base, chave_envio=uuid.uuid4())
+    _enviar(admin, base, chave_envio=uuid.uuid4())
+    assert Documento.objects.count() == 2
+    assert arm.chamadas['enviar'] == 2
+
+
+def test_sem_chave_o_comportamento_e_o_atual_e_cada_envio_cria_linha(base, arm, admin):
+    _enviar(admin, base)
+    _enviar(admin, base)
+    assert Documento.objects.count() == 2
+
+
+def test_repetido_com_o_primeiro_ainda_pendente_e_recusado_sem_linha_nova(base, arm, admin):
+    chave = uuid.uuid4()
+    primeiro = _enviar(admin, base, chave_envio=chave)
+    Documento.objects.filter(pk=primeiro.pk).update(estado='pendente')  # primeiro envio em curso
+    with pytest.raises(DocumentoRecusado, match='Envio já em andamento'):
+        _enviar(admin, base, chave_envio=chave)
+    assert Documento.objects.count() == 1
+    assert arm.chamadas['enviar'] == 1
+
+
+def test_chave_de_envio_falhado_nao_bloqueia_o_reenvio(base, arm, admin):
+    """`falhou` sai da idempotência e da UNIQUE: o reenvio com a mesma chave cria um anexo novo."""
+    chave = uuid.uuid4()
+    falhado = _enviar(admin, base, chave_envio=chave)
+    Documento.objects.filter(pk=falhado.pk).update(estado='falhou')
+    novo = _enviar(admin, base, chave_envio=chave)
+    assert novo.pk != falhado.pk
+    assert novo.estado == 'ativo'
+
+
+def test_corrida_pela_unique_devolve_o_existente_sem_segunda_linha(base, arm, admin, monkeypatch):
+    """O lookup da primeira checagem não vê o primeiro envio (corrida); a UNIQUE recusa a linha e o envio vira repetido."""
+    chave = uuid.uuid4()
+    existente = _enviar(admin, base, chave_envio=chave)
+    original = documentos._documento_da_chave
+    chamadas = []
+
+    def lookup_que_nao_ve_na_primeira(fazenda, chave_envio):
+        chamadas.append(1)
+        return None if len(chamadas) == 1 else original(fazenda, chave_envio)
+
+    monkeypatch.setattr(documentos, '_documento_da_chave', lookup_que_nao_ve_na_primeira)
+    segundo = _enviar(admin, base, chave_envio=chave)
+    assert segundo.pk == existente.pk
+    assert Documento.objects.count() == 1
+    assert arm.chamadas['enviar'] == 1
+
+
+def test_sem_permissao_da_categoria_e_404_mesmo_com_armazenamento_desligado(base, conceder_direto, monkeypatch):
+    """Permissão antes do armazenamento: técnico sem a categoria de dado recebe `PermissionDenied`, não 503 (R7)."""
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    sem_categoria = _pessoa(base, 'Sem categoria sintético', base['cenario'].cargos_x['tecnico'], base['cenario'].f1,
+                            conceder_direto)
+    with pytest.raises(PermissionDenied):
+        _enviar(sem_categoria, base)
+    assert not Documento.objects.exists()
+
+
+def test_revisao_vigente_durante_o_upload_continua_ativando(base, arm, admin):
+    """Controle positivo: sem mudança de estado, a ativação com revisão travada segue e grava `ativo`."""
+    revisao = RevisaoEstudo.objects.create(empresa=base['cenario'].x, fazenda=base['cenario'].f1, estudo=base['estudo'],
+                                           numero=1, criada_por=admin, estado='vigente', **_decisao(admin))
+    documento = _enviar(admin, base, revisao=revisao)
+    assert (documento.estado, documento.revisao_id) == ('ativo', revisao.pk)
+
+
+def test_categoria_arquivada_depois_da_checagem_nao_reserva_nem_envia(base, arm, admin):
+    """Categoria lida antes e arquivada depois: a reserva relê sob trava e recusa; nada é criado nem enviado (R21)."""
+    CategoriaDocumento.objects.filter(pk=base['categoria'].pk).update(
+        arquivada_em=AGORA, arquivada_por=admin, arquivamento=uuid.uuid4())
+    with pytest.raises(DocumentoRecusado, match='Categoria de documento inválida'):
+        _enviar(admin, base)  # `base['categoria']` em memória ainda diz não arquivada
+    assert not Documento.objects.exists()
+    assert arm.chamadas['enviar'] == 0
+
+
+def test_duas_edicoes_com_a_mesma_versao_a_segunda_e_recusada_sem_sobrescrever(base, arm, admin):
+    visto = {'nome_visto': 'Laudo', 'validade_vista': 30}
+    documentos.editar_categoria(admin, base['categoria'], 'Primeira', 60, **visto)
+    with pytest.raises(CategoriaDesatualizada, match='mudou desde'):
+        documentos.editar_categoria(admin, base['categoria'], 'Segunda', 90, **visto)
+    base['categoria'].refresh_from_db()
+    assert (base['categoria'].nome, base['categoria'].validade_usual_dias) == ('Primeira', 60)
+
+
+def test_edicao_com_validade_vista_antiga_e_recusada(base, arm, admin):
+    CategoriaDocumento.objects.filter(pk=base['categoria'].pk).update(validade_usual_dias=45)
+    with pytest.raises(CategoriaDesatualizada):
+        documentos.editar_categoria(admin, base['categoria'], 'Laudo', 10, nome_visto='Laudo', validade_vista=30)
+    base['categoria'].refresh_from_db()
+    assert base['categoria'].validade_usual_dias == 45
+
+
+def test_edicao_sem_versao_vista_nao_sobrescreve(base, arm, admin):
+    with pytest.raises(CategoriaDesatualizada):
+        documentos.editar_categoria(admin, base['categoria'], 'Sem versão', 10, nome_visto='', validade_vista=None)
+    base['categoria'].refresh_from_db()
+    assert base['categoria'].nome == 'Laudo'
+
+
+def test_mensagens_de_recusa_cobrem_todo_literal_de_recusa():
+    """Barreira: todo texto literal de `DocumentoRecusado` e `ConteudoRecusado` está no conjunto que a rota devolve.
+    Texto novo fora do conjunto vira o genérico na resposta; este teste força a incluí-lo."""
+    raiz = Path(documentos.__file__).resolve().parent
+    fontes = [raiz / 'documentos.py', raiz / 'conteudo_documento.py', raiz.parent / 'projeto' / 'documentos_paginas.py']
+    literais = set()
+    for fonte in fontes:
+        literais |= set(re.findall(r"(?:DocumentoRecusado|ConteudoRecusado)\('([^']+)'\)", fonte.read_text(encoding='utf-8')))
+    assert literais, 'nenhum literal achado: a regex quebrou'
+    assert literais <= documentos.MENSAGENS_DE_RECUSA, literais - documentos.MENSAGENS_DE_RECUSA
+
+
 def test_nome_de_categoria_ativa_repetido_recusado(base, arm, admin):
     with pytest.raises(DocumentoRecusado, match='Já existe categoria'):
         documentos.criar_categoria(admin, base['cenario'].x, 'Laudo', 30)
 
 
 def test_editar_e_arquivar_categoria_some_da_lista_ativa(base, arm, admin):
-    categoria = documentos.editar_categoria(admin, base['categoria'], 'Laudo técnico', 60)
+    categoria = documentos.editar_categoria(admin, base['categoria'], 'Laudo técnico', 60, nome_visto='Laudo', validade_vista=30)
     assert (categoria.nome, categoria.validade_usual_dias) == ('Laudo técnico', 60)
     documentos.arquivar_categoria(admin, categoria, agora=AGORA)
     assert documentos.listar_categorias(admin, base['cenario'].x) == []

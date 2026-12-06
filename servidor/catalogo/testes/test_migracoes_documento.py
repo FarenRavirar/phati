@@ -102,6 +102,16 @@ def test_papel_app_nao_atualiza_identidade_nem_chave_do_anexo_ou_da_cota(anexos)
         assert _dono('SELECT has_column_privilege(%s, %s, %s, %s)', [usuario, tabela, coluna, 'UPDATE']) == [(False,)], coluna
 
 
+def test_chave_envio_nao_e_atualizavel_pelo_app_e_tem_unique_parcial(anexos):
+    """Idempotência do envio (achado 11): o `app` só grava `chave_envio` no INSERT e a UNIQUE parcial existe no banco."""
+    usuario = settings.DATABASES['app']['USER']
+    assert _dono('SELECT has_column_privilege(%s, %s, %s, %s)', [usuario, 'catalogo_documento', 'chave_envio', 'UPDATE']) == [(False,)]
+    definicao = _dono("SELECT indexdef FROM pg_indexes WHERE indexname = 'documento_chave_envio_unica'")
+    assert len(definicao) == 1, 'UNIQUE documento_chave_envio_unica ausente'
+    assert 'UNIQUE' in definicao[0][0] and '(fazenda_id, chave_envio)' in definicao[0][0]
+    assert 'estado' in definicao[0][0]  # condição parcial: falhou e eliminado saem do índice
+
+
 def test_app_sem_escopo_nao_le_documento_nem_cota_de_outra_empresa(anexos):
     with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
         fixar_contexto(consulta, '', str(anexos['y'].pk), '', '')

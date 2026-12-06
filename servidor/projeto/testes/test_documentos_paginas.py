@@ -11,18 +11,22 @@ from types import SimpleNamespace
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
 from catalogo import documentos
-from catalogo.armazenamento import ArmazenamentoDesligado
+from catalogo.armazenamento import MENSAGEM_ANEXOS_DESLIGADOS, AnexosDesligados, ArmazenamentoDesligado
+from catalogo.documentos import CotaExcedida, DocumentoRecusado
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo, Tema
 from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
 from comum.models import EventoAuditoria
 from identidade.models import Pessoa
 from permissao.models import Cargo, CargoPermissao, CategoriaDado
 from projeto.testes.conftest import SENHA
+from territorio.models import Fazenda
 
 pytestmark = pytest.mark.django_db
 
@@ -372,7 +376,8 @@ def test_categoria_editar_e_arquivar_checam_a_acao(cenario, curador_f1, tecnico,
     assert tecnico.cliente.get(editar).status_code == 404
     assert tecnico.cliente.post(editar, {'nome': 'Roubada'}).status_code == 404
     assert tecnico.cliente.post(arquivar).status_code == 404
-    assert curador_f1.cliente.post(editar, {'nome': 'Laudo novo', 'validade_usual_dias': '5'}).status_code == 302
+    visto = {'nome_visto': 'Laudo', 'validade_vista': '30'}  # campos ocultos do formulário (versão vista)
+    assert curador_f1.cliente.post(editar, {'nome': 'Laudo novo', 'validade_usual_dias': '5', **visto}).status_code == 302
     categoria.refresh_from_db()
     assert (categoria.nome, categoria.validade_usual_dias) == ('Laudo novo', 5)
     assert curador_f1.cliente.post(arquivar).status_code == 302
@@ -502,3 +507,126 @@ def test_get_de_rota_de_escrita_nega_sem_permissao_com_404_e_responde_405_a_quem
     assert admin.cliente.get(_url_anexo('anexo_arquivar', documento)).status_code == 405
     kwargs = {'empresa_id': base['cenario'].x.pk, 'fazenda_id': base['cenario'].f1.pk}
     assert admin.cliente.get(reverse('documentos_fazenda', kwargs=kwargs)).status_code == 405
+
+
+# --- Ordem 404, entrada hostil, texto de recusa e concorrência (016 R7, R13, R21, R24, R25) -------------------------------
+
+
+def test_sem_acesso_ao_alvo_e_404_antes_de_campos_arquivo_tamanho_e_armazenamento(base, tecnico, usuario, cenario,
+                                                                                    monkeypatch, settings):
+    # Teto do arquivo abaixo do PDF (o middleware de Content-Length deixa passar: teto + folga); quem decide é a view.
+    settings.ANEXO_TAMANHO_MAXIMO_BYTES = 10
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    url = reverse('documentos_fazenda', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk})
+    for pessoa in (tecnico, usuario):
+        # Sem categoria, arquivo acima do teto e armazenamento desligado: sem acesso ao alvo, 404 em todos os casos.
+        assert pessoa.cliente.post(url, {'arquivo': SimpleUploadedFile('laudo.pdf', PDF)}).status_code == 404
+        invalido = {'arquivo': SimpleUploadedFile('laudo.pdf', PDF), 'categoria_documento_id': 'x',
+                    'categoria_dado_id': 'y'}
+        assert pessoa.cliente.post(url, invalido).status_code == 404
+    assert not Documento.objects.exists()
+
+
+def test_numero_enorme_em_campo_numerico_e_400_e_nunca_500(admin, base, cenario):
+    grande = '9' * 5000
+    assert _upload(admin.cliente, base, categoria_documento_id=grande).status_code == 400
+    assert _upload(admin.cliente, base, categoria_dado_id=grande).status_code == 400
+    assert admin.cliente.post(_url_armazenamento_fazenda(cenario, cenario.f1), {'cota_mb': grande}).status_code == 400
+    assert admin.cliente.post(_url_categorias(cenario), {'nome': 'Grande', 'validade_usual_dias': grande}).status_code == 400
+    assert not Documento.objects.exists()
+    assert not CategoriaDocumento.objects.filter(nome='Grande').exists()
+
+
+@pytest.mark.parametrize('erro, status, texto', [
+    (DocumentoRecusado('Detalhe interno sintético 123'), 400, 'Operação recusada. Confira os dados e tente de novo.'),
+    (DocumentoRecusado('Arquivo vazio.'), 400, 'Arquivo vazio.'),
+    (CotaExcedida('Cota sintética de 999 bytes'), 409, 'Cota de armazenamento da fazenda excedida. Novos envios bloqueados.'),
+    (AnexosDesligados('segredo sintético'), 503, MENSAGEM_ANEXOS_DESLIGADOS),
+])
+def test_texto_de_excecao_nunca_vai_a_resposta(admin, base, monkeypatch, erro, status, texto):
+    def recusa(*_args, **_kwargs):
+        raise erro
+    monkeypatch.setattr(documentos, 'enviar_documento', recusa)
+    resposta = _upload(admin.cliente, base)
+    assert (resposta.status_code, resposta.content.decode()) == (status, texto)
+
+
+def test_duas_edicoes_com_a_mesma_versao_a_segunda_e_409_com_texto_fixo(curador_f1, cenario, base):
+    editar = reverse('documento_categoria_editar', kwargs={'empresa_id': cenario.x.pk, 'categoria_id': base['categoria'].pk})
+    visto = {'nome_visto': 'Laudo', 'validade_vista': '30'}
+    assert curador_f1.cliente.post(editar, {'nome': 'Primeira', 'validade_usual_dias': '60', **visto}).status_code == 302
+    resposta = curador_f1.cliente.post(editar, {'nome': 'Segunda', 'validade_usual_dias': '90', **visto})
+    assert resposta.status_code == 409
+    assert 'A categoria mudou desde que você abriu o formulário. Recarregue.' in resposta.content.decode()
+    base['categoria'].refresh_from_db()
+    assert (base['categoria'].nome, base['categoria'].validade_usual_dias) == ('Primeira', 60)
+
+
+def test_edicao_sem_campos_ocultos_recusa_com_409_e_nao_sobrescreve(curador_f1, cenario, base):
+    editar = reverse('documento_categoria_editar', kwargs={'empresa_id': cenario.x.pk, 'categoria_id': base['categoria'].pk})
+    assert curador_f1.cliente.post(editar, {'nome': 'Às cegas', 'validade_usual_dias': '5'}).status_code == 409
+    base['categoria'].refresh_from_db()
+    assert base['categoria'].nome == 'Laudo'
+
+
+def test_formulario_de_edicao_leva_a_versao_vista_nos_campos_ocultos(curador_f1, cenario, base):
+    editar = reverse('documento_categoria_editar', kwargs={'empresa_id': cenario.x.pk, 'categoria_id': base['categoria'].pk})
+    html = curador_f1.cliente.get(editar).content.decode()
+    assert 'nome_visto' in html and 'validade_vista' in html
+    assert 'Laudo' in html
+
+
+def _consultas_da_tela(admin, cenario):
+    url = _url_armazenamento(cenario)
+    admin.cliente.get(url)  # primeira requisição aquece o que é cacheado por processo
+    with CaptureQueriesContext(connection) as contexto:
+        resposta = admin.cliente.get(url)
+    assert resposta.status_code == 200
+    return len(contexto.captured_queries)
+
+
+def test_tela_de_armazenamento_tem_o_mesmo_numero_de_consultas_com_3_e_6_fazendas(admin, cenario):
+    Fazenda.objects.create(empresa=cenario.x, nome='F3')  # cenário já tem F1 e F2: total de 3
+    com_tres = _consultas_da_tela(admin, cenario)
+    for indice in range(4, 7):
+        Fazenda.objects.create(empresa=cenario.x, nome=f'F{indice}')  # total de 6
+    com_seis = _consultas_da_tela(admin, cenario)
+    assert com_tres == com_seis
+
+
+def test_linhas_em_lote_batem_com_uso_e_cota_por_fazenda(admin, base, cenario, arm):
+    documentos.ajustar_cota(admin.pessoa, cenario.f1, 10_000_000)
+    _criar_documento(admin, base)
+    resposta = admin.cliente.get(_url_armazenamento(cenario))
+    linhas = {linha['fazenda'].nome: (linha['uso_bytes'], linha['cota_bytes'], linha['situacao'])
+              for linha in resposta.context['linhas']}
+    assert linhas == {'F1': (len(PDF), 10_000_000, 'ok'), 'F2': (0, None, 'sem_limite')}
+
+
+# --- Idempotência do envio (chave_envio, achado 11) ----------------------------------------------------------------------
+
+
+def test_reenvio_com_a_mesma_chave_pelo_post_redireciona_igual_e_cria_uma_linha(admin, base, arm):
+    chave = str(uuid.uuid4())
+    primeiro = _upload(admin.cliente, base, chave_envio=chave)
+    segundo = _upload(admin.cliente, base, chave_envio=chave)
+    assert (primeiro.status_code, segundo.status_code) == (302, 302)
+    assert primeiro['Location'] == segundo['Location']
+    assert Documento.objects.count() == 1
+    assert arm.chamadas['enviar'] == 1
+
+
+def test_chave_invalida_e_400_com_texto_fixo_e_sem_envio(admin, base, arm):
+    resposta = _upload(admin.cliente, base, chave_envio='nao-e-uuid')
+    assert (resposta.status_code, resposta.content.decode()) == (400, 'Chave de envio inválida.')
+    assert not Documento.objects.exists()
+    assert arm.chamadas['enviar'] == 0
+
+
+def test_repetido_enquanto_o_primeiro_esta_pendente_e_409(admin, base, arm):
+    chave = str(uuid.uuid4())
+    assert _upload(admin.cliente, base, chave_envio=chave).status_code == 302
+    Documento.objects.update(estado='pendente')  # primeiro envio ainda em curso
+    resposta = _upload(admin.cliente, base, chave_envio=chave)
+    assert (resposta.status_code, resposta.content.decode()) == (409, 'Envio já em andamento.')
+    assert Documento.objects.count() == 1
