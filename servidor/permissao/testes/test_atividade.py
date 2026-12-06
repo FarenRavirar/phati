@@ -259,6 +259,7 @@ def test_lista_fechada_deixa_de_fora_as_acoes_de_seguranca_e_as_exclusoes():
     documentos = {
         'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_validade_alterada',
         'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
+        'documento_desarquivado', 'documento_categoria_desarquivada',
         'documento_eliminado', 'cota_armazenamento_alterada',
     }
     assert documentos <= ACOES_DA_ATIVIDADE

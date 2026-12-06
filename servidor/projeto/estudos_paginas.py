@@ -14,6 +14,7 @@ from catalogo import estudos
 from catalogo.models import ESTADO_EM_ANALISE, Estudo, Tema
 from catalogo.revisao import revisao_de_trabalho
 from permissao.pode import com_permissao, permissoes_efetivas
+from projeto.documentos_paginas import aviso_do_feito, contexto_dos_anexos
 from projeto.escopo import resolver_escopo
 from projeto.paginas_autenticadas import campo, confirmacao, exigir, formulario, pagina, renderizar_na_casca, texto_do_erro
 from projeto.pessoas_paginas import _aviso_do_endereco
@@ -232,5 +233,6 @@ def estudo(requisicao, empresa_id, fazenda_id, estudo_id):
                 'revisao_trabalho': revisao_trabalho, 'em_analise': em_analise,
                 'sem_revisao_vigente': sem_revisao_vigente, 'url_revisao_trabalho': url_revisao_trabalho,
                 'url_aprovar': url_aprovar, 'url_historico': url_historico,
-                'subtitulo': f'{fazenda.nome} · {tipo.nome}'}
+                'subtitulo': f'{fazenda.nome} · {tipo.nome}',
+                'anexos': contexto_dos_anexos(requisicao, fazenda, estudo=alvo), 'aviso_feito': aviso_do_feito(requisicao)}
     return renderizar_na_casca(requisicao, 'estudo.html', contexto, empresa=empresa, fazenda=fazenda, estudo=alvo)

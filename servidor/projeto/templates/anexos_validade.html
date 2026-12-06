@@ -1,0 +1,12 @@
+{% extends "casca.html" %}
+{% block titulo %}{{ titulo }}{% endblock %}
+{% block conteudo %}
+{% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo only %}
+<section class="ag-painel"><div class="ag-painel-corpo">
+<p>{{ nome }}</p>
+<form method="post">{% csrf_token %}
+{% include "componentes/campo.html" with id="validade_em" nome="validade_em" rotulo="Validade" tipo="date" valor=valor erro=erro ajuda="Vazio = não informado." only %}
+<div class="ag-painel-acoes ag-acoes-corpo">{% include "componentes/botao.html" with texto="Salvar validade" tipo="submit" only %}<a class="ag-botao" data-variante="secundario" data-tamanho="md" href="{{ cancelar }}">Cancelar</a></div>
+</form>
+</div></section>
+{% endblock %}

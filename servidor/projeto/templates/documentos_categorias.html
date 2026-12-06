@@ -1,10 +1,12 @@
 {% extends "casca.html" %}
 {% block titulo %}Categorias de documento{% endblock %}
 {% block conteudo %}
-{% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo %}
+{% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo only %}
+{% if aviso_feito %}{% include "componentes/aviso.html" with tipo="sucesso" texto=aviso_feito only %}{% endif %}
 {% if erro %}{% include "componentes/aviso.html" with tipo="erro" texto=erro only %}{% endif %}
 <section class="ag-painel">
-<header class="ag-painel-topo"><div><h2>Categorias de documento</h2><p class="ag-painel-sub">Valem para todas as fazendas da empresa.</p></div></header>
+<header class="ag-painel-topo"><div><h2>Categorias de documento</h2><p class="ag-painel-sub">Valem para todas as fazendas da empresa.</p></div>
+<div class="ag-painel-acoes">{% include "componentes/botao.html" with texto="Nova categoria" href="#nova-categoria" icone="plus" only %}</div></header>
 <div class="ag-painel-corpo">
 {% if categorias %}
 <div class="ag-tabela-wrap"><table class="ag-tabela">
@@ -12,12 +14,37 @@
 <thead><tr><th scope="col">Nome</th><th scope="col">Validade usual</th><th scope="col">Ações</th></tr></thead>
 <tbody>{% for categoria in categorias %}<tr>
 <td>{{ categoria.nome }}</td>
-<td>{% if categoria.validade_usual_dias %}{{ categoria.validade_usual_dias }} dias{% else %}Sem validade usual{% endif %}</td>
+<td>{% if categoria.validade_usual_dias %}{{ categoria.validade_usual_dias }} dias{% else %}não informado{% endif %}</td>
 <td><a href="{% url 'documento_categoria_editar' empresa.pk categoria.pk %}">Editar</a> · <a href="{% url 'documento_categoria_arquivar' empresa.pk categoria.pk %}">Arquivar</a></td>
 </tr>{% endfor %}</tbody></table></div>
 {% else %}
-{% include "componentes/vazio.html" with titulo="Sem categorias" texto="Nenhuma categoria de documento ativa." only %}
+{% include "componentes/vazio.html" with titulo="Nenhuma categoria" texto="Crie a primeira categoria para classificar os anexos da empresa." only %}
 {% endif %}
 </div>
 </section>
+<section class="ag-painel" id="nova-categoria">
+<header class="ag-painel-topo"><div><h2>Nova categoria</h2></div></header>
+<div class="ag-painel-corpo">
+<form method="post">{% csrf_token %}
+{% include "componentes/campo.html" with id="nome" nome="nome" rotulo="Nome da categoria" valor=nome_novo obrigatorio=True only %}
+{% include "componentes/campo.html" with id="validade_usual_dias" nome="validade_usual_dias" rotulo="Validade usual em dias" tipo="number" valor=dias_novo ajuda="Vazio = sem validade usual. O documento começa com a data do envio mais estes dias." only %}
+<div class="ag-painel-acoes ag-acoes-corpo">{% include "componentes/botao.html" with texto="Salvar categoria" tipo="submit" only %}</div>
+</form>
+</div>
+</section>
+{% if arquivadas %}
+<section class="ag-painel">
+<header class="ag-painel-topo"><div><h2>Arquivadas</h2><p class="ag-painel-sub">Fora das opções de envio novo.</p></div></header>
+<div class="ag-painel-corpo">
+<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">Categorias de documento arquivadas</caption>
+<thead><tr><th scope="col">Nome</th><th scope="col">Situação</th><th scope="col">Ações</th></tr></thead>
+<tbody>{% for categoria in arquivadas %}<tr>
+<td>{{ categoria.nome }}</td>
+<td>{% include "componentes/selo.html" with tom="neutro" texto="Arquivada" only %}</td>
+<td><a href="{% url 'documento_categoria_desarquivar' empresa.pk categoria.pk %}">Desarquivar</a></td>
+</tr>{% endfor %}</tbody></table></div>
+</div>
+</section>
+{% endif %}
 {% endblock %}

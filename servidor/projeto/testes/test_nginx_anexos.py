@@ -66,3 +66,28 @@ def test_caminhos_externos_nao_entram_na_zona(uri):
 def test_post_sem_numero_de_empresa_ou_fazenda_nao_entra_na_zona():
     # Caso negativo: o molde exige `[0-9]+` nos ids; letras não casam e a chave fica vazia.
     assert _chave_para('POST', '/empresa/x/fazenda/2/documentos') == ''
+
+
+def _bloco(texto, cabecalho):
+    """Corpo do bloco que começa em `cabecalho` (até a chave de fechamento de 4 espaços, como no arquivo)."""
+    casado = re.search(re.escape(cabecalho) + r'\s*\{(.*?)\n    \}', texto, re.DOTALL)
+    assert casado, f'bloco não encontrado: {cabecalho}'
+    return casado.group(1)
+
+
+def test_envio_recusado_pelo_limite_de_taxa_usa_a_pagina_de_texto_da_r12():
+    # Feliz: o `location` do envio manda o 429 para o `@taxa_anexo`, não para a página HTML das rotas públicas.
+    texto = NGINX.read_text(encoding='utf-8')
+    envio = _bloco(texto, 'location ~ ^/empresa/[0-9]+/fazenda/[0-9]+(/estudo/[0-9]+(/revisao/[0-9]+)?)?/documentos$')
+    assert 'error_page 429 @taxa_anexo;' in envio
+    assert 'error_page 429 @taxa_pagina;' not in envio
+    resposta = _bloco(texto, 'location @taxa_anexo')
+    assert 'return 429 \'Não foi possível concluir a operação de anexo agora. Tente de novo.\';' in resposta
+    assert 'default_type "text/plain; charset=utf-8";' in resposta
+
+
+def test_pagina_de_taxa_do_envio_nao_traz_url_nem_dado():
+    # Negativo: o texto do 429 do envio não tem endereço nem host (sem URL da Cloudinary, sem dado do servidor).
+    resposta = _bloco(NGINX.read_text(encoding='utf-8'), 'location @taxa_anexo')
+    for proibido in ('http', 'www', 'cloudinary', '.com', '/anexos/'):
+        assert proibido not in resposta, proibido

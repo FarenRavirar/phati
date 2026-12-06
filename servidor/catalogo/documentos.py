@@ -16,11 +16,13 @@ from django.utils import timezone
 
 from catalogo.alcance import revisoes_atuais, revisoes_consultaveis
 from catalogo.armazenamento import (
-    MENSAGEM_ANEXOS_DESLIGADOS, PREFIXO_ANEXOS, TAG_ANEXO, AnexosDesligados, FalhaDeArmazenamento, armazenamento_atual,
+    MENSAGEM_ANEXOS_DESLIGADOS, PREFIXO_ANEXOS, TAG_ANEXO, AnexosDesligados, ArmazenamentoDesligado,
+    FalhaDeArmazenamento, armazenamento_atual,
 )
 from catalogo.conteudo_documento import ConteudoRecusado, RECURSO_BRUTO, validar
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo
 from comum.auditoria import auditar
+from comum.models import EventoAuditoria
 from permissao.models import CategoriaDado
 from permissao.pode import com_permissao, com_permissao_categoria, escopo_arquivado, pode, pode_gerenciar_categoria
 from territorio.models import Empresa, Fazenda
@@ -37,14 +39,17 @@ MENSAGEM_ENVIO_EM_ANDAMENTO = 'Envio já em andamento.'
 MENSAGEM_VALIDADE_INVALIDA = 'Validade inválida.'
 MENSAGEM_CATEGORIA_INVALIDA = 'Categoria de documento inválida.'
 MENSAGEM_CATEGORIA_DUPLICADA = 'Já existe categoria ativa com esse nome.'
+MENSAGEM_CATEGORIA_JA_ATIVA = 'Esta categoria já está ativa.'
+MENSAGEM_ESTADO_NAO_ARQUIVADO = 'Só documento arquivado pode ser desarquivado.'
+MENSAGEM_COTA_EXCEDIDA = 'Cota de armazenamento da fazenda excedida. Novos envios bloqueados.'
 # Textos fixos que a rota pode devolver ao usuário (016 R3, R21; CodeQL: a resposta não repassa texto de exceção). Os
 # literais de `DocumentoRecusado` e de `ConteudoRecusado` (`conteudo_documento.py`) entram aqui; teste confere o conjunto.
 MENSAGENS_DE_RECUSA = frozenset({
     MENSAGEM_VALIDADE_INVALIDA, 'Validade usual deve ser inteiro positivo em dias, ou vazia.',
     'Validade usual da categoria não cabe em uma data.', 'Validade usual não cabe em uma data.',
     'Justificativa obrigatória para eliminar.', MENSAGEM_CATEGORIA_INVALIDA, 'Nome de categoria inválido.',
-    MENSAGEM_CATEGORIA_DUPLICADA, 'Informe um inteiro positivo em bytes, ou deixe vazio para sem limite.',
-    'Só documento ativo pode ser arquivado.', 'Validade só muda em documento ativo ou arquivado.',
+    MENSAGEM_CATEGORIA_DUPLICADA, MENSAGEM_CATEGORIA_JA_ATIVA, 'Informe um inteiro positivo em bytes, ou deixe vazio para sem limite.',
+    'Só documento ativo pode ser arquivado.', MENSAGEM_ESTADO_NAO_ARQUIVADO, 'Validade só muda em documento ativo ou arquivado.',
     'Envio em andamento: não é possível eliminar agora.', 'Arquivo vazio.', 'Arquivo acima do limite de anexo.',
     'HTML e SVG não são aceitos como anexo.', 'Arquivo com entradas demais.',
     'Arquivo com macro, objeto incorporado ou embeddings.', 'Arquivo com macro habilitada.',
@@ -56,7 +61,23 @@ MENSAGENS_DE_RECUSA = frozenset({
 
 
 class CotaExcedida(Exception):
-    """Envio recusado pela cota da fazenda (409). Nada foi criado nem enviado ao provedor (R24)."""
+    """Recusa pela cota da fazenda (409): envio ou desarquivar. Nada é criado nem enviado ao provedor (R24, R27).
+    `mensagem` é o texto que a rota devolve; sempre montado aqui, nunca vindo de exceção externa."""
+
+    def __init__(self, mensagem=MENSAGEM_COTA_EXCEDIDA):
+        super().__init__(mensagem)
+        self.mensagem = mensagem
+
+
+def texto_mb(valor_bytes):
+    """MB decimal (1 MB = 1.000.000 bytes) sem zeros à direita, com vírgula. Uma só formatação para a casca e a auditoria."""
+    return f'{valor_bytes / 1_000_000:.2f}'.rstrip('0').rstrip('.').replace('.', ',')
+
+
+def mensagem_de_cota(uso, cota):
+    """Texto de R25 com uso e cota, o mesmo no envio (409) e no desarquivar (409): montado aqui, nunca de exceção externa."""
+    return (f'Cota de armazenamento da fazenda excedida (uso {texto_mb(uso)} MB de {texto_mb(cota)} MB). '
+            'Novos envios bloqueados; baixe, elimine ou ajuste a cota.')
 
 
 class CategoriaDesatualizada(Exception):
@@ -100,9 +121,9 @@ def _cota_da_fazenda(fazenda):
 
 
 def _estudo_para_escrita(estudo, fazenda):
-    """Estudo aceito na escrita: da própria fazenda e não arquivado (`plan` §Visibilidade). Uma só regra para envio,
-    arquivamento e validade; documento sem estudo passa."""
-    return estudo is None or (estudo.fazenda_id == fazenda.pk and estudo.arquivada_em is None)
+    """Estudo aceito na escrita: da própria fazenda. Estudo arquivado segue editável nos anexos (decisão do mantenedor,
+    2026-12-06: arquivar estudo não muda a vigência da revisão). Documento sem estudo passa."""
+    return estudo is None or estudo.fazenda_id == fazenda.pk
 
 
 def _revisao_visivel(pessoa, fazenda, revisao_id, *, para_escrita):
@@ -122,6 +143,11 @@ def _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em, 
         if validade_em is not None and not isinstance(validade_em, date):
             raise DocumentoRecusado(MENSAGEM_VALIDADE_INVALIDA)
         return validade_em
+    return _validade_usual(categoria, hoje)
+
+
+def _validade_usual(categoria, hoje):
+    """Data do envio mais a validade usual da categoria; sem validade usual, nula (não informado, nunca zero)."""
     usual = categoria.validade_usual_dias
     if not usual:
         return None
@@ -198,7 +224,7 @@ def _reservar_documento(pessoa, fazenda, conteudo, categoria, categoria_dado, es
     _travar_cota(fazenda.pk)
     cota = _cota_da_fazenda(fazenda)
     if cota is not None and uso_bytes(fazenda) + conteudo.tamanho_bytes > cota:
-        raise CotaExcedida('Cota de armazenamento da fazenda excedida. Novos envios bloqueados.')
+        raise CotaExcedida(mensagem_de_cota(uso_bytes(fazenda), cota))
     # Savepoint: a UNIQUE da chave (`documento_chave_envio_unica`) pode recusar a linha numa corrida; a transação segue usável.
     with transaction.atomic():
         documento = Documento.objects.create(
@@ -227,8 +253,7 @@ def _ativar_documento(pessoa, arm, documento, public_id, recurso, fazenda, estud
     """CAS para `ativo` e auditoria na mesma transação; falha nela usa a mesma compensação do upload (R11)."""
     try:
         with com_permissao(pessoa, 'subir_documento'), transaction.atomic():
-            # A ativação serializa com o arquivamento do estudo: a mesma linha é travada e a regra é reread sob a trava,
-            # então um estudo arquivado durante o upload não recebe o documento como `ativo`.
+            # Estudo travado e relido sob a trava: se sumiu ou saiu da fazenda durante o upload, o envio não ativa.
             if estudo is not None:
                 estudo_travado = Estudo.objects.select_for_update().filter(pk=estudo.pk).first()
                 if estudo_travado is None or not _estudo_para_escrita(estudo_travado, fazenda):
@@ -266,7 +291,7 @@ def enviar_documento(pessoa, fazenda, dados, nome, categoria, categoria_dado, *,
     if revisao is not None and estudo is None:
         estudo = revisao.estudo
     if not _estudo_para_escrita(estudo, fazenda):
-        raise PermissionDenied  # estudo de outra fazenda ou arquivado: escrita negada (plan §Visibilidade)
+        raise PermissionDenied  # estudo de outra fazenda: escrita negada (estudo arquivado segue aceito)
     with com_permissao(pessoa, 'subir_documento'):
         _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao)
         if chave_envio is not None:
@@ -301,28 +326,42 @@ def enviar_documento(pessoa, fazenda, dados, nome, categoria, categoria_dado, *,
     return documento
 
 
-def _listavel(pessoa, fazenda, documento):
-    """Lista e contagem: `baixar_documento` na categoria do dado e visibilidade da revisão (R10, plan §Visibilidade)."""
+def _listavel(pessoa, fazenda, documento, revisoes_visiveis):
+    """Lista e contagem: `baixar_documento` na categoria do dado e visibilidade da revisão (R10, plan §Visibilidade).
+    `revisoes_visiveis` (pks de `revisoes_consultaveis`) vem de uma consulta só, não uma por documento."""
     return (pode(pessoa, 'baixar_documento', fazenda, categoria=documento.categoria_dado)
-            and _revisao_visivel(pessoa, fazenda, documento.revisao_id, para_escrita=False))
+            and (documento.revisao_id is None or documento.revisao_id in revisoes_visiveis))
 
 
 def listar_documentos(pessoa, fazenda):
-    """Anexos `ativo` que a pessoa pode ver. Sem `baixar_documento` a lista sai vazia; `arquivado` não entra (R9)."""
+    """Anexos `ativo`, `arquivado` e `eliminado` que a pessoa pode ver, na mesma lista (decisões 3 e 20; o estado vem em `estado`).
+    Sem `baixar_documento` a lista sai vazia."""
     with com_permissao(pessoa, 'baixar_documento'):
-        candidatos = Documento.objects.filter(fazenda=fazenda, estado='ativo').select_related('categoria_dado', 'categoria_documento')
-        return [documento for documento in candidatos if _listavel(pessoa, fazenda, documento)]
+        # Eliminado entra como linha de registro-sombra (telas §6, decisão 3); sem download, o `baixar` recusa.
+        candidatos = Documento.objects.filter(fazenda=fazenda, estado__in=('ativo', 'arquivado', 'eliminado')).select_related(
+            'categoria_dado', 'categoria_documento', 'revisao')
+        revisoes_visiveis = set(revisoes_consultaveis(pessoa, fazenda).values_list('pk', flat=True))
+        return [documento for documento in candidatos if _listavel(pessoa, fazenda, documento, revisoes_visiveis)]
 
 
 def contar_documentos(pessoa, fazenda):
-    return len(listar_documentos(pessoa, fazenda))
+    """Só `ativo` conta como ativo: arquivado fica na lista e fora da contagem (R10, decisão 20)."""
+    return sum(1 for documento in listar_documentos(pessoa, fazenda) if documento.estado == 'ativo')
 
 
-def _documento_de_leitura(pessoa, publico_id):
-    """Documento pelo `publico_id` dentro do escopo de leitura. Eliminado e fora do escopo somem (404)."""
+def documento_vencido(documento, hoje):
+    """Vencido (decisão 22): `validade_em` anterior a hoje. Só marca o selo; nunca bloqueia download nem envio."""
+    return documento.validade_em is not None and documento.validade_em < hoje
+
+
+def _documento_de_leitura(pessoa, publico_id, *, incluir_eliminado=False):
+    """Documento pelo `publico_id` dentro do escopo de leitura. Eliminado some (404) do download; a ficha (`incluir_eliminado`)
+    o lê só para o histórico. Fora do escopo, sempre 404."""
     with com_permissao(pessoa, 'baixar_documento'):
-        documento = (Documento.objects.select_related('fazenda', 'categoria_dado')
-                     .filter(publico_id=publico_id).exclude(estado='eliminado').first())
+        consulta = Documento.objects.select_related('fazenda', 'categoria_dado', 'categoria_documento')
+        if not incluir_eliminado:
+            consulta = consulta.exclude(estado='eliminado')
+        documento = consulta.filter(publico_id=publico_id).first()
         if documento is None or documento.estado in ('pendente', 'falhou'):
             raise PermissionDenied
         if not pode(pessoa, 'baixar_documento', documento.fazenda, categoria=documento.categoria_dado):
@@ -339,6 +378,80 @@ def visivel(pessoa, publico_id):
     except PermissionDenied:
         return False
     return True
+
+
+def documento_para_leitura(pessoa, publico_id):
+    """Documento da ficha (telas §1A): a mesma leitura da lista, com eliminado (registro-sombra, decisão 3). Sem regra nova."""
+    return _documento_de_leitura(pessoa, publico_id, incluir_eliminado=True)
+
+
+def anexos_ligados():
+    """Armazenamento configurado (R2). Sem `CLOUDINARY_URL` a tela explica o desligamento e some as ações."""
+    return not isinstance(armazenamento_atual(), ArmazenamentoDesligado)
+
+
+def secao_de_anexos_visivel(pessoa, fazenda):
+    """Seção "Anexos" (telas §1): só com `baixar_documento` numa categoria de dado da empresa. Sem isso, a seção não existe."""
+    with com_permissao(pessoa, 'baixar_documento'):
+        categorias = CategoriaDado.objects.filter(empresa_id=fazenda.empresa_id)
+        return any(pode(pessoa, 'baixar_documento', fazenda, categoria=categoria) for categoria in categorias)
+
+
+def pode_baixar_na_fazenda(pessoa, fazenda):
+    """`baixar_documento` na fazenda, sem categoria de dado: mostra o aviso de desligado mesmo sem categoria (telas §1)."""
+    with com_permissao(pessoa, 'baixar_documento'):
+        return pode(pessoa, 'baixar_documento', fazenda)
+
+
+def categorias_para_envio(pessoa, fazenda):
+    """Opções do envio (telas §3): categorias de documento ativas e as categorias de dado em que a pessoa pode subir."""
+    documentos_ativas = listar_categorias(pessoa, fazenda.empresa)
+    with com_permissao(pessoa, 'subir_documento'):
+        dados = [categoria for categoria in CategoriaDado.objects.filter(empresa_id=fazenda.empresa_id).order_by('nome')
+                 if pode(pessoa, 'subir_documento', fazenda, categoria=categoria)]
+    return documentos_ativas, dados
+
+
+def validade_sugerida(categoria):
+    """Validade pré-preenchida do envio (telas §3, R15): hoje mais a validade usual, para quem define e para quem não define.
+    É a mesma conta que `_validade_do_envio` impõe a quem não define (`_validade_usual`)."""
+    return _validade_usual(categoria, timezone.localdate())
+
+
+def pode_eliminar_anexo(pessoa, fazenda):
+    """Mostra a ação de eliminar (telas §6): a mesma checagem do serviço, sobre o alvo `Empresa`."""
+    return _pode_eliminar(pessoa, fazenda)
+
+
+def pode_definir_validade(pessoa, fazenda, categoria=None):
+    """Mostra o campo de validade editável e a ação "Editar validade" (telas §1 e §3). Só a UI: cada rota decide de novo."""
+    return pode(pessoa, 'definir_validade_documento', fazenda, categoria=categoria)
+
+
+def pode_subir(pessoa, fazenda, categoria=None):
+    """Mostra o envio e as ações de arquivar e desarquivar (telas §1). Só a UI: cada rota decide de novo."""
+    return pode(pessoa, 'subir_documento', fazenda, categoria=categoria)
+
+
+# Eventos do histórico da ficha (R28, decisão 23): `documento_baixado` fica de fora de propósito (download é leitura).
+HISTORICO_ACOES = ('documento_enviado', 'documento_arquivado', 'documento_desarquivado', 'documento_validade_alterada',
+                   'documento_eliminado')
+
+
+def historico_do_documento(pessoa, documento):
+    """Histórico do anexo (R28): pessoa, data e ação de envio, arquivamento, desarquivamento, validade e eliminação, em
+    ordem. Exige `baixar_documento` na categoria do dado e a visibilidade da revisão; sem isso, `PermissionDenied`
+    (404 na rota). Documento eliminado mantém o histórico (sem nome, hash ou URL, que o evento não leva)."""
+    with com_permissao(pessoa, 'baixar_documento'):
+        atual = Documento.objects.select_related('fazenda', 'categoria_dado').filter(pk=documento.pk).first()
+        if atual is None or not pode(pessoa, 'baixar_documento', atual.fazenda, categoria=atual.categoria_dado):
+            raise PermissionDenied
+        if not _revisao_visivel(pessoa, atual.fazenda, atual.revisao_id, para_escrita=False):
+            raise PermissionDenied
+        eventos = EventoAuditoria.objects.filter(
+            alvo_tipo='Documento', alvo_id=atual.pk, acao__in=HISTORICO_ACOES).order_by('pk')
+        return [{'acao': evento.acao, 'pessoa_id': evento.pessoa_id, 'hora_servidor': evento.hora_servidor}
+                for evento in eventos]
 
 
 def baixar_documento(pessoa, publico_id, agora=None):
@@ -367,13 +480,41 @@ def arquivar_documento(pessoa, documento, agora=None):
             raise PermissionDenied
         if not _revisao_visivel(pessoa, atual.fazenda, atual.revisao_id, para_escrita=True):
             raise PermissionDenied
-        if not _estudo_para_escrita(atual.estudo, atual.fazenda):
-            raise PermissionDenied  # estudo arquivado: mesma regra do envio, mesmo com `revisao_id` nulo
         if atual.estado != 'ativo':
             raise DocumentoRecusado('Só documento ativo pode ser arquivado.')
         Documento.objects.filter(pk=atual.pk).update(estado='arquivado', arquivado_por=pessoa, arquivado_em=agora)
         atual.refresh_from_db()  # o `update` não mexe no objeto lido: devolve o estado gravado
         auditar('documento_arquivado', pessoa, atual, empresa_id=atual.empresa_id,
+                detalhes={'documento_id': atual.pk, 'categoria_documento_id': atual.categoria_documento_id})
+    return atual
+
+
+def desarquivar_documento(pessoa, documento):
+    """Volta um anexo `arquivado` a `ativo` com `subir_documento` no alvo da fazenda (R27, decisão 21). Negado (PermissionDenied,
+    404): sem a ação, outra empresa, escopo da fazenda arquivado, revisão arquivada ou eliminado. Estudo arquivado segue aceito.
+    Reconfere a cota na mesma trava por fazenda do envio: se o uso passa da cota definida, recusa com 409 e a mensagem de R25,
+    sem mudar `estado` e sem evento. Limpa `arquivado_em` e `arquivado_por` (decisão 2026-12-06, CHECK
+    `documento_arquivamento_coerente` da 0007 exige data só com `arquivado`); o último arquivamento fica no evento."""
+    with com_permissao(pessoa, 'subir_documento'), transaction.atomic():
+        atual = (Documento.objects.select_for_update(of=('self',))
+                 .select_related('fazenda', 'estudo', 'revisao', 'categoria_dado')
+                 .filter(pk=documento.pk).exclude(estado='eliminado').first())  # eliminado: 404 (A24)
+        if atual is None or escopo_arquivado(atual.fazenda):
+            raise PermissionDenied
+        if not pode(pessoa, 'subir_documento', atual.fazenda, categoria=atual.categoria_dado):
+            raise PermissionDenied
+        if not _revisao_visivel(pessoa, atual.fazenda, atual.revisao_id, para_escrita=True):
+            raise PermissionDenied
+        if atual.estado != 'arquivado':
+            raise DocumentoRecusado(MENSAGEM_ESTADO_NAO_ARQUIVADO)
+        _travar_cota(atual.fazenda_id)
+        cota = _cota_da_fazenda(atual.fazenda)
+        uso = uso_bytes(atual.fazenda)
+        if cota is not None and uso > cota:
+            raise CotaExcedida(mensagem_de_cota(uso, cota))
+        Documento.objects.filter(pk=atual.pk).update(estado='ativo', arquivado_por=None, arquivado_em=None)
+        atual.refresh_from_db()  # o `update` não mexe no objeto lido: devolve o estado gravado
+        auditar('documento_desarquivado', pessoa, atual, empresa_id=atual.empresa_id,
                 detalhes={'documento_id': atual.pk, 'categoria_documento_id': atual.categoria_documento_id})
     return atual
 
@@ -389,8 +530,6 @@ def alterar_validade(pessoa, documento, validade_em):
             raise PermissionDenied
         if not _revisao_visivel(pessoa, atual.fazenda, atual.revisao_id, para_escrita=True):
             raise PermissionDenied  # revisão em análise/arquivada: escrita exige `ver_revisao_em_analise` (R8)
-        if not _estudo_para_escrita(atual.estudo, atual.fazenda):
-            raise PermissionDenied  # estudo arquivado: mesma regra do envio, mesmo com `revisao_id` nulo
         if atual.estado not in ('ativo', 'arquivado'):
             raise DocumentoRecusado('Validade só muda em documento ativo ou arquivado.')
         Documento.objects.filter(pk=atual.pk).update(validade_em=validade_em)
@@ -490,6 +629,27 @@ def arquivar_categoria(pessoa, categoria, agora=None):
     return categoria
 
 
+def desarquivar_categoria(pessoa, categoria):
+    """Volta a categoria a ativa com `pode_gerenciar_categoria` (R27, mesma checagem de R21). Sem a ação, de outra
+    empresa ou fora do escopo, `PermissionDenied` (404). Nome ocupado por outra ativa é recusa (UNIQUE de nome ativo).
+    Grava `documento_categoria_desarquivada` na mesma transação. Não mexe nos documentos da categoria."""
+    with com_permissao_categoria(pessoa, categoria.empresa_id), transaction.atomic():
+        atual = CategoriaDocumento.objects.select_for_update().filter(pk=categoria.pk).first()
+        if atual is None:
+            raise PermissionDenied
+        if atual.arquivada_em is None:
+            raise DocumentoRecusado(MENSAGEM_CATEGORIA_JA_ATIVA)
+        try:
+            with transaction.atomic():
+                CategoriaDocumento.objects.filter(pk=atual.pk).update(arquivada_em=None, arquivada_por=None, arquivamento=None)
+        except IntegrityError:
+            raise DocumentoRecusado(MENSAGEM_CATEGORIA_DUPLICADA) from None
+        auditar('documento_categoria_desarquivada', pessoa, atual, empresa_id=atual.empresa_id,
+                detalhes={'categoria_documento_id': atual.pk})
+        atual.refresh_from_db()  # dentro do contexto (RLS da pessoa), devolve o estado gravado
+    return atual
+
+
 def listar_categorias(pessoa, empresa, *, incluir_arquivadas=False):
     """Categorias da empresa para quem usa ou gere documento. Sem nenhuma dessas ações a lista sai vazia."""
     with com_permissao(pessoa, *_ACOES_DE_LISTA):
@@ -576,6 +736,18 @@ def empresa_para_cota(pessoa, empresa_id):
     return empresa
 
 
+def pode_ajustar_cota_da_empresa(pessoa, empresa):
+    """Entrada "Armazenamento" do menu (R24): só quem passa em `ajustar_cota_armazenamento` no alvo `Empresa`. Só leitura de
+    permissão para mostrar o link; a rota decide de novo (`empresa_para_cota`)."""
+    with com_permissao(pessoa, 'ajustar_cota_armazenamento'):
+        return pode(pessoa, 'ajustar_cota_armazenamento', empresa)
+
+
+def pode_ver_armazenamento_plataforma(pessoa):
+    """Entrada da tela global no menu (R26): só o Administrador da plataforma. A rota decide de novo (`resumo_da_plataforma`)."""
+    return pode(pessoa, 'ver_armazenamento_plataforma')
+
+
 def fazenda_com_acao(pessoa, empresa_id, fazenda_id, acao):
     """Fazenda da URL com a `acao` exercida nela; fora do escopo ou sem a ação, `PermissionDenied` (404 na rota)."""
     with com_permissao(pessoa, acao):
@@ -632,8 +804,6 @@ def documento_para_acao(pessoa, publico_id, acao):
         if not pode(pessoa, acao, documento.fazenda, categoria=documento.categoria_dado):
             raise PermissionDenied
         if not _revisao_visivel(pessoa, documento.fazenda, documento.revisao_id, para_escrita=True):
-            raise PermissionDenied
-        if not _estudo_para_escrita(documento.estudo, documento.fazenda):
             raise PermissionDenied
     return documento
 

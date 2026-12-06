@@ -7,7 +7,6 @@ import threading
 from datetime import datetime, timezone
 
 import pytest
-from django.core.exceptions import PermissionDenied
 from django.db import connection
 
 from catalogo import documentos, estudos
@@ -45,9 +44,10 @@ def _enviar(mundo):
         estudo=mundo['estudo'], agora=AGORA)
 
 
-def test_estudo_arquivado_durante_o_upload_faz_a_ativacao_falhar(mundo, arm, monkeypatch):
-    """O upload pausa e o estudo é arquivado antes de a linha virar `ativo`, ainda na transação de reserva: a ativação
-    relê a regra `_estudo_para_escrita`, recusa e usa a compensação existente (marca `falhou` e apaga o asset)."""
+def test_estudo_arquivado_durante_o_upload_nao_impede_a_ativacao(mundo, arm, monkeypatch):
+    """Decisão do mantenedor (2026-12-06): estudo arquivado segue aceito nos anexos. O upload pausa, o estudo é
+    arquivado e o envio ainda vira `ativo`, sem compensação e com o asset preservado. Regressão: se a ativação voltar a
+    recusar estudo arquivado, este teste cai (o envio viraria `falhou`)."""
     entrou = threading.Event()
     liberar = threading.Event()
     enviar_original = arm.enviar
@@ -63,7 +63,7 @@ def test_estudo_arquivado_durante_o_upload_faz_a_ativacao_falhar(mundo, arm, mon
     def enviar():
         try:
             resultado['documento'] = _enviar(mundo)
-        except Exception as erro:  # a recusa esperada é `PermissionDenied`
+        except Exception as erro:  # qualquer erro aparece na asserção, não some na thread
             resultado['erro'] = erro
         finally:
             connection.close()
@@ -76,10 +76,10 @@ def test_estudo_arquivado_durante_o_upload_faz_a_ativacao_falhar(mundo, arm, mon
     finally:
         liberar.set()  # solta o upload mesmo se o arquivamento falhar: a thread não fica presa
         thread.join(timeout=60)
-    assert isinstance(resultado.get('erro'), PermissionDenied)
+    assert resultado.get('erro') is None, resultado.get('erro')
     (documento,) = Documento.objects.all()
-    assert documento.estado == 'falhou'
-    assert arm.objetos == {}
+    assert documento.estado == 'ativo'
+    assert len(arm.objetos) == 1
 
 
 def test_ativacao_trava_o_estudo_contra_arquivamento_concorrente(mundo, arm, monkeypatch):

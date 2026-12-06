@@ -18,6 +18,7 @@
 </header>
 {% include "componentes/aviso.html" with tipo="sucesso" texto="Link copiado." id="link-copiado" oculto=True fechavel=True only %}
 {% include "componentes/aviso.html" with tipo="erro" texto="Não foi possível copiar o link." id="link-nao-copiado" oculto=True fechavel=True only %}
+{% if aviso_feito %}{% include "componentes/aviso.html" with tipo="sucesso" texto=aviso_feito only %}{% endif %}
 {% if fazenda.arquivada_em %}{% include "componentes/aviso.html" with tipo="aviso" titulo="Fazenda arquivada" texto="Só leitura. Desarquive para editar." only %}{% endif %}
 {% if aba == 'divisao' %}
 <div class="ag-divisao">
@@ -35,6 +36,7 @@
 {% if mapa_ativo %}{% include "componentes/mapa.html" %}{% else %}<section class="regiao regiao-mapa" aria-labelledby="regiao-mapa-titulo"><h2 class="so-leitor" id="regiao-mapa-titulo">Mapa</h2>{% include "componentes/vazio.html" with titulo="Mapa indisponível" texto="O mapa aparece quando a fazenda tiver camadas." only %}</section>{% endif %}
 </div>
 {% endif %}
+{% if anexos.secao %}{% include "componentes/painel.html" with titulo="Anexos" acoes=anexos.acoes corpo="anexos_lista.html" %}{% elif anexos.desligado %}{% include "componentes/aviso.html" with tipo="aviso" texto="Anexos desligados: configure CLOUDINARY_URL no servidor" only %}{% endif %}
 {% endblock %}
 {% block scripts %}{% if mapa_ativo and aba == 'mapa' %}<link rel="stylesheet" href="{% static 'projeto/terceiros/maplibre/maplibre-gl.css' %}" {% csp_nonce_attr %}>
 {% if pacote %}<script src="{% static 'projeto/terceiros/pmtiles/pmtiles.js' %}" {% csp_nonce_attr %}></script>{% endif %}

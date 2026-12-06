@@ -12,6 +12,7 @@ from django.test import Client
 from catalogo.models import Camada, Estudo, Feicao, Tema, VersaoCamada
 from catalogo.testes.suporte_area import atributo, feicao, item, nova_camada, revisao
 from catalogo.testes.suporte_revisao import na_revisao_vigente
+from permissao.models import CategoriaDado
 from territorio.models import Fazenda, SubArea
 
 
@@ -585,3 +586,14 @@ def test_area_fora_do_alcance_de_quem_so_ve_o_t1_nao_aparece(cliente_logado, con
     assert '<dl class="ag-ficha-area">' not in html
     assert 'G2' not in html
     assert 'Escolha uma área na árvore' in html
+
+
+def test_secao_de_anexos_aparece_para_o_administrador_com_aviso_sem_cloudinary(cliente_logado, conta, cenario, conceder_direto):
+    """Telas §1 (016 T6.2): seção "Anexos" com `baixar_documento`; sem `CLOUDINARY_URL` o aviso de R2, sem lista nem ação."""
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    CategoriaDado.objects.create(empresa=cenario.x, nome='Dado sintético')  # a seção pede categoria de dado (telas §1)
+    html = cliente_logado.get(_caminho(cenario.x, cenario.f1)).content.decode()
+    assert '<h2>Anexos</h2>' in html
+    assert 'Anexos desligados: configure CLOUDINARY_URL no servidor' in html
+    assert 'Enviar anexo' not in html
+

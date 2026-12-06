@@ -59,9 +59,11 @@ def test_painel_de_administracao_leva_a_marca_agrion():
 def test_resposta_429_do_nginx_leva_a_marca_agrion():
     # A página de 429 é do nginx (`nginx/default.conf`), fora do Django: o teste lê a linha que a devolve.
     linhas = [linha for linha in (RAIZ / 'nginx' / 'default.conf').read_text(encoding='utf-8').splitlines() if 'return 429' in linha]
-    # Duas respostas 429: a da API (JSON, sem marca) e a da página (HTML, com a marca). Só a página leva o nome.
+    # Três respostas 429: a da API (JSON, sem marca), a dos anexos (texto simples da mensagem de R12, 016 telas §3) e a da
+    # página (HTML, com a marca). Só a página leva o nome.
     paginas = [linha for linha in linhas if '<!doctype html>' in linha]
-    assert len(linhas) == 2
+    assert len(linhas) == 3
+    assert any('Não foi possível concluir a operação de anexo agora.' in linha for linha in linhas)
     assert len(paginas) == 1
     assert 'AgriOn' in paginas[0]
     assert all('phati' not in linha.casefold() for linha in linhas)

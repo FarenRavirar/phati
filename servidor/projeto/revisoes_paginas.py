@@ -21,6 +21,7 @@ from catalogo.revisao import editar as editar_revisao
 from catalogo.revisao import editar_item, nova_a_partir_de, recusar as recusar_revisao, retirar_item
 from catalogo.revisao import tornar_vigente
 from permissao.pode import com_permissao, permissoes_efetivas
+from projeto.documentos_paginas import aviso_do_feito, contexto_dos_anexos
 from projeto.escopo import resolver_escopo
 from projeto.paginas_autenticadas import campo, confirmacao, exigir, formulario, pagina, renderizar_na_casca
 
@@ -207,6 +208,8 @@ def _montar_revisao(requisicao, empresa, fazenda, estudo, revisao, *, erro=None,
         'url_editar': _url_acao(empresa, fazenda, estudo, revisao, 'editar'),
         'url_nova': _url_acao(empresa, fazenda, estudo, revisao, 'nova'),
         'acoes': [{'rotulo': 'Histórico do estudo', 'destino': _url_historico(empresa, fazenda, estudo)}],
+        'anexos': contexto_dos_anexos(requisicao, fazenda, estudo=estudo, revisao=revisao),
+        'aviso_feito': aviso_do_feito(requisicao),
     }
     resposta = renderizar_na_casca(requisicao, 'revisao.html', contexto, empresa=empresa, fazenda=fazenda, estudo=estudo,
                                    etapa=f'Revisão {revisao.numero}')

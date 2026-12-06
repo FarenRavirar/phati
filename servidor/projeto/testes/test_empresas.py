@@ -15,7 +15,9 @@ from catalogo.testes.suporte_area import feicao as feicao_sintetica
 from catalogo.testes.suporte_area import item as item_de_revisao
 from catalogo.testes.suporte_area import nova_camada
 from catalogo.testes.suporte_area import revisao as revisao_de
+from identidade.models import Pessoa
 from projeto.escopo import CHAVE_EMPRESA
+from projeto.testes.conftest import SENHA
 from territorio.models import Empresa, Fazenda, NivelDivisao
 
 
@@ -136,6 +138,32 @@ def test_nome_hostil_sai_escapado(admin_de_x, cenario):
 def test_busca_hostil_sai_escapada_no_campo(admin_de_x):
     html = admin_de_x.get('/empresas/', {'busca': '"><script>x</script>'}).content.decode()
     assert '"><script>x</script>' not in html
+
+
+def test_mais_acoes_da_empresa_leva_ao_armazenamento_so_com_a_acao(admin_de_x, cenario, cpf_novo, conceder_direto):
+    url_armazenamento = reverse('empresa_armazenamento', kwargs={'empresa_id': cenario.x.pk})
+    url_empresa = reverse('empresa', kwargs={'empresa_id': cenario.x.pk})
+    assert url_armazenamento in admin_de_x.get(url_empresa).content.decode()  # Administrador da empresa inteira
+    # Curador sem a ação no alvo Empresa não vê o link (telas §9: só com `ajustar_cota_armazenamento`).
+    cpf = cpf_novo()
+    curadora = Pessoa.objects.criar(nome='Curadora sintética', email='curadora@exemplo.test', cpf=cpf)
+    curadora.set_password(SENHA)
+    curadora.save()
+    conceder_direto(curadora, cenario.cargos_x['curador'], cenario.x)
+    cliente = Client()
+    assert cliente.post('/entrar', {'cpf': cpf, 'senha': SENHA}).status_code == 302
+    assert url_armazenamento not in cliente.get(url_empresa).content.decode()
+
+
+def test_lista_global_de_fazendas_so_mostra_armazenamento_da_plataforma_ao_administrador_da_plataforma(
+        admin_de_x, cliente_logado, conta, cenario):
+    url_plataforma = reverse('armazenamento_plataforma')
+    assert url_plataforma not in admin_de_x.get('/empresas/').content.decode()  # Administrador de empresa: sem o link
+    conta.pessoa.administrador_plataforma = True
+    conta.pessoa.save(update_fields=['administrador_plataforma'])
+    html = cliente_logado.get('/empresas/').content.decode()
+    assert url_plataforma in html
+    assert 'Armazenamento da plataforma' in html
 
 
 def test_pagina_sem_style_inline(admin_de_x):

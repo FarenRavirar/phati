@@ -774,7 +774,8 @@ test('p. V3: avisos seguidos e aviso antes do checklist têm o vão do token', a
   await expect(page.getByRole('heading', { name: 'Estudos da fazenda', level: 2 })).toBeVisible();
   // Dois avisos seguidos: o de sucesso do endereço e o de estudo arquivado; depois, o painel do checklist.
   await page.goto(`${urlEstudo(fazendaId, estudoId)}?feito=estudo_alterado`);
-  const avisos = page.locator('.ag-conteudo > .ag-aviso');
+  // O aviso de anexos desligados (016, fase 6) sai depois do checklist e não entra no par de avisos seguidos.
+  const avisos = page.locator('.ag-conteudo > .ag-aviso').filter({ hasNotText: 'Anexos desligados' });
   await expect(avisos).toHaveCount(2);
   const painel = page.locator('section.ag-painel').first();
   await conferirVaoDoToken(page, avisos.nth(0), avisos.nth(1), 'aviso de sucesso e aviso de arquivado');

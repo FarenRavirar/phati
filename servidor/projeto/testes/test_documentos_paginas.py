@@ -18,7 +18,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalogo import documentos
-from catalogo.armazenamento import MENSAGEM_ANEXOS_DESLIGADOS, AnexosDesligados, ArmazenamentoDesligado
+from catalogo.armazenamento import MENSAGEM_ANEXOS_DESLIGADOS, AnexosDesligados, ArmazenamentoDesligado, FalhaDeArmazenamento
 from catalogo.documentos import CotaExcedida, DocumentoRecusado
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo, Tema
 from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
@@ -211,11 +211,11 @@ def test_revisao_arquivada_sem_arquivo_recebe_404_antes_do_400(admin, base, arm)
     assert not Documento.objects.exists()
 
 
-def test_get_em_alvo_invalido_recebe_404_e_em_alvo_valido_405(admin, usuario, base, cenario):
-    # F (CodeRabbit 3): o GET confere fazenda, estudo e revisão antes do 405; só alvo autorizado chega ao 405.
-    assert admin.cliente.get(_url_de_envio(base)).status_code == 405
-    assert admin.cliente.get(_url_de_envio(base, 'documentos_estudo')).status_code == 405
-    assert admin.cliente.get(_url_de_envio(base, 'documentos_revisao')).status_code == 405
+def test_get_em_alvo_invalido_recebe_404_e_em_alvo_valido_mostra_o_formulario(admin, usuario, base, cenario):
+    # F (CodeRabbit 3): o GET confere fazenda, estudo e revisão antes do formulário; só alvo autorizado chega à página (telas §3).
+    assert admin.cliente.get(_url_de_envio(base)).status_code == 200
+    assert admin.cliente.get(_url_de_envio(base, 'documentos_estudo')).status_code == 200
+    assert admin.cliente.get(_url_de_envio(base, 'documentos_revisao')).status_code == 200
     kwargs = {'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'estudo_id': 999_999}
     assert admin.cliente.get(reverse('documentos_estudo', kwargs=kwargs)).status_code == 404
     kwargs_revisao = {**kwargs, 'estudo_id': base['estudo'].pk, 'revisao_id': 999_999}
@@ -305,8 +305,25 @@ def test_download_com_armazenamento_desligado_e_503(base, admin, arm, monkeypatc
     documento = _criar_documento(admin, base)
     monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
     resposta = admin.cliente.get(_url_anexo('anexo_baixar', documento))
+    html = resposta.content.decode()
     assert resposta.status_code == 503
-    assert 'https://' not in resposta.content.decode()
+    # Página da casca com o texto de R2 e o link de volta (telas §7); sem URL do provedor.
+    assert '<!doctype html>' in html and MENSAGEM_ANEXOS_DESLIGADOS in html
+    assert 'Voltar para a fazenda' in html
+    assert 'cloudinary.com' not in html.lower()  # só o nome da variável CLOUDINARY_URL pode aparecer (R2), nunca o host
+
+
+def test_download_com_falha_do_provedor_e_503_na_casca_sem_texto_da_excecao(base, admin, arm, monkeypatch):
+    documento = _criar_documento(admin, base)
+
+    def falha(*_args, **_kwargs):
+        raise FalhaDeArmazenamento('falha sintética de rede')
+    monkeypatch.setattr(documentos, 'baixar_documento', falha)
+    resposta = admin.cliente.get(_url_anexo('anexo_baixar', documento))
+    html = resposta.content.decode()
+    assert resposta.status_code == 503
+    assert '<!doctype html>' in html and 'Não foi possível concluir a operação de anexo agora. Tente de novo.' in html
+    assert 'falha sintética' not in html  # o texto da exceção nunca vai à resposta
 
 
 def test_download_de_arquivado_funciona_mesmo_com_uso_acima_da_cota(base, admin, arm):
@@ -349,6 +366,16 @@ def test_eliminar_pelo_administrador_apaga_no_provedor_e_deixa_sombra(base, admi
     assert documento.nome_exibicao == ''
     assert arm.chamadas['apagar'] == 1
     assert EventoAuditoria.objects.filter(acao='documento_eliminado', alvo_id=documento.pk).count() == 1
+
+
+def test_eliminar_pelo_administrador_da_plataforma_apaga_e_deixa_sombra(base, admin, plataforma_logada, arm):
+    """R23: o Administrador da plataforma também elimina (alvo `Empresa`), com a mesma justificativa e auditoria."""
+    documento = _criar_documento(admin, base)
+    resposta = plataforma_logada.cliente.post(_url_anexo('anexo_eliminar', documento), {'justificativa': 'Pedido do titular'})
+    assert resposta.status_code == 302
+    documento.refresh_from_db()
+    assert documento.estado == 'eliminado' and documento.nome_exibicao == ''
+    assert arm.chamadas['apagar'] == 1
 
 
 def test_eliminar_sem_justificativa_e_400_e_nada_e_apagado(base, admin, arm):
@@ -423,6 +450,130 @@ def test_categoria_com_concessao_vencida_revogada_ou_em_escopo_arquivado_e_404(
     cenario.f1.save(update_fields=['arquivada_em', 'arquivada_por', 'arquivamento'])
     arquivada = _entrar(cpf_novo, conceder_direto, cenario, cenario.cargos_x['curador'], cenario.f1)
     assert arquivada.cliente.get(_url_categorias(cenario)).status_code == 404
+
+
+# --- Desarquivar categoria (R27, A24; T6.1b) ----------------------------------------------------------------------------
+
+
+def _categoria_arquivada(cenario, pessoa, nome='Antiga'):
+    categoria = CategoriaDocumento.objects.create(empresa=cenario.x, nome=nome)
+    return documentos.arquivar_categoria(pessoa, categoria)
+
+
+def _url_desarquivar(cenario, categoria):
+    return reverse('documento_categoria_desarquivar', kwargs={'empresa_id': cenario.x.pk, 'categoria_id': categoria.pk})
+
+
+def test_curador_desarquiva_categoria_redireciona_e_audita(cenario, curador_f1):
+    categoria = _categoria_arquivada(cenario, curador_f1.pessoa)
+    resposta = curador_f1.cliente.post(_url_desarquivar(cenario, categoria))
+    assert resposta.status_code == 302
+    assert 'feito=categoria_desarquivada' in resposta['Location']
+    assert CategoriaDocumento.objects.get(pk=categoria.pk).arquivada_em is None
+    assert EventoAuditoria.objects.filter(acao='documento_categoria_desarquivada').count() == 1
+
+
+def test_get_desarquivar_categoria_mostra_confirmacao_e_nao_muda(cenario, curador_f1):
+    categoria = _categoria_arquivada(cenario, curador_f1.pessoa)
+    resposta = curador_f1.cliente.get(_url_desarquivar(cenario, categoria))
+    assert resposta.status_code == 200
+    assert CategoriaDocumento.objects.get(pk=categoria.pk).arquivada_em is not None
+
+
+def test_desarquivar_categoria_sem_a_acao_e_404(cenario, curador_f1, tecnico):
+    categoria = _categoria_arquivada(cenario, curador_f1.pessoa)
+    assert tecnico.cliente.post(_url_desarquivar(cenario, categoria)).status_code == 404
+    assert CategoriaDocumento.objects.get(pk=categoria.pk).arquivada_em is not None
+
+
+def test_desarquivar_categoria_de_outra_empresa_e_404(cenario, cpf_novo, conceder_direto, curador_f1):
+    categoria = _categoria_arquivada(cenario, curador_f1.pessoa)
+    intruso = _entrar(cpf_novo, conceder_direto, cenario, cenario.cargos_y['curador'], cenario.y)
+    assert intruso.cliente.post(_url_desarquivar(cenario, categoria)).status_code == 404
+    assert CategoriaDocumento.objects.get(pk=categoria.pk).arquivada_em is not None
+
+
+def test_desarquivar_categoria_ja_ativa_recusa_na_casca(cenario, curador_f1):
+    categoria = CategoriaDocumento.objects.create(empresa=cenario.x, nome='Ativa')
+    resposta = curador_f1.cliente.post(_url_desarquivar(cenario, categoria))
+    assert resposta.status_code == 400
+    assert 'já está ativa' in resposta.content.decode()
+
+
+def test_desarquivar_categoria_com_nome_ocupado_recusa_na_casca(cenario, curador_f1):
+    categoria = _categoria_arquivada(cenario, curador_f1.pessoa, nome='Repetida')
+    CategoriaDocumento.objects.create(empresa=cenario.x, nome='Repetida')
+    resposta = curador_f1.cliente.post(_url_desarquivar(cenario, categoria))
+    assert resposta.status_code == 400
+    assert 'Já existe categoria ativa' in resposta.content.decode()
+    assert CategoriaDocumento.objects.get(pk=categoria.pk).arquivada_em is not None
+
+
+def test_desarquivar_categoria_sem_csrf_e_403(cenario, curador_f1):
+    categoria = _categoria_arquivada(cenario, curador_f1.pessoa)
+    assert Client(enforce_csrf_checks=True).post(_url_desarquivar(cenario, categoria)).status_code == 403
+    assert CategoriaDocumento.objects.get(pk=categoria.pk).arquivada_em is not None
+
+
+# --- Desarquivar documento (R27, decisão 21; T6.1b) ---------------------------------------------------------------------
+
+
+def _anexo_arquivado(base, admin):
+    documento = _criar_documento(admin, base)
+    documentos.arquivar_documento(admin.pessoa, documento)
+    return documento
+
+
+def test_desarquivar_anexo_post_volta_a_ativo_e_redireciona(base, admin, arm):
+    documento = _anexo_arquivado(base, admin)
+    resposta = admin.cliente.post(_url_anexo('anexo_desarquivar', documento))
+    assert resposta.status_code == 302
+    assert 'feito=anexo_desarquivado' in resposta['Location']
+    assert Documento.objects.get(pk=documento.pk).estado == 'ativo'
+    assert EventoAuditoria.objects.filter(acao='documento_desarquivado', alvo_id=documento.pk).count() == 1
+
+
+def test_desarquivar_anexo_get_mostra_confirmacao_e_nao_muda(base, admin, arm):
+    documento = _anexo_arquivado(base, admin)
+    resposta = admin.cliente.get(_url_anexo('anexo_desarquivar', documento))
+    assert resposta.status_code == 200
+    assert Documento.objects.get(pk=documento.pk).estado == 'arquivado'
+
+
+def test_desarquivar_anexo_sem_subir_documento_e_404(base, admin, tecnico, arm):
+    documento = _anexo_arquivado(base, admin)
+    assert tecnico.cliente.post(_url_anexo('anexo_desarquivar', documento)).status_code == 404
+    assert Documento.objects.get(pk=documento.pk).estado == 'arquivado'
+
+
+def test_desarquivar_anexo_de_outra_empresa_e_404(base, admin, cenario, cpf_novo, conceder_direto, arm):
+    documento = _anexo_arquivado(base, admin)
+    intruso = _entrar(cpf_novo, conceder_direto, cenario, cenario.cargos_y['administrador'], cenario.y)
+    assert intruso.cliente.post(_url_anexo('anexo_desarquivar', documento)).status_code == 404
+    assert Documento.objects.get(pk=documento.pk).estado == 'arquivado'
+
+
+def test_desarquivar_anexo_com_cota_excedida_responde_409_com_texto_r25(base, admin, cenario, arm):
+    documento = _anexo_arquivado(base, admin)
+    documentos.ajustar_cota(admin.pessoa, cenario.f1, 1)  # cota abaixo do uso: nada é apagado
+    resposta = admin.cliente.post(_url_anexo('anexo_desarquivar', documento))
+    assert resposta.status_code == 409
+    assert 'Cota de armazenamento da fazenda excedida (uso' in resposta.content.decode()
+    assert Documento.objects.get(pk=documento.pk).estado == 'arquivado'
+
+
+def test_desarquivar_anexo_duas_vezes_segunda_recusa_400(base, admin, arm):
+    documento = _anexo_arquivado(base, admin)
+    assert admin.cliente.post(_url_anexo('anexo_desarquivar', documento)).status_code == 302
+    resposta = admin.cliente.post(_url_anexo('anexo_desarquivar', documento))
+    assert resposta.status_code == 400
+    assert 'Só documento arquivado' in resposta.content.decode()
+
+
+def test_desarquivar_anexo_sem_csrf_e_403(base, admin, arm):
+    documento = _anexo_arquivado(base, admin)
+    assert Client(enforce_csrf_checks=True).post(_url_anexo('anexo_desarquivar', documento)).status_code == 403
+    assert Documento.objects.get(pk=documento.pk).estado == 'arquivado'
 
 
 def test_categoria_editar_e_arquivar_checam_a_acao(cenario, curador_f1, tecnico, base):
@@ -501,7 +652,7 @@ def test_ajuste_reduz_abaixo_do_uso_nao_apaga_e_bloqueia_novo_envio(cenario, adm
     assert Documento.objects.filter(pk=documento.pk, estado='ativo').exists()
     assert _upload(admin.cliente, base).status_code == 409
     html = admin.cliente.get(_url_armazenamento(cenario)).content.decode()
-    assert 'Cota abaixo do uso' in html
+    assert 'Cota (1 MB) abaixo do uso atual (1 MB). Nada foi apagado;' in html  # texto de R25 (telas §9)
 
 
 # --- Tela global da plataforma (R26) ---------------------------------------------------------------------------------------
@@ -557,12 +708,14 @@ def _parametros(nome):
     return conversores[nome]
 
 
-def test_get_de_rota_de_escrita_nega_sem_permissao_com_404_e_responde_405_a_quem_pode(base, admin, usuario, arm):
+def test_get_de_rota_de_escrita_nega_sem_permissao_com_404_e_mostra_a_confirmacao_a_quem_pode(base, admin, usuario, arm):
     documento = _criar_documento(admin, base)
     assert usuario.cliente.get(_url_anexo('anexo_arquivar', documento)).status_code == 404
-    assert admin.cliente.get(_url_anexo('anexo_arquivar', documento)).status_code == 405
+    confirmacao = admin.cliente.get(_url_anexo('anexo_arquivar', documento))
+    assert confirmacao.status_code == 200
+    assert 'Arquivar anexo?' in confirmacao.content.decode()
     kwargs = {'empresa_id': base['cenario'].x.pk, 'fazenda_id': base['cenario'].f1.pk}
-    assert admin.cliente.get(reverse('documentos_fazenda', kwargs=kwargs)).status_code == 405
+    assert admin.cliente.get(reverse('documentos_fazenda', kwargs=kwargs)).status_code == 200
 
 
 # --- Ordem 404, entrada hostil, texto de recusa e concorrência (016 R7, R13, R21, R24, R25) -------------------------------
@@ -595,16 +748,21 @@ def test_numero_enorme_em_campo_numerico_e_400_e_nunca_500(admin, base, cenario)
 
 @pytest.mark.parametrize('erro, status, texto', [
     (DocumentoRecusado('Detalhe interno sintético 123'), 400, 'Operação recusada. Confira os dados e tente de novo.'),
-    (DocumentoRecusado('Arquivo vazio.'), 400, 'Arquivo vazio.'),
-    (CotaExcedida('Cota sintética de 999 bytes'), 409, 'Cota de armazenamento da fazenda excedida. Novos envios bloqueados.'),
+    (DocumentoRecusado('Arquivo vazio.'), 400, 'Formato ou conteúdo não aceito. Envie PDF, JPG, PNG, DOCX ou XLSX.'),
+    (CotaExcedida(documentos.mensagem_de_cota(2_000_000, 1_000_000)), 409,
+     'Cota de armazenamento da fazenda excedida (uso 2 MB de 1 MB). Novos envios bloqueados; baixe, elimine ou ajuste a cota.'),
     (AnexosDesligados('segredo sintético'), 503, MENSAGEM_ANEXOS_DESLIGADOS),
 ])
-def test_texto_de_excecao_nunca_vai_a_resposta(admin, base, monkeypatch, erro, status, texto):
+def test_texto_de_excecao_nunca_vai_a_resposta(admin, base, arm, monkeypatch, erro, status, texto):  # arm: ligado
     def recusa(*_args, **_kwargs):
         raise erro
     monkeypatch.setattr(documentos, 'enviar_documento', recusa)
     resposta = _upload(admin.cliente, base)
-    assert (resposta.status_code, resposta.content.decode()) == (status, texto)
+    html = resposta.content.decode()
+    # Erro volta na casca (telas §0), com o texto fixo; o texto da exceção não aparece.
+    assert resposta.status_code == status
+    assert '<!doctype html>' in html and texto in html
+    assert 'Detalhe interno sintético' not in html and 'segredo sintético' not in html
 
 
 def test_duas_edicoes_com_a_mesma_versao_a_segunda_e_409_com_texto_fixo(curador_f1, cenario, base):
@@ -675,7 +833,8 @@ def test_reenvio_com_a_mesma_chave_pelo_post_redireciona_igual_e_cria_uma_linha(
 
 def test_chave_invalida_e_400_com_texto_fixo_e_sem_envio(admin, base, arm):
     resposta = _upload(admin.cliente, base, chave_envio='nao-e-uuid')
-    assert (resposta.status_code, resposta.content.decode()) == (400, 'Chave de envio inválida.')
+    assert resposta.status_code == 400
+    assert 'Chave de envio inválida.' in resposta.content.decode()
     assert not Documento.objects.exists()
     assert arm.chamadas['enviar'] == 0
 
@@ -685,5 +844,44 @@ def test_repetido_enquanto_o_primeiro_esta_pendente_e_409(admin, base, arm):
     assert _upload(admin.cliente, base, chave_envio=chave).status_code == 302
     Documento.objects.update(estado='pendente')  # primeiro envio ainda em curso
     resposta = _upload(admin.cliente, base, chave_envio=chave)
-    assert (resposta.status_code, resposta.content.decode()) == (409, 'Envio já em andamento.')
+    assert resposta.status_code == 409
+    assert 'Envio já em andamento.' in resposta.content.decode()
     assert Documento.objects.count() == 1
+
+
+# --- Tela de categorias: formulário, "não informado", arquivadas e recusa na casca (R15, R21; telas §8) ---------------------
+
+
+def test_tela_de_categorias_mostra_nao_informado_e_o_painel_de_arquivadas(cenario, curador_f1):
+    CategoriaDocumento.objects.create(empresa=cenario.x, nome='Sem prazo')
+    arquivada = _categoria_arquivada(cenario, curador_f1.pessoa, nome='Antiga')
+    resposta = curador_f1.cliente.get(_url_categorias(cenario))
+    assert resposta.status_code == 200
+    html = resposta.content.decode()
+    assert 'não informado' in html
+    assert 'Sem validade usual' not in html  # texto antigo sai (R15)
+    assert _url_desarquivar(cenario, arquivada) in html  # arquivada aparece com "Desarquivar"
+    assert resposta.context['arquivadas'] == [arquivada]
+    # `base` (via `curador_f1`) cria a 'Laudo'; a ativa 'Sem prazo' fica e a arquivada não entra na lista de ativas.
+    assert {c.nome for c in resposta.context['categorias']} == {'Laudo', 'Sem prazo'}
+
+
+def test_criar_categoria_pelo_formulario_redireciona_e_mostra_o_aviso_na_casca(cenario, curador_f1):
+    resposta = curador_f1.cliente.post(_url_categorias(cenario), {'nome': 'Laudo técnico', 'validade_usual_dias': '60'})
+    assert resposta.status_code == 302
+    assert CategoriaDocumento.objects.filter(empresa=cenario.x, nome='Laudo técnico', validade_usual_dias=60).exists()
+    assert 'Categoria criada.' in curador_f1.cliente.get(resposta['Location']).content.decode()
+
+
+def test_criar_categoria_com_nome_vazio_volta_na_casca_com_o_valor_digitado(cenario, curador_f1):
+    resposta = curador_f1.cliente.post(_url_categorias(cenario), {'nome': '', 'validade_usual_dias': '30'})
+    assert resposta.status_code == 400
+    html = resposta.content.decode()
+    assert 'Nome de categoria inválido.' in html
+    assert 'value="30"' in html  # o que foi digitado volta ao formulário
+    assert not CategoriaDocumento.objects.filter(empresa=cenario.x, nome='').exists()
+
+
+def test_criar_categoria_sem_a_acao_nao_cria_e_404(cenario, tecnico):
+    assert tecnico.cliente.post(_url_categorias(cenario), {'nome': 'Invasora', 'validade_usual_dias': '5'}).status_code == 404
+    assert not CategoriaDocumento.objects.filter(nome='Invasora').exists()

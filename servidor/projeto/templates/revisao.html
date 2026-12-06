@@ -4,6 +4,7 @@
 {% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo acoes_template="componentes/acoes.html" acoes=acoes %}
 {% if erro %}{% include "componentes/aviso.html" with tipo="erro" titulo="Não foi possível concluir" texto=erro only %}{% endif %}
 {% if estudo_arquivado %}{% include "componentes/aviso.html" with tipo="aviso" titulo="Estudo arquivado" texto="Só leitura. Restaure o estudo para alterar a revisão." only %}{% endif %}
+{% if aviso_feito %}{% include "componentes/aviso.html" with tipo="sucesso" texto=aviso_feito only %}{% endif %}
 {% if edicao_mudou %}{% include "componentes/aviso.html" with tipo="aviso" titulo="A revisão mudou" texto="Recarregue a página antes de editar ou decidir." only %}{% endif %}
 
 <section class="ag-painel">
@@ -89,6 +90,7 @@
 </div>
 </section>
 
+{% if anexos.secao %}{% include "componentes/painel.html" with titulo="Anexos" acoes=anexos.acoes corpo="anexos_lista.html" %}{% elif anexos.desligado %}{% include "componentes/aviso.html" with tipo="aviso" texto="Anexos desligados: configure CLOUDINARY_URL no servidor" only %}{% endif %}
 {% if revisao.conferida_em or pode_conferir %}
 <section class="ag-painel">
 <header class="ag-painel-topo"><div><h2>Conferência do Curador</h2><p class="ag-painel-sub">A conferência não bloqueia a aprovação.</p></div></header>

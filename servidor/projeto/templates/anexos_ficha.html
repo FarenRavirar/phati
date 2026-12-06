@@ -1,0 +1,27 @@
+{% extends "casca.html" %}
+{% block titulo %}{{ titulo }}{% endblock %}
+{% block conteudo %}
+{% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo only %}
+<p><a href="{{ cancelar }}">Voltar para a fazenda</a></p>
+<section class="ag-painel"><header class="ag-painel-topo"><div><h2>Dados do anexo</h2></div></header><div class="ag-painel-corpo">
+<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">Dados do anexo</caption>
+<tbody>
+<tr><th scope="row">Categoria do documento</th><td>{{ categoria }}</td></tr>
+<tr><th scope="row">Categoria do dado</th><td>{{ categoria_dado }}</td></tr>
+<tr><th scope="row">Validade</th><td>{{ validade }}</td></tr>
+<tr><th scope="row">Situação</th><td>{% for selo in selos %}{% include "componentes/selo.html" with tom=selo.tom texto=selo.texto only %}{% empty %}Ativo{% endfor %}</td></tr>
+</tbody></table></div>
+{% if acoes %}<div class="ag-painel-acoes">{% for acao in acoes %}<a class="ag-botao" data-variante="secundario" data-tamanho="sm" href="{{ acao.destino }}"{% if acao.download %} download rel="noopener"{% endif %}>{{ acao.rotulo }}</a>{% endfor %}</div>{% endif %}
+</div></section>
+<section class="ag-painel"><header class="ag-painel-topo"><div><h2>Histórico</h2></div></header><div class="ag-painel-corpo">
+{% if historico %}
+<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">Histórico do anexo</caption>
+<thead><tr><th scope="col">Data</th><th scope="col">Pessoa</th><th scope="col">Ação</th></tr></thead>
+<tbody>{% for evento in historico %}<tr><td>{{ evento.data }}</td><td>{{ evento.pessoa }}</td><td>{{ evento.acao }}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}
+{% include "componentes/vazio.html" with titulo="Nenhum evento registrado." only %}
+{% endif %}
+</div></section>
+{% endblock %}
