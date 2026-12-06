@@ -256,10 +256,12 @@ ROTULOS = {
     'documento_enviado': ('Documento enviado', _documento_enviado),
     'documento_baixado': ('Documento baixado', _documento_baixado),
     'documento_arquivado': ('Documento arquivado', _vazio),
+    'documento_desarquivado': ('Documento desarquivado', _vazio),
     'documento_validade_alterada': ('Validade de documento alterada', _vazio),
     'documento_categoria_criada': ('Categoria de documento criada', _vazio),
     'documento_categoria_alterada': ('Categoria de documento alterada', _vazio),
     'documento_categoria_arquivada': ('Categoria de documento arquivada', _vazio),
+    'documento_categoria_desarquivada': ('Categoria de documento desarquivada', _vazio),
     'documento_eliminado': ('Documento eliminado', _documento_eliminado),
     'cota_armazenamento_alterada': ('Cota de armazenamento alterada', _cota_armazenamento_alterada),
 }

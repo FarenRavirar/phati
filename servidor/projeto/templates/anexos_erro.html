@@ -1,0 +1,7 @@
+{% extends "casca.html" %}
+{% block titulo %}{{ titulo }}{% endblock %}
+{% block conteudo %}
+{% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo only %}
+{% include "componentes/aviso.html" with tipo="erro" texto=erro only %}
+<p><a href="{{ cancelar }}">Voltar para a fazenda</a></p>
+{% endblock %}

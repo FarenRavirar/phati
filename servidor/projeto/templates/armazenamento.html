@@ -1,23 +1,34 @@
 {% extends "casca.html" %}
+{% load static %}
 {% block titulo %}Armazenamento{% endblock %}
 {% block conteudo %}
-{% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo %}
+{% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo only %}
+{% if aviso_feito %}{% include "componentes/aviso.html" with tipo="sucesso" texto=aviso_feito only %}{% endif %}
 <section class="ag-painel">
-<header class="ag-painel-topo"><div><h2>Uso e cota por fazenda</h2><p class="ag-painel-sub">O uso soma os documentos guardados (pendente, ativo e arquivado). Eliminado libera.</p></div></header>
+<header class="ag-painel-topo"><div><h2>Uso e cota por fazenda</h2><p class="ag-painel-sub">O uso soma os documentos guardados (pendente, ativo e arquivado). Eliminado libera. Download continua permitido mesmo quando o envio está bloqueado.</p></div></header>
 <div class="ag-painel-corpo">
 {% if linhas %}
 <div class="ag-tabela-wrap"><table class="ag-tabela">
 <caption class="so-leitor">Uso e cota de armazenamento por fazenda</caption>
-<thead><tr><th scope="col">Fazenda</th><th scope="col">Uso</th><th scope="col">Cota</th><th scope="col">Situação</th></tr></thead>
+<thead><tr><th scope="col">Fazenda</th><th scope="col">Uso</th><th scope="col">Cota</th><th scope="col">Situação</th><th scope="col">Ajuste</th></tr></thead>
 <tbody>{% for linha in linhas %}<tr>
 <td>{{ linha.fazenda.nome }}</td>
 <td>{{ linha.uso_mb }} MB <span class="ag-celula-sub">{{ linha.uso_bytes }} bytes</span></td>
-<td>{% if linha.cota_bytes is None %}Sem limite{% else %}{{ linha.cota_mb }} MB <span class="ag-celula-sub">{{ linha.cota_bytes }} bytes</span>{% endif %}</td>
-<td>{% if linha.situacao == 'sem_limite' %}Sem limite{% elif linha.situacao == 'acima' %}Cota abaixo do uso: novos envios bloqueados{% else %}Dentro da cota{% endif %}</td>
+<td>{% if linha.cota_bytes is None %}{% include "componentes/selo.html" with tom="neutro" texto="Sem limite" only %}{% else %}{{ linha.cota_mb }} MB <span class="ag-celula-sub">{{ linha.cota_bytes }} bytes</span>{% endif %}</td>
+<td>{% if linha.situacao == 'sem_limite' %}<span class="ag-celula-sub">Sem cota definida: uso atual {{ linha.uso_mb }} MB</span>{% elif linha.situacao == 'ok' %}{% include "componentes/selo.html" with tom="sucesso" texto="Dentro da cota" only %}{% else %}{% include "componentes/aviso.html" with tipo="aviso" texto=linha.texto_situacao only %}{% endif %}</td>
+<td>
+{% if linha.pode_ajustar %}
+<form method="post" action="{% url 'empresa_armazenamento_fazenda' empresa.pk linha.fazenda.pk %}" data-ocupar-botao data-mensagem-botao="Salvando…">{% csrf_token %}
+{% include "componentes/campo.html" with id=linha.campo nome="cota_mb" rotulo="Cota (MB)" tipo="number" valor=linha.valor ajuda="Vazio = sem limite." erro=linha.erro only %}
+{% include "componentes/botao.html" with texto="Salvar cota" tipo="submit" variante="secundario" tamanho="sm" only %}
+</form>
+{% else %}<span class="ag-celula-sub">Somente leitura: fazenda arquivada</span>{% endif %}
+</td>
 </tr>{% endfor %}</tbody></table></div>
 {% else %}
-{% include "componentes/vazio.html" with titulo="Sem fazendas" texto="A empresa ainda não tem fazenda para medir o armazenamento." only %}
+{% include "componentes/vazio.html" with titulo="Nenhuma fazenda" texto="Nenhuma fazenda nesta empresa." only %}
 {% endif %}
 </div>
 </section>
 {% endblock %}
+{% block scripts %}<script src="{% static 'projeto/anexos.js' %}" defer {% csp_nonce_attr %}></script>{% endblock %}

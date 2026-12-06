@@ -10,6 +10,7 @@ from django.urls import reverse
 from django.views.decorators.http import require_GET
 
 from permissao.pode import permissoes_efetivas
+from projeto.documentos_paginas import acao_armazenamento_plataforma, acoes_de_armazenamento, acoes_de_categorias
 from projeto.escopo import resolver_escopo
 from projeto.paginas_autenticadas import exige_acao, exige_entrada, renderizar_na_casca
 from projeto.territorio_paginas import acoes_do_alvo
@@ -69,7 +70,8 @@ def empresas(requisicao):
         destino_nova = reverse('fazenda_escolher_empresa') if novas else None
     contexto = _contexto_da_listagem(requisicao) | {
         'destino_nova': destino_nova, 'limpar': reverse('empresas'), 'titulo_da_tela': 'Fazendas',
-        'subtitulo': 'Propriedades a que você tem acesso, em todas as empresas.', 'empresa_arquivada': False, 'acoes': [],
+        'subtitulo': 'Propriedades a que você tem acesso, em todas as empresas.', 'empresa_arquivada': False,
+        'acoes': acao_armazenamento_plataforma(requisicao.user),
     }
     return renderizar_na_casca(requisicao, 'fazendas.html', contexto)
 
@@ -96,6 +98,8 @@ def escolher_empresa_nova_fazenda(requisicao):
 def empresa(requisicao, empresa_id):
     escopo, _ = resolver_escopo(requisicao.user, empresa_id)
     acoes = acoes_do_alvo(escopo, permissoes_efetivas(requisicao.user, escopo), pessoa=requisicao.user)
+    acoes += acoes_de_armazenamento(requisicao.user, escopo)
+    acoes += acoes_de_categorias(requisicao.user, escopo)  # telas §8: "Categorias de documento", só com a ação na empresa
     # Empresa arquivada continua consultável por inteiro (R11): as fazendas dela, arquivadas pelo mesmo ato, aparecem.
     contexto = _contexto_da_listagem(requisicao, escopo) | {
         'destino_nova': None, 'limpar': reverse('empresa', kwargs={'empresa_id': escopo.pk}), 'titulo_da_tela': escopo.nome,

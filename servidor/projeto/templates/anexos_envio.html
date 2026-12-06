@@ -1,0 +1,28 @@
+{% extends "casca.html" %}
+{% load static %}
+{% block titulo %}{{ titulo }}{% endblock %}
+{% block conteudo %}
+{% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo only %}
+{% if desligado %}
+{% include "componentes/aviso.html" with tipo="aviso" texto="Anexos desligados: configure CLOUDINARY_URL no servidor" only %}
+{% else %}
+{% if erro %}{% include "componentes/aviso.html" with tipo="erro" texto=erro only %}{% endif %}
+{% include "componentes/aviso.html" with tipo="info" texto="A foto é guardada como veio, com EXIF/GPS e outros metadados." only %}
+<section class="ag-painel"><div class="ag-painel-corpo">
+{% if opcoes_documento and opcoes_dado %}
+<form method="post" enctype="multipart/form-data" data-ocupar-botao data-validade-envio>{% csrf_token %}
+<input type="hidden" name="chave_envio" value="{{ chave_envio }}">
+{% if erro_arquivo %}{% include "componentes/aviso.html" with tipo="erro" texto=erro_arquivo only %}{% endif %}
+{% include "componentes/envio_arquivo.html" with id="arquivo" nome="arquivo" aceita=".pdf,.jpg,.jpeg,.png,.docx,.xlsx" ajuda="PDF, JPG, PNG, DOCX ou XLSX. Até 10 MB." only %}
+{% include "componentes/campo.html" with id="categoria_documento_id" nome="categoria_documento_id" rotulo="Categoria do documento" tipo="select" opcoes=opcoes_documento valor=valor_categoria_documento obrigatorio=True only %}
+{% include "componentes/campo.html" with id="categoria_dado_id" nome="categoria_dado_id" rotulo="Categoria do dado" tipo="select" opcoes=opcoes_dado valor=valor_categoria_dado obrigatorio=True only %}
+{% include "componentes/campo.html" with id="validade_em" nome="validade_em" rotulo="Validade" tipo="date" valor=validade_valor erro=erro_validade ajuda=ajuda_validade somente_leitura=validade_travada only %}
+<div class="ag-painel-acoes ag-acoes-corpo">{% include "componentes/botao.html" with texto="Enviar" tipo="submit" id="enviar-anexo" only %}<a class="ag-botao" data-variante="secundario" data-tamanho="md" href="{{ cancelar }}">Cancelar</a></div>
+</form>
+{% else %}
+{% include "componentes/vazio.html" with icone="paperclip" titulo="Nenhuma categoria disponível" texto="Peça ao gestor da empresa para liberar uma categoria de documento e uma de dado para você." only %}
+{% endif %}
+</div></section>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script src="{% static 'projeto/anexos.js' %}" defer {% csp_nonce_attr %}></script>{% endblock %}

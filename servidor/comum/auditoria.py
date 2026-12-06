@@ -20,9 +20,9 @@ ACOES = frozenset({
     'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado', 'revisao_tornada_vigente', 'revisao_recusada',
     'revisao_conferida',
     # Anexos de fazenda (016 R3, R7, R9, R16, R24): nunca nome original, URL, hash, conteúdo nem segredo no detalhe.
-    'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_validade_alterada',
-    'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada', 'documento_eliminado',
-    'cota_armazenamento_alterada',
+    'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_desarquivado', 'documento_validade_alterada',
+    'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
+    'documento_categoria_desarquivada', 'documento_eliminado', 'cota_armazenamento_alterada',
 })
 
 # Chaves que cada ação do catálogo pode gravar no detalhe (008 R14). Chave fora da lista é descartada antes de gravar,
@@ -57,10 +57,12 @@ CAMPOS_PERMITIDOS = {
                                     'categoria_dado_id', 'tamanho_bytes', 'formato'}),
     'documento_baixado': frozenset({'documento_id', 'tamanho_bytes'}),
     'documento_arquivado': frozenset({'documento_id', 'categoria_documento_id'}),
+    'documento_desarquivado': frozenset({'documento_id', 'categoria_documento_id'}),
     'documento_validade_alterada': frozenset({'documento_id'}),
     'documento_categoria_criada': frozenset({'categoria_documento_id'}),
     'documento_categoria_alterada': frozenset({'categoria_documento_id'}),
     'documento_categoria_arquivada': frozenset({'categoria_documento_id'}),
+    'documento_categoria_desarquivada': frozenset({'categoria_documento_id'}),
     'documento_eliminado': frozenset({'documento_id', 'justificativa'}),
     # 016 R24: valores em bytes; nulo = sem limite (nunca zero).
     'cota_armazenamento_alterada': frozenset({'fazenda_id', 'cota_anterior_bytes', 'cota_nova_bytes'}),

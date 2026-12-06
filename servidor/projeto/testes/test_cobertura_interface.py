@@ -260,7 +260,8 @@ def test_rotas_de_anexo_da_016_entram_na_matriz_com_texto():
     # 016 T4.3: as rotas novas da Fase 4 têm linha e texto na matriz, e o teste acima as confere contra o URLconf.
     esperadas = {
         'documentos_fazenda', 'documentos_estudo', 'documentos_revisao', 'documentos_categorias',
-        'documento_categoria_editar', 'documento_categoria_arquivar', 'empresa_armazenamento',
+        'documento_categoria_editar', 'documento_categoria_arquivar', 'documento_categoria_desarquivar', 'anexo_desarquivar',
+        'empresa_armazenamento',
         'empresa_armazenamento_fazenda', 'anexo_baixar', 'anexo_arquivar', 'anexo_validade', 'anexo_eliminar',
         'armazenamento_plataforma',
     }

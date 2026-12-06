@@ -43,14 +43,18 @@ ACOES_DA_ATIVIDADE = frozenset({
     # Anexos de fazenda e cota (016 R16, R24). Visibilidade própria em `_acesso_ao_anexo`: o evento de documento só sai
     # para quem lê o documento (`baixar_documento` no lugar, em cargo sem restrição de categoria), o de categoria para quem
     # gere categoria, e o de cota só para o Administrador da empresa inteira. Nome, URL e hash nunca saem (CAMPOS_PERMITIDOS).
-    'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_validade_alterada', 'documento_eliminado',
-    'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
-    'cota_armazenamento_alterada',
+    'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_desarquivado', 'documento_validade_alterada',
+    'documento_eliminado', 'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
+    'documento_categoria_desarquivada', 'cota_armazenamento_alterada',
 })
 ACOES_DE_DOCUMENTO = frozenset({
-    'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_validade_alterada', 'documento_eliminado',
+    'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_desarquivado', 'documento_validade_alterada',
+    'documento_eliminado',
 })
-ACOES_DE_CATEGORIA = frozenset({'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada'})
+ACOES_DE_CATEGORIA = frozenset({
+    'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
+    'documento_categoria_desarquivada',
+})
 ACOES_DE_COTA = frozenset({'cota_armazenamento_alterada'})
 _NIVEL_ADMINISTRADOR = NIVEL_DA_BASE['administrador']
 # shortcut: lotes de 100 eventos, lidos até achar `limite` visíveis; cada lote acrescenta leituras de pessoa e de sub-área.

@@ -36,6 +36,7 @@ def test_acoes_de_auditoria_sao_as_do_r16():
         'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado', 'revisao_tornada_vigente',
         'revisao_recusada', 'revisao_conferida',  # 015 R17 (revisão de estudo)
         'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_validade_alterada',  # 016 R16 (anexos)
+        'documento_desarquivado', 'documento_categoria_desarquivada',  # 016 R16/R27 (desarquivar)
         'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
         'documento_eliminado', 'cota_armazenamento_alterada',  # 016 R24 (cota)
     }

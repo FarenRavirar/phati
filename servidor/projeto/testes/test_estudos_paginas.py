@@ -16,6 +16,7 @@ from catalogo.models import Camada, CamadaEsperada, Estudo, Feicao, Tema, Versao
 from catalogo.testes.suporte_area import item as item_de_revisao
 from catalogo.testes.suporte_area import revisao as revisao_de
 from catalogo.testes.suporte_revisao import na_revisao_vigente, pessoa_sintetica
+from permissao.models import CategoriaDado
 from permissao.pode import com_permissao
 
 pytestmark = pytest.mark.django_db
@@ -598,3 +599,12 @@ def test_estudo_sem_tipo_sem_gerenciar_nao_linka_para_rota_404(
     html = cliente_logado.get(url).content.decode()
     assert 'Nenhum tipo de estudo ativo' in html
     assert reverse('tipos_de_estudo', kwargs={'empresa_id': cenario.x.pk}) not in html
+
+
+def test_janela_do_estudo_mostra_a_secao_de_anexos_com_aviso_sem_cloudinary(cliente_logado, gestor, cenario, estudo):
+    """Telas §2 (016 T6.2): a janela do estudo tem a seção "Anexos"; sem `CLOUDINARY_URL`, só o aviso de R2."""
+    CategoriaDado.objects.create(empresa=cenario.x, nome='Dado sintético')  # a seção pede categoria de dado (telas §1)
+    html = cliente_logado.get(_estudo_url(cenario, estudo)).content.decode()
+    assert '<h2>Anexos</h2>' in html
+    assert 'Anexos desligados: configure CLOUDINARY_URL no servidor' in html
+

@@ -3,13 +3,15 @@
 Armazenamento falso (`ArmazenamentoEmMemoria`) trocado no módulo do serviço: nenhuma chamada de rede. Os conjuntos de
 dado são sintéticos. Caminho feliz e infeliz; acesso negado é tentado com a pessoa certa, não com a plataforma."""
 
-from datetime import datetime, timedelta, timezone as fuso
+from datetime import date, datetime, timedelta, timezone as fuso
 from pathlib import Path
 import re
 import uuid
 
 import pytest
 from django.core.exceptions import PermissionDenied
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from catalogo import documentos
@@ -193,13 +195,25 @@ def test_falha_do_provedor_marca_falhou_e_nao_conta_na_cota(base, arm, admin):
     assert documentos.uso_bytes(base['cenario'].f1) == 0
 
 
-def test_envio_em_estudo_arquivado_negado(base, arm, admin):
+def test_envio_em_estudo_arquivado_aceito(base, arm, admin):
+    """Decisão do mantenedor (2026-12-06): estudo arquivado segue editável nos anexos; só a vigência não muda."""
     base['estudo'].arquivada_em = timezone.now()
     base['estudo'].arquivada_por = admin
     base['estudo'].arquivamento = uuid.uuid4()
     base['estudo'].save()
+    documento = _enviar(admin, base, estudo=base['estudo'])
+    assert documento.estado == 'ativo'
+    assert documento.estudo_id == base['estudo'].pk
+
+
+def test_envio_em_estudo_arquivado_sem_subir_documento_segue_404(base, arm, usuario):
+    """Estudo arquivado não abre porta: sem `subir_documento` na fazenda, a recusa continua 404."""
+    base['estudo'].arquivada_em = timezone.now()
+    base['estudo'].arquivada_por = usuario
+    base['estudo'].arquivamento = uuid.uuid4()
+    base['estudo'].save()
     with pytest.raises(PermissionDenied):
-        _enviar(admin, base, estudo=base['estudo'])
+        _enviar(usuario, base, estudo=base['estudo'])
     assert arm.chamadas['enviar'] == 0
 
 
@@ -339,11 +353,249 @@ def test_baixar_documento_eliminado_negado_sem_link_nem_evento(base, arm, admin)
     assert _eventos('documento_baixado') == []
 
 
-def test_arquivado_baixa_e_sai_da_lista_ativa(base, arm, admin, tecnico):
+def test_arquivado_baixa_e_fica_na_lista_com_estado_fora_da_contagem(base, arm, admin, tecnico):
+    """Decisão 20: arquivado fica na mesma lista com `estado='arquivado'`, baixa, e não conta como ativo."""
     documento = _enviar(admin, base)
     documentos.arquivar_documento(admin, documento, agora=AGORA)
     assert documentos.baixar_documento(tecnico, documento.publico_id).startswith('https://falso.invalido/')
-    assert documentos.listar_documentos(tecnico, base['cenario'].f1) == []
+    assert [(d.pk, d.estado) for d in documentos.listar_documentos(tecnico, base['cenario'].f1)] == [(documento.pk, 'arquivado')]
+    assert documentos.contar_documentos(tecnico, base['cenario'].f1) == 0
+
+
+def test_contagem_so_conta_ativo_com_ativo_e_arquivado(base, arm, admin, tecnico):
+    _enviar(admin, base)
+    arquivado = _enviar(admin, base, dados=PDF_NOVO, nome='outro.pdf')
+    documentos.arquivar_documento(admin, arquivado, agora=AGORA)
+    assert documentos.contar_documentos(tecnico, base['cenario'].f1) == 1
+    assert len(documentos.listar_documentos(tecnico, base['cenario'].f1)) == 2
+
+
+def test_vencido_aparece_marcado_e_baixa_sem_bloqueio(base, arm, admin, tecnico):
+    """Decisão 22: validade anterior a hoje marca vencido; o download segue livre e não é bloqueado."""
+    documento = _enviar(admin, base, validade_em=date(2026, 12, 1))
+    (listado,) = documentos.listar_documentos(tecnico, base['cenario'].f1)
+    assert documentos.documento_vencido(listado, AGORA.date()) is True
+    assert documentos.baixar_documento(tecnico, documento.publico_id).startswith('https://falso.invalido/')
+
+
+def test_validade_de_hoje_ou_futura_nao_e_vencido(base, arm, admin):
+    hoje = AGORA.date()
+    sem_validade = _enviar(admin, base)
+    hoje_doc = _enviar(admin, base, dados=PDF_NOVO, nome='hoje.pdf', validade_em=hoje)
+    assert documentos.documento_vencido(sem_validade, hoje) is False  # nula = não informada, nunca vencida
+    assert documentos.documento_vencido(hoje_doc, hoje) is False  # vence hoje, não vencido ainda
+
+
+def test_arquivado_vencido_baixa_livre(base, arm, admin, tecnico):
+    documento = _enviar(admin, base, validade_em=date(2026, 12, 1))
+    documentos.arquivar_documento(admin, documento, agora=AGORA)
+    assert documentos.baixar_documento(tecnico, documento.publico_id).startswith('https://falso.invalido/')
+    assert len(_eventos('documento_baixado')) == 1
+
+
+# --- Histórico do documento (R28, decisão 23) ----------------------------------------------------------------------------
+
+
+def test_historico_lista_envio_arquivamento_e_validade_com_pessoa_e_sem_baixa(base, arm, admin, tecnico):
+    documento = _enviar(admin, base)
+    documentos.arquivar_documento(admin, documento, agora=AGORA)
+    documentos.baixar_documento(tecnico, documento.publico_id)
+    documento.refresh_from_db()
+    historico = documentos.historico_do_documento(tecnico, documento)
+    assert [linha['acao'] for linha in historico] == ['documento_enviado', 'documento_arquivado']
+    assert all(linha['pessoa_id'] == admin.pk for linha in historico)
+    assert all(linha['hora_servidor'] is not None for linha in historico)
+    assert 'documento_baixado' not in [linha['acao'] for linha in historico]
+
+
+def test_historico_nao_leva_nome_hash_nem_url(base, arm, admin, tecnico):
+    documento = _enviar(admin, base)
+    historico = documentos.historico_do_documento(tecnico, documento)
+    assert len(historico) == 1  # o envio: sem lista vazia passando em branco
+    assert set(historico[0]) == {'acao', 'pessoa_id', 'hora_servidor'}
+
+
+def test_historico_de_documento_eliminado_mantem_eventos_sem_nome(base, arm, admin):
+    documento = _enviar(admin, base)
+    documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    acoes = [linha['acao'] for linha in documentos.historico_do_documento(admin, documento)]
+    assert acoes == ['documento_enviado', 'documento_eliminado']
+
+
+def test_pode_definir_validade_e_subir_mostram_a_acao_so_a_quem_tem_a_permissao(base, arm, admin, usuario):
+    """Função da UI (telas §1 e §3): quem tem a ação vê; quem não tem, não vê. A rota decide de novo no servidor."""
+    fazenda = base['cenario'].f1
+    categoria = base['dado']
+    assert documentos.pode_definir_validade(admin, fazenda, categoria) is True
+    assert documentos.pode_subir(admin, fazenda, categoria) is True
+    assert documentos.pode_definir_validade(usuario, fazenda, categoria) is False
+    assert documentos.pode_subir(usuario, fazenda) is False
+
+
+def test_historico_sem_baixar_documento_negado(base, arm, admin, usuario):
+    documento = _enviar(admin, base)
+    with pytest.raises(PermissionDenied):
+        documentos.historico_do_documento(usuario, documento)
+
+
+def test_historico_sem_a_categoria_do_dado_negado(base, arm, admin, conceder_direto):
+    documento = _enviar(admin, base)
+    outra = CategoriaDado.objects.create(empresa=base['cenario'].x, nome='Outra histórico')
+    sem_categoria = base['fabrica']('Técnico de outra categoria')
+    conceder_direto(sem_categoria, base['cenario'].cargos_x['tecnico'], base['cenario'].x, categorias=(outra,))
+    with pytest.raises(PermissionDenied):
+        documentos.historico_do_documento(sem_categoria, documento)
+
+
+def test_historico_de_outra_empresa_negado(base, arm, admin, conceder_direto):
+    documento = _enviar(admin, base)
+    intruso = base['fabrica']('Administrador da outra empresa')
+    conceder_direto(intruso, base['cenario'].cargos_y['administrador'], base['cenario'].y)
+    with pytest.raises(PermissionDenied):
+        documentos.historico_do_documento(intruso, documento)
+
+
+# --- Desarquivar categoria (R27, A24) ------------------------------------------------------------------------------------
+
+
+def test_desarquivar_categoria_volta_a_ativa_e_audita(base, arm, admin):
+    categoria = documentos.arquivar_categoria(admin, base['categoria'])
+    volta = documentos.desarquivar_categoria(admin, categoria)
+    assert volta.arquivada_em is None
+    assert volta.arquivada_por_id is None
+    assert len(_eventos('documento_categoria_desarquivada')) == 1
+
+
+def test_desarquivar_categoria_pelo_curador_de_uma_fazenda(base, arm, admin, curador):
+    categoria = documentos.arquivar_categoria(admin, base['categoria'])
+    assert documentos.desarquivar_categoria(curador, categoria).arquivada_em is None
+
+
+def test_desarquivar_categoria_sem_gerenciar_negado_e_segue_arquivada(base, arm, admin, tecnico):
+    categoria = documentos.arquivar_categoria(admin, base['categoria'])
+    with pytest.raises(PermissionDenied):
+        documentos.desarquivar_categoria(tecnico, categoria)
+    assert CategoriaDocumento.objects.get(pk=categoria.pk).arquivada_em is not None
+    assert _eventos('documento_categoria_desarquivada') == []
+
+
+def test_desarquivar_categoria_de_outra_empresa_negado(base, arm, admin, conceder_direto):
+    categoria = documentos.arquivar_categoria(admin, base['categoria'])
+    intruso = base['fabrica']('Curador da outra empresa')
+    conceder_direto(intruso, base['cenario'].cargos_y['curador'], base['cenario'].y)
+    with pytest.raises(PermissionDenied):
+        documentos.desarquivar_categoria(intruso, categoria)
+
+
+def test_desarquivar_categoria_ja_ativa_recusada(base, arm, admin):
+    with pytest.raises(DocumentoRecusado, match='já está ativa'):
+        documentos.desarquivar_categoria(admin, base['categoria'])
+    assert _eventos('documento_categoria_desarquivada') == []
+
+
+def test_desarquivar_categoria_com_nome_ja_usado_recusada(base, arm, admin):
+    arquivada = documentos.arquivar_categoria(admin, base['categoria'])
+    documentos.criar_categoria(admin, base['cenario'].x, arquivada.nome, None)  # outra ativa com o mesmo nome
+    with pytest.raises(DocumentoRecusado, match='Já existe categoria ativa'):
+        documentos.desarquivar_categoria(admin, arquivada)
+    assert CategoriaDocumento.objects.get(pk=arquivada.pk).arquivada_em is not None
+
+
+# --- Desarquivar documento (R27, A24, decisão 21; T6.1b) ----------------------------------------------------------------
+
+
+def _arquivado(base, admin):
+    documento = _enviar(admin, base)
+    return documentos.arquivar_documento(admin, documento, agora=AGORA)
+
+
+def test_desarquivar_volta_a_ativo_limpa_arquivamento_e_audita(base, arm, admin):
+    arquivado = _arquivado(base, admin)
+    volta = documentos.desarquivar_documento(admin, arquivado)
+    assert volta.estado == 'ativo'
+    assert volta.arquivado_em is None
+    assert volta.arquivado_por_id is None
+    (evento,) = _eventos('documento_desarquivado')
+    assert evento.pessoa_id == admin.pk
+    assert evento.detalhes == {'documento_id': arquivado.pk, 'categoria_documento_id': base['categoria'].pk}
+    assert documentos.contar_documentos(admin, base['cenario'].f1) == 1  # volta a contar como ativo
+
+
+def test_desarquivar_sem_subir_documento_negado_e_segue_arquivado(base, arm, admin, tecnico):
+    arquivado = _arquivado(base, admin)
+    with pytest.raises(PermissionDenied):
+        documentos.desarquivar_documento(tecnico, arquivado)
+    assert Documento.objects.get(pk=arquivado.pk).estado == 'arquivado'
+    assert _eventos('documento_desarquivado') == []
+
+
+def test_desarquivar_de_outra_empresa_negado(base, arm, admin, conceder_direto):
+    arquivado = _arquivado(base, admin)
+    intruso = base['fabrica']('Administrador da outra empresa')
+    conceder_direto(intruso, base['cenario'].cargos_y['administrador'], base['cenario'].y)
+    with pytest.raises(PermissionDenied):
+        documentos.desarquivar_documento(intruso, arquivado)
+    assert Documento.objects.get(pk=arquivado.pk).estado == 'arquivado'
+
+
+def test_desarquivar_em_fazenda_arquivada_negado(base, arm, admin):
+    from territorio.models import Fazenda as FazendaModelo
+
+    arquivado = _arquivado(base, admin)
+    FazendaModelo.objects.filter(pk=base['cenario'].f1.pk).update(
+        arquivada_em=timezone.now(), arquivada_por=admin, arquivamento=uuid.uuid4())
+    with pytest.raises(PermissionDenied):
+        documentos.desarquivar_documento(admin, arquivado)
+    assert Documento.objects.get(pk=arquivado.pk).estado == 'arquivado'
+
+
+def test_desarquivar_eliminado_negado_como_nao_encontrado(base, arm, admin):
+    arquivado = _arquivado(base, admin)
+    documentos.eliminar_documento(admin, arquivado, 'Pedido do titular')
+    with pytest.raises(PermissionDenied):
+        documentos.desarquivar_documento(admin, arquivado)
+    assert _eventos('documento_desarquivado') == []
+
+
+def test_desarquivar_com_cota_excedida_recusa_409_sem_mudar_estado_nem_evento(base, arm, admin):
+    arquivado = _arquivado(base, admin)
+    documentos.ajustar_cota(admin, base['cenario'].f1, 10)  # cota abaixo do uso (60 bytes): ajuste permitido
+    with pytest.raises(CotaExcedida) as erro:
+        documentos.desarquivar_documento(admin, arquivado)
+    assert erro.value.mensagem == ('Cota de armazenamento da fazenda excedida (uso 0 MB de 0 MB). '
+                                   'Novos envios bloqueados; baixe, elimine ou ajuste a cota.')
+    assert Documento.objects.get(pk=arquivado.pk).estado == 'arquivado'
+    assert _eventos('documento_desarquivado') == []
+
+
+def test_desarquivar_com_cota_igual_ao_uso_passa(base, arm, admin):
+    arquivado = _arquivado(base, admin)
+    documentos.ajustar_cota(admin, base['cenario'].f1, len(PDF))  # uso == cota: cabe, só recusa acima
+    assert documentos.desarquivar_documento(admin, arquivado).estado == 'ativo'
+
+
+def test_desarquivar_duas_vezes_segunda_recusada_sem_segundo_evento(base, arm, admin):
+    arquivado = _arquivado(base, admin)
+    documentos.desarquivar_documento(admin, arquivado)
+    with pytest.raises(DocumentoRecusado, match='Só documento arquivado'):
+        documentos.desarquivar_documento(admin, arquivado)
+    assert len(_eventos('documento_desarquivado')) == 1
+
+
+def test_desarquivar_documento_de_estudo_arquivado_aceito(base, arm, admin):
+    """Decisão do mantenedor (2026-12-06): estudo arquivado segue editável nos anexos."""
+    documento = _enviar(admin, base, estudo=base['estudo'])
+    documentos.arquivar_documento(admin, documento, agora=AGORA)
+    _arquivar_estudo(base['estudo'], admin)
+    assert documentos.desarquivar_documento(admin, documento).estado == 'ativo'
+
+
+def test_desarquivar_nao_reativa_categoria_arquivada_a24(base, arm, admin):
+    """A24 (inferência a confirmar): o documento volta a ativo e a categoria arquivada continua arquivada."""
+    arquivado = _arquivado(base, admin)
+    documentos.arquivar_categoria(admin, base['categoria'])
+    assert documentos.desarquivar_documento(admin, arquivado).estado == 'ativo'
+    assert CategoriaDocumento.objects.get(pk=base['categoria'].pk).arquivada_em is not None
 
 
 # --- Lista e contagem (R9, R10) ------------------------------------------------------------------------------------------
@@ -398,25 +650,40 @@ def _arquivar_estudo(estudo, pessoa):
         arquivada_em=timezone.now(), arquivada_por=pessoa, arquivamento=uuid.uuid4())
 
 
-def test_arquivar_documento_de_estudo_arquivado_e_negado_mesmo_sem_revisao(base, arm, admin):
-    """Mesma regra do envio (uma só função): estudo arquivado nega a escrita mesmo com `revisao_id` nulo."""
+def test_arquivar_documento_de_estudo_arquivado_aceito(base, arm, admin):
+    """Decisão do mantenedor (2026-12-06): estudo arquivado segue editável nos anexos (arquivar documento também)."""
     documento = _enviar(admin, base, estudo=base['estudo'])
     assert documento.estudo_id == base['estudo'].pk
     assert documento.revisao_id is None
     _arquivar_estudo(base['estudo'], admin)
+    arquivado = documentos.arquivar_documento(admin, documento, agora=AGORA)
+    assert arquivado.estado == 'arquivado'
+
+
+def test_arquivar_documento_de_estudo_arquivado_sem_subir_documento_segue_404(base, arm, admin, tecnico):
+    documento = _enviar(admin, base, estudo=base['estudo'])
+    _arquivar_estudo(base['estudo'], admin)
     with pytest.raises(PermissionDenied):
-        documentos.arquivar_documento(admin, documento, agora=AGORA)
+        documentos.arquivar_documento(tecnico, documento, agora=AGORA)
     assert Documento.objects.get(pk=documento.pk).estado == 'ativo'
 
 
-def test_alterar_validade_de_documento_de_estudo_arquivado_e_negado_mesmo_sem_revisao(base, arm, admin):
+def test_alterar_validade_de_documento_de_estudo_arquivado_aceito(base, arm, admin):
     documento = _enviar(admin, base, estudo=base['estudo'])
     assert documento.estudo_id == base['estudo'].pk
     assert documento.revisao_id is None
     _arquivar_estudo(base['estudo'], admin)
     validade = AGORA.date()
+    alterado = documentos.alterar_validade(admin, documento, validade)
+    assert alterado.validade_em == validade
+
+
+def test_alterar_validade_de_documento_de_estudo_arquivado_sem_permissao_segue_404(base, arm, admin, tecnico):
+    documento = _enviar(admin, base, estudo=base['estudo'])
+    _arquivar_estudo(base['estudo'], admin)
+    validade = AGORA.date()
     with pytest.raises(PermissionDenied):
-        documentos.alterar_validade(admin, documento, validade)
+        documentos.alterar_validade(tecnico, documento, validade)
     assert Documento.objects.get(pk=documento.pk).validade_em == documento.validade_em
 
 
@@ -1081,3 +1348,49 @@ def test_url_assinada_e_segredo_nao_vao_para_o_log(base, arm, admin, monkeypatch
     texto = caplog.text
     for sensivel in ('segredo-sintetico', 'chave-sintetica', 'api.cloudinary', 'signature='):
         assert sensivel not in texto
+
+
+# --- Eliminado na lista e na ficha, sem download (telas §6, decisão 3) e consultas da lista (item 7) ------------------------
+
+
+def test_eliminado_entra_na_lista_como_registro_sombra_e_nao_baixa(admin, base, arm):
+    documento = _enviar(admin, base)
+    documentos.eliminar_documento(admin, documento, 'Motivo sintético')
+    assert [d.estado for d in documentos.listar_documentos(admin, base['cenario'].f1)] == ['eliminado']
+    assert documentos.contar_documentos(admin, base['cenario'].f1) == 0  # eliminado não conta como ativo
+    assert documentos.documento_para_leitura(admin, documento.publico_id).estado == 'eliminado'  # ficha lê o histórico
+    with pytest.raises(PermissionDenied):
+        documentos.baixar_documento(admin, documento.publico_id)  # o arquivo foi apagado: download recusa (404 na rota)
+
+
+def test_documento_pendente_ou_falhou_nao_vai_a_ficha(admin, base, arm):
+    documento = _enviar(admin, base)
+    Documento.objects.filter(pk=documento.pk).update(estado='falhou')
+    with pytest.raises(PermissionDenied):
+        documentos.documento_para_leitura(admin, documento.publico_id)
+
+
+def test_listar_nao_consulta_a_revisao_por_linha(admin, base, arm):
+    """`select_related('revisao')`: a lista de documentos de revisão não faz uma consulta por linha (telas §1, selo em análise)."""
+    revisao = RevisaoEstudo.objects.create(empresa=base['cenario'].x, fazenda=base['cenario'].f1, estudo=base['estudo'],
+                                           numero=1, criada_por=admin)
+    def enviar(indice):
+        _enviar(admin, base, dados=PDF + f' {indice}'.encode(), nome=f'laudo{indice}.pdf', estudo=base['estudo'], revisao=revisao)
+    enviar(1)
+    enviar(2)
+    with CaptureQueriesContext(connection) as com_duas:
+        assert len(documentos.listar_documentos(admin, base['cenario'].f1)) == 2
+    enviar(3)
+    enviar(4)
+    enviar(5)
+    with CaptureQueriesContext(connection) as com_cinco:
+        assert len(documentos.listar_documentos(admin, base['cenario'].f1)) == 5
+    assert len(com_duas.captured_queries) == len(com_cinco.captured_queries)
+
+
+def test_validade_sugerida_vem_da_categoria_para_quem_define(admin, base, arm):
+    """Item 4: a pré-visualização é a usual da categoria também para quem define (não volta None)."""
+    assert documentos.validade_sugerida(base['categoria']) == timezone.localdate() + timedelta(days=30)
+    sem_usual = CategoriaDocumento.objects.create(empresa=base['cenario'].x, nome='Sem usual')
+    assert documentos.validade_sugerida(sem_usual) is None  # não informado, nunca zero
+

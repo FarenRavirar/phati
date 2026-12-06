@@ -1,14 +1,15 @@
 """Rotas de backend dos anexos de documento (016 R2, R7, R8, R9, R10, R13, R14, R15, R21, R23, R24, R25, R26; T4.1).
 
-Só o backend: as telas e o JS completos ficam na Fase 6. A view pede o alvo e o serviço de `catalogo/documentos.py`
-decide a permissão e o estado; alvo fora do escopo ou negado vira 404, igual à de alvo inexistente. As três telas de
-leitura (categorias, armazenamento por empresa e tela global da plataforma) usam um molde mínimo, provisório até a
-Fase 6. Nenhuma resposta carrega URL da Cloudinary; o download é `302` para a rota local, e a URL assinada só existe no
+As telas estão no inventário `specs/016-anexos-cloudinary/telas.md` (Fase 6). A view pede o alvo e o serviço de
+`catalogo/documentos.py` decide a permissão e o estado; alvo fora do escopo ou negado vira 404, igual à de alvo inexistente.
+Erros de ação e de download voltam na casca (`renderizar_na_casca`), nunca como texto puro. Nenhuma resposta carrega URL da
+Cloudinary; o download é `302` para a rota local, e a URL assinada só existe no
 cabeçalho `Location`, sem log do app. Texto de exceção nunca vai à resposta: só constantes fixas (CodeQL).
 
 Envio aceita o campo `chave_envio` (UUID, opcional) no POST: com a mesma chave na mesma fazenda, o reenvio devolve o
 mesmo anexo sem linha nova, sem upload e sem cota nova (achado 11). Chave inválida é 400; repetido com o primeiro ainda
-`pendente` é 409. A tela de envio completa é da Fase 6; por ora só o POST lê o campo."""
+`pendente` é 409. O formulário de envio (`anexos_envio.html`) envia `chave_envio` em campo oculto, gerado no servidor a cada
+renderização (`_chave_para_formulario`); o botão ocupado de `anexos.js` segue como segunda barreira contra duplo clique."""
 
 import re
 import uuid
@@ -16,14 +17,16 @@ from datetime import date
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
-from django.http import Http404, HttpResponse, HttpResponseNotAllowed
+from django.http import Http404, HttpResponse
 from django.shortcuts import redirect
 from django.urls import reverse
+from django.utils import timezone
 
 from catalogo import documentos
 from catalogo.armazenamento import MENSAGEM_ANEXOS_DESLIGADOS, AnexosDesligados, FalhaDeArmazenamento
 from catalogo.documentos import CategoriaDesatualizada, CotaExcedida, DocumentoRecusado
-from catalogo.models import CategoriaDocumento
+from catalogo.models import ESTADO_EM_ANALISE, ESTADO_VIGENTE, CategoriaDocumento
+from identidade.models import Pessoa
 from permissao.pode import com_permissao, pode_gerenciar_categoria
 from projeto.paginas_autenticadas import campo, confirmacao, formulario, pagina, renderizar_na_casca
 from territorio.models import Empresa, Fazenda
@@ -33,7 +36,6 @@ _COTA_MB_MAXIMA = 9_223_372_036_854_775_807 // MB  # `cota_bytes` é BigInteger:
 # Dígitos com teto de tamanho: número grande demais vira entrada inválida, nunca `int()` gigante (500).
 _DIGITOS = re.compile(r'\d{1,18}', re.ASCII)  # ASCII: `\d` sem a flag aceitaria dígitos de outros alfabetos
 _MENSAGEM_COTA_INVALIDA = 'Informe um inteiro positivo em MB, ou deixe vazio para sem limite.'
-_MENSAGEM_COTA_EXCEDIDA = 'Cota de armazenamento da fazenda excedida. Novos envios bloqueados.'
 _MENSAGEM_INDISPONIVEL = 'Não foi possível concluir a operação de anexo agora. Tente de novo.'
 _MENSAGEM_SEM_CATEGORIA = 'Escolha a categoria de documento e a categoria de dado.'
 _MENSAGEM_RECUSA_GENERICA = 'Operação recusada. Confira os dados e tente de novo.'
@@ -79,6 +81,15 @@ def _chave_do_post(requisicao):
         return uuid.UUID(valor)
     except ValueError:
         raise DocumentoRecusado(_MENSAGEM_CHAVE_INVALIDA) from None
+
+
+def _chave_para_formulario(requisicao):
+    """Chave do campo oculto: a do POST se for UUID válido (o erro de validação mantém a mesma chave); senão uma nova.
+    Gerada no servidor a cada renderização do formulário (plan §Idempotência; Stripe, Idempotency-Key)."""
+    try:
+        return str(uuid.UUID(requisicao.POST.get('chave_envio', '').strip()))
+    except ValueError:
+        return str(uuid.uuid4())
 
 
 def _inteiro_do_post(requisicao, nome):
@@ -130,8 +141,23 @@ def _alvos_ou_404(requisicao, empresa_id, fazenda_id, estudo_id, revisao_id, **c
         raise Http404 from None
 
 
+# Recusas do próprio arquivo (conteúdo, formato, tamanho descompactado): vão no campo do arquivo, não no aviso geral.
+_RECUSAS_DO_ARQUIVO = frozenset({
+    'Arquivo vazio.', 'HTML e SVG não são aceitos como anexo.', 'Arquivo com entradas demais.',
+    'Arquivo com macro, objeto incorporado ou embeddings.', 'Arquivo com macro habilitada.',
+    'Arquivo com construção perigosa.', 'Arquivo com DTD ou entidade não aceito.', 'Arquivo com relação externa.',
+    'Arquivo com nome de entrada duplicado.', 'Método de compressão não aceito.',
+    'Arquivo descompactado grande demais.', 'Extensão não corresponde ao conteúdo do arquivo.',
+    'Formato de arquivo não aceito.',
+})
+_MENSAGEM_FORMATO = 'Formato ou conteúdo não aceito. Envie PDF, JPG, PNG, DOCX ou XLSX.'  # proposta do agente (telas §3)
+_MENSAGEM_SEM_ARQUIVO = 'Escolha um arquivo para enviar.'
+_MENSAGEM_ACIMA_DO_LIMITE = 'Arquivo acima do limite de anexo.'  # texto já no código (R3)
+
+
 def _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao):
-    """Grava o envio. Devolve a resposta de recusa, ou `None` quando gravou."""
+    """Grava o envio. Devolve `None` quando gravou, ou `(código HTTP, texto, onde)` da recusa; `onde` é `arquivo`, `validade`
+    (vai ao campo do formulário) ou `None` (aviso da casca)."""
     try:
         validade = _data_do_post(requisicao, 'validade_em')
         chave = _chave_do_post(requisicao)
@@ -141,45 +167,118 @@ def _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estud
     except PermissionDenied:
         raise Http404 from None
     except AnexosDesligados:
-        return HttpResponse(MENSAGEM_ANEXOS_DESLIGADOS, status=503)
-    except CotaExcedida:
-        return HttpResponse(_MENSAGEM_COTA_EXCEDIDA, status=409)
+        return 503, MENSAGEM_ANEXOS_DESLIGADOS, None
+    except CotaExcedida as erro:
+        return 409, erro.mensagem, None  # texto de R25 montado pelo serviço, com uso e cota
     except DocumentoRecusado as erro:
-        status = 409 if str(erro) == documentos.MENSAGEM_ENVIO_EM_ANDAMENTO else 400
-        return HttpResponse(_texto_recusado(erro), status=status)
+        if str(erro) == documentos.MENSAGEM_ENVIO_EM_ANDAMENTO:
+            return 409, _texto_recusado(erro), None
+        if str(erro) == documentos.MENSAGEM_VALIDADE_INVALIDA:
+            return 400, _texto_recusado(erro), 'validade'
+        if str(erro) in _RECUSAS_DO_ARQUIVO:
+            return 400, _MENSAGEM_FORMATO, 'arquivo'
+        return 400, _texto_recusado(erro), None
     except FalhaDeArmazenamento:
-        return HttpResponse(_MENSAGEM_INDISPONIVEL, status=503)
+        return 503, _MENSAGEM_INDISPONIVEL, None
     return None
 
 
-def _destino_do_envio(empresa_id, fazenda, estudo):
+def _destino_do_envio(empresa_id, fazenda, estudo, revisao=None):
+    """Volta à página de onde veio o envio: a revisão, o estudo ou a fazenda."""
+    if revisao is not None:
+        return reverse('estudo_revisao', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk,
+                                                 'estudo_id': estudo.pk, 'numero': revisao.numero})
     if estudo is not None:
         return reverse('estudo', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk, 'estudo_id': estudo.pk})
     return reverse('fazenda', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk})
 
 
+def _sugerida(categoria):
+    """Validade usual do envio em ISO, a mesma conta que o servidor impõe (`validade_sugerida`); '' quando não há."""
+    try:
+        valor = documentos.validade_sugerida(categoria)
+    except DocumentoRecusado:
+        return ''
+    return valor.isoformat() if valor else ''
+
+
+def _validade_do_post(requisicao):
+    """Validade digitada no POST para reapresentar o erro: ISO válido, vazio ou '' (inválido não volta ao campo)."""
+    try:
+        valor = _data_do_post(requisicao, 'validade_em')
+    except DocumentoRecusado:
+        return ''
+    return valor.isoformat() if valor else ''
+
+
+def _opcoes(itens, atributos=None):
+    """Opções do select. `atributos(item)` põe `data-*` na `<option>` (o JS só reflete o que o servidor calculou)."""
+    return [{'valor': item.pk, 'rotulo': item.nome, 'data': atributos(item) if atributos else {}} for item in itens]
+
+
+def _pagina_do_envio(requisicao, fazenda, estudo, revisao=None, *, categoria=None, categoria_dado=None, erro=None,
+                     erro_arquivo=None, erro_validade=None, codigo_http=200):
+    """Formulário de envio na casca (telas §3). Erro volta aqui, com o código HTTP da recusa, nunca como texto puro.
+    Reapresentação (POST) mantém as categorias escolhidas e a validade digitada; o GET traz os defaults."""
+    pessoa = requisicao.user
+    documentos_ativas, dados = documentos.categorias_para_envio(pessoa, fazenda)
+    # shortcut: no GET nenhuma categoria de dado está escolhida, então a trava segue a primeira opção; o JS corrige ao trocar
+    # o select, e o envio recalcula com a categoria escolhida (`_validade_do_envio`). Sem categoria de dado, não há envio.
+    referencia = categoria_dado or (dados[0] if dados else None)
+    pode_definir = documentos.pode_definir_validade(pessoa, fazenda, referencia)
+    documento_atual = categoria or (documentos_ativas[0] if documentos_ativas else None)
+    sugerida = _sugerida(documento_atual) if documento_atual is not None else ''
+    valor_validade = _validade_do_post(requisicao) if requisicao.method == 'POST' and pode_definir else sugerida
+    contexto = {
+        'titulo': 'Enviar anexo', 'subtitulo': fazenda.nome, 'desligado': not documentos.anexos_ligados(),
+        'erro': erro, 'erro_arquivo': erro_arquivo, 'erro_validade': erro_validade,
+        'cancelar': _destino_do_envio(fazenda.empresa_id, fazenda, estudo, revisao),
+        'chave_envio': _chave_para_formulario(requisicao),
+        'opcoes_documento': _opcoes(documentos_ativas, lambda item: {'validade-sugerida': _sugerida(item)}),
+        'opcoes_dado': _opcoes(dados, lambda item: {
+            'pode-definir-validade': '1' if documentos.pode_definir_validade(pessoa, fazenda, item) else ''}),
+        'valor_categoria_documento': categoria.pk if categoria is not None else '',
+        'valor_categoria_dado': categoria_dado.pk if categoria_dado is not None else '',
+        'pode_definir_validade': pode_definir, 'validade_travada': not pode_definir, 'validade_valor': valor_validade,
+        'ajuda_validade': ('Vazio = não informado.' if pode_definir
+                           else 'Definida pela categoria. Só quem define a validade pode mudar.'),  # proposta do agente
+    }
+    resposta = renderizar_na_casca(requisicao, 'anexos_envio.html', contexto, empresa=fazenda.empresa, fazenda=fazenda,
+                                   estudo=estudo)
+    resposta.status_code = codigo_http
+    return resposta
+
+
 def _enviar(requisicao, empresa_id, fazenda_id, estudo_id=None, revisao_id=None):
     # Alvo e categorias vêm antes de campo, arquivo, tamanho e armazenamento (016 R7): sem acesso, 404 sempre. O GET
-    # também confere o alvo inteiro (fazenda, estudo e revisão) antes do 405: a rota é de escrita e o formulário é da
-    # Fase 6, mas um alvo inválido não pode virar 405 para quem não tem acesso a ele.
+    # confere o alvo inteiro (fazenda, estudo e revisão) antes de mostrar o formulário.
     if requisicao.method != 'POST':
-        _alvos_ou_404(requisicao, empresa_id, fazenda_id, estudo_id, revisao_id)
-        return HttpResponseNotAllowed(['POST'])
+        fazenda, estudo, revisao, _, _ = _alvos_ou_404(requisicao, empresa_id, fazenda_id, estudo_id, revisao_id)
+        return _pagina_do_envio(requisicao, fazenda, estudo, revisao)
     fazenda, estudo, revisao, categoria, categoria_dado = _alvos_ou_404(
         requisicao, empresa_id, fazenda_id, estudo_id, revisao_id,
         categoria_documento_id=_inteiro_do_post(requisicao, 'categoria_documento_id'),
         categoria_dado_id=_inteiro_do_post(requisicao, 'categoria_dado_id'))
+    escolhas = {'categoria': categoria, 'categoria_dado': categoria_dado}  # reapresentação mantém o que a pessoa escolheu
     if categoria is None or categoria_dado is None:
-        return HttpResponse(_MENSAGEM_SEM_CATEGORIA, status=400)
+        return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, erro=_MENSAGEM_SEM_CATEGORIA, codigo_http=400)
     arquivo = requisicao.FILES.get('arquivo')
     if arquivo is None:
-        return HttpResponse('Escolha um arquivo para enviar.', status=400)
+        return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, erro_arquivo=_MENSAGEM_SEM_ARQUIVO,
+                                codigo_http=400)
     if arquivo.size > settings.ANEXO_TAMANHO_MAXIMO_BYTES:
-        return HttpResponse('Arquivo acima do limite de anexo.', status=413)
+        return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, erro=_MENSAGEM_ACIMA_DO_LIMITE,
+                                codigo_http=413)
     recusa = _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao)
     if recusa is not None:
-        return recusa
-    return redirect(_destino_do_envio(empresa_id, fazenda, estudo) + '?feito=documento_enviado')
+        codigo, texto, onde = recusa
+        return _pagina_do_envio(
+            requisicao, fazenda, estudo, revisao, **escolhas,
+            erro=texto if onde is None else None,
+            erro_arquivo=texto if onde == 'arquivo' else None,
+            erro_validade=texto if onde == 'validade' else None,
+            codigo_http=codigo)
+    return redirect(_destino_do_envio(empresa_id, fazenda, estudo, revisao) + '?feito=documento_enviado')
 
 
 @pagina('subir_documento')
@@ -207,54 +306,156 @@ def baixar(requisicao, publico_id):
     except PermissionDenied:
         raise Http404 from None
     except AnexosDesligados:
-        return HttpResponse(MENSAGEM_ANEXOS_DESLIGADOS, status=503)
+        return _erro_no_download(requisicao, publico_id, MENSAGEM_ANEXOS_DESLIGADOS)
     except FalhaDeArmazenamento:
-        return HttpResponse(_MENSAGEM_INDISPONIVEL, status=503)
+        return _erro_no_download(requisicao, publico_id, _MENSAGEM_INDISPONIVEL)
     resposta = HttpResponse(status=302)
     resposta['Location'] = url  # bearer-secret: não é logada pelo app nem guardada
     return resposta
 
 
-def _escrita(requisicao, documento, executar):
-    """POST com CSRF das ações de documento; GET já passou pela permissão e responde 405 (diálogo é da Fase 6)."""
-    if requisicao.method != 'POST':
-        return HttpResponseNotAllowed(['POST'])
+def _erro_no_download(requisicao, publico_id, mensagem):
+    """503 do download renderizado na casca (telas §7 e §0), com o texto fixo e o link de volta à fazenda. A permissão já passou
+    em `baixar_documento`; a leitura aqui só traz a fazenda para a casca."""
+    try:
+        documento = documentos.documento_para_leitura(requisicao.user, publico_id)
+    except PermissionDenied:  # a 2ª leitura pode negar (permissão revogada entre as duas): 404, como a 1ª
+        raise Http404 from None
+    contexto = {'titulo': 'Baixar anexo', 'subtitulo': documento.fazenda.nome, 'erro': mensagem,
+                'cancelar': _destino_da_fazenda(documento)}
+    resposta = renderizar_na_casca(requisicao, 'anexos_erro.html', contexto, empresa=documento.empresa, fazenda=documento.fazenda)
+    resposta.status_code = 503
+    return resposta
+
+
+# `?feito=<chave>` lido na página de destino (telas §0): chave desconhecida não mostra aviso.
+_FEITOS = {
+    'documento_enviado': 'Anexo enviado.',
+    'anexo_arquivado': 'Anexo arquivado.',
+    'anexo_desarquivado': 'Anexo desarquivado.',
+    'validade_salva': 'Validade salva.',
+    'documento_eliminado': 'Anexo eliminado.',
+    'cota_atualizada': 'Cota de armazenamento atualizada.',  # R25
+    # Categorias: textos propostos pelo agente (telas §8), a aprovar com os demais textos de sucesso (Pendências 1).
+    'categoria_criada': 'Categoria criada.',
+    'categoria_alterada': 'Categoria salva.',
+    'categoria_arquivada': 'Categoria arquivada.',
+    'categoria_desarquivada': 'Categoria desarquivada.',
+}
+_TEXTO_JUSTIFICATIVA = 'Informe a justificativa para eliminar.'  # proposta do agente (telas §6)
+_TEXTO_ELIMINAR = ('Eliminar é definitivo: o arquivo sai do armazenamento e não volta. '
+                   'A linha fica como eliminada, sem nome nem link.')  # proposta do agente (telas §6)
+
+
+def aviso_do_feito(requisicao):
+    """Texto do `?feito=` da página de destino, ou `None` quando a chave não é conhecida."""
+    return _FEITOS.get(requisicao.GET.get('feito', ''))
+
+
+def _destino_da_fazenda(documento):
+    return reverse('fazenda', kwargs={'empresa_id': documento.empresa_id, 'fazenda_id': documento.fazenda_id})
+
+
+def _confirmacao_da_acao(requisicao, documento, *, titulo, texto, botao, perigo, erro=None, codigo_http=200):
+    """Confirmação GET de uma ação de documento (telas §5), também usada para o erro do POST, na casca."""
+    return confirmacao(requisicao, _destino_da_fazenda(documento), titulo=titulo, texto=texto, efeitos=[], botao=botao,
+                       perigo=perigo, erro=erro, codigo_http=codigo_http,
+                       empresa=documento.empresa, fazenda=documento.fazenda)
+
+
+def _executar_acao(documento, executar, *, feito, falha):
+    """POST de uma ação de documento: sucesso volta à fazenda com `?feito=`; erro vai a `falha(texto, código)`, na casca."""
     try:
         executar(documento)
     except PermissionDenied:
         raise Http404 from None
     except AnexosDesligados:
-        return HttpResponse(MENSAGEM_ANEXOS_DESLIGADOS, status=503)
+        return falha(MENSAGEM_ANEXOS_DESLIGADOS, 503)
+    except CotaExcedida as erro:
+        return falha(erro.mensagem, 409)  # texto montado pelo serviço (R25), sem exceção externa
     except DocumentoRecusado as erro:
-        return HttpResponse(_texto_recusado(erro), status=400)
+        return falha(_texto_recusado(erro), 400)
     except FalhaDeArmazenamento:
-        return HttpResponse(_MENSAGEM_INDISPONIVEL, status=503)
-    return redirect(reverse('fazenda', kwargs={
-        'empresa_id': documento.empresa_id, 'fazenda_id': documento.fazenda_id}) + '?feito=anexo_alterado')
+        return falha(_MENSAGEM_INDISPONIVEL, 503)
+    return redirect(_destino_da_fazenda(documento) + f'?feito={feito}')
+
+
+def _documento_da_acao(requisicao, publico_id, acao):
+    try:
+        return documentos.documento_para_acao(requisicao.user, publico_id, acao)
+    except PermissionDenied:
+        raise Http404 from None
 
 
 @pagina('subir_documento')
 def arquivar(requisicao, publico_id):
-    try:
-        documento = documentos.documento_para_acao(requisicao.user, publico_id, 'subir_documento')
-    except PermissionDenied:
-        raise Http404 from None
-    return _escrita(requisicao, documento, lambda alvo: documentos.arquivar_documento(requisicao.user, alvo))
+    documento = _documento_da_acao(requisicao, publico_id, 'subir_documento')
+    textos = {'titulo': 'Arquivar anexo?', 'perigo': True, 'botao': 'Arquivar',
+              'texto': ("O arquivo continua guardado e segue baixável. O anexo continua na lista, com selo 'Arquivado', "
+                        "e deixa de contar como ativo.")}
+    if requisicao.method != 'POST':
+        return _confirmacao_da_acao(requisicao, documento, **textos)
+
+    def falha(texto, codigo):
+        return _confirmacao_da_acao(requisicao, documento, erro=texto, codigo_http=codigo, **textos)
+
+    return _executar_acao(documento, lambda alvo: documentos.arquivar_documento(requisicao.user, alvo),
+                          feito='anexo_arquivado', falha=falha)
+
+
+@pagina('subir_documento')
+def desarquivar(requisicao, publico_id):
+    """Desarquiva (R27): GET mostra a confirmação; POST chama o serviço, que reconfere a permissão e a cota (409)."""
+    documento = _documento_da_acao(requisicao, publico_id, 'subir_documento')
+    textos = {'titulo': 'Desarquivar anexo?', 'perigo': False, 'botao': 'Desarquivar',
+              'texto': 'O anexo volta a ativo e conta como ativo. A cota é conferida antes.'}
+    if requisicao.method != 'POST':
+        return _confirmacao_da_acao(requisicao, documento, **textos)
+
+    def falha(texto, codigo):
+        return _confirmacao_da_acao(requisicao, documento, erro=texto, codigo_http=codigo, **textos)
+
+    return _executar_acao(documento, lambda alvo: documentos.desarquivar_documento(requisicao.user, alvo),
+                          feito='anexo_desarquivado', falha=falha)
+
+
+def _pagina_da_validade(requisicao, documento, *, valor, erro=None, codigo_http=200):
+    """Formulário da validade (telas §4), na casca. O erro vai no campo, com o código HTTP."""
+    contexto = {
+        'titulo': 'Validade do anexo', 'subtitulo': documento.fazenda.nome, 'nome': documento.nome_exibicao,
+        'valor': valor, 'erro': erro, 'cancelar': _destino_da_fazenda(documento),
+    }
+    resposta = renderizar_na_casca(requisicao, 'anexos_validade.html', contexto, empresa=documento.empresa,
+                                   fazenda=documento.fazenda)
+    resposta.status_code = codigo_http
+    return resposta
 
 
 @pagina('definir_validade_documento')
 def validade(requisicao, publico_id):
-    try:
-        documento = documentos.documento_para_acao(requisicao.user, publico_id, 'definir_validade_documento')
-    except PermissionDenied:
-        raise Http404 from None
+    documento = _documento_da_acao(requisicao, publico_id, 'definir_validade_documento')
     if requisicao.method != 'POST':
-        return HttpResponseNotAllowed(['POST'])
+        return _pagina_da_validade(requisicao, documento, valor=documento.validade_em.isoformat() if documento.validade_em else '')
     try:
         valor = _data_do_post(requisicao, 'validade_em')
     except DocumentoRecusado as erro:
-        return HttpResponse(_texto_recusado(erro), status=400)
-    return _escrita(requisicao, documento, lambda alvo: documentos.alterar_validade(requisicao.user, alvo, valor))
+        return _pagina_da_validade(requisicao, documento, valor=requisicao.POST.get('validade_em', ''),
+                                   erro=_texto_recusado(erro), codigo_http=400)
+
+    def falha(texto, codigo):
+        return _pagina_da_validade(requisicao, documento, valor=requisicao.POST.get('validade_em', ''), erro=texto,
+                                   codigo_http=codigo)
+
+    return _executar_acao(documento, lambda alvo: documentos.alterar_validade(requisicao.user, alvo, valor),
+                          feito='validade_salva', falha=falha)
+
+
+def _pagina_da_eliminacao(requisicao, documento, *, valor='', erro=None, codigo_http=200):
+    """Formulário da eliminação (telas §6): justificativa obrigatória no campo, na casca. `valor` é o que a pessoa enviou
+    (volta ao campo na recusa); no GET vem vazio."""
+    campos = [campo('justificativa', 'Justificativa', valor, erro=erro, tipo='textarea', obrigatorio=True)]
+    return formulario(requisicao, 'Eliminar anexo?', campos, 'Eliminar', _destino_da_fazenda(documento),
+                      subtitulo=_TEXTO_ELIMINAR, codigo_http=codigo_http, empresa=documento.empresa, fazenda=documento.fazenda)
 
 
 @pagina('eliminar_documento')
@@ -264,29 +465,160 @@ def eliminar(requisicao, publico_id):
     except PermissionDenied:
         raise Http404 from None
     if requisicao.method != 'POST':
-        return HttpResponseNotAllowed(['POST'])
-    justificativa = requisicao.POST.get('justificativa', '')
+        return _pagina_da_eliminacao(requisicao, documento)
+    enviada = requisicao.POST.get('justificativa', '')
+    justificativa = enviada.strip()
+    if not justificativa:
+        return _pagina_da_eliminacao(requisicao, documento, valor=enviada, erro=_TEXTO_JUSTIFICATIVA, codigo_http=400)
+
+    def falha(texto, codigo):
+        return _pagina_da_eliminacao(requisicao, documento, valor=enviada, erro=texto, codigo_http=codigo)
+
+    return _executar_acao(documento,
+                          lambda alvo: documentos.eliminar_documento(requisicao.user, alvo, justificativa),
+                          feito='documento_eliminado', falha=falha)
+
+
+# --- Ficha do anexo e histórico (telas §1A, R28, decisão 23) ------------------------------------------------------------
+
+_ROTULOS_DO_HISTORICO = {
+    'documento_enviado': 'Enviado', 'documento_arquivado': 'Arquivado', 'documento_desarquivado': 'Desarquivado',
+    'documento_validade_alterada': 'Validade alterada', 'documento_eliminado': 'Eliminado',
+}
+_SELO_DO_ESTADO = {'arquivado': ('neutro', 'Arquivado'), 'eliminado': ('erro', 'Eliminado')}
+
+
+def _permissoes_da_lista(pessoa, fazenda, categorias):
+    """Decisões das ações de linha, uma vez por lista (não por anexo): revisões graváveis, eliminar (da empresa) e, por
+    categoria de dado, validade e subir. Cada `pode_*` abre o próprio contexto de ação (016 achado 1). Só UI."""
+    return {
+        'gravaveis': documentos.revisoes_gravaveis(pessoa, fazenda),
+        'eliminar': documentos.pode_eliminar_anexo(pessoa, fazenda),
+        'validade': {categoria.pk: documentos.pode_definir_validade(pessoa, fazenda, categoria) for categoria in categorias},
+        'subir': {categoria.pk: documentos.pode_subir(pessoa, fazenda, categoria) for categoria in categorias},
+    }
+
+
+def _acoes_da_linha(documento, permissoes):
+    """Ações que a permissão libera na linha (telas §1). Eliminado não tem ação nenhuma (telas §6). `permissoes` vem de
+    `_permissoes_da_lista`, calculada uma vez. Só UI: cada rota decide de novo no servidor."""
+    if documento.estado == 'eliminado':
+        return []
+    categoria = documento.categoria_dado
+    # `download` marca o link de baixar (telas §7, R14): o template põe o atributo e `rel="noopener"`.
+    acoes = [{'rotulo': 'Baixar', 'destino': reverse('anexo_baixar', kwargs={'publico_id': documento.publico_id}), 'download': True}]
+    # Editar validade, arquivar e desarquivar exigem revisão gravável (a mesma checagem da rota); Baixar e Eliminar não.
+    gravavel = documento.revisao_id is None or documento.revisao_id in permissoes['gravaveis']
+    if gravavel and permissoes['validade'][categoria.pk]:
+        acoes.append({'rotulo': 'Editar validade', 'destino': reverse('anexo_validade', kwargs={'publico_id': documento.publico_id})})
+    if gravavel and permissoes['subir'][categoria.pk]:
+        nome = 'anexo_desarquivar' if documento.estado == 'arquivado' else 'anexo_arquivar'
+        acoes.append({'rotulo': 'Desarquivar' if documento.estado == 'arquivado' else 'Arquivar',
+                      'destino': reverse(nome, kwargs={'publico_id': documento.publico_id})})
+    if permissoes['eliminar']:
+        acoes.append({'rotulo': 'Eliminar', 'destino': reverse('anexo_eliminar', kwargs={'publico_id': documento.publico_id})})
+    return acoes
+
+
+def _selos_da_linha(documento, hoje):
+    selos = []
+    if documento.estado in _SELO_DO_ESTADO:
+        tom, texto = _SELO_DO_ESTADO[documento.estado]
+        selos.append({'tom': tom, 'texto': texto})
+    if documento.revisao_id is not None and documento.revisao.estado == ESTADO_EM_ANALISE:
+        selos.append({'tom': 'aviso', 'texto': 'em análise'})  # R8: só chega aqui quem tem `ver_revisao_em_analise`
+    if documentos.documento_vencido(documento, hoje):
+        selos.append({'tom': 'aviso', 'texto': 'Vencido'})
+    return selos
+
+
+def _linha_da_lista(documento, hoje, permissoes):
+    """Uma linha da lista. Eliminado sai sem nome (registro-sombra, R23) e sem link para a ficha (telas §6)."""
+    validade = documento.validade_em
+    eliminado = documento.estado == 'eliminado'
+    return {
+        'nome': 'Anexo eliminado' if eliminado else documento.nome_exibicao,
+        'tipo': documento.extensao.upper() if documento.extensao else '',
+        'categoria': documento.categoria_documento.nome, 'validade': validade.strftime('%d/%m/%Y') if validade else None,
+        'selos': _selos_da_linha(documento, hoje), 'acoes': _acoes_da_linha(documento, permissoes),
+        'ficha': None if eliminado else reverse('anexo_ficha', kwargs={'publico_id': documento.publico_id}),
+    }
+
+
+def contexto_dos_anexos(requisicao, fazenda, estudo=None, revisao=None):
+    """Seção "Anexos" da fazenda, do estudo e da revisão (telas §1, §2). `None` sem nenhuma permissão de leitura de anexo.
+
+    `secao` pede `baixar_documento` numa categoria de dado; sem categoria na empresa a seção não aparece, mas o aviso de
+    desligado (R2) sai assim mesmo para quem tem `baixar_documento` na fazenda. Com `revisao`, a lista é a dela (R8).
+    """
+    pessoa = requisicao.user
+    ligados = documentos.anexos_ligados()
+    if not documentos.secao_de_anexos_visivel(pessoa, fazenda):
+        if documentos.pode_baixar_na_fazenda(pessoa, fazenda) and not ligados:
+            return {'secao': False, 'desligado': True, 'linhas': [], 'acoes': []}
+        return None
+    linhas = []
+    if ligados:
+        hoje = timezone.localdate()
+        listados = documentos.listar_documentos(pessoa, fazenda)
+        permissoes = _permissoes_da_lista(pessoa, fazenda, {d.categoria_dado_id: d.categoria_dado for d in listados}.values())
+        if revisao is not None:
+            listados = [documento for documento in listados if documento.revisao_id == revisao.pk]
+        elif estudo is not None:
+            listados = [documento for documento in listados if documento.estudo_id == estudo.pk]
+        linhas = [_linha_da_lista(documento, hoje, permissoes) for documento in listados]
+    acoes = []
+    # Envio na revisão só com a revisão gravável (vigente ou em análise, como em `revisoes_atuais`); arquivada não recebe.
+    gravavel = revisao is None or revisao.estado in (ESTADO_VIGENTE, ESTADO_EM_ANALISE)
+    if ligados and gravavel and documentos.pode_subir(pessoa, fazenda):
+        chaves = {'empresa_id': fazenda.empresa_id, 'fazenda_id': fazenda.pk}
+        if revisao is not None:
+            destino = reverse('documentos_revisao', kwargs=chaves | {'estudo_id': revisao.estudo_id, 'revisao_id': revisao.pk})
+        elif estudo is not None:
+            destino = reverse('documentos_estudo', kwargs=chaves | {'estudo_id': estudo.pk})
+        else:
+            destino = reverse('documentos_fazenda', kwargs=chaves)
+        acoes.append({'rotulo': 'Enviar anexo', 'destino': destino, 'icone': 'upload'})
+    return {'secao': True, 'desligado': not ligados, 'linhas': linhas, 'acoes': acoes}
+
+
+@pagina('baixar_documento')
+def ficha(requisicao, publico_id):
+    """Ficha do anexo (telas §1A): dados e histórico (R28). Sem `baixar_documento` e categoria, 404."""
     try:
-        documentos.eliminar_documento(requisicao.user, documento, justificativa)
+        documento = documentos.documento_para_leitura(requisicao.user, publico_id)
+        eventos = documentos.historico_do_documento(requisicao.user, documento)
     except PermissionDenied:
         raise Http404 from None
-    except AnexosDesligados:
-        return HttpResponse(MENSAGEM_ANEXOS_DESLIGADOS, status=503)
-    except DocumentoRecusado as erro:
-        return HttpResponse(_texto_recusado(erro), status=400)
-    except FalhaDeArmazenamento:
-        return HttpResponse(_MENSAGEM_INDISPONIVEL, status=503)
-    return redirect(reverse('fazenda', kwargs={
-        'empresa_id': documento.empresa_id, 'fazenda_id': documento.fazenda_id}) + '?feito=documento_eliminado')
+    nomes = dict(Pessoa.objects.filter(pk__in={evento['pessoa_id'] for evento in eventos}).values_list('pk', 'nome'))
+    # Hora do servidor (UTC no banco) mostrada no fuso local, como em `auditoria_paginas`: sem isso a data sai um dia antes à noite.
+    historico = [{'data': timezone.localtime(evento['hora_servidor']).strftime('%d/%m/%Y %H:%M'),
+                  'pessoa': nomes.get(evento['pessoa_id'], ''),
+                  'acao': _ROTULOS_DO_HISTORICO.get(evento['acao'], evento['acao'])} for evento in eventos]
+    validade = documento.validade_em
+    contexto = {
+        'titulo': 'Anexo eliminado' if documento.estado == 'eliminado' else documento.nome_exibicao,
+        'subtitulo': documento.fazenda.nome,
+        'categoria': documento.categoria_documento.nome, 'categoria_dado': documento.categoria_dado.nome,
+        'validade': validade.strftime('%d/%m/%Y') if validade else 'não informado',
+        'selos': _selos_da_linha(documento, timezone.localdate()),
+        'acoes': _acoes_da_linha(documento, _permissoes_da_lista(requisicao.user, documento.fazenda, [documento.categoria_dado])),
+        'historico': historico, 'cancelar': _destino_da_fazenda(documento),
+    }
+    return renderizar_na_casca(requisicao, 'anexos_ficha.html', contexto, empresa=documento.empresa, fazenda=documento.fazenda)
 
 
 # --- Categorias de documento (R21) -------------------------------------------------------------------------------------
 
 
-def _contexto_categorias(requisicao, empresa, *, erro=None):
+def _contexto_categorias(requisicao, empresa, *, erro=None, nome='', dias=''):
+    """Ativas e arquivadas numa consulta só (`listar_categorias`); `nome` e `dias` voltam ao formulário quando recusa."""
+    todas = documentos.listar_categorias(requisicao.user, empresa, incluir_arquivadas=True)
     return {
-        'titulo': 'Categorias de documento', 'subtitulo': empresa.nome, 'erro': erro,
-        'categorias': documentos.listar_categorias(requisicao.user, empresa),
+        'titulo': 'Categorias de documento', 'subtitulo': empresa.nome, 'erro': erro, 'aviso_feito': aviso_do_feito(requisicao),
+        'categorias': [categoria for categoria in todas if categoria.arquivada_em is None],
+        'arquivadas': [categoria for categoria in todas if categoria.arquivada_em is not None],
+        'nome_novo': nome, 'dias_novo': dias,
     }
 
 
@@ -294,16 +626,16 @@ def _contexto_categorias(requisicao, empresa, *, erro=None):
 def categorias(requisicao, empresa_id):
     empresa = _empresa_gerenciavel(requisicao, empresa_id)
     if requisicao.method == 'POST':
+        nome = requisicao.POST.get('nome', '')
+        dias = requisicao.POST.get('validade_usual_dias', '')
         try:
-            documentos.criar_categoria(
-                requisicao.user, empresa, requisicao.POST.get('nome', ''),
-                _dias_do_post(requisicao.POST.get('validade_usual_dias')))
+            documentos.criar_categoria(requisicao.user, empresa, nome, _dias_do_post(dias))
         except PermissionDenied:
             raise Http404 from None
         except DocumentoRecusado as erro:
             resposta = renderizar_na_casca(
-                requisicao, 'documentos_categorias.html', _contexto_categorias(requisicao, empresa, erro=_texto_recusado(erro)),
-                empresa=empresa)
+                requisicao, 'documentos_categorias.html',
+                _contexto_categorias(requisicao, empresa, erro=_texto_recusado(erro), nome=nome, dias=dias), empresa=empresa)
             resposta.status_code = 400
             return resposta
         return redirect(reverse('documentos_categorias', kwargs={'empresa_id': empresa.pk}) + '?feito=categoria_criada')
@@ -375,6 +707,28 @@ def categoria_arquivar(requisicao, empresa_id, categoria_id):
     return redirect(cancelar + '?feito=categoria_arquivada')
 
 
+@pagina('gerenciar_categoria_documento')
+def categoria_desarquivar(requisicao, empresa_id, categoria_id):
+    """Desarquiva a categoria (R27): a view só pede o alvo; o serviço decide `pode_gerenciar_categoria` (404 se negado)."""
+    empresa = _empresa_gerenciavel(requisicao, empresa_id)
+    categoria = _categoria_da_empresa(requisicao, empresa, categoria_id)
+    cancelar = reverse('documentos_categorias', kwargs={'empresa_id': empresa.pk})
+    titulo = f'Desarquivar {categoria.nome}?'
+    if requisicao.method != 'POST':
+        return confirmacao(requisicao, cancelar, titulo=titulo, texto='A categoria volta às opções de envio novo.',
+                           efeitos=[], botao='Desarquivar categoria', empresa=empresa)
+    try:
+        documentos.desarquivar_categoria(requisicao.user, categoria)
+    except PermissionDenied:
+        raise Http404 from None
+    except DocumentoRecusado as erro:
+        resposta = confirmacao(requisicao, cancelar, titulo=titulo, texto='', erro=_texto_recusado(erro), efeitos=[],
+                               botao='Tentar de novo', perigo=False, empresa=empresa)
+        resposta.status_code = 400
+        return resposta
+    return redirect(cancelar + '?feito=categoria_desarquivada')
+
+
 # --- Cota de armazenamento e tela global (R24, R25, R26) ------------------------------------------------------------------
 
 
@@ -389,11 +743,26 @@ def _mb_texto(valor_bytes):
     return f'{valor_bytes / MB:.2f}'.rstrip('0').rstrip('.').replace('.', ',')
 
 
-def _linhas_de_armazenamento(empresa):
-    """Uma linha por fazenda, com uso e cota em lote: três consultas (fazendas, uso, cotas) quaisquer que sejam as fazendas."""
+def _texto_da_situacao(situacao, uso_mb, cota_mb):
+    """Texto de R25 por situação da cota (telas §9). `ok` e `sem_limite` não têm aviso: a tela mostra o selo."""
+    if situacao == 'abaixo':
+        return (f'Cota ({cota_mb} MB) abaixo do uso atual ({uso_mb} MB). Nada foi apagado; '
+                'novos envios ficam bloqueados até o uso caber ou a cota subir.')
+    if situacao == 'no_limite':
+        # Uso igual à cota: o envio de qualquer byte passa de R25 ("uso + novo > cota"), então só bloqueia (proposta do agente).
+        return (f'No limite (uso {uso_mb} MB de {cota_mb} MB). Novos envios que excedam a cota são bloqueados.')
+    return None
+
+
+def _linhas_de_armazenamento(pessoa, empresa):
+    """Uma linha por fazenda, com uso e cota em lote: três consultas (fazendas, uso, cotas) quaisquer que sejam as fazendas.
+    Uso maior que a cota = `abaixo` (R25); uso igual = `no_limite` (telas §9); sem cota = `sem_limite`.
+    `pode_ajustar` é a mesma decisão da rota de ajuste: fazenda arquivada não recebe formulário (só leitura)."""
     fazendas = list(Fazenda.objects.filter(empresa_id=empresa.pk).order_by('nome', 'pk'))
     usos = documentos.uso_por_fazenda(empresa.pk)
     cotas = documentos.cotas_por_fazenda(fazendas)
+    # Uma decisão de empresa para a tela (não uma por linha): a rota nega fazenda arquivada, que é a única coisa por linha.
+    pode_ajustar_empresa = documentos.pode_ajustar_cota_da_empresa(pessoa, empresa)
     linhas = []
     for fazenda in fazendas:
         uso = usos.get(fazenda.pk, 0)
@@ -401,14 +770,59 @@ def _linhas_de_armazenamento(empresa):
         if cota_bytes is None:
             situacao = 'sem_limite'
         elif uso > cota_bytes:
-            situacao = 'acima'
+            situacao = 'abaixo'
+        elif uso == cota_bytes:
+            situacao = 'no_limite'
         else:
             situacao = 'ok'
+        uso_mb, cota_mb = _mb_texto(uso), _mb_texto(cota_bytes)
         linhas.append({
-            'fazenda': fazenda, 'uso_bytes': uso, 'uso_mb': _mb_texto(uso),
-            'cota_bytes': cota_bytes, 'cota_mb': _mb_texto(cota_bytes), 'situacao': situacao,
+            'fazenda': fazenda, 'uso_bytes': uso, 'uso_mb': uso_mb,
+            'cota_bytes': cota_bytes, 'cota_mb': cota_mb, 'situacao': situacao,
+            'texto_situacao': _texto_da_situacao(situacao, uso_mb, cota_mb),
+            'campo': f'cota_{fazenda.pk}',  # id do campo de ajuste desta fazenda (um formulário por linha)
+            'pode_ajustar': pode_ajustar_empresa and fazenda.arquivada_em is None,
         })
     return linhas
+
+
+def _pagina_armazenamento(requisicao, empresa, *, erro=None, erro_fazenda=None, valor_fazenda='', codigo_http=200):
+    """Tela de armazenamento da empresa (telas §9). Erro de ajuste volta na linha da fazenda, no campo, na casca, com o valor
+    que a pessoa enviou (`valor_fazenda`); nas outras linhas e no GET o campo sai vazio."""
+    with com_permissao(requisicao.user, 'ajustar_cota_armazenamento'):
+        linhas = _linhas_de_armazenamento(requisicao.user, empresa)
+    for linha in linhas:
+        linha['erro'] = erro if linha['fazenda'].pk == erro_fazenda else None
+        linha['valor'] = valor_fazenda if linha['fazenda'].pk == erro_fazenda else ''
+    contexto = {'titulo': 'Armazenamento', 'subtitulo': empresa.nome, 'linhas': linhas, 'aviso_feito': aviso_do_feito(requisicao)}
+    resposta = renderizar_na_casca(requisicao, 'armazenamento.html', contexto, empresa=empresa)
+    resposta.status_code = codigo_http
+    return resposta
+
+
+def acoes_de_armazenamento(pessoa, empresa):
+    """"Mais ações" da ficha da fazenda e da empresa (telas §9): o link só aparece com `ajustar_cota_armazenamento` no alvo
+    `Empresa`. A rota decide de novo; a lista vazia some o menu sem controle morto."""
+    if not documentos.pode_ajustar_cota_da_empresa(pessoa, empresa):
+        return []
+    return [{'rotulo': 'Armazenamento', 'destino': reverse('empresa_armazenamento', kwargs={'empresa_id': empresa.pk})}]
+
+
+def acoes_de_categorias(pessoa, empresa):
+    """"Mais ações" da ficha da fazenda e da lista de empresas (telas §8): só com `gerenciar_categoria_documento` em algum
+    escopo da empresa, pela mesma `pode_gerenciar_categoria` que decide a tela (R21). Sem a ação, a lista vazia some o menu."""
+    # Sob o papel `app` a RLS só mostra a empresa dentro do contexto da ação (achado 11): a checagem roda ali.
+    with com_permissao(pessoa, 'ver', 'gerenciar_categoria_documento'):
+        if not pode_gerenciar_categoria(pessoa, empresa.pk):
+            return []
+    return [{'rotulo': 'Categorias de documento', 'destino': reverse('documentos_categorias', kwargs={'empresa_id': empresa.pk})}]
+
+
+def acao_armazenamento_plataforma(pessoa):
+    """"Mais ações" da lista global de fazendas (telas §10): só o Administrador da plataforma."""
+    if not documentos.pode_ver_armazenamento_plataforma(pessoa):
+        return []
+    return [{'rotulo': 'Armazenamento da plataforma', 'destino': reverse('armazenamento_plataforma')}]
 
 
 @pagina('ajustar_cota_armazenamento')
@@ -417,40 +831,47 @@ def armazenamento(requisicao, empresa_id):
         empresa = _empresa_para_cota(requisicao, empresa_id)
     except PermissionDenied:
         raise Http404 from None
-    with com_permissao(requisicao.user, 'ajustar_cota_armazenamento'):
-        linhas = _linhas_de_armazenamento(empresa)
-    contexto = {'titulo': 'Armazenamento', 'subtitulo': empresa.nome, 'linhas': linhas}
-    return renderizar_na_casca(requisicao, 'armazenamento.html', contexto, empresa=empresa)
+    return _pagina_armazenamento(requisicao, empresa)
 
 
 @pagina('ajustar_cota_armazenamento')
 def armazenamento_fazenda(requisicao, empresa_id, fazenda_id):
+    """Ajuste da cota de uma fazenda. GET mostra a tela com o formulário; POST grava ou recusa na linha, na casca (400)."""
     try:
         empresa = _empresa_para_cota(requisicao, empresa_id)
-        fazenda = documentos.fazenda_com_acao(
-            requisicao.user, empresa_id, fazenda_id, 'ajustar_cota_armazenamento')
+        fazenda = documentos.fazenda_com_acao(requisicao.user, empresa_id, fazenda_id, 'ajustar_cota_armazenamento')
     except PermissionDenied:
         raise Http404 from None
     if requisicao.method != 'POST':
-        return HttpResponseNotAllowed(['POST'])
+        return _pagina_armazenamento(requisicao, empresa)
     try:
         cota_bytes = _cota_do_post(requisicao)
-    except DocumentoRecusado as erro:
-        return HttpResponse(_texto_recusado(erro), status=400)
-    try:
         documentos.ajustar_cota(requisicao.user, fazenda, cota_bytes)
     except PermissionDenied:
         raise Http404 from None
     except DocumentoRecusado as erro:
-        return HttpResponse(_texto_recusado(erro), status=400)
+        return _pagina_armazenamento(requisicao, empresa, erro=_texto_recusado(erro), erro_fazenda=fazenda.pk,
+                                     valor_fazenda=requisicao.POST.get('cota_mb', ''), codigo_http=400)
     return redirect(reverse('empresa_armazenamento', kwargs={'empresa_id': empresa.pk}) + '?feito=cota_atualizada')
 
 
 @pagina('ver_armazenamento_plataforma')
 def armazenamento_plataforma(requisicao):
+    """Tela global (R26): só leitura. Total da conta e uso/cota por empresa, com o mesmo `resumo_da_plataforma`."""
     try:
         resumo = documentos.resumo_da_plataforma(requisicao.user)
     except PermissionDenied:
         raise Http404 from None
-    contexto = {'titulo': 'Armazenamento da plataforma', 'resumo': resumo}
+    linhas = [{
+        'nome': empresa['nome'], 'uso_mb': _mb_texto(empresa['uso_bytes']), 'uso_bytes': empresa['uso_bytes'],
+        'fazendas': empresa['fazendas'], 'fazendas_com_cota': empresa['fazendas_com_cota'],
+        'fazendas_sem_limite': empresa['fazendas_sem_limite'],
+        # Sem cota definida a soma não é zero: a célula diz que não há cota (R26, fazenda sem cota não vira zero).
+        'soma_mb': _mb_texto(empresa['soma_cotas_bytes']) if empresa['fazendas_com_cota'] else None,
+        # Link só quando a rota de cota aceita a empresa (arquivada nega): sem permissão, a linha e os valores ficam.
+        'destino': (reverse('empresa_armazenamento', kwargs={'empresa_id': empresa['empresa_id']})
+                    if documentos.empresa_com_ajuste_de_cota(requisicao.user, empresa['empresa_id']) else None),
+    } for empresa in resumo['empresas']]
+    contexto = {'titulo': 'Armazenamento da plataforma', 'resumo': resumo, 'linhas': linhas,
+                'total_mb': _mb_texto(resumo['uso_total_bytes'])}
     return renderizar_na_casca(requisicao, 'armazenamento_plataforma.html', contexto)

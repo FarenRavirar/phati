@@ -11,6 +11,7 @@ from catalogo.estudos import linhas_de_estudo
 from pacote.pagina import fundo_da_pagina
 from permissao.pode import com_permissao, permissoes_efetivas, pode
 from projeto.escopo import resolver_escopo
+from projeto.documentos_paginas import acoes_de_armazenamento, acoes_de_categorias, aviso_do_feito, contexto_dos_anexos
 from projeto.ficha import SEM_INFORMACAO
 from projeto.mapa import chave_google, com_politica_do_mapa, mapa_ativo
 from projeto.paginas_autenticadas import exige_acao, exige_entrada, renderizar_na_casca
@@ -197,6 +198,8 @@ def fazenda(requisicao, empresa_id, fazenda_id):
     efetivas = permissoes_efetivas(requisicao.user, escopo)
     # "Enviar camada" é botão próprio; o menu "Mais ações" não repete (telas.md §4). Arquivada: só "Desarquivar", pela tabela.
     acoes = acoes_do_alvo(escopo, efetivas, sem=('publicar_camada',), pessoa=requisicao.user)
+    acoes += acoes_de_armazenamento(requisicao.user, empresa)  # telas §9: "Armazenamento" em Mais ações, só com a ação
+    acoes += acoes_de_categorias(requisicao.user, empresa)  # telas §8: "Categorias de documento", só com a ação na empresa
     aba = requisicao.GET.get('aba', ABAS[0])
     aba = aba if aba in ABAS else ABAS[0]
     # Fazenda arquivada continua consultável por inteiro (R11): a árvore mostra tudo e não há seção separada.
@@ -235,7 +238,8 @@ def fazenda(requisicao, empresa_id, fazenda_id):
                 'alinhar_camadas': [COLUNAS_CAMADAS.index('Feições')],
                 **_dados_das_acoes(area, consultar, cadastrar, acao_enviar),
                 'linhas_estudos': linhas_estudos, 'linhas_estudos_arquivados': linhas_estudos_arquivados,
-                'acoes_estudos': acoes_estudos, 'texto_vazio_estudos': texto_vazio_estudos}
+                'acoes_estudos': acoes_estudos, 'texto_vazio_estudos': texto_vazio_estudos,
+                'anexos': contexto_dos_anexos(requisicao, escopo), 'aviso_feito': aviso_do_feito(requisicao)}
     return com_politica_do_mapa(renderizar_na_casca(requisicao, 'fazenda.html', contexto, empresa=empresa, fazenda=escopo))
 
 
