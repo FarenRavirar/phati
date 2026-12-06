@@ -19,7 +19,7 @@
 <td>
 {% if linha.pode_ajustar %}
 <form method="post" action="{% url 'empresa_armazenamento_fazenda' empresa.pk linha.fazenda.pk %}" data-ocupar-botao data-mensagem-botao="Salvando…">{% csrf_token %}
-{% include "componentes/campo.html" with id=linha.campo nome="cota_mb" rotulo="Cota (MB)" tipo="number" valor="" ajuda="Vazio = sem limite." erro=linha.erro only %}
+{% include "componentes/campo.html" with id=linha.campo nome="cota_mb" rotulo="Cota (MB)" tipo="number" valor=linha.valor ajuda="Vazio = sem limite." erro=linha.erro only %}
 {% include "componentes/botao.html" with texto="Salvar cota" tipo="submit" variante="secundario" tamanho="sm" only %}
 </form>
 {% else %}<span class="ag-celula-sub">Somente leitura: fazenda arquivada</span>{% endif %}

@@ -124,6 +124,33 @@ def test_conteudo_baixado_diferente_do_enviado_falha(arm, formato):
     assert arm.objetos == {}
 
 
+def _mesmo_tamanho_com_um_byte_trocado(dados):
+    """Mesmo comprimento, um bit trocado no meio: só o sha256 vê a diferença (achado 4)."""
+    alterado = bytearray(dados)
+    alterado[len(alterado) // 2] ^= 0x01
+    return bytes(alterado)
+
+
+@pytest.mark.parametrize('formato', comando.FORMATOS, ids=IDS)
+def test_mesmo_tamanho_com_um_byte_trocado_falha_e_apaga(arm, formato):
+    dados = formato[3]
+    baixado = _mesmo_tamanho_com_um_byte_trocado(dados)
+    assert len(baixado) == len(dados)  # o caso é o de tamanho igual, sem outra causa de falha
+    ok, linha = comando.verificar_anexos(arm, lambda url: baixado, formatos=(formato,))[0]
+    assert not ok
+    assert 'download falhou: conteúdo baixado difere do enviado' in linha
+    assert arm.objetos == {}
+    assert arm.chamadas['apagar'] == 1
+
+
+@pytest.mark.parametrize('formato', comando.FORMATOS, ids=IDS)
+def test_controle_conteudo_identico_ao_enviado_passa(arm, formato):
+    dados = formato[3]
+    ok, linha = comando.verificar_anexos(arm, lambda url: dados, formatos=(formato,))[0]
+    assert ok
+    assert SUCESSO in linha
+
+
 @pytest.mark.parametrize('formato', comando.FORMATOS, ids=IDS)
 def test_falha_de_delete_marca_apagar_e_o_asset_fica(arm, formato):
     arm.falhar_em = 'apagar'

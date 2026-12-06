@@ -317,7 +317,10 @@ def baixar(requisicao, publico_id):
 def _erro_no_download(requisicao, publico_id, mensagem):
     """503 do download renderizado na casca (telas §7 e §0), com o texto fixo e o link de volta à fazenda. A permissão já passou
     em `baixar_documento`; a leitura aqui só traz a fazenda para a casca."""
-    documento = documentos.documento_para_leitura(requisicao.user, publico_id)
+    try:
+        documento = documentos.documento_para_leitura(requisicao.user, publico_id)
+    except PermissionDenied:  # a 2ª leitura pode negar (permissão revogada entre as duas): 404, como a 1ª
+        raise Http404 from None
     contexto = {'titulo': 'Baixar anexo', 'subtitulo': documento.fazenda.nome, 'erro': mensagem,
                 'cancelar': _destino_da_fazenda(documento)}
     resposta = renderizar_na_casca(requisicao, 'anexos_erro.html', contexto, empresa=documento.empresa, fazenda=documento.fazenda)
@@ -447,9 +450,10 @@ def validade(requisicao, publico_id):
                           feito='validade_salva', falha=falha)
 
 
-def _pagina_da_eliminacao(requisicao, documento, *, erro=None, codigo_http=200):
-    """Formulário da eliminação (telas §6): justificativa obrigatória no campo, na casca."""
-    campos = [campo('justificativa', 'Justificativa', '', erro=erro, tipo='textarea', obrigatorio=True)]
+def _pagina_da_eliminacao(requisicao, documento, *, valor='', erro=None, codigo_http=200):
+    """Formulário da eliminação (telas §6): justificativa obrigatória no campo, na casca. `valor` é o que a pessoa enviou
+    (volta ao campo na recusa); no GET vem vazio."""
+    campos = [campo('justificativa', 'Justificativa', valor, erro=erro, tipo='textarea', obrigatorio=True)]
     return formulario(requisicao, 'Eliminar anexo?', campos, 'Eliminar', _destino_da_fazenda(documento),
                       subtitulo=_TEXTO_ELIMINAR, codigo_http=codigo_http, empresa=documento.empresa, fazenda=documento.fazenda)
 
@@ -462,12 +466,13 @@ def eliminar(requisicao, publico_id):
         raise Http404 from None
     if requisicao.method != 'POST':
         return _pagina_da_eliminacao(requisicao, documento)
-    justificativa = requisicao.POST.get('justificativa', '').strip()
+    enviada = requisicao.POST.get('justificativa', '')
+    justificativa = enviada.strip()
     if not justificativa:
-        return _pagina_da_eliminacao(requisicao, documento, erro=_TEXTO_JUSTIFICATIVA, codigo_http=400)
+        return _pagina_da_eliminacao(requisicao, documento, valor=enviada, erro=_TEXTO_JUSTIFICATIVA, codigo_http=400)
 
     def falha(texto, codigo):
-        return _pagina_da_eliminacao(requisicao, documento, erro=texto, codigo_http=codigo)
+        return _pagina_da_eliminacao(requisicao, documento, valor=enviada, erro=texto, codigo_http=codigo)
 
     return _executar_acao(documento,
                           lambda alvo: documentos.eliminar_documento(requisicao.user, alvo, justificativa),
@@ -483,23 +488,34 @@ _ROTULOS_DO_HISTORICO = {
 _SELO_DO_ESTADO = {'arquivado': ('neutro', 'Arquivado'), 'eliminado': ('erro', 'Eliminado')}
 
 
-def _acoes_da_linha(pessoa, documento):
-    """Ações que a permissão libera na linha (telas §1). Eliminado não tem ação nenhuma (telas §6). Só UI: cada rota decide
-    de novo no servidor."""
+def _permissoes_da_lista(pessoa, fazenda, categorias):
+    """Decisões das ações de linha, uma vez por lista (não por anexo): revisões graváveis, eliminar (da empresa) e, por
+    categoria de dado, validade e subir. Cada `pode_*` abre o próprio contexto de ação (016 achado 1). Só UI."""
+    return {
+        'gravaveis': documentos.revisoes_gravaveis(pessoa, fazenda),
+        'eliminar': documentos.pode_eliminar_anexo(pessoa, fazenda),
+        'validade': {categoria.pk: documentos.pode_definir_validade(pessoa, fazenda, categoria) for categoria in categorias},
+        'subir': {categoria.pk: documentos.pode_subir(pessoa, fazenda, categoria) for categoria in categorias},
+    }
+
+
+def _acoes_da_linha(documento, permissoes):
+    """Ações que a permissão libera na linha (telas §1). Eliminado não tem ação nenhuma (telas §6). `permissoes` vem de
+    `_permissoes_da_lista`, calculada uma vez. Só UI: cada rota decide de novo no servidor."""
     if documento.estado == 'eliminado':
         return []
-    fazenda, categoria = documento.fazenda, documento.categoria_dado
+    categoria = documento.categoria_dado
     # `download` marca o link de baixar (telas §7, R14): o template põe o atributo e `rel="noopener"`.
     acoes = [{'rotulo': 'Baixar', 'destino': reverse('anexo_baixar', kwargs={'publico_id': documento.publico_id}), 'download': True}]
     # Editar validade, arquivar e desarquivar exigem revisão gravável (a mesma checagem da rota); Baixar e Eliminar não.
-    gravavel = documentos.revisao_aceita_escrita(pessoa, documento)
-    if gravavel and documentos.pode_definir_validade(pessoa, fazenda, categoria):
+    gravavel = documento.revisao_id is None or documento.revisao_id in permissoes['gravaveis']
+    if gravavel and permissoes['validade'][categoria.pk]:
         acoes.append({'rotulo': 'Editar validade', 'destino': reverse('anexo_validade', kwargs={'publico_id': documento.publico_id})})
-    if gravavel and documentos.pode_subir(pessoa, fazenda, categoria):
+    if gravavel and permissoes['subir'][categoria.pk]:
         nome = 'anexo_desarquivar' if documento.estado == 'arquivado' else 'anexo_arquivar'
         acoes.append({'rotulo': 'Desarquivar' if documento.estado == 'arquivado' else 'Arquivar',
                       'destino': reverse(nome, kwargs={'publico_id': documento.publico_id})})
-    if documentos.pode_eliminar_anexo(pessoa, fazenda):
+    if permissoes['eliminar']:
         acoes.append({'rotulo': 'Eliminar', 'destino': reverse('anexo_eliminar', kwargs={'publico_id': documento.publico_id})})
     return acoes
 
@@ -516,7 +532,7 @@ def _selos_da_linha(documento, hoje):
     return selos
 
 
-def _linha_da_lista(pessoa, documento, hoje):
+def _linha_da_lista(documento, hoje, permissoes):
     """Uma linha da lista. Eliminado sai sem nome (registro-sombra, R23) e sem link para a ficha (telas §6)."""
     validade = documento.validade_em
     eliminado = documento.estado == 'eliminado'
@@ -524,7 +540,7 @@ def _linha_da_lista(pessoa, documento, hoje):
         'nome': 'Anexo eliminado' if eliminado else documento.nome_exibicao,
         'tipo': documento.extensao.upper() if documento.extensao else '',
         'categoria': documento.categoria_documento.nome, 'validade': validade.strftime('%d/%m/%Y') if validade else None,
-        'selos': _selos_da_linha(documento, hoje), 'acoes': _acoes_da_linha(pessoa, documento),
+        'selos': _selos_da_linha(documento, hoje), 'acoes': _acoes_da_linha(documento, permissoes),
         'ficha': None if eliminado else reverse('anexo_ficha', kwargs={'publico_id': documento.publico_id}),
     }
 
@@ -545,11 +561,12 @@ def contexto_dos_anexos(requisicao, fazenda, estudo=None, revisao=None):
     if ligados:
         hoje = timezone.localdate()
         listados = documentos.listar_documentos(pessoa, fazenda)
+        permissoes = _permissoes_da_lista(pessoa, fazenda, {d.categoria_dado_id: d.categoria_dado for d in listados}.values())
         if revisao is not None:
             listados = [documento for documento in listados if documento.revisao_id == revisao.pk]
         elif estudo is not None:
             listados = [documento for documento in listados if documento.estudo_id == estudo.pk]
-        linhas = [_linha_da_lista(pessoa, documento, hoje) for documento in listados]
+        linhas = [_linha_da_lista(documento, hoje, permissoes) for documento in listados]
     acoes = []
     # Envio na revisão só com a revisão gravável (vigente ou em análise, como em `revisoes_atuais`); arquivada não recebe.
     gravavel = revisao is None or revisao.estado in (ESTADO_VIGENTE, ESTADO_EM_ANALISE)
@@ -584,7 +601,8 @@ def ficha(requisicao, publico_id):
         'subtitulo': documento.fazenda.nome,
         'categoria': documento.categoria_documento.nome, 'categoria_dado': documento.categoria_dado.nome,
         'validade': validade.strftime('%d/%m/%Y') if validade else 'não informado',
-        'selos': _selos_da_linha(documento, timezone.localdate()), 'acoes': _acoes_da_linha(requisicao.user, documento),
+        'selos': _selos_da_linha(documento, timezone.localdate()),
+        'acoes': _acoes_da_linha(documento, _permissoes_da_lista(requisicao.user, documento.fazenda, [documento.categoria_dado])),
         'historico': historico, 'cancelar': _destino_da_fazenda(documento),
     }
     return renderizar_na_casca(requisicao, 'anexos_ficha.html', contexto, empresa=documento.empresa, fazenda=documento.fazenda)
@@ -768,12 +786,14 @@ def _linhas_de_armazenamento(pessoa, empresa):
     return linhas
 
 
-def _pagina_armazenamento(requisicao, empresa, *, erro=None, erro_fazenda=None, codigo_http=200):
-    """Tela de armazenamento da empresa (telas §9). Erro de ajuste volta na linha da fazenda, no campo, na casca."""
+def _pagina_armazenamento(requisicao, empresa, *, erro=None, erro_fazenda=None, valor_fazenda='', codigo_http=200):
+    """Tela de armazenamento da empresa (telas §9). Erro de ajuste volta na linha da fazenda, no campo, na casca, com o valor
+    que a pessoa enviou (`valor_fazenda`); nas outras linhas e no GET o campo sai vazio."""
     with com_permissao(requisicao.user, 'ajustar_cota_armazenamento'):
         linhas = _linhas_de_armazenamento(requisicao.user, empresa)
     for linha in linhas:
         linha['erro'] = erro if linha['fazenda'].pk == erro_fazenda else None
+        linha['valor'] = valor_fazenda if linha['fazenda'].pk == erro_fazenda else ''
     contexto = {'titulo': 'Armazenamento', 'subtitulo': empresa.nome, 'linhas': linhas, 'aviso_feito': aviso_do_feito(requisicao)}
     resposta = renderizar_na_casca(requisicao, 'armazenamento.html', contexto, empresa=empresa)
     resposta.status_code = codigo_http
@@ -830,7 +850,8 @@ def armazenamento_fazenda(requisicao, empresa_id, fazenda_id):
     except PermissionDenied:
         raise Http404 from None
     except DocumentoRecusado as erro:
-        return _pagina_armazenamento(requisicao, empresa, erro=_texto_recusado(erro), erro_fazenda=fazenda.pk, codigo_http=400)
+        return _pagina_armazenamento(requisicao, empresa, erro=_texto_recusado(erro), erro_fazenda=fazenda.pk,
+                                     valor_fazenda=requisicao.POST.get('cota_mb', ''), codigo_http=400)
     return redirect(reverse('empresa_armazenamento', kwargs={'empresa_id': empresa.pk}) + '?feito=cota_atualizada')
 
 

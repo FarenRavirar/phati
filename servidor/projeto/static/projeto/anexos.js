@@ -28,8 +28,8 @@ const SELETOR_CATEGORIA_DADO = '#categoria_dado_id';
 const SELETOR_VALIDADE = '#validade_em';
 
 function sugeridaDaOpcao(select) {
-  const opcao = select && select.options ? select.options[select.selectedIndex] : undefined;
-  return opcao ? opcao.dataset.validadeSugerida || '' : '';
+  const opcao = select?.options?.[select.selectedIndex];
+  return opcao?.dataset?.validadeSugerida || '';
 }
 
 function sincronizarValidade(formulario) {
@@ -42,6 +42,8 @@ function sincronizarValidade(formulario) {
   validade.readOnly = !podeDefinir;
   if (!podeDefinir || validade.dataset.editadaPelaPessoa !== '1') {
     validade.value = sugeridaDaOpcao(categoriaDocumento);
+    // A sugestão automática não é data digitada: a próxima troca de categoria pode trocá-la de novo.
+    validade.dataset.editadaPelaPessoa = '';
   }
 }
 

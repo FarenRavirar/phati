@@ -262,7 +262,9 @@ def _ativar_documento(pessoa, arm, documento, public_id, recurso, fazenda, estud
             # A revisão também é travada e reavaliada: se deixou de aceitar escrita (arquivada, ou em análise sem
             # `ver_revisao_em_analise`) durante o upload, o envio não ativa e a compensação apaga o asset (R8, R11).
             if revisao is not None:
-                revisao_travada = RevisaoEstudo.objects.select_for_update().filter(pk=revisao.pk).first()
+                # `no_key=True` (FOR NO KEY UPDATE): o INSERT de documento que referencia a revisão pede KEY SHARE, e o
+                # FOR UPDATE pleno dessa trava daria deadlock com ele (mesmo molde de `catalogo/revisao.py`).
+                revisao_travada = RevisaoEstudo.objects.select_for_update(no_key=True).filter(pk=revisao.pk).first()
                 if revisao_travada is None or not _revisao_visivel(pessoa, fazenda, revisao.pk, para_escrita=True):
                     raise PermissionDenied
             # CAS: a limpeza pode ter marcado `falhou` enquanto o upload corria; então o envio não ativa e apaga o asset.
@@ -422,25 +424,30 @@ def validade_sugerida(categoria):
 
 
 def pode_eliminar_anexo(pessoa, fazenda):
-    """Mostra a ação de eliminar (telas §6): a mesma checagem do serviço, sobre o alvo `Empresa`."""
+    """Mostra a ação de eliminar (telas §6): a mesma checagem do serviço, sobre o alvo `Empresa`, no contexto de
+    `eliminar_documento` (sob o papel `app` a RLS da empresa só aparece ali). Só a UI: cada rota decide de novo."""
     return _pode_eliminar(pessoa, fazenda)
 
 
 def pode_definir_validade(pessoa, fazenda, categoria=None):
-    """Mostra o campo de validade editável e a ação "Editar validade" (telas §1 e §3). Só a UI: cada rota decide de novo."""
-    return pode(pessoa, 'definir_validade_documento', fazenda, categoria=categoria)
+    """Mostra o campo de validade editável e a ação "Editar validade" (telas §1 e §3), no contexto de
+    `definir_validade_documento`. Só a UI: cada rota decide de novo."""
+    with com_permissao(pessoa, 'definir_validade_documento'):
+        return pode(pessoa, 'definir_validade_documento', fazenda, categoria=categoria)
 
 
 def pode_subir(pessoa, fazenda, categoria=None):
-    """Mostra o envio e as ações de arquivar e desarquivar (telas §1). Só a UI: cada rota decide de novo."""
-    return pode(pessoa, 'subir_documento', fazenda, categoria=categoria)
+    """Mostra o envio e as ações de arquivar e desarquivar (telas §1), no contexto de `subir_documento`. Só a UI: cada rota
+    decide de novo."""
+    with com_permissao(pessoa, 'subir_documento'):
+        return pode(pessoa, 'subir_documento', fazenda, categoria=categoria)
 
 
-def revisao_aceita_escrita(pessoa, documento):
-    """Ações de escrita da linha (editar validade, arquivar, desarquivar) só com a revisão gravável (R7, R8): a mesma
-    `_revisao_visivel(para_escrita=True)` de `documento_para_acao`. Só a UI: cada rota decide de novo."""
+def revisoes_gravaveis(pessoa, fazenda):
+    """Pks das revisões da fazenda que aceitam escrita de anexo (R7, R8): a mesma regra de `_revisao_visivel(para_escrita=True)`,
+    em uma consulta só. A lista decide cada linha contra este conjunto, sem uma consulta por anexo. Só a UI: cada rota decide de novo."""
     with com_permissao(pessoa, 'baixar_documento'):
-        return _revisao_visivel(pessoa, documento.fazenda, documento.revisao_id, para_escrita=True)
+        return set(revisoes_atuais(pessoa, fazenda).values_list('pk', flat=True))
 
 
 def empresa_com_ajuste_de_cota(pessoa, empresa_id):
@@ -524,7 +531,8 @@ def desarquivar_documento(pessoa, documento):
             raise PermissionDenied
         if atual.revisao_id is not None:
             # Trava da revisão antes de checar a visibilidade, como em `_ativar_documento`: a revisão não muda sob a checagem.
-            if RevisaoEstudo.objects.select_for_update().filter(pk=atual.revisao_id).first() is None:
+            # `no_key=True` (FOR NO KEY UPDATE) pelo mesmo motivo de lá: o FOR UPDATE pleno daria deadlock com o INSERT de documento.
+            if RevisaoEstudo.objects.select_for_update(no_key=True).filter(pk=atual.revisao_id).first() is None:
                 raise PermissionDenied
         if not _revisao_visivel(pessoa, atual.fazenda, atual.revisao_id, para_escrita=True):
             raise PermissionDenied
@@ -565,8 +573,10 @@ def _pode_eliminar(pessoa, fazenda):
     """Eliminação exige empresa ou plataforma, como a função `documento_eliminar` e a RLS. O Administrador só de
     fazenda tem a ação no alvo fazenda, mas não passa aqui: a mesma checagem de escopo, sobre `Empresa`, sem segundo
     mecanismo. Empresa ou fazenda arquivada nega (a ação é escrita), antes de qualquer chamada ao provedor."""
-    empresa = Empresa.objects.filter(pk=fazenda.empresa_id).first()
-    return empresa is not None and pode(pessoa, 'eliminar_documento', empresa) and not escopo_arquivado(fazenda)
+    # Dentro do contexto da ação: sob o papel `app` a RLS só mostra a empresa com `eliminar_documento` aberto.
+    with com_permissao(pessoa, 'eliminar_documento'):
+        empresa = Empresa.objects.filter(pk=fazenda.empresa_id).first()
+        return empresa is not None and pode(pessoa, 'eliminar_documento', empresa) and not escopo_arquivado(fazenda)
 
 
 def eliminar_documento(pessoa, documento, justificativa):

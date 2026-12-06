@@ -7,16 +7,19 @@ vêm de `test_documentos_paginas` (mesmo cenário e mesmos cargos).
 
 import re
 import uuid
-from datetime import datetime, timezone as fuso
+from datetime import date, datetime, timezone as fuso
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 
 from catalogo import documentos
 from catalogo.models import ESTADO_ARQUIVADA, CategoriaDocumento, RevisaoEstudo
 from comum.models import EventoAuditoria
 from permissao.models import CategoriaDado
-from projeto.documentos_paginas import _acoes_da_linha
+from projeto.documentos_paginas import _acoes_da_linha, _permissoes_da_lista
 from projeto.testes.test_documentos_paginas import (  # noqa: F401  fixtures de acesso do mesmo cenário
     _cargo, _entrar, admin, arm, base, plataforma_logada,
 )
@@ -92,8 +95,10 @@ def test_categoria_de_documento_sem_validade_usual_traz_sugestao_vazia(admin, ba
     assert f'value="{sem_validade.pk}" data-validade-sugerida=""' in html
 
 
-def test_validade_travada_segue_a_categoria_de_dado_escolhida(base, cenario, cpf_novo, conceder_direto, arm):
-    """Quem define validade na categoria A e só sobe na categoria B: escolhida B, o servidor impõe a usual (readonly)."""
+def test_validade_travada_segue_a_categoria_de_dado_escolhida(base, cenario, cpf_novo, conceder_direto, arm, monkeypatch):
+    """Quem define validade na categoria A e só sobe na categoria B: escolhida B, o servidor impõe a usual (readonly).
+    Data local fixa (05/12/2026): a categoria tem 30 dias, então a sugestão é 04/01/2027. Quem não define vê a sugestão."""
+    monkeypatch.setattr(timezone, 'localdate', lambda *args, **kwargs: date(2026, 12, 5))
     dado_b = CategoriaDado.objects.create(empresa=cenario.x, nome='Dado B')
     define = _cargo(cenario, 'Define validade A', 'tecnico', ('ver', 'subir_documento', 'definir_validade_documento'))
     sobe = _cargo(cenario, 'Sobe sem definir', 'tecnico', ('ver', 'subir_documento'))
@@ -109,6 +114,7 @@ def test_validade_travada_segue_a_categoria_de_dado_escolhida(base, cenario, cpf
     html_b = escolhida_b.content.decode()
     assert escolhida_b.status_code == 400
     assert 'value="2027-02-01"' not in html_b  # quem não define na categoria escolhida: o digitado não entra na tela
+    assert 'value="2027-01-04"' in html_b  # ...e o campo mostra a sugestão da categoria (hoje + 30 dias)
     assert 'readonly' in html_b
 
     escolhida_a = pessoa.cliente.post(url, {
@@ -127,12 +133,44 @@ def test_acoes_de_escrita_somem_com_revisao_arquivada(admin, base, cenario, arm)
 
     def linha():
         atual = next(d for d in documentos.listar_documentos(admin.pessoa, cenario.f1) if d.pk == documento.pk)
-        return [acao['rotulo'] for acao in _acoes_da_linha(admin.pessoa, atual)]
+        permissoes = _permissoes_da_lista(admin.pessoa, cenario.f1, [atual.categoria_dado])
+        return [acao['rotulo'] for acao in _acoes_da_linha(atual, permissoes)]
 
     assert {'Editar validade', 'Arquivar'} <= set(linha())  # controle: revisão gravável mostra as três
     RevisaoEstudo.objects.filter(pk=base['revisao'].pk).update(
         estado=ESTADO_ARQUIVADA, decidida_em=AGORA, decidida_por=admin.pessoa, justificativa='Justificativa sintética')
     assert linha() == ['Baixar', 'Eliminar']  # Baixar e Eliminar mantêm as próprias permissões
+
+
+def test_contagem_de_consultas_da_lista_nao_cresce_com_os_anexos(admin, base, cenario, arm):
+    """Achado 2: as ações de revisão e de permissão saem uma vez por lista. Um anexo e quatro anexos (todos numa revisão
+    gravável, na mesma categoria) pedem o mesmo número de consultas à página."""
+    def enviar(nome):
+        documentos.enviar_documento(admin.pessoa, cenario.f1, PDF, nome, base['categoria'], base['dado'],
+                                    revisao=base['revisao'], agora=AGORA)
+
+    url = reverse('fazenda', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk})
+    enviar('um.pdf')
+    with CaptureQueriesContext(connection) as com_um:
+        assert admin.cliente.get(url).status_code == 200
+    for indice in range(4):
+        enviar(f'extra-{indice}.pdf')
+    with CaptureQueriesContext(connection) as com_cinco:
+        resposta = admin.cliente.get(url)
+    assert resposta.status_code == 200
+    html = resposta.content.decode()
+    assert html.count('>Editar validade<') == 5  # os cinco anexos têm a ação
+    assert '<caption class="so-leitor">Anexos</caption>' in html  # legenda da lista: escopo serve fazenda, estudo e revisão
+    assert len(com_cinco) == len(com_um)
+
+
+def test_revisao_em_analise_so_e_gravavel_com_ver_revisao_em_analise(admin, base, cenario, arm, cpf_novo, conceder_direto):
+    """Achado 2 (negativo): a revisão em análise não entra no conjunto gravável de quem não tem `ver_revisao_em_analise`;
+    quem tem entra. Revisão arquivada sai nos dois casos (`revisoes_gravaveis` só traz a vigente e a em análise)."""
+    sem_analise = _cargo(cenario, 'Sobe sem ver em análise', 'tecnico', ('ver', 'subir_documento', 'baixar_documento'))
+    pessoa = _entrar(cpf_novo, conceder_direto, cenario, sem_analise, cenario.x, categorias=(base['dado'],))
+    assert base['revisao'].pk in documentos.revisoes_gravaveis(admin.pessoa, cenario.f1)  # controle: o administrador grava
+    assert base['revisao'].pk not in documentos.revisoes_gravaveis(pessoa.pessoa, cenario.f1)
 
 
 # --- Achado 8: hora da ficha no fuso local -------------------------------------------------------------------------------
@@ -168,3 +206,39 @@ def test_formulario_de_cota_some_so_na_fazenda_arquivada(admin, cenario):
     html = admin.cliente.get(reverse('empresa_armazenamento', kwargs={'empresa_id': cenario.x.pk})).content.decode()
     assert html.count('name="cota_mb"') == 1  # só a F1 (ativa) tem formulário
     assert 'Somente leitura: fazenda arquivada' in html  # a F2 mostra a linha e a cota em leitura
+
+
+# --- Achado 11: erro do ajuste de cota volta com o valor enviado, só na linha da fazenda com erro --------------------------
+
+def _valor_do_campo(html, fazenda):
+    """Valor do campo `cota_<pk>` da fazenda; o campo sai com `id` antes de `value` (componentes/campo.html)."""
+    casamento = re.search(rf'id="cota_{fazenda.pk}"[^>]*?value="([^"]*)"', html)
+    assert casamento is not None, f'campo da fazenda {fazenda.pk} não está na página'
+    return casamento.group(1)
+
+
+def test_erro_de_ajuste_volta_o_valor_so_na_linha_da_fazenda_com_erro(admin, cenario):
+    url_tela = reverse('empresa_armazenamento', kwargs={'empresa_id': cenario.x.pk})
+    url_f1 = reverse('empresa_armazenamento_fazenda', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk})
+    assert _valor_do_campo(admin.cliente.get(url_tela).content.decode(), cenario.f1) == ''  # GET: vazio
+    resposta = admin.cliente.post(url_f1, {'cota_mb': '0'})
+    html = resposta.content.decode()
+    assert resposta.status_code == 400
+    assert _valor_do_campo(html, cenario.f1) == '0'  # o valor submetido volta na linha com erro
+    assert _valor_do_campo(html, cenario.f2) == ''  # as outras linhas saem vazias
+
+
+def test_erro_de_ajuste_escapa_o_valor_hostil(admin, cenario):
+    url_f1 = reverse('empresa_armazenamento_fazenda', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk})
+    resposta = admin.cliente.post(url_f1, {'cota_mb': '"><script>x</script>'})
+    html = resposta.content.decode()
+    assert resposta.status_code == 400
+    assert '<script>x</script>' not in html  # valor que não é número volta escapado, nunca como HTML
+    assert '&lt;script&gt;x&lt;/script&gt;' in html
+
+
+def test_erro_de_ajuste_com_campo_vazio_continua_vazio(admin, cenario):
+    """Vazio é o caso válido (sem limite): nunca vira erro nem ecoa valor."""
+    url_f1 = reverse('empresa_armazenamento_fazenda', kwargs={'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk})
+    resposta = admin.cliente.post(url_f1, {'cota_mb': ''})
+    assert resposta.status_code == 302

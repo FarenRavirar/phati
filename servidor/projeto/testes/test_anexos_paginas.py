@@ -11,12 +11,14 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
+from django.core.exceptions import PermissionDenied
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
 from catalogo import documentos, estudos
+from catalogo.armazenamento import ArmazenamentoDesligado, FalhaDeArmazenamento
 from catalogo.documentos import DocumentoRecusado
 from catalogo.models import CategoriaDocumento, Documento, Estudo, RevisaoEstudo, Tema
 from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
@@ -472,6 +474,9 @@ def test_envio_no_estudo_volta_ao_estudo(admin, base, arm):
                                         'categoria_dado_id': base['dado'].pk})
     assert resposta.status_code == 302
     assert resposta['Location'].startswith(_url_estudo(base))
+    pagina = admin.cliente.get(resposta['Location'])  # a página do estudo mostra o aviso do `?feito=`
+    assert pagina.status_code == 200
+    assert 'Anexo enviado.' in _html(pagina)
 
 
 # --- Validade (telas §4) ------------------------------------------------------------------------------------------------
@@ -581,6 +586,25 @@ def test_eliminar_get_e_404_para_administrador_so_de_fazenda(admin_so_da_fazenda
     assert documento.estado == 'ativo'
 
 
+def test_download_com_permissao_revogada_na_segunda_leitura_e_404(admin, base, arm, monkeypatch):
+    """Achado 6: a leitura da página de erro (503) nega depois de a 1ª já ter passado: 404, não 403 nem 500."""
+    documento = _criar(admin, base)
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+
+    def negado(*_argumentos, **_campos):
+        raise PermissionDenied
+
+    monkeypatch.setattr(documentos, 'documento_para_leitura', negado)
+    assert admin.cliente.get(_url_anexo('anexo_baixar', documento)).status_code == 404
+
+
+def test_download_com_armazenamento_desligado_ainda_devolve_503_com_permissao(admin, base, arm, monkeypatch):
+    """Controle do achado 6: sem revogação, a página de erro segue 503 (a conversão só troca a recusa)."""
+    documento = _criar(admin, base)
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    assert admin.cliente.get(_url_anexo('anexo_baixar', documento)).status_code == 503
+
+
 def test_eliminar_e_404_para_curador_e_para_outra_empresa(curador_f1, curador_de_outra_empresa, admin, base, arm):
     documento = _criar(admin, base)
     assert curador_f1.cliente.get(_url_anexo('anexo_eliminar', documento)).status_code == 404
@@ -592,6 +616,24 @@ def test_eliminar_sem_justificativa_e_400_no_campo(admin, base, arm):
     resposta = admin.cliente.post(_url_anexo('anexo_eliminar', documento), {'justificativa': '   '})
     assert resposta.status_code == 400
     assert 'Informe a justificativa para eliminar.' in _html(resposta)
+    assert '>   </textarea>' in _html(resposta)  # o que a pessoa enviou (espaços) volta ao campo
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo'
+
+
+def test_eliminar_com_falha_de_armazenamento_devolve_a_justificativa_escapada(admin, base, arm, monkeypatch):
+    """Achado 5: a recusa (503) devolve a justificativa enviada ao campo, escapada; o anexo segue ativo."""
+    documento = _criar(admin, base)
+
+    def falha(*_argumentos, **_campos):
+        raise FalhaDeArmazenamento('falha sintética do provedor')
+
+    monkeypatch.setattr(documentos, 'eliminar_documento', falha)
+    resposta = admin.cliente.post(_url_anexo('anexo_eliminar', documento), {'justificativa': 'Pedido <b>sintético</b>'})
+    html = _html(resposta)
+    assert resposta.status_code == 503
+    assert 'Pedido &lt;b&gt;sintético&lt;/b&gt;' in html  # o valor volta ao campo, escapado
+    assert '<b>sintético</b>' not in html
     documento.refresh_from_db()
     assert documento.estado == 'ativo'
 

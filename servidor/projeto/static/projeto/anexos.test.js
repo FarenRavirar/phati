@@ -112,8 +112,10 @@ test('formulário marcado sem botão de envio é ignorado sem erro', () => {
 });
 
 // --- Validade do envio (achado 5): o JS só reflete o que o servidor calculou em `data-*` das opções. ----------------------
+// Os testes disparam os mesmos ouvintes que `iniciarValidade` registra (`input` no campo, `change` nas duas categorias).
 
 // Select falso: cada opção leva o `dataset` que o servidor põe no `<option>`; `selectedIndex` é a escolha da pessoa.
+// `ouvintes` guarda o último `change` registrado: o teste dispara `select.ouvintes.change()` como o navegador.
 function selectComOpcoes(opcoes, indice = 0) {
   return {
     options: opcoes.map((dataset) => ({ dataset })),
@@ -123,6 +125,7 @@ function selectComOpcoes(opcoes, indice = 0) {
   };
 }
 
+// Campo falso: `ouvintes` guarda o `input` registrado; a pessoa digita com `campo.value = ...; campo.ouvintes.input()`.
 function campoDeValidade(valor = '') {
   return { value: valor, readOnly: false, dataset: {}, ouvintes: {}, addEventListener(tipo, fn) { this.ouvintes[tipo] = fn; } };
 }
@@ -138,9 +141,9 @@ test('trocar a categoria de documento põe a validade usual dela, quando quem en
   const dado = selectComOpcoes([{ podeDefinirValidade: '1' }]);
   const validade = campoDeValidade('2027-01-04');
   const formulario = formularioDeEnvio(documento, dado, validade);
-  sincronizarValidade(formulario);
+  iniciarValidade(formulario);
   documento.selectedIndex = 1;
-  sincronizarValidade(formulario);
+  documento.ouvintes.change();
   assert.equal(validade.value, '2027-02-10');
   assert.equal(validade.readOnly, false);
 });
@@ -149,20 +152,19 @@ test('data que a pessoa digitou não é trocada ao mudar a categoria de document
   const documento = selectComOpcoes([{ validadeSugerida: '2027-01-04' }, { validadeSugerida: '2027-02-10' }]);
   const dado = selectComOpcoes([{ podeDefinirValidade: '1' }]);
   const validade = campoDeValidade('2027-01-04');
-  const formulario = formularioDeEnvio(documento, dado, validade);
-  iniciarValidade(formulario);
-  validade.dataset.editadaPelaPessoa = '1'; // o evento `input` marca a edição; aqui o estado que ele deixa
+  iniciarValidade(formularioDeEnvio(documento, dado, validade));
+  validade.value = '2027-03-03';
+  validade.ouvintes.input(); // a pessoa digita: o `input` marca a data como editada
   documento.selectedIndex = 1;
-  sincronizarValidade(formulario);
-  assert.equal(validade.value, '2027-01-04');
+  documento.ouvintes.change();
+  assert.equal(validade.value, '2027-03-03');
 });
 
 test('quem não define a validade: campo travado no valor que o servidor impõe, mesmo com data digitada antes', () => {
   const documento = selectComOpcoes([{ validadeSugerida: '2027-01-04' }]);
   const dado = selectComOpcoes([{ podeDefinirValidade: '' }]);
-  const validade = campoDeValidade('2027-09-09');
-  validade.dataset.editadaPelaPessoa = '1';
-  sincronizarValidade(formularioDeEnvio(documento, dado, validade));
+  const validade = campoDeValidade('2027-09-09'); // reapresentação de erro: veio do servidor com a data digitada
+  iniciarValidade(formularioDeEnvio(documento, dado, validade));
   assert.equal(validade.readOnly, true);
   assert.equal(validade.value, '2027-01-04');
 });
@@ -171,14 +173,13 @@ test('trocar a categoria de dado para quem define destrava o campo; para quem n�
   const documento = selectComOpcoes([{ validadeSugerida: '2027-01-04' }]);
   const dado = selectComOpcoes([{ podeDefinirValidade: '' }, { podeDefinirValidade: '1' }]);
   const validade = campoDeValidade('2027-01-04');
-  const formulario = formularioDeEnvio(documento, dado, validade);
-  sincronizarValidade(formulario);
+  iniciarValidade(formularioDeEnvio(documento, dado, validade));
   assert.equal(validade.readOnly, true);
   dado.selectedIndex = 1;
-  sincronizarValidade(formulario);
+  dado.ouvintes.change();
   assert.equal(validade.readOnly, false);
   dado.selectedIndex = 0;
-  sincronizarValidade(formulario);
+  dado.ouvintes.change();
   assert.equal(validade.readOnly, true);
 });
 
@@ -186,9 +187,9 @@ test('categoria de documento sem validade usual põe o campo vazio (não informa
   const documento = selectComOpcoes([{ validadeSugerida: '2027-01-04' }, { validadeSugerida: '' }]);
   const dado = selectComOpcoes([{ podeDefinirValidade: '1' }]);
   const validade = campoDeValidade('2027-01-04');
-  const formulario = formularioDeEnvio(documento, dado, validade);
+  iniciarValidade(formularioDeEnvio(documento, dado, validade));
   documento.selectedIndex = 1;
-  sincronizarValidade(formulario);
+  documento.ouvintes.change();
   assert.equal(validade.value, '');
 });
 
@@ -205,12 +206,37 @@ test('valor igual à sugestão não conta como digitado: trocar a categoria atua
   const documento = selectComOpcoes([{ validadeSugerida: '2027-01-04' }, { validadeSugerida: '2027-02-10' }]);
   const dado = selectComOpcoes([{ podeDefinirValidade: '1' }]);
   const validade = campoDeValidade('2027-01-04');
-  const formulario = formularioDeEnvio(documento, dado, validade);
-  iniciarValidade(formulario);
+  iniciarValidade(formularioDeEnvio(documento, dado, validade));
   assert.equal(validade.dataset.editadaPelaPessoa, '');
   documento.selectedIndex = 1;
   documento.ouvintes.change();
   assert.equal(validade.value, '2027-02-10');
+});
+
+test('sugestão automática gravada limpa a marca de digitada: a próxima troca de categoria volta a valer', () => {
+  const documento = selectComOpcoes([{ validadeSugerida: '2027-01-04' }, { validadeSugerida: '2027-02-10' }]);
+  const dado = selectComOpcoes([{ podeDefinirValidade: '1' }, { podeDefinirValidade: '' }]);
+  const validade = campoDeValidade('2027-01-04');
+  iniciarValidade(formularioDeEnvio(documento, dado, validade));
+  validade.value = '2027-03-03';
+  validade.ouvintes.input(); // digitada
+  dado.selectedIndex = 1; // quem não define: o servidor impõe a sugestão, que sobrescreve a digitada
+  dado.ouvintes.change();
+  assert.equal(validade.value, '2027-01-04');
+  assert.equal(validade.dataset.editadaPelaPessoa, '');
+  dado.selectedIndex = 0; // de volta a quem define: a data digitada antes não volta
+  dado.ouvintes.change();
+  documento.selectedIndex = 1;
+  documento.ouvintes.change();
+  assert.equal(validade.value, '2027-02-10');
+});
+
+test('categoria de documento sem `options` não quebra: a sugestão vira vazia', () => {
+  const documento = { options: undefined, selectedIndex: 0, ouvintes: {}, addEventListener() {} };
+  const dado = selectComOpcoes([{ podeDefinirValidade: '1' }]);
+  const validade = campoDeValidade('2027-01-04');
+  sincronizarValidade(formularioDeEnvio(documento, dado, validade));
+  assert.equal(validade.value, '');
 });
 
 test('iniciar liga o formulário de envio marcado e sincroniza a validade logo no carregamento', () => {

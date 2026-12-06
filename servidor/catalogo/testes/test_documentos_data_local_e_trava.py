@@ -1,7 +1,7 @@
 """Serviço de anexos: data-base local da validade (America/Sao_Paulo) e trava da revisão ao desarquivar (016, achados 1 e 2).
 
-Dado sintético. Cada caso tem o feliz e o que segue negado; o teste de trava confere a consulta `FOR UPDATE` na revisão,
-que some se a trava for removida.
+Dado sintético. Cada caso tem o feliz e o que segue negado; o teste de trava confere a consulta `FOR NO KEY UPDATE` na
+revisão (sem `FOR UPDATE` pleno), que some se a trava for removida.
 """
 
 from datetime import date, datetime, timezone as fuso
@@ -87,16 +87,36 @@ def documento_em_revisao(base, arm, cenario):
     return documento, revisao
 
 
-def test_desarquivar_trava_a_revisao_antes_de_checar_a_visibilidade(base, documento_em_revisao):
+def _travas_da_revisao(consultas):
+    """Consultas que travam a linha de `catalogo_revisao_estudo`: `FOR NO KEY UPDATE` e, se houver, `FOR UPDATE` pleno.
+    A consulta do documento junta a revisão, mas trava só `OF "catalogo_documento"`: essa fica de fora."""
+    sqls = [q['sql'].rstrip() for q in consultas.captured_queries if 'FROM "catalogo_revisao_estudo"' in q['sql']]
+    no_key = [sql for sql in sqls if sql.endswith('FOR NO KEY UPDATE')]
+    pleno = [sql for sql in sqls if sql.endswith('FOR UPDATE') and 'OF "catalogo_documento"' not in sql]
+    return no_key, pleno
+
+
+def test_desarquivar_trava_a_revisao_sem_chave_antes_de_checar_a_visibilidade(base, documento_em_revisao):
     documento, _ = documento_em_revisao
     with CaptureQueriesContext(connection) as consultas:
         restaurado = documentos.desarquivar_documento(base['admin'], documento)
-    # A trava da revisão é a consulta de `catalogo_revisao_estudo` que termina em `FOR UPDATE` puro. A consulta do documento
-    # também junta a revisão, mas trava só `OF "catalogo_documento"`: por isso o filtro é esse, e não só a presença do texto.
-    travas = [q['sql'] for q in consultas.captured_queries
-              if q['sql'].rstrip().endswith('FOR UPDATE') and 'FROM "catalogo_revisao_estudo"' in q['sql']]
-    assert travas, 'desarquivar tem de travar a revisão (select_for_update), como em `_ativar_documento`'
+    no_key, pleno = _travas_da_revisao(consultas)
+    # `no_key=True`: o FOR UPDATE pleno daria deadlock com o INSERT de documento que referencia a revisão (KEY SHARE).
+    assert no_key, 'desarquivar tem de travar a revisão (select_for_update(no_key=True)), como em `_ativar_documento`'
+    assert pleno == [], 'trava pleno na revisão: deadlock com o INSERT de documento'
     assert restaurado.estado == 'ativo'
+
+
+def test_ativacao_com_revisao_trava_a_revisao_sem_chave(base, arm, cenario):
+    """Mesma trava na ativação do envio: `FOR NO KEY UPDATE` na revisão, nunca `FOR UPDATE` pleno."""
+    revisao = RevisaoEstudo.objects.create(
+        empresa=cenario.x, fazenda=cenario.f1, estudo=base['estudo'], numero=2, criada_por=base['admin'])
+    with CaptureQueriesContext(connection) as consultas:
+        documentos.enviar_documento(base['admin'], cenario.f1, PDF, 'laudo.pdf', base['categoria'], base['dado'],
+                                    revisao=revisao, agora=AGORA)
+    no_key, pleno = _travas_da_revisao(consultas)
+    assert no_key, 'a ativação tem de travar a revisão com FOR NO KEY UPDATE'
+    assert pleno == []
 
 
 def test_desarquivar_em_revisao_sem_ver_revisao_em_analise_negado_e_mantem_arquivado(base, documento_em_revisao):

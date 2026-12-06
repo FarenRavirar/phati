@@ -10,7 +10,7 @@ import pytest
 from django.db import connection
 
 from catalogo import documentos, estudos
-from catalogo.models import CategoriaDocumento, Documento, Estudo, Tema
+from catalogo.models import CategoriaDocumento, Documento, Estudo, RevisaoEstudo, Tema
 from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
 from permissao.models import CategoriaDado
 
@@ -134,3 +134,57 @@ def test_ativacao_trava_o_estudo_contra_arquivamento_concorrente(mundo, arm, mon
     assert arquivamento.get('ok') is True
     mundo['estudo'].refresh_from_db()
     assert mundo['estudo'].arquivada_em is not None
+
+
+def test_envio_pausado_na_ativacao_e_desarquivar_na_mesma_revisao_terminam_sem_deadlock(mundo, arm, monkeypatch):
+    """Achado 3: ativação e desarquivar travam a mesma revisão com `FOR NO KEY UPDATE`. O desarquivar espera a ativação
+    terminar (a trava é a mesma), não entra em deadlock e as duas gravações terminam. Só a thread do envio pausa."""
+    cenario = mundo['cenario']
+    revisao = RevisaoEstudo.objects.create(
+        empresa=cenario.x, fazenda=cenario.f1, estudo=mundo['estudo'], numero=3, criada_por=mundo['admin'])
+    arquivado = documentos.enviar_documento(
+        mundo['admin'], cenario.f1, PDF, 'antigo.pdf', mundo['categoria'], mundo['dado'], revisao=revisao, agora=AGORA)
+    documentos.arquivar_documento(mundo['admin'], arquivado, agora=AGORA)
+    ativado = threading.Event()
+    liberar = threading.Event()
+    auditar_original = documentos.auditar
+
+    def auditar_com_pausa(*argumentos, **campos):
+        if threading.current_thread().name == 'envio':
+            ativado.set()  # a ativação já travou a revisão e ainda não commitou
+            liberar.wait(timeout=30)
+        return auditar_original(*argumentos, **campos)
+
+    monkeypatch.setattr(documentos, 'auditar', auditar_com_pausa)
+    resultado = {}
+
+    def executar(nome, acao):
+        try:
+            resultado[nome] = acao()
+        except Exception as erro:  # o erro aparece na asserção, não some na thread
+            resultado[nome] = erro
+        finally:
+            connection.close()
+
+    envio = threading.Thread(target=executar, name='envio', args=(
+        'envio', lambda: documentos.enviar_documento(
+            mundo['admin'], cenario.f1, PDF, 'novo.pdf', mundo['categoria'], mundo['dado'], revisao=revisao, agora=AGORA)))
+    envio.start()
+    desarquivo = None
+    try:
+        assert ativado.wait(timeout=60), 'a ativação não chegou à pausa'
+        desarquivo = threading.Thread(target=executar, name='desarquivar', args=(
+            'desarquivar', lambda: documentos.desarquivar_documento(mundo['admin'], arquivado)))
+        desarquivo.start()
+        desarquivo.join(timeout=1)
+        assert desarquivo.is_alive(), 'o desarquivar não esperou a trava da revisão da ativação'
+    finally:
+        liberar.set()
+        envio.join(timeout=60)
+        if desarquivo is not None:
+            desarquivo.join(timeout=60)
+    assert not isinstance(resultado.get('envio'), Exception), resultado.get('envio')
+    assert not isinstance(resultado.get('desarquivar'), Exception), resultado.get('desarquivar')
+    arquivado.refresh_from_db()
+    assert arquivado.estado == 'ativo'
+    assert Documento.objects.filter(revisao=revisao, estado='ativo').count() == 2
