@@ -8,7 +8,7 @@
 const crypto = require('node:crypto');
 const { test, expect } = require('@playwright/test');
 const {
-  dados, turmaDe, entrar, abrirMenu, cpfSintetico, conferirTela, conferirRotaNegada, criarFazenda, criarEstudo, movimentoAcimaDoPiso,
+  dados, novoContexto, turmaDe, entrar, abrirMenu, cpfSintetico, conferirTela, conferirRotaNegada, criarFazenda, criarEstudo, movimentoAcimaDoPiso,
 } = require('./apoio.js');
 
 // A empresa é escolhida no começo de cada teste: os de tipo/fazenda/estudo usam uma empresa criada pela plataforma para
@@ -163,7 +163,7 @@ async function conferirAlvo44(alvo, rotulo) {
 // Assim os testes de fazenda/estudo não tocam nas empresas A e B, que outros specs contam e ordenam por atualização.
 test.beforeAll(async ({ browser }, testInfo) => {
   const baseURL = process.env.PHATI_URL_NAVEGADOR || 'http://127.0.0.1:8080';
-  const contexto = await browser.newContext({ baseURL });
+  const contexto = await browser.newContext({ baseURL, viewport: testInfo.project.use.viewport });
   const pagina = await contexto.newPage();
   const base = 100000000 + (Date.now() % 700000000) + (testInfo.project.name.startsWith('celular') ? 50000000 : 0) + crypto.randomInt(0, 1000);
   const cpf = cpfSintetico(base);
@@ -1047,7 +1047,7 @@ test('URL direta de anexo da revisão da A3: sem_acesso recebe 404 na lista, na 
   const urlEnvioRevisao = await page.getByRole('link', { name: 'Enviar anexo', exact: true }).getAttribute('href');
   expect(urlEnvioRevisao, 'envio da revisão sem id').toMatch(/\/revisao\/\d+\/documentos$/);
 
-  const contexto = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+  const contexto = await novoContexto(browser);
   try {
     const pagina = await contexto.newPage();
     await entrar(pagina, dados.sem_acesso.cpf);

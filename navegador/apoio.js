@@ -226,12 +226,18 @@ async function criarEmpresaComAdministrador(pagina, { nomeEmpresa, nomeAdministr
   return { empresaId, admin: { cpf, senha } };
 }
 
+// Contexto extra com a base e o viewport do projeto corrente: o celular 320×568 vale também para a segunda sessão.
+async function novoContexto(browser) {
+  const { baseURL, viewport } = test.info().project.use;
+  return browser.newContext({ baseURL, viewport });
+}
+
 // Base comum das specs de revisão e histórico (spec 015): empresa, primeiro Administrador, sessão e tipo de estudo.
 // Ficava copiada no `beforeAll` das duas specs; o SonarQube Cloud reprovou a duplicação na PR #130 (4,4% em código
 // novo, limite 3%). `rotulo` nomeia empresa, pessoa, e-mail e tipo; `prefixoSenha` distingue a senha gerada.
 async function prepararEmpresaComTipo(browser, informacoes, { rotulo, prefixoSenha, descricaoDoTipo }) {
   const baseURL = process.env.PHATI_URL_NAVEGADOR || 'http://127.0.0.1:8080';
-  const contexto = await browser.newContext({ baseURL });
+  const contexto = await browser.newContext({ baseURL, viewport: informacoes.project.use.viewport });
   const pagina = await contexto.newPage();
   const projeto = informacoes.project.name;
   // CPF aleatório de 9 dígitos, por projeto: o cadastro recusa CPF repetido entre as rodadas.
@@ -260,6 +266,7 @@ async function conferirRotaNegada(pagina, caminho) {
 module.exports = {
   LON0,
   LAT0,
+  novoContexto,
   noMapa,
   esperarOcioso,
   tocar,

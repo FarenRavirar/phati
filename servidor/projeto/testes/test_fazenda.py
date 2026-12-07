@@ -83,8 +83,9 @@ def test_ficha_singular_e_zero_com_permissao(cliente_logado, conta, cenario, con
 
 
 def test_ficha_sem_baixar_nao_tem_secao_nem_numero(cpf_novo, conceder_direto, cenario, conta, arm):
-    anexo(cenario, cenario.f1, autor=conta.pessoa)
-    cliente = cliente_com_concessao(cpf_novo, conceder_direto, cargo_sem_baixar(cenario), cenario.x)
+    documento = anexo(cenario, cenario.f1, autor=conta.pessoa)
+    # Com a categoria do anexo: a permissão de baixar é o que falta, então é ela que esconde o número.
+    cliente = cliente_com_concessao(cpf_novo, conceder_direto, cargo_sem_baixar(cenario), cenario.x, (documento.categoria_dado,))
     conteudo = _conteudo(cliente.get(_caminho(cenario.x, cenario.f1)))
     assert '>Anexos</h2>' not in conteudo
     assert re.findall(r'\d+ anexos?', conteudo) == []

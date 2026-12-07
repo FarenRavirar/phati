@@ -14,7 +14,7 @@ fi
 # servidor (o pyright não analisa arquivo fora da raiz do config, medido: filesAnalyzed 0) e apagado ao sair. O pyproject segue com venv.
 config="$RAIZ/servidor/.pyright-tipos-$$.json"
 trap 'rm -f "$config"' EXIT
-python3 - "$RAIZ/servidor" "$config" <<'PY'
+"$(resolver_python)" - "$RAIZ/servidor" "$config" <<'PY'
 import json, os, sys, tomllib
 
 servidor, destino = sys.argv[1], sys.argv[2]

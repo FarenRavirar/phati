@@ -1,7 +1,7 @@
 'use strict';
 // Página da fazenda (R11): nome, empresa, árvore em leitura, estado vazio de camadas; acesso negado por URL direta.
 const { test, expect } = require('@playwright/test');
-const { dados, entrar, semRolagemHorizontal, acessivel, abrirMenu, caberNoBotao, TEXTO_LONGO, conferirTela, capturar } = require('./apoio.js');
+const { dados, novoContexto, entrar, semRolagemHorizontal, acessivel, abrirMenu, caberNoBotao, TEXTO_LONGO, conferirTela, capturar } = require('./apoio.js');
 
 const url = (empresa, fazenda) => `/empresa/${empresa}/fazenda/${fazenda}/`;
 
@@ -219,7 +219,7 @@ test('contagem de anexos: ficha e lista mostram o mesmo número a quem baixa, e 
     { nome: 'Técnico sem baixar', pessoa: dados.papeis.tecnico_sem_baixar, baixa: false },
   ];
   for (const caso of casos) {
-    const contexto = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+    const contexto = await novoContexto(browser);
     try {
       const pagina = await contexto.newPage();
       await entrar(pagina, caso.pessoa.cpf);
@@ -255,7 +255,7 @@ const quemVeEntradas = [
 
 test('Mais ações: "Armazenamento" só com ajustar_cota e "Categorias de documento" só com gerenciar_categoria (R21, R24)', async ({ browser }) => {
   for (const caso of quemVeEntradas) {
-    const contexto = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+    const contexto = await novoContexto(browser);
     try {
       const pagina = await contexto.newPage();
       await entrar(pagina, caso.pessoa.cpf);
@@ -284,7 +284,7 @@ test('Mais ações: a entrada "Armazenamento" abre a tela de armazenamento da em
 // A concessão do Técnico com baixar, no seed, não traz categoria de dado: `conceder` grava só as categorias pedidas (medido
 // no `delegacao.py`, "Ninguém concede categoria que não tem"). Sem categoria a seção não sai, mesmo com `baixar_documento`.
 test('seção Anexos: com baixar_documento e categoria aparece; sem categoria ou sem baixar_documento, a seção e a tabela não saem (R7, R15)', async ({ browser }) => {
-  const contexto = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+  const contexto = await novoContexto(browser);
   try {
     const pagina = await contexto.newPage();
     await entrar(pagina, dados.administradora_a.cpf);
@@ -294,7 +294,7 @@ test('seção Anexos: com baixar_documento e categoria aparece; sem categoria ou
     await contexto.close();
   }
   for (const pessoa of [dados.papeis.tecnico_com_baixar, dados.papeis.tecnico_sem_baixar]) {
-    const contexto2 = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+    const contexto2 = await novoContexto(browser);
     try {
       const pagina = await contexto2.newPage();
       await entrar(pagina, pessoa.cpf);

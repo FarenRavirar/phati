@@ -12,13 +12,13 @@ from permissao.models import Cargo, CargoPermissao, CategoriaDado
 from projeto.testes.conftest import SENHA
 
 
-def cliente_com_concessao(cpf_novo, conceder_direto, cargo, escopo):
-    """Cliente logado com uma concessão de `cargo` em `escopo` (o padrão de test_anexos_paginas)."""
+def cliente_com_concessao(cpf_novo, conceder_direto, cargo, escopo, categorias=()):
+    """Cliente logado com uma concessão de `cargo` em `escopo`, com `categorias` de dado opcionais (o padrão de test_anexos_paginas)."""
     cpf = cpf_novo()
     pessoa = Pessoa.objects.criar(nome='Pessoa sintética', email='fulana@exemplo.test', cpf=cpf)
     pessoa.set_password(SENHA)
     pessoa.save()
-    conceder_direto(pessoa, cargo, escopo)
+    conceder_direto(pessoa, cargo, escopo, categorias)
     cliente = Client()
     assert cliente.post('/entrar', {'cpf': cpf, 'senha': SENHA}).status_code == 302
     return cliente

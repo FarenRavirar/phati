@@ -4,7 +4,7 @@
 // anexos próprios numa fazenda nova, para o seed seguir como está para as outras specs. O envio, o download e a eliminação
 // usam o adaptador em memória (`PHATI_ARMAZENAMENTO_TESTE=memoria`): o download sai por 302 para `falso.invalido`.
 const { test, expect } = require('@playwright/test');
-const { dados, entrar, conferirTela, conferirRotaNegada, criarFazenda, capturar, movimentoAcimaDoPiso, caberNoBotao, nomeUnico } = require('./apoio.js');
+const { dados, novoContexto, entrar, conferirTela, conferirRotaNegada, criarFazenda, capturar, movimentoAcimaDoPiso, caberNoBotao, nomeUnico } = require('./apoio.js');
 
 const URL_EMPRESA = `/empresa/${dados.empresa_a}/`;
 const urlFazenda = (fazendaId) => `/empresa/${dados.empresa_a}/fazenda/${fazendaId}/`;
@@ -230,14 +230,14 @@ test('eliminar: só o Administrador da empresa, com justificativa; a linha fica 
   expect(html, 'URL do adaptador na ficha do eliminado').not.toContain('falso.invalido');
   expect(html, 'URL da Cloudinary na ficha do eliminado').not.toMatch(/cloudinary/i);
   await expect(page.getByRole('table', { name: 'Histórico do anexo', exact: true }).getByText('Eliminado', { exact: true })).toBeVisible();
-  await conferirRotaNegada(page, `${id}/baixar`);
   await conferirTela(page);
   await capturar(page, 'anexos-eliminado');
+  await conferirRotaNegada(page, `${id}/baixar`);
 });
 
 // Administrador da plataforma também elimina (R23): o anexo é criado pelo Administrador da empresa e eliminado pela plataforma.
 test('eliminar pelo Administrador da plataforma com justificativa; a linha fica "Eliminado" (R23)', async ({ browser }, informacoes) => {
-  const contextoA = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+  const contextoA = await novoContexto(browser);
   let fazenda;
   let arquivo;
   try {
@@ -250,7 +250,7 @@ test('eliminar pelo Administrador da plataforma com justificativa; a linha fica 
     await contextoA.close();
   }
 
-  const contextoPlataforma = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+  const contextoPlataforma = await novoContexto(browser);
   try {
     const pagina = await contextoPlataforma.newPage();
     await entrar(pagina, dados.plataforma.cpf);
@@ -294,7 +294,7 @@ test('sem permissão por URL direta (envio, ficha e download) = 404 para técnic
   ];
   for (const pessoa of quem) {
     // Contexto por pessoa: o login de outra conta não pode herdar a sessão anterior.
-    const contexto = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+    const contexto = await novoContexto(browser);
     try {
       const pagina = await contexto.newPage();
       await entrar(pagina, pessoa.cpf);
@@ -310,7 +310,7 @@ test('sem permissão por URL direta (envio, ficha e download) = 404 para técnic
 test('categorias: Administrador, curador de empresa e curador de fazenda criam, editam, arquivam e desarquivam; "não informado" sem validade usual (R15, R21)', async ({ browser }, informacoes) => {
   const quem = [dados.administradora_a, dados.papeis.curador_empresa, dados.papeis.curador_fazenda];
   for (const pessoa of quem) {
-    const contexto = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+    const contexto = await novoContexto(browser);
     try {
       const pagina = await contexto.newPage();
       await entrar(pagina, pessoa.cpf);
@@ -353,7 +353,7 @@ test('categorias negadas por URL direta (404): técnico, outra empresa, concess�
     dados.sem_acesso,
   ];
   for (const pessoa of quem) {
-    const contexto = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+    const contexto = await novoContexto(browser);
     try {
       const pagina = await contexto.newPage();
       await entrar(pagina, pessoa.cpf);
@@ -396,7 +396,7 @@ test('axe, sem rolagem horizontal e reducedMotion zera o movimento nas telas de 
 // Eliminação é do Administrador da empresa inteira ou da plataforma (R23, decisão 13): o de outra empresa não alcança o anexo da A1
 // nem por URL direta. A checagem de POST (com CSRF) fica no pytest; aqui a tela e a ficha do anexo alheio dão 404 sem o nome.
 test('eliminar, ficha e download de anexo alheio pelo Administrador de outra empresa: 404 por URL direta, sem o nome (R23, R7)', async ({ browser }) => {
-  const contexto = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+  const contexto = await novoContexto(browser);
   try {
     const pagina = await contexto.newPage();
     await entrar(pagina, dados.administrador_b.cpf);
@@ -413,7 +413,7 @@ test('eliminar, ficha e download de anexo alheio pelo Administrador de outra emp
 
 // Eliminação por POST, com CSRF válido, do Administrador de outra empresa: 404 e o anexo da A1 segue na lista do Administrador da A.
 test('eliminar por POST com CSRF do Administrador de outra empresa: 404 e o anexo da A1 não sai (R23, R7)', async ({ browser }) => {
-  const contextoB = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+  const contextoB = await novoContexto(browser);
   try {
     const pagina = await contextoB.newPage();
     await entrar(pagina, dados.administrador_b.cpf);
@@ -429,7 +429,7 @@ test('eliminar por POST com CSRF do Administrador de outra empresa: 404 e o anex
     await contextoB.close();
   }
 
-  const contextoA = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+  const contextoA = await novoContexto(browser);
   try {
     const pagina = await contextoA.newPage();
     await entrar(pagina, dados.administradora_a.cpf);

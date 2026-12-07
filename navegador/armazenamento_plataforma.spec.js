@@ -2,7 +2,7 @@
 // Tela global de armazenamento (016 T7.1; R26; telas §10): só o Administrador da plataforma a vê, e é só leitura.
 // Os números dependem do que os outros testes gravam; por isso aqui se confere a forma (MB, "de", ausência de formulário), não o valor.
 const { test, expect } = require('@playwright/test');
-const { dados, entrar, conferirTela, conferirRotaNegada, capturar, movimentoAcimaDoPiso, caberNoBotao } = require('./apoio.js');
+const { dados, novoContexto, entrar, conferirTela, conferirRotaNegada, capturar, movimentoAcimaDoPiso, caberNoBotao } = require('./apoio.js');
 
 const URL_GLOBAL = '/armazenamento-plataforma';
 const linhaDa = (pagina, nome) => pagina.locator('tbody tr').filter({ has: pagina.getByRole('cell', { name: nome, exact: true }) });
@@ -38,7 +38,7 @@ test('Administrador de empresa e curador recebem 404 na tela global, por URL dir
   const quem = [dados.administradora_a, dados.administrador_b, dados.papeis.curador_empresa];
   for (const pessoa of quem) {
     // Contexto por pessoa: o login de outra conta não pode herdar a sessão anterior.
-    const contexto = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+    const contexto = await novoContexto(browser);
     try {
       const pagina = await contexto.newPage();
       await entrar(pagina, pessoa.cpf);

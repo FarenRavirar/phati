@@ -226,7 +226,8 @@ def test_documentos_t71_cobrem_ativo_arquivado_e_vencido_na_a1(dados):
     assert (ativo.estado, ativo.fazenda_id, ativo.validade_em) == ('ativo', a1, None)
     arquivado = Documento.objects.get(publico_id=documentos['arquivado_a1'])
     assert arquivado.estado == 'arquivado'
-    assert arquivado.arquivado_em is not None and arquivado.arquivado_por_id is not None
+    assert arquivado.arquivado_em is not None
+    assert arquivado.arquivado_por_id is not None
     assert arquivado.fazenda_id == a1
     vencido = Documento.objects.get(publico_id=documentos['vencido_a1'])
     assert vencido.estado == 'ativo'

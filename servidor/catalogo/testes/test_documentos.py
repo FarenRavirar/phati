@@ -1406,6 +1406,10 @@ def test_contar_em_lote_com_ver_so_em_sub_area_nao_faz_consulta_por_fazenda(base
 
     c = base['cenario']
     _enviar(admin, base)  # um anexo ativo na F1, para o número não ser só zero
+    from catalogo.testes.suporte_area import revisao
+    # Anexo de revisão em análise na F1: `pessoa` não tem `ver_revisao_em_analise`, então não conta (o admin conta).
+    _enviar(admin, base, dados=PDF + b' em analise', nome='em-analise.pdf', estudo=base['estudo'],
+            revisao=revisao(base['estudo'], admin, estado='em_analise'))
     h1 = SubArea.objects.create(empresa=c.x, fazenda=c.f2, nivel=1, nome='H1')
     h1.refresh_from_db()
     pessoa = base['fabrica']('Ver na sub-área, baixar na fazenda')
@@ -1422,6 +1426,7 @@ def test_contar_em_lote_com_ver_so_em_sub_area_nao_faz_consulta_por_fazenda(base
     esquecer(pessoa)
     with CaptureQueriesContext(connection) as duas:
         lote = documentos.contar_documentos_em_lote(pessoa, [c.f1, c.f2])
-    assert lote == {c.f1.pk: documentos.contar_documentos(pessoa, c.f1), c.f2.pk: documentos.contar_documentos(pessoa, c.f2)}
+    assert lote == {c.f1.pk: 1, c.f2.pk: 0}  # total esperado: o ativo da F1; o de revisão em análise fica de fora
     assert len(duas.captured_queries) == len(uma.captured_queries)  # sem N+1 por fazenda
-    assert documentos.contar_documentos_em_lote(admin, [c.f1, c.f2]) == {c.f1.pk: 1, c.f2.pk: 0}  # positivo: o anexo conta
+    # positivo: o admin conta o ativo e o de revisão em análise (tem `ver_revisao_em_analise`)
+    assert documentos.contar_documentos_em_lote(admin, [c.f1, c.f2]) == {c.f1.pk: 2, c.f2.pk: 0}

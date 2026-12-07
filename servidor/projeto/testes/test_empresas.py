@@ -63,8 +63,9 @@ def test_lista_singular_com_um_anexo(cliente_logado, conta, cenario, conceder_di
 
 
 def test_lista_sem_baixar_nao_mostra_numero_nenhum(cpf_novo, conceder_direto, cenario, conta, arm):
-    anexo(cenario, cenario.f1, autor=conta.pessoa)
-    cliente = cliente_com_concessao(cpf_novo, conceder_direto, cargo_sem_baixar(cenario), cenario.x)
+    documento = anexo(cenario, cenario.f1, autor=conta.pessoa)
+    # Com a categoria do anexo: a permissão de baixar é o que falta, então é ela que esconde o número.
+    cliente = cliente_com_concessao(cpf_novo, conceder_direto, cargo_sem_baixar(cenario), cenario.x, (documento.categoria_dado,))
     html = cliente.get('/empresas/').content.decode()
     assert _link_da_fazenda(cenario, cenario.f1) in html.split('<main')[1]  # a F1 aparece (tem `ver`), pelo link dela
     assert contagens(html) == []  # sem número algum: nem 0 (ausente ≠ zero)

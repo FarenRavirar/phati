@@ -3,7 +3,7 @@
 // A2 com cota acima do uso e A3 com cota abaixo do uso. Os testes que mudam cota criam uma fazenda própria, para o seed
 // seguir como está para as outras specs e para o outro tamanho de tela. O envio e o download usam o adaptador em memória.
 const { test, expect } = require('@playwright/test');
-const { dados, entrar, conferirTela, conferirRotaNegada, criarFazenda, capturar, movimentoAcimaDoPiso, caberNoBotao, nomeUnico } = require('./apoio.js');
+const { dados, novoContexto, entrar, conferirTela, conferirRotaNegada, criarFazenda, capturar, movimentoAcimaDoPiso, caberNoBotao, nomeUnico } = require('./apoio.js');
 
 const URL_EMPRESA = `/empresa/${dados.empresa_a}/`;
 const URL_ARMAZENAMENTO = `/empresa/${dados.empresa_a}/armazenamento`;
@@ -160,7 +160,7 @@ test('URL direta negada (404) para quem não ajusta a cota, inclusive a outra em
   ];
   for (const pessoa of quem) {
     // Contexto por pessoa: o login de outra conta não pode herdar a sessão anterior.
-    const contexto = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+    const contexto = await novoContexto(browser);
     try {
       const pagina = await contexto.newPage();
       await entrar(pagina, pessoa.cpf);

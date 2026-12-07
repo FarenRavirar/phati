@@ -651,7 +651,8 @@ def test_cota_recusada_devolve_o_valor_digitado_em_campo_de_texto(cenario, admin
     achado = re.search(r'<input[^>]*name="cota_mb"[^>]*>', html)
     assert achado is not None, 'campo cota_mb ausente na página de armazenamento'
     campo = achado.group(0)
-    assert 'type="text"' in campo and 'inputmode="numeric"' in campo
+    assert 'type="text"' in campo
+    assert 'inputmode="numeric"' in campo
     assert 'value="dez"' in campo
     assert not CotaArmazenamento.objects.exists()
 

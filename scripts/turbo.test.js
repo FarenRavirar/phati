@@ -669,6 +669,7 @@ printf '%s\\n' "$@" > "$FAKE_PYRIGHT_LOG"
 exit 3
 `);
     const pythonComEspaco = path.join(pasta, 'python com espaço');
+    pythonEmbrulhado(pythonComEspaco); // a geração do config roda com ele, então precisa executar Python de verdade
     const r = spawnSync('bash', ['scripts/turbo/tipos.sh', '--level', 'error'], {
       cwd: RAIZ,
       encoding: 'utf8',
@@ -706,52 +707,78 @@ exit 3
   return path.join(pasta, '.venv', 'bin');
 }
 
-test('tipos.sh com a .venv da raiz e PHATI_PYTHON: o pyright usa o Python do ambiente, sem o venv do pyproject', () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-tipos-venv-'));
-  const log = path.join(pasta, 'pyright.log');
-  try {
-    prepararTipos(pasta);
-    fs.mkdirSync(path.join(pasta, 'ambiente'));
-    const pythonDoAmbiente = path.join(pasta, 'ambiente', 'python');
-    executavel(pythonDoAmbiente, '#!/usr/bin/env bash\nexit 0\n');
-    const ambiente = { ...process.env, FAKE_PYRIGHT_LOG: log, PHATI_PYTHON: pythonDoAmbiente };
-    delete ambiente.PHATI_PYRIGHT; // pyright vem da .venv da raiz, como no ambiente local
-    const r = spawnSync('bash', ['scripts/turbo/tipos.sh', '--level', 'error'], { cwd: pasta, encoding: 'utf8', env: ambiente });
-    assert.equal(r.status, 3, r.stderr); // o status do pyright passa pelo tipos.sh
-    const argumentos = fs.readFileSync(log, 'utf8').trim().split('\n');
-    assert.equal(argumentos[0], '--project');
-    assert.deepEqual(argumentos.slice(2), ['--pythonpath', pythonDoAmbiente, '--level', 'error']);
-    const config = JSON.parse(fs.readFileSync(`${log}.cfg`, 'utf8'));
-    assert.equal('venv' in config, false, 'o config do pyright não pode trazer o venv da raiz');
-    assert.equal('venvPath' in config, false);
-    const dentro = path.join(pasta, 'servidor');
-    assert.ok(config.include.length > 0 && config.include.every((p) => p.startsWith(dentro + path.sep)), 'include absoluto na raiz do servidor');
-    assert.deepEqual(config.exclude, [path.join(dentro, '**/migrations')]);
-    assert.equal(fs.existsSync(argumentos[1]), false, 'o config temporário foi apagado ao sair');
-    assert.deepEqual(fs.readdirSync(path.join(pasta, 'servidor')).filter((n) => n.startsWith('.pyright-tipos-')), []);
-    // Sem remover venv do pyproject real: a configuração do editor segue com a .venv da raiz.
-    const pyproject = fs.readFileSync(path.join(RAIZ, 'servidor', 'pyproject.toml'), 'utf8');
-    assert.match(pyproject, /^venv = "\.venv"$/m);
-    assert.match(pyproject, /^venvPath = "\.\."$/m);
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+// Interpretador que executa o python3 real (com tomllib) e, se `registro` vier, anota a chamada nele.
+function pythonEmbrulhado(caminho, registro) {
+  const real = spawnSync('sh', ['-c', 'command -v python3'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(real, 'python3 real ausente no PATH do teste');
+  const anota = registro ? `echo selecionado >> "${registro}"\n` : '';
+  executavel(caminho, `#!/usr/bin/env bash\n${anota}exec "${real}" "$@"\n`);
+}
+
+// Pasta temporária dos testes de `tipos`: `t.after` a apaga ao fim do teste, mesmo se a asserção falhar.
+function pastaDeTipos(t, prefixo) {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), prefixo));
+  t.after(() => fs.rmSync(pasta, { recursive: true, force: true }));
+  return { pasta, log: path.join(pasta, 'pyright.log') };
+}
+
+test('tipos.sh com a .venv da raiz e PHATI_PYTHON: o pyright usa o Python do ambiente, sem o venv do pyproject', (t) => {
+  const { pasta, log } = pastaDeTipos(t, 'turbo-tipos-venv-');
+  prepararTipos(pasta);
+  fs.mkdirSync(path.join(pasta, 'ambiente'));
+  const pythonDoAmbiente = path.join(pasta, 'ambiente', 'python');
+  pythonEmbrulhado(pythonDoAmbiente);
+  const ambiente = { ...process.env, FAKE_PYRIGHT_LOG: log, PHATI_PYTHON: pythonDoAmbiente };
+  delete ambiente.PHATI_PYRIGHT; // pyright vem da .venv da raiz, como no ambiente local
+  const r = spawnSync('bash', ['scripts/turbo/tipos.sh', '--level', 'error'], { cwd: pasta, encoding: 'utf8', env: ambiente });
+  assert.equal(r.status, 3, r.stderr); // o status do pyright passa pelo tipos.sh
+  const argumentos = fs.readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(argumentos[0], '--project');
+  assert.deepEqual(argumentos.slice(2), ['--pythonpath', pythonDoAmbiente, '--level', 'error']);
+  const config = JSON.parse(fs.readFileSync(`${log}.cfg`, 'utf8'));
+  assert.equal('venv' in config, false, 'o config do pyright não pode trazer o venv da raiz');
+  assert.equal('venvPath' in config, false);
+  const dentro = path.join(pasta, 'servidor');
+  assert.ok(config.include.length > 0 && config.include.every((p) => p.startsWith(dentro + path.sep)), 'include absoluto na raiz do servidor');
+  assert.deepEqual(config.exclude, [path.join(dentro, '**/migrations')]);
+  assert.equal(fs.existsSync(argumentos[1]), false, 'o config temporário foi apagado ao sair');
+  assert.deepEqual(fs.readdirSync(path.join(pasta, 'servidor')).filter((n) => n.startsWith('.pyright-tipos-')), []);
+  // Sem remover venv do pyproject real: a configuração do editor segue com a .venv da raiz.
+  const pyproject = fs.readFileSync(path.join(RAIZ, 'servidor', 'pyproject.toml'), 'utf8');
+  assert.match(pyproject, /^venv = "\.venv"$/m);
+  assert.match(pyproject, /^venvPath = "\.\."$/m);
 });
 
-test('tipos.sh sem PHATI_PYTHON: segue com o Python da .venv da raiz e sem config temporário', () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-tipos-sem-env-'));
-  const log = path.join(pasta, 'pyright.log');
-  try {
-    const bin = prepararTipos(pasta);
-    const ambiente = { ...process.env, FAKE_PYRIGHT_LOG: log };
-    delete ambiente.PHATI_PYTHON;
-    delete ambiente.PHATI_PYRIGHT;
-    const r = spawnSync('bash', ['scripts/turbo/tipos.sh', '--level', 'error'], { cwd: pasta, encoding: 'utf8', env: ambiente });
-    assert.equal(r.status, 3, r.stderr);
-    assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'),
-      ['--pythonpath', path.join(bin, 'python'), '--level', 'error']); // sem --project: o pyproject segue como antes
-    assert.equal(fs.existsSync(`${log}.cfg`), false);
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+test('tipos.sh gera o config com o Python de PHATI_PYTHON, não com o python3 do PATH', (t) => {
+  const { pasta, log } = pastaDeTipos(t, 'turbo-tipos-interp-');
+  prepararTipos(pasta);
+  // python3 do PATH: se for usado, grava no log e falha, então o status não seria o do pyright.
+  const pathFalso = path.join(pasta, 'path-falso');
+  fs.mkdirSync(pathFalso);
+  executavel(path.join(pathFalso, 'python3'), `#!/usr/bin/env bash\necho usado >> "${log}.python3"\nexit 1\n`);
+  // PHATI_PYTHON: embrulha o python3 real (com tomllib) e grava que foi o escolhido.
+  const selecionado = path.join(pasta, 'python-selecionado');
+  pythonEmbrulhado(selecionado, `${log}.python`);
+  const ambiente = {
+    ...process.env, FAKE_PYRIGHT_LOG: log, PHATI_PYTHON: selecionado,
+    PHATI_PYRIGHT: path.join(pasta, '.venv', 'bin', 'pyright'), PATH: `${pathFalso}${path.delimiter}${process.env.PATH}`,
+  };
+  const r = spawnSync('bash', ['scripts/turbo/tipos.sh', '--level', 'error'], { cwd: pasta, encoding: 'utf8', env: ambiente });
+  assert.equal(r.status, 3, r.stderr);
+  assert.equal(fs.readFileSync(`${log}.python`, 'utf8').trim(), 'selecionado', 'a geração do config rodou o interpretador escolhido');
+  assert.equal(fs.existsSync(`${log}.python3`), false, 'o python3 do PATH não pode gerar o config');
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n')[0], '--project');
+});
+
+test('tipos.sh sem PHATI_PYTHON: segue com o Python da .venv da raiz e sem config temporário', (t) => {
+  const { pasta, log } = pastaDeTipos(t, 'turbo-tipos-sem-env-');
+  const bin = prepararTipos(pasta);
+  const ambiente = { ...process.env, FAKE_PYRIGHT_LOG: log };
+  delete ambiente.PHATI_PYTHON;
+  delete ambiente.PHATI_PYRIGHT;
+  const r = spawnSync('bash', ['scripts/turbo/tipos.sh', '--level', 'error'], { cwd: pasta, encoding: 'utf8', env: ambiente });
+  assert.equal(r.status, 3, r.stderr);
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'),
+    ['--pythonpath', path.join(bin, 'python'), '--level', 'error']); // sem --project: o pyproject segue como antes
+  assert.equal(fs.existsSync(`${log}.cfg`), false);
 });

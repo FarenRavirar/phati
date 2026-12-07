@@ -98,12 +98,12 @@ def _documento_sintetico(empresa, fazenda, administrador, categoria, nome, **cam
     provedor, e o nome, o hash e o tamanho são de mentira. Serve à listagem e aos selos; o download real fica para o envio
     feito pelo próprio spec (o adaptador em memória vive só no processo que o recebe). Nunca dado de cliente."""
     dado, _ = CategoriaDado.objects.get_or_create(empresa=empresa, nome='Dado sintético')
-    base = dict(
-        empresa=empresa, fazenda=fazenda, categoria_documento=categoria, categoria_dado=dado, estado='ativo',
-        nome_exibicao=nome, extensao='pdf', mime='application/pdf', tamanho_bytes=TAMANHO_DOCUMENTO_SINTETICO,
-        sha256='0' * 64, cloud_public_id=f'anexos/{uuid.uuid4()}', cloud_resource_type='image',
-        cloud_type='authenticated', cloud_format='pdf', criado_por=administrador,
-    )
+    base = {
+        'empresa': empresa, 'fazenda': fazenda, 'categoria_documento': categoria, 'categoria_dado': dado, 'estado': 'ativo',
+        'nome_exibicao': nome, 'extensao': 'pdf', 'mime': 'application/pdf', 'tamanho_bytes': TAMANHO_DOCUMENTO_SINTETICO,
+        'sha256': '0' * 64, 'cloud_public_id': f'anexos/{uuid.uuid4()}', 'cloud_resource_type': 'image',
+        'cloud_type': 'authenticated', 'cloud_format': 'pdf', 'criado_por': administrador,
+    }
     return Documento.objects.create(**(base | campos))
 
 
