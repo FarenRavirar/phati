@@ -6,7 +6,10 @@ import socket
 
 import pytest
 
-from catalogo.link_drive import MENSAGEM_LINK_HOST, MENSAGENS_DE_LINK, TAMANHO_MAXIMO, LinkDriveInvalido, validar_link_drive
+from catalogo.link_drive import (
+    MENSAGEM_LINK_CARACTERE, MENSAGEM_LINK_ESQUEMA, MENSAGEM_LINK_HOST, MENSAGENS_DE_LINK, TAMANHO_MAXIMO, LinkDriveInvalido,
+    validar_link_drive,
+)
 
 PREFIXO = 'https://drive.google.com/'
 
@@ -76,6 +79,45 @@ def test_valor_que_nao_e_texto_e_recusado(valor):
         validar_link_drive(valor)
 
 
+# --- Maiúsculas: a CHECK do banco é case-sensitive (achado 6); `urlsplit` põe o esquema e o host em minúsculas ----------------
+
+
+@pytest.mark.parametrize('link', ['HTTPS://drive.google.com/x', 'Https://drive.google.com/x'])
+def test_esquema_em_maiusculas_e_recusado_com_mensagem_de_esquema(link):
+    with pytest.raises(LinkDriveInvalido) as erro:
+        validar_link_drive(link)
+    assert str(erro.value) == MENSAGEM_LINK_ESQUEMA
+
+
+@pytest.mark.parametrize('link', ['https://DRIVE.google.com/x', 'https://Docs.google.com/x', 'https://FORMS.GLE/x'])
+def test_host_em_maiusculas_e_recusado_com_mensagem_de_host(link):
+    with pytest.raises(LinkDriveInvalido) as erro:
+        validar_link_drive(link)
+    assert str(erro.value) == MENSAGEM_LINK_HOST
+
+
+def test_caminho_mantem_maiusculas_porque_e_sensivel():
+    # Só o esquema e o host são normalizados na regra; o caminho do Drive segue como o usuário digitou.
+    assert validar_link_drive('https://drive.google.com/file/d/ID_SINTETICO_Abc/view') == (
+        'https://drive.google.com/file/d/ID_SINTETICO_Abc/view')
+
+
+@pytest.mark.parametrize('caractere', [chr(codigo) for codigo in range(0x20)] + ['\x7f', ' ', ' ', '　'])
+def test_controle_e_espaco_unicode_no_link_sao_recusados(caractere):
+    with pytest.raises(LinkDriveInvalido) as erro:
+        validar_link_drive('https://drive.google.com/x' + caractere)
+    assert str(erro.value) == MENSAGEM_LINK_CARACTERE
+
+
+def test_classe_de_proibidos_bate_com_controle_ou_espaco_em_todo_codepoint():
+    # Medido sobre todo o espaço Unicode (0x110000 pontos): o regex recusa exatamente os controles e os espaços de `str`.
+    from catalogo.link_drive import _CARACTERE_PROIBIDO
+    for codigo in range(0x110000):
+        caractere = chr(codigo)
+        esperado = codigo < 0x20 or codigo == 0x7f or caractere.isspace()
+        assert bool(_CARACTERE_PROIBIDO.search(caractere)) == esperado, hex(codigo)
+
+
 def test_colchete_mal_formado_e_recusado_sem_estourar():
     # `urlsplit` levanta ValueError para IPv6 malformado; o validador converte em recusa, não em erro 500.
     with pytest.raises(LinkDriveInvalido):
@@ -90,9 +132,12 @@ def test_host_recusado_cita_os_tres_hosts_permitidos(link):
     with pytest.raises(LinkDriveInvalido) as erro:
         validar_link_drive(link)
     assert str(erro.value) == MENSAGEM_LINK_HOST
-    assert 'https://drive.google.com' in str(erro.value)
-    assert 'https://docs.google.com' in str(erro.value)
-    assert 'https://forms.gle' in str(erro.value)
+
+
+def test_texto_da_mensagem_de_host_e_o_fixo():
+    # Comparação com o texto inteiro (não por substring de URL): o formulário mostra exatamente esta frase.
+    assert MENSAGEM_LINK_HOST == (
+        'Informe um link do Google Drive válido (https://drive.google.com, https://docs.google.com ou https://forms.gle).')
 
 
 @pytest.mark.parametrize('link', [

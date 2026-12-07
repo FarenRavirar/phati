@@ -12,8 +12,12 @@ from urllib.parse import urlsplit
 
 TAMANHO_MAXIMO = 2048  # valor inicial técnico, não medido (R30)
 HOSTS_PERMITIDOS = frozenset({'drive.google.com', 'docs.google.com', 'forms.gle'})
+# Única lista de hosts: a CHECK `documento_link_host` (0007) usa `REGEX_LINK_HOST`, e o teste confere que o banco recusa
+# o que este validador recusa. Ordenada para o regex sair igual em todo run.
+REGEX_LINK_HOST = '^https://(' + '|'.join(re.escape(host) for host in sorted(HOSTS_PERMITIDOS)) + ')([/?#]|$)'
 # Espaço, tabulação, CR, LF e qualquer controle ASCII ou espaço Unicode: o link não pode ter nenhum deles.
-_CARACTERE_PROIBIDO = re.compile(r'[\s\x00-\x1f\x7f]')
+# `\s` já cobre \x09-\x0d e \x1c-\x1f (espaços para `str`), então a classe lista só os controles restantes.
+_CARACTERE_PROIBIDO = re.compile(r'[\s\x00-\x08\x0e-\x1b\x7f]')
 
 # Mensagens fixas: o formulário mostra estas (a rota só repassa texto de `MENSAGENS_DE_RECUSA`, sem texto de exceção).
 MENSAGEM_LINK_VAZIO = 'Informe o link do Google Drive.'
@@ -48,12 +52,14 @@ def validar_link_drive(texto):
         partes = urlsplit(texto)
     except ValueError as erro:  # IPv6 malformado etc.: recusa, não deixa estourar
         raise LinkDriveInvalido(MENSAGEM_LINK_INVALIDO) from erro
-    if partes.scheme != 'https':
+    # `urlsplit` põe o esquema em minúsculas: HTTPS:// passaria. A CHECK do banco é case-sensitive, então recusa aqui.
+    if not texto.startswith('https://'):
         raise LinkDriveInvalido(MENSAGEM_LINK_ESQUEMA)
     if '@' in partes.netloc:
         raise LinkDriveInvalido(MENSAGEM_LINK_USUARIO)
     if ':' in partes.netloc:
         raise LinkDriveInvalido(MENSAGEM_LINK_PORTA)
-    if partes.hostname not in HOSTS_PERMITIDOS:  # `hostname` sai em minúsculas; igualdade, nunca sufixo
+    # `hostname` sai em minúsculas: a igualdade com `netloc` recusa host em maiúsculas (a CHECK também recusa).
+    if partes.hostname not in HOSTS_PERMITIDOS or partes.netloc != partes.hostname:
         raise LinkDriveInvalido(MENSAGEM_LINK_HOST)
     return texto

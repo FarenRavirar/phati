@@ -62,8 +62,9 @@ test('"Abrir no Drive" vai à rota local e responde 302 com o link gravado, sem 
 });
 
 test('link de anexo é negado por URL direta a quem não tem "baixar_documento" (404, sem 302) (R7, R31)', async ({ page, browser }, informacoes) => {
+  // Fazenda A3: o técnico sem baixar tem a fazenda e a categoria de dado, então o 404 vem só da falta de `baixar_documento`.
+  const fazenda = dados.fazendas_a[2];
   await entrar(page, dados.administradora_a.cpf);
-  const fazenda = await fazendaDoTeste(page, informacoes);
   const nome = nomeUnico('Negado Drive', informacoes);
   await enviarLink(page, fazenda, nome);
   const destino = await rotaDoLink(linhaDoAnexo(page, nome));
@@ -71,7 +72,11 @@ test('link de anexo é negado por URL direta a quem não tem "baixar_documento" 
   const contexto = await novoContexto(browser);
   try {
     const sem = await contexto.newPage();
-    await entrar(sem, dados.papeis.tecnico_sem_baixar.cpf);
+    await entrar(sem, dados.papeis.tecnico_sem_baixar_a3.cpf);
+    // Antes da tentativa negada: a fazenda abre para essa pessoa (200), então o acesso existe e só o download falta.
+    const acesso = await sem.goto(urlFazenda(fazenda));
+    expect(acesso.status()).toBe(200);
+    await expect(tabelaDeAnexos(sem)).toHaveCount(0);  // sem `baixar_documento` a seção de anexos não existe
     await conferirRotaNegada(sem, destino);
   } finally {
     await contexto.close();
@@ -104,8 +109,9 @@ test('eliminar link pelo Administrador da empresa: texto de que o Drive não é 
 });
 
 test('administrador de fazenda não vê "Eliminar" de link e recebe 404 na rota de eliminação (R23, A29)', async ({ page, browser }, informacoes) => {
+  // Fazenda A1: a concessão do administrador de fazenda é nela, então a linha do link aparece para ele.
+  const fazenda = dados.fazendas_a[0];
   await entrar(page, dados.administradora_a.cpf);
-  const fazenda = await fazendaDoTeste(page, informacoes);
   const nome = nomeUnico('Sem eliminar Drive', informacoes);
   await enviarLink(page, fazenda, nome);
   const destino = await rotaDoLink(linhaDoAnexo(page, nome));
@@ -116,7 +122,9 @@ test('administrador de fazenda não vê "Eliminar" de link e recebe 404 na rota 
     const sem = await contexto.newPage();
     await entrar(sem, dados.papeis.administrador_fazenda.cpf);
     await sem.goto(urlFazenda(fazenda));
-    await expect(linhaDoAnexo(sem, nome).getByRole('link', { name: 'Eliminar', exact: true })).toHaveCount(0);
+    const linha = linhaDoAnexo(sem, nome);
+    await expect(linha).toHaveCount(1);  // a linha aparece antes de checar a ausência de "Eliminar"
+    await expect(linha.getByRole('link', { name: 'Eliminar', exact: true })).toHaveCount(0);
     await conferirRotaNegada(sem, `${id}/eliminar`);
   } finally {
     await contexto.close();

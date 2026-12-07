@@ -303,3 +303,21 @@ def test_evento_de_download_de_link_nao_leva_tamanho_nem_url():
     (evento,) = EventoAuditoria.objects.filter(acao='documento_baixado')
     assert evento.detalhes == {'documento_id': 7, 'origem': 'link_drive'}
     assert 'tamanho_bytes' not in evento.detalhes  # link não tem tamanho: ausente, não zero
+
+
+def test_texto_de_envio_e_download_de_link_nao_cita_bytes():
+    """Achado 13: link não tem tamanho (ausente ≠ zero), então o texto da auditoria não traz "bytes" nem campo vazio."""
+    from comum.auditoria_rotulos import ROTULOS
+
+    detalhes = {'documento_id': 7, 'origem': 'link_drive'}
+    assert ROTULOS['documento_enviado'][1](detalhes) == 'Link do Google Drive enviado.'
+    assert ROTULOS['documento_baixado'][1](detalhes) == 'Link do Google Drive aberto.'
+
+
+def test_texto_de_envio_e_download_de_arquivo_segue_com_bytes():
+    """Controle: o arquivo continua com o tamanho no texto; a regra do link não muda o caso do arquivo."""
+    from comum.auditoria_rotulos import ROTULOS
+
+    detalhes = {'documento_id': 7, 'origem': 'arquivo', 'tamanho_bytes': 60}
+    assert ROTULOS['documento_enviado'][1](detalhes) == 'Documento de 60 bytes enviado.'
+    assert ROTULOS['documento_baixado'][1](detalhes) == 'Documento de 60 bytes baixado.'

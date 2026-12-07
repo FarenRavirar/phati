@@ -23,10 +23,12 @@ test('a ficha da fazenda mostra o aviso, a lista sem download de arquivo e o env
   await conferirTela(page);
 });
 
-test('a tela de envio mostra o aviso e o campo de link, que é o que funciona sem o armazenamento', async ({ page }) => {
+// Achado 14: sem armazenamento não há upload (R2), então o seletor de arquivo não aparece; o campo de link segue (D142).
+test('a tela de envio mostra o aviso e o campo de link, sem seletor de arquivo', async ({ page }) => {
   await page.goto(`${URL_FAZENDA}documentos`);
   await expect(page.getByText(AVISO, { exact: true })).toBeVisible();
   await expect(page.locator('input[name="link"]')).toBeVisible();
+  await expect(page.locator('input[type="file"]')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Enviar' })).toBeVisible();
   await conferirTela(page);
 });

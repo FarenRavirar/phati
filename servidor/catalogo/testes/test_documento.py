@@ -6,9 +6,10 @@ Gravado pelo dono (conexão padrão). A RLS e os privilégios do papel `app` fic
 import uuid
 
 import pytest
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
+from catalogo.link_drive import REGEX_LINK_HOST, LinkDriveInvalido, validar_link_drive
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo, Tema
 from permissao.models import CategoriaDado
 from territorio.models import Fazenda
@@ -227,7 +228,8 @@ def test_link_drive_ativo_valido_sem_tamanho_nem_identidade_de_arquivo(base):
     assert link.link_url == LINK
     assert link.estado == 'ativo'  # direto, sem pendente
     assert link.tamanho_bytes is None  # ausente, nunca zero (A26)
-    assert link.sha256 == '' and link.cloud_public_id is None
+    assert link.sha256 == ''
+    assert link.cloud_public_id is None
 
 
 def test_arquivo_segue_com_origem_padrao_e_sem_link(base):
@@ -283,3 +285,42 @@ def test_link_eliminado_com_link_preenchido_e_recusado(base):
 def test_link_eliminado_com_tamanho_zero_e_recusado(base):
     _recusa_link({**SOMBRA_DE_LINK, 'tamanho_bytes': 0, 'eliminado_por': base['pessoa'], 'mime': '', 'extensao': '',
                   'sha256': '', 'cloud_resource_type': '', 'cloud_format': '', 'cloud_type': ''}, base)
+
+
+# --- Host e esquema do link: a CHECK do banco e o validador usam a mesma regra (achado 11) -----------------------------------
+
+AMOSTRAS_DE_HOST = [
+    'https://drive.google.com/x', 'https://docs.google.com/x', 'https://forms.gle/x', 'https://drive.google.com',
+    'https://drive.google.com?x', 'https://drive.google.com#x', 'https://evil.com/x', 'https://drive.google.com.evil.com/x',
+    'https://forms.gle.evil.com/x', 'https://DRIVE.google.com/x', 'https://drive.google.com./x',
+    'https://drive.google.com:443/x', 'https://usuario@drive.google.com/x', 'http://drive.google.com/x', 'HTTPS://drive.google.com/x',
+]
+
+
+@pytest.mark.parametrize('link', ['HTTPS://drive.google.com/x', 'https://DRIVE.google.com/x'])
+def test_banco_recusa_link_com_maiuscula_no_esquema_ou_no_host(link, base):
+    # Regressão do achado 6: antes da CHECK de host, o banco aceitava o que o validador já recusa (a CHECK é case-sensitive).
+    _recusa_link({'link_url': link}, base)
+
+
+def test_check_de_host_existe_no_banco_com_o_regex_da_lista_unica():
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid "
+            "WHERE t.relname = 'catalogo_documento' AND c.conname = 'documento_link_host'")
+        definicao = cursor.fetchone()
+    assert definicao is not None, 'CHECK documento_link_host ausente no banco'
+    assert REGEX_LINK_HOST in definicao[0]
+
+
+@pytest.mark.parametrize('link', AMOSTRAS_DE_HOST)
+def test_regex_do_banco_aceita_exatamente_o_que_o_validador_aceita(link):
+    try:
+        validar_link_drive(link)
+        validador_aceita = True
+    except LinkDriveInvalido:
+        validador_aceita = False
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT %s ~ %s', [link, REGEX_LINK_HOST])
+        banco_aceita = cursor.fetchone()[0]
+    assert banco_aceita == validador_aceita

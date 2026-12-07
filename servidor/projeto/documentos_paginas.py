@@ -158,6 +158,22 @@ _MENSAGEM_ACIMA_DO_LIMITE = 'Arquivo acima do limite de anexo.'  # texto já no 
 _MENSAGEM_ARQUIVO_E_LINK = 'Envie um arquivo ou um link do Google Drive, não os dois.'  # proposta do agente (R29, telas §3)
 
 
+def _recusa_de_documento(erro):
+    """Recusa de regra (`DocumentoRecusado`) para o formulário: `(código, texto, onde)` como em `_gravar_envio`."""
+    texto = str(erro)
+    if texto == documentos.MENSAGEM_ENVIO_EM_ANDAMENTO:
+        return 409, _texto_recusado(erro), None
+    if texto == documentos.MENSAGEM_VALIDADE_INVALIDA:
+        return 400, _texto_recusado(erro), 'validade'
+    if texto in MENSAGENS_DE_LINK:  # R30: o erro do link fica no campo do link, não no aviso geral
+        return 400, _texto_recusado(erro), 'link'
+    if texto == documentos.MENSAGEM_LINK_NOME:
+        return 400, _texto_recusado(erro), 'nome'
+    if texto in _RECUSAS_DO_ARQUIVO:
+        return 400, _MENSAGEM_FORMATO, 'arquivo'
+    return 400, _texto_recusado(erro), None
+
+
 def _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao, link=None, nome_link=None):
     """Grava o envio: arquivo (`arquivo`) ou link do Drive (`link` e `nome_link`, R29). Devolve `None` quando gravou, ou
     `(código HTTP, texto, onde)` da recusa; `onde` é `arquivo`, `validade`, `link` e `nome` (vão ao campo do formulário),
@@ -180,17 +196,7 @@ def _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estud
     except CotaExcedida as erro:
         return 409, erro.mensagem, None  # texto de R25 montado pelo serviço, com uso e cota
     except DocumentoRecusado as erro:
-        if str(erro) == documentos.MENSAGEM_ENVIO_EM_ANDAMENTO:
-            return 409, _texto_recusado(erro), None
-        if str(erro) == documentos.MENSAGEM_VALIDADE_INVALIDA:
-            return 400, _texto_recusado(erro), 'validade'
-        if str(erro) in MENSAGENS_DE_LINK:  # R30: o erro do link fica no campo do link, não no aviso geral
-            return 400, _texto_recusado(erro), 'link'
-        if str(erro) == documentos.MENSAGEM_LINK_NOME:
-            return 400, _texto_recusado(erro), 'nome'
-        if str(erro) in _RECUSAS_DO_ARQUIVO:
-            return 400, _MENSAGEM_FORMATO, 'arquivo'
-        return 400, _texto_recusado(erro), None
+        return _recusa_de_documento(erro)
     except FalhaDeArmazenamento:
         return 503, _MENSAGEM_INDISPONIVEL, None
     return None
@@ -275,6 +281,30 @@ def _erro_no_envio(requisicao, fazenda, mensagem, codigo_http):
     return resposta
 
 
+def _campo_da_fonte_recusada(arquivo, link):
+    """Arquivo ou link, exatamente um (R29). Devolve o campo do formulário com o texto da recusa, ou None se está certo."""
+    if arquivo is not None and link != '':
+        return {'erro': _MENSAGEM_ARQUIVO_E_LINK}
+    if arquivo is None and link == '':
+        return {'erro_arquivo': _MENSAGEM_SEM_ARQUIVO}
+    return None
+
+
+def _resposta_da_recusa(requisicao, fazenda, estudo, revisao, escolhas, recusa):
+    """Recusa de `_gravar_envio` na tela: página de erro da casca (armazenamento desligado) ou o formulário com o texto no campo."""
+    codigo, texto, onde = recusa
+    if onde == 'desligado':
+        return _erro_no_envio(requisicao, fazenda, texto, codigo)
+    return _pagina_do_envio(
+        requisicao, fazenda, estudo, revisao, **escolhas,
+        erro=texto if onde is None else None,
+        erro_arquivo=texto if onde == 'arquivo' else None,
+        erro_validade=texto if onde == 'validade' else None,
+        erro_link=texto if onde == 'link' else None,
+        erro_nome=texto if onde == 'nome' else None,
+        codigo_http=codigo)
+
+
 def _enviar(requisicao, empresa_id, fazenda_id, estudo_id=None, revisao_id=None):
     # Alvo e categorias vêm antes de campo, arquivo, tamanho e armazenamento (016 R7): sem acesso, 404 sempre. O GET
     # confere o alvo inteiro (fazenda, estudo e revisão) antes de mostrar o formulário.
@@ -292,11 +322,9 @@ def _enviar(requisicao, empresa_id, fazenda_id, estudo_id=None, revisao_id=None)
     # Link do Drive é alternativa ao arquivo (R29): exatamente um dos dois. Valor vazio = campo não enviado; espaço não é
     # vazio, então `   ` chega ao validador de link e é recusado (R30, sem `strip`).
     link = requisicao.POST.get('link', '')
-    if arquivo is not None and link != '':
-        return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, erro=_MENSAGEM_ARQUIVO_E_LINK, codigo_http=400)
-    if arquivo is None and link == '':
-        return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, erro_arquivo=_MENSAGEM_SEM_ARQUIVO,
-                                codigo_http=400)
+    campo_da_fonte = _campo_da_fonte_recusada(arquivo, link)
+    if campo_da_fonte is not None:
+        return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, codigo_http=400, **campo_da_fonte)
     if arquivo is None:
         recusa = _gravar_envio(requisicao, fazenda, None, categoria, categoria_dado, estudo, revisao, link=link,
                                nome_link=requisicao.POST.get('nome_exibicao', ''))
@@ -306,17 +334,7 @@ def _enviar(requisicao, empresa_id, fazenda_id, estudo_id=None, revisao_id=None)
                                     codigo_http=413)
         recusa = _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao)
     if recusa is not None:
-        codigo, texto, onde = recusa
-        if onde == 'desligado':
-            return _erro_no_envio(requisicao, fazenda, texto, codigo)
-        return _pagina_do_envio(
-            requisicao, fazenda, estudo, revisao, **escolhas,
-            erro=texto if onde is None else None,
-            erro_arquivo=texto if onde == 'arquivo' else None,
-            erro_validade=texto if onde == 'validade' else None,
-            erro_link=texto if onde == 'link' else None,
-            erro_nome=texto if onde == 'nome' else None,
-            codigo_http=codigo)
+        return _resposta_da_recusa(requisicao, fazenda, estudo, revisao, escolhas, recusa)
     return redirect(_destino_do_envio(empresa_id, fazenda, estudo, revisao) + '?feito=documento_enviado')
 
 
@@ -449,8 +467,10 @@ def arquivar(requisicao, publico_id):
 def desarquivar(requisicao, publico_id):
     """Desarquiva (R27): GET mostra a confirmação; POST chama o serviço, que reconfere a permissão e a cota (409)."""
     documento = _documento_da_acao(requisicao, publico_id, 'subir_documento')
+    # Link não consome cota (E24): o aviso de cota só vale para arquivo.
+    aviso_de_cota = '' if documento.origem == 'link_drive' else ' A cota é conferida antes.'
     textos = {'titulo': 'Desarquivar anexo?', 'perigo': False, 'botao': 'Desarquivar',
-              'texto': 'O anexo volta a ativo e conta como ativo. A cota é conferida antes.'}
+              'texto': f'O anexo volta a ativo e conta como ativo.{aviso_de_cota}'}
     if requisicao.method != 'POST':
         return _confirmacao_da_acao(requisicao, documento, **textos)
 

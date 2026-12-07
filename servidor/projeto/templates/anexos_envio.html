@@ -11,7 +11,7 @@
 <input type="hidden" name="chave_envio" value="{{ chave_envio }}">
 {% if erro_arquivo %}{% include "componentes/aviso.html" with tipo="erro" texto=erro_arquivo only %}{% endif %}
 {% comment %}Arquivo OU link (R29). O aviso de EXIF/GPS é da foto em arquivo (R17): fica na ajuda do campo, sem aviso à parte no formulário de link (decisão 26).{% endcomment %}
-{% include "componentes/envio_arquivo.html" with id="arquivo" nome="arquivo" aceita=".pdf,.jpg,.jpeg,.png,.docx,.xlsx" ajuda="PDF, JPG, PNG, DOCX ou XLSX. Até 10 MB. A foto é guardada como veio, com EXIF/GPS e outros metadados." only %}
+{% if not desligado %}{% include "componentes/envio_arquivo.html" with id="arquivo" nome="arquivo" aceita=".pdf,.jpg,.jpeg,.png,.docx,.xlsx" ajuda="PDF, JPG, PNG, DOCX ou XLSX. Até 10 MB. A foto é guardada como veio, com EXIF/GPS e outros metadados." only %}{% endif %}{% comment %}Com armazenamento desligado não há upload (R2): o link segue, pois não usa o provedor (D142).{% endcomment %}
 {% include "componentes/campo.html" with id="link" nome="link" rotulo="Link do Google Drive ou Google Docs" tipo="text" teclado="url" valor=valor_link erro=erro_link ajuda="Aceita Google Drive, Documentos, Planilhas, Apresentações e Formulários (inclui forms.gle). Use no lugar do arquivo." only %}
 {% include "componentes/campo.html" with id="nome_exibicao" nome="nome_exibicao" rotulo="Nome de exibição do link" tipo="text" valor=valor_nome erro=erro_nome ajuda="Só para link. Com arquivo, o nome é o do próprio arquivo." only %}
 {% include "componentes/campo.html" with id="categoria_documento_id" nome="categoria_documento_id" rotulo="Categoria do documento" tipo="select" opcoes=opcoes_documento valor=valor_categoria_documento obrigatorio=True only %}

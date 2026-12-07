@@ -176,13 +176,44 @@ def test_desligado_mostra_o_aviso_o_link_com_acoes_e_o_arquivo_sem_acao(admin, b
     assert resposta.status_code == 200
     assert MENSAGEM_DESLIGADOS in html
     assert 'Enviar anexo' in html
-    assert 'Mapa do Drive' in html and 'Abrir no Drive' in html
+    assert 'Mapa do Drive' in html
+    assert 'Abrir no Drive' in html
     assert f'href="{_url_anexo("anexo_baixar", link)}"' in html  # o link abre pela rota local (R31)
-    assert 'Arquivar</a>' in html and 'Eliminar</a>' in html  # ações do link
+    assert 'Arquivar</a>' in html  # ações do link
+    assert 'Eliminar</a>' in html
     assert f'href="{_url_anexo("anexo_baixar", arquivo)}"' not in html  # o arquivo não tem download
     assert '>Baixar</a>' not in html
     assert 'Nenhum anexo' not in html
     assert 'drive.google.com' not in html  # A28: o host do Drive não sai no HTML da lista
+
+
+def test_envio_desligado_esconde_o_seletor_de_arquivo_e_mantem_o_link(admin, base, arm, monkeypatch):
+    """Achado 14: sem `CLOUDINARY_URL` não há upload (R2), então o seletor de arquivo não aparece; o campo de link segue,
+    porque o link não usa o provedor (D142)."""
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    html = _html(admin.cliente.get(_url_envio(base)))
+    assert MENSAGEM_DESLIGADOS in html
+    assert 'name="arquivo"' not in html
+    assert 'name="link"' in html
+
+
+def test_envio_ligado_mostra_o_seletor_de_arquivo_e_o_link(admin, base, arm):
+    """Controle positivo do achado 14: com armazenamento disponível, o arquivo e o link aparecem no mesmo formulário."""
+    html = _html(admin.cliente.get(_url_envio(base)))
+    assert 'name="arquivo"' in html
+    assert 'name="link"' in html
+
+
+def test_envio_de_link_com_armazenamento_desligado_grava_e_responde_302(admin, base, arm, monkeypatch):
+    """O link é a única forma de envio com armazenamento desligado: grava sem o provedor (R31)."""
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    resposta = admin.cliente.post(_url_envio(base), {
+        'link': 'https://drive.google.com/file/d/ID_SINTETICO/view', 'nome_exibicao': 'Mapa do Drive',
+        'categoria_documento_id': base['categoria'].pk, 'categoria_dado_id': base['dado'].pk,
+        'chave_envio': str(uuid.uuid4()),
+    })
+    assert resposta.status_code == 302
+    assert Documento.objects.filter(origem='link_drive', nome_exibicao='Mapa do Drive').count() == 1
 
 
 def test_vazio_mostra_nenhum_anexo_e_a_acao_de_enviar(admin, base, arm):
@@ -581,6 +612,21 @@ def test_desarquivar_sem_subir_documento_e_404(usuario, admin, base, arm):
     documento = _criar(admin, base)
     documentos.arquivar_documento(admin.pessoa, documento)
     assert usuario.cliente.post(_url_anexo('anexo_desarquivar', documento)).status_code == 404
+
+
+def test_confirmacao_de_desarquivar_link_nao_fala_em_cota_e_arquivo_fala(admin, base, arm):
+    """Link não consome cota (E24): a confirmação não promete conferência de cota; arquivo promete."""
+    link = documentos.enviar_link(admin.pessoa, base['cenario'].f1, 'https://drive.google.com/file/d/ID_SINTETICO/view',
+                                  'Mapa do Drive', base['categoria'], base['dado'])
+    documentos.arquivar_documento(admin.pessoa, link)
+    html_link = _html(admin.cliente.get(_url_anexo('anexo_desarquivar', link)))
+    assert 'Desarquivar anexo?' in html_link
+    assert 'A cota é conferida antes.' not in html_link
+
+    arquivo = _criar(admin, base)
+    documentos.arquivar_documento(admin.pessoa, arquivo)
+    html_arquivo = _html(admin.cliente.get(_url_anexo('anexo_desarquivar', arquivo)))
+    assert 'A cota é conferida antes.' in html_arquivo
 
 
 # --- Eliminação (telas §6) ----------------------------------------------------------------------------------------------

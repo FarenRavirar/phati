@@ -663,6 +663,10 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(('link_url', ''), ('link_url__regex', r'^https://(docs\.google\.com|drive\.google\.com|forms\.gle)([/?#]|$)'), _connector='OR'), name='documento_link_host'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
             constraint=models.CheckConstraint(condition=models.Q(models.Q(('arquivado_em__isnull', True), ('arquivado_por__isnull', True)), models.Q(('arquivado_em__isnull', False), ('arquivado_por__isnull', False), ('estado__in', ['arquivado', 'eliminado'])), _connector='OR'), name='documento_arquivamento_coerente'),
         ),
         migrations.AddConstraint(

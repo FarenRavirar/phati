@@ -12,6 +12,7 @@ from django.db.models import Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 
+from catalogo.link_drive import REGEX_LINK_HOST
 from territorio.models import Arquivavel, _arquivamento_coerente, _nome_ativo_unico
 
 ESTADO_EM_ANALISE = 'em_analise'
@@ -528,6 +529,8 @@ class Documento(models.Model):
                 | Q(origem='arquivo', link_url=''),
                 name='documento_link_coerente',
             ),
+            # Host do link: só os de `HOSTS_PERMITIDOS` (lista única em `link_drive.py`). Sem link (arquivo, sombra), passa.
+            models.CheckConstraint(condition=Q(link_url='') | Q(link_url__regex=REGEX_LINK_HOST), name='documento_link_host'),
             # Arquivamento: a data e quem arquivou andam juntos e só existem em `arquivado` ou depois dele (`eliminado`
             # de um documento que antes foi arquivado); em `pendente`/`ativo`/`falhou` os dois são nulos (016 R6).
             models.CheckConstraint(

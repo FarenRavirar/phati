@@ -110,10 +110,15 @@ def _revisao_conferida(detalhes):
 
 
 def _documento_enviado(detalhes):
+    # Link não tem tamanho (ausente ≠ zero): o texto não cita bytes, senão sairia "Documento de  bytes".
+    if detalhes.get('origem') == 'link_drive':
+        return 'Link do Google Drive enviado.'
     return f'Documento de {_valor(detalhes, "tamanho_bytes")} bytes enviado.'
 
 
 def _documento_baixado(detalhes):
+    if detalhes.get('origem') == 'link_drive':
+        return 'Link do Google Drive aberto.'
     return f'Documento de {_valor(detalhes, "tamanho_bytes")} bytes baixado.'
 
 

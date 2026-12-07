@@ -6,11 +6,13 @@ dado são sintéticos. Caminho feliz e infeliz; acesso negado é tentado com a p
 from datetime import date, datetime, timedelta, timezone as fuso
 from pathlib import Path
 import re
+import threading
+import time
 import uuid
 
 import pytest
 from django.core.exceptions import PermissionDenied
-from django.db import connection
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -19,6 +21,7 @@ from catalogo.armazenamento import AnexosDesligados, ArmazenamentoDesligado, Fal
 from catalogo.documentos import CategoriaDesatualizada, CotaExcedida, DocumentoRecusado
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo
 from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
+from catalogo.testes.test_publicacao import _rodar_em_threads
 from comum.models import EventoAuditoria
 from permissao.models import CategoriaDado
 from permissao.pode import esquecer
@@ -536,6 +539,29 @@ def test_desarquivar_de_outra_empresa_negado(base, arm, admin, conceder_direto):
     with pytest.raises(PermissionDenied):
         documentos.desarquivar_documento(intruso, arquivado)
     assert Documento.objects.get(pk=arquivado.pk).estado == 'arquivado'
+
+
+def test_desarquivar_link_acima_da_cota_passa(base, arm, admin):
+    """Link não consome cota (E24): a fazenda acima da cota não bloqueia o desarquivar de link (R27 vale só para arquivo)."""
+    _enviar(admin, base)  # 60 bytes de arquivo ativo
+    link = _enviar_link(admin, base)
+    documentos.arquivar_documento(admin, link, agora=AGORA)
+    CotaArmazenamento.objects.create(fazenda=base['cenario'].f1, empresa=base['cenario'].x, cota_bytes=1, ajustado_por=admin)
+    assert documentos.uso_bytes(base['cenario'].f1) > 1  # acima da cota de verdade
+    volta = documentos.desarquivar_documento(admin, link)
+    assert volta.estado == 'ativo'
+    assert volta.arquivado_em is None
+    assert len(_eventos('documento_desarquivado')) == 1
+
+
+def test_desarquivar_arquivo_acima_da_cota_recebe_409_e_segue_arquivado(base, arm, admin):
+    arquivado = _arquivado(base, admin)  # 60 bytes arquivados ainda contam na cota (R25)
+    CotaArmazenamento.objects.create(fazenda=base['cenario'].f1, empresa=base['cenario'].x, cota_bytes=1, ajustado_por=admin)
+    assert documentos.uso_bytes(base['cenario'].f1) > 1
+    with pytest.raises(CotaExcedida):
+        documentos.desarquivar_documento(admin, arquivado)
+    assert Documento.objects.get(pk=arquivado.pk).estado == 'arquivado'
+    assert _eventos('documento_desarquivado') == []
 
 
 def test_desarquivar_em_fazenda_arquivada_negado(base, arm, admin):
@@ -1146,6 +1172,20 @@ def test_resumo_da_plataforma_soma_uso_por_empresa_sem_somar_cota_como_zero(base
     assert resumo['uso_total_bytes'] == len(PDF)
 
 
+def test_uso_so_com_link_e_zero_nao_nulo_e_a_tela_da_plataforma_nao_quebra(base, admin, plataforma):
+    """Achado 5: fazenda e empresa só com link têm soma nula no banco (link não tem tamanho). O total agregado é zero, nunca
+    None (TypeError na tela); o tamanho individual do link segue nulo (ausente ≠ zero)."""
+    link = _enviar_link(admin, base)
+    fazenda = base['cenario'].f1
+    assert documentos.uso_por_fazenda(base['cenario'].x.pk) == {fazenda.pk: 0}
+    assert documentos.uso_bytes(fazenda) == 0
+    assert Documento.objects.get(pk=link.pk).tamanho_bytes is None
+    resumo = documentos.resumo_da_plataforma(plataforma)
+    por_empresa = {empresa['nome']: empresa for empresa in resumo['empresas']}
+    assert por_empresa['Empresa X']['uso_bytes'] == 0
+    assert resumo['uso_total_bytes'] == 0
+
+
 def test_resumo_da_plataforma_conta_cotas_definidas_e_isola_empresas(base, arm, admin, plataforma, conceder_direto):
     """Documentos em X e em Y: o total e o uso de cada empresa conferem, e a cota de uma não entra na outra (A23)."""
     documentos.ajustar_cota(admin, base['cenario'].f1, 500)
@@ -1589,7 +1629,8 @@ def test_eliminar_link_sem_a_acao_negado_antes_de_tudo(base, arm, admin, concede
     with pytest.raises(PermissionDenied):
         documentos.eliminar_documento(so_fazenda, documento, 'Pedido')
     documento.refresh_from_db()
-    assert documento.estado == 'ativo' and documento.link_url == LINK
+    assert documento.estado == 'ativo'
+    assert documento.link_url == LINK
 
 
 @pytest.mark.parametrize('justificativa', ['', '   '])
@@ -1615,4 +1656,70 @@ def test_link_de_tecnico_sem_categoria_de_dado_negado(base, arm, conceder_direto
     sem_categoria = _pessoa_com_cargo(base, conceder_direto, 'Técnico sem categoria', ('ver', 'subir_documento', 'baixar_documento'))
     with pytest.raises(PermissionDenied):
         _enviar_link(sem_categoria, base)
+    assert not Documento.objects.exists()
+
+
+# --- Concorrência do envio de link (achados 7 e 8): duas transações reais, em threads, com espera de trava medida ----------
+
+
+def _espera_bloqueio(limite=5.0):
+    """True se alguma sessão está esperando uma trava agora (`pg_locks` sem `granted`): o outro lado ficou bloqueado."""
+    fim = time.monotonic() + limite
+    with connection.cursor() as cursor:
+        while time.monotonic() < fim:
+            cursor.execute('SELECT count(*) FROM pg_locks WHERE NOT granted')
+            if cursor.fetchone()[0] > 0:
+                return True
+            time.sleep(0.05)
+    return False
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_envio_de_link_espera_o_arquivamento_da_categoria_e_recusa(catalogo_da_corrida, base, admin):
+    """Achado 8: `arquivar_categoria` e o envio de link disputam a mesma trava da categoria. Enquanto o arquivamento não
+    commita, o envio espera (pg_locks mostra a espera) e, depois do commit, revalida a categoria e recusa."""
+    arquivou = threading.Event()
+
+    def arquiva():
+        with transaction.atomic():
+            documentos.arquivar_categoria(admin, base['categoria'])
+            arquivou.set()  # a trava segue segura até o commit desta transação
+            return _espera_bloqueio()
+
+    def envia():
+        arquivou.wait(10)
+        # Objeto lido agora, não o de `base`: `arquivar_categoria` atualizou esse em memória (`refresh_from_db`) e a checagem
+        # em memória recusaria antes de chegar à trava, o que não testaria a trava.
+        categoria = CategoriaDocumento.objects.get(pk=base['categoria'].pk)
+        return documentos.enviar_link(admin, base['cenario'].f1, LINK, 'Laudo do Drive', categoria, base['dado'], agora=AGORA)
+
+    esperou, envio = _rodar_em_threads([arquiva, envia])
+    assert esperou is True, 'o envio não ficou esperando a trava da categoria'
+    assert isinstance(envio, DocumentoRecusado), envio
+    assert str(envio) == 'Categoria de documento inválida.'
+    assert not Documento.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_envio_de_link_revalida_a_revisao_depois_da_trava(catalogo_da_corrida, base, admin):
+    """Achado 7: a revisão deixa de aceitar escrita depois da checagem e antes do INSERT. O envio trava a revisão e a
+    relê: espera o commit da mudança (pg_locks) e recusa com PermissionDenied, sem criar linha."""
+    revisao = RevisaoEstudo.objects.create(empresa=base['cenario'].x, fazenda=base['cenario'].f1, estudo=base['estudo'],
+                                           numero=1, criada_por=admin, estado='vigente', **_decisao(admin))
+    mudou = threading.Event()
+
+    def muda_revisao():
+        with transaction.atomic():
+            RevisaoEstudo.objects.select_for_update(no_key=True).filter(pk=revisao.pk).first()
+            RevisaoEstudo.objects.filter(pk=revisao.pk).update(estado='substituida', substituida_em=AGORA)
+            mudou.set()  # a trava da revisão segue segura até o commit desta transação
+            return _espera_bloqueio()
+
+    def envia():
+        mudou.wait(10)
+        return _enviar_link(admin, base, revisao=revisao)
+
+    esperou, envio = _rodar_em_threads([muda_revisao, envia])
+    assert esperou is True, 'o envio não ficou esperando a trava da revisão'
+    assert isinstance(envio, PermissionDenied), envio
     assert not Documento.objects.exists()
