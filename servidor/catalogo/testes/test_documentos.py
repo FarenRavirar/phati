@@ -733,6 +733,25 @@ def test_eliminar_pelo_administrador_apaga_no_provedor_e_deixa_sombra(base, arm,
     assert evento.detalhes == {'documento_id': documento.pk, 'justificativa': 'Pedido do titular'}
 
 
+def test_eliminar_arquivo_segunda_vez_e_idempotente_sem_provedor_nem_evento(base, arm, admin):
+    """A20: rodar a eliminação duas vezes é idempotente: sem segundo evento, sem segunda chamada ao provedor."""
+    documento = _enviar(admin, base)
+    documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    segunda = documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    assert segunda.estado == 'eliminado'
+    assert len(_eventos('documento_eliminado')) == 1
+    assert arm.chamadas['apagar'] == 1
+
+
+def test_eliminar_ja_eliminado_sem_a_acao_continua_negado(base, arm, admin, curador):
+    """A segunda chamada não vaza estado a quem não tem a ação: continua `PermissionDenied` (404)."""
+    documento = _enviar(admin, base)
+    documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    with pytest.raises(PermissionDenied):
+        documentos.eliminar_documento(curador, documento, 'Pedido do titular')
+    assert len(_eventos('documento_eliminado')) == 1
+
+
 def test_eliminar_administrador_so_de_fazenda_negado_antes_do_provedor(base, arm, admin, conceder_direto):
     """A função de banco exige empresa/plataforma: negar antes de chamar o provedor, senão o asset sai e a linha fica."""
     documento = _enviar(admin, base)
@@ -1292,6 +1311,48 @@ def test_arquivo_exatamente_no_teto_passa_e_um_byte_acima_recusa(base, arm, admi
     assert arm.chamadas['enviar'] == 1
 
 
+def test_limite_padrao_aceita_exatamente_10_milhoes_e_um_byte_acima_recusa(base, arm, admin, settings):
+    """A3: o teto padrão é 10 000 000 bytes. Exatamente nele passa; um byte acima é recusado antes do provedor."""
+    assert settings.ANEXO_TAMANHO_MAXIMO_BYTES == 10_000_000
+    exato = PDF + b'\n' * (10_000_000 - len(PDF))
+    assert len(exato) == 10_000_000
+    _enviar(admin, base, dados=exato)
+    assert arm.chamadas['enviar'] == 1
+    with pytest.raises(DocumentoRecusado, match='acima do limite'):
+        _enviar(admin, base, dados=exato + b'\n')
+    assert arm.chamadas['enviar'] == 1
+
+
+def test_criar_e_editar_categoria_sem_cloudinary_funciona(base, admin, monkeypatch):
+    """Resposta do mantenedor (2026-12-07): categoria não depende de `CLOUDINARY_URL`. Com o armazenamento desligado,
+    criar e editar no serviço seguem funcionando e não chamam o provedor."""
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    categoria = documentos.criar_categoria(admin, base['cenario'].x, 'Sem nuvem', 20)
+    editada = documentos.editar_categoria(admin, categoria, 'Sem nuvem 2', 40, nome_visto='Sem nuvem', validade_vista=20)
+    assert (editada.nome, editada.validade_usual_dias) == ('Sem nuvem 2', 40)
+
+
+def test_envio_sem_categoria_recusado_sem_linha_nem_provedor(base, arm, admin):
+    """Categoria `None` é recusa de negócio (400), não `AttributeError`: sem linha e sem chamada ao provedor."""
+    with pytest.raises(DocumentoRecusado, match=re.escape(documentos.MENSAGEM_CATEGORIA_INVALIDA)):
+        documentos.enviar_documento(admin, base['cenario'].f1, PDF, 'laudo.pdf', None, base['dado'], agora=AGORA)
+    assert Documento.objects.count() == 0
+    assert arm.chamadas['enviar'] == 0
+
+
+def test_link_sem_categoria_recusado_sem_linha(base, arm, admin):
+    with pytest.raises(DocumentoRecusado, match=re.escape(documentos.MENSAGEM_CATEGORIA_INVALIDA)):
+        documentos.enviar_link(admin, base['cenario'].f1, LINK, 'Laudo do Drive', None, base['dado'], agora=AGORA)
+    assert Documento.objects.count() == 0
+
+
+def test_envio_sem_categoria_e_sem_permissao_responde_404_antes_da_categoria(base, arm, usuario):
+    """R7: a permissão vem antes da categoria; quem não pode subir recebe 404, não 400."""
+    with pytest.raises(PermissionDenied):
+        documentos.enviar_documento(usuario, base['cenario'].f1, PDF, 'laudo.pdf', None, base['dado'], agora=AGORA)
+    assert arm.chamadas['enviar'] == 0
+
+
 @pytest.mark.parametrize('dados', [None, 'texto em str', 42])
 def test_envio_com_dados_de_tipo_invalido_recusa_depois_da_permissao(base, arm, admin, usuario, dados):
     """O tipo é conferido antes de `len`; a permissão vem antes do tipo (quem não pode sobe recebe 404, não 400)."""
@@ -1671,10 +1732,11 @@ def test_eliminar_link_sem_justificativa_recusado(base, arm, admin, justificativ
 
 
 def test_eliminar_link_segunda_vez_nao_repete_efeito(base, arm, admin):
+    """A29: a segunda eliminação do link é idempotente (sem 404 para quem tem a ação), sem evento novo e sem provedor."""
     documento = _enviar_link(admin, base)
     documentos.eliminar_documento(admin, documento, 'Pedido')
-    with pytest.raises(PermissionDenied):  # já eliminado: 404 na rota, sem novo evento e sem provedor
-        documentos.eliminar_documento(admin, documento, 'Pedido')
+    segunda = documentos.eliminar_documento(admin, documento, 'Pedido')
+    assert segunda.estado == 'eliminado'
     assert len(_eventos('documento_eliminado')) == 1
     assert arm.chamadas['apagar'] == 0
 

@@ -154,6 +154,8 @@ def _inteiro_positivo(nome, padrao):
 ANEXO_TAMANHO_MAXIMO_BYTES = _inteiro_positivo('PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', 10_000_000)
 ANEXO_LINK_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_LINK_SEGUNDOS', 300)
 ANEXO_PRAZO_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_PRAZO_SEGUNDOS', 15)
+# Idade mínima do órfão para a limpeza (016 R11): valor inicial técnico, não medido, nunca menor que o prazo do upload.
+ANEXO_IDADE_MINIMA_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS', 3600)
 # Só a resposta do mapa com a flag do Google usa esta política: a Map Tiles API serve sessão, viewport e tiles em
 # `tile.googleapis.com`. O MapLibre busca o tile por fetch (`connect-src`) e o desenha como blob (`img-src blob:`, já na do mapa).
 GOOGLE_TILES = 'https://tile.googleapis.com'

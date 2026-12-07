@@ -102,7 +102,7 @@ RAIZ = Path(settings.DIRETORIO_BASE)
 
 
 def test_nginx_conta_o_ip_real_do_cliente_so_de_quem_esta_na_rede_privada():
-    conf = (RAIZ / 'nginx' / 'default.conf').read_text(encoding='utf-8')
+    conf = (RAIZ / 'nginx' / 'templates' / 'default.conf.template').read_text(encoding='utf-8')
     ativas = [linha.strip() for linha in conf.splitlines() if not linha.strip().startswith('#')]  # comentário não vale
     assert 'real_ip_header CF-Connecting-IP;' in ativas
     assert 'set_real_ip_from 172.29.250.0/24;' in ativas

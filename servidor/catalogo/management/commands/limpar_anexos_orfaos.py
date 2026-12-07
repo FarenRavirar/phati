@@ -7,7 +7,7 @@ from django.core.exceptions import PermissionDenied
 from django.core.management.base import BaseCommand, CommandError
 
 from catalogo.armazenamento import AnexosDesligados, FalhaDeArmazenamento
-from catalogo.documentos import IDADE_MINIMA_ORFAO_SEGUNDOS, limpar_anexos_orfaos
+from catalogo.documentos import limpar_anexos_orfaos
 from identidade.models import Pessoa
 
 
@@ -16,11 +16,11 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--operador', type=int, required=True, help='id da pessoa que executa (Administrador da plataforma)')
-        parser.add_argument('--idade-minima-segundos', type=int, default=IDADE_MINIMA_ORFAO_SEGUNDOS,
-                            help='idade mínima, em segundos, para o órfão ser apagado (padrão técnico, não medido)')
+        parser.add_argument('--idade-minima-segundos', type=int, default=None,
+                            help='idade mínima, em segundos, para o órfão ser apagado (padrão: PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS)')
 
     def handle(self, *args, operador, idade_minima_segundos, **opcoes):
-        if idade_minima_segundos < 1:
+        if idade_minima_segundos is not None and idade_minima_segundos < 1:
             raise CommandError('--idade-minima-segundos precisa ser maior que zero')
         try:
             quem = Pessoa.objects.get(pk=operador)

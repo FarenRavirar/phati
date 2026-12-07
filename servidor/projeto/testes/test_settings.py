@@ -355,7 +355,7 @@ def test_politica_do_google_so_acrescenta_a_origem_dos_tiles_em_connect_e_img():
 def test_nginx_entrega_mjs_como_javascript_sem_perder_os_outros_tipos():
     # O mime.types do nginx (1.30 e 1.31.8) não tem `mjs`: sem a regra o MapLibre sai como octet-stream e o módulo é recusado (PR #35).
     # `types` dentro do location substitui o mapa herdado, por isso o bloco inclui o padrão e acrescenta `mjs` ao lado.
-    conf = (CAMINHO.parents[1] / 'nginx' / 'default.conf').read_text(encoding='utf-8')
+    conf = (CAMINHO.parents[1] / 'nginx' / 'templates' / 'default.conf.template').read_text(encoding='utf-8')
     bloco = re.search(r'location /static/ \{(.*?)\n    \}', conf, re.S)
     assert bloco, 'sem location /static/'
     assert re.search(r'^\s*include mime\.types;', bloco.group(1), re.M)
@@ -393,7 +393,13 @@ def test_total_do_monitor_invalido_derruba_o_servidor(monkeypatch, valor):
 
 
 # Anexos (016 R2, R3, R9, R12): o boot não depende das variáveis; limite inválido não sobe.
-_VARIAVEIS_ANEXO = ('CLOUDINARY_URL', 'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', 'PHATI_ANEXO_LINK_SEGUNDOS', 'PHATI_ANEXO_PRAZO_SEGUNDOS')
+_VARIAVEIS_ANEXO = ('CLOUDINARY_URL', 'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', 'PHATI_ANEXO_LINK_SEGUNDOS', 'PHATI_ANEXO_PRAZO_SEGUNDOS',
+                    'PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS')
+# Variável de anexo -> (chave em settings, padrão). Única fonte para os testes de padrão e de limite inválido.
+_CHAVES_ANEXO = {'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES': ('ANEXO_TAMANHO_MAXIMO_BYTES', 10_000_000),
+                 'PHATI_ANEXO_LINK_SEGUNDOS': ('ANEXO_LINK_SEGUNDOS', 300),
+                 'PHATI_ANEXO_PRAZO_SEGUNDOS': ('ANEXO_PRAZO_SEGUNDOS', 15),
+                 'PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS': ('ANEXO_IDADE_MINIMA_SEGUNDOS', 3600)}
 
 
 def test_anexos_sem_variaveis_sobe_com_os_padroes(monkeypatch):
@@ -404,6 +410,7 @@ def test_anexos_sem_variaveis_sobe_com_os_padroes(monkeypatch):
     assert configuracao['ANEXO_TAMANHO_MAXIMO_BYTES'] == 10_000_000
     assert configuracao['ANEXO_LINK_SEGUNDOS'] == 300
     assert configuracao['ANEXO_PRAZO_SEGUNDOS'] == 15
+    assert configuracao['ANEXO_IDADE_MINIMA_SEGUNDOS'] == 3600
 
 
 @pytest.mark.parametrize('valor', ['', '   '])
@@ -429,8 +436,7 @@ def test_teto_link_e_prazo_vem_do_ambiente(monkeypatch):
 @pytest.mark.parametrize('nome', _VARIAVEIS_ANEXO[1:])
 def test_espacos_em_limite_de_anexo_usam_o_padrao(monkeypatch, nome):
     monkeypatch.setenv(nome, '   ')
-    padrao = {'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES': 10_000_000, 'PHATI_ANEXO_LINK_SEGUNDOS': 300, 'PHATI_ANEXO_PRAZO_SEGUNDOS': 15}[nome]
-    chave = {'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES': 'ANEXO_TAMANHO_MAXIMO_BYTES', 'PHATI_ANEXO_LINK_SEGUNDOS': 'ANEXO_LINK_SEGUNDOS', 'PHATI_ANEXO_PRAZO_SEGUNDOS': 'ANEXO_PRAZO_SEGUNDOS'}[nome]
+    chave, padrao = _CHAVES_ANEXO[nome]
     assert runpy.run_path(str(CAMINHO))[chave] == padrao
 
 
@@ -448,5 +454,6 @@ def test_cloudinary_so_vai_aos_conteineres_do_app():
     ancora = compose.split('x-ambiente-app: &ambiente_app', 1)[1].split('# Definição comum das duas pilhas do app.', 1)[0]
     assert 'CLOUDINARY_URL' not in ancora
     app = compose.split('x-app: &app', 1)[1].split('\nservices:', 1)[0]
+    # Repasse exato: a linha tem de ser `NOME: ${NOME:-}` (mesmo nome dos dois lados), não só o nome presente.
     for nome in _VARIAVEIS_ANEXO:
-        assert f'{nome}:' in app
+        assert f'\n    {nome}: ${{{nome}:-}}\n' in app

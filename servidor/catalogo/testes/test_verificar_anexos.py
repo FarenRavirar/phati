@@ -6,6 +6,7 @@ Armazenamento falso (`ArmazenamentoEmMemoria`) e download falso; nenhum dado rea
 
 import http.client
 import io
+import re
 import urllib.error
 import urllib.parse
 
@@ -48,6 +49,30 @@ def _falha_no_download(url):
 
 def _proibido(url):
     raise AssertionError('download chamado sem armazenamento disponível')
+
+
+def _conferir_estrutura_pdf(pdf):
+    """Confere a estrutura mínima que o provedor exige: cabeçalho, catálogo, Pages, MediaBox, xref com offsets reais."""
+    assert pdf.startswith(b'%PDF-1.')
+    assert b'/Type /Catalog' in pdf
+    assert b'/Type /Pages' in pdf
+    assert b'/MediaBox' in pdf
+    marca = re.search(rb'startxref\n(\d+)\n%%EOF\n\Z', pdf)
+    assert marca is not None, 'sem startxref seguido de %%EOF no fim'
+    inicio = int(marca.group(1))
+    assert pdf[inicio:inicio + 5] == b'xref\n', 'startxref não aponta para xref'
+    cabecalho = re.match(rb'xref\n0 (\d+)\n', pdf[inicio:])
+    assert cabecalho is not None, 'xref sem subseção 0 N'
+    total = int(cabecalho.group(1))
+    assert f'/Size {total}'.encode() in pdf
+    entradas = pdf[inicio + cabecalho.end():]
+    for numero in range(1, total):
+        entrada = entradas[numero * 20:(numero + 1) * 20]
+        assert re.fullmatch(rb'\d{10} \d{5} [nf] \n', entrada), f'entrada {numero} do xref malformada'
+        assert entrada[17:18] == b'n', f'objeto {numero} marcado como livre'
+        offset = int(entrada[:10])
+        assert pdf[offset:].startswith(f'{numero} 0 obj'.encode()), f'offset do objeto {numero} não aponta para ele'
+    assert b'trailer' in pdf and b'/Root' in pdf
 
 
 # --- Sucesso e recusa do comando ----------------------------------------------------------------------------------------
@@ -244,3 +269,29 @@ def test_baixar_real_converte_erro_de_rede_sem_vazar_a_url(monkeypatch):
         comando._baixar('https://api.cloudinary.com/v1_1/nuvem/image/download?signature=abc')
     assert erro.value.codigo is None
     assert 'signature' not in str(erro.value)
+
+
+# --- Estrutura do PDF sintético (regressão: a Cloudinary recusou o PDF de 62 bytes com HTTP 400 "Invalid PDF file") ---
+
+
+def test_pdf_sintetico_tem_estrutura_valida_para_o_provedor():
+    _conferir_estrutura_pdf(comando._pdf())
+
+
+def test_conferidor_pega_offset_do_xref_deslocado():
+    """Controle negativo: o conferidor tem de falhar em PDF com offset errado, senão o teste acima não prova nada."""
+    pdf = bytearray(comando._pdf())
+    cabecalho = re.search(rb'xref\n0 \d+\n', pdf)
+    assert cabecalho is not None
+    entrada_1 = cabecalho.end() + 20
+    pdf[entrada_1:entrada_1 + 10] = b'%010d' % (int(pdf[entrada_1:entrada_1 + 10]) + 1)
+    with pytest.raises(AssertionError, match='offset do objeto 1'):
+        _conferir_estrutura_pdf(bytes(pdf))
+
+
+def test_conferidor_pega_pdf_sem_xref():
+    """Mesmo PDF válido, cortado antes do xref: a falta de startxref tem de ser apontada."""
+    pdf = comando._pdf()
+    sem_xref = pdf[:pdf.index(b'xref\n')] + b'%%EOF\n'
+    with pytest.raises(AssertionError, match='startxref'):
+        _conferir_estrutura_pdf(sem_xref)

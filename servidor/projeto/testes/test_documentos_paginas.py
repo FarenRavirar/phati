@@ -391,6 +391,22 @@ def test_eliminar_pelo_administrador_da_plataforma_apaga_e_deixa_sombra(base, ad
     assert arm.chamadas['apagar'] == 1
 
 
+def test_eliminar_duas_vezes_pela_rota_e_idempotente_sem_segundo_provedor(base, admin, arm):
+    """A20: a segunda POST do Administrador não é 404 nem repete o efeito: volta com 302, sem segundo evento nem `apagar`."""
+    documento = _criar_documento(admin, base)
+    assert admin.cliente.post(_url_anexo('anexo_eliminar', documento), {'justificativa': 'Pedido'}).status_code == 302
+    assert admin.cliente.post(_url_anexo('anexo_eliminar', documento), {'justificativa': 'Pedido'}).status_code == 302
+    assert arm.chamadas['apagar'] == 1
+    assert EventoAuditoria.objects.filter(acao='documento_eliminado', alvo_id=documento.pk).count() == 1
+
+
+def test_eliminar_ja_eliminado_por_curador_continua_404(base, cenario, admin, curador_f1, arm):
+    """Quem não tem a ação recebe 404 na segunda chamada também: o estado não aparece."""
+    documento = _criar_documento(admin, base)
+    assert admin.cliente.post(_url_anexo('anexo_eliminar', documento), {'justificativa': 'Pedido'}).status_code == 302
+    assert curador_f1.cliente.post(_url_anexo('anexo_eliminar', documento), {'justificativa': 'x'}).status_code == 404
+
+
 def test_eliminar_sem_justificativa_e_400_e_nada_e_apagado(base, admin, arm):
     documento = _criar_documento(admin, base)
     assert admin.cliente.post(_url_anexo('anexo_eliminar', documento), {'justificativa': ' '}).status_code == 400
@@ -429,6 +445,20 @@ def test_curador_com_uma_fazenda_ve_e_cria_categoria(cenario, curador_f1, base):
     criada = curador_f1.cliente.post(_url_categorias(cenario), {'nome': 'Vistoria', 'validade_usual_dias': '10'})
     assert criada.status_code == 302
     assert CategoriaDocumento.objects.filter(empresa=cenario.x, nome='Vistoria', validade_usual_dias=10).exists()
+
+
+def test_criar_e_editar_categoria_pela_tela_sem_cloudinary_funciona(cenario, curador_f1, base, monkeypatch):
+    """Resposta do mantenedor (2026-12-07): a tela de categoria funciona com o armazenamento desligado (sem `CLOUDINARY_URL`)."""
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    criada = curador_f1.cliente.post(_url_categorias(cenario), {'nome': 'Sem nuvem', 'validade_usual_dias': '20'})
+    assert criada.status_code == 302
+    categoria = CategoriaDocumento.objects.get(empresa=cenario.x, nome='Sem nuvem')
+    editar = reverse('documento_categoria_editar', kwargs={'empresa_id': cenario.x.pk, 'categoria_id': categoria.pk})
+    editada = curador_f1.cliente.post(editar, {'nome': 'Sem nuvem 2', 'validade_usual_dias': '40',
+                                               'nome_visto': 'Sem nuvem', 'validade_vista': '20'})
+    assert editada.status_code == 302
+    categoria.refresh_from_db()
+    assert (categoria.nome, categoria.validade_usual_dias) == ('Sem nuvem 2', 40)
 
 
 def test_categoria_nome_hostil_sai_escapado(cenario, curador_f1):

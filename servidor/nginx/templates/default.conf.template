@@ -16,13 +16,15 @@ map "$request_method $uri" $chave_rotas_publicas {
 }
 limit_req_zone $chave_rotas_publicas zone=rotas_publicas:1m rate=5r/s;
 
-# Limite de taxa do envio de documento (016 R13): zona própria, valor inicial técnico, não medido, configurável. A
+# Limite de taxa do envio de documento (016 R3 e R13): zona própria, valor inicial técnico, não medido, configurável. A
 # `location` da rota de documento só recebe esses POST; chave vazia não conta (doc do nginx) quando o caminho não casa.
+# Este arquivo é um template: o envsubst da imagem (`/docker-entrypoint.d/20-envsubst-on-templates.sh`) troca só as
+# variáveis `PHATI_ANEXO_*` (`NGINX_ENVSUBST_FILTER`, no compose) e grava `conf.d/default.conf`. Padrão 2 em compose.yaml.
 map "$request_method $uri" $chave_anexos {
     "~^POST /empresa/[0-9]+/fazenda/[0-9]+(/estudo/[0-9]+(/revisao/[0-9]+)?)?/documentos$" $binary_remote_addr;
     default "";
 }
-limit_req_zone $chave_anexos zone=anexos:1m rate=2r/s;
+limit_req_zone $chave_anexos zone=anexos:1m rate=${PHATI_ANEXO_TAXA_POR_SEGUNDO}r/s;
 
 # Destino da troca de pilha (spec 009, R2): `alvo.conf` define `$alvo` (serviço do app) e `$pilha` (volume de estáticos).
 # O resolver é o do Docker, com TTL de 1 s: a troca vale no próximo `nginx -s reload`, sem reinício do contêiner.

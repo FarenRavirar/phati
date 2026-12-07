@@ -127,7 +127,7 @@ def test_o_teto_do_documento_vem_da_configuracao_nos_dois_sentidos(settings):
 
 
 def _bloco_da_location_documento():
-    texto = (Path(settings.DIRETORIO_BASE) / 'nginx' / 'default.conf').read_text(encoding='utf-8')
+    texto = (Path(settings.DIRETORIO_BASE) / 'nginx' / 'templates' / 'default.conf.template').read_text(encoding='utf-8')
     bloco = re.search(r'location ~ \^/empresa/.*?/documentos\$\s*\{(.*?)\n    \}', texto, re.DOTALL)
     assert bloco, 'location do envio de documento não encontrada'
     return bloco.group(1)
@@ -141,8 +141,8 @@ def test_nginx_tem_location_propria_para_o_envio_de_documento():
     limite_mb = int(tamanho.group(1))
     assert limite_mb >= math.ceil((settings.ANEXO_TAMANHO_MAXIMO_BYTES + FOLGA_MULTIPART) / (1024 * 1024))
     # `limit_req_zone ... zone=anexos` está fora da location, no topo do arquivo.
-    texto = (Path(settings.DIRETORIO_BASE) / 'nginx' / 'default.conf').read_text(encoding='utf-8')
-    assert re.search(r'limit_req_zone \$chave_anexos zone=anexos:1m rate=\d+r/s;', texto)
+    texto = (Path(settings.DIRETORIO_BASE) / 'nginx' / 'templates' / 'default.conf.template').read_text(encoding='utf-8')
+    assert re.search(r'limit_req_zone \$chave_anexos zone=anexos:1m rate=\$\{PHATI_ANEXO_TAXA_POR_SEGUNDO\}r/s;', texto)
 
 
 def test_nginx_nao_cobre_o_teto_do_app_quando_a_variavel_sobe(settings):
@@ -157,7 +157,7 @@ def test_nginx_nao_cobre_o_teto_do_app_quando_a_variavel_sobe(settings):
 
 def test_nginx_aceita_na_rota_de_api_o_tamanho_do_envio_mais_a_folga():
     # Sem `client_max_body_size` o padrão do nginx é 1 MB e recusa o envio antes do app.
-    texto = (Path(settings.DIRETORIO_BASE) / 'nginx' / 'default.conf').read_text(encoding='utf-8')
+    texto = (Path(settings.DIRETORIO_BASE) / 'nginx' / 'templates' / 'default.conf.template').read_text(encoding='utf-8')
     bloco = re.search(r'location /api/ \{(.*?)\n    \}', texto, re.DOTALL)
     assert bloco, 'bloco location /api/ não encontrado'
     tamanho = re.search(r'client_max_body_size\s+(\d+)m;', bloco.group(1))

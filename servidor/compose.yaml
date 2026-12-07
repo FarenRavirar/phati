@@ -49,6 +49,7 @@ x-app: &app
     PHATI_ANEXO_TAMANHO_MAXIMO_BYTES: ${PHATI_ANEXO_TAMANHO_MAXIMO_BYTES:-}
     PHATI_ANEXO_LINK_SEGUNDOS: ${PHATI_ANEXO_LINK_SEGUNDOS:-}
     PHATI_ANEXO_PRAZO_SEGUNDOS: ${PHATI_ANEXO_PRAZO_SEGUNDOS:-}
+    PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS: ${PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS:-}
   volumes:
     - pacotes:${PHATI_PACOTES_DIR:-/pacotes}  # versões do pacote offline (004b); sem volume sumiriam a cada recriação do contêiner
     - camadas:${PHATI_CAMADAS_DIR:-/camadas}  # originais e prévias de camada (008 D114 c); disco privado, sem rota pública
@@ -130,12 +131,21 @@ services:
 
   nginx:
     image: nginx:1.31-alpine@sha256:785835ea65db4bba6f021acc0f3be91b0fef76a53fe41f8588c6698d2aed0606
+    environment:
+      # Template `templates/default.conf.template` (envsubst oficial da imagem, 016 R3): só `PHATI_ANEXO_*` é trocado.
+      # Padrão 2 r/s, o valor inicial técnico de antes; `:-` cobre variável vazia.
+      NGINX_ENVSUBST_FILTER: ^PHATI_ANEXO_
+      PHATI_ANEXO_TAXA_POR_SEGUNDO: ${PHATI_ANEXO_TAXA_POR_SEGUNDO:-2}
     ports:
       - "127.0.0.1:8080:8080"
+    tmpfs:
+      # A imagem grava `conf.d/default.conf` ao subir (o envsubst não escreve em diretório somente leitura). O `include`
+      # padrão lê só `conf.d/*.conf` (topo). Tmpfs: a saída é do contêiner, não do clone.
+      - /etc/nginx/conf.d
     volumes:
       # Diretório, não arquivo: o `git checkout` troca o inode de arquivo montado e o nginx deixa de ver a mudança. O
-      # `include` padrão lê só `conf.d/*.conf` (topo), então o `alvo/` aninhado fica de fora do conf.d.
-      - ./nginx:/etc/nginx/conf.d:ro
+      # `alvo/` fica fora deste diretório (o envsubst procura `*.template` só dentro dele).
+      - ./nginx/templates:/etc/nginx/templates:ro
       # Diretório, não arquivo: o script troca o `alvo.conf` por substituição de inode (spec 009, Arquitetura).
       - ${PHATI_ALVO_DIR:-./nginx/alvo}:/etc/nginx/alvo:ro
       - estaticos_azul:/estaticos_azul:ro

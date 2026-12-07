@@ -83,7 +83,7 @@ comando_subir_ativa() {
 # montagem: link simbólico (120000) ou diretório (040000) com o mesmo nome não serve (medido com git ls-tree).
 infra_faltando() {
   local rev="$1" arq modo
-  for arq in servidor/compose.implantacao.yaml servidor/nginx/default.conf; do
+  for arq in servidor/compose.implantacao.yaml servidor/nginx/templates/default.conf.template; do
     modo="$(git ls-tree "$rev" -- "$arq" | cut -d' ' -f1)"
     [[ "$modo" == 100644 || "$modo" == 100755 ]] || { echo "$arq"; return 0; }
   done
@@ -106,7 +106,7 @@ erro() {
   elif [[ "$antes_da_troca" == 1 && "$legado" == 1 ]]; then
     echo "AVISO: o app legado da 006 segue servindo." >&2
   fi
-  # X3c: o clone não pode ficar no SHA que falhou (uma reinicialização da VM leria o default.conf dele). Só volta ao SHA que
+  # X3c: o clone não pode ficar no SHA que falhou (uma reinicialização da VM leria o template dele). Só volta ao SHA que
   # estava no ar; falha do checkout é avisada e não troca a mensagem do erro original.
   if [[ "$repo_mudou" == 1 && "$anterior" != "$sha" ]] && git cat-file -e "$anterior^{commit}" 2>/dev/null; then
     if [[ -n "$(infra_faltando "$anterior")" ]]; then
@@ -276,17 +276,22 @@ conteudo_alvo() { local cor="$1"; printf 'set $alvo app_%s;\nset $pilha %s;' "$c
 
 # nginx -t e reload. Sem `ativa` não há nginx com o `alvo.conf` novo (o da 006 não monta o diretório): sobe o contêiner, que
 # lê o alvo.conf ao iniciar. Com `ativa`, valida e recarrega o que já está de pé.
+# Template (016 R3): o envsubst roda na subida do contêiner e o reload não o repete. Por isso o `run --rm` valida o template
+# novo (e as PHATI_ANEXO_* do .env) num contêiner descartável antes de tocar no vivo; depois o envsubst oficial re-renderiza
+# dentro do vivo. Valor inválido: o `run` reprova, o `return 1` cai na falha do passo e o nginx vivo segue com a config anterior.
 nginx_recarrega() {
   if [[ -z "$ativa" ]]; then
     compor run --rm --no-deps nginx nginx -t >/dev/null || return 1
     compor up -d --no-deps nginx >/dev/null || return 1
     return 0
   fi
+  compor run --rm --no-deps nginx nginx -t >/dev/null || return 1
+  compor exec -T nginx sh /docker-entrypoint.d/20-envsubst-on-templates.sh >/dev/null || return 1
   compor exec -T nginx nginx -t >/dev/null || return 1
   compor exec -T nginx nginx -s reload >/dev/null || return 1
 }
 # Autocura do nginx, antes de qualquer build ou troca. Se o clone foi recriado sob um nginx existente, o bind de
-# `servidor/nginx` aponta para diretório vazio: o contêiner é recriado (lê o alvo.conf atual ao subir). Sem contêiner nginx
+# `servidor/nginx/templates` aponta para diretório vazio: o contêiner é recriado (lê o alvo.conf e renderiza o template ao subir). Sem contêiner nginx
 # (primeira implantação de verdade), não faz nada. A marca sim/nao vem do próprio contêiner: falha do exec é erro, não
 # "arquivo ausente". Com a recriação antes da troca, o alvo.conf ainda é o anterior: a reversão de `trocar` não precisa recarregar.
 # Legado da 006 sem `ativa` e sem alvo.conf: nada a curar; `trocar` grava o alvo.conf e sobe o nginx. Falha do inspect ou
@@ -303,10 +308,10 @@ nginx_autocura() {
   fi
   if [[ "$estado" == true ]]; then
     motivo=bind-obsoleto
-    marca="$(compor exec -T nginx sh -c 'if [ -f /etc/nginx/conf.d/default.conf ]; then echo sim; else echo nao; fi')" || marca=""
+    marca="$(compor exec -T nginx sh -c 'if [ -f /etc/nginx/templates/default.conf.template ]; then echo sim; else echo nao; fi')" || marca=""
     if [[ "$marca" != sim && "$marca" != nao ]]; then
       registrar "nginx-verificacao-falhou"
-      echo "ERRO: não consegui verificar /etc/nginx/conf.d/default.conf no nginx (exec falhou ou saída inesperada)" >&2
+      echo "ERRO: não consegui verificar /etc/nginx/templates/default.conf.template no nginx (exec falhou ou saída inesperada)" >&2
       return 1
     fi
     [[ "$marca" == nao ]] || return 0

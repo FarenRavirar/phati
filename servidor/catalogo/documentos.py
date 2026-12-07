@@ -203,6 +203,8 @@ def _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao):
     """Permissão antes do conteúdo (016 R7): sem `subir_documento` a recusa é 404 mesmo com conteúdo inválido."""
     _exigir_pode_subir(pessoa, fazenda, categoria_dado)
     _exigir_revisao_gravavel(pessoa, fazenda, revisao)
+    if categoria is None:  # sem categoria não há anexo (R7): recusa de negócio, não AttributeError
+        raise DocumentoRecusado(MENSAGEM_CATEGORIA_INVALIDA)
     if categoria.empresa_id != fazenda.empresa_id or categoria.arquivada_em is not None:
         raise DocumentoRecusado(MENSAGEM_CATEGORIA_INVALIDA)
     if categoria_dado.empresa_id != fazenda.empresa_id:
@@ -728,11 +730,11 @@ def eliminar_documento(pessoa, documento, justificativa):
     if not isinstance(justificativa, str) or '\x00' in justificativa or not justificativa.strip():
         raise DocumentoRecusado('Justificativa obrigatória para eliminar.')
     with com_permissao(pessoa, 'eliminar_documento'):
-        atual = Documento.objects.select_related('fazenda').filter(pk=documento.pk).exclude(estado='eliminado').first()
-        if atual is None:
-            raise PermissionDenied
-        if not _pode_eliminar(pessoa, atual.fazenda):
-            raise PermissionDenied  # negado antes de qualquer chamada ao provedor
+        atual = Documento.objects.select_related('fazenda').filter(pk=documento.pk).first()
+        if atual is None or not _pode_eliminar(pessoa, atual.fazenda):
+            raise PermissionDenied  # negado antes de qualquer chamada ao provedor e antes de revelar o estado
+        if atual.estado == 'eliminado':
+            return atual  # segunda eliminação: sem evento novo, sem provedor, sem gravação (A20, A29)
         if atual.estado == 'pendente':  # envio em curso: eliminar agora apagaria um asset que pode estar subindo
             raise DocumentoRecusado('Envio em andamento: não é possível eliminar agora.')
         public_id, recurso = atual.cloud_public_id, atual.cloud_resource_type
@@ -987,18 +989,13 @@ def documento_para_acao(pessoa, publico_id, acao):
 
 
 def documento_para_eliminar(pessoa, publico_id):
-    """Documento pelo `publico_id` para a eliminação definitiva: a mesma decisão de `_pode_eliminar` (R23)."""
+    """Documento pelo `publico_id` para a eliminação definitiva: a mesma decisão de `_pode_eliminar` (R23). Inclui o já
+    eliminado: a segunda eliminação é idempotente (A20, A29), não 404 para quem tem a ação."""
     with com_permissao(pessoa, 'eliminar_documento'):
-        documento = (Documento.objects.select_related('empresa', 'fazenda').filter(publico_id=publico_id)
-                     .exclude(estado='eliminado').first())
+        documento = Documento.objects.select_related('empresa', 'fazenda').filter(publico_id=publico_id).first()
         if documento is None or not _pode_eliminar(pessoa, documento.fazenda):
             raise PermissionDenied
     return documento
-
-
-# shortcut: idade mínima técnica para a limpeza tocar em asset ou linha pendente/falhou, valor inicial não medido;
-# suba só com medição do upload real. Configurável pelo comando (`--idade-minima-segundos`).
-IDADE_MINIMA_ORFAO_SEGUNDOS = 3600
 
 
 def _idade_minima_efetiva(idade_minima_segundos):
@@ -1042,7 +1039,7 @@ def _apagar_asset_sem_linha(arm, pessoa, item, limite):
         return 0, 1
 
 
-def limpar_anexos_orfaos(pessoa, agora=None, idade_minima_segundos=IDADE_MINIMA_ORFAO_SEGUNDOS):
+def limpar_anexos_orfaos(pessoa, agora=None, idade_minima_segundos=None):
     """Apaga o que sobrou de envio interrompido (016 T3.3, R1, R11, R12). Devolve (por linha, sem linha, ignorados).
 
     1. Linhas `pendente`/`falhou` mais velhas que a idade efetiva: marca `falhou` (CAS só de `pendente`) e, depois do
@@ -1052,6 +1049,8 @@ def limpar_anexos_orfaos(pessoa, agora=None, idade_minima_segundos=IDADE_MINIMA_
     A idade efetiva nunca é menor que `ANEXO_PRAZO_SEGUNDOS`: um upload ainda em curso não é cancelado. Idempotente:
     apagar asset inexistente é sucesso no adaptador. Falha de um asset conta em `ignorados` e não para a limpeza."""
     agora = agora or timezone.now()
+    if idade_minima_segundos is None:  # padrão vem do ambiente (`PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS`, R11)
+        idade_minima_segundos = settings.ANEXO_IDADE_MINIMA_SEGUNDOS
     limite = agora - timedelta(seconds=_idade_minima_efetiva(idade_minima_segundos))
     arm = armazenamento_atual()
     if not arm.disponivel():
