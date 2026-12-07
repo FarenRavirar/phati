@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 
 log = logging.getLogger(__name__)
 
@@ -341,7 +342,20 @@ def _criado_em_de(bruto: Any) -> datetime | None:
         raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA) from None
 
 
+_memoria_de_teste: ArmazenamentoDeAnexos | None = None  # um por processo: gunicorn sobe com 1 worker (Dockerfile)
+
+
 def armazenamento_atual() -> ArmazenamentoDeAnexos:
+    global _memoria_de_teste
+    if settings.ARMAZENAMENTO_TESTE:
+        # Guard: o adaptador em memória só vale no ambiente de teste de navegador; fora dele, recusa na hora.
+        if settings.ARMAZENAMENTO_TESTE != 'memoria' or settings.AMBIENTE != 'teste':
+            raise ImproperlyConfigured('PHATI_ARMAZENAMENTO_TESTE só vale como memoria, com PHATI_AMBIENTE=teste.')
+        if _memoria_de_teste is None:
+            from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria  # import tardio: o módulo importa este
+
+            _memoria_de_teste = ArmazenamentoEmMemoria()
+        return _memoria_de_teste
     url = settings.CLOUDINARY_URL
     if not url:
         return ArmazenamentoDesligado()

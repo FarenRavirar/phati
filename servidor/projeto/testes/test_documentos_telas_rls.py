@@ -14,7 +14,7 @@ from django.urls import reverse
 from catalogo import documentos
 from catalogo.armazenamento import ArmazenamentoDesligado
 from catalogo.models import CategoriaDocumento, Estudo, Tema
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 from permissao.models import Cargo, CargoPermissao, CategoriaDado
 from projeto.testes.test_documentos_paginas import _entrar
 

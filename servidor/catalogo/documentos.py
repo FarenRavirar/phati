@@ -14,7 +14,7 @@ from django.db import DEFAULT_DB_ALIAS, IntegrityError, connections, transaction
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
-from catalogo.alcance import revisoes_atuais, revisoes_consultaveis
+from catalogo.alcance import revisoes_atuais, revisoes_consultaveis, revisoes_consultaveis_em_lote
 from catalogo.armazenamento import (
     MENSAGEM_ANEXOS_DESLIGADOS, PREFIXO_ANEXOS, TAG_ANEXO, AnexosDesligados, ArmazenamentoDesligado,
     FalhaDeArmazenamento, armazenamento_atual,
@@ -71,7 +71,8 @@ class CotaExcedida(Exception):
 
 def texto_mb(valor_bytes):
     """MB decimal (1 MB = 1.000.000 bytes) sem zeros à direita, com vírgula. Uma só formatação para a casca e a auditoria."""
-    return f'{valor_bytes / 1_000_000:.2f}'.rstrip('0').rstrip('.').replace('.', ',')
+    # 6 casas: 1 MB = 1.000.000 bytes, então 6 casas são exatas. Com 2, 1 byte de cota saía "0 MB" (016 T7.1, fazenda.spec.js).
+    return f'{valor_bytes / 1_000_000:.6f}'.rstrip('0').rstrip('.').replace('.', ',')
 
 
 def mensagem_de_cota(uso, cota):
@@ -348,9 +349,29 @@ def listar_documentos(pessoa, fazenda):
         return [documento for documento in candidatos if _listavel(pessoa, fazenda, documento, revisoes_visiveis)]
 
 
+def contar_documentos_em_lote(pessoa, fazendas):
+    """Anexos `ativo` visíveis por fazenda, em consultas fixas (a lista de fazendas paga por página, não por linha).
+    Devolve `{fazenda_id: n}` só para as fazendas com a seção de anexos visível (`secoes_de_anexos_em_lote`): fora dela
+    não há número nenhum no dicionário (ausente ≠ zero)."""
+    com_secao = secoes_de_anexos_em_lote(pessoa, fazendas)
+    if not com_secao:
+        return {}
+    contagem = dict.fromkeys(com_secao, 0)
+    fazendas_com_secao = [f for f in fazendas if f.pk in com_secao]
+    with com_permissao(pessoa, 'baixar_documento'):
+        visiveis = set(revisoes_consultaveis_em_lote(pessoa, fazendas_com_secao).values_list('pk', flat=True))
+        ativos = Documento.objects.filter(fazenda_id__in=contagem, estado='ativo').select_related('fazenda', 'categoria_dado')
+        for documento in ativos:
+            if _listavel(pessoa, documento.fazenda, documento, visiveis):
+                contagem[documento.fazenda_id] += 1
+    return contagem
+
+
 def contar_documentos(pessoa, fazenda):
-    """Só `ativo` conta como ativo: arquivado fica na lista e fora da contagem (R10, decisão 20)."""
-    return sum(1 for documento in listar_documentos(pessoa, fazenda) if documento.estado == 'ativo')
+    """Só `ativo` conta como ativo: arquivado fica na lista e fora da contagem (R10, decisão 20). Mesma regra do lote.
+    Sem `baixar_documento` numa categoria da empresa devolve 0 (contrato antigo, testado em test_documentos): quem mostra
+    o número na tela checa `secao_de_anexos_visivel` antes, e a lista de fazendas usa o lote, que não devolve a fazenda."""
+    return contar_documentos_em_lote(pessoa, [fazenda]).get(fazenda.pk, 0)
 
 
 def documento_vencido(documento, hoje):
@@ -395,11 +416,25 @@ def anexos_ligados():
     return not isinstance(armazenamento_atual(), ArmazenamentoDesligado)
 
 
+def secoes_de_anexos_em_lote(pessoa, fazendas):
+    """pks das fazendas em que a seção "Anexos" existe (telas §1): `baixar_documento` numa categoria de dado da empresa.
+    Uma consulta de categorias para todas as empresas das fazendas dadas."""
+    fazendas = list(fazendas)
+    if not fazendas:
+        return set()
+    with com_permissao(pessoa, 'baixar_documento'):
+        categorias = {}  # `empresa` no select: agrupar sem uma consulta por categoria
+        for categoria in CategoriaDado.objects.filter(empresa_id__in={f.empresa_id for f in fazendas}).select_related('empresa'):
+            categorias.setdefault(categoria.empresa.pk, []).append(categoria)
+        return {
+            f.pk for f in fazendas
+            if any(pode(pessoa, 'baixar_documento', f, categoria=c) for c in categorias.get(f.empresa_id, ()))
+        }
+
+
 def secao_de_anexos_visivel(pessoa, fazenda):
     """Seção "Anexos" (telas §1): só com `baixar_documento` numa categoria de dado da empresa. Sem isso, a seção não existe."""
-    with com_permissao(pessoa, 'baixar_documento'):
-        categorias = CategoriaDado.objects.filter(empresa_id=fazenda.empresa_id)
-        return any(pode(pessoa, 'baixar_documento', fazenda, categoria=categoria) for categoria in categorias)
+    return fazenda.pk in secoes_de_anexos_em_lote(pessoa, [fazenda])
 
 
 def pode_baixar_na_fazenda(pessoa, fazenda):

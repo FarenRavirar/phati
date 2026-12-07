@@ -33,6 +33,9 @@
 // push proibido (dev, main, --delete, :ref, +ref, e push sem destino com a branch atual dev/main), regra
 // `push-proibido`; o force segue em `push-force`. O merge
 // tambem fica no `permissions.ask` de .claude/settings.json (segunda camada).
+// Decisao do mantenedor (2026-12-06): o repo phati-specs (../phati-specs, por realpath) recebe docs direto em main.
+// Nele, so o destino main e isento de `push-proibido`; dev, --all/--branches/--mirror, --delete, `:ref`, `+ref`
+// e push sem destino em dev/main seguem negados, e --force segue em `push-force`. Alvo indeterminado nao isenta.
 // Sem regra de SQL: nao ha banco de producao local.
 //
 // Falha aberta, deliberadamente: payload ilegivel ou erro interno sai com 0. Um
@@ -42,6 +45,7 @@
 'use strict';
 
 const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const { percorrer, desmontarGit } = require(path.join(__dirname, 'shell-analise.js'));
@@ -124,19 +128,53 @@ function pushProibido(alvo) {
   });
 }
 
-// Push sem destino (`git push`, `git push origin`, `git push origin HEAD`) empurra a branch atual.
-// Alvo = o repositório que o comando escolhe (cd, git -C); se a branch atual for dev/main, nega.
-// Alvo indeterminado ou HEAD destacado: falha aberta (o branch-gate já nega o indeterminado no commit).
-function pushSemDestinoProtegido(command, cwd) {
-  const { achados } = coletar(command, cwd || process.cwd(), 'push');
-  return achados.some((alvo) => {
-    if (alvo.profundidade || alvo.indeterminado || !alvo.dir) return false;
-    const posicionais = alvo.resto.map((p) => p.v).filter((v) => !v.startsWith('-'));
-    const implicito = posicionais.length <= 1 || (posicionais.length === 2 && posicionais[1] === 'HEAD');
-    if (!implicito) return false;
-    const ramo = gitNoAlvo(alvo, ['symbolic-ref', '--short', '-q', 'HEAD']);
-    return ramo.status === 0 && BRANCHES_PROTEGIDAS.has(ramo.out);
+// phati-specs = ../phati-specs a partir da raiz do repo do hook, por realpath. Alvo que não se determina
+// (indeterminado, sem diretório, --git-dir/--work-tree, profundidade) não é o phati-specs.
+function ehSpecs(alvo) {
+  if (alvo.profundidade || alvo.indeterminado || !alvo.dir || alvo.gitDir || alvo.workTree) return false;
+  try {
+    const specs = fs.realpathSync(path.resolve(__dirname, '..', '..', '..', 'phati-specs'));
+    return fs.realpathSync(alvo.dir) === specs;
+  } catch {
+    return false;
+  }
+}
+
+// Um `git push` (achado do coletar, um por comando simples): nega se houver argumento proibido, ou se for push
+// sem destino com a branch atual protegida. Alvo phati-specs: só o destino main é isento.
+// Push sem destino empurra a branch atual; alvo indeterminado ou HEAD destacado: falha aberta.
+function violaPush(alvo) {
+  const isenta = ehSpecs(alvo) ? 'main' : null;
+  const protegida = (nome) => BRANCHES_PROTEGIDAS.has(nome) && nome !== isenta;
+  const args = alvo.resto.map((p) => p.v);
+  const argProibido = args.some((arg) => {
+    if (['--all', '--branches', '--mirror', '--delete', '-d'].includes(arg)) return true;
+    if (arg.startsWith(':') || arg.startsWith('+')) return true;
+    const destino = arg.includes(':') ? arg.slice(arg.lastIndexOf(':') + 1) : arg;
+    return protegida(destino.replace(/^refs\/heads\//, ''));
   });
+  if (argProibido) return true;
+  if (alvo.indeterminado || !alvo.dir) return false;
+  const posicionais = args.filter((v) => !v.startsWith('-'));
+  const implicito = posicionais.length <= 1 || (posicionais.length === 2 && posicionais[1] === 'HEAD');
+  if (!implicito) return false;
+  const ramo = gitNoAlvo(alvo, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  return ramo.status === 0 && protegida(ramo.out);
+}
+
+// Regra `push-proibido` por comando simples: os achados do coletar (alvo de cada git push) e, como antes,
+// o texto dado de echo/rg sem aspas (`echo git push origin main` continua negado, sem relaxar).
+function pushProibidoNoAlvo(command, cwd) {
+  const raiz = cwd || process.cwd();
+  const { achados } = coletar(command, raiz, 'push');
+  if (achados.some((alvo) => !alvo.profundidade && violaPush(alvo))) return true;
+  let dado = false;
+  percorrer(command, [raiz], (cmd) => {
+    if (cmd.profundidade || !cmd.dado) return;
+    const trecho = [cmd.nome, ...cmd.palavras.filter((p) => !p.citado).map((p) => p.v)].join(' ');
+    if (pushProibido(trecho)) dado = true;
+  });
+  return dado;
 }
 
 // [nome, decisao, motivo]. Ordem importa: a primeira que casa decide.
@@ -170,8 +208,8 @@ const REGRAS = [
   {
     nome: 'push-proibido',
     decisao: 'deny',
-    casa: (ctx) => pushProibido(ctx.alvo) || pushSemDestinoProtegido(ctx.command, ctx.cwd),
-    porque: 'AGENTS.md §Git: push direto para dev ou main (inclusive sem destino, com a branch atual dev ou main), push --all/--branches/--mirror, push --delete, refspec `:ref` (apaga branch) e refspec `+ref` (força) são proibidos. Dev entra só por merge de PR; main só por promoção pelo workflow.',
+    casa: (ctx) => pushProibidoNoAlvo(ctx.command, ctx.cwd),
+    porque: 'AGENTS.md §Git: push direto para dev ou main (inclusive sem destino, com a branch atual dev ou main), push --all/--branches/--mirror, push --delete, refspec `:ref` (apaga branch) e refspec `+ref` (força) são proibidos. Dev entra só por merge de PR; main só por promoção pelo workflow. Exceção: o repo phati-specs recebe docs direto em main (decisão do mantenedor, 2026-12-06).',
   },
 
   // --- `ask`: exige autorizacao nominal por acao (§Decisao, pausa e duvida) ---

@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 import pytest
 
 from catalogo import documentos
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Estudo, RevisaoEstudo, Tema
 from permissao.models import CategoriaDado
 from permissao.pode import com_permissao, esquecer

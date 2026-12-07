@@ -5,6 +5,7 @@ Dado sintético; o armazenamento é o falso em memória de `catalogo/testes/supo
 são da Fase 6; aqui os GET conferem o status e o contexto/HTML mínimo.
 """
 
+import re
 import uuid
 from datetime import timedelta
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ from catalogo import documentos
 from catalogo.armazenamento import MENSAGEM_ANEXOS_DESLIGADOS, AnexosDesligados, ArmazenamentoDesligado, FalhaDeArmazenamento
 from catalogo.documentos import CotaExcedida, DocumentoRecusado
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo, Tema
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 from comum.models import EventoAuditoria
 from identidade.models import Pessoa
 from permissao.models import Cargo, CargoPermissao, CategoriaDado
@@ -246,7 +247,15 @@ def test_envio_sem_cloudinary_e_503(admin, base, monkeypatch):
     monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
     resposta = _upload(admin.cliente, base)
     assert resposta.status_code == 503
-    assert 'CLOUDINARY_URL' in resposta.content.decode()
+    html = resposta.content.decode()
+    assert 'CLOUDINARY_URL' in html
+    assert 'class="ag-aviso"' in html  # o aviso sai na casca (aviso.html), não em texto puro
+    # página de erro de anexo (anexos_erro.html, telas §1): sem formulário de arquivo, com o link de volta à fazenda
+    fazenda = base['cenario'].f1
+    link = reverse('fazenda', kwargs={'empresa_id': fazenda.empresa_id, 'fazenda_id': fazenda.pk})
+    assert f'href="{link}"' in html
+    assert 'Voltar para a fazenda' in html
+    assert 'name="arquivo"' not in html
     assert not Documento.objects.exists()
 
 
@@ -633,6 +642,21 @@ def test_cota_invalida_e_400_sem_gravar(cenario, admin, valor):
     assert not CotaArmazenamento.objects.exists()
 
 
+def test_cota_recusada_devolve_o_valor_digitado_em_campo_de_texto(cenario, admin):
+    """Regressão (016 T7.1): campo `type=number` apaga o texto inválido ao voltar do 400 (o navegador sanitiza). O campo é
+    texto com `inputmode=numeric`, e o servidor segue validando; o valor digitado volta no `value` da linha."""
+    resposta = admin.cliente.post(_url_armazenamento_fazenda(cenario, cenario.f1), {'cota_mb': 'dez'})
+    assert resposta.status_code == 400
+    html = resposta.content.decode()
+    achado = re.search(r'<input[^>]*name="cota_mb"[^>]*>', html)
+    assert achado is not None, 'campo cota_mb ausente na página de armazenamento'
+    campo = achado.group(0)
+    assert 'type="text"' in campo
+    assert 'inputmode="numeric"' in campo
+    assert 'value="dez"' in campo
+    assert not CotaArmazenamento.objects.exists()
+
+
 def test_cota_exige_administrador_da_empresa_inteira(cenario, curador_f1, tecnico, cpf_novo, conceder_direto):
     so_fazenda = _entrar(cpf_novo, conceder_direto, cenario, cenario.cargos_x['administrador'], cenario.f1)
     for pessoa in (curador_f1, tecnico, so_fazenda):
@@ -655,7 +679,7 @@ def test_ajuste_reduz_abaixo_do_uso_nao_apaga_e_bloqueia_novo_envio(cenario, adm
     assert Documento.objects.filter(pk=documento.pk, estado='ativo').exists()
     assert _upload(admin.cliente, base).status_code == 409
     html = admin.cliente.get(_url_armazenamento(cenario)).content.decode()
-    assert 'Cota (1 MB) abaixo do uso atual (1 MB). Nada foi apagado;' in html  # texto de R25 (telas §9)
+    assert 'Cota (1 MB) abaixo do uso atual (1,000021 MB). Nada foi apagado;' in html  # texto de R25 (telas §9); uso 1.000.021 bytes
 
 
 # --- Tela global da plataforma (R26) ---------------------------------------------------------------------------------------

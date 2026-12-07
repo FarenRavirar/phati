@@ -101,3 +101,49 @@ test('a prova do mapa desligado roda à parte: fora da rodada comum, e sozinha c
     else process.env.PHATI_PROVA_GOOGLE = anteriorGoogle;
   }
 });
+
+test('a prova dos anexos desligados roda à parte: fora da rodada comum, e sozinha com PHATI_PROVA_ANEXOS_DESLIGADOS=1', () => {
+  const salvo = { g: process.env.PHATI_PROVA_GOOGLE, m: process.env.PHATI_PROVA_MAPA_DESLIGADO, a: process.env.PHATI_PROVA_ANEXOS_DESLIGADOS };
+  try {
+    delete process.env.PHATI_PROVA_GOOGLE;
+    delete process.env.PHATI_PROVA_MAPA_DESLIGADO;
+    delete process.env.PHATI_PROVA_ANEXOS_DESLIGADOS;
+    const comum = carregar();
+    assert.equal(comum.testMatch, '*.spec.js');
+    for (const projeto of comum.projects) {
+      assert.ok([].concat(projeto.testIgnore).some((r) => r.test('navegador/anexos_desligado.spec.js')), projeto.name);
+    }
+    process.env.PHATI_PROVA_ANEXOS_DESLIGADOS = '1';
+    const so = carregar();
+    assert.equal(so.testMatch, 'anexos_desligado.spec.js');
+    for (const projeto of so.projects) {
+      assert.ok(![].concat(projeto.testIgnore ?? []).some((r) => r.test('navegador/anexos_desligado.spec.js')), projeto.name);
+    }
+    process.env.PHATI_PROVA_ANEXOS_DESLIGADOS = 'sim'; // só o valor 1 liga
+    assert.equal(carregar().testMatch, '*.spec.js');
+  } finally {
+    for (const [nome, valor] of [['PHATI_PROVA_GOOGLE', salvo.g], ['PHATI_PROVA_MAPA_DESLIGADO', salvo.m], ['PHATI_PROVA_ANEXOS_DESLIGADOS', salvo.a]]) {
+      if (valor === undefined) delete process.env[nome];
+      else process.env[nome] = valor;
+    }
+  }
+});
+
+test('as provas são exclusivas: anexos com o Google ou com o mapa desligado falha clara, não prova calada', () => {
+  const salvo = { g: process.env.PHATI_PROVA_GOOGLE, m: process.env.PHATI_PROVA_MAPA_DESLIGADO, a: process.env.PHATI_PROVA_ANEXOS_DESLIGADOS };
+  try {
+    delete process.env.PHATI_PROVA_GOOGLE;
+    delete process.env.PHATI_PROVA_MAPA_DESLIGADO;
+    process.env.PHATI_PROVA_ANEXOS_DESLIGADOS = '1';
+    process.env.PHATI_PROVA_GOOGLE = '1';
+    assert.throws(() => carregar(), /exclusivas/);
+    delete process.env.PHATI_PROVA_GOOGLE;
+    process.env.PHATI_PROVA_MAPA_DESLIGADO = '1';
+    assert.throws(() => carregar(), /exclusivas/);
+  } finally {
+    for (const [nome, valor] of [['PHATI_PROVA_GOOGLE', salvo.g], ['PHATI_PROVA_MAPA_DESLIGADO', salvo.m], ['PHATI_PROVA_ANEXOS_DESLIGADOS', salvo.a]]) {
+      if (valor === undefined) delete process.env[nome];
+      else process.env[nome] = valor;
+    }
+  }
+});

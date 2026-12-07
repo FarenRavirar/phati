@@ -42,6 +42,7 @@ _MENSAGEM_RECUSA_GENERICA = 'Operação recusada. Confira os dados e tente de no
 # Só estes textos chegam à resposta: a exceção nunca é repassada (o que não estiver aqui vira o genérico).
 _MENSAGEM_CHAVE_INVALIDA = 'Chave de envio inválida.'
 _SALVAR_CATEGORIA = 'Salvar categoria'  # rótulo do botão da edição (repetido 3x: Sonar)
+_ENVIAR_ANEXO = 'Enviar anexo'  # título e rótulo do envio, em três pontos (repetido 3x: Sonar)
 _TEXTOS_DE_RECUSA = {texto: texto for texto in (*documentos.MENSAGENS_DE_RECUSA, _MENSAGEM_COTA_INVALIDA,
                                                 _MENSAGEM_CHAVE_INVALIDA)}
 
@@ -157,7 +158,7 @@ _MENSAGEM_ACIMA_DO_LIMITE = 'Arquivo acima do limite de anexo.'  # texto já no 
 
 def _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao):
     """Grava o envio. Devolve `None` quando gravou, ou `(código HTTP, texto, onde)` da recusa; `onde` é `arquivo`, `validade`
-    (vai ao campo do formulário) ou `None` (aviso da casca)."""
+    (vai ao campo do formulário), `desligado` (vai à página de erro da casca, telas §1) ou `None` (aviso da casca)."""
     try:
         validade = _data_do_post(requisicao, 'validade_em')
         chave = _chave_do_post(requisicao)
@@ -167,7 +168,7 @@ def _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estud
     except PermissionDenied:
         raise Http404 from None
     except AnexosDesligados:
-        return 503, MENSAGEM_ANEXOS_DESLIGADOS, None
+        return 503, MENSAGEM_ANEXOS_DESLIGADOS, 'desligado'
     except CotaExcedida as erro:
         return 409, erro.mensagem, None  # texto de R25 montado pelo serviço, com uso e cota
     except DocumentoRecusado as erro:
@@ -230,7 +231,7 @@ def _pagina_do_envio(requisicao, fazenda, estudo, revisao=None, *, categoria=Non
     sugerida = _sugerida(documento_atual) if documento_atual is not None else ''
     valor_validade = _validade_do_post(requisicao) if requisicao.method == 'POST' and pode_definir else sugerida
     contexto = {
-        'titulo': 'Enviar anexo', 'subtitulo': fazenda.nome, 'desligado': not documentos.anexos_ligados(),
+        'titulo': _ENVIAR_ANEXO, 'subtitulo': fazenda.nome, 'desligado': not documentos.anexos_ligados(),
         'erro': erro, 'erro_arquivo': erro_arquivo, 'erro_validade': erro_validade,
         'cancelar': _destino_do_envio(fazenda.empresa_id, fazenda, estudo, revisao),
         'chave_envio': _chave_para_formulario(requisicao),
@@ -245,6 +246,16 @@ def _pagina_do_envio(requisicao, fazenda, estudo, revisao=None, *, categoria=Non
     }
     resposta = renderizar_na_casca(requisicao, 'anexos_envio.html', contexto, empresa=fazenda.empresa, fazenda=fazenda,
                                    estudo=estudo)
+    resposta.status_code = codigo_http
+    return resposta
+
+
+def _erro_no_envio(requisicao, fazenda, mensagem, codigo_http):
+    """Envio recusado com armazenamento desligado: 503 na casca, na página de erro de anexo (telas §1), com o link de volta à
+    fazenda. Nada é gravado; o formulário não volta, para não sugerir um envio que não acontece."""
+    contexto = {'titulo': _ENVIAR_ANEXO, 'subtitulo': fazenda.nome, 'erro': mensagem,
+                'cancelar': reverse('fazenda', kwargs={'empresa_id': fazenda.empresa_id, 'fazenda_id': fazenda.pk})}
+    resposta = renderizar_na_casca(requisicao, 'anexos_erro.html', contexto, empresa=fazenda.empresa, fazenda=fazenda)
     resposta.status_code = codigo_http
     return resposta
 
@@ -272,6 +283,8 @@ def _enviar(requisicao, empresa_id, fazenda_id, estudo_id=None, revisao_id=None)
     recusa = _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao)
     if recusa is not None:
         codigo, texto, onde = recusa
+        if onde == 'desligado':
+            return _erro_no_envio(requisicao, fazenda, texto, codigo)
         return _pagina_do_envio(
             requisicao, fazenda, estudo, revisao, **escolhas,
             erro=texto if onde is None else None,
@@ -545,6 +558,33 @@ def _linha_da_lista(documento, hoje, permissoes):
     }
 
 
+def _texto_da_contagem(total):
+    """"1 anexo" e "N anexos" (zero é plural), o texto do cabeçalho da seção e da lista de fazendas."""
+    return f'{total} anexo' if total == 1 else f'{total} anexos'
+
+
+def _linhas_da_secao(pessoa, fazenda, estudo, revisao):
+    """Linhas da lista de anexos do escopo (fazenda, estudo ou revisão), já filtradas pelo escopo."""
+    hoje = timezone.localdate()
+    listados = documentos.listar_documentos(pessoa, fazenda)
+    permissoes = _permissoes_da_lista(pessoa, fazenda, {d.categoria_dado_id: d.categoria_dado for d in listados}.values())
+    if revisao is not None:
+        listados = [documento for documento in listados if documento.revisao_id == revisao.pk]
+    elif estudo is not None:
+        listados = [documento for documento in listados if documento.estudo_id == estudo.pk]
+    return [_linha_da_lista(documento, hoje, permissoes) for documento in listados]
+
+
+def _rota_de_envio(fazenda, estudo, revisao):
+    """Rota do formulário de envio do escopo: a da revisão, a do estudo ou a da fazenda (não é a volta do envio, `_destino_do_envio`)."""
+    chaves = {'empresa_id': fazenda.empresa_id, 'fazenda_id': fazenda.pk}
+    if revisao is not None:
+        return reverse('documentos_revisao', kwargs=chaves | {'estudo_id': revisao.estudo_id, 'revisao_id': revisao.pk})
+    if estudo is not None:
+        return reverse('documentos_estudo', kwargs=chaves | {'estudo_id': estudo.pk})
+    return reverse('documentos_fazenda', kwargs=chaves)
+
+
 def contexto_dos_anexos(requisicao, fazenda, estudo=None, revisao=None):
     """Seção "Anexos" da fazenda, do estudo e da revisão (telas §1, §2). `None` sem nenhuma permissão de leitura de anexo.
 
@@ -557,29 +597,17 @@ def contexto_dos_anexos(requisicao, fazenda, estudo=None, revisao=None):
         if documentos.pode_baixar_na_fazenda(pessoa, fazenda) and not ligados:
             return {'secao': False, 'desligado': True, 'linhas': [], 'acoes': []}
         return None
-    linhas = []
-    if ligados:
-        hoje = timezone.localdate()
-        listados = documentos.listar_documentos(pessoa, fazenda)
-        permissoes = _permissoes_da_lista(pessoa, fazenda, {d.categoria_dado_id: d.categoria_dado for d in listados}.values())
-        if revisao is not None:
-            listados = [documento for documento in listados if documento.revisao_id == revisao.pk]
-        elif estudo is not None:
-            listados = [documento for documento in listados if documento.estudo_id == estudo.pk]
-        linhas = [_linha_da_lista(documento, hoje, permissoes) for documento in listados]
+    linhas = _linhas_da_secao(pessoa, fazenda, estudo, revisao) if ligados else []
     acoes = []
     # Envio na revisão só com a revisão gravável (vigente ou em análise, como em `revisoes_atuais`); arquivada não recebe.
     gravavel = revisao is None or revisao.estado in (ESTADO_VIGENTE, ESTADO_EM_ANALISE)
     if ligados and gravavel and documentos.pode_subir(pessoa, fazenda):
-        chaves = {'empresa_id': fazenda.empresa_id, 'fazenda_id': fazenda.pk}
-        if revisao is not None:
-            destino = reverse('documentos_revisao', kwargs=chaves | {'estudo_id': revisao.estudo_id, 'revisao_id': revisao.pk})
-        elif estudo is not None:
-            destino = reverse('documentos_estudo', kwargs=chaves | {'estudo_id': estudo.pk})
-        else:
-            destino = reverse('documentos_fazenda', kwargs=chaves)
-        acoes.append({'rotulo': 'Enviar anexo', 'destino': destino, 'icone': 'upload'})
-    return {'secao': True, 'desligado': not ligados, 'linhas': linhas, 'acoes': acoes}
+        acoes.append({'rotulo': _ENVIAR_ANEXO, 'destino': _rota_de_envio(fazenda, estudo, revisao), 'icone': 'upload'})
+    # Contagem só na ficha da fazenda (decisão do mantenedor, 2026-12-06) e só com a seção visível, que já passou acima.
+    subtitulo = None
+    if ligados and estudo is None and revisao is None:
+        subtitulo = _texto_da_contagem(documentos.contar_documentos(pessoa, fazenda))
+    return {'secao': True, 'desligado': not ligados, 'linhas': linhas, 'acoes': acoes, 'subtitulo': subtitulo}
 
 
 @pagina('baixar_documento')
@@ -738,9 +766,10 @@ def _empresa_para_cota(requisicao, empresa_id):
 
 
 def _mb_texto(valor_bytes):
+    """MB decimal com até 6 casas: 1 MB = 1.000.000 bytes, então 6 casas são exatas. Com 2, 1 byte saía "0" (016 T7.1)."""
     if valor_bytes is None:
         return None
-    return f'{valor_bytes / MB:.2f}'.rstrip('0').rstrip('.').replace('.', ',')
+    return f'{valor_bytes / MB:.6f}'.rstrip('0').rstrip('.').replace('.', ',')
 
 
 def _texto_da_situacao(situacao, uso_mb, cota_mb):

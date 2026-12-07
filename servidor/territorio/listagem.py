@@ -165,6 +165,7 @@ class LinhaFazenda:
     area: Area | None
     talhoes: int
     atualizado: datetime
+    anexos: int | None = None  # preenchido pela tela (`projeto/empresas.py`); None = sem permissão, não zero
 
 
 @dataclass(frozen=True)

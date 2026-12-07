@@ -7,7 +7,9 @@ from datetime import date
 from uuid import uuid4
 
 import pytest
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -17,6 +19,9 @@ from catalogo.testes.suporte_area import nova_camada
 from catalogo.testes.suporte_area import revisao as revisao_de
 from identidade.models import Pessoa
 from projeto.escopo import CHAVE_EMPRESA
+from projeto.testes.suporte_anexos_contagem import (
+    anexo, anexo_arquivado, anexo_eliminado, cargo_sem_baixar, cliente_com_concessao, contagens,
+)
 from projeto.testes.conftest import SENHA
 from territorio.models import Empresa, Fazenda, NivelDivisao
 
@@ -30,10 +35,81 @@ def _conteudo(html):
     return html.split('<main')[1]
 
 
+def _link_da_fazenda(cenario, fazenda):
+    """Link da fazenda na lista (`/empresa/<id>/fazenda/<id>/`): prova que a linha existe, sem depender do nome genérico."""
+    return f'href="/empresa/{cenario.x.pk}/fazenda/{fazenda.pk}/"'
+
+
 def _celula_de_area(html, nome):
     """Célula "Área (ha)" da linha da fazenda `nome`: o primeiro `<td data-alinhar="direita">` do `<tr>` dela."""
     linha = html.split(f'>{nome}</a>', 1)[1].split('</tr>', 1)[0]
     return linha.split('<td data-alinhar="direita">', 1)[1].split('</td>', 1)[0]
+
+
+def test_lista_mostra_so_ativos_por_fazenda_com_baixar(cliente_logado, conta, cenario, conceder_direto, arm):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    for _ in range(2):
+        anexo(cenario, cenario.f1, autor=conta.pessoa)
+    anexo_arquivado(cenario, cenario.f1, conta.pessoa)  # arquivado fica fora da contagem (decisão 20)
+    anexo_eliminado(cenario, cenario.f1, conta.pessoa)  # eliminado também
+    html = cliente_logado.get('/empresas/').content.decode()
+    assert contagens(html) == ['2 anexos', '0 anexos']  # F1 e F2 em ordem de nome; F2 é zero com permissão, não ausente
+
+
+def test_lista_singular_com_um_anexo(cliente_logado, conta, cenario, conceder_direto, arm):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.f2, autor=conta.pessoa)
+    assert contagens(cliente_logado.get('/empresas/').content.decode()) == ['0 anexos', '1 anexo']
+
+
+def test_lista_sem_baixar_nao_mostra_numero_nenhum(cpf_novo, conceder_direto, cenario, conta, arm):
+    documento = anexo(cenario, cenario.f1, autor=conta.pessoa)
+    # Com a categoria do anexo: a permissão de baixar é o que falta, então é ela que esconde o número.
+    cliente = cliente_com_concessao(cpf_novo, conceder_direto, cargo_sem_baixar(cenario), cenario.x, (documento.categoria_dado,))
+    html = cliente.get('/empresas/').content.decode()
+    assert _link_da_fazenda(cenario, cenario.f1) in html.split('<main')[1]  # a F1 aparece (tem `ver`), pelo link dela
+    assert contagens(html) == []  # sem número algum: nem 0 (ausente ≠ zero)
+
+
+def test_lista_tecnico_sem_categoria_nao_mostra_numero(cpf_novo, conceder_direto, cenario, conta, arm):
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    cliente = cliente_com_concessao(cpf_novo, conceder_direto, cenario.cargos_x['tecnico'], cenario.x)  # sem categoria de dado
+    html = cliente.get('/empresas/').content.decode()
+    assert _link_da_fazenda(cenario, cenario.f1) in html.split('<main')[1]  # a F1 aparece, pelo link dela
+    assert contagens(html) == []
+
+
+def test_lista_sem_armazenamento_nao_mostra_numero(cliente_logado, conta, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    html = cliente_logado.get('/empresas/').content.decode()
+    assert _link_da_fazenda(cenario, cenario.f1) in html.split('<main')[1]  # a F1 aparece, pelo link dela
+    assert contagens(html) == []  # anexos desligados: sem número
+
+
+def test_lista_nao_mostra_fazenda_de_outra_empresa_nem_a_contagem_dela(cliente_logado, conta, cenario, conceder_direto, arm):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.fy, autor=conta.pessoa)  # categoria de dado da Y: não conta para X
+    anexo(cenario, cenario.f1, autor=conta.pessoa)  # cria a categoria de dado de X; sem ela a seção não existe
+    html = cliente_logado.get('/empresas/').content.decode()
+    assert 'FY' not in html.split('<main')[1]
+    assert contagens(html) == ['1 anexo', '0 anexos']  # só F1 e F2, de X; o anexo de FY não entra
+
+
+def test_lista_faz_as_mesmas_consultas_com_mais_fazendas(cliente_logado, conta, cenario, conceder_direto, arm):
+    """Sem N+1: a contagem de uma página custa o mesmo número de consultas com 2 ou com 10 fazendas com anexos."""
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.f1, autor=conta.pessoa)  # com anexo já na primeira medição: as duas leituras pagam o mesmo
+    anexo(cenario, cenario.f2, autor=conta.pessoa)
+    with CaptureQueriesContext(connection) as duas:
+        cliente_logado.get('/empresas/')
+    Fazenda.objects.bulk_create(Fazenda(empresa=cenario.x, nome=f'Fazenda Consulta {n:02d}') for n in range(8))
+    for fazenda in Fazenda.objects.filter(empresa=cenario.x, nome__startswith='Fazenda Consulta'):
+        anexo(cenario, fazenda, autor=conta.pessoa)
+    with CaptureQueriesContext(connection) as dez:
+        resposta = cliente_logado.get('/empresas/')
+    assert contagens(resposta.content.decode()) == ['1 anexo'] * 10  # F1, F2 e as 8 novas, uma página só
+    assert len(dez) == len(duas)
 
 
 @pytest.fixture

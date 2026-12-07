@@ -11,7 +11,7 @@ from django.db import connection
 
 from catalogo import documentos, estudos
 from catalogo.models import CategoriaDocumento, Documento, Estudo, RevisaoEstudo, Tema
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 from permissao.models import CategoriaDado
 
 pytestmark = pytest.mark.django_db(transaction=True)

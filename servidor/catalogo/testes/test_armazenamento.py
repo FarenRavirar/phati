@@ -23,7 +23,8 @@ from catalogo.armazenamento import (
     TIPO_AUTENTICADO,
     armazenamento_atual,
 )
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria, ArmazenamentoFalsoS3
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
+from catalogo.testes.suporte_anexos import ArmazenamentoFalsoS3
 
 NUVEM = 'cloudteste'
 

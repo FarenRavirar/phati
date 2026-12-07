@@ -18,7 +18,7 @@ from catalogo import documentos
 from catalogo.armazenamento import AnexosDesligados, ArmazenamentoDesligado, FalhaDeArmazenamento
 from catalogo.documentos import CategoriaDesatualizada, CotaExcedida, DocumentoRecusado
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo
-from catalogo.testes.suporte_anexos import ArmazenamentoEmMemoria
+from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 from comum.models import EventoAuditoria
 from permissao.models import CategoriaDado
 from permissao.pode import esquecer
@@ -559,10 +559,11 @@ def test_desarquivar_eliminado_negado_como_nao_encontrado(base, arm, admin):
 
 def test_desarquivar_com_cota_excedida_recusa_409_sem_mudar_estado_nem_evento(base, arm, admin):
     arquivado = _arquivado(base, admin)
-    documentos.ajustar_cota(admin, base['cenario'].f1, 10)  # cota abaixo do uso (60 bytes): ajuste permitido
+    documentos.ajustar_cota(admin, base['cenario'].f1, 10)  # cota abaixo do uso (61 bytes): ajuste permitido
     with pytest.raises(CotaExcedida) as erro:
         documentos.desarquivar_documento(admin, arquivado)
-    assert erro.value.mensagem == ('Cota de armazenamento da fazenda excedida (uso 0 MB de 0 MB). '
+    # Uso de 61 bytes (medido pelo pytest) e cota de 10 bytes: em MB exato (R25). Com 2 casas saía "uso 0 MB de 0 MB" (regressão medida no navegador).
+    assert erro.value.mensagem == ('Cota de armazenamento da fazenda excedida (uso 0,000061 MB de 0,00001 MB). '
                                    'Novos envios bloqueados; baixe, elimine ou ajuste a cota.')
     assert Documento.objects.get(pk=arquivado.pk).estado == 'arquivado'
     assert _eventos('documento_desarquivado') == []
@@ -1394,3 +1395,38 @@ def test_validade_sugerida_vem_da_categoria_para_quem_define(admin, base, arm):
     sem_usual = CategoriaDocumento.objects.create(empresa=base['cenario'].x, nome='Sem usual')
     assert documentos.validade_sugerida(sem_usual) is None  # não informado, nunca zero
 
+
+def test_contar_em_lote_com_ver_so_em_sub_area_nao_faz_consulta_por_fazenda(base, arm, admin, conceder_direto):
+    """Item (c), CodeRabbit: pessoa com `ver` só em sub-área e `baixar_documento` na fazenda, em duas fazendas. Medido antes
+    da correção: 1 fazenda, 23 consultas; 2 fazendas, 24 (uma `SubArea` por fazenda). Depois: o mesmo número para as duas."""
+    from django.db import connection
+
+    from permissao.models import Cargo, CargoPermissao, Permissao
+    from territorio.models import SubArea
+
+    c = base['cenario']
+    _enviar(admin, base)  # um anexo ativo na F1, para o número não ser só zero
+    from catalogo.testes.suporte_area import revisao
+    # Anexo de revisão em análise na F1: `pessoa` não tem `ver_revisao_em_analise`, então não conta (o admin conta).
+    _enviar(admin, base, dados=PDF + b' em analise', nome='em-analise.pdf', estudo=base['estudo'],
+            revisao=revisao(base['estudo'], admin, estado='em_analise'))
+    h1 = SubArea.objects.create(empresa=c.x, fazenda=c.f2, nivel=1, nome='H1')
+    h1.refresh_from_db()
+    pessoa = base['fabrica']('Ver na sub-área, baixar na fazenda')
+    conceder_direto(pessoa, c.cargos_x['usuario'], c.g1)  # `ver` só na G1
+    conceder_direto(pessoa, c.cargos_x['usuario'], h1)  # `ver` só na H1 (F2)
+    so_baixar = Cargo.objects.create(empresa=c.x, nome='Só baixar sintético', base='usuario')
+    CargoPermissao.objects.create(cargo=so_baixar, permissao=Permissao.objects.get(codigo='baixar_documento'))
+    conceder_direto(pessoa, so_baixar, c.f1, categorias=(base['dado'],))
+    conceder_direto(pessoa, so_baixar, c.f2, categorias=(base['dado'],))
+    esquecer(pessoa)
+    with CaptureQueriesContext(connection) as uma:
+        # Medido: o anexo da F1 (sem revisão) conta para quem tem `baixar_documento` na fazenda, mesmo sem `ver` nela.
+        assert documentos.contar_documentos_em_lote(pessoa, [c.f1]) == {c.f1.pk: 1}
+    esquecer(pessoa)
+    with CaptureQueriesContext(connection) as duas:
+        lote = documentos.contar_documentos_em_lote(pessoa, [c.f1, c.f2])
+    assert lote == {c.f1.pk: 1, c.f2.pk: 0}  # total esperado: o ativo da F1; o de revisão em análise fica de fora
+    assert len(duas.captured_queries) == len(uma.captured_queries)  # sem N+1 por fazenda
+    # positivo: o admin conta o ativo e o de revisão em análise (tem `ver_revisao_em_analise`)
+    assert documentos.contar_documentos_em_lote(admin, [c.f1, c.f2]) == {c.f1.pk: 2, c.f2.pk: 0}

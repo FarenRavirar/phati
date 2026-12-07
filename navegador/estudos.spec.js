@@ -8,7 +8,7 @@
 const crypto = require('node:crypto');
 const { test, expect } = require('@playwright/test');
 const {
-  dados, turmaDe, entrar, abrirMenu, cpfSintetico, conferirTela, criarFazenda, criarEstudo, movimentoAcimaDoPiso,
+  dados, novoContexto, turmaDe, entrar, abrirMenu, cpfSintetico, conferirTela, conferirRotaNegada, criarFazenda, criarEstudo, movimentoAcimaDoPiso,
 } = require('./apoio.js');
 
 // A empresa é escolhida no começo de cada teste: os de tipo/fazenda/estudo usam uma empresa criada pela plataforma para
@@ -163,7 +163,7 @@ async function conferirAlvo44(alvo, rotulo) {
 // Assim os testes de fazenda/estudo não tocam nas empresas A e B, que outros specs contam e ordenam por atualização.
 test.beforeAll(async ({ browser }, testInfo) => {
   const baseURL = process.env.PHATI_URL_NAVEGADOR || 'http://127.0.0.1:8080';
-  const contexto = await browser.newContext({ baseURL });
+  const contexto = await browser.newContext({ baseURL, viewport: testInfo.project.use.viewport });
   const pagina = await contexto.newPage();
   const base = 100000000 + (Date.now() % 700000000) + (testInfo.project.name.startsWith('celular') ? 50000000 : 0) + crypto.randomInt(0, 1000);
   const cpf = cpfSintetico(base);
@@ -514,6 +514,25 @@ test('h. Técnico recebe 404 por URL direta e não vê o menu nem Novo estudo', 
   await expect(page.getByRole('heading', { name: 'Estudos da fazenda', level: 2 })).toBeVisible();
   await expect(page.getByRole('navigation', { name: 'Menu principal' }).getByRole('link', { name: 'Tipos de estudo', exact: true })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Novo estudo' })).toHaveCount(0);
+  await conferirTela(page);
+});
+
+// --- 016 T7.1. Seção Anexos na janela do estudo da A3 (R7, R15; telas §2) ---
+
+// A janela do estudo da A3 mostra a seção Anexos só para quem tem `baixar_documento` e a categoria. O Técnico sem
+// `baixar_documento` (com a categoria concedida, então o que falta é a ação) abre a mesma URL e não vê a seção.
+test('016 T7.1. Técnico sem baixar_documento não vê a seção Anexos na janela do estudo da A3; a Administradora vê (controle)', async ({ page }) => {
+  const urlJanela = `/empresa/${dados.empresa_a}/fazenda/${dados.fazendas_a[2]}/estudo/${dados.estudos.a3}`;
+  // Controle: a Administradora abre a mesma janela e vê a seção com a revisão vigente, então a ausência do Técnico é da permissão.
+  await entrar(page, dados.administradora_a.cpf);
+  expect((await page.goto(urlJanela)).status()).toBe(200);
+  await expect(page.getByRole('table', { name: 'Anexos', exact: true })).toContainText('Anexo da revisão vigente');
+
+  await page.context().clearCookies();
+  await entrar(page, dados.papeis.tecnico_sem_baixar_a3.cpf);
+  expect((await page.goto(urlJanela)).status()).toBe(200);
+  await expect(page.getByRole('table', { name: 'Anexos', exact: true })).toHaveCount(0);
+  await expect(page.getByText('Anexo da revisão vigente')).toHaveCount(0);
   await conferirTela(page);
 });
 
@@ -916,4 +935,133 @@ test('k. Janela do estudo mostra a revisão em análise, a marca no checklist e 
   await page.getByRole('link', { name: 'Ver revisão em análise' }).click();
   await expect(page.getByRole('heading', { name: 'Revisão 1', level: 1 })).toBeVisible();
   await conferirTela(page);
+});
+
+// --- Anexos na janela do estudo e da revisão da A3 (016 T7.1; R7, R8, R23; telas §2; decisão 24) ---
+// O seed da A3 traz o estudo com a revisão 1 vigente (com o anexo "Anexo da revisão vigente") e a 2 em análise (com
+// "Anexo da revisão em análise"). Os testes chegam a elas pela interface (Histórico), sem id escrito no teste.
+
+const arquivoAnexo = (rotulo) => ({
+  name: `${rotulo}-${Date.now()}.pdf`,
+  mimeType: 'application/pdf',
+  buffer: Buffer.from('%PDF-1.4\n% sintetico\n'),
+});
+const linhaDoAnexoEstudo = (pagina, trecho) => pagina.getByRole('table', { name: 'Anexos', exact: true }).locator('tbody tr').filter({ hasText: trecho });
+
+// Janela do estudo da A3 e, pelo Histórico, a revisão `numero`. Devolve a URL da revisão (com o id dela).
+async function abrirRevisaoDaA3(pagina, numero) {
+  EMPRESA = dados.empresa_a;
+  await entrar(pagina, dados.administradora_a.cpf);
+  await pagina.goto(urlFazenda(dados.fazendas_a[2]));
+  await pagina.getByRole('link', { name: 'Estudo sintético', exact: true }).click();
+  await expect(pagina.getByRole('heading', { name: 'Estudo sintético', level: 1, exact: true })).toBeVisible();
+  await pagina.getByRole('link', { name: 'Histórico', exact: true }).click();
+  await expect(pagina.getByRole('heading', { name: 'Histórico do estudo', level: 1 })).toBeVisible();
+  await pagina.getByRole('table', { name: 'Revisões do estudo' })
+    .getByRole('row', { name: new RegExp(`Revisão ${numero}\\b`) }).getByRole('link').first().click();
+  await expect(pagina.getByRole('heading', { name: `Revisão ${numero}`, level: 1 })).toBeVisible();
+  return pagina.url();
+}
+
+// A cota da A3 (1 byte, seed) está abaixo do uso: o envio da revisão abre o formulário e é bloqueado na hora de enviar (R25).
+test('anexos da revisão em análise da A3: a lista traz o anexo com selo "em análise" e o envio abre, mas a cota bloqueia (R8, R25; telas §2)', async ({ page }) => {
+  await abrirRevisaoDaA3(page, 2);
+  const linha = linhaDoAnexoEstudo(page, 'Anexo da revisão em análise');
+  await expect(linha.getByText('em análise', { exact: true })).toBeVisible();
+  await expect(linha.getByRole('link', { name: 'Baixar', exact: true })).toHaveAttribute('download', '');
+
+  await page.getByRole('link', { name: 'Enviar anexo', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Enviar anexo', level: 1 })).toBeVisible();
+  await page.getByLabel('Categoria do documento').selectOption({ label: 'Categoria sintética' });
+  await page.getByLabel('Categoria do dado').selectOption({ label: 'Dado sintético' });
+  await page.locator('#arquivo').setInputFiles(arquivoAnexo('revisao-em-analise'));
+  await page.locator('#enviar-anexo').click();
+  await expect(page.getByRole('alert')).toContainText('Cota de armazenamento da fazenda excedida');
+  await expect(page.getByText('Anexo enviado.')).toHaveCount(0);
+  await conferirTela(page);
+});
+
+test('anexo da revisão vigente da A3 é baixável e não tem o selo "em análise" (R9, R8; telas §2)', async ({ page }) => {
+  await abrirRevisaoDaA3(page, 1);
+  const linha = linhaDoAnexoEstudo(page, 'Anexo da revisão vigente');
+  await expect(linha.getByRole('link', { name: 'Baixar', exact: true })).toHaveAttribute('href', `/anexos/${dados.documentos.vigente_a3}/baixar`);
+  await expect(linha.getByText('em análise', { exact: true })).toHaveCount(0);
+  // Sem seguir o redirecionamento: a rota local responde 302 para o adaptador em memória (o download não sai da máquina de teste).
+  const resposta = await page.request.get(`/anexos/${dados.documentos.vigente_a3}/baixar`, { maxRedirects: 0 });
+  expect(resposta.status()).toBe(302);
+  expect(resposta.headers().location).toMatch(/^https:\/\/falso\.invalido\//);
+  await conferirTela(page);
+});
+
+// Decisão 24 (2026-12-06): estudo arquivado segue consultável e editável nos anexos (envio, arquivar, validade, eliminar), com as
+// permissões de sempre; a vigência da revisão não muda. Arquivar o estudo não bloqueia anexo nem mostra aviso de bloqueio.
+test('estudo arquivado segue consultável e editável nos anexos, sem 404 e sem aviso de bloqueio (decisão 24)', async ({ page }, informacoes) => {
+  EMPRESA = dados.empresa_a;
+  await entrar(page, dados.administradora_a.cpf);
+  const fazendaId = dados.fazendas_a[1];
+  const estudoId = await criarEstudo(page, urlFazenda(fazendaId), nomeUnico('Estudo arquivado anexos', informacoes), 'Tema sintético');
+
+  await page.goto(urlEstudo(fazendaId, estudoId));
+  await page.getByRole('link', { name: 'Enviar anexo', exact: true }).click();
+  const arquivo = arquivoAnexo('estudo-arquivado');
+  await page.getByLabel('Categoria do documento').selectOption({ label: 'Categoria sintética' });
+  await page.getByLabel('Categoria do dado').selectOption({ label: 'Dado sintético' });
+  await page.locator('#arquivo').setInputFiles(arquivo);
+  await page.locator('#enviar-anexo').click();
+  await expect(page.getByText('Anexo enviado.')).toBeVisible();
+
+  await page.goto(urlEstudoArquivar(fazendaId, estudoId));
+  await page.getByRole('button', { name: 'Arquivar', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Estudos da fazenda', level: 2 })).toBeVisible();
+
+  // Arquivado: a janela abre sem 404, o anexo segue com Baixar e Editar validade, e não há aviso de bloqueio.
+  const resposta = await page.goto(urlEstudo(fazendaId, estudoId));
+  expect(resposta.status()).toBe(200);
+  await expect(page.getByText('Estudo arquivado', { exact: true })).toBeVisible();
+  let linha = linhaDoAnexoEstudo(page, arquivo.name);
+  await expect(linha.getByRole('link', { name: 'Baixar', exact: true })).toBeVisible();
+  await expect(linha.getByRole('link', { name: 'Editar validade', exact: true })).toBeVisible();
+  await expect(page.getByText(/bloquead|Cota de armazenamento/)).toHaveCount(0);
+
+  // Editar validade no estudo arquivado: salva, sem bloqueio.
+  await linha.getByRole('link', { name: 'Editar validade', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Validade do anexo', level: 1 })).toBeVisible();
+  await page.locator('#validade_em').fill(new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10));
+  await page.getByRole('button', { name: 'Salvar validade', exact: true }).click();
+  await expect(page.getByText('Validade salva.')).toBeVisible();
+
+  // Arquivar o anexo dentro do estudo arquivado: o selo "Arquivado" aparece na linha.
+  await page.goto(urlEstudo(fazendaId, estudoId));
+  linha = linhaDoAnexoEstudo(page, arquivo.name);
+  await linha.getByRole('link', { name: 'Arquivar', exact: true }).click();
+  await page.getByRole('button', { name: 'Arquivar', exact: true }).click();
+  await expect(page.getByText('Anexo arquivado.')).toBeVisible();
+  await page.goto(urlEstudo(fazendaId, estudoId));
+  await expect(linhaDoAnexoEstudo(page, arquivo.name).getByText('Arquivado', { exact: true })).toBeVisible();
+  await conferirTela(page);
+});
+
+test('URL direta de anexo da revisão da A3: sem_acesso recebe 404 na lista, na ficha, no download, na eliminação e no envio (R7, R23)', async ({ browser, page }) => {
+  // A administradora chega à revisão pela interface; o link "Enviar anexo" dela traz o id da revisão para a URL de envio.
+  const urlRevisao = new URL(await abrirRevisaoDaA3(page, 2)).pathname;
+  const urlEnvioRevisao = await page.getByRole('link', { name: 'Enviar anexo', exact: true }).getAttribute('href');
+  expect(urlEnvioRevisao, 'envio da revisão sem id').toMatch(/\/revisao\/\d+\/documentos$/);
+
+  const contexto = await novoContexto(browser);
+  try {
+    const pagina = await contexto.newPage();
+    await entrar(pagina, dados.sem_acesso.cpf);
+    for (const caminho of [
+      urlRevisao,
+      urlEnvioRevisao,
+      `/anexos/${dados.documentos.em_analise_a3}`,
+      `/anexos/${dados.documentos.em_analise_a3}/baixar`,
+      `/anexos/${dados.documentos.vigente_a3}/baixar`,
+      `/anexos/${dados.documentos.vigente_a3}/eliminar`,
+    ]) {
+      await conferirRotaNegada(pagina, caminho);
+    }
+  } finally {
+    await contexto.close();
+  }
 });

@@ -13,6 +13,7 @@ from catalogo.models import Camada, Estudo, Feicao, Tema, VersaoCamada
 from catalogo.testes.suporte_area import atributo, feicao, item, nova_camada, revisao
 from catalogo.testes.suporte_revisao import na_revisao_vigente
 from permissao.models import CategoriaDado
+from projeto.testes.suporte_anexos_contagem import anexo, anexo_arquivado, anexo_eliminado, cargo_sem_baixar, cliente_com_concessao
 from territorio.models import Fazenda, SubArea
 
 
@@ -22,6 +23,11 @@ def _sem_nonce(resposta):
 
 def _caminho(empresa, fazenda):
     return f'/empresa/{empresa.pk}/fazenda/{fazenda.pk}/'
+
+
+def _cabecalho_anexos(html):
+    """Trecho da seção "Anexos" (do título ao fim do painel), para não casar contagem de outra seção."""
+    return html.split('>Anexos</h2>', 1)[1].split('</section>', 1)[0] if '>Anexos</h2>' in html else ''
 
 
 def _divisao(empresa, fazenda):
@@ -57,6 +63,52 @@ def _camada_na_fazenda(fazenda, enviou, sub_area=None):
         Feicao.objects.create(versao=versao, empresa=fazenda.empresa, fazenda=fazenda, geometria=geometria, sub_area=sub_area, valores={})
     na_revisao_vigente(camada, enviou)  # spec 015, R9: a leitura só vê camada com item na revisão atual
     return camada
+
+
+def test_ficha_mostra_so_ativos_no_cabecalho_da_secao_anexos(cliente_logado, conta, cenario, conceder_direto, arm):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    anexo_arquivado(cenario, cenario.f1, conta.pessoa)  # fora da contagem (decisão 20)
+    anexo_eliminado(cenario, cenario.f1, conta.pessoa)
+    texto = _cabecalho_anexos(_conteudo(cliente_logado.get(_caminho(cenario.x, cenario.f1))))
+    assert re.findall(r'\d+ anexos?', texto) == ['2 anexos']
+
+
+def test_ficha_singular_e_zero_com_permissao(cliente_logado, conta, cenario, conceder_direto, arm):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    assert re.findall(r'\d+ anexos?', _cabecalho_anexos(_conteudo(cliente_logado.get(_caminho(cenario.x, cenario.f1))))) == ['1 anexo']
+    assert re.findall(r'\d+ anexos?', _cabecalho_anexos(_conteudo(cliente_logado.get(_caminho(cenario.x, cenario.f2))))) == ['0 anexos']
+
+
+def test_ficha_sem_baixar_nao_tem_secao_nem_numero(cpf_novo, conceder_direto, cenario, conta, arm):
+    documento = anexo(cenario, cenario.f1, autor=conta.pessoa)
+    # Com a categoria do anexo: a permissão de baixar é o que falta, então é ela que esconde o número.
+    cliente = cliente_com_concessao(cpf_novo, conceder_direto, cargo_sem_baixar(cenario), cenario.x, (documento.categoria_dado,))
+    conteudo = _conteudo(cliente.get(_caminho(cenario.x, cenario.f1)))
+    assert '>Anexos</h2>' not in conteudo
+    assert re.findall(r'\d+ anexos?', conteudo) == []
+
+
+def test_ficha_tecnico_sem_categoria_nao_tem_numero(cpf_novo, conceder_direto, cenario, conta, arm):
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    cliente = cliente_com_concessao(cpf_novo, conceder_direto, cenario.cargos_x['tecnico'], cenario.x)  # sem categoria de dado
+    assert re.findall(r'\d+ anexos?', _conteudo(cliente.get(_caminho(cenario.x, cenario.f1)))) == []
+
+
+def test_ficha_sem_armazenamento_nao_mostra_numero(cliente_logado, conta, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    assert re.findall(r'\d+ anexos?', _conteudo(cliente_logado.get(_caminho(cenario.x, cenario.f1)))) == []
+
+
+def test_ficha_de_fazenda_de_outra_empresa_da_404_sem_numero(cliente_logado, conta, cenario, conceder_direto, arm):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.fy, autor=conta.pessoa)
+    resposta = cliente_logado.get(_caminho(cenario.y, cenario.fy))
+    assert resposta.status_code == 404
+    assert b'anexo' not in resposta.content
 
 
 def test_arvore_de_tres_niveis_aparece_aninhada(cliente_logado, conta, cenario, conceder_direto):

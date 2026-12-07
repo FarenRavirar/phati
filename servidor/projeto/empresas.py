@@ -3,12 +3,14 @@ busca, situação e páginas no servidor (sem JS). Empresa e fazenda fora do esc
 vem das mesmas listagens que decidem o 404 do endereço.
 A página da empresa (Q24) é a mesma tela, filtrada pela empresa; as ações de gestão dela ficam em "Mais ações" (R39)."""
 
+from dataclasses import replace
 from urllib.parse import urlencode
 
 from django.core.exceptions import PermissionDenied
 from django.urls import reverse
 from django.views.decorators.http import require_GET
 
+from catalogo import documentos
 from permissao.pode import permissoes_efetivas
 from projeto.documentos_paginas import acao_armazenamento_plataforma, acoes_de_armazenamento, acoes_de_categorias
 from projeto.escopo import resolver_escopo
@@ -43,8 +45,12 @@ def _contexto_da_listagem(requisicao, empresa=None):
     exportar = _consulta(busca, situacao)
     if empresa is not None:
         exportar = urlencode({'empresa': empresa.pk}) + ('&' + exportar if exportar else '')
+    # Contagem de anexos só para quem baixa (decisão 2026-12-06): uma consulta para a página, sem número para as demais.
+    fazendas_da_pagina = [linha.fazenda for linha in listagem.linhas]
+    anexos = documentos.contar_documentos_em_lote(usuario, fazendas_da_pagina) if documentos.anexos_ligados() else {}
+    linhas = [replace(linha, anexos=anexos.get(linha.fazenda.pk)) for linha in listagem.linhas]
     return {
-        'linhas': listagem.linhas,
+        'linhas': linhas,
         'total': listagem.total,
         'total_filtrado': listagem.total_filtrado,
         'rotulo_talhoes': listagem.rotulo_talhoes,

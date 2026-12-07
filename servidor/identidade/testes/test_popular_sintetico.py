@@ -6,13 +6,18 @@ from io import StringIO
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db.models import Sum
 
-from catalogo.models import Camada, EnvioCamada, Estudo, Feicao, ItemRevisao, RevisaoEstudo
+from catalogo.models import (
+    Camada, CategoriaDocumento, CotaArmazenamento, Documento, EnvioCamada, Estudo, Feicao, ItemRevisao, RevisaoEstudo,
+)
 from django.utils import timezone
 from identidade import login
 from identidade.models import Pessoa
 from pacote.models import VersaoPacote
+from permissao.models import CargoPermissao, CategoriaDado, Concessao
 from permissao.convite import convites_da_pessoa
+from permissao.pode import pode
 from territorio.listagem import fazendas_autorizadas
 from territorio.models import Empresa, Fazenda, SubArea
 
@@ -40,6 +45,7 @@ def _pessoa(dados, cpf):
 def test_pessoas_com_senha_definida_entram_sem_troca_pendente(dados):
     cpfs = [dados[papel]['cpf'] for papel in ('plataforma', 'administradora_a', 'administrador_b', 'sem_acesso')]
     cpfs += [turma[papel]['cpf'] for turma in dados['turmas'].values() for papel in ('usuaria', 'tecnico')]
+    cpfs += [papel['cpf'] for papel in dados['papeis'].values()]
     pessoas = [_pessoa(dados, cpf) for cpf in cpfs]
     entraram = [pessoa for pessoa in pessoas if pessoa is not None]
     assert len(entraram) == len(cpfs)
@@ -58,7 +64,8 @@ def test_cada_turma_tem_pessoas_proprias(dados):
     cpfs = [turma[papel]['cpf'] for turma in dados['turmas'].values() for papel in ('usuaria', 'tecnico', 'troca', 'errada')]
     assert len(set(cpfs)) == len(cpfs)
     assert len(cpfs) == 8
-    assert Pessoa.objects.count() == 4 + len(cpfs)
+    # 4 pessoas fixas (plataforma, administradoras, sem acesso), os papéis da 016 T7.1 e as duas turmas.
+    assert Pessoa.objects.count() == 4 + len(dados['papeis']) + len(cpfs)
 
 
 def test_cada_turma_tem_tecnico_na_a2_sem_as_acoes_das_telas_novas(dados):
@@ -102,7 +109,7 @@ def test_pessoa_sem_acesso_nao_ve_fazenda_nem_convite(dados):
 
 def test_territorio_criado_tem_duas_empresas_quatro_fazendas_e_arvore_de_tres_niveis(dados):
     assert Empresa.objects.count() == 2
-    assert Fazenda.objects.count() == 4
+    assert Fazenda.objects.count() == 5  # quatro da 016 T7.1 e antes (A1 a A3, B1) mais a arquivada A4 (`fazenda_arquivada`)
     # A árvore de três níveis da A1 mais os dois nós de nível 1 da divisão da A3 (008 R7, `_divisao_da_a3`).
     assert sorted(SubArea.objects.values_list('nivel', flat=True)) == [1, 1, 1, 2, 3]
 
@@ -196,10 +203,7 @@ def test_a3_tem_revisao_vigente_com_item_e_marca_so_no_item(dados):
 
 def test_popular_cria_categoria_e_documento_ativo_sinteticos_na_a2(dados):
     """016 T2.3: o comando cria uma categoria e um documento `ativo` sintéticos na A2, sem chamar o provedor. O documento
-    é o único do banco e o `public_id` é inventado (prefixo `anexos/`), nunca dado de cliente."""
-    from catalogo.models import Documento
-
-    assert Documento.objects.count() == 1
+    é inventado (`public_id` com prefixo `anexos/`), nunca dado de cliente."""
     documento = Documento.objects.get(publico_id=dados['documentos']['ativo_a2'])
     assert documento.estado == 'ativo'
     assert documento.fazenda_id == dados['fazendas_a'][1]
@@ -207,3 +211,157 @@ def test_popular_cria_categoria_e_documento_ativo_sinteticos_na_a2(dados):
     assert documento.cloud_public_id.startswith('anexos/')
     assert documento.categoria_documento.nome == 'Categoria sintética'
     assert documento.nome_exibicao == 'Documento sintético'
+
+
+def test_categoria_de_documento_e_unica_na_empresa_a(dados):
+    # Feliz: os seis documentos usam a mesma categoria (016 T7.1); nome ativo é único por empresa, então uma só linha.
+    assert CategoriaDocumento.objects.filter(empresa_id=dados['empresa_a'], nome='Categoria sintética').count() == 1
+
+
+def test_documentos_t71_cobrem_ativo_arquivado_e_vencido_na_a1(dados):
+    a1 = dados['fazendas_a'][0]
+    documentos = dados['documentos']
+    assert Documento.objects.count() == 6  # um na A2 (016 T2.3), três na A1 e dois na A3 (revisão em análise e vigente)
+    ativo = Documento.objects.get(publico_id=documentos['ativo_a1'])
+    assert (ativo.estado, ativo.fazenda_id, ativo.validade_em) == ('ativo', a1, None)
+    arquivado = Documento.objects.get(publico_id=documentos['arquivado_a1'])
+    assert arquivado.estado == 'arquivado'
+    assert arquivado.arquivado_em is not None
+    assert arquivado.arquivado_por_id is not None
+    assert arquivado.fazenda_id == a1
+    vencido = Documento.objects.get(publico_id=documentos['vencido_a1'])
+    assert vencido.estado == 'ativo'
+    assert vencido.validade_em < timezone.now().date()  # validade passada: selo "Vencido"
+
+
+def test_documentos_da_a3_ficam_na_revisao_em_analise_e_na_vigente(dados):
+    a3 = dados['fazendas_a'][2]
+    em_analise = Documento.objects.get(publico_id=dados['documentos']['em_analise_a3'])
+    vigente = Documento.objects.get(publico_id=dados['documentos']['vigente_a3'])
+    assert (em_analise.revisao.estado, vigente.revisao.estado) == ('em_analise', 'vigente')
+    assert em_analise.estudo_id == vigente.estudo_id
+    assert em_analise.fazenda_id == vigente.fazenda_id == a3
+    # Negativo: o anexo da em análise não é o da vigente (cada revisão tem o seu).
+    assert em_analise.revisao_id != vigente.revisao_id
+
+
+def test_a3_tem_uma_revisao_em_analise_e_uma_vigente(dados):
+    estudo = Estudo.objects.get(fazenda_id=dados['fazendas_a'][2], nome='Estudo sintético')
+    assert RevisaoEstudo.objects.filter(estudo=estudo).count() == 2
+    assert RevisaoEstudo.objects.get(estudo=estudo, estado='em_analise').decidida_por_id is None
+    assert RevisaoEstudo.objects.get(estudo=estudo, estado='vigente').decidida_por_id is not None
+
+
+def test_revisao_em_analise_da_seed_tem_a_vigente_como_base_e_precedente(dados):
+    """Item (d), CodeRabbit: a seed grava base e precedente como `abrir_em_analise` (a vigente), não NULL (R1, R7)."""
+    estudo = Estudo.objects.get(fazenda_id=dados['fazendas_a'][2], nome='Estudo sintético')
+    vigente = RevisaoEstudo.objects.get(estudo=estudo, estado='vigente')
+    em_analise = RevisaoEstudo.objects.get(estudo=estudo, estado='em_analise')
+    assert em_analise.base_id == vigente.pk
+    assert em_analise.precedente_id == vigente.pk
+    assert em_analise.base_id != em_analise.pk  # negativo: a em análise não aponta para si mesma
+
+
+def test_cotas_t71_a1_sem_limite_a2_acima_do_uso_e_a3_abaixo(dados):
+    a1, a2, a3 = dados['fazendas_a']
+    assert dados['cotas'] == {'sem_limite': a1, 'acima_do_uso': a2, 'abaixo_do_uso': a3}
+    # Feliz: A1 sem linha é "Sem limite"; A2 tem cota acima do uso (um documento de 1 KiB) e A3 abaixo (dois, 2 KiB).
+    assert not CotaArmazenamento.objects.filter(fazenda_id=a1).exists()
+    assert CotaArmazenamento.objects.get(fazenda_id=a2).cota_bytes == 1024 * 1024
+    assert CotaArmazenamento.objects.get(fazenda_id=a3).cota_bytes == 1
+    assert Documento.objects.filter(fazenda_id=a2).aggregate(total=Sum('tamanho_bytes'))['total'] < 1024 * 1024
+    assert Documento.objects.filter(fazenda_id=a3).aggregate(total=Sum('tamanho_bytes'))['total'] > 1
+    assert CotaArmazenamento.objects.count() == 2
+
+
+def test_papeis_t71_entram_com_a_senha_da_execucao_e_negam_a_senha_errada(dados):
+    # Feliz: cada papel entra com a senha da execução. Infeliz: com outra senha ninguém entra.
+    for papel, pessoa in dados['papeis'].items():
+        assert _pessoa(dados, pessoa['cpf']) is not None, papel
+        assert login.autenticar(pessoa['cpf'], 'senha-qualquer-errada') is None, papel
+
+
+def test_escopo_de_cada_papel_t71(dados):
+    a1, a2, a3 = dados['fazendas_a']
+
+    def fazendas(papel):
+        return {fazenda.pk for fazenda in fazendas_autorizadas(_pessoa(dados, dados['papeis'][papel]['cpf']))}
+
+    assert fazendas('curador_empresa') == {a1, a2, a3}
+    assert fazendas('curador_fazenda') == {a1}
+    # Negativo: concessão vencida e revogada não dá fazenda nenhuma.
+    assert fazendas('curador_vencido') == set()
+    assert fazendas('curador_revogado') == set()
+    assert fazendas('administrador_fazenda') == {a1}
+    assert fazendas('tecnico_com_baixar') == {a1}
+    assert fazendas('tecnico_sem_baixar') == {a1}
+    assert fazendas('tecnico_com_categoria_a3') == {a3}
+    assert fazendas('tecnico_sem_baixar_a3') == {a3}
+    # Negativo: o Curador só tem concessão na fazenda arquivada, então não vê nenhuma fazenda ativa nem a arquivada na lista.
+    assert fazendas('curador_arquivado') == set()
+
+
+def test_curador_com_concessao_so_em_fazenda_arquivada_fica_sem_permissao_de_categoria(dados):
+    # Feliz: a concessão existe e não foi revogada (R11: arquivar não apaga concessão). Negativo: o escopo arquivado nega
+    # `gerenciar_categoria_documento`, que é a ação do caso "categoria em escopo arquivado negada".
+    fazenda = Fazenda.objects.get(pk=dados['fazenda_arquivada'])
+    assert fazenda.arquivada_em is not None
+    curador = _pessoa(dados, dados['papeis']['curador_arquivado']['cpf'])
+    assert curador is not None
+    assert not pode(curador, 'gerenciar_categoria_documento', Empresa.objects.get(pk=dados['empresa_a']))
+    # Escrita na fazenda arquivada negada (`subir_documento`); a leitura do arquivado segue como o produto a define (R11).
+    assert not pode(curador, 'subir_documento', fazenda)
+    assert Concessao.objects.filter(pessoa=curador, fazenda_id=fazenda.pk, revogada_em__isnull=True).exists()
+
+
+def test_tecnico_com_categoria_a3_baixa_so_com_a_categoria_de_dado(dados):
+    # Feliz: o Técnico de fábrica (com `baixar_documento`) lê a lista da A3 na categoria do seed.
+    # Negativo: outra categoria de dado da mesma empresa não é concedida.
+    a3 = Fazenda.objects.get(pk=dados['fazendas_a'][2])
+    tecnico = _pessoa(dados, dados['papeis']['tecnico_com_categoria_a3']['cpf'])
+    dado = CategoriaDado.objects.get(empresa_id=dados['empresa_a'], nome='Dado sintético')
+    outro = CategoriaDado.objects.create(empresa_id=dados['empresa_a'], nome='Outro dado sintetico')
+    assert pode(tecnico, 'baixar_documento', a3, dado)
+    assert not pode(tecnico, 'baixar_documento', a3, outro)
+
+
+def test_tecnico_sem_baixar_a3_nao_baixa_mesmo_com_a_categoria(dados):
+    # Negativo: o cargo sem `baixar_documento` nega a lista da A3 mesmo com a categoria de dado concedida.
+    a3 = Fazenda.objects.get(pk=dados['fazendas_a'][2])
+    tecnico = _pessoa(dados, dados['papeis']['tecnico_sem_baixar_a3']['cpf'])
+    dado = CategoriaDado.objects.get(empresa_id=dados['empresa_a'], nome='Dado sintético')
+    assert not pode(tecnico, 'baixar_documento', a3, dado)
+    assert pode(tecnico, 'ver', a3)
+
+
+def test_tecnico_sem_baixar_tem_as_permissoes_de_fabrica_menos_baixar_documento(dados):
+    # Feliz: vê a fazenda A1 e tem exatamente o conjunto do técnico de fábrica, sem `baixar_documento` (016 T7.1).
+    empresa_id = dados['empresa_a']
+    de_fabrica = set(CargoPermissao.objects.filter(cargo__empresa_id=empresa_id, cargo__base='tecnico', cargo__de_base=True)
+                     .values_list('permissao_id', flat=True))
+    sem_baixar = set(CargoPermissao.objects.filter(cargo__empresa_id=empresa_id, cargo__nome='Técnico sem baixar sintético')
+                     .values_list('permissao_id', flat=True))
+    assert 'baixar_documento' in de_fabrica  # controle: o de fábrica tem o código que o outro não pode ter
+    assert sem_baixar == de_fabrica - {'baixar_documento'}
+    pessoa = _pessoa(dados, dados['papeis']['tecnico_sem_baixar']['cpf'])
+    assert [fazenda.pk for fazenda in fazendas_autorizadas(pessoa)] == [dados['fazendas_a'][0]]
+
+
+def test_so_o_tecnico_com_o_cargo_de_fabrica_baixa_documento(dados):
+    a1 = Fazenda.objects.get(pk=dados['fazendas_a'][0])
+    assert pode(_pessoa(dados, dados['papeis']['tecnico_com_baixar']['cpf']), 'baixar_documento', a1)
+    # Negativo: cargo personalizado de base técnico, sem `baixar_documento`.
+    assert not pode(_pessoa(dados, dados['papeis']['tecnico_sem_baixar']['cpf']), 'baixar_documento', a1)
+
+
+def test_segunda_execucao_nao_duplica_documento_cota_nem_revisao(dados):
+    # Infeliz e idempotência: a segunda execução recusa e não acrescenta nenhuma linha (016 T7.1).
+    contagens = _contagens()
+    with pytest.raises(CommandError, match='ja_populado'):
+        call_command('popular_sintetico', stdout=StringIO())
+    assert _contagens() == contagens
+
+
+def _contagens():
+    return (Pessoa.objects.count(), Documento.objects.count(), CotaArmazenamento.objects.count(),
+            RevisaoEstudo.objects.count(), CategoriaDocumento.objects.count())
