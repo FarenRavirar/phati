@@ -16,9 +16,13 @@ const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 
 const HOOK = path.join(__dirname, 'autorizacao-gate.js');
-// phati-specs ao lado do phati-dev (../phati-specs). O teste exige que exista (ver o teste de phati-specs, no fim).
+// phati-specs ao lado do phati-dev (../phati-specs). O hook só compara o realpath desse diretório, então basta
+// a pasta existir. No CI (runner clona só o phati-dev) ela não existe: o teste cria a pasta vazia e a remove
+// ao fim (ver `after`). Nunca mexe em um phati-specs que já exista.
 const PHATI_DEV = path.join(__dirname, '..', '..');
 const SPECS = path.join(PHATI_DEV, '..', 'phati-specs');
+const SPECS_CRIADO_AQUI = !fs.existsSync(SPECS);
+if (SPECS_CRIADO_AQUI) fs.mkdirSync(SPECS);
 
 // `ambiente` sobrepõe o do processo; sem `PHATI_GATE_WORKTREE` explícita, a variável sai do ambiente do filho
 // (o teste não herda a configuração da máquina de quem roda). `cwd` vai no payload, como o Claude Code faz.
@@ -310,6 +314,7 @@ const TMP = [];
 
 after(() => {
   for (const d of TMP) fs.rmSync(d, { recursive: true, force: true });
+  if (SPECS_CRIADO_AQUI) fs.rmSync(SPECS, { recursive: true, force: true });
 });
 
 const ENV_GIT = {

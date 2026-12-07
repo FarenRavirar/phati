@@ -251,6 +251,16 @@ def test_a3_tem_uma_revisao_em_analise_e_uma_vigente(dados):
     assert RevisaoEstudo.objects.get(estudo=estudo, estado='vigente').decidida_por_id is not None
 
 
+def test_revisao_em_analise_da_seed_tem_a_vigente_como_base_e_precedente(dados):
+    """Item (d), CodeRabbit: a seed grava base e precedente como `abrir_em_analise` (a vigente), não NULL (R1, R7)."""
+    estudo = Estudo.objects.get(fazenda_id=dados['fazendas_a'][2], nome='Estudo sintético')
+    vigente = RevisaoEstudo.objects.get(estudo=estudo, estado='vigente')
+    em_analise = RevisaoEstudo.objects.get(estudo=estudo, estado='em_analise')
+    assert em_analise.base_id == vigente.pk
+    assert em_analise.precedente_id == vigente.pk
+    assert em_analise.base_id != em_analise.pk  # negativo: a em análise não aponta para si mesma
+
+
 def test_cotas_t71_a1_sem_limite_a2_acima_do_uso_e_a3_abaixo(dados):
     a1, a2, a3 = dados['fazendas_a']
     assert dados['cotas'] == {'sem_limite': a1, 'acima_do_uso': a2, 'abaixo_do_uso': a3}

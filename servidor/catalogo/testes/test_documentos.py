@@ -1395,3 +1395,33 @@ def test_validade_sugerida_vem_da_categoria_para_quem_define(admin, base, arm):
     sem_usual = CategoriaDocumento.objects.create(empresa=base['cenario'].x, nome='Sem usual')
     assert documentos.validade_sugerida(sem_usual) is None  # não informado, nunca zero
 
+
+def test_contar_em_lote_com_ver_so_em_sub_area_nao_faz_consulta_por_fazenda(base, arm, admin, conceder_direto):
+    """Item (c), CodeRabbit: pessoa com `ver` só em sub-área e `baixar_documento` na fazenda, em duas fazendas. Medido antes
+    da correção: 1 fazenda, 23 consultas; 2 fazendas, 24 (uma `SubArea` por fazenda). Depois: o mesmo número para as duas."""
+    from django.db import connection
+
+    from permissao.models import Cargo, CargoPermissao, Permissao
+    from territorio.models import SubArea
+
+    c = base['cenario']
+    _enviar(admin, base)  # um anexo ativo na F1, para o número não ser só zero
+    h1 = SubArea.objects.create(empresa=c.x, fazenda=c.f2, nivel=1, nome='H1')
+    h1.refresh_from_db()
+    pessoa = base['fabrica']('Ver na sub-área, baixar na fazenda')
+    conceder_direto(pessoa, c.cargos_x['usuario'], c.g1)  # `ver` só na G1
+    conceder_direto(pessoa, c.cargos_x['usuario'], h1)  # `ver` só na H1 (F2)
+    so_baixar = Cargo.objects.create(empresa=c.x, nome='Só baixar sintético', base='usuario')
+    CargoPermissao.objects.create(cargo=so_baixar, permissao=Permissao.objects.get(codigo='baixar_documento'))
+    conceder_direto(pessoa, so_baixar, c.f1, categorias=(base['dado'],))
+    conceder_direto(pessoa, so_baixar, c.f2, categorias=(base['dado'],))
+    esquecer(pessoa)
+    with CaptureQueriesContext(connection) as uma:
+        # Medido: o anexo da F1 (sem revisão) conta para quem tem `baixar_documento` na fazenda, mesmo sem `ver` nela.
+        assert documentos.contar_documentos_em_lote(pessoa, [c.f1]) == {c.f1.pk: 1}
+    esquecer(pessoa)
+    with CaptureQueriesContext(connection) as duas:
+        lote = documentos.contar_documentos_em_lote(pessoa, [c.f1, c.f2])
+    assert lote == {c.f1.pk: documentos.contar_documentos(pessoa, c.f1), c.f2.pk: documentos.contar_documentos(pessoa, c.f2)}
+    assert len(duas.captured_queries) == len(uma.captured_queries)  # sem N+1 por fazenda
+    assert documentos.contar_documentos_em_lote(admin, [c.f1, c.f2]) == {c.f1.pk: 1, c.f2.pk: 0}  # positivo: o anexo conta

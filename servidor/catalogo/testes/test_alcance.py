@@ -11,7 +11,7 @@ import pytest
 from django.contrib.gis.geos import GEOSGeometry
 from django.utils import timezone
 
-from catalogo.alcance import (alcance_de_feicoes, camadas_do_estudo_para_publicar, camadas_visiveis,
+from catalogo.alcance import (alcance_de_feicoes, alcance_de_feicoes_em_lote, camadas_do_estudo_para_publicar, camadas_visiveis,
                               classe_consultavel_da_camada, filtro_de_alcance, revisoes_atuais, tem_acesso_integral,
                               versoes_visiveis)
 from catalogo.models import Camada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
@@ -264,3 +264,45 @@ def test_alcance_so_muda_depois_de_esquecer_como_o_pode(cenario, fabrica_pessoa,
 def test_alcance_sem_pessoa_identificada_e_lista_vazia(cenario):
     """Caminho infeliz: sem pessoa autenticada não há memória para guardar e o alcance é vazio (como `pode`, que nega)."""
     assert alcance_de_feicoes(None, cenario.f1) == []
+
+
+def test_alcance_em_lote_bate_com_o_por_fazenda_e_nao_consulta_por_fazenda(cenario, fabrica_pessoa, conceder_direto):
+    """Item (c), CodeRabbit: as sub-áreas de fazendas parciais saem numa consulta só. Medido antes da correção: com 1 fazenda
+    parcial, 23 consultas; com 2, 24 (uma `SubArea` por fazenda). Depois: as duas quantidades são iguais."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from territorio.models import SubArea
+
+    h1 = SubArea.objects.create(empresa=cenario.x, fazenda=cenario.f2, nivel=1, nome='H1')
+    h1.refresh_from_db()
+    pessoa = fabrica_pessoa('Leitor de sub-área em duas fazendas')
+    conceder_direto(pessoa, cenario.cargos_x['usuario'], cenario.g1)
+    conceder_direto(pessoa, cenario.cargos_x['usuario'], h1)
+    esperado = {cenario.f1.pk: [cenario.g1.pk, cenario.t1.pk], cenario.f2.pk: [h1.pk]}
+    esquecer(pessoa)
+    with CaptureQueriesContext(connection) as uma:
+        assert alcance_de_feicoes_em_lote(pessoa, [cenario.f1]) == {cenario.f1.pk: esperado[cenario.f1.pk]}
+    esquecer(pessoa)
+    with CaptureQueriesContext(connection) as duas:
+        assert alcance_de_feicoes_em_lote(pessoa, [cenario.f1, cenario.f2]) == esperado
+    assert len(duas.captured_queries) == len(uma.captured_queries)  # sem N+1: a segunda fazenda não custa consulta
+    for fazenda in (cenario.f1, cenario.f2):
+        esquecer(pessoa)
+        assert alcance_de_feicoes(pessoa, fazenda) == esperado[fazenda.pk]  # a versão por fazenda é a mesma regra
+
+
+def test_alcance_em_lote_infeliz_sem_pessoa_ou_sem_concessao_e_lista_vazia(cenario, fabrica_pessoa, conceder_direto):
+    """Caminho infeliz do lote: sem pessoa identificada, todas vazias; fazenda sem concessão fica vazia ao lado de uma com alcance."""
+    assert alcance_de_feicoes_em_lote(None, [cenario.f1, cenario.f2]) == {cenario.f1.pk: [], cenario.f2.pk: []}
+    pessoa = fabrica_pessoa('Só na F1')
+    conceder_direto(pessoa, cenario.cargos_x['usuario'], cenario.g1)
+    assert alcance_de_feicoes_em_lote(pessoa, [cenario.f1, cenario.f2]) == {
+        cenario.f1.pk: [cenario.g1.pk, cenario.t1.pk], cenario.f2.pk: []}
+
+
+def test_alcance_em_lote_fazenda_inteira_vira_none(cenario, fabrica_pessoa, conceder_direto):
+    """Caminho feliz do `None`: quem tem `ver` na fazenda inteira fica com None no lote, sem consulta de sub-área."""
+    pessoa = fabrica_pessoa('Fazenda inteira')
+    conceder_direto(pessoa, cenario.cargos_x['usuario'], cenario.f1)
+    assert alcance_de_feicoes_em_lote(pessoa, [cenario.f1, cenario.f2]) == {cenario.f1.pk: None, cenario.f2.pk: []}

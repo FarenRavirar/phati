@@ -472,7 +472,8 @@ exit 0
   executavel(path.join(bin, 'curl'), '#!/usr/bin/env bash\nexit 0\n');
   executavel(path.join(bin, 'node'), '#!/usr/bin/env bash\nexit 0\n');
   executavel(path.join(pasta, 'node_modules', '.bin', 'playwright'), `#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "$FAKE_PLAYWRIGHT_LOG"
+printf '%s|google=%s|mapa=%s|anexos=%s|armaz=%s|cloud=%s\\n' "$*" "\${PHATI_PROVA_GOOGLE:-}" "\${PHATI_PROVA_MAPA_DESLIGADO:-}" "\${PHATI_PROVA_ANEXOS_DESLIGADOS:-}" "\${PHATI_ARMAZENAMENTO_TESTE-ausente}" "\${CLOUDINARY_URL-ausente}" >> "$FAKE_PLAYWRIGHT_LOG"
+if [ "\${FAKE_PLAYWRIGHT_SO_ANEXOS:-0}" = "1" ] && [ "\${PHATI_PROVA_ANEXOS_DESLIGADOS:-}" != "1" ]; then exit 0; fi
 exit "\${FAKE_PLAYWRIGHT_STATUS:-0}"
 `);
   return bin;
@@ -524,6 +525,63 @@ test('testes-navegador.sh derruba a pilha e apaga os segredos quando o Playwrigh
       `compose down não foi chamado: ${chamadas.join(' | ')}`);
     assert.deepEqual(fs.readdirSync(path.join(pasta, 'tmp')), [], 'TEMP_SEGREDOS ficou no disco');
     assert.ok(fs.readFileSync(playwright, 'utf8').includes('test'), 'o Playwright não foi executado');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('testes-navegador.sh roda as quatro rodadas em ordem; a dos anexos sai sem armazenamento de teste nem CLOUDINARY_URL', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-anexos-'));
+  const log = path.join(pasta, 'docker.log');
+  const playwright = path.join(pasta, 'playwright.log');
+  try {
+    const bin = prepararNavegador(pasta);
+    const r = spawnSync('bash', ['scripts/turbo/testes-navegador.sh'], {
+      cwd: pasta,
+      encoding: 'utf8',
+      env: {
+        ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
+        FAKE_DOCKER_LOG: log, FAKE_PLAYWRIGHT_LOG: playwright, CLOUDINARY_URL: 'cloudinary://sintetico-teste',
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const rodadas = fs.readFileSync(playwright, 'utf8').trim().split('\n');
+    assert.equal(rodadas.length, 4, `esperava quatro rodadas do Playwright: ${rodadas.join(' || ')}`);
+    assert.equal(rodadas[0], 'test|google=|mapa=|anexos=|armaz=memoria|cloud=cloudinary://sintetico-teste', 'rodada comum');
+    assert.equal(rodadas[1], 'test|google=1|mapa=|anexos=|armaz=memoria|cloud=cloudinary://sintetico-teste', 'prova do Google');
+    assert.equal(rodadas[2], 'test|google=|mapa=1|anexos=|armaz=memoria|cloud=cloudinary://sintetico-teste', 'mapa desligado');
+    // Anexos: armazenamento e CLOUDINARY_URL vazios (definidos, não ausentes), não o valor do ambiente de quem roda.
+    assert.equal(rodadas[3], 'test|google=|mapa=|anexos=1|armaz=|cloud=', 'anexos desligados');
+    const chamadas = fs.readFileSync(log, 'utf8').split('\n');
+    assert.equal(chamadas.filter((linha) => /up -d app_azul/.test(linha)).length, 3, 'cada prova sobe o app de novo');
+    assert.ok(chamadas.some((linha) => /down -v --remove-orphans/.test(linha)), 'compose down não foi chamado');
+    assert.deepEqual(fs.readdirSync(path.join(pasta, 'tmp')), [], 'TEMP_SEGREDOS ficou no disco');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('testes-navegador.sh: falha só na prova dos anexos preserva o status e apaga os segredos', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-anexos-falha-'));
+  const log = path.join(pasta, 'docker.log');
+  const playwright = path.join(pasta, 'playwright.log');
+  try {
+    const bin = prepararNavegador(pasta);
+    const r = spawnSync('bash', ['scripts/turbo/testes-navegador.sh'], {
+      cwd: pasta,
+      encoding: 'utf8',
+      env: {
+        ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
+        FAKE_DOCKER_LOG: log, FAKE_PLAYWRIGHT_LOG: playwright, FAKE_PLAYWRIGHT_STATUS: '9', FAKE_PLAYWRIGHT_SO_ANEXOS: '1',
+      },
+    });
+    assert.equal(r.status, 9, 'o código da última rodada (anexos) deveria ser preservado');
+    const rodadas = fs.readFileSync(playwright, 'utf8').trim().split('\n');
+    assert.equal(rodadas.length, 4, 'as três rodadas anteriores passam e a dos anexos é a última a rodar');
+    assert.match(rodadas[3], /\|anexos=1\|armaz=\|cloud=$/);
+    const chamadas = fs.readFileSync(log, 'utf8').split('\n');
+    assert.ok(chamadas.some((linha) => /down -v --remove-orphans/.test(linha)), 'compose down não foi chamado na falha');
+    assert.deepEqual(fs.readdirSync(path.join(pasta, 'tmp')), [], 'TEMP_SEGREDOS ficou no disco após a falha');
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }
@@ -616,9 +674,83 @@ exit 3
       encoding: 'utf8',
       env: { ...process.env, PHATI_PYRIGHT: pyright, PHATI_PYTHON: pythonComEspaco, FAKE_PYRIGHT_LOG: log },
     });
-    assert.equal(r.status, 3, r.stderr); // `exec` preserva o status do pyright
+    assert.equal(r.status, 3, r.stderr); // o status do pyright é o do tipos.sh
+    const argumentos = fs.readFileSync(log, 'utf8').trim().split('\n');
+    // Com PHATI_PYTHON, o pyright recebe o config temporário (`--project`) antes do `--pythonpath` e dos argumentos.
+    assert.equal(argumentos[0], '--project');
+    assert.deepEqual(argumentos.slice(2), ['--pythonpath', pythonComEspaco, '--level', 'error']);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+// Ambiente de `tipos` com a .venv da raiz: o `tipos.sh` do repo e o pyproject real, em uma pasta temporária.
+function prepararTipos(pasta) {
+  fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
+  for (const nome of ['lib.sh', 'tipos.sh']) {
+    fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
+  }
+  fs.mkdirSync(path.join(pasta, 'servidor'));
+  fs.copyFileSync(path.join(RAIZ, 'servidor', 'pyproject.toml'), path.join(pasta, 'servidor', 'pyproject.toml'));
+  fs.mkdirSync(path.join(pasta, '.venv', 'bin'), { recursive: true });
+  executavel(path.join(pasta, '.venv', 'bin', 'python'), '#!/usr/bin/env bash\nexit 0\n');
+  // O pyright da .venv registra os argumentos e copia o config que recebe em `--project` (o arquivo some ao sair do tipos.sh).
+  executavel(path.join(pasta, '.venv', 'bin', 'pyright'), `#!/usr/bin/env bash
+printf '%s\\n' "$@" > "$FAKE_PYRIGHT_LOG"
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--project" ]; then cp "$2" "$FAKE_PYRIGHT_LOG.cfg"; fi
+  shift
+done
+exit 3
+`);
+  return path.join(pasta, '.venv', 'bin');
+}
+
+test('tipos.sh com a .venv da raiz e PHATI_PYTHON: o pyright usa o Python do ambiente, sem o venv do pyproject', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-tipos-venv-'));
+  const log = path.join(pasta, 'pyright.log');
+  try {
+    prepararTipos(pasta);
+    fs.mkdirSync(path.join(pasta, 'ambiente'));
+    const pythonDoAmbiente = path.join(pasta, 'ambiente', 'python');
+    executavel(pythonDoAmbiente, '#!/usr/bin/env bash\nexit 0\n');
+    const ambiente = { ...process.env, FAKE_PYRIGHT_LOG: log, PHATI_PYTHON: pythonDoAmbiente };
+    delete ambiente.PHATI_PYRIGHT; // pyright vem da .venv da raiz, como no ambiente local
+    const r = spawnSync('bash', ['scripts/turbo/tipos.sh', '--level', 'error'], { cwd: pasta, encoding: 'utf8', env: ambiente });
+    assert.equal(r.status, 3, r.stderr); // o status do pyright passa pelo tipos.sh
+    const argumentos = fs.readFileSync(log, 'utf8').trim().split('\n');
+    assert.equal(argumentos[0], '--project');
+    assert.deepEqual(argumentos.slice(2), ['--pythonpath', pythonDoAmbiente, '--level', 'error']);
+    const config = JSON.parse(fs.readFileSync(`${log}.cfg`, 'utf8'));
+    assert.equal('venv' in config, false, 'o config do pyright não pode trazer o venv da raiz');
+    assert.equal('venvPath' in config, false);
+    const dentro = path.join(pasta, 'servidor');
+    assert.ok(config.include.length > 0 && config.include.every((p) => p.startsWith(dentro + path.sep)), 'include absoluto na raiz do servidor');
+    assert.deepEqual(config.exclude, [path.join(dentro, '**/migrations')]);
+    assert.equal(fs.existsSync(argumentos[1]), false, 'o config temporário foi apagado ao sair');
+    assert.deepEqual(fs.readdirSync(path.join(pasta, 'servidor')).filter((n) => n.startsWith('.pyright-tipos-')), []);
+    // Sem remover venv do pyproject real: a configuração do editor segue com a .venv da raiz.
+    const pyproject = fs.readFileSync(path.join(RAIZ, 'servidor', 'pyproject.toml'), 'utf8');
+    assert.match(pyproject, /^venv = "\.venv"$/m);
+    assert.match(pyproject, /^venvPath = "\.\."$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('tipos.sh sem PHATI_PYTHON: segue com o Python da .venv da raiz e sem config temporário', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-tipos-sem-env-'));
+  const log = path.join(pasta, 'pyright.log');
+  try {
+    const bin = prepararTipos(pasta);
+    const ambiente = { ...process.env, FAKE_PYRIGHT_LOG: log };
+    delete ambiente.PHATI_PYTHON;
+    delete ambiente.PHATI_PYRIGHT;
+    const r = spawnSync('bash', ['scripts/turbo/tipos.sh', '--level', 'error'], { cwd: pasta, encoding: 'utf8', env: ambiente });
+    assert.equal(r.status, 3, r.stderr);
     assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'),
-      ['--pythonpath', pythonComEspaco, '--level', 'error']);
+      ['--pythonpath', path.join(bin, 'python'), '--level', 'error']); // sem --project: o pyproject segue como antes
+    assert.equal(fs.existsSync(`${log}.cfg`), false);
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }

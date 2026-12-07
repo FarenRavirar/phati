@@ -119,10 +119,13 @@ COTA_ACIMA_DO_USO = 1024 * 1024
 COTA_ABAIXO_DO_USO = 1
 
 
-def _revisao_em_analise(administrador, empresa, fazenda, estudo):
-    """Segunda revisão do estudo, em análise (016 T7.1): convive com a vigente de `_divisao_da_a3` (uma de cada estado)."""
+def _revisao_em_analise(administrador, empresa, fazenda, estudo, vigente):
+    """Segunda revisão do estudo, em análise (016 T7.1): convive com a vigente de `_divisao_da_a3` (uma de cada estado).
+    `base` e `precedente` são a vigente, como `catalogo.revisao.abrir_em_analise` grava (R1, R7); sem isso a seed teria
+    uma revisão em análise sem origem, que o produto nunca cria."""
     return RevisaoEstudo.objects.create(
         empresa=empresa, fazenda=fazenda, estudo=estudo, numero=2, estado='em_analise',
+        base=vigente, precedente=vigente,
         criada_por=administrador, resumo_mudanca='Revisão em análise sintética', edicao=1,
     )
 
@@ -267,8 +270,8 @@ def popular():
         }
         estudo_a3 = _estudo(empresa_a, fazendas_a[2])  # estudo na A3 para a publicação (008 T4.2); a A1 segue sem estudo (estado vazio)
         nos_a3 = _divisao_da_a3(administrador_a, empresa_a, fazendas_a[2], estudo_a3)
-        revisao_em_analise = _revisao_em_analise(administrador_a, empresa_a, fazendas_a[2], estudo_a3)
         revisao_vigente = RevisaoEstudo.objects.get(estudo=estudo_a3, estado='vigente')
+        revisao_em_analise = _revisao_em_analise(administrador_a, empresa_a, fazendas_a[2], estudo_a3, revisao_vigente)
         documentos_a3 = {
             'em_analise_a3': _documento_sintetico(
                 empresa_a, fazendas_a[2], administrador_a, categoria, 'Anexo da revisão em análise',

@@ -23,21 +23,32 @@ def alcance_de_feicoes(pessoa, fazenda):
     """`None`: todas as feições (`ver` na fazenda). Senão, os ids dos nós em que `pode(ver)` vale (descendentes incluídos
     pela regra de `pode`); lista vazia: nenhuma. Feição da fazenda (nó None) só com `ver` na fazenda.
     Nó arquivado entra: `ver` é ação de leitura e vale em escopo arquivado (003 R11, `ACOES_DE_LEITURA`).
-    Memo da requisição (`memo_da_requisicao`): a lista da rota e a do decorador saem do mesmo cálculo, sem um `pode` por sub-área
-    a cada chamada (PR #131, Sourcery, médio). Sem pessoa identificada, a lista é vazia (como `pode`, que nega)."""
+    Sem pessoa identificada, a lista é vazia (como `pode`, que nega). A versão de uma fazenda é esta com `[fazenda]`."""
+    return alcance_de_feicoes_em_lote(pessoa, [fazenda])[fazenda.pk]
+
+
+def alcance_de_feicoes_em_lote(pessoa, fazendas):
+    """`{fazenda pk: alcance}` com a regra de `alcance_de_feicoes`, em número fixo de consultas: as sub-áreas de todas as
+    fazendas parciais saem numa consulta só (não uma por fazenda). Memo da requisição (`memo_da_requisicao`): a lista da
+    rota e a do decorador saem do mesmo cálculo, sem um `pode` por sub-área a cada chamada (PR #131, Sourcery, médio)."""
+    fazendas = list(fazendas)
     if pessoa is None or not pessoa.is_authenticated:
-        return []
+        return {f.pk: [] for f in fazendas}
     memo = memo_da_requisicao(pessoa)
-    if fazenda.pk not in memo:
-        memo[fazenda.pk] = _alcance_sem_memo(pessoa, fazenda)
-    return memo[fazenda.pk]
-
-
-def _alcance_sem_memo(pessoa, fazenda):
-    if pode(pessoa, 'ver', fazenda):
-        return None
-    nos = SubArea.objects.filter(fazenda=fazenda).order_by('pk')
-    return [no.pk for no in nos if pode(pessoa, 'ver', no)]
+    pendentes = [f for f in fazendas if f.pk not in memo]
+    parciais = []
+    for fazenda in pendentes:
+        if pode(pessoa, 'ver', fazenda):
+            memo[fazenda.pk] = None
+        else:
+            parciais.append(fazenda.pk)
+    if parciais:
+        por_fazenda = {pk: [] for pk in parciais}
+        for no in SubArea.objects.filter(fazenda_id__in=parciais).order_by('pk'):
+            if pode(pessoa, 'ver', no):
+                por_fazenda[no.fazenda_id].append(no.pk)
+        memo.update(por_fazenda)
+    return {f.pk: memo[f.pk] for f in fazendas}
 
 
 def tem_acesso_integral(escopos, fazenda):
@@ -77,7 +88,7 @@ def revisoes_consultaveis_em_lote(pessoa, fazendas):
     É a única regra: a versão de uma fazenda é esta com `[fazenda]`."""
     fazendas = list(fazendas)
     filtro = revisoes_atuais_q(pessoa, fazendas)
-    com_alcance = [f.pk for f in fazendas if alcance_de_feicoes(pessoa, f) != []]
+    com_alcance = [pk for pk, nos in alcance_de_feicoes_em_lote(pessoa, fazendas).items() if nos != []]
     if com_alcance:
         filtro |= Q(estado=ESTADO_SUBSTITUIDA, fazenda_id__in=com_alcance)
     em_analise = fazendas_com_revisao_em_analise(pessoa, fazendas)

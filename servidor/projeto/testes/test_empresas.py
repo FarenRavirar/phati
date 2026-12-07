@@ -35,6 +35,11 @@ def _conteudo(html):
     return html.split('<main')[1]
 
 
+def _link_da_fazenda(cenario, fazenda):
+    """Link da fazenda na lista (`/empresa/<id>/fazenda/<id>/`): prova que a linha existe, sem depender do nome genérico."""
+    return f'href="/empresa/{cenario.x.pk}/fazenda/{fazenda.pk}/"'
+
+
 def _celula_de_area(html, nome):
     """Célula "Área (ha)" da linha da fazenda `nome`: o primeiro `<td data-alinhar="direita">` do `<tr>` dela."""
     linha = html.split(f'>{nome}</a>', 1)[1].split('</tr>', 1)[0]
@@ -61,20 +66,24 @@ def test_lista_sem_baixar_nao_mostra_numero_nenhum(cpf_novo, conceder_direto, ce
     anexo(cenario, cenario.f1, autor=conta.pessoa)
     cliente = cliente_com_concessao(cpf_novo, conceder_direto, cargo_sem_baixar(cenario), cenario.x)
     html = cliente.get('/empresas/').content.decode()
-    assert 'Fazenda' in html.split('<main')[1]  # a fazenda aparece (tem `ver`)
+    assert _link_da_fazenda(cenario, cenario.f1) in html.split('<main')[1]  # a F1 aparece (tem `ver`), pelo link dela
     assert contagens(html) == []  # sem número algum: nem 0 (ausente ≠ zero)
 
 
 def test_lista_tecnico_sem_categoria_nao_mostra_numero(cpf_novo, conceder_direto, cenario, conta, arm):
     anexo(cenario, cenario.f1, autor=conta.pessoa)
     cliente = cliente_com_concessao(cpf_novo, conceder_direto, cenario.cargos_x['tecnico'], cenario.x)  # sem categoria de dado
-    assert contagens(cliente.get('/empresas/').content.decode()) == []
+    html = cliente.get('/empresas/').content.decode()
+    assert _link_da_fazenda(cenario, cenario.f1) in html.split('<main')[1]  # a F1 aparece, pelo link dela
+    assert contagens(html) == []
 
 
 def test_lista_sem_armazenamento_nao_mostra_numero(cliente_logado, conta, cenario, conceder_direto):
     conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
     anexo(cenario, cenario.f1, autor=conta.pessoa)
-    assert contagens(cliente_logado.get('/empresas/').content.decode()) == []  # anexos desligados: sem número
+    html = cliente_logado.get('/empresas/').content.decode()
+    assert _link_da_fazenda(cenario, cenario.f1) in html.split('<main')[1]  # a F1 aparece, pelo link dela
+    assert contagens(html) == []  # anexos desligados: sem número
 
 
 def test_lista_nao_mostra_fazenda_de_outra_empresa_nem_a_contagem_dela(cliente_logado, conta, cenario, conceder_direto, arm):
