@@ -97,7 +97,8 @@ def test_papel_app_nao_atualiza_identidade_nem_chave_do_anexo_ou_da_cota(anexos)
     proibidas = [('catalogo_documento', 'sha256'), ('catalogo_documento', 'cloud_public_id'),
                  ('catalogo_documento', 'tamanho_bytes'), ('catalogo_documento', 'criado_por_id'),
                  ('catalogo_documento', 'empresa_id'), ('catalogo_cota_armazenamento', 'fazenda_id'),
-                 ('catalogo_cota_armazenamento', 'empresa_id'), ('catalogo_categoria_documento', 'empresa_id')]
+                 ('catalogo_cota_armazenamento', 'empresa_id'), ('catalogo_categoria_documento', 'empresa_id'),
+                 ('catalogo_documento', 'origem'), ('catalogo_documento', 'link_url')]  # 016 T7B.1: o app não troca o tipo nem o link
     for tabela, coluna in proibidas:
         assert _dono('SELECT has_column_privilege(%s, %s, %s, %s)', [usuario, tabela, coluna, 'UPDATE']) == [(False,)], coluna
 

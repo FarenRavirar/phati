@@ -25,6 +25,7 @@ from django.utils import timezone
 from catalogo import documentos
 from catalogo.armazenamento import MENSAGEM_ANEXOS_DESLIGADOS, AnexosDesligados, FalhaDeArmazenamento
 from catalogo.documentos import CategoriaDesatualizada, CotaExcedida, DocumentoRecusado
+from catalogo.link_drive import MENSAGENS_DE_LINK
 from catalogo.models import ESTADO_EM_ANALISE, ESTADO_VIGENTE, CategoriaDocumento
 from identidade.models import Pessoa
 from permissao.pode import com_permissao, pode_gerenciar_categoria
@@ -154,17 +155,24 @@ _RECUSAS_DO_ARQUIVO = frozenset({
 _MENSAGEM_FORMATO = 'Formato ou conteúdo não aceito. Envie PDF, JPG, PNG, DOCX ou XLSX.'  # proposta do agente (telas §3)
 _MENSAGEM_SEM_ARQUIVO = 'Escolha um arquivo para enviar.'
 _MENSAGEM_ACIMA_DO_LIMITE = 'Arquivo acima do limite de anexo.'  # texto já no código (R3)
+_MENSAGEM_ARQUIVO_E_LINK = 'Envie um arquivo ou um link do Google Drive, não os dois.'  # proposta do agente (R29, telas §3)
 
 
-def _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao):
-    """Grava o envio. Devolve `None` quando gravou, ou `(código HTTP, texto, onde)` da recusa; `onde` é `arquivo`, `validade`
-    (vai ao campo do formulário), `desligado` (vai à página de erro da casca, telas §1) ou `None` (aviso da casca)."""
+def _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao, link=None, nome_link=None):
+    """Grava o envio: arquivo (`arquivo`) ou link do Drive (`link` e `nome_link`, R29). Devolve `None` quando gravou, ou
+    `(código HTTP, texto, onde)` da recusa; `onde` é `arquivo`, `validade`, `link` e `nome` (vão ao campo do formulário),
+    `desligado` (vai à página de erro da casca, telas §1) ou `None` (aviso da casca)."""
     try:
         validade = _data_do_post(requisicao, 'validade_em')
         chave = _chave_do_post(requisicao)
-        documentos.enviar_documento(
-            requisicao.user, fazenda, arquivo.read(), arquivo.name, categoria, categoria_dado,
-            validade_em=validade, estudo=estudo, revisao=revisao, chave_envio=chave)
+        if link is None:
+            documentos.enviar_documento(
+                requisicao.user, fazenda, arquivo.read(), arquivo.name, categoria, categoria_dado,
+                validade_em=validade, estudo=estudo, revisao=revisao, chave_envio=chave)
+        else:  # link não usa o armazenamento: não há `AnexosDesligados` nesse ramo
+            documentos.enviar_link(
+                requisicao.user, fazenda, link, nome_link, categoria, categoria_dado,
+                validade_em=validade, estudo=estudo, revisao=revisao, chave_envio=chave)
     except PermissionDenied:
         raise Http404 from None
     except AnexosDesligados:
@@ -176,6 +184,10 @@ def _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estud
             return 409, _texto_recusado(erro), None
         if str(erro) == documentos.MENSAGEM_VALIDADE_INVALIDA:
             return 400, _texto_recusado(erro), 'validade'
+        if str(erro) in MENSAGENS_DE_LINK:  # R30: o erro do link fica no campo do link, não no aviso geral
+            return 400, _texto_recusado(erro), 'link'
+        if str(erro) == documentos.MENSAGEM_LINK_NOME:
+            return 400, _texto_recusado(erro), 'nome'
         if str(erro) in _RECUSAS_DO_ARQUIVO:
             return 400, _MENSAGEM_FORMATO, 'arquivo'
         return 400, _texto_recusado(erro), None
@@ -218,7 +230,7 @@ def _opcoes(itens, atributos=None):
 
 
 def _pagina_do_envio(requisicao, fazenda, estudo, revisao=None, *, categoria=None, categoria_dado=None, erro=None,
-                     erro_arquivo=None, erro_validade=None, codigo_http=200):
+                     erro_arquivo=None, erro_validade=None, erro_link=None, erro_nome=None, codigo_http=200):
     """Formulário de envio na casca (telas §3). Erro volta aqui, com o código HTTP da recusa, nunca como texto puro.
     Reapresentação (POST) mantém as categorias escolhidas e a validade digitada; o GET traz os defaults."""
     pessoa = requisicao.user
@@ -233,6 +245,9 @@ def _pagina_do_envio(requisicao, fazenda, estudo, revisao=None, *, categoria=Non
     contexto = {
         'titulo': _ENVIAR_ANEXO, 'subtitulo': fazenda.nome, 'desligado': not documentos.anexos_ligados(),
         'erro': erro, 'erro_arquivo': erro_arquivo, 'erro_validade': erro_validade,
+        'erro_link': erro_link, 'erro_nome': erro_nome,
+        # Reapresentação do link e do nome digitados (o arquivo não volta: o navegador não reenvia arquivo sozinho).
+        'valor_link': requisicao.POST.get('link', ''), 'valor_nome': requisicao.POST.get('nome_exibicao', ''),
         'cancelar': _destino_do_envio(fazenda.empresa_id, fazenda, estudo, revisao),
         'chave_envio': _chave_para_formulario(requisicao),
         'opcoes_documento': _opcoes(documentos_ativas, lambda item: {'validade-sugerida': _sugerida(item)}),
@@ -274,13 +289,22 @@ def _enviar(requisicao, empresa_id, fazenda_id, estudo_id=None, revisao_id=None)
     if categoria is None or categoria_dado is None:
         return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, erro=_MENSAGEM_SEM_CATEGORIA, codigo_http=400)
     arquivo = requisicao.FILES.get('arquivo')
-    if arquivo is None:
+    # Link do Drive é alternativa ao arquivo (R29): exatamente um dos dois. Valor vazio = campo não enviado; espaço não é
+    # vazio, então `   ` chega ao validador de link e é recusado (R30, sem `strip`).
+    link = requisicao.POST.get('link', '')
+    if arquivo is not None and link != '':
+        return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, erro=_MENSAGEM_ARQUIVO_E_LINK, codigo_http=400)
+    if arquivo is None and link == '':
         return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, erro_arquivo=_MENSAGEM_SEM_ARQUIVO,
                                 codigo_http=400)
-    if arquivo.size > settings.ANEXO_TAMANHO_MAXIMO_BYTES:
-        return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, erro=_MENSAGEM_ACIMA_DO_LIMITE,
-                                codigo_http=413)
-    recusa = _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao)
+    if arquivo is None:
+        recusa = _gravar_envio(requisicao, fazenda, None, categoria, categoria_dado, estudo, revisao, link=link,
+                               nome_link=requisicao.POST.get('nome_exibicao', ''))
+    else:
+        if arquivo.size > settings.ANEXO_TAMANHO_MAXIMO_BYTES:
+            return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, erro=_MENSAGEM_ACIMA_DO_LIMITE,
+                                    codigo_http=413)
+        recusa = _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao)
     if recusa is not None:
         codigo, texto, onde = recusa
         if onde == 'desligado':
@@ -290,6 +314,8 @@ def _enviar(requisicao, empresa_id, fazenda_id, estudo_id=None, revisao_id=None)
             erro=texto if onde is None else None,
             erro_arquivo=texto if onde == 'arquivo' else None,
             erro_validade=texto if onde == 'validade' else None,
+            erro_link=texto if onde == 'link' else None,
+            erro_nome=texto if onde == 'nome' else None,
             codigo_http=codigo)
     return redirect(_destino_do_envio(empresa_id, fazenda, estudo, revisao) + '?feito=documento_enviado')
 
@@ -358,6 +384,9 @@ _FEITOS = {
 _TEXTO_JUSTIFICATIVA = 'Informe a justificativa para eliminar.'  # proposta do agente (telas §6)
 _TEXTO_ELIMINAR = ('Eliminar é definitivo: o arquivo sai do armazenamento e não volta. '
                    'A linha fica como eliminada, sem nome nem link.')  # proposta do agente (telas §6)
+# Link (R32, E30): não há arquivo no phati; o Drive não é tocado. Texto proposto do agente (telas §6, Pendências 7).
+_TEXTO_ELIMINAR_LINK = ('Eliminar o registro do link: o arquivo no Google Drive não é apagado pelo phati. '
+                        'A linha fica como eliminada, sem nome nem link.')
 
 
 def aviso_do_feito(requisicao):
@@ -465,10 +494,11 @@ def validade(requisicao, publico_id):
 
 def _pagina_da_eliminacao(requisicao, documento, *, valor='', erro=None, codigo_http=200):
     """Formulário da eliminação (telas §6): justificativa obrigatória no campo, na casca. `valor` é o que a pessoa enviou
-    (volta ao campo na recusa); no GET vem vazio."""
+    (volta ao campo na recusa); no GET vem vazio. Link tem o texto próprio: o arquivo no Drive não é apagado (R32)."""
     campos = [campo('justificativa', 'Justificativa', valor, erro=erro, tipo='textarea', obrigatorio=True)]
+    texto = _TEXTO_ELIMINAR_LINK if documento.origem == 'link_drive' else _TEXTO_ELIMINAR
     return formulario(requisicao, 'Eliminar anexo?', campos, 'Eliminar', _destino_da_fazenda(documento),
-                      subtitulo=_TEXTO_ELIMINAR, codigo_http=codigo_http, empresa=documento.empresa, fazenda=documento.fazenda)
+                      subtitulo=texto, codigo_http=codigo_http, empresa=documento.empresa, fazenda=documento.fazenda)
 
 
 @pagina('eliminar_documento')
@@ -502,9 +532,11 @@ _SELO_DO_ESTADO = {'arquivado': ('neutro', 'Arquivado'), 'eliminado': ('erro', '
 
 
 def _permissoes_da_lista(pessoa, fazenda, categorias):
-    """Decisões das ações de linha, uma vez por lista (não por anexo): revisões graváveis, eliminar (da empresa) e, por
-    categoria de dado, validade e subir. Cada `pode_*` abre o próprio contexto de ação (016 achado 1). Só UI."""
+    """Decisões das ações de linha, uma vez por lista (não por anexo): revisões graváveis, eliminar (da empresa), armazenamento
+    ligado (R2: sem ele, arquivo não tem ação) e, por categoria de dado, validade e subir. Cada `pode_*` abre o próprio
+    contexto de ação (016 achado 1). Só UI."""
     return {
+        'ligados': documentos.anexos_ligados(),
         'gravaveis': documentos.revisoes_gravaveis(pessoa, fazenda),
         'eliminar': documentos.pode_eliminar_anexo(pessoa, fazenda),
         'validade': {categoria.pk: documentos.pode_definir_validade(pessoa, fazenda, categoria) for categoria in categorias},
@@ -517,9 +549,18 @@ def _acoes_da_linha(documento, permissoes):
     `_permissoes_da_lista`, calculada uma vez. Só UI: cada rota decide de novo no servidor."""
     if documento.estado == 'eliminado':
         return []
+    # R2 (decisão do mantenedor, 2026-12-07, P12): sem `CLOUDINARY_URL` o arquivo não tem ação (download, validade, arquivar,
+    # eliminar); o link segue com as suas. A rota de arquivo também recusa com 503 (`anexo_baixar`), mas a tela não oferece.
+    if documento.origem != 'link_drive' and not permissoes['ligados']:
+        return []
     categoria = documento.categoria_dado
-    # `download` marca o link de baixar (telas §7, R14): o template põe o atributo e `rel="noopener"`.
-    acoes = [{'rotulo': 'Baixar', 'destino': reverse('anexo_baixar', kwargs={'publico_id': documento.publico_id}), 'download': True}]
+    destino = reverse('anexo_baixar', kwargs={'publico_id': documento.publico_id})
+    # `download` marca o link de baixar (telas §7, R14): o template põe o atributo e `rel="noopener"`. Link do Drive abre a
+    # rota local (302 ao Drive, R31) sem `download`: não é arquivo baixado (telas §7, proposta do agente).
+    if documento.origem == 'link_drive':
+        acoes = [{'rotulo': 'Abrir no Drive', 'destino': destino}]
+    else:
+        acoes = [{'rotulo': 'Baixar', 'destino': destino, 'download': True}]
     # Editar validade, arquivar e desarquivar exigem revisão gravável (a mesma checagem da rota); Baixar e Eliminar não.
     gravavel = documento.revisao_id is None or documento.revisao_id in permissoes['gravaveis']
     if gravavel and permissoes['validade'][categoria.pk]:
@@ -538,6 +579,8 @@ def _selos_da_linha(documento, hoje):
     if documento.estado in _SELO_DO_ESTADO:
         tom, texto = _SELO_DO_ESTADO[documento.estado]
         selos.append({'tom': tom, 'texto': texto})
+    if documento.origem == 'link_drive' and documento.estado != 'eliminado':  # R33: só o selo, sem aviso (decisão 26)
+        selos.append({'tom': 'marca', 'texto': 'Google Drive'})
     if documento.revisao_id is not None and documento.revisao.estado == ESTADO_EM_ANALISE:
         selos.append({'tom': 'aviso', 'texto': 'em análise'})  # R8: só chega aqui quem tem `ver_revisao_em_analise`
     if documentos.documento_vencido(documento, hoje):
@@ -590,6 +633,7 @@ def contexto_dos_anexos(requisicao, fazenda, estudo=None, revisao=None):
 
     `secao` pede `baixar_documento` numa categoria de dado; sem categoria na empresa a seção não aparece, mas o aviso de
     desligado (R2) sai assim mesmo para quem tem `baixar_documento` na fazenda. Com `revisao`, a lista é a dela (R8).
+    Sem `CLOUDINARY_URL` (decisão 2026-12-07, P12) a lista, a contagem e o envio de link seguem; o aviso vale para o arquivo.
     """
     pessoa = requisicao.user
     ligados = documentos.anexos_ligados()
@@ -597,15 +641,15 @@ def contexto_dos_anexos(requisicao, fazenda, estudo=None, revisao=None):
         if documentos.pode_baixar_na_fazenda(pessoa, fazenda) and not ligados:
             return {'secao': False, 'desligado': True, 'linhas': [], 'acoes': []}
         return None
-    linhas = _linhas_da_secao(pessoa, fazenda, estudo, revisao) if ligados else []
+    linhas = _linhas_da_secao(pessoa, fazenda, estudo, revisao)
     acoes = []
     # Envio na revisão só com a revisão gravável (vigente ou em análise, como em `revisoes_atuais`); arquivada não recebe.
     gravavel = revisao is None or revisao.estado in (ESTADO_VIGENTE, ESTADO_EM_ANALISE)
-    if ligados and gravavel and documentos.pode_subir(pessoa, fazenda):
+    if gravavel and documentos.pode_subir(pessoa, fazenda):
         acoes.append({'rotulo': _ENVIAR_ANEXO, 'destino': _rota_de_envio(fazenda, estudo, revisao), 'icone': 'upload'})
     # Contagem só na ficha da fazenda (decisão do mantenedor, 2026-12-06) e só com a seção visível, que já passou acima.
     subtitulo = None
-    if ligados and estudo is None and revisao is None:
+    if estudo is None and revisao is None:
         subtitulo = _texto_da_contagem(documentos.contar_documentos(pessoa, fazenda))
     return {'secao': True, 'desligado': not ligados, 'linhas': linhas, 'acoes': acoes, 'subtitulo': subtitulo}
 

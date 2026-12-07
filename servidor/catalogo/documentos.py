@@ -19,7 +19,8 @@ from catalogo.armazenamento import (
     MENSAGEM_ANEXOS_DESLIGADOS, PREFIXO_ANEXOS, TAG_ANEXO, AnexosDesligados, ArmazenamentoDesligado,
     FalhaDeArmazenamento, armazenamento_atual,
 )
-from catalogo.conteudo_documento import ConteudoRecusado, RECURSO_BRUTO, validar
+from catalogo.conteudo_documento import ConteudoRecusado, RECURSO_BRUTO, nome_sanitizado, validar
+from catalogo.link_drive import MENSAGENS_DE_LINK, LinkDriveInvalido, validar_link_drive
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo
 from comum.auditoria import auditar
 from comum.models import EventoAuditoria
@@ -41,6 +42,7 @@ MENSAGEM_CATEGORIA_INVALIDA = 'Categoria de documento inválida.'
 MENSAGEM_CATEGORIA_DUPLICADA = 'Já existe categoria ativa com esse nome.'
 MENSAGEM_CATEGORIA_JA_ATIVA = 'Esta categoria já está ativa.'
 MENSAGEM_ESTADO_NAO_ARQUIVADO = 'Só documento arquivado pode ser desarquivado.'
+MENSAGEM_LINK_NOME = 'Informe o nome de exibição do link.'  # R29: o nome digitado é o rótulo da linha
 MENSAGEM_COTA_EXCEDIDA = 'Cota de armazenamento da fazenda excedida. Novos envios bloqueados.'
 # Textos fixos que a rota pode devolver ao usuário (016 R3, R21; CodeQL: a resposta não repassa texto de exceção). Os
 # literais de `DocumentoRecusado` e de `ConteudoRecusado` (`conteudo_documento.py`) entram aqui; teste confere o conjunto.
@@ -57,7 +59,7 @@ MENSAGENS_DE_RECUSA = frozenset({
     'Arquivo com nome de entrada duplicado.', 'Método de compressão não aceito.',
     'Arquivo descompactado grande demais.', 'Extensão não corresponde ao conteúdo do arquivo.',
     'Formato de arquivo não aceito.', MENSAGEM_ENVIO_EM_ANDAMENTO,
-})
+}) | MENSAGENS_DE_LINK | {MENSAGEM_LINK_NOME}
 
 
 class CotaExcedida(Exception):
@@ -276,7 +278,7 @@ def _ativar_documento(pessoa, arm, documento, public_id, recurso, fazenda, estud
                 'documento_id': documento.pk, 'fazenda_id': fazenda.pk,
                 'estudo_id': estudo.pk if estudo else None, 'revisao_id': revisao.pk if revisao else None,
                 'categoria_documento_id': categoria.pk, 'categoria_dado_id': categoria_dado.pk,
-                'tamanho_bytes': tamanho_bytes, 'formato': formato,
+                'origem': 'arquivo', 'tamanho_bytes': tamanho_bytes, 'formato': formato,
             })
     except BaseException:
         _compensar_envio(arm, pessoa, documento, public_id, recurso)
@@ -327,6 +329,69 @@ def enviar_documento(pessoa, fazenda, dados, nome, categoria, categoria_dado, *,
         raise
     _ativar_documento(pessoa, arm, documento, cloud_public_id, conteudo.recurso, fazenda, estudo, revisao, categoria,
                       categoria_dado, conteudo.tamanho_bytes, conteudo.tipo)
+    return documento
+
+
+def _link_validado(link):
+    """Link do Drive (R30): recusa vira `DocumentoRecusado` com a mensagem fixa de `link_drive` (400), sem o valor digitado."""
+    try:
+        return validar_link_drive(link)
+    except LinkDriveInvalido as erro:
+        raise DocumentoRecusado(str(erro)) from None
+
+
+def _nome_do_link(nome):
+    """Nome de exibição digitado (R29): o mesmo sanitizador do arquivo (sem caminho, controle nem `<>`, até 255). Vazio é 400."""
+    limpo = nome_sanitizado(nome)
+    if limpo is None:
+        raise DocumentoRecusado(MENSAGEM_LINK_NOME)
+    return limpo
+
+
+def enviar_link(pessoa, fazenda, link, nome, categoria, categoria_dado, *, validade_em=None, estudo=None, revisao=None,
+                agora=None, chave_envio=None):
+    """Anexo por link do Google Drive (016 R29, decisão 25): cria `ativo` direto, sem upload, sem `pendente`, sem compensação
+    e sem cota (`tamanho_bytes` nulo: ausente, nunca zero). Permissão, categoria, validade e vínculo seguem o arquivo, e
+    nada chama o armazenamento, então o link funciona sem `CLOUDINARY_URL`. Permissão antes do texto: 404 antes de 400."""
+    agora = agora or timezone.now()
+    if revisao is not None and estudo is None:
+        estudo = revisao.estudo
+    if not _estudo_para_escrita(estudo, fazenda):
+        raise PermissionDenied
+    with com_permissao(pessoa, 'subir_documento'):
+        _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao)
+        link = _link_validado(link)
+        nome_exibicao = _nome_do_link(nome)
+        validade = _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em,
+                                      timezone.localtime(agora).date())
+        if chave_envio is not None:
+            _travar_cota(fazenda.pk)  # mesma trava da fazenda do arquivo: lookup da chave e criação formam uma seção
+            repetido = _documento_da_chave(fazenda, chave_envio)
+            if repetido is not None:
+                return _repetido(repetido)
+        try:
+            with transaction.atomic():
+                # Relida na transação (como `_reservar_documento`): categoria arquivada depois da checagem vira recusa.
+                if not CategoriaDocumento.objects.filter(pk=categoria.pk, empresa_id=fazenda.empresa_id,
+                                                         arquivada_em__isnull=True).exists():
+                    raise DocumentoRecusado(MENSAGEM_CATEGORIA_INVALIDA)
+                documento = Documento.objects.create(
+                    empresa=fazenda.empresa, fazenda=fazenda, estudo=estudo, revisao=revisao,
+                    categoria_documento=categoria, categoria_dado=categoria_dado, origem='link_drive', link_url=link,
+                    nome_exibicao=nome_exibicao, tamanho_bytes=None, cloud_tag='', validade_em=validade, estado='ativo',
+                    criado_por=pessoa, chave_envio=chave_envio,
+                )
+                auditar('documento_enviado', pessoa, documento, empresa_id=fazenda.empresa_id, detalhes={
+                    'documento_id': documento.pk, 'fazenda_id': fazenda.pk,
+                    'estudo_id': estudo.pk if estudo else None, 'revisao_id': revisao.pk if revisao else None,
+                    'categoria_documento_id': categoria.pk, 'categoria_dado_id': categoria_dado.pk, 'origem': 'link_drive',
+                })
+        except IntegrityError:
+            # Corrida pela UNIQUE da chave: a outra requisição venceu, então este envio é o repetido (como em `enviar_documento`).
+            repetido = _documento_da_chave(fazenda, chave_envio)
+            if repetido is None:
+                raise
+            return _repetido(repetido)
     return documento
 
 
@@ -516,19 +581,30 @@ def historico_do_documento(pessoa, documento):
 
 
 def baixar_documento(pessoa, publico_id, agora=None):
-    """URL assinada de download (R9). Arquivado baixa (memória técnica); a cota nunca bloqueia download. Não guarda a URL."""
+    """URL assinada de download (R9) ou, para link do Drive, o `link_url` gravado (R31): sem provedor e sem URL nova.
+    Arquivado baixa (memória técnica); a cota nunca bloqueia download. Não guarda a URL."""
     agora = agora or timezone.now()
     documento = _documento_de_leitura(pessoa, publico_id)
+    eh_link = documento.origem == 'link_drive'
     # URL antes da auditoria (R9): com o armazenamento desligado não fica evento `documento_baixado`; o link só sai
-    # depois de o evento ser gravado.
-    url = armazenamento_atual().url_de_download(
+    # depois de o evento ser gravado. Link não toca o armazenamento, então funciona sem `CLOUDINARY_URL`.
+    url = documento.link_url if eh_link else armazenamento_atual().url_de_download(
         documento.cloud_public_id, documento.cloud_resource_type, documento.cloud_format,
         expires_em=int(agora.timestamp()) + settings.ANEXO_LINK_SEGUNDOS,
     )
+    detalhes = {'documento_id': documento.pk, 'origem': documento.origem}
+    if not eh_link:  # ausente ≠ zero: link não tem tamanho, então o evento não traz `tamanho_bytes`
+        detalhes['tamanho_bytes'] = documento.tamanho_bytes
     with com_permissao(pessoa, 'baixar_documento'), transaction.atomic():
-        auditar('documento_baixado', pessoa, documento, empresa_id=documento.empresa_id,
-                detalhes={'documento_id': documento.pk, 'tamanho_bytes': documento.tamanho_bytes})
+        auditar('documento_baixado', pessoa, documento, empresa_id=documento.empresa_id, detalhes=detalhes)
     return url
+
+
+def _exigir_armazenamento_do_arquivo(documento):
+    """R2: sem `CLOUDINARY_URL`, arquivar, desarquivar e validade de arquivo recusam com `AnexosDesligados` (503 na rota).
+    Link não usa o provedor (D142), então passa. Chamada depois da permissão: sem acesso segue `PermissionDenied` (404)."""
+    if documento.origem != 'link_drive' and not armazenamento_atual().disponivel():
+        raise AnexosDesligados(MENSAGEM_ANEXOS_DESLIGADOS)
 
 
 def arquivar_documento(pessoa, documento, agora=None):
@@ -541,6 +617,7 @@ def arquivar_documento(pessoa, documento, agora=None):
             raise PermissionDenied
         if not _revisao_visivel(pessoa, atual.fazenda, atual.revisao_id, para_escrita=True):
             raise PermissionDenied
+        _exigir_armazenamento_do_arquivo(atual)
         if atual.estado != 'ativo':
             raise DocumentoRecusado('Só documento ativo pode ser arquivado.')
         Documento.objects.filter(pk=atual.pk).update(estado='arquivado', arquivado_por=pessoa, arquivado_em=agora)
@@ -571,6 +648,7 @@ def desarquivar_documento(pessoa, documento):
                 raise PermissionDenied
         if not _revisao_visivel(pessoa, atual.fazenda, atual.revisao_id, para_escrita=True):
             raise PermissionDenied
+        _exigir_armazenamento_do_arquivo(atual)
         if atual.estado != 'arquivado':
             raise DocumentoRecusado(MENSAGEM_ESTADO_NAO_ARQUIVADO)
         _travar_cota(atual.fazenda_id)
@@ -596,6 +674,7 @@ def alterar_validade(pessoa, documento, validade_em):
             raise PermissionDenied
         if not _revisao_visivel(pessoa, atual.fazenda, atual.revisao_id, para_escrita=True):
             raise PermissionDenied  # revisão em análise/arquivada: escrita exige `ver_revisao_em_analise` (R8)
+        _exigir_armazenamento_do_arquivo(atual)
         if atual.estado not in ('ativo', 'arquivado'):
             raise DocumentoRecusado('Validade só muda em documento ativo ou arquivado.')
         Documento.objects.filter(pk=atual.pk).update(validade_em=validade_em)

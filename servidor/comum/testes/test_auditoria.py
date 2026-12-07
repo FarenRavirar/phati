@@ -287,3 +287,19 @@ def test_evento_de_cota_grava_os_dois_valores_e_nulo_como_sem_limite():
     })
     (evento,) = EventoAuditoria.objects.filter(acao='cota_armazenamento_alterada')
     assert evento.detalhes == {'fazenda_id': 3, 'cota_anterior_bytes': None, 'cota_nova_bytes': 500}
+
+
+def test_evento_de_envio_de_link_leva_origem_e_descarta_a_url_do_drive():
+    """016 R16/R29: `origem` entra no evento; `link_url` nunca entra, porque a URL do Drive fica fora da auditoria."""
+    auditar('documento_enviado', alvo=_DocumentoFalso(), detalhes={
+        'documento_id': 7, 'origem': 'link_drive', 'link_url': 'https://drive.google.com/file/d/ID_SINTETICO/view'})
+    (evento,) = EventoAuditoria.objects.filter(acao='documento_enviado')
+    assert evento.detalhes == {'documento_id': 7, 'origem': 'link_drive'}
+
+
+def test_evento_de_download_de_link_nao_leva_tamanho_nem_url():
+    auditar('documento_baixado', alvo=_DocumentoFalso(), detalhes={
+        'documento_id': 7, 'origem': 'link_drive', 'link_url': 'https://drive.google.com/file/d/ID_SINTETICO/view'})
+    (evento,) = EventoAuditoria.objects.filter(acao='documento_baixado')
+    assert evento.detalhes == {'documento_id': 7, 'origem': 'link_drive'}
+    assert 'tamanho_bytes' not in evento.detalhes  # link não tem tamanho: ausente, não zero

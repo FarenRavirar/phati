@@ -79,12 +79,13 @@ def test_lista_tecnico_sem_categoria_nao_mostra_numero(cpf_novo, conceder_direto
     assert contagens(html) == []
 
 
-def test_lista_sem_armazenamento_nao_mostra_numero(cliente_logado, conta, cenario, conceder_direto):
+def test_lista_sem_armazenamento_mostra_o_numero_de_anexos_que_existem(cliente_logado, conta, cenario, conceder_direto):
+    """P12 (2026-12-07): sem `CLOUDINARY_URL` a contagem segue (é do banco); o link e os arquivos existentes entram nela."""
     conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
     anexo(cenario, cenario.f1, autor=conta.pessoa)
     html = cliente_logado.get('/empresas/').content.decode()
     assert _link_da_fazenda(cenario, cenario.f1) in html.split('<main')[1]  # a F1 aparece, pelo link dela
-    assert contagens(html) == []  # anexos desligados: sem número
+    assert contagens(html) == ['1 anexo', '0 anexos']  # F1 com 1; F2 é zero com permissão (ausente ≠ zero): número do banco
 
 
 def test_lista_nao_mostra_fazenda_de_outra_empresa_nem_a_contagem_dela(cliente_logado, conta, cenario, conceder_direto, arm):

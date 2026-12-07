@@ -308,7 +308,7 @@ def test_baixar_devolve_url_com_prazo_da_configuracao_e_audita(base, arm, admin,
     url = documentos.baixar_documento(admin, documento.publico_id, agora=AGORA)
     assert f'expires_at={int(AGORA.timestamp()) + settings.ANEXO_LINK_SEGUNDOS}' in url
     (evento,) = _eventos('documento_baixado')
-    assert evento.detalhes == {'documento_id': documento.pk, 'tamanho_bytes': len(PDF)}
+    assert evento.detalhes == {'documento_id': documento.pk, 'origem': 'arquivo', 'tamanho_bytes': len(PDF)}
 
 
 def test_baixar_sem_permissao_negado_e_nao_audita(base, arm, admin, usuario):
@@ -1430,3 +1430,189 @@ def test_contar_em_lote_com_ver_so_em_sub_area_nao_faz_consulta_por_fazenda(base
     assert len(duas.captured_queries) == len(uma.captured_queries)  # sem N+1 por fazenda
     # positivo: o admin conta o ativo e o de revisão em análise (tem `ver_revisao_em_analise`)
     assert documentos.contar_documentos_em_lote(admin, [c.f1, c.f2]) == {c.f1.pk: 2, c.f2.pk: 0}
+
+
+# --- Link do Google Drive (016 T7B.3, R29, R32, R25; A26, A29) -------------------------------------------------------------
+
+LINK = 'https://drive.google.com/file/d/ID_SINTETICO/view'
+
+
+def _enviar_link(pessoa, base, link=LINK, nome='Laudo do Drive', **campos):
+    campos.setdefault('agora', AGORA)
+    return documentos.enviar_link(pessoa, base['cenario'].f1, link, nome, base['categoria'], base['dado'], **campos)
+
+
+def _pessoa_com_cargo(base, conceder_direto, nome, codigos, escopo=None, categorias=()):
+    """Cargo de teste com exatamente estas permissões (permite negar uma ação sem tirar as outras)."""
+    from permissao.models import Cargo, CargoPermissao, Permissao
+
+    cargo = Cargo.objects.create(empresa=base['cenario'].x, nome=nome, base='tecnico', de_base=False)  # técnico aceita categoria
+    CargoPermissao.objects.bulk_create(
+        CargoPermissao(cargo=cargo, permissao_id=codigo)
+        for codigo in Permissao.objects.filter(codigo__in=codigos).values_list('codigo', flat=True))
+    return _pessoa(base, nome, cargo, escopo or base['cenario'].f1, conceder_direto, categorias=categorias)
+
+
+def test_link_feliz_nasce_ativo_sem_upload_nem_pendente(base, arm, admin):
+    documento = _enviar_link(admin, base)
+    documento.refresh_from_db()
+    assert documento.origem == 'link_drive'
+    assert documento.estado == 'ativo'
+    assert documento.link_url == LINK
+    assert documento.nome_exibicao == 'Laudo do Drive'
+    assert documento.tamanho_bytes is None  # ausente, nunca zero (A26)
+    assert documento.sha256 == ''
+    assert documento.cloud_public_id is None
+    assert arm.chamadas == {'enviar': 0, 'url_de_download': 0, 'apagar': 0, 'listar': 0}  # zero chamadas ao provedor
+    assert not Documento.objects.filter(estado='pendente').exists()
+
+
+def test_link_pega_a_validade_usual_da_categoria(base, arm, conceder_direto):
+    """R15: quem não tem `definir_validade_documento` recebe a validade usual (30 dias a partir de 2026-12-05), imposta."""
+    sem_definir = _pessoa_com_cargo(base, conceder_direto, 'Envia sem definir validade',
+                                    ('ver', 'subir_documento', 'baixar_documento'), categorias=(base['dado'],))
+    assert _enviar_link(sem_definir, base, validade_em=date(2031, 1, 1)).validade_em == date(2027, 1, 4)  # valor ignorado
+
+
+def test_link_funciona_com_armazenamento_desligado_e_arquivo_segue_desligado(base, admin, monkeypatch):
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    assert _enviar_link(admin, base).estado == 'ativo'
+    with pytest.raises(AnexosDesligados):
+        _enviar(admin, base)
+
+
+def test_link_audita_origem_sem_tamanho_nem_url(base, arm, admin):
+    documento = _enviar_link(admin, base)
+    (evento,) = _eventos('documento_enviado')
+    assert evento.detalhes['origem'] == 'link_drive'
+    assert evento.detalhes['documento_id'] == documento.pk
+    assert 'tamanho_bytes' not in evento.detalhes
+    assert LINK not in str(evento.detalhes)
+
+
+def test_link_repetido_com_a_mesma_chave_devolve_o_mesmo_documento(base, arm, admin):
+    chave = uuid.uuid4()
+    primeiro = _enviar_link(admin, base, chave_envio=chave)
+    segundo = _enviar_link(admin, base, chave_envio=chave)
+    assert segundo.pk == primeiro.pk
+    assert Documento.objects.count() == 1
+
+
+def test_link_nao_entra_na_cota_e_arquivo_acima_dela_recebe_409(base, arm, admin):
+    CotaArmazenamento.objects.create(fazenda=base['cenario'].f1, empresa=base['cenario'].x, cota_bytes=1, ajustado_por=admin)
+    assert _enviar_link(admin, base).estado == 'ativo'  # cota de 1 byte não bloqueia link
+    assert documentos.uso_bytes(base['cenario'].f1) == 0  # link não consome a cota (ausente ≠ zero)
+    # shortcut: o teste usa o PDF válido de 60 bytes, porque o conteúdo é validado antes da cota (um arquivo de 2 bytes
+    # seria recusado por formato, não por cota).
+    with pytest.raises(CotaExcedida):
+        _enviar(admin, base)
+    assert Documento.objects.filter(origem='arquivo').count() == 0
+
+
+def test_baixar_link_devolve_o_link_gravado_sem_provedor_e_audita_sem_tamanho(base, arm, admin):
+    documento = _enviar_link(admin, base)
+    assert documentos.baixar_documento(admin, documento.publico_id) == LINK
+    assert arm.chamadas['url_de_download'] == 0
+    (evento,) = _eventos('documento_baixado')
+    assert evento.detalhes == {'documento_id': documento.pk, 'origem': 'link_drive'}
+
+
+def test_link_sem_subir_documento_e_404_e_nao_cria_linha(base, arm, usuario):
+    with pytest.raises(PermissionDenied):
+        _enviar_link(usuario, base)
+    assert not Documento.objects.exists()
+
+
+def test_link_de_administrador_de_outra_empresa_negado(base, arm, conceder_direto):
+    outra = _pessoa(base, 'Administrador de outra empresa', base['cenario'].cargos_y['administrador'], base['cenario'].y,
+                    conceder_direto)
+    with pytest.raises(PermissionDenied):
+        _enviar_link(outra, base)
+    assert not Documento.objects.exists()
+
+
+def test_link_em_revisao_em_analise_sem_ver_revisao_negado(base, arm, admin, conceder_direto):
+    from catalogo.testes.suporte_area import revisao
+
+    em_analise = revisao(base['estudo'], admin, estado='em_analise')
+    sem_ver = _pessoa_com_cargo(base, conceder_direto, 'Sobe sem análise', ('ver', 'subir_documento', 'baixar_documento'),
+                                categorias=(base['dado'],))
+    with pytest.raises(PermissionDenied):
+        _enviar_link(sem_ver, base, revisao=em_analise)
+    assert _enviar_link(admin, base, revisao=em_analise).revisao_id == em_analise.pk  # quem vê, envia
+
+
+def test_link_em_escopo_arquivado_negado(base, arm, admin):
+    from territorio.models import Fazenda as FazendaModelo
+
+    FazendaModelo.objects.filter(pk=base['cenario'].f1.pk).update(arquivada_em=timezone.now(), arquivada_por=admin,
+                                                                  arquivamento=uuid.uuid4())
+    with pytest.raises(PermissionDenied):
+        _enviar_link(admin, base)
+    assert not Documento.objects.exists()
+
+
+@pytest.mark.parametrize('link', [
+    'http://drive.google.com/x', 'https://evil.com/x', 'javascript:alert(1)', 'https://drive.google.com/x y', '', '   ',
+])
+def test_link_invalido_e_recusado_sem_linha(base, arm, admin, link):
+    with pytest.raises(DocumentoRecusado):
+        _enviar_link(admin, base, link=link)
+    assert not Documento.objects.exists()
+
+
+@pytest.mark.parametrize('nome', ['', '   ', '/', '..'])
+def test_link_sem_nome_de_exibicao_e_recusado(base, arm, admin, nome):
+    with pytest.raises(DocumentoRecusado, match='nome de exibição'):
+        _enviar_link(admin, base, nome=nome)
+    assert not Documento.objects.exists()
+
+
+def test_eliminar_link_zera_o_link_e_nao_chama_o_provedor(base, arm, admin):
+    documento = _enviar_link(admin, base)
+    sombra = documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    assert sombra.estado == 'eliminado'
+    documento.refresh_from_db()
+    assert documento.link_url == ''
+    assert documento.nome_exibicao == ''
+    assert documento.tamanho_bytes is None
+    assert arm.chamadas['apagar'] == 0  # não há asset; o arquivo no Drive não é tocado (R32)
+    (evento,) = _eventos('documento_eliminado')
+    assert evento.detalhes == {'documento_id': documento.pk, 'justificativa': 'Pedido do titular'}
+    assert LINK not in str(evento.detalhes)
+
+
+def test_eliminar_link_sem_a_acao_negado_antes_de_tudo(base, arm, admin, conceder_direto):
+    documento = _enviar_link(admin, base)
+    so_fazenda = _pessoa(base, 'Administrador só da F1', base['cenario'].cargos_x['administrador'], base['cenario'].f1,
+                         conceder_direto)
+    with pytest.raises(PermissionDenied):
+        documentos.eliminar_documento(so_fazenda, documento, 'Pedido')
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo' and documento.link_url == LINK
+
+
+@pytest.mark.parametrize('justificativa', ['', '   '])
+def test_eliminar_link_sem_justificativa_recusado(base, arm, admin, justificativa):
+    documento = _enviar_link(admin, base)
+    with pytest.raises(DocumentoRecusado):
+        documentos.eliminar_documento(admin, documento, justificativa)
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo'
+
+
+def test_eliminar_link_segunda_vez_nao_repete_efeito(base, arm, admin):
+    documento = _enviar_link(admin, base)
+    documentos.eliminar_documento(admin, documento, 'Pedido')
+    with pytest.raises(PermissionDenied):  # já eliminado: 404 na rota, sem novo evento e sem provedor
+        documentos.eliminar_documento(admin, documento, 'Pedido')
+    assert len(_eventos('documento_eliminado')) == 1
+    assert arm.chamadas['apagar'] == 0
+
+
+def test_link_de_tecnico_sem_categoria_de_dado_negado(base, arm, conceder_direto):
+    """R7: técnico tem `subir_documento`, mas sem a categoria de dado do documento o envio é 404 (PermissionDenied)."""
+    sem_categoria = _pessoa_com_cargo(base, conceder_direto, 'Técnico sem categoria', ('ver', 'subir_documento', 'baixar_documento'))
+    with pytest.raises(PermissionDenied):
+        _enviar_link(sem_categoria, base)
+    assert not Documento.objects.exists()

@@ -398,6 +398,8 @@ class EnvioCamada(models.Model):
 
 
 ESTADOS_DOCUMENTO = ('pendente', 'ativo', 'arquivado', 'falhou', 'eliminado')
+ORIGENS_DOCUMENTO = ('arquivo', 'link_drive')  # 016 R29: anexo enviado ou link do Google Drive (sem upload, sem cota)
+LINK_HTTPS = 'https://'
 CLOUD_TYPE_DOCUMENTO = 'authenticated'  # 016 R5: original e derivados protegidos; nunca `private` nem `upload`
 RECURSOS_CLOUD = ('image', 'raw')
 REGEX_SHA256 = r'^[0-9a-f]{64}$'
@@ -430,7 +432,11 @@ class Documento(models.Model):
 
     Eliminado (R23) zera os campos de identidade e pessoais e mantém só o registro-sombra. Os CHECKs são condicionais:
     fora de `eliminado` os campos de identidade são obrigatórios; em `eliminado` viram '' (vazio = "não informado", mesmo
-    padrão de RevisaoEstudo), `cloud_public_id` fica nulo e `tamanho_bytes` é zero."""
+    padrão de RevisaoEstudo), `cloud_public_id` fica nulo e `tamanho_bytes` é zero.
+
+    Anexo de link (016 R29, decisão 25): `origem='link_drive'` não tem arquivo nem upload. `tamanho_bytes` é nulo (ausente
+    ≠ zero, fora da soma de R25), `sha256` e `cloud_*` ficam vazios e `link_url` guarda o link https validado (R30).
+    Eliminado, o link vira '' e o tamanho segue nulo."""
     publico_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
     fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
@@ -438,10 +444,12 @@ class Documento(models.Model):
     revisao = models.ForeignKey(RevisaoEstudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     categoria_documento = models.ForeignKey(CategoriaDocumento, on_delete=models.PROTECT, related_name='documentos')
     categoria_dado = models.ForeignKey('permissao.CategoriaDado', on_delete=models.PROTECT, related_name='+')
+    origem = models.CharField(max_length=20, choices=[(valor, valor) for valor in ORIGENS_DOCUMENTO], default='arquivo')
+    link_url = models.CharField(max_length=2048, blank=True)
     nome_exibicao = models.CharField(max_length=255, blank=True)
     extensao = models.CharField(max_length=10, blank=True)
     mime = models.CharField(max_length=100, blank=True)
-    tamanho_bytes = models.BigIntegerField()
+    tamanho_bytes = models.BigIntegerField(null=True, blank=True)
     sha256 = models.CharField(max_length=64, blank=True)
     cloud_public_id = models.CharField(max_length=200, unique=True, null=True, blank=True)
     cloud_resource_type = models.CharField(max_length=10, blank=True)
@@ -485,19 +493,40 @@ class Documento(models.Model):
                                     condition=Q(chave_envio__isnull=False) & ~Q(estado__in=['falhou', 'eliminado']),
                                     name='documento_chave_envio_unica'),
             models.CheckConstraint(condition=Q(estado__in=list(ESTADOS_DOCUMENTO)), name='documento_estado_conhecido'),
+            models.CheckConstraint(condition=Q(origem__in=list(ORIGENS_DOCUMENTO)), name='documento_origem_conhecida'),
             models.CheckConstraint(condition=Q(revisao__isnull=True) | Q(estudo__isnull=False), name='documento_revisao_exige_estudo'),
-            models.CheckConstraint(condition=Q(estado='eliminado', cloud_type='') | Q(cloud_type=CLOUD_TYPE_DOCUMENTO),
-                                   name='documento_cloud_type_authenticated'),
-            models.CheckConstraint(condition=Q(estado='eliminado', cloud_resource_type='') | Q(cloud_resource_type__in=list(RECURSOS_CLOUD)),
-                                   name='documento_cloud_resource_conhecido'),
-            models.CheckConstraint(condition=Q(estado='eliminado', sha256='') | Q(sha256__regex=REGEX_SHA256),
-                                   name='documento_sha256_valido'),
+            # Link não tem tipo de nuvem; arquivo segue o padrão `authenticated` (ou vazio só na sombra eliminada).
+            models.CheckConstraint(
+                condition=Q(origem='link_drive', cloud_type='')
+                | (Q(origem='arquivo') & (Q(estado='eliminado', cloud_type='') | Q(cloud_type=CLOUD_TYPE_DOCUMENTO))),
+                name='documento_cloud_type_authenticated',
+            ),
+            models.CheckConstraint(
+                condition=Q(origem='link_drive', cloud_resource_type='')
+                | (Q(origem='arquivo') & (Q(estado='eliminado', cloud_resource_type='') | Q(cloud_resource_type__in=list(RECURSOS_CLOUD)))),
+                name='documento_cloud_resource_conhecido',
+            ),
+            models.CheckConstraint(
+                condition=Q(origem='link_drive', sha256='')
+                | (Q(origem='arquivo') & (Q(estado='eliminado', sha256='') | Q(sha256__regex=REGEX_SHA256))),
+                name='documento_sha256_valido',
+            ),
             models.CheckConstraint(condition=Q(estado='eliminado', nome_exibicao='') | Q(nome_exibicao__regex=REGEX_NAO_VAZIO),
                                    name='documento_nome_exibicao_nao_vazio'),
-            # `eliminado` tem tamanho zero (fora da soma de R25); os demais estados têm tamanho positivo.
+            # `eliminado` tem tamanho zero (fora da soma de R25); os demais estados têm tamanho positivo. Link não tem
+            # tamanho: o nulo é "não informado", nunca zero (A26). Arquivo exige valor não nulo (`NULL > 0` passaria na CHECK).
             models.CheckConstraint(
-                condition=Q(estado='eliminado', tamanho_bytes=0) | (~Q(estado='eliminado') & Q(tamanho_bytes__gt=0)),
+                condition=Q(origem='link_drive', tamanho_bytes__isnull=True)
+                | (Q(origem='arquivo', tamanho_bytes__isnull=False)
+                   & (Q(estado='eliminado', tamanho_bytes=0) | (~Q(estado='eliminado') & Q(tamanho_bytes__gt=0)))),
                 name='documento_tamanho_por_estado',
+            ),
+            # Link: `https://` obrigatório, sem tamanho; a sombra eliminada volta a '' (R32). Arquivo: link_url vazio.
+            models.CheckConstraint(
+                condition=(Q(origem='link_drive', tamanho_bytes__isnull=True)
+                           & (Q(link_url__startswith=LINK_HTTPS) | Q(estado='eliminado', link_url='')))
+                | Q(origem='arquivo', link_url=''),
+                name='documento_link_coerente',
             ),
             # Arquivamento: a data e quem arquivou andam juntos e só existem em `arquivado` ou depois dele (`eliminado`
             # de um documento que antes foi arquivado); em `pendente`/`ativo`/`falhou` os dois são nulos (016 R6).
@@ -514,18 +543,23 @@ class Documento(models.Model):
                 condition=Q(estado='eliminado', eliminado_em__isnull=False, eliminado_por__isnull=False,
                             justificativa_eliminacao__regex=REGEX_NAO_VAZIO, nome_exibicao='', mime='', extensao='',
                             sha256='', cloud_public_id__isnull=True, cloud_resource_type='', cloud_format='',
-                            cloud_type='')
+                            cloud_type='', link_url='')
                 | Q(estado__in=[e for e in ESTADOS_DOCUMENTO if e != 'eliminado'], eliminado_em__isnull=True,
                     eliminado_por__isnull=True, justificativa_eliminacao=''),
                 name='documento_eliminacao_coerente',
             ),
-            # Fora de `eliminado` o arquivo existe por inteiro: identidade e tipo presentes e não vazios (A4, A5).
+            # Fora de `eliminado` o arquivo existe por inteiro: identidade e tipo presentes e não vazios (A4, A5). Link tem
+            # o nome digitado e o `https://` validado; não tem arquivo, mime, extensão, hash nem `cloud_*` (A30).
             models.CheckConstraint(
                 condition=Q(estado='eliminado')
-                | Q(nome_exibicao__regex=REGEX_NAO_VAZIO, mime__regex=REGEX_NAO_VAZIO, extensao__regex=REGEX_NAO_VAZIO,
-                    sha256__regex=REGEX_SHA256, cloud_public_id__isnull=False,
-                    cloud_resource_type__in=list(RECURSOS_CLOUD), cloud_format__regex=REGEX_NAO_VAZIO,
-                    cloud_type=CLOUD_TYPE_DOCUMENTO),
+                | (Q(origem='arquivo')
+                   & Q(nome_exibicao__regex=REGEX_NAO_VAZIO, mime__regex=REGEX_NAO_VAZIO, extensao__regex=REGEX_NAO_VAZIO,
+                       sha256__regex=REGEX_SHA256, cloud_public_id__isnull=False,
+                       cloud_resource_type__in=list(RECURSOS_CLOUD), cloud_format__regex=REGEX_NAO_VAZIO,
+                       cloud_type=CLOUD_TYPE_DOCUMENTO))
+                | (Q(origem='link_drive', mime='', extensao='', sha256='', cloud_public_id__isnull=True,
+                     cloud_resource_type='', cloud_format='', cloud_type='')
+                   & Q(nome_exibicao__regex=REGEX_NAO_VAZIO, link_url__startswith=LINK_HTTPS)),
                 name='documento_identidade_obrigatoria',
             ),
         ]

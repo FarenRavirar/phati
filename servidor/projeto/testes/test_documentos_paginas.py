@@ -5,6 +5,7 @@ Dado sintético; o armazenamento é o falso em memória de `catalogo/testes/supo
 são da Fase 6; aqui os GET conferem o status e o contexto/HTML mínimo.
 """
 
+import logging
 import re
 import uuid
 from datetime import timedelta
@@ -914,3 +915,251 @@ def test_criar_categoria_com_nome_vazio_volta_na_casca_com_o_valor_digitado(cena
 def test_criar_categoria_sem_a_acao_nao_cria_e_404(cenario, tecnico):
     assert tecnico.cliente.post(_url_categorias(cenario), {'nome': 'Invasora', 'validade_usual_dias': '5'}).status_code == 404
     assert not CategoriaDocumento.objects.filter(nome='Invasora').exists()
+
+
+# --- Link do Google Drive (016 T7B.4, R29, R30, R31, R32, R33; A26, A28, A29) ----------------------------------------------
+
+LINK = 'https://drive.google.com/file/d/ID_SINTETICO/view'
+
+
+def _envio_link(cliente, base, *, link=LINK, nome='Laudo do Drive', **extras):
+    """POST de link sem arquivo na fazenda, com as categorias escolhidas (o formulário manda o campo `link`)."""
+    kwargs = {'empresa_id': base['cenario'].x.pk, 'fazenda_id': base['cenario'].f1.pk}
+    dados = {'link': link, 'nome_exibicao': nome, 'categoria_documento_id': base['categoria'].pk,
+             'categoria_dado_id': base['dado'].pk, **extras}
+    return cliente.post(reverse('documentos_fazenda', kwargs=kwargs), dados)
+
+
+def _link_gravado(admin, base):
+    return documentos.enviar_link(admin.pessoa, base['cenario'].f1, LINK, 'Laudo do Drive', base['categoria'], base['dado'])
+
+
+def test_envio_de_link_grava_ativo_sem_upload_e_volta_com_feito(admin, base, arm):
+    resposta = _envio_link(admin.cliente, base)
+    assert resposta.status_code == 302
+    assert 'feito=documento_enviado' in resposta['Location']
+    documento = Documento.objects.get()
+    assert (documento.origem, documento.estado, documento.link_url) == ('link_drive', 'ativo', LINK)
+    assert arm.chamadas['enviar'] == 0  # zero chamadas ao provedor
+
+
+def test_arquivo_e_link_juntos_sao_recusados_na_casca(admin, base, arm):
+    resposta = _upload(admin.cliente, base, link=LINK)
+    assert resposta.status_code == 400
+    assert 'Envie um arquivo ou um link do Google Drive, não os dois.' in resposta.content.decode()
+    assert not Documento.objects.exists()
+
+
+def test_envio_sem_arquivo_nem_link_e_recusado(admin, base, arm):
+    resposta = _envio_link(admin.cliente, base, link='')
+    assert resposta.status_code == 400
+    assert 'Escolha um arquivo para enviar.' in resposta.content.decode()
+    assert not Documento.objects.exists()
+
+
+def _erro_no_campo(html, campo_id, texto):
+    """Erro preso ao campo: o `<p>` de `aria-describedby` do `campo.html`, e não o aviso geral da casca (R30, telas §3)."""
+    return re.search(rf'id="{campo_id}-descricao">(?:(?!</p>).)*{re.escape(texto)}', html, re.S) is not None
+
+
+@pytest.mark.parametrize('link, texto', [
+    ('https://evil.com/x', 'Informe um link do Google Drive válido'),
+    ('http://drive.google.com/x', 'O link precisa começar por https://.'),
+    ('   ', 'O link não pode ter espaço nem caractere de controle.'),  # espaço não é "sem link": vai ao validador
+])
+def test_link_recusado_aparece_no_campo_do_link_com_400_e_nao_grava(admin, base, arm, link, texto):
+    resposta = _envio_link(admin.cliente, base, link=link)
+    html = resposta.content.decode()
+    assert resposta.status_code == 400
+    assert _erro_no_campo(html, 'link', texto)
+    assert f'value="{link}"' in html  # o link digitado volta ao campo
+    assert not Documento.objects.exists()
+
+
+def test_nome_vazio_no_link_aparece_no_campo_do_nome_e_nao_grava(admin, base, arm):
+    resposta = _envio_link(admin.cliente, base, nome='')
+    html = resposta.content.decode()
+    assert resposta.status_code == 400
+    assert _erro_no_campo(html, 'nome_exibicao', 'Informe o nome de exibição do link.')
+    assert not _erro_no_campo(html, 'link', 'Informe o nome de exibição do link.')
+    assert not Documento.objects.exists()
+
+
+def test_envio_de_link_sem_subir_documento_e_404_e_nao_cria_linha(usuario, base, arm):
+    assert _envio_link(usuario.cliente, base).status_code == 404
+    assert not Documento.objects.exists()
+
+
+def test_envio_de_link_funciona_sem_cloudinary_e_arquivo_da_503(admin, base, monkeypatch):
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    assert _envio_link(admin.cliente, base).status_code == 302
+    resposta = _upload(admin.cliente, base)
+    assert resposta.status_code == 503
+    assert MENSAGEM_ANEXOS_DESLIGADOS in resposta.content.decode()
+    assert Documento.objects.filter(origem='link_drive').count() == 1
+
+
+def test_baixar_link_responde_302_com_o_link_gravado_e_audita_sem_provedor(admin, base, arm):
+    documento = _link_gravado(admin, base)
+    resposta = admin.cliente.get(_url_anexo('anexo_baixar', documento))
+    assert resposta.status_code == 302
+    assert resposta['Location'] == LINK
+    assert arm.chamadas['url_de_download'] == 0
+    evento = EventoAuditoria.objects.get(acao='documento_baixado')
+    assert evento.detalhes == {'documento_id': documento.pk, 'origem': 'link_drive'}
+
+
+def test_baixar_link_sem_permissao_da_categoria_e_404_sem_evento(admin, base, arm, sem_categoria):
+    documento = _link_gravado(admin, base)
+    assert sem_categoria.cliente.get(_url_anexo('anexo_baixar', documento)).status_code == 404
+    assert not EventoAuditoria.objects.filter(acao='documento_baixado').exists()
+
+
+def test_baixar_link_eliminado_e_404(admin, base, arm):
+    documento = _link_gravado(admin, base)
+    documentos.eliminar_documento(admin.pessoa, documento, 'Pedido do titular')
+    assert admin.cliente.get(_url_anexo('anexo_baixar', documento)).status_code == 404
+
+
+def test_baixar_link_arquivado_abre_com_302(admin, base, arm):
+    documento = _link_gravado(admin, base)
+    documentos.arquivar_documento(admin.pessoa, documento)
+    assert admin.cliente.get(_url_anexo('anexo_baixar', documento)).status_code == 302
+
+
+def test_baixar_link_abre_sem_cloudinary_e_o_arquivo_da_503(admin, base, arm, monkeypatch):
+    link = _link_gravado(admin, base)
+    arquivo = _criar_documento(admin, base)
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    assert admin.cliente.get(_url_anexo('anexo_baixar', link))['Location'] == LINK
+    resposta = admin.cliente.get(_url_anexo('anexo_baixar', arquivo))
+    assert resposta.status_code == 503
+    assert MENSAGEM_ANEXOS_DESLIGADOS in resposta.content.decode()
+
+
+def test_location_do_link_nao_vai_ao_log(admin, base, arm, caplog):
+    documento = _link_gravado(admin, base)
+    with caplog.at_level(logging.DEBUG):
+        assert admin.cliente.get(_url_anexo('anexo_baixar', documento)).status_code == 302
+    assert LINK not in caplog.text  # R9/R31: o cabeçalho Location não entra em log do app
+
+
+def test_eliminar_link_pela_rota_zera_o_link_sem_chamar_o_provedor(admin, base, arm):
+    documento = _link_gravado(admin, base)
+    resposta = admin.cliente.post(_url_anexo('anexo_eliminar', documento), {'justificativa': 'Pedido do titular'})
+    assert resposta.status_code == 302
+    documento.refresh_from_db()
+    assert (documento.estado, documento.link_url) == ('eliminado', '')
+    assert arm.chamadas['apagar'] == 0
+
+
+def test_html_da_ficha_e_da_fazenda_nao_traz_o_host_do_drive(admin, base, arm):
+    """R31/R14: a lista e a ficha só têm `href` para a rota local; o host do Drive não entra no HTML."""
+    documento = _link_gravado(admin, base)
+    fazenda = admin.cliente.get(reverse('fazenda', kwargs={'empresa_id': base['cenario'].x.pk,
+                                                            'fazenda_id': base['cenario'].f1.pk}))
+    ficha = admin.cliente.get(_url_anexo('anexo_ficha', documento))
+    for resposta in (fazenda, ficha):
+        assert resposta.status_code == 200
+        assert 'drive.google.com' not in resposta.content.decode()
+    assert _url_anexo('anexo_baixar', documento) in fazenda.content.decode()  # o clique segue pela rota local
+
+
+# --- Link sem `CLOUDINARY_URL` (P12, decisão do mantenedor de 2026-12-07; R2, R29 a R32) ----------------------------------
+
+
+def test_sem_cloudinary_o_link_envia_abre_arquiva_e_elimina_sem_chamar_o_provedor(admin, base, monkeypatch):
+    """Caminho feliz: com o armazenamento desligado, o link passa por todas as rotas; o provedor nunca é chamado."""
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    assert _envio_link(admin.cliente, base).status_code == 302
+    documento = Documento.objects.get(origem='link_drive')
+    fazenda = admin.cliente.get(reverse('fazenda', kwargs={'empresa_id': base['cenario'].x.pk,
+                                                            'fazenda_id': base['cenario'].f1.pk}))
+    assert fazenda.status_code == 200
+    assert 'Abrir no Drive' in fazenda.content.decode()  # a lista mostra o link mesmo sem o provedor
+    assert admin.cliente.get(_url_anexo('anexo_baixar', documento))['Location'] == LINK
+    assert admin.cliente.post(_url_anexo('anexo_arquivar', documento), {}).status_code == 302
+    documento.refresh_from_db()
+    assert documento.estado == 'arquivado'
+    assert admin.cliente.post(_url_anexo('anexo_eliminar', documento), {'justificativa': 'Pedido do titular'}).status_code == 302
+    documento.refresh_from_db()
+    assert (documento.estado, documento.link_url) == ('eliminado', '')
+
+
+def test_sem_cloudinary_arquivo_e_recusado_com_503_e_nada_gravado(admin, base, monkeypatch):
+    """Caminho infeliz: o arquivo segue desligado (R2): 503 com a mensagem, sem linha e sem provedor."""
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    resposta = _upload(admin.cliente, base)
+    assert resposta.status_code == 503
+    assert MENSAGEM_ANEXOS_DESLIGADOS in resposta.content.decode()
+    assert not Documento.objects.exists()
+
+
+def test_sem_cloudinary_usuario_sem_subir_nao_envia_link_e_404(usuario, base, monkeypatch):
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    assert _envio_link(usuario.cliente, base).status_code == 404
+    assert not Documento.objects.exists()
+
+
+def test_sem_cloudinary_link_sem_permissao_da_categoria_nao_abre_e_e_404(admin, base, sem_categoria, monkeypatch):
+    documento = _link_gravado(admin, base)
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    assert sem_categoria.cliente.get(_url_anexo('anexo_baixar', documento)).status_code == 404
+    assert not EventoAuditoria.objects.filter(acao='documento_baixado').exists()
+
+
+# --- Ações de arquivo sem CLOUDINARY_URL (R2): arquivar, desarquivar e validade respondem 503 na requisição direta ----
+
+def _desligar_armazenamento(monkeypatch):
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+
+
+def test_sem_cloudinary_arquivar_arquivo_responde_503_e_nao_arquiva(admin, base, arm, monkeypatch):
+    documento = _criar_documento(admin, base)
+    _desligar_armazenamento(monkeypatch)
+    resposta = admin.cliente.post(_url_anexo('anexo_arquivar', documento))
+    assert resposta.status_code == 503
+    assert MENSAGEM_ANEXOS_DESLIGADOS in resposta.content.decode()
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo'
+    assert not EventoAuditoria.objects.filter(acao='documento_arquivado').exists()
+
+
+def test_sem_cloudinary_desarquivar_arquivo_responde_503_e_segue_arquivado(admin, base, arm, monkeypatch):
+    documento = documentos.arquivar_documento(admin.pessoa, _criar_documento(admin, base))
+    _desligar_armazenamento(monkeypatch)
+    resposta = admin.cliente.post(_url_anexo('anexo_desarquivar', documento))
+    assert resposta.status_code == 503
+    assert MENSAGEM_ANEXOS_DESLIGADOS in resposta.content.decode()
+    documento.refresh_from_db()
+    assert documento.estado == 'arquivado'
+    assert not EventoAuditoria.objects.filter(acao='documento_desarquivado').exists()
+
+
+def test_sem_cloudinary_validade_de_arquivo_responde_503_e_nao_altera(admin, base, arm, monkeypatch):
+    documento = _criar_documento(admin, base)
+    validade_antes = documento.validade_em
+    _desligar_armazenamento(monkeypatch)
+    resposta = admin.cliente.post(_url_anexo('anexo_validade', documento), {'validade_em': '2031-05-01'})
+    assert resposta.status_code == 503
+    assert MENSAGEM_ANEXOS_DESLIGADOS in resposta.content.decode()
+    documento.refresh_from_db()
+    assert documento.validade_em == validade_antes
+    assert not EventoAuditoria.objects.filter(acao='documento_validade_alterada').exists()
+
+
+def test_sem_cloudinary_acoes_de_link_seguem_funcionando(admin, base, arm, monkeypatch):
+    """Controle (P12, D142): link não usa o provedor, então arquivar, desarquivar e validade seguem com 302."""
+    documento = _link_gravado(admin, base)
+    _desligar_armazenamento(monkeypatch)
+    assert admin.cliente.post(_url_anexo('anexo_arquivar', documento)).status_code == 302
+    assert admin.cliente.post(_url_anexo('anexo_desarquivar', documento)).status_code == 302
+    assert admin.cliente.post(_url_anexo('anexo_validade', documento), {'validade_em': '2031-05-01'}).status_code == 302
+
+
+def test_sem_cloudinary_acao_sem_permissao_segue_404_e_nao_503(admin, base, usuario, arm, monkeypatch):
+    """Autorização antes do armazenamento: quem não tem `subir_documento` recebe 404, não 503 (R7)."""
+    documento = _criar_documento(admin, base)
+    _desligar_armazenamento(monkeypatch)
+    assert usuario.cliente.post(_url_anexo('anexo_arquivar', documento)).status_code == 404
+    assert usuario.cliente.post(_url_anexo('anexo_validade', documento), {'validade_em': '2031-05-01'}).status_code == 404

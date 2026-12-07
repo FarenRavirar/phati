@@ -190,3 +190,96 @@ def test_documento_com_estudo_de_outra_fazenda_e_recusado_pela_chave_composta(ba
     # Estudo é da F1; o anexo aponta a F2 da mesma empresa: a FK (estudo_id, empresa_id, fazenda_id) recusa.
     with pytest.raises(IntegrityError), transaction.atomic():
         _documento(base, fazenda=base['cenario'].f2, estudo=base['estudo'])
+
+
+# --- Anexo de link do Google Drive (016 T7B.1, R29, R30, R32, A26, A30) -------------------------------------------------
+
+LINK = 'https://drive.google.com/file/d/ID_SINTETICO/view'
+
+
+def _link(base, **campos):
+    """Anexo de link ativo válido por padrão (sem arquivo, sem tamanho); cada teste troca só o campo que quer testar."""
+    dados = {
+        'origem': 'link_drive', 'link_url': LINK, 'nome_exibicao': 'Laudo por link', 'tamanho_bytes': None,
+        'sha256': '', 'cloud_public_id': None, 'cloud_resource_type': '', 'cloud_type': '', 'cloud_format': '',
+        'extensao': '', 'mime': '',
+    }
+    dados.update(campos)
+    return _documento(base, **dados)
+
+
+def _recusa_link(campos_base, base):
+    """Grava link com `campos_base` e espera a recusa do banco, numa transação própria."""
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _link(base, **campos_base)
+
+
+SOMBRA_DE_LINK = {
+    'estado': 'eliminado', 'tamanho_bytes': None, 'eliminado_em': timezone.now(), 'justificativa_eliminacao': 'Pedido',
+    'nome_exibicao': '', 'link_url': '',
+}
+
+
+def test_link_drive_ativo_valido_sem_tamanho_nem_identidade_de_arquivo(base):
+    link = _link(base)
+    link.refresh_from_db()
+    assert link.origem == 'link_drive'
+    assert link.link_url == LINK
+    assert link.estado == 'ativo'  # direto, sem pendente
+    assert link.tamanho_bytes is None  # ausente, nunca zero (A26)
+    assert link.sha256 == '' and link.cloud_public_id is None
+
+
+def test_arquivo_segue_com_origem_padrao_e_sem_link(base):
+    documento = _documento(base)
+    documento.refresh_from_db()
+    assert documento.origem == 'arquivo'
+    assert documento.link_url == ''
+    assert documento.tamanho_bytes == 1024
+
+
+def test_eliminar_link_deixa_sombra_sem_link_e_sem_tamanho(base):
+    link = _link(base, estado='eliminado', eliminado_em=timezone.now(), eliminado_por=base['pessoa'],
+                 justificativa_eliminacao='Pedido do titular', nome_exibicao='', link_url='', tamanho_bytes=None)
+    assert link.pk is not None  # R32: a sombra guarda só o registro, sem o link
+
+
+@pytest.mark.parametrize('campos', [
+    {'link_url': 'http://drive.google.com/x'},  # sem https
+    {'link_url': 'drive.google.com/x'},  # sem esquema
+    {'link_url': ''},  # link ativo sem link
+    {'sha256': SHA},  # link com hash: identidade de arquivo inventada
+    {'tamanho_bytes': 0},  # zero fabricado
+    {'tamanho_bytes': 1024},  # tamanho de arquivo em link
+    {'cloud_public_id': 'anexos/00000000-0000-0000-0000-000000000002'},  # identidade de nuvem em link
+    {'cloud_type': 'authenticated'},
+    {'cloud_resource_type': 'image'},
+    {'cloud_format': 'pdf'},
+    {'mime': 'application/pdf'},
+    {'extensao': 'pdf'},
+    {'nome_exibicao': ''},  # link sem nome de exibição
+    {'nome_exibicao': '   '},
+    {'origem': 'desconhecida'},
+])
+def test_link_drive_recusa_campo_de_arquivo_ou_link_invalido(base, campos):
+    _recusa_link(campos, base)
+
+
+def test_arquivo_com_tamanho_nulo_e_recusado(base):
+    # `NULL > 0` passaria na CHECK; o arquivo exige tamanho não nulo.
+    _recusa({'tamanho_bytes': None}, base)
+
+
+def test_arquivo_com_link_preenchido_e_recusado(base):
+    _recusa({'link_url': LINK}, base)
+
+
+def test_link_eliminado_com_link_preenchido_e_recusado(base):
+    _recusa_link({**SOMBRA_DE_LINK, 'link_url': LINK, 'eliminado_por': base['pessoa'], 'cloud_public_id': None,
+                  'mime': '', 'extensao': '', 'sha256': '', 'cloud_resource_type': '', 'cloud_format': '',
+                  'cloud_type': ''}, base)
+
+
+def test_link_eliminado_com_tamanho_zero_e_recusado(base):
+    _recusa_link({**SOMBRA_DE_LINK, 'tamanho_bytes': 0, 'eliminado_por': base['pessoa'], 'mime': '', 'extensao': '',
+                  'sha256': '', 'cloud_resource_type': '', 'cloud_format': '', 'cloud_type': ''}, base)
