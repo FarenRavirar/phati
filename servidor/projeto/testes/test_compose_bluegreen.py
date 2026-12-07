@@ -139,16 +139,19 @@ def test_nginx_monta_os_dois_estaticos_e_o_alvo_somente_leitura():
     assert volumes['/etc/nginx/alvo'].get('read_only') is True
 
 
-def test_nginx_monta_o_diretorio_de_templates_e_o_conf_d_em_tmpfs():
+def test_nginx_monta_o_diretorio_nginx_em_conf_d_e_a_saida_do_envsubst_em_tmpfs():
     # Bind de diretório (não de arquivo) prende o inode do diretório, não do arquivo: o `git checkout` troca o arquivo e
-    # o nginx segue com o antigo (spec 009, Arquitetura). O envsubst grava `conf.d` ao subir: por isso tmpfs, não bind (016 R3).
+    # o nginx segue com o antigo (spec 009, Arquitetura). O template (`taxa.conf.template`) mora nesse mesmo diretório, e o
+    # envsubst lê dele (NGINX_ENVSUBST_TEMPLATE_DIR) e grava a saída em tmpfs, fora do clone (016 R3, achado 1 da PR 139).
     for nome in ('nginx', 'nginx_dev'):
         servico = _implantacao()['nginx'] if nome == 'nginx' else _dev()['nginx']
         volumes = _volumes(servico)
-        assert '/etc/nginx/conf.d' not in volumes, nome
-        assert '/etc/nginx/conf.d' in servico.get('tmpfs', []), nome
-        assert volumes['/etc/nginx/templates']['source'].replace('\\', '/').endswith('/nginx/templates'), nome
-        assert volumes['/etc/nginx/templates'].get('read_only') is True, nome
+        assert volumes['/etc/nginx/conf.d']['source'].replace('\\', '/').endswith('/nginx'), nome
+        assert volumes['/etc/nginx/conf.d'].get('read_only') is True, nome
+        assert '/etc/nginx/templates' not in volumes, nome
+        assert '/etc/nginx/gerado' in servico.get('tmpfs', []), nome
+        assert servico['environment']['NGINX_ENVSUBST_TEMPLATE_DIR'] == '/etc/nginx/conf.d', nome
+        assert servico['environment']['NGINX_ENVSUBST_OUTPUT_DIR'] == '/etc/nginx/gerado', nome
 
 
 def test_nginx_le_o_alvo_do_ambiente_da_vm_e_nao_o_do_repositorio():

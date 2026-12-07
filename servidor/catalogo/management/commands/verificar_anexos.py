@@ -43,7 +43,7 @@ def _pdf() -> bytes:
     objetos = (
         b'<< /Type /Catalog /Pages 2 0 R >>',
         b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>',
     )
     pdf = bytearray(b'%PDF-1.4\n')
     offsets = []

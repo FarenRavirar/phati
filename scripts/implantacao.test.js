@@ -40,8 +40,9 @@ function criarVm({ comEnv = true, nomeVm = 'vm' } = {}) {
   // Ancestral de main sem a infraestrutura de implantação (o SHA que apagou o nginx do clone na VM): a pré-checagem recusa.
   const semInfra = git(trabalho, 'rev-parse', 'HEAD');
   fs.writeFileSync(path.join(trabalho, 'servidor', 'compose.implantacao.yaml'), 'services: {}\n');
-  fs.mkdirSync(path.join(trabalho, 'servidor', 'nginx', 'templates'), { recursive: true });
-  fs.writeFileSync(path.join(trabalho, 'servidor', 'nginx', 'templates', 'default.conf.template'), 'server {}\n');
+  // O default.conf volta ao caminho original (016 achado 1): o SHA sem `taxa.conf.template` segue aceito para rollback.
+  fs.mkdirSync(path.join(trabalho, 'servidor', 'nginx'), { recursive: true });
+  fs.writeFileSync(path.join(trabalho, 'servidor', 'nginx', 'default.conf'), 'server {}\n');
   git(trabalho, 'add', '.');
   git(trabalho, 'commit', '-q', '-m', 'dois: infraestrutura de implantação');
   // Ancestral de main com infraestrutura mas sem o serviço banco_novo: a pré-checagem do banco ativo (C5) recusa.
@@ -109,7 +110,7 @@ function criarVm({ comEnv = true, nomeVm = 'vm' } = {}) {
       '  *"exec -T nginx wget"*) [[ "${DUBLE_SAUDA_NGINX_FALHA:-0}" == 1 ]] && exit 1 ;;',
       // Marca `sim`/`nao` do template montado: `nao` só até a primeira recriação do nginx (o contêiner recriado já o monta).
       // DUBLE_EXEC_FALHA simula erro do exec (sem marca, rc 1): não é arquivo ausente.
-      '  *"exec -T nginx sh -c"*"/etc/nginx/templates/default.conf.template"*) [[ "${DUBLE_EXEC_FALHA:-0}" == 1 ]] && exit 1; if [[ "${DUBLE_CONF_AUSENTE:-0}" == 1 ]] && ! grep -q "force-recreate nginx" "$CHAMADAS"; then echo nao; else echo sim; fi ;;',
+      '  *"exec -T nginx sh -c"*"/etc/nginx/conf.d/default.conf"*) [[ "${DUBLE_EXEC_FALHA:-0}" == 1 ]] && exit 1; if [[ "${DUBLE_CONF_AUSENTE:-0}" == 1 ]] && ! grep -q "force-recreate nginx" "$CHAMADAS"; then echo nao; else echo sim; fi ;;',
       // Template (016 R3): o envsubst re-renderiza o nginx vivo antes do reload. DUBLE_RENDER_FALHA: o envsubst falha.
       '  *"exec -T nginx sh /docker-entrypoint.d/20-envsubst-on-templates.sh"*) [[ "${DUBLE_RENDER_FALHA:-0}" == 1 ]] && exit 1 ;;',
       '  *"force-recreate nginx"*) [[ "${DUBLE_RECRIAR_FALHA:-0}" == 1 ]] && exit 1 ;;',
@@ -1565,7 +1566,8 @@ test('R9/A5 nginx falha depois da troca: a mensagem diz que o nginx falhou, que 
   const v = criarVm();
   try {
     const b = implantarEPromover(v);
-    const r = v.rodar(IMPLANTAR, [b], { DUBLE_NGINX_UP_FALHA: '1' });
+    // Só o segundo `up` do nginx (o da etapa depois da troca): o primeiro é a reconciliação de `trocar`, antes da troca (achado 3).
+    const r = v.rodar(IMPLANTAR, [b], { DUBLE_NGINX_UP_2_FALHA: '1' });
     assert.equal(r.status, 1, r.stderr);
     assert.match(r.stderr, /nginx falhou depois da troca; cloudflared não foi tentado; alvo.conf revertido para app_azul, que segue servindo/);
     assert.equal(v.indice('up -d --no-deps cloudflared'), -1, 'o túnel não é tocado quando o nginx falha');
@@ -2344,7 +2346,7 @@ test('SHA sem a infraestrutura de implantação é recusado antes do checkout: c
     assert.equal(r.status, 1);
     assert.match(r.stderr, /o SHA não traz a infraestrutura de implantação blue-green: servidor\/compose\.implantacao\.yaml/);
     assert.equal(git(v.repo, 'rev-parse', 'HEAD'), v.promovido, 'o clone não muda de SHA');
-    assert.ok(fs.existsSync(path.join(v.repo, 'servidor', 'nginx', 'templates', 'default.conf.template')), 'o servidor/nginx segue no clone');
+    assert.ok(fs.existsSync(path.join(v.repo, 'servidor', 'nginx', 'default.conf')), 'o servidor/nginx segue no clone');
     assert.deepEqual(v.lerChamadas(), [], 'nada de Docker antes da recusa');
     assert.match(v.registro(), /FALHOU: o SHA não traz a infraestrutura/);
   } finally {
@@ -2360,7 +2362,7 @@ test('autocura: nginx de pé sem o default.conf montado é recriado (bind obsole
     assert.equal(r.status, 0, r.stderr);
     assert.equal(v.contarChamadas('up -d --no-deps --force-recreate nginx'), 1, 'recriado uma vez');
     assert.equal(v.contarChamadas('nginx -s reload'), 1, 'a troca recarrega o alvo novo, depois da recriação feita antes do build');
-    assert.equal(v.contarChamadas('/etc/nginx/templates/default.conf.template'), 1, 'o caminho exato do default.conf foi verificado');
+    assert.equal(v.contarChamadas('/etc/nginx/conf.d/default.conf'), 1, 'o caminho exato do default.conf foi verificado');
     assert.match(v.registro(), /nginx-recriado=bind-obsoleto/);
   } finally {
     v.limpar();
@@ -2375,7 +2377,7 @@ test('autocura: com o default.conf montado o nginx só recarrega, sem recriar e 
     assert.equal(r.status, 0, r.stderr);
     assert.equal(v.contarChamadas('force-recreate'), 0);
     assert.equal(v.contarChamadas('nginx -s reload'), 1);
-    assert.equal(v.contarChamadas('/etc/nginx/templates/default.conf.template'), 1, 'o caminho exato do default.conf foi verificado');
+    assert.equal(v.contarChamadas('/etc/nginx/conf.d/default.conf'), 1, 'o caminho exato do default.conf foi verificado');
     assert.doesNotMatch(v.registro(), /nginx-recriado/);
   } finally {
     v.limpar();
@@ -2476,7 +2478,7 @@ test('autocura: erro do exec ao checar o default.conf não é lido como arquivo 
     const r = v.rodar(IMPLANTAR, [b], { DUBLE_EXEC_FALHA: '1' });
     assert.equal(r.status, 1);
     assert.equal(v.contarChamadas('force-recreate'), 0, 'erro de exec não recria o nginx');
-    assert.match(r.stderr, /não consegui verificar \/etc\/nginx\/templates\/default\.conf\.template/);
+    assert.match(r.stderr, /não consegui verificar \/etc\/nginx\/conf\.d\/default\.conf/);
     assert.match(v.registro(), /nginx-verificacao-falhou/);
     assert.doesNotMatch(v.registro(), /nginx-recriado/);
   } finally {
@@ -2575,10 +2577,10 @@ test('SHA com a infraestrutura como link simbólico ou diretório é recusado an
 test('pré-checagem: cada arquivo de infraestrutura faltando recusa sozinho, citando o que falta', () => {
   const semDefault = criarVm();
   try {
-    const sha = promoverComAlteracao(semDefault, (t) => fs.rmSync(path.join(t, 'servidor', 'nginx', 'templates', 'default.conf.template')));
+    const sha = promoverComAlteracao(semDefault, (t) => fs.rmSync(path.join(t, 'servidor', 'nginx', 'default.conf')));
     const r = semDefault.rodar(IMPLANTAR, [sha]);
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /servidor\/nginx\/templates\/default\.conf\.template/);
+    assert.match(r.stderr, /servidor\/nginx\/default\.conf/);
     assert.doesNotMatch(r.stderr, /compose\.implantacao/);
     assert.deepEqual(semDefault.lerChamadas(), []);
   } finally {
@@ -2594,6 +2596,56 @@ test('pré-checagem: cada arquivo de infraestrutura faltando recusa sozinho, cit
     assert.deepEqual(semCompose.lerChamadas(), []);
   } finally {
     semCompose.limpar();
+  }
+});
+
+// Achado 1 (PR 139): o default.conf volta ao caminho original, então um SHA sem `taxa.conf.template` (antes da taxa) passa a
+// pré-checagem: o rollback para ele é aceito.
+test('rollback a SHA sem taxa.conf.template: o SHA com a infraestrutura antiga passa a pré-checagem e o clone vai a ele', () => {
+  const v = criarVm();
+  try {
+    assert.equal(v.rodar(IMPLANTAR, [v.promovido]).status, 0);
+    const r = v.rodar(IMPLANTAR, [v.semBancoNovo]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stderr, /infraestrutura/);
+    assert.equal(git(v.repo, 'rev-parse', 'HEAD'), v.semBancoNovo);
+  } finally {
+    v.limpar();
+  }
+});
+
+// Achado 2 (PR 139): falha da autocura depois do checkout devolve o clone ao SHA anterior, que tem o default.conf montado.
+test('achado 2: falha da autocura depois do checkout devolve o clone ao SHA anterior, que tem o default.conf', () => {
+  const v = criarVm();
+  try {
+    const b = implantarEPromover(v);
+    const r = v.rodar(IMPLANTAR, [b], { DUBLE_EXEC_FALHA: '1' });
+    assert.equal(r.status, 1);
+    assert.equal(git(v.repo, 'rev-parse', 'HEAD'), v.promovido, 'o clone volta ao SHA que estava no ar');
+    assert.ok(fs.existsSync(path.join(v.repo, 'servidor', 'nginx', 'default.conf')), 'o default.conf volta ao clone');
+    assert.match(v.registro(), /repo-restaurado=/);
+  } finally {
+    v.limpar();
+  }
+});
+
+// Achado 3 (PR 139): o contêiner vivo guarda o ambiente da criação. No deploy com `ativa`, o `up -d --no-deps nginx` vem antes do
+// envsubst: sem ele, o render usava a taxa antiga do contêiner. Aqui o rollback rápido tem de reconciliar antes do render.
+test('achado 3: no rollback rápido o nginx é reconciliado com o compose antes do envsubst (a taxa nova entra no render)', () => {
+  const v = criarVm();
+  try {
+    const b = implantarEPromover(v);
+    assert.equal(v.rodar(IMPLANTAR, [b]).status, 0);
+    v.zerar();
+    const r = v.rodar(IMPLANTAR, [v.promovido]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(v.contarChamadas(' build'), 0, 'rollback rápido não faz build');
+    const reconcilia = v.indice('up -d --no-deps nginx');
+    const render = v.indice('exec -T nginx sh /docker-entrypoint.d/20-envsubst-on-templates.sh');
+    assert.ok(reconcilia >= 0, 'o nginx é reconciliado');
+    assert.ok(render > reconcilia, `reconciliação (${reconcilia}) antes do render (${render})`);
+  } finally {
+    v.limpar();
   }
 });
 
@@ -2643,7 +2695,7 @@ test('erro depois do checkout não devolve o clone a SHA sem infraestrutura: HEA
     const r = v.rodar(IMPLANTAR, [v.promovido], { DUBLE_NGINX_TESTE_FALHA: '1' });
     assert.equal(r.status, 1, r.stderr);
     assert.equal(git(v.repo, 'rev-parse', 'HEAD'), v.promovido, 'o clone fica no SHA que passou na pré-checagem');
-    assert.ok(fs.existsSync(path.join(v.repo, 'servidor', 'nginx', 'templates', 'default.conf.template')), 'o default.conf segue no clone');
+    assert.ok(fs.existsSync(path.join(v.repo, 'servidor', 'nginx', 'default.conf')), 'o default.conf segue no clone');
     assert.match(v.registro(), /repo-mantido=[0-9a-f]{12}: anterior sem infraestrutura blue-green/);
     assert.doesNotMatch(v.registro(), /repo-restaurado/);
   } finally {
@@ -3319,9 +3371,9 @@ test('migração fora do fluxo + nginx falha depois da troca: não reverte, mant
   const v = criarVm();
   try {
     const b = promoverMigracaoParaVerificar(v);
-    const r = v.rodar(IMPLANTAR, [b], { DUBLE_COMPAT_RC: '3', DUBLE_COMPAT_SAIDA: 'FORA_DO_FLUXO x', PHATI_ACEITO_PARADA: '1', DUBLE_NGINX_UP_FALHA: '1' });
+    const r = v.rodar(IMPLANTAR, [b], { DUBLE_COMPAT_RC: '3', DUBLE_COMPAT_SAIDA: 'FORA_DO_FLUXO x', PHATI_ACEITO_PARADA: '1', DUBLE_NGINX_UP_2_FALHA: '1' });
     assert.equal(r.status, 1, r.stderr);
-    const subir = `PHATI_ALVO_DIR=${unix(v.alvo)} COMPOSE_PROJECT_NAME=phati docker compose --env-file ${unix(v.vm)}/.env -f ${unix(v.vm)}/repo/servidor/compose.yaml -f ${unix(v.vm)}/repo/servidor/compose.implantacao.yaml up -d --no-deps nginx`;
+    const subir =`PHATI_ALVO_DIR=${unix(v.alvo)} COMPOSE_PROJECT_NAME=phati docker compose --env-file ${unix(v.vm)}/.env -f ${unix(v.vm)}/repo/servidor/compose.yaml -f ${unix(v.vm)}/repo/servidor/compose.implantacao.yaml up -d --no-deps nginx`;
     assert.ok(r.stderr.includes(`nginx falhou depois da troca; esquema já migrado: não volto à versão anterior (ver AVISO); a candidata app_verde segue no alvo.conf. Suba nginx à mão com: ${subir}`), r.stderr);
     assert.equal(git(v.repo, 'rev-parse', 'HEAD'), b, 'o clone segue no SHA da candidata, que está no ar');
     assert.equal(v.lerAlvo(), ALVO_VERDE);

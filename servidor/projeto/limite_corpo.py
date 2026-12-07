@@ -1,6 +1,6 @@
 """Recusa de envio acima do limite antes do parse do multipart (008 R16; 016 R13; T3.8, T4.2).
 
-O nginx recusa antes (`client_max_body_size`, em `servidor/nginx/templates/default.conf.template`). Este middleware cobre o app sem proxy:
+O nginx recusa antes (`client_max_body_size`, em `servidor/nginx/default.conf`). Este middleware cobre o app sem proxy:
 lê só o cabeçalho `Content-Length` da rota de envio, nunca o corpo, e responde 413 com a mesma lista de erros da ingestão.
 Sem o cabeçalho, ou com valor que não é número, a requisição segue (quem decide é o Django e a ingestão).
 

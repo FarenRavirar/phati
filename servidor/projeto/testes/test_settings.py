@@ -355,7 +355,7 @@ def test_politica_do_google_so_acrescenta_a_origem_dos_tiles_em_connect_e_img():
 def test_nginx_entrega_mjs_como_javascript_sem_perder_os_outros_tipos():
     # O mime.types do nginx (1.30 e 1.31.8) não tem `mjs`: sem a regra o MapLibre sai como octet-stream e o módulo é recusado (PR #35).
     # `types` dentro do location substitui o mapa herdado, por isso o bloco inclui o padrão e acrescenta `mjs` ao lado.
-    conf = (CAMINHO.parents[1] / 'nginx' / 'templates' / 'default.conf.template').read_text(encoding='utf-8')
+    conf = (CAMINHO.parents[1] / 'nginx' / 'default.conf').read_text(encoding='utf-8')
     bloco = re.search(r'location /static/ \{(.*?)\n    \}', conf, re.S)
     assert bloco, 'sem location /static/'
     assert re.search(r'^\s*include mime\.types;', bloco.group(1), re.M)
@@ -457,3 +457,32 @@ def test_cloudinary_so_vai_aos_conteineres_do_app():
     # Repasse exato: a linha tem de ser `NOME: ${NOME:-}` (mesmo nome dos dois lados), não só o nome presente.
     for nome in _VARIAVEIS_ANEXO:
         assert f'\n    {nome}: ${{{nome}:-}}\n' in app
+
+
+@pytest.mark.parametrize('nome', ['PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS', 'PHATI_ANEXO_PRAZO_SEGUNDOS', 'PHATI_CONVITE_PISO_MS'])
+def test_inteiro_gigante_recusa_na_configuracao_sem_estourar_timedelta(monkeypatch, nome):
+    # Achado do Sourcery: 10**20 passava e estourava `timedelta` (OverflowError) só na carga. Agora recusa na settings.
+    monkeypatch.setenv(nome, '9' * 20)
+    with pytest.raises(ImproperlyConfigured, match=nome):
+        runpy.run_path(str(CAMINHO))
+
+
+def test_piso_do_convite_recusa_zero_e_acima_do_teto(monkeypatch):
+    monkeypatch.setenv('PHATI_CONVITE_PISO_MS', '60001')
+    with pytest.raises(ImproperlyConfigured):
+        runpy.run_path(str(CAMINHO))
+    monkeypatch.setenv('PHATI_CONVITE_PISO_MS', '0')
+    with pytest.raises(ImproperlyConfigured):
+        runpy.run_path(str(CAMINHO))
+
+
+def test_piso_do_convite_usa_padrao_quando_vazio_e_aceita_valor_no_teto(monkeypatch):
+    monkeypatch.setenv('PHATI_CONVITE_PISO_MS', '')
+    assert runpy.run_path(str(CAMINHO))['CONVITE_PISO_DE_TEMPO_MS'] == 500
+    monkeypatch.setenv('PHATI_CONVITE_PISO_MS', '60000')
+    assert runpy.run_path(str(CAMINHO))['CONVITE_PISO_DE_TEMPO_MS'] == 60000
+
+
+def test_anexo_no_teto_do_timedelta_passa(monkeypatch):
+    monkeypatch.setenv('PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS', str(10**12))
+    assert runpy.run_path(str(CAMINHO))['ANEXO_IDADE_MINIMA_SEGUNDOS'] == 10**12

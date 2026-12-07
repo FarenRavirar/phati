@@ -7,6 +7,12 @@ from comum.sintetico import cpf_sintetico
 
 
 @pytest.fixture(autouse=True)
+def _piso_do_convite_zero(settings):
+    # Sem piso nos testes comuns (cada convite esperaria 500 ms); o teste do tempo do convite põe o valor de produção.
+    settings.CONVITE_PISO_DE_TEMPO_MS = 0
+
+
+@pytest.fixture(autouse=True)
 def _fechar_conexao_app():
     # Conexão aberta do papel `app` impede o pytest-django de descartar o banco de teste.
     yield

@@ -1,7 +1,7 @@
 """Troca de pilha no nginx (spec 009, R2, A1): destino em `alvo.conf`, resolvido em tempo de requisição.
 
-Os testes de texto não sobem nada. `test_nginx_t_*` roda a imagem com o template montado (o envsubst oficial renderiza
-`conf.d/default.conf` ao subir) e roda `nginx -t` num contêiner descartável (`--rm`, nome com prefixo `phati009h-`). Precisa do
+Os testes de texto não sobem nada. `test_nginx_t_*` roda a imagem com o diretório `nginx/` montado em `conf.d` (o envsubst oficial
+renderiza `taxa.conf.template` em `gerado/` ao subir) e roda `nginx -t` num contêiner descartável (`--rm`, nome com prefixo `phati009h-`). Precisa do
 daemon Docker e da imagem local: marcador `docker`, deselecionável com `-m "not docker"`.
 """
 
@@ -16,7 +16,7 @@ from django.conf import settings
 
 RAIZ = Path(settings.DIRETORIO_BASE)
 NGINX = RAIZ / 'nginx'
-TEMPLATE = NGINX / 'templates' / 'default.conf.template'
+TEMPLATE = NGINX / 'default.conf'
 
 
 def _imagem_nginx(texto):
@@ -86,6 +86,8 @@ def test_compose_nginx_renderiza_so_as_variaveis_do_app_com_padrao_2():
     # 016 R3: o envsubst só troca `PHATI_ANEXO_*`; sem o `:-2` do compose, variável ausente ou vazia quebra o `nginx -t`.
     compose = (RAIZ / 'compose.yaml').read_text(encoding='utf-8')
     assert 'NGINX_ENVSUBST_FILTER: ^PHATI_ANEXO_' in compose
+    assert 'NGINX_ENVSUBST_TEMPLATE_DIR: /etc/nginx/conf.d' in compose
+    assert 'NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx/gerado' in compose
     assert 'PHATI_ANEXO_TAXA_POR_SEGUNDO: ${PHATI_ANEXO_TAXA_POR_SEGUNDO:-2}' in compose
     # Caso negativo: o padrão em texto puro (sem `:-`) não existe no compose.
     assert 'PHATI_ANEXO_TAXA_POR_SEGUNDO: ${PHATI_ANEXO_TAXA_POR_SEGUNDO}' not in compose
@@ -97,9 +99,11 @@ def _nginx_t(alvo, taxa):
     nome = f'phati009h-nginx-{uuid.uuid4().hex[:8]}'
     comando = [
         'docker', 'run', '--rm', '--pull', 'never', '--name', nome,
-        '--mount', f'type=bind,source={TEMPLATE.parent.as_posix()},target=/etc/nginx/templates,readonly',
+        '--mount', f'type=bind,source={NGINX.as_posix()},target=/etc/nginx/conf.d,readonly',
         '--mount', f'type=bind,source={alvo.as_posix()},target=/etc/nginx/alvo,readonly',
-        '--mount', 'type=tmpfs,target=/etc/nginx/conf.d',
+        '--mount', 'type=tmpfs,target=/etc/nginx/gerado',
+        '-e', 'NGINX_ENVSUBST_TEMPLATE_DIR=/etc/nginx/conf.d',
+        '-e', 'NGINX_ENVSUBST_OUTPUT_DIR=/etc/nginx/gerado',
         '-e', 'NGINX_ENVSUBST_FILTER=^PHATI_ANEXO_',
     ]
     if taxa is not None:

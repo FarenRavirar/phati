@@ -1813,3 +1813,25 @@ def test_envio_de_link_revalida_a_revisao_depois_da_trava(catalogo_da_corrida, b
     assert esperou is True, 'o envio não ficou esperando a trava da revisão'
     assert isinstance(envio, PermissionDenied), envio
     assert not Documento.objects.exists()
+
+
+def test_eliminar_com_corrida_ja_eliminado_e_sucesso_idempotente_sem_evento(base, arm, admin, monkeypatch):
+    """Achado do Sourcery: a segunda eliminação concorrente recebia false da função e virava 404. Outra transação elimina
+    depois da leitura (a função de banco roda de verdade lá dentro); aqui a eliminação segue com o banco já `eliminado`:
+    é sucesso, devolve a sombra, sem segundo evento e sem segunda chamada ao provedor."""
+    from django.db import connection
+
+    documento = _enviar(admin, base)
+    real = documentos._pode_eliminar
+
+    def outra_transacao_elimina_antes(pessoa, fazenda):
+        with connection.cursor() as consulta:
+            consulta.execute('SELECT documento_eliminar(%s, %s, %s)', [documento.pk, pessoa.pk, 'Outra transação'])
+        return real(pessoa, fazenda)
+
+    monkeypatch.setattr(documentos, '_pode_eliminar', outra_transacao_elimina_antes)
+    arm.chamadas['apagar'] = 0
+    sombra = documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    assert sombra.estado == 'eliminado'
+    assert _eventos('documento_eliminado') == []  # a função de banco não audita: esta chamada não grava evento novo
+    assert arm.chamadas['apagar'] == 0

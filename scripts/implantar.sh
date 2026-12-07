@@ -83,7 +83,7 @@ comando_subir_ativa() {
 # montagem: link simbólico (120000) ou diretório (040000) com o mesmo nome não serve (medido com git ls-tree).
 infra_faltando() {
   local rev="$1" arq modo
-  for arq in servidor/compose.implantacao.yaml servidor/nginx/templates/default.conf.template; do
+  for arq in servidor/compose.implantacao.yaml servidor/nginx/default.conf; do
     modo="$(git ls-tree "$rev" -- "$arq" | cut -d' ' -f1)"
     [[ "$modo" == 100644 || "$modo" == 100755 ]] || { echo "$arq"; return 0; }
   done
@@ -279,6 +279,9 @@ conteudo_alvo() { local cor="$1"; printf 'set $alvo app_%s;\nset $pilha %s;' "$c
 # Template (016 R3): o envsubst roda na subida do contêiner e o reload não o repete. Por isso o `run --rm` valida o template
 # novo (e as PHATI_ANEXO_* do .env) num contêiner descartável antes de tocar no vivo; depois o envsubst oficial re-renderiza
 # dentro do vivo. Valor inválido: o `run` reprova, o `return 1` cai na falha do passo e o nginx vivo segue com a config anterior.
+# O render do vivo usa o ambiente da criação do contêiner: `trocar` reconcilia com o compose (`up -d --no-deps nginx`) antes de
+# gravar o destino (016, achado 3). O `up` recria só se o compose mudou (ambiente, montagem, tmpfs); medido no ensaio, doc do
+# Compose `up`: https://docs.docker.com/reference/cli/docker/compose/up/ (recria ao mudar a configuração).
 nginx_recarrega() {
   if [[ -z "$ativa" ]]; then
     compor run --rm --no-deps nginx nginx -t >/dev/null || return 1
@@ -291,7 +294,7 @@ nginx_recarrega() {
   compor exec -T nginx nginx -s reload >/dev/null || return 1
 }
 # Autocura do nginx, antes de qualquer build ou troca. Se o clone foi recriado sob um nginx existente, o bind de
-# `servidor/nginx/templates` aponta para diretório vazio: o contêiner é recriado (lê o alvo.conf e renderiza o template ao subir). Sem contêiner nginx
+# `servidor/nginx` aponta para diretório vazio (sem `default.conf`): o contêiner é recriado (lê o alvo.conf e renderiza o template ao subir). Sem contêiner nginx
 # (primeira implantação de verdade), não faz nada. A marca sim/nao vem do próprio contêiner: falha do exec é erro, não
 # "arquivo ausente". Com a recriação antes da troca, o alvo.conf ainda é o anterior: a reversão de `trocar` não precisa recarregar.
 # Legado da 006 sem `ativa` e sem alvo.conf: nada a curar; `trocar` grava o alvo.conf e sobe o nginx. Falha do inspect ou
@@ -308,10 +311,10 @@ nginx_autocura() {
   fi
   if [[ "$estado" == true ]]; then
     motivo=bind-obsoleto
-    marca="$(compor exec -T nginx sh -c 'if [ -f /etc/nginx/templates/default.conf.template ]; then echo sim; else echo nao; fi')" || marca=""
+    marca="$(compor exec -T nginx sh -c 'if [ -f /etc/nginx/conf.d/default.conf ]; then echo sim; else echo nao; fi')" || marca=""
     if [[ "$marca" != sim && "$marca" != nao ]]; then
       registrar "nginx-verificacao-falhou"
-      echo "ERRO: não consegui verificar /etc/nginx/templates/default.conf.template no nginx (exec falhou ou saída inesperada)" >&2
+      echo "ERRO: não consegui verificar /etc/nginx/conf.d/default.conf no nginx (exec falhou ou saída inesperada)" >&2
       return 1
     fi
     [[ "$marca" == nao ]] || return 0
@@ -401,6 +404,11 @@ trocar() {
   alvo_tinha=0
   alvo_antigo=""
   if [[ -f "$alvo_conf" ]]; then alvo_tinha=1; alvo_antigo="$(cat "$alvo_conf")"; fi
+  # Achado 3 (PR 139): o contêiner vivo guarda o ambiente da criação. Reconcilia antes de gravar o destino, para o envsubst do
+  # `nginx_recarrega` renderizar com a taxa do `.env`. Falha aqui é antes da troca: a ativa segue, o destino não muda.
+  if [[ -n "$ativa" ]]; then
+    compor up -d --no-deps nginx >/dev/null || erro "nginx não reconciliado com o compose (ambiente do .env) antes da troca"
+  fi
   # Falha ao gravar o alvo.conf deixa a ativa servindo (antes_da_troca segue 1: o aviso diz isso).
   gravar_atomico "$alvo_conf" "$(conteudo_alvo "$novo")"
   antes_da_troca=0

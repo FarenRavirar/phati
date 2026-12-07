@@ -745,6 +745,10 @@ def eliminar_documento(pessoa, documento, justificativa):
         with transaction.atomic(), connections[DEFAULT_DB_ALIAS].cursor() as consulta:
             consulta.execute('SELECT documento_eliminar(%s, %s, %s)', [atual.pk, pessoa.pk, justificativa.strip()])
             if not consulta.fetchone()[0]:
+                # Eliminação concorrente venceu a leitura: se o banco já diz `eliminado`, é sucesso idempotente, sem evento novo.
+                atual.refresh_from_db()
+                if atual.estado == 'eliminado':
+                    return atual
                 raise PermissionDenied
             auditar('documento_eliminado', pessoa, atual, empresa_id=atual.empresa_id,
                     detalhes={'documento_id': atual.pk, 'justificativa': justificativa.strip()})

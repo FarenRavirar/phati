@@ -66,13 +66,33 @@ def _conferir_estrutura_pdf(pdf):
     total = int(cabecalho.group(1))
     assert f'/Size {total}'.encode() in pdf
     entradas = pdf[inicio + cabecalho.end():]
+    corpos = {}
     for numero in range(1, total):
         entrada = entradas[numero * 20:(numero + 1) * 20]
         assert re.fullmatch(rb'\d{10} \d{5} [nf] \n', entrada), f'entrada {numero} do xref malformada'
         assert entrada[17:18] == b'n', f'objeto {numero} marcado como livre'
         offset = int(entrada[:10])
         assert pdf[offset:].startswith(f'{numero} 0 obj'.encode()), f'offset do objeto {numero} não aponta para ele'
-    assert b'trailer' in pdf and b'/Root' in pdf
+        corpos[numero] = pdf[offset:].split(b'endobj', 1)[0]
+    # Grafo de páginas: trailer -> /Root (Catalog) -> /Pages (Pages) -> /Kids (Page) -> /Parent volta à Pages.
+    raiz = re.search(rb'trailer\n<< /Size \d+ /Root (\d+) 0 R', pdf)
+    assert raiz is not None, 'trailer sem /Root'
+    catalogo = corpos.get(int(raiz.group(1)), b'')
+    assert b'/Type /Catalog' in catalogo, '/Root não aponta para o Catalog'
+    paginas_ref = re.search(rb'/Pages (\d+) 0 R', catalogo)
+    assert paginas_ref is not None, 'Catalog sem /Pages'
+    paginas = corpos.get(int(paginas_ref.group(1)), b'')
+    assert b'/Type /Pages ' in paginas, '/Pages do Catalog não aponta para um Pages'
+    kids = re.search(rb'/Kids \[(\d+) 0 R\]', paginas)
+    assert kids is not None, 'Pages sem /Kids'
+    pagina = corpos.get(int(kids.group(1)), b'')
+    assert b'/Type /Page /' in pagina, '/Kids não aponta para uma Page'
+    pai = re.search(rb'/Parent (\d+) 0 R', pagina)
+    assert pai is not None and pai.group(1) == paginas_ref.group(1), 'Page sem /Parent apontando para a Pages'
+    # Página sem /Resources: o provedor recusa o PDF sem o dicionário de recursos da página (achado de review, PR 139).
+    assert re.search(rb'/Type /Page /[^\n]*/Resources << >>', pdf), 'página sem /Resources'
+    assert b'trailer' in pdf
+    assert b'/Root' in pdf
 
 
 # --- Sucesso e recusa do comando ----------------------------------------------------------------------------------------
@@ -295,3 +315,19 @@ def test_conferidor_pega_pdf_sem_xref():
     sem_xref = pdf[:pdf.index(b'xref\n')] + b'%%EOF\n'
     with pytest.raises(AssertionError, match='startxref'):
         _conferir_estrutura_pdf(sem_xref)
+
+
+@pytest.mark.parametrize('de, para', [
+    (b'/Root 1 0 R', b'/Root 2 0 R'),  # trailer aponta para a Pages, não para o Catalog
+    (b'/Pages 2 0 R', b'/Pages 1 0 R'),  # Catalog aponta para o próprio Catalog
+    (b'/Kids [3 0 R]', b'/Kids [2 0 R]'),  # Pages aponta para a própria Pages
+    (b'/Parent 2 0 R', b'/Parent 1 0 R'),  # Page aponta o pai para o Catalog
+])
+def test_conferidor_pega_referencia_de_pagina_para_objeto_errado(de, para):
+    """Controle negativo: referência trocada, com o mesmo tamanho (offsets do xref seguem válidos). O conferidor tem de falhar."""
+    pdf = comando._pdf()
+    assert pdf.count(de) == 1
+    trocado = pdf.replace(de, para)
+    assert len(trocado) == len(pdf)
+    with pytest.raises(AssertionError):
+        _conferir_estrutura_pdf(trocado)
