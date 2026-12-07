@@ -957,6 +957,25 @@ def test_envio_sem_arquivo_nem_link_e_recusado(admin, base, arm):
     assert not Documento.objects.exists()
 
 
+def test_sem_armazenamento_e_sem_link_o_erro_pede_o_link_no_campo_do_link(admin, base, monkeypatch):
+    """Com o armazenamento desligado o campo do arquivo não aparece: o erro vai ao campo do link, pedindo o link."""
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    resposta = _envio_link(admin.cliente, base, link='')
+    html = resposta.content.decode()
+    assert resposta.status_code == 400
+    assert _erro_no_campo(html, 'link', 'Informe o link do Google Drive.')
+    assert 'Escolha um arquivo para enviar.' not in html  # arquivo oculto não é pedido
+    assert not Documento.objects.exists()
+
+
+def test_sem_armazenamento_arquivo_enviado_a_forca_segue_503(admin, base, monkeypatch):
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    resposta = _upload(admin.cliente, base)
+    assert resposta.status_code == 503
+    assert MENSAGEM_ANEXOS_DESLIGADOS in resposta.content.decode()
+    assert not Documento.objects.exists()
+
+
 def _erro_no_campo(html, campo_id, texto):
     """Erro preso ao campo: o `<p>` de `aria-describedby` do `campo.html`, e não o aviso geral da casca (R30, telas §3)."""
     return re.search(rf'id="{campo_id}-descricao">(?:(?!</p>).)*{re.escape(texto)}', html, re.S) is not None

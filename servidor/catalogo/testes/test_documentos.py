@@ -1538,6 +1538,34 @@ def test_link_repetido_com_a_mesma_chave_devolve_o_mesmo_documento(base, arm, ad
     assert Documento.objects.count() == 1
 
 
+def test_link_com_revisao_e_chave_trava_a_revisao_antes_da_cota(base, arm, admin, monkeypatch):
+    """Ordem de trava: revisão, depois cota, a mesma de `desarquivar_documento`. Com a ordem invertida, um link com chave
+    segura a cota e espera a revisão, enquanto um desarquivar segura a revisão e espera a cota: deadlock."""
+    from catalogo.testes.suporte_area import revisao
+    ordem = []
+    trava_cota, trava_revisao = documentos._travar_cota, documentos._travar_revisao_gravavel
+    monkeypatch.setattr(documentos, '_travar_cota', lambda fazenda_id: (ordem.append('cota'), trava_cota(fazenda_id)))
+    monkeypatch.setattr(documentos, '_travar_revisao_gravavel',
+                        lambda pessoa, fazenda, rev: (ordem.append('revisao'), trava_revisao(pessoa, fazenda, rev)))
+    em_analise = revisao(base['estudo'], admin, estado='em_analise')
+    documento = _enviar_link(admin, base, revisao=em_analise, estudo=base['estudo'], chave_envio=uuid.uuid4())
+    assert documento.revisao_id == em_analise.pk
+    assert ordem == ['revisao', 'cota']
+
+
+def test_link_com_revisao_sem_chave_trava_so_a_revisao(base, arm, admin, monkeypatch):
+    """Link não consome cota (E24): sem chave, a cota não é travada e a revisão segue travada antes da gravação."""
+    from catalogo.testes.suporte_area import revisao
+    ordem = []
+    trava_revisao = documentos._travar_revisao_gravavel
+    monkeypatch.setattr(documentos, '_travar_cota', lambda fazenda_id: ordem.append('cota'))
+    monkeypatch.setattr(documentos, '_travar_revisao_gravavel',
+                        lambda pessoa, fazenda, rev: (ordem.append('revisao'), trava_revisao(pessoa, fazenda, rev)))
+    em_analise = revisao(base['estudo'], admin, estado='em_analise')
+    _enviar_link(admin, base, revisao=em_analise, estudo=base['estudo'])
+    assert ordem == ['revisao']
+
+
 def test_link_nao_entra_na_cota_e_arquivo_acima_dela_recebe_409(base, arm, admin):
     CotaArmazenamento.objects.create(fazenda=base['cenario'].f1, empresa=base['cenario'].x, cota_bytes=1, ajustado_por=admin)
     assert _enviar_link(admin, base).estado == 'ativo'  # cota de 1 byte não bloqueia link

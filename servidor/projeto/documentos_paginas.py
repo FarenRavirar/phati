@@ -25,7 +25,7 @@ from django.utils import timezone
 from catalogo import documentos
 from catalogo.armazenamento import MENSAGEM_ANEXOS_DESLIGADOS, AnexosDesligados, FalhaDeArmazenamento
 from catalogo.documentos import CategoriaDesatualizada, CotaExcedida, DocumentoRecusado
-from catalogo.link_drive import MENSAGENS_DE_LINK
+from catalogo.link_drive import MENSAGEM_LINK_VAZIO, MENSAGENS_DE_LINK
 from catalogo.models import ESTADO_EM_ANALISE, ESTADO_VIGENTE, CategoriaDocumento
 from identidade.models import Pessoa
 from permissao.pode import com_permissao, pode_gerenciar_categoria
@@ -281,11 +281,14 @@ def _erro_no_envio(requisicao, fazenda, mensagem, codigo_http):
     return resposta
 
 
-def _campo_da_fonte_recusada(arquivo, link):
-    """Arquivo ou link, exatamente um (R29). Devolve o campo do formulário com o texto da recusa, ou None se está certo."""
+def _campo_da_fonte_recusada(arquivo, link, ligado=True):
+    """Arquivo ou link, exatamente um (R29). Devolve o campo do formulário com o texto da recusa, ou None se está certo.
+    Com o armazenamento desligado o campo do arquivo não aparece (telas §3): o erro vai ao campo do link, que pede o link."""
     if arquivo is not None and link != '':
         return {'erro': _MENSAGEM_ARQUIVO_E_LINK}
     if arquivo is None and link == '':
+        if not ligado:
+            return {'erro_link': MENSAGEM_LINK_VAZIO}
         return {'erro_arquivo': _MENSAGEM_SEM_ARQUIVO}
     return None
 
@@ -322,7 +325,7 @@ def _enviar(requisicao, empresa_id, fazenda_id, estudo_id=None, revisao_id=None)
     # Link do Drive é alternativa ao arquivo (R29): exatamente um dos dois. Valor vazio = campo não enviado; espaço não é
     # vazio, então `   ` chega ao validador de link e é recusado (R30, sem `strip`).
     link = requisicao.POST.get('link', '')
-    campo_da_fonte = _campo_da_fonte_recusada(arquivo, link)
+    campo_da_fonte = _campo_da_fonte_recusada(arquivo, link, documentos.anexos_ligados())
     if campo_da_fonte is not None:
         return _pagina_do_envio(requisicao, fazenda, estudo, revisao, **escolhas, codigo_http=400, **campo_da_fonte)
     if arquivo is None:

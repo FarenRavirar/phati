@@ -392,6 +392,8 @@ def enviar_link(pessoa, fazenda, link, nome, categoria, categoria_dado, *, valid
         nome_exibicao = _nome_do_link(nome)
         validade = _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em,
                                       timezone.localtime(agora).date())
+        if revisao is not None:  # antes da cota: a ordem de `desarquivar_documento` (revisão, depois cota), sem deadlock
+            _travar_revisao_gravavel(pessoa, fazenda, revisao)
         if chave_envio is not None:
             _travar_cota(fazenda.pk)  # mesma trava da fazenda do arquivo: lookup da chave e criação formam uma seção
             repetido = _documento_da_chave(fazenda, chave_envio)
@@ -399,8 +401,6 @@ def enviar_link(pessoa, fazenda, link, nome, categoria, categoria_dado, *, valid
                 return _repetido(repetido)
         try:
             with transaction.atomic():
-                if revisao is not None:
-                    _travar_revisao_gravavel(pessoa, fazenda, revisao)  # travada e relida, como em `_ativar_documento`
                 documento = Documento.objects.create(
                     empresa=fazenda.empresa, fazenda=fazenda, estudo=estudo, revisao=revisao,
                     categoria_documento=categoria, categoria_dado=categoria_dado, origem='link_drive', link_url=link,
