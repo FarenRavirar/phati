@@ -4,14 +4,22 @@
 const { test, expect } = require('@playwright/test');
 const { dados, entrar, semRolagemHorizontal, acessivel, acessivelComMenuAberto, abrirMenu } = require('./apoio.js');
 
+// A lista é paginada e ordenada por nome, e outros specs criam fazendas na empresa A no mesmo banco (anexos, armazenamento):
+// por isso a tela abre filtrada pela busca "Inventada" (servidor, pelo nome), que deixa só o seed. Sem o filtro, o total muda.
+const SEED = '/empresas/?busca=Inventada';
+const linhas = (page) => page.locator('.ag-tabela tbody tr');
+
 test.beforeEach(async ({ page }) => {
   await entrar(page, dados.administradora_a.cpf);
-  await page.goto('/empresas/');
+  await page.goto(SEED);
 });
 
 test('lista só as fazendas autorizadas, marca o menu e passa no axe', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Fazendas', level: 1 })).toBeVisible();
-  await expect(page.locator('.ag-tabela tbody tr')).toHaveCount(3);
+  // Com a busca "Inventada": A1, A2, A3 e a A4 arquivada (a situação "todas" lista arquivada, R11). Um B1 vazado daria 5.
+  await expect(linhas(page)).toHaveCount(4);
+  await expect(page.getByRole('link', { name: 'Fazenda Inventada A4 arquivada' })).toBeVisible();
+  await expect(linhas(page).filter({ hasText: 'Fazenda Inventada B' })).toHaveCount(0);
   await expect(page.getByText('Empresa Inventada B')).toHaveCount(0);
   await expect(page.getByText('Fazenda Inventada B1')).toHaveCount(0);
   await abrirMenu(page);
@@ -47,8 +55,8 @@ test('uma fazenda leva à página dela', async ({ page }) => {
 });
 
 test('clicar em qualquer célula da linha leva à fazenda, pelo link da primeira célula', async ({ page }) => {
-  await page.locator('.ag-tabela tbody tr').first().locator('td').nth(2).click();
-  await expect(page).toHaveURL(new RegExp(`/empresa/${dados.empresa_a}/fazenda/(${dados.fazendas_a.join('|')})/$`));
+  await linhas(page).filter({ hasText: 'Fazenda Inventada A2' }).locator('td').nth(2).click();
+  await expect(page).toHaveURL(new RegExp(`/empresa/${dados.empresa_a}/fazenda/${dados.fazendas_a[1]}/$`));
 });
 
 test('Abrir empresa do seletor leva à página da empresa, filtrada por ela (Q24)', async ({ page }) => {
@@ -57,7 +65,8 @@ test('Abrir empresa do seletor leva à página da empresa, filtrada por ela (Q24
   await page.getByRole('link', { name: 'Abrir empresa' }).click();
   await expect(page).toHaveURL(new RegExp(`/empresa/${dados.empresa_a}/$`));
   await expect(page.getByRole('heading', { name: 'Empresa Inventada A', level: 1 })).toBeVisible();
-  await expect(page.locator('.ag-tabela tbody tr')).toHaveCount(3);
+  await page.goto(`/empresa/${dados.empresa_a}/?busca=Inventada`);
+  await expect(linhas(page)).toHaveCount(4); // as mesmas 4 da lista geral, A4 arquivada incluída
   await expect(page.getByText('Fazenda Inventada B1')).toHaveCount(0);
   await acessivel(page);
 });

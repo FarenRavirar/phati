@@ -559,10 +559,11 @@ def test_desarquivar_eliminado_negado_como_nao_encontrado(base, arm, admin):
 
 def test_desarquivar_com_cota_excedida_recusa_409_sem_mudar_estado_nem_evento(base, arm, admin):
     arquivado = _arquivado(base, admin)
-    documentos.ajustar_cota(admin, base['cenario'].f1, 10)  # cota abaixo do uso (60 bytes): ajuste permitido
+    documentos.ajustar_cota(admin, base['cenario'].f1, 10)  # cota abaixo do uso (61 bytes): ajuste permitido
     with pytest.raises(CotaExcedida) as erro:
         documentos.desarquivar_documento(admin, arquivado)
-    assert erro.value.mensagem == ('Cota de armazenamento da fazenda excedida (uso 0 MB de 0 MB). '
+    # Uso de 61 bytes (medido pelo pytest) e cota de 10 bytes: em MB exato (R25). Com 2 casas saía "uso 0 MB de 0 MB" (regressão medida no navegador).
+    assert erro.value.mensagem == ('Cota de armazenamento da fazenda excedida (uso 0,000061 MB de 0,00001 MB). '
                                    'Novos envios bloqueados; baixe, elimine ou ajuste a cota.')
     assert Documento.objects.get(pk=arquivado.pk).estado == 'arquivado'
     assert _eventos('documento_desarquivado') == []

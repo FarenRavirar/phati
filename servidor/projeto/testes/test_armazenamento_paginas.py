@@ -129,7 +129,8 @@ def test_cota_abaixo_do_uso_mostra_o_texto_de_r25_e_nao_apaga_o_documento(cenari
     assert documento.status_code == 302
     assert admin.cliente.post(_url_ajuste(cenario, cenario.f1), {'cota_mb': '1'}).status_code == 302
     html = _conteudo(admin.cliente.get(_url_tela(cenario)))
-    assert ('Cota (1 MB) abaixo do uso atual (1 MB). Nada foi apagado; '
+    # Uso de 1.000.021 bytes sai com 6 casas decimais (`_mb_texto`, 016 T7.1): "1,000021 MB".
+    assert ('Cota (1 MB) abaixo do uso atual (1,000021 MB). Nada foi apagado; '
             'novos envios ficam bloqueados até o uso caber ou a cota subir.') in html
     assert Documento.objects.get().estado == 'ativo'  # reduzir a cota não apaga nada
 
@@ -220,6 +221,29 @@ def test_valor_invalido_mostra_o_erro_no_campo_na_casca_e_nao_grava(cenario, adm
     assert 'Informe um inteiro positivo em MB, ou deixe vazio para sem limite.' in html
     assert 'ag-erro-texto' in html  # erro no campo, não texto puro
     assert not CotaArmazenamento.objects.exists()
+
+
+# R24: o teto do campo é o que cabe em BigInteger, em bytes (`cota_bytes`): acima dele, recusa com a mensagem da tela;
+# no teto, aceita. Sem o teto, o valor vai ao banco e estoura (ou vira 500).
+MB_MAXIMO = 9_223_372_036_854  # = 9223372036854775807 // 1_000_000, o `_COTA_MB_MAXIMA` de documentos_paginas.py
+
+
+def test_valor_acima_do_limite_do_campo_e_recusado_e_nao_grava(cenario, admin):
+    assert admin.cliente.post(_url_ajuste(cenario, cenario.f1), {'cota_mb': '2'}).status_code == 302  # cota anterior: 2 MB
+    resposta = admin.cliente.post(_url_ajuste(cenario, cenario.f1), {'cota_mb': str(MB_MAXIMO + 1)})
+    assert resposta.status_code == 400
+    html = _conteudo(resposta)
+    assert 'Informe um inteiro positivo em MB, ou deixe vazio para sem limite.' in html
+    assert 'ag-erro-texto' in html
+    assert f'value="{MB_MAXIMO + 1}"' in html  # o valor enviado volta no campo, na linha da F1
+    assert CotaArmazenamento.objects.get(fazenda=cenario.f1).cota_bytes == 2 * MB  # nada gravado: a cota anterior segue
+    assert 'Dentro da cota' in _conteudo(admin.cliente.get(_url_tela(cenario)))  # a tela segue com a cota anterior
+
+
+def test_limite_exato_do_campo_e_aceito(cenario, admin):
+    resposta = admin.cliente.post(_url_ajuste(cenario, cenario.f1), {'cota_mb': str(MB_MAXIMO)})
+    assert resposta.status_code == 302
+    assert CotaArmazenamento.objects.get(fazenda=cenario.f1).cota_bytes == MB_MAXIMO * MB
 
 
 def test_valor_invalido_so_some_na_linha_da_fazenda_recusada(cenario, admin):

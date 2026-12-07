@@ -247,7 +247,15 @@ def test_envio_sem_cloudinary_e_503(admin, base, monkeypatch):
     monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
     resposta = _upload(admin.cliente, base)
     assert resposta.status_code == 503
-    assert 'CLOUDINARY_URL' in resposta.content.decode()
+    html = resposta.content.decode()
+    assert 'CLOUDINARY_URL' in html
+    assert 'class="ag-aviso"' in html  # o aviso sai na casca (aviso.html), não em texto puro
+    # página de erro de anexo (anexos_erro.html, telas §1): sem formulário de arquivo, com o link de volta à fazenda
+    fazenda = base['cenario'].f1
+    link = reverse('fazenda', kwargs={'empresa_id': fazenda.empresa_id, 'fazenda_id': fazenda.pk})
+    assert f'href="{link}"' in html
+    assert 'Voltar para a fazenda' in html
+    assert 'name="arquivo"' not in html
     assert not Documento.objects.exists()
 
 
@@ -670,7 +678,7 @@ def test_ajuste_reduz_abaixo_do_uso_nao_apaga_e_bloqueia_novo_envio(cenario, adm
     assert Documento.objects.filter(pk=documento.pk, estado='ativo').exists()
     assert _upload(admin.cliente, base).status_code == 409
     html = admin.cliente.get(_url_armazenamento(cenario)).content.decode()
-    assert 'Cota (1 MB) abaixo do uso atual (1 MB). Nada foi apagado;' in html  # texto de R25 (telas §9)
+    assert 'Cota (1 MB) abaixo do uso atual (1,000021 MB). Nada foi apagado;' in html  # texto de R25 (telas §9); uso 1.000.021 bytes
 
 
 # --- Tela global da plataforma (R26) ---------------------------------------------------------------------------------------

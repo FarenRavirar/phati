@@ -72,15 +72,24 @@ def revisoes_atuais(pessoa, fazenda):
     return RevisaoEstudo.objects.filter(fazenda_id=fazenda.pk).filter(revisoes_atuais_q(pessoa, [fazenda]))
 
 
+def revisoes_consultaveis_em_lote(pessoa, fazendas):
+    """`revisoes_consultaveis` de várias fazendas numa consulta só (a contagem de anexos da lista, sem uma por fazenda).
+    É a única regra: a versão de uma fazenda é esta com `[fazenda]`."""
+    fazendas = list(fazendas)
+    filtro = revisoes_atuais_q(pessoa, fazendas)
+    com_alcance = [f.pk for f in fazendas if alcance_de_feicoes(pessoa, f) != []]
+    if com_alcance:
+        filtro |= Q(estado=ESTADO_SUBSTITUIDA, fazenda_id__in=com_alcance)
+    em_analise = fazendas_com_revisao_em_analise(pessoa, fazendas)
+    if em_analise:
+        filtro |= Q(estado=ESTADO_ARQUIVADA, fazenda_id__in=list(em_analise))
+    return RevisaoEstudo.objects.filter(fazenda_id__in=[f.pk for f in fazendas]).filter(filtro)
+
+
 def revisoes_consultaveis(pessoa, fazenda):
     """Revisões atuais, mais a substituída (com alcance de leitura na fazenda ou em algum nó) e a arquivada (com
     `ver_revisao_em_analise`). Usada pelo histórico e pela leitura de versão pedida pelo número (R9, A42)."""
-    filtro = revisoes_atuais_q(pessoa, [fazenda])
-    if alcance_de_feicoes(pessoa, fazenda) != []:
-        filtro |= Q(estado=ESTADO_SUBSTITUIDA)
-    if fazenda.pk in fazendas_com_revisao_em_analise(pessoa, [fazenda]):
-        filtro |= Q(estado=ESTADO_ARQUIVADA)
-    return RevisaoEstudo.objects.filter(fazenda_id=fazenda.pk).filter(filtro)
+    return revisoes_consultaveis_em_lote(pessoa, [fazenda])
 
 
 def versoes_visiveis(pessoa, fazenda, consultaveis=False):

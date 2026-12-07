@@ -87,6 +87,28 @@ test('cota "1e" é recusada, o texto digitado fica e nada é gravado (A23)', asy
   await expect(linhaDa(page, nome).getByText('Sem limite', { exact: true })).toBeVisible();
 });
 
+// R24: acima do que cabe no campo (BigInteger em bytes) é recusado com a mensagem da tela; no teto exato, aceita.
+// Mutação do teto em documentos_paginas.py (`mb > _COTA_MB_MAXIMA`): o valor acima passa e este cenário cai.
+test('valor acima do limite do campo é recusado com a mensagem, nada é gravado; o limite exato entra (R24)', async ({ page }, informacoes) => {
+  await entrar(page, dados.administradora_a.cpf);
+  const nome = await fazendaDoTeste(page, informacoes);
+  await page.goto(URL_ARMAZENAMENTO);
+  await linhaDa(page, nome).getByLabel('Cota (MB)').fill('2');
+  await linhaDa(page, nome).getByRole('button', { name: 'Salvar cota' }).click();
+  await expect(linhaDa(page, nome)).toContainText('Dentro da cota');
+  await linhaDa(page, nome).getByLabel('Cota (MB)').fill('9223372036855');
+  await linhaDa(page, nome).getByRole('button', { name: 'Salvar cota' }).click();
+  await expect(linhaDa(page, nome).getByText(MENSAGEM_DE_COTA)).toBeVisible();
+  await expect(linhaDa(page, nome).getByLabel('Cota (MB)')).toHaveValue('9223372036855');
+  await page.goto(URL_ARMAZENAMENTO);
+  await expect(linhaDa(page, nome)).toContainText('Dentro da cota'); // a cota de 2 MB segue: nada foi gravado
+  await linhaDa(page, nome).getByLabel('Cota (MB)').fill('9223372036854');
+  await linhaDa(page, nome).getByRole('button', { name: 'Salvar cota' }).click();
+  await expect(page.getByText('Cota de armazenamento atualizada.')).toBeVisible();
+  await expect(linhaDa(page, nome).getByText(MENSAGEM_DE_COTA)).toHaveCount(0);
+  await conferirTela(page);
+});
+
 // Cota de 1 byte (seed da A3) e uso de KiB: o aviso lê MB exato. Antes da correção saía "Cota (0 MB) ... (0 MB)", que lia zero.
 test('cota de 1 byte no aviso lê MB exato, não "0 MB" (A22, R25)', async ({ page }) => {
   await entrar(page, dados.administradora_a.cpf);

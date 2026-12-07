@@ -15,7 +15,7 @@ from django.utils import timezone
 from identidade import login
 from identidade.models import Pessoa
 from pacote.models import VersaoPacote
-from permissao.models import CargoPermissao
+from permissao.models import CargoPermissao, CategoriaDado, Concessao
 from permissao.convite import convites_da_pessoa
 from permissao.pode import pode
 from territorio.listagem import fazendas_autorizadas
@@ -109,7 +109,7 @@ def test_pessoa_sem_acesso_nao_ve_fazenda_nem_convite(dados):
 
 def test_territorio_criado_tem_duas_empresas_quatro_fazendas_e_arvore_de_tres_niveis(dados):
     assert Empresa.objects.count() == 2
-    assert Fazenda.objects.count() == 4
+    assert Fazenda.objects.count() == 5  # quatro da 016 T7.1 e antes (A1 a A3, B1) mais a arquivada A4 (`fazenda_arquivada`)
     # A árvore de três níveis da A1 mais os dois nós de nível 1 da divisão da A3 (008 R7, `_divisao_da_a3`).
     assert sorted(SubArea.objects.values_list('nivel', flat=True)) == [1, 1, 1, 2, 3]
 
@@ -284,6 +284,43 @@ def test_escopo_de_cada_papel_t71(dados):
     assert fazendas('administrador_fazenda') == {a1}
     assert fazendas('tecnico_com_baixar') == {a1}
     assert fazendas('tecnico_sem_baixar') == {a1}
+    assert fazendas('tecnico_com_categoria_a3') == {a3}
+    assert fazendas('tecnico_sem_baixar_a3') == {a3}
+    # Negativo: o Curador só tem concessão na fazenda arquivada, então não vê nenhuma fazenda ativa nem a arquivada na lista.
+    assert fazendas('curador_arquivado') == set()
+
+
+def test_curador_com_concessao_so_em_fazenda_arquivada_fica_sem_permissao_de_categoria(dados):
+    # Feliz: a concessão existe e não foi revogada (R11: arquivar não apaga concessão). Negativo: o escopo arquivado nega
+    # `gerenciar_categoria_documento`, que é a ação do caso "categoria em escopo arquivado negada".
+    fazenda = Fazenda.objects.get(pk=dados['fazenda_arquivada'])
+    assert fazenda.arquivada_em is not None
+    curador = _pessoa(dados, dados['papeis']['curador_arquivado']['cpf'])
+    assert curador is not None
+    assert not pode(curador, 'gerenciar_categoria_documento', Empresa.objects.get(pk=dados['empresa_a']))
+    # Escrita na fazenda arquivada negada (`subir_documento`); a leitura do arquivado segue como o produto a define (R11).
+    assert not pode(curador, 'subir_documento', fazenda)
+    assert Concessao.objects.filter(pessoa=curador, fazenda_id=fazenda.pk, revogada_em__isnull=True).exists()
+
+
+def test_tecnico_com_categoria_a3_baixa_so_com_a_categoria_de_dado(dados):
+    # Feliz: o Técnico de fábrica (com `baixar_documento`) lê a lista da A3 na categoria do seed.
+    # Negativo: outra categoria de dado da mesma empresa não é concedida.
+    a3 = Fazenda.objects.get(pk=dados['fazendas_a'][2])
+    tecnico = _pessoa(dados, dados['papeis']['tecnico_com_categoria_a3']['cpf'])
+    dado = CategoriaDado.objects.get(empresa_id=dados['empresa_a'], nome='Dado sintético')
+    outro = CategoriaDado.objects.create(empresa_id=dados['empresa_a'], nome='Outro dado sintetico')
+    assert pode(tecnico, 'baixar_documento', a3, dado)
+    assert not pode(tecnico, 'baixar_documento', a3, outro)
+
+
+def test_tecnico_sem_baixar_a3_nao_baixa_mesmo_com_a_categoria(dados):
+    # Negativo: o cargo sem `baixar_documento` nega a lista da A3 mesmo com a categoria de dado concedida.
+    a3 = Fazenda.objects.get(pk=dados['fazendas_a'][2])
+    tecnico = _pessoa(dados, dados['papeis']['tecnico_sem_baixar_a3']['cpf'])
+    dado = CategoriaDado.objects.get(empresa_id=dados['empresa_a'], nome='Dado sintético')
+    assert not pode(tecnico, 'baixar_documento', a3, dado)
+    assert pode(tecnico, 'ver', a3)
 
 
 def test_tecnico_sem_baixar_tem_as_permissoes_de_fabrica_menos_baixar_documento(dados):

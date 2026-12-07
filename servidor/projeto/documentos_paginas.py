@@ -157,7 +157,7 @@ _MENSAGEM_ACIMA_DO_LIMITE = 'Arquivo acima do limite de anexo.'  # texto já no 
 
 def _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao):
     """Grava o envio. Devolve `None` quando gravou, ou `(código HTTP, texto, onde)` da recusa; `onde` é `arquivo`, `validade`
-    (vai ao campo do formulário) ou `None` (aviso da casca)."""
+    (vai ao campo do formulário), `desligado` (vai à página de erro da casca, telas §1) ou `None` (aviso da casca)."""
     try:
         validade = _data_do_post(requisicao, 'validade_em')
         chave = _chave_do_post(requisicao)
@@ -167,7 +167,7 @@ def _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estud
     except PermissionDenied:
         raise Http404 from None
     except AnexosDesligados:
-        return 503, MENSAGEM_ANEXOS_DESLIGADOS, None
+        return 503, MENSAGEM_ANEXOS_DESLIGADOS, 'desligado'
     except CotaExcedida as erro:
         return 409, erro.mensagem, None  # texto de R25 montado pelo serviço, com uso e cota
     except DocumentoRecusado as erro:
@@ -249,6 +249,16 @@ def _pagina_do_envio(requisicao, fazenda, estudo, revisao=None, *, categoria=Non
     return resposta
 
 
+def _erro_no_envio(requisicao, fazenda, mensagem, codigo_http):
+    """Envio recusado com armazenamento desligado: 503 na casca, na página de erro de anexo (telas §1), com o link de volta à
+    fazenda. Nada é gravado; o formulário não volta, para não sugerir um envio que não acontece."""
+    contexto = {'titulo': 'Enviar anexo', 'subtitulo': fazenda.nome, 'erro': mensagem,
+                'cancelar': reverse('fazenda', kwargs={'empresa_id': fazenda.empresa_id, 'fazenda_id': fazenda.pk})}
+    resposta = renderizar_na_casca(requisicao, 'anexos_erro.html', contexto, empresa=fazenda.empresa, fazenda=fazenda)
+    resposta.status_code = codigo_http
+    return resposta
+
+
 def _enviar(requisicao, empresa_id, fazenda_id, estudo_id=None, revisao_id=None):
     # Alvo e categorias vêm antes de campo, arquivo, tamanho e armazenamento (016 R7): sem acesso, 404 sempre. O GET
     # confere o alvo inteiro (fazenda, estudo e revisão) antes de mostrar o formulário.
@@ -272,6 +282,8 @@ def _enviar(requisicao, empresa_id, fazenda_id, estudo_id=None, revisao_id=None)
     recusa = _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estudo, revisao)
     if recusa is not None:
         codigo, texto, onde = recusa
+        if onde == 'desligado':
+            return _erro_no_envio(requisicao, fazenda, texto, codigo)
         return _pagina_do_envio(
             requisicao, fazenda, estudo, revisao, **escolhas,
             erro=texto if onde is None else None,
@@ -545,6 +557,11 @@ def _linha_da_lista(documento, hoje, permissoes):
     }
 
 
+def _texto_da_contagem(total):
+    """"1 anexo" e "N anexos" (zero é plural), o texto do cabeçalho da seção e da lista de fazendas."""
+    return f'{total} anexo' if total == 1 else f'{total} anexos'
+
+
 def contexto_dos_anexos(requisicao, fazenda, estudo=None, revisao=None):
     """Seção "Anexos" da fazenda, do estudo e da revisão (telas §1, §2). `None` sem nenhuma permissão de leitura de anexo.
 
@@ -579,7 +596,11 @@ def contexto_dos_anexos(requisicao, fazenda, estudo=None, revisao=None):
         else:
             destino = reverse('documentos_fazenda', kwargs=chaves)
         acoes.append({'rotulo': 'Enviar anexo', 'destino': destino, 'icone': 'upload'})
-    return {'secao': True, 'desligado': not ligados, 'linhas': linhas, 'acoes': acoes}
+    # Contagem só na ficha da fazenda (decisão do mantenedor, 2026-12-06) e só com a seção visível, que já passou acima.
+    subtitulo = None
+    if ligados and estudo is None and revisao is None:
+        subtitulo = _texto_da_contagem(documentos.contar_documentos(pessoa, fazenda))
+    return {'secao': True, 'desligado': not ligados, 'linhas': linhas, 'acoes': acoes, 'subtitulo': subtitulo}
 
 
 @pagina('baixar_documento')

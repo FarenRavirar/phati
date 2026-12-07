@@ -127,13 +127,17 @@ def _revisao_em_analise(administrador, empresa, fazenda, estudo):
     )
 
 
-def _papeis_de_acesso(administrador_a, empresa_a, fazenda_a1, credencial):
+def _papeis_de_acesso(administrador_a, empresa_a, fazenda_a1, fazenda_a3, fazenda_arquivada, credencial):
     """Pessoas dos papéis da 016 T7.1, cada uma com a própria concessão (nenhuma compartilha conta com outro papel).
 
     Concessão vencida e revogada são gravadas como o produto grava (início e fim no passado; revogação com quem revogou),
     para o acesso negado por URL direta. Técnico sem `baixar_documento` usa cargo personalizado de base `tecnico` com as
-    permissões do técnico de fábrica menos esse código (copiadas do cargo de fábrica, não listadas à mão)."""
+    permissões do técnico de fábrica menos esse código (copiadas do cargo de fábrica, não listadas à mão).
+    Curador com concessão só na fazenda arquivada: a concessão é gravada antes do arquivamento (depois dele `conceder`
+    recusa, e o escopo arquivado nega tudo sem apagar a concessão, R11). Técnicos da A3 recebem a categoria de dado do
+    seed, para o positivo com `baixar_documento` e o negativo sem ele."""
     agora = timezone.now()
+    dado, _ = CategoriaDado.objects.get_or_create(empresa=empresa_a, nome='Dado sintético')
     # `de_base=True`: o cargo-base de fábrica, não o personalizado de mesma base criado logo abaixo.
     curador = Cargo.objects.get(empresa=empresa_a, base='curador', de_base=True)
     tecnico = Cargo.objects.get(empresa=empresa_a, base='tecnico', de_base=True)
@@ -147,9 +151,9 @@ def _papeis_de_acesso(administrador_a, empresa_a, fazenda_a1, credencial):
     papeis = {}
     concessoes = {}
 
-    def papel(chave, sequencia, nome, cargo, escopo, **periodo):
+    def papel(chave, sequencia, nome, cargo, escopo, categorias=(), **periodo):
         pessoa = _pessoa(nome, sequencia, credencial)
-        concessoes[chave] = delegacao.conceder(administrador_a, pessoa, cargo, escopo, **periodo)
+        concessoes[chave] = delegacao.conceder(administrador_a, pessoa, cargo, escopo, categorias=categorias, **periodo)
         papeis[chave] = {'cpf': cpf_sintetico(sequencia)}
 
     papel('curador_empresa', 4, 'Curador Empresa Sintetico', curador, empresa_a)
@@ -161,6 +165,10 @@ def _papeis_de_acesso(administrador_a, empresa_a, fazenda_a1, credencial):
     papel('tecnico_com_baixar', 9, 'Tecnico Com Baixar Sintetico', tecnico, fazenda_a1)
     papel('tecnico_sem_baixar', 16, 'Tecnico Sem Baixar Sintetico', sem_baixar, fazenda_a1)
     papel('administrador_fazenda', 17, 'Administrador Fazenda Sintetico', cargo_administrador, fazenda_a1)
+    papel('curador_arquivado', 18, 'Curador Arquivado Sintetico', curador, fazenda_arquivada)
+    cadastro.arquivar(administrador_a, fazenda_arquivada)
+    papel('tecnico_com_categoria_a3', 19, 'Tecnico Com Categoria A3 Sintetico', tecnico, fazenda_a3, categorias=(dado,))
+    papel('tecnico_sem_baixar_a3', 20, 'Tecnico Sem Baixar A3 Sintetico', sem_baixar, fazenda_a3, categorias=(dado,))
     return papeis
 
 
@@ -239,6 +247,9 @@ def popular():
         empresa_b, administrador_b = _empresa(plataforma, 'Empresa Inventada B', 'Administrador Beta', 3, credencial)
         fazendas_a = [cadastro.criar_fazenda(administrador_a, empresa_a, f'Fazenda Inventada A{n}') for n in (1, 2, 3)]
         fazenda_b = cadastro.criar_fazenda(administrador_b, empresa_b, 'Fazenda Inventada B1')
+        # 016 T7.1: fazenda da empresa A que é arquivada depois de dar acesso a um Curador (`_papeis_de_acesso`). Arquivada,
+        # fica fora das listas padrão (`fazendas_autorizadas` com `arquivadas=False`), então as contagens das outras specs não mudam.
+        fazenda_arquivada = cadastro.criar_fazenda(administrador_a, empresa_a, 'Fazenda Inventada A4 arquivada')
         envio_vencido = _envio_vencido(administrador_a, fazendas_a[0])
         # 016 T2.3 e T7.1: uma categoria e um documento de cada estado, sem rede e sem objeto no adaptador (ver `_documento_sintetico`).
         categoria = CategoriaDocumento.objects.create(empresa=empresa_a, nome='Categoria sintética', validade_usual_dias=30)
@@ -269,7 +280,7 @@ def popular():
             ),
         }
         _cotas(administrador_a, empresa_a, fazendas_a)
-        papeis = _papeis_de_acesso(administrador_a, empresa_a, fazendas_a[0], credencial)
+        papeis = _papeis_de_acesso(administrador_a, empresa_a, fazendas_a[0], fazendas_a[2], fazenda_arquivada, credencial)
         instalar_referencia(fazendas_a[1])  # pacote de referência só na A2: as fazendas A1 e A3 seguem sem pacote (testes do mapa da 004 e da 004b)
         raiz = cadastro.criar_sub_area(administrador_a, fazendas_a[0], 'Talhao 1')
         filha = cadastro.criar_sub_area(administrador_a, fazendas_a[0], 'Gleba 1', raiz)
@@ -297,6 +308,8 @@ def popular():
         'empresa_b': empresa_b.pk,
         'fazendas_a': [fazenda.pk for fazenda in fazendas_a],
         'fazenda_b': fazenda_b.pk,
+        'fazenda_arquivada': fazenda_arquivada.pk,  # 016 T7.1: Curador `curador_arquivado` só tem concessão nela (arquivada)
+        'estudos': {'a3': estudo_a3.pk},  # 016 T7.1: janela do estudo da A3 (seção Anexos do estudo)
         'camadas': {
             'envio_vencido': envio_vencido,  # tela de camadas (008 T4.2): aviso de envio expirado sem mexer no banco depois
             'nos_a3': nos_a3,

@@ -235,6 +235,38 @@ test('eliminar: só o Administrador da empresa, com justificativa; a linha fica 
   await capturar(page, 'anexos-eliminado');
 });
 
+// Administrador da plataforma também elimina (R23): o anexo é criado pelo Administrador da empresa e eliminado pela plataforma.
+test('eliminar pelo Administrador da plataforma com justificativa; a linha fica "Eliminado" (R23)', async ({ browser }, informacoes) => {
+  const contextoA = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+  let fazenda;
+  let arquivo;
+  try {
+    const paginaA = await contextoA.newPage();
+    await entrar(paginaA, dados.administradora_a.cpf);
+    fazenda = await fazendaDoTeste(paginaA, informacoes);
+    arquivo = arquivoSintetico('plataforma');
+    await enviarAnexo(paginaA, fazenda, arquivo);
+  } finally {
+    await contextoA.close();
+  }
+
+  const contextoPlataforma = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+  try {
+    const pagina = await contextoPlataforma.newPage();
+    await entrar(pagina, dados.plataforma.cpf);
+    await pagina.goto(urlFazenda(fazenda));
+    await linhaDoAnexo(pagina, arquivo.name).getByRole('link', { name: 'Eliminar', exact: true }).click();
+    await expect(pagina.getByRole('heading', { name: 'Eliminar anexo?', level: 1 })).toBeVisible();
+    await pagina.getByLabel('Justificativa', { exact: true }).fill('Teste sintético de eliminação pela plataforma');
+    await pagina.getByRole('button', { name: 'Eliminar', exact: true }).click();
+    await expect(pagina.getByText('Anexo eliminado.')).toBeVisible();
+    await expect(linhaDoAnexo(pagina, 'Anexo eliminado').getByText('Eliminado', { exact: true })).toBeVisible();
+    await conferirTela(pagina);
+  } finally {
+    await contextoPlataforma.close();
+  }
+});
+
 test('Administrador de fazenda não vê "Eliminar" e recebe 404 por URL direta; técnico sem baixar não vê a seção (R23, R15)', async ({ page }) => {
   await entrar(page, dados.papeis.administrador_fazenda.cpf);
   await page.goto(urlFazenda(FAZENDA_A1));
@@ -332,6 +364,16 @@ test('categorias negadas por URL direta (404): técnico, outra empresa, concess�
   }
 });
 
+// Curador com concessão só na fazenda arquivada (016 T7.1): o escopo arquivado nega a categoria (404), e a concessão segue
+// gravada (R11). A ficha arquivada continua consultável (leitura, `ver`, R11), mas sem a ação de envio do escopo arquivado.
+test('categoria em escopo arquivado negada: Curador só da fazenda arquivada recebe 404 em categorias; a ficha abre só para leitura, sem "Enviar anexo" (R21, R11)', async ({ page }) => {
+  await entrar(page, dados.papeis.curador_arquivado.cpf);
+  await conferirRotaNegada(page, URL_CATEGORIAS);
+  expect((await page.goto(urlFazenda(dados.fazenda_arquivada))).status()).toBe(200);
+  await expect(page.getByRole('heading', { name: 'Fazenda Inventada A4 arquivada', level: 1 })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Enviar anexo', exact: true })).toHaveCount(0);
+});
+
 test('axe, sem rolagem horizontal e reducedMotion zera o movimento nas telas de anexo e categoria; 320 px tem "Enviar anexo" de 44 px (A16)', async ({ page }, informacoes) => {
   await entrar(page, dados.administradora_a.cpf);
   for (const url of [urlFazenda(FAZENDA_A1), urlEnvio(FAZENDA_A1), URL_CATEGORIAS]) {
@@ -349,4 +391,53 @@ test('axe, sem rolagem horizontal e reducedMotion zera o movimento nas telas de 
     expect(medida.altura, 'Enviar anexo abaixo de 44 px em 320').toBeGreaterThanOrEqual(44);
   }
   await capturar(page, 'anexos-movimento-reduzido');
+});
+
+// Eliminação é do Administrador da empresa inteira ou da plataforma (R23, decisão 13): o de outra empresa não alcança o anexo da A1
+// nem por URL direta. A checagem de POST (com CSRF) fica no pytest; aqui a tela e a ficha do anexo alheio dão 404 sem o nome.
+test('eliminar, ficha e download de anexo alheio pelo Administrador de outra empresa: 404 por URL direta, sem o nome (R23, R7)', async ({ browser }) => {
+  const contexto = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+  try {
+    const pagina = await contexto.newPage();
+    await entrar(pagina, dados.administrador_b.cpf);
+    for (const caminho of [`/anexos/${ATIVO_A1}/eliminar`, `/anexos/${ATIVO_A1}`, `/anexos/${ATIVO_A1}/baixar`]) {
+      const resposta = await pagina.goto(caminho);
+      expect(resposta.status(), caminho).toBe(404);
+      expect(await resposta.text(), `nome do anexo em ${caminho}`).not.toContain('Documento ativo sintético');
+    }
+    await expect(pagina.getByText('Documento ativo sintético')).toHaveCount(0);
+  } finally {
+    await contexto.close();
+  }
+});
+
+// Eliminação por POST, com CSRF válido, do Administrador de outra empresa: 404 e o anexo da A1 segue na lista do Administrador da A.
+test('eliminar por POST com CSRF do Administrador de outra empresa: 404 e o anexo da A1 não sai (R23, R7)', async ({ browser }) => {
+  const contextoB = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+  try {
+    const pagina = await contextoB.newPage();
+    await entrar(pagina, dados.administrador_b.cpf);
+    const token = (await pagina.context().cookies()).find((cookie) => cookie.name === 'csrftoken')?.value;
+    expect(token, 'cookie csrftoken depois do login do Administrador de outra empresa').toBeTruthy();
+    const resposta = await pagina.request.post(`/anexos/${ATIVO_A1}/eliminar`, {
+      headers: { 'X-CSRFToken': token },
+      form: { justificativa: 'Teste sintético de eliminação alheia' },
+    });
+    expect(resposta.status(), 'POST de eliminar de outra empresa').toBe(404);
+    expect(await resposta.text(), 'nome do anexo na resposta do POST alheio').not.toContain('Documento ativo sintético');
+  } finally {
+    await contextoB.close();
+  }
+
+  const contextoA = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+  try {
+    const pagina = await contextoA.newPage();
+    await entrar(pagina, dados.administradora_a.cpf);
+    await pagina.goto(urlFazenda(FAZENDA_A1));
+    const linha = linhaDoAnexo(pagina, 'Documento ativo sintético');
+    await expect(linha.getByRole('link', { name: 'Baixar', exact: true })).toBeVisible();
+    await expect(linha.getByText('Eliminado', { exact: true })).toHaveCount(0);
+  } finally {
+    await contextoA.close();
+  }
 });

@@ -19,6 +19,17 @@ def conta(fabrica_pessoa, cpf_novo):
 
 
 @pytest.fixture
+def arm(monkeypatch):
+    """Armazenamento ligado em memória: sem ele a seção de anexos fica desligada (`anexos_ligados`)."""
+    from catalogo import documentos
+    from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
+
+    falso = ArmazenamentoEmMemoria()
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: falso)
+    return falso
+
+
+@pytest.fixture
 def cliente_logado(conta):
     cliente = Client()
     resposta = cliente.post('/entrar', {'cpf': conta.cpf, 'senha': conta.senha})

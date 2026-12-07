@@ -113,3 +113,12 @@ compose up -d app_azul >/dev/null
 compose restart nginx >/dev/null
 esperar_entrar
 PHATI_PROVA_MAPA_DESLIGADO=1 rodar_playwright
+
+# Anexos desligados (016 R2): sem armazenamento de teste e sem CLOUDINARY_URL, o servidor mostra o aviso e não lista nem envia.
+export PHATI_MAPA_TESTE_ATIVO=1
+export PHATI_ARMAZENAMENTO_TESTE=
+export CLOUDINARY_URL=
+compose up -d app_azul >/dev/null
+compose restart nginx >/dev/null
+esperar_entrar
+PHATI_PROVA_ANEXOS_DESLIGADOS=1 rodar_playwright
