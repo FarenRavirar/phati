@@ -226,7 +226,8 @@ test('contagem de anexos: ficha e lista mostram o mesmo número a quem baixa, e 
       await pagina.goto(URL_A1);
       await expect(pagina.getByRole('heading', { name: 'Fazenda Inventada A1', level: 1 })).toBeVisible();
       const ficha = (await pagina.locator('.ag-painel-sub').allTextContents()).join(' ');
-      await pagina.goto('/empresas/');
+      // A lista é paginada (25) e ordenada por nome; outros specs criam fazendas antes de "Inventada" na empresa A. Por isso a busca (como em empresas.spec.js).
+      await pagina.goto('/empresas/?busca=Inventada');
       const linha = pagina.locator('.ag-tabela tbody tr', { hasText: 'Fazenda Inventada A1' });
       await expect(linha).toHaveCount(1);
       const lista = (await linha.locator('.ag-celula-sub').allTextContents()).join(' ');

@@ -53,9 +53,10 @@ CAMPOS_PERMITIDOS = {
     'revisao_recusada': frozenset({'estudo_id', 'numero'}),
     'revisao_conferida': frozenset({'estudo_id', 'numero', 'edicao_conferida'}),
     # 016 R16: `tamanho_bytes` mede a demanda real; o detalhe nunca leva nome original, URL, hash ou conteúdo.
+    # 016 R16/R29: `origem` diz arquivo ou link; `link_url` nunca entra no evento (URL do Drive fica fora da auditoria).
     'documento_enviado': frozenset({'documento_id', 'fazenda_id', 'estudo_id', 'revisao_id', 'categoria_documento_id',
-                                    'categoria_dado_id', 'tamanho_bytes', 'formato'}),
-    'documento_baixado': frozenset({'documento_id', 'tamanho_bytes'}),
+                                    'categoria_dado_id', 'origem', 'tamanho_bytes', 'formato'}),
+    'documento_baixado': frozenset({'documento_id', 'origem', 'tamanho_bytes'}),
     'documento_arquivado': frozenset({'documento_id', 'categoria_documento_id'}),
     'documento_desarquivado': frozenset({'documento_id', 'categoria_documento_id'}),
     'documento_validade_alterada': frozenset({'documento_id'}),

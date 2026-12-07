@@ -47,7 +47,7 @@ def _contexto_da_listagem(requisicao, empresa=None):
         exportar = urlencode({'empresa': empresa.pk}) + ('&' + exportar if exportar else '')
     # Contagem de anexos só para quem baixa (decisão 2026-12-06): uma consulta para a página, sem número para as demais.
     fazendas_da_pagina = [linha.fazenda for linha in listagem.linhas]
-    anexos = documentos.contar_documentos_em_lote(usuario, fazendas_da_pagina) if documentos.anexos_ligados() else {}
+    anexos = documentos.contar_documentos_em_lote(usuario, fazendas_da_pagina)  # sem armazenamento, o link ainda conta (P12)
     linhas = [replace(linha, anexos=anexos.get(linha.fazenda.pk)) for linha in listagem.linhas]
     return {
         'linhas': linhas,

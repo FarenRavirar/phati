@@ -165,12 +165,55 @@ def test_secao_some_sem_baixar_documento(sem_baixar, admin, base, arm):
     assert '<h2>Anexos</h2>' not in _html(resposta)
 
 
-def test_desligado_mostra_o_aviso_e_nao_lista_nem_acao(admin, base):
-    """Sem `CLOUDINARY_URL` (telas §0 e §1): o aviso de R2 aparece; sem lista e sem "Enviar anexo"."""
-    html = _html(admin.cliente.get(_url_fazenda(base['cenario'])))
+def test_desligado_mostra_o_aviso_o_link_com_acoes_e_o_arquivo_sem_acao(admin, base, arm, monkeypatch):
+    """P12 (2026-12-07): sem `CLOUDINARY_URL` o aviso de R2 sai; o link segue na lista com as suas ações, e o arquivo
+    aparece sem "Baixar", "Editar validade", "Arquivar" ou "Eliminar" (R2: arquivo indisponível)."""
+    arquivo = _criar(admin, base)
+    link = _link(admin, base, nome='Mapa do Drive')
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    resposta = admin.cliente.get(_url_fazenda(base['cenario']))
+    html = _html(resposta)
+    assert resposta.status_code == 200
     assert MENSAGEM_DESLIGADOS in html
-    assert 'Enviar anexo' not in html
+    assert 'Enviar anexo' in html
+    assert 'Mapa do Drive' in html
+    assert 'Abrir no Drive' in html
+    assert f'href="{_url_anexo("anexo_baixar", link)}"' in html  # o link abre pela rota local (R31)
+    assert 'Arquivar</a>' in html  # ações do link
+    assert 'Eliminar</a>' in html
+    assert f'href="{_url_anexo("anexo_baixar", arquivo)}"' not in html  # o arquivo não tem download
+    assert '>Baixar</a>' not in html
     assert 'Nenhum anexo' not in html
+    assert 'drive.google.com' not in html  # A28: o host do Drive não sai no HTML da lista
+
+
+def test_envio_desligado_esconde_o_seletor_de_arquivo_e_mantem_o_link(admin, base, arm, monkeypatch):
+    """Achado 14: sem `CLOUDINARY_URL` não há upload (R2), então o seletor de arquivo não aparece; o campo de link segue,
+    porque o link não usa o provedor (D142)."""
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    html = _html(admin.cliente.get(_url_envio(base)))
+    assert MENSAGEM_DESLIGADOS in html
+    assert 'name="arquivo"' not in html
+    assert 'name="link"' in html
+
+
+def test_envio_ligado_mostra_o_seletor_de_arquivo_e_o_link(admin, base, arm):
+    """Controle positivo do achado 14: com armazenamento disponível, o arquivo e o link aparecem no mesmo formulário."""
+    html = _html(admin.cliente.get(_url_envio(base)))
+    assert 'name="arquivo"' in html
+    assert 'name="link"' in html
+
+
+def test_envio_de_link_com_armazenamento_desligado_grava_e_responde_302(admin, base, arm, monkeypatch):
+    """O link é a única forma de envio com armazenamento desligado: grava sem o provedor (R31)."""
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    resposta = admin.cliente.post(_url_envio(base), {
+        'link': 'https://drive.google.com/file/d/ID_SINTETICO/view', 'nome_exibicao': 'Mapa do Drive',
+        'categoria_documento_id': base['categoria'].pk, 'categoria_dado_id': base['dado'].pk,
+        'chave_envio': str(uuid.uuid4()),
+    })
+    assert resposta.status_code == 302
+    assert Documento.objects.filter(origem='link_drive', nome_exibicao='Mapa do Drive').count() == 1
 
 
 def test_vazio_mostra_nenhum_anexo_e_a_acao_de_enviar(admin, base, arm):
@@ -370,10 +413,14 @@ def test_envio_get_404_sem_subir_documento(usuario, base, arm):
     assert usuario.cliente.get(_url_envio(base)).status_code == 404
 
 
-def test_envio_get_desligado_mostra_o_aviso_sem_formulario(admin, base):
-    html = _html(admin.cliente.get(_url_envio(base)))
+def test_envio_get_desligado_mostra_o_aviso_e_o_formulario_de_link(admin, base):
+    """P12 (2026-12-07): sem `CLOUDINARY_URL` o aviso de R2 sai junto do formulário, que segue para o link."""
+    resposta = admin.cliente.get(_url_envio(base))
+    html = _html(resposta)
+    assert resposta.status_code == 200
     assert MENSAGEM_DESLIGADOS in html
-    assert 'id="enviar-anexo"' not in html
+    assert 'id="link"' in html
+    assert 'id="enviar-anexo"' in html
 
 
 def test_envio_acima_do_teto_e_413_renderizado_na_casca(admin, base, arm, settings):
@@ -567,6 +614,21 @@ def test_desarquivar_sem_subir_documento_e_404(usuario, admin, base, arm):
     assert usuario.cliente.post(_url_anexo('anexo_desarquivar', documento)).status_code == 404
 
 
+def test_confirmacao_de_desarquivar_link_nao_fala_em_cota_e_arquivo_fala(admin, base, arm):
+    """Link não consome cota (E24): a confirmação não promete conferência de cota; arquivo promete."""
+    link = documentos.enviar_link(admin.pessoa, base['cenario'].f1, 'https://drive.google.com/file/d/ID_SINTETICO/view',
+                                  'Mapa do Drive', base['categoria'], base['dado'])
+    documentos.arquivar_documento(admin.pessoa, link)
+    html_link = _html(admin.cliente.get(_url_anexo('anexo_desarquivar', link)))
+    assert 'Desarquivar anexo?' in html_link
+    assert 'A cota é conferida antes.' not in html_link
+
+    arquivo = _criar(admin, base)
+    documentos.arquivar_documento(admin.pessoa, arquivo)
+    html_arquivo = _html(admin.cliente.get(_url_anexo('anexo_desarquivar', arquivo)))
+    assert 'A cota é conferida antes.' in html_arquivo
+
+
 # --- Eliminação (telas §6) ----------------------------------------------------------------------------------------------
 
 
@@ -743,4 +805,67 @@ def test_estudo_arquivado_nao_herda_o_bloqueio_dos_anexos(admin, base, arm):
     assert 'Só leitura' in html
     assert '<h2>Anexos</h2>' in html
     assert 'Enviar anexo' in html
+
+
+# --- Link do Google Drive (016 T7B.6; R17, R30, R31, R33; decisões 25 e 26; A28, A30) ---------------------------------------
+
+LINK_DRIVE = 'https://drive.google.com/file/d/ID_SINTETICO/view'
+HOST_DO_DRIVE = 'drive.google.com'  # R31: o host do Drive não vai ao HTML da lista nem da ficha
+EXIF = 'A foto é guardada como veio, com EXIF/GPS e outros metadados.'
+
+
+def _link(admin, base, nome='Laudo do Drive'):
+    return documentos.enviar_link(admin.pessoa, base['cenario'].f1, LINK_DRIVE, nome, base['categoria'], base['dado'])
+
+
+def test_linha_de_link_mostra_selo_google_drive_e_abrir_no_drive_pela_rota_local(admin, base, arm):
+    documento = _link(admin, base)
+    html = _html(admin.cliente.get(_url_fazenda(base['cenario'])))
+    assert 'Laudo do Drive' in html
+    assert 'Google Drive' in html  # selo (R33, decisão 26)
+    assert f'href="{_url_anexo("anexo_baixar", documento)}"' in html  # ação pela rota local (R31)
+    assert 'Abrir no Drive' in html
+    assert f'href="{_url_anexo("anexo_baixar", documento)}" download' not in html  # não é arquivo baixado
+    assert HOST_DO_DRIVE not in html  # A28: o HTML da lista não traz o host do Drive
+
+
+def test_ficha_do_link_mostra_selo_e_abrir_no_drive_sem_host(admin, base, arm):
+    documento = _link(admin, base)
+    resposta = admin.cliente.get(_url_anexo('anexo_ficha', documento))
+    html = _html(resposta)
+    assert resposta.status_code == 200
+    assert 'Google Drive' in html
+    assert 'Abrir no Drive' in html
+    assert HOST_DO_DRIVE not in html  # A28: a ficha não traz o host do Drive
+
+
+def test_link_sem_permissao_de_baixar_nao_abre_e_nao_aparece(sem_baixar, admin, base, arm):
+    documento = _link(admin, base)
+    assert sem_baixar.cliente.get(_url_anexo('anexo_baixar', documento)).status_code == 404  # R7, R31: sem 302
+    assert 'Laudo do Drive' not in _html(sem_baixar.cliente.get(_url_fazenda(base['cenario'])))
+
+
+def test_envio_mostra_campo_de_link_com_os_hosts_e_nome_de_exibicao(admin, base, arm):
+    html = _html(admin.cliente.get(_url_envio(base)))
+    assert 'id="link"' in html
+    assert 'id="nome_exibicao"' in html
+    # Ajuda do link: diz que aceita Drive, Docs, Planilhas, Apresentações e Formulários, incluindo forms.gle (proposta do agente).
+    assert 'Aceita Google Drive, Documentos, Planilhas, Apresentações e Formulários (inclui forms.gle).' in html
+
+
+def test_envio_de_link_nao_traz_aviso_de_exif_no_formulario_do_link(admin, base, arm):
+    """O aviso de EXIF/GPS é da foto: aparece uma vez, na ajuda do arquivo, antes do campo de link (decisão 26)."""
+    html = _html(admin.cliente.get(_url_envio(base)))
+    assert html.count(EXIF) == 1
+    assert html.index(EXIF) < html.index('id="link"')
+    bloco_do_link = html[html.index('id="link"'):html.index('id="enviar-anexo"')]
+    assert EXIF not in bloco_do_link
+    assert 'Envie um arquivo ou um link do Google Drive, não os dois.' not in html
+
+
+def test_eliminar_link_diz_que_o_arquivo_no_drive_nao_e_apagado(admin, base, arm):
+    documento = _link(admin, base)
+    html = _html(admin.cliente.get(_url_anexo('anexo_eliminar', documento)))
+    assert 'Eliminar o registro do link: o arquivo no Google Drive não é apagado pelo phati.' in html  # R32
+    assert 'Eliminar é definitivo: o arquivo sai do armazenamento' not in html
 

@@ -97,10 +97,11 @@ def test_ficha_tecnico_sem_categoria_nao_tem_numero(cpf_novo, conceder_direto, c
     assert re.findall(r'\d+ anexos?', _conteudo(cliente.get(_caminho(cenario.x, cenario.f1)))) == []
 
 
-def test_ficha_sem_armazenamento_nao_mostra_numero(cliente_logado, conta, cenario, conceder_direto):
+def test_ficha_sem_armazenamento_mostra_o_numero_do_banco(cliente_logado, conta, cenario, conceder_direto):
+    """P12 (2026-12-07): sem `CLOUDINARY_URL` a contagem segue, porque é do banco e o link conta; nunca um zero fabricado."""
     conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
     anexo(cenario, cenario.f1, autor=conta.pessoa)
-    assert re.findall(r'\d+ anexos?', _conteudo(cliente_logado.get(_caminho(cenario.x, cenario.f1)))) == []
+    assert re.findall(r'\d+ anexos?', _conteudo(cliente_logado.get(_caminho(cenario.x, cenario.f1)))) == ['1 anexo']
 
 
 def test_ficha_de_fazenda_de_outra_empresa_da_404_sem_numero(cliente_logado, conta, cenario, conceder_direto, arm):
@@ -641,11 +642,12 @@ def test_area_fora_do_alcance_de_quem_so_ve_o_t1_nao_aparece(cliente_logado, con
 
 
 def test_secao_de_anexos_aparece_para_o_administrador_com_aviso_sem_cloudinary(cliente_logado, conta, cenario, conceder_direto):
-    """Telas §1 (016 T6.2): seção "Anexos" com `baixar_documento`; sem `CLOUDINARY_URL` o aviso de R2, sem lista nem ação."""
+    """Telas §1 (016 T6.2, P12 de 2026-12-07): seção "Anexos" com `baixar_documento`; sem `CLOUDINARY_URL` o aviso de R2 sai,
+    e "Enviar anexo" segue (o link funciona sem o provedor)."""
     conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
     CategoriaDado.objects.create(empresa=cenario.x, nome='Dado sintético')  # a seção pede categoria de dado (telas §1)
     html = cliente_logado.get(_caminho(cenario.x, cenario.f1)).content.decode()
     assert '<h2>Anexos</h2>' in html
     assert 'Anexos desligados: configure CLOUDINARY_URL no servidor' in html
-    assert 'Enviar anexo' not in html
+    assert 'Enviar anexo' in html
 
