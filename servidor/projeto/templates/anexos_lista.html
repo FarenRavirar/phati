@@ -1,0 +1,16 @@
+{% comment %}Seção "Anexos" da fazenda e do estudo (telas §1 e §2). Corpo do painel, incluído com o contexto da página: `anexos` (dict de `contexto_dos_anexos`, só existe com `baixar_documento` e categoria). Sem miniatura de foto (R17); o nome leva à ficha (§1A).{% endcomment %}
+{% if anexos.desligado %}{% include "componentes/aviso.html" with tipo="aviso" texto="Anexos desligados: configure CLOUDINARY_URL no servidor" only %}{% endif %}
+{% if anexos.linhas %}
+<div class="ag-tabela-wrap"><table class="ag-tabela">
+<caption class="so-leitor">Anexos</caption>
+<thead><tr><th scope="col">Nome</th><th scope="col">Categoria</th><th scope="col">Validade</th><th scope="col">Situação</th><th scope="col"><span class="so-leitor">Ações</span></th></tr></thead>
+<tbody>{% for linha in anexos.linhas %}<tr>
+<td><div class="ag-celula-principal">{% if linha.ficha %}<a href="{{ linha.ficha }}">{{ linha.nome }}</a>{% else %}{{ linha.nome }}{% endif %}</div>{% if linha.tipo %}<div class="ag-celula-sub">{{ linha.tipo }}</div>{% endif %}</td>
+<td>{{ linha.categoria }}</td>
+<td>{% if linha.validade %}{{ linha.validade }}{% else %}não informado{% endif %}</td>
+<td>{% for selo in linha.selos %}{% include "componentes/selo.html" with tom=selo.tom texto=selo.texto only %}{% endfor %}</td>
+<td class="ag-celula-acoes">{% for acao in linha.acoes %}<a class="ag-botao" data-variante="secundario" data-tamanho="sm" href="{{ acao.destino }}"{% if acao.download %} download rel="noopener"{% endif %}>{{ acao.rotulo }}</a>{% endfor %}</td>
+</tr>{% endfor %}</tbody></table></div>
+{% else %}
+{% include "componentes/vazio.html" with titulo="Nenhum anexo" only %}
+{% endif %}

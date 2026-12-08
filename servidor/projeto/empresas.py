@@ -3,13 +3,16 @@ busca, situação e páginas no servidor (sem JS). Empresa e fazenda fora do esc
 vem das mesmas listagens que decidem o 404 do endereço.
 A página da empresa (Q24) é a mesma tela, filtrada pela empresa; as ações de gestão dela ficam em "Mais ações" (R39)."""
 
+from dataclasses import replace
 from urllib.parse import urlencode
 
 from django.core.exceptions import PermissionDenied
 from django.urls import reverse
 from django.views.decorators.http import require_GET
 
+from catalogo import documentos
 from permissao.pode import permissoes_efetivas
+from projeto.documentos_paginas import acao_armazenamento_plataforma, acoes_de_armazenamento, acoes_de_categorias
 from projeto.escopo import resolver_escopo
 from projeto.paginas_autenticadas import exige_acao, exige_entrada, renderizar_na_casca
 from projeto.territorio_paginas import acoes_do_alvo
@@ -42,8 +45,12 @@ def _contexto_da_listagem(requisicao, empresa=None):
     exportar = _consulta(busca, situacao)
     if empresa is not None:
         exportar = urlencode({'empresa': empresa.pk}) + ('&' + exportar if exportar else '')
+    # Contagem de anexos só para quem baixa (decisão 2026-12-06): uma consulta para a página, sem número para as demais.
+    fazendas_da_pagina = [linha.fazenda for linha in listagem.linhas]
+    anexos = documentos.contar_documentos_em_lote(usuario, fazendas_da_pagina)  # sem armazenamento, o link ainda conta (P12)
+    linhas = [replace(linha, anexos=anexos.get(linha.fazenda.pk)) for linha in listagem.linhas]
     return {
-        'linhas': listagem.linhas,
+        'linhas': linhas,
         'total': listagem.total,
         'total_filtrado': listagem.total_filtrado,
         'rotulo_talhoes': listagem.rotulo_talhoes,
@@ -69,7 +76,8 @@ def empresas(requisicao):
         destino_nova = reverse('fazenda_escolher_empresa') if novas else None
     contexto = _contexto_da_listagem(requisicao) | {
         'destino_nova': destino_nova, 'limpar': reverse('empresas'), 'titulo_da_tela': 'Fazendas',
-        'subtitulo': 'Propriedades a que você tem acesso, em todas as empresas.', 'empresa_arquivada': False, 'acoes': [],
+        'subtitulo': 'Propriedades a que você tem acesso, em todas as empresas.', 'empresa_arquivada': False,
+        'acoes': acao_armazenamento_plataforma(requisicao.user),
     }
     return renderizar_na_casca(requisicao, 'fazendas.html', contexto)
 
@@ -96,6 +104,8 @@ def escolher_empresa_nova_fazenda(requisicao):
 def empresa(requisicao, empresa_id):
     escopo, _ = resolver_escopo(requisicao.user, empresa_id)
     acoes = acoes_do_alvo(escopo, permissoes_efetivas(requisicao.user, escopo), pessoa=requisicao.user)
+    acoes += acoes_de_armazenamento(requisicao.user, escopo)
+    acoes += acoes_de_categorias(requisicao.user, escopo)  # telas §8: "Categorias de documento", só com a ação na empresa
     # Empresa arquivada continua consultável por inteiro (R11): as fazendas dela, arquivadas pelo mesmo ato, aparecem.
     contexto = _contexto_da_listagem(requisicao, escopo) | {
         'destino_nova': None, 'limpar': reverse('empresa', kwargs={'empresa_id': escopo.pk}), 'titulo_da_tela': escopo.nome,

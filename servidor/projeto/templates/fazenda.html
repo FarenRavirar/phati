@@ -6,7 +6,7 @@
 <div class="ag-fazenda-cabecalho-linha">
 <div class="ag-fazenda-identidade">
 <div class="ag-fazenda-titulo"><h1>{{ fazenda.nome }}</h1>{% if fazenda.arquivada_em %}{% include "componentes/selo.html" with tom="neutro" texto="Arquivada" only %}{% else %}{% include "componentes/selo.html" with tom="sucesso" texto="Ativa" only %}{% endif %}</div>
-<p class="ag-fazenda-meta">{{ fazenda.municipio|default:"município sem dados" }} · {% if linha.area is None %}área sem dados{% else %}{{ linha.area }} ha{% endif %} · atualizado em {{ linha.atualizado|date:"d/m/Y" }}</p>
+<p class="ag-fazenda-meta">{{ fazenda.municipio|default:"município sem dados" }} · {% if linha.area is None %}área sem dados{% else %}{{ linha.area.formatada }} ha (calculada) · {{ linha.area.fonte }} · {% if linha.area.data %}{{ linha.area.data|date:"d/m/Y" }}{% else %}Sem informação{% endif %}{% endif %} · atualizado em {{ linha.atualizado|date:"d/m/Y" }}</p>
 </div>
 <div class="ag-fazenda-acoes">
 <button type="button" class="ag-botao" data-variante="secundario" data-tamanho="md" data-copiar-link hidden>{% icone "share-2" %}Compartilhar</button>
@@ -18,6 +18,7 @@
 </header>
 {% include "componentes/aviso.html" with tipo="sucesso" texto="Link copiado." id="link-copiado" oculto=True fechavel=True only %}
 {% include "componentes/aviso.html" with tipo="erro" texto="Não foi possível copiar o link." id="link-nao-copiado" oculto=True fechavel=True only %}
+{% if aviso_feito %}{% include "componentes/aviso.html" with tipo="sucesso" texto=aviso_feito only %}{% endif %}
 {% if fazenda.arquivada_em %}{% include "componentes/aviso.html" with tipo="aviso" titulo="Fazenda arquivada" texto="Só leitura. Desarquive para editar." only %}{% endif %}
 {% if aba == 'divisao' %}
 <div class="ag-divisao">
@@ -35,6 +36,7 @@
 {% if mapa_ativo %}{% include "componentes/mapa.html" %}{% else %}<section class="regiao regiao-mapa" aria-labelledby="regiao-mapa-titulo"><h2 class="so-leitor" id="regiao-mapa-titulo">Mapa</h2>{% include "componentes/vazio.html" with titulo="Mapa indisponível" texto="O mapa aparece quando a fazenda tiver camadas." only %}</section>{% endif %}
 </div>
 {% endif %}
+{% if anexos.secao %}{% include "componentes/painel.html" with titulo="Anexos" subtitulo=anexos.subtitulo acoes=anexos.acoes corpo="anexos_lista.html" %}{% elif anexos.desligado %}{% include "componentes/aviso.html" with tipo="aviso" texto="Anexos desligados: configure CLOUDINARY_URL no servidor" only %}{% endif %}
 {% endblock %}
 {% block scripts %}{% if mapa_ativo and aba == 'mapa' %}<link rel="stylesheet" href="{% static 'projeto/terceiros/maplibre/maplibre-gl.css' %}" {% csp_nonce_attr %}>
 {% if pacote %}<script src="{% static 'projeto/terceiros/pmtiles/pmtiles.js' %}" {% csp_nonce_attr %}></script>{% endif %}

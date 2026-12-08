@@ -33,6 +33,13 @@ def test_acoes_de_auditoria_sao_as_do_r16():
         'tipo_estudo_criado', 'tipo_estudo_alterado', 'tipo_estudo_arquivado', 'tipo_estudo_desarquivado',
         'camada_esperada_criada', 'camada_esperada_alterada', 'camada_esperada_arquivada', 'camada_esperada_desarquivada',
         'estudo_criado', 'estudo_alterado', 'estudo_arquivado', 'estudo_desarquivado',  # 014 R10 (estudos)
+        'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado', 'revisao_tornada_vigente',
+        'revisao_recusada', 'revisao_conferida',  # 015 R17 (revisão de estudo)
+        'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_validade_alterada',  # 016 R16 (anexos)
+        'documento_desarquivado', 'documento_categoria_desarquivada',  # 016 R16/R27 (desarquivar)
+        'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
+        'documento_eliminado', 'cota_armazenamento_alterada',  # 016 R24 (cota)
+        'categoria_dado_criada', 'categoria_dado_alterada', 'categoria_dado_arquivada', 'categoria_dado_desarquivada',  # 016 R34
     }
 
 
@@ -223,3 +230,106 @@ def test_insert_sem_as_colunas_novas_continua_valido_e_grava_nulo(cenario):
         )
     evento = EventoAuditoria.objects.get(acao='fazenda_criada', alvo_id=cenario.f1.pk)
     assert (evento.fazenda_id, evento.sub_area_id) == (None, None)
+
+
+
+# --- Anexos de fazenda (016 T3.4, R16, R24) ------------------------------------------------------------------------------
+
+
+class _DocumentoFalso:
+    """Objeto com `pk` e `fazenda_id`, de classe chamada `Documento`: é o que `_lugar_do_alvo` e `auditar` leem."""
+
+    def __init__(self, pk=7, fazenda_id=3):
+        self.pk = pk
+        self.fazenda_id = fazenda_id
+
+
+_DocumentoFalso.__name__ = 'Documento'
+
+
+def test_auditoria_de_documento_tem_lugar_da_fazenda_sem_sub_area():
+    from comum.auditoria import _lugar_do_alvo
+
+    assert _lugar_do_alvo(_DocumentoFalso(fazenda_id=3)) == (3, None)
+
+
+class _CotaFalsa:
+    """`CotaArmazenamento` também ocupa a fazenda (sem sub-área): o evento de cota fica no escopo dela (016 R24)."""
+
+    def __init__(self, pk=9, fazenda_id=5):
+        self.pk = pk
+        self.fazenda_id = fazenda_id
+
+
+_CotaFalsa.__name__ = 'CotaArmazenamento'
+
+
+def test_auditoria_de_cota_tem_lugar_da_fazenda_sem_sub_area():
+    from comum.auditoria import _lugar_do_alvo
+
+    assert _lugar_do_alvo(_CotaFalsa(fazenda_id=5)) == (5, None)
+
+
+def test_evento_de_envio_descarta_nome_url_e_hash_fora_da_lista():
+    """Campo fora de `CAMPOS_PERMITIDOS` não chega ao banco: nome do arquivo, URL e identificador da nuvem ficam de fora."""
+    auditar('documento_enviado', alvo=_DocumentoFalso(), detalhes={
+        'documento_id': 7, 'tamanho_bytes': 60, 'nome_exibicao': 'laudo.pdf', 'cloud_public_id': 'anexos/3/abc',
+        'url': 'https://exemplo.invalido/assinada', 'sha256': 'a' * 64,
+    })
+    (evento,) = EventoAuditoria.objects.filter(acao='documento_enviado')
+    assert evento.detalhes == {'documento_id': 7, 'tamanho_bytes': 60}
+    assert evento.fazenda_id == 3
+    assert evento.sub_area_id is None
+
+
+def test_evento_de_cota_grava_os_dois_valores_e_nulo_como_sem_limite():
+    auditar('cota_armazenamento_alterada', alvo=_DocumentoFalso(pk=9), detalhes={
+        'fazenda_id': 3, 'cota_anterior_bytes': None, 'cota_nova_bytes': 500, 'outro': 'x',
+    })
+    (evento,) = EventoAuditoria.objects.filter(acao='cota_armazenamento_alterada')
+    assert evento.detalhes == {'fazenda_id': 3, 'cota_anterior_bytes': None, 'cota_nova_bytes': 500}
+
+
+def test_evento_de_envio_de_link_leva_origem_e_descarta_a_url_do_drive():
+    """016 R16/R29: `origem` entra no evento; `link_url` nunca entra, porque a URL do Drive fica fora da auditoria."""
+    auditar('documento_enviado', alvo=_DocumentoFalso(), detalhes={
+        'documento_id': 7, 'origem': 'link_drive', 'link_url': 'https://drive.google.com/file/d/ID_SINTETICO/view'})
+    (evento,) = EventoAuditoria.objects.filter(acao='documento_enviado')
+    assert evento.detalhes == {'documento_id': 7, 'origem': 'link_drive'}
+
+
+def test_evento_de_download_de_link_nao_leva_tamanho_nem_url():
+    auditar('documento_baixado', alvo=_DocumentoFalso(), detalhes={
+        'documento_id': 7, 'origem': 'link_drive', 'link_url': 'https://drive.google.com/file/d/ID_SINTETICO/view'})
+    (evento,) = EventoAuditoria.objects.filter(acao='documento_baixado')
+    assert evento.detalhes == {'documento_id': 7, 'origem': 'link_drive'}
+    assert 'tamanho_bytes' not in evento.detalhes  # link não tem tamanho: ausente, não zero
+
+
+def test_texto_de_envio_e_download_de_link_nao_cita_bytes():
+    """Achado 13: link não tem tamanho (ausente ≠ zero), então o texto da auditoria não traz "bytes" nem campo vazio."""
+    from comum.auditoria_rotulos import ROTULOS
+
+    detalhes = {'documento_id': 7, 'origem': 'link_drive'}
+    assert ROTULOS['documento_enviado'][1](detalhes) == 'Link do Google Drive enviado.'
+    assert ROTULOS['documento_baixado'][1](detalhes) == 'Link do Google Drive aberto.'
+
+
+def test_texto_de_envio_e_download_de_arquivo_segue_com_bytes():
+    """Controle: o arquivo continua com o tamanho no texto; a regra do link não muda o caso do arquivo."""
+    from comum.auditoria_rotulos import ROTULOS
+
+    detalhes = {'documento_id': 7, 'origem': 'arquivo', 'tamanho_bytes': 60}
+    assert ROTULOS['documento_enviado'][1](detalhes) == 'Documento de 60 bytes enviado.'
+    assert ROTULOS['documento_baixado'][1](detalhes) == 'Documento de 60 bytes baixado.'
+
+
+@pytest.mark.parametrize('acao', ['categoria_dado_criada', 'categoria_dado_alterada', 'categoria_dado_arquivada', 'categoria_dado_desarquivada'])
+def test_categoria_de_dado_grava_so_o_id_e_descarta_chave_extra(cenario, plataforma, acao):
+    # 016 R34: o detalhe leva só `categoria_dado_id`; um nome mandado a mais não entra no registro de auditoria.
+    from permissao.models import CategoriaDado
+
+    solo = CategoriaDado.objects.create(empresa=cenario.x, nome='Solo')
+    evento = auditar(acao, plataforma, solo, cenario.x.pk, {'categoria_dado_id': solo.pk, 'nome': 'Solo'})
+    evento.refresh_from_db()
+    assert evento.detalhes == {'categoria_dado_id': solo.pk}

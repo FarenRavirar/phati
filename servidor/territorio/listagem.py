@@ -7,8 +7,10 @@ from django.core.exceptions import PermissionDenied
 from django.core.paginator import Page, Paginator
 from django.db.models import Count, Exists, F, Max, OuterRef, Q
 
-from catalogo.alcance import alcance_de_feicoes, camadas_visiveis, filtro_de_alcance
-from catalogo.models import Feicao, VersaoCamada
+from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, filtro_de_alcance, revisoes_atuais, revisoes_atuais_q,
+                              tem_acesso_integral)
+from catalogo.area import Area, areas_das_fazendas
+from catalogo.models import Feicao, ItemRevisao, VersaoCamada
 from permissao.pode import com_permissao, escopos_da_acao, pode
 from territorio.models import Empresa, Fazenda, SubArea
 from territorio.niveis import nome_do_nivel
@@ -75,7 +77,7 @@ def empresas_autorizadas(pessoa, pk=None, arquivadas: bool | None = False):
 
 def _tem_acesso_total(escopos, fazenda):
     """Vê todas as sub-áreas da fazenda: plataforma, empresa dela ou a própria fazenda concedida."""
-    return escopos.plataforma or fazenda.empresa_id in escopos.empresas or fazenda.pk in escopos.fazendas
+    return tem_acesso_integral(escopos, fazenda)
 
 
 def _alcance_sub_areas(escopos, fazendas):
@@ -101,12 +103,6 @@ def sub_areas_da_fazenda(pessoa, fazenda, arquivadas: bool | None = False):
         return list(consulta.filter(_alcance_sub_areas(escopos, [fazenda])).order_by('nivel', 'nome', 'pk'))
 
 
-def area_da_fazenda(_fazenda):
-    """Área (ha) da fazenda. Sem vigência ainda: `None` = "Sem dados", nunca 0.
-    shortcut: área vem da revisão vigente quando a spec de vigência existir (spec 012, plan.md, Dados novos)."""
-    return None
-
-
 @dataclass(frozen=True)
 class LinhaVersao:
     camada: str
@@ -125,22 +121,23 @@ def camadas_no_alcance(pessoa, fazenda) -> int:
 
 
 def versoes_da_fazenda(pessoa, fazenda) -> list[LinhaVersao]:
-    """Tabela da aba Camadas (spec 012, R23): cada versão das camadas visíveis, com as feições que a pessoa lê nela.
-    Duas consultas, sem consulta por linha. Zero é contagem real; quem enviou sem nome vira None ("Sem informação")."""
+    """Tabela da aba Camadas (spec 015, R9): uma linha por item de revisão atual das camadas visíveis, com a situação da
+    revisão do item e as feições que a pessoa lê nele. Duas consultas, sem consulta por linha. Zero é contagem real;
+    quem enviou sem nome vira None ("Sem informação")."""
     with com_permissao(pessoa, 'ver'):
         alcance = alcance_de_feicoes(pessoa, fazenda)
-        versoes = list(
-            VersaoCamada.objects.filter(camada__in=camadas_visiveis(pessoa, fazenda))
-            .select_related('camada', 'enviada_por').order_by('camada__nome', 'camada_id', '-numero')
+        itens = list(
+            ItemRevisao.objects.filter(revisao__in=revisoes_atuais(pessoa, fazenda), camada_id__in=camadas_visiveis(pessoa, fazenda).values('pk'))
+            .select_related('camada', 'versao', 'versao__enviada_por', 'revisao').order_by('camada__nome', 'camada_id', '-versao__numero')
         )
         contagem = dict(
-            Feicao.objects.filter(versao__in=versoes).filter(filtro_de_alcance(alcance))
+            Feicao.objects.filter(versao_id__in=[i.versao_id for i in itens]).filter(filtro_de_alcance(alcance))
             .order_by().values('versao_id').annotate(n=Count('pk')).values_list('versao_id', 'n')
         )
         return [
-            LinhaVersao(camada=v.camada.nome, numero=v.numero, feicoes=contagem.get(v.pk, 0), estado=v.estado,
-                        enviada_em=v.criada_em, enviada_por=v.enviada_por.nome or None)
-            for v in versoes
+            LinhaVersao(camada=i.camada.nome, numero=i.versao.numero, feicoes=contagem.get(i.versao_id, 0), estado=i.revisao.estado,
+                        enviada_em=i.versao.criada_em, enviada_por=i.versao.enviada_por.nome or None)
+            for i in itens
         ]
 
 
@@ -148,7 +145,7 @@ def linha_da_fazenda(pessoa, fazenda) -> 'LinhaFazenda':  # a classe fica abaixo
     """Linha de uma fazenda que a pessoa vê (área, talhões e última atualização), a mesma da listagem."""
     escopos = escopos_da_acao(pessoa, 'ver')
     with com_permissao(pessoa, 'ver'):
-        return _linhas(escopos, [fazenda])[0]
+        return _linhas(pessoa, escopos, [fazenda])[0]
 
 
 def _texto_da_busca(bruto):
@@ -165,9 +162,10 @@ def _situacao(bruta):
 @dataclass(frozen=True)
 class LinhaFazenda:
     fazenda: Fazenda
-    area: float | None
+    area: Area | None
     talhoes: int
     atualizado: datetime
+    anexos: int | None = None  # preenchido pela tela (`projeto/empresas.py`); None = sem permissão, não zero
 
 
 @dataclass(frozen=True)
@@ -196,8 +194,9 @@ def _talhoes_contaveis():
     return Q(arquivada_em__isnull=True) | Q(fazenda__arquivada_em__isnull=False, arquivamento=F('fazenda__arquivamento'))
 
 
-def _linhas(escopos, fazendas):
-    """Talhões e última atualização de cada fazenda, em duas leituras em lote (sem consulta por linha)."""
+def _linhas(pessoa, escopos, fazendas):
+    """Talhões e última atualização de cada fazenda, em duas leituras em lote (sem consulta por linha). A última atualização
+    conta só as versões de itens das revisões atuais da pessoa (spec 015, R9)."""
     ids = [fazenda.pk for fazenda in fazendas]
     restritas = [f for f in fazendas if not _tem_acesso_total(escopos, f)]
 
@@ -215,14 +214,16 @@ def _linhas(escopos, fazendas):
             versao=OuterRef('pk'), sub_area__in=SubArea.objects.filter(_alcance_sub_areas(escopos, restritas)).values('pk'),
         )
         alcance_versao |= Exists(alcanca_feicao)
+    atuais = ItemRevisao.objects.filter(revisoes_atuais_q(pessoa, fazendas, prefixo='revisao__')).values('versao_id')
     ultimas = dict(
-        VersaoCamada.objects.filter(fazenda_id__in=ids).filter(alcance_versao)
+        VersaoCamada.objects.filter(fazenda_id__in=ids, pk__in=atuais).filter(alcance_versao)
         .order_by().values('fazenda_id').annotate(ultima=Max('criada_em')).values_list('fazenda_id', 'ultima')
     )
+    areas = areas_das_fazendas(pessoa, fazendas)
     return [
         LinhaFazenda(
             fazenda=fazenda,
-            area=area_da_fazenda(fazenda),
+            area=areas.get(fazenda.pk),
             talhoes=talhoes.get(fazenda.pk, 0),
             atualizado=max(v for v in (fazenda.criada_em, ultimas.get(fazenda.pk)) if v is not None),
         )
@@ -240,7 +241,7 @@ def listar_fazendas(pessoa, busca: object = '', situacao: object = 'todas', empr
         total = base.count()
         paginador = Paginator(consulta.select_related('empresa').order_by('nome', 'pk'), ITENS_POR_PAGINA)
         pagina_pedida = paginador.get_page(pagina)
-        linhas = _linhas(escopos, list(pagina_pedida.object_list))
+        linhas = _linhas(pessoa, escopos, list(pagina_pedida.object_list))
         rotulo = nome_do_nivel(Empresa(pk=empresa_id), NIVEL_TALHAO) if empresa_id is not None else 'Talhões'
         return PaginaDeFazendas(
             linhas=linhas, pagina=pagina_pedida, total_filtrado=paginador.count, total=total, rotulo_talhoes=rotulo,
@@ -253,7 +254,7 @@ def fazendas_recentes(pessoa, empresa_id, limite=4) -> list[LinhaFazenda]:
     escopos = escopos_da_acao(pessoa, 'ver')
     with com_permissao(pessoa, 'ver'):
         fazendas = list(_consulta_fazendas(escopos, empresa_id=empresa_id, arquivadas=False).select_related('empresa'))
-        linhas = _linhas(escopos, fazendas)
+        linhas = _linhas(pessoa, escopos, fazendas)
     return sorted(linhas, key=lambda linha: (linha.atualizado, linha.fazenda.pk), reverse=True)[:limite]
 
 
@@ -306,4 +307,4 @@ def exportar_fazendas(pessoa, busca: object = '', situacao: object = 'todas', em
     with com_permissao(pessoa, 'ver', 'exportar_dados'):
         _, consulta = _consulta_filtrada(escopos, _texto_da_busca(busca), _situacao(situacao), empresa_id)
         fazendas = [f for f in consulta.select_related('empresa').order_by('nome', 'pk') if pode(pessoa, 'exportar_dados', f)]
-        return _linhas(escopos, fazendas)
+        return _linhas(pessoa, escopos, fazendas)

@@ -10,15 +10,22 @@ from django.contrib.postgres.fields import ArrayField
 from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Lower
+from django.utils import timezone
 
+from catalogo.link_drive import REGEX_LINK_HOST
 from territorio.models import Arquivavel, _arquivamento_coerente, _nome_ativo_unico
 
 ESTADO_EM_ANALISE = 'em_analise'
+ESTADO_VIGENTE = 'vigente'
+ESTADO_SUBSTITUIDA = 'substituida'
+ESTADO_ARQUIVADA = 'arquivada'
+ESTADOS_DA_REVISAO = (ESTADO_EM_ANALISE, ESTADO_VIGENTE, ESTADO_SUBSTITUIDA, ESTADO_ARQUIVADA)
 # Texto com pelo menos um caractere que não é espaço (regex do PostgreSQL): vazio e só espaço são recusados pelo CHECK.
 REGEX_NAO_VAZIO = r'[^[:space:]]'
 SRID_GUARDA = 4674  # SIRGAS 2000 geográfico (D114 / plan §Propostas)
 EMPRESA = 'territorio.Empresa'
 FAZENDA = 'territorio.Fazenda'
+PESSOA = 'identidade.Pessoa'
 # Geometrias aceitas por camada esperada (spec 014, R2). O CHECK do banco usa a mesma lista (migração 0003 copia os valores).
 GEOMETRIAS = ('ponto', 'linha', 'poligono', 'raster')
 OBRIGATORIEDADES = ('obrigatoria', 'opcional', 'quando_aplicavel')
@@ -96,6 +103,99 @@ class Estudo(Arquivavel):
         ]
 
 
+class RevisaoEstudo(models.Model):
+    """Revisão numerada de um estudo (spec 015, R1, R2). A situação é da revisão, nunca da versão; revisão nunca é apagada."""
+    publico_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    estudo = models.ForeignKey(Estudo, on_delete=models.PROTECT, related_name='revisoes')
+    numero = models.PositiveIntegerField()
+    estado = models.CharField(max_length=20, choices=[(valor, valor) for valor in ESTADOS_DA_REVISAO], default=ESTADO_EM_ANALISE)
+    # `base` e `precedente` são gravadas na abertura e imutáveis por privilégio de coluna (R26); nulas só quando a origem não existe.
+    base = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    precedente = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    resumo_mudanca = models.TextField(blank=True, default='', db_default='')
+    motivacao = models.TextField(blank=True, default='', db_default='')
+    referencia_autorizacao = models.TextField(blank=True, default='', db_default='')
+    criada_por = models.ForeignKey(PESSOA, on_delete=models.PROTECT, related_name='+')
+    criada_em = models.DateTimeField(auto_now_add=True)
+    decidida_por = models.ForeignKey(PESSOA, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    decidida_em = models.DateTimeField(null=True, blank=True)
+    justificativa = models.TextField(blank=True, default='', db_default='')
+    substituida_em = models.DateTimeField(null=True, blank=True)
+    edicao = models.PositiveIntegerField(default=1)
+    # Conferência do Curador (R25): quatro colunas da própria revisão, sem tabela nova.
+    conferida_por = models.ForeignKey(PESSOA, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    conferida_em = models.DateTimeField(null=True, blank=True)
+    edicao_conferida = models.PositiveIntegerField(null=True, blank=True)
+    observacao_conferencia = models.TextField(blank=True, default='', db_default='')
+    estudo_id: int
+    empresa_id: int
+    fazenda_id: int
+    base_id: int | None  # anotação para o pyright: FK nulável
+    precedente_id: int | None
+    criada_por_id: int
+    decidida_por_id: int | None
+    conferida_por_id: int | None
+
+    class Meta:
+        db_table = 'catalogo_revisao_estudo'
+        constraints = [
+            models.UniqueConstraint(fields=['estudo', 'numero'], name='revisao_numero_unico_no_estudo'),
+            # Chave que `base` e `precedente` referenciam (FK composta, migração 0007): mesma empresa, fazenda e estudo.
+            models.UniqueConstraint(fields=['id', 'estudo', 'empresa', 'fazenda'], name='revisao_chave_composta'),
+            # Chave que os itens e a versão de entrada referenciam: revisão da mesma empresa e fazenda.
+            models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='revisao_estudo_chave_composta'),
+            # Uma vigente e uma em análise por estudo, garantidas pelo banco (R1, R8).
+            models.UniqueConstraint(fields=['estudo'], condition=Q(estado=ESTADO_VIGENTE), name='revisao_uma_vigente_por_estudo'),
+            models.UniqueConstraint(fields=['estudo'], condition=Q(estado=ESTADO_EM_ANALISE), name='revisao_uma_em_analise_por_estudo'),
+            models.CheckConstraint(condition=Q(numero__gte=1), name='revisao_numero_positivo'),
+            models.CheckConstraint(condition=Q(edicao__gte=1), name='revisao_edicao_positiva'),
+            # O estado só assume os quatro valores conhecidos (choices não valem no banco).
+            models.CheckConstraint(condition=Q(estado__in=list(ESTADOS_DA_REVISAO)), name='revisao_estado_conhecido'),
+            # Vigente e substituída exigem decisão completa e resumo não vazio; arquivada, decisão completa (R1, R5, R6).
+            # Texto ausente é '' (não NULL): o regex recusa '' e só espaço, então a decisão exige texto de verdade (R1).
+            models.CheckConstraint(
+                condition=~Q(estado__in=[ESTADO_VIGENTE, ESTADO_SUBSTITUIDA])
+                | Q(decidida_por__isnull=False, decidida_em__isnull=False,
+                    justificativa__regex=REGEX_NAO_VAZIO,
+                    resumo_mudanca__regex=REGEX_NAO_VAZIO),
+                name='revisao_vigente_e_substituida_decididas',
+            ),
+            models.CheckConstraint(
+                condition=~Q(estado=ESTADO_ARQUIVADA)
+                | Q(decidida_por__isnull=False, decidida_em__isnull=False,
+                    justificativa__regex=REGEX_NAO_VAZIO),
+                name='revisao_arquivada_decidida',
+            ),
+            models.CheckConstraint(
+                condition=~Q(estado=ESTADO_SUBSTITUIDA) | Q(substituida_em__isnull=False),
+                name='revisao_substituida_com_data',
+            ),
+            models.CheckConstraint(
+                condition=~Q(estado=ESTADO_EM_ANALISE)
+                | Q(decidida_por__isnull=True, decidida_em__isnull=True, justificativa='', substituida_em__isnull=True),
+                name='revisao_em_analise_sem_decisao',
+            ),
+            # Texto opcional é vazio ou não vazio ('' é "não informado"; nunca só espaço).
+            *(
+                models.CheckConstraint(
+                    condition=Q(**{campo: ''}) | Q(**{f'{campo}__regex': REGEX_NAO_VAZIO}),
+                    name=f'revisao_{campo}_nao_vazio',
+                )
+                for campo in ('resumo_mudanca', 'motivacao', 'referencia_autorizacao', 'justificativa', 'observacao_conferencia')
+            ),
+            # As três colunas da conferência são todas nulas ou todas preenchidas (R25).
+            models.CheckConstraint(
+                condition=(
+                    Q(conferida_por__isnull=True, conferida_em__isnull=True, edicao_conferida__isnull=True)
+                    | Q(conferida_por__isnull=False, conferida_em__isnull=False, edicao_conferida__isnull=False)
+                ),
+                name='revisao_conferencia_coerente',
+            ),
+        ]
+
+
 class Camada(models.Model):
     """Camada de um estudo, com identificador público opaco (R1)."""
     publico_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
@@ -116,6 +216,8 @@ class Camada(models.Model):
         constraints = [
             models.UniqueConstraint(fields=['estudo', 'nome'], name='camada_nome_unico_no_estudo'),
             models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='camada_chave_composta'),
+            # Chave que item e versão referenciam (FK composta, migração 0007): o estudo acompanha a camada.
+            models.UniqueConstraint(fields=['id', 'estudo', 'empresa', 'fazenda'], name='camada_estudo_chave_composta'),
             # Índice único parcial (PostgreSQL: CREATE UNIQUE INDEX ... WHERE): uma divisão por fazenda.
             models.UniqueConstraint(fields=['fazenda'], condition=Q(coluna_no__isnull=False), name='camada_divisao_unica_por_fazenda'),
         ]
@@ -146,12 +248,21 @@ class VersaoCamada(models.Model):
     data_publicacao = models.DateField(null=True, blank=True)
     hash_original = models.CharField(max_length=64)
     caminho_original = models.CharField(max_length=300)  # interno, nunca servido por rota (R15)
-    enviada_por = models.ForeignKey('identidade.Pessoa', on_delete=models.PROTECT, related_name='+')
+    enviada_por = models.ForeignKey(PESSOA, on_delete=models.PROTECT, related_name='+')
     criada_em = models.DateTimeField(auto_now_add=True)
+    # Revisão para a qual a versão foi enviada (spec 015, R2): gravada pelo código novo e pela migração de dados.
+    # Sem índice próprio: a FK composta da migração 0007 já referencia a revisão, e criar índice depois de um AddField
+    # de FK na mesma transação falha no PostgreSQL (gatilho de FK pendente).
+    revisao_de_entrada = models.ForeignKey('RevisaoEstudo', null=True, blank=True, on_delete=models.PROTECT, related_name='versoes_de_entrada', db_index=False)
+    # Estudo da camada, preenchido junto com `revisao_de_entrada`; a FK composta da migração 0007 confere que a
+    # revisão de entrada é do mesmo estudo (NULL enquanto a versão não foi ligada a uma revisão).
+    estudo = models.ForeignKey(Estudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+', db_index=False)
     camada_id: int
     empresa_id: int
     fazenda_id: int
     enviada_por_id: int
+    revisao_de_entrada_id: int | None
+    estudo_id: int | None
 
     class Meta:
         db_table = 'catalogo_versao_camada'
@@ -162,6 +273,56 @@ class VersaoCamada(models.Model):
             # `origem` não pode ser vazia nem só espaço: pelo menos um caractere que não seja espaço.
             models.CheckConstraint(condition=Q(origem__regex=REGEX_NAO_VAZIO), name='versao_camada_origem_nao_vazia'),
             models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='versao_camada_chave_composta'),
+            # Chave que o item referencia (FK composta, migração 0007): versão e camada não andam separadas.
+            models.UniqueConstraint(fields=['id', 'camada'], name='versao_da_camada_chave_composta'),
+            # A revisão de entrada e o estudo andam juntos; a FK composta confere que a revisão é do estudo da camada.
+            models.CheckConstraint(condition=Q(revisao_de_entrada__isnull=True) | Q(estudo__isnull=False),
+                                   name='versao_camada_estudo_da_entrada'),
+        ]
+
+
+class ItemRevisao(models.Model):
+    """Item de uma revisão: a versão publicada de uma camada (spec 015, R2, R3). Sem UPDATE: trocar é remover e inserir."""
+    revisao = models.ForeignKey(RevisaoEstudo, on_delete=models.PROTECT, related_name='itens')
+    camada = models.ForeignKey(Camada, on_delete=models.PROTECT, related_name='+')
+    versao = models.ForeignKey(VersaoCamada, on_delete=models.PROTECT, related_name='+')
+    # Estudo comum à revisão e à camada (FK compostas da migração 0007): item, camada e revisão no mesmo estudo.
+    estudo = models.ForeignKey(Estudo, on_delete=models.PROTECT, related_name='+')
+    # Nula = "não prevista" no tipo (R3, spec 014 R7).
+    camada_esperada = models.ForeignKey(CamadaEsperada, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    # Marcas da revisão (R15): divisão, coluna de cultura (só com divisão) e limite, por item.
+    coluna_no = models.TextField(blank=True, default='', db_default='')
+    coluna_cultura = models.TextField(blank=True, default='', db_default='')
+    limite = models.BooleanField(default=False)
+    revisao_id: int
+    camada_id: int
+    versao_id: int
+    estudo_id: int
+    camada_esperada_id: int | None
+    empresa_id: int
+    fazenda_id: int
+
+    class Meta:
+        db_table = 'catalogo_item_revisao'
+        constraints = [
+            # Uma camada e uma camada esperada por item na revisão; uma divisão e um limite por revisão (R3, R15).
+            models.UniqueConstraint(fields=['revisao', 'camada'], name='item_uma_camada_na_revisao'),
+            models.UniqueConstraint(fields=['revisao', 'camada_esperada'], condition=Q(camada_esperada__isnull=False),
+                                    name='item_uma_camada_esperada'),
+            models.UniqueConstraint(fields=['revisao'], condition=~Q(coluna_no=''),
+                                    name='item_uma_divisao_por_revisao'),
+            models.UniqueConstraint(fields=['revisao'], condition=Q(limite=True), name='item_um_limite_por_revisao'),
+            # Chaves compostas (FKs da migração 0007) vivem no banco, não como unicidade aqui: o item repete revisão,
+            # camada e versão entre revisões (R2, R7), então unicidade nesses campos barraria a própria carga de dados.
+            # Cultura só existe no item que é divisão (R14, R15); texto opcional é vazio ou não vazio.
+            models.CheckConstraint(condition=Q(coluna_cultura='') | ~Q(coluna_no=''),
+                                   name='item_cultura_so_com_divisao'),
+            models.CheckConstraint(condition=Q(coluna_no='') | Q(coluna_no__regex=REGEX_NAO_VAZIO),
+                                   name='item_coluna_no_nao_vazia'),
+            models.CheckConstraint(condition=Q(coluna_cultura='') | Q(coluna_cultura__regex=REGEX_NAO_VAZIO),
+                                   name='item_coluna_cultura_nao_vazia'),
         ]
 
 
@@ -203,7 +364,7 @@ class EnvioCamada(models.Model):
     """Envio em prévia: linha temporária com expiração, não versão (R12). O arquivo temporário expira com ela.
     `publico_id` é o identificador da URL (opaco, R11); o nome interno do arquivo nunca sai pela API (R15)."""
     publico_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
-    criado_por = models.ForeignKey('identidade.Pessoa', on_delete=models.PROTECT, related_name='+')
+    criado_por = models.ForeignKey(PESSOA, on_delete=models.PROTECT, related_name='+')
     empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
     fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
     # Contexto da janela do estudo (spec 014, R7): nulos no envio solto; a publicação confere estudo e camada esperada (R8).
@@ -234,4 +395,195 @@ class EnvioCamada(models.Model):
                                    name='envio_camada_nome_original_nao_vazio'),
             models.CheckConstraint(condition=Q(nome_camada__isnull=True) | Q(nome_camada__regex=REGEX_NAO_VAZIO),
                                    name='envio_camada_nome_camada_nao_vazio'),
+        ]
+
+
+ESTADOS_DOCUMENTO = ('pendente', 'ativo', 'arquivado', 'falhou', 'eliminado')
+ORIGENS_DOCUMENTO = ('arquivo', 'link_drive')  # 016 R29: anexo enviado ou link do Google Drive (sem upload, sem cota)
+LINK_HTTPS = 'https://'
+CLOUD_TYPE_DOCUMENTO = 'authenticated'  # 016 R5: original e derivados protegidos; nunca `private` nem `upload`
+RECURSOS_CLOUD = ('image', 'raw')
+REGEX_SHA256 = r'^[0-9a-f]{64}$'
+
+
+class CategoriaDocumento(Arquivavel):
+    """Categoria de documento da empresa (016 R6, R15, R21): nome e validade usual em dias; arquivada, nunca apagada."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    nome = models.CharField(max_length=200)
+    # Nulo = sem validade usual ("não informado"), nunca zero (A14).
+    validade_usual_dias = models.PositiveIntegerField(null=True, blank=True)
+    criada_em = models.DateTimeField(auto_now_add=True)
+    empresa_id: int
+
+    class Meta(Arquivavel.Meta):
+        db_table = 'catalogo_categoria_documento'
+        constraints = [
+            _arquivamento_coerente('catalogo_categoria_documento'),
+            _nome_ativo_unico('catalogo_categoria_documento', 'empresa'),
+            # Chave que o documento referencia (FK composta, migração 0007): a categoria é da mesma empresa do anexo.
+            models.UniqueConstraint(fields=['id', 'empresa'], name='categoria_documento_chave_composta'),
+            models.CheckConstraint(condition=Q(nome__regex=REGEX_NAO_VAZIO), name='categoria_documento_nome_nao_vazio'),
+            models.CheckConstraint(condition=Q(validade_usual_dias__isnull=True) | Q(validade_usual_dias__gte=1),
+                                   name='categoria_documento_validade_positiva'),
+        ]
+
+
+class Documento(models.Model):
+    """Anexo de fazenda, estudo ou revisão (016 R6): metadado no banco; o arquivo fica no Cloudinary (`cloud_*`).
+
+    Eliminado (R23) zera os campos de identidade e pessoais e mantém só o registro-sombra. Os CHECKs são condicionais:
+    fora de `eliminado` os campos de identidade são obrigatórios; em `eliminado` viram '' (vazio = "não informado", mesmo
+    padrão de RevisaoEstudo), `cloud_public_id` fica nulo e `tamanho_bytes` é zero.
+
+    Anexo de link (016 R29, decisão 25): `origem='link_drive'` não tem arquivo nem upload. `tamanho_bytes` é nulo (ausente
+    ≠ zero, fora da soma de R25), `sha256` e `cloud_*` ficam vazios e `link_url` guarda o link https validado (R30).
+    Eliminado, o link vira '' e o tamanho segue nulo."""
+    publico_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    estudo = models.ForeignKey(Estudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    revisao = models.ForeignKey(RevisaoEstudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    categoria_documento = models.ForeignKey(CategoriaDocumento, on_delete=models.PROTECT, related_name='documentos')
+    categoria_dado = models.ForeignKey('permissao.CategoriaDado', on_delete=models.PROTECT, related_name='+')
+    origem = models.CharField(max_length=20, choices=[(valor, valor) for valor in ORIGENS_DOCUMENTO], default='arquivo')
+    link_url = models.CharField(max_length=2048, blank=True)
+    nome_exibicao = models.CharField(max_length=255, blank=True)
+    extensao = models.CharField(max_length=10, blank=True)
+    mime = models.CharField(max_length=100, blank=True)
+    tamanho_bytes = models.BigIntegerField(null=True, blank=True)
+    sha256 = models.CharField(max_length=64, blank=True)
+    cloud_public_id = models.CharField(max_length=200, unique=True, null=True, blank=True)
+    cloud_resource_type = models.CharField(max_length=10, blank=True)
+    cloud_type = models.CharField(max_length=20, blank=True)
+    cloud_format = models.CharField(max_length=20, blank=True)
+    cloud_tag = models.CharField(max_length=50, default='phati-anexo')
+    validade_em = models.DateField(null=True, blank=True)
+    estado = models.CharField(max_length=20, choices=[(valor, valor) for valor in ESTADOS_DOCUMENTO], default='pendente')
+    criado_por = models.ForeignKey(PESSOA, on_delete=models.PROTECT, related_name='+')
+    criado_em = models.DateTimeField(auto_now_add=True)
+    arquivado_por = models.ForeignKey(PESSOA, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    arquivado_em = models.DateTimeField(null=True, blank=True)
+    eliminado_por = models.ForeignKey(PESSOA, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    eliminado_em = models.DateTimeField(null=True, blank=True)
+    justificativa_eliminacao = models.TextField(blank=True)
+    # Chave de idempotência do envio (016): o cliente manda um UUID por envio; nula = sem idempotência. Imutável para o app.
+    chave_envio = models.UUIDField(null=True, blank=True, editable=False)
+    empresa_id: int
+    fazenda_id: int
+    estudo_id: int | None  # anotação para o pyright: FK nulável
+    revisao_id: int | None
+    categoria_documento_id: int
+    categoria_dado_id: int
+    criado_por_id: int
+    arquivado_por_id: int | None
+    eliminado_por_id: int | None
+
+    class Meta:
+        db_table = 'catalogo_documento'
+        indexes = [
+            models.Index(fields=['fazenda', 'estado'], name='documento_fazenda_estado'),
+            models.Index(fields=['estudo', 'estado'], name='documento_estudo_estado'),
+            models.Index(fields=['revisao', 'estado'], name='documento_revisao_estado'),
+        ]
+        constraints = [
+            # Chave composta com a fazenda, o estudo e a revisão (FKs compostas, migração 0007): um anexo não aponta outra empresa.
+            models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='documento_chave_composta'),
+            # Reenvio com a mesma chave na mesma fazenda é o mesmo anexo: a segunda linha não entra (corrida, achado 11).
+            # `falhou` e `eliminado` saem do índice: um envio novo com a chave pode nascer depois deles (sem 500).
+            models.UniqueConstraint(fields=['fazenda', 'chave_envio'],
+                                    condition=Q(chave_envio__isnull=False) & ~Q(estado__in=['falhou', 'eliminado']),
+                                    name='documento_chave_envio_unica'),
+            models.CheckConstraint(condition=Q(estado__in=list(ESTADOS_DOCUMENTO)), name='documento_estado_conhecido'),
+            models.CheckConstraint(condition=Q(origem__in=list(ORIGENS_DOCUMENTO)), name='documento_origem_conhecida'),
+            models.CheckConstraint(condition=Q(revisao__isnull=True) | Q(estudo__isnull=False), name='documento_revisao_exige_estudo'),
+            # Link não tem tipo de nuvem; arquivo segue o padrão `authenticated` (ou vazio só na sombra eliminada).
+            models.CheckConstraint(
+                condition=Q(origem='link_drive', cloud_type='')
+                | (Q(origem='arquivo') & (Q(estado='eliminado', cloud_type='') | Q(cloud_type=CLOUD_TYPE_DOCUMENTO))),
+                name='documento_cloud_type_authenticated',
+            ),
+            models.CheckConstraint(
+                condition=Q(origem='link_drive', cloud_resource_type='')
+                | (Q(origem='arquivo') & (Q(estado='eliminado', cloud_resource_type='') | Q(cloud_resource_type__in=list(RECURSOS_CLOUD)))),
+                name='documento_cloud_resource_conhecido',
+            ),
+            models.CheckConstraint(
+                condition=Q(origem='link_drive', sha256='')
+                | (Q(origem='arquivo') & (Q(estado='eliminado', sha256='') | Q(sha256__regex=REGEX_SHA256))),
+                name='documento_sha256_valido',
+            ),
+            models.CheckConstraint(condition=Q(estado='eliminado', nome_exibicao='') | Q(nome_exibicao__regex=REGEX_NAO_VAZIO),
+                                   name='documento_nome_exibicao_nao_vazio'),
+            # `eliminado` tem tamanho zero (fora da soma de R25); os demais estados têm tamanho positivo. Link não tem
+            # tamanho: o nulo é "não informado", nunca zero (A26). Arquivo exige valor não nulo (`NULL > 0` passaria na CHECK).
+            models.CheckConstraint(
+                condition=Q(origem='link_drive', tamanho_bytes__isnull=True)
+                | (Q(origem='arquivo', tamanho_bytes__isnull=False)
+                   & (Q(estado='eliminado', tamanho_bytes=0) | (~Q(estado='eliminado') & Q(tamanho_bytes__gt=0)))),
+                name='documento_tamanho_por_estado',
+            ),
+            # Link: `https://` obrigatório, sem tamanho; a sombra eliminada volta a '' (R32). Arquivo: link_url vazio.
+            models.CheckConstraint(
+                condition=(Q(origem='link_drive', tamanho_bytes__isnull=True)
+                           & (Q(link_url__startswith=LINK_HTTPS) | Q(estado='eliminado', link_url='')))
+                | Q(origem='arquivo', link_url=''),
+                name='documento_link_coerente',
+            ),
+            # Host do link: só os de `HOSTS_PERMITIDOS` (lista única em `link_drive.py`). Sem link (arquivo, sombra), passa.
+            models.CheckConstraint(condition=Q(link_url='') | Q(link_url__regex=REGEX_LINK_HOST), name='documento_link_host'),
+            # Arquivamento: a data e quem arquivou andam juntos e só existem em `arquivado` ou depois dele (`eliminado`
+            # de um documento que antes foi arquivado); em `pendente`/`ativo`/`falhou` os dois são nulos (016 R6).
+            models.CheckConstraint(
+                condition=Q(arquivado_em__isnull=True, arquivado_por__isnull=True)
+                | Q(arquivado_em__isnull=False, arquivado_por__isnull=False, estado__in=['arquivado', 'eliminado']),
+                name='documento_arquivamento_coerente',
+            ),
+            models.CheckConstraint(condition=~Q(estado='arquivado') | Q(arquivado_em__isnull=False),
+                                   name='documento_arquivado_com_data'),
+            # Eliminação: só `eliminado` tem a data, quem eliminou e a justificativa; a sombra não guarda identidade
+            # (texto vira '', `cloud_public_id` fica nulo). Fora de `eliminado` a justificativa é '' (não informado).
+            models.CheckConstraint(
+                condition=Q(estado='eliminado', eliminado_em__isnull=False, eliminado_por__isnull=False,
+                            justificativa_eliminacao__regex=REGEX_NAO_VAZIO, nome_exibicao='', mime='', extensao='',
+                            sha256='', cloud_public_id__isnull=True, cloud_resource_type='', cloud_format='',
+                            cloud_type='', link_url='')
+                | Q(estado__in=[e for e in ESTADOS_DOCUMENTO if e != 'eliminado'], eliminado_em__isnull=True,
+                    eliminado_por__isnull=True, justificativa_eliminacao=''),
+                name='documento_eliminacao_coerente',
+            ),
+            # Fora de `eliminado` o arquivo existe por inteiro: identidade e tipo presentes e não vazios (A4, A5). Link tem
+            # o nome digitado e o `https://` validado; não tem arquivo, mime, extensão, hash nem `cloud_*` (A30).
+            models.CheckConstraint(
+                condition=Q(estado='eliminado')
+                | (Q(origem='arquivo')
+                   & Q(nome_exibicao__regex=REGEX_NAO_VAZIO, mime__regex=REGEX_NAO_VAZIO, extensao__regex=REGEX_NAO_VAZIO,
+                       sha256__regex=REGEX_SHA256, cloud_public_id__isnull=False,
+                       cloud_resource_type__in=list(RECURSOS_CLOUD), cloud_format__regex=REGEX_NAO_VAZIO,
+                       cloud_type=CLOUD_TYPE_DOCUMENTO))
+                | (Q(origem='link_drive', mime='', extensao='', sha256='', cloud_public_id__isnull=True,
+                     cloud_resource_type='', cloud_format='', cloud_type='')
+                   & Q(nome_exibicao__regex=REGEX_NAO_VAZIO, link_url__startswith=LINK_HTTPS)),
+                name='documento_identidade_obrigatoria',
+            ),
+        ]
+
+
+class CotaArmazenamento(models.Model):
+    """Cota de armazenamento de uma fazenda (016 R24, R25). Uma linha por fazenda, sem default: `cota_bytes` nulo = sem limite.
+
+    A linha nasce no primeiro ajuste; ausência de linha também é sem limite. Escrita só por `app.plataforma`/`app.empresas`."""
+    fazenda = models.OneToOneField(FAZENDA, on_delete=models.PROTECT, related_name='cota_armazenamento')
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    cota_bytes = models.BigIntegerField(null=True, blank=True)
+    ajustado_por = models.ForeignKey(PESSOA, on_delete=models.PROTECT, related_name='+')
+    ajustado_em = models.DateTimeField(default=timezone.now)
+    criado_em = models.DateTimeField(auto_now_add=True)
+    fazenda_id: int
+    empresa_id: int
+    ajustado_por_id: int
+
+    class Meta:
+        db_table = 'catalogo_cota_armazenamento'
+        constraints = [
+            models.CheckConstraint(condition=Q(cota_bytes__isnull=True) | Q(cota_bytes__gt=0), name='cota_armazenamento_positiva'),
         ]

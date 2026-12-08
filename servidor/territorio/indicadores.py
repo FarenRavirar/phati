@@ -10,11 +10,12 @@ from datetime import date
 
 from django.db.models import Count
 
+from catalogo.area import areas_das_fazendas
 from catalogo.pendencias import contar_pendencias
 from pacote import manifesto as contrato
 from pacote.models import VersaoPacote
 from permissao.pode import com_permissao, escopos_da_acao, pode
-from territorio.listagem import NIVEL_TALHAO, _alcance_sub_areas, area_da_fazenda, fazendas_autorizadas
+from territorio.listagem import NIVEL_TALHAO, _alcance_sub_areas, fazendas_autorizadas
 from territorio.models import SubArea
 
 
@@ -22,6 +23,8 @@ from territorio.models import SubArea
 class Area:
     valor: float | None  # ha; `None` = sem dado. Soma só quando todas as fazendas têm área (parcial mentiria).
     fazendas: int
+    fonte: str | None = None  # só quando as áreas somadas têm a mesma fonte e data
+    data: date | None = None
 
 
 @dataclass(frozen=True)
@@ -44,11 +47,14 @@ class Indicadores:
     ultima_ortofoto: UltimaOrtofoto
 
 
-def _area(fazendas) -> Area:
-    areas = [area_da_fazenda(fazenda) for fazenda in fazendas]
-    conhecidas = [area for area in areas if area is not None]
-    valor = sum(conhecidas) if areas and len(conhecidas) == len(areas) else None
-    return Area(valor=valor, fazendas=len(fazendas))
+def _area(pessoa, fazendas) -> Area:
+    areas = areas_das_fazendas(pessoa, fazendas)
+    medidas = [areas[fazenda.pk] for fazenda in fazendas if fazenda.pk in areas]
+    valor = sum(medida.valor for medida in medidas) if fazendas and len(medidas) == len(fazendas) else None
+    # A fonte e a data só são uma só quando todas as áreas somadas vieram da mesma versão; senão, "Sem informação".
+    procedencias = {(medida.fonte, medida.data) for medida in medidas}
+    fonte, data = next(iter(procedencias)) if valor is not None and len(procedencias) == 1 else (None, None)
+    return Area(valor=valor, fazendas=len(fazendas), fonte=fonte, data=data)
 
 
 def _talhoes(pessoa, fazendas) -> Talhoes:
@@ -96,7 +102,7 @@ def indicadores_do_escopo(pessoa, empresa) -> Indicadores | None:
         return None
     fazendas = fazendas_autorizadas(pessoa, empresa_id=empresa.pk)
     return Indicadores(
-        area=_area(fazendas),
+        area=_area(pessoa, fazendas),
         talhoes=_talhoes(pessoa, fazendas),
         camadas_pendentes=contar_pendencias(pessoa),
         ultima_ortofoto=_ultima_ortofoto(pessoa, fazendas),

@@ -67,7 +67,9 @@ def test_acao_declarada_existe_no_catalogo_ou_e_da_propria_pessoa():
         for migracao in ('permissao.migrations.0001_initial', 'permissao.migrations.0007_acoes_territorio',
                          'permissao.migrations.0010_acao_monitor_google', 'permissao.migrations.0011_ver_auditoria',
                          'permissao.migrations.0012_cargo_de_base',
-                         'permissao.migrations.0013_ver_atividade', 'permissao.migrations.0014_acoes_estudo')
+                         'permissao.migrations.0013_ver_atividade', 'permissao.migrations.0014_acoes_estudo',
+                         'permissao.migrations.0015_ver_revisao_em_analise',
+                         'permissao.migrations.0016_categoria_dado_fabrica')  # 016 R34: gerenciar_categoria_dado
         for codigo, _, _ in import_module(migracao).ACOES
     }
     assert {getattr(visao, 'acao_exigida') for _, visao, _ in _autenticadas()} <= catalogo | {PROPRIA_PESSOA}
@@ -113,7 +115,10 @@ def test_pagina_de_terceiro_com_alvo_na_url_nega_a_quem_nao_tem_acesso(cliente_l
     tema = Tema.objects.create(empresa=cenario.x, nome='Tema da varredura')
     estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo da varredura')
     ids = {'empresa_id': cenario.x.pk, 'fazenda_id': cenario.f1.pk, 'sub_area_id': cenario.g1.pk, 'pessoa_id': 1, 'concessao_id': 1, 'convite_id': 1, 'cargo_id': 1, 'nome': 'fundo.pmtiles',
-           'envio_id': '00000000-0000-0000-0000-000000000001', 'tema_id': tema.pk, 'camada_esperada_id': 1, 'estudo_id': estudo.pk}
+           'envio_id': '00000000-0000-0000-0000-000000000001', 'tema_id': tema.pk, 'camada_esperada_id': 1, 'estudo_id': estudo.pk,
+           'numero': 1, 'item_id': 1,
+           # 016 Fase 4: rotas de anexo e de categoria/armazenamento (o GET sem permissão tem de dar 404, não 405).
+           'publico_id': '00000000-0000-0000-0000-000000000002', 'revisao_id': 1, 'categoria_id': 1}
     de_terceiro = [(nome, parametros) for nome, visao, parametros in _autenticadas()
                    if getattr(visao, 'acao_exigida') != PROPRIA_PESSOA and parametros]
     assert de_terceiro

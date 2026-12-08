@@ -12,7 +12,8 @@ from django.db import connections, transaction
 
 from catalogo import envios, original
 from catalogo.ingestao import Limites, RecusaIngestao
-from catalogo.models import Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.models import (Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema,
+                             VersaoCamada)
 from catalogo.testes.test_ingestao import geojson, kml, placemark_poligono, placemark_ponto, ponto_geojson, shapefile, zip_com
 from permissao.contexto import fixar_contexto
 
@@ -273,6 +274,71 @@ def test_envio_com_camada_publicada_grava_o_vinculo(camadas, mundo):
                                camada_esperada_id=esperada.pk, camada_id=camada.publico_id)
     envio.refresh_from_db()
     assert (envio.estudo_id, envio.camada_esperada_id, envio.camada_id) == (estudo.pk, esperada.pk, camada.pk)
+
+
+def _item_em_analise(estudo, esperada, pessoa):
+    """Camada com o vínculo só no item da revisão em análise, como a publicação da Fase 2 grava (spec 015 R3)."""
+    camada = Camada.objects.create(estudo=estudo, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id,
+                                   nome='APP 2026')
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, numero=1,
+        sistema_original='EPSG:4674', origem='Levantamento sintético', hash_original='d' * 64,
+        caminho_original='d.bin', enviada_por=pessoa,
+    )
+    revisao = RevisaoEstudo.objects.create(
+        empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, estudo=estudo, numero=1,
+        estado='em_analise', criada_por=pessoa,
+    )
+    ItemRevisao.objects.create(revisao=revisao, camada=camada, versao=versao, estudo=estudo,
+                               camada_esperada=esperada, empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id)
+    return camada
+
+
+def test_envio_com_vinculo_so_no_item_da_revisao_grava_o_vinculo(camadas, mundo):
+    # Regressão da Fase 2: a publicação grava o vínculo só no item; criar o envio precisa ler o item, não só a reserva.
+    estudo, esperada = _estudo_com_esperada(mundo)
+    camada = _item_em_analise(estudo, esperada, mundo.operador)
+    envio = envios.criar_envio(mundo.operador, mundo.f1, _envio_valido(), estudo_id=estudo.pk,
+                               camada_esperada_id=esperada.pk, camada_id=camada.publico_id)
+    envio.refresh_from_db()
+    assert (envio.estudo_id, envio.camada_esperada_id, envio.camada_id) == (estudo.pk, esperada.pk, camada.pk)
+
+
+def test_envio_com_camada_retirada_da_revisao_de_trabalho_recusa(camadas, mundo):
+    # Achado de revisão: camada retirada da revisão de trabalho não volta pela reserva `Camada.camada_esperada`.
+    estudo, esperada = _estudo_com_esperada(mundo)
+    retirada = Camada.objects.create(estudo=estudo, empresa=mundo.x, fazenda=mundo.f1, nome='Retirada',
+                                     camada_esperada=esperada)
+    RevisaoEstudo.objects.create(
+        empresa_id=estudo.empresa_id, fazenda_id=estudo.fazenda_id, estudo=estudo, numero=1,
+        estado='em_analise', criada_por=mundo.operador,
+    )
+    antes = EnvioCamada.objects.count()
+    dados = _envio_valido()
+    with pytest.raises(RecusaIngestao) as erro:
+        envios.criar_envio(mundo.operador, mundo.f1, dados, estudo_id=estudo.pk,
+                           camada_esperada_id=esperada.pk, camada_id=retirada.publico_id)
+    assert erro.value.erros == ['camada não encontrada neste estudo']
+    assert _arquivos(camadas) == []
+    assert EnvioCamada.objects.count() == antes
+
+
+def test_envio_com_camada_de_item_de_outra_esperada_recusa(camadas, mundo):
+    # A leitura do item não pode aceitar qualquer camada: a esperada informada tem de ser a do item de trabalho.
+    estudo, esperada = _estudo_com_esperada(mundo)
+    outra = CamadaEsperada.objects.create(
+        tema=esperada.tema, empresa=mundo.x, sigla='OUT', nome='Outra camada', geometrias=['poligono'],
+        obrigatoriedade='opcional', ordem_cadastro=2, ordem_desenho=2,
+    )
+    camada = _item_em_analise(estudo, outra, mundo.operador)
+    antes = EnvioCamada.objects.count()
+    dados = _envio_valido()
+    with pytest.raises(RecusaIngestao) as erro:
+        envios.criar_envio(mundo.operador, mundo.f1, dados, estudo_id=estudo.pk,
+                           camada_esperada_id=esperada.pk, camada_id=camada.publico_id)
+    assert erro.value.erros == ['camada não encontrada neste estudo']
+    assert _arquivos(camadas) == []
+    assert EnvioCamada.objects.count() == antes
 
 
 @pytest.mark.parametrize('caso', ['outro_estudo', 'sem_vinculo'])

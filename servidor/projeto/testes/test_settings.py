@@ -112,6 +112,14 @@ def test_dono_do_volume_dos_pacotes_e_acertado_no_caminho_configurado():
     assert 'useradd --system --uid 10001' in dockerfile
 
 
+def test_gunicorn_sem_control_socket_no_cmd_do_dockerfile():
+    # Gunicorn 27 tenta criar o control socket em `/home/aplicacao` (sem permissão) e loga erro a cada partida; o socket não é usado.
+    dockerfile = (CAMINHO.parents[1] / 'Dockerfile').read_text(encoding='utf-8')
+    cmd = [linha for linha in dockerfile.splitlines() if linha.startswith('CMD ["gunicorn"')]
+    assert len(cmd) == 1
+    assert '"--no-control-socket"' in cmd[0]
+
+
 def test_estaticos_vao_para_o_volume_que_o_nginx_serve(monkeypatch):
     # D070 e spec 009: `collectstatic` grava no volume da pilha (`estaticos_azul`), que o nginx monta somente leitura.
     monkeypatch.delenv('PHATI_ESTATICOS', raising=False)
@@ -382,3 +390,185 @@ def test_total_do_monitor_invalido_derruba_o_servidor(monkeypatch, valor):
         _com_totais(monkeypatch, valor, None)
     with pytest.raises(ImproperlyConfigured, match='PHATI_MAPA_GOOGLE_GRATIS_MENSAL'):
         _com_totais(monkeypatch, None, valor)
+
+
+# Anexos (016 R2, R3, R9, R12): o boot não depende das variáveis; limite inválido não sobe.
+_VARIAVEIS_ANEXO = ('CLOUDINARY_URL', 'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', 'PHATI_ANEXO_LINK_SEGUNDOS', 'PHATI_ANEXO_PRAZO_SEGUNDOS',
+                    'PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS', 'PHATI_ANEXO_ESPERA_TRAVA_MS')
+# Variável de anexo -> (chave em settings, padrão). Única fonte para os testes de padrão e de limite inválido.
+_CHAVES_ANEXO = {'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES': ('ANEXO_TAMANHO_MAXIMO_BYTES', 10_000_000),
+                 'PHATI_ANEXO_LINK_SEGUNDOS': ('ANEXO_LINK_SEGUNDOS', 300),
+                 'PHATI_ANEXO_PRAZO_SEGUNDOS': ('ANEXO_PRAZO_SEGUNDOS', 15),
+                 'PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS': ('ANEXO_IDADE_MINIMA_SEGUNDOS', 3600),
+                 'PHATI_ANEXO_ESPERA_TRAVA_MS': ('ANEXO_ESPERA_TRAVA_MS', 5000)}
+
+
+def test_anexos_sem_variaveis_sobe_com_os_padroes(monkeypatch):
+    for nome in _VARIAVEIS_ANEXO:
+        monkeypatch.delenv(nome, raising=False)
+    configuracao = runpy.run_path(str(CAMINHO))
+    assert configuracao['CLOUDINARY_URL'] == ''
+    assert configuracao['ANEXO_TAMANHO_MAXIMO_BYTES'] == 10_000_000
+    assert configuracao['ANEXO_LINK_SEGUNDOS'] == 300
+    assert configuracao['ANEXO_PRAZO_SEGUNDOS'] == 15
+    assert configuracao['ANEXO_IDADE_MINIMA_SEGUNDOS'] == 3600
+    assert configuracao['ANEXO_ESPERA_TRAVA_MS'] == 5000
+
+
+@pytest.mark.parametrize('valor', ['', '   '])
+def test_cloudinary_url_vazia_ou_so_espacos_fica_vazia_sem_erro(monkeypatch, valor):
+    monkeypatch.setenv('CLOUDINARY_URL', valor)
+    assert runpy.run_path(str(CAMINHO))['CLOUDINARY_URL'] == ''
+
+
+def test_cloudinary_url_malformada_nao_derruba_a_partida(monkeypatch):
+    # A forma da URL é conferida pelo adaptador, que desliga com aviso; o boot não pode cair por ela.
+    monkeypatch.setenv('CLOUDINARY_URL', 'nao-e-uma-url')
+    assert runpy.run_path(str(CAMINHO))['CLOUDINARY_URL'] == 'nao-e-uma-url'
+
+
+def test_teto_link_e_prazo_vem_do_ambiente(monkeypatch):
+    monkeypatch.setenv('PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', '5000000')
+    monkeypatch.setenv('PHATI_ANEXO_LINK_SEGUNDOS', '60')
+    monkeypatch.setenv('PHATI_ANEXO_PRAZO_SEGUNDOS', '20')
+    configuracao = runpy.run_path(str(CAMINHO))
+    assert (configuracao['ANEXO_TAMANHO_MAXIMO_BYTES'], configuracao['ANEXO_LINK_SEGUNDOS'], configuracao['ANEXO_PRAZO_SEGUNDOS']) == (5_000_000, 60, 20)
+
+
+@pytest.mark.parametrize('nome', _VARIAVEIS_ANEXO[1:])
+def test_espacos_em_limite_de_anexo_usam_o_padrao(monkeypatch, nome):
+    monkeypatch.setenv(nome, '   ')
+    chave, padrao = _CHAVES_ANEXO[nome]
+    assert runpy.run_path(str(CAMINHO))[chave] == padrao
+
+
+@pytest.mark.parametrize('valor', ['abc', '0', '-1', '1.5', '1e3', '²', '10 MB'])
+@pytest.mark.parametrize('nome', _VARIAVEIS_ANEXO[1:])
+def test_limite_de_anexo_invalido_derruba_o_servidor(monkeypatch, nome, valor):
+    monkeypatch.setenv(nome, valor)
+    with pytest.raises(ImproperlyConfigured, match=nome):
+        runpy.run_path(str(CAMINHO))
+
+
+def test_cloudinary_so_vai_aos_conteineres_do_app():
+    # Achado do Codex: o segredo do provedor não precisa chegar a `migracao` nem a `estaticos_*`, que não usam anexos.
+    compose = (CAMINHO.parents[1] / 'compose.yaml').read_text(encoding='utf-8')
+    ancora = compose.split('x-ambiente-app: &ambiente_app', 1)[1].split('# Definição comum das duas pilhas do app.', 1)[0]
+    assert 'CLOUDINARY_URL' not in ancora
+    app = compose.split('x-app: &app', 1)[1].split('\nservices:', 1)[0]
+    # Repasse exato: a linha tem de ser `NOME: ${NOME:-}` (mesmo nome dos dois lados), não só o nome presente.
+    for nome in _VARIAVEIS_ANEXO:
+        assert f'\n    {nome}: ${{{nome}:-}}\n' in app
+
+
+@pytest.mark.parametrize('nome', ['PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS', 'PHATI_ANEXO_PRAZO_SEGUNDOS', 'PHATI_CONVITE_PISO_MS'])
+def test_inteiro_gigante_recusa_na_configuracao_sem_estourar_timedelta(monkeypatch, nome):
+    # Achado do Sourcery: 10**20 passava e estourava `timedelta` (OverflowError) só na carga. Agora recusa na settings.
+    monkeypatch.setenv(nome, '9' * 20)
+    with pytest.raises(ImproperlyConfigured, match=nome):
+        runpy.run_path(str(CAMINHO))
+
+
+def test_piso_do_convite_recusa_zero_e_acima_do_teto(monkeypatch):
+    monkeypatch.setenv('PHATI_CONVITE_PISO_MS', '60001')
+    with pytest.raises(ImproperlyConfigured):
+        runpy.run_path(str(CAMINHO))
+    monkeypatch.setenv('PHATI_CONVITE_PISO_MS', '0')
+    with pytest.raises(ImproperlyConfigured):
+        runpy.run_path(str(CAMINHO))
+
+
+def test_piso_do_convite_usa_padrao_quando_vazio_e_aceita_valor_no_teto(monkeypatch):
+    monkeypatch.setenv('PHATI_CONVITE_PISO_MS', '')
+    assert runpy.run_path(str(CAMINHO))['CONVITE_PISO_DE_TEMPO_MS'] == 500
+    monkeypatch.setenv('PHATI_CONVITE_PISO_MS', '60000')
+    assert runpy.run_path(str(CAMINHO))['CONVITE_PISO_DE_TEMPO_MS'] == 60000
+
+
+def test_anexo_no_teto_do_timedelta_passa(monkeypatch):
+    monkeypatch.setenv('PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS', str(10**12))
+    assert runpy.run_path(str(CAMINHO))['ANEXO_IDADE_MINIMA_SEGUNDOS'] == 10**12
+
+
+# Teto do envio de documento (PR 139, 016 achado 5): o limite configurado não passa do `client_max_body_size` do nginx.
+def test_limite_acima_do_teto_do_nginx_recusa_na_partida(monkeypatch):
+    configuracao = runpy.run_path(str(CAMINHO))
+    teto_do_app = configuracao['ANEXO_TETO_CORPO_NGINX_BYTES'] - configuracao['ANEXO_FOLGA_MULTIPART_BYTES']
+    monkeypatch.setenv('PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', str(teto_do_app + 1))
+    with pytest.raises(ImproperlyConfigured, match='no máximo'):
+        runpy.run_path(str(CAMINHO))
+
+
+def test_limite_no_teto_do_nginx_sobe(monkeypatch):
+    configuracao = runpy.run_path(str(CAMINHO))
+    teto_do_app = configuracao['ANEXO_TETO_CORPO_NGINX_BYTES'] - configuracao['ANEXO_FOLGA_MULTIPART_BYTES']
+    monkeypatch.setenv('PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', str(teto_do_app))
+    assert runpy.run_path(str(CAMINHO))['ANEXO_TAMANHO_MAXIMO_BYTES'] == teto_do_app
+
+
+def _tamanho_do_nginx_em_mb(bloco):
+    """`client_max_body_size` ativo do bloco (diretiva que começa a linha); diretiva comentada não conta. None se não houver."""
+    achado = re.search(r'^[ \t]*client_max_body_size\s+(\d+)m;', bloco, re.MULTILINE)
+    return int(achado.group(1)) if achado else None
+
+
+def test_teto_do_settings_e_o_client_max_body_size_do_nginx_no_envio_de_documento():
+    """Barreira: o número do settings e o `client_max_body_size` da location de documento são o mesmo teto (11m)."""
+    configuracao = runpy.run_path(str(CAMINHO))
+    texto = (CAMINHO.parents[1] / 'nginx' / 'default.conf').read_text(encoding='utf-8')
+    bloco = texto.split('documentos$', 1)[1].split('}', 1)[0]
+    mb = _tamanho_do_nginx_em_mb(bloco)
+    assert mb is not None, 'client_max_body_size ativo ausente na location de documento'
+    assert mb * 1024 * 1024 == configuracao['ANEXO_TETO_CORPO_NGINX_BYTES']
+
+
+def test_diretiva_do_nginx_comentada_nao_conta_como_teto():
+    """Caso negativo da barreira acima: a linha comentada não é a diretiva ativa; sem ela, não há teto (None)."""
+    assert _tamanho_do_nginx_em_mb('    # client_max_body_size 11m;\n') is None
+    assert _tamanho_do_nginx_em_mb('    client_max_body_size 11m;\n') == 11
+
+
+def test_espera_da_trava_acima_do_teto_recusa_na_partida(monkeypatch):
+    teto = runpy.run_path(str(CAMINHO))['ANEXO_ESPERA_TRAVA_TETO_MS']
+    monkeypatch.setenv('PHATI_ANEXO_ESPERA_TRAVA_MS', str(teto + 1))
+    with pytest.raises(ImproperlyConfigured, match='PHATI_ANEXO_ESPERA_TRAVA_MS'):
+        runpy.run_path(str(CAMINHO))
+
+
+def test_espera_da_trava_no_teto_sobe_e_vem_do_ambiente(monkeypatch):
+    teto = runpy.run_path(str(CAMINHO))['ANEXO_ESPERA_TRAVA_TETO_MS']
+    monkeypatch.setenv('PHATI_ANEXO_ESPERA_TRAVA_MS', str(teto))
+    assert runpy.run_path(str(CAMINHO))['ANEXO_ESPERA_TRAVA_MS'] == teto
+
+
+# Padrão do gunicorn 27.0.1 para `timeout` (gunicorn/config.py, `default = 30`), usado quando o CMD não passa `--timeout`.
+_TIMEOUT_PADRAO_DO_GUNICORN_S = 30
+
+
+def _timeout_do_cmd(linha):
+    """Valor de `--timeout N`, `-t N` ou `--timeout=N` na linha CMD do gunicorn; None quando a linha não traz o timeout."""
+    achado = re.search(r'"(?:--timeout|-t)",\s*"(\d+)"|--timeout=(\d+)', linha)
+    if achado is None:
+        return None
+    return int(achado.group(1) or achado.group(2))
+
+
+def test_timeout_do_cmd_le_as_formas_de_linha_e_a_ausencia():
+    assert _timeout_do_cmd('CMD ["gunicorn", "--timeout", "60"]') == 60
+    assert _timeout_do_cmd('CMD ["gunicorn", "-t", "45"]') == 45
+    assert _timeout_do_cmd('CMD ["gunicorn", "--timeout=20"]') == 20
+    assert _timeout_do_cmd('CMD ["gunicorn", "projeto.wsgi"]') is None  # caso negativo: sem timeout na linha
+
+
+def test_teto_da_espera_da_trava_cabe_no_timeout_efetivo_do_worker():
+    """Barreira (016 achado 5): duas esperas de trava por envio mais a margem cabem no timeout efetivo do worker. O timeout
+    vem do CMD do Dockerfile; sem `--timeout` nele, vale o padrão do gunicorn."""
+    configuracao = runpy.run_path(str(CAMINHO))
+    linhas_cmd = [linha for linha in (CAMINHO.parents[1] / 'Dockerfile').read_text(encoding='utf-8').splitlines()
+                  if linha.startswith('CMD ["gunicorn"')]
+    assert len(linhas_cmd) == 1
+    timeout = _timeout_do_cmd(linhas_cmd[0])
+    efetivo = _TIMEOUT_PADRAO_DO_GUNICORN_S if timeout is None else timeout
+    assert configuracao['GUNICORN_TIMEOUT_S'] == efetivo
+    gasto = configuracao['ANEXO_ESPERA_TRAVA_TETO_MS'] * configuracao['TRAVAS_POR_ENVIO'] + configuracao['MARGEM_DA_REQUISICAO_MS']
+    assert gasto <= efetivo * 1000, 'as esperas das travas somadas mais a margem passam do timeout do worker'

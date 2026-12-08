@@ -28,9 +28,15 @@
 // declarativa ja cobre bem nao se duplica aqui: duplicar espalha a manutencao e
 // faz as duas divergirem com o tempo.
 //
-// Decisao do mantenedor: COMMIT e MERGE (`git merge`, `gh pr merge`) pedem autorizacao nominal, por acao. `git push` e
-// `gh pr create` nao aparecem abaixo, porque so acontecem depois de um commit autorizado; o merge tambem fica no
-// `permissions.ask` de .claude/settings.json (segunda camada). Sem regra de SQL: nao ha banco de producao local.
+// Decisao do mantenedor (2026-12-05): so COMMIT e MERGE (`git merge`, `gh pr merge`) pedem autorizacao nominal, por
+// acao. Push de branch de trabalho decorre do commit autorizado e nao pergunta mais. O que continua negado aqui e o
+// push proibido (dev, main, --delete, :ref, +ref, e push sem destino com a branch atual dev/main), regra
+// `push-proibido`; o force segue em `push-force`. O merge
+// tambem fica no `permissions.ask` de .claude/settings.json (segunda camada).
+// Decisao do mantenedor (2026-12-06): o repo phati-specs (../phati-specs, por realpath) recebe docs direto em main.
+// Nele, so o destino main e isento de `push-proibido`; dev, --all/--branches/--mirror, --delete, `:ref`, `+ref`
+// e push sem destino em dev/main seguem negados, e --force segue em `push-force`. Alvo indeterminado nao isenta.
+// Sem regra de SQL: nao ha banco de producao local.
 //
 // Falha aberta, deliberadamente: payload ilegivel ou erro interno sai com 0. Um
 // gate que derruba o turno e desligado na primeira vez que atrapalha, e ai nao
@@ -39,9 +45,12 @@
 'use strict';
 
 const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const { percorrer, desmontarGit } = require(path.join(__dirname, 'shell-analise.js'));
+// Alvo do comando (cd, git -C, --git-dir) e leitura da branch: os mesmos do branch-gate, sem copia.
+const { coletar, git: gitNoAlvo } = require(path.join(__dirname, 'branch-gate.js'));
 
 // Lê branch atual, último commit e o aviso que vai no prompt de commit. Falha aberta:
 // qualquer erro (cwd inválido, fora de repositório, HEAD destacado) vira `null` e o
@@ -98,7 +107,78 @@ function canonico(texto) {
   return { alvo: trechos.join(' ; '), profundo };
 }
 
+// Branches protegidas pelo AGENTS.md §Git: nada se empurra direto para elas.
+const BRANCHES_PROTEGIDAS = new Set(['dev', 'main']);
+
+// Lê os argumentos de cada `git push` do texto canônico (um trecho por comando simples).
+// Nega: --all/--branches/--mirror (alcançam dev/main), --delete/-d, refspec `:ref` (delete), refspec `+ref`
+// (force) e destino dev/main, inclusive `HEAD:main` e `refs/heads/dev`. Argumento que não é refspec (remote, -u) passa.
+function pushProibido(alvo) {
+  return alvo.split(' ; ').some((trecho) => {
+    const t = trecho.split(' ');
+    const i = t.findIndex((p, k) => p === 'git' && t[k + 1] === 'push');
+    if (i < 0) return false;
+    return t.slice(i + 2).some((arg) => {
+      // `--all`/`--branches` empurram toda ref/head e `--mirror`, todo o repositório: alcançam dev/main.
+      if (arg === '--all' || arg === '--branches' || arg === '--mirror') return true;
+      if (arg === '--delete' || arg === '-d' || arg.startsWith(':') || arg.startsWith('+')) return true;
+      const destino = arg.includes(':') ? arg.slice(arg.lastIndexOf(':') + 1) : arg;
+      return BRANCHES_PROTEGIDAS.has(destino.replace(/^refs\/heads\//, ''));
+    });
+  });
+}
+
+// phati-specs = ../phati-specs a partir da raiz do repo do hook, por realpath. Alvo que não se determina
+// (indeterminado, sem diretório, --git-dir/--work-tree, profundidade) não é o phati-specs.
+function ehSpecs(alvo) {
+  if (alvo.profundidade || alvo.indeterminado || !alvo.dir || alvo.gitDir || alvo.workTree) return false;
+  try {
+    const specs = fs.realpathSync(path.resolve(__dirname, '..', '..', '..', 'phati-specs'));
+    return fs.realpathSync(alvo.dir) === specs;
+  } catch {
+    return false;
+  }
+}
+
+// Um `git push` (achado do coletar, um por comando simples): nega se houver argumento proibido, ou se for push
+// sem destino com a branch atual protegida. Alvo phati-specs: só o destino main é isento.
+// Push sem destino empurra a branch atual; alvo indeterminado ou HEAD destacado: falha aberta.
+function violaPush(alvo) {
+  const isenta = ehSpecs(alvo) ? 'main' : null;
+  const protegida = (nome) => BRANCHES_PROTEGIDAS.has(nome) && nome !== isenta;
+  const args = alvo.resto.map((p) => p.v);
+  const argProibido = args.some((arg) => {
+    if (['--all', '--branches', '--mirror', '--delete', '-d'].includes(arg)) return true;
+    if (arg.startsWith(':') || arg.startsWith('+')) return true;
+    const destino = arg.includes(':') ? arg.slice(arg.lastIndexOf(':') + 1) : arg;
+    return protegida(destino.replace(/^refs\/heads\//, ''));
+  });
+  if (argProibido) return true;
+  if (alvo.indeterminado || !alvo.dir) return false;
+  const posicionais = args.filter((v) => !v.startsWith('-'));
+  const implicito = posicionais.length <= 1 || (posicionais.length === 2 && posicionais[1] === 'HEAD');
+  if (!implicito) return false;
+  const ramo = gitNoAlvo(alvo, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  return ramo.status === 0 && protegida(ramo.out);
+}
+
+// Regra `push-proibido` por comando simples: os achados do coletar (alvo de cada git push) e, como antes,
+// o texto dado de echo/rg sem aspas (`echo git push origin main` continua negado, sem relaxar).
+function pushProibidoNoAlvo(command, cwd) {
+  const raiz = cwd || process.cwd();
+  const { achados } = coletar(command, raiz, 'push');
+  if (achados.some((alvo) => !alvo.profundidade && violaPush(alvo))) return true;
+  let dado = false;
+  percorrer(command, [raiz], (cmd) => {
+    if (cmd.profundidade || !cmd.dado) return;
+    const trecho = [cmd.nome, ...cmd.palavras.filter((p) => !p.citado).map((p) => p.v)].join(' ');
+    if (pushProibido(trecho)) dado = true;
+  });
+  return dado;
+}
+
 // [nome, decisao, motivo]. Ordem importa: a primeira que casa decide.
+// Regra com `casa` (função sobre o texto canônico) em vez de `test` (regex) quando o regex não basta.
 const REGRAS = [
   // --- `deny`: bloqueio sem prompt. Nenhum pedido autoriza por interpretacao ---
   {
@@ -124,6 +204,12 @@ const REGRAS = [
     decisao: 'deny',
     test: /\bgit\s+push\b[^;&|]*(?:--force(?!-with-lease)|--force-with-lease|\s-f\b)/,
     porque: 'AGENTS.md: push que reescreve historico de branch em review exige aprovacao nominal do mantenedor, nunca por inercia.',
+  },
+  {
+    nome: 'push-proibido',
+    decisao: 'deny',
+    casa: (ctx) => pushProibidoNoAlvo(ctx.command, ctx.cwd),
+    porque: 'AGENTS.md §Git: push direto para dev ou main (inclusive sem destino, com a branch atual dev ou main), push --all/--branches/--mirror, push --delete, refspec `:ref` (apaga branch) e refspec `+ref` (força) são proibidos. Dev entra só por merge de PR; main só por promoção pelo workflow. Exceção: o repo phati-specs recebe docs direto em main (decisão do mantenedor, 2026-12-06).',
   },
 
   // --- `ask`: exige autorizacao nominal por acao (§Decisao, pausa e duvida) ---
@@ -196,7 +282,8 @@ lerPayload((raw) => {
   }
 
   for (const regra of regrasAtivas(process.env)) {
-    if (!regra.test.test(alvo)) continue;
+    const casa = regra.casa ? regra.casa({ alvo, command, cwd: payload?.cwd }) : regra.test.test(alvo);
+    if (!casa) continue;
 
     // Só o commit mostra branch e último commit: é a ação em que o mantenedor precisa
     // conferir a branch antes de aprovar. O `ask` do commit segue mesmo sem leitura.

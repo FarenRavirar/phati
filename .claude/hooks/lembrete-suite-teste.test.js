@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Suíte do lembrete-suite-teste. Cobre os três desfechos (restrito passa, completo
-// pergunta, duvidoso lembra), as formas que o shell-analise entrega (rtk, rtk bypass,
-// bash/sh -c, cd encadeado) e a garantia central: nenhum caminho devolve deny.
+// lembra, duvidoso lembra), as formas que o shell-analise entrega (rtk, rtk bypass,
+// bash/sh -c, cd encadeado) e a garantia central: nenhum caminho devolve ask nem deny.
 //
 // Rodar só este arquivo: `node --test .claude/hooks/lembrete-suite-teste.test.js`.
 
@@ -80,6 +80,12 @@ const COMPLETOS = [
   ['turbo run testes:node', 'turbo run testes:node'],
   ['turbo run testes', 'turbo run testes'],
   ['npx turbo run testes', 'npx turbo run testes'],
+  ['npm com alvo . depois de --', 'npm run testes:python -- -- .'],
+  ['npm com alvo ./ depois de --', 'npm run testes:python -- -- ./'],
+  ['npm com alvo .. depois de --', 'npm run testes:python -- -- ..'],
+  ['npm com alvo ../ depois de --', 'npm run testes:python -- -- ../'],
+  ['turbo com alvo . depois de --', 'turbo run testes:python -- -- .'],
+  ['turbo com alvo ../ depois de --', 'turbo run testes:python -- -- ../'],
   ['bash em scripts/turbo', 'bash scripts/turbo/testes-python.sh'],
   ['execução direta em scripts/turbo', './scripts/turbo/testes-python.sh'],
   ['sh em scripts/turbo', 'sh scripts/turbo/testes-python.sh'],
@@ -110,8 +116,8 @@ for (const [nome, comando] of RESTRITOS) {
 }
 
 for (const [nome, comando] of COMPLETOS) {
-  test(`completo pergunta: ${nome}`, () => {
-    assert.equal(desfecho(comando), 'pergunta');
+  test(`completo lembra: ${nome}`, () => {
+    assert.equal(desfecho(comando), 'lembra');
     assert.equal(analisarComando(comando, RAIZ)?.decisao, 'completa');
   });
 }
@@ -123,11 +129,11 @@ for (const [nome, comando] of DUVIDOSOS) {
   });
 }
 
-test('a pergunta diz a regra e pergunta se é o fim total', () => {
-  const motivo = rodar('pytest').hookSpecificOutput.permissionDecisionReason;
-  assert.match(motivo, /suíte completa/);
-  assert.match(motivo, /fim total/);
-  assert.match(motivo, /arquivo alterado/);
+test('o lembrete de suíte completa diz a regra e o fim total', () => {
+  const contexto = rodar('pytest').hookSpecificOutput.additionalContext;
+  assert.match(contexto, /suíte completa/);
+  assert.match(contexto, /fim total/);
+  assert.match(contexto, /arquivo alterado/);
 });
 
 test('o lembrete manda perguntar ao mantenedor na dúvida', () => {
@@ -137,9 +143,10 @@ test('o lembrete manda perguntar ao mantenedor na dúvida', () => {
   assert.match(contexto, /mantenedor/);
 });
 
-test('nenhum caminho devolve deny', () => {
+test('nenhum caminho devolve ask nem deny', () => {
   for (const [, comando] of [...RESTRITOS, ...COMPLETOS, ...DUVIDOSOS]) {
     const especifico = rodar(comando)?.hookSpecificOutput;
+    assert.notEqual(especifico?.permissionDecision, 'ask', `ask indevido em: ${comando}`);
     assert.notEqual(especifico?.permissionDecision, 'deny', `deny indevido em: ${comando}`);
   }
 });

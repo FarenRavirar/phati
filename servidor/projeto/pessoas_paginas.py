@@ -26,7 +26,8 @@ from identidade.models import Pessoa
 from permissao import convite as convites
 from permissao import delegacao
 from permissao.api import pessoas_do_escopo
-from permissao.models import Cargo, CategoriaDado, Concessao, Convite, concessoes_ativas, concessoes_vigentes_ou_futuras
+from permissao.categorias_dado import ativas_para_nova_opcao
+from permissao.models import Cargo, Concessao, Convite, concessoes_ativas, concessoes_vigentes_ou_futuras
 from permissao.pode import administrador_da_empresa, com_permissao, escopo_de, filtro_do_escopo, permissoes_efetivas, unir_escopos
 from permissao.uso import registrar_uso
 from projeto.escopo import alcance_na_empresa, resolver_escopo
@@ -162,7 +163,7 @@ def _paginacao(pagina):
 def _campos_convite_da_lista(empresa, lugares):
     """Campos do diálogo "Convidar pessoa": os da tela de convite (`_campos_do_convite`), sem erro, para o mesmo formulário."""
     cargos = list(Cargo.objects.filter(empresa_id=empresa.pk).order_by('nome'))
-    categorias = list(CategoriaDado.objects.filter(empresa_id=empresa.pk).order_by('nome'))
+    categorias = ativas_para_nova_opcao(empresa)  # arquivada sai de convite novo (D180), como no formulário de convidar
     return _campos_do_convite({}, cargos, lugares, categorias, {})
 
 
@@ -419,7 +420,7 @@ def convidar(requisicao, empresa_id):
         if not escopos and not _pode_convidar(requisicao, empresa):
             raise PermissionDenied
         cargos = list(Cargo.objects.filter(empresa_id=empresa.pk).order_by('nome'))
-        categorias = list(CategoriaDado.objects.filter(empresa_id=empresa.pk).order_by('nome'))
+        categorias = ativas_para_nova_opcao(empresa)
         cancelar = _caminho('pessoas', empresa)
 
         def tela(dados, erros, erro=None, codigo_http=200):
@@ -499,7 +500,7 @@ def conceder(requisicao, empresa_id, pessoa_id):
         if not escopos and not _pode_convidar(requisicao, empresa):
             raise PermissionDenied
         cargos = list(Cargo.objects.filter(empresa_id=empresa.pk).order_by('nome'))
-        categorias = list(CategoriaDado.objects.filter(empresa_id=empresa.pk).order_by('nome'))
+        categorias = ativas_para_nova_opcao(empresa)
         cancelar = _caminho('pessoas', empresa)
 
         def tela(dados, erros, erro=None, codigo_http=200):

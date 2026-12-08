@@ -3,9 +3,27 @@
 {% block conteudo %}
 {% include "componentes/cabecalho_pagina.html" with titulo=estudo.nome subtitulo=subtitulo acoes_template="componentes/acoes.html" acoes=acoes_estudo %}
 {% if aviso %}{% include "componentes/aviso.html" with tipo="sucesso" texto=aviso only %}{% endif %}
+{% if aviso_feito %}{% include "componentes/aviso.html" with tipo="sucesso" texto=aviso_feito only %}{% endif %}
 {% if arquivado %}
 {% include "componentes/aviso.html" with tipo="aviso" titulo="Estudo arquivado" texto="Só leitura. Restaure para enviar camada." only %}
 {% endif %}
+<section class="ag-painel" data-sem-margem="">
+<header class="ag-painel-topo">
+<div><h2>Revisão de trabalho</h2><p class="ag-painel-sub">A situação é da revisão; a versão não muda.</p></div>
+<div class="ag-painel-acoes">{% if revisao_trabalho %}{% include "componentes/selo.html" with situacao=revisao_trabalho.estado only %}{% else %}{% include "componentes/selo.html" with tom="neutro" texto="Sem revisão vigente" only %}{% endif %}</div>
+</header>
+<div class="ag-painel-corpo">
+{% if sem_revisao_vigente %}
+{% include "componentes/aviso.html" with tipo="aviso" titulo="Sem revisão vigente" texto="As linhas do checklist aparecem sem marca de publicada." only %}
+{% else %}
+<p>Revisão {{ revisao_trabalho.numero }}: <a href="{{ url_revisao_trabalho }}">abrir revisão</a>.</p>
+{% if em_analise %}<div class="ag-painel-acoes">
+{% include "componentes/botao.html" with texto="Ver revisão em análise" href=url_revisao_trabalho variante="secundario" tamanho="sm" only %}
+{% if url_aprovar %}{% include "componentes/botao.html" with texto="Aprovar revisão" href=url_aprovar icone="circle-check" tamanho="sm" only %}{% endif %}
+</div>{% endif %}
+{% endif %}
+</div>
+</section>
 <section class="ag-painel" data-sem-margem="">
 <header class="ag-painel-topo"><div><h2>Checklist do estudo</h2><p class="ag-painel-sub">{{ tipo.nome }}</p></div></header>
 <div class="ag-painel-corpo">
@@ -22,7 +40,7 @@
 {% if linha.camada_nome and linha.camada_nome != linha.nome %}<div class="ag-celula-sub">Camada publicada: {{ linha.camada_nome }}</div>{% endif %}
 {% if linha.apenas_raster and not arquivado %}<div class="ag-celula-sub">{% include "componentes/selo.html" with tom="info" texto="raster ainda não aceito" only %}</div>{% endif %}
 </td>
-<td>{% include "componentes/selo.html" with tom=linha.tom texto=linha.rotulo only %}</td>
+<td>{% include "componentes/selo.html" with tom=linha.tom texto=linha.rotulo only %}{% if linha.em_analise %} {% include "componentes/selo.html" with tom="aviso" texto="em análise" only %}{% endif %}</td>
 <td class="ag-celula-acoes">{% if linha.enviar %}<a href="{{ linha.enviar }}" aria-label="{% if linha.estado == 'publicada' %}Enviar nova versão{% else %}Enviar camada{% endif %}: {{ linha.sigla }} · {{ linha.nome }}">{% if linha.estado == 'publicada' %}Enviar nova versão{% else %}Enviar camada{% endif %}</a>{% endif %}</td>
 </tr>{% endfor %}</tbody></table></div>
 {% else %}
@@ -30,4 +48,5 @@
 {% endif %}
 </div>
 </section>
+{% if anexos.secao %}{% include "componentes/painel.html" with titulo="Anexos" acoes=anexos.acoes corpo="anexos_lista.html" %}{% elif anexos.desligado %}{% include "componentes/aviso.html" with tipo="aviso" texto="Anexos desligados: configure CLOUDINARY_URL no servidor" only %}{% endif %}
 {% endblock %}

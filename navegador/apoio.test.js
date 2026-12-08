@@ -2,7 +2,7 @@
 // Auxiliares dos testes de navegador, com páginas de mentira: nenhum navegador nem dados.json.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { LON0, LAT0, noMapa, tocar, turmaDe, semRolagemHorizontal, abrirMenu, cpfSintetico, ehExterna, observarRequisicoesExternas } = require('./apoio.js');
+const { LON0, LAT0, noMapa, tocar, turmaDe, semRolagemHorizontal, abrirMenu, cpfSintetico, ehExterna, observarRequisicoesExternas, nomeUnico, conferirRotaNegada } = require('./apoio.js');
 
 const dados = { turmas: { computador: { nome: 'p' }, celular: { nome: 'c' } } };
 const projeto = (nome) => ({ project: { name: nome } });
@@ -94,6 +94,18 @@ test('tocar não clica quando a espera do mapa falha', async () => {
   };
   await assert.rejects(tocar(pagina, [LON0, LAT0]), /tempo esgotado/);
   assert.deepEqual(cliques, []);
+});
+
+test('nomeUnico junta o prefixo, o tamanho de tela e a hora', () => {
+  const nome = nomeUnico('Estudo', { project: { name: 'computador-1280x720' } });
+  assert.match(nome, /^Estudo computador-1280x720 \d+$/);
+});
+
+test('conferirRotaNegada exige 404 e proíbe texto técnico no corpo de cada resposta', async () => {
+  const visita = (status, corpo) => ({ goto: async () => ({ status: () => status, text: async () => corpo }) });
+  await conferirRotaNegada(visita(404, 'Não encontrado'), '/x');
+  await assert.rejects(conferirRotaNegada(visita(200, 'ok'), '/x'), /404/);
+  await assert.rejects(conferirRotaNegada(visita(404, 'object (detalhe)'), '/x'), /texto técnico/);
 });
 
 test('observarRequisicoesExternas registra só as externas e a lista devolvida enxerga as futuras', () => {

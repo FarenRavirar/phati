@@ -98,6 +98,8 @@ SECURE_CSP = {
 AMBIENTE = os.environ.get('PHATI_AMBIENTE', 'producao')
 AMBIENTES_DE_TESTE = ('local', 'homologacao', 'teste')
 MAPA_TESTE_ATIVO = os.environ.get('PHATI_MAPA_TESTE_ATIVO') == '1'
+# Anexos (016 T7.1): `memoria` troca o Cloudinary por adaptador em memória; o guard fica em catalogo/armazenamento.py.
+ARMAZENAMENTO_TESTE = os.environ.get('PHATI_ARMAZENAMENTO_TESTE', '')
 if MAPA_TESTE_ATIVO and AMBIENTE not in AMBIENTES_DE_TESTE:
     raise ImproperlyConfigured(f'PHATI_MAPA_TESTE_ATIVO=1 só vale com PHATI_AMBIENTE em {", ".join(AMBIENTES_DE_TESTE)}.')
 # Geometria da prévia sobre o mapa (008 R12): feições por resposta, padrão e teto. Passar o teto recusa com 422.
@@ -134,6 +136,49 @@ GOOGLE_PROJETO_MONITORADO = os.environ.get('PHATI_GOOGLE_PROJETO_MONITORADO', ''
 TERMOS_ARQUIVO = os.environ.get('PHATI_TERMOS_ARQUIVO', '').strip()
 MAPA_GOOGLE_COTA_DIARIA = _total_do_monitor('PHATI_MAPA_GOOGLE_COTA_DIARIA', 15000)
 MAPA_GOOGLE_GRATIS_MENSAL = _total_do_monitor('PHATI_MAPA_GOOGLE_GRATIS_MENSAL', 100000)
+# Anexos no Cloudinary (016 R2, R3, R9, R12). Ausente ou vazia desliga o recurso sem erro na partida; a forma da URL é
+# conferida pelo adaptador (catalogo/armazenamento.py), que desliga com aviso sem imprimir o valor.
+CLOUDINARY_URL = os.environ.get('CLOUDINARY_URL', '').strip()
+
+
+def _inteiro_positivo(nome, padrao, maximo=10**12):
+    # Teto abaixo do limite de `timedelta` (999999999 dias): valor maior estoura `timedelta` na carga, não na configuração.
+    bruto = os.environ.get(nome, '').strip()
+    if not bruto:
+        return padrao
+    if not (bruto.isascii() and bruto.isdigit()) or int(bruto) == 0:  # `isdigit` sozinho aceita '²', que `int` recusa
+        raise ImproperlyConfigured(f'{nome} deve ser um inteiro positivo.')
+    if int(bruto) > maximo:
+        raise ImproperlyConfigured(f'{nome} deve ser um inteiro positivo de no máximo {maximo}.')
+    return int(bruto)
+
+
+# Teto por arquivo: 10 MB do plano Free (medido em 2026-12-04). Prazo e link: valores iniciais técnicos, não medidos.
+# Teto do `client_max_body_size` da location de envio de documento em `servidor/nginx/default.conf` (11m). Acima dele o
+# nginx recusa antes do app; por isso o limite configurado não passa do teto menos a folga do multipart (PR 139, 016 achado 5).
+ANEXO_TETO_CORPO_NGINX_BYTES = 11 * 1024 * 1024
+ANEXO_FOLGA_MULTIPART_BYTES = 64 * 1024
+ANEXO_TAMANHO_MAXIMO_BYTES = _inteiro_positivo(
+    'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', 10_000_000, maximo=ANEXO_TETO_CORPO_NGINX_BYTES - ANEXO_FOLGA_MULTIPART_BYTES)
+ANEXO_LINK_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_LINK_SEGUNDOS', 300)
+ANEXO_PRAZO_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_PRAZO_SEGUNDOS', 15)
+# Idade mínima do órfão para a limpeza (016 R11): valor inicial técnico, não medido, nunca menor que o prazo do upload.
+ANEXO_IDADE_MINIMA_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS', 3600)
+# Espera máxima pela trava consultiva de fazenda e de categoria antes de recusar (016, PR 138 G3), em milissegundos.
+# Decisão: 5000 ms, valor inicial não medido · fonte: https://www.postgresql.org/docs/18/runtime-config-client.html
+# (lock_timeout, consultado em 2026-12-08: sem unidade é ms; o limite vale por tentativa de trava; 0 é sem limite;
+# prática de mercado não pesquisada nesta rodada) · escalável: uma variável no molde PHATI_ANEXO_* · robusto: inteiro
+# positivo, acima do teto recusa na partida · dinâmico: lido do ambiente a cada subida.
+# Teto derivado do timeout do worker (PR 139, 016 achado 5): o gunicorn 27.0.1 mata o worker após `timeout` segundos, padrão
+# 30 (`default = 30` em gunicorn/config.py, tag 27.0.1, https://raw.githubusercontent.com/benoitc/gunicorn/27.0.1/gunicorn/config.py);
+# o Dockerfile não passa `--timeout`. Um envio adquire três travas em sequência (categoria de documento, categoria de dado e
+# cota, documentos.enviar_documento e enviar_link), então cada espera é `(timeout - margem) / 3`. A margem de 10 s para o resto da requisição é valor inicial
+# não medido. Teste em projeto/testes/test_settings.py liga este teto ao Dockerfile.
+GUNICORN_TIMEOUT_S = 30
+TRAVAS_POR_ENVIO = 3
+MARGEM_DA_REQUISICAO_MS = 10_000
+ANEXO_ESPERA_TRAVA_TETO_MS = (GUNICORN_TIMEOUT_S * 1000 - MARGEM_DA_REQUISICAO_MS) // TRAVAS_POR_ENVIO
+ANEXO_ESPERA_TRAVA_MS = _inteiro_positivo('PHATI_ANEXO_ESPERA_TRAVA_MS', 5000, maximo=ANEXO_ESPERA_TRAVA_TETO_MS)
 # Só a resposta do mapa com a flag do Google usa esta política: a Map Tiles API serve sessão, viewport e tiles em
 # `tile.googleapis.com`. O MapLibre busca o tile por fetch (`connect-src`) e o desenha como blob (`img-src blob:`, já na do mapa).
 GOOGLE_TILES = 'https://tile.googleapis.com'
@@ -266,5 +311,9 @@ DEFAULT_FROM_EMAIL = os.environ.get('PHATI_EMAIL_REMETENTE', 'agrion@localhost')
 PACOTES_DIR = Path(os.environ.get('PHATI_PACOTES_DIR') or '/pacotes')
 # Original e prévia de camada (D114 c): disco privado, no molde de PACOTES_DIR; nunca servido por rota.
 CAMADAS_DIR = Path(os.environ.get('PHATI_CAMADAS_DIR') or '/camadas')
+# Piso de tempo do convite por CPF, em ms (permissao/convite.py, `convidar_por_cpf`): CPF novo e existente só respondem
+# depois dele. 500 ms passa do pior caso medido (396 ms na primeira chamada; 65 a 75 ms em regime, 2026-12-07, 15 rodadas
+# por caso). Os testes da suíte põem 0 em `servidor/conftest.py`; o teste do tempo põe o valor de produção.
+CONVITE_PISO_DE_TEMPO_MS = _inteiro_positivo('PHATI_CONVITE_PISO_MS', 500, maximo=60_000)  # 60 s: piso maior trava o convite
 PMTILES_BIN = os.environ.get('PHATI_PMTILES_BIN') or 'pmtiles'
 RIO_BIN = os.environ.get('PHATI_RIO_BIN') or 'rio'

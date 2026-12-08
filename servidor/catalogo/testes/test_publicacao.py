@@ -13,10 +13,12 @@ from types import SimpleNamespace
 import pytest
 from django.contrib.gis.geos import GEOSGeometry
 from django.db import connections, transaction
+from django.db.models import Sum
 from django.utils import timezone
 
-from catalogo import envios, original, publicacao
-from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, Tema, VersaoCamada)
+from catalogo import envios, original, publicacao, revisao
+from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao,
+                             RevisaoEstudo, Tema, VersaoCamada)
 from catalogo.no_sugerido import contornos_da_divisao
 from catalogo.publicacao import EnvioNaoEncontrado, RecusaPublicacao, ler_previa, publicar_envio
 from catalogo.testes.test_ingestao import geojson, ponto_geojson
@@ -85,6 +87,11 @@ def _criar(mundo, dados=None, pessoa=None, fazenda=None):
     return envios.criar_envio(pessoa or mundo.operador, fazenda or mundo.f1, dados if dados is not None else _pontos())
 
 
+def _item_da(versao):
+    """Item da revisão de entrada da versão: é onde as marcas e o vínculo vivem desde a 015 (R3, R15)."""
+    return ItemRevisao.objects.get(revisao_id=versao.revisao_de_entrada_id, camada_id=versao.camada_id)
+
+
 def _publicar(mundo, envio, pessoa=None, nome=None, **kwargs):
     kwargs.setdefault('nos', [mundo.g1.pk, mundo.g1.pk])
     kwargs.setdefault('sistema_confirmado', True)
@@ -123,9 +130,10 @@ def _esperada(mundo, *, geometrias=('poligono',), tema=None, arquivada=False):
 
 
 def _contagem():
-    """Linhas de tudo que a publicação toca. Falha no meio tem de deixar tudo igual (R13)."""
+    """Linhas de tudo que a publicação toca, inclusive revisão, item e edição. Falha no meio deixa tudo igual (R13)."""
     return (VersaoCamada.objects.count(), Feicao.objects.count(), AtributoVersao.objects.count(), Camada.objects.count(),
-            EventoAuditoria.objects.count(), EnvioCamada.objects.count())
+            EventoAuditoria.objects.count(), EnvioCamada.objects.count(), RevisaoEstudo.objects.count(),
+            ItemRevisao.objects.count(), RevisaoEstudo.objects.aggregate(total=Sum('edicao'))['total'])
 
 
 def _eventos(acao):
@@ -140,6 +148,7 @@ def test_publica_em_analise_guarda_original_e_consome_o_envio(camadas, mundo):
     versao = _publicar(mundo, envio, nos=[mundo.g1.pk, mundo.g1.pk])
     assert versao.estado == 'em_analise'  # R2: nunca vigente
     assert versao.numero == 1
+    assert versao.estudo_id == mundo.estudo.pk  # a versão pertence ao estudo escolhido na publicação
     assert versao.hash_original == hash_original
     assert versao.caminho_original == nome_original  # R15: o original é a versão, não some
     assert versao.sistema_original.startswith('EPSG:4326')
@@ -307,7 +316,7 @@ def test_tema_do_arquivo_nao_precisa_bater_com_o_estudo(camadas, mundo):
     envio = _criar(mundo)
     versao = publicar_envio(mundo.operador, envio.pk, estudo_id=mundo.estudo.pk, nos=[mundo.g1.pk, mundo.g1.pk],
                             metadados={**METADADOS, 'tema': 'Outro'}, sistema_confirmado=True)
-    assert versao.camada.camada_esperada_id is None
+    assert _item_da(versao).camada_esperada_id is None
 
 
 def test_ponto_em_camada_esperada_so_de_poligono_recusa_sem_gravar(camadas, mundo):
@@ -343,21 +352,22 @@ def test_camada_esperada_arquivada_recusa(camadas, mundo):
 
 def test_sem_camada_esperada_publica_como_nao_prevista(camadas, mundo):
     versao = _publicar(mundo, _criar(mundo))
-    assert versao.camada.camada_esperada_id is None  # "não prevista" (R7)
+    assert _item_da(versao).camada_esperada_id is None  # "não prevista" (R7)
 
 
-def test_camada_esperada_compativel_grava_o_vinculo_na_camada(camadas, mundo):
+def test_camada_esperada_compativel_grava_o_vinculo_no_item(camadas, mundo):
     esperada = _esperada(mundo, geometrias=('poligono',))
     versao = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=esperada.pk)
-    assert versao.camada.camada_esperada_id == esperada.pk
-    assert Camada.objects.get(pk=versao.camada_id).camada_esperada_id == esperada.pk
+    assert _item_da(versao).camada_esperada_id == esperada.pk
+    # R3: o vínculo deixa de ser gravado na camada; a fonte é o item da revisão.
+    assert Camada.objects.get(pk=versao.camada_id).camada_esperada_id is None
 
 
 def test_nova_versao_mantem_a_camada_esperada_da_camada_existente(camadas, mundo):
     esperada = _esperada(mundo, geometrias=('poligono',))
     primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=esperada.pk)
     segunda = _publicar(mundo, _criar(mundo, _poligonos()), camada_id=primeira.camada_id)
-    assert segunda.camada.camada_esperada_id == esperada.pk
+    assert _item_da(segunda).camada_esperada_id == esperada.pk
 
 
 def test_nova_versao_de_pontos_recusa_camada_esperada_so_de_poligono_mesmo_sem_id(camadas, mundo):
@@ -390,7 +400,7 @@ def test_nova_versao_troca_a_camada_esperada_quando_vem_outra_compativel(camadas
     primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=primeira_esperada.pk)
     nova_esperada = _esperada(mundo, geometrias=('poligono',))
     segunda = _publicar(mundo, _criar(mundo, _poligonos()), camada_id=primeira.camada_id, camada_esperada_id=nova_esperada.pk)
-    assert segunda.camada.camada_esperada_id == nova_esperada.pk
+    assert _item_da(segunda).camada_esperada_id == nova_esperada.pk
 
 
 def test_atributo_a_ocultar_inexistente_recusa(camadas, mundo):
@@ -451,7 +461,7 @@ def test_nova_versao_com_camada_esperada_nula_remove_o_vinculo(camadas, mundo):
     esperada = _esperada(mundo, geometrias=('poligono',))
     primeira = _publicar(mundo, _criar(mundo, _poligonos()), camada_esperada_id=esperada.pk)
     segunda = _publicar(mundo, _criar(mundo, _poligonos()), camada_id=primeira.camada_id, camada_esperada_id=None)
-    assert segunda.camada.camada_esperada_id is None  # nulo explícito = "não prevista"
+    assert _item_da(segunda).camada_esperada_id is None  # nulo explícito = "não prevista"
 
 
 def test_nula_remove_o_vinculo_mesmo_com_a_camada_esperada_anterior_arquivada(camadas, mundo):
@@ -460,7 +470,7 @@ def test_nula_remove_o_vinculo_mesmo_com_a_camada_esperada_anterior_arquivada(ca
     CamadaEsperada.objects.filter(pk=esperada.pk).update(
         arquivada_em=timezone.now(), arquivada_por=mundo.sem_permissao, arquivamento=uuid.uuid4())
     segunda = _publicar(mundo, _criar(mundo, _poligonos()), camada_id=primeira.camada_id, camada_esperada_id=None)
-    assert segunda.camada.camada_esperada_id is None
+    assert _item_da(segunda).camada_esperada_id is None
 
 
 def test_segunda_camada_nova_na_mesma_camada_esperada_e_recusada_sem_gravar(camadas, mundo):
@@ -492,7 +502,7 @@ def test_nula_remove_o_vinculo_pelo_papel_app(camadas, mundo):
     envio = _criar(mundo, _poligonos())
     with _papel_app():
         segunda = _publicar(mundo, envio, camada_id=primeira.camada_id, camada_esperada_id=None)
-    assert segunda.camada.camada_esperada_id is None
+    assert _item_da(segunda).camada_esperada_id is None
 
 
 def test_publicador_de_outra_empresa_nao_publica_envio_de_x_pelo_papel_app(camadas, mundo, fabrica_pessoa, conceder_direto,
@@ -525,8 +535,7 @@ def test_escopo_so_de_fazenda_publica_com_camada_esperada_pelo_papel_app(camadas
     envio = _criar(mundo, _poligonos(), pessoa=so_f1)
     with _papel_app():
         versao = _publicar(mundo, envio, pessoa=so_f1, camada_esperada_id=esperada.pk)
-    assert versao.camada.camada_esperada_id == esperada.pk
-    assert Camada.objects.get(pk=versao.camada_id).camada_esperada_id == esperada.pk
+    assert _item_da(versao).camada_esperada_id == esperada.pk
 
 
 def test_nova_versao_so_de_fazenda_mantem_camada_esperada_sem_id_pelo_papel_app(camadas, mundo, fabrica_pessoa, conceder_direto):
@@ -538,7 +547,7 @@ def test_nova_versao_so_de_fazenda_mantem_camada_esperada_sem_id_pelo_papel_app(
     envio = _criar(mundo, _poligonos(), pessoa=so_f1)
     with _papel_app():
         segunda = _publicar(mundo, envio, pessoa=so_f1, camada_id=primeira.camada_id)
-    assert segunda.camada.camada_esperada_id == esperada.pk
+    assert _item_da(segunda).camada_esperada_id == esperada.pk
 
 
 # --- duas publicações simultâneas (transações reais, R13) ------------------------------------------------------------
@@ -670,21 +679,22 @@ def test_marca_divisao_e_liga_cada_feicao_ao_no_pelo_nome(camadas, mundo):
     antes = (Tema.objects.count(), Estudo.objects.count())  # D119: tema e estudo são só lidos, nunca criados
     versao = _publicar(mundo, _criar(mundo, _divisao({'G1': BIG, 'G2': FAR})), nos=(), coluna_no='no', nome='Divisao')
     assert (Tema.objects.count(), Estudo.objects.count()) == antes
-    assert Camada.objects.get(pk=versao.camada_id).coluna_no == 'no'
+    # R15/T2.4: a marca vive no item; o código novo não grava mais `Camada.coluna_no`.
+    assert _item_da(versao).coluna_no == 'no'
+    assert Camada.objects.get(pk=versao.camada_id).coluna_no is None
     ligadas = {f.valores['no']: f.sub_area_id for f in Feicao.objects.filter(versao=versao)}
     assert ligadas == {'G1': mundo.g1.pk, 'G2': mundo.g2.pk}
 
 
-def test_duas_divisoes_na_mesma_fazenda_recusam(camadas, mundo):
+def test_duas_divisoes_em_analise_sao_permitidas_e_o_conflito_fica_na_aprovacao(camadas, mundo):
+    # R15: publicar em análise não toca a vigente; a unicidade de divisão por fazenda é conferida em `tornar_vigente`.
     _publicar(mundo, _criar(mundo, _divisao({'G1': BIG})), nos=(), coluna_no='no', nome='Divisao')
     outro = Estudo.objects.create(empresa=mundo.x, fazenda=mundo.f1, tema=mundo.tema, nome='Outro estudo')
     envio = _criar(mundo, _divisao({'G2': FAR}))
-    antes = _contagem()
-    with pytest.raises(RecusaPublicacao) as excinfo:
-        publicar_envio(mundo.operador, envio.pk, estudo_id=outro.pk, metadados={**METADADOS, 'nome': 'Outra'},
-                       nos=(), coluna_no='no', sistema_confirmado=True)
-    assert excinfo.value.erros == ['já existe divisão desta fazenda']
-    assert _contagem() == antes
+    versao = publicar_envio(mundo.operador, envio.pk, estudo_id=outro.pk, metadados={**METADADOS, 'nome': 'Outra'},
+                            nos=(), coluna_no='no', sistema_confirmado=True)
+    assert _item_da(versao).coluna_no == 'no'
+    assert VersaoCamada.objects.filter(revisao_de_entrada__estudo=outro).count() == 1
 
 
 def test_divisao_de_outra_fazenda_nao_conflita_com_a_de_f1(camadas, mundo):
@@ -731,12 +741,50 @@ def test_no_escolhido_diferente_do_nome_na_coluna_recusa(camadas, mundo):
     assert excinfo.value.erros == ['nó escolhido diverge do nome na coluna marcada']
 
 
-def test_camada_marcada_sem_a_coluna_do_no_recusa(camadas, mundo):
+def test_reenvio_sem_coluna_no_mantem_a_divisao_do_item(camadas, mundo):
+    # R15/A44: omitir `coluna_no` herda a divisão do item anterior, se a coluna continua no arquivo novo.
     primeira = _publicar(mundo, _criar(mundo, _divisao({'G1': BIG})), nos=(), coluna_no='no', nome='Divisao')
     envio = _criar(mundo, _divisao({'G1': BIG}))
+    segunda = _publicar(mundo, envio, camada_id=primeira.camada_id, nome='Divisao', nos=())
+    assert _item_da(segunda).coluna_no == 'no'
+    assert Feicao.objects.get(versao=segunda).sub_area_id == mundo.g1.pk
+
+    # Nulo explícito retira a divisão do item.
+    envio = _criar(mundo, _divisao({'G1': BIG}))
+    terceira = _publicar(mundo, envio, camada_id=primeira.camada_id, nome='Divisao', nos=[mundo.g1.pk],
+                         coluna_no=None)
+    assert _item_da(terceira).coluna_no == ''
+
+
+def _divisao_com_cultura(mapa):
+    return geojson([
+        {'type': 'Feature', 'properties': {'no': nome, 'cult': 'Soja'},
+         'geometry': {'type': 'Polygon', 'coordinates': [anel]}}
+        for nome, anel in mapa.items()
+    ])
+
+
+def test_retirar_divisao_limpa_cultura_herdada_antes_de_conferir_a_coluna(camadas, mundo):
+    # A44: o arquivo novo sem a coluna de cultura anterior não pode barrar a retirada da divisão. A cultura herdada é
+    # limpa antes da conferência da coluna.
+    primeira = _publicar(mundo, _criar(mundo, _divisao_com_cultura({'G1': BIG})), nos=(), coluna_no='no',
+                         coluna_cultura='cult', nome='Divisao')
+    assert (_item_da(primeira).coluna_no, _item_da(primeira).coluna_cultura) == ('no', 'cult')
+    envio = _criar(mundo, _divisao({'G1': BIG}))
+    segunda = _publicar(mundo, envio, camada_id=primeira.camada_id, nome='Divisao', nos=[mundo.g1.pk],
+                        coluna_no=None)
+    item = _item_da(segunda)
+    assert (item.coluna_no, item.coluna_cultura) == ('', '')
+
+
+@pytest.mark.parametrize('retirar', [True, False])
+def test_cultura_explicita_sem_divisao_continua_recusada(camadas, mundo, retirar):
+    # Nulo explícito e campo omitido sem item anterior: cultura não vazia sem divisão é recusada com a mensagem própria.
+    envio = _criar(mundo, _cultura_e_divisao())
+    kwargs = {'coluna_no': None} if retirar else {}
     with pytest.raises(RecusaPublicacao) as excinfo:
-        _publicar(mundo, envio, nos=[mundo.g1.pk], camada_id=primeira.camada_id, nome='Divisao')
-    assert excinfo.value.erros == ['camada é a divisão da fazenda: publique com a coluna do nó marcada']
+        _publicar(mundo, envio, nos=(), coluna_cultura='cult', nome='Divisao', **kwargs)
+    assert excinfo.value.erros == ['coluna de cultura só vale no item que é divisão']
 
 
 def test_sugestao_por_maior_area_usa_a_divisao_publicada(camadas, mundo):
@@ -796,41 +844,15 @@ def test_divisao_de_poligonos_e_aceita(camadas, mundo):
     assert versao.estado == 'em_analise'
 
 
-def test_corrida_entre_estudos_da_mesma_fazenda_marca_so_uma_divisao(camadas, mundo, monkeypatch):
-    """Duas threads, estudos diferentes, mesma fazenda. Sincronizadas: a primeira gravação da divisão espera a segunda
-    passar pelo `exists()` (que ainda não vê nada) e gravar. Quem grava depois bate no índice único parcial."""
+def test_duas_publicacoes_de_divisao_em_estudos_diferentes_ficam_em_analise(camadas, mundo):
+    # R15: a publicação não confere o conflito entre estudos (fica na aprovação, sob a trava da Fazenda). Duas divisões
+    # em análise convivem; nenhuma é gravada em `Camada.coluna_no`.
     outro = Estudo.objects.create(empresa=mundo.x, fazenda=mundo.f1, tema=mundo.tema, nome='Estudo corrida')
-    envio_a, envio_b = _criar(mundo, _divisao({'G1': BIG})), _criar(mundo, _divisao({'G2': FAR}))
-    gravacao_original = Camada.save
-    segunda_passou = threading.Event()
-    gravacoes = itertools.count()
-
-    def gravar_com_pausa(self, *args, **kwargs):
-        if 'update_fields' in kwargs:  # só a marcação da divisão (create() também chama save)
-            if next(gravacoes) == 0:
-                # Pausa curta: a trava dos nós da fazenda (008 T3.1) faz a segunda publicação esperar esta; a pausa
-                # precisa ficar abaixo do lock_timeout do teste (10 s), senão a espera vira erro de banco.
-                segunda_passou.wait(timeout=1)
-            else:
-                segunda_passou.set()
-        return gravacao_original(self, *args, **kwargs)
-
-    monkeypatch.setattr(Camada, 'save', gravar_com_pausa)
-
-    def publicador(envio, estudo_pk, nome):
-        def publicar():
-            pessoa = Pessoa.objects.get(pk=mundo.operador.pk)
-            return publicar_envio(pessoa, envio.pk, estudo_id=estudo_pk, metadados={**METADADOS, 'nome': nome},
-                                  nos=(), coluna_no='no', sistema_confirmado=True)
-        return publicar
-
-    resultados = _rodar_em_threads([publicador(envio_a, mundo.estudo.pk, 'Div A'), publicador(envio_b, outro.pk, 'Div B')])
-    publicadas = [r for r in resultados if isinstance(r, VersaoCamada)]
-    recusadas = [r for r in resultados if isinstance(r, RecusaPublicacao)]
-    assert len(publicadas) == 1, resultados
-    assert len(recusadas) == 1, resultados
-    assert recusadas[0].erros == ['já existe divisão desta fazenda']
-    assert Camada.objects.filter(fazenda=mundo.f1, coluna_no__isnull=False).count() == 1
+    primeira = _publicar(mundo, _criar(mundo, _divisao({'G1': BIG})), nos=(), coluna_no='no', nome='Div A')
+    segunda = publicar_envio(mundo.operador, _criar(mundo, _divisao({'G2': FAR})).pk, estudo_id=outro.pk,
+                             metadados={**METADADOS, 'nome': 'Div B'}, nos=(), coluna_no='no', sistema_confirmado=True)
+    assert (_item_da(primeira).coluna_no, _item_da(segunda).coluna_no) == ('no', 'no')
+    assert Camada.objects.filter(fazenda=mundo.f1, coluna_no__isnull=False).count() == 0
 
 
 # --- trava x revogação, arquivamento, limpeza e expiração (R13) ---------------------------------------------------------
@@ -1047,3 +1069,123 @@ def test_colunas_detalhe_conta_preenchidas_e_mantem_a_ordem_do_arquivo():
         {'nome': 'obs', 'tipo': 'texto', 'preenchidas': 1},
         {'nome': 'vazia', 'tipo': None, 'preenchidas': 0},
     ]
+
+
+# --- revisão: vigente intocada, marcas por item e guarda por item (015 R3, R15, A2, A20, A28, A32, A41, A44, A46) --------
+
+
+def _aprovar(rev, pessoa, justificativa='Aprovação sintética'):
+    atual = RevisaoEstudo.objects.get(pk=rev.pk)
+    if not atual.resumo_mudanca:
+        revisao.editar(pessoa, atual, 'Resumo sintético', '', '', atual.edicao)
+        atual.refresh_from_db()
+    return revisao.tornar_vigente(pessoa, atual, justificativa, atual.edicao)
+
+
+def _cultura_e_divisao():
+    """Um polígono com a coluna do nó e a coluna de cultura."""
+    return geojson([{
+        'type': 'Feature', 'properties': {'no': 'G1', 'cult': 'Soja'},
+        'geometry': {'type': 'Polygon', 'coordinates': [QUADRADO]},
+    }])
+
+
+def test_publicar_com_vigente_existente_nao_altera_a_vigente(camadas, mundo):
+    # A2: o envio em análise nunca toca a vigente; a nova versão fica só na revisão em análise.
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()))
+    vigente = _aprovar(primeira.revisao_de_entrada, mundo.operador)
+    item_vigente = ItemRevisao.objects.get(revisao=vigente, camada_id=primeira.camada_id)
+    antes = (item_vigente.pk, item_vigente.versao_id)
+    segunda = _publicar(mundo, _criar(mundo, _poligonos()), camada_id=primeira.camada_id)
+    item_vigente.refresh_from_db()
+    assert antes == (item_vigente.pk, item_vigente.versao_id)
+    assert segunda.revisao_de_entrada_id != vigente.pk
+    assert _item_da(segunda).versao_id == segunda.pk
+
+
+def test_limite_e_cultura_vao_para_o_item_e_o_limite_em_ponto_recusa(camadas, mundo):
+    versao = _publicar(mundo, _criar(mundo, _cultura_e_divisao()), nos=(), coluna_no='no', limite=True,
+                       coluna_cultura='cult', nome='Divisao')
+    item = _item_da(versao)
+    assert (item.coluna_no, item.coluna_cultura, item.limite) == ('no', 'cult', True)
+
+    ponto = _criar(mundo)  # pontos, sem polígono
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, ponto, limite=True, nome='Ponto')
+    assert 'polígono' in excinfo.value.erros[0]
+    assert _contagem() == antes
+
+
+def test_coluna_cultura_inexistente_oculta_ou_sem_divisao_recusa(camadas, mundo):
+    for kwargs, mensagem in (
+        ({'coluna_cultura': 'nao_existe'}, 'não existe no arquivo'),
+        ({'coluna_cultura': 'cult'}, 'só vale no item que é divisão'),
+    ):
+        envio = _criar(mundo, _cultura_e_divisao())
+        antes = _contagem()
+        with pytest.raises(RecusaPublicacao) as excinfo:
+            _publicar(mundo, envio, nos=(), nome='Sem divisão', **kwargs)
+        assert mensagem in excinfo.value.erros[0]
+        assert _contagem() == antes
+
+    envio = _criar(mundo, _cultura_e_divisao())
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio, nos=(), coluna_no='no', coluna_cultura='cult', ocultos=('cult',), nome='Oculta')
+    assert 'oculta' in excinfo.value.erros[0]
+
+
+def test_segundo_limite_na_mesma_revisao_e_recusado_sem_gravar(camadas, mundo):
+    _publicar(mundo, _criar(mundo, _poligonos()), limite=True, nome='Limite A')
+    envio = _criar(mundo, _poligonos())
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio, limite=True, nome='Limite B')
+    assert 'limite' in excinfo.value.erros[0]
+    assert _contagem() == antes
+
+
+def test_reenvio_sem_a_coluna_herdada_recusa_sem_gravar(camadas, mundo):
+    # A44: a marca herdada é revalidada contra o arquivo novo.
+    primeira = _publicar(mundo, _criar(mundo, _cultura_e_divisao()), nos=(), coluna_no='no', coluna_cultura='cult',
+                         nome='Divisao')
+    envio_sem_cultura = _criar(mundo, _divisao({'G1': BIG}))
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio_sem_cultura, nos=(), camada_id=primeira.camada_id, nome='Divisao')
+    assert 'cultura' in excinfo.value.erros[0]
+    assert _contagem() == antes
+
+
+def test_guarda_de_camada_esperada_olha_o_item_nao_a_camada(camadas, mundo):
+    # A28: a reserva `Camada.camada_esperada` sozinha não ocupa o vínculo; só o item da revisão ocupa.
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    Camada.objects.create(estudo=mundo.estudo, empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk, nome='Reserva antiga',
+                          camada_esperada=esperada)
+    versao = _publicar(mundo, _criar(mundo, _poligonos()), nome='Nova', camada_esperada_id=esperada.pk)
+    assert _item_da(versao).camada_esperada_id == esperada.pk
+
+
+def test_reenvio_de_camada_retirada_usa_a_reserva_livre_da_camada(camadas, mundo):
+    # A41: camada retirada e reenviada pelo `camada_id`; a camada esperada omitida vem da reserva, se livre.
+    esperada = _esperada(mundo, geometrias=('poligono',))
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()), nome='Camada', camada_esperada_id=esperada.pk)
+    camada = Camada.objects.get(pk=primeira.camada_id)
+    Camada.objects.filter(pk=camada.pk).update(camada_esperada=esperada)  # reserva de camada legada
+    revisao_atual = RevisaoEstudo.objects.get(pk=primeira.revisao_de_entrada_id)
+    item = ItemRevisao.objects.get(revisao=revisao_atual, camada=camada)
+    revisao.retirar_item(mundo.operador, revisao_atual, item, revisao_atual.edicao)
+    versao = _publicar(mundo, _criar(mundo, _poligonos()), camada_id=camada.pk, nome='Camada')
+    assert _item_da(versao).camada_esperada_id == esperada.pk
+
+
+def test_camada_esperada_de_trabalho_acompanha_editar_item(camadas, mundo):
+    # A46: depois de `editar_item`, a publicação com o vínculo omitido mantém o vínculo novo do item.
+    esperada_x = _esperada(mundo, geometrias=('poligono',))
+    esperada_y = _esperada(mundo, geometrias=('poligono',))
+    primeira = _publicar(mundo, _criar(mundo, _poligonos()), nome='Camada', camada_esperada_id=esperada_x.pk)
+    revisao_atual = RevisaoEstudo.objects.get(pk=primeira.revisao_de_entrada_id)
+    item = ItemRevisao.objects.get(revisao=revisao_atual, camada_id=primeira.camada_id)
+    revisao.editar_item(mundo.operador, revisao_atual, item, revisao_atual.edicao, vinculo=esperada_y)
+    segunda = _publicar(mundo, _criar(mundo, _poligonos()), camada_id=primeira.camada_id, nome='Camada')
+    assert _item_da(segunda).camada_esperada_id == esperada_y.pk

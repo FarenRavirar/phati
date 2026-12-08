@@ -6,7 +6,7 @@
 // (PreToolUse) a chamada que contraria esse padrão.
 //
 // Estado: ${HOME}/.claude/state/executor-padrao/<session_id>.json
-//   { "padrao": "deepseek"|"haiku"|"codex"|null, "pedido_tarefa": ...|null }
+//   { "padrao": "deepseek"|"haiku"|"codex"|"gemini-ph"|"gemini-tati"|null, "pedido_tarefa": ...|null }
 // Executor efetivo = pedido_tarefa || padrao. Sem nenhum, o hook permite tudo.
 //
 // session_id ausente ou fora de [A-Za-z0-9_-]: não grava e não bloqueia (o id
@@ -22,35 +22,28 @@ const os = require('node:os');
 const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 
-const VALIDOS = new Set(['deepseek', 'haiku', 'codex']);
-const ALIAS = { deepseek: 'deepseek', haiku: 'haiku', codex: 'codex', luna: 'codex', gpt: 'codex' };
-const EXEC = '(deepseek|haiku|codex|luna|gpt)';
+const VALIDOS = new Set(['deepseek', 'haiku', 'codex', 'gemini-ph', 'gemini-tati']);
+const ALIAS = {
+  deepseek: 'deepseek', haiku: 'haiku', codex: 'codex', luna: 'codex', gpt: 'codex',
+  'gemini ph': 'gemini-ph', 'gemini tati': 'gemini-tati', tati: 'gemini-tati',
+};
+// "PH" e "Tati" só valem como executor depois de "use"/"como padrão" (ou com "Gemini"),
+// nunca soltos: "PH" é o nome do mantenedor e "pH" é a medida do solo. normalizarExecutor
+// aceita "PH" exato (maiúsculo) e recusa "pH"/"ph".
+const EXEC = '(deepseek|haiku|codex|luna|gpt|(?:gemini\\s+)?(?:ph|tati))';
+const MENCIONA_SOLTA = /\b(?:deepseek|haiku|codex|luna|gpt|gemini)\b/i;
 
 const WRAPPER_DEEPSEEK = 'phati-executor-deepseek';
 const WRAPPER_CODEX = 'phati-executor-codex';
+const WRAPPER_GEMINI = 'phati-executor-gemini';
 
 const PICO_DEEPSEEK_MSG = 'entrou no horário de pico DeepSeek; pergunte ao mantenedor por AskUserQuestion se quer continuar e, se sim, repita com --pico-aprovado';
 const RECUSA_DEEPSEEK_MSG = 'o mantenedor recusou o DeepSeek nesta janela de pico; siga a tarefa com o Haiku (Agent subagent_type executor; ajudante-haiku para leitura), sem perguntar de novo';
 
-// Pico comercial asiático da DeepSeek: seg-sex UTC em [01:00,04:00) e
-// [06:00,10:00). `agora` é ISO 8601 injetável (PHATI_AGORA_UTC) para teste.
-function calcularJanelaPico(agora) {
-  let quando;
-  if (typeof agora === 'string' && agora.trim() !== '') {
-    quando = new Date(agora);
-    if (Number.isNaN(quando.getTime())) quando = new Date();
-  } else {
-    quando = new Date();
-  }
-  const diaSemana = quando.getUTCDay();
-  if (diaSemana === 0 || diaSemana === 6) return null;
-  const hora = quando.getUTCHours();
-  let inicio;
-  if (hora >= 1 && hora < 4) inicio = '01';
-  else if (hora >= 6 && hora < 10) inicio = '06';
-  else return null;
-  return { id: `${quando.toISOString().slice(0, 10)}T${inicio}`, inicio };
-}
+// Pico DeepSeek: regra única em .claude/deepseek-horario.json, compartilhada
+// com o wrapper phati-executor-deepseek (fim de semana e feriados off-peak).
+// `agora` é ISO 8601 injetável (PHATI_AGORA_UTC) para teste.
+const { calcularJanelaPico } = require(path.join(__dirname, 'deepseek-horario.js'));
 
 function dirEstadoPico(home) {
   return process.env.PHATI_ESTADO_PICO_DIR
@@ -100,7 +93,6 @@ const PADRAO_COMO = new RegExp(
 const PADRAO_PARTIR = new RegExp(`\\ba\\s+partir\\s+(?:de|do|da|deste|desta|dos|das)\\b[^.\\n]{0,40}?\\b${EXEC}\\b`, 'i');
 // "use X" (sem padrão/a partir) = pedido só desta tarefa.
 const PEDIDO = new RegExp(`\\b(?:use|usa|usar|utilize)\\s+(?:o\\s+|a\\s+)?${EXEC}\\b`, 'i');
-const MENCIONA = new RegExp(`\\b${EXEC}\\b`, 'i');
 const DESFAZER = /\b(?:desfa[çc]a|desfaz|desfazer|remova|remover|tire|tirar|apague|apagar)\b[^.\n]{0,40}?\bpadr[ãa]o\b/i;
 const SEM_PADRAO = /\bsem\s+padr[ãa]o\b/i;
 
@@ -108,7 +100,22 @@ const OPERADORES = new Set([';', '&&', '||', '|', '&', '(', ')', '{', '}', '#'])
 
 function normalizarExecutor(token) {
   if (typeof token !== 'string') return null;
-  return ALIAS[token.toLowerCase()] || null;
+  const partes = token.trim().split(/\s+/);
+  const chave = partes[partes.length - 1];
+  if (chave === 'ph') return null; // "pH" (medida), nunca o executor
+  if (chave === 'PH') return 'gemini-ph';
+  return ALIAS[partes.join(' ').toLowerCase()] || null;
+}
+
+// Chave do Gemini ("ph"|"tati") de um executor gemini-*; null para os demais.
+function chaveGemini(executor) {
+  return executor === 'gemini-ph' ? 'ph' : executor === 'gemini-tati' ? 'tati' : null;
+}
+
+// Como o usuário chama o executor no Bash (texto da mensagem e da negativa).
+function chamadaDoExecutor(executor) {
+  const chave = chaveGemini(executor);
+  return chave ? `${WRAPPER_GEMINI} ${chave}` : `phati-executor-${executor}`;
 }
 
 function sessaoValida(id) {
@@ -177,7 +184,7 @@ function interpretarPrompt(prompt) {
     if (executor) return { mudou: true, pedido_tarefa: executor };
   }
 
-  if (!MENCIONA.test(prompt)) {
+  if (!MENCIONA_SOLTA.test(prompt)) {
     return { mudou: true, pedido_tarefa: null };
   }
 
@@ -285,7 +292,7 @@ function coletarWrappers(comando, acc) {
     const base = path.basename(cmd[0]);
     if ((base === 'bash' || base === 'sh') && cmd.length >= 3 && SHELL_C.test(cmd[1])) {
       coletarWrappers(cmd[2], acc);
-    } else if (base === WRAPPER_DEEPSEEK || base === WRAPPER_CODEX) {
+    } else if (base === WRAPPER_DEEPSEEK || base === WRAPPER_CODEX || base === WRAPPER_GEMINI) {
       acc.push({ wrapper: base, args: cmd.slice(1) });
     }
   };
@@ -326,7 +333,7 @@ function decidirPicoBash(comando, janela, home) {
 
 function motivoExecutor(executor) {
   return `Executor padrão/pedido do chat: ${executor}. `
-    + `Chame phati-executor-${executor} pelo Bash; não troque de executor por conta própria.`;
+    + `Chame ${chamadaDoExecutor(executor)} pelo Bash; não troque de executor por conta própria.`;
 }
 
 function motivoHaiku(wrapperChamado) {
@@ -347,11 +354,16 @@ function decidirBash(comando, efetivo) {
 
   const permitidos = efetivo === 'deepseek' ? new Set([WRAPPER_DEEPSEEK])
     : efetivo === 'codex' ? new Set([WRAPPER_CODEX])
-      : new Set();
+      : chaveGemini(efetivo) ? new Set([WRAPPER_GEMINI])
+        : new Set();
 
   for (const inv of invocacoes) {
     if (!permitidos.has(inv.wrapper)) {
       return efetivo === 'haiku' ? motivoHaiku(inv.wrapper) : motivoExecutor(efetivo);
+    }
+    // Gemini tem duas chaves: a chamada tem de usar a do executor efetivo, sem trocar.
+    if (chaveGemini(efetivo) && inv.posicionais[0] !== chaveGemini(efetivo)) {
+      return motivoExecutor(efetivo);
     }
   }
   return null;
@@ -447,7 +459,7 @@ function decidirPreToolUse(entrada, estado, home, agora) {
 
   if (entrada.tool_name === 'Agent') {
     const sub = input.subagent_type;
-    if ((sub === 'executor' || sub === 'ajudante-haiku') && (efetivo === 'deepseek' || efetivo === 'codex')) {
+    if ((sub === 'executor' || sub === 'ajudante-haiku') && efetivo !== 'haiku') {
       // Mantenedor recusou o DeepSeek nesta janela de pico: o Haiku é o caminho.
       if (efetivo === 'deepseek' && janelaPicoRecusada(base, janela)) return null;
       return motivoExecutor(efetivo);
@@ -545,6 +557,9 @@ module.exports = {
   janelaPicoRecusada,
   processarPostToolUse,
   classificarRespostaPico,
+  chamadaDoExecutor,
+  chaveGemini,
+  WRAPPER_GEMINI,
   PICO_DEEPSEEK_MSG,
   RECUSA_DEEPSEEK_MSG,
 };

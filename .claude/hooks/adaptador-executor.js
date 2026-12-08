@@ -7,6 +7,12 @@ const path = require('node:path');
 
 const RAIZ = path.resolve(__dirname, '..', '..');
 const SETTINGS = path.join(RAIZ, '.claude', 'settings.json');
+// Marca de processo do caminho do executor. O adaptador é chamado pelo plugin do
+// OpenCode e pelo hook do Codex — nunca pela sessão principal do Claude Code, que
+// executa os hooks direto. O `delegar-executor-gate` usa esta variável para saber
+// que está no executor e não aplicar a regra de delegação. Fica no ambiente do
+// processo filho do hook, não no `tool_input`: o comando do agente não a alcança.
+const MARCA_EXECUTOR = 'PHATI_EXECUTOR_ADAPTADOR';
 
 function negado(motivo) { return { decisao: 'deny', motivo: String(motivo || 'hook sem motivo') }; }
 
@@ -57,7 +63,7 @@ function adaptar(entrada, { settingsPath = SETTINGS } = {}) {
       if (hook?.type !== 'command' || typeof hook.command !== 'string' || !hook.command) continue;
       const processo = spawnSync(hook.command, {
         shell: true, cwd: atual.cwd, input: JSON.stringify(atual), encoding: 'utf8',
-        env: { ...process.env, CLAUDE_PROJECT_DIR: RAIZ }, maxBuffer: 1024 * 1024,
+        env: { ...process.env, CLAUDE_PROJECT_DIR: RAIZ, [MARCA_EXECUTOR]: '1' }, maxBuffer: 1024 * 1024,
       });
       if (processo.error || processo.signal) return negado(`falha ao executar hook: ${processo.error?.message || processo.signal}`);
       const veredito = lerSaidaHook(processo.stdout, processo.stderr, processo.status);

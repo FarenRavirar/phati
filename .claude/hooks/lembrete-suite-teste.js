@@ -1,25 +1,28 @@
 #!/usr/bin/env node
-// lembrete-suite-teste — PreToolUse(Bash): lembra a regra de teste sem nunca negar.
+// lembrete-suite-teste — PreToolUse(Bash): lembra a regra de teste sem nunca negar
+// nem perguntar.
 //
 // Regra do mantenedor (2026-12-02): durante o trabalho roda só o teste do arquivo
 // alterado, do caso ou do afetado; a suíte completa roda uma vez, no fim total do
-// trabalho; na dúvida, perguntar a ele. Este hook não é barreira, é lembrete:
+// trabalho; na dúvida, perguntar a ele. Ordem do mantenedor (2026-12-05): suíte
+// completa não pede aprovação; o hook só lembra via additionalContext. Este hook
+// não é barreira, é lembrete:
 //   - restrito (arquivo, caso, afetado): passa sem nada;
-//   - claramente completo: permissionDecision "ask" perguntando se é o fim total;
-//   - duvidoso (pasta, glob parcial, filtro por pacote): permite e injeta
-//     additionalContext mandando perguntar ao mantenedor se houver dúvida.
+//   - claramente completo: additionalContext lembrando a regra e o fim total;
+//   - duvidoso (pasta, glob parcial, filtro por pacote): additionalContext mandando
+//     perguntar ao mantenedor se houver dúvida.
 //
-// Decisão: hook PreToolUse sem deny · fonte: https://code.claude.com/docs/en/hooks
-// (PreToolUse decision control: allow/deny/ask/defer, permissionDecisionReason e
-// additionalContext) · escalável: um classificador sobre o shell-analise que já
-// entende rtk, rtk bypass, bash/sh -c e cd encadeado · robusto: falha aberta e
-// nenhum caminho devolve deny · dinâmico: a forma do comando decide, sem lista de
-// arquivos nem de pacotes.
+// Decisão: hook PreToolUse só com additionalContext, sem ask e sem deny · fonte:
+// https://code.claude.com/docs/en/hooks (PreToolUse additionalContext) · escalável:
+// um classificador sobre o shell-analise que já entende rtk, rtk bypass, bash/sh -c
+// e cd encadeado · robusto: falha aberta e nenhum caminho devolve ask ou deny ·
+// dinâmico: a forma do comando decide, sem lista de arquivos nem de pacotes.
 //
 // Limites conhecidos, de propósito:
 //   - `node --test` com `*.test.js`/`**/*.test.js` conta como completo; glob com
 //     prefixo de pasta é duvidoso.
-//   - `npm run testes:python -- -- <caminho>` conta como restrito (alvo depois de `--`).
+//   - alvo depois de `--` (npm e turbo) por arquivo é restrito; `.`, `./`, `..` ou `../`
+//     é suíte completa, e o mesmo classificador decide para os dois.
 //   - CI não passa por hook de Claude Code; a regra vale para o agente local.
 
 'use strict';
@@ -29,9 +32,9 @@ const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const { percorrer } = require(path.join(__dirname, 'shell-analise.js'));
 
-const MENSAGEM_ASK = 'Teste restrito é durante o trabalho; a suíte completa roda uma vez, no fim total do trabalho. '
-  + 'Este comando parece rodar a suíte completa ({motivo}). É o fim total do trabalho? '
-  + 'Se não for, rode só o teste do arquivo alterado (ou caso/afetado).';
+const MENSAGEM_COMPLETA = 'Regra do projeto (AGENTS.md §Testes): durante o trabalho, só o teste do arquivo alterado (ou caso/afetado); '
+  + 'a suíte completa roda uma vez, no fim total do trabalho. Este comando parece rodar a suíte completa ({motivo}). '
+  + 'Se não for o fim total do trabalho, rode só o teste do arquivo alterado (ou caso/afetado).';
 const MENSAGEM_DUVIDA = 'Regra do projeto (AGENTS.md §Testes): durante o trabalho, só o teste do arquivo alterado (ou caso/afetado); '
   + 'a suíte completa roda uma vez, no fim total do trabalho. Este comando ({motivo}) pode ser parcial ou completo; '
   + 'em caso de dúvida sobre ser o fim total, a decisão é do mantenedor.';
@@ -135,8 +138,19 @@ function filtroDePacote(flags, depois) {
   return depois.some((p) => !p.din && (nomes.includes(p.v) || nomes.some((f) => p.v.startsWith(`${f}=`))));
 }
 
-function temAlvo(depois) {
-  return depois.some((p) => p.din || (!p.v.startsWith('-') && p.v !== '--'));
+// Alvos depois de `--` que executam a suíte inteira: o próprio repositório.
+const ALVOS_SUITE_INTEIRA = new Set(['.', './', '..', '../']);
+
+// Um só classificador do que vem depois de `--`, usado por turbo e npm: alvo de raiz
+// (`.`, `./`, `..`, `../`) é suíte completa; qualquer outro alvo é restrito; nada é completo.
+function classificarAlvoDepois(depois, rotulo, motivoSemFiltro) {
+  if (depois.some((p) => p.din)) return { decisao: 'duvida', motivo: 'alvo depende de variável' };
+  const alvos = depois.filter((p) => !p.din && !p.v.startsWith('-') && p.v !== '--');
+  if (alvos.some((p) => ALVOS_SUITE_INTEIRA.has(p.v))) {
+    return { decisao: 'completa', motivo: `${rotulo} com alvo de raiz depois de --` };
+  }
+  if (alvos.length > 0) return { decisao: 'restrito', motivo: `${rotulo} com alvo depois de --` };
+  return { decisao: 'completa', motivo: motivoSemFiltro };
 }
 
 function classificarPytest(args, cwds) {
@@ -182,9 +196,7 @@ function classificarTurbo(args) {
   const tarefas = (indiceRun >= 0 ? posicionais.slice(indiceRun + 1) : posicionais).map((p) => p.v);
   if (!tarefas.some((t) => /^test/i.test(t))) return null;
   if (filtroDePacote(flags, depois)) return { decisao: 'duvida', motivo: 'turbo com filtro por pacote/afetado' };
-  if (depois.some((p) => p.din)) return { decisao: 'duvida', motivo: 'alvo depende de variável' };
-  if (temAlvo(depois)) return { decisao: 'restrito', motivo: 'turbo com alvo depois de --' };
-  return { decisao: 'completa', motivo: 'turbo run de teste sem filtro' };
+  return classificarAlvoDepois(depois, 'turbo', 'turbo run de teste sem filtro');
 }
 
 function classificarNpm(args, cwds) {
@@ -205,9 +217,7 @@ function classificarNpm(args, cwds) {
   else if (primeiro === 'run' || primeiro === 'run-script') script = posicionais[1]?.v ?? null;
   if (!script || !/^test/i.test(script)) return null;
   if (filtroDePacote(flags, depois)) return { decisao: 'duvida', motivo: `script ${script} com filtro por pacote/afetado` };
-  if (depois.some((p) => p.din)) return { decisao: 'duvida', motivo: 'alvo depende de variável' };
-  if (temAlvo(depois)) return { decisao: 'restrito', motivo: `script ${script} com alvo depois de --` };
-  return { decisao: 'completa', motivo: `script ${script} sem filtro` };
+  return classificarAlvoDepois(depois, `script ${script}`, `script ${script} sem filtro`);
 }
 
 function scriptDeSuiteNoRepo(nome, cwds) {
@@ -304,8 +314,7 @@ function emitir(resultado, comando) {
     console.log(JSON.stringify({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
-        permissionDecision: 'ask',
-        permissionDecisionReason: `${MENSAGEM_ASK.replace('{motivo}', resultado.motivo)}\n\nComando: ${trecho}`,
+        additionalContext: `${MENSAGEM_COMPLETA.replace('{motivo}', resultado.motivo)}\n\nComando: ${trecho}`,
       },
     }));
     return;

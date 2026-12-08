@@ -3,14 +3,26 @@ vazio, filtro, página inválida, outra empresa invisível, botões por permiss�
 segue com o mesmo template de lista até a T4.4a."""
 
 import re
+from datetime import date
 from uuid import uuid4
 
 import pytest
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
+from catalogo.testes.suporte_area import feicao as feicao_sintetica
+from catalogo.testes.suporte_area import item as item_de_revisao
+from catalogo.testes.suporte_area import nova_camada
+from catalogo.testes.suporte_area import revisao as revisao_de
+from identidade.models import Pessoa
 from projeto.escopo import CHAVE_EMPRESA
+from projeto.testes.suporte_anexos_contagem import (
+    anexo, anexo_arquivado, anexo_eliminado, anexo_link, cargo_sem_baixar, cliente_com_concessao, contagens,
+)
+from projeto.testes.conftest import SENHA
 from territorio.models import Empresa, Fazenda, NivelDivisao
 
 
@@ -21,6 +33,85 @@ def _sem_nonce(resposta):
 def _conteudo(html):
     """Só o conteúdo da página: o seletor da sidebar repete nomes de empresa e fazenda, fora do `<main>`."""
     return html.split('<main')[1]
+
+
+def _link_da_fazenda(cenario, fazenda):
+    """Link da fazenda na lista (`/empresa/<id>/fazenda/<id>/`): prova que a linha existe, sem depender do nome genérico."""
+    return f'href="/empresa/{cenario.x.pk}/fazenda/{fazenda.pk}/"'
+
+
+def _celula_de_area(html, nome):
+    """Célula "Área (ha)" da linha da fazenda `nome`: o primeiro `<td data-alinhar="direita">` do `<tr>` dela."""
+    linha = html.split(f'>{nome}</a>', 1)[1].split('</tr>', 1)[0]
+    return linha.split('<td data-alinhar="direita">', 1)[1].split('</td>', 1)[0]
+
+
+def test_lista_mostra_so_ativos_por_fazenda_com_baixar(cliente_logado, conta, cenario, conceder_direto, arm):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    for _ in range(2):
+        anexo(cenario, cenario.f1, autor=conta.pessoa)
+    anexo_arquivado(cenario, cenario.f1, conta.pessoa)  # arquivado fica fora da contagem (decisão 20)
+    anexo_eliminado(cenario, cenario.f1, conta.pessoa)  # eliminado também
+    html = cliente_logado.get('/empresas/').content.decode()
+    assert contagens(html) == ['2 anexos', '0 anexos']  # F1 e F2 em ordem de nome; F2 é zero com permissão, não ausente
+
+
+def test_lista_singular_com_um_anexo(cliente_logado, conta, cenario, conceder_direto, arm):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.f2, autor=conta.pessoa)
+    assert contagens(cliente_logado.get('/empresas/').content.decode()) == ['0 anexos', '1 anexo']
+
+
+def test_lista_sem_baixar_nao_mostra_numero_nenhum(cpf_novo, conceder_direto, cenario, conta, arm):
+    documento = anexo(cenario, cenario.f1, autor=conta.pessoa)
+    # Com a categoria do anexo: a permissão de baixar é o que falta, então é ela que esconde o número.
+    cliente = cliente_com_concessao(cpf_novo, conceder_direto, cargo_sem_baixar(cenario), cenario.x, (documento.categoria_dado,))
+    html = cliente.get('/empresas/').content.decode()
+    assert _link_da_fazenda(cenario, cenario.f1) in html.split('<main')[1]  # a F1 aparece (tem `ver`), pelo link dela
+    assert contagens(html) == []  # sem número algum: nem 0 (ausente ≠ zero)
+
+
+def test_lista_tecnico_sem_categoria_nao_mostra_numero(cpf_novo, conceder_direto, cenario, conta, arm):
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    cliente = cliente_com_concessao(cpf_novo, conceder_direto, cenario.cargos_x['tecnico'], cenario.x)  # sem categoria de dado
+    html = cliente.get('/empresas/').content.decode()
+    assert _link_da_fazenda(cenario, cenario.f1) in html.split('<main')[1]  # a F1 aparece, pelo link dela
+    assert contagens(html) == []
+
+
+def test_lista_sem_armazenamento_mostra_o_numero_de_anexos_que_existem(cliente_logado, conta, cenario, conceder_direto):
+    """P12 (2026-12-07): sem `CLOUDINARY_URL` a contagem segue (é do banco); o link e os arquivos existentes entram nela."""
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    anexo_link(cenario, cenario.f1, autor=conta.pessoa)  # link (sem armazenamento) entra na contagem da F1
+    html = cliente_logado.get('/empresas/').content.decode()
+    assert _link_da_fazenda(cenario, cenario.f1) in html.split('<main')[1]  # a F1 aparece, pelo link dela
+    assert contagens(html) == ['2 anexos', '0 anexos']  # F1 com arquivo e link; F2 é zero com permissão (ausente ≠ zero)
+
+
+def test_lista_nao_mostra_fazenda_de_outra_empresa_nem_a_contagem_dela(cliente_logado, conta, cenario, conceder_direto, arm):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.fy, autor=conta.pessoa)  # categoria de dado da Y: não conta para X
+    anexo(cenario, cenario.f1, autor=conta.pessoa)  # cria a categoria de dado de X; sem ela a seção não existe
+    html = cliente_logado.get('/empresas/').content.decode()
+    assert 'FY' not in html.split('<main')[1]
+    assert contagens(html) == ['1 anexo', '0 anexos']  # só F1 e F2, de X; o anexo de FY não entra
+
+
+def test_lista_faz_as_mesmas_consultas_com_mais_fazendas(cliente_logado, conta, cenario, conceder_direto, arm):
+    """Sem N+1: a contagem de uma página custa o mesmo número de consultas com 2 ou com 10 fazendas com anexos."""
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.f1, autor=conta.pessoa)  # com anexo já na primeira medição: as duas leituras pagam o mesmo
+    anexo(cenario, cenario.f2, autor=conta.pessoa)
+    with CaptureQueriesContext(connection) as duas:
+        cliente_logado.get('/empresas/')
+    Fazenda.objects.bulk_create(Fazenda(empresa=cenario.x, nome=f'Fazenda Consulta {n:02d}') for n in range(8))
+    for fazenda in Fazenda.objects.filter(empresa=cenario.x, nome__startswith='Fazenda Consulta'):
+        anexo(cenario, fazenda, autor=conta.pessoa)
+    with CaptureQueriesContext(connection) as dez:
+        resposta = cliente_logado.get('/empresas/')
+    assert contagens(resposta.content.decode()) == ['1 anexo'] * 10  # F1, F2 e as 8 novas, uma página só
+    assert len(dez) == len(duas)
 
 
 @pytest.fixture
@@ -125,6 +216,32 @@ def test_nome_hostil_sai_escapado(admin_de_x, cenario):
 def test_busca_hostil_sai_escapada_no_campo(admin_de_x):
     html = admin_de_x.get('/empresas/', {'busca': '"><script>x</script>'}).content.decode()
     assert '"><script>x</script>' not in html
+
+
+def test_mais_acoes_da_empresa_leva_ao_armazenamento_so_com_a_acao(admin_de_x, cenario, cpf_novo, conceder_direto):
+    url_armazenamento = reverse('empresa_armazenamento', kwargs={'empresa_id': cenario.x.pk})
+    url_empresa = reverse('empresa', kwargs={'empresa_id': cenario.x.pk})
+    assert url_armazenamento in admin_de_x.get(url_empresa).content.decode()  # Administrador da empresa inteira
+    # Curador sem a ação no alvo Empresa não vê o link (telas §9: só com `ajustar_cota_armazenamento`).
+    cpf = cpf_novo()
+    curadora = Pessoa.objects.criar(nome='Curadora sintética', email='curadora@exemplo.test', cpf=cpf)
+    curadora.set_password(SENHA)
+    curadora.save()
+    conceder_direto(curadora, cenario.cargos_x['curador'], cenario.x)
+    cliente = Client()
+    assert cliente.post('/entrar', {'cpf': cpf, 'senha': SENHA}).status_code == 302
+    assert url_armazenamento not in cliente.get(url_empresa).content.decode()
+
+
+def test_lista_global_de_fazendas_so_mostra_armazenamento_da_plataforma_ao_administrador_da_plataforma(
+        admin_de_x, cliente_logado, conta, cenario):
+    url_plataforma = reverse('armazenamento_plataforma')
+    assert url_plataforma not in admin_de_x.get('/empresas/').content.decode()  # Administrador de empresa: sem o link
+    conta.pessoa.administrador_plataforma = True
+    conta.pessoa.save(update_fields=['administrador_plataforma'])
+    html = cliente_logado.get('/empresas/').content.decode()
+    assert url_plataforma in html
+    assert 'Armazenamento da plataforma' in html
 
 
 def test_pagina_sem_style_inline(admin_de_x):
@@ -242,6 +359,29 @@ def test_municipio_preenchido_aparece_na_lista_e_so_o_vazio_vira_sem_dados(admin
     html = _conteudo(admin_de_x.get('/empresas/').content.decode())
     assert '<td>Sorriso</td>' in html
     assert html.count('<td>Sem dados</td>') == 14
+
+
+def test_area_mostra_fonte_e_data_formatada_ou_sem_informacao(admin_de_x, conta, cenario):
+    # R13: a célula de área traz a fonte e a data de referência da versão; sem data, "Sem informação" (não zero).
+    estudo_f1, camada_f1, versao_f1 = nova_camada(cenario.f1, conta.pessoa, data_referencia=date(2026, 1, 15))
+    feicao_sintetica(versao_f1)
+    item_de_revisao(revisao_de(estudo_f1, conta.pessoa), camada_f1, versao_f1, limite=True)
+
+    estudo_f2, camada_f2, versao_f2 = nova_camada(cenario.f2, conta.pessoa, data_referencia=None)
+    feicao_sintetica(versao_f2)
+    item_de_revisao(revisao_de(estudo_f2, conta.pessoa), camada_f2, versao_f2, limite=True)
+
+    html = _conteudo(admin_de_x.get('/empresas/').content.decode())
+    area_f1 = _celula_de_area(html, 'F1')
+    assert 'Sem dados' not in area_f1
+    assert camada_f1.nome in area_f1
+    assert '15/01/2026' in area_f1
+    assert ',' in area_f1  # área no padrão pt-BR
+
+    area_f2 = _celula_de_area(html, 'F2')
+    assert 'Sem dados' not in area_f2  # há área; falta só a data de referência
+    assert camada_f2.nome in area_f2
+    assert 'Sem informação' in area_f2
 
 
 def test_deslogado_vai_a_entrada_e_senha_temporaria_vai_a_troca(cliente_logado, conta, cenario):
@@ -471,3 +611,13 @@ def test_usuario_sem_exportar_na_empresa_nao_ve_link_nem_rota(cliente_logado, co
     assert em_y.status_code == 200
     assert '/fazendas.csv' not in _conteudo(em_y.content.decode())
     assert cliente_logado.get('/fazendas.csv', {'empresa': cenario.y.pk}).status_code == 403
+
+
+def test_lista_com_armazenamento_ligado_conta_arquivo_e_link(cliente_logado, conta, cenario, conceder_direto, arm):
+    """Achado 7 (016 T8.5, G6 ii): com o armazenamento ligado a contagem soma arquivo e link da fazenda; o link não usa o
+    provedor, então ligar ou desligar o armazenamento não pode tirá-lo da conta."""
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    anexo_link(cenario, cenario.f1, autor=conta.pessoa)
+    html = cliente_logado.get('/empresas/').content.decode()
+    assert contagens(html) == ['2 anexos', '0 anexos']

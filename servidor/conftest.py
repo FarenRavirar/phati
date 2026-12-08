@@ -7,6 +7,12 @@ from comum.sintetico import cpf_sintetico
 
 
 @pytest.fixture(autouse=True)
+def _piso_do_convite_zero(settings):
+    # Sem piso nos testes comuns (cada convite esperaria 500 ms); o teste do tempo do convite põe o valor de produção.
+    settings.CONVITE_PISO_DE_TEMPO_MS = 0
+
+
+@pytest.fixture(autouse=True)
 def _fechar_conexao_app():
     # Conexão aberta do papel `app` impede o pytest-django de descartar o banco de teste.
     yield
@@ -108,17 +114,10 @@ def conceder_direto(db):
 
 @pytest.fixture
 def catalogo_da_corrida(transactional_db):
-    """O teste transacional esvazia o catálogo: recarrega o que as migrações 0001 e 0007 gravam, antes do `cenario`."""
-    from importlib import import_module
+    """O teste transacional esvazia o catálogo: recarrega o que as migrações gravam, antes do `cenario`."""
+    from permissao.testes.suporte import recarregar_catalogo
 
-    from permissao.models import Permissao
-
-    for migracao in ('permissao.migrations.0001_initial', 'permissao.migrations.0007_acoes_territorio',
-                     'permissao.migrations.0010_acao_monitor_google', 'permissao.migrations.0011_ver_auditoria',
-                     'permissao.migrations.0012_cargo_de_base',
-                     'permissao.migrations.0013_ver_atividade', 'permissao.migrations.0014_acoes_estudo'):
-        for codigo, descricao, delegavel in import_module(migracao).ACOES:
-            Permissao.objects.get_or_create(codigo=codigo, defaults={'descricao': descricao, 'delegavel': delegavel})
+    recarregar_catalogo()
 
 
 @pytest.fixture

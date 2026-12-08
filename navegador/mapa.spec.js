@@ -414,7 +414,7 @@ test('sem alcance à fazenda, a rota de camadas dá 404 por URL direta; deslogad
   const resposta = await page.request.get(caminho);
   expect(resposta.status()).toBe(404);
   expect(await resposta.text()).not.toContain('FeatureCollection');
-  const anonimo = await (await browser.newContext({ baseURL })).newPage();
+  const anonimo = await (await browser.newContext({ baseURL, viewport: test.info().project.use.viewport })).newPage();
   const login = await anonimo.request.get(caminho, { maxRedirects: 0 });
   expect(login.status()).toBe(302);
   expect(login.headers().location).toContain('/entrar');
