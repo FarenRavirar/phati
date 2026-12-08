@@ -582,6 +582,7 @@ def test_armazenamento_em_memoria_injeta_falha_e_nao_guarda_o_objeto():
     (b'\x89PNG\r\n\x1a\n x', 'anexos/d6f2a1c4-8a7d-4c6b-9e10-1234567890ab', 'image', 'png'),
     (b'PK\x03\x04 x', PUBLIC_ID_RAW, 'raw', 'xlsx'),
     (b'PK\x03\x04 x', 'anexos/2c9a2b1e-8a7d-4c6b-9e10-1234567890ab.docx', 'raw', 'docx'),
+    (b'\x00\x01 sem assinatura', PUBLIC_ID, 'image', ''),  # caminho infeliz: nenhuma assinatura conhecida, formato vazio
 ])
 def test_armazenamento_em_memoria_devolve_formato_coerente_com_os_bytes(dados, public_id, resource_type, formato):
     """O falso devolve o tipo como o provedor (016 R4/R18): assinatura em `image`, extensão do public_id em `raw`."""
@@ -624,8 +625,25 @@ def test_listar_sem_created_at_devolve_criado_em_nulo_sem_falhar():
 
 
 @pytest.mark.parametrize('bruto', ['26/10/2025 14:27', '2025-10-26T14:27:40+00:00', 12345, ''])
-def test_listar_created_at_mal_formado_e_recusado(bruto):
-    adaptador, _ = _adaptador(_json({'resources': [{**_recurso('anexos/a'), 'created_at': bruto}]}), _json({'resources': []}))
-    itens = adaptador.listar('anexos/')
-    with pytest.raises(FalhaDeArmazenamento, match='Resposta inválida'):
-        list(itens)
+def test_listar_created_at_mal_formado_vira_sem_idade_e_nao_interrompe_a_listagem(bruto):
+    """Achado G3 (PR 133): uma data ruim não pode abortar a listagem no meio. Sem idade o órfão não é apagado (R11)."""
+    adaptador, _ = _adaptador(
+        _json({'resources': [
+            {**_recurso('anexos/a'), 'created_at': bruto},
+            {**_recurso('anexos/b'), 'created_at': '2025-10-27T00:00:00Z'},
+        ]}),
+        _json({'resources': []}),  # raw
+    )
+    itens = list(adaptador.listar('anexos/'))
+    assert [(item.public_id, item.criado_em) for item in itens] == [
+        ('anexos/a', None),
+        ('anexos/b', datetime(2025, 10, 27, 0, 0, 0, tzinfo=timezone.utc)),
+    ]
+
+
+def test_falso_s3_devolve_o_formato_como_o_provedor_devolveria():
+    """Achado 11 (016 T8.5, G1 ii): o dublê devolvia `formato=''`. A Admin API traz `format` no upload de imagem (pela
+    assinatura do arquivo) e a extensão do public_id é o formato em `raw` (doc de upload: extensão só em raw)."""
+    falso = ArmazenamentoFalsoS3()
+    assert falso.enviar(b'%PDF-1.4 sintetico', public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,)).formato == 'pdf'
+    assert falso.enviar(b'xlsx', public_id=PUBLIC_ID_RAW, resource_type='raw', tags=(TAG_ANEXO,)).formato == 'xlsx'

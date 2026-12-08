@@ -580,6 +580,20 @@ def test_desarquivar_anexo_post_volta_a_ativo_e_redireciona(base, admin, arm):
     assert EventoAuditoria.objects.filter(acao='documento_desarquivado', alvo_id=documento.pk).count() == 1
 
 
+@pytest.mark.parametrize('recusa, codigo', [(documentos.MENSAGEM_TRAVA_OCUPADA, 409), ('Validade inválida.', 400)])
+def test_desarquivar_anexo_com_trava_ocupada_responde_409_e_outra_recusa_400(base, admin, arm, monkeypatch, recusa, codigo):
+    """Trava da fazenda ocupada é "em andamento" (409, repetível); entrada inválida e demais recusas seguem 400."""
+    documento = _anexo_arquivado(base, admin)
+
+    def recusar(pessoa, alvo):
+        raise DocumentoRecusado(recusa)
+
+    monkeypatch.setattr(documentos, 'desarquivar_documento', recusar)
+    resposta = admin.cliente.post(_url_anexo('anexo_desarquivar', documento))
+    assert resposta.status_code == codigo
+    assert Documento.objects.get(pk=documento.pk).estado == 'arquivado'  # recusado: nada mudou
+
+
 def test_desarquivar_anexo_get_mostra_confirmacao_e_nao_muda(base, admin, arm):
     documento = _anexo_arquivado(base, admin)
     resposta = admin.cliente.get(_url_anexo('anexo_desarquivar', documento))
@@ -639,6 +653,20 @@ def test_categoria_editar_e_arquivar_checam_a_acao(cenario, curador_f1, tecnico,
     assert categoria.arquivada_em is not None
 
 
+@pytest.mark.parametrize('recusa, codigo', [(documentos.MENSAGEM_TRAVA_CATEGORIA_OCUPADA, 409), ('Validade inválida.', 400)])
+def test_arquivar_categoria_com_trava_ocupada_responde_409_e_outra_recusa_400(cenario, curador_f1, base, monkeypatch, recusa,
+                                                                             codigo):
+    """Trava da categoria ocupada é "em andamento" (409, repetível); outra recusa do serviço segue 400. Sem arquivar."""
+    def recusar(pessoa, categoria, agora=None):
+        raise DocumentoRecusado(recusa)
+
+    monkeypatch.setattr(documentos, 'arquivar_categoria', recusar)
+    arquivar = reverse('documento_categoria_arquivar', kwargs={'empresa_id': cenario.x.pk, 'categoria_id': base['categoria'].pk})
+    assert curador_f1.cliente.post(arquivar).status_code == codigo
+    base['categoria'].refresh_from_db()
+    assert base['categoria'].arquivada_em is None
+
+
 # --- Cota de armazenamento (R24, R25) -------------------------------------------------------------------------------------
 
 
@@ -668,6 +696,18 @@ def test_ajustar_cota_define_altera_e_limpa_com_auditoria(cenario, admin):
     assert eventos.count() == 1
     assert admin.cliente.post(_url_armazenamento_fazenda(cenario, fazenda), {'cota_mb': ''}).status_code == 302
     assert CotaArmazenamento.objects.get(fazenda=fazenda).cota_bytes is None
+
+
+@pytest.mark.parametrize('recusa, codigo', [(documentos.MENSAGEM_TRAVA_OCUPADA, 409), ('Validade inválida.', 400)])
+def test_ajustar_cota_com_trava_ocupada_responde_409_e_outra_recusa_400(cenario, admin, monkeypatch, recusa, codigo):
+    """Trava da fazenda ocupada no ajuste de cota é 409 (repetível); a recusa comum segue 400. Nada é gravado."""
+    def recusar(pessoa, fazenda, cota_bytes):
+        raise DocumentoRecusado(recusa)
+
+    monkeypatch.setattr(documentos, 'ajustar_cota', recusar)
+    resposta = admin.cliente.post(_url_armazenamento_fazenda(cenario, cenario.f1), {'cota_mb': '2'})
+    assert resposta.status_code == codigo
+    assert not CotaArmazenamento.objects.exists()
 
 
 @pytest.mark.parametrize('valor', ['0', '-1', '1.5', 'abc', '١'])
@@ -1216,3 +1256,15 @@ def test_sem_cloudinary_acao_sem_permissao_segue_404_e_nao_503(admin, base, usua
     _desligar_armazenamento(monkeypatch)
     assert usuario.cliente.post(_url_anexo('anexo_arquivar', documento)).status_code == 404
     assert usuario.cliente.post(_url_anexo('anexo_validade', documento), {'validade_em': '2031-05-01'}).status_code == 404
+
+
+# --- Papel `app` com RLS (E046, 016 achado 4): a checagem de categoria roda dentro de `com_permissao` -------------------
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_categorias_da_empresa_sob_o_papel_app_com_rls(catalogo_da_corrida, base, admin, curador_f1, tecnico, como_app):
+    """Com `pode_gerenciar_categoria`, a tela abre (200) para quem tem a ação, inclusive o Curador só de uma fazenda, e
+    nega (404) ao Técnico. Montado como dono antes de `como_app`: o papel `app` só enxerga dado já gravado."""
+    url = reverse('documentos_categorias', kwargs={'empresa_id': base['cenario'].x.pk})
+    assert admin.cliente.get(url).status_code == 200
+    assert curador_f1.cliente.get(url).status_code == 200
+    assert tecnico.cliente.get(url).status_code == 404  # caso negativo: sem a ação, nada da empresa aparece
