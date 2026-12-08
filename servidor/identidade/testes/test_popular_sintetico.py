@@ -2,6 +2,7 @@
 
 import json
 from io import StringIO
+from types import SimpleNamespace
 
 import pytest
 from django.core.management import call_command
@@ -365,3 +366,44 @@ def test_segunda_execucao_nao_duplica_documento_cota_nem_revisao(dados):
 def _contagens():
     return (Pessoa.objects.count(), Documento.objects.count(), CotaArmazenamento.objects.count(),
             RevisaoEstudo.objects.count(), CategoriaDocumento.objects.count())
+
+
+def test_credencial_com_palavra_do_nome_e_sorteada_de_novo(db, monkeypatch, settings, tmp_path):
+    # 'gama' vem de 'Usuaria Gama': o validador (R3) recusa essa senha. O sorteio refeito é o que o seed usa.
+    from identidade.management.commands import popular_sintetico as comando
+
+    settings.PACOTES_DIR = tmp_path / 'pacotes'
+    monkeypatch.setenv('PHATI_AMBIENTE', 'teste')
+    sorteio_real = comando.secrets.token_urlsafe
+    sorteios = iter(['abcgamaXYZ0123456789abc'])
+    monkeypatch.setattr(comando, 'secrets', SimpleNamespace(token_urlsafe=lambda n: next(sorteios, None) or sorteio_real(n)))
+    saida = StringIO()
+    call_command('popular_sintetico', stdout=saida)
+    credencial = json.loads(saida.getvalue())['senha']
+    assert 'gama' not in credencial.casefold()
+    assert credencial != 'abcgamaXYZ0123456789abc'
+
+
+def test_credencial_recusada_em_todo_sorteio_levanta_no_teto_sem_gravar_nada(db, monkeypatch):
+    from identidade.management.commands import popular_sintetico as comando
+
+    monkeypatch.setenv('PHATI_AMBIENTE', 'teste')
+    sorteios = []
+
+    def sempre_com_palavra(n):
+        sorteios.append(n)
+        return 'gama' + 'a' * 20
+
+    monkeypatch.setattr(comando, 'secrets', SimpleNamespace(token_urlsafe=sempre_com_palavra))
+    with pytest.raises(CommandError, match='credencial_nao_gerada'):
+        call_command('popular_sintetico', stdout=StringIO())
+    assert len(sorteios) == comando.TETO_DE_SORTEIOS
+    assert not Pessoa.objects.exists()
+
+
+def test_nomes_do_seed_cobrem_as_pessoas_gravadas(dados):
+    # Se o seed ganhar uma pessoa e a lista de nomes não, o sorteio deixa de conferir o nome dela.
+    from identidade.management.commands.popular_sintetico import NOMES_DAS_PESSOAS
+
+    gravados = set(Pessoa.objects.values_list('nome', flat=True))
+    assert gravados <= set(NOMES_DAS_PESSOAS)

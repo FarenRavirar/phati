@@ -1,6 +1,6 @@
 """Map `$chave_anexos` do nginx (016 R13): só o POST das três formas de envio de documento cai na zona de limite de taxa.
 
-Lê o texto de `nginx/default.conf` e avalia o `map` como o nginx: entradas na ordem, a primeira regex que casa vence,
+Lê o texto de `nginx/taxa.conf.template` (o `map` e a zona) e de `nginx/default.conf` (a `location`), e avalia o `map` como o nginx: entradas na ordem, a primeira regex que casa vence,
 senão `default`. Não sobe o nginx (o `nginx -t` real fica em `test_nginx_alvo.py`, com marcador `docker`)."""
 
 import re
@@ -10,6 +10,7 @@ import pytest
 from django.conf import settings
 
 NGINX = Path(settings.DIRETORIO_BASE) / 'nginx' / 'default.conf'
+TAXA = Path(settings.DIRETORIO_BASE) / 'nginx' / 'taxa.conf.template'
 CHAVE = '$binary_remote_addr'
 ENVIO_BASE = '/empresa/1/fazenda/2/documentos'
 ENVIO_ESTUDO = '/empresa/1/fazenda/2/estudo/3/documentos'
@@ -17,9 +18,9 @@ ENVIO_REVISAO = '/empresa/1/fazenda/2/estudo/3/revisao/4/documentos'
 
 
 def _entradas_do_map():
-    texto = NGINX.read_text(encoding='utf-8')
+    texto = TAXA.read_text(encoding='utf-8')
     bloco = re.search(r'map "\$request_method \$uri" \$chave_anexos \{(.*?)\n\}', texto, re.DOTALL)
-    assert bloco, 'map $chave_anexos não encontrado em nginx/default.conf'
+    assert bloco, 'map $chave_anexos não encontrado no template do nginx'
     entradas = []
     for linha in bloco.group(1).splitlines():
         casada = re.match(r'\s*("[^"]*"|\S+)\s+("[^"]*"|\S+);\s*$', linha)

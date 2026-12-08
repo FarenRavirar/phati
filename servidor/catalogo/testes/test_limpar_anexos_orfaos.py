@@ -12,7 +12,6 @@ from django.utils import timezone
 
 from catalogo import documentos
 from catalogo.armazenamento import ArmazenamentoDesligado, FalhaDeArmazenamento, TAG_ANEXO
-from catalogo.documentos import IDADE_MINIMA_ORFAO_SEGUNDOS
 from catalogo.models import CategoriaDocumento, Documento
 from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
 from permissao.models import CategoriaDado
@@ -270,7 +269,19 @@ def test_idade_minima_configuravel_pelo_operador(base, arm):
     arm.objetos[('anexos/1/curto', 'image')]['criado_em'] = timezone.now() - timedelta(seconds=120)
     _rodar(base, '--idade-minima-segundos', '60')
     assert arm.objetos == {}  # 120 s > 60 s: é órfão sob esta idade
-    assert IDADE_MINIMA_ORFAO_SEGUNDOS == 3600  # e o padrão técnico continua 1 h
+
+
+def test_idade_minima_padrao_vem_do_ambiente(base, arm, settings):
+    """Sem `--idade-minima-segundos`, a idade é `ANEXO_IDADE_MINIMA_SEGUNDOS` (padrão 1 h). Com 120 s de idade e 60 s de
+    padrão do ambiente, o asset é órfão; com o padrão de 3600 s, não."""
+    arm.enviar(PDF, public_id='anexos/1/padrao', resource_type='image', tags=(TAG_ANEXO,))
+    arm.objetos[('anexos/1/padrao', 'image')]['criado_em'] = timezone.now() - timedelta(seconds=120)
+    settings.ANEXO_IDADE_MINIMA_SEGUNDOS = 3600
+    _rodar(base)
+    assert ('anexos/1/padrao', 'image') in arm.objetos  # 120 s < 3600 s: ainda não é órfão
+    settings.ANEXO_IDADE_MINIMA_SEGUNDOS = 60
+    _rodar(base)
+    assert arm.objetos == {}  # 120 s > 60 s: o ambiente manda
 
 
 def test_idade_minima_nunca_e_menor_que_o_prazo_do_upload(base, arm):

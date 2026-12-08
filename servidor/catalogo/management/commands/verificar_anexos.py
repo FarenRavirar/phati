@@ -39,7 +39,23 @@ T = TypeVar('T')
 
 
 def _pdf() -> bytes:
-    return b'%PDF-1.4\n% sintetico\n1 0 obj\n<< >>\nendobj\ntrailer\n<< >>\n%%EOF\n'
+    """PDF mínimo válido (catálogo, Pages, MediaBox) com xref de offsets calculados: o provedor recusa PDF incompleto."""
+    objetos = (
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>',
+    )
+    pdf = bytearray(b'%PDF-1.4\n')
+    offsets = []
+    for numero, corpo in enumerate(objetos, 1):
+        offsets.append(len(pdf))
+        pdf += b'%d 0 obj\n%s\nendobj\n' % (numero, corpo)
+    xref = len(pdf)
+    pdf += b'xref\n0 %d\n0000000000 65535 f \n' % (len(objetos) + 1)
+    for offset in offsets:
+        pdf += b'%010d 00000 n \n' % offset
+    pdf += b'trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' % (len(objetos) + 1, xref)
+    return bytes(pdf)
 
 
 def _png() -> bytes:

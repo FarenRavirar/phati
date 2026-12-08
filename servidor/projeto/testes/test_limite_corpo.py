@@ -140,9 +140,13 @@ def test_nginx_tem_location_propria_para_o_envio_de_documento():
     assert tamanho, 'client_max_body_size não definido na location de documento'
     limite_mb = int(tamanho.group(1))
     assert limite_mb >= math.ceil((settings.ANEXO_TAMANHO_MAXIMO_BYTES + FOLGA_MULTIPART) / (1024 * 1024))
-    # `limit_req_zone ... zone=anexos` está fora da location, no topo do arquivo.
-    texto = (Path(settings.DIRETORIO_BASE) / 'nginx' / 'default.conf').read_text(encoding='utf-8')
-    assert re.search(r'limit_req_zone \$chave_anexos zone=anexos:1m rate=\d+r/s;', texto)
+    # `limit_req_zone ... zone=anexos` está fora da location, no template da taxa (renderizado para `gerado/taxa.conf`).
+    texto = (Path(settings.DIRETORIO_BASE) / 'nginx' / 'taxa.conf.template').read_text(encoding='utf-8')
+    assert re.search(r'limit_req_zone \$chave_anexos zone=anexos:1m rate=\$\{PHATI_ANEXO_TAXA_POR_SEGUNDO\}r/s;', texto)
+    # Caso negativo: o default.conf não declara a zona (só a usa) e inclui o `taxa.conf` que o envsubst renderiza.
+    default = (Path(settings.DIRETORIO_BASE) / 'nginx' / 'default.conf').read_text(encoding='utf-8')
+    assert 'limit_req_zone' not in default.replace('limit_req_zone $chave_rotas_publicas', '')
+    assert 'include /etc/nginx/gerado/taxa.conf;' in default
 
 
 def test_nginx_nao_cobre_o_teto_do_app_quando_a_variavel_sobe(settings):

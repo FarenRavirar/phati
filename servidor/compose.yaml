@@ -49,6 +49,8 @@ x-app: &app
     PHATI_ANEXO_TAMANHO_MAXIMO_BYTES: ${PHATI_ANEXO_TAMANHO_MAXIMO_BYTES:-}
     PHATI_ANEXO_LINK_SEGUNDOS: ${PHATI_ANEXO_LINK_SEGUNDOS:-}
     PHATI_ANEXO_PRAZO_SEGUNDOS: ${PHATI_ANEXO_PRAZO_SEGUNDOS:-}
+    PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS: ${PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS:-}
+    PHATI_CONVITE_PISO_MS: ${PHATI_CONVITE_PISO_MS:-}  # piso de tempo do convite por CPF (permissao/convite.py); vazio = 500 ms
   volumes:
     - pacotes:${PHATI_PACOTES_DIR:-/pacotes}  # versões do pacote offline (004b); sem volume sumiriam a cada recriação do contêiner
     - camadas:${PHATI_CAMADAS_DIR:-/camadas}  # originais e prévias de camada (008 D114 c); disco privado, sem rota pública
@@ -130,11 +132,27 @@ services:
 
   nginx:
     image: nginx:1.31-alpine@sha256:785835ea65db4bba6f021acc0f3be91b0fef76a53fe41f8588c6698d2aed0606
+    environment:
+      # Taxa do envio (016 R3): o envsubst oficial da imagem renderiza `nginx/taxa.conf.template` (neste diretório, montado em
+      # conf.d) para `/etc/nginx/gerado/taxa.conf`, que o `default.conf` inclui. Só `PHATI_ANEXO_*` é trocado. Padrão 2 r/s,
+      # o valor inicial técnico de antes; `:-` cobre variável vazia.
+      # Decisão do envsubst (016 R3), consulta em 2026-12-07. Fonte: doc oficial da imagem nginx, função de templates
+      # (https://github.com/docker-library/docs/blob/master/nginx/README.md, variáveis NGINX_ENVSUBST_*). Eixos: escalável =
+      # o mesmo molde de template para qualquer variável futura, sem script próprio; robusto = `NGINX_ENVSUBST_FILTER` limita
+      # o envsubst a `^PHATI_ANEXO_`, então nenhuma outra variável do ambiente entra no arquivo; dinâmico = o valor sai de
+      # `PHATI_ANEXO_TAXA_POR_SEGUNDO` a cada subida do contêiner, sem rebuild da imagem.
+      NGINX_ENVSUBST_TEMPLATE_DIR: /etc/nginx/conf.d
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx/gerado
+      NGINX_ENVSUBST_FILTER: ^PHATI_ANEXO_
+      PHATI_ANEXO_TAXA_POR_SEGUNDO: ${PHATI_ANEXO_TAXA_POR_SEGUNDO:-2}
     ports:
       - "127.0.0.1:8080:8080"
+    tmpfs:
+      # Saída do envsubst (`taxa.conf`), fora do clone: o diretório montado é só leitura.
+      - /etc/nginx/gerado
     volumes:
       # Diretório, não arquivo: o `git checkout` troca o inode de arquivo montado e o nginx deixa de ver a mudança. O
-      # `include` padrão lê só `conf.d/*.conf` (topo), então o `alvo/` aninhado fica de fora do conf.d.
+      # `include` padrão lê só `conf.d/*.conf` (topo), então o `alvo/` aninhado e o template ficam de fora dele.
       - ./nginx:/etc/nginx/conf.d:ro
       # Diretório, não arquivo: o script troca o `alvo.conf` por substituição de inode (spec 009, Arquitetura).
       - ${PHATI_ALVO_DIR:-./nginx/alvo}:/etc/nginx/alvo:ro

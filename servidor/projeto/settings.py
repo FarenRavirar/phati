@@ -141,12 +141,15 @@ MAPA_GOOGLE_GRATIS_MENSAL = _total_do_monitor('PHATI_MAPA_GOOGLE_GRATIS_MENSAL',
 CLOUDINARY_URL = os.environ.get('CLOUDINARY_URL', '').strip()
 
 
-def _inteiro_positivo(nome, padrao):
+def _inteiro_positivo(nome, padrao, maximo=10**12):
+    # Teto abaixo do limite de `timedelta` (999999999 dias): valor maior estoura `timedelta` na carga, não na configuração.
     bruto = os.environ.get(nome, '').strip()
     if not bruto:
         return padrao
     if not (bruto.isascii() and bruto.isdigit()) or int(bruto) == 0:  # `isdigit` sozinho aceita '²', que `int` recusa
         raise ImproperlyConfigured(f'{nome} deve ser um inteiro positivo.')
+    if int(bruto) > maximo:
+        raise ImproperlyConfigured(f'{nome} deve ser um inteiro positivo de no máximo {maximo}.')
     return int(bruto)
 
 
@@ -154,6 +157,8 @@ def _inteiro_positivo(nome, padrao):
 ANEXO_TAMANHO_MAXIMO_BYTES = _inteiro_positivo('PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', 10_000_000)
 ANEXO_LINK_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_LINK_SEGUNDOS', 300)
 ANEXO_PRAZO_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_PRAZO_SEGUNDOS', 15)
+# Idade mínima do órfão para a limpeza (016 R11): valor inicial técnico, não medido, nunca menor que o prazo do upload.
+ANEXO_IDADE_MINIMA_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS', 3600)
 # Só a resposta do mapa com a flag do Google usa esta política: a Map Tiles API serve sessão, viewport e tiles em
 # `tile.googleapis.com`. O MapLibre busca o tile por fetch (`connect-src`) e o desenha como blob (`img-src blob:`, já na do mapa).
 GOOGLE_TILES = 'https://tile.googleapis.com'
@@ -286,5 +291,9 @@ DEFAULT_FROM_EMAIL = os.environ.get('PHATI_EMAIL_REMETENTE', 'agrion@localhost')
 PACOTES_DIR = Path(os.environ.get('PHATI_PACOTES_DIR') or '/pacotes')
 # Original e prévia de camada (D114 c): disco privado, no molde de PACOTES_DIR; nunca servido por rota.
 CAMADAS_DIR = Path(os.environ.get('PHATI_CAMADAS_DIR') or '/camadas')
+# Piso de tempo do convite por CPF, em ms (permissao/convite.py, `convidar_por_cpf`): CPF novo e existente só respondem
+# depois dele. 500 ms passa do pior caso medido (396 ms na primeira chamada; 65 a 75 ms em regime, 2026-12-07, 15 rodadas
+# por caso). Os testes da suíte põem 0 em `servidor/conftest.py`; o teste do tempo põe o valor de produção.
+CONVITE_PISO_DE_TEMPO_MS = _inteiro_positivo('PHATI_CONVITE_PISO_MS', 500, maximo=60_000)  # 60 s: piso maior trava o convite
 PMTILES_BIN = os.environ.get('PHATI_PMTILES_BIN') or 'pmtiles'
 RIO_BIN = os.environ.get('PHATI_RIO_BIN') or 'rio'
