@@ -685,16 +685,18 @@ def test_piso_do_convite_segura_cpf_novo_existente_recusa_e_cpf_invalido(cenario
     inicio = time.perf_counter()
     resultado_existente = servico.convidar_por_cpf(admin, 'E', 'e@exemplo.test', _cpf_de(existente), cargo, escopo)
     tempo_existente = time.perf_counter() - inicio
+    cpf_recusado = cpf_novo()
     inicio = time.perf_counter()
     with pytest.raises(PermissionDenied):
-        servico.convidar_por_cpf(tecnico, 'N', 'n@exemplo.test', cpf_novo(), cargo, escopo)
+        servico.convidar_por_cpf(tecnico, 'N', 'n@exemplo.test', cpf_recusado, cargo, escopo)
     tempo_recusa = time.perf_counter() - inicio
     inicio = time.perf_counter()
     with pytest.raises(ValidationError):
         servico.convidar_por_cpf(admin, 'N', 'n@exemplo.test', '123', cargo, escopo)
     tempo_invalido = time.perf_counter() - inicio
 
-    assert nova is not None and senha_temporaria  # o CPF novo de fato criou a pessoa: o piso não substituiu o caminho
+    assert nova is not None  # o CPF novo de fato criou a pessoa: o piso não substituiu o caminho
+    assert senha_temporaria
     assert resultado_existente == (None, None)  # e o existente de fato virou convite
     for tempo in (tempo_novo, tempo_existente, tempo_recusa, tempo_invalido):
         assert tempo >= piso
@@ -709,6 +711,7 @@ def test_piso_zero_nao_dorme_e_piso_so_completa_o_que_falta(settings, monkeypatc
     assert chamadas == []  # piso 0: nenhuma espera (é o que os outros testes usam)
     settings.CONVITE_PISO_DE_TEMPO_MS = 300
     servico._esperar_piso(99.9)  # já passaram 100 ms: faltam 200 ms
-    assert len(chamadas) == 1 and abs(chamadas[0] - 0.2) < 1e-9
+    assert len(chamadas) == 1
+    assert abs(chamadas[0] - 0.2) < 1e-9
     servico._esperar_piso(99.0)  # já passou mais que o piso: não dorme
     assert len(chamadas) == 1

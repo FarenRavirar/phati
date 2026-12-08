@@ -279,9 +279,13 @@ def test_envio_em_revisao_arquivada_e_404(admin, base, arm):
 
 
 def test_validade_divergente_de_quem_nao_define_e_imposta_pelo_servidor(sem_validade, base, arm):
+    # O servidor conta a validade no dia local (`timezone.localdate()`), não no dia UTC. A janela cobre a virada do dia
+    # local entre o envio e a conferência: comparar com um dia só falhava perto da meia-noite (CI da PR 139, 2026-12-08).
+    antes = timezone.localdate()
     assert _upload(sem_validade.cliente, base, validade_em='2000-01-01').status_code == 302
+    depois = timezone.localdate()
     documento = Documento.objects.get()
-    assert documento.validade_em == timezone.now().date() + timedelta(days=30)
+    assert antes + timedelta(days=30) <= documento.validade_em <= depois + timedelta(days=30)
 
 
 def test_validade_invalida_no_envio_e_400(admin, base, arm):

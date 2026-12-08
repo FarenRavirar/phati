@@ -274,6 +274,13 @@ gravar_atomico() {
 # Mesmo contrato de `servidor/nginx/alvo/alvo.conf`: `$alvo` é o app e `$pilha` o volume de estáticos.
 conteudo_alvo() { local cor="$1"; printf 'set $alvo app_%s;\nset $pilha %s;' "$cor" "$cor"; }
 
+# Todo `up` do nginx passa aqui: `nginx -t` num contêiner descartável (com o template e o `.env` atuais) antes do `up`. Reprovado,
+# o `up` não roda e o nginx vivo segue com o mesmo contêiner (ensaio 016, achado Codex P1: `up` com PHATI_ANEXO_TAXA_POR_SEGUNDO=abc
+# recriava o nginx e ele não subia).
+nginx_subir() {
+  compor run --rm --no-deps nginx nginx -t >/dev/null || return 1
+  compor up -d --no-deps nginx >/dev/null || return 1
+}
 # nginx -t e reload. Sem `ativa` não há nginx com o `alvo.conf` novo (o da 006 não monta o diretório): sobe o contêiner, que
 # lê o alvo.conf ao iniciar. Com `ativa`, valida e recarrega o que já está de pé.
 # Template (016 R3): o envsubst roda na subida do contêiner e o reload não o repete. Por isso o `run --rm` valida o template
@@ -284,8 +291,7 @@ conteudo_alvo() { local cor="$1"; printf 'set $alvo app_%s;\nset $pilha %s;' "$c
 # Compose `up`: https://docs.docker.com/reference/cli/docker/compose/up/ (recria ao mudar a configuração).
 nginx_recarrega() {
   if [[ -z "$ativa" ]]; then
-    compor run --rm --no-deps nginx nginx -t >/dev/null || return 1
-    compor up -d --no-deps nginx >/dev/null || return 1
+    nginx_subir || return 1
     return 0
   fi
   compor run --rm --no-deps nginx nginx -t >/dev/null || return 1
@@ -355,7 +361,7 @@ saudavel_agora() {
 comando_recuperacao() {
   local ativa_antes="$1" grava
   # Sem pilha anterior o alvo.conf nunca é removido (o nginx monta o diretório, e sem o arquivo ele não sobe): o comando sobe o nginx, que lê o arquivo atual.
-  if [[ -z "$ativa_antes" ]]; then echo "$(comando_compose "up -d --no-deps nginx")"; return; fi
+  if [[ -z "$ativa_antes" ]]; then comando_subir nginx; return; fi
   # A ativa volta antes do alvo.conf: se só o alvo.conf voltasse, a ativa ficaria na candidata e a próxima implantação recusaria a divergência.
   local ativa_grava="printf '%s\\n' $ativa_antes > $(printf '%q' "$dir/ativa")"
   grava="printf 'set \$alvo app_$ativa_antes;\\nset \$pilha $ativa_antes;\\n' > $(printf '%q' "$alvo_conf")"
@@ -364,6 +370,14 @@ comando_recuperacao() {
 # Comando para subir só o túnel à mão, quando o cloudflared falhou depois da troca.
 comando_tunel() {
   comando_compose "up -d --no-deps cloudflared"
+}
+# Comando para subir o serviço $1 à mão. Nginx: valida antes do `up` (mesma regra de `nginx_subir`).
+comando_subir() {
+  if [[ "$1" == nginx ]]; then
+    echo "$(comando_compose "run --rm --no-deps nginx nginx -t") && $(comando_compose "up -d --no-deps nginx")"
+  else
+    echo "$(comando_compose "up -d --no-deps $1")"
+  fi
 }
 
 # Devolve o alvo.conf anterior ($2, se $1 = 1) e recarrega se o nginx já tinha recarregado o destino novo ($3 = 1). Sai com erro.
@@ -407,7 +421,7 @@ trocar() {
   # Achado 3 (PR 139): o contêiner vivo guarda o ambiente da criação. Reconcilia antes de gravar o destino, para o envsubst do
   # `nginx_recarrega` renderizar com a taxa do `.env`. Falha aqui é antes da troca: a ativa segue, o destino não muda.
   if [[ -n "$ativa" ]]; then
-    compor up -d --no-deps nginx >/dev/null || erro "nginx não reconciliado com o compose (ambiente do .env) antes da troca"
+    nginx_subir || erro "nginx não reconciliado com o compose (ambiente do .env) antes da troca"
   fi
   # Falha ao gravar o alvo.conf deixa a ativa servindo (antes_da_troca segue 1: o aviso diz isso).
   gravar_atomico "$alvo_conf" "$(conteudo_alvo "$novo")"
@@ -569,7 +583,7 @@ passo=nginx-e-tunel
 # R9: falha aqui é depois da troca, então reverte a troca: `ativa` volta ao anterior antes, para o estado não divergir do alvo.
 # Dois `up` (e não um) para a mensagem dizer qual falhou; sem o nginx, o cloudflared não é tentado.
 falhou=""
-compor up -d --no-deps nginx || falhou=nginx
+nginx_subir || falhou=nginx
 if [[ -z "$falhou" ]]; then compor up -d --no-deps cloudflared || falhou=cloudflared; fi
 if [[ -n "$falhou" ]]; then
   if [[ "$falhou" == nginx ]]; then
@@ -579,13 +593,13 @@ if [[ -n "$falhou" ]]; then
   fi
   # Migração fora do fluxo (X2 + Codex P1): a ativa anterior foi parada e o esquema já mudou. Voltar a ela agora derruba a candidata.
   if [[ "$esquema_migrado" == 1 ]]; then
-    erro_candidata_no_ar "$falhou falhou depois da troca; esquema já migrado: não volto à versão anterior (ver AVISO); a candidata app_$cand segue no alvo.conf. Suba $falhou à mão com: $(comando_compose "up -d --no-deps $falhou")"
+    erro_candidata_no_ar "$falhou falhou depois da troca; esquema já migrado: não volto à versão anterior (ver AVISO); a candidata app_$cand segue no alvo.conf. Suba $falhou à mão com: $(comando_subir "$falhou")"
   fi
   # Primeira implantação (sem ativa): a candidata já está em `ativa` e no alvo.conf, e não há pilha anterior para reverter.
   # Não remove nem reverte o alvo.conf (o nginx monta o diretório): diz o que subir à mão.
   if [[ -z "$ativa" ]]; then
     if [[ "$falhou" == nginx ]]; then
-      motivo+="; suba o nginx à mão com: $(comando_compose "up -d --no-deps nginx")"
+      motivo+="; suba o nginx à mão com: $(comando_subir nginx)"
     fi
     erro_candidata_no_ar "$motivo; sem pilha anterior: a candidata app_$cand segue no alvo.conf e em ativa, nada revertido"
   fi

@@ -88,7 +88,8 @@ def _conferir_estrutura_pdf(pdf):
     pagina = corpos.get(int(kids.group(1)), b'')
     assert b'/Type /Page /' in pagina, '/Kids não aponta para uma Page'
     pai = re.search(rb'/Parent (\d+) 0 R', pagina)
-    assert pai is not None and pai.group(1) == paginas_ref.group(1), 'Page sem /Parent apontando para a Pages'
+    assert pai is not None, 'Page sem /Parent'
+    assert pai.group(1) == paginas_ref.group(1), 'Page /Parent não aponta para a Pages'
     # Página sem /Resources: o provedor recusa o PDF sem o dicionário de recursos da página (achado de review, PR 139).
     assert re.search(rb'/Type /Page /[^\n]*/Resources << >>', pdf), 'página sem /Resources'
     assert b'trailer' in pdf
@@ -305,8 +306,9 @@ def test_conferidor_pega_offset_do_xref_deslocado():
     assert cabecalho is not None
     entrada_1 = cabecalho.end() + 20
     pdf[entrada_1:entrada_1 + 10] = b'%010d' % (int(pdf[entrada_1:entrada_1 + 10]) + 1)
+    alterado = bytes(pdf)
     with pytest.raises(AssertionError, match='offset do objeto 1'):
-        _conferir_estrutura_pdf(bytes(pdf))
+        _conferir_estrutura_pdf(alterado)
 
 
 def test_conferidor_pega_pdf_sem_xref():
