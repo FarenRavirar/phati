@@ -267,6 +267,10 @@ ROTULOS = {
     'documento_categoria_alterada': ('Categoria de documento alterada', _vazio),
     'documento_categoria_arquivada': ('Categoria de documento arquivada', _vazio),
     'documento_categoria_desarquivada': ('Categoria de documento desarquivada', _vazio),
+    'categoria_dado_criada': ('Categoria de dado criada', _vazio),
+    'categoria_dado_alterada': ('Categoria de dado alterada', _vazio),
+    'categoria_dado_arquivada': ('Categoria de dado arquivada', _vazio),
+    'categoria_dado_desarquivada': ('Categoria de dado desarquivada', _vazio),
     'documento_eliminado': ('Documento eliminado', _documento_eliminado),
     'cota_armazenamento_alterada': ('Cota de armazenamento alterada', _cota_armazenamento_alterada),
 }

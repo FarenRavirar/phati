@@ -20,7 +20,7 @@ ACOES = [
     'ajustar_expiracao_pacote', 'criar_empresa', 'criar_fazenda', 'criar_sub_area', 'gerenciar_cargo',
     'renomear', 'arquivar', 'desarquivar', 'ver_monitor_google', 'ver_auditoria', 'exportar_dados', 'ver_atividade',
     'criar_estudo', 'gerenciar_tipo_estudo', 'ver_revisao_em_analise',
-    'gerenciar_categoria_documento', 'eliminar_documento', 'ajustar_cota_armazenamento', 'ver_armazenamento_plataforma',
+    'gerenciar_categoria_documento', 'gerenciar_categoria_dado', 'eliminar_documento', 'ajustar_cota_armazenamento', 'ver_armazenamento_plataforma',
 ]  # fmt: skip
 BASES = ['administrador', 'curador', 'tecnico', 'usuario']
 _LEITURA = {'ver', 'baixar_pacote_offline'}
@@ -39,7 +39,7 @@ PERMITIDAS = {
 
 def test_a_lista_da_matriz_e_o_catalogo():
     assert set(Permissao.objects.values_list('codigo', flat=True)) == set(ACOES)
-    assert len(ACOES) == 41  # 37 antes + gerenciar_categoria_documento, eliminar_documento, ajustar_cota_armazenamento, ver_armazenamento_plataforma (016 T2.4)
+    assert len(ACOES) == 42  # 41 + gerenciar_categoria_dado (016 R34); 37 antes + gerenciar_categoria_documento, eliminar_documento, ajustar_cota_armazenamento, ver_armazenamento_plataforma (016 T2.4)
 
 
 @pytest.mark.parametrize('acao', ACOES)

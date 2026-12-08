@@ -2,6 +2,7 @@
 
 import json
 from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 from django.test import Client
@@ -458,3 +459,41 @@ def test_conceder_o_mesmo_acesso_de_novo_responde_200_com_a_mesma_concessao(cena
     assert (primeira.status_code, segunda.status_code) == (201, 200)
     assert segunda.json()['id'] == primeira.json()['id']
     assert Concessao.objects.filter(pessoa=alvo, cargo=cenario.cargos_x['tecnico']).count() == 1
+
+
+def test_concessao_com_categoria_arquivada_e_400_e_nao_grava_e_com_ativa_passa(cenario, fabrica_pessoa, conceder_direto):
+    # D180: arquivada sai de concessão nova. A API recusa no ponto de gravação (`categoria_arquivada`), sem gravar; a ativa passa.
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    arquivada = CategoriaDado.objects.create(empresa=cenario.x, nome='Arquivada', arquivada_em=timezone.now(),
+                                             arquivada_por_id=admin.pk, arquivamento=uuid4())
+    ativa = CategoriaDado.objects.create(empresa=cenario.x, nome='Ativa')
+    alvo = fabrica_pessoa('Alvo concessão', empresa_origem=cenario.x)
+    corpo = {'cargo_id': cenario.cargos_x['usuario'].pk, 'escopo': {'fazenda_id': cenario.f1.pk}}
+    recusada = _enviar(admin, f'pessoas/{alvo.pk}/concessoes', {**corpo, 'categoria_ids': [arquivada.pk]})
+    assert recusada.status_code == 400
+    assert 'categoria_arquivada' in recusada.text
+    assert not Concessao.objects.filter(pessoa=alvo).exists()
+    aceita = _enviar(admin, f'pessoas/{alvo.pk}/concessoes', {**corpo, 'categoria_ids': [ativa.pk]})
+    assert aceita.status_code == 201
+    assert Concessao.objects.get(pk=aceita.json()['id']).categorias.filter(pk=ativa.pk).exists()
+
+
+def test_repetir_concessao_com_categoria_depois_arquivada_devolve_200_com_a_existente(cenario, fabrica_pessoa, conceder_direto):
+    # Regressão: arquivar a categoria de uma concessão já existente fazia a repetição do mesmo POST dar 400 (a checagem de
+    # arquivada rodava antes de `concessao_igual`). Agora a existente volta com 200; concessão nova com a arquivada segue 400.
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    categoria = CategoriaDado.objects.create(empresa=cenario.x, nome='Depois arquivada')
+    alvo = fabrica_pessoa('Alvo repetido', empresa_origem=cenario.x)
+    corpo = {'cargo_id': cenario.cargos_x['usuario'].pk, 'escopo': {'fazenda_id': cenario.f1.pk}, 'categoria_ids': [categoria.pk]}
+    primeira = _enviar(admin, f'pessoas/{alvo.pk}/concessoes', corpo)
+    assert primeira.status_code == 201
+    CategoriaDado.objects.filter(pk=categoria.pk).update(arquivada_em=timezone.now(), arquivada_por_id=admin.pk, arquivamento=uuid4())
+
+    repetida = _enviar(admin, f'pessoas/{alvo.pk}/concessoes', corpo)
+    assert repetida.status_code == 200
+    assert repetida.json()['id'] == primeira.json()['id']
+    assert Concessao.objects.filter(pessoa=alvo).count() == 1
+
+    outra = _enviar(admin, f'pessoas/{fabrica_pessoa("Outra", empresa_origem=cenario.x).pk}/concessoes', corpo)
+    assert outra.status_code == 400
+    assert 'categoria_arquivada' in outra.text

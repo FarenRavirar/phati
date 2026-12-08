@@ -37,7 +37,7 @@ def test_composicao_de_cada_cargo_base_confere_com_o_plano(cenario):
 def test_administrador_leva_todo_o_catalogo_menos_criar_empresa(cenario):
     acoes = _acoes(cenario.cargos_x['administrador'])
     # Catálogo menos as de plataforma (criar_empresa, ver_monitor_google, ver_armazenamento_plataforma); 38 medido em 2026-12-05.
-    assert len(acoes) == 38
+    assert len(acoes) == 39  # 38 + gerenciar_categoria_dado (016 R34, decisão de 2026-12-08)
     assert {'gerenciar_categoria_documento', 'eliminar_documento', 'ajustar_cota_armazenamento'} <= acoes
     assert 'ver_armazenamento_plataforma' not in acoes
     assert 'criar_empresa' not in acoes

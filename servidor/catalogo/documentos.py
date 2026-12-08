@@ -25,6 +25,7 @@ from catalogo.link_drive import MENSAGENS_DE_LINK, LinkDriveInvalido, validar_li
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo
 from comum.auditoria import auditar
 from comum.models import EventoAuditoria
+from permissao.categorias_dado import PREFIXO_TRAVA_CATEGORIA_DADO
 from permissao.models import CategoriaDado
 from permissao.pode import com_permissao, com_permissao_categoria, escopo_arquivado, pode, pode_gerenciar_categoria
 from territorio.models import Empresa, Fazenda
@@ -35,13 +36,15 @@ ESTADOS_QUE_RESERVAM = ('pendente', 'ativo', 'arquivado')
 _PREFIXO_TRAVA_COTA = 0xC07A
 # shortcut: prefixo da trava por categoria, distinto do de cota e do de cargo. Valor técnico, não medido.
 _PREFIXO_TRAVA_CATEGORIA = 0xCA7E
+# Mesma chave da trava de `permissao.categorias_dado.travar_categorias_dado` (arquivar, convite e concessão): o envio espera com teto.
 _NOME_CATEGORIA_MAXIMO = 200
 _ACOES_DE_LISTA = ('subir_documento', 'baixar_documento', 'gerenciar_categoria_documento')
 MENSAGEM_CATEGORIA_DESATUALIZADA = 'A categoria mudou desde que você abriu o formulário. Recarregue.'
 MENSAGEM_ENVIO_EM_ANDAMENTO = 'Envio já em andamento.'
 MENSAGEM_TRAVA_OCUPADA = 'Outra operação na fazenda está em andamento. Tente de novo em instantes.'  # 409 na casca
 MENSAGEM_TRAVA_CATEGORIA_OCUPADA = 'Outra operação na categoria está em andamento. Tente de novo em instantes.'  # 409 na casca
-MENSAGENS_DE_TRAVA_OCUPADA = frozenset({MENSAGEM_TRAVA_OCUPADA, MENSAGEM_TRAVA_CATEGORIA_OCUPADA})  # recusa "em andamento" (409)
+MENSAGEM_TRAVA_CATEGORIA_DADO_OCUPADA = 'Outra operação na categoria de dado está em andamento. Tente de novo em instantes.'  # 409 na casca
+MENSAGENS_DE_TRAVA_OCUPADA = frozenset({MENSAGEM_TRAVA_OCUPADA, MENSAGEM_TRAVA_CATEGORIA_OCUPADA, MENSAGEM_TRAVA_CATEGORIA_DADO_OCUPADA})  # recusa "em andamento" (409)
 _SQLSTATE_TRAVA_INDISPONIVEL = '55P03'  # lock_not_available: estouro de `lock_timeout` no PostgreSQL
 # Literais repetidos no módulo (Sonar): um nome só, para a recusa e para o conjunto `MENSAGENS_DE_RECUSA`.
 MENSAGEM_VALIDADE_INVALIDA = 'Validade inválida.'
@@ -224,19 +227,33 @@ def _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao):
     _exigir_revisao_gravavel(pessoa, fazenda, revisao)
     if categoria is None:  # sem categoria não há anexo (R7): recusa de negócio, não AttributeError
         raise DocumentoRecusado(MENSAGEM_CATEGORIA_INVALIDA)
-    if categoria.empresa_id != fazenda.empresa_id or categoria.arquivada_em is not None:
+    if categoria.empresa_id != fazenda.empresa_id:  # arquivada não recusa aqui: a chave repetida ainda devolve o documento
         raise DocumentoRecusado(MENSAGEM_CATEGORIA_INVALIDA)
     if categoria_dado.empresa_id != fazenda.empresa_id:
         raise PermissionDenied
 
 
-def _exigir_categoria_gravavel(categoria, fazenda):
-    """Categoria da empresa da fazenda ainda ativa, relida sob a trava dela (R21). Chamar na transação do envio, antes da
-    trava de cota: a checagem e a gravação não cruzam `arquivar_categoria`, que trava a mesma categoria.
-    A trava é consultiva e não `select_for_update` na linha: sob o papel que envia a RLS esconde a linha travada (medido: os
-    dois testes RLS de envio caem com `select_for_update`, comentário original da `_reservar_documento`)."""
+def _travar_categoria_dado(empresa_id):
+    """Trava de categoria de dado do envio: a mesma chave de `travar_categorias_dado` (arquivar, convite e concessão), com
+    teto de espera e recusa controlada (409) como as outras travas do envio (D180)."""
+    _travar_consultiva(PREFIXO_TRAVA_CATEGORIA_DADO, empresa_id, MENSAGEM_TRAVA_CATEGORIA_DADO_OCUPADA)
+
+
+def _travar_categorias_do_envio(categoria, fazenda):
+    """Trava as duas categorias do envio, na ordem de sempre (documento, depois dado) e antes da cota (R21, D180). Só trava:
+    se as duas estão ativas é `_exigir_categorias_ativas_do_envio`, depois da busca da chave. A trava segura o estado até o
+    commit, então a checagem e a gravação não cruzam uma arquivação. A busca da chave vem antes da checagem para que o
+    repetido devolva o documento mesmo com a categoria arquivada depois do primeiro envio (CodeRabbit, PR 141)."""
     _travar_categoria(categoria.pk)
+    _travar_categoria_dado(fazenda.empresa_id)
+
+
+def _exigir_categorias_ativas_do_envio(categoria, categoria_dado, fazenda):
+    """Categorias da empresa da fazenda ainda ativas, relidas sob as travas de `_travar_categorias_do_envio`. Só chave nova
+    chega aqui: chave já usada devolve o documento antes."""
     if not CategoriaDocumento.objects.filter(pk=categoria.pk, empresa_id=fazenda.empresa_id, arquivada_em__isnull=True).exists():
+        raise DocumentoRecusado(MENSAGEM_CATEGORIA_INVALIDA)
+    if not CategoriaDado.objects.filter(pk=categoria_dado.pk, empresa_id=fazenda.empresa_id, arquivada_em__isnull=True).exists():
         raise DocumentoRecusado(MENSAGEM_CATEGORIA_INVALIDA)
 
 
@@ -273,7 +290,7 @@ def _reservar_documento(pessoa, fazenda, conteudo, categoria, categoria_dado, es
     cloud_public_id = f'{PREFIXO_ANEXOS}{publico_id}'  # `anexos/<uuid>` (016 A5): sem fazenda, sem nome
     if conteudo.recurso == RECURSO_BRUTO:
         cloud_public_id += f'.{conteudo.extensao}'  # em `raw` a extensão faz parte do public_id (R5)
-    # A categoria já foi checada sob a trava dela em `enviar_documento` (`_exigir_categoria_gravavel`), na mesma transação.
+    # As categorias já foram checadas sob as travas em `enviar_documento` (`_exigir_categorias_ativas_do_envio`), na mesma transação.
     # Data-base local (America/Sao_Paulo), a mesma de `validade_sugerida`: envio às 22h locais não vira o dia seguinte.
     validade = _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em, timezone.localtime(agora).date())
     _travar_cota(fazenda.pk)
@@ -347,12 +364,13 @@ def enviar_documento(pessoa, fazenda, dados, nome, categoria, categoria_dado, *,
         raise PermissionDenied  # estudo de outra fazenda: escrita negada (estudo arquivado segue aceito)
     with com_permissao(pessoa, 'subir_documento'):
         _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao)
-        _exigir_categoria_gravavel(categoria, fazenda)  # categoria antes da cota: a mesma ordem de trava em todo envio
+        _travar_categorias_do_envio(categoria, fazenda)  # categorias antes da cota: a mesma ordem de trava em todo envio
         if chave_envio is not None:
             _travar_cota(fazenda.pk)  # trava da fazenda: lookup da chave e reserva formam uma seção
             repetido = _documento_da_chave(fazenda, chave_envio)
             if repetido is not None:
                 return _repetido(repetido)
+        _exigir_categorias_ativas_do_envio(categoria, categoria_dado, fazenda)  # arquivada não entra em envio novo (D180)
         # Depois da permissão (016 R7): quem não tem acesso recebe 404 mesmo com o armazenamento desligado.
         if not arm.disponivel():
             raise AnexosDesligados(MENSAGEM_ANEXOS_DESLIGADOS)
@@ -408,7 +426,7 @@ def enviar_link(pessoa, fazenda, link, nome, categoria, categoria_dado, *, valid
         raise PermissionDenied
     with com_permissao(pessoa, 'subir_documento'):
         _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao)
-        _exigir_categoria_gravavel(categoria, fazenda)  # mesma ordem de trava do arquivo: categoria, depois cota
+        _travar_categorias_do_envio(categoria, fazenda)  # mesma ordem de trava do arquivo: categorias, depois cota
         link = _link_validado(link)
         nome_exibicao = _nome_do_link(nome)
         validade = _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em,
@@ -420,6 +438,7 @@ def enviar_link(pessoa, fazenda, link, nome, categoria, categoria_dado, *, valid
             repetido = _documento_da_chave(fazenda, chave_envio)
             if repetido is not None:
                 return _repetido(repetido)
+        _exigir_categorias_ativas_do_envio(categoria, categoria_dado, fazenda)  # arquivada não entra em envio novo (D180)
         try:
             with transaction.atomic():
                 documento = Documento.objects.create(
@@ -559,7 +578,9 @@ def categorias_para_envio(pessoa, fazenda):
     """Opções do envio (telas §3): categorias de documento ativas e as categorias de dado em que a pessoa pode subir."""
     documentos_ativas = listar_categorias(pessoa, fazenda.empresa)
     with com_permissao(pessoa, 'subir_documento'):
-        dados = [categoria for categoria in CategoriaDado.objects.filter(empresa_id=fazenda.empresa_id).order_by('nome')
+        # Arquivada sai só das opções de envio novo (decisão de 2026-12-08); documento que já a usa segue como está.
+        dados = [categoria for categoria in CategoriaDado.objects.filter(
+            empresa_id=fazenda.empresa_id, arquivada_em__isnull=True).order_by('nome')
                  if pode(pessoa, 'subir_documento', fazenda, categoria=categoria)]
     return documentos_ativas, dados
 

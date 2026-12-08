@@ -60,7 +60,7 @@ const CASES = [
     // Pedido do mantenedor em 2026-10-22: ponytail obrigatório, como o caveman.
     'cobra ponytail como obrigatório',
     {},
-    (r) => r.stderr.includes('ponytail full') && r.stderr.includes('obrigatórios'),
+    (r) => r.stderr.includes('ponytail ultra') && r.stderr.includes('obrigatórios'),
   ],
   [
     // A mensagem reinjeta a cada parada, entao o teto e curto. Medido em
