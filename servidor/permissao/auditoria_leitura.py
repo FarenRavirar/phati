@@ -15,11 +15,12 @@ from django.db.models import Q
 from django.db.models.fields.json import KeyTextTransform
 from django.utils import timezone
 
+from catalogo.models import CategoriaDocumento
 from comum.auditoria import ACOES, auditar
 from comum.auditoria_rotulos import rotulo_e_resumo
 from comum.models import EventoAuditoria
 from identidade.models import Pessoa
-from permissao.models import Cargo
+from permissao.models import Cargo, CategoriaDado
 from permissao.pode import age_na_plataforma_ou_em_empresa, escopos_da_acao
 from territorio.models import Empresa, Fazenda, NivelDivisao, SubArea
 
@@ -42,6 +43,8 @@ SISTEMA = 'Sistema'
 _TIPOS = {
     'Empresa': ('Empresa', Empresa), 'Fazenda': ('Fazenda', Fazenda), 'SubArea': ('Sub-área', SubArea), 'Cargo': ('Cargo', Cargo),
     'NivelDivisao': ('Nível', NivelDivisao),
+    # Categorias (K, 016 R34): o nome sai pela busca da página; a RLS da leitura decide se aparece.
+    'CategoriaDado': ('Categoria de dado', CategoriaDado), 'CategoriaDocumento': ('Categoria de documento', CategoriaDocumento),
 }
 _TIPOS_SEM_NOME = {'Concessao': 'Acesso', 'Convite': 'Convite'}
 # Convite a quem já tem conta não revela a pessoa a quem convida (R24 da 003): enquanto não há vínculo, a auditoria também

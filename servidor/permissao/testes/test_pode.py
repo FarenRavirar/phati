@@ -347,6 +347,7 @@ ACOES_DE_ESCRITA = frozenset({
     'ajustar_expiracao_pacote', 'criar_empresa', 'criar_fazenda', 'criar_sub_area', 'gerenciar_cargo', 'renomear',
     'arquivar', 'ver_monitor_google', 'criar_estudo', 'gerenciar_tipo_estudo',
     'gerenciar_categoria_documento', 'eliminar_documento', 'ajustar_cota_armazenamento', 'ver_armazenamento_plataforma',
+    'gerenciar_categoria_dado',  # 016 R34 (decisão de 2026-12-08): criar, renomear e arquivar categoria de dado
 })
 
 

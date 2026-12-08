@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 
-from projeto import auditoria_paginas, busca, camadas_paginas, cargos_paginas, documentos_paginas, empresas, estudos_paginas, fazenda, inicio, mapa, monitor_google, paginas, paginas_acesso, pessoas_paginas, revisoes_paginas, saude, sino, termos, territorio_paginas, tipos_estudo_paginas
+from projeto import auditoria_paginas, busca, camadas_paginas, cargos_paginas, categorias_dado_paginas, documentos_paginas, empresas, estudos_paginas, fazenda, inicio, mapa, monitor_google, paginas, paginas_acesso, pessoas_paginas, revisoes_paginas, saude, sino, termos, territorio_paginas, tipos_estudo_paginas
 from projeto.api import api
 
 _EMPRESA = 'empresa/<int:empresa_id>/'
@@ -102,6 +102,14 @@ DOCUMENTOS = [
          name='documento_categoria_arquivar'),
     path(_EMPRESA + 'categorias-de-documento/<int:categoria_id>/desarquivar', documentos_paginas.categoria_desarquivar,
          name='documento_categoria_desarquivar'),
+    # Categorias de dado (spec 016, decisão de 2026-12-08): tela e ações no molde das de documento.
+    path(_EMPRESA + 'categorias-de-dado', categorias_dado_paginas.categorias, name='categorias_dado'),
+    path(_EMPRESA + 'categorias-de-dado/<int:categoria_id>/editar', categorias_dado_paginas.categoria_editar,
+         name='categoria_dado_editar'),
+    path(_EMPRESA + 'categorias-de-dado/<int:categoria_id>/arquivar', categorias_dado_paginas.categoria_arquivar,
+         name='categoria_dado_arquivar'),
+    path(_EMPRESA + 'categorias-de-dado/<int:categoria_id>/desarquivar', categorias_dado_paginas.categoria_desarquivar,
+         name='categoria_dado_desarquivar'),
     path(_EMPRESA + 'armazenamento', documentos_paginas.armazenamento, name='empresa_armazenamento'),
     path(_EMPRESA + 'armazenamento/fazenda/<int:fazenda_id>', documentos_paginas.armazenamento_fazenda,
          name='empresa_armazenamento_fazenda'),

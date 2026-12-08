@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from django.utils import timezone
 
-from catalogo.models import Camada, Estudo, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
+from catalogo.models import Camada, CategoriaDocumento, Estudo, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
 from comum.auditoria import ACOES, auditar
 from comum.models import EventoAuditoria
 from territorio.models import Fazenda
@@ -14,7 +14,7 @@ from identidade import cpf as modulo_cpf
 from identidade.models import Pessoa
 from permissao import atividade
 from permissao.atividade import ACOES_DA_ATIVIDADE, atividade_visivel, pode_ver_atividade
-from permissao.models import Cargo, CargoPermissao, Convite
+from permissao.models import Cargo, CargoPermissao, CategoriaDado, Convite
 from permissao.pode import com_permissao, esquecer, pode
 
 pytestmark = pytest.mark.django_db
@@ -602,3 +602,43 @@ def test_eventos_de_anexo_nao_vazam_para_leitor_de_outra_empresa(cenario, fabric
     admin_y = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_y['administrador'], cenario.y, 'Admin Y')
     assert not (eventos & _ids(admin_y, cenario.y))  # lendo a própria empresa, nada da X
     assert not (eventos & _ids(admin_y, cenario.x))  # nem pedindo a empresa X por parâmetro
+
+
+def test_evento_de_categoria_de_dado_so_aparece_a_quem_gere_categoria_de_dado(cenario, fabrica_pessoa, conceder_direto):
+    # 016 R34: a visibilidade segue `gerenciar_categoria_dado`, não `gerenciar_categoria_documento` (o Curador tem só esta).
+    # O autor é de nível baixo (Usuário), para que só a guarda da ação decida: sem ela, Curador e Técnico veriam o evento.
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin dado')
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.x, 'Curador dado')
+    cargo_tecnico_com_atividade = Cargo.objects.create(empresa=cenario.x, nome='Técnico com atividade', base='tecnico', de_base=False)
+    CargoPermissao.objects.bulk_create(CargoPermissao(cargo=cargo_tecnico_com_atividade, permissao_id=c) for c in ('ver', 'ver_atividade'))
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cargo_tecnico_com_atividade, cenario.x, 'Técnico com atividade')
+    autor = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['usuario'], cenario.x, 'Usuário autor dado')
+    evento = auditar('categoria_dado_criada', autor, None, cenario.x.pk, {'categoria_dado_id': 1}).pk
+    assert evento in _ids(admin, cenario.x)
+    assert evento not in _ids(curador, cenario.x)
+    assert evento not in _ids(tecnico, cenario.x)
+
+
+def test_evento_de_categoria_de_dado_nao_sai_a_quem_so_gere_em_fazenda(cenario, fabrica_pessoa, conceder_direto):
+    # D180 e 016 R34: o serviço exige concessão da empresa inteira. A atividade usa a mesma regra, não uma versão sua:
+    # quem só gere categoria numa fazenda não vê o evento de categoria da empresa, mesmo com `ver_atividade` na empresa.
+    dupla = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.x, 'Curador com fazenda')
+    conceder_direto(dupla, cenario.cargos_x['administrador'], cenario.f1)
+    evento = auditar('categoria_dado_criada', dupla, None, cenario.x.pk, {'categoria_dado_id': 1}).pk
+    assert evento not in _ids(dupla, cenario.x)
+
+
+def test_evento_de_categoria_de_dado_mostra_o_nome_da_categoria(cenario, fabrica_pessoa, conceder_direto):
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin nome')
+    solo = CategoriaDado.objects.create(empresa=cenario.x, nome='Solo')
+    evento = auditar('categoria_dado_criada', admin, solo, cenario.x.pk, {'categoria_dado_id': solo.pk}).pk
+    linha = next(item for item in _ler(admin, cenario.x) if item['id'] == evento)
+    assert linha['alvo'] == 'Categoria de dado: Solo'
+
+
+def test_evento_de_categoria_de_documento_mostra_o_nome_da_categoria(cenario, fabrica_pessoa, conceder_direto):
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin categoria')
+    laudo = CategoriaDocumento.objects.create(empresa=cenario.x, nome='Laudo', validade_usual_dias=None)
+    evento = auditar('documento_categoria_criada', admin, laudo, cenario.x.pk, {'categoria_documento_id': laudo.pk}).pk
+    linha = next(item for item in _ler(admin, cenario.x) if item['id'] == evento)
+    assert linha['alvo'] == 'Categoria de documento: Laudo'

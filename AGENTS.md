@@ -189,7 +189,7 @@ Relatório curto: no máximo uns 10 linhas, que um humano lê inteiras. Diz só 
 
 ponytail e humanizer: plugins do Claude Code, hooks incluídos. Sem cópia em .agents/skills/; Codex não os recebe.
 
-- ponytail: nível full em toda tarefa de código. Menor mudança que resolve a tarefa inteira; fecha a resposta com o que foi pulado e o risco (formato caveman ultracave).
+- ponytail: nível ultra em toda tarefa de código. Menor mudança que resolve a tarefa inteira; fecha a resposta com o que foi pulado e o risco (formato caveman ultracave).
 - humanizer: em todo texto para humanos (doc, spec, commit, PR), não na resposta de chat. Não acrescenta fato (nome, número, data, versão) que o original não trazia; conferir contra o original. Em português, só os padrões que valem na língua.
 
 Choques:
@@ -220,7 +220,7 @@ Ordem de uso: 1. LSP (workspaceSymbol/goToDefinition, findReferences, hover; che
 rtk-enforce reescreve ou bloqueia comando cru. Agente de IA fora do repositório segue §Segurança com IA, práticas 7 e 10. ajudante-haiku, executor e orquestrador (em ~/.claude/agents/) seguem como estão.
 
 - Sessão principal: não edita arquivo do repositório (só o scratchpad /tmp/claude-*), não roda teste, lint, pytest nem pyright e não monta commit. Delega ao executor (Haiku) e confere a saída (hook delegar-executor-gate). git commit e git push também vão ao executor.
-- Executores: Haiku (executor, ajudante-haiku) é o padrão; Codex e DeepSeek só quando o mantenedor manda ou define como padrão do chat. O agente nunca troca de executor por conta própria nem questiona a escolha. Regras, wrappers, janela de pico e exceções: .agents/skills/executores/SKILL.md, lido antes de delegar.
+- Executores: Haiku (executor, ajudante-haiku) é o padrão; Codex, DeepSeek e Gemini (`use PH`/`use Tati`) só quando o mantenedor manda ou define como padrão do chat. O agente nunca troca de executor por conta própria nem questiona a escolha. Regras, wrappers, janela de pico e exceções: .agents/skills/executores/SKILL.md, lido antes de delegar.
 - Aprovação no wrapper: commit e merge só passam com --aprovado do comando exato; chamada aninhada do executor ao próprio wrapper é recusada (PHATI_EXECUTOR_ATIVO). executor e orquestrador dispensam aprovação; os demais agentes de IA seguem §Segurança com IA, prática 7.
 
 ## Documentação canônica

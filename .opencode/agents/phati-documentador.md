@@ -3,7 +3,7 @@ description: Subagente para atualizar documentação operacional da spec depois 
 mode: subagent
 hidden: true
 temperature: 0.1
-model: deepseek/deepseek-v4-flash
+model: google/gemini-3.5-flash-lite
 options:
   reasoningEffort: low
 permission:

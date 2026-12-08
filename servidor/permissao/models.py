@@ -64,14 +64,33 @@ class CargoPermissao(models.Model):
 
 
 class CategoriaDado(models.Model):
-    """Categoria de dado, eixo da concessão de Técnico e Usuário (D035). Lista mínima nesta spec."""
+    """Categoria de dado, eixo da concessão de Técnico e Usuário (D035). Nasce com a empresa (`Geral`, `permissao/categorias_dado.py`).
+
+    Arquivar (spec 016 R21, decisão de 2026-12-08) tira a categoria só das opções de envio e de concessão nova: concessão e
+    documento que já a usam seguem como estão. Nome único na empresa inclui as arquivadas (migração 0016 não estreita a
+    restrição antiga), então um nome arquivado não volta a ser usado."""
 
     empresa = models.ForeignKey(MODELO_EMPRESA, on_delete=models.PROTECT)
     nome = models.CharField(max_length=100)
+    # Mesmas três colunas de `territorio.models.Arquivavel`, repetidas aqui para não importar o territorio neste módulo.
+    arquivada_em = models.DateTimeField(null=True, blank=True)
+    # Sem FK nem índice de propósito: a migração 0016 leva a carga de `Geral` na mesma transação, e a FK criaria
+    # constraint e índice diferidos depois dos INSERTs ("pending trigger events"). Guarda só o id da pessoa que arquivou.
+    arquivada_por_id = models.PositiveBigIntegerField(null=True, blank=True)
+    arquivamento = models.UUIDField(null=True, blank=True)
+    empresa_id: int  # anotação só para o pyright
 
     class Meta:
         db_table = 'categoria_dado'
-        constraints = [models.UniqueConstraint(fields=['empresa', 'nome'], name='categoria_dado_nome_unico_por_empresa')]
+        constraints = [
+            models.UniqueConstraint(fields=['empresa', 'nome'], name='categoria_dado_nome_unico_por_empresa'),
+            # Coerência das três colunas de arquivamento (mesma regra de `_arquivamento_coerente`, sem importar o territorio).
+            models.CheckConstraint(
+                condition=(Q(arquivada_em__isnull=True, arquivada_por_id__isnull=True, arquivamento__isnull=True)
+                           | Q(arquivada_em__isnull=False, arquivada_por_id__isnull=False, arquivamento__isnull=False)),
+                name='categoria_dado_arquivamento_coerente',
+            ),
+        ]
 
 
 class Concessao(models.Model):

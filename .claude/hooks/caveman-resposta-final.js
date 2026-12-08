@@ -70,7 +70,7 @@ lerPayload((bruto) => {
   // `caveman`. O nome do hook segue `caveman-resposta-final` para não quebrar o
   // `settings.json`.
   const motivo = [
-    '[resposta-final] `caveman ultracave` e `ponytail full` obrigatórios.',
+    '[resposta-final] `caveman ultracave` e `ponytail ultra` obrigatórios.',
     // Pedido do mantenedor em 2026-11-05: resposta prática. Dizer o que fazer (abrir ARQUIVO, linha N, fazer X) ou dar o
     // comando pronto; explicação e porquê só se ele pedir. O fecho "pulado e risco" virou uma linha, só quando o risco é novo.
     'Prático: ação exata (abrir ARQUIVO, linha N, fazer X) ou comando pronto, sem porquê.',
