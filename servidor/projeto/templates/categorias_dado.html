@@ -24,7 +24,7 @@
 <section class="ag-painel" id="nova-categoria">
 <header class="ag-painel-topo"><div><h2>Nova categoria de dado</h2></div></header>
 <div class="ag-painel-corpo">
-<form method="post">{% csrf_token %}
+<form method="post" action="{% url 'categorias_dado' empresa.pk %}">{% csrf_token %}
 {% include "componentes/campo.html" with id="nome" nome="nome" rotulo="Nome da categoria" valor=nome_novo obrigatorio=True only %}
 <div class="ag-painel-acoes ag-acoes-corpo">{% include "componentes/botao.html" with texto="Salvar categoria" tipo="submit" only %}</div>
 </form>

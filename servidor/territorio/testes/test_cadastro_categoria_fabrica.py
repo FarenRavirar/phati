@@ -27,6 +27,7 @@ def test_sem_permissao_de_criar_empresa_nao_cria_categoria(cenario, fabrica_pess
     # Quem não é da plataforma e não tem `criar_empresa` é barrado antes de qualquer escrita.
     intruso = fabrica_pessoa('Sem permissão sintética')
     antes = CategoriaDado.objects.count()
+    cpf = cpf_novo()
     with pytest.raises(PermissionDenied):
-        criar_empresa(intruso, 'Empresa Intrusa', 'Ana', 'ana@exemplo.test', cpf_novo())
+        criar_empresa(intruso, 'Empresa Intrusa', 'Ana', 'ana@exemplo.test', cpf)
     assert CategoriaDado.objects.count() == antes

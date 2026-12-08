@@ -52,7 +52,8 @@ def test_admin_ve_a_lista_com_a_geral(cenario, admin):
     resposta = admin.cliente.get(_url('categorias_dado', cenario))
     assert resposta.status_code == 200
     html = resposta.content.decode()
-    assert 'Categorias de dado' in html and 'Geral' in html
+    assert 'Categorias de dado' in html
+    assert 'Geral' in html
 
 
 def test_admin_cria_categoria_e_volta_com_aviso(cenario, admin):
@@ -197,7 +198,8 @@ def test_lista_mostra_a_arquivada_com_a_acao_desarquivar(cenario, admin):
     servico.criar_categoria_dado(admin.pessoa, cenario.x, 'Solo')
     servico.arquivar_categoria_dado(admin.pessoa, CategoriaDado.objects.get(empresa=cenario.x, nome='Solo'))
     html = admin.cliente.get(_url('categorias_dado', cenario)).content.decode()
-    assert 'Categorias de dado arquivadas' in html and 'Solo' in html
+    assert 'Categorias de dado arquivadas' in html
+    assert 'Solo' in html
     assert 'Desarquivar' in html
 
 
@@ -234,7 +236,8 @@ def test_curador_sem_a_acao_nao_muda_nada_por_post_direto(cenario, cpf_novo, con
     assert curador.cliente.post(_url('categoria_dado_desarquivar', cenario, solo.pk)).status_code == 404
     geral.refresh_from_db()
     solo.refresh_from_db()
-    assert geral.nome == 'Geral' and geral.arquivada_em is None
+    assert geral.nome == 'Geral'
+    assert geral.arquivada_em is None
     assert solo.arquivada_em is not None
 
 
@@ -248,7 +251,8 @@ def test_formularios_de_convite_e_concessao_mostram_so_as_ativas(cenario, admin,
     alvo = fabrica_pessoa('Alvo sintético')
     conceder_direto(alvo, cenario.cargos_x['tecnico'], cenario.f1)
     paginas = {
-        'convidar': admin.cliente.get(reverse('pessoas', kwargs={'empresa_id': cenario.x.pk})),
+        'pessoas': admin.cliente.get(reverse('pessoas', kwargs={'empresa_id': cenario.x.pk})),
+        'convidar': admin.cliente.get(reverse('pessoas_convidar', kwargs={'empresa_id': cenario.x.pk})),
         'conceder': admin.cliente.get(reverse('pessoa_conceder', kwargs={'empresa_id': cenario.x.pk, 'pessoa_id': alvo.pk})),
     }
     for nome, resposta in paginas.items():
@@ -256,3 +260,24 @@ def test_formularios_de_convite_e_concessao_mostram_so_as_ativas(cenario, admin,
         assert resposta.status_code == 200, nome
         assert 'Ativa sintetica' in html, nome
         assert 'Arquivada sintetica' not in html, nome
+
+
+def test_formulario_de_criacao_posta_na_propria_rota_depois_de_recusa_de_arquivar(cenario, admin):
+    # Regressão (CodeRabbit, PR 141): a recusa de arquivar volta na URL de arquivar; o formulário de criação tinha
+    # `<form method="post">` sem action, e o envio repetia a ação recusada. Agora aponta para a lista de categorias.
+    resposta = admin.cliente.post(_url('categoria_dado_arquivar', cenario, _geral(cenario).pk))
+    assert resposta.status_code == 400
+    assert f'action="{_url("categorias_dado", cenario)}"' in resposta.content.decode()
+
+
+def test_renomear_com_nome_visto_antigo_mostra_link_para_reabrir_sem_mudar_o_nome_visto(cenario, admin):
+    # Regressão (CodeRabbit, PR 141): o 409 traz o link de reabrir a edição por GET; o nome visto não é atualizado em silêncio.
+    geral = _geral(cenario)
+    resposta = admin.cliente.post(_url('categoria_dado_editar', cenario, geral.pk), {'nome': 'Outro', 'nome_visto': 'Velho'})
+    assert resposta.status_code == 409
+    html = resposta.content.decode()
+    assert _url('categoria_dado_editar', cenario, geral.pk) in html
+    assert 'Reabrir a edição com o nome atual' in html
+    assert 'name="nome_visto" value="Velho"' in html
+    assert 'value="Geral"' not in html
+

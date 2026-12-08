@@ -87,10 +87,6 @@ class Migration(migrations.Migration):
                            | Q(arquivada_em__isnull=False, arquivada_por_id__isnull=False, arquivamento__isnull=False)),
                 name='categoria_dado_arquivamento_coerente'),
         ),
-        migrations.AddConstraint(
-            model_name='categoriadado',
-            constraint=models.CheckConstraint(condition=Q(nome__regex=r'\S'), name='categoria_dado_nome_nao_vazio'),
-        ),
         migrations.RunPython(carregar_gerenciar_categoria_dado, migrations.RunPython.noop),
         migrations.RunPython(criar_politicas_de_escrita, remover_politicas_de_escrita),
         migrations.RunPython(carregar_categorias_de_fabrica, migrations.RunPython.noop),

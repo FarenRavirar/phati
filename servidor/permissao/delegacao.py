@@ -163,7 +163,7 @@ def _proposta(quem, cargo, escopo, inicio, fim):
     )
 
 
-def _exigir_categorias_ativas(empresa_id, categorias):
+def exigir_categorias_ativas(empresa_id, categorias):
     """Concessão nova só com categoria ativa (D180): arquivada sai de concessão nova, de convite e de aceite. É o ponto
     único, porque todo caminho que grava concessão passa por `_gravar` (conceder, convidar e aceitar). Relida no banco
     sob a trava de categoria de dado, para que uma arquivação concorrente espere esta gravação."""
@@ -177,7 +177,7 @@ def _exigir_categorias_ativas(empresa_id, categorias):
 
 
 def _gravar(quem, proposta, pessoa, categorias):
-    _exigir_categorias_ativas(proposta.empresa_id, categorias)
+    exigir_categorias_ativas(proposta.empresa_id, categorias)
     proposta.pessoa = pessoa
     proposta.save()
     ConcessaoCategoria.objects.bulk_create(

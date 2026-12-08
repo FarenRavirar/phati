@@ -25,6 +25,8 @@ _FEITOS = {
     'categoria_dado_desarquivada': 'Categoria de dado desarquivada.',
 }
 _SALVAR = 'Salvar categoria de dado'
+_TEMPLATE = 'categorias_dado.html'
+RECUSA_DE_REGRA = 400  # recusa de regra volta na casca com 400; a edição com nome visto diferente é 409
 
 
 def _empresa_gerenciavel(requisicao, empresa_id):
@@ -42,10 +44,6 @@ def _categoria_da_empresa(requisicao, empresa, categoria_id):
     if categoria is None:
         raise Http404
     return categoria
-
-
-def _codigo_da_recusa(erro):
-    return 400
 
 
 def _contexto(requisicao, empresa, *, erro=None, nome=''):
@@ -71,11 +69,11 @@ def categorias(requisicao, empresa_id):
             raise Http404 from None
         except CategoriaDadoRecusada as erro:
             resposta = renderizar_na_casca(
-                requisicao, 'categorias_dado.html', _contexto(requisicao, empresa, erro=str(erro), nome=nome), empresa=empresa)
-            resposta.status_code = _codigo_da_recusa(erro)
+                requisicao, _TEMPLATE, _contexto(requisicao, empresa, erro=str(erro), nome=nome), empresa=empresa)
+            resposta.status_code = RECUSA_DE_REGRA
             return resposta
         return redirect(reverse('categorias_dado', kwargs={'empresa_id': empresa.pk}) + '?feito=categoria_dado_criada')
-    return renderizar_na_casca(requisicao, 'categorias_dado.html', _contexto(requisicao, empresa), empresa=empresa)
+    return renderizar_na_casca(requisicao, _TEMPLATE, _contexto(requisicao, empresa), empresa=empresa)
 
 
 @pagina('gerenciar_categoria_dado')
@@ -96,11 +94,14 @@ def categoria_editar(requisicao, empresa_id, categoria_id):
     except PermissionDenied:
         raise Http404 from None
     except CategoriaDadoDesatualizada as erro:
+        # O nome visto não muda em silêncio: o link reabre a edição por GET, que mostra o nome atual para confirmar.
+        reabrir = [{'rotulo': 'Reabrir a edição com o nome atual',
+                    'destino': reverse('categoria_dado_editar', kwargs={'empresa_id': empresa.pk, 'categoria_id': categoria.pk})}]
         return formulario(requisicao, titulo, campos, _SALVAR, cancelar, erro=str(erro), subtitulo=empresa.nome,
-                          empresa=empresa, codigo_http=409, escondidos={'nome_visto': nome_visto})
+                          empresa=empresa, codigo_http=409, acoes=reabrir, escondidos={'nome_visto': nome_visto})
     except CategoriaDadoRecusada as erro:
         return formulario(requisicao, titulo, campos, _SALVAR, cancelar, erro=str(erro), subtitulo=empresa.nome,
-                          empresa=empresa, codigo_http=_codigo_da_recusa(erro), escondidos={'nome_visto': nome_visto})
+                          empresa=empresa, codigo_http=RECUSA_DE_REGRA, escondidos={'nome_visto': nome_visto})
     return redirect(cancelar + '?feito=categoria_dado_alterada')
 
 
@@ -116,9 +117,9 @@ def categoria_arquivar(requisicao, empresa_id, categoria_id):
     except PermissionDenied:
         raise Http404 from None
     except CategoriaDadoRecusada as erro:
-        resposta = renderizar_na_casca(requisicao, 'categorias_dado.html', _contexto(requisicao, empresa, erro=str(erro)),
+        resposta = renderizar_na_casca(requisicao, _TEMPLATE, _contexto(requisicao, empresa, erro=str(erro)),
                                        empresa=empresa)
-        resposta.status_code = _codigo_da_recusa(erro)
+        resposta.status_code = RECUSA_DE_REGRA
         return resposta
     return redirect(cancelar + '?feito=categoria_dado_arquivada')
 
@@ -135,8 +136,8 @@ def categoria_desarquivar(requisicao, empresa_id, categoria_id):
     except PermissionDenied:
         raise Http404 from None
     except CategoriaDadoRecusada as erro:
-        resposta = renderizar_na_casca(requisicao, 'categorias_dado.html', _contexto(requisicao, empresa, erro=str(erro)),
+        resposta = renderizar_na_casca(requisicao, _TEMPLATE, _contexto(requisicao, empresa, erro=str(erro)),
                                        empresa=empresa)
-        resposta.status_code = _codigo_da_recusa(erro)
+        resposta.status_code = RECUSA_DE_REGRA
         return resposta
     return redirect(cancelar + '?feito=categoria_dado_desarquivada')

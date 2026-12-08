@@ -4,6 +4,7 @@ falso sem rede. Dado sintético.
 """
 
 import threading
+import time
 import uuid
 from datetime import datetime, timezone as fuso
 
@@ -59,6 +60,19 @@ def _segurar_empresa(empresa_id, segurando, liberar, arquivar_por=None):
         connection.close()
 
 
+def _espera_na_trava(limite_s=10):
+    """Confirma a espera real: uma outra sessão aparece em `pg_locks` com lock não concedido. A thread viva sozinha não
+    prova isso (ela pode estar parada em outro ponto)."""
+    fim = time.monotonic() + limite_s
+    while time.monotonic() < fim:
+        with connection.cursor() as consulta:
+            consulta.execute('SELECT count(*) FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()')
+            if consulta.fetchone()[0] > 0:
+                return True
+        time.sleep(0.05)
+    return False
+
+
 def _em_thread(alvo, resultado):
     def rodar():
         try:
@@ -82,7 +96,7 @@ def test_renomear_espera_a_trava_da_empresa(cenario, admin):
     resultado = {}
     renomear = _em_thread(lambda: servico_dado.renomear_categoria_dado(admin, geral, 'Renomeada', nome_visto='Geral'), resultado)
     try:
-        renomear.join(timeout=1)
+        assert _espera_na_trava(), 'renomear não entrou em espera de trava (pg_locks)'
         assert renomear.is_alive(), 'renomear não esperou a trava da empresa'
     finally:
         liberar.set()
@@ -102,7 +116,7 @@ def test_renomear_recusa_empresa_arquivada_enquanto_esperava(cenario, admin):
     resultado = {}
     renomear = _em_thread(lambda: servico_dado.renomear_categoria_dado(admin, geral, 'Renomeada', nome_visto='Geral'), resultado)
     try:
-        renomear.join(timeout=1)
+        assert _espera_na_trava(), 'renomear não entrou em espera de trava (pg_locks)'
         assert renomear.is_alive(), 'renomear não esperou o arquivamento da empresa'
     finally:
         liberar.set()
@@ -135,7 +149,7 @@ def test_arquivar_categoria_espera_envio_que_ja_a_checou(cenario, admin, arm, mo
     try:
         assert entrou.wait(timeout=30), 'o envio não chegou à pausa'
         arquivo = _em_thread(lambda: servico_dado.arquivar_categoria_dado(admin, solo), arquivo_resultado)
-        arquivo.join(timeout=1)
+        assert _espera_na_trava(), 'arquivar não entrou em espera de trava (pg_locks)'
         assert arquivo.is_alive(), 'arquivar não esperou o envio que checou a categoria'
     finally:
         liberar.set()

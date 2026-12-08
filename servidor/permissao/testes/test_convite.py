@@ -729,8 +729,9 @@ def test_aceite_com_categoria_arquivada_depois_do_convite_e_recusado(cenario, fa
     servico.convidar_por_cpf(admin, 'Pessoa com convite', 'p@exemplo.test', _cpf_de(existente),
                              cenario.cargos_x['tecnico'], cenario.f1, [solo])
     servico_dado.arquivar_categoria_dado(admin, solo)
+    convite = Convite.objects.get(pessoa=existente)
     with pytest.raises(ValidationError) as erro:
-        servico.aceitar(existente, Convite.objects.get(pessoa=existente).pk)
+        servico.aceitar(existente, convite.pk)
     assert erro.value.code == 'categoria_arquivada'
     assert not ConcessaoCategoria.objects.filter(categoria=solo).exists()
     # Controle: com a categoria ativa, o mesmo aceite passa.
@@ -739,3 +740,24 @@ def test_aceite_com_categoria_arquivada_depois_do_convite_e_recusado(cenario, fa
                              cenario.cargos_x['tecnico'], cenario.f1, [geral])
     concessao = servico.aceitar(outra, Convite.objects.get(pessoa=outra).pk)
     assert ConcessaoCategoria.objects.filter(concessao=concessao, categoria=geral).exists()
+
+
+def test_convite_de_cpf_existente_com_categoria_arquivada_e_recusado_e_nao_grava(cenario, fabrica_pessoa, conceder_direto):
+    # Regressão (Codex P2, PR 141): o convite de CPF existente gravava Convite e ConviteCategoria sem `_gravar`, então uma
+    # categoria arquivada entrava no convite. A checagem fica sob a trava, antes da bifurcação criar pessoa / convite.
+    from permissao import categorias_dado as servico_dado
+
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    geral = CategoriaDado.objects.create(empresa=cenario.x, nome='Geral')
+    solo = CategoriaDado.objects.create(empresa=cenario.x, nome='Solo')
+    servico_dado.arquivar_categoria_dado(admin, solo)
+    existente = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['usuario'], cenario.f2, nome='Pessoa existente')
+    with pytest.raises(ValidationError) as erro:
+        servico.convidar_por_cpf(admin, 'Pessoa existente', 'p@exemplo.test', _cpf_de(existente),
+                                 cenario.cargos_x['tecnico'], cenario.f1, [solo])
+    assert erro.value.code == 'categoria_arquivada'
+    assert not Convite.objects.filter(pessoa=existente).exists()
+    # Controle: com a categoria ativa, o mesmo convite de CPF existente grava o convite com a categoria.
+    assert servico.convidar_por_cpf(admin, 'Pessoa existente', 'p@exemplo.test', _cpf_de(existente),
+                                    cenario.cargos_x['tecnico'], cenario.f1, [geral]) == (None, None)
+    assert Convite.objects.filter(pessoa=existente, categorias=geral).exists()

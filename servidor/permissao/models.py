@@ -90,7 +90,6 @@ class CategoriaDado(models.Model):
                            | Q(arquivada_em__isnull=False, arquivada_por_id__isnull=False, arquivamento__isnull=False)),
                 name='categoria_dado_arquivamento_coerente',
             ),
-            models.CheckConstraint(condition=Q(nome__regex=r'\S'), name='categoria_dado_nome_nao_vazio'),
         ]
 
 

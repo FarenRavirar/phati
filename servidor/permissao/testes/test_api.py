@@ -470,7 +470,8 @@ def test_concessao_com_categoria_arquivada_e_400_e_nao_grava_e_com_ativa_passa(c
     alvo = fabrica_pessoa('Alvo concessão', empresa_origem=cenario.x)
     corpo = {'cargo_id': cenario.cargos_x['usuario'].pk, 'escopo': {'fazenda_id': cenario.f1.pk}}
     recusada = _enviar(admin, f'pessoas/{alvo.pk}/concessoes', {**corpo, 'categoria_ids': [arquivada.pk]})
-    assert recusada.status_code == 400 and 'categoria_invalida' in recusada.text
+    assert recusada.status_code == 400
+    assert 'categoria_invalida' in recusada.text
     assert not Concessao.objects.filter(pessoa=alvo).exists()
     aceita = _enviar(admin, f'pessoas/{alvo.pk}/concessoes', {**corpo, 'categoria_ids': [ativa.pk]})
     assert aceita.status_code == 201

@@ -104,7 +104,8 @@ def test_tecnico_nao_cria_nem_renomeia_nem_arquiva(cenario, fabrica_pessoa, conc
     with pytest.raises(PermissionDenied):
         servico.arquivar_categoria_dado(tecnico, geral)
     geral.refresh_from_db()
-    assert geral.nome == 'Geral' and geral.arquivada_em is None
+    assert geral.nome == 'Geral'
+    assert geral.arquivada_em is None
 
 
 def test_admin_de_outra_empresa_nao_cria_na_empresa_alheia(cenario, admin):
@@ -159,7 +160,8 @@ def test_renomear_para_nome_de_outra_ativa_e_recusado(cenario, admin, geral):
 def test_arquivar_tira_das_opcoes_novas_e_nao_apaga(cenario, admin, geral):
     solo = servico.criar_categoria_dado(admin, cenario.x, 'Solo')
     arquivada = servico.arquivar_categoria_dado(admin, solo)
-    assert arquivada.arquivada_em is not None and arquivada.arquivada_por_id == admin.pk
+    assert arquivada.arquivada_em is not None
+    assert arquivada.arquivada_por_id == admin.pk
     assert [c.nome for c in servico.ativas_para_nova_opcao(cenario.x)] == ['Geral']
     assert CategoriaDado.objects.filter(pk=solo.pk).exists()
     assert EventoAuditoria.objects.filter(acao='categoria_dado_arquivada').exists()
@@ -254,8 +256,9 @@ def _colunas(nomes, admin):
     ('arquivada_em', 'arquivada_por_id'), ('arquivada_em', 'arquivamento'), ('arquivada_por_id', 'arquivamento'),
 ])
 def test_escrita_direta_com_arquivamento_parcial_e_recusada_pelo_banco(cenario, admin, geral, parciais):
+    colunas = _colunas(parciais, admin)  # fora do `raises`: só a escrita que o banco recusa fica dentro
     with pytest.raises(IntegrityError), transaction.atomic():
-        CategoriaDado.objects.filter(pk=geral.pk).update(**_colunas(parciais, admin))
+        CategoriaDado.objects.filter(pk=geral.pk).update(**colunas)
     geral.refresh_from_db()
     assert geral.arquivada_em is None
 
@@ -263,7 +266,9 @@ def test_escrita_direta_com_arquivamento_parcial_e_recusada_pelo_banco(cenario, 
 def test_escrita_direta_com_as_tres_colunas_ou_com_nenhuma_e_aceita(cenario, admin, geral):
     CategoriaDado.objects.filter(pk=geral.pk).update(**_colunas(('arquivada_em', 'arquivada_por_id', 'arquivamento'), admin))
     geral.refresh_from_db()
-    assert geral.arquivada_em is not None and geral.arquivada_por_id == admin.pk and geral.arquivamento is not None
+    assert geral.arquivada_em is not None
+    assert geral.arquivada_por_id == admin.pk
+    assert geral.arquivamento is not None
     CategoriaDado.objects.filter(pk=geral.pk).update(arquivada_em=None, arquivada_por_id=None, arquivamento=None)
     geral.refresh_from_db()
     assert geral.arquivada_em is None

@@ -4,6 +4,7 @@ Caminho feliz (categoria ativa passa), infeliz (arquivada recusada sem linha nov
 enviado antes do arquivamento segue com a categoria). Armazenamento falso sem rede. Dado sintético.
 """
 
+import uuid
 from datetime import datetime, timezone as fuso
 
 import pytest
@@ -79,3 +80,36 @@ def test_documento_enviado_antes_do_arquivamento_segue_com_a_categoria(mundo, ar
     documento.refresh_from_db()
     assert documento.estado == 'ativo'  # o que já foi enviado não some nem muda de categoria
     assert documento.categoria_dado_id == mundo['solo'].pk
+
+
+def test_repetido_com_chave_devolve_o_documento_mesmo_com_categoria_de_dado_arquivada_depois(mundo, arm):
+    # CodeRabbit (PR 141): chave de reserva já usada devolve o documento antes de recusar categoria arquivada.
+    chave = uuid.uuid4()
+    primeiro = documentos.enviar_documento(mundo['admin'], mundo['cenario'].f1, PDF, 'laudo.pdf', mundo['categoria'],
+                                           mundo['solo'], estudo=mundo['estudo'], agora=AGORA, chave_envio=chave)
+    servico_dado.arquivar_categoria_dado(mundo['admin'], mundo['solo'])
+    repetido = documentos.enviar_documento(mundo['admin'], mundo['cenario'].f1, PDF, 'laudo.pdf', mundo['categoria'],
+                                           mundo['solo'], estudo=mundo['estudo'], agora=AGORA, chave_envio=chave)
+    assert repetido.pk == primeiro.pk
+    assert Documento.objects.count() == 1
+    assert len(arm.objetos) == 1  # sem upload novo
+
+
+def test_repetido_de_link_com_chave_devolve_o_documento_mesmo_com_categoria_de_dado_arquivada_depois(mundo):
+    chave = uuid.uuid4()
+    primeiro = documentos.enviar_link(mundo['admin'], mundo['cenario'].f1, LINK, 'Laudo', mundo['categoria'], mundo['solo'],
+                                      estudo=mundo['estudo'], agora=AGORA, chave_envio=chave)
+    servico_dado.arquivar_categoria_dado(mundo['admin'], mundo['solo'])
+    repetido = documentos.enviar_link(mundo['admin'], mundo['cenario'].f1, LINK, 'Laudo', mundo['categoria'], mundo['solo'],
+                                      estudo=mundo['estudo'], agora=AGORA, chave_envio=chave)
+    assert repetido.pk == primeiro.pk
+    assert Documento.objects.count() == 1
+
+
+def test_chave_nova_com_categoria_de_dado_arquivada_continua_recusada(mundo, arm):
+    servico_dado.arquivar_categoria_dado(mundo['admin'], mundo['solo'])
+    with pytest.raises(documentos.DocumentoRecusado):
+        documentos.enviar_documento(mundo['admin'], mundo['cenario'].f1, PDF, 'laudo.pdf', mundo['categoria'], mundo['solo'],
+                                    estudo=mundo['estudo'], agora=AGORA, chave_envio=uuid.uuid4())
+    assert not Documento.objects.exists()
+    assert arm.objetos == {}

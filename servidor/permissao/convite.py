@@ -169,6 +169,7 @@ def _convidar_numa_transacao(quem, nome, email, cpf_texto, cargo, proposta, cate
         travar_cargo(cargo.pk)
         if not pode_conceder(quem, proposta, categorias):  # de novo, já com a trava (003 R11)
             raise PermissionDenied
+        delegacao.exigir_categorias_ativas(proposta.empresa_id, categorias)  # sob a trava, antes da bifurcação (D180)
         _exigir_cota(quem)
         if existente is None:
             try:
