@@ -80,7 +80,9 @@
       "Read(**/.env.[!e]*)",
       "Read(**/*.key)",
       "Read(**/*.pem)",
-      "Read(~/.ssh/**)"
+      "Read(~/.ssh/**)",
+      "Read(~/.secrets/**)",
+      "Read(**/auth.json)"
     ]
   },
   "hooks": {
@@ -108,6 +110,10 @@
       {
         "matcher": "Bash|Edit|Write|NotebookEdit",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/delegar-executor-gate.js\"" }]
+      },
+      {
+        "matcher": "Read|Grep|Glob|Edit|Write|Bash",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/segredos-gate.js\"" }]
       },
       {
         "matcher": "Agent|Bash|AskUserQuestion",

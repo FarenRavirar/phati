@@ -11,6 +11,7 @@ from django.db import DatabaseError, connection, connections, transaction
 
 from catalogo import documentos
 from catalogo.documentos import DocumentoRecusado
+from permissao.categorias_dado import PREFIXO_TRAVA_CATEGORIA_DADO
 
 FAZENDA_ID = 987_654
 CATEGORIA_ID = 123_456
@@ -21,6 +22,8 @@ TRAVAS = [
                  documentos.MENSAGEM_TRAVA_OCUPADA, id='fazenda'),
     pytest.param(documentos._PREFIXO_TRAVA_CATEGORIA, CATEGORIA_ID, documentos._travar_categoria,
                  documentos.MENSAGEM_TRAVA_CATEGORIA_OCUPADA, id='categoria'),
+    pytest.param(PREFIXO_TRAVA_CATEGORIA_DADO, CATEGORIA_ID, documentos._travar_categoria_dado,
+                 documentos.MENSAGEM_TRAVA_CATEGORIA_DADO_OCUPADA, id='categoria_dado'),
 ]
 
 
@@ -130,7 +133,8 @@ def test_erro_de_banco_que_nao_e_espera_de_trava_continua_erro(transactional_db)
     assert getattr(informado.value.__cause__, 'sqlstate', None) != '55P03'
 
 
-@pytest.mark.parametrize('mensagem', [documentos.MENSAGEM_TRAVA_OCUPADA, documentos.MENSAGEM_TRAVA_CATEGORIA_OCUPADA])
+@pytest.mark.parametrize('mensagem', [documentos.MENSAGEM_TRAVA_OCUPADA, documentos.MENSAGEM_TRAVA_CATEGORIA_OCUPADA,
+                                      documentos.MENSAGEM_TRAVA_CATEGORIA_DADO_OCUPADA])
 def test_trava_ocupada_volta_como_409_na_casca(mensagem):
     """A recusa da trava é "em andamento" na tela (409), como o envio concorrente, para a fazenda e para a categoria."""
     from projeto.documentos_paginas import _recusa_de_documento
@@ -146,6 +150,7 @@ def test_outra_recusa_segue_400_na_casca():
 
 
 def test_mensagem_da_trava_de_categoria_nao_fala_de_fazenda():
-    """A categoria ocupada tem texto próprio (não "fazenda") e entra no conjunto de recusas fixas da rota."""
-    assert 'fazenda' not in documentos.MENSAGEM_TRAVA_CATEGORIA_OCUPADA.lower()
-    assert documentos.MENSAGEM_TRAVA_CATEGORIA_OCUPADA in documentos.MENSAGENS_DE_RECUSA
+    """A categoria ocupada (de documento e de dado) tem texto próprio (não "fazenda") e entra no conjunto de recusas fixas da rota."""
+    for mensagem in (documentos.MENSAGEM_TRAVA_CATEGORIA_OCUPADA, documentos.MENSAGEM_TRAVA_CATEGORIA_DADO_OCUPADA):
+        assert 'fazenda' not in mensagem.lower()
+        assert mensagem in documentos.MENSAGENS_DE_RECUSA

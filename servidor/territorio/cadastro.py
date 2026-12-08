@@ -17,6 +17,7 @@ from comum.auditoria import auditar
 from identidade import senha
 from identidade.models import Pessoa
 from permissao.cargos_base import criar_cargos_base
+from permissao.categorias_dado import carregar_categorias_de_fabrica
 from permissao.models import Concessao, Convite
 from permissao.pode import pode
 from territorio.models import Empresa, Fazenda, NivelDivisao, SubArea
@@ -83,6 +84,7 @@ def criar_empresa(solicitante, nome, nome_administrador, email_administrador, cp
         auditar('empresa_criada', solicitante, empresa, empresa.pk)
         cargos = criar_cargos_base(empresa)
         carregar_modelo_acervo(empresa)  # spec 014, R4: os tipos 01 a 06 nascem com a empresa, na mesma transação
+        carregar_categorias_de_fabrica(empresa)  # spec 016, decisão de 2026-12-08: a categoria `Geral` nasce com a empresa
         administrador = Pessoa.objects.criar(
             nome_administrador, email_administrador, cpf_administrador, empresa_origem=empresa
         )
