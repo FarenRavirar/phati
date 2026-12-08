@@ -7,7 +7,7 @@
 
 'use strict';
 
-const { test } = require('node:test');
+const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
@@ -416,3 +416,79 @@ for (const comando of SUBSTITUICAO_QUE_LE_OU_E_MENSAGEM) {
     assert.equal(decidir(comando), null, comando);
   });
 }
+
+// --- reinstalação exata de implantar.sh: PERGUNTA só na forma exata, com arquivo regular e bytes iguais ao de
+// origin/main (referência injetada aqui); qualquer outra coisa nega ---
+
+const fs = require('node:fs');
+const os = require('node:os');
+const DIR_REINSTALAR = fs.mkdtempSync(path.join(os.tmpdir(), 'reinstalar-implantar-'));
+// Cada origem tem o basename implantar.sh (script protegido), como no comando real.
+const REF = Buffer.from('#!/bin/sh\necho ok\n');
+const ARQ_IGUAL = path.join(DIR_REINSTALAR, 'igual', 'implantar.sh');
+const ARQ_DIFERENTE = path.join(DIR_REINSTALAR, 'diferente', 'implantar.sh');
+const LINK = path.join(DIR_REINSTALAR, 'link', 'implantar.sh');
+const DIRETORIO = path.join(DIR_REINSTALAR, 'pasta', 'implantar.sh');
+fs.mkdirSync(path.dirname(ARQ_IGUAL));
+fs.mkdirSync(path.dirname(ARQ_DIFERENTE));
+fs.mkdirSync(path.dirname(LINK));
+fs.mkdirSync(path.dirname(DIRETORIO));
+fs.writeFileSync(ARQ_IGUAL, REF);
+fs.writeFileSync(ARQ_DIFERENTE, '#!/bin/sh\necho outro\n');
+fs.symlinkSync(ARQ_IGUAL, LINK);
+fs.mkdirSync(DIRETORIO);
+const FORMA = (origem) => `sudo install -o root -g root -m 755 ${origem} /opt/phati/bin/implantar.sh`;
+const REF_OK = () => REF;
+after(() => fs.rmSync(DIR_REINSTALAR, { recursive: true, force: true }));
+
+test('pergunta a reinstalação exata quando o arquivo é igual à referência', () => {
+  const r = decidir(FORMA(ARQ_IGUAL), REF_OK);
+  assert.equal(r.regra.decisao, 'ask');
+  assert.equal(r.regra.nome, 'reinstalar-implantar');
+  assert.equal(r.alvo, `reinstalar ${ARQ_IGUAL} em /opt/phati/bin/implantar.sh`);
+});
+
+test('pelo hook real, bytes que não batem com origin/main negam (nunca allow)', () => {
+  const r = rodar(FORMA(ARQ_IGUAL));
+  assert.equal(r.decisao, 'deny');
+  assert.equal(r.regra, 'implantar-direto');
+});
+
+const REINSTALACAO_QUE_NEGA = [
+  { nome: 'arquivo diferente', comando: FORMA(ARQ_DIFERENTE), ref: REF_OK },
+  { nome: 'link para arquivo igual', comando: FORMA(LINK), ref: REF_OK },
+  { nome: 'pasta', comando: FORMA(DIRETORIO), ref: REF_OK },
+  { nome: 'arquivo ausente', comando: FORMA(path.join(DIR_REINSTALAR, 'nao-existe', 'implantar.sh')), ref: REF_OK },
+  { nome: 'referência indisponível', comando: FORMA(ARQ_IGUAL), ref: () => null },
+  { nome: 'leitura da referência lança erro', comando: FORMA(ARQ_IGUAL), ref: () => { throw new Error('git'); } },
+  { nome: 'sem sudo', comando: FORMA(ARQ_IGUAL).replace('sudo ', ''), ref: REF_OK },
+  { nome: 'com sudo -n', comando: FORMA(ARQ_IGUAL).replace('sudo ', 'sudo -n '), ref: REF_OK },
+  { nome: 'com rtk', comando: `rtk ${FORMA(ARQ_IGUAL)}`, ref: REF_OK },
+  { nome: 'encadeado com &&', comando: `${FORMA(ARQ_IGUAL)} && echo ok`, ref: REF_OK },
+  { nome: 'encadeado com ;', comando: `${FORMA(ARQ_IGUAL)}; echo ok`, ref: REF_OK },
+  { nome: 'com execução do script depois', comando: `${FORMA(ARQ_IGUAL)} && /opt/phati/bin/implantar.sh x`, ref: REF_OK },
+  { nome: 'destino diferente', comando: FORMA(ARQ_IGUAL).replace('implantar.sh', 'implantar.sh.bak'), ref: REF_OK },
+  { nome: 'modo diferente', comando: FORMA(ARQ_IGUAL).replace('-m 755', '-m 777'), ref: REF_OK },
+  { nome: 'opção extra', comando: FORMA(ARQ_IGUAL).replace('install ', 'install -D '), ref: REF_OK },
+  { nome: 'origem com glob', comando: FORMA(path.join(DIR_REINSTALAR, 'igual', '*.sh')), ref: REF_OK },
+  { nome: 'origem entre aspas', comando: FORMA(`"${ARQ_IGUAL}"`), ref: REF_OK },
+  { nome: 'com redireção', comando: `${FORMA(ARQ_IGUAL)} > /tmp/x`, ref: REF_OK },
+  { nome: 'origem por substituição', comando: FORMA('$(echo ' + ARQ_IGUAL + ')'), ref: REF_OK },
+  { nome: 'com quebra de linha e comando', comando: `${FORMA(ARQ_IGUAL)}\nbash <<EOF\nx\nEOF`, ref: REF_OK },
+  { nome: 'espaço no fim', comando: `${FORMA(ARQ_IGUAL)} `, ref: REF_OK },
+];
+
+for (const { nome, comando, ref } of REINSTALACAO_QUE_NEGA) {
+  test(`nega a reinstalação fora da garantia (${nome}): ${JSON.stringify(comando)}`, () => {
+    const r = decidir(comando, ref);
+    assert.ok(r, `esperava deny para: ${comando}, hook passou`);
+    assert.equal(r.regra.decisao, 'deny', comando);
+    assert.equal(r.regra.nome, 'implantar-direto', comando);
+  });
+}
+
+test('executar implantar.sh direto continua negado mesmo com arquivo igual à referência', () => {
+  const r = decidir(`${ARQ_IGUAL} x`, REF_OK);
+  assert.equal(r.regra.decisao, 'deny');
+  assert.equal(r.regra.nome, 'implantar-direto');
+});

@@ -13,6 +13,10 @@
 //      `install -o root -g root -m 755 <origem...> /opt/phati/bin/` (opcional `rtk`/`bypass` antes e
 //      `sudo -n` antes do install). Qualquer outra opção, destino, glob ou redireção sai
 //      dessa forma e segue como antes (deny). Se outro segmento do comando nega, o resultado é deny.
+//   4. ask `reinstalar-implantar` (decisão do mantenedor, 2026-12-07): só o comando inteiro exato
+//      `sudo install -o root -g root -m 755 <arquivo> /opt/phati/bin/implantar.sh`, com <arquivo> regular
+//      (não link), caminho simples e bytes iguais a `scripts/implantar.sh` de origin/main. Pergunta, nunca
+//      allow. Qualquer falha ao ler ou comparar (git, arquivo ausente, diferente, link) cai no deny da regra 1.
 //
 // Desenho (inverte o parse antigo, que só seguia embrulhos e deixava escapar `source`,
 // `eval`, `timeout`, `xargs`, `ln`, `<(...)` e `echo x | bash`):
@@ -50,7 +54,9 @@
 
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 
 const REGRAS = [
@@ -77,6 +83,25 @@ const INSTALAR = {
 const INSTALACAO_FORMA = /^(?:(?:rtk|bypass)\s+)?(?:sudo(?:\s+-n)?\s+)?install\s+-o\s+root\s+-g\s+root\s+-m\s+755\s+(.+)$/;
 const DESTINO_INSTALACAO = '/opt/phati/bin/';
 const CAMINHO_SIMPLES = /^[A-Za-z0-9_./][A-Za-z0-9_./-]*$/;
+// Regra da reinstalação exata de implantar.sh. Casa o comando inteiro (sem trim, sem encadeamento).
+const REINSTALAR_FORMA = /^sudo install -o root -g root -m 755 (\S+) \/opt\/phati\/bin\/implantar\.sh$/;
+const REINSTALAR = {
+  nome: 'reinstalar-implantar',
+  decisao: 'ask',
+  porque: 'Reinstalar implantar.sh em /opt/phati/bin/ na VM exige a decisão do mantenedor, por ação: o arquivo é igual ao de origin/main. Executar o script continua negado.',
+};
+const RAIZ_REPO = path.join(__dirname, '..', '..');
+// Bytes de scripts/implantar.sh em origin/main (sem shell). Falha devolve null: a regra nega.
+function lerReferenciaImplantar() {
+  try {
+    return execFileSync('git', ['-C', RAIZ_REPO, 'show', 'origin/main:scripts/implantar.sh'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  } catch {
+    return null;
+  }
+}
 
 const EMBRULHOS = new Set(['rtk', 'bypass', 'proxy', 'sudo', 'env', 'nohup', 'exec', 'command', 'time']);
 // Opções que levam argumento logo depois, por embrulho: `sudo -u root cmd`, `env -u VAR cmd`, `exec -a nome cmd`.
@@ -454,9 +479,28 @@ function decidirComum(comando) {
   return { regra, alvo: regra.scripts.find((n) => alvos.includes(n)) };
 }
 
-// Devolve { regra, alvo } ou null. Instalação permitida pergunta, mas o resto do comando é analisado antes:
-// se ele nega (deny), o deny vence o ask.
-function decidir(comando) {
+// Devolve o caminho de origem se o comando inteiro for a reinstalação exata e o arquivo for regular, não link,
+// e byte a byte igual à referência. Qualquer erro devolve null (nega). Não lê nada fora da forma exata.
+function reinstalacaoImplantar(comando, lerRef) {
+  const m = comando.match(REINSTALAR_FORMA);
+  if (!m) return null;
+  const origem = m[1];
+  if (!CAMINHO_SIMPLES.test(origem)) return null;
+  try {
+    if (!fs.lstatSync(origem).isFile()) return null;
+    const referencia = lerRef();
+    if (!referencia) return null;
+    return fs.readFileSync(origem).equals(referencia) ? origem : null;
+  } catch {
+    return null;
+  }
+}
+
+// Devolve { regra, alvo } ou null. Reinstalação exata pergunta; instalação permitida pergunta, mas o resto do
+// comando é analisado antes: se ele nega (deny), o deny vence o ask.
+function decidir(comando, lerRef = lerReferenciaImplantar) {
+  const reinstalada = reinstalacaoImplantar(comando, lerRef);
+  if (reinstalada) return { regra: REINSTALAR, alvo: `reinstalar ${reinstalada} em /opt/phati/bin/implantar.sh` };
   const sep = separarInstalacao(comando);
   if (!sep) return decidirComum(comando);
   const veredito = decidirComum(sep.resto);
