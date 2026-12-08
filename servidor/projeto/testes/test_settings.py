@@ -394,12 +394,13 @@ def test_total_do_monitor_invalido_derruba_o_servidor(monkeypatch, valor):
 
 # Anexos (016 R2, R3, R9, R12): o boot não depende das variáveis; limite inválido não sobe.
 _VARIAVEIS_ANEXO = ('CLOUDINARY_URL', 'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', 'PHATI_ANEXO_LINK_SEGUNDOS', 'PHATI_ANEXO_PRAZO_SEGUNDOS',
-                    'PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS')
+                    'PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS', 'PHATI_ANEXO_ESPERA_TRAVA_MS')
 # Variável de anexo -> (chave em settings, padrão). Única fonte para os testes de padrão e de limite inválido.
 _CHAVES_ANEXO = {'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES': ('ANEXO_TAMANHO_MAXIMO_BYTES', 10_000_000),
                  'PHATI_ANEXO_LINK_SEGUNDOS': ('ANEXO_LINK_SEGUNDOS', 300),
                  'PHATI_ANEXO_PRAZO_SEGUNDOS': ('ANEXO_PRAZO_SEGUNDOS', 15),
-                 'PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS': ('ANEXO_IDADE_MINIMA_SEGUNDOS', 3600)}
+                 'PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS': ('ANEXO_IDADE_MINIMA_SEGUNDOS', 3600),
+                 'PHATI_ANEXO_ESPERA_TRAVA_MS': ('ANEXO_ESPERA_TRAVA_MS', 5000)}
 
 
 def test_anexos_sem_variaveis_sobe_com_os_padroes(monkeypatch):
@@ -411,6 +412,7 @@ def test_anexos_sem_variaveis_sobe_com_os_padroes(monkeypatch):
     assert configuracao['ANEXO_LINK_SEGUNDOS'] == 300
     assert configuracao['ANEXO_PRAZO_SEGUNDOS'] == 15
     assert configuracao['ANEXO_IDADE_MINIMA_SEGUNDOS'] == 3600
+    assert configuracao['ANEXO_ESPERA_TRAVA_MS'] == 5000
 
 
 @pytest.mark.parametrize('valor', ['', '   '])
@@ -504,12 +506,34 @@ def test_limite_no_teto_do_nginx_sobe(monkeypatch):
     assert runpy.run_path(str(CAMINHO))['ANEXO_TAMANHO_MAXIMO_BYTES'] == teto_do_app
 
 
+def _tamanho_do_nginx_em_mb(bloco):
+    """`client_max_body_size` ativo do bloco (diretiva que começa a linha); diretiva comentada não conta. None se não houver."""
+    achado = re.search(r'^[ \t]*client_max_body_size\s+(\d+)m;', bloco, re.MULTILINE)
+    return int(achado.group(1)) if achado else None
+
+
 def test_teto_do_settings_e_o_client_max_body_size_do_nginx_no_envio_de_documento():
     """Barreira: o número do settings e o `client_max_body_size` da location de documento são o mesmo teto (11m)."""
     configuracao = runpy.run_path(str(CAMINHO))
     texto = (CAMINHO.parents[1] / 'nginx' / 'default.conf').read_text(encoding='utf-8')
     bloco = texto.split('documentos$', 1)[1].split('}', 1)[0]
-    achado = re.search(r'client_max_body_size\s+(\d+)m;', bloco)
-    assert achado, 'client_max_body_size ausente na location de documento'
-    mb = int(achado.group(1))
+    mb = _tamanho_do_nginx_em_mb(bloco)
+    assert mb is not None, 'client_max_body_size ativo ausente na location de documento'
     assert mb * 1024 * 1024 == configuracao['ANEXO_TETO_CORPO_NGINX_BYTES']
+
+
+def test_diretiva_do_nginx_comentada_nao_conta_como_teto():
+    """Caso negativo da barreira acima: a linha comentada não é a diretiva ativa; sem ela, não há teto (None)."""
+    assert _tamanho_do_nginx_em_mb('    # client_max_body_size 11m;\n') is None
+    assert _tamanho_do_nginx_em_mb('    client_max_body_size 11m;\n') == 11
+
+
+def test_espera_da_trava_acima_do_teto_recusa_na_partida(monkeypatch):
+    monkeypatch.setenv('PHATI_ANEXO_ESPERA_TRAVA_MS', '60001')
+    with pytest.raises(ImproperlyConfigured, match='PHATI_ANEXO_ESPERA_TRAVA_MS'):
+        runpy.run_path(str(CAMINHO))
+
+
+def test_espera_da_trava_no_teto_sobe_e_vem_do_ambiente(monkeypatch):
+    monkeypatch.setenv('PHATI_ANEXO_ESPERA_TRAVA_MS', '60000')
+    assert runpy.run_path(str(CAMINHO))['ANEXO_ESPERA_TRAVA_MS'] == 60_000

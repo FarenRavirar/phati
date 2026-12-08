@@ -161,7 +161,7 @@ _MENSAGEM_ARQUIVO_E_LINK = 'Envie um arquivo ou um link do Google Drive, não os
 def _recusa_de_documento(erro):
     """Recusa de regra (`DocumentoRecusado`) para o formulário: `(código, texto, onde)` como em `_gravar_envio`."""
     texto = str(erro)
-    if texto in (documentos.MENSAGEM_ENVIO_EM_ANDAMENTO, documentos.MENSAGEM_TRAVA_OCUPADA):
+    if texto in documentos.MENSAGENS_DE_TRAVA_OCUPADA or texto == documentos.MENSAGEM_ENVIO_EM_ANDAMENTO:
         return 409, _texto_recusado(erro), None
     if texto == documentos.MENSAGEM_VALIDADE_INVALIDA:
         return 400, _texto_recusado(erro), 'validade'
@@ -797,7 +797,7 @@ def categoria_arquivar(requisicao, empresa_id, categoria_id):
     except DocumentoRecusado as erro:
         resposta = confirmacao(requisicao, cancelar, titulo=titulo, texto='', erro=_texto_recusado(erro), efeitos=[],
                                botao='Tentar de novo', perigo=True, empresa=empresa)
-        resposta.status_code = 400
+        resposta.status_code = 409 if str(erro) in documentos.MENSAGENS_DE_TRAVA_OCUPADA else 400  # trava: em andamento, repetível
         return resposta
     return redirect(cancelar + '?feito=categoria_arquivada')
 

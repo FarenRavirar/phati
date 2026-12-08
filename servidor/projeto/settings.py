@@ -164,6 +164,12 @@ ANEXO_LINK_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_LINK_SEGUNDOS', 300)
 ANEXO_PRAZO_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_PRAZO_SEGUNDOS', 15)
 # Idade mínima do órfão para a limpeza (016 R11): valor inicial técnico, não medido, nunca menor que o prazo do upload.
 ANEXO_IDADE_MINIMA_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS', 3600)
+# Espera máxima pela trava consultiva de fazenda e de categoria antes de recusar (016, PR 138 G3), em milissegundos.
+# Decisão: 5000 ms, valor inicial não medido · fonte: https://www.postgresql.org/docs/18/runtime-config-client.html
+# (lock_timeout, consultado em 2026-12-08: sem unidade é ms; o limite vale por tentativa de trava; 0 é sem limite;
+# prática de mercado não pesquisada nesta rodada) · escalável: uma variável no molde PHATI_ANEXO_* · robusto: inteiro
+# positivo, acima de 60000 ms recusa na partida (teto inicial não medido) · dinâmico: lido do ambiente a cada subida.
+ANEXO_ESPERA_TRAVA_MS = _inteiro_positivo('PHATI_ANEXO_ESPERA_TRAVA_MS', 5000, maximo=60_000)
 # Só a resposta do mapa com a flag do Google usa esta política: a Map Tiles API serve sessão, viewport e tiles em
 # `tile.googleapis.com`. O MapLibre busca o tile por fetch (`connect-src`) e o desenha como blob (`img-src blob:`, já na do mapa).
 GOOGLE_TILES = 'https://tile.googleapis.com'

@@ -639,6 +639,20 @@ def test_categoria_editar_e_arquivar_checam_a_acao(cenario, curador_f1, tecnico,
     assert categoria.arquivada_em is not None
 
 
+@pytest.mark.parametrize('recusa, codigo', [(documentos.MENSAGEM_TRAVA_CATEGORIA_OCUPADA, 409), ('Validade inválida.', 400)])
+def test_arquivar_categoria_com_trava_ocupada_responde_409_e_outra_recusa_400(cenario, curador_f1, base, monkeypatch, recusa,
+                                                                             codigo):
+    """Trava da categoria ocupada é "em andamento" (409, repetível); outra recusa do serviço segue 400. Sem arquivar."""
+    def recusar(pessoa, categoria, agora=None):
+        raise DocumentoRecusado(recusa)
+
+    monkeypatch.setattr(documentos, 'arquivar_categoria', recusar)
+    arquivar = reverse('documento_categoria_arquivar', kwargs={'empresa_id': cenario.x.pk, 'categoria_id': base['categoria'].pk})
+    assert curador_f1.cliente.post(arquivar).status_code == codigo
+    base['categoria'].refresh_from_db()
+    assert base['categoria'].arquivada_em is None
+
+
 # --- Cota de armazenamento (R24, R25) -------------------------------------------------------------------------------------
 
 

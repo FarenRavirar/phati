@@ -40,8 +40,8 @@ _ACOES_DE_LISTA = ('subir_documento', 'baixar_documento', 'gerenciar_categoria_d
 MENSAGEM_CATEGORIA_DESATUALIZADA = 'A categoria mudou desde que você abriu o formulário. Recarregue.'
 MENSAGEM_ENVIO_EM_ANDAMENTO = 'Envio já em andamento.'
 MENSAGEM_TRAVA_OCUPADA = 'Outra operação na fazenda está em andamento. Tente de novo em instantes.'  # 409 na casca
-# Espera máxima pela trava da fazenda antes de recusar (PR 138 G3). Valor inicial técnico, não medido.
-ESPERA_DA_TRAVA_ENVIO = '5s'
+MENSAGEM_TRAVA_CATEGORIA_OCUPADA = 'Outra operação na categoria está em andamento. Tente de novo em instantes.'  # 409 na casca
+MENSAGENS_DE_TRAVA_OCUPADA = frozenset({MENSAGEM_TRAVA_OCUPADA, MENSAGEM_TRAVA_CATEGORIA_OCUPADA})  # recusa "em andamento" (409)
 _SQLSTATE_TRAVA_INDISPONIVEL = '55P03'  # lock_not_available: estouro de `lock_timeout` no PostgreSQL
 # Literais repetidos no módulo (Sonar): um nome só, para a recusa e para o conjunto `MENSAGENS_DE_RECUSA`.
 MENSAGEM_VALIDADE_INVALIDA = 'Validade inválida.'
@@ -65,8 +65,8 @@ MENSAGENS_DE_RECUSA = frozenset({
     'Arquivo com construção perigosa.', 'Arquivo com DTD ou entidade não aceito.', 'Arquivo com relação externa.',
     'Arquivo com nome de entrada duplicado.', 'Método de compressão não aceito.',
     'Arquivo descompactado grande demais.', 'Extensão não corresponde ao conteúdo do arquivo.',
-    'Formato de arquivo não aceito.', MENSAGEM_ENVIO_EM_ANDAMENTO, MENSAGEM_TRAVA_OCUPADA,
-}) | MENSAGENS_DE_LINK | {MENSAGEM_LINK_NOME}
+    'Formato de arquivo não aceito.', MENSAGEM_ENVIO_EM_ANDAMENTO,
+}) | MENSAGENS_DE_TRAVA_OCUPADA | MENSAGENS_DE_LINK | {MENSAGEM_LINK_NOME}
 
 
 class CotaExcedida(Exception):
@@ -98,20 +98,26 @@ class DocumentoRecusado(ValueError):
     """Entrada inválida (400): conteúdo, validade, justificativa, cota ou nome. A mensagem não traz conteúdo do arquivo."""
 
 
-def _travar_consultiva(prefixo, identificador):
+def _travar_consultiva(prefixo, identificador, mensagem=MENSAGEM_TRAVA_OCUPADA):
     """Trava consultiva transacional: libera no fim da transação atual. Chamar dentro de `transaction.atomic()`.
 
-    A espera tem teto (`ESPERA_DA_TRAVA_ENVIO`, PR 138 G3): trava ocupada além dele vira recusa com texto claro, não fila
-    sem fim. `set_config(..., true)` vale só nesta transação, então o teto não vaza para outras."""
+    A espera tem teto (`settings.ANEXO_ESPERA_TRAVA_MS`, PR 138 G3): trava ocupada além dele vira recusa com `mensagem`, não
+    fila sem fim. O teto vale só para a aquisição: o savepoint desfaz o `set_config` no estouro, e o `lock_timeout` anterior
+    volta depois de travar (um `set_config(..., true)` solto valeria para a transação inteira e estouraria as travas seguintes)."""
     chave = (prefixo << 32) | (identificador & 0xFFFFFFFF)
+    espera = f'{settings.ANEXO_ESPERA_TRAVA_MS}ms'
     with connections[DEFAULT_DB_ALIAS].cursor() as consulta:
-        consulta.execute("SELECT set_config('lock_timeout', %s, true)", [ESPERA_DA_TRAVA_ENVIO])
+        consulta.execute("SELECT current_setting('lock_timeout')")
+        anterior = consulta.fetchone()[0]
         try:
-            consulta.execute('SELECT pg_advisory_xact_lock(%s)', [chave])
+            with transaction.atomic(using=DEFAULT_DB_ALIAS):  # savepoint: o estouro desfaz o teto e a transação segue usável
+                consulta.execute("SELECT set_config('lock_timeout', %s, true)", [espera])
+                consulta.execute('SELECT pg_advisory_xact_lock(%s)', [chave])
         except DatabaseError as erro:
             if getattr(erro.__cause__, 'sqlstate', None) == _SQLSTATE_TRAVA_INDISPONIVEL:
-                raise DocumentoRecusado(MENSAGEM_TRAVA_OCUPADA) from None
+                raise DocumentoRecusado(mensagem) from None
             raise
+        consulta.execute("SELECT set_config('lock_timeout', %s, true)", [anterior])
 
 
 def _travar_cota(fazenda_id):
@@ -122,7 +128,7 @@ def _travar_cota(fazenda_id):
 def _travar_categoria(categoria_id):
     """Trava da categoria até o fim da transação (R21): o envio e `arquivar_categoria` disputam a mesma trava, então a
     checagem de categoria ativa e a gravação não cruzam uma arquivação. Sempre antes da trava de cota (mesma ordem)."""
-    _travar_consultiva(_PREFIXO_TRAVA_CATEGORIA, categoria_id)
+    _travar_consultiva(_PREFIXO_TRAVA_CATEGORIA, categoria_id, MENSAGEM_TRAVA_CATEGORIA_OCUPADA)
 
 
 def uso_bytes(fazenda):
