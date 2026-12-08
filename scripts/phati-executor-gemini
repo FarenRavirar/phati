@@ -151,12 +151,18 @@ export PHATI_APROVADOS="$(IFS=$'\n'; echo "${APROVADOS[*]}")"
 # no plano gratuito). Ao ver provider.rate-limit corta o grupo de processos; passado o
 # prazo, corta também (código 124). Prazo: PHATI_GEMINI_PRAZO, padrão 900 s.
 PRAZO_EXECUCAO="${PHATI_GEMINI_PRAZO:-900}"
+# Cota esgotada é o evento com `error.type` = provider.rate-limit, não o termo solto: uma resposta que cita o termo no
+# texto (string JSON escapada, sem a chave "error") não conta. Mesma checagem na vigia e no fim.
+cota_esgotada() {
+  grep -Eq '"error"[[:space:]]*:[[:space:]]*\{[^}]*"type"[[:space:]]*:[[:space:]]*"provider\.rate-limit"' "$JSON_FILE" 2>/dev/null
+}
+
 vigiar() {
   setsid "$@" </dev/null >"$JSON_FILE" 2>"$STDERR_FILE" &
   local pid=$! inicio
   inicio="$(date +%s)"
   while kill -0 "$pid" 2>/dev/null; do
-    if grep -q 'provider.rate-limit' "$JSON_FILE" 2>/dev/null; then kill -- "-$pid" 2>/dev/null || true; break; fi
+    if cota_esgotada; then kill -- "-$pid" 2>/dev/null || true; break; fi
     if (( $(date +%s) - inicio >= PRAZO_EXECUCAO )); then kill -- "-$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; return 124; fi
     sleep 1
   done
@@ -178,7 +184,9 @@ else
   limpar_unidade() { systemctl --user stop "$unidade" >/dev/null 2>&1 || true; }
   trap 'limpar_unidade; limpar' EXIT
   set +e
-  systemd-run --user --wait --collect --pipe --quiet "--unit=$unidade" \
+  # A mesma vigia do ramo sem systemd: cota, prazo e código saem daqui. O cliente systemd-run morto não para a
+  # unidade, então ela é parada depois da vigia (limpar_unidade).
+  vigiar systemd-run --user --wait --collect --pipe --quiet "--unit=$unidade" \
     --property=PrivateUsers=yes --property=ProtectSystem=strict --property=ProtectHome=tmpfs \
     --property=PrivateTmp=yes --property=NoNewPrivileges=yes \
     '--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6' \
@@ -190,13 +198,12 @@ else
     "HOME=$TEMP_DIR/home" "XDG_DATA_HOME=$TEMP_DIR/data" "XDG_CACHE_HOME=$TEMP_DIR/cache" \
     "XDG_CONFIG_HOME=$TEMP_DIR/config" "XDG_STATE_HOME=$TEMP_DIR/state" OPENCODE_CONFIG="$TEMP_DIR/config/opencode/opencode.json" PHATI_APROVADOS="$PHATI_APROVADOS" PHATI_EXECUTOR_ATIVO=1 \
     OPENCODE_DISABLE_AUTOUPDATE=1 PATH=/usr/local/bin:/usr/bin:/bin \
-    "${comando[@]}" \
-    </dev/null >"$JSON_FILE" 2>"$STDERR_FILE"
-  CODIGO_SAIDA="$?"; set -e
+    "${comando[@]}"
+  CODIGO_SAIDA="$?"; limpar_unidade; set -e
 fi
 
 # Cota esgotada tem prioridade sobre o código de saída (o vigia pode ter cortado o processo).
-if grep -q 'provider.rate-limit' "$JSON_FILE" 2>/dev/null; then
+if cota_esgotada; then
   STATUS='limite'; SAIDA_FINAL=7; MOTIVO='limite_api'; resultado
 fi
 

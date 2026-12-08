@@ -24,6 +24,7 @@ node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.env.X
 if [ "$FAKE_MODO" = limite ]; then echo '{"type":"error","error":{"message":"quota exceeded"}}'; exit 0; fi
 if [ "$FAKE_MODO" = retry ]; then echo '{"type":"retry","error":{"type":"provider.rate-limit","status":429}}'; sleep 120; exit 0; fi
 if [ "$FAKE_MODO" = travado ]; then sleep 120; exit 0; fi
+if [ "$FAKE_MODO" = mencao ]; then echo '{"type":"text","part":{"text":"o log cita provider.rate-limit, sem cota esgotada"}}'; exit 0; fi
 echo '{"type":"text","part":{"text":"ok"}}'
 `;
 
@@ -197,6 +198,14 @@ test('opencode travado passa do prazo e vira timeout (código 6)', () => {
   assert.match(r.stdout, /status: timeout/);
 });
 
+test('resposta que só cita provider.rate-limit no texto não é cota esgotada: conclui com rc 0', () => {
+  const amb = ambiente();
+  const r = rodar(['ph', REPO, 'tarefa'], amb, { FAKE_MODO: 'mencao' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: concluido/);
+  assert.match(r.stdout, /cita provider\.rate-limit/);
+});
+
 test('chamada aninhada do executor é recusada antes de qualquer credencial', () => {
   const amb = ambiente();
   const r = rodar(['ph', REPO, 'tarefa'], amb, { PHATI_EXECUTOR_ATIVO: '1' });
@@ -256,4 +265,64 @@ test('configuração local que não é arquivo comum (link simbólico) é ignora
   const r = rodar(['ph', REPO, 'tarefa'], sem, { PHATI_EXECUTORES_CONFIG: link });
   assert.equal(r.status, 3);
   assert.equal(motivoDe(r), 'binario_inexistente');
+});
+
+// Caminho systemd (PHATI_SKIP_SYSTEMD_RUN=0): `systemd-run` e `systemctl` falsos no PATH. O falso systemd-run
+// registra os argumentos e roda o comando depois do `--`, com o ambiente herdado (o `env -i` do wrapper
+// é retirado para o opencode falso enxergar FAKE_MODO e FAKE_LOG). O falso systemctl registra o `stop`.
+function instalarSystemdFalso(amb) {
+  const dir = path.join(amb.dir, 'systemd-falso');
+  fs.mkdirSync(dir);
+  const log = path.join(amb.dir, 'systemd.log');
+  fs.writeFileSync(path.join(dir, 'systemd-run'), `#!/usr/bin/env bash
+printf 'run:%s\\n' "$*" >> "$FAKE_LOG_SYSTEMD"
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
+shift
+[ "$1" = /usr/bin/env ] && shift
+[ "$1" = -i ] && shift
+exec /usr/bin/env "$@"
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'systemctl'), `#!/usr/bin/env bash
+printf 'systemctl:%s\\n' "$*" >> "$FAKE_LOG_SYSTEMD"
+`, { mode: 0o755 });
+  return { dir, log };
+}
+
+function rodarSystemd(args, amb, extra = {}) {
+  const falso = instalarSystemdFalso(amb);
+  const r = rodar(args, amb, {
+    PATH: `${falso.dir}:${process.env.PATH}`,
+    PHATI_SKIP_SYSTEMD_RUN: '0',
+    FAKE_LOG_SYSTEMD: falso.log,
+    ...extra,
+  });
+  const systemd = fs.existsSync(falso.log) ? fs.readFileSync(falso.log, 'utf8') : '';
+  return { r, systemd };
+}
+
+test('systemd feliz: a tarefa roda na unidade e a unidade é parada no fim', () => {
+  const amb = ambiente();
+  const { r, systemd } = rodarSystemd(['ph', REPO, 'tarefa'], amb);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: concluido/);
+  assert.match(systemd, /^run:.*--unit=phati-executor-gemini-/m);
+  assert.match(systemd, /^systemctl:--user stop phati-executor-gemini-/m);
+});
+
+test('systemd: retry de cota corta a supervisão e para a unidade sem esperar as horas', () => {
+  const amb = ambiente();
+  const inicio = Date.now();
+  const { r, systemd } = rodarSystemd(['ph', REPO, 'tarefa'], amb, { FAKE_MODO: 'retry' });
+  assert.equal(r.status, 7, r.stdout + r.stderr);
+  assert.equal(motivoDe(r), 'limite_api');
+  assert.ok(Date.now() - inicio < 60000, 'esperou o retry do opencode');
+  assert.match(systemd, /^systemctl:--user stop phati-executor-gemini-/m);
+});
+
+test('systemd: opencode travado passa do prazo, vira timeout (código 6) e para a unidade', () => {
+  const amb = ambiente();
+  const { r, systemd } = rodarSystemd(['ph', REPO, 'tarefa'], amb, { FAKE_MODO: 'travado', PHATI_GEMINI_PRAZO: '3' });
+  assert.equal(r.status, 6, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: timeout/);
+  assert.match(systemd, /^systemctl:--user stop phati-executor-gemini-/m);
 });

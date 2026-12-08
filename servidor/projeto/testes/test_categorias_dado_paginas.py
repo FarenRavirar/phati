@@ -4,37 +4,23 @@ Sem permissão, de outra empresa ou só de uma fazenda: 404. Recusa de regra: 40
 409. Arquivar e desarquivar só por POST. Dado sintético.
 """
 
-from types import SimpleNamespace
-
 import pytest
 from django.test import Client
 from django.urls import reverse
 
-from identidade.models import Pessoa
 from permissao import categorias_dado as servico
 from permissao.categorias_dado import carregar_categorias_de_fabrica
 from permissao.models import CategoriaDado
 from projeto.documentos_paginas import acoes_de_categorias
-from projeto.testes.conftest import SENHA
+from projeto.testes.conftest import entrar_como
 
 pytestmark = pytest.mark.django_db
-
-
-def _entrar(cpf_novo, conceder_direto, cargo, escopo):
-    cpf = cpf_novo()
-    pessoa = Pessoa.objects.criar(nome='Pessoa sintética', email='fulana@exemplo.test', cpf=cpf)
-    pessoa.set_password(SENHA)
-    pessoa.save()
-    conceder_direto(pessoa, cargo, escopo)
-    cliente = Client()
-    assert cliente.post('/entrar', {'cpf': cpf, 'senha': SENHA}).status_code == 302
-    return SimpleNamespace(pessoa=pessoa, cliente=cliente)
 
 
 @pytest.fixture
 def admin(cenario, cpf_novo, conceder_direto):
     carregar_categorias_de_fabrica(cenario.x)  # como toda empresa nova: a `Geral`
-    return _entrar(cpf_novo, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    return entrar_como(cpf_novo, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
 
 
 def _url(nome, cenario, *args):
@@ -144,19 +130,19 @@ def test_desarquivar_por_post_volta_a_ativa(cenario, admin):
 
 
 def test_curador_sem_a_acao_recebe_404_na_lista_e_nas_acoes(cenario, cpf_novo, conceder_direto):
-    curador = _entrar(cpf_novo, conceder_direto, cenario.cargos_x['curador'], cenario.x)
+    curador = entrar_como(cpf_novo, conceder_direto, cenario.cargos_x['curador'], cenario.x)
     assert curador.cliente.get(_url('categorias_dado', cenario)).status_code == 404
     assert curador.cliente.post(_url('categorias_dado', cenario), {'nome': 'Solo'}).status_code == 404
     assert not CategoriaDado.objects.filter(empresa=cenario.x, nome='Solo').exists()
 
 
 def test_admin_so_de_fazenda_recebe_404(cenario, cpf_novo, conceder_direto):
-    so_fazenda = _entrar(cpf_novo, conceder_direto, cenario.cargos_x['administrador'], cenario.f1)
+    so_fazenda = entrar_como(cpf_novo, conceder_direto, cenario.cargos_x['administrador'], cenario.f1)
     assert so_fazenda.cliente.get(_url('categorias_dado', cenario)).status_code == 404
 
 
 def test_admin_de_outra_empresa_recebe_404_na_empresa_alheia(cenario, cpf_novo, conceder_direto):
-    admin_y = _entrar(cpf_novo, conceder_direto, cenario.cargos_y['administrador'], cenario.y)
+    admin_y = entrar_como(cpf_novo, conceder_direto, cenario.cargos_y['administrador'], cenario.y)
     assert admin_y.cliente.get(_url('categorias_dado', cenario)).status_code == 404
 
 
@@ -181,13 +167,13 @@ def test_mais_acoes_mostra_as_duas_categorias_so_ao_administrador(cenario, cpf_n
 
 
 def test_mais_acoes_do_curador_nao_tem_categoria_de_dado(cenario, cpf_novo, conceder_direto):
-    curador = _entrar(cpf_novo, conceder_direto, cenario.cargos_x['curador'], cenario.x)
+    curador = entrar_como(cpf_novo, conceder_direto, cenario.cargos_x['curador'], cenario.x)
     rotulos = [acao['rotulo'] for acao in acoes_de_categorias(curador.pessoa, cenario.x)]
     assert rotulos == ['Categorias de documento']
 
 
 def test_mais_acoes_do_tecnico_fica_vazio(cenario, cpf_novo, conceder_direto):
-    tecnico = _entrar(cpf_novo, conceder_direto, cenario.cargos_x['tecnico'], cenario.x)
+    tecnico = entrar_como(cpf_novo, conceder_direto, cenario.cargos_x['tecnico'], cenario.x)
     assert acoes_de_categorias(tecnico.pessoa, cenario.x) == []
 
 
@@ -229,7 +215,7 @@ def test_curador_sem_a_acao_nao_muda_nada_por_post_direto(cenario, cpf_novo, con
     servico.criar_categoria_dado(admin.pessoa, cenario.x, 'Solo')
     solo = CategoriaDado.objects.get(empresa=cenario.x, nome='Solo')
     servico.arquivar_categoria_dado(admin.pessoa, solo)
-    curador = _entrar(cpf_novo, conceder_direto, cenario.cargos_x['curador'], cenario.x)
+    curador = entrar_como(cpf_novo, conceder_direto, cenario.cargos_x['curador'], cenario.x)
     geral = _geral(cenario)
     assert curador.cliente.post(_url('categoria_dado_editar', cenario, geral.pk), {'nome': 'Outro', 'nome_visto': 'Geral'}).status_code == 404
     assert curador.cliente.post(_url('categoria_dado_arquivar', cenario, geral.pk)).status_code == 404

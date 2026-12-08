@@ -1,10 +1,12 @@
 # Spec 016, decisão de 2026-12-08 ("Tela + uma de fábrica"): categoria de dado com arquivamento, ação
 # `gerenciar_categoria_dado` e categoria de fábrica `Geral` em toda empresa.
 #
-# Migração ADITIVA (spec 009 R4 e R5): só acrescenta colunas nulas, restrições que as linhas atuais já cumprem, linhas de
-# catálogo e de carga, e políticas RLS permissivas (`escrita_categoria_*`), que somam às de `escopo` sem tirar nenhuma.
-# A carga de `Geral` é `get_or_create` por nome: roda de novo sem duplicar, e não toca em categoria que a empresa já tem.
-# A volta é noop para a carga e remove só as políticas e os grants que esta migração criou.
+# Aditiva nas colunas, restrições, catálogo e carga (spec 009 R4 e R5): acrescenta colunas nulas, restrição que as linhas atuais
+# já cumprem e linhas de catálogo e de carga. A carga de `Geral` é `get_or_create` por nome: roda de novo sem duplicar.
+# Não é aditiva na escrita: as políticas `escrita_categoria_*` são RESTRICTIVE, e somam uma condição (AND) à política `escopo`
+# de categoria_dado (0003, FOR ALL), então estreitam a escrita do papel app. Ver `_politicas_de_escrita`.
+# A volta é noop para a carga, remove as duas políticas e não revoga privilégio: INSERT e UPDATE já vinham dos privilégios
+# padrão de comum/0001, não desta migração.
 
 from django.conf import settings
 from django.db import migrations, models
@@ -41,7 +43,8 @@ def carregar_categorias_de_fabrica(apps, schema_editor):
 def _politicas_de_escrita(schema_editor):
     # Restritiva (AND com `escopo`): a escrita de categoria de dado passa só com a variável assinada de 0007
     # (`app_categoria_empresas()`), não com o escopo de empresa, que a política `escopo` sozinha deixaria gravar.
-    # Não é estreitamento de dado: categoria_dado não tinha escrita pelo papel `app` antes desta migração.
+    # Estreita a escrita que o papel app já tinha (escopo FOR ALL de 0003 e privilégio padrão de comum/0001); medido
+    # lido nas migrações 0003 e comum/0001. Exceção de compatibilidade (marcador): decisão do mantenedor, não tomada aqui.
     app = schema_editor.quote_name(settings.DATABASES['app']['USER'])
     escrita = "empresa_id = ANY (coalesce(app_categoria_empresas(), '{}'))"
     tabela = 'categoria_dado'
@@ -58,11 +61,9 @@ def criar_politicas_de_escrita(apps, schema_editor):
 
 
 def remover_politicas_de_escrita(apps, schema_editor):
-    app = schema_editor.quote_name(settings.DATABASES['app']['USER'])
+    # Sem REVOKE: INSERT e UPDATE do papel app vêm de comum/0001 (privilégio padrão), e a volta não os tira.
     schema_editor.execute('DROP POLICY IF EXISTS escrita_categoria_update ON categoria_dado')
     schema_editor.execute('DROP POLICY IF EXISTS escrita_categoria_insert ON categoria_dado')
-    schema_editor.execute(f'REVOKE UPDATE ({", ".join(COLUNAS_MUTAVEIS)}) ON categoria_dado FROM {app}')
-    schema_editor.execute(f'REVOKE INSERT ON categoria_dado FROM {app}')
 
 
 class Migration(migrations.Migration):

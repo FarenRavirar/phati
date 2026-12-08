@@ -239,7 +239,7 @@ def _travar_categoria_dado(empresa_id):
     _travar_consultiva(PREFIXO_TRAVA_CATEGORIA_DADO, empresa_id, MENSAGEM_TRAVA_CATEGORIA_DADO_OCUPADA)
 
 
-def _travar_categorias_do_envio(categoria, categoria_dado, fazenda):
+def _travar_categorias_do_envio(categoria, fazenda):
     """Trava as duas categorias do envio, na ordem de sempre (documento, depois dado) e antes da cota (R21, D180). Só trava:
     se as duas estão ativas é `_exigir_categorias_ativas_do_envio`, depois da busca da chave. A trava segura o estado até o
     commit, então a checagem e a gravação não cruzam uma arquivação. A busca da chave vem antes da checagem para que o
@@ -364,7 +364,7 @@ def enviar_documento(pessoa, fazenda, dados, nome, categoria, categoria_dado, *,
         raise PermissionDenied  # estudo de outra fazenda: escrita negada (estudo arquivado segue aceito)
     with com_permissao(pessoa, 'subir_documento'):
         _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao)
-        _travar_categorias_do_envio(categoria, categoria_dado, fazenda)  # categorias antes da cota: a mesma ordem de trava em todo envio
+        _travar_categorias_do_envio(categoria, fazenda)  # categorias antes da cota: a mesma ordem de trava em todo envio
         if chave_envio is not None:
             _travar_cota(fazenda.pk)  # trava da fazenda: lookup da chave e reserva formam uma seção
             repetido = _documento_da_chave(fazenda, chave_envio)
@@ -426,7 +426,7 @@ def enviar_link(pessoa, fazenda, link, nome, categoria, categoria_dado, *, valid
         raise PermissionDenied
     with com_permissao(pessoa, 'subir_documento'):
         _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao)
-        _travar_categorias_do_envio(categoria, categoria_dado, fazenda)  # mesma ordem de trava do arquivo: categorias, depois cota
+        _travar_categorias_do_envio(categoria, fazenda)  # mesma ordem de trava do arquivo: categorias, depois cota
         link = _link_validado(link)
         nome_exibicao = _nome_do_link(nome)
         validade = _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em,

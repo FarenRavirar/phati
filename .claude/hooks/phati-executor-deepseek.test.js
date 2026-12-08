@@ -25,6 +25,7 @@ const NO_PICO = '2026-12-08T02:00:00Z';
 // registra o diretório de trabalho (o wrapper deve entrar em alvo com cd).
 const FALSO_OPENCODE = `#!/usr/bin/env bash
 if [ "$FAKE_MODO" = limite ]; then echo '{"type":"error","error":{"message":"quota exceeded"}}'; exit 0; fi
+if [ "$FAKE_MODO" = ambiente ]; then printf 'gh:%s\ngit:%s\n' "$GH_CONFIG_DIR" "$GIT_TERMINAL_PROMPT" >> "$FAKE_LOG"; echo '{"type":"text","part":{"text":"ok"}}'; exit 0; fi
 for arg in "$@"; do
   if [ "$arg" = "--dir" ]; then
     printf 'ERROR\\n  Unrecognized flag: --dir in command opencode run\\n' >&2
@@ -144,6 +145,14 @@ test('infeliz: cota esgotada vira status limite (código 7)', () => {
   assert.match(r.stdout, /status: limite/);
 });
 
+test('feliz: GH_CONFIG_DIR e GIT_TERMINAL_PROMPT=0 chegam ao opencode como variáveis separadas', () => {
+  const amb = ambiente();
+  // GIT_TERMINAL_PROMPT=1 no pai: o wrapper tem de sobrescrever para 0 no filho.
+  const r = rodar([REPO, 'tarefa'], amb, { FAKE_MODO: 'ambiente', PHATI_GH_CONFIG_DIR: '/cfg/gh-falso', GIT_TERMINAL_PROMPT: '1' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(logDe(amb), 'gh:/cfg/gh-falso\ngit:0\n');
+});
+
 test('configuração local supre o binário e o plugin; sem eles, falha fechado (código 3)', () => {
   const amb = ambiente();
   const cfg = path.join(amb.dir, 'executores.env');
@@ -158,4 +167,37 @@ test('configuração local supre o binário e o plugin; sem eles, falha fechado 
   const semNada = rodar([REPO, 'tarefa'], sem);
   assert.equal(semNada.status, 3);
   assert.equal(motivoDe(semNada), 'binario_inexistente');
+});
+
+// Caminho systemd (PHATI_SKIP_SYSTEMD_RUN=0): `systemd-run` falso no PATH. Ele registra os argumentos e roda o comando depois
+// do `--`, sem o `env -i` do wrapper (para o opencode falso enxergar FAKE_LOG). Não prova o PrivateTmp do systemd real: prova
+// que o wrapper pede a exposição do TEMP_DIR (config, plugin, XDG) e mantém o AUTH só de leitura.
+function systemdFalso(amb) {
+  const dir = path.join(amb.dir, 'systemd-falso');
+  fs.mkdirSync(dir);
+  const log = path.join(amb.dir, 'systemd.log');
+  fs.writeFileSync(path.join(dir, 'systemd-run'), `#!/usr/bin/env bash
+printf 'run:%s\\n' "$*" >> "$FAKE_LOG_SYSTEMD"
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
+shift
+[ "$1" = /usr/bin/env ] && shift
+[ "$1" = -i ] && shift
+exec /usr/bin/env "$@"
+`, { mode: 0o755 });
+  return { dir, log };
+}
+
+test('systemd: a unidade recebe o TEMP_DIR (config, plugin e XDG) e o AUTH só de leitura', () => {
+  const amb = ambiente();
+  const falso = systemdFalso(amb);
+  const r = rodar([REPO, 'tarefa'], amb, {
+    PATH: `${falso.dir}:${process.env.PATH}`,
+    PHATI_SKIP_SYSTEMD_RUN: '0',
+    FAKE_LOG_SYSTEMD: falso.log,
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const systemd = fs.readFileSync(falso.log, 'utf8');
+  const temp = systemd.match(/--property=BindPaths=(\S*\/phati-executor-deepseek\.[A-Za-z0-9]+)(?=\s)/);
+  assert.ok(temp, 'a unidade não recebe o TEMP_DIR com escrita: ' + systemd);
+  assert.match(systemd, new RegExp(`--property=BindReadOnlyPaths=${amb.auth.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:${temp[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/data/opencode/auth\\.json`));
 });

@@ -27,7 +27,7 @@ from permissao import convite as convites
 from permissao import delegacao
 from permissao.api import pessoas_do_escopo
 from permissao.categorias_dado import ativas_para_nova_opcao
-from permissao.models import Cargo, CategoriaDado, Concessao, Convite, concessoes_ativas, concessoes_vigentes_ou_futuras
+from permissao.models import Cargo, Concessao, Convite, concessoes_ativas, concessoes_vigentes_ou_futuras
 from permissao.pode import administrador_da_empresa, com_permissao, escopo_de, filtro_do_escopo, permissoes_efetivas, unir_escopos
 from permissao.uso import registrar_uso
 from projeto.escopo import alcance_na_empresa, resolver_escopo
@@ -420,7 +420,7 @@ def convidar(requisicao, empresa_id):
         if not escopos and not _pode_convidar(requisicao, empresa):
             raise PermissionDenied
         cargos = list(Cargo.objects.filter(empresa_id=empresa.pk).order_by('nome'))
-        categorias = list(CategoriaDado.objects.filter(empresa_id=empresa.pk, arquivada_em__isnull=True).order_by('nome'))
+        categorias = ativas_para_nova_opcao(empresa)
         cancelar = _caminho('pessoas', empresa)
 
         def tela(dados, erros, erro=None, codigo_http=200):
@@ -500,7 +500,7 @@ def conceder(requisicao, empresa_id, pessoa_id):
         if not escopos and not _pode_convidar(requisicao, empresa):
             raise PermissionDenied
         cargos = list(Cargo.objects.filter(empresa_id=empresa.pk).order_by('nome'))
-        categorias = list(CategoriaDado.objects.filter(empresa_id=empresa.pk, arquivada_em__isnull=True).order_by('nome'))
+        categorias = ativas_para_nova_opcao(empresa)
         cancelar = _caminho('pessoas', empresa)
 
         def tela(dados, erros, erro=None, codigo_http=200):

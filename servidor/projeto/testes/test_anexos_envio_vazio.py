@@ -5,31 +5,16 @@ e a tag `{% icone %}` levantava `TemplateSyntaxError`. Cobre as três combinaç�
 e só de dado. Dado sintético.
 """
 
-from types import SimpleNamespace
-
 import pytest
-from django.test import Client
 from django.urls import reverse
 
-from identidade.models import Pessoa
 from permissao.models import CategoriaDado
 from catalogo.models import CategoriaDocumento
-from projeto.testes.conftest import SENHA
+from projeto.testes.conftest import entrar_como
 
 pytestmark = pytest.mark.django_db
 
 AVISO_VAZIO = 'Nenhuma categoria disponível'
-
-
-def _entrar(cpf_novo, conceder_direto, cargo, escopo):
-    cpf = cpf_novo()
-    pessoa = Pessoa.objects.criar(nome='Pessoa sintética', email='fulana@exemplo.test', cpf=cpf)
-    pessoa.set_password(SENHA)
-    pessoa.save()
-    conceder_direto(pessoa, cargo, escopo)
-    cliente = Client()
-    assert cliente.post('/entrar', {'cpf': cpf, 'senha': SENHA}).status_code == 302
-    return SimpleNamespace(pessoa=pessoa, cliente=cliente)
 
 
 def _url_envio(cenario):
@@ -49,7 +34,7 @@ def test_envio_sem_categoria_renderiza_o_aviso_vazio(cenario, cpf_novo, conceder
         CategoriaDocumento.objects.create(empresa=cenario.x, nome='Laudo', validade_usual_dias=30)
     if com_dado:
         CategoriaDado.objects.create(empresa=cenario.x, nome='Dado sintético')
-    admin = _entrar(cpf_novo, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    admin = entrar_como(cpf_novo, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
     resposta = admin.cliente.get(_url_envio(cenario))
     assert resposta.status_code == 200
     html = resposta.content.decode()
@@ -62,7 +47,7 @@ def test_envio_sem_categoria_renderiza_o_aviso_vazio(cenario, cpf_novo, conceder
 def test_envio_com_as_duas_categorias_mostra_o_formulario_e_nao_o_aviso(cenario, cpf_novo, conceder_direto):
     CategoriaDocumento.objects.create(empresa=cenario.x, nome='Laudo', validade_usual_dias=30)
     CategoriaDado.objects.create(empresa=cenario.x, nome='Dado sintético')
-    admin = _entrar(cpf_novo, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    admin = entrar_como(cpf_novo, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
     resposta = admin.cliente.get(_url_envio(cenario))
     assert resposta.status_code == 200
     html = resposta.content.decode()
@@ -73,7 +58,7 @@ def test_envio_com_as_duas_categorias_mostra_o_formulario_e_nao_o_aviso(cenario,
 def test_envio_sem_permissao_nao_mostra_o_aviso_por_url_direta(cenario, cpf_novo, conceder_direto):
     # Usuário sem cargo na fazenda: 404, sem vazar o ramo vazio nem a existência das categorias.
     CategoriaDado.objects.create(empresa=cenario.x, nome='Dado sintético')
-    quem = _entrar(cpf_novo, conceder_direto, cenario.cargos_x['administrador'], cenario.f2)
+    quem = entrar_como(cpf_novo, conceder_direto, cenario.cargos_x['administrador'], cenario.f2)
     resposta = quem.cliente.get(_url_envio(cenario))
     assert resposta.status_code == 404
     assert AVISO_VAZIO not in resposta.content.decode()

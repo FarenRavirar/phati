@@ -3,6 +3,7 @@
 // renomeia e arquiva; Curador recebe 404 por URL direta. Nome da categoria de teste é único por execução: o banco
 // sintético guarda o que os testes gravam.
 const { test, expect } = require('@playwright/test');
+const { randomUUID } = require('node:crypto');
 const { dados, novoContexto, entrar, conferirTela, conferirRotaNegada, capturar } = require('./apoio.js');
 
 const URL_CATEGORIAS = `/empresa/${dados.empresa_a}/categorias-de-dado`;
@@ -13,7 +14,8 @@ test('Administrador da empresa vê a Geral e cria uma categoria de dado (R34, A3
   await expect(page.getByRole('heading', { name: 'Categorias de dado', level: 2 }).first()).toBeVisible();
   await expect(page.locator('tbody').getByText('Geral', { exact: true })).toBeVisible();
   await conferirTela(page);
-  const nome = `Solo de teste ${Date.now()}`;
+  // UUID, não Date.now(): os dois projetos rodam em paralelo e o mesmo milissegundo colidia (nome é único por empresa).
+  const nome = `Solo de teste ${randomUUID()}`;
   await page.getByLabel('Nome da categoria').last().fill(nome);
   await page.getByRole('button', { name: 'Salvar categoria' }).click();
   await expect(page.getByText('Categoria de dado criada.')).toBeVisible();

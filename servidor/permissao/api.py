@@ -201,8 +201,9 @@ def _empresa_do(escopo):
 
 def _categorias(dados, escopo):
     pedidas = set(dados.categoria_ids)
-    # Arquivada não entra em concessão nova (decisão de 2026-12-08): recusa como inexistente, sem revelar o estado.
-    achadas = list(CategoriaDado.objects.filter(pk__in=pedidas, empresa_id=_empresa_do(escopo), arquivada_em__isnull=True))
+    # Arquivada entra aqui só para a repetição do mesmo acesso devolver 200 (concessão existente). Concessão nova com ela é
+    # recusada em `delegacao.exigir_categorias_ativas`, no ponto de gravação (decisão de 2026-12-08).
+    achadas = list(CategoriaDado.objects.filter(pk__in=pedidas, empresa_id=_empresa_do(escopo)))
     if len(achadas) != len(pedidas):
         raise ValidationError('Categoria inexistente na empresa.', code='categoria_invalida')
     return achadas

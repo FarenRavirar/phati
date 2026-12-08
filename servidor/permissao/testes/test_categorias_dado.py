@@ -257,8 +257,9 @@ def _colunas(nomes, admin):
 ])
 def test_escrita_direta_com_arquivamento_parcial_e_recusada_pelo_banco(cenario, admin, geral, parciais):
     colunas = _colunas(parciais, admin)  # fora do `raises`: só a escrita que o banco recusa fica dentro
-    with pytest.raises(IntegrityError), transaction.atomic():
-        CategoriaDado.objects.filter(pk=geral.pk).update(**colunas)
+    with pytest.raises(IntegrityError):
+        with transaction.atomic():  # savepoint: o erro do banco não quebra a transação do teste
+            CategoriaDado.objects.filter(pk=geral.pk).update(**colunas)
     geral.refresh_from_db()
     assert geral.arquivada_em is None
 

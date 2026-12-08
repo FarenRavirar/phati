@@ -138,8 +138,9 @@ def _nomes_usados(arquivos):
 
 def _codigo_de_producao(sufixo):
     # `templatetags/icones.py` fica de fora: é a definição da tag, e o exemplo `{% icone "nome" %}` da docstring não é uso.
+    # Exclusões sobre o caminho relativo à raiz: uma pasta `testes` acima da raiz (ex.: o clone em `/x/testes/`) não some.
     return [arquivo for arquivo in RAIZ_SERVIDOR.rglob(f'*{sufixo}')
-            if 'testes' not in arquivo.parts and 'node_modules' not in arquivo.parts and '.venv' not in arquivo.parts
+            if not {'testes', 'node_modules', '.venv'} & set(arquivo.relative_to(RAIZ_SERVIDOR).parts)
             and arquivo.name != 'icones.py']
 
 
@@ -192,3 +193,13 @@ def test_codigo_de_producao_inclui_html_e_py_e_exclui_testes_dependencias_e_a_ta
     monkeypatch.setattr(sys.modules[__name__], 'RAIZ_SERVIDOR', tmp_path)
     assert {p.name for p in _codigo_de_producao('.py')} == {'v.py'}
     assert {p.name for p in _codigo_de_producao('.html')} == {'v.html'}
+
+
+def test_raiz_dentro_de_pasta_testes_continua_varrendo_o_codigo(tmp_path, monkeypatch):
+    # Regressão (CodeRabbit, PR 144): o filtro olhava o caminho absoluto, então a raiz dentro de uma pasta `testes` ficava vazia.
+    raiz = tmp_path / 'testes' / 'servidor'
+    (raiz / 'app' / 'testes').mkdir(parents=True)
+    (raiz / 'app' / 'v.py').write_text('x', encoding='utf-8')
+    (raiz / 'app' / 'testes' / 't.py').write_text('x', encoding='utf-8')
+    monkeypatch.setattr(sys.modules[__name__], 'RAIZ_SERVIDOR', raiz)
+    assert {p.name for p in _codigo_de_producao('.py')} == {'v.py'}

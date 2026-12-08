@@ -195,7 +195,7 @@ comando=("$BIN" run --format json --agent build --model "$MODELO" "$prompt")
 cd -- "$alvo"
 export PHATI_APROVADOS="$(IFS=$'\n'; echo "${APROVADOS[*]}")"
 if [[ "$SKIP_SYSTEMD" == 1 ]]; then
-  set +e; XDG_CONFIG_HOME="$TEMP_DIR/config" OPENCODE_CONFIG="$TEMP_DIR/config/opencode/opencode.json" PHATI_EXECUTOR_ATIVO=1 GH_CONFIG_DIR="${PHATI_GH_CONFIG_DIR:-$HOME/.config/gh}"GIT_TERMINAL_PROMPT=0 "${comando[@]}" </dev/null >"$JSON_FILE" 2>"$STDERR_FILE"; CODIGO_SAIDA="$?"; set -e
+  set +e; XDG_CONFIG_HOME="$TEMP_DIR/config" OPENCODE_CONFIG="$TEMP_DIR/config/opencode/opencode.json" PHATI_EXECUTOR_ATIVO=1 GH_CONFIG_DIR="${PHATI_GH_CONFIG_DIR:-$HOME/.config/gh}" GIT_TERMINAL_PROMPT=0 "${comando[@]}" </dev/null >"$JSON_FILE" 2>"$STDERR_FILE"; CODIGO_SAIDA="$?"; set -e
 else
   unidade="phati-executor-deepseek-$$"
   limpar_unidade() { systemctl --user stop "$unidade" >/dev/null 2>&1 || true; }
@@ -207,7 +207,7 @@ else
     '--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6' \
     "--property=BindReadOnlyPaths=$(dirname -- "$BIN")" \
     "--property=BindReadOnlyPaths=$(dirname -- "$PERFIL")" \
-    "--property=BindReadOnlyPaths=$AUTH:$TEMP_DIR/data/opencode/auth.json" "${extras[@]}" \
+    "--property=BindPaths=$TEMP_DIR" "--property=BindReadOnlyPaths=$AUTH:$TEMP_DIR/data/opencode/auth.json" "${extras[@]}" \
     "--property=InaccessiblePaths=-$HOME/.ssh -$HOME/.codex -/run/docker.sock -/var/run/docker -/run/containerd -/run/lxd-installer.socket -/run/snapd.socket -/run/snapd-socket -/run/user/$(id -u)" \
     "--property=WorkingDirectory=$alvo" -- /usr/bin/env -i \
     "HOME=$TEMP_DIR/home" "XDG_DATA_HOME=$TEMP_DIR/data" "XDG_CACHE_HOME=$TEMP_DIR/cache" \
