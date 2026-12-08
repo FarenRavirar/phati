@@ -1,0 +1,33 @@
+'use strict';
+// Categorias de dado da empresa (spec 016, decisão de 2026-12-08, R34 e A31; telas §12): o Administrador da empresa cria,
+// renomeia e arquiva; Curador recebe 404 por URL direta. Nome da categoria de teste é único por execução: o banco
+// sintético guarda o que os testes gravam.
+const { test, expect } = require('@playwright/test');
+const { dados, novoContexto, entrar, conferirTela, conferirRotaNegada, capturar } = require('./apoio.js');
+
+const URL_CATEGORIAS = `/empresa/${dados.empresa_a}/categorias-de-dado`;
+
+test('Administrador da empresa vê a Geral e cria uma categoria de dado (R34, A31)', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await page.goto(URL_CATEGORIAS);
+  await expect(page.getByRole('heading', { name: 'Categorias de dado', level: 2 }).first()).toBeVisible();
+  await expect(page.locator('tbody').getByText('Geral', { exact: true })).toBeVisible();
+  await conferirTela(page);
+  const nome = `Solo de teste ${Date.now()}`;
+  await page.getByLabel('Nome da categoria').last().fill(nome);
+  await page.getByRole('button', { name: 'Salvar categoria' }).click();
+  await expect(page.getByText('Categoria de dado criada.')).toBeVisible();
+  await expect(page.locator('tbody').getByText(nome, { exact: true })).toBeVisible();
+  await capturar(page, 'categorias-dado');
+});
+
+test('Curador da empresa recebe 404 na tela de categorias de dado, por URL direta (R34, A31)', async ({ browser }) => {
+  const contexto = await novoContexto(browser);
+  try {
+    const pagina = await contexto.newPage();
+    await entrar(pagina, dados.papeis.curador_empresa.cpf);
+    await conferirRotaNegada(pagina, URL_CATEGORIAS);
+  } finally {
+    await contexto.close();
+  }
+});

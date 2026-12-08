@@ -46,6 +46,7 @@ ACOES_DA_ATIVIDADE = frozenset({
     'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_desarquivado', 'documento_validade_alterada',
     'documento_eliminado', 'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
     'documento_categoria_desarquivada', 'cota_armazenamento_alterada',
+    'categoria_dado_criada', 'categoria_dado_alterada', 'categoria_dado_arquivada', 'categoria_dado_desarquivada',
 })
 ACOES_DE_DOCUMENTO = frozenset({
     'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_desarquivado', 'documento_validade_alterada',
@@ -54,6 +55,10 @@ ACOES_DE_DOCUMENTO = frozenset({
 ACOES_DE_CATEGORIA = frozenset({
     'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
     'documento_categoria_desarquivada',
+})
+# Categoria de dado (016 R34, decisão de 2026-12-08): mesma visibilidade, de quem gere categoria de dado da empresa.
+ACOES_DE_CATEGORIA_DADO = frozenset({
+    'categoria_dado_criada', 'categoria_dado_alterada', 'categoria_dado_arquivada', 'categoria_dado_desarquivada',
 })
 ACOES_DE_COTA = frozenset({'cota_armazenamento_alterada'})
 _NIVEL_ADMINISTRADOR = NIVEL_DA_BASE['administrador']
@@ -105,6 +110,9 @@ def _acesso_ao_anexo(evento, leitor, lugar, documentos_visiveis):
         )
     if evento.acao in ACOES_DE_CATEGORIA:
         return any(vinculo.tem('gerenciar_categoria_documento') and vinculo.concessao.empresa_id == evento.empresa_id
+                   for vinculo in leitor.todos)
+    if evento.acao in ACOES_DE_CATEGORIA_DADO:
+        return any(vinculo.tem('gerenciar_categoria_dado') and vinculo.concessao.empresa_id == evento.empresa_id
                    for vinculo in leitor.todos)
     if evento.acao in ACOES_DE_COTA:
         return any(vinculo.base == 'administrador' and vinculo.concessao.fazenda_id is None

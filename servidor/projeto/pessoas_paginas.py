@@ -419,7 +419,7 @@ def convidar(requisicao, empresa_id):
         if not escopos and not _pode_convidar(requisicao, empresa):
             raise PermissionDenied
         cargos = list(Cargo.objects.filter(empresa_id=empresa.pk).order_by('nome'))
-        categorias = list(CategoriaDado.objects.filter(empresa_id=empresa.pk).order_by('nome'))
+        categorias = list(CategoriaDado.objects.filter(empresa_id=empresa.pk, arquivada_em__isnull=True).order_by('nome'))
         cancelar = _caminho('pessoas', empresa)
 
         def tela(dados, erros, erro=None, codigo_http=200):
@@ -499,7 +499,7 @@ def conceder(requisicao, empresa_id, pessoa_id):
         if not escopos and not _pode_convidar(requisicao, empresa):
             raise PermissionDenied
         cargos = list(Cargo.objects.filter(empresa_id=empresa.pk).order_by('nome'))
-        categorias = list(CategoriaDado.objects.filter(empresa_id=empresa.pk).order_by('nome'))
+        categorias = list(CategoriaDado.objects.filter(empresa_id=empresa.pk, arquivada_em__isnull=True).order_by('nome'))
         cancelar = _caminho('pessoas', empresa)
 
         def tela(dados, erros, erro=None, codigo_http=200):

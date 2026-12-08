@@ -39,6 +39,7 @@ def test_acoes_de_auditoria_sao_as_do_r16():
         'documento_desarquivado', 'documento_categoria_desarquivada',  # 016 R16/R27 (desarquivar)
         'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
         'documento_eliminado', 'cota_armazenamento_alterada',  # 016 R24 (cota)
+        'categoria_dado_criada', 'categoria_dado_alterada', 'categoria_dado_arquivada', 'categoria_dado_desarquivada',  # 016 R34
     }
 
 

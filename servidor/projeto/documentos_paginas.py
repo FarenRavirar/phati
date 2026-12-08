@@ -28,7 +28,7 @@ from catalogo.documentos import CategoriaDesatualizada, CotaExcedida, DocumentoR
 from catalogo.link_drive import MENSAGEM_LINK_VAZIO, MENSAGENS_DE_LINK
 from catalogo.models import ESTADO_EM_ANALISE, ESTADO_VIGENTE, CategoriaDocumento
 from identidade.models import Pessoa
-from permissao.pode import com_permissao, pode_gerenciar_categoria
+from permissao.pode import com_permissao, pode_gerenciar_categoria, pode_gerenciar_categoria_dado
 from projeto.paginas_autenticadas import campo, confirmacao, formulario, pagina, renderizar_na_casca
 from territorio.models import Empresa, Fazenda
 
@@ -918,10 +918,14 @@ def acoes_de_categorias(pessoa, empresa):
     """"Mais ações" da ficha da fazenda e da lista de empresas (telas §8): só com `gerenciar_categoria_documento` em algum
     escopo da empresa, pela mesma `pode_gerenciar_categoria` que decide a tela (R21). Sem a ação, a lista vazia some o menu."""
     # Sob o papel `app` a RLS só mostra a empresa dentro do contexto da ação (achado 11): a checagem roda ali.
-    with com_permissao(pessoa, 'ver', 'gerenciar_categoria_documento'):
-        if not pode_gerenciar_categoria(pessoa, empresa.pk):
-            return []
-    return [{'rotulo': 'Categorias de documento', 'destino': reverse('documentos_categorias', kwargs={'empresa_id': empresa.pk})}]
+    # Categoria de dado (spec 016, decisão de 2026-12-08) entra no mesmo menu, com a checagem da sua própria ação.
+    with com_permissao(pessoa, 'ver', 'gerenciar_categoria_documento', 'gerenciar_categoria_dado'):
+        acoes = []
+        if pode_gerenciar_categoria(pessoa, empresa.pk):
+            acoes.append({'rotulo': 'Categorias de documento', 'destino': reverse('documentos_categorias', kwargs={'empresa_id': empresa.pk})})
+        if pode_gerenciar_categoria_dado(pessoa, empresa.pk):
+            acoes.append({'rotulo': 'Categorias de dado', 'destino': reverse('categorias_dado', kwargs={'empresa_id': empresa.pk})})
+    return acoes
 
 
 def acao_armazenamento_plataforma(pessoa):

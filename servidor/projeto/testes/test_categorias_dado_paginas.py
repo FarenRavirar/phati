@@ -1,0 +1,190 @@
+"""Telas de categoria de dado (spec 016, decisão de 2026-12-08): caminho feliz e infeliz, e acesso negado por URL direta.
+
+Sem permissão, de outra empresa ou só de uma fazenda: 404. Recusa de regra: 400 na casca. Renomear com nome visto antigo:
+409. Arquivar e desarquivar só por POST. Dado sintético.
+"""
+
+from types import SimpleNamespace
+
+import pytest
+from django.test import Client
+from django.urls import reverse
+
+from identidade.models import Pessoa
+from permissao import categorias_dado as servico
+from permissao.categorias_dado import carregar_categorias_de_fabrica
+from permissao.models import CategoriaDado
+from projeto.documentos_paginas import acoes_de_categorias
+from projeto.testes.conftest import SENHA
+
+pytestmark = pytest.mark.django_db
+
+
+def _entrar(cpf_novo, conceder_direto, cargo, escopo):
+    cpf = cpf_novo()
+    pessoa = Pessoa.objects.criar(nome='Pessoa sintética', email='fulana@exemplo.test', cpf=cpf)
+    pessoa.set_password(SENHA)
+    pessoa.save()
+    conceder_direto(pessoa, cargo, escopo)
+    cliente = Client()
+    assert cliente.post('/entrar', {'cpf': cpf, 'senha': SENHA}).status_code == 302
+    return SimpleNamespace(pessoa=pessoa, cliente=cliente)
+
+
+@pytest.fixture
+def admin(cenario, cpf_novo, conceder_direto):
+    carregar_categorias_de_fabrica(cenario.x)  # como toda empresa nova: a `Geral`
+    return _entrar(cpf_novo, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+
+
+def _url(nome, cenario, *args):
+    return reverse(nome, kwargs={'empresa_id': cenario.x.pk} if not args else {'empresa_id': cenario.x.pk, 'categoria_id': args[0]})
+
+
+def _geral(cenario):
+    return CategoriaDado.objects.get(empresa=cenario.x, nome='Geral')
+
+
+# --- Lista e criação --------------------------------------------------------------------------------------------------------
+
+
+def test_admin_ve_a_lista_com_a_geral(cenario, admin):
+    resposta = admin.cliente.get(_url('categorias_dado', cenario))
+    assert resposta.status_code == 200
+    html = resposta.content.decode()
+    assert 'Categorias de dado' in html and 'Geral' in html
+
+
+def test_admin_cria_categoria_e_volta_com_aviso(cenario, admin):
+    resposta = admin.cliente.post(_url('categorias_dado', cenario), {'nome': 'Solo'})
+    assert resposta.status_code == 302
+    assert resposta.url.endswith('?feito=categoria_dado_criada')
+    assert CategoriaDado.objects.filter(empresa=cenario.x, nome='Solo').exists()
+
+
+@pytest.mark.parametrize('nome', ['', '   '])
+def test_nome_vazio_volta_na_casca_com_400(cenario, admin, nome):
+    resposta = admin.cliente.post(_url('categorias_dado', cenario), {'nome': nome})
+    assert resposta.status_code == 400
+    assert 'inválido' in resposta.content.decode()
+
+
+def test_nome_duplicado_volta_com_400_e_nao_grava(cenario, admin):
+    resposta = admin.cliente.post(_url('categorias_dado', cenario), {'nome': 'Geral'})
+    assert resposta.status_code == 400
+    assert 'Já existe' in resposta.content.decode()
+    assert CategoriaDado.objects.filter(empresa=cenario.x, nome='Geral').count() == 1
+
+
+# --- Renomear (trava de versão) --------------------------------------------------------------------------------------------
+
+
+def test_renomear_com_nome_visto_certo_grava_e_volta(cenario, admin):
+    geral = _geral(cenario)
+    resposta = admin.cliente.post(_url('categoria_dado_editar', cenario, geral.pk), {'nome': 'Geral da fazenda', 'nome_visto': 'Geral'})
+    assert resposta.status_code == 302
+    geral.refresh_from_db()
+    assert geral.nome == 'Geral da fazenda'
+
+
+def test_renomear_com_nome_visto_antigo_e_409(cenario, admin):
+    geral = _geral(cenario)
+    resposta = admin.cliente.post(_url('categoria_dado_editar', cenario, geral.pk), {'nome': 'Outro', 'nome_visto': 'Velho'})
+    assert resposta.status_code == 409
+    geral.refresh_from_db()
+    assert geral.nome == 'Geral'
+
+
+def test_editar_mostra_o_formulario_com_o_nome_visto_escondido(cenario, admin):
+    resposta = admin.cliente.get(_url('categoria_dado_editar', cenario, _geral(cenario).pk))
+    assert resposta.status_code == 200
+    assert 'name="nome_visto"' in resposta.content.decode()
+
+
+# --- Arquivar e desarquivar -------------------------------------------------------------------------------------------------
+
+
+def test_arquivar_por_post_sai_da_lista_ativa(cenario, admin):
+    servico.criar_categoria_dado(admin.pessoa, cenario.x, 'Solo')
+    solo = CategoriaDado.objects.get(empresa=cenario.x, nome='Solo')
+    resposta = admin.cliente.post(_url('categoria_dado_arquivar', cenario, solo.pk))
+    assert resposta.status_code == 302
+    assert resposta.url.endswith('?feito=categoria_dado_arquivada')
+    solo.refresh_from_db()
+    assert solo.arquivada_em is not None
+
+
+def test_arquivar_por_get_e_405(cenario, admin):
+    resposta = admin.cliente.get(_url('categoria_dado_arquivar', cenario, _geral(cenario).pk))
+    assert resposta.status_code == 405
+
+
+def test_arquivar_a_ultima_ativa_volta_com_400(cenario, admin):
+    resposta = admin.cliente.post(_url('categoria_dado_arquivar', cenario, _geral(cenario).pk))
+    assert resposta.status_code == 400
+    assert 'ao menos uma' in resposta.content.decode()
+
+
+def test_desarquivar_ativa_volta_com_400(cenario, admin):
+    resposta = admin.cliente.post(_url('categoria_dado_desarquivar', cenario, _geral(cenario).pk))
+    assert resposta.status_code == 400
+
+
+def test_desarquivar_por_post_volta_a_ativa(cenario, admin):
+    servico.criar_categoria_dado(admin.pessoa, cenario.x, 'Solo')
+    geral = _geral(cenario)
+    admin.cliente.post(_url('categoria_dado_arquivar', cenario, geral.pk))
+    resposta = admin.cliente.post(_url('categoria_dado_desarquivar', cenario, geral.pk))
+    assert resposta.status_code == 302
+    assert resposta.url.endswith('?feito=categoria_dado_desarquivada')
+
+
+# --- Acesso negado (404 por URL direta, sem vazar nada) ---------------------------------------------------------------------
+
+
+def test_curador_sem_a_acao_recebe_404_na_lista_e_nas_acoes(cenario, cpf_novo, conceder_direto):
+    curador = _entrar(cpf_novo, conceder_direto, cenario.cargos_x['curador'], cenario.x)
+    assert curador.cliente.get(_url('categorias_dado', cenario)).status_code == 404
+    assert curador.cliente.post(_url('categorias_dado', cenario), {'nome': 'Solo'}).status_code == 404
+    assert not CategoriaDado.objects.filter(empresa=cenario.x, nome='Solo').exists()
+
+
+def test_admin_so_de_fazenda_recebe_404(cenario, cpf_novo, conceder_direto):
+    so_fazenda = _entrar(cpf_novo, conceder_direto, cenario.cargos_x['administrador'], cenario.f1)
+    assert so_fazenda.cliente.get(_url('categorias_dado', cenario)).status_code == 404
+
+
+def test_admin_de_outra_empresa_recebe_404_na_empresa_alheia(cenario, cpf_novo, conceder_direto):
+    admin_y = _entrar(cpf_novo, conceder_direto, cenario.cargos_y['administrador'], cenario.y)
+    assert admin_y.cliente.get(_url('categorias_dado', cenario)).status_code == 404
+
+
+def test_editar_e_arquivar_de_categoria_de_outra_empresa_e_404(cenario, cpf_novo, conceder_direto, admin):
+    alheia = CategoriaDado.objects.create(empresa=cenario.y, nome='Alheia')
+    assert admin.cliente.get(_url('categoria_dado_editar', cenario, alheia.pk)).status_code == 404
+    assert admin.cliente.post(_url('categoria_dado_arquivar', cenario, alheia.pk)).status_code == 404
+    alheia.refresh_from_db()
+    assert alheia.arquivada_em is None
+
+
+def test_anonimo_nao_ve_a_tela(cenario):
+    assert Client().get(_url('categorias_dado', cenario)).status_code == 302
+
+
+# --- Menu "Mais ações" -------------------------------------------------------------------------------------------------------
+
+
+def test_mais_acoes_mostra_as_duas_categorias_so_ao_administrador(cenario, cpf_novo, conceder_direto, admin):
+    rotulos = [acao['rotulo'] for acao in acoes_de_categorias(admin.pessoa, cenario.x)]
+    assert rotulos == ['Categorias de documento', 'Categorias de dado']
+
+
+def test_mais_acoes_do_curador_nao_tem_categoria_de_dado(cenario, cpf_novo, conceder_direto):
+    curador = _entrar(cpf_novo, conceder_direto, cenario.cargos_x['curador'], cenario.x)
+    rotulos = [acao['rotulo'] for acao in acoes_de_categorias(curador.pessoa, cenario.x)]
+    assert rotulos == ['Categorias de documento']
+
+
+def test_mais_acoes_do_tecnico_fica_vazio(cenario, cpf_novo, conceder_direto):
+    tecnico = _entrar(cpf_novo, conceder_direto, cenario.cargos_x['tecnico'], cenario.x)
+    assert acoes_de_categorias(tecnico.pessoa, cenario.x) == []

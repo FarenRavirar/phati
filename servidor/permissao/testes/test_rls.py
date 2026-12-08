@@ -461,7 +461,9 @@ def test_reverter_a_migracao_remove_politicas_funcoes_e_gatilhos_definer():
     catalogo = import_module('catalogo.migrations.0001_initial')  # idem as do catálogo (008 T1.3)
     catalogo_esperada = import_module('catalogo.migrations.0003_tipo_estudo_camada_esperada')  # idem a camada esperada (spec 014)
     catalogo_revisao = import_module('catalogo.migrations.0007_revisao_estudo')  # idem as políticas da revisão (spec 015)
+    fabrica = import_module('permissao.migrations.0016_categoria_dado_fabrica')  # 016 R34: políticas de escrita usam a função
     with connection.schema_editor() as editor:
+        fabrica.remover_politicas_de_escrita(None, editor)
         pacote.desproteger(None, editor)
         uso.desligar_rls(None, editor)
         catalogo._desfazer_politicas(None, editor)

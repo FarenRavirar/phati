@@ -26,6 +26,9 @@ from territorio.models import Empresa, Fazenda, SubArea
 # `ver_armazenamento_plataforma` (016 R26): tela global de armazenamento, só leitura, sem alvo.
 ACOES_DA_PLATAFORMA = frozenset({'criar_empresa', 'ver_monitor_google', 'ver_armazenamento_plataforma'})
 ACAO_GERENCIAR_CATEGORIA_DOCUMENTO = 'gerenciar_categoria_documento'
+# Categoria de dado (spec 016, decisão de 2026-12-08): criar, renomear e arquivar. Ação de escrita, então em escopo
+# arquivado `pode()` nega, como a de documento.
+ACAO_GERENCIAR_CATEGORIA_DADO = 'gerenciar_categoria_dado'
 # O Administrador conta como quem tem estas, mesmo que o cargo personalizado não as liste (D043); o escopo de RLS
 # delas segue a mesma regra, senão o papel `app` barraria o que `pode_conceder` autoriza.
 ACOES_DE_DELEGACAO = frozenset({'convidar_pessoa', 'revogar_acesso'})
@@ -382,6 +385,43 @@ def pode_gerenciar_categoria(pessoa, empresa_id):
         and not _concessao_arquivada(vinculo.concessao)
         for vinculo in memoria_de(pessoa).vinculos
     )
+
+
+def pode_gerenciar_categoria_dado(pessoa, empresa_id):
+    """Criar, renomear e arquivar categoria de dado da empresa (spec 016, decisão de 2026-12-08). Mesma regra de
+    `pode_gerenciar_categoria`, sobre `gerenciar_categoria_dado`: a permissão do cargo decide, nunca o nome ou a base.
+    Passa quem a tem em qualquer concessão ativa da empresa; empresa arquivada ou inexistente nega a todos."""
+    if not _identificada(pessoa):
+        return False
+    empresa = Empresa.objects.filter(pk=empresa_id).first()
+    if empresa is None or escopo_arquivado(empresa):
+        return False
+    if pessoa.administrador_plataforma:
+        return True
+    if ACAO_GERENCIAR_CATEGORIA_DADO not in memoria_de(pessoa).catalogo:
+        return False
+    # Alcance do pedido (2026-12-08): só concessão da empresa inteira, não de uma fazenda ou sub-área.
+    return any(
+        vinculo.concessao.empresa_id == empresa_id
+        and vinculo.concessao.fazenda_id is None
+        and ACAO_GERENCIAR_CATEGORIA_DADO in vinculo.permissoes
+        and not _concessao_arquivada(vinculo.concessao)
+        for vinculo in memoria_de(pessoa).vinculos
+    )
+
+
+@contextmanager
+def com_permissao_categoria_dado(pessoa, empresa_id, *, usando=DEFAULT_DB_ALIAS):
+    """Mesma abertura de `com_permissao_categoria`, para a escrita de categoria de dado: a variável assinada
+    `app.empresas_categoria` vale só depois de `pode_gerenciar_categoria_dado`, e o contexto de leitura une `ver`."""
+    with com_permissao(pessoa, 'ver', ACAO_GERENCIAR_CATEGORIA_DADO, usando=usando):
+        if not pode_gerenciar_categoria_dado(pessoa, empresa_id):
+            raise PermissionDenied
+        with transaction.atomic(using=usando), connections[usando].cursor() as consulta:
+            anteriores = ler_categoria(consulta)
+            fixar_categoria(consulta, str(empresa_id))
+            yield
+            restaurar_categoria(consulta, anteriores)
 
 
 @contextmanager

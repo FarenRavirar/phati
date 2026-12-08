@@ -559,7 +559,9 @@ def categorias_para_envio(pessoa, fazenda):
     """Opções do envio (telas §3): categorias de documento ativas e as categorias de dado em que a pessoa pode subir."""
     documentos_ativas = listar_categorias(pessoa, fazenda.empresa)
     with com_permissao(pessoa, 'subir_documento'):
-        dados = [categoria for categoria in CategoriaDado.objects.filter(empresa_id=fazenda.empresa_id).order_by('nome')
+        # Arquivada sai só das opções de envio novo (decisão de 2026-12-08); documento que já a usa segue como está.
+        dados = [categoria for categoria in CategoriaDado.objects.filter(
+            empresa_id=fazenda.empresa_id, arquivada_em__isnull=True).order_by('nome')
                  if pode(pessoa, 'subir_documento', fazenda, categoria=categoria)]
     return documentos_ativas, dados
 

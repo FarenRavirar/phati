@@ -602,3 +602,14 @@ def test_eventos_de_anexo_nao_vazam_para_leitor_de_outra_empresa(cenario, fabric
     admin_y = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_y['administrador'], cenario.y, 'Admin Y')
     assert not (eventos & _ids(admin_y, cenario.y))  # lendo a própria empresa, nada da X
     assert not (eventos & _ids(admin_y, cenario.x))  # nem pedindo a empresa X por parâmetro
+
+
+def test_evento_de_categoria_de_dado_so_aparece_a_quem_gere_categoria_de_dado(cenario, fabrica_pessoa, conceder_direto):
+    # 016 R34: a visibilidade segue `gerenciar_categoria_dado`, não `gerenciar_categoria_documento` (o Curador tem só esta).
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin dado')
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.x, 'Curador dado')
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Tecnico dado')
+    evento = auditar('categoria_dado_criada', admin, None, cenario.x.pk, {'categoria_dado_id': 1}).pk
+    assert evento in _ids(admin, cenario.x)
+    assert evento not in _ids(curador, cenario.x)
+    assert evento not in _ids(tecnico, cenario.x)
