@@ -331,15 +331,14 @@ def _item_de(recurso: Any, tipo: str) -> Item:
 
 
 def _criado_em_de(bruto: Any) -> datetime | None:
-    """`created_at` em ISO UTC (`AAAA-MM-DDTHH:MM:SSZ`, doc da Admin API). Ausente vira None; mal formado é recusado."""
-    if bruto is None:
-        return None
+    """`created_at` em ISO UTC (`AAAA-MM-DDTHH:MM:SSZ`, doc da Admin API). Ausente ou mal formado vira None (sem idade):
+    a limpeza não apaga sem idade, e uma data ruim num asset não pode interromper a listagem (PR 133, G3)."""
     if not isinstance(bruto, str):
-        raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA)
+        return None
     try:
         return datetime.strptime(bruto, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
     except ValueError:
-        raise FalhaDeArmazenamento(_RESPOSTA_INVALIDA) from None
+        return None
 
 
 _memoria_de_teste: ArmazenamentoDeAnexos | None = None  # um por processo: gunicorn sobe com 1 worker (Dockerfile)

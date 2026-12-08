@@ -154,11 +154,31 @@ def _inteiro_positivo(nome, padrao, maximo=10**12):
 
 
 # Teto por arquivo: 10 MB do plano Free (medido em 2026-12-04). Prazo e link: valores iniciais técnicos, não medidos.
-ANEXO_TAMANHO_MAXIMO_BYTES = _inteiro_positivo('PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', 10_000_000)
+# Teto do `client_max_body_size` da location de envio de documento em `servidor/nginx/default.conf` (11m). Acima dele o
+# nginx recusa antes do app; por isso o limite configurado não passa do teto menos a folga do multipart (PR 139, 016 achado 5).
+ANEXO_TETO_CORPO_NGINX_BYTES = 11 * 1024 * 1024
+ANEXO_FOLGA_MULTIPART_BYTES = 64 * 1024
+ANEXO_TAMANHO_MAXIMO_BYTES = _inteiro_positivo(
+    'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', 10_000_000, maximo=ANEXO_TETO_CORPO_NGINX_BYTES - ANEXO_FOLGA_MULTIPART_BYTES)
 ANEXO_LINK_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_LINK_SEGUNDOS', 300)
 ANEXO_PRAZO_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_PRAZO_SEGUNDOS', 15)
 # Idade mínima do órfão para a limpeza (016 R11): valor inicial técnico, não medido, nunca menor que o prazo do upload.
 ANEXO_IDADE_MINIMA_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS', 3600)
+# Espera máxima pela trava consultiva de fazenda e de categoria antes de recusar (016, PR 138 G3), em milissegundos.
+# Decisão: 5000 ms, valor inicial não medido · fonte: https://www.postgresql.org/docs/18/runtime-config-client.html
+# (lock_timeout, consultado em 2026-12-08: sem unidade é ms; o limite vale por tentativa de trava; 0 é sem limite;
+# prática de mercado não pesquisada nesta rodada) · escalável: uma variável no molde PHATI_ANEXO_* · robusto: inteiro
+# positivo, acima do teto recusa na partida · dinâmico: lido do ambiente a cada subida.
+# Teto derivado do timeout do worker (PR 139, 016 achado 5): o gunicorn 27.0.1 mata o worker após `timeout` segundos, padrão
+# 30 (`default = 30` em gunicorn/config.py, tag 27.0.1, https://raw.githubusercontent.com/benoitc/gunicorn/27.0.1/gunicorn/config.py);
+# o Dockerfile não passa `--timeout`. Um envio adquire duas travas em sequência (categoria e cota, documentos.enviar_documento
+# e enviar_link), então cada espera é `(timeout - margem) / 2`. A margem de 10 s para o resto da requisição é valor inicial
+# não medido. Teste em projeto/testes/test_settings.py liga este teto ao Dockerfile.
+GUNICORN_TIMEOUT_S = 30
+TRAVAS_POR_ENVIO = 2
+MARGEM_DA_REQUISICAO_MS = 10_000
+ANEXO_ESPERA_TRAVA_TETO_MS = (GUNICORN_TIMEOUT_S * 1000 - MARGEM_DA_REQUISICAO_MS) // TRAVAS_POR_ENVIO
+ANEXO_ESPERA_TRAVA_MS = _inteiro_positivo('PHATI_ANEXO_ESPERA_TRAVA_MS', 5000, maximo=ANEXO_ESPERA_TRAVA_TETO_MS)
 # Só a resposta do mapa com a flag do Google usa esta política: a Map Tiles API serve sessão, viewport e tiles em
 # `tile.googleapis.com`. O MapLibre busca o tile por fetch (`connect-src`) e o desenha como blob (`img-src blob:`, já na do mapa).
 GOOGLE_TILES = 'https://tile.googleapis.com'

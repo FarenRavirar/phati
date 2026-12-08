@@ -1,5 +1,6 @@
 """Recusa de envio acima do limite antes do parse (008 R16; projeto/limite_corpo.py) e limite do nginx na rota de API."""
 
+import importlib
 import math
 import re
 from pathlib import Path
@@ -11,6 +12,7 @@ from django.test import Client, RequestFactory
 
 from catalogo.ingestao import LIMITES_PADRAO
 from identidade.models import Pessoa
+from projeto import limite_corpo
 from projeto.limite_corpo import FOLGA_MULTIPART, LimiteDeCorpoDoEnvio
 from projeto.testes.conftest import SENHA
 
@@ -124,6 +126,26 @@ def test_o_teto_do_documento_vem_da_configuracao_nos_dois_sentidos(settings):
     acima_do_padrao = RequestFactory().post(ROTAS_DE_DOCUMENTO[0], data=b'', content_type='application/octet-stream')
     acima_do_padrao.META['CONTENT_LENGTH'] = str(15_000_000)
     assert _passa(acima_do_padrao).content == b'ok'
+
+
+def test_teto_da_rota_de_documento_acompanha_a_folga_da_configuracao(settings):
+    """A folga vem de `ANEXO_FOLGA_MULTIPART_BYTES`, não de literal: com outra folga, o teto muda junto. O módulo lê a folga
+    na importação, então é recarregado com a configuração de teste e de novo ao sair (sem vazar para os outros testes)."""
+    folga_padrao = settings.ANEXO_FOLGA_MULTIPART_BYTES
+    try:
+        settings.ANEXO_FOLGA_MULTIPART_BYTES = 1000
+        modulo = importlib.reload(limite_corpo)
+        passa = modulo.LimiteDeCorpoDoEnvio(lambda _: HttpResponse('ok'))
+        teto = settings.ANEXO_TAMANHO_MAXIMO_BYTES + 1000
+        no_teto = RequestFactory().post(ROTAS_DE_DOCUMENTO[0], data=b'', content_type='application/octet-stream')
+        no_teto.META['CONTENT_LENGTH'] = str(teto)
+        assert passa(no_teto).content == b'ok'
+        acima = RequestFactory().post(ROTAS_DE_DOCUMENTO[0], data=b'', content_type='application/octet-stream')
+        acima.META['CONTENT_LENGTH'] = str(teto + 1)
+        assert passa(acima).status_code == 413  # com a folga literal de 64 KB, este corpo passaria
+    finally:
+        settings.ANEXO_FOLGA_MULTIPART_BYTES = folga_padrao
+        importlib.reload(limite_corpo)
 
 
 def _bloco_da_location_documento():

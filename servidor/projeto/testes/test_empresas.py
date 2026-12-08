@@ -611,3 +611,13 @@ def test_usuario_sem_exportar_na_empresa_nao_ve_link_nem_rota(cliente_logado, co
     assert em_y.status_code == 200
     assert '/fazendas.csv' not in _conteudo(em_y.content.decode())
     assert cliente_logado.get('/fazendas.csv', {'empresa': cenario.y.pk}).status_code == 403
+
+
+def test_lista_com_armazenamento_ligado_conta_arquivo_e_link(cliente_logado, conta, cenario, conceder_direto, arm):
+    """Achado 7 (016 T8.5, G6 ii): com o armazenamento ligado a contagem soma arquivo e link da fazenda; o link não usa o
+    provedor, então ligar ou desligar o armazenamento não pode tirá-lo da conta."""
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    anexo_link(cenario, cenario.f1, autor=conta.pessoa)
+    html = cliente_logado.get('/empresas/').content.decode()
+    assert contagens(html) == ['2 anexos', '0 anexos']
