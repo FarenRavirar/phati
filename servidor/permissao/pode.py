@@ -387,6 +387,19 @@ def pode_gerenciar_categoria(pessoa, empresa_id):
     )
 
 
+def concede_gerenciar_categoria_dado(vinculo, empresa_id):
+    """Um vínculo dá `gerenciar_categoria_dado` na empresa: concessão da empresa inteira (sem fazenda nem sub-área), ativa e
+    com a ação. Regra única de `pode_gerenciar_categoria_dado` e da visibilidade do evento de categoria de dado na atividade
+    (D180: a atividade não tem regra própria)."""
+    # Alcance do pedido (2026-12-08): só concessão da empresa inteira, não de uma fazenda ou sub-área.
+    return (
+        vinculo.concessao.empresa_id == empresa_id
+        and vinculo.concessao.fazenda_id is None
+        and ACAO_GERENCIAR_CATEGORIA_DADO in vinculo.permissoes
+        and not _concessao_arquivada(vinculo.concessao)
+    )
+
+
 def pode_gerenciar_categoria_dado(pessoa, empresa_id):
     """Criar, renomear e arquivar categoria de dado da empresa (spec 016, decisão de 2026-12-08). Mesma regra de
     `pode_gerenciar_categoria`, sobre `gerenciar_categoria_dado`: a permissão do cargo decide, nunca o nome ou a base.
@@ -400,14 +413,7 @@ def pode_gerenciar_categoria_dado(pessoa, empresa_id):
         return True
     if ACAO_GERENCIAR_CATEGORIA_DADO not in memoria_de(pessoa).catalogo:
         return False
-    # Alcance do pedido (2026-12-08): só concessão da empresa inteira, não de uma fazenda ou sub-área.
-    return any(
-        vinculo.concessao.empresa_id == empresa_id
-        and vinculo.concessao.fazenda_id is None
-        and ACAO_GERENCIAR_CATEGORIA_DADO in vinculo.permissoes
-        and not _concessao_arquivada(vinculo.concessao)
-        for vinculo in memoria_de(pessoa).vinculos
-    )
+    return any(concede_gerenciar_categoria_dado(vinculo, empresa_id) for vinculo in memoria_de(pessoa).vinculos)
 
 
 @contextmanager

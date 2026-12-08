@@ -322,3 +322,14 @@ def test_texto_de_envio_e_download_de_arquivo_segue_com_bytes():
     detalhes = {'documento_id': 7, 'origem': 'arquivo', 'tamanho_bytes': 60}
     assert ROTULOS['documento_enviado'][1](detalhes) == 'Documento de 60 bytes enviado.'
     assert ROTULOS['documento_baixado'][1](detalhes) == 'Documento de 60 bytes baixado.'
+
+
+@pytest.mark.parametrize('acao', ['categoria_dado_criada', 'categoria_dado_alterada', 'categoria_dado_arquivada', 'categoria_dado_desarquivada'])
+def test_categoria_de_dado_grava_so_o_id_e_descarta_chave_extra(cenario, plataforma, acao):
+    # 016 R34: o detalhe leva só `categoria_dado_id`; um nome mandado a mais não entra no registro de auditoria.
+    from permissao.models import CategoriaDado
+
+    solo = CategoriaDado.objects.create(empresa=cenario.x, nome='Solo')
+    evento = auditar(acao, plataforma, solo, cenario.x.pk, {'categoria_dado_id': solo.pk, 'nome': 'Solo'})
+    evento.refresh_from_db()
+    assert evento.detalhes == {'categoria_dado_id': solo.pk}

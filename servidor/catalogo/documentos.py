@@ -25,6 +25,7 @@ from catalogo.link_drive import MENSAGENS_DE_LINK, LinkDriveInvalido, validar_li
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo
 from comum.auditoria import auditar
 from comum.models import EventoAuditoria
+from permissao.categorias_dado import travar_categorias_dado
 from permissao.models import CategoriaDado
 from permissao.pode import com_permissao, com_permissao_categoria, escopo_arquivado, pode, pode_gerenciar_categoria
 from territorio.models import Empresa, Fazenda
@@ -240,6 +241,15 @@ def _exigir_categoria_gravavel(categoria, fazenda):
         raise DocumentoRecusado(MENSAGEM_CATEGORIA_INVALIDA)
 
 
+def _exigir_categoria_dado_gravavel(categoria_dado, fazenda):
+    """Categoria de dado da empresa da fazenda ainda ativa, relida sob a trava de categoria de dado (D180): o arquivamento
+    disputa a mesma trava (`travar_categorias_dado`), então a checagem e a reserva não cruzam uma arquivação. Chamar na
+    transação do envio, depois de `_exigir_pode_envio` e antes da trava de cota."""
+    travar_categorias_dado(fazenda.empresa_id)
+    if not CategoriaDado.objects.filter(pk=categoria_dado.pk, empresa_id=fazenda.empresa_id, arquivada_em__isnull=True).exists():
+        raise DocumentoRecusado(MENSAGEM_CATEGORIA_INVALIDA)
+
+
 def _travar_revisao_gravavel(pessoa, fazenda, revisao):
     """Revisão travada e reavaliada na transação do envio (R8, R11): se deixou de aceitar escrita durante o envio, recusa.
     `no_key=True` (FOR NO KEY UPDATE): o INSERT de documento que referencia a revisão pede KEY SHARE, e o FOR UPDATE pleno
@@ -348,6 +358,7 @@ def enviar_documento(pessoa, fazenda, dados, nome, categoria, categoria_dado, *,
     with com_permissao(pessoa, 'subir_documento'):
         _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao)
         _exigir_categoria_gravavel(categoria, fazenda)  # categoria antes da cota: a mesma ordem de trava em todo envio
+        _exigir_categoria_dado_gravavel(categoria_dado, fazenda)  # arquivada não entra em envio novo (D180)
         if chave_envio is not None:
             _travar_cota(fazenda.pk)  # trava da fazenda: lookup da chave e reserva formam uma seção
             repetido = _documento_da_chave(fazenda, chave_envio)
@@ -409,6 +420,7 @@ def enviar_link(pessoa, fazenda, link, nome, categoria, categoria_dado, *, valid
     with com_permissao(pessoa, 'subir_documento'):
         _exigir_pode_envio(pessoa, fazenda, categoria, categoria_dado, revisao)
         _exigir_categoria_gravavel(categoria, fazenda)  # mesma ordem de trava do arquivo: categoria, depois cota
+        _exigir_categoria_dado_gravavel(categoria_dado, fazenda)  # mesma checagem do arquivo (D180)
         link = _link_validado(link)
         nome_exibicao = _nome_do_link(nome)
         validade = _validade_do_envio(pessoa, fazenda, categoria_dado, categoria, validade_em,

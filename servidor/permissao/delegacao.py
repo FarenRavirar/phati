@@ -17,7 +17,8 @@ from comum.auditoria import auditar
 
 from identidade import senha
 from identidade.models import Pessoa
-from permissao.models import BASES_COM_CATEGORIA, NIVEL_DA_BASE, Concessao, ConcessaoCategoria
+from permissao.categorias_dado import travar_categorias_dado
+from permissao.models import BASES_COM_CATEGORIA, NIVEL_DA_BASE, CategoriaDado, Concessao, ConcessaoCategoria
 from permissao.pode import Alvo, alvo_de, escopo_arquivado, escopo_de, esquecer, memoria_de
 from territorio.models import Empresa, Fazenda, SubArea
 
@@ -162,7 +163,21 @@ def _proposta(quem, cargo, escopo, inicio, fim):
     )
 
 
+def _exigir_categorias_ativas(empresa_id, categorias):
+    """Concessão nova só com categoria ativa (D180): arquivada sai de concessão nova, de convite e de aceite. É o ponto
+    único, porque todo caminho que grava concessão passa por `_gravar` (conceder, convidar e aceitar). Relida no banco
+    sob a trava de categoria de dado, para que uma arquivação concorrente espere esta gravação."""
+    if not categorias:
+        return
+    travar_categorias_dado(empresa_id)
+    pedidas = {categoria.pk for categoria in categorias}
+    ativas = CategoriaDado.objects.filter(pk__in=pedidas, empresa_id=empresa_id, arquivada_em__isnull=True).count()
+    if ativas != len(pedidas):
+        raise ValidationError('Categoria de dado arquivada ou de outra empresa não entra em concessão nova.', code='categoria_arquivada')
+
+
 def _gravar(quem, proposta, pessoa, categorias):
+    _exigir_categorias_ativas(proposta.empresa_id, categorias)
     proposta.pessoa = pessoa
     proposta.save()
     ConcessaoCategoria.objects.bulk_create(

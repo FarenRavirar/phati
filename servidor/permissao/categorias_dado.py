@@ -2,14 +2,16 @@
 
 Toda empresa nasce com a categoria de fábrica `Geral` (`carregar_categorias_de_fabrica`, chamada por `territorio.cadastro`
 e pela migração 0016 para as empresas que já existem). O Administrador cria, renomeia e arquiva as outras. Cada ação
-passa por `pode_gerenciar_categoria_dado` antes de qualquer SQL de escrita (`com_permissao_categoria_dado`); negado ou de
-outra empresa vira `PermissionDenied`, que a rota responde com 404.
+passa por `pode_gerenciar_categoria_dado` antes de qualquer SQL de escrita (`_acesso_travado`); negado ou de outra
+empresa vira `PermissionDenied`, que a rota responde com 404. A empresa é travada antes da checagem, como em
+`criar_fazenda` e `gerenciar_cargo`: a checagem lê o arquivamento que terminou durante a espera (D180, E).
 
 Arquivar tira a categoria só das opções novas (envio e concessão). Concessão e documento que já a usam seguem como estão.
 Não se arquiva a última categoria ativa da empresa: decisão do mantenedor, 2026-12-08 (D180).
 """
 
 import uuid
+from contextlib import contextmanager
 
 from django.core.exceptions import PermissionDenied
 from django.db import DEFAULT_DB_ALIAS, IntegrityError, connections, transaction
@@ -19,6 +21,7 @@ from comum.auditoria import auditar
 from permissao.contexto import fixar_categoria, ler_categoria, restaurar_categoria
 from permissao.models import CategoriaDado
 from permissao.pode import ACAO_GERENCIAR_CATEGORIA_DADO, com_permissao, com_permissao_categoria_dado, pode_gerenciar_categoria_dado
+from territorio.models import Empresa
 
 CATEGORIAS_DE_FABRICA = ('Geral',)  # a 017 acrescenta "Dado pessoal" aqui, sem mudar o mecanismo
 NOME_MAXIMO = 100
@@ -28,6 +31,9 @@ MENSAGEM_JA_ARQUIVADA = 'Esta categoria de dado já está arquivada.'
 MENSAGEM_JA_ATIVA = 'Esta categoria de dado já está ativa.'
 MENSAGEM_ULTIMA_ATIVA = 'Mantenha ao menos uma categoria de dado ativa na empresa.'
 MENSAGEM_DESATUALIZADA = 'Esta categoria mudou enquanto você olhava. Recarregue a página e confira antes de salvar.'
+# Chave do advisory lock das categorias de dado da empresa: `(prefixo << 32) | empresa_id`. Prefixo próprio, distinto
+# das travas de cota (0xC07A), de categoria de documento (0xCA7E) e de cargo (0xC0C0).
+PREFIXO_TRAVA_CATEGORIA_DADO = 0xCDA7
 
 
 class CategoriaDadoRecusada(Exception):
@@ -51,6 +57,32 @@ def carregar_categorias_de_fabrica(empresa):
         restaurar_categoria(consulta, anteriores)
 
 
+def travar_categorias_dado(empresa_id):
+    """Trava de transação das categorias de dado da empresa. Arquivar e as escritas que leem o estado arquivado (envio e
+    concessão nova) disputam esta chave, então quem chega depois espera e lê o estado gravado. Chamar dentro de
+    `transaction.atomic()`; libera no fim da transação."""
+    with connections[DEFAULT_DB_ALIAS].cursor() as consulta:
+        consulta.execute('SELECT pg_advisory_xact_lock(%s)', [(PREFIXO_TRAVA_CATEGORIA_DADO << 32) | (empresa_id & 0xFFFFFFFF)])
+
+
+def _travar_empresa(empresa_id):
+    """Trava a linha da empresa (`FOR NO KEY UPDATE`), a mesma de `criar_fazenda` e `gerenciar_cargo`: espera um arquivamento
+    em curso e depois a checagem lê o estado gravado. Fora do alcance a RLS esconde a linha: negado."""
+    if not list(Empresa.objects.select_for_update(no_key=True).filter(pk=empresa_id).values_list('pk', flat=True)):
+        raise PermissionDenied
+
+
+@contextmanager
+def _acesso_travado(pessoa, empresa_id):
+    """Escrita de categoria de dado: transação, empresa travada e só então `pode_gerenciar_categoria_dado` (com a variável
+    assinada, como `com_permissao_categoria_dado`). Assim a checagem não usa um estado anterior ao arquivamento que a
+    espera acabou de ver terminar."""
+    with transaction.atomic(), com_permissao(pessoa, 'ver', ACAO_GERENCIAR_CATEGORIA_DADO):
+        _travar_empresa(empresa_id)
+        with com_permissao_categoria_dado(pessoa, empresa_id):
+            yield
+
+
 def _validar_nome(nome):
     if not isinstance(nome, str) or not nome.strip() or len(nome.strip()) > NOME_MAXIMO or '\x00' in nome:
         raise CategoriaDadoRecusada(MENSAGEM_NOME_INVALIDO)
@@ -59,7 +91,7 @@ def _validar_nome(nome):
 
 def criar_categoria_dado(pessoa, empresa, nome):
     nome = _validar_nome(nome)
-    with com_permissao_categoria_dado(pessoa, empresa.pk):
+    with _acesso_travado(pessoa, empresa.pk):
         try:
             with transaction.atomic():
                 categoria = CategoriaDado.objects.create(empresa=empresa, nome=nome)
@@ -73,7 +105,7 @@ def criar_categoria_dado(pessoa, empresa, nome):
 def renomear_categoria_dado(pessoa, categoria, nome, *, nome_visto):
     """Renomeia só se o nome ainda é o que a pessoa viu (`nome_visto`); linha travada, então edição concorrente vira 409."""
     nome = _validar_nome(nome)
-    with com_permissao_categoria_dado(pessoa, categoria.empresa_id):
+    with _acesso_travado(pessoa, categoria.empresa_id):
         try:
             with transaction.atomic():
                 atual = CategoriaDado.objects.select_for_update().filter(pk=categoria.pk).first()
@@ -91,10 +123,12 @@ def renomear_categoria_dado(pessoa, categoria, nome, *, nome_visto):
 
 
 def arquivar_categoria_dado(pessoa, categoria, agora=None):
-    """Arquiva a categoria. A linha da empresa é travada antes da contagem, para que duas arquivações simultâneas não
-    deixem a empresa sem nenhuma ativa. Não mexe em concessão nem em documento."""
+    """Arquiva a categoria. A empresa é travada antes da checagem e a contagem vem sob a trava de categoria de dado, que o
+    envio e a concessão nova também usam: uma arquivação não cruza uma checagem que ainda não gravou, e duas arquivações
+    simultâneas não deixam a empresa sem nenhuma ativa. Não mexe em concessão nem em documento."""
     agora = agora or timezone.now()
-    with com_permissao_categoria_dado(pessoa, categoria.empresa_id), transaction.atomic():
+    with _acesso_travado(pessoa, categoria.empresa_id):
+        travar_categorias_dado(categoria.empresa_id)
         irmas = list(CategoriaDado.objects.select_for_update().filter(empresa_id=categoria.empresa_id))
         atual = next((item for item in irmas if item.pk == categoria.pk), None)
         if atual is None:
@@ -111,7 +145,7 @@ def arquivar_categoria_dado(pessoa, categoria, agora=None):
 
 
 def desarquivar_categoria_dado(pessoa, categoria):
-    with com_permissao_categoria_dado(pessoa, categoria.empresa_id), transaction.atomic():
+    with _acesso_travado(pessoa, categoria.empresa_id):
         atual = CategoriaDado.objects.select_for_update().filter(pk=categoria.pk).first()
         if atual is None:
             raise PermissionDenied

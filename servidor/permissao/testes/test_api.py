@@ -2,6 +2,7 @@
 
 import json
 from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 from django.test import Client
@@ -458,3 +459,19 @@ def test_conceder_o_mesmo_acesso_de_novo_responde_200_com_a_mesma_concessao(cena
     assert (primeira.status_code, segunda.status_code) == (201, 200)
     assert segunda.json()['id'] == primeira.json()['id']
     assert Concessao.objects.filter(pessoa=alvo, cargo=cenario.cargos_x['tecnico']).count() == 1
+
+
+def test_concessao_com_categoria_arquivada_e_400_e_nao_grava_e_com_ativa_passa(cenario, fabrica_pessoa, conceder_direto):
+    # D180: arquivada sai de concessão nova. A API recusa como inexistente (`categoria_invalida`), sem gravar; a ativa passa.
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    arquivada = CategoriaDado.objects.create(empresa=cenario.x, nome='Arquivada', arquivada_em=timezone.now(),
+                                             arquivada_por_id=admin.pk, arquivamento=uuid4())
+    ativa = CategoriaDado.objects.create(empresa=cenario.x, nome='Ativa')
+    alvo = fabrica_pessoa('Alvo concessão', empresa_origem=cenario.x)
+    corpo = {'cargo_id': cenario.cargos_x['usuario'].pk, 'escopo': {'fazenda_id': cenario.f1.pk}}
+    recusada = _enviar(admin, f'pessoas/{alvo.pk}/concessoes', {**corpo, 'categoria_ids': [arquivada.pk]})
+    assert recusada.status_code == 400 and 'categoria_invalida' in recusada.text
+    assert not Concessao.objects.filter(pessoa=alvo).exists()
+    aceita = _enviar(admin, f'pessoas/{alvo.pk}/concessoes', {**corpo, 'categoria_ids': [ativa.pk]})
+    assert aceita.status_code == 201
+    assert Concessao.objects.get(pk=aceita.json()['id']).categorias.filter(pk=ativa.pk).exists()

@@ -5,12 +5,17 @@ Técnico e Curador sem a ação, administrador de outra empresa e administrador 
 no serviço). Dado sintético.
 """
 
+import uuid
+
 import pytest
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import IntegrityError, transaction
+from django.utils import timezone
 
 from catalogo.documentos import categorias_para_envio
 from comum.models import EventoAuditoria
 from permissao import categorias_dado as servico
+from permissao import delegacao
 from permissao.categorias_dado import CategoriaDadoDesatualizada, CategoriaDadoRecusada
 from permissao.models import CategoriaDado, Concessao, ConcessaoCategoria
 from permissao.pode import pode_gerenciar_categoria_dado
@@ -225,3 +230,58 @@ def test_listar_sem_a_acao_devolve_lista_vazia(cenario, fabrica_pessoa, conceder
     tecnico = _com_cargo(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Técnico 3')
     assert servico.listar_categorias_dado(tecnico, cenario.x) == []
     assert [c.nome for c in servico.listar_categorias_dado(tecnico, cenario.x, incluir_arquivadas=True)] == []
+
+
+def test_desarquivar_confere_arquivada_antes_e_as_tres_colunas_nulas_depois(cenario, admin, geral):
+    solo = servico.criar_categoria_dado(admin, cenario.x, 'Solo')  # a `geral` fica ativa: arquivar a `solo` não é a última
+    servico.arquivar_categoria_dado(admin, solo)
+    solo.refresh_from_db()
+    assert solo.arquivada_em is not None  # antes: arquivada
+    servico.desarquivar_categoria_dado(admin, solo)
+    solo.refresh_from_db()
+    assert (solo.arquivada_em, solo.arquivada_por_id, solo.arquivamento) == (None, None, None)
+
+
+# --- Coluna de arquivamento: o banco exige as três juntas (CHECK `categoria_dado_arquivamento_coerente`) -----------------------
+
+def _colunas(nomes, admin):
+    valores = {'arquivada_em': timezone.now(), 'arquivada_por_id': admin.pk, 'arquivamento': uuid.uuid4()}
+    return {nome: valores[nome] for nome in nomes}
+
+
+@pytest.mark.parametrize('parciais', [
+    ('arquivada_em',), ('arquivada_por_id',), ('arquivamento',),
+    ('arquivada_em', 'arquivada_por_id'), ('arquivada_em', 'arquivamento'), ('arquivada_por_id', 'arquivamento'),
+])
+def test_escrita_direta_com_arquivamento_parcial_e_recusada_pelo_banco(cenario, admin, geral, parciais):
+    with pytest.raises(IntegrityError), transaction.atomic():
+        CategoriaDado.objects.filter(pk=geral.pk).update(**_colunas(parciais, admin))
+    geral.refresh_from_db()
+    assert geral.arquivada_em is None
+
+
+def test_escrita_direta_com_as_tres_colunas_ou_com_nenhuma_e_aceita(cenario, admin, geral):
+    CategoriaDado.objects.filter(pk=geral.pk).update(**_colunas(('arquivada_em', 'arquivada_por_id', 'arquivamento'), admin))
+    geral.refresh_from_db()
+    assert geral.arquivada_em is not None and geral.arquivada_por_id == admin.pk and geral.arquivamento is not None
+    CategoriaDado.objects.filter(pk=geral.pk).update(arquivada_em=None, arquivada_por_id=None, arquivamento=None)
+    geral.refresh_from_db()
+    assert geral.arquivada_em is None
+
+
+# --- Concessão nova não usa categoria arquivada (D180; ponto único: `delegacao._gravar`) ------------------------------------
+
+def test_concessao_nova_com_categoria_arquivada_e_recusada_no_servico(cenario, admin, fabrica_pessoa, geral):
+    solo = servico.criar_categoria_dado(admin, cenario.x, 'Solo')
+    servico.arquivar_categoria_dado(admin, solo)
+    alvo = fabrica_pessoa('Técnico sem concessão')
+    with pytest.raises(ValidationError) as erro:
+        delegacao.conceder(admin, alvo, cenario.cargos_x['tecnico'], cenario.f1, categorias=[solo])
+    assert erro.value.code == 'categoria_arquivada'
+    assert not Concessao.objects.filter(pessoa=alvo).exists()
+
+
+def test_concessao_nova_com_categoria_ativa_passa(cenario, admin, fabrica_pessoa, geral):
+    alvo = fabrica_pessoa('Técnico com categoria ativa')
+    concessao = delegacao.conceder(admin, alvo, cenario.cargos_x['tecnico'], cenario.f1, categorias=[geral])
+    assert ConcessaoCategoria.objects.filter(concessao=concessao, categoria=geral).exists()

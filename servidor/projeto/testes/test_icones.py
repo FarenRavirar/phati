@@ -1,6 +1,7 @@
 """Tag `{% icone %}` (spec 012, R4 e R12): caminho feliz, entrada inválida e leitura confinada à pasta de ícones."""
 
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -157,3 +158,37 @@ def test_barreira_pega_o_paperclip_da_homologacao(tmp_path):
     usados = _nomes_usados([trecho])
     assert usados == [(trecho, 'paperclip')]
     assert not (PASTA / 'paperclip.svg').is_file()
+
+
+# Cada formato que a varredura reconhece casa o nome (válido e inexistente, para a barreira pegar o inexistente) e o vazio não conta.
+FORMATOS_DE_ICONE = (
+    '{%% icone "%s" %%}',
+    'icone="%s"',
+    "'icone': '%s'",
+)
+
+
+@pytest.mark.parametrize('trecho', FORMATOS_DE_ICONE)
+@pytest.mark.parametrize('nome', ['house', 'nao-existe-x'])
+def test_cada_formato_captura_o_nome_valido_e_o_inexistente(tmp_path, trecho, nome):
+    arquivo = tmp_path / 'uso.txt'
+    arquivo.write_text(trecho % nome, encoding='utf-8')
+    assert _nomes_usados([arquivo]) == [(arquivo, nome)]
+
+
+@pytest.mark.parametrize('trecho', FORMATOS_DE_ICONE)
+def test_nome_vazio_em_qualquer_formato_nao_conta(tmp_path, trecho):
+    arquivo = tmp_path / 'uso.txt'
+    arquivo.write_text(trecho % '', encoding='utf-8')
+    assert _nomes_usados([arquivo]) == []
+
+
+def test_codigo_de_producao_inclui_html_e_py_e_exclui_testes_dependencias_e_a_tag(tmp_path, monkeypatch):
+    # Monta uma árvore falsa: só o que é código de produção entra na varredura da barreira.
+    for pasta in ('app', 'app/testes', 'node_modules', '.venv', 'templatetags'):
+        (tmp_path / pasta).mkdir(parents=True)
+    for arquivo in ('app/v.html', 'app/v.py', 'app/testes/t.py', 'node_modules/n.py', '.venv/w.py', 'templatetags/icones.py'):
+        (tmp_path / arquivo).write_text('x', encoding='utf-8')
+    monkeypatch.setattr(sys.modules[__name__], 'RAIZ_SERVIDOR', tmp_path)
+    assert {p.name for p in _codigo_de_producao('.py')} == {'v.py'}
+    assert {p.name for p in _codigo_de_producao('.html')} == {'v.html'}

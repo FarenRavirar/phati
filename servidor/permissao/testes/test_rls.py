@@ -499,6 +499,11 @@ def test_reverter_a_migracao_remove_politicas_funcoes_e_gatilhos_definer():
             catalogo_esperada._rls_e_chave(None, editor)
             catalogo_revisao._rls_e_privilegios(None, editor)
             catalogo_revisao._documentos_rls(None, editor)  # 016 T2.2: a volta também recria as políticas de documento
+            fabrica.criar_politicas_de_escrita(None, editor)  # 016 R34: a última a sair é a primeira a voltar, por último
+    with connection.cursor() as consulta:  # a volta tem de recriar as duas políticas de escrita de categoria de dado
+        consulta.execute("SELECT count(*) FROM pg_policies WHERE tablename = 'categoria_dado' "
+                         "AND policyname IN ('escrita_categoria_insert', 'escrita_categoria_update')")
+        assert consulta.fetchone() == (2,)
     assert _tabelas_sem_rls_nem_excecao() == set()
 
 

@@ -16,11 +16,17 @@ migracao = importlib.import_module('permissao.migrations.0016_categoria_dado_fab
 
 
 def test_carga_da_acao_liga_so_ao_administrador_e_roda_duas_vezes(cenario):
+    # Estado anterior à 0016: nenhum cargo tem a ação. Sem tirar o vínculo antes, a carga seria um no-op e o teste não provaria nada.
+    CargoPermissao.objects.filter(permissao_id='gerenciar_categoria_dado').delete()
+    assert not CargoPermissao.objects.filter(permissao_id='gerenciar_categoria_dado').exists()
     migracao.carregar_gerenciar_categoria_dado(registro, None)
-    migracao.carregar_gerenciar_categoria_dado(registro, None)
-    assert Permissao.objects.filter(codigo='gerenciar_categoria_dado', delegavel=True).count() == 1
+    assert CargoPermissao.objects.filter(permissao_id='gerenciar_categoria_dado', cargo=cenario.cargos_x['administrador']).exists()
     ligados = set(CargoPermissao.objects.filter(permissao_id='gerenciar_categoria_dado').values_list('cargo__base', flat=True))
     assert ligados == {'administrador'}  # Curador e Técnico não ganham a ação (Alcance: Administrador)
+    quantos = CargoPermissao.objects.filter(permissao_id='gerenciar_categoria_dado').count()
+    migracao.carregar_gerenciar_categoria_dado(registro, None)
+    assert CargoPermissao.objects.filter(permissao_id='gerenciar_categoria_dado').count() == quantos  # roda de novo sem duplicar
+    assert Permissao.objects.filter(codigo='gerenciar_categoria_dado', delegavel=True).count() == 1
 
 
 def test_carga_da_geral_cria_em_empresa_existente_sem_categoria(cenario):

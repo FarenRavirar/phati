@@ -188,3 +188,71 @@ def test_mais_acoes_do_curador_nao_tem_categoria_de_dado(cenario, cpf_novo, conc
 def test_mais_acoes_do_tecnico_fica_vazio(cenario, cpf_novo, conceder_direto):
     tecnico = _entrar(cpf_novo, conceder_direto, cenario.cargos_x['tecnico'], cenario.x)
     assert acoes_de_categorias(tecnico.pessoa, cenario.x) == []
+
+
+# --- Lista de arquivadas, renomear duplicado e acesso negado por POST direto --------------------------------------------------
+
+
+def test_lista_mostra_a_arquivada_com_a_acao_desarquivar(cenario, admin):
+    servico.criar_categoria_dado(admin.pessoa, cenario.x, 'Solo')
+    servico.arquivar_categoria_dado(admin.pessoa, CategoriaDado.objects.get(empresa=cenario.x, nome='Solo'))
+    html = admin.cliente.get(_url('categorias_dado', cenario)).content.decode()
+    assert 'Categorias de dado arquivadas' in html and 'Solo' in html
+    assert 'Desarquivar' in html
+
+
+def test_renomear_para_nome_duplicado_volta_400_com_o_formulario_preenchido(cenario, admin):
+    servico.criar_categoria_dado(admin.pessoa, cenario.x, 'Solo')
+    geral = _geral(cenario)
+    resposta = admin.cliente.post(_url('categoria_dado_editar', cenario, geral.pk), {'nome': 'Solo', 'nome_visto': 'Geral'})
+    assert resposta.status_code == 400
+    html = resposta.content.decode()
+    assert 'Já existe' in html
+    assert 'value="Solo"' in html  # o nome digitado volta no campo
+    assert 'name="nome_visto"' in html
+    geral.refresh_from_db()
+    assert geral.nome == 'Geral'
+
+
+def test_desarquivar_por_get_e_405_e_nao_muda_nada(cenario, admin):
+    servico.criar_categoria_dado(admin.pessoa, cenario.x, 'Solo')
+    solo = CategoriaDado.objects.get(empresa=cenario.x, nome='Solo')
+    servico.arquivar_categoria_dado(admin.pessoa, solo)
+    assert admin.cliente.get(_url('categoria_dado_desarquivar', cenario, solo.pk)).status_code == 405
+    solo.refresh_from_db()
+    assert solo.arquivada_em is not None
+
+
+def test_curador_sem_a_acao_nao_muda_nada_por_post_direto(cenario, cpf_novo, conceder_direto, admin):
+    servico.criar_categoria_dado(admin.pessoa, cenario.x, 'Solo')
+    solo = CategoriaDado.objects.get(empresa=cenario.x, nome='Solo')
+    servico.arquivar_categoria_dado(admin.pessoa, solo)
+    curador = _entrar(cpf_novo, conceder_direto, cenario.cargos_x['curador'], cenario.x)
+    geral = _geral(cenario)
+    assert curador.cliente.post(_url('categoria_dado_editar', cenario, geral.pk), {'nome': 'Outro', 'nome_visto': 'Geral'}).status_code == 404
+    assert curador.cliente.post(_url('categoria_dado_arquivar', cenario, geral.pk)).status_code == 404
+    assert curador.cliente.post(_url('categoria_dado_desarquivar', cenario, solo.pk)).status_code == 404
+    geral.refresh_from_db()
+    solo.refresh_from_db()
+    assert geral.nome == 'Geral' and geral.arquivada_em is None
+    assert solo.arquivada_em is not None
+
+
+# --- Formulários de convite e de concessão: só as ativas (C e G) -----------------------------------------------------------
+
+
+def test_formularios_de_convite_e_concessao_mostram_so_as_ativas(cenario, admin, fabrica_pessoa, conceder_direto):
+    servico.criar_categoria_dado(admin.pessoa, cenario.x, 'Ativa sintetica')
+    servico.criar_categoria_dado(admin.pessoa, cenario.x, 'Arquivada sintetica')
+    servico.arquivar_categoria_dado(admin.pessoa, CategoriaDado.objects.get(empresa=cenario.x, nome='Arquivada sintetica'))
+    alvo = fabrica_pessoa('Alvo sintético')
+    conceder_direto(alvo, cenario.cargos_x['tecnico'], cenario.f1)
+    paginas = {
+        'convidar': admin.cliente.get(reverse('pessoas', kwargs={'empresa_id': cenario.x.pk})),
+        'conceder': admin.cliente.get(reverse('pessoa_conceder', kwargs={'empresa_id': cenario.x.pk, 'pessoa_id': alvo.pk})),
+    }
+    for nome, resposta in paginas.items():
+        html = resposta.content.decode()
+        assert resposta.status_code == 200, nome
+        assert 'Ativa sintetica' in html, nome
+        assert 'Arquivada sintetica' not in html, nome

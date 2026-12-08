@@ -715,3 +715,27 @@ def test_piso_zero_nao_dorme_e_piso_so_completa_o_que_falta(settings, monkeypatc
     assert abs(chamadas[0] - 0.2) < 1e-9
     servico._esperar_piso(99.0)  # já passou mais que o piso: não dorme
     assert len(chamadas) == 1
+
+
+def test_aceite_com_categoria_arquivada_depois_do_convite_e_recusado(cenario, fabrica_pessoa, conceder_direto):
+    # D180: convite enviado com categoria ativa, arquivada antes do aceite. O aceite recusa e não cria a concessão.
+    from permissao import categorias_dado as servico_dado
+    from permissao.models import ConcessaoCategoria
+
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    geral = CategoriaDado.objects.create(empresa=cenario.x, nome='Geral')
+    solo = CategoriaDado.objects.create(empresa=cenario.x, nome='Solo')
+    existente = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['usuario'], cenario.f2, nome='Pessoa com convite')
+    servico.convidar_por_cpf(admin, 'Pessoa com convite', 'p@exemplo.test', _cpf_de(existente),
+                             cenario.cargos_x['tecnico'], cenario.f1, [solo])
+    servico_dado.arquivar_categoria_dado(admin, solo)
+    with pytest.raises(ValidationError) as erro:
+        servico.aceitar(existente, Convite.objects.get(pessoa=existente).pk)
+    assert erro.value.code == 'categoria_arquivada'
+    assert not ConcessaoCategoria.objects.filter(categoria=solo).exists()
+    # Controle: com a categoria ativa, o mesmo aceite passa.
+    outra = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['usuario'], cenario.f2, nome='Pessoa com categoria ativa')
+    servico.convidar_por_cpf(admin, 'Pessoa com categoria ativa', 'q@exemplo.test', _cpf_de(outra),
+                             cenario.cargos_x['tecnico'], cenario.f1, [geral])
+    concessao = servico.aceitar(outra, Convite.objects.get(pessoa=outra).pk)
+    assert ConcessaoCategoria.objects.filter(concessao=concessao, categoria=geral).exists()

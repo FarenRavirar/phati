@@ -14,13 +14,13 @@ from catalogo.alcance import (
     ACAO_REVISAO_EM_ANALISE, documentos_com_revisao_visivel, estados_de_revisoes, exige_ver_revisao_em_analise,
     versoes_aprovadas,
 )
-from catalogo.models import Documento
+from catalogo.models import CategoriaDocumento, Documento
 from comum.auditoria_rotulos import rotulo_e_resumo
 from comum.models import EventoAuditoria
 from identidade.models import Pessoa
 from permissao.auditoria_leitura import CONVITE_SEM_VINCULO, REMOVIDA, SISTEMA
-from permissao.models import BASES_COM_CATEGORIA, NIVEL_DA_BASE
-from permissao.pode import Alvo, escopos_da_acao, memoria_de
+from permissao.models import BASES_COM_CATEGORIA, NIVEL_DA_BASE, CategoriaDado
+from permissao.pode import Alvo, concede_gerenciar_categoria_dado, escopos_da_acao, memoria_de
 from territorio.models import Empresa, Fazenda, SubArea
 
 ACAO = 'ver_atividade'
@@ -65,12 +65,15 @@ _NIVEL_ADMINISTRADOR = NIVEL_DA_BASE['administrador']
 # shortcut: lotes de 100 eventos, lidos até achar `limite` visíveis; cada lote acrescenta leituras de pessoa e de sub-área.
 # Subir o lote, ou indexar (fazenda_id, -id), quando o painel ficar lento em empresa com muito evento.
 TAMANHO_DO_LOTE = 100
-_NOMEADOS = {'Empresa': Empresa, 'Fazenda': Fazenda, 'SubArea': SubArea}
+# Categorias nomeadas (K): o nome sai pela RLS de quem lê, como o de fazenda; sem visibilidade, fica só o rótulo.
+_NOMEADOS = {'Empresa': Empresa, 'Fazenda': Fazenda, 'SubArea': SubArea,
+             'CategoriaDado': CategoriaDado, 'CategoriaDocumento': CategoriaDocumento}
 _ROTULO_DO_ALVO = {
     'Empresa': 'Empresa', 'Fazenda': 'Fazenda', 'SubArea': 'Sub-área', 'Concessao': 'Acesso', 'Convite': 'Convite',
     'Pessoa': 'Pessoa', 'Cargo': 'Cargo', 'NivelDivisao': 'Nível', 'VersaoCamada': 'Camada',
     'Tema': 'Tipo de estudo', 'CamadaEsperada': 'Camada esperada', 'Estudo': 'Estudo', 'RevisaoEstudo': 'Revisão',
     'Documento': 'Documento', 'CotaArmazenamento': 'Cota de armazenamento', 'CategoriaDocumento': 'Categoria de documento',
+    'CategoriaDado': 'Categoria de dado',
 }
 
 
@@ -111,9 +114,8 @@ def _acesso_ao_anexo(evento, leitor, lugar, documentos_visiveis):
     if evento.acao in ACOES_DE_CATEGORIA:
         return any(vinculo.tem('gerenciar_categoria_documento') and vinculo.concessao.empresa_id == evento.empresa_id
                    for vinculo in leitor.todos)
-    if evento.acao in ACOES_DE_CATEGORIA_DADO:
-        return any(vinculo.tem('gerenciar_categoria_dado') and vinculo.concessao.empresa_id == evento.empresa_id
-                   for vinculo in leitor.todos)
+    if evento.acao in ACOES_DE_CATEGORIA_DADO:  # a mesma regra do serviço (`pode_gerenciar_categoria_dado`), não uma cópia
+        return any(concede_gerenciar_categoria_dado(vinculo, evento.empresa_id) for vinculo in leitor.todos)
     if evento.acao in ACOES_DE_COTA:
         return any(vinculo.base == 'administrador' and vinculo.concessao.fazenda_id is None
                    and vinculo.concessao.empresa_id == evento.empresa_id for vinculo in leitor.concessoes)
