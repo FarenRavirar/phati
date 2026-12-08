@@ -108,8 +108,9 @@ def test_repetido_de_link_com_chave_devolve_o_documento_mesmo_com_categoria_de_d
 
 def test_chave_nova_com_categoria_de_dado_arquivada_continua_recusada(mundo, arm):
     servico_dado.arquivar_categoria_dado(mundo['admin'], mundo['solo'])
+    chave = uuid.uuid4()  # fora do `raises`: só o envio recusado fica dentro
     with pytest.raises(documentos.DocumentoRecusado):
         documentos.enviar_documento(mundo['admin'], mundo['cenario'].f1, PDF, 'laudo.pdf', mundo['categoria'], mundo['solo'],
-                                    estudo=mundo['estudo'], agora=AGORA, chave_envio=uuid.uuid4())
+                                    estudo=mundo['estudo'], agora=AGORA, chave_envio=chave)
     assert not Documento.objects.exists()
     assert arm.objetos == {}

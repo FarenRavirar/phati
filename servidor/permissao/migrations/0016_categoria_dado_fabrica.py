@@ -5,8 +5,11 @@
 # já cumprem e linhas de catálogo e de carga. A carga de `Geral` é `get_or_create` por nome: roda de novo sem duplicar.
 # Não é aditiva na escrita: as políticas `escrita_categoria_*` são RESTRICTIVE, e somam uma condição (AND) à política `escopo`
 # de categoria_dado (0003, FOR ALL), então estreitam a escrita do papel app. Ver `_politicas_de_escrita`.
-# A volta é noop para a carga, remove as duas políticas e não revoga privilégio: INSERT e UPDATE já vinham dos privilégios
-# padrão de comum/0001, não desta migração.
+# Exceção de compatibilidade aprovada nominalmente pelo mantenedor em 2026-12-08 (resposta ao achado P1 do Codex, PR 144),
+# registrada no marcador `# bluegreen: incompativel-por-design` antes de `class Migration`. Motivo medido: o código implantado
+# não grava em categoria_dado (a escrita de categoria é desta entrega) e `python3 -m comum.compat_migracao` sai com rc 0 nesta
+# migração. A volta é noop para a carga, remove as duas políticas e não revoga privilégio: INSERT e UPDATE já vinham dos
+# privilégios padrão de comum/0001, não desta migração.
 
 from django.conf import settings
 from django.db import migrations, models
@@ -66,6 +69,7 @@ def remover_politicas_de_escrita(apps, schema_editor):
     schema_editor.execute('DROP POLICY IF EXISTS escrita_categoria_insert ON categoria_dado')
 
 
+# bluegreen: incompativel-por-design
 class Migration(migrations.Migration):
 
     dependencies = [

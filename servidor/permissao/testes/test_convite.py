@@ -752,12 +752,13 @@ def test_convite_de_cpf_existente_com_categoria_arquivada_e_recusado_e_nao_grava
     solo = CategoriaDado.objects.create(empresa=cenario.x, nome='Solo')
     servico_dado.arquivar_categoria_dado(admin, solo)
     existente = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['usuario'], cenario.f2, nome='Pessoa existente')
+    cpf = _cpf_de(existente)
+    cargo_tecnico = cenario.cargos_x['tecnico']
     with pytest.raises(ValidationError) as erro:
-        servico.convidar_por_cpf(admin, 'Pessoa existente', 'p@exemplo.test', _cpf_de(existente),
-                                 cenario.cargos_x['tecnico'], cenario.f1, [solo])
+        servico.convidar_por_cpf(admin, 'Pessoa existente', 'p@exemplo.test', cpf, cargo_tecnico, cenario.f1, [solo])
     assert erro.value.code == 'categoria_arquivada'
     assert not Convite.objects.filter(pessoa=existente).exists()
     # Controle: com a categoria ativa, o mesmo convite de CPF existente grava o convite com a categoria.
-    assert servico.convidar_por_cpf(admin, 'Pessoa existente', 'p@exemplo.test', _cpf_de(existente),
-                                    cenario.cargos_x['tecnico'], cenario.f1, [geral]) == (None, None)
+    assert servico.convidar_por_cpf(admin, 'Pessoa existente', 'p@exemplo.test', cpf, cargo_tecnico, cenario.f1,
+                                    [geral]) == (None, None)
     assert Convite.objects.filter(pessoa=existente, categorias=geral).exists()

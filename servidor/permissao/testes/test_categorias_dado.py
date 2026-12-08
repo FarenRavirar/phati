@@ -251,15 +251,21 @@ def _colunas(nomes, admin):
     return {nome: valores[nome] for nome in nomes}
 
 
+def _atualizar_em_savepoint(consulta, colunas):
+    # savepoint: o erro do banco não quebra a transação do teste; função própria para o `raises` ter uma só chamada
+    with transaction.atomic():
+        consulta.update(**colunas)
+
+
 @pytest.mark.parametrize('parciais', [
     ('arquivada_em',), ('arquivada_por_id',), ('arquivamento',),
     ('arquivada_em', 'arquivada_por_id'), ('arquivada_em', 'arquivamento'), ('arquivada_por_id', 'arquivamento'),
 ])
 def test_escrita_direta_com_arquivamento_parcial_e_recusada_pelo_banco(cenario, admin, geral, parciais):
     colunas = _colunas(parciais, admin)  # fora do `raises`: só a escrita que o banco recusa fica dentro
+    consulta = CategoriaDado.objects.filter(pk=geral.pk)
     with pytest.raises(IntegrityError):
-        with transaction.atomic():  # savepoint: o erro do banco não quebra a transação do teste
-            CategoriaDado.objects.filter(pk=geral.pk).update(**colunas)
+        _atualizar_em_savepoint(consulta, colunas)
     geral.refresh_from_db()
     assert geral.arquivada_em is None
 

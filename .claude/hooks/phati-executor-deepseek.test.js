@@ -36,6 +36,12 @@ echo "cwd:$PWD" >> "$FAKE_LOG"
 echo '{"type":"text","part":{"text":"ok"}}'
 `;
 
+// Falso que emite uma linha JSON por segundo durante ~5 s: produz saída além do prazo de 2 s usado nos testes.
+const FALSO_PRODUZ = `#!/usr/bin/env bash
+for i in 1 2 3 4; do echo '{"type":"text","part":{"text":"parte"}}'; sleep 1; done
+echo '{"type":"text","part":{"text":"fim"}}'
+`;
+
 const criados = [];
 after(() => criados.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
 
@@ -55,8 +61,14 @@ function ambiente() {
   fs.writeFileSync(plugin, '// falso\n');
   const specs = path.join(dir, 'phati-specs');
   fs.mkdirSync(specs);
+  const parado = path.join(dir, 'opencode-parado');
+  fs.writeFileSync(parado, '#!/usr/bin/env bash\nsleep 30\n', { mode: 0o755 });
+  const produz = path.join(dir, 'opencode-produz');
+  fs.writeFileSync(produz, FALSO_PRODUZ, { mode: 0o755 });
   return {
     dir,
+    parado,
+    produz,
     log: path.join(dir, 'log'),
     base: {
       PHATI_EXECUTORES_CONFIG: path.join(dir, 'sem-configuracao.env'),
@@ -200,4 +212,49 @@ test('systemd: a unidade recebe o TEMP_DIR (config, plugin e XDG) e o AUTH só d
   const temp = systemd.match(/--property=BindPaths=(\S*\/phati-executor-deepseek\.[A-Za-z0-9]+)(?=\s)/);
   assert.ok(temp, 'a unidade não recebe o TEMP_DIR com escrita: ' + systemd);
   assert.match(systemd, new RegExp(`--property=BindReadOnlyPaths=${amb.auth.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:${temp[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/data/opencode/auth\\.json`));
+});
+
+// Corte por parada (prazo de 2 s). Os dois caminhos passam pelo mesmo vigia; o systemd usa o falso acima.
+const PRAZO_TESTE = { PHATI_DEEPSEEK_PRAZO_SEM_SAIDA_S: '2' };
+
+function rodarCaminho(caminho, amb, extra) {
+  if (caminho === 'direto') return rodar([REPO, 'tarefa'], amb, extra);
+  const falso = systemdFalso(amb);
+  return rodar([REPO, 'tarefa'], amb, {
+    ...extra,
+    PATH: `${falso.dir}:${process.env.PATH}`,
+    PHATI_SKIP_SYSTEMD_RUN: '0',
+    FAKE_LOG_SYSTEMD: falso.log,
+  });
+}
+
+for (const caminho of ['direto', 'systemd']) {
+  test(`corte por parada (${caminho}): opencode parado sai com status timeout e código 6`, () => {
+    const amb = ambiente();
+    const inicio = Date.now();
+    const r = rodarCaminho(caminho, amb, { ...PRAZO_TESTE, PHATI_OPENCODE_BIN: amb.parado });
+    assert.equal(r.status, 6, r.stdout + r.stderr);
+    assert.match(r.stdout, /status: timeout/);
+    assert.equal(motivoDe(r), 'sem_saida_2s');
+    // O corte acontece perto do prazo, não pelo timeout de 20 s do teste.
+    assert.ok(Date.now() - inicio < 15000, 'o corte não encerrou a execução parada');
+  });
+
+  test(`corte por parada (${caminho}): processo que continua produzindo além do prazo não é cortado`, () => {
+    const amb = ambiente();
+    const r = rodarCaminho(caminho, amb, { ...PRAZO_TESTE, PHATI_OPENCODE_BIN: amb.produz });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /status: concluido/);
+    assert.match(r.stdout, /fim/, r.stdout + '\nstderr: ' + r.stderr);
+  });
+}
+
+test('corte por parada: prazo zero, negativo ou não numérico é recusado antes do opencode (não há como desligar)', () => {
+  for (const valor of ['0', '-5', 'abc', '1.5', '99999999']) {
+    const amb = ambiente();
+    const r = rodar([REPO, 'tarefa'], amb, { PHATI_DEEPSEEK_PRAZO_SEM_SAIDA_S: valor });
+    assert.equal(r.status, 2, valor + ': ' + r.stdout + r.stderr);
+    assert.equal(motivoDe(r), 'prazo_sem_saida_invalido', valor);
+    assert.equal(logDe(amb), null, valor);
+  }
 });
