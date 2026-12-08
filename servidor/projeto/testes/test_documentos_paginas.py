@@ -580,6 +580,20 @@ def test_desarquivar_anexo_post_volta_a_ativo_e_redireciona(base, admin, arm):
     assert EventoAuditoria.objects.filter(acao='documento_desarquivado', alvo_id=documento.pk).count() == 1
 
 
+@pytest.mark.parametrize('recusa, codigo', [(documentos.MENSAGEM_TRAVA_OCUPADA, 409), ('Validade inválida.', 400)])
+def test_desarquivar_anexo_com_trava_ocupada_responde_409_e_outra_recusa_400(base, admin, arm, monkeypatch, recusa, codigo):
+    """Trava da fazenda ocupada é "em andamento" (409, repetível); entrada inválida e demais recusas seguem 400."""
+    documento = _anexo_arquivado(base, admin)
+
+    def recusar(pessoa, alvo):
+        raise DocumentoRecusado(recusa)
+
+    monkeypatch.setattr(documentos, 'desarquivar_documento', recusar)
+    resposta = admin.cliente.post(_url_anexo('anexo_desarquivar', documento))
+    assert resposta.status_code == codigo
+    assert Documento.objects.get(pk=documento.pk).estado == 'arquivado'  # recusado: nada mudou
+
+
 def test_desarquivar_anexo_get_mostra_confirmacao_e_nao_muda(base, admin, arm):
     documento = _anexo_arquivado(base, admin)
     resposta = admin.cliente.get(_url_anexo('anexo_desarquivar', documento))
@@ -682,6 +696,18 @@ def test_ajustar_cota_define_altera_e_limpa_com_auditoria(cenario, admin):
     assert eventos.count() == 1
     assert admin.cliente.post(_url_armazenamento_fazenda(cenario, fazenda), {'cota_mb': ''}).status_code == 302
     assert CotaArmazenamento.objects.get(fazenda=fazenda).cota_bytes is None
+
+
+@pytest.mark.parametrize('recusa, codigo', [(documentos.MENSAGEM_TRAVA_OCUPADA, 409), ('Validade inválida.', 400)])
+def test_ajustar_cota_com_trava_ocupada_responde_409_e_outra_recusa_400(cenario, admin, monkeypatch, recusa, codigo):
+    """Trava da fazenda ocupada no ajuste de cota é 409 (repetível); a recusa comum segue 400. Nada é gravado."""
+    def recusar(pessoa, fazenda, cota_bytes):
+        raise DocumentoRecusado(recusa)
+
+    monkeypatch.setattr(documentos, 'ajustar_cota', recusar)
+    resposta = admin.cliente.post(_url_armazenamento_fazenda(cenario, cenario.f1), {'cota_mb': '2'})
+    assert resposta.status_code == codigo
+    assert not CotaArmazenamento.objects.exists()
 
 
 @pytest.mark.parametrize('valor', ['0', '-1', '1.5', 'abc', '١'])

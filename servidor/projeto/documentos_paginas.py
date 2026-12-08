@@ -52,6 +52,15 @@ def _texto_recusado(erro):
     return _TEXTOS_DE_RECUSA.get(str(erro), _MENSAGEM_RECUSA_GENERICA)
 
 
+def _codigo_da_recusa(erro):
+    """Código HTTP de toda `DocumentoRecusado` deste módulo: 409 para trava ocupada ou envio em andamento (em andamento,
+    repetível); 400 só para entrada inválida e as demais recusas. Único ponto de decisão, usado por todos os handlers."""
+    texto = str(erro)
+    if texto in documentos.MENSAGENS_DE_TRAVA_OCUPADA or texto == documentos.MENSAGEM_ENVIO_EM_ANDAMENTO:
+        return 409
+    return 400
+
+
 def _data_do_post(requisicao, nome):
     valor = requisicao.POST.get(nome, '').strip()
     if not valor:
@@ -161,7 +170,7 @@ _MENSAGEM_ARQUIVO_E_LINK = 'Envie um arquivo ou um link do Google Drive, não os
 def _recusa_de_documento(erro):
     """Recusa de regra (`DocumentoRecusado`) para o formulário: `(código, texto, onde)` como em `_gravar_envio`."""
     texto = str(erro)
-    if texto in documentos.MENSAGENS_DE_TRAVA_OCUPADA or texto == documentos.MENSAGEM_ENVIO_EM_ANDAMENTO:
+    if _codigo_da_recusa(erro) == 409:
         return 409, _texto_recusado(erro), None
     if texto == documentos.MENSAGEM_VALIDADE_INVALIDA:
         return 400, _texto_recusado(erro), 'validade'
@@ -437,7 +446,7 @@ def _executar_acao(documento, executar, *, feito, falha):
     except CotaExcedida as erro:
         return falha(erro.mensagem, 409)  # texto montado pelo serviço (R25), sem exceção externa
     except DocumentoRecusado as erro:
-        return falha(_texto_recusado(erro), 400)
+        return falha(_texto_recusado(erro), _codigo_da_recusa(erro))
     except FalhaDeArmazenamento:
         return falha(_MENSAGEM_INDISPONIVEL, 503)
     return redirect(_destino_da_fazenda(documento) + f'?feito={feito}')
@@ -505,7 +514,7 @@ def validade(requisicao, publico_id):
         valor = _data_do_post(requisicao, 'validade_em')
     except DocumentoRecusado as erro:
         return _pagina_da_validade(requisicao, documento, valor=requisicao.POST.get('validade_em', ''),
-                                   erro=_texto_recusado(erro), codigo_http=400)
+                                   erro=_texto_recusado(erro), codigo_http=_codigo_da_recusa(erro))
 
     def falha(texto, codigo):
         return _pagina_da_validade(requisicao, documento, valor=requisicao.POST.get('validade_em', ''), erro=texto,
@@ -731,7 +740,7 @@ def categorias(requisicao, empresa_id):
             resposta = renderizar_na_casca(
                 requisicao, 'documentos_categorias.html',
                 _contexto_categorias(requisicao, empresa, erro=_texto_recusado(erro), nome=nome, dias=dias), empresa=empresa)
-            resposta.status_code = 400
+            resposta.status_code = _codigo_da_recusa(erro)
             return resposta
         return redirect(reverse('documentos_categorias', kwargs={'empresa_id': empresa.pk}) + '?feito=categoria_criada')
     return renderizar_na_casca(
@@ -775,7 +784,8 @@ def categoria_editar(requisicao, empresa_id, categoria_id):
                           codigo_http=409, escondidos=vistos)
     except DocumentoRecusado as erro:
         return formulario(requisicao, titulo, campos, _SALVAR_CATEGORIA, cancelar,
-                          erro=_texto_recusado(erro), subtitulo=empresa.nome, empresa=empresa, codigo_http=400,
+                          erro=_texto_recusado(erro), subtitulo=empresa.nome, empresa=empresa,
+                          codigo_http=_codigo_da_recusa(erro),
                           escondidos=vistos)
     return redirect(cancelar + '?feito=categoria_alterada')
 
@@ -797,7 +807,7 @@ def categoria_arquivar(requisicao, empresa_id, categoria_id):
     except DocumentoRecusado as erro:
         resposta = confirmacao(requisicao, cancelar, titulo=titulo, texto='', erro=_texto_recusado(erro), efeitos=[],
                                botao='Tentar de novo', perigo=True, empresa=empresa)
-        resposta.status_code = 409 if str(erro) in documentos.MENSAGENS_DE_TRAVA_OCUPADA else 400  # trava: em andamento, repetível
+        resposta.status_code = _codigo_da_recusa(erro)
         return resposta
     return redirect(cancelar + '?feito=categoria_arquivada')
 
@@ -819,7 +829,7 @@ def categoria_desarquivar(requisicao, empresa_id, categoria_id):
     except DocumentoRecusado as erro:
         resposta = confirmacao(requisicao, cancelar, titulo=titulo, texto='', erro=_texto_recusado(erro), efeitos=[],
                                botao='Tentar de novo', perigo=False, empresa=empresa)
-        resposta.status_code = 400
+        resposta.status_code = _codigo_da_recusa(erro)
         return resposta
     return redirect(cancelar + '?feito=categoria_desarquivada')
 
@@ -947,7 +957,7 @@ def armazenamento_fazenda(requisicao, empresa_id, fazenda_id):
         raise Http404 from None
     except DocumentoRecusado as erro:
         return _pagina_armazenamento(requisicao, empresa, erro=_texto_recusado(erro), erro_fazenda=fazenda.pk,
-                                     valor_fazenda=requisicao.POST.get('cota_mb', ''), codigo_http=400)
+                                     valor_fazenda=requisicao.POST.get('cota_mb', ''), codigo_http=_codigo_da_recusa(erro))
     return redirect(reverse('empresa_armazenamento', kwargs={'empresa_id': empresa.pk}) + '?feito=cota_atualizada')
 
 

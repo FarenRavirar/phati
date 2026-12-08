@@ -582,6 +582,7 @@ def test_armazenamento_em_memoria_injeta_falha_e_nao_guarda_o_objeto():
     (b'\x89PNG\r\n\x1a\n x', 'anexos/d6f2a1c4-8a7d-4c6b-9e10-1234567890ab', 'image', 'png'),
     (b'PK\x03\x04 x', PUBLIC_ID_RAW, 'raw', 'xlsx'),
     (b'PK\x03\x04 x', 'anexos/2c9a2b1e-8a7d-4c6b-9e10-1234567890ab.docx', 'raw', 'docx'),
+    (b'\x00\x01 sem assinatura', PUBLIC_ID, 'image', ''),  # caminho infeliz: nenhuma assinatura conhecida, formato vazio
 ])
 def test_armazenamento_em_memoria_devolve_formato_coerente_com_os_bytes(dados, public_id, resource_type, formato):
     """O falso devolve o tipo como o provedor (016 R4/R18): assinatura em `image`, extensão do public_id em `raw`."""

@@ -27,6 +27,7 @@ test('a ficha da fazenda mostra o aviso, a lista sem download de arquivo e o env
   await expect(enviar).toHaveAttribute('href', new RegExp(`^${urlEnvio(dados.fazendas_a[0])}/?$`));
   await expect(page.getByRole('table', { name: 'Anexos' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Baixar' })).toHaveCount(0);
+  await conferirTela(page);
   await enviar.click();
   await expect(page).toHaveURL(new RegExp(`${urlEnvio(dados.fazendas_a[0])}/?$`));
   await expect(page.getByRole('heading', { name: 'Enviar anexo', level: 1 })).toBeVisible();

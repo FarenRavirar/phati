@@ -529,11 +529,46 @@ def test_diretiva_do_nginx_comentada_nao_conta_como_teto():
 
 
 def test_espera_da_trava_acima_do_teto_recusa_na_partida(monkeypatch):
-    monkeypatch.setenv('PHATI_ANEXO_ESPERA_TRAVA_MS', '60001')
+    teto = runpy.run_path(str(CAMINHO))['ANEXO_ESPERA_TRAVA_TETO_MS']
+    monkeypatch.setenv('PHATI_ANEXO_ESPERA_TRAVA_MS', str(teto + 1))
     with pytest.raises(ImproperlyConfigured, match='PHATI_ANEXO_ESPERA_TRAVA_MS'):
         runpy.run_path(str(CAMINHO))
 
 
 def test_espera_da_trava_no_teto_sobe_e_vem_do_ambiente(monkeypatch):
-    monkeypatch.setenv('PHATI_ANEXO_ESPERA_TRAVA_MS', '60000')
-    assert runpy.run_path(str(CAMINHO))['ANEXO_ESPERA_TRAVA_MS'] == 60_000
+    teto = runpy.run_path(str(CAMINHO))['ANEXO_ESPERA_TRAVA_TETO_MS']
+    monkeypatch.setenv('PHATI_ANEXO_ESPERA_TRAVA_MS', str(teto))
+    assert runpy.run_path(str(CAMINHO))['ANEXO_ESPERA_TRAVA_MS'] == teto
+
+
+# Padrão do gunicorn 27.0.1 para `timeout` (gunicorn/config.py, `default = 30`), usado quando o CMD não passa `--timeout`.
+_TIMEOUT_PADRAO_DO_GUNICORN_S = 30
+
+
+def _timeout_do_cmd(linha):
+    """Valor de `--timeout N`, `-t N` ou `--timeout=N` na linha CMD do gunicorn; None quando a linha não traz o timeout."""
+    achado = re.search(r'"(?:--timeout|-t)",\s*"(\d+)"|--timeout=(\d+)', linha)
+    if achado is None:
+        return None
+    return int(achado.group(1) or achado.group(2))
+
+
+def test_timeout_do_cmd_le_as_formas_de_linha_e_a_ausencia():
+    assert _timeout_do_cmd('CMD ["gunicorn", "--timeout", "60"]') == 60
+    assert _timeout_do_cmd('CMD ["gunicorn", "-t", "45"]') == 45
+    assert _timeout_do_cmd('CMD ["gunicorn", "--timeout=20"]') == 20
+    assert _timeout_do_cmd('CMD ["gunicorn", "projeto.wsgi"]') is None  # caso negativo: sem timeout na linha
+
+
+def test_teto_da_espera_da_trava_cabe_no_timeout_efetivo_do_worker():
+    """Barreira (016 achado 5): duas esperas de trava por envio mais a margem cabem no timeout efetivo do worker. O timeout
+    vem do CMD do Dockerfile; sem `--timeout` nele, vale o padrão do gunicorn."""
+    configuracao = runpy.run_path(str(CAMINHO))
+    linhas_cmd = [linha for linha in (CAMINHO.parents[1] / 'Dockerfile').read_text(encoding='utf-8').splitlines()
+                  if linha.startswith('CMD ["gunicorn"')]
+    assert len(linhas_cmd) == 1
+    timeout = _timeout_do_cmd(linhas_cmd[0])
+    efetivo = _TIMEOUT_PADRAO_DO_GUNICORN_S if timeout is None else timeout
+    assert configuracao['GUNICORN_TIMEOUT_S'] == efetivo
+    gasto = configuracao['ANEXO_ESPERA_TRAVA_TETO_MS'] * configuracao['TRAVAS_POR_ENVIO'] + configuracao['MARGEM_DA_REQUISICAO_MS']
+    assert gasto <= efetivo * 1000, 'as esperas das travas somadas mais a margem passam do timeout do worker'

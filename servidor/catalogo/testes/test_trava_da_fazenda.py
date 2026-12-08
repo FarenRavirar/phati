@@ -115,12 +115,17 @@ def test_estouro_da_trava_deixa_a_transacao_usavel_e_o_timeout_no_valor_anterior
         dono.join(timeout=30)
 
 
+def _travar_com_chave_que_o_banco_recusa():
+    """Único ponto que levanta no caso negativo (o `pytest.raises` envolve só esta chamada, Sonar)."""
+    with transaction.atomic():
+        documentos._travar_consultiva(1 << 40, 1)
+
+
 def test_erro_de_banco_que_nao_e_espera_de_trava_continua_erro(transactional_db):
     """Caso negativo: só o SQLSTATE 55P03 (trava indisponível) vira recusa. Chave que o banco não aceita é erro real de
     banco (o SQLSTATE exato depende do driver, então só se confere que não é 55P03)."""
     with pytest.raises(DatabaseError) as informado:
-        with transaction.atomic():
-            documentos._travar_consultiva(1 << 40, 1)
+        _travar_com_chave_que_o_banco_recusa()
     assert not isinstance(informado.value, DocumentoRecusado)
     assert getattr(informado.value.__cause__, 'sqlstate', None) != '55P03'
 
