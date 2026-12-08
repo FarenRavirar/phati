@@ -80,7 +80,9 @@ BEGIN
         FOR UPDATE;
     IF NOT FOUND THEN RETURN false; END IF;
     IF alvo.estado = 'eliminado' THEN RETURN false; END IF;
-    UPDATE public.catalogo_documento SET estado = 'eliminado', tamanho_bytes = 0, nome_exibicao = '', extensao = '',
+    -- Link (016 R32) não tem tamanho: a sombra fica nula, nunca zero; o link_url some com o registro.
+    UPDATE public.catalogo_documento SET estado = 'eliminado',
+        tamanho_bytes = CASE WHEN origem = 'link_drive' THEN NULL ELSE 0 END, link_url = '', nome_exibicao = '', extensao = '',
         mime = '', sha256 = '', cloud_public_id = NULL, cloud_resource_type = '', cloud_type = '',
         cloud_format = '', eliminado_por_id = p_usuario_id, eliminado_em = now(), justificativa_eliminacao = p_justificativa
         WHERE id = p_documento_id;
@@ -548,10 +550,12 @@ class Migration(migrations.Migration):
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('publico_id', models.UUIDField(default=uuid.uuid4, editable=False, unique=True)),
+                ('origem', models.CharField(choices=[('arquivo', 'arquivo'), ('link_drive', 'link_drive')], default='arquivo', max_length=20)),
+                ('link_url', models.CharField(blank=True, max_length=2048)),
                 ('nome_exibicao', models.CharField(blank=True, max_length=255)),
                 ('extensao', models.CharField(blank=True, max_length=10)),
                 ('mime', models.CharField(blank=True, max_length=100)),
-                ('tamanho_bytes', models.BigIntegerField()),
+                ('tamanho_bytes', models.BigIntegerField(blank=True, null=True)),
                 ('sha256', models.CharField(blank=True, max_length=64)),
                 ('cloud_public_id', models.CharField(blank=True, max_length=200, null=True, unique=True)),
                 ('cloud_resource_type', models.CharField(blank=True, max_length=10)),
@@ -631,15 +635,15 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='documento',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('cloud_type', ''), ('estado', 'eliminado')), ('cloud_type', 'authenticated'), _connector='OR'), name='documento_cloud_type_authenticated'),
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('cloud_type', ''), ('origem', 'link_drive')), models.Q(('origem', 'arquivo'), models.Q(models.Q(('cloud_type', ''), ('estado', 'eliminado')), ('cloud_type', 'authenticated'), _connector='OR')), _connector='OR'), name='documento_cloud_type_authenticated'),
         ),
         migrations.AddConstraint(
             model_name='documento',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('cloud_resource_type', ''), ('estado', 'eliminado')), ('cloud_resource_type__in', ['image', 'raw']), _connector='OR'), name='documento_cloud_resource_conhecido'),
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('cloud_resource_type', ''), ('origem', 'link_drive')), models.Q(('origem', 'arquivo'), models.Q(models.Q(('cloud_resource_type', ''), ('estado', 'eliminado')), ('cloud_resource_type__in', ['image', 'raw']), _connector='OR')), _connector='OR'), name='documento_cloud_resource_conhecido'),
         ),
         migrations.AddConstraint(
             model_name='documento',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('estado', 'eliminado'), ('sha256', '')), ('sha256__regex', '^[0-9a-f]{64}$'), _connector='OR'), name='documento_sha256_valido'),
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('origem', 'link_drive'), ('sha256', '')), models.Q(('origem', 'arquivo'), models.Q(models.Q(('estado', 'eliminado'), ('sha256', '')), ('sha256__regex', '^[0-9a-f]{64}$'), _connector='OR')), _connector='OR'), name='documento_sha256_valido'),
         ),
         migrations.AddConstraint(
             model_name='documento',
@@ -647,7 +651,19 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='documento',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('estado', 'eliminado'), ('tamanho_bytes', 0)), models.Q(models.Q(('estado', 'eliminado'), _negated=True), ('tamanho_bytes__gt', 0)), _connector='OR'), name='documento_tamanho_por_estado'),
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('origem', 'link_drive'), ('tamanho_bytes__isnull', True)), models.Q(('origem', 'arquivo'), ('tamanho_bytes__isnull', False), models.Q(models.Q(('estado', 'eliminado'), ('tamanho_bytes', 0)), models.Q(models.Q(('estado', 'eliminado'), _negated=True), ('tamanho_bytes__gt', 0)), _connector='OR')), _connector='OR'), name='documento_tamanho_por_estado'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(('origem__in', ['arquivo', 'link_drive'])), name='documento_origem_conhecida'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('origem', 'link_drive'), ('tamanho_bytes__isnull', True), models.Q(('link_url__startswith', 'https://'), models.Q(('estado', 'eliminado'), ('link_url', '')), _connector='OR')), models.Q(('link_url', ''), ('origem', 'arquivo')), _connector='OR'), name='documento_link_coerente'),
+        ),
+        migrations.AddConstraint(
+            model_name='documento',
+            constraint=models.CheckConstraint(condition=models.Q(('link_url', ''), ('link_url__regex', r'^https://(docs\.google\.com|drive\.google\.com|forms\.gle)([/?#]|$)'), _connector='OR'), name='documento_link_host'),
         ),
         migrations.AddConstraint(
             model_name='documento',
@@ -659,11 +675,11 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='documento',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('cloud_format', ''), ('cloud_public_id__isnull', True), ('cloud_resource_type', ''), ('cloud_type', ''), ('eliminado_em__isnull', False), ('eliminado_por__isnull', False), ('estado', 'eliminado'), ('extensao', ''), ('justificativa_eliminacao__regex', '[^[:space:]]'), ('mime', ''), ('nome_exibicao', ''), ('sha256', '')), models.Q(('eliminado_em__isnull', True), ('eliminado_por__isnull', True), ('estado__in', ['pendente', 'ativo', 'arquivado', 'falhou']), ('justificativa_eliminacao', '')), _connector='OR'), name='documento_eliminacao_coerente'),
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('cloud_format', ''), ('cloud_public_id__isnull', True), ('cloud_resource_type', ''), ('cloud_type', ''), ('eliminado_em__isnull', False), ('eliminado_por__isnull', False), ('estado', 'eliminado'), ('extensao', ''), ('justificativa_eliminacao__regex', '[^[:space:]]'), ('link_url', ''), ('mime', ''), ('nome_exibicao', ''), ('sha256', '')), models.Q(('eliminado_em__isnull', True), ('eliminado_por__isnull', True), ('estado__in', ['pendente', 'ativo', 'arquivado', 'falhou']), ('justificativa_eliminacao', '')), _connector='OR'), name='documento_eliminacao_coerente'),
         ),
         migrations.AddConstraint(
             model_name='documento',
-            constraint=models.CheckConstraint(condition=models.Q(('estado', 'eliminado'), models.Q(('cloud_format__regex', '[^[:space:]]'), ('cloud_public_id__isnull', False), ('cloud_resource_type__in', ['image', 'raw']), ('cloud_type', 'authenticated'), ('extensao__regex', '[^[:space:]]'), ('mime__regex', '[^[:space:]]'), ('nome_exibicao__regex', '[^[:space:]]'), ('sha256__regex', '^[0-9a-f]{64}$')), _connector='OR'), name='documento_identidade_obrigatoria'),
+            constraint=models.CheckConstraint(condition=models.Q(('estado', 'eliminado'), models.Q(('origem', 'arquivo'), ('cloud_format__regex', '[^[:space:]]'), ('cloud_public_id__isnull', False), ('cloud_resource_type__in', ['image', 'raw']), ('cloud_type', 'authenticated'), ('extensao__regex', '[^[:space:]]'), ('mime__regex', '[^[:space:]]'), ('nome_exibicao__regex', '[^[:space:]]'), ('sha256__regex', '^[0-9a-f]{64}$')), models.Q(('cloud_format', ''), ('cloud_public_id__isnull', True), ('cloud_resource_type', ''), ('cloud_type', ''), ('extensao', ''), ('mime', ''), ('origem', 'link_drive'), ('sha256', ''), ('link_url__startswith', 'https://'), ('nome_exibicao__regex', '[^[:space:]]')), _connector='OR'), name='documento_identidade_obrigatoria'),
         ),
         migrations.RunPython(_documentos_chaves, _documentos_chaves_reverso),
         migrations.RunPython(_documentos_rls, _documentos_rls_reverso),

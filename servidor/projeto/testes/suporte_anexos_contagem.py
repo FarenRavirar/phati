@@ -47,6 +47,15 @@ def anexo(cenario, fazenda, autor=None):
     )
 
 
+def anexo_link(cenario, fazenda, autor):
+    """Anexo de link criado pelo serviço real (`enviar_link`, sem armazenamento). Link sintético; sem dado de cliente."""
+    empresa = fazenda.empresa
+    dado, _ = CategoriaDado.objects.get_or_create(empresa=empresa, nome='Dado sintético')
+    categoria, _ = CategoriaDocumento.objects.get_or_create(empresa=empresa, nome='Laudo')
+    return documentos.enviar_link(autor, fazenda, 'https://drive.google.com/file/d/ID_SINTETICO/view', 'Link sintético',
+                                  categoria, dado)
+
+
 def anexo_arquivado(cenario, fazenda, autor):
     """Anexo arquivado pelo serviço real (grava a data e quem arquivou; a constraint exige)."""
     documento = anexo(cenario, fazenda, autor=autor)

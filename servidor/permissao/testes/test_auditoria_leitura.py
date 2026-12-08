@@ -414,3 +414,20 @@ def test_consulta_negada_nao_grava_nada(cenario, fabrica_pessoa, conceder_direto
     with pytest.raises(ObjectDoesNotExist):
         _ler(curador, empresa_id=cenario.y.pk)
     assert _contagem_de_consultas() == antes
+
+
+def test_alvo_de_categoria_de_dado_e_de_documento_mostra_o_nome(cenario, plataforma):
+    # K (016 R34): o evento de categoria diz qual categoria mudou, pelo nome que a busca da página alcança.
+    from catalogo.models import CategoriaDocumento
+    from permissao.models import CategoriaDado
+
+    solo = CategoriaDado.objects.create(empresa=cenario.x, nome='Solo')
+    laudo = CategoriaDocumento.objects.create(empresa=cenario.x, nome='Laudo', validade_usual_dias=None)
+    _evento('categoria_dado_criada', plataforma, cenario.x, detalhes={'categoria_dado_id': solo.pk},
+            alvo_tipo='CategoriaDado', alvo_id=solo.pk)
+    _evento('documento_categoria_criada', plataforma, cenario.x, detalhes={'categoria_documento_id': laudo.pk},
+            alvo_tipo='CategoriaDocumento', alvo_id=laudo.pk)
+    (dado, *_), _ = _ler(plataforma, acao='categoria_dado_criada')
+    (documento, *_), _ = _ler(plataforma, acao='documento_categoria_criada')
+    assert dado['alvo'] == 'Categoria de dado: Solo'
+    assert documento['alvo'] == 'Categoria de documento: Laudo'

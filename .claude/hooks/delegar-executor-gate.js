@@ -36,11 +36,14 @@
 const os = require('node:os');
 const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
-const { sessaoValida, caminhoEstado, lerEstado } = require(path.join(__dirname, 'executor-padrao-gate.js'));
+const {
+  sessaoValida, caminhoEstado, lerEstado, chamadaDoExecutor, WRAPPER_GEMINI,
+} = require(path.join(__dirname, 'executor-padrao-gate.js'));
 const { percorrer, desmontarGit } = require(path.join(__dirname, 'shell-analise.js'));
 
 const FERRAMENTAS_EDICAO = new Set(['Edit', 'Write', 'NotebookEdit']);
-const WRAPPERS = new Set(['phati-executor-codex', 'phati-executor-deepseek']);
+const WRAPPERS = new Set(['phati-executor-codex', 'phati-executor-deepseek', WRAPPER_GEMINI]);
+const EXTERNOS = new Set(['deepseek', 'codex', 'gemini-ph', 'gemini-tati']);
 const LEITURA = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'date']);
 const GIT_LEITURA = new Set(['status', 'diff', 'log']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'fish']);
@@ -62,7 +65,7 @@ function executorDoChat(entrada, home) {
   const base = home || process.env.HOME || os.homedir();
   const estado = lerEstado(caminhoEstado(base, entrada.session_id));
   const efetivo = estado.pedido_tarefa || estado.padrao;
-  return efetivo === 'deepseek' || efetivo === 'codex' ? efetivo : null;
+  return EXTERNOS.has(efetivo) ? efetivo : null;
 }
 
 function ehScratchpad(alvo) {
@@ -77,8 +80,8 @@ function mensagem(entrada, home, ferramenta, alvo, comando) {
   const dir = (entrada && entrada.cwd) || process.env.CLAUDE_PROJECT_DIR || '/caminho/do/repositorio';
   const executor = executorDoChat(entrada, home);
   const wrapper = executor
-    ? `phati-executor-${executor}`
-    : 'phati-executor-codex (ou phati-executor-deepseek)';
+    ? chamadaDoExecutor(executor)
+    : 'phati-executor-codex (ou phati-executor-deepseek, ou phati-executor-gemini ph|tati)';
   const alvoTxt = alvo ? ` (${String(alvo).split(path.sep).join('/')})` : '';
   const cmdTxt = comando ? ` Comando negado: ${comando}` : '';
   return `[delegar-executor-gate] ${ferramenta}${alvoTxt} na sessão principal.${cmdTxt} `

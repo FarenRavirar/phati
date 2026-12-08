@@ -9,6 +9,8 @@ from catalogo.armazenamento import (
     TAG_ANEXO,
     TIPO_AUTENTICADO,
 )
+# Mesma regra de formato do driver em memória (extensão em raw, assinatura em image): um só mecanismo para os dois.
+from catalogo.armazenamento_memoria import _formato_real
 __all__ = ['ArmazenamentoFalsoS3']
 
 
@@ -27,7 +29,7 @@ class ArmazenamentoFalsoS3(ArmazenamentoDeAnexos):
         self.baldes[public_id] = bytes(dados)
         self.etiquetas[public_id] = tuple(tags)
         self.tipos[public_id] = resource_type
-        return Resultado(public_id, resource_type, '', len(dados))
+        return Resultado(public_id, resource_type, _formato_real(dados, public_id, resource_type), len(dados))
 
     def url_de_download(self, public_id: str, resource_type: str, formato: str, expires_em: int) -> str:
         return f's3-falso://{public_id}?expires_at={int(expires_em)}&type={TIPO_AUTENTICADO}'

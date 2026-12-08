@@ -2,6 +2,7 @@
 
 import json
 from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 from django.test import Client
@@ -398,9 +399,11 @@ def test_pagina_padrao_tem_no_maximo_trinta_pessoas(cenario, fabrica_pessoa, con
     assert len(_enviar(admin, 'pessoas', metodo='get').json()) == 30
 
 
-def test_convite_leva_o_mesmo_tempo_para_cpf_novo_e_existente(cenario, fabrica_pessoa, conceder_direto, cpf_novo, smtp_lento):
+def test_convite_leva_o_mesmo_tempo_para_cpf_novo_e_existente(cenario, fabrica_pessoa, conceder_direto, cpf_novo, smtp_lento, settings):
     # T5.5c, R24, A2: 15 rodadas de cada caso (30 convites, abaixo da cota de 50 por hora).
-    # Folga de 20 ms contra o resíduo medido em 2026-10-29 (5 a 7 ms; sem o Argon2 equivalente a diferença é de 35 ms); o e-mail sai pela fila real (`smtp_lento`, 200 ms por envio): a resposta tem de voltar antes dele.
+    # O piso de tempo do convite (`CONVITE_PISO_DE_TEMPO_MS`, OWASP Forgot Password) iguala as respostas: o valor é o de produção.
+    settings.CONVITE_PISO_DE_TEMPO_MS = 500
+    # Folga de 20 ms contra o resíduo medido em 2026-10-29 (5 a 7 ms; sem o Argon2 equivalente a diferença é de 35 ms). O e-mail sai pela fila (`smtp_lento`, 200 ms por envio). Limite do piso: com 500 ms, um envio síncrono de 200 ms cabe dentro dele e não aparece no tempo; a fila é o que tira o e-mail do caminho da resposta.
     import statistics
     import time
 
@@ -427,7 +430,7 @@ def test_convite_leva_o_mesmo_tempo_para_cpf_novo_e_existente(cenario, fabrica_p
     novos, existente = statistics.median(tempos_novos), statistics.median(tempos_existentes)
     smtp_lento.esvaziar()
     assert len(smtp_lento.enviados) == 30  # o callback rodou nos dois caminhos (CodeRabbit, PR #17)
-    assert max(novos, existente) < smtp_lento.atraso * 0.75  # envio síncrono somaria 200 ms aos dois
+    assert min(novos, existente) >= settings.CONVITE_PISO_DE_TEMPO_MS / 1000  # o piso segura as duas respostas
     assert abs(novos - existente) < 0.02
 
 
@@ -456,3 +459,41 @@ def test_conceder_o_mesmo_acesso_de_novo_responde_200_com_a_mesma_concessao(cena
     assert (primeira.status_code, segunda.status_code) == (201, 200)
     assert segunda.json()['id'] == primeira.json()['id']
     assert Concessao.objects.filter(pessoa=alvo, cargo=cenario.cargos_x['tecnico']).count() == 1
+
+
+def test_concessao_com_categoria_arquivada_e_400_e_nao_grava_e_com_ativa_passa(cenario, fabrica_pessoa, conceder_direto):
+    # D180: arquivada sai de concessão nova. A API recusa no ponto de gravação (`categoria_arquivada`), sem gravar; a ativa passa.
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    arquivada = CategoriaDado.objects.create(empresa=cenario.x, nome='Arquivada', arquivada_em=timezone.now(),
+                                             arquivada_por_id=admin.pk, arquivamento=uuid4())
+    ativa = CategoriaDado.objects.create(empresa=cenario.x, nome='Ativa')
+    alvo = fabrica_pessoa('Alvo concessão', empresa_origem=cenario.x)
+    corpo = {'cargo_id': cenario.cargos_x['usuario'].pk, 'escopo': {'fazenda_id': cenario.f1.pk}}
+    recusada = _enviar(admin, f'pessoas/{alvo.pk}/concessoes', {**corpo, 'categoria_ids': [arquivada.pk]})
+    assert recusada.status_code == 400
+    assert 'categoria_arquivada' in recusada.text
+    assert not Concessao.objects.filter(pessoa=alvo).exists()
+    aceita = _enviar(admin, f'pessoas/{alvo.pk}/concessoes', {**corpo, 'categoria_ids': [ativa.pk]})
+    assert aceita.status_code == 201
+    assert Concessao.objects.get(pk=aceita.json()['id']).categorias.filter(pk=ativa.pk).exists()
+
+
+def test_repetir_concessao_com_categoria_depois_arquivada_devolve_200_com_a_existente(cenario, fabrica_pessoa, conceder_direto):
+    # Regressão: arquivar a categoria de uma concessão já existente fazia a repetição do mesmo POST dar 400 (a checagem de
+    # arquivada rodava antes de `concessao_igual`). Agora a existente volta com 200; concessão nova com a arquivada segue 400.
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    categoria = CategoriaDado.objects.create(empresa=cenario.x, nome='Depois arquivada')
+    alvo = fabrica_pessoa('Alvo repetido', empresa_origem=cenario.x)
+    corpo = {'cargo_id': cenario.cargos_x['usuario'].pk, 'escopo': {'fazenda_id': cenario.f1.pk}, 'categoria_ids': [categoria.pk]}
+    primeira = _enviar(admin, f'pessoas/{alvo.pk}/concessoes', corpo)
+    assert primeira.status_code == 201
+    CategoriaDado.objects.filter(pk=categoria.pk).update(arquivada_em=timezone.now(), arquivada_por_id=admin.pk, arquivamento=uuid4())
+
+    repetida = _enviar(admin, f'pessoas/{alvo.pk}/concessoes', corpo)
+    assert repetida.status_code == 200
+    assert repetida.json()['id'] == primeira.json()['id']
+    assert Concessao.objects.filter(pessoa=alvo).count() == 1
+
+    outra = _enviar(admin, f'pessoas/{fabrica_pessoa("Outra", empresa_origem=cenario.x).pk}/concessoes', corpo)
+    assert outra.status_code == 400
+    assert 'categoria_arquivada' in outra.text

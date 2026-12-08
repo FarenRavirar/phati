@@ -6,8 +6,10 @@ quem convidou. Quem convida não recebe dado de quem já existe. O e-mail de avi
 credenciais, e ampliar essa regra é decisão do mantenedor (T5.5i).
 """
 
+import time
 from datetime import timedelta
 
+from django.conf import settings
 from django.contrib.auth.hashers import check_password
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection, transaction
@@ -117,8 +119,25 @@ def convidar_por_cpf(quem, nome, email, cpf_texto, cargo, escopo, categorias=(),
     """Convida pelo CPF. Devolve `(pessoa, senha_temporaria)` se o CPF era novo e `(None, None)` se já existia.
 
     A autoridade de quem convida é conferida antes de olhar o CPF, para os dois casos negarem igual. CPF inválido
-    levanta `ValidationError`; negado, `PermissionDenied`.
+    levanta `ValidationError`; negado, `PermissionDenied`. Toda saída, inclusive a recusa, só volta depois do piso de
+    `CONVITE_PISO_DE_TEMPO_MS` (OWASP Forgot Password Cheat Sheet, "consistent amount of time"): o caminho de CPF novo
+    (Argon2 e criação) é mais lento que o de CPF existente, e sem piso o tempo revelaria quem já tem cadastro. A espera
+    roda fora de transação e de trava, e não grava nada.
     """
+    inicio_da_chamada = time.monotonic()
+    try:
+        return _convidar(quem, nome, email, cpf_texto, cargo, escopo, categorias, inicio, fim)
+    finally:
+        _esperar_piso(inicio_da_chamada)
+
+
+def _esperar_piso(inicio):
+    restante = settings.CONVITE_PISO_DE_TEMPO_MS / 1000 - (time.monotonic() - inicio)
+    if restante > 0:
+        time.sleep(restante)
+
+
+def _convidar(quem, nome, email, cpf_texto, cargo, escopo, categorias, inicio, fim):
     if quem is None or not quem.is_authenticated:
         raise PermissionDenied  # antes de `_proposta`, que exige uma Pessoa em `concedida_por`
     categorias = tuple(categorias)
@@ -150,6 +169,7 @@ def _convidar_numa_transacao(quem, nome, email, cpf_texto, cargo, proposta, cate
         travar_cargo(cargo.pk)
         if not pode_conceder(quem, proposta, categorias):  # de novo, já com a trava (003 R11)
             raise PermissionDenied
+        delegacao.exigir_categorias_ativas(proposta.empresa_id, categorias)  # sob a trava, antes da bifurcação (D180)
         _exigir_cota(quem)
         if existente is None:
             try:

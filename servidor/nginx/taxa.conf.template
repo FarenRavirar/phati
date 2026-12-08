@@ -1,0 +1,11 @@
+# Limite de taxa do envio de documento (016 R3 e R13): zona própria, valor inicial técnico, não medido, configurável. A
+# `location` da rota de documento (em `default.conf`) só recebe esses POST; chave vazia não conta (doc do nginx) quando o
+# caminho não casa.
+# Este arquivo é um template: o envsubst oficial da imagem (`NGINX_ENVSUBST_TEMPLATE_DIR`, no compose) renderiza
+# `/etc/nginx/gerado/taxa.conf` ao subir o contêiner, e o deploy o re-renderiza antes do reload. Só as `PHATI_ANEXO_*`
+# são trocadas (`NGINX_ENVSUBST_FILTER`). Padrão 2 r/s em compose.yaml.
+map "$request_method $uri" $chave_anexos {
+    "~^POST /empresa/[0-9]+/fazenda/[0-9]+(/estudo/[0-9]+(/revisao/[0-9]+)?)?/documentos$" $binary_remote_addr;
+    default "";
+}
+limit_req_zone $chave_anexos zone=anexos:1m rate=${PHATI_ANEXO_TAXA_POR_SEGUNDO}r/s;

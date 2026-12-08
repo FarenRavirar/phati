@@ -6,6 +6,20 @@ from django.test import Client
 SENHA = 'cavalo azul sobe o morro'  # com espaços: R3 aceita
 
 
+def entrar_como(cpf_novo, conceder_direto, cargo, escopo):
+    """Pessoa sintética com o cargo no escopo, logada pela tela de entrar. Devolve pessoa e o cliente logado."""
+    from identidade.models import Pessoa
+
+    cpf = cpf_novo()
+    pessoa = Pessoa.objects.criar(nome='Pessoa sintética', email='fulana@exemplo.test', cpf=cpf)
+    pessoa.set_password(SENHA)
+    pessoa.save()
+    conceder_direto(pessoa, cargo, escopo)
+    cliente = Client()
+    assert cliente.post('/entrar', {'cpf': cpf, 'senha': SENHA}).status_code == 302
+    return SimpleNamespace(pessoa=pessoa, cliente=cliente)
+
+
 @pytest.fixture
 def conta(fabrica_pessoa, cpf_novo):
     """Pessoa com senha definitiva e o CPF em texto, para a tela de login."""

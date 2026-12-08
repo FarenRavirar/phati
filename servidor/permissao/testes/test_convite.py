@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 from datetime import timedelta
 
 import pytest
@@ -665,3 +666,99 @@ def test_convidar_o_que_a_pessoa_ja_tem_cancela_o_convite_pendente_de_outro_praz
     convite = Convite.objects.get()
     assert convite.cancelado_em is not None  # senão o aceite ainda daria o acesso antigo, com prazo
     assert servico.convites_da_pessoa(existente) == []
+
+
+PISO_DE_TESTE_MS = 300  # piso alto o bastante para o tempo do caminho de CPF novo não passar dele nesta máquina
+
+
+def test_piso_do_convite_segura_cpf_novo_existente_recusa_e_cpf_invalido(cenario, fabrica_pessoa, conceder_direto, cpf_novo, settings):
+    settings.CONVITE_PISO_DE_TEMPO_MS = PISO_DE_TESTE_MS
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    tecnico = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.f1)
+    existente = fabrica_pessoa('Existente')
+    escopo, cargo = cenario.f1, cenario.cargos_x['usuario']
+    piso = PISO_DE_TESTE_MS / 1000
+
+    inicio = time.perf_counter()
+    nova, senha_temporaria = servico.convidar_por_cpf(admin, 'Nova', 'n@exemplo.test', cpf_novo(), cargo, escopo)
+    tempo_novo = time.perf_counter() - inicio
+    inicio = time.perf_counter()
+    resultado_existente = servico.convidar_por_cpf(admin, 'E', 'e@exemplo.test', _cpf_de(existente), cargo, escopo)
+    tempo_existente = time.perf_counter() - inicio
+    cpf_recusado = cpf_novo()
+    inicio = time.perf_counter()
+    with pytest.raises(PermissionDenied):
+        servico.convidar_por_cpf(tecnico, 'N', 'n@exemplo.test', cpf_recusado, cargo, escopo)
+    tempo_recusa = time.perf_counter() - inicio
+    inicio = time.perf_counter()
+    with pytest.raises(ValidationError):
+        servico.convidar_por_cpf(admin, 'N', 'n@exemplo.test', '123', cargo, escopo)
+    tempo_invalido = time.perf_counter() - inicio
+
+    assert nova is not None  # o CPF novo de fato criou a pessoa: o piso não substituiu o caminho
+    assert senha_temporaria
+    assert resultado_existente == (None, None)  # e o existente de fato virou convite
+    for tempo in (tempo_novo, tempo_existente, tempo_recusa, tempo_invalido):
+        assert tempo >= piso
+
+
+def test_piso_zero_nao_dorme_e_piso_so_completa_o_que_falta(settings, monkeypatch):
+    chamadas = []
+    monkeypatch.setattr(servico.time, 'sleep', chamadas.append)
+    monkeypatch.setattr(servico.time, 'monotonic', lambda: 100.0)
+    settings.CONVITE_PISO_DE_TEMPO_MS = 0
+    servico._esperar_piso(100.0)
+    assert chamadas == []  # piso 0: nenhuma espera (é o que os outros testes usam)
+    settings.CONVITE_PISO_DE_TEMPO_MS = 300
+    servico._esperar_piso(99.9)  # já passaram 100 ms: faltam 200 ms
+    assert len(chamadas) == 1
+    assert abs(chamadas[0] - 0.2) < 1e-9
+    servico._esperar_piso(99.0)  # já passou mais que o piso: não dorme
+    assert len(chamadas) == 1
+
+
+def test_aceite_com_categoria_arquivada_depois_do_convite_e_recusado(cenario, fabrica_pessoa, conceder_direto):
+    # D180: convite enviado com categoria ativa, arquivada antes do aceite. O aceite recusa e não cria a concessão.
+    from permissao import categorias_dado as servico_dado
+    from permissao.models import ConcessaoCategoria
+
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    geral = CategoriaDado.objects.create(empresa=cenario.x, nome='Geral')
+    solo = CategoriaDado.objects.create(empresa=cenario.x, nome='Solo')
+    existente = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['usuario'], cenario.f2, nome='Pessoa com convite')
+    servico.convidar_por_cpf(admin, 'Pessoa com convite', 'p@exemplo.test', _cpf_de(existente),
+                             cenario.cargos_x['tecnico'], cenario.f1, [solo])
+    servico_dado.arquivar_categoria_dado(admin, solo)
+    convite = Convite.objects.get(pessoa=existente)
+    with pytest.raises(ValidationError) as erro:
+        servico.aceitar(existente, convite.pk)
+    assert erro.value.code == 'categoria_arquivada'
+    assert not ConcessaoCategoria.objects.filter(categoria=solo).exists()
+    # Controle: com a categoria ativa, o mesmo aceite passa.
+    outra = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['usuario'], cenario.f2, nome='Pessoa com categoria ativa')
+    servico.convidar_por_cpf(admin, 'Pessoa com categoria ativa', 'q@exemplo.test', _cpf_de(outra),
+                             cenario.cargos_x['tecnico'], cenario.f1, [geral])
+    concessao = servico.aceitar(outra, Convite.objects.get(pessoa=outra).pk)
+    assert ConcessaoCategoria.objects.filter(concessao=concessao, categoria=geral).exists()
+
+
+def test_convite_de_cpf_existente_com_categoria_arquivada_e_recusado_e_nao_grava(cenario, fabrica_pessoa, conceder_direto):
+    # Regressão (Codex P2, PR 141): o convite de CPF existente gravava Convite e ConviteCategoria sem `_gravar`, então uma
+    # categoria arquivada entrava no convite. A checagem fica sob a trava, antes da bifurcação criar pessoa / convite.
+    from permissao import categorias_dado as servico_dado
+
+    admin = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x)
+    geral = CategoriaDado.objects.create(empresa=cenario.x, nome='Geral')
+    solo = CategoriaDado.objects.create(empresa=cenario.x, nome='Solo')
+    servico_dado.arquivar_categoria_dado(admin, solo)
+    existente = _com(fabrica_pessoa, conceder_direto, cenario.cargos_x['usuario'], cenario.f2, nome='Pessoa existente')
+    cpf = _cpf_de(existente)
+    cargo_tecnico = cenario.cargos_x['tecnico']
+    with pytest.raises(ValidationError) as erro:
+        servico.convidar_por_cpf(admin, 'Pessoa existente', 'p@exemplo.test', cpf, cargo_tecnico, cenario.f1, [solo])
+    assert erro.value.code == 'categoria_arquivada'
+    assert not Convite.objects.filter(pessoa=existente).exists()
+    # Controle: com a categoria ativa, o mesmo convite de CPF existente grava o convite com a categoria.
+    assert servico.convidar_por_cpf(admin, 'Pessoa existente', 'p@exemplo.test', cpf, cargo_tecnico, cenario.f1,
+                                    [geral]) == (None, None)
+    assert Convite.objects.filter(pessoa=existente, categorias=geral).exists()

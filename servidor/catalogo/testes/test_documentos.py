@@ -6,11 +6,13 @@ dado são sintéticos. Caminho feliz e infeliz; acesso negado é tentado com a p
 from datetime import date, datetime, timedelta, timezone as fuso
 from pathlib import Path
 import re
+import threading
+import time
 import uuid
 
 import pytest
 from django.core.exceptions import PermissionDenied
-from django.db import connection
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -19,6 +21,7 @@ from catalogo.armazenamento import AnexosDesligados, ArmazenamentoDesligado, Fal
 from catalogo.documentos import CategoriaDesatualizada, CotaExcedida, DocumentoRecusado
 from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo
 from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
+from catalogo.testes.test_publicacao import _rodar_em_threads
 from comum.models import EventoAuditoria
 from permissao.models import CategoriaDado
 from permissao.pode import esquecer
@@ -308,7 +311,7 @@ def test_baixar_devolve_url_com_prazo_da_configuracao_e_audita(base, arm, admin,
     url = documentos.baixar_documento(admin, documento.publico_id, agora=AGORA)
     assert f'expires_at={int(AGORA.timestamp()) + settings.ANEXO_LINK_SEGUNDOS}' in url
     (evento,) = _eventos('documento_baixado')
-    assert evento.detalhes == {'documento_id': documento.pk, 'tamanho_bytes': len(PDF)}
+    assert evento.detalhes == {'documento_id': documento.pk, 'origem': 'arquivo', 'tamanho_bytes': len(PDF)}
 
 
 def test_baixar_sem_permissao_negado_e_nao_audita(base, arm, admin, usuario):
@@ -538,6 +541,29 @@ def test_desarquivar_de_outra_empresa_negado(base, arm, admin, conceder_direto):
     assert Documento.objects.get(pk=arquivado.pk).estado == 'arquivado'
 
 
+def test_desarquivar_link_acima_da_cota_passa(base, arm, admin):
+    """Link não consome cota (E24): a fazenda acima da cota não bloqueia o desarquivar de link (R27 vale só para arquivo)."""
+    _enviar(admin, base)  # 60 bytes de arquivo ativo
+    link = _enviar_link(admin, base)
+    documentos.arquivar_documento(admin, link, agora=AGORA)
+    CotaArmazenamento.objects.create(fazenda=base['cenario'].f1, empresa=base['cenario'].x, cota_bytes=1, ajustado_por=admin)
+    assert documentos.uso_bytes(base['cenario'].f1) > 1  # acima da cota de verdade
+    volta = documentos.desarquivar_documento(admin, link)
+    assert volta.estado == 'ativo'
+    assert volta.arquivado_em is None
+    assert len(_eventos('documento_desarquivado')) == 1
+
+
+def test_desarquivar_arquivo_acima_da_cota_recebe_409_e_segue_arquivado(base, arm, admin):
+    arquivado = _arquivado(base, admin)  # 60 bytes arquivados ainda contam na cota (R25)
+    CotaArmazenamento.objects.create(fazenda=base['cenario'].f1, empresa=base['cenario'].x, cota_bytes=1, ajustado_por=admin)
+    assert documentos.uso_bytes(base['cenario'].f1) > 1
+    with pytest.raises(CotaExcedida):
+        documentos.desarquivar_documento(admin, arquivado)
+    assert Documento.objects.get(pk=arquivado.pk).estado == 'arquivado'
+    assert _eventos('documento_desarquivado') == []
+
+
 def test_desarquivar_em_fazenda_arquivada_negado(base, arm, admin):
     from territorio.models import Fazenda as FazendaModelo
 
@@ -705,6 +731,25 @@ def test_eliminar_pelo_administrador_apaga_no_provedor_e_deixa_sombra(base, arm,
     assert chave not in arm.objetos
     (evento,) = _eventos('documento_eliminado')
     assert evento.detalhes == {'documento_id': documento.pk, 'justificativa': 'Pedido do titular'}
+
+
+def test_eliminar_arquivo_segunda_vez_e_idempotente_sem_provedor_nem_evento(base, arm, admin):
+    """A20: rodar a eliminação duas vezes é idempotente: sem segundo evento, sem segunda chamada ao provedor."""
+    documento = _enviar(admin, base)
+    documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    segunda = documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    assert segunda.estado == 'eliminado'
+    assert len(_eventos('documento_eliminado')) == 1
+    assert arm.chamadas['apagar'] == 1
+
+
+def test_eliminar_ja_eliminado_sem_a_acao_continua_negado(base, arm, admin, curador):
+    """A segunda chamada não vaza estado a quem não tem a ação: continua `PermissionDenied` (404)."""
+    documento = _enviar(admin, base)
+    documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    with pytest.raises(PermissionDenied):
+        documentos.eliminar_documento(curador, documento, 'Pedido do titular')
+    assert len(_eventos('documento_eliminado')) == 1
 
 
 def test_eliminar_administrador_so_de_fazenda_negado_antes_do_provedor(base, arm, admin, conceder_direto):
@@ -1146,6 +1191,20 @@ def test_resumo_da_plataforma_soma_uso_por_empresa_sem_somar_cota_como_zero(base
     assert resumo['uso_total_bytes'] == len(PDF)
 
 
+def test_uso_so_com_link_e_zero_nao_nulo_e_a_tela_da_plataforma_nao_quebra(base, admin, plataforma):
+    """Achado 5: fazenda e empresa só com link têm soma nula no banco (link não tem tamanho). O total agregado é zero, nunca
+    None (TypeError na tela); o tamanho individual do link segue nulo (ausente ≠ zero)."""
+    link = _enviar_link(admin, base)
+    fazenda = base['cenario'].f1
+    assert documentos.uso_por_fazenda(base['cenario'].x.pk) == {fazenda.pk: 0}
+    assert documentos.uso_bytes(fazenda) == 0
+    assert Documento.objects.get(pk=link.pk).tamanho_bytes is None
+    resumo = documentos.resumo_da_plataforma(plataforma)
+    por_empresa = {empresa['nome']: empresa for empresa in resumo['empresas']}
+    assert por_empresa['Empresa X']['uso_bytes'] == 0
+    assert resumo['uso_total_bytes'] == 0
+
+
 def test_resumo_da_plataforma_conta_cotas_definidas_e_isola_empresas(base, arm, admin, plataforma, conceder_direto):
     """Documentos em X e em Y: o total e o uso de cada empresa conferem, e a cota de uma não entra na outra (A23)."""
     documentos.ajustar_cota(admin, base['cenario'].f1, 500)
@@ -1250,6 +1309,48 @@ def test_arquivo_exatamente_no_teto_passa_e_um_byte_acima_recusa(base, arm, admi
     with pytest.raises(DocumentoRecusado, match='acima do limite'):
         _enviar(admin, base, dados=PDF + b'x')
     assert arm.chamadas['enviar'] == 1
+
+
+def test_limite_padrao_aceita_exatamente_10_milhoes_e_um_byte_acima_recusa(base, arm, admin, settings):
+    """A3: o teto padrão é 10 000 000 bytes. Exatamente nele passa; um byte acima é recusado antes do provedor."""
+    assert settings.ANEXO_TAMANHO_MAXIMO_BYTES == 10_000_000
+    exato = PDF + b'\n' * (10_000_000 - len(PDF))
+    assert len(exato) == 10_000_000
+    _enviar(admin, base, dados=exato)
+    assert arm.chamadas['enviar'] == 1
+    with pytest.raises(DocumentoRecusado, match='acima do limite'):
+        _enviar(admin, base, dados=exato + b'\n')
+    assert arm.chamadas['enviar'] == 1
+
+
+def test_criar_e_editar_categoria_sem_cloudinary_funciona(base, admin, monkeypatch):
+    """Resposta do mantenedor (2026-12-07): categoria não depende de `CLOUDINARY_URL`. Com o armazenamento desligado,
+    criar e editar no serviço seguem funcionando e não chamam o provedor."""
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    categoria = documentos.criar_categoria(admin, base['cenario'].x, 'Sem nuvem', 20)
+    editada = documentos.editar_categoria(admin, categoria, 'Sem nuvem 2', 40, nome_visto='Sem nuvem', validade_vista=20)
+    assert (editada.nome, editada.validade_usual_dias) == ('Sem nuvem 2', 40)
+
+
+def test_envio_sem_categoria_recusado_sem_linha_nem_provedor(base, arm, admin):
+    """Categoria `None` é recusa de negócio (400), não `AttributeError`: sem linha e sem chamada ao provedor."""
+    with pytest.raises(DocumentoRecusado, match=re.escape(documentos.MENSAGEM_CATEGORIA_INVALIDA)):
+        documentos.enviar_documento(admin, base['cenario'].f1, PDF, 'laudo.pdf', None, base['dado'], agora=AGORA)
+    assert Documento.objects.count() == 0
+    assert arm.chamadas['enviar'] == 0
+
+
+def test_link_sem_categoria_recusado_sem_linha(base, arm, admin):
+    with pytest.raises(DocumentoRecusado, match=re.escape(documentos.MENSAGEM_CATEGORIA_INVALIDA)):
+        documentos.enviar_link(admin, base['cenario'].f1, LINK, 'Laudo do Drive', None, base['dado'], agora=AGORA)
+    assert Documento.objects.count() == 0
+
+
+def test_envio_sem_categoria_e_sem_permissao_responde_404_antes_da_categoria(base, arm, usuario):
+    """R7: a permissão vem antes da categoria; quem não pode subir recebe 404, não 400."""
+    with pytest.raises(PermissionDenied):
+        documentos.enviar_documento(usuario, base['cenario'].f1, PDF, 'laudo.pdf', None, base['dado'], agora=AGORA)
+    assert arm.chamadas['enviar'] == 0
 
 
 @pytest.mark.parametrize('dados', [None, 'texto em str', 42])
@@ -1430,3 +1531,321 @@ def test_contar_em_lote_com_ver_so_em_sub_area_nao_faz_consulta_por_fazenda(base
     assert len(duas.captured_queries) == len(uma.captured_queries)  # sem N+1 por fazenda
     # positivo: o admin conta o ativo e o de revisão em análise (tem `ver_revisao_em_analise`)
     assert documentos.contar_documentos_em_lote(admin, [c.f1, c.f2]) == {c.f1.pk: 2, c.f2.pk: 0}
+
+
+# --- Link do Google Drive (016 T7B.3, R29, R32, R25; A26, A29) -------------------------------------------------------------
+
+LINK = 'https://drive.google.com/file/d/ID_SINTETICO/view'
+
+
+def _enviar_link(pessoa, base, link=LINK, nome='Laudo do Drive', **campos):
+    campos.setdefault('agora', AGORA)
+    return documentos.enviar_link(pessoa, base['cenario'].f1, link, nome, base['categoria'], base['dado'], **campos)
+
+
+def _pessoa_com_cargo(base, conceder_direto, nome, codigos, escopo=None, categorias=()):
+    """Cargo de teste com exatamente estas permissões (permite negar uma ação sem tirar as outras)."""
+    from permissao.models import Cargo, CargoPermissao, Permissao
+
+    cargo = Cargo.objects.create(empresa=base['cenario'].x, nome=nome, base='tecnico', de_base=False)  # técnico aceita categoria
+    CargoPermissao.objects.bulk_create(
+        CargoPermissao(cargo=cargo, permissao_id=codigo)
+        for codigo in Permissao.objects.filter(codigo__in=codigos).values_list('codigo', flat=True))
+    return _pessoa(base, nome, cargo, escopo or base['cenario'].f1, conceder_direto, categorias=categorias)
+
+
+def test_link_feliz_nasce_ativo_sem_upload_nem_pendente(base, arm, admin):
+    documento = _enviar_link(admin, base)
+    documento.refresh_from_db()
+    assert documento.origem == 'link_drive'
+    assert documento.estado == 'ativo'
+    assert documento.link_url == LINK
+    assert documento.nome_exibicao == 'Laudo do Drive'
+    assert documento.tamanho_bytes is None  # ausente, nunca zero (A26)
+    assert documento.sha256 == ''
+    assert documento.cloud_public_id is None
+    assert arm.chamadas == {'enviar': 0, 'url_de_download': 0, 'apagar': 0, 'listar': 0}  # zero chamadas ao provedor
+    assert not Documento.objects.filter(estado='pendente').exists()
+
+
+def test_link_pega_a_validade_usual_da_categoria(base, arm, conceder_direto):
+    """R15: quem não tem `definir_validade_documento` recebe a validade usual (30 dias a partir de 2026-12-05), imposta."""
+    sem_definir = _pessoa_com_cargo(base, conceder_direto, 'Envia sem definir validade',
+                                    ('ver', 'subir_documento', 'baixar_documento'), categorias=(base['dado'],))
+    assert _enviar_link(sem_definir, base, validade_em=date(2031, 1, 1)).validade_em == date(2027, 1, 4)  # valor ignorado
+
+
+def test_link_funciona_com_armazenamento_desligado_e_arquivo_segue_desligado(base, admin, monkeypatch):
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: ArmazenamentoDesligado())
+    assert _enviar_link(admin, base).estado == 'ativo'
+    with pytest.raises(AnexosDesligados):
+        _enviar(admin, base)
+
+
+def test_link_audita_origem_sem_tamanho_nem_url(base, arm, admin):
+    documento = _enviar_link(admin, base)
+    (evento,) = _eventos('documento_enviado')
+    assert evento.detalhes['origem'] == 'link_drive'
+    assert evento.detalhes['documento_id'] == documento.pk
+    assert 'tamanho_bytes' not in evento.detalhes
+    assert LINK not in str(evento.detalhes)
+
+
+def test_link_repetido_com_a_mesma_chave_devolve_o_mesmo_documento(base, arm, admin):
+    chave = uuid.uuid4()
+    primeiro = _enviar_link(admin, base, chave_envio=chave)
+    segundo = _enviar_link(admin, base, chave_envio=chave)
+    assert segundo.pk == primeiro.pk
+    assert Documento.objects.count() == 1
+
+
+def test_link_com_revisao_e_chave_trava_a_revisao_antes_da_cota(base, arm, admin, monkeypatch):
+    """Ordem de trava: revisão, depois cota, a mesma de `desarquivar_documento`. Com a ordem invertida, um link com chave
+    segura a cota e espera a revisão, enquanto um desarquivar segura a revisão e espera a cota: deadlock."""
+    from catalogo.testes.suporte_area import revisao
+    ordem = []
+    trava_cota, trava_revisao = documentos._travar_cota, documentos._travar_revisao_gravavel
+    monkeypatch.setattr(documentos, '_travar_cota', lambda fazenda_id: (ordem.append('cota'), trava_cota(fazenda_id)))
+    monkeypatch.setattr(documentos, '_travar_revisao_gravavel',
+                        lambda pessoa, fazenda, rev: (ordem.append('revisao'), trava_revisao(pessoa, fazenda, rev)))
+    em_analise = revisao(base['estudo'], admin, estado='em_analise')
+    documento = _enviar_link(admin, base, revisao=em_analise, estudo=base['estudo'], chave_envio=uuid.uuid4())
+    assert documento.revisao_id == em_analise.pk
+    assert ordem == ['revisao', 'cota']
+
+
+def test_link_com_revisao_sem_chave_trava_so_a_revisao(base, arm, admin, monkeypatch):
+    """Link não consome cota (E24): sem chave, a cota não é travada e a revisão segue travada antes da gravação."""
+    from catalogo.testes.suporte_area import revisao
+    ordem = []
+    trava_revisao = documentos._travar_revisao_gravavel
+    monkeypatch.setattr(documentos, '_travar_cota', lambda fazenda_id: ordem.append('cota'))
+    monkeypatch.setattr(documentos, '_travar_revisao_gravavel',
+                        lambda pessoa, fazenda, rev: (ordem.append('revisao'), trava_revisao(pessoa, fazenda, rev)))
+    em_analise = revisao(base['estudo'], admin, estado='em_analise')
+    _enviar_link(admin, base, revisao=em_analise, estudo=base['estudo'])
+    assert ordem == ['revisao']
+
+
+def test_link_nao_entra_na_cota_e_arquivo_acima_dela_recebe_409(base, arm, admin):
+    CotaArmazenamento.objects.create(fazenda=base['cenario'].f1, empresa=base['cenario'].x, cota_bytes=1, ajustado_por=admin)
+    assert _enviar_link(admin, base).estado == 'ativo'  # cota de 1 byte não bloqueia link
+    assert documentos.uso_bytes(base['cenario'].f1) == 0  # link não consome a cota (ausente ≠ zero)
+    # shortcut: o teste usa o PDF válido de 60 bytes, porque o conteúdo é validado antes da cota (um arquivo de 2 bytes
+    # seria recusado por formato, não por cota).
+    with pytest.raises(CotaExcedida):
+        _enviar(admin, base)
+    assert Documento.objects.filter(origem='arquivo').count() == 0
+
+
+def test_baixar_link_devolve_o_link_gravado_sem_provedor_e_audita_sem_tamanho(base, arm, admin):
+    documento = _enviar_link(admin, base)
+    assert documentos.baixar_documento(admin, documento.publico_id) == LINK
+    assert arm.chamadas['url_de_download'] == 0
+    (evento,) = _eventos('documento_baixado')
+    assert evento.detalhes == {'documento_id': documento.pk, 'origem': 'link_drive'}
+
+
+def test_link_sem_subir_documento_e_404_e_nao_cria_linha(base, arm, usuario):
+    with pytest.raises(PermissionDenied):
+        _enviar_link(usuario, base)
+    assert not Documento.objects.exists()
+
+
+def test_link_de_administrador_de_outra_empresa_negado(base, arm, conceder_direto):
+    outra = _pessoa(base, 'Administrador de outra empresa', base['cenario'].cargos_y['administrador'], base['cenario'].y,
+                    conceder_direto)
+    with pytest.raises(PermissionDenied):
+        _enviar_link(outra, base)
+    assert not Documento.objects.exists()
+
+
+def test_link_em_revisao_em_analise_sem_ver_revisao_negado(base, arm, admin, conceder_direto):
+    from catalogo.testes.suporte_area import revisao
+
+    em_analise = revisao(base['estudo'], admin, estado='em_analise')
+    sem_ver = _pessoa_com_cargo(base, conceder_direto, 'Sobe sem análise', ('ver', 'subir_documento', 'baixar_documento'),
+                                categorias=(base['dado'],))
+    with pytest.raises(PermissionDenied):
+        _enviar_link(sem_ver, base, revisao=em_analise)
+    assert _enviar_link(admin, base, revisao=em_analise).revisao_id == em_analise.pk  # quem vê, envia
+
+
+def test_link_em_escopo_arquivado_negado(base, arm, admin):
+    from territorio.models import Fazenda as FazendaModelo
+
+    FazendaModelo.objects.filter(pk=base['cenario'].f1.pk).update(arquivada_em=timezone.now(), arquivada_por=admin,
+                                                                  arquivamento=uuid.uuid4())
+    with pytest.raises(PermissionDenied):
+        _enviar_link(admin, base)
+    assert not Documento.objects.exists()
+
+
+@pytest.mark.parametrize('link', [
+    'http://drive.google.com/x', 'https://evil.com/x', 'javascript:alert(1)', 'https://drive.google.com/x y', '', '   ',
+])
+def test_link_invalido_e_recusado_sem_linha(base, arm, admin, link):
+    with pytest.raises(DocumentoRecusado):
+        _enviar_link(admin, base, link=link)
+    assert not Documento.objects.exists()
+
+
+@pytest.mark.parametrize('nome', ['', '   ', '/', '..'])
+def test_link_sem_nome_de_exibicao_e_recusado(base, arm, admin, nome):
+    with pytest.raises(DocumentoRecusado, match='nome de exibição'):
+        _enviar_link(admin, base, nome=nome)
+    assert not Documento.objects.exists()
+
+
+def test_eliminar_link_zera_o_link_e_nao_chama_o_provedor(base, arm, admin):
+    documento = _enviar_link(admin, base)
+    sombra = documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    assert sombra.estado == 'eliminado'
+    documento.refresh_from_db()
+    assert documento.link_url == ''
+    assert documento.nome_exibicao == ''
+    assert documento.tamanho_bytes is None
+    assert arm.chamadas['apagar'] == 0  # não há asset; o arquivo no Drive não é tocado (R32)
+    (evento,) = _eventos('documento_eliminado')
+    assert evento.detalhes == {'documento_id': documento.pk, 'justificativa': 'Pedido do titular'}
+    assert LINK not in str(evento.detalhes)
+
+
+def test_eliminar_link_sem_a_acao_negado_antes_de_tudo(base, arm, admin, conceder_direto):
+    documento = _enviar_link(admin, base)
+    so_fazenda = _pessoa(base, 'Administrador só da F1', base['cenario'].cargos_x['administrador'], base['cenario'].f1,
+                         conceder_direto)
+    with pytest.raises(PermissionDenied):
+        documentos.eliminar_documento(so_fazenda, documento, 'Pedido')
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo'
+    assert documento.link_url == LINK
+
+
+@pytest.mark.parametrize('justificativa', ['', '   '])
+def test_eliminar_link_sem_justificativa_recusado(base, arm, admin, justificativa):
+    documento = _enviar_link(admin, base)
+    with pytest.raises(DocumentoRecusado):
+        documentos.eliminar_documento(admin, documento, justificativa)
+    documento.refresh_from_db()
+    assert documento.estado == 'ativo'
+
+
+def test_eliminar_link_segunda_vez_nao_repete_efeito(base, arm, admin):
+    """A29: a segunda eliminação do link é idempotente (sem 404 para quem tem a ação), sem evento novo e sem provedor."""
+    documento = _enviar_link(admin, base)
+    documentos.eliminar_documento(admin, documento, 'Pedido')
+    segunda = documentos.eliminar_documento(admin, documento, 'Pedido')
+    assert segunda.estado == 'eliminado'
+    assert len(_eventos('documento_eliminado')) == 1
+    assert arm.chamadas['apagar'] == 0
+
+
+def test_link_de_tecnico_sem_categoria_de_dado_negado(base, arm, conceder_direto):
+    """R7: técnico tem `subir_documento`, mas sem a categoria de dado do documento o envio é 404 (PermissionDenied)."""
+    sem_categoria = _pessoa_com_cargo(base, conceder_direto, 'Técnico sem categoria', ('ver', 'subir_documento', 'baixar_documento'))
+    with pytest.raises(PermissionDenied):
+        _enviar_link(sem_categoria, base)
+    assert not Documento.objects.exists()
+
+
+# --- Concorrência do envio de link (achados 7 e 8): duas transações reais, em threads, com espera de trava medida ----------
+
+
+def _espera_bloqueio(limite=5.0):
+    """True se alguma sessão está esperando uma trava agora (`pg_locks` sem `granted`): o outro lado ficou bloqueado."""
+    fim = time.monotonic() + limite
+    with connection.cursor() as cursor:
+        while time.monotonic() < fim:
+            cursor.execute('SELECT count(*) FROM pg_locks WHERE NOT granted')
+            if cursor.fetchone()[0] > 0:
+                return True
+            time.sleep(0.05)
+    return False
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_envio_de_link_espera_o_arquivamento_da_categoria_e_recusa(catalogo_da_corrida, base, admin):
+    """Achado 8: `arquivar_categoria` e o envio de link disputam a mesma trava da categoria. Enquanto o arquivamento não
+    commita, o envio espera (pg_locks mostra a espera) e, depois do commit, revalida a categoria e recusa."""
+    arquivou = threading.Event()
+
+    def arquiva():
+        with transaction.atomic():
+            documentos.arquivar_categoria(admin, base['categoria'])
+            arquivou.set()  # a trava segue segura até o commit desta transação
+            return _espera_bloqueio()
+
+    def envia():
+        arquivou.wait(10)
+        # Objeto lido agora, não o de `base`: `arquivar_categoria` atualizou esse em memória (`refresh_from_db`) e a checagem
+        # em memória recusaria antes de chegar à trava, o que não testaria a trava.
+        categoria = CategoriaDocumento.objects.get(pk=base['categoria'].pk)
+        return documentos.enviar_link(admin, base['cenario'].f1, LINK, 'Laudo do Drive', categoria, base['dado'], agora=AGORA)
+
+    esperou, envio = _rodar_em_threads([arquiva, envia])
+    assert esperou is True, 'o envio não ficou esperando a trava da categoria'
+    assert isinstance(envio, DocumentoRecusado), envio
+    assert str(envio) == 'Categoria de documento inválida.'
+    assert not Documento.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_envio_de_link_revalida_a_revisao_depois_da_trava(catalogo_da_corrida, base, admin):
+    """Achado 7: a revisão deixa de aceitar escrita depois da checagem e antes do INSERT. O envio trava a revisão e a
+    relê: espera o commit da mudança (pg_locks) e recusa com PermissionDenied, sem criar linha."""
+    revisao = RevisaoEstudo.objects.create(empresa=base['cenario'].x, fazenda=base['cenario'].f1, estudo=base['estudo'],
+                                           numero=1, criada_por=admin, estado='vigente', **_decisao(admin))
+    mudou = threading.Event()
+
+    def muda_revisao():
+        with transaction.atomic():
+            RevisaoEstudo.objects.select_for_update(no_key=True).filter(pk=revisao.pk).first()
+            RevisaoEstudo.objects.filter(pk=revisao.pk).update(estado='substituida', substituida_em=AGORA)
+            mudou.set()  # a trava da revisão segue segura até o commit desta transação
+            return _espera_bloqueio()
+
+    def envia():
+        mudou.wait(10)
+        return _enviar_link(admin, base, revisao=revisao)
+
+    esperou, envio = _rodar_em_threads([muda_revisao, envia])
+    assert esperou is True, 'o envio não ficou esperando a trava da revisão'
+    assert isinstance(envio, PermissionDenied), envio
+    assert not Documento.objects.exists()
+
+
+def test_eliminar_com_corrida_ja_eliminado_e_sucesso_idempotente_sem_evento(base, arm, admin, monkeypatch):
+    """Achado do Sourcery: a segunda eliminação concorrente recebia false da função e virava 404. Outra transação elimina
+    depois da leitura (a função de banco roda de verdade lá dentro); aqui a eliminação segue com o banco já `eliminado`:
+    é sucesso, devolve a sombra, sem segundo evento e sem segunda chamada ao provedor."""
+    from django.db import connection
+
+    documento = _enviar(admin, base)
+    real = documentos._pode_eliminar
+
+    def outra_transacao_elimina_antes(pessoa, fazenda):
+        with connection.cursor() as consulta:
+            consulta.execute('SELECT documento_eliminar(%s, %s, %s)', [documento.pk, pessoa.pk, 'Outra transação'])
+        return real(pessoa, fazenda)
+
+    monkeypatch.setattr(documentos, '_pode_eliminar', outra_transacao_elimina_antes)
+    arm.chamadas['apagar'] = 0
+    sombra = documentos.eliminar_documento(admin, documento, 'Pedido do titular')
+    assert sombra.estado == 'eliminado'
+    assert _eventos('documento_eliminado') == []  # a função de banco não audita: esta chamada não grava evento novo
+    assert arm.chamadas['apagar'] == 0
+
+
+def test_reenvio_do_mesmo_link_com_a_mesma_chave_depois_da_eliminacao_recria_como_hoje(base, arm, admin):
+    """Decisão do mantenedor (2026-12-07, achado G6 i): "Recriar como hoje". Depois de eliminado, o mesmo link com a mesma
+    chave volta como `ativo` num documento novo, e a linha eliminada continua eliminada. Fixa o comportamento para que
+    qualquer mudança seja deliberada."""
+    chave = uuid.uuid4()
+    primeiro = _enviar_link(admin, base, chave_envio=chave)
+    documentos.eliminar_documento(admin, primeiro, 'Pedido do titular')
+    recriado = _enviar_link(admin, base, chave_envio=chave)
+    assert recriado.pk != primeiro.pk
+    assert (recriado.origem, recriado.estado, recriado.link_url) == ('link_drive', 'ativo', LINK)
+    assert Documento.objects.get(pk=primeiro.pk).estado == 'eliminado'
+    assert arm.chamadas['enviar'] == 0  # link não toca o provedor, nem no reenvio

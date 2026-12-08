@@ -23,6 +23,8 @@ ACOES = frozenset({
     'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_desarquivado', 'documento_validade_alterada',
     'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
     'documento_categoria_desarquivada', 'documento_eliminado', 'cota_armazenamento_alterada',
+    # Categoria de dado (spec 016, decisão de 2026-12-08): só o id no detalhe, como a de documento.
+    'categoria_dado_criada', 'categoria_dado_alterada', 'categoria_dado_arquivada', 'categoria_dado_desarquivada',
 })
 
 # Chaves que cada ação do catálogo pode gravar no detalhe (008 R14). Chave fora da lista é descartada antes de gravar,
@@ -53,9 +55,10 @@ CAMPOS_PERMITIDOS = {
     'revisao_recusada': frozenset({'estudo_id', 'numero'}),
     'revisao_conferida': frozenset({'estudo_id', 'numero', 'edicao_conferida'}),
     # 016 R16: `tamanho_bytes` mede a demanda real; o detalhe nunca leva nome original, URL, hash ou conteúdo.
+    # 016 R16/R29: `origem` diz arquivo ou link; `link_url` nunca entra no evento (URL do Drive fica fora da auditoria).
     'documento_enviado': frozenset({'documento_id', 'fazenda_id', 'estudo_id', 'revisao_id', 'categoria_documento_id',
-                                    'categoria_dado_id', 'tamanho_bytes', 'formato'}),
-    'documento_baixado': frozenset({'documento_id', 'tamanho_bytes'}),
+                                    'categoria_dado_id', 'origem', 'tamanho_bytes', 'formato'}),
+    'documento_baixado': frozenset({'documento_id', 'origem', 'tamanho_bytes'}),
     'documento_arquivado': frozenset({'documento_id', 'categoria_documento_id'}),
     'documento_desarquivado': frozenset({'documento_id', 'categoria_documento_id'}),
     'documento_validade_alterada': frozenset({'documento_id'}),
@@ -63,6 +66,10 @@ CAMPOS_PERMITIDOS = {
     'documento_categoria_alterada': frozenset({'categoria_documento_id'}),
     'documento_categoria_arquivada': frozenset({'categoria_documento_id'}),
     'documento_categoria_desarquivada': frozenset({'categoria_documento_id'}),
+    'categoria_dado_criada': frozenset({'categoria_dado_id'}),
+    'categoria_dado_alterada': frozenset({'categoria_dado_id'}),
+    'categoria_dado_arquivada': frozenset({'categoria_dado_id'}),
+    'categoria_dado_desarquivada': frozenset({'categoria_dado_id'}),
     'documento_eliminado': frozenset({'documento_id', 'justificativa'}),
     # 016 R24: valores em bytes; nulo = sem limite (nunca zero).
     'cota_armazenamento_alterada': frozenset({'fazenda_id', 'cota_anterior_bytes', 'cota_nova_bytes'}),

@@ -1,0 +1,306 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+# uso: phati-executor-deepseek [--pico-aprovado] [--aprovado '<comando>']... [--deploy-phati-dev] <diretorio> '<tarefa>'
+# Caminhos locais (binário, chave, perfis, plugin, repositório, specs, configuração do gh) não ficam
+# neste arquivo: vêm de variável de ambiente ou do arquivo de configuração local
+# (.agents/skills/executores/SKILL.md). Sem valor, a chamada falha fechado.
+
+CONFIG="${PHATI_EXECUTORES_CONFIG:-$HOME/.config/phati-executores/executores.env}"
+# Lê só as chaves conhecidas, sem executar o arquivo; variável já presente no ambiente vence.
+ler_config() {
+  [[ -f "$CONFIG" && ! -L "$CONFIG" ]] || return 0
+  local k v
+  while IFS='=' read -r k v || [[ -n "${k:-}" ]]; do
+    case "$k" in
+      PHATI_OPENCODE_BIN|PHATI_DEEPSEEK_AUTH_ARQUIVO|PHATI_DEEPSEEK_PERFIL|PHATI_DEEPSEEK_PERFIL_DEPLOY|PHATI_DEEPSEEK_PLUGIN|PHATI_REPO|PHATI_SPECS|PHATI_GH_CONFIG_DIR)
+        [[ -n "${!k:-}" ]] || printf -v "$k" '%s' "$v" ;;
+    esac
+  done < "$CONFIG"
+}
+ler_config
+
+BIN="${PHATI_OPENCODE_BIN:-}"
+AUTH="${PHATI_DEEPSEEK_AUTH_ARQUIVO:-}"
+PERFIL="${PHATI_DEEPSEEK_PERFIL:-}"
+PLUGIN="${PHATI_DEEPSEEK_PLUGIN:-}"
+MODELO='deepseek/deepseek-flash'
+REPO_PHATI="${PHATI_REPO:-$(cd -P -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)}"
+SPECS_PHATI="${PHATI_SPECS:-}"
+HORARIO_DEEPSEEK="$REPO_PHATI/.claude/hooks/deepseek-horario.js"
+SKIP_SYSTEMD="${PHATI_SKIP_SYSTEMD_RUN:-1}"
+INICIO="$(date +%s)"
+TEMP_DIR=''
+CODIGO_SAIDA=0
+SAIDA_FINAL=0
+STATUS='entrada_invalida'
+MOTIVO=''
+
+limpar() { [[ -z "$TEMP_DIR" ]] || rm -rf -- "$TEMP_DIR"; }
+trap limpar EXIT
+
+resultado() {
+  local duracao=$(( $(date +%s) - INICIO ))
+  printf 'executor: deepseek\nmodelo: %s\nreasoning: medium\ncodigo_saida: %s\nstatus: %s\nduracao_s: %s\n' \
+    "$MODELO" "$CODIGO_SAIDA" "$STATUS" "$duracao"
+  [[ -z "$MOTIVO" ]] || printf 'motivo: %s\n' "$MOTIVO"
+  exit "$SAIDA_FINAL"
+}
+
+falhar() { CODIGO_SAIDA="$1"; SAIDA_FINAL="$1"; STATUS="$2"; MOTIVO="${3:-}"; resultado; }
+
+# Corte por parada: sem limite total. Se stdout (JSON) e stderr não crescem por PRAZO_SEM_SAIDA s, a execução é encerrada
+# (status timeout, código 6). Sem valor, vale 1200 s. Zero, negativo ou não numérico falha fechado: não há como desligar o corte.
+PRAZO_SEM_SAIDA="${PHATI_DEEPSEEK_PRAZO_SEM_SAIDA_S:-1200}"
+[[ "$PRAZO_SEM_SAIDA" =~ ^[1-9][0-9]{0,6}$ ]] || falhar 2 entrada_invalida prazo_sem_saida_invalido
+SEM_SAIDA=0
+
+# O executor não pode chamar o próprio wrapper para se auto-aprovar com
+# `--aprovado`. A marca `PHATI_EXECUTOR_ATIVO=1` vai no ambiente do processo
+# opencode filho; aqui andamos a cadeia de PPid e lemos o /proc de cada
+# ancestral. O comando do agente não altera o ambiente dos ancestrais, então a
+# marca não é forjável de dentro da sessão do executor.
+executor_ancestral() {
+  local pid=$$
+  while [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )); do
+    if [[ -r "/proc/$pid/environ" ]] \
+      && tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qx 'PHATI_EXECUTOR_ATIVO=1'; then
+      return 0
+    fi
+    pid="$(awk '/^PPid:/{print $2}' "/proc/$pid/status" 2>/dev/null)" || return 1
+    [[ -n "$pid" ]] || return 1
+  done
+  return 1
+}
+if executor_ancestral; then
+  falhar 2 entrada_invalida chamada_aninhada_do_executor
+fi
+# Sem o módulo compartilhado não dá para saber o pico: falha fechado em vez de
+# liberar o DeepSeek em horário caro.
+[[ -r "$HORARIO_DEEPSEEK" ]] || falhar 3 indisponivel horario_deepseek_ausente
+
+PICO_DIR="${PHATI_ESTADO_PICO_DIR:-${HOME}/.claude/state/deepseek-pico}"
+PICO_JANELA=''
+
+# Pico DeepSeek: regra única em .claude/deepseek-horario.json, calculada pelo
+# mesmo módulo do hook executor-padrao-gate (fim de semana e feriados
+# off-peak). Retorno: 0 = pico (PICO_JANELA definido), 1 = fora do pico,
+# 2 = falha. Usa PHATI_AGORA_UTC quando definido.
+# Falha fechado: só rc 1 do módulo é off-peak; qualquer outro rc (e saída
+# vazia com rc 0) devolve 2, para conferir_pico negar em vez de liberar no
+# escuro quando o módulo de horário quebra.
+calcular_janela_pico() {
+  local id rc=0
+  id="$(node "$HORARIO_DEEPSEEK" "${PHATI_AGORA_UTC:-}" 2>/dev/null)" || rc=$?
+  case "$rc" in
+    0) [[ -n "$id" ]] || return 2; PICO_JANELA="$id"; return 0 ;;
+    1) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+janela_pico_aprovada() {
+  local arq="$PICO_DIR/$PICO_JANELA.json"
+  [[ -f "$arq" ]] && grep -q '"aprovado"[[:space:]]*:[[:space:]]*true' "$arq" 2>/dev/null
+}
+
+gravar_aprovacao_pico() {
+  local arq="$PICO_DIR/$PICO_JANELA.json"
+  mkdir -p -- "$PICO_DIR" 2>/dev/null || return 0
+  printf '{"aprovado":true,"janela":"%s"}\n' "$PICO_JANELA" > "$arq" 2>/dev/null || true
+}
+
+janela_pico_recusada() {
+  local arq="$PICO_DIR/$PICO_JANELA.json"
+  [[ -f "$arq" ]] && grep -q '"recusado"[[:space:]]*:[[:space:]]*true' "$arq" 2>/dev/null
+}
+
+# Recusa do mantenedor vale para a janela inteira, até com --pico-aprovado: não chama a API.
+conferir_pico() {
+  local rc=0
+  calcular_janela_pico || rc=$?
+  case "$rc" in
+    0) ;;
+    1) return 0 ;;
+    *) falhar 3 indisponivel horario_deepseek_falhou ;;
+  esac
+  if janela_pico_recusada; then
+    printf 'o mantenedor recusou o DeepSeek nesta janela de pico; siga a tarefa com o Haiku (Agent subagent_type executor; ajudante-haiku para leitura), sem perguntar de novo\n'
+    falhar 3 indisponivel pico_recusado
+  fi
+  janela_pico_aprovada && return 0
+  if (( PICO_APROVADO )); then
+    gravar_aprovacao_pico
+    return 0
+  fi
+  printf 'entrou no horário de pico DeepSeek (preço dobrado): seg-sex 01-04h e 06-10h UTC, exceto feriados chineses; fim de semana e feriado são off-peak. Pergunte ao mantenedor se quer continuar e repita com --pico-aprovado\n'
+  CODIGO_SAIDA=8; SAIDA_FINAL=8; STATUS='aprovacao'; MOTIVO='pico_nao_aprovado'; resultado
+}
+
+PICO_APROVADO=0
+APROVADOS=()
+while true; do
+  case "${1:-}" in
+    --aprovado)
+      [[ -n "${2:-}" ]] || falhar 2 entrada_invalida aprovado_ausente
+      APROVADOS+=("$2")
+      shift 2
+      ;;
+    --pico-aprovado)
+      PICO_APROVADO=1
+      shift
+      ;;
+    *) break ;;
+  esac
+done
+[[ "${1:-}" != '--autorizado-pelo-mantenedor' ]] || shift
+deploy=0
+if [[ "${1:-}" == '--deploy-phati-dev' ]]; then deploy=1; shift; fi
+if [[ "$#" -eq 3 && "$2" =~ ^[0-9]+$ ]]; then
+  diretorio="$1"; prompt="$3"
+elif [[ "$#" -eq 2 ]]; then
+  diretorio="$1"; prompt="$2"
+else
+  falhar 2 entrada_invalida argumentos_invalidos
+fi
+[[ -n "$prompt" && ${#prompt} -le 20000 ]] || falhar 2 entrada_invalida tarefa_invalida
+[[ -x "$BIN" ]] || falhar 3 indisponivel binario_inexistente
+[[ -f "$PERFIL" && ! -L "$PERFIL" ]] || falhar 3 indisponivel perfil_ausente
+[[ -f "$PLUGIN" && ! -L "$PLUGIN" ]] || falhar 3 indisponivel plugin_ausente
+[[ -f "$AUTH"&& ! -L "$AUTH" && "$(stat -c '%a' "$AUTH")" == 600 ]] || falhar 4 auth autenticacao_invalida
+
+alvo="$(realpath -e -- "$diretorio" 2>/dev/null)" || falhar 2 entrada_invalida diretorio_invalido
+[[ -d "$alvo" ]] || falhar 2 entrada_invalida diretorio_invalido
+if (( deploy )); then
+  [[ "$alvo" == "$REPO_PHATI" ]] || falhar 2 entrada_invalida diretorio_deploy_invalido
+  PERFIL="${PHATI_DEEPSEEK_PERFIL_DEPLOY:-}"
+  [[ -f "$PERFIL" && ! -L "$PERFIL" ]] || falhar 3 indisponivel perfil_deploy_ausente
+fi
+
+conferir_pico
+
+# Encerra o grupo do processo (setsid faz dele líder do grupo). No caminho systemd, para também a unidade.
+encerrar_execucao() {
+  local pid="$1"
+  if [[ "$SKIP_SYSTEMD" != 1 ]]; then limpar_unidade; fi
+  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  sleep 1
+  kill -KILL -- "-$pid" 2>/dev/null || true
+}
+
+# Vigia até o processo sair. Cada byte novo em stdout ou stderr zera o prazo; parado por PRAZO_SEM_SAIDA s é cortado.
+vigiar_saida() {
+  local pid="$1" tamanho ultimo=-1 visto agora
+  visto="$(date +%s)"
+  while kill -0 "$pid" 2>/dev/null; do
+    tamanho=$(( $(stat -c %s -- "$JSON_FILE" 2>/dev/null || echo 0) + $(stat -c %s -- "$STDERR_FILE" 2>/dev/null || echo 0) ))
+    agora="$(date +%s)"
+    if (( tamanho != ultimo )); then
+      ultimo=$tamanho; visto=$agora
+    elif (( agora - visto >= PRAZO_SEM_SAIDA )); then
+      SEM_SAIDA=1
+      encerrar_execucao "$pid"
+      return 0
+    fi
+    sleep 1
+  done
+}
+
+TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/phati-executor-deepseek.XXXXXX")"
+chmod 700 -- "$TEMP_DIR"
+JSON_FILE="$TEMP_DIR/opencode.jsonl"; STDERR_FILE="$TEMP_DIR/stderr"
+mkdir -p -- "$TEMP_DIR/home" "$TEMP_DIR/config/opencode" "$TEMP_DIR/data/opencode" "$TEMP_DIR/cache" "$TEMP_DIR/state"
+cp -- "$PERFIL" "$TEMP_DIR/config/opencode/opencode.json"; mkdir -p -- "$TEMP_DIR/config/opencode/plugins"; cp -- "$PLUGIN" "$TEMP_DIR/config/opencode/plugins/"
+extras=(); envs=()
+if (( deploy )); then
+  GH_CFG="${PHATI_GH_CONFIG_DIR:-$HOME/.config/gh}"
+  [[ -f "$GH_CFG/hosts.yml" && ! -L "$GH_CFG/hosts.yml" ]] || falhar 4 auth credencial_gh_ausente
+  extras+=("--property=BindPaths=$REPO_PHATI" "--property=BindReadOnlyPaths=$GH_CFG")
+  envs+=("GH_CONFIG_DIR=$GH_CFG" GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GIT_TERMINAL_PROMPT=0)
+else
+  extras+=("--property=BindPaths=$alvo")
+  if [[ "$alvo" == "$REPO_PHATI" || "$alvo" == "$REPO_PHATI"/* ]]; then
+    [[ -d "$SPECS_PHATI" ]] || falhar 3 indisponivel phati_specs_ausente
+    extras+=("--property=BindPaths=$SPECS_PHATI")
+  fi
+fi
+# opencode run desta versão (v2.4.6, medido) não tem --dir: o diretório vem do cwd (systemd usa WorkingDirectory).
+comando=("$BIN" run --format json --agent build --model "$MODELO" "$prompt")
+cd -- "$alvo"
+# Cria a saída antes do processo em segundo plano: a vigia lê o tamanho dos arquivos e não pode correr antes da redireção.
+: >"$JSON_FILE"; : >"$STDERR_FILE"
+export PHATI_APROVADOS="$(IFS=$'\n'; echo "${APROVADOS[*]}")"
+if [[ "$SKIP_SYSTEMD" == 1 ]]; then
+  set +e; XDG_CONFIG_HOME="$TEMP_DIR/config" OPENCODE_CONFIG="$TEMP_DIR/config/opencode/opencode.json" PHATI_EXECUTOR_ATIVO=1 GH_CONFIG_DIR="${PHATI_GH_CONFIG_DIR:-$HOME/.config/gh}" GIT_TERMINAL_PROMPT=0 setsid "${comando[@]}" </dev/null >"$JSON_FILE" 2>"$STDERR_FILE" &
+  PID_EXEC=$!
+  vigiar_saida "$PID_EXEC"
+  wait "$PID_EXEC"; CODIGO_SAIDA="$?"; set -e
+else
+  unidade="phati-executor-deepseek-$$"
+  limpar_unidade() { systemctl --user stop "$unidade" >/dev/null 2>&1 || true; }
+  trap 'limpar_unidade; limpar' EXIT
+  set +e
+  setsid systemd-run --user --wait --collect --pipe --quiet "--unit=$unidade" \
+    --property=PrivateUsers=yes --property=ProtectSystem=strict --property=ProtectHome=tmpfs \
+    --property=PrivateTmp=yes --property=NoNewPrivileges=yes \
+    '--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6' \
+    "--property=BindReadOnlyPaths=$(dirname -- "$BIN")" \
+    "--property=BindReadOnlyPaths=$(dirname -- "$PERFIL")" \
+    "--property=BindPaths=$TEMP_DIR" "--property=BindReadOnlyPaths=$AUTH:$TEMP_DIR/data/opencode/auth.json" "${extras[@]}" \
+    "--property=InaccessiblePaths=-$HOME/.ssh -$HOME/.codex -/run/docker.sock -/var/run/docker -/run/containerd -/run/lxd-installer.socket -/run/snapd.socket -/run/snapd-socket -/run/user/$(id -u)" \
+    "--property=WorkingDirectory=$alvo" -- /usr/bin/env -i \
+    "HOME=$TEMP_DIR/home" "XDG_DATA_HOME=$TEMP_DIR/data" "XDG_CACHE_HOME=$TEMP_DIR/cache" \
+    "XDG_CONFIG_HOME=$TEMP_DIR/config" "XDG_STATE_HOME=$TEMP_DIR/state" OPENCODE_CONFIG="$TEMP_DIR/config/opencode/opencode.json" PHATI_APROVADOS="$PHATI_APROVADOS" PHATI_EXECUTOR_ATIVO=1 \
+    OPENCODE_DISABLE_AUTOUPDATE=1 PATH=/usr/local/bin:/usr/bin:/bin "${envs[@]}" \
+    "${comando[@]}" \
+    </dev/null >"$JSON_FILE" 2>"$STDERR_FILE" &
+  PID_EXEC=$!
+  vigiar_saida "$PID_EXEC"
+  wait "$PID_EXEC"; CODIGO_SAIDA="$?"; set -e
+fi
+
+PARSED="$TEMP_DIR/parsed"
+node - "$JSON_FILE" "$PARSED" <<'NODE'
+const fs = require('node:fs');
+const [input, output] = process.argv.slice(2);
+let texto = '', erros = [];
+for (const linha of fs.readFileSync(input, 'utf8').split(/\r?\n/)) {
+  if (!linha.trim()) continue;
+  let evento; try { evento = JSON.parse(linha); } catch { continue; }
+  if (evento.type === 'error') erros.push(evento.error?.message || evento.message || 'evento_error');
+  const candidato = evento.part?.text ?? evento.text ?? evento.message?.content;
+  if (typeof candidato === 'string') texto += candidato;
+}
+fs.writeFileSync(output + '.text', texto); fs.writeFileSync(output + '.error', erros.join('\n'));
+NODE
+cat -- "$PARSED.text"
+PENDENTE="$(grep -m1 'APROVACAO_PENDENTE:' "$PARSED.text" "$PARSED.error" "$STDERR_FILE" 2>/dev/null || true)"
+if [[ -n "$PENDENTE" ]]; then
+  printf 'aprovacao_pendente: %s\n' "${PENDENTE#*: }"
+  STATUS='aprovacao'; SAIDA_FINAL=8; MOTIVO='aprovacao_pendente'; resultado
+fi
+if (( SEM_SAIDA )); then
+  STATUS='timeout'; SAIDA_FINAL=6; MOTIVO="sem_saida_${PRAZO_SEM_SAIDA}s"
+elif [[ -s "$PARSED.error" ]]; then
+  erro_json="$(head -n 1 -- "$PARSED.error")"; printf 'ERRO: %s\n' "$erro_json" >&2
+  shopt -s nocasematch
+  if [[ "$erro_json" =~ rate|quota|limit ]]; then STATUS='limite'; SAIDA_FINAL=7; MOTIVO='limite_api'
+  elif [[ "$erro_json" =~ auth|unauthorized|401|login ]]; then STATUS='auth'; SAIDA_FINAL=4; MOTIVO='autenticacao'
+  else STATUS='falha'; SAIDA_FINAL=1; MOTIVO='evento_error'; fi
+  shopt -u nocasematch
+elif [[ "$CODIGO_SAIDA" -eq 124 || "$CODIGO_SAIDA" -eq 137 ]]; then
+  STATUS='timeout'; SAIDA_FINAL=6
+elif [[ "$CODIGO_SAIDA" -eq 0 ]]; then
+  if [[ -s "$PARSED.text" ]]; then
+    STATUS='concluido'; SAIDA_FINAL=0
+  else
+    STATUS='falha'; SAIDA_FINAL=1; MOTIVO='saida_vazia'
+  fi
+else
+  erro_texto="$(cat -- "$STDERR_FILE")"; shopt -s nocasematch
+  if [[ "$erro_texto" =~ rate|quota|limit ]]; then STATUS='limite'; SAIDA_FINAL=7; MOTIVO='limite_api'
+  elif [[ "$erro_texto" =~ auth|unauthorized|401|login ]]; then STATUS='auth'; SAIDA_FINAL=4; MOTIVO='autenticacao'
+  elif [[ "$erro_texto" =~ busy|locked|resource.unavailable ]]; then STATUS='ocupado'; SAIDA_FINAL=5; MOTIVO='executor_ocupado'
+  else STATUS='falha'; SAIDA_FINAL=1; MOTIVO='erro_execucao'; fi
+  shopt -u nocasematch
+fi
+resultado

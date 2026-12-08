@@ -40,7 +40,8 @@ function criarVm({ comEnv = true, nomeVm = 'vm' } = {}) {
   // Ancestral de main sem a infraestrutura de implantação (o SHA que apagou o nginx do clone na VM): a pré-checagem recusa.
   const semInfra = git(trabalho, 'rev-parse', 'HEAD');
   fs.writeFileSync(path.join(trabalho, 'servidor', 'compose.implantacao.yaml'), 'services: {}\n');
-  fs.mkdirSync(path.join(trabalho, 'servidor', 'nginx'));
+  // O default.conf volta ao caminho original (016 achado 1): o SHA sem `taxa.conf.template` segue aceito para rollback.
+  fs.mkdirSync(path.join(trabalho, 'servidor', 'nginx'), { recursive: true });
   fs.writeFileSync(path.join(trabalho, 'servidor', 'nginx', 'default.conf'), 'server {}\n');
   git(trabalho, 'add', '.');
   git(trabalho, 'commit', '-q', '-m', 'dois: infraestrutura de implantação');
@@ -107,9 +108,11 @@ function criarVm({ comEnv = true, nomeVm = 'vm' } = {}) {
       '  *"nginx -t"*) cat "$ALVO_DIR/alvo.conf" >> "$VISTO" 2>/dev/null; echo "--" >> "$VISTO"; [[ -f "$ALVO_DIR/alvo.conf" ]] || exit 1; [[ "${DUBLE_NGINX_TESTE_FALHA:-0}" == 1 ]] && exit 1; [[ "${DUBLE_NGINX_CANDIDATA_INVALIDA:-0}" == 1 && "$*" == *"exec -T nginx nginx -t"* ]] && grep -q app_verde "$ALVO_DIR/alvo.conf" && exit 1 ;;',
       '  *"nginx -s reload"*) [[ "${DUBLE_RELOAD_FALHA:-0}" == 1 ]] && exit 1; [[ "${DUBLE_RELOAD_2_FALHA:-0}" == 1 && "$(grep -c "nginx -s reload" "$CHAMADAS")" -ge 2 ]] && exit 1 ;;',
       '  *"exec -T nginx wget"*) [[ "${DUBLE_SAUDA_NGINX_FALHA:-0}" == 1 ]] && exit 1 ;;',
-      // Marca `sim`/`nao` do default.conf: `nao` só até a primeira recriação do nginx (o contêiner recriado já o monta).
+      // Marca `sim`/`nao` do template montado: `nao` só até a primeira recriação do nginx (o contêiner recriado já o monta).
       // DUBLE_EXEC_FALHA simula erro do exec (sem marca, rc 1): não é arquivo ausente.
       '  *"exec -T nginx sh -c"*"/etc/nginx/conf.d/default.conf"*) [[ "${DUBLE_EXEC_FALHA:-0}" == 1 ]] && exit 1; if [[ "${DUBLE_CONF_AUSENTE:-0}" == 1 ]] && ! grep -q "force-recreate nginx" "$CHAMADAS"; then echo nao; else echo sim; fi ;;',
+      // Template (016 R3): o envsubst re-renderiza o nginx vivo antes do reload. DUBLE_RENDER_FALHA: o envsubst falha.
+      '  *"exec -T nginx sh /docker-entrypoint.d/20-envsubst-on-templates.sh"*) [[ "${DUBLE_RENDER_FALHA:-0}" == 1 ]] && exit 1 ;;',
       '  *"force-recreate nginx"*) [[ "${DUBLE_RECRIAR_FALHA:-0}" == 1 ]] && exit 1 ;;',
       // R17: contagem de publicações na origem. DUBLE_PUBLICACAO = contagem (padrão 0); DUBLE_PUBLICACAO_FALHA: consulta falha.
       '  *"pg_publication"*) [[ "${DUBLE_PUBLICACAO_FALHA:-0}" == 1 ]] && exit 1; echo "${DUBLE_PUBLICACAO:-0}" ;;',
@@ -946,10 +949,56 @@ test('nginx -t falha: nenhum reload, alvo.conf anterior restaurado e a ativa seg
     const b = implantarEPromover(v);
     const r = v.rodar(IMPLANTAR, [b], { DUBLE_NGINX_TESTE_FALHA: '1' });
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /nginx -t ou reload falhou/);
+    // Com a ativa, o `nginx -t` descartável roda antes do `up` de reconciliação (Codex P1): reprovado, a troca nem começa.
+    assert.match(r.stderr, /nginx não reconciliado com o compose/);
     assert.match(r.stderr, /segue servindo/);
+    assert.equal(v.contarChamadas('up -d --no-deps nginx'), 0, 'nenhum up do nginx com a config reprovada');
     assert.equal(v.contarChamadas('nginx -s reload'), 0, 'nenhum reload');
     assert.equal(v.lerAlvo(), ALVO_AZUL, 'alvo.conf restaurado');
+    assert.equal(v.lerArquivo('ativa').trim(), 'azul');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('template (016 R3): com nginx de pé, valida no descartável, re-renderiza o vivo e só então recarrega', () => {
+  const v = criarVm();
+  try {
+    const b = implantarEPromover(v);
+    v.zerar();
+    const r = v.rodar(IMPLANTAR, [b]);
+    assert.equal(r.status, 0, r.stderr);
+    const descartavel = v.indice('run --rm --no-deps nginx nginx -t');
+    const render = v.indice('exec -T nginx sh /docker-entrypoint.d/20-envsubst-on-templates.sh');
+    const reload = v.indice('exec -T nginx nginx -s reload');
+    assert.ok(descartavel >= 0 && render > descartavel && reload > render, `ordem: ${descartavel} ${render} ${reload}`);
+  } finally {
+    v.limpar();
+  }
+});
+
+test('template (016 R3): envsubst que falha no vivo não recarrega e a ativa segue', () => {
+  const v = criarVm();
+  try {
+    const b = implantarEPromover(v);
+    const r = v.rodar(IMPLANTAR, [b], { DUBLE_RENDER_FALHA: '1' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /nginx -t ou reload falhou/);
+    assert.equal(v.contarChamadas('nginx -s reload'), 0, 'nenhum reload sem o template novo renderizado');
+    assert.equal(v.lerArquivo('ativa').trim(), 'azul');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('template (016 R3): valor inválido reprova no descartável antes de qualquer render ou reload no vivo', () => {
+  const v = criarVm();
+  try {
+    const b = implantarEPromover(v);
+    const r = v.rodar(IMPLANTAR, [b], { DUBLE_NGINX_TESTE_FALHA: '1' });
+    assert.equal(r.status, 1);
+    assert.equal(v.contarChamadas('20-envsubst-on-templates.sh'), 0, 'o vivo não é re-renderizado');
+    assert.equal(v.contarChamadas('nginx -s reload'), 0, 'o vivo não recarrega');
     assert.equal(v.lerArquivo('ativa').trim(), 'azul');
   } finally {
     v.limpar();
@@ -1519,7 +1568,8 @@ test('R9/A5 nginx falha depois da troca: a mensagem diz que o nginx falhou, que 
   const v = criarVm();
   try {
     const b = implantarEPromover(v);
-    const r = v.rodar(IMPLANTAR, [b], { DUBLE_NGINX_UP_FALHA: '1' });
+    // Só o segundo `up` do nginx (o da etapa depois da troca): o primeiro é a reconciliação de `trocar`, antes da troca (achado 3).
+    const r = v.rodar(IMPLANTAR, [b], { DUBLE_NGINX_UP_2_FALHA: '1' });
     assert.equal(r.status, 1, r.stderr);
     assert.match(r.stderr, /nginx falhou depois da troca; cloudflared não foi tentado; alvo.conf revertido para app_azul, que segue servindo/);
     assert.equal(v.indice('up -d --no-deps cloudflared'), -1, 'o túnel não é tocado quando o nginx falha');
@@ -1593,15 +1643,18 @@ test('R9/A5 primeira implantação com /saude falhando na troca: mantém o alvo.
   }
 });
 
-test('R9/A5 ativa sem alvo.conf e /saude falhando: a reversão grava o destino da ativa (app_azul) em vez de remover o arquivo', () => {
+// Ativa sem alvo.conf: o nginx não sobe sem o arquivo (o `nginx -t` reprova), então o `up` de reconciliação não pode rodar.
+// Antes da correção (Codex P1) o `up` recriava o nginx e a troca seguia; agora a implantação recusa com o nginx intacto.
+test('R9/A5 ativa sem alvo.conf: a validação descartável reprova antes do up, o nginx segue intacto e a implantação recusa', () => {
   const v = criarVm();
   try {
     const b = implantarEPromover(v);
     fs.rmSync(path.join(v.alvo, 'alvo.conf'));
     const r = v.rodar(IMPLANTAR, [b], { DUBLE_SAUDA_NGINX_FALHA: '1' });
     assert.equal(r.status, 1, r.stderr);
-    assert.match(r.stderr, /\/saude pelo nginx falhou depois do reload; alvo.conf revertido para app_azul, que segue servindo/);
-    assert.equal(v.lerAlvo(), ALVO_AZUL, 'alvo.conf com o destino da ativa');
+    assert.match(r.stderr, /nginx não reconciliado com o compose/);
+    assert.equal(v.contarChamadas('up -d --no-deps nginx'), 0, 'nenhum up do nginx');
+    assert.equal(v.indice('exec -T nginx nginx -s reload'), -1, 'sem reload');
     assert.equal(v.lerArquivo('ativa').trim(), 'azul');
   } finally {
     v.limpar();
@@ -1681,16 +1734,16 @@ test('X3c primeira implantação com /saude e reload falhando na reversão, clon
   }
 });
 
-test('R9/A5 ativa sem alvo.conf e reload falhando na reversão: o arquivo fica com o destino da ativa e a saída não tem rm -f', () => {
+test('R9/A5 ativa sem alvo.conf com reload falhando: a recusa vem antes de qualquer reload e a saída não tem rm -f', () => {
   const v = criarVm();
   try {
     const b = implantarEPromover(v);
     fs.rmSync(path.join(v.alvo, 'alvo.conf'));
     const r = v.rodar(IMPLANTAR, [b], { DUBLE_SAUDA_NGINX_FALHA: '1', DUBLE_RELOAD_2_FALHA: '1' });
     assert.equal(r.status, 1, r.stderr);
-    assert.match(r.stderr, /\/saude pelo nginx falhou depois do reload; alvo.conf revertido, mas o nginx não recarregou; recupere com:/);
+    assert.match(r.stderr, /nginx não reconciliado com o compose/);
     assert.doesNotMatch(r.stderr, /rm -f/);
-    assert.equal(v.lerAlvo(), ALVO_AZUL);
+    assert.equal(v.contarChamadas('nginx -s reload'), 0, 'nenhum reload');
     assert.equal(v.lerArquivo('ativa').trim(), 'azul');
   } finally {
     v.limpar();
@@ -2479,7 +2532,8 @@ test('autocura: legado da 006 (sem ativa e sem alvo.conf) com nginx parado não 
     const r = v.rodar(IMPLANTAR, [b], { DUBLE_NGINX_PARADO: '1' });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(v.contarChamadas('force-recreate'), 0, 'nada recriado antes da troca');
-    assert.equal(v.contarChamadas('nginx -t'), 1, 'só a validação da troca, não a da autocura');
+    // Duas validações: a da subida do nginx na troca (sem ativa) e a do `up` pós-troca (Codex P1). Nenhuma é a da autocura.
+    assert.equal(v.contarChamadas('nginx -t'), 2, 'validações da troca e do up pós-troca, não a da autocura');
     assert.match(v.lerAlvo(), /set \$alvo app_azul;/, 'a troca gravou o alvo.conf');
     assert.match(v.registro(), /OK/);
     assert.doesNotMatch(v.registro(), /nginx-recriado/);
@@ -2548,6 +2602,91 @@ test('pré-checagem: cada arquivo de infraestrutura faltando recusa sozinho, cit
     assert.deepEqual(semCompose.lerChamadas(), []);
   } finally {
     semCompose.limpar();
+  }
+});
+
+// Achado 1 (PR 139): o default.conf volta ao caminho original, então um SHA sem `taxa.conf.template` (antes da taxa) passa a
+// pré-checagem: o rollback para ele é aceito.
+test('rollback a SHA sem taxa.conf.template: o SHA com a infraestrutura antiga passa a pré-checagem e o clone vai a ele', () => {
+  const v = criarVm();
+  try {
+    assert.equal(v.rodar(IMPLANTAR, [v.promovido]).status, 0);
+    const r = v.rodar(IMPLANTAR, [v.semBancoNovo]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stderr, /infraestrutura/);
+    assert.equal(git(v.repo, 'rev-parse', 'HEAD'), v.semBancoNovo);
+  } finally {
+    v.limpar();
+  }
+});
+
+// Achado 2 (PR 139): falha da autocura depois do checkout devolve o clone ao SHA anterior, que tem o default.conf montado.
+test('achado 2: falha da autocura depois do checkout devolve o clone ao SHA anterior, que tem o default.conf', () => {
+  const v = criarVm();
+  try {
+    const b = implantarEPromover(v);
+    const r = v.rodar(IMPLANTAR, [b], { DUBLE_EXEC_FALHA: '1' });
+    assert.equal(r.status, 1);
+    assert.equal(git(v.repo, 'rev-parse', 'HEAD'), v.promovido, 'o clone volta ao SHA que estava no ar');
+    assert.ok(fs.existsSync(path.join(v.repo, 'servidor', 'nginx', 'default.conf')), 'o default.conf volta ao clone');
+    assert.match(v.registro(), /repo-restaurado=/);
+  } finally {
+    v.limpar();
+  }
+});
+
+// Achado 3 (PR 139): o contêiner vivo guarda o ambiente da criação. No deploy com `ativa`, o `up -d --no-deps nginx` vem antes do
+// envsubst: sem ele, o render usava a taxa antiga do contêiner. Aqui o rollback rápido tem de reconciliar antes do render.
+test('achado 3: no rollback rápido o nginx é reconciliado com o compose antes do envsubst (a taxa nova entra no render)', () => {
+  const v = criarVm();
+  try {
+    const b = implantarEPromover(v);
+    assert.equal(v.rodar(IMPLANTAR, [b]).status, 0);
+    v.zerar();
+    const r = v.rodar(IMPLANTAR, [v.promovido]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(v.contarChamadas(' build'), 0, 'rollback rápido não faz build');
+    const reconcilia = v.indice('up -d --no-deps nginx');
+    const render = v.indice('exec -T nginx sh /docker-entrypoint.d/20-envsubst-on-templates.sh');
+    assert.ok(reconcilia >= 0, 'o nginx é reconciliado');
+    assert.ok(render > reconcilia, `reconciliação (${reconcilia}) antes do render (${render})`);
+  } finally {
+    v.limpar();
+  }
+});
+
+// Codex P1 (016): todo `up` do nginx recria o contêiner vivo. Com a config reprovada no `nginx -t` descartável, o `up` não pode rodar.
+test('Codex P1: troca com nginx reprovado antes do up: nginx vivo não é recriado, ativa segue e o clone volta ao SHA anterior', () => {
+  const v = criarVm();
+  try {
+    const c = implantarEPromover(v);
+    const r = v.rodar(IMPLANTAR, [c], { DUBLE_NGINX_TESTE_FALHA: '1' });
+    assert.equal(r.status, 1, r.stderr);
+    assert.ok(v.indice('run --rm --no-deps nginx nginx -t') >= 0, 'a validação descartável roda');
+    assert.equal(v.contarChamadas('up -d --no-deps nginx'), 0, 'nenhum up do nginx com a config reprovada');
+    assert.equal(v.lerAlvo(), ALVO_AZUL, 'o alvo.conf da ativa não muda');
+    assert.equal(v.lerArquivo('ativa').trim(), 'azul');
+    assert.equal(git(v.repo, 'rev-parse', 'HEAD'), v.promovido, 'o clone volta ao SHA que servia');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('Codex P1: rollback rápido com nginx reprovado antes do up: nginx vivo não é recriado e a ativa segue', () => {
+  const v = criarVm();
+  try {
+    const b = implantarEPromover(v);
+    assert.equal(v.rodar(IMPLANTAR, [b]).status, 0);
+    v.zerar();
+    const r = v.rodar(IMPLANTAR, [v.promovido], { DUBLE_NGINX_TESTE_FALHA: '1' });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(v.contarChamadas('build'), 0, 'é rollback: sem build');
+    assert.equal(v.contarChamadas('up -d --no-deps nginx'), 0, 'nenhum up do nginx com a config reprovada');
+    assert.equal(v.lerAlvo(), ALVO_VERDE, 'o alvo.conf da ativa (verde) não muda');
+    assert.equal(v.lerArquivo('ativa').trim(), 'verde');
+    assert.equal(git(v.repo, 'rev-parse', 'HEAD'), b, 'o clone volta ao SHA que servia');
+  } finally {
+    v.limpar();
   }
 });
 
@@ -3273,9 +3412,10 @@ test('migração fora do fluxo + nginx falha depois da troca: não reverte, mant
   const v = criarVm();
   try {
     const b = promoverMigracaoParaVerificar(v);
-    const r = v.rodar(IMPLANTAR, [b], { DUBLE_COMPAT_RC: '3', DUBLE_COMPAT_SAIDA: 'FORA_DO_FLUXO x', PHATI_ACEITO_PARADA: '1', DUBLE_NGINX_UP_FALHA: '1' });
+    const r = v.rodar(IMPLANTAR, [b], { DUBLE_COMPAT_RC: '3', DUBLE_COMPAT_SAIDA: 'FORA_DO_FLUXO x', PHATI_ACEITO_PARADA: '1', DUBLE_NGINX_UP_2_FALHA: '1' });
     assert.equal(r.status, 1, r.stderr);
-    const subir = `PHATI_ALVO_DIR=${unix(v.alvo)} COMPOSE_PROJECT_NAME=phati docker compose --env-file ${unix(v.vm)}/.env -f ${unix(v.vm)}/repo/servidor/compose.yaml -f ${unix(v.vm)}/repo/servidor/compose.implantacao.yaml up -d --no-deps nginx`;
+    const base = `PHATI_ALVO_DIR=${unix(v.alvo)} COMPOSE_PROJECT_NAME=phati docker compose --env-file ${unix(v.vm)}/.env -f ${unix(v.vm)}/repo/servidor/compose.yaml -f ${unix(v.vm)}/repo/servidor/compose.implantacao.yaml`;
+    const subir = `${base} run --rm --no-deps nginx nginx -t && ${base} up -d --no-deps nginx`;
     assert.ok(r.stderr.includes(`nginx falhou depois da troca; esquema já migrado: não volto à versão anterior (ver AVISO); a candidata app_verde segue no alvo.conf. Suba nginx à mão com: ${subir}`), r.stderr);
     assert.equal(git(v.repo, 'rev-parse', 'HEAD'), b, 'o clone segue no SHA da candidata, que está no ar');
     assert.equal(v.lerAlvo(), ALVO_VERDE);

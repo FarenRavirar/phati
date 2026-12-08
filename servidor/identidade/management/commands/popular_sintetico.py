@@ -10,8 +10,10 @@ import os
 import secrets
 import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
@@ -35,6 +37,33 @@ NOME_EMPRESA_A = 'Empresa Inventada A'
 # Cada projeto do Playwright (tamanho de tela) tem as próprias pessoas: os testes aceitam convite, trocam senha e
 # erram a senha, e o segundo projeto não pode encontrar o estado que o primeiro deixou.
 TURMAS = ('computador', 'celular')
+# Nomes de todas as pessoas do seed. A senha é uma só para todas: o validador (R3) recusa senha que contenha palavra do
+# nome, então o sorteio confere estes nomes. `test_nomes_do_seed_cobrem_as_pessoas_gravadas` garante que a lista está completa.
+NOMES_DAS_PESSOAS = (
+    'Plataforma Inventada', 'Administradora Alfa', 'Administrador Beta', 'Pessoa Delta',
+    *(f'{papel} {turma}' for turma in TURMAS for papel in ('Usuaria Gama', 'Pessoa Troca', 'Pessoa Errada', 'Tecnico Gama')),
+    'Curador Empresa Sintetico', 'Curador Fazenda Sintetico', 'Curador Vencido Sintetico', 'Curador Revogado Sintetico',
+    'Tecnico Com Baixar Sintetico', 'Tecnico Sem Baixar Sintetico', 'Administrador Fazenda Sintetico',
+    'Curador Arquivado Sintetico', 'Tecnico Com Categoria A3 Sintetico', 'Tecnico Sem Baixar A3 Sintetico',
+)
+TETO_DE_SORTEIOS = 100  # um sorteio recusado é raro (uma palavra de 4 letras em 24 caracteres); o teto evita laço sem fim
+
+
+def _gerar_credencial():
+    """Sorteia a credencial do seed até o validador aceitar contra todos os nomes do seed.
+
+    Antes o sorteio era `secrets.token_urlsafe(18)` sem conferência: de vez em quando ele trazia uma palavra do nome
+    (ex.: 'gama', de 'Usuaria Gama') e `definir_senha` recusava a pessoa, quebrando o seed. Agora o sorteio recusado é refeito.
+    """
+    for _ in range(TETO_DE_SORTEIOS):
+        candidata = secrets.token_urlsafe(18)
+        try:
+            for nome in NOMES_DAS_PESSOAS:
+                senha.validar_senha(candidata, SimpleNamespace(nome=nome))
+        except ValidationError:
+            continue
+        return candidata
+    raise CommandError('credencial_nao_gerada')
 
 
 def _pessoa(nome, sequencia, credencial, administrador_plataforma=False):
@@ -243,7 +272,7 @@ def popular():
         raise CommandError('ja_populado')
     if Pessoa.objects.exists() or Empresa.objects.exists():
         raise CommandError('banco_nao_vazio')
-    credencial = secrets.token_urlsafe(18)
+    credencial = _gerar_credencial()
     with transaction.atomic():
         plataforma = _pessoa('Plataforma Inventada', 1, credencial, administrador_plataforma=True)
         empresa_a, administrador_a = _empresa(plataforma, NOME_EMPRESA_A, 'Administradora Alfa', 2, credencial)
