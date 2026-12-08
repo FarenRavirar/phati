@@ -19,7 +19,7 @@ from django.http import HttpResponse, JsonResponse
 
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO
 
-FOLGA_MULTIPART = 64 * 1024  # campos, cabeçalhos e fronteira do multipart somados ao arquivo
+FOLGA_MULTIPART = settings.ANEXO_FOLGA_MULTIPART_BYTES  # campos, cabeçalhos e fronteira do multipart (settings: teto do nginx)
 ROTA_DE_ENVIO = re.compile(r'^/api/v1/fazendas/\d+/envios$')
 # Molde aninhado da fazenda, do estudo e da revisão (016 §Rotas): só as rotas de envio de documento, não as de categoria.
 ROTA_DE_DOCUMENTO = re.compile(r'^/empresa/\d+/fazenda/\d+(?:/estudo/\d+(?:/revisao/\d+)?)?/documentos$')

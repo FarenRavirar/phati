@@ -486,3 +486,30 @@ def test_piso_do_convite_usa_padrao_quando_vazio_e_aceita_valor_no_teto(monkeypa
 def test_anexo_no_teto_do_timedelta_passa(monkeypatch):
     monkeypatch.setenv('PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS', str(10**12))
     assert runpy.run_path(str(CAMINHO))['ANEXO_IDADE_MINIMA_SEGUNDOS'] == 10**12
+
+
+# Teto do envio de documento (PR 139, 016 achado 5): o limite configurado não passa do `client_max_body_size` do nginx.
+def test_limite_acima_do_teto_do_nginx_recusa_na_partida(monkeypatch):
+    configuracao = runpy.run_path(str(CAMINHO))
+    teto_do_app = configuracao['ANEXO_TETO_CORPO_NGINX_BYTES'] - configuracao['ANEXO_FOLGA_MULTIPART_BYTES']
+    monkeypatch.setenv('PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', str(teto_do_app + 1))
+    with pytest.raises(ImproperlyConfigured, match='no máximo'):
+        runpy.run_path(str(CAMINHO))
+
+
+def test_limite_no_teto_do_nginx_sobe(monkeypatch):
+    configuracao = runpy.run_path(str(CAMINHO))
+    teto_do_app = configuracao['ANEXO_TETO_CORPO_NGINX_BYTES'] - configuracao['ANEXO_FOLGA_MULTIPART_BYTES']
+    monkeypatch.setenv('PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', str(teto_do_app))
+    assert runpy.run_path(str(CAMINHO))['ANEXO_TAMANHO_MAXIMO_BYTES'] == teto_do_app
+
+
+def test_teto_do_settings_e_o_client_max_body_size_do_nginx_no_envio_de_documento():
+    """Barreira: o número do settings e o `client_max_body_size` da location de documento são o mesmo teto (11m)."""
+    configuracao = runpy.run_path(str(CAMINHO))
+    texto = (CAMINHO.parents[1] / 'nginx' / 'default.conf').read_text(encoding='utf-8')
+    bloco = texto.split('documentos$', 1)[1].split('}', 1)[0]
+    achado = re.search(r'client_max_body_size\s+(\d+)m;', bloco)
+    assert achado, 'client_max_body_size ausente na location de documento'
+    mb = int(achado.group(1))
+    assert mb * 1024 * 1024 == configuracao['ANEXO_TETO_CORPO_NGINX_BYTES']

@@ -154,7 +154,12 @@ def _inteiro_positivo(nome, padrao, maximo=10**12):
 
 
 # Teto por arquivo: 10 MB do plano Free (medido em 2026-12-04). Prazo e link: valores iniciais técnicos, não medidos.
-ANEXO_TAMANHO_MAXIMO_BYTES = _inteiro_positivo('PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', 10_000_000)
+# Teto do `client_max_body_size` da location de envio de documento em `servidor/nginx/default.conf` (11m). Acima dele o
+# nginx recusa antes do app; por isso o limite configurado não passa do teto menos a folga do multipart (PR 139, 016 achado 5).
+ANEXO_TETO_CORPO_NGINX_BYTES = 11 * 1024 * 1024
+ANEXO_FOLGA_MULTIPART_BYTES = 64 * 1024
+ANEXO_TAMANHO_MAXIMO_BYTES = _inteiro_positivo(
+    'PHATI_ANEXO_TAMANHO_MAXIMO_BYTES', 10_000_000, maximo=ANEXO_TETO_CORPO_NGINX_BYTES - ANEXO_FOLGA_MULTIPART_BYTES)
 ANEXO_LINK_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_LINK_SEGUNDOS', 300)
 ANEXO_PRAZO_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_PRAZO_SEGUNDOS', 15)
 # Idade mínima do órfão para a limpeza (016 R11): valor inicial técnico, não medido, nunca menor que o prazo do upload.

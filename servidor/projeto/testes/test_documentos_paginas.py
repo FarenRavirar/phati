@@ -1216,3 +1216,15 @@ def test_sem_cloudinary_acao_sem_permissao_segue_404_e_nao_503(admin, base, usua
     _desligar_armazenamento(monkeypatch)
     assert usuario.cliente.post(_url_anexo('anexo_arquivar', documento)).status_code == 404
     assert usuario.cliente.post(_url_anexo('anexo_validade', documento), {'validade_em': '2031-05-01'}).status_code == 404
+
+
+# --- Papel `app` com RLS (E046, 016 achado 4): a checagem de categoria roda dentro de `com_permissao` -------------------
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_categorias_da_empresa_sob_o_papel_app_com_rls(catalogo_da_corrida, base, admin, curador_f1, tecnico, como_app):
+    """Com `pode_gerenciar_categoria`, a tela abre (200) para quem tem a ação, inclusive o Curador só de uma fazenda, e
+    nega (404) ao Técnico. Montado como dono antes de `como_app`: o papel `app` só enxerga dado já gravado."""
+    url = reverse('documentos_categorias', kwargs={'empresa_id': base['cenario'].x.pk})
+    assert admin.cliente.get(url).status_code == 200
+    assert curador_f1.cliente.get(url).status_code == 200
+    assert tecnico.cliente.get(url).status_code == 404  # caso negativo: sem a ação, nada da empresa aparece

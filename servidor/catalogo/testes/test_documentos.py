@@ -1835,3 +1835,17 @@ def test_eliminar_com_corrida_ja_eliminado_e_sucesso_idempotente_sem_evento(base
     assert sombra.estado == 'eliminado'
     assert _eventos('documento_eliminado') == []  # a função de banco não audita: esta chamada não grava evento novo
     assert arm.chamadas['apagar'] == 0
+
+
+def test_reenvio_do_mesmo_link_com_a_mesma_chave_depois_da_eliminacao_recria_como_hoje(base, arm, admin):
+    """Decisão do mantenedor (2026-12-07, achado G6 i): "Recriar como hoje". Depois de eliminado, o mesmo link com a mesma
+    chave volta como `ativo` num documento novo, e a linha eliminada continua eliminada. Fixa o comportamento para que
+    qualquer mudança seja deliberada."""
+    chave = uuid.uuid4()
+    primeiro = _enviar_link(admin, base, chave_envio=chave)
+    documentos.eliminar_documento(admin, primeiro, 'Pedido do titular')
+    recriado = _enviar_link(admin, base, chave_envio=chave)
+    assert recriado.pk != primeiro.pk
+    assert (recriado.origem, recriado.estado, recriado.link_url) == ('link_drive', 'ativo', LINK)
+    assert Documento.objects.get(pk=primeiro.pk).estado == 'eliminado'
+    assert arm.chamadas['enviar'] == 0  # link não toca o provedor, nem no reenvio

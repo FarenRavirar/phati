@@ -10,7 +10,7 @@ from datetime import date, timedelta
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
-from django.db import DEFAULT_DB_ALIAS, IntegrityError, connections, transaction
+from django.db import DEFAULT_DB_ALIAS, DatabaseError, IntegrityError, connections, transaction
 from django.db.models import Count, Q, Sum
 from django.db.models.functions import Coalesce
 from django.utils import timezone
@@ -39,6 +39,10 @@ _NOME_CATEGORIA_MAXIMO = 200
 _ACOES_DE_LISTA = ('subir_documento', 'baixar_documento', 'gerenciar_categoria_documento')
 MENSAGEM_CATEGORIA_DESATUALIZADA = 'A categoria mudou desde que você abriu o formulário. Recarregue.'
 MENSAGEM_ENVIO_EM_ANDAMENTO = 'Envio já em andamento.'
+MENSAGEM_TRAVA_OCUPADA = 'Outra operação na fazenda está em andamento. Tente de novo em instantes.'  # 409 na casca
+# Espera máxima pela trava da fazenda antes de recusar (PR 138 G3). Valor inicial técnico, não medido.
+ESPERA_DA_TRAVA_ENVIO = '5s'
+_SQLSTATE_TRAVA_INDISPONIVEL = '55P03'  # lock_not_available: estouro de `lock_timeout` no PostgreSQL
 # Literais repetidos no módulo (Sonar): um nome só, para a recusa e para o conjunto `MENSAGENS_DE_RECUSA`.
 MENSAGEM_VALIDADE_INVALIDA = 'Validade inválida.'
 MENSAGEM_CATEGORIA_INVALIDA = 'Categoria de documento inválida.'
@@ -61,7 +65,7 @@ MENSAGENS_DE_RECUSA = frozenset({
     'Arquivo com construção perigosa.', 'Arquivo com DTD ou entidade não aceito.', 'Arquivo com relação externa.',
     'Arquivo com nome de entrada duplicado.', 'Método de compressão não aceito.',
     'Arquivo descompactado grande demais.', 'Extensão não corresponde ao conteúdo do arquivo.',
-    'Formato de arquivo não aceito.', MENSAGEM_ENVIO_EM_ANDAMENTO,
+    'Formato de arquivo não aceito.', MENSAGEM_ENVIO_EM_ANDAMENTO, MENSAGEM_TRAVA_OCUPADA,
 }) | MENSAGENS_DE_LINK | {MENSAGEM_LINK_NOME}
 
 
@@ -95,10 +99,19 @@ class DocumentoRecusado(ValueError):
 
 
 def _travar_consultiva(prefixo, identificador):
-    """Trava consultiva transacional: libera no fim da transação atual. Chamar dentro de `transaction.atomic()`."""
+    """Trava consultiva transacional: libera no fim da transação atual. Chamar dentro de `transaction.atomic()`.
+
+    A espera tem teto (`ESPERA_DA_TRAVA_ENVIO`, PR 138 G3): trava ocupada além dele vira recusa com texto claro, não fila
+    sem fim. `set_config(..., true)` vale só nesta transação, então o teto não vaza para outras."""
     chave = (prefixo << 32) | (identificador & 0xFFFFFFFF)
     with connections[DEFAULT_DB_ALIAS].cursor() as consulta:
-        consulta.execute('SELECT pg_advisory_xact_lock(%s)', [chave])
+        consulta.execute("SELECT set_config('lock_timeout', %s, true)", [ESPERA_DA_TRAVA_ENVIO])
+        try:
+            consulta.execute('SELECT pg_advisory_xact_lock(%s)', [chave])
+        except DatabaseError as erro:
+            if getattr(erro.__cause__, 'sqlstate', None) == _SQLSTATE_TRAVA_INDISPONIVEL:
+                raise DocumentoRecusado(MENSAGEM_TRAVA_OCUPADA) from None
+            raise
 
 
 def _travar_cota(fazenda_id):

@@ -161,7 +161,7 @@ _MENSAGEM_ARQUIVO_E_LINK = 'Envie um arquivo ou um link do Google Drive, não os
 def _recusa_de_documento(erro):
     """Recusa de regra (`DocumentoRecusado`) para o formulário: `(código, texto, onde)` como em `_gravar_envio`."""
     texto = str(erro)
-    if texto == documentos.MENSAGEM_ENVIO_EM_ANDAMENTO:
+    if texto in (documentos.MENSAGEM_ENVIO_EM_ANDAMENTO, documentos.MENSAGEM_TRAVA_OCUPADA):
         return 409, _texto_recusado(erro), None
     if texto == documentos.MENSAGEM_VALIDADE_INVALIDA:
         return 400, _texto_recusado(erro), 'validade'

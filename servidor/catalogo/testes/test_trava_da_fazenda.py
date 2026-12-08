@@ -1,0 +1,87 @@
+"""Trava consultiva da fazenda com espera limitada (PR 138, achado G3 ii, 016 T8.5).
+
+Antes, `pg_advisory_xact_lock` esperava sem limite: um envio parado segurava a fila inteira da fazenda. Agora a espera
+tem teto (`ESPERA_DA_TRAVA_ENVIO`) e o estouro vira recusa com texto claro, não um fio pendurado.
+"""
+
+import threading
+
+import pytest
+from django.db import DatabaseError, connection, connections, transaction
+
+from catalogo import documentos
+from catalogo.documentos import DocumentoRecusado
+
+FAZENDA_ID = 987_654
+CHAVE_DA_TRAVA = (documentos._PREFIXO_TRAVA_COTA << 32) | (FAZENDA_ID & 0xFFFFFFFF)
+
+
+def _segurar_trava_em_outra_conexao(segurando, liberar):
+    """Outra sessão pega a trava da fazenda e a mantém até `liberar`. A sessão é de outro fio, como um envio concorrente."""
+    try:
+        with transaction.atomic(), connection.cursor() as consulta:
+            consulta.execute('SELECT pg_advisory_xact_lock(%s)', [CHAVE_DA_TRAVA])
+            segurando.set()
+            liberar.wait(timeout=60)
+    finally:
+        connections.close_all()
+
+
+def test_trava_livre_passa_sem_recusa(transactional_db):
+    """Caminho feliz: sem outra sessão segurando a trava, a fazenda é travada e a transação segue."""
+    with transaction.atomic():
+        documentos._travar_cota(FAZENDA_ID)
+
+
+def test_trava_ocupada_recusa_com_mensagem_clara_em_vez_de_esperar_sem_fim(transactional_db, monkeypatch):
+    """Caminho infeliz: a trava está ocupada. A chamada tem de voltar dentro do teto com `MENSAGEM_TRAVA_OCUPADA`.
+
+    Sem a correção a chamada fica bloqueada até a outra sessão soltar (aqui, para sempre): o fio não termina no prazo e o
+    teste falha. A espera de teste é curta por `monkeypatch`, para o caso feliz do teto ser medido de verdade.
+    """
+    monkeypatch.setattr(documentos, 'ESPERA_DA_TRAVA_ENVIO', '200ms', raising=False)
+    segurando, liberar = threading.Event(), threading.Event()
+    dono = threading.Thread(target=_segurar_trava_em_outra_conexao, args=(segurando, liberar))
+    dono.start()
+    resultado = []
+    try:
+        assert segurando.wait(timeout=30), 'a outra sessão não pegou a trava'
+
+        def tentar():
+            try:
+                with transaction.atomic():
+                    documentos._travar_cota(FAZENDA_ID)
+                resultado.append('travou')
+            except BaseException as erro:  # noqa: BLE001 — o teste confere o que a chamada recebeu
+                resultado.append(erro)
+            finally:
+                connections.close_all()
+
+        tentativa = threading.Thread(target=tentar)
+        tentativa.start()
+        tentativa.join(timeout=10)
+        assert not tentativa.is_alive(), 'a chamada ficou esperando a trava sem limite'
+        (recebido,) = resultado
+        assert isinstance(recebido, DocumentoRecusado)
+        assert str(recebido) == documentos.MENSAGEM_TRAVA_OCUPADA
+    finally:
+        liberar.set()
+        dono.join(timeout=30)
+
+
+def test_erro_de_banco_que_nao_e_espera_de_trava_continua_erro(transactional_db):
+    """Caso negativo: só o SQLSTATE 55P03 (trava indisponível) vira recusa. Chave que o banco não aceita é erro real de
+    banco (o SQLSTATE exato depende do driver, então só se confere que não é 55P03)."""
+    with pytest.raises(DatabaseError) as informado:
+        with transaction.atomic():
+            documentos._travar_consultiva(1 << 40, 1)
+    assert not isinstance(informado.value, DocumentoRecusado)
+    assert getattr(informado.value.__cause__, 'sqlstate', None) != '55P03'
+
+
+def test_trava_ocupada_volta_como_409_na_casca():
+    """A recusa da trava é "em andamento" na tela (409), como o envio concorrente; outra recusa segue 400."""
+    from projeto.documentos_paginas import _recusa_de_documento
+
+    assert _recusa_de_documento(DocumentoRecusado(documentos.MENSAGEM_TRAVA_OCUPADA))[0] == 409
+    assert _recusa_de_documento(DocumentoRecusado('Validade inválida.'))[0] == 400
