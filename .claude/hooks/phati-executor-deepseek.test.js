@@ -1,7 +1,8 @@
-// Suíte do wrapper phati-executor-deepseek (fora do repositório, em ~/.local/bin, como o
-// wrapper gemini). Rodar: `node --test phati-executor-deepseek.test.js` dentro de .claude/hooks.
+// Suíte do wrapper phati-executor-deepseek (versionado em scripts/; a cópia instalada no PATH do
+// usuário é só cópia, ver .agents/skills/executores/SKILL.md). Rodar: `node --test phati-executor-deepseek.test.js` dentro de .claude/hooks.
 // Usa um opencode falso (PHATI_OPENCODE_BIN) e credencial falsa em diretório temporário:
-// nenhuma chave real é lida, impressa ou gravada no repositório.
+// nenhuma chave real é lida, impressa ou gravada no repositório. A raiz do repositório vem de
+// __dirname; nada depende de ~/ nem de /home/<usuário> (barreira: phati-executor-caminhos.test.js).
 
 'use strict';
 
@@ -12,8 +13,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const WRAPPER = process.env.PHATI_WRAPPER_DEEPSEEK || path.join(os.homedir(), '.local', 'bin', 'phati-executor-deepseek');
-const REPO = '/home/ubuntu/phati-dev';
+const REPO = path.resolve(__dirname, '..', '..');
+const WRAPPER = path.join(REPO, 'scripts', 'phati-executor-deepseek');
 // Fora do pico DeepSeek (sábado, 12h UTC), medido com .claude/hooks/deepseek-horario.js (rc 1).
 const FORA_DO_PICO = '2026-12-05T12:00:00Z';
 // Pico DeepSeek (terça, 02h UTC), medido com .claude/hooks/deepseek-horario.js (rc 0).
@@ -49,10 +50,18 @@ function ambiente() {
   fs.chmodSync(auth, 0o600);
   const pico = path.join(dir, 'pico');
   fs.mkdirSync(pico);
+  const plugin = path.join(dir, 'plugin.js');
+  fs.writeFileSync(plugin, '// falso\n');
+  const specs = path.join(dir, 'phati-specs');
+  fs.mkdirSync(specs);
   return {
     dir,
     log: path.join(dir, 'log'),
     base: {
+      PHATI_EXECUTORES_CONFIG: path.join(dir, 'sem-configuracao.env'),
+      PHATI_REPO: REPO,
+      PHATI_SPECS: specs,
+      PHATI_DEEPSEEK_PLUGIN: plugin,
       PHATI_OPENCODE_BIN: bin,
       PHATI_DEEPSEEK_PERFIL: perfil,
       PHATI_DEEPSEEK_AUTH_ARQUIVO: auth,
@@ -133,4 +142,20 @@ test('infeliz: cota esgotada vira status limite (código 7)', () => {
   const r = rodar([REPO, 'tarefa'], amb, { FAKE_MODO: 'limite' });
   assert.equal(r.status, 7);
   assert.match(r.stdout, /status: limite/);
+});
+
+test('configuração local supre o binário e o plugin; sem eles, falha fechado (código 3)', () => {
+  const amb = ambiente();
+  const cfg = path.join(amb.dir, 'executores.env');
+  fs.writeFileSync(cfg, `PHATI_OPENCODE_BIN=${amb.base.PHATI_OPENCODE_BIN}\nPHATI_DEEPSEEK_PLUGIN=${amb.base.PHATI_DEEPSEEK_PLUGIN}\n`);
+  const sem = { ...amb, base: { ...amb.base } };
+  delete sem.base.PHATI_OPENCODE_BIN;
+  delete sem.base.PHATI_DEEPSEEK_PLUGIN;
+  const ok = rodar([REPO, 'tarefa'], sem, { PHATI_EXECUTORES_CONFIG: cfg });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.equal(logDe(amb), 'cwd:' + REPO + '\n');
+
+  const semNada = rodar([REPO, 'tarefa'], sem);
+  assert.equal(semNada.status, 3);
+  assert.equal(motivoDe(semNada), 'binario_inexistente');
 });

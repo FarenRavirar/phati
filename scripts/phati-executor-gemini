@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+# uso: phati-executor-gemini <ph|tati> [--aprovado '<comando>']... <diretorio dentro da raiz do usuário> '<tarefa>'
+# ph = credencial google já salva no OpenCode (só a entrada google do arquivo de autenticação);
+# tati = arquivo de segredo local. Cada chave só enxerga a própria: sem fallback, sem troca.
+# Caminhos locais (binário, chaves, perfis, repositório, specs) não ficam neste arquivo: vêm de
+# variável de ambiente ou do arquivo de configuração local (.agents/skills/executores/SKILL.md).
+# Sem valor, a chamada falha fechado.
+
+CONFIG="${PHATI_EXECUTORES_CONFIG:-$HOME/.config/phati-executores/executores.env}"
+# Lê só as chaves conhecidas, sem executar o arquivo; variável já presente no ambiente vence.
+ler_config() {
+  [[ -f "$CONFIG" && ! -L "$CONFIG" ]] || return 0
+  local k v
+  while IFS='=' read -r k v || [[ -n "${k:-}" ]]; do
+    case "$k" in
+      PHATI_OPENCODE_BIN|PHATI_GEMINI_AUTH_ARQUIVO|PHATI_GEMINI_TATI_ARQUIVO|PHATI_GEMINI_PERFIL|PHATI_GEMINI_PLUGIN|PHATI_REPO|PHATI_SPECS|PHATI_GH_CONFIG_DIR)
+        [[ -n "${!k:-}" ]] || printf -v "$k" '%s' "$v" ;;
+    esac
+  done < "$CONFIG"
+}
+ler_config
+
+BIN="${PHATI_OPENCODE_BIN:-}"
+AUTH="${PHATI_GEMINI_AUTH_ARQUIVO:-}"
+ARQUIVO_TATI="${PHATI_GEMINI_TATI_ARQUIVO:-}"
+PERFIL="${PHATI_GEMINI_PERFIL:-}"
+PLUGIN="${PHATI_GEMINI_PLUGIN:-}"
+MODELO='google/gemini-3.5-flash-lite'
+# Raiz permitida para o diretório da tarefa: o home do usuário que roda o wrapper (não HOME do ambiente).
+RAIZ_UBUNTU="${PHATI_GEMINI_RAIZ:-$(getent passwd "$(id -un)" | cut -d: -f6 || true)}"
+REPO_PHATI="${PHATI_REPO:-$(cd -P -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)}"
+SPECS_PHATI="${PHATI_SPECS:-}"
+SKIP_SYSTEMD="${PHATI_SKIP_SYSTEMD_RUN:-1}"
+INICIO="$(date +%s)"
+TEMP_DIR=''
+CODIGO_SAIDA=0
+SAIDA_FINAL=0
+STATUS='entrada_invalida'
+MOTIVO=''
+CHAVE="${1:-}"
+
+limpar() { [[ -z "$TEMP_DIR" ]] || rm -rf -- "$TEMP_DIR"; }
+trap limpar EXIT
+
+resultado() {
+  local duracao=$(( $(date +%s) - INICIO ))
+  printf 'executor: gemini\nchave: %s\nmodelo: %s\ncodigo_saida: %s\nstatus: %s\nduracao_s: %s\n' \
+    "$CHAVE" "$MODELO" "$CODIGO_SAIDA" "$STATUS" "$duracao"
+  [[ -z "$MOTIVO" ]] || printf 'motivo: %s\n' "$MOTIVO"
+  exit "$SAIDA_FINAL"
+}
+
+falhar() { CODIGO_SAIDA="$1"; SAIDA_FINAL="$1"; STATUS="$2"; MOTIVO="${3:-}"; resultado; }
+
+# Chamada aninhada: o executor não chama o próprio wrapper para se auto-aprovar.
+# Mesma checagem do wrapper DeepSeek: marca PHATI_EXECUTOR_ATIVO no ambiente dos ancestrais.
+executor_ancestral() {
+  local pid=$$
+  while [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )); do
+    if [[ -r "/proc/$pid/environ" ]] \
+      && tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qx 'PHATI_EXECUTOR_ATIVO=1'; then
+      return 0
+    fi
+    pid="$(awk '/^PPid:/{print $2}' "/proc/$pid/status" 2>/dev/null)" || return 1
+    [[ -n "$pid" ]] || return 1
+  done
+  return 1
+}
+if executor_ancestral; then
+  falhar 2 entrada_invalida chamada_aninhada_do_executor
+fi
+
+[[ "$CHAVE" == ph || "$CHAVE" == tati ]] || falhar 2 entrada_invalida chave_invalida
+shift
+
+APROVADOS=()
+while true; do
+  case "${1:-}" in
+    --aprovado)
+      [[ -n "${2:-}" ]] || falhar 2 entrada_invalida aprovado_ausente
+      APROVADOS+=("$2")
+      shift 2
+      ;;
+    *) break ;;
+  esac
+done
+[[ "$#" -eq 2 ]] || falhar 2 entrada_invalida argumentos_invalidos
+diretorio="$1"; prompt="$2"
+[[ -n "$prompt" && ${#prompt} -le 20000 ]] || falhar 2 entrada_invalida tarefa_invalida
+# Sem raiz, o padrão "$RAIZ_UBUNTU"/* casaria qualquer caminho: falha fechado antes.
+[[ -n "$RAIZ_UBUNTU" && "$RAIZ_UBUNTU" == /* ]] || falhar 3 indisponivel raiz_ausente
+[[ -x "$BIN" ]] || falhar 3 indisponivel binario_inexistente
+[[ -f "$PLUGIN" && ! -L "$PLUGIN" ]] || falhar 3 indisponivel plugin_ausente
+[[ -f "$PERFIL" && ! -L "$PERFIL" ]] || falhar 3 indisponivel perfil_ausente
+
+alvo="$(realpath -e -- "$diretorio" 2>/dev/null)" || falhar 2 entrada_invalida diretorio_invalido
+[[ -d "$alvo" ]] || falhar 2 entrada_invalida diretorio_invalido
+[[ "$alvo" == "$RAIZ_UBUNTU"/* ]] || falhar 2 entrada_invalida diretorio_fora_da_raiz
+
+TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/phati-executor-gemini.XXXXXX")"
+chmod 700 -- "$TEMP_DIR"
+JSON_FILE="$TEMP_DIR/opencode.jsonl"; STDERR_FILE="$TEMP_DIR/stderr"
+mkdir -p -- "$TEMP_DIR/home" "$TEMP_DIR/config/opencode/plugins" "$TEMP_DIR/data/opencode" "$TEMP_DIR/cache" "$TEMP_DIR/state"
+cp -- "$PERFIL" "$TEMP_DIR/config/opencode/opencode.json"
+cp -- "$PLUGIN" "$TEMP_DIR/config/opencode/plugins/"
+
+# Credencial: escrita só no auth.json temporário da chave escolhida (modo 600, some no fim).
+# O Node lê a origem e não imprime nada; erro vira código 4 sem trecho de segredo.
+AUTH_TEMP="$TEMP_DIR/data/opencode/auth.json"
+if [[ "$CHAVE" == ph ]]; then
+  [[ -f "$AUTH" && ! -L "$AUTH" && "$(stat -c '%a' "$AUTH")" == 600 ]] || falhar 4 auth autenticacao_invalida
+else
+  [[ -f "$ARQUIVO_TATI" && ! -L "$ARQUIVO_TATI" && -s "$ARQUIVO_TATI" ]] || falhar 4 auth credencial_tati_ausente
+  [[ "$(stat -c '%a' "$ARQUIVO_TATI")" == 600 ]] || falhar 4 auth credencial_tati_permissao
+fi
+if ! node - "$CHAVE" "$AUTH" "$ARQUIVO_TATI" "$AUTH_TEMP" 2>/dev/null <<'NODE'
+const fs = require('node:fs');
+const [chave, authPath, tatiPath, destino] = process.argv.slice(2);
+try {
+  let google;
+  if (chave === 'ph') {
+    const dados = JSON.parse(fs.readFileSync(authPath, 'utf8'));
+    if (!dados || !dados.google || typeof dados.google !== 'object') process.exit(4);
+    google = dados.google;
+  } else {
+    const chaveTxt = fs.readFileSync(tatiPath, 'utf8').trim();
+    if (!chaveTxt) process.exit(4);
+    google = { type: 'api', key: chaveTxt };
+  }
+  fs.writeFileSync(destino, JSON.stringify({ google }), { mode: 0o600 });
+} catch {
+  process.exit(4);
+}
+NODE
+then
+  falhar 4 auth autenticacao_invalida
+fi
+
+extras=()
+extras+=("--property=BindPaths=$alvo")
+if [[ "$alvo" == "$REPO_PHATI" || "$alvo" == "$REPO_PHATI"/* ]]; then
+  [[ -d "$SPECS_PHATI" ]] || falhar 3 indisponivel phati_specs_ausente
+  extras+=("--property=BindPaths=$SPECS_PHATI")
+fi
+# opencode run desta versão não tem --dir: o diretório vem do cwd (systemd usa WorkingDirectory).
+comando=("$BIN" --standalone run --format json --agent build --model "$MODELO" "$prompt")
+cd -- "$alvo"
+export PHATI_APROVADOS="$(IFS=$'\n'; echo "${APROVADOS[*]}")"
+# Vigia o opencode: o cliente repete 429 com espera de horas (medido: retry de 13h15m
+# no plano gratuito). Ao ver provider.rate-limit corta o grupo de processos; passado o
+# prazo, corta também (código 124). Prazo: PHATI_GEMINI_PRAZO, padrão 900 s.
+PRAZO_EXECUCAO="${PHATI_GEMINI_PRAZO:-900}"
+vigiar() {
+  setsid "$@" </dev/null >"$JSON_FILE" 2>"$STDERR_FILE" &
+  local pid=$! inicio
+  inicio="$(date +%s)"
+  while kill -0 "$pid" 2>/dev/null; do
+    if grep -q 'provider.rate-limit' "$JSON_FILE" 2>/dev/null; then kill -- "-$pid" 2>/dev/null || true; break; fi
+    if (( $(date +%s) - inicio >= PRAZO_EXECUCAO )); then kill -- "-$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; return 124; fi
+    sleep 1
+  done
+  local rc=0
+  wait "$pid" 2>/dev/null || rc=$?
+  return "$rc"
+}
+if [[ "$SKIP_SYSTEMD" == 1 ]]; then
+  set +e
+  vigiar env -u GOOGLE_GENERATIVE_AI_API_KEY -u GEMINI_API_KEY \
+    XDG_CONFIG_HOME="$TEMP_DIR/config" XDG_DATA_HOME="$TEMP_DIR/data" \
+    XDG_CACHE_HOME="$TEMP_DIR/cache" XDG_STATE_HOME="$TEMP_DIR/state" \
+    OPENCODE_CONFIG="$TEMP_DIR/config/opencode/opencode.json" OPENCODE_DISABLE_AUTOUPDATE=1 \
+    PHATI_EXECUTOR_ATIVO=1 GH_CONFIG_DIR="${PHATI_GH_CONFIG_DIR:-$HOME/.config/gh}" GIT_TERMINAL_PROMPT=0 \
+    "${comando[@]}"
+  CODIGO_SAIDA="$?"; set -e
+else
+  unidade="phati-executor-gemini-$$"
+  limpar_unidade() { systemctl --user stop "$unidade" >/dev/null 2>&1 || true; }
+  trap 'limpar_unidade; limpar' EXIT
+  set +e
+  systemd-run --user --wait --collect --pipe --quiet "--unit=$unidade" \
+    --property=PrivateUsers=yes --property=ProtectSystem=strict --property=ProtectHome=tmpfs \
+    --property=PrivateTmp=yes --property=NoNewPrivileges=yes \
+    '--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6' \
+    "--property=BindReadOnlyPaths=$(dirname -- "$BIN")" \
+    "--property=BindReadOnlyPaths=$(dirname -- "$PERFIL")" \
+    "--property=BindPaths=$TEMP_DIR" "${extras[@]}" \
+    "--property=InaccessiblePaths=-$HOME/.ssh -$HOME/.codex -$HOME/.secrets -/run/docker.sock -/var/run/docker -/run/containerd -/run/lxd-installer.socket -/run/snapd.socket -/run/snapd-socket -/run/user/$(id -u)" \
+    "--property=WorkingDirectory=$alvo" -- /usr/bin/env -i \
+    "HOME=$TEMP_DIR/home" "XDG_DATA_HOME=$TEMP_DIR/data" "XDG_CACHE_HOME=$TEMP_DIR/cache" \
+    "XDG_CONFIG_HOME=$TEMP_DIR/config" "XDG_STATE_HOME=$TEMP_DIR/state" OPENCODE_CONFIG="$TEMP_DIR/config/opencode/opencode.json" PHATI_APROVADOS="$PHATI_APROVADOS" PHATI_EXECUTOR_ATIVO=1 \
+    OPENCODE_DISABLE_AUTOUPDATE=1 PATH=/usr/local/bin:/usr/bin:/bin \
+    "${comando[@]}" \
+    </dev/null >"$JSON_FILE" 2>"$STDERR_FILE"
+  CODIGO_SAIDA="$?"; set -e
+fi
+
+# Cota esgotada tem prioridade sobre o código de saída (o vigia pode ter cortado o processo).
+if grep -q 'provider.rate-limit' "$JSON_FILE" 2>/dev/null; then
+  STATUS='limite'; SAIDA_FINAL=7; MOTIVO='limite_api'; resultado
+fi
+
+PARSED="$TEMP_DIR/parsed"
+node - "$JSON_FILE" "$PARSED" <<'NODE'
+const fs = require('node:fs');
+const [input, output] = process.argv.slice(2);
+let texto = '', erros = [];
+for (const linha of fs.readFileSync(input, 'utf8').split(/\r?\n/)) {
+  if (!linha.trim()) continue;
+  let evento; try { evento = JSON.parse(linha); } catch { continue; }
+  if (evento.type === 'error') erros.push(evento.error?.message || evento.message || 'evento_error');
+  const candidato = evento.part?.text ?? evento.text ?? evento.message?.content;
+  if (typeof candidato === 'string') texto += candidato;
+}
+fs.writeFileSync(output + '.text', texto); fs.writeFileSync(output + '.error', erros.join('\n'));
+NODE
+cat -- "$PARSED.text"
+PENDENTE="$(grep -m1 'APROVACAO_PENDENTE:' "$PARSED.text" "$PARSED.error" "$STDERR_FILE" 2>/dev/null || true)"
+if [[ -n "$PENDENTE" ]]; then
+  printf 'aprovacao_pendente: %s\n' "${PENDENTE#*: }"
+  STATUS='aprovacao'; SAIDA_FINAL=8; MOTIVO='aprovacao_pendente'; resultado
+fi
+if [[ -s "$PARSED.error" ]]; then
+  erro_json="$(head -n 1 -- "$PARSED.error")"; printf 'ERRO: %s\n' "$erro_json" >&2
+  shopt -s nocasematch
+  if [[ "$erro_json" =~ rate|quota|limit|exhausted|429 ]]; then STATUS='limite'; SAIDA_FINAL=7; MOTIVO='limite_api'
+  elif [[ "$erro_json" =~ auth|unauthorized|401|login|api.?key ]]; then STATUS='auth'; SAIDA_FINAL=4; MOTIVO='autenticacao'
+  else STATUS='falha'; SAIDA_FINAL=1; MOTIVO='evento_error'; fi
+  shopt -u nocasematch
+elif [[ "$CODIGO_SAIDA" -eq 124 || "$CODIGO_SAIDA" -eq 137 ]]; then
+  STATUS='timeout'; SAIDA_FINAL=6
+elif [[ "$CODIGO_SAIDA" -eq 0 ]]; then
+  if [[ -s "$PARSED.text" ]]; then
+    STATUS='concluido'; SAIDA_FINAL=0
+  else
+    STATUS='falha'; SAIDA_FINAL=1; MOTIVO='saida_vazia'
+  fi
+else
+  erro_texto="$(cat -- "$STDERR_FILE")"; shopt -s nocasematch
+  if [[ "$erro_texto" =~ rate|quota|limit|exhausted|429 ]]; then STATUS='limite'; SAIDA_FINAL=7; MOTIVO='limite_api'
+  elif [[ "$erro_texto" =~ auth|unauthorized|401|login|api.?key ]]; then STATUS='auth'; SAIDA_FINAL=4; MOTIVO='autenticacao'
+  elif [[ "$erro_texto" =~ busy|locked|resource.unavailable ]]; then STATUS='ocupado'; SAIDA_FINAL=5; MOTIVO='executor_ocupado'
+  else STATUS='falha'; SAIDA_FINAL=1; MOTIVO='erro_execucao'; fi
+  shopt -u nocasematch
+fi
+resultado

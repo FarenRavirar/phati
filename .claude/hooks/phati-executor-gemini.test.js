@@ -1,7 +1,8 @@
-// Suíte do wrapper phati-executor-gemini (fora do repositório, em ~/.local/bin, como o
-// wrapper DeepSeek). Rodar: `node --test phati-executor-gemini.test.js` dentro de .claude/hooks.
+// Suíte do wrapper phati-executor-gemini (versionado em scripts/; a cópia instalada no PATH do
+// usuário é só cópia, ver .agents/skills/executores/SKILL.md). Rodar: `node --test phati-executor-gemini.test.js` dentro de .claude/hooks.
 // Usa um opencode falso (PHATI_OPENCODE_BIN) e arquivos de credencial falsos em diretório
-// temporário: nenhuma chave real é lida, impressa ou gravada no repositório.
+// temporário: nenhuma chave real é lida, impressa ou gravada no repositório. A raiz do repositório
+// vem de __dirname; nada depende de ~/ nem de /home/<usuário> (barreira: phati-executor-caminhos.test.js).
 
 'use strict';
 
@@ -12,8 +13,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const WRAPPER = process.env.PHATI_WRAPPER_GEMINI || path.join(os.homedir(), '.local', 'bin', 'phati-executor-gemini');
-const REPO = '/home/ubuntu/phati-dev';
+const REPO = path.resolve(__dirname, '..', '..');
+const WRAPPER = path.join(REPO, 'scripts', 'phati-executor-gemini');
 const CHAVE_PH = 'CHAVE-PH-FALSA-001';
 const CHAVE_TATI = 'CHAVE-TATI-FALSA-002';
 
@@ -40,10 +41,18 @@ function ambiente() {
   const tati = path.join(dir, 'gemini-tati');
   fs.writeFileSync(tati, `${CHAVE_TATI}\n`);
   fs.chmodSync(tati, 0o600);
+  // Specs falsa (o wrapper exige o diretório quando a tarefa é o próprio repositório) e raiz = pai do
+  // repositório, para o diretório da tarefa ficar dentro da raiz sem depender do usuário da máquina.
+  const specs = path.join(dir, 'phati-specs');
+  fs.mkdirSync(specs);
   return {
     dir,
     log: path.join(dir, 'log'),
     base: {
+      PHATI_EXECUTORES_CONFIG: path.join(dir, 'sem-configuracao.env'),
+      PHATI_REPO: REPO,
+      PHATI_SPECS: specs,
+      PHATI_GEMINI_RAIZ: path.dirname(REPO),
       PHATI_OPENCODE_BIN: bin,
       PHATI_GEMINI_PLUGIN: plugin,
       PHATI_GEMINI_PERFIL: perfil,
@@ -156,7 +165,7 @@ test('aprovação --aprovado chega ao opencode; argumentos a mais ou a menos sã
   assert.equal(motivoDe(aprovadoSemValor), 'aprovado_ausente');
 });
 
-test('diretório fora de /home/ubuntu é recusado', () => {
+test('diretório fora da raiz do usuário é recusado', () => {
   const amb = ambiente();
   const r = rodar(['ph', '/tmp', 'tarefa'], amb);
   assert.equal(r.status, 2);
@@ -194,4 +203,57 @@ test('chamada aninhada do executor é recusada antes de qualquer credencial', ()
   assert.equal(r.status, 2);
   assert.equal(motivoDe(r), 'chamada_aninhada_do_executor');
   assert.equal(logDe(amb), null);
+});
+
+// Sem a variável no ambiente, o caminho vem do arquivo de configuração local (nunca do versionado).
+function semVariaveis(amb, chaves) {
+  const base = { ...amb.base };
+  for (const chave of chaves) delete base[chave];
+  return { ...amb, base };
+}
+
+test('configuração local supre os caminhos que o ambiente não define', () => {
+  const amb = ambiente();
+  const cfg = path.join(amb.dir, 'executores.env');
+  fs.writeFileSync(cfg, [
+    `PHATI_OPENCODE_BIN=${amb.base.PHATI_OPENCODE_BIN}`,
+    `PHATI_GEMINI_AUTH_ARQUIVO=${amb.auth}`,
+    `PHATI_GEMINI_TATI_ARQUIVO=${amb.tati}`,
+    `PHATI_GEMINI_PERFIL=${amb.base.PHATI_GEMINI_PERFIL}`,
+    `PHATI_GEMINI_PLUGIN=${amb.base.PHATI_GEMINI_PLUGIN}`,
+    `PHATI_SPECS=${amb.base.PHATI_SPECS}`,
+  ].join('\n') + '\n');
+  const sem = semVariaveis(amb, ['PHATI_OPENCODE_BIN', 'PHATI_GEMINI_AUTH_ARQUIVO', 'PHATI_GEMINI_TATI_ARQUIVO', 'PHATI_GEMINI_PERFIL', 'PHATI_GEMINI_PLUGIN', 'PHATI_SPECS', 'PHATI_EXECUTORES_CONFIG']);
+  const r = rodar(['ph', REPO, 'tarefa'], sem, { PHATI_EXECUTORES_CONFIG: cfg });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(logDe(amb), 'chave:' + CHAVE_PH + '\naprov:\n');
+});
+
+test('variável do ambiente vence a configuração local', () => {
+  const amb = ambiente();
+  const cfg = path.join(amb.dir, 'executores.env');
+  fs.writeFileSync(cfg, 'PHATI_OPENCODE_BIN=/caminho/que/nao/existe\n');
+  const r = rodar(['ph', REPO, 'tarefa'], amb, { PHATI_EXECUTORES_CONFIG: cfg });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+test('sem binário em ambiente nem em configuração: falha fechado (código 3), opencode não é chamado', () => {
+  const amb = ambiente();
+  const sem = semVariaveis(amb, ['PHATI_OPENCODE_BIN']);
+  const r = rodar(['ph', REPO, 'tarefa'], sem);
+  assert.equal(r.status, 3);
+  assert.equal(motivoDe(r), 'binario_inexistente');
+  assert.equal(logDe(amb), null);
+});
+
+test('configuração local que não é arquivo comum (link simbólico) é ignorada', () => {
+  const amb = ambiente();
+  const alvo = path.join(amb.dir, 'real.env');
+  fs.writeFileSync(alvo, `PHATI_OPENCODE_BIN=${amb.base.PHATI_OPENCODE_BIN}\n`);
+  const link = path.join(amb.dir, 'link.env');
+  fs.symlinkSync(alvo, link);
+  const sem = semVariaveis(amb, ['PHATI_OPENCODE_BIN']);
+  const r = rodar(['ph', REPO, 'tarefa'], sem, { PHATI_EXECUTORES_CONFIG: link });
+  assert.equal(r.status, 3);
+  assert.equal(motivoDe(r), 'binario_inexistente');
 });
