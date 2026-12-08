@@ -60,6 +60,15 @@ def _fazendas(quantidade):
     return f'{quantidade} fazenda' if quantidade == 1 else f'{quantidade} fazendas'
 
 
+def _rodape_da_area(area):
+    """Rodapé do indicador de área: quantidade de fazendas e, quando há uma só procedência, a fonte e a data da área."""
+    rodape = _fazendas(area.fazendas)
+    if area.valor is None or area.fonte is None:
+        return f'{rodape} · Sem informação'
+    data = area.data.strftime('%d/%m/%Y') if area.data else 'Sem informação'
+    return f'{rodape} · {area.fonte} · {data}'
+
+
 def _indicadores(indicadores):
     """Os quatro indicadores do Início (telas.md §2). Ausente sai como `None` e o template mostra "Sem dados"; zero é número."""
     if indicadores is None:
@@ -68,7 +77,7 @@ def _indicadores(indicadores):
     pendentes = indicadores.camadas_pendentes
     return [
         {
-            'icone': 'map', 'rotulo': 'Área mapeada', 'unidade': 'ha', 'rodape': _fazendas(indicadores.area.fazendas),
+            'icone': 'map', 'rotulo': 'Área mapeada', 'unidade': 'ha', 'rodape': _rodape_da_area(indicadores.area),
             'valor': None if indicadores.area.valor is None else _ptbr(indicadores.area.valor, 1),
         },
         {
@@ -95,7 +104,7 @@ def _tabela_de_fazendas(linhas):
         {
             'nome': linha.fazenda.nome,
             'municipio': linha.fazenda.municipio or 'Sem dados',
-            'area': 'Sem dados' if linha.area is None else _ptbr(linha.area, 1),
+            'area': 'Sem dados' if linha.area is None else _ptbr(linha.area.valor, 1),
             'url': reverse('fazenda', kwargs={'empresa_id': linha.fazenda.empresa_id, 'fazenda_id': linha.fazenda.pk}),
         }
         for linha in linhas

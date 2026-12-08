@@ -1,8 +1,7 @@
 """A7 (R7, R14): a listagem de fazendas devolve só as autorizadas."""
 
-from datetime import datetime, timedelta, timezone as fuso_horario
+from datetime import date, datetime, timedelta, timezone as fuso_horario
 from uuid import uuid4
-from importlib import import_module
 
 import pytest
 from django.contrib.gis.geos import GEOSGeometry
@@ -11,7 +10,10 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from catalogo.models import Camada, Estudo, Feicao, Tema, VersaoCamada
-from permissao.models import Cargo, CargoPermissao, Permissao
+from catalogo.testes.suporte_area import feicao, item, nova_camada, revisao
+from catalogo.testes.suporte_revisao import na_revisao_vigente
+from permissao.models import Cargo, CargoPermissao
+from permissao.testes.suporte import recarregar_catalogo
 from territorio.cadastro import arquivar, criar_fazenda
 from django.core.exceptions import PermissionDenied
 
@@ -130,9 +132,8 @@ def test_pessoa_sem_concessao_lista_zero_empresas(cenario, fabrica_pessoa):
 
 @pytest.fixture
 def catalogo(db):
-    """Teste transacional esvazia o catálogo carregado pela migração; recria antes do `cenario` (mesmo molde de test_api)."""
-    for codigo, descricao, delegavel in (*import_module('permissao.migrations.0001_initial').ACOES, *import_module('permissao.migrations.0012_cargo_de_base').ACOES, *import_module('permissao.migrations.0013_ver_atividade').ACOES):
-        Permissao.objects.get_or_create(codigo=codigo, defaults={'descricao': descricao, 'delegavel': delegavel})
+    """Teste transacional esvazia o catálogo carregado pela migração; recria antes do `cenario`."""
+    recarregar_catalogo()
 
 
 @pytest.fixture
@@ -271,6 +272,7 @@ def _versao(enviou, fazenda, criada_em, sub_area=None):
     VersaoCamada.objects.filter(pk=versao.pk).update(criada_em=criada_em)
     if sub_area is not None:
         _feicao(versao, sub_area)
+    na_revisao_vigente(camada, enviou)  # spec 015, R9: a leitura só vê versão com item na revisão atual
     return versao
 
 
@@ -291,6 +293,24 @@ def test_listagem_feliz_traz_linhas_talhoes_e_contagens(cenario, plataforma):
 
 def test_area_sem_vigencia_e_none_nunca_zero(cenario, plataforma):
     assert {linha.area for linha in listar_fazendas(plataforma).linhas} == {None}
+
+
+def test_listagem_mostra_area_do_limite_vigente_e_sem_dados_sem_limite(cenario, plataforma):
+    estudo, camada, versao = nova_camada(cenario.f1, plataforma, data_referencia=date(2026, 1, 15))
+    feicao(versao, sub_area=cenario.t1)
+    revisao_ = revisao(estudo, plataforma)
+    item(revisao_, camada, versao, limite=True)
+
+    linhas = _por_nome(listar_fazendas(plataforma))
+
+    medida = linhas['F1'].area
+    assert medida is not None  # limite vigente: área calculada, nunca "Sem dados"
+    assert medida.fonte.startswith('Camada')  # fonte (camada e revisão) vem de `catalogo/area.py`
+    assert medida.data == date(2026, 1, 15)  # data de referência da versão
+    assert ',' in medida.formatada  # pt-BR: vírgula decimal
+    assert '.' in medida.formatada  # pt-BR: ponto de milhar
+    assert linhas['F2'].area is None  # sem limite: "Sem dados", nunca zero
+    assert linhas['FY'].area is None
 
 
 def test_atualizado_e_a_data_mais_recente_entre_criacao_e_versao(cenario, plataforma, fabrica_pessoa):
@@ -707,13 +727,14 @@ def test_versoes_mostram_so_as_feicoes_lidas_e_zero_e_contagem_real(cenario, fab
     leitora = fabrica_pessoa('Leitora do T1')
     conceder_direto(leitora, cenario.cargos_x['usuario'], cenario.t1)
     v1 = _versao(enviou, cenario.f1, DATA_VERSAO, sub_area=cenario.t1)
+    _feicao(v1, cenario.g2)  # a v1 também tem feição na G2: fora do alcance da leitora, não entra na contagem (filtro_de_alcance)
     v2 = VersaoCamada.objects.create(
         camada=v1.camada, empresa=cenario.x, fazenda=cenario.f1, numero=2, sistema_original='EPSG:4674',
         origem='Levantamento sintetico', hash_original='b' * 64, caminho_original='y.bin', enviada_por=enviou,
     )
-    _feicao(v2, cenario.g2)  # a v2 só tem feição na G2, fora do alcance da leitora
+    _feicao(v2, cenario.g2)  # a v2 só tem feição na G2, e nenhuma revisão a leva: não aparece na tabela
     linhas = [linha for linha in versoes_da_fazenda(leitora, cenario.f1) if linha.camada == v1.camada.nome]
-    assert [(linha.numero, linha.feicoes, linha.estado) for linha in linhas] == [(2, 0, 'em_analise'), (1, 1, 'em_analise')]
+    assert [(linha.numero, linha.feicoes, linha.estado) for linha in linhas] == [(1, 1, 'vigente')]  # negativo: v2 fora
 
 
 def test_contador_e_tabela_nao_contam_camada_fora_do_alcance(cenario, fabrica_pessoa, conceder_direto):

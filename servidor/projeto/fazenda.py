@@ -4,17 +4,17 @@ efetiva da pessoa permite. Na Divisão, o nó escolhe a área; a página da sub-
 O que cada pessoa pode fazer ali vem de `permissoes_efetivas`."""
 
 from django.urls import reverse
-from django.utils import timezone
 from django.views.decorators.http import require_GET
 
+from catalogo.area import fonte_e_data, item_do_limite_vigente, resolver_divisao
 from catalogo.estudos import linhas_de_estudo
 from pacote.pagina import fundo_da_pagina
 from permissao.pode import com_permissao, permissoes_efetivas, pode
 from projeto.escopo import resolver_escopo
+from projeto.documentos_paginas import acoes_de_armazenamento, acoes_de_categorias, aviso_do_feito, contexto_dos_anexos
 from projeto.ficha import SEM_INFORMACAO
 from projeto.mapa import chave_google, com_politica_do_mapa, mapa_ativo
 from projeto.paginas_autenticadas import exige_acao, exige_entrada, renderizar_na_casca
-from projeto.templatetags.componentes import selo_rotulo
 from projeto.territorio_paginas import acoes_do_alvo, resolver_sub_area
 from territorio.listagem import camadas_no_alcance, linha_da_fazenda, sub_areas_da_fazenda, versoes_da_fazenda
 from territorio.models import SubArea
@@ -53,25 +53,50 @@ def _area_escolhida(bruto, sub_areas):
     return next((s for s in sub_areas if s.pk == pk), None)
 
 
-def _ficha_da_area(empresa, fazenda, area, todas):
-    """Linhas da ficha (telas.md §4 Divisão). O modelo ainda não tem área, cultura nem fonte: "Sem dados" e "Sem informação",
-    nunca zero. Na raiz, o nível pai é a fazenda; o pai de um nó só aparece se a pessoa o alcança (`todas`). Chamar com
-    `com_permissao(..., 'ver')` aberto, porque lê o nome do nível."""
+def _valor_da_fonte(fonte, data, calculada):
+    if fonte is None:
+        return SEM_INFORMACAO
+    data_formatada = data.strftime('%d/%m/%Y') if data else SEM_INFORMACAO
+    metodo = f' · {calculada.metodo}' if calculada is not None else ''
+    return f'{fonte} · {data_formatada}{metodo}'
+
+
+def _ficha_da_area(empresa, fazenda, area, todas, pessoa):
+    """Linhas da ficha e o item da divisão vigente (telas.md §4 Divisão). Área e cultura vêm da divisão vigente
+    (`catalogo/area.py`), com fonte e data; sem dado, "Sem dados" e "Sem informação", nunca zero. Na raiz, o nível pai é
+    a fazenda; o pai de um nó só aparece se a pessoa o alcança (`todas`). Chamar com `com_permissao(..., 'ver')` aberto,
+    porque lê o nome do nível."""
     if area.pai_id is None:
         rotulo_pai, pai = 'Fazenda', fazenda.nome
     else:
         visivel = next((s for s in todas if s.pk == area.pai_id), None)
         rotulo_pai, pai = nome_do_nivel(empresa, area.nivel - 1), visivel.nome if visivel else SEM_INFORMACAO
-    return [('Área', 'Sem dados'), ('Cultura', SEM_INFORMACAO), (rotulo_pai, pai), ('Fonte', SEM_INFORMACAO)]
+    # Uma resolução só do item vigente para a área e a cultura: as duas leem a mesma revisão.
+    calculada, cultura, item = resolver_divisao(pessoa, area)
+    valor_area = 'Sem dados' if calculada is None else f'{calculada.formatada} ha (calculada)'
+    valor_cultura = SEM_INFORMACAO if cultura is None else ', '.join(cultura.valores)
+    fonte, data = fonte_e_data(calculada, cultura)
+    valor_fonte = _valor_da_fonte(fonte, data, calculada)
+    return [('Área', valor_area), ('Cultura', valor_cultura), (rotulo_pai, pai), ('Fonte', valor_fonte)], item
 
 
-def _linhas_da_tabela(versoes):
-    """Células da tabela de camadas (`COLUNAS_CAMADAS`). Situação pelo mesmo rótulo do Selo; sem rótulo conhecido, "Sem informação"."""
-    return [
-        [v.camada, f'v{v.numero}', str(v.feicoes), selo_rotulo(v.estado) or SEM_INFORMACAO,
-         timezone.localtime(v.enviada_em).strftime('%d/%m/%Y'), v.enviada_por or SEM_INFORMACAO]
-        for v in versoes
-    ]
+def _urls_da_divisao(requisicao, empresa, fazenda, item):
+    """Atalhos da ficha para o histórico e a exportação do estudo da divisão vigente (R11, R16). O histórico exige `ver`
+    na fazenda inteira; a exportação, `exportar_dados`, como a rota que responde 404 sem ela. O limite vigente pode estar
+    em estudo diferente da divisão: o link aponta para o estudo do próprio item de limite."""
+    if not pode(requisicao.user, 'ver', fazenda):
+        return None, None, None
+    kwargs = {'empresa_id': empresa.pk, 'fazenda_id': fazenda.pk, 'estudo_id': item.revisao.estudo_id} if item is not None else None
+    historico = reverse('estudo_historico', kwargs=kwargs) if kwargs is not None else None
+    exportar_divisao = exportar_limite = None
+    if pode(requisicao.user, 'exportar_dados', fazenda):
+        if kwargs is not None:
+            exportar_divisao = reverse('estudo_exportar', kwargs=kwargs) + '?tipo=divisao'
+        limite = item_do_limite_vigente(requisicao.user, fazenda)
+        if limite is not None:
+            kwargs_limite = {'empresa_id': empresa.pk, 'fazenda_id': fazenda.pk, 'estudo_id': limite.revisao.estudo_id}
+            exportar_limite = reverse('estudo_exportar', kwargs=kwargs_limite) + '?tipo=limite'
+    return historico, exportar_divisao, exportar_limite
 
 
 ABAS = ('mapa', 'divisao', 'camadas', 'estudos')  # spec 012, R21 e 014 R5: a desconhecida cai na primeira, como o filtro de situação
@@ -91,16 +116,20 @@ def _arquivadas(requisicao, empresa, escopo, arquivada):
 
 
 def _secao_divisao(requisicao, empresa, escopo, sub_areas):
-    """Área escolhida em `?area=`, a ficha dela e o subtítulo da Divisão. A escolha vale para a árvore e para as arquivadas, por isso
-    usa todas as sub-áreas que a pessoa alcança."""
+    """Área escolhida em `?area=`, a ficha dela, o subtítulo da Divisão e os atalhos do estudo da divisão. A escolha vale
+    para a árvore e para as arquivadas, por isso usa todas as sub-áreas que a pessoa alcança."""
     todas = sub_areas_da_fazenda(requisicao.user, escopo, arquivadas=None)
     area = _area_escolhida(requisicao.GET.get('area'), todas)
+    item = None
     with com_permissao(requisicao.user, 'ver'):
         nivel_um = nome_do_nivel(empresa, 1)
-        ficha = _ficha_da_area(empresa, escopo, area, todas) if area is not None else None
+        ficha = None
+        if area is not None:
+            ficha, item = _ficha_da_area(empresa, escopo, area, todas, requisicao.user)
     nas_areas = len(sub_areas)
     subtitulo = f'{sum(1 for s in sub_areas if s.nivel == 1)} {nivel_um} · {nas_areas} {"área" if nas_areas == 1 else "áreas"}'
-    return area, ficha, subtitulo
+    url_historico, url_exportar_divisao, url_exportar_limite = _urls_da_divisao(requisicao, empresa, escopo, item)
+    return area, ficha, subtitulo, url_historico, url_exportar_divisao, url_exportar_limite
 
 
 def _abas(requisicao, escopo, sub_areas):
@@ -169,6 +198,8 @@ def fazenda(requisicao, empresa_id, fazenda_id):
     efetivas = permissoes_efetivas(requisicao.user, escopo)
     # "Enviar camada" é botão próprio; o menu "Mais ações" não repete (telas.md §4). Arquivada: só "Desarquivar", pela tabela.
     acoes = acoes_do_alvo(escopo, efetivas, sem=('publicar_camada',), pessoa=requisicao.user)
+    acoes += acoes_de_armazenamento(requisicao.user, empresa)  # telas §9: "Armazenamento" em Mais ações, só com a ação
+    acoes += acoes_de_categorias(requisicao.user, empresa)  # telas §8: "Categorias de documento", só com a ação na empresa
     aba = requisicao.GET.get('aba', ABAS[0])
     aba = aba if aba in ABAS else ABAS[0]
     # Fazenda arquivada continua consultável por inteiro (R11): a árvore mostra tudo e não há seção separada.
@@ -180,15 +211,17 @@ def fazenda(requisicao, empresa_id, fazenda_id):
     cadastrar = next((a for a in acoes if a['rotulo'] == 'Cadastrar sub-área'), None)
     # Contadores das abas respeitam o alcance (R21): só o que a pessoa lê (`sub_areas` já vem filtrada; camadas por `catalogo.alcance`).
     abas = _abas(requisicao, escopo, sub_areas)
-    area, ficha, subtitulo_divisao = _secao_divisao(requisicao, empresa, escopo, sub_areas) if aba == 'divisao' else (None, None, None)
+    area, ficha, subtitulo_divisao, url_historico_divisao, url_exportar_divisao, url_exportar_limite = (
+        _secao_divisao(requisicao, empresa, escopo, sub_areas) if aba == 'divisao' else (None, None, None, None, None, None)
+    )
     versoes = versoes_da_fazenda(requisicao.user, escopo) if aba == 'camadas' else []
     # Aba Estudos (014 R5): lista com nome, tipo e a contagem do checklist; criar/arquivar/restaurar exigem `criar_estudo`.
     pode_criar_estudo = pode(requisicao.user, 'criar_estudo', escopo) and not arquivada
     linhas_estudos, linhas_estudos_arquivados, acoes_estudos, texto_vazio_estudos = _dados_dos_estudos(
         requisicao, empresa, escopo, pode_criar_estudo=pode_criar_estudo, aba=aba,
     )
-    # `area_da_fazenda` é None até a spec de vigência: o cabeçalho mostra "área sem dados", nunca zero.
-    # shortcut: área numérica sai sem vírgula decimal nem separador de milhar (R6), quando a vigência trouxer área: formatar no template ou num filtro.
+    # A área do cabeçalho vem de `catalogo.area` (limite vigente); sem limite vigente, `None` e a tela mostra "Sem dados", nunca zero.
+    # shortcut: área numérica sai sem vírgula decimal nem separador de milhar (R6): formatar no template ou num filtro.
     pacote = fundo_da_pagina(requisicao.user, escopo) if mapa_ativo() and aba == 'mapa' else None
     opcoes_fundo = _opcoes_de_fundo(pacote)
     enviar_camada = 'publicar_camada' in efetivas
@@ -199,11 +232,14 @@ def fazenda(requisicao, empresa_id, fazenda_id):
                 'pacote': pacote, 'opcoes_fundo': opcoes_fundo,
                 'area': area, 'area_id': area.pk if area is not None else None, 'ficha': ficha,
                 'subtitulo_divisao': subtitulo_divisao,
-                'colunas_camadas': COLUNAS_CAMADAS, 'linhas_camadas': _linhas_da_tabela(versoes),
+                'url_historico_divisao': url_historico_divisao, 'url_exportar_divisao': url_exportar_divisao,
+                'url_exportar_limite': url_exportar_limite,
+                'colunas_camadas': COLUNAS_CAMADAS, 'versoes_camadas': versoes,
                 'alinhar_camadas': [COLUNAS_CAMADAS.index('Feições')],
                 **_dados_das_acoes(area, consultar, cadastrar, acao_enviar),
                 'linhas_estudos': linhas_estudos, 'linhas_estudos_arquivados': linhas_estudos_arquivados,
-                'acoes_estudos': acoes_estudos, 'texto_vazio_estudos': texto_vazio_estudos}
+                'acoes_estudos': acoes_estudos, 'texto_vazio_estudos': texto_vazio_estudos,
+                'anexos': contexto_dos_anexos(requisicao, escopo), 'aviso_feito': aviso_do_feito(requisicao)}
     return com_politica_do_mapa(renderizar_na_casca(requisicao, 'fazenda.html', contexto, empresa=empresa, fazenda=escopo))
 
 

@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 
-from projeto import auditoria_paginas, busca, camadas_paginas, cargos_paginas, empresas, estudos_paginas, fazenda, inicio, mapa, monitor_google, paginas, paginas_acesso, pessoas_paginas, saude, sino, termos, territorio_paginas, tipos_estudo_paginas
+from projeto import auditoria_paginas, busca, camadas_paginas, cargos_paginas, categorias_dado_paginas, documentos_paginas, empresas, estudos_paginas, fazenda, inicio, mapa, monitor_google, paginas, paginas_acesso, pessoas_paginas, revisoes_paginas, saude, sino, termos, territorio_paginas, tipos_estudo_paginas
 from projeto.api import api
 
 _EMPRESA = 'empresa/<int:empresa_id>/'
@@ -72,9 +72,54 @@ _ESTUDOS = _FAZENDA + 'estudo/'
 ESTUDOS = [
     path(_ESTUDOS + 'novo', estudos_paginas.estudo_novo, name='estudo_novo'),
     path(_ESTUDOS + '<int:estudo_id>', estudos_paginas.estudo, name='estudo'),
+    path(_ESTUDOS + '<int:estudo_id>/exportar.geojson', territorio_paginas.estudo_exportar, name='estudo_exportar'),
     path(_ESTUDOS + '<int:estudo_id>/editar', estudos_paginas.estudo_editar, name='estudo_editar'),
     path(_ESTUDOS + '<int:estudo_id>/arquivar', estudos_paginas.estudo_arquivar, name='estudo_arquivar'),
     path(_ESTUDOS + '<int:estudo_id>/desarquivar', estudos_paginas.estudo_desarquivar, name='estudo_desarquivar'),
+    # Histórico e revisão do estudo (spec 015, R11, R23, R25, T5.1).
+    path(_ESTUDOS + '<int:estudo_id>/historico', revisoes_paginas.historico, name='estudo_historico'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>', revisoes_paginas.revisao, name='estudo_revisao'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/tornar-vigente', revisoes_paginas.tornar_vigente_pagina, name='estudo_revisao_tornar'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/recusar', revisoes_paginas.recusar_pagina, name='estudo_revisao_recusar'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/conferir', revisoes_paginas.conferir, name='estudo_revisao_conferir'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/editar', revisoes_paginas.editar, name='estudo_revisao_editar'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/nova', revisoes_paginas.nova, name='estudo_revisao_nova'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/itens/<int:item_id>/editar', revisoes_paginas.item_editar, name='estudo_revisao_item_editar'),
+    path(_ESTUDOS + '<int:estudo_id>/revisoes/<int:numero>/itens/<int:item_id>/retirar', revisoes_paginas.item_retirar, name='estudo_revisao_item_retirar'),
+]
+
+# Anexos de documento (016 R7, R9, R10, R21, R24, R25, R26; T4.1): envio no molde aninhado, ações pelo `publico_id`,
+# categorias e armazenamento na empresa e a tela global da plataforma. A tela completa é a Fase 6.
+DOCUMENTOS = [
+    path(_FAZENDA + 'documentos', documentos_paginas.documentos_fazenda, name='documentos_fazenda'),
+    path(_ESTUDOS + '<int:estudo_id>/documentos', documentos_paginas.documentos_estudo, name='documentos_estudo'),
+    path(_ESTUDOS + '<int:estudo_id>/revisao/<int:revisao_id>/documentos', documentos_paginas.documentos_revisao,
+         name='documentos_revisao'),
+    path(_EMPRESA + 'categorias-de-documento', documentos_paginas.categorias, name='documentos_categorias'),
+    path(_EMPRESA + 'categorias-de-documento/<int:categoria_id>/editar', documentos_paginas.categoria_editar,
+         name='documento_categoria_editar'),
+    path(_EMPRESA + 'categorias-de-documento/<int:categoria_id>/arquivar', documentos_paginas.categoria_arquivar,
+         name='documento_categoria_arquivar'),
+    path(_EMPRESA + 'categorias-de-documento/<int:categoria_id>/desarquivar', documentos_paginas.categoria_desarquivar,
+         name='documento_categoria_desarquivar'),
+    # Categorias de dado (spec 016, decisão de 2026-12-08): tela e ações no molde das de documento.
+    path(_EMPRESA + 'categorias-de-dado', categorias_dado_paginas.categorias, name='categorias_dado'),
+    path(_EMPRESA + 'categorias-de-dado/<int:categoria_id>/editar', categorias_dado_paginas.categoria_editar,
+         name='categoria_dado_editar'),
+    path(_EMPRESA + 'categorias-de-dado/<int:categoria_id>/arquivar', categorias_dado_paginas.categoria_arquivar,
+         name='categoria_dado_arquivar'),
+    path(_EMPRESA + 'categorias-de-dado/<int:categoria_id>/desarquivar', categorias_dado_paginas.categoria_desarquivar,
+         name='categoria_dado_desarquivar'),
+    path(_EMPRESA + 'armazenamento', documentos_paginas.armazenamento, name='empresa_armazenamento'),
+    path(_EMPRESA + 'armazenamento/fazenda/<int:fazenda_id>', documentos_paginas.armazenamento_fazenda,
+         name='empresa_armazenamento_fazenda'),
+    path('anexos/<uuid:publico_id>', documentos_paginas.ficha, name='anexo_ficha'),
+    path('anexos/<uuid:publico_id>/baixar', documentos_paginas.baixar, name='anexo_baixar'),
+    path('anexos/<uuid:publico_id>/arquivar', documentos_paginas.arquivar, name='anexo_arquivar'),
+    path('anexos/<uuid:publico_id>/desarquivar', documentos_paginas.desarquivar, name='anexo_desarquivar'),
+    path('anexos/<uuid:publico_id>/validade', documentos_paginas.validade, name='anexo_validade'),
+    path('anexos/<uuid:publico_id>/eliminar', documentos_paginas.eliminar, name='anexo_eliminar'),
+    path('armazenamento-plataforma', documentos_paginas.armazenamento_plataforma, name='armazenamento_plataforma'),
 ]
 
 urlpatterns = [path('api/v1/', api.urls), path('painel/', admin.site.urls),
@@ -105,7 +150,7 @@ urlpatterns = [path('api/v1/', api.urls), path('painel/', admin.site.urls),
                path('camadas/', camadas_paginas.pendencias, name='camadas_pendencias'),  # 012 R25: envios aguardando publicação
                path('camadas/nova/', camadas_paginas.escolher_fazenda, name='camadas_escolher_fazenda'),  # 012 T8.4a: fazenda antes do envio
                path('', include('pacote.urls')),
-               *TERRITORIO, *CAMADAS, *PESSOAS, *CARGOS, *TIPOS_DE_ESTUDO, *ESTUDOS]
+               *TERRITORIO, *CAMADAS, *PESSOAS, *CARGOS, *TIPOS_DE_ESTUDO, *ESTUDOS, *DOCUMENTOS]
 
 # O padrão do Django renderiza o 500 sem a requisição, e sem ela o molde não leva o nonce da política de conteúdo.
 handler500 = 'projeto.paginas.erro_500'

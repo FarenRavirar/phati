@@ -18,9 +18,11 @@ from ninja.errors import HttpError
 from ninja.files import UploadedFile
 
 from catalogo import envios, publicacao
-from catalogo.alcance import alcance_de_feicoes, camada_visivel, filtro_de_alcance
+from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, classe_consultavel_da_camada, filtro_de_alcance,
+                              revisoes_atuais, versoes_visiveis)
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao
-from catalogo.models import AtributoVersao, Camada, EnvioCamada, Feicao, VersaoCamada
+from catalogo.models import (ESTADO_EM_ANALISE, AtributoVersao, Camada, EnvioCamada, Feicao, ItemRevisao,
+                             VersaoCamada)
 from catalogo.publicacao import AUSENTE, EnvioNaoEncontrado, RecusaPublicacao, publicar_envio
 from permissao.pode import exige_permissao, pode
 from territorio.models import Fazenda, SubArea
@@ -38,6 +40,8 @@ class EntradaPublicacao(Schema):
     ocultos: list[str] = []
     nos: list[int | None] = []
     coluna_no: str | None = None
+    limite: bool | None = None
+    coluna_cultura: str | None = None
     sistema_confirmado: bool = False
 
 
@@ -46,13 +50,19 @@ def _recusado(erros):
     return Status(422, {'detalhe': 'recusado', 'erros': erros})
 
 
-def _fazenda_visivel(acao):
-    """Alvo da rota por fazenda. Sem `pode` ou inexistente: 404 igual (R11)."""
+def _fazenda_visivel(acao, pelo_alcance=False):
+    """Alvo da rota por fazenda. Sem `pode` ou inexistente: 404 igual (R11). `pelo_alcance`: a leitura também vale com
+    `ver` só num nó da fazenda (spec 015, R9/A31: a lista de camadas mostra as que o nó alcança)."""
     def obter(requisicao, fazenda_id, **_):
         fazenda = Fazenda.objects.filter(pk=fazenda_id).first()
-        if fazenda is None or not pode(requisicao.user, acao, fazenda):
+        if fazenda is None:
             raise Fazenda.DoesNotExist()
-        return fazenda
+        if pode(requisicao.user, acao, fazenda):
+            return fazenda
+        alcance = alcance_de_feicoes(requisicao.user, fazenda) if pelo_alcance else None
+        if not alcance:  # sem nó alcançado: 404 igual ao de inexistente (R11)
+            raise Fazenda.DoesNotExist()
+        return SubArea.objects.get(pk=alcance[0])  # o alvo é um nó que a pessoa lê (como em `_camada_visivel`)
     return obter
 
 
@@ -68,15 +78,15 @@ def _envio_visivel(acao):
 
 def _camada_visivel(acao):
     """Alvo da rota por camada: a fazenda (ver na fazenda) ou um nó visível (plan.md:63: alvo SubArea ou Fazenda). Sem nenhum,
-    ou camada sem feição no alcance da pessoa: 404 igual ao de camada inexistente (R11; regra de `catalogo.alcance`)."""
+    ou camada sem item consultável com feição no alcance da pessoa: 404 igual ao de camada inexistente (R11; spec 015, A42)."""
     def obter(requisicao, camada_id, **_):
         camada = Camada.objects.filter(publico_id=camada_id).select_related('fazenda').first()
-        if camada is None or not camada_visivel(requisicao.user, camada):
+        if camada is None or not classe_consultavel_da_camada(requisicao.user, camada):
             raise Camada.DoesNotExist()
         if pode(requisicao.user, acao, camada.fazenda):
             return camada.fazenda
         alcance = alcance_de_feicoes(requisicao.user, camada.fazenda)
-        assert alcance, 'camada visível sem nó alcançado: `camada_visivel` deveria ter barrado'  # lista não vazia aqui
+        assert alcance, 'camada consultável sem nó alcançado: `classe_consultavel_da_camada` deveria ter barrado'  # lista não vazia aqui
         return SubArea.objects.get(pk=alcance[0])
     return obter
 
@@ -160,14 +170,19 @@ def geometria(request, envio_id: UUID,
 @exige_permissao('publicar_camada', _envio_visivel('publicar_camada'))
 def publicar(request, envio_id: UUID, dados: EntradaPublicacao):
     envio = EnvioCamada.objects.get(publico_id=envio_id)
-    # Ausente e nulo explícito têm significados diferentes (spec 014, R7): omitido mantém o vínculo da camada existente;
-    # nulo remove e vira "não prevista". O schema não distingue sozinho; `model_fields_set` diz se o cliente mandou o campo.
-    camada_esperada_id = dados.camada_esperada_id if 'camada_esperada_id' in dados.model_fields_set else AUSENTE
+    # Ausente e nulo explícito têm significados diferentes (R15): omitido herda a marca do item anterior; nulo/falso
+    # remove; texto/verdadeiro define. O schema não distingue sozinho; `model_fields_set` diz se o cliente mandou o campo.
+    campos = dados.model_fields_set
+    camada_esperada_id = dados.camada_esperada_id if 'camada_esperada_id' in campos else AUSENTE
+    coluna_no = dados.coluna_no if 'coluna_no' in campos else AUSENTE
+    limite = dados.limite if 'limite' in campos else AUSENTE
+    coluna_cultura = dados.coluna_cultura if 'coluna_cultura' in campos else AUSENTE
     try:
         versao = publicar_envio(
             request.user, envio.pk, estudo_id=dados.estudo_id, metadados=dados.metadados, camada_id=_camada_pk(dados.camada_id),
             camada_esperada_id=camada_esperada_id, ocultos=tuple(dados.ocultos), nos=dados.nos,
-            coluna_no=dados.coluna_no, sistema_confirmado=dados.sistema_confirmado,
+            coluna_no=coluna_no, limite=limite, coluna_cultura=coluna_cultura,
+            sistema_confirmado=dados.sistema_confirmado,
         )
     except EnvioNaoEncontrado:
         raise EnvioCamada.DoesNotExist() from None
@@ -177,12 +192,21 @@ def publicar(request, envio_id: UUID, dados: EntradaPublicacao):
 
 
 @roteador.get('fazendas/{fazenda_id}/camadas', url_name='catalogo_camadas_listar', response={200: dict})
-@exige_permissao('ver', _fazenda_visivel('ver'))
+@exige_permissao('ver', _fazenda_visivel('ver', pelo_alcance=True))
 def camadas(request, fazenda_id: int, limite: Annotated[int, parametros.Query(ge=1, le=LIMITE_MAXIMO)] = LIMITE_PADRAO,
             deslocamento: Annotated[int, parametros.Query(ge=0)] = 0):
+    fazenda = Fazenda.objects.get(pk=fazenda_id)
+    camadas_pagina = list(camadas_visiveis(request.user, fazenda).order_by('id')[deslocamento:deslocamento + limite])
+    # Divisão do item atual visível (spec 015, R9/E10): o item em análise vale quando a pessoa a vê; senão, o da vigente.
+    # Só a página pedida é consultada, em uma leitura.
+    divisao_por_camada = {}
+    atuais = ItemRevisao.objects.filter(camada_id__in=[c.pk for c in camadas_pagina], revisao__in=revisoes_atuais(request.user, fazenda))
+    for camada_id, estado, coluna_no in atuais.values_list('camada_id', 'revisao__estado', 'coluna_no'):
+        if estado == ESTADO_EM_ANALISE or camada_id not in divisao_por_camada:
+            divisao_por_camada[camada_id] = bool(coluna_no)
     itens = [
-        {'camada_id': str(c.publico_id), 'nome': c.nome, 'divisao': c.coluna_no is not None}
-        for c in Camada.objects.filter(fazenda_id=fazenda_id).order_by('id')[deslocamento:deslocamento + limite]
+        {'camada_id': str(c.publico_id), 'nome': c.nome, 'divisao': divisao_por_camada.get(c.pk, False)}
+        for c in camadas_pagina
     ]
     return {'itens': itens, 'limite': limite, 'deslocamento': deslocamento}
 
@@ -194,6 +218,9 @@ def feicoes(request, camada_id: UUID, numero: int, limite: Annotated[int, parame
             busca: str | None = None):
     camada = Camada.objects.get(publico_id=camada_id)
     versao = VersaoCamada.objects.get(camada=camada, numero=numero)
+    # Versão pedida pelo número precisa estar numa revisão consultável (A8, A42): versão só em análise sem a ação é 404.
+    if not versoes_visiveis(request.user, camada.fazenda, consultaveis=True).filter(pk=versao.pk).exists():
+        raise VersaoCamada.DoesNotExist()
     alcance = alcance_de_feicoes(request.user, camada.fazenda)
     # Filtro único de leitura (`catalogo.alcance`): o ordinal também conta só o alcance, para não vazar a posição das feições de outros nós.
     filtro = filtro_de_alcance(alcance)

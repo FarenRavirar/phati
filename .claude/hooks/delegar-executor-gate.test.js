@@ -12,77 +12,202 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { decidir } = require('./delegar-executor-gate.js');
+const { decidir, bashPermitido, ehWrapperUnico } = require('./delegar-executor-gate.js');
 
 const HOOK = path.join(__dirname, 'delegar-executor-gate.js');
-// Raiz sintética do projeto: a regra é relativa a ela, não ao disco real.
+// Raiz sintética do projeto: a regra não depende do disco real.
 const RAIZ = path.resolve('/projeto');
-const sessaoPrincipal = (tool_name, file_path) => ({ tool_name, tool_input: { file_path }, cwd: RAIZ });
-const dentroDeSubagente = (tool_name, file_path) => ({ ...sessaoPrincipal(tool_name, file_path), agent_id: 'agent-abc123' });
+const sessaoPrincipal = (tool_name, tool_input) => ({ tool_name, tool_input, cwd: RAIZ });
+const dentroDeSubagente = (entrada) => ({ ...entrada, agent_id: 'phati-executor-deepseek' });
 const arq = (...partes) => path.join(RAIZ, ...partes);
+const bash = (command) => sessaoPrincipal('Bash', { command });
 
-test('sessão principal + código em servidor/ é negada e manda ao executor', () => {
-  const motivo = decidir(sessaoPrincipal('Edit', arq('servidor', 'comum', 'x.py')), RAIZ);
+// --- Edit/Write/NotebookEdit: qualquer arquivo do repositório é negado -------
+
+test('sessão principal + Edit em servidor/ é negada e manda ao executor', () => {
+  const motivo = decidir(sessaoPrincipal('Edit', { file_path: arq('servidor', 'comum', 'x.py') }), RAIZ);
   assert.ok(motivo, 'deveria negar');
   assert.match(motivo, /executor/);
-  assert.match(motivo, /subagent_type=executor/);
   assert.match(motivo, /phati-executor-codex/);
   assert.match(motivo, /phati-executor-deepseek/);
 });
 
 test('sessão principal + Write em navegador/ e scripts/ é negada', () => {
-  assert.ok(decidir(sessaoPrincipal('Write', arq('navegador', 'app.ts')), RAIZ));
-  assert.ok(decidir(sessaoPrincipal('Edit', arq('scripts', 'build.sh')), RAIZ));
+  assert.ok(decidir(sessaoPrincipal('Write', { file_path: arq('navegador', 'app.ts') }), RAIZ));
+  assert.ok(decidir(sessaoPrincipal('Edit', { file_path: arq('scripts', 'build.sh') }), RAIZ));
 });
 
-test('sessão principal + arquivo de teste fora de servidor/ é negada', () => {
-  assert.ok(decidir(sessaoPrincipal('Edit', arq('testes', 'test_x.py')), RAIZ));
+test('qualquer arquivo do repositório é negado, não só código', () => {
+  for (const alvo of [
+    arq('servidor', 'README.md'),
+    arq('specs', '005', 'tasks.md'),
+    arq('.specify', 'memory', 'x.md'),
+    arq('sessoes', 'a.json'),
+    arq('docs', 'a.yaml'),
+    arq('.claude', 'settings.json'),
+    arq('.claude', 'hooks', 'x.js'),
+    arq('.agents', 'skills', 'x', 'SKILL.md'),
+  ]) {
+    assert.ok(decidir(sessaoPrincipal('Edit', { file_path: alvo }), RAIZ), `deveria negar ${alvo}`);
+  }
 });
 
-test('subagente (agent_id presente) + .py passa', () => {
-  assert.equal(decidir(dentroDeSubagente('Edit', arq('servidor', 'comum', 'x.py')), RAIZ), null);
+test('NotebookEdit em arquivo do repositório é negado', () => {
+  const entrada = sessaoPrincipal('NotebookEdit', { notebook_path: arq('servidor', 'a.ipynb') });
+  assert.ok(decidir(entrada, RAIZ));
 });
 
-test('documento .md passa mesmo em pasta de código', () => {
-  assert.equal(decidir(sessaoPrincipal('Edit', arq('servidor', 'README.md')), RAIZ), null);
+test('scratchpad /tmp/claude-* passa para Edit/Write/NotebookEdit', () => {
+  assert.equal(decidir(sessaoPrincipal('Edit', { file_path: '/tmp/claude-abc/x.py' }), RAIZ), null);
+  assert.equal(decidir(sessaoPrincipal('Write', { file_path: '/tmp/claude-abc/notas.md' }), RAIZ), null);
+  assert.equal(decidir(sessaoPrincipal('NotebookEdit', { notebook_path: '/tmp/claude-abc/a.ipynb' }), RAIZ), null);
 });
 
-test('pastas de texto e config passam (specs, .specify, sessoes, docs, .claude)', () => {
-  assert.equal(decidir(sessaoPrincipal('Write', arq('specs', '005', 'tasks.md')), RAIZ), null);
-  assert.equal(decidir(sessaoPrincipal('Edit', arq('.specify', 'memory', 'x.md')), RAIZ), null);
-  assert.equal(decidir(sessaoPrincipal('Edit', arq('sessoes', 'a.json')), RAIZ), null);
-  assert.equal(decidir(sessaoPrincipal('Edit', arq('docs', 'a.yaml')), RAIZ), null);
-  assert.equal(decidir(sessaoPrincipal('Edit', arq('.claude', 'hooks', 'x.js')), RAIZ), null);
-});
-
-test('caminho fora do projeto passa (ex.: ~/.claude)', () => {
-  const fora = path.resolve('/outra', 'pasta', 'x.js');
-  assert.equal(decidir({ tool_name: 'Edit', tool_input: { file_path: fora }, cwd: RAIZ }, RAIZ), null);
-});
-
-test('extensão fora da lista de código passa (ex.: .txt em servidor/)', () => {
-  assert.equal(decidir(sessaoPrincipal('Edit', arq('servidor', 'notas.txt')), RAIZ), null);
-});
-
-test('ferramenta fora de Edit/Write/NotebookEdit passa', () => {
-  assert.equal(decidir({ tool_name: 'Read', tool_input: { file_path: arq('servidor', 'x.py') }, cwd: RAIZ }, RAIZ), null);
-});
-
-test('entrada malformada não derruba: sem tool_input, sem caminho, nula, texto', () => {
-  assert.equal(decidir(null, RAIZ), null);
-  assert.equal(decidir('texto', RAIZ), null);
-  assert.equal(decidir({ tool_name: 'Edit' }, RAIZ), null);
-  assert.equal(decidir({ tool_name: 'Edit', tool_input: 'x' }, RAIZ), null);
-  assert.equal(decidir({ tool_name: 'Edit', tool_input: { file_path: 42 } }, RAIZ), null);
-  assert.equal(decidir({ tool_name: 'Edit', tool_input: { file_path: '' } }, RAIZ), null);
-});
-
-test('NotebookEdit usa notebook_path; .ipynb não é código da lista e passa', () => {
-  const entrada = { tool_name: 'NotebookEdit', tool_input: { notebook_path: arq('servidor', 'a.ipynb') }, cwd: RAIZ };
+test('subagente (agent_id presente) escreve no repositório: passa', () => {
+  const entrada = dentroDeSubagente(sessaoPrincipal('Edit', { file_path: arq('servidor', 'comum', 'x.py') }));
   assert.equal(decidir(entrada, RAIZ), null);
 });
 
-// --- Mensagem lê o executor padrão do chat (HOME temporário) --------------
+test('executor do adaptador (marca de ambiente) edita, commita e dá push: passa', () => {
+  const anterior = process.env.PHATI_EXECUTOR_ADAPTADOR;
+  process.env.PHATI_EXECUTOR_ADAPTADOR = '1';
+  try {
+    assert.equal(decidir(sessaoPrincipal('Edit', { file_path: arq('servidor', 'comum', 'x.py') }), RAIZ), null);
+    assert.equal(decidir(bash('git commit -m x'), RAIZ), null);
+    assert.equal(decidir(bash('git push -u origin feat/x'), RAIZ), null);
+    assert.equal(decidir(bash('bash /tmp/opencode/run-commit.sh'), RAIZ), null);
+  } finally {
+    if (anterior === undefined) delete process.env.PHATI_EXECUTOR_ADAPTADOR;
+    else process.env.PHATI_EXECUTOR_ADAPTADOR = anterior;
+  }
+});
+
+test('a marca do executor não é forjável por comando nem por campo do payload', () => {
+  delete process.env.PHATI_EXECUTOR_ADAPTADOR;
+  // Variável inline no comando não muda o ambiente do processo do hook.
+  assert.ok(decidir(bash('PHATI_EXECUTOR_ADAPTADOR=1 git commit -m x'), RAIZ));
+  assert.ok(decidir(bash('PHATI_EXECUTOR_ADAPTADOR=1 npm test'), RAIZ));
+  // Campo no payload do agente também não vira marca de ambiente.
+  const forjado = { ...bash('git commit -m x'), PHATI_EXECUTOR_ADAPTADOR: '1', __phatiExecutor: true };
+  assert.ok(decidir(forjado, RAIZ));
+});
+
+test('ferramenta fora de Edit/Write/NotebookEdit/Bash passa', () => {
+  assert.equal(decidir(sessaoPrincipal('Read', { file_path: arq('servidor', 'x.py') }), RAIZ), null);
+});
+
+// --- Bash: negados -----------------------------------------------------------
+
+test('Bash fora da lista é negado: testes, sed, branch, commit e push', () => {
+  for (const comando of [
+    'npm run testes',
+    'npm test',
+    'pytest servidor/',
+    'node --test .claude/hooks/x.test.js',
+    'rtk node --test .claude/hooks/x.test.js',
+    "sed -i 's/a/b/' servidor/x.py",
+    'git switch -c feat/x',
+    'git checkout -b feat/x',
+    'git commit -m x',
+    'git push origin feat/x',
+    'rm -rf /tmp/x',
+    'docker exec phati-app-1 sh',
+  ]) {
+    assert.ok(decidir(bash(comando), RAIZ), `deveria negar: ${comando}`);
+  }
+});
+
+test('redirecionamento para arquivo é negado', () => {
+  assert.ok(decidir(bash('echo > arquivo'), RAIZ));
+  assert.ok(decidir(bash('cat arquivo > copia'), RAIZ));
+  assert.ok(decidir(bash('ls 2>&1'), RAIZ));
+  assert.ok(decidir(bash('npm test > /dev/null'), RAIZ));
+});
+
+test('substituição de comando executável é negada', () => {
+  assert.ok(decidir(bash('cat $(ls)'), RAIZ));
+  assert.ok(decidir(bash('cat `ls`'), RAIZ));
+  assert.ok(decidir(bash('rg "$(git status)"'), RAIZ));
+});
+
+test('encadear comando fora da lista é negado', () => {
+  assert.ok(decidir(bash('ls && npm test'), RAIZ));
+  assert.ok(decidir(bash('ls; rm -rf /tmp/x'), RAIZ));
+  assert.ok(decidir(bash('git status && pytest'), RAIZ));
+});
+
+test('shell por -c é negado, inclusive com env e nome dinâmico', () => {
+  assert.ok(decidir(bash("bash -c 'ls'"), RAIZ));
+  assert.ok(decidir(bash("sh -c 'git status'"), RAIZ));
+  assert.ok(decidir(bash("env bash -c 'ls'"), RAIZ));
+  assert.ok(decidir(bash("nice bash -c 'ls'"), RAIZ));
+  assert.ok(decidir(bash("timeout 5 bash -c 'ls'"), RAIZ));
+  assert.ok(decidir(bash("$SHELL -c 'ls'"), RAIZ));
+});
+
+// --- Bash: permitidos --------------------------------------------------------
+
+test('leitura estrita passa, com ou sem rtk e cd', () => {
+  for (const comando of [
+    'ls',
+    'ls -la',
+    'rtk ls',
+    'cd /tmp && ls',
+    'cat arquivo',
+    'rtk cat arquivo',
+    'head -n 10 arquivo',
+    'tail -n 10 arquivo',
+    'wc -l arquivo',
+    'rg padrao',
+    'rtk rg padrao',
+    'grep -r padrao .',
+    'date',
+    'git status',
+    'rtk git status',
+    'rtk bypass git status',
+    'git diff --stat',
+    'git log --oneline',
+    'docker ps',
+    'docker ps -a',
+    'ls | grep x',
+    'cd /tmp && cat arquivo | head -n 1',
+  ]) {
+    assert.equal(decidir(bash(comando), RAIZ), null, `deveria permitir: ${comando}`);
+  }
+});
+
+test('wrappers passam como comando único', () => {
+  assert.equal(decidir(bash("phati-executor-codex /projeto 'tarefa'"), RAIZ), null);
+  assert.equal(decidir(bash("phati-executor-deepseek /projeto 'tarefa'"), RAIZ), null);
+  assert.equal(decidir(bash("/home/ubuntu/.local/bin/phati-executor-codex /projeto 'tarefa'"), RAIZ), null);
+});
+
+test('argumento entre aspas do wrapper é opaco: texto hostil não é negado', () => {
+  const hostil = 'npm test; sed -i "s/a/b/" x; git switch -c y && echo > f';
+  assert.equal(decidir(bash(`phati-executor-codex /projeto '${hostil}'`), RAIZ), null);
+  assert.equal(decidir(bash(`phati-executor-deepseek /projeto "${hostil}"`), RAIZ), null);
+  assert.equal(decidir(bash("phati-executor-codex /projeto 'echo $(rm -rf /)'"), RAIZ), null);
+  assert.equal(decidir(bash('phati-executor-codex /projeto "$(rm -rf /)"'), RAIZ), null);
+});
+
+test('substituição fora de aspas no wrapper é negada', () => {
+  assert.ok(decidir(bash('phati-executor-codex /projeto `rm -rf /`'), RAIZ));
+  assert.ok(decidir(bash('phati-executor-codex /projeto $(rm -rf /)'), RAIZ));
+});
+
+test('wrapper encadeado com comando fora da lista é negado', () => {
+  assert.ok(decidir(bash("phati-executor-codex /projeto 'tarefa' && npm test"), RAIZ));
+  assert.ok(decidir(bash("phati-executor-codex /projeto 'tarefa'; rm x"), RAIZ));
+});
+
+test('bashPermitido e ehWrapperUnico reconhecem os casos de borda', () => {
+  assert.equal(ehWrapperUnico("phati-executor-codex /projeto 'x'"), true);
+  assert.equal(ehWrapperUnico("phati-executor-codex /projeto 'x' && ls"), false);
+  assert.equal(bashPermitido('git status'), true);
+  assert.equal(bashPermitido('git commit -m x'), false);
+});
+
+// --- Mensagem lê o executor padrão do chat (HOME temporário) ----------------
 
 function homeTemp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'delegar-executor-'));
@@ -97,37 +222,51 @@ function gravarEstado(home, id, estado) {
 test('estado deepseek cita phati-executor-deepseek', () => {
   const home = homeTemp();
   gravarEstado(home, 'sessao-ok', { padrao: 'deepseek', pedido_tarefa: null });
-  const entrada = { ...sessaoPrincipal('Edit', arq('servidor', 'x.py')), session_id: 'sessao-ok' };
+  const entrada = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: 'sessao-ok' };
   const motivo = decidir(entrada, RAIZ, home);
   assert.ok(motivo, 'deveria negar');
-  assert.match(motivo, /Delegue ao executor do chat: phati-executor-deepseek pelo Bash/);
-  assert.doesNotMatch(motivo, /subagent_type=executor/);
+  assert.match(motivo, /Delegue ao executor do chat: phati-executor-deepseek/);
+  assert.doesNotMatch(motivo, /phati-executor-codex/);
 });
 
 test('pedido de tarefa deepseek também cita o wrapper', () => {
   const home = homeTemp();
   gravarEstado(home, 'sessao-ok', { padrao: 'haiku', pedido_tarefa: 'deepseek' });
-  const entrada = { ...sessaoPrincipal('Edit', arq('servidor', 'x.py')), session_id: 'sessao-ok' };
-  assert.match(decidir(entrada, RAIZ, home), /phati-executor-deepseek pelo Bash/);
+  const entrada = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: 'sessao-ok' };
+  assert.match(decidir(entrada, RAIZ, home), /phati-executor-deepseek/);
 });
 
-test('sem estado cita subagent_type=executor', () => {
+test('sem estado cita os dois wrappers', () => {
   const home = homeTemp();
-  const entrada = { ...sessaoPrincipal('Edit', arq('servidor', 'x.py')), session_id: 'sessao-sem-estado' };
+  const entrada = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: 'sessao-sem-estado' };
   const motivo = decidir(entrada, RAIZ, home);
   assert.ok(motivo, 'deveria negar');
-  assert.match(motivo, /subagent_type=executor/);
-  assert.doesNotMatch(motivo, /Delegue ao executor do chat/);
+  assert.match(motivo, /phati-executor-codex/);
+  assert.match(motivo, /phati-executor-deepseek/);
 });
 
 test('session_id hostil cai na mensagem padrão', () => {
   const home = homeTemp();
   gravarEstado(home, 'sessao-ok', { padrao: 'deepseek', pedido_tarefa: null });
-  const entrada = { ...sessaoPrincipal('Edit', arq('servidor', 'x.py')), session_id: '../x' };
+  const entrada = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: '../x' };
   const motivo = decidir(entrada, RAIZ, home);
   assert.ok(motivo, 'deveria negar');
-  assert.match(motivo, /subagent_type=executor/);
-  assert.doesNotMatch(motivo, /Delegue ao executor do chat/);
+  assert.match(motivo, /phati-executor-codex/);
+});
+
+// --- Entrada malformada ------------------------------------------------------
+
+test('entrada malformada não derruba: nula, texto, sem tool_input', () => {
+  assert.equal(decidir(null, RAIZ), null);
+  assert.equal(decidir('texto', RAIZ), null);
+  assert.equal(decidir({ tool_name: 'Read' }, RAIZ), null);
+  assert.equal(decidir({ tool_name: 'Bash' }, RAIZ), null);
+  assert.equal(decidir({ tool_name: 'Bash', tool_input: { command: 42 } }, RAIZ), null);
+  assert.equal(decidir({ tool_name: 'Bash', tool_input: { command: '' } }, RAIZ), null);
+});
+
+test('Edit sem caminho falha fechado (nega)', () => {
+  assert.ok(decidir({ tool_name: 'Edit', tool_input: {} }, RAIZ));
 });
 
 // Ponta a ponta: stdin real, env real. Cobre o que o Claude Code de fato executa.
@@ -138,16 +277,30 @@ const rodar = (stdin) => spawnSync(process.execPath, [HOOK], {
   timeout: 5000,
 });
 
-test('ponta a ponta: sessão principal + .py emite deny em JSON e sai 0', () => {
-  const r = rodar(JSON.stringify(sessaoPrincipal('Edit', arq('servidor', 'x.py'))));
+test('ponta a ponta: sessão principal + Edit emite deny em JSON e sai 0', () => {
+  const r = rodar(JSON.stringify(sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') })));
   assert.equal(r.status, 0);
   const saida = JSON.parse(r.stdout);
   assert.equal(saida.hookSpecificOutput.permissionDecision, 'deny');
   assert.match(saida.hookSpecificOutput.permissionDecisionReason, /executor/);
 });
 
-test('ponta a ponta: subagente + .py não emite nada e sai 0', () => {
-  const r = rodar(JSON.stringify(dentroDeSubagente('Write', arq('servidor', 'x.py'))));
+test('ponta a ponta: sessão principal + bash fora da lista emite deny', () => {
+  const r = rodar(JSON.stringify(bash('npm test')));
+  assert.equal(r.status, 0);
+  const saida = JSON.parse(r.stdout);
+  assert.equal(saida.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(saida.hookSpecificOutput.permissionDecisionReason, /phati-executor/);
+});
+
+test('ponta a ponta: subagente + bash fora da lista não emite nada e sai 0', () => {
+  const r = rodar(JSON.stringify(dentroDeSubagente(bash('npm test'))));
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+});
+
+test('ponta a ponta: wrapper não emite nada e sai 0', () => {
+  const r = rodar(JSON.stringify(bash("phati-executor-codex /projeto 'tarefa'")));
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
 });

@@ -1,0 +1,21 @@
+{
+  "_fonte_pico": "https://api-docs.deepseek.com/quick_start/pricing (lido em 2026-12-05)",
+  "_fonte_feriados": "https://www.gov.cn/zhengce/content/202611/content_7085101.htm (aviso do Conselho de Estado, feriados de 2027)",
+  "_atualizar": "No fim de cada ano, conferir o aviso do Conselho de Estado e acrescentar o próximo ano em `feriados`. Ano sem lista aqui: vale só dia útil/fim de semana; como é conservador, dia útil em pico continua pedindo aprovação.",
+  "_regra": "Pico DeepSeek = seg-sex, 01:00-04:00 e 06:00-10:00 UTC, exceto feriados chineses. Sábado, domingo (mesmo de trabalho compensatório) e feriado são off-peak. Fonte única lida pelo hook executor-padrao-gate e pelo wrapper phati-executor-deepseek.",
+  "pico_utc": [[1, 4], [6, 10]],
+  "dias_uteis": [1, 2, 3, 4, 5],
+  "feriados": {
+    "2027": [
+      "2027-01-01", "2027-01-02", "2027-01-03",
+      "2027-02-05", "2027-02-06", "2027-02-07", "2027-02-08", "2027-02-09",
+      "2027-02-10", "2027-02-11", "2027-02-12", "2027-02-13",
+      "2027-04-03", "2027-04-04", "2027-04-05",
+      "2027-05-01", "2027-05-02", "2027-05-03", "2027-05-04", "2027-05-05",
+      "2027-06-09",
+      "2027-09-15",
+      "2027-10-01", "2027-10-02", "2027-10-03", "2027-10-04", "2027-10-05",
+      "2027-10-06", "2027-10-07"
+    ]
+  }
+}

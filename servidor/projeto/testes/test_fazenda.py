@@ -2,6 +2,7 @@
 com ações e abas (Mapa, Divisão e Camadas) cujos contadores respeitam o alcance."""
 
 import re
+from datetime import date
 from uuid import uuid4
 
 import pytest
@@ -9,6 +10,10 @@ from django.contrib.gis.geos import GEOSGeometry
 from django.test import Client
 
 from catalogo.models import Camada, Estudo, Feicao, Tema, VersaoCamada
+from catalogo.testes.suporte_area import atributo, feicao, item, nova_camada, revisao
+from catalogo.testes.suporte_revisao import na_revisao_vigente
+from permissao.models import CategoriaDado
+from projeto.testes.suporte_anexos_contagem import anexo, anexo_arquivado, anexo_eliminado, cargo_sem_baixar, cliente_com_concessao
 from territorio.models import Fazenda, SubArea
 
 
@@ -18,6 +23,11 @@ def _sem_nonce(resposta):
 
 def _caminho(empresa, fazenda):
     return f'/empresa/{empresa.pk}/fazenda/{fazenda.pk}/'
+
+
+def _cabecalho_anexos(html):
+    """Trecho da seção "Anexos" (do título ao fim do painel), para não casar contagem de outra seção."""
+    return html.split('>Anexos</h2>', 1)[1].split('</section>', 1)[0] if '>Anexos</h2>' in html else ''
 
 
 def _divisao(empresa, fazenda):
@@ -51,7 +61,55 @@ def _camada_na_fazenda(fazenda, enviou, sub_area=None):
     if sub_area is not None:
         geometria = GEOSGeometry('POLYGON((-48.40 -10.80,-48.30 -10.80,-48.30 -10.60,-48.40 -10.60,-48.40 -10.80))', srid=4674)
         Feicao.objects.create(versao=versao, empresa=fazenda.empresa, fazenda=fazenda, geometria=geometria, sub_area=sub_area, valores={})
+    na_revisao_vigente(camada, enviou)  # spec 015, R9: a leitura só vê camada com item na revisão atual
     return camada
+
+
+def test_ficha_mostra_so_ativos_no_cabecalho_da_secao_anexos(cliente_logado, conta, cenario, conceder_direto, arm):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    anexo_arquivado(cenario, cenario.f1, conta.pessoa)  # fora da contagem (decisão 20)
+    anexo_eliminado(cenario, cenario.f1, conta.pessoa)
+    texto = _cabecalho_anexos(_conteudo(cliente_logado.get(_caminho(cenario.x, cenario.f1))))
+    assert re.findall(r'\d+ anexos?', texto) == ['2 anexos']
+
+
+def test_ficha_singular_e_zero_com_permissao(cliente_logado, conta, cenario, conceder_direto, arm):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    assert re.findall(r'\d+ anexos?', _cabecalho_anexos(_conteudo(cliente_logado.get(_caminho(cenario.x, cenario.f1))))) == ['1 anexo']
+    assert re.findall(r'\d+ anexos?', _cabecalho_anexos(_conteudo(cliente_logado.get(_caminho(cenario.x, cenario.f2))))) == ['0 anexos']
+
+
+def test_ficha_sem_baixar_nao_tem_secao_nem_numero(cpf_novo, conceder_direto, cenario, conta, arm):
+    documento = anexo(cenario, cenario.f1, autor=conta.pessoa)
+    # Com a categoria do anexo: a permissão de baixar é o que falta, então é ela que esconde o número.
+    cliente = cliente_com_concessao(cpf_novo, conceder_direto, cargo_sem_baixar(cenario), cenario.x, (documento.categoria_dado,))
+    conteudo = _conteudo(cliente.get(_caminho(cenario.x, cenario.f1)))
+    assert '>Anexos</h2>' not in conteudo
+    assert re.findall(r'\d+ anexos?', conteudo) == []
+
+
+def test_ficha_tecnico_sem_categoria_nao_tem_numero(cpf_novo, conceder_direto, cenario, conta, arm):
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    cliente = cliente_com_concessao(cpf_novo, conceder_direto, cenario.cargos_x['tecnico'], cenario.x)  # sem categoria de dado
+    assert re.findall(r'\d+ anexos?', _conteudo(cliente.get(_caminho(cenario.x, cenario.f1)))) == []
+
+
+def test_ficha_sem_armazenamento_mostra_o_numero_do_banco(cliente_logado, conta, cenario, conceder_direto):
+    """P12 (2026-12-07): sem `CLOUDINARY_URL` a contagem segue, porque é do banco e o link conta; nunca um zero fabricado."""
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.f1, autor=conta.pessoa)
+    assert re.findall(r'\d+ anexos?', _conteudo(cliente_logado.get(_caminho(cenario.x, cenario.f1)))) == ['1 anexo']
+
+
+def test_ficha_de_fazenda_de_outra_empresa_da_404_sem_numero(cliente_logado, conta, cenario, conceder_direto, arm):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    anexo(cenario, cenario.fy, autor=conta.pessoa)
+    resposta = cliente_logado.get(_caminho(cenario.y, cenario.fy))
+    assert resposta.status_code == 404
+    assert b'anexo' not in resposta.content
 
 
 def test_arvore_de_tres_niveis_aparece_aninhada(cliente_logado, conta, cenario, conceder_direto):
@@ -157,6 +215,59 @@ def test_no_da_arvore_do_administrador_escolhe_a_area_na_propria_aba(cliente_log
     assert f'<a class="ag-arvore-no" href="/empresa/{cenario.x.pk}/fazenda/{cenario.f1.pk}/?aba=divisao&amp;area={cenario.g1.pk}"' in arvore
     assert '<span>G1</span><span class="ag-arvore-meta">Sem dados</span></a>' in arvore
     assert '/sub-area/' not in arvore
+
+
+def test_ficha_da_area_mostra_area_calculada_cultura_com_fonte_e_data(cliente_logado, conta, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    estudo, camada, versao = nova_camada(cenario.f1, conta.pessoa, data_referencia=date(2026, 1, 15))
+    atributo(versao, 'cultura')
+    feicao(versao, sub_area=cenario.t1, valores={'cultura': 'Soja'})
+    feicao(versao, sub_area=cenario.t1, valores={'cultura': 'Milho'})
+    item(revisao(estudo, conta.pessoa), camada, versao, coluna_no='NOME', coluna_cultura='cultura')
+
+    html = cliente_logado.get(f'{_divisao(cenario.x, cenario.f1)}&area={cenario.t1.pk}').content.decode()
+
+    assert re.search(r'<dt>Área</dt><dd>\d{1,3}(?:\.\d{3})*,\d ha \(calculada\)</dd>', html)  # pt-BR, nunca float cru
+    assert '<dt>Cultura</dt><dd>Milho, Soja</dd>' in html  # distintos, em ordem alfabética
+    assert '<dt>Fonte</dt><dd>' in html
+    assert '15/01/2026' in html
+    # Atalhos da divisão vigente: histórico do estudo da divisão e exportação só com `exportar_dados` (R11, R16).
+    assert f'href="/empresa/{cenario.x.pk}/fazenda/{cenario.f1.pk}/estudo/{estudo.pk}/historico"' in html
+    assert f'href="/empresa/{cenario.x.pk}/fazenda/{cenario.f1.pk}/estudo/{estudo.pk}/exportar.geojson?tipo=divisao"' in html
+
+
+def test_ficha_exporta_o_limite_vigente_que_esta_em_outro_estudo(cliente_logado, conta, cenario, conceder_direto):
+    # R16: a ficha expõe a exportação do limite vigente, que pode estar em estudo diferente da divisão.
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    estudo_divisao, camada, versao = nova_camada(cenario.f1, conta.pessoa)
+    feicao(versao, sub_area=cenario.t1)
+    item(revisao(estudo_divisao, conta.pessoa), camada, versao, coluna_no='NOME')
+    estudo_limite, camada_limite, versao_limite = nova_camada(cenario.f1, conta.pessoa)
+    feicao(versao_limite)
+    item(revisao(estudo_limite, conta.pessoa), camada_limite, versao_limite, limite=True)
+
+    html = cliente_logado.get(f'{_divisao(cenario.x, cenario.f1)}&area={cenario.t1.pk}').content.decode()
+
+    assert f'/estudo/{estudo_divisao.pk}/exportar.geojson?tipo=divisao' in html
+    assert f'/estudo/{estudo_limite.pk}/exportar.geojson?tipo=limite' in html
+    assert 'Exportar limite' in html
+
+
+def test_ficha_esconde_exportar_sem_exportar_dados_e_mantem_o_historico(
+        cliente_logado, conta, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['usuario'], cenario.f1)
+    estudo, camada, versao = nova_camada(cenario.f1, conta.pessoa)
+    feicao(versao, sub_area=cenario.t1)
+    item(revisao(estudo, conta.pessoa), camada, versao, coluna_no='NOME')
+    estudo_limite, camada_limite, versao_limite = nova_camada(cenario.f1, conta.pessoa)
+    item(revisao(estudo_limite, conta.pessoa), camada_limite, versao_limite, limite=True)
+
+    html = cliente_logado.get(f'{_divisao(cenario.x, cenario.f1)}&area={cenario.t1.pk}').content.decode()
+
+    assert f'/estudo/{estudo.pk}/historico' in html  # `ver` na fazenda basta para o histórico
+    assert '/exportar.geojson' not in html  # sem `exportar_dados`, nem a divisão nem o limite aparecem
+    assert 'Exportar limite' not in html
+
 
 
 def test_sub_areas_arquivadas_da_fazenda_viram_tabela_com_desarquivar_na_coluna_de_acoes(cliente_logado, conta, cenario, conceder_direto):
@@ -291,6 +402,17 @@ def test_cabecalho_mostra_o_municipio_cadastrado(cliente_logado, conta, cenario,
     assert 'Cidade Sintetica · área sem dados · atualizado em' in html
 
 
+def test_cabecalho_mostra_a_area_formatada_em_ptbr_com_fonte_e_data(cliente_logado, conta, cenario, conceder_direto):
+    conceder_direto(conta.pessoa, cenario.cargos_x['usuario'], cenario.f1)
+    estudo, camada, versao = nova_camada(cenario.f1, conta.pessoa, data_referencia=date(2026, 1, 15))
+    feicao(versao, sub_area=cenario.t1)
+    item(revisao(estudo, conta.pessoa), camada, versao, limite=True)
+    html = cliente_logado.get(_caminho(cenario.x, cenario.f1)).content.decode()
+    # Área do limite vigente em pt-BR (vírgula decimal e ponto de milhar), com a fonte e a data; nunca o float cru.
+    assert re.search(r'\d{1,3}(?:\.\d{3})*,\d ha \(calculada\) · Camada .+ · 15/01/2026 · atualizado em \d{2}/\d{2}/\d{4}', html)
+    assert ' 0 ha' not in html
+
+
 def test_abas_marcam_a_aba_aberta_e_o_mapa_e_o_padrao(cliente_logado, conta, cenario, conceder_direto):
     conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
     html = cliente_logado.get(_caminho(cenario.x, cenario.f1)).content.decode()
@@ -321,10 +443,12 @@ def test_aba_camadas_mostra_a_tabela_de_todas_para_quem_ve_a_fazenda_inteira(cli
     assert 'href="?aba=camadas" aria-current="page"' in html
     assert '<ul class="ag-arvore">' not in html
     assert 'regiao-mapa' not in html
-    assert f'<td>{da_fazenda.nome}</td><td>v1</td><td data-alinhar="direita">0</td><td>Em análise</td>' in html
-    assert f'<td>{da_g2.nome}</td><td>v1</td><td data-alinhar="direita">1</td><td>Em análise</td>' in html
+    assert (f'<td>{da_fazenda.nome}</td><td>v1</td><td data-alinhar="direita">0</td>'
+            '<td><span class="ag-selo" data-tom="sucesso">') in html  # situação em Selo, não texto solto
+    assert (f'<td>{da_g2.nome}</td><td>v1</td><td data-alinhar="direita">1</td>'
+            '<td><span class="ag-selo" data-tom="sucesso">') in html
     assert f'<td>{conta.pessoa.nome}</td>' in html  # "Por": quem enviou
-    assert 'Vigente' not in html  # sem vigência, a camada nunca aparece como vigente
+    assert 'Em análise' not in html  # sem revisão em análise criada, nenhuma linha sai como em análise
     assert 'Camadas da fazenda' in html
 
 
@@ -383,7 +507,8 @@ def test_aba_camadas_sem_nome_de_quem_enviou_mostra_sem_informacao(cliente_logad
     conta.pessoa.nome = ''
     conta.pessoa.save(update_fields=['nome'])
     html = _aba_camadas(cliente_logado, cenario)
-    assert f'<td>{camada.nome}</td><td>v1</td><td data-alinhar="direita">0</td><td>Em análise</td>' in html
+    assert (f'<td>{camada.nome}</td><td>v1</td><td data-alinhar="direita">0</td>'
+            '<td><span class="ag-selo" data-tom="sucesso">') in html
     assert '<td>Sem informação</td></tr>' in html
 
 
@@ -514,3 +639,15 @@ def test_area_fora_do_alcance_de_quem_so_ve_o_t1_nao_aparece(cliente_logado, con
     assert '<dl class="ag-ficha-area">' not in html
     assert 'G2' not in html
     assert 'Escolha uma área na árvore' in html
+
+
+def test_secao_de_anexos_aparece_para_o_administrador_com_aviso_sem_cloudinary(cliente_logado, conta, cenario, conceder_direto):
+    """Telas §1 (016 T6.2, P12 de 2026-12-07): seção "Anexos" com `baixar_documento`; sem `CLOUDINARY_URL` o aviso de R2 sai,
+    e "Enviar anexo" segue (o link funciona sem o provedor)."""
+    conceder_direto(conta.pessoa, cenario.cargos_x['administrador'], cenario.x)
+    CategoriaDado.objects.create(empresa=cenario.x, nome='Dado sintético')  # a seção pede categoria de dado (telas §1)
+    html = cliente_logado.get(_caminho(cenario.x, cenario.f1)).content.decode()
+    assert '<h2>Anexos</h2>' in html
+    assert 'Anexos desligados: configure CLOUDINARY_URL no servidor' in html
+    assert 'Enviar anexo' in html
+

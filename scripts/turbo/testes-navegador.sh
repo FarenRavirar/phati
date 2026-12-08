@@ -45,6 +45,7 @@ export PHATI_BANCO_APP_USUARIO=app
 export PHATI_BANCO_APP_SENHA="$(segredo_hex)"
 export PHATI_BANCO_REPLICADOR_SENHA="$(segredo_hex)"
 export PHATI_AMBIENTE=teste
+export PHATI_ARMAZENAMENTO_TESTE=memoria
 export PHATI_MAPA_TESTE_ATIVO=1
 export PHATI_MAPA_FUNDO_GOOGLE_ATIVO=0
 export PHATI_MAPA_GOOGLE_CHAVE=
@@ -112,3 +113,12 @@ compose up -d app_azul >/dev/null
 compose restart nginx >/dev/null
 esperar_entrar
 PHATI_PROVA_MAPA_DESLIGADO=1 rodar_playwright
+
+# Anexos desligados (016 R2, P12): sem armazenamento de teste e sem CLOUDINARY_URL, o servidor mostra o aviso; o link segue, o arquivo não tem download nem envio.
+export PHATI_MAPA_TESTE_ATIVO=1
+export PHATI_ARMAZENAMENTO_TESTE=
+export CLOUDINARY_URL=
+compose up -d app_azul >/dev/null
+compose restart nginx >/dev/null
+esperar_entrar
+PHATI_PROVA_ANEXOS_DESLIGADOS=1 rodar_playwright

@@ -19,10 +19,11 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET
 
-from catalogo.alcance import camadas_visiveis
+from catalogo.alcance import camadas_do_estudo_para_publicar
 from catalogo.ingestao import LIMITES_PADRAO
 from catalogo.models import Camada, CamadaEsperada, EnvioCamada, Estudo
 from catalogo.pendencias import fazendas_que_publicam, pendencias_da_pessoa
+from catalogo.revisao import camada_esperada_para_link, itens_de_trabalho, revisao_de_trabalho
 from permissao.pode import age_em_algum_escopo, com_permissao, permissoes_efetivas
 from projeto.ficha import SEM_INFORMACAO
 from projeto.mapa import com_politica_do_mapa, mapa_ativo
@@ -34,6 +35,8 @@ ACAO = 'publicar_camada'
 EMPRESA_DA_LISTA = re.compile(r'\d{1,18}')  # `?empresa=` da escolha de fazenda: só dígitos, como `EMPRESA_DO_SELETOR`
 # Id do envio no molde das URLs: `camadas.js` troca pelo id real. Igual ao de `camadas.js` (ENVIO_MODELO).
 ENVIO_MODELO = '00000000-0000-0000-0000-000000000000'
+# Valor dos selects de marca que mantém a do item anterior (R15/T5.3): `camadas.js` omite a chave nesse caso.
+MANTER_MARCA = '__manter__'
 # Texto e `accept` da zona de envio saem daqui e vão ao template; o limite vem de `LIMITES_PADRAO` (o mesmo da ingestão).
 ACEITA_NO_ENVIO = '.zip,.kml,.kmz,.geojson,.json'
 FORMATOS_DO_ENVIO = 'Shapefile em .zip (com .prj), KML, KMZ ou GeoJSON'  # telas.md §5, linha 174 (troca o texto de camadas_envio.html, linha 290)
@@ -86,28 +89,44 @@ def _pk(bruto):
     return int(bruto)
 
 
+def _estudo_pedido(fazenda, estudo_bruto):
+    """Estudo ativo da fazenda do `?estudo=`; id inválido ou de outra fazenda vira None, sem erro."""
+    estudo_id = _pk(estudo_bruto)
+    return Estudo.objects.filter(pk=estudo_id, fazenda=fazenda, arquivada_em__isnull=True).first() if estudo_id else None
+
+
+def _camada_esperada_pedida(estudo, camada_bruta):
+    """Camada esperada ativa do tema do estudo; id inválido ou de outro tema vira None."""
+    camada_id = _pk(camada_bruta)
+    return CamadaEsperada.objects.filter(pk=camada_id, tema_id=estudo.tema_id, arquivada_em__isnull=True).first() if camada_id else None
+
+
+def _camada_publicada_do_link(pessoa, fazenda, estudo, camada, camada_publica_bruta):
+    """Camada publicada do link, se visível à pessoa e vinculada à mesma camada esperada; senão None."""
+    try:
+        publico_id = UUID(camada_publica_bruta)
+    except (TypeError, ValueError, AttributeError):
+        return None
+    candidata = camadas_do_estudo_para_publicar(pessoa, estudo).filter(publico_id=publico_id).first()
+    if candidata is None:
+        return None
+    atual = camada_esperada_para_link(candidata, estudo, pessoa)
+    if atual is not None and atual.pk == camada.pk:
+        return candidata
+    return None
+
+
 def _contexto_pedido(pessoa, fazenda, estudo_bruto, camada_bruta, camada_publica_bruta):
     """Estudo ativo da fazenda, a camada esperada do tema e, se o link a trouxe, a camada publicada visível à pessoa e
     vinculada à mesma camada esperada. Estudo inválido é ignorado (sem erro e sem vazar nome), como o `?area=` da
     Divisão; o servidor confere de novo na criação do envio e na confirmação (R7/R8). A camada do link que não existe
     mais, saiu do alcance ou mudou de vínculo é recusada com aviso (R7): sem isso ela viraria um link sem camada e a
     confirmação pré-selecionaria outra pela camada esperada."""
-    estudo_id = _pk(estudo_bruto)
-    estudo = Estudo.objects.filter(pk=estudo_id, fazenda=fazenda, arquivada_em__isnull=True).first() if estudo_id else None
+    estudo = _estudo_pedido(fazenda, estudo_bruto)
     if estudo is None:
         return None, None, None, False
-    camada_id = _pk(camada_bruta)
-    camada = CamadaEsperada.objects.filter(pk=camada_id, tema_id=estudo.tema_id, arquivada_em__isnull=True).first() if camada_id else None
-    publicada = None
-    if camada is not None:
-        try:
-            publico_id = UUID(camada_publica_bruta)
-        except (TypeError, ValueError, AttributeError):
-            publico_id = None
-        if publico_id is not None:
-            publicada = camadas_visiveis(pessoa, fazenda).filter(
-                publico_id=publico_id, estudo=estudo, camada_esperada=camada,
-            ).first()
+    camada = _camada_esperada_pedida(estudo, camada_bruta)
+    publicada = _camada_publicada_do_link(pessoa, fazenda, estudo, camada, camada_publica_bruta) if camada is not None else None
     camada_do_link_invalida = bool(camada_publica_bruta) and publicada is None
     return estudo, camada, publicada, camada_do_link_invalida
 
@@ -175,10 +194,10 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
         # Só estudo ativo entra na publicação (014 R5); estudo arquivado depois do envio não volta à lista.
         estudos = list(Estudo.objects.filter(fazenda=fazenda, arquivada_em__isnull=True).select_related('tema').order_by('nome', 'pk'))
         # L4: só as camadas que a pessoa alcança (`catalogo.alcance`), sem vazar camada de outra sub-área.
-        camadas = list(camadas_visiveis(requisicao.user, fazenda).select_related('camada_esperada').order_by('nome', 'pk'))
-        por_estudo_camadas = {}
-        for camada in camadas:
-            por_estudo_camadas.setdefault(camada.estudo_id, []).append(camada)
+        por_estudo_camadas = {
+            estudo.pk: list(camadas_do_estudo_para_publicar(requisicao.user, estudo).select_related('camada_esperada').order_by('nome', 'pk'))
+            for estudo in estudos
+        }
         esperadas = list(
             CamadaEsperada.objects.filter(tema_id__in={e.tema_id for e in estudos}, arquivada_em__isnull=True)
             .order_by('tema_id', 'ordem_cadastro', 'pk')
@@ -190,12 +209,22 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
         # troca as opções e o tema quando o estudo muda, sem rota nova.
         camadas_por_estudo = {}
         for estudo in estudos:
+            itens = itens_de_trabalho(estudo, requisicao.user)
+            tem_trabalho = revisao_de_trabalho(estudo, requisicao.user) is not None
             camadas_por_estudo[str(estudo.pk)] = {
                 'tema': estudo.tema.nome,
                 'camadas': por_tema.get(estudo.tema_id, []),
                 'camadas_do_estudo': [
-                    {'valor': str(c.publico_id), 'rotulo': c.nome, 'camada_esperada': c.camada_esperada_id}
-                    for c in por_estudo_camadas.get(estudo.pk, [])
+                    # Com revisão de trabalho, camada sem item foi retirada: não herda a reserva (achado de revisão).
+                    {'valor': str(c.publico_id), 'rotulo': c.nome,
+                     'camada_esperada': (itens[c.pk].camada_esperada_id if c.pk in itens
+                                         else None if tem_trabalho else c.camada_esperada_id),
+                     # Marcas atuais do item de trabalho: o JS abre em "Manter" e omite a chave, em vez de removê-la.
+                     'coluna_no': itens[c.pk].coluna_no if c.pk in itens else '',
+                     'coluna_cultura': itens[c.pk].coluna_cultura if c.pk in itens else '',
+                     'limite': bool(itens[c.pk].limite) if c.pk in itens else None,
+                     'tem_item': c.pk in itens}
+                     for c in por_estudo_camadas.get(estudo.pk, [])
                 ],
                 'url': reverse('estudo', kwargs={'empresa_id': empresa_id, 'fazenda_id': fazenda.pk, 'estudo_id': estudo.pk}),
             }
@@ -225,6 +254,15 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
             )
         valor_camada_id = str(camada_existente['valor']) if camada_existente is not None else ''
         opcoes_camada_id = [{'valor': '', 'rotulo': 'Nova camada'}, *camadas_iniciais]
+        # Marcas (T5.3, R15): reenvio de item existente abre em "Manter" (o JS omite a chave); camada nova não tem
+        # "Manter". As colunas reais de divisão e cultura entram pelo `camadas.js`, a partir da prévia.
+        camada_tem_item = bool(camada_existente is not None and camada_existente.get('tem_item'))
+        valor_limite = MANTER_MARCA if camada_tem_item else ''
+        opcoes_limite = ([{'valor': MANTER_MARCA, 'rotulo': 'Manter limite atual'}] if camada_tem_item else []) + [
+            {'valor': '', 'rotulo': 'Sem limite'}, {'valor': 'sim', 'rotulo': 'Marcar como limite'}]
+        valor_cultura = MANTER_MARCA if camada_tem_item else ''
+        opcoes_cultura = ([{'valor': MANTER_MARCA, 'rotulo': 'Manter coluna de cultura atual'}] if camada_tem_item else []) + [
+            {'valor': '', 'rotulo': 'Sem coluna de cultura'}]
         campos = [
             campo('estudo_id', 'Estudo', valor=str(envio.estudo_id) if estudo_ativo is not None else '', tipo='select', obrigatorio=True,
                   opcoes=[{'valor': e.pk, 'rotulo': e.nome} for e in estudos]),
@@ -236,6 +274,12 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
             campo('origem', 'Origem', obrigatorio=True),
             # As colunas do arquivo entram depois, por `camadas.js`, da prévia; aqui só a opção "sem divisão".
             campo('coluna_no', 'Divisão da fazenda por coluna', tipo='select', opcoes=[{'valor': '', 'rotulo': 'Sem divisão por coluna'}]),
+            # Só para polígono: o `camadas.js` esconde em ponto ou linha, pela prévia (T5.3).
+            campo('limite', 'Limite da fazenda', valor=valor_limite, tipo='select', opcoes=opcoes_limite,
+                  ajuda='Só vale para camada de polígono.'),
+            # Habilitada só com divisão efetiva: o `camadas.js` liga e desliga pela escolha da divisão (T5.3).
+            campo('coluna_cultura', 'Coluna de cultura', valor=valor_cultura, tipo='select', opcoes=opcoes_cultura,
+                  ajuda='Só vale no item que é divisão.'),
         ]
         contexto = {'urls': _urls(empresa_id, fazenda.pk, envio.publico_id), 'vencido': envio.expira_em <= timezone.now(),
                     'sem_estudo': not estudos, 'campos': campos, 'etapas': ETAPAS, 'atual': 2,

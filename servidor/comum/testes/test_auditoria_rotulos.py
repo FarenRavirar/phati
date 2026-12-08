@@ -40,6 +40,12 @@ def test_resumos_mostram_so_o_que_importa_em_portugues():
     assert rotulo_e_resumo('auditoria_consultada', {'acao': 'pessoa_criada', 'empresa_id': 4})[1] == 'Filtros: acao=pessoa_criada, empresa_id=4.'
 
 
+def test_resumo_da_exportacao_distingue_csv_de_geojson():
+    assert rotulo_e_resumo('dados_exportados', {'quantidade': 3})[1] == '3 fazendas exportadas em CSV.'
+    assert rotulo_e_resumo('dados_exportados', {'quantidade': 3, 'formato': 'geojson'})[1] == '3 feições exportadas em GeoJSON.'
+    assert rotulo_e_resumo('dados_exportados', {'formato': 'geojson'})[1] == ''
+
+
 def test_resumo_nao_mostra_o_dado_que_o_detalhe_guarda_e_a_tela_nao_precisa():
     _, resumo = rotulo_e_resumo('titularidade_transferida', {'de': 1, 'para': 2, 'justificativa': 'texto livre do administrador'})
     assert 'texto livre' not in resumo
@@ -112,3 +118,43 @@ def test_edicao_com_nome_e_municipio_mostra_os_dois_e_sem_municipio_no_detalhe_n
     assert resumo == 'De "F1" para "F2". Município de "A" para "B".'
     assert 'Município' not in rotulo_e_resumo('fazenda_renomeada', {'nome_antigo': 'F1', 'nome_novo': 'F2'})[1]
 
+
+@pytest.mark.parametrize(('acao', 'detalhes', 'esperado'), [
+    ('revisao_aberta', {'numero': 3, 'nome': 'Estudo Solo'},
+     ('Revisão aberta', 'Revisão 3 do estudo "Estudo Solo".')),
+    ('revisao_alterada', {'numero': 2, 'edicao': 5},
+     ('Revisão alterada', 'Revisão 2, edição 5.')),
+    ('revisao_item_retirado', {'numero': 2, 'nome': 'Camada A'},
+     ('Camada retirada da revisão', 'Camada "Camada A" retirada da revisão 2.')),
+    ('revisao_tornada_vigente', {'numero': 2, 'numero_substituida': 1},
+     ('Revisão tornada vigente', 'Revisão 2 tornada vigente.')),
+    ('revisao_recusada', {'numero': 2},
+     ('Revisão recusada', 'Revisão 2 recusada.')),
+    ('revisao_conferida', {'numero': 2, 'edicao_conferida': 4},
+     ('Revisão conferida', 'Revisão 2 conferida.')),
+])
+def test_texto_exato_das_acoes_da_revisao_de_estudo(acao, detalhes, esperado):
+    assert rotulo_e_resumo(acao, detalhes) == esperado
+
+
+
+def test_cota_sem_limite_aparece_como_sem_limite_e_nunca_como_zero():
+    """016 R24: nulo é 'sem limite'; zero não é valor válido de cota e não pode aparecer no resumo."""
+    _, resumo = rotulo_e_resumo('cota_armazenamento_alterada', {'cota_anterior_bytes': None, 'cota_nova_bytes': 500})
+    assert resumo == 'Cota de armazenamento de sem limite para 500 bytes.'
+    _, resumo = rotulo_e_resumo('cota_armazenamento_alterada', {'cota_anterior_bytes': 500, 'cota_nova_bytes': None})
+    assert resumo == 'Cota de armazenamento de 500 bytes para sem limite.'
+
+
+def test_resumo_de_envio_mostra_o_tamanho_sem_nome_do_arquivo():
+    rotulo, resumo = rotulo_e_resumo('documento_enviado', {'tamanho_bytes': 60, 'nome_exibicao': 'laudo.pdf'})
+    assert rotulo == 'Documento enviado'
+    assert resumo == 'Documento de 60 bytes enviado.'
+    assert 'laudo.pdf' not in resumo
+
+
+def test_acoes_de_documento_sem_resumo_mostram_o_rotulo_sem_detalhe():
+    for acao in ('documento_arquivado', 'documento_categoria_criada', 'documento_validade_alterada'):
+        rotulo, resumo = rotulo_e_resumo(acao, {})
+        assert rotulo
+        assert resumo == ''

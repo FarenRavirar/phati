@@ -12,10 +12,11 @@ from django.db import transaction
 from django.utils import timezone
 
 from catalogo import original
-from catalogo.alcance import camadas_visiveis
+from catalogo.alcance import camadas_do_estudo_para_publicar
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao, ingerir_envio
 from catalogo.metadados import verificar_texto
 from catalogo.models import CamadaEsperada, EnvioCamada, Estudo
+from catalogo.revisao import camada_esperada_para_link
 from permissao.pode import com_permissao, pode
 
 # shortcut: validade inicial da prévia, a confirmar com o mantenedor (prazo de produto, não medido).
@@ -43,32 +44,52 @@ def _nome_camada(bruto):
     return nome
 
 
+def _estudo_da_janela(fazenda, estudo_id):
+    """Estudo ativo da fazenda; ausente na fazenda, arquivado ou inexistente recebe a mesma recusa."""
+    if estudo_id is None:
+        return None
+    estudo = Estudo.objects.filter(pk=estudo_id, fazenda=fazenda, arquivada_em__isnull=True).first()
+    if estudo is None:
+        raise RecusaIngestao(['estudo não encontrado nesta fazenda'])
+    return estudo
+
+
+def _esperada_da_janela(estudo, camada_esperada_id):
+    """Camada esperada ativa do tema do estudo (ou None); fora do tema ou inexistente recebe a mesma recusa."""
+    if camada_esperada_id is None:
+        return None
+    esperada = CamadaEsperada.objects.filter(pk=camada_esperada_id, arquivada_em__isnull=True).first()
+    if esperada is None or estudo is None or esperada.tema_id != estudo.tema_id:
+        raise RecusaIngestao(['camada esperada não encontrada neste estudo'])
+    return esperada
+
+
+def _camada_da_janela(pessoa, fazenda, estudo, esperada, camada_id):
+    """Camada publicada visível à pessoa e vinculada à camada esperada; sem vínculo ou fora do alcance, recusa."""
+    if camada_id is None:
+        return None
+    if esperada is None:
+        raise RecusaIngestao(['camada do envio exige camada esperada'])
+    candidata = camadas_do_estudo_para_publicar(pessoa, estudo).filter(publico_id=camada_id).first()
+    if candidata is not None:
+        atual = camada_esperada_para_link(candidata, estudo, pessoa)
+        if atual is not None and atual.pk == esperada.pk:
+            return candidata
+    raise RecusaIngestao(['camada não encontrada neste estudo'])
+
+
 def _contexto_da_janela(pessoa, fazenda, estudo_id, camada_esperada_id, camada_id):
     """Estudo, camada esperada e camada publicada que a janela do estudo passou ao envio (spec 014, R7). Fora da
     fazenda, arquivado ou de outro tema, a recusa é a mesma da publicação; nenhum contexto estranho chega a gravar a
-    linha. A camada do link precisa ser da fazenda e do estudo, visível à pessoa (`camadas_visiveis`) e vinculada à
-    camada esperada: o valor inválido ou de outra empresa recebe a mesma recusa, sem vazar o nome. `camada_id` sem
-    `camada_esperada_id` não tem vínculo a conferir e é recusado: o link do checklist só traz a camada junto da
-    esperada (R7)."""
-    estudo = None
-    if estudo_id is not None:
-        estudo = Estudo.objects.filter(pk=estudo_id, fazenda=fazenda, arquivada_em__isnull=True).first()
-        if estudo is None:
-            raise RecusaIngestao(['estudo não encontrado nesta fazenda'])
-    esperada = None
-    if camada_esperada_id is not None:
-        esperada = CamadaEsperada.objects.filter(pk=camada_esperada_id, arquivada_em__isnull=True).first()
-        if esperada is None or estudo is None or esperada.tema_id != estudo.tema_id:
-            raise RecusaIngestao(['camada esperada não encontrada neste estudo'])
-    camada = None
-    if camada_id is not None:
-        if esperada is None:
-            raise RecusaIngestao(['camada do envio exige camada esperada'])
-        camada = camadas_visiveis(pessoa, fazenda).filter(
-            publico_id=camada_id, estudo=estudo, camada_esperada=esperada,
-        ).first()
-        if camada is None:
-            raise RecusaIngestao(['camada não encontrada neste estudo'])
+    linha. A camada do link precisa ser do estudo, de quem tem `publicar_camada` (`camadas_do_estudo_para_publicar`) e vinculada à
+    camada esperada: o vínculo vem do item da revisão de trabalho (`camada_esperada_para_link`), com a reserva
+    `Camada.camada_esperada` só quando não há revisão de trabalho; camada retirada não volta pela reserva (spec 015,
+    R3/A41). O valor inválido ou de outra empresa recebe a mesma recusa,
+    sem vazar o nome. `camada_id` sem `camada_esperada_id` não tem vínculo a conferir e é recusado: o link do checklist
+    só traz a camada junto da esperada (R7)."""
+    estudo = _estudo_da_janela(fazenda, estudo_id)
+    esperada = _esperada_da_janela(estudo, camada_esperada_id)
+    camada = _camada_da_janela(pessoa, fazenda, estudo, esperada, camada_id)
     return estudo, esperada, camada
 
 

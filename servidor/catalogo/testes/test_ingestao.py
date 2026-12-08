@@ -605,3 +605,30 @@ def test_parser_que_devolve_estrutura_funda_e_recusado_por_profundidade(tmp_path
     monkeypatch.setattr(ingestao.json, 'loads', lambda *_args, **_kwargs: funda)
     assert recusa(arquivo(tmp_path, b'{"type": "FeatureCollection"}')) == PROFUNDIDADE_EXCEDIDA
 
+
+
+@pytest.mark.parametrize(
+    ('nome', 'familia'),
+    [
+        ('Point', 'ponto'),
+        ('MultiPoint', 'ponto'),
+        ('LineString', 'linha'),
+        ('MultiLineString', 'linha'),
+        ('Polygon', 'poligono'),
+        ('MultiPolygon', 'poligono'),
+    ],
+)
+def test_familia_da_geometria_normaliza_o_multi(nome, familia):
+    # Feliz: simples e Multi da mesma família caem na mesma família (o tipo da revisão depende disso).
+    assert ingestao.familia_da_geometria(nome) == familia
+
+
+@pytest.mark.parametrize('nome', ['GeometryCollection', 'LinearRing', 'MultiGeometry', 'Curve', ''])
+def test_familia_da_geometria_sem_familia_devolve_none(nome):
+    # Infeliz: tipo fora das três famílias, ou nome vazio, não vira família por acidente.
+    assert ingestao.familia_da_geometria(nome) is None
+
+
+def test_familia_da_geometria_so_remove_o_primeiro_multi():
+    # Borda: `replace(..., 1)` tira um só prefixo; "MultiMultiPoint" não é um tipo real e não vira ponto.
+    assert ingestao.familia_da_geometria('MultiMultiPoint') is None

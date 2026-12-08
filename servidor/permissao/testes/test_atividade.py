@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from django.utils import timezone
 
-from catalogo.models import Estudo, Tema
+from catalogo.models import Camada, CategoriaDocumento, Estudo, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
 from comum.auditoria import ACOES, auditar
 from comum.models import EventoAuditoria
 from territorio.models import Fazenda
@@ -14,7 +14,7 @@ from identidade import cpf as modulo_cpf
 from identidade.models import Pessoa
 from permissao import atividade
 from permissao.atividade import ACOES_DA_ATIVIDADE, atividade_visivel, pode_ver_atividade
-from permissao.models import Convite
+from permissao.models import Cargo, CargoPermissao, CategoriaDado, Convite
 from permissao.pode import com_permissao, esquecer, pode
 
 pytestmark = pytest.mark.django_db
@@ -255,7 +255,22 @@ def test_recusa_e_consulta_de_auditoria_nunca_aparecem(cenario, fabrica_pessoa, 
 
 def test_lista_fechada_deixa_de_fora_as_acoes_de_seguranca_e_as_exclusoes():
     assert ACOES_DA_ATIVIDADE <= ACOES
-    excluidas = {'convite_recusado', 'auditoria_consultada', 'redefinicao_pedida', 'redefinicao_confirmada', 'conta_bloqueada', 'acesso_reutilizado'}
+    # 016 R16/R24: eventos de anexo, categoria e cota entram na atividade, com visibilidade própria (`_acesso_ao_anexo`).
+    documentos = {
+        'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_validade_alterada',
+        'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
+        'documento_desarquivado', 'documento_categoria_desarquivada',
+        'documento_eliminado', 'cota_armazenamento_alterada',
+    }
+    assert documentos <= ACOES_DA_ATIVIDADE
+    excluidas = {'convite_recusado', 'auditoria_consultada', 'redefinicao_pedida', 'redefinicao_confirmada', 'conta_bloqueada',
+                 'acesso_reutilizado'}
+    # 015 R17/T3.5: os eventos de revisão entram na atividade, com a visibilidade de R9 (`ver_revisao_em_analise`, `_exige_analise`).
+    revisao = {
+        'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado',
+        'revisao_tornada_vigente', 'revisao_recusada', 'revisao_conferida',
+    }
+    assert revisao <= ACOES_DA_ATIVIDADE
     assert ACOES_DA_ATIVIDADE.isdisjoint(excluidas)
     assert ACOES - ACOES_DA_ATIVIDADE == excluidas
 
@@ -305,7 +320,8 @@ def test_lotes_pequenos_nao_perdem_nem_repetem_eventos(cenario, plataforma, even
     monkeypatch.setattr(atividade, 'TAMANHO_DO_LOTE', 2)  # força a leitura em vários lotes sobre os 5 de X
     ids = [linha['id'] for linha in _ler(plataforma, cenario.x, limite=50)]
     assert ids == sorted(ids, reverse=True)
-    assert len(ids) == len(set(ids)) == 5
+    assert len(ids) == 5
+    assert len(ids) == len(set(ids))
 
 
 def test_ver_atividade_vale_em_fazenda_arquivada(cenario, fabrica_pessoa, conceder_direto):
@@ -344,3 +360,285 @@ def test_pode_ver_atividade_e_a_mesma_regra_que_a_leitura(cenario, fabrica_pesso
     assert pode_ver_atividade(tecnico, cenario.x.pk) is False
     with com_permissao(tecnico, 'ver_atividade'):
         assert atividade_visivel(tecnico, cenario.x.pk) == []
+
+
+# --- revisão em análise na atividade (015 R9, R17; A39) ---------------------------------------------------------------
+
+def _versao_em_revisao(cenario, enviou, estado):
+    """Versão com item numa revisão do `estado`, que o teste pode virar vigente depois (um item, um estudo)."""
+    sufixo = uuid4().hex
+    tema = Tema.objects.create(empresa=cenario.x, nome=f'Tema {sufixo}')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome=f'Estudo {sufixo}')
+    camada = Camada.objects.create(estudo=estudo, empresa=cenario.x, fazenda=cenario.f1, nome=f'Camada {sufixo}')
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa=cenario.x, fazenda=cenario.f1, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintetico', hash_original='a' * 64, caminho_original='x.bin', enviada_por=enviou, estudo=estudo,
+    )
+    revisao = RevisaoEstudo.objects.create(
+        empresa=cenario.x, fazenda=cenario.f1, estudo=estudo, numero=1, estado=estado, criada_por=enviou, edicao=1,
+    )
+    ItemRevisao.objects.create(revisao=revisao, camada=camada, versao=versao, estudo=estudo, empresa=cenario.x, fazenda=cenario.f1)
+    return versao, revisao
+
+
+def test_evento_de_revisao_em_analise_so_para_quem_ve_a_analise(cenario, fabrica_pessoa, conceder_direto):
+    """A39: `camada_publicada` e `revisao_aberta` de revisão em análise somem de quem não tem `ver_revisao_em_analise`;
+    viram visíveis quando a revisão vira vigente. Administrador vê os dois o tempo todo."""
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Técnico X')
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    sem_analise = fabrica_pessoa('Curador sem análise')
+    base_curador = Cargo.objects.create(empresa=cenario.x, nome='Atividade sem análise', base='curador')
+    for codigo in ('ver', 'ver_atividade'):
+        CargoPermissao.objects.create(cargo=base_curador, permissao_id=codigo)
+    conceder_direto(sem_analise, base_curador, cenario.f1)
+    versao, revisao = _versao_em_revisao(cenario, tecnico, 'em_analise')
+    evento_versao = auditar('camada_publicada', tecnico, versao, cenario.x.pk, {'nome_camada': 'Camada', 'versao': 1}).pk
+    evento_revisao = auditar('revisao_aberta', tecnico, revisao, cenario.x.pk, {'estudo_id': revisao.estudo_id}).pk
+    assert {evento_versao, evento_revisao} <= _ids(admin, cenario.x)
+    ids = _ids(sem_analise, cenario.x)
+    assert evento_versao not in ids  # negativo: versão só em análise não aparece sem a ação
+    assert evento_revisao not in ids  # negativo: revisão em análise não aparece sem a ação
+    RevisaoEstudo.objects.filter(pk=revisao.pk).update(
+        estado='vigente', decidida_por=tecnico, decidida_em=timezone.now(), justificativa='Aprovação sintética',
+        resumo_mudanca='Resumo sintético',
+    )
+    ids = _ids(sem_analise, cenario.x)
+    assert evento_versao in ids  # a versão virou vigente: consultável por `ver`
+    assert evento_revisao in ids  # a revisão virou vigente: o evento segue a regra de `ver`
+
+
+# --- Eventos de anexo, categoria e cota (016 R16, R24): visibilidade própria e sem nome/URL/hash --------------------------
+
+
+class _Falso:
+    """Objeto com `pk`/`fazenda_id` e o nome de classe que `auditar` e `_lugar_do_alvo` leem (`Documento`, `CotaArmazenamento`)."""
+
+    def __init__(self, pk, fazenda_id=None):
+        self.pk = pk
+        self.fazenda_id = fazenda_id
+
+
+def _falso(nome, pk, fazenda_id=None):
+    return type(nome, (_Falso,), {})(pk, fazenda_id)
+
+
+def _documento(cenario, autor, *, estudo=None, revisao=None):
+    """`Documento` real (a visibilidade do evento consulta a revisão do documento; alvo falso não teria linha)."""
+    from catalogo.models import CategoriaDocumento, Documento
+    from permissao.models import CategoriaDado
+
+    marca = uuid4()
+    categoria = CategoriaDocumento.objects.create(empresa=cenario.x, nome=f'Laudo {marca}', validade_usual_dias=None)
+    dado = CategoriaDado.objects.create(empresa=cenario.x, nome=f'Dado {marca}')
+    return Documento.objects.create(
+        empresa=cenario.x, fazenda=cenario.f1, estudo=estudo, revisao=revisao, categoria_documento=categoria,
+        categoria_dado=dado, estado='ativo', tamanho_bytes=60, nome_exibicao='Laudo', extensao='pdf',
+        mime='application/pdf', sha256='a' * 64, cloud_public_id=f'anexos/{marca}', cloud_resource_type='image',
+        cloud_type='authenticated', cloud_format='pdf', criado_por=autor,
+    )
+
+
+def test_baixa_de_documento_aparece_so_para_quem_le_a_fazenda_do_documento(cenario, fabrica_pessoa, conceder_direto):
+    from comum.auditoria import auditar
+
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.f1, 'Técnico F1')
+    documento = _documento(cenario, tecnico)
+    evento = auditar('documento_baixado', tecnico, documento, cenario.x.pk,
+                     {'documento_id': documento.pk, 'tamanho_bytes': 60}).pk
+    curador_f1 = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    curador_f2 = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f2, 'Curador F2')
+    usuario = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['usuario'], cenario.f1, 'Usuário F1')
+    assert evento in _ids(curador_f1, cenario.x)
+    assert evento not in _ids(curador_f2, cenario.x)  # fazenda irmã: sem leitura do documento, sem evento
+    assert evento not in _ids(usuario, cenario.x)  # sem `ver_atividade`: o painel nem lista
+
+
+def test_evento_de_cota_so_para_o_administrador_da_empresa_inteira(cenario, fabrica_pessoa, conceder_direto):
+    from comum.auditoria import auditar
+
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    evento = auditar('cota_armazenamento_alterada', admin, _falso('CotaArmazenamento', 9, cenario.f1.pk), cenario.x.pk,
+                     {'fazenda_id': cenario.f1.pk, 'cota_anterior_bytes': None, 'cota_nova_bytes': 500}).pk
+    admin_f1 = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.f1, 'Admin só F1')
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.x, 'Curador X')
+    assert evento in _ids(admin, cenario.x)
+    assert evento not in _ids(curador, cenario.x)  # cota não é do Curador (R24)
+    assert evento not in _ids(admin_f1, cenario.x)  # o Administrador só de fazenda não ajusta cota, nem a vê
+
+
+def test_evento_de_categoria_aparece_ao_administrador_e_nao_ao_tecnico(cenario, fabrica_pessoa, conceder_direto):
+    from comum.auditoria import auditar
+
+    # Técnico com `ver_atividade` e autor do próprio evento: sem esse ajuste, o negativo seria só a falta de
+    # `ver_atividade` (ou a regra de nível), e não o portão de categoria (`gerenciar_categoria_documento`).
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Técnico com painel', base='tecnico', de_base=False)
+    CargoPermissao.objects.bulk_create(
+        CargoPermissao(cargo=cargo, permissao_id=c) for c in ('ver', 'ver_atividade'))
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cargo, cenario.x, 'Técnico com painel')
+    evento = auditar('documento_categoria_criada', tecnico, _falso('CategoriaDocumento', 4), cenario.x.pk,
+                     {'categoria_documento_id': 4}).pk
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin X')
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.x, 'Curador X')
+    assert evento in _ids(admin, cenario.x)
+    assert evento in _ids(curador, cenario.x)  # o Curador tem `gerenciar_categoria_documento`
+    assert evento not in _ids(tecnico, cenario.x)  # com `ver_atividade` e sendo o autor, só o portão de categoria barra
+
+
+def test_anexo_e_categoria_avaliam_as_acoes_em_todos_os_vinculos(cenario, fabrica_pessoa, conceder_direto):
+    """016 R16/R24: `baixar_documento` e `gerenciar_categoria_documento` valem em qualquer vínculo da pessoa, sem exigir
+    que seja o mesmo vínculo de `ver_atividade`; o escopo e o nível de leitura seguem os vínculos de `ver_atividade`."""
+    from comum.auditoria import auditar
+
+    def cargo(nome, *codigos):
+        novo = Cargo.objects.create(empresa=cenario.x, nome=nome, base='curador', de_base=False)
+        CargoPermissao.objects.bulk_create(CargoPermissao(cargo=novo, permissao_id=codigo) for codigo in codigos)
+        return novo
+
+    autor = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Técnico autor')
+    leitor = fabrica_pessoa('Leitor com vínculos distintos')
+    conceder_direto(leitor, cargo('Só painel', 'ver', 'ver_atividade'), cenario.x)
+    conceder_direto(leitor, cargo('Só documento', 'ver', 'baixar_documento'), cenario.f1)
+    conceder_direto(leitor, cargo('Só categoria', 'ver', 'gerenciar_categoria_documento'), cenario.x)
+    documento = _documento(cenario, autor)
+    de_documento = auditar('documento_baixado', autor, documento, cenario.x.pk,
+                           {'documento_id': documento.pk, 'tamanho_bytes': 60}).pk
+    de_categoria = auditar('documento_categoria_criada', autor, _falso('CategoriaDocumento', 4), cenario.x.pk,
+                           {'categoria_documento_id': 4}).pk
+    ids = _ids(leitor, cenario.x)
+    assert de_documento in ids
+    assert de_categoria in ids
+
+
+def test_desarquivamento_de_anexo_e_categoria_segue_a_visibilidade_do_arquivamento(cenario, fabrica_pessoa, conceder_direto):
+    """016 achado 3: `documento_desarquivado` e `documento_categoria_desarquivada` estão nas listas de visibilidade. O
+    leitor com `ver_atividade` no lugar e sem `baixar_documento` (ou `gerenciar_categoria_documento`) não vê o evento;
+    com a permissão, vê."""
+    from comum.auditoria import auditar
+
+    def cargo(nome, *codigos):
+        novo = Cargo.objects.create(empresa=cenario.x, nome=nome, base='curador', de_base=False)
+        CargoPermissao.objects.bulk_create(CargoPermissao(cargo=novo, permissao_id=codigo) for codigo in codigos)
+        return novo
+
+    # Autor com vínculo na empresa inteira: o nível dele precisa cobrir o lugar do evento de categoria (a empresa).
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Técnico X')
+    documento = _documento(cenario, tecnico)
+    de_documento = auditar('documento_desarquivado', tecnico, documento, cenario.x.pk,
+                           {'documento_id': documento.pk, 'categoria_documento_id': 4}).pk
+    de_categoria = auditar('documento_categoria_desarquivada', tecnico, _falso('CategoriaDocumento', 4), cenario.x.pk,
+                           {'categoria_documento_id': 4}).pk
+    # `ver_atividade` cobre a F1 e a X, com nível acima do autor (técnico), para que só a regra de anexo decida. A regra é
+    # um filtro sobre o painel: sem `baixar_documento` (ou `gerenciar_categoria_documento`), o evento some. Se a lista deixar
+    # de ter o evento, o painel geral o mostra e o negativo falha.
+    sem_permissao = fabrica_pessoa('Painel sem anexo')
+    conceder_direto(sem_permissao, cargo('Painel', 'ver', 'ver_atividade'), cenario.x)
+    com_documento = fabrica_pessoa('Painel com baixar')
+    conceder_direto(com_documento, cargo('Painel e baixar', 'ver', 'ver_atividade', 'baixar_documento'), cenario.f1)
+    com_categoria = fabrica_pessoa('Painel com categoria')
+    conceder_direto(com_categoria, cargo('Painel e categoria', 'ver', 'ver_atividade', 'gerenciar_categoria_documento'),
+                    cenario.x)
+    assert de_documento in _ids(com_documento, cenario.x)
+    assert de_categoria in _ids(com_categoria, cenario.x)
+    assert de_documento not in _ids(sem_permissao, cenario.x)
+    assert de_categoria not in _ids(sem_permissao, cenario.x)
+
+
+def test_linha_da_atividade_nao_leva_nome_url_nem_hash(cenario, fabrica_pessoa, conceder_direto):
+    from comum.auditoria import auditar
+
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.f1, 'Técnico F1')
+    documento = _documento(cenario, tecnico)
+    auditar('documento_enviado', tecnico, documento, cenario.x.pk, {
+        'documento_id': documento.pk, 'tamanho_bytes': 60, 'nome_exibicao': 'laudo-sintetico.pdf',
+        'cloud_public_id': 'anexos/x', 'url': 'https://exemplo.invalido/assinada', 'sha256': 'a' * 64,
+    })
+    linhas = [linha for linha in _ler(curador, cenario.x) if linha['acao'] == 'documento_enviado']
+    assert len(linhas) == 1
+    texto = repr(linhas[0])
+    assert 'laudo-sintetico' not in texto
+    assert 'anexos/x' not in texto
+    assert 'exemplo.invalido' not in texto
+    assert 'a' * 64 not in texto
+    assert linhas[0]['alvo'] == 'Documento'  # sem nome de alvo: a classe não tem nome para mostrar
+
+
+def test_documento_de_revisao_em_analise_segue_a_visibilidade_da_revisao(cenario, fabrica_pessoa, conceder_direto):
+    """016 R8/R16: o evento de documento de revisão em análise some para quem não tem `ver_revisao_em_analise`,
+    pela mesma regra de leitura (`catalogo/alcance`), em lote."""
+    from catalogo.testes.suporte_area import revisao as criar_revisao
+    from comum.auditoria import auditar
+    from permissao.models import Cargo, CargoPermissao
+
+    autor = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Técnico autor')
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo sintético')
+    revisao_em_analise = criar_revisao(estudo, autor, estado='em_analise')
+    documento = _documento(cenario, autor, estudo=estudo, revisao=revisao_em_analise)
+    evento = auditar('documento_baixado', autor, documento, cenario.x.pk,
+                     {'documento_id': documento.pk, 'tamanho_bytes': 60}).pk
+    com_analise = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador com análise')
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Curador sem análise', base='curador', de_base=False)
+    CargoPermissao.objects.bulk_create(
+        CargoPermissao(cargo=cargo, permissao_id=c) for c in ('ver', 'baixar_documento', 'ver_atividade'))
+    sem_analise = _quem(fabrica_pessoa, conceder_direto, cargo, cenario.f1, 'Curador sem análise')
+    assert evento in _ids(com_analise, cenario.x)
+    assert evento not in _ids(sem_analise, cenario.x)  # sem `ver_revisao_em_analise`, a revisão em análise some
+
+
+def test_eventos_de_anexo_nao_vazam_para_leitor_de_outra_empresa(cenario, fabrica_pessoa, conceder_direto):
+    from comum.auditoria import auditar
+
+    autor = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador autor X')
+    documento = _documento(cenario, autor)
+    eventos = {
+        auditar('documento_baixado', autor, documento, cenario.x.pk,
+                {'documento_id': documento.pk, 'tamanho_bytes': 60}).pk,
+        auditar('documento_categoria_criada', autor, _falso('CategoriaDocumento', 2), cenario.x.pk,
+                {'categoria_documento_id': 2}).pk,
+        auditar('cota_armazenamento_alterada', autor, _falso('CotaArmazenamento', 3, cenario.f1.pk), cenario.x.pk,
+                {'fazenda_id': cenario.f1.pk, 'cota_anterior_bytes': None, 'cota_nova_bytes': 5}).pk,
+    }
+    admin_y = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_y['administrador'], cenario.y, 'Admin Y')
+    assert not (eventos & _ids(admin_y, cenario.y))  # lendo a própria empresa, nada da X
+    assert not (eventos & _ids(admin_y, cenario.x))  # nem pedindo a empresa X por parâmetro
+
+
+def test_evento_de_categoria_de_dado_so_aparece_a_quem_gere_categoria_de_dado(cenario, fabrica_pessoa, conceder_direto):
+    # 016 R34: a visibilidade segue `gerenciar_categoria_dado`, não `gerenciar_categoria_documento` (o Curador tem só esta).
+    # O autor é de nível baixo (Usuário), para que só a guarda da ação decida: sem ela, Curador e Técnico veriam o evento.
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin dado')
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.x, 'Curador dado')
+    cargo_tecnico_com_atividade = Cargo.objects.create(empresa=cenario.x, nome='Técnico com atividade', base='tecnico', de_base=False)
+    CargoPermissao.objects.bulk_create(CargoPermissao(cargo=cargo_tecnico_com_atividade, permissao_id=c) for c in ('ver', 'ver_atividade'))
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cargo_tecnico_com_atividade, cenario.x, 'Técnico com atividade')
+    autor = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['usuario'], cenario.x, 'Usuário autor dado')
+    evento = auditar('categoria_dado_criada', autor, None, cenario.x.pk, {'categoria_dado_id': 1}).pk
+    assert evento in _ids(admin, cenario.x)
+    assert evento not in _ids(curador, cenario.x)
+    assert evento not in _ids(tecnico, cenario.x)
+
+
+def test_evento_de_categoria_de_dado_nao_sai_a_quem_so_gere_em_fazenda(cenario, fabrica_pessoa, conceder_direto):
+    # D180 e 016 R34: o serviço exige concessão da empresa inteira. A atividade usa a mesma regra, não uma versão sua:
+    # quem só gere categoria numa fazenda não vê o evento de categoria da empresa, mesmo com `ver_atividade` na empresa.
+    dupla = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.x, 'Curador com fazenda')
+    conceder_direto(dupla, cenario.cargos_x['administrador'], cenario.f1)
+    evento = auditar('categoria_dado_criada', dupla, None, cenario.x.pk, {'categoria_dado_id': 1}).pk
+    assert evento not in _ids(dupla, cenario.x)
+
+
+def test_evento_de_categoria_de_dado_mostra_o_nome_da_categoria(cenario, fabrica_pessoa, conceder_direto):
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin nome')
+    solo = CategoriaDado.objects.create(empresa=cenario.x, nome='Solo')
+    evento = auditar('categoria_dado_criada', admin, solo, cenario.x.pk, {'categoria_dado_id': solo.pk}).pk
+    linha = next(item for item in _ler(admin, cenario.x) if item['id'] == evento)
+    assert linha['alvo'] == 'Categoria de dado: Solo'
+
+
+def test_evento_de_categoria_de_documento_mostra_o_nome_da_categoria(cenario, fabrica_pessoa, conceder_direto):
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin categoria')
+    laudo = CategoriaDocumento.objects.create(empresa=cenario.x, nome='Laudo', validade_usual_dias=None)
+    evento = auditar('documento_categoria_criada', admin, laudo, cenario.x.pk, {'categoria_documento_id': laudo.pk}).pk
+    linha = next(item for item in _ler(admin, cenario.x) if item['id'] == evento)
+    assert linha['alvo'] == 'Categoria de documento: Laudo'

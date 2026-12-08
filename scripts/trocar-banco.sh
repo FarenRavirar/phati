@@ -96,6 +96,16 @@ marcador="$dir/troca-banco-em-curso"
 registrar() {
   printf '%s troca-banco %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sub" "$*" >> "$registro" 2>/dev/null || true
 }
+# Milissegundos do relógio monotônico de boot: `/proc/uptime` (centésimos) nunca anda para trás. `date +%s%3N` é relógio de
+# parede e o systemd-timesyncd o ajusta: medido, 11 deltas negativos (mínimo -860 ms) em 300 amostras, o que tornava pausa_ms
+# negativo. `/proc/uptime` deu 0 negativo no mesmo intervalo; a pausa nunca é negativa.
+agora_ms() {
+  local s inteiro frac
+  read -r s _ < /proc/uptime || { printf '0\n'; return 0; }
+  inteiro="${s%.*}"
+  frac="${s#*.}00"
+  printf '%s\n' "$(( inteiro * 1000 + 10#${frac:0:2} * 10 ))"
+}
 # Valor de `NOME` no `.env` (a última linha `NOME=` vence, como no Compose: medido com o Docker 29.10.1), sem as aspas que cercam o
 # valor inteiro; espaços internos ficam. Devolve só pela captura (`$(ler_env NOME)`): nunca imprime, para o segredo não sair em log.
 ler_env() {
@@ -350,7 +360,7 @@ pausar_pgb() {
   pausado=1
   pgb_console pgb1 PAUSE || erro "não consegui pausar pgb1 pelo console"
   pgb_console pgb2 PAUSE || erro "não consegui pausar pgb2 pelo console"
-  pausa_t0="$(date +%s%3N)"
+  pausa_t0="$(agora_ms)"
 }
 # Antes do RESUME da troca: devolve o `host=` anterior nos dois PgBouncer e recarrega. Depois do RESUME não há rollback.
 restaurar_host() {
@@ -522,7 +532,7 @@ preparar() {
   passo=resume
   resumir_pgb
   [[ "$pausado" == 0 ]] || erro "RESUME falhou no PgBouncer"
-  pausa_ms=$(( $(date +%s%3N) - pausa_t0 ))
+  pausa_ms=$(( $(agora_ms) - pausa_t0 ))
   registrar "OK pausa_ms=$pausa_ms"
   echo "preparar_ok pausa_ms=$pausa_ms"
 }
@@ -830,7 +840,7 @@ trocar_fisica() {
   comitado=1
   resumir_pgb
   [[ "$pausado" == 0 ]] || erro "RESUME falhou depois da troca de host: sem rollback automático (ver AVISO)"
-  pausa_ms=$(( $(date +%s%3N) - pausa_t0 ))
+  pausa_ms=$(( $(agora_ms) - pausa_t0 ))
   passo=limpeza
   sql_em "$ORIG" -At -c "SELECT pg_drop_replication_slot('$SLOT')" >/dev/null 2>&1 \
     || echo "AVISO: não consegui remover o slot $SLOT na origem: rode SELECT pg_drop_replication_slot('$SLOT'); na origem" >&2
@@ -948,7 +958,7 @@ SQL
   comitado=1
   resumir_pgb
   [[ "$pausado" == 0 ]] || erro "RESUME falhou depois da troca de host: sem rollback automático (ver AVISO)"
-  pausa_ms=$(( $(date +%s%3N) - pausa_t0 ))
+  pausa_ms=$(( $(agora_ms) - pausa_t0 ))
 
   passo=limpeza
   if sql_em "$NOVO" -f - >/dev/null <<SQL

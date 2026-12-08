@@ -6,6 +6,20 @@ from django.test import Client
 SENHA = 'cavalo azul sobe o morro'  # com espaços: R3 aceita
 
 
+def entrar_como(cpf_novo, conceder_direto, cargo, escopo):
+    """Pessoa sintética com o cargo no escopo, logada pela tela de entrar. Devolve pessoa e o cliente logado."""
+    from identidade.models import Pessoa
+
+    cpf = cpf_novo()
+    pessoa = Pessoa.objects.criar(nome='Pessoa sintética', email='fulana@exemplo.test', cpf=cpf)
+    pessoa.set_password(SENHA)
+    pessoa.save()
+    conceder_direto(pessoa, cargo, escopo)
+    cliente = Client()
+    assert cliente.post('/entrar', {'cpf': cpf, 'senha': SENHA}).status_code == 302
+    return SimpleNamespace(pessoa=pessoa, cliente=cliente)
+
+
 @pytest.fixture
 def conta(fabrica_pessoa, cpf_novo):
     """Pessoa com senha definitiva e o CPF em texto, para a tela de login."""
@@ -16,6 +30,17 @@ def conta(fabrica_pessoa, cpf_novo):
     pessoa.set_password(SENHA)
     pessoa.save()
     return SimpleNamespace(pessoa=pessoa, cpf=cpf, senha=SENHA)
+
+
+@pytest.fixture
+def arm(monkeypatch):
+    """Armazenamento ligado em memória: sem ele a seção de anexos fica desligada (`anexos_ligados`)."""
+    from catalogo import documentos
+    from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
+
+    falso = ArmazenamentoEmMemoria()
+    monkeypatch.setattr(documentos, 'armazenamento_atual', lambda: falso)
+    return falso
 
 
 @pytest.fixture
@@ -40,10 +65,7 @@ def convite_pendente(cenario, conta, fabrica_pessoa, conceder_direto):
 
 @pytest.fixture
 def catalogo(db):
-    """Teste transacional esvazia o catálogo carregado pela migração; recria antes do `cenario` (mesmo molde de test_convite)."""
-    from importlib import import_module
+    """Teste transacional esvazia o catálogo carregado pela migração; recria antes do `cenario`."""
+    from permissao.testes.suporte import recarregar_catalogo
 
-    from permissao.models import Permissao
-
-    for codigo, descricao, delegavel in (*import_module('permissao.migrations.0001_initial').ACOES, *import_module('permissao.migrations.0012_cargo_de_base').ACOES, *import_module('permissao.migrations.0013_ver_atividade').ACOES):
-        Permissao.objects.get_or_create(codigo=codigo, defaults={'descricao': descricao, 'delegavel': delegavel})
+    recarregar_catalogo()

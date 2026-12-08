@@ -1,0 +1,8 @@
+---
+name: migracao-aditiva
+description: Regra completa de migração aditiva e não duplicada do phati (spec 009 R4 e R5), com a conferência de deploy antes de criar migração e a barreira do compat_migracao. Ler antes de criar ou editar qualquer migração. A regra de uma linha fica no AGENTS.md §Código.
+---
+
+# Migração aditiva
+
+- **Migração é aditiva e não duplica** (spec 009 R4 e R5; decisão do mantenedor em 2026-12-03): toda mudança de esquema é aditiva — coluna nula ou com `db_default`; nada de remover, renomear ou estreitar na mesma entrega; a remoção física vai para entrega posterior, depois que nenhuma pilha usar. Antes de criar uma migração, confira se a última migração do app já está no deploy ativo: `gh run list --workflow implantar --status success --limit 1 --json headSha` dá o SHA do último run com sucesso e `git cat-file -e <sha>:<caminho>` diz se a migração existe ali. Se a última não foi deployada, não crie outra: edite a última (esquema e dados juntos, com `RunPython` separado), porque uma nova duplicaria a mudança. Se já foi, crie uma nova e não edite a deployada. Sem conseguir consultar, não presuma: diga que não conferiu e pare. Antes de fechar a tarefa, `python3 -m comum.compat_migracao <arquivo>` rodado em `servidor/` sai com rc 0; exceção só com o marcador `# bluegreen: incompativel-por-design` e aprovação do mantenedor. Barreira: o hook `lembrete-migracao` (`.claude/hooks/lembrete-migracao.js`) bloqueia a migração nova quando a anterior não está no deploy e avisa ao editar uma já deployada; o pré-commit `.githooks/verificar-migracao.js` e o teste de barreira repetem a conferência de aditividade.

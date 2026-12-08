@@ -4,7 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12"
 # Versões fixadas em requirements.lock.txt.
 dependencies = [
-    "Django==6.1.3",
+    "Django==6.1.4",
     "django-ninja==1.8.0",
     "psycopg[binary]==3.3.9",
     "argon2-cffi==25.1.0",
@@ -35,5 +35,8 @@ markers = ["docker: precisa do daemon Docker e da imagem nginx local; deselecion
 testpaths = ["comum", "identidade", "territorio", "permissao", "pacote", "catalogo", "projeto"]
 
 [tool.pyright]
+# venv local da raiz do repo: sem isso o Pyright do editor não acha django/pytest (medido: 874 reportMissingImports).
+venvPath = ".."
+venv = ".venv"
 include = ["comum", "identidade", "territorio", "permissao", "pacote", "catalogo", "projeto"]
 exclude = ["**/migrations"]

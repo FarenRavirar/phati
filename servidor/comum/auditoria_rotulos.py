@@ -85,6 +85,54 @@ def _estudo_alterado(detalhes):
     return f'De "{antigo}" para "{novo}".' if antigo and antigo != novo else _estudo(detalhes)
 
 
+def _revisao_aberta(detalhes):
+    return f'Revisão {_valor(detalhes, "numero")} do estudo "{_valor(detalhes, "nome")}".'
+
+
+def _revisao_alterada(detalhes):
+    return f'Revisão {_valor(detalhes, "numero")}, edição {_valor(detalhes, "edicao")}.'
+
+
+def _revisao_item_retirado(detalhes):
+    return f'Camada "{_valor(detalhes, "nome")}" retirada da revisão {_valor(detalhes, "numero")}.'
+
+
+def _revisao_tornada_vigente(detalhes):
+    return f'Revisão {_valor(detalhes, "numero")} tornada vigente.'
+
+
+def _revisao_recusada(detalhes):
+    return f'Revisão {_valor(detalhes, "numero")} recusada.'
+
+
+def _revisao_conferida(detalhes):
+    return f'Revisão {_valor(detalhes, "numero")} conferida.'
+
+
+def _documento_enviado(detalhes):
+    # Link não tem tamanho (ausente ≠ zero): o texto não cita bytes, senão sairia "Documento de  bytes".
+    if detalhes.get('origem') == 'link_drive':
+        return 'Link do Google Drive enviado.'
+    return f'Documento de {_valor(detalhes, "tamanho_bytes")} bytes enviado.'
+
+
+def _documento_baixado(detalhes):
+    if detalhes.get('origem') == 'link_drive':
+        return 'Link do Google Drive aberto.'
+    return f'Documento de {_valor(detalhes, "tamanho_bytes")} bytes baixado.'
+
+
+def _documento_eliminado(detalhes):
+    return f'Documento eliminado. Justificativa: {_valor(detalhes, "justificativa")}.'
+
+
+def _cota_armazenamento_alterada(detalhes):
+    anterior, nova = detalhes.get('cota_anterior_bytes'), detalhes.get('cota_nova_bytes')
+    de = 'sem limite' if anterior is None else f'{anterior} bytes'
+    para = 'sem limite' if nova is None else f'{nova} bytes'
+    return f'Cota de armazenamento de {de} para {para}.'
+
+
 def _bloqueio(detalhes):
     return f'Bloqueada por {_valor(detalhes, "segundos")} segundos.' if 'segundos' in detalhes else _SEM_RESUMO
 
@@ -150,7 +198,11 @@ def _consulta(detalhes):
 
 def _exportacao(detalhes):
     quantidade = detalhes.get('quantidade')
-    return f'{quantidade} fazendas exportadas em CSV.' if quantidade is not None else _SEM_RESUMO
+    if quantidade is None:
+        return _SEM_RESUMO
+    if detalhes.get('formato') == 'geojson':
+        return f'{quantidade} feições exportadas em GeoJSON.'
+    return f'{quantidade} fazendas exportadas em CSV.'
 
 
 def _titularidade(detalhes):
@@ -200,6 +252,27 @@ ROTULOS = {
     'estudo_alterado': ('Estudo alterado', _estudo_alterado),
     'estudo_arquivado': ('Estudo arquivado', _estudo),
     'estudo_desarquivado': ('Estudo restaurado', _estudo),
+    'revisao_aberta': ('Revisão aberta', _revisao_aberta),
+    'revisao_alterada': ('Revisão alterada', _revisao_alterada),
+    'revisao_item_retirado': ('Camada retirada da revisão', _revisao_item_retirado),
+    'revisao_tornada_vigente': ('Revisão tornada vigente', _revisao_tornada_vigente),
+    'revisao_recusada': ('Revisão recusada', _revisao_recusada),
+    'revisao_conferida': ('Revisão conferida', _revisao_conferida),
+    'documento_enviado': ('Documento enviado', _documento_enviado),
+    'documento_baixado': ('Documento baixado', _documento_baixado),
+    'documento_arquivado': ('Documento arquivado', _vazio),
+    'documento_desarquivado': ('Documento desarquivado', _vazio),
+    'documento_validade_alterada': ('Validade de documento alterada', _vazio),
+    'documento_categoria_criada': ('Categoria de documento criada', _vazio),
+    'documento_categoria_alterada': ('Categoria de documento alterada', _vazio),
+    'documento_categoria_arquivada': ('Categoria de documento arquivada', _vazio),
+    'documento_categoria_desarquivada': ('Categoria de documento desarquivada', _vazio),
+    'categoria_dado_criada': ('Categoria de dado criada', _vazio),
+    'categoria_dado_alterada': ('Categoria de dado alterada', _vazio),
+    'categoria_dado_arquivada': ('Categoria de dado arquivada', _vazio),
+    'categoria_dado_desarquivada': ('Categoria de dado desarquivada', _vazio),
+    'documento_eliminado': ('Documento eliminado', _documento_eliminado),
+    'cota_armazenamento_alterada': ('Cota de armazenamento alterada', _cota_armazenamento_alterada),
 }
 
 
