@@ -967,7 +967,7 @@ async function abrirRevisaoDaA3(pagina, numero) {
 test('anexos da revisão em análise da A3: a lista traz o anexo com selo "em análise" e o envio abre, mas a cota bloqueia (R8, R25; telas §2)', async ({ page }) => {
   await abrirRevisaoDaA3(page, 2);
   const linha = linhaDoAnexoEstudo(page, 'Anexo da revisão em análise');
-  await expect(linha.getByText('em análise', { exact: true })).toBeVisible();
+  await expect(linha.getByText('em análise', { exact: true }).filter({ visible: true })).toBeVisible();
   await expect(linha.getByRole('link', { name: 'Baixar', exact: true })).toHaveAttribute('download', '');
 
   await page.getByRole('link', { name: 'Enviar anexo', exact: true }).click();
@@ -1037,7 +1037,7 @@ test('estudo arquivado segue consultável e editável nos anexos, sem 404 e sem 
   await page.getByRole('button', { name: 'Arquivar', exact: true }).click();
   await expect(page.getByText('Anexo arquivado.')).toBeVisible();
   await page.goto(urlEstudo(fazendaId, estudoId));
-  await expect(linhaDoAnexoEstudo(page, arquivo.name).getByText('Arquivado', { exact: true })).toBeVisible();
+  await expect(linhaDoAnexoEstudo(page, arquivo.name).getByText('Arquivado', { exact: true }).filter({ visible: true })).toBeVisible();
   await conferirTela(page);
 });
 
