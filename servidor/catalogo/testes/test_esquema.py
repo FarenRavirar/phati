@@ -178,9 +178,10 @@ def test_dependencia_numerica_compara_em_numero_e_recusa_valor_que_nao_e_numero(
     assert conferir_valores(atributos, [{'area': Decimal('10.0'), 'obs': None}]) == ['linha 1: obs: obrigatório quando area é 10']
     assert conferir_valores(atributos, [{'area': 9.5, 'obs': None}]) == []
     for valor_ruim in (True, 'dez', 'NaN'):
+        bruto = [_base('area', 'numero'),
+                 _base('obs', dependencias=[{'tipo': 'obrigatorio_quando', 'campo': 'area', 'valor': valor_ruim}])]
         with pytest.raises(RecusaEsquema, match='sem valor de comparação válido para o tipo de area'):
-            validar_atributos([_base('area', 'numero'),
-                               _base('obs', dependencias=[{'tipo': 'obrigatorio_quando', 'campo': 'area', 'valor': valor_ruim}])])
+            validar_atributos(bruto)
 
 
 def test_dependencia_de_data_compara_a_data_e_recusa_data_inexistente():
@@ -190,15 +191,80 @@ def test_dependencia_de_data_compara_a_data_e_recusa_data_inexistente():
     assert conferir_valores(atributos, [{'vigencia': date(2026, 1, 1), 'obs': None}]) == [
         'linha 1: obs: obrigatório quando vigencia é 2026-01-01']
     assert conferir_valores(atributos, [{'vigencia': '2026-01-02', 'obs': None}]) == []
+    bruto = [_base('vigencia', 'data'),
+             _base('obs', dependencias=[{'tipo': 'obrigatorio_quando', 'campo': 'vigencia', 'valor': '2026-13-01'}])]
     with pytest.raises(RecusaEsquema, match='sem valor de comparação válido para o tipo de vigencia'):
-        validar_atributos([_base('vigencia', 'data'),
-                           _base('obs', dependencias=[{'tipo': 'obrigatorio_quando', 'campo': 'vigencia', 'valor': '2026-13-01'}])])
+        validar_atributos(bruto)
 
 
 def test_dependencia_booleana_recusa_valor_que_nao_e_verdadeiro_nem_falso():
+    bruto = [_base('ativo', 'booleano'),
+             _base('motivo', dependencias=[{'tipo': 'obrigatorio_quando', 'campo': 'ativo', 'valor': 'talvez'}])]
     with pytest.raises(RecusaEsquema, match='sem valor de comparação válido para o tipo de ativo'):
-        validar_atributos([_base('ativo', 'booleano'),
-                           _base('motivo', dependencias=[{'tipo': 'obrigatorio_quando', 'campo': 'ativo', 'valor': 'talvez'}])])
+        validar_atributos(bruto)
+
+
+# Valores permitidos tipados pelo atributo restringido (não pelo gatilho). Antes, lista de número era recusada na criação
+# e o valor 1 era recusado na conferência por comparar número com texto.
+
+def _regra_permitidos(permitidos, tipo='texto'):
+    """Atributo `codigo` do `tipo` dado, restringido por `valores_permitidos_quando` quando `ativo` é verdadeiro."""
+    return [_base('ativo', 'booleano'),
+            _base('codigo', tipo, dependencias=[{'tipo': 'valores_permitidos_quando', 'campo': 'ativo', 'valor': 'true',
+                                           'valores_permitidos': permitidos}])]
+
+
+def test_permitidos_em_texto_sao_tipados_pelo_atributo_numerico():
+    validados = validar_atributos([_base('area', 'numero'),
+                                   _base('codigo', 'numero', dependencias=[{
+                                       'tipo': 'valores_permitidos_quando', 'campo': 'area', 'valor': '5',
+                                       'valores_permitidos': ['1', '2']}])])
+    atributos = [_esperado('area', 'numero'), _esperado('codigo', 'numero', dependencias=validados[1]['dependencias'])]
+    assert conferir_valores(atributos, [{'area': 5, 'codigo': 1}]) == []
+    assert conferir_valores(atributos, [{'area': 5, 'codigo': 3}]) == [
+        'linha 1: codigo: valor fora do permitido quando area é 5']
+
+
+def test_permitidos_numericos_como_numero_sao_aceitos_na_criacao():
+    validados = validar_atributos([_area_numerica(), _codigo_com_permitidos([1, 2])])
+    assert validados[1]['dependencias'][0]['valores_permitidos'] == ['1', '2']
+
+
+def test_permitidos_booleanos_sao_tipados_pelo_atributo_booleano():
+    validados = validar_atributos(_regra_permitidos(['false'], tipo='booleano'))
+    atributos = [_esperado('ativo', 'booleano'), _esperado('codigo', 'booleano', dependencias=validados[1]['dependencias'])]
+    assert conferir_valores(atributos, [{'ativo': True, 'codigo': False}]) == []
+    assert conferir_valores(atributos, [{'ativo': True, 'codigo': True}]) == [
+        'linha 1: codigo: valor fora do permitido quando ativo é True']
+
+
+def test_permitidos_textos_continuam_como_antes():
+    validados = validar_atributos(_regra_permitidos(['x', 'y']))
+    atributos = [_esperado('ativo', 'booleano'), _esperado('codigo', dependencias=validados[1]['dependencias'])]
+    assert conferir_valores(atributos, [{'ativo': True, 'codigo': 'x'}]) == []
+    assert conferir_valores(atributos, [{'ativo': True, 'codigo': 'z'}]) == [
+        'linha 1: codigo: valor fora do permitido quando ativo é True']
+
+
+def test_permitido_que_nao_converte_para_o_tipo_do_atributo_e_recusado_na_criacao():
+    bruto = [_area_numerica(), _codigo_com_permitidos(['dez'])]
+    with pytest.raises(RecusaEsquema, match='valor permitido sem conversão para o tipo de codigo'):
+        validar_atributos(bruto)
+
+
+def test_permitidos_de_lista_vazia_continuam_recusados():
+    bruto = [_area_numerica(), _codigo_com_permitidos([])]
+    with pytest.raises(RecusaEsquema, match='valores permitidos em lista não vazia'):
+        validar_atributos(bruto)
+
+
+def _area_numerica():
+    return _base('area', 'numero')
+
+
+def _codigo_com_permitidos(permitidos):
+    return _base('codigo', 'numero', dependencias=[{
+        'tipo': 'valores_permitidos_quando', 'campo': 'area', 'valor': '5', 'valores_permitidos': permitidos}])
 
 
 def test_normalizar_coluna_tira_acento_caixa_e_separadores():

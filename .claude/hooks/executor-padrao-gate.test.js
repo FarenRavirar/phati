@@ -72,7 +72,7 @@ test('grava padrão deepseek por todas as frases previstas', () => {
   for (const frase of frases) {
     const home = homeTemp();
     prompt(home, ID, frase);
-    assert.deepEqual(ler(home, ID), { padrao: 'deepseek', pedido_tarefa: null }, frase);
+    assert.deepEqual(ler(home, ID), { padrao: 'deepseek', pedido_tarefa: null, espera: false }, frase);
   }
 });
 
@@ -95,7 +95,7 @@ test('reconhece substantivo entre "como" e "padrão"', () => {
   for (const [frase, esperado] of casos) {
     const home = homeTemp();
     prompt(home, ID, frase);
-    assert.deepEqual(ler(home, ID), { padrao: esperado, pedido_tarefa: null }, frase);
+    assert.deepEqual(ler(home, ID), { padrao: esperado, pedido_tarefa: null, espera: false }, frase);
   }
 });
 
@@ -103,7 +103,7 @@ test('menção a modelo sem "padrão" não muda o padrão', () => {
   const home = homeTemp();
   prompt(home, ID, 'use deepseek como padrão');
   prompt(home, ID, 'o deepseek como modelo é caro');
-  assert.deepEqual(ler(home, ID), { padrao: 'deepseek', pedido_tarefa: null });
+  assert.deepEqual(ler(home, ID), { padrao: 'deepseek', pedido_tarefa: null, espera: false });
 });
 
 test('desfaz o padrão', () => {
@@ -297,12 +297,12 @@ test('pedido "use haiku" vale na tarefa e some no prompt seguinte', () => {
   const home = homeTemp();
   prompt(home, ID, 'use deepseek como padrão');
   prompt(home, ID, 'use haiku');
-  assert.deepEqual(ler(home, ID), { padrao: 'deepseek', pedido_tarefa: 'haiku' });
+  assert.deepEqual(ler(home, ID), { padrao: 'deepseek', pedido_tarefa: 'haiku', espera: false });
 
   permitido(pre(home, ID, 'Agent', { subagent_type: 'executor' }));
 
   prompt(home, ID, 'faça a outra tarefa');
-  assert.deepEqual(ler(home, ID), { padrao: 'deepseek', pedido_tarefa: null });
+  assert.deepEqual(ler(home, ID), { padrao: 'deepseek', pedido_tarefa: null, espera: false });
 
   motivo(pre(home, ID, 'Agent', { subagent_type: 'executor' }));
 });
@@ -742,4 +742,131 @@ test('pergunta real de pico na janela recusada segue negada e a resposta negativ
   const r = posPergunta(outraHome, real, 'Não, esperar 10h UTC');
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(lerPico(outraHome, '2026-12-02T06'), { aprovado: false, recusado: true, janela: '2026-12-02T06' });
+});
+
+// --- Espera do mantenedor ("esperar") -------------------------------------
+
+function posNaoPico(home, id, resposta) {
+  const pergunta = 'Como seguir com o CI?';
+  return rodar({
+    hook_event_name: 'PostToolUse',
+    session_id: id,
+    tool_name: 'AskUserQuestion',
+    tool_input: perguntaComOpcoes(pergunta, ['Esperar CI e revisores', 'Commitar agora']),
+    tool_response: { answers: { [pergunta]: resposta } },
+  }, home);
+}
+
+test('esperaNoPrompt liga com "esperar" e "aguardar" e desliga com exceção', () => {
+  assert.equal(gate.esperaNoPrompt('esperar'), true);
+  assert.equal(gate.esperaNoPrompt('Espera o CI terminar'), true);
+  assert.equal(gate.esperaNoPrompt('aguardar a revisão'), true);
+  assert.equal(gate.esperaNoPrompt('esperar, mas use executor'), false);
+  assert.equal(gate.esperaNoPrompt('esperar, exceto o deploy'), false);
+  assert.equal(gate.esperaNoPrompt('esperar e monitore o CI'), false);
+  assert.equal(gate.esperaNoPrompt('bom dia'), false);
+  assert.equal(gate.esperaNoPrompt('pode seguir'), false);
+});
+
+test('prompt com "esperar" liga a espera; "mas use executor" a desliga', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'esperar');
+  assert.equal(ler(home, ID).espera, true);
+
+  prompt(home, ID, 'esperar, mas use executor');
+  assert.equal(ler(home, ID).espera, false);
+});
+
+test('prompt seguinte sem "esperar" zera a espera e preserva o padrão', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use deepseek como padrão');
+  prompt(home, ID, 'esperar');
+  assert.deepEqual(ler(home, ID), { padrao: 'deepseek', pedido_tarefa: null, espera: true });
+  prompt(home, ID, 'agora siga');
+  assert.deepEqual(ler(home, ID), { padrao: 'deepseek', pedido_tarefa: null, espera: false });
+});
+
+test('resposta AskUserQuestion "Esperar CI e revisores" liga; outra resposta zera', () => {
+  const home = homeTemp();
+  permitido(posNaoPico(home, ID, 'Esperar CI e revisores'));
+  assert.equal(ler(home, ID).espera, true);
+
+  posNaoPico(home, ID, 'Commitar agora');
+  assert.equal(ler(home, ID).espera, false);
+});
+
+test('pergunta de pico com resposta "Esperar" não liga a espera (vai para a janela)', () => {
+  const home = homeTemp();
+  posAskUser(home, ID, 'Esperar a próxima janela', PICO_06);
+  assert.equal(ler(home, ID), null);
+  assert.deepEqual(lerPico(home, '2026-12-02T06'), { aprovado: false, recusado: true, janela: '2026-12-02T06' });
+});
+
+test('Agent executor e ajudante-haiku são negados em espera, sem executor padrão', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'esperar');
+  assert.equal(motivo(pre(home, ID, 'Agent', { subagent_type: 'executor' })), gate.ESPERA_MSG);
+  assert.equal(motivo(pre(home, ID, 'Agent', { subagent_type: 'ajudante-haiku' })), gate.ESPERA_MSG);
+});
+
+test('Bash com wrapper codex, deepseek ou gemini é negado em espera', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use deepseek como padrão');
+  prompt(home, ID, 'esperar');
+  for (const command of [
+    'phati-executor-codex /dir "tarefa"',
+    'phati-executor-deepseek /dir "tarefa"',
+    'phati-executor-gemini ph /dir "tarefa"',
+  ]) {
+    assert.equal(motivo(pre(home, ID, 'Bash', { command })), gate.ESPERA_MSG, command);
+  }
+});
+
+test('espera permite subagentes de outro tipo, leitura e AskUserQuestion', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'esperar');
+  permitido(pre(home, ID, 'Agent', { subagent_type: 'Explore' }));
+  permitido(pre(home, ID, 'Bash', { command: 'git status' }));
+  permitido(rodar({ hook_event_name: 'PreToolUse', session_id: ID, tool_name: 'AskUserQuestion', tool_input: perguntaComOpcoes('Ok?', ['Sim']) }, home));
+});
+
+test('subagente em andamento (agent_id) não é afetado pela espera', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'esperar');
+  permitido(rodar({
+    hook_event_name: 'PreToolUse', session_id: ID, agent_id: 'sub-1', tool_name: 'Agent', tool_input: { subagent_type: 'executor' },
+  }, home));
+});
+
+test('espera com pico DeepSeek nega pela espera, não pela janela', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'esperar');
+  const r = pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }, PICO_06);
+  assert.equal(motivo(r), gate.ESPERA_MSG);
+});
+
+test('fora da espera nada muda: Agent executor sem padrão é permitido', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'bom dia');
+  permitido(pre(home, ID, 'Agent', { subagent_type: 'executor' }));
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-codex /dir "tarefa"' }));
+});
+
+test('estado antigo sem o campo espera lê como false', () => {
+  const home = homeTemp();
+  const dir = path.join(home, '.claude', 'state', 'executor-padrao');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${ID}.json`), JSON.stringify({ padrao: 'deepseek', pedido_tarefa: null }));
+  assert.deepEqual(gate.lerEstado(path.join(dir, `${ID}.json`)), { padrao: 'deepseek', pedido_tarefa: null, espera: false });
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }));
+});
+
+test('session_id hostil não grava espera nem bloqueia', () => {
+  const home = homeTemp();
+  const r = prompt(home, '../x', 'esperar');
+  assert.equal(r.status, 0);
+  assert.equal(fs.existsSync(path.join(home, '.claude', 'state', 'executor-padrao')), false);
+  permitido(pre(home, '../x', 'Agent', { subagent_type: 'executor' }));
+  permitido(rodar({ hook_event_name: 'PostToolUse', session_id: '../x', tool_name: 'AskUserQuestion', tool_input: perguntaComOpcoes('Ok?', ['Sim']), tool_response: { answers: { 'Ok?': 'Esperar' } } }, home));
+  assert.equal(fs.existsSync(path.join(home, '.claude', 'state', 'executor-padrao')), false);
 });

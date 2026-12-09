@@ -96,6 +96,14 @@ const PEDIDO = new RegExp(`\\b(?:use|usa|usar|utilize)\\s+(?:o\\s+|a\\s+)?${EXEC
 const DESFAZER = /\b(?:desfa[çc]a|desfaz|desfazer|remova|remover|tire|tirar|apague|apagar)\b[^.\n]{0,40}?\bpadr[ãa]o\b/i;
 const SEM_PADRAO = /\bsem\s+padr[ãa]o\b/i;
 
+// "esperar" do mantenedor segura o executor até o próximo prompt. Texto sem acento
+// (semAcento). Exceção: pedido que já manda usar executor ("com executor", "monitore").
+const ESPERAR = /\besperar?\b|\baguardar?\b/;
+const EXCECAO_ESPERA = /\bcom executor\b|\bus(?:e|ar|a) (?:o )?executor\b|\bmonitore\b|\bexceto\b|\bmas rode\b/;
+// Resposta de AskUserQuestion que começa com "Esperar" liga a espera.
+const RESPOSTA_ESPERAR = /^esperar\b/;
+const ESPERA_MSG = 'Mantenedor mandou esperar. Não acionar executor. Pare e aguarde o aviso dele; ele manda o próximo passo.';
+
 const OPERADORES = new Set([';', '&&', '||', '|', '&', '(', ')', '{', '}', '#']);
 
 function normalizarExecutor(token) {
@@ -118,6 +126,19 @@ function chamadaDoExecutor(executor) {
   return chave ? `${WRAPPER_GEMINI} ${chave}` : `phati-executor-${executor}`;
 }
 
+function semAcento(texto) {
+  return texto.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+}
+
+function esperaNoPrompt(prompt) {
+  const texto = semAcento(prompt);
+  return ESPERAR.test(texto) && !EXCECAO_ESPERA.test(texto);
+}
+
+function respostaEsperaAtiva(respostas) {
+  return Object.values(respostas).flat().some((r) => typeof r === 'string' && RESPOSTA_ESPERAR.test(semAcento(r).trim()));
+}
+
 function sessaoValida(id) {
   return typeof id === 'string' && id.length > 0 && /^[A-Za-z0-9_-]+$/.test(id);
 }
@@ -132,9 +153,11 @@ function lerEstado(caminho) {
     return {
       padrao: VALIDOS.has(dados && dados.padrao) ? dados.padrao : null,
       pedido_tarefa: VALIDOS.has(dados && dados.pedido_tarefa) ? dados.pedido_tarefa : null,
+      // Estado antigo, sem o campo, lê como false.
+      espera: Boolean(dados && dados.espera === true),
     };
   } catch {
-    return { padrao: null, pedido_tarefa: null };
+    return { padrao: null, pedido_tarefa: null, espera: false };
   }
 }
 
@@ -144,6 +167,7 @@ function salvarEstado(caminho, estado) {
     fs.writeFileSync(caminho, JSON.stringify({
       padrao: estado.padrao ?? null,
       pedido_tarefa: estado.pedido_tarefa ?? null,
+      espera: estado.espera === true,
     }));
   } catch {
     // falha de escrita não pode derrubar a sessão
@@ -154,9 +178,11 @@ function atualizarEstado(estado, delta) {
   const novo = {
     padrao: estado.padrao ?? null,
     pedido_tarefa: estado.pedido_tarefa ?? null,
+    espera: estado.espera === true,
   };
   if (Object.prototype.hasOwnProperty.call(delta, 'padrao')) novo.padrao = delta.padrao;
   if (Object.prototype.hasOwnProperty.call(delta, 'pedido_tarefa')) novo.pedido_tarefa = delta.pedido_tarefa;
+  if (Object.prototype.hasOwnProperty.call(delta, 'espera')) novo.espera = delta.espera === true;
   return novo;
 }
 
@@ -191,14 +217,16 @@ function interpretarPrompt(prompt) {
   return { mudou: false };
 }
 
+// Todo prompt recalcula a espera: prompt sem "esperar" avisa que ela acabou.
 function processarPrompt(entrada, home) {
   if (!sessaoValida(entrada.session_id)) return;
   if (typeof entrada.prompt !== 'string') return;
   const delta = interpretarPrompt(entrada.prompt);
-  if (!delta.mudou) return;
+  const espera = esperaNoPrompt(entrada.prompt);
   const caminho = caminhoEstado(home, entrada.session_id);
-  const novo = atualizarEstado(lerEstado(caminho), delta);
-  salvarEstado(caminho, novo);
+  const atual = lerEstado(caminho);
+  if (!delta.mudou && atual.espera === espera) return;
+  salvarEstado(caminho, atualizarEstado(atual, { ...delta, espera }));
 }
 
 // Divide a linha de comando imitando o shell: respeita aspas simples/duplas e
@@ -437,12 +465,23 @@ function decidirAskUserQuestion(input, efetivo, janela, home) {
   return 'DeepSeek é o executor do chat; não pedir autorização por tarefa.';
 }
 
+// Espera do mantenedor: nega acionar executor (Agent executor/ajudante-haiku e wrapper
+// externo pelo Bash). Subagente em andamento (agent_id) não é afetado.
+function bloqueadaPelaEspera(entrada, input) {
+  if (entrada.agent_id) return false;
+  if (entrada.tool_name === 'Agent') return input.subagent_type === 'executor' || input.subagent_type === 'ajudante-haiku';
+  if (entrada.tool_name === 'Bash') return analisarInvocacoes(input.command).length > 0;
+  return false;
+}
+
 function decidirPreToolUse(entrada, estado, home, agora) {
   if (!entrada || typeof entrada !== 'object') return null;
   const base = home || process.env.HOME || os.homedir();
   const efetivo = (estado && (estado.pedido_tarefa || estado.padrao)) || null;
   const input = entrada.tool_input && typeof entrada.tool_input === 'object' ? entrada.tool_input : {};
   const janela = calcularJanelaPico(agora ?? process.env.PHATI_AGORA_UTC);
+
+  if (estado && estado.espera === true && bloqueadaPelaEspera(entrada, input)) return ESPERA_MSG;
 
   // A trava do pico vale mesmo sem executor padrão definido.
   if (entrada.tool_name === 'Bash') {
@@ -499,7 +538,7 @@ function processarPreToolUse(entrada, home) {
 // pico e DeepSeek, e resposta clara (sim ou não); ambígua não grava nada.
 function classificarRespostaPico(resposta) {
   if (typeof resposta !== 'string') return null;
-  const texto = resposta.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+  const texto = semAcento(resposta).trim();
   if (/^nao\b|\besperar\b|\bnao usar\b/.test(texto)) return false;
   if (/^sim\b|\bcontinuar\b/.test(texto)) return true;
   return null;
@@ -507,21 +546,40 @@ function classificarRespostaPico(resposta) {
 
 // Formato esperado: tool_response.answers = { "<texto da pergunta>": "<opção escolhida>" }.
 // Não conferido contra a doc do Claude Code; validar num disparo real de pico.
-function processarPostToolUse(entrada, home) {
-  if (!entrada || typeof entrada !== 'object' || entrada.tool_name !== 'AskUserQuestion') return;
+function gravarRespostaPico(home, perguntas, respostas) {
   const janela = calcularJanelaPico(process.env.PHATI_AGORA_UTC);
   if (!janela) return;
-  const input = entrada.tool_input && typeof entrada.tool_input === 'object' ? entrada.tool_input : {};
-  const resposta = entrada.tool_response && typeof entrada.tool_response === 'object' ? entrada.tool_response : {};
-  const respostas = resposta.answers && typeof resposta.answers === 'object' ? resposta.answers : {};
-  const perguntas = Array.isArray(input.questions) ? input.questions : [];
   for (const q of perguntas) {
-    if (!perguntaPicoDeepSeek(q)) continue;
     const aprovado = classificarRespostaPico(respostas[q.question]);
     if (aprovado === null) continue;
     gravarDecisaoPico(home, janela, aprovado);
     return;
   }
+}
+
+// Resposta "Esperar..." liga a espera; outra resposta desliga. Grava só se mudou.
+function gravarEspera(entrada, home, respostas) {
+  if (!sessaoValida(entrada.session_id)) return;
+  const caminho = caminhoEstado(home, entrada.session_id);
+  const atual = lerEstado(caminho);
+  const espera = respostaEsperaAtiva(respostas);
+  if (atual.espera === espera) return;
+  salvarEstado(caminho, atualizarEstado(atual, { espera }));
+}
+
+function processarPostToolUse(entrada, home) {
+  if (!entrada || typeof entrada !== 'object' || entrada.tool_name !== 'AskUserQuestion') return;
+  const input = entrada.tool_input && typeof entrada.tool_input === 'object' ? entrada.tool_input : {};
+  const resposta = entrada.tool_response && typeof entrada.tool_response === 'object' ? entrada.tool_response : {};
+  const respostas = resposta.answers && typeof resposta.answers === 'object' ? resposta.answers : {};
+  const perguntas = Array.isArray(input.questions) ? input.questions : [];
+  const picoPerguntas = perguntas.filter(perguntaPicoDeepSeek);
+  // Pergunta de pico decide a janela, não a espera.
+  if (picoPerguntas.length > 0) {
+    gravarRespostaPico(home, picoPerguntas, respostas);
+    return;
+  }
+  gravarEspera(entrada, home, respostas);
 }
 
 function executar(entrada) {
@@ -557,6 +615,9 @@ module.exports = {
   janelaPicoRecusada,
   processarPostToolUse,
   classificarRespostaPico,
+  esperaNoPrompt,
+  respostaEsperaAtiva,
+  ESPERA_MSG,
   chamadaDoExecutor,
   chaveGemini,
   WRAPPER_GEMINI,

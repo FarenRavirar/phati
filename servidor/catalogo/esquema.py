@@ -171,12 +171,6 @@ def _validar_atributo(bruto, indice, erros):
     }
 
 
-def _validar_permitidos(nome, dep, erros):
-    permitidos = dep.get('valores_permitidos')
-    if not isinstance(permitidos, list) or not permitidos or not all(isinstance(v, str) for v in permitidos):
-        erros.append(f'{nome}: valores permitidos em lista de textos')
-
-
 def _condicao_booleana(valor):
     if isinstance(valor, bool):
         return valor
@@ -216,6 +210,20 @@ def _forma_json(valor):
     return valor.isoformat() if isinstance(valor, date) else valor
 
 
+def _validar_permitidos(nome, dep, tipo_alvo, erros):
+    """Valores permitidos da dependência, tipados pelo atributo restringido (`nome`), não pelo campo gatilho. Cada um
+    converte para o tipo do alvo ou a regra é recusada. Devolve a lista na forma canônica, ou None quando recusada."""
+    permitidos = dep.get('valores_permitidos')
+    if not isinstance(permitidos, list) or not permitidos:
+        erros.append(f'{nome}: valores permitidos em lista não vazia')
+        return None
+    tipados = [_valor_de_condicao(tipo_alvo, v) for v in permitidos]
+    if any(t is None for t in tipados):
+        erros.append(f'{nome}: valor permitido sem conversão para o tipo de {nome}')
+        return None
+    return [_forma_json(t) for t in tipados]
+
+
 def _validar_dependencia(nome, dep, tipos, erros):
     """Uma dependência: tipo conhecido, campo existente e diferente do próprio atributo, valor de comparação tipado pelo
     campo referenciado. Devolve a regra com o valor na forma canônica, ou None quando recusada."""
@@ -234,7 +242,9 @@ def _validar_dependencia(nome, dep, tipos, erros):
         else:
             dep = {**dep, 'valor': _forma_json(tipado)}
     if dep.get('tipo') == 'valores_permitidos_quando':
-        _validar_permitidos(nome, dep, erros)
+        permitidos = _validar_permitidos(nome, dep, tipos[nome], erros)
+        if permitidos is not None:
+            dep = {**dep, 'valores_permitidos': permitidos}
     return dep
 
 
@@ -461,10 +471,17 @@ def conferir_valores(atributos, linhas):
     return erros
 
 
+def _fora_dos_permitidos(atributo, dep, linha):
+    """Compara no tipo do atributo restringido: valor da feição e permitidos convertidos. Não converte, não é permitido."""
+    lido = _valor_de_condicao(atributo.tipo, linha.get(atributo.nome))
+    permitidos = {_valor_de_condicao(atributo.tipo, p) for p in dep['valores_permitidos']}
+    return lido is None or lido not in permitidos
+
+
 def _erro_de_dependencia(atributo, dep, ausente, linha, i):
     if dep['tipo'] == 'obrigatorio_quando' and ausente:
         return [f'linha {i}: {atributo.nome}: obrigatório quando {dep["campo"]} é {dep["valor"]}']
-    if dep['tipo'] == 'valores_permitidos_quando' and not ausente and linha.get(atributo.nome) not in dep['valores_permitidos']:
+    if dep['tipo'] == 'valores_permitidos_quando' and not ausente and _fora_dos_permitidos(atributo, dep, linha):
         return [f'linha {i}: {atributo.nome}: valor fora do permitido quando {dep["campo"]} é {dep["valor"]}']
     return []
 
