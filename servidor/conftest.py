@@ -15,7 +15,8 @@ def pytest_collection_modifyitems(config, items):
     escolhidos = set(selecionar(completos, os.environ.get('PHATI_SHARD', '')))
     pasta = os.environ.get('PHATI_LISTA_PARTICAO', '')
     if pasta:
-        escrever_listas(pasta, os.environ.get('PHATI_SHARD_INDICE', '1'), completos, [n for n in completos if n in escolhidos])
+        # `or` e não o default do get: o runner passa PHATI_SHARD_INDICE vazio quando não há shard (vazio = ausente).
+        escrever_listas(pasta, os.environ.get('PHATI_SHARD_INDICE') or '1', completos, [n for n in completos if n in escolhidos])
     if len(escolhidos) != len(items):
         descartados = [item for item in items if item.nodeid not in escolhidos]
         items[:] = [item for item in items if item.nodeid in escolhidos]

@@ -69,15 +69,15 @@ lerPayload((bruto) => {
   // Pedido do mantenedor em 2026-10-22: `ponytail` obrigatório, igual ao
   // `caveman`. O nome do hook segue `caveman-resposta-final` para não quebrar o
   // `settings.json`.
+  // Pedido do mantenedor em 2026-12-09: resposta ultracave real, no máximo 1 a 2
+  // linhas curtas por turno; sem recapitular, listar nem explicar porquê. Relatório
+  // de fim só com números e caminho/comando. Erro: comando, saída, rc. Reescrito
+  // (não anexado) sobre a versão de 2026-11-05, que pedia ação exata sem porquê.
   const motivo = [
     '[resposta-final] `caveman ultracave` e `ponytail ultra` obrigatórios.',
-    // Pedido do mantenedor em 2026-11-05: resposta prática. Dizer o que fazer (abrir ARQUIVO, linha N, fazer X) ou dar o
-    // comando pronto; explicação e porquê só se ele pedir. O fecho "pulado e risco" virou uma linha, só quando o risco é novo.
-    'Prático: ação exata (abrir ARQUIVO, linha N, fazer X) ou comando pronto, sem porquê.',
-    'Cortar artigo, filler, hedging, recapitulação. Manter negação, número, caminho, comando.',
-    'Pergunta: `AskUserQuestion`. Erro ou falha: comando, saída, rc; nunca resumir.',
-    'Prosa normal: segurança, ação irreversível, commit/doc/PR.',
-    'Risco: só se novo.',
+    'Máximo 1 a 2 linhas curtas. Sem recapitular, listar ou explicar porquê. Ação exata ou comando.',
+    'Fim: só números e caminho/comando. Erro ou falha: comando, saída, rc; nunca resumir.',
+    'Pergunta: `AskUserQuestion`. Prosa normal: segurança, irreversível, commit/doc/PR. Manter negação.',
   ].join('\n');
 
   // Canal: `exit 2` + stderr. Ver o bloco POR QUE `Stop` no cabeçalho — é o
