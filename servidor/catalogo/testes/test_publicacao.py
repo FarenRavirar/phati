@@ -1189,3 +1189,62 @@ def test_camada_esperada_de_trabalho_acompanha_editar_item(camadas, mundo):
     revisao.editar_item(mundo.operador, revisao_atual, item, revisao_atual.edicao, vinculo=esperada_y)
     segunda = _publicar(mundo, _criar(mundo, _poligonos()), camada_id=primeira.camada_id, nome='Camada')
     assert _item_da(segunda).camada_esperada_id == esperada_y.pk
+
+
+# --- esquema de atributos (spec 017, fase 1; T1.6a, T1.7; R2, R7, R8, C3, C7). Dado sintético. -----------------------
+
+def _esquema_pontos(mundo, brutos):
+    """Camada esperada de pontos com esquema (sintético); a publicação com `camada_esperada_id` usa esse esquema."""
+    from catalogo.esquema import criar_esquema
+    esperada = _esperada(mundo, geometrias=('ponto',), tema=mundo.tema)
+    return esperada, criar_esquema(mundo.x, esperada, brutos)
+
+
+def test_publicar_com_esquema_grava_o_esquema_e_o_tipo_de_cada_atributo(camadas, mundo):
+    esperada, esquema = _esquema_pontos(mundo, [
+        {'nome': 'valor', 'rotulo': 'Valor', 'tipo': 'numero', 'ordem': 1},
+        {'nome': 'obs', 'rotulo': 'Observação', 'tipo': 'texto', 'ordem': 2},
+    ])
+    versao = _publicar(mundo, _criar(mundo), camada_esperada_id=esperada.pk)
+    assert versao.esquema_id == esquema.pk  # T1.6a: a versão guarda o esquema usado
+    atributo = AtributoVersao.objects.get(versao=versao, nome='valor')
+    assert (atributo.tipo, atributo.obrigatorio, atributo.derivado) == ('numero', False, False)
+    assert atributo.esquema_atributo.nome == 'valor'
+
+
+def test_nova_versao_do_esquema_nao_muda_a_versao_publicada(camadas, mundo):
+    from catalogo.esquema import criar_esquema
+    esperada, esquema_v1 = _esquema_pontos(mundo, [{'nome': 'valor', 'rotulo': 'Valor', 'tipo': 'numero'}])
+    versao = _publicar(mundo, _criar(mundo), camada_esperada_id=esperada.pk)
+    criar_esquema(mundo.x, esperada, [{'nome': 'valor', 'rotulo': 'Valor', 'tipo': 'texto'}])
+    versao.refresh_from_db()
+    assert versao.esquema_id == esquema_v1.pk  # A1: a publicada segue com a versão que usou
+    assert AtributoVersao.objects.get(versao=versao, nome='valor').tipo == 'numero'
+
+
+def test_obrigatoria_ausente_recusa_a_publicacao_sem_gravar_nada(camadas, mundo):
+    esperada, _ = _esquema_pontos(mundo, [{'nome': 'obs', 'rotulo': 'Obs', 'tipo': 'texto', 'obrigatoriedade': 'obrigatoria'}])
+    envio = _criar(mundo)
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio, camada_esperada_id=esperada.pk)
+    assert excinfo.value.erros == ['linha 2: obs: obrigatório ausente']  # a segunda feição tem obs ausente
+    assert _contagem() == antes  # recusa desfaz tudo (R13)
+
+
+def test_valor_fora_da_faixa_recusa_a_publicacao_sem_mostrar_o_valor(camadas, mundo):
+    esperada, _ = _esquema_pontos(mundo, [{'nome': 'valor', 'rotulo': 'Valor', 'tipo': 'numero', 'faixa_maxima': '-1'}])
+    envio = _criar(mundo)
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio, camada_esperada_id=esperada.pk)
+    assert excinfo.value.erros == ['linha 1: valor: fora da faixa']  # o zero da 1ª feição; a 2ª é ausente, sem alerta
+    assert '-1' not in excinfo.value.erros[0]  # erro sem valor de célula (C7)
+    assert _contagem() == antes
+
+
+def test_camada_sem_esquema_publica_como_antes(camadas, mundo):
+    esperada = _esperada(mundo, geometrias=('ponto',), tema=mundo.tema)
+    versao = _publicar(mundo, _criar(mundo), camada_esperada_id=esperada.pk)
+    assert versao.esquema_id is None  # sem esquema, nada a conferir e nada gravado (ausente não vira valor)
+    assert AtributoVersao.objects.filter(versao=versao, esquema_atributo__isnull=False).count() == 0

@@ -12,7 +12,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from catalogo.modelo_acervo import carregar_modelo_acervo
+from catalogo.modelo_acervo import carregar_esquema_rev06, carregar_modelo_acervo
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
 from comum.auditoria import auditar
 from identidade import senha
@@ -87,6 +87,7 @@ def criar_empresa(solicitante, nome, nome_administrador, email_administrador, cp
         carregar_modelo_acervo(empresa)  # spec 014, R4: os tipos 01 a 06 nascem com a empresa, na mesma transação
         carregar_categorias_de_fabrica(empresa)  # spec 016, decisão de 2026-12-08: a categoria `Geral` nasce com a empresa
         carregar_padroes_pessoais(empresa)  # spec 017, T05.12 (decisão 28): "Dado pessoal" e os padrões nascem com a empresa
+        carregar_esquema_rev06(empresa)  # spec 017, fase 1 (R3, R4): esquema da MAT e titularidade restrita, depois da categoria
         administrador = Pessoa.objects.criar(
             nome_administrador, email_administrador, cpf_administrador, empresa_origem=empresa
         )

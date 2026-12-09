@@ -29,9 +29,10 @@ from django.utils import timezone
 from catalogo import original
 from catalogo.atributos import nomes_lidos
 from catalogo.envios import ACAO
+from catalogo.esquema import conferir_valores, esquema_atual
 from catalogo.ingestao import ingerir_envio
 from catalogo.metadados import atributos_da_previa, montar_previa
-from catalogo.models import (ESTADO_EM_ANALISE, AtributoVersao, Camada, EnvioCamada, Estudo, Feicao, ItemRevisao,
+from catalogo.models import (ESTADO_EM_ANALISE, AtributoEsperado, AtributoVersao, Camada, EnvioCamada, Estudo, Feicao, ItemRevisao,
                              VersaoCamada)
 from catalogo.no_sugerido import SugestaoNo, area_somada, contornos_da_divisao, nos_da_fazenda, sugerir_no
 from catalogo.revisao import (AUSENTE, RecusaRevisao, _marcas_da_publicacao, abrir_em_analise, acrescentar_item,
@@ -206,8 +207,19 @@ def _nos_da_publicacao(envio, previa, atributos, nos, coluna_no):
     return nos_da_coluna
 
 
-def _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos, revisao):
-    """Versão "em análise" com atributos e feições. Chamado com o estudo travado (o número depende disso)."""
+def _conferir_esquema(esquema, previa):
+    """Valores da prévia contra o esquema da camada (spec 017, T1.7). Sem esquema, nada a conferir. Erro sem valor (C7)."""
+    if esquema is None:
+        return
+    erros = conferir_valores(list(AtributoEsperado.objects.filter(esquema=esquema)), [f.valores for f in previa.feicoes])
+    if erros:
+        raise RecusaPublicacao(erros)
+
+
+def _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos, revisao, esquema=None):
+    """Versão "em análise" com atributos e feições. Chamado com o estudo travado (o número depende disso).
+    Com esquema, a versão guarda `esquema_id` e cada atributo o seu `esquema_atributo_id` (T1.6a); a restrição não é
+    copiada: vem da marca por camada e nome (C3)."""
     m = completa.metadados
     numero = _proximo_numero(camada)
     versao = VersaoCamada.objects.create(
@@ -215,11 +227,13 @@ def _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos, revisa
         estado=ESTADO_EM_ANALISE, sistema_original=f'{previa.sistema}; {previa.origem_sistema}',
         origem=m.obrigatorios['origem'], hash_original=envio.hash_original,
         caminho_original=envio.arquivo_temporario, enviada_por=pessoa, estudo=camada.estudo,
-        revisao_de_entrada=revisao, **m.opcionais,
+        revisao_de_entrada=revisao, esquema=esquema, **m.opcionais,
     )
+    esperados = {a.nome: a for a in AtributoEsperado.objects.filter(esquema=esquema)} if esquema is not None else {}
     AtributoVersao.objects.bulk_create([
         AtributoVersao(versao=versao, empresa_id=envio.empresa_id, fazenda_id=envio.fazenda_id,
-                       nome=a.nome, visivel=a.nome not in ocultos)
+                       nome=a.nome, visivel=a.nome not in ocultos,
+                       **_campos_do_esquema(esperados.get(a.nome)))
         for a in completa.atributos
     ])
     Feicao.objects.bulk_create([
@@ -228,6 +242,14 @@ def _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos, revisa
         for f, no in zip(previa.feicoes, nos)
     ])
     return versao
+
+
+def _campos_do_esquema(esperado):
+    """Tipo, obrigatoriedade e estimativa do atributo esperado; sem esperado, nulo ou falso (ausente não vira zero)."""
+    if esperado is None:
+        return {}
+    return {'tipo': esperado.tipo, 'obrigatorio': esperado.obrigatoriedade == 'obrigatoria',
+            'derivado': esperado.derivado, 'esquema_atributo': esperado}
 
 
 def _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos):
@@ -271,6 +293,8 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, ca
             item_anterior = ItemRevisao.objects.filter(revisao=revisao, camada=camada).first()
             esperada_id = _camada_esperada_efetiva(camada, estudo, camada_esperada_id, pessoa)
             camada_esperada = validar_camada_esperada(esperada_id, envio.empresa_id, estudo, previa.tipo)
+            esquema = esquema_atual(camada_esperada) if camada_esperada is not None else None
+            _conferir_esquema(esquema, previa)  # spec 017, T1.7: valor fora do esquema recusa antes de gravar
             # Uma camada esperada já ligada a outra camada da revisão: publicar como nova versão da existente (R3, A28).
             if camada_esperada is not None and ItemRevisao.objects.filter(
                     revisao=revisao, camada_esperada=camada_esperada).exclude(camada=camada).exists():
@@ -283,7 +307,7 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, ca
             nos = _nos_da_publicacao(envio, previa, atributos, nos, coluna_efetiva)
             contornos = {} if coluna_efetiva is not None else contornos_da_divisao(envio.fazenda)
             sugeridos = _sugeridos(envio, previa.feicoes, contornos)
-            versao = _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos, revisao)
+            versao = _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos, revisao, esquema)
             acrescentar_item(pessoa, revisao, versao, camada_esperada, marcas=marcas)
             _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos)
         except RecusaRevisao as erro:

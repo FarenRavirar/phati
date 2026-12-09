@@ -8,7 +8,7 @@ import uuid
 from django.contrib.gis.db import models as gis
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
-from django.db.models import Q
+from django.db.models import F, Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 
@@ -257,6 +257,8 @@ class VersaoCamada(models.Model):
     # Estudo da camada, preenchido junto com `revisao_de_entrada`; a FK composta da migração 0007 confere que a
     # revisão de entrada é do mesmo estudo (NULL enquanto a versão não foi ligada a uma revisão).
     estudo = models.ForeignKey(Estudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+', db_index=False)
+    # Esquema da camada usado na publicação (spec 017, R2); nulo em versão anterior à fase 1 (sem esquema).
+    esquema = models.ForeignKey('EsquemaCamada', null=True, blank=True, on_delete=models.PROTECT, related_name='+', db_index=False)
     camada_id: int
     empresa_id: int
     fazenda_id: int
@@ -335,6 +337,13 @@ class AtributoVersao(models.Model):
     rotulo = models.CharField(max_length=200, blank=True)
     unidade = models.CharField(max_length=50, blank=True)
     visivel = models.BooleanField(default=True)
+    # Spec 017, fase 1 (R1, R40): tipo, obrigatoriedade e marca de estimativa do atributo na publicação; nulos ou falsos
+    # em versão anterior (ausente nunca vira zero).
+    tipo = models.CharField(max_length=20, null=True, blank=True)
+    obrigatorio = models.BooleanField(default=False, db_default=False)
+    derivado = models.BooleanField(default=False, db_default=False)
+    esquema_atributo = models.ForeignKey('AtributoEsperado', null=True, blank=True, on_delete=models.PROTECT,
+                                         related_name='+', db_index=False)
     versao_id: int
     empresa_id: int
     fazenda_id: int
@@ -647,4 +656,91 @@ class MarcaAtributo(models.Model):
             models.UniqueConstraint(
                 fields=['camada_esperada'], condition=Q(rotulo_do_mapa=True), name='marca_rotulo_unico_por_camada',
             ),
+        ]
+
+
+# Spec 017, fase 1 (R1, R2, R3, R5, R40, R44). Esquema versionado por camada esperada: alterar cria nova `EsquemaCamada`.
+TIPOS_DE_ATRIBUTO = ('texto', 'numero', 'data', 'booleano', 'escolha')
+DEPENDENCIA_TIPOS = ('obrigatorio_quando', 'valores_permitidos_quando')
+
+
+class EsquemaCamada(models.Model):
+    """Versão do esquema de uma camada esperada (R2). Versão publicada aponta para a sua; nunca muda depois."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    camada_esperada = models.ForeignKey(CamadaEsperada, on_delete=models.PROTECT, related_name='esquemas')
+    versao = models.PositiveIntegerField()
+    criado_por_id = models.BigIntegerField(null=True, blank=True)  # sem FK: carga de fábrica não tem pessoa
+    criado_em = models.DateTimeField(auto_now_add=True)
+
+    camada_esperada_id: int
+    empresa_id: int
+
+    class Meta:
+        db_table = 'catalogo_esquema_camada'
+        constraints = [
+            models.UniqueConstraint(fields=['camada_esperada', 'versao'], name='esquema_versao_unica_na_camada'),
+            models.CheckConstraint(condition=Q(versao__gte=1), name='esquema_versao_positiva'),
+            models.UniqueConstraint(fields=['id', 'empresa'], name='esquema_chave_composta'),
+        ]
+
+
+class AtributoEsperado(models.Model):
+    """Atributo de uma versão do esquema (R1). Restrição e rótulo do mapa não ficam aqui: vivem em `MarcaAtributo`."""
+    esquema = models.ForeignKey(EsquemaCamada, on_delete=models.PROTECT, related_name='atributos')
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    nome = models.CharField(max_length=100)
+    rotulo = models.CharField(max_length=200)
+    tipo = models.CharField(max_length=20)
+    unidade = models.CharField(max_length=50, blank=True, default='')
+    obrigatoriedade = models.CharField(max_length=20, default='opcional')
+    dominio = models.JSONField(null=True, blank=True)
+    faixa_minima = models.DecimalField(max_digits=20, decimal_places=6, null=True, blank=True)
+    faixa_maxima = models.DecimalField(max_digits=20, decimal_places=6, null=True, blank=True)
+    formato = models.CharField(max_length=100, blank=True, default='')  # máscara de alfabeto fechado (plan, T0.4d)
+    dependencias = models.JSONField(default=list)
+    valor_padrao = models.JSONField(null=True, blank=True)
+    somente_leitura = models.BooleanField(default=False)
+    mensagem_erro = models.CharField(max_length=300, blank=True, default='')
+    fonte = models.CharField(max_length=300, blank=True, default='')
+    metodo = models.CharField(max_length=300, blank=True, default='')
+    derivado = models.BooleanField(default=False)  # estimativa, nunca medição de campo (R40)
+    ordem = models.PositiveIntegerField(default=1)
+    arquivado_em = models.DateTimeField(null=True, blank=True)
+
+    esquema_id: int
+    empresa_id: int
+
+    class Meta:
+        db_table = 'catalogo_atributo_esperado'
+        constraints = [
+            models.UniqueConstraint(fields=['esquema', 'nome'], name='atributo_esperado_nome_unico'),
+            models.CheckConstraint(condition=Q(tipo__in=list(TIPOS_DE_ATRIBUTO)), name='atributo_esperado_tipo_conhecido'),
+            models.CheckConstraint(condition=Q(obrigatoriedade__in=list(OBRIGATORIEDADES)),
+                                   name='atributo_esperado_obrigatoriedade_conhecida'),
+            models.CheckConstraint(condition=Q(faixa_minima__isnull=True) | Q(faixa_maxima__isnull=True)
+                                   | Q(faixa_minima__lte=F('faixa_maxima')), name='atributo_esperado_faixa_coerente'),
+            models.CheckConstraint(condition=Q(faixa_minima__isnull=True) | Q(tipo='numero'),
+                                   name='atributo_esperado_faixa_so_numero'),
+            models.CheckConstraint(condition=Q(ordem__gte=1), name='atributo_esperado_ordem_positiva'),
+            models.UniqueConstraint(fields=['id', 'empresa'], name='atributo_esperado_chave_composta'),
+            # Chave composta: o atributo é da mesma empresa do esquema (FK composta na migração 0009).
+        ]
+
+
+class MapeamentoColuna(models.Model):
+    """Coluna do arquivo confirmada para um atributo esperado, lembrada por camada esperada (R5, R6)."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    camada_esperada = models.ForeignKey(CamadaEsperada, on_delete=models.PROTECT, related_name='mapeamentos_de_coluna')
+    coluna_normalizada = models.CharField(max_length=100)
+    atributo = models.ForeignKey(AtributoEsperado, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    atualizado_por_id = models.BigIntegerField(null=True, blank=True)
+    atualizado_em = models.DateTimeField(default=timezone.now)
+
+    camada_esperada_id: int
+    empresa_id: int
+
+    class Meta:
+        db_table = 'catalogo_mapeamento_coluna'
+        constraints = [
+            models.UniqueConstraint(fields=['camada_esperada', 'coluna_normalizada'], name='mapeamento_coluna_unico'),
         ]
