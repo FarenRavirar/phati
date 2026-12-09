@@ -13,7 +13,8 @@ from django.urls import reverse
 
 from catalogo import historico as historico_do_estudo
 from catalogo.alcance import alcance_de_feicoes, filtro_de_alcance, revisoes_consultaveis
-from catalogo.models import (ESTADO_ARQUIVADA, ESTADO_EM_ANALISE, ESTADO_SUBSTITUIDA, ESTADO_VIGENTE, AtributoVersao,
+from catalogo.atributos import atributos_visiveis, marcas_lidas
+from catalogo.models import (ESTADO_ARQUIVADA, ESTADO_EM_ANALISE, ESTADO_SUBSTITUIDA, ESTADO_VIGENTE,
                              CamadaEsperada, Estudo, Feicao, ItemRevisao)
 from catalogo.revisao import AUSENTE, RecusaRevisao
 from catalogo.revisao import conferir as conferir_revisao
@@ -125,14 +126,16 @@ def _itens_visiveis(revisao, alcance):
     return list(consulta.order_by('camada__nome', 'pk'))
 
 
-def _marcas_do_item(item):
+def _marcas_do_item(pessoa, item):
+    """Marcas do item na tela. Nome de coluna que `pessoa` não lê não sai (017 R34): a marca fica, sem o nome. O item gravado não muda."""
+    divisao, cultura = marcas_lidas(pessoa, item)
     marcas = []
     if item.coluna_no:
-        marcas.append(f'Divisão: {item.coluna_no}')
+        marcas.append(f'Divisão: {divisao}' if divisao else 'Divisão por coluna')
     if item.limite:
         marcas.append('Limite da fazenda')
     if item.coluna_cultura:
-        marcas.append(f'Cultura: {item.coluna_cultura}')
+        marcas.append(f'Cultura: {cultura}' if cultura else 'Cultura por coluna')
     return marcas
 
 
@@ -169,7 +172,7 @@ def _montar_revisao(requisicao, empresa, fazenda, estudo, revisao, *, erro=None,
     contagem = _contagem_de_feicoes(itens, alcance)
     linhas = [
         {
-            'item': item, 'marcas': _marcas_do_item(item), 'feicoes': contagem.get(item.versao_id, 0),
+            'item': item, 'marcas': _marcas_do_item(requisicao.user, item), 'feicoes': contagem.get(item.versao_id, 0),
             'url_editar': _url_acao(empresa, fazenda, estudo, revisao, 'item_editar', item_id=item.pk),
             'url_retirar': _url_acao(empresa, fazenda, estudo, revisao, 'item_retirar', item_id=item.pk),
         }
@@ -371,8 +374,9 @@ def _opcoes_de_vinculo(estudo):
             *({'valor': esperada.pk, 'rotulo': f'{esperada.sigla} · {esperada.nome}'} for esperada in esperadas)]
 
 
-def _opcoes_de_cultura(item):
-    atributos = AtributoVersao.objects.filter(versao=item.versao, visivel=True).order_by('nome')
+def _opcoes_de_cultura(pessoa, item):
+    # 017 R34: coluna restrita que a pessoa não lê não entra como opção de cultura.
+    atributos = sorted(atributos_visiveis(pessoa, item.versao), key=lambda atributo: atributo.nome)
     return [{'valor': '', 'rotulo': 'Manter coluna de cultura'}, {'valor': SEM_CULTURA, 'rotulo': 'Sem coluna de cultura'},
             *({'valor': f'{PREFIXO_ATRIBUTO_CULTURA}{atributo.nome}', 'rotulo': atributo.nome} for atributo in atributos)]
 
@@ -403,7 +407,7 @@ def _campos_do_item_editar(requisicao, estudo, item):
                   {'valor': 'sim', 'rotulo': 'Marcar como limite'},
               ], ajuda='Só vale para camada de polígono.'),
         campo('coluna_cultura', 'Coluna de cultura', _valor_enviado(requisicao, 'coluna_cultura'),
-              tipo='select', opcoes=_opcoes_de_cultura(item), ajuda='Só vale no item que é a divisão.'),
+              tipo='select', opcoes=_opcoes_de_cultura(requisicao.user, item), ajuda='Só vale no item que é a divisão.'),
     ]
     if item.coluna_no:
         campos.append(campo(

@@ -42,6 +42,7 @@
       "env": [
         "PHATI_PYTHON",
         "PHATI_PYRIGHT",
+        "PHATI_TESTES_LOCAL",
         "PHATI_SHARD",
         "PHATI_SHARD_INDICE"
       ]

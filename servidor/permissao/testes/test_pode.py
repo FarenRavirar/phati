@@ -348,6 +348,9 @@ ACOES_DE_ESCRITA = frozenset({
     'arquivar', 'ver_monitor_google', 'criar_estudo', 'gerenciar_tipo_estudo',
     'gerenciar_categoria_documento', 'eliminar_documento', 'ajustar_cota_armazenamento', 'ver_armazenamento_plataforma',
     'gerenciar_categoria_dado',  # 016 R34 (decisão de 2026-12-08): criar, renomear e arquivar categoria de dado
+    # 017 R43: ações de escrita do acervo (ver_resultado_conferencia é de leitura, ACOES_DE_LEITURA).
+    'gerenciar_esquema_atributo', 'gerenciar_regras_acervo', 'gerenciar_quadro_areas', 'registrar_certificacao',
+    'definir_restricao_atributo',
 })
 
 
@@ -364,6 +367,22 @@ def test_ver_revisao_em_analise_e_acao_de_leitura():
     assert 'ver_revisao_em_analise' in ACOES_DE_LEITURA
     assert 'ver_revisao_em_analise' not in ACOES_DE_ESCRITA
     assert 'ver_revisao_em_analise' not in ACOES_VALIDAS_ARQUIVADO
+
+
+def test_ver_resultado_conferencia_le_em_escopo_arquivado_e_so_com_a_acao(pessoa, cenario, conceder_direto, plataforma):
+    # 017 R52 (decisão do mantenedor, 2026-12-08): leitura do resultado vale arquivada; sem a ação, nega.
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Leitora de resultado', base='tecnico', de_base=False)
+    CargoPermissao.objects.create(cargo=cargo, permissao_id='ver_resultado_conferencia')
+    conceder_direto(pessoa, cargo, cenario.f1)
+    outra = _recarregar(pessoa)
+    arquivar(plataforma, cenario.f1)
+    f1 = Fazenda.objects.get(pk=cenario.f1.pk)
+    assert pode(outra, 'ver_resultado_conferencia', f1) is True
+    assert 'ver_resultado_conferencia' in ACOES_DE_LEITURA
+    assert 'ver_resultado_conferencia' not in ACOES_DE_ESCRITA
+    # Negativo: mesma pessoa, cargo sem a ação, em escopo arquivado: nega.
+    CargoPermissao.objects.filter(cargo=cargo).delete()
+    assert pode(_recarregar(outra), 'ver_resultado_conferencia', f1) is False
 
 
 def test_em_escopo_arquivado_so_leitura_e_as_acoes_validas_passam(pessoa, cenario, conceder_direto, plataforma):

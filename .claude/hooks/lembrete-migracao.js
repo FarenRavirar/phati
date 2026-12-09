@@ -141,6 +141,18 @@ function conferir(relativo, deps) {
   return (deps.conferirDeploy || conferirDeploy)(relativo, deps);
 }
 
+// Raiz do repositório a que a migração pertence: o prefixo antes de `servidor/<app>/migrations/`. Worktree fora de
+// phati-dev tem a própria raiz; usar a do hook (RAIZ, por __dirname) fazia o caminho virar absoluto no `git cat-file`.
+function raizDaMigracao(arquivo) {
+  const caminho = path.resolve(arquivo).split(path.sep).join('/');
+  const casa = /^(.*)\/servidor\/[^/]+\/migrations\/[0-9][^/]*\.py$/.exec(caminho);
+  return casa ? (casa[1] || '/') : null;
+}
+
+function raizDe(arquivo, deps = {}) {
+  return deps.raiz || raizDaMigracao(arquivo) || RAIZ;
+}
+
 function relativoAoRepo(arquivo, raiz = RAIZ) {
   const relativo = path.relative(raiz, path.resolve(arquivo)).split(path.sep).join('/');
   return relativo.startsWith('..') || path.isAbsolute(relativo) ? null : relativo;
@@ -179,12 +191,12 @@ function shaCurto(sha) {
 
 // Migração nova: a anterior do app precisa estar deployada; senão a mudança entra na anterior, não numa nova.
 function avaliarNova(arquivo, deps) {
-  const raiz = deps.raiz || RAIZ;
+  const raiz = raizDe(arquivo, deps);
   const anterior = migracaoAnterior(arquivo);
   if (!anterior) return { partes: [], bloqueios: [] };
   const relativo = relativoAoRepo(arquivo, raiz) || arquivo;
   const anteriorRelativo = relativoAoRepo(anterior, raiz) || anterior;
-  const estado = conferir(anteriorRelativo, deps);
+  const estado = conferir(anteriorRelativo, { ...deps, raiz });
   if (estado.estado === 'nao_deployada') {
     return {
       partes: [],
@@ -205,9 +217,9 @@ function avaliarNova(arquivo, deps) {
 
 // Edição de migração existente: já deployada só muda em migração nova; não deployada (a última) segue livre.
 function avaliarEdicao(arquivo, deps) {
-  const raiz = deps.raiz || RAIZ;
+  const raiz = raizDe(arquivo, deps);
   const relativo = relativoAoRepo(arquivo, raiz) || arquivo;
-  const estado = conferir(relativo, deps);
+  const estado = conferir(relativo, { ...deps, raiz });
   if (estado.estado === 'deployada') {
     return [`A migração ${relativo} já está no deploy ativo${shaCurto(estado.sha)}. Não edite migração já deployada: `
       + `crie uma migração nova para a mudança. ${TEXTO_ADITIVA}`];
@@ -272,12 +284,13 @@ function analisar(entrada, deps = {}) {
   if (typeof alvo !== 'string') return null;
   const caminho = alvo.replace(/\\/g, '/');
   if (MIGRACAO.test(caminho)) {
-    const raiz = deps.raiz || RAIZ;
+    const raiz = raizDe(alvo, deps);
     const partes = [];
-    const verificado = verificar(alvo, servidor);
+    const servidorDaMigracao = deps.servidor || path.join(raiz, 'servidor');
+    const verificado = verificar(alvo, servidorDaMigracao);
     if (verificado) partes.push(verificado);
     const relativo = relativoAoRepo(alvo, raiz);
-    const nova = !arquivoRastreado(relativo, deps);
+    const nova = !arquivoRastreado(relativo, { ...deps, raiz });
     const avaliacao = nova ? avaliarNova(alvo, deps) : { partes: avaliarEdicao(alvo, deps), bloqueios: [] };
     partes.push(...avaliacao.partes);
     if (avaliacao.bloqueios.length) return { decision: 'block', reason: [...partes, ...avaliacao.bloqueios].join('\n\n') };

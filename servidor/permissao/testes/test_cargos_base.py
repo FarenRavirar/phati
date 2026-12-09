@@ -10,7 +10,7 @@ TECNICO = USUARIO | {'baixar_documento', 'criar_registro_campo', 'propor_alterac
 CURADOR = TECNICO | {
     'validar_registro', 'validar_atributo', 'conferir_revisao_enviada', 'aprovar_atributo',
     'subir_documento', 'definir_validade_documento', 'convidar_pessoa', 'revogar_acesso', 'exportar_dados', 'ver_atividade',
-    'ver_revisao_em_analise', 'gerenciar_categoria_documento',
+    'ver_revisao_em_analise', 'gerenciar_categoria_documento', 'ver_resultado_conferencia',
 }  # fmt: skip
 
 
@@ -31,13 +31,13 @@ def test_composicao_de_cada_cargo_base_confere_com_o_plano(cenario):
     assert _acoes(cargos['usuario']) == USUARIO
     assert _acoes(cargos['tecnico']) == TECNICO
     assert _acoes(cargos['curador']) == CURADOR
-    assert len(CURADOR) == 18  # 17 antes + gerenciar_categoria_documento (016 T2.4)
+    assert len(CURADOR) == 19  # 17 antes + gerenciar_categoria_documento (016 T2.4) + ver_resultado_conferencia (017 T05.7, P-B)
 
 
 def test_administrador_leva_todo_o_catalogo_menos_criar_empresa(cenario):
     acoes = _acoes(cenario.cargos_x['administrador'])
     # Catálogo menos as de plataforma (criar_empresa, ver_monitor_google, ver_armazenamento_plataforma); 38 medido em 2026-12-05.
-    assert len(acoes) == 39  # 38 + gerenciar_categoria_dado (016 R34, decisão de 2026-12-08)
+    assert len(acoes) == 45  # 38 + gerenciar_categoria_dado (016 R34) + 6 do acervo (017 T05.7, R43): 39 + 6
     assert {'gerenciar_categoria_documento', 'eliminar_documento', 'ajustar_cota_armazenamento'} <= acoes
     assert 'ver_armazenamento_plataforma' not in acoes
     assert 'criar_empresa' not in acoes

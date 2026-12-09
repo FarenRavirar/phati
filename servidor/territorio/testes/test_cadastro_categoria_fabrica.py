@@ -12,9 +12,11 @@ from territorio.cadastro import criar_empresa
 pytestmark = pytest.mark.django_db
 
 
-def test_empresa_criada_pelo_cadastro_nasce_com_geral_como_unica_categoria(plataforma, cpf_novo):
+def test_empresa_criada_pelo_cadastro_nasce_com_as_categorias_de_fabrica(plataforma, cpf_novo):
+    # 017 (T05.12, decisão 28): a fábrica acrescentou "Dado pessoal" a "Geral"; nenhuma outra categoria nasce com a empresa.
     empresa, _, _ = criar_empresa(plataforma, 'Empresa Nova', 'Ana Administradora', 'ana@exemplo.test', cpf_novo())
-    assert list(CategoriaDado.objects.filter(empresa=empresa).values_list('nome', flat=True)) == ['Geral']
+    nomes = CategoriaDado.objects.filter(empresa=empresa).values_list('nome', flat=True)
+    assert sorted(nomes) == ['Dado pessoal', 'Geral']
 
 
 def test_administrador_criado_pelo_cadastro_cria_categoria_de_dado(plataforma, cpf_novo):

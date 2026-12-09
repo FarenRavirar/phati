@@ -1,0 +1,214 @@
+# Spec 017, T05.2 (fase 0.5; R5, R33, R44, C2, C3, C6; decisão 28). Aditiva: cria só as tabelas `catalogo_regra` e
+# `catalogo_marca_atributo`, sem tocar nas existentes. Número: 0008 é reservada à 016 (plan.md §Estado atual); esta é a
+# próxima livre.
+# Estrutura: chave composta por empresa (FK composta, como em 0001), RLS por empresa no molde de 0001 (escrita) mais leitura
+# por fazenda no molde de 0007 (`leitura`, SELECT; PR 149 achado 1) e grants por tabela
+# (C6: `SELECT, INSERT, UPDATE`, sem DELETE; lista em `GRANTS`, lida pelo teste de grants). Depois da estrutura, a carga:
+# padrões pessoais de fábrica por empresa e backfill do legado (C2), que grava a marca "Dado pessoal" só onde não há marca e
+# o nome casa padrão vivo. A carga fica por último: o PostgreSQL recusa ALTER TABLE com eventos de gatilho de FK pendentes
+# na mesma transação (ver 0007).
+# Padrões e comparação de nome são cópia congelada de `catalogo/padroes_pessoais.py`, de propósito: a migração não importa
+# código do app, que pode mudar depois. Mudança da lista de fábrica vai em migração nova.
+
+import importlib
+import re
+import unicodedata
+
+import django.db.models.deletion
+import django.utils.timezone
+from django.conf import settings
+from django.db import migrations, models
+from django.db.models import Q
+
+contexto = importlib.import_module('permissao.migrations.0004_contexto_assinado')
+
+EMPRESA_POLITICA = "app_lista_contem('app.empresas', empresa_id)"
+# Leitura também por fazenda (como 0007 e 0003): quem tem concessão só em fazenda precisa ler a regra e a marca da empresa
+# para restringir o atributo pessoal. Só SELECT: a escrita continua na `escopo` (FOR ALL, só `app.empresas`).
+POLITICA_LEITURA = "app_lista_contem('app.empresas', empresa_id) OR app_lista_contem('app.empresas_de_fazendas', empresa_id)"
+TABELA_REGRA = 'catalogo_regra'
+TABELA_MARCA = 'catalogo_marca_atributo'
+TABELAS_NOVAS = (TABELA_REGRA, TABELA_MARCA)
+# Grants por tabela (C6, R44, plan.md §Modelo de dados). Nenhuma tabela ganha DELETE.
+GRANTS = {TABELA_REGRA: ('SELECT', 'INSERT', 'UPDATE'), TABELA_MARCA: ('SELECT', 'INSERT', 'UPDATE')}
+# (filho, nome, colunas do filho, pai, colunas do pai). Chaves do pai: as UNIQUE de 0001 e 0007.
+CHAVES_COMPOSTAS = (
+    (TABELA_MARCA, 'marca_camada_da_empresa', '(camada_esperada_id, empresa_id)',
+     'catalogo_camada_esperada', '(id, empresa_id)'),
+    (TABELA_MARCA, 'marca_categoria_da_empresa', '(categoria_dado_id, empresa_id)', 'categoria_dado', '(id, empresa_id)'),
+)
+NOME_CATEGORIA_PESSOAL = 'Dado pessoal'
+CHAVE_CATEGORIA_PESSOAL = 'pessoal'  # cópia de `permissao.categorias_dado.CHAVE_CATEGORIA_PESSOAL` (0017 cria a chave)
+# Decisão 28 (R5): titular ou proprietário, CPF, CNPJ, RG, telefone, e-mail, endereço pessoal.
+PADROES_DE_FABRICA = (
+    ('titular', 'titular'), ('proprietario', 'proprietario'), ('cpf', 'cpf'), ('cnpj', 'cnpj'), ('rg', 'rg'),
+    ('telefone', 'telefone'), ('email', 'email'), ('e_mail', 'e mail'), ('endereco_pessoal', 'endereco pessoal'),
+)
+
+
+def _tokens(texto):
+    # Cópia de `catalogo.padroes_pessoais._tokens` (congelada): acento sai antes de separar; travessão separa.
+    sem_marca = ''.join(c for c in unicodedata.normalize('NFKD', texto) if not unicodedata.combining(c))
+    palavras = (p.encode('ascii', 'ignore').decode().lower() for p in re.findall(r'[^\W_]+', sem_marca))
+    return [p for p in palavras if p]
+
+
+def _casa(nome, padrao):
+    """Palavras inteiras, em sequência: `rg` casa `RG do titular`, não `organizacao`."""
+    nome_tokens, padrao_tokens = _tokens(nome), _tokens(padrao)
+    if not padrao_tokens:
+        return False
+    tamanho = len(padrao_tokens)
+    return any(nome_tokens[i:i + tamanho] == padrao_tokens for i in range(len(nome_tokens) - tamanho + 1))
+
+
+def _chaves_compostas(apps, schema_editor):
+    for tabela, nome, colunas, pai, colunas_pai in CHAVES_COMPOSTAS:
+        schema_editor.execute(
+            f'ALTER TABLE {schema_editor.quote_name(tabela)} ADD CONSTRAINT {schema_editor.quote_name(nome)} '
+            f'FOREIGN KEY {colunas} REFERENCES {schema_editor.quote_name(pai)} {colunas_pai}'
+        )
+
+
+def _politicas_e_grants(apps, schema_editor):
+    app = schema_editor.quote_name(settings.DATABASES['app']['USER'])
+    expressao = contexto._com_contexto(EMPRESA_POLITICA)
+    leitura = contexto._com_contexto(POLITICA_LEITURA)
+    for tabela in TABELAS_NOVAS:
+        nome = schema_editor.quote_name(tabela)
+        schema_editor.execute(f'ALTER TABLE {nome} ENABLE ROW LEVEL SECURITY')
+        schema_editor.execute(
+            f'CREATE POLICY escopo ON {nome} FOR ALL USING ({contexto.PLATAFORMA_ASSINADA} OR {expressao})'
+        )
+        schema_editor.execute(
+            f'CREATE POLICY leitura ON {nome} FOR SELECT USING ({contexto.PLATAFORMA_ASSINADA} OR {leitura})'
+        )
+        # `ALTER DEFAULT PRIVILEGES` (comum/0001) dá SELECT, INSERT, UPDATE e DELETE ao `app` em toda tabela nova. Medido:
+        # sem este REVOKE o papel app apagava linha de `catalogo_regra` (teste de DELETE). Tira tudo e concede a lista.
+        schema_editor.execute(f'REVOKE ALL ON {nome} FROM {app}')
+        schema_editor.execute(f'GRANT {", ".join(GRANTS[tabela])} ON {nome} TO {app}')
+        seq = schema_editor.quote_name(f'{tabela}_id_seq')
+        schema_editor.execute(f'GRANT USAGE, SELECT ON SEQUENCE {seq} TO {app}')
+
+
+def _desfazer_politicas_e_grants(apps, schema_editor):
+    app = schema_editor.quote_name(settings.DATABASES['app']['USER'])
+    for tabela in TABELAS_NOVAS:
+        nome = schema_editor.quote_name(tabela)
+        seq = schema_editor.quote_name(f'{tabela}_id_seq')
+        schema_editor.execute(f'DROP POLICY leitura ON {nome}')
+        schema_editor.execute(f'DROP POLICY escopo ON {nome}')
+        schema_editor.execute(f'ALTER TABLE {nome} DISABLE ROW LEVEL SECURITY')
+        # Grants dados acima: sem REVOKE a reversão deixa privilégio órfão no papel app.
+        schema_editor.execute(f'REVOKE {", ".join(GRANTS[tabela])} ON {nome} FROM {app}')
+        schema_editor.execute(f'REVOKE USAGE, SELECT ON SEQUENCE {seq} FROM {app}')
+
+
+def _carregar_padroes_e_marcar(apps, schema_editor):
+    modelo_empresa = apps.get_model('territorio', 'Empresa')
+    modelo_regra = apps.get_model('catalogo', 'Regra')
+    modelo_marca = apps.get_model('catalogo', 'MarcaAtributo')
+    modelo_atributo = apps.get_model('catalogo', 'AtributoVersao')
+    modelo_item = apps.get_model('catalogo', 'ItemRevisao')
+    modelo_categoria = apps.get_model('permissao', 'CategoriaDado')
+    for empresa in modelo_empresa.objects.all():
+        # Pela chave estável (PR 149 P2): a categoria pode ter sido renomeada; o nome só serve à criação de fábrica.
+        categoria, _criada = modelo_categoria.objects.get_or_create(
+            empresa=empresa, chave=CHAVE_CATEGORIA_PESSOAL, defaults={'nome': NOME_CATEGORIA_PESSOAL},
+        )
+        modelo_regra.objects.bulk_create(
+            [modelo_regra(empresa=empresa, codigo=f'pessoal_{codigo}', versao=1, tipo='classificacao',
+                          parametros={'padrao': padrao}) for codigo, padrao in PADROES_DE_FABRICA],
+            ignore_conflicts=True,
+        )
+        padroes = [
+            regra.parametros['padrao']
+            for regra in modelo_regra.objects.filter(empresa=empresa, tipo='classificacao', arquivada_em__isnull=True)
+        ]
+        ja_marcados = set(modelo_marca.objects.filter(empresa=empresa).values_list('camada_esperada_id', 'nome'))
+        # Pares (camada esperada, nome) da versão publicada e dos vínculos gravados nos itens da revisão (PR 149, P1): a
+        # camada esperada que só existe no item também recebe a marca. União por conjunto: nada duplicado.
+        candidatos = set(modelo_atributo.objects.filter(
+            empresa=empresa, versao__camada__camada_esperada__isnull=False,
+        ).values_list('versao__camada__camada_esperada_id', 'nome'))
+        vinculos = list(modelo_item.objects.filter(
+            empresa=empresa, camada_esperada__isnull=False,
+        ).values_list('camada_esperada_id', 'versao_id'))
+        nomes_da_versao = {}
+        for versao_id, nome in modelo_atributo.objects.filter(
+                empresa=empresa, versao_id__in={versao for _camada, versao in vinculos}).values_list('versao_id', 'nome'):
+            nomes_da_versao.setdefault(versao_id, []).append(nome)
+        candidatos.update((camada, nome) for camada, versao in vinculos for nome in nomes_da_versao.get(versao, []))
+        novas = sorted({(camada, nome) for camada, nome in candidatos if any(_casa(nome, p) for p in padroes)} - ja_marcados)
+        modelo_marca.objects.bulk_create(
+            [modelo_marca(empresa=empresa, camada_esperada_id=camada, nome=nome, categoria_dado=categoria,
+                          rotulo_do_mapa=False, definida_por_id=None) for camada, nome in novas],
+            ignore_conflicts=True,
+        )
+
+
+class Migration(migrations.Migration):
+
+    dependencies = [
+        ('catalogo', '0007_revisao_estudo'),
+        ('territorio', '0008_fase_fazendas'),
+        ('permissao', '0017_acoes_acervo'),
+    ]
+
+    operations = [
+        migrations.CreateModel(
+            name='Regra',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('codigo', models.CharField(max_length=80)),
+                ('versao', models.PositiveIntegerField(default=1)),
+                ('tipo', models.CharField(max_length=20)),
+                ('parametros', models.JSONField(default=dict)),
+                ('severidade', models.CharField(blank=True, max_length=20, null=True)),
+                ('mensagem', models.TextField(blank=True, default='')),
+                ('criado_por_id', models.BigIntegerField(blank=True, null=True)),
+                ('criado_em', models.DateTimeField(auto_now_add=True)),
+                ('arquivada_em', models.DateTimeField(blank=True, null=True)),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+            ],
+            options={'db_table': TABELA_REGRA},
+        ),
+        migrations.CreateModel(
+            name='MarcaAtributo',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('nome', models.CharField(max_length=100)),
+                ('rotulo_do_mapa', models.BooleanField(default=False)),
+                ('definida_por_id', models.BigIntegerField(blank=True, null=True)),
+                ('definida_em', models.DateTimeField(default=django.utils.timezone.now)),
+                ('camada_esperada', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='marcas_de_atributo', to='catalogo.camadaesperada')),
+                ('categoria_dado', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='permissao.categoriadado')),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+            ],
+            options={'db_table': TABELA_MARCA},
+        ),
+        migrations.AddConstraint(
+            model_name='regra',
+            constraint=models.UniqueConstraint(fields=('empresa', 'codigo', 'versao'), name='regra_versao_unica_na_empresa'),
+        ),
+        migrations.AddConstraint(
+            model_name='regra',
+            constraint=models.CheckConstraint(condition=Q(tipo__in=['atributo', 'fechamento', 'cobertura', 'fundiaria', 'validade', 'classificacao', 'quadro', 'unicidade']), name='regra_tipo_conhecido'),
+        ),
+        migrations.AddConstraint(
+            model_name='regra',
+            constraint=models.CheckConstraint(condition=Q(severidade__isnull=True) | Q(severidade__in=['erro_grave', 'alerta_de_regra', 'informacao']), name='regra_severidade_conhecida'),
+        ),
+        migrations.AddConstraint(
+            model_name='marcaatributo',
+            constraint=models.UniqueConstraint(fields=('camada_esperada', 'nome'), name='marca_atributo_unica_por_camada'),
+        ),
+        migrations.AddConstraint(
+            model_name='marcaatributo',
+            constraint=models.UniqueConstraint(condition=Q(rotulo_do_mapa=True), fields=('camada_esperada',), name='marca_rotulo_unico_por_camada'),
+        ),
+        migrations.RunPython(_chaves_compostas, migrations.RunPython.noop),
+        migrations.RunPython(_politicas_e_grants, _desfazer_politicas_e_grants),
+        # Carga por último (ver cabeçalho): a reversão não apaga linhas, a tabela cai com a reversão do CreateModel.
+        migrations.RunPython(_carregar_padroes_e_marcar, migrations.RunPython.noop),
+    ]

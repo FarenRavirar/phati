@@ -27,6 +27,7 @@ COMPOSICAO = {
         'ver_atividade',  # não delegável (Q20), como `exportar_dados`; o Administrador a leva por todo o catálogo
         'ver_revisao_em_analise',  # 015 R18: o gerente da fazenda confere a revisão em análise
         'gerenciar_categoria_documento',  # 016 R21 (decisão 9): categoria da empresa, por qualquer Curador da empresa
+        'ver_resultado_conferencia',  # 017 R52 (P-B, decisão 19): de fábrica no Curador; as demais ações do acervo são só do Administrador
     ),
     'tecnico': _TECNICO,
     'usuario': _LEITURA,

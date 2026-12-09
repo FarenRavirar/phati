@@ -213,6 +213,33 @@ test('migracaoAnterior devolve a migração imediatamente anterior pela ordem nu
   assert.equal(migracaoAnterior(anteriores[0]), null);
 });
 
+// Regressão: migração de outro repositório (worktree fora da raiz do hook) era lida como caminho absoluto no
+// `git cat-file`, e a migração já deployada aparecia como não deployada. A conferência tem de usar o repositório da migração.
+test('migração de worktree fora da raiz do hook é conferida no próprio repositório (regressão)', () => {
+  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'lembrete-worktree-'));
+  const git = (...argumentos) => spawnSync('git', ['-C', worktree, ...argumentos], { encoding: 'utf8' });
+  assert.equal(git('init', '-q').status, 0);
+  fs.mkdirSync(path.join(worktree, 'servidor', 'comum'), { recursive: true });
+  for (const nome of ['__init__.py', 'compat_migracao.py']) {
+    fs.copyFileSync(path.join(SERVIDOR_REAL, nome), path.join(worktree, 'servidor', 'comum', nome));
+  }
+  const anterior = gravar(worktree, 'servidor/app/migrations/0001_a.py', fonte(ADITIVA));
+  gravar(worktree, 'servidor/app/migrations/0002_b.py', fonte(ADITIVA));
+  git('add', '-A');
+  assert.equal(git('-c', 'user.email=t@t.t', '-c', 'user.name=t', 'commit', '-q', '-m', 'deploy').status, 0);
+  const sha = git('rev-parse', 'HEAD').stdout.trim();
+  assert.match(sha, /^[0-9a-f]{40}$/);
+  const deps = { shaDeployado: () => sha };
+  const editada = analisar({ tool_name: 'Edit', tool_input: { file_path: anterior } }, deps);
+  assert.notEqual(editada && editada.decision, 'block');
+  assert.match(editada.texto, /já está no deploy ativo/);
+  // Migração nova (não commitada) sobre a 0002, já deployada: não bloqueia e não diz que não conferiu.
+  const nova = gravar(worktree, 'servidor/app/migrations/0003_c.py', fonte(ADITIVA));
+  const comNova = analisar({ tool_name: 'Edit', tool_input: { file_path: nova } }, deps);
+  assert.notEqual(comNova && comNova.decision, 'block');
+  assert.doesNotMatch((comNova && comNova.texto) || '', /Não conferi/);
+});
+
 test('migração nova com a anterior não deployada bloqueia mandando apagar a nova e editar a anterior', () => {
   const repo = montarRepo();
   gravar(repo, 'servidor/app/migrations/0001_a.py', fonte(ADITIVA));

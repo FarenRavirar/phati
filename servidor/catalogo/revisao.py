@@ -19,6 +19,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import F, Max
 from django.utils import timezone
 
+from catalogo.atributos import lidas_com_vinculo
 from catalogo.ingestao import familia_da_geometria
 from catalogo.metadados import LIMITE_TEXTO
 from catalogo.models import (ESTADO_ARQUIVADA, ESTADO_EM_ANALISE, ESTADO_SUBSTITUIDA, ESTADO_VIGENTE, AtributoVersao,
@@ -225,9 +226,13 @@ def itens_de_trabalho(estudo, pessoa):
     return {item.camada_id: item for item in ItemRevisao.objects.filter(revisao=revisao, estudo=estudo)}
 
 
-def _efetiva_no(coluna_no, item_anterior, atributos, tipo):
-    """Coluna do nó efetiva: ausente herda, nulo remove, texto define; validada contra o arquivo novo (A44)."""
+def _efetiva_no(coluna_no, item_anterior, atributos, tipo, existentes=None):
+    """Coluna do nó efetiva: ausente herda, nulo remove, texto define; validada contra o arquivo novo (A44).
+
+    Herdada é conferida contra `existentes` (todas as colunas da versão), não contra `atributos` (o que quem edita lê):
+    a marca que já estava no item não some nem vira erro só porque quem edita não lê aquela coluna (PR 149 P2)."""
     anterior = item_anterior.coluna_no if item_anterior is not None else ''
+    herdada = coluna_no is AUSENTE
     if coluna_no is AUSENTE:
         efetiva = anterior
     elif coluna_no is None:
@@ -235,7 +240,8 @@ def _efetiva_no(coluna_no, item_anterior, atributos, tipo):
     else:
         efetiva = (coluna_no or '').strip()
     if efetiva:
-        if efetiva not in atributos:
+        conferida = existentes if herdada and existentes is not None else atributos
+        if efetiva not in conferida:
             raise RecusaRevisao(['coluna do nó não existe no arquivo'])
         if tipo != 'poligono':
             raise RecusaRevisao([f'a divisão da fazenda precisa de polígonos, não de {tipo}'])
@@ -265,10 +271,12 @@ def _validar_cultura(coluna, atributos, ocultos):
         raise RecusaRevisao(['coluna de cultura oculta'])
 
 
-def _efetiva_cultura(coluna_cultura, item_anterior, atributos, ocultos, efetiva_no):
-    """Cultura efetiva: ausente herda, nulo remove, texto define; só no item que é divisão, em coluna existente e visível."""
+def _efetiva_cultura(coluna_cultura, item_anterior, atributos, ocultos, efetiva_no, existentes=None):
+    """Cultura efetiva: ausente herda, nulo remove, texto define; só no item que é divisão, em coluna existente e visível.
+    Herdada é conferida contra `existentes` (ver `_efetiva_no`)."""
     anterior = item_anterior.coluna_cultura if item_anterior is not None else ''
     informada = coluna_cultura is not AUSENTE
+    conferida = atributos if informada or existentes is None else existentes
     if coluna_cultura is AUSENTE:
         efetiva = anterior
     elif coluna_cultura is None:
@@ -282,24 +290,24 @@ def _efetiva_cultura(coluna_cultura, item_anterior, atributos, ocultos, efetiva_
         if not informada:
             return ''
         if efetiva:
-            _validar_cultura(efetiva, atributos, ocultos)
+            _validar_cultura(efetiva, conferida, ocultos)
             raise RecusaRevisao(['coluna de cultura só vale no item que é divisão'])
         return ''
     if efetiva:
-        _validar_cultura(efetiva, atributos, ocultos)
+        _validar_cultura(efetiva, conferida, ocultos)
     return efetiva
 
 
 def _marcas_da_publicacao(*, coluna_no, limite, coluna_cultura, item_anterior, atributos, ocultos, tipo, revisao,
-                          camada):
+                          camada, existentes=None):
     """Regra única das marcas (R15): ausente herda o item anterior, nulo/falso remove, texto define.
 
     A marca herdada é validada contra o arquivo novo (A44). Divisão só de polígono; no máximo um limite por revisão;
     cultura só no item que é divisão e em coluna existente e visível. Levanta `RecusaRevisao` antes de qualquer escrita.
     """
-    efetiva_no = _efetiva_no(coluna_no, item_anterior, atributos, tipo)
+    efetiva_no = _efetiva_no(coluna_no, item_anterior, atributos, tipo, existentes)
     efetiva_limite = _efetiva_limite(limite, item_anterior, tipo, revisao, camada)
-    efetiva_cultura = _efetiva_cultura(coluna_cultura, item_anterior, atributos, ocultos, efetiva_no)
+    efetiva_cultura = _efetiva_cultura(coluna_cultura, item_anterior, atributos, ocultos, efetiva_no, existentes)
     return Marcas(coluna_no=efetiva_no, coluna_cultura=efetiva_cultura, limite=efetiva_limite)
 
 
@@ -380,11 +388,17 @@ def editar_item(pessoa, revisao, item, edicao_vista, *, vinculo: CamadaEsperada 
             if ItemRevisao.objects.filter(revisao=revisao, camada_esperada=camada_esperada).exclude(
                     camada_id=item.camada_id).exists():
                 raise RecusaRevisao(['camada esperada já ligada a outra camada desta revisão'])
-        atributos = set(AtributoVersao.objects.filter(versao_id=item.versao_id).values_list('nome', flat=True))
+        todos = set(AtributoVersao.objects.filter(versao_id=item.versao_id).values_list('nome', flat=True))
+        # Marca global (`visivel`) segue em `ocultos` (MÉDIO-6). A restrição de atributo (017 R34) é a camada extra: a coluna
+        # que quem edita não lê some como inexistente (C5), oculta ou não, e nada disso é gravado na versão; `ocultos` só
+        # entra na validação. A leitura usa o vínculo PROPOSTO (`camada_esperada`), não o do item substituído.
         ocultos = set(AtributoVersao.objects.filter(versao_id=item.versao_id, visivel=False).values_list('nome', flat=True))
+        atributos = lidas_com_vinculo(
+            pessoa, item.versao, todos, camada_esperada.pk if camada_esperada is not None else None, item.pk)
         marcas = _marcas_da_publicacao(
             coluna_no=None if retirar_divisao else AUSENTE, limite=limite, coluna_cultura=coluna_cultura,
             item_anterior=item, atributos=atributos, ocultos=ocultos, tipo=tipo, revisao=revisao, camada=item.camada,
+            existentes=todos,
         )
         novo = _item_substituido(revisao, item.versao, camada_esperada, marcas)
         _incrementar_edicao(revisao)

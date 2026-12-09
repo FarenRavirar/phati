@@ -84,6 +84,17 @@ const CASES = [
     {},
     (r) => r.stderr.includes('Erro ou falha') && r.stderr.includes('nunca resumir'),
   ],
+  [
+    // Pedido do mantenedor em 2026-12-09: limite de linhas e proibição de recapitular.
+    'limita a resposta a 1 a 2 linhas curtas',
+    {},
+    (r) => r.stderr.includes('Máximo 1 a 2 linhas curtas') && r.stderr.includes('Sem recapitular'),
+  ],
+  [
+    'mantém o relatório de fim em números e caminho/comando',
+    {},
+    (r) => r.stderr.includes('só números e caminho/comando') && r.stderr.includes('rc'),
+  ],
 ];
 
 let fails = 0;

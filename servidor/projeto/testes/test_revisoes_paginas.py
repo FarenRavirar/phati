@@ -701,3 +701,18 @@ def test_editar_item_sob_o_papel_app_traz_vinculo_e_cultura(
     html = resposta.content.decode()
     assert 'APP · Área' in html
     assert 'CULTURA' in html
+
+
+def test_marca_de_coluna_restrita_sai_sem_o_nome_para_quem_nao_le(admin, tecnico, cenario, estudo):
+    # 017 R34 (PR 149, P-revisão): cultura restrita aparece como "Cultura por coluna" para quem não tem a categoria; quem
+    # tem vê o nome. A divisão 'no' não é restrita e sai para os dois. O item gravado não muda. Dado sintético.
+    from catalogo.models import ItemRevisao
+    from catalogo.padroes_pessoais import carregar_padroes_pessoais
+    from projeto.revisoes_paginas import _marcas_do_item
+    carregar_padroes_pessoais(cenario.x)
+    camada = _camada(estudo)
+    versao = _versao(camada, admin.pessoa)
+    item = ItemRevisao(versao=versao, camada=camada, coluna_no='no', coluna_cultura='CPF do titular', limite=False)
+    assert _marcas_do_item(tecnico.pessoa, item) == ['Divisão: no', 'Cultura por coluna']
+    assert _marcas_do_item(admin.pessoa, item) == ['Divisão: no', 'Cultura: CPF do titular']
+    assert item.coluna_cultura == 'CPF do titular'  # só a tela esconde; a marca gravada segue

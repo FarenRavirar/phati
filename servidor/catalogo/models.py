@@ -587,3 +587,64 @@ class CotaArmazenamento(models.Model):
         constraints = [
             models.CheckConstraint(condition=Q(cota_bytes__isnull=True) | Q(cota_bytes__gt=0), name='cota_armazenamento_positiva'),
         ]
+
+
+# Spec 017 (fase 0.5; R5, R33, decisão 28). Padrão pessoal é regra `classificacao` do catálogo da empresa; a restrição
+# e o rótulo de um atributo vivem na marca, por camada esperada e nome, e não na versão (C3).
+REGRA_TIPOS = ('atributo', 'fechamento', 'cobertura', 'fundiaria', 'validade', 'classificacao', 'quadro', 'unicidade')
+REGRA_SEVERIDADES = ('erro_grave', 'alerta_de_regra', 'informacao')
+TIPO_CLASSIFICACAO = 'classificacao'
+
+
+class Regra(models.Model):
+    """Regra do catálogo da empresa (spec 017, R9, R43). Nesta fase só o padrão pessoal (`classificacao`, com
+    `parametros={'padrao': ...}`) tem uso; os demais tipos entram com o motor de regras."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    codigo = models.CharField(max_length=80)
+    versao = models.PositiveIntegerField(default=1)
+    tipo = models.CharField(max_length=20)
+    parametros = models.JSONField(default=dict)
+    severidade = models.CharField(max_length=20, null=True, blank=True)  # nula para `classificacao`
+    mensagem = models.TextField(blank=True, default='')
+    # Sem FK de propósito: a carga de fábrica e o backfill não têm pessoa (guarda só o id de quem criou).
+    criado_por_id = models.BigIntegerField(null=True, blank=True)
+    criado_em = models.DateTimeField(auto_now_add=True)
+    arquivada_em = models.DateTimeField(null=True, blank=True)
+
+    empresa_id: int
+
+    class Meta:
+        db_table = 'catalogo_regra'
+        constraints = [
+            models.UniqueConstraint(fields=['empresa', 'codigo', 'versao'], name='regra_versao_unica_na_empresa'),
+            models.CheckConstraint(condition=Q(tipo__in=list(REGRA_TIPOS)), name='regra_tipo_conhecido'),
+            models.CheckConstraint(
+                condition=Q(severidade__isnull=True) | Q(severidade__in=list(REGRA_SEVERIDADES)),
+                name='regra_severidade_conhecida',
+            ),
+        ]
+
+
+class MarcaAtributo(models.Model):
+    """Restrição (categoria de dado) e rótulo do mapa de um atributo, por camada esperada e nome (spec 017, R33, R51).
+    Vale para toda versão da camada: a versão não copia a restrição (C3). Categoria nula não restringe."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    camada_esperada = models.ForeignKey(CamadaEsperada, on_delete=models.PROTECT, related_name='marcas_de_atributo')
+    nome = models.CharField(max_length=100)
+    categoria_dado = models.ForeignKey('permissao.CategoriaDado', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    rotulo_do_mapa = models.BooleanField(default=False)
+    # Sem FK: o backfill da carga de fábrica grava a marca sem pessoa (nula = sistema).
+    definida_por_id = models.BigIntegerField(null=True, blank=True)
+    definida_em = models.DateTimeField(default=timezone.now)
+
+    camada_esperada_id: int
+    empresa_id: int
+
+    class Meta:
+        db_table = 'catalogo_marca_atributo'
+        constraints = [
+            models.UniqueConstraint(fields=['camada_esperada', 'nome'], name='marca_atributo_unica_por_camada'),
+            models.UniqueConstraint(
+                fields=['camada_esperada'], condition=Q(rotulo_do_mapa=True), name='marca_rotulo_unico_por_camada',
+            ),
+        ]

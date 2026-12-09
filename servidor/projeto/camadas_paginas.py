@@ -20,6 +20,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET
 
 from catalogo.alcance import camadas_do_estudo_para_publicar
+from catalogo.atributos import marcas_lidas
 from catalogo.ingestao import LIMITES_PADRAO
 from catalogo.models import Camada, CamadaEsperada, EnvioCamada, Estudo
 from catalogo.pendencias import fazendas_que_publicam, pendencias_da_pessoa
@@ -211,6 +212,7 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
         for estudo in estudos:
             itens = itens_de_trabalho(estudo, requisicao.user)
             tem_trabalho = revisao_de_trabalho(estudo, requisicao.user) is not None
+            legiveis = {pk: marcas_lidas(requisicao.user, item) for pk, item in itens.items()}
             camadas_por_estudo[str(estudo.pk)] = {
                 'tema': estudo.tema.nome,
                 'camadas': por_tema.get(estudo.tema_id, []),
@@ -220,8 +222,10 @@ def confirmacao(requisicao, empresa_id, fazenda_id, envio_id):
                      'camada_esperada': (itens[c.pk].camada_esperada_id if c.pk in itens
                                          else None if tem_trabalho else c.camada_esperada_id),
                      # Marcas atuais do item de trabalho: o JS abre em "Manter" e omite a chave, em vez de removê-la.
-                     'coluna_no': itens[c.pk].coluna_no if c.pk in itens else '',
-                     'coluna_cultura': itens[c.pk].coluna_cultura if c.pk in itens else '',
+                     # Nome de coluna que a pessoa não lê não vai ao navegador (017 R34): sai vazio, e `tem_*` diz se há marca.
+                     'coluna_no': legiveis[c.pk][0] if c.pk in itens else '',
+                     'tem_divisao': bool(itens[c.pk].coluna_no) if c.pk in itens else False,
+                     'coluna_cultura': legiveis[c.pk][1] if c.pk in itens else '',
                      'limite': bool(itens[c.pk].limite) if c.pk in itens else None,
                      'tem_item': c.pk in itens}
                      for c in por_estudo_camadas.get(estudo.pk, [])
