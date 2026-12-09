@@ -18,7 +18,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalogo import documentos, estudos
-from catalogo.armazenamento import ArmazenamentoDesligado, FalhaDeArmazenamento
+from catalogo.armazenamento import ArmazenamentoDesligado, ArquivoRecusadoPeloArmazenamento, FalhaDeArmazenamento
 from catalogo.documentos import DocumentoRecusado
 from catalogo.models import CategoriaDocumento, Documento, Estudo, RevisaoEstudo, Tema
 from catalogo.armazenamento_memoria import ArmazenamentoEmMemoria
@@ -457,6 +457,38 @@ def test_envio_formato_recusado_vai_ao_campo_do_arquivo(admin, base, arm, monkey
         'categoria_dado_id': base['dado'].pk})
     assert resposta.status_code == 400
     assert MENSAGEM_FORMATO in _html(resposta)
+    assert not Documento.objects.exists()
+
+
+def _post_upload(admin, base):
+    return admin.cliente.post(_url_envio(base), {
+        'arquivo': SimpleUploadedFile('laudo.pdf', PDF), 'categoria_documento_id': base['categoria'].pk,
+        'categoria_dado_id': base['dado'].pk})
+
+
+def test_provedor_recusa_o_arquivo_e_400_no_campo_sem_texto_do_provedor(admin, base, arm, monkeypatch):
+    def recusa(*_args, **_kwargs):
+        raise ArquivoRecusadoPeloArmazenamento('Armazenamento recusou o arquivo.', codigo=400)
+    monkeypatch.setattr(documentos, 'enviar_documento', recusa)
+    resposta = _post_upload(admin, base)
+    html = _html(resposta)
+    assert resposta.status_code == 400
+    assert MENSAGEM_FORMATO in html
+    assert 'Armazenamento' not in html
+    assert 'Não foi possível concluir a operação de anexo agora.' not in html
+    assert not Documento.objects.exists()
+
+
+def test_falha_do_provedor_que_nao_e_recusa_segue_503(admin, base, arm, monkeypatch):
+    """Controle: indisponibilidade (5xx, rede) continua 503 com o texto genérico, nunca a mensagem de formato."""
+    def falha(*_args, **_kwargs):
+        raise FalhaDeArmazenamento('Armazenamento indisponível.', codigo=503)
+    monkeypatch.setattr(documentos, 'enviar_documento', falha)
+    resposta = _post_upload(admin, base)
+    html = _html(resposta)
+    assert resposta.status_code == 503
+    assert 'Não foi possível concluir a operação de anexo agora. Tente de novo.' in html
+    assert MENSAGEM_FORMATO not in html
     assert not Documento.objects.exists()
 
 

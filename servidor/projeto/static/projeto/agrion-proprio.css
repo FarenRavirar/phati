@@ -90,17 +90,25 @@ form + .ag-painel-acoes { margin-top: var(--espaco-3); }
 /* Célula de botões de linha (Desarquivar, em Arquivadas): o texto do botão não quebra, o nome da linha é que quebra (320 px, T10.2). */
 .ag-celula-acoes { white-space: nowrap; }
 .ag-celula-acoes .ag-botao { overflow-wrap: normal; white-space: nowrap; }
+/* Separador "·" entre ações de linha: o trecho "· Arquivar" não quebra por dentro, então a quebra cai antes do separador e ele
+   nunca fica pendurado no fim da linha (320 px, categorias de dado e de documento). A `form` da ação entra na linha. */
+.ag-nao-quebra { white-space: nowrap; }
+.ag-celula-acoes form { display: inline; }
 /* Arquivadas em 320 px (spec 012 T10.3, telas.md §10): a tabela cabe na largura da tela, sem rolar, e Desarquivar segue na última
    coluna. O nome quebra em qualquer ponto (nome sem espaço não empurra a coluna das ações) e o recuo lateral encolhe. */
 @media (max-width: 40rem) {
   .ag-tabela-arquivadas th, .ag-tabela-arquivadas td { padding-inline: var(--espaco-2); }
   .ag-tabela-arquivadas th { white-space: normal; }
-  .ag-tabela-arquivadas .ag-celula-principal, .ag-tabela-arquivadas .ag-celula-sub { overflow-wrap: anywhere; }
+  /* Célula sem espaço (data "08/12/2026" em 320 px, nome de arquivo) quebra dentro da palavra e não empurra a coluna para fora. */
+  .ag-tabela-arquivadas td { overflow-wrap: anywhere; }
   /* Ação de linha quebra em vez de empurrar a tabela: em 320 px o nome, o estado e o link continuam dentro da viewport. */
   .ag-tabela-arquivadas .ag-celula-acoes, .ag-tabela-arquivadas .ag-celula-acoes a { white-space: normal; }
   /* O selo também quebra: "Quando aplicável" e "raster ainda não aceito" deixam de ditar a largura mínima da coluna. */
   .ag-tabela-arquivadas .ag-selo { height: auto; min-height: var(--espaco-6); white-space: normal; }
 }
+/* Abas da fazenda em 320 px: o `overflow-x: auto` do pacote (componentes.css) escondia a última aba ("Estudos") sem aviso.
+   Em tela estreita as abas quebram para a linha de baixo, e nenhuma fica fora da vista. */
+@media (max-width: 40rem) { .ag-abas { flex-wrap: wrap; overflow-x: visible; row-gap: var(--espaco-1); } }
 /* Trilha do topo fixo de 56 px (spec 012 T10.3, telas.md §10): uma linha só; cada nível corta com reticências e o nome inteiro
    continua no texto (leitor de tela e busca). Separador não encolhe. */
 .ag-topo-trilha .ag-trilha { flex-wrap: nowrap; min-width: 0; }

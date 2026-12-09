@@ -195,6 +195,7 @@ test('ficha do anexo: dados, histórico com o envio e sem "documento_baixado" (R
   await expect(historico.locator('tbody tr').filter({ hasText: 'Enviado' })).toHaveCount(1);
   await expect(page.getByText('documento_baixado')).toHaveCount(0);
   await conferirTela(page);
+  await semCorteNaTela(page, '.ag-tabela-wrap'); // 320 px: dados e histórico do anexo cabem sem rolar por dentro da tabela (defeito da homologação)
   await capturar(page, 'anexos-ficha');
 });
 
@@ -391,6 +392,36 @@ test('axe, sem rolagem horizontal e reducedMotion zera o movimento nas telas de 
     expect(medida.altura, 'Enviar anexo abaixo de 44 px em 320').toBeGreaterThanOrEqual(44);
   }
   await capturar(page, 'anexos-movimento-reduzido');
+});
+
+// Bloco que corta conteúdo na horizontal: rolagem interna (tabela `.ag-tabela-wrap` ou barra `.ag-abas`) escondendo colunas ou abas.
+async function semCorteNaTela(pagina, seletor) {
+  const cortes = await pagina.evaluate((s) => [...document.querySelectorAll(s)]
+    .filter((bloco) => bloco.scrollWidth > bloco.clientWidth)
+    .map((bloco) => bloco.querySelector('caption')?.textContent ?? bloco.className), seletor);
+  expect(cortes, `bloco que corta conteúdo na horizontal (${seletor})`).toEqual([]);
+}
+
+// Ação dentro da largura da tela: a caixa do elemento cabe entre as bordas, sem depender de rolagem interna do bloco.
+async function dentroDaTela(localizador, pagina) {
+  const caixa = await localizador.boundingBox();
+  expect(caixa, 'ação sem caixa na página').not.toBeNull();
+  expect(caixa.x, 'ação cortada pela borda esquerda').toBeGreaterThanOrEqual(0);
+  expect(caixa.x + caixa.width, 'ação cortada pela borda direita').toBeLessThanOrEqual(pagina.viewportSize().width);
+}
+
+// Telas estreitas (defeito 320×568 da homologação, 016 T6.4): aba "Estudos", lista, categorias de documento e ações cabem na tela
+// sem rolar por dentro. Vale nos dois tamanhos: em 1280 px a tela tem folga e o teste passa do mesmo jeito.
+test('abas, lista e categorias de documento cabem na tela, com "Editar" e "Arquivar" à vista (320 px)', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await page.goto(urlFazenda(FAZENDA_A1));
+  await semCorteNaTela(page, '.ag-abas');
+  await dentroDaTela(page.getByRole('link', { name: /^Estudos/ }), page);
+  await page.goto(URL_CATEGORIAS);
+  await semCorteNaTela(page, '.ag-tabela-wrap');
+  const acoes = page.locator('tbody .ag-celula-acoes a');
+  expect(await acoes.count(), 'categoria sem ação de linha').toBeGreaterThan(0);
+  for (const acao of await acoes.all()) await dentroDaTela(acao, page);
 });
 
 // Eliminação é do Administrador da empresa inteira ou da plataforma (R23, decisão 13): o de outra empresa não alcança o anexo da A1
