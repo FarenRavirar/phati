@@ -177,29 +177,75 @@ def _validar_permitidos(nome, dep, erros):
         erros.append(f'{nome}: valores permitidos em lista de textos')
 
 
-def _validar_dependencia(nome, dep, nomes, erros):
-    """Uma dependência: tipo conhecido, campo existente e diferente do próprio atributo, valor de comparação."""
+def _condicao_booleana(valor):
+    if isinstance(valor, bool):
+        return valor
+    return {'true': True, 'false': False}.get(valor.strip().lower()) if isinstance(valor, str) else None
+
+
+def _condicao_numero(valor):
+    numero = _decimal(valor)
+    return numero if numero is not None and numero.is_finite() else None
+
+
+def _condicao_data(valor):
+    if isinstance(valor, date):
+        return valor
+    return date.fromisoformat(valor) if isinstance(valor, str) and _data_iso(valor) else None
+
+
+def _condicao_texto(valor):
+    return valor if isinstance(valor, str) and valor.strip() else None
+
+
+_CONDICAO_POR_TIPO = {'booleano': _condicao_booleana, 'numero': _condicao_numero, 'data': _condicao_data,
+                      'texto': _condicao_texto, 'escolha': _condicao_texto}
+
+
+def _valor_de_condicao(tipo, valor):
+    """Valor de comparação no tipo do campo referenciado: bool, Decimal, date ou texto. None quando não converte
+    (inclusive bool onde se espera número, e texto vazio). Vale para o valor da regra e para o da feição."""
+    condicao = _CONDICAO_POR_TIPO.get(tipo)
+    return condicao(valor) if condicao is not None else None
+
+
+def _forma_json(valor):
+    """Forma canônica gravada na regra (JSON): bool, texto ou número e data como texto que `_valor_de_condicao` relê."""
+    if isinstance(valor, Decimal):
+        return str(valor)
+    return valor.isoformat() if isinstance(valor, date) else valor
+
+
+def _validar_dependencia(nome, dep, tipos, erros):
+    """Uma dependência: tipo conhecido, campo existente e diferente do próprio atributo, valor de comparação tipado pelo
+    campo referenciado. Devolve a regra com o valor na forma canônica, ou None quando recusada."""
     if not isinstance(dep, dict) or dep.get('tipo') not in DEPENDENCIA_TIPOS:
         erros.append(f'{nome}: dependência com tipo fora da lista')
-        return
+        return None
     campo = dep.get('campo')
-    if campo not in nomes:
+    if campo not in tipos:
         erros.append(f'{nome}: dependência para campo inexistente')
     elif campo == nome:
         erros.append(f'{nome}: dependência para o próprio atributo')
-    if not isinstance(dep.get('valor'), str) or not dep.get('valor'):
-        erros.append(f'{nome}: dependência sem valor de comparação')
+    else:
+        tipado = _valor_de_condicao(tipos[campo], dep.get('valor'))
+        if tipado is None:
+            erros.append(f'{nome}: dependência sem valor de comparação válido para o tipo de {campo}')
+        else:
+            dep = {**dep, 'valor': _forma_json(tipado)}
     if dep.get('tipo') == 'valores_permitidos_quando':
         _validar_permitidos(nome, dep, erros)
+    return dep
 
 
 def _validar_dependencias(atributos, erros):
     """Dependência em dois tipos: `obrigatorio_quando` e `valores_permitidos_quando`. Campo inexistente é recusado; a
-    combinação é a lista (um atributo pode depender de vários campos). Não depende de si mesmo."""
-    nomes = {a['nome'] for a in atributos}
+    combinação é a lista (um atributo pode depender de vários campos). Não depende de si mesmo. O valor de comparação é
+    tipado pelo campo referenciado (bool, número, data ou texto) e fica na forma canônica."""
+    tipos = {a['nome']: a['tipo'] for a in atributos}
     for a in atributos:
-        for dep in a['dependencias']:
-            _validar_dependencia(a['nome'], dep, nomes, erros)
+        regras = [_validar_dependencia(a['nome'], dep, tipos, erros) for dep in a['dependencias']]
+        a['dependencias'] = [regra for regra in regras if regra is not None]
 
 
 def validar_atributos(brutos):
@@ -286,12 +332,14 @@ def normalizar_coluna(texto):
 
 
 def mapeamentos_confirmados(camada_esperada, esquema):
-    """Coluna normalizada -> nome do atributo, só dos mapeamentos que apontam para o atributo do esquema atual. Lembrança
-    de versão anterior (atributo renomeado ou trocado) fica fora e volta para confirmação (R5)."""
+    """Coluna normalizada -> nome do atributo, dos mapeamentos que ainda valem no esquema atual. Cada versão grava os
+    atributos de novo (`alterar_atributo`), então o vínculo vale por nome e tipo: o atributo que não mudou continua
+    mapeado; renomeado ou de tipo trocado sai e volta para confirmação (R5)."""
     if esquema is None:
         return {}
-    return dict(MapeamentoColuna.objects.filter(camada_esperada=camada_esperada, atributo__esquema=esquema)
-                .values_list('coluna_normalizada', 'atributo__nome'))
+    atuais = {(a.nome, a.tipo) for a in AtributoEsperado.objects.filter(esquema=esquema)}
+    lembrados = MapeamentoColuna.objects.filter(camada_esperada=camada_esperada).select_related('atributo')
+    return {m.coluna_normalizada: m.atributo.nome for m in lembrados if (m.atributo.nome, m.atributo.tipo) in atuais}
 
 
 def sugerir_mapeamento(camada_esperada, colunas, esquema):
@@ -405,10 +453,11 @@ def conferir_valores(atributos, linhas):
     """Valida os valores de cada linha contra o esquema (T1.7). `atributos` são `AtributoEsperado`; `linhas` são dicts
     nome -> valor. Ausente (None ou só espaço) não é zero: obrigatório só se marcado (R3). Devolve linhas de erro, sem valor."""
     erros = []
+    tipos = {a.nome: a.tipo for a in atributos}
     for i, linha in enumerate(linhas, start=1):
         for atributo in atributos:
             erros.extend(_erros_de_atributo(atributo, linha, i))
-        erros.extend(_erros_de_dependencia(atributos, linha, i))
+        erros.extend(_erros_de_dependencia(atributos, tipos, linha, i))
     return erros
 
 
@@ -420,11 +469,18 @@ def _erro_de_dependencia(atributo, dep, ausente, linha, i):
     return []
 
 
-def _erros_de_dependencia(atributos, linha, i):
+def _condicao_satisfeita(tipos, dep, linha):
+    """O campo da regra tem o valor da regra, comparados no tipo dele (bool, número, data ou texto). Ausente não casa."""
+    tipo = tipos.get(dep['campo'])
+    lido = _valor_de_condicao(tipo, linha.get(dep['campo']))
+    return lido is not None and lido == _valor_de_condicao(tipo, dep['valor'])
+
+
+def _erros_de_dependencia(atributos, tipos, linha, i):
     erros = []
     for atributo in atributos:
         ausente = _ausente(linha.get(atributo.nome))
         for dep in atributo.dependencias:
-            if linha.get(dep['campo']) == dep['valor']:
+            if _condicao_satisfeita(tipos, dep, linha):
                 erros.extend(_erro_de_dependencia(atributo, dep, ausente, linha, i))
     return erros

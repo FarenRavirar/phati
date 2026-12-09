@@ -37,10 +37,18 @@ function resolverBinario(env, raiz) {
   return fs.existsSync(noVenv) ? noVenv : null;
 }
 
+// git em caminho fixo, sem busca no PATH (S4036). Sem nenhum dos candidatos, null: a barreira falha (sai com 2).
+const GIT_FIXOS = ['/usr/bin/git', '/usr/local/bin/git', '/opt/homebrew/bin/git'];
+function resolverGit(candidatos = GIT_FIXOS) {
+  return candidatos.find((candidato) => fs.existsSync(candidato)) ?? null;
+}
+
 // Arquivos alterados contra a base, incluindo o não commitado e o novo ainda sem git add. Apagado sai (não existe no disco).
 function alteradosContraBase(raiz, base) {
-  const contra = execFileSync('git', ['-C', raiz, 'diff', '--name-only', base], { encoding: 'utf8' });
-  const novos = execFileSync('git', ['-C', raiz, 'ls-files', '--others', '--exclude-standard'], { encoding: 'utf8' });
+  const git = resolverGit();
+  if (!git) throw new Error('git não achado em caminho fixo');
+  const contra = execFileSync(git, ['-C', raiz, 'diff', '--name-only', base], { encoding: 'utf8' });
+  const novos = execFileSync(git, ['-C', raiz, 'ls-files', '--others', '--exclude-standard'], { encoding: 'utf8' });
   const lista = `${contra}\n${novos}`.split('\n').filter(Boolean);
   return [...new Set(lista)].filter((caminho) => fs.existsSync(path.join(raiz, caminho)));
 }
@@ -65,7 +73,7 @@ function executar({ raiz, base, binario, arquivos }) {
   return r.status ?? 2;
 }
 
-module.exports = { TETO, arquivosPython, argumentos, resolverBinario, alteradosContraBase, executar };
+module.exports = { TETO, arquivosPython, argumentos, resolverBinario, resolverGit, alteradosContraBase, executar };
 
 if (require.main === module) {
   const base = process.env.PHATI_BASE || BASE_PADRAO;

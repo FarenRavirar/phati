@@ -12,6 +12,7 @@ const {
   arquivosPython,
   argumentos,
   resolverBinario,
+  resolverGit,
   alteradosContraBase,
   executar,
 } = require('./complexidade.js');
@@ -121,6 +122,12 @@ test('resolverBinario: sem PHATI_COMPLEXIPY e sem venv não acha nada pelo PATH 
 
 test('resolverBinario: PHATI_COMPLEXIPY relativo é recusado (null), para não resolver pelo diretório atual', () => {
   assert.equal(resolverBinario({ PHATI_COMPLEXIPY: 'complexipy' }, os.tmpdir()), null);
+});
+
+test('resolverGit: o git vem de caminho fixo e absoluto que existe, nunca do PATH (S4036)', () => {
+  const git = resolverGit();
+  assert.ok(git && path.isAbsolute(git) && fs.existsSync(git), `git: ${git}`);
+  assert.equal(resolverGit(['/caminho/que/nao/existe/git']), null);
 });
 
 test('executar sem binário resolvido sai com 2 (falha dura, não passa)', () => {

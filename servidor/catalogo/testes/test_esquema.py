@@ -6,6 +6,7 @@ versão nova e a publicada não muda.
 """
 
 import importlib
+from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -158,6 +159,46 @@ def test_dependencia_valores_permitidos_quando_recusa_valor_fora_da_lista():
     erros = conferir_valores(atributos, [{'sistema': 'SNCI', 'situacao': 'z'}])
     assert erros == ['linha 1: situacao: valor fora do permitido quando sistema é SNCI']
     assert conferir_valores(atributos, [{'sistema': 'SNCI', 'situacao': 'x'}]) == []
+
+
+def test_dependencia_booleana_dispara_com_verdadeiro_e_normaliza_o_texto_true():
+    validados = validar_atributos([_base('ativo', 'booleano'),
+                                   _base('motivo', dependencias=[{'tipo': 'obrigatorio_quando', 'campo': 'ativo', 'valor': 'true'}])])
+    assert validados[1]['dependencias'][0]['valor'] is True
+    atributos = [_esperado('ativo', 'booleano'), _esperado('motivo', dependencias=validados[1]['dependencias'])]
+    assert conferir_valores(atributos, [{'ativo': True, 'motivo': None}]) == ['linha 1: motivo: obrigatório quando ativo é True']
+    assert conferir_valores(atributos, [{'ativo': False, 'motivo': None}]) == []
+
+
+def test_dependencia_numerica_compara_em_numero_e_recusa_valor_que_nao_e_numero():
+    validados = validar_atributos([_base('area', 'numero'),
+                                   _base('obs', dependencias=[{'tipo': 'obrigatorio_quando', 'campo': 'area', 'valor': '10'}])])
+    atributos = [_esperado('area', 'numero'), _esperado('obs', dependencias=validados[1]['dependencias'])]
+    assert conferir_valores(atributos, [{'area': 10, 'obs': None}]) == ['linha 1: obs: obrigatório quando area é 10']
+    assert conferir_valores(atributos, [{'area': Decimal('10.0'), 'obs': None}]) == ['linha 1: obs: obrigatório quando area é 10']
+    assert conferir_valores(atributos, [{'area': 9.5, 'obs': None}]) == []
+    for valor_ruim in (True, 'dez', 'NaN'):
+        with pytest.raises(RecusaEsquema, match='sem valor de comparação válido para o tipo de area'):
+            validar_atributos([_base('area', 'numero'),
+                               _base('obs', dependencias=[{'tipo': 'obrigatorio_quando', 'campo': 'area', 'valor': valor_ruim}])])
+
+
+def test_dependencia_de_data_compara_a_data_e_recusa_data_inexistente():
+    validados = validar_atributos([_base('vigencia', 'data'),
+                                   _base('obs', dependencias=[{'tipo': 'obrigatorio_quando', 'campo': 'vigencia', 'valor': '2026-01-01'}])])
+    atributos = [_esperado('vigencia', 'data'), _esperado('obs', dependencias=validados[1]['dependencias'])]
+    assert conferir_valores(atributos, [{'vigencia': date(2026, 1, 1), 'obs': None}]) == [
+        'linha 1: obs: obrigatório quando vigencia é 2026-01-01']
+    assert conferir_valores(atributos, [{'vigencia': '2026-01-02', 'obs': None}]) == []
+    with pytest.raises(RecusaEsquema, match='sem valor de comparação válido para o tipo de vigencia'):
+        validar_atributos([_base('vigencia', 'data'),
+                           _base('obs', dependencias=[{'tipo': 'obrigatorio_quando', 'campo': 'vigencia', 'valor': '2026-13-01'}])])
+
+
+def test_dependencia_booleana_recusa_valor_que_nao_e_verdadeiro_nem_falso():
+    with pytest.raises(RecusaEsquema, match='sem valor de comparação válido para o tipo de ativo'):
+        validar_atributos([_base('ativo', 'booleano'),
+                           _base('motivo', dependencias=[{'tipo': 'obrigatorio_quando', 'campo': 'ativo', 'valor': 'talvez'}])])
 
 
 def test_normalizar_coluna_tira_acento_caixa_e_separadores():
@@ -477,6 +518,26 @@ def test_carga_da_0009_nao_mexe_em_esquema_ja_configurado(cenario):
     assert depois.pk == antes
     assert AtributoEsperado.objects.filter(esquema_id=antes).count() == 1
     assert EsquemaCamada.objects.filter(camada_esperada=camada).count() == 1
+
+
+@pytest.mark.django_db
+def test_editar_outro_atributo_mantem_o_mapeamento_do_que_nao_mudou(cenario):
+    camada = _camada_mat(cenario.x)
+    criar_esquema(cenario.x, camada, [_base('area', 'numero'), _base('uf')])
+    lembrar_mapeamento(camada, {'HECTARES': 'area'}, esquema_atual(camada))
+    alterar_atributo(cenario.x, camada, 'uf', {'rotulo': 'Estado'})
+    assert sugerir_mapeamento(camada, ['HECTARES'], esquema_atual(camada)) == ({'HECTARES': 'area'}, [], [])
+
+
+@pytest.mark.django_db
+def test_renomear_ou_trocar_o_tipo_invalida_so_o_mapeamento_desse_atributo(cenario):
+    camada = _camada_mat(cenario.x)
+    criar_esquema(cenario.x, camada, [_base('area', 'numero'), _base('uf')])
+    lembrar_mapeamento(camada, {'HECTARES': 'area', 'ESTADO': 'uf'}, esquema_atual(camada))
+    alterar_atributo(cenario.x, camada, 'area', {'nome': 'area_m'})
+    assert sugerir_mapeamento(camada, ['HECTARES', 'ESTADO'], esquema_atual(camada)) == ({'ESTADO': 'uf'}, ['HECTARES'], [])
+    alterar_atributo(cenario.x, camada, 'uf', {'tipo': 'numero'})
+    assert sugerir_mapeamento(camada, ['ESTADO'], esquema_atual(camada)) == ({}, ['ESTADO'], [])
 
 
 # Regressão do CI da PR #161: reverter a 0009 com linhas nas tabelas novas. Transação real (transaction=True): dentro de
