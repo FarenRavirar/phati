@@ -51,6 +51,16 @@ test('falha ao carregar o motor mostra o aviso na região, nunca região vazia',
   await acessivel(page);
 });
 
+test('enquanto o motor carrega, o aviso de falha fica oculto (estado inicial não afirma falha)', async ({ page }) => {
+  await page.route('**/maplibre-gl.mjs', async (rota) => { await new Promise((ok) => setTimeout(ok, 2000)); await rota.continue(); });
+  await entrar(page, dados.administradora_a.cpf);
+  await page.goto(url(dados.empresa_a, dados.fazendas_a[0]));
+  await expect(page.locator('[data-mapa]')).not.toHaveAttribute('data-mapa-pronto', /.*/);
+  await expect(page.getByText('Não foi possível abrir o mapa neste navegador.')).toBeHidden();
+  await expect(page.locator('[data-mapa]')).toHaveAttribute('data-mapa-pronto', 'sim');
+  await expect(page.getByText('Não foi possível abrir o mapa neste navegador.')).toBeHidden();
+});
+
 test('falha ao carregar o próprio mapa.js também deixa o aviso visível', async ({ page }) => {
   await page.route('**/projeto/mapa.js', (rota) => rota.abort());
   await entrar(page, dados.administradora_a.cpf);

@@ -41,7 +41,7 @@ test('envio de link: selo "Google Drive" e ação "Abrir no Drive" na lista, sem
   const nome = nomeUnico('Laudo Drive', informacoes);
   await enviarLink(page, fazenda, nome);
   const linha = linhaDoAnexo(page, nome);
-  await expect(linha.getByText('Google Drive', { exact: true })).toBeVisible();
+  await expect(linha.getByText('Google Drive', { exact: true }).filter({ visible: true })).toBeVisible();
   await expect(linha.getByRole('link', { name: 'Abrir no Drive', exact: true })).toBeVisible();
   await expect(linha.getByRole('link', { name: 'Baixar', exact: true })).toHaveCount(0);
   expect(await page.content(), 'host do Drive no HTML da lista').not.toContain(HOST_DO_DRIVE);
@@ -101,7 +101,7 @@ test('eliminar link pelo Administrador da empresa: texto de que o Drive não é 
   await expect(page.getByText('Anexo eliminado.')).toBeVisible();
 
   const eliminado = linhaDoAnexo(page, 'Anexo eliminado');
-  await expect(eliminado.getByText('Eliminado', { exact: true })).toBeVisible();
+  await expect(eliminado.getByText('Eliminado', { exact: true }).filter({ visible: true })).toBeVisible();
   await expect(eliminado.getByRole('link')).toHaveCount(0);
   await expect(page.getByText(nome)).toHaveCount(0);
   expect(await page.content(), 'host do Drive depois da eliminação').not.toContain(HOST_DO_DRIVE);
