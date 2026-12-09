@@ -4,7 +4,7 @@
 {% include "componentes/cabecalho_pagina.html" with titulo=titulo subtitulo=subtitulo only %}
 <p><a href="{{ cancelar }}">Voltar para a fazenda</a></p>
 <section class="ag-painel"><header class="ag-painel-topo"><div><h2>Dados do anexo</h2></div></header><div class="ag-painel-corpo">
-<div class="ag-tabela-wrap"><table class="ag-tabela">
+<div class="ag-tabela-wrap"><table class="ag-tabela ag-tabela-arquivadas">
 <caption class="so-leitor">Dados do anexo</caption>
 <tbody>
 <tr><th scope="row">Categoria do documento</th><td>{{ categoria }}</td></tr>
@@ -16,7 +16,7 @@
 </div></section>
 <section class="ag-painel"><header class="ag-painel-topo"><div><h2>Histórico</h2></div></header><div class="ag-painel-corpo">
 {% if historico %}
-<div class="ag-tabela-wrap"><table class="ag-tabela">
+<div class="ag-tabela-wrap"><table class="ag-tabela ag-tabela-arquivadas">
 <caption class="so-leitor">Histórico do anexo</caption>
 <thead><tr><th scope="col">Data</th><th scope="col">Pessoa</th><th scope="col">Ação</th></tr></thead>
 <tbody>{% for evento in historico %}<tr><td>{{ evento.data }}</td><td>{{ evento.pessoa }}</td><td>{{ evento.acao }}</td></tr>{% endfor %}</tbody></table></div>

@@ -9,12 +9,12 @@
 <div class="ag-painel-acoes">{% include "componentes/botao.html" with texto="Nova categoria" href="#nova-categoria" icone="plus" only %}</div></header>
 <div class="ag-painel-corpo">
 {% if categorias %}
-<div class="ag-tabela-wrap"><table class="ag-tabela">
+<div class="ag-tabela-wrap"><table class="ag-tabela ag-tabela-arquivadas">
 <caption class="so-leitor">Categorias de dado da empresa</caption>
 <thead><tr><th scope="col">Nome</th><th scope="col">Ações</th></tr></thead>
 <tbody>{% for categoria in categorias %}<tr>
 <td>{{ categoria.nome }}</td>
-<td><a href="{% url 'categoria_dado_editar' empresa.pk categoria.pk %}">Renomear</a> · <form method="post" action="{% url 'categoria_dado_arquivar' empresa.pk categoria.pk %}">{% csrf_token %}<button type="submit" class="ag-botao" data-variante="fantasma" data-tamanho="sm">Arquivar</button></form></td>
+<td class="ag-celula-acoes"><a href="{% url 'categoria_dado_editar' empresa.pk categoria.pk %}">Renomear</a> <form class="ag-nao-quebra" method="post" action="{% url 'categoria_dado_arquivar' empresa.pk categoria.pk %}">{% csrf_token %}<span aria-hidden="true">· </span><button type="submit" class="ag-botao" data-variante="fantasma" data-tamanho="sm">Arquivar</button></form></td>
 </tr>{% endfor %}</tbody></table></div>
 {% else %}
 {% include "componentes/vazio.html" with titulo="Nenhuma categoria de dado" texto="Crie a primeira categoria de dado para liberar o envio de anexos." only %}
@@ -34,7 +34,7 @@
 <section class="ag-painel">
 <header class="ag-painel-topo"><div><h2>Arquivadas</h2><p class="ag-painel-sub">Fora das opções de envio e de concessão novas. Quem já usa a categoria continua usando.</p></div></header>
 <div class="ag-painel-corpo">
-<div class="ag-tabela-wrap"><table class="ag-tabela">
+<div class="ag-tabela-wrap"><table class="ag-tabela ag-tabela-arquivadas">
 <caption class="so-leitor">Categorias de dado arquivadas</caption>
 <thead><tr><th scope="col">Nome</th><th scope="col">Situação</th><th scope="col">Ações</th></tr></thead>
 <tbody>{% for categoria in arquivadas %}<tr>

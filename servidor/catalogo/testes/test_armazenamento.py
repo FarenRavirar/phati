@@ -15,6 +15,7 @@ from catalogo.armazenamento import (
     AnexosDesligados,
     ArmazenamentoDeAnexos,
     ArmazenamentoDesligado,
+    ArquivoRecusadoPeloArmazenamento,
     CloudinaryArmazenamento,
     FalhaDeArmazenamento,
     Item,
@@ -411,11 +412,29 @@ def test_erro_500_vira_indisponibilidade():
 
 def test_erro_400_recusa_o_arquivo_e_a_excecao_nao_carrega_url_nem_segredo():
     adaptador, _ = _adaptador(_http(400))
-    with pytest.raises(FalhaDeArmazenamento, match='recusou o arquivo') as erro:
+    with pytest.raises(ArquivoRecusadoPeloArmazenamento, match='recusou o arquivo') as erro:
         adaptador.enviar(b'x', public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,))
+    assert erro.value.codigo == 400
     assert SEGREDO not in str(erro.value)
     assert 'https://' not in str(erro.value)
     assert erro.value.__cause__ is None
+
+
+@pytest.mark.parametrize('codigo', [401, 403, 420, 429, 500, 503])
+def test_demais_erros_do_provedor_nao_sao_recusa_do_arquivo(codigo):
+    """Caminho infeliz: credencial, limite, 5xx ficam como indisponibilidade (503), nunca como recusa do arquivo (400)."""
+    adaptador, _ = _adaptador(_http(codigo))
+    with pytest.raises(FalhaDeArmazenamento) as erro:
+        adaptador.enviar(b'x', public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,))
+    assert not isinstance(erro.value, ArquivoRecusadoPeloArmazenamento)
+    assert erro.value.codigo == codigo
+
+
+def test_falha_de_rede_nao_e_recusa_do_arquivo():
+    adaptador, _ = _adaptador(OSError('rede caiu'))
+    with pytest.raises(FalhaDeArmazenamento, match='rede ou prazo') as erro:
+        adaptador.enviar(b'x', public_id=PUBLIC_ID, resource_type='image', tags=(TAG_ANEXO,))
+    assert not isinstance(erro.value, ArquivoRecusadoPeloArmazenamento)
 
 
 def test_credencial_recusada_vira_mensagem_sem_o_segredo(caplog):

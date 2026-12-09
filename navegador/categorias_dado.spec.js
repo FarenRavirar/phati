@@ -33,3 +33,17 @@ test('Curador da empresa recebe 404 na tela de categorias de dado, por URL diret
     await contexto.close();
   }
 });
+
+// Separador "·" entre "Renomear" e "Arquivar" (defeito 320×568): fica na mesma linha do botão "Arquivar", nunca pendurado no fim
+// da linha. Mesma linha = a altura do "·" cai dentro da altura do botão. Vale nos dois tamanhos.
+test('"·" entre Renomear e Arquivar fica na mesma linha do botão Arquivar (320 px)', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await page.goto(URL_CATEGORIAS);
+  const celula = page.locator('tbody .ag-celula-acoes').first();
+  const separador = await celula.locator('span[aria-hidden="true"]').boundingBox();
+  const arquivar = await celula.getByRole('button', { name: 'Arquivar', exact: true }).boundingBox();
+  expect(separador, 'separador sem caixa').not.toBeNull();
+  expect(arquivar, 'botão Arquivar sem caixa').not.toBeNull();
+  expect(separador.y, 'separador acima do botão Arquivar').toBeGreaterThanOrEqual(arquivar.y);
+  expect(separador.y + separador.height, 'separador pendurado: abaixo da linha do Arquivar').toBeLessThanOrEqual(arquivar.y + arquivar.height);
+});
