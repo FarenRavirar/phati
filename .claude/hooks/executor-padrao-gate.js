@@ -91,8 +91,14 @@ const PADRAO_COMO = new RegExp(
 );
 // "a partir do próximo use X", "a partir de agora use X".
 const PADRAO_PARTIR = new RegExp(`\\ba\\s+partir\\s+(?:de|do|da|deste|desta|dos|das)\\b[^.\\n]{0,40}?\\b${EXEC}\\b`, 'i');
-// "use X" (sem padrão/a partir) = pedido só desta tarefa.
-const PEDIDO = new RegExp(`\\b(?:use|usa|usar|utilize)\\s+(?:o\\s+|a\\s+)?${EXEC}\\b`, 'i');
+// "use X"/"usa X" em forma imperativa = pedido só desta tarefa. "usar", "usei" e
+// "utilize" não contam (citação, não ordem).
+const PEDIDO = new RegExp(`\\b(?:use|usa)\\s+(?:o\\s+|a\\s+)?${EXEC}\\b`, 'i');
+// Negação na mesma frase, antes do executor (texto sem acento). Vale para padrão e pedido.
+const NEGACAO = /\b(?:nao|nunca|jamais|sem|nem)\b/;
+// O que pode vir antes do "use" para ainda ser ordem: nada, ou "por favor"/"agora"/"então"/"ok".
+// Qualquer outra palavra (ex.: "eu não falei para", "ele") tira a ordem.
+const PREFIXO_IMPERATIVO = /^(?:(?:agora|entao|por favor|pfv|pf|ok)[\s,]*)*$/;
 const DESFAZER = /\b(?:desfa[çc]a|desfaz|desfazer|remova|remover|tire|tirar|apague|apagar)\b[^.\n]{0,40}?\bpadr[ãa]o\b/i;
 const SEM_PADRAO = /\bsem\s+padr[ãa]o\b/i;
 
@@ -187,6 +193,23 @@ function atualizarEstado(estado, delta) {
   return novo;
 }
 
+// Primeira ocorrência de `re` que `valido` aceita (ou null). Ocorrência recusada
+// não esconde a seguinte: "não uso X como padrão. use X como padrão" ainda conta.
+function primeiroValido(prompt, re, valido) {
+  const g = new RegExp(re.source, `${re.flags.replace('g', '')}g`);
+  for (let m = g.exec(prompt); m; m = g.exec(prompt)) {
+    if (valido(m, prompt)) return m;
+  }
+  return null;
+}
+
+// Texto da frase antes da posição `indice` (sem acento, aparado). Frase acaba em . ! ? ; ou quebra de linha.
+function trechoAntes(prompt, indice) {
+  const antes = prompt.slice(0, indice);
+  const corte = Math.max(...['.', '!', '?', ';', '\n'].map((c) => antes.lastIndexOf(c)));
+  return semAcento(antes.slice(corte + 1)).trim();
+}
+
 // Traduz o prompt em mudanças de estado. Cada chave presente no delta é uma
 // escrita; a ausência de chave significa "não mexe".
 function interpretarPrompt(prompt) {
@@ -196,8 +219,9 @@ function interpretarPrompt(prompt) {
     return { mudou: true, padrao: null };
   }
 
+  const semNegacao = (m, texto) => !NEGACAO.test(trechoAntes(texto, m.index));
   for (const re of [PADRAO_COMO, PADRAO_PARTIR]) {
-    const m = re.exec(prompt);
+    const m = primeiroValido(prompt, re, semNegacao);
     if (m) {
       const executor = normalizarExecutor(m[1]);
       // Definir padrão descarta o pedido avulso para o padrão valer já.
@@ -205,7 +229,7 @@ function interpretarPrompt(prompt) {
     }
   }
 
-  const pedido = PEDIDO.exec(prompt);
+  const pedido = primeiroValido(prompt, PEDIDO, (m, texto) => PREFIXO_IMPERATIVO.test(trechoAntes(texto, m.index)));
   if (pedido) {
     const executor = normalizarExecutor(pedido[1]);
     if (executor) return { mudou: true, pedido_tarefa: executor };
@@ -218,17 +242,19 @@ function interpretarPrompt(prompt) {
   return { mudou: false };
 }
 
-// Prompts que o Claude Code injeta como UserPromptSubmit (relatório de subagente,
-// notificação de sistema, mensagem de outra sessão) não são fala do mantenedor. A
-// doc oficial (code.claude.com/docs/en/hooks, "UserPromptSubmit input") não traz campo
-// de origem no payload; por isso o filtro é pelo início do texto (após trim).
-const ORIGEM_NAO_MANTENEDOR = [
-  '[Subagent hand-back]', '[SYSTEM NOTIFICATION', '<task-notification', '<agent-message', '<system-reminder',
+// Texto que o Claude Code ou outra sessão injeta no UserPromptSubmit (relatório de
+// subagente, notificação, mensagem entre sessões, log colado) não é fala do mantenedor.
+// A doc oficial (code.claude.com/docs/en/hooks.md#userpromptsubmit, "UserPromptSubmit
+// input") não traz campo de origem: o payload tem só `prompt`, e o hook também dispara
+// no relatório de subagente em segundo plano e na mensagem de outra sessão. Por isso o
+// filtro procura a marca em qualquer posição do texto, não só no início.
+const MARCAS_NAO_MANTENEDOR = [
+  'Another Claude session sent a message', '<agent-message', '[Subagent hand-back]',
+  '[SYSTEM NOTIFICATION', '<task-notification', '<system-reminder', 'Stop hook feedback',
 ];
 
 function ehFalaDoMantenedor(prompt) {
-  const inicio = prompt.trim();
-  return !ORIGEM_NAO_MANTENEDOR.some((p) => inicio.startsWith(p));
+  return !MARCAS_NAO_MANTENEDOR.some((marca) => prompt.includes(marca));
 }
 
 // Todo prompt do mantenedor recalcula a espera: prompt sem "esperar" avisa que ela acabou.
