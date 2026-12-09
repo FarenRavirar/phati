@@ -316,12 +316,11 @@ test('git grep sem pager segue leitura e não nega', () => {
 // --- instalação de script protegido em /opt/phati/bin: PERGUNTA na forma exata; resto segue negando ---
 
 const INSTALACAO_QUE_PERGUNTA = [
-  'install -o root -g root -m 755 scripts/implantar.sh /opt/phati/bin/',
-  'install -o root -g root -m 755 scripts/implantar.sh scripts/restaurar.sh /opt/phati/bin',
+  'install -o root -g root -m 755 scripts/backup.sh /opt/phati/bin/',
+  'install -o root -g root -m 755 scripts/backup.sh scripts/restaurar.sh /opt/phati/bin',
   'rtk install -o root -g root -m 755 scripts/backup.sh /opt/phati/bin/',
   'sudo -n install -o root -g root -m 755 scripts/trocar-banco.sh /opt/phati/bin/',
-  'rtk sudo -n install -o root -g root -m 755 scripts/implantar.sh /opt/phati/bin/',
-  'install -o root -g root -m 755 scripts/implantar.sh /opt/phati/bin/ && echo ok',
+  'install -o root -g root -m 755 scripts/backup.sh /opt/phati/bin/ && echo ok',
 ];
 
 for (const comando of INSTALACAO_QUE_PERGUNTA) {
@@ -334,12 +333,17 @@ for (const comando of INSTALACAO_QUE_PERGUNTA) {
 }
 
 test('pergunta de instalação diz o que será instalado e onde', () => {
-  const r = decidir('install -o root -g root -m 755 scripts/implantar.sh scripts/restaurar.sh /opt/phati/bin/');
-  assert.equal(r.alvo, 'instalar scripts/implantar.sh, scripts/restaurar.sh em /opt/phati/bin/');
+  const r = decidir('install -o root -g root -m 755 scripts/backup.sh scripts/restaurar.sh /opt/phati/bin/');
+  assert.equal(r.alvo, 'instalar scripts/backup.sh, scripts/restaurar.sh em /opt/phati/bin/');
 });
 
 const INSTALACAO_QUE_NEGA = [
-  // destino, modo, dono, grupo e opção extra diferentes da forma exata
+  // destino-diretório com origem implantar.sh: grava o mesmo nome e não passa pela conferência de bytes (nega)
+  'install -o root -g root -m 755 scripts/implantar.sh /opt/phati/bin/',
+  'install -o root -g root -m 755 scripts/implantar.sh scripts/restaurar.sh /opt/phati/bin',
+  'install -o root -g root -m 755 scripts/backup.sh scripts/implantar.sh /opt/phati/bin/',
+  'rtk sudo -n install -o root -g root -m 755 scripts/implantar.sh /opt/phati/bin/',
+  'install -o root -g root -m 755 scripts/implantar.sh /opt/phati/bin/ && echo ok',
   'install -o root -g root -m 755 scripts/implantar.sh /opt/phati/bin2/',
   'install -o root -g root -m 755 scripts/implantar.sh /tmp/',
   'install -o root -g root -m 777 scripts/implantar.sh /opt/phati/bin/',
@@ -416,3 +420,192 @@ for (const comando of SUBSTITUICAO_QUE_LE_OU_E_MENSAGEM) {
     assert.equal(decidir(comando), null, comando);
   });
 }
+
+// --- reinstalação exata de implantar.sh pelo blob do git: PERGUNTA só na forma exata, com o blob igual ao de
+// scripts/implantar.sh em origin/main (referência injetada aqui); qualquer outra coisa nega. Os bytes vêm do objeto
+// do git pelo SHA, então nenhum arquivo é lido (sem TOCTOU) ---
+
+const COMMIT = 'c'.repeat(40);
+const BLOB = 'b'.repeat(40);
+const BLOB_OUTRO = 'd'.repeat(40);
+const REF_OK = () => ({ commit: COMMIT, blob: BLOB });
+const FORMA = (blob) => `git cat-file blob ${blob} | sudo install -o root -g root -m 755 /dev/stdin /opt/phati/bin/implantar.sh`;
+
+test('pergunta a reinstalação exata quando o blob é o de origin/main e diz o SHA no prompt', () => {
+  const r = decidir(FORMA(BLOB), REF_OK);
+  assert.equal(r.regra.decisao, 'ask');
+  assert.equal(r.regra.nome, 'reinstalar-implantar');
+  assert.equal(r.alvo, `reinstalar blob ${BLOB} (origin/main ${COMMIT}) em /opt/phati/bin/implantar.sh`);
+});
+
+test('pelo hook real, blob que não é o de origin/main nega (nunca allow)', () => {
+  const r = rodar(FORMA('e'.repeat(40)));
+  assert.equal(r.decisao, 'deny');
+  assert.equal(r.regra, 'implantar-direto');
+});
+
+test('forma antiga por arquivo nega: a origem mutável não é conferida no uso (TOCTOU)', () => {
+  const r = decidir('sudo install -o root -g root -m 755 /tmp/copia/implantar.sh /opt/phati/bin/implantar.sh', REF_OK);
+  assert.equal(r.regra.decisao, 'deny');
+  assert.equal(r.regra.nome, 'implantar-direto');
+  assert.equal(r.alvo, 'implantar.sh');
+});
+
+// Motivo esperado: `implantar-direto` quando a forma casa e a conferência falha (blob, referência); `gravar-entrada-padrao`
+// quando o comando sai da forma exata e grava pela entrada padrão em /opt/phati/bin/.
+const REINSTALACAO_QUE_NEGA = [
+  { nome: 'blob diferente de origin/main', comando: FORMA(BLOB_OUTRO), ref: REF_OK, motivo: 'implantar-direto' },
+  { nome: 'referência indisponível', comando: FORMA(BLOB), ref: () => null, motivo: 'implantar-direto' },
+  { nome: 'leitura da referência lança erro', comando: FORMA(BLOB), ref: () => { throw new Error('git'); }, motivo: 'implantar-direto' },
+  { nome: 'SHA curto', comando: FORMA('b'.repeat(12)), ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'SHA com maiúscula', comando: FORMA('B'.repeat(40)), ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'sem sudo', comando: FORMA(BLOB).replace('sudo ', ''), ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'com sudo -n', comando: FORMA(BLOB).replace('sudo ', 'sudo -n '), ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'com rtk', comando: `rtk ${FORMA(BLOB)}`, ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'com git show no lugar de cat-file', comando: FORMA(BLOB).replace('git cat-file blob', 'git show'), ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'encadeado com &&', comando: `${FORMA(BLOB)} && echo ok`, ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'encadeado com ;', comando: `${FORMA(BLOB)}; echo ok`, ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'com execução do script depois', comando: `${FORMA(BLOB)} && /opt/phati/bin/implantar.sh x`, ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'destino diferente (.bak)', comando: FORMA(BLOB).replace('/opt/phati/bin/implantar.sh', '/opt/phati/bin/implantar.sh.bak'), ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'modo diferente', comando: FORMA(BLOB).replace('-m 755', '-m 777'), ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'opção extra', comando: FORMA(BLOB).replace('install ', 'install -D '), ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'com redireção', comando: `${FORMA(BLOB)} > /tmp/x`, ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'blob por substituição', comando: FORMA('$(echo ' + BLOB + ')'), ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'com quebra de linha e comando', comando: `${FORMA(BLOB)}\nbash <<EOF\nx\nEOF`, ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+  { nome: 'espaço no fim', comando: `${FORMA(BLOB)} `, ref: REF_OK, motivo: 'gravar-entrada-padrao' },
+];
+
+for (const { nome, comando, ref, motivo } of REINSTALACAO_QUE_NEGA) {
+  test(`nega a reinstalação fora da garantia (${nome}): ${JSON.stringify(comando)}`, () => {
+    const r = decidir(comando, ref);
+    assert.ok(r, `esperava deny para: ${comando}, hook passou`);
+    assert.equal(r.regra.decisao, 'deny', comando);
+    assert.equal(r.regra.nome, motivo, comando);
+  });
+}
+
+// Entrada padrão gravando em /opt/phati/bin/ fora da forma exata: bytes sem nome protegido na origem passariam sem esta regra.
+const ENTRADA_PADRAO_QUE_NEGA = [
+  `git cat-file blob ${BLOB} | sudo install -o root -g root -m 755 /dev/stdin /opt/phati/bin/implantar.sh.bak`,
+  `git cat-file blob ${BLOB_OUTRO} | sudo install -o root -g root -m 755 /dev/stdin /opt/phati/bin/outro`,
+  `echo x | sudo install -o root -g root -m 755 /proc/self/fd/0 /opt/phati/bin/outro`,
+  `cat /tmp/x | sudo install -o root -g root -m 755 /dev/fd/0 /opt/phati/bin/outro`,
+];
+
+for (const comando of ENTRADA_PADRAO_QUE_NEGA) {
+  test(`nega gravação a partir da entrada padrão em /opt/phati/bin/ fora da forma exata: ${comando}`, () => {
+    const r = decidir(comando, REF_OK);
+    assert.ok(r, `esperava deny para: ${comando}, hook passou`);
+    assert.equal(r.regra.decisao, 'deny', comando);
+    assert.equal(r.regra.nome, 'gravar-entrada-padrao', comando);
+  });
+}
+
+// Destino em /opt/phati/ com glob, chave, variável ou escape: o nome final só existe na hora do shell. Medido antes da
+// correção: `impl*`, `implantar\.sh` e `{implantar.sh,x}` passavam sem conferência (PASSA).
+const DESTINO_OPACO_QUE_NEGA = [
+  'sudo install -o root -g root -m 755 /tmp/copia.sh /opt/phati/bin/impl*',
+  'sudo install -o root -g root -m 755 /tmp/copia.sh /opt/phati/bin/implantar\\.sh',
+  'sudo install -o root -g root -m 755 /tmp/copia.sh /opt/phati/bin/{implantar.sh,x}',
+  'sudo cp /tmp/copia.sh /opt/phati/bin/implantar.s?',
+  'sudo install -o root -g root -m 755 /tmp/copia.sh /opt/phati/bin/implantar.s[h]',
+  'sudo install -o root -g root -m 755 /tmp/copia.sh /opt/phati/$d/implantar.sh',
+];
+
+for (const comando of DESTINO_OPACO_QUE_NEGA) {
+  test(`nega destino em /opt/phati/ com glob, escape ou variável: ${comando}`, () => {
+    const r = decidir(comando, REF_OK);
+    assert.ok(r, `esperava deny para: ${comando}, hook passou`);
+    assert.equal(r.regra.decisao, 'deny', comando);
+    assert.equal(r.regra.nome, 'destino-opaco', comando);
+  });
+}
+
+// Gravação com destino opaco embrulhada (bash -c, ssh, rtk sudo) e por redireção também nega.
+const DESTINO_OPACO_GRAVACAO_EMBRULHADA = [
+  'bash -c "cp /tmp/c /opt/phati/bin/impl*"',
+  'ssh maruko "cp /tmp/c /opt/phati/bin/impl*"',
+  'rtk sudo cp /tmp/c /opt/phati/bin/impl*',
+  'echo x > /opt/phati/bin/impl*',
+  'echo x >> "/opt/phati/bin/impl*"',
+  'tee /opt/phati/bin/impl* < /tmp/c',
+];
+
+for (const comando of DESTINO_OPACO_GRAVACAO_EMBRULHADA) {
+  test(`nega gravação com destino opaco embrulhada ou por redireção: ${comando}`, () => {
+    const r = decidir(comando, REF_OK);
+    assert.ok(r, `esperava deny para: ${comando}, hook passou`);
+    assert.equal(r.regra.nome, 'destino-opaco', comando);
+  });
+}
+
+// Leitura e texto citado com `/opt/phati/` e glob não gravam: o gate não nega (mesmo resultado de origin/dev).
+const DESTINO_OPACO_SO_LEITURA_OU_TEXTO = [
+  'ls /opt/phati/*',
+  'rtk ls /opt/phati/bin/*.sh',
+  'cat /opt/phati/bin/impl*',
+  'stat /opt/phati/bin/impl*',
+  'git commit -m "fix: cita /opt/phati/bin/impl*"',
+  'gh pr create --title t --body "veja /opt/phati/bin/impl* no log"',
+  "cat <<'EOF' > /tmp/nota.md\n/opt/phati/bin/impl*\nEOF",
+  'git commit -m "`echo /opt/phati/bin/impl*`"',
+];
+
+for (const comando of DESTINO_OPACO_SO_LEITURA_OU_TEXTO) {
+  test(`leitura ou texto citado com /opt/phati/ e glob não nega: ${JSON.stringify(comando)}`, () => {
+    assert.equal(decidir(comando, REF_OK), null, comando);
+  });
+}
+
+test('destino literal fora de glob segue a regra anterior (instalação de script protegido continua pergunta)', () => {
+  const r = decidir('sudo install -o root -g root -m 755 scripts/backup.sh /opt/phati/bin/', REF_OK);
+  assert.equal(r.regra.decisao, 'ask');
+  assert.equal(r.regra.nome, 'instalar-script');
+});
+
+test('executar implantar.sh direto continua negado mesmo com blob igual à referência', () => {
+  const r = decidir('/opt/phati/bin/implantar.sh x', REF_OK);
+  assert.equal(r.regra.decisao, 'deny');
+  assert.equal(r.regra.nome, 'implantar-direto');
+});
+
+// --- leitura da referência: origin/main local com commit e blob, conferido contra o remoto (git ls-remote) ---
+
+const { lerReferenciaImplantar } = require(HOOK);
+// Respostas do git por subcomando (sem o `-C <raiz>`). Erro vira exceção, como execFileSync faz.
+const GIT_FALSO = (saidas) => (_cmd, args) => {
+  const chave = args.slice(2).join(' ');
+  const saida = saidas[chave];
+  if (saida === undefined) throw new Error(`sem saída para: ${chave}`);
+  if (saida instanceof Error) throw saida;
+  return saida;
+};
+const SAIDAS_OK = {
+  'rev-parse --verify origin/main^{commit}': `${COMMIT}\n`,
+  'ls-remote origin refs/heads/main': `${COMMIT}\trefs/heads/main\n`,
+  'rev-parse --verify origin/main:scripts/implantar.sh': `${BLOB}\n`,
+};
+
+test('leitura da referência devolve commit e blob quando origin/main bate com o remoto', () => {
+  assert.deepEqual(lerReferenciaImplantar(GIT_FALSO(SAIDAS_OK)), { commit: COMMIT, blob: BLOB });
+});
+
+test('leitura da referência nega quando origin/main local está velho em relação ao remoto', () => {
+  const saidas = { ...SAIDAS_OK, 'ls-remote origin refs/heads/main': `${BLOB_OUTRO}\trefs/heads/main\n` };
+  assert.equal(lerReferenciaImplantar(GIT_FALSO(saidas)), null);
+});
+
+test('leitura da referência nega quando o remoto não responde', () => {
+  const saidas = { ...SAIDAS_OK, 'ls-remote origin refs/heads/main': new Error('rede') };
+  assert.equal(lerReferenciaImplantar(GIT_FALSO(saidas)), null);
+});
+
+test('leitura da referência nega quando o blob não é SHA', () => {
+  const saidas = { ...SAIDAS_OK, 'rev-parse --verify origin/main:scripts/implantar.sh': 'não-é-sha\n' };
+  assert.equal(lerReferenciaImplantar(GIT_FALSO(saidas)), null);
+});
+
+test('leitura da referência nega quando o commit de origin/main não existe', () => {
+  const saidas = { ...SAIDAS_OK, 'rev-parse --verify origin/main^{commit}': new Error('sem ref') };
+  assert.equal(lerReferenciaImplantar(GIT_FALSO(saidas)), null);
+});

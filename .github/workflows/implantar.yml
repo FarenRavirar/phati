@@ -1,8 +1,9 @@
 name: implantar
 
 # Implantação na VM de homologação (spec 006 R5, R6, R13). Disparado pela promoção de dev para main
-# (`promover-dev-para-main.yml`) ou à mão. O job para no Environment `homologacao`, que exige revisor: o clique em
-# Aprovar é a aprovação nominal daquele deploy (AGENTS.md §Git, "Promover não é publicar"), por ação e a cada vez.
+# (`promover-dev-para-main.yml`) ou à mão. O job para no Environment `homologacao`, que exige revisor. A aprovação
+# nominal daquele deploy é o AskUserQuestion único do mantenedor (AGENTS.md §Git, "Deploy dev"); o agente a aplica
+# pela API de pending deployments só para o run e o SHA desse ask, ou o mantenedor clica em Aprovar.
 # A lógica fica em scripts/ (`guardar-implantacao.sh`, `implantar.sh` na VM, `smoke-implantacao.sh`), com teste.
 # Environment `homologacao`: Secrets SSH_CHAVE_PRIVADA e SSH_HOST_CONHECIDO; Variables VM_HOST, VM_USUARIO e FQDN.
 on:

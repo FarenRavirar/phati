@@ -13,6 +13,13 @@
 //      `install -o root -g root -m 755 <origem...> /opt/phati/bin/` (opcional `rtk`/`bypass` antes e
 //      `sudo -n` antes do install). Qualquer outra opção, destino, glob ou redireção sai
 //      dessa forma e segue como antes (deny). Se outro segmento do comando nega, o resultado é deny.
+//      Origem com basename `implantar.sh` sai dessa forma (o destino-diretório grava o mesmo nome): cai no deny.
+//   4. ask `reinstalar-implantar` (decisão do mantenedor, 2026-12-07): só o comando inteiro exato
+//      `git cat-file blob <blob> | sudo install -o root -g root -m 755 /dev/stdin /opt/phati/bin/implantar.sh`.
+//      O blob (SHA de 40 hex) tem que ser o de `scripts/implantar.sh` em origin/main, e origin/main tem que ser
+//      o remoto (`git ls-remote`). Bytes vêm do objeto do git pelo SHA, nunca de arquivo: o que o hook confere é o
+//      que o comando instala, sem janela entre a checagem e a aprovação. Pergunta, nunca allow. Qualquer falha
+//      (git, SHA diferente, remoto diferente, rede) cai no deny da regra 1.
 //
 // Desenho (inverte o parse antigo, que só seguia embrulhos e deixava escapar `source`,
 // `eval`, `timeout`, `xargs`, `ln`, `<(...)` e `echo x | bash`):
@@ -51,6 +58,7 @@
 'use strict';
 
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 
 const REGRAS = [
@@ -77,6 +85,43 @@ const INSTALAR = {
 const INSTALACAO_FORMA = /^(?:(?:rtk|bypass)\s+)?(?:sudo(?:\s+-n)?\s+)?install\s+-o\s+root\s+-g\s+root\s+-m\s+755\s+(.+)$/;
 const DESTINO_INSTALACAO = '/opt/phati/bin/';
 const CAMINHO_SIMPLES = /^[A-Za-z0-9_./][A-Za-z0-9_./-]*$/;
+// Regra da reinstalação exata de implantar.sh. Casa o comando inteiro (sem trim, sem encadeamento). Os bytes vêm
+// do objeto do git pelo SHA (blob): nenhum arquivo é lido pelo caminho, então não há janela entre conferir e instalar.
+const REINSTALAR_FORMA = /^git cat-file blob ([0-9a-f]{40}) \| sudo install -o root -g root -m 755 \/dev\/stdin \/opt\/phati\/bin\/implantar\.sh$/;
+const REINSTALAR = {
+  nome: 'reinstalar-implantar',
+  decisao: 'ask',
+  porque: 'Reinstalar implantar.sh em /opt/phati/bin/ na VM exige a decisão do mantenedor, por ação: o blob instalado é o de scripts/implantar.sh em origin/main (commit conferido com o remoto). Executar o script continua negado.',
+};
+const ENTRADA_PADRAO = /\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0/;
+const GRAVACAO_PADRAO = {
+  nome: 'gravar-entrada-padrao',
+  decisao: 'deny',
+  porque: 'Gravar em /opt/phati/bin/ a partir da entrada padrão só pela forma exata de reinstalação de implantar.sh (git cat-file blob <SHA> | sudo install ... /dev/stdin /opt/phati/bin/implantar.sh). Outro uso nega.',
+};
+// Token de caminho em /opt/phati/ com caractere que o shell expande ou troca (`*?[{`, `$`, crase, `\`).
+const DESTINO_OPACO = /\/opt\/phati\/[^\s;&|()<>]*[*?[{$`\\]/;
+const DESTINO_OPACO_REGRA = {
+  nome: 'destino-opaco',
+  decisao: 'deny',
+  porque: 'Caminho em /opt/phati/ com glob, chave, variável ou escape não tem o nome final conferível pelo gate. Use o caminho literal; reinstalar implantar.sh só pela forma exata.',
+};
+const RAIZ_REPO = path.join(__dirname, '..', '..');
+const SHA_HEX = /^[0-9a-f]{40}$/;
+// Commit e blob de scripts/implantar.sh em origin/main, com o commit conferido contra o remoto (git ls-remote, só leitura).
+// Sem fetch: origin/main local velho com remoto novo nega. Qualquer falha devolve null: a regra nega.
+function lerReferenciaImplantar(executar = execFileSync) {
+  const opcoes = { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', timeout: 15000 };
+  try {
+    const commit = executar('git', ['-C', RAIZ_REPO, 'rev-parse', '--verify', 'origin/main^{commit}'], opcoes).trim();
+    const remoto = executar('git', ['-C', RAIZ_REPO, 'ls-remote', 'origin', 'refs/heads/main'], opcoes).split(/\s/)[0];
+    const blob = executar('git', ['-C', RAIZ_REPO, 'rev-parse', '--verify', 'origin/main:scripts/implantar.sh'], opcoes).trim();
+    if (!SHA_HEX.test(commit) || remoto !== commit || !SHA_HEX.test(blob)) return null;
+    return { commit, blob };
+  } catch {
+    return null;
+  }
+}
 
 const EMBRULHOS = new Set(['rtk', 'bypass', 'proxy', 'sudo', 'env', 'nohup', 'exec', 'command', 'time']);
 // Opções que levam argumento logo depois, por embrulho: `sudo -u root cmd`, `env -u VAR cmd`, `exec -a nome cmd`.
@@ -431,6 +476,8 @@ function instalacaoPermitida(seg) {
   if (destino !== DESTINO_INSTALACAO && destino !== DESTINO_INSTALACAO.slice(0, -1)) return null;
   if (origens.length === 0) return null;
   if (!origens.every((o) => CAMINHO_SIMPLES.test(o) && PROTEGIDOS.has(path.basename(o)))) return null;
+  // Destino-diretório grava o basename da origem: implantar.sh por aqui não tem conferência de bytes, então nega.
+  if (origens.some((o) => path.basename(o) === 'implantar.sh')) return null;
   return { origens, destino: DESTINO_INSTALACAO };
 }
 
@@ -454,9 +501,69 @@ function decidirComum(comando) {
   return { regra, alvo: regra.scripts.find((n) => alvos.includes(n)) };
 }
 
-// Devolve { regra, alvo } ou null. Instalação permitida pergunta, mas o resto do comando é analisado antes:
-// se ele nega (deny), o deny vence o ask.
-function decidir(comando) {
+// Devolve { commit, blob } se o comando inteiro for a reinstalação exata e o blob dele for o de origin/main.
+// Qualquer erro ou divergência devolve null (nega). Não lê arquivo: o blob é o objeto do git, imutável pelo SHA.
+function reinstalacaoImplantar(comando, lerRef) {
+  const m = comando.match(REINSTALAR_FORMA);
+  if (!m) return null;
+  try {
+    const referencia = lerRef();
+    if (!referencia || referencia.blob !== m[1]) return null;
+    return { commit: referencia.commit, blob: m[1] };
+  } catch {
+    return null;
+  }
+}
+
+// Verbos que gravam em caminho de destino. Só segmento com um deles (ou com redireção) conta para destino-opaco.
+const GRAVA = new Set(['install', 'cp', 'mv', 'ln', 'tee', 'dd', 'rsync', 'scp']);
+const REDIRECAO = />>?\s*("[^"]*"|'[^']*'|[^\s;&|()<>]+)/g;
+// Devolve o token de destino opaco que um segmento que grava (ou redireciona) escreve, ou null. Recursivo: a string
+// citada de `bash -c` e de `ssh` é outro comando. Texto de mensagem já saiu por separarTexto. Aspa aberta: falha fechada.
+function destinoOpacoDeGravacao(texto) {
+  const segs = cortarSegmentos(texto);
+  if (!segs) return texto.match(DESTINO_OPACO)?.[0] ?? null;
+  for (const seg of segs) {
+    const tokens = tokenizar(seg);
+    if (tokens.length === 0) continue;
+    const e = efetivo(tokens);
+    if (!e) continue;
+    if (e.executaTexto) {
+      for (const citado of citacoes(seg)) {
+        const achado = destinoOpacoDeGravacao(citado);
+        if (achado) return achado;
+      }
+    }
+    if (GRAVA.has(e.cmd)) {
+      const achado = seg.match(DESTINO_OPACO)?.[0];
+      if (achado) return achado;
+    }
+    for (const m of seg.matchAll(REDIRECAO)) {
+      const achado = m[1].match(DESTINO_OPACO)?.[0];
+      if (achado) return achado;
+    }
+  }
+  return null;
+}
+
+// Devolve { regra, alvo } ou null. Reinstalação exata pergunta; instalação permitida pergunta, mas o resto do
+// comando é analisado antes: se ele nega (deny), o deny vence o ask.
+function decidir(comando, lerRef = lerReferenciaImplantar) {
+  const reinstalada = reinstalacaoImplantar(comando, lerRef);
+  if (reinstalada) {
+    const { commit, blob } = reinstalada;
+    return { regra: REINSTALAR, alvo: `reinstalar blob ${blob} (origin/main ${commit}) em /opt/phati/bin/implantar.sh` };
+  }
+  // A forma pelo blob grava bytes sem nome protegido na origem: sem esta checagem, `git cat-file blob <SHA> | sudo install
+  // ... /dev/stdin /opt/phati/bin/implantar.sh.bak` passaria. Entrada padrão para dentro de /opt/phati/bin/ só na forma exata
+  // (a forma exata que falha a conferência cai no deny de implantar-direto, pelo destino implantar.sh).
+  if (ENTRADA_PADRAO.test(comando) && comando.includes(DESTINO_INSTALACAO) && !REINSTALAR_FORMA.test(comando)) {
+    return { regra: GRAVACAO_PADRAO, alvo: 'entrada padrão' };
+  }
+  // Destino de gravação em /opt/phati/ com glob, chave, variável ou escape: o nome real só existe na hora do shell
+  // (`impl*`, `implantar\.sh`, `{implantar.sh,x}`), então o gate não o vê. Só segmento que grava conta.
+  const opaco = destinoOpacoDeGravacao(separarTexto(comando));
+  if (opaco) return { regra: DESTINO_OPACO_REGRA, alvo: opaco };
   const sep = separarInstalacao(comando);
   if (!sep) return decidirComum(comando);
   const veredito = decidirComum(sep.resto);
@@ -492,4 +599,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { decidir, efetivo, cortarSegmentos };
+module.exports = { decidir, efetivo, cortarSegmentos, lerReferenciaImplantar };

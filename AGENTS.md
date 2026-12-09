@@ -83,9 +83,10 @@ Bloco único. Os outros trechos apontam para cá.
 
 Padrão: agir. Tarefa pedida ou item de spec/tasks.md aprovado vai de ponta a ponta (código, teste, gate, revisão, validação e doc). O passo seguinte começa na mesma mensagem. Parar fora dos casos abaixo é defeito.
 
-Pausa 1 — aprovação nominal, por ação e a cada vez; não acumula. Só duas ações (decisão do mantenedor, 2026-11-22):
+Pausa 1 — aprovação nominal, por ação e a cada vez; não acumula. Só três ações (decisão do mantenedor, 2026-11-22; deploy dev incluído em 2026-12-07):
 - commit: cada commit tem sua autorização; "Commite" autoriza só aquele.
-- merge: git merge, gh pr merge e a promoção de dev para main, cada um com sua autorização. "mande para o deploy dev" autoriza a promoção e o deploy da homologação (§Git, Promover não é publicar).
+- merge: git merge e gh pr merge, cada um com sua autorização.
+- deploy dev (promoção de dev para main e implantação na homologação): um único AskUserQuestion por deploy, nunca texto. Aprovado, o agente executa a sequência inteira sem nova pergunta (§Git, "Deploy dev"). Frase no chat não substitui o ask (decisão do mantenedor, 2026-12-07).
 
 A autorização do commit cobre o que decorre dele no mesmo trabalho: push da branch de trabalho (git push -u origin <tipo>/<escopo>), abertura e atualização da PR, escrita na VM maruko (inclui build) e deploy, DNS, túnel, worktree (add|move|remove), instalação de lib, pacote, imagem, plugin, skill ou MCP, e acionar outro agente de IA. Esses itens não têm pergunta própria; valem §Segurança com IA, práticas 6 e 7.
 
@@ -122,6 +123,7 @@ Antes de commit, branch, push, PR, promoção ou deploy, ler .agents/skills/git-
 - Commit e merge: autorização nominal, por ação (Pausa 1). Correção depois do review é commit novo, com autorização nova; achado de bot ou de revisor não autoriza nada.
 - Toda modificação da árvore entra no mesmo commit (git add -A), salvo exclusão explícita do mantenedor que nomeie o que sai.
 - Promover não é publicar: mover main só move o ponteiro; nunca declarar "em produção" sem disparar e confirmar o deploy.
+- Deploy dev (decisão do mantenedor, 2026-12-07): o agente pede por um único AskUserQuestion (SHA de dev, CI verde medido, opções "Aprovar deploy dev" recomendada e "Não agora"). Aprovado, faz tudo sem nova interação: promover; conferir o run `implantar` que a promoção já criou (nunca disparar duplicado; `concurrency: implantar` faz o segundo ficar pending); aprovar o pending deployment do Environment `homologacao` desse run e desse SHA pela API (`gh api -X POST repos/{owner}/{repo}/actions/runs/{run_id}/pending_deployments`, comando e doc em git-e-deploy); acompanhar até o fim; rodar a verificação; só então avisar "pronto para testar" por AskUserQuestion. A proteção do Environment permanece: a aprovação pela API vale só para o SHA e a ordem daquele ask. Falha em qualquer etapa: para e avisa.
 - PR nova: pronta para revisão (não rascunho), base dev; outra base não muda sem pedido.
 - Depois de abrir ou atualizar a PR, o agente para. Nunca escrever na conversa da PR (responder, comentar, resolver thread, reagir, acionar revisores); resposta a revisor é do mantenedor.
 - phati-specs: specs não entram em commit nem PR de phati-dev.
