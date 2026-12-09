@@ -39,7 +39,9 @@
       ],
       "env": [
         "PHATI_PYTHON",
-        "PHATI_PYRIGHT"
+        "PHATI_PYRIGHT",
+        "PHATI_SHARD",
+        "PHATI_SHARD_INDICE"
       ]
     },
     "tipos": {

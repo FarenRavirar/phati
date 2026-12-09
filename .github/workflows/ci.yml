@@ -26,10 +26,22 @@ jobs:
       - id: escopo
         run: node scripts/escopo-ci.js
 
-  testes:
+  # Testes em 2 partes (matriz). Cada parte roda uma metade do pytest (PHATI_SHARD, o mesmo formato do Playwright); a
+  # parte 2 também roda tipos, node e flock. O job `testes` (agregador, nome exigido pela proteção de branch) junta
+  # a cobertura, prova a partição e confere o par arquivo–teste.
+  testes-parte:
     needs: escopo
     if: ${{ !cancelled() && (needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false') }}
+    name: testes-parte ${{ matrix.parte }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - parte: 1
+            shard: "1/2"
+          - parte: 2
+            shard: "2/2"
     env:
       PHATI_CHAVE_SECRETA: chave-de-teste-ci
       PHATI_CHAVE_CPF: Y2hhdmUtZGUtdGVzdGUtY2ktMzItYnl0ZXMtLS0tLS0=
@@ -38,6 +50,8 @@ jobs:
       PHATI_BANCO_HOST: 127.0.0.1
       PHATI_BANCO_DONO_USUARIO: dono
       PHATI_BANCO_APP_USUARIO: app
+      PHATI_SHARD: ${{ matrix.shard }}
+      PHATI_SHARD_INDICE: ${{ matrix.parte }}
       TURBO_TELEMETRY_DISABLED: "1"
       DO_NOT_TRACK: "1"
     steps:
@@ -73,29 +87,102 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .turbo
-          key: turbo-${{ runner.os }}-${{ github.job }}-${{ hashFiles('package.json', 'package-lock.json', 'turbo.json', 'servidor/package.json', 'servidor/projeto/static/projeto/package.json', 'navegador/package.json', 'scripts/package.json', '.githooks/package.json') }}-${{ github.sha }}
+          key: turbo-${{ runner.os }}-${{ github.job }}-${{ matrix.parte }}-${{ hashFiles('package.json', 'package-lock.json', 'turbo.json', 'servidor/package.json', 'servidor/projeto/static/projeto/package.json', 'navegador/package.json', 'scripts/package.json', '.githooks/package.json') }}-${{ github.sha }}
           restore-keys: |
-            turbo-${{ runner.os }}-${{ github.job }}-${{ hashFiles('package.json', 'package-lock.json', 'turbo.json', 'servidor/package.json', 'servidor/projeto/static/projeto/package.json', 'navegador/package.json', 'scripts/package.json', '.githooks/package.json') }}-
-            turbo-${{ runner.os }}-${{ github.job }}-
+            turbo-${{ runner.os }}-${{ github.job }}-${{ matrix.parte }}-${{ hashFiles('package.json', 'package-lock.json', 'turbo.json', 'servidor/package.json', 'servidor/projeto/static/projeto/package.json', 'navegador/package.json', 'scripts/package.json', '.githooks/package.json') }}-
+            turbo-${{ runner.os }}-${{ github.job }}-${{ matrix.parte }}-
       # Versões e hashes vêm do `package-lock.json`; nenhum pacote da cadeia tem script de instalação (D072).
       - run: npm ci --ignore-scripts
         if: ${{ needs.escopo.outputs.node != 'false' || needs.escopo.outputs.python != 'false' }}
       # Uma sessão só do Turborepo orquestra pytest, pyright, node e flock; cada tarefa sobe a própria base descartável.
-      - name: Testes via Turborepo
+      - name: Testes via Turborepo (parte ${{ matrix.parte }})
         run: |
           tarefas=()
-          if [ "${{ needs.escopo.outputs.python }}" != "false" ]; then tarefas+=(testes:python tipos); fi
-          if [ "${{ needs.escopo.outputs.node }}" != "false" ]; then tarefas+=(testes:node testes:flock); fi
+          if [ "${{ needs.escopo.outputs.python }}" != "false" ]; then tarefas+=(testes:python); fi
+          if [ "${{ matrix.parte }}" = "2" ] && [ "${{ needs.escopo.outputs.python }}" != "false" ]; then tarefas+=(tipos); fi
+          if [ "${{ matrix.parte }}" = "2" ] && [ "${{ needs.escopo.outputs.node }}" != "false" ]; then tarefas+=(testes:node testes:flock); fi
+          if [ "${#tarefas[@]}" -eq 0 ]; then echo "parte ${{ matrix.parte }}: nada a rodar nesta PR"; exit 0; fi
           # A suíte já usa 4 workers dentro do contêiner; somar as tarefas de node/tipos disputa os 4 núcleos do runner
-          # e transforma espera de 30 s em timeout. O job `navegador` continua em paralelo, em runner próprio.
+          # e transforma espera de 30 s em timeout.
           npx turbo run "${tarefas[@]}" --concurrency=1
-      # D076: piso nas linhas alteradas da PR, sem piso global.
+      # A cobertura de cada parte vira um XML próprio; o agregador junta os dois (diff-cover aceita vários relatórios).
+      - name: Cobertura desta parte
+        if: ${{ needs.escopo.outputs.python != 'false' }}
+        run: mv servidor/coverage.xml "servidor/cobertura-parte-${{ matrix.parte }}.xml"
+      - name: Enviar cobertura da parte
+        if: ${{ needs.escopo.outputs.python != 'false' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cobertura-parte-${{ matrix.parte }}
+          path: servidor/cobertura-parte-${{ matrix.parte }}.xml
+          if-no-files-found: error
+      # Listas da coleta do pytest (completa e da parte), para a prova de que a união das partes é a coleta inteira.
+      - name: Enviar listas de partição do pytest
+        if: ${{ needs.escopo.outputs.python != 'false' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: particao-pytest-${{ matrix.parte }}
+          path: .turbo/particao-pytest/
+          if-no-files-found: error
+
+  # Agregador do job `testes` (nome exigido pela proteção de branch): falha se o escopo falhou, se alguma parte falhou ou
+  # foi cancelada, se a união das partes não é a coleta inteira, se a cobertura cai do piso ou se o par arquivo–teste falha.
+  testes:
+    needs: [escopo, testes-parte]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Decidir pelo resultado das partes
+        env:
+          ESCOPO: ${{ needs.escopo.result }}
+          PARTES: ${{ needs.testes-parte.result }}
+          PYTHON: ${{ needs.escopo.outputs.python }}
+          NODE: ${{ needs.escopo.outputs.node }}
+        run: |
+          if [ "$ESCOPO" != "success" ]; then echo "escopo: $ESCOPO"; exit 1; fi
+          if [ "$PYTHON" = "false" ] && [ "$NODE" = "false" ]; then echo "testes: nenhuma parte necessária nesta PR"; exit 0; fi
+          if [ "$PARTES" != "success" ]; then echo "testes-parte: $PARTES (uma parte falhou ou foi cancelada)"; exit 1; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false' }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false' }}
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: ${{ needs.escopo.outputs.python != 'false' }}
+        with:
+          python-version: "3.15"
+      # diff-cover (11.0.4) vem do lock, o mesmo das partes; instalar o lock inteiro evita um arquivo de dependências a mais.
+      - run: "pip install --only-binary=:all: -r requirements.lock.txt"
+        if: ${{ needs.escopo.outputs.python != 'false' }}
+        working-directory: servidor
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: ${{ needs.escopo.outputs.python != 'false' }}
+        with:
+          pattern: cobertura-parte-*
+          path: servidor
+          merge-multiple: true
+      # D076: piso nas linhas alteradas da PR, sobre a união das partes (linha coberta em qualquer parte conta).
       - name: Cobertura das linhas alteradas
         if: ${{ needs.escopo.outputs.python != 'false' && github.event_name == 'pull_request' }}
         working-directory: servidor
         env:
           BASE: origin/${{ github.base_ref }}
-        run: diff-cover coverage.xml --compare-branch="$BASE" --fail-under=90
+        run: diff-cover cobertura-parte-1.xml cobertura-parte-2.xml --compare-branch="$BASE" --fail-under=90
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: ${{ needs.escopo.outputs.python != 'false' }}
+        with:
+          pattern: particao-pytest-*
+          path: particao/pytest
+          merge-multiple: true
+      - name: Prova da partição do pytest (união é a coleta inteira)
+        if: ${{ needs.escopo.outputs.python != 'false' }}
+        run: |
+          cmp particao/pytest/completa-1.txt particao/pytest/completa-2.txt
+          node scripts/particao.js particao/pytest/completa-1.txt particao/pytest/parte-1.txt particao/pytest/parte-2.txt
       - name: Par arquivo–teste
         if: ${{ github.event_name == 'pull_request' && (needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false') }}
         env:
@@ -188,13 +275,21 @@ jobs:
         run: docker compose down -v
 
   # Testes de navegador (spec 002, R19): Chromium em 1280×720 e 320×568, axe em WCAG 2.2 AA, dado inventado.
-  navegador:
+  # 4 partes (matriz) em runners próprios; cada uma sobe a pilha descartável e roda a sua fatia (`--shard`).
+  navegador-parte:
     needs: escopo
     if: ${{ !cancelled() && needs.escopo.outputs.navegador != 'false' }}
+    name: navegador-parte ${{ matrix.shard }}/4
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
       TURBO_TELEMETRY_DISABLED: "1"
       DO_NOT_TRACK: "1"
+      PHATI_SHARD: ${{ format('{0}/4', matrix.shard) }}
+      PHATI_SHARD_INDICE: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -205,13 +300,69 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .turbo
-          key: turbo-${{ runner.os }}-${{ github.job }}-${{ hashFiles('package.json', 'package-lock.json', 'turbo.json', 'servidor/package.json', 'servidor/projeto/static/projeto/package.json', 'navegador/package.json', 'scripts/package.json', '.githooks/package.json') }}-${{ github.sha }}
+          key: turbo-${{ runner.os }}-${{ github.job }}-${{ matrix.shard }}-${{ hashFiles('package.json', 'package-lock.json', 'turbo.json', 'servidor/package.json', 'servidor/projeto/static/projeto/package.json', 'navegador/package.json', 'scripts/package.json', '.githooks/package.json') }}-${{ github.sha }}
           restore-keys: |
-            turbo-${{ runner.os }}-${{ github.job }}-${{ hashFiles('package.json', 'package-lock.json', 'turbo.json', 'servidor/package.json', 'servidor/projeto/static/projeto/package.json', 'navegador/package.json', 'scripts/package.json', '.githooks/package.json') }}-
-            turbo-${{ runner.os }}-${{ github.job }}-
+            turbo-${{ runner.os }}-${{ github.job }}-${{ matrix.shard }}-${{ hashFiles('package.json', 'package-lock.json', 'turbo.json', 'servidor/package.json', 'servidor/projeto/static/projeto/package.json', 'navegador/package.json', 'scripts/package.json', '.githooks/package.json') }}-
+            turbo-${{ runner.os }}-${{ github.job }}-${{ matrix.shard }}-
       # Versões e hashes vêm do `package-lock.json`; nenhum pacote da cadeia tem script de instalação (D072), então `--ignore-scripts` não perde nada.
       - run: npm ci --ignore-scripts
       - run: ./node_modules/.bin/playwright install --with-deps chromium
-      # A tarefa sobe a própria pilha descartável (banco, app e nginx), popula e derruba; nada fica no runner.
+      # Prova de partição: a lista completa e a da parte, em cada modo de prova (rodada comum e as três à parte, como em
+      # testes-navegador.sh). `PHATI_PROVA_COMUM=0` só marca o modo comum; o config checa apenas o valor `1`.
+      - name: Listas de partição do Playwright
+        run: |
+          mkdir -p particao-navegador
+          for modo in comum:PHATI_PROVA_COMUM=0 google:PHATI_PROVA_GOOGLE=1 desligado:PHATI_PROVA_MAPA_DESLIGADO=1 anexos:PHATI_PROVA_ANEXOS_DESLIGADOS=1; do
+            nome="${modo%%:*}"
+            prova="${modo#*:}"
+            env "$prova" ./node_modules/.bin/playwright test --list | { grep ' › ' || true; } > "particao-navegador/completa-$nome-$PHATI_SHARD_INDICE.txt"
+            env "$prova" ./node_modules/.bin/playwright test --list --shard="$PHATI_SHARD" | { grep ' › ' || true; } > "particao-navegador/parte-$nome-$PHATI_SHARD_INDICE.txt"
+          done
       - name: Testes de navegador via Turborepo
+        # A tarefa sobe a própria pilha descartável (banco, app e nginx), popula e derruba; nada fica no runner.
         run: npx turbo run testes:navegador
+      - name: Enviar listas de partição do navegador
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: particao-navegador-${{ matrix.shard }}
+          path: particao-navegador/
+          if-no-files-found: error
+
+  # Agregador do job `navegador`: falha se o escopo falhou, se alguma parte falhou ou foi cancelada, ou se a união das
+  # partes não é a lista completa em algum modo de prova.
+  navegador:
+    needs: [escopo, navegador-parte]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Decidir pelo resultado das partes
+        env:
+          ESCOPO: ${{ needs.escopo.result }}
+          PARTES: ${{ needs.navegador-parte.result }}
+          NAVEGADOR: ${{ needs.escopo.outputs.navegador }}
+        run: |
+          if [ "$ESCOPO" != "success" ]; then echo "escopo: $ESCOPO"; exit 1; fi
+          if [ "$NAVEGADOR" = "false" ]; then echo "navegador: nada necessário nesta PR"; exit 0; fi
+          if [ "$PARTES" != "success" ]; then echo "navegador-parte: $PARTES (uma parte falhou ou foi cancelada)"; exit 1; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ needs.escopo.outputs.navegador != 'false' }}
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ needs.escopo.outputs.navegador != 'false' }}
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: ${{ needs.escopo.outputs.navegador != 'false' }}
+        with:
+          pattern: particao-navegador-*
+          path: particao/navegador
+          merge-multiple: true
+      - name: Prova da partição do navegador (união é a lista completa em cada modo)
+        if: ${{ needs.escopo.outputs.navegador != 'false' }}
+        run: |
+          cd particao/navegador
+          for modo in comum google desligado anexos; do
+            for i in 2 3 4; do cmp "completa-$modo-1.txt" "completa-$modo-$i.txt"; done
+            node "$GITHUB_WORKSPACE/scripts/particao.js" "completa-$modo-1.txt" parte-"$modo"-*.txt
+          done

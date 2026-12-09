@@ -3,7 +3,7 @@
   "private": true,
   "description": "Scripts de CI, implantação e backup; testes de unidade e de trava com flock.",
   "scripts": {
-    "testes:node": "node --test ajuda-teste.test.js banco-ativo-destino.test.js contraste-tokens.test.js escopo-ci.test.js estado-implantacao.test.js implantacao.test.js implantar-comando-forcado.test.js promocao.test.js trocar-banco.test.js turbo.test.js varredura-seguranca.test.js",
+    "testes:node": "node --test ajuda-teste.test.js banco-ativo-destino.test.js particao.test.js contraste-tokens.test.js escopo-ci.test.js estado-implantacao.test.js implantacao.test.js implantar-comando-forcado.test.js promocao.test.js trocar-banco.test.js turbo.test.js varredura-seguranca.test.js",
     "testes:flock": "bash trava-flock.test.sh"
   }
 }

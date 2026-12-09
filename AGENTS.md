@@ -33,7 +33,7 @@ Revisar com atenção a:
 - Produto antes de arquitetura, spec e código (produto → stack → spec → código). Sem produto fechado pelo mantenedor, nada de stack, banco, mapas ou inventário; pesquisa prévia é rascunho. Definição com grilling, uma pergunta de produto por vez.
 - Critério de desenho: escalável, robusto e dinâmico (regra zero-c).
 - Testes e segurança com IA são pétreas (§Testes, §Segurança com IA). Sem teste, tarefa não concluída.
-- Teste durante o trabalho: só o do arquivo alterado; suíte completa uma vez, no fim; na dúvida, perguntar (§Testes).
+- Teste durante o trabalho e antes do commit: só os testes dos arquivos alterados e os tipos; a suíte completa roda no CI da PR (decisão do mantenedor, 2026-12-09). Local, só se o CI não cobrir ou se o mantenedor pedir (§Testes).
 - Resposta em caveman ultracave em toda sessão. Exceções da skill: aviso de segurança, ação irreversível, texto que sai do chat (código, commit, doc, PR) em prosa normal.
 - Método: pesquisar, decidir, implementar, verificar; sem preguiça e sem caminho feliz (§Método).
 - Agir por padrão; pausar só na Pausa 1 (aprovação nominal) e na Pausa 2 (decisão de produto) (§Decisão, pausa e dúvida).
@@ -41,7 +41,7 @@ Revisar com atenção a:
 - Ao terminar: fechar o que o agente subiu no PC (o vmmemWSL travou o PC): contêiner phati* (docker stop <nome>, ex.: phati-pg18-local), servidor de desenvolvimento e Playwright, antes da resposta final (processo nativo é com o agente). Conferir docker ps vazio e tasklist sem vmmemWSL; depois wsl --shutdown, sem pedir quando há a regra local; sem ela, avisar o mantenedor. deny de shutdown vale para máquina e VM maruko. Hooks: .agents/skills/hooks-do-projeto/SKILL.md.
 - Estado do código não se escreve em doc (commit, merge, SHA, branch, PR): git/gh medem.
 - Toda modificação da árvore entra no mesmo commit (§Git).
-- Validação repo-wide só no fim total, uma vez, um comando por vez.
+- Validação repo-wide roda no CI da PR, não local (decisão do mantenedor, 2026-12-09).
 - rtk sempre, no lugar do comando cru. Filtro cortou o que faltava: rtk recall <hash> (--grep, --from, --full); sem filtro: rtk bypass <cmd> (antigo rtk proxy).
 
 ## O que é o phati
@@ -120,7 +120,7 @@ Antes de commit, branch, push, PR, promoção ou deploy, ler .agents/skills/git-
 - Público: o que entra num commit fica no histórico. Antes de cada commit, rtk git diff --cached por dado de cliente, segredo, IP, caminho de chave e nome de pessoa externa.
 - Nada é commitado direto em dev nem em main. main só avança por fast-forward a partir de dev, pelo workflow promover-dev-para-main.
 - Proibições: as de §Decisão, pausa e dúvida, mais git checkout entre dev e main na promoção e --no-verify.
-- Commit e merge: autorização nominal, por ação (Pausa 1). Correção depois do review é commit novo, com autorização nova; achado de bot ou de revisor não autoriza nada.
+- Commit e merge: autorização nominal, por ação (Pausa 1). Correção depois do review é commit novo, com autorização nova; achado de bot ou de revisor não autoriza nada. Os achados de todos os revisores são juntados, esperando os bots terminarem, e corrigidos num commit por rodada (decisão do mantenedor, 2026-12-09).
 - Toda modificação da árvore entra no mesmo commit (git add -A), salvo exclusão explícita do mantenedor que nomeie o que sai.
 - Promover não é publicar: mover main só move o ponteiro; nunca declarar "em produção" sem disparar e confirmar o deploy.
 - Deploy dev (decisão do mantenedor, 2026-12-07): o agente pede por um único AskUserQuestion (SHA de dev, CI verde medido, opções "Aprovar deploy dev" recomendada e "Não agora"). Aprovado, faz tudo sem nova interação: promover; conferir o run `implantar` que a promoção já criou (nunca disparar duplicado; `concurrency: implantar` faz o segundo ficar pending); aprovar o pending deployment do Environment `homologacao` desse run e desse SHA pela API (`gh api -X POST repos/{owner}/{repo}/actions/runs/{run_id}/pending_deployments`, comando e doc em git-e-deploy); acompanhar até o fim; rodar a verificação; só então avisar "pronto para testar" por AskUserQuestion. A proteção do Environment permanece: a aprovação pela API vale só para o SHA e a ordem daquele ask. Falha em qualquer etapa: para e avisa.
@@ -149,7 +149,7 @@ Vale para toda linguagem e stack do projeto. A escolha do framework é técnica;
 - Bug corrigido exige teste de regressão que falhe antes e passe depois; rodar os dois estados e citar o resultado. Teste que não pode falhar não conta: remover a correção e ver falhar.
 - Regras de domínio e acesso têm caso negativo obrigatório: quem não tem permissão de aprovação cartográfica não torna vigente; usuário sem permissão não acessa mapa, API, arquivo ou anexo, nem por URL direta.
 - Proibido .skip, xfail, teste comentado, mock que reproduz o código testado, ou apagar teste para passar. Teste quebrado se corrige ou se explica o bloqueio.
-- Durante o trabalho: só o teste do arquivo alterado (ou caso/afetado); suíte completa uma vez, no fim total; na dúvida, perguntar ao mantenedor.
+- Durante o trabalho e antes do commit: só os testes dos arquivos alterados (ou caso/afetado) e os tipos. A suíte completa roda no CI da PR, dividida em partes (decisão do mantenedor, 2026-12-09). Local, só se o CI não cobrir ou se o mantenedor pedir. Na dúvida, perguntar ao mantenedor.
 - Aceite que cita comando só fecha com o comando rodado e a saída citada. Dado real de cliente não entra em teste nem em fixture.
 - Código gerado por IA é não confiável até passar por teste e revisão: nome de pacote, função e API conferidos na doc (a IA inventa nomes).
 - Par arquivo–teste, cobertura, tipos, comandos do Turborepo e verde antes da PR: .agents/skills/testes-e-validacao/SKILL.md.

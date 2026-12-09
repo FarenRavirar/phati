@@ -361,10 +361,12 @@ exit 0
   }
 });
 
-test('Playwright recebe as variáveis de partição, que entram na chave de cache', () => {
-  const tarefa = turbo.tasks['testes:navegador'];
-  for (const nome of ['PHATI_SHARD', 'PHATI_SHARD_INDICE']) {
-    assert.ok([].concat(tarefa.env ?? []).includes(nome), `testes:navegador sem ${nome} em env`);
+test('Playwright e pytest recebem as variáveis de partição, que entram na chave de cache', () => {
+  for (const tarefaNome of ['testes:navegador', 'testes:python']) {
+    const tarefa = turbo.tasks[tarefaNome];
+    for (const nome of ['PHATI_SHARD', 'PHATI_SHARD_INDICE']) {
+      assert.ok([].concat(tarefa.env ?? []).includes(nome), `${tarefaNome} sem ${nome} em env`);
+    }
   }
 });
 

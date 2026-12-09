@@ -37,14 +37,14 @@ monta o link de redefinição; `PHATI_EMAIL_*` configuram o SMTP (padrão `local
 
 ## Testes
 
-Tudo pelo Turborepo, da raiz do repositório. Durante o trabalho, só o teste do arquivo ou do pacote afetado; a
-suíte inteira roda uma vez no fim:
+Tudo pelo Turborepo, da raiz do repositório. Local, só o teste do arquivo alterado; a suíte inteira roda no CI da PR,
+em partes (decisão do mantenedor, 2026-12-09):
 
     npm run testes:python -- -- <caminho>                      # um arquivo de pytest
     npm run testes:node -- --filter=@phati/estaticos           # um pacote
-    npm run testes -- --filter='...[origin/dev]'               # só o afetado
-    npm run testes                                             # tudo
-    npm run testes -- --force                                  # fura o cache
+    npm run tipos                                              # tipos
+
+Sem alvo, `npm run testes` e `turbo run testes:*` são negados pelo hook local (`.claude/hooks/`); o CI roda tudo.
 
 `testes:python` sobe um PostgreSQL 18 descartável e roda o pytest em paralelo (`pytest-xdist`, 4 workers); cada
 worker cria o próprio banco `test_*` com o papel `dono`. `testes:navegador` sobe a pilha completa e a derruba ao fim.

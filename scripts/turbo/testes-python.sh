@@ -63,6 +63,10 @@ chmod 600 "$TEMP_ENV"
   printf 'PHATI_CHAVE_SECRETA=%s\n' "$(segredo_hex)"
   printf 'PHATI_CHAVE_CPF=%s\n' "$(segredo_base64_32)"
   printf 'PHATI_SEGREDO_RLS=%s\n' "$(segredo_base64_32)"
+  # Shard (`PHATI_SHARD=i/N`, o mesmo do Playwright): o conftest filtra a coleta e grava as listas em `.turbo/particao-pytest`.
+  printf 'PHATI_SHARD=%s\n' "${PHATI_SHARD:-}"
+  printf 'PHATI_SHARD_INDICE=%s\n' "${PHATI_SHARD_INDICE:-}"
+  printf 'PHATI_LISTA_PARTICAO=%s\n' "$RAIZ/.turbo/particao-pytest"
 } >"$TEMP_ENV"
 
 docker run --rm --name "$RUNNER_CONTEINER" \

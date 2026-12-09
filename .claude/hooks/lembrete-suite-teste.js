@@ -2,13 +2,12 @@
 // lembrete-suite-teste — PreToolUse(Bash): lembra a regra de teste sem nunca negar
 // nem perguntar.
 //
-// Regra do mantenedor (2026-12-02): durante o trabalho roda só o teste do arquivo
-// alterado, do caso ou do afetado; a suíte completa roda uma vez, no fim total do
-// trabalho; na dúvida, perguntar a ele. Ordem do mantenedor (2026-12-05): suíte
-// completa não pede aprovação; o hook só lembra via additionalContext. Este hook
-// não é barreira, é lembrete:
+// Regra do mantenedor (2026-12-09, substitui a de 2026-12-02): local roda só o teste do
+// arquivo alterado, do caso ou do afetado; a suíte completa roda no CI da PR, em partes;
+// na dúvida, perguntar a ele. A negação da suíte completa local é do suite-completa-gate;
+// este hook segue só lembrete (ordem do mantenedor, 2026-12-05: sem ask e sem deny):
 //   - restrito (arquivo, caso, afetado): passa sem nada;
-//   - claramente completo: additionalContext lembrando a regra e o fim total;
+//   - claramente completo: additionalContext lembrando a regra;
 //   - duvidoso (pasta, glob parcial, filtro por pacote): additionalContext mandando
 //     perguntar ao mantenedor se houver dúvida.
 //
@@ -32,12 +31,12 @@ const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const { percorrer } = require(path.join(__dirname, 'shell-analise.js'));
 
-const MENSAGEM_COMPLETA = 'Regra do projeto (AGENTS.md §Testes): durante o trabalho, só o teste do arquivo alterado (ou caso/afetado); '
-  + 'a suíte completa roda uma vez, no fim total do trabalho. Este comando parece rodar a suíte completa ({motivo}). '
-  + 'Se não for o fim total do trabalho, rode só o teste do arquivo alterado (ou caso/afetado).';
-const MENSAGEM_DUVIDA = 'Regra do projeto (AGENTS.md §Testes): durante o trabalho, só o teste do arquivo alterado (ou caso/afetado); '
-  + 'a suíte completa roda uma vez, no fim total do trabalho. Este comando ({motivo}) pode ser parcial ou completo; '
-  + 'em caso de dúvida sobre ser o fim total, a decisão é do mantenedor.';
+const MENSAGEM_COMPLETA = 'Regra do projeto (AGENTS.md §Testes; decisão do mantenedor, 2026-12-09): local, só o teste do arquivo alterado '
+  + '(ou caso/afetado); a suíte completa roda no CI da PR, em partes. Este comando parece rodar a suíte completa ({motivo}). '
+  + 'Rode só o teste do arquivo alterado.';
+const MENSAGEM_DUVIDA = 'Regra do projeto (AGENTS.md §Testes; decisão do mantenedor, 2026-12-09): local, só o teste do arquivo alterado '
+  + '(ou caso/afetado); a suíte completa roda no CI da PR, em partes. Este comando ({motivo}) pode ser parcial ou completo; '
+  + 'em caso de dúvida, a decisão é do mantenedor.';
 
 // Flags que consomem o token seguinte. Sem isso, o valor de `--cov X` passaria por alvo.
 const PYTEST_VAL = new Set([
@@ -329,7 +328,8 @@ function emitir(resultado, comando) {
   }
 }
 
-lerPayload((raw) => {
+// Guardado por `require.main`: o suite-completa-gate importa `analisarComando`, e a leitura de stdin não pode rodar ao importar.
+if (require.main === module) lerPayload((raw) => {
   let entrada;
   try { entrada = JSON.parse(raw); } catch { process.exit(0); }
   if (!entrada || entrada.tool_name !== 'Bash') process.exit(0);
