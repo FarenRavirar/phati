@@ -1,0 +1,44 @@
+"""Grants por tabela das tabelas da fase 0.5 (spec 017, T05.5; R44, C6; A27). A lista esperada é a da migração 0009, lida
+do próprio módulo, e a verificação é feita em `information_schema.role_table_grants` (tabela) e
+`role_column_grants` (coluna). Sem DELETE em nenhuma tabela do acervo."""
+
+import importlib
+
+import pytest
+from django.conf import settings
+from django.db import connection
+
+migracao = importlib.import_module('catalogo.migrations.0009_regras_e_marca_atributo')
+pytestmark = pytest.mark.django_db
+
+
+def _privilegios_da_tabela(tabela):
+    with connection.cursor() as consulta:
+        consulta.execute(
+            'SELECT privilege_type FROM information_schema.role_table_grants WHERE table_name = %s AND grantee = %s',
+            [tabela, settings.DATABASES['app']['USER']],
+        )
+        return {linha[0] for linha in consulta.fetchall()}
+
+
+def test_grants_de_tabela_batem_com_a_lista_da_migracao():
+    for tabela, esperados in migracao.GRANTS.items():
+        assert _privilegios_da_tabela(tabela) == set(esperados), tabela
+
+
+def test_nenhuma_tabela_do_acervo_da_fase_recebe_delete():
+    for tabela in migracao.TABELAS_NOVAS:
+        assert 'DELETE' not in _privilegios_da_tabela(tabela), tabela
+
+
+def test_privilegios_por_coluna_sao_so_os_da_tabela():
+    # `role_column_grants` expande cada grant de tabela por coluna (19 colunas, então cada privilégio aparece 19 vezes).
+    # Sem UPDATE por coluna nesta fase (nasce na 7a): o conjunto de privilégios por coluna é o da lista, nem mais nem menos.
+    esperados = {privilegio for privilegios in migracao.GRANTS.values() for privilegio in privilegios}
+    with connection.cursor() as consulta:
+        consulta.execute(
+            'SELECT DISTINCT privilege_type FROM information_schema.role_column_grants '
+            'WHERE table_name = ANY(%s) AND grantee = %s',
+            [list(migracao.TABELAS_NOVAS), settings.DATABASES['app']['USER']],
+        )
+        assert {linha[0] for linha in consulta.fetchall()} == esperados

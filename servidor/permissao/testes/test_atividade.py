@@ -265,6 +265,14 @@ def test_lista_fechada_deixa_de_fora_as_acoes_de_seguranca_e_as_exclusoes():
     assert documentos <= ACOES_DA_ATIVIDADE
     excluidas = {'convite_recusado', 'auditoria_consultada', 'redefinicao_pedida', 'redefinicao_confirmada', 'conta_bloqueada',
                  'acesso_reutilizado'}
+    # 017 R42 (decisão do mantenedor, 2026-12-08): os eventos do acervo entram na lista fechada, com a regra padrão.
+    acervo = {
+        'esquema_alterado', 'regra_alterada', 'validacao_executada', 'excecao_registrada', 'quadro_alterado',
+        'certificacao_registrada', 'cruzamento_executado', 'atributo_proposto', 'atributo_validado', 'atributo_recusado',
+        'lote_proposto', 'lote_decidido', 'mapeamento_salvo', 'restricao_alterada', 'rotulo_alterado',
+        'data_referencia_alterada',
+    }
+    assert acervo <= ACOES_DA_ATIVIDADE
     # 015 R17/T3.5: os eventos de revisão entram na atividade, com a visibilidade de R9 (`ver_revisao_em_analise`, `_exige_analise`).
     revisao = {
         'revisao_aberta', 'revisao_alterada', 'revisao_item_retirado',
@@ -642,3 +650,38 @@ def test_evento_de_categoria_de_documento_mostra_o_nome_da_categoria(cenario, fa
     evento = auditar('documento_categoria_criada', admin, laudo, cenario.x.pk, {'categoria_documento_id': laudo.pk}).pk
     linha = next(item for item in _ler(admin, cenario.x) if item['id'] == evento)
     assert linha['alvo'] == 'Categoria de documento: Laudo'
+
+
+# 017 R42 (decisão do mantenedor, 2026-12-08): eventos do acervo na atividade pela regra padrão, sem valor restrito. Dado sintético.
+
+def test_evento_do_acervo_aparece_a_quem_ve_o_lugar_e_ao_administrador(cenario, fabrica_pessoa, conceder_direto):
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1 acervo')
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin acervo')
+    evento = auditar('atributo_validado', curador, cenario.f1, cenario.x.pk, {'feicao_id': 7, 'atributo_id': 3, 'versao': 2})
+    assert evento.pk in _ids(curador, cenario.x)  # a própria ação
+    assert evento.pk in _ids(admin, cenario.x)  # o Administrador vê todo o escopo
+
+
+def test_evento_do_acervo_de_autor_de_nivel_acima_nao_aparece_ao_de_nivel_menor(cenario, fabrica_pessoa, conceder_direto):
+    # Negativo: a regra padrão compara níveis; o Administrador (autor) fica acima do Curador (leitor) no mesmo lugar.
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.f1, 'Admin F1 acervo')
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1 leitor acervo')
+    evento = auditar('atributo_recusado', admin, cenario.f1, cenario.x.pk, {'feicao_id': 7, 'atributo_id': 3, 'versao': 2})
+    assert evento.pk not in _ids(curador, cenario.x)
+
+
+def test_evento_do_acervo_de_outra_fazenda_nao_aparece(cenario, fabrica_pessoa, conceder_direto):
+    # Negativo de escopo: o Administrador só da F2 não vê o evento de atributo da F1.
+    admin_f2 = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.f2, 'Admin F2 acervo')
+    evento = auditar('lote_decidido', None, cenario.f1, cenario.x.pk, {'lote_id': 9, 'contagem': 4})
+    assert evento.pk not in _ids(admin_f2, cenario.x)
+
+
+def test_valor_restrito_nao_sai_na_linha_da_atividade(cenario, fabrica_pessoa, conceder_direto):
+    # Caminho infeliz: o chamador passa um valor; o detalhe descarta a chave (CAMPOS_PERMITIDOS) e a linha não o traz.
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1 valor acervo')
+    evento = auditar('atributo_validado', curador, cenario.f1, cenario.x.pk,
+                     {'feicao_id': 7, 'atributo_id': 3, 'versao': 2, 'valor': 'titular sintetico R$ 10'})
+    linha = next(linha for linha in _ler(curador, cenario.x) if linha['id'] == evento.pk)
+    assert 'titular sintetico' not in str(linha)
+    assert 'R$ 10' not in str(linha)

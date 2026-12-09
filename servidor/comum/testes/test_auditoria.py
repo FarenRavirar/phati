@@ -40,6 +40,11 @@ def test_acoes_de_auditoria_sao_as_do_r16():
         'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
         'documento_eliminado', 'cota_armazenamento_alterada',  # 016 R24 (cota)
         'categoria_dado_criada', 'categoria_dado_alterada', 'categoria_dado_arquivada', 'categoria_dado_desarquivada',  # 016 R34
+        # 017 R42: esquema, regras, validação, atributo e lote (só ids, tipo, versão e contagem)
+        'esquema_alterado', 'regra_alterada', 'validacao_executada', 'excecao_registrada', 'quadro_alterado',
+        'certificacao_registrada', 'cruzamento_executado', 'atributo_proposto', 'atributo_validado', 'atributo_recusado',
+        'lote_proposto', 'lote_decidido', 'mapeamento_salvo', 'restricao_alterada', 'rotulo_alterado',
+        'data_referencia_alterada',
     }
 
 
@@ -54,7 +59,8 @@ def test_evento_guarda_pessoa_acao_alvo_empresa_e_hora_do_servidor(cenario, plat
     assert (evento.pessoa_id, evento.acao, evento.alvo_tipo, evento.alvo_id, evento.empresa_id) == (
         plataforma.pk, 'fazenda_criada', 'Fazenda', cenario.f1.pk, cenario.x.pk,
     )
-    assert evento.detalhes == {'nome': 'F1'}
+    # 017 R42 (fail-closed): `fazenda_criada` não tem entrada em CAMPOS_PERMITIDOS, então o detalhe sai vazio.
+    assert evento.detalhes == {}
     assert evento.hora_servidor is not None
 
 

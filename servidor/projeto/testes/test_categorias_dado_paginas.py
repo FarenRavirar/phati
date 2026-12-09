@@ -31,6 +31,14 @@ def _geral(cenario):
     return CategoriaDado.objects.get(empresa=cenario.x, nome='Geral')
 
 
+def _deixar_so_geral_ativa(cenario, admin):
+    # A empresa nasce com "Geral" e "Dado pessoal" (017 decisão 28, CATEGORIAS_DE_FABRICA). A recusa de "última ativa" só vale
+    # quando "Geral" é a única: arquiva a outra pela própria rota, como a tela faria.
+    pessoal = CategoriaDado.objects.get(empresa=cenario.x, nome='Dado pessoal')
+    resposta = admin.cliente.post(_url('categoria_dado_arquivar', cenario, pessoal.pk))
+    assert resposta.status_code == 302
+
+
 # --- Lista e criação --------------------------------------------------------------------------------------------------------
 
 
@@ -107,6 +115,7 @@ def test_arquivar_por_get_e_405(cenario, admin):
 
 
 def test_arquivar_a_ultima_ativa_volta_com_400(cenario, admin):
+    _deixar_so_geral_ativa(cenario, admin)
     resposta = admin.cliente.post(_url('categoria_dado_arquivar', cenario, _geral(cenario).pk))
     assert resposta.status_code == 400
     assert 'ao menos uma' in resposta.content.decode()
@@ -251,6 +260,7 @@ def test_formularios_de_convite_e_concessao_mostram_so_as_ativas(cenario, admin,
 def test_formulario_de_criacao_posta_na_propria_rota_depois_de_recusa_de_arquivar(cenario, admin):
     # Regressão (CodeRabbit, PR 141): a recusa de arquivar volta na URL de arquivar; o formulário de criação tinha
     # `<form method="post">` sem action, e o envio repetia a ação recusada. Agora aponta para a lista de categorias.
+    _deixar_so_geral_ativa(cenario, admin)
     resposta = admin.cliente.post(_url('categoria_dado_arquivar', cenario, _geral(cenario).pk))
     assert resposta.status_code == 400
     assert f'action="{_url("categorias_dado", cenario)}"' in resposta.content.decode()

@@ -72,6 +72,9 @@ class CategoriaDado(models.Model):
 
     empresa = models.ForeignKey(MODELO_EMPRESA, on_delete=models.PROTECT)
     nome = models.CharField(max_length=100)
+    # Identidade estável de categoria de fábrica (spec 017, PR 149 P2): o nome é editável, então a leitura de atributo
+    # pessoal acha a categoria por esta chave, nunca pelo nome. Nula nas categorias criadas pelo Administrador.
+    chave = models.CharField(max_length=40, null=True, blank=True)
     # Mesmas três colunas de `territorio.models.Arquivavel`, repetidas aqui para não importar o territorio neste módulo.
     arquivada_em = models.DateTimeField(null=True, blank=True)
     # Sem FK nem índice de propósito: a migração 0016 leva a carga de `Geral` na mesma transação, e a FK criaria
@@ -84,6 +87,8 @@ class CategoriaDado(models.Model):
         db_table = 'categoria_dado'
         constraints = [
             models.UniqueConstraint(fields=['empresa', 'nome'], name='categoria_dado_nome_unico_por_empresa'),
+            models.UniqueConstraint(fields=['empresa', 'chave'], condition=Q(chave__isnull=False),
+                                    name='categoria_dado_chave_unica_por_empresa'),
             # Coerência das três colunas de arquivamento (mesma regra de `_arquivamento_coerente`, sem importar o territorio).
             models.CheckConstraint(
                 condition=(Q(arquivada_em__isnull=True, arquivada_por_id__isnull=True, arquivamento__isnull=True)

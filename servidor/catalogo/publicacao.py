@@ -27,6 +27,7 @@ from django.db.models import Max
 from django.utils import timezone
 
 from catalogo import original
+from catalogo.atributos import nomes_lidos
 from catalogo.envios import ACAO
 from catalogo.ingestao import ingerir_envio
 from catalogo.metadados import atributos_da_previa, montar_previa
@@ -314,14 +315,19 @@ def _colunas_detalhe(previa):
     return detalhe
 
 
-def ler_previa(envio):
+def ler_previa(envio, pessoa):
     """Prévia de um envio já guardado (R12): relê o original com hash, ingere de novo e sugere nós. Sem valor de atributo:
     colunas (nome, tipo e quantidade preenchida), sistema, transformação, avisos, contagem, área somada (ausente sem polígono) e o
     nó sugerido de cada feição; e nome do arquivo e nome da camada (nulos em envio antigo). Envio vencido é recusado
-    (mesma regra de `publicar_envio`: `expira_em <= agora`)."""
+    (mesma regra de `publicar_envio`: `expira_em <= agora`). 017 R34: coluna restrita que `pessoa` não lê não sai, nem o nome
+    (a mesma decisão de `atributos_visiveis`, por nome e lugar, porque o envio ainda não tem versão)."""
     if _vencido(envio):
         raise RecusaPublicacao(['envio vencido'])
     previa = _ingerir_original(envio)
+    # Marcas da prévia: a camada esperada do envio e, se o destino já está vinculado, a da camada publicada (união).
+    destino = envio.camada.camada_esperada_id if envio.camada_id is not None else None
+    vinculos = sorted({envio.camada_esperada_id, destino} - {None})
+    lidas = nomes_lidos(pessoa, envio.empresa_id, envio.fazenda_id, vinculos, list(previa.campos))
     sugestoes = _sugestoes(envio, previa.feicoes, contornos_da_divisao(envio.fazenda))
     ativos = SubArea.objects.filter(fazenda=envio.fazenda, arquivada_em__isnull=True).order_by('pk')
     nomes = {no.pk: no.nome for no in ativos}
@@ -336,8 +342,10 @@ def ler_previa(envio):
     return {
         'formato': previa.formato, 'tipo': previa.tipo, 'sistema': previa.sistema,
         'origem_sistema': previa.origem_sistema, 'transformacao': previa.transformacao,
-        'avisos': list(previa.avisos), 'contagem': previa.contagem, 'colunas': list(previa.campos),
-        'colunas_detalhe': _colunas_detalhe(previa), 'area_somada_m2': area_somada([f.geometria for f in previa.feicoes]),
+        'avisos': list(previa.avisos), 'contagem': previa.contagem,
+        'colunas': [nome for nome in previa.campos if nome in lidas],
+        'colunas_detalhe': [detalhe for detalhe in _colunas_detalhe(previa) if detalhe['nome'] in lidas],
+        'area_somada_m2': area_somada([f.geometria for f in previa.feicoes]),
         'nome_original': envio.nome_original, 'nome_camada': envio.nome_camada,
         'nos_sugeridos': [sugestao.sub_area_id for sugestao in sugestoes],
         'nos_da_fazenda': [{'no': no, 'nome': nome} for no, nome in nomes.items()],

@@ -12,8 +12,9 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 
 from catalogo.alcance import alcance_de_feicoes, filtro_de_alcance
+from catalogo.atributos import lidos_por_no
 from catalogo.ingestao import LIMITES_PADRAO
-from catalogo.models import ESTADO_VIGENTE, AtributoVersao, Estudo, Feicao, ItemRevisao
+from catalogo.models import ESTADO_VIGENTE, Estudo, Feicao, ItemRevisao
 from comum.auditoria import auditar
 from permissao.pode import com_permissao, pode
 
@@ -87,9 +88,10 @@ def exportar_area(pessoa, estudo, tipo, limites=LIMITES_PADRAO):
             total = feicoes.count()
             if total > limites.feicoes:
                 raise RecusaExportacao([f'exportação acima do limite de {limites.feicoes} feições'], codigo='teto')
-            visiveis = set(AtributoVersao.objects.filter(versao=versao, visivel=True).values_list('nome', flat=True))
+            # 017 R34: coluna restrita que a pessoa não lê no nó da feição não sai na exportação, junto com a marca `visivel`.
+            lidos = lidos_por_no(pessoa, versao)
             data = versao.data_referencia.isoformat() if versao.data_referencia else None
-            features = [_feature(feicao, visiveis, versao.origem, data) for feicao in feicoes]
+            features = [_feature(feicao, lidos.get(feicao.sub_area_id, frozenset()), versao.origem, data) for feicao in feicoes]
         # R16: exportação atendida audita sempre, inclusive com 0 feições.
         auditar('dados_exportados', pessoa, estudo, estudo.empresa_id,
                 {'quantidade': len(features), 'formato': 'geojson', 'tipo': tipo})

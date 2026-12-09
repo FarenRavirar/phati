@@ -494,11 +494,12 @@ function marcarOcultos(documento, colunas) {
   });
 }
 
-function preencherDivisao(documento, colunas, atual = '') {
+// `temAtual`: há divisão no item, mesmo que o nome não venha (coluna que a pessoa não lê, 017 R34): "Manter" fica, sem nome.
+function preencherDivisao(documento, colunas, atual = '', temAtual = Boolean(atual)) {
   const seletor = documento.getElementById('campo_coluna_no');
   if (!seletor) return;
   const opcoes = [];
-  if (atual) opcoes.push({ valor: MANTER_DIVISAO, rotulo: `Manter divisão atual (${atual})` });
+  if (temAtual) opcoes.push({ valor: MANTER_DIVISAO, rotulo: atual ? `Manter divisão atual (${atual})` : 'Manter divisão atual' });
   opcoes.push({ valor: '', rotulo: 'Sem divisão por coluna' });
   colunas.forEach((coluna) => opcoes.push({ valor: PREFIXO_COLUNA + coluna, rotulo: coluna }));
   seletor.replaceChildren(...opcoes.map(({ valor, rotulo }) => {
@@ -507,17 +508,14 @@ function preencherDivisao(documento, colunas, atual = '') {
     opcao.textContent = rotulo;
     return opcao;
   }));
-  seletor.value = atual ? MANTER_DIVISAO : '';
+  seletor.value = temAtual ? MANTER_DIVISAO : '';
 }
 
-// Divisão atual do item de trabalho da camada existente escolhida; sem item (camada nova ou retirada), vazia.
-function divisaoDaCamada(porEstudo, estudoId, camadaId) {
-  const camada = camadaPorId(porEstudo, estudoId, camadaId);
-  return camada?.coluna_no ? String(camada.coluna_no) : '';
-}
-
+// Divisão atual do item de trabalho da camada existente escolhida; sem item (camada nova ou retirada), sem divisão.
+// `coluna_no` vem vazia quando a pessoa não lê a coluna; `tem_divisao` diz se há divisão mesmo assim.
 function atualizarDivisao(documento, colunas, porEstudo, estudoId, camadaId) {
-  preencherDivisao(documento, colunas, divisaoDaCamada(porEstudo, estudoId, camadaId));
+  const camada = camadaPorId(porEstudo, estudoId, camadaId);
+  preencherDivisao(documento, colunas, camada?.coluna_no ? String(camada.coluna_no) : '', Boolean(camada?.tem_divisao));
 }
 
 // Limite da fazenda (T5.3): em reenvio com item, "Manter" (padrão) omite a chave; camada nova não tem "Manter".
@@ -568,7 +566,7 @@ function atualizarHabilitacaoCultura(documento, porEstudo, estudoId, camadaId) {
   const seletorDivisao = documento.getElementById('campo_coluna_no');
   const camada = camadaPorId(porEstudo, estudoId, camadaId);
   const bruto = seletorDivisao?.value ?? '';
-  const divisaoEfetiva = bruto === MANTER_DIVISAO ? Boolean(camada?.coluna_no) : bruto.startsWith(PREFIXO_COLUNA);
+  const divisaoEfetiva = bruto === MANTER_DIVISAO ? Boolean(camada?.tem_divisao) : bruto.startsWith(PREFIXO_COLUNA);
   seletorCultura.disabled = !divisaoEfetiva;
 }
 
@@ -795,5 +793,6 @@ function iniciar(documento) {
 if (typeof document !== 'undefined') iniciar(document);
 if (typeof module !== 'undefined') {
   module.exports = { iniciarEnvio, rotuloDoServidor, mensagemDoErro, urlDoEnvio, montarPublicacao, MANTER_DIVISAO, MANTER_LIMITE, MANTER_CULTURA, linhasDoResumo, contarNos, textoDosNos, criarNo, tratarFalha, resultadoDaPublicacao, esconderAvisosDePublicacao, montarItemDeRevisao, montarNos, opcoesDeNo, rotuloDaRevisao, pendenciasDeEscolha, avisoDeBloqueio, LIMITE_DE_ITENS_DE_REVISAO, erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna, camadasPorEstudo, preencherCamadasEsperadas, preencherTemaDoEstudo, camadasDoEstudo, camadaDaEsperada,
-  preencherCamadasDoEstudo, preencherNomeDaCamada, camadaPorId, guardarNomeDaPessoa, nomeDaPessoa, iniciarNomeDaPessoa, iniciarConfirmacao, preencherLimite, preencherCultura, atualizarHabilitacaoCultura };
+  preencherCamadasDoEstudo, preencherNomeDaCamada, camadaPorId, guardarNomeDaPessoa, nomeDaPessoa, iniciarNomeDaPessoa, iniciarConfirmacao, preencherLimite, preencherCultura, atualizarHabilitacaoCultura,
+  preencherDivisao, atualizarDivisao };
 }
