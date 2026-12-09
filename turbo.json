@@ -5,7 +5,9 @@
     "enabled": false
   },
   "globalEnv": [
-    "CI"
+    "CI",
+    "PHATI_SUITE_LOCAL",
+    "PHATI_SUITE_ALVO"
   ],
   "tasks": {
     "transito": {

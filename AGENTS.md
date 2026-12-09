@@ -149,7 +149,7 @@ Vale para toda linguagem e stack do projeto. A escolha do framework é técnica;
 - Bug corrigido exige teste de regressão que falhe antes e passe depois; rodar os dois estados e citar o resultado. Teste que não pode falhar não conta: remover a correção e ver falhar.
 - Regras de domínio e acesso têm caso negativo obrigatório: quem não tem permissão de aprovação cartográfica não torna vigente; usuário sem permissão não acessa mapa, API, arquivo ou anexo, nem por URL direta.
 - Proibido .skip, xfail, teste comentado, mock que reproduz o código testado, ou apagar teste para passar. Teste quebrado se corrige ou se explica o bloqueio.
-- Durante o trabalho e antes do commit: só os testes dos arquivos alterados (ou caso/afetado) e os tipos. A suíte completa roda no CI da PR, dividida em partes (decisão do mantenedor, 2026-12-09). Local, só se o CI não cobrir ou se o mantenedor pedir. Na dúvida, perguntar ao mantenedor.
+- Durante o trabalho e antes do commit: só os testes dos arquivos alterados (ou caso/afetado) e os tipos. A suíte completa roda no CI da PR, dividida em partes (decisão do mantenedor, 2026-12-09); a trava `scripts/turbo/trava-suite.js` recusa a suíte inteira local, e só o mantenedor a libera, com `PHATI_SUITE_LOCAL=mantenedor`. Na dúvida, perguntar ao mantenedor.
 - Aceite que cita comando só fecha com o comando rodado e a saída citada. Dado real de cliente não entra em teste nem em fixture.
 - Código gerado por IA é não confiável até passar por teste e revisão: nome de pacote, função e API conferidos na doc (a IA inventa nomes).
 - Par arquivo–teste, cobertura, tipos, comandos do Turborepo e verde antes da PR: .agents/skills/testes-e-validacao/SKILL.md.

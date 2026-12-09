@@ -3,27 +3,23 @@
 // suite-completa-gate — PreToolUse(Bash): nega a suíte completa local. Decisão do mantenedor (2026-12-09): a suíte
 // inteira roda no CI da PR, dividida em partes; local só o arquivo alterado. Reusa o classificador do
 // lembrete-suite-teste (decisão `completa`), que cobre rtk, bypass, bash -c e cd encadeado.
-// Libera: (1) variável CI definida (runner do CI); (2) marcador `PHATI_SUITE_LOCAL=mantenedor` no próprio comando,
-// só quando o mantenedor pede a suíte local. O marcador é disciplina do agente (AGENTS.md), não barreira técnica.
+// A regra de liberação é a de scripts/turbo/trava-suite.js (um só lugar): CI, alvo ou PHATI_SUITE_LOCAL=mantenedor.
+// O marcador no texto do comando vale como essa variável. A trava técnica está nos runners e nos scripts `testes*`
+// (raiz e workspaces); este gate cobre o comando digitado direto, como `node --test` solto, que não passa por eles.
 // Decisão `duvida` e `restrito` passam: o lembrete-suite-teste segue lembrando; este gate não afrouxa nada.
 // Falha aberta em JSON inválido ou em erro do classificador (o gate só nega o que reconhece como suíte completa).
 
 const { analisarComando } = require('./lembrete-suite-teste.js');
+// Mesma regra dos runners e dos scripts `testes*` (um só predicado, scripts/turbo/trava-suite.js).
+const { decidir: decidirTrava } = require('../../scripts/turbo/trava-suite.js');
 
 const MARCADOR = /(?:^|\s)PHATI_SUITE_LOCAL=mantenedor(?:\s|$)/;
-
-const MENSAGEM =
-  'Suíte completa local negada (AGENTS.md §Testes; decisão do mantenedor, 2026-12-09): a suíte inteira roda no CI da PR, ' +
-  'em partes. Local, rode só o arquivo alterado: `npm run testes:python -- -- <caminho>` (pytest), ' +
-  '`npm run testes:node -- --filter=<pacote>` (node) ou `npm run tipos`. Motivo medido: {motivo}.';
 
 // Devolve a decisão de negar (objeto de hookSpecificOutput) ou null para liberar.
 function decidir(entrada, ambiente) {
   if (!entrada || entrada.tool_name !== 'Bash') return null;
   const comando = entrada.tool_input?.command;
   if (typeof comando !== 'string' || !comando.trim()) return null;
-  if (ambiente.CI) return null;
-  if (MARCADOR.test(comando)) return null;
   let resultado = null;
   try {
     resultado = analisarComando(comando, entrada.cwd);
@@ -31,10 +27,14 @@ function decidir(entrada, ambiente) {
     return null;
   }
   if (!resultado || resultado.decisao !== 'completa') return null;
+  // O marcador no texto do comando vale como a variável de liberação do mantenedor.
+  const ambienteComando = MARCADOR.test(comando) ? { ...ambiente, PHATI_SUITE_LOCAL: 'mantenedor' } : ambiente;
+  const trava = decidirTrava([], ambienteComando);
+  if (trava.liberada) return null;
   return {
     hookEventName: 'PreToolUse',
     permissionDecision: 'deny',
-    permissionDecisionReason: MENSAGEM.replace('{motivo}', resultado.motivo),
+    permissionDecisionReason: `${trava.mensagem} Motivo medido: ${resultado.motivo}.`,
   };
 }
 

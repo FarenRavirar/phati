@@ -4,6 +4,8 @@
 # são gerados na hora; nada é impresso. O Docker fica disponível para os testes marcados `docker` (compose e nginx).
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+# Trava da suíte (AGENTS.md §Testes): sem CI, sem alvo e sem PHATI_SUITE_LOCAL=mantenedor, recusa antes de subir o banco.
+node "$RAIZ/scripts/turbo/trava-suite.js" --checar -- "$@"
 
 TEMP_TMP=""
 TEMP_ENV=""

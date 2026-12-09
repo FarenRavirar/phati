@@ -93,7 +93,7 @@ Revise a implementação contra a task autorizada, a spec atual e os critérios 
 - Não corrija.
 - Não faça commit.
 - Não fale com o usuário.
-- Teste: durante o trabalho, só o do arquivo alterado (ou caso/afetado); a suíte completa roda uma vez, no fim total; na dúvida, perguntar ao orquestrador.
+- Teste: durante o trabalho, só o do arquivo alterado (ou caso/afetado); a suíte completa roda no CI da PR, não local (a trava scripts/turbo/trava-suite.js recusa); na dúvida, perguntar ao orquestrador.
 - Se algo precisa ser corrigido, devolva ao orquestrador com severidade e evidência.
 
 # Status de revisão

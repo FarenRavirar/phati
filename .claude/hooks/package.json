@@ -4,6 +4,6 @@
   "type": "commonjs",
   "description": "Hooks do Claude Code; testes de unidade em node --test.",
   "scripts": {
-    "testes:node": "node --test *.test.js"
+    "testes:node": "node ../../scripts/turbo/trava-suite.js node --test *.test.js --"
   }
 }

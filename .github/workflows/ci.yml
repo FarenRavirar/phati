@@ -156,7 +156,7 @@ jobs:
         with:
           python-version: "3.15"
       # diff-cover (11.0.4) vem do lock, o mesmo das partes; instalar o lock inteiro evita um arquivo de dependências a mais.
-      - run: "pip install --only-binary=:all: -r requirements.lock.txt"
+      - run: "pip install --only-binary=:all: --require-hashes -r requirements.cobertura.txt"
         if: ${{ needs.escopo.outputs.python != 'false' }}
         working-directory: servidor
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -307,20 +307,24 @@ jobs:
       # Versões e hashes vêm do `package-lock.json`; nenhum pacote da cadeia tem script de instalação (D072), então `--ignore-scripts` não perde nada.
       - run: npm ci --ignore-scripts
       - run: ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Testes de navegador via Turborepo
+        # A tarefa sobe a própria pilha descartável (banco, app e nginx), popula e derruba; nada fica no runner.
+        run: npx turbo run testes:navegador
       # Prova de partição: a lista completa e a da parte, em cada modo de prova (rodada comum e as três à parte, como em
-      # testes-navegador.sh). `PHATI_PROVA_COMUM=0` só marca o modo comum; o config checa apenas o valor `1`.
+      # testes-navegador.sh). Roda depois da rodada porque a coleta importa navegador/dados.json, que o stack gera; sem o
+      # arquivo o `--list` sai com erro. Nenhum erro é engolido: lista vazia ou `--list` com erro reprova o passo.
+      # `PHATI_PROVA_COMUM=0` só marca o modo comum; o config checa apenas o valor `1`.
       - name: Listas de partição do Playwright
         run: |
           mkdir -p particao-navegador
           for modo in comum:PHATI_PROVA_COMUM=0 google:PHATI_PROVA_GOOGLE=1 desligado:PHATI_PROVA_MAPA_DESLIGADO=1 anexos:PHATI_PROVA_ANEXOS_DESLIGADOS=1; do
             nome="${modo%%:*}"
             prova="${modo#*:}"
-            env "$prova" ./node_modules/.bin/playwright test --list | { grep ' › ' || true; } > "particao-navegador/completa-$nome-$PHATI_SHARD_INDICE.txt"
-            env "$prova" ./node_modules/.bin/playwright test --list --shard="$PHATI_SHARD" | { grep ' › ' || true; } > "particao-navegador/parte-$nome-$PHATI_SHARD_INDICE.txt"
+            env "$prova" ./node_modules/.bin/playwright test --list > "$RUNNER_TEMP/lista-$nome.txt"
+            grep ' › ' "$RUNNER_TEMP/lista-$nome.txt" > "particao-navegador/completa-$nome-$PHATI_SHARD_INDICE.txt"
+            env "$prova" ./node_modules/.bin/playwright test --list --shard="$PHATI_SHARD" > "$RUNNER_TEMP/parte-$nome.txt"
+            grep ' › ' "$RUNNER_TEMP/parte-$nome.txt" > "particao-navegador/parte-$nome-$PHATI_SHARD_INDICE.txt"
           done
-      - name: Testes de navegador via Turborepo
-        # A tarefa sobe a própria pilha descartável (banco, app e nginx), popula e derruba; nada fica no runner.
-        run: npx turbo run testes:navegador
       - name: Enviar listas de partição do navegador
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
