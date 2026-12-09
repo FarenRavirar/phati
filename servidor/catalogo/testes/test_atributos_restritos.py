@@ -261,7 +261,7 @@ def test_marca_da_camada_esperada_vale_na_versao_publicada_como_prevista(camadas
 
 def test_valor_restrito_sai_so_na_feicao_do_no_com_a_categoria(mundo, cenario, conceder_direto, fabrica_pessoa):
     # P1 na API: `ver` na fazenda sem categoria e categoria pessoal só no T1. A feição de G2 não traz o valor pessoal, a
-    # de T1 traz. Filtro e busca usam a interseção dos nós: a coluna não vira filtro para quem não a lê em todos os nós.
+    # de T1 traz. Filtro e busca casam só nas feições dos nós que a pessoa lê a coluna.
     feicao(mundo.versao, sub_area=cenario.g2, valores={COLUNA_COMUM: 'milho', COLUNA_PESSOAL: 'dado de outro nó'})
     pessoa = fabrica_pessoa('Tecnica da fazenda, categoria so no talhao')
     conceder_direto(pessoa, cenario.cargos_x['tecnico'], cenario.f1)
@@ -293,3 +293,107 @@ def test_filtro_e_busca_na_coluna_restrita_nao_casam_feicao_fora_do_no(mundo, ce
 def test_busca_na_coluna_restrita_sem_categoria_em_nenhum_no_nao_casa(mundo):
     # Caminho infeliz (C1): quem não lê a coluna em nó nenhum não a casa na busca, nem pelo texto do valor.
     assert _feicoes(mundo.tecnica, mundo.camada, '?busca=titular').json()['itens'] == []
+
+
+# --- edição de revisão (PR 149 P2): marca herdada não some para quem não lê a coluna ------------------------------
+
+@pytest.fixture
+def revisao_em_analise_com_cultura_restrita(mundo):
+    """Revisão em análise com a divisão (coluna NOME) e a cultura na coluna restrita, herdadas do item vigente."""
+    from catalogo import revisao as servico_revisao
+    AtributoVersao.objects.create(versao=mundo.versao, empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk, nome='NOME')
+    ItemRevisao.objects.filter(camada=mundo.camada).update(coluna_no='NOME', coluna_cultura=COLUNA_PESSOAL)
+    nova = servico_revisao.abrir_em_analise(mundo.estudo, mundo.admin)
+    return servico_revisao, nova
+
+
+def _edicao_da(revisao_estudo):
+    from catalogo.models import RevisaoEstudo
+    return RevisaoEstudo.objects.get(pk=revisao_estudo.pk).edicao
+
+
+def _editora_sem_categoria(mundo, cenario, fabrica_pessoa, conceder_direto):
+    """Técnica com `publicar_camada` na fazenda e sem a categoria pessoal: edita a revisão, não lê a coluna restrita."""
+    from permissao.models import Cargo, CargoPermissao
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Publicadora tecnica', base='tecnico')
+    CargoPermissao.objects.bulk_create([
+        CargoPermissao(cargo=cargo, permissao_id='publicar_camada'), CargoPermissao(cargo=cargo, permissao_id='ver'),
+    ])
+    editora = fabrica_pessoa('Publicadora tecnica sem categoria')
+    conceder_direto(editora, cargo, cenario.f1)
+    return editora
+
+
+def test_editar_vinculo_preserva_cultura_herdada_que_quem_edita_nao_le(mundo, cenario, fabrica_pessoa, conceder_direto,
+                                                                        revisao_em_analise_com_cultura_restrita):
+    # P2 (PR 149): editar só o vínculo não pode recusar nem apagar a marca de cultura herdada que a editora não lê.
+    servico_revisao, nova = revisao_em_analise_com_cultura_restrita
+    editora = _editora_sem_categoria(mundo, cenario, fabrica_pessoa, conceder_direto)
+    item = ItemRevisao.objects.get(revisao=nova)
+    novo = servico_revisao.editar_item(editora, nova, item, _edicao_da(nova), vinculo=None)
+    assert (novo.coluna_no, novo.coluna_cultura) == ('NOME', COLUNA_PESSOAL)
+
+
+def test_escolher_cultura_que_quem_edita_nao_le_segue_recusada(mundo, cenario, fabrica_pessoa, conceder_direto,
+                                                                revisao_em_analise_com_cultura_restrita):
+    # Negativo: escolher a coluna restrita explicitamente continua recusado como coluna inexistente (sem vazar a existência).
+    from catalogo.revisao import RecusaRevisao
+    servico_revisao, nova = revisao_em_analise_com_cultura_restrita
+    editora = _editora_sem_categoria(mundo, cenario, fabrica_pessoa, conceder_direto)
+    item = ItemRevisao.objects.get(revisao=nova)
+    with pytest.raises(RecusaRevisao, match='não existe no arquivo'):
+        servico_revisao.editar_item(editora, nova, item, _edicao_da(nova),
+                                    coluna_cultura=COLUNA_PESSOAL)
+
+
+# --- categoria só no nó A (T1): exportação, cultura do nó B, prévia (PR 149, P1 e item 3 da revisão) --------------------
+
+COLUNA_NO = 'NOME'
+VALOR_DO_OUTRO_NO = 'milho restrito de outro no'
+
+
+@pytest.fixture
+def talhao_com_categoria_no_t1(mundo, cenario, fabrica_pessoa, conceder_direto, divisao_com_cultura_restrita):
+    """Feição em T1 (soja, pessoal) e em G2 (milho, pessoal) com a divisão e a cultura restrita. A pessoa tem `ver` e
+    `exportar_dados` na fazenda sem categoria, e a categoria pessoal só na sub-área T1."""
+    from permissao.models import Cargo, CargoPermissao
+    AtributoVersao.objects.get_or_create(versao=mundo.versao, nome=COLUNA_NO,
+                                         defaults={'empresa_id': mundo.x.pk, 'fazenda_id': mundo.f1.pk})
+    feicao(mundo.versao, sub_area=cenario.g2, valores={COLUNA_COMUM: 'milho', COLUNA_PESSOAL: VALOR_DO_OUTRO_NO})
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Exportadora de talhao', base='tecnico')
+    CargoPermissao.objects.bulk_create([
+        CargoPermissao(cargo=cargo, permissao_id='exportar_dados'), CargoPermissao(cargo=cargo, permissao_id='ver'),
+    ])
+    pessoa = fabrica_pessoa('Talhao com categoria so no nó')
+    conceder_direto(pessoa, cargo, mundo.f1)
+    conceder_direto(pessoa, cargo, cenario.t1, categorias=(mundo.categoria,))
+    return pessoa
+
+
+def test_exportacao_leva_a_coluna_restrita_so_no_no_que_a_pessoa_le(mundo, talhao_com_categoria_no_t1):
+    # Feliz e negativo: a feição de T1 sai com o valor pessoal; a de G2 não sai com ele.
+    colecao = exportar_area(talhao_com_categoria_no_t1, mundo.estudo, 'divisao')
+    por_valor = {feature['properties'].get(COLUNA_COMUM): feature['properties'] for feature in colecao['features']}
+    assert por_valor['soja'][COLUNA_PESSOAL] == VALOR_PESSOAL
+    assert COLUNA_PESSOAL not in por_valor['milho']
+    assert VALOR_DO_OUTRO_NO not in str(colecao)
+
+
+def test_cultura_do_no_com_a_categoria_sai_e_a_do_outro_no_nao(mundo, talhao_com_categoria_no_t1, cenario):
+    # Feliz no T1, negativo no G2: a cultura restrita sai só no nó que a pessoa lê.
+    _, cultura_t1, _ = resolver_divisao(talhao_com_categoria_no_t1, cenario.t1)
+    assert cultura_t1 is not None
+    assert cultura_t1.valores == (VALOR_PESSOAL,)
+    _, cultura_g2, _ = resolver_divisao(talhao_com_categoria_no_t1, cenario.g2)
+    assert cultura_g2 is None
+    assert VALOR_DO_OUTRO_NO not in str(cultura_g2)
+
+
+def test_previa_nao_revela_coluna_restrita_a_quem_so_a_le_em_um_no(camadas, mundo, talhao_com_categoria_no_t1):
+    # A prévia decide no nível da fazenda (não há nó no envio): a coluna restrita sai inteira, com nome, tipo e contagem,
+    # para quem só a lê num nó. Assim a contagem de feições de outro nó não aparece (fail-closed, C7).
+    previa = ler_previa(_envio_com_coluna_restrita(mundo), talhao_com_categoria_no_t1)
+    assert previa['colunas'] == [COLUNA_COMUM]
+    assert [detalhe['nome'] for detalhe in previa['colunas_detalhe']] == [COLUNA_COMUM]
+    assert COLUNA_PESSOAL not in str(previa)
+    assert VALOR_PESSOAL not in str(previa)

@@ -2,9 +2,9 @@
 
 A leitura é por feição, no nó dela (PR 149, P1 e P2): concessão só na sub-área A não libera coluna restrita de uma feição
 da sub-área B, mesmo que a pessoa tenha `ver` na fazenda por outra concessão. `nomes_lidos` decide um lugar (um nó, ou a
-fazenda quando `no` é None); `lidos_por_no` faz isso para cada nó com feição na versão; `atributos_visiveis` é a
-interseção de todos os nós da versão, usada onde não há feição (nomes da revisão, filtro e busca, que não podem revelar
-valor de um nó que a pessoa não lê: fail-closed).
+fazenda quando `no` é None); `lidos_por_no` faz isso para cada nó com feição na versão, e é o que decide o valor de cada
+feição. `atributos_visiveis` é a união dos nós: dá só o nome da coluna (metadado). Filtro e busca casam só feição de nó que
+lê a coluna (`nos_que_leem`); a feição de outro nó não casa, não aparece e não entra em contagem.
 
 Regra, por nome, nesta ordem:
 1. Marca de (camada esperada, nome) com categoria: vale essa categoria (`catalogo_marca_atributo`, lida a cada chamada: C3).

@@ -183,7 +183,7 @@ def test_subarea_irma_sem_feicao_na_versao_nao_le_coluna_restrita(acervo, cenari
 
 def test_categoria_de_um_no_nao_libera_coluna_em_feicao_de_outro_no(acervo, cenario, fabrica_pessoa, conceder_direto, padroes_de_fabrica):
     # PR 149, P1: técnico com `ver` na fazenda por concessão sem categoria, e categoria pessoal só na sub-área T1. A coluna
-    # pessoal sai na feição de T1 e fica de fora na feição de G2, que a categoria não cobre. Lista de nomes: interseção.
+    # pessoal sai na feição de T1 e fica de fora na feição de G2, que a categoria não cobre. Nome da coluna: vale em algum nó (união).
     feicao(acervo.versao, sub_area=cenario.t1)
     feicao(acervo.versao, sub_area=cenario.g2)
     tecnico = fabrica_pessoa('Tecnica da fazenda, categoria so no talhao')

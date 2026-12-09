@@ -233,7 +233,7 @@ def feicoes(request, camada_id: UUID, numero: int, limite: Annotated[int, parame
     # Filtro único de leitura (`catalogo.alcance`): o ordinal também conta só o alcance, para não vazar a posição das feições de outros nós.
     filtro = filtro_de_alcance(alcance)
     # 017 R34/R35: coluna restrita que a pessoa não lê fica fora da lista, do filtro e da busca, como a oculta. Filtro e
-    # busca usam a interseção dos nós (fail-closed); o valor de cada feição sai só com a leitura do nó dela (PR 149, P1).
+    # busca casam só nas feições dos nós que leem a coluna; o valor de cada feição sai só com a leitura do nó dela (PR 149, P1).
     visiveis = sorted(atributo.nome for atributo in atributos_visiveis(request.user, versao))
     lidos_da_versao = lidos_por_no(request.user, versao)
     if coluna is not None and (coluna not in visiveis or valor is None):
