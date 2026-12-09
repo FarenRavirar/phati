@@ -29,7 +29,7 @@ from django.utils import timezone
 from catalogo import original
 from catalogo.atributos import nomes_lidos
 from catalogo.envios import ACAO
-from catalogo.esquema import conferir_valores, esquema_atual
+from catalogo.esquema import RecusaEsquema, conferir_valores, esquema_atual, mapear_linhas
 from catalogo.ingestao import ingerir_envio
 from catalogo.metadados import atributos_da_previa, montar_previa
 from catalogo.models import (ESTADO_EM_ANALISE, AtributoEsperado, AtributoVersao, Camada, EnvioCamada, Estudo, Feicao, ItemRevisao,
@@ -207,11 +207,17 @@ def _nos_da_publicacao(envio, previa, atributos, nos, coluna_no):
     return nos_da_coluna
 
 
-def _conferir_esquema(esquema, previa):
-    """Valores da prévia contra o esquema da camada (spec 017, T1.7). Sem esquema, nada a conferir. Erro sem valor (C7)."""
+def _conferir_esquema(camada_esperada, esquema, previa):
+    """Valores da prévia contra o esquema da camada (spec 017, T1.7). A conferência usa o nome do atributo do mapeamento
+    confirmado (R5); a persistência grava os valores com o nome original da coluna, sem mudança. Sem esquema, nada a
+    conferir. Erro sem valor (C7)."""
     if esquema is None:
         return
-    erros = conferir_valores(list(AtributoEsperado.objects.filter(esquema=esquema)), [f.valores for f in previa.feicoes])
+    try:
+        linhas = mapear_linhas(camada_esperada, esquema, [f.valores for f in previa.feicoes])
+    except RecusaEsquema as recusa:
+        raise RecusaPublicacao(recusa.erros) from recusa
+    erros = conferir_valores(list(AtributoEsperado.objects.filter(esquema=esquema)), linhas)
     if erros:
         raise RecusaPublicacao(erros)
 
@@ -294,7 +300,7 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, ca
             esperada_id = _camada_esperada_efetiva(camada, estudo, camada_esperada_id, pessoa)
             camada_esperada = validar_camada_esperada(esperada_id, envio.empresa_id, estudo, previa.tipo)
             esquema = esquema_atual(camada_esperada) if camada_esperada is not None else None
-            _conferir_esquema(esquema, previa)  # spec 017, T1.7: valor fora do esquema recusa antes de gravar
+            _conferir_esquema(camada_esperada, esquema, previa)  # spec 017, T1.7: valor fora do esquema recusa antes de gravar
             # Uma camada esperada já ligada a outra camada da revisão: publicar como nova versão da existente (R3, A28).
             if camada_esperada is not None and ItemRevisao.objects.filter(
                     revisao=revisao, camada_esperada=camada_esperada).exclude(camada=camada).exists():

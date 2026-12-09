@@ -337,9 +337,9 @@ class AtributoVersao(models.Model):
     rotulo = models.CharField(max_length=200, blank=True)
     unidade = models.CharField(max_length=50, blank=True)
     visivel = models.BooleanField(default=True)
-    # Spec 017, fase 1 (R1, R40): tipo, obrigatoriedade e marca de estimativa do atributo na publicação; nulos ou falsos
-    # em versão anterior (ausente nunca vira zero).
-    tipo = models.CharField(max_length=20, null=True, blank=True)
+    # Spec 017, fase 1 (R1, R40): tipo, obrigatoriedade e marca de estimativa do atributo na publicação; vazio ou falso
+    # em versão anterior (ausente nunca vira zero). Texto vazio é a ausência do tipo, não nulo.
+    tipo = models.CharField(max_length=20, blank=True, default='', db_default='')
     obrigatorio = models.BooleanField(default=False, db_default=False)
     derivado = models.BooleanField(default=False, db_default=False)
     esquema_atributo = models.ForeignKey('AtributoEsperado', null=True, blank=True, on_delete=models.PROTECT,

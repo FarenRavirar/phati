@@ -18,7 +18,7 @@ from django.utils import timezone
 
 from catalogo import envios, original, publicacao, revisao
 from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao,
-                             RevisaoEstudo, Tema, VersaoCamada)
+                             MarcaAtributo, RevisaoEstudo, Tema, VersaoCamada)
 from catalogo.no_sugerido import contornos_da_divisao
 from catalogo.publicacao import EnvioNaoEncontrado, RecusaPublicacao, ler_previa, publicar_envio
 from catalogo.testes.test_ingestao import geojson, ponto_geojson
@@ -1248,3 +1248,38 @@ def test_camada_sem_esquema_publica_como_antes(camadas, mundo):
     versao = _publicar(mundo, _criar(mundo), camada_esperada_id=esperada.pk)
     assert versao.esquema_id is None  # sem esquema, nada a conferir e nada gravado (ausente não vira valor)
     assert AtributoVersao.objects.filter(versao=versao, esquema_atributo__isnull=False).count() == 0
+
+
+def test_restricao_nao_entra_na_versao_e_marca_depois_muda_a_leitura_da_versao_antiga(
+        camadas, mundo, fabrica_pessoa, conceder_direto):
+    # T1.6a (R2 x R33, C3): a versão não copia a restrição. Marca criada depois da publicação vale para a versão antiga;
+    # nova versão do esquema não muda a restrição. Dado sintético.
+    from catalogo.atributos import atributos_visiveis
+    from catalogo.esquema import criar_esquema
+    from catalogo.padroes_pessoais import carregar_padroes_pessoais
+    from permissao.categorias_dado import NOME_CATEGORIA_PESSOAL
+    from permissao.models import CategoriaDado
+
+    esperada, _esquema = _esquema_pontos(mundo, [
+        {'nome': 'valor', 'rotulo': 'Valor', 'tipo': 'numero', 'ordem': 1},
+        {'nome': 'obs', 'rotulo': 'Observação', 'tipo': 'texto', 'ordem': 2},
+    ])
+    versao = _publicar(mundo, _criar(mundo), camada_esperada_id=esperada.pk)
+    tecnica = fabrica_pessoa('Tecnica sintetica')
+    conceder_direto(tecnica, mundo.cargos['tecnico'], mundo.f1)
+    assert 'obs' in {a.nome for a in atributos_visiveis(tecnica, versao)}
+
+    carregar_padroes_pessoais(mundo.x)
+    categoria = CategoriaDado.objects.get(empresa=mundo.x, nome=NOME_CATEGORIA_PESSOAL)
+    MarcaAtributo.objects.create(empresa=mundo.x, camada_esperada=esperada, nome='obs', categoria_dado=categoria,
+                                 rotulo_do_mapa=False, definida_por_id=None)
+    criar_esquema(mundo.x, esperada, [
+        {'nome': 'valor', 'rotulo': 'Valor', 'tipo': 'numero', 'ordem': 1},
+        {'nome': 'obs', 'rotulo': 'Observação', 'tipo': 'texto', 'ordem': 2},
+    ])
+
+    assert 'obs' not in {a.nome for a in atributos_visiveis(tecnica, versao)}
+    com_categoria = fabrica_pessoa('Tecnica com categoria')
+    conceder_direto(com_categoria, mundo.cargos['tecnico'], mundo.f1, categorias=(categoria,))
+    assert 'obs' in {a.nome for a in atributos_visiveis(com_categoria, versao)}
+    assert 'categoria_dado' not in {c.name for c in AtributoVersao._meta.get_fields()}

@@ -5,15 +5,20 @@ divergente na importação, ausente diferente de zero, obrigatoriedade só quand
 versão nova e a publicada não muda.
 """
 
+import importlib
 from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
-from django.db import IntegrityError, transaction
+from django.apps import apps as django_apps
+from django.conf import settings
+from django.db import IntegrityError, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
 
 from catalogo.esquema import (RecusaEsquema, alterar_atributo, conferir_valores, criar_esquema, esquema_atual,
-                              exportar_esquema, importar_esquema, lembrar_mapeamento, normalizar_coluna,
+                              exportar_esquema, importar_esquema, lembrar_mapeamento, mapear_linhas, normalizar_coluna,
                               sugerir_mapeamento, validar_atributos)
+from catalogo.publicacao import RecusaPublicacao, _conferir_esquema
 from catalogo.models import AtributoEsperado, CamadaEsperada, EsquemaCamada, MarcaAtributo
 from catalogo.modelo_acervo import ATRIBUTOS_MAT, carregar_esquema_rev06, carregar_modelo_acervo
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
@@ -192,8 +197,9 @@ def test_a1_recusa_alterar_atributo_inexistente_sem_criar_versao(cenario):
 @pytest.mark.django_db
 def test_criar_esquema_de_camada_de_outra_empresa_e_recusado(cenario):
     camada_de_y = _camada_mat(cenario.y)
+    brutos = [_base('area', 'numero')]
     with pytest.raises(RecusaEsquema, match='outra empresa'):
-        criar_esquema(cenario.x, camada_de_y, [_base('area', 'numero')])
+        criar_esquema(cenario.x, camada_de_y, brutos)
 
 
 @pytest.mark.django_db
@@ -236,7 +242,8 @@ def test_carga_mat_cria_os_atributos_do_r4_e_nao_duplica(cenario):
     carregar_esquema_rev06(cenario.x)
     camada = CamadaEsperada.objects.get(empresa=cenario.x, sigla='MAT')
     esquema = esquema_atual(camada)
-    assert esquema is not None and esquema.versao == 1
+    assert esquema is not None
+    assert esquema.versao == 1
     assert sorted(AtributoEsperado.objects.filter(esquema=esquema).values_list('nome', flat=True)) == sorted(n for n, *_ in ATRIBUTOS_MAT)
     assert EsquemaCamada.objects.filter(camada_esperada=camada).count() == 1
 
@@ -252,7 +259,8 @@ def test_carga_marca_obrigatorias_apr_mat_aua_e_titularidade_restrita(cenario):
     assert obrigatorias == {'APR', 'MAT', 'AUA Consolidada', 'AUA Antropizada'}
     camada = CamadaEsperada.objects.get(empresa=cenario.x, sigla='MAT')
     marca = MarcaAtributo.objects.get(empresa=cenario.x, camada_esperada=camada, nome='titularidade')
-    assert marca.categoria_dado is not None and marca.categoria_dado.chave == 'pessoal'
+    assert marca.categoria_dado is not None
+    assert marca.categoria_dado.chave == 'pessoal'
     assert CategoriaDado.objects.get(empresa=cenario.x, chave='pessoal').pk == marca.categoria_dado.pk
 
 
@@ -262,7 +270,8 @@ def test_sugestao_usa_nome_normalizado_e_recusa_duplicidade(cenario):
     esquema = criar_esquema(cenario.x, camada, [_base('area_registral', 'numero'), _base('uf')])
     mapa, nao_mapeadas, erros = sugerir_mapeamento(camada, ['Área Registral', 'UF', 'Coluna Estranha'], esquema)
     assert mapa == {'Área Registral': 'area_registral', 'UF': 'uf'}
-    assert nao_mapeadas == ['Coluna Estranha'] and erros == []
+    assert nao_mapeadas == ['Coluna Estranha']
+    assert erros == []
     _, _, erros_dup = sugerir_mapeamento(camada, ['UF', 'uf '], esquema)
     assert erros_dup == ['atributo uf recebe mais de uma coluna']
 
@@ -288,3 +297,197 @@ def test_rotulo_do_mapa_so_um_por_camada_mesmo_com_duas_versoes_de_esquema(cenar
         MarcaAtributo.objects.create(empresa=cenario.x, camada_esperada=camada, nome='uf', rotulo_do_mapa=True)
     MarcaAtributo.objects.create(empresa=cenario.x, camada_esperada=camada, nome='uf', rotulo_do_mapa=False)
     assert MarcaAtributo.objects.filter(camada_esperada=camada, rotulo_do_mapa=True).count() == 1
+
+
+# Grants do papel `app` nas três tabelas da fase 1 (A27, R44, C6). Lista escrita aqui, à mão, a partir do plan.md
+# (§Modelo de dados), e não lida da migração: se a migração errar a lista, este teste pega.
+TABELAS_FASE1 = {
+    'catalogo_esquema_camada': {'SELECT', 'INSERT'},
+    'catalogo_atributo_esperado': {'SELECT', 'INSERT', 'UPDATE'},
+    'catalogo_mapeamento_coluna': {'SELECT', 'INSERT', 'UPDATE'},
+}
+
+
+def _privilegios_de_tabela(tabela):
+    with connection.cursor() as consulta:
+        consulta.execute(
+            'SELECT privilege_type FROM information_schema.role_table_grants WHERE table_name = %s AND grantee = %s',
+            [tabela, settings.DATABASES['app']['USER']],
+        )
+        return {linha[0] for linha in consulta.fetchall()}
+
+
+def _privilegios_por_coluna(tabelas):
+    with connection.cursor() as consulta:
+        consulta.execute(
+            'SELECT DISTINCT privilege_type FROM information_schema.role_column_grants '
+            'WHERE table_name = ANY(%s) AND grantee = %s',
+            [list(tabelas), settings.DATABASES['app']['USER']],
+        )
+        return {linha[0] for linha in consulta.fetchall()}
+
+
+@pytest.mark.django_db
+def test_grants_de_tabela_da_fase1_batem_com_o_plano():
+    for tabela, esperados in TABELAS_FASE1.items():
+        assert _privilegios_de_tabela(tabela) == esperados, tabela
+
+
+@pytest.mark.django_db
+def test_fase1_sem_delete_em_tabela_nem_por_coluna():
+    for tabela in TABELAS_FASE1:
+        assert 'DELETE' not in _privilegios_de_tabela(tabela), tabela
+    assert 'DELETE' not in _privilegios_por_coluna(TABELAS_FASE1)
+
+
+@pytest.mark.django_db
+def test_fase1_sem_privilegio_por_coluna_alem_da_tabela():
+    # Sem UPDATE por coluna nesta fase (nasce na fase 7a): o conjunto por coluna é o da tabela, nem mais nem menos.
+    esperados = set().union(*TABELAS_FASE1.values())
+    assert _privilegios_por_coluna(TABELAS_FASE1) == esperados
+
+
+# Migração 0009 (T1.2; R44): aplica e reverte no banco de teste. Sem linha gravada no teste: o PostgreSQL recusa
+# ALTER TABLE com eventos de gatilho pendentes na mesma transação (ver 0007 e test_migracao_aditiva.py).
+def _tabela_existe(tabela):
+    with connection.cursor() as consulta:
+        consulta.execute('SELECT to_regclass(%s) IS NOT NULL', [tabela])
+        return consulta.fetchone()[0]
+
+
+def _colunas(tabela):
+    with connection.cursor() as consulta:
+        consulta.execute('SELECT column_name FROM information_schema.columns WHERE table_name = %s', [tabela])
+        return {linha[0] for linha in consulta.fetchall()}
+
+
+def _rls_ligada(tabela):
+    with connection.cursor() as consulta:
+        consulta.execute('SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass(%s)', [tabela])
+        return consulta.fetchone()[0]
+
+
+@pytest.mark.django_db
+def test_migracao_0009_aplica_e_reverte_no_banco_de_teste():
+    with transaction.atomic():
+        MigrationExecutor(connection).migrate([('catalogo', '0007_revisao_estudo')])
+        assert not _tabela_existe('catalogo_esquema_camada')
+        assert not _tabela_existe('catalogo_atributo_esperado')
+        assert not _tabela_existe('catalogo_mapeamento_coluna')
+        assert 'esquema_id' not in _colunas('catalogo_versao_camada')
+        assert 'esquema_atributo_id' not in _colunas('catalogo_atributo_versao')
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        assert _tabela_existe('catalogo_esquema_camada')
+        assert 'esquema_id' in _colunas('catalogo_versao_camada')
+        assert 'esquema_atributo_id' in _colunas('catalogo_atributo_versao')
+        assert _rls_ligada('catalogo_esquema_camada')
+        assert _privilegios_de_tabela('catalogo_esquema_camada') == {'SELECT', 'INSERT'}
+
+
+@pytest.mark.django_db
+def test_lembranca_de_atributo_renomeado_volta_para_confirmacao(cenario):
+    # Caminho infeliz (P3): a lembrança aponta para `area` da versão 1; depois de renomear, sugerir não pode devolver `area`.
+    camada = _camada_mat(cenario.x)
+    esquema_v1 = criar_esquema(cenario.x, camada, [_base('area', 'numero')])
+    lembrar_mapeamento(camada, {'Area': 'area'}, esquema_v1)
+    esquema_v2 = alterar_atributo(cenario.x, camada, 'area', {'nome': 'area_registral'})
+    mapa, nao_mapeadas, erros = sugerir_mapeamento(camada, ['Area'], esquema_v2)
+    assert 'Area' not in mapa
+    assert nao_mapeadas == ['Area']
+    assert erros == []
+
+
+@pytest.mark.django_db
+def test_lembranca_nova_no_esquema_atual_vence_depois_da_renomeacao(cenario):
+    camada = _camada_mat(cenario.x)
+    esquema_v1 = criar_esquema(cenario.x, camada, [_base('area', 'numero')])
+    lembrar_mapeamento(camada, {'Area': 'area'}, esquema_v1)
+    esquema_v2 = alterar_atributo(cenario.x, camada, 'area', {'nome': 'area_registral'})
+    lembrar_mapeamento(camada, {'Area': 'area_registral'}, esquema_v2)
+    mapa, _, _ = sugerir_mapeamento(camada, ['Area'], esquema_v2)
+    assert mapa == {'Area': 'area_registral'}
+
+
+@pytest.mark.django_db
+def test_mapeamento_confirmado_leva_o_valor_ao_atributo_do_esquema(cenario):
+    # P2: a coluna 'Área (ha)' vai para o atributo `area_registral`; o valor 500 fora da faixa 0 a 100 é recusado.
+    camada = _camada_mat(cenario.x)
+    esquema = criar_esquema(cenario.x, camada, [_base('area_registral', 'numero', faixa_minima=0, faixa_maxima=100)])
+    lembrar_mapeamento(camada, {'Área (ha)': 'area_registral'}, esquema)
+    atributos = list(AtributoEsperado.objects.filter(esquema=esquema))
+    linhas = mapear_linhas(camada, esquema, [{'Área (ha)': 500}])
+    assert conferir_valores(atributos, linhas) == ['linha 1: area_registral: fora da faixa']
+
+
+@pytest.mark.django_db
+def test_sem_mapeamento_confirmado_a_coluna_fica_com_o_nome_original(cenario):
+    camada = _camada_mat(cenario.x)
+    esquema = criar_esquema(cenario.x, camada, [_base('area_registral', 'numero', faixa_minima=0, faixa_maxima=100)])
+    linhas = mapear_linhas(camada, esquema, [{'Área (ha)': 500}])
+    assert linhas == [{'Área (ha)': 500}]
+
+
+@pytest.mark.django_db
+def test_duas_colunas_no_mesmo_atributo_sao_recusadas_sem_valor(cenario):
+    camada = _camada_mat(cenario.x)
+    esquema = criar_esquema(cenario.x, camada, [_base('area', 'numero')])
+    lembrar_mapeamento(camada, {'A': 'area'}, esquema)
+    with pytest.raises(RecusaEsquema, match='atributo area recebe mais de uma coluna'):
+        mapear_linhas(camada, esquema, [{'A': 1, 'area': 2}])
+
+
+@pytest.mark.django_db
+def test_conferir_esquema_da_publicacao_usa_o_mapeamento_confirmado(cenario):
+    camada = _camada_mat(cenario.x)
+    esquema = criar_esquema(cenario.x, camada, [_base('area_registral', 'numero', faixa_minima=0, faixa_maxima=100)])
+    previa = SimpleNamespace(feicoes=[SimpleNamespace(valores={'Área (ha)': 500})])
+    _conferir_esquema(camada, esquema, previa)  # sem mapeamento: a coluna não é o atributo, nada a conferir
+    lembrar_mapeamento(camada, {'Área (ha)': 'area_registral'}, esquema)
+    with pytest.raises(RecusaPublicacao, match='fora da faixa'):
+        _conferir_esquema(camada, esquema, previa)
+
+
+@pytest.mark.django_db
+def test_carga_da_0009_cria_o_esquema_da_mat_em_empresa_existente_sem_duplicar(cenario):
+    migracao = importlib.import_module('catalogo.migrations.0009_regras_e_marca_atributo')
+    camada = _camada_mat(cenario.x)
+    assert esquema_atual(camada) is None
+    migracao._carregar_esquema_mat(django_apps, None)
+    migracao._carregar_esquema_mat(django_apps, None)
+    esquema = esquema_atual(camada)
+    assert esquema is not None
+    assert esquema.versao == 1
+    assert EsquemaCamada.objects.filter(camada_esperada=camada).count() == 1
+    assert AtributoEsperado.objects.filter(esquema=esquema).count() == len(ATRIBUTOS_MAT)
+    assert MarcaAtributo.objects.filter(camada_esperada=camada, nome='titularidade').count() == 1
+
+
+@pytest.mark.django_db
+def test_carga_da_0009_nao_mexe_em_esquema_ja_configurado(cenario):
+    migracao = importlib.import_module('catalogo.migrations.0009_regras_e_marca_atributo')
+    camada = _camada_mat(cenario.x)
+    criar_esquema(cenario.x, camada, [_base('so_um')])
+    atual = esquema_atual(camada)
+    assert atual is not None
+    antes = atual.pk
+    migracao._carregar_esquema_mat(django_apps, None)
+    depois = esquema_atual(camada)
+    assert depois is not None
+    assert depois.pk == antes
+    assert AtributoEsperado.objects.filter(esquema_id=antes).count() == 1
+    assert EsquemaCamada.objects.filter(camada_esperada=camada).count() == 1
+
+
+# Regressão do CI da PR #161: reverter a 0009 com linhas nas tabelas novas. Transação real (transaction=True): dentro de
+# uma transação de teste, linhas com FK diferida deixam evento de gatilho pendente e o ALTER TABLE da reversão recusa.
+@pytest.mark.django_db(transaction=True)
+def test_reverter_0009_com_dados_nas_tabelas_novas_passa(cenario):
+    camada = _camada_mat(cenario.x)
+    criar_esquema(cenario.x, camada, [_base('area', 'numero')])
+    assert AtributoEsperado.objects.filter(esquema__camada_esperada=camada).exists()
+    MigrationExecutor(connection).migrate([('catalogo', '0007_revisao_estudo')])
+    assert not _tabela_existe('catalogo_esquema_camada')
+    executor = MigrationExecutor(connection)
+    executor.migrate(executor.loader.graph.leaf_nodes())
+    assert _tabela_existe('catalogo_esquema_camada')

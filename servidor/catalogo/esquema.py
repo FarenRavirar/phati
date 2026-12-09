@@ -65,15 +65,7 @@ def _texto(valor, campo, tamanho, erros, obrigatorio=True):
     return limpo
 
 
-def _validar_atributo(bruto, indice, erros):
-    """Um atributo bruto (dado externo) vira dict tipado. Chave desconhecida é recusada: a lista de campos é fechada."""
-    if not isinstance(bruto, dict):
-        erros.append(f'atributo {indice}: objeto esperado')
-        return None
-    desconhecidos = sorted(set(bruto) - CAMPOS_DO_ATRIBUTO)
-    if desconhecidos:
-        erros.append(f'atributo {indice}: campo desconhecido {", ".join(desconhecidos)}')
-    marca = len(erros)
+def _campos_basicos(bruto, indice, erros):
     nome = _texto(bruto.get('nome'), f'atributo {indice}: nome', TAMANHO_NOME, erros)
     if nome and not _NOME.match(nome):
         erros.append(f'atributo {indice}: nome só com minúscula, dígito e sublinhado, começando por letra')
@@ -85,42 +77,89 @@ def _validar_atributo(bruto, indice, erros):
     if obrigatoriedade not in OBRIGATORIEDADES:
         erros.append(f'atributo {indice}: obrigatoriedade fora da lista')
     unidade = _texto(bruto.get('unidade', ''), f'atributo {indice}: unidade', TAMANHO_UNIDADE, erros, obrigatorio=False)
-    dominio = bruto.get('dominio')
+    return nome, rotulo, tipo, obrigatoriedade, unidade
+
+
+def _dominio_valido(dominio):
+    return isinstance(dominio, list) and bool(dominio) and all(isinstance(v, str) and v.strip() for v in dominio)
+
+
+def _validar_dominio(dominio, tipo, indice, erros):
+    """Domínio só vale para escolha, e escolha exige lista de textos."""
     if tipo == 'escolha':
-        if not isinstance(dominio, list) or not dominio or not all(isinstance(v, str) and v.strip() for v in dominio):
+        if not _dominio_valido(dominio):
             erros.append(f'atributo {indice}: escolha exige domínio com textos')
-            dominio = None
-    elif dominio is not None:
+            return None
+        return dominio
+    if dominio is not None:
         erros.append(f'atributo {indice}: domínio só vale para escolha')
-        dominio = None
+        return None
+    return dominio
+
+
+def _validar_faixa(bruto, tipo, indice, erros):
+    """Faixa só vale para número, e os dois limites precisam ser números com mínimo não maior que máximo."""
     minima, maxima = bruto.get('faixa_minima'), bruto.get('faixa_maxima')
-    if minima is not None or maxima is not None:
-        if tipo != 'numero':
-            erros.append(f'atributo {indice}: faixa só vale para número')
-        minima_d, maxima_d = _decimal(minima), _decimal(maxima)
-        if (minima is not None and minima_d is None) or (maxima is not None and maxima_d is None):
-            erros.append(f'atributo {indice}: faixa precisa ser número')
-        elif minima_d is not None and maxima_d is not None and minima_d > maxima_d:
-            erros.append(f'atributo {indice}: faixa mínima maior que a máxima')
-    else:
-        minima_d = maxima_d = None
+    if minima is None and maxima is None:
+        return None, None
+    if tipo != 'numero':
+        erros.append(f'atributo {indice}: faixa só vale para número')
+    minima_d, maxima_d = _decimal(minima), _decimal(maxima)
+    if (minima is not None and minima_d is None) or (maxima is not None and maxima_d is None):
+        erros.append(f'atributo {indice}: faixa precisa ser número')
+    elif minima_d is not None and maxima_d is not None and minima_d > maxima_d:
+        erros.append(f'atributo {indice}: faixa mínima maior que a máxima')
+    return minima_d, maxima_d
+
+
+def _validar_formato(bruto, tipo, indice, erros):
     formato = _texto(bruto.get('formato', ''), f'atributo {indice}: formato', TAMANHO_FORMATO, erros, obrigatorio=False)
     if formato and (tipo != 'texto' or any(c not in MASCARA_CLASSES and not c.isalnum() and c not in ' -./' for c in formato)):
         erros.append(f'atributo {indice}: formato só vale para texto, com máscara 0, A, X e separadores')
-    fonte = _texto(bruto.get('fonte', ''), f'atributo {indice}: fonte', TAMANHO_TEXTO, erros, obrigatorio=False)
-    metodo = _texto(bruto.get('metodo', ''), f'atributo {indice}: método', TAMANHO_TEXTO, erros, obrigatorio=False)
-    mensagem = _texto(bruto.get('mensagem_erro', ''), f'atributo {indice}: mensagem', TAMANHO_TEXTO, erros, obrigatorio=False)
+    return formato
+
+
+def _validar_lista_dependencias(bruto, indice, erros):
     dependencias = bruto.get('dependencias', [])
     if not isinstance(dependencias, list):
         erros.append(f'atributo {indice}: dependências em lista')
-        dependencias = []
+        return []
+    return dependencias
+
+
+def _validar_booleanos(bruto, indice, erros):
     for k in ('somente_leitura', 'derivado'):
         if not isinstance(bruto.get(k, False), bool):
             erros.append(f'atributo {indice}: {k} booleano esperado')
+
+
+def _validar_ordem(bruto, indice, erros):
     ordem = bruto.get('ordem', 1)
     if isinstance(ordem, bool) or not isinstance(ordem, int) or ordem < 1:
         erros.append(f'atributo {indice}: ordem inteira positiva')
-        ordem = 1
+        return 1
+    return ordem
+
+
+def _validar_atributo(bruto, indice, erros):
+    """Um atributo bruto (dado externo) vira dict tipado. Chave desconhecida é recusada: a lista de campos é fechada."""
+    if not isinstance(bruto, dict):
+        erros.append(f'atributo {indice}: objeto esperado')
+        return None
+    desconhecidos = sorted(set(bruto) - CAMPOS_DO_ATRIBUTO)
+    if desconhecidos:
+        erros.append(f'atributo {indice}: campo desconhecido {", ".join(desconhecidos)}')
+    marca = len(erros)
+    nome, rotulo, tipo, obrigatoriedade, unidade = _campos_basicos(bruto, indice, erros)
+    dominio = _validar_dominio(bruto.get('dominio'), tipo, indice, erros)
+    minima_d, maxima_d = _validar_faixa(bruto, tipo, indice, erros)
+    formato = _validar_formato(bruto, tipo, indice, erros)
+    fonte = _texto(bruto.get('fonte', ''), f'atributo {indice}: fonte', TAMANHO_TEXTO, erros, obrigatorio=False)
+    metodo = _texto(bruto.get('metodo', ''), f'atributo {indice}: método', TAMANHO_TEXTO, erros, obrigatorio=False)
+    mensagem = _texto(bruto.get('mensagem_erro', ''), f'atributo {indice}: mensagem', TAMANHO_TEXTO, erros, obrigatorio=False)
+    dependencias = _validar_lista_dependencias(bruto, indice, erros)
+    _validar_booleanos(bruto, indice, erros)
+    ordem = _validar_ordem(bruto, indice, erros)
     if len(erros) > marca:
         return None
     return {
@@ -132,26 +171,35 @@ def _validar_atributo(bruto, indice, erros):
     }
 
 
+def _validar_permitidos(nome, dep, erros):
+    permitidos = dep.get('valores_permitidos')
+    if not isinstance(permitidos, list) or not permitidos or not all(isinstance(v, str) for v in permitidos):
+        erros.append(f'{nome}: valores permitidos em lista de textos')
+
+
+def _validar_dependencia(nome, dep, nomes, erros):
+    """Uma dependência: tipo conhecido, campo existente e diferente do próprio atributo, valor de comparação."""
+    if not isinstance(dep, dict) or dep.get('tipo') not in DEPENDENCIA_TIPOS:
+        erros.append(f'{nome}: dependência com tipo fora da lista')
+        return
+    campo = dep.get('campo')
+    if campo not in nomes:
+        erros.append(f'{nome}: dependência para campo inexistente')
+    elif campo == nome:
+        erros.append(f'{nome}: dependência para o próprio atributo')
+    if not isinstance(dep.get('valor'), str) or not dep.get('valor'):
+        erros.append(f'{nome}: dependência sem valor de comparação')
+    if dep.get('tipo') == 'valores_permitidos_quando':
+        _validar_permitidos(nome, dep, erros)
+
+
 def _validar_dependencias(atributos, erros):
     """Dependência em dois tipos: `obrigatorio_quando` e `valores_permitidos_quando`. Campo inexistente é recusado; a
     combinação é a lista (um atributo pode depender de vários campos). Não depende de si mesmo."""
     nomes = {a['nome'] for a in atributos}
     for a in atributos:
         for dep in a['dependencias']:
-            if not isinstance(dep, dict) or dep.get('tipo') not in DEPENDENCIA_TIPOS:
-                erros.append(f'{a["nome"]}: dependência com tipo fora da lista')
-                continue
-            campo = dep.get('campo')
-            if campo not in nomes:
-                erros.append(f'{a["nome"]}: dependência para campo inexistente')
-            elif campo == a['nome']:
-                erros.append(f'{a["nome"]}: dependência para o próprio atributo')
-            if not isinstance(dep.get('valor'), str) or not dep.get('valor'):
-                erros.append(f'{a["nome"]}: dependência sem valor de comparação')
-            if dep.get('tipo') == 'valores_permitidos_quando':
-                permitidos = dep.get('valores_permitidos')
-                if not isinstance(permitidos, list) or not permitidos or not all(isinstance(v, str) for v in permitidos):
-                    erros.append(f'{a["nome"]}: valores permitidos em lista de textos')
+            _validar_dependencia(a['nome'], dep, nomes, erros)
 
 
 def validar_atributos(brutos):
@@ -237,11 +285,19 @@ def normalizar_coluna(texto):
     return '_'.join(re.findall(r'[a-z0-9]+', sem_acento.lower()))
 
 
+def mapeamentos_confirmados(camada_esperada, esquema):
+    """Coluna normalizada -> nome do atributo, só dos mapeamentos que apontam para o atributo do esquema atual. Lembrança
+    de versão anterior (atributo renomeado ou trocado) fica fora e volta para confirmação (R5)."""
+    if esquema is None:
+        return {}
+    return dict(MapeamentoColuna.objects.filter(camada_esperada=camada_esperada, atributo__esquema=esquema)
+                .values_list('coluna_normalizada', 'atributo__nome'))
+
+
 def sugerir_mapeamento(camada_esperada, colunas, esquema):
     """Coluna -> nome do atributo. Lembrança da camada (`MapeamentoColuna`) vence a sugestão por nome normalizado.
     Devolve (mapa, nao_mapeadas, erros): duplicidade de coluna ou de atributo vira erro, sem escolher sozinho."""
-    lembrados = dict(MapeamentoColuna.objects.filter(camada_esperada=camada_esperada, atributo__isnull=False)
-                     .values_list('coluna_normalizada', 'atributo__nome'))
+    lembrados = mapeamentos_confirmados(camada_esperada, esquema)
     atributos = {normalizar_coluna(a.nome): a.nome for a in AtributoEsperado.objects.filter(esquema=esquema)} if esquema else {}
     mapa, nao_mapeadas, erros, vistos = {}, [], [], {}
     for coluna in colunas:
@@ -268,6 +324,19 @@ def lembrar_mapeamento(camada_esperada, mapa, esquema, pessoa_id=None):
             camada_esperada=camada_esperada, coluna_normalizada=normalizar_coluna(coluna),
             defaults={'empresa_id': camada_esperada.empresa_id, 'atributo': nomes[alvo], 'atualizado_por_id': pessoa_id},
         )
+
+
+def mapear_linhas(camada_esperada, esquema, linhas):
+    """Troca o nome da coluna pelo atributo do mapeamento confirmado. Coluna sem mapeamento fica com o nome original
+    (como antes do mapeamento). Duas colunas no mesmo atributo recusam, sem valor de célula."""
+    confirmados = mapeamentos_confirmados(camada_esperada, esquema)
+    colunas = {coluna for linha in linhas for coluna in linha}
+    traducao = {coluna: confirmados.get(normalizar_coluna(coluna), coluna) for coluna in colunas}
+    alvos = list(traducao.values())
+    repetido = next((alvo for alvo in alvos if alvos.count(alvo) > 1), None)
+    if repetido is not None:
+        raise RecusaEsquema([f'atributo {repetido} recebe mais de uma coluna'])
+    return [{traducao[coluna]: valor for coluna, valor in linha.items()} for linha in linhas]
 
 
 def _casa_formato(valor, formato):
@@ -305,40 +374,57 @@ def _data_iso(texto):
         return False
 
 
+def _ausente(valor):
+    """Ausente é None ou texto só com espaço. Zero e falso são valor, nunca ausente."""
+    return valor is None or (isinstance(valor, str) and not valor.strip())
+
+
+def _fora_da_faixa(atributo, valor):
+    numero = Decimal(str(valor))
+    return ((atributo.faixa_minima is not None and numero < atributo.faixa_minima)
+            or (atributo.faixa_maxima is not None and numero > atributo.faixa_maxima))
+
+
+def _erros_de_atributo(atributo, linha, i):
+    """Erros de um atributo numa linha: ausente (só se obrigatório), tipo, faixa e formato. Sem valor de célula (C7)."""
+    valor = linha.get(atributo.nome)
+    if _ausente(valor):
+        return [f'linha {i}: {atributo.nome}: obrigatório ausente'] if atributo.obrigatoriedade == 'obrigatoria' else []
+    if not _tipo_confere(atributo.tipo, valor, atributo.dominio):
+        return [f'linha {i}: {atributo.nome}: tipo diferente do esquema']
+    erros = []
+    if atributo.tipo == 'numero' and (atributo.faixa_minima is not None or atributo.faixa_maxima is not None):
+        if _fora_da_faixa(atributo, valor):
+            erros.append(f'linha {i}: {atributo.nome}: fora da faixa')
+    if atributo.formato and isinstance(valor, str) and not _casa_formato(valor, atributo.formato):
+        erros.append(f'linha {i}: {atributo.nome}: formato diferente do esquema')
+    return erros
+
+
 def conferir_valores(atributos, linhas):
     """Valida os valores de cada linha contra o esquema (T1.7). `atributos` são `AtributoEsperado`; `linhas` são dicts
     nome -> valor. Ausente (None ou só espaço) não é zero: obrigatório só se marcado (R3). Devolve linhas de erro, sem valor."""
     erros = []
     for i, linha in enumerate(linhas, start=1):
-        for a in atributos:
-            valor = linha.get(a.nome)
-            ausente = valor is None or (isinstance(valor, str) and not valor.strip())
-            if ausente:
-                if a.obrigatoriedade == 'obrigatoria':
-                    erros.append(f'linha {i}: {a.nome}: obrigatório ausente')
-                continue
-            if not _tipo_confere(a.tipo, valor, a.dominio):
-                erros.append(f'linha {i}: {a.nome}: tipo diferente do esquema')
-                continue
-            if a.tipo == 'numero' and (a.faixa_minima is not None or a.faixa_maxima is not None):
-                numero = Decimal(str(valor))
-                if (a.faixa_minima is not None and numero < a.faixa_minima) or (a.faixa_maxima is not None and numero > a.faixa_maxima):
-                    erros.append(f'linha {i}: {a.nome}: fora da faixa')
-            if a.formato and isinstance(valor, str) and not _casa_formato(valor, a.formato):
-                erros.append(f'linha {i}: {a.nome}: formato diferente do esquema')
+        for atributo in atributos:
+            erros.extend(_erros_de_atributo(atributo, linha, i))
         erros.extend(_erros_de_dependencia(atributos, linha, i))
     return erros
 
 
+def _erro_de_dependencia(atributo, dep, ausente, linha, i):
+    if dep['tipo'] == 'obrigatorio_quando' and ausente:
+        return [f'linha {i}: {atributo.nome}: obrigatório quando {dep["campo"]} é {dep["valor"]}']
+    if dep['tipo'] == 'valores_permitidos_quando' and not ausente and linha.get(atributo.nome) not in dep['valores_permitidos']:
+        return [f'linha {i}: {atributo.nome}: valor fora do permitido quando {dep["campo"]} é {dep["valor"]}']
+    return []
+
+
 def _erros_de_dependencia(atributos, linha, i):
     erros = []
-    for a in atributos:
-        ausente = linha.get(a.nome) is None or (isinstance(linha.get(a.nome), str) and not linha[a.nome].strip())
-        for dep in a.dependencias:
-            if linha.get(dep['campo']) != dep['valor']:
-                continue
-            if dep['tipo'] == 'obrigatorio_quando' and ausente:
-                erros.append(f'linha {i}: {a.nome}: obrigatório quando {dep["campo"]} é {dep["valor"]}')
-            if dep['tipo'] == 'valores_permitidos_quando' and not ausente and linha.get(a.nome) not in dep['valores_permitidos']:
-                erros.append(f'linha {i}: {a.nome}: valor fora do permitido quando {dep["campo"]} é {dep["valor"]}')
+    for atributo in atributos:
+        ausente = _ausente(linha.get(atributo.nome))
+        for dep in atributo.dependencias:
+            if linha.get(dep['campo']) == dep['valor']:
+                erros.extend(_erro_de_dependencia(atributo, dep, ausente, linha, i))
     return erros

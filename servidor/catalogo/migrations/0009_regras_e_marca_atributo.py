@@ -86,6 +86,13 @@ def _chaves_compostas(apps, schema_editor):
         )
 
 
+def _desfazer_chaves_compostas(apps, schema_editor):
+    # Sem isto a reversão falha: `atributo_esquema_da_empresa` depende do índice de `esquema_chave_composta`, e o
+    # DROP TABLE de `catalogo_esquema_camada` recusa a queda sem CASCADE. Medido no teste de reversão (T1.2).
+    for tabela, nome, _colunas, _pai, _colunas_pai in CHAVES_COMPOSTAS:
+        schema_editor.execute(f'ALTER TABLE {schema_editor.quote_name(tabela)} DROP CONSTRAINT {schema_editor.quote_name(nome)}')
+
+
 def _politicas_e_grants(apps, schema_editor):
     app = schema_editor.quote_name(settings.DATABASES['app']['USER'])
     expressao = contexto._com_contexto(EMPRESA_POLITICA)
@@ -118,6 +125,61 @@ def _desfazer_politicas_e_grants(apps, schema_editor):
         # Grants dados acima: sem REVOKE a reversão deixa privilégio órfão no papel app.
         schema_editor.execute(f'REVOKE {", ".join(GRANTS[tabela])} ON {nome} FROM {app}')
         schema_editor.execute(f'REVOKE USAGE, SELECT ON SEQUENCE {seq} FROM {app}')
+
+
+# Esquema inicial da MAT, cópia congelada de `catalogo/modelo_acervo.py` (ATRIBUTOS_MAT), pelo mesmo motivo dos padrões:
+# a migração não importa código do app. Mudança da lista vai em migração nova. Tupla: nome, rótulo, tipo, unidade, domínio.
+ATRIBUTOS_MAT_CONGELADOS = (
+    ('id_interno', 'ID interno permanente', 'texto', '', None),
+    ('numero_matricula', 'Número da matrícula', 'texto', '', None),
+    ('cartorio', 'Cartório', 'texto', '', None),
+    ('cns', 'CNS', 'texto', '', None),
+    ('municipio', 'Município', 'texto', '', None),
+    ('uf', 'UF', 'texto', '', None),
+    ('titularidade', 'Titularidade', 'texto', '', None),
+    ('area_registral', 'Área registral', 'numero', 'ha', None),
+    ('area_espacial', 'Área espacial', 'numero', 'ha', None),
+    ('situacao_registral', 'Situação registral', 'texto', '', None),
+    ('sistema', 'Sistema de certificação', 'escolha', '', ['SIGEF', 'SNCI']),
+    ('codigo_parcela', 'Código da parcela', 'texto', '', None),
+    ('area_certificada', 'Área certificada', 'numero', 'ha', None),
+    ('situacao_certificacao', 'Situação da certificação', 'texto', '', None),
+    ('data_consulta', 'Data da consulta', 'data', '', None),
+    ('fonte', 'Fonte', 'texto', '', None),
+    ('origem', 'Origem', 'texto', '', None),
+    ('revisao_geometria', 'Revisão da geometria', 'texto', '', None),
+    ('matricula_antecessora', 'Matrícula antecessora', 'texto', '', None),
+    ('matricula_sucessora', 'Matrícula sucessora', 'texto', '', None),
+    ('observacoes', 'Observações', 'texto', '', None),
+)
+SIGLA_MAT_CONGELADA = 'MAT'
+ATRIBUTO_RESTRITO_MAT = 'titularidade'
+
+
+def _carregar_esquema_mat(apps, schema_editor):
+    """Esquema v1 da MAT e marca de titularidade para as empresas que já existem (o `carregar_esquema_rev06` só roda em
+    empresa nova). Idempotente: camada com esquema fica como está, e a marca usa get_or_create."""
+    modelo_camada = apps.get_model('catalogo', 'CamadaEsperada')
+    modelo_esquema = apps.get_model('catalogo', 'EsquemaCamada')
+    modelo_atributo = apps.get_model('catalogo', 'AtributoEsperado')
+    modelo_marca = apps.get_model('catalogo', 'MarcaAtributo')
+    modelo_categoria = apps.get_model('permissao', 'CategoriaDado')
+    for mat in modelo_camada.objects.filter(sigla__iexact=SIGLA_MAT_CONGELADA, arquivada_em__isnull=True):
+        if modelo_esquema.objects.filter(camada_esperada=mat).exists():
+            continue
+        esquema = modelo_esquema.objects.create(empresa_id=mat.empresa_id, camada_esperada=mat, versao=1, criado_por_id=None)
+        modelo_atributo.objects.bulk_create([
+            modelo_atributo(esquema=esquema, empresa_id=mat.empresa_id, nome=nome, rotulo=rotulo, tipo=tipo, unidade=unidade,
+                            dominio=dominio, ordem=posicao)
+            for posicao, (nome, rotulo, tipo, unidade, dominio) in enumerate(ATRIBUTOS_MAT_CONGELADOS, start=1)
+        ])
+        pessoal, _criada = modelo_categoria.objects.get_or_create(
+            empresa_id=mat.empresa_id, chave=CHAVE_CATEGORIA_PESSOAL, defaults={'nome': NOME_CATEGORIA_PESSOAL},
+        )
+        modelo_marca.objects.get_or_create(
+            empresa_id=mat.empresa_id, camada_esperada=mat, nome=ATRIBUTO_RESTRITO_MAT,
+            defaults={'categoria_dado': pessoal, 'rotulo_do_mapa': False, 'definida_por_id': None},
+        )
 
 
 def _carregar_padroes_e_marcar(apps, schema_editor):
@@ -327,7 +389,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='atributoversao',
             name='tipo',
-            field=models.CharField(blank=True, max_length=20, null=True),
+            field=models.CharField(blank=True, default='', db_default='', max_length=20),
         ),
         migrations.AddField(
             model_name='atributoversao',
@@ -344,8 +406,10 @@ class Migration(migrations.Migration):
             name='esquema_atributo',
             field=models.ForeignKey(blank=True, db_index=False, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.atributoesperado'),
         ),
-        migrations.RunPython(_chaves_compostas, migrations.RunPython.noop),
+        migrations.RunPython(_chaves_compostas, _desfazer_chaves_compostas),
         migrations.RunPython(_politicas_e_grants, _desfazer_politicas_e_grants),
         # Carga por último (ver cabeçalho): a reversão não apaga linhas, a tabela cai com a reversão do CreateModel.
         migrations.RunPython(_carregar_padroes_e_marcar, migrations.RunPython.noop),
+        # Reversão sem ação: as tabelas caem com a reversão do CreateModel. Esquema MAT das empresas já existentes (P2).
+        migrations.RunPython(_carregar_esquema_mat, migrations.RunPython.noop),
     ]

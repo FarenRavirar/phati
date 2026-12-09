@@ -1122,7 +1122,7 @@ test('afetados: migração, apps.py, __init__.py e manage.py sem mapa seguro rec
 const script = (...linhas) => `${linhas.join('\n')}\n`;
 const FAKE_PYTEST = script('#!/usr/bin/env bash', 'printf "pytest PHATI_TESTES_LOCAL=%s %s\\n" "${PHATI_TESTES_LOCAL:-}" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_PYTEST:-0}"');
 const FAKE_NAVEGADOR = script('#!/usr/bin/env bash', 'printf "navegador %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_NAVEGADOR:-0}"');
-const FAKE_NPM = script('#!/usr/bin/env bash', 'printf "npm %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_TIPOS:-0}"');
+const FAKE_NPM = script('#!/usr/bin/env bash', 'printf "npm %s\\n" "$*" >>"$FAKE_LOG"', 'case "$*" in *complexidade*) exit "${FAKE_SAIDA_COMPLEXIDADE:-0}" ;; esac', 'exit "${FAKE_SAIDA_TIPOS:-0}"');
 const FAKE_TESTE_NODE = script("require('node:fs').appendFileSync(process.env.FAKE_LOG, 'node mapa.test.js\\n');");
 
 const BASE_EXEC = {
@@ -1162,6 +1162,7 @@ test('afetados execução: cada executor recebe o próprio alvo, pytest com PHAT
     assert.ok(linhas.includes('navegador navegador/tela.spec.js'), linhas.join(' | '));
     assert.ok(linhas.includes('node mapa.test.js'), `${linhas.join(' | ')}\n${r.stdout}\n${r.stderr}`);
     assert.ok(linhas.includes('npm run tipos'), linhas.join(' | '));
+    assert.ok(linhas.includes('npm run complexidade'), linhas.join(' | '));
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
     fs.rmSync(ambiente.tmp, { recursive: true, force: true });
@@ -1202,6 +1203,29 @@ test('afetados execução: rodada sem alvo não roda (só Python não chama node
     const r = executarAfetados(pastaSpec, ambienteSpec);
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(linhasLog(ambienteSpec), ['navegador navegador/tela.spec.js']);
+  } finally {
+    fs.rmSync(pastaSpec, { recursive: true, force: true });
+    fs.rmSync(ambienteSpec.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados execução: a complexidade do Python alterado reprova o que mudou (rc 1 sai 1) e não roda sem Python', () => {
+  const pasta = repoAfetados(BASE_EXEC, { 'servidor/app/modulo.py': 'x = 2\n' });
+  const ambiente = ambienteExecucao();
+  try {
+    const r = executarAfetados(pasta, ambiente, { FAKE_SAIDA_COMPLEXIDADE: '1' });
+    assert.equal(r.status, 1, `a complexidade reprovada deveria sair 1: ${r.stderr}`);
+    assert.ok(linhasLog(ambiente).includes('npm run complexidade'), linhasLog(ambiente).join(' | '));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+  const pastaSpec = repoAfetados(BASE_EXEC, { 'navegador/tela.spec.js': '// mudou\n' });
+  const ambienteSpec = ambienteExecucao();
+  try {
+    const r = executarAfetados(pastaSpec, ambienteSpec, { FAKE_SAIDA_COMPLEXIDADE: '1' });
+    assert.equal(r.status, 0, `sem Python não há complexidade a reprovar: ${r.stderr}`);
+    assert.ok(!linhasLog(ambienteSpec).some((l) => l.includes('complexidade')), linhasLog(ambienteSpec).join(' | '));
   } finally {
     fs.rmSync(pastaSpec, { recursive: true, force: true });
     fs.rmSync(ambienteSpec.tmp, { recursive: true, force: true });
