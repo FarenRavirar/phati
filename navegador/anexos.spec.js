@@ -49,6 +49,25 @@ async function idDoAnexo(linha) {
   return destino.replace(/\/baixar$/, '');
 }
 
+// Lista em 320 px (defeito da homologação): categoria, validade e situação descem para a célula do nome e as três colunas saem, sem
+// corte na tabela e com "Baixar" dentro da tela. Em 1280 px o resumo fica oculto e as colunas aparecem.
+test('lista de anexos: em 320 px a categoria, a validade e a situação ficam no nome, sem corte; em 1280 px, colunas', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await page.goto(urlFazenda(FAZENDA_A1));
+  await semCorteNaTela(page, '.ag-tabela-wrap');
+  const vencido = linhaDoAnexo(page, 'Documento vencido sintético');
+  const resumo = vencido.locator('.ag-resumo-estreito');
+  const colunaCategoria = vencido.locator('td.ag-coluna-larga').first();
+  if (page.viewportSize().width <= 640) {
+    await expect(resumo.getByText('Vencido', { exact: true })).toBeVisible();
+    await expect(colunaCategoria).toBeHidden();
+  } else {
+    await expect(resumo).toBeHidden();
+    await expect(colunaCategoria).toBeVisible();
+  }
+  await dentroDaTela(vencido.getByRole('link', { name: 'Baixar', exact: true }), page);
+});
+
 test('lista da A1 sem filtro: ativo, arquivado com selo e vencido com selo "Vencido"; sem miniatura (R17, A16)', async ({ page }, informacoes) => {
   await entrar(page, dados.administradora_a.cpf);
   await page.goto(urlFazenda(FAZENDA_A1));
@@ -56,10 +75,10 @@ test('lista da A1 sem filtro: ativo, arquivado com selo e vencido com selo "Venc
   await expect(tabela).toBeVisible();
   await expect(linhaDoAnexo(page, 'Documento ativo sintético')).toBeVisible();
   const arquivado = linhaDoAnexo(page, 'Documento arquivado sintético');
-  await expect(arquivado.getByText('Arquivado', { exact: true })).toBeVisible();
+  await expect(arquivado.getByText('Arquivado', { exact: true }).filter({ visible: true })).toBeVisible();
   await expect(arquivado.getByRole('link', { name: 'Baixar', exact: true })).toBeVisible();
   const vencido = linhaDoAnexo(page, 'Documento vencido sintético');
-  await expect(vencido.getByText('Vencido', { exact: true })).toBeVisible();
+  await expect(vencido.getByText('Vencido', { exact: true }).filter({ visible: true })).toBeVisible();
   // Sem filtro: nenhum campo de busca nem de filtro no conteúdo (a busca global da casca fica fora de `main`). Sem miniatura: nenhuma imagem na tabela.
   await expect(page.getByRole('main').getByRole('searchbox')).toHaveCount(0);
   await expect(page.getByRole('main').getByLabel(/filtr/i)).toHaveCount(0);
@@ -126,7 +145,7 @@ test('arquivar: o anexo segue na lista com selo "Arquivado" e baixável; desarqu
   await page.getByRole('button', { name: 'Arquivar', exact: true }).click();
   await expect(page.getByText('Anexo arquivado.')).toBeVisible();
   const arquivado = linhaDoAnexo(page, arquivo.name);
-  await expect(arquivado.getByText('Arquivado', { exact: true })).toBeVisible();
+  await expect(arquivado.getByText('Arquivado', { exact: true }).filter({ visible: true })).toBeVisible();
   await expect(arquivado.getByRole('link', { name: 'Baixar', exact: true })).toBeVisible();
 
   await arquivado.getByRole('link', { name: 'Desarquivar', exact: true }).click();
@@ -152,7 +171,7 @@ test('validade: pré-preenchida, troca para data passada (selo "Vencido"), vazia
   await page.locator('#validade_em').fill(antesDeOntem);
   await page.getByRole('button', { name: 'Salvar validade', exact: true }).click();
   await expect(page.getByText('Validade salva.')).toBeVisible();
-  await expect(linhaDoAnexo(page, arquivo.name).getByText('Vencido', { exact: true })).toBeVisible();
+  await expect(linhaDoAnexo(page, arquivo.name).getByText('Vencido', { exact: true }).filter({ visible: true })).toBeVisible();
 
   // Validade vazia é "não informado", nunca zero (R15).
   await linhaDoAnexo(page, arquivo.name).getByRole('link', { name: 'Editar validade', exact: true }).click();
@@ -219,7 +238,7 @@ test('eliminar: só o Administrador da empresa, com justificativa; a linha fica 
   await expect(page.getByText('Anexo eliminado.')).toBeVisible();
 
   const eliminado = linhaDoAnexo(page, 'Anexo eliminado');
-  await expect(eliminado.getByText('Eliminado', { exact: true })).toBeVisible();
+  await expect(eliminado.getByText('Eliminado', { exact: true }).filter({ visible: true })).toBeVisible();
   await expect(eliminado.getByRole('link')).toHaveCount(0);
   await expect(page.getByText(arquivo.name)).toHaveCount(0);
 
@@ -261,7 +280,7 @@ test('eliminar pelo Administrador da plataforma com justificativa; a linha fica 
     await pagina.getByLabel('Justificativa', { exact: true }).fill('Teste sintético de eliminação pela plataforma');
     await pagina.getByRole('button', { name: 'Eliminar', exact: true }).click();
     await expect(pagina.getByText('Anexo eliminado.')).toBeVisible();
-    await expect(linhaDoAnexo(pagina, 'Anexo eliminado').getByText('Eliminado', { exact: true })).toBeVisible();
+    await expect(linhaDoAnexo(pagina, 'Anexo eliminado').getByText('Eliminado', { exact: true }).filter({ visible: true })).toBeVisible();
     await conferirTela(pagina);
   } finally {
     await contextoPlataforma.close();

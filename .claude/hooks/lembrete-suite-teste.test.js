@@ -129,17 +129,17 @@ for (const [nome, comando] of DUVIDOSOS) {
   });
 }
 
-test('o lembrete de suíte completa diz a regra e o fim total', () => {
+test('o lembrete de suíte completa diz a regra (CI da PR) e o arquivo alterado', () => {
   const contexto = rodar('pytest').hookSpecificOutput.additionalContext;
   assert.match(contexto, /suíte completa/);
-  assert.match(contexto, /fim total/);
+  assert.match(contexto, /CI da PR/);
   assert.match(contexto, /arquivo alterado/);
 });
 
 test('o lembrete manda perguntar ao mantenedor na dúvida', () => {
   const contexto = rodar('pytest a').hookSpecificOutput.additionalContext;
   assert.match(contexto, /suíte completa/);
-  assert.match(contexto, /fim total/);
+  assert.match(contexto, /CI da PR/);
   assert.match(contexto, /mantenedor/);
 });
 

@@ -4,6 +4,10 @@
 # Segredos sintéticos são gerados na hora; nada é impresso. Tudo com prefixo `phati-teste-turbo`.
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+# Trava da suíte (AGENTS.md §Testes): sem CI, sem alvo e sem PHATI_SUITE_LOCAL=mantenedor, recusa antes de subir a pilha.
+node "$RAIZ/scripts/turbo/trava-suite.js" --checar -- "$@"
+# Alvos (arquivos de navegador) vão ao Playwright em todas as rodadas.
+ALVOS_NAVEGADOR=("$@")
 
 # Identidade exclusiva por execução: dois checkouts no mesmo daemon Docker não podem compartilhar o projeto Compose,
 # senão o `down -v` de um derruba a pilha do outro. O shard entra junto para manter a partição identificável.
@@ -91,6 +95,9 @@ rodar_playwright() {
   fi
   if [[ -n "${PHATI_SHARD_INDICE:-}" ]]; then
     argumentos+=("--output=$RAIZ/test-results/shard-$PHATI_SHARD_INDICE")
+  fi
+  if [[ ${#ALVOS_NAVEGADOR[@]} -gt 0 ]]; then
+    argumentos+=("${ALVOS_NAVEGADOR[@]}")
   fi
   ( cd "$RAIZ" && PHATI_URL_NAVEGADOR="$url" "$RAIZ/node_modules/.bin/playwright" "${argumentos[@]}" )
 }

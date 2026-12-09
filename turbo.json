@@ -5,7 +5,9 @@
     "enabled": false
   },
   "globalEnv": [
-    "CI"
+    "CI",
+    "PHATI_SUITE_LOCAL",
+    "PHATI_SUITE_ALVO"
   ],
   "tasks": {
     "transito": {
@@ -39,7 +41,9 @@
       ],
       "env": [
         "PHATI_PYTHON",
-        "PHATI_PYRIGHT"
+        "PHATI_PYRIGHT",
+        "PHATI_SHARD",
+        "PHATI_SHARD_INDICE"
       ]
     },
     "tipos": {
@@ -111,6 +115,9 @@
         "transito"
       ],
       "cache": true,
+      "outputs": [
+        "$TURBO_ROOT$/navegador/dados.json"
+      ],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/servidor/**",

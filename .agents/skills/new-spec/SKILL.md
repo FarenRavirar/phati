@@ -37,7 +37,7 @@ Use em trabalho SDD Completo: `packages/*`, infra, tunnel/DNS, `accounts.`, SSO,
 **Regra.** Toda fase de `tasks.md` termina com **duas** tasks, nesta ordem:
 
 1. 🔁 **GATE DE FASE** — penúltima task, antes do PR.
-2. Verde local: afetado pelo Turborepo `npm run testes -- --filter='...[origin/dev]'` com rc 0 e `npm run testes:navegador` quando a fase tocar tela, template, CSS ou JS; `npm run tipos`; `npm run testes:python -- -- <caminho>` do arquivo alterado. O CI não substitui esse verde. + PR.
+2. Verde local: `npm run testes:python -- -- <caminho>` e `npm run testes:node -- --filter=<pacote>` dos arquivos alterados, com rc 0; `npm run tipos`. A suíte completa e os navegadores rodam no CI da PR, em partes (decisão do mantenedor, 2026-12-09); o verde do agregador `testes` e `navegador` é o que vale. + PR.
 
 O gate **nomeia** o que reler — nunca "revisar a spec" genérico, que não é verificável:
 
@@ -263,12 +263,11 @@ Spec pequena (uma entrega só) usa a forma linear abaixo. Spec com mais de uma f
 
 **Modelo de entrega:** <linear | uma fase por PR>. Cada fase fecha sozinha:
 código + teste + verde local, PR contra `dev`, bots revisam, achados analisados
-na documentação, então a fase seguinte começa. Antes de toda PR, o verde local
-inclui o afetado pelo Turborepo, `npm run testes -- --filter='...[origin/dev]'`,
-com rc 0 citado, e `npm run testes:navegador` quando a fase tocar tela, template,
-CSS ou JS (o filtro não inclui o pacote navegador quando nada dele muda: medido);
-o CI não substitui. Durante o trabalho, só o teste do arquivo alterado; a suíte
-completa roda uma vez, no fim.
+na documentação, então a fase seguinte começa. Antes da PR, o verde local são os
+testes dos arquivos alterados e os tipos, com rc citado. Durante o trabalho, só o
+teste do arquivo alterado. A suíte completa e os navegadores rodam no CI da PR,
+em partes, e o agregador `testes`/`navegador` é o verde que vale (decisão do
+mantenedor, 2026-12-09).
 
 ## 🔁 Gate de fase (obrigatório, penúltima task de TODA fase)
 
@@ -300,7 +299,7 @@ quem implementa tende a ficar preso na checklist.
 **Toda fase abre com estas 3 tasks fixas, nesta ordem, antes de qualquer task de conteúdo** — não é boilerplate decorativo, é ordem de execução real:
 
 - [ ] TN.0a — Ler `AGENTS.md` inteiro (T0 pétreo — obrigatório toda sessão/toda fase nova, mesmo se já lido antes nesta mesma sessão) antes de agir nesta fase. · feito quando: leitura confirmada, gate/regra pétrea relevante à fase identificada.
-- [ ] TN.0b — Usar `rtk` no lugar de comando cru equivalente durante toda a fase (`rtk git status/diff/log`, `rtk rg`, `rtk read`, `rtk npm run testes`, `rtk npm run testes:python`, `rtk npm run tipos`, `rtk <test-runner>`). · feito quando: nenhum comando cru rodado onde `rtk` cobria o caso.
+- [ ] TN.0b — Usar `rtk` no lugar de comando cru equivalente durante toda a fase (`rtk git status/diff/log`, `rtk rg`, `rtk read`, `rtk npm run testes:python`, `rtk npm run tipos`, `rtk <test-runner>`). · feito quando: nenhum comando cru rodado onde `rtk` cobria o caso.
 - [ ] TN.0c — Comunicação com o mantenedor nesta fase em português. · feito quando: mensagens da fase seguem o registro.
 - [ ] TN.0d — **Registro anti-compactação contínuo:** todo achado medido nesta fase vai para arquivo **no mesmo turno** — comentário no código se explica o código, bloco da task em `tasks.md` se muda estado/contrato. Obrigatório para: forma óbvia que não funciona (com o sintoma), medição que contradiz o que a spec dizia, valor que varia entre prod e beta, bug latente que falha em silêncio, e decisão de **não** fazer algo. · feito quando: nenhum achado da fase existe só no chat, e `rtk git diff --stat` do `tasks.md` mostra bloco reescrito, não anexado.
 
@@ -316,7 +315,7 @@ quem implementa tende a ficar preso na checklist.
 - [ ] T1.3 — 🔁 **GATE DE FASE — cruzar com `spec.md` e `plan.md`.** Reler **R<n>, R<m>**
       e §"<seção>" do `plan.md`; confirmar <2-5 pontos objetivamente verificáveis>.
       Divergência = corrigir ou perguntar, nunca seguir calado.
-- [ ] T1.4 — Verde local (`npm run testes -- --filter='...[origin/dev]'` com rc 0, `npm run testes:navegador` se tocar tela/template/CSS/JS, `npm run testes:python -- -- <caminho>`, `npm run tipos`) + PR.
+- [ ] T1.4 — Verde local (`npm run testes:python -- -- <caminho>` e `npm run testes:node -- --filter=<pacote>` dos arquivos alterados, `npm run tipos`, com rc) + PR; o CI da PR roda a suíte completa e os navegadores em partes.
 
 ## Fase N-2 — Front completo (antepenúltima; antes da validação no navegador; obrigatória em toda spec com tela; PR próprio)
 
@@ -330,7 +329,7 @@ quem implementa tende a ficar preso na checklist.
 - [ ] T(N-2).3 — 🔁 **GATE DE FASE — cruzar com `spec.md` e `plan.md`.** Reler **R<n>, R<m>**
       e §"<seção>" do `plan.md`; confirmar <2-5 pontos objetivamente verificáveis>.
       Divergência = corrigir ou perguntar, nunca seguir calado.
-- [ ] T(N-2).4 — Verde local (`npm run testes -- --filter='...[origin/dev]'` com rc 0, `npm run testes:navegador` por tocar tela/template/CSS/JS, `npm run testes:python -- -- <caminho>`, `npm run tipos`) + PR.
+- [ ] T(N-2).4 — Verde local (`npm run testes:python -- -- <caminho>` e `npm run testes:node -- --filter=<pacote>` dos arquivos alterados, `npm run tipos`, com rc) + PR; o CI da PR roda a suíte completa e os navegadores.
 
 ## Fase N-1 — Validação no navegador (penúltima; PR próprio)
 
@@ -340,7 +339,7 @@ quem implementa tende a ficar preso na checklist.
 - [ ] T(N-1).2 — 🔁 **GATE DA VALIDAÇÃO NO NAVEGADOR** — reler **R<n>, R<m>** e §"<seção>" do
       `plan.md`; conferir o aceite de tela nos dois tamanhos e o acesso negado por URL direta.
       Divergência = corrigir ou perguntar, nunca seguir calado.
-- [ ] T(N-1).3 — Verde local (`npm run testes -- --filter='...[origin/dev]'` com rc 0, `npm run testes:navegador`, `npm run testes:python -- -- <caminho>`, `npm run tipos`) + PR.
+- [ ] T(N-1).3 — Verde local (`npm run testes:python -- -- <caminho>` e `npm run testes:node -- --filter=<pacote>` dos arquivos alterados, `npm run tipos`, com rc) + PR; o CI da PR roda a suíte completa e os navegadores.
 
 ## Fase N — Validação final e fechamento
 
@@ -348,7 +347,7 @@ quem implementa tende a ficar preso na checklist.
       e critérios de aceite um por um, mais os gaps do §Problema, e reconferir as
       travas objetivas — não assumir que os gates de fase cobriram. Requisito não
       atendido = spec não está pronta, mesmo com todas as tasks marcadas.
-- [ ] TN.1 — `npm run testes` e `npm run tipos` verdes.
+- [ ] TN.1 — CI da PR verde nos agregadores `testes`, `navegador` e `docker`, e `npm run tipos` com rc.
 - [ ] TN.2 — Contrato da API conferido quando a entrega tocar rota: regenerar `servidor/contrato/openapi.json` e rodar `npm run testes:python -- -- servidor/comum/testes/test_contrato.py`.
 - [ ] TN.3 — **Auditoria de cobertura de teste**, por tabela: cada arquivo novo/alterado
       com seu `.test` correspondente, separando novos de estendidos, com o caminho de
