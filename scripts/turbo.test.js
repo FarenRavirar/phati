@@ -387,7 +387,7 @@ function executavel(caminho, conteudo) {
 function prepararScripts(pasta) {
   fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
   // A trava (trava-suite.js) é chamada pelos runners: o fixture precisa dela, senão o runner quebra antes do teste.
-  for (const nome of ['lib.sh', 'testes-python.sh', 'testes-navegador.sh', 'trava-suite.js']) {
+  for (const nome of ['lib.sh', 'testes-python.sh', 'testes-navegador.sh', 'trava-suite.js', 'alvos-navegador.js']) {
     fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
   }
 }
@@ -480,7 +480,14 @@ esac
 exit 0
 `);
   executavel(path.join(bin, 'curl'), '#!/usr/bin/env bash\nexit 0\n');
-  executavel(path.join(bin, 'node'), '#!/usr/bin/env bash\nexit 0\n');
+  // O helper de alvos lê a config real do Playwright: o node dublê o roda com o node de verdade e o node_modules do repo.
+  fs.copyFileSync(path.join(RAIZ, 'playwright.config.js'), path.join(pasta, 'playwright.config.js'));
+  executavel(path.join(bin, 'node'), `#!/usr/bin/env bash
+case "$1" in
+  *alvos-navegador.js) NODE_PATH='${path.join(RAIZ, 'node_modules')}' exec '${process.execPath}' "$@" ;;
+esac
+exit 0
+`);
   executavel(path.join(pasta, 'node_modules', '.bin', 'playwright'), `#!/usr/bin/env bash
 printf '%s|google=%s|mapa=%s|anexos=%s|armaz=%s|cloud=%s\\n' "$*" "\${PHATI_PROVA_GOOGLE:-}" "\${PHATI_PROVA_MAPA_DESLIGADO:-}" "\${PHATI_PROVA_ANEXOS_DESLIGADOS:-}" "\${PHATI_ARMAZENAMENTO_TESTE-ausente}" "\${CLOUDINARY_URL-ausente}" >> "$FAKE_PLAYWRIGHT_LOG"
 if [ "\${FAKE_PLAYWRIGHT_SO_ANEXOS:-0}" = "1" ] && [ "\${PHATI_PROVA_ANEXOS_DESLIGADOS:-}" != "1" ]; then exit 0; fi
@@ -595,6 +602,84 @@ test('testes-navegador.sh: falha só na prova dos anexos preserva o status e apa
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }
+});
+
+// Alvos de spec: cada rodada recebe só os specs que a config dela admite (playwright.config.js é a fonte).
+
+function admitidosNavegador(prova, alvos) {
+  const ambiente = { ...process.env };
+  for (const nome of ['PHATI_PROVA_GOOGLE', 'PHATI_PROVA_MAPA_DESLIGADO', 'PHATI_PROVA_ANEXOS_DESLIGADOS']) delete ambiente[nome];
+  if (prova) ambiente[prova] = '1';
+  const r = spawnSync(process.execPath, [path.join(RAIZ, 'scripts', 'turbo', 'alvos-navegador.js'), ...alvos], {
+    cwd: RAIZ, encoding: 'utf8', env: ambiente,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.split('\n').filter(Boolean);
+}
+
+test('alvos-navegador: cada rodada admite só os specs da sua config (comum, Google, mapa e anexos)', () => {
+  const alvos = ['navegador/casca.spec.js', 'navegador/zoom.spec.js', 'navegador/fundo-google.spec.js',
+    'navegador/mapa-desligado.spec.js', 'navegador/anexos_desligado.spec.js', 'navegador/apoio.js', 'servidor/x.spec.js'];
+  assert.deepEqual(admitidosNavegador(null, alvos), ['navegador/casca.spec.js', 'navegador/zoom.spec.js']);
+  assert.deepEqual(admitidosNavegador('PHATI_PROVA_GOOGLE', alvos), ['navegador/fundo-google.spec.js']);
+  assert.deepEqual(admitidosNavegador('PHATI_PROVA_MAPA_DESLIGADO', alvos), ['navegador/mapa-desligado.spec.js']);
+  assert.deepEqual(admitidosNavegador('PHATI_PROVA_ANEXOS_DESLIGADOS', alvos), ['navegador/anexos_desligado.spec.js']);
+});
+
+function navegadorComAlvos(alvos) {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-alvos-'));
+  try {
+    const bin = prepararNavegador(pasta);
+    const log = path.join(pasta, 'docker.log');
+    const playwright = path.join(pasta, 'playwright.log');
+    const r = spawnSync('bash', ['scripts/turbo/testes-navegador.sh', ...alvos], {
+      cwd: pasta,
+      encoding: 'utf8',
+      env: {
+        ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
+        FAKE_DOCKER_LOG: log, FAKE_PLAYWRIGHT_LOG: playwright,
+      },
+    });
+    const rodadas = fs.existsSync(playwright) ? fs.readFileSync(playwright, 'utf8').trim().split('\n') : [];
+    const chamadas = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n') : [];
+    return { r, rodadas, chamadas };
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+}
+
+test('testes-navegador.sh com só um spec da rodada comum roda só essa rodada, sem subir a prova do Google', () => {
+  const { r, rodadas, chamadas } = navegadorComAlvos(['navegador/casca.spec.js']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(rodadas.length, 1, `esperava uma rodada: ${rodadas.join(' || ')}`);
+  assert.match(rodadas[0], /^test navegador\/casca\.spec\.js\|google=\|mapa=\|anexos=\|/);
+  assert.equal(chamadas.filter((linha) => /up -d app_azul/.test(linha)).length, 0, 'rodada sem spec não deve reconfigurar o app');
+});
+
+test('testes-navegador.sh com só um spec de prova roda só a prova, com a flag dela', () => {
+  const { r, rodadas, chamadas } = navegadorComAlvos(['navegador/fundo-google.spec.js']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(rodadas.length, 1, `esperava uma rodada: ${rodadas.join(' || ')}`);
+  assert.match(rodadas[0], /^test navegador\/fundo-google\.spec\.js\|google=1\|mapa=\|anexos=\|/);
+  assert.equal(chamadas.filter((linha) => /up -d app_azul/.test(linha)).length, 1, 'a prova sobe o app uma vez');
+});
+
+test('testes-navegador.sh com um spec comum e um de prova roda cada um só na sua rodada', () => {
+  const { r, rodadas } = navegadorComAlvos(['navegador/casca.spec.js', 'navegador/fundo-google.spec.js']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(rodadas.length, 2, `esperava duas rodadas: ${rodadas.join(' || ')}`);
+  assert.match(rodadas[0], /^test navegador\/casca\.spec\.js\|google=\|/);
+  assert.doesNotMatch(rodadas[0], /fundo-google/);
+  assert.match(rodadas[1], /^test navegador\/fundo-google\.spec\.js\|google=1\|/);
+  assert.doesNotMatch(rodadas[1], /casca/);
+});
+
+test('testes-navegador.sh recusa com exit 2, antes do Docker, um spec que nenhuma rodada admite', () => {
+  const { r, rodadas, chamadas } = navegadorComAlvos(['navegador/casca.spec.js', 'navegador/apoio.js']);
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /navegador\/apoio\.js/);
+  assert.equal(rodadas.length, 0, 'nenhuma rodada deveria rodar');
+  assert.equal(chamadas.filter((linha) => /up -d/.test(linha)).length, 0, 'o Docker não deveria subir');
 });
 
 test('testes-navegador.sh usa um projeto Compose exclusivo por execução', async () => {

@@ -6,8 +6,36 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 # Trava da suíte (AGENTS.md §Testes): sem CI, sem alvo e sem PHATI_SUITE_LOCAL=mantenedor, recusa antes de subir a pilha.
 node "$RAIZ/scripts/turbo/trava-suite.js" --checar -- "$@"
-# Alvos (arquivos de navegador) vão ao Playwright em todas as rodadas.
-ALVOS_NAVEGADOR=("$@")
+# Alvo de spec (.js) vai só às rodadas que a config admite; flags e valores vão a todas, como antes.
+OUTROS=(); SPECS=()
+for argumento in "$@"; do
+  if [[ "$argumento" == *.js ]]; then SPECS+=("$argumento"); else OUTROS+=("$argumento"); fi
+done
+
+# Specs que uma rodada admite (alvos-navegador.js lê playwright.config.js, a fonte). Prova vazia = rodada comum.
+admitidos() {
+  (cd "$RAIZ" && env -u PHATI_PROVA_GOOGLE -u PHATI_PROVA_MAPA_DESLIGADO -u PHATI_PROVA_ANEXOS_DESLIGADOS ${1:+"$1=1"} node "$RAIZ/scripts/turbo/alvos-navegador.js" "${SPECS[@]}")
+}
+
+# Com alvo de spec, cada rodada tem a sua lista; spec que nenhuma admite recusa antes do Docker (ausência de teste detectada).
+ADM_COMUM=""; ADM_GOOGLE=""; ADM_DESLIGADO=""; ADM_ANEXOS=""
+if (( ${#SPECS[@]} > 0 )); then
+  ADM_COMUM="$(admitidos "")"
+  ADM_GOOGLE="$(admitidos PHATI_PROVA_GOOGLE)"
+  ADM_DESLIGADO="$(admitidos PHATI_PROVA_MAPA_DESLIGADO)"
+  ADM_ANEXOS="$(admitidos PHATI_PROVA_ANEXOS_DESLIGADOS)"
+  for spec in "${SPECS[@]}"; do
+    if ! printf '%s\n%s\n%s\n%s\n' "$ADM_COMUM" "$ADM_GOOGLE" "$ADM_DESLIGADO" "$ADM_ANEXOS" | grep -Fxq -- "$spec"; then
+      echo "spec de navegador que nenhuma rodada admite: $spec (rode a suíte no CI da PR)" >&2
+      exit 2
+    fi
+  done
+fi
+
+# Rodada com alvo de spec só roda se a config admite algum; sem alvo de spec, roda como antes (suíte de CI).
+rodada_ativa() {
+  (( ${#SPECS[@]} == 0 )) || [[ -n "$1" ]]
+}
 
 # Identidade exclusiva por execução: dois checkouts no mesmo daemon Docker não podem compartilhar o projeto Compose,
 # senão o `down -v` de um derruba a pilha do outro. O shard entra junto para manter a partição identificável.
@@ -96,36 +124,52 @@ rodar_playwright() {
   if [[ -n "${PHATI_SHARD_INDICE:-}" ]]; then
     argumentos+=("--output=$RAIZ/test-results/shard-$PHATI_SHARD_INDICE")
   fi
-  if [[ ${#ALVOS_NAVEGADOR[@]} -gt 0 ]]; then
-    argumentos+=("${ALVOS_NAVEGADOR[@]}")
+  if [[ ${#OUTROS[@]} -gt 0 ]]; then
+    argumentos+=("${OUTROS[@]}")
   fi
+  # $1: specs que esta rodada admite (uma linha cada); vazio sem alvo de spec.
+  local spec
+  while IFS= read -r spec; do
+    if [[ -n "$spec" ]]; then argumentos+=("$spec"); fi
+  done <<<"$1"
   ( cd "$RAIZ" && PHATI_URL_NAVEGADOR="$url" "$RAIZ/node_modules/.bin/playwright" "${argumentos[@]}" )
 }
 
-rodar_playwright
+if rodada_ativa "$ADM_COMUM"; then
+  rodar_playwright "$ADM_COMUM"
+fi
 
 # Fundo Google (004 Fase 3): recria o app com a flag e uma chave sintética; o dublê de rede nunca deixa sair para o Google.
-export PHATI_MAPA_FUNDO_GOOGLE_ATIVO=1
-export PHATI_MAPA_GOOGLE_CHAVE=chave-sintetica-turbo
-compose up -d app_azul >/dev/null
-compose restart nginx >/dev/null
-esperar_entrar
-PHATI_PROVA_GOOGLE=1 rodar_playwright
+# Cada rodada define todo o estado que usa: se a rodada anterior foi pulada, não herda o dela.
+if rodada_ativa "$ADM_GOOGLE"; then
+  export PHATI_MAPA_FUNDO_GOOGLE_ATIVO=1
+  export PHATI_MAPA_GOOGLE_CHAVE=chave-sintetica-turbo
+  compose up -d app_azul >/dev/null
+  compose restart nginx >/dev/null
+  esperar_entrar
+  PHATI_PROVA_GOOGLE=1 rodar_playwright "$ADM_GOOGLE"
+fi
 
 # Mapa desligado (004 T5.3): mesmo teste de navegador com o padrão de produção.
-export PHATI_MAPA_FUNDO_GOOGLE_ATIVO=0
-export PHATI_MAPA_GOOGLE_CHAVE=
-export PHATI_MAPA_TESTE_ATIVO=0
-compose up -d app_azul >/dev/null
-compose restart nginx >/dev/null
-esperar_entrar
-PHATI_PROVA_MAPA_DESLIGADO=1 rodar_playwright
+if rodada_ativa "$ADM_DESLIGADO"; then
+  export PHATI_MAPA_FUNDO_GOOGLE_ATIVO=0
+  export PHATI_MAPA_GOOGLE_CHAVE=
+  export PHATI_MAPA_TESTE_ATIVO=0
+  compose up -d app_azul >/dev/null
+  compose restart nginx >/dev/null
+  esperar_entrar
+  PHATI_PROVA_MAPA_DESLIGADO=1 rodar_playwright "$ADM_DESLIGADO"
+fi
 
 # Anexos desligados (016 R2, P12): sem armazenamento de teste e sem CLOUDINARY_URL, o servidor mostra o aviso; o link segue, o arquivo não tem download nem envio.
-export PHATI_MAPA_TESTE_ATIVO=1
-export PHATI_ARMAZENAMENTO_TESTE=
-export CLOUDINARY_URL=
-compose up -d app_azul >/dev/null
-compose restart nginx >/dev/null
-esperar_entrar
-PHATI_PROVA_ANEXOS_DESLIGADOS=1 rodar_playwright
+if rodada_ativa "$ADM_ANEXOS"; then
+  export PHATI_MAPA_FUNDO_GOOGLE_ATIVO=0
+  export PHATI_MAPA_GOOGLE_CHAVE=
+  export PHATI_MAPA_TESTE_ATIVO=1
+  export PHATI_ARMAZENAMENTO_TESTE=
+  export CLOUDINARY_URL=
+  compose up -d app_azul >/dev/null
+  compose restart nginx >/dev/null
+  esperar_entrar
+  PHATI_PROVA_ANEXOS_DESLIGADOS=1 rodar_playwright "$ADM_ANEXOS"
+fi
