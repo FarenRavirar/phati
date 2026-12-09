@@ -197,6 +197,19 @@ def test_dependencia_de_data_compara_a_data_e_recusa_data_inexistente():
         validar_atributos(bruto)
 
 
+def test_faixa_nao_finita_e_recusada_como_faixa_que_nao_e_numero():
+    """Regressão: NaN/Infinity passavam por `_decimal` e a comparação da faixa levantava InvalidOperation."""
+    for minima, maxima in (('NaN', '10'), ('NaN', None), (None, 'Infinity'), ('-Infinity', None)):
+        with pytest.raises(RecusaEsquema, match='faixa precisa ser número'):
+            validar_atributos([_base('area', 'numero', faixa_minima=minima, faixa_maxima=maxima)])
+
+
+def test_faixa_finita_valida_continua_aceita():
+    validados = validar_atributos([_base('area', 'numero', faixa_minima='-1.5', faixa_maxima=10)])
+    assert validados[0]['faixa_minima'] == Decimal('-1.5')
+    assert validados[0]['faixa_maxima'] == Decimal('10')
+
+
 def test_dependencia_booleana_recusa_valor_que_nao_e_verdadeiro_nem_falso():
     bruto = [_base('ativo', 'booleano'),
              _base('motivo', dependencias=[{'tipo': 'obrigatorio_quando', 'campo': 'ativo', 'valor': 'talvez'}])]

@@ -40,13 +40,15 @@ class RecusaEsquema(Exception):
 
 
 def _decimal(valor):
-    """Número de faixa: aceita int, float ou texto numérico; bool e o resto são recusados."""
+    """Número finito: aceita int, float ou texto numérico; bool, NaN, Infinity e o resto são recusados (NaN não tem ordem
+    e levantaria InvalidOperation na comparação da faixa)."""
     if isinstance(valor, bool) or valor is None:
         return None
     try:
-        return Decimal(str(valor))
+        numero = Decimal(str(valor))
     except (InvalidOperation, ValueError):
         return None
+    return numero if numero.is_finite() else None
 
 
 def _texto(valor, campo, tamanho, erros, obrigatorio=True):
@@ -178,8 +180,7 @@ def _condicao_booleana(valor):
 
 
 def _condicao_numero(valor):
-    numero = _decimal(valor)
-    return numero if numero is not None and numero.is_finite() else None
+    return _decimal(valor)
 
 
 def _condicao_data(valor):

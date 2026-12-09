@@ -98,7 +98,8 @@ const SEM_PADRAO = /\bsem\s+padr[ãa]o\b/i;
 
 // "esperar" do mantenedor segura o executor até o próximo prompt. Texto sem acento
 // (semAcento). Exceção: pedido que já manda usar executor ("com executor", "monitore").
-const ESPERAR = /\besperar?\b|\baguardar?\b/;
+// Só o verbo: "a espera do CI" (substantivo) não liga a espera.
+const ESPERAR = /\b(?:esperar|espere|aguardar|aguarde)\b/;
 const EXCECAO_ESPERA = /\bcom executor\b|\bus(?:e|ar|a) (?:o )?executor\b|\bmonitore\b|\bexceto\b|\bmas rode\b/;
 // Resposta de AskUserQuestion que começa com "Esperar" liga a espera.
 const RESPOSTA_ESPERAR = /^esperar\b/;
@@ -217,10 +218,24 @@ function interpretarPrompt(prompt) {
   return { mudou: false };
 }
 
-// Todo prompt recalcula a espera: prompt sem "esperar" avisa que ela acabou.
+// Prompts que o Claude Code injeta como UserPromptSubmit (relatório de subagente,
+// notificação de sistema, mensagem de outra sessão) não são fala do mantenedor. A
+// doc oficial (code.claude.com/docs/en/hooks, "UserPromptSubmit input") não traz campo
+// de origem no payload; por isso o filtro é pelo início do texto (após trim).
+const ORIGEM_NAO_MANTENEDOR = [
+  '[Subagent hand-back]', '[SYSTEM NOTIFICATION', '<task-notification', '<agent-message', '<system-reminder',
+];
+
+function ehFalaDoMantenedor(prompt) {
+  const inicio = prompt.trim();
+  return !ORIGEM_NAO_MANTENEDOR.some((p) => inicio.startsWith(p));
+}
+
+// Todo prompt do mantenedor recalcula a espera: prompt sem "esperar" avisa que ela acabou.
 function processarPrompt(entrada, home) {
   if (!sessaoValida(entrada.session_id)) return;
   if (typeof entrada.prompt !== 'string') return;
+  if (!ehFalaDoMantenedor(entrada.prompt)) return;
   const delta = interpretarPrompt(entrada.prompt);
   const espera = esperaNoPrompt(entrada.prompt);
   const caminho = caminhoEstado(home, entrada.session_id);

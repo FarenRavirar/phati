@@ -62,12 +62,12 @@ test('grava gemini-ph por "use PH", "use Gemini PH" e "como padrão"', () => {
   for (const frase of ['use PH', 'use Gemini PH']) {
     const home = homeTemp();
     prompt(home, frase);
-    assert.deepEqual(ler(home), { padrao: null, pedido_tarefa: 'gemini-ph' }, frase);
+    assert.deepEqual(ler(home), { padrao: null, pedido_tarefa: 'gemini-ph', espera: false }, frase);
   }
   for (const frase of ['PH como padrão', 'use Gemini PH como padrão']) {
     const home = homeTemp();
     prompt(home, frase);
-    assert.deepEqual(ler(home), { padrao: 'gemini-ph', pedido_tarefa: null }, frase);
+    assert.deepEqual(ler(home), { padrao: 'gemini-ph', pedido_tarefa: null, espera: false }, frase);
   }
 });
 
@@ -75,11 +75,11 @@ test('grava gemini-tati por "use Tati", "use Gemini Tati" e "a partir do próxim
   for (const frase of ['use Tati', 'use Gemini Tati']) {
     const home = homeTemp();
     prompt(home, frase);
-    assert.deepEqual(ler(home), { padrao: null, pedido_tarefa: 'gemini-tati' }, frase);
+    assert.deepEqual(ler(home), { padrao: null, pedido_tarefa: 'gemini-tati', espera: false }, frase);
   }
   const home = homeTemp();
   prompt(home, 'a partir do próximo use Tati');
-  assert.deepEqual(ler(home), { padrao: 'gemini-tati', pedido_tarefa: null });
+  assert.deepEqual(ler(home), { padrao: 'gemini-tati', pedido_tarefa: null, espera: false });
 });
 
 test('negativo: PH ou Tati solto, pH de solo e "Gemini" sozinho não gravam executor', () => {
