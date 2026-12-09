@@ -3,7 +3,7 @@
   "private": true,
   "description": "Aplicação Django; tarefas de pytest e de tipos.",
   "scripts": {
-    "testes:python": "bash ../scripts/turbo/testes-python.sh",
+    "testes:python": "node ../scripts/turbo/trava-suite.js bash ../scripts/turbo/testes-python.sh --",
     "tipos": "bash ../scripts/turbo/tipos.sh"
   }
 }

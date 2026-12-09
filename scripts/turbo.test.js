@@ -102,6 +102,13 @@ test('tarefas de node e flock têm cache e o node cobre os arquivos que os teste
   assert.ok(inputs.includes('!$TURBO_ROOT$/servidor/segredos/**'), 'testes:node sem exclusão do diretório de segredos');
 });
 
+// Regressão: o acerto de cache de testes:navegador repetia o log sem gerar navegador/dados.json, e o passo de listas quebrava (ENOENT).
+test('testes:navegador declara dados.json como saída, para o cache restaurar o arquivo que as listas leem', () => {
+  assert.equal(turbo.tasks['testes:navegador'].cache, true, 'testes:navegador sem cache');
+  const saidas = [].concat(turbo.tasks['testes:navegador'].outputs ?? []);
+  assert.ok(saidas.includes('$TURBO_ROOT$/navegador/dados.json'), 'testes:navegador sem saída dados.json');
+});
+
 test('falha nunca é cacheada: nenhuma tarefa desliga o cache', () => {
   for (const [nome, tarefa] of Object.entries(turbo.tasks)) {
     if (nome === 'transito') continue;
@@ -361,10 +368,12 @@ exit 0
   }
 });
 
-test('Playwright recebe as variáveis de partição, que entram na chave de cache', () => {
-  const tarefa = turbo.tasks['testes:navegador'];
-  for (const nome of ['PHATI_SHARD', 'PHATI_SHARD_INDICE']) {
-    assert.ok([].concat(tarefa.env ?? []).includes(nome), `testes:navegador sem ${nome} em env`);
+test('Playwright e pytest recebem as variáveis de partição, que entram na chave de cache', () => {
+  for (const tarefaNome of ['testes:navegador', 'testes:python']) {
+    const tarefa = turbo.tasks[tarefaNome];
+    for (const nome of ['PHATI_SHARD', 'PHATI_SHARD_INDICE']) {
+      assert.ok([].concat(tarefa.env ?? []).includes(nome), `${tarefaNome} sem ${nome} em env`);
+    }
   }
 });
 
@@ -377,7 +386,8 @@ function executavel(caminho, conteudo) {
 
 function prepararScripts(pasta) {
   fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
-  for (const nome of ['lib.sh', 'testes-python.sh', 'testes-navegador.sh']) {
+  // A trava (trava-suite.js) é chamada pelos runners: o fixture precisa dela, senão o runner quebra antes do teste.
+  for (const nome of ['lib.sh', 'testes-python.sh', 'testes-navegador.sh', 'trava-suite.js']) {
     fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
   }
 }
@@ -428,7 +438,7 @@ exit 0
       const filho = spawn('bash', ['scripts/turbo/testes-python.sh'], {
         cwd: pasta,
         env: {
-          ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
+          ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
           FAKE_DOCKER_LOG: log, FAKE_DOCKER_TMPDIRS: temporarios,
         },
       });
@@ -489,7 +499,7 @@ test('testes-navegador.sh derruba a pilha e apaga os segredos quando a preparaç
       cwd: pasta,
       encoding: 'utf8',
       env: {
-        ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
+        ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
         FAKE_DOCKER_LOG: log, FAKE_PLAYWRIGHT_LOG: playwright, FAKE_FALHA_UP: '1',
       },
     });
@@ -515,7 +525,7 @@ test('testes-navegador.sh derruba a pilha e apaga os segredos quando o Playwrigh
       cwd: pasta,
       encoding: 'utf8',
       env: {
-        ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
+        ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
         FAKE_DOCKER_LOG: log, FAKE_PLAYWRIGHT_LOG: playwright, FAKE_PLAYWRIGHT_STATUS: '7',
       },
     });
@@ -540,7 +550,7 @@ test('testes-navegador.sh roda as quatro rodadas em ordem; a dos anexos sai sem 
       cwd: pasta,
       encoding: 'utf8',
       env: {
-        ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
+        ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
         FAKE_DOCKER_LOG: log, FAKE_PLAYWRIGHT_LOG: playwright, CLOUDINARY_URL: 'cloudinary://sintetico-teste',
       },
     });
@@ -571,7 +581,7 @@ test('testes-navegador.sh: falha só na prova dos anexos preserva o status e apa
       cwd: pasta,
       encoding: 'utf8',
       env: {
-        ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
+        ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
         FAKE_DOCKER_LOG: log, FAKE_PLAYWRIGHT_LOG: playwright, FAKE_PLAYWRIGHT_STATUS: '9', FAKE_PLAYWRIGHT_SO_ANEXOS: '1',
       },
     });
@@ -597,7 +607,7 @@ test('testes-navegador.sh usa um projeto Compose exclusivo por execução', asyn
       const filho = spawn('bash', ['scripts/turbo/testes-navegador.sh'], {
         cwd: pasta,
         env: {
-          ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
+          ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
           FAKE_DOCKER_LOG: log, FAKE_PLAYWRIGHT_LOG: playwright,
         },
       });
@@ -639,7 +649,7 @@ exit 0
     const filho = spawn('bash', ['scripts/turbo/testes-python.sh'], {
       cwd: pasta,
       env: {
-        ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log,
+        ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log,
       },
     });
     let erro = '';

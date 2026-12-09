@@ -34,7 +34,7 @@ test('primeiro prompt da sessão recebe o lembrete da regra', () => {
   const especifico = saida.hookSpecificOutput;
   assert.equal(especifico.hookEventName, 'UserPromptSubmit');
   assert.match(especifico.additionalContext, /suíte completa/);
-  assert.match(especifico.additionalContext, /fim total/);
+  assert.match(especifico.additionalContext, /CI da PR/);
   assert.match(especifico.additionalContext, /arquivo alterado/);
   assert.match(especifico.additionalContext, /mantenedor/);
 });

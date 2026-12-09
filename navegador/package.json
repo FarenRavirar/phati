@@ -6,7 +6,7 @@
     "@phati/estaticos": "*"
   },
   "scripts": {
-    "testes:node": "node --test apoio.test.js axe.test.js ../playwright.config.test.js",
-    "testes:navegador": "bash ../scripts/turbo/testes-navegador.sh"
+    "testes:node": "node ../scripts/turbo/trava-suite.js node --test apoio.test.js axe.test.js ../playwright.config.test.js --",
+    "testes:navegador": "node ../scripts/turbo/trava-suite.js bash ../scripts/turbo/testes-navegador.sh --"
   }
 }
