@@ -54,9 +54,17 @@ test('a barreira está ligada: npm run complexidade, instalada no CI da parte 2 
   const lerRaiz = (...partes) => fs.readFileSync(path.join(RAIZ, ...partes), 'utf8');
   assert.equal(JSON.parse(lerRaiz('package.json')).scripts.complexidade, 'node scripts/turbo/complexidade.js');
   const ci = lerRaiz('.github', 'workflows', 'ci.yml');
-  assert.match(ci, /run: "pip install --only-binary=:all: -r requirements-complexidade\.txt"\n\s+working-directory: servidor/);
+  assert.match(ci, /run: \|\n\s+pip install --require-hashes --only-binary=:all: -r requirements-complexidade\.txt\n\s+echo "PHATI_COMPLEXIPY=\$\(command -v complexipy\)" >> "\$GITHUB_ENV"\n\s+working-directory: servidor/);
+  assert.match(ci, /if: \$\{\{ matrix\.parte == 2 && \(needs\.escopo\.outputs\.python != 'false' \|\| needs\.escopo\.outputs\.node != 'false'\) \}\}\n\s+run: \|\n\s+pip install/);
+  assert.match(ci, /\(matrix\.parte == 2 && needs\.escopo\.outputs\.node != 'false'\) \}\}/);
+  // A instalação e o PHATI_COMPLEXIPY vêm antes dos testes Node da parte 2, que rodam o teste de integração.
+  const posInstalar = ci.indexOf('requirements-complexidade.txt');
+  const posTurbo = ci.indexOf('name: Testes via Turborepo');
+  assert.ok(posInstalar > 0 && posTurbo > posInstalar, 'a instalação precisa vir antes dos testes via Turborepo');
+  assert.match(ci, /echo "PHATI_COMPLEXIPY=\$\(command -v complexipy\)" >> "\$GITHUB_ENV"/);
   assert.match(ci, /matrix\.parte == 2 && needs\.escopo\.outputs\.python != 'false' \}\}\n\s+run: npm run complexidade/);
-  assert.match(lerRaiz('servidor', 'requirements-complexidade.txt'), /^complexipy==9\.0\.0$/m);
+  assert.match(lerRaiz('servidor', 'requirements-complexidade.txt'), /^complexipy==9\.0\.0 --hash=sha256:ba4a2153db80daec004e3ac9a0fc151187a8e7d101de6deeca2d9faef550900f$/m);
+  assert.equal(JSON.parse(lerRaiz('turbo.json')).tasks['testes:node'].env.includes('PHATI_COMPLEXIPY'), true);
   // A ferramenta não entra na imagem do app: nem o lock nem o pyproject a trazem (um build com ela quebra o arm64, medido).
   assert.doesNotMatch(lerRaiz('servidor', 'requirements.lock.txt'), /complexipy/);
   assert.doesNotMatch(lerRaiz('servidor', 'pyproject.toml'), /complexipy/);
@@ -100,12 +108,24 @@ test('resolverBinario: PHATI_COMPLEXIPY vence o venv', () => {
   assert.equal(resolverBinario({ PHATI_COMPLEXIPY: '/x/complexipy' }, raiz), '/x/complexipy');
 });
 
-test('resolverBinario: usa o venv da raiz quando existe e o PATH sem ele', () => {
+test('resolverBinario: usa o venv da raiz quando existe', () => {
   const raiz = pastaTemporaria('complexidade-venv-');
   fs.mkdirSync(path.join(raiz, '.venv', 'bin'), { recursive: true });
   fs.writeFileSync(path.join(raiz, '.venv', 'bin', 'complexipy'), '');
   assert.equal(resolverBinario({}, raiz), path.join(raiz, '.venv', 'bin', 'complexipy'));
-  assert.equal(resolverBinario({}, os.tmpdir()), 'complexipy');
+});
+
+test('resolverBinario: sem PHATI_COMPLEXIPY e sem venv não acha nada pelo PATH (null, nunca nome solto)', () => {
+  assert.equal(resolverBinario({}, os.tmpdir()), null);
+});
+
+test('resolverBinario: PHATI_COMPLEXIPY relativo é recusado (null), para não resolver pelo diretório atual', () => {
+  assert.equal(resolverBinario({ PHATI_COMPLEXIPY: 'complexipy' }, os.tmpdir()), null);
+});
+
+test('executar sem binário resolvido sai com 2 (falha dura, não passa)', () => {
+  const rc = executar({ raiz: RAIZ, base: 'origin/dev', binario: null, arquivos: ['x.py'] });
+  assert.equal(rc, 2);
 });
 
 test('executar sem Python alterado passa sem chamar a ferramenta', () => {

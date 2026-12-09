@@ -481,8 +481,10 @@ def test_carga_da_0009_nao_mexe_em_esquema_ja_configurado(cenario):
 
 # Regressão do CI da PR #161: reverter a 0009 com linhas nas tabelas novas. Transação real (transaction=True): dentro de
 # uma transação de teste, linhas com FK diferida deixam evento de gatilho pendente e o ALTER TABLE da reversão recusa.
+# `catalogo_da_corrida` antes do `cenario`: um teste transacional anterior esvazia o catálogo (seed da migração de
+# `permissao`) e o `cenario` cria cargos que referenciam essas permissões (medido no CI: ForeignKeyViolation no setup).
 @pytest.mark.django_db(transaction=True)
-def test_reverter_0009_com_dados_nas_tabelas_novas_passa(cenario):
+def test_reverter_0009_com_dados_nas_tabelas_novas_passa(catalogo_da_corrida, cenario):
     camada = _camada_mat(cenario.x)
     criar_esquema(cenario.x, camada, [_base('area', 'numero')])
     assert AtributoEsperado.objects.filter(esquema__camada_esperada=camada).exists()

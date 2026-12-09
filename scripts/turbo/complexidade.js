@@ -4,9 +4,10 @@
 // que segue a definição de Cognitive Complexity de G. Ann Campbell (SonarSource). A ferramenta é o complexipy 9.0.0,
 // fixado em servidor/requirements-complexidade.txt, fora da imagem do app (doc: complexipy.com, "implements the
 // Cognitive Complexity metric by G. Ann Campbell").
-// Como achar o binário: PHATI_COMPLEXIPY vence; depois .venv/bin/complexipy da raiz; depois o PATH. Para instalar:
-// `pip install -r servidor/requirements-complexidade.txt`. Host sem wheel binário (ex.: aarch64 com Python 3.15) usa
-// PHATI_COMPLEXIPY apontando outro binário. Base: PHATI_BASE, padrão origin/dev.
+// Como achar o binário: PHATI_COMPLEXIPY (caminho absoluto) vence; depois .venv/bin/complexipy da raiz. Nunca o PATH:
+// nome solto resolve por diretório gravável. Para instalar: `pip install --require-hashes --only-binary=:all: -r
+// servidor/requirements-complexidade.txt`. Host sem wheel binário (ex.: aarch64 com Python 3.15) aponta PHATI_COMPLEXIPY
+// para outro binário. Base: PHATI_BASE, padrão origin/dev.
 // `--diff <base>` reprova só função nova ou que subiu contra a base: função antiga acima do teto, sem mudança, não reprova.
 // É o "código novo ou alterado" do Sonar. Falha dura: rc diferente de 0 reprova; ferramenta ausente ou base inexistente sai com 2.
 // Sem cache no Turborepo (task `complexidade`): o resultado depende da base, que não está nas entradas da tarefa.
@@ -28,11 +29,12 @@ function argumentos(base, arquivos) {
   return ['--diff', base, '--max-complexity-allowed', String(TETO), '--plain', ...arquivos];
 }
 
-// Binário: PHATI_COMPLEXIPY vence; depois o venv da raiz (como o tipos); depois o PATH (o CI instala por requirements-complexidade.txt).
+// Binário: PHATI_COMPLEXIPY absoluto vence; depois o venv da raiz (como o tipos). Sem nenhum dos dois, null: sai com 2.
+// Sem busca no PATH (S4036): um nome solto resolveria por qualquer diretório do PATH.
 function resolverBinario(env, raiz) {
-  if (env.PHATI_COMPLEXIPY) return env.PHATI_COMPLEXIPY;
+  if (env.PHATI_COMPLEXIPY && path.isAbsolute(env.PHATI_COMPLEXIPY)) return env.PHATI_COMPLEXIPY;
   const noVenv = path.join(raiz, '.venv', 'bin', 'complexipy');
-  return fs.existsSync(noVenv) ? noVenv : 'complexipy';
+  return fs.existsSync(noVenv) ? noVenv : null;
 }
 
 // Arquivos alterados contra a base, incluindo o não commitado e o novo ainda sem git add. Apagado sai (não existe no disco).
@@ -48,6 +50,10 @@ function executar({ raiz, base, binario, arquivos }) {
   if (arquivos.length === 0) {
     console.log(`complexidade: nenhum .py alterado contra ${base}; nada a medir`);
     return 0;
+  }
+  if (!binario) {
+    console.error('complexidade: não rodou: sem binário. Instale servidor/requirements-complexidade.txt em .venv da raiz ou aponte PHATI_COMPLEXIPY (caminho absoluto).');
+    return 2;
   }
   const r = spawnSync(binario, argumentos(base, arquivos), { cwd: raiz, stdio: 'inherit' });
   if (r.error) {
