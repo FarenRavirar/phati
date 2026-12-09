@@ -299,3 +299,17 @@ def test_concessao_nova_com_categoria_ativa_passa(cenario, admin, fabrica_pessoa
     alvo = fabrica_pessoa('Técnico com categoria ativa')
     concessao = delegacao.conceder(admin, alvo, cenario.cargos_x['tecnico'], cenario.f1, categorias=[geral])
     assert ConcessaoCategoria.objects.filter(concessao=concessao, categoria=geral).exists()
+
+
+def test_carga_de_fabrica_legada_sem_chave_ganha_a_chave_e_recarga_depois_de_renomear_mantem_a_identidade(cenario):
+    # Legada: 'Dado pessoal' criada sem chave. A carga dá a chave à mesma linha; renomeada, a recarga não cria outra.
+    CategoriaDado.objects.filter(empresa=cenario.x, nome=servico.NOME_CATEGORIA_PESSOAL).delete()
+    legada = CategoriaDado.objects.create(empresa=cenario.x, nome=servico.NOME_CATEGORIA_PESSOAL, chave=None)
+    servico.carregar_categorias_de_fabrica(cenario.x)
+    legada.refresh_from_db()
+    assert legada.chave == servico.CHAVE_CATEGORIA_PESSOAL
+    CategoriaDado.objects.filter(pk=legada.pk).update(nome='Dados sensíveis')
+    servico.carregar_categorias_de_fabrica(cenario.x)
+    assert list(CategoriaDado.objects.filter(empresa=cenario.x, chave=servico.CHAVE_CATEGORIA_PESSOAL).values_list('pk', 'nome')) == [
+        (legada.pk, 'Dados sensíveis')]
+    assert not CategoriaDado.objects.filter(empresa=cenario.x, nome=servico.NOME_CATEGORIA_PESSOAL).exists()

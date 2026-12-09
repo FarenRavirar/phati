@@ -38,7 +38,8 @@ def carregar_acoes_do_acervo(apps, schema_editor):
          for cargo_id in ids_administrador for codigo, _descricao, _delegavel in ACOES),
         ignore_conflicts=True,
     )
-    ids_curador = list(modelo_cargo.objects.filter(base='curador').values_list('pk', flat=True))
+    # Só o Curador de fábrica (`de_base`): cargo personalizado de base curador não ganha a ação por herança de base.
+    ids_curador = list(modelo_cargo.objects.filter(base='curador', de_base=True).values_list('pk', flat=True))
     modelo_cargo_permissao.objects.bulk_create(
         (modelo_cargo_permissao(cargo_id=cargo_id, permissao_id=ACAO_DO_CURADOR) for cargo_id in ids_curador),
         ignore_conflicts=True,

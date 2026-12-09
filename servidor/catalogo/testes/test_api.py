@@ -18,6 +18,7 @@ from django.utils import timezone
 
 from catalogo import revisao
 from catalogo.ingestao import Limites, MENSAGEM_TAMANHO
+from catalogo.padroes_pessoais import carregar_padroes_pessoais
 from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao,
                              RevisaoEstudo, Tema, VersaoCamada)
 from catalogo.testes.suporte_revisao import na_revisao_vigente
@@ -286,6 +287,27 @@ def test_previa_de_envio_vencido_e_recusada(camadas, mundo):
     resposta = _ler(mundo.operador, f'envios/{envio_id}')
     assert resposta.status_code == 422
     assert resposta.json()['erros'] == ['envio vencido']
+
+
+def test_previa_por_http_esconde_coluna_restrita_de_tecnica_sem_categoria(camadas, mundo, cenario, fabrica_pessoa, conceder_direto):
+    # 017 R34, pela URL real: técnica publica na fazenda mas não tem a categoria pessoal. A prévia responde 200 sem a coluna
+    # restrita (nem o nome, nem o tipo, nem o valor); o administrador vê a mesma coluna. Dado sintético.
+    carregar_padroes_pessoais(cenario.x)
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Publicadora sem categoria', base='tecnico', de_base=False)
+    CargoPermissao.objects.create(cargo=cargo, permissao_id='publicar_camada')
+    tecnica = fabrica_pessoa('Tecnica sem categoria')
+    conceder_direto(tecnica, cargo, cenario.x)
+    dados = geojson([{'type': 'Feature', 'properties': {'valor': 0, 'CPF do titular': 'SINTETICO-123'},
+                      'geometry': {'type': 'Point', 'coordinates': [-48.3, -10.7]}}])
+    envio_id = _envio_do_operador(mundo, dados)
+    resposta = _ler(tecnica, f'envios/{envio_id}')
+    assert resposta.status_code == 200, resposta.content
+    corpo = resposta.json()
+    assert corpo['colunas'] == ['valor']
+    assert [detalhe['nome'] for detalhe in corpo['colunas_detalhe']] == ['valor']
+    assert 'SINTETICO-123' not in resposta.content.decode()
+    administradora = _ler(mundo.operador, f'envios/{envio_id}')
+    assert 'CPF do titular' in administradora.json()['colunas']
 
 
 # --- 404 idêntico (R11) ------------------------------------------------------------------------------------------------

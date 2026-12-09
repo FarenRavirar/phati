@@ -18,7 +18,7 @@ from ninja.errors import HttpError
 from ninja.files import UploadedFile
 
 from catalogo import envios, publicacao
-from catalogo.atributos import atributos_visiveis, lidos_por_no, nos_que_leem
+from catalogo.atributos import lidos_por_no, nos_que_leem
 from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, classe_consultavel_da_camada, filtro_de_alcance,
                               revisoes_atuais, versoes_visiveis)
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao
@@ -234,8 +234,9 @@ def feicoes(request, camada_id: UUID, numero: int, limite: Annotated[int, parame
     filtro = filtro_de_alcance(alcance)
     # 017 R34/R35: coluna restrita que a pessoa não lê fica fora da lista, do filtro e da busca, como a oculta. Filtro e
     # busca casam só nas feições dos nós que leem a coluna; o valor de cada feição sai só com a leitura do nó dela (PR 149, P1).
-    visiveis = sorted(atributo.nome for atributo in atributos_visiveis(request.user, versao))
+    # Uma decisão só: `lidos_por_no` calculado uma vez; as colunas visíveis são a união dele (a mesma da validação e da execução).
     lidos_da_versao = lidos_por_no(request.user, versao)
+    visiveis = sorted(set().union(*lidos_da_versao.values()))
     if coluna is not None and (coluna not in visiveis or valor is None):
         raise HttpError(422, 'filtro_invalido')  # coluna oculta ou inexistente: 422, nunca "sem resultado" (R9)
     # `_indice`: ordinal da feição na versão COMPLETA (pela pk), calculado antes de filtrar, então não muda com filtro,

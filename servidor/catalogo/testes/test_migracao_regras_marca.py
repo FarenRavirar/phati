@@ -8,7 +8,9 @@ import pytest
 from django.apps import apps as apps_reais
 from django.db import DatabaseError, IntegrityError, connection, connections, transaction
 
-from catalogo.models import AtributoVersao, Camada, CamadaEsperada, Estudo, MarcaAtributo, Regra, Tema, VersaoCamada
+from catalogo.models import (
+    AtributoVersao, Camada, CamadaEsperada, Estudo, ItemRevisao, MarcaAtributo, Regra, RevisaoEstudo, Tema, VersaoCamada,
+)
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
 from permissao.categorias_dado import NOME_CATEGORIA_PESSOAL
 from permissao.contexto import fixar_contexto
@@ -37,8 +39,42 @@ def legado(cenario, fabrica_pessoa):
     return SimpleNamespace(esperada=esperada, versao=versao)
 
 
+@pytest.fixture
+def vinculo_so_no_item(cenario, fabrica_pessoa):
+    """Vínculo só no item da revisão: a camada publicada não tem camada esperada; o item liga APR2 (PR 149, P1)."""
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo do item')
+    esperada = CamadaEsperada.objects.create(
+        tema=tema, empresa=cenario.x, sigla='APR2', nome='APR2', geometrias=['poligono'], obrigatoriedade='opcional',
+        ordem_cadastro=2, ordem_desenho=2,
+    )
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo do item')
+    camada = Camada.objects.create(estudo=estudo, empresa=cenario.x, fazenda=cenario.f1, nome='Camada sem vínculo')
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa=cenario.x, fazenda=cenario.f1, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintético', hash_original='b' * 64, caminho_original='originais/y.bin',
+        enviada_por=fabrica_pessoa('Quem envia o item'),
+    )
+    AtributoVersao.objects.create(versao=versao, empresa=cenario.x, fazenda=cenario.f1, nome='CPF do titular')
+    revisao = RevisaoEstudo.objects.create(
+        empresa=cenario.x, fazenda=cenario.f1, estudo=estudo, numero=1, criada_por=fabrica_pessoa('Quem revisa o item'),
+    )
+    ItemRevisao.objects.create(
+        revisao=revisao, camada=camada, versao=versao, estudo=estudo, empresa=cenario.x, fazenda=cenario.f1,
+        camada_esperada=esperada,
+    )
+    return SimpleNamespace(esperada=esperada)
+
+
 def _rodar_carga():
     migracao._carregar_padroes_e_marcar(apps_reais, None)
+
+
+def test_carga_marca_o_vinculo_que_so_existe_no_item_da_revisao(vinculo_so_no_item, cenario):
+    _rodar_carga()
+    marcas = MarcaAtributo.objects.filter(empresa=cenario.x, camada_esperada=vinculo_so_no_item.esperada, nome='CPF do titular')
+    assert [m.categoria_dado.nome for m in marcas] == [NOME_CATEGORIA_PESSOAL]  # uma marca só, com a categoria pessoal
+    _rodar_carga()
+    assert MarcaAtributo.objects.filter(empresa=cenario.x, camada_esperada=vinculo_so_no_item.esperada).count() == 1
 
 
 def test_carga_grava_os_nove_padroes_de_fabrica_por_empresa(cenario):
@@ -72,6 +108,7 @@ def test_padrao_casa_palavra_inteira_e_ignora_acento_e_caixa():
     assert migracao._casa('RG do titular', 'rg')
     assert migracao._casa('E-mail', 'e mail')
     assert migracao._casa('Endereço pessoal', 'endereco pessoal')
+    assert migracao._casa('CPF–contato', 'cpf')  # travessão separa, igual à cópia de `padroes_pessoais`
     # Negativos: palavra dentro de outra não casa; nome vazio e padrão vazio não casam.
     assert not migracao._casa('organizacao', 'rg')
     assert not migracao._casa('', 'cpf')
@@ -125,9 +162,11 @@ def test_papel_app_so_ve_regras_da_empresa_do_escopo(catalogo_da_corrida, cenari
 def test_papel_app_nao_apaga_regra(catalogo_da_corrida, cenario):
     # C6: sem DELETE em catalogo_regra. A tentativa do papel app é recusada pelo banco.
     regra = Regra.objects.create(empresa=cenario.x, codigo='nao_apaga', tipo='classificacao', parametros={'padrao': 'z'})
-    with pytest.raises(DatabaseError), transaction.atomic(using='app'), connections['app'].cursor() as consulta:
+    with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
         fixar_contexto(consulta, '', str(cenario.x.pk), '', '')
-        consulta.execute('DELETE FROM catalogo_regra WHERE id = %s', [regra.pk])
+        # Savepoint próprio: a recusa do banco desfaz só o DELETE e a transação externa segue íntegra.
+        with pytest.raises(DatabaseError), transaction.atomic(using='app'):
+            consulta.execute('DELETE FROM catalogo_regra WHERE id = %s', [regra.pk])
     assert Regra.objects.filter(pk=regra.pk).exists()
 
 
@@ -178,9 +217,11 @@ def test_so_fazenda_de_outra_empresa_nao_le_regra_nem_marca_de_x(catalogo_da_cor
 @pytest.mark.django_db(transaction=True, databases=['default', 'app'])
 def test_so_fazenda_nao_grava_regra_na_empresa(catalogo_da_corrida, cenario):
     # Negativo de escrita: a leitura por fazenda não alarga INSERT. Só `app.empresas` escreve.
-    with pytest.raises(DatabaseError), transaction.atomic(using='app'), connections['app'].cursor() as consulta:
+    with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
         fixar_contexto(consulta, '', '', str(cenario.x.pk), '')
-        consulta.execute(
-            'INSERT INTO catalogo_regra (empresa_id, codigo, versao, tipo, parametros, mensagem, criado_em) '
-            "VALUES (%s, 'escrita_so_fazenda', 1, 'classificacao', '{}', '', now())", [cenario.x.pk],
-        )
+        # Savepoint próprio: a recusa do banco desfaz só o INSERT e a transação externa segue íntegra.
+        with pytest.raises(DatabaseError), transaction.atomic(using='app'):
+            consulta.execute(
+                'INSERT INTO catalogo_regra (empresa_id, codigo, versao, tipo, parametros, mensagem, criado_em) '
+                "VALUES (%s, 'escrita_so_fazenda', 1, 'classificacao', '{}', '', now())", [cenario.x.pk],
+            )

@@ -17,9 +17,9 @@ def test_carga_de_fabrica_cria_a_categoria_e_os_nove_padroes(cenario):
     carregar_padroes_pessoais(cenario.x)
     assert CategoriaDado.objects.filter(empresa=cenario.x, nome=NOME_CATEGORIA_PESSOAL).count() == 1
     assert Regra.objects.filter(empresa=cenario.x, tipo='classificacao').count() == 9
-    assert {'cpf', 'cnpj', 'rg', 'titular', 'proprietario', 'telefone', 'e mail', 'email', 'endereco pessoal'} == set(
-        padroes_vivos(cenario.x.pk)
-    )
+    assert set(padroes_vivos(cenario.x.pk)) == {
+        'cpf', 'cnpj', 'rg', 'titular', 'proprietario', 'telefone', 'e mail', 'email', 'endereco pessoal'
+    }
 
 
 def test_seed_rodado_duas_vezes_nao_duplica(cenario):
@@ -53,6 +53,10 @@ def test_criar_empresa_ja_nasce_com_os_padroes_de_fabrica(plataforma, cpf_novo):
     ('RG do titular', 'rg', True),
     ('E-MAIL', 'e mail', True),
     ('endereço pessoal', 'endereco pessoal', True),
+    ('CPF–contato', 'cpf', True),  # travessão (en dash) separa, como o hífen
+    ('CPF-contato', 'cpf', True),
+    ('Endereço pessoal', 'endereco pessoal', True),  # ç em NFD: a marca combinante não quebra a palavra
+    ('CPFcontato', 'cpf', False),  # sem separador, é uma palavra só
     ('Organização', 'rg', False),
     ('Área total', 'cpf', False),
     ('', 'cpf', False),

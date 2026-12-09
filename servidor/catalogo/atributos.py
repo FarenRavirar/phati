@@ -63,12 +63,39 @@ def nomes_lidos(pessoa, empresa_id, fazenda_id, camadas_esperadas_ids, nomes, no
     return _lidos(pessoa, empresa_id, fazenda_id, no, restricoes)
 
 
-def _camadas_esperadas_da_versao(versao):
+def lidas_com_vinculo(pessoa, versao, nomes, camada_esperada_id, item_pk):
+    """Nomes de `nomes` (colunas da versão, visíveis ou não) que `pessoa` lê em algum nó com feição, com o vínculo PROPOSTO
+    (`camada_esperada_id`, ou None) no lugar do vínculo do item `item_pk`, que está sendo trocado. Os vínculos dos demais
+    itens e o da camada seguem valendo. Coluna que a pessoa não lê fica de fora: como inexistente, sem revelar que existe.
+    Coluna sem restrição sempre entra (oculta ou não); a restrição de cada uma sai do mesmo `_restricoes_de`."""
+    camadas = _camadas_esperadas_da_versao(versao, excluir_item=item_pk)
+    if camada_esperada_id is not None:
+        camadas.add(camada_esperada_id)
+    restricoes = _restricoes_de(versao.empresa_id, camadas, list(nomes))
+    ids = _nos_com_feicao(versao)
+    nos = SubArea.objects.in_bulk(ids - {None})
+    return set().union(*(_lidos(pessoa, versao.empresa_id, versao.fazenda_id, nos.get(chave), restricoes) for chave in ids))
+
+
+def marcas_lidas(pessoa, item):
+    """(coluna de divisão, coluna de cultura) do item de trabalho que `pessoa` lê; a que ela não lê sai como ''. Mesma
+    decisão de `lidas_com_vinculo`, com o vínculo do próprio item. Nome restrito não vai à tela nem ao navegador (017 R34)."""
+    nomes = {nome for nome in (item.coluna_no, item.coluna_cultura) if nome}
+    if not nomes:
+        return '', ''
+    lidos = lidas_com_vinculo(pessoa, item.versao, nomes, item.camada_esperada_id, None)
+    return (item.coluna_no if item.coluna_no in lidos else ''), (item.coluna_cultura if item.coluna_cultura in lidos else '')
+
+
+def _camadas_esperadas_da_versao(versao, excluir_item=None):
     """Camadas esperadas da versão: a da camada e a gravada nos itens da revisão na publicação (`ItemRevisao`). Uma
     versão publicada como prevista nasce com `Camada.camada_esperada` nulo; a marca vale pelo item (C3, achado do PR 149).
-    União, não escolha: a marca de qualquer uma delas restringe."""
+    União, não escolha: a marca de qualquer uma delas restringe. `excluir_item`: o vínculo desse item não conta (troca)."""
     ids = {versao.camada.camada_esperada_id} - {None}
-    ids.update(ItemRevisao.objects.filter(versao=versao, camada_esperada__isnull=False).values_list('camada_esperada_id', flat=True))
+    itens = ItemRevisao.objects.filter(versao=versao, camada_esperada__isnull=False)
+    if excluir_item is not None:
+        itens = itens.exclude(pk=excluir_item)
+    ids.update(itens.values_list('camada_esperada_id', flat=True))
     return ids
 
 
@@ -102,27 +129,35 @@ def _lidos(pessoa, empresa_id, fazenda_id, no, restricoes):
     alvo = Alvo(empresa_id, fazenda_id, no.pk, no.caminho) if no is not None else Alvo(empresa_id, fazenda_id)
     vinculos = memoria_de(pessoa).vinculos
     return {
-        nome for nome, (restrito, categoria) in restricoes.items()
-        if not restrito or any(_le(vinculo, alvo, categoria) for vinculo in vinculos)
+        nome for nome, (restrito, categorias) in restricoes.items()
+        if not restrito or all(any(_le(vinculo, alvo, categoria) for vinculo in vinculos) for categoria in categorias)
     }
 
 
 def _categorias_das_marcas(empresa_id, camadas_esperadas_ids):
+    """{nome: categorias de TODAS as marcas com categoria desse nome nas camadas dadas}. Vínculos diferentes da mesma versão
+    (ItemRevisao) podem marcar o mesmo nome com categorias distintas: nenhuma some (PR 149, P1 de 500549e)."""
     if not camadas_esperadas_ids:
         return {}
     marcas = MarcaAtributo.objects.filter(
         empresa_id=empresa_id, camada_esperada_id__in=camadas_esperadas_ids, categoria_dado__isnull=False,
     ).select_related('categoria_dado')
-    return {marca.nome: marca.categoria_dado for marca in marcas}
+    categorias = {}
+    for marca in marcas:
+        lista = categorias.setdefault(marca.nome, [])
+        if all(existente.pk != marca.categoria_dado.pk for existente in lista):
+            lista.append(marca.categoria_dado)
+    return categorias
 
 
 def _restricao(nome, marcas, padroes, categoria_pessoal):
-    """(restrito?, categoria efetiva). Categoria `None` com restrição significa que a empresa não tem a categoria pessoal."""
+    """(restrito?, categorias exigidas). Quem lê precisa de TODAS (regra mais restritiva, fail-closed). Categoria `None` na
+    lista significa que a empresa não tem a categoria pessoal: só a base sem categoria lê."""
     if nome in marcas:
-        return True, marcas[nome]
+        return True, tuple(marcas[nome])
     if casa_algum_padrao(nome, padroes):
-        return True, categoria_pessoal
-    return False, None
+        return True, (categoria_pessoal,)
+    return False, ()
 
 
 def _le(vinculo, alvo, categoria):

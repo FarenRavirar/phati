@@ -24,8 +24,11 @@ PREFIXO_CODIGO = 'pessoal_'
 
 
 def _tokens(texto):
-    sem_acento = unicodedata.normalize('NFKD', texto).encode('ascii', 'ignore').decode()
-    return re.findall(r'[a-z0-9]+', sem_acento.lower())
+    # Acento sai antes de separar (marca combinante não quebra a palavra); depois, qualquer caractere que não é letra
+    # nem dígito separa, travessão incluso (`CPF–contato` e `CPF-contato` dão os mesmos tokens).
+    sem_marca = ''.join(c for c in unicodedata.normalize('NFKD', texto) if not unicodedata.combining(c))
+    palavras = (p.encode('ascii', 'ignore').decode().lower() for p in re.findall(r'[^\W_]+', sem_marca))
+    return [p for p in palavras if p]
 
 
 def casa(nome, padrao):

@@ -16,7 +16,7 @@ from catalogo.area import resolver_divisao
 from catalogo.atributos import atributos_visiveis, nomes_lidos
 from catalogo.exportacao_area import exportar_area
 from catalogo.envios import criar_envio
-from catalogo.models import AtributoVersao, CamadaEsperada, ItemRevisao, MarcaAtributo
+from catalogo.models import AtributoVersao, Camada, CamadaEsperada, EnvioCamada, ItemRevisao, MarcaAtributo
 from catalogo.publicacao import ler_previa, publicar_envio
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
 from catalogo.testes.suporte_area import atributo, feicao, nova_camada
@@ -206,6 +206,29 @@ def test_previa_com_a_categoria_mostra_a_coluna_restrita(camadas, mundo):
     assert COLUNA_PESSOAL in previa['colunas']
 
 
+def test_previa_usa_a_marca_da_camada_esperada_do_destino_ja_vinculado(camadas, mundo, cenario):
+    # Envio sem vínculo próprio, mas com destino (camada publicada) já ligado a uma camada esperada que marca a coluna:
+    # a marca vale na prévia (PR 149, P-prévia). Negativo: a técnica sem categoria não lê; o administrador lê.
+    esperada = CamadaEsperada.objects.create(
+        tema=mundo.estudo.tema, empresa=cenario.x, sigla='DEST', nome='Destino', geometrias=['poligono'],
+        obrigatoriedade='opcional', ordem_cadastro=3, ordem_desenho=3,
+    )
+    MarcaAtributo.objects.create(empresa=cenario.x, camada_esperada=esperada, nome=COLUNA_MARCADA, categoria_dado=mundo.categoria)
+    destino = Camada.objects.create(
+        estudo=mundo.estudo, empresa=cenario.x, fazenda=cenario.f1, nome='Destino vinculado', camada_esperada=esperada,
+    )
+    dados = json.dumps({'type': 'FeatureCollection', 'features': [{
+        'type': 'Feature', 'properties': {COLUNA_COMUM: 'soja', COLUNA_MARCADA: 'renda sintetica'},
+        'geometry': {'type': 'Point', 'coordinates': [-48.3, -10.7]},
+    }]}).encode()
+    envio = criar_envio(mundo.admin, mundo.f1, dados, nome_original='camada.geojson')
+    EnvioCamada.objects.filter(pk=envio.pk).update(camada=destino)
+    envio.refresh_from_db()
+    assert envio.camada_esperada_id is None  # sem vínculo próprio: só o destino traz a marca
+    assert COLUNA_MARCADA not in ler_previa(envio, mundo.tecnica)['colunas']
+    assert COLUNA_MARCADA in ler_previa(envio, mundo.admin)['colunas']
+
+
 def test_publicacao_nao_quebra_para_quem_envia_sem_a_categoria(camadas, mundo, cenario, fabrica_pessoa, conceder_direto):
     # Trava da pergunta do coordenador: esconder a coluna na prévia não pode impedir a publicação de quem envia.
     cargo = Cargo.objects.create(empresa=cenario.x, nome='Publicadora sem categoria', base='tecnico', de_base=False)
@@ -341,9 +364,9 @@ def test_escolher_cultura_que_quem_edita_nao_le_segue_recusada(mundo, cenario, f
     servico_revisao, nova = revisao_em_analise_com_cultura_restrita
     editora = _editora_sem_categoria(mundo, cenario, fabrica_pessoa, conceder_direto)
     item = ItemRevisao.objects.get(revisao=nova)
+    edicao = _edicao_da(nova)
     with pytest.raises(RecusaRevisao, match='não existe no arquivo'):
-        servico_revisao.editar_item(editora, nova, item, _edicao_da(nova),
-                                    coluna_cultura=COLUNA_PESSOAL)
+        servico_revisao.editar_item(editora, nova, item, edicao, coluna_cultura=COLUNA_PESSOAL)
 
 
 # --- categoria só no nó A (T1): exportação, cultura do nó B, prévia (PR 149, P1 e item 3 da revisão) --------------------

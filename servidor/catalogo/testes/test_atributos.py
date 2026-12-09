@@ -230,3 +230,86 @@ def test_categoria_nova_com_o_nome_antigo_nao_libera_a_coluna_pessoal(acervo, ce
     tecnico = fabrica_pessoa('Tecnica com a categoria de nome antigo')
     conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1, categorias=(nova,))
     assert COLUNA_PESSOAL not in _nomes(tecnico, acervo.versao)
+
+
+def _segunda_camada_esperada_na_versao(acervo, cenario, fabrica_pessoa):
+    """Um segundo vínculo de camada esperada para a mesma versão, por um item de revisão (vínculo novo ou antigo)."""
+    from catalogo.testes.suporte_area import item, revisao
+    esperada = CamadaEsperada.objects.create(
+        tema=acervo.esperada.tema, empresa=cenario.x, sigla='AEF', nome='AEF', geometrias=['poligono'],
+        obrigatoriedade='opcional', ordem_cadastro=2, ordem_desenho=2,
+    )
+    estudo = acervo.versao.camada.estudo
+    item(revisao(estudo, fabrica_pessoa('Revisora'), estado='em_analise'), acervo.versao.camada, acervo.versao,
+         camada_esperada=esperada)
+    return esperada
+
+
+def test_marcas_de_vinculos_diferentes_exigem_todas_as_categorias(acervo, cenario, fabrica_pessoa, conceder_direto,
+                                                                  padroes_de_fabrica):
+    # PR 149 (P1 de 500549e): a mesma coluna marcada "Geral" num vínculo e "Dado pessoal" noutro. Quem tem só "Geral" não lê;
+    # quem tem as duas lê (regra mais restritiva, fail-closed).
+    geral = CategoriaDado.objects.get(empresa=cenario.x, nome='Geral')
+    outra = _segunda_camada_esperada_na_versao(acervo, cenario, fabrica_pessoa)
+    MarcaAtributo.objects.create(empresa=cenario.x, camada_esperada=acervo.esperada, nome=COLUNA_COMUM, categoria_dado=geral)
+    MarcaAtributo.objects.create(empresa=cenario.x, camada_esperada=outra, nome=COLUNA_COMUM, categoria_dado=padroes_de_fabrica)
+    so_geral = fabrica_pessoa('Tecnica so com Geral')
+    conceder_direto(so_geral, cenario.cargos_x['tecnico'], cenario.f1, categorias=(geral,))
+    so_pessoal = fabrica_pessoa('Tecnica so com Dado pessoal')
+    conceder_direto(so_pessoal, cenario.cargos_x['tecnico'], cenario.f1, categorias=(padroes_de_fabrica,))
+    as_duas = fabrica_pessoa('Tecnica com as duas')
+    conceder_direto(as_duas, cenario.cargos_x['tecnico'], cenario.f1, categorias=(geral, padroes_de_fabrica))
+    assert COLUNA_COMUM not in _nomes(so_geral, acervo.versao)
+    assert COLUNA_COMUM not in _nomes(so_pessoal, acervo.versao)
+    assert COLUNA_COMUM in _nomes(as_duas, acervo.versao)
+    administradora = fabrica_pessoa('Administradora')
+    conceder_direto(administradora, cenario.cargos_x['administrador'], cenario.x)
+    assert COLUNA_COMUM in _nomes(administradora, acervo.versao)
+
+
+def test_marca_com_categoria_nula_em_outro_vinculo_nao_libera_nem_restringe(acervo, cenario, fabrica_pessoa, conceder_direto,
+                                                                            padroes_de_fabrica):
+    # Caminho infeliz: marca só de rótulo (categoria nula) num vínculo não conta como restrição nem some com a outra.
+    geral = CategoriaDado.objects.get(empresa=cenario.x, nome='Geral')
+    outra = _segunda_camada_esperada_na_versao(acervo, cenario, fabrica_pessoa)
+    MarcaAtributo.objects.create(empresa=cenario.x, camada_esperada=acervo.esperada, nome=COLUNA_COMUM, categoria_dado=geral)
+    MarcaAtributo.objects.create(empresa=cenario.x, camada_esperada=outra, nome=COLUNA_COMUM, rotulo_do_mapa=True)
+    tecnica = fabrica_pessoa('Tecnica sem Geral')
+    conceder_direto(tecnica, cenario.cargos_x['tecnico'], cenario.f1)
+    assert COLUNA_COMUM not in _nomes(tecnica, acervo.versao)
+
+
+def test_versao_sem_feicao_decide_no_nivel_da_fazenda(acervo, cenario, fabrica_pessoa, conceder_direto, padroes_de_fabrica):
+    # Nó sem feição: a versão sem feição tem a chave None (a fazenda), e a concessão de nó não lê a coluna restrita nela.
+    tecnico = fabrica_pessoa('Tecnica so no talhao, versao sem feicao')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.t1, categorias=(padroes_de_fabrica,))
+    assert lidos_por_no(tecnico, acervo.versao) == {None: frozenset({COLUNA_COMUM, 'Area'})}
+
+
+def test_camada_sem_camada_esperada_segue_a_restricao_pelo_padrao(acervo, cenario, fabrica_pessoa, conceder_direto,
+                                                               padrao_sem_categoria):
+    # Camada sem vínculo com camada esperada: sem marca, o padrão pessoal vivo ainda restringe a coluna pessoal.
+    Camada.objects.filter(pk=acervo.versao.camada_id).update(camada_esperada=None)
+    tecnico = fabrica_pessoa('Tecnica de camada sem vinculo')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1)
+    assert _nomes(tecnico, acervo.versao) == [COLUNA_COMUM, 'Area']
+
+
+@pytest.mark.parametrize('primeira', ['geral', 'pessoal'])
+def test_resultado_da_restricao_nao_depende_da_ordem_das_marcas(acervo, cenario, fabrica_pessoa, conceder_direto,
+                                                               padroes_de_fabrica, primeira):
+    # PR 149 (P1): a mesma coluna marcada com categorias diferentes em dois vínculos. A ordem em que as marcas entram não muda
+    # quem lê: quem tem só "Geral" não lê; quem tem as duas lê.
+    geral = CategoriaDado.objects.get(empresa=cenario.x, nome='Geral')
+    outra = _segunda_camada_esperada_na_versao(acervo, cenario, fabrica_pessoa)
+    pares = [(acervo.esperada, geral), (outra, padroes_de_fabrica)]
+    if primeira == 'pessoal':
+        pares.reverse()
+    for esperada, categoria in pares:
+        MarcaAtributo.objects.create(empresa=cenario.x, camada_esperada=esperada, nome=COLUNA_COMUM, categoria_dado=categoria)
+    so_geral = fabrica_pessoa('Tecnica so com Geral na ordem')
+    conceder_direto(so_geral, cenario.cargos_x['tecnico'], cenario.f1, categorias=(geral,))
+    as_duas = fabrica_pessoa('Tecnica com as duas na ordem')
+    conceder_direto(as_duas, cenario.cargos_x['tecnico'], cenario.f1, categorias=(geral, padroes_de_fabrica))
+    assert COLUNA_COMUM not in _nomes(so_geral, acervo.versao)
+    assert COLUNA_COMUM in _nomes(as_duas, acervo.versao)

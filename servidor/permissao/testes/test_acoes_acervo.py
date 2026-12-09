@@ -57,6 +57,35 @@ def test_categoria_pessoal_da_migracao_para_empresa_existente_roda_duas_vezes(ce
     assert CategoriaDado.objects.filter(empresa=cenario.x, nome=NOME_CATEGORIA_PESSOAL).count() == 1
 
 
+def test_categoria_pessoal_legada_sem_chave_ganha_a_chave_com_o_mesmo_id(cenario):
+    # Legada: criada antes da coluna `chave`, sem ela. A carga atribui 'pessoal' à mesma linha, sem criar outra.
+    CategoriaDado.objects.filter(empresa=cenario.x, nome=NOME_CATEGORIA_PESSOAL).delete()
+    legada = CategoriaDado.objects.create(empresa=cenario.x, nome=NOME_CATEGORIA_PESSOAL, chave=None)
+    migracao.carregar_categoria_pessoal(apps_reais, None)
+    legada.refresh_from_db()
+    assert legada.chave == 'pessoal'
+    assert list(CategoriaDado.objects.filter(empresa=cenario.x, chave='pessoal').values_list('pk', flat=True)) == [legada.pk]
+
+
+def test_recarga_depois_de_renomear_nao_cria_outra_identidade(cenario):
+    CategoriaDado.objects.filter(empresa=cenario.x, nome=NOME_CATEGORIA_PESSOAL).delete()
+    legada = CategoriaDado.objects.create(empresa=cenario.x, nome=NOME_CATEGORIA_PESSOAL, chave=None)
+    migracao.carregar_categoria_pessoal(apps_reais, None)
+    CategoriaDado.objects.filter(pk=legada.pk).update(nome='Dados sensíveis')
+    migracao.carregar_categoria_pessoal(apps_reais, None)
+    assert list(CategoriaDado.objects.filter(empresa=cenario.x, chave='pessoal').values_list('pk', 'nome')) == [
+        (legada.pk, 'Dados sensíveis')]
+    assert not CategoriaDado.objects.filter(empresa=cenario.x, nome=NOME_CATEGORIA_PESSOAL).exists()
+
+
+def test_cargo_personalizado_de_base_curador_nao_ganha_a_acao(cenario):
+    # Negativo: cargo personalizado de base curador (de_base falso) não recebe a ação; o Curador de fábrica recebe.
+    personalizado = Cargo.objects.create(empresa=cenario.x, nome='Curador personalizado', base='curador')
+    migracao.carregar_acoes_do_acervo(apps_reais, None)
+    assert _permissoes_do_cargo(personalizado) == set()
+    assert _permissoes_do_cargo(cenario.cargos_x['curador']) == {'ver_resultado_conferencia'}
+
+
 @pytest.mark.parametrize('codigo', SO_DO_ADMINISTRADOR)
 def test_curador_de_fabrica_nao_decide_as_acoes_so_do_administrador(cenario, fabrica_pessoa, conceder_direto, codigo):
     # Negativo (R43): o Curador de fábrica não ganha as cinco ações que são só do Administrador.

@@ -47,8 +47,10 @@ PADROES_DE_FABRICA = (
 
 
 def _tokens(texto):
-    sem_acento = unicodedata.normalize('NFKD', texto).encode('ascii', 'ignore').decode()
-    return re.findall(r'[a-z0-9]+', sem_acento.lower())
+    # Cópia de `catalogo.padroes_pessoais._tokens` (congelada): acento sai antes de separar; travessão separa.
+    sem_marca = ''.join(c for c in unicodedata.normalize('NFKD', texto) if not unicodedata.combining(c))
+    palavras = (p.encode('ascii', 'ignore').decode().lower() for p in re.findall(r'[^\W_]+', sem_marca))
+    return [p for p in palavras if p]
 
 
 def _casa(nome, padrao):
@@ -107,6 +109,7 @@ def _carregar_padroes_e_marcar(apps, schema_editor):
     modelo_regra = apps.get_model('catalogo', 'Regra')
     modelo_marca = apps.get_model('catalogo', 'MarcaAtributo')
     modelo_atributo = apps.get_model('catalogo', 'AtributoVersao')
+    modelo_item = apps.get_model('catalogo', 'ItemRevisao')
     modelo_categoria = apps.get_model('permissao', 'CategoriaDado')
     for empresa in modelo_empresa.objects.all():
         # Pela chave estável (PR 149 P2): a categoria pode ter sido renomeada; o nome só serve à criação de fábrica.
@@ -123,9 +126,19 @@ def _carregar_padroes_e_marcar(apps, schema_editor):
             for regra in modelo_regra.objects.filter(empresa=empresa, tipo='classificacao', arquivada_em__isnull=True)
         ]
         ja_marcados = set(modelo_marca.objects.filter(empresa=empresa).values_list('camada_esperada_id', 'nome'))
-        candidatos = modelo_atributo.objects.filter(
+        # Pares (camada esperada, nome) da versão publicada e dos vínculos gravados nos itens da revisão (PR 149, P1): a
+        # camada esperada que só existe no item também recebe a marca. União por conjunto: nada duplicado.
+        candidatos = set(modelo_atributo.objects.filter(
             empresa=empresa, versao__camada__camada_esperada__isnull=False,
-        ).values_list('versao__camada__camada_esperada_id', 'nome')
+        ).values_list('versao__camada__camada_esperada_id', 'nome'))
+        vinculos = list(modelo_item.objects.filter(
+            empresa=empresa, camada_esperada__isnull=False,
+        ).values_list('camada_esperada_id', 'versao_id'))
+        nomes_da_versao = {}
+        for versao_id, nome in modelo_atributo.objects.filter(
+                empresa=empresa, versao_id__in={versao for _camada, versao in vinculos}).values_list('versao_id', 'nome'):
+            nomes_da_versao.setdefault(versao_id, []).append(nome)
+        candidatos.update((camada, nome) for camada, versao in vinculos for nome in nomes_da_versao.get(versao, []))
         novas = sorted({(camada, nome) for camada, nome in candidatos if any(_casa(nome, p) for p in padroes)} - ja_marcados)
         modelo_marca.objects.bulk_create(
             [modelo_marca(empresa=empresa, camada_esperada_id=camada, nome=nome, categoria_dado=categoria,

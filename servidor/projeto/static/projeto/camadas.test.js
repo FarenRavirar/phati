@@ -10,7 +10,7 @@ const {
   erroDoArquivo, formatarArea, nosAtingidos, marcarOcupado, mostrarFinal, linhaDaColuna, rotuloDoServidor, iniciarEnvio,
   camadasPorEstudo, preencherCamadasEsperadas, preencherTemaDoEstudo, camadasDoEstudo, camadaDaEsperada,
   preencherCamadasDoEstudo, preencherNomeDaCamada, guardarNomeDaPessoa, nomeDaPessoa, iniciarConfirmacao,
-  MANTER_DIVISAO, MANTER_LIMITE, MANTER_CULTURA,
+  MANTER_DIVISAO, MANTER_LIMITE, MANTER_CULTURA, atualizarDivisao, atualizarHabilitacaoCultura,
 } = require('./camadas.js');
 
 const PROJETO = path.join(__dirname, '..', '..');
@@ -717,8 +717,8 @@ const POR_ESTUDO_V4 = {
     { valor: '4', rotulo: 'OUT · Outra' },
     { valor: '5', rotulo: 'SEM · Sem camada' },
   ], camadas_do_estudo: [
-    { valor: 'publico-1', rotulo: 'APP 2025', camada_esperada: 3, coluna_no: 'no', coluna_cultura: 'cult', limite: true, tem_item: true },
-    { valor: 'publico-2', rotulo: 'APP 2026', camada_esperada: 4, coluna_no: '', coluna_cultura: '', limite: null, tem_item: false },
+    { valor: 'publico-1', rotulo: 'APP 2025', camada_esperada: 3, coluna_no: 'no', tem_divisao: true, coluna_cultura: 'cult', limite: true, tem_item: true },
+    { valor: 'publico-2', rotulo: 'APP 2026', camada_esperada: 4, coluna_no: '', tem_divisao: false, coluna_cultura: '', limite: null, tem_item: false },
   ] },
   8: { tema: 'Topografia', url: '/empresa/1/fazenda/2/estudo/8', camadas: [], camadas_do_estudo: [] },
 };
@@ -1044,4 +1044,58 @@ test('V4: a URL de Voltar ao estudo usa o estudo capturado antes do POST', async
   }
   assert.equal(elementos['final-estudo'].href, '/empresa/1/fazenda/2/estudo/7');
   assert.equal(elementos['final-estudo'].hidden, false);
+});
+
+// 017 R34 (PR 149, P-divisão): a divisão que a pessoa não lê vem sem o nome. "Manter" continua, sem nome e sem coluna.
+function documentoComDivisao() {
+  const seletores = {};
+  for (const id of ['campo_coluna_no', 'campo_coluna_cultura']) {
+    seletores[id] = { value: '', disabled: false, children: [], replaceChildren(...filhos) { this.children = filhos; } };
+  }
+  return {
+    seletores,
+    getElementById: (id) => seletores[id] || null,
+    createElement: (tag) => ({ tagName: tag, value: '', textContent: '' }),
+  };
+}
+
+test('divisão que a pessoa não lê: "Manter divisão atual" fica selecionado, sem o nome da coluna', () => {
+  const documento = documentoComDivisao();
+  const porEstudo = { 7: { camadas_do_estudo: [{ valor: 'c1', rotulo: 'APP', coluna_no: '', tem_divisao: true }] } };
+  atualizarDivisao(documento, ['talhao'], porEstudo, '7', 'c1');
+  const seletor = documento.seletores.campo_coluna_no;
+  assert.equal(seletor.value, MANTER_DIVISAO);
+  assert.deepEqual(seletor.children.map((opcao) => opcao.textContent), ['Manter divisão atual', 'Sem divisão por coluna', 'talhao']);
+});
+
+test('divisão lida pela pessoa: o nome sai no rótulo de "Manter"', () => {
+  const documento = documentoComDivisao();
+  const porEstudo = { 7: { camadas_do_estudo: [{ valor: 'c1', rotulo: 'APP', coluna_no: 'talhao', tem_divisao: true }] } };
+  atualizarDivisao(documento, ['talhao'], porEstudo, '7', 'c1');
+  assert.equal(documento.seletores.campo_coluna_no.value, MANTER_DIVISAO);
+  assert.equal(documento.seletores.campo_coluna_no.children[0].textContent, 'Manter divisão atual (talhao)');
+});
+
+test('camada sem divisão no item: sem "Manter" e com "Sem divisão" selecionado', () => {
+  const documento = documentoComDivisao();
+  const porEstudo = { 7: { camadas_do_estudo: [{ valor: 'c1', rotulo: 'APP', coluna_no: '', tem_divisao: false }] } };
+  atualizarDivisao(documento, ['talhao'], porEstudo, '7', 'c1');
+  assert.equal(documento.seletores.campo_coluna_no.value, '');
+  assert.equal(documento.seletores.campo_coluna_no.children.some((opcao) => opcao.textContent.startsWith('Manter')), false);
+});
+
+test('cultura habilita com "Manter" quando a divisão existe mesmo sem o nome legível', () => {
+  const documento = documentoComDivisao();
+  documento.seletores.campo_coluna_no.value = MANTER_DIVISAO;
+  const porEstudo = { 7: { camadas_do_estudo: [{ valor: 'c1', rotulo: 'APP', coluna_no: '', tem_divisao: true }] } };
+  atualizarHabilitacaoCultura(documento, porEstudo, '7', 'c1');
+  assert.equal(documento.seletores.campo_coluna_cultura.disabled, false);
+});
+
+test('cultura fica desabilitada com "Manter" quando o item não tem divisão', () => {
+  const documento = documentoComDivisao();
+  documento.seletores.campo_coluna_no.value = MANTER_DIVISAO;
+  const porEstudo = { 7: { camadas_do_estudo: [{ valor: 'c1', rotulo: 'APP', coluna_no: '', tem_divisao: false }] } };
+  atualizarHabilitacaoCultura(documento, porEstudo, '7', 'c1');
+  assert.equal(documento.seletores.campo_coluna_cultura.disabled, true);
 });

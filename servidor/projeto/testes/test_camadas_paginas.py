@@ -1048,3 +1048,21 @@ def test_envio_continua_retomavel_pelas_pendencias_depois_de_criar_o_estudo(
                           nome='Estudo criado depois')
     html = cliente_logado.get(pendencias).content.decode()
     assert 'APP 2026' in html  # o envio não some ao criar o estudo
+
+
+def test_marca_de_coluna_que_a_pessoa_nao_le_nao_vai_ao_navegador(publicador, cenario, estudo, esperada, fabrica_pessoa, conceder_direto):
+    # 017 R34 (PR 149, P-camadas): a cultura restrita sai como '' para quem não tem a categoria (o JS mantém "Manter" sem
+    # nome); quem tem a categoria vê o nome. A divisão 'no' não é restrita e sai para os dois.
+    from catalogo.padroes_pessoais import carregar_padroes_pessoais
+    from catalogo.atributos import marcas_lidas
+    carregar_padroes_pessoais(cenario.x)
+    _estudo_no_tema_da_esperada(estudo, esperada)
+    camada = Camada.objects.create(estudo=estudo, empresa_id=cenario.x.pk, fazenda_id=cenario.f1.pk, nome='APP 2026')
+    _item_em_analise(estudo, camada, esperada, publicador.pessoa, coluna_no='no', coluna_cultura='CPF do titular')
+    item = ItemRevisao.objects.get(camada=camada)
+    tecnica = fabrica_pessoa('Tecnica sem categoria')
+    conceder_direto(tecnica, cenario.cargos_x['tecnico'], cenario.f1)
+    assert marcas_lidas(tecnica, item) == ('no', '')
+    assert marcas_lidas(publicador.pessoa, item) == ('no', 'CPF do titular')
+    sem_marcas = ItemRevisao(versao=item.versao, camada_esperada=esperada, coluna_no='', coluna_cultura='')
+    assert marcas_lidas(tecnica, sem_marcas) == ('', '')  # sem marca, nada a ler
