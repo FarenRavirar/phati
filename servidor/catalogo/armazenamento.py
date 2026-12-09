@@ -53,6 +53,11 @@ class FalhaDeArmazenamento(Exception):
         self.codigo = codigo
 
 
+class ArquivoRecusadoPeloArmazenamento(FalhaDeArmazenamento):
+    """HTTP 400 do provedor: ele recusou o conteúdo do arquivo; não está indisponível. Quem envia responde 400 no campo do
+    arquivo, e só as demais falhas (rede, 5xx, autenticação, limite) viram 503. Única fonte dessa distinção: `_chamar`."""
+
+
 @dataclass(frozen=True)
 class Resultado:
     public_id: str
@@ -186,7 +191,8 @@ class CloudinaryArmazenamento(ArmazenamentoDeAnexos):
             with self._transporte(requisicao, timeout=self._prazo) as resposta:
                 bruto = resposta.read()
         except urllib.error.HTTPError as erro:
-            raise FalhaDeArmazenamento(_mensagem_do_codigo(erro.code), codigo=erro.code) from None
+            classe = ArquivoRecusadoPeloArmazenamento if erro.code == 400 else FalhaDeArmazenamento
+            raise classe(_mensagem_do_codigo(erro.code), codigo=erro.code) from None
         except http.client.HTTPException:  # resposta truncada/incompleta; sem repetição automática (R12)
             raise FalhaDeArmazenamento(_INDISPONIVEL) from None
         except OSError:  # inclui URLError, timeout, DNS e TLS; `from None` tira a URL do traceback

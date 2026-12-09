@@ -23,7 +23,9 @@ from django.urls import reverse
 from django.utils import timezone
 
 from catalogo import documentos
-from catalogo.armazenamento import MENSAGEM_ANEXOS_DESLIGADOS, AnexosDesligados, FalhaDeArmazenamento
+from catalogo.armazenamento import (
+    MENSAGEM_ANEXOS_DESLIGADOS, AnexosDesligados, ArquivoRecusadoPeloArmazenamento, FalhaDeArmazenamento,
+)
 from catalogo.documentos import CategoriaDesatualizada, CotaExcedida, DocumentoRecusado
 from catalogo.link_drive import MENSAGEM_LINK_VAZIO, MENSAGENS_DE_LINK
 from catalogo.models import ESTADO_EM_ANALISE, ESTADO_VIGENTE, CategoriaDocumento
@@ -206,6 +208,8 @@ def _gravar_envio(requisicao, fazenda, arquivo, categoria, categoria_dado, estud
         return 409, erro.mensagem, None  # texto de R25 montado pelo serviço, com uso e cota
     except DocumentoRecusado as erro:
         return _recusa_de_documento(erro)
+    except ArquivoRecusadoPeloArmazenamento:  # provedor recusou o conteúdo: 400 no campo do arquivo, não 503
+        return 400, _MENSAGEM_FORMATO, 'arquivo'
     except FalhaDeArmazenamento:
         return 503, _MENSAGEM_INDISPONIVEL, None
     return None
