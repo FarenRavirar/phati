@@ -97,6 +97,9 @@
         "!$TURBO_ROOT$/servidor/.env.*",
         "!$TURBO_ROOT$/.githooks/*.local",
         "!$TURBO_ROOT$/.githooks/*.local.*"
+      ],
+      "env": [
+        "PHATI_COMPLEXIPY"
       ]
     },
     "testes:flock": {

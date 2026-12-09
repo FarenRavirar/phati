@@ -1,4 +1,7 @@
 {
+  "env": {
+    "PONYTAIL_MAP": "0"
+  },
   "permissions": {
     "defaultMode": "default",
     "disableBypassPermissionsMode": "disable",
@@ -145,7 +148,6 @@
     ]
   },
   "enabledPlugins": {
-    "agent-skills@addy-agent-skills": true,
     "ponytail@ponytail": true,
     "humanizer@humanizer": true,
     "caveman@caveman": true,

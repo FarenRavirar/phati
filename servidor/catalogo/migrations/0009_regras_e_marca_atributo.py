@@ -1,5 +1,8 @@
-# Spec 017, T05.2 (fase 0.5; R5, R33, R44, C2, C3, C6; decisão 28). Aditiva: cria só as tabelas `catalogo_regra` e
-# `catalogo_marca_atributo`, sem tocar nas existentes. Número: 0008 é reservada à 016 (plan.md §Estado atual); esta é a
+# Spec 017, T05.2 (fase 0.5; R5, R33, R44, C2, C3, C6; decisão 28) e fase 1 (R1, R2, R5, R40, R44). Aditiva: cria as
+# tabelas `catalogo_regra`, `catalogo_marca_atributo`, `catalogo_esquema_camada`, `catalogo_atributo_esperado` e
+# `catalogo_mapeamento_coluna`, e acrescenta colunas nulas ou com `db_default` em `catalogo_versao_camada` e
+# `catalogo_atributo_versao`. Fase 1 entrou nesta migração por decisão técnica (2026-12-09): 0009 não estava no deploy
+# (SHA `7c39b1e`), então a SKILL migracao-aditiva manda editar a última não deployada, não criar 0010. Número: 0008 é reservada à 016 (plan.md §Estado atual); esta é a
 # próxima livre.
 # Estrutura: chave composta por empresa (FK composta, como em 0001), RLS por empresa no molde de 0001 (escrita) mais leitura
 # por fazenda no molde de 0007 (`leitura`, SELECT; PR 149 achado 1) e grants por tabela
@@ -18,7 +21,7 @@ import django.db.models.deletion
 import django.utils.timezone
 from django.conf import settings
 from django.db import migrations, models
-from django.db.models import Q
+from django.db.models import F, Q
 
 contexto = importlib.import_module('permissao.migrations.0004_contexto_assinado')
 
@@ -28,14 +31,27 @@ EMPRESA_POLITICA = "app_lista_contem('app.empresas', empresa_id)"
 POLITICA_LEITURA = "app_lista_contem('app.empresas', empresa_id) OR app_lista_contem('app.empresas_de_fazendas', empresa_id)"
 TABELA_REGRA = 'catalogo_regra'
 TABELA_MARCA = 'catalogo_marca_atributo'
-TABELAS_NOVAS = (TABELA_REGRA, TABELA_MARCA)
+TABELA_ESQUEMA = 'catalogo_esquema_camada'
+TABELA_ATRIBUTO_ESPERADO = 'catalogo_atributo_esperado'
+TABELA_MAPEAMENTO = 'catalogo_mapeamento_coluna'
+TABELAS_NOVAS = (TABELA_REGRA, TABELA_MARCA, TABELA_ESQUEMA, TABELA_ATRIBUTO_ESPERADO, TABELA_MAPEAMENTO)
 # Grants por tabela (C6, R44, plan.md §Modelo de dados). Nenhuma tabela ganha DELETE.
-GRANTS = {TABELA_REGRA: ('SELECT', 'INSERT', 'UPDATE'), TABELA_MARCA: ('SELECT', 'INSERT', 'UPDATE')}
+GRANTS = {
+    TABELA_REGRA: ('SELECT', 'INSERT', 'UPDATE'), TABELA_MARCA: ('SELECT', 'INSERT', 'UPDATE'),
+    TABELA_ESQUEMA: ('SELECT', 'INSERT'), TABELA_ATRIBUTO_ESPERADO: ('SELECT', 'INSERT', 'UPDATE'),
+    TABELA_MAPEAMENTO: ('SELECT', 'INSERT', 'UPDATE'),
+}
 # (filho, nome, colunas do filho, pai, colunas do pai). Chaves do pai: as UNIQUE de 0001 e 0007.
 CHAVES_COMPOSTAS = (
     (TABELA_MARCA, 'marca_camada_da_empresa', '(camada_esperada_id, empresa_id)',
      'catalogo_camada_esperada', '(id, empresa_id)'),
     (TABELA_MARCA, 'marca_categoria_da_empresa', '(categoria_dado_id, empresa_id)', 'categoria_dado', '(id, empresa_id)'),
+    (TABELA_ESQUEMA, 'esquema_camada_da_empresa', '(camada_esperada_id, empresa_id)',
+     'catalogo_camada_esperada', '(id, empresa_id)'),
+    (TABELA_ATRIBUTO_ESPERADO, 'atributo_esquema_da_empresa', '(esquema_id, empresa_id)',
+     TABELA_ESQUEMA, '(id, empresa_id)'),
+    (TABELA_MAPEAMENTO, 'mapeamento_camada_da_empresa', '(camada_esperada_id, empresa_id)',
+     'catalogo_camada_esperada', '(id, empresa_id)'),
 )
 NOME_CATEGORIA_PESSOAL = 'Dado pessoal'
 CHAVE_CATEGORIA_PESSOAL = 'pessoal'  # cópia de `permissao.categorias_dado.CHAVE_CATEGORIA_PESSOAL` (0017 cria a chave)
@@ -70,6 +86,13 @@ def _chaves_compostas(apps, schema_editor):
         )
 
 
+def _desfazer_chaves_compostas(apps, schema_editor):
+    # Sem isto a reversão falha: `atributo_esquema_da_empresa` depende do índice de `esquema_chave_composta`, e o
+    # DROP TABLE de `catalogo_esquema_camada` recusa a queda sem CASCADE. Medido no teste de reversão (T1.2).
+    for tabela, nome, _colunas, _pai, _colunas_pai in CHAVES_COMPOSTAS:
+        schema_editor.execute(f'ALTER TABLE {schema_editor.quote_name(tabela)} DROP CONSTRAINT {schema_editor.quote_name(nome)}')
+
+
 def _politicas_e_grants(apps, schema_editor):
     app = schema_editor.quote_name(settings.DATABASES['app']['USER'])
     expressao = contexto._com_contexto(EMPRESA_POLITICA)
@@ -102,6 +125,61 @@ def _desfazer_politicas_e_grants(apps, schema_editor):
         # Grants dados acima: sem REVOKE a reversão deixa privilégio órfão no papel app.
         schema_editor.execute(f'REVOKE {", ".join(GRANTS[tabela])} ON {nome} FROM {app}')
         schema_editor.execute(f'REVOKE USAGE, SELECT ON SEQUENCE {seq} FROM {app}')
+
+
+# Esquema inicial da MAT, cópia congelada de `catalogo/modelo_acervo.py` (ATRIBUTOS_MAT), pelo mesmo motivo dos padrões:
+# a migração não importa código do app. Mudança da lista vai em migração nova. Tupla: nome, rótulo, tipo, unidade, domínio.
+ATRIBUTOS_MAT_CONGELADOS = (
+    ('id_interno', 'ID interno permanente', 'texto', '', None),
+    ('numero_matricula', 'Número da matrícula', 'texto', '', None),
+    ('cartorio', 'Cartório', 'texto', '', None),
+    ('cns', 'CNS', 'texto', '', None),
+    ('municipio', 'Município', 'texto', '', None),
+    ('uf', 'UF', 'texto', '', None),
+    ('titularidade', 'Titularidade', 'texto', '', None),
+    ('area_registral', 'Área registral', 'numero', 'ha', None),
+    ('area_espacial', 'Área espacial', 'numero', 'ha', None),
+    ('situacao_registral', 'Situação registral', 'texto', '', None),
+    ('sistema', 'Sistema de certificação', 'escolha', '', ['SIGEF', 'SNCI']),
+    ('codigo_parcela', 'Código da parcela', 'texto', '', None),
+    ('area_certificada', 'Área certificada', 'numero', 'ha', None),
+    ('situacao_certificacao', 'Situação da certificação', 'texto', '', None),
+    ('data_consulta', 'Data da consulta', 'data', '', None),
+    ('fonte', 'Fonte', 'texto', '', None),
+    ('origem', 'Origem', 'texto', '', None),
+    ('revisao_geometria', 'Revisão da geometria', 'texto', '', None),
+    ('matricula_antecessora', 'Matrícula antecessora', 'texto', '', None),
+    ('matricula_sucessora', 'Matrícula sucessora', 'texto', '', None),
+    ('observacoes', 'Observações', 'texto', '', None),
+)
+SIGLA_MAT_CONGELADA = 'MAT'
+ATRIBUTO_RESTRITO_MAT = 'titularidade'
+
+
+def _carregar_esquema_mat(apps, schema_editor):
+    """Esquema v1 da MAT e marca de titularidade para as empresas que já existem (o `carregar_esquema_rev06` só roda em
+    empresa nova). Idempotente: camada com esquema fica como está, e a marca usa get_or_create."""
+    modelo_camada = apps.get_model('catalogo', 'CamadaEsperada')
+    modelo_esquema = apps.get_model('catalogo', 'EsquemaCamada')
+    modelo_atributo = apps.get_model('catalogo', 'AtributoEsperado')
+    modelo_marca = apps.get_model('catalogo', 'MarcaAtributo')
+    modelo_categoria = apps.get_model('permissao', 'CategoriaDado')
+    for mat in modelo_camada.objects.filter(sigla__iexact=SIGLA_MAT_CONGELADA, arquivada_em__isnull=True):
+        if modelo_esquema.objects.filter(camada_esperada=mat).exists():
+            continue
+        esquema = modelo_esquema.objects.create(empresa_id=mat.empresa_id, camada_esperada=mat, versao=1, criado_por_id=None)
+        modelo_atributo.objects.bulk_create([
+            modelo_atributo(esquema=esquema, empresa_id=mat.empresa_id, nome=nome, rotulo=rotulo, tipo=tipo, unidade=unidade,
+                            dominio=dominio, ordem=posicao)
+            for posicao, (nome, rotulo, tipo, unidade, dominio) in enumerate(ATRIBUTOS_MAT_CONGELADOS, start=1)
+        ])
+        pessoal, _criada = modelo_categoria.objects.get_or_create(
+            empresa_id=mat.empresa_id, chave=CHAVE_CATEGORIA_PESSOAL, defaults={'nome': NOME_CATEGORIA_PESSOAL},
+        )
+        modelo_marca.objects.get_or_create(
+            empresa_id=mat.empresa_id, camada_esperada=mat, nome=ATRIBUTO_RESTRITO_MAT,
+            defaults={'categoria_dado': pessoal, 'rotulo_do_mapa': False, 'definida_por_id': None},
+        )
 
 
 def _carregar_padroes_e_marcar(apps, schema_editor):
@@ -207,8 +285,131 @@ class Migration(migrations.Migration):
             model_name='marcaatributo',
             constraint=models.UniqueConstraint(condition=Q(rotulo_do_mapa=True), fields=('camada_esperada',), name='marca_rotulo_unico_por_camada'),
         ),
-        migrations.RunPython(_chaves_compostas, migrations.RunPython.noop),
+        migrations.CreateModel(
+            name='EsquemaCamada',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('versao', models.PositiveIntegerField()),
+                ('criado_por_id', models.BigIntegerField(blank=True, null=True)),
+                ('criado_em', models.DateTimeField(auto_now_add=True)),
+                ('camada_esperada', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='esquemas', to='catalogo.camadaesperada')),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+            ],
+            options={'db_table': TABELA_ESQUEMA},
+        ),
+        migrations.CreateModel(
+            name='AtributoEsperado',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('nome', models.CharField(max_length=100)),
+                ('rotulo', models.CharField(max_length=200)),
+                ('tipo', models.CharField(max_length=20)),
+                ('unidade', models.CharField(blank=True, default='', max_length=50)),
+                ('obrigatoriedade', models.CharField(default='opcional', max_length=20)),
+                ('dominio', models.JSONField(blank=True, null=True)),
+                ('faixa_minima', models.DecimalField(blank=True, decimal_places=6, max_digits=20, null=True)),
+                ('faixa_maxima', models.DecimalField(blank=True, decimal_places=6, max_digits=20, null=True)),
+                ('formato', models.CharField(blank=True, default='', max_length=100)),
+                ('dependencias', models.JSONField(default=list)),
+                ('valor_padrao', models.JSONField(blank=True, null=True)),
+                ('somente_leitura', models.BooleanField(default=False)),
+                ('mensagem_erro', models.CharField(blank=True, default='', max_length=300)),
+                ('fonte', models.CharField(blank=True, default='', max_length=300)),
+                ('metodo', models.CharField(blank=True, default='', max_length=300)),
+                ('derivado', models.BooleanField(default=False)),
+                ('ordem', models.PositiveIntegerField(default=1)),
+                ('arquivado_em', models.DateTimeField(blank=True, null=True)),
+                ('esquema', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='atributos', to='catalogo.esquemacamada')),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+            ],
+            options={'db_table': TABELA_ATRIBUTO_ESPERADO},
+        ),
+        migrations.CreateModel(
+            name='MapeamentoColuna',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('coluna_normalizada', models.CharField(max_length=100)),
+                ('atualizado_por_id', models.BigIntegerField(blank=True, null=True)),
+                ('atualizado_em', models.DateTimeField(default=django.utils.timezone.now)),
+                ('atributo', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.atributoesperado')),
+                ('camada_esperada', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='mapeamentos_de_coluna', to='catalogo.camadaesperada')),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+            ],
+            options={'db_table': TABELA_MAPEAMENTO},
+        ),
+        migrations.AddConstraint(
+            model_name='esquemacamada',
+            constraint=models.UniqueConstraint(fields=('camada_esperada', 'versao'), name='esquema_versao_unica_na_camada'),
+        ),
+        migrations.AddConstraint(
+            model_name='esquemacamada',
+            constraint=models.CheckConstraint(condition=Q(versao__gte=1), name='esquema_versao_positiva'),
+        ),
+        migrations.AddConstraint(
+            model_name='esquemacamada',
+            constraint=models.UniqueConstraint(fields=('id', 'empresa'), name='esquema_chave_composta'),
+        ),
+        migrations.AddConstraint(
+            model_name='atributoesperado',
+            constraint=models.UniqueConstraint(fields=('esquema', 'nome'), name='atributo_esperado_nome_unico'),
+        ),
+        migrations.AddConstraint(
+            model_name='atributoesperado',
+            constraint=models.CheckConstraint(condition=Q(tipo__in=['texto', 'numero', 'data', 'booleano', 'escolha']), name='atributo_esperado_tipo_conhecido'),
+        ),
+        migrations.AddConstraint(
+            model_name='atributoesperado',
+            constraint=models.CheckConstraint(condition=Q(obrigatoriedade__in=['obrigatoria', 'opcional', 'quando_aplicavel']), name='atributo_esperado_obrigatoriedade_conhecida'),
+        ),
+        migrations.AddConstraint(
+            model_name='atributoesperado',
+            constraint=models.CheckConstraint(condition=Q(faixa_minima__isnull=True) | Q(faixa_maxima__isnull=True) | Q(faixa_minima__lte=F('faixa_maxima')), name='atributo_esperado_faixa_coerente'),
+        ),
+        migrations.AddConstraint(
+            model_name='atributoesperado',
+            constraint=models.CheckConstraint(condition=Q(faixa_minima__isnull=True) | Q(tipo='numero'), name='atributo_esperado_faixa_so_numero'),
+        ),
+        migrations.AddConstraint(
+            model_name='atributoesperado',
+            constraint=models.CheckConstraint(condition=Q(ordem__gte=1), name='atributo_esperado_ordem_positiva'),
+        ),
+        migrations.AddConstraint(
+            model_name='atributoesperado',
+            constraint=models.UniqueConstraint(fields=('id', 'empresa'), name='atributo_esperado_chave_composta'),
+        ),
+        migrations.AddConstraint(
+            model_name='mapeamentocoluna',
+            constraint=models.UniqueConstraint(fields=('camada_esperada', 'coluna_normalizada'), name='mapeamento_coluna_unico'),
+        ),
+        migrations.AddField(
+            model_name='versaocamada',
+            name='esquema',
+            field=models.ForeignKey(blank=True, db_index=False, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.esquemacamada'),
+        ),
+        migrations.AddField(
+            model_name='atributoversao',
+            name='tipo',
+            field=models.CharField(blank=True, default='', db_default='', max_length=20),
+        ),
+        migrations.AddField(
+            model_name='atributoversao',
+            name='obrigatorio',
+            field=models.BooleanField(db_default=False, default=False),
+        ),
+        migrations.AddField(
+            model_name='atributoversao',
+            name='derivado',
+            field=models.BooleanField(db_default=False, default=False),
+        ),
+        migrations.AddField(
+            model_name='atributoversao',
+            name='esquema_atributo',
+            field=models.ForeignKey(blank=True, db_index=False, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.atributoesperado'),
+        ),
+        migrations.RunPython(_chaves_compostas, _desfazer_chaves_compostas),
         migrations.RunPython(_politicas_e_grants, _desfazer_politicas_e_grants),
         # Carga por último (ver cabeçalho): a reversão não apaga linhas, a tabela cai com a reversão do CreateModel.
         migrations.RunPython(_carregar_padroes_e_marcar, migrations.RunPython.noop),
+        # Reversão sem ação: as tabelas caem com a reversão do CreateModel. Esquema MAT das empresas já existentes (P2).
+        migrations.RunPython(_carregar_esquema_mat, migrations.RunPython.noop),
     ]

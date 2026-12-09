@@ -17,7 +17,8 @@
     "testes:node": "TURBO_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 node scripts/turbo/trava-suite.js turbo run testes:node --",
     "testes:flock": "TURBO_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 node scripts/turbo/trava-suite.js turbo run testes:flock --",
     "testes:navegador": "TURBO_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 node scripts/turbo/trava-suite.js turbo run testes:navegador --",
-    "tipos": "TURBO_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 turbo run tipos"
+    "tipos": "TURBO_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 turbo run tipos",
+    "complexidade": "node scripts/turbo/complexidade.js"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.0",

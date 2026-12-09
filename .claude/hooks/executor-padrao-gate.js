@@ -91,10 +91,25 @@ const PADRAO_COMO = new RegExp(
 );
 // "a partir do próximo use X", "a partir de agora use X".
 const PADRAO_PARTIR = new RegExp(`\\ba\\s+partir\\s+(?:de|do|da|deste|desta|dos|das)\\b[^.\\n]{0,40}?\\b${EXEC}\\b`, 'i');
-// "use X" (sem padrão/a partir) = pedido só desta tarefa.
-const PEDIDO = new RegExp(`\\b(?:use|usa|usar|utilize)\\s+(?:o\\s+|a\\s+)?${EXEC}\\b`, 'i');
+// "use X"/"usa X" em forma imperativa = pedido só desta tarefa. "usar", "usei" e
+// "utilize" não contam (citação, não ordem).
+const PEDIDO = new RegExp(`\\b(?:use|usa)\\s+(?:o\\s+|a\\s+)?${EXEC}\\b`, 'i');
+// Negação na mesma frase, antes do executor (texto sem acento). Vale para padrão e pedido.
+const NEGACAO = /\b(?:nao|nunca|jamais|sem|nem)\b/;
+// O que pode vir antes do "use" para ainda ser ordem: nada, ou "por favor"/"agora"/"então"/"ok".
+// Qualquer outra palavra (ex.: "eu não falei para", "ele") tira a ordem.
+const PREFIXO_IMPERATIVO = /^(?:(?:agora|entao|por favor|pfv|pf|ok)[\s,]*)*$/;
 const DESFAZER = /\b(?:desfa[çc]a|desfaz|desfazer|remova|remover|tire|tirar|apague|apagar)\b[^.\n]{0,40}?\bpadr[ãa]o\b/i;
 const SEM_PADRAO = /\bsem\s+padr[ãa]o\b/i;
+
+// "esperar" do mantenedor segura o executor até o próximo prompt. Texto sem acento
+// (semAcento). Exceção: pedido que já manda usar executor ("com executor", "monitore").
+// Só o verbo: "a espera do CI" (substantivo) não liga a espera.
+const ESPERAR = /\b(?:esperar|espere|aguardar|aguarde)\b/;
+const EXCECAO_ESPERA = /\bcom executor\b|\bus(?:e|ar|a) (?:o )?executor\b|\bmonitore\b|\bexceto\b|\bmas rode\b/;
+// Resposta de AskUserQuestion que começa com "Esperar" liga a espera.
+const RESPOSTA_ESPERAR = /^esperar\b/;
+const ESPERA_MSG = 'Mantenedor mandou esperar. Não acionar executor. Pare e aguarde o aviso dele; ele manda o próximo passo.';
 
 const OPERADORES = new Set([';', '&&', '||', '|', '&', '(', ')', '{', '}', '#']);
 
@@ -118,6 +133,19 @@ function chamadaDoExecutor(executor) {
   return chave ? `${WRAPPER_GEMINI} ${chave}` : `phati-executor-${executor}`;
 }
 
+function semAcento(texto) {
+  return texto.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+}
+
+function esperaNoPrompt(prompt) {
+  const texto = semAcento(prompt);
+  return ESPERAR.test(texto) && !EXCECAO_ESPERA.test(texto);
+}
+
+function respostaEsperaAtiva(respostas) {
+  return Object.values(respostas).flat().some((r) => typeof r === 'string' && RESPOSTA_ESPERAR.test(semAcento(r).trim()));
+}
+
 function sessaoValida(id) {
   return typeof id === 'string' && id.length > 0 && /^[A-Za-z0-9_-]+$/.test(id);
 }
@@ -132,9 +160,11 @@ function lerEstado(caminho) {
     return {
       padrao: VALIDOS.has(dados && dados.padrao) ? dados.padrao : null,
       pedido_tarefa: VALIDOS.has(dados && dados.pedido_tarefa) ? dados.pedido_tarefa : null,
+      // Estado antigo, sem o campo, lê como false.
+      espera: Boolean(dados && dados.espera === true),
     };
   } catch {
-    return { padrao: null, pedido_tarefa: null };
+    return { padrao: null, pedido_tarefa: null, espera: false };
   }
 }
 
@@ -144,6 +174,7 @@ function salvarEstado(caminho, estado) {
     fs.writeFileSync(caminho, JSON.stringify({
       padrao: estado.padrao ?? null,
       pedido_tarefa: estado.pedido_tarefa ?? null,
+      espera: estado.espera === true,
     }));
   } catch {
     // falha de escrita não pode derrubar a sessão
@@ -154,10 +185,29 @@ function atualizarEstado(estado, delta) {
   const novo = {
     padrao: estado.padrao ?? null,
     pedido_tarefa: estado.pedido_tarefa ?? null,
+    espera: estado.espera === true,
   };
   if (Object.prototype.hasOwnProperty.call(delta, 'padrao')) novo.padrao = delta.padrao;
   if (Object.prototype.hasOwnProperty.call(delta, 'pedido_tarefa')) novo.pedido_tarefa = delta.pedido_tarefa;
+  if (Object.prototype.hasOwnProperty.call(delta, 'espera')) novo.espera = delta.espera === true;
   return novo;
+}
+
+// Primeira ocorrência de `re` que `valido` aceita (ou null). Ocorrência recusada
+// não esconde a seguinte: "não uso X como padrão. use X como padrão" ainda conta.
+function primeiroValido(prompt, re, valido) {
+  const g = new RegExp(re.source, `${re.flags.replace('g', '')}g`);
+  for (let m = g.exec(prompt); m; m = g.exec(prompt)) {
+    if (valido(m, prompt)) return m;
+  }
+  return null;
+}
+
+// Texto da frase antes da posição `indice` (sem acento, aparado). Frase acaba em . ! ? ; ou quebra de linha.
+function trechoAntes(prompt, indice) {
+  const antes = prompt.slice(0, indice);
+  const corte = Math.max(...['.', '!', '?', ';', '\n'].map((c) => antes.lastIndexOf(c)));
+  return semAcento(antes.slice(corte + 1)).trim();
 }
 
 // Traduz o prompt em mudanças de estado. Cada chave presente no delta é uma
@@ -169,8 +219,9 @@ function interpretarPrompt(prompt) {
     return { mudou: true, padrao: null };
   }
 
+  const semNegacao = (m, texto) => !NEGACAO.test(trechoAntes(texto, m.index));
   for (const re of [PADRAO_COMO, PADRAO_PARTIR]) {
-    const m = re.exec(prompt);
+    const m = primeiroValido(prompt, re, semNegacao);
     if (m) {
       const executor = normalizarExecutor(m[1]);
       // Definir padrão descarta o pedido avulso para o padrão valer já.
@@ -178,7 +229,7 @@ function interpretarPrompt(prompt) {
     }
   }
 
-  const pedido = PEDIDO.exec(prompt);
+  const pedido = primeiroValido(prompt, PEDIDO, (m, texto) => PREFIXO_IMPERATIVO.test(trechoAntes(texto, m.index)));
   if (pedido) {
     const executor = normalizarExecutor(pedido[1]);
     if (executor) return { mudou: true, pedido_tarefa: executor };
@@ -191,14 +242,32 @@ function interpretarPrompt(prompt) {
   return { mudou: false };
 }
 
+// Texto que o Claude Code ou outra sessão injeta no UserPromptSubmit (relatório de
+// subagente, notificação, mensagem entre sessões, log colado) não é fala do mantenedor.
+// A doc oficial (code.claude.com/docs/en/hooks.md#userpromptsubmit, "UserPromptSubmit
+// input") não traz campo de origem: o payload tem só `prompt`, e o hook também dispara
+// no relatório de subagente em segundo plano e na mensagem de outra sessão. Por isso o
+// filtro procura a marca em qualquer posição do texto, não só no início.
+const MARCAS_NAO_MANTENEDOR = [
+  'Another Claude session sent a message', '<agent-message', '[Subagent hand-back]',
+  '[SYSTEM NOTIFICATION', '<task-notification', '<system-reminder', 'Stop hook feedback',
+];
+
+function ehFalaDoMantenedor(prompt) {
+  return !MARCAS_NAO_MANTENEDOR.some((marca) => prompt.includes(marca));
+}
+
+// Todo prompt do mantenedor recalcula a espera: prompt sem "esperar" avisa que ela acabou.
 function processarPrompt(entrada, home) {
   if (!sessaoValida(entrada.session_id)) return;
   if (typeof entrada.prompt !== 'string') return;
+  if (!ehFalaDoMantenedor(entrada.prompt)) return;
   const delta = interpretarPrompt(entrada.prompt);
-  if (!delta.mudou) return;
+  const espera = esperaNoPrompt(entrada.prompt);
   const caminho = caminhoEstado(home, entrada.session_id);
-  const novo = atualizarEstado(lerEstado(caminho), delta);
-  salvarEstado(caminho, novo);
+  const atual = lerEstado(caminho);
+  if (!delta.mudou && atual.espera === espera) return;
+  salvarEstado(caminho, atualizarEstado(atual, { ...delta, espera }));
 }
 
 // Divide a linha de comando imitando o shell: respeita aspas simples/duplas e
@@ -437,12 +506,23 @@ function decidirAskUserQuestion(input, efetivo, janela, home) {
   return 'DeepSeek é o executor do chat; não pedir autorização por tarefa.';
 }
 
+// Espera do mantenedor: nega acionar executor (Agent executor/ajudante-haiku e wrapper
+// externo pelo Bash). Subagente em andamento (agent_id) não é afetado.
+function bloqueadaPelaEspera(entrada, input) {
+  if (entrada.agent_id) return false;
+  if (entrada.tool_name === 'Agent') return input.subagent_type === 'executor' || input.subagent_type === 'ajudante-haiku';
+  if (entrada.tool_name === 'Bash') return analisarInvocacoes(input.command).length > 0;
+  return false;
+}
+
 function decidirPreToolUse(entrada, estado, home, agora) {
   if (!entrada || typeof entrada !== 'object') return null;
   const base = home || process.env.HOME || os.homedir();
   const efetivo = (estado && (estado.pedido_tarefa || estado.padrao)) || null;
   const input = entrada.tool_input && typeof entrada.tool_input === 'object' ? entrada.tool_input : {};
   const janela = calcularJanelaPico(agora ?? process.env.PHATI_AGORA_UTC);
+
+  if (estado && estado.espera === true && bloqueadaPelaEspera(entrada, input)) return ESPERA_MSG;
 
   // A trava do pico vale mesmo sem executor padrão definido.
   if (entrada.tool_name === 'Bash') {
@@ -499,7 +579,7 @@ function processarPreToolUse(entrada, home) {
 // pico e DeepSeek, e resposta clara (sim ou não); ambígua não grava nada.
 function classificarRespostaPico(resposta) {
   if (typeof resposta !== 'string') return null;
-  const texto = resposta.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+  const texto = semAcento(resposta).trim();
   if (/^nao\b|\besperar\b|\bnao usar\b/.test(texto)) return false;
   if (/^sim\b|\bcontinuar\b/.test(texto)) return true;
   return null;
@@ -507,21 +587,40 @@ function classificarRespostaPico(resposta) {
 
 // Formato esperado: tool_response.answers = { "<texto da pergunta>": "<opção escolhida>" }.
 // Não conferido contra a doc do Claude Code; validar num disparo real de pico.
-function processarPostToolUse(entrada, home) {
-  if (!entrada || typeof entrada !== 'object' || entrada.tool_name !== 'AskUserQuestion') return;
+function gravarRespostaPico(home, perguntas, respostas) {
   const janela = calcularJanelaPico(process.env.PHATI_AGORA_UTC);
   if (!janela) return;
-  const input = entrada.tool_input && typeof entrada.tool_input === 'object' ? entrada.tool_input : {};
-  const resposta = entrada.tool_response && typeof entrada.tool_response === 'object' ? entrada.tool_response : {};
-  const respostas = resposta.answers && typeof resposta.answers === 'object' ? resposta.answers : {};
-  const perguntas = Array.isArray(input.questions) ? input.questions : [];
   for (const q of perguntas) {
-    if (!perguntaPicoDeepSeek(q)) continue;
     const aprovado = classificarRespostaPico(respostas[q.question]);
     if (aprovado === null) continue;
     gravarDecisaoPico(home, janela, aprovado);
     return;
   }
+}
+
+// Resposta "Esperar..." liga a espera; outra resposta desliga. Grava só se mudou.
+function gravarEspera(entrada, home, respostas) {
+  if (!sessaoValida(entrada.session_id)) return;
+  const caminho = caminhoEstado(home, entrada.session_id);
+  const atual = lerEstado(caminho);
+  const espera = respostaEsperaAtiva(respostas);
+  if (atual.espera === espera) return;
+  salvarEstado(caminho, atualizarEstado(atual, { espera }));
+}
+
+function processarPostToolUse(entrada, home) {
+  if (!entrada || typeof entrada !== 'object' || entrada.tool_name !== 'AskUserQuestion') return;
+  const input = entrada.tool_input && typeof entrada.tool_input === 'object' ? entrada.tool_input : {};
+  const resposta = entrada.tool_response && typeof entrada.tool_response === 'object' ? entrada.tool_response : {};
+  const respostas = resposta.answers && typeof resposta.answers === 'object' ? resposta.answers : {};
+  const perguntas = Array.isArray(input.questions) ? input.questions : [];
+  const picoPerguntas = perguntas.filter(perguntaPicoDeepSeek);
+  // Pergunta de pico decide a janela, não a espera.
+  if (picoPerguntas.length > 0) {
+    gravarRespostaPico(home, picoPerguntas, respostas);
+    return;
+  }
+  gravarEspera(entrada, home, respostas);
 }
 
 function executar(entrada) {
@@ -557,6 +656,9 @@ module.exports = {
   janelaPicoRecusada,
   processarPostToolUse,
   classificarRespostaPico,
+  esperaNoPrompt,
+  respostaEsperaAtiva,
+  ESPERA_MSG,
   chamadaDoExecutor,
   chaveGemini,
   WRAPPER_GEMINI,

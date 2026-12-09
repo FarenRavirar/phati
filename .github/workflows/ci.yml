@@ -63,8 +63,9 @@ jobs:
       - name: Bibliotecas geoespaciais do sistema
         if: ${{ needs.escopo.outputs.python != 'false' }}
         run: sudo apt-get install -y --no-install-recommends libgdal34t64 libgeos-c1t64 libproj25
+      # Parte 2 roda os testes Node, que incluem o teste de integração da complexidade: nesse caso o Python também é preciso.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: ${{ needs.escopo.outputs.python != 'false' }}
+        if: ${{ needs.escopo.outputs.python != 'false' || (matrix.parte == 2 && needs.escopo.outputs.node != 'false') }}
         with:
           python-version: "3.15"
       - run: "pip install --only-binary=:all: -r requirements.lock.txt"
@@ -94,6 +95,14 @@ jobs:
       # Versões e hashes vêm do `package-lock.json`; nenhum pacote da cadeia tem script de instalação (D072).
       - run: npm ci --ignore-scripts
         if: ${{ needs.escopo.outputs.node != 'false' || needs.escopo.outputs.python != 'false' }}
+      # Ferramenta da complexidade (fora da imagem do app), com hash, antes dos testes Node que a usam (integração).
+      # PHATI_COMPLEXIPY aponta o binário por caminho absoluto; o turbo.json o declara no testes:node.
+      - name: Ferramenta de complexidade (fora da imagem do app)
+        if: ${{ matrix.parte == 2 && (needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false') }}
+        run: |
+          pip install --require-hashes --only-binary=:all: -r requirements-complexidade.txt
+          echo "PHATI_COMPLEXIPY=$(command -v complexipy)" >> "$GITHUB_ENV"
+        working-directory: servidor
       # Uma sessão só do Turborepo orquestra pytest, pyright, node e flock; cada tarefa sobe a própria base descartável.
       - name: Testes via Turborepo (parte ${{ matrix.parte }})
         run: |
@@ -105,6 +114,11 @@ jobs:
           # A suíte já usa 4 workers dentro do contêiner; somar as tarefas de node/tipos disputa os 4 núcleos do runner
           # e transforma espera de 30 s em timeout.
           npx turbo run "${tarefas[@]}" --concurrency=1
+      # Teto de complexidade cognitiva (15) do Python alterado contra origin/dev (AGENTS.md §Testes). Fora do Turborepo: o
+      # resultado depende da base, e a tarefa não pode ter cache. Falha dura: reprova a parte 2 e, pelo agregador, a PR.
+      - name: Complexidade cognitiva do Python alterado (parte 2)
+        if: ${{ matrix.parte == 2 && needs.escopo.outputs.python != 'false' }}
+        run: npm run complexidade
       # A cobertura de cada parte vira um XML próprio; o agregador junta os dois (diff-cover aceita vários relatórios).
       - name: Cobertura desta parte
         if: ${{ needs.escopo.outputs.python != 'false' }}
