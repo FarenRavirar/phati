@@ -2,7 +2,7 @@
 # Testes do que mudou contra a base (PHATI_BASE, padrão origin/dev). O escopo sai do git, sem lista de arquivos no código:
 # par arquivo–teste por convenção (servidor/<app>/<modulo>.py ↔ servidor/<app>/testes/test_<modulo>.py; <nome>.js ↔ <nome>.test.js),
 # spec de navegador alterado vai ao Playwright como alvo, e `npm run tipos` roda quando há Python alterado.
-# Sem par ou sem mapa para um arquivo de código, recusa (exit 2) e manda ao CI: nunca passa com zero testes.
+# Sem par ou sem mapa para um arquivo de código (migração, apps.py, __init__, manage, wsgi, asgi, template), recusa (exit 2) e manda ao CI: nunca passa com zero testes.
 # Só roda local; no CI (CI=true) a suíte completa é o que vale, e este comando não é o aceite.
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
@@ -14,22 +14,15 @@ alterados() {
   { git -C "$RAIZ" diff --name-only "$BASE" && git -C "$RAIZ" ls-files --others --exclude-standard; } | sort -u
 }
 
-# Par de um arquivo de código, ou vazio se não há par (e então o arquivo é não mapeável).
+# Par de um arquivo de código, ou vazio se não há par (e então o arquivo é não mapeável). A regra é a do pré-commit
+# (`parEsperado` em .githooks/verificar-par-teste.js), sem cópia: aninhado usa a pasta de testes do app, módulo na raiz
+# de servidor/ usa servidor/projeto/testes/. O par só conta se existe no disco.
 par_de() {
-  local arquivo="$1" dir base nome
-  dir="$(dirname "$arquivo")"
-  base="$(basename "$arquivo")"
-  nome="${base%.*}"
-  case "$arquivo" in
-    servidor/*.py)
-      local candidato="$dir/testes/test_$base"
-      [[ -f "$RAIZ/$candidato" ]] && printf '%s\n' "$candidato"
-      ;;
-    *.js)
-      local candidato="$dir/$nome.test.js"
-      [[ -f "$RAIZ/$candidato" ]] && printf '%s\n' "$candidato"
-      ;;
-  esac
+  local arquivo="$1" esperado
+  esperado="$(node -e 'const { parEsperado } = require(process.argv[1]); const p = parEsperado(process.argv[2]); if (p) process.stdout.write(p)' "$RAIZ/.githooks/verificar-par-teste.js" "$arquivo")"
+  if [[ -n "$esperado" && -f "$RAIZ/$esperado" ]]; then
+    printf '%s\n' "$esperado"
+  fi
   return 0
 }
 
@@ -50,7 +43,9 @@ while IFS= read -r arq; do
     navegador/*.spec.js) spec+=("$arq"); codigo=1; continue ;;
     */testes/test_*.py) py+=("${arq#servidor/}"); codigo=1; continue ;;
     *.test.js) js+=("$arq"); codigo=1; continue ;;
-    servidor/*/__init__.py | */migrations/* | */manage.py | */apps.py | */wsgi.py | */asgi.py) continue ;;
+    # Sem par e sem mapa seguro: migração e apps.py não têm teste 1:1 (46 migrações em servidor/*/migrations/, e os
+    # testes de migração cobrem regras, não um arquivo cada). Recusa e manda ao CI, em vez de passar em silêncio.
+    servidor/*/__init__.py | */migrations/* | */manage.py | */apps.py | */wsgi.py | */asgi.py) codigo=1; sem_par+=("$arq"); continue ;;
     servidor/*.py | servidor/*/*.py | servidor/*/*/*.py | servidor/*/*/*/*.py)
       codigo=1
       if par="$(par_de "$arq")" && [[ -n "$par" ]]; then py+=("${par#servidor/}"); else sem_par+=("$arq"); fi

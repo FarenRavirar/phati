@@ -882,6 +882,9 @@ function repoAfetados(baseArquivos, alteracoes) {
   for (const nome of ['lib.sh', 'testes-afetados.sh']) {
     fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
   }
+  // A resolução do par vem do pré-commit (parEsperado): o fixture precisa do mesmo módulo.
+  fs.mkdirSync(path.join(pasta, '.githooks'), { recursive: true });
+  fs.copyFileSync(path.join(RAIZ, '.githooks', 'verificar-par-teste.js'), path.join(pasta, '.githooks', 'verificar-par-teste.js'));
   git('init', '-q');
   for (const [nome, conteudo] of Object.entries(baseArquivos)) escrever(nome, conteudo);
   git('add', '-A');
@@ -987,4 +990,142 @@ test('afetados: pasta sem git recusa, porque não há escopo para ler', () => {
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }
+});
+
+test('afetados: módulo Python aninhado (management/commands) acha o par na pasta de testes do app', () => {
+  const base = {
+    'servidor/catalogo/testes/test_verificar_anexos.py': 'def test_x():\n    pass\n',
+    'servidor/catalogo/management/commands/verificar_anexos.py': 'x = 1\n',
+  };
+  const pasta = repoAfetados(base, { 'servidor/catalogo/management/commands/verificar_anexos.py': 'x = 2\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^pytest: catalogo\/testes\/test_verificar_anexos\.py$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: módulo na raiz de servidor/ (conftest.py) acha o par em servidor/projeto/testes/', () => {
+  const base = { 'servidor/projeto/testes/test_conftest.py': 'def test_x():\n    pass\n', 'servidor/conftest.py': 'x = 1\n' };
+  const pasta = repoAfetados(base, { 'servidor/conftest.py': 'x = 2\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^pytest: projeto\/testes\/test_conftest\.py$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: migração, apps.py, __init__.py e manage.py sem mapa seguro recusam (exit 2), sem passar em silêncio', () => {
+  for (const arquivo of ['servidor/catalogo/migrations/0002_x.py', 'servidor/catalogo/apps.py', 'servidor/catalogo/__init__.py', 'servidor/manage.py']) {
+    const pasta = repoAfetados(BASE_PAR, { [arquivo]: 'x = 2\n' });
+    try {
+      const r = planoAfetados(pasta);
+      assert.equal(r.status, 2, `${arquivo} deveria recusar: ${r.stdout}`);
+      assert.ok(r.stderr.includes(`sem par ou mapa para: ${arquivo}`), r.stderr);
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
+});
+
+// ---- Execução do que mudou (sem PHATI_AFETADOS_PLANO): executores falsos por PATH e um log, para provar alvos, variáveis e status. ----
+
+const script = (...linhas) => `${linhas.join('\n')}\n`;
+const FAKE_PYTEST = script('#!/usr/bin/env bash', 'printf "pytest PHATI_TESTES_LOCAL=%s %s\\n" "${PHATI_TESTES_LOCAL:-}" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_PYTEST:-0}"');
+const FAKE_NAVEGADOR = script('#!/usr/bin/env bash', 'printf "navegador %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_NAVEGADOR:-0}"');
+const FAKE_NPM = script('#!/usr/bin/env bash', 'printf "npm %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_TIPOS:-0}"');
+const FAKE_TESTE_NODE = script("require('node:fs').appendFileSync(process.env.FAKE_LOG, 'node mapa.test.js\\n');");
+
+const BASE_EXEC = {
+  ...BASE_PAR,
+  'servidor/projeto/static/projeto/mapa.test.js': FAKE_TESTE_NODE,
+  'scripts/turbo/testes-python.sh': FAKE_PYTEST,
+  'scripts/turbo/testes-navegador.sh': FAKE_NAVEGADOR,
+};
+
+function ambienteExecucao() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'afetados-exec-'));
+  const bin = path.join(tmp, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'npm'), FAKE_NPM, { mode: 0o755 });
+  return { tmp, bin, log: path.join(tmp, 'log.txt') };
+}
+
+function executarAfetados(pasta, ambiente, falhas = {}) {
+  // NODE_TEST_CONTEXT vem do runner que executa este teste: sem tirá-la, o `node --test` filho pula os arquivos (medido).
+  const { PHATI_AFETADOS_PLANO, PHATI_TESTES_LOCAL, NODE_TEST_CONTEXT, ...resto } = process.env;
+  return spawnSync('bash', ['scripts/turbo/testes-afetados.sh'], {
+    cwd: pasta, encoding: 'utf8',
+    env: { ...resto, PHATI_BASE: 'HEAD', PATH: `${ambiente.bin}:${process.env.PATH}`, FAKE_LOG: ambiente.log, ...falhas },
+  });
+}
+
+const linhasLog = (ambiente) => (fs.existsSync(ambiente.log) ? fs.readFileSync(ambiente.log, 'utf8').split('\n').filter(Boolean) : []);
+
+test('afetados execução: cada executor recebe o próprio alvo, pytest com PHATI_TESTES_LOCAL=1, tipos roda, e tudo verde sai 0', () => {
+  const pasta = repoAfetados(BASE_EXEC, { 'servidor/app/modulo.py': 'x = 2\n', 'servidor/projeto/static/projeto/mapa.js': '// mudou\n', 'navegador/tela.spec.js': '// mudou\n' });
+  const ambiente = ambienteExecucao();
+  try {
+    const r = executarAfetados(pasta, ambiente);
+    assert.equal(r.status, 0, r.stderr);
+    const linhas = linhasLog(ambiente);
+    assert.ok(linhas.includes('pytest PHATI_TESTES_LOCAL=1 app/testes/test_modulo.py'), linhas.join(' | '));
+    assert.ok(linhas.includes('navegador navegador/tela.spec.js'), linhas.join(' | '));
+    assert.ok(linhas.includes('node mapa.test.js'), `${linhas.join(' | ')}\n${r.stdout}\n${r.stderr}`);
+    assert.ok(linhas.includes('npm run tipos'), linhas.join(' | '));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados execução: falha do pytest continua no status final mesmo com os demais executores verdes', () => {
+  const pasta = repoAfetados(BASE_EXEC, { 'servidor/app/modulo.py': 'x = 2\n', 'servidor/projeto/static/projeto/mapa.js': '// mudou\n', 'navegador/tela.spec.js': '// mudou\n' });
+  const ambiente = ambienteExecucao();
+  try {
+    const r = executarAfetados(pasta, ambiente, { FAKE_SAIDA_PYTEST: '3' });
+    assert.equal(r.status, 3, `status final deveria ser a falha do pytest: ${r.stderr}`);
+    const linhas = linhasLog(ambiente);
+    assert.ok(linhas.some((l) => l.startsWith('navegador ')), 'o navegador deveria rodar depois da falha do pytest');
+    assert.ok(linhas.includes('npm run tipos'), 'os tipos deveriam rodar depois da falha do pytest');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados execução: rodada sem alvo não roda (só Python não chama node nem navegador; só spec não chama pytest nem tipos)', () => {
+  const pastaPy = repoAfetados(BASE_EXEC, { 'servidor/app/modulo.py': 'x = 2\n' });
+  const ambientePy = ambienteExecucao();
+  try {
+    const r = executarAfetados(pastaPy, ambientePy);
+    assert.equal(r.status, 0, r.stderr);
+    const linhas = linhasLog(ambientePy);
+    assert.ok(linhas.includes('npm run tipos'));
+    assert.ok(!linhas.some((l) => l.startsWith('navegador') || l.startsWith('node ')), linhas.join(' | '));
+  } finally {
+    fs.rmSync(pastaPy, { recursive: true, force: true });
+    fs.rmSync(ambientePy.tmp, { recursive: true, force: true });
+  }
+  const pastaSpec = repoAfetados(BASE_EXEC, { 'navegador/tela.spec.js': '// mudou\n' });
+  const ambienteSpec = ambienteExecucao();
+  try {
+    const r = executarAfetados(pastaSpec, ambienteSpec);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(linhasLog(ambienteSpec), ['navegador navegador/tela.spec.js']);
+  } finally {
+    fs.rmSync(pastaSpec, { recursive: true, force: true });
+    fs.rmSync(ambienteSpec.tmp, { recursive: true, force: true });
+  }
+});
+
+test('testes-navegador.sh sem alvo recusa antes do Docker (a trava nega a suíte completa)', () => {
+  const { CI, PHATI_SUITE_LOCAL, PHATI_SUITE_ALVO, ...resto } = process.env;
+  const r = spawnSync('bash', [path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador.sh')], { cwd: RAIZ, encoding: 'utf8', env: resto, timeout: 60000 });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /Suíte completa local negada/);
 });

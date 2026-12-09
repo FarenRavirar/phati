@@ -23,7 +23,7 @@ Vale para toda linguagem e toda stack que o projeto adotar. A escolha do framewo
   - um arquivo de pytest: `npm run testes:python -- -- <caminho>` (o caminho vai ao pytest pelo script);
   - um pacote de node: `npm run testes:node -- --filter=@phati/estaticos` (troque a tarefa e o pacote);
   - tipos: `npm run tipos`;
-  - o que mudou contra `origin/dev`, de uma vez: `bash scripts/turbo/testes-afetados.sh` (par arquivo–teste, specs de navegador e tipos; recusa, exit 2, o arquivo sem par e manda ao CI). Modo rápido do pytest: `PHATI_TESTES_LOCAL=1` (sem cobertura).
+  - o que mudou contra `origin/dev`, de uma vez: `bash scripts/turbo/testes-afetados.sh` (par arquivo–teste, specs de navegador e tipos; recusa, exit 2, o arquivo sem par ou sem mapa seguro, como migração, `apps.py`, `__init__.py`, `manage.py`, `wsgi.py`, `asgi.py`, template e `.sh`, e manda ao CI; o par é o do pré-commit, `parEsperado` em `.githooks/verificar-par-teste.js`). Modo rápido do pytest: `PHATI_TESTES_LOCAL=1` (sem cobertura).
   Para ver qual tarefa invalida sem rodar: `npx turbo run <tarefas> --dry-run=json`. Furar o cache (`--force`) só sob pedido.
   O hook `.claude/hooks/` nega a suíte completa local (comando sem alvo); liberação explícita do mantenedor vai por marcador no comando, ver o inventário de hooks.
 - **Partição no CI (decisão do mantenedor, 2026-12-09).** `testes` e `navegador` são agregadores de jobs em matriz: `testes-parte` (2 partes, `PHATI_SHARD=i/2`) e `navegador-parte` (4 partes, `PHATI_SHARD=i/4`). O agregador falha se uma parte falhar ou for cancelada, e prova a partição com `scripts/particao.js`. A cobertura das partes é juntada por `diff-cover` (piso 90, linha coberta em qualquer parte conta).
