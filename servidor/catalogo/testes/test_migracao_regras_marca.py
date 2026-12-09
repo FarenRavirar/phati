@@ -9,6 +9,7 @@ from django.apps import apps as apps_reais
 from django.db import DatabaseError, IntegrityError, connection, connections, transaction
 
 from catalogo.models import AtributoVersao, Camada, CamadaEsperada, Estudo, MarcaAtributo, Regra, Tema, VersaoCamada
+from catalogo.padroes_pessoais import carregar_padroes_pessoais
 from permissao.categorias_dado import NOME_CATEGORIA_PESSOAL
 from permissao.contexto import fixar_contexto
 from permissao.models import CategoriaDado
@@ -128,3 +129,58 @@ def test_papel_app_nao_apaga_regra(catalogo_da_corrida, cenario):
         fixar_contexto(consulta, '', str(cenario.x.pk), '', '')
         consulta.execute('DELETE FROM catalogo_regra WHERE id = %s', [regra.pk])
     assert Regra.objects.filter(pk=regra.pk).exists()
+
+
+def _visiveis_com_so_fazenda(empresas_de_fazendas):
+    """Regra, marca e categoria que o papel `app` enxerga com o escopo dado só por fazenda (`app.empresas_de_fazendas`)."""
+    with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
+        fixar_contexto(consulta, '', '', empresas_de_fazendas, '')
+        consulta.execute('SELECT codigo FROM catalogo_regra WHERE codigo = %s', ['so_x'])
+        regras = [linha[0] for linha in consulta.fetchall()]
+        consulta.execute('SELECT nome FROM catalogo_marca_atributo WHERE nome = %s', ['CPF do titular'])
+        marcas = [linha[0] for linha in consulta.fetchall()]
+        consulta.execute(f'SELECT nome FROM {CategoriaDado._meta.db_table} WHERE nome = %s', [NOME_CATEGORIA_PESSOAL])
+        categorias = [linha[0] for linha in consulta.fetchall()]
+    return regras, marcas, categorias
+
+
+@pytest.fixture
+def regra_e_marca_em_x(cenario):
+    # Regressão (PR 149, achado 1): quem tem concessão só em fazenda de X precisa ler a regra e a marca de X; sem isso
+    # o padrão de CPF some e a coluna pessoal aparece para técnico sem categoria.
+    carregar_padroes_pessoais(cenario.x)
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo leitura')
+    esperada = CamadaEsperada.objects.create(
+        tema=tema, empresa=cenario.x, sigla='APR', nome='APR', geometrias=['poligono'], obrigatoriedade='opcional',
+        ordem_cadastro=1, ordem_desenho=1,
+    )
+    Regra.objects.create(empresa=cenario.x, codigo='so_x', tipo='classificacao', parametros={'padrao': 'x'})
+    MarcaAtributo.objects.create(
+        empresa=cenario.x, camada_esperada=esperada, nome='CPF do titular',
+        categoria_dado=CategoriaDado.objects.get(empresa=cenario.x, nome=NOME_CATEGORIA_PESSOAL),
+    )
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_so_fazenda_le_regra_marca_e_categoria_da_empresa_da_fazenda(catalogo_da_corrida, cenario, regra_e_marca_em_x):
+    regras, marcas, categorias = _visiveis_com_so_fazenda(str(cenario.x.pk))
+    assert regras == ['so_x']
+    assert marcas == ['CPF do titular']
+    assert categorias == [NOME_CATEGORIA_PESSOAL]
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_so_fazenda_de_outra_empresa_nao_le_regra_nem_marca_de_x(catalogo_da_corrida, cenario, regra_e_marca_em_x):
+    # Negativo: escopo de fazenda de Y não abre nada de X.
+    assert _visiveis_com_so_fazenda(str(cenario.y.pk)) == ([], [], [])
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_so_fazenda_nao_grava_regra_na_empresa(catalogo_da_corrida, cenario):
+    # Negativo de escrita: a leitura por fazenda não alarga INSERT. Só `app.empresas` escreve.
+    with pytest.raises(DatabaseError), transaction.atomic(using='app'), connections['app'].cursor() as consulta:
+        fixar_contexto(consulta, '', '', str(cenario.x.pk), '')
+        consulta.execute(
+            'INSERT INTO catalogo_regra (empresa_id, codigo, versao, tipo, parametros, mensagem, criado_em) '
+            "VALUES (%s, 'escrita_so_fazenda', 1, 'classificacao', '{}', '', now())", [cenario.x.pk],
+        )

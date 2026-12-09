@@ -13,10 +13,10 @@ from django.contrib.auth.models import AnonymousUser
 from django.test import Client
 
 from catalogo.area import resolver_divisao
-from catalogo.atributos import nomes_lidos
+from catalogo.atributos import atributos_visiveis, nomes_lidos
 from catalogo.exportacao_area import exportar_area
 from catalogo.envios import criar_envio
-from catalogo.models import AtributoVersao, ItemRevisao
+from catalogo.models import AtributoVersao, CamadaEsperada, ItemRevisao, MarcaAtributo
 from catalogo.publicacao import ler_previa, publicar_envio
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
 from catalogo.testes.suporte_area import atributo, feicao, nova_camada
@@ -31,6 +31,7 @@ METADADOS = {'nome': 'Camada sintetica', 'tema': 'Solo', 'origem': 'Levantamento
 
 COLUNA_PESSOAL = 'CPF do titular'
 COLUNA_COMUM = 'valor'
+COLUNA_MARCADA = 'Renda do arrendatario'
 VALOR_PESSOAL = 'titular sintetico'
 
 
@@ -230,3 +231,27 @@ def test_nomes_lidos_nega_identidade_ausente_e_mantem_as_colunas_comuns(mundo):
     assert nomes_lidos(None, mundo.x.pk, mundo.f1.pk, None, [COLUNA_COMUM, COLUNA_PESSOAL]) == set()
     assert nomes_lidos(mundo.tecnica, mundo.x.pk, mundo.f1.pk, None, [COLUNA_COMUM, COLUNA_PESSOAL]) == {COLUNA_COMUM}
     assert nomes_lidos(mundo.tecnica, mundo.x.pk, mundo.f1.pk, None, []) == set()
+
+
+def test_marca_da_camada_esperada_vale_na_versao_publicada_como_prevista(camadas, mundo, cenario):
+    # Regressão (PR 149, achado 2): a versão publicada como prevista não tem `Camada.camada_esperada`; o vínculo fica no
+    # item da revisão. Sem ele a marca não vale e a coluna aparece para técnico sem categoria.
+    esperada = CamadaEsperada.objects.create(
+        tema=mundo.estudo.tema, empresa=cenario.x, sigla='REN', nome='Renda', geometrias=['ponto'],
+        obrigatoriedade='opcional', ordem_cadastro=1, ordem_desenho=1,
+    )
+    MarcaAtributo.objects.create(empresa=cenario.x, camada_esperada=esperada, nome=COLUNA_MARCADA, categoria_dado=mundo.categoria)
+    dados = json.dumps({'type': 'FeatureCollection', 'features': [{
+        'type': 'Feature', 'properties': {COLUNA_COMUM: 'soja', COLUNA_MARCADA: 'valor sintetico'},
+        'geometry': {'type': 'Point', 'coordinates': [-48.3, -10.7]},
+    }]}).encode()
+    envio = criar_envio(mundo.admin, mundo.f1, dados, nome_original='camada.geojson')
+    versao = publicar_envio(mundo.admin, envio.pk, estudo_id=mundo.estudo.pk, metadados=METADADOS, nos=[mundo.g1.pk],
+                            sistema_confirmado=True, camada_esperada_id=esperada.pk)
+    # Medição: a camada da versão está sem vínculo, e o item da revisão tem o vínculo gravado na publicação.
+    assert versao.camada.camada_esperada_id is None
+    assert ItemRevisao.objects.filter(versao=versao, camada_esperada=esperada).exists()
+    assert COLUNA_MARCADA not in [atributo.nome for atributo in atributos_visiveis(mundo.tecnica, versao)]
+    assert COLUNA_MARCADA not in [atributo.nome for atributo in atributos_visiveis(mundo.usuario, versao)]
+    assert COLUNA_MARCADA in [atributo.nome for atributo in atributos_visiveis(mundo.tecnica_com_categoria, versao)]
+    assert COLUNA_MARCADA in [atributo.nome for atributo in atributos_visiveis(mundo.admin, versao)]

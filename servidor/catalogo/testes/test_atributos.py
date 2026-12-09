@@ -12,6 +12,7 @@ from django.contrib.auth.models import AnonymousUser
 from catalogo.atributos import atributos_visiveis
 from catalogo.models import AtributoVersao, Camada, CamadaEsperada, Estudo, MarcaAtributo, Regra, Tema, VersaoCamada
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
+from catalogo.testes.suporte_area import feicao
 from permissao.categorias_dado import NOME_CATEGORIA_PESSOAL
 from permissao.models import CategoriaDado
 
@@ -152,3 +153,28 @@ def test_restricao_e_lida_viva_da_marca_e_a_versao_publicada_nao_muda(acervo, ce
     marca.save(update_fields=['categoria_dado'])
     # Restrição solta: a coluna volta, sem nenhuma alteração na versão.
     assert _nomes(tecnico, acervo.versao) == [COLUNA_COMUM, 'Area']
+
+
+def test_subarea_le_a_coluna_comum_da_versao_onde_tem_feicao(acervo, cenario, fabrica_pessoa, conceder_direto, padrao_sem_categoria):
+    # Regressão (PR 149, achado 3): concessão só em sub-área lê os atributos da versão onde ela tem feição (pode() por nó).
+    feicao(acervo.versao, sub_area=cenario.t1)
+    talhao = fabrica_pessoa('Tecnica de talhao')
+    conceder_direto(talhao, cenario.cargos_x['tecnico'], cenario.t1)
+    # Sem categoria, a coluna pessoal segue de fora; a comum e a área saem pela sub-área.
+    assert _nomes(talhao, acervo.versao) == [COLUNA_COMUM, 'Area']
+
+
+def test_subarea_com_categoria_le_a_coluna_restrita_na_sua_sub_area(acervo, cenario, fabrica_pessoa, conceder_direto, padroes_de_fabrica):
+    feicao(acervo.versao, sub_area=cenario.t1)
+    talhao = fabrica_pessoa('Tecnica de talhao com categoria')
+    conceder_direto(talhao, cenario.cargos_x['tecnico'], cenario.t1, categorias=(padroes_de_fabrica,))
+    assert _nomes(talhao, acervo.versao) == [COLUNA_PESSOAL, COLUNA_COMUM, 'Area']
+
+
+def test_subarea_irma_sem_feicao_na_versao_nao_le_coluna_restrita(acervo, cenario, fabrica_pessoa, conceder_direto, padroes_de_fabrica):
+    # Negativo: a irmã G2 não tem feição desta versão (a feição está em T1). Com categoria, não lê a coluna restrita: a
+    # sub-área alheia não entra no alvo. Atributo sem restrição não tem checagem de escopo aqui (o alcance é da versão).
+    feicao(acervo.versao, sub_area=cenario.t1)
+    irma = fabrica_pessoa('Tecnica da irma com categoria')
+    conceder_direto(irma, cenario.cargos_x['tecnico'], cenario.g2, categorias=(padroes_de_fabrica,))
+    assert _nomes(irma, acervo.versao) == [COLUNA_COMUM, 'Area']

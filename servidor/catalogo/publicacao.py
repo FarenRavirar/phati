@@ -324,7 +324,7 @@ def ler_previa(envio, pessoa):
     if _vencido(envio):
         raise RecusaPublicacao(['envio vencido'])
     previa = _ingerir_original(envio)
-    lidas = nomes_lidos(pessoa, envio.empresa_id, envio.fazenda_id, envio.camada_esperada_id, list(previa.campos))
+    lidas = nomes_lidos(pessoa, envio.empresa_id, envio.fazenda_id, [envio.camada_esperada_id], list(previa.campos))
     sugestoes = _sugestoes(envio, previa.feicoes, contornos_da_divisao(envio.fazenda))
     ativos = SubArea.objects.filter(fazenda=envio.fazenda, arquivada_em__isnull=True).order_by('pk')
     nomes = {no.pk: no.nome for no in ativos}

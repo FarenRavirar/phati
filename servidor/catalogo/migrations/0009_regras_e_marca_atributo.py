@@ -1,7 +1,8 @@
 # Spec 017, T05.2 (fase 0.5; R5, R33, R44, C2, C3, C6; decisão 28). Aditiva: cria só as tabelas `catalogo_regra` e
 # `catalogo_marca_atributo`, sem tocar nas existentes. Número: 0008 é reservada à 016 (plan.md §Estado atual); esta é a
 # próxima livre.
-# Estrutura: chave composta por empresa (FK composta, como em 0001), RLS por empresa no molde de 0001 e grants por tabela
+# Estrutura: chave composta por empresa (FK composta, como em 0001), RLS por empresa no molde de 0001 (escrita) mais leitura
+# por fazenda no molde de 0007 (`leitura`, SELECT; PR 149 achado 1) e grants por tabela
 # (C6: `SELECT, INSERT, UPDATE`, sem DELETE; lista em `GRANTS`, lida pelo teste de grants). Depois da estrutura, a carga:
 # padrões pessoais de fábrica por empresa e backfill do legado (C2), que grava a marca "Dado pessoal" só onde não há marca e
 # o nome casa padrão vivo. A carga fica por último: o PostgreSQL recusa ALTER TABLE com eventos de gatilho de FK pendentes
@@ -22,6 +23,9 @@ from django.db.models import Q
 contexto = importlib.import_module('permissao.migrations.0004_contexto_assinado')
 
 EMPRESA_POLITICA = "app_lista_contem('app.empresas', empresa_id)"
+# Leitura também por fazenda (como 0007 e 0003): quem tem concessão só em fazenda precisa ler a regra e a marca da empresa
+# para restringir o atributo pessoal. Só SELECT: a escrita continua na `escopo` (FOR ALL, só `app.empresas`).
+POLITICA_LEITURA = "app_lista_contem('app.empresas', empresa_id) OR app_lista_contem('app.empresas_de_fazendas', empresa_id)"
 TABELA_REGRA = 'catalogo_regra'
 TABELA_MARCA = 'catalogo_marca_atributo'
 TABELAS_NOVAS = (TABELA_REGRA, TABELA_MARCA)
@@ -66,11 +70,15 @@ def _chaves_compostas(apps, schema_editor):
 def _politicas_e_grants(apps, schema_editor):
     app = schema_editor.quote_name(settings.DATABASES['app']['USER'])
     expressao = contexto._com_contexto(EMPRESA_POLITICA)
+    leitura = contexto._com_contexto(POLITICA_LEITURA)
     for tabela in TABELAS_NOVAS:
         nome = schema_editor.quote_name(tabela)
         schema_editor.execute(f'ALTER TABLE {nome} ENABLE ROW LEVEL SECURITY')
         schema_editor.execute(
             f'CREATE POLICY escopo ON {nome} FOR ALL USING ({contexto.PLATAFORMA_ASSINADA} OR {expressao})'
+        )
+        schema_editor.execute(
+            f'CREATE POLICY leitura ON {nome} FOR SELECT USING ({contexto.PLATAFORMA_ASSINADA} OR {leitura})'
         )
         # `ALTER DEFAULT PRIVILEGES` (comum/0001) dá SELECT, INSERT, UPDATE e DELETE ao `app` em toda tabela nova. Medido:
         # sem este REVOKE o papel app apagava linha de `catalogo_regra` (teste de DELETE). Tira tudo e concede a lista.
@@ -85,6 +93,7 @@ def _desfazer_politicas_e_grants(apps, schema_editor):
     for tabela in TABELAS_NOVAS:
         nome = schema_editor.quote_name(tabela)
         seq = schema_editor.quote_name(f'{tabela}_id_seq')
+        schema_editor.execute(f'DROP POLICY leitura ON {nome}')
         schema_editor.execute(f'DROP POLICY escopo ON {nome}')
         schema_editor.execute(f'ALTER TABLE {nome} DISABLE ROW LEVEL SECURITY')
         # Grants dados acima: sem REVOKE a reversão deixa privilégio órfão no papel app.
