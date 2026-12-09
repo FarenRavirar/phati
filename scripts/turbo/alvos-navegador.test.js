@@ -24,3 +24,21 @@ test('caminho que escapa da pasta de testes com .. não é admitido', () => {
 test('spec que um testIgnore da config exclui não é admitido', () => {
   assert.equal(admite('navegador/fundo-google.spec.js'), false);
 });
+
+// Semântica de testIgnore (Playwright 1.64.1, medida com `playwright test --list` e reporter json, 2026-12-09):
+// o testIgnore do projeto substitui o da raiz; projeto sem o seu herda o da raiz. A config real repete a lista
+// nos dois níveis, então estes casos usam uma config sintética para provar as duas regras.
+test('testIgnore do projeto substitui o da raiz: projeto que declara lista vazia roda o spec que a raiz excluiria', () => {
+  const configuracao = { testDir: 'navegador', testIgnore: [/casca\.spec\.js$/], projects: [{ testIgnore: [] }] };
+  assert.equal(admite('navegador/casca.spec.js', configuracao), true);
+});
+
+test('projeto sem testIgnore herda o da raiz: spec excluído pela raiz não é admitido', () => {
+  const configuracao = { testDir: 'navegador', testIgnore: [/casca\.spec\.js$/], projects: [{ name: 'sem-lista' }] };
+  assert.equal(admite('navegador/casca.spec.js', configuracao), false);
+});
+
+test('spec que todos os projetos excluem não é admitido', () => {
+  const configuracao = { testDir: 'navegador', projects: [{ testIgnore: [/casca\.spec\.js$/] }, { testIgnore: [/casca\.spec\.js$/] }] };
+  assert.equal(admite('navegador/casca.spec.js', configuracao), false);
+});

@@ -15,15 +15,19 @@ function casa(padrao, caminhoAbsoluto, pastaDeTeste) {
   return path.matchesGlob(caminhoAbsoluto, path.join(pastaDeTeste, padrao));
 }
 
-function admite(alvo) {
-  const pastaDeTeste = path.resolve(RAIZ, config.testDir);
+// testMatch (glob relativo a testDir) já recusa caminho fora da pasta de testes, inclusive com "..", porque o caminho é
+// resolvido antes; por isso não há guarda de pasta própria. Medido com a mutação: sem ela, nenhum teste muda.
+// testIgnore: o do projeto substitui o da raiz (medido em 1.64.1, ver alvos-navegador.test.js); a raiz vale só para projeto sem o seu.
+function admite(alvo, configuracao = config) {
+  const pastaDeTeste = path.resolve(RAIZ, configuracao.testDir);
   const caminho = path.resolve(RAIZ, alvo);
-  if (!caminho.startsWith(pastaDeTeste + path.sep)) return false;
-  if (!casa(config.testMatch ?? '*.spec.js', caminho, pastaDeTeste)) return false;
-  if ((config.testIgnore ?? []).some((padrao) => casa(padrao, caminho, pastaDeTeste))) return false;
-  // Projeto pode ignorar mais; o spec conta se ao menos um projeto o roda.
-  const projetos = config.projects?.length ? config.projects : [{}];
-  return projetos.some((projeto) => !(projeto.testIgnore ?? []).some((padrao) => casa(padrao, caminho, pastaDeTeste)));
+  if (!casa(configuracao.testMatch ?? '*.spec.js', caminho, pastaDeTeste)) return false;
+  // O spec conta se ao menos um projeto o roda.
+  const projetos = configuracao.projects?.length ? configuracao.projects : [{}];
+  return projetos.some((projeto) => {
+    const ignorados = projeto.testIgnore ?? configuracao.testIgnore ?? [];
+    return !ignorados.some((padrao) => casa(padrao, caminho, pastaDeTeste));
+  });
 }
 
 module.exports = { admite };
