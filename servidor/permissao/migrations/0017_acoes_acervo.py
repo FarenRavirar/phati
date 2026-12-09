@@ -8,9 +8,11 @@
 # Número: a 0016 está no deploy (`git cat-file -e 25c2bfe...:servidor/permissao/migrations/0016_categoria_dado_fabrica.py`
 # rc 0), então esta é nova e não edita a deployada (migracao-aditiva).
 
-from django.db import migrations
+from django.db import migrations, models
+from django.db.models import Q
 
 NOME_CATEGORIA_PESSOAL = 'Dado pessoal'
+CHAVE_CATEGORIA_PESSOAL = 'pessoal'  # cópia de `permissao.categorias_dado`: a migração não importa código do app
 ACOES = [
     ('gerenciar_esquema_atributo', 'Gerenciar o esquema de atributos da camada esperada', False),
     ('gerenciar_regras_acervo', 'Gerenciar os padrões pessoais de classificação do catálogo', False),
@@ -44,10 +46,17 @@ def carregar_acoes_do_acervo(apps, schema_editor):
 
 
 def carregar_categoria_pessoal(apps, schema_editor):
+    # Identidade pela chave (PR 149 P2): a categoria já criada com o nome antigo ganha a chave, e uma nova não duplica.
     modelo_empresa = apps.get_model('territorio', 'Empresa')
     modelo_categoria = apps.get_model('permissao', 'CategoriaDado')
     for empresa in modelo_empresa.objects.all():
-        modelo_categoria.objects.get_or_create(empresa=empresa, nome=NOME_CATEGORIA_PESSOAL)
+        if modelo_categoria.objects.filter(empresa=empresa, chave=CHAVE_CATEGORIA_PESSOAL).exists():
+            continue
+        categoria, _criada = modelo_categoria.objects.get_or_create(
+            empresa=empresa, nome=NOME_CATEGORIA_PESSOAL, defaults={'chave': CHAVE_CATEGORIA_PESSOAL},
+        )
+        if categoria.chave is None:
+            modelo_categoria.objects.filter(pk=categoria.pk).update(chave=CHAVE_CATEGORIA_PESSOAL)
 
 
 class Migration(migrations.Migration):
@@ -59,6 +68,16 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.RunPython(carregar_acoes_do_acervo, migrations.RunPython.noop),
+        migrations.AddField(
+            model_name='categoriadado',
+            name='chave',
+            field=models.CharField(blank=True, max_length=40, null=True),
+        ),
+        migrations.AddConstraint(
+            model_name='categoriadado',
+            constraint=models.UniqueConstraint(condition=Q(chave__isnull=False), fields=('empresa', 'chave'),
+                                               name='categoria_dado_chave_unica_por_empresa'),
+        ),
         migrations.RunPython(carregar_categoria_pessoal, migrations.RunPython.noop),
     ]
 

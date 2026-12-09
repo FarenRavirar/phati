@@ -9,10 +9,11 @@ from types import SimpleNamespace
 import pytest
 from django.contrib.auth.models import AnonymousUser
 
-from catalogo.atributos import atributos_visiveis
+from catalogo.atributos import atributos_visiveis, lidos_por_no
 from catalogo.models import AtributoVersao, Camada, CamadaEsperada, Estudo, MarcaAtributo, Regra, Tema, VersaoCamada
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
 from catalogo.testes.suporte_area import feicao
+from permissao import categorias_dado
 from permissao.categorias_dado import NOME_CATEGORIA_PESSOAL
 from permissao.models import CategoriaDado
 
@@ -178,3 +179,54 @@ def test_subarea_irma_sem_feicao_na_versao_nao_le_coluna_restrita(acervo, cenari
     irma = fabrica_pessoa('Tecnica da irma com categoria')
     conceder_direto(irma, cenario.cargos_x['tecnico'], cenario.g2, categorias=(padroes_de_fabrica,))
     assert _nomes(irma, acervo.versao) == [COLUNA_COMUM, 'Area']
+
+
+def test_categoria_de_um_no_nao_libera_coluna_em_feicao_de_outro_no(acervo, cenario, fabrica_pessoa, conceder_direto, padroes_de_fabrica):
+    # PR 149, P1: técnico com `ver` na fazenda por concessão sem categoria, e categoria pessoal só na sub-área T1. A coluna
+    # pessoal sai na feição de T1 e fica de fora na feição de G2, que a categoria não cobre. Lista de nomes: interseção.
+    feicao(acervo.versao, sub_area=cenario.t1)
+    feicao(acervo.versao, sub_area=cenario.g2)
+    tecnico = fabrica_pessoa('Tecnica da fazenda, categoria so no talhao')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1)
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.t1, categorias=(padroes_de_fabrica,))
+    lidos = lidos_por_no(tecnico, acervo.versao)
+    assert COLUNA_PESSOAL in lidos[cenario.t1.pk]
+    assert COLUNA_PESSOAL not in lidos[cenario.g2.pk]
+    assert COLUNA_COMUM in lidos[cenario.g2.pk]
+    # Nome da coluna vale se lida em algum nó; o valor sai só por feição (`lidos_por_no`).
+    assert _nomes(tecnico, acervo.versao) == [COLUNA_PESSOAL, COLUNA_COMUM, 'Area']
+
+
+def test_feicao_sem_no_usa_so_a_concessao_da_fazenda(acervo, cenario, fabrica_pessoa, conceder_direto, padroes_de_fabrica):
+    # Caminho da feição sem sub-área: a concessão só do T1 não cobre a feição da fazenda (alvo sem nó).
+    feicao(acervo.versao)
+    tecnico = fabrica_pessoa('Tecnica so no talhao com categoria')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.t1, categorias=(padroes_de_fabrica,))
+    assert COLUNA_PESSOAL not in lidos_por_no(tecnico, acervo.versao)[None]
+
+
+def test_lidos_por_no_sem_identidade_le_nada_e_mantem_os_nos(acervo, cenario):
+    feicao(acervo.versao, sub_area=cenario.t1)
+    assert lidos_por_no(AnonymousUser(), acervo.versao) == {cenario.t1.pk: frozenset()}
+
+
+def test_renomear_a_categoria_pessoal_nao_tira_o_acesso_de_quem_a_tem(acervo, cenario, fabrica_pessoa, conceder_direto, padroes_de_fabrica):
+    # PR 149, P2: a categoria pessoal é achada pela chave estável, não pelo nome editável. Renomear não muda a leitura.
+    admin = fabrica_pessoa('Administradora do acervo')
+    conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
+    tecnico = fabrica_pessoa('Tecnica com a categoria pessoal')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1, categorias=(padroes_de_fabrica,))
+    assert COLUNA_PESSOAL in _nomes(tecnico, acervo.versao)
+    categorias_dado.renomear_categoria_dado(admin, padroes_de_fabrica, 'Dados pessoais', nome_visto=NOME_CATEGORIA_PESSOAL)
+    assert COLUNA_PESSOAL in _nomes(tecnico, acervo.versao)
+
+
+def test_categoria_nova_com_o_nome_antigo_nao_libera_a_coluna_pessoal(acervo, cenario, fabrica_pessoa, conceder_direto, padroes_de_fabrica):
+    # Negativo (P2): depois da renomeação, outra categoria com o nome "Dado pessoal" não é a categoria pessoal da fábrica.
+    admin = fabrica_pessoa('Administradora do acervo')
+    conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
+    categorias_dado.renomear_categoria_dado(admin, padroes_de_fabrica, 'Dados pessoais', nome_visto=NOME_CATEGORIA_PESSOAL)
+    nova = categorias_dado.criar_categoria_dado(admin, cenario.x, NOME_CATEGORIA_PESSOAL)
+    tecnico = fabrica_pessoa('Tecnica com a categoria de nome antigo')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1, categorias=(nova,))
+    assert COLUNA_PESSOAL not in _nomes(tecnico, acervo.versao)

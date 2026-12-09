@@ -18,7 +18,7 @@ from ninja.errors import HttpError
 from ninja.files import UploadedFile
 
 from catalogo import envios, publicacao
-from catalogo.atributos import atributos_visiveis
+from catalogo.atributos import atributos_visiveis, lidos_por_no, nos_que_leem
 from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, classe_consultavel_da_camada, filtro_de_alcance,
                               revisoes_atuais, versoes_visiveis)
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao
@@ -212,6 +212,13 @@ def camadas(request, fazenda_id: int, limite: Annotated[int, parametros.Query(ge
     return {'itens': itens, 'limite': limite, 'deslocamento': deslocamento}
 
 
+def _nos_q(chaves):
+    """Q das feições cujo nó está em `chaves` (ids de nó e None para feição sem nó). Lista vazia não casa nada."""
+    ids = [chave for chave in chaves if chave is not None]
+    cond = Q(sub_area_id__in=ids) if ids else Q(pk__in=[])
+    return cond | Q(sub_area__isnull=True) if None in chaves else cond
+
+
 @roteador.get('camadas/{camada_id}/versoes/{numero}/feicoes', url_name='catalogo_feicoes_listar', response={200: dict, 422: dict})
 @exige_permissao('ver', _camada_visivel('ver'))
 def feicoes(request, camada_id: UUID, numero: int, limite: Annotated[int, parametros.Query(ge=1, le=LIMITE_MAXIMO)] = LIMITE_PADRAO,
@@ -225,8 +232,10 @@ def feicoes(request, camada_id: UUID, numero: int, limite: Annotated[int, parame
     alcance = alcance_de_feicoes(request.user, camada.fazenda)
     # Filtro único de leitura (`catalogo.alcance`): o ordinal também conta só o alcance, para não vazar a posição das feições de outros nós.
     filtro = filtro_de_alcance(alcance)
-    # 017 R34/R35: coluna restrita que a pessoa não lê fica fora da lista, do filtro e da busca, como a oculta.
+    # 017 R34/R35: coluna restrita que a pessoa não lê fica fora da lista, do filtro e da busca, como a oculta. Filtro e
+    # busca usam a interseção dos nós (fail-closed); o valor de cada feição sai só com a leitura do nó dela (PR 149, P1).
     visiveis = sorted(atributo.nome for atributo in atributos_visiveis(request.user, versao))
+    lidos_da_versao = lidos_por_no(request.user, versao)
     if coluna is not None and (coluna not in visiveis or valor is None):
         raise HttpError(422, 'filtro_invalido')  # coluna oculta ou inexistente: 422, nunca "sem resultado" (R9)
     # `_indice`: ordinal da feição na versão COMPLETA (pela pk), calculado antes de filtrar, então não muda com filtro,
@@ -235,17 +244,19 @@ def feicoes(request, camada_id: UUID, numero: int, limite: Annotated[int, parame
         total=Count('pk')).values('total')
     qs = Feicao.objects.filter(versao=versao).filter(filtro).annotate(_indice=Subquery(ordinal)).order_by('id')
     if coluna is not None:
-        qs = qs.annotate(_filtro=_valor_texto(coluna)).filter(_filtro=valor)
+        # Só casa feição de nó que a pessoa lê a coluna (017 R34/R35): fora dele não entra no filtro nem na contagem.
+        qs = qs.annotate(_filtro=_valor_texto(coluna)).filter(_filtro=valor).filter(_nos_q(nos_que_leem(lidos_da_versao, coluna)))
     if busca:
-        # Busca só nas colunas visíveis: a oculta não entra no alcance da busca (R9).
+        # Busca só nas colunas visíveis e só nos nós que lêem cada coluna: a oculta não entra no alcance da busca (R9).
         qs = qs.annotate(**{f'_c{i}': _valor_texto(nome) for i, nome in enumerate(visiveis)})
         alcance = Q(pk__in=[])
-        for i in range(len(visiveis)):
-            alcance |= Q(**{f'_c{i}__icontains': busca})
+        for i, nome in enumerate(visiveis):
+            alcance |= _nos_q(nos_que_leem(lidos_da_versao, nome)) & Q(**{f'_c{i}__icontains': busca})
         qs = qs.filter(alcance)
     itens = [
         {'indice': linha['_indice'], 'geometria': json.loads(linha['geometria'].json),
-         'valores': {nome: linha['valores'].get(nome) for nome in visiveis}}
-        for linha in qs.values('_indice', 'geometria', 'valores')[deslocamento:deslocamento + limite]
+         'valores': {nome: linha['valores'].get(nome)
+                     for nome in sorted(lidos_da_versao.get(linha['sub_area_id'], frozenset()))}}
+        for linha in qs.values('_indice', 'geometria', 'valores', 'sub_area_id')[deslocamento:deslocamento + limite]
     ]
     return {'itens': itens, 'limite': limite, 'deslocamento': deslocamento}

@@ -255,3 +255,41 @@ def test_marca_da_camada_esperada_vale_na_versao_publicada_como_prevista(camadas
     assert COLUNA_MARCADA not in [atributo.nome for atributo in atributos_visiveis(mundo.usuario, versao)]
     assert COLUNA_MARCADA in [atributo.nome for atributo in atributos_visiveis(mundo.tecnica_com_categoria, versao)]
     assert COLUNA_MARCADA in [atributo.nome for atributo in atributos_visiveis(mundo.admin, versao)]
+
+
+# --- por feição e por nó (PR 149, P1): a categoria de um nó não vale na feição de outro -------------------------------
+
+def test_valor_restrito_sai_so_na_feicao_do_no_com_a_categoria(mundo, cenario, conceder_direto, fabrica_pessoa):
+    # P1 na API: `ver` na fazenda sem categoria e categoria pessoal só no T1. A feição de G2 não traz o valor pessoal, a
+    # de T1 traz. Filtro e busca usam a interseção dos nós: a coluna não vira filtro para quem não a lê em todos os nós.
+    feicao(mundo.versao, sub_area=cenario.g2, valores={COLUNA_COMUM: 'milho', COLUNA_PESSOAL: 'dado de outro nó'})
+    pessoa = fabrica_pessoa('Tecnica da fazenda, categoria so no talhao')
+    conceder_direto(pessoa, cenario.cargos_x['tecnico'], cenario.f1)
+    conceder_direto(pessoa, cenario.cargos_x['tecnico'], cenario.t1, categorias=(mundo.categoria,))
+    itens = _feicoes(pessoa, mundo.camada).json()['itens']
+    assert itens[0]['valores'] == {COLUNA_COMUM: 'soja', COLUNA_PESSOAL: VALOR_PESSOAL}
+    assert itens[1]['valores'] == {COLUNA_COMUM: 'milho'}
+    assert 'dado de outro nó' not in json.dumps(itens)
+    # Filtro na coluna restrita casa só a feição de T1, que a pessoa lê.
+    filtrada = _feicoes(pessoa, mundo.camada, f'?coluna={COLUNA_PESSOAL}&valor={VALOR_PESSOAL}')
+    assert filtrada.status_code == 200
+    assert [item['indice'] for item in filtrada.json()['itens']] == [itens[0]['indice']]
+
+
+def test_filtro_e_busca_na_coluna_restrita_nao_casam_feicao_fora_do_no(mundo, cenario, conceder_direto, fabrica_pessoa):
+    # Negativo com contagem (decisão do mantenedor, sub-área): o valor pessoal que só existe no G2 não casa, nem o texto
+    # da busca; a resposta não tem total nem contagem de feição que a pessoa não lê.
+    feicao(mundo.versao, sub_area=cenario.g2, valores={COLUNA_COMUM: 'milho', COLUNA_PESSOAL: 'dado de outro nó'})
+    pessoa = fabrica_pessoa('Tecnica so com categoria no talhao')
+    conceder_direto(pessoa, cenario.cargos_x['tecnico'], cenario.f1)
+    conceder_direto(pessoa, cenario.cargos_x['tecnico'], cenario.t1, categorias=(mundo.categoria,))
+    assert _feicoes(pessoa, mundo.camada, '?coluna=' + COLUNA_PESSOAL + '&valor=dado%20de%20outro%20n%C3%B3').json()['itens'] == []
+    assert _feicoes(pessoa, mundo.camada, '?busca=outro%20n').json()['itens'] == []
+    resposta = _feicoes(pessoa, mundo.camada, '?busca=titular').json()
+    assert [item['valores'][COLUNA_PESSOAL] for item in resposta['itens']] == [VALOR_PESSOAL]
+    assert set(resposta) == {'itens', 'limite', 'deslocamento'}
+
+
+def test_busca_na_coluna_restrita_sem_categoria_em_nenhum_no_nao_casa(mundo):
+    # Caminho infeliz (C1): quem não lê a coluna em nó nenhum não a casa na busca, nem pelo texto do valor.
+    assert _feicoes(mundo.tecnica, mundo.camada, '?busca=titular').json()['itens'] == []

@@ -17,7 +17,7 @@ from django.db import connection
 from django.utils.formats import number_format
 
 from catalogo.alcance import tem_acesso_integral
-from catalogo.atributos import atributos_visiveis
+from catalogo.atributos import lidos_no
 from catalogo.models import ESTADO_VIGENTE, Feicao, ItemRevisao
 from permissao.pode import com_permissao, escopos_da_acao, pode
 
@@ -153,7 +153,7 @@ def _cultura_do_item(pessoa, item, sub_area):
     não lê (017 R34, `_cultura_do_item` é a saída de cultura) ou nenhum valor (R14)."""
     if not item.coluna_cultura:
         return None
-    if item.coluna_cultura not in {atributo.nome for atributo in atributos_visiveis(pessoa, item.versao)}:
+    if item.coluna_cultura not in lidos_no(pessoa, item.versao, sub_area):
         return None
     valores = set()
     for mapa in Feicao.objects.filter(versao_id=item.versao_id, sub_area_id=sub_area.pk).values_list('valores', flat=True):

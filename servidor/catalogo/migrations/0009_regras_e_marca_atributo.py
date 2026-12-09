@@ -38,6 +38,7 @@ CHAVES_COMPOSTAS = (
     (TABELA_MARCA, 'marca_categoria_da_empresa', '(categoria_dado_id, empresa_id)', 'categoria_dado', '(id, empresa_id)'),
 )
 NOME_CATEGORIA_PESSOAL = 'Dado pessoal'
+CHAVE_CATEGORIA_PESSOAL = 'pessoal'  # cópia de `permissao.categorias_dado.CHAVE_CATEGORIA_PESSOAL` (0017 cria a chave)
 # Decisão 28 (R5): titular ou proprietário, CPF, CNPJ, RG, telefone, e-mail, endereço pessoal.
 PADROES_DE_FABRICA = (
     ('titular', 'titular'), ('proprietario', 'proprietario'), ('cpf', 'cpf'), ('cnpj', 'cnpj'), ('rg', 'rg'),
@@ -108,7 +109,10 @@ def _carregar_padroes_e_marcar(apps, schema_editor):
     modelo_atributo = apps.get_model('catalogo', 'AtributoVersao')
     modelo_categoria = apps.get_model('permissao', 'CategoriaDado')
     for empresa in modelo_empresa.objects.all():
-        categoria, _criada = modelo_categoria.objects.get_or_create(empresa=empresa, nome=NOME_CATEGORIA_PESSOAL)
+        # Pela chave estável (PR 149 P2): a categoria pode ter sido renomeada; o nome só serve à criação de fábrica.
+        categoria, _criada = modelo_categoria.objects.get_or_create(
+            empresa=empresa, chave=CHAVE_CATEGORIA_PESSOAL, defaults={'nome': NOME_CATEGORIA_PESSOAL},
+        )
         modelo_regra.objects.bulk_create(
             [modelo_regra(empresa=empresa, codigo=f'pessoal_{codigo}', versao=1, tipo='classificacao',
                           parametros={'padrao': padrao}) for codigo, padrao in PADROES_DE_FABRICA],
@@ -135,7 +139,7 @@ class Migration(migrations.Migration):
     dependencies = [
         ('catalogo', '0007_revisao_estudo'),
         ('territorio', '0008_fase_fazendas'),
-        ('permissao', '0016_categoria_dado_fabrica'),
+        ('permissao', '0017_acoes_acervo'),
     ]
 
     operations = [

@@ -24,8 +24,10 @@ from permissao.pode import ACAO_GERENCIAR_CATEGORIA_DADO, com_permissao, com_per
 from territorio.models import Empresa
 
 # Spec 017, decisão 28 (T05.12): "Dado pessoal" é a categoria de fábrica dos padrões pessoais (catalogo/padroes_pessoais.py).
+# O nome é editável; a leitura acha a categoria pela chave estável (PR 149, P2), nunca pelo nome.
 NOME_CATEGORIA_PESSOAL = 'Dado pessoal'
-CATEGORIAS_DE_FABRICA = ('Geral', NOME_CATEGORIA_PESSOAL)
+CHAVE_CATEGORIA_PESSOAL = 'pessoal'
+CATEGORIAS_DE_FABRICA = (('Geral', None), (NOME_CATEGORIA_PESSOAL, CHAVE_CATEGORIA_PESSOAL))
 NOME_MAXIMO = 100
 MENSAGEM_NOME_INVALIDO = 'Nome de categoria de dado inválido.'
 MENSAGEM_NOME_DUPLICADO = 'Já existe uma categoria de dado com este nome nesta empresa.'
@@ -54,9 +56,19 @@ def carregar_categorias_de_fabrica(empresa):
     with transaction.atomic(), connections[DEFAULT_DB_ALIAS].cursor() as consulta:
         anteriores = ler_categoria(consulta)
         fixar_categoria(consulta, str(empresa.pk))
-        for nome in CATEGORIAS_DE_FABRICA:
-            CategoriaDado.objects.get_or_create(empresa=empresa, nome=nome)
+        for nome, chave in CATEGORIAS_DE_FABRICA:
+            _garantir_categoria_de_fabrica(empresa, nome, chave)
         restaurar_categoria(consulta, anteriores)
+
+
+def _garantir_categoria_de_fabrica(empresa, nome, chave):
+    """Cria a categoria de fábrica se a empresa não tem a chave (ela pode ter sido renomeada). Sem chave, o nome decide.
+    Quem já tem o nome e não tem a chave ganha a chave, para a leitura achá-la depois de qualquer renomeação."""
+    if chave is not None and CategoriaDado.objects.filter(empresa=empresa, chave=chave).exists():
+        return
+    categoria, _criada = CategoriaDado.objects.get_or_create(empresa=empresa, nome=nome, defaults={'chave': chave})
+    if chave is not None and categoria.chave is None:
+        CategoriaDado.objects.filter(pk=categoria.pk).update(chave=chave)
 
 
 def travar_categorias_dado(empresa_id):

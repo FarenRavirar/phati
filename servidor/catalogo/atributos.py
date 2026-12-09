@@ -1,18 +1,23 @@
 """Restrição de atributo no servidor (spec 017, R33 a R35; C1 a C3; plan.md §"Restrição de atributo").
 
-`nomes_lidos` é a única decisão de quais nomes de atributo uma pessoa lê num lugar (empresa, fazenda e camada esperada).
-`atributos_visiveis(pessoa, versao)` aplica a mesma decisão às linhas de `AtributoVersao` de uma versão, e a prévia de um
-envio (sem versão) chama `nomes_lidos` direto. Regra, por nome, nesta ordem:
+A leitura é por feição, no nó dela (PR 149, P1 e P2): concessão só na sub-área A não libera coluna restrita de uma feição
+da sub-área B, mesmo que a pessoa tenha `ver` na fazenda por outra concessão. `nomes_lidos` decide um lugar (um nó, ou a
+fazenda quando `no` é None); `lidos_por_no` faz isso para cada nó com feição na versão; `atributos_visiveis` é a
+interseção de todos os nós da versão, usada onde não há feição (nomes da revisão, filtro e busca, que não podem revelar
+valor de um nó que a pessoa não lê: fail-closed).
+
+Regra, por nome, nesta ordem:
 1. Marca de (camada esperada, nome) com categoria: vale essa categoria (`catalogo_marca_atributo`, lida a cada chamada: C3).
-2. Sem marca com categoria: o padrão pessoal vivo que casa o nome restringe pela categoria "Dado pessoal" (C2).
+2. Sem marca com categoria: o padrão pessoal vivo que casa o nome restringe pela categoria pessoal (C2). A categoria é
+   achada pela chave estável `CHAVE_CATEGORIA_PESSOAL`, nunca pelo nome editável (PR 149, P2).
 3. Sem nenhum dos dois: sem restrição.
 Atributo restrito exige categoria efetiva. Sem categoria (C1), só a base que não tem categoria (administrador e curador)
-lê: técnico e usuário ficam de fora. A marca `visivel` de publicação continua valendo somada à restrição (só em `atributos_visiveis`).
+lê: técnico e usuário ficam de fora. A marca `visivel` de publicação continua valendo somada à restrição.
 """
 
 from catalogo.models import Feicao, ItemRevisao, MarcaAtributo
 from catalogo.padroes_pessoais import casa_algum_padrao, padroes_vivos
-from permissao.categorias_dado import NOME_CATEGORIA_PESSOAL
+from permissao.categorias_dado import CHAVE_CATEGORIA_PESSOAL
 from permissao.models import BASES_COM_CATEGORIA, CategoriaDado
 from permissao.pode import Alvo, memoria_de
 from territorio.models import SubArea
@@ -21,13 +26,41 @@ ACAO_DE_LEITURA = 'ver'
 
 
 def atributos_visiveis(pessoa, versao):
-    """Atributos de `versao` (`AtributoVersao`, em ordem de id) que `pessoa` lê. Pessoa sem identidade lê nada."""
+    """Atributos de `versao` (`AtributoVersao`, em ordem de id) que `pessoa` lê em pelo menos um nó com feição da versão.
+    Só dá o nome da coluna (metadado): o valor sai por feição, com `lidos_por_no`. Filtro, busca e opções de cultura usam
+    esta lista, e a restrição por nó vale na hora de casar (`nos_que_leem`), para ninguém casar valor que não lê."""
     if pessoa is None or not pessoa.is_authenticated:
         return []
     atributos = list(versao.atributos.filter(visivel=True).order_by('id'))
-    lidos = nomes_lidos(pessoa, versao.empresa_id, versao.fazenda_id, _camadas_esperadas_da_versao(versao),
-                        [atributo.nome for atributo in atributos], subareas=_subareas_da_versao(versao))
+    lidos = set().union(*(set(nomes) for nomes in lidos_por_no(pessoa, versao).values()))
     return [atributo for atributo in atributos if atributo.nome in lidos]
+
+
+def lidos_por_no(pessoa, versao):
+    """{sub_area_id ou None: nomes visíveis lidos} para cada nó com feição na versão (None: feição sem nó). A restrição de
+    cada nome é calculada uma vez; cada nó decide só com as concessões que o cobrem. Sempre tem ao menos uma chave."""
+    restricoes = _restricoes(versao)
+    ids = _nos_com_feicao(versao)
+    nos = SubArea.objects.in_bulk(ids - {None})
+    return {chave: frozenset(_lidos(pessoa, versao.empresa_id, versao.fazenda_id, nos.get(chave), restricoes))
+            for chave in ids}
+
+
+def nos_que_leem(lidos, nome):
+    """Chaves de `lidos_por_no` (nós e None) em que `nome` é lido. Filtro e busca só casam feição desses nós."""
+    return [chave for chave, nomes in lidos.items() if nome in nomes]
+
+
+def lidos_no(pessoa, versao, no):
+    """Nomes visíveis da versão lidos na feição do nó `no` (`SubArea`, ou None para feição sem nó)."""
+    return frozenset(_lidos(pessoa, versao.empresa_id, versao.fazenda_id, no, _restricoes(versao)))
+
+
+def nomes_lidos(pessoa, empresa_id, fazenda_id, camadas_esperadas_ids, nomes, no=None):
+    """Conjunto dos `nomes` que `pessoa` lê no lugar dado. Sem identidade, lê nada; a plataforma lê tudo (mesmo critério
+    de `pode()`). Serve às prévias, que não têm versão (017 R34, C5). O alvo é o nó `no` (ou a fazenda, se `no` é None)."""
+    restricoes = _restricoes_de(empresa_id, camadas_esperadas_ids, nomes)
+    return _lidos(pessoa, empresa_id, fazenda_id, no, restricoes)
 
 
 def _camadas_esperadas_da_versao(versao):
@@ -39,33 +72,39 @@ def _camadas_esperadas_da_versao(versao):
     return ids
 
 
-def _subareas_da_versao(versao):
-    """Sub-áreas com feição nesta versão. Cada uma vira um alvo de `pode()`, como o alcance da versão (`alcance_de_feicoes`):
-    quem tem concessão só em sub-área lê a coluna restrita se a versão tem feição na sua sub-área."""
-    return SubArea.objects.filter(pk__in=Feicao.objects.filter(versao=versao, sub_area__isnull=False).values('sub_area_id'))
+def _nos_com_feicao(versao):
+    """Nós (ids) com feição na versão; sem feição, `{None}`, para a decisão ter ao menos um lugar."""
+    ids = set(Feicao.objects.filter(versao=versao).order_by().values_list('sub_area_id', flat=True).distinct())
+    return ids or {None}
 
 
-def nomes_lidos(pessoa, empresa_id, fazenda_id, camadas_esperadas_ids, nomes, subareas=()):
-    """Conjunto dos `nomes` que `pessoa` lê no lugar dado. Sem identidade, lê nada; a plataforma lê tudo (mesmo critério
-    de `pode()`). Serve às versões (`atributos_visiveis`) e às prévias, que não têm versão (017 R34, C5). O alvo é a
-    fazenda e cada sub-área de `subareas`: `pode()` decide em cada um, sem regra própria."""
+def _restricoes(versao):
+    """{nome visível: (restrito?, categoria efetiva)} da versão. Nome sem restrição fica (False, None)."""
+    nomes = [atributo.nome for atributo in versao.atributos.filter(visivel=True).order_by('id')]
+    return _restricoes_de(versao.empresa_id, _camadas_esperadas_da_versao(versao), nomes)
+
+
+def _restricoes_de(empresa_id, camadas_esperadas_ids, nomes):
+    if not nomes:
+        return {}
+    marcas = _categorias_das_marcas(empresa_id, camadas_esperadas_ids)
+    padroes = padroes_vivos(empresa_id)
+    categoria_pessoal = CategoriaDado.objects.filter(empresa_id=empresa_id, chave=CHAVE_CATEGORIA_PESSOAL).first()
+    return {nome: _restricao(nome, marcas, padroes, categoria_pessoal) for nome in nomes}
+
+
+def _lidos(pessoa, empresa_id, fazenda_id, no, restricoes):
+    """Nomes de `restricoes` que `pessoa` lê no lugar: o nó `no` (ou a fazenda, se None). Sem identidade lê nada."""
     if pessoa is None or not pessoa.is_authenticated:
         return set()
     if pessoa.administrador_plataforma:
-        return set(nomes)
-    if not nomes:
-        return set()
-    alvos = [Alvo(empresa_id, fazenda_id)] + [Alvo(empresa_id, fazenda_id, no.pk, no.caminho) for no in subareas]
+        return set(restricoes)
+    alvo = Alvo(empresa_id, fazenda_id, no.pk, no.caminho) if no is not None else Alvo(empresa_id, fazenda_id)
     vinculos = memoria_de(pessoa).vinculos
-    marcas = _categorias_das_marcas(empresa_id, camadas_esperadas_ids)
-    padroes = padroes_vivos(empresa_id)
-    categoria_pessoal = CategoriaDado.objects.filter(empresa_id=empresa_id, nome=NOME_CATEGORIA_PESSOAL).first()
-    lidos = set()
-    for nome in nomes:
-        restrito, categoria = _restricao(nome, marcas, padroes, categoria_pessoal)
-        if not restrito or any(_le(vinculo, alvo, categoria) for vinculo in vinculos for alvo in alvos):
-            lidos.add(nome)
-    return lidos
+    return {
+        nome for nome, (restrito, categoria) in restricoes.items()
+        if not restrito or any(_le(vinculo, alvo, categoria) for vinculo in vinculos)
+    }
 
 
 def _categorias_das_marcas(empresa_id, camadas_esperadas_ids):
