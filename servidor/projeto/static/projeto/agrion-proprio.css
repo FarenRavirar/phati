@@ -113,8 +113,12 @@ form + .ag-painel-acoes { margin-top: var(--espaco-3); }
    saem, para a tabela caber sem rolar (defeito 320×568). A informação segue na tela; só muda o lugar. */
 .ag-resumo-estreito { display: none; }
 @media (max-width: 40rem) {
-  .ag-tabela-anexos .ag-coluna-larga { display: none; }
-  .ag-tabela-anexos .ag-resumo-estreito { display: block; }
+  .ag-coluna-larga { display: none; }
+  .ag-resumo-estreito { display: block; }
+  /* Ações da linha quebram em 320 px: "Baixar", "Editar validade" e "Arquivar" não somam a largura da tela (mesma regra das arquivadas). */
+  .ag-tabela-anexos .ag-celula-acoes, .ag-tabela-anexos .ag-celula-acoes .ag-botao { white-space: normal; }
+  .ag-tabela-anexos th, .ag-tabela-anexos td { padding-inline: var(--espaco-2); }
+  .ag-tabela-anexos td { overflow-wrap: anywhere; }
 }
 /* Trilha do topo fixo de 56 px (spec 012 T10.3, telas.md §10): uma linha só; cada nível corta com reticências e o nome inteiro
    continua no texto (leitor de tela e busca). Separador não encolhe. */
