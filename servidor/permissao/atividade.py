@@ -47,6 +47,12 @@ ACOES_DA_ATIVIDADE = frozenset({
     'documento_eliminado', 'documento_categoria_criada', 'documento_categoria_alterada', 'documento_categoria_arquivada',
     'documento_categoria_desarquivada', 'cota_armazenamento_alterada',
     'categoria_dado_criada', 'categoria_dado_alterada', 'categoria_dado_arquivada', 'categoria_dado_desarquivada',
+    # Acervo (017 R42, decisão do mantenedor 2026-12-08): visibilidade pela regra padrão (nível e escopo do lugar). O detalhe
+    # só traz ids, tipo, versão e contagem (CAMPOS_PERMITIDOS), então valor de atributo restrito nunca sai aqui.
+    'esquema_alterado', 'regra_alterada', 'validacao_executada', 'excecao_registrada', 'quadro_alterado',
+    'certificacao_registrada', 'cruzamento_executado', 'atributo_proposto', 'atributo_validado', 'atributo_recusado',
+    'lote_proposto', 'lote_decidido', 'mapeamento_salvo', 'restricao_alterada', 'rotulo_alterado',
+    'data_referencia_alterada',
 })
 ACOES_DE_DOCUMENTO = frozenset({
     'documento_enviado', 'documento_baixado', 'documento_arquivado', 'documento_desarquivado', 'documento_validade_alterada',

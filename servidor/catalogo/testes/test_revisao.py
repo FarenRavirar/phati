@@ -658,3 +658,53 @@ def test_transicao_trava_estudo_e_fazenda_e_so_depois_relê_a_permissao(mundo, m
 
     assert ordem == ['estudo', 'fazenda', 'permissao']
     assert RevisaoEstudo.objects.get(pk=nova.pk).estado == 'em_analise'
+
+
+# 017 R34 / MÉDIO-6 / C5: a restrição de atributo vale no vínculo da cultura, sem copiar nada para a versão. Dado sintético.
+
+def _publicadora_sem_categoria(cenario, fabrica_pessoa, conceder_direto):
+    """Publica a revisão (`publicar_camada`) mas é técnica sem a categoria "Dado pessoal": não lê a coluna restrita."""
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Publicadora sem categoria', base='tecnico', de_base=False)
+    CargoPermissao.objects.create(cargo=cargo, permissao_id='publicar_camada')
+    pessoa = fabrica_pessoa('Publicadora sem categoria')
+    conceder_direto(pessoa, cargo, cenario.x)
+    return pessoa
+
+
+def _revisao_com_colunas(mundo, cenario):
+    from catalogo.padroes_pessoais import carregar_padroes_pessoais
+    carregar_padroes_pessoais(cenario.x)
+    camada = _camada(mundo.estudo)
+    versao = _versao(camada, mundo.admin)
+    for nome in ('no', 'cult', 'CPF do titular'):
+        AtributoVersao.objects.create(versao=versao, empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk, nome=nome)
+    # Divisão exige polígono (`tipo_da_versao`): uma feição poligonal sintética na versão.
+    Feicao.objects.create(versao=versao, empresa_id=mundo.x.pk, fazenda_id=mundo.f1.pk, geometria=QUADRADO, valores={})
+    nova = _analise(mundo.estudo, mundo.admin, camada, versao, coluna_no='no')
+    return nova, ItemRevisao.objects.get(revisao=nova)
+
+
+def test_quem_nao_le_a_coluna_restrita_recebe_a_recusa_de_coluna_inexistente(mundo, cenario, fabrica_pessoa, conceder_direto):
+    nova, item = _revisao_com_colunas(mundo, cenario)
+    publicadora = _publicadora_sem_categoria(cenario, fabrica_pessoa, conceder_direto)
+    with pytest.raises(RecusaRevisao) as restrita:
+        revisao.editar_item(publicadora, nova, item, _edicao(nova), coluna_cultura='CPF do titular')
+    with pytest.raises(RecusaRevisao) as inexistente:
+        revisao.editar_item(publicadora, nova, item, _edicao(nova), coluna_cultura='nao existe')
+    # C5: a resposta para restrita e para inexistente é a mesma (sem revelar que a coluna existe).
+    assert restrita.value.erros == inexistente.value.erros == ['coluna de cultura não existe no arquivo']
+
+
+def test_quem_le_a_coluna_restrita_escolhe_como_cultura_e_a_versao_nao_muda(mundo, cenario):
+    nova, item = _revisao_com_colunas(mundo, cenario)
+    novo = revisao.editar_item(mundo.admin, nova, item, _edicao(nova), coluna_cultura='CPF do titular')
+    assert novo.coluna_cultura == 'CPF do titular'  # editar_item troca o item (R7): o novo é o que vale
+    # Sem cópia de restrição: a marca `visivel` da versão continua a mesma (C3, R2).
+    assert AtributoVersao.objects.get(versao=item.versao, nome='CPF do titular').visivel is True
+
+
+def test_coluna_oculta_por_marca_global_continua_recusada_como_oculta(mundo, cenario):
+    nova, item = _revisao_com_colunas(mundo, cenario)
+    AtributoVersao.objects.filter(versao=item.versao, nome='cult').update(visivel=False)
+    with pytest.raises(RecusaRevisao, match='coluna de cultura oculta'):
+        revisao.editar_item(mundo.admin, nova, item, _edicao(nova), coluna_cultura='cult')

@@ -13,7 +13,8 @@ from django.urls import reverse
 
 from catalogo import historico as historico_do_estudo
 from catalogo.alcance import alcance_de_feicoes, filtro_de_alcance, revisoes_consultaveis
-from catalogo.models import (ESTADO_ARQUIVADA, ESTADO_EM_ANALISE, ESTADO_SUBSTITUIDA, ESTADO_VIGENTE, AtributoVersao,
+from catalogo.atributos import atributos_visiveis
+from catalogo.models import (ESTADO_ARQUIVADA, ESTADO_EM_ANALISE, ESTADO_SUBSTITUIDA, ESTADO_VIGENTE,
                              CamadaEsperada, Estudo, Feicao, ItemRevisao)
 from catalogo.revisao import AUSENTE, RecusaRevisao
 from catalogo.revisao import conferir as conferir_revisao
@@ -371,8 +372,9 @@ def _opcoes_de_vinculo(estudo):
             *({'valor': esperada.pk, 'rotulo': f'{esperada.sigla} · {esperada.nome}'} for esperada in esperadas)]
 
 
-def _opcoes_de_cultura(item):
-    atributos = AtributoVersao.objects.filter(versao=item.versao, visivel=True).order_by('nome')
+def _opcoes_de_cultura(pessoa, item):
+    # 017 R34: coluna restrita que a pessoa não lê não entra como opção de cultura.
+    atributos = sorted(atributos_visiveis(pessoa, item.versao), key=lambda atributo: atributo.nome)
     return [{'valor': '', 'rotulo': 'Manter coluna de cultura'}, {'valor': SEM_CULTURA, 'rotulo': 'Sem coluna de cultura'},
             *({'valor': f'{PREFIXO_ATRIBUTO_CULTURA}{atributo.nome}', 'rotulo': atributo.nome} for atributo in atributos)]
 
@@ -403,7 +405,7 @@ def _campos_do_item_editar(requisicao, estudo, item):
                   {'valor': 'sim', 'rotulo': 'Marcar como limite'},
               ], ajuda='Só vale para camada de polígono.'),
         campo('coluna_cultura', 'Coluna de cultura', _valor_enviado(requisicao, 'coluna_cultura'),
-              tipo='select', opcoes=_opcoes_de_cultura(item), ajuda='Só vale no item que é a divisão.'),
+              tipo='select', opcoes=_opcoes_de_cultura(requisicao.user, item), ajuda='Só vale no item que é a divisão.'),
     ]
     if item.coluna_no:
         campos.append(campo(

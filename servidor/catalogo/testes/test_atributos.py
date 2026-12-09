@@ -1,0 +1,154 @@
+"""`atributos_visiveis` (spec 017, T05.1 e T05.3; R33, R34; C1 a C3; A23, A25). Dado sintético.
+
+Os casos de C1 (categoria efetiva ausente) são os que um `permite()` com categoria `None` deixaria passar: técnico e usuário
+precisam ficar de fora mesmo quando o chamador não passa categoria.
+"""
+
+from types import SimpleNamespace
+
+import pytest
+from django.contrib.auth.models import AnonymousUser
+
+from catalogo.atributos import atributos_visiveis
+from catalogo.models import AtributoVersao, Camada, CamadaEsperada, Estudo, MarcaAtributo, Regra, Tema, VersaoCamada
+from catalogo.padroes_pessoais import carregar_padroes_pessoais
+from permissao.categorias_dado import NOME_CATEGORIA_PESSOAL
+from permissao.models import CategoriaDado
+
+COLUNA_PESSOAL = 'CPF do titular'
+COLUNA_COMUM = 'Produtividade'
+
+
+@pytest.fixture
+def acervo(cenario, fabrica_pessoa):
+    """Uma versão de camada esperada (APR) na fazenda F1 da empresa X, com colunas sintéticas."""
+    tema = Tema.objects.create(empresa=cenario.x, nome='Solo')
+    esperada = CamadaEsperada.objects.create(
+        tema=tema, empresa=cenario.x, sigla='APR', nome='APR', geometrias=['poligono'], obrigatoriedade='opcional',
+        ordem_cadastro=1, ordem_desenho=1,
+    )
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo')
+    camada = Camada.objects.create(
+        estudo=estudo, empresa=cenario.x, fazenda=cenario.f1, nome='Camada', camada_esperada=esperada,
+    )
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa=cenario.x, fazenda=cenario.f1, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintético', hash_original='a' * 64, caminho_original='originais/x.bin',
+        enviada_por=fabrica_pessoa('Quem envia'),
+    )
+    for nome in (COLUNA_PESSOAL, COLUNA_COMUM, 'Area'):
+        AtributoVersao.objects.create(versao=versao, empresa=cenario.x, fazenda=cenario.f1, nome=nome)
+    return SimpleNamespace(versao=versao, esperada=esperada)
+
+
+@pytest.fixture
+def padrao_sem_categoria(cenario):
+    """Padrão vivo `cpf` sem a categoria "Dado pessoal" na empresa: a coluna fica restrita e sem categoria efetiva."""
+    Regra.objects.create(empresa=cenario.x, codigo='pessoal_cpf', versao=1, tipo='classificacao', parametros={'padrao': 'cpf'})
+
+
+@pytest.fixture
+def padroes_de_fabrica(cenario):
+    carregar_padroes_pessoais(cenario.x)
+    return CategoriaDado.objects.get(empresa=cenario.x, nome=NOME_CATEGORIA_PESSOAL)
+
+
+def _nomes(pessoa, versao):
+    return [atributo.nome for atributo in atributos_visiveis(pessoa, versao)]
+
+
+def test_tecnico_sem_categoria_nao_le_coluna_pessoal_quando_a_categoria_nao_existe(acervo, cenario, fabrica_pessoa, conceder_direto, padrao_sem_categoria):
+    # C1: sem categoria efetiva, o técnico não lê atributo restrito; `permite()` com categoria None deixaria passar.
+    tecnico = fabrica_pessoa('Técnica')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1)
+    assert _nomes(tecnico, acervo.versao) == [COLUNA_COMUM, 'Area']
+
+
+def test_usuario_sem_categoria_nao_le_coluna_pessoal(acervo, cenario, fabrica_pessoa, conceder_direto, padrao_sem_categoria):
+    usuario = fabrica_pessoa('Usuária')
+    conceder_direto(usuario, cenario.cargos_x['usuario'], cenario.f1)
+    assert _nomes(usuario, acervo.versao) == [COLUNA_COMUM, 'Area']
+
+
+def test_administrador_e_curador_leem_coluna_pessoal_sem_categoria(acervo, cenario, fabrica_pessoa, conceder_direto, padrao_sem_categoria):
+    # R33: Administrador e Curador leem sempre, por base do vínculo.
+    administrador = fabrica_pessoa('Administradora')
+    conceder_direto(administrador, cenario.cargos_x['administrador'], cenario.f1)
+    curador = fabrica_pessoa('Curador')
+    conceder_direto(curador, cenario.cargos_x['curador'], cenario.f1)
+    todos = [COLUNA_PESSOAL, COLUNA_COMUM, 'Area']
+    assert _nomes(administrador, acervo.versao) == todos
+    assert _nomes(curador, acervo.versao) == todos
+
+
+def test_tecnico_com_categoria_efetiva_le_coluna_pessoal(acervo, cenario, fabrica_pessoa, conceder_direto, padroes_de_fabrica):
+    tecnico = fabrica_pessoa('Técnica')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1, categorias=(padroes_de_fabrica,))
+    assert _nomes(tecnico, acervo.versao) == [COLUNA_PESSOAL, COLUNA_COMUM, 'Area']
+
+
+def test_tecnico_com_outra_categoria_nao_le_coluna_pessoal(acervo, cenario, fabrica_pessoa, conceder_direto, padroes_de_fabrica):
+    # Negativo: a concessão tem a categoria "Geral", não "Dado pessoal".
+    geral = CategoriaDado.objects.get(empresa=cenario.x, nome='Geral')
+    tecnico = fabrica_pessoa('Técnica')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1, categorias=(geral,))
+    assert _nomes(tecnico, acervo.versao) == [COLUNA_COMUM, 'Area']
+
+
+def test_marca_com_categoria_prevalece_sobre_o_padrao(acervo, cenario, fabrica_pessoa, conceder_direto, padroes_de_fabrica):
+    # Marca explícita de "Produtividade" com a categoria "Geral": vale a marca (passo 1), não a ausência de padrão.
+    geral = CategoriaDado.objects.get(empresa=cenario.x, nome='Geral')
+    MarcaAtributo.objects.create(empresa=cenario.x, camada_esperada=acervo.esperada, nome=COLUNA_COMUM, categoria_dado=geral)
+    so_pessoal = fabrica_pessoa('Só dado pessoal')
+    conceder_direto(so_pessoal, cenario.cargos_x['tecnico'], cenario.f1, categorias=(padroes_de_fabrica,))
+    com_geral = fabrica_pessoa('Com Geral')
+    conceder_direto(com_geral, cenario.cargos_x['tecnico'], cenario.f1, categorias=(geral,))
+    assert _nomes(so_pessoal, acervo.versao) == [COLUNA_PESSOAL, 'Area']
+    assert _nomes(com_geral, acervo.versao) == [COLUNA_COMUM, 'Area']
+
+
+def test_marca_sem_categoria_nao_restringe(acervo, cenario, fabrica_pessoa, conceder_direto, padrao_sem_categoria):
+    # Marca só de rótulo (categoria nula) não é restrição: a coluna segue livre para o técnico. A coluna pessoal fica
+    # fora pelo padrão (sem categoria efetiva), para mostrar que a marca nula não é tratada como restrição nem como liberação.
+    MarcaAtributo.objects.create(empresa=cenario.x, camada_esperada=acervo.esperada, nome=COLUNA_COMUM, rotulo_do_mapa=True)
+    tecnico = fabrica_pessoa('Técnica')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1)
+    assert _nomes(tecnico, acervo.versao) == [COLUNA_COMUM, 'Area']
+
+
+def test_pessoa_sem_vinculo_le_so_o_que_nao_e_restrito(acervo, fabrica_pessoa, padrao_sem_categoria):
+    assert _nomes(fabrica_pessoa('Sem vínculo'), acervo.versao) == [COLUNA_COMUM, 'Area']
+
+
+def test_pessoa_nao_autenticada_nao_le_nenhum_atributo(acervo):
+    assert atributos_visiveis(AnonymousUser(), acervo.versao) == []
+
+
+def test_visivel_falso_segue_oculto_para_o_administrador(acervo, cenario, fabrica_pessoa, conceder_direto):
+    # A marca `visivel` de publicação continua valendo somada à restrição (plan §"Restrição de atributo", passo 4).
+    AtributoVersao.objects.filter(versao=acervo.versao, nome='Area').update(visivel=False)
+    administrador = fabrica_pessoa('Administradora')
+    conceder_direto(administrador, cenario.cargos_x['administrador'], cenario.f1)
+    assert _nomes(administrador, acervo.versao) == [COLUNA_PESSOAL, COLUNA_COMUM]
+
+
+def test_plataforma_le_todos_os_atributos(acervo, plataforma, padrao_sem_categoria):
+    assert _nomes(plataforma, acervo.versao) == [COLUNA_PESSOAL, COLUNA_COMUM, 'Area']
+
+
+def test_restricao_e_lida_viva_da_marca_e_a_versao_publicada_nao_muda(acervo, cenario, fabrica_pessoa, conceder_direto, padroes_de_fabrica):
+    # C3 (A25): a restrição vem da marca atual, não de cópia na versão. Restringir depois da publicação muda a leitura
+    # da mesma versão no mesmo dia; soltar a restrição devolve a coluna.
+    tecnico = fabrica_pessoa('Técnica')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.f1)
+    # Antes da restrição: a coluna pessoal some pelo padrão; a de produtividade segue livre.
+    assert _nomes(tecnico, acervo.versao) == [COLUNA_COMUM, 'Area']
+    marca = MarcaAtributo.objects.create(
+        empresa=cenario.x, camada_esperada=acervo.esperada, nome=COLUNA_COMUM, categoria_dado=padroes_de_fabrica,
+    )
+    # Restringida depois da publicação: a mesma versão passa a esconder a coluna no mesmo dia.
+    assert _nomes(tecnico, acervo.versao) == ['Area']
+    marca.categoria_dado = None
+    marca.save(update_fields=['categoria_dado'])
+    # Restrição solta: a coluna volta, sem nenhuma alteração na versão.
+    assert _nomes(tecnico, acervo.versao) == [COLUNA_COMUM, 'Area']

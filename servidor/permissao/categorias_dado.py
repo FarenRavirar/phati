@@ -23,7 +23,9 @@ from permissao.models import CategoriaDado
 from permissao.pode import ACAO_GERENCIAR_CATEGORIA_DADO, com_permissao, com_permissao_categoria_dado, pode_gerenciar_categoria_dado
 from territorio.models import Empresa
 
-CATEGORIAS_DE_FABRICA = ('Geral',)  # a 017 acrescenta "Dado pessoal" aqui, sem mudar o mecanismo
+# Spec 017, decisão 28 (T05.12): "Dado pessoal" é a categoria de fábrica dos padrões pessoais (catalogo/padroes_pessoais.py).
+NOME_CATEGORIA_PESSOAL = 'Dado pessoal'
+CATEGORIAS_DE_FABRICA = ('Geral', NOME_CATEGORIA_PESSOAL)
 NOME_MAXIMO = 100
 MENSAGEM_NOME_INVALIDO = 'Nome de categoria de dado inválido.'
 MENSAGEM_NOME_DUPLICADO = 'Já existe uma categoria de dado com este nome nesta empresa.'

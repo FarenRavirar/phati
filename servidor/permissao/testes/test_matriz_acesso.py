@@ -21,6 +21,10 @@ ACOES = [
     'renomear', 'arquivar', 'desarquivar', 'ver_monitor_google', 'ver_auditoria', 'exportar_dados', 'ver_atividade',
     'criar_estudo', 'gerenciar_tipo_estudo', 'ver_revisao_em_analise',
     'gerenciar_categoria_documento', 'gerenciar_categoria_dado', 'eliminar_documento', 'ajustar_cota_armazenamento', 'ver_armazenamento_plataforma',
+    # 017 R43 (migração 0017): seis ações novas do acervo, todas não delegáveis; só a base administrador as tem, exceto
+    # `ver_resultado_conferencia`, que o Curador de fábrica também tem (P-B, decisão 19).
+    'gerenciar_esquema_atributo', 'gerenciar_regras_acervo', 'gerenciar_quadro_areas', 'registrar_certificacao',
+    'definir_restricao_atributo', 'ver_resultado_conferencia',
 ]  # fmt: skip
 BASES = ['administrador', 'curador', 'tecnico', 'usuario']
 _LEITURA = {'ver', 'baixar_pacote_offline'}
@@ -31,6 +35,7 @@ PERMITIDAS = {
         'validar_registro', 'validar_atributo', 'conferir_revisao_enviada', 'aprovar_atributo', 'subir_documento',
         'definir_validade_documento', 'convidar_pessoa', 'revogar_acesso', 'exportar_dados', 'ver_atividade',
         'ver_revisao_em_analise', 'gerenciar_categoria_documento',
+        'ver_resultado_conferencia',  # 017 R43 / P-B: o Curador de fábrica tem; as outras cinco novas são só do Administrador
     },
     'tecnico': _TECNICO,
     'usuario': _LEITURA,
@@ -39,7 +44,7 @@ PERMITIDAS = {
 
 def test_a_lista_da_matriz_e_o_catalogo():
     assert set(Permissao.objects.values_list('codigo', flat=True)) == set(ACOES)
-    assert len(ACOES) == 42  # 41 + gerenciar_categoria_dado (016 R34); 37 antes + gerenciar_categoria_documento, eliminar_documento, ajustar_cota_armazenamento, ver_armazenamento_plataforma (016 T2.4)
+    assert len(ACOES) == 48  # 42 + seis ações do acervo (017 R43); 41 + gerenciar_categoria_dado (016 R34); 37 antes + gerenciar_categoria_documento, eliminar_documento, ajustar_cota_armazenamento, ver_armazenamento_plataforma (016 T2.4)
 
 
 @pytest.mark.parametrize('acao', ACOES)

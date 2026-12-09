@@ -273,6 +273,23 @@ ROTULOS = {
     'categoria_dado_desarquivada': ('Categoria de dado desarquivada', _vazio),
     'documento_eliminado': ('Documento eliminado', _documento_eliminado),
     'cota_armazenamento_alterada': ('Cota de armazenamento alterada', _cota_armazenamento_alterada),
+    # 017 R42: o detalhe só traz ids, tipo, versão e contagem; o resumo fica vazio para não trazer valor de atributo.
+    'esquema_alterado': ('Esquema da camada alterado', _vazio),
+    'regra_alterada': ('Regra de validação alterada', _vazio),
+    'validacao_executada': ('Validação executada', _vazio),
+    'excecao_registrada': ('Exceção registrada', _vazio),
+    'quadro_alterado': ('Quadro de áreas alterado', _vazio),
+    'certificacao_registrada': ('Certificação registrada', _vazio),
+    'cruzamento_executado': ('Cruzamento executado', _vazio),
+    'atributo_proposto': ('Valor de atributo proposto', _vazio),
+    'atributo_validado': ('Valor de atributo validado', _vazio),
+    'atributo_recusado': ('Valor de atributo recusado', _vazio),
+    'lote_proposto': ('Lote de edição proposto', _vazio),
+    'lote_decidido': ('Lote de edição decidido', _vazio),
+    'mapeamento_salvo': ('Mapeamento de colunas salvo', _vazio),
+    'restricao_alterada': ('Restrição de atributo alterada', _vazio),
+    'rotulo_alterado': ('Rótulo do mapa alterado', _vazio),
+    'data_referencia_alterada': ('Data de referência alterada', _vazio),
 }
 
 

@@ -19,6 +19,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import F, Max
 from django.utils import timezone
 
+from catalogo.atributos import atributos_visiveis
 from catalogo.ingestao import familia_da_geometria
 from catalogo.metadados import LIMITE_TEXTO
 from catalogo.models import (ESTADO_ARQUIVADA, ESTADO_EM_ANALISE, ESTADO_SUBSTITUIDA, ESTADO_VIGENTE, AtributoVersao,
@@ -380,8 +381,12 @@ def editar_item(pessoa, revisao, item, edicao_vista, *, vinculo: CamadaEsperada 
             if ItemRevisao.objects.filter(revisao=revisao, camada_esperada=camada_esperada).exclude(
                     camada_id=item.camada_id).exists():
                 raise RecusaRevisao(['camada esperada já ligada a outra camada desta revisão'])
-        atributos = set(AtributoVersao.objects.filter(versao_id=item.versao_id).values_list('nome', flat=True))
+        todos = set(AtributoVersao.objects.filter(versao_id=item.versao_id).values_list('nome', flat=True))
+        # Marca global (`visivel`) segue em `ocultos` (MÉDIO-6). A restrição de atributo (017 R34) é a camada extra: a coluna
+        # que quem edita não lê some como inexistente (C5), e nada disso é gravado na versão; `ocultos` só entra na validação.
         ocultos = set(AtributoVersao.objects.filter(versao_id=item.versao_id, visivel=False).values_list('nome', flat=True))
+        lidos = {atributo.nome for atributo in atributos_visiveis(pessoa, item.versao)}
+        atributos = {nome for nome in todos if nome in ocultos or nome in lidos}
         marcas = _marcas_da_publicacao(
             coluna_no=None if retirar_divisao else AUSENTE, limite=limite, coluna_cultura=coluna_cultura,
             item_anterior=item, atributos=atributos, ocultos=ocultos, tipo=tipo, revisao=revisao, camada=item.camada,

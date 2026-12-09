@@ -1026,7 +1026,7 @@ def test_interseccao_positiva_abaixo_de_um_por_cento_entra_na_revisao_como_fora_
     # Um nó que toca só 0,5% da feição: o motivo é 'abaixo_do_limiar', a feição fica sem sugestão e aparece na revisão.
     tira = [[-48.30, -10.70], [-48.29995, -10.70], [-48.29995, -10.69], [-48.30, -10.69], [-48.30, -10.70]]
     _publicar(mundo, _criar(mundo, _divisao({'G1': tira})), nos=(), coluna_no='no', nome='Divisao')
-    previa = ler_previa(_criar(mundo, _poligonos(1)))
+    previa = ler_previa(_criar(mundo, _poligonos(1)), mundo.operador)
     assert [item['motivo'] for item in previa['revisao']] == ['abaixo_do_limiar']
     assert previa['revisao'][0]['sugerido'] is None
     assert previa['nos_sugeridos'] == [None]

@@ -17,7 +17,8 @@ from django.db import connection
 from django.utils.formats import number_format
 
 from catalogo.alcance import tem_acesso_integral
-from catalogo.models import ESTADO_VIGENTE, AtributoVersao, Feicao, ItemRevisao
+from catalogo.atributos import atributos_visiveis
+from catalogo.models import ESTADO_VIGENTE, Feicao, ItemRevisao
 from permissao.pode import com_permissao, escopos_da_acao, pode
 
 METODO_AREA = 'ST_Area sobre geografia, depois da união das feições'
@@ -147,11 +148,12 @@ def _texto_do_valor(valor):
     return ''
 
 
-def _cultura_do_item(item, sub_area):
-    """Cultura do nó na versão do item da divisão vigente; `None` sem coluna, coluna oculta ou nenhum valor (R14)."""
+def _cultura_do_item(pessoa, item, sub_area):
+    """Cultura do nó na versão do item da divisão vigente; `None` sem coluna, coluna oculta, coluna restrita que a pessoa
+    não lê (017 R34, `_cultura_do_item` é a saída de cultura) ou nenhum valor (R14)."""
     if not item.coluna_cultura:
         return None
-    if not AtributoVersao.objects.filter(versao_id=item.versao_id, nome=item.coluna_cultura, visivel=True).exists():
+    if item.coluna_cultura not in {atributo.nome for atributo in atributos_visiveis(pessoa, item.versao)}:
         return None
     valores = set()
     for mapa in Feicao.objects.filter(versao_id=item.versao_id, sub_area_id=sub_area.pk).values_list('valores', flat=True):
@@ -178,7 +180,7 @@ def resolver_divisao(pessoa, sub_area):
         item = _item_vigente(sub_area.fazenda_id, divisao=True)
         if item is None:
             return None, None, None
-        return _area_do_item(item, sub_area), _cultura_do_item(item, sub_area), item
+        return _area_do_item(item, sub_area), _cultura_do_item(pessoa, item, sub_area), item
 
 
 def medidas_da_sub_area(pessoa, sub_area):

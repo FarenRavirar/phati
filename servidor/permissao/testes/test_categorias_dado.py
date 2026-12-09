@@ -47,7 +47,9 @@ def _com_cargo(fabrica_pessoa, conceder_direto, cargo, escopo, nome):
 def test_fabrica_cria_geral_e_roda_de_novo_sem_duplicar(cenario):
     servico.carregar_categorias_de_fabrica(cenario.x)
     servico.carregar_categorias_de_fabrica(cenario.x)
-    assert list(CategoriaDado.objects.filter(empresa=cenario.x).values_list('nome', flat=True)) == ['Geral']
+    # Fábrica: `Geral` e, desde a 017 (T05.12, decisão 28), `Dado pessoal`; rodar de novo não duplica nenhuma.
+    nomes = CategoriaDado.objects.filter(empresa=cenario.x).values_list('nome', flat=True)
+    assert sorted(nomes) == ['Dado pessoal', 'Geral']
 
 
 def test_fabrica_nao_recria_geral_arquivada(cenario, admin):

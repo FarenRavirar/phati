@@ -1,0 +1,232 @@
+"""Atributo restrito nas saídas (spec 017, T05.8 a T05.11; R34, R35; C1, C2, C5; A11). Dado sintético.
+
+Coluna "CPF do titular" é restrita pelo padrão pessoal de fábrica (decisão 28). Quem não tem a categoria "Dado pessoal"
+(técnico e usuário sem a categoria) não a lê na lista, no filtro, na busca, na exportação, na cultura da área nem nas
+opções de cultura da revisão. Administrador e a pessoa com a categoria leem. A API é chamada pela URL real, com token.
+"""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from django.contrib.auth.models import AnonymousUser
+from django.test import Client
+
+from catalogo.area import resolver_divisao
+from catalogo.atributos import nomes_lidos
+from catalogo.exportacao_area import exportar_area
+from catalogo.envios import criar_envio
+from catalogo.models import AtributoVersao, ItemRevisao
+from catalogo.publicacao import ler_previa, publicar_envio
+from catalogo.padroes_pessoais import carregar_padroes_pessoais
+from catalogo.testes.suporte_area import atributo, feicao, nova_camada
+from catalogo.testes.suporte_revisao import na_revisao_vigente
+from identidade import sessao
+from permissao.categorias_dado import NOME_CATEGORIA_PESSOAL
+from permissao.models import Cargo, CargoPermissao, CategoriaDado, ConcessaoCategoria
+from projeto.revisoes_paginas import _opcoes_de_cultura
+
+pytestmark = pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+METADADOS = {'nome': 'Camada sintetica', 'tema': 'Solo', 'origem': 'Levantamento sintetico'}
+
+COLUNA_PESSOAL = 'CPF do titular'
+COLUNA_COMUM = 'valor'
+VALOR_PESSOAL = 'titular sintetico'
+
+
+@pytest.fixture
+def mundo(catalogo_da_corrida, cenario, fabrica_pessoa, conceder_direto):
+    """Camada com uma feição no nó T1, colunas comum e restrita, e a versão na revisão vigente do estudo."""
+    m = SimpleNamespace(x=cenario.x, f1=cenario.f1, t1=cenario.t1, g1=cenario.g1)
+    m.admin = fabrica_pessoa('Admin sintetico')
+    conceder_direto(m.admin, cenario.cargos_x['administrador'], cenario.x)
+    m.tecnica = fabrica_pessoa('Tecnica sem categoria')
+    conceder_direto(m.tecnica, cenario.cargos_x['tecnico'], cenario.f1)
+    m.usuario = fabrica_pessoa('Usuario sem categoria')
+    conceder_direto(m.usuario, cenario.cargos_x['usuario'], cenario.f1)
+    carregar_padroes_pessoais(cenario.x)
+    m.categoria = CategoriaDado.objects.get(empresa=cenario.x, nome=NOME_CATEGORIA_PESSOAL)
+    m.tecnica_com_categoria = fabrica_pessoa('Tecnica com categoria')
+    conceder_direto(m.tecnica_com_categoria, cenario.cargos_x['tecnico'], cenario.f1, categorias=(m.categoria,))
+    m.estudo, m.camada, m.versao = nova_camada(cenario.f1, m.admin)
+    atributo(m.versao, COLUNA_COMUM)
+    atributo(m.versao, COLUNA_PESSOAL)
+    feicao(m.versao, sub_area=cenario.t1, valores={COLUNA_COMUM: 'soja', COLUNA_PESSOAL: VALOR_PESSOAL})
+    na_revisao_vigente(m.camada, m.admin)
+    return m
+
+
+@pytest.fixture
+def divisao_com_cultura_restrita(mundo, cenario, conceder_direto):
+    """O item vigente da camada é a divisão (coluna_no) e tem a cultura na coluna restrita. Exportadora técnica com
+    `exportar_dados` e `ver` na fazenda, sem categoria."""
+    ItemRevisao.objects.filter(camada=mundo.camada).update(coluna_no='NOME', coluna_cultura=COLUNA_PESSOAL)
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Exportadora tecnica', base='tecnico')
+    CargoPermissao.objects.bulk_create([
+        CargoPermissao(cargo=cargo, permissao_id='exportar_dados'), CargoPermissao(cargo=cargo, permissao_id='ver'),
+    ])
+    conceder_direto(mundo.tecnica, cargo, mundo.f1)
+    return ItemRevisao.objects.get(camada=mundo.camada)
+
+
+def _cabecalho(pessoa):
+    return {'Authorization': f'Bearer {sessao.emitir_acesso(pessoa, "teste")}'}
+
+
+def _feicoes(pessoa, camada, query=''):
+    return Client().get(f'/api/v1/camadas/{camada.publico_id}/versoes/1/feicoes{query}', headers=_cabecalho(pessoa))
+
+
+# --- API: lista, filtro e busca (R34, R35) ----------------------------------------------------------------------------
+
+def test_admin_le_a_coluna_restrita_na_lista(mundo):
+    resposta = _feicoes(mundo.admin, mundo.camada)
+    assert resposta.status_code == 200
+    assert resposta.json()['itens'][0]['valores'] == {COLUNA_COMUM: 'soja', COLUNA_PESSOAL: VALOR_PESSOAL}
+
+
+@pytest.mark.parametrize('pessoa', ['tecnica', 'usuario'])
+def test_tecnico_e_usuario_sem_categoria_nao_veem_a_coluna_na_lista(mundo, pessoa):
+    resposta = _feicoes(getattr(mundo, pessoa), mundo.camada)
+    assert resposta.status_code == 200
+    assert resposta.json()['itens'][0]['valores'] == {COLUNA_COMUM: 'soja'}
+
+
+def test_pessoa_com_a_categoria_le_a_coluna(mundo):
+    resposta = _feicoes(mundo.tecnica_com_categoria, mundo.camada)
+    assert resposta.json()['itens'][0]['valores'][COLUNA_PESSOAL] == VALOR_PESSOAL
+
+
+def test_filtro_em_coluna_restrita_sem_categoria_responde_422(mundo):
+    # Negativo (R35): a coluna restrita some do filtro; a resposta é a de coluna inexistente.
+    resposta = _feicoes(mundo.tecnica, mundo.camada, f'?coluna={COLUNA_PESSOAL}&valor={VALOR_PESSOAL}')
+    assert resposta.status_code == 422
+    assert b'filtro_invalido' in resposta.content
+    assert VALOR_PESSOAL.encode() not in resposta.content  # C7: a resposta de erro não traz o valor
+
+
+def test_filtro_em_coluna_restrita_com_categoria_funciona(mundo):
+    resposta = _feicoes(mundo.admin, mundo.camada, f'?coluna={COLUNA_PESSOAL}&valor={VALOR_PESSOAL}')
+    assert resposta.status_code == 200
+    assert len(resposta.json()['itens']) == 1
+
+
+def test_busca_nao_casa_texto_de_coluna_restrita_sem_categoria(mundo):
+    # Negativo (R35): o texto existe só na coluna restrita; quem não a lê não acha a feição por ele.
+    assert _feicoes(mundo.tecnica, mundo.camada, '?busca=titular').json()['itens'] == []
+    assert len(_feicoes(mundo.admin, mundo.camada, '?busca=titular').json()['itens']) == 1
+
+
+def test_padrao_sem_categoria_na_empresa_deixa_a_coluna_restrita(mundo, cenario):
+    # Caminho infeliz (C1): sem a categoria "Dado pessoal" na empresa, o técnico sem categoria continua sem a coluna.
+    ConcessaoCategoria.objects.filter(categoria=mundo.categoria).delete()  # as concessões soltam a categoria antes
+    CategoriaDado.objects.filter(empresa=cenario.x, nome=NOME_CATEGORIA_PESSOAL).delete()
+    resposta = _feicoes(mundo.tecnica, mundo.camada)
+    assert COLUNA_PESSOAL not in resposta.json()['itens'][0]['valores']
+
+
+# --- exportação (R34, R16) ---------------------------------------------------------------------------------------------
+
+def test_exportacao_nao_sai_com_a_coluna_restrita_para_quem_nao_le(mundo, divisao_com_cultura_restrita):
+    colecao = exportar_area(mundo.tecnica, mundo.estudo, 'divisao')
+    assert colecao['features'], 'a feição do nó tem de sair'
+    for feature in colecao['features']:
+        assert COLUNA_PESSOAL not in feature['properties']
+        assert VALOR_PESSOAL not in str(feature)
+
+
+def test_exportacao_leva_a_coluna_restrita_para_o_administrador(mundo, divisao_com_cultura_restrita):
+    colecao = exportar_area(mundo.admin, mundo.estudo, 'divisao')
+    assert colecao['features'][0]['properties'][COLUNA_PESSOAL] == VALOR_PESSOAL
+
+
+# --- cultura da área (R34, `_cultura_do_item`) -------------------------------------------------------------------------
+
+def test_cultura_restrita_nao_sai_para_quem_nao_le(mundo, divisao_com_cultura_restrita):
+    _, cultura, _ = resolver_divisao(mundo.tecnica, mundo.t1)
+    assert cultura is None
+
+
+def test_cultura_restrita_sai_para_o_administrador(mundo, divisao_com_cultura_restrita):
+    _, cultura, _ = resolver_divisao(mundo.admin, mundo.t1)
+    assert cultura is not None
+    assert cultura.valores == (VALOR_PESSOAL,)
+
+
+# --- opções de cultura da revisão (R34, `_opcoes_de_cultura`) ----------------------------------------------------------
+
+def test_opcoes_de_cultura_omitem_a_coluna_restrita_para_quem_nao_le(mundo, divisao_com_cultura_restrita):
+    rotulos = [opcao['rotulo'] for opcao in _opcoes_de_cultura(mundo.tecnica, divisao_com_cultura_restrita)]
+    assert COLUNA_PESSOAL not in rotulos
+    assert COLUNA_COMUM in rotulos
+
+
+def test_opcoes_de_cultura_trazem_a_coluna_restrita_para_o_administrador(mundo, divisao_com_cultura_restrita):
+    rotulos = [opcao['rotulo'] for opcao in _opcoes_de_cultura(mundo.admin, divisao_com_cultura_restrita)]
+    assert COLUNA_PESSOAL in rotulos
+
+
+# --- prévia do envio (R34, C5, C7): o envio não tem versão, então a decisão é por nome e lugar -------------------------
+
+@pytest.fixture
+def camadas(settings, tmp_path):
+    settings.CAMADAS_DIR = tmp_path / 'camadas'
+    settings.CAMADAS_DIR.mkdir()
+    return settings.CAMADAS_DIR
+
+
+def _envio_com_coluna_restrita(mundo):
+    """Envio sintético com a coluna comum e a restrita, enviado pelo administrador na fazenda F1."""
+    dados = json.dumps({'type': 'FeatureCollection', 'features': [{
+        'type': 'Feature', 'properties': {COLUNA_COMUM: 'soja', COLUNA_PESSOAL: VALOR_PESSOAL},
+        'geometry': {'type': 'Point', 'coordinates': [-48.3, -10.7]},
+    }]}).encode()
+    return criar_envio(mundo.admin, mundo.f1, dados, nome_original='camada.geojson')
+
+
+def test_previa_lista_a_coluna_restrita_para_o_administrador(camadas, mundo):
+    previa = ler_previa(_envio_com_coluna_restrita(mundo), mundo.admin)
+    assert COLUNA_PESSOAL in previa['colunas']
+    assert COLUNA_PESSOAL in [detalhe['nome'] for detalhe in previa['colunas_detalhe']]
+
+
+@pytest.mark.parametrize('pessoa', ['tecnica', 'usuario'])
+def test_previa_nao_mostra_nome_nem_tipo_da_coluna_restrita_para_quem_nao_le(camadas, mundo, pessoa):
+    # Negativo (R34, C7): nem o nome, nem o tipo, nem a contagem da coluna restrita saem; o valor também não.
+    previa = ler_previa(_envio_com_coluna_restrita(mundo), getattr(mundo, pessoa))
+    assert previa['colunas'] == [COLUNA_COMUM]
+    assert [detalhe['nome'] for detalhe in previa['colunas_detalhe']] == [COLUNA_COMUM]
+    assert COLUNA_PESSOAL not in str(previa)
+    assert VALOR_PESSOAL not in str(previa)
+
+
+def test_previa_com_a_categoria_mostra_a_coluna_restrita(camadas, mundo):
+    previa = ler_previa(_envio_com_coluna_restrita(mundo), mundo.tecnica_com_categoria)
+    assert COLUNA_PESSOAL in previa['colunas']
+
+
+def test_publicacao_nao_quebra_para_quem_envia_sem_a_categoria(camadas, mundo, cenario, fabrica_pessoa, conceder_direto):
+    # Trava da pergunta do coordenador: esconder a coluna na prévia não pode impedir a publicação de quem envia.
+    cargo = Cargo.objects.create(empresa=cenario.x, nome='Publicadora sem categoria', base='tecnico', de_base=False)
+    CargoPermissao.objects.bulk_create([
+        CargoPermissao(cargo=cargo, permissao_id='publicar_camada'), CargoPermissao(cargo=cargo, permissao_id='ver'),
+    ])
+    enviadora = fabrica_pessoa('Envia sem categoria')
+    conceder_direto(enviadora, cargo, cenario.f1)
+    envio = _envio_com_coluna_restrita(mundo)
+    previa = ler_previa(envio, enviadora)
+    assert COLUNA_PESSOAL not in previa['colunas']
+    # Uma feição, uma escolha de nó (`nos` tem de ter o tamanho das feições; nó ativo da fazenda).
+    versao = publicar_envio(enviadora, envio.pk, estudo_id=mundo.estudo.pk, metadados=METADADOS, nos=[mundo.g1.pk],
+                            sistema_confirmado=True)
+    assert versao.numero == 1
+    # A coluna segue na versão publicada (a prévia só esconde, não apaga): quem lê com categoria a vê.
+    assert AtributoVersao.objects.filter(versao=versao, nome=COLUNA_PESSOAL).exists()
+
+
+def test_nomes_lidos_nega_identidade_ausente_e_mantem_as_colunas_comuns(mundo):
+    # Caminho infeliz: sem identidade não lê nenhum nome; com identidade sem categoria, só o que não é restrito.
+    assert nomes_lidos(AnonymousUser(), mundo.x.pk, mundo.f1.pk, None, [COLUNA_COMUM, COLUNA_PESSOAL]) == set()
+    assert nomes_lidos(None, mundo.x.pk, mundo.f1.pk, None, [COLUNA_COMUM, COLUNA_PESSOAL]) == set()
+    assert nomes_lidos(mundo.tecnica, mundo.x.pk, mundo.f1.pk, None, [COLUNA_COMUM, COLUNA_PESSOAL]) == {COLUNA_COMUM}
+    assert nomes_lidos(mundo.tecnica, mundo.x.pk, mundo.f1.pk, None, []) == set()

@@ -18,10 +18,11 @@ from ninja.errors import HttpError
 from ninja.files import UploadedFile
 
 from catalogo import envios, publicacao
+from catalogo.atributos import atributos_visiveis
 from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, classe_consultavel_da_camada, filtro_de_alcance,
                               revisoes_atuais, versoes_visiveis)
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao
-from catalogo.models import (ESTADO_EM_ANALISE, AtributoVersao, Camada, EnvioCamada, Feicao, ItemRevisao,
+from catalogo.models import (ESTADO_EM_ANALISE, Camada, EnvioCamada, Feicao, ItemRevisao,
                              VersaoCamada)
 from catalogo.publicacao import AUSENTE, EnvioNaoEncontrado, RecusaPublicacao, publicar_envio
 from permissao.pode import exige_permissao, pode
@@ -148,7 +149,7 @@ def criar_envio(request, fazenda_id: int, arquivo: Annotated[UploadedFile, param
 def previa(request, envio_id: UUID):
     envio = EnvioCamada.objects.get(publico_id=envio_id)
     try:
-        return publicacao.ler_previa(envio)
+        return publicacao.ler_previa(envio, request.user)
     except (RecusaPublicacao, RecusaIngestao) as erro:
         return _recusado(erro.erros)
 
@@ -224,7 +225,8 @@ def feicoes(request, camada_id: UUID, numero: int, limite: Annotated[int, parame
     alcance = alcance_de_feicoes(request.user, camada.fazenda)
     # Filtro único de leitura (`catalogo.alcance`): o ordinal também conta só o alcance, para não vazar a posição das feições de outros nós.
     filtro = filtro_de_alcance(alcance)
-    visiveis = sorted(AtributoVersao.objects.filter(versao=versao, visivel=True).values_list('nome', flat=True))
+    # 017 R34/R35: coluna restrita que a pessoa não lê fica fora da lista, do filtro e da busca, como a oculta.
+    visiveis = sorted(atributo.nome for atributo in atributos_visiveis(request.user, versao))
     if coluna is not None and (coluna not in visiveis or valor is None):
         raise HttpError(422, 'filtro_invalido')  # coluna oculta ou inexistente: 422, nunca "sem resultado" (R9)
     # `_indice`: ordinal da feição na versão COMPLETA (pela pk), calculado antes de filtrar, então não muda com filtro,

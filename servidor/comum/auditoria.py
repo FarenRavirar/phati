@@ -25,10 +25,18 @@ ACOES = frozenset({
     'documento_categoria_desarquivada', 'documento_eliminado', 'cota_armazenamento_alterada',
     # Categoria de dado (spec 016, decisão de 2026-12-08): só o id no detalhe, como a de documento.
     'categoria_dado_criada', 'categoria_dado_alterada', 'categoria_dado_arquivada', 'categoria_dado_desarquivada',
+    # Esquema, regras, validação e atributo (017 R42): só ids, tipo, versão e contagem; nunca valor de atributo.
+    'esquema_alterado', 'regra_alterada', 'validacao_executada', 'excecao_registrada', 'quadro_alterado',
+    'certificacao_registrada', 'cruzamento_executado', 'atributo_proposto', 'atributo_validado', 'atributo_recusado',
+    'lote_proposto', 'lote_decidido', 'mapeamento_salvo', 'restricao_alterada', 'rotulo_alterado',
+    'data_referencia_alterada',
 })
 
-# Chaves que cada ação do catálogo pode gravar no detalhe (008 R14). Chave fora da lista é descartada antes de gravar,
-# então valor de atributo e CPF não chegam ao banco mesmo que o chamador os passe. Ação fora desta tabela grava o que recebe.
+# Chaves que cada ação pode gravar no detalhe. Chave fora da lista é descartada antes de gravar, então valor de atributo
+# e CPF não chegam ao banco mesmo que o chamador os passe. Ação sem entrada nesta tabela grava detalhe vazio (fail-closed,
+# 017 R42 e ALTO-7; antes gravava o que recebia). As entradas que vêm depois de `cota_armazenamento_alterada` listam
+# exatamente as chaves que cada chamada já gravava (medido: grep de `auditar(` fora de testes), para não apagar detalhe
+# existente. As da 017 (R42) são propostas e se confirmam quando o serviço delas existir (T1.x, T2.x, T4.x, T7.x).
 CAMPOS_PERMITIDOS = {
     'camada_publicada': frozenset({'nome_camada', 'versao'}),
     'sistema_confirmado': frozenset({'camada', 'versao', 'sistema'}),
@@ -73,6 +81,43 @@ CAMPOS_PERMITIDOS = {
     'documento_eliminado': frozenset({'documento_id', 'justificativa'}),
     # 016 R24: valores em bytes; nulo = sem limite (nunca zero).
     'cota_armazenamento_alterada': frozenset({'fazenda_id', 'cota_anterior_bytes', 'cota_nova_bytes'}),
+    # Ações anteriores à 017 que já gravavam detalhe (chaves medidas em `auditar(...)`, fora de testes).
+    'concessao_criada': frozenset({'pessoa_id', 'cargo_id', 'fazenda_id', 'sub_area_id'}),
+    'concessao_revogada': frozenset({'pessoa_id'}),
+    'titularidade_transferida': frozenset({'de', 'para', 'pessoa_id', 'justificativa'}),
+    'conta_bloqueada': frozenset({'segundos'}),
+    'cargo_alterado': frozenset({'nome', 'base', 'permissoes'}),
+    'convite_criado': frozenset({'pessoa_id', 'cargo_id', 'reenvio'}),
+    'convite_aceito': frozenset({'concessao_id', 'pessoa_id'}),
+    'convite_recusado': frozenset({'pessoa_id'}),
+    'convite_cancelado': frozenset({'pessoa_id', 'substituido'}),
+    'empresa_renomeada': frozenset({'nome_antigo', 'nome_novo'}),
+    # `municipio_*` só sai quando a edição muda o município (territorio/cadastro.py, `_renomear`).
+    'fazenda_renomeada': frozenset({'nome_antigo', 'nome_novo', 'municipio_antigo', 'municipio_novo'}),
+    'sub_area_renomeada': frozenset({'nome_antigo', 'nome_novo'}),
+    'territorio_arquivado': frozenset({'arquivamento', 'convites_invalidados'}),
+    'territorio_desarquivado': frozenset({'arquivamento'}),
+    'nivel_definido': frozenset({'nivel', 'nome_antigo', 'nome_novo'}),
+    'pacote_gerado': frozenset({'versao', 'origem', 'usuario_so'}),
+    'auditoria_consultada': frozenset({'desde', 'ate', 'acao', 'pessoa_id', 'alvo_pessoa_id', 'empresa_id'}),
+    'dados_exportados': frozenset({'quantidade', 'formato', 'tipo'}),
+    # 017 R42 (propostas): ids, tipo, versão e contagem, nunca valor de atributo.
+    'esquema_alterado': frozenset({'esquema_id', 'versao', 'contagem'}),
+    'regra_alterada': frozenset({'regra_id', 'tipo', 'versao'}),
+    'validacao_executada': frozenset({'execucao_id', 'versao', 'contagem'}),
+    'excecao_registrada': frozenset({'excecao_id', 'tipo'}),
+    'quadro_alterado': frozenset({'estudo_id', 'versao', 'contagem'}),
+    'certificacao_registrada': frozenset({'certificacao_id', 'sistema'}),
+    'cruzamento_executado': frozenset({'cruzamento_id', 'sistema', 'contagem'}),
+    'atributo_proposto': frozenset({'feicao_id', 'atributo_id', 'versao'}),
+    'atributo_validado': frozenset({'feicao_id', 'atributo_id', 'versao'}),
+    'atributo_recusado': frozenset({'feicao_id', 'atributo_id', 'versao'}),
+    'lote_proposto': frozenset({'lote_id', 'contagem'}),
+    'lote_decidido': frozenset({'lote_id', 'contagem'}),
+    'mapeamento_salvo': frozenset({'camada_esperada_id', 'versao', 'contagem'}),
+    'restricao_alterada': frozenset({'camada_esperada_id', 'categoria_dado_id'}),
+    'rotulo_alterado': frozenset({'camada_esperada_id', 'atributo_id'}),
+    'data_referencia_alterada': frozenset({'revisao_id', 'numero'}),
 }
 
 
@@ -98,9 +143,9 @@ def auditar(acao, pessoa=None, alvo=None, empresa_id=None, detalhes=None):
     """
     if acao not in ACOES:
         raise ValueError(f'Ação de auditoria desconhecida: {acao}')
-    detalhes = detalhes or {}
-    if acao in CAMPOS_PERMITIDOS:
-        detalhes = {chave: valor for chave, valor in detalhes.items() if chave in CAMPOS_PERMITIDOS[acao]}
+    # Fail-closed (017 R42, ALTO-7): ação sem entrada em CAMPOS_PERMITIDOS grava detalhe vazio.
+    permitidos = CAMPOS_PERMITIDOS.get(acao, frozenset())
+    detalhes = {chave: valor for chave, valor in (detalhes or {}).items() if chave in permitidos}
     fazenda_id, sub_area_id = _lugar_do_alvo(alvo)
     return EventoAuditoria.objects.create(
         pessoa_id=pessoa.pk if pessoa is not None else None,

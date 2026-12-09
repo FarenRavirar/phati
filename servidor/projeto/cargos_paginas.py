@@ -31,15 +31,19 @@ SEM_ALCANCE = 'Você não pode criar nem alterar este cargo: ele tem nível ou p
 # último, com aviso, porque quem as tem controla o acesso de outras pessoas. Ação do catálogo que ainda não entrou aqui aparece
 # em "Outras permissões", nunca some da tela; o teste do arquivo falha até ela ganhar grupo.
 GRUPOS_DE_PERMISSOES = (
-    ('Consulta', ('ver', 'baixar_pacote_offline', 'exportar_dados', 'ver_atividade'), None),
+    # 017 R43/R52: `ver_resultado_conferencia` entra em Consulta; as demais novas do acervo ficam em Configurações e Validação.
+    ('Consulta', ('ver', 'baixar_pacote_offline', 'exportar_dados', 'ver_atividade', 'ver_resultado_conferencia'), None),
     ('Trabalho de campo', ('criar_registro_campo', 'propor_alteracao_atributo', 'revisar_trabalho_de_outro'), None),
     ('Documentos', ('baixar_documento', 'subir_documento', 'definir_validade_documento', 'gerenciar_categoria_documento', 'gerenciar_categoria_dado',
                     'eliminar_documento', 'ajustar_cota_armazenamento'), None),
     ('Validação e aprovação', ('validar_registro', 'validar_atributo', 'conferir_revisao_enviada', 'enviar_revisao_camada',
-                               'aprovar_atributo', 'aprovar_geometria', 'tornar_revisao_vigente', 'publicar_camada'), None),
+                               'aprovar_atributo', 'aprovar_geometria', 'tornar_revisao_vigente', 'publicar_camada',
+                               'registrar_certificacao'), None),
     ('Território', ('criar_fazenda', 'criar_sub_area', 'renomear', 'arquivar', 'desarquivar', 'configurar_niveis_divisao'), None),
     ('Estudos', ('criar_estudo', 'gerenciar_tipo_estudo', 'ver_revisao_em_analise'), None),
-    ('Configurações', ('configurar_prazos_escalada', 'configurar_categorias_campos', 'ajustar_expiracao_pacote'), None),
+    ('Configurações', ('configurar_prazos_escalada', 'configurar_categorias_campos', 'ajustar_expiracao_pacote',
+                       'gerenciar_esquema_atributo', 'gerenciar_regras_acervo', 'gerenciar_quadro_areas',
+                       'definir_restricao_atributo'), None),
     ('Pessoas e cargos', ('convidar_pessoa', 'revogar_acesso', 'redefinir_senha', 'gerenciar_cargo', 'ver_auditoria'),
      'Quem tem estas permissões controla o acesso de outras pessoas.'),
 )
