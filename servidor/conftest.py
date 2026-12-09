@@ -1,9 +1,25 @@
+import os
 from itertools import count
 
 import pytest
 from django.db import connections
 
 from comum.sintetico import cpf_sintetico
+from particao import escrever_listas, selecionar
+
+
+def pytest_collection_modifyitems(config, items):
+    # Shard do CI (`PHATI_SHARD='i/N'`, como no Playwright): fica só a fatia do shard; `PHATI_LISTA_PARTICAO` grava as listas
+    # para a prova de que a união dos shards é a coleta inteira (scripts/particao.js).
+    completos = [item.nodeid for item in items]
+    escolhidos = set(selecionar(completos, os.environ.get('PHATI_SHARD', '')))
+    pasta = os.environ.get('PHATI_LISTA_PARTICAO', '')
+    if pasta:
+        escrever_listas(pasta, os.environ.get('PHATI_SHARD_INDICE', '1'), completos, [n for n in completos if n in escolhidos])
+    if len(escolhidos) != len(items):
+        descartados = [item for item in items if item.nodeid not in escolhidos]
+        items[:] = [item for item in items if item.nodeid in escolhidos]
+        config.hook.pytest_deselected(items=descartados)
 
 
 @pytest.fixture(autouse=True)

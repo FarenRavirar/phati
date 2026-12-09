@@ -3,6 +3,6 @@
   "private": true,
   "description": "Hooks de pré-commit (vazamento, par arquivo–teste e migração).",
   "scripts": {
-    "testes:node": "cd .. && node --test .githooks/verificar-par-teste.test.js .githooks/verificar-vazamento.test.js .githooks/verificar-migracao.test.js"
+    "testes:node": "cd .. && node scripts/turbo/trava-suite.js node --test .githooks/verificar-par-teste.test.js .githooks/verificar-vazamento.test.js .githooks/verificar-migracao.test.js --"
   }
 }

@@ -173,12 +173,21 @@ test('ci.yml: sem paths, e cada job tem needs escopo com !cancelled() e a condi�
     else if (atual) atual.push(linha);
   }
   assert.ok(blocos.escopo, 'job escopo existe');
-  const condicoes = { testes: /needs\.escopo\.outputs\.python != 'false' \|\| needs\.escopo\.outputs\.node != 'false'/, docker: /needs\.escopo\.outputs\.docker != 'false'/, navegador: /needs\.escopo\.outputs\.navegador != 'false'/ };
-  for (const [job, condicao] of Object.entries(condicoes)) {
-    const bloco = (blocos[job] ?? []).join('\n');
-    assert.match(bloco, /^    needs: escopo\s*$/m, `${job} precisa de needs: escopo`);
-    assert.match(bloco, /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, `${job} precisa de if com !cancelled()`);
-    assert.match(bloco, condicao, `${job} sem a condição do seu grupo`);
+  // Partes (matriz) rodam depois do escopo, com !cancelled() e a condição do grupo; o agregador (nome exigido pela
+  // proteção de branch) depende do escopo e das partes e roda sempre, para falhar se alguma parte falhou.
+  const grupos = [
+    { job: 'testes-parte', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.python != 'false' \|\| needs\.escopo\.outputs\.node != 'false'/ },
+    { job: 'testes', needs: /^    needs: \[escopo, testes-parte\]\s*$/m, if: /^    if: \$\{\{ always\(\) \}\}\s*$/m },
+    { job: 'docker', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.docker != 'false'/ },
+    { job: 'navegador-parte', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.navegador != 'false'/ },
+    { job: 'navegador', needs: /^    needs: \[escopo, navegador-parte\]\s*$/m, if: /^    if: \$\{\{ always\(\) \}\}\s*$/m },
+  ];
+  for (const { job, needs, if: se, condicao } of grupos) {
+    assert.ok(blocos[job], `${job} precisa existir no ci.yml`);
+    const bloco = blocos[job].join('\n');
+    assert.match(bloco, needs, `${job} com needs errado`);
+    assert.match(bloco, se, `${job} com if errado`);
+    if (condicao) assert.match(bloco, condicao, `${job} sem a condição do seu grupo`);
   }
 });
 
@@ -231,12 +240,21 @@ test('codeql.yml: sem paths, job escopo próprio, analisar com needs escopo e pa
 
 test('ci.yml: cada passo Python só roda com python, cada passo Node só com node', () => {
   const texto = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
-  const inicio = texto.indexOf('\n  testes:\n');
+  // Do job `testes-parte` (matriz) até o `docker`: cobre a parte e o agregador `testes`.
+  const inicio = texto.indexOf('\n  testes-parte:\n');
   const fim = texto.indexOf('\n  docker:\n');
+  assert.ok(inicio > 0 && fim > inicio, 'jobs testes-parte e docker no ci.yml');
   const passos = texto.slice(inicio, fim).split(/\n(?=      - )/).slice(1);
   assert.ok(passos.length > 10, 'passos do job testes');
   for (const passo of passos) {
     const cabeca = passo.split('\n')[0];
+    // O passo que roda o turbo decide tarefa por tarefa: cada uma só entra com o seu escopo (python ou node).
+    if (passo.includes('tarefas+=(')) {
+      assert.match(passo, /outputs\.python \}\}" != "false" \]; then tarefas\+=\(testes:python\)/, cabeca);
+      assert.match(passo, /outputs\.python \}\}" != "false" \]; then tarefas\+=\(tipos\)/, cabeca);
+      assert.match(passo, /outputs\.node \}\}" != "false" \]; then tarefas\+=\(testes:node testes:flock\)/, cabeca);
+      continue;
+    }
     if (/pytest|pyright|pip install|manage\.py|setup-python|diff-cover|psql|docker (build|pull)|apt-get|pmtiles/.test(passo)) {
       assert.match(passo, /outputs\.python != 'false'/, cabeca);
     }
@@ -302,8 +320,11 @@ test('CI: python-version do job testes é a minor do FROM python do servidor/Doc
   const ci = fs.readFileSync(path.join(raiz, '.github', 'workflows', 'ci.yml'), 'utf8').replace(/\r\n/g, '\n');
   const dockerfile = fs.readFileSync(path.join(raiz, 'servidor', 'Dockerfile'), 'utf8');
   const versoesCi = [...ci.matchAll(/python-version: "(\d+\.\d+)"/g)].map((m) => m[1]);
+  const instalacoes = (ci.match(/uses: actions\/setup-python@/g) ?? []).length;
   const imagem = dockerfile.match(/^FROM python:(\d+\.\d+)-slim/m);
-  assert.equal(versoesCi.length, 1, 'esperava um python-version no ci.yml');
   assert.ok(imagem, 'Dockerfile sem FROM python:<minor>-slim');
-  assert.equal(versoesCi[0], imagem[1]);
+  // Todo job que instala Python (parte e agregador) declara python-version, e todas batem com a imagem.
+  assert.ok(versoesCi.length > 0, 'esperava python-version no ci.yml');
+  assert.equal(versoesCi.length, instalacoes, 'todo setup-python precisa de python-version');
+  for (const versao of versoesCi) assert.equal(versao, imagem[1]);
 });

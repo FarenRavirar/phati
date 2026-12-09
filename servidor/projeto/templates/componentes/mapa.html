@@ -1,4 +1,4 @@
-{% load static %}{% comment %}Mapa de teste de layout (004, spec 012 R22). Só entra na página com a flag ligada (`mapa_ativo`). O MapLibre vem embutido, sem CDN; `mapa.js` o carrega como módulo, esconde o aviso de falha (que nasce visível) e marca `data-mapa-pronto` quando o mapa abre. Painel de camadas (PainelCamadas) e ficha (Ficha) são os componentes da casca; o flutuante de consulta e ficha nasce oculto. Os `<template>` são os modelos de estado, de ficha e dos ícones de olho: o JavaScript só os clona e troca o texto por `textContent`.{% endcomment %}<section class="regiao regiao-mapa" aria-labelledby="regiao-mapa-titulo">
+{% load static %}{% comment %}Mapa de teste de layout (004, spec 012 R22). Só entra na página com a flag ligada (`mapa_ativo`). O MapLibre vem embutido, sem CDN; `mapa.js` o carrega como módulo, esconde o aviso de falha quando o mapa abre e marca `data-mapa-pronto`. O aviso nasce oculto; `mapa-sentinela.js` (script clássico, abaixo) o mostra só se o módulo do mapa não abrir, para o estado inicial nunca afirmar falha. Painel de camadas (PainelCamadas) e ficha (Ficha) são os componentes da casca; o flutuante de consulta e ficha nasce oculto. Os `<template>` são os modelos de estado, de ficha e dos ícones de olho: o JavaScript só os clona e troca o texto por `textContent`.{% endcomment %}<section class="regiao regiao-mapa" aria-labelledby="regiao-mapa-titulo">
 <h2 class="so-leitor" id="regiao-mapa-titulo">Mapa</h2>
 <div class="ag-mapa-quadro">
 {% if chave_google %}<div class="ag-mapa-flutuante ag-mapa-fundo-seletor">{% include "componentes/segmentado.html" with opcoes=opcoes_fundo valor="base" rotulo="Fundo do mapa" only %}</div>{% endif %}
@@ -28,7 +28,7 @@
 <div data-conteudo-de="ficha"></div>
 </div>
 </aside>
-<div data-mapa-aviso>{% include "componentes/aviso.html" with tipo="aviso" texto="Não foi possível abrir o mapa neste navegador." only %}</div>
+<div data-mapa-aviso hidden>{% include "componentes/aviso.html" with tipo="aviso" texto="Não foi possível abrir o mapa neste navegador." only %}</div>
 </div>
 {% if pacote %}<p class="mapa-atribuicao" data-atribuicao-aberta hidden></p>{% endif %}
 {% if pacote.ortofoto %}<p class="mapa-atribuicao" data-atribuicao-ortofoto hidden></p>{% endif %}
@@ -42,4 +42,5 @@
 <template data-modelo="ficha">{% include "componentes/ficha.html" with ficha=None %}</template>
 <template data-icone="eye">{% icone "eye" tamanho=16 %}</template>
 <template data-icone="eye-off">{% icone "eye-off" tamanho=16 %}</template>
+<script src="{% static 'projeto/mapa-sentinela.js' %}" {% csp_nonce_attr %}></script>
 </section>

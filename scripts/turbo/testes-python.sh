@@ -4,6 +4,8 @@
 # são gerados na hora; nada é impresso. O Docker fica disponível para os testes marcados `docker` (compose e nginx).
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+# Trava da suíte (AGENTS.md §Testes): sem CI, sem alvo e sem PHATI_SUITE_LOCAL=mantenedor, recusa antes de subir o banco.
+node "$RAIZ/scripts/turbo/trava-suite.js" --checar -- "$@"
 
 TEMP_TMP=""
 TEMP_ENV=""
@@ -63,6 +65,10 @@ chmod 600 "$TEMP_ENV"
   printf 'PHATI_CHAVE_SECRETA=%s\n' "$(segredo_hex)"
   printf 'PHATI_CHAVE_CPF=%s\n' "$(segredo_base64_32)"
   printf 'PHATI_SEGREDO_RLS=%s\n' "$(segredo_base64_32)"
+  # Shard (`PHATI_SHARD=i/N`, o mesmo do Playwright): o conftest filtra a coleta e grava as listas em `.turbo/particao-pytest`.
+  printf 'PHATI_SHARD=%s\n' "${PHATI_SHARD:-}"
+  printf 'PHATI_SHARD_INDICE=%s\n' "${PHATI_SHARD_INDICE:-}"
+  printf 'PHATI_LISTA_PARTICAO=%s\n' "$RAIZ/.turbo/particao-pytest"
 } >"$TEMP_ENV"
 
 docker run --rm --name "$RUNNER_CONTEINER" \

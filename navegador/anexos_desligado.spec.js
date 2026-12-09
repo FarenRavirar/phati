@@ -51,7 +51,8 @@ test('a tela de envio mostra o aviso e o campo de link, e o link sintético vira
   await enviar.click();
   await expect(page.getByText('Anexo enviado.')).toBeVisible();
   const linha = page.getByRole('table', { name: 'Anexos', exact: true }).locator('tbody tr').filter({ hasText: nome });
-  await expect(linha.getByText('Google Drive', { exact: true })).toBeVisible();
+  // O selo existe duas vezes na linha (coluna larga e resumo estreito); só uma está visível em cada tamanho.
+  await expect(linha.getByText('Google Drive', { exact: true }).filter({ visible: true })).toBeVisible();
   const destino = await linha.getByRole('link', { name: 'Abrir no Drive', exact: true }).getAttribute('href');
   expect(destino).toMatch(/^\/anexos\/[0-9a-f-]{36}\/baixar$/);
   // Sem seguir o redirecionamento: o 302 aponta para o link gravado, e o navegador de teste não sai para a internet.

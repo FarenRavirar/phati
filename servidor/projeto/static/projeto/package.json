@@ -3,6 +3,6 @@
   "private": true,
   "description": "JavaScript e CSS das páginas; testes de unidade em node --test.",
   "scripts": {
-    "testes:node": "node --test *.test.js"
+    "testes:node": "node ../../../../scripts/turbo/trava-suite.js node --test *.test.js --"
   }
 }
