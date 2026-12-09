@@ -115,6 +115,9 @@
         "transito"
       ],
       "cache": true,
+      "outputs": [
+        "$TURBO_ROOT$/navegador/dados.json"
+      ],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/servidor/**",

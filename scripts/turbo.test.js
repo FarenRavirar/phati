@@ -102,6 +102,13 @@ test('tarefas de node e flock têm cache e o node cobre os arquivos que os teste
   assert.ok(inputs.includes('!$TURBO_ROOT$/servidor/segredos/**'), 'testes:node sem exclusão do diretório de segredos');
 });
 
+// Regressão: o acerto de cache de testes:navegador repetia o log sem gerar navegador/dados.json, e o passo de listas quebrava (ENOENT).
+test('testes:navegador declara dados.json como saída, para o cache restaurar o arquivo que as listas leem', () => {
+  assert.equal(turbo.tasks['testes:navegador'].cache, true, 'testes:navegador sem cache');
+  const saidas = [].concat(turbo.tasks['testes:navegador'].outputs ?? []);
+  assert.ok(saidas.includes('$TURBO_ROOT$/navegador/dados.json'), 'testes:navegador sem saída dados.json');
+});
+
 test('falha nunca é cacheada: nenhuma tarefa desliga o cache', () => {
   for (const [nome, tarefa] of Object.entries(turbo.tasks)) {
     if (nome === 'transito') continue;
