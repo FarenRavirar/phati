@@ -49,6 +49,25 @@ async function idDoAnexo(linha) {
   return destino.replace(/\/baixar$/, '');
 }
 
+// Lista em 320 px (defeito da homologação): categoria, validade e situação descem para a célula do nome e as três colunas saem, sem
+// corte na tabela e com "Baixar" dentro da tela. Em 1280 px o resumo fica oculto e as colunas aparecem.
+test('lista de anexos: em 320 px a categoria, a validade e a situação ficam no nome, sem corte; em 1280 px, colunas', async ({ page }) => {
+  await entrar(page, dados.administradora_a.cpf);
+  await page.goto(urlFazenda(FAZENDA_A1));
+  await semCorteNaTela(page, '.ag-tabela-wrap');
+  const vencido = linhaDoAnexo(page, 'Documento vencido sintético');
+  const resumo = vencido.locator('.ag-resumo-estreito');
+  const colunaCategoria = vencido.locator('td.ag-coluna-larga').first();
+  if (page.viewportSize().width <= 640) {
+    await expect(resumo.getByText('Vencido', { exact: true })).toBeVisible();
+    await expect(colunaCategoria).toBeHidden();
+  } else {
+    await expect(resumo).toBeHidden();
+    await expect(colunaCategoria).toBeVisible();
+  }
+  await dentroDaTela(vencido.getByRole('link', { name: 'Baixar', exact: true }), page);
+});
+
 test('lista da A1 sem filtro: ativo, arquivado com selo e vencido com selo "Vencido"; sem miniatura (R17, A16)', async ({ page }, informacoes) => {
   await entrar(page, dados.administradora_a.cpf);
   await page.goto(urlFazenda(FAZENDA_A1));

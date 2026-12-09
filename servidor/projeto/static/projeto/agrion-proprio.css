@@ -109,6 +109,13 @@ form + .ag-painel-acoes { margin-top: var(--espaco-3); }
 /* Abas da fazenda em 320 px: o `overflow-x: auto` do pacote (componentes.css) escondia a última aba ("Estudos") sem aviso.
    Em tela estreita as abas quebram para a linha de baixo, e nenhuma fica fora da vista. */
 @media (max-width: 40rem) { .ag-abas { flex-wrap: wrap; overflow-x: visible; row-gap: var(--espaco-1); } }
+/* Lista de anexos em 320 px: categoria, validade e situação descem para a célula do nome (`ag-resumo-estreito`) e as três colunas
+   saem, para a tabela caber sem rolar (defeito 320×568). A informação segue na tela; só muda o lugar. */
+.ag-resumo-estreito { display: none; }
+@media (max-width: 40rem) {
+  .ag-tabela-anexos .ag-coluna-larga { display: none; }
+  .ag-tabela-anexos .ag-resumo-estreito { display: block; }
+}
 /* Trilha do topo fixo de 56 px (spec 012 T10.3, telas.md §10): uma linha só; cada nível corta com reticências e o nome inteiro
    continua no texto (leitor de tela e busca). Separador não encolhe. */
 .ag-topo-trilha .ag-trilha { flex-wrap: nowrap; min-width: 0; }
