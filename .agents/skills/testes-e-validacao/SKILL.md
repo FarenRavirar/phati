@@ -22,7 +22,8 @@ Vale para toda linguagem e toda stack que o projeto adotar. A escolha do framewo
 - **Local: só o arquivo alterado, pelo Turborepo (decisão do mantenedor, 2026-12-09).** Durante o trabalho e antes do commit, rode só o teste do arquivo alterado (ou do caso/afetado) e os tipos. A suíte completa roda no CI da PR, dividida em partes (pytest em 2, navegador em 4, com prova de que a união das partes é a lista completa); local só se o CI não cobrir ou se o mantenedor pedir. Na dúvida, perguntar ao mantenedor. Formas:
   - um arquivo de pytest: `npm run testes:python -- -- <caminho>` (o caminho vai ao pytest pelo script);
   - um pacote de node: `npm run testes:node -- --filter=@phati/estaticos` (troque a tarefa e o pacote);
-  - tipos: `npm run tipos`.
+  - tipos: `npm run tipos`;
+  - o que mudou contra `origin/dev`, de uma vez: `bash scripts/turbo/testes-afetados.sh` (par arquivo–teste, specs de navegador e tipos; recusa, exit 2, o arquivo sem par e manda ao CI). Modo rápido do pytest: `PHATI_TESTES_LOCAL=1` (sem cobertura).
   Para ver qual tarefa invalida sem rodar: `npx turbo run <tarefas> --dry-run=json`. Furar o cache (`--force`) só sob pedido.
   O hook `.claude/hooks/` nega a suíte completa local (comando sem alvo); liberação explícita do mantenedor vai por marcador no comando, ver o inventário de hooks.
 - **Partição no CI (decisão do mantenedor, 2026-12-09).** `testes` e `navegador` são agregadores de jobs em matriz: `testes-parte` (2 partes, `PHATI_SHARD=i/2`) e `navegador-parte` (4 partes, `PHATI_SHARD=i/4`). O agregador falha se uma parte falhar ou for cancelada, e prova a partição com `scripts/particao.js`. A cobertura das partes é juntada por `diff-cover` (piso 90, linha coberta em qualquer parte conta).

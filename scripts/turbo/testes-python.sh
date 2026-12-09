@@ -7,6 +7,14 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 # Trava da suíte (AGENTS.md §Testes): sem CI, sem alvo e sem PHATI_SUITE_LOCAL=mantenedor, recusa antes de subir o banco.
 node "$RAIZ/scripts/turbo/trava-suite.js" --checar -- "$@"
 
+# Modo local (PHATI_TESTES_LOCAL=1, usado por testes-afetados.sh): tira a cobertura, que o CI exige para as linhas
+# alteradas (diff-cover), e mostra os 30 testes mais lentos. Padrão e CI ficam como estavam.
+case "${PHATI_TESTES_LOCAL:-}" in
+  "" | 0) modo_pytest=(--cov=. --cov-report=xml) ;;
+  1) modo_pytest=(--durations=30) ;;
+  *) echo "PHATI_TESTES_LOCAL aceita só 1 (modo local) ou 0/vazio (CI): valor recusado" >&2; exit 1 ;;
+esac
+
 TEMP_TMP=""
 TEMP_ENV=""
 limpar() {
@@ -81,4 +89,4 @@ docker run --rm --name "$RUNNER_CONTEINER" \
   -v "$RAIZ:$RAIZ" \
   -w "$RAIZ/servidor" \
   --env-file "$TEMP_ENV" \
-  "$IMAGEM" sh -c 'python manage.py check && exec python -m pytest -q --cov=. --cov-report=xml "$@"' _ "$@"
+  "$IMAGEM" sh -c 'python manage.py check && exec python -m pytest -q "$@"' _ "${modo_pytest[@]}" "$@"

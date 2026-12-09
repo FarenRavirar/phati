@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 
 from particao import escrever_listas, especificacao, selecionar
@@ -56,4 +58,28 @@ def test_escrever_listas_grava_completa_e_parte(tmp_path):
 def test_escrever_listas_recusa_nome_de_shard_fora_do_padrao(tmp_path, nome):
     with pytest.raises(ValueError):
         escrever_listas(str(tmp_path), nome, ['a::x'], ['a::x'])
+    assert list(tmp_path.iterdir()) == []
+
+
+def _coletar_com_shard_indice(monkeypatch, pasta, indice):
+    """Roda o hook de coleta do conftest com o ambiente que o runner passa (`testes-python.sh`)."""
+    import conftest
+
+    monkeypatch.setenv('PHATI_SHARD', '')
+    monkeypatch.setenv('PHATI_SHARD_INDICE', indice)
+    monkeypatch.setenv('PHATI_LISTA_PARTICAO', str(pasta))
+    config = SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda items: None))
+    conftest.pytest_collection_modifyitems(config, [SimpleNamespace(nodeid='a::x')])
+
+
+def test_shard_indice_vazio_conta_como_ausente(tmp_path, monkeypatch):
+    # Regressão: o runner local passa PHATI_SHARD_INDICE vazio; o conftest levantava "nome de shard inválido: ''".
+    _coletar_com_shard_indice(monkeypatch, tmp_path, '')
+    assert (tmp_path / 'parte-1.txt').read_text(encoding='utf-8') == 'a::x\n'
+
+
+@pytest.mark.parametrize('indice', ['../fora', 'x/y'])
+def test_shard_indice_invalido_continua_levantando(tmp_path, monkeypatch, indice):
+    with pytest.raises(ValueError):
+        _coletar_com_shard_indice(monkeypatch, tmp_path, indice)
     assert list(tmp_path.iterdir()) == []

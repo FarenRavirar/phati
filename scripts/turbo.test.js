@@ -792,3 +792,199 @@ test('tipos.sh sem PHATI_PYTHON: segue com o Python da .venv da raiz e sem confi
     ['--pythonpath', path.join(bin, 'python'), '--level', 'error']); // sem --project: o pyproject segue como antes
   assert.equal(fs.existsSync(`${log}.cfg`), false);
 });
+
+// ---- Modo local do pytest (PHATI_TESTES_LOCAL, decisão do mantenedor, 2026-12-08). ----
+
+function prepararPytestFalso(pasta) {
+  prepararScripts(pasta);
+  const bin = path.join(pasta, 'bin');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(path.join(pasta, 'servidor', 'banco'), { recursive: true });
+  fs.mkdirSync(path.join(pasta, 'tmp'));
+  fs.writeFileSync(path.join(pasta, 'servidor', 'compose.yaml'), 'services:\n  nginx:\n    image: nginx:1.27-alpine\n');
+  executavel(path.join(bin, 'docker'), `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "$1" in
+  port)
+    printf '127.0.0.1:54321\\n'
+    ;;
+esac
+exit 0
+`);
+  executavel(path.join(bin, 'stat'), '#!/usr/bin/env bash\nprintf \'0\\n\'\n');
+}
+
+// Alvo de arquivo por padrão: fora do CI, a trava nega pytest sem alvo antes do Docker.
+function rodarPytestFalso(pasta, extra, args = ['projeto/testes/test_x.py']) {
+  const log = path.join(pasta, 'docker.log');
+  const ambiente = { ...process.env, PATH: `${path.join(pasta, 'bin')}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log };
+  delete ambiente.PHATI_TESTES_LOCAL;
+  Object.assign(ambiente, extra);
+  const r = spawnSync('bash', ['scripts/turbo/testes-python.sh', ...args], { cwd: pasta, encoding: 'utf8', env: ambiente });
+  const linhas = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
+  return { status: r.status, erro: r.stderr, log: linhas };
+}
+
+test('testes-python.sh sem variável mantém a cobertura que o CI exige', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-ci-'));
+  try {
+    prepararPytestFalso(pasta);
+    const r = rodarPytestFalso(pasta, {});
+    assert.equal(r.status, 0, r.erro);
+    assert.match(r.log, /--cov=\. --cov-report=xml/);
+    assert.doesNotMatch(r.log, /--durations=30/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('PHATI_TESTES_LOCAL=1 tira a cobertura e mostra os 30 testes mais lentos', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-local-'));
+  try {
+    prepararPytestFalso(pasta);
+    const r = rodarPytestFalso(pasta, { PHATI_TESTES_LOCAL: '1' });
+    assert.equal(r.status, 0, r.erro);
+    assert.match(r.log, /--durations=30/);
+    assert.doesNotMatch(r.log, /--cov/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('PHATI_TESTES_LOCAL com valor fora de 0/1 para antes de subir o banco', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-invalido-'));
+  try {
+    prepararPytestFalso(pasta);
+    const r = rodarPytestFalso(pasta, { PHATI_TESTES_LOCAL: 'sim' });
+    assert.notEqual(r.status, 0);
+    assert.match(r.erro, /PHATI_TESTES_LOCAL/);
+    assert.equal(r.log, '', 'valor recusado não pode chegar ao Docker');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('PHATI_TESTES_LOCAL entra no env do pytest, para o cache do Turborepo diferenciar os modos', () => {
+  assert.ok(turbo.tasks['testes:python'].env.includes('PHATI_TESTES_LOCAL'));
+});
+
+// ---- Testes do que mudou (testes-afetados.sh): plano sem execução, para conferir o mapa e as recusas. ----
+
+function repoAfetados(baseArquivos, alteracoes) {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'afetados-'));
+  const ambiente = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const git = (...args) => spawnSync('git', ['-C', pasta, ...args], { encoding: 'utf8', env: ambiente });
+  const escrever = (nome, conteudo) => {
+    fs.mkdirSync(path.dirname(path.join(pasta, nome)), { recursive: true });
+    fs.writeFileSync(path.join(pasta, nome), conteudo);
+  };
+  fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
+  for (const nome of ['lib.sh', 'testes-afetados.sh']) {
+    fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
+  }
+  git('init', '-q');
+  for (const [nome, conteudo] of Object.entries(baseArquivos)) escrever(nome, conteudo);
+  git('add', '-A');
+  git('commit', '-q', '-m', 'base');
+  for (const [nome, conteudo] of Object.entries(alteracoes)) escrever(nome, conteudo);
+  return pasta;
+}
+
+function planoAfetados(pasta) {
+  return spawnSync('bash', ['scripts/turbo/testes-afetados.sh'], {
+    cwd: pasta, encoding: 'utf8',
+    env: { ...process.env, PHATI_BASE: 'HEAD', PHATI_AFETADOS_PLANO: '1' },
+  });
+}
+
+const BASE_PAR = {
+  'servidor/app/modulo.py': 'x = 1\n',
+  'servidor/app/testes/test_modulo.py': 'def test_x():\n    pass\n',
+  'navegador/tela.spec.js': '// base\n',
+  'servidor/projeto/static/projeto/mapa.js': '// base\n',
+  'servidor/projeto/static/projeto/mapa.test.js': '// base\n',
+};
+
+test('afetados: arquivo Python alterado escolhe o par pelo nome, com o caminho de dentro de servidor/', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'servidor/app/modulo.py': 'x = 2\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^pytest: app\/testes\/test_modulo\.py$/m);
+    assert.match(r.stdout, /^tipos: sim$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: spec de navegador alterado vai ao Playwright, e o par do JS vai ao node', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'navegador/tela.spec.js': '// mudou\n', 'servidor/projeto/static/projeto/mapa.js': '// mudou\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^navegador: navegador\/tela\.spec\.js$/m);
+    assert.match(r.stdout, /^node: servidor\/projeto\/static\/projeto\/mapa\.test\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: código sem par recusa (exit 2) e manda ao CI, sem passar com zero testes', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'servidor/app/novo.py': 'y = 1\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /sem par ou mapa para: servidor\/app\/novo\.py/);
+    assert.match(r.stderr, /CI da PR/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: template de tela sem spec recusa, porque o grafo do Playwright não o vê', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'servidor/projeto/templates/tela.html': '<p>x</p>\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /tela\.html/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: nada alterado sai sem executar nada', () => {
+  const pasta = repoAfetados(BASE_PAR, {});
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /nenhum arquivo alterado/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: só documentação alterada não tem código a testar', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'AGENTS.md': '# doc\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /só documentação/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: pasta sem git recusa, porque não há escopo para ler', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'afetados-sem-git-'));
+  try {
+    fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
+    for (const nome of ['lib.sh', 'testes-afetados.sh']) {
+      fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
+    }
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /git não leu/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});

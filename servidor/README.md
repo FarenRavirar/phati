@@ -43,6 +43,10 @@ em partes (decisão do mantenedor, 2026-12-09):
     npm run testes:python -- -- <caminho>                      # um arquivo de pytest
     npm run testes:node -- --filter=@phati/estaticos           # um pacote
     npm run tipos                                              # tipos
+    bash scripts/turbo/testes-afetados.sh                      # o que mudou contra origin/dev (recusa o sem par)
+
+`PHATI_TESTES_LOCAL=1` tira a cobertura e mostra os 30 testes mais lentos (medido: `test_particao.py`, 25,4 s para 14,0 s
+de tempo real); o padrão e o CI mantêm a cobertura que o diff-cover exige.
 
 Sem alvo, `npm run testes` e `turbo run testes:*` são negados pelo hook local (`.claude/hooks/`); o CI roda tudo.
 
