@@ -51,9 +51,30 @@ test('caminho infeliz: raiz sem scripts/ lança erro em vez de rodar suíte vazi
   }
 });
 
-test('flags da trava vão antes dos arquivos; sem flag, só --test e os arquivos', () => {
-  assert.deepEqual(argumentosNode(['--filter=x', 'a.test.js'], ['b.test.js']), ['--test', '--filter=x', 'b.test.js']);
+test('sem alvo informado, roda a lista de PADROES; as opções vêm antes, como o node pede', () => {
+  assert.deepEqual(argumentosNode(['--filter=x'], ['b.test.js']), ['--test', '--filter=x', 'b.test.js']);
   assert.deepEqual(argumentosNode([], ['b.test.js']), ['--test', 'b.test.js']);
+});
+
+test('alvo posicional informado vale por ele: roda só o alvo, inclusive fora de PADROES', () => {
+  assert.deepEqual(argumentosNode(['a.test.js'], ['b.test.js']), ['--test', 'a.test.js']);
+  assert.deepEqual(argumentosNode(['--', 'turbo/outro.js'], ['b.test.js']), ['--test', 'turbo/outro.js']);
+});
+
+test('o separador -- que a trava põe antes dos alvos não vai ao node', () => {
+  const r = argumentosNode(['--', 'a.test.js'], ['b.test.js']);
+  assert.equal(r.includes('--'), false, r.join(' '));
+  assert.deepEqual(r, ['--test', 'a.test.js']);
+});
+
+test('--test-name-pattern AAA (valor separado) e --test-name-pattern=AAA: o valor fica com a opção, não vira alvo', () => {
+  assert.deepEqual(argumentosNode(['--test-name-pattern', 'AAA'], ['b.test.js']), ['--test', '--test-name-pattern', 'AAA', 'b.test.js']);
+  assert.deepEqual(argumentosNode(['--test-name-pattern=AAA'], ['b.test.js']), ['--test', '--test-name-pattern=AAA', 'b.test.js']);
+});
+
+test('forma que a trava repassa (opção com valor, depois --, depois alvo fora de PADROES) sai na ordem certa', () => {
+  const argv = ['--test-name-pattern', 'AAA', '--', 'turbo/outro.js'];
+  assert.deepEqual(argumentosNode(argv, ['b.test.js']), ['--test', '--test-name-pattern', 'AAA', 'turbo/outro.js']);
 });
 
 test('a exclusão vale só para o teste de complexidade, nunca para outro arquivo', () => {

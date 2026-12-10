@@ -368,12 +368,16 @@ def _teto_pares():
     return getattr(settings, 'REGRAS_TETO_PARES', TETO_PARES_PADRAO)
 
 
-def _carregar_feicoes(por_versao):
+def _carregar_feicoes(por_versao, prazo):
+    """(feições, motivo de teto ou None). Confere o prazo a cada feição, antes da validação de geometria (achado CodeRabbit 5):
+    prazo esgotado devolve a lista parcial com o motivo, e `_contexto` marca a execução como transitória."""
     linhas = Feicao.objects.filter(versao_id__in=list(por_versao)).order_by('pk').values(
         'id', 'versao_id', 'sub_area_id', 'valores', 'geometria',
     )
     feicoes = []
     for linha in linhas:
+        if _agora() >= prazo:
+            return feicoes, MOTIVO_TETO_TEMPO
         item = por_versao[linha['versao_id']]
         ce = item.camada_esperada
         geom = linha['geometria']
@@ -382,10 +386,12 @@ def _carregar_feicoes(por_versao):
             camada_esperada_id=item.camada_esperada_id, sub_area_id=linha['sub_area_id'], valores=linha['valores'],
             geom=geom, valida=geom.valid,
         ))
-    return feicoes
+    return feicoes, None
 
 
 def _contexto(pessoa, revisao, quadros):
+    # Prazo tomado antes da primeira leitura (achado CodeRabbit 5): a preparação (itens, feições, pares) conta no teto.
+    prazo = _agora() + _teto_segundos()
     itens = list(ItemRevisao.objects.filter(revisao=revisao).select_related('camada_esperada', 'versao').order_by('pk'))
     por_versao = {item.versao_id: item for item in itens}
     datas = {}
@@ -397,10 +403,10 @@ def _contexto(pessoa, revisao, quadros):
     if Feicao.objects.filter(versao_id__in=list(por_versao)).count() > _teto_feicoes():
         excedeu = 'teto de feições excedido'
     else:
-        feicoes = _carregar_feicoes(por_versao)
+        feicoes, excedeu = _carregar_feicoes(por_versao, prazo)
     return _Contexto(
         pessoa=pessoa, revisao=revisao, datas_por_sigla=datas, feicoes=feicoes, quadros=quadros or {},
-        declaradas=_declaradas(revisao.empresa_id, revisao.estudo.tema_id), prazo=_agora() + _teto_segundos(), excedeu=excedeu,
+        declaradas=_declaradas(revisao.empresa_id, revisao.estudo.tema_id), prazo=prazo, excedeu=excedeu,
         obrigatorias=_obrigatorias(revisao),
         ids_com_item={i.camada_esperada_id for i in itens if i.camada_esperada_id is not None},
         # Vínculo = item da revisão com a camada esperada: trocar para outra camada da mesma sigla muda o id e a entrada.
@@ -695,7 +701,8 @@ def _matricula_repetida(feicoes, nome):
         if not _ausente(f.valores.get(nome)):
             grupos.setdefault(json.dumps(f.valores[nome], sort_keys=True), []).append(f.id)
     if not grupos:
-        return _nao_verificado(f'{nome} ausente em todas as feições')
+        # Sem o nome do atributo: o motivo sai na leitura, e a coluna pode ser restrita (achado CodeRabbit 4).
+        return _nao_verificado('atributo ausente em todas as feições')
     repetidas = [ids for ids in grupos.values() if len(ids) > 1]
     if repetidas:
         return _nao_atendido(f'{nome} repetido em {len(repetidas)} valor(es)', grupos=repetidas)
@@ -809,10 +816,24 @@ def _dependencia_externa(regras, ctx):
     for regra in regras:
         if regra.tipo == 'unicidade' and regra.parametros.get('entre_matriculas') is True:
             _cruzamentos_da_regra(regra, ctx)
+    # Leitura que não terminou entra como `None`, sem o motivo: teto, prazo e falha são o mesmo estado da entrada. Com o
+    # texto no hash, GET e aprovação com causas transitórias diferentes divergiam sem a entrada ter mudado (CI navegador).
     return {'cruzamentos': [
-        [list(chave), None if linhas is None else [list(linha) for linha in linhas], motivo]
-        for chave, (linhas, motivo) in sorted(ctx.cruzamentos.items())
+        [list(chave), None if linhas is None else [list(linha) for linha in linhas]]
+        for chave, (linhas, _motivo) in sorted(ctx.cruzamentos.items())
     ]}
+
+
+# Mensagem única de "leitura incompleta": a vigência (revisao.py) e a publicação (publicacao.py) recusam com o mesmo texto.
+MENSAGEM_LEITURA_INCOMPLETA = 'cruzamento com outras matrículas não terminou (prazo, teto ou falha): recarregue a página e tente de novo'
+
+
+def leitura_de_cruzamento_incompleta(execucao):
+    """A execução tem leitura de cruzamentos entre matrículas que não terminou (teto, prazo ou falha). Essa execução não
+    serve à vigência: quem aprova recusa com mensagem própria, sem divergência de hash e sem aceitar o alerta."""
+    return ResultadoRegra.objects.filter(
+        execucao=execucao, detalhe__transitorio=True, regra__tipo='unicidade', regra__parametros__entre_matriculas=True,
+    ).exists()
 
 
 def _entrada_hash(revisao, regras, ctx):
@@ -981,10 +1002,11 @@ def _feicoes_que_a_pessoa_le(pessoa, ids):
 MOTIVO_ATRIBUTO_RESTRITO = 'regra sobre atributo restrito'
 
 
-def _feicoes_com_coluna_oculta(pessoa, resultados):
-    """Ids de feição cuja coluna (`parametros['atributo']` da regra) a pessoa não lê no nó dela. Mesma decisão de
-    `lidas_com_vinculo`, por nó (spec 017 R34): a restrição sai de `lidos_por_no` com o nome da regra."""
-    ocultas, lidos_por_versao = set(), {}
+def _resultados_com_coluna_oculta(pessoa, resultados):
+    """pk dos resultados cuja coluna (`parametros['atributo']` da regra) a pessoa não lê numa feição que o próprio detalhe
+    cita. Mesma decisão de `lidas_com_vinculo`, por nó (spec 017 R34). Por resultado, não por feição: outra regra sobre a
+    mesma feição, com coluna lida, mantém motivo e detalhe (achado CodeRabbit 6). Cache por (versão, atributo)."""
+    neutralizados, lidos_por_versao = set(), {}
     for resultado in resultados:
         nome = resultado.regra.parametros.get('atributo')
         ids = _ids_do_detalhe(resultado.detalhe)
@@ -995,8 +1017,9 @@ def _feicoes_com_coluna_oculta(pessoa, resultados):
             if chave not in lidos_por_versao:
                 lidos_por_versao[chave] = atributos.lidos_por_no(pessoa, feicao.versao, [nome])
             if nome not in lidos_por_versao[chave].get(feicao.sub_area_id, frozenset()):
-                ocultas.add(feicao.pk)
-    return ocultas
+                neutralizados.add(resultado.pk)
+                break
+    return neutralizados
 
 
 def _neutralizar_coluna_restrita(detalhe):
@@ -1019,10 +1042,10 @@ def resultados_da_fazenda(pessoa, fazenda):
     for resultado in resultados:
         ids |= _ids_do_detalhe(resultado.detalhe)
     lidos = _feicoes_que_a_pessoa_le(pessoa, ids)
-    ocultas = _feicoes_com_coluna_oculta(pessoa, resultados)
+    neutralizados = _resultados_com_coluna_oculta(pessoa, resultados)
     itens = []
     for resultado in resultados:
-        if _ids_do_detalhe(resultado.detalhe) & ocultas:
+        if resultado.pk in neutralizados:
             detalhe, retirados, motivo = _neutralizar_coluna_restrita(resultado.detalhe), 0, MOTIVO_ATRIBUTO_RESTRITO
         else:
             detalhe, retirados = _filtrar_detalhe(resultado.detalhe, lidos)

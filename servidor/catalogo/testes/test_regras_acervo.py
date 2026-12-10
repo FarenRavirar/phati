@@ -22,6 +22,8 @@ from catalogo.models import (
 from catalogo.regras import (
     RegraInvalida, RegraNaoPermitida, alterar_regra, criar_regra, executar_regras, regras_vigentes,
 )
+from catalogo import revisao as modulo_revisao
+from catalogo.revisao import RecusaRevisao
 from catalogo.testes.suporte_revisao import na_revisao_vigente
 from permissao.models import Cargo, CargoPermissao, Permissao
 
@@ -1188,3 +1190,120 @@ def test_troca_de_vinculo_para_outra_camada_da_mesma_sigla_muda_a_entrada(mundo)
     )
     ItemRevisao.objects.filter(revisao=revisao).update(camada_esperada=outra)
     assert regras.hash_da_entrada_atual(mundo.pessoa, revisao) != antes
+
+
+# ---------------------------------------------------------------- leitura transitória dos cruzamentos (CI navegador)
+
+
+def _cruzamento_transitorio_nas_chamadas(monkeypatch, numeros, motivo=regras.MOTIVO_TETO_TEMPO):
+    """Troca `_cruzamentos` por uma leitura que não termina (teto ou falha) só nas chamadas de número em `numeros` (1 = a
+    primeira). As demais chamam a leitura real."""
+    real = regras._cruzamentos
+    contador = {'n': 0}
+
+    def leitura(revisao, ctx, proprias):
+        contador['n'] += 1
+        if contador['n'] in numeros:
+            return None, motivo
+        return real(revisao, ctx, proprias)
+
+    monkeypatch.setattr(regras, '_cruzamentos', leitura)
+
+
+def _admin_que_aprova(mundo, fabrica_pessoa, conceder_direto):
+    admin = fabrica_pessoa('Administradora que aprova')
+    conceder_direto(admin, mundo.cenario.cargos_x['administrador'], mundo.cenario.x)
+    return admin
+
+
+def test_leitura_transitoria_na_aprovacao_recusa_pela_leitura_e_nao_por_hash(mundo, fabrica_pessoa, conceder_direto,
+                                                                          monkeypatch):
+    # Regressão (CI navegador, historico/revisao.spec.js): o GET leu os pares e a aprovação teve teto de tempo. Recusa pela
+    # leitura incompleta (codigo 'leitura'), nunca por divergência de hash nem com alerta aceito sobre cruzamento não lido.
+    revisao, _regra = _duas_matriculas_sobrepostas(mundo)
+    admin = _admin_que_aprova(mundo, fabrica_pessoa, conceder_direto)
+    h_get = regras.hash_da_entrada_atual(admin, revisao)
+    _cruzamento_transitorio_nas_chamadas(monkeypatch, {1})  # a primeira leitura depois de instalar é a da aprovação
+    with pytest.raises(RecusaRevisao) as erro:
+        modulo_revisao._conferir_regras_da_vigencia(admin, revisao, h_get, 'Aceito o alerta sintético')
+    assert erro.value.codigo == 'leitura'
+
+
+def test_leitura_transitoria_nos_dois_momentos_recusa_pela_leitura(mundo, fabrica_pessoa, conceder_direto, monkeypatch):
+    # Regressão: GET e aprovação com teto. Os hashes batem, mas a aprovação não pode passar com cruzamento não lido.
+    revisao, _regra = _duas_matriculas_sobrepostas(mundo)
+    admin = _admin_que_aprova(mundo, fabrica_pessoa, conceder_direto)
+    _cruzamento_transitorio_nas_chamadas(monkeypatch, {1, 2})
+    h_get = regras.hash_da_entrada_atual(admin, revisao)
+    with pytest.raises(RecusaRevisao) as erro:
+        modulo_revisao._conferir_regras_da_vigencia(admin, revisao, h_get, 'Aceito o alerta sintético')
+    assert erro.value.codigo == 'leitura'
+
+
+def test_hash_nao_muda_com_o_motivo_da_leitura_transitoria(mundo, fabrica_pessoa, conceder_direto, monkeypatch):
+    # Regressão: teto de tempo e falha de banco são o mesmo estado (leitura não terminou); o hash não guarda o texto.
+    revisao, _regra = _duas_matriculas_sobrepostas(mundo)
+    admin = _admin_que_aprova(mundo, fabrica_pessoa, conceder_direto)
+    _cruzamento_transitorio_nas_chamadas(monkeypatch, {1, 2}, motivo=regras.MOTIVO_TETO_TEMPO)
+    h_teto = regras.hash_da_entrada_atual(admin, revisao)
+    _cruzamento_transitorio_nas_chamadas(monkeypatch, {1, 2},
+                                         motivo='cruzamento com outras matrículas não concluiu: prazo, teto ou escopo')
+    h_falha = regras.hash_da_entrada_atual(admin, revisao)
+    assert h_teto is not None and len(h_teto) == 64 and h_teto == h_falha
+
+
+def test_aprovacao_com_leitura_completa_nos_dois_momentos_segue(mundo, fabrica_pessoa, conceder_direto):
+    # Caminho feliz: sem teto, o hash visto bate e a conferência não recusa (o alerta aceito vira exceção, em outro teste).
+    revisao, _regra = _duas_matriculas_sobrepostas(mundo)
+    admin = _admin_que_aprova(mundo, fabrica_pessoa, conceder_direto)
+    h_get = regras.hash_da_entrada_atual(admin, revisao)
+    assert modulo_revisao._conferir_regras_da_vigencia(admin, revisao, h_get, 'Aceito o alerta sintético') is None
+
+
+def test_leitura_transitoria_so_no_get_recusa_por_hash_diferente(mundo, fabrica_pessoa, conceder_direto, monkeypatch):
+    # Negativo: o GET teve teto e a aprovação leu tudo. A entrada vista não é a atual: recusa com codigo 'execucao'.
+    revisao, _regra = _duas_matriculas_sobrepostas(mundo)
+    admin = _admin_que_aprova(mundo, fabrica_pessoa, conceder_direto)
+    _cruzamento_transitorio_nas_chamadas(monkeypatch, {1})
+    h_get = regras.hash_da_entrada_atual(admin, revisao)
+    monkeypatch.undo()
+    with pytest.raises(RecusaRevisao) as erro:
+        modulo_revisao._conferir_regras_da_vigencia(admin, revisao, h_get, 'Aceito o alerta sintético')
+    assert erro.value.codigo == 'execucao'
+
+
+# ---------------------------------------------------------------- prazo da preparação (achado CodeRabbit 5)
+
+class _Relogio:
+    """Relógio injetável para `regras._agora`: cada leitura avança um segundo (ou o que o teste manda)."""
+
+    def __init__(self):
+        self.t = 0
+
+    def __call__(self):
+        self.t += 1
+        return self.t
+
+
+def test_prazo_comeca_antes_da_preparacao_e_confere_durante_a_carga_de_feicoes(mundo, monkeypatch, settings):
+    # Caminho feliz e infeliz no mesmo teste. O prazo é tomado antes da primeira leitura (a `_declaradas`, que aqui gasta 10
+    # segundos, não entra no prazo). A carga confere o prazo a cada feição: com teto de 3 segundos, para na terceira.
+    relogio = _Relogio()
+    monkeypatch.setattr(regras, '_agora', relogio)
+
+    def declaradas_lentas(empresa_id, tema_id):
+        relogio.t += 10
+        return set()
+
+    monkeypatch.setattr(regras, '_declaradas', declaradas_lentas)
+    _camada(mundo, 'MAT', [(_poligono(0, 0, 1, 1), {}), (_poligono(2, 2, 3, 3), {}), (_poligono(4, 4, 5, 5), {})])
+    revisao = _revisao(mundo)
+    settings.REGRAS_TETO_SEGUNDOS = 3
+    ctx = regras._contexto(mundo.pessoa, revisao, {})
+    assert ctx.prazo == 4  # relógio em 1 na preparação + 3 de teto; o tempo de `_declaradas` não entra
+    assert ctx.excedeu == regras.MOTIVO_TETO_TEMPO
+    assert len(ctx.feicoes) == 2  # a terceira feição não é validada depois do prazo
+    settings.REGRAS_TETO_SEGUNDOS = 1000
+    completo = regras._contexto(mundo.pessoa, revisao, {})
+    assert completo.excedeu is None
+    assert len(completo.feicoes) == 3

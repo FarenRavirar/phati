@@ -5,6 +5,7 @@ URL direta); Curador vê e confere, mas não torna vigente nem edita; o CSRF é 
 escapado. Dado sintético.
 """
 
+import re
 import uuid
 from datetime import datetime
 from types import SimpleNamespace
@@ -377,6 +378,68 @@ def test_aprovacao_sem_o_campo_de_hash_e_recusada_quando_ha_regra(admin, cenario
     assert revisao.estado == 'em_analise'
     assert not ExcecaoRegra.objects.filter(revisao=revisao).exists()
     assert not ExcecaoRegra.objects.filter(revisao=revisao).exists()
+
+
+def _campo_oculto(html, nome):
+    """Valor do campo oculto como o navegador o envia: lido do HTML devolvido pelo GET (não recalculado)."""
+    achado = re.search(rf'name="{nome}" value="([^"]*)"', html)
+    assert achado is not None, f'campo oculto {nome} ausente no formulário'
+    return achado.group(1)
+
+
+def _post_do_formulario(cliente, url):
+    """GET da tela de decisão, POST com os campos ocultos que o GET devolveu (fluxo do navegador)."""
+    html = cliente.get(url).content.decode()
+    return {'entrada_hash': _campo_oculto(html, 'entrada_hash'), 'edicao': _campo_oculto(html, 'edicao')}
+
+
+def test_navegador_sem_regra_avaliavel_torna_vigente_com_o_campo_oculto(admin, cenario, estudo):
+    # Regressão (CI navegador, revisao.spec.js): sem regra avaliável o GET põe `entrada_hash` vazio; o POST com esse valor vigora.
+    camada = _camada(estudo)
+    versao = _versao(camada, admin.pessoa)
+    revisao = _analise(estudo, admin.pessoa, numero=1)
+    _item(revisao, camada, versao)
+    url = _url_acao(cenario, estudo, revisao, 'tornar')
+    dados = _post_do_formulario(admin.cliente, url)
+    resposta = admin.cliente.post(url, {**dados, 'justificativa': 'Aprovação sintética'})
+    assert resposta.status_code == 302, resposta.content.decode()[:300]
+    revisao.refresh_from_db()
+    assert revisao.estado == 'vigente'
+
+
+def test_navegador_com_regra_avaliavel_torna_vigente_com_o_campo_oculto(admin, cenario, estudo):
+    # Mesmo fluxo com regra avaliável: o hash lido do HTML é o da entrada atual, então a aprovação passa e grava a exceção.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    url = _url_acao(cenario, estudo, revisao, 'tornar')
+    dados = _post_do_formulario(admin.cliente, url)
+    assert len(dados['entrada_hash']) == 64
+    resposta = admin.cliente.post(url, {**dados, 'justificativa': 'Aceito o alerta sintético'})
+    assert resposta.status_code == 302, resposta.content.decode()[:300]
+    revisao.refresh_from_db()
+    assert revisao.estado == 'vigente'
+    assert ExcecaoRegra.objects.filter(revisao=revisao).exists()
+
+
+def test_navegador_com_regra_avaliavel_e_hash_do_html_adulterado_recusa(admin, cenario, estudo):
+    # Fail-closed com o mesmo fluxo: hash que não é o da entrada vista recusa, sem gravar nada.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    url = _url_acao(cenario, estudo, revisao, 'tornar')
+    dados = _post_do_formulario(admin.cliente, url)
+    resposta = admin.cliente.post(url, {**dados, 'entrada_hash': '0' * 64, 'justificativa': 'Aceito o alerta sintético'})
+    assert resposta.status_code == 400
+    revisao.refresh_from_db()
+    assert revisao.estado == 'em_analise'
+
+
+def test_navegador_recusar_sem_hash_nao_e_bloqueado_por_regra(admin, cenario, estudo):
+    # Recusar não depende do hash das regras: com regra avaliável e sem o campo, a recusa passa.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    url = _url_acao(cenario, estudo, revisao, 'recusar')
+    dados = _post_do_formulario(admin.cliente, url)
+    resposta = admin.cliente.post(url, {'edicao': dados['edicao'], 'justificativa': 'Motivo da recusa'})
+    assert resposta.status_code == 302, resposta.content.decode()[:300]
+    revisao.refresh_from_db()
+    assert revisao.estado == 'arquivada'
 
 
 def test_tecnico_com_alerta_recebe_404_e_nao_registra_excecao(tecnico, cenario, estudo):

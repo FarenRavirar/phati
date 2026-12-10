@@ -72,16 +72,8 @@ if (( codigo == 0 )); then
   exit 0
 fi
 
-# Plano sem execução (PHATI_AFETADOS_PLANO=1): mostra o escopo que rodaria, para conferir o mapa.
-if [[ "${PHATI_AFETADOS_PLANO:-0}" == 1 ]]; then
-  printf 'pytest: %s\n' "${py[*]:-}"
-  printf 'node: %s\n' "${js[*]:-}"
-  printf 'navegador: %s\n' "${spec[*]:-}"
-  printf 'tipos: %s\n' "$(printf '%s\n' "$mudancas" | grep -q '\.py$' && echo sim || echo nao)"
-  exit 0
-fi
-
 # Pausa do gate de complexidade (complexidade.js, `pausaDe`): com a chave, o teste dele sai da lista node, como no testes:node.
+# Antes do plano e do retorno antecipado, para o plano mostrar o escopo real que rodaria.
 if node -e 'const { pausaDe } = require(process.argv[1]); process.exit(pausaDe(process.argv[2]) ? 0 : 1)' "$RAIZ/scripts/turbo/complexidade.js" "$RAIZ"; then
   if (( ${#js[@]} > 0 )); then
     mantidos=()
@@ -91,6 +83,15 @@ if node -e 'const { pausaDe } = require(process.argv[1]); process.exit(pausaDe(p
     js=()
     if (( ${#mantidos[@]} > 0 )); then js=("${mantidos[@]}"); fi
   fi
+fi
+
+# Plano sem execução (PHATI_AFETADOS_PLANO=1): mostra o escopo que rodaria, para conferir o mapa.
+if [[ "${PHATI_AFETADOS_PLANO:-0}" == 1 ]]; then
+  printf 'pytest: %s\n' "${py[*]:-}"
+  printf 'node: %s\n' "${js[*]:-}"
+  printf 'navegador: %s\n' "${spec[*]:-}"
+  printf 'tipos: %s\n' "$(printf '%s\n' "$mudancas" | grep -q '\.py$' && echo sim || echo nao)"
+  exit 0
 fi
 
 # Ordem: pytest pareado, node pareado, navegador só dos specs alterados, tipos quando há Python.

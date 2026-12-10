@@ -52,6 +52,10 @@ jobs:
       PHATI_BANCO_APP_USUARIO: app
       PHATI_SHARD: ${{ matrix.shard }}
       PHATI_SHARD_INDICE: ${{ matrix.parte }}
+      # Runner hospedado e dedicado: sem fração de CPU e sem vagas. Com 0,80 e 2 vagas o contêiner recebia 0,4 núcleo e
+      # os testes de tempo do login (Argon2) falhavam (run 48489362808). Ver .agents/skills/testes-e-validacao/SKILL.md.
+      PHATI_TESTES_FRACAO_CPU: "1"
+      PHATI_TESTES_VAGAS: "1"
       TURBO_TELEMETRY_DISABLED: "1"
       DO_NOT_TRACK: "1"
     steps:
@@ -340,6 +344,18 @@ jobs:
       - name: Testes de navegador via Turborepo
         # A tarefa sobe a própria pilha descartável (banco, app e nginx), popula e derruba; nada fica no runner.
         run: npx turbo run testes:navegador
+      # Evidência da falha (trace, captura e error-context do Playwright, ligados em falha pelo playwright.config.js): sem ela,
+      # falha intermitente de navegador não tem causa. Só roda quando a parte falha.
+      - name: Guardar evidência da falha do navegador
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: resultado-navegador-${{ matrix.shard }}
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
       # Prova de partição: a lista completa e a da parte, em cada modo de prova (rodada comum e as três à parte, como em
       # testes-navegador.sh). Roda depois da rodada porque a coleta importa navegador/dados.json, que o stack gera; sem o
       # arquivo o `--list` sai com erro. Nenhum erro é engolido: lista vazia ou `--list` com erro reprova o passo.

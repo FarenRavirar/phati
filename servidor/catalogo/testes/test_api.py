@@ -16,6 +16,7 @@ from django.db import connection
 from django.test import Client
 from django.utils import timezone
 
+from catalogo import regras as motor
 from catalogo import revisao
 from catalogo.ingestao import Limites, MENSAGEM_TAMANHO
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
@@ -1036,10 +1037,16 @@ def _publicar_com_erro_grave(pessoa, envio_id, mundo, **corpo):
     return _publicar(pessoa, envio_id, estudo_id=mundo.estudo.pk, nos=[mundo.g1.pk, mundo.g1.pk], **corpo)
 
 
+def _hash_visto(mundo):
+    """Hash das regras que a tela mostra antes de publicar (achado CodeRabbit 3): o da revisão em análise do estudo."""
+    em_analise = revisao.revisao_em_analise(mundo.estudo) or revisao.abrir_em_analise(mundo.estudo, mundo.operador)
+    return motor.hash_da_entrada_atual(mundo.operador, em_analise)
+
+
 def test_administrador_com_justificativa_publica_com_erro_grave_e_grava_a_excecao(camadas, erro_grave):
     envio_id = _envio_do_operador(erro_grave)
     resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
-                                        justificativa_excecao='Erro aceito pela direção')
+                                        justificativa_excecao='Erro aceito pela direção', entrada_hash_vista=_hash_visto(erro_grave))
     assert resposta.status_code == 201, resposta.content
     excecao = ExcecaoRegra.objects.get()
     assert excecao.resultado.regra.codigo == 'erro_matricula'
@@ -1058,7 +1065,8 @@ def test_sem_justificativa_publica_com_erro_grave_recusa_422_e_mantem_o_envio(ca
 @pytest.mark.parametrize('bruta', ['', '   ', '<>', None])
 def test_justificativa_vazia_ou_nula_na_publicacao_recusa_422(camadas, erro_grave, bruta):
     envio_id = _envio_do_operador(erro_grave)
-    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave, justificativa_excecao=bruta)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave, justificativa_excecao=bruta,
+                                        entrada_hash_vista=_hash_visto(erro_grave))
     assert resposta.status_code == 422, resposta.content
     assert not ExcecaoRegra.objects.exists()
     assert EnvioCamada.objects.filter(publico_id=envio_id).exists()
@@ -1070,7 +1078,8 @@ def test_curador_sem_base_administrador_com_justificativa_recusa_422_sem_gravar_
     curador = fabrica_pessoa('Curadora sintetica de publicacao')
     conceder_direto(curador, _cargo_com_todas_as_acoes(erro_grave.x, 'curador'), erro_grave.x)
     envio_id = _envio_do_operador(erro_grave)
-    resposta = _publicar_com_erro_grave(curador, envio_id, erro_grave, justificativa_excecao='Tentativa da curadoria')
+    resposta = _publicar_com_erro_grave(curador, envio_id, erro_grave, justificativa_excecao='Tentativa da curadoria',
+                                        entrada_hash_vista=_hash_visto(erro_grave))
     assert resposta.status_code == 422, resposta.content
     assert 'erro grave não atendido' in str(resposta.json()['erros'])
     assert not ExcecaoRegra.objects.exists()
@@ -1085,10 +1094,21 @@ def test_hash_visto_diferente_na_publicacao_com_excecao_recusa_422(camadas, erro
     assert not ExcecaoRegra.objects.exists()
 
 
+def test_justificativa_sem_hash_visto_na_publicacao_recusa_422_sem_gravar_excecao(camadas, erro_grave):
+    # Achado CodeRabbit 3 (fail-closed): a tela manda justificativa sem o hash visto. Recusa 422 antes de gravar a exceção.
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave, justificativa_excecao='Erro aceito')
+    assert resposta.status_code == 422, resposta.content
+    assert 'recarregue a página' in str(resposta.json()['erros'])
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(publico_id=envio_id).exists()
+
+
 def test_chave_de_excecao_invalida_na_publicacao_recusa_422(camadas, erro_grave):
     envio_id = _envio_do_operador(erro_grave)
     resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
-                                        justificativa_excecao='Erro aceito', chave_excecao='nao-e-uuid')
+                                        justificativa_excecao='Erro aceito', chave_excecao='nao-e-uuid',
+                                        entrada_hash_vista=_hash_visto(erro_grave))
     assert resposta.status_code == 422, resposta.content
     assert 'chave de envio inválida' in str(resposta.json()['erros'])
     assert not ExcecaoRegra.objects.exists()

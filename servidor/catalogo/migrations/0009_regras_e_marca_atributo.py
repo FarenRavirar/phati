@@ -212,10 +212,10 @@ FUNCAO_CRUZAMENTOS = """
 CREATE FUNCTION catalogo_cruzamentos_entre_matriculas(p_empresa bigint, p_fazenda bigint, p_ids bigint[],
     p_classes bigint[], p_limite integer)
 RETURNS TABLE (id_propria bigint, id_outra bigint, fazenda_outra bigint, sub_area_outra bigint)
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
     IF session_user = __APP_LITERAL__ AND NOT EXISTS (
-        SELECT 1 FROM app_contexto() c
+        SELECT 1 FROM public.app_contexto() c
         WHERE c.de_plataforma OR p_empresa = ANY (coalesce(c.das_empresas, '{}'))
             OR p_fazenda = ANY (coalesce(c.das_fazendas, '{}'))
     ) THEN
@@ -224,15 +224,17 @@ BEGIN
     RETURN QUERY
     WITH outras AS (
         SELECT f.id AS fid, f.fazenda_id AS ffazenda, f.sub_area_id AS fsub, f.geometria AS geom, i.camada_esperada_id AS cls
-        FROM catalogo_item_revisao i
-        JOIN catalogo_revisao_estudo r ON r.id = i.revisao_id
-        JOIN catalogo_feicao f ON f.versao_id = i.versao_id
+        FROM public.catalogo_item_revisao i
+        JOIN public.catalogo_revisao_estudo r ON r.id = i.revisao_id
+        -- Estudo arquivado sai do cruzamento; restaurado, volta (a arquivação não apaga a revisão).
+        JOIN public.catalogo_estudo s ON s.id = r.estudo_id AND s.arquivada_em IS NULL
+        JOIN public.catalogo_feicao f ON f.versao_id = i.versao_id
         WHERE r.estado = 'vigente' AND r.empresa_id = p_empresa AND i.empresa_id = p_empresa AND f.empresa_id = p_empresa
             AND r.fazenda_id <> p_fazenda AND i.camada_esperada_id IS NOT NULL
     )
     SELECT p.id, o.fid, o.ffazenda, o.fsub
     FROM unnest(p_ids, p_classes) AS pr(id, cls)
-    JOIN catalogo_feicao p ON p.id = pr.id AND p.empresa_id = p_empresa AND p.fazenda_id = p_fazenda
+    JOIN public.catalogo_feicao p ON p.id = pr.id AND p.empresa_id = p_empresa AND p.fazenda_id = p_fazenda
     JOIN outras o ON o.cls = pr.cls AND o.geom && p.geometria AND ST_Relate(p.geometria, o.geom, 'T********')
     ORDER BY p.id, o.fid
     LIMIT p_limite;
@@ -263,18 +265,18 @@ def _funcao_cruzamentos(apps, schema_editor):
 # SECURITY DEFINER: a checagem de integridade lê só ids e não pode depender da RLS de quem insere. AFTER: a RLS de escrita
 # (WITH CHECK) decide antes; um BEFORE recusaria com erro de FK o que o escopo recusaria com 42501 (medido nos testes de escopo).
 GATILHO_RESULTADO_REVISAO = """
-CREATE FUNCTION catalogo_resultado_confere_revisao() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+CREATE FUNCTION catalogo_resultado_confere_revisao() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
     IF NEW.alvo_revisao_id IS NULL AND EXISTS (
-        SELECT 1 FROM catalogo_execucao_validacao e WHERE e.id = NEW.execucao_id AND e.alvo_revisao_id IS NOT NULL
+        SELECT 1 FROM public.catalogo_execucao_validacao e WHERE e.id = NEW.execucao_id AND e.alvo_revisao_id IS NOT NULL
     ) THEN
         RAISE EXCEPTION 'revisão do resultado difere da revisão da execução' USING ERRCODE = '23503';
     END IF;
     RETURN NEW;
 END
 $$;
-CREATE TRIGGER resultado_confere_revisao AFTER INSERT OR UPDATE ON catalogo_resultado_regra
-    FOR EACH ROW EXECUTE FUNCTION catalogo_resultado_confere_revisao();
+CREATE TRIGGER resultado_confere_revisao AFTER INSERT OR UPDATE ON public.catalogo_resultado_regra
+    FOR EACH ROW EXECUTE FUNCTION public.catalogo_resultado_confere_revisao();
 """
 
 

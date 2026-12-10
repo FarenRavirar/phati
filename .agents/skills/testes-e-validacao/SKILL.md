@@ -47,7 +47,8 @@ Medição de 2026-12-10 (VM de 4 núcleos; cgroup do usuário com 3,2 núcleos; 
 - Banco reutilizável por volume (um por vaga, marca gravada só com rc 0) foi implementado, medido e revertido. Com `--reuse-db`, o pytest-django ainda roda `migrate`: setup de 8,16 s com reuso contra 8,06 s sem. Ganho de ≈0,2 s; não justifica o mecanismo.
 - `--dist worksteal` não se aplica: um worker só. Revisar se a cota por corrida subir (mais workers).
 - Memória: ≈3,5 GB sem teste e ≈4,0 GB com teste (+≈0,5 GB por corrida). Memória não é o limite.
-- `PHATI_TESTES_VAGAS` e `PHATI_TESTES_ESPERA_SEG` entram no `env` de `testes:python` no `turbo.json` (o `limites.js` os lê; entram na chave de cache).
+- `PHATI_TESTES_FRACAO_CPU`, `PHATI_TESTES_VAGAS` e `PHATI_TESTES_ESPERA_SEG` entram no `env` de `testes:python` no `turbo.json` (o `limites.js` os lê; entram na chave de cache).
+- No CI (job `testes-parte` do `ci.yml`) o runner roda com `PHATI_TESTES_FRACAO_CPU=1` e `PHATI_TESTES_VAGAS=1`: a cota é o host inteiro e não há vaga dividida. Motivo: na VM a fração de 0,80 e as 2 vagas davam 0,4 núcleo por corrida, e os testes de tempo do login (Argon2) falharam no run 48489362808 (`limites: cota=0.4 núcleos`). O runner do CI é hospedado e dedicado, então a fração não protege nada lá. Localmente a VM segue com 0,80 e 2 vagas. Teste: `scripts/turbo/ci-limites.test.js`.
 - Gargalo medido: `migrate` (≈8 s por corrida, serial). Para cortar, é preciso pular migração no reuso (testa esquema diferente do real, e o `--no-migrations` está proibido) ou dar mais workers (mais CPU por corrida). Decisão do mantenedor.
 
 Práticas decididas:

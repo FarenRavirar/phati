@@ -33,6 +33,8 @@ limpar() {
     pkill -P "$HEARTBEAT_PID" 2>/dev/null || true
     kill "$HEARTBEAT_PID" 2>/dev/null || true
   fi
+  # Heartbeat do build (lib.sh): sem isso sobrevive a SIGHUP/SIGTERM no meio do build e segura os pipes.
+  encerrar_heartbeat_imagem
   if [[ -n "$GRUPO_SYSTEMD" ]]; then
     encerrar_grupo "$GRUPO_SYSTEMD"
   fi
@@ -66,6 +68,10 @@ if [[ -z "${PHATI_DENTRO_UNIDADE:-}" ]]; then
   reaper_contineres
   # Vaga (semáforo flock, lib.sh): corrida sem vaga espera até PHATI_TESTES_ESPERA_SEG; a cota por corrida já é total/vagas.
   adquirir_vaga || exit $?
+  # Builds antes do scope: o corpo dentro da unidade só roda o pytest, e o tempo de build não conta no RuntimeMaxSec
+  # (que encerraria a unidade antes do pytest). O banco sobe depois, dentro da unidade, com o prazo gravado.
+  garantir_imagem "$(tag_imagem_runner)" "$RAIZ/servidor"
+  garantir_imagem "$(tag_imagem_banco)" "$RAIZ/servidor/banco"
 fi
 
 # Supervisor (mecanismo principal, medido nesta VM): o corpo roda numa unidade transitória do systemd (scope, com sufixo
@@ -98,7 +104,7 @@ fi
 
 echo "[testes-python] limites: cota=$PHATI_LIMITE_CPUS núcleos ($PHATI_LIMITE_FRACAO_CPU de base $PHATI_LIMITE_CPU_BASE; nproc $PHATI_LIMITE_NPROC), peso CPU=$PHATI_LIMITE_PESO_CPU, memória=$PHATI_LIMITE_MEM_MB MB de $PHATI_LIMITE_MEM_TOTAL_MB MB, xdist=-n $PHATI_LIMITE_XDIST, timeout=${PHATI_LIMITE_TIMEOUT_SEG}s, banco=$PHATI_LIMITE_BANCO_CPUS núcleo(s) e $PHATI_LIMITE_BANCO_MEM_MB MB"
 if [[ -n "${PHATI_DENTRO_UNIDADE:-}" ]]; then
-  echo "[testes-python] mecanismo: systemd-run --user (corpo dentro da unidade, supervisor ativo)"
+  echo "[testes-python] mecanismo: systemd-run --user (corpo dentro da unidade, supervisor ativo); limites herdados do supervisor (nproc $PHATI_LIMITE_NPROC, cota $PHATI_LIMITE_CPUS núcleos, xdist=-n $PHATI_LIMITE_XDIST)"
 else
   echo "[testes-python] mecanismo: docker --cpus/--cpu-shares/--memory, nice -n 10, timeout (systemd-run --user indisponível: sem watchdog de unidade e sem CPUWeight)"
 fi
@@ -106,7 +112,7 @@ fi
 # Imagem do servidor com as dependências de teste e as bibliotecas geoespaciais do sistema (mesma do compose/CI).
 # Antes do banco: o prazo do banco (label phati.teste.prazo, gravado no docker run) não pode esperar um build longo,
 # senão o reaper remove o banco no meio da corrida.
-IMAGEM="phati-teste-turbo-pytest-runner:$(hash_do_contexto "$RAIZ/servidor")"
+IMAGEM="$(tag_imagem_runner)"
 garantir_imagem "$IMAGEM" "$RAIZ/servidor"
 
 subir_banco_descartavel pytest

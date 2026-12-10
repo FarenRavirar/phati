@@ -66,8 +66,16 @@ for ((k = 0; k < MAX; k++)); do
   fi
   prev_busy=$busy; prev_tot=$tot
 
-  load1="$(cut -d' ' -f1 "$LOADAVG")"
-  mem="$(awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 } END { printf "%d", (t - a) / 1024 }' "$MEMINFO")"
+  # Cada leitura conferida antes de gravar: fonte ilegível ou sem o campo não vira amostra incompleta (sai com rc 1).
+  if ! load1="$(cut -d' ' -f1 "$LOADAVG" 2>/dev/null)" || [[ -z "$load1" ]]; then
+    echo "monitor-vm: fonte de carga ilegível ou vazia: $LOADAVG (amostra não gravada)" >&2
+    exit 1
+  fi
+  # awk sai com erro se faltar MemTotal ou MemAvailable (sem isso, o uso sairia 0 em silêncio).
+  if ! mem="$(awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 } END { if (t == "" || a == "") exit 1; printf "%d", (t - a) / 1024 }' "$MEMINFO" 2>/dev/null)" || [[ -z "$mem" ]]; then
+    echo "monitor-vm: fonte de memória ilegível ou sem MemTotal/MemAvailable: $MEMINFO (amostra não gravada)" >&2
+    exit 1
+  fi
   pyt="$(pgrep -fc pytest 2>/dev/null || true)"
   pyt="${pyt:-0}"
 

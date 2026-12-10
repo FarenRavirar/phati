@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from django.core.exceptions import PermissionDenied
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import F, Max
 from django.utils import timezone
 
@@ -502,6 +502,23 @@ def _justificativa_de_excecao(bruto):
     return limpo
 
 
+# Espaço de nomes da trava de aprovação por empresa. Texto, não inteiro: o `hashtextextended` gera a chave bigint (o id da
+# empresa é bigint, então `pg_advisory_xact_lock(int, int)` não cabe). Colisão de hash só serializa aprovações sem relação.
+_NAMESPACE_TRAVA_APROVACAO = 'catalogo.aprovacao_por_empresa'
+
+
+def _serializar_aprovacoes_da_empresa(empresa_id):
+    """Trava consultiva de transação, uma por empresa: duas aprovações de fazendas diferentes travam linhas diferentes, então
+    sem esta trava ambas leem os cruzamentos antes do commit uma da outra e passam sem a exceção de cruzamento entre matrículas
+    (Codex P2, PR 163). Chamada depois das travas de estudo, fazenda e revisão de `_transicao` e antes de qualquer leitura de
+    vigência; liberada no fim da transação (COMMIT ou ROLLBACK). Em READ COMMITTED, a leitura feita depois de obter a trava
+    enxerga a vigente que a outra aprovação já commitou. Nenhum caminho pega esta trava antes de uma trava de linha: a ordem é
+    sempre linha primeiro, empresa depois, então não há ciclo de espera. Fonte: https://www.postgresql.org/docs/current/explicit-locking.html#ADVISORY-LOCKS"""
+    with connection.cursor() as consulta:
+        consulta.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))',
+                         [f'{_NAMESPACE_TRAVA_APROVACAO}:{empresa_id}'])
+
+
 def _conferir_regras_da_vigencia(pessoa, revisao, entrada_hash_vista, justificativa):
     """Regras da revisão antes de tornar vigente (R10, R13, T2.8). Usa a execução da entrada atual; sem regra avaliável,
     não há o que bloquear. `entrada_hash_vista` é o hash que a tela mostrou: se a entrada mudou, recusa (ALTO-2).
@@ -513,6 +530,8 @@ def _conferir_regras_da_vigencia(pessoa, revisao, entrada_hash_vista, justificat
     execucao = motor.execucao_vigente(pessoa, revisao)
     if execucao is None:
         return
+    if motor.leitura_de_cruzamento_incompleta(execucao):
+        raise RecusaRevisao([motor.MENSAGEM_LEITURA_INCOMPLETA], codigo='leitura')
     if entrada_hash_vista is not AUSENTE and entrada_hash_vista != execucao.entrada_hash:
         raise RecusaRevisao(['as regras mudaram desde a execução vista: recarregue a página'], codigo='execucao')
     cobertos = set(ExcecaoRegra.objects.filter(resultado__execucao=execucao).values_list('resultado_id', flat=True))
@@ -544,6 +563,9 @@ def registrar_excecao(pessoa, revisao, resultado_id, justificativa, *, chave_env
         if repetida is not None:
             return repetida
         resultado = _resultado_da_revisao(revisao, resultado_id)
+        # Achado CodeRabbit 7: a execução com leitura de cruzamento incompleta não recebe exceção (mesma recusa da vigência).
+        if motor.leitura_de_cruzamento_incompleta(resultado.execucao):
+            raise RecusaRevisao([motor.MENSAGEM_LEITURA_INCOMPLETA], codigo='leitura')
         ja_aceito = ExcecaoRegra.objects.filter(resultado=resultado).first()
         if ja_aceito is not None:
             return ja_aceito
@@ -635,6 +657,7 @@ def tornar_vigente(pessoa, revisao, justificativa, edicao_vista, *, entrada_hash
     justificativa = _texto(justificativa, 'justificativa', obrigatorio=True)
     with _transicao(pessoa, revisao, 'tornar_revisao_vigente', edicao_vista=edicao_vista,
                     mensagem='aprovar', travar_fazenda=True) as (estudo, revisao):
+        _serializar_aprovacoes_da_empresa(revisao.empresa_id)  # trava antes de qualquer leitura de cruzamento (achado CodeRabbit 8)
         if not (revisao.resumo_mudanca or '').strip():
             raise RecusaRevisao(['resumo é obrigatório para tornar vigente'])
         if not ItemRevisao.objects.filter(revisao=revisao).exists():

@@ -1053,7 +1053,8 @@ function repoAfetados(baseArquivos, alteracoes) {
     fs.writeFileSync(path.join(pasta, nome), conteudo);
   };
   fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
-  for (const nome of ['lib.sh', 'limites.js', 'testes-afetados.sh']) {
+  // complexidade.js: a pausa do gate (pausaDe) é lida pelo testes-afetados.sh antes do plano.
+  for (const nome of ['lib.sh', 'limites.js', 'testes-afetados.sh', 'complexidade.js']) {
     fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
   }
   // A resolução do par vem do pré-commit (parEsperado): o fixture precisa do mesmo módulo.
@@ -1203,6 +1204,42 @@ test('afetados: migração, apps.py, __init__.py e manage.py sem mapa seguro rec
     } finally {
       fs.rmSync(pasta, { recursive: true, force: true });
     }
+  }
+});
+
+// Pausa do gate de complexidade (.claude/complexidade-pausada, lida por pausaDe): o teste dele sai do plano node antes do plano.
+test('afetados: sem a chave de pausa, o teste do gate de complexidade entra no plano node', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'scripts/turbo/complexidade.test.js': '// mudou\n', 'servidor/projeto/static/projeto/mapa.js': '// mudou\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: scripts\/turbo\/complexidade\.test\.js servidor\/projeto\/static\/projeto\/mapa\.test\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: com a chave de pausa, o plano tira o teste do gate e mantém o outro (lista mista)', () => {
+  const pasta = repoAfetados({ ...BASE_PAR, '.claude/complexidade-pausada': '' }, { 'scripts/turbo/complexidade.test.js': '// mudou\n', 'servidor/projeto/static/projeto/mapa.js': '// mudou\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: servidor\/projeto\/static\/projeto\/mapa\.test\.js$/m);
+    assert.doesNotMatch(r.stdout, /complexidade\.test\.js/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: com a chave de pausa, o complexidade.test.js sozinho deixa o plano node vazio e sai 0', () => {
+  const pasta = repoAfetados({ ...BASE_PAR, '.claude/complexidade-pausada': '' }, { 'scripts/turbo/complexidade.test.js': '// mudou\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: $/m);
+    assert.doesNotMatch(r.stdout, /complexidade/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
   }
 });
 

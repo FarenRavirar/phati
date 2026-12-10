@@ -29,6 +29,7 @@ from django.utils import timezone
 
 from catalogo import original
 from catalogo import regras as motor
+from catalogo import revisao as modulo_revisao
 from catalogo.atributos import nomes_lidos
 from catalogo.envios import ACAO
 from catalogo.esquema import RecusaEsquema, conferir_valores, esquema_atual, mapear_linhas
@@ -269,6 +270,9 @@ def _conferir_erros_graves(pessoa, revisao, justificativa=AUSENTE, chave_excecao
     execucao = motor.execucao_vigente(pessoa, revisao)
     if execucao is None:
         return
+    # Achado CodeRabbit 7: leitura de cruzamento incompleta não publica, com ou sem exceção (mesma recusa da vigência).
+    if motor.leitura_de_cruzamento_incompleta(execucao):
+        raise RecusaPublicacao([motor.MENSAGEM_LEITURA_INCOMPLETA])
     pendentes = motor.erros_graves_pendentes(execucao)
     if not pendentes:
         return
@@ -321,7 +325,8 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, alvo=AlvoDaPublica
     `ocultos`: nomes de coluna a ocultar (R9). `sistema_confirmado`: obrigatório fora de SIRGAS 2000 (R4).
     `agora` (opcional) é tomado depois da trava: a espera pela trava conta para a expiração (R12).
     `excecao`: erro grave sem `excecao.justificativa` recusa; com ela, só a base administrador aceita (R10).
-    `excecao.entrada_hash_vista` é o hash das regras que a tela mostrou: se a revisão mudou depois, recusa (ALTO-2).
+    `excecao.entrada_hash_vista` é o hash das regras que a tela mostrou: se a revisão mudou depois, recusa (ALTO-2). Com
+    `excecao.justificativa`, o hash é obrigatório: ausente recusa antes de gravar a exceção (achado CodeRabbit 3).
     `excecao.chave` é a chave de envio da exceção: o reenvio não duplica (ver `aceitar_erros_graves_da_publicacao`).
     """
     with com_permissao(pessoa, ACAO):
@@ -336,7 +341,14 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, alvo=AlvoDaPublica
         camada = _camada_da_publicacao(estudo, alvo.camada_id, completa.metadados.obrigatorios['nome'])
         try:
             revisao = revisao_em_analise(estudo) or abrir_em_analise(estudo, pessoa)
+            # Trava da empresa antes de qualquer leitura de cruzamento (hash e execução abaixo lêem outras matrículas): a mesma
+            # de `tornar_vigente`, não outra. Sem ela, uma publicação com exceção passaria sem ver a aprovação concorrente.
+            modulo_revisao._serializar_aprovacoes_da_empresa(envio.empresa_id)
             hash_visto = excecao.entrada_hash_vista
+            # Fail-closed (achado CodeRabbit 3): com justificativa de exceção, o hash visto é obrigatório e vem antes de
+            # qualquer gravação de exceção. Publicação sem exceção segue aceita sem hash.
+            if excecao.justificativa is not AUSENTE and hash_visto is AUSENTE:
+                raise RecusaRevisao(['recarregue a página: a exceção precisa das regras que a tela mostrou'], codigo='execucao')
             if hash_visto is not AUSENTE and hash_visto != motor.hash_da_entrada_atual(pessoa, revisao):
                 raise RecusaRevisao(['as regras mudaram desde a execução vista: recarregue a página'], codigo='execucao')
             item_anterior = ItemRevisao.objects.filter(revisao=revisao, camada=camada).first()

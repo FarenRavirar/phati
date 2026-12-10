@@ -78,6 +78,24 @@ test('executar: filtro do turbo fica antes do `--`, como flag', () => {
   assert.deepEqual(r.args, ['run', 'testes:node', '--filter=@phati/scripts']);
 });
 
+test('executar: --test-name-pattern com valor separado mantém o AAA junto da opção (não vira alvo solto)', () => {
+  const r = executar(['node', 'lista.js', '--', '--test-name-pattern', 'AAA'], { ...SEM_VARIAVEIS });
+  assert.deepEqual(r.args, ['lista.js', '--test-name-pattern', 'AAA']);
+  assert.equal(r.alvoTexto, '--test-name-pattern AAA');
+});
+
+test('executar: opção com valor e alvo fora de PADROES saem na ordem da trava: opção+valor, `--`, alvo', () => {
+  const r = executar(['node', 'lista.js', '--', '--test-name-pattern', 'AAA', 'turbo/outro.js'], { ...SEM_VARIAVEIS });
+  assert.deepEqual(r.args, ['lista.js', '--test-name-pattern', 'AAA', '--', 'turbo/outro.js']);
+});
+
+test('separarOpcoes: valor de opção com valor separado fica com ela; alvo sem valor vai a plains', () => {
+  const { separarOpcoes } = require('./trava-suite');
+  assert.deepEqual(separarOpcoes(['--test-name-pattern', 'AAA', 'x.js']), { flags: ['--test-name-pattern', 'AAA'], plains: ['x.js'] });
+  assert.deepEqual(separarOpcoes(['--test-name-pattern=AAA', 'x.js']), { flags: ['--test-name-pattern=AAA'], plains: ['x.js'] });
+  assert.deepEqual(separarOpcoes(['--test-name-pattern']), { flags: ['--test-name-pattern'], plains: [] });
+});
+
 test('executar: `--checar` sem alvo nega sem executar; com alvo só checa', () => {
   assert.equal(executar(['--checar', '--'], { ...SEM_VARIAVEIS }).codigo, 2);
   assert.deepEqual(executar(['--checar', '--', 'a.py'], { ...SEM_VARIAVEIS }), { codigo: 0 });

@@ -12,10 +12,18 @@ const RAIZ = path.join(__dirname, '..');
 const CI = fs.readFileSync(path.join(RAIZ, '.github/workflows/ci.yml'), 'utf8');
 const SCRIPT = fs.readFileSync(path.join(RAIZ, 'scripts/ci-cache-imagens.sh'), 'utf8');
 
-// Hash do contexto pelo lib.sh, com o caminho como argumento posicional (sem interpolar caminho no código do bash).
+// Hash do contexto pelo lib.sh. Script temporário 0700 (sem `bash -c`): os caminhos entram como argumentos posicionais,
+// nunca no texto do comando; a pasta temporária sai no finally.
 function hashDoContexto(contexto) {
-  const r = spawnSync('bash', ['-c', 'source "$1"; hash_do_contexto "$2"', 'bash', path.join(RAIZ, 'scripts/turbo/lib.sh'), contexto], { encoding: 'utf8' });
-  return r.stdout.trim();
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-ci-cache-hash-'));
+  try {
+    const script = path.join(pasta, 'hash.sh');
+    fs.writeFileSync(script, '#!/usr/bin/env bash\nsource "$1"\nhash_do_contexto "$2"\n', { mode: 0o700 });
+    const r = spawnSync('bash', [script, path.join(RAIZ, 'scripts/turbo/lib.sh'), contexto], { encoding: 'utf8' });
+    return r.stdout.trim();
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
 }
 
 // Lista o que falta no ci.yml: todo setup-python precisa de `cache: pip` e do caminho dos requirements; o passo de
@@ -51,7 +59,9 @@ function problemasScript(texto) {
   if (!/docker buildx build/.test(texto)) problemas.push('sem docker buildx build');
   if (!/--load/.test(texto)) problemas.push('sem --load (a imagem não chega ao daemon)');
   if (!/--cache-from "type=gha,scope=\$escopo"/.test(texto)) problemas.push('sem cache-from type=gha');
-  if (!/--cache-to "type=gha,scope=\$escopo,mode=max"/.test(texto)) problemas.push('sem cache-to type=gha');
+  if (!/--cache-to "type=gha,scope=\$escopo,mode=max/.test(texto)) problemas.push('sem cache-to type=gha');
+  // Sem ignore-error=true, uma falha de exportação do cache (gha) derrubaria os testes (doc do buildx: padrão false).
+  else if (!/--cache-to "type=gha,scope=\$escopo,mode=max,ignore-error=true"/.test(texto)) problemas.push('cache-to sem ignore-error=true');
   if (!/phati-teste-turbo-banco:/.test(texto)) problemas.push('sem tag do banco');
   if (!/phati-teste-turbo-pytest-runner:/.test(texto)) problemas.push('sem tag do runner');
   return problemas;
@@ -112,8 +122,15 @@ test('script real: buildx com --load, cache gha e as duas tags', () => {
 });
 
 test('mutação: sem cache-to gha o script é apontado', () => {
-  const mutado = SCRIPT.replace(/\s+--cache-to "type=gha,scope=\$escopo,mode=max" \\/, '');
+  const mutado = SCRIPT.replace(/\s+--cache-to "type=gha,scope=\$escopo,mode=max,ignore-error=true" \\/, '');
+  assert.notEqual(mutado, SCRIPT, 'mutação não aplicou');
   assert.ok(problemasScript(mutado).includes('sem cache-to type=gha'));
+});
+
+test('mutação: cache-to sem ignore-error=true é apontado (a falha de exportação derrubaria os testes)', () => {
+  const mutado = SCRIPT.replace(',mode=max,ignore-error=true"', ',mode=max"');
+  assert.notEqual(mutado, SCRIPT, 'mutação não aplicou');
+  assert.deepEqual(problemasScript(mutado), ['cache-to sem ignore-error=true']);
 });
 
 test('comportamento: as tags são as que o lib.sh calcula e o buildx leva --load e cache', () => {
@@ -130,6 +147,7 @@ test('comportamento: as tags são as que o lib.sh calcula e o buildx leva --load
     assert.ok(chamada.includes('buildx build --load'), chamada);
     assert.ok(chamada.includes('--cache-from type=gha,scope='), chamada);
     assert.ok(chamada.includes('--cache-to type=gha,scope='), chamada);
+    assert.ok(chamada.includes('--cache-to type=gha,scope=') && chamada.includes(',ignore-error=true'), chamada);
   }
 });
 

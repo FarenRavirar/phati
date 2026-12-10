@@ -28,7 +28,7 @@ from catalogo.models import (
 )
 from catalogo.publicacao import RecusaPublicacao
 from catalogo.regras import RegraNaoPermitida
-from catalogo.revisao import RecusaRevisao, aceitar_erros_graves_da_publicacao
+from catalogo.revisao import RecusaRevisao, abrir_em_analise, aceitar_erros_graves_da_publicacao, revisao_em_analise
 from catalogo.publicacao import EnvioNaoEncontrado
 from catalogo.models import EnvioCamada
 from catalogo.testes.test_ingestao import geojson
@@ -513,8 +513,18 @@ def _envio(m, pessoa=None):
     return envios.criar_envio(pessoa or m.admin, m.f1, PONTOS)
 
 
-def _publicar(m, envio, pessoa=None, justificativa_excecao=publicacao.AUSENTE, entrada_hash_vista=publicacao.AUSENTE,
+def _hash_visto(m):
+    """Hash das regras que a tela mostra antes de publicar: o da revisão em análise (ou o da que a publicação abriria)."""
+    revisao = revisao_em_analise(m.estudo) or abrir_em_analise(m.estudo, m.admin)
+    return motor.hash_da_entrada_atual(m.admin, revisao)
+
+
+def _publicar(m, envio, pessoa=None, justificativa_excecao=publicacao.AUSENTE, entrada_hash_vista=None,
               chave_excecao=None, **kwargs):
+    # Com justificativa, a tela manda o hash visto (achado CodeRabbit 3); `entrada_hash_vista=publicacao.AUSENTE` testa a
+    # recusa sem ele. Sem justificativa, o hash não entra.
+    if entrada_hash_vista is None:
+        entrada_hash_vista = _hash_visto(m) if justificativa_excecao is not publicacao.AUSENTE else publicacao.AUSENTE
     excecao = publicacao.ExcecaoDaPublicacao(justificativa_excecao, entrada_hash_vista, chave_excecao)
     return publicacao.publicar_envio(
         pessoa or m.admin, envio.pk, estudo_id=m.estudo.pk, metadados=dict(METADADOS), nos=[m.g1.pk, m.g1.pk],
@@ -601,6 +611,23 @@ def test_chave_de_excecao_invalida_recusa_a_publicacao_e_nao_grava_excecao(pub):
 def test_sem_erro_grave_pendente_a_justificativa_e_ignorada(pub):
     Regra.objects.filter(codigo='erro_matricula').update(parametros={'atributo': 'valor'})  # a feição tem `valor`
     versao = _publicar(pub, _envio(pub), justificativa_excecao='Sem efeito')
+    assert versao.pk is not None
+    assert not ExcecaoRegra.objects.exists()
+
+
+def test_justificativa_sem_hash_visto_recusa_antes_de_gravar_excecao(pub):
+    # Achado CodeRabbit 3 (fail-closed): com justificativa, o hash visto é obrigatório. Ausente recusa, sem exceção gravada.
+    envio = _envio(pub)
+    with pytest.raises(RecusaPublicacao, match='recarregue a página'):
+        _publicar(pub, envio, justificativa_excecao='Sem hash visto', entrada_hash_vista=publicacao.AUSENTE)
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(pk=envio.pk).exists()
+
+
+def test_publicacao_sem_excecao_e_sem_hash_visto_passa(pub):
+    # Controle do achado 3: sem justificativa, publicar segue aceito sem hash (a tela só manda o hash junto da exceção).
+    Regra.objects.filter(codigo='erro_matricula').update(parametros={'atributo': 'valor'})
+    versao = _publicar(pub, _envio(pub), entrada_hash_vista=publicacao.AUSENTE)
     assert versao.pk is not None
     assert not ExcecaoRegra.objects.exists()
 
@@ -753,3 +780,50 @@ def test_corrida_de_chave_entre_estudos_distintos_grava_uma_e_recusa_a_outra(mun
     assert len(gravadas) == 1, resultado
     assert len(recusadas) == 1, resultado
     assert ExcecaoRegra.objects.filter(chave_envio=chave).count() == 1
+
+
+# ---------------------------------------------------------------- leitura de cruzamento incompleta (achados CodeRabbit 7 e 8)
+
+def _regra_entre_matriculas(m):
+    return Regra.objects.create(empresa=m.x, codigo='uni_entre', versao=1, tipo='unicidade',
+                                parametros={'entre_matriculas': True, 'camada': 'MAT'}, severidade='alerta_de_regra')
+
+
+def test_leitura_de_cruzamento_incompleta_recusa_a_publicacao_com_ou_sem_excecao(pub, settings):
+    # Teto de tempo zero: o cruzamento não termina e a leitura fica incompleta. Publicar recusa mesmo com justificativa da
+    # base administrador (a exceção não cobre o que não foi lido), sem gravar exceção e sem tirar o envio.
+    # `settings` (pytest-django) cria e desfaz REGRAS_TETO_SEGUNDOS: o motor lê com getattr, o setting não existe por padrão.
+    _regra_entre_matriculas(pub)
+    settings.REGRAS_TETO_SEGUNDOS = 0
+    envio = _envio(pub)
+    with pytest.raises(RecusaPublicacao, match='cruzamento com outras matrículas não terminou'):
+        _publicar(pub, envio, justificativa_excecao='Aceito pela direção')
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(pk=envio.pk).exists()
+
+
+def test_leitura_de_cruzamento_incompleta_recusa_registrar_excecao_do_resultado(pub, settings):
+    _regra_entre_matriculas(pub)
+    settings.REGRAS_TETO_SEGUNDOS = 0
+    revisao = modulo_revisao.revisao_em_analise(pub.estudo) or modulo_revisao.abrir_em_analise(pub.estudo, pub.admin)
+    execucao = motor.execucao_vigente(pub.admin, revisao)
+    resultado = ResultadoRegra.objects.get(execucao=execucao, regra__codigo='uni_entre')
+    with pytest.raises(RecusaRevisao, match='cruzamento com outras matrículas não terminou'):
+        modulo_revisao.registrar_excecao(pub.admin, revisao, resultado.pk, 'Aceito pela direção')
+    assert not ExcecaoRegra.objects.exists()
+
+
+def test_publicacao_toma_a_trava_da_empresa_antes_de_ler_cruzamentos(pub, monkeypatch):
+    # Achado CodeRabbit 8: a publicação com exceção lê cruzamentos (hash e execução), então pega a mesma trava de
+    # `tornar_vigente`, uma vez por empresa. Mutação: sem a chamada, a lista fica vazia e o teste falha.
+    Regra.objects.filter(codigo='erro_matricula').update(parametros={'atributo': 'valor'})
+    chamadas = []
+    trava = modulo_revisao._serializar_aprovacoes_da_empresa
+
+    def registrar_trava(empresa_id):
+        chamadas.append(empresa_id)
+        trava(empresa_id)
+
+    monkeypatch.setattr(modulo_revisao, '_serializar_aprovacoes_da_empresa', registrar_trava)
+    _publicar(pub, _envio(pub))
+    assert chamadas == [pub.x.pk]

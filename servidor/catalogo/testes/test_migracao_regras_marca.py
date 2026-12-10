@@ -2,11 +2,13 @@
 do legado (C2, A24). Roda com o papel `app` em transação real porque a RLS só vale em conexão própria."""
 
 import importlib
+import uuid
 from types import SimpleNamespace
 
 import pytest
 from django.apps import apps as apps_reais
 from django.db import DatabaseError, IntegrityError, connection, connections, transaction
+from django.utils import timezone
 
 from catalogo.models import (
     AtributoVersao, Camada, CamadaEsperada, Estudo, ExcecaoRegra, ExecucaoValidacao, ItemRevisao, MarcaAtributo, Regra,
@@ -449,19 +451,58 @@ def test_sql_da_funcao_escapa_o_papel_como_literal_e_como_identificador():
 
 
 @pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_estudo_arquivado_da_outra_fazenda_nao_gera_cruzamento_e_restaurado_volta(catalogo_da_corrida, cenario, mundo, fabrica_pessoa):
+    # Item CodeRabbit 2: a CTE `outras` só lê revisões de estudo ativo. Arquivar o estudo da F2 tira o cruzamento; restaurar
+    # devolve. Controle: com o estudo ativo a mesma consulta gera o par (sem isso, o teste passaria com a função vazia).
+    _duas_matriculas_sobrepostas(mundo)
+    ids, classes = _ids_e_classes_da_fazenda(mundo, cenario.f1)
+    so_f1 = {'empresas_de_fazendas': str(cenario.x.pk), 'fazendas': str(cenario.f1.pk)}
+    assert _cruzamento_como_app(cenario.x.pk, cenario.f1.pk, ids, classes, **so_f1)
+    estudo_f2 = mundo.estudos[cenario.f2.pk]
+    Estudo.objects.filter(pk=estudo_f2.pk).update(
+        arquivada_em=timezone.now(), arquivada_por=fabrica_pessoa('Quem arquiva o estudo'), arquivamento=uuid.uuid4(),
+    )
+    assert _cruzamento_como_app(cenario.x.pk, cenario.f1.pk, ids, classes, **so_f1) == []
+    Estudo.objects.filter(pk=estudo_f2.pk).update(arquivada_em=None, arquivada_por=None, arquivamento=None)
+    assert _cruzamento_como_app(cenario.x.pk, cenario.f1.pk, ids, classes, **so_f1)
+
+
+@pytest.mark.django_db
+def test_funcoes_security_definer_fixam_search_path_com_pg_temp_por_ultimo(db):
+    # Item CodeRabbit 1: `pg_temp` por último, para que tabela temporária não sombreie `public` numa função como dono.
+    # Mutação: com `SET search_path = pg_catalog, public` (valor antigo) a asserção falha.
+    with connection.cursor() as consulta:
+        consulta.execute(
+            "SELECT proname, proconfig FROM pg_proc "
+            "WHERE proname IN ('catalogo_cruzamentos_entre_matriculas', 'catalogo_resultado_confere_revisao')"
+        )
+        configuracoes = dict(consulta.fetchall())
+    assert set(configuracoes) == {'catalogo_cruzamentos_entre_matriculas', 'catalogo_resultado_confere_revisao'}
+    for nome, config in configuracoes.items():
+        caminho = next(item.split('=', 1)[1] for item in config if item.startswith('search_path='))
+        schemas = [parte.strip() for parte in caminho.split(',')]
+        assert schemas[-1] == 'pg_temp', nome
+        assert 'public' in schemas, nome
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
 def test_reversao_remove_a_funcao_e_a_recriacao_a_devolve(catalogo_da_corrida, cenario):
     migracao_ = importlib.import_module('catalogo.migrations.0009_regras_e_marca_atributo')
     existe = "SELECT count(*) FROM pg_proc WHERE proname = 'catalogo_cruzamentos_entre_matriculas'"
-    with connection.cursor() as consulta:
-        consulta.execute(existe)
-        assert consulta.fetchone() == (1,)
-    with connection.schema_editor() as editor:
-        migracao_._desfazer_funcao_cruzamentos(None, editor)
-    with connection.cursor() as consulta:
-        consulta.execute(existe)
-        assert consulta.fetchone() == (0,)
-    with connection.schema_editor() as editor:
-        migracao_._funcao_cruzamentos(None, editor)
-    with connection.cursor() as consulta:
-        consulta.execute(existe)
-        assert consulta.fetchone() == (1,)
+    # Item CodeRabbit 9: remoção, ausência, recriação e asserção final na mesma transação externa. Uma falha desfaz tudo;
+    # o rollback ao final devolve o esquema ao estado original, também no caminho feliz.
+    with transaction.atomic():
+        with connection.cursor() as consulta:
+            consulta.execute(existe)
+            assert consulta.fetchone() == (1,)
+        with connection.schema_editor() as editor:
+            migracao_._desfazer_funcao_cruzamentos(None, editor)
+        with connection.cursor() as consulta:
+            consulta.execute(existe)
+            assert consulta.fetchone() == (0,)  # ausência medida entre a remoção e a recriação
+        with connection.schema_editor() as editor:
+            migracao_._funcao_cruzamentos(None, editor)
+        with connection.cursor() as consulta:
+            consulta.execute(existe)
+            assert consulta.fetchone() == (1,)
+        transaction.set_rollback(True)

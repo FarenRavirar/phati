@@ -83,7 +83,8 @@ test('vagas divide a cota total: soma das corridas simultâneas não passa da co
   const host = { nproc: 8, memTotalMb: 16000, cpuMaxCores: null };
   for (const vagas of ['1', '2', '3', '4']) {
     const l = calcularLimites(host, { PHATI_TESTES_VAGAS: vagas });
-    assert.ok(l.cpusPorCorrida * l.vagas <= l.cpus + 0.01, `vagas ${vagas}: soma ${l.cpusPorCorrida * l.vagas} passa de ${l.cpus}`);
+    // Tolerância zero: a soma sai em centésimos inteiros (cotaPct), então a comparação é exata.
+    assert.ok(l.cotaPctPorCorrida * l.vagas <= l.cotaPct, `vagas ${vagas}: soma ${l.cotaPctPorCorrida * l.vagas} passa de ${l.cotaPct}`);
     assert.ok(l.xdist >= 1);
   }
   // Caminho infeliz: vagas zero, negativa, texto ou fração são recusadas; cota por corrida abaixo de 0,01 também.
@@ -93,6 +94,14 @@ test('vagas divide a cota total: soma das corridas simultâneas não passa da co
   assert.throws(() => calcularLimites({ nproc: 1, memTotalMb: 8000, cpuMaxCores: null }, { PHATI_TESTES_VAGAS: '200' }), /menor que 0,01 por corrida/);
   assert.throws(() => calcularLimites(host, { PHATI_TESTES_ESPERA_SEG: '0' }), /PHATI_TESTES_ESPERA_SEG aceita só inteiro positivo/);
   assert.equal(calcularLimites(host, {}).esperaSeg, 1800);
+});
+
+test('cota por corrida com piso: 2,56 ÷ 6 dá 0,42 por corrida (soma 2,52), nunca 0,43 (soma 2,58 passaria da cota total)', () => {
+  const l = calcularLimites({ nproc: 4, memTotalMb: 23972, cpuMaxCores: 3.2 }, { PHATI_TESTES_VAGAS: '6' });
+  assert.equal(l.cotaPct, 256);
+  assert.equal(l.cotaPctPorCorrida, 42);
+  assert.equal(l.cpusPorCorrida, 0.42);
+  assert.ok(l.cotaPctPorCorrida * l.vagas <= l.cotaPct);
 });
 
 test('fração sobrescrita pelo mantenedor vale; fração inválida é recusada', () => {
@@ -212,6 +221,16 @@ test('guarda de carga via CLI: PHATI_CARGA_LOAD1 fixa a carga (abaixo passa, aci
   const invalida = com('abc');
   assert.equal(invalida.status, 3, 'valor inválido fecha a guarda, não cai na carga real');
   assert.match(invalida.stderr, /RECUSADO: carga de 1 min NaN/);
+});
+
+test('guarda de carga: PHATI_CARGA_LOAD1 vazia, negativa, Infinity ou não numérica recusa (rc 3); "0" passa', () => {
+  const com = (valor) => spawnSync(process.execPath, [LIMITES, '--guarda'], { encoding: 'utf8', env: { ...process.env, PHATI_CARGA_LOAD1: valor } });
+  assert.equal(com('0').status, 0, 'o zero é carga válida');
+  for (const ruim of ['', '   ', '-1', 'Infinity', 'abc']) {
+    const r = com(ruim);
+    assert.equal(r.status, 3, `aceitou ${JSON.stringify(ruim)}`);
+    assert.match(r.stderr, /RECUSADO: carga de 1 min NaN/);
+  }
 });
 
 test('limitesDoHost usa o cpu.max de um caminho dado; CLI imprime atribuições com rc 0 e rejeita fração inválida', () => {
@@ -340,7 +359,8 @@ test('remover_por_label sem contêiner da corrida não remove nada e não derrub
 
 // Pid de um processo que já morreu: a corrida dele está abandonada por definição.
 function pidMorto() {
-  return Number(spawnSync('bash', ['-c', 'echo $$'], { encoding: 'utf8' }).stdout.trim());
+  // Script pelo stdin (`bash -s`), sem `bash -c`: o `$$` é o pid do próprio bash, que já saiu.
+  return Number(spawnSync('bash', ['-s'], { input: 'echo $$\n', encoding: 'utf8' }).stdout.trim());
 }
 
 test('reaper: corrida ativa com prazo futuro é preservada; abandonada (pid morto) ou com prazo vencido é removida', () => {
@@ -435,6 +455,62 @@ test('garantir_imagem: falha de build sai com rc diferente de 0 e não continua'
     assert.notEqual(r.status, 0, 'falha de build passou como sucesso');
     assert.doesNotMatch(r.stdout, /CONTINUOU/);
   });
+});
+
+test('garantir_imagem: o PID do heartbeat sai da variável global após sucesso e após falha, sem job sobrando', () => {
+  comPasta((pasta) => {
+    const docker = path.join(pasta, 'docker');
+    fs.writeFileSync(docker, '#!/bin/sh\ncase "$1" in image) exit 1 ;; build) exit "${FAKE_RC_BUILD:-0}" ;; esac\nexit 0\n', { mode: 0o755 });
+    const corpo = 'garantir_imagem "$1" "$2" || echo "RC=$?"; echo "PID=[$HEARTBEAT_IMAGEM_PID]"; jobs -p';
+    const ok = rodarComLib(pasta, corpo, ['imagem:ok', pasta], { ...ambienteFalso(pasta), FAKE_RC_BUILD: '0' });
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stdout, /PID=\[\]/, 'o PID do heartbeat ficou na variável depois do sucesso');
+    assert.doesNotMatch(ok.stdout, /RC=/);
+    assert.doesNotMatch(ok.stdout, /^\d+$/m, 'sobrou job de fundo depois do sucesso');
+    const falha = rodarComLib(pasta, corpo, ['imagem:falha', pasta], { ...ambienteFalso(pasta), FAKE_RC_BUILD: '7' });
+    assert.equal(falha.status, 0, falha.stderr);
+    assert.match(falha.stdout, /RC=7/, 'a falha do build precisa propagar o rc');
+    assert.match(falha.stdout, /PID=\[\]/, 'o PID do heartbeat ficou na variável depois da falha');
+    assert.doesNotMatch(falha.stdout, /^\d+$/m, 'sobrou job de fundo depois da falha');
+  });
+});
+
+function vivo(pid) {
+  // Zumbi ('Z') conta como morto: já saiu, só não foi colhido pelo pai.
+  const stat = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim();
+  return stat !== '' && !stat.startsWith('Z');
+}
+
+test('limpeza do heartbeat: SIGTERM no meio do build encerra o heartbeat e seus filhos (encerrar_heartbeat_imagem no trap)', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-heartbeat-'));
+  let filho = null;
+  try {
+    const docker = path.join(pasta, 'docker');
+    fs.writeFileSync(docker, '#!/bin/sh\ncase "$1" in image) exit 1 ;; build) sleep 4 ;; esac\nexit 0\n', { mode: 0o755 });
+    const { script } = escreverScript(pasta, "trap 'encerrar_heartbeat_imagem; exit 143' TERM\ngarantir_imagem \"$1\" \"$2\"");
+    let erro = '';
+    filho = spawn('bash', [script, LIB, 'imagem:hb', pasta], { env: ambienteFalso(pasta) });
+    filho.stderr.on('data', (parte) => { erro += parte; });
+    const saiu = new Promise((resolve) => filho.on('exit', (code) => resolve(code)));
+    // O heartbeat sobe antes do build: com dois filhos do shell, os dois existem.
+    const filhos = () => spawnSync('pgrep', ['-P', String(filho.pid)], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean).map(Number);
+    assert.ok(await esperar(() => filhos().length >= 2, 5000), `heartbeat e build não subiram: ${erro}`);
+    const antes = filhos();
+    filho.kill('SIGTERM');
+    const codigo = await saiu;
+    assert.equal(codigo, 143, erro);
+    for (const pid of antes) assert.equal(vivo(pid), false, `pid ${pid} sobreviveu ao SIGTERM`);
+  } finally {
+    if (filho && filho.exitCode === null) filho.kill('SIGKILL');
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('testes-python.sh: limpar chama encerrar_heartbeat_imagem (o heartbeat do build não sobrevive ao trap)', () => {
+  const texto = fs.readFileSync(RUNNER, 'utf8');
+  const corpo = texto.slice(texto.indexOf('limpar() {'), texto.indexOf('trap limpar EXIT'));
+  assert.ok(corpo.length > 0, 'limpar() não achado');
+  assert.match(corpo, /encerrar_heartbeat_imagem/);
 });
 
 test('hash do contexto muda com o conteúdo e ignora o que o .dockerignore exclui', () => {
@@ -598,11 +674,21 @@ function contêineresDaCorrida(id) {
   return r.stdout.split('\n').filter(Boolean).sort();
 }
 
+// Sem systemd-run --user (fallback do runner) não há unidade a consultar: a checagem fica fora do systemctl.
+function systemdDisponivel() {
+  return spawnSync('systemd-run', ['--user', '--scope', '--quiet', 'true'], { encoding: 'utf8' }).status === 0;
+}
+
 // Unidades (scope) da corrida testada, pelo id dela: a consulta global misturaria corridas de outros processos.
+// Falha do systemctl (rc diferente de 0 ou stdout ausente) vira erro com o rc, não um `split` sobre nada.
 function unidadesDoRunner(id) {
+  if (!systemdDisponivel()) return [];
   const r = spawnSync('systemctl', ['--user', 'list-units', '--all', '--plain', '--no-legend', '--type=scope', `phati-testes-python-${id}.scope`], {
     encoding: 'utf8',
   });
+  if (r.error || r.status !== 0 || typeof r.stdout !== 'string') {
+    throw new Error(`systemctl --user falhou (rc ${r.status}): ${r.stderr || (r.error && r.error.code) || 'sem saída'}`);
+  }
   return r.stdout.split('\n').map((l) => l.trim().split(/\s+/)[0]).filter(Boolean);
 }
 
@@ -753,40 +839,48 @@ test('timeout inválido recusa antes de subir o banco', async () => {
 // --- vagas (semáforo flock do lib.sh, sem carga): a segunda corrida espera e recusa com rc 5; o lock some com o processo ---
 test('vagas: sem vaga livre recusa com rc 5 e mensagem; com a vaga solta (processo morto) adquire de novo', async () => {
   const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-vagas-'));
+  // Scripts ficam fora da pasta de vagas, que é contada pelo lib.sh.
+  const scripts = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-vagas-scripts-'));
   let segura = null;
   try {
     const env = { ...process.env, PHATI_TESTES_VAGAS: '1', PHATI_TESTES_ESPERA_SEG: '1', PHATI_TESTES_VAGAS_DIR: pasta };
     // Corrida que segura a única vaga enquanto o processo vive (sleep 3 é só espera, sem carga).
-    segura = spawn('bash', ['-c', `source "${LIB}" && carregar_limites && adquirir_vaga && sleep 3`], { env, stdio: 'ignore' });
+    const { script } = escreverScript(scripts, 'carregar_limites && adquirir_vaga && sleep 3');
+    segura = spawn('bash', [script, LIB], { env, stdio: 'ignore' });
     const pronto = () => fs.existsSync(path.join(pasta, '1.lock'));
     const ok = await esperar(pronto, 10000);
     assert.ok(ok, 'lock da vaga não apareceu');
     await dormir(300);
-    const recusada = spawnSync('bash', ['-c', `source "${LIB}" && carregar_limites && adquirir_vaga`], { env, encoding: 'utf8' });
+    const recusada = rodarComLib(scripts, 'carregar_limites && adquirir_vaga', [], env);
     assert.equal(recusada.status, 5);
     assert.match(recusada.stderr, /sem vaga por 1s \(1 corridas simultâneas\): recusado/);
     await new Promise((resolve) => segura.on('exit', resolve));
-    const livre = spawnSync('bash', ['-c', `source "${LIB}" && carregar_limites && adquirir_vaga && echo adquiriu`], { env, encoding: 'utf8' });
+    const livre = rodarComLib(scripts, 'carregar_limites && adquirir_vaga && echo adquiriu', [], env);
     assert.equal(livre.status, 0, livre.stderr);
     assert.match(livre.stdout, /adquiriu/);
   } finally {
     if (segura && segura.exitCode === null) segura.kill();
     fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(scripts, { recursive: true, force: true });
   }
 });
 
 test('vagas: PHATI_TESTES_VAGAS inválida recusa no lib.sh antes de adquirir', () => {
   const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-vagas-ruim-'));
+  // Scripts em pasta separada: a pasta de vagas tem de continuar vazia (o teste confere).
+  const scripts = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-vagas-ruim-scripts-'));
   try {
-    const r = spawnSync('bash', ['-c', `source "${LIB}" && carregar_limites && adquirir_vaga`], {
-      env: { ...process.env, PHATI_TESTES_VAGAS: '0', PHATI_TESTES_VAGAS_DIR: pasta },
-      encoding: 'utf8',
+    const r = rodarComLib(scripts, 'carregar_limites && adquirir_vaga', [], {
+      ...process.env,
+      PHATI_TESTES_VAGAS: '0',
+      PHATI_TESTES_VAGAS_DIR: pasta,
     });
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /PHATI_TESTES_VAGAS aceita só inteiro positivo/);
     assert.equal(fs.readdirSync(pasta).length, 0, 'não deveria criar lock');
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(scripts, { recursive: true, force: true });
   }
 });
 
@@ -805,6 +899,86 @@ test('carregar_limites: o source da lib não calcula os limites; só a função 
     assert.match(r.stdout, /antes=vazio/);
     assert.match(r.stdout, /depois=\d+/);
   });
+});
+
+// --- herança dos limites: fora da unidade calcula e exporta; dentro da unidade só confere o que o supervisor repassou ---
+// Ambiente da lib: sem PHATI_LIMITE_* herdados, sem marca de unidade e sem a lista; `dentro` liga a marca da unidade.
+function ambienteDaLib(extra = {}, dentro = false) {
+  const env = semLimites({});
+  delete env.PHATI_DENTRO_UNIDADE;
+  delete env.PHATI_LIMITES_NOMES;
+  return { ...env, ...(dentro ? { PHATI_DENTRO_UNIDADE: '1' } : {}), ...extra };
+}
+
+// Limites calculados pelo próprio limites.js (nome=valor), como o supervisor os exporta.
+function limitesHerdados() {
+  const herdados = {};
+  for (const linha of paraShell(limitesDoHost()).split('\n')) {
+    const i = linha.indexOf('=');
+    herdados[linha.slice(0, i)] = linha.slice(i + 1);
+  }
+  return herdados;
+}
+
+// `node` falso no PATH: registra cada chamada no log (o teste confere que o corpo dentro da unidade não o chama).
+function stubNode(pasta) {
+  const bin = fs.mkdtempSync(path.join(pasta, 'bin-'));
+  const log = path.join(pasta, 'node.log');
+  fs.writeFileSync(path.join(bin, 'node'), '#!/usr/bin/env bash\necho chamou >>"$NODE_LOG"\nexit 0\n', { mode: 0o700 });
+  return { bin, log };
+}
+
+test('carregar_limites fora da unidade exporta os PHATI_LIMITE_* (processo filho enxerga) e grava a lista de nomes', () => {
+  comPasta((pasta) => {
+    const r = rodarComLib(pasta, 'carregar_limites && printenv PHATI_LIMITE_VAGAS PHATI_LIMITES_NOMES', [], ambienteDaLib({ PHATI_TESTES_VAGAS: '1' }));
+    assert.equal(r.status, 0, r.stderr);
+    const [vagas, nomes] = r.stdout.trim().split('\n');
+    assert.match(vagas, /^\d+$/);
+    assert.ok(nomes.split(' ').includes('PHATI_LIMITE_VAGAS') && nomes.split(' ').includes('PHATI_LIMITE_CPUS'), `lista sem os nomes: ${nomes}`);
+  });
+});
+
+test('dentro da unidade: carregar_limites não chama node e preserva os valores herdados', () => {
+  comPasta((pasta) => {
+    const stub = stubNode(pasta);
+    const herdados = limitesHerdados();
+    const env = ambienteDaLib({ ...herdados, PATH: `${stub.bin}:${process.env.PATH}`, NODE_LOG: stub.log, PHATI_LIMITES_NOMES: Object.keys(herdados).join(' ') }, true);
+    const r = rodarComLib(pasta, 'carregar_limites && printenv PHATI_LIMITE_VAGAS PHATI_LIMITE_CPUS', [], env);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.trim().split('\n'), [herdados.PHATI_LIMITE_VAGAS, herdados.PHATI_LIMITE_CPUS]);
+    assert.equal(fs.existsSync(stub.log), false, 'chamou node dentro da unidade');
+  });
+});
+
+test('dentro da unidade com variável herdada ausente: falha com o nome dela, rc diferente de 0 e sem node', () => {
+  comPasta((pasta) => {
+    const stub = stubNode(pasta);
+    const herdados = limitesHerdados();
+    delete herdados.PHATI_LIMITE_VAGAS;
+    const env = ambienteDaLib({ ...herdados, PATH: `${stub.bin}:${process.env.PATH}`, NODE_LOG: stub.log, PHATI_LIMITES_NOMES: 'PHATI_LIMITE_CPUS PHATI_LIMITE_VAGAS' }, true);
+    const r = rodarComLib(pasta, 'carregar_limites', [], env);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /PHATI_LIMITE_VAGAS ausente \(herança do supervisor quebrada\)/);
+    assert.equal(fs.existsSync(stub.log), false, 'chamou node dentro da unidade');
+  });
+});
+
+test('dentro da unidade sem a lista de nomes (supervisor não repassou): falha com mensagem clara', () => {
+  comPasta((pasta) => {
+    const r = rodarComLib(pasta, 'carregar_limites', [], ambienteDaLib({ ...limitesHerdados() }, true));
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /PHATI_LIMITES_NOMES ausente/);
+  });
+});
+
+test('molde estático: a unidade herda o ambiente do supervisor (sem clearenv) e os limites são carregados antes dela', () => {
+  const texto = fs.readFileSync(RUNNER, 'utf8');
+  const lib = fs.readFileSync(LIB, 'utf8');
+  assert.match(texto, /setsid env PHATI_DENTRO_UNIDADE=1 /);
+  assert.doesNotMatch(texto, /--clearenv|env -i\b/, 'a unidade não pode começar com ambiente vazio');
+  assert.ok(texto.indexOf('carregar_limites || exit 1') < texto.indexOf('systemd-run --user --scope --quiet --unit'), 'limites precisam ser calculados antes da unidade');
+  assert.match(lib, /set -a\n\s+eval "\$limites_sh"\n\s+set \+a/, 'o eval dos limites precisa exportar');
+  assert.match(lib, /export PHATI_LIMITES_NOMES/);
 });
 
 test('adquirir_vaga sem carregar_limites recusa com mensagem clara e não cria lock', () => {
@@ -857,7 +1031,7 @@ test('supervisor morto por KILL com build e heartbeat em segundo plano libera a 
     process.kill(supervisor.pid, 'SIGKILL');
     await new Promise((resolve) => supervisor.on('exit', resolve));
     // Sem o fechamento do fd nos filhos, o heartbeat e o build seguram o flock e a vaga não volta.
-    const livre = spawnSync('bash', ['-c', 'source "$1" && carregar_limites && adquirir_vaga && echo adquiriu', 'bash', LIB], { env, encoding: 'utf8' });
+    const livre = rodarComLib(pasta, 'carregar_limites && adquirir_vaga && echo adquiriu', [], env);
     assert.equal(livre.status, 0, livre.stderr);
     assert.match(livre.stdout, /adquiriu/);
   } finally {
@@ -885,4 +1059,45 @@ test('molde estático: testes-python.sh adquire vaga fora da unidade e o comando
   assert.match(texto, /adquirir_vaga \|\| exit \$\?/);
   assert.match(texto, /--cpus "\$PHATI_LIMITE_CPUS"/);
   assert.doesNotMatch(texto, /--slice=/);
+});
+
+test('testes-python.sh: os dois builds ficam antes do scope do systemd; o banco sobe depois, dentro da unidade', () => {
+  const texto = fs.readFileSync(RUNNER, 'utf8');
+  const posBuildRunner = texto.indexOf('garantir_imagem "$(tag_imagem_runner)"');
+  const posBuildBanco = texto.indexOf('garantir_imagem "$(tag_imagem_banco)"');
+  const posProbe = texto.indexOf('if systemd-run --user --scope --quiet true');
+  const posUnidade = texto.indexOf('systemd-run --user --scope --quiet --unit=');
+  const posBancoSobe = texto.indexOf('subir_banco_descartavel pytest');
+  assert.ok(posBuildRunner > 0 && posBuildBanco > 0 && posProbe > 0 && posUnidade > 0 && posBancoSobe > 0, 'trecho ausente no runner');
+  assert.ok(posBuildRunner < posProbe && posBuildBanco < posProbe, 'build dentro do scope: o RuntimeMaxSec o contaria');
+  assert.ok(posUnidade > posProbe && posBancoSobe > posUnidade, 'banco fora da unidade ou antes do scope');
+});
+
+test('unidadesDoRunner sem systemd-run (fallback) não consulta o systemctl e devolve lista vazia', () => {
+  comPasta((pasta) => {
+    const log = path.join(pasta, 'log');
+    fs.writeFileSync(path.join(pasta, 'systemctl'), `#!/bin/sh\necho chamou >>"${log}"\nexit 0\n`, { mode: 0o755 });
+    const original = process.env.PATH;
+    process.env.PATH = pasta;
+    try {
+      assert.deepEqual(unidadesDoRunner(12345), []);
+    } finally {
+      process.env.PATH = original;
+    }
+    assert.equal(fs.existsSync(log), false, 'consultou o systemctl no fallback');
+  });
+});
+
+test('unidadesDoRunner: systemctl que falha vira erro com o rc, não split sobre stdout ausente', () => {
+  comPasta((pasta) => {
+    fs.writeFileSync(path.join(pasta, 'systemd-run'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(pasta, 'systemctl'), '#!/bin/sh\necho "falha simulada" >&2\nexit 3\n', { mode: 0o755 });
+    const original = process.env.PATH;
+    process.env.PATH = pasta;
+    try {
+      assert.throws(() => unidadesDoRunner(12345), /systemctl --user falhou \(rc 3\): falha simulada/);
+    } finally {
+      process.env.PATH = original;
+    }
+  });
 });

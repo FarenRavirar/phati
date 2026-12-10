@@ -186,6 +186,28 @@ test('caminho infeliz: PHATI_MONITOR_INTERVALO não numérico sai com rc 2', () 
   assert.match(r.stderr, /PHATI_MONITOR_INTERVALO inválido/);
 });
 
+test('caminho infeliz: fonte de carga ausente sai com rc 1 e não grava amostra incompleta', () => {
+  const dir = temporario();
+  const csv = path.join(dir, 'vm.csv');
+  const env = { ...preparar(dir, '', '', STAT_1), PHATI_MONITOR_MAX: '1', PHATI_MONITOR_LOADAVG: path.join(dir, 'ausente') };
+  const r = rodar(csv, env);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /fonte de carga ilegível/);
+  assert.deepEqual(fs.readFileSync(csv, 'utf8').trim().split('\n'), [CABECALHO]);
+});
+
+test('caminho infeliz: meminfo sem MemAvailable sai com rc 1 e não grava uso 0 em silêncio', () => {
+  const dir = temporario();
+  const csv = path.join(dir, 'vm.csv');
+  const meminfoSem = path.join(dir, 'meminfo-sem.txt');
+  fs.writeFileSync(meminfoSem, 'MemTotal: 1048576 kB\n');
+  const env = { ...preparar(dir, '', '', STAT_1), PHATI_MONITOR_MAX: '1', PHATI_MONITOR_MEMINFO: meminfoSem };
+  const r = rodar(csv, env);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /fonte de memória ilegível/);
+  assert.deepEqual(fs.readFileSync(csv, 'utf8').trim().split('\n'), [CABECALHO]);
+});
+
 test('caminho infeliz: falha ao gravar a amostra (limite de tamanho do arquivo) sai com rc 1 e mensagem', () => {
   const dir = temporario();
   const csv = path.join(dir, 'vm.csv');
@@ -193,11 +215,19 @@ test('caminho infeliz: falha ao gravar a amostra (limite de tamanho do arquivo) 
   // a 1ª amostra passa do limite; SIGXFSZ ignorado faz o `echo` falhar em vez de matar o processo.
   fs.writeFileSync(csv, `${'x'.repeat(1000)}\n`);
   const env = { ...preparar(dir, '', '', STAT_1), PHATI_MONITOR_MAX: '1' };
-  const r = spawnSync('bash', ['-c', 'trap "" XFSZ; ulimit -f 1; exec bash "$1" "$2"', 'bash', SCRIPT, csv], {
-    encoding: 'utf8',
-    env,
-    timeout: 60000,
-  });
+  // Limitador 0700 em script próprio (sem `bash -c`): o caminho do monitor e do csv vão como argumentos posicionais.
+  const limitador = path.join(dir, 'limitador.sh');
+  fs.writeFileSync(limitador, '#!/usr/bin/env bash\ntrap "" XFSZ\nulimit -f 1\nexec bash "$1" "$2"\n', { mode: 0o700 });
+  let r;
+  try {
+    r = spawnSync('bash', [limitador, SCRIPT, csv], {
+      encoding: 'utf8',
+      env,
+      timeout: 60000,
+    });
+  } finally {
+    fs.rmSync(limitador, { force: true });
+  }
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr, /falha ao gravar amostra em /);
 });

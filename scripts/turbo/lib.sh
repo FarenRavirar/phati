@@ -12,9 +12,30 @@ RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # Exporta PHATI_LIMITE_* (cota de CPU e memória dos testes, folga do sistema, timeout e os limites do banco descartável).
 # Não roda no source: só quem usa os limites chama carregar_limites (o runner de testes Python, logo após o source).
 carregar_limites() {
-  local limites_sh
+  local limites_sh nome
+  # Dentro da unidade systemd (PHATI_DENTRO_UNIDADE): o supervisor já calculou e exportou os limites; aqui só se confere
+  # que chegaram. Calcular de novo daria outro valor (o host de dentro do scope pode devolver nproc/cpu.max diferentes).
+  if [[ -n "${PHATI_DENTRO_UNIDADE:-}" ]]; then
+    if [[ -z "${PHATI_LIMITES_NOMES:-}" ]]; then
+      echo "carregar_limites dentro da unidade: PHATI_LIMITES_NOMES ausente (o supervisor não repassou os limites)" >&2
+      return 1
+    fi
+    for nome in $PHATI_LIMITES_NOMES; do
+      if [[ -z "${!nome:-}" ]]; then
+        echo "carregar_limites dentro da unidade: $nome ausente (herança do supervisor quebrada)" >&2
+        return 1
+      fi
+    done
+    return 0
+  fi
   limites_sh="$(node "$RAIZ/scripts/turbo/limites.js")" || { echo "limites de recursos recusados (ver mensagem acima)" >&2; return 1; }
+  # set -a: as atribuições do eval são exportadas, então o corpo do runner e o scope systemd herdam os limites.
+  set -a
   eval "$limites_sh"
+  set +a
+  # Lista única: os nomes que limites.js emite (paraShell). O corpo dentro da unidade confere essa lista sem chamar node.
+  PHATI_LIMITES_NOMES="$(printf '%s\n' "$limites_sh" | cut -d= -f1 | tr '\n' ' ' | sed 's/ $//')"
+  export PHATI_LIMITES_NOMES
 }
 
 # Semáforo de vagas (PHATI_LIMITE_VAGAS corridas ao mesmo tempo). Cada vaga é um flock num arquivo; o fd fica aberto no
@@ -93,22 +114,39 @@ hash_do_contexto() {
     ! -name '.env' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
 }
 
+# Tags das imagens de teste: as mesmas calculadas pelo supervisor (antes do scope) e pelo corpo do runner (dentro da unidade).
+tag_imagem_banco() { echo "phati-teste-turbo-banco:$(hash_do_contexto "$RAIZ/servidor/banco")"; }
+tag_imagem_runner() { echo "phati-teste-turbo-pytest-runner:$(hash_do_contexto "$RAIZ/servidor")"; }
+
+# PID do heartbeat do build. Fica em variável global para a limpeza do chamador (testes-python.sh `limpar`) encerrá-lo:
+# com o PID só local, um SIGHUP/SIGTERM no meio do build deixava o heartbeat vivo e com os pipes abertos.
+HEARTBEAT_IMAGEM_PID=""
+
+# Encerra o heartbeat do build e o `sleep` dele (filho), e colhe o job. Chamada no fim de garantir_imagem e na limpeza.
+encerrar_heartbeat_imagem() {
+  if [[ -n "$HEARTBEAT_IMAGEM_PID" ]]; then
+    pkill -P "$HEARTBEAT_IMAGEM_PID" 2>/dev/null || true
+    kill "$HEARTBEAT_IMAGEM_PID" 2>/dev/null || true
+    wait "$HEARTBEAT_IMAGEM_PID" 2>/dev/null || true
+    HEARTBEAT_IMAGEM_PID=""
+  fi
+  return 0
+}
+
 # Só constrói se a tag não existir. O build roda com --cpu-quota (aceito pelo BuildKit deste host, medido rc 0; a
 # aplicação da cota não foi medida). Enquanto constrói, imprime aviso e um heartbeat a cada 30 s.
 garantir_imagem() {
-  local tag="$1" contexto="$2" heartbeat rc=0
+  local tag="$1" contexto="$2" rc=0
   if docker image inspect "$tag" >/dev/null 2>&1; then
     echo "[testes-python] imagem em cache, sem build: $tag" >&2
     return 0
   fi
   echo "[testes-python] AVISO: construindo imagem $tag (cache miss; cota --cpu-quota=50000 no build). Pode levar minutos." >&2
   ( fechar_vaga_herdada; while sleep 30; do echo "[testes-python] build em andamento $(date +%T) carga=$(cut -d' ' -f1-3 /proc/loadavg)" >&2; done ) &
-  heartbeat=$!
+  HEARTBEAT_IMAGEM_PID=$!
   ( fechar_vaga_herdada; docker build --quiet --cpu-quota=50000 --tag "$tag" "$contexto" >/dev/null ) || rc=$?
-  # Enquanto o pai ainda está ativo: encerra os filhos do heartbeat (o `sleep 30`), depois o próprio, e espera a colheita.
-  pkill -P "$heartbeat" 2>/dev/null || true
-  kill "$heartbeat" 2>/dev/null || true
-  wait "$heartbeat" 2>/dev/null || true
+  # Enquanto o pai ainda está ativo: encerra o heartbeat e os filhos dele (o `sleep 30`) e espera a colheita.
+  encerrar_heartbeat_imagem
   return "$rc"
 }
 
@@ -130,7 +168,7 @@ subir_banco_descartavel() {
   # O nome leva o id da execução (PHATI_RUN_ID, do supervisor, ou o PID): o watchdog remove só os contêineres desse id.
   local nome="phati-teste-turbo-${prefixo}-${PHATI_RUN_ID:-$$}-${RANDOM}"
   local imagem
-  imagem="phati-teste-turbo-banco:$(hash_do_contexto "$RAIZ/servidor/banco")"
+  imagem="$(tag_imagem_banco)"
   garantir_imagem "$imagem" "$RAIZ/servidor/banco"
   # Registra o nome antes de criar: se a espera, a porta ou os papéis falharem, a limpeza ainda remove o contêiner.
   BANCO_CONTEINER="$nome"

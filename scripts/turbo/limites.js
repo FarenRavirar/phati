@@ -91,15 +91,15 @@ function timeoutDoEnv(env) {
   return inteiroPositivo('PHATI_TESTES_TIMEOUT_SEG', env.PHATI_TESTES_TIMEOUT_SEG);
 }
 
-// Cota por corrida = cota total ÷ vagas (arredondada a centésimo). Com N corridas simultâneas, a soma fica na cota total.
-// Fonte: systemd.resource-control(5), CPUQuota por unidade; contêineres ficam fora do scope (medido: cgroup /phati.slice/...).
-function cotaPorCorrida(cpusTotal, vagas) {
-  const cpus = Math.round((cpusTotal / vagas) * 100) / 100;
-  const cotaPct = Math.round(cpus * 100);
-  if (Number.isNaN(cotaPct) || cotaPct < 1) {
-    throw new Error(`PHATI_TESTES_VAGAS=${vagas} divide a cota de ${cpusTotal} núcleos em cota menor que 0,01 por corrida: recusado`);
+// Cota por corrida = cota total em centésimos ÷ vagas, com Math.floor: a soma das corridas simultâneas nunca passa da cota
+// total (arredondar para cima passaria: 2,56 ÷ 6 daria 0,43 × 6 = 2,58). Fonte: systemd.resource-control(5), CPUQuota por
+// unidade; contêineres ficam fora do scope (medido: cgroup /phati.slice/...).
+function cotaPorCorrida(cotaPct, vagas) {
+  const cotaPctPorCorrida = Math.floor(cotaPct / vagas);
+  if (Number.isNaN(cotaPctPorCorrida) || cotaPctPorCorrida < 1) {
+    throw new Error(`PHATI_TESTES_VAGAS=${vagas} divide a cota de ${cotaPct / 100} núcleos em cota menor que 0,01 por corrida: recusado`);
   }
-  return { cpus, cotaPct };
+  return { cpus: cotaPctPorCorrida / 100, cotaPct: cotaPctPorCorrida };
 }
 
 function vagasDoEnv(env) {
@@ -120,7 +120,7 @@ function calcularLimites(host, env = {}) {
   const fracao = fracaoValida(env.PHATI_TESTES_FRACAO_CPU ?? FRACAO_CPU_PADRAO);
   const { cpus, cotaPct } = cotaDeCpu(base, fracao);
   const vagas = vagasDoEnv(env);
-  const porCorrida = cotaPorCorrida(cpus, vagas);
+  const porCorrida = cotaPorCorrida(cotaPct, vagas);
   const orcamento = orcamentoDeMemoria(memTotalMb, vagas);
   const memoriaMb = memoriaDoPytest(env, memTotalMb, orcamento);
   if (memoriaMb + orcamento.bancoMb > orcamento.orcamentoMb) {
@@ -226,8 +226,15 @@ function recusaCarga(load1, nproc) {
 // Os testes do runner fixam a carga com PHATI_CARGA_LOAD1 (sem ela, leem a carga real da VM e ficam instáveis). Valor
 // inválido vira NaN e recusa (fecha por padrão), não cai na carga real.
 function cargaDoHost(env = process.env) {
-  if (env.PHATI_CARGA_LOAD1 !== undefined) return Number(env.PHATI_CARGA_LOAD1);
+  if (env.PHATI_CARGA_LOAD1 !== undefined) return cargaFixada(env.PHATI_CARGA_LOAD1);
   return Number(fs.readFileSync('/proc/loadavg', 'utf8').split(' ')[0]);
+}
+
+// Carga fixada pelo ambiente: vazia, não finita ou negativa vira NaN (recusa); "0" é válida.
+function cargaFixada(texto) {
+  if (texto.trim() === '') return NaN;
+  const valor = Number(texto);
+  return Number.isFinite(valor) && valor >= 0 ? valor : NaN;
 }
 
 // Problemas de uma amostra da fase do pytest: sonda lenta e CPU acima do teto.
