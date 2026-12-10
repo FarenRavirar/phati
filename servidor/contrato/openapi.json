@@ -2047,6 +2047,48 @@
         ]
       }
     },
+    "/api/v1/empresas/{empresa_id}/regras-acervo": {
+      "post": {
+        "operationId": "catalogo_api_gerenciar_regras_acervo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "empresa_id",
+            "required": true,
+            "schema": {
+              "title": "Empresa Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Gerenciar Regras Acervo",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
     "/api/v1/empresas/{empresa_id}/tipos-estudo": {
       "get": {
         "operationId": "catalogo_api_tipos_listar_tipos",
@@ -3056,6 +3098,48 @@
         ]
       }
     },
+    "/api/v1/fazendas/{fazenda_id}/certificacoes": {
+      "post": {
+        "operationId": "catalogo_api_registrar_certificacao",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fazenda_id",
+            "required": true,
+            "schema": {
+              "title": "Fazenda Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Registrar Certificacao",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
     "/api/v1/fazendas/{fazenda_id}/envios": {
       "post": {
         "operationId": "catalogo_api_criar_envio",
@@ -3171,6 +3255,132 @@
           }
         ],
         "summary": "Criar Envio",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/fazendas/{fazenda_id}/esquema-atributos": {
+      "post": {
+        "operationId": "catalogo_api_gerenciar_esquema_atributo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fazenda_id",
+            "required": true,
+            "schema": {
+              "title": "Fazenda Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Gerenciar Esquema Atributo",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/fazendas/{fazenda_id}/quadros-de-areas": {
+      "post": {
+        "operationId": "catalogo_api_gerenciar_quadro_areas",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fazenda_id",
+            "required": true,
+            "schema": {
+              "title": "Fazenda Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Gerenciar Quadro Areas",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/fazendas/{fazenda_id}/restricoes-de-atributo": {
+      "post": {
+        "operationId": "catalogo_api_definir_restricao_atributo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fazenda_id",
+            "required": true,
+            "schema": {
+              "title": "Fazenda Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Definir Restricao Atributo",
         "tags": [
           "catalogo"
         ]

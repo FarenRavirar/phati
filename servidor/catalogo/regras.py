@@ -1,7 +1,8 @@
 """Regras do acervo (spec 017; R9, R11, R13, R14, R15, R17, R18, R19, R22, R43; C4; A4, A5, A6, A26).
 
-Catálogo: criar e alterar regra. Tolerância e severidade só pela base `administrador` (checagem em código, não ação
-concedível). Padrão pessoal (`classificacao`) cabe a `gerenciar_regras_acervo`. Toda alteração grava uma versão nova e
+Catálogo: criar e alterar regra. Tolerância e severidade: plataforma, base `administrador` da empresa inteira, ou quem tem
+`tornar_revisao_vigente` na empresa inteira (decisão do mantenedor, 2026-12-10, corrigida no mesmo dia; checagem em código,
+não ação concedível). Padrão pessoal (`classificacao`) cabe a `gerenciar_regras_acervo`. Toda alteração grava uma versão nova e
 arquiva a anterior, para que o resultado antigo continue apontando para a regra que foi usada.
 
 Motor: `executar_regras` avalia as regras de uma revisão e grava `ExecucaoValidacao` com `ResultadoRegra`. Estado é
@@ -9,8 +10,11 @@ atendido, não atendido ou não verificado (R11). Falha de verificação nunca v
 ausente, data ausente, teto estourado e tipo sem avaliador nesta fase viram não verificado. Geometria inválida é erro
 grave, não não verificado (R7).
 
-Decidem erro grave e alteram tolerância ou severidade o Administrador da plataforma e a base `administrador` do vínculo com a
-empresa inteira (decisão do mantenedor, 2026-12-08). Empresa arquivada nega a todos.
+Decidem erro grave o Administrador da plataforma, a base `administrador` do vínculo com a empresa inteira (decisão do
+mantenedor, 2026-12-08) e quem tem `tornar_revisao_vigente` na fazenda da revisão (perfil de aprovação cartográfica, decisão
+do mantenedor, 2026-12-10). Alteram tolerância ou severidade de regra a plataforma, a base `administrador` da empresa inteira e quem tem
+`tornar_revisao_vigente` na empresa inteira (decisão de 2026-12-10, corrigida no mesmo dia: escopo de fazenda não altera
+regra da empresa). Empresa arquivada nega a todos.
 """
 
 import hashlib
@@ -42,7 +46,7 @@ from catalogo.models import (
     ESTADO_VIGENTE, REGRA_SEVERIDADES, REGRA_TIPOS, TIPO_CLASSIFICACAO, CamadaEsperada, ExecucaoValidacao, Feicao, ItemRevisao,
     ParSobreposicao, Regra, ResultadoRegra,
 )
-from permissao.pode import escopo_arquivado, memoria_de, pode
+from permissao.pode import escopo_arquivado, escopos_da_acao, memoria_de, pode
 from territorio.models import Empresa, Fazenda
 
 ERRO_GRAVE = 'erro_grave'
@@ -55,6 +59,8 @@ TETO_SEGUNDOS_PADRAO = 60  # shortcut: teto de tempo por execução, a confirmar
 LIMITE_MENSAGEM = 500
 MOTIVO_SEM_FEICOES = 'sem feições na camada'  # motivo de não verificado, em quatro regras (Sonar S1192)
 ROTULO_AEF_VENCIDA = 'AEF vencida: não disponível'  # rótulo de AEF vencida (spec 017, R22)
+ROTULO_VALIDADE_FALTANDO = 'validade faltando'  # aviso de AEF sem validade: fica à parte, não soma e não é vencida (R22)
+ROTULO_VALIDADE_INVALIDA = 'validade inválida'  # aviso de AEF com validade que não é data: fica à parte, não soma (R22)
 ATRIBUTO_VALIDADE_AEF = 'validade'
 # Campos da camada AEF (spec 017, R20) no jsonb `valores` da feição. O vínculo com o documento não é campo: é `VinculoDocumentoFeicao`.
 CAMPOS_AEF = ('processo', 'orgao_emissor', 'data_emissao', 'validade', 'condicionantes')
@@ -121,12 +127,16 @@ class _Contexto:
 # ---------------------------------------------------------------- permissão (T05.4, C4)
 
 
-def pode_decidir_erro_grave_e_tolerancia(pessoa, empresa_id):
-    """True se `pessoa` é o Administrador da plataforma (mesmo critério de `pode()`, decisão do mantenedor 2026-12-08) ou tem
-    vínculo de base `administrador` com a empresa inteira (sem fazenda nem sub-área), ativo.
+def pode_decidir_erro_grave_e_tolerancia(pessoa, empresa_id, fazenda_id=None):
+    """True se `pessoa` é o Administrador da plataforma (mesmo critério de `pode()`, decisão do mantenedor 2026-12-08), tem
+    vínculo de base `administrador` com a empresa inteira (sem fazenda nem sub-área), ativo, ou tem `tornar_revisao_vigente`
+    efetiva: na fazenda `fazenda_id`, quando informada (erro grave da revisão, decisão do mantenedor 2026-12-10), ou na
+    empresa inteira, sem `fazenda_id` (tolerância e severidade de regra, `_pode_regra`; correção do mantenedor 2026-12-10:
+    concessão só de fazenda não decide regra da empresa, nem a de Administrador de uma fazenda). Uma só checagem: a
+    permissão efetiva decide, não o nome do cargo.
 
     Sem identidade, empresa inexistente ou arquivada: False, inclusive para a plataforma (003 R11, como em `pode()`).
-    Cargo personalizado e Curador seguem negados (C4).
+    Cargo personalizado sem `tornar_revisao_vigente` e Curador sem ela seguem negados (C4). Nunca por nome de cargo.
     """
     if pessoa is None or not pessoa.is_authenticated:
         return False
@@ -135,18 +145,25 @@ def pode_decidir_erro_grave_e_tolerancia(pessoa, empresa_id):
         return False
     if pessoa.administrador_plataforma:
         return True
-    return any(
+    if any(
         vinculo.base == 'administrador'
         and vinculo.concessao.empresa_id == empresa_id
         and vinculo.concessao.fazenda_id is None
         and vinculo.concessao.sub_area_id is None
         for vinculo in memoria_de(pessoa).vinculos
-    )
+    ):
+        return True
+    if fazenda_id is not None:
+        return pode(pessoa, 'tornar_revisao_vigente', Fazenda(pk=fazenda_id, empresa_id=empresa_id))
+    # Sem fazenda: só concessão da empresa inteira (`escopos.empresas`). Escopo de fazenda age só na própria fazenda.
+    escopos = escopos_da_acao(pessoa, 'tornar_revisao_vigente')
+    return empresa_id in escopos.empresas and pode(pessoa, 'tornar_revisao_vigente', Empresa(pk=empresa_id))
 
 
 def _pode_regra(pessoa, empresa_id, tipo):
-    """Padrão pessoal: `gerenciar_regras_acervo` na empresa. Os demais tipos, e qualquer tolerância ou severidade, só pela
-    base administrador (R9, R43)."""
+    """Padrão pessoal: `gerenciar_regras_acervo` na empresa. Os demais tipos, e qualquer tolerância ou severidade, pela
+    plataforma, pela base administrador da empresa inteira ou por `tornar_revisao_vigente` na empresa inteira (R9, R43;
+    decisão do mantenedor 2026-12-10, corrigida no mesmo dia: escopo de fazenda não conta)."""
     if tipo == TIPO_CLASSIFICACAO:
         empresa = Empresa.objects.filter(pk=empresa_id).first()
         return empresa is not None and pode(pessoa, 'gerenciar_regras_acervo', empresa)
@@ -523,15 +540,19 @@ def _data_iso(valor):
 
 
 def _separar_validades(feicoes, nome, referencia):
-    vencidas, sem_data = [], []
+    """Separa vencidas (data anterior à referência), faltando (valor ausente) e inválidas (valor que não é data ISO)."""
+    vencidas, faltando, invalidas = [], [], []
     for f in feicoes:
         valor = f.valores.get(nome)
-        data = None if _ausente(valor) else _data_iso(valor)
+        if _ausente(valor):
+            faltando.append(f.id)
+            continue
+        data = _data_iso(valor)
         if data is None:
-            sem_data.append(f.id)
+            invalidas.append(f.id)
         elif data < referencia:
             vencidas.append(f.id)
-    return vencidas, sem_data
+    return vencidas, faltando, invalidas
 
 
 def _validade(regra, ctx):
@@ -541,26 +562,29 @@ def _validade(regra, ctx):
     feicoes = _feicoes_da_regra(regra, ctx)
     if not feicoes:
         return _nao_verificado(MOTIVO_SEM_FEICOES)
-    vencidas, sem_data = _separar_validades(feicoes, regra.parametros['atributo'], referencia)
+    vencidas, faltando, invalidas = _separar_validades(feicoes, regra.parametros['atributo'], referencia)
     if vencidas:
         return _nao_atendido(ROTULO_AEF_VENCIDA, feicoes=vencidas)
-    if sem_data:
-        return _nao_verificado(f'validade ausente ou inválida em {len(sem_data)} feição(ões)')
+    if faltando or invalidas:
+        return _nao_verificado(f'validade ausente ou inválida em {len(faltando) + len(invalidas)} feição(ões)')
     return _atendido()
 
 
 def saldo_aef_disponivel(feicoes, data_referencia):
     """Saldo de AEF disponível na revisão (spec 017, R22). A validade é comparada com a data de referência da revisão, nunca
     com a data da consulta (ALTO-10). Validade anterior à referência sai do disponível, com o rótulo. Validade ausente ou
-    inválida não é vencida nem zero: fica em `sem_validade`, fora do disponível (decisão a confirmar pelo Administrador).
+    inválida não é vencida nem zero: vai a `sem_validade` com o aviso próprio (`ROTULO_VALIDADE_FALTANDO` ou
+    `ROTULO_VALIDADE_INVALIDA`), fora do disponível (decisão do mantenedor, 2026-12-10, a confirmar pelo Administrador).
     Referência ausente dá "não verificado" e nenhum disponível."""
     if data_referencia is None:
         return {'situacao': NAO_VERIFICADO, 'motivo': 'data de referência da revisão ausente', 'disponiveis': [],
                 'vencidas': [], 'sem_validade': [], 'rotulo': None}
-    vencidas, sem_data = _separar_validades(feicoes, ATRIBUTO_VALIDADE_AEF, data_referencia)
-    fora = set(vencidas) | set(sem_data)
+    vencidas, faltando, invalidas = _separar_validades(feicoes, ATRIBUTO_VALIDADE_AEF, data_referencia)
+    avisos = ([{'id': i, 'aviso': ROTULO_VALIDADE_FALTANDO} for i in faltando]
+              + [{'id': i, 'aviso': ROTULO_VALIDADE_INVALIDA} for i in invalidas])
+    fora = set(vencidas) | {a['id'] for a in avisos}
     return {'situacao': 'verificado', 'motivo': None, 'disponiveis': [f.id for f in feicoes if f.id not in fora],
-            'vencidas': vencidas, 'sem_validade': sem_data, 'rotulo': ROTULO_AEF_VENCIDA if vencidas else None}
+            'vencidas': vencidas, 'sem_validade': avisos, 'rotulo': ROTULO_AEF_VENCIDA if vencidas else None}
 
 
 def _presenca(regra, ctx):

@@ -181,18 +181,29 @@ def test_validade_igual_a_referencia_nao_e_vencida():
     assert saldo['rotulo'] is None
 
 
-def test_validade_ausente_nao_e_vencida_nem_zero():
-    saldo = saldo_aef_disponivel([_feicao(1, None), _feicao(2, '')], REFERENCIA)
-    assert saldo['sem_validade'] == [1, 2]
+def test_validade_ausente_fica_a_parte_com_aviso_nao_soma_e_nao_e_vencida():
+    saldo = saldo_aef_disponivel([_feicao(1, None), _feicao(2, '  ')], REFERENCIA)
+    assert saldo['sem_validade'] == [{'id': 1, 'aviso': 'validade faltando'}, {'id': 2, 'aviso': 'validade faltando'}]
     assert saldo['vencidas'] == []
     assert saldo['disponiveis'] == []
     assert saldo['rotulo'] is None
 
 
-def test_validade_invalida_vai_para_sem_validade_e_nao_para_vencida():
+def test_validade_invalida_fica_a_parte_com_aviso_nao_soma_e_nao_e_vencida():
     saldo = saldo_aef_disponivel([_feicao(1, 'não é data')], REFERENCIA)
-    assert saldo['sem_validade'] == [1]
+    assert saldo['sem_validade'] == [{'id': 1, 'aviso': 'validade inválida'}]
     assert saldo['vencidas'] == []
+    assert saldo['disponiveis'] == []
+    assert saldo['rotulo'] is None
+
+
+def test_mistura_separa_vigente_vencida_faltando_e_invalida_sem_somar_as_que_nao_valem():
+    feicoes = [_feicao(1, '2027-06-01'), _feicao(2, '2026-11-30'), _feicao(3, None), _feicao(4, '31/12/2026')]
+    saldo = saldo_aef_disponivel(feicoes, REFERENCIA)
+    assert saldo['disponiveis'] == [1]
+    assert saldo['vencidas'] == [2]
+    assert saldo['sem_validade'] == [{'id': 3, 'aviso': 'validade faltando'}, {'id': 4, 'aviso': 'validade inválida'}]
+    assert saldo['rotulo'] == ROTULO_AEF_VENCIDA
 
 
 def test_data_de_referencia_ausente_gera_nao_verificado_sem_disponivel():

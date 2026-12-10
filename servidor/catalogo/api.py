@@ -27,7 +27,7 @@ from catalogo.models import (ESTADO_EM_ANALISE, Camada, EnvioCamada, Feicao, Ite
 from catalogo.publicacao import (AUSENTE, AlvoDaPublicacao, EnvioNaoEncontrado, ExcecaoDaPublicacao, RecusaPublicacao,
                                  publicar_envio)
 from permissao.pode import exige_permissao, pode
-from territorio.models import Fazenda, SubArea
+from territorio.models import Empresa, Fazenda, SubArea
 
 roteador = Router(tags=['catalogo'])
 LIMITE_PADRAO = 50
@@ -70,6 +70,16 @@ def _fazenda_visivel(acao, pelo_alcance=False):
         if not alcance:  # sem nó alcançado: 404 igual ao de inexistente (R11)
             raise Fazenda.DoesNotExist()
         return SubArea.objects.get(pk=alcance[0])  # o alvo é um nó que a pessoa lê (como em `_camada_visivel`)
+    return obter
+
+
+def _empresa_visivel(acao):
+    """Alvo da rota de empresa inteira (regra do acervo, C4). Sem `pode` ou inexistente: 404 igual (R11)."""
+    def obter(requisicao, empresa_id, **_):
+        empresa = Empresa.objects.filter(pk=empresa_id).first()
+        if empresa is None or not pode(requisicao.user, acao, empresa):
+            raise Empresa.DoesNotExist()
+        return empresa
     return obter
 
 
@@ -284,3 +294,44 @@ def feicoes(request, camada_id: UUID, numero: int, limite: Annotated[int, parame
         for linha in qs.values('_indice', 'geometria', 'valores', 'sub_area_id')[deslocamento:deslocamento + limite]
     ]
     return {'itens': itens, 'limite': limite, 'deslocamento': deslocamento}
+
+
+# ---------------------------------------------------------------- rotas reservadas do acervo (017 T05.7, R43)
+# Cinco ações de R43 ganham rota agora, para que a checagem por `pode()` valha desde a primeira entrega: sem a ação, 404
+# `nao_encontrado` pela API e pela URL direta (o mesmo de inexistente); com a ação, 404 `nao_disponivel`, porque o serviço e
+# a tela ainda não existem. Sem corpo de requisição: a checagem roda antes de qualquer validação de entrada.
+
+
+def _reservada_ate_a_tela():
+    # shortcut: sem serviço nem tela ainda (fase 9, T9.x); trocar pelo serviço da ação quando ele existir.
+    raise HttpError(404, 'nao_disponivel')
+
+
+@roteador.post('fazendas/{fazenda_id}/esquema-atributos', url_name='catalogo_esquema_atributo_gerenciar', response={404: dict})
+@exige_permissao('gerenciar_esquema_atributo', _fazenda_visivel('gerenciar_esquema_atributo'))
+def gerenciar_esquema_atributo(request, fazenda_id: int):
+    _reservada_ate_a_tela()
+
+
+@roteador.post('empresas/{empresa_id}/regras-acervo', url_name='catalogo_regras_acervo_gerenciar', response={404: dict})
+@exige_permissao('gerenciar_regras_acervo', _empresa_visivel('gerenciar_regras_acervo'))
+def gerenciar_regras_acervo(request, empresa_id: int):
+    _reservada_ate_a_tela()
+
+
+@roteador.post('fazendas/{fazenda_id}/quadros-de-areas', url_name='catalogo_quadro_areas_gerenciar', response={404: dict})
+@exige_permissao('gerenciar_quadro_areas', _fazenda_visivel('gerenciar_quadro_areas'))
+def gerenciar_quadro_areas(request, fazenda_id: int):
+    _reservada_ate_a_tela()
+
+
+@roteador.post('fazendas/{fazenda_id}/certificacoes', url_name='catalogo_certificacao_registrar', response={404: dict})
+@exige_permissao('registrar_certificacao', _fazenda_visivel('registrar_certificacao'))
+def registrar_certificacao(request, fazenda_id: int):
+    _reservada_ate_a_tela()
+
+
+@roteador.post('fazendas/{fazenda_id}/restricoes-de-atributo', url_name='catalogo_restricao_atributo_definir', response={404: dict})
+@exige_permissao('definir_restricao_atributo', _fazenda_visivel('definir_restricao_atributo'))
+def definir_restricao_atributo(request, fazenda_id: int):
+    _reservada_ate_a_tela()

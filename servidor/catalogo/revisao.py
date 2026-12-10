@@ -525,8 +525,8 @@ def _conferir_regras_da_vigencia(pessoa, revisao, entrada_hash_vista, justificat
 
     Alerta ou erro grave não atendido sem exceção: a própria aprovação registra a exceção de cada um, com a `justificativa`
     dela (R10, R22), na mesma transação (`_criar_excecao`). Erro grave só pela base administrador (checagem
-    `pode_decidir_erro_grave_e_tolerancia`); quem não tem recebe `RecusaRevisao` com a lista, sem gravar nada. O não
-    verificado de alerta entra igual ao não atendido."""
+    `pode_decidir_erro_grave_e_tolerancia`, com a fazenda da revisão); quem não tem recebe `RecusaRevisao` com a lista, sem
+    gravar nada. O não verificado de alerta entra igual ao não atendido."""
     execucao = motor.execucao_vigente(pessoa, revisao)
     if execucao is None:
         return
@@ -539,7 +539,7 @@ def _conferir_regras_da_vigencia(pessoa, revisao, entrada_hash_vista, justificat
     if not pendentes:
         return
     graves = [r for r in pendentes if r.severidade == motor.ERRO_GRAVE]
-    if graves and not motor.pode_decidir_erro_grave_e_tolerancia(pessoa, revisao.empresa_id):
+    if graves and not motor.pode_decidir_erro_grave_e_tolerancia(pessoa, revisao.empresa_id, revisao.fazenda_id):
         raise RecusaRevisao([f'regra {r.regra.codigo}: erro grave não atendido' for r in graves])
     texto = _justificativa_de_excecao(justificativa)
     for resultado in pendentes:
@@ -606,7 +606,8 @@ def _conferir_pode_excecao(pessoa, revisao, resultado):
         raise RecusaRevisao(['só revisão em análise recebe exceção'])
     if resultado.estado == ATENDIDO or resultado.severidade == motor.INFORMACAO:
         raise RecusaRevisao(['só alerta ou erro grave não atendido pede exceção'])
-    if resultado.severidade == motor.ERRO_GRAVE and not motor.pode_decidir_erro_grave_e_tolerancia(pessoa, revisao.empresa_id):
+    if resultado.severidade == motor.ERRO_GRAVE and not motor.pode_decidir_erro_grave_e_tolerancia(
+            pessoa, revisao.empresa_id, revisao.fazenda_id):
         raise motor.RegraNaoPermitida()
     if resultado.execucao.entrada_hash != motor.hash_da_entrada_atual(pessoa, revisao):
         raise RecusaRevisao(['execução desatualizada: a revisão mudou depois das regras; execute de novo'], codigo='execucao')
@@ -632,7 +633,7 @@ def aceitar_erros_graves_da_publicacao(pessoa, revisao, resultados, justificativ
     a exceção existe. A chave de envio vira uma chave por resultado (`uuid5`), única por empresa: o reenvio devolve a exceção
     já gravada. Trava a revisão (`FOR UPDATE`) e audita cada exceção (R42)."""
     texto = _justificativa_de_excecao(justificativa)
-    if not motor.pode_decidir_erro_grave_e_tolerancia(pessoa, revisao.empresa_id):
+    if not motor.pode_decidir_erro_grave_e_tolerancia(pessoa, revisao.empresa_id, revisao.fazenda_id):
         raise RecusaRevisao([f'regra {r.regra.codigo}: erro grave não atendido' for r in resultados])
     try:
         chave_base = uuid.UUID(str(chave_envio)) if chave_envio is not None else None

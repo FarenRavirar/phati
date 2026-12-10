@@ -7,6 +7,7 @@ versão nova e a publicada não muda.
 
 import importlib
 from datetime import date
+from uuid import uuid4
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -15,13 +16,14 @@ from django.apps import apps as django_apps
 from django.conf import settings
 from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
+from django.utils import timezone
 
 from catalogo.esquema import (RecusaEsquema, alterar_atributo, conferir_valores, criar_esquema, esquema_atual,
                               exportar_esquema, importar_esquema, lembrar_mapeamento, mapear_linhas, normalizar_coluna,
                               sugerir_mapeamento, validar_atributos)
 from catalogo.publicacao import RecusaPublicacao, _conferir_esquema
 from catalogo.models import AtributoEsperado, CamadaEsperada, EsquemaCamada, MarcaAtributo
-from catalogo.modelo_acervo import ATRIBUTOS_MAT, carregar_esquema_rev06, carregar_modelo_acervo
+from catalogo.modelo_acervo import ATRIBUTOS_AEF, ATRIBUTOS_MAT, carregar_esquema_aef, carregar_esquema_rev06, carregar_modelo_acervo
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
 from permissao.categorias_dado import carregar_categorias_de_fabrica
 from permissao.models import CategoriaDado
@@ -597,6 +599,86 @@ def test_carga_da_0009_nao_mexe_em_esquema_ja_configurado(cenario):
     assert depois.pk == antes
     assert AtributoEsperado.objects.filter(esquema_id=antes).count() == 1
     assert EsquemaCamada.objects.filter(camada_esperada=camada).count() == 1
+
+
+def _camada_aef(empresa):
+    carregar_modelo_acervo(empresa)
+    return CamadaEsperada.objects.get(empresa=empresa, sigla='AEF')
+
+
+@pytest.mark.django_db
+def test_carga_aef_cria_os_campos_do_r20_com_tipos_e_nao_duplica(cenario):
+    camada = _camada_aef(cenario.x)
+    carregar_esquema_aef(cenario.x)
+    carregar_esquema_aef(cenario.x)
+    esquema = esquema_atual(camada)
+    assert esquema is not None and esquema.versao == 1
+    assert EsquemaCamada.objects.filter(camada_esperada=camada).count() == 1
+    atributos = AtributoEsperado.objects.filter(esquema=esquema)
+    assert sorted(atributos.values_list('nome', flat=True)) == sorted(n for n, *_ in ATRIBUTOS_AEF)
+    tipos = dict(atributos.values_list('nome', 'tipo'))
+    assert tipos == {'processo': 'texto', 'orgao_emissor': 'texto', 'data_emissao': 'data', 'validade': 'data',
+                     'condicionantes': 'texto'}
+
+
+@pytest.mark.django_db
+def test_carga_aef_sem_camada_aef_nao_cria_esquema(cenario):
+    carregar_esquema_aef(cenario.x)  # empresa sem modelo do acervo: nenhuma camada AEF
+    assert EsquemaCamada.objects.filter(empresa=cenario.x).count() == 0
+
+
+@pytest.mark.django_db
+def test_carga_aef_ignora_camada_arquivada(cenario, fabrica_pessoa):
+    camada = _camada_aef(cenario.x)
+    # As três colunas de arquivamento andam juntas (restrição `_arquivamento_coerente`).
+    CamadaEsperada.objects.filter(pk=camada.pk).update(
+        arquivada_em=timezone.now(), arquivada_por=fabrica_pessoa('Operador sintético'), arquivamento=uuid4())
+    carregar_esquema_aef(cenario.x)
+    assert esquema_atual(camada) is None
+
+
+@pytest.mark.django_db
+def test_validade_ausente_e_nao_informado_e_nao_zero_nem_erro_de_carga(cenario):
+    camada = _camada_aef(cenario.x)
+    carregar_esquema_aef(cenario.x)
+    atributos = list(AtributoEsperado.objects.filter(esquema=esquema_atual(camada)))
+    assert [a for a in atributos if a.nome == 'validade'][0].obrigatoriedade == 'opcional'
+    assert conferir_valores(atributos, [{'validade': None}]) == []
+    assert conferir_valores(atributos, [{'validade': '   '}]) == []
+    assert conferir_valores(atributos, [{'validade': 'nao-e-data'}]) != []  # valor inválido é erro, não ausente
+
+
+@pytest.mark.django_db
+def test_carga_da_0009_cria_o_esquema_aef_em_empresa_existente_sem_duplicar(cenario):
+    migracao = importlib.import_module('catalogo.migrations.0009_regras_e_marca_atributo')
+    camada = _camada_aef(cenario.x)
+    migracao._carregar_esquema_aef(django_apps, None)
+    migracao._carregar_esquema_aef(django_apps, None)
+    esquema = esquema_atual(camada)
+    assert esquema is not None and esquema.versao == 1
+    assert EsquemaCamada.objects.filter(camada_esperada=camada).count() == 1
+    assert AtributoEsperado.objects.filter(esquema=esquema).count() == len(ATRIBUTOS_AEF)
+
+
+@pytest.mark.django_db
+def test_carga_da_0009_aef_nao_mexe_em_esquema_aef_ja_configurado(cenario):
+    migracao = importlib.import_module('catalogo.migrations.0009_regras_e_marca_atributo')
+    camada = _camada_aef(cenario.x)
+    criar_esquema(cenario.x, camada, [_base('so_um')])
+    atual = esquema_atual(camada)
+    assert atual is not None
+    antes = atual.pk
+    migracao._carregar_esquema_aef(django_apps, None)
+    depois = esquema_atual(camada)
+    assert depois is not None and depois.pk == antes
+    assert AtributoEsperado.objects.filter(esquema_id=antes).count() == 1
+
+
+@pytest.mark.django_db
+def test_empresa_criada_pelo_cadastro_recebe_o_esquema_aef(plataforma, cpf_novo):
+    from territorio.cadastro import criar_empresa
+    empresa, _, _ = criar_empresa(plataforma, 'Empresa AEF', 'Ana Administradora', 'ana@exemplo.test', cpf_novo())
+    assert esquema_atual(CamadaEsperada.objects.get(empresa=empresa, sigla='AEF')) is not None
 
 
 @pytest.mark.django_db

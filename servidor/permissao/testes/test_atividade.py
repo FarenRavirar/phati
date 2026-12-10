@@ -685,3 +685,13 @@ def test_valor_restrito_nao_sai_na_linha_da_atividade(cenario, fabrica_pessoa, c
     linha = next(linha for linha in _ler(curador, cenario.x) if linha['id'] == evento.pk)
     assert 'titular sintetico' not in str(linha)
     assert 'R$ 10' not in str(linha)
+
+
+def test_evento_do_acervo_aparece_ao_administrador_e_nao_ao_tecnico_sem_ver_atividade(cenario, fabrica_pessoa, conceder_direto):
+    # 012 R28 (decisão do mantenedor, 2026-12-10): o evento do acervo entra na lista. Positivo: quem tem `ver_atividade` no
+    # lugar vê. Negativo: técnico sem `ver_atividade` não vê, mesmo no lugar da fazenda do evento.
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin acervo lista')
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.f1, 'Técnico acervo lista')
+    evento = auditar('esquema_alterado', admin, cenario.f1, cenario.x.pk, {'esquema_id': 1, 'versao': 1, 'contagem': 3})
+    assert evento.pk in _ids(admin, cenario.x)
+    assert evento.pk not in _ids(tecnico, cenario.x)

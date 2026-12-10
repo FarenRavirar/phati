@@ -397,6 +397,35 @@ def _carregar_esquema_mat(apps, schema_editor):
         )
 
 
+# Esquema v1 da AEF, cópia congelada de `catalogo/modelo_acervo.py` (ATRIBUTOS_AEF), pelo mesmo motivo da MAT (spec 017,
+# fase 3, R20). Validade e emissão são data; condicionantes, texto. Validade ausente é não informado, sem padrão (R22).
+ATRIBUTOS_AEF_CONGELADOS = (
+    ('processo', 'Processo', 'texto', '', None),
+    ('orgao_emissor', 'Órgão emissor', 'texto', '', None),
+    ('data_emissao', 'Data de emissão', 'data', '', None),
+    ('validade', 'Validade', 'data', '', None),
+    ('condicionantes', 'Condicionantes', 'texto', '', None),
+)
+SIGLA_AEF_CONGELADA = 'AEF'
+
+
+def _carregar_esquema_aef(apps, schema_editor):
+    """Esquema v1 da AEF para as camadas AEF que já existem (o `carregar_esquema_aef` só roda em empresa nova). Idempotente:
+    camada com esquema fica como está. Sem camada AEF ativa, não faz nada."""
+    modelo_camada = apps.get_model('catalogo', 'CamadaEsperada')
+    modelo_esquema = apps.get_model('catalogo', 'EsquemaCamada')
+    modelo_atributo = apps.get_model('catalogo', 'AtributoEsperado')
+    for aef in modelo_camada.objects.filter(sigla__iexact=SIGLA_AEF_CONGELADA, arquivada_em__isnull=True):
+        if modelo_esquema.objects.filter(camada_esperada=aef).exists():
+            continue
+        esquema = modelo_esquema.objects.create(empresa_id=aef.empresa_id, camada_esperada=aef, versao=1, criado_por_id=None)
+        modelo_atributo.objects.bulk_create([
+            modelo_atributo(esquema=esquema, empresa_id=aef.empresa_id, nome=nome, rotulo=rotulo, tipo=tipo, unidade=unidade,
+                            dominio=dominio, ordem=posicao)
+            for posicao, (nome, rotulo, tipo, unidade, dominio) in enumerate(ATRIBUTOS_AEF_CONGELADOS, start=1)
+        ])
+
+
 def _carregar_padroes_e_marcar(apps, schema_editor):
     modelo_empresa = apps.get_model('territorio', 'Empresa')
     modelo_regra = apps.get_model('catalogo', 'Regra')
@@ -779,4 +808,6 @@ class Migration(migrations.Migration):
         migrations.RunPython(_carregar_regras_de_fabrica, migrations.RunPython.noop),
         # Reversão sem ação: as tabelas caem com a reversão do CreateModel. Esquema MAT das empresas já existentes (P2).
         migrations.RunPython(_carregar_esquema_mat, migrations.RunPython.noop),
+        # Esquema AEF das empresas já existentes (spec 017, fase 3, R20). Mesma reversão sem ação.
+        migrations.RunPython(_carregar_esquema_aef, migrations.RunPython.noop),
     ]

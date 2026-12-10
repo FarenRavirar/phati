@@ -199,6 +199,56 @@ def test_administrador_de_outra_empresa_e_regra_inexistente_nao_alteram(cenario,
         alterar_regra(admin_y, 999_999_999, parametros={'alvo': 'A', 'soma': ['B'], 'tolerancia': 5}, severidade='erro_grave')
 
 
+def test_aprovacao_na_empresa_inteira_cria_e_altera_tolerancia_e_severidade(cenario, fabrica_pessoa, conceder_direto):
+    # Positivo (correção do mantenedor, 2026-12-10): `tornar_revisao_vigente` na empresa inteira cria e altera regra com
+    # tolerância e severidade pelo serviço; a alteração grava a versão 2 e arquiva a 1.
+    aprovadora = fabrica_pessoa('Aprovadora de regra')
+    conceder_direto(aprovadora, _cargo_com(cenario.x, 'curador', ['tornar_revisao_vigente']), cenario.x)
+    regra = criar_regra(aprovadora, cenario.x.pk, codigo='fech_aprov', tipo='fechamento', parametros={
+        'alvo': 'A', 'soma': ['B'], 'tolerancia': 1}, severidade='alerta_de_regra')
+    nova = alterar_regra(aprovadora, regra.pk, parametros={'alvo': 'A', 'soma': ['B'], 'tolerancia': 2}, severidade='erro_grave')
+    assert (regra.versao, nova.versao, nova.parametros['tolerancia'], nova.severidade) == (1, 2, 2, 'erro_grave')
+
+
+def test_escopo_de_fazenda_nao_cria_nem_altera_regra_da_empresa(cenario, fabrica_pessoa, conceder_direto):
+    # Negativo (correção do mantenedor, 2026-12-10, por serviço): aprovação só na f1, ou Administrador só da f1, da mesma
+    # empresa, não criam nem alteram regra da empresa.
+    admin_x = fabrica_pessoa('Administradora X de regra de fazenda')
+    conceder_direto(admin_x, cenario.cargos_x['administrador'], cenario.x)
+    regra = criar_regra(admin_x, cenario.x.pk, codigo='fech_so_fazenda', tipo='fechamento', parametros={
+        'alvo': 'A', 'soma': ['B'], 'tolerancia': 1}, severidade='alerta_de_regra')
+    aprovadora_f1 = fabrica_pessoa('Aprovadora só da f1 de regra')
+    conceder_direto(aprovadora_f1, _cargo_com(cenario.x, 'curador', ['tornar_revisao_vigente']), cenario.f1)
+    admin_f1 = fabrica_pessoa('Administradora só da f1 de regra')
+    conceder_direto(admin_f1, cenario.cargos_x['administrador'], cenario.f1)
+    for pessoa in (aprovadora_f1, admin_f1):
+        with pytest.raises(RegraNaoPermitida):
+            criar_regra(pessoa, cenario.x.pk, codigo='fech_intrusa_f1', tipo='fechamento', parametros={
+                'alvo': 'A', 'soma': ['B'], 'tolerancia': 1}, severidade='alerta_de_regra')
+        with pytest.raises(RegraNaoPermitida):
+            alterar_regra(pessoa, regra.pk, parametros={'alvo': 'A', 'soma': ['B'], 'tolerancia': 9}, severidade='erro_grave')
+    regra.refresh_from_db()
+    assert (regra.versao, regra.parametros['tolerancia']) == (1, 1)  # nada mudou
+    assert not Regra.objects.filter(codigo='fech_intrusa_f1').exists()
+
+
+def test_aprovacao_de_outra_empresa_nao_cria_nem_altera_regra(cenario, fabrica_pessoa, conceder_direto):
+    # Negativo (A26, C4): aprovação só na empresa Y não serve para regra da X, em criar nem em alterar (por serviço).
+    admin_x = fabrica_pessoa('Administradora X de regra')
+    conceder_direto(admin_x, cenario.cargos_x['administrador'], cenario.x)
+    regra = criar_regra(admin_x, cenario.x.pk, codigo='fech_outra', tipo='fechamento', parametros={
+        'alvo': 'A', 'soma': ['B'], 'tolerancia': 1}, severidade='alerta_de_regra')
+    aprovadora_y = fabrica_pessoa('Aprovadora de outra empresa de regra')
+    conceder_direto(aprovadora_y, _cargo_com(cenario.y, 'curador', ['tornar_revisao_vigente']), cenario.fy)
+    with pytest.raises(RegraNaoPermitida):
+        criar_regra(aprovadora_y, cenario.x.pk, codigo='fech_intrusa', tipo='fechamento', parametros={
+            'alvo': 'A', 'soma': ['B'], 'tolerancia': 1}, severidade='alerta_de_regra')
+    with pytest.raises(RegraNaoPermitida):
+        alterar_regra(aprovadora_y, regra.pk, parametros={'alvo': 'A', 'soma': ['B'], 'tolerancia': 5}, severidade='erro_grave')
+    regra.refresh_from_db()
+    assert (regra.versao, regra.parametros['tolerancia']) == (1, 1)  # nada mudou
+
+
 def test_entrada_invalida_e_recusada_com_motivo(cenario, fabrica_pessoa, conceder_direto):
     admin = fabrica_pessoa('Administradora')
     conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
