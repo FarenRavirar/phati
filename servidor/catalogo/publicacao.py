@@ -327,6 +327,17 @@ class ExcecaoDaPublicacao(NamedTuple):
     erros_vistos: tuple = ()
 
 
+def _conferir_hash_visto(pessoa, revisao, excecao):
+    """Com revisão em análise já existente (ALTO-2; achado CodeRabbit 3): exceção exige o hash visto, e ele tem de bater com as
+    regras atuais. Sem revisão antes da publicação, não há hash: o hash inclui o pk da revisão, e a recusa desfaz a revisão
+    criada nesta transação, então a próxima tentativa teria outro pk. Nesse caso `erros_vistos` é a prova (fail-closed)."""
+    hash_visto = excecao.entrada_hash_vista
+    if excecao.justificativa is not AUSENTE and hash_visto is AUSENTE:
+        raise RecusaRevisao(['recarregue a página: a exceção precisa das regras que a tela mostrou'], codigo='execucao')
+    if hash_visto is not AUSENTE and hash_visto != motor.hash_da_entrada_atual(pessoa, revisao):
+        raise RecusaRevisao(['as regras mudaram desde a execução vista: recarregue a página'], codigo='execucao')
+
+
 def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, alvo=AlvoDaPublicacao(), ocultos=(), nos=(),
                    coluna_no=AUSENTE, limite=AUSENTE, coluna_cultura=AUSENTE, sistema_confirmado=False, agora=None,
                    excecao=ExcecaoDaPublicacao()):
@@ -341,7 +352,8 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, alvo=AlvoDaPublica
     `agora` (opcional) é tomado depois da trava: a espera pela trava conta para a expiração (R12).
     `excecao`: erro grave sem `excecao.justificativa` recusa; com ela, só a base administrador aceita (R10).
     `excecao.entrada_hash_vista` é o hash das regras que a tela mostrou: se a revisão mudou depois, recusa (ALTO-2). Com
-    `excecao.justificativa`, o hash é obrigatório: ausente recusa antes de gravar a exceção (achado CodeRabbit 3).
+    revisão em análise já existente e `excecao.justificativa`, o hash é obrigatório: ausente recusa antes de gravar a exceção
+    (achado CodeRabbit 3). Sem revisão antes da publicação, o hash não existe (ver `_conferir_hash_visto`).
     `excecao.chave` é a chave de envio da exceção: o reenvio não duplica (ver `aceitar_erros_graves_da_publicacao`).
     `excecao.erros_vistos` são as linhas de erro grave da recusa anterior: a exceção só vale sobre elas (fail-closed; vazio
     recusa erro grave do próprio envio, que a tela não mostrou).
@@ -357,17 +369,13 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, alvo=AlvoDaPublica
         atributos = _conferir_previa(previa, completa, ocultos, sistema_confirmado)
         camada = _camada_da_publicacao(estudo, alvo.camada_id, completa.metadados.obrigatorios['nome'])
         try:
-            revisao = revisao_em_analise(estudo) or abrir_em_analise(estudo, pessoa)
+            existente = revisao_em_analise(estudo)
+            revisao = existente or abrir_em_analise(estudo, pessoa)
             # Trava da empresa antes de qualquer leitura de cruzamento (hash e execução abaixo lêem outras matrículas): a mesma
             # de `tornar_vigente`, não outra. Sem ela, uma publicação com exceção passaria sem ver a aprovação concorrente.
             modulo_revisao._serializar_aprovacoes_da_empresa(envio.empresa_id)
-            hash_visto = excecao.entrada_hash_vista
-            # Fail-closed (achado CodeRabbit 3): com justificativa de exceção, o hash visto é obrigatório e vem antes de
-            # qualquer gravação de exceção. Publicação sem exceção segue aceita sem hash.
-            if excecao.justificativa is not AUSENTE and hash_visto is AUSENTE:
-                raise RecusaRevisao(['recarregue a página: a exceção precisa das regras que a tela mostrou'], codigo='execucao')
-            if hash_visto is not AUSENTE and hash_visto != motor.hash_da_entrada_atual(pessoa, revisao):
-                raise RecusaRevisao(['as regras mudaram desde a execução vista: recarregue a página'], codigo='execucao')
+            if existente is not None:
+                _conferir_hash_visto(pessoa, revisao, excecao)
             item_anterior = ItemRevisao.objects.filter(revisao=revisao, camada=camada).first()
             esperada_id = _camada_esperada_efetiva(camada, estudo, alvo.camada_esperada_id, pessoa)
             camada_esperada = validar_camada_esperada(esperada_id, envio.empresa_id, estudo, previa.tipo)
