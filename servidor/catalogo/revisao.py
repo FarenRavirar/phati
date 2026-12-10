@@ -540,31 +540,54 @@ def registrar_excecao(pessoa, revisao, resultado_id, justificativa, *, chave_env
         _conferir_permissao(pessoa, 'tornar_revisao_vigente', estudo)
         _conferir_estudo_ativo(estudo)
         revisao = _travar_revisao(RevisaoEstudo(pk=revisao.pk))
-        if chave_envio is not None:
-            # Chave de outra revisão da mesma empresa recusa sem devolver a exceção alheia (CodeRabbit).
-            repetida = ExcecaoRegra.objects.filter(empresa_id=revisao.empresa_id, chave_envio=chave_envio).first()
-            if repetida is not None and repetida.revisao_id != revisao.pk:
-                raise RecusaRevisao(['chave de envio já usada em outra revisão'])
-            if repetida is not None:
-                return repetida
-        resultado = ResultadoRegra.objects.select_related('execucao', 'regra').filter(
-            pk=resultado_id, execucao__alvo_revisao_id=revisao.pk).first()
-        if resultado is None:
-            raise RecusaRevisao(['resultado não encontrado nesta revisão'])
+        repetida = _excecao_da_chave(revisao, chave_envio)
+        if repetida is not None:
+            return repetida
+        resultado = _resultado_da_revisao(revisao, resultado_id)
         ja_aceito = ExcecaoRegra.objects.filter(resultado=resultado).first()
         if ja_aceito is not None:
             return ja_aceito
-        if revisao.estado != ESTADO_EM_ANALISE:
-            raise RecusaRevisao(['só revisão em análise recebe exceção'])
-        if resultado.estado == ATENDIDO or resultado.severidade == motor.INFORMACAO:
-            raise RecusaRevisao(['só alerta ou erro grave não atendido pede exceção'])
-        if resultado.severidade == motor.ERRO_GRAVE and not motor.pode_decidir_erro_grave_e_tolerancia(
-                pessoa, revisao.empresa_id):
-            raise motor.RegraNaoPermitida()
-        if resultado.execucao.entrada_hash != motor.hash_da_entrada_atual(pessoa, revisao):
-            raise RecusaRevisao(['execução desatualizada: a revisão mudou depois das regras; execute de novo'],
-                                codigo='execucao')
-        return _criar_excecao(pessoa, revisao, resultado, texto, chave_envio)
+        _conferir_pode_excecao(pessoa, revisao, resultado)
+        try:
+            with transaction.atomic():  # savepoint: a colisão de chave não derruba a transação de quem chama (R14)
+                return _criar_excecao(pessoa, revisao, resultado, texto, chave_envio)
+        except IntegrityError:
+            # Corrida: outra transação gravou a mesma chave depois da checagem acima. Relê e aplica a mesma regra de revisão.
+            repetida = _excecao_da_chave(revisao, chave_envio)
+            if repetida is None:
+                raise
+            return repetida
+
+
+def _excecao_da_chave(revisao, chave_envio):
+    """Exceção gravada com esta chave, se a mesma revisão a gravou. Chave de outra revisão da mesma empresa recusa, sem
+    devolver a exceção alheia (CodeRabbit)."""
+    if chave_envio is None:
+        return None
+    repetida = ExcecaoRegra.objects.filter(empresa_id=revisao.empresa_id, chave_envio=chave_envio).first()
+    if repetida is not None and repetida.revisao_id != revisao.pk:
+        raise RecusaRevisao(['chave de envio já usada em outra revisão'])
+    return repetida
+
+
+def _resultado_da_revisao(revisao, resultado_id):
+    resultado = ResultadoRegra.objects.select_related('execucao', 'regra').filter(
+        pk=resultado_id, execucao__alvo_revisao_id=revisao.pk).first()
+    if resultado is None:
+        raise RecusaRevisao(['resultado não encontrado nesta revisão'])
+    return resultado
+
+
+def _conferir_pode_excecao(pessoa, revisao, resultado):
+    """Estado da revisão, tipo do resultado, base para erro grave e execução atual (R10, R13, T05.4)."""
+    if revisao.estado != ESTADO_EM_ANALISE:
+        raise RecusaRevisao(['só revisão em análise recebe exceção'])
+    if resultado.estado == ATENDIDO or resultado.severidade == motor.INFORMACAO:
+        raise RecusaRevisao(['só alerta ou erro grave não atendido pede exceção'])
+    if resultado.severidade == motor.ERRO_GRAVE and not motor.pode_decidir_erro_grave_e_tolerancia(pessoa, revisao.empresa_id):
+        raise motor.RegraNaoPermitida()
+    if resultado.execucao.entrada_hash != motor.hash_da_entrada_atual(pessoa, revisao):
+        raise RecusaRevisao(['execução desatualizada: a revisão mudou depois das regras; execute de novo'], codigo='execucao')
 
 
 def _criar_excecao(pessoa, revisao, resultado, texto, chave_envio):

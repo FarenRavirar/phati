@@ -65,8 +65,10 @@ garantir_imagem() {
   ( while sleep 30; do echo "[testes-python] build em andamento $(date +%T) carga=$(cut -d' ' -f1-3 /proc/loadavg)" >&2; done ) &
   heartbeat=$!
   docker build --quiet --cpu-quota=50000 --tag "$tag" "$contexto" >/dev/null || rc=$?
-  kill "$heartbeat" 2>/dev/null || true
+  # Enquanto o pai ainda está ativo: encerra os filhos do heartbeat (o `sleep 30`), depois o próprio, e espera a colheita.
   pkill -P "$heartbeat" 2>/dev/null || true
+  kill "$heartbeat" 2>/dev/null || true
+  wait "$heartbeat" 2>/dev/null || true
   return "$rc"
 }
 
@@ -92,9 +94,9 @@ subir_banco_descartavel() {
   garantir_imagem "$imagem" "$RAIZ/servidor/banco"
   # Registra o nome antes de criar: se a espera, a porta ou os papéis falharem, a limpeza ainda remove o contêiner.
   BANCO_CONTEINER="$nome"
-  docker run -d --rm --name "$nome" --label "phati.teste=${PHATI_RUN_ID:-$$}" \
+  docker run -d --rm --name "$nome" --label "phati.teste=${PHATI_RUN_ID:-$$}" --label "phati.teste.prazo=$(prazo_da_corrida)" \
     --cpus "$PHATI_LIMITE_BANCO_CPUS" --memory "${PHATI_LIMITE_BANCO_MEM_MB}m" --memory-swap "${PHATI_LIMITE_BANCO_MEM_MB}m" \
-    --cpu-shares 256 \
+    --cpu-shares "$PHATI_LIMITE_CPU_SHARES" \
     -e POSTGRES_PASSWORD="$(segredo_hex)" \
     -p "127.0.0.1::5432" \
     -v "$RAIZ/servidor/banco/papeis.sql:/papeis.sql:ro" \
@@ -126,7 +128,23 @@ subir_banco_descartavel() {
   BANCO_SENHA_REPLICADOR="$valor_replicador"
 }
 
-# Todo contêiner do runner leva a label phati.teste=<id da corrida>. A limpeza é sempre por label, nunca por nome
+# Prazo próprio da corrida: agora + timeout da corrida + folga. Gravado como label phati.teste.prazo em cada contêiner.
+prazo_da_corrida() {
+  echo $(( $(date +%s) + PHATI_LIMITE_TIMEOUT_SEG + 300 ))
+}
+
+# rc final do pytest. 124 (do próprio `timeout`) ou 137 (depois do --kill-after) só viram timeout se a execução mediu
+# pelo menos o limite; caso contrário o rc passa intacto. Duração e limite vêm de quem chamou, não do tempo total.
+rc_do_pytest() {
+  local rc="$1" duracao="$2" limite="$3"
+  if (( (rc == 124 || rc == 137) && duracao >= limite )); then
+    echo 124
+  else
+    echo "$rc"
+  fi
+}
+
+# Todo contêiner do runner leva a label phati.teste=<pid do supervisor> e phati.teste.prazo=<epoch>. A limpeza é sempre por label, nunca por nome
 # (contêiner sem a label não é tocado: phati-app_*, banco*, pgb*, nginx, cloudflared e valheim ficam de fora).
 remover_por_label() {
   local id="$1" conteiner
@@ -138,16 +156,19 @@ remover_por_label() {
   return 0
 }
 
-# Reaper: no início, remove contêineres com a label phati.teste mais velhos que o limite (segundos). Sem a label, não toca.
+# Reaper: remove só contêiner de corrida abandonada. Abandonada = o supervisor (label phati.teste = pid) não existe mais,
+# OU o prazo gravado pela PRÓPRIA corrida já passou. Corrida ativa com prazo diferente é preservada; contêiner sem as
+# duas labels não é tocado. Não usa o timeout da corrida atual: cada contêiner carrega o seu.
 reaper_contineres() {
-  local limite="$1" conteiner criado criado_ts agora
+  local conteiner info pid prazo agora
   agora="$(date +%s)"
   while read -r conteiner; do
     [[ -n "$conteiner" ]] || continue
-    criado="$(docker inspect -f '{{.Created}}' "$conteiner" 2>/dev/null || true)"
-    [[ -n "$criado" ]] || continue
-    criado_ts="$(date -d "$criado" +%s 2>/dev/null || echo "$agora")"
-    if (( agora - criado_ts > limite )); then
+    info="$(docker inspect -f '{{index .Config.Labels "phati.teste"}}|{{index .Config.Labels "phati.teste.prazo"}}' "$conteiner" 2>/dev/null || true)"
+    pid="${info%%|*}"
+    prazo="${info#*|}"
+    [[ "$pid" =~ ^[0-9]+$ && "$prazo" =~ ^[0-9]+$ ]] || continue
+    if ! kill -0 "$pid" 2>/dev/null || (( agora > prazo )); then
       docker rm -f "$conteiner" >/dev/null 2>&1 || true
     fi
   done < <(docker ps -aq --filter label=phati.teste 2>/dev/null || true)

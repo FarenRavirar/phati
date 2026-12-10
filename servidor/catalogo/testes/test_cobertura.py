@@ -206,3 +206,63 @@ def test_par_declarado_com_geometria_invalida_continua_erro_grave(mundo):
 ])
 def test_versao_do_geos_e_lida_ou_recusada(texto, esperado):
     assert cobertura._versao_de_texto(texto) == esperado
+
+
+def test_sobreposicao_acima_do_teto_vira_nao_verificado_e_nunca_lista_parcial(mundo, settings):
+    # CodeRabbit R2: par não declarado acima do teto: a consulta para e o motor não decide com lista parcial: nao_verificado.
+    settings.REGRAS_TETO_PARES = 0
+    _camada(mundo, 'AEF', [(_poligono(0, 0, 2, 1), {})])
+    _camada(mundo, 'AEF_ABERTA', [(_poligono(0, 0, GRAU + 0.001, GRAU), {})])
+    _camada(mundo, 'ARD', [(_poligono(GRAU - 0.002, 0, 2 * GRAU, GRAU), {})])
+    regra = _regra(mundo, 'fech_sob', 'fechamento', {
+        'alvo': 'AEF', 'soma': ['AEF_ABERTA', 'ARD'], 'classes': ['AEF_ABERTA', 'ARD'], 'tolerancia': TOLERANCIA_M2,
+    })
+    resultado = _resultado(executar_regras(mundo.pessoa, _revisao(mundo), [regra]), 'fech_sob')
+    # A agregação mantém o não atendido da área (a soma conta a faixa sobreposta duas vezes) e junta o motivo do teto:
+    # nunca `atendido` com lista parcial.
+    assert resultado.estado != 'atendido'
+    assert 'pares de sobreposição acima do teto: não há lista completa' in resultado.motivo
+
+
+
+def _ids_da_versao(versao):
+    return list(Feicao.objects.filter(versao=versao).order_by('pk').values_list('pk', flat=True))
+
+
+def test_pares_da_mesma_classe_nao_consomem_o_teto_do_cruzamento(mundo):
+    # CodeRabbit R2: três feições da mesma classe se cruzam entre si e só uma cruza a outra classe. Com teto 1, o cruzamento
+    # elegível é 1 par: não estoura. Pares da mesma classe não contam.
+    versao_arde = _camada(mundo, 'ARD', [(_poligono(0, 0, 0.5, 0.5), {}), (_poligono(0, 0, 0.5, 0.5), {}),
+                                         (_poligono(0, 0, 1, 1), {})])
+    versao_aef = _camada(mundo, 'AEF_ABERTA', [(_poligono(0.6, 0.6, 2, 2), {})])
+    classe_ard, classe_aef = mundo.ces['ARD'].pk, mundo.ces['AEF_ABERTA'].pk
+    feicoes = [(i, classe_ard) for i in _ids_da_versao(versao_arde)] + [(i, classe_aef) for i in _ids_da_versao(versao_aef)]
+    pares, estourou = cobertura.pares_sobrepostos(feicoes, set(), 1)
+    assert estourou is False
+    assert len(pares) == 1
+
+
+def test_par_de_classes_declarado_sai_da_contagem_no_banco(mundo):
+    versao_arde = _camada(mundo, 'ARD', [(_poligono(0, 0, 1, 1), {})])
+    versao_aef = _camada(mundo, 'AEF_ABERTA', [(_poligono(0.5, 0.5, 2, 2), {})])
+    classe_ard, classe_aef = mundo.ces['ARD'].pk, mundo.ces['AEF_ABERTA'].pk
+    feicoes = [(_ids_da_versao(versao_arde)[0], classe_ard), (_ids_da_versao(versao_aef)[0], classe_aef)]
+    declarado = {tuple(sorted((classe_ard, classe_aef)))}
+    assert cobertura.pares_sobrepostos(feicoes, declarado, 10) == ([], False)
+    assert cobertura.pares_sobrepostos(feicoes, set(), 10)[0] != []
+
+
+def test_feicao_de_par_declarado_encostando_em_feicao_nao_isenta_vira_nao_verificado(mundo):
+    # CodeRabbit R1: o par declarado isenta só as próprias feições. Uma terceira feição que encosta numa delas não tem aresta
+    # verificável: nao_verificado, nunca atendido.
+    soma = _sobreposta_e_declarada() + [('OUTRA', _poligono(2 * GRAU, 0, 3 * GRAU, GRAU))]
+    execucao = _cobertura_com_par_declarado(mundo, soma)
+    resultado = _resultado(execucao, 'cob_aef')
+    assert resultado.estado == 'nao_verificado'
+    assert resultado.motivo.startswith('feição de par declarado encosta em feição não isenta')
+
+
+def test_par_declarado_sem_vizinho_nao_isento_continua_atendido(mundo):
+    # Positivo (R1): o par declarado isenta a aresta das próprias feições e a classe sobreposta entra uma vez.
+    execucao = _cobertura_com_par_declarado(mundo, _sobreposta_e_declarada())
+    assert _resultado(execucao, 'cob_aef').estado == 'atendido'

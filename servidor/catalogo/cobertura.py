@@ -72,18 +72,75 @@ def _bordas_invalidas(ids):
         return consulta.fetchone()[0]
 
 
-def pares_sobrepostos(ids):
-    """Pares (a, b), a < b, de feições de `ids` cujas áreas se cruzam (interiores). Junção com o índice espacial (`&&`)."""
-    if not ids:
-        return []
+def pares_sobrepostos(feicoes, declaradas, limite):
+    """Pares (a, b), a < b, de feições de classes diferentes que se cruzam e cujo par de classes não está declarado (R17).
+
+    `feicoes`: pares (id, classe), sem classe nula. `declaradas`: conjunto de pares de classes (menor, maior). A elegibilidade
+    (classes diferentes, não declarado) é filtrada no banco, antes do `LIMIT`: pares da mesma classe não consomem o teto
+    (CodeRabbit R2). Devolve `(pares, estourou)`; com mais de `limite` pares elegíveis, para em `limite + 1` e `estourou` é
+    True, e quem chama trata como não verificado (nunca lista parcial). Junção com o índice espacial (`&&`)."""
+    if len(feicoes) < 2:
+        return [], False
+    ids = [i for i, _ in feicoes]
+    classes = [c for _, c in feicoes]
+    lo = [min(a, b) for a, b in declaradas]
+    hi = [max(a, b) for a, b in declaradas]
     with connection.cursor() as consulta:
         consulta.execute(
-            sql.SQL('SELECT a.id, b.id FROM {tabela} a JOIN {tabela} b ON a.id < b.id AND a.geometria && b.geometria '
-                    "AND ST_Relate(a.geometria, b.geometria, 'T********') "
-                    'WHERE a.id = ANY(%s) AND b.id = ANY(%s)').format(tabela=TABELA),
-            [ids, ids],
+            sql.SQL(
+                'SELECT a.id, b.id FROM unnest(%s::bigint[], %s::bigint[]) AS fa(id, cls) '
+                'JOIN {tabela} a ON a.id = fa.id '
+                'JOIN unnest(%s::bigint[], %s::bigint[]) AS fb(id, cls) ON fb.id > fa.id '
+                'JOIN {tabela} b ON b.id = fb.id AND a.geometria && b.geometria '
+                "AND ST_Relate(a.geometria, b.geometria, 'T********') "
+                'WHERE fa.cls <> fb.cls '
+                'AND NOT EXISTS (SELECT 1 FROM unnest(%s::bigint[], %s::bigint[]) d(lo, hi) '
+                '  WHERE d.lo = LEAST(fa.cls, fb.cls) AND d.hi = GREATEST(fa.cls, fb.cls)) '
+                'ORDER BY a.id, b.id LIMIT %s'
+            ).format(tabela=TABELA),
+            [ids, classes, ids, classes, lo, hi, limite + 1],
         )
-        return consulta.fetchall()
+        pares = consulta.fetchall()
+    return pares[:limite], len(pares) > limite
+
+
+def isentos_por_par_declarado(feicoes, declaradas):
+    """Ids das feições que se cruzam com outra de classe diferente e par de classes declarado (R17). Só essas são isentas da
+    checagem de aresta (CodeRabbit R1): o resto da soma continua verificado."""
+    if len(feicoes) < 2 or not declaradas:
+        return []
+    ids = [i for i, _ in feicoes]
+    classes = [c for _, c in feicoes]
+    lo = [min(a, b) for a, b in declaradas]
+    hi = [max(a, b) for a, b in declaradas]
+    with connection.cursor() as consulta:
+        consulta.execute(
+            sql.SQL(
+                'SELECT DISTINCT a.id FROM unnest(%s::bigint[], %s::bigint[]) AS fa(id, cls) '
+                'JOIN {tabela} a ON a.id = fa.id '
+                'JOIN unnest(%s::bigint[], %s::bigint[]) AS fb(id, cls) ON fb.id <> fa.id AND fb.cls <> fa.cls '
+                'JOIN {tabela} b ON b.id = fb.id AND a.geometria && b.geometria '
+                "AND ST_Relate(a.geometria, b.geometria, 'T********') "
+                'WHERE EXISTS (SELECT 1 FROM unnest(%s::bigint[], %s::bigint[]) d(lo, hi) '
+                '  WHERE d.lo = LEAST(fa.cls, fb.cls) AND d.hi = GREATEST(fa.cls, fb.cls))'
+            ).format(tabela=TABELA),
+            [ids, classes, ids, classes, lo, hi],
+        )
+        return [linha[0] for linha in consulta.fetchall()]
+
+
+def algum_toca(ids_a, ids_b):
+    """True se alguma feição de `ids_a` encosta ou cruza alguma de `ids_b` (`ST_Intersects`, com índice)."""
+    if not ids_a or not ids_b:
+        return False
+    with connection.cursor() as consulta:
+        consulta.execute(
+            sql.SQL('SELECT 1 FROM {tabela} a JOIN {tabela} b ON b.id = ANY(%s) AND b.id <> a.id '
+                    'AND a.geometria && b.geometria AND ST_Intersects(a.geometria, b.geometria) '
+                    'WHERE a.id = ANY(%s) LIMIT 1').format(tabela=TABELA),
+            [ids_b, ids_a],
+        )
+        return consulta.fetchone() is not None
 
 
 def _lacuna_e_excesso(ids_alvo, ids_soma, sobreposicao_permitida):
@@ -104,7 +161,7 @@ def _lacuna_e_excesso(ids_alvo, ids_soma, sobreposicao_permitida):
         return consulta.fetchone()
 
 
-def verificar_cobertura(ids_alvo, ids_soma, tolerancia, sobreposicao_permitida=False):
+def verificar_cobertura(ids_alvo, ids_soma, tolerancia, sobreposicao_permitida=False, ids_isentos=()):
     """Cobertura do alvo pela soma. `tolerancia` é área em m² (a unidade de `_comparar_areas`); distância, se houver, em metros.
 
     `sobreposicao_permitida`: a soma tem par declarado de sobreposição (R17). O motor já recusou sobreposição indevida antes
@@ -121,8 +178,12 @@ def verificar_cobertura(ids_alvo, ids_soma, tolerancia, sobreposicao_permitida=F
         return _nao_verificado(f'GEOS {geos[0]}.{geos[1]} < 3.12: ST_CoverageInvalidEdges indisponível')
     if _geometrias_invalidas(ids_alvo + ids_soma):
         return Cobertura(NAO_ATENDIDO, 'geometria inválida: cobertura não calculada', erro_grave=True)
-    if not sobreposicao_permitida:
-        bordas = _bordas_invalidas(ids_soma)
+    # Aresta: checada em toda a soma, menos as feições isentas do par declarado (`ids_isentos`, CodeRabbit R1). Sem par
+    # declarado, `ids_isentos` é vazio e a checagem é a de antes.
+    isentos = set(ids_isentos)
+    verificaveis = [i for i in ids_soma if i not in isentos]
+    if verificaveis:
+        bordas = _bordas_invalidas(verificaveis)
         if bordas:
             # Medido (2026-12-09, PostGIS 3.7.0 / GEOS 3.15.1): ST_CoverageUnion sobre polígonos sobrepostos dá
             # "TopologyException: side location conflict", então sem par declarado a sobreposição é alerta, sem área.

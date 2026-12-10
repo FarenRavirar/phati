@@ -234,9 +234,9 @@ SQL_EXECUCAO = (
     'INSERT INTO catalogo_execucao_validacao (empresa_id, fazenda_id, alvo_revisao_id, executada_em, entrada_hash, versao_regras) '
     'VALUES (%s, %s, %s, now(), %s, 1)'
 )
-SQL_RESULTADO = (
-    'INSERT INTO catalogo_resultado_regra (empresa_id, execucao_id, regra_id, severidade, estado, motivo, detalhe) '
-    "VALUES (%s, %s, %s, 'alerta_de_regra', 'atendido', '', '{}')"
+SQL_RESULTADO = (  # `alvo_revisao_id` copiado da execução, como o motor faz (R3); o último parâmetro é o id da execução
+    'INSERT INTO catalogo_resultado_regra (empresa_id, execucao_id, regra_id, alvo_revisao_id, severidade, estado, motivo, detalhe) '
+    "VALUES (%s, %s, %s, (SELECT alvo_revisao_id FROM catalogo_execucao_validacao WHERE id = %s), 'alerta_de_regra', 'atendido', '', '{}')"
 )
 SQL_EXCECAO = (
     'INSERT INTO catalogo_excecao_regra (empresa_id, fazenda_id, revisao_id, resultado_id, justificativa, registrada_por_id, '
@@ -282,7 +282,7 @@ def test_escopo_so_de_fazenda_grava_execucao_resultado_e_excecao_da_propria_faze
 
     # Positivo: a fazenda da própria concessão aceita execução, resultado e exceção.
     assert _gravou_como_app(SQL_EXECUCAO, (cenario.x.pk, cenario.f1.pk, rev_f1.pk, 'd' * 64), **so_f1)
-    assert _gravou_como_app(SQL_RESULTADO, (cenario.x.pk, exec_f1.pk, regra_a.pk), **so_f1)
+    assert _gravou_como_app(SQL_RESULTADO, (cenario.x.pk, exec_f1.pk, regra_a.pk, exec_f1.pk), **so_f1)
     res_f1 = ResultadoRegra.objects.get(execucao=exec_f1, regra=regra_a)
     assert _gravou_como_app(SQL_EXCECAO, (cenario.x.pk, cenario.f1.pk, rev_f1.pk, res_f1.pk, 'Justificativa sintética'), **so_f1)
     assert ExcecaoRegra.objects.filter(resultado=res_f1).count() == 1
@@ -290,10 +290,67 @@ def test_escopo_so_de_fazenda_grava_execucao_resultado_e_excecao_da_propria_faze
     # Negativo: outra fazenda da mesma empresa, e fazenda de outra empresa, recusadas pela RLS.
     assert not _gravou_como_app(SQL_EXECUCAO, (cenario.x.pk, cenario.f2.pk, rev_f2.pk, 'e' * 64), **so_f1)
     assert not _gravou_como_app(SQL_EXECUCAO, (cenario.y.pk, cenario.fy.pk, rev_fy.pk, 'f' * 64), **so_f1)
-    assert not _gravou_como_app(SQL_RESULTADO, (cenario.x.pk, exec_f2.pk, regra_b.pk), **so_f1)
+    assert not _gravou_como_app(SQL_RESULTADO, (cenario.x.pk, exec_f2.pk, regra_b.pk, exec_f2.pk), **so_f1)
     assert not _gravou_como_app(SQL_EXCECAO, (cenario.x.pk, cenario.f2.pk, rev_f2.pk, res_f2.pk, 'Tentativa'), **so_f1)
     assert ExcecaoRegra.objects.filter(resultado=res_f2).count() == 0
 
     # Controle: quem tem o escopo da empresa inteira continua gravando na fazenda 2 (a escrita da empresa não mudou).
     assert _gravou_como_app(SQL_EXECUCAO, (cenario.x.pk, cenario.f2.pk, rev_f2.pk, '1' * 64),
                             empresas=str(cenario.x.pk), empresas_de_fazendas=str(cenario.x.pk))
+
+
+# C1 (Codex, PR 163): a função `catalogo_cruzamentos_entre_matriculas` detecta o conflito com outra fazenda sob o papel `app`,
+# com escopo só na fazenda própria, e recusa quem não tem escopo na empresa. Saída: ids, fazenda e sub-área, sem geometria.
+from catalogo.testes.test_regras_acervo import _duas_matriculas_sobrepostas, mundo  # noqa: E402,F401  (fixture `mundo`)
+
+SQL_CRUZAMENTOS = (
+    'SELECT id_propria, id_outra, fazenda_outra, sub_area_outra FROM '
+    'catalogo_cruzamentos_entre_matriculas(%s, %s, %s::bigint[], %s::bigint[], %s)'
+)
+
+
+def _ids_e_classes_da_fazenda(mundo_, fazenda):
+    from catalogo.models import Feicao
+    ids = list(Feicao.objects.filter(fazenda=fazenda).order_by('pk').values_list('pk', flat=True))
+    return ids, [mundo_.ces['MAT'].pk] * len(ids)
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_cruzamento_sob_papel_app_com_escopo_so_f1_detecta_conflito_com_f2(catalogo_da_corrida, cenario, mundo):
+    _duas_matriculas_sobrepostas(mundo)
+    ids, classes = _ids_e_classes_da_fazenda(mundo, cenario.f1)
+    with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
+        fixar_contexto(consulta, '', '', str(cenario.x.pk), str(cenario.f1.pk))
+        consulta.execute(SQL_CRUZAMENTOS, [cenario.x.pk, cenario.f1.pk, ids, classes, 10])
+        linhas = consulta.fetchall()
+    assert linhas, 'a RLS não pode esconder o conflito com a outra fazenda da empresa'
+    assert {linha[2] for linha in linhas} == {cenario.f2.pk}  # a fazenda de fora aparece só como id de fazenda, sem geometria
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_cruzamento_sem_escopo_na_empresa_e_recusado_pelo_banco(catalogo_da_corrida, cenario, mundo):
+    # Negativo: escopo só na empresa Y não consulta a empresa X (fail-closed: erro, nunca lista vazia).
+    _duas_matriculas_sobrepostas(mundo)
+    ids, classes = _ids_e_classes_da_fazenda(mundo, cenario.f1)
+    with pytest.raises(DatabaseError), transaction.atomic(using='app'), connections['app'].cursor() as consulta:
+        fixar_contexto(consulta, '', '', str(cenario.y.pk), str(cenario.fy.pk))
+        consulta.execute(SQL_CRUZAMENTOS, [cenario.x.pk, cenario.f1.pk, ids, classes, 10])
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_reversao_remove_a_funcao_e_a_recriacao_a_devolve(catalogo_da_corrida, cenario):
+    migracao_ = importlib.import_module('catalogo.migrations.0009_regras_e_marca_atributo')
+    existe = "SELECT count(*) FROM pg_proc WHERE proname = 'catalogo_cruzamentos_entre_matriculas'"
+    with connection.cursor() as consulta:
+        consulta.execute(existe)
+        assert consulta.fetchone() == (1,)
+    with connection.schema_editor() as editor:
+        migracao_._desfazer_funcao_cruzamentos(None, editor)
+    with connection.cursor() as consulta:
+        consulta.execute(existe)
+        assert consulta.fetchone() == (0,)
+    with connection.schema_editor() as editor:
+        migracao_._funcao_cruzamentos(None, editor)
+    with connection.cursor() as consulta:
+        consulta.execute(existe)
+        assert consulta.fetchone() == (1,)

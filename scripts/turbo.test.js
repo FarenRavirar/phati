@@ -387,7 +387,7 @@ function executavel(caminho, conteudo) {
 function prepararScripts(pasta) {
   fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
   // A trava (trava-suite.js) é chamada pelos runners: o fixture precisa dela, senão o runner quebra antes do teste.
-  for (const nome of ['lib.sh', 'testes-python.sh', 'testes-navegador.sh', 'trava-suite.js', 'alvos-navegador.js']) {
+  for (const nome of ['lib.sh', 'limites.js', 'testes-python.sh', 'testes-navegador.sh', 'trava-suite.js', 'alvos-navegador.js']) {
     fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
   }
 }
@@ -725,6 +725,7 @@ test('testes-python.sh encerra no SIGTERM sem iniciar o runner depois da limpeza
     executavel(path.join(bin, 'docker'), `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 case "$1" in
+  image) case "$*" in *phati-teste-turbo-pytest-runner*) exit 1 ;; esac ;;
   build) sleep "\${FAKE_BUILD_SLEEP:-0.6}" ;;
   port) printf '127.0.0.1:54321\\n' ;;
 esac
@@ -783,7 +784,7 @@ exit 3
 // Ambiente de `tipos` com a .venv da raiz: o `tipos.sh` do repo e o pyproject real, em uma pasta temporária.
 function prepararTipos(pasta) {
   fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
-  for (const nome of ['lib.sh', 'tipos.sh']) {
+  for (const nome of ['lib.sh', 'limites.js', 'tipos.sh']) {
     fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
   }
   fs.mkdirSync(path.join(pasta, 'servidor'));
@@ -964,7 +965,7 @@ function repoAfetados(baseArquivos, alteracoes) {
     fs.writeFileSync(path.join(pasta, nome), conteudo);
   };
   fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
-  for (const nome of ['lib.sh', 'testes-afetados.sh']) {
+  for (const nome of ['lib.sh', 'limites.js', 'testes-afetados.sh']) {
     fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
   }
   // A resolução do par vem do pré-commit (parEsperado): o fixture precisa do mesmo módulo.
@@ -1066,7 +1067,7 @@ test('afetados: pasta sem git recusa, porque não há escopo para ler', () => {
   const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'afetados-sem-git-'));
   try {
     fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
-    for (const nome of ['lib.sh', 'testes-afetados.sh']) {
+    for (const nome of ['lib.sh', 'limites.js', 'testes-afetados.sh']) {
       fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
     }
     const r = planoAfetados(pasta);
@@ -1237,4 +1238,13 @@ test('testes-navegador.sh sem alvo recusa antes do Docker (a trava nega a suíte
   const r = spawnSync('bash', [path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador.sh')], { cwd: RAIZ, encoding: 'utf8', env: resto, timeout: 60000 });
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /Suíte completa local negada/);
+});
+
+test('turbo.json repassa ao runner toda PHATI_TESTES_* que o limites.js lê', () => {
+  const tarefa = JSON.parse(fs.readFileSync(path.join(RAIZ, 'turbo.json'), 'utf8')).tasks['testes:python'];
+  const lidas = new Set(fs.readFileSync(path.join(RAIZ, 'scripts', 'turbo', 'limites.js'), 'utf8').match(/PHATI_TESTES_[A-Z_]+/g));
+  assert.ok(lidas.size >= 3, 'o limites.js deveria ler ao menos as três sobrescritas');
+  for (const nome of lidas) {
+    assert.ok(tarefa.env.includes(nome), `${nome} não está no env de testes:python do turbo.json (não entraria na chave de cache)`);
+  }
 });

@@ -23,7 +23,8 @@ from catalogo import envios, publicacao
 from catalogo import regras as motor
 from catalogo import revisao as modulo_revisao
 from catalogo.models import (
-    CamadaEsperada, Camada, Estudo, ExcecaoRegra, Feicao, ItemRevisao, Regra, ResultadoRegra, RevisaoEstudo, Tema, VersaoCamada,
+    CamadaEsperada, Camada, Estudo, ExcecaoRegra, ExecucaoValidacao, Feicao, ItemRevisao, Regra, ResultadoRegra, RevisaoEstudo,
+    Tema, VersaoCamada,
 )
 from catalogo.publicacao import RecusaPublicacao
 from catalogo.regras import RegraNaoPermitida
@@ -274,10 +275,23 @@ def test_usuario_sem_acao_de_vigencia_nao_registra_excecao(mundo):
 
 
 def test_resultado_de_outra_revisao_e_recusado(mundo):
+    # Negativo (CodeRabbit R15): resultado real de OUTRA revisão da mesma empresa, tentado na revisão alvo sem chave.
     _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
     _execucao(mundo)
+    outra = RevisaoEstudo.objects.create(
+        empresa=mundo.x, fazenda=mundo.cenario.f1, estudo=mundo.revisao.estudo, numero=2, criada_por=mundo.admin,
+        estado='arquivada', decidida_por=mundo.admin, decidida_em=timezone.now(), justificativa='Motivo sintético',
+    )
+    execucao_outra = ExecucaoValidacao.objects.create(
+        empresa=mundo.x, fazenda=mundo.cenario.f1, alvo_revisao=outra, entrada_hash='a' * 64, versao_regras=1,
+    )
+    resultado_outro = ResultadoRegra.objects.create(
+        empresa=mundo.x, execucao=execucao_outra, regra=Regra.objects.get(codigo='alerta_matricula'),
+        severidade='alerta_de_regra', estado='nao_verificado', motivo='sintético',
+    )
     with pytest.raises(RecusaRevisao, match='não encontrado nesta revisão'):
-        modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, 999_999_999, 'Resultado inexistente')
+        modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, resultado_outro.pk, 'Resultado de outra revisão')
+    assert not ExcecaoRegra.objects.exists()
 
 
 def test_informacao_nao_pede_excecao(mundo):
@@ -629,3 +643,60 @@ def test_mudar_a_obrigatoriedade_muda_a_entrada_da_execucao(mundo):
     antes = execucao.entrada_hash
     CamadaEsperada.objects.filter(pk=apr.pk).update(obrigatoriedade='opcional')
     assert motor.hash_da_entrada_atual(mundo.admin, mundo.revisao) != antes
+
+
+@pytest.mark.django_db(transaction=True)
+def test_corrida_de_chave_entre_estudos_distintos_grava_uma_e_recusa_a_outra(mundo, monkeypatch):
+    # CodeRabbit R14: duas revisões em análise de estudos distintos da mesma empresa, mesma chave de envio, no mesmo instante.
+    # As duas passam da checagem de chave antes de qualquer gravação; uma grava, a outra recebe colisão e é recusada
+    # (outra revisão), sem devolver a exceção alheia nem derrubar o processo.
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    resultado_1 = _resultado(mundo, 'alerta_matricula')
+    estudo_2 = Estudo.objects.create(empresa=mundo.x, fazenda=mundo.cenario.f1, tema=mundo.estudo.tema, nome='Estudo dois')
+    revisao_2 = RevisaoEstudo.objects.create(empresa=mundo.x, fazenda=mundo.cenario.f1, estudo=estudo_2, numero=1,
+                                             criada_por=mundo.admin, estado='em_analise')
+    motor.execucao_vigente(mundo.admin, revisao_2)
+    resultado_2 = ResultadoRegra.objects.get(execucao__alvo_revisao=revisao_2, regra__codigo='alerta_matricula')
+
+    original = modulo_revisao._criar_excecao
+    chegaram = threading.Event()
+    liberar = threading.Event()
+    entradas = {'n': 0}
+    trava = threading.Lock()
+
+    def pausar(*args, **kwargs):
+        with trava:
+            entradas['n'] += 1
+            if entradas['n'] == 2:
+                chegaram.set()
+        liberar.wait(timeout=30)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(modulo_revisao, '_criar_excecao', pausar)
+    chave = uuid.uuid4()
+    resultado = {}
+
+    def registrar(nome, revisao, resultado_pk, texto):
+        try:
+            resultado[nome] = modulo_revisao.registrar_excecao(mundo.admin, revisao, resultado_pk, texto, chave_envio=chave)
+        except Exception as erro:  # o erro aparece na asserção, não some na thread
+            resultado[nome] = erro
+        finally:
+            connection.close()
+
+    primeira = threading.Thread(target=registrar, args=('primeira', mundo.revisao, resultado_1.pk, 'Primeira'))
+    segunda = threading.Thread(target=registrar, args=('segunda', revisao_2, resultado_2.pk, 'Segunda'))
+    primeira.start()
+    segunda.start()
+    try:
+        assert chegaram.wait(timeout=30)
+    finally:
+        liberar.set()
+        primeira.join(timeout=60)
+        segunda.join(timeout=60)
+    gravadas = [v for v in resultado.values() if isinstance(v, ExcecaoRegra)]
+    recusadas = [v for v in resultado.values() if isinstance(v, RecusaRevisao)]
+    assert len(gravadas) == 1, resultado
+    assert len(recusadas) == 1, resultado
+    assert ExcecaoRegra.objects.filter(chave_envio=chave).count() == 1

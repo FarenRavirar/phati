@@ -191,3 +191,59 @@ def test_papel_app_nao_altera_nem_apaga_execucao_nem_resultado(catalogo_da_corri
             consulta.execute('DELETE FROM catalogo_execucao_validacao WHERE id = %s', [execucao.pk])
     assert ResultadoRegra.objects.get(pk=resultado.pk).estado == 'atendido'
     assert ExecucaoValidacao.objects.filter(pk=execucao.pk).exists()
+
+
+def test_par_de_sobreposicao_com_camada_de_outro_tema_e_recusado_pelo_banco(cenario):
+    # CodeRabbit R13: as duas camadas do par pertencem ao tema do par. Camada de outro tema: IntegrityError; o par válido passa.
+    from django.db import IntegrityError, transaction
+
+    from catalogo.models import CamadaEsperada, ParSobreposicao, Tema
+
+    tema1 = Tema.objects.create(empresa=cenario.x, nome='Tema do par')
+    tema2 = Tema.objects.create(empresa=cenario.x, nome='Outro tema')
+
+    def camada(tema, sigla):
+        return CamadaEsperada.objects.create(
+            tema=tema, empresa=cenario.x, sigla=sigla, nome=sigla, geometrias=['poligono'], obrigatoriedade='opcional',
+            ordem_cadastro=1, ordem_desenho=1,
+        )
+
+    a, b, c = camada(tema1, 'A'), camada(tema1, 'B'), camada(tema2, 'C')
+    ParSobreposicao.objects.create(empresa=cenario.x, tema=tema1, camada_a=a, camada_b=b)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        ParSobreposicao.objects.create(empresa=cenario.x, tema=tema1, camada_a=a, camada_b=c)
+
+
+def test_excecao_com_resultado_de_outra_revisao_e_recusada_pelo_banco(cenario, fabrica_pessoa):
+    # CodeRabbit R3: o resultado da exceção pertence à mesma revisão da exceção. Resultado de F2 com revisão de F1: recusado.
+    from django.db import IntegrityError, transaction
+
+    from catalogo.models import Estudo, ExcecaoRegra, ExecucaoValidacao, Regra, ResultadoRegra, RevisaoEstudo, Tema
+
+    quem = fabrica_pessoa('Quem registra a exceção')
+    regra = Regra.objects.create(empresa=cenario.x, codigo='coerencia_revisao', tipo='classificacao', parametros={'padrao': 'x'})
+
+    def alvo(fazenda):
+        tema = Tema.objects.create(empresa=cenario.x, nome=f'Tema de {fazenda.nome}')
+        estudo = Estudo.objects.create(empresa=cenario.x, fazenda=fazenda, tema=tema, nome=f'Estudo de {fazenda.nome}')
+        revisao = RevisaoEstudo.objects.create(empresa=cenario.x, fazenda=fazenda, estudo=estudo, numero=1, criada_por=quem)
+        execucao = ExecucaoValidacao.objects.create(
+            empresa=cenario.x, fazenda=fazenda, alvo_revisao=revisao, entrada_hash='b' * 64, versao_regras=1,
+        )
+        resultado = ResultadoRegra.objects.create(
+            empresa=cenario.x, execucao=execucao, regra=regra, alvo_revisao=revisao, severidade='alerta_de_regra',
+            estado='nao_atendido', detalhe={},
+        )
+        return revisao, resultado
+
+    revisao_f1, resultado_f1 = alvo(cenario.f1)
+    revisao_f2, resultado_f2 = alvo(cenario.f2)
+    with pytest.raises(IntegrityError), transaction.atomic():  # resultado com revisão que não é a da própria execução
+        ResultadoRegra.objects.create(empresa=cenario.x, execucao=ExecucaoValidacao.objects.get(alvo_revisao=revisao_f1),
+                                      regra=regra, alvo_revisao=revisao_f2, severidade='alerta_de_regra', estado='nao_atendido',
+                                      detalhe={})
+    ExcecaoRegra.objects.create(empresa=cenario.x, fazenda=cenario.f1, revisao=revisao_f1, resultado=resultado_f1,
+                                justificativa='Caso válido', registrada_por_id=quem.pk)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        ExcecaoRegra.objects.create(empresa=cenario.x, fazenda=cenario.f1, revisao=revisao_f1, resultado=resultado_f2,
+                                    justificativa='Cruzada', registrada_por_id=quem.pk)

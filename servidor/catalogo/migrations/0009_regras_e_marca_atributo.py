@@ -90,6 +90,9 @@ CHAVES_COMPOSTAS = (
     (TABELA_PAR, 'par_tema_da_empresa', '(tema_id, empresa_id)', 'catalogo_tema', '(id, empresa_id)'),
     (TABELA_PAR, 'par_camada_a_da_empresa', '(camada_a_id, empresa_id)', 'catalogo_camada_esperada', '(id, empresa_id)'),
     (TABELA_PAR, 'par_camada_b_da_empresa', '(camada_b_id, empresa_id)', 'catalogo_camada_esperada', '(id, empresa_id)'),
+    # R13 (CodeRabbit): as duas camadas do par pertencem ao tema do par (chave da camada esperada com o tema, abaixo).
+    (TABELA_PAR, 'par_camada_a_do_tema', '(camada_a_id, tema_id)', 'catalogo_camada_esperada', '(id, tema_id)'),
+    (TABELA_PAR, 'par_camada_b_do_tema', '(camada_b_id, tema_id)', 'catalogo_camada_esperada', '(id, tema_id)'),
     (TABELA_EXECUCAO, 'execucao_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
     (TABELA_EXECUCAO, 'execucao_esquema_da_empresa', '(esquema_id, empresa_id)', TABELA_ESQUEMA, '(id, empresa_id)'),
     (TABELA_EXECUCAO, 'execucao_versao_da_empresa', '(alvo_versao_id, empresa_id, fazenda_id)',
@@ -102,6 +105,10 @@ CHAVES_COMPOSTAS = (
     (TABELA_EXCECAO, 'excecao_revisao_da_empresa', '(revisao_id, empresa_id, fazenda_id)',
      'catalogo_revisao_estudo', '(id, empresa_id, fazenda_id)'),
     (TABELA_EXCECAO, 'excecao_resultado_da_empresa', '(resultado_id, empresa_id)', TABELA_RESULTADO, '(id, empresa_id)'),
+    # CodeRabbit R3: o resultado pertence à revisão da exceção (e a execução, à revisão do resultado).
+    (TABELA_RESULTADO, 'resultado_execucao_da_revisao', '(execucao_id, alvo_revisao_id)', TABELA_EXECUCAO,
+     '(id, alvo_revisao_id)'),
+    (TABELA_EXCECAO, 'excecao_resultado_da_revisao', '(resultado_id, revisao_id)', TABELA_RESULTADO, '(id, alvo_revisao_id)'),
 )
 NOME_CATEGORIA_PESSOAL = 'Dado pessoal'
 CHAVE_CATEGORIA_PESSOAL = 'pessoal'  # cópia de `permissao.categorias_dado.CHAVE_CATEGORIA_PESSOAL` (0017 cria a chave)
@@ -138,20 +145,38 @@ REGRAS_DE_FABRICA_CONGELADAS = (
 )
 
 
+# Regra `presenca` de fábrica (cópia congelada de `catalogo/padroes_pessoais.REGRAS_DE_FABRICA_PRESENCA`).
+REGRAS_DE_FABRICA_PRESENCA_CONGELADAS = (
+    ('presenca_obrigatorias', {}, 'camada obrigatória do tema ausente da revisão'),
+)
+
+
 def _carregar_regras_de_fabrica(apps, schema_editor):
-    """Regras de fábrica R14 e R15 para as empresas existentes. Idempotente: `ignore_conflicts` na chave (empresa, codigo, versão)."""
+    """Regras de fábrica R14, R15 e presença para as empresas existentes. Idempotente: `ignore_conflicts` na chave
+    (empresa, codigo, versão)."""
     modelo_empresa = apps.get_model('territorio', 'Empresa')
     modelo_regra = apps.get_model('catalogo', 'Regra')
     for empresa in modelo_empresa.objects.all():
         modelo_regra.objects.bulk_create(
-            [modelo_regra(empresa=empresa, codigo=codigo, versao=1, tipo='fechamento', parametros=parametros,
+            [modelo_regra(empresa=empresa, codigo=codigo, versao=1, tipo=tipo, parametros=parametros,
                           severidade='alerta_de_regra', mensagem=mensagem)
-             for codigo, parametros, mensagem in REGRAS_DE_FABRICA_CONGELADAS],
+             for tipo, regras in (('fechamento', REGRAS_DE_FABRICA_CONGELADAS), ('presenca', REGRAS_DE_FABRICA_PRESENCA_CONGELADAS))
+             for codigo, parametros, mensagem in regras],
             ignore_conflicts=True,
         )
 
 
+# Chaves únicas que as FKs compostas desta migração referenciam: (tabela, nome, colunas).
+UNICAS_REFERENCIADAS = (
+    ('catalogo_camada_esperada', 'camada_esperada_id_tema', '(id, tema_id)'),  # R13: o par com o tema
+    (TABELA_EXECUCAO, 'execucao_id_alvo_revisao', '(id, alvo_revisao_id)'),  # R3
+    (TABELA_RESULTADO, 'resultado_id_alvo_revisao', '(id, alvo_revisao_id)'),  # R3
+)
+
+
 def _chaves_compostas(apps, schema_editor):
+    for tabela, nome, colunas in UNICAS_REFERENCIADAS:
+        schema_editor.execute(f'ALTER TABLE {tabela} ADD CONSTRAINT {nome} UNIQUE {colunas}')
     for tabela, nome, colunas, pai, colunas_pai in CHAVES_COMPOSTAS:
         schema_editor.execute(
             f'ALTER TABLE {schema_editor.quote_name(tabela)} ADD CONSTRAINT {schema_editor.quote_name(nome)} '
@@ -164,6 +189,58 @@ def _desfazer_chaves_compostas(apps, schema_editor):
     # DROP TABLE de `catalogo_esquema_camada` recusa a queda sem CASCADE. Medido no teste de reversão (T1.2).
     for tabela, nome, _colunas, _pai, _colunas_pai in CHAVES_COMPOSTAS:
         schema_editor.execute(f'ALTER TABLE {schema_editor.quote_name(tabela)} DROP CONSTRAINT {schema_editor.quote_name(nome)}')
+    for tabela, nome, _colunas in UNICAS_REFERENCIADAS:
+        schema_editor.execute(f'ALTER TABLE {tabela} DROP CONSTRAINT {nome}')
+
+
+# C1 (Codex, PR 163): comparação entre matrículas sob o papel `app`. A RLS esconde a outra fazenda do papel `app`, então a
+# consulta ORM devolvia [] e a regra dava "atendido" com conflito real. Esta função roda como dono (SECURITY DEFINER, sem
+# RLS) e devolve só ids, fazenda e sub-área de quem cruza: nunca geometria nem atributo. Quem decide o que mostrar é o
+# Python, pelo alcance. Para o papel `app` (sessão), exige escopo na empresa; sem escopo, levanta erro (fail-closed).
+# `__APP__` é trocado pelo nome do papel `app` (config, não entrada do usuário) na migração.
+FUNCAO_CRUZAMENTOS = """
+CREATE FUNCTION catalogo_cruzamentos_entre_matriculas(p_empresa bigint, p_fazenda bigint, p_ids bigint[],
+    p_classes bigint[], p_limite integer)
+RETURNS TABLE (id_propria bigint, id_outra bigint, fazenda_outra bigint, sub_area_outra bigint)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+BEGIN
+    IF session_user = '__APP__' AND NOT EXISTS (
+        SELECT 1 FROM app_contexto() c
+        WHERE c.de_plataforma OR p_empresa = ANY (coalesce(c.das_empresas, '{}'))
+            OR p_empresa = ANY (coalesce(c.empresas_das_fazendas, '{}'))
+            OR p_fazenda = ANY (coalesce(c.das_fazendas, '{}'))
+    ) THEN
+        RAISE EXCEPTION 'cruzamento entre matrículas sem escopo na empresa' USING ERRCODE = '42501';
+    END IF;
+    RETURN QUERY
+    WITH outras AS (
+        SELECT f.id AS fid, f.fazenda_id AS ffazenda, f.sub_area_id AS fsub, f.geometria AS geom, i.camada_esperada_id AS cls
+        FROM catalogo_item_revisao i
+        JOIN catalogo_revisao_estudo r ON r.id = i.revisao_id
+        JOIN catalogo_feicao f ON f.versao_id = i.versao_id
+        WHERE r.estado = 'vigente' AND r.empresa_id = p_empresa AND i.empresa_id = p_empresa AND f.empresa_id = p_empresa
+            AND r.fazenda_id <> p_fazenda AND i.camada_esperada_id IS NOT NULL
+    )
+    SELECT p.id, o.fid, o.ffazenda, o.fsub
+    FROM unnest(p_ids, p_classes) AS pr(id, cls)
+    JOIN catalogo_feicao p ON p.id = pr.id AND p.empresa_id = p_empresa AND p.fazenda_id = p_fazenda
+    JOIN outras o ON o.cls = pr.cls AND o.geom && p.geometria AND ST_Relate(p.geometria, o.geom, 'T********')
+    ORDER BY p.id, o.fid
+    LIMIT p_limite;
+END
+$$;
+REVOKE ALL ON FUNCTION catalogo_cruzamentos_entre_matriculas(bigint, bigint, bigint[], bigint[], integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION catalogo_cruzamentos_entre_matriculas(bigint, bigint, bigint[], bigint[], integer) TO __APP__;
+"""
+
+
+def _funcao_cruzamentos(apps, schema_editor):
+    app = settings.DATABASES['app']['USER']
+    schema_editor.execute(FUNCAO_CRUZAMENTOS.replace('__APP__', app.replace("'", "''")))
+
+
+def _desfazer_funcao_cruzamentos(apps, schema_editor):
+    schema_editor.execute('DROP FUNCTION catalogo_cruzamentos_entre_matriculas(bigint, bigint, bigint[], bigint[], integer)')
 
 
 def _politicas_e_grants(apps, schema_editor):
@@ -529,6 +606,10 @@ class Migration(migrations.Migration):
                 ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
                 ('execucao', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='resultados', to='catalogo.execucaovalidacao')),
                 ('regra', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.regra')),
+                # CodeRabbit R3: revisão da execução, copiada no resultado (nula só para execução de versão). A FK composta
+                # `resultado_execucao_da_revisao` e a exceção (`excecao_resultado_da_revisao`) a amarram.
+                ('alvo_revisao', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT,
+                                                   related_name='+', to='catalogo.revisaoestudo')),
             ],
             options={'db_table': TABELA_RESULTADO},
         ),
@@ -606,6 +687,7 @@ class Migration(migrations.Migration):
         ),
         migrations.RunPython(_chaves_compostas, _desfazer_chaves_compostas),
         migrations.RunPython(_politicas_e_grants, _desfazer_politicas_e_grants),
+        migrations.RunPython(_funcao_cruzamentos, _desfazer_funcao_cruzamentos),
         # Carga por último (ver cabeçalho): a reversão não apaga linhas, a tabela cai com a reversão do CreateModel.
         migrations.RunPython(_carregar_padroes_e_marcar, migrations.RunPython.noop),
         migrations.RunPython(_carregar_regras_de_fabrica, migrations.RunPython.noop),

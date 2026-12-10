@@ -33,6 +33,12 @@ REGRAS_DE_FABRICA = (
 )
 
 
+# Camada marcada obrigatória no tema e ausente da revisão gera alerta (R3). Sem esta regra de fábrica, a marcação não aciona
+# nada (achado do Codex e do CodeRabbit, PR 163). Tipo `presenca`, não `fechamento`.
+REGRAS_DE_FABRICA_PRESENCA = (
+    ('presenca_obrigatorias', {}, 'camada obrigatória do tema ausente da revisão'),
+)
+
 def _tokens(texto):
     # Acento sai antes de separar (marca combinante não quebra a palavra); depois, qualquer caractere que não é letra
     # nem dígito separa, travessão incluso (`CPF–contato` e `CPF-contato` dão os mesmos tokens).
@@ -76,10 +82,11 @@ def carregar_padroes_pessoais(empresa):
                 empresa=empresa, codigo=f'{PREFIXO_CODIGO}{codigo}', versao=1,
                 defaults={'tipo': TIPO_CLASSIFICACAO, 'parametros': {'padrao': padrao}},
             )
-        for codigo, parametros, mensagem in REGRAS_DE_FABRICA:
-            Regra.objects.get_or_create(
-                empresa=empresa, codigo=codigo, versao=1,
-                defaults={'tipo': 'fechamento', 'parametros': parametros, 'severidade': 'alerta_de_regra',
-                          'mensagem': mensagem},
-            )
+        for tipo, regras in (('fechamento', REGRAS_DE_FABRICA), ('presenca', REGRAS_DE_FABRICA_PRESENCA)):
+            for codigo, parametros, mensagem in regras:
+                Regra.objects.get_or_create(
+                    empresa=empresa, codigo=codigo, versao=1,
+                    defaults={'tipo': tipo, 'parametros': parametros, 'severidade': 'alerta_de_regra',
+                              'mensagem': mensagem},
+                )
         restaurar_contexto(consulta, anteriores)

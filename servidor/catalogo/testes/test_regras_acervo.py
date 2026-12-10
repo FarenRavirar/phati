@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from django.contrib.gis.geos import GEOSGeometry
+from django.db import IntegrityError
 
 from catalogo import regras
 from catalogo.models import (
@@ -596,6 +597,130 @@ def test_validade_com_atributo_texto_aceita_e_alterar_grava_versao_nova(cenario,
     assert Regra.objects.filter(codigo='val_ok', arquivada_em__isnull=True).count() == 1  # a recusada não grava nada
 
 
+def test_presenca_so_aceita_severidade_de_alerta_na_criacao_e_na_alteracao(cenario, admin_x):
+    # Negativo (CodeRabbit R10): presença é só alerta; erro grave e informação recusam, na criação e na alteração.
+    for severidade in ('erro_grave', 'informacao'):
+        with pytest.raises(RegraInvalida):
+            criar_regra(admin_x, cenario.x.pk, codigo='pres_sev', tipo='presenca', parametros={}, severidade=severidade,
+                        mensagem='Confira a presença.')
+    assert not Regra.objects.filter(codigo='pres_sev').exists()
+    regra = criar_regra(admin_x, cenario.x.pk, codigo='pres_ok', tipo='presenca', parametros={},
+                        severidade='alerta_de_regra', mensagem='Confira a presença.')
+    for severidade in ('erro_grave', 'informacao'):
+        with pytest.raises(RegraInvalida):
+            alterar_regra(admin_x, regra.pk, parametros={}, severidade=severidade, mensagem='Confira a presença.')
+    assert Regra.objects.filter(codigo='pres_ok', arquivada_em__isnull=True).count() == 1
+
+
+def test_corrida_na_criacao_vira_codigo_repetido_e_outro_erro_de_banco_propaga(cenario, admin_x, monkeypatch):
+    # CodeRabbit R11: a checagem de existência passa (outra criação ainda não viu), a versão única do banco recusa:
+    # RegraInvalida. Simulado (checagem forçada a passar), não com duas conexões de verdade.
+    _criar(admin_x, cenario, 'corrida_x', 'validade', {'atributo': 'aef'})
+    monkeypatch.setattr(regras.Regra.objects, 'filter', lambda *a, **k: _FiltroVazio())
+    with pytest.raises(RegraInvalida, match='código já usado'):
+        _criar(admin_x, cenario, 'corrida_x', 'validade', {'atributo': 'aef'})
+
+
+class _FiltroVazio:
+    def exists(self):
+        return False
+
+
+@pytest.mark.django_db(transaction=True)
+def test_duas_criacoes_simultaneas_do_mesmo_codigo_recusam_a_segunda_com_regra_invalida(catalogo_da_corrida, cenario, fabrica_pessoa,
+                                                                                         conceder_direto, monkeypatch):
+    # CodeRabbit R11, com duas conexões reais: as duas passam da checagem de existência (barreira logo antes do INSERT);
+    # a versão única do banco recusa a segunda como RegraInvalida.
+    import threading
+
+    from django.db import connection as conexao
+
+    admin = fabrica_pessoa('Administradora da criação simultânea')
+    conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
+    barreira = threading.Barrier(2, timeout=30)
+    original = regras._id_de
+
+    def esperar_a_checagem(pessoa):
+        barreira.wait()  # as duas já passaram de `exists()`
+        return original(pessoa)
+
+    monkeypatch.setattr(regras, '_id_de', esperar_a_checagem)
+    resultado = {}
+
+    def criar(nome):
+        try:
+            resultado[nome] = criar_regra(admin, cenario.x.pk, codigo='criacao_simultanea', tipo='validade',
+                                          parametros={'atributo': 'aef'}, severidade='alerta_de_regra',
+                                          mensagem='Confira a regra sintética.')
+        except Exception as erro:  # o erro aparece na asserção, não some na thread
+            resultado[nome] = erro
+        finally:
+            conexao.close()
+
+    threads = [threading.Thread(target=criar, args=('a',)), threading.Thread(target=criar, args=('b',))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    criadas = [v for v in resultado.values() if isinstance(v, Regra)]
+    recusadas = [v for v in resultado.values() if isinstance(v, RegraInvalida)]
+    assert len(criadas) == 1, resultado
+    assert len(recusadas) == 1 and 'código já usado' in str(recusadas[0]), resultado
+    assert Regra.objects.filter(codigo='criacao_simultanea').count() == 1
+
+
+def test_erro_de_banco_que_nao_e_versao_unica_propaga_na_criacao(cenario, admin_x, monkeypatch):
+    def quebra(*a, **k):
+        raise IntegrityError('violação de outra restrição')
+    monkeypatch.setattr(regras.Regra.objects, 'create', quebra)
+    with pytest.raises(IntegrityError):
+        _criar(admin_x, cenario, 'outra_restricao', 'validade', {'atributo': 'aef'})
+
+
+@pytest.mark.django_db(transaction=True)
+def test_duas_alteracoes_simultaneas_geram_uma_sucessora_ativa_e_recusam_a_outra(catalogo_da_corrida, cenario, fabrica_pessoa,
+                                                                                    conceder_direto, monkeypatch):
+    # CodeRabbit R16: duas alterações da mesma versão ativa, sincronizadas depois de ambas lerem a versão ativa. Uma vence;
+    # a outra, depois da trava, vê a versão arquivada e recusa. Uma sucessora ativa.
+    import threading
+
+    from django.db import connection as conexao
+
+    admin = fabrica_pessoa('Administradora da corrida')
+    conceder_direto(admin, cenario.cargos_x['administrador'], cenario.x)
+    regra = criar_regra(admin, cenario.x.pk, codigo='corrida_alterar', tipo='validade', parametros={'atributo': 'aef'},
+                        severidade='alerta_de_regra', mensagem='Confira a regra sintética.')
+    barreira = threading.Barrier(2, timeout=30)
+    original = regras._validar
+
+    def esperar_as_duas_leituras(*args, **kwargs):
+        barreira.wait()  # as duas já leram a versão ativa; agora cada uma segue para a trava
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(regras, '_validar', esperar_as_duas_leituras)
+    resultado = {}
+
+    def alterar(nome, valor):
+        try:
+            resultado[nome] = alterar_regra(admin, regra.pk, parametros={'atributo': valor}, severidade='alerta_de_regra',
+                                            mensagem='Confira a regra sintética.')
+        except Exception as erro:  # o erro aparece na asserção, não some na thread
+            resultado[nome] = erro
+        finally:
+            conexao.close()
+
+    threads = [threading.Thread(target=alterar, args=('a', 'aef_a')), threading.Thread(target=alterar, args=('b', 'aef_b'))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    sucessoras = [v for v in resultado.values() if isinstance(v, Regra)]
+    recusadas = [v for v in resultado.values() if isinstance(v, RegraInvalida)]
+    assert len(sucessoras) == 1, resultado
+    assert len(recusadas) == 1, resultado
+    assert Regra.objects.filter(codigo='corrida_alterar', arquivada_em__isnull=True).count() == 1
+
+
 def test_alterar_regra_ja_substituida_recusa_e_mantem_uma_versao_ativa(cenario, admin_x):
     # Caminho da versão substituída (CodeRabbit): a versão antiga não gera segunda sucessora ativa.
     regra = _criar(admin_x, cenario, 'val_sub', 'validade', {'atributo': 'aef'})
@@ -625,6 +750,27 @@ def test_pares_entre_matriculas_acima_do_limite_viram_nao_verificado(mundo, fabr
     assert resultado.motivo == 'pares entre matrículas acima de 0'
 
 
+def test_prazo_que_vence_depois_da_consulta_nao_vira_resultado_com_lista(mundo, fabrica_pessoa, conceder_direto, monkeypatch):
+    # CodeRabbit R6: a consulta começa no prazo e o relógio passa dele só depois de terminar. Mesmo com cruzamento
+    # encontrado (que sem a checagem seria não atendido), o resultado é não verificado, nunca lista de quem terminou fora.
+    revisao, regra = _duas_matriculas_sobrepostas(mundo)
+    admin = fabrica_pessoa('Administradora do prazo depois')
+    conceder_direto(admin, mundo.cenario.cargos_x['administrador'], mundo.cenario.x)
+    leituras = {'n': 0}
+
+    def relogio():
+        # Leituras 1 a 3 (contexto, início da consulta, ajuste do timeout) no prazo; a partir da 4 (checagem depois da consulta)
+        # o prazo já passou.
+        leituras['n'] += 1
+        return 0.0 if leituras['n'] <= 3 else 10 ** 9
+
+    monkeypatch.setattr(regras, '_agora', relogio)
+    resultado = _resultado(executar_regras(admin, revisao, [regra]), 'uni_entre')
+    assert resultado.estado == 'nao_verificado', resultado.motivo
+    assert resultado.motivo == 'teto de tempo excedido'
+    assert leituras['n'] >= 4  # o relógio foi lido depois da consulta
+
+
 def test_prazo_estourado_durante_o_cruzamento_vira_nao_verificado(mundo, fabrica_pessoa, conceder_direto, monkeypatch):
     # O relógio passa do prazo só depois da abertura: o cruzamento para no meio, sem consulta completa.
     revisao, regra = _duas_matriculas_sobrepostas(mundo)
@@ -640,6 +786,40 @@ def test_prazo_estourado_durante_o_cruzamento_vira_nao_verificado(mundo, fabrica
     resultado = _resultado(executar_regras(admin, revisao, [regra]), 'uni_entre')
     assert resultado.estado == 'nao_verificado'
     assert resultado.motivo == 'teto de tempo excedido'
+
+
+def test_falha_transitoria_nao_e_reaproveitada_na_mesma_entrada(mundo, fabrica_pessoa, conceder_direto, settings):
+    # CodeRabbit R5: execução que deu "teto de tempo excedido" não é reaproveitada para a mesma entrada; a chamada seguinte
+    # reexecuta, e a execução boa passa a ser a reaproveitada.
+    admin = fabrica_pessoa('Administradora do reuso')
+    conceder_direto(admin, mundo.cenario.cargos_x['administrador'], mundo.cenario.x)
+    _camada(mundo, 'MAT', [(_poligono(0, 0, 1, 1), {'matricula': 'M-1'})])
+    _regra(mundo, 'atr_mat', 'atributo', {'atributo': 'matricula', 'camada': 'MAT'})
+    revisao = _revisao(mundo)
+    settings.REGRAS_TETO_SEGUNDOS = 0
+    falha = regras.execucao_vigente(admin, revisao)
+    assert falha is not None
+    assert _resultado(falha, 'atr_mat').motivo == 'teto de tempo excedido'
+    settings.REGRAS_TETO_SEGUNDOS = 60
+    boa = regras.execucao_vigente(admin, revisao)
+    assert boa is not None
+    assert boa.pk != falha.pk
+    assert _resultado(boa, 'atr_mat').estado == 'atendido'
+    reaproveitada = regras.execucao_vigente(admin, revisao)
+    assert reaproveitada is not None
+    assert reaproveitada.pk == boa.pk  # determinística: reaproveitada
+
+
+def test_leitura_por_alcance_mostra_so_a_fazenda_concedida_e_nao_a_outra(mundo, fabrica_pessoa, conceder_direto):
+    # CodeRabbit R8: com concessão só na F1, as feições da F1 são lidas e as da F2 saem (negação explícita, sem KeyError).
+    # O papel `app` com contexto fixado não é exercido aqui (fica pulado, ver plan.md).
+    _duas_matriculas_sobrepostas(mundo)
+    pessoa = fabrica_pessoa('Pessoa só na F1')
+    conceder_direto(pessoa, mundo.cenario.cargos_x['usuario'], mundo.cenario.f1)
+    ids_f1 = set(Feicao.objects.filter(fazenda=mundo.cenario.f1).values_list('pk', flat=True))
+    ids_f2 = set(Feicao.objects.filter(fazenda=mundo.cenario.f2).values_list('pk', flat=True))
+    assert ids_f1 and ids_f2
+    assert regras._feicoes_que_a_pessoa_le(pessoa, ids_f1 | ids_f2) == ids_f1
 
 
 # ---------------------------------------------------------------- motor: ordem, teto, persistência (R13, R19)

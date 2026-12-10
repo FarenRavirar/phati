@@ -26,13 +26,15 @@ from typing import Any
 
 from django.conf import settings
 from django.contrib.gis.geos import GEOSGeometry
-from django.db import connection, transaction
-from django.db.models import Max
+from django.db import DatabaseError, IntegrityError, connection, transaction
+from django.db.models import Max, Q
 from django.utils import timezone
 from psycopg import sql
 
 from catalogo.alcance import alcance_de_feicoes_em_lote, revisoes_atuais
-from catalogo.cobertura import ATENDIDO, NAO_ATENDIDO, NAO_VERIFICADO, pares_sobrepostos, verificar_cobertura
+from catalogo.cobertura import (
+    ATENDIDO, NAO_ATENDIDO, NAO_VERIFICADO, algum_toca, isentos_por_par_declarado, pares_sobrepostos, verificar_cobertura,
+)
 from catalogo.metadados import CARACTERE_PROIBIDO
 from catalogo.models import (
     ESTADO_VIGENTE, REGRA_SEVERIDADES, REGRA_TIPOS, TIPO_CLASSIFICACAO, CamadaEsperada, ExecucaoValidacao, Feicao, ItemRevisao,
@@ -88,15 +90,6 @@ class _Feicao:
     valida: bool
 
 
-@dataclass(frozen=True)
-class _FeicaoDeOutraMatricula:
-    id: int
-    fazenda_id: int
-    sub_area_id: int | None
-    camada_esperada_id: int
-    geom: GEOSGeometry
-
-
 @dataclass
 class _Contexto:
     pessoa: Any
@@ -107,7 +100,11 @@ class _Contexto:
     declaradas: set
     prazo: float
     excedeu: str | None
-    obrigatorias: list = field(default_factory=list)
+    obrigatorias: list = field(default_factory=list)  # pares (id da camada esperada, sigla); o id decide a presença (R4)
+    ids_com_item: set = field(default_factory=set)
+    cruzamentos: list | None = None  # cruzamentos lidos uma vez (R9); None quando não terminou (teto, prazo, escopo)
+    motivo_cruzamentos: str = ''
+    alcances: dict = field(default_factory=dict)
     dependencia_externa: dict | None = None  # só com regra `entre_matriculas` (PR 163, P2); ver `_dependencia_externa`
 
 
@@ -217,6 +214,8 @@ def _erros_dos_parametros(tipo, p):
 def _erros_da_severidade(tipo, severidade):
     if tipo == TIPO_CLASSIFICACAO:
         return [] if severidade is None else ['padrão pessoal não tem severidade']
+    if tipo == 'presenca' and severidade != 'alerta_de_regra':  # presença é só alerta (R3, achado CodeRabbit R10)
+        return ['presença só aceita severidade de alerta']
     return [] if severidade in REGRA_SEVERIDADES else ['severidade desconhecida']
 
 
@@ -252,7 +251,14 @@ def criar_regra(pessoa, empresa_id, *, codigo, tipo, parametros, severidade=None
     dados = _validar(codigo, tipo, parametros, severidade, mensagem)
     if Regra.objects.filter(empresa_id=empresa_id, codigo=codigo).exists():
         raise RegraInvalida(['código já usado nesta empresa'])
-    return Regra.objects.create(empresa_id=empresa_id, versao=1, criado_por_id=_id_de(pessoa), **dados)
+    try:
+        with transaction.atomic():  # savepoint: a recusa de corrida não derruba a transação de quem chama
+            return Regra.objects.create(empresa_id=empresa_id, versao=1, criado_por_id=_id_de(pessoa), **dados)
+    except IntegrityError as erro:
+        # Só a versão única da empresa vira recusa de negócio (corrida com outra criação); o resto propaga (CodeRabbit R11).
+        if 'regra_versao_unica_na_empresa' not in str(erro):
+            raise
+        raise RegraInvalida(['código já usado nesta empresa']) from None
 
 
 def alterar_regra(pessoa, regra_id, *, parametros, severidade=None, mensagem=''):
@@ -330,8 +336,9 @@ def _feicoes_da_regra(regra, ctx):
     return ctx.feicoes if siglas is None else _feicoes_por_siglas(ctx, siglas)
 
 
-def _declaradas(empresa_id):
-    return set(ParSobreposicao.objects.filter(empresa_id=empresa_id).values_list('camada_a_id', 'camada_b_id'))
+def _declaradas(empresa_id, tema_id):
+    """Pares declarados do tema da revisão (R13): pares de outro tema não entram."""
+    return set(ParSobreposicao.objects.filter(empresa_id=empresa_id, tema_id=tema_id).values_list('camada_a_id', 'camada_b_id'))
 
 
 def _teto_feicoes():
@@ -378,17 +385,19 @@ def _contexto(pessoa, revisao, quadros):
         feicoes = _carregar_feicoes(por_versao)
     return _Contexto(
         pessoa=pessoa, revisao=revisao, datas_por_sigla=datas, feicoes=feicoes, quadros=quadros or {},
-        declaradas=_declaradas(revisao.empresa_id), prazo=_agora() + _teto_segundos(), excedeu=excedeu,
+        declaradas=_declaradas(revisao.empresa_id, revisao.estudo.tema_id), prazo=_agora() + _teto_segundos(), excedeu=excedeu,
         obrigatorias=_obrigatorias(revisao),
+        ids_com_item={i.camada_esperada_id for i in itens if i.camada_esperada_id is not None},
     )
 
 
 def _obrigatorias(revisao):
-    """Siglas das camadas esperadas marcadas obrigatória no tema do estudo, não arquivadas (R3, decisão 13). Entram no
+    """Camadas esperadas marcadas obrigatória no tema do estudo, não arquivadas (R3, decisão 13), como pares
+    (id, sigla). O id decide a presença (R4): duas camadas de mesma sigla em temas diferentes não se confundem. Entram no
     `entrada_hash`: mudar a marcação muda a entrada e a execução antiga não é reaproveitada."""
-    return sorted(CamadaEsperada.objects.filter(
+    return sorted([pk, sigla] for pk, sigla in CamadaEsperada.objects.filter(
         tema_id=revisao.estudo.tema_id, obrigatoriedade='obrigatoria', arquivada_em__isnull=True,
-    ).values_list('sigla', flat=True))
+    ).values_list('pk', 'sigla'))
 
 
 def _avaliar(regra, ctx):
@@ -462,7 +471,7 @@ def _validade(regra, ctx):
 
 def _presenca(regra, ctx):
     """Camada marcada obrigatória e ausente da revisão gera o alerta da regra. Não marcada e ausente não gera nada (R3)."""
-    ausentes = [sigla for sigla in ctx.obrigatorias if sigla not in ctx.datas_por_sigla]
+    ausentes = [sigla for pk, sigla in ctx.obrigatorias if pk not in ctx.ids_com_item]
     if ausentes:
         return _nao_atendido(f'camada obrigatória ausente: {", ".join(ausentes)}', siglas=ausentes)
     return _atendido()
@@ -516,17 +525,14 @@ def _comparar_areas(ids_alvo, ids_soma, tolerancia):
     return _nao_atendido('área do fechamento diverge da soma além da tolerância', diferenca_m2=f'{diferenca:.2f}')
 
 
-def _sobreposicoes_indevidas(feicoes, declaradas):
-    """Pares de feições de classes diferentes que se cruzam e cujo par de classes não está declarado (R17). O cruzamento
-    sai do índice espacial (`pares_sobrepostos`), não de um produto cartesiano em Python."""
-    classe = {f.id: f.camada_esperada_id for f in feicoes}
-    pares = []
-    for a, b in pares_sobrepostos(list(classe)):
-        ca, cb = classe[a], classe[b]
-        if ca is None or cb is None or ca == cb or tuple(sorted((ca, cb))) in declaradas:
-            continue
-        pares.append([a, b])
-    return pares
+def _sobreposicoes_indevidas(feicoes, declaradas, limite):
+    """Pares de feições de classes diferentes que se cruzam e cujo par de classes não está declarado (R17). A elegibilidade
+    é filtrada no banco (`pares_sobrepostos`), antes do teto. `None` quando passa do teto: não há lista completa."""
+    com_classe = [(f.id, f.camada_esperada_id) for f in feicoes if f.camada_esperada_id is not None]
+    pares, estourou = pares_sobrepostos(com_classe, declaradas, limite)
+    if estourou:
+        return None
+    return [[a, b] for a, b in pares]
 
 
 def _checar_sobreposicao(p, ctx):
@@ -537,7 +543,10 @@ def _checar_sobreposicao(p, ctx):
     pares = []
     for lado in (_alvos(p), p['soma']):
         do_lado = [c for c in p['classes'] if c in lado]
-        pares += _sobreposicoes_indevidas(_feicoes_por_siglas(ctx, do_lado), ctx.declaradas)
+        do_lado_pares = _sobreposicoes_indevidas(_feicoes_por_siglas(ctx, do_lado), ctx.declaradas, _teto_pares())
+        if do_lado_pares is None:
+            return _nao_verificado(MOTIVO_TETO_SOBREPOSICAO)
+        pares += do_lado_pares
     if pares:
         return _nao_atendido(f'{len(pares)} sobreposição(ões) indevida(s) entre classes', pares=pares)
     return _atendido()
@@ -584,12 +593,23 @@ def _cobertura(regra, ctx):
         return falha
     permitida = _pares_declarados_na_soma(p, ctx)
     if permitida:
-        indevidas = _sobreposicoes_indevidas(_feicoes_por_siglas(ctx, p['soma']), ctx.declaradas)
+        indevidas = _sobreposicoes_indevidas(_feicoes_por_siglas(ctx, p['soma']), ctx.declaradas, _teto_pares())
+        if indevidas is None:
+            return _nao_verificado(MOTIVO_TETO_SOBREPOSICAO)
         if indevidas:
             return _nao_atendido(f'{len(indevidas)} sobreposição(ões) indevida(s) entre classes da soma', pares=indevidas)
     ids_alvo = [f.id for f in _feicoes_por_siglas(ctx, _alvos(p))]
-    ids_soma = [f.id for f in _feicoes_por_siglas(ctx, p['soma'])]
-    c = verificar_cobertura(ids_alvo, ids_soma, p['tolerancia'], sobreposicao_permitida=permitida)
+    soma = _feicoes_por_siglas(ctx, p['soma'])
+    ids_soma = [f.id for f in soma]
+    isentos = []
+    if permitida:
+        # Só as feições do par declarado são isentas da aresta (R1). Se uma delas toca outra que não é isenta, a aresta
+        # entre elas não se verifica: não é atendido (nao_verificado).
+        isentos = isentos_por_par_declarado([(f.id, f.camada_esperada_id) for f in soma if f.camada_esperada_id is not None],
+                                            ctx.declaradas)
+        if isentos and algum_toca(isentos, [i for i in ids_soma if i not in set(isentos)]):
+            return _nao_verificado('feição de par declarado encosta em feição não isenta: aresta não verificável')
+    c = verificar_cobertura(ids_alvo, ids_soma, p['tolerancia'], sobreposicao_permitida=permitida, ids_isentos=isentos)
     return Resultado(c.estado, c.motivo, c.detalhe, c.erro_grave)
 
 
@@ -621,86 +641,30 @@ def _geometria_duplicada(feicoes):
     return _atendido()
 
 
-def _feicoes_de_outras_matriculas(revisao, ces, teto):
-    """Feições de outras fazendas da mesma empresa, nas revisões vigentes, das mesmas classes. `None` se passarem do teto."""
-    itens = ItemRevisao.objects.filter(
-        revisao__empresa_id=revisao.empresa_id, revisao__estado=ESTADO_VIGENTE, camada_esperada_id__in=ces,
-    ).exclude(revisao__fazenda_id=revisao.fazenda_id).values('versao_id', 'revisao__fazenda_id', 'camada_esperada_id')
-    mapa = {i['versao_id']: (i['revisao__fazenda_id'], i['camada_esperada_id']) for i in itens}
-    if not mapa:
-        return []
-    if Feicao.objects.filter(versao_id__in=list(mapa)).count() > teto:
-        return None
-    linhas = Feicao.objects.filter(versao_id__in=list(mapa)).order_by('pk').values('id', 'versao_id', 'sub_area_id', 'geometria')
-    return [
-        _FeicaoDeOutraMatricula(
-            id=l['id'], fazenda_id=mapa[l['versao_id']][0], sub_area_id=l['sub_area_id'],
-            camada_esperada_id=mapa[l['versao_id']][1], geom=l['geometria'],
-        )
-        for l in linhas
-    ]
-
-
 def _no_alcance(alcance, sub_area_id):
     """`alcance` é `None` (fazenda inteira) ou a lista de sub-áreas que a pessoa lê."""
     return alcance is None or (sub_area_id is not None and sub_area_id in alcance)
 
 
-def _pares_cruzados(proprias, outras, prazo):
-    """Pares (id próprio, id de outra matrícula) que se cruzam na mesma classe, por consulta espacial parametrizada (`&&` no
-    índice e `ST_Relate`, molde de `cobertura.pares_sobrepostos`). Devolve `(pares, motivo)`: `motivo` é o limite estourado
-    (pares demais ou prazo) ou None. Para ao passar do limite ou do prazo, sem continuar as classes."""
-    limite = _teto_pares()
-    pares = []
-    for ce in sorted({f.camada_esperada_id for f in proprias}):
-        if _agora() >= prazo:
-            return pares, 'teto de tempo excedido'
-        ids_a = [f.id for f in proprias if f.camada_esperada_id == ce]
-        ids_o = [o.id for o in outras if o.camada_esperada_id == ce]
-        if not ids_o:
-            continue
-        with connection.cursor() as consulta:
-            consulta.execute(
-                sql.SQL('SELECT a.id, b.id FROM {tabela} a JOIN {tabela} b ON a.geometria && b.geometria '
-                        "AND ST_Relate(a.geometria, b.geometria, 'T********') "
-                        'WHERE a.id = ANY(%s) AND b.id = ANY(%s) ORDER BY a.id, b.id LIMIT %s').format(
-                    tabela=sql.Identifier(Feicao._meta.db_table)),
-                [ids_a, ids_o, limite - len(pares) + 1],
-            )
-            pares.extend(consulta.fetchall())
-        if len(pares) > limite:
-            return pares[:limite], f'pares entre matrículas acima de {limite}'
-    return pares, None
-
-
-def _separar_por_alcance(pares, outras, alcances):
-    """(pares no alcance da pessoa, com ids; quantidade fora do alcance, sem ids)."""
-    por_id = {o.id: o for o in outras}
-    dentro, fora = [], 0
-    for a, b in pares:
-        o = por_id[b]
-        if _no_alcance(alcances.get(o.fazenda_id), o.sub_area_id):
-            dentro.append([a, b])
-        else:
-            fora += 1
-    return dentro, fora
+def _no_alcance_da_fazenda(alcances, fazenda_id, sub_area_id):
+    """Quem não tem alcance na fazenda (ausente do mapa, por RLS ou por `pode`) não recebe o dado dela (fail-closed)."""
+    return fazenda_id in alcances and _no_alcance(alcances[fazenda_id], sub_area_id)
 
 
 def _entre_matriculas(regra, ctx):
     proprias = [f for f in _feicoes_da_regra(regra, ctx) if f.camada_esperada_id is not None]
     if not proprias:
         return _nao_verificado('sem feições com tipo de camada para cruzar')
-    ces = {f.camada_esperada_id for f in proprias}
-    outras = _feicoes_de_outras_matriculas(ctx.revisao, ces, _teto_feicoes())
-    if outras is None:
-        return _nao_verificado('teto de feições excedido nas outras matrículas')
-    if not outras:
+    if ctx.cruzamentos is None:  # teto, prazo ou escopo: a leitura não terminou (ver `_cruzamentos`)
+        return _nao_verificado(ctx.motivo_cruzamentos)
+    if not ctx.cruzamentos:
         return _atendido()
-    pares, estouro = _pares_cruzados(proprias, outras, ctx.prazo)
-    if estouro:
-        return _nao_verificado(estouro)
-    alcances = alcance_de_feicoes_em_lote(ctx.pessoa, list(Fazenda.objects.filter(pk__in={o.fazenda_id for o in outras})))
-    dentro, fora = _separar_por_alcance(pares, outras, alcances)
+    dentro, fora = [], 0
+    for a, b, fazenda_b, sub_b in ctx.cruzamentos:
+        if _no_alcance_da_fazenda(ctx.alcances, fazenda_b, sub_b):
+            dentro.append([a, b])
+        else:
+            fora += 1
     if not dentro and not fora:
         return _atendido()
     motivo = 'sobreposição entre matrículas'
@@ -728,21 +692,57 @@ _AVALIADORES = {
 }
 
 
+def _cruzamentos(revisao, ctx):
+    """Cruzamentos com as outras matrículas, pela função do banco (C1: sob o papel `app` a RLS esconderia a outra fazenda).
+    Devolve `(linhas, motivo)`: linhas são (id própria, id outra, fazenda outra, sub-área outra); `motivo` explica a falta
+    delas (teto de pares, prazo, escopo) e é None quando a leitura terminou. O `statement_timeout` é o prazo restante (R6),
+    e o prazo é conferido também depois da consulta: nunca `atendido` com leitura que acabou fora do prazo."""
+    proprias = [f for f in ctx.feicoes if f.camada_esperada_id is not None]
+    if not proprias:
+        return [], None
+    if _agora() >= ctx.prazo:
+        return None, 'teto de tempo excedido'
+    limite = _teto_pares()
+    restante_ms = max(1, int((ctx.prazo - _agora()) * 1000))
+    try:
+        with transaction.atomic(), connection.cursor() as consulta:
+            consulta.execute(f'SET statement_timeout TO {restante_ms}')  # inteiro calculado aqui, não entrada do usuário
+            consulta.execute(
+                'SELECT id_propria, id_outra, fazenda_outra, sub_area_outra FROM '
+                'catalogo_cruzamentos_entre_matriculas(%s, %s, %s::bigint[], %s::bigint[], %s)',
+                [revisao.empresa_id, revisao.fazenda_id, [f.id for f in proprias],
+                 [f.camada_esperada_id for f in proprias], limite + 1],
+            )
+            linhas = [tuple(linha) for linha in consulta.fetchall()]
+    except DatabaseError:
+        return None, 'cruzamento com outras matrículas não concluiu: prazo, teto ou escopo'
+    finally:
+        with connection.cursor() as consulta:
+            consulta.execute('SET statement_timeout TO DEFAULT')
+    if _agora() >= ctx.prazo:
+        return None, 'teto de tempo excedido'
+    if len(linhas) > limite:
+        return None, f'pares entre matrículas acima de {limite}'
+    return linhas, None
+
+
 def _dependencia_externa(pessoa, revisao, regras, ctx):
-    """O que a regra `entre_matriculas` lê de outras fazendas (PR 163, Codex P2): feições vigentes delas nas classes desta
-    revisão (id, fazenda, classe, sub-área e geometria, em hash) e o alcance que a pessoa tem em cada fazenda. Sem essa
-    regra, `None`: a entrada não muda. Sem isto, a execução de A era reaproveitada depois que B passava a sobrepor A."""
+    """O que a regra `entre_matriculas` lê de outras fazendas (PR 163, Codex P2): os cruzamentos com as outras matrículas e o
+    alcance que a pessoa tem em cada fazenda que aparece neles. Sem essa regra, `None`: a entrada não muda. Os cruzamentos
+    entram no hash e são avaliados com as mesmas leituras (R9): uma leitura só."""
     if not any(r.tipo == 'unicidade' and r.parametros.get('entre_matriculas') is True for r in regras):
         return None
-    ces = {f.camada_esperada_id for f in ctx.feicoes if f.camada_esperada_id is not None}
-    outras = _feicoes_de_outras_matriculas(revisao, ces, _teto_feicoes())
-    if outras is None:
-        return {'teto': True}
-    fazendas = sorted({o.fazenda_id for o in outras})
+    linhas, motivo = _cruzamentos(revisao, ctx)
+    ctx.cruzamentos, ctx.motivo_cruzamentos = linhas, motivo or ''
+    if linhas is None:
+        return {'motivo': motivo}
+    fazendas = sorted({fazenda for _, _, fazenda, _ in linhas})
     alcances = alcance_de_feicoes_em_lote(pessoa, list(Fazenda.objects.filter(pk__in=fazendas))) if fazendas else {}
+    ctx.alcances = alcances
     return {
-        'outras': [[o.id, o.fazenda_id, o.camada_esperada_id, o.sub_area_id, o.geom.wkb.hex()] for o in outras],
-        'alcance': [[fid, None if alcances[fid] is None else sorted(alcances[fid])] for fid in fazendas],
+        'cruzamentos': [list(linha) for linha in linhas],
+        'alcance': [[fid, 'sem acesso' if fid not in alcances else (None if alcances[fid] is None else sorted(alcances[fid]))]
+                    for fid in fazendas],
     }
 
 
@@ -769,7 +769,8 @@ def _entrada_hash(revisao, regras, ctx):
 def _linha_do_resultado(execucao, regra, resultado):
     severidade = ERRO_GRAVE if resultado.erro_grave else regra.severidade
     return ResultadoRegra(
-        empresa_id=execucao.empresa_id, execucao=execucao, regra=regra, severidade=severidade,
+        empresa_id=execucao.empresa_id, execucao=execucao, regra=regra, alvo_revisao_id=execucao.alvo_revisao_id,
+        severidade=severidade,
         estado=resultado.estado, motivo=resultado.motivo, detalhe=resultado.detalhe,
     )
 
@@ -817,8 +818,23 @@ def execucao_vigente(pessoa, revisao):
         regras, ctx, entrada_hash = _preparar(pessoa, revisao)
     except RegraInvalida:
         return None
-    existente = ExecucaoValidacao.objects.filter(alvo_revisao=revisao, entrada_hash=entrada_hash).order_by('-pk').first()
+    existente = _reutilizavel(revisao, entrada_hash)
     return existente if existente is not None else _gravar(pessoa, revisao, regras, ctx, entrada_hash)
+
+
+# Motivos de não verificado que vêm de falha ou de teto da execução, não da entrada: a execução que os traz não é
+# reaproveitada (CodeRabbit R5). Determinísticos (geometria inválida, tolerância ausente) seguem reaproveitados.
+MOTIVO_TETO_SOBREPOSICAO = 'pares de sobreposição acima do teto: não há lista completa'
+MOTIVOS_TRANSITORIOS = ('erro ao avaliar a regra', 'teto de ', 'pares entre matrículas acima de', 'pares de sobreposição acima', 'GEOS ', 'versão do GEOS ilegível')
+
+
+def _reutilizavel(revisao, entrada_hash):
+    transitorio = Q()
+    for motivo in MOTIVOS_TRANSITORIOS:
+        transitorio |= Q(resultados__motivo__startswith=motivo)
+    com_falha = ExecucaoValidacao.objects.filter(transitorio).values('pk')
+    return (ExecucaoValidacao.objects.filter(alvo_revisao=revisao, entrada_hash=entrada_hash)
+            .exclude(pk__in=com_falha).order_by('-pk').first())
 
 
 def hash_da_entrada_atual(pessoa, revisao):
@@ -886,17 +902,18 @@ def _feicoes_que_a_pessoa_le(pessoa, ids):
     fazenda sem concessão) não aparece na consulta, então também sai."""
     linhas = list(Feicao.objects.filter(pk__in=ids).values_list('pk', 'fazenda_id', 'sub_area_id'))
     alcances = alcance_de_feicoes_em_lote(pessoa, Fazenda.objects.filter(pk__in={fazenda for _, fazenda, _ in linhas}))
-    return {pk for pk, fazenda_id, sub_area_id in linhas if _no_alcance(alcances[fazenda_id], sub_area_id)}
+    # Fazenda ausente do mapa (RLS ou `pode`) não é lida: negação explícita, nunca KeyError (R8, fail-closed).
+    return {pk for pk, fazenda_id, sub_area_id in linhas if _no_alcance_da_fazenda(alcances, fazenda_id, sub_area_id)}
 
 
 def resultados_da_fazenda(pessoa, fazenda):
     """Resultados da última execução de cada revisão atual da fazenda (R9, R52). A revisão em análise entra só para quem
-    tem `ver_revisao_em_analise` (`revisoes_atuais`). Cada item traz quantas feições saíram do detalhe por alcance
-    (`fora_do_seu_alcance`), sem id, nome nem área (decisão 22). Valor de atributo não entra: o motor não o grava."""
-    ultimas = {}
-    for execucao in ExecucaoValidacao.objects.filter(alvo_revisao__in=revisoes_atuais(pessoa, fazenda)).order_by('-pk'):
-        ultimas.setdefault(execucao.alvo_revisao_id, execucao)
-    resultados = list(ResultadoRegra.objects.filter(execucao__in=list(ultimas.values()))
+    tem `ver_revisao_em_analise` (`revisoes_atuais`). Cada item traz quantas ocorrências (grupos ou pares) saíram do
+    detalhe por alcance (`fora_do_seu_alcance`), sem id, nome nem área (decisão 22). Valor de atributo não entra: o motor não o grava."""
+    # Só o maior pk de cada revisão: uma consulta agregada, sem carregar o histórico de execuções.
+    ultimas = (ExecucaoValidacao.objects.filter(alvo_revisao__in=revisoes_atuais(pessoa, fazenda))
+               .values('alvo_revisao_id').annotate(ultima=Max('pk')).values_list('ultima', flat=True))
+    resultados = list(ResultadoRegra.objects.filter(execucao_id__in=list(ultimas))
                       .select_related('regra', 'execucao__alvo_revisao').order_by('regra__codigo', 'pk'))
     ids = set()
     for resultado in resultados:

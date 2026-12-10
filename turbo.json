@@ -43,6 +43,9 @@
         "PHATI_PYTHON",
         "PHATI_PYRIGHT",
         "PHATI_TESTES_LOCAL",
+        "PHATI_TESTES_FRACAO_CPU",
+        "PHATI_TESTES_MEM_MB",
+        "PHATI_TESTES_TIMEOUT_SEG",
         "PHATI_SHARD",
         "PHATI_SHARD_INDICE"
       ]

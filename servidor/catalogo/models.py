@@ -820,6 +820,8 @@ class ResultadoRegra(models.Model):
     empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
     execucao = models.ForeignKey(ExecucaoValidacao, on_delete=models.PROTECT, related_name='resultados')
     regra = models.ForeignKey(Regra, on_delete=models.PROTECT, related_name='+')
+    # Revisão da execução, copiada (R3): nula só quando a execução é de versão.
+    alvo_revisao = models.ForeignKey(RevisaoEstudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     severidade = models.CharField(max_length=20)
     estado = models.CharField(max_length=20)
     motivo = models.TextField(blank=True, default='')

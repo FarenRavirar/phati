@@ -1,6 +1,6 @@
-// Testes dos limites de recursos e da limpeza do runner de testes Python (scripts/turbo/limites.js, lib.sh e
-// testes-python.sh). Os unitários usam docker, systemctl e processos falsos (sem carga). Os de integração sobem o runner
-// de verdade (systemd-run --user, docker e banco descartável): são lentos e exigem docker e systemd do usuário.
+// Testes do runner de testes Python (scripts/turbo/limites.js, lib.sh e testes-python.sh). Os unitários e de stub usam
+// docker, systemctl e processos falsos (sem carga). Os de integração (`carga`, `pai do runner`) sobem o runner de verdade
+// (systemd-run --user, docker e banco descartável): são lentos e pesados; não rode por padrão.
 // Roda com: npm run testes:node -- --filter=@phati/scripts
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -8,63 +8,124 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
-const { calcularLimites, limitesDoHost, paraShell, recusaCarga, avaliarResponsividade } = require('./limites');
+const { calcularLimites, limitesDoHost, cpuMaxDoUserSlice, paraShell, recusaCarga, avaliarResponsividade } = require('./limites');
 
 const RAIZ = path.resolve(__dirname, '..', '..');
 const RUNNER = path.join(__dirname, 'testes-python.sh');
 const LIB = path.join(__dirname, 'lib.sh');
 const LIMITES = path.join(__dirname, 'limites.js');
 const PASTA = path.join(RAIZ, '.turbo', 'teste-runner-limites');
-const LACO = 'def test_gasta_cpu():\n    while True:\n        sum(range(10**5))\n';
+// Dois testes de CPU: o xdist sobe floor(cota) workers (2 no host medido), então os dois laços rodam em paralelo.
+const LACO = 'def test_gasta_cpu_a():\n    while True:\n        sum(range(10**5))\n\n\ndef test_gasta_cpu_b():\n    while True:\n        sum(range(10**5))\n';
 const DORME = 'import time\n\ndef test_dorme():\n    time.sleep(600)\n';
 
-// --- cálculo (unitários) ---
+const dormir = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test('host de 4 núcleos e 23972 MB: folga de 1 núcleo, cota de 3, memória de 75%', () => {
-  const l = calcularLimites({ nproc: 4, memTotalMb: 23972 }, {});
-  assert.equal(l.folgaCpus, 1);
-  assert.equal(l.cpus, 3);
-  assert.equal(l.memoriaMb, 17979);
-  assert.equal(l.folgaMemMb, 5993);
+async function esperar(condicao, limiteMs) {
+  const fim = Date.now() + limiteMs;
+  while (Date.now() < fim) {
+    if (condicao()) return true;
+    await dormir(500);
+  }
+  return false;
+}
+
+// --- cálculo (unitários) ---
+// Orçamento de memória do host de 23972 MB: 80% = 19177 (reserva de 20% fora); banco = 25% do orçamento = 4794;
+// pytest = o resto do orçamento = 14383. Banco + pytest nunca passam do orçamento.
+
+test('base = menor entre nproc e a cota do user.slice; fração 0,80; xdist pelo piso; memória dentro do orçamento', () => {
+  // Medido nesta VM: nproc 4, cpu.max do user.slice 320000/100000 = 3,2 núcleos → base 3,2 → cota 2,56.
+  const l = calcularLimites({ nproc: 4, memTotalMb: 23972, cpuMaxCores: 3.2 }, {});
+  assert.equal(l.cpuBase, 3.2);
+  assert.equal(l.fracao, 0.8);
+  assert.equal(l.cpus, 2.56);
+  assert.equal(l.cotaPct, 256);
+  assert.equal(l.xdist, 2);
+  assert.equal(l.pesoCpu, 20);
+  assert.equal(l.cpuShares, 128);
+  assert.equal(l.orcamentoMemoriaMb, 19177);
+  assert.equal(l.bancoMemoriaMb, 4794);
+  assert.equal(l.memoriaMb, 14383);
+  assert.equal(l.folgaMemMb, 4795);
   assert.equal(l.timeoutSeg, 1800);
   assert.equal(l.bancoCpus, 1);
 });
 
-test('folga de CPU arredonda para cima e nunca fica abaixo de 1 núcleo', () => {
-  assert.equal(calcularLimites({ nproc: 6, memTotalMb: 1000 }, {}).cpus, 4);
-  assert.equal(calcularLimites({ nproc: 8, memTotalMb: 1000 }, {}).cpus, 6);
-  const um = calcularLimites({ nproc: 1, memTotalMb: 1000 }, {});
-  assert.equal(um.folgaCpus, 1);
-  assert.equal(um.cpus, 1);
+test('banco + pytest ≤ orçamento e orçamento + reserva = total, para vários hosts', () => {
+  for (const memTotalMb of [1000, 8000, 23972, 65536]) {
+    const l = calcularLimites({ nproc: 4, memTotalMb, cpuMaxCores: null }, {});
+    assert.ok(l.bancoMemoriaMb + l.memoriaMb <= l.orcamentoMemoriaMb, `soma passa do orçamento em ${memTotalMb} MB`);
+    assert.equal(l.orcamentoMemoriaMb + l.folgaMemMb, memTotalMb, `reserva não fecha o total em ${memTotalMb} MB`);
+  }
 });
 
-test('sobrescrita válida do mantenedor vence o cálculo', () => {
-  const l = calcularLimites(
-    { nproc: 4, memTotalMb: 8000 },
-    { PHATI_TESTES_CPUS: '2', PHATI_TESTES_MEM_MB: '4096', PHATI_TESTES_TIMEOUT_SEG: '60' },
-  );
-  assert.equal(l.cpus, 2);
-  assert.equal(l.memoriaMb, 4096);
-  assert.equal(l.timeoutSeg, 60);
+test('sem cota no cgroup (null ou max), a base é nproc; a menor vence', () => {
+  assert.equal(calcularLimites({ nproc: 4, memTotalMb: 1000, cpuMaxCores: null }, {}).cpuBase, 4);
+  assert.equal(calcularLimites({ nproc: 4, memTotalMb: 1000, cpuMaxCores: 6 }, {}).cpuBase, 4);
+  assert.equal(calcularLimites({ nproc: 8, memTotalMb: 1000, cpuMaxCores: 3.2 }, {}).cpuBase, 3.2);
 });
 
-test('sobrescrita inválida é recusada, não cai no padrão', () => {
-  const host = { nproc: 4, memTotalMb: 8000 };
-  assert.throws(() => calcularLimites(host, { PHATI_TESTES_CPUS: '0' }), /aceita só inteiro positivo/);
-  assert.throws(() => calcularLimites(host, { PHATI_TESTES_CPUS: 'abc' }), /aceita só inteiro positivo/);
-  assert.throws(() => calcularLimites(host, { PHATI_TESTES_CPUS: '2.5' }), /aceita só inteiro positivo/);
-  assert.throws(() => calcularLimites(host, { PHATI_TESTES_TIMEOUT_SEG: '-5' }), /aceita só inteiro positivo/);
+test('xdist nunca fica abaixo de 1 e acompanha a cota', () => {
+  assert.equal(calcularLimites({ nproc: 1, memTotalMb: 1000, cpuMaxCores: null }, {}).xdist, 1);
+  assert.equal(calcularLimites({ nproc: 8, memTotalMb: 1000, cpuMaxCores: null }, {}).xdist, 6);
 });
 
-test('sobrescrita acima do host é recusada (núcleos e memória)', () => {
-  const host = { nproc: 4, memTotalMb: 8000 };
-  assert.throws(() => calcularLimites(host, { PHATI_TESTES_CPUS: '5' }), /passa do host/);
+test('fração sobrescrita pelo mantenedor vale; fração inválida é recusada', () => {
+  const host = { nproc: 4, memTotalMb: 8000, cpuMaxCores: 3.2 };
+  assert.equal(calcularLimites(host, { PHATI_TESTES_FRACAO_CPU: '0.5' }).cpus, 1.6);
+  assert.equal(calcularLimites(host, { PHATI_TESTES_FRACAO_CPU: '1' }).cpus, 3.2);
+  for (const ruim of ['0', '0.0', '1.5', '-0.2', 'abc', '80']) {
+    assert.throws(() => calcularLimites(host, { PHATI_TESTES_FRACAO_CPU: ruim }), /PHATI_TESTES_FRACAO_CPU aceita/, `aceitou ${ruim}`);
+  }
+});
+
+test('sobrescrita de memória respeita o orçamento; timeout é validado', () => {
+  // Host de 8000 MB: orçamento 6400, banco 1600, sobra 4800 para o pytest.
+  const host = { nproc: 4, memTotalMb: 8000, cpuMaxCores: null };
+  assert.equal(calcularLimites(host, { PHATI_TESTES_MEM_MB: '4096', PHATI_TESTES_TIMEOUT_SEG: '60' }).memoriaMb, 4096);
+  assert.throws(() => calcularLimites(host, { PHATI_TESTES_MEM_MB: '0' }), /aceita só inteiro positivo/);
   assert.throws(() => calcularLimites(host, { PHATI_TESTES_MEM_MB: '9000' }), /passa da memória do host/);
+  assert.throws(() => calcularLimites(host, { PHATI_TESTES_MEM_MB: '5000' }), /passa do orçamento de testes/);
+  assert.throws(() => calcularLimites(host, { PHATI_TESTES_TIMEOUT_SEG: '-5' }), /aceita só inteiro positivo/);
 });
 
 test('host sem medição não calcula limite', () => {
   assert.throws(() => calcularLimites({ nproc: 0, memTotalMb: 8000 }, {}), /sem núcleos ou memória medidos/);
   assert.throws(() => calcularLimites({ nproc: 4, memTotalMb: undefined }, {}), /sem núcleos ou memória medidos/);
+});
+
+test('cpu.max do cgroup: "320000 100000" vira 3,2 núcleos; "max" e arquivo ausente viram null', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-cpumax-'));
+  try {
+    const com = path.join(pasta, 'cpu.max');
+    fs.writeFileSync(com, '320000 100000\n');
+    assert.equal(cpuMaxDoUserSlice(com), 3.2);
+    fs.writeFileSync(com, 'max 100000\n');
+    assert.equal(cpuMaxDoUserSlice(com), null);
+    assert.equal(cpuMaxDoUserSlice(path.join(pasta, 'ausente')), null);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('saída para shell traz as variáveis que o lib.sh e o runner leem', () => {
+  const texto = paraShell(calcularLimites({ nproc: 4, memTotalMb: 23972, cpuMaxCores: 3.2 }, {}));
+  for (const nome of [
+    'PHATI_LIMITE_CPUS=2.56',
+    'PHATI_LIMITE_CPU_QUOTA_PCT=256',
+    'PHATI_LIMITE_XDIST=2',
+    'PHATI_LIMITE_PESO_CPU=20',
+    'PHATI_LIMITE_CPU_SHARES=128',
+    'PHATI_LIMITE_ORCAMENTO_MEM_MB=19177',
+    'PHATI_LIMITE_MEM_MB=14383',
+    'PHATI_LIMITE_BANCO_MEM_MB=4794',
+    'PHATI_LIMITE_TIMEOUT_SEG=1800',
+    'PHATI_LIMITE_BANCO_CPUS=1',
+    'PHATI_LIMITE_NPROC=4',
+  ]) {
+    assert.ok(texto.split('\n').includes(nome), `falta ${nome}`);
+  }
 });
 
 test('guarda de carga: acima de 70% dos núcleos recusa, no limite e abaixo passa', () => {
@@ -74,45 +135,59 @@ test('guarda de carga: acima de 70% dos núcleos recusa, no limite e abaixo pass
   assert.equal(recusaCarga(2.7, 4), null);
 });
 
-test('saída para shell traz todas as variáveis que o lib.sh e o runner leem', () => {
-  const texto = paraShell(calcularLimites({ nproc: 4, memTotalMb: 23972 }, {}));
-  for (const nome of [
-    'PHATI_LIMITE_CPUS=3',
-    'PHATI_LIMITE_MEM_MB=17979',
-    'PHATI_LIMITE_TIMEOUT_SEG=1800',
-    'PHATI_LIMITE_BANCO_CPUS=1',
-    'PHATI_LIMITE_BANCO_MEM_MB=5993',
-    'PHATI_LIMITE_NPROC=4',
-  ]) {
-    assert.ok(texto.split('\n').includes(nome), `falta ${nome}`);
+test('limitesDoHost usa o cpu.max de um caminho dado; CLI imprime atribuições com rc 0 e rejeita fração inválida', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-limites-'));
+  try {
+    const com = path.join(pasta, 'cpu.max');
+    fs.writeFileSync(com, '200000 100000\n');
+    assert.equal(limitesDoHost({}, com).cpuBase, 2);
+    assert.equal(limitesDoHost({}, com).cpus, 1.6);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
   }
-});
-
-test('limitesDoHost lê o host real; a CLI imprime atribuições com rc 0', () => {
-  const real = limitesDoHost({});
-  assert.ok(real.cpus >= 1 && real.cpus <= real.nproc);
-  assert.ok(real.memoriaMb < real.memTotalMb);
   const r = spawnSync('node', [LIMITES], { encoding: 'utf8', env: { PATH: process.env.PATH } });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^PHATI_LIMITE_CPUS=\d+$/m);
+  assert.match(r.stdout, /^PHATI_LIMITE_CPU_QUOTA_PCT=\d+$/m);
+  const ruim = spawnSync('node', [LIMITES], { encoding: 'utf8', env: { PATH: process.env.PATH, PHATI_TESTES_FRACAO_CPU: 'x' } });
+  assert.equal(ruim.status, 1);
+  assert.match(ruim.stderr, /PHATI_TESTES_FRACAO_CPU aceita fração/);
 });
 
-test('CLI com sobrescrita inválida sai com rc 1 e mensagem', () => {
-  const r = spawnSync('node', [LIMITES], {
-    encoding: 'utf8',
-    env: { PATH: process.env.PATH, PHATI_TESTES_CPUS: 'x' },
-  });
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /PHATI_TESTES_CPUS aceita só inteiro positivo/);
-});
+// --- scripts temporários para o lib.sh (sem interpolar caminho em `bash -c`) ---
 
-// --- limpeza por label, reaper, grupo e watchdog (lib.sh), com docker, systemctl e processos falsos ---
+// Escreve um script 0700 que carrega a lib recebida como primeiro parâmetro e roda o corpo com os demais parâmetros.
+// O caminho da lib nunca entra no texto do comando: vai como argumento posicional.
+function escreverScript(pasta, corpo) {
+  const dir = fs.mkdtempSync(path.join(pasta, 'script-'));
+  const script = path.join(dir, 'roda.sh');
+  fs.writeFileSync(script, `#!/usr/bin/env bash\nset -euo pipefail\nsource "$1"\nshift\n${corpo}\n`, { mode: 0o700 });
+  return { script, dir };
+}
 
-// Tabela de contêineres: uma linha por contêiner, "id|rótulo|criado" (rótulo "-" = sem a label phati.teste).
-// O docker falso entende só o que a lib usa: `ps -aq --filter label=...`, `inspect -f {{.Created}}` e `rm -f`.
+// Roda o corpo com a lib carregada e devolve o resultado; apaga o script ao sair.
+function rodarComLib(pasta, corpo, args, env) {
+  const { script, dir } = escreverScript(pasta, corpo);
+  try {
+    return spawnSync('bash', [script, LIB, ...args], { encoding: 'utf8', env });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function comPasta(fn) {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-lib-'));
+  try {
+    return fn(pasta);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+}
+
+// --- docker falso: tabela de contêineres "id|rótulo|prazo" (rótulo "phati.teste=<pid>" ou "-" sem a label) ---
+
 function fingirDocker(pasta, contêineres) {
   const tabela = path.join(pasta, 'tabela');
-  fs.writeFileSync(tabela, contêineres.map((c) => `${c.id}|${c.rotulo}|${c.criado}`).join('\n') + '\n');
+  fs.writeFileSync(tabela, contêineres.map((c) => `${c.id}|${c.rotulo}|${c.prazo ?? '0'}`).join('\n') + '\n');
   const log = path.join(pasta, 'log');
   fs.writeFileSync(log, '');
   const docker = path.join(pasta, 'docker');
@@ -123,7 +198,7 @@ case "$1" in
   ps)
     filtro=""
     for a in "$@"; do case "$a" in label=*) filtro="\${a#label=}";; esac; done
-    while IFS='|' read -r id rotulo criado; do
+    while IFS='|' read -r id rotulo prazo; do
       [[ -n "$id" ]] || continue
       if [[ "$filtro" == *=* ]]; then [[ "$rotulo" == "$filtro" ]] || continue
       else [[ "$rotulo" == "$filtro="* ]] || continue; fi
@@ -131,7 +206,10 @@ case "$1" in
     done <"$FAKE_TABELA"
     ;;
   inspect)
-    while IFS='|' read -r id rotulo criado; do [[ "$id" == "$4" ]] && echo "$criado"; done <"$FAKE_TABELA"
+    while IFS='|' read -r id rotulo prazo; do
+      [[ "$id" == "$4" ]] || continue
+      if [[ "$rotulo" == -* ]]; then echo '<no value>|<no value>'; else echo "\${rotulo#phati.teste=}|$prazo"; fi
+    done <"$FAKE_TABELA"
     ;;
   rm) echo "docker rm $3" >>"$FAKE_LOG" ;;
 esac
@@ -150,30 +228,17 @@ function lerLog(log) {
   return fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean);
 }
 
-const AGORA = new Date().toISOString();
-const ANTIGO = '2020-01-01T00:00:00.000000000Z';
-
-function comPasta(fn) {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-limpeza-'));
-  try {
-    return fn(pasta);
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
-}
+// --- remoção por label (lib.sh) ---
 
 test('remover_por_label remove só a label da corrida; contêiner sem a label (phati-app) fica', () => {
   comPasta((pasta) => {
     const { log } = fingirDocker(pasta, [
-      { id: 'a1', rotulo: 'phati.teste=77', criado: AGORA },
-      { id: 'a2', rotulo: 'phati.teste=77', criado: AGORA },
-      { id: 'b1', rotulo: 'phati.teste=88', criado: AGORA },
-      { id: 'c1', rotulo: '-', criado: ANTIGO },
+      { id: 'a1', rotulo: 'phati.teste=77' },
+      { id: 'a2', rotulo: 'phati.teste=77' },
+      { id: 'b1', rotulo: 'phati.teste=88' },
+      { id: 'c1', rotulo: '-' },
     ]);
-    const r = spawnSync('bash', ['-c', 'source "$1"; remover_por_label 77; echo CONTINUOU', 'bash', LIB], {
-      encoding: 'utf8',
-      env: ambienteFalso(pasta),
-    });
+    const r = rodarComLib(pasta, 'remover_por_label "$1"; echo CONTINUOU', ['77'], ambienteFalso(pasta));
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /CONTINUOU/);
     assert.deepEqual(lerLog(log), ['docker rm a1', 'docker rm a2']);
@@ -182,156 +247,74 @@ test('remover_por_label remove só a label da corrida; contêiner sem a label (p
 
 test('remover_por_label sem contêiner da corrida não remove nada e não derruba o script', () => {
   comPasta((pasta) => {
-    const { log } = fingirDocker(pasta, [{ id: 'b1', rotulo: 'phati.teste=88', criado: AGORA }]);
-    const r = spawnSync('bash', ['-c', 'set -euo pipefail; source "$1"; remover_por_label 99; echo CONTINUOU', 'bash', LIB], {
-      encoding: 'utf8',
-      env: ambienteFalso(pasta),
-    });
+    const { log } = fingirDocker(pasta, [{ id: 'b1', rotulo: 'phati.teste=88' }]);
+    const r = rodarComLib(pasta, 'set -euo pipefail; remover_por_label "$1"; echo CONTINUOU', ['99'], ambienteFalso(pasta));
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /CONTINUOU/);
     assert.deepEqual(lerLog(log), []);
   });
 });
 
-test('reaper remove só os contêineres com a label mais velhos que o limite', () => {
-  comPasta((pasta) => {
-    const { log } = fingirDocker(pasta, [
-      { id: 'velho', rotulo: 'phati.teste=10', criado: ANTIGO },
-      { id: 'novo', rotulo: 'phati.teste=11', criado: AGORA },
-      { id: 'sem_label', rotulo: '-', criado: ANTIGO },
-    ]);
-    const r = spawnSync('bash', ['-c', 'set -euo pipefail; source "$1"; reaper_contineres 3600; echo CONTINUOU', 'bash', LIB], {
-      encoding: 'utf8',
-      env: ambienteFalso(pasta),
-    });
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /CONTINUOU/);
-    assert.deepEqual(lerLog(log), ['docker rm velho']);
-  });
-});
+// --- reaper por prazo da própria corrida (lib.sh) ---
 
-test('encerrar_grupo mata só o grupo dado; o grupo do próprio shell é recusado', async () => {
-  const alheio = spawn('sleep', ['60']);
-  const grupo = spawn('setsid', ['sleep', '60']);
-  try {
-    comPasta((pasta) => {
-      const r = spawnSync('bash', ['-c', 'source "$1"; encerrar_grupo "$2"; encerrar_grupo "$(ps -o pgid= -p $$ | tr -d " ")"; echo SOBREVIVI', 'bash', LIB, String(grupo.pid)], {
-        encoding: 'utf8',
-        env: ambienteFalso(pasta),
-      });
-      assert.equal(r.status, 0, r.stderr);
-      assert.match(r.stdout, /SOBREVIVI/);
-    });
-    // O filho é colhido pelo Node no loop de eventos: espera o evento exit (kill -0 veria o zumbi).
-    const morreu = await esperar(() => grupo.exitCode !== null || grupo.signalCode !== null, 10000);
-    assert.ok(morreu, 'o grupo criado com setsid não morreu');
-    assert.equal(alheio.exitCode, null, 'processo fora do grupo foi morto');
-  } finally {
-    alheio.kill('SIGKILL');
-    grupo.kill('SIGKILL');
-  }
-});
-
-test('encerrar_grupo ignora PGID inválido (vazio, zero, texto)', () => {
-  comPasta((pasta) => {
-    for (const valor of ['', '0', '1', 'abc']) {
-      const r = spawnSync('bash', ['-c', 'source "$1"; encerrar_grupo "$2"; echo CONTINUOU', 'bash', LIB, valor], {
-        encoding: 'utf8',
-        env: ambienteFalso(pasta),
-      });
-      assert.equal(r.status, 0, `valor ${JSON.stringify(valor)}: ${r.stderr}`);
-      assert.match(r.stdout, /CONTINUOU/);
-    }
-  });
-});
-
-test('watchdog: pai vivo não dispara; pai morto por KILL para a unidade e remove a label da corrida', async () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-watchdog-'));
-  try {
-    const { log } = fingirDocker(pasta, [
-      { id: 'da_corrida', rotulo: 'phati.teste=555', criado: AGORA },
-      { id: 'de_outra', rotulo: 'phati.teste=666', criado: AGORA },
-      { id: 'sem_label', rotulo: '-', criado: AGORA },
-    ]);
-    const systemctl = path.join(pasta, 'systemctl');
-    fs.writeFileSync(systemctl, `#!/usr/bin/env bash\necho "systemctl $*" >>"$FAKE_LOG"\nexit 0\n`);
-    fs.chmodSync(systemctl, 0o755);
-    const pai = spawn('bash', ['-c', 'sleep 600'], { stdio: 'ignore' });
-    const vigia = spawn('bash', ['-c', 'source "$1"; vigiar_pai "$2" phati-testes-python-555 555', 'bash', LIB, String(pai.pid)], {
-      env: ambienteFalso(pasta),
-      stdio: 'ignore',
-    });
-    try {
-      await dormir(3000);
-      assert.deepEqual(lerLog(log), [], 'watchdog disparou com o pai vivo');
-      pai.kill('SIGKILL');
-      const saiu = await esperar(() => vigia.exitCode !== null, 15000);
-      assert.ok(saiu, 'watchdog não saiu depois do KILL do pai');
-      assert.deepEqual(lerLog(log), ['systemctl --user stop phati-testes-python-555', 'docker rm da_corrida']);
-    } finally {
-      pai.kill('SIGKILL');
-      vigia.kill('SIGKILL');
-    }
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
-});
-
-// --- responsividade (função pura) ---
-
-const amostra = (t, extra = {}) => ({ t, emPytest: true, latenciaMs: 5, cpu: 0.9, load: 1.0, ...extra });
-
-test('responsividade: amostras saudáveis passam', () => {
-  const am = [amostra(0), amostra(2000), amostra(4000)];
-  assert.deepEqual(avaliarResponsividade(am, 3), []);
-});
-
-test('responsividade: sonda de 1 s ou mais reprova', () => {
-  const erros = avaliarResponsividade([amostra(0, { latenciaMs: 1000 })], 3);
-  assert.match(erros.join(' '), /sonda demorou 1000 ms/);
-});
-
-test('responsividade: CPU do pytest acima de 1,1 núcleo reprova', () => {
-  const erros = avaliarResponsividade([amostra(0, { cpu: 1.2 })], 3);
-  assert.match(erros.join(' '), /CPU do pytest 1\.2 núcleos/);
-});
-
-test('responsividade: load acima de nproc na fase de build é ignorado', () => {
-  const am = [amostra(0, { emPytest: false, load: 3.5 }), amostra(2000, { emPytest: false, load: 3.5 })];
-  assert.deepEqual(avaliarResponsividade(am, 3), []);
-});
-
-test('responsividade: load acima de nproc por 5 s e depois cai passa; por mais de 10 s reprova', () => {
-  const curto = [0, 2000, 4000].map((t) => amostra(t, { load: 3.2 })).concat([amostra(6000, { load: 1 })]);
-  assert.deepEqual(avaliarResponsividade(curto, 3), []);
-  const longo = [0, 2000, 4000, 6000, 8000, 10000, 12000].map((t) => amostra(t, { load: 3.2 }));
-  assert.match(avaliarResponsividade(longo, 3).join(' '), /acima de nproc 3 por mais de 10000 ms/);
-});
-
-// --- cache da imagem por hash do conteúdo (lib.sh) ---
-
-function executarLib(script, args, env) {
-  return spawnSync('bash', ['-c', `source "$1"; ${script}`, 'bash', LIB, ...args], { encoding: 'utf8', env });
+// Pid de um processo que já morreu: a corrida dele está abandonada por definição.
+function pidMorto() {
+  return Number(spawnSync('bash', ['-c', 'echo $$'], { encoding: 'utf8' }).stdout.trim());
 }
 
-test('hash do contexto muda com o conteúdo e ignora o que o .dockerignore exclui', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-hash-'));
-  try {
-    fs.writeFileSync(path.join(dir, 'a.py'), 'x = 1\n');
-    fs.mkdirSync(path.join(dir, '__pycache__'));
-    fs.writeFileSync(path.join(dir, '__pycache__', 'marcador.txt'), 'v1');
-    const h1 = executarLib('hash_do_contexto "$2"', [dir], process.env).stdout.trim();
-    assert.match(h1, /^[0-9a-f]{16}$/);
-    fs.writeFileSync(path.join(dir, '__pycache__', 'marcador.txt'), 'v2');
-    assert.equal(executarLib('hash_do_contexto "$2"', [dir], process.env).stdout.trim(), h1, 'bytecode não deveria mudar o hash');
-    fs.writeFileSync(path.join(dir, 'a.py'), 'x = 2\n');
-    assert.notEqual(executarLib('hash_do_contexto "$2"', [dir], process.env).stdout.trim(), h1, 'conteúdo mudou e o hash não');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+test('reaper: corrida ativa com prazo futuro é preservada; abandonada (pid morto) ou com prazo vencido é removida', () => {
+  comPasta((pasta) => {
+    const futuro = Math.floor(Date.now() / 1000) + 3600;
+    const passado = 1000;
+    const { log } = fingirDocker(pasta, [
+      { id: 'ativa_futura', rotulo: `phati.teste=${process.pid}`, prazo: futuro },
+      { id: 'ativa_vencida', rotulo: `phati.teste=${process.pid}`, prazo: passado },
+      { id: 'morta_futura', rotulo: `phati.teste=${pidMorto()}`, prazo: futuro },
+      { id: 'sem_labels', rotulo: '-', prazo: passado },
+    ]);
+    const r = rodarComLib(pasta, 'set -euo pipefail; reaper_contineres; echo CONTINUOU', [], ambienteFalso(pasta));
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /CONTINUOU/);
+    assert.deepEqual(lerLog(log), ['docker rm ativa_vencida', 'docker rm morta_futura']);
+  });
+});
+
+test('reaper não depende do timeout da corrida atual: sem argumento, decide por cada prazo gravado', () => {
+  comPasta((pasta) => {
+    const { log } = fingirDocker(pasta, [{ id: 'antiga_mas_viva', rotulo: `phati.teste=${process.pid}`, prazo: Math.floor(Date.now() / 1000) + 60 }]);
+    const r = rodarComLib(pasta, 'reaper_contineres', [], ambienteFalso(pasta));
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(lerLog(log), []);
+  });
+});
+
+// --- rc final do pytest (lib.sh) ---
+
+test('rc_do_pytest: 124 ou 137 só viram timeout com duração medida ≥ limite; caso contrário o rc passa intacto', () => {
+  const casos = [
+    // [rc, duração, limite, esperado]
+    [124, 60, 60, '124'],
+    [137, 61, 60, '124'],
+    [137, 5, 60, '137'],
+    [1, 1, 60, '1'],
+    [0, 1, 60, '0'],
+  ];
+  for (const [rc, duracao, limite, esperado] of casos) {
+    const r = comPasta((pasta) => rodarComLib(pasta, 'rc_do_pytest "$1" "$2" "$3"', [String(rc), String(duracao), String(limite)], process.env));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), esperado, `rc ${rc}, duração ${duracao}, limite ${limite}`);
   }
 });
 
-test('garantir_imagem: tag em cache não builda; tag ausente builda com --cpu-quota', () => {
+test('rc_do_pytest: preparação de 70 s seguida de falha do pytest em 1 s, com limite de 60 s, mantém o rc do pytest', () => {
+  // Só a duração do próprio `docker run` conta. O tempo total do runner (70 s de preparação) não entra.
+  const r = comPasta((pasta) => rodarComLib(pasta, 'rc_do_pytest 1 1 60', [], process.env));
+  assert.equal(r.stdout.trim(), '1');
+});
+
+// --- heartbeat e build (lib.sh) ---
+
+test('garantir_imagem: tag em cache não builda; tag ausente builda com --cpu-quota e não deixa filho de heartbeat', () => {
   comPasta((pasta) => {
     const docker = path.join(pasta, 'docker');
     fs.writeFileSync(
@@ -348,32 +331,153 @@ exit 0
     const log = path.join(pasta, 'log');
     fs.writeFileSync(log, '');
     const env = { ...ambienteFalso(pasta), FAKE_IMAGENS: 'imagem:em_cache' };
-    const emCache = executarLib('garantir_imagem "$2" "$3"', ['imagem:em_cache', pasta], env);
+    const emCache = rodarComLib(pasta, 'garantir_imagem "$1" "$2"', ['imagem:em_cache', pasta], env);
     assert.equal(emCache.status, 0, emCache.stderr);
     assert.match(emCache.stderr, /imagem em cache, sem build/);
     assert.deepEqual(lerLog(log), [], 'buildou apesar do cache');
-    const ausente = executarLib('garantir_imagem "$2" "$3"', ['imagem:nova', pasta], env);
+    const jobsArq = path.join(pasta, 'jobs');
+    const ausente = rodarComLib(pasta, 'garantir_imagem "$1" "$2"; jobs -p >"$3"; echo FIM', ['imagem:nova', pasta, jobsArq], env);
     assert.equal(ausente.status, 0, ausente.stderr);
     assert.match(ausente.stderr, /AVISO: construindo imagem imagem:nova/);
     assert.match(lerLog(log).join('\n'), /build .*--cpu-quota=50000 .*--tag imagem:nova/);
+    // Ao retornar, o heartbeat e o `sleep` dele já foram encerrados e colhidos: nenhum job de fundo sobra no shell.
+    assert.equal(fs.readFileSync(jobsArq, 'utf8').trim(), '', 'sobrou job de fundo do heartbeat');
   });
 });
 
-test('garantir_imagem: falha de build sai com rc diferente de 0 e não fica com heartbeat vivo', () => {
+test('garantir_imagem: falha de build sai com rc diferente de 0 e não continua', () => {
   comPasta((pasta) => {
     const docker = path.join(pasta, 'docker');
     fs.writeFileSync(docker, '#!/usr/bin/env bash\ncase "$1" in image) exit 1 ;; build) exit 7 ;; esac\n');
     fs.chmodSync(docker, 0o755);
-    const r = executarLib('garantir_imagem "$2" "$3"; echo CONTINUOU', ['imagem:quebrada', pasta], ambienteFalso(pasta));
+    const r = rodarComLib(pasta, 'garantir_imagem "$1" "$2"; echo CONTINUOU', ['imagem:quebrada', pasta], ambienteFalso(pasta));
     assert.notEqual(r.status, 0, 'falha de build passou como sucesso');
     assert.doesNotMatch(r.stdout, /CONTINUOU/);
   });
 });
 
+test('hash do contexto muda com o conteúdo e ignora o que o .dockerignore exclui', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-hash-'));
+  const scripts = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-hash-scripts-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'a.py'), 'x = 1\n');
+    fs.mkdirSync(path.join(dir, '__pycache__'));
+    fs.writeFileSync(path.join(dir, '__pycache__', 'marcador.txt'), 'v1');
+    // O script fica fora do diretório hasheado: senão o próprio script mudaria o hash.
+    const hash = () => rodarComLib(scripts, 'hash_do_contexto "$1"', [dir], process.env).stdout.trim();
+    const h1 = hash();
+    assert.match(h1, /^[0-9a-f]{16}$/);
+    fs.writeFileSync(path.join(dir, '__pycache__', 'marcador.txt'), 'v2');
+    assert.equal(hash(), h1, 'bytecode não deveria mudar o hash');
+    fs.writeFileSync(path.join(dir, 'a.py'), 'x = 2\n');
+    assert.notEqual(hash(), h1, 'conteúdo mudou e o hash não');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(scripts, { recursive: true, force: true });
+  }
+});
+
+// --- grupo e watchdog (lib.sh) ---
+
+test('encerrar_grupo mata só o grupo dado; o grupo do próprio shell é recusado', async () => {
+  const alheio = spawn('sleep', ['60']);
+  const grupo = spawn('setsid', ['sleep', '60']);
+  try {
+    comPasta((pasta) => {
+      const r = rodarComLib(
+        pasta,
+        'encerrar_grupo "$1"; encerrar_grupo "$(ps -o pgid= -p $$ | tr -d " ")"; echo SOBREVIVI',
+        [String(grupo.pid)],
+        ambienteFalso(pasta),
+      );
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /SOBREVIVI/);
+    });
+    // O filho é colhido pelo Node no loop de eventos: espera o evento exit (kill -0 veria o zumbi).
+    const morreu = await esperar(() => grupo.exitCode !== null || grupo.signalCode !== null, 10000);
+    assert.ok(morreu, 'o grupo criado com setsid não morreu');
+    assert.equal(alheio.exitCode, null, 'processo fora do grupo foi morto');
+  } finally {
+    alheio.kill('SIGKILL');
+    grupo.kill('SIGKILL');
+  }
+});
+
+test('encerrar_grupo ignora PGID inválido (vazio, zero, um, texto)', () => {
+  comPasta((pasta) => {
+    for (const valor of ['', '0', '1', 'abc']) {
+      const r = rodarComLib(pasta, 'encerrar_grupo "$1"; echo CONTINUOU', [valor], ambienteFalso(pasta));
+      assert.equal(r.status, 0, `valor ${JSON.stringify(valor)}: ${r.stderr}`);
+      assert.match(r.stdout, /CONTINUOU/);
+    }
+  });
+});
+
+test('watchdog: pai vivo não dispara; pai morto por KILL para a unidade e remove a label da corrida', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-watchdog-'));
+  const { script, dir } = escreverScript(pasta, 'vigiar_pai "$1" phati-testes-python-555 555');
+  try {
+    const { log } = fingirDocker(pasta, [
+      { id: 'da_corrida', rotulo: 'phati.teste=555' },
+      { id: 'de_outra', rotulo: 'phati.teste=666' },
+      { id: 'sem_label', rotulo: '-' },
+    ]);
+    const systemctl = path.join(pasta, 'systemctl');
+    fs.writeFileSync(systemctl, `#!/usr/bin/env bash\necho "systemctl $*" >>"$FAKE_LOG"\nexit 0\n`);
+    fs.chmodSync(systemctl, 0o755);
+    const pai = spawn('sleep', ['600'], { stdio: 'ignore' });
+    const vigia = spawn('bash', [script, LIB, String(pai.pid)], { env: ambienteFalso(pasta), stdio: 'ignore' });
+    try {
+      await dormir(3000);
+      assert.deepEqual(lerLog(log), [], 'watchdog disparou com o pai vivo');
+      pai.kill('SIGKILL');
+      const saiu = await esperar(() => vigia.exitCode !== null, 15000);
+      assert.ok(saiu, 'watchdog não saiu depois do KILL do pai');
+      assert.deepEqual(lerLog(log), ['systemctl --user stop phati-testes-python-555', 'docker rm da_corrida']);
+    } finally {
+      pai.kill('SIGKILL');
+      vigia.kill('SIGKILL');
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+// --- responsividade (função pura) ---
+
+const amostra = (t, extra = {}) => ({ t, emPytest: true, latenciaMs: 5, cpu: 0.9, load: 1.0, ...extra });
+
+test('responsividade: amostras saudáveis passam', () => {
+  assert.deepEqual(avaliarResponsividade([amostra(0), amostra(2000), amostra(4000)], 3), []);
+});
+
+test('responsividade: sonda de 1 s ou mais reprova', () => {
+  assert.match(avaliarResponsividade([amostra(0, { latenciaMs: 1000 })], 3).join(' '), /sonda demorou 1000 ms/);
+});
+
+test('responsividade: CPU do pytest acima do teto reprova; o teto é parâmetro', () => {
+  assert.match(avaliarResponsividade([amostra(0, { cpu: 1.2 })], 3).join(' '), /CPU do pytest 1\.2 núcleos/);
+  assert.deepEqual(avaliarResponsividade([amostra(0, { cpu: 2.5 })], 3, 10000, 2.66), []);
+});
+
+test('responsividade: load acima de nproc na fase de build é ignorado', () => {
+  const am = [amostra(0, { emPytest: false, load: 3.5 }), amostra(2000, { emPytest: false, load: 3.5 })];
+  assert.deepEqual(avaliarResponsividade(am, 3), []);
+});
+
+test('responsividade: load acima de nproc por 5 s e depois cai passa; por mais de 10 s reprova', () => {
+  const curto = [0, 2000, 4000].map((t) => amostra(t, { load: 3.2 })).concat([amostra(6000, { load: 1 })]);
+  assert.deepEqual(avaliarResponsividade(curto, 3), []);
+  const longo = [0, 2000, 4000, 6000, 8000, 10000, 12000].map((t) => amostra(t, { load: 3.2 }));
+  assert.match(avaliarResponsividade(longo, 3).join(' '), /acima de nproc 3 por mais de 10000 ms/);
+});
+
 // --- runner real (integração: systemd-run, docker e banco descartável; lento) ---
 
-function contêineresDaCorrida() {
-  const r = spawnSync('docker', ['ps', '-a', '--filter', 'label=phati.teste', '--format', '{{.Names}}'], { encoding: 'utf8' });
+// Contêineres da corrida, pelo id dela (o supervisor é o pid do processo filho): nunca pela contagem global.
+function contêineresDaCorrida(id) {
+  const r = spawnSync('docker', ['ps', '-a', '--filter', `label=phati.teste=${id}`, '--format', '{{.Names}}'], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout.split('\n').filter(Boolean).sort();
 }
@@ -391,16 +495,17 @@ function processosPor(padrao) {
   return r.stdout.split('\n').filter(Boolean);
 }
 
-// CPU (em núcleos) de um contêiner do pytest, por uma leitura do `docker stats --no-stream`.
-function cpuDoPytest() {
+// Uma leitura do `docker stats` do contêiner do pytest da corrida (pelo id), em núcleos.
+function cpuDoPytest(id) {
   const r = spawnSync('docker', ['stats', '--no-stream', '--format', '{{.Name}} {{.CPUPerc}}'], { encoding: 'utf8' });
-  const linha = r.stdout.split('\n').find((l) => l.includes('phati-teste-turbo-pytest-runner-'));
+  const linha = r.stdout.split('\n').find((l) => l.includes(`pytest-runner-${id}-`));
   if (!linha) return null;
   return Number(linha.split(' ')[1].replace('%', '')) / 100;
 }
 
+// Corrida em grupo próprio (detached): ao sair do teste, o grupo inteiro (heartbeat incluído) é encerrado pelo teste.
 function executar(args, env) {
-  const filho = spawn('bash', [RUNNER, ...args], { cwd: RAIZ, env: { ...process.env, ...env } });
+  const filho = spawn('bash', [RUNNER, ...args], { cwd: RAIZ, env: { ...process.env, ...env }, detached: true });
   let stdout = '';
   let stderr = '';
   filho.stdout.on('data', (d) => (stdout += d));
@@ -409,15 +514,13 @@ function executar(args, env) {
   return { filho, promessa };
 }
 
-const dormir = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function esperar(condicao, limiteMs) {
-  const fim = Date.now() + limiteMs;
-  while (Date.now() < fim) {
-    if (condicao()) return true;
-    await dormir(1000);
+function encerrarGrupoDoTeste(filho) {
+  try {
+    process.kill(-filho.pid, 'SIGKILL');
+  } catch (error_) {
+    // Grupo já encerrado: nada a fazer (o ESRCH é o estado esperado depois de uma corrida normal).
+    void error_;
   }
-  return false;
 }
 
 // A guarda do runner recusa com carga 1 min acima de 70% dos núcleos: o teste espera a carga cair antes de subir.
@@ -431,42 +534,41 @@ test('caminho feliz: arquivo pequeno passa sob o limite; o runner imprime limite
   fs.mkdirSync(PASTA, { recursive: true });
   const arquivo = path.join(PASTA, 'test_pequeno.py');
   fs.writeFileSync(arquivo, 'def test_soma():\n    assert 1 + 1 == 2\n');
+  await aguardarCargaBaixa();
+  const { filho, promessa } = executar([arquivo], { PHATI_TESTES_LOCAL: '1' });
   try {
-    await aguardarCargaBaixa();
-    const antes = contêineresDaCorrida();
-    const { promessa } = executar([arquivo], { PHATI_TESTES_LOCAL: '1' });
     const r = await promessa;
     assert.equal(r.rc, 0, `rc ${r.rc}\n${r.stdout}\n${r.stderr}`);
-    assert.match(r.stdout, /\[testes-python\] limites: núcleos=\d+ de \d+/);
-    assert.match(r.stdout, /\[testes-python\] mecanismo: (systemd-run --user|docker --cpus\/--memory)/);
+    assert.match(r.stdout, /\[testes-python\] limites: cota=\d+(\.\d+)? núcleos/);
+    assert.match(r.stdout, /\[testes-python\] mecanismo: (systemd-run --user|docker --cpus)/);
     assert.match(r.stdout, /1 passed/);
-    assert.deepEqual(contêineresDaCorrida(), antes, 'sobrou contêiner com a label da corrida');
+    assert.deepEqual(contêineresDaCorrida(filho.pid), [], 'sobrou contêiner com a label da corrida');
     assert.deepEqual(unidadesDoRunner(), [], 'sobrou unidade systemd');
   } finally {
+    encerrarGrupoDoTeste(filho);
     fs.rmSync(PASTA, { recursive: true, force: true });
   }
 });
 
-test('carga: laço de CPU limitado a 1 núcleo, host responde e o timeout aborta com rc 124 sem órfão', async () => {
+test('carga: dois laços em paralelo dentro da cota; host responde e o timeout aborta com rc 124 sem órfão', async () => {
   fs.mkdirSync(PASTA, { recursive: true });
   const arquivo = path.join(PASTA, 'test_gasta_cpu.py');
   fs.writeFileSync(arquivo, LACO);
+  await aguardarCargaBaixa();
+  const { filho, promessa } = executar([arquivo], { PHATI_TESTES_LOCAL: '1', PHATI_TESTES_TIMEOUT_SEG: '15' });
   try {
-    await aguardarCargaBaixa();
-    const antes = contêineresDaCorrida();
-    const { promessa } = executar([arquivo], { PHATI_TESTES_LOCAL: '1', PHATI_TESTES_CPUS: '1', PHATI_TESTES_TIMEOUT_SEG: '15' });
     const amostras = [];
     const inicio = Date.now();
     let terminou = false;
     promessa.then(() => (terminou = true));
     while (!terminou) {
-      // Amostra a cada 2 s; só a fase do pytest (contêiner da corrida) entra na avaliação. O build fica de fora.
-      const emPytest = contêineresDaCorrida().some((n) => n.includes('pytest-runner'));
+      // Amostra a cada 2 s; a fase do pytest é o contêiner da PRÓPRIA corrida (filho.pid), não a contagem global.
+      const emPytest = contêineresDaCorrida(filho.pid).some((n) => n.includes('pytest-runner'));
       const t0 = Date.now();
       const sonda = spawnSync('timeout', ['5', 'true']);
       const latenciaMs = Date.now() - t0;
       assert.equal(sonda.status, 0, 'sonda concorrente falhou');
-      amostras.push({ t: Date.now() - inicio, emPytest, latenciaMs, cpu: emPytest ? cpuDoPytest() : null, load: os.loadavg()[0] });
+      amostras.push({ t: Date.now() - inicio, emPytest, latenciaMs, cpu: emPytest ? cpuDoPytest(filho.pid) : null, load: os.loadavg()[0] });
       await dormir(2000);
     }
     const r = await promessa;
@@ -474,16 +576,19 @@ test('carga: laço de CPU limitado a 1 núcleo, host responde e o timeout aborta
     const pico = Math.max(0, ...naFase.map((a) => a.cpu ?? 0));
     const piorLatencia = Math.max(0, ...naFase.map((a) => a.latenciaMs));
     const picoLoad = Math.max(0, ...naFase.map((a) => a.load));
-    console.log(`medição carga: amostras na fase do pytest=${naFase.length}; pico CPU do pytest=${pico} núcleo(s); pior latência da sonda=${piorLatencia} ms; pico load 1 min na fase=${picoLoad}`);
+    const cota = limitesDoHost().cpus;
+    console.log(`medição carga: cota=${cota}; amostras na fase do pytest=${naFase.length}; pico CPU somado=${pico} núcleo(s); pior latência da sonda=${piorLatencia} ms; pico load 1 min na fase=${picoLoad}`);
     assert.equal(r.rc, 124, `rc ${r.rc}\n${r.stdout}\n${r.stderr}`);
     assert.match(r.stderr, /ABORTADO: timeout de 15s estourado/);
-    assert.ok(naFase.length > 0, 'nenhuma amostra na fase do pytest (o contêiner não apareceu)');
+    assert.ok(naFase.length > 0, 'nenhuma amostra na fase do pytest (o contêiner da corrida não apareceu)');
     assert.ok(pico > 0, 'não mediu CPU do contêiner (docker stats)');
-    assert.deepEqual(avaliarResponsividade(amostras, os.availableParallelism()), [], 'responsividade reprovada na fase do pytest');
+    assert.ok(pico <= 0.8 * os.availableParallelism() + 0.1, `CPU somada ${pico} acima de 80% de nproc`);
+    assert.deepEqual(avaliarResponsividade(amostras, os.availableParallelism(), 10000, cota + 0.1), [], 'responsividade reprovada na fase do pytest');
     assert.deepEqual(unidadesDoRunner(), [], 'sobrou unidade systemd após timeout');
-    assert.deepEqual(contêineresDaCorrida(), antes, 'sobrou contêiner com a label da corrida após timeout');
+    assert.deepEqual(contêineresDaCorrida(filho.pid), [], 'sobrou contêiner com a label da corrida após timeout');
     assert.deepEqual(processosPor('test_gasta_cpu'), [], 'sobrou laço de CPU após timeout');
   } finally {
+    encerrarGrupoDoTeste(filho);
     fs.rmSync(PASTA, { recursive: true, force: true });
   }
 });
@@ -492,21 +597,23 @@ test('pai do runner morto por KILL no meio do teste: nada sobra (unidade, grupo,
   fs.mkdirSync(PASTA, { recursive: true });
   const arquivo = path.join(PASTA, 'test_dorme.py');
   fs.writeFileSync(arquivo, DORME);
+  await aguardarCargaBaixa();
+  const { filho, promessa } = executar([arquivo], { PHATI_TESTES_LOCAL: '1', PHATI_TESTES_TIMEOUT_SEG: '120' });
   try {
-    await aguardarCargaBaixa();
-    const antes = contêineresDaCorrida();
-    const { filho, promessa } = executar([arquivo], { PHATI_TESTES_LOCAL: '1', PHATI_TESTES_CPUS: '1', PHATI_TESTES_TIMEOUT_SEG: '120' });
-    // Só conta como subido quando o contêiner da corrida existe (o pai sozinho não prova que o pytest começou).
-    const subiu = await esperar(() => contêineresDaCorrida().length > antes.length, 240000);
-    assert.ok(subiu, 'o teste que dorme não subiu antes do KILL');
+    // Só conta como subido quando o contêiner da PRÓPRIA corrida existe (o pai sozinho não prova que o pytest começou).
+    const subiu = await esperar(() => contêineresDaCorrida(filho.pid).some((n) => n.includes('pytest-runner')), 240000);
+    assert.ok(subiu, 'o contêiner do pytest da corrida não subiu antes do KILL');
     filho.kill('SIGKILL');
-    await promessa;
+    // Prazo independente do evento close: o pai morto por KILL pode nunca emitir close com o grupo ainda vivo.
+    const fechou = await Promise.race([promessa.then(() => true), dormir(60000).then(() => false)]);
+    assert.ok(fechou || filho.exitCode !== null || filho.signalCode !== null, 'o pai não morreu no prazo');
     const limpo = await esperar(
-      () => unidadesDoRunner().length === 0 && processosPor('test_dorme').length === 0 && contêineresDaCorrida().length === antes.length,
+      () => unidadesDoRunner().length === 0 && processosPor('test_dorme').length === 0 && contêineresDaCorrida(filho.pid).length === 0,
       60000,
     );
-    assert.ok(limpo, `órfãos após KILL: unidades=${unidadesDoRunner()} processos=${processosPor('test_dorme')} contêineres=${contêineresDaCorrida()}`);
+    assert.ok(limpo, `órfãos após KILL: unidades=${unidadesDoRunner()} processos=${processosPor('test_dorme')} contêineres=${contêineresDaCorrida(filho.pid)}`);
   } finally {
+    encerrarGrupoDoTeste(filho);
     fs.rmSync(PASTA, { recursive: true, force: true });
   }
 });
