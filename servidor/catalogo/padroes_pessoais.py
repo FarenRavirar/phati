@@ -21,6 +21,16 @@ PADROES_DE_FABRICA = (
     ('telefone', 'telefone'), ('email', 'email'), ('e_mail', 'e mail'), ('endereco_pessoal', 'endereco pessoal'),
 )
 PREFIXO_CODIGO = 'pessoal_'
+# Spec 017, R14 e R15 (decisões 20 e 23): fechamentos de fábrica por empresa. Sem `tolerancia`: quem define é o
+# Administrador (R18); sem ela o resultado é não verificado, nunca atendido. Siglas de `catalogo/modelo_acervo.py`.
+# Cópia congelada na migração 0009 (`_carregar_regras_de_fabrica`); mudança aqui pede migração nova.
+REGRAS_DE_FABRICA = (
+    ('aef_fechamento', {'alvo': 'AEF', 'soma': ['AEF Aberta', 'ARD'], 'classes': ['AEF Aberta', 'ARD']},
+     'AEF não fecha com AEF Aberta + ARD no perímetro'),
+    ('area_util_fechamento', {'alvo': ['AUA Consolidada', 'AUA Antropizada'], 'soma': ['TALH', 'AUA'],
+                              'classes': ['AUA Consolidada', 'AUA Antropizada', 'TALH', 'AUA']},
+     'área útil não fecha: AUA Consolidada + AUA Antropizada diferente de Talhonamento + AUA'),
+)
 
 
 def _tokens(texto):
@@ -65,5 +75,11 @@ def carregar_padroes_pessoais(empresa):
             Regra.objects.get_or_create(
                 empresa=empresa, codigo=f'{PREFIXO_CODIGO}{codigo}', versao=1,
                 defaults={'tipo': TIPO_CLASSIFICACAO, 'parametros': {'padrao': padrao}},
+            )
+        for codigo, parametros, mensagem in REGRAS_DE_FABRICA:
+            Regra.objects.get_or_create(
+                empresa=empresa, codigo=codigo, versao=1,
+                defaults={'tipo': 'fechamento', 'parametros': parametros, 'severidade': 'alerta_de_regra',
+                          'mensagem': mensagem},
             )
         restaurar_contexto(consulta, anteriores)

@@ -17,7 +17,7 @@ from ninja.params import functions as parametros  # as funções reais: o `File`
 from ninja.errors import HttpError
 from ninja.files import UploadedFile
 
-from catalogo import envios, publicacao
+from catalogo import envios, publicacao, regras
 from catalogo.atributos import lidos_por_no, nos_que_leem
 from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, classe_consultavel_da_camada, filtro_de_alcance,
                               revisoes_atuais, versoes_visiveis)
@@ -190,6 +190,15 @@ def publicar(request, envio_id: UUID, dados: EntradaPublicacao):
     except (RecusaPublicacao, RecusaIngestao) as erro:
         return _recusado(erro.erros)
     return Status(201, {'camada_id': str(versao.camada.publico_id), 'versao': versao.numero})
+
+
+@roteador.get('fazendas/{fazenda_id}/resultados', url_name='catalogo_resultados_listar', response={200: dict})
+@exige_permissao('ver_resultado_conferencia', _fazenda_visivel('ver_resultado_conferencia'))
+def resultados(request, fazenda_id: int):
+    # 017 R52 (T2.9b): a checagem é só a do `exige_permissao` (`pode()` com a ação no alvo da fazenda). Sem ela: 404, pela
+    # API e pela URL direta, igual ao de fazenda inexistente (R11). Sem nome de cargo no código.
+    fazenda = Fazenda.objects.get(pk=fazenda_id)
+    return {'itens': regras.resultados_da_fazenda(request.user, fazenda)}
 
 
 @roteador.get('fazendas/{fazenda_id}/camadas', url_name='catalogo_camadas_listar', response={200: dict})

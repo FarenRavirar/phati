@@ -1,0 +1,570 @@
+"""Exceções de regra e bloqueio de vigência e de publicação (spec 017, fase 2b; R10, R12, R13; T2.8, T2.9; decisões 1 e 21).
+
+Caminho feliz e infeliz: erro grave bloqueia publicar, alerta e "não verificado" de alerta pedem exceção para tornar vigente,
+informação passa, justificativa vazia, com HTML e acima do limite, hash desatualizado, cargo personalizado sem base
+administrador, base administrador, usuário sem ação, reenvio com a mesma chave e duas decisões simultâneas. Dado sintético.
+
+Banco transacional: as threads usam conexões próprias, como `test_documentos_concorrencia.py`.
+"""
+
+import importlib
+import threading
+import uuid
+from types import SimpleNamespace
+
+import pytest
+from django.conf import settings
+from django.contrib.gis.geos import GEOSGeometry
+from django.core.exceptions import PermissionDenied
+from django.db import connection
+from django.utils import timezone
+
+from catalogo import envios, publicacao
+from catalogo import regras as motor
+from catalogo import revisao as modulo_revisao
+from catalogo.models import (
+    CamadaEsperada, Camada, Estudo, ExcecaoRegra, Feicao, ItemRevisao, Regra, ResultadoRegra, RevisaoEstudo, Tema, VersaoCamada,
+)
+from catalogo.publicacao import RecusaPublicacao
+from catalogo.regras import RegraNaoPermitida
+from catalogo.revisao import RecusaRevisao, aceitar_erros_graves_da_publicacao
+from catalogo.publicacao import EnvioNaoEncontrado
+from catalogo.models import EnvioCamada
+from catalogo.testes.test_ingestao import geojson
+from comum.models import EventoAuditoria
+from permissao.models import Cargo, CargoPermissao, Permissao
+
+migracao = importlib.import_module('catalogo.migrations.0009_regras_e_marca_atributo')
+
+# Transação real: as threads dos testes de concorrência precisam de commit e flush entre testes.
+pytestmark = pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+
+QUADRADO = GEOSGeometry('POLYGON((-48.40 -10.80,-48.30 -10.80,-48.30 -10.60,-48.40 -10.60,-48.40 -10.80))', srid=4674)
+HASH_QUALQUER = 'f' * 64
+
+
+def _cargo_com_todas_as_acoes(empresa, base):
+    """Cargo personalizado de `base` com todas as permissões do catálogo (R9, R18, R43): a tentativa de erro grave tem de
+    recusar mesmo assim, porque a checagem é de base administrador e não de ação concedível (T05.4)."""
+    cargo = Cargo.objects.create(empresa=empresa, nome=f'{base} com todas as ações', base=base, de_base=False)
+    CargoPermissao.objects.bulk_create(
+        CargoPermissao(cargo=cargo, permissao_id=codigo) for codigo in Permissao.objects.values_list('codigo', flat=True)
+    )
+    return cargo
+
+
+@pytest.fixture
+def mundo(catalogo_da_corrida, cenario, fabrica_pessoa, conceder_direto):
+    m = SimpleNamespace(cenario=cenario, x=cenario.x)
+    m.admin = fabrica_pessoa('Administradora de exceções')
+    conceder_direto(m.admin, cenario.cargos_x['administrador'], cenario.x)
+    m.usuario = fabrica_pessoa('Usuária sem ação de vigência')
+    conceder_direto(m.usuario, cenario.cargos_x['usuario'], cenario.x)
+    m.curador = fabrica_pessoa('Curador com todas as ações')
+    conceder_direto(m.curador, _cargo_com_todas_as_acoes(cenario.x, 'curador'), cenario.x)
+    tema = Tema.objects.create(empresa=cenario.x, nome='Tema de exceções')
+    m.estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo de exceções')
+    m.camada = Camada.objects.create(estudo=m.estudo, empresa=cenario.x, fazenda=cenario.f1, nome='Camada de exceções')
+    m.versao = VersaoCamada.objects.create(
+        camada=m.camada, empresa=cenario.x, fazenda=cenario.f1, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintético', hash_original='c' * 64, caminho_original='originais/excecoes.bin',
+        enviada_por=m.admin,
+    )
+    m.revisao = RevisaoEstudo.objects.create(
+        empresa=cenario.x, fazenda=cenario.f1, estudo=m.estudo, numero=1, estado='em_analise', criada_por=m.admin,
+        edicao=1, resumo_mudanca='Resumo sintético',
+    )
+    ItemRevisao.objects.create(revisao=m.revisao, camada=m.camada, versao=m.versao, estudo=m.estudo,
+                               empresa=cenario.x, fazenda=cenario.f1)
+    m.feicao = Feicao.objects.create(versao=m.versao, empresa=cenario.x, fazenda=cenario.f1, geometria=QUADRADO, valores={})
+    return m
+
+
+def _regra(m, codigo, severidade, tipo='atributo', parametros=None):
+    """Regra da empresa X. Com a feição sem valor, `atributo` dá não atendido e `validade` sem data dá não verificado."""
+    return Regra.objects.create(empresa=m.x, codigo=codigo, versao=1, tipo=tipo,
+                                parametros=parametros or {'atributo': 'matricula'}, severidade=severidade)
+
+
+def _execucao(m):
+    """Execução da entrada atual (a mesma que a vigência usa). Devolve a execução."""
+    return motor.execucao_vigente(m.admin, m.revisao)
+
+
+def _resultado(m, codigo):
+    return ResultadoRegra.objects.get(execucao__alvo_revisao=m.revisao, regra__codigo=codigo)
+
+
+def _vigente(m, pessoa=None, **campos):
+    return modulo_revisao.tornar_vigente(pessoa or m.admin, m.revisao, 'Aprovação sintética', m.revisao.edicao, **campos)
+
+
+# ---------------------------------------------------------------- severidade e bloqueio (R10, R12)
+
+
+def test_erro_grave_nao_atendido_bloqueia_publicar(mundo):
+    _regra(mundo, 'erro_matricula', 'erro_grave')
+    _execucao(mundo)
+    with pytest.raises(RecusaPublicacao, match='erro_matricula: erro grave não atendido'):
+        publicacao._conferir_erros_graves(mundo.admin, mundo.revisao)
+
+
+def test_publicacao_passa_sem_erro_grave_mesmo_com_alerta_nao_atendido(mundo):
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    publicacao._conferir_erros_graves(mundo.admin, mundo.revisao)  # alerta não bloqueia publicar: não levanta
+
+
+def test_alerta_nao_atendido_sem_excecao_recusa_tornar_vigente(mundo):
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    with pytest.raises(RecusaRevisao, match='alerta_matricula'):
+        _vigente(mundo)
+    assert RevisaoEstudo.objects.get(pk=mundo.revisao.pk).estado == 'em_analise'
+
+
+def test_informacao_nao_atendida_passa_sem_justificativa(mundo):
+    _regra(mundo, 'info_matricula', 'informacao')
+    _vigente(mundo)
+    assert RevisaoEstudo.objects.get(pk=mundo.revisao.pk).estado == 'vigente'
+
+
+def test_informacao_nao_verificada_passa_sem_justificativa(mundo):
+    # Não verificado de informação não exige justificativa (decisão 1): a validade sem data de referência dá não verificado.
+    _regra(mundo, 'info_validade', 'informacao', tipo='validade')
+    _execucao(mundo)
+    assert _resultado(mundo, 'info_validade').estado == 'nao_verificado'
+    _vigente(mundo)
+    assert RevisaoEstudo.objects.get(pk=mundo.revisao.pk).estado == 'vigente'
+
+
+def test_nao_verificado_de_alerta_exige_excecao(mundo):
+    # Validade sem data de referência da revisão: não verificado, nunca atendido (R11).
+    _regra(mundo, 'validade_aef', 'alerta_de_regra', tipo='validade')
+    _execucao(mundo)
+    assert _resultado(mundo, 'validade_aef').estado == 'nao_verificado'
+    with pytest.raises(RecusaRevisao, match='validade_aef'):
+        _vigente(mundo)
+
+
+def test_excecao_de_alerta_libera_tornar_vigente_e_marca_quem_publicou(mundo):
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    resultado = _resultado(mundo, 'alerta_matricula')
+    excecao = modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, resultado.pk, 'Matrícula em conferência')
+    assert excecao.mesma_pessoa_que_publicou is True  # a pessoa que publicou a versão aceita a própria exceção (decisão 21)
+    _vigente(mundo)
+    assert RevisaoEstudo.objects.get(pk=mundo.revisao.pk).estado == 'vigente'
+
+
+def test_excecao_de_outra_pessoa_nao_marca_mesma_pessoa(mundo):
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    excecao = modulo_revisao.registrar_excecao(mundo.curador, mundo.revisao, _resultado(mundo, 'alerta_matricula').pk,
+                                               'Aceito pelo curador')
+    assert excecao.mesma_pessoa_que_publicou is False
+
+
+# ---------------------------------------------------------------- hash da entrada (R13, ALTO-2)
+
+
+def test_hash_visto_diferente_do_atual_recusa_tornar_vigente(mundo):
+    _regra(mundo, 'info_matricula', 'informacao')
+    with pytest.raises(RecusaRevisao) as erro:
+        _vigente(mundo, entrada_hash_vista=HASH_QUALQUER)
+    assert erro.value.codigo == 'execucao'
+    assert RevisaoEstudo.objects.get(pk=mundo.revisao.pk).estado == 'em_analise'
+
+
+def test_execucao_antiga_recusa_excecao_depois_de_editar_a_entrada(mundo):
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    resultado = _resultado(mundo, 'alerta_matricula')
+    Feicao.objects.filter(pk=mundo.feicao.pk).update(valores={'matricula': '42'})  # entrada mudou depois da execução
+    with pytest.raises(RecusaRevisao, match='execução desatualizada'):
+        modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, resultado.pk, 'Depois da edição')
+    assert not ExcecaoRegra.objects.exists()
+
+
+# ---------------------------------------------------------------- justificativa (R10, AGENTS §Código)
+
+
+@pytest.mark.parametrize('bruta', ['', '   ', '<>', '\x00\x01', 'x' * 2001, 42])
+def test_justificativa_invalida_e_recusada(mundo, bruta):
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    with pytest.raises(RecusaRevisao):
+        modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, _resultado(mundo, 'alerta_matricula').pk, bruta)
+    assert not ExcecaoRegra.objects.exists()
+
+
+def test_justificativa_com_html_e_gravada_sem_marcacao(mundo):
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    excecao = modulo_revisao.registrar_excecao(
+        mundo.admin, mundo.revisao, _resultado(mundo, 'alerta_matricula').pk, '<script>aceito</script>')
+    excecao.refresh_from_db()
+    assert '<' not in excecao.justificativa and '>' not in excecao.justificativa
+    assert 'aceito' in excecao.justificativa
+
+
+# ---------------------------------------------------------------- severidade por base (T05.4, C4)
+
+
+def test_curador_com_todas_as_acoes_nao_aceita_erro_grave(mundo):
+    _regra(mundo, 'erro_matricula', 'erro_grave')
+    _execucao(mundo)
+    with pytest.raises(RegraNaoPermitida):
+        modulo_revisao.registrar_excecao(mundo.curador, mundo.revisao, _resultado(mundo, 'erro_matricula').pk, 'Tentativa')
+    assert not ExcecaoRegra.objects.exists()
+
+
+def test_curador_com_todas_as_acoes_aceita_alerta(mundo):
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    excecao = modulo_revisao.registrar_excecao(
+        mundo.curador, mundo.revisao, _resultado(mundo, 'alerta_matricula').pk, 'Alerta aceito pela curadoria')
+    assert excecao.pk is not None
+
+
+def test_base_administrador_aceita_erro_grave_e_o_erro_sai_do_bloqueio(mundo):
+    _regra(mundo, 'erro_matricula', 'erro_grave')
+    _execucao(mundo)
+    modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, _resultado(mundo, 'erro_matricula').pk, 'Erro aceito')
+    _vigente(mundo)
+    assert RevisaoEstudo.objects.get(pk=mundo.revisao.pk).estado == 'vigente'
+
+
+def test_usuario_sem_acao_de_vigencia_nao_registra_excecao(mundo):
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    with pytest.raises(PermissionDenied):
+        modulo_revisao.registrar_excecao(mundo.usuario, mundo.revisao, _resultado(mundo, 'alerta_matricula').pk, 'Sem ação')
+    assert not ExcecaoRegra.objects.exists()
+
+
+def test_resultado_de_outra_revisao_e_recusado(mundo):
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    with pytest.raises(RecusaRevisao, match='não encontrado nesta revisão'):
+        modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, 999_999_999, 'Resultado inexistente')
+
+
+def test_informacao_nao_pede_excecao(mundo):
+    _regra(mundo, 'info_matricula', 'informacao')
+    _execucao(mundo)
+    with pytest.raises(RecusaRevisao, match='só alerta ou erro grave'):
+        modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, _resultado(mundo, 'info_matricula').pk, 'Sem efeito')
+
+
+# ---------------------------------------------------------------- reenvio e desempate (T2.9)
+
+
+def test_reenvio_da_mesma_chave_devolve_a_mesma_excecao(mundo):
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    resultado = _resultado(mundo, 'alerta_matricula')
+    chave = '0f5b8b2e-4a6e-4c3e-9a1b-2d3c4e5f6a7b'
+    primeira = modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, resultado.pk, 'Primeiro envio', chave_envio=chave)
+    repetida = modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, resultado.pk, 'Primeiro envio', chave_envio=chave)
+    assert repetida.pk == primeira.pk
+    assert ExcecaoRegra.objects.count() == 1
+
+
+def test_outra_chave_para_o_mesmo_resultado_devolve_a_excecao_existente(mundo):
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    resultado = _resultado(mundo, 'alerta_matricula')
+    primeira = modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, resultado.pk, 'Primeira')
+    segunda = modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, resultado.pk, 'Segunda', chave_envio=None)
+    assert segunda.pk == primeira.pk
+    assert ExcecaoRegra.objects.count() == 1
+
+
+def test_desempate_da_lista_segue_o_codigo_da_regra_nao_a_ordem_de_cadastro(mundo):
+    _regra(mundo, 'b_matricula', 'alerta_de_regra')  # cadastrada primeiro
+    _regra(mundo, 'a_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    codigos = [r.regra.codigo for r in motor.resultados_bloqueantes(_execucao(mundo))]
+    assert codigos == ['a_matricula', 'b_matricula']
+
+
+# ---------------------------------------------------------------- grants e RLS da tabela nova (C6, R44)
+
+
+def _privilegios_da_tabela(tabela):
+    with connection.cursor() as consulta:
+        consulta.execute(
+            'SELECT privilege_type FROM information_schema.role_table_grants WHERE table_name = %s AND grantee = %s',
+            [tabela, settings.DATABASES['app']['USER']],
+        )
+        return {linha[0] for linha in consulta.fetchall()}
+
+
+def test_excecao_tem_so_select_e_insert_para_o_papel_app_e_rls_ligada():
+    assert _privilegios_da_tabela(migracao.TABELA_EXCECAO) == {'SELECT', 'INSERT'}
+    assert 'DELETE' not in _privilegios_da_tabela(migracao.TABELA_EXCECAO)
+    with connection.cursor() as consulta:
+        consulta.execute("SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('catalogo_excecao_regra')")
+        assert consulta.fetchone() == (True,)
+
+
+# ---------------------------------------------------------------- concorrência (T2.9): threads com conexões próprias
+
+
+def test_duas_decisoes_de_vigencia_simultaneas_so_uma_vence(mundo, monkeypatch):
+    """A primeira decisão trava a revisão e pausa antes de substituir a vigente. A segunda espera a trava do estudo e,
+    quando a primeira commita, recusa porque a revisão já não está em análise. Sem a trava, a segunda gravaria por cima."""
+    _regra(mundo, 'info_matricula', 'informacao')
+    gate_original = modulo_revisao._substituir_vigente
+    dentro = threading.Event()
+    liberar = threading.Event()
+
+    def pausar(estudo, agora):
+        dentro.set()
+        liberar.wait(timeout=30)
+        return gate_original(estudo, agora)
+
+    monkeypatch.setattr(modulo_revisao, '_substituir_vigente', pausar)
+    resultado = {}
+
+    def decidir(nome, pessoa):
+        try:
+            resultado[nome] = _vigente(mundo, pessoa)
+        except Exception as erro:  # o erro aparece na asserção, não some na thread
+            resultado[nome] = erro
+        finally:
+            connection.close()
+
+    primeira = threading.Thread(target=decidir, args=('primeira', mundo.admin))
+    primeira.start()
+    segunda = None
+    try:
+        assert dentro.wait(timeout=30)
+        segunda = threading.Thread(target=decidir, args=('segunda', mundo.admin))
+        segunda.start()
+    finally:
+        liberar.set()
+        primeira.join(timeout=60)
+        if segunda is not None:
+            segunda.join(timeout=60)
+    venceu = [v for v in resultado.values() if not isinstance(v, Exception)]
+    perdeu = [v for v in resultado.values() if isinstance(v, RecusaRevisao)]
+    assert len(venceu) == 1 and len(perdeu) == 1, resultado
+    assert 'não está em análise' in str(perdeu[0])
+
+
+def test_reenvio_simultaneo_da_mesma_chave_grava_uma_excecao(mundo, monkeypatch):
+    """Duas threads com a mesma chave: a primeira pausa antes da auditoria, com a revisão travada. A segunda espera a trava
+    e, depois do commit da primeira, devolve a exceção gravada. Resultado: uma linha, o mesmo id nas duas respostas."""
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    resultado_id = _resultado(mundo, 'alerta_matricula').pk
+    auditar_original = modulo_revisao.auditar
+    dentro = threading.Event()
+    liberar = threading.Event()
+
+    def auditar_com_pausa(*argumentos, **campos):
+        dentro.set()
+        liberar.wait(timeout=30)
+        return auditar_original(*argumentos, **campos)
+
+    monkeypatch.setattr(modulo_revisao, 'auditar', auditar_com_pausa)
+    chave = '7d3c2b1a-0000-4000-8000-000000000001'
+    respostas = {}
+
+    def registrar(nome):
+        try:
+            respostas[nome] = modulo_revisao.registrar_excecao(
+                mundo.admin, mundo.revisao, resultado_id, 'Envio concorrente', chave_envio=chave)
+        except Exception as erro:
+            respostas[nome] = erro
+        finally:
+            connection.close()
+
+    primeira = threading.Thread(target=registrar, args=('primeira',))
+    primeira.start()
+    segunda = None
+    try:
+        assert dentro.wait(timeout=30)
+        segunda = threading.Thread(target=registrar, args=('segunda',))
+        segunda.start()
+    finally:
+        liberar.set()
+        primeira.join(timeout=60)
+        if segunda is not None:
+            segunda.join(timeout=60)
+    assert not any(isinstance(v, Exception) for v in respostas.values()), respostas
+    assert respostas['primeira'].pk == respostas['segunda'].pk
+    assert ExcecaoRegra.objects.filter(chave_envio=chave).count() == 1
+
+
+# ---------------------------------------------------------------- publicação com erro grave (R10, T2.8; decisão do mantenedor)
+
+METADADOS = {'nome': 'Camada de exceções', 'tema': 'Solo', 'origem': 'Levantamento sintético'}
+PONTOS = geojson([
+    {'type': 'Feature', 'properties': {'valor': 0}, 'geometry': {'type': 'Point', 'coordinates': [-48.3, -10.7]}},
+    {'type': 'Feature', 'properties': {'valor': 1}, 'geometry': {'type': 'Point', 'coordinates': [-48.29, -10.69]}},
+])
+
+
+@pytest.fixture
+def camadas_da_publicacao(settings, tmp_path):
+    settings.CAMADAS_DIR = tmp_path / 'camadas'
+    settings.CAMADAS_DIR.mkdir()
+    return settings.CAMADAS_DIR
+
+
+@pytest.fixture
+def pub(camadas_da_publicacao, catalogo_da_corrida, cenario, fabrica_pessoa, conceder_direto):
+    """Envio sintético na F1, regra de erro grave que a publicação não atende (sem o atributo `matricula`)."""
+    m = SimpleNamespace(x=cenario.x, f1=cenario.f1, g1=cenario.g1)
+    m.admin = fabrica_pessoa('Administradora de publicação')
+    conceder_direto(m.admin, cenario.cargos_x['administrador'], cenario.x)
+    m.curador = fabrica_pessoa('Curador de publicação com todas as ações')
+    conceder_direto(m.curador, _cargo_com_todas_as_acoes(cenario.x, 'curador'), cenario.x)
+    m.tema = Tema.objects.create(empresa=cenario.x, nome='Solo de exceções')
+    m.estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=m.tema, nome='Estudo de publicação')
+    Regra.objects.create(empresa=cenario.x, codigo='erro_matricula', versao=1, tipo='atributo',
+                         parametros={'atributo': 'matricula'}, severidade='erro_grave')
+    return m
+
+
+def _envio(m, pessoa=None):
+    return envios.criar_envio(pessoa or m.admin, m.f1, PONTOS)
+
+
+def _publicar(m, envio, pessoa=None, **kwargs):
+    return publicacao.publicar_envio(
+        pessoa or m.admin, envio.pk, estudo_id=m.estudo.pk, metadados=dict(METADADOS), nos=[m.g1.pk, m.g1.pk],
+        sistema_confirmado=True, **kwargs)
+
+
+def test_publicar_com_erro_grave_sem_excecao_recusa_e_mantem_o_envio(pub):
+    envio = _envio(pub)
+    with pytest.raises(RecusaPublicacao, match='erro_matricula: erro grave não atendido'):
+        _publicar(pub, envio)
+    assert EnvioCamada.objects.filter(pk=envio.pk).exists()
+    assert not ExcecaoRegra.objects.exists()
+
+
+def test_administrador_com_excecao_publica_e_liga_a_excecao_ao_resultado(pub):
+    envio = _envio(pub)
+    versao = _publicar(pub, envio, justificativa_excecao='Erro aceito na publicação')
+    assert versao.pk is not None
+    excecao = ExcecaoRegra.objects.get()
+    assert excecao.resultado.regra.codigo == 'erro_matricula'
+    assert excecao.mesma_pessoa_que_publicou is True  # quem publica aceita a própria exceção (decisão 21)
+    assert not EnvioCamada.objects.filter(pk=envio.pk).exists()
+    assert EventoAuditoria.objects.filter(acao='excecao_registrada', pessoa_id=pub.admin.pk).exists()
+
+
+@pytest.mark.parametrize('bruta', ['', '   ', '<>', 'x' * 2001])
+def test_justificativa_invalida_na_publicacao_recusa_e_mantem_o_envio(pub, bruta):
+    envio = _envio(pub)
+    with pytest.raises(RecusaPublicacao):
+        _publicar(pub, envio, justificativa_excecao=bruta)
+    assert EnvioCamada.objects.filter(pk=envio.pk).exists()
+    assert not ExcecaoRegra.objects.exists()
+
+
+def test_justificativa_com_html_e_gravada_sem_marcacao_na_publicacao(pub):
+    _publicar(pub, _envio(pub), justificativa_excecao='<b>aceito</b> pela direção')
+    texto = ExcecaoRegra.objects.get().justificativa
+    assert '<' not in texto and '>' not in texto and 'aceito' in texto
+
+
+def test_curador_com_todas_as_acoes_com_justificativa_recusa_erro_grave(pub):
+    envio = _envio(pub, pessoa=pub.curador)
+    with pytest.raises(RecusaPublicacao, match='erro grave não atendido'):
+        _publicar(pub, envio, pessoa=pub.curador, justificativa_excecao='Tentativa da curadoria')
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(pk=envio.pk).exists()
+
+
+def test_hash_visto_diferente_na_publicacao_recusa_com_excecao(pub):
+    envio = _envio(pub)
+    with pytest.raises(RecusaPublicacao, match='recarregue a página'):
+        _publicar(pub, envio, justificativa_excecao='Com regras antigas', entrada_hash_vista=HASH_QUALQUER)
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(pk=envio.pk).exists()
+
+
+def test_reenvio_da_mesma_chave_nao_duplica_a_excecao(pub):
+    envio = _envio(pub)
+    chave = '6e1f0c2a-1111-4222-8333-444455556666'
+    _publicar(pub, envio, justificativa_excecao='Primeiro envio', chave_excecao=chave)
+    excecao = ExcecaoRegra.objects.get()
+    with pytest.raises(EnvioNaoEncontrado):  # o envio saiu na publicação: o reenvio não publica de novo
+        _publicar(pub, envio, justificativa_excecao='Primeiro envio', chave_excecao=chave)
+    repetida = aceitar_erros_graves_da_publicacao(pub.admin, excecao.revisao, [excecao.resultado], 'Primeiro envio', chave)
+    assert repetida[0].pk == excecao.pk
+    assert ExcecaoRegra.objects.count() == 1
+
+
+def test_sem_erro_grave_pendente_a_justificativa_e_ignorada(pub):
+    Regra.objects.filter(codigo='erro_matricula').update(parametros={'atributo': 'valor'})  # a feição tem `valor`
+    versao = _publicar(pub, _envio(pub), justificativa_excecao='Sem efeito')
+    assert versao.pk is not None
+    assert not ExcecaoRegra.objects.exists()
+
+
+# ---------------------------------------------------------------- presença de camada obrigatória (R3, decisão 13)
+
+
+def _camada_esperada(m, sigla, obrigatoriedade):
+    """Camada esperada sintética do tema do estudo (spec 014, R2)."""
+    return CamadaEsperada.objects.create(
+        tema=m.estudo.tema, empresa=m.x, sigla=sigla, nome=f'Camada {sigla}', geometrias=['poligono'],
+        obrigatoriedade=obrigatoriedade, ordem_cadastro=1, ordem_desenho=1,
+    )
+
+
+def _regra_de_presenca(m):
+    return _regra(m, 'presenca_obrigatorias', 'alerta_de_regra', tipo='presenca', parametros={})
+
+
+def test_camada_obrigatoria_ausente_gera_alerta_e_pede_excecao(mundo):
+    _camada_esperada(mundo, 'APR', 'obrigatoria')
+    _regra_de_presenca(mundo)
+    _execucao(mundo)
+    resultado = _resultado(mundo, 'presenca_obrigatorias')
+    assert (resultado.estado, resultado.severidade) == ('nao_atendido', 'alerta_de_regra')
+    assert 'APR' in resultado.motivo
+    with pytest.raises(RecusaRevisao, match='presenca_obrigatorias'):
+        _vigente(mundo)
+
+
+def test_camada_nao_marcada_ausente_nao_gera_alerta(mundo):
+    _camada_esperada(mundo, 'OPC', 'opcional')
+    _regra_de_presenca(mundo)
+    _execucao(mundo)
+    assert _resultado(mundo, 'presenca_obrigatorias').estado == 'atendido'
+    _vigente(mundo)
+    assert RevisaoEstudo.objects.get(pk=mundo.revisao.pk).estado == 'vigente'
+
+
+def test_camada_obrigatoria_presente_na_revisao_fica_atendida(mundo):
+    apr = _camada_esperada(mundo, 'APR', 'obrigatoria')
+    ItemRevisao.objects.filter(revisao=mundo.revisao, camada=mundo.camada).update(camada_esperada=apr)
+    _regra_de_presenca(mundo)
+    _execucao(mundo)
+    assert _resultado(mundo, 'presenca_obrigatorias').estado == 'atendido'
+
+
+def test_camada_obrigatoria_arquivada_nao_gera_alerta(mundo):
+    apr = _camada_esperada(mundo, 'APR', 'obrigatoria')
+    CamadaEsperada.objects.filter(pk=apr.pk).update(
+        arquivada_em=timezone.now(), arquivada_por=mundo.admin, arquivamento=uuid.uuid4())
+    _regra_de_presenca(mundo)
+    _execucao(mundo)
+    assert _resultado(mundo, 'presenca_obrigatorias').estado == 'atendido'
+
+
+def test_mudar_a_obrigatoriedade_muda_a_entrada_da_execucao(mundo):
+    apr = _camada_esperada(mundo, 'APR', 'obrigatoria')
+    _regra_de_presenca(mundo)
+    execucao = _execucao(mundo)
+    assert execucao is not None  # há regra avaliável nesta revisão
+    antes = execucao.entrada_hash
+    CamadaEsperada.objects.filter(pk=apr.pk).update(obrigatoriedade='opcional')
+    assert motor.hash_da_entrada_atual(mundo.admin, mundo.revisao) != antes

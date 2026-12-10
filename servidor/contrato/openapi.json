@@ -3135,6 +3135,48 @@
         ]
       }
     },
+    "/api/v1/fazendas/{fazenda_id}/resultados": {
+      "get": {
+        "operationId": "catalogo_api_resultados",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fazenda_id",
+            "required": true,
+            "schema": {
+              "title": "Fazenda Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Resultados",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
     "/api/v1/fazendas/{fazenda_id}/sub-areas": {
       "post": {
         "operationId": "territorio_api_criar_sub_area",

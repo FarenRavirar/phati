@@ -12,6 +12,12 @@
 # na mesma transação (ver 0007).
 # Padrões e comparação de nome são cópia congelada de `catalogo/padroes_pessoais.py`, de propósito: a migração não importa
 # código do app, que pode mudar depois. Mudança da lista de fábrica vai em migração nova.
+#
+# Fase 2a (T2.2, 2026-12-09; 0009 ainda não deployada, então a SKILL migracao-aditiva manda editar esta, não criar 0010):
+# acrescenta ao fim `catalogo_par_sobreposicao`, `catalogo_execucao_validacao` e `catalogo_resultado_regra` (RLS, grants
+# C6 sem DELETE, FKs compostas com empresa) e a coluna nula `data_referencia` em `catalogo_revisao_estudo`.
+# Fase 2b (T2.8, 2026-12-09; mesma 0009, ainda não deployada): acrescenta ao fim `catalogo_excecao_regra` (SELECT, INSERT;
+# RLS; FKs compostas com empresa, fazenda e revisão e com o resultado) e a chave composta `resultado_chave_composta`.
 
 import importlib
 import re
@@ -25,6 +31,8 @@ from django.db.models import F, Q
 
 contexto = importlib.import_module('permissao.migrations.0004_contexto_assinado')
 
+# Cópia de `catalogo.models.REGEX_NAO_VAZIO` (congelada, como os padrões): texto com algum caractere que não é espaço.
+REGEX_NAO_VAZIO = r'[^[:space:]]'
 EMPRESA_POLITICA = "app_lista_contem('app.empresas', empresa_id)"
 # Leitura também por fazenda (como 0007 e 0003): quem tem concessão só em fazenda precisa ler a regra e a marca da empresa
 # para restringir o atributo pessoal. Só SELECT: a escrita continua na `escopo` (FOR ALL, só `app.empresas`).
@@ -34,12 +42,23 @@ TABELA_MARCA = 'catalogo_marca_atributo'
 TABELA_ESQUEMA = 'catalogo_esquema_camada'
 TABELA_ATRIBUTO_ESPERADO = 'catalogo_atributo_esperado'
 TABELA_MAPEAMENTO = 'catalogo_mapeamento_coluna'
-TABELAS_NOVAS = (TABELA_REGRA, TABELA_MARCA, TABELA_ESQUEMA, TABELA_ATRIBUTO_ESPERADO, TABELA_MAPEAMENTO)
+# Fase 2a (spec 017, T2.2): pares de sobreposição, execuções do motor e resultados por regra (append-only, C6).
+TABELA_PAR = 'catalogo_par_sobreposicao'
+TABELA_EXECUCAO = 'catalogo_execucao_validacao'
+TABELA_RESULTADO = 'catalogo_resultado_regra'
+# Fase 2b (spec 017, T2.8): exceções de alerta e de erro grave, append-only (C6).
+TABELA_EXCECAO = 'catalogo_excecao_regra'
+TABELAS_NOVAS = (
+    TABELA_REGRA, TABELA_MARCA, TABELA_ESQUEMA, TABELA_ATRIBUTO_ESPERADO, TABELA_MAPEAMENTO,
+    TABELA_PAR, TABELA_EXECUCAO, TABELA_RESULTADO, TABELA_EXCECAO,
+)
 # Grants por tabela (C6, R44, plan.md §Modelo de dados). Nenhuma tabela ganha DELETE.
 GRANTS = {
     TABELA_REGRA: ('SELECT', 'INSERT', 'UPDATE'), TABELA_MARCA: ('SELECT', 'INSERT', 'UPDATE'),
     TABELA_ESQUEMA: ('SELECT', 'INSERT'), TABELA_ATRIBUTO_ESPERADO: ('SELECT', 'INSERT', 'UPDATE'),
     TABELA_MAPEAMENTO: ('SELECT', 'INSERT', 'UPDATE'),
+    TABELA_PAR: ('SELECT', 'INSERT', 'UPDATE'), TABELA_EXECUCAO: ('SELECT', 'INSERT'), TABELA_RESULTADO: ('SELECT', 'INSERT'),
+    TABELA_EXCECAO: ('SELECT', 'INSERT'),
 }
 # (filho, nome, colunas do filho, pai, colunas do pai). Chaves do pai: as UNIQUE de 0001 e 0007.
 CHAVES_COMPOSTAS = (
@@ -52,6 +71,21 @@ CHAVES_COMPOSTAS = (
      TABELA_ESQUEMA, '(id, empresa_id)'),
     (TABELA_MAPEAMENTO, 'mapeamento_camada_da_empresa', '(camada_esperada_id, empresa_id)',
      'catalogo_camada_esperada', '(id, empresa_id)'),
+    (TABELA_PAR, 'par_tema_da_empresa', '(tema_id, empresa_id)', 'catalogo_tema', '(id, empresa_id)'),
+    (TABELA_PAR, 'par_camada_a_da_empresa', '(camada_a_id, empresa_id)', 'catalogo_camada_esperada', '(id, empresa_id)'),
+    (TABELA_PAR, 'par_camada_b_da_empresa', '(camada_b_id, empresa_id)', 'catalogo_camada_esperada', '(id, empresa_id)'),
+    (TABELA_EXECUCAO, 'execucao_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
+    (TABELA_EXECUCAO, 'execucao_esquema_da_empresa', '(esquema_id, empresa_id)', TABELA_ESQUEMA, '(id, empresa_id)'),
+    (TABELA_EXECUCAO, 'execucao_versao_da_empresa', '(alvo_versao_id, empresa_id, fazenda_id)',
+     'catalogo_versao_camada', '(id, empresa_id, fazenda_id)'),
+    (TABELA_EXECUCAO, 'execucao_revisao_da_empresa', '(alvo_revisao_id, empresa_id, fazenda_id)',
+     'catalogo_revisao_estudo', '(id, empresa_id, fazenda_id)'),
+    (TABELA_RESULTADO, 'resultado_execucao_da_empresa', '(execucao_id, empresa_id)', TABELA_EXECUCAO, '(id, empresa_id)'),
+    (TABELA_RESULTADO, 'resultado_regra_da_empresa', '(regra_id, empresa_id)', TABELA_REGRA, '(id, empresa_id)'),
+    (TABELA_EXCECAO, 'excecao_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
+    (TABELA_EXCECAO, 'excecao_revisao_da_empresa', '(revisao_id, empresa_id, fazenda_id)',
+     'catalogo_revisao_estudo', '(id, empresa_id, fazenda_id)'),
+    (TABELA_EXCECAO, 'excecao_resultado_da_empresa', '(resultado_id, empresa_id)', TABELA_RESULTADO, '(id, empresa_id)'),
 )
 NOME_CATEGORIA_PESSOAL = 'Dado pessoal'
 CHAVE_CATEGORIA_PESSOAL = 'pessoal'  # cópia de `permissao.categorias_dado.CHAVE_CATEGORIA_PESSOAL` (0017 cria a chave)
@@ -76,6 +110,29 @@ def _casa(nome, padrao):
         return False
     tamanho = len(padrao_tokens)
     return any(nome_tokens[i:i + tamanho] == padrao_tokens for i in range(len(nome_tokens) - tamanho + 1))
+
+
+# Regras de fábrica R14 e R15: cópia congelada de `catalogo/padroes_pessoais.REGRAS_DE_FABRICA` (sem tolerância).
+REGRAS_DE_FABRICA_CONGELADAS = (
+    ('aef_fechamento', {'alvo': 'AEF', 'soma': ['AEF Aberta', 'ARD'], 'classes': ['AEF Aberta', 'ARD']},
+     'AEF não fecha com AEF Aberta + ARD no perímetro'),
+    ('area_util_fechamento', {'alvo': ['AUA Consolidada', 'AUA Antropizada'], 'soma': ['TALH', 'AUA'],
+                              'classes': ['AUA Consolidada', 'AUA Antropizada', 'TALH', 'AUA']},
+     'área útil não fecha: AUA Consolidada + AUA Antropizada diferente de Talhonamento + AUA'),
+)
+
+
+def _carregar_regras_de_fabrica(apps, schema_editor):
+    """Regras de fábrica R14 e R15 para as empresas existentes. Idempotente: `ignore_conflicts` na chave (empresa, codigo, versão)."""
+    modelo_empresa = apps.get_model('territorio', 'Empresa')
+    modelo_regra = apps.get_model('catalogo', 'Regra')
+    for empresa in modelo_empresa.objects.all():
+        modelo_regra.objects.bulk_create(
+            [modelo_regra(empresa=empresa, codigo=codigo, versao=1, tipo='fechamento', parametros=parametros,
+                          severidade='alerta_de_regra', mensagem=mensagem)
+             for codigo, parametros, mensagem in REGRAS_DE_FABRICA_CONGELADAS],
+            ignore_conflicts=True,
+        )
 
 
 def _chaves_compostas(apps, schema_editor):
@@ -271,7 +328,7 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='regra',
-            constraint=models.CheckConstraint(condition=Q(tipo__in=['atributo', 'fechamento', 'cobertura', 'fundiaria', 'validade', 'classificacao', 'quadro', 'unicidade']), name='regra_tipo_conhecido'),
+            constraint=models.CheckConstraint(condition=Q(tipo__in=['atributo', 'fechamento', 'cobertura', 'fundiaria', 'validade', 'classificacao', 'quadro', 'unicidade', 'presenca']), name='regra_tipo_conhecido'),
         ),
         migrations.AddConstraint(
             model_name='regra',
@@ -406,10 +463,136 @@ class Migration(migrations.Migration):
             name='esquema_atributo',
             field=models.ForeignKey(blank=True, db_index=False, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.atributoesperado'),
         ),
+        migrations.AddConstraint(
+            model_name='regra',
+            constraint=models.UniqueConstraint(fields=('id', 'empresa'), name='regra_chave_composta'),
+        ),
+        migrations.AddField(
+            model_name='revisaoestudo',
+            name='data_referencia',
+            field=models.DateField(blank=True, null=True),
+        ),
+        migrations.CreateModel(
+            name='ParSobreposicao',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('criado_por_id', models.BigIntegerField(blank=True, null=True)),
+                ('criado_em', models.DateTimeField(auto_now_add=True)),
+                ('camada_a', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.camadaesperada')),
+                ('camada_b', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.camadaesperada')),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('tema', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.tema')),
+            ],
+            options={'db_table': TABELA_PAR},
+        ),
+        migrations.CreateModel(
+            name='ExecucaoValidacao',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('data_referencia', models.DateField(blank=True, null=True)),
+                ('executada_por_id', models.BigIntegerField(blank=True, null=True)),
+                ('executada_em', models.DateTimeField(auto_now_add=True)),
+                ('entrada_hash', models.CharField(max_length=64)),
+                ('versao_regras', models.PositiveIntegerField()),
+                ('alvo_revisao', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.revisaoestudo')),
+                ('alvo_versao', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.versaocamada')),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('esquema', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.esquemacamada')),
+                ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
+            ],
+            options={'db_table': TABELA_EXECUCAO},
+        ),
+        migrations.CreateModel(
+            name='ResultadoRegra',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('severidade', models.CharField(max_length=20)),
+                ('estado', models.CharField(max_length=20)),
+                ('motivo', models.TextField(blank=True, default='')),
+                ('detalhe', models.JSONField(default=dict)),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('execucao', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='resultados', to='catalogo.execucaovalidacao')),
+                ('regra', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.regra')),
+            ],
+            options={'db_table': TABELA_RESULTADO},
+        ),
+        migrations.AddConstraint(
+            model_name='parsobreposicao',
+            constraint=models.CheckConstraint(condition=Q(camada_a__lt=F('camada_b')), name='par_sobreposicao_ordenado'),
+        ),
+        migrations.AddConstraint(
+            model_name='parsobreposicao',
+            constraint=models.UniqueConstraint(fields=('empresa', 'camada_a', 'camada_b'), name='par_sobreposicao_unico'),
+        ),
+        migrations.AddConstraint(
+            model_name='execucaovalidacao',
+            constraint=models.UniqueConstraint(fields=('id', 'empresa'), name='execucao_chave_composta'),
+        ),
+        migrations.AddConstraint(
+            model_name='execucaovalidacao',
+            constraint=models.CheckConstraint(condition=(Q(alvo_versao__isnull=False, alvo_revisao__isnull=True) | Q(alvo_versao__isnull=True, alvo_revisao__isnull=False)), name='execucao_um_alvo'),
+        ),
+        migrations.AddConstraint(
+            model_name='execucaovalidacao',
+            constraint=models.CheckConstraint(condition=Q(entrada_hash__regex=r'^[0-9a-f]{64}$'), name='execucao_entrada_sha256'),
+        ),
+        migrations.AddConstraint(
+            model_name='execucaovalidacao',
+            constraint=models.CheckConstraint(condition=Q(versao_regras__gte=1), name='execucao_versao_regras_positiva'),
+        ),
+        migrations.AddConstraint(
+            model_name='resultadoregra',
+            constraint=models.UniqueConstraint(fields=('execucao', 'regra'), name='resultado_regra_unico_por_execucao'),
+        ),
+        migrations.AddConstraint(
+            model_name='resultadoregra',
+            constraint=models.CheckConstraint(condition=Q(estado__in=['atendido', 'nao_atendido', 'nao_verificado']), name='resultado_estado_conhecido'),
+        ),
+        migrations.AddConstraint(
+            model_name='resultadoregra',
+            constraint=models.CheckConstraint(condition=Q(severidade__in=['erro_grave', 'alerta_de_regra', 'informacao']), name='resultado_severidade_conhecida'),
+        ),
+        migrations.AddConstraint(
+            model_name='resultadoregra',
+            constraint=models.CheckConstraint(condition=~Q(estado='nao_verificado') | Q(motivo__regex=REGEX_NAO_VAZIO), name='resultado_nao_verificado_com_motivo'),
+        ),
+        migrations.AddConstraint(
+            model_name='resultadoregra',
+            constraint=models.UniqueConstraint(fields=('id', 'empresa'), name='resultado_chave_composta'),
+        ),
+        migrations.CreateModel(
+            name='ExcecaoRegra',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('justificativa', models.CharField(max_length=2000)),
+                ('registrada_por_id', models.BigIntegerField()),
+                ('registrada_em', models.DateTimeField(auto_now_add=True)),
+                ('mesma_pessoa_que_publicou', models.BooleanField(default=False)),
+                ('chave_envio', models.UUIDField(blank=True, editable=False, null=True)),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
+                ('resultado', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.resultadoregra')),
+                ('revisao', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.revisaoestudo')),
+            ],
+            options={'db_table': TABELA_EXCECAO},
+        ),
+        migrations.AddConstraint(
+            model_name='excecaoregra',
+            constraint=models.UniqueConstraint(fields=('resultado',), name='excecao_unica_por_resultado'),
+        ),
+        migrations.AddConstraint(
+            model_name='excecaoregra',
+            constraint=models.UniqueConstraint(condition=Q(chave_envio__isnull=False), fields=('empresa', 'chave_envio'), name='excecao_chave_envio_unica'),
+        ),
+        migrations.AddConstraint(
+            model_name='excecaoregra',
+            constraint=models.CheckConstraint(condition=Q(justificativa__regex=REGEX_NAO_VAZIO), name='excecao_justificativa_nao_vazia'),
+        ),
         migrations.RunPython(_chaves_compostas, _desfazer_chaves_compostas),
         migrations.RunPython(_politicas_e_grants, _desfazer_politicas_e_grants),
         # Carga por último (ver cabeçalho): a reversão não apaga linhas, a tabela cai com a reversão do CreateModel.
         migrations.RunPython(_carregar_padroes_e_marcar, migrations.RunPython.noop),
+        migrations.RunPython(_carregar_regras_de_fabrica, migrations.RunPython.noop),
         # Reversão sem ação: as tabelas caem com a reversão do CreateModel. Esquema MAT das empresas já existentes (P2).
         migrations.RunPython(_carregar_esquema_mat, migrations.RunPython.noop),
     ]

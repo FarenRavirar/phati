@@ -10,6 +10,7 @@ FOR NO KEY UPDATE, e sem essa trava a leitura da política `item_so_em_analise_i
 (achado de revisão da entrega das fases 0 e 1).
 """
 
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import cast
@@ -19,11 +20,13 @@ from django.db import IntegrityError, transaction
 from django.db.models import F, Max
 from django.utils import timezone
 
+from catalogo import regras as motor
 from catalogo.atributos import lidas_com_vinculo
+from catalogo.cobertura import ATENDIDO
 from catalogo.ingestao import familia_da_geometria
-from catalogo.metadados import LIMITE_TEXTO
+from catalogo.metadados import CARACTERE_PROIBIDO, LIMITE_TEXTO
 from catalogo.models import (ESTADO_ARQUIVADA, ESTADO_EM_ANALISE, ESTADO_SUBSTITUIDA, ESTADO_VIGENTE, AtributoVersao,
-                             CamadaEsperada, Estudo, Feicao, ItemRevisao, RevisaoEstudo)
+                             CamadaEsperada, Estudo, ExcecaoRegra, Feicao, ItemRevisao, ResultadoRegra, RevisaoEstudo)
 from comum.auditoria import auditar
 from permissao.pode import com_permissao, esquecer, pode
 from territorio.models import Fazenda
@@ -486,8 +489,116 @@ def _marcar_vigente(revisao, pessoa, justificativa, agora):
     )
 
 
-def tornar_vigente(pessoa, revisao, justificativa, edicao_vista):
-    """Aprova a revisão em análise: a vigente anterior vira substituída antes, na mesma transação (R5, R8, E5)."""
+def _justificativa_de_excecao(bruto):
+    """Justificativa de exceção (R10, R12): texto, até `LIMITE_TEXTO` caracteres, sem `<>` nem controle (HTML é hostil,
+    AGENTS §Código), e não vazio depois de limpar. O limite confere o texto cru, antes da limpeza."""
+    if not isinstance(bruto, str):
+        raise RecusaRevisao(['justificativa deve ser texto'])
+    if len(bruto) > LIMITE_TEXTO:
+        raise RecusaRevisao([f'justificativa passa de {LIMITE_TEXTO} caracteres'])
+    limpo = CARACTERE_PROIBIDO.sub('', bruto).strip()
+    if not limpo:
+        raise RecusaRevisao(['justificativa é obrigatória'])
+    return limpo
+
+
+def _conferir_regras_da_vigencia(pessoa, revisao, entrada_hash_vista):
+    """Regras da revisão antes de tornar vigente (R10, R13, T2.8). Usa a execução da entrada atual; sem regra avaliável,
+    não há o que bloquear. `entrada_hash_vista` é o hash que a tela mostrou: se a entrada mudou, recusa (ALTO-2)."""
+    execucao = motor.execucao_vigente(pessoa, revisao)
+    if execucao is None:
+        return
+    if entrada_hash_vista is not AUSENTE and entrada_hash_vista != execucao.entrada_hash:
+        raise RecusaRevisao(['as regras mudaram desde a execução vista: recarregue a página'], codigo='execucao')
+    cobertos = set(ExcecaoRegra.objects.filter(resultado__execucao=execucao).values_list('resultado_id', flat=True))
+    pendentes = [r for r in motor.resultados_bloqueantes(execucao) if r.pk not in cobertos]
+    if pendentes:
+        raise RecusaRevisao([
+            f'regra {r.regra.codigo}: '
+            f'{"erro grave" if r.severidade == motor.ERRO_GRAVE else "alerta"} não atendido sem exceção registrada'
+            for r in pendentes
+        ])
+
+
+def registrar_excecao(pessoa, revisao, resultado_id, justificativa, *, chave_envio=None):
+    """Registra a exceção de um alerta ou de um erro grave não atendido da entrada atual (R10, R12, R13; T2.8, T2.9).
+
+    Trava estudo e revisão (`FOR UPDATE`), como `tornar_vigente`. Alerta: quem tem `tornar_revisao_vigente` no alvo. Erro
+    grave: só a base `administrador` (T05.4, checagem na aplicação; quem não tem recebe `RegraNaoPermitida`). Reenvio da mesma
+    `chave_envio`, ou de outra chave para o mesmo resultado, devolve a exceção já gravada, sem linha nova. Quem publicou a
+    camada da revisão fica marcado em `mesma_pessoa_que_publicou` (decisão 21). Resultado de execução antiga recusa."""
+    texto = _justificativa_de_excecao(justificativa)
+    with com_permissao(pessoa, 'tornar_revisao_vigente'):
+        estudo = _travar_estudo(Estudo(pk=revisao.estudo_id))
+        _conferir_permissao(pessoa, 'tornar_revisao_vigente', estudo)
+        _conferir_estudo_ativo(estudo)
+        revisao = _travar_revisao(RevisaoEstudo(pk=revisao.pk))
+        if chave_envio is not None:
+            repetida = ExcecaoRegra.objects.filter(empresa_id=revisao.empresa_id, chave_envio=chave_envio).first()
+            if repetida is not None:
+                return repetida
+        resultado = ResultadoRegra.objects.select_related('execucao', 'regra').filter(
+            pk=resultado_id, execucao__alvo_revisao_id=revisao.pk).first()
+        if resultado is None:
+            raise RecusaRevisao(['resultado não encontrado nesta revisão'])
+        ja_aceito = ExcecaoRegra.objects.filter(resultado=resultado).first()
+        if ja_aceito is not None:
+            return ja_aceito
+        if revisao.estado != ESTADO_EM_ANALISE:
+            raise RecusaRevisao(['só revisão em análise recebe exceção'])
+        if resultado.estado == ATENDIDO or resultado.severidade == motor.INFORMACAO:
+            raise RecusaRevisao(['só alerta ou erro grave não atendido pede exceção'])
+        if resultado.severidade == motor.ERRO_GRAVE and not motor.pode_decidir_erro_grave_e_tolerancia(
+                pessoa, revisao.empresa_id):
+            raise motor.RegraNaoPermitida()
+        if resultado.execucao.entrada_hash != motor.hash_da_entrada_atual(pessoa, revisao):
+            raise RecusaRevisao(['execução desatualizada: a revisão mudou depois das regras; execute de novo'],
+                                codigo='execucao')
+        return _criar_excecao(pessoa, revisao, resultado, texto, chave_envio)
+
+
+def _criar_excecao(pessoa, revisao, resultado, texto, chave_envio):
+    """Grava a exceção e a auditoria (R42). Quem publicou a camada da revisão fica marcado (decisão 21)."""
+    mesma_pessoa = ItemRevisao.objects.filter(revisao=revisao, versao__enviada_por_id=pessoa.pk).exists()
+    excecao = ExcecaoRegra.objects.create(
+        empresa_id=revisao.empresa_id, fazenda_id=revisao.fazenda_id, revisao=revisao, resultado=resultado,
+        justificativa=texto, registrada_por_id=pessoa.pk, mesma_pessoa_que_publicou=mesma_pessoa,
+        chave_envio=chave_envio,
+    )
+    auditar('excecao_registrada', pessoa, revisao, revisao.empresa_id,
+            {'excecao_id': excecao.pk, 'tipo': resultado.severidade, 'resultado_id': resultado.pk})
+    return excecao
+
+
+def aceitar_erros_graves_da_publicacao(pessoa, revisao, resultados, justificativa, chave_envio):
+    """Exceção de erro grave na publicação (decisão do mantenedor, R10; T2.8): a execução da publicação é nova, então a
+    exceção fica ligada a cada resultado dela (`resultado` tem o `entrada_hash` que a motivou). Só a base `administrador`
+    (ou o Administrador da plataforma) aceita; outra pessoa recebe `RecusaRevisao` com a mesma lista de erros, sem dizer que
+    a exceção existe. A chave de envio vira uma chave por resultado (`uuid5`), única por empresa: o reenvio devolve a exceção
+    já gravada. Trava a revisão (`FOR UPDATE`) e audita cada exceção (R42)."""
+    texto = _justificativa_de_excecao(justificativa)
+    if not motor.pode_decidir_erro_grave_e_tolerancia(pessoa, revisao.empresa_id):
+        raise RecusaRevisao([f'regra {r.regra.codigo}: erro grave não atendido' for r in resultados])
+    try:
+        chave_base = uuid.UUID(str(chave_envio)) if chave_envio is not None else None
+    except ValueError:
+        raise RecusaRevisao(['chave de envio inválida']) from None
+    with transaction.atomic():  # `FOR UPDATE` exige transação; quem chama dentro de outra só reaproveita a dela
+        _travar_revisao(RevisaoEstudo(pk=revisao.pk))
+        excecoes = []
+        for resultado in resultados:
+            chave = uuid.uuid5(chave_base, str(resultado.pk)) if chave_base is not None else None
+            existente = ExcecaoRegra.objects.filter(resultado=resultado).first()
+            if existente is None and chave is not None:
+                existente = ExcecaoRegra.objects.filter(empresa_id=revisao.empresa_id, chave_envio=chave).first()
+            excecoes.append(existente or _criar_excecao(pessoa, revisao, resultado, texto, chave))
+        return excecoes
+
+
+def tornar_vigente(pessoa, revisao, justificativa, edicao_vista, *, entrada_hash_vista=AUSENTE):
+    """Aprova a revisão em análise: a vigente anterior vira substituída antes, na mesma transação (R5, R8, E5).
+    Alerta ou erro grave não atendido sem exceção registrada recusa (R10); `entrada_hash_vista` é opcional (ver
+    `_conferir_regras_da_vigencia`)."""
     justificativa = _texto(justificativa, 'justificativa', obrigatorio=True)
     with _transicao(pessoa, revisao, 'tornar_revisao_vigente', edicao_vista=edicao_vista,
                     mensagem='aprovar', travar_fazenda=True) as (estudo, revisao):
@@ -495,6 +606,7 @@ def tornar_vigente(pessoa, revisao, justificativa, edicao_vista):
             raise RecusaRevisao(['resumo é obrigatório para tornar vigente'])
         if not ItemRevisao.objects.filter(revisao=revisao).exists():
             raise RecusaRevisao(['a revisão precisa de ao menos um item'])
+        _conferir_regras_da_vigencia(pessoa, revisao, entrada_hash_vista)
         _conferir_conflito(revisao, estudo)
         agora = timezone.now()
         anterior = _substituir_vigente(estudo, agora)

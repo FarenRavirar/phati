@@ -27,6 +27,7 @@ from django.db.models import Max
 from django.utils import timezone
 
 from catalogo import original
+from catalogo import regras as motor
 from catalogo.atributos import nomes_lidos
 from catalogo.envios import ACAO
 from catalogo.esquema import RecusaEsquema, conferir_valores, esquema_atual, mapear_linhas
@@ -35,8 +36,9 @@ from catalogo.metadados import atributos_da_previa, montar_previa
 from catalogo.models import (ESTADO_EM_ANALISE, AtributoEsperado, AtributoVersao, Camada, EnvioCamada, Estudo, Feicao, ItemRevisao,
                              VersaoCamada)
 from catalogo.no_sugerido import SugestaoNo, area_somada, contornos_da_divisao, nos_da_fazenda, sugerir_no
-from catalogo.revisao import (AUSENTE, RecusaRevisao, _marcas_da_publicacao, abrir_em_analise, acrescentar_item,
-                              camada_esperada_de_trabalho, revisao_em_analise, validar_camada_esperada)
+from catalogo.revisao import (AUSENTE, RecusaRevisao, _marcas_da_publicacao, aceitar_erros_graves_da_publicacao,
+                              abrir_em_analise, acrescentar_item, camada_esperada_de_trabalho, revisao_em_analise,
+                              validar_camada_esperada)
 from comum.auditoria import auditar
 from projeto.ficha import CAMPOS, SEM_INFORMACAO
 from permissao.pode import com_permissao, escopo_arquivado, esquecer, pode
@@ -258,6 +260,22 @@ def _campos_do_esquema(esperado):
             'derivado': esperado.derivado, 'esquema_atributo': esperado}
 
 
+def _conferir_erros_graves(pessoa, revisao, justificativa=AUSENTE, chave_excecao=None):
+    """Erro grave não atendido na revisão, com esta publicação dentro, recusa a publicação (R7, T2.8). A execução é
+    gravada na mesma transação: a recusa desfaz também o registro dela. Sem `justificativa`, recusa. Com ela, só a base
+    administrador aceita: a exceção fica ligada aos resultados desta execução (decisão do mantenedor, R10), e a
+    recusa de quem não pode vira a mesma lista de erros (`RecusaRevisao`, convertida pelo chamador)."""
+    execucao = motor.execucao_vigente(pessoa, revisao)
+    if execucao is None:
+        return
+    pendentes = motor.erros_graves_pendentes(execucao)
+    if not pendentes:
+        return
+    if justificativa is AUSENTE:
+        raise RecusaPublicacao([f'regra {r.regra.codigo}: erro grave não atendido ({r.motivo})' for r in pendentes])
+    aceitar_erros_graves_da_publicacao(pessoa, revisao, pendentes, justificativa, chave_excecao)
+
+
 def _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos):
     numero = versao.numero
     auditar('camada_publicada', pessoa, versao, envio.empresa_id, {'nome_camada': camada.nome, 'versao': numero})
@@ -273,7 +291,8 @@ def _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos):
 
 
 def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, camada_esperada_id=AUSENTE, ocultos=(), nos=(),
-                   coluna_no=AUSENTE, limite=AUSENTE, coluna_cultura=AUSENTE, sistema_confirmado=False, agora=None):
+                   coluna_no=AUSENTE, limite=AUSENTE, coluna_cultura=AUSENTE, sistema_confirmado=False, agora=None,
+                   justificativa_excecao=AUSENTE, entrada_hash_vista=AUSENTE, chave_excecao=None):
     """Publica o envio como versão "em análise", na revisão de trabalho (R2, R3, R15). Recusa desfaz tudo, inclusive a
     revisão aberta nesta transação.
 
@@ -283,6 +302,9 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, ca
     `Camada.camada_esperada`. Um id troca para ele, com a mesma conferência (existe, não arquivada, tema e geometria).
     `ocultos`: nomes de coluna a ocultar (R9). `sistema_confirmado`: obrigatório fora de SIRGAS 2000 (R4).
     `agora` (opcional) é tomado depois da trava: a espera pela trava conta para a expiração (R12).
+    Erro grave: sem `justificativa_excecao` recusa; com ela, só a base administrador aceita (R10). `entrada_hash_vista` é o
+    hash das regras que a tela mostrou: se a revisão mudou depois, recusa (ALTO-2). `chave_excecao` é a chave de envio da
+    exceção: o reenvio não duplica (ver `aceitar_erros_graves_da_publicacao`).
     """
     with com_permissao(pessoa, ACAO):
         envio = _envio_da_confirmacao(pessoa, envio_id)
@@ -296,6 +318,8 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, ca
         camada = _camada_da_publicacao(estudo, camada_id, completa.metadados.obrigatorios['nome'])
         try:
             revisao = revisao_em_analise(estudo) or abrir_em_analise(estudo, pessoa)
+            if entrada_hash_vista is not AUSENTE and entrada_hash_vista != motor.hash_da_entrada_atual(pessoa, revisao):
+                raise RecusaRevisao(['as regras mudaram desde a execução vista: recarregue a página'], codigo='execucao')
             item_anterior = ItemRevisao.objects.filter(revisao=revisao, camada=camada).first()
             esperada_id = _camada_esperada_efetiva(camada, estudo, camada_esperada_id, pessoa)
             camada_esperada = validar_camada_esperada(esperada_id, envio.empresa_id, estudo, previa.tipo)
@@ -315,6 +339,7 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, ca
             sugeridos = _sugeridos(envio, previa.feicoes, contornos)
             versao = _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos, revisao, esquema)
             acrescentar_item(pessoa, revisao, versao, camada_esperada, marcas=marcas)
+            _conferir_erros_graves(pessoa, revisao, justificativa_excecao, chave_excecao)  # T2.8: erro grave recusa sem exceção
             _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos)
         except RecusaRevisao as erro:
             raise RecusaPublicacao(erro.erros) from None

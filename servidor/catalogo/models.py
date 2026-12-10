@@ -129,6 +129,8 @@ class RevisaoEstudo(models.Model):
     conferida_em = models.DateTimeField(null=True, blank=True)
     edicao_conferida = models.PositiveIntegerField(null=True, blank=True)
     observacao_conferencia = models.TextField(blank=True, default='', db_default='')
+    # Data de referência da AEF, por revisão (spec 017, R22, decisões 20 e 23). Nula = não informada, nunca zero.
+    data_referencia = models.DateField(null=True, blank=True)
     estudo_id: int
     empresa_id: int
     fazenda_id: int
@@ -600,7 +602,7 @@ class CotaArmazenamento(models.Model):
 
 # Spec 017 (fase 0.5; R5, R33, decisão 28). Padrão pessoal é regra `classificacao` do catálogo da empresa; a restrição
 # e o rótulo de um atributo vivem na marca, por camada esperada e nome, e não na versão (C3).
-REGRA_TIPOS = ('atributo', 'fechamento', 'cobertura', 'fundiaria', 'validade', 'classificacao', 'quadro', 'unicidade')
+REGRA_TIPOS = ('atributo', 'fechamento', 'cobertura', 'fundiaria', 'validade', 'classificacao', 'quadro', 'unicidade', 'presenca')
 REGRA_SEVERIDADES = ('erro_grave', 'alerta_de_regra', 'informacao')
 TIPO_CLASSIFICACAO = 'classificacao'
 
@@ -626,6 +628,8 @@ class Regra(models.Model):
         db_table = 'catalogo_regra'
         constraints = [
             models.UniqueConstraint(fields=['empresa', 'codigo', 'versao'], name='regra_versao_unica_na_empresa'),
+            # Chave que `catalogo_resultado_regra` referencia (FK composta na migração 0009): regra da mesma empresa.
+            models.UniqueConstraint(fields=['id', 'empresa'], name='regra_chave_composta'),
             models.CheckConstraint(condition=Q(tipo__in=list(REGRA_TIPOS)), name='regra_tipo_conhecido'),
             models.CheckConstraint(
                 condition=Q(severidade__isnull=True) | Q(severidade__in=list(REGRA_SEVERIDADES)),
@@ -743,4 +747,132 @@ class MapeamentoColuna(models.Model):
         db_table = 'catalogo_mapeamento_coluna'
         constraints = [
             models.UniqueConstraint(fields=['camada_esperada', 'coluna_normalizada'], name='mapeamento_coluna_unico'),
+        ]
+
+
+# Spec 017, fase 2a (R9, R13, R17, R22, R44; decisões 20, 23). Histórico append-only: o papel app só tem SELECT e INSERT
+# (C6), e a constraint de estado e severidade é do banco. Severidade usa REGRA_SEVERIDADES (cópia da regra no momento).
+RESULTADO_ESTADOS = ('atendido', 'nao_atendido', 'nao_verificado')
+
+
+class ParSobreposicao(models.Model):
+    """Par de camadas esperadas cuja sobreposição é permitida no tema (R17, resposta 14). Sem par, sobreposição gera alerta."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    tema = models.ForeignKey(Tema, on_delete=models.PROTECT, related_name='+')
+    camada_a = models.ForeignKey(CamadaEsperada, on_delete=models.PROTECT, related_name='+')
+    camada_b = models.ForeignKey(CamadaEsperada, on_delete=models.PROTECT, related_name='+')
+    # Sem FK: o id de quem criou o par segue a convenção do catálogo (nulo = sistema).
+    criado_por_id = models.BigIntegerField(null=True, blank=True)
+    criado_em = models.DateTimeField(auto_now_add=True)
+
+    empresa_id: int
+    camada_a_id: int
+    camada_b_id: int
+
+    class Meta:
+        db_table = 'catalogo_par_sobreposicao'
+        constraints = [
+            # Ordem canônica (a < b): o mesmo par não entra duas vezes, em ordem trocada.
+            models.CheckConstraint(condition=Q(camada_a__lt=F('camada_b')), name='par_sobreposicao_ordenado'),
+            models.UniqueConstraint(fields=['empresa', 'camada_a', 'camada_b'], name='par_sobreposicao_unico'),
+        ]
+
+
+class ExecucaoValidacao(models.Model):
+    """Uma execução do motor de regras sobre uma versão ou uma revisão (spec 017, R9, R13, R22). Append-only."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    # Alvo: exatamente um, a versão da camada ou a revisão do estudo (CHECK abaixo).
+    alvo_versao = models.ForeignKey('VersaoCamada', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    alvo_revisao = models.ForeignKey(RevisaoEstudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    esquema = models.ForeignKey(EsquemaCamada, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    # Data de referência usada na execução, copiada da revisão (decisões 20 e 23). Nula = não informada.
+    data_referencia = models.DateField(null=True, blank=True)
+    # Sem FK: o id de quem executou segue a convenção do catálogo (nulo = sistema).
+    executada_por_id = models.BigIntegerField(null=True, blank=True)
+    executada_em = models.DateTimeField(auto_now_add=True)
+    # SHA-256 da entrada avaliada (valores, esquema e mapeamento), em hexadecimal minúsculo.
+    entrada_hash = models.CharField(max_length=64)
+    versao_regras = models.PositiveIntegerField()
+
+    empresa_id: int
+    fazenda_id: int
+    alvo_versao_id: int | None
+    alvo_revisao_id: int | None
+    esquema_id: int | None
+
+    class Meta:
+        db_table = 'catalogo_execucao_validacao'
+        constraints = [
+            models.UniqueConstraint(fields=['id', 'empresa'], name='execucao_chave_composta'),
+            models.CheckConstraint(
+                condition=(Q(alvo_versao__isnull=False, alvo_revisao__isnull=True)
+                           | Q(alvo_versao__isnull=True, alvo_revisao__isnull=False)),
+                name='execucao_um_alvo',
+            ),
+            models.CheckConstraint(condition=Q(entrada_hash__regex=r'^[0-9a-f]{64}$'), name='execucao_entrada_sha256'),
+            models.CheckConstraint(condition=Q(versao_regras__gte=1), name='execucao_versao_regras_positiva'),
+        ]
+
+
+class ResultadoRegra(models.Model):
+    """Resultado de uma regra em uma execução: estado, severidade no momento e motivo quando não verificado (R9, R13)."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    execucao = models.ForeignKey(ExecucaoValidacao, on_delete=models.PROTECT, related_name='resultados')
+    regra = models.ForeignKey(Regra, on_delete=models.PROTECT, related_name='+')
+    severidade = models.CharField(max_length=20)
+    estado = models.CharField(max_length=20)
+    motivo = models.TextField(blank=True, default='')
+    detalhe = models.JSONField(default=dict)
+
+    execucao_id: int
+    regra_id: int
+    empresa_id: int
+
+    class Meta:
+        db_table = 'catalogo_resultado_regra'
+        constraints = [
+            models.UniqueConstraint(fields=['execucao', 'regra'], name='resultado_regra_unico_por_execucao'),
+            # Chave que `catalogo_excecao_regra` referencia (FK composta na migração 0009): resultado da mesma empresa.
+            models.UniqueConstraint(fields=['id', 'empresa'], name='resultado_chave_composta'),
+            models.CheckConstraint(condition=Q(estado__in=list(RESULTADO_ESTADOS)), name='resultado_estado_conhecido'),
+            models.CheckConstraint(condition=Q(severidade__in=list(REGRA_SEVERIDADES)), name='resultado_severidade_conhecida'),
+            # Não verificado exige motivo de verdade (regex recusa '' e só espaço).
+            models.CheckConstraint(
+                condition=~Q(estado='nao_verificado') | Q(motivo__regex=REGEX_NAO_VAZIO),
+                name='resultado_nao_verificado_com_motivo',
+            ),
+        ]
+
+
+class ExcecaoRegra(models.Model):
+    """Exceção registrada por quem decide a vigência sobre um resultado de alerta ou de erro grave não atendido (spec 017,
+    R10, R12, R13; decisões 1 e 21). Append-only (C6: `SELECT, INSERT`). Erro grave só pela base `administrador`, checagem
+    na aplicação (`catalogo.regras.pode_decidir_erro_grave_e_tolerancia`, T05.4). Justificativa sanitizada na aplicação
+    (sem `<>` nem controle) e limitada a 2000 caracteres (`catalogo.metadados.LIMITE_TEXTO`)."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    revisao = models.ForeignKey(RevisaoEstudo, on_delete=models.PROTECT, related_name='+')
+    resultado = models.ForeignKey(ResultadoRegra, on_delete=models.PROTECT, related_name='+')
+    justificativa = models.CharField(max_length=2000)
+    # Sem FK: o id de quem decide segue a convenção do catálogo (quem registra é sempre pessoa).
+    registrada_por_id = models.BigIntegerField()
+    registrada_em = models.DateTimeField(auto_now_add=True)
+    # Quem publicou a camada da revisão aceita a própria exceção (decisão 21): a aceitação fica marcada, não bloqueada.
+    mesma_pessoa_que_publicou = models.BooleanField(default=False)
+    # Chave de envio do cliente: o reenvio da mesma chave devolve a mesma exceção (molde de `Documento.chave_envio`).
+    chave_envio = models.UUIDField(null=True, blank=True, editable=False)
+
+    empresa_id: int
+    fazenda_id: int
+    revisao_id: int
+    resultado_id: int
+
+    class Meta:
+        db_table = 'catalogo_excecao_regra'
+        constraints = [
+            models.UniqueConstraint(fields=['resultado'], name='excecao_unica_por_resultado'),
+            models.UniqueConstraint(fields=['empresa', 'chave_envio'], condition=Q(chave_envio__isnull=False),
+                                    name='excecao_chave_envio_unica'),
+            models.CheckConstraint(condition=Q(justificativa__regex=REGEX_NAO_VAZIO), name='excecao_justificativa_nao_vazia'),
         ]
