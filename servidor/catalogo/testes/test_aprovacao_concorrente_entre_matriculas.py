@@ -27,7 +27,8 @@ def _poligono(x0, y0, x1, y1):
 
 
 def _cargo_com_todas_as_acoes(empresa, base):
-    """Cargo personalizado de `base` com todas as permissões do catálogo: a recusa de erro grave tem de vir da base, não da ação."""
+    """Cargo personalizado de `base` com todas as permissões do catálogo, `tornar_revisao_vigente` inclusive: decide erro grave
+    da fazenda (decisão do mantenedor, 2026-12-10)."""
     cargo = Cargo.objects.create(empresa=empresa, nome=f'{base} com todas as ações', base=base, de_base=False)
     CargoPermissao.objects.bulk_create(
         CargoPermissao(cargo=cargo, permissao_id=codigo) for codigo in Permissao.objects.values_list('codigo', flat=True)
@@ -137,19 +138,19 @@ def _aprovar_concorrentes(monkeypatch, primeira, segunda):
     return resultado, bloqueou
 
 
-def test_aprovacao_concorrente_de_outra_fazenda_espera_e_recusa_erro_grave(mundo, monkeypatch):
-    # Caminho infeliz: a segunda aprovação é de curador, sem a base administrador; com o erro grave da primeira já vigente
-    # na outra matrícula, tem de recusar. Sem a trava, veria os cruzamentos antes do commit e passaria.
+def test_aprovacao_concorrente_de_outra_fazenda_espera_e_grava_excecao_do_erro_grave_cruzado(mundo, monkeypatch):
+    # Caminho feliz com erro grave: a segunda aprovação, de quem tem `tornar_revisao_vigente` (decide erro grave da fazenda),
+    # vê a vigente da primeira e grava a exceção do cruzamento. Sem a trava, não veria a vigente e não gravaria a exceção.
     _regra_entre_matriculas(mundo, 'erro_grave')
     rev_f1 = _revisao_em_analise(mundo, mundo.cenario.f1, _poligono(0, 0, 2, 2))
     rev_f2 = _revisao_em_analise(mundo, mundo.cenario.f2, _poligono(1, 1, 3, 3))
     resultado, bloqueou = _aprovar_concorrentes(monkeypatch, (mundo.admin, rev_f1), (mundo.curador, rev_f2))
     assert bloqueou, 'a segunda aprovação não ficou esperando a trava da empresa'
     assert not isinstance(resultado['primeira'], Exception), resultado
-    assert isinstance(resultado['segunda'], RecusaRevisao), resultado
-    assert 'erro grave não atendido' in str(resultado['segunda'])
+    assert not isinstance(resultado['segunda'], Exception), resultado
     rev_f2.refresh_from_db()
-    assert rev_f2.estado == 'em_analise'
+    assert rev_f2.estado == 'vigente'
+    assert ExcecaoRegra.objects.filter(revisao=rev_f2, resultado__severidade='erro_grave').count() == 1
 
 
 def test_aprovacao_concorrente_de_outra_fazenda_grava_a_excecao_do_cruzamento(mundo, monkeypatch):

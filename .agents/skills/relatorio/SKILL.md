@@ -1,9 +1,9 @@
 ---
-name: resumo-de-fase
+name: relatorio
 description: Escreve o resumo de produto de uma fase de spec para a Tati (sem código, só o que a pessoa faz, quem pode o quê, decisões e pendências). Use quando o mantenedor disser que uma fase terminou, ou pedir "resumo da fase N", "resumo para a Tati" ou "o que foi a fase N".
 ---
 
-# Resumo de fase para a Tati
+# Relatório de fase para a Tati
 
 Texto que sai do chat e vai para uma pessoa de produto: prosa normal em português, não `caveman`. Nada de código.
 

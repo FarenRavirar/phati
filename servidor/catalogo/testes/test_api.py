@@ -1102,10 +1102,11 @@ def test_justificativa_vazia_ou_nula_na_publicacao_recusa_422(camadas, erro_grav
 
 
 def test_curador_sem_base_administrador_com_justificativa_recusa_422_sem_gravar_excecao(camadas, erro_grave, fabrica_pessoa, conceder_direto):
-    # Cargo com todas as ações (inclusive publicar_camada) mas sem base administrador: a permissão de publicar passa,
+    # Cargo com todas as ações (inclusive publicar_camada) menos tornar_revisao_vigente: a permissão de publicar passa,
     # a de decidir erro grave não. A recusa é a mesma lista de erros, sem dizer que a exceção existe (R10).
     curador = fabrica_pessoa('Curadora sintetica de publicacao')
-    conceder_direto(curador, _cargo_com_todas_as_acoes(erro_grave.x, 'curador'), erro_grave.x)
+    conceder_direto(curador, _cargo_com_todas_as_acoes(erro_grave.x, 'curador', excluir=('tornar_revisao_vigente',)),
+                    erro_grave.x)
     envio_id = _envio_do_operador(erro_grave)
     resposta = _publicar_com_erro_grave(curador, envio_id, erro_grave, justificativa_excecao='Tentativa da curadoria',
                                         entrada_hash_vista=_hash_visto(erro_grave))
@@ -1185,9 +1186,10 @@ def test_primeira_publicacao_com_erros_vistos_diferentes_recusa_422_sem_gravar_e
     assert EnvioCamada.objects.filter(publico_id=envio_id).exists()
 
 
-def test_primeira_publicacao_de_curador_sem_base_administrador_recusa_422(camadas, erro_grave, fabrica_pessoa, conceder_direto):
+def test_primeira_publicacao_de_curador_sem_aprovacao_recusa_422(camadas, erro_grave, fabrica_pessoa, conceder_direto):
     curador = fabrica_pessoa('Curadora sintetica de publicacao')
-    conceder_direto(curador, _cargo_com_todas_as_acoes(erro_grave.x, 'curador'), erro_grave.x)
+    conceder_direto(curador, _cargo_com_todas_as_acoes(erro_grave.x, 'curador', excluir=('tornar_revisao_vigente',)),
+                    erro_grave.x)
     envio_id = _envio_do_operador(erro_grave)
     _sem_revisao_em_analise(erro_grave)
     erros = _publicar_com_erro_grave(curador, envio_id, erro_grave).json()['erros']
