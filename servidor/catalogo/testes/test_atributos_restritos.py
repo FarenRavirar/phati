@@ -6,6 +6,7 @@ opções de cultura da revisão. Administrador e a pessoa com a categoria leem. 
 """
 
 import json
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -17,8 +18,9 @@ from catalogo import regras
 from catalogo.atributos import atributos_visiveis, nomes_lidos
 from catalogo.exportacao_area import exportar_area
 from catalogo.envios import criar_envio
-from catalogo.models import AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Feicao, ItemRevisao, MarcaAtributo
-from catalogo.publicacao import AlvoDaPublicacao, ler_previa, publicar_envio
+from catalogo.models import AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Feicao, ItemRevisao, MarcaAtributo, RevisaoEstudo
+from catalogo import publicacao
+from catalogo.publicacao import AlvoDaPublicacao, RecusaPublicacao, ler_previa, publicar_envio
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
 from catalogo.testes.suporte_area import atributo, feicao, nova_camada
 from catalogo.testes.suporte_revisao import na_revisao_vigente
@@ -155,24 +157,26 @@ def test_regra_sobre_coluna_restrita_com_categoria_mostra_o_grupo(mundo, cenario
     assert 'repetido' in com_categoria[0]['motivo']
     # A unicidade grava o grupo dentro de `modos` (regras._unicidade -> _agregar), não no topo do detalhe.
     grupos = com_categoria[0]['detalhe']['modos'][0]['grupos']
-    assert len(grupos) == 1 and len(grupos[0]) == 2
+    assert len(grupos) == 1
+    assert len(grupos[0]) == 2
     administrador = regras.resultados_da_fazenda(mundo.admin, cenario.f1)
     assert 'repetido' in administrador[0]['motivo']
 
 
 def test_motivo_de_atributo_ausente_nao_expoe_o_nome_da_coluna_restrita(mundo, cenario):
-    # Achado CodeRabbit 4: sem valor em nenhuma feição, o motivo não traz o nome da coluna (sai na leitura, sem id no detalhe).
-    # Quem lê a coluna e quem não lê veem o mesmo estado e o mesmo motivo neutro (sem regressão de estado).
+    # Achado CodeRabbit 4: sem valor em nenhuma feição, o motivo não traz o nome da coluna. Quem lê a coluna vê o motivo
+    # "atributo ausente em todas as feições". Quem não lê (Codex P1, fail-closed: a regra abrange feições sem id no detalhe)
+    # vê o motivo neutro. O estado é o mesmo para os dois (sem regressão de estado).
     Feicao.objects.filter(versao=mundo.versao).update(valores={COLUNA_COMUM: 'soja', COLUNA_PESSOAL: None})
     regra = regras.Regra.objects.create(empresa=cenario.x, codigo='uni_titular', versao=1, tipo='unicidade',
                                         parametros={'atributo': COLUNA_PESSOAL}, severidade='alerta_de_regra')
     revisao = ItemRevisao.objects.get(camada=mundo.camada).revisao
     regras.executar_regras(mundo.admin, revisao, [regra])
-    for pessoa in (mundo.tecnica, mundo.tecnica_com_categoria):
-        item = next(i for i in regras.resultados_da_fazenda(pessoa, cenario.f1) if i['regra'] == 'uni_titular')
-        assert item['estado'] == 'nao_verificado'
-        assert item['motivo'] == 'atributo ausente em todas as feições'
-        assert COLUNA_PESSOAL not in json.dumps(item)
+    lida = next(i for i in regras.resultados_da_fazenda(mundo.tecnica_com_categoria, cenario.f1) if i['regra'] == 'uni_titular')
+    oculta = next(i for i in regras.resultados_da_fazenda(mundo.tecnica, cenario.f1) if i['regra'] == 'uni_titular')
+    assert (lida['estado'], lida['motivo']) == ('nao_verificado', 'atributo ausente em todas as feições')
+    assert (oculta['estado'], oculta['motivo']) == ('nao_verificado', regras.MOTIVO_ATRIBUTO_RESTRITO)
+    assert COLUNA_PESSOAL not in json.dumps(oculta)
 
 
 def test_duas_regras_sobre_a_mesma_feicao_neutralizam_so_a_da_coluna_restrita(mundo, cenario):
@@ -192,7 +196,35 @@ def test_duas_regras_sobre_a_mesma_feicao_neutralizam_so_a_da_coluna_restrita(mu
     assert itens['uni_comum']['motivo'] != regras.MOTIVO_ATRIBUTO_RESTRITO
     assert 'repetido' in itens['uni_comum']['motivo']
     grupos = itens['uni_comum']['detalhe']['modos'][0]['grupos']
-    assert len(grupos) == 1 and len(grupos[0]) == 2
+    assert len(grupos) == 1
+    assert len(grupos[0]) == 2
+
+
+def _regra_de_validade_sem_data_na_coluna_restrita(mundo, cenario):
+    """Feição sem data na coluna restrita: a validade acusa "validade ausente ou inválida" sem id no detalhe (`_validade`)."""
+    Feicao.objects.filter(versao=mundo.versao).update(valores={COLUNA_COMUM: 'soja', COLUNA_PESSOAL: None})
+    regra = regras.Regra.objects.create(empresa=cenario.x, codigo='valida_titular', versao=1, tipo='validade',
+                                        parametros={'atributo': COLUNA_PESSOAL}, severidade='alerta_de_regra')
+    revisao = ItemRevisao.objects.get(camada=mundo.camada).revisao
+    RevisaoEstudo.objects.filter(pk=revisao.pk).update(data_referencia=date(2026, 12, 1))  # `_validade` exige a data da revisão
+    revisao.refresh_from_db()
+    regras.executar_regras(mundo.admin, revisao, [regra])
+
+
+def test_validade_sem_data_na_coluna_restrita_nao_mostra_contagem_a_quem_nao_le(mundo, cenario):
+    # Negativo (R34, achado Codex P1): a contagem "em N feição(ões)" sai do motivo e a regra vira motivo neutro, mesmo sem id.
+    _regra_de_validade_sem_data_na_coluna_restrita(mundo, cenario)
+    itens = regras.resultados_da_fazenda(mundo.tecnica, cenario.f1)
+    assert [(item['motivo'], item['detalhe'], item['fora_do_seu_alcance']) for item in itens] == [
+        (regras.MOTIVO_ATRIBUTO_RESTRITO, {}, 0)]
+    assert 'validade ausente' not in json.dumps(itens)
+
+
+def test_validade_sem_data_na_coluna_lida_mantem_a_contagem(mundo, cenario):
+    # Controle (R34): quem tem a categoria lê a coluna e vê o motivo com a contagem.
+    _regra_de_validade_sem_data_na_coluna_restrita(mundo, cenario)
+    itens = regras.resultados_da_fazenda(mundo.tecnica_com_categoria, cenario.f1)
+    assert [item['motivo'] for item in itens] == ['validade ausente ou inválida em 1 feição(ões)']
 
 
 def test_exportacao_nao_sai_com_a_coluna_restrita_para_quem_nao_le(mundo, divisao_com_cultura_restrita):
@@ -487,3 +519,20 @@ def test_previa_nao_revela_coluna_restrita_a_quem_so_a_le_em_um_no(camadas, mund
     assert [detalhe['nome'] for detalhe in previa['colunas_detalhe']] == [COLUNA_COMUM]
     assert COLUNA_PESSOAL not in str(previa)
     assert VALOR_PESSOAL not in str(previa)
+
+
+def test_recusa_da_publicacao_nao_mostra_o_nome_da_coluna_restrita_a_quem_nao_le(mundo, cenario):
+    # Achado CodeRabbit (recusa da publicação): erro grave sobre coluna restrita. Quem não lê a coluna recebe o motivo neutro,
+    # sem o nome; quem lê recebe o nome (diagnóstico para leitor autorizado).
+    feicao(mundo.versao, sub_area=cenario.t1, valores={COLUNA_COMUM: 'milho', COLUNA_PESSOAL: None})
+    regra = regras.Regra.objects.create(empresa=cenario.x, codigo='erro_pessoal', versao=1, tipo='atributo',
+                                        parametros={'atributo': COLUNA_PESSOAL}, severidade='erro_grave')
+    revisao = ItemRevisao.objects.get(camada=mundo.camada).revisao
+    regras.executar_regras(mundo.admin, revisao, [regra])
+    with pytest.raises(RecusaPublicacao) as oculta:
+        publicacao._conferir_erros_graves(mundo.tecnica, revisao)
+    assert COLUNA_PESSOAL not in str(oculta.value)
+    assert regras.MOTIVO_ATRIBUTO_RESTRITO in str(oculta.value)
+    with pytest.raises(RecusaPublicacao) as lida:
+        publicacao._conferir_erros_graves(mundo.tecnica_com_categoria, revisao)
+    assert COLUNA_PESSOAL in str(lida.value)

@@ -42,6 +42,30 @@ carregar_limites() {
 # processo e o kernel solta o lock ao morrer, sem arquivo de estado a limpar. Espera até PHATI_LIMITE_ESPERA_SEG e,
 # sem vaga no prazo, recusa com rc 5. Fonte: flock(1) (util-linux) e flock(2). Sem systemd, o contêiner fica fora do scope:
 # por isso a cota por corrida é a total dividida pelas vagas (limites.js), não uma slice.
+# Config das vagas: a corrida segura um flock compartilhado em config-vagas-<PHATI_LIMITE_VAGAS>.lock (fd em CONFIG_FD)
+# e recusa (rc 5) se outra config tem corrida ativa. Sem isso, corridas com PHATI_TESTES_VAGAS diferentes na mesma pasta
+# somariam mais corridas que a cota e a memória dimensionadas para uma delas.
+checar_config_vagas() {
+  local pasta="$1" arq numero ofd
+  for arq in "$pasta"/config-vagas-*.lock; do
+    [[ -e "$arq" ]] || continue
+    numero="${arq##*config-vagas-}"
+    numero="${numero%.lock}"
+    [[ "$numero" == "$PHATI_LIMITE_VAGAS" ]] && continue
+    exec {ofd}>"$arq"
+    if ! flock -x -n "$ofd"; then
+      exec {ofd}>&-
+      echo "[testes-python] vagas incompatíveis: corrida ativa com PHATI_TESTES_VAGAS=$numero e esta pede $PHATI_LIMITE_VAGAS: recusado" >&2
+      return 1
+    fi
+    exec {ofd}>&-
+  done
+  return 0
+}
+
+# shortcut: duas corridas de configs diferentes que começam no mesmo instante podem se recusar mutuamente (cada uma
+# pega o -s antes de checar a outra), mas nunca passam as duas; sem fila entre configs. Subir se mais de uma config
+# passar a ser usada em paralelo no host.
 adquirir_vaga() {
   : "${PHATI_LIMITE_VAGAS:?carregar_limites antes de adquirir_vaga: PHATI_LIMITE_VAGAS ausente}"
   : "${PHATI_LIMITE_ESPERA_SEG:?carregar_limites antes de adquirir_vaga: PHATI_LIMITE_ESPERA_SEG ausente}"
@@ -52,6 +76,20 @@ adquirir_vaga() {
     for ((i = 1; i <= PHATI_LIMITE_VAGAS; i++)); do
       exec {fd}>"$pasta/$i.lock"
       if flock -n "$fd"; then
+        exec {CONFIG_FD}>"$pasta/config-vagas-$PHATI_LIMITE_VAGAS.lock"
+        if ! flock -s -n "$CONFIG_FD"; then
+          # Outra corrida checando a config (flock -x momentâneo) bloqueou: solta a vaga e tenta de novo.
+          exec {CONFIG_FD}>&-
+          CONFIG_FD=""
+          exec {fd}>&-
+          continue
+        fi
+        if ! checar_config_vagas "$pasta"; then
+          exec {CONFIG_FD}>&-
+          CONFIG_FD=""
+          exec {fd}>&-
+          return 5
+        fi
         VAGA_FD="$fd"
         return 0
       fi
@@ -70,6 +108,9 @@ adquirir_vaga() {
 fechar_vaga_herdada() {
   if [[ "${VAGA_FD:-}" =~ ^[0-9]+$ ]]; then
     eval "exec ${VAGA_FD}>&-"
+  fi
+  if [[ "${CONFIG_FD:-}" =~ ^[0-9]+$ ]]; then
+    eval "exec ${CONFIG_FD}>&-"
   fi
   return 0
 }
@@ -115,12 +156,31 @@ hash_do_contexto() {
 }
 
 # Tags das imagens de teste: as mesmas calculadas pelo supervisor (antes do scope) e pelo corpo do runner (dentro da unidade).
-tag_imagem_banco() { echo "phati-teste-turbo-banco:$(hash_do_contexto "$RAIZ/servidor/banco")"; }
-tag_imagem_runner() { echo "phati-teste-turbo-pytest-runner:$(hash_do_contexto "$RAIZ/servidor")"; }
+tag_imagem_banco() {
+  local hash
+  hash="$(hash_do_contexto "$RAIZ/servidor/banco")" || return 1
+  echo "phati-teste-turbo-banco:$hash"
+}
+tag_imagem_runner() {
+  local hash
+  hash="$(hash_do_contexto "$RAIZ/servidor")" || return 1
+  echo "phati-teste-turbo-pytest-runner:$hash"
+}
 
-# PID do heartbeat do build. Fica em variável global para a limpeza do chamador (testes-python.sh `limpar`) encerrá-lo:
-# com o PID só local, um SIGHUP/SIGTERM no meio do build deixava o heartbeat vivo e com os pipes abertos.
+# PID do heartbeat de fundo (build ou pytest). Fica em variável global para a limpeza do chamador (testes-python.sh `limpar`)
+# encerrá-lo: com o PID só local, um SIGHUP/SIGTERM no meio do build deixava o heartbeat vivo e com os pipes abertos.
 HEARTBEAT_IMAGEM_PID=""
+# Último heartbeat criado por iniciar_heartbeat; quem chama copia para a variável que a limpeza usa.
+HEARTBEAT_ULTIMO_PID=""
+
+# Heartbeat de fundo: chama a função $2 a cada HEARTBEAT_SEG (padrão 30 s) enquanto o processo $1 vive. Sai sozinho quando o
+# pai morre, também por KILL (o trap de limpeza não roda nesse caso), para não segurar os pipes do supervisor. Devolve o PID
+# em HEARTBEAT_ULTIMO_PID.
+iniciar_heartbeat() {
+  local pai="$1" funcao="$2"
+  ( fechar_vaga_herdada; while sleep "${PHATI_HEARTBEAT_SEG:-30}"; do kill -0 "$pai" 2>/dev/null || exit 0; "$funcao"; done ) &
+  HEARTBEAT_ULTIMO_PID=$!
+}
 
 # Encerra o heartbeat do build e o `sleep` dele (filho), e colhe o job. Chamada no fim de garantir_imagem e na limpeza.
 encerrar_heartbeat_imagem() {
@@ -133,17 +193,23 @@ encerrar_heartbeat_imagem() {
   return 0
 }
 
+msg_heartbeat_build() {
+  echo "[testes-python] build em andamento $(date +%T) carga=$(cut -d' ' -f1-3 /proc/loadavg)" >&2
+}
+
 # Só constrói se a tag não existir. O build roda com --cpu-quota (aceito pelo BuildKit deste host, medido rc 0; a
 # aplicação da cota não foi medida). Enquanto constrói, imprime aviso e um heartbeat a cada 30 s.
 garantir_imagem() {
   local tag="$1" contexto="$2" rc=0
+  # Tag vazia (hash do contexto falhou) nunca vira build nem cache: recusa.
+  [[ -n "$tag" ]] || { echo "[testes-python] tag de imagem vazia: hash do contexto $contexto falhou" >&2; return 1; }
   if docker image inspect "$tag" >/dev/null 2>&1; then
     echo "[testes-python] imagem em cache, sem build: $tag" >&2
     return 0
   fi
   echo "[testes-python] AVISO: construindo imagem $tag (cache miss; cota --cpu-quota=50000 no build). Pode levar minutos." >&2
-  ( fechar_vaga_herdada; while sleep 30; do echo "[testes-python] build em andamento $(date +%T) carga=$(cut -d' ' -f1-3 /proc/loadavg)" >&2; done ) &
-  HEARTBEAT_IMAGEM_PID=$!
+  iniciar_heartbeat "$$" msg_heartbeat_build
+  HEARTBEAT_IMAGEM_PID=$HEARTBEAT_ULTIMO_PID
   ( fechar_vaga_herdada; docker build --quiet --cpu-quota=50000 --tag "$tag" "$contexto" >/dev/null ) || rc=$?
   # Enquanto o pai ainda está ativo: encerra o heartbeat e os filhos dele (o `sleep 30`) e espera a colheita.
   encerrar_heartbeat_imagem
@@ -247,10 +313,27 @@ reaper_contineres() {
     pid="${info%%|*}"
     prazo="${info#*|}"
     [[ "$pid" =~ ^[0-9]+$ && "$prazo" =~ ^[0-9]+$ ]] || continue
-    if ! kill -0 "$pid" 2>/dev/null || (( agora > prazo )); then
+    # Existência por /proc, não por `kill -0`: sem permissão para sondar o PID (EPERM) o processo existe, não é abandono.
+    if [[ ! -d "/proc/$pid" ]] || (( agora > prazo )); then
       docker rm -f "$conteiner" >/dev/null 2>&1 || true
     fi
   done < <(docker ps -aq --filter label=phati.teste 2>/dev/null || true)
+  return 0
+}
+
+# Confirma a limpeza pelo Docker: lista de novo os contêineres da corrida pela label. Só informa "removidos" quando o Docker
+# não lista nenhum; falha do `docker ps` ou resto na lista é aviso, nunca conclusão.
+confirmar_limpeza() {
+  local id="$1" restos
+  restos="$(docker ps -aq --filter "label=phati.teste=$id" 2>/dev/null)" || {
+    echo "[testes-python] limpeza da corrida $id não confirmada: docker ps falhou" >&2
+    return 1
+  }
+  if [[ -n "$restos" ]]; then
+    echo "[testes-python] AVISO: contêineres da corrida $id ainda listados pelo Docker: $(printf '%s' "$restos" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  echo "[testes-python] contêineres da corrida $id removidos (Docker confirmou)" >&2
   return 0
 }
 

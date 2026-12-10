@@ -20,7 +20,8 @@ function listar(raiz) {
   if (!fs.existsSync(pasta)) throw new Error(`scripts/ não existe em ${raiz}`);
   const pausado = pausaDe(raiz) !== null;
   const achados = [...new Set(PADROES.flatMap((padrao) => fs.globSync(padrao, { cwd: pasta })))];
-  return achados.filter((arquivo) => !(pausado && SOB_PAUSA.has(arquivo))).sort();
+  // Ordem por unidade de código (a mesma do sort padrão), para a lista não mudar entre máquinas.
+  return achados.filter((arquivo) => !(pausado && SOB_PAUSA.has(arquivo))).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 // O que o usuário passou: opções (com o valor das que pedem valor separado) e alvos posicionais. O `--` que a trava põe
@@ -61,8 +62,8 @@ if (require.main === module) {
   let arquivos;
   try {
     arquivos = listar(raiz);
-  } catch (erro) {
-    console.error(`testes-node: ${erro.message}`);
+  } catch (error_) {
+    console.error(`testes-node: ${error_.message}`);
     process.exitCode = 2;
     return;
   }

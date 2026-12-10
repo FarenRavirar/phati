@@ -641,9 +641,10 @@ def _avaliar_com_sono(segundos):
 def test_pg_sleep_passa_do_timeout_local_e_o_banco_cancela_com_57014(mundo):
     _duas_matriculas_sobrepostas(mundo)
     with transaction.atomic():
+        with connection.cursor() as consulta:  # set_config local: vale para a transação, inclusive o savepoint abaixo
+            consulta.execute("SELECT set_config('statement_timeout', '50', true)")
         with pytest.raises(DatabaseError) as erro:
             with transaction.atomic(), connection.cursor() as consulta:
-                consulta.execute("SELECT set_config('statement_timeout', '50', true)")
                 consulta.execute('SELECT pg_sleep(2)')
         assert getattr(erro.value.__cause__, 'sqlstate', None) == '57014'
         with connection.cursor() as consulta:  # a transação externa segue usável depois do cancelamento
@@ -1034,26 +1035,74 @@ def test_cancelamento_do_cruzamento_no_resultado_da_regra_vira_nao_verificado(mu
     assert resultado.detalhe.get('transitorio') is True
 
 
-def test_falha_transitoria_nao_e_reaproveitada_na_mesma_entrada(mundo, fabrica_pessoa, conceder_direto, settings):
-    # CodeRabbit R5: execução que deu "teto de tempo excedido" não é reaproveitada para a mesma entrada; a chamada seguinte
-    # reexecuta, e a execução boa passa a ser a reaproveitada.
+def test_erro_do_banco_na_consulta_de_cruzamento_nao_derruba_a_transacao_do_chamador(mundo, monkeypatch):
+    # Savepoint próprio de `_cruzamentos` (não o da regra): um erro de SQL na consulta dela vira motivo de falha, e a consulta
+    # seguinte na mesma transação segue funcionando. O erro é de SQL (limite fora do tipo da função), não de Python.
+    revisao, _regra = _duas_matriculas_sobrepostas(mundo)
+    ctx = regras._contexto(mundo.pessoa, revisao, None)
+    proprias = [f for f in ctx.feicoes if f.camada_esperada_id is not None]
+    monkeypatch.setattr(regras, '_teto_pares', lambda: 2 ** 40)
+    assert regras._cruzamentos(revisao, ctx, proprias) == (
+        None, 'cruzamento com outras matrículas não concluiu: prazo, teto ou escopo')
+    assert ExecucaoValidacao.objects.count() == 0  # sem o savepoint, a transação do teste estaria abortada aqui
+
+
+def test_falha_transitoria_nao_e_reaproveitada_na_mesma_entrada(mundo, fabrica_pessoa, conceder_direto, monkeypatch):
+    # CodeRabbit R5: execução com falha transitória não é reaproveitada para a mesma entrada. A falha acontece na avaliação,
+    # depois de preparar a mesma entrada: o hash da falha é o da execução boa, e só o indicador transitório separa as duas.
     admin = fabrica_pessoa('Administradora do reuso')
     conceder_direto(admin, mundo.cenario.cargos_x['administrador'], mundo.cenario.x)
     _camada(mundo, 'MAT', [(_poligono(0, 0, 1, 1), {'matricula': 'M-1'})])
     _regra(mundo, 'atr_mat', 'atributo', {'atributo': 'matricula', 'camada': 'MAT'})
     revisao = _revisao(mundo)
-    settings.REGRAS_TETO_SEGUNDOS = 0
+    real_avaliar = regras._avaliar
+    falhas = {'restantes': 1}
+
+    def avalia_com_uma_falha(regra, ctx_):
+        if falhas['restantes']:
+            falhas['restantes'] -= 1
+            raise RuntimeError('falha transitória simulada')
+        return real_avaliar(regra, ctx_)
+
+    monkeypatch.setattr(regras, '_avaliar', avalia_com_uma_falha)
     falha = regras.execucao_vigente(admin, revisao)
     assert falha is not None
-    assert _resultado(falha, 'atr_mat').motivo == regras.MOTIVO_TETO_TEMPO
-    settings.REGRAS_TETO_SEGUNDOS = 60
+    assert _resultado(falha, 'atr_mat').motivo == 'erro ao avaliar a regra (RuntimeError)'
+    assert _resultado(falha, 'atr_mat').detalhe.get('transitorio') is True
     boa = regras.execucao_vigente(admin, revisao)
     assert boa is not None
+    assert falha.entrada_hash == boa.entrada_hash  # mesma entrada: o teste só passa se a falha for o que separa as duas
     assert boa.pk != falha.pk
     assert _resultado(boa, 'atr_mat').estado == 'atendido'
     reaproveitada = regras.execucao_vigente(admin, revisao)
     assert reaproveitada is not None
     assert reaproveitada.pk == boa.pk  # determinística: reaproveitada
+
+
+def test_preparacao_que_passa_do_prazo_nao_reaproveita_execucao_com_o_mesmo_hash(mundo, fabrica_pessoa, conceder_direto, monkeypatch):
+    # Achado CodeRabbit (regras, prazo da preparação): `_declaradas` lento deixa a preparação depois do prazo, mas devolve o
+    # mesmo hash. A execução anterior não vale: a nova marca cada regra como teto de tempo, como sem execução anterior.
+    admin = fabrica_pessoa('Administradora do prazo da preparação')
+    conceder_direto(admin, mundo.cenario.cargos_x['administrador'], mundo.cenario.x)
+    _camada(mundo, 'MAT', [(_poligono(0, 0, 1, 1), {'matricula': 'M-1'})])
+    _regra(mundo, 'atr_mat', 'atributo', {'atributo': 'matricula', 'camada': 'MAT'})
+    revisao = _revisao(mundo)
+    boa = regras.execucao_vigente(admin, revisao)
+    assert boa is not None
+    assert _resultado(boa, 'atr_mat').estado == 'atendido'
+    real_declaradas = regras._declaradas
+
+    def declaradas_demora(*args):
+        monkeypatch.setattr(regras, '_agora', lambda: 1e18)  # a preparação termina depois do prazo já fixado em `_contexto`
+        return real_declaradas(*args)
+
+    monkeypatch.setattr(regras, '_declaradas', declaradas_demora)
+    nova = regras.execucao_vigente(admin, revisao)
+    assert nova is not None
+    assert nova.entrada_hash == boa.entrada_hash  # mesmo hash: sem o prazo, a execução boa seria reaproveitada
+    assert nova.pk != boa.pk
+    assert _resultado(nova, 'atr_mat').motivo == regras.MOTIVO_TETO_TEMPO
+    assert _resultado(nova, 'atr_mat').detalhe.get('transitorio') is True
 
 
 def test_leitura_por_alcance_mostra_so_a_fazenda_concedida_e_nao_a_outra(mundo, fabrica_pessoa, conceder_direto):
@@ -1249,7 +1298,9 @@ def test_hash_nao_muda_com_o_motivo_da_leitura_transitoria(mundo, fabrica_pessoa
     _cruzamento_transitorio_nas_chamadas(monkeypatch, {1, 2},
                                          motivo='cruzamento com outras matrículas não concluiu: prazo, teto ou escopo')
     h_falha = regras.hash_da_entrada_atual(admin, revisao)
-    assert h_teto is not None and len(h_teto) == 64 and h_teto == h_falha
+    assert h_teto is not None
+    assert len(h_teto) == 64
+    assert h_teto == h_falha
 
 
 def test_aprovacao_com_leitura_completa_nos_dois_momentos_segue(mundo, fabrica_pessoa, conceder_direto):

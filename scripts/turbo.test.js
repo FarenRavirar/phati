@@ -779,12 +779,13 @@ exit 0
   return bin;
 }
 
+// Diretório de vagas exclusivo da fixture (dentro da pasta temporária): corridas de outros testes não ocupam a vaga.
 function iniciarRunnerFalso(pasta, bin, log, extra = {}) {
   return spawn('bash', ['scripts/turbo/testes-python.sh'], {
     cwd: pasta,
     env: {
       ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log,
-      PHATI_CARGA_LOAD1: '0', ...extra,
+      PHATI_CARGA_LOAD1: '0', PHATI_TESTES_VAGAS_DIR: path.join(pasta, 'vagas'), ...extra,
     },
   });
 }

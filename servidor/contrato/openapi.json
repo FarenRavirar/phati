@@ -437,6 +437,14 @@
             ],
             "title": "Entrada Hash Vista"
           },
+          "erros_vistos": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Erros Vistos",
+            "type": "array"
+          },
           "estudo_id": {
             "title": "Estudo Id",
             "type": "integer"

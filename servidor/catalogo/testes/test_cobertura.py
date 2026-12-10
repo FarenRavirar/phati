@@ -92,6 +92,26 @@ def test_geometria_invalida_no_alvo_e_erro_grave_direto_na_funcao(mundo):
     assert (resultado.estado, resultado.erro_grave) == ('nao_atendido', True)
 
 
+def test_linha_na_soma_e_nao_verificado_e_nunca_erro_de_banco(mundo):
+    # Caminho infeliz: linha na soma. A função de cobertura do PostGIS não aceita linha (erro de SQL); o motor responde
+    # não verificado, sem erro grave e sem atendido, antes de chamar a função.
+    linha = GEOSGeometry('SRID=4674;LINESTRING(0 0,0.02 0.01)')
+    _camada(mundo, 'AEF', [(_poligono(0, 0, 2 * GRAU, GRAU), {})])
+    _camada(mundo, 'AEF_ABERTA', [(linha, {})])
+    alvo = Feicao.objects.get(versao=mundo.camadas[('AEF', mundo.cenario.f1.pk)])
+    soma = Feicao.objects.get(versao=mundo.camadas[('AEF_ABERTA', mundo.cenario.f1.pk)])
+    resultado = cobertura.verificar_cobertura([alvo.pk], [soma.pk], TOLERANCIA_M2)
+    assert (resultado.estado, resultado.erro_grave) == ('nao_verificado', False)
+    assert resultado.motivo == 'geometria não poligonal: cobertura não calculada'
+
+
+def test_linha_na_soma_pelo_motor_nao_vira_atendido(mundo):
+    execucao = _cobertura_de(mundo, [_metade_esquerda(), ('ARD', GEOSGeometry('SRID=4674;LINESTRING(0.01 0,0.02 0.01)'))])
+    resultado = _resultado(execucao, 'cob_aef')
+    assert resultado.estado == 'nao_verificado'
+    assert resultado.motivo == 'geometria não poligonal: cobertura não calculada'
+
+
 def test_geos_abaixo_de_3_12_e_nao_verificado_e_nunca_atendido(mundo, monkeypatch):
     # GEOS insuficiente simulado: ST_CoverageInvalidEdges não existe nessa versão, então não verificado.
     monkeypatch.setattr(cobertura, 'versao_geos', lambda: (3, 11))

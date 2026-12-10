@@ -54,7 +54,9 @@ for ((k = 0; k < MAX; k++)); do
       cont_cpu="$(docker stats --no-stream --format '{{.CPUPerc}}' $ids 2>/dev/null \
         | tr -d '%' | awk '{ s += $1 } END { if (NR) printf "%.1f", s }')"
     fi
+    # Nome do executável sem vírgula, aspas ou quebra de linha: qualquer outro caractere vira `_`, para não quebrar o CSV.
     top="$(ps -eo comm,%cpu --sort=-%cpu 2>/dev/null | sed -n 2p | awk '{ print $1 }')"
+    top="$(printf '%s' "$top" | tr -c 'A-Za-z0-9._+-' '_')"
   fi
 
   read -r _ u n s i w q sq st _ < "$STAT"

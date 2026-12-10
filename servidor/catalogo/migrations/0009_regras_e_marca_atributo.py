@@ -251,7 +251,9 @@ def _sql_funcao_cruzamentos(app):
     (ex.: `app-leitura`) exige as aspas do identificador; o literal não pode ser interpolado como identificador."""
     literal = "'" + app.replace("'", "''") + "'"
     identificador = '"' + app.replace('"', '""') + '"'
-    return FUNCAO_CRUZAMENTOS.replace('__APP_LITERAL__', literal).replace('__APP_IDENT__', identificador)
+    valores = {'__APP_LITERAL__': literal, '__APP_IDENT__': identificador}
+    # Uma passagem só sobre o modelo: o texto já inserido (ex.: nome do papel contendo `__APP_IDENT__`) não é reprocessado.
+    return re.sub('|'.join(map(re.escape, valores)), lambda casa: valores[casa.group(0)], FUNCAO_CRUZAMENTOS)
 
 
 def _funcao_cruzamentos(apps, schema_editor):

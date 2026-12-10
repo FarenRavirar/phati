@@ -208,6 +208,21 @@ test('caminho infeliz: meminfo sem MemAvailable sai com rc 1 e não grava uso 0 
   assert.deepEqual(fs.readFileSync(csv, 'utf8').trim().split('\n'), [CABECALHO]);
 });
 
+test('top_cpu: nome do processo com vírgula e aspas vira caractere seguro e a linha segue com 8 colunas', () => {
+  const dir = temporario();
+  const csv = path.join(dir, 'vm.csv');
+  // `ps` falso: primeira linha de processo com nome que quebraria o CSV (vírgula e aspas).
+  const ps = path.join(dir, 'ps');
+  fs.writeFileSync(ps, '#!/bin/sh\nprintf "COMMAND %%CPU\\nev,il\\"x 5.0\\n"\n', { mode: 0o755 });
+  const env = { ...preparar(dir, '', '', STAT_1), PHATI_MONITOR_MAX: '1' };
+  const r = rodar(csv, env);
+  assert.equal(r.status, 0, r.stderr);
+  const [, linha] = fs.readFileSync(csv, 'utf8').trim().split('\n');
+  const colunas = linha.split(',');
+  assert.equal(colunas.length, 8, linha);
+  assert.equal(colunas[7], 'ev_il_x');
+});
+
 test('caminho infeliz: falha ao gravar a amostra (limite de tamanho do arquivo) sai com rc 1 e mensagem', () => {
   const dir = temporario();
   const csv = path.join(dir, 'vm.csv');

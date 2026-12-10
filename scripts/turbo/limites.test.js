@@ -389,6 +389,122 @@ test('reaper não depende do timeout da corrida atual: sem argumento, decide por
   });
 });
 
+// --- inteiro do ambiente: teto de 1e9 e número seguro (limites.js) ---
+
+test('inteiro do ambiente: acima do teto de 1e9 ou fora de Number.MAX_SAFE_INTEGER é recusado; no teto passa', () => {
+  const host = { nproc: 8, memTotalMb: 16000, cpuMaxCores: null };
+  for (const ruim of ['1000000001', '9007199254740993']) {
+    assert.throws(() => calcularLimites(host, { PHATI_TESTES_TIMEOUT_SEG: ruim }), /PHATI_TESTES_TIMEOUT_SEG aceita só inteiro positivo/, `aceitou ${ruim}`);
+  }
+  assert.equal(calcularLimites(host, { PHATI_TESTES_TIMEOUT_SEG: '1000000000' }).timeoutSeg, 1000000000);
+});
+
+// --- reaper por EPERM (lib.sh): processo existente que não se consegue sondar não é abandono ---
+
+test('reaper: PID existente sem permissão de sondagem (EPERM) não é abandono; a corrida dele é preservada', () => {
+  comPasta((pasta) => {
+    const futuro = Math.floor(Date.now() / 1000) + 3600;
+    // PID 1 existe (/proc/1) e pertence ao init: um usuário comum recebe EPERM de `kill -0 1`.
+    const { log } = fingirDocker(pasta, [{ id: 'dono_vivo', rotulo: 'phati.teste=1', prazo: futuro }]);
+    const r = rodarComLib(pasta, 'reaper_contineres; echo CONTINUOU', [], ambienteFalso(pasta));
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /CONTINUOU/);
+    assert.deepEqual(lerLog(log), []);
+  });
+});
+
+// --- tag de imagem e garantir_imagem: hash do contexto que falha não vira tag vazia (lib.sh) ---
+
+test('tag de imagem: hash do contexto que falha sai com erro e não imprime tag; garantir_imagem recusa tag vazia', () => {
+  comPasta((pasta) => {
+    const r = rodarComLib(pasta, 'RAIZ=/caminho/que/nao/existe\ntag_imagem_runner\necho FIM', [], ambienteFalso(pasta));
+    assert.notEqual(r.status, 0, 'a tag saiu mesmo com o hash do contexto falhando');
+    assert.doesNotMatch(r.stdout, /phati-teste-turbo-pytest-runner:/);
+    assert.doesNotMatch(r.stdout, /FIM/);
+    const vazia = rodarComLib(pasta, 'garantir_imagem "" "$1"; echo CONTINUOU', [pasta], ambienteFalso(pasta));
+    assert.notEqual(vazia.status, 0, vazia.stderr);
+    assert.match(vazia.stderr, /tag de imagem vazia/);
+    assert.doesNotMatch(vazia.stdout, /CONTINUOU/);
+  });
+});
+
+test('tag de imagem: com contexto válido sai no formato nome:hash de 16 caracteres', () => {
+  comPasta((pasta) => {
+    const r = rodarComLib(pasta, 'tag_imagem_banco', [], ambienteFalso(pasta));
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout.trim(), /^phati-teste-turbo-banco:[0-9a-f]{16}$/);
+  });
+});
+
+// --- confirmação da limpeza pelo Docker (lib.sh): "removidos" só com o Docker confirmando ---
+
+test('confirmar_limpeza: diz removidos só quando o Docker não lista a corrida; resto na lista ou falha do docker ps é aviso', () => {
+  comPasta((pasta) => {
+    fingirDocker(pasta, [{ id: 'resto', rotulo: 'phati.teste=77' }]);
+    const com = rodarComLib(pasta, 'if confirmar_limpeza "$1"; then echo RC=0; else echo RC=1; fi', ['77'], ambienteFalso(pasta));
+    assert.match(com.stderr, /ainda listados pelo Docker: resto/);
+    assert.doesNotMatch(com.stderr, /removidos/);
+    assert.match(com.stdout, /RC=1/);
+  });
+  comPasta((pasta) => {
+    fingirDocker(pasta, []);
+    const sem = rodarComLib(pasta, 'if confirmar_limpeza "$1"; then echo RC=0; else echo RC=1; fi', ['77'], ambienteFalso(pasta));
+    assert.match(sem.stderr, /removidos \(Docker confirmou\)/);
+    assert.match(sem.stdout, /RC=0/);
+  });
+  comPasta((pasta) => {
+    const docker = path.join(pasta, 'docker');
+    fs.writeFileSync(docker, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const falha = rodarComLib(pasta, 'if confirmar_limpeza "$1"; then echo RC=0; else echo RC=1; fi', ['77'], ambienteFalso(pasta));
+    assert.match(falha.stderr, /docker ps falhou/);
+    assert.doesNotMatch(falha.stderr, /removidos/);
+    assert.match(falha.stdout, /RC=1/);
+  });
+});
+
+// --- heartbeat de fundo (lib.sh, iniciar_heartbeat): sai sozinho quando o pai morre, também por KILL ---
+
+test('heartbeat de fundo: emite com o pai vivo e sai sozinho quando o pai morre por KILL', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-heartbeat-pai-'));
+  const pai = spawn('sleep', ['60']);
+  let filho = null;
+  let saida = '';
+  try {
+    const { script } = escreverScript(pasta, 'msg_teste() { echo HB; }\niniciar_heartbeat "$1" msg_teste\necho "HB_PID=$HEARTBEAT_ULTIMO_PID"');
+    filho = spawn('bash', [script, LIB, String(pai.pid)], { env: { ...process.env, PHATI_HEARTBEAT_SEG: '1' } });
+    filho.stdout.on('data', (parte) => { saida += parte; });
+    const fechou = new Promise((resolve) => filho.on('close', resolve));
+    assert.ok(await esperar(() => /HB_PID=\d+/.test(saida), 10000), `sem PID do heartbeat: ${saida}`);
+    const hb = Number(/HB_PID=(\d+)/.exec(saida)[1]);
+    assert.ok(await esperar(() => saida.includes('HB\n'), 5000), 'o heartbeat não emitiu com o pai vivo');
+    assert.equal(vivo(hb), true, 'o heartbeat não ficou vivo com o pai vivo');
+    pai.kill('SIGKILL');
+    assert.ok(await esperar(() => !vivo(hb), 5000), `heartbeat ${hb} sobreviveu à morte do pai`);
+    await fechou;
+  } finally {
+    pai.kill('SIGKILL');
+    if (filho && filho.exitCode === null) filho.kill('SIGKILL');
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('heartbeat de fundo: pai já morto ao iniciar não emite linha nenhuma e sai', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-heartbeat-morto-'));
+  let filho = null;
+  let saida = '';
+  try {
+    const { script } = escreverScript(pasta, 'msg_teste() { echo HB; }\niniciar_heartbeat "$1" msg_teste');
+    filho = spawn('bash', [script, LIB, String(pidMorto())], { env: { ...process.env, PHATI_HEARTBEAT_SEG: '1' } });
+    filho.stdout.on('data', (parte) => { saida += parte; });
+    const saiu = await Promise.race([new Promise((resolve) => filho.on('close', () => resolve(true))), dormir(5000).then(() => false)]);
+    assert.equal(saiu, true, 'o heartbeat ficou preso com o pai morto');
+    assert.doesNotMatch(saida, /HB/);
+  } finally {
+    if (filho && filho.exitCode === null) filho.kill('SIGKILL');
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
 // --- rc final do pytest (lib.sh) ---
 
 test('rc_do_pytest: 124 ou 137 só viram timeout com duração medida ≥ limite; caso contrário o rc passa intacto', () => {
@@ -785,8 +901,9 @@ test('carga: dois laços em paralelo dentro da cota; host responde e o timeout a
     const pico = Math.max(0, ...naFase.map((a) => a.cpu ?? 0));
     const piorLatencia = Math.max(0, ...naFase.map((a) => a.latenciaMs));
     const picoLoad = Math.max(0, ...naFase.map((a) => a.load));
-    const cota = limitesDoHost().cpus;
-    console.log(`medição carga: cota=${cota}; amostras na fase do pytest=${naFase.length}; pico CPU somado=${pico} núcleo(s); pior latência da sonda=${piorLatencia} ms; pico load 1 min na fase=${picoLoad}`);
+    // A medida é de um contêiner (um pytest da corrida): a cota a comparar é a da corrida (total ÷ vagas), não a total.
+    const cota = limitesDoHost().cpusPorCorrida;
+    console.log(`medição carga: cota por corrida=${cota}; amostras na fase do pytest=${naFase.length}; pico CPU somado=${pico} núcleo(s); pior latência da sonda=${piorLatencia} ms; pico load 1 min na fase=${picoLoad}`);
     assert.equal(r.rc, 124, `rc ${r.rc}\n${r.stdout}\n${r.stderr}`);
     assert.match(r.stderr, /ABORTADO: timeout de 15s estourado/);
     assert.ok(naFase.length > 0, 'nenhuma amostra na fase do pytest (o contêiner da corrida não apareceu)');
@@ -847,6 +964,8 @@ test('vagas: sem vaga livre recusa com rc 5 e mensagem; com a vaga solta (proces
     // Corrida que segura a única vaga enquanto o processo vive (sleep 3 é só espera, sem carga).
     const { script } = escreverScript(scripts, 'carregar_limites && adquirir_vaga && sleep 3');
     segura = spawn('bash', [script, LIB], { env, stdio: 'ignore' });
+    // Registrado já no spawn: se a corrida que segura a vaga sair antes do `await` abaixo, o evento não se perde.
+    const saiu = new Promise((resolve) => segura.on('exit', resolve));
     const pronto = () => fs.existsSync(path.join(pasta, '1.lock'));
     const ok = await esperar(pronto, 10000);
     assert.ok(ok, 'lock da vaga não apareceu');
@@ -854,10 +973,59 @@ test('vagas: sem vaga livre recusa com rc 5 e mensagem; com a vaga solta (proces
     const recusada = rodarComLib(scripts, 'carregar_limites && adquirir_vaga', [], env);
     assert.equal(recusada.status, 5);
     assert.match(recusada.stderr, /sem vaga por 1s \(1 corridas simultâneas\): recusado/);
-    await new Promise((resolve) => segura.on('exit', resolve));
+    await saiu;
     const livre = rodarComLib(scripts, 'carregar_limites && adquirir_vaga && echo adquiriu', [], env);
     assert.equal(livre.status, 0, livre.stderr);
     assert.match(livre.stdout, /adquiriu/);
+  } finally {
+    if (segura && segura.exitCode === null) segura.kill();
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(scripts, { recursive: true, force: true });
+  }
+});
+
+// Config das vagas: corridas com a mesma PHATI_TESTES_VAGAS convivem; com outra config ativa na mesma pasta, recusa (rc 5).
+test('vagas: duas corridas com a mesma PHATI_TESTES_VAGAS convivem na mesma pasta', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-vagas-mesma-'));
+  const scripts = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-vagas-mesma-scripts-'));
+  let segura = null;
+  try {
+    const env = { ...process.env, PHATI_TESTES_VAGAS: '2', PHATI_TESTES_ESPERA_SEG: '1', PHATI_TESTES_VAGAS_DIR: pasta };
+    const { script } = escreverScript(scripts, 'carregar_limites && adquirir_vaga && sleep 3');
+    segura = spawn('bash', [script, LIB], { env, stdio: 'ignore' });
+    const ok = await esperar(() => fs.existsSync(path.join(pasta, '1.lock')), 10000);
+    assert.ok(ok, 'lock da vaga não apareceu');
+    await dormir(300);
+    const igual = rodarComLib(scripts, 'carregar_limites && adquirir_vaga && echo adquiriu', [], env);
+    assert.equal(igual.status, 0, igual.stderr);
+    assert.match(igual.stdout, /adquiriu/);
+  } finally {
+    if (segura && segura.exitCode === null) segura.kill();
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(scripts, { recursive: true, force: true });
+  }
+});
+
+test('vagas: corrida com outra PHATI_TESTES_VAGAS ativa na mesma pasta é recusada com rc 5 e mensagem; depois que a primeira sai, passa', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-vagas-cfg-'));
+  const scripts = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-vagas-cfg-scripts-'));
+  let segura = null;
+  try {
+    const envDois = { ...process.env, PHATI_TESTES_VAGAS: '2', PHATI_TESTES_ESPERA_SEG: '1', PHATI_TESTES_VAGAS_DIR: pasta };
+    const envQuatro = { ...envDois, PHATI_TESTES_VAGAS: '4' };
+    const { script } = escreverScript(scripts, 'carregar_limites && adquirir_vaga && sleep 3');
+    segura = spawn('bash', [script, LIB], { env: envDois, stdio: 'ignore' });
+    const ok = await esperar(() => fs.existsSync(path.join(pasta, '1.lock')), 10000);
+    assert.ok(ok, 'lock da vaga não apareceu');
+    await dormir(300);
+    const recusada = rodarComLib(scripts, 'carregar_limites && adquirir_vaga && echo adquiriu', [], envQuatro);
+    assert.equal(recusada.status, 5, recusada.stderr);
+    assert.match(recusada.stderr, /vagas incompatíveis: corrida ativa com PHATI_TESTES_VAGAS=2 e esta pede 4: recusado/);
+    assert.doesNotMatch(recusada.stdout, /adquiriu/);
+    await new Promise((resolve) => segura.on('exit', resolve));
+    const depois = rodarComLib(scripts, 'carregar_limites && adquirir_vaga && echo adquiriu', [], envQuatro);
+    assert.equal(depois.status, 0, depois.stderr);
+    assert.match(depois.stdout, /adquiriu/);
   } finally {
     if (segura && segura.exitCode === null) segura.kill();
     fs.rmSync(pasta, { recursive: true, force: true });
@@ -1068,8 +1236,11 @@ test('testes-python.sh: os dois builds ficam antes do scope do systemd; o banco 
   const posProbe = texto.indexOf('if systemd-run --user --scope --quiet true');
   const posUnidade = texto.indexOf('systemd-run --user --scope --quiet --unit=');
   const posBancoSobe = texto.indexOf('subir_banco_descartavel pytest');
-  assert.ok(posBuildRunner > 0 && posBuildBanco > 0 && posProbe > 0 && posUnidade > 0 && posBancoSobe > 0, 'trecho ausente no runner');
-  assert.ok(posBuildRunner < posProbe && posBuildBanco < posProbe, 'build dentro do scope: o RuntimeMaxSec o contaria');
+  // O watchdog sobe antes dos builds (vigia o supervisor também durante o build); o probe do systemd fica junto dele.
+  const posVigia = texto.indexOf('vigiar_pai "$$"');
+  assert.ok(posBuildRunner > 0 && posBuildBanco > 0 && posProbe > 0 && posUnidade > 0 && posBancoSobe > 0 && posVigia > 0, 'trecho ausente no runner');
+  assert.ok(posVigia < posBuildRunner && posProbe < posBuildRunner, 'watchdog depois do build: o supervisor morto no build não seria vigiado');
+  assert.ok(posBuildRunner < posUnidade && posBuildBanco < posUnidade, 'build dentro do scope: o RuntimeMaxSec o contaria');
   assert.ok(posUnidade > posProbe && posBancoSobe > posUnidade, 'banco fora da unidade ou antes do scope');
 });
 

@@ -22,11 +22,15 @@ const PESO_CPU = 20;
 const CPU_SHARES = 128;
 const CPU_MAX_USER_SLICE = '/sys/fs/cgroup/user.slice/cpu.max';
 
+// Teto de 1e9 (cerca de 31 anos em segundos): acima disso o prazo e o RuntimeMaxSec do systemd (em microssegundos) não cabem
+// com folga. Número acima de Number.MAX_SAFE_INTEGER também não entra: sairia arredondado em silêncio.
+const TETO_INTEIRO = 1_000_000_000;
 function inteiroPositivo(nome, valor) {
-  if (!/^[1-9]\d*$/.test(valor)) {
+  const numero = Number(valor);
+  if (!/^[1-9]\d*$/.test(valor) || !Number.isSafeInteger(numero) || numero > TETO_INTEIRO) {
     throw new Error(`${nome} aceita só inteiro positivo: valor recusado (${JSON.stringify(valor)})`);
   }
-  return Number(valor);
+  return numero;
 }
 
 function fracaoValida(valor) {
@@ -232,9 +236,9 @@ function cargaDoHost(env = process.env) {
 
 // Carga fixada pelo ambiente: vazia, não finita ou negativa vira NaN (recusa); "0" é válida.
 function cargaFixada(texto) {
-  if (texto.trim() === '') return NaN;
+  if (texto.trim() === '') return Number.NaN;
   const valor = Number(texto);
-  return Number.isFinite(valor) && valor >= 0 ? valor : NaN;
+  return Number.isFinite(valor) && valor >= 0 ? valor : Number.NaN;
 }
 
 // Problemas de uma amostra da fase do pytest: sonda lenta e CPU acima do teto.

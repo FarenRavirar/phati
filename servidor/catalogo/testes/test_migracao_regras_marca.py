@@ -380,7 +380,8 @@ def test_cruzamento_sob_papel_app_com_escopo_so_f1_detecta_conflito_com_f2(catal
         consulta.execute("SELECT pg_get_function_result(oid) FROM pg_proc WHERE proname = 'catalogo_cruzamentos_entre_matriculas'")
         assinatura = consulta.fetchone()[0]
     assert colunas == ['id_propria', 'id_outra', 'fazenda_outra', 'sub_area_outra']  # sem 5ª coluna de geometria
-    assert 'geom' not in assinatura.lower()  # a assinatura da função também não devolve geometria
+    # Lista exata de colunas da assinatura (não só "sem geom"): uma 5ª coluna, qualquer que seja o nome, reprova.
+    assert assinatura == 'TABLE(id_propria bigint, id_outra bigint, fazenda_outra bigint, sub_area_outra bigint)'
     assert linhas, 'a RLS não pode esconder o conflito com a outra fazenda da empresa'
     assert all(len(linha) == 4 for linha in linhas)
     assert {linha[2] for linha in linhas} == {cenario.f2.pk}  # a fazenda de fora aparece só como id de fazenda, sem geometria
@@ -448,6 +449,23 @@ def test_sql_da_funcao_escapa_o_papel_como_literal_e_como_identificador():
     assert 'TO "a\'b""c"' in sql_aspas  # aspa dupla dobrada no identificador
     assert '__APP_' not in sql_hifen  # nenhum marcador sobra no SQL (hífen)
     assert '__APP_' not in sql_aspas  # nenhum marcador sobra no SQL (aspas)
+
+
+def test_sql_da_funcao_nao_reprocessa_o_texto_inserido_do_papel():
+    # Achado CodeRabbit (migração 0009, substituição em passagem única): um papel com o marcador `__APP_IDENT__` no nome
+    # não pode ter o literal trocado pelo identificador. Antes (dois `replace` seguidos) o literal virava `'x"x__APP_IDENT__"'`.
+    sql_app = migracao._sql_funcao_cruzamentos('x__APP_IDENT__')
+    assert "session_user = 'x__APP_IDENT__'" in sql_app
+    assert 'TO "x__APP_IDENT__"' in sql_app
+    assert sql_app.count('__APP_') == 2  # só os dois usos literais do papel; nenhum marcador do modelo sobra
+
+
+def test_sql_da_funcao_com_papel_vazio_mantem_o_modelo_sem_marcador():
+    # Caminho infeliz: papel vazio ainda gera literal e identificador vazios, sem marcador restante.
+    sql_vazio = migracao._sql_funcao_cruzamentos('')
+    assert "session_user = ''" in sql_vazio
+    assert 'TO ""' in sql_vazio
+    assert '__APP_' not in sql_vazio
 
 
 @pytest.mark.django_db(transaction=True, databases=['default', 'app'])

@@ -520,15 +520,25 @@ def _hash_visto(m):
 
 
 def _publicar(m, envio, pessoa=None, justificativa_excecao=publicacao.AUSENTE, entrada_hash_vista=None,
-              chave_excecao=None, **kwargs):
+              chave_excecao=None, erros_vistos=None, **kwargs):
     # Com justificativa, a tela manda o hash visto (achado CodeRabbit 3); `entrada_hash_vista=publicacao.AUSENTE` testa a
-    # recusa sem ele. Sem justificativa, o hash não entra.
+    # recusa sem ele. Sem justificativa, o hash não entra. `erros_vistos` (None = não enviado) são as linhas de erro grave
+    # que a tela recebeu na recusa anterior; só são passadas ao serviço quando o teste as envia.
     if entrada_hash_vista is None:
         entrada_hash_vista = _hash_visto(m) if justificativa_excecao is not publicacao.AUSENTE else publicacao.AUSENTE
-    excecao = publicacao.ExcecaoDaPublicacao(justificativa_excecao, entrada_hash_vista, chave_excecao)
+    extra = {} if erros_vistos is None else {'erros_vistos': tuple(erros_vistos)}
+    excecao = publicacao.ExcecaoDaPublicacao(justificativa_excecao, entrada_hash_vista, chave_excecao, **extra)
     return publicacao.publicar_envio(
         pessoa or m.admin, envio.pk, estudo_id=m.estudo.pk, metadados=dict(METADADOS), nos=[m.g1.pk, m.g1.pk],
         sistema_confirmado=True, excecao=excecao, **kwargs)
+
+
+def _erros_da_tela(m, envio, pessoa=None):
+    """Linhas de erro grave que a tela recebe ao publicar sem exceção (a recusa, como o navegador a lê). A tela devolve
+    essas mesmas linhas em `erros_vistos` ao pedir a exceção (R10)."""
+    with pytest.raises(RecusaPublicacao) as recusa:
+        _publicar(m, envio, pessoa=pessoa)
+    return recusa.value.erros
 
 
 def test_publicar_com_erro_grave_sem_excecao_recusa_e_mantem_o_envio(pub):
@@ -539,9 +549,36 @@ def test_publicar_com_erro_grave_sem_excecao_recusa_e_mantem_o_envio(pub):
     assert not ExcecaoRegra.objects.exists()
 
 
+def test_lista_de_erros_da_recusa_repete_entre_tentativas(pub):
+    # Base da lista `erros_vistos`: duas recusas seguidas devolvem a mesma linha, embora as feições do envio ganhem id novo a
+    # cada tentativa desfeita. Por isso a lista é de linhas de texto, e não o hash pós-inclusão (que não se repete).
+    envio = _envio(pub)
+    primeira = _erros_da_tela(pub, envio)
+    assert primeira and 'erro_matricula: erro grave não atendido' in primeira[0]
+    assert _erros_da_tela(pub, envio) == primeira
+
+
+def test_excecao_sem_erros_vistos_recusa_erro_grave_que_a_tela_nao_viu(pub):
+    # Regressão (CodeRabbit Major, publicacao.py ~L352): o hash visto confere a entrada anterior à inclusão, mas o erro grave
+    # é do próprio envio, que a tela nunca mostrou. Sem a lista vista, a exceção não cobre: recusa, sem gravar a exceção.
+    envio = _envio(pub)
+    with pytest.raises(RecusaPublicacao, match='não visto na tela'):
+        _publicar(pub, envio, justificativa_excecao='Erro aceito sem ver')
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(pk=envio.pk).exists()
+
+
+def test_excecao_com_lista_vista_diferente_recusa(pub):
+    envio = _envio(pub)
+    with pytest.raises(RecusaPublicacao, match='não visto na tela'):
+        _publicar(pub, envio, justificativa_excecao='Lista antiga', erros_vistos=['regra outra: erro grave não atendido (x)'])
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(pk=envio.pk).exists()
+
+
 def test_administrador_com_excecao_publica_e_liga_a_excecao_ao_resultado(pub):
     envio = _envio(pub)
-    versao = _publicar(pub, envio, justificativa_excecao='Erro aceito na publicação')
+    versao = _publicar(pub, envio, justificativa_excecao='Erro aceito na publicação', erros_vistos=_erros_da_tela(pub, envio))
     assert versao.pk is not None
     excecao = ExcecaoRegra.objects.get()
     assert excecao.resultado.regra.codigo == 'erro_matricula'
@@ -557,13 +594,14 @@ def test_administrador_com_excecao_publica_e_liga_a_excecao_ao_resultado(pub):
 def test_justificativa_invalida_na_publicacao_recusa_e_mantem_o_envio(pub, bruta):
     envio = _envio(pub)
     with pytest.raises(RecusaPublicacao):
-        _publicar(pub, envio, justificativa_excecao=bruta)
+        _publicar(pub, envio, justificativa_excecao=bruta, erros_vistos=_erros_da_tela(pub, envio))
     assert EnvioCamada.objects.filter(pk=envio.pk).exists()
     assert not ExcecaoRegra.objects.exists()
 
 
 def test_justificativa_com_html_e_gravada_sem_marcacao_na_publicacao(pub):
-    _publicar(pub, _envio(pub), justificativa_excecao='<b>aceito</b> pela direção')
+    envio = _envio(pub)
+    _publicar(pub, envio, justificativa_excecao='<b>aceito</b> pela direção', erros_vistos=_erros_da_tela(pub, envio))
     texto = ExcecaoRegra.objects.get().justificativa
     assert '<' not in texto
     assert '>' not in texto
@@ -573,7 +611,8 @@ def test_justificativa_com_html_e_gravada_sem_marcacao_na_publicacao(pub):
 def test_curador_com_todas_as_acoes_com_justificativa_recusa_erro_grave(pub):
     envio = _envio(pub, pessoa=pub.curador)
     with pytest.raises(RecusaPublicacao, match='erro grave não atendido'):
-        _publicar(pub, envio, pessoa=pub.curador, justificativa_excecao='Tentativa da curadoria')
+        _publicar(pub, envio, pessoa=pub.curador, justificativa_excecao='Tentativa da curadoria',
+                  erros_vistos=_erros_da_tela(pub, envio, pessoa=pub.curador))
     assert not ExcecaoRegra.objects.exists()
     assert EnvioCamada.objects.filter(pk=envio.pk).exists()
 
@@ -589,10 +628,11 @@ def test_hash_visto_diferente_na_publicacao_recusa_com_excecao(pub):
 def test_reenvio_da_mesma_chave_nao_duplica_a_excecao(pub):
     envio = _envio(pub)
     chave = '6e1f0c2a-1111-4222-8333-444455556666'
-    _publicar(pub, envio, justificativa_excecao='Primeiro envio', chave_excecao=chave)
+    vistos = _erros_da_tela(pub, envio)
+    _publicar(pub, envio, justificativa_excecao='Primeiro envio', chave_excecao=chave, erros_vistos=vistos)
     excecao = ExcecaoRegra.objects.get()
     with pytest.raises(EnvioNaoEncontrado):  # o envio saiu na publicação: o reenvio não publica de novo
-        _publicar(pub, envio, justificativa_excecao='Primeiro envio', chave_excecao=chave)
+        _publicar(pub, envio, justificativa_excecao='Primeiro envio', chave_excecao=chave, erros_vistos=vistos)
     repetida = aceitar_erros_graves_da_publicacao(pub.admin, excecao.revisao, [excecao.resultado], 'Primeiro envio', chave)
     assert repetida[0].pk == excecao.pk
     assert ExcecaoRegra.objects.count() == 1
@@ -603,7 +643,8 @@ def test_chave_de_excecao_invalida_recusa_a_publicacao_e_nao_grava_excecao(pub):
     # válida e o administrador autorizado. O envio fica, e nenhuma exceção é gravada.
     envio = _envio(pub)
     with pytest.raises(RecusaPublicacao, match='chave de envio inválida'):
-        _publicar(pub, envio, justificativa_excecao='Aceito pela direção', chave_excecao='invalida')
+        _publicar(pub, envio, justificativa_excecao='Aceito pela direção', chave_excecao='invalida',
+                  erros_vistos=_erros_da_tela(pub, envio))
     assert EnvioCamada.objects.filter(pk=envio.pk).exists()
     assert not ExcecaoRegra.objects.exists()
 

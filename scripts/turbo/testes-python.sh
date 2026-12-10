@@ -48,6 +48,8 @@ limpar() {
   # Contêineres da corrida pela label (nunca por nome): cobre o runner, o banco e o que a unidade deixou.
   remover_por_label "$PHATI_RUN_ID"
   derrubar_banco_descartavel
+  # Só informa a remoção quando o Docker confirma (lib.sh, confirmar_limpeza); a falha é aviso, não derruba a saída.
+  confirmar_limpeza "$PHATI_RUN_ID" || true
   if [[ -n "$TEMP_TMP" ]]; then
     rm -rf "$TEMP_TMP"
   fi
@@ -68,22 +70,20 @@ if [[ -z "${PHATI_DENTRO_UNIDADE:-}" ]]; then
   reaper_contineres
   # Vaga (semáforo flock, lib.sh): corrida sem vaga espera até PHATI_TESTES_ESPERA_SEG; a cota por corrida já é total/vagas.
   adquirir_vaga || exit $?
-  # Builds antes do scope: o corpo dentro da unidade só roda o pytest, e o tempo de build não conta no RuntimeMaxSec
-  # (que encerraria a unidade antes do pytest). O banco sobe depois, dentro da unidade, com o prazo gravado.
-  garantir_imagem "$(tag_imagem_runner)" "$RAIZ/servidor"
-  garantir_imagem "$(tag_imagem_banco)" "$RAIZ/servidor/banco"
-fi
-
-# Supervisor (mecanismo principal, medido nesta VM): o corpo roda numa unidade transitória do systemd (scope, com sufixo
-# .scope), em grupo de processos próprio (setsid), com CPUQuota, MemoryMax e RuntimeMaxSec. O watchdog para a unidade,
-# encerra o grupo e remove os contêineres da corrida quando o pai morre (KILL incluído). Sem systemd (ex.: CI), o watchdog
-# vigia só pela label: o runner continua dono dos seus contêineres e a remoção no KILL vale nos dois mecanismos.
-if [[ -z "${PHATI_DENTRO_UNIDADE:-}" ]]; then
+  # Supervisor (mecanismo principal, medido nesta VM): o corpo roda numa unidade transitória do systemd (scope, com sufixo
+  # .scope), em grupo de processos próprio (setsid), com CPUQuota, MemoryMax e RuntimeMaxSec. O watchdog para a unidade,
+  # encerra o grupo e remove os contêineres da corrida quando o pai morre (KILL incluído). Sem systemd (ex.: CI), o watchdog
+  # vigia só pela label: o runner continua dono dos seus contêineres e a remoção no KILL vale nos dois mecanismos.
+  # Sobe antes dos builds: o supervisor pode morrer no meio de um build, e o watchdog precisa estar vigiando desde então.
   if systemd-run --user --scope --quiet true >/dev/null 2>&1; then
     UNIDADE_SYSTEMD="phati-testes-python-${PHATI_RUN_ID}.scope"
   fi
   ( fechar_vaga_herdada; vigiar_pai "$$" "$UNIDADE_SYSTEMD" "$PHATI_RUN_ID" ) >/dev/null 2>&1 &
   WATCHDOG_PID=$!
+  # Builds antes do scope: o corpo dentro da unidade só roda o pytest, e o tempo de build não conta no RuntimeMaxSec
+  # (que encerraria a unidade antes do pytest). O banco sobe depois, dentro da unidade, com o prazo gravado.
+  garantir_imagem "$(tag_imagem_runner)" "$RAIZ/servidor"
+  garantir_imagem "$(tag_imagem_banco)" "$RAIZ/servidor/banco"
 fi
 
 if [[ -n "$UNIDADE_SYSTEMD" ]]; then
@@ -156,14 +156,13 @@ chmod 600 "$TEMP_ENV"
   printf 'PHATI_LISTA_PARTICAO=%s\n' "$RAIZ/.turbo/particao-pytest"
 } >"$TEMP_ENV"
 
-# Heartbeat: uma linha a cada 30 s enquanto o pytest roda, para não parecer travado (PID guardado para limpeza).
-(
-  fechar_vaga_herdada
-  while sleep 30; do
-    echo "[testes-python] em execução $(date +%T) carga=$(cut -d' ' -f1-3 /proc/loadavg) contêiner=$RUNNER_CONTEINER"
-  done
-) &
-HEARTBEAT_PID=$!
+# Heartbeat: uma linha a cada 30 s enquanto o pytest roda, para não parecer travado (PID guardado para limpeza). Sai sozinho
+# se o supervisor morrer (lib.sh, iniciar_heartbeat).
+msg_heartbeat_pytest() {
+  echo "[testes-python] em execução $(date +%T) carga=$(cut -d' ' -f1-3 /proc/loadavg) contêiner=$RUNNER_CONTEINER"
+}
+iniciar_heartbeat "$$" msg_heartbeat_pytest
+HEARTBEAT_PID=$HEARTBEAT_ULTIMO_PID
 
 rc=0
 inicio_pytest="$(date +%s)"
@@ -188,8 +187,8 @@ duracao=$(( $(date +%s) - inicio_pytest ))
 rc="$(rc_do_pytest "$rc" "$duracao" "$PHATI_LIMITE_TIMEOUT_SEG")"
 case "$rc" in
   0) ;;
-  124) echo "[testes-python] ABORTADO: timeout de ${PHATI_LIMITE_TIMEOUT_SEG}s estourado (rc 124); contêineres da corrida $PHATI_RUN_ID removidos" >&2 ;;
-  137) echo "[testes-python] MORTO: rc 137 (estouro do limite de ${PHATI_LIMITE_MEM_MB} MB ou morte forçada); contêineres da corrida removidos" >&2 ;;
+  124) echo "[testes-python] ABORTADO: timeout de ${PHATI_LIMITE_TIMEOUT_SEG}s estourado (rc 124); a limpeza da corrida $PHATI_RUN_ID roda no encerramento" >&2 ;;
+  137) echo "[testes-python] MORTO: rc 137 (estouro do limite de ${PHATI_LIMITE_MEM_MB} MB ou morte forçada); a limpeza da corrida $PHATI_RUN_ID roda no encerramento" >&2 ;;
   *) echo "[testes-python] pytest terminou com rc $rc" >&2 ;;
 esac
 exit "$rc"

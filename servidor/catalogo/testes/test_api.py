@@ -1043,14 +1043,43 @@ def _hash_visto(mundo):
     return motor.hash_da_entrada_atual(mundo.operador, em_analise)
 
 
+def _erros_da_tela_api(mundo, envio_id):
+    """Linhas da recusa sem exceção, como a tela as recebe; a tela as devolve em `erros_vistos` (R10)."""
+    resposta = _publicar_com_erro_grave(mundo.operador, envio_id, mundo)
+    assert resposta.status_code == 422, resposta.content
+    return resposta.json()['erros']
+
+
 def test_administrador_com_justificativa_publica_com_erro_grave_e_grava_a_excecao(camadas, erro_grave):
     envio_id = _envio_do_operador(erro_grave)
     resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
-                                        justificativa_excecao='Erro aceito pela direção', entrada_hash_vista=_hash_visto(erro_grave))
+                                        justificativa_excecao='Erro aceito pela direção', entrada_hash_vista=_hash_visto(erro_grave),
+                                        erros_vistos=_erros_da_tela_api(erro_grave, envio_id))
     assert resposta.status_code == 201, resposta.content
     excecao = ExcecaoRegra.objects.get()
     assert excecao.resultado.regra.codigo == 'erro_matricula'
     assert 'Erro aceito pela direção' in excecao.justificativa
+
+
+def test_excecao_sem_erros_vistos_na_publicacao_recusa_422_sem_gravar_excecao(camadas, erro_grave):
+    # Regressão (CodeRabbit Major): a exceção não cobre erro grave que a tela não mostrou. Sem `erros_vistos`, 422.
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
+                                        justificativa_excecao='Erro aceito pela direção', entrada_hash_vista=_hash_visto(erro_grave))
+    assert resposta.status_code == 422, resposta.content
+    assert 'não visto na tela' in str(resposta.json()['erros'])
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(publico_id=envio_id).exists()
+
+
+def test_erros_vistos_que_nao_batem_na_publicacao_recusa_422(camadas, erro_grave):
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
+                                        justificativa_excecao='Erro aceito pela direção', entrada_hash_vista=_hash_visto(erro_grave),
+                                        erros_vistos=['regra antiga: erro grave não atendido (outro motivo)'])
+    assert resposta.status_code == 422, resposta.content
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(publico_id=envio_id).exists()
 
 
 def test_sem_justificativa_publica_com_erro_grave_recusa_422_e_mantem_o_envio(camadas, erro_grave):
@@ -1108,7 +1137,8 @@ def test_chave_de_excecao_invalida_na_publicacao_recusa_422(camadas, erro_grave)
     envio_id = _envio_do_operador(erro_grave)
     resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
                                         justificativa_excecao='Erro aceito', chave_excecao='nao-e-uuid',
-                                        entrada_hash_vista=_hash_visto(erro_grave))
+                                        entrada_hash_vista=_hash_visto(erro_grave),
+                                        erros_vistos=_erros_da_tela_api(erro_grave, envio_id))
     assert resposta.status_code == 422, resposta.content
     assert 'chave de envio inválida' in str(resposta.json()['erros'])
     assert not ExcecaoRegra.objects.exists()

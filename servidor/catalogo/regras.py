@@ -912,7 +912,10 @@ def execucao_vigente(pessoa, revisao):
         regras, ctx, entrada_hash = _preparar(pessoa, revisao)
     except RegraInvalida:
         return None
-    existente = _reutilizavel(revisao, entrada_hash)
+    # Preparação que passou do prazo (ex.: `_declaradas` lento) não reaproveita execução anterior, mesmo com o mesmo hash:
+    # o `_gravar` abaixo marca cada regra como teto de tempo, como na preparação sem execução anterior.
+    prazo_vencido = _agora() >= ctx.prazo
+    existente = None if prazo_vencido else _reutilizavel(revisao, entrada_hash)
     return existente if existente is not None else _gravar(pessoa, revisao, regras, ctx, entrada_hash)
 
 
@@ -1002,24 +1005,56 @@ def _feicoes_que_a_pessoa_le(pessoa, ids):
 MOTIVO_ATRIBUTO_RESTRITO = 'regra sobre atributo restrito'
 
 
+def _pares_da_regra_na_revisao(revisao, regra):
+    """(versão, sub_area_id) das feições que a regra abrange na revisão: as dos itens cuja camada esperada tem sigla em
+    `_siglas_da_regra` (None = todos os itens), como `_feicoes_da_regra`. Uma consulta de itens e uma de feições, sem N+1."""
+    if revisao is None:
+        return []
+    siglas = _siglas_da_regra(regra)
+    itens = ItemRevisao.objects.filter(revisao=revisao).select_related('versao')
+    if siglas is not None:
+        itens = itens.filter(camada_esperada__sigla__in=siglas)
+    versoes = {item.versao_id: item.versao for item in itens}
+    nos = Feicao.objects.filter(versao_id__in=list(versoes)).order_by().values_list('versao_id', 'sub_area_id').distinct()
+    return [(versoes[versao_id], sub_area_id) for versao_id, sub_area_id in nos]
+
+
+def _sem_leitura_da_coluna(pessoa, nome, pares, lidos_por_versao):
+    """True se `pessoa` não lê `nome` em algum (versão, nó) de `pares` (fail-closed). Cache por (versão, atributo)."""
+    for versao, sub_area_id in pares:
+        chave = (versao.pk, nome)
+        if chave not in lidos_por_versao:
+            lidos_por_versao[chave] = atributos.lidos_por_no(pessoa, versao, [nome])
+        if nome not in lidos_por_versao[chave].get(sub_area_id, frozenset()):
+            return True
+    return False
+
+
 def _resultados_com_coluna_oculta(pessoa, resultados):
-    """pk dos resultados cuja coluna (`parametros['atributo']` da regra) a pessoa não lê numa feição que o próprio detalhe
-    cita. Mesma decisão de `lidas_com_vinculo`, por nó (spec 017 R34). Por resultado, não por feição: outra regra sobre a
-    mesma feição, com coluna lida, mantém motivo e detalhe (achado CodeRabbit 6). Cache por (versão, atributo)."""
+    """pk dos resultados cuja coluna (`parametros['atributo']` da regra) a pessoa não lê. Com ids no detalhe, vale nas feições
+    citadas (spec 017 R34). Sem ids (ex.: "validade ausente em N feição(ões)", que não cita feição), vale em todas as feições
+    que a regra abrange na revisão da execução: qualquer uma sem leitura neutraliza (fail-closed). Por resultado, não por
+    feição: outra regra sobre a mesma feição, com coluna lida, mantém motivo e detalhe (achado CodeRabbit 6)."""
     neutralizados, lidos_por_versao = set(), {}
     for resultado in resultados:
         nome = resultado.regra.parametros.get('atributo')
-        ids = _ids_do_detalhe(resultado.detalhe)
-        if nome is None or not ids:
+        if nome is None:
             continue
-        for feicao in Feicao.objects.filter(pk__in=ids).select_related('versao'):
-            chave = (feicao.versao_id, nome)
-            if chave not in lidos_por_versao:
-                lidos_por_versao[chave] = atributos.lidos_por_no(pessoa, feicao.versao, [nome])
-            if nome not in lidos_por_versao[chave].get(feicao.sub_area_id, frozenset()):
-                neutralizados.add(resultado.pk)
-                break
+        ids = _ids_do_detalhe(resultado.detalhe)
+        if ids:
+            pares = [(feicao.versao, feicao.sub_area_id) for feicao in Feicao.objects.filter(pk__in=ids).select_related('versao')]
+        else:
+            pares = _pares_da_regra_na_revisao(resultado.execucao.alvo_revisao, resultado.regra)
+        if _sem_leitura_da_coluna(pessoa, nome, pares, lidos_por_versao):
+            neutralizados.add(resultado.pk)
     return neutralizados
+
+
+def motivos_para_quem_le(pessoa, resultados):
+    """{pk do resultado: motivo} para `pessoa`: neutro (`MOTIVO_ATRIBUTO_RESTRITO`) quando ela não lê a coluna da regra (R34).
+    Usado na recusa da publicação, que também chega a quem publica: o nome da coluna e a contagem não saem a quem não lê."""
+    neutros = _resultados_com_coluna_oculta(pessoa, resultados)
+    return {resultado.pk: MOTIVO_ATRIBUTO_RESTRITO if resultado.pk in neutros else resultado.motivo for resultado in resultados}
 
 
 def _neutralizar_coluna_restrita(detalhe):
@@ -1032,7 +1067,8 @@ def resultados_da_fazenda(pessoa, fazenda):
     """Resultados da última execução de cada revisão atual da fazenda (R9, R52). A revisão em análise entra só para quem
     tem `ver_revisao_em_analise` (`revisoes_atuais`). Cada item traz quantas ocorrências (grupos ou pares) saíram do
     detalhe por alcance (`fora_do_seu_alcance`), sem id, nome nem área (decisão 22). Valor de atributo não entra: o motor não o grava.
-    Regra sobre coluna restrita que a pessoa não lê numa feição citada: motivo neutro e detalhe vazio (sem nome da coluna)."""
+    Regra sobre coluna restrita que a pessoa não lê numa feição citada, ou numa feição que a regra abrange sem citar id
+    (ex.: validade): motivo neutro e detalhe vazio (sem nome da coluna)."""
     # Só o maior pk de cada revisão: uma consulta agregada, sem carregar o histórico de execuções.
     ultimas = (ExecucaoValidacao.objects.filter(alvo_revisao__in=revisoes_atuais(pessoa, fazenda))
                .values('alvo_revisao_id').annotate(ultima=Max('pk')).values_list('ultima', flat=True))

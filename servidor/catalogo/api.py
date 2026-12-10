@@ -49,6 +49,7 @@ class EntradaPublicacao(Schema):
     justificativa_excecao: str | None = None
     entrada_hash_vista: str | None = None  # hash das regras que a tela mostrou; se mudou, recusa (ALTO-2)
     chave_excecao: str | None = None  # chave de envio da exceção: o reenvio não duplica
+    erros_vistos: list[str] = []  # linhas de erro grave da recusa anterior; a exceção só vale sobre elas (R10)
 
 
 def _recusado(erros):
@@ -188,6 +189,7 @@ def publicar(request, envio_id: UUID, dados: EntradaPublicacao):
         justificativa=dados.justificativa_excecao if 'justificativa_excecao' in campos else AUSENTE,
         entrada_hash_vista=dados.entrada_hash_vista if 'entrada_hash_vista' in campos else AUSENTE,
         chave=dados.chave_excecao,
+        erros_vistos=tuple(dados.erros_vistos),
     )
     try:
         versao = publicar_envio(

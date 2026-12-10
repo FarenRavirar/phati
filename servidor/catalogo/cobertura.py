@@ -62,6 +62,17 @@ def _geometrias_invalidas(ids):
         return consulta.fetchone()[0]
 
 
+def _geometrias_nao_poligonais(ids):
+    """Quantas feições de `ids` não são polígono ou multipolígono (linha, ponto, coleção)."""
+    with connection.cursor() as consulta:
+        consulta.execute(
+            sql.SQL('SELECT count(*) FROM {tabela} WHERE id = ANY(%s) AND ST_GeometryType(geometria) NOT IN (%s, %s)')
+            .format(tabela=TABELA),
+            [ids, 'ST_Polygon', 'ST_MultiPolygon'],
+        )
+        return consulta.fetchone()[0]
+
+
 def _bordas_invalidas(ids):
     """Feições da soma com borda inválida pela janela de ST_CoverageInvalidEdges (sem tolerância: buracos aceitos)."""
     with connection.cursor() as consulta:
@@ -181,6 +192,9 @@ def verificar_cobertura(ids_alvo, ids_soma, tolerancia, sobreposicao_permitida=F
         return _nao_verificado(f'GEOS {geos[0]}.{geos[1]} < 3.12: ST_CoverageInvalidEdges indisponível', transitorio=True)
     if _geometrias_invalidas(ids_alvo + ids_soma):
         return Cobertura(NAO_ATENDIDO, 'geometria inválida: cobertura não calculada', erro_grave=True)
+    # Linha ou ponto: as funções de cobertura do PostGIS dão erro de banco; não verificado, nunca atendido.
+    if _geometrias_nao_poligonais(ids_alvo + ids_soma):
+        return _nao_verificado('geometria não poligonal: cobertura não calculada')
     # Aresta: checada em toda a soma, menos as feições isentas do par declarado (`ids_isentos`, CodeRabbit R1). Sem par
     # declarado, `ids_isentos` é vazio e a checagem é a de antes.
     isentos = set(ids_isentos)

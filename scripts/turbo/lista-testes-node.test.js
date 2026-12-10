@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { listar, argumentosNode, SOB_PAUSA } = require('./lista-testes-node.js');
 const { pausaDe, ARQUIVO_PAUSA } = require('./complexidade.js');
 
@@ -79,6 +80,29 @@ test('forma que a trava repassa (opção com valor, depois --, depois alvo fora 
 
 test('a exclusão vale só para o teste de complexidade, nunca para outro arquivo', () => {
   assert.deepEqual([...SOB_PAUSA], ['turbo/complexidade.test.js']);
+});
+
+// CLI: o rc do node --test chega ao chamador. Alvo absoluto, em pasta temporária: nada é escrito em scripts/.
+test('CLI propaga o rc do node --test: teste que falha dá rc diferente de zero; teste que passa dá 0; alvo inexistente também falha', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'lista-testes-node-cli-'));
+  try {
+    const falha = path.join(pasta, 'falha.test.js');
+    const passa = path.join(pasta, 'passa.test.js');
+    fs.writeFileSync(falha, "const test = require('node:test');\nconst assert = require('node:assert/strict');\ntest('falha', () => assert.equal(1, 2));\n");
+    fs.writeFileSync(passa, "const test = require('node:test');\nconst assert = require('node:assert/strict');\ntest('passa', () => assert.equal(1, 1));\n");
+    const cli = path.join(__dirname, 'lista-testes-node.js');
+    // Sem NODE_TEST_CONTEXT: o node recusa `run()` aninhado dentro de um teste, e a CLI herda este ambiente.
+    const { NODE_TEST_CONTEXT: _ignorado, ...ambiente } = process.env;
+    const rodar = (alvo) => spawnSync(process.execPath, [cli, alvo], { encoding: 'utf8', env: ambiente });
+    const r1 = rodar(falha);
+    assert.notEqual(r1.status, 0, `teste que falha passou: ${r1.stdout}${r1.stderr}`);
+    const r2 = rodar(passa);
+    assert.equal(r2.status, 0, `teste que passa falhou: ${r2.stdout}${r2.stderr}`);
+    const r3 = rodar(path.join(pasta, 'nao-existe.test.js'));
+    assert.notEqual(r3.status, 0, 'alvo inexistente passou como sucesso');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
 });
 
 test('lista real do repositório: complexidade.test.js sai exatamente quando a chave existe', () => {

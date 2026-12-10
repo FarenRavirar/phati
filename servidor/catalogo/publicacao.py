@@ -262,11 +262,19 @@ def _campos_do_esquema(esperado):
             'derivado': esperado.derivado, 'esquema_atributo': esperado}
 
 
-def _conferir_erros_graves(pessoa, revisao, justificativa=AUSENTE, chave_excecao=None):
+def _linha_do_erro_grave(resultado, motivos):
+    """Linha de erro grave da recusa. É a mesma que a tela recebe e devolve em `erros_vistos` (R10)."""
+    return f'regra {resultado.regra.codigo}: erro grave não atendido ({motivos[resultado.pk]})'
+
+
+def _conferir_erros_graves(pessoa, revisao, justificativa=AUSENTE, chave_excecao=None, erros_vistos=()):
     """Erro grave não atendido na revisão, com esta publicação dentro, recusa a publicação (R7, T2.8). A execução é
     gravada na mesma transação: a recusa desfaz também o registro dela. Sem `justificativa`, recusa. Com ela, só a base
     administrador aceita: a exceção fica ligada aos resultados desta execução (decisão do mantenedor, R10), e a
-    recusa de quem não pode vira a mesma lista de erros (`RecusaRevisao`, convertida pelo chamador)."""
+    recusa de quem não pode vira a mesma lista de erros (`RecusaRevisao`, convertida pelo chamador).
+    Com `justificativa`, a exceção só vale sobre as linhas que a tela viu (`erros_vistos`, a lista da recusa anterior):
+    erro que o próprio envio acrescenta e a tela não mostrou recusa de novo. O hash visto não basta: ele confere a entrada
+    antes da inclusão, e a execução desta transação inclui o envio (achado CodeRabbit Major, ~L352)."""
     execucao = motor.execucao_vigente(pessoa, revisao)
     if execucao is None:
         return
@@ -276,8 +284,13 @@ def _conferir_erros_graves(pessoa, revisao, justificativa=AUSENTE, chave_excecao
     pendentes = motor.erros_graves_pendentes(execucao)
     if not pendentes:
         return
+    motivos = motor.motivos_para_quem_le(pessoa, pendentes)  # R34: sem nome de coluna restrita a quem não lê
+    linhas = [_linha_do_erro_grave(r, motivos) for r in pendentes]
     if justificativa is AUSENTE:
-        raise RecusaPublicacao([f'regra {r.regra.codigo}: erro grave não atendido ({r.motivo})' for r in pendentes])
+        raise RecusaPublicacao(linhas)
+    novas = [linha for linha in linhas if linha not in erros_vistos]
+    if novas:
+        raise RecusaPublicacao(['erro grave não visto na tela: recarregue a página e confira a lista'] + novas)
     aceitar_erros_graves_da_publicacao(pessoa, revisao, pendentes, justificativa, chave_excecao)
 
 
@@ -304,12 +317,14 @@ class AlvoDaPublicacao(NamedTuple):
 
 
 class ExcecaoDaPublicacao(NamedTuple):
-    """Exceção de erro grave na publicação: justificativa, hash das regras que a tela mostrou e chave de envio. Agrupadas
-    pelo mesmo motivo de `AlvoDaPublicacao`."""
+    """Exceção de erro grave na publicação: justificativa, hash das regras que a tela mostrou, chave de envio e as linhas de
+    erro grave que a tela recebeu (`erros_vistos`; vazio = a tela não viu nenhuma). Agrupadas pelo mesmo motivo de
+    `AlvoDaPublicacao`."""
 
     justificativa: object = AUSENTE
     entrada_hash_vista: object = AUSENTE
     chave: object = None
+    erros_vistos: tuple = ()
 
 
 def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, alvo=AlvoDaPublicacao(), ocultos=(), nos=(),
@@ -328,6 +343,8 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, alvo=AlvoDaPublica
     `excecao.entrada_hash_vista` é o hash das regras que a tela mostrou: se a revisão mudou depois, recusa (ALTO-2). Com
     `excecao.justificativa`, o hash é obrigatório: ausente recusa antes de gravar a exceção (achado CodeRabbit 3).
     `excecao.chave` é a chave de envio da exceção: o reenvio não duplica (ver `aceitar_erros_graves_da_publicacao`).
+    `excecao.erros_vistos` são as linhas de erro grave da recusa anterior: a exceção só vale sobre elas (fail-closed; vazio
+    recusa erro grave do próprio envio, que a tela não mostrou).
     """
     with com_permissao(pessoa, ACAO):
         envio = _envio_da_confirmacao(pessoa, envio_id)
@@ -370,7 +387,7 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, alvo=AlvoDaPublica
             sugeridos = _sugeridos(envio, previa.feicoes, contornos)
             versao = _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos, revisao, esquema)
             acrescentar_item(pessoa, revisao, versao, camada_esperada, marcas=marcas)
-            _conferir_erros_graves(pessoa, revisao, excecao.justificativa, excecao.chave)  # T2.8: erro grave recusa sem exceção
+            _conferir_erros_graves(pessoa, revisao, excecao.justificativa, excecao.chave, excecao.erros_vistos)  # T2.8
             _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos)
         except RecusaRevisao as erro:
             raise RecusaPublicacao(erro.erros) from None
