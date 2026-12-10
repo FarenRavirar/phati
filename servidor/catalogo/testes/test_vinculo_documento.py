@@ -140,6 +140,24 @@ def test_feicao_de_outra_fazenda_nao_lista_o_vinculo_desta_fazenda(base):
     assert documentos.documentos_da_feicao(pessoa, base.cenario.f2, base.feicao.pk) == []
 
 
+@pytest.fixture
+def anexo_em_revisao_vigente_antes_do_app(base):
+    """Anexo ativo ligado à revisão vigente da F1 e vinculado à feição, gravado como dono antes de `como_app`."""
+    revisao = _revisao(base.mundo)
+    documento = _documento(base, revisao=revisao, estudo=revisao.estudo)  # a constraint exige o estudo junto da revisão
+    _vinculo(base, documento)
+    return SimpleNamespace(pessoa=_com_permissao(base), documento=documento)
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_pessoa_com_permissao_lista_vinculo_de_anexo_em_revisao_vigente_sob_o_papel_app(
+        base, anexo_em_revisao_vigente_antes_do_app, como_app):
+    """Regressão: a consulta de revisões rodava fora de `com_permissao`. Sob o papel `app`, sem contexto externo, a RLS
+    escondia a revisão vigente, `_listavel` descartava o anexo e a feição voltava vazia mesmo com permissão."""
+    caso = anexo_em_revisao_vigente_antes_do_app
+    assert documentos.documentos_da_feicao(caso.pessoa, base.cenario.f1, base.feicao.pk) == [caso.documento]
+
+
 # --- T3.3: saldo de AEF pela data de referência da revisão (R22) --------------------------------------------------------
 
 

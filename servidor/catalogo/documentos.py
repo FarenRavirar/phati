@@ -488,8 +488,9 @@ def documentos_da_feicao(pessoa, fazenda, feicao_id):
     anexo some da feição (404 por URL direta, na rota que vier). Só ativo e arquivado: pendente, falhou e eliminado não."""
     vinculos = VinculoDocumentoFeicao.objects.filter(fazenda=fazenda, feicao_id=feicao_id).select_related(
         'documento__categoria_dado', 'documento__revisao')
-    revisoes_visiveis = set(revisoes_consultaveis(pessoa, fazenda).values_list('pk', flat=True))
     with com_permissao(pessoa, 'baixar_documento'):
+        # Dentro do bloco: sob o papel `app` a RLS das revisões só enxerga com o contexto de permissão (como em `listar_documentos`).
+        revisoes_visiveis = set(revisoes_consultaveis(pessoa, fazenda).values_list('pk', flat=True))
         return [v.documento for v in vinculos if v.documento.estado in ('ativo', 'arquivado')
                 and _listavel(pessoa, fazenda, v.documento, revisoes_visiveis)]
 

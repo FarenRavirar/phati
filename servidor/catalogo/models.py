@@ -372,7 +372,8 @@ class Feicao(models.Model):
     sub_area_id: int | None  # anotação para o pyright: o Django cria `sub_area_id` (FK nulável)
 
     class Meta:
-        db_table = 'catalogo_feicao'
+        # Sem `db_table`: o nome padrão já é `catalogo_feicao` e o estado das migrações não fixa a opção (medido: o
+        # autodetector gera `AlterModelTable feicao` se o modelo a traz; test_chave_composta_da_sub_area_esta_no_modelo_e_as_migracoes_em_dia).
         # Chave que o vínculo de documento referencia (FK composta, spec 017 T3.1): a feição é da mesma fazenda do vínculo.
         constraints = [
             models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='feicao_chave_composta'),
