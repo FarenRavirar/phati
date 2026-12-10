@@ -151,9 +151,11 @@ def anexo_em_revisao_vigente_antes_do_app(base):
 
 @pytest.mark.django_db(transaction=True, databases=['default', 'app'])
 def test_pessoa_com_permissao_lista_vinculo_de_anexo_em_revisao_vigente_sob_o_papel_app(
-        base, anexo_em_revisao_vigente_antes_do_app, como_app):
+        catalogo_da_corrida, base, anexo_em_revisao_vigente_antes_do_app, como_app):
     """Regressão: a consulta de revisões rodava fora de `com_permissao`. Sob o papel `app`, sem contexto externo, a RLS
-    escondia a revisão vigente, `_listavel` descartava o anexo e a feição voltava vazia mesmo com permissão."""
+    escondia a revisão vigente, `_listavel` descartava o anexo e a feição voltava vazia mesmo com permissão.
+    `catalogo_da_corrida` vem antes de `base`: um teste transacional anterior no mesmo worker apaga o catálogo de
+    `permissao` por `flush`, e os cargos-base precisam dele."""
     caso = anexo_em_revisao_vigente_antes_do_app
     assert documentos.documentos_da_feicao(caso.pessoa, base.cenario.f1, base.feicao.pk) == [caso.documento]
 
