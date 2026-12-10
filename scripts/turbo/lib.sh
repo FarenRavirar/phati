@@ -13,6 +13,31 @@ RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LIMITES_SH="$(node "$RAIZ/scripts/turbo/limites.js")" || { echo "limites de recursos recusados (ver mensagem acima)" >&2; exit 1; }
 eval "$LIMITES_SH"
 
+# Semáforo de vagas (PHATI_LIMITE_VAGAS corridas ao mesmo tempo). Cada vaga é um flock num arquivo; o fd fica aberto no
+# processo e o kernel solta o lock ao morrer, sem arquivo de estado a limpar. Espera até PHATI_LIMITE_ESPERA_SEG e,
+# sem vaga no prazo, recusa com rc 5. Fonte: flock(1) (util-linux) e flock(2). Sem systemd, o contêiner fica fora do scope:
+# por isso a cota por corrida é a total dividida pelas vagas (limites.js), não uma slice.
+adquirir_vaga() {
+  local pasta="${PHATI_TESTES_VAGAS_DIR:-/tmp/phati-testes-vagas}" i fd fim
+  mkdir -p "$pasta"
+  fim=$(( $(date +%s) + PHATI_LIMITE_ESPERA_SEG ))
+  while :; do
+    for ((i = 1; i <= PHATI_LIMITE_VAGAS; i++)); do
+      exec {fd}>"$pasta/$i.lock"
+      if flock -n "$fd"; then
+        VAGA_FD="$fd"
+        return 0
+      fi
+      exec {fd}>&-
+    done
+    if (( $(date +%s) >= fim )); then
+      echo "[testes-python] sem vaga por ${PHATI_LIMITE_ESPERA_SEG}s (${PHATI_LIMITE_VAGAS} corridas simultâneas): recusado" >&2
+      return 5
+    fi
+    sleep 1
+  done
+}
+
 resolver_python() {
   if [[ -n "${PHATI_PYTHON:-}" ]]; then
     printf '%s\n' "$PHATI_PYTHON"
@@ -185,10 +210,13 @@ encerrar_grupo() {
 }
 
 # Watchdog do supervisor: quando o pai some (KILL incluído), para a unidade e remove os contêineres da corrida pela label.
+# Sem unidade (fallback sem systemd-run --user), só a remoção pela label: não chama systemctl com nome vazio.
 vigiar_pai() {
   local pai="$1" unidade="$2" id="$3"
   while kill -0 "$pai" 2>/dev/null; do sleep 2; done
-  systemctl --user stop "$unidade" >/dev/null 2>&1 || true
+  if [[ -n "$unidade" ]]; then
+    systemctl --user stop "$unidade" >/dev/null 2>&1 || true
+  fi
   remover_por_label "$id"
   return 0
 }

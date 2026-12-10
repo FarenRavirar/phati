@@ -68,6 +68,14 @@ ESCRITA_POR_TABELA = {
     TABELA_EXCECAO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_RESULTADO: POLITICA_ESCRITA_DO_RESULTADO,
 }
+# Leitura (`leitura`) de registro vinculado à fazenda segue o escopo da fazenda, igual à escrita (Codex P1, PR 163): quem
+# tem só a F1 não lê execução, resultado nem exceção da F2 da mesma empresa. O resto segue `POLITICA_LEITURA` (cadastro da
+# empresa). A tabela de pares não tem `fazenda_id`: é cadastro da empresa, então fica em `POLITICA_LEITURA`.
+LEITURA_POR_TABELA = {
+    TABELA_EXECUCAO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_EXCECAO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_RESULTADO: POLITICA_ESCRITA_DO_RESULTADO,
+}
 # Grants por tabela (C6, R44, plan.md §Modelo de dados). Nenhuma tabela ganha DELETE.
 GRANTS = {
     TABELA_REGRA: ('SELECT', 'INSERT', 'UPDATE'), TABELA_MARCA: ('SELECT', 'INSERT', 'UPDATE'),
@@ -196,18 +204,19 @@ def _desfazer_chaves_compostas(apps, schema_editor):
 # C1 (Codex, PR 163): comparação entre matrículas sob o papel `app`. A RLS esconde a outra fazenda do papel `app`, então a
 # consulta ORM devolvia [] e a regra dava "atendido" com conflito real. Esta função roda como dono (SECURITY DEFINER, sem
 # RLS) e devolve só ids, fazenda e sub-área de quem cruza: nunca geometria nem atributo. Quem decide o que mostrar é o
-# Python, pelo alcance. Para o papel `app` (sessão), exige escopo na empresa; sem escopo, levanta erro (fail-closed).
-# `__APP__` é trocado pelo nome do papel `app` (config, não entrada do usuário) na migração.
+# Python, pelo alcance. Para o papel `app` (sessão), exige escopo na empresa inteira ou na fazenda de origem (`p_fazenda`);
+# ter só alguma fazenda da empresa não basta (Codex P1, PR 163, achado B). Sem escopo, levanta erro (fail-closed).
+# O nome do papel `app` (config, não entrada do usuário) entra em dois lugares com escaping próprio: `__APP_LITERAL__`
+# (comparação com `session_user`, como literal) e `__APP_IDENT__` (`GRANT`, como identificador). Ver `_sql_funcao_cruzamentos`.
 FUNCAO_CRUZAMENTOS = """
 CREATE FUNCTION catalogo_cruzamentos_entre_matriculas(p_empresa bigint, p_fazenda bigint, p_ids bigint[],
     p_classes bigint[], p_limite integer)
 RETURNS TABLE (id_propria bigint, id_outra bigint, fazenda_outra bigint, sub_area_outra bigint)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
 BEGIN
-    IF session_user = '__APP__' AND NOT EXISTS (
+    IF session_user = __APP_LITERAL__ AND NOT EXISTS (
         SELECT 1 FROM app_contexto() c
         WHERE c.de_plataforma OR p_empresa = ANY (coalesce(c.das_empresas, '{}'))
-            OR p_empresa = ANY (coalesce(c.empresas_das_fazendas, '{}'))
             OR p_fazenda = ANY (coalesce(c.das_fazendas, '{}'))
     ) THEN
         RAISE EXCEPTION 'cruzamento entre matrículas sem escopo na empresa' USING ERRCODE = '42501';
@@ -230,13 +239,52 @@ BEGIN
 END
 $$;
 REVOKE ALL ON FUNCTION catalogo_cruzamentos_entre_matriculas(bigint, bigint, bigint[], bigint[], integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION catalogo_cruzamentos_entre_matriculas(bigint, bigint, bigint[], bigint[], integer) TO __APP__;
+GRANT EXECUTE ON FUNCTION catalogo_cruzamentos_entre_matriculas(bigint, bigint, bigint[], bigint[], integer) TO __APP_IDENT__;
 """
 
 
+def _sql_funcao_cruzamentos(app):
+    """SQL da função com o papel `app` escapado em cada contexto: literal entre aspas simples (aspas simples dobradas) para a
+    comparação com `session_user`; identificador entre aspas duplas (aspas duplas dobradas) para o `GRANT`. Nome com hífen
+    (ex.: `app-leitura`) exige as aspas do identificador; o literal não pode ser interpolado como identificador."""
+    literal = "'" + app.replace("'", "''") + "'"
+    identificador = '"' + app.replace('"', '""') + '"'
+    return FUNCAO_CRUZAMENTOS.replace('__APP_LITERAL__', literal).replace('__APP_IDENT__', identificador)
+
+
 def _funcao_cruzamentos(apps, schema_editor):
-    app = settings.DATABASES['app']['USER']
-    schema_editor.execute(FUNCAO_CRUZAMENTOS.replace('__APP__', app.replace("'", "''")))
+    schema_editor.execute(_sql_funcao_cruzamentos(settings.DATABASES['app']['USER']))
+
+
+# CodeRabbit R15 (PR 163): o resultado copia a revisão da execução. Com `alvo_revisao_id` nulo, a FK composta
+# `resultado_execucao_da_revisao` não confere nada (MATCH SIMPLE: basta um campo nulo para pular a checagem), e MATCH FULL
+# recusaria o resultado de execução de versão (`execucao_id` preenchido, revisão nula). Por isso o gatilho cuida só do caso
+# nulo: resultado sem revisão de execução que tem revisão. Com revisão preenchida, a FK nomeada já confere.
+# SECURITY DEFINER: a checagem de integridade lê só ids e não pode depender da RLS de quem insere. AFTER: a RLS de escrita
+# (WITH CHECK) decide antes; um BEFORE recusaria com erro de FK o que o escopo recusaria com 42501 (medido nos testes de escopo).
+GATILHO_RESULTADO_REVISAO = """
+CREATE FUNCTION catalogo_resultado_confere_revisao() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+BEGIN
+    IF NEW.alvo_revisao_id IS NULL AND EXISTS (
+        SELECT 1 FROM catalogo_execucao_validacao e WHERE e.id = NEW.execucao_id AND e.alvo_revisao_id IS NOT NULL
+    ) THEN
+        RAISE EXCEPTION 'revisão do resultado difere da revisão da execução' USING ERRCODE = '23503';
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER resultado_confere_revisao AFTER INSERT OR UPDATE ON catalogo_resultado_regra
+    FOR EACH ROW EXECUTE FUNCTION catalogo_resultado_confere_revisao();
+"""
+
+
+def _gatilho_resultado_revisao(apps, schema_editor):
+    schema_editor.execute(GATILHO_RESULTADO_REVISAO)
+
+
+def _desfazer_gatilho_resultado_revisao(apps, schema_editor):
+    schema_editor.execute('DROP TRIGGER resultado_confere_revisao ON catalogo_resultado_regra')
+    schema_editor.execute('DROP FUNCTION catalogo_resultado_confere_revisao()')
 
 
 def _desfazer_funcao_cruzamentos(apps, schema_editor):
@@ -245,7 +293,6 @@ def _desfazer_funcao_cruzamentos(apps, schema_editor):
 
 def _politicas_e_grants(apps, schema_editor):
     app = schema_editor.quote_name(settings.DATABASES['app']['USER'])
-    leitura = contexto._com_contexto(POLITICA_LEITURA)
     for tabela in TABELAS_NOVAS:
         nome = schema_editor.quote_name(tabela)
         schema_editor.execute(f'ALTER TABLE {nome} ENABLE ROW LEVEL SECURITY')
@@ -253,6 +300,7 @@ def _politicas_e_grants(apps, schema_editor):
         schema_editor.execute(
             f'CREATE POLICY escopo ON {nome} FOR ALL USING ({contexto.PLATAFORMA_ASSINADA} OR {expressao})'
         )
+        leitura = contexto._com_contexto(LEITURA_POR_TABELA.get(tabela, POLITICA_LEITURA))
         schema_editor.execute(
             f'CREATE POLICY leitura ON {nome} FOR SELECT USING ({contexto.PLATAFORMA_ASSINADA} OR {leitura})'
         )
@@ -688,6 +736,7 @@ class Migration(migrations.Migration):
         migrations.RunPython(_chaves_compostas, _desfazer_chaves_compostas),
         migrations.RunPython(_politicas_e_grants, _desfazer_politicas_e_grants),
         migrations.RunPython(_funcao_cruzamentos, _desfazer_funcao_cruzamentos),
+        migrations.RunPython(_gatilho_resultado_revisao, _desfazer_gatilho_resultado_revisao),
         # Carga por último (ver cabeçalho): a reversão não apaga linhas, a tabela cai com a reversão do CreateModel.
         migrations.RunPython(_carregar_padroes_e_marcar, migrations.RunPython.noop),
         migrations.RunPython(_carregar_regras_de_fabrica, migrations.RunPython.noop),

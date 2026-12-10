@@ -6,9 +6,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const {
   TETO,
+  ARQUIVO_PAUSA,
+  pausaDe,
   arquivosPython,
   argumentos,
   resolverBinario,
@@ -69,6 +71,29 @@ test('a barreira está ligada: npm run complexidade, instalada no CI da parte 2 
   // A ferramenta não entra na imagem do app: nem o lock nem o pyproject a trazem (um build com ela quebra o arm64, medido).
   assert.doesNotMatch(lerRaiz('servidor', 'requirements.lock.txt'), /complexipy/);
   assert.doesNotMatch(lerRaiz('servidor', 'pyproject.toml'), /complexipy/);
+});
+
+test('pausaDe: com a chave, devolve a mensagem da pausa com o caminho para retomar', () => {
+  const raiz = pastaTemporaria('complexidade-pausa-');
+  fs.mkdirSync(path.join(raiz, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(raiz, ARQUIVO_PAUSA), '');
+  assert.equal(pausaDe(raiz), 'complexidade PAUSADA pelo mantenedor (remova .claude/complexidade-pausada para retomar)');
+});
+
+test('pausaDe: sem a chave devolve null (gate ativo, comportamento antigo)', () => {
+  assert.equal(pausaDe(pastaTemporaria('complexidade-pausa-')), null);
+});
+
+test('pausaDe: pasta .claude sem a chave, ou chave em outro nome, não pausa', () => {
+  const raiz = pastaTemporaria('complexidade-pausa-');
+  fs.mkdirSync(path.join(raiz, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(raiz, '.claude', 'complexidade-pausada.bak'), '');
+  assert.equal(pausaDe(raiz), null);
+});
+
+test('a chave de pausa é ignorada pelo git, então não entra no repositório nem no CI', () => {
+  const r = spawnSync(resolverGit(), ['-C', RAIZ, 'check-ignore', '-q', ARQUIVO_PAUSA]);
+  assert.equal(r.status, 0, 'git check-ignore deve achar a chave ignorada (rc 0)');
 });
 
 test('arquivosPython mantém só o Python de servidor/', () => {

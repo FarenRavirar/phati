@@ -34,10 +34,11 @@ class Cobertura:
     motivo: str = ''
     detalhe: dict = field(default_factory=dict)
     erro_grave: bool = False
+    transitorio: bool = False  # falha do ambiente (GEOS): a execução não é reaproveitada (ver `catalogo.regras`)
 
 
-def _nao_verificado(motivo):
-    return Cobertura(NAO_VERIFICADO, motivo)
+def _nao_verificado(motivo, transitorio=False):
+    return Cobertura(NAO_VERIFICADO, motivo, transitorio=transitorio)
 
 
 def _versao_de_texto(texto):
@@ -106,7 +107,8 @@ def pares_sobrepostos(feicoes, declaradas, limite):
 
 def isentos_por_par_declarado(feicoes, declaradas):
     """Ids das feições que se cruzam com outra de classe diferente e par de classes declarado (R17). Só essas são isentas da
-    checagem de aresta (CodeRabbit R1): o resto da soma continua verificado."""
+    checagem de aresta (CodeRabbit R1): o resto da soma continua verificado. Uma consulta por feição, com `EXISTS`: para na
+    primeira correspondência, sem listar todos os pares (CodeRabbit R19)."""
     if len(feicoes) < 2 or not declaradas:
         return []
     ids = [i for i, _ in feicoes]
@@ -116,13 +118,14 @@ def isentos_por_par_declarado(feicoes, declaradas):
     with connection.cursor() as consulta:
         consulta.execute(
             sql.SQL(
-                'SELECT DISTINCT a.id FROM unnest(%s::bigint[], %s::bigint[]) AS fa(id, cls) '
+                'SELECT a.id FROM unnest(%s::bigint[], %s::bigint[]) AS fa(id, cls) '
                 'JOIN {tabela} a ON a.id = fa.id '
-                'JOIN unnest(%s::bigint[], %s::bigint[]) AS fb(id, cls) ON fb.id <> fa.id AND fb.cls <> fa.cls '
-                'JOIN {tabela} b ON b.id = fb.id AND a.geometria && b.geometria '
-                "AND ST_Relate(a.geometria, b.geometria, 'T********') "
-                'WHERE EXISTS (SELECT 1 FROM unnest(%s::bigint[], %s::bigint[]) d(lo, hi) '
-                '  WHERE d.lo = LEAST(fa.cls, fb.cls) AND d.hi = GREATEST(fa.cls, fb.cls))'
+                'WHERE EXISTS (SELECT 1 FROM unnest(%s::bigint[], %s::bigint[]) AS fb(id, cls) '
+                '  JOIN {tabela} b ON b.id = fb.id '
+                '  WHERE fb.id <> fa.id AND fb.cls <> fa.cls AND a.geometria && b.geometria '
+                "  AND ST_Relate(a.geometria, b.geometria, 'T********') "
+                '  AND EXISTS (SELECT 1 FROM unnest(%s::bigint[], %s::bigint[]) d(lo, hi) '
+                '    WHERE d.lo = LEAST(fa.cls, fb.cls) AND d.hi = GREATEST(fa.cls, fb.cls)))'
             ).format(tabela=TABELA),
             [ids, classes, ids, classes, lo, hi],
         )
@@ -173,9 +176,9 @@ def verificar_cobertura(ids_alvo, ids_soma, tolerancia, sobreposicao_permitida=F
         return _nao_verificado('tolerância não definida pela empresa')
     geos = versao_geos()
     if geos is None:
-        return _nao_verificado('versão do GEOS ilegível')
+        return _nao_verificado('versão do GEOS ilegível', transitorio=True)
     if geos < GEOS_MINIMO_BORDAS:
-        return _nao_verificado(f'GEOS {geos[0]}.{geos[1]} < 3.12: ST_CoverageInvalidEdges indisponível')
+        return _nao_verificado(f'GEOS {geos[0]}.{geos[1]} < 3.12: ST_CoverageInvalidEdges indisponível', transitorio=True)
     if _geometrias_invalidas(ids_alvo + ids_soma):
         return Cobertura(NAO_ATENDIDO, 'geometria inválida: cobertura não calculada', erro_grave=True)
     # Aresta: checada em toda a soma, menos as feições isentas do par declarado (`ids_isentos`, CodeRabbit R1). Sem par

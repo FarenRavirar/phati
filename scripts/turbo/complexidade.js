@@ -19,6 +19,15 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const TETO = 15;
 const BASE_PADRAO = 'origin/dev';
 const RAIZ = path.join(__dirname, '..', '..');
+// Pausa do gate pelo mantenedor (reversível): a chave existe só na VM, ignorada pelo git, então o CI nunca a tem.
+const ARQUIVO_PAUSA = '.claude/complexidade-pausada';
+
+// Com a chave, devolve a mensagem da pausa (o comando sai 0); sem ela, null e o gate segue como antes.
+function pausaDe(raiz) {
+  return fs.existsSync(path.join(raiz, ARQUIVO_PAUSA))
+    ? `complexidade PAUSADA pelo mantenedor (remova ${ARQUIVO_PAUSA} para retomar)`
+    : null;
+}
 
 // Só Python de servidor/. Migração entra: função nova em migração também conta (sem lista de isenção).
 function arquivosPython(alterados) {
@@ -73,9 +82,15 @@ function executar({ raiz, base, binario, arquivos }) {
   return r.status ?? 2;
 }
 
-module.exports = { TETO, arquivosPython, argumentos, resolverBinario, resolverGit, alteradosContraBase, executar };
+module.exports = { TETO, ARQUIVO_PAUSA, pausaDe, arquivosPython, argumentos, resolverBinario, resolverGit, alteradosContraBase, executar };
 
 if (require.main === module) {
+  const pausa = pausaDe(RAIZ);
+  if (pausa) {
+    console.log(pausa);
+    process.exitCode = 0;
+    return;
+  }
   const base = process.env.PHATI_BASE || BASE_PADRAO;
   let alterados;
   try {

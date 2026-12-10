@@ -1,8 +1,8 @@
 // Limites de recursos dos testes Python (scripts/turbo/lib.sh e testes-python.sh). Calculados do host, nunca fixos.
 // Base de CPU = menor entre os núcleos (nproc) e a cota do cgroup do usuário (cpu.max do user.slice). Os testes usam
 // FRACAO_CPU (padrão 0,80) dessa base; o paralelismo do pytest (xdist) é o piso da cota.
-// Memória: orçamento de testes = 80% do total (reserva de 20% fica fora). Dentro do orçamento, o banco descartável
-// recebe 25% e o pytest o resto; a soma banco + pytest nunca passa do orçamento.
+// Memória: orçamento de testes = 80% do total (reserva de 20% fica fora); dividido pelas vagas, cada corrida recebe a
+// sua parte. Dentro da parte, o banco descartável recebe 25% e o pytest o resto; banco + pytest nunca passa da parte.
 // Sobrescrita pelo mantenedor com PHATI_TESTES_FRACAO_CPU, PHATI_TESTES_MEM_MB e PHATI_TESTES_TIMEOUT_SEG; valor inválido
 // recusa, não cai no padrão. Uso: `node scripts/turbo/limites.js` imprime atribuições de shell (lidas pelo lib.sh com eval).
 const fs = require('node:fs');
@@ -12,6 +12,11 @@ const TIMEOUT_PADRAO_SEG = 1800;
 const FRACAO_CPU_PADRAO = '0.80';
 const FRACAO_ORCAMENTO_MEM = 0.8;
 const FRACAO_BANCO_NO_ORCAMENTO = 0.25;
+// Vagas: corridas simultâneas. A cota total (fração da base) é dividida pelas vagas; o semáforo fica no lib.sh (flock).
+const VAGAS_PADRAO = 2;
+// Piso medido: uma corrida usa ~0,5 GB (monitor); abaixo de 2 GiB por corrida o runner recusa em vez de reduzir em silêncio.
+const PISO_MEM_POR_CORRIDA_MB = 2048;
+const ESPERA_PADRAO_SEG = 1800;
 // Prioridade, não recurso: a unidade e os contêineres ficam abaixo do sistema e do SSH sob contenção (cpu.weight 20 de 100).
 const PESO_CPU = 20;
 const CPU_SHARES = 128;
@@ -44,27 +49,67 @@ function validarHost(host) {
   }
 }
 
-// Orçamento de memória: o que os testes podem somar (banco + pytest). A reserva de 20% do host fica fora dele.
-function orcamentoDeMemoria(memTotalMb) {
-  const orcamentoMb = Math.floor(memTotalMb * FRACAO_ORCAMENTO_MEM);
+// Orçamento de memória por corrida: 80% do host (reserva de 20% fora) ÷ vagas. Decisão do agente (regra zero-c, passo 4):
+// Decisão: orçamento total ÷ vagas, piso de 2 GiB por corrida · fonte: medição do monitor (~0,5 GB por corrida, pico 4,1 GB
+// do sistema) · escalável: mesmo molde para 1 ou N vagas · robusto: soma das corridas ≤ orçamento total, com caso negativo ·
+// dinâmico: vem do host medido e de PHATI_TESTES_VAGAS, não de valor fixo.
+function orcamentoDeMemoria(memTotalMb, vagas) {
+  const orcamentoTotalMb = Math.floor(memTotalMb * FRACAO_ORCAMENTO_MEM);
+  const orcamentoMb = Math.floor(orcamentoTotalMb / vagas);
+  if (orcamentoMb < PISO_MEM_POR_CORRIDA_MB) {
+    throw new Error(`orçamento de memória por corrida ${orcamentoMb} MB (${orcamentoTotalMb} MB de 80% do host ÷ ${vagas} vagas) abaixo do piso de ${PISO_MEM_POR_CORRIDA_MB} MB: recusado; reduza PHATI_TESTES_VAGAS ou use host com mais memória`);
+  }
   const bancoMb = Math.floor(orcamentoMb * FRACAO_BANCO_NO_ORCAMENTO);
-  return { orcamentoMb, bancoMb, pytestPadraoMb: orcamentoMb - bancoMb };
+  return { orcamentoTotalMb, orcamentoMb, bancoMb, pytestPadraoMb: orcamentoMb - bancoMb };
 }
 
-// Memória do pytest: o padrão é o que sobra do orçamento depois do banco; a sobrescrita é validada contra o orçamento.
+// Memória do pytest por corrida: o padrão é o que sobra da parte depois do banco; a sobrescrita é validada contra a parte.
 function memoriaDoPytest(env, memTotalMb, { orcamentoMb, bancoMb, pytestPadraoMb }) {
   if (env.PHATI_TESTES_MEM_MB === undefined) return pytestPadraoMb;
   const memoriaMb = inteiroPositivo('PHATI_TESTES_MEM_MB', env.PHATI_TESTES_MEM_MB);
   if (memoriaMb > memTotalMb) throw new Error(`PHATI_TESTES_MEM_MB=${memoriaMb} passa da memória do host (${memTotalMb} MB): recusado`);
   if (memoriaMb + bancoMb > orcamentoMb) {
-    throw new Error(`PHATI_TESTES_MEM_MB=${memoriaMb} + banco ${bancoMb} MB passa do orçamento de testes ${orcamentoMb} MB (80% do host): recusado`);
+    throw new Error(`PHATI_TESTES_MEM_MB=${memoriaMb} + banco ${bancoMb} MB passa do orçamento de memória por corrida ${orcamentoMb} MB: recusado`);
   }
   return memoriaMb;
+}
+
+// Cota de CPU: fração da base arredondada a centésimo de núcleo (cotaPct inteiro). Recusa o que o arredondamento zera
+// ou muda em mais de 5%: fração pequena demais para representar, que não pode crescer em silêncio.
+function cotaDeCpu(base, fracao) {
+  const bruto = base * fracao;
+  const cpus = Math.round(bruto * 100) / 100;
+  const cotaPct = Math.round(cpus * 100);
+  if (!(cotaPct >= 1) || Math.abs(cpus - bruto) > bruto * 0.05) {
+    throw new Error(`PHATI_TESTES_FRACAO_CPU=${fracao} dá cota de ${bruto.toFixed(4)} núcleos, não representável em centésimos (mínimo 0,01): recusado`);
+  }
+  return { cpus, cotaPct };
 }
 
 function timeoutDoEnv(env) {
   if (env.PHATI_TESTES_TIMEOUT_SEG === undefined) return TIMEOUT_PADRAO_SEG;
   return inteiroPositivo('PHATI_TESTES_TIMEOUT_SEG', env.PHATI_TESTES_TIMEOUT_SEG);
+}
+
+// Cota por corrida = cota total ÷ vagas (arredondada a centésimo). Com N corridas simultâneas, a soma fica na cota total.
+// Fonte: systemd.resource-control(5), CPUQuota por unidade; contêineres ficam fora do scope (medido: cgroup /phati.slice/...).
+function cotaPorCorrida(cpusTotal, vagas) {
+  const cpus = Math.round((cpusTotal / vagas) * 100) / 100;
+  const cotaPct = Math.round(cpus * 100);
+  if (!(cotaPct >= 1)) {
+    throw new Error(`PHATI_TESTES_VAGAS=${vagas} divide a cota de ${cpusTotal} núcleos em cota menor que 0,01 por corrida: recusado`);
+  }
+  return { cpus, cotaPct };
+}
+
+function vagasDoEnv(env) {
+  if (env.PHATI_TESTES_VAGAS === undefined) return VAGAS_PADRAO;
+  return inteiroPositivo('PHATI_TESTES_VAGAS', env.PHATI_TESTES_VAGAS);
+}
+
+function esperaDoEnv(env) {
+  if (env.PHATI_TESTES_ESPERA_SEG === undefined) return ESPERA_PADRAO_SEG;
+  return inteiroPositivo('PHATI_TESTES_ESPERA_SEG', env.PHATI_TESTES_ESPERA_SEG);
 }
 
 function calcularLimites(host, env = {}) {
@@ -73,8 +118,10 @@ function calcularLimites(host, env = {}) {
   const memTotalMb = host.memTotalMb;
   const base = baseDeCpu(nproc, host.cpuMaxCores);
   const fracao = fracaoValida(env.PHATI_TESTES_FRACAO_CPU ?? FRACAO_CPU_PADRAO);
-  const cpus = Math.round(base * fracao * 100) / 100;
-  const orcamento = orcamentoDeMemoria(memTotalMb);
+  const { cpus, cotaPct } = cotaDeCpu(base, fracao);
+  const vagas = vagasDoEnv(env);
+  const porCorrida = cotaPorCorrida(cpus, vagas);
+  const orcamento = orcamentoDeMemoria(memTotalMb, vagas);
   const memoriaMb = memoriaDoPytest(env, memTotalMb, orcamento);
   if (memoriaMb + orcamento.bancoMb > orcamento.orcamentoMb) {
     throw new Error('banco + pytest passam do orçamento de memória: limites inconsistentes');
@@ -85,13 +132,19 @@ function calcularLimites(host, env = {}) {
     cpuBase: base,
     fracao,
     cpus,
-    cotaPct: Math.round(cpus * 100),
-    xdist: Math.max(1, Math.floor(cpus)),
+    cotaPct,
+    vagas,
+    esperaSeg: esperaDoEnv(env),
+    cpusPorCorrida: porCorrida.cpus,
+    cotaPctPorCorrida: porCorrida.cotaPct,
+    xdist: Math.max(1, Math.floor(porCorrida.cpus)),
     pesoCpu: PESO_CPU,
     cpuShares: CPU_SHARES,
     memTotalMb,
+    // Memória por corrida: a parte de cada corrida do orçamento total (que fica em orcamentoTotalMb).
+    orcamentoTotalMb: orcamento.orcamentoTotalMb,
     orcamentoMemoriaMb: orcamento.orcamentoMb,
-    folgaMemMb: memTotalMb - orcamento.orcamentoMb,
+    folgaMemMb: memTotalMb - orcamento.orcamentoTotalMb,
     memoriaMb,
     timeoutSeg: timeoutDoEnv(env),
     // Banco descartável: leve na maior parte do tempo; ocupa o que sobra do host fora da cota.
@@ -120,13 +173,17 @@ function cpuMaxDoUserSlice(caminho = CPU_MAX_USER_SLICE) {
   const texto = lerArquivo(caminho);
   if (texto === null) return null;
   const [quota, periodo] = texto.trim().split(/\s+/);
-  if (quota === 'max' || !(Number(quota) > 0) || !(Number(periodo) > 0)) return null;
-  return Number(quota) / Number(periodo);
+  // NaN (texto que não é número) não passa: cai em null, como antes da troca de `!(x > 0)` por `isNaN(x) || x <= 0`.
+  const cota = Number(quota);
+  const duracao = Number(periodo);
+  if (quota === 'max' || Number.isNaN(cota) || cota <= 0 || Number.isNaN(duracao) || duracao <= 0) return null;
+  return cota / duracao;
 }
 
-function limitesDoHost(env = process.env, caminhoCpuMax = CPU_MAX_USER_SLICE) {
+// nproc injetável: o teste fixa os núcleos sem depender da máquina que roda.
+function limitesDoHost(env = process.env, caminhoCpuMax = CPU_MAX_USER_SLICE, nproc = os.availableParallelism()) {
   return calcularLimites(
-    { nproc: os.availableParallelism(), memTotalMb: memoriaDoHost(), cpuMaxCores: cpuMaxDoUserSlice(caminhoCpuMax) },
+    { nproc, memTotalMb: memoriaDoHost(), cpuMaxCores: cpuMaxDoUserSlice(caminhoCpuMax) },
     env,
   );
 }
@@ -135,8 +192,13 @@ const CAMPOS_SHELL = [
   ['PHATI_LIMITE_NPROC', 'nproc'],
   ['PHATI_LIMITE_CPU_BASE', 'cpuBase'],
   ['PHATI_LIMITE_FRACAO_CPU', 'fracao'],
-  ['PHATI_LIMITE_CPUS', 'cpus'],
-  ['PHATI_LIMITE_CPU_QUOTA_PCT', 'cotaPct'],
+  ['PHATI_LIMITE_CPUS_TOTAL', 'cpus'],
+  ['PHATI_LIMITE_CPU_QUOTA_TOTAL_PCT', 'cotaPct'],
+  ['PHATI_LIMITE_VAGAS', 'vagas'],
+  ['PHATI_LIMITE_ESPERA_SEG', 'esperaSeg'],
+  // Por corrida: o que cada contêiner (--cpus) e cada scope (CPUQuota) recebem.
+  ['PHATI_LIMITE_CPUS', 'cpusPorCorrida'],
+  ['PHATI_LIMITE_CPU_QUOTA_PCT', 'cotaPctPorCorrida'],
   ['PHATI_LIMITE_XDIST', 'xdist'],
   ['PHATI_LIMITE_PESO_CPU', 'pesoCpu'],
   ['PHATI_LIMITE_CPU_SHARES', 'cpuShares'],
@@ -161,7 +223,10 @@ function recusaCarga(load1, nproc) {
   return `carga de 1 min ${load1.toFixed(2)} acima de 70% dos ${nproc} núcleos (limite ${limite.toFixed(2)}): testes recusados para preservar o SSH; espere a carga cair`;
 }
 
-function cargaDoHost() {
+// Os testes do runner fixam a carga com PHATI_CARGA_LOAD1 (sem ela, leem a carga real da VM e ficam instáveis). Valor
+// inválido vira NaN e recusa (fecha por padrão), não cai na carga real.
+function cargaDoHost(env = process.env) {
+  if (env.PHATI_CARGA_LOAD1 !== undefined) return Number(env.PHATI_CARGA_LOAD1);
   return Number(fs.readFileSync('/proc/loadavg', 'utf8').split(' ')[0]);
 }
 
@@ -208,7 +273,7 @@ module.exports = {
 
 function executarCli(argv) {
   if (argv.includes('--guarda')) {
-    const msg = recusaCarga(cargaDoHost(), os.availableParallelism());
+    const msg = recusaCarga(cargaDoHost(process.env), os.availableParallelism());
     if (msg) {
       process.stderr.write(`[testes-python] RECUSADO: ${msg}\n`);
       return 3;

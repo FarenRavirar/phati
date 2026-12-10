@@ -18,6 +18,7 @@ import json
 import math
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -27,7 +28,7 @@ from typing import Any
 from django.conf import settings
 from django.contrib.gis.geos import GEOSGeometry
 from django.db import DatabaseError, IntegrityError, connection, transaction
-from django.db.models import Max, Q
+from django.db.models import Max
 from django.utils import timezone
 from psycopg import sql
 
@@ -70,12 +71,15 @@ class RegraInvalida(Exception):
 
 @dataclass(frozen=True)
 class Resultado:
-    """Saída de uma regra: estado, motivo (obrigatório quando não verificado) e detalhe json sem valor restrito."""
+    """Saída de uma regra: estado, motivo (obrigatório quando não verificado) e detalhe json sem valor restrito.
+    `transitorio`: falha ou teto da execução, não da entrada. Vai para o detalhe gravado (`_linha_do_resultado`) e impede o
+    reaproveitamento da execução (CodeRabbit R5); não depende do texto do motivo."""
 
     estado: str
     motivo: str = ''
     detalhe: dict = field(default_factory=dict)
     erro_grave: bool = False
+    transitorio: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,9 +106,10 @@ class _Contexto:
     excedeu: str | None
     obrigatorias: list = field(default_factory=list)  # pares (id da camada esperada, sigla); o id decide a presença (R4)
     ids_com_item: set = field(default_factory=set)
-    cruzamentos: list | None = None  # cruzamentos lidos uma vez (R9); None quando não terminou (teto, prazo, escopo)
-    motivo_cruzamentos: str = ''
-    alcances: dict = field(default_factory=dict)
+    vinculos: list = field(default_factory=list)  # [id do item, id da camada esperada, sigla, datas]: entra no hash (CodeRabbit R6)
+    # Cruzamentos lidos uma vez por conjunto de feições próprias da regra (teto próprio, CodeRabbit R8): chave = ids ordenados,
+    # valor = (linhas ou None, motivo ou ''). None quando a leitura não terminou (teto, prazo, escopo).
+    cruzamentos: dict = field(default_factory=dict)
     dependencia_externa: dict | None = None  # só com regra `entre_matriculas` (PR 163, P2); ver `_dependencia_externa`
 
 
@@ -157,7 +162,10 @@ def _texto_preenchido(valor):
 def _numero_nao_negativo(valor):
     if isinstance(valor, bool) or not isinstance(valor, (int, float)):
         return False
-    return math.isfinite(valor) and valor >= 0
+    try:  # inteiro fora da faixa do float (10**400) levanta OverflowError: entrada recusada, não erro 500 no motor
+        return math.isfinite(valor) and valor >= 0
+    except OverflowError:
+        return False
 
 
 def _erros_de_atributo(p):
@@ -298,6 +306,11 @@ def _nao_verificado(motivo, **detalhe):
     return Resultado(NAO_VERIFICADO, motivo, detalhe)
 
 
+def _transitorio(motivo):
+    """Não verificado por falha ou teto da execução (prazo, tamanho, falha de leitura): não reaproveitável."""
+    return Resultado(NAO_VERIFICADO, motivo, transitorio=True)
+
+
 def _nao_atendido(motivo, **detalhe):
     return Resultado(NAO_ATENDIDO, motivo, detalhe)
 
@@ -307,14 +320,15 @@ def _atendido():
 
 
 def _agregar(resultados):
-    """Junta as checagens de uma regra: não atendido vence, depois não verificado; tudo atendido é atendido."""
+    """Junta as checagens de uma regra: não atendido vence, depois não verificado; tudo atendido é atendido. Basta um modo
+    transitório para a regra inteira ser transitória: a área divergente não esconde o teto de pares do outro modo."""
     ruins = [r for r in resultados if r.estado != ATENDIDO]
     if not ruins:
         return _atendido()
     estado = NAO_ATENDIDO if any(r.estado == NAO_ATENDIDO for r in ruins) else NAO_VERIFICADO
     return Resultado(
         estado, '; '.join(r.motivo for r in ruins), {'modos': [r.detalhe for r in ruins]},
-        erro_grave=any(r.erro_grave for r in ruins),
+        erro_grave=any(r.erro_grave for r in ruins), transitorio=any(r.transitorio for r in ruins),
     )
 
 
@@ -388,6 +402,9 @@ def _contexto(pessoa, revisao, quadros):
         declaradas=_declaradas(revisao.empresa_id, revisao.estudo.tema_id), prazo=_agora() + _teto_segundos(), excedeu=excedeu,
         obrigatorias=_obrigatorias(revisao),
         ids_com_item={i.camada_esperada_id for i in itens if i.camada_esperada_id is not None},
+        # Vínculo = item da revisão com a camada esperada: trocar para outra camada da mesma sigla muda o id e a entrada.
+        vinculos=sorted([i.pk, i.camada_esperada_id, i.camada_esperada.sigla if i.camada_esperada_id else None,
+                         str(i.versao.data_referencia)] for i in itens),
     )
 
 
@@ -400,28 +417,62 @@ def _obrigatorias(revisao):
     ).values_list('pk', 'sigla'))
 
 
+def _geometria_invalida(regra, ctx):
+    """Feição de geometria inválida em regra geométrica vira não atendido com erro grave; `None` quando não há."""
+    if regra.tipo not in TIPOS_GEOMETRICOS:
+        return None
+    invalidas = [f.id for f in _feicoes_da_regra(regra, ctx) if not f.valida]
+    if not invalidas:
+        return None
+    return Resultado(NAO_ATENDIDO, f'geometria inválida em {len(invalidas)} feição(ões)', {'feicoes': invalidas}, erro_grave=True)
+
+
 def _avaliar(regra, ctx):
     if ctx.excedeu:
-        return _nao_verificado(ctx.excedeu)
+        return _transitorio(ctx.excedeu)
     if _agora() >= ctx.prazo:
-        return _nao_verificado('teto de tempo excedido')
+        return _transitorio(MOTIVO_TETO_TEMPO)
     avaliador = _AVALIADORES.get(regra.tipo)
     if avaliador is None:
         return _nao_verificado(f'tipo {regra.tipo} ainda não avaliado nesta fase')
-    if regra.tipo in TIPOS_GEOMETRICOS:
-        invalidas = [f.id for f in _feicoes_da_regra(regra, ctx) if not f.valida]
-        if invalidas:
-            return Resultado(NAO_ATENDIDO, f'geometria inválida em {len(invalidas)} feição(ões)',
-                             {'feicoes': invalidas}, erro_grave=True)
-    return avaliador(regra, ctx)
+    falha = _geometria_invalida(regra, ctx)
+    return falha if falha is not None else avaliador(regra, ctx)
+
+
+@contextmanager
+def _limite_de_tempo(ctx):
+    """`statement_timeout` = prazo restante, só até o fim da transação ou do savepoint (`set_config(..., true)`). Ao sair,
+    volta ao valor anterior da conexão, não ao DEFAULT. Falha na restauração não substitui a falha do corpo, e não é tentada
+    em conexão inutilizável (o savepoint de quem chama desfaz o ajuste)."""
+    restante_ms = max(1, int((ctx.prazo - _agora()) * 1000))  # inteiro calculado aqui, não entrada do usuário
+    with connection.cursor() as consulta:
+        consulta.execute("SELECT current_setting('statement_timeout')")
+        anterior = consulta.fetchone()[0]
+        consulta.execute("SELECT set_config('statement_timeout', %s, true)", [str(restante_ms)])
+    try:
+        yield
+    finally:
+        if connection.is_usable():
+            try:
+                with connection.cursor() as consulta:
+                    consulta.execute("SELECT set_config('statement_timeout', %s, true)", [anterior])
+            except DatabaseError:
+                pass  # a limpeza não substitui a falha original; o savepoint desfaz ou a transação abortada segue abortada
 
 
 def _resultado_da_regra(regra, ctx):
+    """Uma regra por savepoint, com o prazo restante como `statement_timeout` (R6). Resultado de consulta que termina depois
+    do prazo não vale: não verificado, nunca atendido nem lista parcial. Exceção vira não verificado (R11, A4)."""
     try:
-        with transaction.atomic():
-            return _avaliar(regra, ctx)
-    except Exception as erro:  # exceção vira não verificado, nunca atendido (R11, A4); o savepoint protege a transação
-        return _nao_verificado(f'erro ao avaliar a regra ({type(erro).__name__})')
+        with transaction.atomic(), _limite_de_tempo(ctx):
+            resultado = _avaliar(regra, ctx)
+            if _agora() >= ctx.prazo:
+                return _transitorio(MOTIVO_TETO_TEMPO)
+            return resultado
+    except Exception as erro:
+        if _agora() >= ctx.prazo:
+            return _transitorio(MOTIVO_TETO_TEMPO)
+        return _transitorio(f'erro ao avaliar a regra ({type(erro).__name__})')
 
 
 def _atributo(regra, ctx):
@@ -545,7 +596,7 @@ def _checar_sobreposicao(p, ctx):
         do_lado = [c for c in p['classes'] if c in lado]
         do_lado_pares = _sobreposicoes_indevidas(_feicoes_por_siglas(ctx, do_lado), ctx.declaradas, _teto_pares())
         if do_lado_pares is None:
-            return _nao_verificado(MOTIVO_TETO_SOBREPOSICAO)
+            return _transitorio(MOTIVO_TETO_SOBREPOSICAO)
         pares += do_lado_pares
     if pares:
         return _nao_atendido(f'{len(pares)} sobreposição(ões) indevida(s) entre classes', pares=pares)
@@ -595,7 +646,7 @@ def _cobertura(regra, ctx):
     if permitida:
         indevidas = _sobreposicoes_indevidas(_feicoes_por_siglas(ctx, p['soma']), ctx.declaradas, _teto_pares())
         if indevidas is None:
-            return _nao_verificado(MOTIVO_TETO_SOBREPOSICAO)
+            return _transitorio(MOTIVO_TETO_SOBREPOSICAO)
         if indevidas:
             return _nao_atendido(f'{len(indevidas)} sobreposição(ões) indevida(s) entre classes da soma', pares=indevidas)
     ids_alvo = [f.id for f in _feicoes_por_siglas(ctx, _alvos(p))]
@@ -607,10 +658,11 @@ def _cobertura(regra, ctx):
         # entre elas não se verifica: não é atendido (nao_verificado).
         isentos = isentos_por_par_declarado([(f.id, f.camada_esperada_id) for f in soma if f.camada_esperada_id is not None],
                                             ctx.declaradas)
-        if isentos and algum_toca(isentos, [i for i in ids_soma if i not in set(isentos)]):
+        isentos_set = set(isentos)
+        if isentos and algum_toca(isentos, [i for i in ids_soma if i not in isentos_set]):
             return _nao_verificado('feição de par declarado encosta em feição não isenta: aresta não verificável')
     c = verificar_cobertura(ids_alvo, ids_soma, p['tolerancia'], sobreposicao_permitida=permitida, ids_isentos=isentos)
-    return Resultado(c.estado, c.motivo, c.detalhe, c.erro_grave)
+    return Resultado(c.estado, c.motivo, c.detalhe, c.erro_grave, c.transitorio)
 
 
 def _matricula_repetida(feicoes, nome):
@@ -652,25 +704,18 @@ def _no_alcance_da_fazenda(alcances, fazenda_id, sub_area_id):
 
 
 def _entre_matriculas(regra, ctx):
+    """Pares entre matrículas das feições desta regra. A execução guarda todos os pares (ids), sem filtrar pelo alcance de
+    quem executa: a execução é compartilhada, e cada leitor vê o que o próprio alcance mostra (`resultados_da_fazenda`,
+    decisão 22). A contagem "fora do seu alcance" também sai na leitura, não aqui."""
     proprias = [f for f in _feicoes_da_regra(regra, ctx) if f.camada_esperada_id is not None]
     if not proprias:
         return _nao_verificado('sem feições com tipo de camada para cruzar')
-    if ctx.cruzamentos is None:  # teto, prazo ou escopo: a leitura não terminou (ver `_cruzamentos`)
-        return _nao_verificado(ctx.motivo_cruzamentos)
-    if not ctx.cruzamentos:
+    linhas, motivo = _cruzamentos_da_regra(regra, ctx)
+    if linhas is None:  # teto, prazo ou escopo: a leitura não terminou
+        return _transitorio(motivo)
+    if not linhas:
         return _atendido()
-    dentro, fora = [], 0
-    for a, b, fazenda_b, sub_b in ctx.cruzamentos:
-        if _no_alcance_da_fazenda(ctx.alcances, fazenda_b, sub_b):
-            dentro.append([a, b])
-        else:
-            fora += 1
-    if not dentro and not fora:
-        return _atendido()
-    motivo = 'sobreposição entre matrículas'
-    if fora:
-        motivo += f'; {fora} com matrícula fora do seu alcance'
-    return _nao_atendido(motivo, pares=dentro, fora_do_alcance=fora)
+    return _nao_atendido('sobreposição entre matrículas', pares=[[a, b] for a, b, _fazenda, _sub in linhas])
 
 
 def _unicidade(regra, ctx):
@@ -692,21 +737,19 @@ _AVALIADORES = {
 }
 
 
-def _cruzamentos(revisao, ctx):
-    """Cruzamentos com as outras matrículas, pela função do banco (C1: sob o papel `app` a RLS esconderia a outra fazenda).
-    Devolve `(linhas, motivo)`: linhas são (id própria, id outra, fazenda outra, sub-área outra); `motivo` explica a falta
-    delas (teto de pares, prazo, escopo) e é None quando a leitura terminou. O `statement_timeout` é o prazo restante (R6),
-    e o prazo é conferido também depois da consulta: nunca `atendido` com leitura que acabou fora do prazo."""
-    proprias = [f for f in ctx.feicoes if f.camada_esperada_id is not None]
+def _cruzamentos(revisao, ctx, proprias):
+    """Cruzamentos das feições próprias (`proprias`, com classe) com as outras matrículas, pela função do banco (C1: sob o
+    papel `app` a RLS esconderia a outra fazenda). Devolve `(linhas, motivo)`: linhas são (id própria, id outra, fazenda outra,
+    sub-área outra); `motivo` explica a falta delas (teto de pares, prazo, escopo) e é '' quando a leitura terminou. O teto
+    de pares conta só os pares destas feições (CodeRabbit R8). O prazo é conferido antes e depois da consulta (R6): nunca
+    `atendido` com leitura que acabou fora do prazo."""
     if not proprias:
-        return [], None
+        return [], ''
     if _agora() >= ctx.prazo:
-        return None, 'teto de tempo excedido'
+        return None, MOTIVO_TETO_TEMPO
     limite = _teto_pares()
-    restante_ms = max(1, int((ctx.prazo - _agora()) * 1000))
     try:
-        with transaction.atomic(), connection.cursor() as consulta:
-            consulta.execute(f'SET statement_timeout TO {restante_ms}')  # inteiro calculado aqui, não entrada do usuário
+        with transaction.atomic(), _limite_de_tempo(ctx), connection.cursor() as consulta:
             consulta.execute(
                 'SELECT id_propria, id_outra, fazenda_outra, sub_area_outra FROM '
                 'catalogo_cruzamentos_entre_matriculas(%s, %s, %s::bigint[], %s::bigint[], %s)',
@@ -716,34 +759,36 @@ def _cruzamentos(revisao, ctx):
             linhas = [tuple(linha) for linha in consulta.fetchall()]
     except DatabaseError:
         return None, 'cruzamento com outras matrículas não concluiu: prazo, teto ou escopo'
-    finally:
-        with connection.cursor() as consulta:
-            consulta.execute('SET statement_timeout TO DEFAULT')
     if _agora() >= ctx.prazo:
-        return None, 'teto de tempo excedido'
+        return None, MOTIVO_TETO_TEMPO
     if len(linhas) > limite:
         return None, f'pares entre matrículas acima de {limite}'
-    return linhas, None
+    return linhas, ''
 
 
-def _dependencia_externa(pessoa, revisao, regras, ctx):
-    """O que a regra `entre_matriculas` lê de outras fazendas (PR 163, Codex P2): os cruzamentos com as outras matrículas e o
-    alcance que a pessoa tem em cada fazenda que aparece neles. Sem essa regra, `None`: a entrada não muda. Os cruzamentos
-    entram no hash e são avaliados com as mesmas leituras (R9): uma leitura só."""
+def _cruzamentos_da_regra(regra, ctx):
+    """Leitura dos cruzamentos das feições próprias da regra. Regras com o mesmo conjunto de feições compartilham a leitura;
+    conjuntos diferentes têm teto próprio (CodeRabbit R8): uma camada cheia de pares não derruba a regra de outra."""
+    proprias = [f for f in _feicoes_da_regra(regra, ctx) if f.camada_esperada_id is not None]
+    chave = tuple(sorted(f.id for f in proprias))
+    if chave not in ctx.cruzamentos:
+        ctx.cruzamentos[chave] = _cruzamentos(ctx.revisao, ctx, proprias)
+    return ctx.cruzamentos[chave]
+
+
+def _dependencia_externa(regras, ctx):
+    """O que as regras `entre_matriculas` leem de outras fazendas (PR 163, Codex P2): os cruzamentos de cada conjunto. Sem
+    essa regra, `None`: a entrada não muda. Entram no hash e são avaliados com as mesmas leituras (R9): uma leitura só. O
+    alcance de quem executa não entra: a execução é compartilhada (ver `_entre_matriculas`)."""
     if not any(r.tipo == 'unicidade' and r.parametros.get('entre_matriculas') is True for r in regras):
         return None
-    linhas, motivo = _cruzamentos(revisao, ctx)
-    ctx.cruzamentos, ctx.motivo_cruzamentos = linhas, motivo or ''
-    if linhas is None:
-        return {'motivo': motivo}
-    fazendas = sorted({fazenda for _, _, fazenda, _ in linhas})
-    alcances = alcance_de_feicoes_em_lote(pessoa, list(Fazenda.objects.filter(pk__in=fazendas))) if fazendas else {}
-    ctx.alcances = alcances
-    return {
-        'cruzamentos': [list(linha) for linha in linhas],
-        'alcance': [[fid, 'sem acesso' if fid not in alcances else (None if alcances[fid] is None else sorted(alcances[fid]))]
-                    for fid in fazendas],
-    }
+    for regra in regras:
+        if regra.tipo == 'unicidade' and regra.parametros.get('entre_matriculas') is True:
+            _cruzamentos_da_regra(regra, ctx)
+    return {'cruzamentos': [
+        [list(chave), None if linhas is None else [list(linha) for linha in linhas], motivo]
+        for chave, (linhas, motivo) in sorted(ctx.cruzamentos.items())
+    ]}
 
 
 def _entrada_hash(revisao, regras, ctx):
@@ -755,7 +800,9 @@ def _entrada_hash(revisao, regras, ctx):
         'data_referencia': str(revisao.data_referencia),
         'regras': [[r.codigo, r.versao, r.tipo, r.parametros, r.severidade] for r in regras],
         'camadas': sorted([sigla, sorted(str(d) for d in datas)] for sigla, datas in ctx.datas_por_sigla.items()),
-        'feicoes': [[f.id, f.versao_id, f.sigla, f.sub_area_id, f.valores, f.geom.wkb.hex()] for f in ctx.feicoes],
+        'vinculos': ctx.vinculos,  # CodeRabbit R6: trocar o vínculo para outra camada da mesma sigla muda a entrada
+        'feicoes': [[f.id, f.versao_id, f.sigla, f.camada_esperada_id, f.sub_area_id, f.valores, f.geom.wkb.hex()]
+                    for f in ctx.feicoes],
         'quadros': ctx.quadros,
         'declaradas': sorted(ctx.declaradas),
         'obrigatorias': ctx.obrigatorias,
@@ -768,10 +815,12 @@ def _entrada_hash(revisao, regras, ctx):
 
 def _linha_do_resultado(execucao, regra, resultado):
     severidade = ERRO_GRAVE if resultado.erro_grave else regra.severidade
+    # Falha ou teto grava o indicador no detalhe (sem migração): `_reutilizavel` lê esse campo, não o texto do motivo.
+    detalhe = {**resultado.detalhe, 'transitorio': True} if resultado.transitorio else resultado.detalhe
     return ResultadoRegra(
         empresa_id=execucao.empresa_id, execucao=execucao, regra=regra, alvo_revisao_id=execucao.alvo_revisao_id,
         severidade=severidade,
-        estado=resultado.estado, motivo=resultado.motivo, detalhe=resultado.detalhe,
+        estado=resultado.estado, motivo=resultado.motivo, detalhe=detalhe,
     )
 
 
@@ -782,7 +831,7 @@ def _preparar(pessoa, revisao, regras=None, quadros=None):
     if not regras:
         raise RegraInvalida(['nenhuma regra para executar'])
     ctx = _contexto(pessoa, revisao, quadros)
-    ctx.dependencia_externa = _dependencia_externa(pessoa, revisao, regras, ctx)
+    ctx.dependencia_externa = _dependencia_externa(regras, ctx)
     return regras, ctx, _entrada_hash(revisao, regras, ctx)
 
 
@@ -822,17 +871,16 @@ def execucao_vigente(pessoa, revisao):
     return existente if existente is not None else _gravar(pessoa, revisao, regras, ctx, entrada_hash)
 
 
-# Motivos de não verificado que vêm de falha ou de teto da execução, não da entrada: a execução que os traz não é
-# reaproveitada (CodeRabbit R5). Determinísticos (geometria inválida, tolerância ausente) seguem reaproveitados.
+# Motivos de não verificado que vêm de falha ou de teto da execução, não da entrada. Quem os marca é `_transitorio` (e o
+# flag de `Resultado`); a execução com qualquer resultado assim não é reaproveitada (CodeRabbit R5). Determinísticos
+# (geometria inválida, tolerância ausente) seguem reaproveitados.
 MOTIVO_TETO_SOBREPOSICAO = 'pares de sobreposição acima do teto: não há lista completa'
-MOTIVOS_TRANSITORIOS = ('erro ao avaliar a regra', 'teto de ', 'pares entre matrículas acima de', 'pares de sobreposição acima', 'GEOS ', 'versão do GEOS ilegível')
+MOTIVO_TETO_TEMPO = 'teto de tempo excedido'
 
 
 def _reutilizavel(revisao, entrada_hash):
-    transitorio = Q()
-    for motivo in MOTIVOS_TRANSITORIOS:
-        transitorio |= Q(resultados__motivo__startswith=motivo)
-    com_falha = ExecucaoValidacao.objects.filter(transitorio).values('pk')
+    """Execução mais recente da entrada, sem resultado transitório (falha ou teto). Ver `_linha_do_resultado`."""
+    com_falha = ResultadoRegra.objects.filter(detalhe__transitorio=True).values('execucao_id')
     return (ExecucaoValidacao.objects.filter(alvo_revisao=revisao, entrada_hash=entrada_hash)
             .exclude(pk__in=com_falha).order_by('-pk').first())
 

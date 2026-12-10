@@ -5,18 +5,19 @@ ausente, usuário sem permissão, tolerância e severidade por cargo sem base ad
 em duas ordens, alcance negativo, teto de feições e de tempo.
 """
 
+from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
 from django.contrib.gis.geos import GEOSGeometry
-from django.db import IntegrityError
+from django.db import DatabaseError, IntegrityError, connection, transaction
 
 from catalogo import regras
 from catalogo.models import (
-    Camada, CamadaEsperada, Estudo, ExecucaoValidacao, Feicao, ParSobreposicao, Regra, ResultadoRegra, RevisaoEstudo,
-    Tema, VersaoCamada,
+    Camada, CamadaEsperada, Estudo, ExecucaoValidacao, Feicao, ItemRevisao, ParSobreposicao, Regra, ResultadoRegra,
+    RevisaoEstudo, Tema, VersaoCamada,
 )
 from catalogo.regras import (
     RegraInvalida, RegraNaoPermitida, alterar_regra, criar_regra, executar_regras, regras_vigentes,
@@ -512,20 +513,149 @@ def test_sobreposicao_entre_matriculas_com_alcance_mostra_o_par(mundo, fabrica_p
     resultado = _resultado(execucao, 'uni_entre')
     assert resultado.estado == 'nao_atendido'
     assert resultado.detalhe['modos'][0]['pares']
-    assert resultado.detalhe['modos'][0]['fora_do_alcance'] == 0
 
 
-def test_sobreposicao_entre_matriculas_sem_alcance_nao_vaza_dado_da_outra(mundo, fabrica_pessoa):
-    # Negativo (decisão 22, R17): pessoa sem alcance na F2 vê só "fora do seu alcance", sem id, nome, código nem área.
+def _item_consultado(pessoa, fazenda, codigo):
+    """Item da leitura `resultados_da_fazenda` para a regra `codigo`, como a pessoa o vê."""
+    return next(item for item in regras.resultados_da_fazenda(pessoa, fazenda) if item['regra'] == codigo)
+
+
+def test_sobreposicao_entre_matriculas_sem_alcance_nao_vaza_dado_da_outra(mundo, fabrica_pessoa, conceder_direto):
+    # Negativo (decisão 22, R17): quem só tem a F1 lê o par com a F2 como "fora do seu alcance", sem id, nome, código nem
+    # área. A execução é de outra pessoa (administrador): ela guarda o par, e a leitura de quem não vê a F2 o retira.
     revisao, regra = _duas_matriculas_sobrepostas(mundo)
-    sem_alcance = fabrica_pessoa('Sem alcance na outra matrícula')
-    execucao = executar_regras(sem_alcance, revisao, [regra])
-    resultado = _resultado(execucao, 'uni_entre')
-    assert resultado.estado == 'nao_atendido'
-    assert resultado.motivo == 'sobreposição entre matrículas; 1 com matrícula fora do seu alcance'
-    assert resultado.detalhe == {'modos': [{'pares': [], 'fora_do_alcance': 1}]}
-    assert 'F2' not in resultado.motivo
-    assert 'Estudo' not in resultado.motivo
+    admin = fabrica_pessoa('Administradora que executa')
+    conceder_direto(admin, mundo.cenario.cargos_x['administrador'], mundo.cenario.x)
+    executar_regras(admin, revisao, [regra])
+    so_f1 = fabrica_pessoa('Só na F1 para leitura')
+    conceder_direto(so_f1, mundo.cenario.cargos_x['usuario'], mundo.cenario.f1)
+    item = _item_consultado(so_f1, mundo.cenario.f1, 'uni_entre')
+    assert item['estado'] == 'nao_atendido'
+    assert item['motivo'] == 'sobreposição entre matrículas'
+    assert item['fora_do_seu_alcance'] == 1
+    assert item['detalhe'] == {'modos': [{'pares': []}]}
+    assert 'F2' not in str(item)
+    assert 'Estudo' not in str(item)
+
+
+def test_administrador_e_publicador_veem_a_mesma_execucao_conforme_o_proprio_alcance(mundo, fabrica_pessoa, conceder_direto):
+    # Regressão (CodeRabbit R5): a execução guarda o par inteiro; cada leitor recebe o que o próprio alcance mostra, e a
+    # contagem bate com o que ele vê. O administrador vê o par com ids; quem só tem a F1 vê a contagem e nenhum id.
+    revisao, regra = _duas_matriculas_sobrepostas(mundo)
+    admin = fabrica_pessoa('Administradora que lê')
+    conceder_direto(admin, mundo.cenario.cargos_x['administrador'], mundo.cenario.x)
+    executar_regras(admin, revisao, [regra])
+    publicador = fabrica_pessoa('Publicador só na F1')
+    conceder_direto(publicador, mundo.cenario.cargos_x['usuario'], mundo.cenario.f1)
+    visto_pelo_admin = _item_consultado(admin, mundo.cenario.f1, 'uni_entre')
+    visto_pelo_publicador = _item_consultado(publicador, mundo.cenario.f1, 'uni_entre')
+    assert visto_pelo_admin['detalhe']['modos'][0]['pares']
+    assert visto_pelo_admin['fora_do_seu_alcance'] == 0
+    assert visto_pelo_publicador['detalhe']['modos'][0]['pares'] == []
+    assert visto_pelo_publicador['fora_do_seu_alcance'] == 1
+    assert visto_pelo_admin['estado'] == visto_pelo_publicador['estado'] == 'nao_atendido'
+    assert visto_pelo_admin['motivo'] == visto_pelo_publicador['motivo']
+
+
+def test_regra_de_uma_classe_ignora_cruzamento_de_outra_classe(mundo, fabrica_pessoa):
+    # Regressão (PR 163, Codex P2): a AEF cruza a AEF da F2, mas a regra de MAT não pode contar esse cruzamento. A regra de AEF
+    # no mesmo motor (controle) acusa o cruzamento, então ele existe de fato.
+    _camada(mundo, 'MAT', [(_poligono(0, 0, 1, 1), {})])
+    _camada(mundo, 'MAT', [(_poligono(5, 5, 6, 6), {})], fazenda=mundo.cenario.f2)
+    _camada(mundo, 'AEF', [(_poligono(0, 0, 2, 2), {})])
+    _camada(mundo, 'AEF', [(_poligono(1, 1, 3, 3), {})], fazenda=mundo.cenario.f2)
+    regra_mat = _regra(mundo, 'uni_mat', 'unicidade', {'entre_matriculas': True, 'camada': 'MAT'})
+    regra_aef = _regra(mundo, 'uni_aef', 'unicidade', {'entre_matriculas': True, 'camada': 'AEF'})
+    execucao = executar_regras(fabrica_pessoa('Sem alcance na outra matrícula'), _revisao(mundo), [regra_mat, regra_aef])
+    assert _resultado(execucao, 'uni_mat').estado == 'atendido'
+    assert _resultado(execucao, 'uni_aef').estado == 'nao_atendido'
+
+
+def test_limite_de_tempo_restaura_o_valor_anterior_da_conexao(mundo):
+    # Regressão (CI, set_config local): o timeout do motor vale só dentro do bloco e volta ao valor anterior (não ao DEFAULT).
+    # O valor de teste (30s) é local à transação: não altera a conexão.
+    _duas_matriculas_sobrepostas(mundo)
+    ctx = regras._contexto(mundo.pessoa, _revisao(mundo), {})
+    with transaction.atomic(), connection.cursor() as consulta:
+        consulta.execute("SELECT set_config('statement_timeout', '30s', true)")
+        with regras._limite_de_tempo(ctx):
+            consulta.execute("SELECT current_setting('statement_timeout')")
+            dentro = consulta.fetchone()[0]
+        consulta.execute("SELECT current_setting('statement_timeout')")
+        depois = consulta.fetchone()[0]
+    assert dentro != '30s'  # o prazo restante, em milissegundos
+    assert depois == '30s'
+
+
+def test_limite_de_tempo_com_falha_no_corpo_propaga_a_falha_e_desfaz_o_ajuste(mundo):
+    # A falha do corpo sai como ela é (não é trocada pela limpeza), e o savepoint desfaz o ajuste do prazo.
+    _duas_matriculas_sobrepostas(mundo)
+    ctx = regras._contexto(mundo.pessoa, _revisao(mundo), {})
+    with connection.cursor() as consulta:
+        consulta.execute("SELECT current_setting('statement_timeout')")
+        antes = consulta.fetchone()[0]
+    with pytest.raises(ValueError, match='falha do corpo'), transaction.atomic():
+        with regras._limite_de_tempo(ctx):
+            raise ValueError('falha do corpo')
+    with connection.cursor() as consulta:
+        consulta.execute("SELECT current_setting('statement_timeout')")
+        assert consulta.fetchone()[0] == antes
+
+
+def test_cruzamentos_dentro_do_prazo_devolve_os_pares_e_depois_do_prazo_nao_devolve_lista(mundo, monkeypatch):
+    # CodeRabbit R6 e R18: dentro do prazo, os pares; a consulta que termina depois do prazo não devolve lista (motivo de
+    # teto de tempo). A segunda parte remove a guarda pós-SQL: o teste acusa.
+    revisao, _regra = _duas_matriculas_sobrepostas(mundo)
+    ctx = regras._contexto(mundo.pessoa, revisao, {})
+    proprias = [f for f in ctx.feicoes if f.camada_esperada_id is not None]
+    linhas, motivo = regras._cruzamentos(revisao, ctx, proprias)
+    assert linhas
+    assert motivo == ''
+    real = regras._limite_de_tempo
+
+    @contextmanager
+    def expira_na_consulta(ctx_):
+        with real(ctx_):
+            ctx_.prazo = 0.0  # o prazo passa enquanto a consulta roda
+            yield
+
+    monkeypatch.setattr(regras, '_limite_de_tempo', expira_na_consulta)
+    assert regras._cruzamentos(revisao, ctx, proprias) == (None, regras.MOTIVO_TETO_TEMPO)
+
+
+def test_cruzamento_com_falha_da_consulta_devolve_motivo_e_a_transacao_segue_usavel(mundo, monkeypatch):
+    # Falha controlada do SELECT (cancelamento pelo banco não é reproduzível de forma determinística): o motivo sai e a
+    # transação do chamador segue usável.
+    revisao, _regra = _duas_matriculas_sobrepostas(mundo)
+    ctx = regras._contexto(mundo.pessoa, revisao, {})
+    proprias = [f for f in ctx.feicoes if f.camada_esperada_id is not None]
+
+    @contextmanager
+    def cancela(_ctx):
+        raise DatabaseError('canceling statement due to statement timeout')
+        yield  # pragma: no cover  (o corpo nunca roda; a falha sai na entrada)
+
+    monkeypatch.setattr(regras, '_limite_de_tempo', cancela)
+    with transaction.atomic():
+        linhas, motivo = regras._cruzamentos(revisao, ctx, proprias)
+        assert linhas is None
+        assert motivo == 'cruzamento com outras matrículas não concluiu: prazo, teto ou escopo'
+        assert ItemRevisao.objects.filter(revisao=revisao).exists()  # a transação segue utilizável
+
+
+def test_teto_de_pares_so_vale_para_as_feicoes_da_regra(mundo, fabrica_pessoa, conceder_direto, settings):
+    # CodeRabbit R8: o teto conta só os pares da camada da regra. AEF estoura o teto; MAT, sem nenhum par, segue atendido.
+    settings.REGRAS_TETO_PARES = 1
+    _camada(mundo, 'MAT', [(_poligono(0, 0, 1, 1), {})])
+    _camada(mundo, 'MAT', [(_poligono(5, 5, 6, 6), {})], fazenda=mundo.cenario.f2)
+    _camada(mundo, 'AEF', [(_poligono(0, 0, 1, 1), {}), (_poligono(2, 2, 3, 3), {})])
+    _camada(mundo, 'AEF', [(_poligono(0, 0, 1, 1), {}), (_poligono(2, 2, 3, 3), {})], fazenda=mundo.cenario.f2)
+    regra_mat = _regra(mundo, 'uni_mat', 'unicidade', {'entre_matriculas': True, 'camada': 'MAT'})
+    regra_aef = _regra(mundo, 'uni_aef', 'unicidade', {'entre_matriculas': True, 'camada': 'AEF'})
+    execucao = executar_regras(mundo.pessoa, _revisao(mundo), [regra_mat, regra_aef])
+    assert _resultado(execucao, 'uni_mat').estado == 'atendido'
+    assert _resultado(execucao, 'uni_aef').estado == 'nao_verificado'
+    assert _resultado(execucao, 'uni_aef').motivo == 'pares entre matrículas acima de 1'
 
 
 def test_reaproveitamento_reavalia_quando_outra_matricula_passa_a_sobrepor(mundo, fabrica_pessoa, conceder_direto):
@@ -665,7 +795,8 @@ def test_duas_criacoes_simultaneas_do_mesmo_codigo_recusam_a_segunda_com_regra_i
     criadas = [v for v in resultado.values() if isinstance(v, Regra)]
     recusadas = [v for v in resultado.values() if isinstance(v, RegraInvalida)]
     assert len(criadas) == 1, resultado
-    assert len(recusadas) == 1 and 'código já usado' in str(recusadas[0]), resultado
+    assert len(recusadas) == 1, resultado
+    assert 'código já usado' in str(recusadas[0]), resultado
     assert Regra.objects.filter(codigo='criacao_simultanea').count() == 1
 
 
@@ -751,41 +882,63 @@ def test_pares_entre_matriculas_acima_do_limite_viram_nao_verificado(mundo, fabr
 
 
 def test_prazo_que_vence_depois_da_consulta_nao_vira_resultado_com_lista(mundo, fabrica_pessoa, conceder_direto, monkeypatch):
-    # CodeRabbit R6: a consulta começa no prazo e o relógio passa dele só depois de terminar. Mesmo com cruzamento
-    # encontrado (que sem a checagem seria não atendido), o resultado é não verificado, nunca lista de quem terminou fora.
+    # CodeRabbit R6: a consulta termina e o prazo vence depois dela. O cruzamento lido não vira lista: não verificado, nunca
+    # atendido nem lista de quem terminou fora. A leitura de cruzamento acontece na preparação, então a regra vira transitória.
     revisao, regra = _duas_matriculas_sobrepostas(mundo)
     admin = fabrica_pessoa('Administradora do prazo depois')
     conceder_direto(admin, mundo.cenario.cargos_x['administrador'], mundo.cenario.x)
-    leituras = {'n': 0}
+    real = regras._limite_de_tempo
 
-    def relogio():
-        # Leituras 1 a 3 (contexto, início da consulta, ajuste do timeout) no prazo; a partir da 4 (checagem depois da consulta)
-        # o prazo já passou.
-        leituras['n'] += 1
-        return 0.0 if leituras['n'] <= 3 else 10 ** 9
+    @contextmanager
+    def expira_apos_consulta(ctx_):
+        with real(ctx_):
+            yield
+        ctx_.prazo = 0.0  # o prazo vence depois de a consulta terminar
 
-    monkeypatch.setattr(regras, '_agora', relogio)
+    monkeypatch.setattr(regras, '_limite_de_tempo', expira_apos_consulta)
     resultado = _resultado(executar_regras(admin, revisao, [regra]), 'uni_entre')
     assert resultado.estado == 'nao_verificado', resultado.motivo
-    assert resultado.motivo == 'teto de tempo excedido'
-    assert leituras['n'] >= 4  # o relógio foi lido depois da consulta
+    assert resultado.motivo == regras.MOTIVO_TETO_TEMPO
+    assert resultado.detalhe.get('transitorio') is True
 
 
-def test_prazo_estourado_durante_o_cruzamento_vira_nao_verificado(mundo, fabrica_pessoa, conceder_direto, monkeypatch):
-    # O relógio passa do prazo só depois da abertura: o cruzamento para no meio, sem consulta completa.
+def test_prazo_vencido_numa_regra_nao_derruba_a_outra_nem_a_transacao(mundo, fabrica_pessoa, monkeypatch):
+    # CodeRabbit R7: o prazo de cada regra vale para as consultas dela. Vencido na segunda, a primeira (já concluída no prazo)
+    # segue atendida, a segunda vira não verificado, e a transação do chamador continua utilizável.
+    _camada(mundo, 'MAT', [(_poligono(0, 0, 1, 1), {'matricula': 'M-1'})])
+    _regra(mundo, 'atr_a', 'atributo', {'atributo': 'matricula', 'camada': 'MAT'})
+    _regra(mundo, 'atr_b', 'atributo', {'atributo': 'matricula', 'camada': 'MAT'})
+    real = regras._limite_de_tempo
+    chamadas = {'n': 0}
+
+    @contextmanager
+    def expira_na_segunda(ctx_):
+        chamadas['n'] += 1
+        with real(ctx_):
+            if chamadas['n'] == 2:
+                ctx_.prazo = 0.0
+            yield
+
+    monkeypatch.setattr(regras, '_limite_de_tempo', expira_na_segunda)
+    execucao = executar_regras(fabrica_pessoa('Quem executa com prazo'), _revisao(mundo), None)
+    assert _resultado(execucao, 'atr_a').estado == 'atendido'
+    assert _resultado(execucao, 'atr_b').estado == 'nao_verificado'
+    assert _resultado(execucao, 'atr_b').motivo == regras.MOTIVO_TETO_TEMPO
+    assert ExecucaoValidacao.objects.filter(pk=execucao.pk).exists()  # a transação segue utilizável
+
+
+def test_cancelamento_do_cruzamento_no_resultado_da_regra_vira_nao_verificado(mundo, fabrica_pessoa, monkeypatch):
+    # Falha do SELECT de cruzamento durante a avaliação: a regra fica não verificado e transitório; nada vaza.
     revisao, regra = _duas_matriculas_sobrepostas(mundo)
-    admin = fabrica_pessoa('Administradora do prazo')
-    conceder_direto(admin, mundo.cenario.cargos_x['administrador'], mundo.cenario.x)
-    leituras = {'n': 0}
 
-    def relogio():
-        leituras['n'] += 1
-        return 0.0 if leituras['n'] <= 2 else 10 ** 9
+    def cruzamento_falha(*_args):
+        return None, 'cruzamento com outras matrículas não concluiu: prazo, teto ou escopo'
 
-    monkeypatch.setattr(regras, '_agora', relogio)
-    resultado = _resultado(executar_regras(admin, revisao, [regra]), 'uni_entre')
+    monkeypatch.setattr(regras, '_cruzamentos', cruzamento_falha)
+    resultado = _resultado(executar_regras(mundo.pessoa, revisao, [regra]), 'uni_entre')
     assert resultado.estado == 'nao_verificado'
-    assert resultado.motivo == 'teto de tempo excedido'
+    assert resultado.motivo.startswith('cruzamento com outras matrículas não concluiu')
+    assert resultado.detalhe.get('transitorio') is True
 
 
 def test_falha_transitoria_nao_e_reaproveitada_na_mesma_entrada(mundo, fabrica_pessoa, conceder_direto, settings):
@@ -799,7 +952,7 @@ def test_falha_transitoria_nao_e_reaproveitada_na_mesma_entrada(mundo, fabrica_p
     settings.REGRAS_TETO_SEGUNDOS = 0
     falha = regras.execucao_vigente(admin, revisao)
     assert falha is not None
-    assert _resultado(falha, 'atr_mat').motivo == 'teto de tempo excedido'
+    assert _resultado(falha, 'atr_mat').motivo == regras.MOTIVO_TETO_TEMPO
     settings.REGRAS_TETO_SEGUNDOS = 60
     boa = regras.execucao_vigente(admin, revisao)
     assert boa is not None
@@ -818,7 +971,8 @@ def test_leitura_por_alcance_mostra_so_a_fazenda_concedida_e_nao_a_outra(mundo, 
     conceder_direto(pessoa, mundo.cenario.cargos_x['usuario'], mundo.cenario.f1)
     ids_f1 = set(Feicao.objects.filter(fazenda=mundo.cenario.f1).values_list('pk', flat=True))
     ids_f2 = set(Feicao.objects.filter(fazenda=mundo.cenario.f2).values_list('pk', flat=True))
-    assert ids_f1 and ids_f2
+    assert ids_f1
+    assert ids_f2
     assert regras._feicoes_que_a_pessoa_le(pessoa, ids_f1 | ids_f2) == ids_f1
 
 
@@ -850,7 +1004,7 @@ def test_teto_de_tempo_grava_nao_verificado(mundo, settings):
     regra = _regra(mundo, 'atr_mat', 'atributo', {'atributo': 'matricula', 'camada': 'MAT'})
     execucao = executar_regras(mundo.pessoa, _revisao(mundo), [regra])
     assert _resultado(execucao, 'atr_mat').estado == 'nao_verificado'
-    assert _resultado(execucao, 'atr_mat').motivo == 'teto de tempo excedido'
+    assert _resultado(execucao, 'atr_mat').motivo == regras.MOTIVO_TETO_TEMPO
 
 
 def test_execucao_grava_hash_versao_data_e_nao_sobrescreve(mundo):
@@ -880,3 +1034,65 @@ def test_padrao_pessoal_nao_entra_no_motor(mundo):
     atributo = _regra(mundo, 'atr_mat', 'atributo', {'atributo': 'titular', 'camada': 'MAT'})
     execucao = executar_regras(mundo.pessoa, _revisao(mundo), [padrao, atributo])
     assert set(_estados(execucao)) == {'atr_mat'}  # classificação não é avaliada pelo motor
+
+
+@pytest.mark.parametrize('tolerancia', [10 ** 400, -1, float('inf'), float('nan'), True, '5'])
+def test_tolerancia_invalida_inclusive_inteiro_gigante_e_recusada(cenario, admin_x, tolerancia):
+    # CodeRabbit R10: inteiro fora da faixa do float (10**400) é entrada inválida, não OverflowError no motor.
+    with pytest.raises(RegraInvalida, match='tolerância'):
+        criar_regra(admin_x, cenario.x.pk, codigo='tol_inv', tipo='fechamento', parametros={
+            'alvo': 'AEF', 'soma': ['ARD'], 'tolerancia': tolerancia}, severidade='alerta_de_regra', mensagem='Confira.')
+    assert not Regra.objects.filter(codigo='tol_inv').exists()
+
+
+@pytest.mark.parametrize(('codigo', 'tolerancia'), [('tol_zero', 0), ('tol_zero_float', 0.0), ('tol_inteira', 5), ('tol_grande', 10 ** 30)])
+def test_tolerancia_zero_e_finita_nao_negativa_e_aceita(cenario, admin_x, codigo, tolerancia):
+    regra = criar_regra(admin_x, cenario.x.pk, codigo=codigo, tipo='fechamento', parametros={
+        'alvo': 'AEF', 'soma': ['ARD'], 'tolerancia': tolerancia}, severidade='alerta_de_regra', mensagem='Confira.')
+    assert regra.parametros['tolerancia'] == tolerancia
+
+
+def test_divergencia_com_teto_de_pares_e_transitoria_e_nao_reaproveitada(mundo, settings):
+    # CodeRabbit R5: a divergência de área vem antes do estouro do teto de pares, e a regra fica transitória (não some). A
+    # execução incompleta não é reaproveitada: com o teto suficiente, a mesma entrada gera execução nova e completa.
+    settings.REGRAS_TETO_PARES = 0
+    _camada(mundo, 'AUA Consolidada', [(_poligono(0, 0, 2, 1), {})])
+    _camada(mundo, 'AUA Antropizada', [(_poligono(1, 0, 3, 1), {})])
+    _camada(mundo, 'TALH', [(_poligono(0, 0, 10, 1), {})])
+    _regra(mundo, 'area', 'fechamento', {
+        'alvo': ['AUA Consolidada', 'AUA Antropizada'], 'soma': ['TALH'], 'classes': ['AUA Consolidada', 'AUA Antropizada'],
+        'tolerancia': TOLERANCIA_TESTE})
+    admin = mundo.pessoa
+    incompleta = regras.execucao_vigente(admin, _revisao(mundo))
+    motivo = _resultado(incompleta, 'area').motivo
+    assert _resultado(incompleta, 'area').estado == 'nao_atendido'
+    assert 'diverge da soma' in motivo
+    assert regras.MOTIVO_TETO_SOBREPOSICAO in motivo
+    assert _resultado(incompleta, 'area').detalhe.get('transitorio') is True
+
+    settings.REGRAS_TETO_PARES = 1000
+    completa = regras.execucao_vigente(admin, _revisao(mundo))
+    assert incompleta is not None and completa is not None
+    assert completa.pk != incompleta.pk  # a incompleta não é reaproveitada
+    assert regras.MOTIVO_TETO_SOBREPOSICAO not in _resultado(completa, 'area').motivo
+    assert 'transitorio' not in _resultado(completa, 'area').detalhe
+    reaproveitada = regras.execucao_vigente(admin, _revisao(mundo))
+    assert reaproveitada is not None
+    assert reaproveitada.pk == completa.pk  # a completa é reaproveitada
+
+
+def test_troca_de_vinculo_para_outra_camada_da_mesma_sigla_muda_a_entrada(mundo):
+    # CodeRabbit R6: o hash traz os vínculos (item e camada esperada). Sem mudança, a entrada é a mesma; trocar o vínculo para
+    # outra camada de mesma sigla (outro tema, outro id) muda a entrada.
+    _camada(mundo, 'MAT', [(_poligono(0, 0, 1, 1), {'matricula': 'M-1'})])
+    _regra(mundo, 'atr_mat', 'atributo', {'atributo': 'matricula', 'camada': 'MAT'})
+    revisao = _revisao(mundo)
+    antes = regras.hash_da_entrada_atual(mundo.pessoa, revisao)
+    assert regras.hash_da_entrada_atual(mundo.pessoa, revisao) == antes
+    outro_tema = Tema.objects.create(empresa=mundo.cenario.x, nome='Outro tema da mesma sigla')
+    outra = CamadaEsperada.objects.create(
+        tema=outro_tema, empresa=mundo.cenario.x, sigla='MAT', nome='MAT de outro tema', geometrias=['poligono'],
+        obrigatoriedade='opcional', ordem_cadastro=1, ordem_desenho=1,
+    )
+    ItemRevisao.objects.filter(revisao=revisao).update(camada_esperada=outra)
+    assert regras.hash_da_entrada_atual(mundo.pessoa, revisao) != antes

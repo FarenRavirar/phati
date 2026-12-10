@@ -286,7 +286,7 @@ def test_resultado_de_outra_revisao_e_recusado(mundo):
         empresa=mundo.x, fazenda=mundo.cenario.f1, alvo_revisao=outra, entrada_hash='a' * 64, versao_regras=1,
     )
     resultado_outro = ResultadoRegra.objects.create(
-        empresa=mundo.x, execucao=execucao_outra, regra=Regra.objects.get(codigo='alerta_matricula'),
+        empresa=mundo.x, execucao=execucao_outra, regra=Regra.objects.get(codigo='alerta_matricula'), alvo_revisao=outra,
         severidade='alerta_de_regra', estado='nao_verificado', motivo='sintético',
     )
     with pytest.raises(RecusaRevisao, match='não encontrado nesta revisão'):
@@ -573,6 +573,16 @@ def test_reenvio_da_mesma_chave_nao_duplica_a_excecao(pub):
     repetida = aceitar_erros_graves_da_publicacao(pub.admin, excecao.revisao, [excecao.resultado], 'Primeiro envio', chave)
     assert repetida[0].pk == excecao.pk
     assert ExcecaoRegra.objects.count() == 1
+
+
+def test_chave_de_excecao_invalida_recusa_a_publicacao_e_nao_grava_excecao(pub):
+    # CodeRabbit R12: `ValueError` ao ler a chave vira `RecusaRevisao` (publicação: `RecusaPublicacao`), com a justificativa
+    # válida e o administrador autorizado. O envio fica, e nenhuma exceção é gravada.
+    envio = _envio(pub)
+    with pytest.raises(RecusaPublicacao, match='chave de envio inválida'):
+        _publicar(pub, envio, justificativa_excecao='Aceito pela direção', chave_excecao='invalida')
+    assert EnvioCamada.objects.filter(pk=envio.pk).exists()
+    assert not ExcecaoRegra.objects.exists()
 
 
 def test_sem_erro_grave_pendente_a_justificativa_e_ignorada(pub):

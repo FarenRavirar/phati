@@ -31,8 +31,8 @@ async function esperar(condicao, limiteMs) {
 }
 
 // --- cálculo (unitários) ---
-// Orçamento de memória do host de 23972 MB: 80% = 19177 (reserva de 20% fora); banco = 25% do orçamento = 4794;
-// pytest = o resto do orçamento = 14383. Banco + pytest nunca passam do orçamento.
+// Orçamento de memória do host de 23972 MB: 80% = 19177 (reserva de 20% fora). Com 2 vagas, cada corrida recebe a metade:
+// 9588; banco = 25% da parte = 2397; pytest = o resto = 7191. Banco + pytest nunca passam da parte da corrida.
 
 test('base = menor entre nproc e a cota do user.slice; fração 0,80; xdist pelo piso; memória dentro do orçamento', () => {
   // Medido nesta VM: nproc 4, cpu.max do user.slice 320000/100000 = 3,2 núcleos → base 3,2 → cota 2,56.
@@ -41,34 +41,58 @@ test('base = menor entre nproc e a cota do user.slice; fração 0,80; xdist pelo
   assert.equal(l.fracao, 0.8);
   assert.equal(l.cpus, 2.56);
   assert.equal(l.cotaPct, 256);
-  assert.equal(l.xdist, 2);
+  // 2 vagas (padrão): cada corrida recebe 1,28 núcleo; xdist = floor(1,28) = 1.
+  assert.equal(l.vagas, 2);
+  assert.equal(l.cpusPorCorrida, 1.28);
+  assert.equal(l.cotaPctPorCorrida, 128);
+  assert.equal(l.xdist, 1);
   assert.equal(l.pesoCpu, 20);
   assert.equal(l.cpuShares, 128);
-  assert.equal(l.orcamentoMemoriaMb, 19177);
-  assert.equal(l.bancoMemoriaMb, 4794);
-  assert.equal(l.memoriaMb, 14383);
+  assert.equal(l.orcamentoTotalMb, 19177);
+  assert.equal(l.orcamentoMemoriaMb, 9588, 'por corrida: metade do orçamento com 2 vagas');
+  assert.equal(l.bancoMemoriaMb, 2397);
+  assert.equal(l.memoriaMb, 7191);
   assert.equal(l.folgaMemMb, 4795);
   assert.equal(l.timeoutSeg, 1800);
   assert.equal(l.bancoCpus, 1);
 });
 
-test('banco + pytest ≤ orçamento e orçamento + reserva = total, para vários hosts', () => {
-  for (const memTotalMb of [1000, 8000, 23972, 65536]) {
+test('banco + pytest ≤ parte da corrida, e total + reserva = memória do host, para vários hosts', () => {
+  for (const memTotalMb of [8000, 23972, 65536]) {
     const l = calcularLimites({ nproc: 4, memTotalMb, cpuMaxCores: null }, {});
-    assert.ok(l.bancoMemoriaMb + l.memoriaMb <= l.orcamentoMemoriaMb, `soma passa do orçamento em ${memTotalMb} MB`);
-    assert.equal(l.orcamentoMemoriaMb + l.folgaMemMb, memTotalMb, `reserva não fecha o total em ${memTotalMb} MB`);
+    assert.ok(l.bancoMemoriaMb + l.memoriaMb <= l.orcamentoMemoriaMb, `soma passa da parte da corrida em ${memTotalMb} MB`);
+    assert.equal(l.orcamentoTotalMb + l.folgaMemMb, memTotalMb, `reserva não fecha o total em ${memTotalMb} MB`);
   }
 });
 
 test('sem cota no cgroup (null ou max), a base é nproc; a menor vence', () => {
-  assert.equal(calcularLimites({ nproc: 4, memTotalMb: 1000, cpuMaxCores: null }, {}).cpuBase, 4);
-  assert.equal(calcularLimites({ nproc: 4, memTotalMb: 1000, cpuMaxCores: 6 }, {}).cpuBase, 4);
-  assert.equal(calcularLimites({ nproc: 8, memTotalMb: 1000, cpuMaxCores: 3.2 }, {}).cpuBase, 3.2);
+  assert.equal(calcularLimites({ nproc: 4, memTotalMb: 8000, cpuMaxCores: null }, {}).cpuBase, 4);
+  assert.equal(calcularLimites({ nproc: 4, memTotalMb: 8000, cpuMaxCores: 6 }, {}).cpuBase, 4);
+  assert.equal(calcularLimites({ nproc: 8, memTotalMb: 8000, cpuMaxCores: 3.2 }, {}).cpuBase, 3.2);
 });
 
 test('xdist nunca fica abaixo de 1 e acompanha a cota', () => {
-  assert.equal(calcularLimites({ nproc: 1, memTotalMb: 1000, cpuMaxCores: null }, {}).xdist, 1);
-  assert.equal(calcularLimites({ nproc: 8, memTotalMb: 1000, cpuMaxCores: null }, {}).xdist, 6);
+  assert.equal(calcularLimites({ nproc: 1, memTotalMb: 8000, cpuMaxCores: null }, {}).xdist, 1);
+  // 8 núcleos → total 6,4; com 2 vagas, cada corrida 3,2 → xdist 3.
+  assert.equal(calcularLimites({ nproc: 8, memTotalMb: 8000, cpuMaxCores: null }, {}).xdist, 3);
+  assert.equal(calcularLimites({ nproc: 8, memTotalMb: 8000, cpuMaxCores: null }, { PHATI_TESTES_VAGAS: '1' }).xdist, 6);
+});
+
+test('vagas divide a cota total: soma das corridas simultâneas não passa da cota total', () => {
+  // 16000 MB: 12800 de orçamento, que ÷ 4 vagas ainda fica acima do piso de 2 GiB por corrida.
+  const host = { nproc: 8, memTotalMb: 16000, cpuMaxCores: null };
+  for (const vagas of ['1', '2', '3', '4']) {
+    const l = calcularLimites(host, { PHATI_TESTES_VAGAS: vagas });
+    assert.ok(l.cpusPorCorrida * l.vagas <= l.cpus + 0.01, `vagas ${vagas}: soma ${l.cpusPorCorrida * l.vagas} passa de ${l.cpus}`);
+    assert.ok(l.xdist >= 1);
+  }
+  // Caminho infeliz: vagas zero, negativa, texto ou fração são recusadas; cota por corrida abaixo de 0,01 também.
+  for (const ruim of ['0', '-1', 'abc', '1.5']) {
+    assert.throws(() => calcularLimites(host, { PHATI_TESTES_VAGAS: ruim }), /PHATI_TESTES_VAGAS aceita só inteiro positivo/, `aceitou ${ruim}`);
+  }
+  assert.throws(() => calcularLimites({ nproc: 1, memTotalMb: 8000, cpuMaxCores: null }, { PHATI_TESTES_VAGAS: '200' }), /menor que 0,01 por corrida/);
+  assert.throws(() => calcularLimites(host, { PHATI_TESTES_ESPERA_SEG: '0' }), /PHATI_TESTES_ESPERA_SEG aceita só inteiro positivo/);
+  assert.equal(calcularLimites(host, {}).esperaSeg, 1800);
 });
 
 test('fração sobrescrita pelo mantenedor vale; fração inválida é recusada', () => {
@@ -80,14 +104,40 @@ test('fração sobrescrita pelo mantenedor vale; fração inválida é recusada'
   }
 });
 
-test('sobrescrita de memória respeita o orçamento; timeout é validado', () => {
-  // Host de 8000 MB: orçamento 6400, banco 1600, sobra 4800 para o pytest.
+test('cota que o arredondamento zera ou infla é recusada; fração que cabe passa (núcleos injetados)', () => {
   const host = { nproc: 4, memTotalMb: 8000, cpuMaxCores: null };
-  assert.equal(calcularLimites(host, { PHATI_TESTES_MEM_MB: '4096', PHATI_TESTES_TIMEOUT_SEG: '60' }).memoriaMb, 4096);
+  // 4 × 0,001 = 0,004 núcleo: arredonda para zero (cotaPct 0), recusado.
+  assert.throws(() => calcularLimites(host, { PHATI_TESTES_FRACAO_CPU: '0.001' }), /não representável em centésimos/);
+  // 4 × 0,00373 = 0,01492 núcleo: arredonda para 0,01, aumento de ~33%, recusado em vez de crescer em silêncio.
+  assert.throws(() => calcularLimites(host, { PHATI_TESTES_FRACAO_CPU: '0.00373' }), /não representável em centésimos/);
+  assert.equal(calcularLimites(host, { PHATI_TESTES_FRACAO_CPU: '0.01' }).cotaPct, 4);
+});
+
+test('sobrescrita de memória respeita o orçamento; timeout é validado', () => {
+  // Host de 8000 MB, 2 vagas: orçamento 6400, parte por corrida 3200, banco 800, sobra 2400 para o pytest.
+  const host = { nproc: 4, memTotalMb: 8000, cpuMaxCores: null };
+  assert.equal(calcularLimites(host, { PHATI_TESTES_MEM_MB: '2048', PHATI_TESTES_TIMEOUT_SEG: '60' }).memoriaMb, 2048);
   assert.throws(() => calcularLimites(host, { PHATI_TESTES_MEM_MB: '0' }), /aceita só inteiro positivo/);
   assert.throws(() => calcularLimites(host, { PHATI_TESTES_MEM_MB: '9000' }), /passa da memória do host/);
-  assert.throws(() => calcularLimites(host, { PHATI_TESTES_MEM_MB: '5000' }), /passa do orçamento de testes/);
+  assert.throws(() => calcularLimites(host, { PHATI_TESTES_MEM_MB: '2600' }), /passa do orçamento de memória por corrida 3200 MB/);
   assert.throws(() => calcularLimites(host, { PHATI_TESTES_TIMEOUT_SEG: '-5' }), /aceita só inteiro positivo/);
+});
+
+test('memória por corrida: host de 24 GB com 2 vagas dá metade; 1 vaga dá o total; sem vaga ou abaixo do piso, recusa', () => {
+  const host = { nproc: 4, memTotalMb: 23972, cpuMaxCores: null };
+  const duas = calcularLimites(host, { PHATI_TESTES_VAGAS: '2' });
+  const uma = calcularLimites(host, { PHATI_TESTES_VAGAS: '1' });
+  assert.equal(duas.orcamentoMemoriaMb, Math.floor(uma.orcamentoMemoriaMb / 2), '2 vagas: metade (arredondada para baixo) do orçamento de 1 vaga');
+  assert.equal(uma.orcamentoMemoriaMb, uma.orcamentoTotalMb, '1 vaga: a corrida recebe o orçamento total');
+  // Soma das corridas simultâneas (2 × parte) nunca passa do orçamento total.
+  assert.ok(duas.orcamentoMemoriaMb * duas.vagas <= duas.orcamentoTotalMb);
+  // Host de 4 GB com 2 vagas: total 3276, parte 1638, abaixo do piso de 2048 MB: recusa com mensagem clara.
+  assert.throws(() => calcularLimites({ nproc: 4, memTotalMb: 4096, cpuMaxCores: null }, {}), /abaixo do piso de 2048 MB: recusado/);
+  // Host de 2 GB com 1 vaga: 1638 MB, também abaixo do piso.
+  assert.throws(() => calcularLimites({ nproc: 4, memTotalMb: 2048, cpuMaxCores: null }, { PHATI_TESTES_VAGAS: '1' }), /abaixo do piso/);
+  // Host de 8 GB com 2 vagas: 3200 MB por corrida, acima do piso; 4 vagas: 1638, recusa.
+  assert.equal(calcularLimites({ nproc: 4, memTotalMb: 8192, cpuMaxCores: null }, {}).orcamentoMemoriaMb, 3276);
+  assert.throws(() => calcularLimites({ nproc: 4, memTotalMb: 8192, cpuMaxCores: null }, { PHATI_TESTES_VAGAS: '4' }), /abaixo do piso/);
 });
 
 test('host sem medição não calcula limite', () => {
@@ -104,6 +154,11 @@ test('cpu.max do cgroup: "320000 100000" vira 3,2 núcleos; "max" e arquivo ause
     fs.writeFileSync(com, 'max 100000\n');
     assert.equal(cpuMaxDoUserSlice(com), null);
     assert.equal(cpuMaxDoUserSlice(path.join(pasta, 'ausente')), null);
+    // Caminho infeliz (NaN, zero e negativo): texto que não é número, cota zero ou período negativo viram null.
+    for (const ruim of ['abc 100000', '0 100000', '320000 -1', '320000 abc']) {
+      fs.writeFileSync(com, `${ruim}\n`);
+      assert.equal(cpuMaxDoUserSlice(com), null, ruim);
+    }
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }
@@ -112,14 +167,18 @@ test('cpu.max do cgroup: "320000 100000" vira 3,2 núcleos; "max" e arquivo ause
 test('saída para shell traz as variáveis que o lib.sh e o runner leem', () => {
   const texto = paraShell(calcularLimites({ nproc: 4, memTotalMb: 23972, cpuMaxCores: 3.2 }, {}));
   for (const nome of [
-    'PHATI_LIMITE_CPUS=2.56',
-    'PHATI_LIMITE_CPU_QUOTA_PCT=256',
-    'PHATI_LIMITE_XDIST=2',
+    'PHATI_LIMITE_CPUS=1.28',
+    'PHATI_LIMITE_CPU_QUOTA_PCT=128',
+    'PHATI_LIMITE_CPUS_TOTAL=2.56',
+    'PHATI_LIMITE_CPU_QUOTA_TOTAL_PCT=256',
+    'PHATI_LIMITE_VAGAS=2',
+    'PHATI_LIMITE_ESPERA_SEG=1800',
+    'PHATI_LIMITE_XDIST=1',
     'PHATI_LIMITE_PESO_CPU=20',
     'PHATI_LIMITE_CPU_SHARES=128',
-    'PHATI_LIMITE_ORCAMENTO_MEM_MB=19177',
-    'PHATI_LIMITE_MEM_MB=14383',
-    'PHATI_LIMITE_BANCO_MEM_MB=4794',
+    'PHATI_LIMITE_ORCAMENTO_MEM_MB=9588',
+    'PHATI_LIMITE_MEM_MB=7191',
+    'PHATI_LIMITE_BANCO_MEM_MB=2397',
     'PHATI_LIMITE_TIMEOUT_SEG=1800',
     'PHATI_LIMITE_BANCO_CPUS=1',
     'PHATI_LIMITE_NPROC=4',
@@ -135,13 +194,28 @@ test('guarda de carga: acima de 70% dos núcleos recusa, no limite e abaixo pass
   assert.equal(recusaCarga(2.7, 4), null);
 });
 
+test('guarda de carga via CLI: PHATI_CARGA_LOAD1 fixa a carga (abaixo passa, acima recusa rc 3, inválido recusa)', () => {
+  const com = (valor) => spawnSync(process.execPath, [LIMITES, '--guarda'], { encoding: 'utf8', env: { ...process.env, PHATI_CARGA_LOAD1: valor } });
+  const baixa = com('0');
+  assert.equal(baixa.status, 0, baixa.stderr);
+  assert.match(baixa.stdout, /carga dentro do limite/);
+  const alta = com('99');
+  assert.equal(alta.status, 3);
+  assert.match(alta.stderr, /RECUSADO: carga de 1 min 99\.00/);
+  const invalida = com('abc');
+  assert.equal(invalida.status, 3, 'valor inválido fecha a guarda, não cai na carga real');
+  assert.match(invalida.stderr, /RECUSADO: carga de 1 min NaN/);
+});
+
 test('limitesDoHost usa o cpu.max de um caminho dado; CLI imprime atribuições com rc 0 e rejeita fração inválida', () => {
   const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-limites-'));
   try {
     const com = path.join(pasta, 'cpu.max');
     fs.writeFileSync(com, '200000 100000\n');
-    assert.equal(limitesDoHost({}, com).cpuBase, 2);
-    assert.equal(limitesDoHost({}, com).cpus, 1.6);
+    // nproc injetado (4): o resultado não depende dos núcleos da máquina que roda o teste.
+    assert.equal(limitesDoHost({}, com, 4).cpuBase, 2);
+    assert.equal(limitesDoHost({}, com, 4).cpus, 1.6);
+    assert.equal(limitesDoHost({}, com, 1).cpuBase, 1, 'nproc 1 vence a cota de 2 núcleos');
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }
@@ -415,7 +489,7 @@ test('encerrar_grupo ignora PGID inválido (vazio, zero, um, texto)', () => {
 
 test('watchdog: pai vivo não dispara; pai morto por KILL para a unidade e remove a label da corrida', async () => {
   const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-watchdog-'));
-  const { script, dir } = escreverScript(pasta, 'vigiar_pai "$1" phati-testes-python-555 555');
+  const { script, dir } = escreverScript(pasta, 'vigiar_pai "$1" phati-testes-python-555.scope 555');
   try {
     const { log } = fingirDocker(pasta, [
       { id: 'da_corrida', rotulo: 'phati.teste=555' },
@@ -433,7 +507,7 @@ test('watchdog: pai vivo não dispara; pai morto por KILL para a unidade e remov
       pai.kill('SIGKILL');
       const saiu = await esperar(() => vigia.exitCode !== null, 15000);
       assert.ok(saiu, 'watchdog não saiu depois do KILL do pai');
-      assert.deepEqual(lerLog(log), ['systemctl --user stop phati-testes-python-555', 'docker rm da_corrida']);
+      assert.deepEqual(lerLog(log), ['systemctl --user stop phati-testes-python-555.scope', 'docker rm da_corrida']);
     } finally {
       pai.kill('SIGKILL');
       vigia.kill('SIGKILL');
@@ -442,6 +516,41 @@ test('watchdog: pai vivo não dispara; pai morto por KILL para a unidade e remov
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(pasta, { recursive: true, force: true });
   }
+});
+
+test('watchdog sem unidade (fallback sem systemd): pai morto remove só os contêineres da label, sem systemctl', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-watchdog-sem-unidade-'));
+  const { script, dir } = escreverScript(pasta, 'vigiar_pai "$1" "" 777');
+  try {
+    const { log } = fingirDocker(pasta, [
+      { id: 'da_corrida', rotulo: 'phati.teste=777' },
+      { id: 'de_outra', rotulo: 'phati.teste=666' },
+    ]);
+    const pai = spawn('sleep', ['600'], { stdio: 'ignore' });
+    const vigia = spawn('bash', [script, LIB, String(pai.pid)], { env: ambienteFalso(pasta), stdio: 'ignore' });
+    try {
+      pai.kill('SIGKILL');
+      const saiu = await esperar(() => vigia.exitCode !== null, 15000);
+      assert.ok(saiu, 'watchdog sem unidade não saiu depois do KILL do pai');
+      assert.deepEqual(lerLog(log), ['docker rm da_corrida'], 'sem unidade, deve remover só a label da corrida e não chamar systemctl');
+    } finally {
+      pai.kill('SIGKILL');
+      vigia.kill('SIGKILL');
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+// Molde estático: o runner monta o nome da unidade com .scope e o repassa inteiro ao watchdog e ao stop.
+test('testes-python.sh: unidade systemd tem sufixo .scope em todo uso (criação, watchdog e parada)', () => {
+  const texto = fs.readFileSync(RUNNER, 'utf8');
+  assert.match(texto, /UNIDADE_SYSTEMD="phati-testes-python-\$\{PHATI_RUN_ID\}\.scope"/);
+  assert.match(texto, /vigiar_pai "\$\$" "\$UNIDADE_SYSTEMD" "\$PHATI_RUN_ID"/);
+  assert.match(texto, /--unit="\$UNIDADE_SYSTEMD"/);
+  assert.doesNotMatch(texto, /phati-testes-python-\$\{PHATI_RUN_ID\}"/, 'nome de unidade sem .scope');
+  assert.match(fs.readFileSync(LIB, 'utf8'), /systemctl --user stop "\$unidade"/);
 });
 
 // --- responsividade (função pura) ---
@@ -482,11 +591,18 @@ function contêineresDaCorrida(id) {
   return r.stdout.split('\n').filter(Boolean).sort();
 }
 
-function unidadesDoRunner() {
-  const r = spawnSync('systemctl', ['--user', 'list-units', '--all', '--plain', '--no-legend', '--type=scope', 'phati-testes-python-*'], {
+// Unidades (scope) da corrida testada, pelo id dela: a consulta global misturaria corridas de outros processos.
+function unidadesDoRunner(id) {
+  const r = spawnSync('systemctl', ['--user', 'list-units', '--all', '--plain', '--no-legend', '--type=scope', `phati-testes-python-${id}.scope`], {
     encoding: 'utf8',
   });
   return r.stdout.split('\n').map((l) => l.trim().split(/\s+/)[0]).filter(Boolean);
+}
+
+// Remove os contêineres da corrida pela label, no finally do teste: não depende do trap do runner (morto por KILL).
+function removerContineresDaCorrida(id) {
+  const r = spawnSync('docker', ['ps', '-aq', '--filter', `label=phati.teste=${id}`], { encoding: 'utf8' });
+  for (const conteiner of (r.stdout ?? '').split('\n').filter(Boolean)) spawnSync('docker', ['rm', '-f', conteiner]);
 }
 
 function processosPor(padrao) {
@@ -543,7 +659,7 @@ test('caminho feliz: arquivo pequeno passa sob o limite; o runner imprime limite
     assert.match(r.stdout, /\[testes-python\] mecanismo: (systemd-run --user|docker --cpus)/);
     assert.match(r.stdout, /1 passed/);
     assert.deepEqual(contêineresDaCorrida(filho.pid), [], 'sobrou contêiner com a label da corrida');
-    assert.deepEqual(unidadesDoRunner(), [], 'sobrou unidade systemd');
+    assert.deepEqual(unidadesDoRunner(filho.pid), [], 'sobrou unidade systemd');
   } finally {
     encerrarGrupoDoTeste(filho);
     fs.rmSync(PASTA, { recursive: true, force: true });
@@ -584,7 +700,7 @@ test('carga: dois laços em paralelo dentro da cota; host responde e o timeout a
     assert.ok(pico > 0, 'não mediu CPU do contêiner (docker stats)');
     assert.ok(pico <= 0.8 * os.availableParallelism() + 0.1, `CPU somada ${pico} acima de 80% de nproc`);
     assert.deepEqual(avaliarResponsividade(amostras, os.availableParallelism(), 10000, cota + 0.1), [], 'responsividade reprovada na fase do pytest');
-    assert.deepEqual(unidadesDoRunner(), [], 'sobrou unidade systemd após timeout');
+    assert.deepEqual(unidadesDoRunner(filho.pid), [], 'sobrou unidade systemd após timeout');
     assert.deepEqual(contêineresDaCorrida(filho.pid), [], 'sobrou contêiner com a label da corrida após timeout');
     assert.deepEqual(processosPor('test_gasta_cpu'), [], 'sobrou laço de CPU após timeout');
   } finally {
@@ -608,12 +724,14 @@ test('pai do runner morto por KILL no meio do teste: nada sobra (unidade, grupo,
     const fechou = await Promise.race([promessa.then(() => true), dormir(60000).then(() => false)]);
     assert.ok(fechou || filho.exitCode !== null || filho.signalCode !== null, 'o pai não morreu no prazo');
     const limpo = await esperar(
-      () => unidadesDoRunner().length === 0 && processosPor('test_dorme').length === 0 && contêineresDaCorrida(filho.pid).length === 0,
+      () => unidadesDoRunner(filho.pid).length === 0 && processosPor('test_dorme').length === 0 && contêineresDaCorrida(filho.pid).length === 0,
       60000,
     );
-    assert.ok(limpo, `órfãos após KILL: unidades=${unidadesDoRunner()} processos=${processosPor('test_dorme')} contêineres=${contêineresDaCorrida(filho.pid)}`);
+    assert.ok(limpo, `órfãos após KILL: unidades=${unidadesDoRunner(filho.pid)} processos=${processosPor('test_dorme')} contêineres=${contêineresDaCorrida(filho.pid)}`);
   } finally {
     encerrarGrupoDoTeste(filho);
+    // Rede de segurança do próprio teste: se o watchdog falhou, o contêiner da corrida não pode ficar no host.
+    removerContineresDaCorrida(filho.pid);
     fs.rmSync(PASTA, { recursive: true, force: true });
   }
 });
@@ -623,4 +741,50 @@ test('timeout inválido recusa antes de subir o banco', async () => {
   const r = await promessa;
   assert.notEqual(r.rc, 0);
   assert.match(r.stderr, /PHATI_TESTES_TIMEOUT_SEG aceita só inteiro positivo/);
+});
+
+// --- vagas (semáforo flock do lib.sh, sem carga): a segunda corrida espera e recusa com rc 5; o lock some com o processo ---
+test('vagas: sem vaga livre recusa com rc 5 e mensagem; com a vaga solta (processo morto) adquire de novo', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-vagas-'));
+  try {
+    const env = { ...process.env, PHATI_TESTES_VAGAS: '1', PHATI_TESTES_ESPERA_SEG: '1', PHATI_TESTES_VAGAS_DIR: pasta };
+    // Corrida que segura a única vaga enquanto o processo vive (sleep 3 é só espera, sem carga).
+    const segura = spawn('bash', ['-c', `source "${LIB}" && adquirir_vaga && sleep 3`], { env, stdio: 'ignore' });
+    const pronto = () => fs.existsSync(path.join(pasta, '1.lock'));
+    return esperar(pronto, 10000).then(async (ok) => {
+      assert.ok(ok, 'lock da vaga não apareceu');
+      await dormir(300);
+      const recusada = spawnSync('bash', ['-c', `source "${LIB}" && adquirir_vaga`], { env, encoding: 'utf8' });
+      assert.equal(recusada.status, 5);
+      assert.match(recusada.stderr, /sem vaga por 1s \(1 corridas simultâneas\): recusado/);
+      await new Promise((resolve) => segura.on('exit', resolve));
+      const livre = spawnSync('bash', ['-c', `source "${LIB}" && adquirir_vaga && echo adquiriu`], { env, encoding: 'utf8' });
+      assert.equal(livre.status, 0, livre.stderr);
+      assert.match(livre.stdout, /adquiriu/);
+    });
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('vagas: PHATI_TESTES_VAGAS inválida recusa no lib.sh antes de adquirir', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-vagas-ruim-'));
+  try {
+    const r = spawnSync('bash', ['-c', `source "${LIB}" && adquirir_vaga`], {
+      env: { ...process.env, PHATI_TESTES_VAGAS: '0', PHATI_TESTES_VAGAS_DIR: pasta },
+      encoding: 'utf8',
+    });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /PHATI_TESTES_VAGAS aceita só inteiro positivo/);
+    assert.equal(fs.readdirSync(pasta).length, 0, 'não deveria criar lock');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('molde estático: testes-python.sh adquire vaga fora da unidade e o comando nunca leva --slice=', () => {
+  const texto = fs.readFileSync(RUNNER, 'utf8');
+  assert.match(texto, /adquirir_vaga \|\| exit \$\?/);
+  assert.match(texto, /--cpus "\$PHATI_LIMITE_CPUS"/);
+  assert.doesNotMatch(texto, /--slice=/);
 });

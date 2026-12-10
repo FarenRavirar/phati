@@ -244,14 +244,25 @@ SQL_EXCECAO = (
 )
 
 
+SQLSTATE_RLS = '42501'  # insufficient_privilege: a RLS recusa a linha ("new row violates row-level security policy")
+
+
+def _sqlstate(erro):
+    """SQLSTATE do erro do driver (psycopg), que o Django embrulha em `DatabaseError` (a causa fica em `__cause__`)."""
+    return getattr(erro.__cause__ or erro, 'sqlstate', None)
+
+
 def _gravou_como_app(sql, params, *, empresas='', empresas_de_fazendas='', fazendas=''):
-    """True se o papel `app`, com o escopo dado, gravou; False se a RLS (ou a permissão) recusou."""
+    """True se o papel `app`, com o escopo dado, gravou; False só quando a RLS recusou (SQLSTATE 42501). Qualquer outro erro de
+    banco (constraint, FK, preparação) propaga e falha o teste: recusa de FK não pode passar por recusa de escopo."""
     try:
         with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
             fixar_contexto(consulta, '', empresas, empresas_de_fazendas, fazendas)
             consulta.execute(sql, params)
-    except DatabaseError:
-        return False
+    except DatabaseError as erro:
+        if _sqlstate(erro) == SQLSTATE_RLS:
+            return False
+        raise
     return True
 
 
@@ -276,8 +287,9 @@ def test_escopo_so_de_fazenda_grava_execucao_resultado_e_excecao_da_propria_faze
     rev_f1, exec_f1 = _alvo_da_fazenda(cenario.f1, quem)
     rev_f2, exec_f2 = _alvo_da_fazenda(cenario.f2, quem)
     rev_fy, _exec_fy = _alvo_da_fazenda(cenario.fy, quem)
-    res_f2 = ResultadoRegra.objects.create(empresa=cenario.x, execucao=exec_f2, regra=regra_a, severidade='alerta_de_regra',
-                                           estado='nao_atendido', detalhe={})
+    # Resultado com a revisão da própria execução (como o motor grava): a recusa da F2 tem de ser de RLS, não de FK.
+    res_f2 = ResultadoRegra.objects.create(empresa=cenario.x, execucao=exec_f2, regra=regra_a, alvo_revisao=rev_f2,
+                                           severidade='alerta_de_regra', estado='nao_atendido', detalhe={})
     so_f1 = {'empresas_de_fazendas': str(cenario.x.pk), 'fazendas': str(cenario.f1.pk)}
 
     # Positivo: a fazenda da própria concessão aceita execução, resultado e exceção.
@@ -294,9 +306,47 @@ def test_escopo_so_de_fazenda_grava_execucao_resultado_e_excecao_da_propria_faze
     assert not _gravou_como_app(SQL_EXCECAO, (cenario.x.pk, cenario.f2.pk, rev_f2.pk, res_f2.pk, 'Tentativa'), **so_f1)
     assert ExcecaoRegra.objects.filter(resultado=res_f2).count() == 0
 
+    # Erro que não é de escopo (CHECK de estado, no escopo permitido) propaga: não vira "recusado pela RLS".
+    with pytest.raises(DatabaseError) as erro:
+        _gravou_como_app(SQL_RESULTADO.replace("'atendido'", "'aprovado'"), (cenario.x.pk, exec_f1.pk, regra_b.pk, exec_f1.pk),
+                         **so_f1)
+    assert _sqlstate(erro.value) == '23514'  # check_violation
+
     # Controle: quem tem o escopo da empresa inteira continua gravando na fazenda 2 (a escrita da empresa não mudou).
     assert _gravou_como_app(SQL_EXECUCAO, (cenario.x.pk, cenario.f2.pk, rev_f2.pk, '1' * 64),
                             empresas=str(cenario.x.pk), empresas_de_fazendas=str(cenario.x.pk))
+
+
+def _ids_visiveis_como_app(tabela, ids, *, empresas='', empresas_de_fazendas='', fazendas=''):
+    """ids de `tabela` que o papel `app` enxerga entre `ids`, com o escopo dado (o nome da tabela é constante do teste)."""
+    with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
+        fixar_contexto(consulta, '', empresas, empresas_de_fazendas, fazendas)
+        consulta.execute(f'SELECT id FROM {tabela} WHERE id = ANY(%s)', [ids])
+        return {linha[0] for linha in consulta.fetchall()}
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_leitura_de_execucao_resultado_e_excecao_fica_no_escopo_da_fazenda(catalogo_da_corrida, cenario, fabrica_pessoa):
+    # Regressão (PR 163, Codex P1, achado A): com concessão só na F1, o papel app não lê execução, resultado nem exceção da F2
+    # da mesma empresa. Controle: com a empresa inteira, lê os da F2.
+    quem = fabrica_pessoa('Quem le na fazenda')
+    regra = Regra.objects.create(empresa=cenario.x, codigo='leitura_a', tipo='classificacao', parametros={'padrao': 'l'})
+    rev_f1, exec_f1 = _alvo_da_fazenda(cenario.f1, quem)
+    rev_f2, exec_f2 = _alvo_da_fazenda(cenario.f2, quem)
+    res_f1 = ResultadoRegra.objects.create(empresa=cenario.x, execucao=exec_f1, regra=regra, alvo_revisao=rev_f1,
+                                           severidade='alerta_de_regra', estado='nao_atendido', detalhe={})
+    res_f2 = ResultadoRegra.objects.create(empresa=cenario.x, execucao=exec_f2, regra=regra, alvo_revisao=rev_f2,
+                                           severidade='alerta_de_regra', estado='nao_atendido', detalhe={})
+    exc_f1 = ExcecaoRegra.objects.create(empresa=cenario.x, fazenda=cenario.f1, revisao=rev_f1, resultado=res_f1,
+                                         justificativa='Justificativa sintética', registrada_por_id=quem.pk)
+    exc_f2 = ExcecaoRegra.objects.create(empresa=cenario.x, fazenda=cenario.f2, revisao=rev_f2, resultado=res_f2,
+                                         justificativa='Justificativa sintética', registrada_por_id=quem.pk)
+    so_f1 = {'empresas_de_fazendas': str(cenario.x.pk), 'fazendas': str(cenario.f1.pk)}
+    assert _ids_visiveis_como_app('catalogo_execucao_validacao', [exec_f1.pk, exec_f2.pk], **so_f1) == {exec_f1.pk}
+    assert _ids_visiveis_como_app('catalogo_resultado_regra', [res_f1.pk, res_f2.pk], **so_f1) == {res_f1.pk}
+    assert _ids_visiveis_como_app('catalogo_excecao_regra', [exc_f1.pk, exc_f2.pk], **so_f1) == {exc_f1.pk}
+    toda_a_empresa = {'empresas': str(cenario.x.pk), 'empresas_de_fazendas': str(cenario.x.pk)}
+    assert _ids_visiveis_como_app('catalogo_execucao_validacao', [exec_f2.pk], **toda_a_empresa) == {exec_f2.pk}
 
 
 # C1 (Codex, PR 163): a função `catalogo_cruzamentos_entre_matriculas` detecta o conflito com outra fazenda sob o papel `app`,
@@ -327,14 +377,67 @@ def test_cruzamento_sob_papel_app_com_escopo_so_f1_detecta_conflito_com_f2(catal
     assert {linha[2] for linha in linhas} == {cenario.f2.pk}  # a fazenda de fora aparece só como id de fazenda, sem geometria
 
 
+def _cruzamento_como_app(p_empresa, p_fazenda, ids, classes, *, empresas='', empresas_de_fazendas='', fazendas=''):
+    """Chama a função de cruzamento como `app` com o escopo dado. A recusa do banco sobe como DatabaseError; o savepoint
+    interno desfaz só essa chamada. A preparação do escopo roda antes, fora de qualquer `raises` do chamador."""
+    with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
+        fixar_contexto(consulta, '', empresas, empresas_de_fazendas, fazendas)
+        with transaction.atomic(using='app'):
+            consulta.execute(SQL_CRUZAMENTOS, [p_empresa, p_fazenda, ids, classes, 10])
+            return consulta.fetchall()
+
+
 @pytest.mark.django_db(transaction=True, databases=['default', 'app'])
 def test_cruzamento_sem_escopo_na_empresa_e_recusado_pelo_banco(catalogo_da_corrida, cenario, mundo):
-    # Negativo: escopo só na empresa Y não consulta a empresa X (fail-closed: erro, nunca lista vazia).
+    # Negativo: escopo só na empresa Y não consulta a empresa X (fail-closed: erro 42501, nunca lista vazia).
     _duas_matriculas_sobrepostas(mundo)
     ids, classes = _ids_e_classes_da_fazenda(mundo, cenario.f1)
-    with pytest.raises(DatabaseError), transaction.atomic(using='app'), connections['app'].cursor() as consulta:
-        fixar_contexto(consulta, '', '', str(cenario.y.pk), str(cenario.fy.pk))
-        consulta.execute(SQL_CRUZAMENTOS, [cenario.x.pk, cenario.f1.pk, ids, classes, 10])
+    with pytest.raises(DatabaseError) as erro:
+        _cruzamento_como_app(cenario.x.pk, cenario.f1.pk, ids, classes, empresas_de_fazendas=str(cenario.y.pk),
+                             fazendas=str(cenario.fy.pk))
+    assert _sqlstate(erro.value) == SQLSTATE_RLS
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_cruzamento_com_so_f1_nao_consulta_a_f2_da_mesma_empresa(catalogo_da_corrida, cenario, mundo):
+    # Regressão (PR 163, Codex P1, achado B): escopo só da F1 (mesma empresa X) não autoriza p_fazenda = F2. Antes da correção
+    # a função devolvia as linhas da F2; agora recusa com 42501. Controle: o mesmo escopo consultando a F1 continua lendo.
+    _duas_matriculas_sobrepostas(mundo)
+    ids_f2, classes_f2 = _ids_e_classes_da_fazenda(mundo, cenario.f2)
+    ids_f1, classes_f1 = _ids_e_classes_da_fazenda(mundo, cenario.f1)
+    so_f1 = {'empresas_de_fazendas': str(cenario.x.pk), 'fazendas': str(cenario.f1.pk)}
+    assert _cruzamento_como_app(cenario.x.pk, cenario.f1.pk, ids_f1, classes_f1, **so_f1)
+    with pytest.raises(DatabaseError) as erro:
+        _cruzamento_como_app(cenario.x.pk, cenario.f2.pk, ids_f2, classes_f2, **so_f1)
+    assert _sqlstate(erro.value) == SQLSTATE_RLS
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_origem_fora_da_concessao_e_recusada_mesmo_com_acesso_a_outra_fazenda_da_empresa(catalogo_da_corrida, cenario, mundo):
+    # Item CodeRabbit 1: ter acesso a alguma fazenda da empresa não basta; a fazenda de origem tem de estar autorizada.
+    # Concessão só na F2, origem F1 (fora): recusa 42501. Controle: origem F2, autorizada, lê as outras matrículas.
+    _duas_matriculas_sobrepostas(mundo)
+    ids_f1, classes_f1 = _ids_e_classes_da_fazenda(mundo, cenario.f1)
+    ids_f2, classes_f2 = _ids_e_classes_da_fazenda(mundo, cenario.f2)
+    so_f2 = {'empresas_de_fazendas': str(cenario.x.pk), 'fazendas': str(cenario.f2.pk)}
+    with pytest.raises(DatabaseError) as erro:
+        _cruzamento_como_app(cenario.x.pk, cenario.f1.pk, ids_f1, classes_f1, **so_f2)
+    assert _sqlstate(erro.value) == SQLSTATE_RLS
+    assert _cruzamento_como_app(cenario.x.pk, cenario.f2.pk, ids_f2, classes_f2, **so_f2)
+
+
+def test_sql_da_funcao_escapa_o_papel_como_literal_e_como_identificador():
+    # Item CodeRabbit 2: o nome do papel vai como literal na comparação com `session_user` e como identificador no GRANT.
+    sql_app = migracao._sql_funcao_cruzamentos('app')
+    assert "session_user = 'app'" in sql_app
+    assert 'TO "app"' in sql_app
+    sql_hifen = migracao._sql_funcao_cruzamentos('app-leitura')
+    assert "session_user = 'app-leitura'" in sql_hifen
+    assert 'TO "app-leitura"' in sql_hifen
+    sql_aspas = migracao._sql_funcao_cruzamentos("a'b\"c")
+    assert "session_user = 'a''b\"c'" in sql_aspas  # aspa simples dobrada no literal
+    assert 'TO "a\'b""c"' in sql_aspas  # aspa dupla dobrada no identificador
+    assert '__APP_' not in sql_hifen and '__APP_' not in sql_aspas  # nenhum marcador sobra no SQL
 
 
 @pytest.mark.django_db(transaction=True, databases=['default', 'app'])

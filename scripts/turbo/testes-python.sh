@@ -62,16 +62,24 @@ if [[ -z "${PHATI_DENTRO_UNIDADE:-}" ]]; then
   node "$RAIZ/scripts/turbo/limites.js" --guarda >/dev/null || exit 3
   # Reaper: remove só contêiner de corrida abandonada (supervisor morto ou prazo da própria corrida vencido).
   reaper_contineres
+  # Vaga (semáforo flock, lib.sh): corrida sem vaga espera até PHATI_TESTES_ESPERA_SEG; a cota por corrida já é total/vagas.
+  adquirir_vaga || exit $?
 fi
 
-# Supervisor (mecanismo principal, medido nesta VM): o corpo roda numa unidade transitória do systemd, em grupo de
-# processos próprio (setsid), com CPUQuota, MemoryMax e RuntimeMaxSec. O watchdog para a unidade, encerra o grupo e
-# remove os contêineres da corrida quando o pai morre (KILL incluído). Sem systemd (ex.: CI), vale o fallback abaixo.
-if [[ -z "${PHATI_DENTRO_UNIDADE:-}" ]] && systemd-run --user --scope --quiet true >/dev/null 2>&1; then
-  UNIDADE_SYSTEMD="phati-testes-python-${PHATI_RUN_ID}"
-  echo "[testes-python] mecanismo: systemd-run --user (unidade $UNIDADE_SYSTEMD, grupo setsid: CPUQuota=${PHATI_LIMITE_CPU_QUOTA_PCT}%, CPUWeight=$PHATI_LIMITE_PESO_CPU, IOWeight=$PHATI_LIMITE_PESO_CPU, MemoryMax=${PHATI_LIMITE_MEM_MB}M, RuntimeMaxSec=$((PHATI_LIMITE_TIMEOUT_SEG + 120))s) + docker --cpus/--cpu-shares/--memory, nice -n 10"
+# Supervisor (mecanismo principal, medido nesta VM): o corpo roda numa unidade transitória do systemd (scope, com sufixo
+# .scope), em grupo de processos próprio (setsid), com CPUQuota, MemoryMax e RuntimeMaxSec. O watchdog para a unidade,
+# encerra o grupo e remove os contêineres da corrida quando o pai morre (KILL incluído). Sem systemd (ex.: CI), o watchdog
+# vigia só pela label: o runner continua dono dos seus contêineres e a remoção no KILL vale nos dois mecanismos.
+if [[ -z "${PHATI_DENTRO_UNIDADE:-}" ]]; then
+  if systemd-run --user --scope --quiet true >/dev/null 2>&1; then
+    UNIDADE_SYSTEMD="phati-testes-python-${PHATI_RUN_ID}.scope"
+  fi
   vigiar_pai "$$" "$UNIDADE_SYSTEMD" "$PHATI_RUN_ID" >/dev/null 2>&1 &
   WATCHDOG_PID=$!
+fi
+
+if [[ -n "$UNIDADE_SYSTEMD" ]]; then
+  echo "[testes-python] mecanismo: systemd-run --user (unidade $UNIDADE_SYSTEMD, grupo setsid: CPUQuota=${PHATI_LIMITE_CPU_QUOTA_PCT}%, CPUWeight=$PHATI_LIMITE_PESO_CPU, IOWeight=$PHATI_LIMITE_PESO_CPU, MemoryMax=${PHATI_LIMITE_MEM_MB}M, RuntimeMaxSec=$((PHATI_LIMITE_TIMEOUT_SEG + 120))s) + docker --cpus/--cpu-shares/--memory, nice -n 10"
   rc=0
   # Prioridade abaixo do sistema e do SSH: CPUWeight/IOWeight 20 (padrão 100) e nice 10 no processo da unidade.
   setsid env PHATI_DENTRO_UNIDADE=1 PHATI_CONTEINER_RUNNER="$RUNNER_CONTEINER" \

@@ -99,6 +99,7 @@ def test_geos_abaixo_de_3_12_e_nao_verificado_e_nunca_atendido(mundo, monkeypatc
     resultado = _resultado(execucao, 'cob_aef')
     assert resultado.estado == 'nao_verificado'
     assert resultado.motivo == 'GEOS 3.11 < 3.12: ST_CoverageInvalidEdges indisponível'
+    assert resultado.detalhe.get('transitorio') is True  # falha do ambiente: a execução não é reaproveitada
 
 
 def test_falha_injetada_na_cobertura_vira_nao_verificado_nunca_atendido(mundo, monkeypatch):

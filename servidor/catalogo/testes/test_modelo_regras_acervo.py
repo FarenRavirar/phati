@@ -56,8 +56,9 @@ def _execucao(base, cenario, **campos):
 
 
 def _resultado(execucao, regra, **campos):
+    # A revisão do resultado é a da execução, como o motor grava (o gatilho e a FK conferem; os testes que querem outra dizem).
     dados = {'empresa': execucao.empresa, 'execucao': execucao, 'regra': regra, 'severidade': 'alerta_de_regra',
-             'estado': 'atendido'}
+             'estado': 'atendido', 'alvo_revisao': execucao.alvo_revisao}
     dados.update(campos)
     return ResultadoRegra.objects.create(**dados)
 
@@ -238,12 +239,26 @@ def test_excecao_com_resultado_de_outra_revisao_e_recusada_pelo_banco(cenario, f
 
     revisao_f1, resultado_f1 = alvo(cenario.f1)
     revisao_f2, resultado_f2 = alvo(cenario.f2)
-    with pytest.raises(IntegrityError), transaction.atomic():  # resultado com revisão que não é a da própria execução
+    # Regra distinta da do `alvo()`: o `UNIQUE (execucao, regra)` não pode ser o motivo da recusa (CodeRabbit R16).
+    regra_outra = Regra.objects.create(empresa=cenario.x, codigo='coerencia_outra', tipo='classificacao', parametros={'padrao': 'o'})
+    with pytest.raises(IntegrityError, match='resultado_execucao_da_revisao'), transaction.atomic():
         ResultadoRegra.objects.create(empresa=cenario.x, execucao=ExecucaoValidacao.objects.get(alvo_revisao=revisao_f1),
-                                      regra=regra, alvo_revisao=revisao_f2, severidade='alerta_de_regra', estado='nao_atendido',
-                                      detalhe={})
+                                      regra=regra_outra, alvo_revisao=revisao_f2, severidade='alerta_de_regra',
+                                      estado='nao_atendido', detalhe={})
     ExcecaoRegra.objects.create(empresa=cenario.x, fazenda=cenario.f1, revisao=revisao_f1, resultado=resultado_f1,
                                 justificativa='Caso válido', registrada_por_id=quem.pk)
     with pytest.raises(IntegrityError), transaction.atomic():
         ExcecaoRegra.objects.create(empresa=cenario.x, fazenda=cenario.f1, revisao=revisao_f1, resultado=resultado_f2,
                                     justificativa='Cruzada', registrada_por_id=quem.pk)
+
+
+def test_resultado_sem_revisao_de_execucao_de_revisao_e_recusado_pelo_gatilho(base, cenario):
+    # CodeRabbit R15: com `alvo_revisao` nulo a FK composta não confere (MATCH SIMPLE). O gatilho recusa o resultado de execução
+    # de revisão sem revisão; o de execução de versão (ambos nulos) passa.
+    execucao = _execucao(base, cenario)
+    with pytest.raises(IntegrityError, match='revisão do resultado difere'), transaction.atomic():
+        _resultado(execucao, base.regra, alvo_revisao=None)
+    assert not ResultadoRegra.objects.filter(execucao=execucao).exists()
+    execucao_de_versao = _execucao(base, cenario, alvo_revisao=None, alvo_versao=base.versao)
+    resultado_de_versao = _resultado(execucao_de_versao, base.regra, alvo_revisao=None)
+    assert resultado_de_versao.alvo_revisao is None

@@ -439,7 +439,7 @@ exit 0
         cwd: pasta,
         env: {
           ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
-          FAKE_DOCKER_LOG: log, FAKE_DOCKER_TMPDIRS: temporarios,
+          FAKE_DOCKER_LOG: log, FAKE_DOCKER_TMPDIRS: temporarios, PHATI_CARGA_LOAD1: '0',
         },
       });
       let erro = '';
@@ -736,6 +736,7 @@ exit 0
       cwd: pasta,
       env: {
         ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log,
+        PHATI_CARGA_LOAD1: '0',
       },
     });
     let erro = '';
@@ -903,7 +904,7 @@ exit 0
 // Alvo de arquivo por padrão: fora do CI, a trava nega pytest sem alvo antes do Docker.
 function rodarPytestFalso(pasta, extra, args = ['projeto/testes/test_x.py']) {
   const log = path.join(pasta, 'docker.log');
-  const ambiente = { ...process.env, PATH: `${path.join(pasta, 'bin')}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log };
+  const ambiente = { ...process.env, PATH: `${path.join(pasta, 'bin')}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log, PHATI_CARGA_LOAD1: '0' };
   delete ambiente.PHATI_TESTES_LOCAL;
   Object.assign(ambiente, extra);
   const r = spawnSync('bash', ['scripts/turbo/testes-python.sh', ...args], { cwd: pasta, encoding: 'utf8', env: ambiente });
