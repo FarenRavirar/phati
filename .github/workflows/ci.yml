@@ -89,7 +89,7 @@ jobs:
           echo "3ed7dbf4ec2e6dfe5e25b6f70d1ffc932729f93c86db353bf514dd71010a312f  pmtiles.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/pmtiles" && tar -xzf pmtiles.tar.gz -C "$RUNNER_TEMP/pmtiles" pmtiles
           echo "PHATI_PMTILES_BIN=$RUNNER_TEMP/pmtiles/pmtiles" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -143,7 +143,7 @@ jobs:
         run: mv servidor/coverage.xml "servidor/cobertura-parte-${{ matrix.parte }}.xml"
       - name: Enviar cobertura da parte
         if: ${{ needs.escopo.outputs.python != 'false' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cobertura-parte-${{ matrix.parte }}
           path: servidor/cobertura-parte-${{ matrix.parte }}.xml
@@ -151,7 +151,7 @@ jobs:
       # Listas da coleta do pytest (completa e da parte), para a prova de que a união das partes é a coleta inteira.
       - name: Enviar listas de partição do pytest
         if: ${{ needs.escopo.outputs.python != 'false' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: particao-pytest-${{ matrix.parte }}
           path: .turbo/particao-pytest/
@@ -179,7 +179,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false' }}
         with:
           node-version: "24"
@@ -193,7 +193,7 @@ jobs:
       - run: "pip install --only-binary=:all: --require-hashes -r requirements.cobertura.txt"
         if: ${{ needs.escopo.outputs.python != 'false' }}
         working-directory: servidor
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ needs.escopo.outputs.python != 'false' }}
         with:
           pattern: cobertura-parte-*
@@ -206,7 +206,7 @@ jobs:
         env:
           BASE: origin/${{ github.base_ref }}
         run: diff-cover cobertura-parte-1.xml cobertura-parte-2.xml --compare-branch="$BASE" --fail-under=90
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ needs.escopo.outputs.python != 'false' }}
         with:
           pattern: particao-pytest-*
@@ -328,7 +328,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -348,7 +348,7 @@ jobs:
       # falha intermitente de navegador não tem causa. Só roda quando a parte falha.
       - name: Guardar evidência da falha do navegador
         if: ${{ failure() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: resultado-navegador-${{ matrix.shard }}
           path: |
@@ -374,7 +374,7 @@ jobs:
             grep ' › ' "$RUNNER_TEMP/parte-$nome.txt" > "particao-navegador/parte-$nome-$PHATI_SHARD_INDICE.txt" || [ $? -eq 1 ]
           done
       - name: Enviar listas de partição do navegador
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: particao-navegador-${{ matrix.shard }}
           path: particao-navegador/
@@ -400,11 +400,11 @@ jobs:
         if: ${{ needs.escopo.outputs.navegador != 'false' }}
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ needs.escopo.outputs.navegador != 'false' }}
         with:
           node-version: "24"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ needs.escopo.outputs.navegador != 'false' }}
         with:
           pattern: particao-navegador-*
