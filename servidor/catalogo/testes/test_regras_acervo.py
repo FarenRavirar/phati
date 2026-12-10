@@ -594,8 +594,10 @@ def test_limite_de_tempo_com_falha_no_corpo_propaga_a_falha_e_desfaz_o_ajuste(mu
     with connection.cursor() as consulta:
         consulta.execute("SELECT current_setting('statement_timeout')")
         antes = consulta.fetchone()[0]
-    with pytest.raises(ValueError, match='falha do corpo'), transaction.atomic():
-        with regras._limite_de_tempo(ctx):
+    atomico = transaction.atomic()  # criados antes do `raises`: dentro dele, só a chamada que lança
+    limite = regras._limite_de_tempo(ctx)
+    with pytest.raises(ValueError, match='falha do corpo'):
+        with atomico, limite:
             raise ValueError('falha do corpo')
     with connection.cursor() as consulta:
         consulta.execute("SELECT current_setting('statement_timeout')")
@@ -623,24 +625,113 @@ def test_cruzamentos_dentro_do_prazo_devolve_os_pares_e_depois_do_prazo_nao_devo
     assert regras._cruzamentos(revisao, ctx, proprias) == (None, regras.MOTIVO_TETO_TEMPO)
 
 
-def test_cruzamento_com_falha_da_consulta_devolve_motivo_e_a_transacao_segue_usavel(mundo, monkeypatch):
-    # Falha controlada do SELECT (cancelamento pelo banco não é reproduzível de forma determinística): o motivo sai e a
-    # transação do chamador segue usável.
+def _avaliar_com_sono(segundos):
+    """Substitui `_avaliar` por uma consulta que dorme depois de fixar 50 ms de timeout local: com `segundos` acima de 0.05,
+    o PostgreSQL cancela a instrução (SQLSTATE 57014). Com 0, termina dentro do prazo (controle)."""
+    def avaliar(_regra, _ctx):
+        with connection.cursor() as consulta:
+            consulta.execute("SELECT set_config('statement_timeout', '50', true)")
+            consulta.execute('SELECT pg_sleep(%s)', [segundos])
+        return regras._atendido()
+    return avaliar
+
+
+def test_pg_sleep_passa_do_timeout_local_e_o_banco_cancela_com_57014(mundo):
+    _duas_matriculas_sobrepostas(mundo)
+    with transaction.atomic():
+        with pytest.raises(DatabaseError) as erro:
+            with transaction.atomic(), connection.cursor() as consulta:
+                consulta.execute("SELECT set_config('statement_timeout', '50', true)")
+                consulta.execute('SELECT pg_sleep(2)')
+        assert getattr(erro.value.__cause__, 'sqlstate', None) == '57014'
+        with connection.cursor() as consulta:  # a transação externa segue usável depois do cancelamento
+            consulta.execute('SELECT 1')
+            assert consulta.fetchone() == (1,)
+
+
+def test_consulta_cancelada_pelo_banco_vira_nao_verificado_e_a_consulta_seguinte_funciona(mundo, monkeypatch):
     revisao, _regra = _duas_matriculas_sobrepostas(mundo)
     ctx = regras._contexto(mundo.pessoa, revisao, {})
-    proprias = [f for f in ctx.feicoes if f.camada_esperada_id is not None]
+    with transaction.atomic():
+        monkeypatch.setattr(regras, '_avaliar', _avaliar_com_sono(2))
+        resultado = regras._resultado_da_regra(None, ctx)
+        assert (resultado.estado, resultado.transitorio) == (regras.NAO_VERIFICADO, True)
+        assert resultado.motivo == 'erro ao avaliar a regra (OperationalError)'
+        assert ItemRevisao.objects.filter(revisao=revisao).exists()  # o savepoint desfez só a regra
+        monkeypatch.setattr(regras, '_avaliar', _avaliar_com_sono(0))  # controle: a instrução termina dentro do prazo
+        assert regras._resultado_da_regra(None, ctx).estado == regras.ATENDIDO
+
+
+@pytest.mark.django_db
+def test_prazo_que_passa_na_limpeza_do_savepoint_vira_teto_de_tempo(monkeypatch):
+    relogio = {'agora': 0.0}
+    monkeypatch.setattr(regras, '_agora', lambda: relogio['agora'])
 
     @contextmanager
-    def cancela(_ctx):
-        raise DatabaseError('canceling statement due to statement timeout')
-        yield  # pragma: no cover  (o corpo nunca roda; a falha sai na entrada)
+    def limpeza_passa_do_prazo(_ctx):
+        yield
+        relogio['agora'] = 11.0  # a saída do savepoint e a restauração do timeout passam do prazo (10.0)
 
-    monkeypatch.setattr(regras, '_limite_de_tempo', cancela)
-    with transaction.atomic():
-        linhas, motivo = regras._cruzamentos(revisao, ctx, proprias)
-        assert linhas is None
-        assert motivo == 'cruzamento com outras matrículas não concluiu: prazo, teto ou escopo'
-        assert ItemRevisao.objects.filter(revisao=revisao).exists()  # a transação segue utilizável
+    monkeypatch.setattr(regras, '_limite_de_tempo', limpeza_passa_do_prazo)
+    monkeypatch.setattr(regras, '_avaliar', lambda _regra, _ctx: regras._atendido())
+    resultado = regras._resultado_da_regra(None, SimpleNamespace(prazo=10.0))
+    assert (resultado.estado, resultado.transitorio, resultado.motivo) == (
+        regras.NAO_VERIFICADO, True, regras.MOTIVO_TETO_TEMPO)
+
+
+@pytest.mark.django_db
+def test_prazo_que_termina_dentro_da_limpeza_preserva_o_resultado(monkeypatch):
+    monkeypatch.setattr(regras, '_agora', lambda: 0.0)
+
+    @contextmanager
+    def limpeza_dentro_do_prazo(_ctx):
+        yield
+
+    monkeypatch.setattr(regras, '_limite_de_tempo', limpeza_dentro_do_prazo)
+    monkeypatch.setattr(regras, '_avaliar', lambda _regra, _ctx: regras._atendido())
+    assert regras._resultado_da_regra(None, SimpleNamespace(prazo=10.0)).estado == regras.ATENDIDO
+
+
+@pytest.mark.django_db
+def test_teto_levantado_no_meio_da_regra_vira_teto_de_tempo(monkeypatch):
+    relogio = {'agora': 0.0}
+    monkeypatch.setattr(regras, '_agora', lambda: relogio['agora'])
+
+    @contextmanager
+    def limite_vazio(_ctx):
+        yield
+
+    def avalia_e_passa_do_prazo(_regra, _ctx):
+        relogio['agora'] = 11.0
+        raise regras._TetoDeTempo()
+
+    monkeypatch.setattr(regras, '_limite_de_tempo', limite_vazio)
+    monkeypatch.setattr(regras, '_avaliar', avalia_e_passa_do_prazo)
+    resultado = regras._resultado_da_regra(None, SimpleNamespace(prazo=10.0))
+    assert (resultado.estado, resultado.motivo) == (regras.NAO_VERIFICADO, regras.MOTIVO_TETO_TEMPO)
+
+
+@pytest.mark.django_db
+def test_cada_consulta_de_area_reaplica_o_prazo_restante(mundo, monkeypatch):
+    revisao, _regra = _duas_matriculas_sobrepostas(mundo)
+    ctx = regras._contexto(mundo.pessoa, revisao, {})
+    chamadas = []
+    real = regras._aplicar_prazo
+
+    def conta(prazo_ctx):
+        chamadas.append(prazo_ctx)
+        real(prazo_ctx)
+
+    monkeypatch.setattr(regras, '_aplicar_prazo', conta)
+    ids = [f.id for f in ctx.feicoes]
+    assert regras._comparar_areas(ids, ids, 1, ctx).estado == regras.ATENDIDO
+    assert len(chamadas) == 2  # uma por lado da comparação: cada consulta de área recebe o prazo do momento
+
+
+def test_prazo_esgotado_antes_da_area_levanta_teto_sem_consultar(monkeypatch):
+    monkeypatch.setattr(regras, '_agora', lambda: 5.0)
+    with pytest.raises(regras._TetoDeTempo):
+        regras._area_uniao([1], SimpleNamespace(prazo=5.0))
 
 
 def test_teto_de_pares_so_vale_para_as_feicoes_da_regra(mundo, fabrica_pessoa, conceder_direto, settings):
@@ -1072,7 +1163,8 @@ def test_divergencia_com_teto_de_pares_e_transitoria_e_nao_reaproveitada(mundo, 
 
     settings.REGRAS_TETO_PARES = 1000
     completa = regras.execucao_vigente(admin, _revisao(mundo))
-    assert incompleta is not None and completa is not None
+    assert incompleta is not None
+    assert completa is not None
     assert completa.pk != incompleta.pk  # a incompleta não é reaproveitada
     assert regras.MOTIVO_TETO_SOBREPOSICAO not in _resultado(completa, 'area').motivo
     assert 'transitorio' not in _resultado(completa, 'area').detalhe

@@ -13,6 +13,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.test import Client
 
 from catalogo.area import resolver_divisao
+from catalogo import regras
 from catalogo.atributos import atributos_visiveis, nomes_lidos
 from catalogo.exportacao_area import exportar_area
 from catalogo.envios import criar_envio
@@ -127,6 +128,37 @@ def test_padrao_sem_categoria_na_empresa_deixa_a_coluna_restrita(mundo, cenario)
 
 
 # --- exportação (R34, R16) ---------------------------------------------------------------------------------------------
+
+# --- Resultado de regra sobre coluna restrita (R34): quem não lê a coluna não vê nome, contagem nem grupo dela -----------
+
+def _regra_de_unicidade_na_coluna_restrita(mundo, cenario):
+    """Duas feições com o mesmo valor da coluna restrita: a unicidade acusa grupo repetido, com os ids das feições."""
+    feicao(mundo.versao, sub_area=cenario.t1, valores={COLUNA_COMUM: 'milho', COLUNA_PESSOAL: VALOR_PESSOAL})
+    regra = regras.Regra.objects.create(empresa=cenario.x, codigo='uni_titular', versao=1, tipo='unicidade',
+                                        parametros={'atributo': COLUNA_PESSOAL}, severidade='alerta_de_regra')
+    revisao = ItemRevisao.objects.get(camada=mundo.camada).revisao
+    regras.executar_regras(mundo.admin, revisao, [regra])
+
+
+def test_regra_sobre_coluna_restrita_sem_leitura_nao_mostra_nome_nem_grupo(mundo, cenario):
+    _regra_de_unicidade_na_coluna_restrita(mundo, cenario)
+    itens = regras.resultados_da_fazenda(mundo.tecnica, cenario.f1)
+    assert [(item['motivo'], item['detalhe'], item['fora_do_seu_alcance']) for item in itens] == [
+        (regras.MOTIVO_ATRIBUTO_RESTRITO, {}, 0)]
+    assert COLUNA_PESSOAL not in json.dumps(itens)
+
+
+def test_regra_sobre_coluna_restrita_com_categoria_mostra_o_grupo(mundo, cenario):
+    _regra_de_unicidade_na_coluna_restrita(mundo, cenario)
+    com_categoria = regras.resultados_da_fazenda(mundo.tecnica_com_categoria, cenario.f1)
+    assert len(com_categoria) == 1
+    assert 'repetido' in com_categoria[0]['motivo']
+    # A unicidade grava o grupo dentro de `modos` (regras._unicidade -> _agregar), não no topo do detalhe.
+    grupos = com_categoria[0]['detalhe']['modos'][0]['grupos']
+    assert len(grupos) == 1 and len(grupos[0]) == 2
+    administrador = regras.resultados_da_fazenda(mundo.admin, cenario.f1)
+    assert 'repetido' in administrador[0]['motivo']
+
 
 def test_exportacao_nao_sai_com_a_coluna_restrita_para_quem_nao_le(mundo, divisao_com_cultura_restrita):
     colecao = exportar_area(mundo.tecnica, mundo.estudo, 'divisao')

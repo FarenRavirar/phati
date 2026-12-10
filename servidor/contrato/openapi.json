@@ -393,6 +393,17 @@
             ],
             "title": "Camada Id"
           },
+          "chave_excecao": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chave Excecao"
+          },
           "coluna_cultura": {
             "anyOf": [
               {
@@ -415,9 +426,31 @@
             ],
             "title": "Coluna No"
           },
+          "entrada_hash_vista": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrada Hash Vista"
+          },
           "estudo_id": {
             "title": "Estudo Id",
             "type": "integer"
+          },
+          "justificativa_excecao": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Justificativa Excecao"
           },
           "limite": {
             "anyOf": [

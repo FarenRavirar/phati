@@ -10,14 +10,20 @@ RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # Limites de recursos do host (scripts/turbo/limites.js): único ponto, calculado do host e sobrescrevível por PHATI_TESTES_*.
 # Exporta PHATI_LIMITE_* (cota de CPU e memória dos testes, folga do sistema, timeout e os limites do banco descartável).
-LIMITES_SH="$(node "$RAIZ/scripts/turbo/limites.js")" || { echo "limites de recursos recusados (ver mensagem acima)" >&2; exit 1; }
-eval "$LIMITES_SH"
+# Não roda no source: só quem usa os limites chama carregar_limites (o runner de testes Python, logo após o source).
+carregar_limites() {
+  local limites_sh
+  limites_sh="$(node "$RAIZ/scripts/turbo/limites.js")" || { echo "limites de recursos recusados (ver mensagem acima)" >&2; return 1; }
+  eval "$limites_sh"
+}
 
 # Semáforo de vagas (PHATI_LIMITE_VAGAS corridas ao mesmo tempo). Cada vaga é um flock num arquivo; o fd fica aberto no
 # processo e o kernel solta o lock ao morrer, sem arquivo de estado a limpar. Espera até PHATI_LIMITE_ESPERA_SEG e,
 # sem vaga no prazo, recusa com rc 5. Fonte: flock(1) (util-linux) e flock(2). Sem systemd, o contêiner fica fora do scope:
 # por isso a cota por corrida é a total dividida pelas vagas (limites.js), não uma slice.
 adquirir_vaga() {
+  : "${PHATI_LIMITE_VAGAS:?carregar_limites antes de adquirir_vaga: PHATI_LIMITE_VAGAS ausente}"
+  : "${PHATI_LIMITE_ESPERA_SEG:?carregar_limites antes de adquirir_vaga: PHATI_LIMITE_ESPERA_SEG ausente}"
   local pasta="${PHATI_TESTES_VAGAS_DIR:-/tmp/phati-testes-vagas}" i fd fim
   mkdir -p "$pasta"
   fim=$(( $(date +%s) + PHATI_LIMITE_ESPERA_SEG ))
@@ -36,6 +42,15 @@ adquirir_vaga() {
     fi
     sleep 1
   done
+}
+
+# Fecha o fd da vaga neste processo. Chamar no início de filho em segundo plano (heartbeat, watchdog) e de comando longo
+# (build): sem isso o filho herda o flock e o segura depois que o supervisor morre. Fecha só no processo que chama.
+fechar_vaga_herdada() {
+  if [[ "${VAGA_FD:-}" =~ ^[0-9]+$ ]]; then
+    eval "exec ${VAGA_FD}>&-"
+  fi
+  return 0
 }
 
 resolver_python() {
@@ -87,9 +102,9 @@ garantir_imagem() {
     return 0
   fi
   echo "[testes-python] AVISO: construindo imagem $tag (cache miss; cota --cpu-quota=50000 no build). Pode levar minutos." >&2
-  ( while sleep 30; do echo "[testes-python] build em andamento $(date +%T) carga=$(cut -d' ' -f1-3 /proc/loadavg)" >&2; done ) &
+  ( fechar_vaga_herdada; while sleep 30; do echo "[testes-python] build em andamento $(date +%T) carga=$(cut -d' ' -f1-3 /proc/loadavg)" >&2; done ) &
   heartbeat=$!
-  docker build --quiet --cpu-quota=50000 --tag "$tag" "$contexto" >/dev/null || rc=$?
+  ( fechar_vaga_herdada; docker build --quiet --cpu-quota=50000 --tag "$tag" "$contexto" >/dev/null ) || rc=$?
   # Enquanto o pai ainda está ativo: encerra os filhos do heartbeat (o `sleep 30`), depois o próprio, e espera a colheita.
   pkill -P "$heartbeat" 2>/dev/null || true
   kill "$heartbeat" 2>/dev/null || true
@@ -155,6 +170,7 @@ subir_banco_descartavel() {
 
 # Prazo próprio da corrida: agora + timeout da corrida + folga. Gravado como label phati.teste.prazo em cada contêiner.
 prazo_da_corrida() {
+  : "${PHATI_LIMITE_TIMEOUT_SEG:?carregar_limites antes de prazo_da_corrida: PHATI_LIMITE_TIMEOUT_SEG ausente}"
   echo $(( $(date +%s) + PHATI_LIMITE_TIMEOUT_SEG + 300 ))
 }
 

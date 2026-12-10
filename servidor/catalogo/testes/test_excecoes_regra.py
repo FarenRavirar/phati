@@ -337,6 +337,19 @@ def test_reenvio_da_mesma_chave_devolve_a_mesma_excecao(mundo):
 
 
 def test_outra_chave_para_o_mesmo_resultado_devolve_a_excecao_existente(mundo):
+    # Duas chaves distintas no reenvio: a nova não acha exceção, e o resultado já aceito devolve a gravada (uma linha só).
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    resultado = _resultado(mundo, 'alerta_matricula')
+    primeira = modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, resultado.pk, 'Primeira',
+                                                chave_envio='11111111-1111-4111-8111-111111111111')
+    segunda = modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, resultado.pk, 'Segunda',
+                                               chave_envio='22222222-2222-4222-8222-222222222222')
+    assert segunda.pk == primeira.pk
+    assert ExcecaoRegra.objects.count() == 1
+
+
+def test_mesmo_resultado_sem_chave_de_envio_devolve_a_excecao_existente(mundo):
     _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
     _execucao(mundo)
     resultado = _resultado(mundo, 'alerta_matricula')
@@ -653,6 +666,36 @@ def test_mudar_a_obrigatoriedade_muda_a_entrada_da_execucao(mundo):
     antes = execucao.entrada_hash
     CamadaEsperada.objects.filter(pk=apr.pk).update(obrigatoriedade='opcional')
     assert motor.hash_da_entrada_atual(mundo.admin, mundo.revisao) != antes
+
+
+def test_teto_de_feicoes_excedido_nao_esconde_camada_obrigatoria_ausente(mundo, settings):
+    # Teto negativo: `count > -1` é sempre verdadeiro, então o teto está excedido sem depender das feições do fixture.
+    settings.REGRAS_TETO_FEICOES = -1
+    _camada_esperada(mundo, 'APR', 'obrigatoria')
+    _regra_de_presenca(mundo)
+    _execucao(mundo)
+    resultado = _resultado(mundo, 'presenca_obrigatorias')
+    assert resultado.estado == 'nao_atendido'
+    assert 'transitorio' not in resultado.detalhe  # falha de camada não é teto de execução: reaproveitável
+    assert 'APR' in resultado.motivo
+
+
+def test_teto_de_feicoes_excedido_com_camada_opcional_ausente_fica_atendido(mundo, settings):
+    settings.REGRAS_TETO_FEICOES = -1
+    _camada_esperada(mundo, 'OPC', 'opcional')
+    _regra_de_presenca(mundo)
+    _execucao(mundo)
+    assert _resultado(mundo, 'presenca_obrigatorias').estado == 'atendido'
+
+
+def test_teto_de_feicoes_excedido_segue_transitorio_para_regra_que_le_feicao(mundo, settings):
+    # Controle: a regra de atributo continua dependendo das feições; com o teto excedido ela não é avaliada (transitória).
+    settings.REGRAS_TETO_FEICOES = -1
+    _regra(mundo, 'atr_mat', 'alerta_de_regra', tipo='atributo', parametros={'atributo': 'matricula'})
+    _execucao(mundo)
+    resultado = _resultado(mundo, 'atr_mat')
+    assert resultado.estado == 'nao_verificado'
+    assert resultado.detalhe.get('transitorio') is True
 
 
 @pytest.mark.django_db(transaction=True)

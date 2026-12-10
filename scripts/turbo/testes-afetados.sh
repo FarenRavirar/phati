@@ -81,6 +81,18 @@ if [[ "${PHATI_AFETADOS_PLANO:-0}" == 1 ]]; then
   exit 0
 fi
 
+# Pausa do gate de complexidade (complexidade.js, `pausaDe`): com a chave, o teste dele sai da lista node, como no testes:node.
+if node -e 'const { pausaDe } = require(process.argv[1]); process.exit(pausaDe(process.argv[2]) ? 0 : 1)' "$RAIZ/scripts/turbo/complexidade.js" "$RAIZ"; then
+  if (( ${#js[@]} > 0 )); then
+    mantidos=()
+    for arq in "${js[@]}"; do
+      [[ "$arq" == scripts/turbo/complexidade.test.js ]] || mantidos+=("$arq")
+    done
+    js=()
+    if (( ${#mantidos[@]} > 0 )); then js=("${mantidos[@]}"); fi
+  fi
+fi
+
 # Ordem: pytest pareado, node pareado, navegador só dos specs alterados, tipos quando há Python.
 status=0
 if (( ${#py[@]} > 0 )); then

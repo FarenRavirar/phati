@@ -196,3 +196,32 @@ test('integração: função antiga acima do teto, sem mudança, não reprova me
   fs.appendFileSync(path.join(dir, 'm.py'), `\n\n${funcaoComIfs('pequena', 15)}`);
   assert.equal(executar({ raiz: dir, base: 'HEAD', binario: BINARIO, arquivos: ['m.py'] }), 0);
 });
+
+// --- CLI (bloco require.main): uma cópia do script num diretório temporário, nunca o repositório real ---
+// A pausa sai antes de qualquer consulta ao Git; sem a chave, a mesma base inexistente cai no caminho do Git (sai 2).
+function cliEmRepo(raiz) {
+  fs.mkdirSync(path.join(raiz, 'scripts', 'turbo'), { recursive: true });
+  const copia = path.join(raiz, 'scripts', 'turbo', 'complexidade.js');
+  fs.copyFileSync(path.join(__dirname, 'complexidade.js'), copia);
+  return copia;
+}
+
+test('CLI com a chave de pausa: imprime a mensagem e sai 0, mesmo com base inexistente (antes do Git)', () => {
+  const raiz = pastaTemporaria('complexidade-cli-pausa-');
+  const copia = cliEmRepo(raiz);
+  fs.mkdirSync(path.join(raiz, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(raiz, ARQUIVO_PAUSA), '');
+  const r = spawnSync(process.execPath, [copia], { encoding: 'utf8', env: { ...process.env, PHATI_BASE: 'origin/nao-existe' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /complexidade PAUSADA pelo mantenedor/);
+});
+
+test('CLI sem a chave: a mesma base inexistente sai 2 e não diz que está pausada', () => {
+  const raiz = pastaTemporaria('complexidade-cli-sem-pausa-');
+  const copia = cliEmRepo(raiz);
+  execFileSync('git', ['-C', raiz, 'init', '-q']);
+  const r = spawnSync(process.execPath, [copia], { encoding: 'utf8', env: { ...process.env, PHATI_BASE: 'origin/nao-existe' } });
+  assert.equal(r.status, 2, r.stdout);
+  assert.match(r.stderr, /git não leu as alterações contra origin\/nao-existe/);
+  assert.doesNotMatch(r.stdout, /PAUSADA/);
+});

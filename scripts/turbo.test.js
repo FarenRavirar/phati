@@ -304,6 +304,7 @@ exit 0
     const script = `
       set -euo pipefail
       source "$1"
+      carregar_limites
       limpar() { derrubar_banco_descartavel; }
       trap limpar EXIT
       subir_banco_descartavel regressao
@@ -349,6 +350,7 @@ exit 0
     const script = `
       set -euo pipefail
       source "$1"
+      carregar_limites
       limpar() { derrubar_banco_descartavel; }
       trap limpar EXIT
       subir_banco_descartavel prontidao
@@ -751,6 +753,91 @@ exit 0
     assert.equal(status, 143, 'SIGTERM deveria encerrar com 143');
     const chamadas = fs.readFileSync(log, 'utf8');
     assert.doesNotMatch(chamadas, /--name phati-teste-turbo-pytest-runner-/, 'o runner iniciou depois do sinal');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+// Fixture do runner com docker, stat e (opcional) systemd-run falsos: o build dura pouco e o runner não toca o host.
+function montarRunnerFalso(pasta) {
+  const bin = path.join(pasta, 'bin');
+  prepararScripts(pasta);
+  fs.mkdirSync(bin);
+  fs.mkdirSync(path.join(pasta, 'servidor', 'banco'), { recursive: true });
+  fs.writeFileSync(path.join(pasta, 'servidor', 'compose.yaml'), 'services:\n  nginx:\n    image: nginx:1.27-alpine\n');
+  fs.mkdirSync(path.join(pasta, 'tmp'));
+  executavel(path.join(bin, 'docker'), `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "$1" in
+  image) case "$*" in *phati-teste-turbo-pytest-runner*) exit 1 ;; esac ;;
+  build) sleep "\${FAKE_BUILD_SLEEP:-0.6}" ;;
+  port) printf '127.0.0.1:54321\\n' ;;
+esac
+exit 0
+`);
+  executavel(path.join(bin, 'stat'), '#!/usr/bin/env bash\nprintf \'0\\n\'\n');
+  return bin;
+}
+
+function iniciarRunnerFalso(pasta, bin, log, extra = {}) {
+  return spawn('bash', ['scripts/turbo/testes-python.sh'], {
+    cwd: pasta,
+    env: {
+      ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log,
+      PHATI_CARGA_LOAD1: '0', ...extra,
+    },
+  });
+}
+
+// Espera o primeiro build aparecer no log do docker falso (o build é a 1ª chamada que o runner faz ao docker).
+async function esperarBuild(log, filho, erro) {
+  const inicio = Date.now();
+  while (!(fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes('build'))) {
+    if (Date.now() - inicio > 3000) throw new Error(`o primeiro build não começou: ${erro()}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return filho;
+}
+
+test('testes-python.sh encerra no SIGHUP com 129, faz a limpeza por label e não inicia o runner', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-hup-'));
+  const log = path.join(pasta, 'docker.log');
+  try {
+    const bin = montarRunnerFalso(pasta);
+    let erro = '';
+    const filho = iniciarRunnerFalso(pasta, bin, log, { FAKE_BUILD_SLEEP: '0.6' });
+    filho.stderr.on('data', (parte) => { erro += parte; });
+    await esperarBuild(log, filho, () => erro);
+    filho.kill('SIGHUP');
+    const status = await new Promise((resolve) => filho.on('close', resolve));
+    assert.equal(status, 129, `SIGHUP deveria encerrar com 129: ${erro}`);
+    const chamadas = fs.readFileSync(log, 'utf8');
+    assert.match(chamadas, /ps -aq --filter label=phati\.teste=/, 'a limpeza por label não rodou');
+    assert.doesNotMatch(chamadas, /--name phati-teste-turbo-pytest-runner-/, 'o runner iniciou depois do sinal');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('testes-python.sh: sonda systemd-run --user --scope --quiet true falha, e o fallback sem unidade roda o pytest direto', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-sonda-'));
+  const log = path.join(pasta, 'docker.log');
+  const sistema = path.join(pasta, 'systemd.log');
+  try {
+    const bin = montarRunnerFalso(pasta);
+    // systemd-run falso: registra a chamada e sai 1, como um host sem o gerenciador de usuário.
+    executavel(path.join(bin, 'systemd-run'), '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$FAKE_SYSTEMD_LOG"\nexit 1\n');
+    let saida = '';
+    let erro = '';
+    const filho = iniciarRunnerFalso(pasta, bin, log, { FAKE_SYSTEMD_LOG: sistema, FAKE_BUILD_SLEEP: '0' });
+    filho.stdout.on('data', (parte) => { saida += parte; });
+    filho.stderr.on('data', (parte) => { erro += parte; });
+    const status = await new Promise((resolve) => filho.on('close', resolve));
+    assert.equal(status, 0, erro);
+    assert.match(saida, /mecanismo: docker --cpus\/--cpu-shares\/--memory, nice -n 10, timeout \(systemd-run --user indisponível/);
+    // Só a sonda foi chamada: nenhuma unidade (--unit) foi criada.
+    assert.deepEqual(fs.readFileSync(sistema, 'utf8').trim().split('\n'), ['--user --scope --quiet true']);
+    assert.match(fs.readFileSync(log, 'utf8'), /run --rm --name phati-teste-turbo-pytest-runner-/, 'o pytest não foi rodado no fallback');
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }

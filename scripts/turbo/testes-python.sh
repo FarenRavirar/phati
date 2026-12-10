@@ -4,6 +4,8 @@
 # são gerados na hora; nada é impresso. O Docker fica disponível para os testes marcados `docker` (compose e nginx).
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+# Limites do host (limites.js) só para o runner: o source da lib não os calcula, então outros consumidores não os herdam.
+carregar_limites || exit 1
 # Trava da suíte (AGENTS.md §Testes): sem CI, sem alvo e sem PHATI_SUITE_LOCAL=mantenedor, recusa antes de subir o banco.
 node "$RAIZ/scripts/turbo/trava-suite.js" --checar -- "$@"
 
@@ -74,7 +76,7 @@ if [[ -z "${PHATI_DENTRO_UNIDADE:-}" ]]; then
   if systemd-run --user --scope --quiet true >/dev/null 2>&1; then
     UNIDADE_SYSTEMD="phati-testes-python-${PHATI_RUN_ID}.scope"
   fi
-  vigiar_pai "$$" "$UNIDADE_SYSTEMD" "$PHATI_RUN_ID" >/dev/null 2>&1 &
+  ( fechar_vaga_herdada; vigiar_pai "$$" "$UNIDADE_SYSTEMD" "$PHATI_RUN_ID" ) >/dev/null 2>&1 &
   WATCHDOG_PID=$!
 fi
 
@@ -101,11 +103,13 @@ else
   echo "[testes-python] mecanismo: docker --cpus/--cpu-shares/--memory, nice -n 10, timeout (systemd-run --user indisponível: sem watchdog de unidade e sem CPUWeight)"
 fi
 
-subir_banco_descartavel pytest
-
 # Imagem do servidor com as dependências de teste e as bibliotecas geoespaciais do sistema (mesma do compose/CI).
+# Antes do banco: o prazo do banco (label phati.teste.prazo, gravado no docker run) não pode esperar um build longo,
+# senão o reaper remove o banco no meio da corrida.
 IMAGEM="phati-teste-turbo-pytest-runner:$(hash_do_contexto "$RAIZ/servidor")"
 garantir_imagem "$IMAGEM" "$RAIZ/servidor"
+
+subir_banco_descartavel pytest
 
 # `test_nginx_alvo` roda `docker run --pull never` com a referência fixada no compose: no CI a imagem ainda não existe.
 # Puxa só quando falta; localmente a presença é conferida sem rede.
@@ -148,6 +152,7 @@ chmod 600 "$TEMP_ENV"
 
 # Heartbeat: uma linha a cada 30 s enquanto o pytest roda, para não parecer travado (PID guardado para limpeza).
 (
+  fechar_vaga_herdada
   while sleep 30; do
     echo "[testes-python] em execução $(date +%T) carga=$(cut -d' ' -f1-3 /proc/loadavg) contêiner=$RUNNER_CONTEINER"
   done

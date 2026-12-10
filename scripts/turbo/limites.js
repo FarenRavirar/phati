@@ -80,7 +80,7 @@ function cotaDeCpu(base, fracao) {
   const bruto = base * fracao;
   const cpus = Math.round(bruto * 100) / 100;
   const cotaPct = Math.round(cpus * 100);
-  if (!(cotaPct >= 1) || Math.abs(cpus - bruto) > bruto * 0.05) {
+  if (Number.isNaN(cotaPct) || cotaPct < 1 || Math.abs(cpus - bruto) > bruto * 0.05) {
     throw new Error(`PHATI_TESTES_FRACAO_CPU=${fracao} dá cota de ${bruto.toFixed(4)} núcleos, não representável em centésimos (mínimo 0,01): recusado`);
   }
   return { cpus, cotaPct };
@@ -96,7 +96,7 @@ function timeoutDoEnv(env) {
 function cotaPorCorrida(cpusTotal, vagas) {
   const cpus = Math.round((cpusTotal / vagas) * 100) / 100;
   const cotaPct = Math.round(cpus * 100);
-  if (!(cotaPct >= 1)) {
+  if (Number.isNaN(cotaPct) || cotaPct < 1) {
     throw new Error(`PHATI_TESTES_VAGAS=${vagas} divide a cota de ${cpusTotal} núcleos em cota menor que 0,01 por corrida: recusado`);
   }
   return { cpus, cotaPct };

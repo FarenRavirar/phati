@@ -32,6 +32,7 @@ from django.db.models import Max
 from django.utils import timezone
 from psycopg import sql
 
+from catalogo import atributos
 from catalogo.alcance import alcance_de_feicoes_em_lote, revisoes_atuais
 from catalogo.cobertura import (
     ATENDIDO, NAO_ATENDIDO, NAO_VERIFICADO, algum_toca, isentos_por_par_declarado, pares_sobrepostos, verificar_cobertura,
@@ -428,6 +429,8 @@ def _geometria_invalida(regra, ctx):
 
 
 def _avaliar(regra, ctx):
+    if regra.tipo == 'presenca':  # não lê feições: a ausência de camada obrigatória vale mesmo com teto de feições excedido
+        return _presenca(regra, ctx)
     if ctx.excedeu:
         return _transitorio(ctx.excedeu)
     if _agora() >= ctx.prazo:
@@ -439,17 +442,32 @@ def _avaliar(regra, ctx):
     return falha if falha is not None else avaliador(regra, ctx)
 
 
+class _TetoDeTempo(Exception):
+    """Prazo da execução esgotado antes de uma consulta: `_resultado_da_regra` a converte em teto de tempo (transitório)."""
+
+
+def _aplicar_prazo(ctx):
+    """`statement_timeout` = prazo restante a partir de agora, até o fim da transação ou do savepoint (`set_config(..., true)`).
+    Chamada antes de cada consulta de área (CodeRabbit R3): cada uma recebe o restante do momento, não o do início da regra.
+    Prazo esgotado não executa a consulta: levanta `_TetoDeTempo`."""
+    restante = ctx.prazo - _agora()
+    if restante <= 0:
+        raise _TetoDeTempo()
+    restante_ms = max(1, int(restante * 1000))  # inteiro calculado aqui, não entrada do usuário
+    with connection.cursor() as consulta:
+        consulta.execute("SELECT set_config('statement_timeout', %s, true)", [str(restante_ms)])
+
+
 @contextmanager
 def _limite_de_tempo(ctx):
-    """`statement_timeout` = prazo restante, só até o fim da transação ou do savepoint (`set_config(..., true)`). Ao sair,
+    """`statement_timeout` = prazo restante (`_aplicar_prazo`), só até o fim da transação ou do savepoint. Ao sair,
     volta ao valor anterior da conexão, não ao DEFAULT. Falha na restauração não substitui a falha do corpo, e não é tentada
     em conexão inutilizável (o savepoint de quem chama desfaz o ajuste)."""
-    restante_ms = max(1, int((ctx.prazo - _agora()) * 1000))  # inteiro calculado aqui, não entrada do usuário
     with connection.cursor() as consulta:
         consulta.execute("SELECT current_setting('statement_timeout')")
         anterior = consulta.fetchone()[0]
-        consulta.execute("SELECT set_config('statement_timeout', %s, true)", [str(restante_ms)])
     try:
+        _aplicar_prazo(ctx)
         yield
     finally:
         if connection.is_usable():
@@ -466,9 +484,10 @@ def _resultado_da_regra(regra, ctx):
     try:
         with transaction.atomic(), _limite_de_tempo(ctx):
             resultado = _avaliar(regra, ctx)
-            if _agora() >= ctx.prazo:
-                return _transitorio(MOTIVO_TETO_TEMPO)
-            return resultado
+        # Depois da saída do savepoint e da restauração do timeout: a limpeza também conta no prazo (CodeRabbit).
+        if _agora() >= ctx.prazo:
+            return _transitorio(MOTIVO_TETO_TEMPO)
+        return resultado
     except Exception as erro:
         if _agora() >= ctx.prazo:
             return _transitorio(MOTIVO_TETO_TEMPO)
@@ -546,8 +565,10 @@ def _quadro(regra, ctx):
     return _atendido()
 
 
-def _area_uniao(ids):
-    """Área em m² da união das feições, no geography (elipsoide WGS84). `None` se não houver geometria."""
+def _area_uniao(ids, ctx):
+    """Área em m² da união das feições, no geography (elipsoide WGS84). `None` se não houver geometria. Reaplica o prazo
+    restante antes da consulta (`_aplicar_prazo`); prazo esgotado levanta `_TetoDeTempo`."""
+    _aplicar_prazo(ctx)
     with connection.cursor() as consulta:
         consulta.execute(
             sql.SQL('SELECT ST_Area(ST_Union(geometria)::geography) FROM {tabela} WHERE id = ANY(%s)').format(
@@ -564,10 +585,11 @@ def _motivo_das_datas(siglas, ctx):
     return 'datas de referência divergentes entre camadas' if len(datas) > 1 else ''
 
 
-def _comparar_areas(ids_alvo, ids_soma, tolerancia):
+def _comparar_areas(ids_alvo, ids_soma, tolerancia, ctx):
     """Soma contra soma (R14, R15): cada lado é a união das suas feições (classe sobreposta entra uma vez, decisão 24).
     `tolerancia` é área em m² (a área é m²; R18 diz "em metros", divergência listada no gate T2.7g de `tasks.md`)."""
-    area_alvo, area_soma = _area_uniao(ids_alvo), _area_uniao(ids_soma)
+    area_alvo = _area_uniao(ids_alvo, ctx)
+    area_soma = _area_uniao(ids_soma, ctx)
     if area_alvo is None or area_soma is None:
         return _nao_verificado('área não calculada')
     diferenca = abs(area_alvo - area_soma)
@@ -626,7 +648,7 @@ def _fechamento(regra, ctx):
         return falha
     ids_alvo = [f.id for f in _feicoes_por_siglas(ctx, _alvos(p))]
     ids_soma = [f.id for f in _feicoes_por_siglas(ctx, p['soma'])]
-    return _agregar([_comparar_areas(ids_alvo, ids_soma, p['tolerancia']), _checar_sobreposicao(p, ctx)])
+    return _agregar([_comparar_areas(ids_alvo, ids_soma, p['tolerancia'], ctx), _checar_sobreposicao(p, ctx)])
 
 
 def _pares_declarados_na_soma(p, ctx):
@@ -757,6 +779,8 @@ def _cruzamentos(revisao, ctx, proprias):
                  [f.camada_esperada_id for f in proprias], limite + 1],
             )
             linhas = [tuple(linha) for linha in consulta.fetchall()]
+    except _TetoDeTempo:  # prazo esgotado antes da consulta (`_aplicar_prazo`): a leitura não terminou
+        return None, MOTIVO_TETO_TEMPO
     except DatabaseError:
         return None, 'cruzamento com outras matrículas não concluiu: prazo, teto ou escopo'
     if _agora() >= ctx.prazo:
@@ -954,10 +978,38 @@ def _feicoes_que_a_pessoa_le(pessoa, ids):
     return {pk for pk, fazenda_id, sub_area_id in linhas if _no_alcance_da_fazenda(alcances, fazenda_id, sub_area_id)}
 
 
+MOTIVO_ATRIBUTO_RESTRITO = 'regra sobre atributo restrito'
+
+
+def _feicoes_com_coluna_oculta(pessoa, resultados):
+    """Ids de feição cuja coluna (`parametros['atributo']` da regra) a pessoa não lê no nó dela. Mesma decisão de
+    `lidas_com_vinculo`, por nó (spec 017 R34): a restrição sai de `lidos_por_no` com o nome da regra."""
+    ocultas, lidos_por_versao = set(), {}
+    for resultado in resultados:
+        nome = resultado.regra.parametros.get('atributo')
+        ids = _ids_do_detalhe(resultado.detalhe)
+        if nome is None or not ids:
+            continue
+        for feicao in Feicao.objects.filter(pk__in=ids).select_related('versao'):
+            chave = (feicao.versao_id, nome)
+            if chave not in lidos_por_versao:
+                lidos_por_versao[chave] = atributos.lidos_por_no(pessoa, feicao.versao, [nome])
+            if nome not in lidos_por_versao[chave].get(feicao.sub_area_id, frozenset()):
+                ocultas.add(feicao.pk)
+    return ocultas
+
+
+def _neutralizar_coluna_restrita(detalhe):
+    """Regra sobre coluna que a pessoa não lê: sem nome, sem contagem e sem grupo; motivo neutro. Só o indicador de falha
+    (`transitorio`) segue, porque é flag, não dado da feição."""
+    return {'transitorio': True} if detalhe.get('transitorio') else {}
+
+
 def resultados_da_fazenda(pessoa, fazenda):
     """Resultados da última execução de cada revisão atual da fazenda (R9, R52). A revisão em análise entra só para quem
     tem `ver_revisao_em_analise` (`revisoes_atuais`). Cada item traz quantas ocorrências (grupos ou pares) saíram do
-    detalhe por alcance (`fora_do_seu_alcance`), sem id, nome nem área (decisão 22). Valor de atributo não entra: o motor não o grava."""
+    detalhe por alcance (`fora_do_seu_alcance`), sem id, nome nem área (decisão 22). Valor de atributo não entra: o motor não o grava.
+    Regra sobre coluna restrita que a pessoa não lê numa feição citada: motivo neutro e detalhe vazio (sem nome da coluna)."""
     # Só o maior pk de cada revisão: uma consulta agregada, sem carregar o histórico de execuções.
     ultimas = (ExecucaoValidacao.objects.filter(alvo_revisao__in=revisoes_atuais(pessoa, fazenda))
                .values('alvo_revisao_id').annotate(ultima=Max('pk')).values_list('ultima', flat=True))
@@ -967,12 +1019,17 @@ def resultados_da_fazenda(pessoa, fazenda):
     for resultado in resultados:
         ids |= _ids_do_detalhe(resultado.detalhe)
     lidos = _feicoes_que_a_pessoa_le(pessoa, ids)
+    ocultas = _feicoes_com_coluna_oculta(pessoa, resultados)
     itens = []
     for resultado in resultados:
-        detalhe, retirados = _filtrar_detalhe(resultado.detalhe, lidos)
+        if _ids_do_detalhe(resultado.detalhe) & ocultas:
+            detalhe, retirados, motivo = _neutralizar_coluna_restrita(resultado.detalhe), 0, MOTIVO_ATRIBUTO_RESTRITO
+        else:
+            detalhe, retirados = _filtrar_detalhe(resultado.detalhe, lidos)
+            motivo = resultado.motivo
         itens.append({
             'regra': resultado.regra.codigo, 'severidade': resultado.severidade, 'estado': resultado.estado,
-            'motivo': resultado.motivo, 'detalhe': detalhe, 'fora_do_seu_alcance': retirados,
+            'motivo': motivo, 'detalhe': detalhe, 'fora_do_seu_alcance': retirados,
             'revisao': str(resultado.execucao.alvo_revisao.publico_id),
         })
     return itens

@@ -12,8 +12,15 @@ const RAIZ = path.join(__dirname, '..');
 const CI = fs.readFileSync(path.join(RAIZ, '.github/workflows/ci.yml'), 'utf8');
 const SCRIPT = fs.readFileSync(path.join(RAIZ, 'scripts/ci-cache-imagens.sh'), 'utf8');
 
+// Hash do contexto pelo lib.sh, com o caminho como argumento posicional (sem interpolar caminho no código do bash).
+function hashDoContexto(contexto) {
+  const r = spawnSync('bash', ['-c', 'source "$1"; hash_do_contexto "$2"', 'bash', path.join(RAIZ, 'scripts/turbo/lib.sh'), contexto], { encoding: 'utf8' });
+  return r.stdout.trim();
+}
+
 // Lista o que falta no ci.yml: todo setup-python precisa de `cache: pip` e do caminho dos requirements; o passo de
-// buildx precisa estar pinado por SHA de 40 hex e o script de cache precisa rodar antes dos testes.
+// buildx precisa estar pinado por SHA de 40 hex; o runtime do cache (crazy-max/ghaction-github-runtime, pinado por SHA)
+// expõe ACTIONS_RUNTIME_TOKEN ao `docker buildx` e precisa vir antes do script de cache, que precisa rodar antes dos testes.
 function problemasCI(texto) {
   const problemas = [];
   const blocos = texto.split('uses: actions/setup-python@').slice(1);
@@ -30,8 +37,11 @@ function problemasCI(texto) {
   }
   const posCache = texto.indexOf('run: bash scripts/ci-cache-imagens.sh');
   const posTestes = texto.indexOf('name: Testes via Turborepo');
+  const posRuntime = texto.search(/uses: crazy-max\/ghaction-github-runtime@[0-9a-f]{40} # v\d/);
+  if (posRuntime < 0) problemas.push('sem crazy-max/ghaction-github-runtime pinado por SHA de 40 hex');
   if (posCache < 0) problemas.push('ci.yml não roda scripts/ci-cache-imagens.sh');
   else if (posTestes < 0 || posCache > posTestes) problemas.push('cache de imagens depois dos testes');
+  else if (posRuntime >= 0 && posRuntime > posCache) problemas.push('runtime do cache depois do script de cache');
   return problemas;
 }
 
@@ -77,6 +87,26 @@ test('mutação: tirar o passo do cache de imagens é apontado', () => {
   assert.ok(problemasCI(mutado).includes('ci.yml não roda scripts/ci-cache-imagens.sh'));
 });
 
+test('mutação: sem o passo de runtime do cache (ACTIONS_RUNTIME_TOKEN) é apontado', () => {
+  const mutado = CI.replace(/      - uses: crazy-max\/ghaction-github-runtime@[^\n]*\n[^\n]*\n/, '');
+  assert.notEqual(mutado, CI, 'mutação não aplicou');
+  assert.ok(problemasCI(mutado).includes('sem crazy-max/ghaction-github-runtime pinado por SHA de 40 hex'));
+});
+
+test('mutação: runtime do cache sem pin por SHA (tag solta) é apontado', () => {
+  const mutado = CI.replace(/crazy-max\/ghaction-github-runtime@[0-9a-f]{40}/, 'crazy-max/ghaction-github-runtime@v4');
+  assert.notEqual(mutado, CI, 'mutação não aplicou');
+  assert.ok(problemasCI(mutado).includes('sem crazy-max/ghaction-github-runtime pinado por SHA de 40 hex'));
+});
+
+test('mutação: runtime do cache depois do script de cache é apontado', () => {
+  const passo = /      - uses: crazy-max\/ghaction-github-runtime@[^\n]*\n[^\n]*\n/;
+  const bloco = CI.match(passo)[0];
+  const mutado = CI.replace(passo, '').replace('        run: bash scripts/ci-cache-imagens.sh\n', `        run: bash scripts/ci-cache-imagens.sh\n${bloco}`);
+  assert.notEqual(mutado, CI, 'mutação não aplicou');
+  assert.ok(problemasCI(mutado).includes('runtime do cache depois do script de cache'));
+});
+
 test('script real: buildx com --load, cache gha e as duas tags', () => {
   assert.deepEqual(problemasScript(SCRIPT), []);
 });
@@ -90,8 +120,8 @@ test('comportamento: as tags são as que o lib.sh calcula e o buildx leva --load
   const r = rodarScript(0);
   assert.equal(r.rc, 0, r.saida);
   assert.equal(r.chamadas.length, 2);
-  const hashBanco = spawnSync('bash', ['-c', `source "${RAIZ}/scripts/turbo/lib.sh"; hash_do_contexto "${RAIZ}/servidor/banco"`], { encoding: 'utf8' }).stdout.trim();
-  const hashRunner = spawnSync('bash', ['-c', `source "${RAIZ}/scripts/turbo/lib.sh"; hash_do_contexto "${RAIZ}/servidor"`], { encoding: 'utf8' }).stdout.trim();
+  const hashBanco = hashDoContexto(path.join(RAIZ, 'servidor/banco'));
+  const hashRunner = hashDoContexto(path.join(RAIZ, 'servidor'));
   assert.match(hashBanco, /^[0-9a-f]{16}$/);
   assert.match(hashRunner, /^[0-9a-f]{16}$/);
   assert.ok(r.chamadas[0].includes(`--tag phati-teste-turbo-banco:${hashBanco}`), r.chamadas[0]);

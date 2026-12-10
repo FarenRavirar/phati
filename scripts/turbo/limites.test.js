@@ -113,6 +113,13 @@ test('cota que o arredondamento zera ou infla é recusada; fração que cabe pas
   assert.equal(calcularLimites(host, { PHATI_TESTES_FRACAO_CPU: '0.01' }).cotaPct, 4);
 });
 
+test('cota NaN (cpu.max injetado como NaN) é recusada, não passa pela checagem de cota mínima', () => {
+  // Math.min(4, NaN) = NaN: cotaPct NaN. Com `!(x >= 1)` NaN era recusado; a forma `Number.isNaN(x) || x < 1` precisa manter isso.
+  const host = { nproc: 4, memTotalMb: 8000, cpuMaxCores: NaN };
+  assert.throws(() => calcularLimites(host, {}), /não representável em centésimos/);
+  assert.throws(() => calcularLimites(host, { PHATI_TESTES_FRACAO_CPU: '0.5' }), /não representável em centésimos/);
+});
+
 test('sobrescrita de memória respeita o orçamento; timeout é validado', () => {
   // Host de 8000 MB, 2 vagas: orçamento 6400, parte por corrida 3200, banco 800, sobra 2400 para o pytest.
   const host = { nproc: 4, memTotalMb: 8000, cpuMaxCores: null };
@@ -744,25 +751,26 @@ test('timeout inválido recusa antes de subir o banco', async () => {
 });
 
 // --- vagas (semáforo flock do lib.sh, sem carga): a segunda corrida espera e recusa com rc 5; o lock some com o processo ---
-test('vagas: sem vaga livre recusa com rc 5 e mensagem; com a vaga solta (processo morto) adquire de novo', () => {
+test('vagas: sem vaga livre recusa com rc 5 e mensagem; com a vaga solta (processo morto) adquire de novo', async () => {
   const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-vagas-'));
+  let segura = null;
   try {
     const env = { ...process.env, PHATI_TESTES_VAGAS: '1', PHATI_TESTES_ESPERA_SEG: '1', PHATI_TESTES_VAGAS_DIR: pasta };
     // Corrida que segura a única vaga enquanto o processo vive (sleep 3 é só espera, sem carga).
-    const segura = spawn('bash', ['-c', `source "${LIB}" && adquirir_vaga && sleep 3`], { env, stdio: 'ignore' });
+    segura = spawn('bash', ['-c', `source "${LIB}" && carregar_limites && adquirir_vaga && sleep 3`], { env, stdio: 'ignore' });
     const pronto = () => fs.existsSync(path.join(pasta, '1.lock'));
-    return esperar(pronto, 10000).then(async (ok) => {
-      assert.ok(ok, 'lock da vaga não apareceu');
-      await dormir(300);
-      const recusada = spawnSync('bash', ['-c', `source "${LIB}" && adquirir_vaga`], { env, encoding: 'utf8' });
-      assert.equal(recusada.status, 5);
-      assert.match(recusada.stderr, /sem vaga por 1s \(1 corridas simultâneas\): recusado/);
-      await new Promise((resolve) => segura.on('exit', resolve));
-      const livre = spawnSync('bash', ['-c', `source "${LIB}" && adquirir_vaga && echo adquiriu`], { env, encoding: 'utf8' });
-      assert.equal(livre.status, 0, livre.stderr);
-      assert.match(livre.stdout, /adquiriu/);
-    });
+    const ok = await esperar(pronto, 10000);
+    assert.ok(ok, 'lock da vaga não apareceu');
+    await dormir(300);
+    const recusada = spawnSync('bash', ['-c', `source "${LIB}" && carregar_limites && adquirir_vaga`], { env, encoding: 'utf8' });
+    assert.equal(recusada.status, 5);
+    assert.match(recusada.stderr, /sem vaga por 1s \(1 corridas simultâneas\): recusado/);
+    await new Promise((resolve) => segura.on('exit', resolve));
+    const livre = spawnSync('bash', ['-c', `source "${LIB}" && carregar_limites && adquirir_vaga && echo adquiriu`], { env, encoding: 'utf8' });
+    assert.equal(livre.status, 0, livre.stderr);
+    assert.match(livre.stdout, /adquiriu/);
   } finally {
+    if (segura && segura.exitCode === null) segura.kill();
     fs.rmSync(pasta, { recursive: true, force: true });
   }
 });
@@ -770,7 +778,7 @@ test('vagas: sem vaga livre recusa com rc 5 e mensagem; com a vaga solta (proces
 test('vagas: PHATI_TESTES_VAGAS inválida recusa no lib.sh antes de adquirir', () => {
   const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-vagas-ruim-'));
   try {
-    const r = spawnSync('bash', ['-c', `source "${LIB}" && adquirir_vaga`], {
+    const r = spawnSync('bash', ['-c', `source "${LIB}" && carregar_limites && adquirir_vaga`], {
       env: { ...process.env, PHATI_TESTES_VAGAS: '0', PHATI_TESTES_VAGAS_DIR: pasta },
       encoding: 'utf8',
     });
@@ -780,6 +788,96 @@ test('vagas: PHATI_TESTES_VAGAS inválida recusa no lib.sh antes de adquirir', (
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }
+});
+
+// Ambiente sem os PHATI_LIMITE_* (o do processo de teste pode trazê-los); os testes abaixo decidem o que carregar.
+// O extra entra depois da limpeza: quem passa PHATI_LIMITE_* de propósito (ex.: teste do lib.sh) não o perde.
+function semLimites(extra = {}) {
+  const env = { ...process.env };
+  for (const nome of Object.keys(env)) if (nome.startsWith('PHATI_LIMITE_')) delete env[nome];
+  return { ...env, ...extra };
+}
+
+test('carregar_limites: o source da lib não calcula os limites; só a função os carrega', () => {
+  comPasta((pasta) => {
+    const r = rodarComLib(pasta, 'echo "antes=${PHATI_LIMITE_VAGAS:-vazio}"; carregar_limites; echo "depois=${PHATI_LIMITE_VAGAS:-vazio}"', [], semLimites());
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /antes=vazio/);
+    assert.match(r.stdout, /depois=\d+/);
+  });
+});
+
+test('adquirir_vaga sem carregar_limites recusa com mensagem clara e não cria lock', () => {
+  comPasta((pasta) => {
+    const vagas = path.join(pasta, 'vagas');
+    const r = rodarComLib(pasta, 'adquirir_vaga', [], semLimites({ PHATI_TESTES_VAGAS_DIR: vagas }));
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /carregar_limites antes de adquirir_vaga/);
+    assert.equal(fs.existsSync(vagas) ? fs.readdirSync(vagas).length : 0, 0, 'criou lock sem limites');
+  });
+});
+
+test('prazo_da_corrida grava agora + timeout + 300 s, o prazo que o reaper compara', () => {
+  comPasta((pasta) => {
+    const antes = Math.floor(Date.now() / 1000);
+    // carregar_limites deriva PHATI_LIMITE_TIMEOUT_SEG de PHATI_TESTES_TIMEOUT_SEG (limites.js): valor controlado, prazo previsível.
+    const r = rodarComLib(pasta, 'carregar_limites && prazo_da_corrida', [], semLimites({ PHATI_TESTES_TIMEOUT_SEG: '100' }));
+    assert.equal(r.status, 0, r.stderr);
+    const prazo = Number(r.stdout.trim());
+    assert.ok(prazo >= antes + 400 && prazo <= antes + 410, `prazo fora da faixa: ${prazo}`);
+  });
+});
+
+test('prazo_da_corrida sem carregar_limites falha com mensagem clara (sem prazo vazio)', () => {
+  comPasta((pasta) => {
+    const r = rodarComLib(pasta, 'prazo_da_corrida', [], semLimites());
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /carregar_limites antes de prazo_da_corrida/);
+  });
+});
+
+test('supervisor morto por KILL com build e heartbeat em segundo plano libera a vaga para outra corrida', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-vaga-kill-'));
+  const vagas = path.join(pasta, 'vagas');
+  const log = path.join(pasta, 'log');
+  let supervisor = null;
+  try {
+    fs.mkdirSync(vagas);
+    fs.writeFileSync(log, '');
+    // Docker falso: a tag nunca está em cache e o build fica parado (sleep 60), como um build longo.
+    const docker = path.join(pasta, 'docker');
+    fs.writeFileSync(docker, '#!/usr/bin/env bash\ncase "$1" in\n  image) exit 1 ;;\n  build) echo build >>"$FAKE_LOG"; sleep 60 ;;\nesac\nexit 0\n');
+    fs.chmodSync(docker, 0o755);
+    const env = ambienteFalso(pasta, { PHATI_TESTES_VAGAS: '1', PHATI_TESTES_ESPERA_SEG: '1', PHATI_TESTES_VAGAS_DIR: vagas });
+    // Grupo próprio (detached): ao fim, o grupo inteiro (supervisor, heartbeat, build) é encerrado.
+    const { script } = escreverScript(pasta, 'carregar_limites && adquirir_vaga && garantir_imagem "$1" "$2"; echo CONTINUOU');
+    supervisor = spawn('bash', [script, LIB, 'imagem:vaga', pasta], { env, detached: true, stdio: 'ignore' });
+    const construindo = await esperar(() => fs.readFileSync(log, 'utf8').includes('build'), 10000);
+    assert.ok(construindo, 'o build não começou');
+    process.kill(supervisor.pid, 'SIGKILL');
+    await new Promise((resolve) => supervisor.on('exit', resolve));
+    // Sem o fechamento do fd nos filhos, o heartbeat e o build seguram o flock e a vaga não volta.
+    const livre = spawnSync('bash', ['-c', 'source "$1" && carregar_limites && adquirir_vaga && echo adquiriu', 'bash', LIB], { env, encoding: 'utf8' });
+    assert.equal(livre.status, 0, livre.stderr);
+    assert.match(livre.stdout, /adquiriu/);
+  } finally {
+    if (supervisor) {
+      try { process.kill(-supervisor.pid, 'SIGKILL'); } catch { /* grupo já encerrado */ }
+    }
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('testes-python.sh: carregar_limites logo após o source, e o build do runner antes do banco (o prazo do banco não espera build)', () => {
+  const texto = fs.readFileSync(RUNNER, 'utf8');
+  const posLib = texto.indexOf('source "$(cd');
+  const posCarregar = texto.indexOf('carregar_limites || exit 1');
+  const posAdquirir = texto.indexOf('adquirir_vaga || exit $?');
+  assert.ok(posLib >= 0 && posCarregar > posLib, 'carregar_limites precisa vir depois do source');
+  assert.ok(posAdquirir > posCarregar, 'adquirir_vaga precisa vir depois de carregar_limites');
+  const posImagem = texto.indexOf('garantir_imagem "$IMAGEM"');
+  const posBanco = texto.indexOf('subir_banco_descartavel pytest');
+  assert.ok(posImagem >= 0 && posBanco > posImagem, 'o build da imagem do runner precisa vir antes de subir_banco_descartavel');
 });
 
 test('molde estático: testes-python.sh adquire vaga fora da unidade e o comando nunca leva --slice=', () => {

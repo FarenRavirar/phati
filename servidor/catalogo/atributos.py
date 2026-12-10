@@ -36,10 +36,13 @@ def atributos_visiveis(pessoa, versao):
     return [atributo for atributo in atributos if atributo.nome in lidos]
 
 
-def lidos_por_no(pessoa, versao):
+def lidos_por_no(pessoa, versao, nomes=None):
     """{sub_area_id ou None: nomes visíveis lidos} para cada nó com feição na versão (None: feição sem nó). A restrição de
-    cada nome é calculada uma vez; cada nó decide só com as concessões que o cobrem. Sempre tem ao menos uma chave."""
-    restricoes = _restricoes(versao)
+    cada nome é calculada uma vez; cada nó decide só com as concessões que o cobrem. Sempre tem ao menos uma chave.
+    `nomes` (colunas da versão, visíveis ou não): troca o conjunto visível pelos nomes dados, com a mesma decisão por nó
+    e a união das camadas esperadas da versão (`lidas_com_vinculo`, fail-closed)."""
+    restricoes = _restricoes(versao) if nomes is None else _restricoes_de(
+        versao.empresa_id, _camadas_esperadas_da_versao(versao), list(nomes))
     ids = _nos_com_feicao(versao)
     nos = SubArea.objects.in_bulk(ids - {None})
     return {chave: frozenset(_lidos(pessoa, versao.empresa_id, versao.fazenda_id, nos.get(chave), restricoes))

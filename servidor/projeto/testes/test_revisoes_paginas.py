@@ -18,6 +18,7 @@ from django.utils import timezone
 from catalogo.models import (
     AtributoVersao, Camada, CamadaEsperada, Estudo, ExcecaoRegra, Feicao, ItemRevisao, Regra, RevisaoEstudo, Tema, VersaoCamada,
 )
+from catalogo.regras import hash_da_entrada_atual
 from identidade.models import Pessoa
 from projeto.testes.conftest import SENHA
 
@@ -290,7 +291,8 @@ def test_administrador_torna_vigente_pela_tela(admin, cenario, estudo):
     _item(nova, camada, versao)
 
     resposta = admin.cliente.post(_url_acao(cenario, estudo, nova, 'tornar'),
-                                  {'justificativa': 'Aprovação sintética', 'edicao': nova.edicao})
+                                  {'justificativa': 'Aprovação sintética', 'edicao': nova.edicao,
+                                   'entrada_hash': _hash_visto(admin.pessoa, nova)})
     assert resposta.status_code == 302
     anterior.refresh_from_db()
     nova.refresh_from_db()
@@ -316,7 +318,8 @@ def test_administrador_torna_vigente_registrando_excecao_do_alerta_nao_verificad
     # da aprovação vira a exceção de cada alerta pendente (R10, R22), na mesma transação.
     revisao = _revisao_com_alerta(admin, cenario, estudo)
     resposta = admin.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
-                                  {'justificativa': 'Aceito o alerta sintético', 'edicao': revisao.edicao})
+                                  {'justificativa': 'Aceito o alerta sintético', 'edicao': revisao.edicao,
+                                   'entrada_hash': _hash_visto(admin.pessoa, revisao)})
     assert resposta.status_code == 302
     revisao.refresh_from_db()
     assert revisao.estado == 'vigente'
@@ -329,10 +332,50 @@ def test_administrador_torna_vigente_registrando_excecao_do_alerta_nao_verificad
 def test_tornar_vigente_com_alerta_sem_justificativa_recusa_e_nao_grava_nada(admin, cenario, estudo):
     revisao = _revisao_com_alerta(admin, cenario, estudo)
     resposta = admin.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
-                                  {'justificativa': '   ', 'edicao': revisao.edicao})
+                                  {'justificativa': '   ', 'edicao': revisao.edicao,
+                                   'entrada_hash': _hash_visto(admin.pessoa, revisao)})
     assert resposta.status_code == 400
     revisao.refresh_from_db()
     assert revisao.estado == 'em_analise'
+
+
+def _hash_visto(pessoa, revisao):
+    """Hash das regras como a tela o mostra agora (`hash_da_entrada_atual`); vazio sem regra avaliável."""
+    return hash_da_entrada_atual(pessoa, revisao) or ''
+
+
+def test_formulario_de_aprovacao_leva_o_hash_das_regras_mostradas(admin, cenario, estudo):
+    # ALTO-2 na tela: o hash das regras vai no formulário, como campo oculto, para o POST conferir a mesma entrada.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    hash_visto = _hash_visto(admin.pessoa, revisao)
+    assert len(hash_visto) == 64
+    html = admin.cliente.get(_url_acao(cenario, estudo, revisao, 'tornar')).content.decode()
+    assert 'name="entrada_hash"' in html
+    assert hash_visto in html
+
+
+def test_aprovacao_com_hash_diferente_do_visto_recusa_e_nao_grava_nada(admin, cenario, estudo):
+    # Regra mudou entre o GET e o POST (alterar_regra): a aprovação é recusada, sem exceção nem vigência.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    resposta = admin.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
+                                  {'justificativa': 'Aceito o alerta sintético', 'edicao': revisao.edicao,
+                                   'entrada_hash': '0' * 64})
+    assert resposta.status_code == 400
+    assert 'as regras mudaram' in resposta.content.decode()
+    revisao.refresh_from_db()
+    assert revisao.estado == 'em_analise'
+    assert not ExcecaoRegra.objects.filter(revisao=revisao).exists()
+
+
+def test_aprovacao_sem_o_campo_de_hash_e_recusada_quando_ha_regra(admin, cenario, estudo):
+    # Fail-closed: POST sem `entrada_hash` não prova que a entrada foi vista; com regra avaliável, recusa.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    resposta = admin.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
+                                  {'justificativa': 'Aceito o alerta sintético', 'edicao': revisao.edicao})
+    assert resposta.status_code == 400
+    revisao.refresh_from_db()
+    assert revisao.estado == 'em_analise'
+    assert not ExcecaoRegra.objects.filter(revisao=revisao).exists()
     assert not ExcecaoRegra.objects.filter(revisao=revisao).exists()
 
 

@@ -24,7 +24,8 @@ from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, classe_consu
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao
 from catalogo.models import (ESTADO_EM_ANALISE, Camada, EnvioCamada, Feicao, ItemRevisao,
                              VersaoCamada)
-from catalogo.publicacao import AUSENTE, AlvoDaPublicacao, EnvioNaoEncontrado, RecusaPublicacao, publicar_envio
+from catalogo.publicacao import (AUSENTE, AlvoDaPublicacao, EnvioNaoEncontrado, ExcecaoDaPublicacao, RecusaPublicacao,
+                                 publicar_envio)
 from permissao.pode import exige_permissao, pode
 from territorio.models import Fazenda, SubArea
 
@@ -44,6 +45,10 @@ class EntradaPublicacao(Schema):
     limite: bool | None = None
     coluna_cultura: str | None = None
     sistema_confirmado: bool = False
+    # Exceção de erro grave (R10): ausente = sem exceção, e a publicação com erro grave recusa. Só a base administrador aceita.
+    justificativa_excecao: str | None = None
+    entrada_hash_vista: str | None = None  # hash das regras que a tela mostrou; se mudou, recusa (ALTO-2)
+    chave_excecao: str | None = None  # chave de envio da exceção: o reenvio não duplica
 
 
 def _recusado(erros):
@@ -178,13 +183,19 @@ def publicar(request, envio_id: UUID, dados: EntradaPublicacao):
     coluna_no = dados.coluna_no if 'coluna_no' in campos else AUSENTE
     limite = dados.limite if 'limite' in campos else AUSENTE
     coluna_cultura = dados.coluna_cultura if 'coluna_cultura' in campos else AUSENTE
+    # Exceção: ausente não é nulo. Nulo explícito de justificativa chega ao serviço e recusa (422), não vira "sem exceção".
+    excecao = ExcecaoDaPublicacao(
+        justificativa=dados.justificativa_excecao if 'justificativa_excecao' in campos else AUSENTE,
+        entrada_hash_vista=dados.entrada_hash_vista if 'entrada_hash_vista' in campos else AUSENTE,
+        chave=dados.chave_excecao,
+    )
     try:
         versao = publicar_envio(
             request.user, envio.pk, estudo_id=dados.estudo_id, metadados=dados.metadados,
             alvo=AlvoDaPublicacao(camada_id=_camada_pk(dados.camada_id), camada_esperada_id=camada_esperada_id),
             ocultos=tuple(dados.ocultos), nos=dados.nos,
             coluna_no=coluna_no, limite=limite, coluna_cultura=coluna_cultura,
-            sistema_confirmado=dados.sistema_confirmado,
+            sistema_confirmado=dados.sistema_confirmado, excecao=excecao,
         )
     except EnvioNaoEncontrado:
         raise EnvioCamada.DoesNotExist() from None

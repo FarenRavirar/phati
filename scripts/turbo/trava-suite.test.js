@@ -205,7 +205,10 @@ test('barreira: pega script de suíte sem a trava (fixture em pasta temporária)
 test('barreira: todo *.test.js de scripts/ casa com o padrão do testes:node (sem editar lista)', () => {
   const pacote = JSON.parse(fs.readFileSync(path.join(RAIZ, 'scripts', 'package.json'), 'utf8'));
   const comando = pacote.scripts['testes:node'];
-  const padroes = [...comando.matchAll(/"([^"]*\.test\.js)"|(\S+\.test\.js)/g)].map((m) => m[1] || m[2]);
+  // Os padrões saem do script de descoberta (lista-testes-node.js), não do texto do comando: o comando só o chama.
+  assert.match(comando, /turbo\/lista-testes-node\.js/, 'testes:node não chama o script de descoberta');
+  const { PADROES } = require('./lista-testes-node.js');
+  const padroes = PADROES;
   assert.ok(padroes.length > 0, 'testes:node sem padrão de teste');
   const fora = testesJs(path.join(RAIZ, 'scripts')).filter((arquivo) => !padroes.some((p) => path.matchesGlob(arquivo, p)));
   assert.deepEqual(fora, []);

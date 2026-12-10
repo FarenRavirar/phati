@@ -19,9 +19,10 @@ from django.utils import timezone
 from catalogo import revisao
 from catalogo.ingestao import Limites, MENSAGEM_TAMANHO
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
-from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao,
-                             RevisaoEstudo, Tema, VersaoCamada)
+from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, ExcecaoRegra, Feicao, ItemRevisao,
+                             Regra, RevisaoEstudo, Tema, VersaoCamada)
 from catalogo.testes.suporte_revisao import na_revisao_vigente
+from catalogo.testes.test_excecoes_regra import _cargo_com_todas_as_acoes
 from catalogo.testes.test_ingestao import geojson
 from identidade import cpf as modulo_cpf
 from projeto.ficha import CAMPOS, SEM_INFORMACAO
@@ -1019,3 +1020,75 @@ def test_acesso_negado_por_url_nao_mostra_previa_nem_area(camadas, mundo):
         assert resposta.status_code == 404
         assert resposta.json() == NAO_ENCONTRADO
         assert 'area_somada_m2' not in resposta.json()
+
+
+# --- exceção de erro grave na publicação pela API (spec 017, R10; T2.8): justificativa, hash visto e chave -------------
+
+@pytest.fixture
+def erro_grave(mundo):
+    # Regra que a publicação não atende (sem o atributo `matricula`): publicar exige exceção da base administrador.
+    Regra.objects.create(empresa=mundo.x, codigo='erro_matricula', versao=1, tipo='atributo',
+                         parametros={'atributo': 'matricula'}, severidade='erro_grave')
+    return mundo
+
+
+def _publicar_com_erro_grave(pessoa, envio_id, mundo, **corpo):
+    return _publicar(pessoa, envio_id, estudo_id=mundo.estudo.pk, nos=[mundo.g1.pk, mundo.g1.pk], **corpo)
+
+
+def test_administrador_com_justificativa_publica_com_erro_grave_e_grava_a_excecao(camadas, erro_grave):
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
+                                        justificativa_excecao='Erro aceito pela direção')
+    assert resposta.status_code == 201, resposta.content
+    excecao = ExcecaoRegra.objects.get()
+    assert excecao.resultado.regra.codigo == 'erro_matricula'
+    assert 'Erro aceito pela direção' in excecao.justificativa
+
+
+def test_sem_justificativa_publica_com_erro_grave_recusa_422_e_mantem_o_envio(camadas, erro_grave):
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave)
+    assert resposta.status_code == 422, resposta.content
+    assert 'erro grave não atendido' in str(resposta.json()['erros'])
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(publico_id=envio_id).exists()
+
+
+@pytest.mark.parametrize('bruta', ['', '   ', '<>', None])
+def test_justificativa_vazia_ou_nula_na_publicacao_recusa_422(camadas, erro_grave, bruta):
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave, justificativa_excecao=bruta)
+    assert resposta.status_code == 422, resposta.content
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(publico_id=envio_id).exists()
+
+
+def test_curador_sem_base_administrador_com_justificativa_recusa_422_sem_gravar_excecao(camadas, erro_grave, fabrica_pessoa, conceder_direto):
+    # Cargo com todas as ações (inclusive publicar_camada) mas sem base administrador: a permissão de publicar passa,
+    # a de decidir erro grave não. A recusa é a mesma lista de erros, sem dizer que a exceção existe (R10).
+    curador = fabrica_pessoa('Curadora sintetica de publicacao')
+    conceder_direto(curador, _cargo_com_todas_as_acoes(erro_grave.x, 'curador'), erro_grave.x)
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(curador, envio_id, erro_grave, justificativa_excecao='Tentativa da curadoria')
+    assert resposta.status_code == 422, resposta.content
+    assert 'erro grave não atendido' in str(resposta.json()['erros'])
+    assert not ExcecaoRegra.objects.exists()
+
+
+def test_hash_visto_diferente_na_publicacao_com_excecao_recusa_422(camadas, erro_grave):
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
+                                        justificativa_excecao='Erro aceito', entrada_hash_vista='0' * 64)
+    assert resposta.status_code == 422, resposta.content
+    assert 'recarregue a página' in str(resposta.json()['erros'])
+    assert not ExcecaoRegra.objects.exists()
+
+
+def test_chave_de_excecao_invalida_na_publicacao_recusa_422(camadas, erro_grave):
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
+                                        justificativa_excecao='Erro aceito', chave_excecao='nao-e-uuid')
+    assert resposta.status_code == 422, resposta.content
+    assert 'chave de envio inválida' in str(resposta.json()['erros'])
+    assert not ExcecaoRegra.objects.exists()

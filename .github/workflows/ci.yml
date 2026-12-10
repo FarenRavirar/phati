@@ -108,6 +108,10 @@ jobs:
         working-directory: servidor
       # Cache de camadas das imagens do runner e do banco (type=gha). Depois do npm ci, para o hash do contexto (lib.sh)
       # bater com o que o turbo calcula; o scripts/ci-cache-imagens.sh carrega cada imagem com a tag que o garantir_imagem procura.
+      # Expõe ACTIONS_RUNTIME_TOKEN e ACTIONS_CACHE_URL ao `docker buildx` do script: passo `run` não as recebe sozinho
+      # (doc Docker, backend gha: "manually exposed"; a forma recomendada é este action). Fixado por SHA, tag v4.1.0.
+      - uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+        if: ${{ needs.escopo.outputs.python != 'false' }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: ${{ needs.escopo.outputs.python != 'false' }}
       - name: Imagens de teste com cache de camadas

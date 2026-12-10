@@ -307,9 +307,10 @@ def test_escopo_so_de_fazenda_grava_execucao_resultado_e_excecao_da_propria_faze
     assert ExcecaoRegra.objects.filter(resultado=res_f2).count() == 0
 
     # Erro que não é de escopo (CHECK de estado, no escopo permitido) propaga: não vira "recusado pela RLS".
+    sql_aprovado = SQL_RESULTADO.replace("'atendido'", "'aprovado'")
+    parametros_aprovado = (cenario.x.pk, exec_f1.pk, regra_b.pk, exec_f1.pk)
     with pytest.raises(DatabaseError) as erro:
-        _gravou_como_app(SQL_RESULTADO.replace("'atendido'", "'aprovado'"), (cenario.x.pk, exec_f1.pk, regra_b.pk, exec_f1.pk),
-                         **so_f1)
+        _gravou_como_app(sql_aprovado, parametros_aprovado, **so_f1)
     assert _sqlstate(erro.value) == '23514'  # check_violation
 
     # Controle: quem tem o escopo da empresa inteira continua gravando na fazenda 2 (a escrita da empresa não mudou).
@@ -373,7 +374,13 @@ def test_cruzamento_sob_papel_app_com_escopo_so_f1_detecta_conflito_com_f2(catal
         fixar_contexto(consulta, '', '', str(cenario.x.pk), str(cenario.f1.pk))
         consulta.execute(SQL_CRUZAMENTOS, [cenario.x.pk, cenario.f1.pk, ids, classes, 10])
         linhas = consulta.fetchall()
+        colunas = [coluna.name for coluna in consulta.description]
+        consulta.execute("SELECT pg_get_function_result(oid) FROM pg_proc WHERE proname = 'catalogo_cruzamentos_entre_matriculas'")
+        assinatura = consulta.fetchone()[0]
+    assert colunas == ['id_propria', 'id_outra', 'fazenda_outra', 'sub_area_outra']  # sem 5ª coluna de geometria
+    assert 'geom' not in assinatura.lower()  # a assinatura da função também não devolve geometria
     assert linhas, 'a RLS não pode esconder o conflito com a outra fazenda da empresa'
+    assert all(len(linha) == 4 for linha in linhas)
     assert {linha[2] for linha in linhas} == {cenario.f2.pk}  # a fazenda de fora aparece só como id de fazenda, sem geometria
 
 
@@ -437,7 +444,8 @@ def test_sql_da_funcao_escapa_o_papel_como_literal_e_como_identificador():
     sql_aspas = migracao._sql_funcao_cruzamentos("a'b\"c")
     assert "session_user = 'a''b\"c'" in sql_aspas  # aspa simples dobrada no literal
     assert 'TO "a\'b""c"' in sql_aspas  # aspa dupla dobrada no identificador
-    assert '__APP_' not in sql_hifen and '__APP_' not in sql_aspas  # nenhum marcador sobra no SQL
+    assert '__APP_' not in sql_hifen  # nenhum marcador sobra no SQL (hífen)
+    assert '__APP_' not in sql_aspas  # nenhum marcador sobra no SQL (aspas)
 
 
 @pytest.mark.django_db(transaction=True, databases=['default', 'app'])
