@@ -158,6 +158,67 @@ describe('avaliar (qual regra deny casa)', () => {
   });
 });
 
+// Deny real de .claude/settings.json (não fixture): a VM maruko é Linux e o agente roda nela,
+// então suspender, parar ou trocar runlevel precisa ser negado. Cada comando de parada tem a
+// regra que o casa; o `systemctl status` e o `ssh maruko systemctl status` (allow) continuam passando.
+describe('deny real de .claude/settings.json: suspender e parar a VM', () => {
+  const DENY_REAL = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'settings.json'), 'utf8')).permissions.deny;
+  const fontePadrao = [{ arquivo: '.claude/settings.json', deny: DENY_REAL }];
+
+  const PARADA = [
+    'systemctl suspend',
+    'systemctl hibernate',
+    'systemctl halt',
+    'systemctl kexec',
+    'halt',
+    'rtk halt',
+    'ls; halt',
+    'ls && halt',
+    'ls | halt',
+    'ssh maruko halt',
+    'suspend',
+    'ls; suspend',
+    'ls && suspend',
+    'ls | suspend',
+    'ssh maruko suspend',
+    'init 0',
+    'init 6',
+    'ls; init 0',
+    'ls; init 6',
+    'ls && init 0',
+    'ls && init 6',
+    'ls | init 0',
+    'ls | init 6',
+    'ssh maruko init 0',
+    'ssh maruko init 6',
+    'telinit 0',
+    'ls; telinit 6',
+    'ls && telinit 0',
+    'ls | telinit 6',
+    'ssh maruko telinit 0',
+    'sudo halt',
+    'sudo suspend',
+    'sudo init 0',
+    'sudo init 6',
+    'rtk init 0',
+    'sudo telinit 6',
+  ];
+
+  for (const comando of PARADA) {
+    test(`feliz: "${comando}" é negado pelo deny real`, () => {
+      const a = avaliar(comando, fontePadrao);
+      assert.ok(a, `nenhuma regra deny casou: ${comando}`);
+      assert.equal(a.trecho.includes(comando.split(/[;&|]/).pop().trim()), true);
+    });
+  }
+
+  for (const comando of ['systemctl status docker', 'ssh maruko systemctl status phati-app', 'systemctl is-active docker', 'rtk systemctl status docker']) {
+    test(`infeliz: "${comando}" segue permitido (sem regra deny casada)`, () => {
+      assert.equal(avaliar(comando, fontePadrao), null);
+    });
+  }
+});
+
 describe('hook (processo, contrato de stdin/stdout)', () => {
   test('feliz: comando sem regra casada não gera saída e sai com 0', () => {
     const amb = montar({ projeto: { 'settings.json': negar(['Bash(*reboot*)']) } });

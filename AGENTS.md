@@ -37,8 +37,8 @@ Revisar com atenção a:
 - Resposta em caveman ultracave em toda sessão. Exceções da skill: aviso de segurança, ação irreversível, texto que sai do chat (código, commit, doc, PR) em prosa normal.
 - Método: pesquisar, decidir, implementar, verificar; sem preguiça e sem caminho feliz (§Método).
 - Agir por padrão; pausar só na Pausa 1 (aprovação nominal) e na Pausa 2 (decisão de produto) (§Decisão, pausa e dúvida).
-- VM maruko: nunca desligada, reiniciada ou suspensa pelo agente.
-- Ao terminar: fechar o que o agente subiu no PC (o vmmemWSL travou o PC): contêiner phati* (docker stop <nome>, ex.: phati-pg18-local), servidor de desenvolvimento e Playwright, antes da resposta final (processo nativo é com o agente). Conferir docker ps vazio e tasklist sem vmmemWSL; depois wsl --shutdown, sem pedir quando há a regra local; sem ela, avisar o mantenedor. deny de shutdown vale para máquina e VM maruko. Hooks: .agents/skills/hooks-do-projeto/SKILL.md.
+- VM maruko: nunca desligada, reiniciada ou suspensa pelo agente. O agente roda nesta própria VM, a mesma da homologação.
+- Ao terminar: fechar o que o agente subiu nesta VM: contêiner phati* de teste (docker stop <nome>, ex.: phati-pg18-local), servidor de desenvolvimento e Playwright, antes da resposta final (processo nativo é com o agente). Não parar os contêineres da homologação que já estavam de pé antes da sessão (ex.: phati-app_*, phati-banco_*, phati-pgb*, phati-nginx-*, phati-cloudflared-*). Conferir com docker ps. Deny de shutdown vale para a VM maruko. Hooks: .agents/skills/hooks-do-projeto/SKILL.md.
 - Estado do código não se escreve em doc (commit, merge, SHA, branch, PR): git/gh medem.
 - Toda modificação da árvore entra no mesmo commit (§Git).
 - Validação repo-wide roda no CI da PR, não local (decisão do mantenedor, 2026-12-09).
@@ -46,7 +46,7 @@ Revisar com atenção a:
 
 ## O que é o phati
 
-Projeto de PH e Tati (nome pelas iniciais). Repositório público no GitHub, para o CodeRabbit, o Codex e o SonarQube Cloud analisarem o código; produto em VM própria (alias SSH maruko, definido só na máquina local).
+Projeto de PH e Tati (nome pelas iniciais). Repositório público no GitHub, para o CodeRabbit, o Codex e o SonarQube Cloud analisarem o código; produto em VM própria, a maruko, onde o agente também roda. O alias SSH maruko só vale em outras máquinas, definido na máquina local.
 
 Produto: GeoPortal, plataforma privada de gestão e inteligência territorial: app Android nativo (sem Apple) e web no computador para quem gere. O usuário escolhe uma fazenda, liga camadas (vetoriais e raster), toca num ponto e recebe atributos, fontes, datas, ressalvas e documentos; substitui a consulta a mapas PDF (Avenza). Ambiente inicial: um cliente com 15+ fazendas; expansão para outras organizações. Nome de cliente, de fazenda e de pessoa externa nunca entra no repositório.
 
