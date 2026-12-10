@@ -352,6 +352,66 @@ def test_leitura_de_execucao_resultado_e_excecao_fica_no_escopo_da_fazenda(catal
     assert _ids_visiveis_como_app('catalogo_execucao_validacao', [exec_f2.pk], **toda_a_empresa) == {exec_f2.pk}
 
 
+# Fase 3 (spec 017, T3.1): o vínculo de anexo a feição segue o escopo da fazenda do vínculo, como execução e exceção. Os
+# valores de cada teste são de um vínculo válido da própria fazenda; a recusa tem de ser da RLS (42501), não de FK.
+SQL_VINCULO = (
+    'INSERT INTO catalogo_vinculo_documento_feicao (empresa_id, fazenda_id, documento_id, feicao_id) VALUES (%s, %s, %s, %s)'
+)
+
+
+def _anexo_e_feicao_da_fazenda(mundo_, fazenda, pessoa):
+    """Anexo ativo e feição da fazenda, criados pelo dono (ORM), para o vínculo que o papel `app` grava ou lê."""
+    from catalogo.models import CategoriaDocumento, Documento, Feicao
+    from catalogo.testes.test_regras_acervo import _camada, _poligono  # helpers do motor, mesmo mundo
+    categoria = CategoriaDocumento.objects.create(empresa=fazenda.empresa, nome=f'Laudo {fazenda.nome}', validade_usual_dias=30)
+    dado = CategoriaDado.objects.create(empresa=fazenda.empresa, nome=f'Dado {fazenda.nome}')
+    documento = Documento.objects.create(
+        empresa=fazenda.empresa, fazenda=fazenda, categoria_documento=categoria, categoria_dado=dado, origem='link_drive',
+        link_url='https://drive.google.com/file/d/ID_SINTETICO/view', nome_exibicao='Laudo sintético', tamanho_bytes=None,
+        cloud_tag='', estado='ativo', criado_por=pessoa,
+    )
+    feicao = Feicao.objects.get(versao=_camada(mundo_, 'AEF', [(_poligono(0, 0, 1, 1), {})], fazenda=fazenda))
+    return documento, feicao
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_papel_app_com_escopo_so_f1_le_vinculo_da_f1_e_nao_o_da_f2(catalogo_da_corrida, cenario, mundo, fabrica_pessoa):
+    from catalogo.models import VinculoDocumentoFeicao
+    quem = fabrica_pessoa('Quem le o vínculo')
+    vinculos = []
+    for fazenda in (cenario.f1, cenario.f2):
+        documento, feicao = _anexo_e_feicao_da_fazenda(mundo, fazenda, quem)
+        vinculos.append(VinculoDocumentoFeicao.objects.create(empresa=cenario.x, fazenda=fazenda, documento=documento, feicao=feicao))
+    v_f1, v_f2 = vinculos
+    so_f1 = {'empresas_de_fazendas': str(cenario.x.pk), 'fazendas': str(cenario.f1.pk)}
+    assert _ids_visiveis_como_app('catalogo_vinculo_documento_feicao', [v_f1.pk, v_f2.pk], **so_f1) == {v_f1.pk}
+    # Controle: com a empresa inteira, o papel app lê o vínculo das duas fazendas.
+    toda_a_empresa = {'empresas': str(cenario.x.pk), 'empresas_de_fazendas': str(cenario.x.pk)}
+    assert _ids_visiveis_como_app('catalogo_vinculo_documento_feicao', [v_f1.pk, v_f2.pk], **toda_a_empresa) == {v_f1.pk, v_f2.pk}
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_papel_app_com_escopo_so_f1_grava_vinculo_valido_da_f1(catalogo_da_corrida, cenario, mundo, fabrica_pessoa):
+    from catalogo.models import VinculoDocumentoFeicao
+    documento, feicao = _anexo_e_feicao_da_fazenda(mundo, cenario.f1, fabrica_pessoa('Quem vincula na F1'))
+    so_f1 = {'empresas_de_fazendas': str(cenario.x.pk), 'fazendas': str(cenario.f1.pk)}
+    assert _gravou_como_app(SQL_VINCULO, (cenario.x.pk, cenario.f1.pk, documento.pk, feicao.pk), **so_f1)
+    assert VinculoDocumentoFeicao.objects.filter(documento=documento, feicao=feicao).count() == 1
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_papel_app_com_escopo_so_f1_recusa_vinculo_valido_da_f2(catalogo_da_corrida, cenario, mundo, fabrica_pessoa):
+    from catalogo.models import VinculoDocumentoFeicao
+    documento, feicao = _anexo_e_feicao_da_fazenda(mundo, cenario.f2, fabrica_pessoa('Quem vincula na F2'))
+    valores = (cenario.x.pk, cenario.f2.pk, documento.pk, feicao.pk)  # coerentes entre si: só o escopo da F1 recusa
+    so_f1 = {'empresas_de_fazendas': str(cenario.x.pk), 'fazendas': str(cenario.f1.pk)}
+    assert not _gravou_como_app(SQL_VINCULO, valores, **so_f1)
+    assert not VinculoDocumentoFeicao.objects.filter(documento=documento).exists()
+    # Controle: quem tem a empresa inteira grava o mesmo vínculo da F2.
+    assert _gravou_como_app(SQL_VINCULO, valores, empresas=str(cenario.x.pk), empresas_de_fazendas=str(cenario.x.pk))
+    assert VinculoDocumentoFeicao.objects.filter(documento=documento, feicao=feicao).count() == 1
+
+
 # C1 (Codex, PR 163): a função `catalogo_cruzamentos_entre_matriculas` detecta o conflito com outra fazenda sob o papel `app`,
 # com escopo só na fazenda própria, e recusa quem não tem escopo na empresa. Saída: ids, fazenda e sub-área, sem geometria.
 from catalogo.testes.test_regras_acervo import _duas_matriculas_sobrepostas, mundo  # noqa: E402,F401  (fixture `mundo`)

@@ -371,6 +371,14 @@ class Feicao(models.Model):
     fazenda_id: int
     sub_area_id: int | None  # anotação para o pyright: o Django cria `sub_area_id` (FK nulável)
 
+    class Meta:
+        # Sem `db_table`: o nome padrão já é `catalogo_feicao` e o estado das migrações não fixa a opção (medido: o
+        # autodetector gera `AlterModelTable feicao` se o modelo a traz; test_chave_composta_da_sub_area_esta_no_modelo_e_as_migracoes_em_dia).
+        # Chave que o vínculo de documento referencia (FK composta, spec 017 T3.1): a feição é da mesma fazenda do vínculo.
+        constraints = [
+            models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='feicao_chave_composta'),
+        ]
+
 
 class EnvioCamada(models.Model):
     """Envio em prévia: linha temporária com expiração, não versão (R12). O arquivo temporário expira com ela.
@@ -877,4 +885,25 @@ class ExcecaoRegra(models.Model):
             models.UniqueConstraint(fields=['empresa', 'chave_envio'], condition=Q(chave_envio__isnull=False),
                                     name='excecao_chave_envio_unica'),
             models.CheckConstraint(condition=Q(justificativa__regex=REGEX_NAO_VAZIO), name='excecao_justificativa_nao_vazia'),
+        ]
+
+
+class VinculoDocumentoFeicao(models.Model):
+    """Vínculo de um anexo (016) a uma feição, sem copiar o arquivo (spec 017, R21; plan §Modelo de dados). Append-only
+    (C6: `SELECT, INSERT`). A FK composta com `(id, empresa, fazenda)` prende documento e feição à mesma fazenda. Quem
+    lê o vínculo precisa ler o documento (`catalogo.documentos.documentos_da_feicao`, checagem na aplicação)."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    documento = models.ForeignKey(Documento, on_delete=models.PROTECT, related_name='vinculos_feicao')
+    feicao = models.ForeignKey(Feicao, on_delete=models.PROTECT, related_name='vinculos_documento')
+
+    empresa_id: int
+    fazenda_id: int
+    documento_id: int
+    feicao_id: int
+
+    class Meta:
+        db_table = 'catalogo_vinculo_documento_feicao'
+        constraints = [
+            models.UniqueConstraint(fields=['documento', 'feicao'], name='vinculo_documento_feicao_unico'),
         ]
