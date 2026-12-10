@@ -21,6 +21,7 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/servidor/**",
         "$TURBO_ROOT$/scripts/turbo/**",
+        "$TURBO_ROOT$/scripts/consultas/**",
         "$TURBO_ROOT$/.github/**",
         "!$TURBO_ROOT$/servidor/**/*.test.js",
         "!$TURBO_ROOT$/servidor/**/*.spec.js",
