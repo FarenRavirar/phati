@@ -380,6 +380,35 @@ def test_aprovacao_sem_o_campo_de_hash_e_recusada_quando_ha_regra(admin, cenario
     assert not ExcecaoRegra.objects.filter(revisao=revisao).exists()
 
 
+def _secao_do_dialogo(html, id_dialogo, proximo):
+    """Trecho do HTML do diálogo `id_dialogo` até o próximo diálogo: o formulário que o navegador (com JS) envia."""
+    return html.split(f'id="{id_dialogo}"', 1)[1].split(f'id="{proximo}"', 1)[0]
+
+
+def test_dialogo_tornar_vigente_da_revisao_leva_o_hash_das_regras(admin, cenario, estudo):
+    # Regressão (CI navegador, revisao.spec.js): o diálogo "Tornar vigente" da página da revisão não tinha `entrada_hash`.
+    # Com JS, o navegador envia só edicao e justificativa, e a aprovação recusava com "as regras mudaram". Mesmo fluxo do
+    # navegador: o HTML da página da revisão (não o da tela de decisão sem JS) traz o hash que o POST confere.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    html = admin.cliente.get(_url_revisao(cenario, estudo, revisao)).content.decode()
+    secao = _secao_do_dialogo(html, 'dialogo-tornar', 'dialogo-recusar')
+    hash_visto = _campo_oculto(secao, 'entrada_hash')
+    assert hash_visto == _hash_visto(admin.pessoa, revisao)
+    dados = {'entrada_hash': hash_visto, 'edicao': _campo_oculto(secao, 'edicao')}
+    resposta = admin.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
+                                  {**dados, 'justificativa': 'Aceito o alerta sintético'})
+    assert resposta.status_code == 302, resposta.content.decode()[:300]
+    revisao.refresh_from_db()
+    assert revisao.estado == 'vigente'
+
+
+def test_pagina_da_revisao_sem_permissao_de_aprovar_nao_traz_hash_das_regras(curador, cenario, estudo):
+    # Quem não aprova não recebe o hash nem o diálogo de decisão: o campo só existe onde a aprovação é possível.
+    revisao = _revisao_com_alerta(curador, cenario, estudo)
+    html = curador.cliente.get(_url_revisao(cenario, estudo, revisao)).content.decode()
+    assert 'name="entrada_hash"' not in html
+
+
 def _campo_oculto(html, nome):
     """Valor do campo oculto como o navegador o envia: lido do HTML devolvido pelo GET (não recalculado)."""
     achado = re.search(rf'name="{nome}" value="([^"]*)"', html)

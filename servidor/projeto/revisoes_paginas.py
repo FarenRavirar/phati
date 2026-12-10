@@ -191,6 +191,11 @@ def _montar_revisao(requisicao, empresa, fazenda, estudo, revisao, *, erro=None,
     efetivas = permissoes_efetivas(requisicao.user, fazenda)
     pode_editar = ativo and em_analise and 'publicar_camada' in efetivas
     pode_aprovar = ativo and em_analise and 'tornar_revisao_vigente' in efetivas
+    # Mesmo hash da tela de decisão (`_decisao`, ALTO-2): o diálogo com JS também o envia, senão a aprovação recusa.
+    entrada_hash = ''
+    if pode_aprovar:
+        with com_permissao(requisicao.user, 'ver'):
+            entrada_hash = hash_da_entrada_atual(requisicao.user, revisao) or ''
     pode_conferir = ativo and em_analise and 'conferir_revisao_enviada' in efetivas
     pode_nova = ativo and revisao.estado in ESTADOS_DECIDIDOS and 'publicar_camada' in efetivas
     tem_itens = ItemRevisao.objects.filter(revisao=revisao).exists()
@@ -204,6 +209,7 @@ def _montar_revisao(requisicao, empresa, fazenda, estudo, revisao, *, erro=None,
         'estudo_arquivado': estudo.arquivada_em is not None, 'em_analise': em_analise,
         'conferencia_desatualizada': conferencia_desatualizada, 'edicao_mudou': edicao_mudou,
         'pode_editar': pode_editar, 'pode_aprovar': pode_aprovar, 'pode_conferir': pode_conferir, 'pode_nova': pode_nova,
+        'entrada_hash': entrada_hash,
         'tem_itens': tem_itens, 'resumo_preenchido': resumo_preenchido,
         'url_historico': _url_historico(empresa, fazenda, estudo),
         'url_tornar': _url_acao(empresa, fazenda, estudo, revisao, 'tornar'),
