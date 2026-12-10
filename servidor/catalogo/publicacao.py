@@ -22,6 +22,7 @@ import json
 import tempfile
 from collections import defaultdict
 from pathlib import Path
+from typing import NamedTuple
 
 from django.db.models import Max
 from django.utils import timezone
@@ -290,21 +291,38 @@ def _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos):
         auditar('no_trocado', pessoa, versao, envio.empresa_id, {'camada': camada.pk, 'versao': numero, 'quantidade': trocados})
 
 
-def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, camada_esperada_id=AUSENTE, ocultos=(), nos=(),
+class AlvoDaPublicacao(NamedTuple):
+    """Camada da publicação e camada esperada escolhida. Agrupadas para `publicar_envio` ficar no teto de 13 parâmetros
+    (SonarCloud S107). `camada_id` nulo publica numa camada nova; `camada_esperada_id` ausente vem do item de trabalho."""
+
+    camada_id: int | None = None
+    camada_esperada_id: object = AUSENTE
+
+
+class ExcecaoDaPublicacao(NamedTuple):
+    """Exceção de erro grave na publicação: justificativa, hash das regras que a tela mostrou e chave de envio. Agrupadas
+    pelo mesmo motivo de `AlvoDaPublicacao`."""
+
+    justificativa: object = AUSENTE
+    entrada_hash_vista: object = AUSENTE
+    chave: object = None
+
+
+def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, alvo=AlvoDaPublicacao(), ocultos=(), nos=(),
                    coluna_no=AUSENTE, limite=AUSENTE, coluna_cultura=AUSENTE, sistema_confirmado=False, agora=None,
-                   justificativa_excecao=AUSENTE, entrada_hash_vista=AUSENTE, chave_excecao=None):
+                   excecao=ExcecaoDaPublicacao()):
     """Publica o envio como versão "em análise", na revisão de trabalho (R2, R3, R15). Recusa desfaz tudo, inclusive a
     revisão aberta nesta transação.
 
     `nos`: um id de nó (ou None) por feição, na ordem da prévia. `coluna_no`, `limite` e `coluna_cultura` seguem a regra
     de `_marcas_da_publicacao`: ausente herda o item anterior da camada, nulo/falso remove, texto/verdadeiro define.
-    `camada_esperada_id` omitido vem do item de trabalho (em análise, senão vigente); sem item, da reserva
+    `alvo.camada_esperada_id` omitido vem do item de trabalho (em análise, senão vigente); sem item, da reserva
     `Camada.camada_esperada`. Um id troca para ele, com a mesma conferência (existe, não arquivada, tema e geometria).
     `ocultos`: nomes de coluna a ocultar (R9). `sistema_confirmado`: obrigatório fora de SIRGAS 2000 (R4).
     `agora` (opcional) é tomado depois da trava: a espera pela trava conta para a expiração (R12).
-    Erro grave: sem `justificativa_excecao` recusa; com ela, só a base administrador aceita (R10). `entrada_hash_vista` é o
-    hash das regras que a tela mostrou: se a revisão mudou depois, recusa (ALTO-2). `chave_excecao` é a chave de envio da
-    exceção: o reenvio não duplica (ver `aceitar_erros_graves_da_publicacao`).
+    `excecao`: erro grave sem `excecao.justificativa` recusa; com ela, só a base administrador aceita (R10).
+    `excecao.entrada_hash_vista` é o hash das regras que a tela mostrou: se a revisão mudou depois, recusa (ALTO-2).
+    `excecao.chave` é a chave de envio da exceção: o reenvio não duplica (ver `aceitar_erros_graves_da_publicacao`).
     """
     with com_permissao(pessoa, ACAO):
         envio = _envio_da_confirmacao(pessoa, envio_id)
@@ -315,13 +333,14 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, ca
         previa = _ingerir_original(envio)
         completa = montar_previa(previa, metadados)
         atributos = _conferir_previa(previa, completa, ocultos, sistema_confirmado)
-        camada = _camada_da_publicacao(estudo, camada_id, completa.metadados.obrigatorios['nome'])
+        camada = _camada_da_publicacao(estudo, alvo.camada_id, completa.metadados.obrigatorios['nome'])
         try:
             revisao = revisao_em_analise(estudo) or abrir_em_analise(estudo, pessoa)
-            if entrada_hash_vista is not AUSENTE and entrada_hash_vista != motor.hash_da_entrada_atual(pessoa, revisao):
+            hash_visto = excecao.entrada_hash_vista
+            if hash_visto is not AUSENTE and hash_visto != motor.hash_da_entrada_atual(pessoa, revisao):
                 raise RecusaRevisao(['as regras mudaram desde a execução vista: recarregue a página'], codigo='execucao')
             item_anterior = ItemRevisao.objects.filter(revisao=revisao, camada=camada).first()
-            esperada_id = _camada_esperada_efetiva(camada, estudo, camada_esperada_id, pessoa)
+            esperada_id = _camada_esperada_efetiva(camada, estudo, alvo.camada_esperada_id, pessoa)
             camada_esperada = validar_camada_esperada(esperada_id, envio.empresa_id, estudo, previa.tipo)
             esquema = esquema_atual(camada_esperada) if camada_esperada is not None else None
             _conferir_esquema(camada_esperada, esquema, previa)  # spec 017, T1.7: valor fora do esquema recusa antes de gravar
@@ -339,7 +358,7 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, ca
             sugeridos = _sugeridos(envio, previa.feicoes, contornos)
             versao = _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos, revisao, esquema)
             acrescentar_item(pessoa, revisao, versao, camada_esperada, marcas=marcas)
-            _conferir_erros_graves(pessoa, revisao, justificativa_excecao, chave_excecao)  # T2.8: erro grave recusa sem exceção
+            _conferir_erros_graves(pessoa, revisao, excecao.justificativa, excecao.chave)  # T2.8: erro grave recusa sem exceção
             _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos)
         except RecusaRevisao as erro:
             raise RecusaPublicacao(erro.erros) from None

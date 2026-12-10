@@ -139,22 +139,19 @@ def test_administrador_torna_vigente_e_a_anterior_fica_substituida(mundo):
     assert EventoAuditoria.objects.filter(acao='revisao_tornada_vigente', alvo_id=nova.pk).count() == 1
 
 
-def test_vigencia_com_ressalva_aceita_torna_vigente_e_guarda_a_justificativa(mundo):
-    # 017 T2.10 (R10, R12): alerta não atendido recusa a vigência sem ressalva; com a exceção registrada, a revisão vira
-    # vigente e a justificativa fica gravada. Dado sintético: sem feição, a validade dá "não verificado" de alerta.
+def test_aprovacao_com_alerta_nao_verificado_registra_a_ressalva_com_a_justificativa(mundo):
+    # 017 T2.10 (R10, R12; PR 163, P1-a): alerta não verificado não bloqueia a aprovação; a própria aprovação registra a
+    # ressalva com a justificativa dela. Dado sintético: sem feição, a validade dá "não verificado" de alerta.
     camada = _camada(mundo.estudo)
     nova = _analise(mundo.estudo, mundo.admin, camada, _versao(camada, mundo.admin))
     Regra.objects.create(empresa=mundo.x, codigo='aef_sem_dado', versao=1, tipo='validade', parametros={'atributo': 'aef'},
                          severidade='alerta_de_regra')
     motor.execucao_vigente(mundo.admin, nova)
-    with pytest.raises(RecusaRevisao, match='aef_sem_dado'):
-        revisao.tornar_vigente(mundo.admin, nova, 'Aprovação sem ressalva', _edicao(nova))
-    resultado = ResultadoRegra.objects.get(execucao__alvo_revisao=nova, regra__codigo='aef_sem_dado')
-    assert resultado.estado == 'nao_verificado'
-    revisao.registrar_excecao(mundo.admin, nova, resultado.pk, 'Ressalva: AEF sem data informada pelo levantamento')
-    revisao.tornar_vigente(mundo.admin, nova, 'Aprovação com ressalva', _edicao(nova))
+    revisao.tornar_vigente(mundo.admin, nova, 'Ressalva: AEF sem data informada pelo levantamento', _edicao(nova))
     nova.refresh_from_db()
     assert nova.estado == 'vigente'
+    resultado = ResultadoRegra.objects.get(execucao__alvo_revisao=nova, regra__codigo='aef_sem_dado')
+    assert resultado.estado == 'nao_verificado'
     assert ExcecaoRegra.objects.get(resultado=resultado).justificativa == 'Ressalva: AEF sem data informada pelo levantamento'
 
 

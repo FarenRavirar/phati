@@ -115,11 +115,38 @@ def test_publicacao_passa_sem_erro_grave_mesmo_com_alerta_nao_atendido(mundo):
     publicacao._conferir_erros_graves(mundo.admin, mundo.revisao)  # alerta não bloqueia publicar: não levanta
 
 
-def test_alerta_nao_atendido_sem_excecao_recusa_tornar_vigente(mundo):
+def test_alerta_nao_atendido_ganha_excecao_com_a_justificativa_da_aprovacao(mundo):
+    # Regressão (PR 163, Codex P1-a): a aprovação registra a exceção do alerta com a própria justificativa (R10, R22).
     _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
-    with pytest.raises(RecusaRevisao, match='alerta_matricula'):
-        _vigente(mundo)
+    _vigente(mundo)
+    assert RevisaoEstudo.objects.get(pk=mundo.revisao.pk).estado == 'vigente'
+    excecao = ExcecaoRegra.objects.get(revisao=mundo.revisao)
+    assert (excecao.resultado.regra.codigo, excecao.justificativa, excecao.registrada_por_id) == (
+        'alerta_matricula', 'Aprovação sintética', mundo.admin.pk)
+
+
+def test_aprovacao_sem_justificativa_nao_torna_vigente_nem_grava_excecao(mundo):
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    with pytest.raises(RecusaRevisao, match='justificativa'):
+        modulo_revisao.tornar_vigente(mundo.admin, mundo.revisao, '   ', mundo.revisao.edicao)
     assert RevisaoEstudo.objects.get(pk=mundo.revisao.pk).estado == 'em_analise'
+    assert not ExcecaoRegra.objects.exists()
+
+
+def test_erro_grave_na_aprovacao_so_pela_base_administrador(mundo):
+    # Negativo (T05.4): curador com todas as ações não aprova sobre erro grave; nada é gravado.
+    _regra(mundo, 'erro_matricula', 'erro_grave')
+    with pytest.raises(RecusaRevisao, match='erro_matricula: erro grave não atendido'):
+        _vigente(mundo, pessoa=mundo.curador)
+    assert RevisaoEstudo.objects.get(pk=mundo.revisao.pk).estado == 'em_analise'
+    assert not ExcecaoRegra.objects.exists()
+
+
+def test_administrador_aprova_com_erro_grave_e_registra_a_excecao(mundo):
+    _regra(mundo, 'erro_matricula', 'erro_grave')
+    _vigente(mundo)
+    assert RevisaoEstudo.objects.get(pk=mundo.revisao.pk).estado == 'vigente'
+    assert ExcecaoRegra.objects.get(revisao=mundo.revisao).resultado.severidade == 'erro_grave'
 
 
 def test_informacao_nao_atendida_passa_sem_justificativa(mundo):
@@ -137,13 +164,13 @@ def test_informacao_nao_verificada_passa_sem_justificativa(mundo):
     assert RevisaoEstudo.objects.get(pk=mundo.revisao.pk).estado == 'vigente'
 
 
-def test_nao_verificado_de_alerta_exige_excecao(mundo):
-    # Validade sem data de referência da revisão: não verificado, nunca atendido (R11).
+def test_nao_verificado_de_alerta_ganha_excecao_na_aprovacao(mundo):
+    # Validade sem data de referência da revisão: não verificado, nunca atendido (R11). A aprovação aceita e registra.
     _regra(mundo, 'validade_aef', 'alerta_de_regra', tipo='validade')
     _execucao(mundo)
     assert _resultado(mundo, 'validade_aef').estado == 'nao_verificado'
-    with pytest.raises(RecusaRevisao, match='validade_aef'):
-        _vigente(mundo)
+    _vigente(mundo)
+    assert ExcecaoRegra.objects.get(revisao=mundo.revisao).resultado.regra.codigo == 'validade_aef'
 
 
 def test_excecao_de_alerta_libera_tornar_vigente_e_marca_quem_publicou(mundo):
@@ -192,8 +219,9 @@ def test_execucao_antiga_recusa_excecao_depois_de_editar_a_entrada(mundo):
 def test_justificativa_invalida_e_recusada(mundo, bruta):
     _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
     _execucao(mundo)
+    resultado = _resultado(mundo, 'alerta_matricula')
     with pytest.raises(RecusaRevisao):
-        modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, _resultado(mundo, 'alerta_matricula').pk, bruta)
+        modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, resultado.pk, bruta)
     assert not ExcecaoRegra.objects.exists()
 
 
@@ -203,7 +231,8 @@ def test_justificativa_com_html_e_gravada_sem_marcacao(mundo):
     excecao = modulo_revisao.registrar_excecao(
         mundo.admin, mundo.revisao, _resultado(mundo, 'alerta_matricula').pk, '<script>aceito</script>')
     excecao.refresh_from_db()
-    assert '<' not in excecao.justificativa and '>' not in excecao.justificativa
+    assert '<' not in excecao.justificativa
+    assert '>' not in excecao.justificativa
     assert 'aceito' in excecao.justificativa
 
 
@@ -213,8 +242,9 @@ def test_justificativa_com_html_e_gravada_sem_marcacao(mundo):
 def test_curador_com_todas_as_acoes_nao_aceita_erro_grave(mundo):
     _regra(mundo, 'erro_matricula', 'erro_grave')
     _execucao(mundo)
+    resultado = _resultado(mundo, 'erro_matricula')
     with pytest.raises(RegraNaoPermitida):
-        modulo_revisao.registrar_excecao(mundo.curador, mundo.revisao, _resultado(mundo, 'erro_matricula').pk, 'Tentativa')
+        modulo_revisao.registrar_excecao(mundo.curador, mundo.revisao, resultado.pk, 'Tentativa')
     assert not ExcecaoRegra.objects.exists()
 
 
@@ -237,8 +267,9 @@ def test_base_administrador_aceita_erro_grave_e_o_erro_sai_do_bloqueio(mundo):
 def test_usuario_sem_acao_de_vigencia_nao_registra_excecao(mundo):
     _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
     _execucao(mundo)
+    resultado = _resultado(mundo, 'alerta_matricula')
     with pytest.raises(PermissionDenied):
-        modulo_revisao.registrar_excecao(mundo.usuario, mundo.revisao, _resultado(mundo, 'alerta_matricula').pk, 'Sem ação')
+        modulo_revisao.registrar_excecao(mundo.usuario, mundo.revisao, resultado.pk, 'Sem ação')
     assert not ExcecaoRegra.objects.exists()
 
 
@@ -252,11 +283,32 @@ def test_resultado_de_outra_revisao_e_recusado(mundo):
 def test_informacao_nao_pede_excecao(mundo):
     _regra(mundo, 'info_matricula', 'informacao')
     _execucao(mundo)
+    resultado = _resultado(mundo, 'info_matricula')
     with pytest.raises(RecusaRevisao, match='só alerta ou erro grave'):
-        modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, _resultado(mundo, 'info_matricula').pk, 'Sem efeito')
+        modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, resultado.pk, 'Sem efeito')
 
 
 # ---------------------------------------------------------------- reenvio e desempate (T2.9)
+
+
+def test_chave_de_outra_revisao_da_mesma_empresa_recusa_sem_devolver_a_excecao(mundo):
+    # Regressão (CodeRabbit): a chave é única por empresa, mas o reenvio só devolve a exceção da mesma revisão. Outra revisão
+    # recebe recusa, sem que a exceção alheia apareça.
+    _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
+    _execucao(mundo)
+    chave = uuid.uuid4()
+    excecao = modulo_revisao.registrar_excecao(
+        mundo.admin, mundo.revisao, _resultado(mundo, 'alerta_matricula').pk, 'Primeira', chave_envio=chave)
+    outra = RevisaoEstudo.objects.create(
+        empresa=mundo.x, fazenda=mundo.cenario.f1, estudo=mundo.revisao.estudo, numero=2, criada_por=mundo.admin,
+        estado='arquivada', decidida_por=mundo.admin, decidida_em=timezone.now(), justificativa='Motivo sintético',
+    )
+    with pytest.raises(RecusaRevisao, match='outra revisão'):
+        modulo_revisao.registrar_excecao(mundo.admin, outra, 999_999_999, 'Outra', chave_envio=chave)
+    assert ExcecaoRegra.objects.count() == 1
+    reenvio = modulo_revisao.registrar_excecao(
+        mundo.admin, mundo.revisao, _resultado(mundo, 'alerta_matricula').pk, 'Reenvio', chave_envio=chave)
+    assert reenvio.pk == excecao.pk  # mesma revisão: devolve a gravada
 
 
 def test_reenvio_da_mesma_chave_devolve_a_mesma_excecao(mundo):
@@ -349,7 +401,8 @@ def test_duas_decisoes_de_vigencia_simultaneas_so_uma_vence(mundo, monkeypatch):
             segunda.join(timeout=60)
     venceu = [v for v in resultado.values() if not isinstance(v, Exception)]
     perdeu = [v for v in resultado.values() if isinstance(v, RecusaRevisao)]
-    assert len(venceu) == 1 and len(perdeu) == 1, resultado
+    assert len(venceu) == 1, resultado
+    assert len(perdeu) == 1, resultado
     assert 'não está em análise' in str(perdeu[0])
 
 
@@ -433,10 +486,12 @@ def _envio(m, pessoa=None):
     return envios.criar_envio(pessoa or m.admin, m.f1, PONTOS)
 
 
-def _publicar(m, envio, pessoa=None, **kwargs):
+def _publicar(m, envio, pessoa=None, justificativa_excecao=publicacao.AUSENTE, entrada_hash_vista=publicacao.AUSENTE,
+              chave_excecao=None, **kwargs):
+    excecao = publicacao.ExcecaoDaPublicacao(justificativa_excecao, entrada_hash_vista, chave_excecao)
     return publicacao.publicar_envio(
         pessoa or m.admin, envio.pk, estudo_id=m.estudo.pk, metadados=dict(METADADOS), nos=[m.g1.pk, m.g1.pk],
-        sistema_confirmado=True, **kwargs)
+        sistema_confirmado=True, excecao=excecao, **kwargs)
 
 
 def test_publicar_com_erro_grave_sem_excecao_recusa_e_mantem_o_envio(pub):
@@ -456,6 +511,9 @@ def test_administrador_com_excecao_publica_e_liga_a_excecao_ao_resultado(pub):
     assert excecao.mesma_pessoa_que_publicou is True  # quem publica aceita a própria exceção (decisão 21)
     assert not EnvioCamada.objects.filter(pk=envio.pk).exists()
     assert EventoAuditoria.objects.filter(acao='excecao_registrada', pessoa_id=pub.admin.pk).exists()
+    evento = EventoAuditoria.objects.get(acao='excecao_registrada', pessoa_id=pub.admin.pk)
+    assert evento.detalhes['resultado_id'] == excecao.resultado_id
+    assert 'Erro aceito na publicação' not in str(evento.detalhes)  # justificativa fica na exceção, não no evento
 
 
 @pytest.mark.parametrize('bruta', ['', '   ', '<>', 'x' * 2001])
@@ -470,7 +528,9 @@ def test_justificativa_invalida_na_publicacao_recusa_e_mantem_o_envio(pub, bruta
 def test_justificativa_com_html_e_gravada_sem_marcacao_na_publicacao(pub):
     _publicar(pub, _envio(pub), justificativa_excecao='<b>aceito</b> pela direção')
     texto = ExcecaoRegra.objects.get().justificativa
-    assert '<' not in texto and '>' not in texto and 'aceito' in texto
+    assert '<' not in texto
+    assert '>' not in texto
+    assert 'aceito' in texto
 
 
 def test_curador_com_todas_as_acoes_com_justificativa_recusa_erro_grave(pub):
@@ -523,15 +583,16 @@ def _regra_de_presenca(m):
     return _regra(m, 'presenca_obrigatorias', 'alerta_de_regra', tipo='presenca', parametros={})
 
 
-def test_camada_obrigatoria_ausente_gera_alerta_e_pede_excecao(mundo):
+def test_camada_obrigatoria_ausente_gera_alerta_e_a_aprovacao_registra_a_excecao(mundo):
+    # PR 163, P1-a: o alerta de camada obrigatória ausente não bloqueia a aprovação; ela registra a exceção do alerta.
     _camada_esperada(mundo, 'APR', 'obrigatoria')
     _regra_de_presenca(mundo)
     _execucao(mundo)
     resultado = _resultado(mundo, 'presenca_obrigatorias')
     assert (resultado.estado, resultado.severidade) == ('nao_atendido', 'alerta_de_regra')
     assert 'APR' in resultado.motivo
-    with pytest.raises(RecusaRevisao, match='presenca_obrigatorias'):
-        _vigente(mundo)
+    _vigente(mundo)
+    assert ExcecaoRegra.objects.get(revisao=mundo.revisao).resultado.pk == resultado.pk
 
 
 def test_camada_nao_marcada_ausente_nao_gera_alerta(mundo):

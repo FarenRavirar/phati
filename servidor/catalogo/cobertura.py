@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass, field
 
 from django.db import connection
+from psycopg import sql
 
 from catalogo.models import Feicao
 
@@ -23,7 +24,8 @@ ATENDIDO = 'atendido'
 NAO_ATENDIDO = 'nao_atendido'
 NAO_VERIFICADO = 'nao_verificado'
 GEOS_MINIMO_BORDAS = (3, 12)  # ST_CoverageInvalidEdges; ST_CoverageUnion pede 3.8 e fica coberta por este piso
-TABELA = Feicao._meta.db_table
+# Nome da tabela vem da model, escapado por `psycopg.sql.Identifier`; valores entram sempre como parâmetro (`%s`).
+TABELA = sql.Identifier(Feicao._meta.db_table)
 
 
 @dataclass(frozen=True)
@@ -52,7 +54,10 @@ def versao_geos():
 
 def _geometrias_invalidas(ids):
     with connection.cursor() as consulta:
-        consulta.execute(f'SELECT count(*) FROM {TABELA} WHERE id = ANY(%s) AND NOT ST_IsValid(geometria)', [ids])
+        consulta.execute(
+            sql.SQL('SELECT count(*) FROM {tabela} WHERE id = ANY(%s) AND NOT ST_IsValid(geometria)').format(tabela=TABELA),
+            [ids],
+        )
         return consulta.fetchone()[0]
 
 
@@ -60,8 +65,8 @@ def _bordas_invalidas(ids):
     """Feições da soma com borda inválida pela janela de ST_CoverageInvalidEdges (sem tolerância: buracos aceitos)."""
     with connection.cursor() as consulta:
         consulta.execute(
-            f'SELECT count(*) FROM (SELECT ST_CoverageInvalidEdges(geometria, 0) OVER () AS bordas FROM {TABELA} '
-            'WHERE id = ANY(%s)) t WHERE t.bordas IS NOT NULL',
+            sql.SQL('SELECT count(*) FROM (SELECT ST_CoverageInvalidEdges(geometria, 0) OVER () AS bordas FROM {tabela} '
+                    'WHERE id = ANY(%s)) t WHERE t.bordas IS NOT NULL').format(tabela=TABELA),
             [ids],
         )
         return consulta.fetchone()[0]
@@ -73,9 +78,9 @@ def pares_sobrepostos(ids):
         return []
     with connection.cursor() as consulta:
         consulta.execute(
-            f'SELECT a.id, b.id FROM {TABELA} a JOIN {TABELA} b ON a.id < b.id AND a.geometria && b.geometria '
-            "AND ST_Relate(a.geometria, b.geometria, 'T********') "
-            'WHERE a.id = ANY(%s) AND b.id = ANY(%s)',
+            sql.SQL('SELECT a.id, b.id FROM {tabela} a JOIN {tabela} b ON a.id < b.id AND a.geometria && b.geometria '
+                    "AND ST_Relate(a.geometria, b.geometria, 'T********') "
+                    'WHERE a.id = ANY(%s) AND b.id = ANY(%s)').format(tabela=TABELA),
             [ids, ids],
         )
         return consulta.fetchall()
@@ -87,13 +92,13 @@ def _lacuna_e_excesso(ids_alvo, ids_soma, sobreposicao_permitida):
     Com sobreposição permitida (par declarado, R17, decisão 24), a soma é a união (`ST_Union`): classe sobreposta conta
     o chão uma vez. `ST_CoverageUnion` exige polígonos sem sobreposição (medido: TopologyException), por isso não serve aqui.
     """
-    uniao = 'ST_Union' if sobreposicao_permitida else 'ST_CoverageUnion'
+    uniao = sql.SQL('ST_Union' if sobreposicao_permitida else 'ST_CoverageUnion')  # só duas funções fixas, nunca entrada
     with connection.cursor() as consulta:
         consulta.execute(
-            'SELECT COALESCE(ST_Area(ST_Difference(alvo.g, cob.g)::geography), 0), '
-            'COALESCE(ST_Area(ST_Difference(cob.g, alvo.g)::geography), 0) '
-            f'FROM (SELECT ST_Union(geometria) AS g FROM {TABELA} WHERE id = ANY(%s)) alvo, '
-            f'(SELECT {uniao}(geometria) AS g FROM {TABELA} WHERE id = ANY(%s)) cob',
+            sql.SQL('SELECT COALESCE(ST_Area(ST_Difference(alvo.g, cob.g)::geography), 0), '
+                    'COALESCE(ST_Area(ST_Difference(cob.g, alvo.g)::geography), 0) '
+                    'FROM (SELECT ST_Union(geometria) AS g FROM {tabela} WHERE id = ANY(%s)) alvo, '
+                    '(SELECT {uniao}(geometria) AS g FROM {tabela} WHERE id = ANY(%s)) cob').format(tabela=TABELA, uniao=uniao),
             [ids_alvo, ids_soma],
         )
         return consulta.fetchone()

@@ -8,6 +8,11 @@ export TURBO_NO_UPDATE_NOTIFIER=1
 
 RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
+# Limites de recursos do host (scripts/turbo/limites.js): único ponto, calculado do host e sobrescrevível por PHATI_TESTES_*.
+# Exporta PHATI_LIMITE_* (cota de CPU e memória dos testes, folga do sistema, timeout e os limites do banco descartável).
+LIMITES_SH="$(node "$RAIZ/scripts/turbo/limites.js")" || { echo "limites de recursos recusados (ver mensagem acima)" >&2; exit 1; }
+eval "$LIMITES_SH"
+
 resolver_python() {
   if [[ -n "${PHATI_PYTHON:-}" ]]; then
     printf '%s\n' "$PHATI_PYTHON"
@@ -38,6 +43,33 @@ segredo_base64_32() {
   openssl rand -base64 32 | tr '+/' '-_' | tr -d '\n'
 }
 
+# Hash do conteúdo do contexto de build (o que o Docker copia): mudou o conteúdo, muda a tag; sem mudança, a imagem é reaproveitada.
+# Exclui o que o .dockerignore também exclui e o que muda a cada corrida (cache, relatório de cobertura, bytecode).
+hash_do_contexto() {
+  local dir="$1"
+  (cd "$dir" && find . -type f \
+    ! -path '*/__pycache__/*' ! -path './.pytest_cache/*' ! -path './.complexipy_cache/*' ! -path './.turbo/*' \
+    ! -path './.venv/*' ! -path '*/node_modules/*' ! -name '*.pyc' ! -name 'coverage.xml' ! -name '.coverage*' \
+    ! -name '.env' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
+}
+
+# Só constrói se a tag não existir. O build roda com --cpu-quota (aceito pelo BuildKit deste host, medido rc 0; a
+# aplicação da cota não foi medida). Enquanto constrói, imprime aviso e um heartbeat a cada 30 s.
+garantir_imagem() {
+  local tag="$1" contexto="$2" heartbeat rc=0
+  if docker image inspect "$tag" >/dev/null 2>&1; then
+    echo "[testes-python] imagem em cache, sem build: $tag" >&2
+    return 0
+  fi
+  echo "[testes-python] AVISO: construindo imagem $tag (cache miss; cota --cpu-quota=50000 no build). Pode levar minutos." >&2
+  ( while sleep 30; do echo "[testes-python] build em andamento $(date +%T) carga=$(cut -d' ' -f1-3 /proc/loadavg)" >&2; done ) &
+  heartbeat=$!
+  docker build --quiet --cpu-quota=50000 --tag "$tag" "$contexto" >/dev/null || rc=$?
+  kill "$heartbeat" 2>/dev/null || true
+  pkill -P "$heartbeat" 2>/dev/null || true
+  return "$rc"
+}
+
 esperar_postgres() {
   local nome="$1"
   local tentativa
@@ -53,13 +85,16 @@ esperar_postgres() {
 
 subir_banco_descartavel() {
   local prefixo="$1"
-  local nome="phati-teste-turbo-${prefixo}-$$-${RANDOM}"
-  local imagem="phati-teste-turbo-banco:teste"
-
-  docker build --quiet --tag "$imagem" "$RAIZ/servidor/banco" >/dev/null
+  # O nome leva o id da execução (PHATI_RUN_ID, do supervisor, ou o PID): o watchdog remove só os contêineres desse id.
+  local nome="phati-teste-turbo-${prefixo}-${PHATI_RUN_ID:-$$}-${RANDOM}"
+  local imagem
+  imagem="phati-teste-turbo-banco:$(hash_do_contexto "$RAIZ/servidor/banco")"
+  garantir_imagem "$imagem" "$RAIZ/servidor/banco"
   # Registra o nome antes de criar: se a espera, a porta ou os papéis falharem, a limpeza ainda remove o contêiner.
   BANCO_CONTEINER="$nome"
-  docker run -d --rm --name "$nome" \
+  docker run -d --rm --name "$nome" --label "phati.teste=${PHATI_RUN_ID:-$$}" \
+    --cpus "$PHATI_LIMITE_BANCO_CPUS" --memory "${PHATI_LIMITE_BANCO_MEM_MB}m" --memory-swap "${PHATI_LIMITE_BANCO_MEM_MB}m" \
+    --cpu-shares 256 \
     -e POSTGRES_PASSWORD="$(segredo_hex)" \
     -p "127.0.0.1::5432" \
     -v "$RAIZ/servidor/banco/papeis.sql:/papeis.sql:ro" \
@@ -89,6 +124,52 @@ subir_banco_descartavel() {
   BANCO_SENHA_DONO="$valor_dono"
   BANCO_SENHA_APP="$valor_app"
   BANCO_SENHA_REPLICADOR="$valor_replicador"
+}
+
+# Todo contêiner do runner leva a label phati.teste=<id da corrida>. A limpeza é sempre por label, nunca por nome
+# (contêiner sem a label não é tocado: phati-app_*, banco*, pgb*, nginx, cloudflared e valheim ficam de fora).
+remover_por_label() {
+  local id="$1" conteiner
+  [[ -n "$id" ]] || return 0
+  while read -r conteiner; do
+    [[ -n "$conteiner" ]] || continue
+    docker rm -f "$conteiner" >/dev/null 2>&1 || true
+  done < <(docker ps -aq --filter "label=phati.teste=$id" 2>/dev/null || true)
+  return 0
+}
+
+# Reaper: no início, remove contêineres com a label phati.teste mais velhos que o limite (segundos). Sem a label, não toca.
+reaper_contineres() {
+  local limite="$1" conteiner criado criado_ts agora
+  agora="$(date +%s)"
+  while read -r conteiner; do
+    [[ -n "$conteiner" ]] || continue
+    criado="$(docker inspect -f '{{.Created}}' "$conteiner" 2>/dev/null || true)"
+    [[ -n "$criado" ]] || continue
+    criado_ts="$(date -d "$criado" +%s 2>/dev/null || echo "$agora")"
+    if (( agora - criado_ts > limite )); then
+      docker rm -f "$conteiner" >/dev/null 2>&1 || true
+    fi
+  done < <(docker ps -aq --filter label=phati.teste 2>/dev/null || true)
+  return 0
+}
+
+# Encerra só o grupo de processos dado (criado pelo runner com setsid). Recusa o grupo do próprio shell.
+encerrar_grupo() {
+  local grupo="$1"
+  [[ "$grupo" =~ ^[0-9]+$ && "$grupo" -gt 1 ]] || return 0
+  [[ "$grupo" != "$(ps -o pgid= -p $$ | tr -d ' ')" ]] || return 0
+  kill -TERM -- "-$grupo" 2>/dev/null || true
+  return 0
+}
+
+# Watchdog do supervisor: quando o pai some (KILL incluído), para a unidade e remove os contêineres da corrida pela label.
+vigiar_pai() {
+  local pai="$1" unidade="$2" id="$3"
+  while kill -0 "$pai" 2>/dev/null; do sleep 2; done
+  systemctl --user stop "$unidade" >/dev/null 2>&1 || true
+  remover_por_label "$id"
+  return 0
 }
 
 derrubar_banco_descartavel() {

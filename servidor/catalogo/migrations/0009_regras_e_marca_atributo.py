@@ -18,6 +18,8 @@
 # C6 sem DELETE, FKs compostas com empresa) e a coluna nula `data_referencia` em `catalogo_revisao_estudo`.
 # Fase 2b (T2.8, 2026-12-09; mesma 0009, ainda não deployada): acrescenta ao fim `catalogo_excecao_regra` (SELECT, INSERT;
 # RLS; FKs compostas com empresa, fazenda e revisão e com o resultado) e a chave composta `resultado_chave_composta`.
+# PR 163 (Codex P1-b, mesma 0009): a escrita de execução, resultado e exceção também vale pelo escopo da fazenda
+# (`ESCRITA_POR_TABELA`); a leitura continua como estava.
 
 import importlib
 import re
@@ -37,6 +39,14 @@ EMPRESA_POLITICA = "app_lista_contem('app.empresas', empresa_id)"
 # Leitura também por fazenda (como 0007 e 0003): quem tem concessão só em fazenda precisa ler a regra e a marca da empresa
 # para restringir o atributo pessoal. Só SELECT: a escrita continua na `escopo` (FOR ALL, só `app.empresas`).
 POLITICA_LEITURA = "app_lista_contem('app.empresas', empresa_id) OR app_lista_contem('app.empresas_de_fazendas', empresa_id)"
+# Escrita da execução e da exceção pelo escopo da fazenda (molde de 0001 e 0007, `POLITICA_POR_FAZENDA`): quem tem a ação só
+# numa fazenda grava lá, sem liberar a empresa inteira. O resultado não tem fazenda: sai da execução, lida pela subconsulta.
+POLITICA_ESCRITA_POR_FAZENDA = "app_lista_contem('app.empresas', empresa_id) OR app_lista_contem('app.fazendas', fazenda_id)"
+POLITICA_ESCRITA_DO_RESULTADO = (
+    "app_lista_contem('app.empresas', empresa_id) OR execucao_id IN ("
+    "SELECT e.id FROM catalogo_execucao_validacao e "
+    "WHERE e.fazenda_id = ANY (coalesce((SELECT das_fazendas FROM app_contexto()), '{}')))"
+)
 TABELA_REGRA = 'catalogo_regra'
 TABELA_MARCA = 'catalogo_marca_atributo'
 TABELA_ESQUEMA = 'catalogo_esquema_camada'
@@ -52,6 +62,12 @@ TABELAS_NOVAS = (
     TABELA_REGRA, TABELA_MARCA, TABELA_ESQUEMA, TABELA_ATRIBUTO_ESPERADO, TABELA_MAPEAMENTO,
     TABELA_PAR, TABELA_EXECUCAO, TABELA_RESULTADO, TABELA_EXCECAO,
 )
+# Políticas de escrita (`escopo`) que fogem da regra da empresa. As demais tabelas novas seguem `EMPRESA_POLITICA`.
+ESCRITA_POR_TABELA = {
+    TABELA_EXECUCAO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_EXCECAO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_RESULTADO: POLITICA_ESCRITA_DO_RESULTADO,
+}
 # Grants por tabela (C6, R44, plan.md §Modelo de dados). Nenhuma tabela ganha DELETE.
 GRANTS = {
     TABELA_REGRA: ('SELECT', 'INSERT', 'UPDATE'), TABELA_MARCA: ('SELECT', 'INSERT', 'UPDATE'),
@@ -152,11 +168,11 @@ def _desfazer_chaves_compostas(apps, schema_editor):
 
 def _politicas_e_grants(apps, schema_editor):
     app = schema_editor.quote_name(settings.DATABASES['app']['USER'])
-    expressao = contexto._com_contexto(EMPRESA_POLITICA)
     leitura = contexto._com_contexto(POLITICA_LEITURA)
     for tabela in TABELAS_NOVAS:
         nome = schema_editor.quote_name(tabela)
         schema_editor.execute(f'ALTER TABLE {nome} ENABLE ROW LEVEL SECURITY')
+        expressao = contexto._com_contexto(ESCRITA_POR_TABELA.get(tabela, EMPRESA_POLITICA))
         schema_editor.execute(
             f'CREATE POLICY escopo ON {nome} FOR ALL USING ({contexto.PLATAFORMA_ASSINADA} OR {expressao})'
         )

@@ -17,7 +17,7 @@ from catalogo.atributos import atributos_visiveis, nomes_lidos
 from catalogo.exportacao_area import exportar_area
 from catalogo.envios import criar_envio
 from catalogo.models import AtributoVersao, Camada, CamadaEsperada, EnvioCamada, ItemRevisao, MarcaAtributo
-from catalogo.publicacao import ler_previa, publicar_envio
+from catalogo.publicacao import AlvoDaPublicacao, ler_previa, publicar_envio
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
 from catalogo.testes.suporte_area import atributo, feicao, nova_camada
 from catalogo.testes.suporte_revisao import na_revisao_vigente
@@ -270,7 +270,7 @@ def test_marca_da_camada_esperada_vale_na_versao_publicada_como_prevista(camadas
     }]}).encode()
     envio = criar_envio(mundo.admin, mundo.f1, dados, nome_original='camada.geojson')
     versao = publicar_envio(mundo.admin, envio.pk, estudo_id=mundo.estudo.pk, metadados=METADADOS, nos=[mundo.g1.pk],
-                            sistema_confirmado=True, camada_esperada_id=esperada.pk)
+                            sistema_confirmado=True, alvo=AlvoDaPublicacao(camada_esperada_id=esperada.pk))
     # Medição: a camada da versão está sem vínculo, e o item da revisão tem o vínculo gravado na publicação.
     assert versao.camada.camada_esperada_id is None
     assert ItemRevisao.objects.filter(versao=versao, camada_esperada=esperada).exists()

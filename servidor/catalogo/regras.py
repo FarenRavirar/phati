@@ -29,6 +29,7 @@ from django.contrib.gis.geos import GEOSGeometry
 from django.db import connection, transaction
 from django.db.models import Max
 from django.utils import timezone
+from psycopg import sql
 
 from catalogo.alcance import alcance_de_feicoes_em_lote, revisoes_atuais
 from catalogo.cobertura import ATENDIDO, NAO_ATENDIDO, NAO_VERIFICADO, pares_sobrepostos, verificar_cobertura
@@ -45,8 +46,10 @@ INFORMACAO = 'informacao'
 # Tipos que o motor avalia nesta fase. `fundiaria` (fase 3) fica não verificado, com motivo.
 TIPOS_GEOMETRICOS = ('fechamento', 'cobertura', 'unicidade')
 TETO_FEICOES_PADRAO = 20_000  # shortcut: teto de feições por execução, a confirmar com o mantenedor; configurável por settings
+TETO_PARES_PADRAO = 1000  # shortcut: pares entre matrículas por regra antes de não verificado; valor a confirmar com o Administrador
 TETO_SEGUNDOS_PADRAO = 60  # shortcut: teto de tempo por execução, a confirmar com o mantenedor; configurável por settings
 LIMITE_MENSAGEM = 500
+MOTIVO_SEM_FEICOES = 'sem feições na camada'  # motivo de não verificado, em quatro regras (Sonar S1192)
 CODIGO = re.compile(r'[a-z0-9_]{1,80}')
 _agora = time.monotonic
 
@@ -105,6 +108,7 @@ class _Contexto:
     prazo: float
     excedeu: str | None
     obrigatorias: list = field(default_factory=list)
+    dependencia_externa: dict | None = None  # só com regra `entre_matriculas` (PR 163, P2); ver `_dependencia_externa`
 
 
 # ---------------------------------------------------------------- permissão (T05.4, C4)
@@ -182,7 +186,9 @@ def _erros_de_fechamento(p):
 
 
 def _erros_de_unicidade(p):
-    if 'atributo' in p or p.get('geometria') is True or p.get('entre_matriculas') is True:
+    if 'atributo' in p:  # presente é validado: None, vazio, número ou só espaço recusam, mesmo com outro modo
+        return [] if _texto_preenchido(p['atributo']) else ['unicidade: atributo precisa ser texto não vazio']
+    if p.get('geometria') is True or p.get('entre_matriculas') is True:
         return []
     return ['unicidade precisa de atributo, geometria ou entre_matriculas']
 
@@ -257,6 +263,11 @@ def alterar_regra(pessoa, regra_id, *, parametros, severidade=None, mensagem='')
         raise RegraNaoPermitida()
     dados = _validar(atual.codigo, atual.tipo, parametros, severidade, mensagem)
     with transaction.atomic():
+        # Relê com trava: outra alteração concorrente pode ter arquivado a regra depois da leitura acima. Sem isso, duas
+        # sucessoras ativas da mesma versão (CodeRabbit).
+        travada = Regra.objects.select_for_update().filter(pk=atual.pk, arquivada_em__isnull=True).first()
+        if travada is None:
+            raise RegraInvalida(['regra já foi alterada: recarregue e tente de novo'])
         ultima = Regra.objects.filter(empresa_id=atual.empresa_id, codigo=atual.codigo).aggregate(v=Max('versao'))['v']
         nova = Regra.objects.create(
             empresa_id=atual.empresa_id, versao=ultima + 1, criado_por_id=_id_de(pessoa), **dados,
@@ -329,6 +340,10 @@ def _teto_feicoes():
 
 def _teto_segundos():
     return getattr(settings, 'REGRAS_TETO_SEGUNDOS', TETO_SEGUNDOS_PADRAO)
+
+
+def _teto_pares():
+    return getattr(settings, 'REGRAS_TETO_PARES', TETO_PARES_PADRAO)
 
 
 def _carregar_feicoes(por_versao):
@@ -404,7 +419,7 @@ def _atributo(regra, ctx):
     nome = regra.parametros['atributo']
     feicoes = _feicoes_da_regra(regra, ctx)
     if not feicoes:
-        return _nao_verificado('sem feições na camada')
+        return _nao_verificado(MOTIVO_SEM_FEICOES)
     sem_valor = [f.id for f in feicoes if _ausente(f.valores.get(nome))]
     if sem_valor:
         return _nao_atendido(f'{len(sem_valor)} feição(ões) sem {nome}', feicoes=sem_valor)
@@ -436,7 +451,7 @@ def _validade(regra, ctx):
         return _nao_verificado('data de referência da revisão ausente')
     feicoes = _feicoes_da_regra(regra, ctx)
     if not feicoes:
-        return _nao_verificado('sem feições na camada')
+        return _nao_verificado(MOTIVO_SEM_FEICOES)
     vencidas, sem_data = _separar_validades(feicoes, regra.parametros['atributo'], referencia)
     if vencidas:
         return _nao_atendido('AEF vencida: não disponível', feicoes=vencidas)
@@ -474,8 +489,11 @@ def _quadro(regra, ctx):
 def _area_uniao(ids):
     """Área em m² da união das feições, no geography (elipsoide WGS84). `None` se não houver geometria."""
     with connection.cursor() as consulta:
-        consulta.execute(f'SELECT ST_Area(ST_Union(geometria)::geography) FROM {Feicao._meta.db_table} WHERE id = ANY(%s)',
-                         [ids])
+        consulta.execute(
+            sql.SQL('SELECT ST_Area(ST_Union(geometria)::geography) FROM {tabela} WHERE id = ANY(%s)').format(
+                tabela=sql.Identifier(Feicao._meta.db_table)),
+            [ids],
+        )
         return consulta.fetchone()[0]
 
 
@@ -577,7 +595,7 @@ def _cobertura(regra, ctx):
 
 def _matricula_repetida(feicoes, nome):
     if not feicoes:
-        return _nao_verificado('sem feições na camada')
+        return _nao_verificado(MOTIVO_SEM_FEICOES)
     grupos = {}
     for f in feicoes:
         if not _ausente(f.valores.get(nome)):
@@ -593,7 +611,7 @@ def _matricula_repetida(feicoes, nome):
 def _geometria_duplicada(feicoes):
     """Geometria igual = mesmo WKB (mesma ordem de vértices). Igualdade topológica fica para o motor de cobertura."""
     if not feicoes:
-        return _nao_verificado('sem feições na camada')
+        return _nao_verificado(MOTIVO_SEM_FEICOES)
     grupos = {}
     for f in feicoes:
         grupos.setdefault(f.geom.wkb, []).append(f.id)
@@ -628,17 +646,43 @@ def _no_alcance(alcance, sub_area_id):
     return alcance is None or (sub_area_id is not None and sub_area_id in alcance)
 
 
-def _pares_entre_matriculas(proprias, outras, alcances):
-    """Pares que se cruzam, na mesma classe: (pares no alcance da pessoa, com ids; quantidade fora do alcance, sem ids)."""
+def _pares_cruzados(proprias, outras, prazo):
+    """Pares (id próprio, id de outra matrícula) que se cruzam na mesma classe, por consulta espacial parametrizada (`&&` no
+    índice e `ST_Relate`, molde de `cobertura.pares_sobrepostos`). Devolve `(pares, motivo)`: `motivo` é o limite estourado
+    (pares demais ou prazo) ou None. Para ao passar do limite ou do prazo, sem continuar as classes."""
+    limite = _teto_pares()
+    pares = []
+    for ce in sorted({f.camada_esperada_id for f in proprias}):
+        if _agora() >= prazo:
+            return pares, 'teto de tempo excedido'
+        ids_a = [f.id for f in proprias if f.camada_esperada_id == ce]
+        ids_o = [o.id for o in outras if o.camada_esperada_id == ce]
+        if not ids_o:
+            continue
+        with connection.cursor() as consulta:
+            consulta.execute(
+                sql.SQL('SELECT a.id, b.id FROM {tabela} a JOIN {tabela} b ON a.geometria && b.geometria '
+                        "AND ST_Relate(a.geometria, b.geometria, 'T********') "
+                        'WHERE a.id = ANY(%s) AND b.id = ANY(%s) ORDER BY a.id, b.id LIMIT %s').format(
+                    tabela=sql.Identifier(Feicao._meta.db_table)),
+                [ids_a, ids_o, limite - len(pares) + 1],
+            )
+            pares.extend(consulta.fetchall())
+        if len(pares) > limite:
+            return pares[:limite], f'pares entre matrículas acima de {limite}'
+    return pares, None
+
+
+def _separar_por_alcance(pares, outras, alcances):
+    """(pares no alcance da pessoa, com ids; quantidade fora do alcance, sem ids)."""
+    por_id = {o.id: o for o in outras}
     dentro, fora = [], 0
-    for a in proprias:
-        for o in outras:
-            if o.camada_esperada_id != a.camada_esperada_id or not a.geom.relate_pattern(o.geom, 'T********'):
-                continue
-            if _no_alcance(alcances.get(o.fazenda_id), o.sub_area_id):
-                dentro.append([a.id, o.id])
-            else:
-                fora += 1
+    for a, b in pares:
+        o = por_id[b]
+        if _no_alcance(alcances.get(o.fazenda_id), o.sub_area_id):
+            dentro.append([a, b])
+        else:
+            fora += 1
     return dentro, fora
 
 
@@ -652,8 +696,11 @@ def _entre_matriculas(regra, ctx):
         return _nao_verificado('teto de feições excedido nas outras matrículas')
     if not outras:
         return _atendido()
+    pares, estouro = _pares_cruzados(proprias, outras, ctx.prazo)
+    if estouro:
+        return _nao_verificado(estouro)
     alcances = alcance_de_feicoes_em_lote(ctx.pessoa, list(Fazenda.objects.filter(pk__in={o.fazenda_id for o in outras})))
-    dentro, fora = _pares_entre_matriculas(proprias, outras, alcances)
+    dentro, fora = _separar_por_alcance(pares, outras, alcances)
     if not dentro and not fora:
         return _atendido()
     motivo = 'sobreposição entre matrículas'
@@ -681,9 +728,28 @@ _AVALIADORES = {
 }
 
 
+def _dependencia_externa(pessoa, revisao, regras, ctx):
+    """O que a regra `entre_matriculas` lê de outras fazendas (PR 163, Codex P2): feições vigentes delas nas classes desta
+    revisão (id, fazenda, classe, sub-área e geometria, em hash) e o alcance que a pessoa tem em cada fazenda. Sem essa
+    regra, `None`: a entrada não muda. Sem isto, a execução de A era reaproveitada depois que B passava a sobrepor A."""
+    if not any(r.tipo == 'unicidade' and r.parametros.get('entre_matriculas') is True for r in regras):
+        return None
+    ces = {f.camada_esperada_id for f in ctx.feicoes if f.camada_esperada_id is not None}
+    outras = _feicoes_de_outras_matriculas(revisao, ces, _teto_feicoes())
+    if outras is None:
+        return {'teto': True}
+    fazendas = sorted({o.fazenda_id for o in outras})
+    alcances = alcance_de_feicoes_em_lote(pessoa, list(Fazenda.objects.filter(pk__in=fazendas))) if fazendas else {}
+    return {
+        'outras': [[o.id, o.fazenda_id, o.camada_esperada_id, o.sub_area_id, o.geom.wkb.hex()] for o in outras],
+        'alcance': [[fid, None if alcances[fid] is None else sorted(alcances[fid])] for fid in fazendas],
+    }
+
+
 def _entrada_hash(revisao, regras, ctx):
     """SHA-256 da entrada: revisão, data de referência, regras, camadas, feições (valores e geometria), quadros e pares.
-    Ordem de cadastro não entra (regras e feições vêm ordenadas)."""
+    Ordem de cadastro não entra (regras e feições vêm ordenadas). Com regra `entre_matriculas`, entra também a dependência
+    de outras matrículas (`_dependencia_externa`)."""
     entrada = {
         'revisao': revisao.pk,
         'data_referencia': str(revisao.data_referencia),
@@ -694,6 +760,8 @@ def _entrada_hash(revisao, regras, ctx):
         'declaradas': sorted(ctx.declaradas),
         'obrigatorias': ctx.obrigatorias,
     }
+    if ctx.dependencia_externa is not None:  # sem a regra, o hash fica como era (não muda execuções já gravadas)
+        entrada['dependencia_externa'] = ctx.dependencia_externa
     texto = json.dumps(entrada, sort_keys=True, separators=(',', ':'), default=str)
     return hashlib.sha256(texto.encode()).hexdigest()
 
@@ -713,6 +781,7 @@ def _preparar(pessoa, revisao, regras=None, quadros=None):
     if not regras:
         raise RegraInvalida(['nenhuma regra para executar'])
     ctx = _contexto(pessoa, revisao, quadros)
+    ctx.dependencia_externa = _dependencia_externa(pessoa, revisao, regras, ctx)
     return regras, ctx, _entrada_hash(revisao, regras, ctx)
 
 

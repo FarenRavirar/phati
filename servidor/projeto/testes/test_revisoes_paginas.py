@@ -15,7 +15,9 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
-from catalogo.models import AtributoVersao, Camada, CamadaEsperada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
+from catalogo.models import (
+    AtributoVersao, Camada, CamadaEsperada, Estudo, ExcecaoRegra, Feicao, ItemRevisao, Regra, RevisaoEstudo, Tema, VersaoCamada,
+)
 from identidade.models import Pessoa
 from projeto.testes.conftest import SENHA
 
@@ -296,6 +298,52 @@ def test_administrador_torna_vigente_pela_tela(admin, cenario, estudo):
     assert anterior.substituida_em is not None
     assert nova.estado == 'vigente'
     assert nova.justificativa == 'Aprovação sintética'
+
+
+def _revisao_com_alerta(quem, cenario, estudo):
+    """Revisão em análise com um alerta não verificado: regra de atributo numa camada sem feição (sintético)."""
+    Regra.objects.create(empresa=cenario.x, codigo='atr_mat', versao=1, tipo='atributo',
+                         parametros={'atributo': 'matricula', 'camada': 'MAT'}, severidade='alerta_de_regra')
+    camada = _camada(estudo)
+    versao = _versao(camada, quem.pessoa)
+    revisao = _analise(estudo, quem.pessoa, numero=1)
+    _item(revisao, camada, versao)
+    return revisao
+
+
+def test_administrador_torna_vigente_registrando_excecao_do_alerta_nao_verificado(admin, cenario, estudo):
+    # Regressão (PR 163, Codex P1-a): alerta não verificado de regra de fábrica não bloqueia a aprovação quando a justificativa
+    # da aprovação vira a exceção de cada alerta pendente (R10, R22), na mesma transação.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    resposta = admin.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
+                                  {'justificativa': 'Aceito o alerta sintético', 'edicao': revisao.edicao})
+    assert resposta.status_code == 302
+    revisao.refresh_from_db()
+    assert revisao.estado == 'vigente'
+    excecao = ExcecaoRegra.objects.get(revisao=revisao)
+    assert excecao.resultado.regra.codigo == 'atr_mat'
+    assert excecao.justificativa == 'Aceito o alerta sintético'
+    assert excecao.registrada_por_id == admin.pessoa.pk
+
+
+def test_tornar_vigente_com_alerta_sem_justificativa_recusa_e_nao_grava_nada(admin, cenario, estudo):
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    resposta = admin.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
+                                  {'justificativa': '   ', 'edicao': revisao.edicao})
+    assert resposta.status_code == 400
+    revisao.refresh_from_db()
+    assert revisao.estado == 'em_analise'
+    assert not ExcecaoRegra.objects.filter(revisao=revisao).exists()
+
+
+def test_tecnico_com_alerta_recebe_404_e_nao_registra_excecao(tecnico, cenario, estudo):
+    revisao = _revisao_com_alerta(tecnico, cenario, estudo)
+    resposta = tecnico.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
+                                    {'justificativa': 'Tentativa', 'edicao': revisao.edicao})
+    assert resposta.status_code == 404
+    revisao.refresh_from_db()
+    assert revisao.estado == 'em_analise'
+    assert not ExcecaoRegra.objects.filter(revisao=revisao).exists()
 
 
 def test_recusar_pela_tela_arquiva_com_motivo(admin, cenario, estudo):

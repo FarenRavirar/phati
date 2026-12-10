@@ -502,9 +502,14 @@ def _justificativa_de_excecao(bruto):
     return limpo
 
 
-def _conferir_regras_da_vigencia(pessoa, revisao, entrada_hash_vista):
+def _conferir_regras_da_vigencia(pessoa, revisao, entrada_hash_vista, justificativa):
     """Regras da revisão antes de tornar vigente (R10, R13, T2.8). Usa a execução da entrada atual; sem regra avaliável,
-    não há o que bloquear. `entrada_hash_vista` é o hash que a tela mostrou: se a entrada mudou, recusa (ALTO-2)."""
+    não há o que bloquear. `entrada_hash_vista` é o hash que a tela mostrou: se a entrada mudou, recusa (ALTO-2).
+
+    Alerta ou erro grave não atendido sem exceção: a própria aprovação registra a exceção de cada um, com a `justificativa`
+    dela (R10, R22), na mesma transação (`_criar_excecao`). Erro grave só pela base administrador (checagem
+    `pode_decidir_erro_grave_e_tolerancia`); quem não tem recebe `RecusaRevisao` com a lista, sem gravar nada. O não
+    verificado de alerta entra igual ao não atendido."""
     execucao = motor.execucao_vigente(pessoa, revisao)
     if execucao is None:
         return
@@ -512,12 +517,14 @@ def _conferir_regras_da_vigencia(pessoa, revisao, entrada_hash_vista):
         raise RecusaRevisao(['as regras mudaram desde a execução vista: recarregue a página'], codigo='execucao')
     cobertos = set(ExcecaoRegra.objects.filter(resultado__execucao=execucao).values_list('resultado_id', flat=True))
     pendentes = [r for r in motor.resultados_bloqueantes(execucao) if r.pk not in cobertos]
-    if pendentes:
-        raise RecusaRevisao([
-            f'regra {r.regra.codigo}: '
-            f'{"erro grave" if r.severidade == motor.ERRO_GRAVE else "alerta"} não atendido sem exceção registrada'
-            for r in pendentes
-        ])
+    if not pendentes:
+        return
+    graves = [r for r in pendentes if r.severidade == motor.ERRO_GRAVE]
+    if graves and not motor.pode_decidir_erro_grave_e_tolerancia(pessoa, revisao.empresa_id):
+        raise RecusaRevisao([f'regra {r.regra.codigo}: erro grave não atendido' for r in graves])
+    texto = _justificativa_de_excecao(justificativa)
+    for resultado in pendentes:
+        _criar_excecao(pessoa, revisao, resultado, texto, None)
 
 
 def registrar_excecao(pessoa, revisao, resultado_id, justificativa, *, chave_envio=None):
@@ -534,7 +541,10 @@ def registrar_excecao(pessoa, revisao, resultado_id, justificativa, *, chave_env
         _conferir_estudo_ativo(estudo)
         revisao = _travar_revisao(RevisaoEstudo(pk=revisao.pk))
         if chave_envio is not None:
+            # Chave de outra revisão da mesma empresa recusa sem devolver a exceção alheia (CodeRabbit).
             repetida = ExcecaoRegra.objects.filter(empresa_id=revisao.empresa_id, chave_envio=chave_envio).first()
+            if repetida is not None and repetida.revisao_id != revisao.pk:
+                raise RecusaRevisao(['chave de envio já usada em outra revisão'])
             if repetida is not None:
                 return repetida
         resultado = ResultadoRegra.objects.select_related('execucao', 'regra').filter(
@@ -597,8 +607,8 @@ def aceitar_erros_graves_da_publicacao(pessoa, revisao, resultados, justificativ
 
 def tornar_vigente(pessoa, revisao, justificativa, edicao_vista, *, entrada_hash_vista=AUSENTE):
     """Aprova a revisão em análise: a vigente anterior vira substituída antes, na mesma transação (R5, R8, E5).
-    Alerta ou erro grave não atendido sem exceção registrada recusa (R10); `entrada_hash_vista` é opcional (ver
-    `_conferir_regras_da_vigencia`)."""
+    Alerta ou erro grave não atendido ganha exceção com a justificativa desta aprovação (R10; ver
+    `_conferir_regras_da_vigencia`); `entrada_hash_vista` é opcional."""
     justificativa = _texto(justificativa, 'justificativa', obrigatorio=True)
     with _transicao(pessoa, revisao, 'tornar_revisao_vigente', edicao_vista=edicao_vista,
                     mensagem='aprovar', travar_fazenda=True) as (estudo, revisao):
@@ -606,7 +616,7 @@ def tornar_vigente(pessoa, revisao, justificativa, edicao_vista, *, entrada_hash
             raise RecusaRevisao(['resumo é obrigatório para tornar vigente'])
         if not ItemRevisao.objects.filter(revisao=revisao).exists():
             raise RecusaRevisao(['a revisão precisa de ao menos um item'])
-        _conferir_regras_da_vigencia(pessoa, revisao, entrada_hash_vista)
+        _conferir_regras_da_vigencia(pessoa, revisao, entrada_hash_vista, justificativa)
         _conferir_conflito(revisao, estudo)
         agora = timezone.now()
         anterior = _substituir_vigente(estudo, agora)

@@ -24,7 +24,7 @@ from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, classe_consu
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao
 from catalogo.models import (ESTADO_EM_ANALISE, Camada, EnvioCamada, Feicao, ItemRevisao,
                              VersaoCamada)
-from catalogo.publicacao import AUSENTE, EnvioNaoEncontrado, RecusaPublicacao, publicar_envio
+from catalogo.publicacao import AUSENTE, AlvoDaPublicacao, EnvioNaoEncontrado, RecusaPublicacao, publicar_envio
 from permissao.pode import exige_permissao, pode
 from territorio.models import Fazenda, SubArea
 
@@ -180,8 +180,9 @@ def publicar(request, envio_id: UUID, dados: EntradaPublicacao):
     coluna_cultura = dados.coluna_cultura if 'coluna_cultura' in campos else AUSENTE
     try:
         versao = publicar_envio(
-            request.user, envio.pk, estudo_id=dados.estudo_id, metadados=dados.metadados, camada_id=_camada_pk(dados.camada_id),
-            camada_esperada_id=camada_esperada_id, ocultos=tuple(dados.ocultos), nos=dados.nos,
+            request.user, envio.pk, estudo_id=dados.estudo_id, metadados=dados.metadados,
+            alvo=AlvoDaPublicacao(camada_id=_camada_pk(dados.camada_id), camada_esperada_id=camada_esperada_id),
+            ocultos=tuple(dados.ocultos), nos=dados.nos,
             coluna_no=coluna_no, limite=limite, coluna_cultura=coluna_cultura,
             sistema_confirmado=dados.sistema_confirmado,
         )

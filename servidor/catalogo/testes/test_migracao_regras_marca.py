@@ -9,7 +9,8 @@ from django.apps import apps as apps_reais
 from django.db import DatabaseError, IntegrityError, connection, connections, transaction
 
 from catalogo.models import (
-    AtributoVersao, Camada, CamadaEsperada, Estudo, ItemRevisao, MarcaAtributo, Regra, RevisaoEstudo, Tema, VersaoCamada,
+    AtributoVersao, Camada, CamadaEsperada, Estudo, ExcecaoRegra, ExecucaoValidacao, ItemRevisao, MarcaAtributo, Regra,
+    ResultadoRegra, RevisaoEstudo, Tema, VersaoCamada,
 )
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
 from permissao.categorias_dado import NOME_CATEGORIA_PESSOAL
@@ -225,3 +226,74 @@ def test_so_fazenda_nao_grava_regra_na_empresa(catalogo_da_corrida, cenario):
                 'INSERT INTO catalogo_regra (empresa_id, codigo, versao, tipo, parametros, mensagem, criado_em) '
                 "VALUES (%s, 'escrita_so_fazenda', 1, 'classificacao', '{}', '', now())", [cenario.x.pk],
             )
+
+
+# Regressão (PR 163, Codex P1-b): quem tem a ação só no escopo de fazenda grava execução, resultado e exceção da própria
+# fazenda, sem liberar a empresa inteira. O papel `app` é o de produção (sujeito à RLS).
+SQL_EXECUCAO = (
+    'INSERT INTO catalogo_execucao_validacao (empresa_id, fazenda_id, alvo_revisao_id, executada_em, entrada_hash, versao_regras) '
+    'VALUES (%s, %s, %s, now(), %s, 1)'
+)
+SQL_RESULTADO = (
+    'INSERT INTO catalogo_resultado_regra (empresa_id, execucao_id, regra_id, severidade, estado, motivo, detalhe) '
+    "VALUES (%s, %s, %s, 'alerta_de_regra', 'atendido', '', '{}')"
+)
+SQL_EXCECAO = (
+    'INSERT INTO catalogo_excecao_regra (empresa_id, fazenda_id, revisao_id, resultado_id, justificativa, registrada_por_id, '
+    'registrada_em, mesma_pessoa_que_publicou) VALUES (%s, %s, %s, %s, %s, 1, now(), false)'
+)
+
+
+def _gravou_como_app(sql, params, *, empresas='', empresas_de_fazendas='', fazendas=''):
+    """True se o papel `app`, com o escopo dado, gravou; False se a RLS (ou a permissão) recusou."""
+    try:
+        with transaction.atomic(using='app'), connections['app'].cursor() as consulta:
+            fixar_contexto(consulta, '', empresas, empresas_de_fazendas, fazendas)
+            consulta.execute(sql, params)
+    except DatabaseError:
+        return False
+    return True
+
+
+def _alvo_da_fazenda(fazenda, pessoa):
+    """Revisão e execução da fazenda, criadas pelo dono (ORM) para o teste de escrita como `app`."""
+    tema = Tema.objects.create(empresa=fazenda.empresa, nome=f'Tema {fazenda.nome}')
+    estudo = Estudo.objects.create(empresa=fazenda.empresa, fazenda=fazenda, tema=tema, nome=f'Estudo {fazenda.nome}')
+    revisao = RevisaoEstudo.objects.create(empresa=fazenda.empresa, fazenda=fazenda, estudo=estudo, numero=1, criada_por=pessoa)
+    execucao = ExecucaoValidacao.objects.create(
+        empresa=fazenda.empresa, fazenda=fazenda, alvo_revisao=revisao, entrada_hash='c' * 64, versao_regras=1,
+    )
+    return revisao, execucao
+
+
+@pytest.mark.django_db(transaction=True, databases=['default', 'app'])
+def test_escopo_so_de_fazenda_grava_execucao_resultado_e_excecao_da_propria_fazenda(
+        catalogo_da_corrida, cenario, fabrica_pessoa):
+    quem = fabrica_pessoa('Quem decide na fazenda')
+    # Regras distintas por resultado: o `UNIQUE (execucao, regra)` não pode ser o motivo de uma recusa.
+    regra_a = Regra.objects.create(empresa=cenario.x, codigo='escrita_a', tipo='classificacao', parametros={'padrao': 'a'})
+    regra_b = Regra.objects.create(empresa=cenario.x, codigo='escrita_b', tipo='classificacao', parametros={'padrao': 'b'})
+    rev_f1, exec_f1 = _alvo_da_fazenda(cenario.f1, quem)
+    rev_f2, exec_f2 = _alvo_da_fazenda(cenario.f2, quem)
+    rev_fy, _exec_fy = _alvo_da_fazenda(cenario.fy, quem)
+    res_f2 = ResultadoRegra.objects.create(empresa=cenario.x, execucao=exec_f2, regra=regra_a, severidade='alerta_de_regra',
+                                           estado='nao_atendido', detalhe={})
+    so_f1 = {'empresas_de_fazendas': str(cenario.x.pk), 'fazendas': str(cenario.f1.pk)}
+
+    # Positivo: a fazenda da própria concessão aceita execução, resultado e exceção.
+    assert _gravou_como_app(SQL_EXECUCAO, (cenario.x.pk, cenario.f1.pk, rev_f1.pk, 'd' * 64), **so_f1)
+    assert _gravou_como_app(SQL_RESULTADO, (cenario.x.pk, exec_f1.pk, regra_a.pk), **so_f1)
+    res_f1 = ResultadoRegra.objects.get(execucao=exec_f1, regra=regra_a)
+    assert _gravou_como_app(SQL_EXCECAO, (cenario.x.pk, cenario.f1.pk, rev_f1.pk, res_f1.pk, 'Justificativa sintética'), **so_f1)
+    assert ExcecaoRegra.objects.filter(resultado=res_f1).count() == 1
+
+    # Negativo: outra fazenda da mesma empresa, e fazenda de outra empresa, recusadas pela RLS.
+    assert not _gravou_como_app(SQL_EXECUCAO, (cenario.x.pk, cenario.f2.pk, rev_f2.pk, 'e' * 64), **so_f1)
+    assert not _gravou_como_app(SQL_EXECUCAO, (cenario.y.pk, cenario.fy.pk, rev_fy.pk, 'f' * 64), **so_f1)
+    assert not _gravou_como_app(SQL_RESULTADO, (cenario.x.pk, exec_f2.pk, regra_b.pk), **so_f1)
+    assert not _gravou_como_app(SQL_EXCECAO, (cenario.x.pk, cenario.f2.pk, rev_f2.pk, res_f2.pk, 'Tentativa'), **so_f1)
+    assert ExcecaoRegra.objects.filter(resultado=res_f2).count() == 0
+
+    # Controle: quem tem o escopo da empresa inteira continua gravando na fazenda 2 (a escrita da empresa não mudou).
+    assert _gravou_como_app(SQL_EXECUCAO, (cenario.x.pk, cenario.f2.pk, rev_f2.pk, '1' * 64),
+                            empresas=str(cenario.x.pk), empresas_de_fazendas=str(cenario.x.pk))

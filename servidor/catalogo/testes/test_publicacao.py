@@ -20,7 +20,7 @@ from catalogo import envios, original, publicacao, revisao
 from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao,
                              MarcaAtributo, RevisaoEstudo, Tema, VersaoCamada)
 from catalogo.no_sugerido import contornos_da_divisao
-from catalogo.publicacao import EnvioNaoEncontrado, RecusaPublicacao, ler_previa, publicar_envio
+from catalogo.publicacao import AlvoDaPublicacao, EnvioNaoEncontrado, RecusaPublicacao, ler_previa, publicar_envio
 from catalogo.testes.test_ingestao import geojson, ponto_geojson
 from comum.models import EventoAuditoria
 from identidade.models import Pessoa
@@ -95,8 +95,10 @@ def _item_da(versao):
 def _publicar(mundo, envio, pessoa=None, nome=None, **kwargs):
     kwargs.setdefault('nos', [mundo.g1.pk, mundo.g1.pk])
     kwargs.setdefault('sistema_confirmado', True)
+    alvo = {chave: kwargs.pop(chave) for chave in ('camada_id', 'camada_esperada_id') if chave in kwargs}
     metadados = {**METADADOS, 'nome': nome} if nome else dict(METADADOS)
-    return publicar_envio(pessoa or mundo.operador, envio.pk, estudo_id=mundo.estudo.pk, metadados=metadados, **kwargs)
+    return publicar_envio(pessoa or mundo.operador, envio.pk, estudo_id=mundo.estudo.pk, metadados=metadados,
+                          alvo=AlvoDaPublicacao(**alvo), **kwargs)
 
 
 @contextmanager
@@ -426,7 +428,7 @@ def test_camada_de_outro_estudo_recusa(camadas, mundo):
     envio = _criar(mundo)
     with pytest.raises(RecusaPublicacao):
         publicar_envio(mundo.operador, envio.pk, estudo_id=outro.pk, metadados=dict(METADADOS), nos=[mundo.g1.pk, mundo.g1.pk],
-                       camada_id=primeira.camada_id, sistema_confirmado=True)
+                       alvo=AlvoDaPublicacao(camada_id=primeira.camada_id), sistema_confirmado=True)
 
 
 def test_falha_no_meio_deixa_o_banco_como_estava_e_o_envio_serve_de_novo(camadas, mundo, monkeypatch):
@@ -646,8 +648,9 @@ def _publicador(mundo, envio_pk, **kwargs):
     def publicar():
         pessoa = Pessoa.objects.get(pk=mundo.operador.pk)
         kwargs.setdefault('nos', [mundo.g1.pk, mundo.g1.pk])
+        alvo = {chave: kwargs.pop(chave) for chave in ('camada_id', 'camada_esperada_id') if chave in kwargs}
         return publicar_envio(pessoa, envio_pk, estudo_id=mundo.estudo.pk, metadados=dict(METADADOS),
-                              sistema_confirmado=True, **kwargs)
+                              sistema_confirmado=True, alvo=AlvoDaPublicacao(**alvo), **kwargs)
     return publicar
 
 

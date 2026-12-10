@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// caveman-resposta-final — Stop: lembra o ruleset `caveman ultracave` no momento em
-// que a resposta final é entregue.
+// caveman-resposta-final — Stop: cobra o ruleset `caveman ultracave` + `ponytail ultra`
+// quando a resposta do turno é longa; resposta curta passa sem lembrete.
 //
 // POR QUE EXISTE
 // Pedido do mantenedor em 2026-09-21: "crie um hook para te lembrar a cada vez
@@ -29,61 +29,143 @@
 // `hookEventName: "Stop"` NÃO é membro da união e vaza JSON cru para o modelo.
 //
 // CUSTO ACEITO
-// `exit 2` custa um turno extra: a resposta é reescrita no registro certo. O
-// mantenedor pediu o lembrete na resposta final, e esse é o único ponto do
-// ciclo onde ele chega. Cobrar uma vez por parada é o que impede o laço.
+// `exit 2` custa um turno extra: a resposta é reescrita no registro certo. Cobrar
+// uma vez por parada é o que impede o laço (`stop_hook_active`).
 //
 // ⚠️ `stop_hook_active` NÃO impede o OUTRO hook `Stop` de cobrar na mesma
 // parada. Medido 2026-09-21: este hook e o `registro-anti-compactacao`
 // bloquearam juntos, cada um com `exit 2`. A flag corta a REPETIÇÃO do mesmo
-// hook depois de uma parada já bloqueada, não a soma de hooks distintos. Por
-// isso a mensagem tem teto de 400 chars no teste: com dois cobrando, o que
-// limita o custo é o tamanho de cada uma.
+// hook depois de uma parada já bloqueada, não a soma de hooks distintos.
+//
+// DECISÃO DO MANTENEDOR (2026-12-09): "fala porra nenhuma, exceto o que depende
+// de mim em AskUserQuestion; só avisa quando está pronto". Antes, todo turno
+// era bloqueado, e o agente escrevia "Continuando" só para passar pelo hook.
+// Agora o hook usa a resposta final do turno: `last_assistant_message` do payload
+// de `Stop` quando existir (string); sem o campo, junta os blocos `text` do último
+// turno do assistente no `transcript_path` (desde a última mensagem do usuário) e:
+//   - permite a parada se o texto for vazio, tiver até `LIMITE` caracteres ou for
+//     só uma palavra da lista `PALAVRAS_PERMITIDAS` (em qualquer caixa e com
+//     pontuação final);
+//   - permite se o texto trouxer aviso de segurança, ação irreversível, ou falha
+//     com comando e saída/rc (padrões em `RE_EXCECAO`), ou texto de
+//     commit/doc/PR (que sai do chat e segue a skill git-e-deploy);
+//   - bloqueia nos demais casos, com a mensagem `MOTIVO`.
+// FALHA DE LEITURA (transcript ausente, JSON quebrado, formato desconhecido):
+// permite a parada (fail-open, para não travar o turno) e escreve uma linha em
+// stderr. Nunca lança exceção para fora.
+// Fonte: doc oficial (code.claude.com/docs/en/hooks, conferida em 2026-12-10).
+// A doc diz que o `transcript_path` pode atrasar em relação ao turno corrente e
+// que, em `Stop`, o campo `last_assistant_message` traz o texto final direto.
+// Decisão do coordenador (portão, 2026-12-10): usar `last_assistant_message`
+// quando existir, e cair no transcript só quando o campo estiver ausente.
 //
 // COMO ESCAPAR
-// Nada a fazer além de responder no registro. A cobrança é UMA por parada:
-// `stop_hook_active` corta a segunda, então a resposta reescrita passa direto.
+// Resposta curta (`ok`, `sim`, `continuando`, `pronto`) ou o que cabe nas
+// exceções. Resposta longa sem exceção: reescrever em `ok` e perguntar por
+// `AskUserQuestion`.
 
+const fs = require('node:fs');
 const { lerPayload } = require(require('node:path').join(__dirname, 'ler-payload.js'));
+
+// Decisão do mantenedor (2026-12-09): até 40 caracteres passam sem lembrete.
+const LIMITE = 40;
+const PALAVRAS_PERMITIDAS = ['ok', 'sim', 'continuando', 'pronto', 'aguardo', 'parado'];
+
+// Segurança, irreversível, falha com comando e saída/rc, commit/doc/PR.
+const RE_SEGURANCA = /segurança|seguranca|segredo|vazad|vazament|credencial|senha|token/i;
+const RE_IRREVERSIVEL = /irrevers[ií]vel|--amend|--force|push -f\b|push --delete|\bapag(ar|ue|ado)\b/i;
+const RE_FALHA = /\brc\b|\bexit\b|\berro\b|\bfalha\b/i;
+const RE_COMANDO_OU_SAIDA = /`[^`]+`|sa[ií]da|c[oó]digo/i;
+// Fronteira de palavra e contexto: "pr" solto não conta; "PR #12", "docs/...", "x.md".
+const RE_COMMIT_DOC_PR = /\b(commits?|pull request)\b|\bPR #?\d+|\bdocs?\/|\.md\b/i;
+const RE_EXCECAO = [
+  RE_SEGURANCA,
+  RE_IRREVERSIVEL,
+  RE_COMMIT_DOC_PR,
+];
+
+// Mensagem do bloqueio (decisão do mantenedor, 2026-12-09). Mantém a negação e
+// `caveman ultracave` + `ponytail ultra` obrigatórios.
+const MOTIVO =
+  '[resposta-final] Resposta longa demais. Reescreva em `ok`, `sim`, `continuando` ou `pronto`; ' +
+  'o que depende do mantenedor vai em `AskUserQuestion`, nunca em texto. Prosa só para segurança, ' +
+  'irreversível, falha (comando, saída, rc), commit/doc/PR. `caveman ultracave` e `ponytail ultra` ' +
+  'obrigatórios. Manter negação.';
+
+/**
+ * Texto da resposta final do turno. Prefere `last_assistant_message` do payload
+ * de `Stop` (doc oficial: o transcript pode atrasar); sem o campo, lê o
+ * transcript: blocos `text` dos registros `assistant` desde a última mensagem
+ * real do usuário. Lança se o transcript não existir, se alguma linha não for
+ * JSON, ou se nenhum registro tiver o formato.
+ */
+function textoDoTurno(entrada) {
+  if (typeof entrada.last_assistant_message === 'string') return entrada.last_assistant_message.trim();
+  const linhas = fs.readFileSync(entrada.transcript_path, 'utf8').split('\n').filter((l) => l.trim() !== '');
+  const registros = linhas.map((l) => JSON.parse(l));
+  if (!registros.some((r) => r && (r.type === 'user' || r.type === 'assistant'))) {
+    throw new Error('formato desconhecido: sem registros user/assistant');
+  }
+
+  // Mensagem real do usuário: content em texto puro ou com bloco `text`. Resultado
+  // de ferramenta (`tool_result`) não conta como início de turno.
+  const ehMensagemUsuario = (r) => {
+    if (r?.type !== 'user' || !r.message) return false;
+    const c = r.message.content;
+    return typeof c === 'string' || (Array.isArray(c) && c.some((b) => b?.type === 'text'));
+  };
+  let inicio = -1;
+  registros.forEach((r, i) => {
+    if (ehMensagemUsuario(r)) inicio = i;
+  });
+
+  const partes = [];
+  for (const r of registros.slice(inicio + 1)) {
+    if (r?.type !== 'assistant' || !Array.isArray(r.message?.content)) continue;
+    for (const b of r.message.content) {
+      if (b?.type === 'text' && typeof b.text === 'string') partes.push(b.text);
+    }
+  }
+  return partes.join('\n').trim();
+}
+
+/** Permite a parada? Vazio, curto, palavra da lista, ou exceção de conteúdo. */
+function podeParar(texto) {
+  if (texto === '') return true;
+  if (Array.from(texto).length <= LIMITE) return true;
+  const palavra = texto.toLowerCase().replace(/[.!?,;:…]+$/u, '');
+  if (PALAVRAS_PERMITIDAS.includes(palavra)) return true;
+  if (RE_EXCECAO.some((re) => re.test(texto))) return true;
+  return RE_FALHA.test(texto) && RE_COMANDO_OU_SAIDA.test(texto);
+}
 
 lerPayload((bruto) => {
   // `lerPayload` entrega a string CRUA, não objeto — o parse é de quem chama.
-  // Ler `entrada.stop_hook_active` direto do argumento dá `undefined` sempre
-  // (propriedade de string), e a trava de laço não existe. Medido: o caso
-  // "segunda parada no mesmo turno passa" saiu `exit 2` na 1ª versão.
   let entrada;
   try {
     entrada = JSON.parse(bruto);
-  } catch {
-    process.exit(0); // não entendeu a entrada: não atrapalha
+  } catch (erro) {
+    process.stderr.write(`[resposta-final] payload inválido, parada permitida: ${erro.message}\n`);
+    process.exit(0);
   }
 
-  // Trava de laço, igual ao hook irmão. O CC marca `stop_hook_active` quando a
-  // parada já foi interrompida por hook — sem isto, toda resposta seria
-  // bloqueada de novo e a sessão nunca encerraria o turno.
+  // Trava de laço. O CC marca `stop_hook_active` quando a parada já foi
+  // interrompida por hook — sem isto, toda resposta seria bloqueada de novo.
   if (entrada?.stop_hook_active) process.exit(0);
 
-  // Curto de propósito. A mensagem reinjeta a cada parada, e o ruleset completo
-  // já chega em `SessionStart` e `UserPromptSubmit` pelos hooks globais. Aqui
-  // basta o gatilho: o que cortar, o que nunca cortar, e a saída.
-  // Pedido do mantenedor em 2026-10-22: `ponytail` obrigatório, igual ao
-  // `caveman`. O nome do hook segue `caveman-resposta-final` para não quebrar o
-  // `settings.json`.
-  // Pedido do mantenedor em 2026-12-09: resposta ultracave real, no máximo 1 a 2
-  // linhas curtas por turno; sem recapitular, listar nem explicar porquê. Relatório
-  // de fim só com números e caminho/comando. Erro: comando, saída, rc. Reescrito
-  // (não anexado) sobre a versão de 2026-11-05, que pedia ação exata sem porquê.
-  const motivo = [
-    '[resposta-final] `caveman ultracave` e `ponytail ultra` obrigatórios.',
-    'Máximo 1 a 2 linhas curtas. Sem recapitular, listar ou explicar porquê. Ação exata ou comando.',
-    'Fim: só números e caminho/comando. Erro ou falha: comando, saída, rc; nunca resumir.',
-    'Pergunta: `AskUserQuestion`. Prosa normal: segurança, irreversível, commit/doc/PR. Manter negação.',
-  ].join('\n');
+  let texto;
+  try {
+    texto = textoDoTurno(entrada);
+  } catch (erro) {
+    process.stderr.write(`[resposta-final] transcript ilegível, parada permitida: ${erro.message}\n`);
+    process.exit(0);
+  }
 
-  // Canal: `exit 2` + stderr. Ver o bloco POR QUE `Stop` no cabeçalho — é o
-  // único caminho medido que entrega texto ao modelo neste evento.
-  // `decision`/`reason` no stdout cobre o caminho síncrono (`claude -p`).
-  process.stderr.write(motivo);
-  process.stdout.write(JSON.stringify({ decision: 'block', reason: motivo }));
+  if (podeParar(texto)) process.exit(0);
+
+  // Canal: `exit 2` + stderr. `decision`/`reason` no stdout cobre o caminho
+  // síncrono (`claude -p`).
+  process.stderr.write(MOTIVO);
+  process.stdout.write(JSON.stringify({ decision: 'block', reason: MOTIVO }));
   process.exit(2);
 });

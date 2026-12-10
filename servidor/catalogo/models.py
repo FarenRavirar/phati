@@ -22,6 +22,7 @@ ESTADO_ARQUIVADA = 'arquivada'
 ESTADOS_DA_REVISAO = (ESTADO_EM_ANALISE, ESTADO_VIGENTE, ESTADO_SUBSTITUIDA, ESTADO_ARQUIVADA)
 # Texto com pelo menos um caractere que não é espaço (regex do PostgreSQL): vazio e só espaço são recusados pelo CHECK.
 REGEX_NAO_VAZIO = r'[^[:space:]]'
+REGEX_SHA256 = r'^[0-9a-f]{64}$'  # hash em hexadecimal minúsculo (envio, execução); constante para o Sonar S1192
 SRID_GUARDA = 4674  # SIRGAS 2000 geográfico (D114 / plan §Propostas)
 EMPRESA = 'territorio.Empresa'
 FAZENDA = 'territorio.Fazenda'
@@ -400,7 +401,7 @@ class EnvioCamada(models.Model):
     class Meta:
         db_table = 'catalogo_envio_camada'
         constraints = [
-            models.CheckConstraint(condition=Q(hash_original__regex=r'^[0-9a-f]{64}$'), name='envio_camada_hash_valido'),
+            models.CheckConstraint(condition=Q(hash_original__regex=REGEX_SHA256), name='envio_camada_hash_valido'),
             # Vazio vira NULL, nunca string vazia nem só espaço (mesmo critério de `versao_camada_origem_nao_vazia`).
             models.CheckConstraint(condition=Q(nome_original__isnull=True) | Q(nome_original__regex=REGEX_NAO_VAZIO),
                                    name='envio_camada_nome_original_nao_vazio'),
@@ -414,7 +415,6 @@ ORIGENS_DOCUMENTO = ('arquivo', 'link_drive')  # 016 R29: anexo enviado ou link 
 LINK_HTTPS = 'https://'
 CLOUD_TYPE_DOCUMENTO = 'authenticated'  # 016 R5: original e derivados protegidos; nunca `private` nem `upload`
 RECURSOS_CLOUD = ('image', 'raw')
-REGEX_SHA256 = r'^[0-9a-f]{64}$'
 
 
 class CategoriaDocumento(Arquivavel):
@@ -810,7 +810,7 @@ class ExecucaoValidacao(models.Model):
                            | Q(alvo_versao__isnull=True, alvo_revisao__isnull=False)),
                 name='execucao_um_alvo',
             ),
-            models.CheckConstraint(condition=Q(entrada_hash__regex=r'^[0-9a-f]{64}$'), name='execucao_entrada_sha256'),
+            models.CheckConstraint(condition=Q(entrada_hash__regex=REGEX_SHA256), name='execucao_entrada_sha256'),
             models.CheckConstraint(condition=Q(versao_regras__gte=1), name='execucao_versao_regras_positiva'),
         ]
 

@@ -510,7 +510,8 @@ def test_sobreposicao_entre_matriculas_com_alcance_mostra_o_par(mundo, fabrica_p
     execucao = executar_regras(admin, revisao, [regra])
     resultado = _resultado(execucao, 'uni_entre')
     assert resultado.estado == 'nao_atendido'
-    assert resultado.detalhe['modos'][0]['pares'] and resultado.detalhe['modos'][0]['fora_do_alcance'] == 0
+    assert resultado.detalhe['modos'][0]['pares']
+    assert resultado.detalhe['modos'][0]['fora_do_alcance'] == 0
 
 
 def test_sobreposicao_entre_matriculas_sem_alcance_nao_vaza_dado_da_outra(mundo, fabrica_pessoa):
@@ -522,7 +523,123 @@ def test_sobreposicao_entre_matriculas_sem_alcance_nao_vaza_dado_da_outra(mundo,
     assert resultado.estado == 'nao_atendido'
     assert resultado.motivo == 'sobreposição entre matrículas; 1 com matrícula fora do seu alcance'
     assert resultado.detalhe == {'modos': [{'pares': [], 'fora_do_alcance': 1}]}
-    assert 'F2' not in resultado.motivo and 'Estudo' not in resultado.motivo
+    assert 'F2' not in resultado.motivo
+    assert 'Estudo' not in resultado.motivo
+
+
+def test_reaproveitamento_reavalia_quando_outra_matricula_passa_a_sobrepor(mundo, fabrica_pessoa, conceder_direto):
+    # Regressão (PR 163, Codex P2): a execução da F1 é reaproveitada enquanto nada muda; quando a F2 (vigente) passa a sobrepor,
+    # a mesma pergunta tem de dar não atendido, sem reaproveitar a execução antiga.
+    admin = fabrica_pessoa('Administradora')
+    conceder_direto(admin, mundo.cenario.cargos_x['administrador'], mundo.cenario.x)
+    _camada(mundo, 'MAT', [(_poligono(0, 0, 1, 1), {})])
+    versao_f2 = _camada(mundo, 'MAT', [(_poligono(10, 10, 11, 11), {})], fazenda=mundo.cenario.f2)
+    _regra(mundo, 'uni_entre', 'unicidade', {'entre_matriculas': True, 'camada': 'MAT'})
+    revisao = _revisao(mundo)
+
+    antes = regras.execucao_vigente(admin, revisao)
+    assert antes is not None  # há regra avaliável: `execucao_vigente` devolve a execução
+    assert _resultado(antes, 'uni_entre').estado == 'atendido'
+    reaproveitada = regras.execucao_vigente(admin, revisao)
+    assert reaproveitada is not None
+    assert reaproveitada.pk == antes.pk  # sem mudança, a execução é reaproveitada
+
+    Feicao.objects.filter(versao=versao_f2).update(geometria=_poligono(0.5, 0.5, 2, 2))  # F2 passa a cruzar a F1
+    depois = regras.execucao_vigente(admin, revisao)
+    assert depois is not None
+    assert depois.pk != antes.pk
+    assert _resultado(depois, 'uni_entre').estado == 'nao_atendido'
+
+
+@pytest.fixture
+def admin_x(fabrica_pessoa, conceder_direto, cenario):
+    pessoa = fabrica_pessoa('Administradora de regras')
+    conceder_direto(pessoa, cenario.cargos_x['administrador'], cenario.x)
+    return pessoa
+
+
+def _criar(admin, cenario, codigo, tipo, parametros):
+    return criar_regra(admin, cenario.x.pk, codigo=codigo, tipo=tipo, parametros=parametros,
+                       severidade='alerta_de_regra', mensagem='Confira a regra sintética.')
+
+
+@pytest.mark.parametrize('atributo', [None, '', 5, '  '])
+def test_unicidade_com_atributo_invalido_recusa_e_nao_grava(cenario, admin_x, atributo):
+    # Caminho infeliz (CodeRabbit): atributo presente precisa ser texto não vazio, mesmo com o modo de geometria.
+    with pytest.raises(RegraInvalida):
+        _criar(admin_x, cenario, 'uni_inv', 'unicidade', {'atributo': atributo, 'geometria': True})
+    assert not Regra.objects.filter(codigo='uni_inv').exists()
+
+
+def test_unicidade_sem_atributo_aceita_os_modos_de_geometria_e_entre_matriculas(cenario, admin_x):
+    _criar(admin_x, cenario, 'uni_geo', 'unicidade', {'geometria': True})
+    _criar(admin_x, cenario, 'uni_entre', 'unicidade', {'entre_matriculas': True})
+    assert Regra.objects.filter(codigo__in=['uni_geo', 'uni_entre'], arquivada_em__isnull=True).count() == 2
+
+
+@pytest.mark.parametrize('parametros', [{}, {'atributo': ''}, {'atributo': None}, {'atributo': 7}])
+def test_validade_sem_atributo_texto_recusa_e_nao_grava(cenario, admin_x, parametros):
+    with pytest.raises(RegraInvalida):
+        _criar(admin_x, cenario, 'val_inv', 'validade', parametros)
+    assert not Regra.objects.filter(codigo='val_inv').exists()
+
+
+def test_validade_com_atributo_texto_aceita_e_alterar_grava_versao_nova(cenario, admin_x):
+    regra = _criar(admin_x, cenario, 'val_ok', 'validade', {'atributo': 'aef'})
+    assert regra.versao == 1
+    nova = alterar_regra(admin_x, regra.pk, parametros={'atributo': 'aef_data'}, severidade='alerta_de_regra',
+                         mensagem='Confira a regra sintética.')
+    assert nova.versao == 2
+    with pytest.raises(RegraInvalida):
+        alterar_regra(admin_x, nova.pk, parametros={'atributo': ''}, severidade='alerta_de_regra',
+                      mensagem='Confira a regra sintética.')
+    assert Regra.objects.filter(codigo='val_ok', arquivada_em__isnull=True).count() == 1  # a recusada não grava nada
+
+
+def test_alterar_regra_ja_substituida_recusa_e_mantem_uma_versao_ativa(cenario, admin_x):
+    # Caminho da versão substituída (CodeRabbit): a versão antiga não gera segunda sucessora ativa.
+    regra = _criar(admin_x, cenario, 'val_sub', 'validade', {'atributo': 'aef'})
+    alterar_regra(admin_x, regra.pk, parametros={'atributo': 'aef_data'}, severidade='alerta_de_regra',
+                  mensagem='Confira a regra sintética.')
+    with pytest.raises(RegraNaoPermitida):
+        alterar_regra(admin_x, regra.pk, parametros={'atributo': 'outro'}, severidade='alerta_de_regra',
+                      mensagem='Confira a regra sintética.')
+    assert Regra.objects.filter(codigo='val_sub', arquivada_em__isnull=True).count() == 1
+
+
+def test_pares_entre_matriculas_no_limite_exato_ainda_avalia(mundo, fabrica_pessoa, conceder_direto, settings):
+    settings.REGRAS_TETO_PARES = 1
+    revisao, regra = _duas_matriculas_sobrepostas(mundo)
+    admin = fabrica_pessoa('Administradora do limite')
+    conceder_direto(admin, mundo.cenario.cargos_x['administrador'], mundo.cenario.x)
+    assert _resultado(executar_regras(admin, revisao, [regra]), 'uni_entre').estado == 'nao_atendido'
+
+
+def test_pares_entre_matriculas_acima_do_limite_viram_nao_verificado(mundo, fabrica_pessoa, conceder_direto, settings):
+    settings.REGRAS_TETO_PARES = 0
+    revisao, regra = _duas_matriculas_sobrepostas(mundo)
+    admin = fabrica_pessoa('Administradora do limite')
+    conceder_direto(admin, mundo.cenario.cargos_x['administrador'], mundo.cenario.x)
+    resultado = _resultado(executar_regras(admin, revisao, [regra]), 'uni_entre')
+    assert resultado.estado == 'nao_verificado'
+    assert resultado.motivo == 'pares entre matrículas acima de 0'
+
+
+def test_prazo_estourado_durante_o_cruzamento_vira_nao_verificado(mundo, fabrica_pessoa, conceder_direto, monkeypatch):
+    # O relógio passa do prazo só depois da abertura: o cruzamento para no meio, sem consulta completa.
+    revisao, regra = _duas_matriculas_sobrepostas(mundo)
+    admin = fabrica_pessoa('Administradora do prazo')
+    conceder_direto(admin, mundo.cenario.cargos_x['administrador'], mundo.cenario.x)
+    leituras = {'n': 0}
+
+    def relogio():
+        leituras['n'] += 1
+        return 0.0 if leituras['n'] <= 2 else 10 ** 9
+
+    monkeypatch.setattr(regras, '_agora', relogio)
+    resultado = _resultado(executar_regras(admin, revisao, [regra]), 'uni_entre')
+    assert resultado.estado == 'nao_verificado'
+    assert resultado.motivo == 'teto de tempo excedido'
 
 
 # ---------------------------------------------------------------- motor: ordem, teto, persistência (R13, R19)
@@ -561,7 +678,8 @@ def test_execucao_grava_hash_versao_data_e_nao_sobrescreve(mundo):
     revisao = _revisao(mundo, data=date(2026, 12, 1))
     regra = _regra(mundo, 'atr_mat', 'atributo', {'atributo': 'matricula', 'camada': 'MAT'}, versao=3)
     primeira = executar_regras(mundo.pessoa, revisao, [regra])
-    assert len(primeira.entrada_hash) == 64 and primeira.entrada_hash == primeira.entrada_hash.lower()
+    assert len(primeira.entrada_hash) == 64
+    assert primeira.entrada_hash == primeira.entrada_hash.lower()
     assert (primeira.versao_regras, primeira.data_referencia) == (3, date(2026, 12, 1))
     _revisao(mundo, data=date(2026, 12, 2))
     segunda = executar_regras(mundo.pessoa, _revisao(mundo), [regra])
@@ -571,8 +689,9 @@ def test_execucao_grava_hash_versao_data_e_nao_sobrescreve(mundo):
 
 def test_sem_regras_para_executar_e_recusado(mundo):
     _camada(mundo, 'MAT', [(_poligono(0, 0, 1, 1), {})])
+    revisao = _revisao(mundo)
     with pytest.raises(RegraInvalida, match='nenhuma regra'):
-        executar_regras(mundo.pessoa, _revisao(mundo), [])
+        executar_regras(mundo.pessoa, revisao, [])
 
 
 def test_padrao_pessoal_nao_entra_no_motor(mundo):

@@ -15,13 +15,35 @@ case "${PHATI_TESTES_LOCAL:-}" in
   *) echo "PHATI_TESTES_LOCAL aceita só 1 (modo local) ou 0/vazio (CI): valor recusado" >&2; exit 1 ;;
 esac
 
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/testes-python.sh"
+# Id da corrida: o supervisor (pai) define e repassa à unidade; é a label phati.teste de todo contêiner que a corrida sobe.
+export PHATI_RUN_ID="${PHATI_RUN_ID:-$$}"
 TEMP_TMP=""
 TEMP_ENV=""
+HEARTBEAT_PID=""
+UNIDADE_SYSTEMD=""
+GRUPO_SYSTEMD=""
+WATCHDOG_PID=""
+RUNNER_CONTEINER="${PHATI_CONTEINER_RUNNER:-phati-teste-turbo-pytest-runner-${PHATI_RUN_ID}-${RANDOM}}"
 limpar() {
-  derrubar_banco_descartavel
-  if [[ -n "${RUNNER_CONTEINER:-}" ]]; then
-    docker rm -f "$RUNNER_CONTEINER" >/dev/null 2>&1 || true
+  # Só mata o que este script subiu: heartbeat e watchdog por PID, unidade por nome, grupo por PGID (setsid).
+  if [[ -n "$HEARTBEAT_PID" ]]; then
+    pkill -P "$HEARTBEAT_PID" 2>/dev/null || true
+    kill "$HEARTBEAT_PID" 2>/dev/null || true
   fi
+  if [[ -n "$GRUPO_SYSTEMD" ]]; then
+    encerrar_grupo "$GRUPO_SYSTEMD"
+  fi
+  if [[ -n "$UNIDADE_SYSTEMD" ]]; then
+    systemctl --user stop "$UNIDADE_SYSTEMD" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "$WATCHDOG_PID" ]]; then
+    pkill -P "$WATCHDOG_PID" 2>/dev/null || true
+    kill "$WATCHDOG_PID" 2>/dev/null || true
+  fi
+  # Contêineres da corrida pela label (nunca por nome): cobre o runner, o banco e o que a unidade deixou.
+  remover_por_label "$PHATI_RUN_ID"
+  derrubar_banco_descartavel
   if [[ -n "$TEMP_TMP" ]]; then
     rm -rf "$TEMP_TMP"
   fi
@@ -29,15 +51,66 @@ limpar() {
     rm -f "$TEMP_ENV"
   fi
 }
-# A limpeza roda só no EXIT; INT e TERM encerram o processo com status não zero, sem continuar até o runner.
+# A limpeza roda no EXIT; INT, TERM e HUP encerram com status não zero, sem continuar até o fim do runner.
 trap limpar EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# Guarda: carga de 1 min acima de 70% dos núcleos recusa antes de subir qualquer coisa (rc 3).
+if [[ -z "${PHATI_DENTRO_UNIDADE:-}" ]]; then
+  node "$RAIZ/scripts/turbo/limites.js" --guarda >/dev/null || exit 3
+  # Reaper: contêineres com a label de corridas mais velhas que o timeout total somem antes de começar.
+  reaper_contineres $((PHATI_LIMITE_TIMEOUT_SEG + 300))
+fi
+
+# Supervisor (mecanismo principal, medido nesta VM): o corpo roda numa unidade transitória do systemd, em grupo de
+# processos próprio (setsid), com CPUQuota, MemoryMax e RuntimeMaxSec. O watchdog para a unidade, encerra o grupo e
+# remove os contêineres da corrida quando o pai morre (KILL incluído). Sem systemd (ex.: CI), vale o fallback abaixo.
+classificar() {
+  local rc="$1"
+  if [[ "$rc" -ne 0 && $(( $(date +%s) - INICIO_EXEC )) -ge "$PHATI_LIMITE_TIMEOUT_SEG" ]]; then
+    rc=124
+  fi
+  case "$rc" in
+    0) ;;
+    124) echo "[testes-python] ABORTADO: timeout de ${PHATI_LIMITE_TIMEOUT_SEG}s estourado (rc 124); contêineres da corrida $PHATI_RUN_ID removidos" >&2 ;;
+    137) echo "[testes-python] MORTO: rc 137 (estouro do limite de ${PHATI_LIMITE_MEM_MB} MB ou morte forçada); contêineres da corrida removidos" >&2 ;;
+    *) echo "[testes-python] pytest terminou com rc $rc" >&2 ;;
+  esac
+  exit "$rc"
+}
+
+INICIO_EXEC="$(date +%s)"
+if [[ -z "${PHATI_DENTRO_UNIDADE:-}" ]] && systemd-run --user --scope --quiet true >/dev/null 2>&1; then
+  UNIDADE_SYSTEMD="phati-testes-python-${PHATI_RUN_ID}"
+  echo "[testes-python] mecanismo: systemd-run --user (unidade $UNIDADE_SYSTEMD, grupo setsid: CPUQuota=$((PHATI_LIMITE_CPUS * 100))%, MemoryMax=${PHATI_LIMITE_MEM_MB}M, RuntimeMaxSec=$((PHATI_LIMITE_TIMEOUT_SEG + 120))s) + docker --cpus/--memory, --cpu-shares 256, nice -n 10"
+  vigiar_pai "$$" "$UNIDADE_SYSTEMD" "$PHATI_RUN_ID" >/dev/null 2>&1 &
+  WATCHDOG_PID=$!
+  rc=0
+  setsid env PHATI_DENTRO_UNIDADE=1 PHATI_CONTEINER_RUNNER="$RUNNER_CONTEINER" \
+    systemd-run --user --scope --quiet --unit="$UNIDADE_SYSTEMD" \
+      -p CPUQuota="$((PHATI_LIMITE_CPUS * 100))%" -p MemoryMax="${PHATI_LIMITE_MEM_MB}M" \
+      -p RuntimeMaxSec="$((PHATI_LIMITE_TIMEOUT_SEG + 120))" \
+      bash "$SELF" "$@" &
+  GRUPO_SYSTEMD=$!
+  # `wait` (e não o bloqueio do foreground) deixa o TERM disparar a limpeza na hora, que encerra o grupo e para a unidade.
+  wait "$GRUPO_SYSTEMD" || rc=$?
+  classificar "$rc"
+fi
+
+echo "[testes-python] limites: núcleos=$PHATI_LIMITE_CPUS de $PHATI_LIMITE_NPROC (folga $PHATI_LIMITE_FOLGA_CPUS), memória=$PHATI_LIMITE_MEM_MB MB de $PHATI_LIMITE_MEM_TOTAL_MB MB (folga $PHATI_LIMITE_FOLGA_MEM_MB MB), timeout=${PHATI_LIMITE_TIMEOUT_SEG}s, xdist=-n $PHATI_LIMITE_CPUS, banco=$PHATI_LIMITE_BANCO_CPUS núcleo(s) e $PHATI_LIMITE_BANCO_MEM_MB MB"
+if [[ -n "${PHATI_DENTRO_UNIDADE:-}" ]]; then
+  echo "[testes-python] mecanismo: systemd-run --user (corpo dentro da unidade, supervisor ativo)"
+else
+  echo "[testes-python] mecanismo: docker --cpus/--memory, --cpu-shares 256, nice -n 10, timeout (systemd-run --user indisponível: sem watchdog de unidade)"
+fi
+
 subir_banco_descartavel pytest
 
 # Imagem do servidor com as dependências de teste e as bibliotecas geoespaciais do sistema (mesma do compose/CI).
-IMAGEM="phati-teste-turbo-pytest-runner:teste"
-docker build --quiet --tag "$IMAGEM" "$RAIZ/servidor" >/dev/null
+IMAGEM="phati-teste-turbo-pytest-runner:$(hash_do_contexto "$RAIZ/servidor")"
+garantir_imagem "$IMAGEM" "$RAIZ/servidor"
 
 # `test_nginx_alvo` roda `docker run --pull never` com a referência fixada no compose: no CI a imagem ainda não existe.
 # Puxa só quando falta; localmente a presença é conferida sem rede.
@@ -50,7 +123,6 @@ docker image inspect "$imagem_nginx" >/dev/null 2>&1 || docker pull "$imagem_ngi
 mkdir -p "$RAIZ/.turbo"
 TEMP_TMP="$(mktemp -d "$RAIZ/.turbo/tmp-pytest.XXXXXX")"
 
-RUNNER_CONTEINER="phati-teste-turbo-pytest-runner-$$-${RANDOM}"
 socket_gid="$(stat -c '%g' /var/run/docker.sock)"
 
 # Segredo não vai na linha de comando do contêiner (visível em `ps`): usa arquivo temporário 0600.
@@ -79,7 +151,19 @@ chmod 600 "$TEMP_ENV"
   printf 'PHATI_LISTA_PARTICAO=%s\n' "$RAIZ/.turbo/particao-pytest"
 } >"$TEMP_ENV"
 
-docker run --rm --name "$RUNNER_CONTEINER" \
+# Heartbeat: uma linha a cada 30 s enquanto o pytest roda, para não parecer travado (PID guardado para limpeza).
+(
+  while sleep 30; do
+    echo "[testes-python] em execução $(date +%T) carga=$(cut -d' ' -f1-3 /proc/loadavg) contêiner=$RUNNER_CONTEINER"
+  done
+) &
+HEARTBEAT_PID=$!
+
+rc=0
+nice -n 10 timeout --kill-after=30 "$PHATI_LIMITE_TIMEOUT_SEG" docker run --rm --name "$RUNNER_CONTEINER" \
+  --label "phati.teste=$PHATI_RUN_ID" \
+  --cpus "$PHATI_LIMITE_CPUS" --cpu-shares 256 \
+  --memory "${PHATI_LIMITE_MEM_MB}m" --memory-swap "${PHATI_LIMITE_MEM_MB}m" \
   --network host \
   --user "$(id -u):$(id -g)" \
   --group-add "$socket_gid" \
@@ -89,4 +173,10 @@ docker run --rm --name "$RUNNER_CONTEINER" \
   -v "$RAIZ:$RAIZ" \
   -w "$RAIZ/servidor" \
   --env-file "$TEMP_ENV" \
-  "$IMAGEM" sh -c 'python manage.py check && exec python -m pytest -q "$@"' _ "${modo_pytest[@]}" "$@"
+  "$IMAGEM" sh -c 'python manage.py check && exec python -m pytest -q "$@"' _ "${modo_pytest[@]}" -n "$PHATI_LIMITE_CPUS" "$@" || rc=$?
+
+# Dentro da unidade, quem classifica o rc é o supervisor (ele tem o início da execução).
+if [[ -n "${PHATI_DENTRO_UNIDADE:-}" ]]; then
+  exit "$rc"
+fi
+classificar "$rc"
