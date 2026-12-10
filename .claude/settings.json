@@ -39,6 +39,7 @@
       "Bash(ssh maruko docker stats:*)",
       "Bash(ssh maruko docker images:*)",
       "Bash(ssh maruko systemctl status:*)",
+      "Bash(bash scripts/consulta-homologacao.sh revisoes_com_datas_divergentes)",
       "Bash(ssh maruko docker exec phati-app-1 printenv PHATI_AMBIENTE)",
       "Bash(ssh maruko docker exec phati-app-1 printenv PHATI_MAPA_TESTE_ATIVO)",
       "Bash(ssh maruko docker exec phati-app-1 printenv PHATI_MAPA_FUNDO_GOOGLE_ATIVO)",
