@@ -22,7 +22,9 @@ from catalogo.armazenamento import (
 )
 from catalogo.conteudo_documento import ConteudoRecusado, RECURSO_BRUTO, nome_sanitizado, validar
 from catalogo.link_drive import MENSAGENS_DE_LINK, LinkDriveInvalido, validar_link_drive
-from catalogo.models import CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo
+from catalogo.models import (
+    CategoriaDocumento, CotaArmazenamento, Documento, Estudo, RevisaoEstudo, VinculoDocumentoFeicao,
+)
 from comum.auditoria import auditar
 from comum.models import EventoAuditoria
 from permissao.categorias_dado import PREFIXO_TRAVA_CATEGORIA_DADO
@@ -478,6 +480,18 @@ def listar_documentos(pessoa, fazenda):
             'fazenda', 'categoria_dado', 'categoria_documento', 'revisao')
         revisoes_visiveis = set(revisoes_consultaveis(pessoa, fazenda).values_list('pk', flat=True))
         return [documento for documento in candidatos if _listavel(pessoa, fazenda, documento, revisoes_visiveis)]
+
+
+def documentos_da_feicao(pessoa, fazenda, feicao_id):
+    """Anexos vinculados à feição que a pessoa pode ler (spec 017, R21). O vínculo herda a permissão do documento:
+    `baixar_documento` na categoria do dado e a visibilidade da revisão do anexo (016 R7, R8, `_listavel`). Sem ela, o
+    anexo some da feição (404 por URL direta, na rota que vier). Só ativo e arquivado: pendente, falhou e eliminado não."""
+    vinculos = VinculoDocumentoFeicao.objects.filter(fazenda=fazenda, feicao_id=feicao_id).select_related(
+        'documento__categoria_dado', 'documento__revisao')
+    revisoes_visiveis = set(revisoes_consultaveis(pessoa, fazenda).values_list('pk', flat=True))
+    with com_permissao(pessoa, 'baixar_documento'):
+        return [v.documento for v in vinculos if v.documento.estado in ('ativo', 'arquivado')
+                and _listavel(pessoa, fazenda, v.documento, revisoes_visiveis)]
 
 
 def contar_documentos_em_lote(pessoa, fazendas):

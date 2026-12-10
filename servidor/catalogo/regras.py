@@ -54,6 +54,10 @@ TETO_PARES_PADRAO = 1000  # shortcut: pares entre matrículas por regra antes de
 TETO_SEGUNDOS_PADRAO = 60  # shortcut: teto de tempo por execução, a confirmar com o mantenedor; configurável por settings
 LIMITE_MENSAGEM = 500
 MOTIVO_SEM_FEICOES = 'sem feições na camada'  # motivo de não verificado, em quatro regras (Sonar S1192)
+ROTULO_AEF_VENCIDA = 'AEF vencida: não disponível'  # rótulo de AEF vencida (spec 017, R22)
+ATRIBUTO_VALIDADE_AEF = 'validade'
+# Campos da camada AEF (spec 017, R20) no jsonb `valores` da feição. O vínculo com o documento não é campo: é `VinculoDocumentoFeicao`.
+CAMPOS_AEF = ('processo', 'orgao_emissor', 'data_emissao', 'validade', 'condicionantes')
 CODIGO = re.compile(r'[a-z0-9_]{1,80}')
 _agora = time.monotonic
 
@@ -539,10 +543,24 @@ def _validade(regra, ctx):
         return _nao_verificado(MOTIVO_SEM_FEICOES)
     vencidas, sem_data = _separar_validades(feicoes, regra.parametros['atributo'], referencia)
     if vencidas:
-        return _nao_atendido('AEF vencida: não disponível', feicoes=vencidas)
+        return _nao_atendido(ROTULO_AEF_VENCIDA, feicoes=vencidas)
     if sem_data:
         return _nao_verificado(f'validade ausente ou inválida em {len(sem_data)} feição(ões)')
     return _atendido()
+
+
+def saldo_aef_disponivel(feicoes, data_referencia):
+    """Saldo de AEF disponível na revisão (spec 017, R22). A validade é comparada com a data de referência da revisão, nunca
+    com a data da consulta (ALTO-10). Validade anterior à referência sai do disponível, com o rótulo. Validade ausente ou
+    inválida não é vencida nem zero: fica em `sem_validade`, fora do disponível (decisão a confirmar pelo Administrador).
+    Referência ausente dá "não verificado" e nenhum disponível."""
+    if data_referencia is None:
+        return {'situacao': NAO_VERIFICADO, 'motivo': 'data de referência da revisão ausente', 'disponiveis': [],
+                'vencidas': [], 'sem_validade': [], 'rotulo': None}
+    vencidas, sem_data = _separar_validades(feicoes, ATRIBUTO_VALIDADE_AEF, data_referencia)
+    fora = set(vencidas) | set(sem_data)
+    return {'situacao': 'verificado', 'motivo': None, 'disponiveis': [f.id for f in feicoes if f.id not in fora],
+            'vencidas': vencidas, 'sem_validade': sem_data, 'rotulo': ROTULO_AEF_VENCIDA if vencidas else None}
 
 
 def _presenca(regra, ctx):

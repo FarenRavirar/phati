@@ -20,6 +20,9 @@
 # RLS; FKs compostas com empresa, fazenda e revisão e com o resultado) e a chave composta `resultado_chave_composta`.
 # PR 163 (Codex P1-b, mesma 0009): a escrita de execução, resultado e exceção também vale pelo escopo da fazenda
 # (`ESCRITA_POR_TABELA`); a leitura continua como estava.
+# Fase 3 (T3.1, 2026-12-10; mesma 0009, ainda não deployada): acrescenta `catalogo_vinculo_documento_feicao` (SELECT, INSERT;
+# RLS por fazenda; FKs compostas com documento e feição, cada uma com `(id, empresa_id, fazenda_id)`) e a chave composta
+# `feicao_chave_composta` em `catalogo_feicao`. Só aditivo: nenhuma coluna ou tabela existente muda.
 
 import importlib
 import re
@@ -58,15 +61,18 @@ TABELA_EXECUCAO = 'catalogo_execucao_validacao'
 TABELA_RESULTADO = 'catalogo_resultado_regra'
 # Fase 2b (spec 017, T2.8): exceções de alerta e de erro grave, append-only (C6).
 TABELA_EXCECAO = 'catalogo_excecao_regra'
+# Fase 3 (spec 017, T3.1): vínculo de anexo (016) a feição, append-only (C6), na fazenda do vínculo.
+TABELA_VINCULO = 'catalogo_vinculo_documento_feicao'
 TABELAS_NOVAS = (
     TABELA_REGRA, TABELA_MARCA, TABELA_ESQUEMA, TABELA_ATRIBUTO_ESPERADO, TABELA_MAPEAMENTO,
-    TABELA_PAR, TABELA_EXECUCAO, TABELA_RESULTADO, TABELA_EXCECAO,
+    TABELA_PAR, TABELA_EXECUCAO, TABELA_RESULTADO, TABELA_EXCECAO, TABELA_VINCULO,
 )
 # Políticas de escrita (`escopo`) que fogem da regra da empresa. As demais tabelas novas seguem `EMPRESA_POLITICA`.
 ESCRITA_POR_TABELA = {
     TABELA_EXECUCAO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_EXCECAO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_RESULTADO: POLITICA_ESCRITA_DO_RESULTADO,
+    TABELA_VINCULO: POLITICA_ESCRITA_POR_FAZENDA,
 }
 # Leitura (`leitura`) de registro vinculado à fazenda segue o escopo da fazenda, igual à escrita (Codex P1, PR 163): quem
 # tem só a F1 não lê execução, resultado nem exceção da F2 da mesma empresa. O resto segue `POLITICA_LEITURA` (cadastro da
@@ -75,6 +81,7 @@ LEITURA_POR_TABELA = {
     TABELA_EXECUCAO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_EXCECAO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_RESULTADO: POLITICA_ESCRITA_DO_RESULTADO,
+    TABELA_VINCULO: POLITICA_ESCRITA_POR_FAZENDA,
 }
 # Grants por tabela (C6, R44, plan.md §Modelo de dados). Nenhuma tabela ganha DELETE.
 GRANTS = {
@@ -82,7 +89,7 @@ GRANTS = {
     TABELA_ESQUEMA: ('SELECT', 'INSERT'), TABELA_ATRIBUTO_ESPERADO: ('SELECT', 'INSERT', 'UPDATE'),
     TABELA_MAPEAMENTO: ('SELECT', 'INSERT', 'UPDATE'),
     TABELA_PAR: ('SELECT', 'INSERT', 'UPDATE'), TABELA_EXECUCAO: ('SELECT', 'INSERT'), TABELA_RESULTADO: ('SELECT', 'INSERT'),
-    TABELA_EXCECAO: ('SELECT', 'INSERT'),
+    TABELA_EXCECAO: ('SELECT', 'INSERT'), TABELA_VINCULO: ('SELECT', 'INSERT'),
 }
 # (filho, nome, colunas do filho, pai, colunas do pai). Chaves do pai: as UNIQUE de 0001 e 0007.
 CHAVES_COMPOSTAS = (
@@ -117,6 +124,12 @@ CHAVES_COMPOSTAS = (
     (TABELA_RESULTADO, 'resultado_execucao_da_revisao', '(execucao_id, alvo_revisao_id)', TABELA_EXECUCAO,
      '(id, alvo_revisao_id)'),
     (TABELA_EXCECAO, 'excecao_resultado_da_revisao', '(resultado_id, revisao_id)', TABELA_RESULTADO, '(id, alvo_revisao_id)'),
+    # Fase 3 (T3.1): documento e feição do vínculo são da mesma fazenda e da mesma empresa que o vínculo (fazenda divergente recusa).
+    (TABELA_VINCULO, 'vinculo_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
+    (TABELA_VINCULO, 'vinculo_documento_da_fazenda', '(documento_id, empresa_id, fazenda_id)', 'catalogo_documento',
+     '(id, empresa_id, fazenda_id)'),
+    (TABELA_VINCULO, 'vinculo_feicao_da_fazenda', '(feicao_id, empresa_id, fazenda_id)', 'catalogo_feicao',
+     '(id, empresa_id, fazenda_id)'),
 )
 NOME_CATEGORIA_PESSOAL = 'Dado pessoal'
 CHAVE_CATEGORIA_PESSOAL = 'pessoal'  # cópia de `permissao.categorias_dado.CHAVE_CATEGORIA_PESSOAL` (0017 cria a chave)
@@ -736,6 +749,26 @@ class Migration(migrations.Migration):
         migrations.AddConstraint(
             model_name='excecaoregra',
             constraint=models.CheckConstraint(condition=Q(justificativa__regex=REGEX_NAO_VAZIO), name='excecao_justificativa_nao_vazia'),
+        ),
+        # Fase 3 (T3.1): vínculo de documento a feição. A chave composta da feição precede as FKs compostas (`_chaves_compostas`).
+        migrations.AddConstraint(
+            model_name='feicao',
+            constraint=models.UniqueConstraint(fields=('id', 'empresa', 'fazenda'), name='feicao_chave_composta'),
+        ),
+        migrations.CreateModel(
+            name='VinculoDocumentoFeicao',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('documento', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='vinculos_feicao', to='catalogo.documento')),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
+                ('feicao', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='vinculos_documento', to='catalogo.feicao')),
+            ],
+            options={'db_table': TABELA_VINCULO},
+        ),
+        migrations.AddConstraint(
+            model_name='vinculodocumentofeicao',
+            constraint=models.UniqueConstraint(fields=('documento', 'feicao'), name='vinculo_documento_feicao_unico'),
         ),
         migrations.RunPython(_chaves_compostas, _desfazer_chaves_compostas),
         migrations.RunPython(_politicas_e_grants, _desfazer_politicas_e_grants),
