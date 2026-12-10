@@ -393,6 +393,17 @@
             ],
             "title": "Camada Id"
           },
+          "chave_excecao": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chave Excecao"
+          },
           "coluna_cultura": {
             "anyOf": [
               {
@@ -415,9 +426,39 @@
             ],
             "title": "Coluna No"
           },
+          "entrada_hash_vista": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrada Hash Vista"
+          },
+          "erros_vistos": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Erros Vistos",
+            "type": "array"
+          },
           "estudo_id": {
             "title": "Estudo Id",
             "type": "integer"
+          },
+          "justificativa_excecao": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Justificativa Excecao"
           },
           "limite": {
             "anyOf": [
@@ -3130,6 +3171,48 @@
           }
         ],
         "summary": "Criar Envio",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/fazendas/{fazenda_id}/resultados": {
+      "get": {
+        "operationId": "catalogo_api_resultados",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fazenda_id",
+            "required": true,
+            "schema": {
+              "title": "Fazenda Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Resultados",
         "tags": [
           "catalogo"
         ]

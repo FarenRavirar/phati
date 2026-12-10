@@ -21,7 +21,23 @@ PADROES_DE_FABRICA = (
     ('telefone', 'telefone'), ('email', 'email'), ('e_mail', 'e mail'), ('endereco_pessoal', 'endereco pessoal'),
 )
 PREFIXO_CODIGO = 'pessoal_'
+# Spec 017, R14 e R15 (decisões 20 e 23): fechamentos de fábrica por empresa. Sem `tolerancia`: quem define é o
+# Administrador (R18); sem ela o resultado é não verificado, nunca atendido. Siglas de `catalogo/modelo_acervo.py`.
+# Cópia congelada na migração 0009 (`_carregar_regras_de_fabrica`); mudança aqui pede migração nova.
+REGRAS_DE_FABRICA = (
+    ('aef_fechamento', {'alvo': 'AEF', 'soma': ['AEF Aberta', 'ARD'], 'classes': ['AEF Aberta', 'ARD']},
+     'AEF não fecha com AEF Aberta + ARD no perímetro'),
+    ('area_util_fechamento', {'alvo': ['AUA Consolidada', 'AUA Antropizada'], 'soma': ['TALH', 'AUA'],
+                              'classes': ['AUA Consolidada', 'AUA Antropizada', 'TALH', 'AUA']},
+     'área útil não fecha: AUA Consolidada + AUA Antropizada diferente de Talhonamento + AUA'),
+)
 
+
+# Camada marcada obrigatória no tema e ausente da revisão gera alerta (R3). Sem esta regra de fábrica, a marcação não aciona
+# nada (achado do Codex e do CodeRabbit, PR 163). Tipo `presenca`, não `fechamento`.
+REGRAS_DE_FABRICA_PRESENCA = (
+    ('presenca_obrigatorias', {}, 'camada obrigatória do tema ausente da revisão'),
+)
 
 def _tokens(texto):
     # Acento sai antes de separar (marca combinante não quebra a palavra); depois, qualquer caractere que não é letra
@@ -66,4 +82,11 @@ def carregar_padroes_pessoais(empresa):
                 empresa=empresa, codigo=f'{PREFIXO_CODIGO}{codigo}', versao=1,
                 defaults={'tipo': TIPO_CLASSIFICACAO, 'parametros': {'padrao': padrao}},
             )
+        for tipo, regras in (('fechamento', REGRAS_DE_FABRICA), ('presenca', REGRAS_DE_FABRICA_PRESENCA)):
+            for codigo, parametros, mensagem in regras:
+                Regra.objects.get_or_create(
+                    empresa=empresa, codigo=codigo, versao=1,
+                    defaults={'tipo': tipo, 'parametros': parametros, 'severidade': 'alerta_de_regra',
+                              'mensagem': mensagem},
+                )
         restaurar_contexto(consulta, anteriores)

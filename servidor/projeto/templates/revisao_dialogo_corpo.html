@@ -1,6 +1,7 @@
-{% comment %}Corpo dos diálogos de decisão e conferência da revisão (015 T5.1). Recebe `dialogo_destino`, `dialogo_campo_id`, `dialogo_campo`, `dialogo_rotulo`, `dialogo_ajuda`, `dialogo_botao`, `dialogo_variante` e `dialogo_obrigatorio` do `revisao.html`; o `edicao` visto vem da revisão em contexto.{% endcomment %}
+{% comment %}Corpo dos diálogos de decisão e conferência da revisão (015 T5.1). Recebe `dialogo_destino`, `dialogo_campo_id`, `dialogo_campo`, `dialogo_rotulo`, `dialogo_ajuda`, `dialogo_botao`, `dialogo_variante` e `dialogo_obrigatorio` do `revisao.html`; o `edicao` visto vem da revisão em contexto. `dialogo_hash` (só o diálogo de tornar vigente) leva o `entrada_hash` visto, como a tela de decisão sem JS; sem ele, a aprovação com JS recusa (regressão do CI navegador, revisao.spec.js).{% endcomment %}
 <form method="post" action="{{ dialogo_destino }}">{% csrf_token %}
 <input type="hidden" name="edicao" value="{{ revisao.edicao }}">
+{% if dialogo_hash %}<input type="hidden" name="entrada_hash" value="{{ dialogo_hash }}">{% endif %}
 {% include "componentes/campo.html" with id=dialogo_campo_id nome=dialogo_campo rotulo=dialogo_rotulo valor="" tipo="textarea" obrigatorio=dialogo_obrigatorio ajuda=dialogo_ajuda only %}
 <div class="ag-painel-acoes ag-acoes-corpo">
 {% include "componentes/botao.html" with texto=dialogo_botao tipo="submit" variante=dialogo_variante only %}

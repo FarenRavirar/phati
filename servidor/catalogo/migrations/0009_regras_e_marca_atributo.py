@@ -12,6 +12,14 @@
 # na mesma transação (ver 0007).
 # Padrões e comparação de nome são cópia congelada de `catalogo/padroes_pessoais.py`, de propósito: a migração não importa
 # código do app, que pode mudar depois. Mudança da lista de fábrica vai em migração nova.
+#
+# Fase 2a (T2.2, 2026-12-09; 0009 ainda não deployada, então a SKILL migracao-aditiva manda editar esta, não criar 0010):
+# acrescenta ao fim `catalogo_par_sobreposicao`, `catalogo_execucao_validacao` e `catalogo_resultado_regra` (RLS, grants
+# C6 sem DELETE, FKs compostas com empresa) e a coluna nula `data_referencia` em `catalogo_revisao_estudo`.
+# Fase 2b (T2.8, 2026-12-09; mesma 0009, ainda não deployada): acrescenta ao fim `catalogo_excecao_regra` (SELECT, INSERT;
+# RLS; FKs compostas com empresa, fazenda e revisão e com o resultado) e a chave composta `resultado_chave_composta`.
+# PR 163 (Codex P1-b, mesma 0009): a escrita de execução, resultado e exceção também vale pelo escopo da fazenda
+# (`ESCRITA_POR_TABELA`); a leitura continua como estava.
 
 import importlib
 import re
@@ -25,21 +33,56 @@ from django.db.models import F, Q
 
 contexto = importlib.import_module('permissao.migrations.0004_contexto_assinado')
 
+# Cópia de `catalogo.models.REGEX_NAO_VAZIO` (congelada, como os padrões): texto com algum caractere que não é espaço.
+REGEX_NAO_VAZIO = r'[^[:space:]]'
 EMPRESA_POLITICA = "app_lista_contem('app.empresas', empresa_id)"
 # Leitura também por fazenda (como 0007 e 0003): quem tem concessão só em fazenda precisa ler a regra e a marca da empresa
 # para restringir o atributo pessoal. Só SELECT: a escrita continua na `escopo` (FOR ALL, só `app.empresas`).
 POLITICA_LEITURA = "app_lista_contem('app.empresas', empresa_id) OR app_lista_contem('app.empresas_de_fazendas', empresa_id)"
+# Escrita da execução e da exceção pelo escopo da fazenda (molde de 0001 e 0007, `POLITICA_POR_FAZENDA`): quem tem a ação só
+# numa fazenda grava lá, sem liberar a empresa inteira. O resultado não tem fazenda: sai da execução, lida pela subconsulta.
+POLITICA_ESCRITA_POR_FAZENDA = "app_lista_contem('app.empresas', empresa_id) OR app_lista_contem('app.fazendas', fazenda_id)"
+POLITICA_ESCRITA_DO_RESULTADO = (
+    "app_lista_contem('app.empresas', empresa_id) OR execucao_id IN ("
+    "SELECT e.id FROM catalogo_execucao_validacao e "
+    "WHERE e.fazenda_id = ANY (coalesce((SELECT das_fazendas FROM app_contexto()), '{}')))"
+)
 TABELA_REGRA = 'catalogo_regra'
 TABELA_MARCA = 'catalogo_marca_atributo'
 TABELA_ESQUEMA = 'catalogo_esquema_camada'
 TABELA_ATRIBUTO_ESPERADO = 'catalogo_atributo_esperado'
 TABELA_MAPEAMENTO = 'catalogo_mapeamento_coluna'
-TABELAS_NOVAS = (TABELA_REGRA, TABELA_MARCA, TABELA_ESQUEMA, TABELA_ATRIBUTO_ESPERADO, TABELA_MAPEAMENTO)
+# Fase 2a (spec 017, T2.2): pares de sobreposição, execuções do motor e resultados por regra (append-only, C6).
+TABELA_PAR = 'catalogo_par_sobreposicao'
+TABELA_EXECUCAO = 'catalogo_execucao_validacao'
+TABELA_RESULTADO = 'catalogo_resultado_regra'
+# Fase 2b (spec 017, T2.8): exceções de alerta e de erro grave, append-only (C6).
+TABELA_EXCECAO = 'catalogo_excecao_regra'
+TABELAS_NOVAS = (
+    TABELA_REGRA, TABELA_MARCA, TABELA_ESQUEMA, TABELA_ATRIBUTO_ESPERADO, TABELA_MAPEAMENTO,
+    TABELA_PAR, TABELA_EXECUCAO, TABELA_RESULTADO, TABELA_EXCECAO,
+)
+# Políticas de escrita (`escopo`) que fogem da regra da empresa. As demais tabelas novas seguem `EMPRESA_POLITICA`.
+ESCRITA_POR_TABELA = {
+    TABELA_EXECUCAO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_EXCECAO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_RESULTADO: POLITICA_ESCRITA_DO_RESULTADO,
+}
+# Leitura (`leitura`) de registro vinculado à fazenda segue o escopo da fazenda, igual à escrita (Codex P1, PR 163): quem
+# tem só a F1 não lê execução, resultado nem exceção da F2 da mesma empresa. O resto segue `POLITICA_LEITURA` (cadastro da
+# empresa). A tabela de pares não tem `fazenda_id`: é cadastro da empresa, então fica em `POLITICA_LEITURA`.
+LEITURA_POR_TABELA = {
+    TABELA_EXECUCAO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_EXCECAO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_RESULTADO: POLITICA_ESCRITA_DO_RESULTADO,
+}
 # Grants por tabela (C6, R44, plan.md §Modelo de dados). Nenhuma tabela ganha DELETE.
 GRANTS = {
     TABELA_REGRA: ('SELECT', 'INSERT', 'UPDATE'), TABELA_MARCA: ('SELECT', 'INSERT', 'UPDATE'),
     TABELA_ESQUEMA: ('SELECT', 'INSERT'), TABELA_ATRIBUTO_ESPERADO: ('SELECT', 'INSERT', 'UPDATE'),
     TABELA_MAPEAMENTO: ('SELECT', 'INSERT', 'UPDATE'),
+    TABELA_PAR: ('SELECT', 'INSERT', 'UPDATE'), TABELA_EXECUCAO: ('SELECT', 'INSERT'), TABELA_RESULTADO: ('SELECT', 'INSERT'),
+    TABELA_EXCECAO: ('SELECT', 'INSERT'),
 }
 # (filho, nome, colunas do filho, pai, colunas do pai). Chaves do pai: as UNIQUE de 0001 e 0007.
 CHAVES_COMPOSTAS = (
@@ -52,6 +95,28 @@ CHAVES_COMPOSTAS = (
      TABELA_ESQUEMA, '(id, empresa_id)'),
     (TABELA_MAPEAMENTO, 'mapeamento_camada_da_empresa', '(camada_esperada_id, empresa_id)',
      'catalogo_camada_esperada', '(id, empresa_id)'),
+    (TABELA_PAR, 'par_tema_da_empresa', '(tema_id, empresa_id)', 'catalogo_tema', '(id, empresa_id)'),
+    (TABELA_PAR, 'par_camada_a_da_empresa', '(camada_a_id, empresa_id)', 'catalogo_camada_esperada', '(id, empresa_id)'),
+    (TABELA_PAR, 'par_camada_b_da_empresa', '(camada_b_id, empresa_id)', 'catalogo_camada_esperada', '(id, empresa_id)'),
+    # R13 (CodeRabbit): as duas camadas do par pertencem ao tema do par (chave da camada esperada com o tema, abaixo).
+    (TABELA_PAR, 'par_camada_a_do_tema', '(camada_a_id, tema_id)', 'catalogo_camada_esperada', '(id, tema_id)'),
+    (TABELA_PAR, 'par_camada_b_do_tema', '(camada_b_id, tema_id)', 'catalogo_camada_esperada', '(id, tema_id)'),
+    (TABELA_EXECUCAO, 'execucao_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
+    (TABELA_EXECUCAO, 'execucao_esquema_da_empresa', '(esquema_id, empresa_id)', TABELA_ESQUEMA, '(id, empresa_id)'),
+    (TABELA_EXECUCAO, 'execucao_versao_da_empresa', '(alvo_versao_id, empresa_id, fazenda_id)',
+     'catalogo_versao_camada', '(id, empresa_id, fazenda_id)'),
+    (TABELA_EXECUCAO, 'execucao_revisao_da_empresa', '(alvo_revisao_id, empresa_id, fazenda_id)',
+     'catalogo_revisao_estudo', '(id, empresa_id, fazenda_id)'),
+    (TABELA_RESULTADO, 'resultado_execucao_da_empresa', '(execucao_id, empresa_id)', TABELA_EXECUCAO, '(id, empresa_id)'),
+    (TABELA_RESULTADO, 'resultado_regra_da_empresa', '(regra_id, empresa_id)', TABELA_REGRA, '(id, empresa_id)'),
+    (TABELA_EXCECAO, 'excecao_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
+    (TABELA_EXCECAO, 'excecao_revisao_da_empresa', '(revisao_id, empresa_id, fazenda_id)',
+     'catalogo_revisao_estudo', '(id, empresa_id, fazenda_id)'),
+    (TABELA_EXCECAO, 'excecao_resultado_da_empresa', '(resultado_id, empresa_id)', TABELA_RESULTADO, '(id, empresa_id)'),
+    # CodeRabbit R3: o resultado pertence à revisão da exceção (e a execução, à revisão do resultado).
+    (TABELA_RESULTADO, 'resultado_execucao_da_revisao', '(execucao_id, alvo_revisao_id)', TABELA_EXECUCAO,
+     '(id, alvo_revisao_id)'),
+    (TABELA_EXCECAO, 'excecao_resultado_da_revisao', '(resultado_id, revisao_id)', TABELA_RESULTADO, '(id, alvo_revisao_id)'),
 )
 NOME_CATEGORIA_PESSOAL = 'Dado pessoal'
 CHAVE_CATEGORIA_PESSOAL = 'pessoal'  # cópia de `permissao.categorias_dado.CHAVE_CATEGORIA_PESSOAL` (0017 cria a chave)
@@ -78,7 +143,48 @@ def _casa(nome, padrao):
     return any(nome_tokens[i:i + tamanho] == padrao_tokens for i in range(len(nome_tokens) - tamanho + 1))
 
 
+# Regras de fábrica R14 e R15: cópia congelada de `catalogo/padroes_pessoais.REGRAS_DE_FABRICA` (sem tolerância).
+REGRAS_DE_FABRICA_CONGELADAS = (
+    ('aef_fechamento', {'alvo': 'AEF', 'soma': ['AEF Aberta', 'ARD'], 'classes': ['AEF Aberta', 'ARD']},
+     'AEF não fecha com AEF Aberta + ARD no perímetro'),
+    ('area_util_fechamento', {'alvo': ['AUA Consolidada', 'AUA Antropizada'], 'soma': ['TALH', 'AUA'],
+                              'classes': ['AUA Consolidada', 'AUA Antropizada', 'TALH', 'AUA']},
+     'área útil não fecha: AUA Consolidada + AUA Antropizada diferente de Talhonamento + AUA'),
+)
+
+
+# Regra `presenca` de fábrica (cópia congelada de `catalogo/padroes_pessoais.REGRAS_DE_FABRICA_PRESENCA`).
+REGRAS_DE_FABRICA_PRESENCA_CONGELADAS = (
+    ('presenca_obrigatorias', {}, 'camada obrigatória do tema ausente da revisão'),
+)
+
+
+def _carregar_regras_de_fabrica(apps, schema_editor):
+    """Regras de fábrica R14, R15 e presença para as empresas existentes. Idempotente: `ignore_conflicts` na chave
+    (empresa, codigo, versão)."""
+    modelo_empresa = apps.get_model('territorio', 'Empresa')
+    modelo_regra = apps.get_model('catalogo', 'Regra')
+    for empresa in modelo_empresa.objects.all():
+        modelo_regra.objects.bulk_create(
+            [modelo_regra(empresa=empresa, codigo=codigo, versao=1, tipo=tipo, parametros=parametros,
+                          severidade='alerta_de_regra', mensagem=mensagem)
+             for tipo, regras in (('fechamento', REGRAS_DE_FABRICA_CONGELADAS), ('presenca', REGRAS_DE_FABRICA_PRESENCA_CONGELADAS))
+             for codigo, parametros, mensagem in regras],
+            ignore_conflicts=True,
+        )
+
+
+# Chaves únicas que as FKs compostas desta migração referenciam: (tabela, nome, colunas).
+UNICAS_REFERENCIADAS = (
+    ('catalogo_camada_esperada', 'camada_esperada_id_tema', '(id, tema_id)'),  # R13: o par com o tema
+    (TABELA_EXECUCAO, 'execucao_id_alvo_revisao', '(id, alvo_revisao_id)'),  # R3
+    (TABELA_RESULTADO, 'resultado_id_alvo_revisao', '(id, alvo_revisao_id)'),  # R3
+)
+
+
 def _chaves_compostas(apps, schema_editor):
+    for tabela, nome, colunas in UNICAS_REFERENCIADAS:
+        schema_editor.execute(f'ALTER TABLE {tabela} ADD CONSTRAINT {nome} UNIQUE {colunas}')
     for tabela, nome, colunas, pai, colunas_pai in CHAVES_COMPOSTAS:
         schema_editor.execute(
             f'ALTER TABLE {schema_editor.quote_name(tabela)} ADD CONSTRAINT {schema_editor.quote_name(nome)} '
@@ -91,18 +197,114 @@ def _desfazer_chaves_compostas(apps, schema_editor):
     # DROP TABLE de `catalogo_esquema_camada` recusa a queda sem CASCADE. Medido no teste de reversão (T1.2).
     for tabela, nome, _colunas, _pai, _colunas_pai in CHAVES_COMPOSTAS:
         schema_editor.execute(f'ALTER TABLE {schema_editor.quote_name(tabela)} DROP CONSTRAINT {schema_editor.quote_name(nome)}')
+    for tabela, nome, _colunas in UNICAS_REFERENCIADAS:
+        schema_editor.execute(f'ALTER TABLE {tabela} DROP CONSTRAINT {nome}')
+
+
+# C1 (Codex, PR 163): comparação entre matrículas sob o papel `app`. A RLS esconde a outra fazenda do papel `app`, então a
+# consulta ORM devolvia [] e a regra dava "atendido" com conflito real. Esta função roda como dono (SECURITY DEFINER, sem
+# RLS) e devolve só ids, fazenda e sub-área de quem cruza: nunca geometria nem atributo. Quem decide o que mostrar é o
+# Python, pelo alcance. Para o papel `app` (sessão), exige escopo na empresa inteira ou na fazenda de origem (`p_fazenda`);
+# ter só alguma fazenda da empresa não basta (Codex P1, PR 163, achado B). Sem escopo, levanta erro (fail-closed).
+# O nome do papel `app` (config, não entrada do usuário) entra em dois lugares com escaping próprio: `__APP_LITERAL__`
+# (comparação com `session_user`, como literal) e `__APP_IDENT__` (`GRANT`, como identificador). Ver `_sql_funcao_cruzamentos`.
+FUNCAO_CRUZAMENTOS = """
+CREATE FUNCTION catalogo_cruzamentos_entre_matriculas(p_empresa bigint, p_fazenda bigint, p_ids bigint[],
+    p_classes bigint[], p_limite integer)
+RETURNS TABLE (id_propria bigint, id_outra bigint, fazenda_outra bigint, sub_area_outra bigint)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+    IF session_user = __APP_LITERAL__ AND NOT EXISTS (
+        SELECT 1 FROM public.app_contexto() c
+        WHERE c.de_plataforma OR p_empresa = ANY (coalesce(c.das_empresas, '{}'))
+            OR p_fazenda = ANY (coalesce(c.das_fazendas, '{}'))
+    ) THEN
+        RAISE EXCEPTION 'cruzamento entre matrículas sem escopo na empresa' USING ERRCODE = '42501';
+    END IF;
+    RETURN QUERY
+    WITH outras AS (
+        SELECT f.id AS fid, f.fazenda_id AS ffazenda, f.sub_area_id AS fsub, f.geometria AS geom, i.camada_esperada_id AS cls
+        FROM public.catalogo_item_revisao i
+        JOIN public.catalogo_revisao_estudo r ON r.id = i.revisao_id
+        -- Estudo arquivado sai do cruzamento; restaurado, volta (a arquivação não apaga a revisão).
+        JOIN public.catalogo_estudo s ON s.id = r.estudo_id AND s.arquivada_em IS NULL
+        JOIN public.catalogo_feicao f ON f.versao_id = i.versao_id
+        WHERE r.estado = 'vigente' AND r.empresa_id = p_empresa AND i.empresa_id = p_empresa AND f.empresa_id = p_empresa
+            AND r.fazenda_id <> p_fazenda AND i.camada_esperada_id IS NOT NULL
+    )
+    SELECT p.id, o.fid, o.ffazenda, o.fsub
+    FROM unnest(p_ids, p_classes) AS pr(id, cls)
+    JOIN public.catalogo_feicao p ON p.id = pr.id AND p.empresa_id = p_empresa AND p.fazenda_id = p_fazenda
+    JOIN outras o ON o.cls = pr.cls AND o.geom && p.geometria AND ST_Relate(p.geometria, o.geom, 'T********')
+    ORDER BY p.id, o.fid
+    LIMIT p_limite;
+END
+$$;
+REVOKE ALL ON FUNCTION catalogo_cruzamentos_entre_matriculas(bigint, bigint, bigint[], bigint[], integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION catalogo_cruzamentos_entre_matriculas(bigint, bigint, bigint[], bigint[], integer) TO __APP_IDENT__;
+"""
+
+
+def _sql_funcao_cruzamentos(app):
+    """SQL da função com o papel `app` escapado em cada contexto: literal entre aspas simples (aspas simples dobradas) para a
+    comparação com `session_user`; identificador entre aspas duplas (aspas duplas dobradas) para o `GRANT`. Nome com hífen
+    (ex.: `app-leitura`) exige as aspas do identificador; o literal não pode ser interpolado como identificador."""
+    literal = "'" + app.replace("'", "''") + "'"
+    identificador = '"' + app.replace('"', '""') + '"'
+    valores = {'__APP_LITERAL__': literal, '__APP_IDENT__': identificador}
+    # Uma passagem só sobre o modelo: o texto já inserido (ex.: nome do papel contendo `__APP_IDENT__`) não é reprocessado.
+    return re.sub('|'.join(map(re.escape, valores)), lambda casa: valores[casa.group(0)], FUNCAO_CRUZAMENTOS)
+
+
+def _funcao_cruzamentos(apps, schema_editor):
+    schema_editor.execute(_sql_funcao_cruzamentos(settings.DATABASES['app']['USER']))
+
+
+# CodeRabbit R15 (PR 163): o resultado copia a revisão da execução. Com `alvo_revisao_id` nulo, a FK composta
+# `resultado_execucao_da_revisao` não confere nada (MATCH SIMPLE: basta um campo nulo para pular a checagem), e MATCH FULL
+# recusaria o resultado de execução de versão (`execucao_id` preenchido, revisão nula). Por isso o gatilho cuida só do caso
+# nulo: resultado sem revisão de execução que tem revisão. Com revisão preenchida, a FK nomeada já confere.
+# SECURITY DEFINER: a checagem de integridade lê só ids e não pode depender da RLS de quem insere. AFTER: a RLS de escrita
+# (WITH CHECK) decide antes; um BEFORE recusaria com erro de FK o que o escopo recusaria com 42501 (medido nos testes de escopo).
+GATILHO_RESULTADO_REVISAO = """
+CREATE FUNCTION catalogo_resultado_confere_revisao() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+    IF NEW.alvo_revisao_id IS NULL AND EXISTS (
+        SELECT 1 FROM public.catalogo_execucao_validacao e WHERE e.id = NEW.execucao_id AND e.alvo_revisao_id IS NOT NULL
+    ) THEN
+        RAISE EXCEPTION 'revisão do resultado difere da revisão da execução' USING ERRCODE = '23503';
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER resultado_confere_revisao AFTER INSERT OR UPDATE ON public.catalogo_resultado_regra
+    FOR EACH ROW EXECUTE FUNCTION public.catalogo_resultado_confere_revisao();
+"""
+
+
+def _gatilho_resultado_revisao(apps, schema_editor):
+    schema_editor.execute(GATILHO_RESULTADO_REVISAO)
+
+
+def _desfazer_gatilho_resultado_revisao(apps, schema_editor):
+    schema_editor.execute('DROP TRIGGER resultado_confere_revisao ON catalogo_resultado_regra')
+    schema_editor.execute('DROP FUNCTION catalogo_resultado_confere_revisao()')
+
+
+def _desfazer_funcao_cruzamentos(apps, schema_editor):
+    schema_editor.execute('DROP FUNCTION catalogo_cruzamentos_entre_matriculas(bigint, bigint, bigint[], bigint[], integer)')
 
 
 def _politicas_e_grants(apps, schema_editor):
     app = schema_editor.quote_name(settings.DATABASES['app']['USER'])
-    expressao = contexto._com_contexto(EMPRESA_POLITICA)
-    leitura = contexto._com_contexto(POLITICA_LEITURA)
     for tabela in TABELAS_NOVAS:
         nome = schema_editor.quote_name(tabela)
         schema_editor.execute(f'ALTER TABLE {nome} ENABLE ROW LEVEL SECURITY')
+        expressao = contexto._com_contexto(ESCRITA_POR_TABELA.get(tabela, EMPRESA_POLITICA))
         schema_editor.execute(
             f'CREATE POLICY escopo ON {nome} FOR ALL USING ({contexto.PLATAFORMA_ASSINADA} OR {expressao})'
         )
+        leitura = contexto._com_contexto(LEITURA_POR_TABELA.get(tabela, POLITICA_LEITURA))
         schema_editor.execute(
             f'CREATE POLICY leitura ON {nome} FOR SELECT USING ({contexto.PLATAFORMA_ASSINADA} OR {leitura})'
         )
@@ -271,7 +473,7 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='regra',
-            constraint=models.CheckConstraint(condition=Q(tipo__in=['atributo', 'fechamento', 'cobertura', 'fundiaria', 'validade', 'classificacao', 'quadro', 'unicidade']), name='regra_tipo_conhecido'),
+            constraint=models.CheckConstraint(condition=Q(tipo__in=['atributo', 'fechamento', 'cobertura', 'fundiaria', 'validade', 'classificacao', 'quadro', 'unicidade', 'presenca']), name='regra_tipo_conhecido'),
         ),
         migrations.AddConstraint(
             model_name='regra',
@@ -406,10 +608,142 @@ class Migration(migrations.Migration):
             name='esquema_atributo',
             field=models.ForeignKey(blank=True, db_index=False, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.atributoesperado'),
         ),
+        migrations.AddConstraint(
+            model_name='regra',
+            constraint=models.UniqueConstraint(fields=('id', 'empresa'), name='regra_chave_composta'),
+        ),
+        migrations.AddField(
+            model_name='revisaoestudo',
+            name='data_referencia',
+            field=models.DateField(blank=True, null=True),
+        ),
+        migrations.CreateModel(
+            name='ParSobreposicao',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('criado_por_id', models.BigIntegerField(blank=True, null=True)),
+                ('criado_em', models.DateTimeField(auto_now_add=True)),
+                ('camada_a', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.camadaesperada')),
+                ('camada_b', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.camadaesperada')),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('tema', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.tema')),
+            ],
+            options={'db_table': TABELA_PAR},
+        ),
+        migrations.CreateModel(
+            name='ExecucaoValidacao',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('data_referencia', models.DateField(blank=True, null=True)),
+                ('executada_por_id', models.BigIntegerField(blank=True, null=True)),
+                ('executada_em', models.DateTimeField(auto_now_add=True)),
+                ('entrada_hash', models.CharField(max_length=64)),
+                ('versao_regras', models.PositiveIntegerField()),
+                ('alvo_revisao', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.revisaoestudo')),
+                ('alvo_versao', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.versaocamada')),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('esquema', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.esquemacamada')),
+                ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
+            ],
+            options={'db_table': TABELA_EXECUCAO},
+        ),
+        migrations.CreateModel(
+            name='ResultadoRegra',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('severidade', models.CharField(max_length=20)),
+                ('estado', models.CharField(max_length=20)),
+                ('motivo', models.TextField(blank=True, default='')),
+                ('detalhe', models.JSONField(default=dict)),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('execucao', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='resultados', to='catalogo.execucaovalidacao')),
+                ('regra', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.regra')),
+                # CodeRabbit R3: revisão da execução, copiada no resultado (nula só para execução de versão). A FK composta
+                # `resultado_execucao_da_revisao` e a exceção (`excecao_resultado_da_revisao`) a amarram.
+                ('alvo_revisao', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT,
+                                                   related_name='+', to='catalogo.revisaoestudo')),
+            ],
+            options={'db_table': TABELA_RESULTADO},
+        ),
+        migrations.AddConstraint(
+            model_name='parsobreposicao',
+            constraint=models.CheckConstraint(condition=Q(camada_a__lt=F('camada_b')), name='par_sobreposicao_ordenado'),
+        ),
+        migrations.AddConstraint(
+            model_name='parsobreposicao',
+            constraint=models.UniqueConstraint(fields=('empresa', 'camada_a', 'camada_b'), name='par_sobreposicao_unico'),
+        ),
+        migrations.AddConstraint(
+            model_name='execucaovalidacao',
+            constraint=models.UniqueConstraint(fields=('id', 'empresa'), name='execucao_chave_composta'),
+        ),
+        migrations.AddConstraint(
+            model_name='execucaovalidacao',
+            constraint=models.CheckConstraint(condition=(Q(alvo_versao__isnull=False, alvo_revisao__isnull=True) | Q(alvo_versao__isnull=True, alvo_revisao__isnull=False)), name='execucao_um_alvo'),
+        ),
+        migrations.AddConstraint(
+            model_name='execucaovalidacao',
+            constraint=models.CheckConstraint(condition=Q(entrada_hash__regex=r'^[0-9a-f]{64}$'), name='execucao_entrada_sha256'),
+        ),
+        migrations.AddConstraint(
+            model_name='execucaovalidacao',
+            constraint=models.CheckConstraint(condition=Q(versao_regras__gte=1), name='execucao_versao_regras_positiva'),
+        ),
+        migrations.AddConstraint(
+            model_name='resultadoregra',
+            constraint=models.UniqueConstraint(fields=('execucao', 'regra'), name='resultado_regra_unico_por_execucao'),
+        ),
+        migrations.AddConstraint(
+            model_name='resultadoregra',
+            constraint=models.CheckConstraint(condition=Q(estado__in=['atendido', 'nao_atendido', 'nao_verificado']), name='resultado_estado_conhecido'),
+        ),
+        migrations.AddConstraint(
+            model_name='resultadoregra',
+            constraint=models.CheckConstraint(condition=Q(severidade__in=['erro_grave', 'alerta_de_regra', 'informacao']), name='resultado_severidade_conhecida'),
+        ),
+        migrations.AddConstraint(
+            model_name='resultadoregra',
+            constraint=models.CheckConstraint(condition=~Q(estado='nao_verificado') | Q(motivo__regex=REGEX_NAO_VAZIO), name='resultado_nao_verificado_com_motivo'),
+        ),
+        migrations.AddConstraint(
+            model_name='resultadoregra',
+            constraint=models.UniqueConstraint(fields=('id', 'empresa'), name='resultado_chave_composta'),
+        ),
+        migrations.CreateModel(
+            name='ExcecaoRegra',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('justificativa', models.CharField(max_length=2000)),
+                ('registrada_por_id', models.BigIntegerField()),
+                ('registrada_em', models.DateTimeField(auto_now_add=True)),
+                ('mesma_pessoa_que_publicou', models.BooleanField(default=False)),
+                ('chave_envio', models.UUIDField(blank=True, editable=False, null=True)),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
+                ('resultado', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.resultadoregra')),
+                ('revisao', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.revisaoestudo')),
+            ],
+            options={'db_table': TABELA_EXCECAO},
+        ),
+        migrations.AddConstraint(
+            model_name='excecaoregra',
+            constraint=models.UniqueConstraint(fields=('resultado',), name='excecao_unica_por_resultado'),
+        ),
+        migrations.AddConstraint(
+            model_name='excecaoregra',
+            constraint=models.UniqueConstraint(condition=Q(chave_envio__isnull=False), fields=('empresa', 'chave_envio'), name='excecao_chave_envio_unica'),
+        ),
+        migrations.AddConstraint(
+            model_name='excecaoregra',
+            constraint=models.CheckConstraint(condition=Q(justificativa__regex=REGEX_NAO_VAZIO), name='excecao_justificativa_nao_vazia'),
+        ),
         migrations.RunPython(_chaves_compostas, _desfazer_chaves_compostas),
         migrations.RunPython(_politicas_e_grants, _desfazer_politicas_e_grants),
+        migrations.RunPython(_funcao_cruzamentos, _desfazer_funcao_cruzamentos),
+        migrations.RunPython(_gatilho_resultado_revisao, _desfazer_gatilho_resultado_revisao),
         # Carga por último (ver cabeçalho): a reversão não apaga linhas, a tabela cai com a reversão do CreateModel.
         migrations.RunPython(_carregar_padroes_e_marcar, migrations.RunPython.noop),
+        migrations.RunPython(_carregar_regras_de_fabrica, migrations.RunPython.noop),
         # Reversão sem ação: as tabelas caem com a reversão do CreateModel. Esquema MAT das empresas já existentes (P2).
         migrations.RunPython(_carregar_esquema_mat, migrations.RunPython.noop),
     ]

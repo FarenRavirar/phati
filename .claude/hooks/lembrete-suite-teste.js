@@ -162,6 +162,8 @@ function classificarPytest(args, cwds) {
   return { decisao: 'duvida', motivo: 'pytest com pasta/glob' };
 }
 
+// `negar: true` marca o que o suite-completa-gate nega mesmo sendo dúvida (pasta, glob, e o complexidade.test.js pausado).
+// O lembrete só lembra; o gate lê o campo. Sem o campo, a decisão é a de antes.
 function classificarNode(args, cwds) {
   if (!args.some((p) => !p.din && p.v === '--test')) return null;
   const { posicionais, flags } = separar(args, NODE_TEST_VAL);
@@ -169,10 +171,13 @@ function classificarNode(args, cwds) {
   if (posicionais.some((p) => p.din)) return { decisao: 'duvida', motivo: 'alvo depende de variável' };
   if (posicionais.length === 0) return { decisao: 'completa', motivo: 'node --test sem alvo' };
   if (posicionais.some((p) => GLOB_AMPLO.has(p.v))) return { decisao: 'completa', motivo: 'node --test com todos os globs' };
+  if (posicionais.some((p) => path.basename(p.v) === 'complexidade.test.js')) {
+    return { decisao: 'duvida', motivo: 'node --test com complexidade.test.js (pausado)', negar: true };
+  }
   if (posicionais.every((p) => ehArquivo(p.v, cwds) || (!temGlob(p.v) && /\.(?:js|mjs|cjs|ts|mts|cts)$/i.test(p.v)))) {
     return { decisao: 'restrito', motivo: 'node --test por arquivo' };
   }
-  return { decisao: 'duvida', motivo: 'node --test com pasta/glob' };
+  return { decisao: 'duvida', motivo: 'node --test com pasta/glob', negar: true };
 }
 
 function classificarPlaywright(args, cwds) {
@@ -227,7 +232,9 @@ function scriptDeSuiteNoRepo(nome, cwds) {
   });
 }
 
+// `bash -n <arquivo>` só checa a sintaxe (não executa nada): não é suíte.
 function classificarShellComScript(args, cwds) {
+  if (args.some((p) => !p.din && p.v === '-n')) return null;
   const alvo = args.find((p) => !p.din && !p.v.startsWith('-'));
   if (!alvo) return null;
   const base = path.basename(alvo.v);
@@ -281,7 +288,8 @@ function detectarScriptDeSuite(comando) {
   const nome = '(?:testes?|test)[\\w.-]*\\.sh';
   const caminho = `[^\\s;&|()<>]*scripts/turbo/${nome}`;
   const prefixos = '(?:(?:rtk|bypass|command|exec|sudo(?:\\s+-\\S+)*|env(?:\\s+\\S+=\\S+)*)\\s+)*';
-  const comShell = new RegExp(`(?:^|[;&|(])\\s*${prefixos}(?:bash|sh|zsh|dash|ksh)\\s+(?:-{1,2}[A-Za-z][\\w-]*\\s+)*(${caminho})`);
+  // `-n` (só checa sintaxe) não conta como execução: o lookahead deixa de casar esse flag.
+  const comShell = new RegExp(`(?:^|[;&|(])\\s*${prefixos}(?:bash|sh|zsh|dash|ksh)\\s+(?:-{1,2}(?!n(?:\\s|$))[A-Za-z][\\w-]*\\s+)*(${caminho})`);
   if (comShell.test(limpo)) return true;
   return new RegExp(`(?:^|[;&|(])\\s*${prefixos}(${caminho})`).test(limpo);
 }
@@ -292,18 +300,20 @@ function analisarComando(comando, cwd) {
   const cwds = [typeof cwd === 'string' && cwd ? cwd : process.cwd()];
   let completa = detectarScriptDeSuite(comando) ? { decisao: 'completa', motivo: 'script de suíte em scripts/turbo' } : null;
   let duvida = null;
+  let negada = null;
   try {
     percorrer(String(comando), cwds, (info) => {
       if (info.profundidade || info.dado) return;
       const resultado = classificarComando(info.nome, info.palavras, info.cwds ?? cwds);
       if (!resultado) return;
       if (resultado.decisao === 'completa' && !completa) completa = resultado;
+      else if (resultado.decisao === 'duvida' && resultado.negar && !negada) negada = resultado;
       else if (resultado.decisao === 'duvida' && !duvida) duvida = resultado;
     });
   } catch {
     return null;
   }
-  return completa ?? duvida ?? null;
+  return completa ?? negada ?? duvida ?? null;
 }
 
 function emitir(resultado, comando) {

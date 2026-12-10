@@ -22,11 +22,14 @@ import json
 import tempfile
 from collections import defaultdict
 from pathlib import Path
+from typing import NamedTuple
 
 from django.db.models import Max
 from django.utils import timezone
 
 from catalogo import original
+from catalogo import regras as motor
+from catalogo import revisao as modulo_revisao
 from catalogo.atributos import nomes_lidos
 from catalogo.envios import ACAO
 from catalogo.esquema import RecusaEsquema, conferir_valores, esquema_atual, mapear_linhas
@@ -35,8 +38,9 @@ from catalogo.metadados import atributos_da_previa, montar_previa
 from catalogo.models import (ESTADO_EM_ANALISE, AtributoEsperado, AtributoVersao, Camada, EnvioCamada, Estudo, Feicao, ItemRevisao,
                              VersaoCamada)
 from catalogo.no_sugerido import SugestaoNo, area_somada, contornos_da_divisao, nos_da_fazenda, sugerir_no
-from catalogo.revisao import (AUSENTE, RecusaRevisao, _marcas_da_publicacao, abrir_em_analise, acrescentar_item,
-                              camada_esperada_de_trabalho, revisao_em_analise, validar_camada_esperada)
+from catalogo.revisao import (AUSENTE, RecusaRevisao, _marcas_da_publicacao, aceitar_erros_graves_da_publicacao,
+                              abrir_em_analise, acrescentar_item, camada_esperada_de_trabalho, revisao_em_analise,
+                              validar_camada_esperada)
 from comum.auditoria import auditar
 from projeto.ficha import CAMPOS, SEM_INFORMACAO
 from permissao.pode import com_permissao, escopo_arquivado, esquecer, pode
@@ -258,6 +262,38 @@ def _campos_do_esquema(esperado):
             'derivado': esperado.derivado, 'esquema_atributo': esperado}
 
 
+def _linha_do_erro_grave(resultado, motivos):
+    """Linha de erro grave da recusa. É a mesma que a tela recebe e devolve em `erros_vistos` (R10)."""
+    return f'regra {resultado.regra.codigo}: erro grave não atendido ({motivos[resultado.pk]})'
+
+
+def _conferir_erros_graves(pessoa, revisao, justificativa=AUSENTE, chave_excecao=None, erros_vistos=()):
+    """Erro grave não atendido na revisão, com esta publicação dentro, recusa a publicação (R7, T2.8). A execução é
+    gravada na mesma transação: a recusa desfaz também o registro dela. Sem `justificativa`, recusa. Com ela, só a base
+    administrador aceita: a exceção fica ligada aos resultados desta execução (decisão do mantenedor, R10), e a
+    recusa de quem não pode vira a mesma lista de erros (`RecusaRevisao`, convertida pelo chamador).
+    Com `justificativa`, a exceção só vale sobre as linhas que a tela viu (`erros_vistos`, a lista da recusa anterior):
+    erro que o próprio envio acrescenta e a tela não mostrou recusa de novo. O hash visto não basta: ele confere a entrada
+    antes da inclusão, e a execução desta transação inclui o envio (achado CodeRabbit Major, ~L352)."""
+    execucao = motor.execucao_vigente(pessoa, revisao)
+    if execucao is None:
+        return
+    # Achado CodeRabbit 7: leitura de cruzamento incompleta não publica, com ou sem exceção (mesma recusa da vigência).
+    if motor.leitura_de_cruzamento_incompleta(execucao):
+        raise RecusaPublicacao([motor.MENSAGEM_LEITURA_INCOMPLETA])
+    pendentes = motor.erros_graves_pendentes(execucao)
+    if not pendentes:
+        return
+    motivos = motor.motivos_para_quem_le(pessoa, pendentes)  # R34: sem nome de coluna restrita a quem não lê
+    linhas = [_linha_do_erro_grave(r, motivos) for r in pendentes]
+    if justificativa is AUSENTE:
+        raise RecusaPublicacao(linhas)
+    novas = [linha for linha in linhas if linha not in erros_vistos]
+    if novas:
+        raise RecusaPublicacao(['erro grave não visto na tela: recarregue a página e confira a lista'] + novas)
+    aceitar_erros_graves_da_publicacao(pessoa, revisao, pendentes, justificativa, chave_excecao)
+
+
 def _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos):
     numero = versao.numero
     auditar('camada_publicada', pessoa, versao, envio.empresa_id, {'nome_camada': camada.nome, 'versao': numero})
@@ -272,17 +308,55 @@ def _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos):
         auditar('no_trocado', pessoa, versao, envio.empresa_id, {'camada': camada.pk, 'versao': numero, 'quantidade': trocados})
 
 
-def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, camada_esperada_id=AUSENTE, ocultos=(), nos=(),
-                   coluna_no=AUSENTE, limite=AUSENTE, coluna_cultura=AUSENTE, sistema_confirmado=False, agora=None):
+class AlvoDaPublicacao(NamedTuple):
+    """Camada da publicação e camada esperada escolhida. Agrupadas para `publicar_envio` ficar no teto de 13 parâmetros
+    (SonarCloud S107). `camada_id` nulo publica numa camada nova; `camada_esperada_id` ausente vem do item de trabalho."""
+
+    camada_id: int | None = None
+    camada_esperada_id: object = AUSENTE
+
+
+class ExcecaoDaPublicacao(NamedTuple):
+    """Exceção de erro grave na publicação: justificativa, hash das regras que a tela mostrou, chave de envio e as linhas de
+    erro grave que a tela recebeu (`erros_vistos`; vazio = a tela não viu nenhuma). Agrupadas pelo mesmo motivo de
+    `AlvoDaPublicacao`."""
+
+    justificativa: object = AUSENTE
+    entrada_hash_vista: object = AUSENTE
+    chave: object = None
+    erros_vistos: tuple = ()
+
+
+def _conferir_hash_visto(pessoa, revisao, excecao):
+    """Com revisão em análise já existente (ALTO-2; achado CodeRabbit 3): exceção exige o hash visto, e ele tem de bater com as
+    regras atuais. Sem revisão antes da publicação, não há hash: o hash inclui o pk da revisão, e a recusa desfaz a revisão
+    criada nesta transação, então a próxima tentativa teria outro pk. Nesse caso `erros_vistos` é a prova (fail-closed)."""
+    hash_visto = excecao.entrada_hash_vista
+    if excecao.justificativa is not AUSENTE and hash_visto is AUSENTE:
+        raise RecusaRevisao(['recarregue a página: a exceção precisa das regras que a tela mostrou'], codigo='execucao')
+    if hash_visto is not AUSENTE and hash_visto != motor.hash_da_entrada_atual(pessoa, revisao):
+        raise RecusaRevisao(['as regras mudaram desde a execução vista: recarregue a página'], codigo='execucao')
+
+
+def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, alvo=AlvoDaPublicacao(), ocultos=(), nos=(),
+                   coluna_no=AUSENTE, limite=AUSENTE, coluna_cultura=AUSENTE, sistema_confirmado=False, agora=None,
+                   excecao=ExcecaoDaPublicacao()):
     """Publica o envio como versão "em análise", na revisão de trabalho (R2, R3, R15). Recusa desfaz tudo, inclusive a
     revisão aberta nesta transação.
 
     `nos`: um id de nó (ou None) por feição, na ordem da prévia. `coluna_no`, `limite` e `coluna_cultura` seguem a regra
     de `_marcas_da_publicacao`: ausente herda o item anterior da camada, nulo/falso remove, texto/verdadeiro define.
-    `camada_esperada_id` omitido vem do item de trabalho (em análise, senão vigente); sem item, da reserva
+    `alvo.camada_esperada_id` omitido vem do item de trabalho (em análise, senão vigente); sem item, da reserva
     `Camada.camada_esperada`. Um id troca para ele, com a mesma conferência (existe, não arquivada, tema e geometria).
     `ocultos`: nomes de coluna a ocultar (R9). `sistema_confirmado`: obrigatório fora de SIRGAS 2000 (R4).
     `agora` (opcional) é tomado depois da trava: a espera pela trava conta para a expiração (R12).
+    `excecao`: erro grave sem `excecao.justificativa` recusa; com ela, só a base administrador aceita (R10).
+    `excecao.entrada_hash_vista` é o hash das regras que a tela mostrou: se a revisão mudou depois, recusa (ALTO-2). Com
+    revisão em análise já existente e `excecao.justificativa`, o hash é obrigatório: ausente recusa antes de gravar a exceção
+    (achado CodeRabbit 3). Sem revisão antes da publicação, o hash não existe (ver `_conferir_hash_visto`).
+    `excecao.chave` é a chave de envio da exceção: o reenvio não duplica (ver `aceitar_erros_graves_da_publicacao`).
+    `excecao.erros_vistos` são as linhas de erro grave da recusa anterior: a exceção só vale sobre elas (fail-closed; vazio
+    recusa erro grave do próprio envio, que a tela não mostrou).
     """
     with com_permissao(pessoa, ACAO):
         envio = _envio_da_confirmacao(pessoa, envio_id)
@@ -293,11 +367,17 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, ca
         previa = _ingerir_original(envio)
         completa = montar_previa(previa, metadados)
         atributos = _conferir_previa(previa, completa, ocultos, sistema_confirmado)
-        camada = _camada_da_publicacao(estudo, camada_id, completa.metadados.obrigatorios['nome'])
+        camada = _camada_da_publicacao(estudo, alvo.camada_id, completa.metadados.obrigatorios['nome'])
         try:
-            revisao = revisao_em_analise(estudo) or abrir_em_analise(estudo, pessoa)
+            existente = revisao_em_analise(estudo)
+            revisao = existente or abrir_em_analise(estudo, pessoa)
+            # Trava da empresa antes de qualquer leitura de cruzamento (hash e execução abaixo lêem outras matrículas): a mesma
+            # de `tornar_vigente`, não outra. Sem ela, uma publicação com exceção passaria sem ver a aprovação concorrente.
+            modulo_revisao._serializar_aprovacoes_da_empresa(envio.empresa_id)
+            if existente is not None:
+                _conferir_hash_visto(pessoa, revisao, excecao)
             item_anterior = ItemRevisao.objects.filter(revisao=revisao, camada=camada).first()
-            esperada_id = _camada_esperada_efetiva(camada, estudo, camada_esperada_id, pessoa)
+            esperada_id = _camada_esperada_efetiva(camada, estudo, alvo.camada_esperada_id, pessoa)
             camada_esperada = validar_camada_esperada(esperada_id, envio.empresa_id, estudo, previa.tipo)
             esquema = esquema_atual(camada_esperada) if camada_esperada is not None else None
             _conferir_esquema(camada_esperada, esquema, previa)  # spec 017, T1.7: valor fora do esquema recusa antes de gravar
@@ -315,6 +395,7 @@ def publicar_envio(pessoa, envio_id, *, estudo_id, metadados, camada_id=None, ca
             sugeridos = _sugeridos(envio, previa.feicoes, contornos)
             versao = _gravar_versao(pessoa, envio, camada, previa, completa, ocultos, nos, revisao, esquema)
             acrescentar_item(pessoa, revisao, versao, camada_esperada, marcas=marcas)
+            _conferir_erros_graves(pessoa, revisao, excecao.justificativa, excecao.chave, excecao.erros_vistos)  # T2.8
             _auditar(pessoa, envio, versao, camada, previa, ocultos, nos, sugeridos)
         except RecusaRevisao as erro:
             raise RecusaPublicacao(erro.erros) from None

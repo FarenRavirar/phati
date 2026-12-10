@@ -16,8 +16,9 @@ from django.db.models import F
 from django.utils import timezone
 
 from catalogo import estudos, revisao
-from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, Estudo, Feicao, ItemRevisao, MarcaAtributo, RevisaoEstudo,
-                             Tema, VersaoCamada)
+from catalogo import regras as motor
+from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, Estudo, ExcecaoRegra, Feicao, ItemRevisao, MarcaAtributo,
+                             Regra, ResultadoRegra, RevisaoEstudo, Tema, VersaoCamada)
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
 from catalogo.revisao import RecusaRevisao
 from comum.models import EventoAuditoria
@@ -136,6 +137,22 @@ def test_administrador_torna_vigente_e_a_anterior_fica_substituida(mundo):
     assert (nova.estado, nova.decidida_por_id, nova.decidida_em is not None, nova.justificativa) == (
         'vigente', mundo.admin.pk, True, 'Aprovação sintética')
     assert EventoAuditoria.objects.filter(acao='revisao_tornada_vigente', alvo_id=nova.pk).count() == 1
+
+
+def test_aprovacao_com_alerta_nao_verificado_registra_a_ressalva_com_a_justificativa(mundo):
+    # 017 T2.10 (R10, R12; PR 163, P1-a): alerta não verificado não bloqueia a aprovação; a própria aprovação registra a
+    # ressalva com a justificativa dela. Dado sintético: sem feição, a validade dá "não verificado" de alerta.
+    camada = _camada(mundo.estudo)
+    nova = _analise(mundo.estudo, mundo.admin, camada, _versao(camada, mundo.admin))
+    Regra.objects.create(empresa=mundo.x, codigo='aef_sem_dado', versao=1, tipo='validade', parametros={'atributo': 'aef'},
+                         severidade='alerta_de_regra')
+    motor.execucao_vigente(mundo.admin, nova)
+    revisao.tornar_vigente(mundo.admin, nova, 'Ressalva: AEF sem data informada pelo levantamento', _edicao(nova))
+    nova.refresh_from_db()
+    assert nova.estado == 'vigente'
+    resultado = ResultadoRegra.objects.get(execucao__alvo_revisao=nova, regra__codigo='aef_sem_dado')
+    assert resultado.estado == 'nao_verificado'
+    assert ExcecaoRegra.objects.get(resultado=resultado).justificativa == 'Ressalva: AEF sem data informada pelo levantamento'
 
 
 def test_perfil_cartografico_torna_vigente_sem_publicar_camada(mundo):

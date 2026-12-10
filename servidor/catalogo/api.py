@@ -17,14 +17,15 @@ from ninja.params import functions as parametros  # as funções reais: o `File`
 from ninja.errors import HttpError
 from ninja.files import UploadedFile
 
-from catalogo import envios, publicacao
+from catalogo import envios, publicacao, regras
 from catalogo.atributos import lidos_por_no, nos_que_leem
 from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, classe_consultavel_da_camada, filtro_de_alcance,
                               revisoes_atuais, versoes_visiveis)
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao
 from catalogo.models import (ESTADO_EM_ANALISE, Camada, EnvioCamada, Feicao, ItemRevisao,
                              VersaoCamada)
-from catalogo.publicacao import AUSENTE, EnvioNaoEncontrado, RecusaPublicacao, publicar_envio
+from catalogo.publicacao import (AUSENTE, AlvoDaPublicacao, EnvioNaoEncontrado, ExcecaoDaPublicacao, RecusaPublicacao,
+                                 publicar_envio)
 from permissao.pode import exige_permissao, pode
 from territorio.models import Fazenda, SubArea
 
@@ -44,6 +45,11 @@ class EntradaPublicacao(Schema):
     limite: bool | None = None
     coluna_cultura: str | None = None
     sistema_confirmado: bool = False
+    # Exceção de erro grave (R10): ausente = sem exceção, e a publicação com erro grave recusa. Só a base administrador aceita.
+    justificativa_excecao: str | None = None
+    entrada_hash_vista: str | None = None  # hash das regras que a tela mostrou; se mudou, recusa (ALTO-2)
+    chave_excecao: str | None = None  # chave de envio da exceção: o reenvio não duplica
+    erros_vistos: list[str] = []  # linhas de erro grave da recusa anterior; a exceção só vale sobre elas (R10)
 
 
 def _recusado(erros):
@@ -178,18 +184,35 @@ def publicar(request, envio_id: UUID, dados: EntradaPublicacao):
     coluna_no = dados.coluna_no if 'coluna_no' in campos else AUSENTE
     limite = dados.limite if 'limite' in campos else AUSENTE
     coluna_cultura = dados.coluna_cultura if 'coluna_cultura' in campos else AUSENTE
+    # Exceção: ausente não é nulo. Nulo explícito de justificativa chega ao serviço e recusa (422), não vira "sem exceção".
+    excecao = ExcecaoDaPublicacao(
+        justificativa=dados.justificativa_excecao if 'justificativa_excecao' in campos else AUSENTE,
+        entrada_hash_vista=dados.entrada_hash_vista if 'entrada_hash_vista' in campos else AUSENTE,
+        chave=dados.chave_excecao,
+        erros_vistos=tuple(dados.erros_vistos),
+    )
     try:
         versao = publicar_envio(
-            request.user, envio.pk, estudo_id=dados.estudo_id, metadados=dados.metadados, camada_id=_camada_pk(dados.camada_id),
-            camada_esperada_id=camada_esperada_id, ocultos=tuple(dados.ocultos), nos=dados.nos,
+            request.user, envio.pk, estudo_id=dados.estudo_id, metadados=dados.metadados,
+            alvo=AlvoDaPublicacao(camada_id=_camada_pk(dados.camada_id), camada_esperada_id=camada_esperada_id),
+            ocultos=tuple(dados.ocultos), nos=dados.nos,
             coluna_no=coluna_no, limite=limite, coluna_cultura=coluna_cultura,
-            sistema_confirmado=dados.sistema_confirmado,
+            sistema_confirmado=dados.sistema_confirmado, excecao=excecao,
         )
     except EnvioNaoEncontrado:
         raise EnvioCamada.DoesNotExist() from None
     except (RecusaPublicacao, RecusaIngestao) as erro:
         return _recusado(erro.erros)
     return Status(201, {'camada_id': str(versao.camada.publico_id), 'versao': versao.numero})
+
+
+@roteador.get('fazendas/{fazenda_id}/resultados', url_name='catalogo_resultados_listar', response={200: dict})
+@exige_permissao('ver_resultado_conferencia', _fazenda_visivel('ver_resultado_conferencia'))
+def resultados(request, fazenda_id: int):
+    # 017 R52 (T2.9b): a checagem é só a do `exige_permissao` (`pode()` com a ação no alvo da fazenda). Sem ela: 404, pela
+    # API e pela URL direta, igual ao de fazenda inexistente (R11). Sem nome de cargo no código.
+    fazenda = Fazenda.objects.get(pk=fazenda_id)
+    return {'itens': regras.resultados_da_fazenda(request.user, fazenda)}
 
 
 @roteador.get('fazendas/{fazenda_id}/camadas', url_name='catalogo_camadas_listar', response={200: dict})
