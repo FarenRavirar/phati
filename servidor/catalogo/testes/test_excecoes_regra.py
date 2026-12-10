@@ -45,6 +45,14 @@ HASH_QUALQUER = 'f' * 64
 
 APROVACAO = 'tornar_revisao_vigente'  # perfil de aprovação cartográfica: decide erro grave na fazenda (decisão 2026-12-10)
 
+# Escopo da concessão de aprovação: empresa inteira (controle) e só a fazenda F1 (caso que falha se `fazenda_id` deixar de
+# ser passado às checagens de revisao.py).
+ESCOPOS_DA_APROVACAO = ('empresa', 'fazenda')
+
+
+def _alvo_da_aprovacao(cenario, escopo):
+    return cenario.x if escopo == 'empresa' else cenario.f1
+
 
 def _cargo_com_todas_as_acoes(empresa, base, excluir=()):
     """Cargo personalizado de `base` com as permissões do catálogo, menos `excluir` (R9, R18, R43). Sem `tornar_revisao_vigente`
@@ -59,7 +67,7 @@ def _cargo_com_todas_as_acoes(empresa, base, excluir=()):
 
 
 @pytest.fixture
-def mundo(catalogo_da_corrida, cenario, fabrica_pessoa, conceder_direto):
+def mundo(request, catalogo_da_corrida, cenario, fabrica_pessoa, conceder_direto):
     m = SimpleNamespace(cenario=cenario, x=cenario.x)
     m.admin = fabrica_pessoa('Administradora de exceções')
     conceder_direto(m.admin, cenario.cargos_x['administrador'], cenario.x)
@@ -68,7 +76,8 @@ def mundo(catalogo_da_corrida, cenario, fabrica_pessoa, conceder_direto):
     m.curador = fabrica_pessoa('Curador com todas as ações menos a aprovação')
     conceder_direto(m.curador, _cargo_com_todas_as_acoes(cenario.x, 'curador', excluir=(APROVACAO,)), cenario.x)
     m.aprovador = fabrica_pessoa('Curador com aprovação cartográfica')
-    conceder_direto(m.aprovador, _cargo_com_todas_as_acoes(cenario.x, 'curador'), cenario.x)
+    escopo = getattr(request, 'param', 'empresa')
+    conceder_direto(m.aprovador, _cargo_com_todas_as_acoes(cenario.x, 'curador'), _alvo_da_aprovacao(cenario, escopo))
     tema = Tema.objects.create(empresa=cenario.x, nome='Tema de exceções')
     m.estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tema, nome='Estudo de exceções')
     m.camada = Camada.objects.create(estudo=m.estudo, empresa=cenario.x, fazenda=cenario.f1, nome='Camada de exceções')
@@ -156,6 +165,7 @@ def test_administrador_aprova_com_erro_grave_e_registra_a_excecao(mundo):
     assert ExcecaoRegra.objects.get(revisao=mundo.revisao).resultado.severidade == 'erro_grave'
 
 
+@pytest.mark.parametrize('mundo', ESCOPOS_DA_APROVACAO, indirect=True)
 def test_perfil_de_aprovacao_aprova_com_erro_grave_e_registra_a_excecao(mundo):
     # Positivo (decisão do mantenedor, 2026-12-10): quem tem `tornar_revisao_vigente` na fazenda decide o erro grave.
     _regra(mundo, 'erro_matricula', 'erro_grave')
@@ -198,6 +208,7 @@ def test_excecao_de_alerta_libera_tornar_vigente_e_marca_quem_publicou(mundo):
     assert RevisaoEstudo.objects.get(pk=mundo.revisao.pk).estado == 'vigente'
 
 
+@pytest.mark.parametrize('mundo', ESCOPOS_DA_APROVACAO, indirect=True)
 def test_excecao_de_outra_pessoa_nao_marca_mesma_pessoa(mundo):
     _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
     _execucao(mundo)
@@ -264,6 +275,7 @@ def test_curador_sem_aprovacao_nao_aceita_erro_grave(mundo):
     assert not ExcecaoRegra.objects.exists()
 
 
+@pytest.mark.parametrize('mundo', ESCOPOS_DA_APROVACAO, indirect=True)
 def test_perfil_de_aprovacao_aceita_erro_grave_na_fazenda(mundo):
     # Positivo (decisão do mantenedor, 2026-12-10): o perfil de aprovação decide o erro grave da fazenda da revisão.
     _regra(mundo, 'erro_matricula', 'erro_grave')
@@ -273,6 +285,7 @@ def test_perfil_de_aprovacao_aceita_erro_grave_na_fazenda(mundo):
     assert excecao.resultado.severidade == 'erro_grave'
 
 
+@pytest.mark.parametrize('mundo', ESCOPOS_DA_APROVACAO, indirect=True)
 def test_perfil_de_aprovacao_aceita_alerta(mundo):
     _regra(mundo, 'alerta_matricula', 'alerta_de_regra')
     _execucao(mundo)
@@ -519,7 +532,7 @@ def camadas_da_publicacao(settings, tmp_path):
 
 
 @pytest.fixture
-def pub(camadas_da_publicacao, catalogo_da_corrida, cenario, fabrica_pessoa, conceder_direto):
+def pub(request, camadas_da_publicacao, catalogo_da_corrida, cenario, fabrica_pessoa, conceder_direto):
     """Envio sintético na F1, regra de erro grave que a publicação não atende (sem o atributo `matricula`)."""
     m = SimpleNamespace(x=cenario.x, f1=cenario.f1, g1=cenario.g1)
     m.admin = fabrica_pessoa('Administradora de publicação')
@@ -527,7 +540,8 @@ def pub(camadas_da_publicacao, catalogo_da_corrida, cenario, fabrica_pessoa, con
     m.curador = fabrica_pessoa('Curador de publicação com todas as ações menos a aprovação')
     conceder_direto(m.curador, _cargo_com_todas_as_acoes(cenario.x, 'curador', excluir=(APROVACAO,)), cenario.x)
     m.aprovador = fabrica_pessoa('Curador de publicação com aprovação cartográfica')
-    conceder_direto(m.aprovador, _cargo_com_todas_as_acoes(cenario.x, 'curador'), cenario.x)
+    escopo = getattr(request, 'param', 'empresa')
+    conceder_direto(m.aprovador, _cargo_com_todas_as_acoes(cenario.x, 'curador'), _alvo_da_aprovacao(cenario, escopo))
     m.tema = Tema.objects.create(empresa=cenario.x, nome='Solo de exceções')
     m.estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=m.tema, nome='Estudo de publicação')
     Regra.objects.create(empresa=cenario.x, codigo='erro_matricula', versao=1, tipo='atributo',
@@ -634,6 +648,7 @@ def test_justificativa_com_html_e_gravada_sem_marcacao_na_publicacao(pub):
     assert 'aceito' in texto
 
 
+@pytest.mark.parametrize('pub', ESCOPOS_DA_APROVACAO, indirect=True)
 def test_perfil_de_aprovacao_publica_com_erro_grave_e_liga_a_excecao(pub):
     # Positivo (decisão do mantenedor, 2026-12-10): o perfil de aprovação da fazenda aceita o erro grave na publicação.
     envio = _envio(pub, pessoa=pub.aprovador)
