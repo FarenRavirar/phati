@@ -254,6 +254,27 @@ def test_excecao_de_camada_de_outra_pessoa_nao_marca_mesma_pessoa(mundo):
     assert excecao.mesma_pessoa_que_publicou is False
 
 
+def test_regra_sem_camada_com_camadas_de_pessoas_diferentes_nao_marca_mesma_pessoa(mundo):
+    # Regra sem `camada` cobre TODAS as camadas da revisão. Admin publicou MAT, aprovador publicou OUT: não é a mesma pessoa
+    # em todas, então False. Mutação `all` → `any` em catalogo/revisao.py faz este teste falhar (decisão 21).
+    _camada_com_publicador(mundo, 'MAT', mundo.admin, 2)
+    _camada_com_publicador(mundo, 'OUT', mundo.aprovador, 3)
+    _regra(mundo, 'alerta_sem_camada', 'alerta_de_regra')
+    _execucao(mundo)
+    excecao = modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, _resultado(mundo, 'alerta_sem_camada').pk, 'Todas')
+    assert excecao.mesma_pessoa_que_publicou is False
+
+
+def test_regra_sem_camada_com_todas_as_camadas_do_admin_marca_mesma_pessoa(mundo):
+    # Controle do caso acima: as duas camadas publicadas pelo admin, então todas são dele → True.
+    _camada_com_publicador(mundo, 'MAT', mundo.admin, 2)
+    _camada_com_publicador(mundo, 'OUT', mundo.admin, 3)
+    _regra(mundo, 'alerta_sem_camada', 'alerta_de_regra')
+    _execucao(mundo)
+    excecao = modulo_revisao.registrar_excecao(mundo.admin, mundo.revisao, _resultado(mundo, 'alerta_sem_camada').pk, 'Todas')
+    assert excecao.mesma_pessoa_que_publicou is True
+
+
 def test_camada_que_a_regra_cita_ausente_na_revisao_nao_marca_mesma_pessoa(mundo):
     # Caminho ausente: a sigla citada não existe na revisão. Não é determinável, então não se afirma True.
     _camada_com_publicador(mundo, 'MAT', mundo.admin, 2)

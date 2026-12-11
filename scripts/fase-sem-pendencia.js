@@ -9,7 +9,8 @@
 //       `ORDEM-DO-MANTENEDOR: AAAA-MM-DD` (ordem expressa do mantenedor, com data), ou
 //       `MOVIDA: T<fase>.<n>` apontando tarefa que exista no mesmo tasks.md (tela já ordenada pelo AGENTS §SDD).
 //   - Em fase fechada, nenhum token de pendência: "pergunta aberta", "decisão pendente", "Não alterado",
-//     "PENDENTE", "a decidir", "TODO" (texto literal, caixa exata).
+//     "PENDENTE", "a decidir", "TODO" (texto literal, caixa exata). Exceção: a linha com ORDEM válida ou com
+//     MOVIDA de destino existente isenta os tokens dela (a ordem do mantenedor já resolve a pendência).
 //
 // Saída: `arquivo:linha:motivo` por achado; rc 0 sem achado, rc 1 com achado, rc 2 para uso errado.
 // Sem o diretório de specs (CI público, que não tem o symlink) → rc 0 com aviso "specs não disponíveis".
@@ -30,10 +31,21 @@ const TOKENS_DE_PENDENCIA = ['pergunta aberta', 'decisão pendente', 'Não alter
 const RE_HEADING_FASE = /^##\s+Fase\s+([0-9][0-9a-zA-Z.]*)\s/;
 const RE_HEADING = /^##\s/;
 const RE_FECHADA = /^\s*(?:\*\*)?Fase\s+([0-9][0-9a-zA-Z.]*):\s*fechada\s*(?:\*\*)?\s*$/;
-const RE_TAREFA = /^\s*- \[( |x)\] ([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)/;
+// Checkbox e ID são lidos em duas etapas: a linha é tarefa se tiver `- [ ]` ou `- [x]`; o ID vem logo depois, com ou sem
+// negrito (`T1.1` ou `**T1.1**`). Tarefa sem ID reconhecível devolve id null e é reprovada se estiver aberta em fase fechada.
+const RE_CHECKBOX = /^\s*- \[( |x)\] (.*)$/;
+const RE_ID_TAREFA = /^(?:\*\*)?([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)\*{0,2}/;
 const RE_ORDEM = /ORDEM-DO-MANTENEDOR: \d{4}-\d{2}-\d{2}/;
 const RE_MOVIDA = /MOVIDA: ([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)/g;
 const RE_SPEC = /^\d{3}[a-z]?-/;
+
+// Devolve { marca, id } da linha de tarefa, ou null se a linha não é checkbox.
+function lerTarefa(linha) {
+  const caixa = RE_CHECKBOX.exec(linha);
+  if (!caixa) return null;
+  const id = RE_ID_TAREFA.exec(caixa[2]);
+  return { marca: caixa[1], id: id ? id[1] : null };
+}
 
 // Lê um tasks.md e devolve os achados. Função pura: recebe o texto, não o arquivo.
 function analisarTasks(texto) {
@@ -47,8 +59,8 @@ function analisarTasks(texto) {
       blocos.push({ id: fase ? fase[1] : null, inicio: i, fim: linhas.length, fechada: false });
       if (blocos.length > 1) blocos[blocos.length - 2].fim = i;
     }
-    const tarefa = RE_TAREFA.exec(linha);
-    if (tarefa) idsDeTarefa.add(tarefa[2]);
+    const tarefa = lerTarefa(linha);
+    if (tarefa && tarefa.id) idsDeTarefa.add(tarefa.id);
     const fechada = RE_FECHADA.exec(linha);
     const bloco = blocos[blocos.length - 1];
     if (fechada && bloco && bloco.id === fechada[1]) bloco.fechada = true;
@@ -60,19 +72,22 @@ function analisarTasks(texto) {
     for (let i = fase.inicio; i < fase.fim; i++) {
       const linha = linhas[i];
       const numero = i + 1;
-      const tarefa = RE_TAREFA.exec(linha);
-      if (tarefa && tarefa[1] === ' ') {
-        const marcas = [...linha.matchAll(RE_MOVIDA)].map((m) => m[1]);
-        const temOrdem = RE_ORDEM.test(linha);
-        if (!temOrdem && marcas.length === 0) {
-          achados.push({ linha: numero, motivo: `fase ${fase.id} fechada: tarefa ${tarefa[2]} está [ ] sem ORDEM-DO-MANTENEDOR: AAAA-MM-DD nem MOVIDA: T<fase>.<n>` });
-        }
+      const tarefa = lerTarefa(linha);
+      const marcas = [...linha.matchAll(RE_MOVIDA)].map((m) => m[1]);
+      const temOrdem = RE_ORDEM.test(linha);
+      if (tarefa && tarefa.marca === ' ' && !temOrdem && marcas.length === 0) {
+        const quem = tarefa.id ? `tarefa ${tarefa.id}` : 'tarefa sem ID reconhecível';
+        achados.push({ linha: numero, motivo: `fase ${fase.id} fechada: ${quem} está [ ] sem ORDEM-DO-MANTENEDOR: AAAA-MM-DD nem MOVIDA: T<fase>.<n>` });
       }
-      for (const marca of [...linha.matchAll(RE_MOVIDA)].map((m) => m[1])) {
+      for (const marca of marcas) {
         if (!idsDeTarefa.has(marca)) {
           achados.push({ linha: numero, motivo: `fase ${fase.id} fechada: MOVIDA aponta para ${marca}, que não existe neste tasks.md` });
         }
       }
+      // Linha com autorização válida (ORDEM com data, ou MOVIDA com todos os destinos existentes) isenta os tokens
+      // dela: a ordem do mantenedor já é a pendência resolvida. Destino inexistente não isenta (reprova acima).
+      const autorizada = temOrdem || (marcas.length > 0 && marcas.every((m) => idsDeTarefa.has(m)));
+      if (autorizada) continue;
       for (const token of TOKENS_DE_PENDENCIA) {
         if (linha.includes(token)) {
           achados.push({ linha: numero, motivo: `fase ${fase.id} fechada: token de pendência "${token}"` });
