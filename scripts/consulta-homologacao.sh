@@ -24,10 +24,11 @@ consulta_sql() {
     revisoes_com_datas_divergentes) arquivo="$CONSULTAS/revisoes_com_datas_divergentes.sql" ;;
     *) echo "consulta fora da lista (recusada)" >&2; return 2 ;;
   esac
-  [[ -r "$arquivo" ]] || { echo "arquivo da consulta ausente (recusada)" >&2; return 2; }
-  printf 'BEGIN READ ONLY;\n'
-  cat "$arquivo"
-  printf 'COMMIT;\n'
+  [[ -f "$arquivo" && -r "$arquivo" ]] || { echo "arquivo da consulta ausente (recusada)" >&2; return 2; }
+  # Falha do cat sai antes de imprimir qualquer parte: sem SQL parcial e sem COMMIT, nada chega a conectar.
+  local corpo
+  corpo="$(cat "$arquivo")" || { echo "arquivo da consulta ilegível (recusada)" >&2; return 2; }
+  printf 'BEGIN READ ONLY;\n%s\nCOMMIT;\n' "$corpo"
 }
 
 if [[ $# -ne 1 ]]; then
@@ -59,7 +60,9 @@ for s in pgb1 pgb2; do
   if [ -z "$id" ]; then echo "$s sem contêiner" >&2; exit 3; fi
   arq="$(docker exec "$id" sh -c 'if [ -s /cfg/banco-destino ]; then cat /cfg/banco-destino; else echo __AUSENTE__; fi')" || { echo "$s: destino ilegível" >&2; exit 3; }
   if [ "$arq" = __AUSENTE__ ]; then
-    d="$(docker inspect "$id" --format '{{range .Config.Env}}{{println .}}{{end}}' | sed -n 's/^PHATI_BANCO_DESTINO=//p' | tail -n 1)"
+    # Inspeção validada antes de filtrar: falha do docker inspect não vira o padrão `banco` em silêncio.
+    env_ct="$(docker inspect "$id" --format '{{range .Config.Env}}{{println .}}{{end}}')" || { echo "$s: inspect falhou" >&2; exit 3; }
+    d="$(printf '%s\n' "$env_ct" | sed -n 's/^PHATI_BANCO_DESTINO=//p' | tail -n 1)"
     arq="${d:-banco}"
   fi
   echo "$s|$arq"

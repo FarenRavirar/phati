@@ -59,6 +59,7 @@ case "$1" in
     fi
     ;;
   inspect)
+    [[ -n "\${FAKE_INSPECT_RC:-}" ]] && exit "\${FAKE_INSPECT_RC}"
     d="\${FAKE_DESTINO-banco}"
     [[ "$2" == id-pgb2 ]] && d="\${FAKE_DESTINO2-\$d}"
     echo "PHATI_BANCO_DESTINO=$d"
@@ -418,4 +419,45 @@ test('compose sem o arquivo de implantação não é tratado como local: usa ssh
   assert.equal(r.status, 0, r.stderr);
   assert.equal(lerRemoto(amb).split('\n')[0], 'maruko');
   assert.doesNotMatch(lerDocker(amb), /exec -i/);
+});
+
+test('local: falha do docker inspect sai 3 com mensagem, e não cai no padrão banco nem consulta', () => {
+  const amb = ambiente(SAIDA_OK, 0, { ...LOCAL, FAKE_INSPECT_RC: '1' });
+  const r = rodar([NOME], amb);
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stderr, /inspect falhou/);
+  assert.equal(r.stdout, '');
+  assert.doesNotMatch(lerDocker(amb), /exec -i/);
+});
+
+test('local: inspect bem-sucedido sem PHATI_BANCO_DESTINO segue para banco (o padrão, sem falha)', () => {
+  const amb = ambiente(SAIDA_OK, 0, { ...LOCAL, FAKE_DESTINO: '', FAKE_DESTINO2: '' });
+  const r = rodar([NOME], amb);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(lerDocker(amb), /exec -i id-banco /);
+});
+
+test('falha do cat no arquivo da consulta recusa antes de qualquer conexão (rc 2, sem ssh)', () => {
+  const amb = ambiente();
+  const catBin = path.join(amb.dir, 'cat-falho');
+  fs.mkdirSync(catBin);
+  fs.writeFileSync(path.join(catBin, 'cat'), '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
+  const env = { ...amb.env, PATH: `${catBin}${path.delimiter}${amb.env.PATH}` };
+  const r = spawnSync('bash', [SCRIPT, NOME], { encoding: 'utf8', env });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /arquivo da consulta ilegível/);
+  assert.equal(r.stdout, '');
+  assert.equal(chamou(amb), false, 'houve tentativa de conexão');
+});
+
+test('arquivo da consulta que é diretório (não regular) é recusado como ausente, sem ssh', () => {
+  // Cópia do script numa pasta em que o SQL é um diretório: o arquivo real não é tocado.
+  const amb = ambiente();
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'consulta-sql-dir-'));
+  fs.mkdirSync(path.join(pasta, 'consultas', `${NOME}.sql`), { recursive: true });
+  fs.copyFileSync(SCRIPT, path.join(pasta, 'consulta-homologacao.sh'));
+  const r = spawnSync('bash', [path.join(pasta, 'consulta-homologacao.sh'), NOME], { encoding: 'utf8', env: amb.env });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /arquivo da consulta ausente/);
+  assert.equal(chamou(amb), false);
 });

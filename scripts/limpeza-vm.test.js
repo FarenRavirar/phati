@@ -151,7 +151,7 @@ function rodarAlerta(env) {
 }
 // df de mentira: imprime o cabeçalho e uma linha com o percentual dado.
 function dfDublê(dir, percentual) {
-  return dublê(dir, `df-${percentual.replace('%', 'pct')}`, `printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/sda1 100 50 50 %s /\\n' '${percentual}'`);
+  return dublê(dir, `df-${percentual.replace(/%/g, 'pct')}`,`printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/sda1 100 50 50 %s /\\n' '${percentual}'`);
 }
 
 test('alerta: abaixo de 80% sai 0 e informa o uso', () => {
@@ -201,6 +201,56 @@ test('alerta: df sem percentual é medição indeterminada (sai 2, não afirma u
   }
 });
 
+test('regressão (nome do dublê): percentual com mais de um % não deixa % no nome do arquivo', () => {
+  const dir = pasta('df-nome-');
+  try {
+    const df = dfDublê(dir, '1%2%');
+    assert.ok(!path.basename(df).includes('%'), `nome com %: ${path.basename(df)}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('regressão (octal): limite com zero à esquerda vale decimal (010 é 10, 080 é 80)', () => {
+  const dir = pasta('alerta-octal-');
+  try {
+    // 9% com limite 010 (10) não alerta; lido como octal (8) alertaria.
+    const baixo = rodarAlerta({ DF: dfDublê(dir, '9%'), PHATI_DISCO_LIMITE: '010' });
+    assert.equal(baixo.status, 0, baixo.stderr);
+    assert.match(baixo.stdout, /\(limite 10%\)/);
+    // 79% com limite 080 (80) não alerta; a leitura octal de 080 nem é válida.
+    const quase = rodarAlerta({ DF: dfDublê(dir, '79%'), PHATI_DISCO_LIMITE: '080' });
+    assert.equal(quase.status, 0, quase.stderr);
+    assert.equal(rodarAlerta({ DF: dfDublê(dir, '80%'), PHATI_DISCO_LIMITE: '080' }).status, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('uso com zero à esquerda (08%) é medido como 8, não como octal inválido', () => {
+  const dir = pasta('alerta-uso-zero-');
+  try {
+    const r = rodarAlerta({ DF: dfDublê(dir, '08%') });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /disco \/ em 8% /);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('alerta: df que falha (rc 3) sai 2 com diagnóstico, sem ALERTA nem saída 1', () => {
+  const dir = pasta('alerta-dffalha-');
+  try {
+    const df = dublê(dir, 'df-quebrado', 'echo "df quebrou" >&2\nexit 3');
+    const r = rodarAlerta({ DF: df });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /ERRO: df falhou para \//);
+    assert.doesNotMatch(r.stderr, /ALERTA/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('daemon.json: log com rotação (10m x 3) e GC do BuildKit com teto de 20GB', () => {
   const daemon = JSON.parse(fs.readFileSync(path.join(VM, 'daemon.json'), 'utf8'));
   assert.equal(daemon['log-driver'], 'json-file');
@@ -215,4 +265,27 @@ test('unidades: o serviço roda a limpeza sob a trava da implantação, e o time
   assert.ok(fs.existsSync(path.join(VM, 'phati-limpeza-docker.timer')));
   assert.ok(fs.existsSync(path.join(VM, 'phati-alerta-disco.timer')));
   assert.match(fs.readFileSync(path.join(VM, 'phati-alerta-disco.service'), 'utf8'), /ExecStart=\/usr\/local\/sbin\/phati-alerta-disco$/m);
+});
+
+// Agendamento de um timer: OnCalendar exato, Persistent=true (roda o que perdeu a hora) e instalado em timers.target.
+function agendado(texto, calendario) {
+  const linhas = texto.split('\n');
+  return linhas.includes(`OnCalendar=${calendario}`) && linhas.includes('Persistent=true') && linhas.includes('WantedBy=timers.target');
+}
+const lerUnidade = (nome) => fs.readFileSync(path.join(VM, nome), 'utf8');
+
+test('timer do alerta de disco roda de hora em hora, persistente, e entra em timers.target', () => {
+  assert.ok(agendado(lerUnidade('phati-alerta-disco.timer'), 'hourly'));
+});
+
+test('timer da limpeza do Docker roda às 04:30 todo dia, persistente, e entra em timers.target', () => {
+  assert.ok(agendado(lerUnidade('phati-limpeza-docker.timer'), '*-*-* 04:30:00'));
+});
+
+test('regressão (agendamento): timer sem OnCalendar, sem Persistent ou fora de timers.target é recusado', () => {
+  const alerta = lerUnidade('phati-alerta-disco.timer');
+  assert.equal(agendado(alerta.replace(/^OnCalendar=.*\n/m, ''), 'hourly'), false, 'sem OnCalendar');
+  assert.equal(agendado(alerta.replace('Persistent=true', 'Persistent=false'), 'hourly'), false, 'sem Persistent');
+  assert.equal(agendado(alerta.replace('WantedBy=timers.target', ''), 'hourly'), false, 'sem WantedBy');
+  assert.equal(agendado(alerta, '*-*-* 04:30:00'), false, 'calendário trocado');
 });

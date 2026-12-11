@@ -68,6 +68,7 @@ test('pytest tem cache, cobre o servidor e ignora teste node (par arquivo–test
   assert.ok(inputs.includes('$TURBO_ROOT$/servidor/**'), 'pytest sem o servidor nos inputs');
   assert.ok(inputs.includes('$TURBO_ROOT$/scripts/turbo/**'), 'pytest sem o script que o executa nos inputs');
   assert.ok(inputs.includes('$TURBO_ROOT$/.github/**'), 'pytest sem o ci.yml que test_ci_portas e test_imagem_banco leem');
+  assert.ok(inputs.includes('$TURBO_ROOT$/scripts/consultas/**'), 'pytest sem o SQL de scripts/consultas que test_consulta_revisoes_divergentes executa');
   assert.ok(inputs.some((i) => i.startsWith('!') && i.endsWith('*.test.js')), 'pytest sem exclusão de *.test.js');
   assert.ok(inputs.some((i) => i === '!$TURBO_ROOT$/**/.turbo/**'), 'pytest sem exclusão do log local do turbo (cache nunca acerta)');
   assert.deepEqual(tarefa.outputs, ['coverage.xml', '.coverage'], 'cache do pytest sem a cobertura');
