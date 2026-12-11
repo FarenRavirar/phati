@@ -6,10 +6,12 @@ nenhuma linha de `Feicao` muda (A9). Permissão `registrar_certificacao` (R43), 
 matrícula fora do alcance da pessoa é recusada como inexistente (R11), e o resultado não sai para ela.
 """
 
+from decimal import Decimal, InvalidOperation
+
 from django.db import connection, transaction
 
 from catalogo import original
-from catalogo.alcance import alcance_de_feicoes
+from catalogo.alcance import alcance_de_feicoes, versoes_visiveis
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao, ingerir_envio
 from catalogo.models import (SISTEMAS_CERTIFICACAO, SISTEMAS_CRUZAMENTO, SITUACOES_CERTIFICACAO, SRID_GUARDA,
                              CertificacaoFundiaria, CruzamentoGeometria, Feicao)
@@ -21,6 +23,9 @@ ACAO = 'registrar_certificacao'
 SITUACAO_NAO_IDENTIFICADA = 'nao_identificada_apos_consulta'
 TAMANHO_CODIGO = 100  # CertificacaoFundiaria.codigo
 TAMANHO_FONTE = 300  # CertificacaoFundiaria.fonte
+# CertificacaoFundiaria.area_certificada: DecimalField(max_digits=18, decimal_places=4), 14 dígitos inteiros.
+LIMITE_AREA = Decimal(10) ** 14
+CASAS_AREA = Decimal('0.0001')
 # Áreas por `ST_Area` sobre `geography` (m²). Só se as duas geometrias forem válidas; senão, NULL (recusa abaixo).
 SQL_COMPARACAO = """
 WITH arquivo AS (
@@ -49,13 +54,31 @@ def _conferir_permissao(pessoa, fazenda):
 
 
 def _matricula(pessoa, fazenda, feicao_id):
-    """Feição da fazenda que a pessoa alcança. Inexistente, de outra fazenda ou fora do alcance: a mesma recusa (R11)."""
-    feicao = Feicao.objects.filter(pk=feicao_id, fazenda=fazenda).first()
+    """Feição da fazenda que a pessoa alcança e lê: versão em análise ou não publicada sem `ver_revisao_em_analise` é
+    inexistente (mesma regra da leitura, `versoes_visiveis` consultáveis). Inexistente, de outra fazenda ou fora do alcance: a
+    mesma recusa (R11)."""
+    consultaveis = versoes_visiveis(pessoa, fazenda, consultaveis=True)
+    feicao = Feicao.objects.filter(pk=feicao_id, fazenda=fazenda, versao__in=consultaveis).first()
     alcance = alcance_de_feicoes(pessoa, fazenda)
     no_alcance = alcance is None or (feicao is not None and feicao.sub_area_id is not None and feicao.sub_area_id in alcance)
     if feicao is None or not no_alcance:
         raise RecusaFundiaria(['matrícula não encontrada nesta fazenda'])
     return feicao
+
+
+def _area_finita_e_positiva(area):
+    return area.is_finite() and area >= 0
+
+
+def _area_cabe(area):
+    """Área finita, não negativa e que cabe no campo depois do arredondamento para 4 casas (sem erro interno do banco)."""
+    if not _area_finita_e_positiva(area):
+        return False
+    try:
+        arredondada = area.quantize(CASAS_AREA)
+    except InvalidOperation:  # mais dígitos do que o contexto decimal aceita: também não cabe
+        return False
+    return arredondada < LIMITE_AREA
 
 
 def _erros_do_registro(sistema, situacao, codigo, area_certificada, data_consulta, fonte):
@@ -66,8 +89,9 @@ def _erros_do_registro(sistema, situacao, codigo, area_certificada, data_consult
         erros.append('situação desconhecida')
     if situacao == SITUACAO_NAO_IDENTIFICADA and (data_consulta is None or not fonte):
         erros.append('não identificada após consulta exige data da consulta e fonte')
-    if area_certificada is not None and (not area_certificada.is_finite() or area_certificada < 0):
-        erros.append('área certificada inválida')
+    if area_certificada is not None and not _area_cabe(area_certificada):
+        erros.append('área certificada inválida' if not _area_finita_e_positiva(area_certificada)
+                     else 'área certificada fora do limite de 14 dígitos inteiros')
     if len(codigo) > TAMANHO_CODIGO:
         erros.append('código longo demais')
     if len(fonte) > TAMANHO_FONTE:

@@ -3112,6 +3112,74 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "area_certificada": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Area Certificada"
+                  },
+                  "codigo": {
+                    "default": "",
+                    "title": "Codigo",
+                    "type": "string"
+                  },
+                  "data_consulta": {
+                    "anyOf": [
+                      {
+                        "format": "date",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Data Consulta"
+                  },
+                  "feicao_id": {
+                    "title": "Feicao Id",
+                    "type": "integer"
+                  },
+                  "fonte": {
+                    "default": "",
+                    "title": "Fonte",
+                    "type": "string"
+                  },
+                  "sistema": {
+                    "title": "Sistema",
+                    "type": "string"
+                  },
+                  "situacao": {
+                    "title": "Situacao",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "feicao_id",
+                  "sistema",
+                  "situacao"
+                ],
+                "title": "EntradaCertificacao",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "201": {
             "content": {
@@ -3198,7 +3266,7 @@
                   "feicao_id": {
                     "anyOf": [
                       {
-                        "type": "integer"
+                        "type": "string"
                       },
                       {
                         "type": "null"

@@ -339,7 +339,9 @@ class EntradaCertificacao(Schema):
 
 
 # 017 R25 (T4.2): sem `registrar_certificacao`, 404 pela API e pela URL direta (R11). Cada registro é uma linha nova.
-@roteador.post('fazendas/{fazenda_id}/certificacoes', url_name='catalogo_certificacao_registrar', response={201: dict, 422: dict, 404: dict})
+# O corpo entra no contrato por `openapi_extra`, já que a rota lê `request.body` depois da permissão (sem schema de entrada do Ninja).
+@roteador.post('fazendas/{fazenda_id}/certificacoes', url_name='catalogo_certificacao_registrar', response={201: dict, 422: dict, 404: dict},
+               openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': EntradaCertificacao.model_json_schema()}}}})
 @exige_permissao('registrar_certificacao', _fazenda_visivel('registrar_certificacao'))
 def registrar_certificacao(request, fazenda_id: int):
     # O corpo é lido aqui, depois do `exige_permissao`: a ninja validaria o corpo antes e responderia 400/422 a quem não
@@ -362,15 +364,20 @@ def registrar_certificacao(request, fazenda_id: int):
 @roteador.post('fazendas/{fazenda_id}/cruzamentos', url_name='catalogo_cruzamento_enviar', response={201: dict, 404: dict, 422: dict})
 @exige_permissao('registrar_certificacao', _fazenda_visivel('registrar_certificacao'))
 def cruzamento_enviar(request, fazenda_id: int, arquivo: Annotated[UploadedFile | None, parametros.File()] = None,
-                      feicao_id: Annotated[int | None, parametros.Form()] = None, sistema: Annotated[str | None, parametros.Form()] = None):
-    # Campos opcionais na assinatura, pelo mesmo motivo de `registrar_certificacao`: a permissão vem antes da validação.
+                      feicao_id: Annotated[str | None, parametros.Form()] = None, sistema: Annotated[str | None, parametros.Form()] = None):
+    # Campos opcionais e como texto na assinatura: a ninja validaria antes da permissão (422 a quem não tem a ação). O id é
+    # convertido aqui, depois de `exige_permissao`.
     if arquivo is None or feicao_id is None or sistema is None:
         return _recusado(['envio incompleto: arquivo, feicao_id e sistema são obrigatórios'])
+    try:
+        feicao_pk = int(feicao_id)
+    except ValueError:
+        return _recusado(['feicao_id deve ser um número inteiro'])
     dados = _ler_limitado(arquivo)
     if dados is None:
         return _recusado([MENSAGEM_TAMANHO])
     try:
-        cruzamento = fundiario.cruzar_geometria(request.user, Fazenda.objects.get(pk=fazenda_id), feicao_id, sistema, dados)
+        cruzamento = fundiario.cruzar_geometria(request.user, Fazenda.objects.get(pk=fazenda_id), feicao_pk, sistema, dados)
     except (fundiario.RecusaFundiaria, RecusaIngestao) as erro:
         return _recusado(erro.erros)
     return Status(201, {'cruzamento_id': cruzamento.pk, 'sistema': cruzamento.sistema, 'resultado': cruzamento.resultado})

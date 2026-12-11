@@ -359,3 +359,104 @@ def test_a9_geometria_da_feicao_igual_antes_e_depois_do_cruzamento(base):
     antes = _hash_geometria(base.feicao.pk)
     assert _cruzar(base, _geojson((0.5, 0, 1.5, 1))).status_code == 201
     assert _hash_geometria(base.feicao.pk) == antes
+
+
+# --- Revisão da PR 168: versão em análise, área com limite de dígitos, feição com id inválido, auditoria e OpenAPI ---
+
+
+def _pessoa_que_registra_e_le(base, fabrica_pessoa, conceder_direto, *, em_analise=False):
+    """Cargo personalizado com `registrar_certificacao` e `ver` na empresa; com `em_analise`, também `ver_revisao_em_analise`."""
+    from permissao.models import Cargo as _Cargo, CargoPermissao as _CargoPermissao
+    cenario = base.cenario
+    cargo = _Cargo.objects.create(empresa=cenario.x, nome=f'Registra e lê {em_analise}', base='usuario', de_base=False)
+    acoes = ['registrar_certificacao', 'ver'] + (['ver_revisao_em_analise'] if em_analise else [])
+    for acao in acoes:
+        _CargoPermissao.objects.create(cargo=cargo, permissao_id=acao)
+    pessoa = fabrica_pessoa(f'Registra e lê {em_analise}')
+    conceder_direto(pessoa, cargo, cenario.x)
+    return pessoa
+
+
+def _feicao_em_analise(base, mundo):
+    """Feição da F2 numa revisão em análise (não vigente): quem não tem `ver_revisao_em_analise` não a alcança."""
+    from catalogo.models import RevisaoEstudo
+    versao = _camada(mundo, 'EA', [(_poligono(0, 0, 1, 1), {})], fazenda=base.cenario.f2)
+    RevisaoEstudo.objects.filter(estudo__fazenda=base.cenario.f2).update(
+        estado='em_analise', decidida_por=None, decidida_em=None, justificativa='', substituida_em=None)
+    return Feicao.objects.get(versao=versao)
+
+
+def test_versao_em_analise_nao_cruza_sem_ver_revisao_em_analise(base, mundo, fabrica_pessoa, conceder_direto):
+    # PR 168 (Codex P1, CodeRabbit Major): a seleção de feição segue a visibilidade da leitura (`versoes_visiveis`).
+    em_analise = _feicao_em_analise(base, mundo)
+    pessoa = _pessoa_que_registra_e_le(base, fabrica_pessoa, conceder_direto)
+    with pytest.raises(fundiario.RecusaFundiaria):
+        fundiario.cruzar_geometria(pessoa, base.cenario.f2, em_analise.pk, 'SIGEF', _geojson((0.5, 0, 1.5, 1)))
+    assert CruzamentoGeometria.objects.filter(feicao=em_analise).count() == 0
+
+
+def test_versao_vigente_cruza_como_controle(base, mundo, fabrica_pessoa, conceder_direto):
+    _feicao_em_analise(base, mundo)
+    pessoa = _pessoa_que_registra_e_le(base, fabrica_pessoa, conceder_direto)
+    assert fundiario.cruzar_geometria(pessoa, base.cenario.f1, base.feicao.pk, 'SIGEF', _geojson((0.5, 0, 1.5, 1))).pk
+
+
+def test_versao_em_analise_cruza_com_ver_revisao_em_analise(base, mundo, fabrica_pessoa, conceder_direto):
+    em_analise = _feicao_em_analise(base, mundo)
+    pessoa = _pessoa_que_registra_e_le(base, fabrica_pessoa, conceder_direto, em_analise=True)
+    assert fundiario.cruzar_geometria(pessoa, base.cenario.f2, em_analise.pk, 'SIGEF', _geojson((0.5, 0, 1.5, 1))).pk
+
+
+@pytest.mark.parametrize('valor', ['100000000000000', '99999999999999.99999'], ids=['15_digitos', 'arredonda_para_15'])
+def test_area_com_mais_de_14_digitos_inteiros_e_recusada_antes_do_banco(base, valor):
+    # PR 168 (Codex P2, CodeRabbit Minor): o campo tem 14 dígitos inteiros; estouro vira 422, não erro interno.
+    from decimal import Decimal
+    with pytest.raises(fundiario.RecusaFundiaria) as recusa:
+        fundiario.registrar_certificacao(base.admin, base.cenario.f1, base.feicao.pk, sistema='SIGEF',
+                                         situacao='pendente_verificacao', area_certificada=Decimal(valor))
+    assert 'área certificada fora do limite de 14 dígitos inteiros' in recusa.value.erros
+    assert CertificacaoFundiaria.objects.count() == 0
+
+
+def test_area_com_14_digitos_inteiros_e_gravada(base):
+    from decimal import Decimal
+    certificacao = fundiario.registrar_certificacao(base.admin, base.cenario.f1, base.feicao.pk, sistema='SIGEF',
+                                                    situacao='pendente_verificacao', area_certificada=Decimal('99999999999999.9999'))
+    assert certificacao.area_certificada == Decimal('99999999999999.9999')
+
+
+def test_area_com_estouro_pela_api_responde_422(base):
+    resposta = _registro(base, area_certificada='100000000000000')
+    assert resposta.status_code == 422
+    assert CertificacaoFundiaria.objects.count() == 0
+
+
+def test_feicao_id_invalido_sem_permissao_responde_404_e_com_permissao_422(base):
+    # PR 168 (CodeRabbit Minor): o id é lido depois da permissão. Sem a ação: 404; com a ação: 422.
+    def envio(pessoa):
+        arquivo = SimpleUploadedFile('certificado.geojson', _geojson((0.5, 0, 1.5, 1)), content_type='application/geo+json')
+        return Client().post(_url_cruzamento(base), data={'arquivo': arquivo, 'feicao_id': 'abc', 'sistema': 'SIGEF'},
+                             headers=_token(pessoa))
+    assert envio(base.tecnico).status_code == 404
+    assert envio(base.admin).status_code == 422
+
+
+def test_escopo_da_auditoria_dos_alvos_fundiarios(base):
+    # PR 168 (CodeRabbit Minor): cada evento leva o lugar da fazenda e nenhuma sub-área; o alvo sem lugar cai no escopo de empresa.
+    from comum.auditoria import _lugar_do_alvo
+    fundiario.registrar_certificacao(base.admin, base.cenario.f1, base.feicao.pk, sistema='SIGEF', situacao='pendente_verificacao')
+    fundiario.cruzar_geometria(base.admin, base.cenario.f1, base.feicao.pk, 'CAR', _geojson((0.5, 0, 1.5, 1)))
+    for evento in EventoAuditoria.objects.filter(acao__in=['certificacao_registrada', 'cruzamento_executado']):
+        assert evento.fazenda_id == base.cenario.f1.pk
+        assert evento.sub_area_id is None
+    assert _lugar_do_alvo(object()) == (None, None)
+
+
+def test_contrato_declara_o_corpo_da_certificacao(base):
+    # PR 168 (CodeRabbit Minor): a operação de certificação descreve o corpo JSON no OpenAPI.
+    from projeto.api import api
+    caminhos = [chave for chave in api.get_openapi_schema()['paths'] if chave.endswith('/certificacoes')]
+    assert caminhos
+    operacao = api.get_openapi_schema()['paths'][caminhos[0]]['post']
+    assert 'requestBody' in operacao
+    assert 'feicao_id' in json.dumps(operacao['requestBody'])
