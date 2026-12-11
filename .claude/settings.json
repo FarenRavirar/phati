@@ -148,6 +148,7 @@
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/branch-gate.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/implantacao-gate.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/suite-completa-gate.js\"" },
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/fase-sem-pendencia-gate.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-suite-teste.js\"" }
         ]
       },
@@ -158,6 +159,10 @@
       {
         "matcher": "Read|Grep|Glob|Edit|Write|Bash",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/segredos-gate.js\"" }]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/sem-pergunta-commit-specs-gate.js\"" }]
       },
       {
         "matcher": "Agent|Bash|AskUserQuestion",

@@ -126,7 +126,7 @@ Antes de commit, branch, push, PR, promoção ou deploy, ler .agents/skills/git-
 - Deploy dev (decisão do mantenedor, 2026-12-07): o agente pede por um único AskUserQuestion (SHA de dev, CI verde medido, opções "Aprovar deploy dev" recomendada e "Não agora"). Aprovado, faz tudo sem nova interação: promover; conferir o run `implantar` que a promoção já criou (nunca disparar duplicado; `concurrency: implantar` faz o segundo ficar pending); aprovar o pending deployment do Environment `homologacao` desse run e desse SHA pela API (`gh api -X POST repos/{owner}/{repo}/actions/runs/{run_id}/pending_deployments`, comando e doc em git-e-deploy); acompanhar até o fim; rodar a verificação; só então avisar "pronto para testar" por AskUserQuestion. A proteção do Environment permanece: a aprovação pela API vale só para o SHA e a ordem daquele ask. Falha em qualquer etapa: para e avisa.
 - PR nova: pronta para revisão (não rascunho), base dev; outra base não muda sem pedido.
 - Depois de abrir ou atualizar a PR, o agente para. Nunca escrever na conversa da PR (responder, comentar, resolver thread, reagir, acionar revisores); resposta a revisor é do mantenedor.
-- phati-specs: specs não entram em commit nem PR de phati-dev.
+- phati-specs: specs não entram em commit nem PR de phati-dev. Commit e push do phati-specs só por pedido expresso do mantenedor; nunca são sugeridos, perguntados nem oferecidos como opção (decisão do mantenedor, 2026-12-11).
 
 ### Código
 
@@ -173,6 +173,8 @@ Dez práticas, derivadas do OWASP Top 10 para LLM 2025 e de guias de segurança 
 Estas práticas foram derivadas de busca web em fontes secundárias (OWASP Top 10 LLM 2025, guias de agentes). O documento primário OWASP Top 10 for LLM Applications 2025 e o OWASP Agentic AI Threats and Mitigations ainda não foram lidos por inteiro; revisar a lista contra eles na spec 001.
 
 ### Conclusão e registro
+
+Fase de spec só fecha com `node scripts/fase-sem-pendencia.js` rc 0 citado no relato; pendência dentro de fase fechada só com `ORDEM-DO-MANTENEDOR: AAAA-MM-DD` na própria linha ou `MOVIDA: T<fase>.<n>` para tarefa que existe no mesmo tasks.md (barreira: `scripts/fase-sem-pendencia.js` e hook `fase-sem-pendencia-gate`, decisão do mantenedor de 2026-12-10).
 
 Conclusão é afirmação e exige medição: busca final retorna o esperado, comando real executou, nenhum arquivo parcial. Nunca declarar "parcial" ou percentual como concluído. Aceite que pede comando só fecha rodando o comando.
 
