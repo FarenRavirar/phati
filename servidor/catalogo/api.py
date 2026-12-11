@@ -6,6 +6,8 @@ permissão, fora do escopo ou inexistentes, a resposta é a mesma 404 `nao_encon
 """
 
 import json
+from datetime import date
+from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
@@ -16,8 +18,9 @@ from ninja import Router, Schema, Status
 from ninja.params import functions as parametros  # as funções reais: o `File`/`Query` de `ninja` é alias para o type checker
 from ninja.errors import HttpError
 from ninja.files import UploadedFile
+from pydantic import ValidationError
 
-from catalogo import envios, publicacao, regras
+from catalogo import envios, fundiario, publicacao, regras
 from catalogo.atributos import lidos_por_no, nos_que_leem
 from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, classe_consultavel_da_camada, filtro_de_alcance,
                               revisoes_atuais, versoes_visiveis)
@@ -325,10 +328,52 @@ def gerenciar_quadro_areas(request, fazenda_id: int):
     _reservada_ate_a_tela()
 
 
-@roteador.post('fazendas/{fazenda_id}/certificacoes', url_name='catalogo_certificacao_registrar', response={404: dict})
+class EntradaCertificacao(Schema):
+    feicao_id: int
+    sistema: str
+    situacao: str
+    codigo: str = ''
+    area_certificada: Decimal | None = None
+    data_consulta: date | None = None
+    fonte: str = ''
+
+
+# 017 R25 (T4.2): sem `registrar_certificacao`, 404 pela API e pela URL direta (R11). Cada registro é uma linha nova.
+@roteador.post('fazendas/{fazenda_id}/certificacoes', url_name='catalogo_certificacao_registrar', response={201: dict, 422: dict, 404: dict})
 @exige_permissao('registrar_certificacao', _fazenda_visivel('registrar_certificacao'))
 def registrar_certificacao(request, fazenda_id: int):
-    _reservada_ate_a_tela()
+    # O corpo é lido aqui, depois do `exige_permissao`: a ninja validaria o corpo antes e responderia 400/422 a quem não
+    # tem a ação, em vez do 404 de R11. Dado externo é unknown até o validador tipado (AGENTS §Código).
+    try:
+        dados = EntradaCertificacao.model_validate_json(request.body)
+    except ValidationError:
+        return _recusado(['corpo da certificação inválido'])
+    try:
+        certificacao = fundiario.registrar_certificacao(
+            request.user, Fazenda.objects.get(pk=fazenda_id), dados.feicao_id, sistema=dados.sistema, situacao=dados.situacao,
+            codigo=dados.codigo, area_certificada=dados.area_certificada, data_consulta=dados.data_consulta, fonte=dados.fonte,
+        )
+    except fundiario.RecusaFundiaria as erro:
+        return _recusado(erro.erros)
+    return Status(201, {'certificacao_id': certificacao.pk})
+
+
+# 017 R26 e R54 (T4.3 e T4.3a): upload do arquivo baixado à mão. Mesma checagem da certificação; o original não tem rota.
+@roteador.post('fazendas/{fazenda_id}/cruzamentos', url_name='catalogo_cruzamento_enviar', response={201: dict, 404: dict, 422: dict})
+@exige_permissao('registrar_certificacao', _fazenda_visivel('registrar_certificacao'))
+def cruzamento_enviar(request, fazenda_id: int, arquivo: Annotated[UploadedFile | None, parametros.File()] = None,
+                      feicao_id: Annotated[int | None, parametros.Form()] = None, sistema: Annotated[str | None, parametros.Form()] = None):
+    # Campos opcionais na assinatura, pelo mesmo motivo de `registrar_certificacao`: a permissão vem antes da validação.
+    if arquivo is None or feicao_id is None or sistema is None:
+        return _recusado(['envio incompleto: arquivo, feicao_id e sistema são obrigatórios'])
+    dados = _ler_limitado(arquivo)
+    if dados is None:
+        return _recusado([MENSAGEM_TAMANHO])
+    try:
+        cruzamento = fundiario.cruzar_geometria(request.user, Fazenda.objects.get(pk=fazenda_id), feicao_id, sistema, dados)
+    except (fundiario.RecusaFundiaria, RecusaIngestao) as erro:
+        return _recusado(erro.erros)
+    return Status(201, {'cruzamento_id': cruzamento.pk, 'sistema': cruzamento.sistema, 'resultado': cruzamento.resultado})
 
 
 @roteador.post('fazendas/{fazenda_id}/restricoes-de-atributo', url_name='catalogo_restricao_atributo_definir', response={404: dict})

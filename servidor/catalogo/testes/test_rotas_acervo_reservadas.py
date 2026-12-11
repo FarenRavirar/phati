@@ -1,6 +1,7 @@
 """Rotas reservadas do acervo (spec 017, T05.7; R43, R11; A17). Dado sintético.
 
-As cinco ações de R43 sem tela ganham rota já, com `pode()` no servidor. Sem a ação (ou fora da empresa, ou alvo
+As quatro ações de R43 ainda sem serviço ganham rota já, com `pode()` no servidor (`registrar_certificacao` tem serviço
+desde a fase 4 e está em `test_fundiario.py`). Sem a ação (ou fora da empresa, ou alvo
 inexistente), 404 `nao_encontrado`, igual ao de inexistente, pela API e pela URL direta (é a mesma rota). Com a ação,
 404 `nao_disponivel`, porque o serviço e a tela ainda não existem. Nenhuma delas responde 403, para não revelar a ação.
 """
@@ -29,7 +30,6 @@ ROTAS = [
     ('gerenciar_esquema_atributo', 'fazendas/{}/esquema-atributos', 'f1'),
     ('gerenciar_regras_acervo', 'empresas/{}/regras-acervo', 'x'),
     ('gerenciar_quadro_areas', 'fazendas/{}/quadros-de-areas', 'f1'),
-    ('registrar_certificacao', 'fazendas/{}/certificacoes', 'f1'),
     ('definir_restricao_atributo', 'fazendas/{}/restricoes-de-atributo', 'f1'),
 ]
 ACOES = [acao for acao, _, _ in ROTAS]
