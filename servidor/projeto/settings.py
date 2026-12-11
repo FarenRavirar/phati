@@ -164,6 +164,9 @@ ANEXO_LINK_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_LINK_SEGUNDOS', 300)
 ANEXO_PRAZO_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_PRAZO_SEGUNDOS', 15)
 # Idade mínima do órfão para a limpeza (016 R11): valor inicial técnico, não medido, nunca menor que o prazo do upload.
 ANEXO_IDADE_MINIMA_SEGUNDOS = _inteiro_positivo('PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS', 3600)
+# Máximo de feições por lote de edição em massa (017 R47, ALTO-4): validado na aplicação antes de gravar. Valor inicial
+# técnico, não medido (decisão de 2026-12-11, Portão: sem medição de volume de fazenda; configurável por ambiente).
+LOTE_EDICAO_MAXIMO = _inteiro_positivo('PHATI_LOTE_EDICAO_MAXIMO', 200)
 # Espera máxima pela trava consultiva de fazenda e de categoria antes de recusar (016, PR 138 G3), em milissegundos.
 # Decisão: 5000 ms, valor inicial não medido · fonte: https://www.postgresql.org/docs/18/runtime-config-client.html
 # (lock_timeout, consultado em 2026-12-08: sem unidade é ms; o limite vale por tentativa de trava; 0 é sem limite;

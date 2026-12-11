@@ -29,6 +29,13 @@
 # Fase 5 (T5.1, 2026-12-11; mesma 0009, ainda não deployada): acrescenta `catalogo_quadro_areas` (versão por estudo, UNIQUE
 # (estudo, versão), total por união com método, sem UPDATE) e `catalogo_item_quadro_area` (`area_informada` numeric(14,2),
 # NULL = não informada, CHECK de não negativo), ambas SELECT, INSERT, RLS por fazenda e FKs compostas.
+# Fase 7a (T7.1, 2026-12-11; mesma 0009, ainda não deployada: `git cat-file` do SHA 7c39b1e não encontra este arquivo, rc 128):
+# acrescenta `catalogo_proposta_atributo` (estado CHECK; UPDATE por coluna só em `estado`, `decidido_por_id`, `decidido_em` e
+# `justificativa`; sem DELETE; RLS por fazenda; FK composta com feição) e `catalogo_valor_atributo_validado` (SELECT, INSERT,
+# append-only; uma linha por proposta; FK composta com a proposta). Só aditivo: `Feicao.valores` não muda.
+# Fase 7b (T7.9, 2026-12-11; mesma 0009, ainda não deployada): acrescenta `catalogo_lote_edicao` (lote da edição em massa,
+# SELECT, INSERT, UPDATE, sem DELETE; RLS por fazenda; FKs compostas com empresa, fazenda e versão) e a FK composta de
+# `catalogo_proposta_atributo.lote_id` com o lote (`proposta_lote_da_fazenda`, nula na edição única: MATCH SIMPLE).
 
 import importlib
 import re
@@ -75,10 +82,16 @@ TABELA_CRUZAMENTO = 'catalogo_cruzamento_geometria'
 # Fase 5 (spec 017, T5.1): quadro de áreas por estudo e itens (classes e áreas informadas), append-only (C6).
 TABELA_QUADRO = 'catalogo_quadro_areas'
 TABELA_ITEM_QUADRO = 'catalogo_item_quadro_area'
+# Fase 7a (spec 017, T7.1): proposta de valor de atributo e valor validado, append-only (C6), com UPDATE por coluna na proposta.
+TABELA_PROPOSTA = 'catalogo_proposta_atributo'
+TABELA_VALOR = 'catalogo_valor_atributo_validado'
+# Fase 7b (spec 017, T7.9): lote da edição em massa, um por ação de proposta em massa (R47), append-only (C6).
+TABELA_LOTE = 'catalogo_lote_edicao'
 TABELAS_NOVAS = (
     TABELA_REGRA, TABELA_MARCA, TABELA_ESQUEMA, TABELA_ATRIBUTO_ESPERADO, TABELA_MAPEAMENTO,
     TABELA_PAR, TABELA_EXECUCAO, TABELA_RESULTADO, TABELA_EXCECAO, TABELA_VINCULO,
-    TABELA_CERTIFICACAO, TABELA_CRUZAMENTO, TABELA_QUADRO, TABELA_ITEM_QUADRO,
+    TABELA_CERTIFICACAO, TABELA_CRUZAMENTO, TABELA_QUADRO, TABELA_ITEM_QUADRO, TABELA_PROPOSTA, TABELA_VALOR,
+    TABELA_LOTE,
 )
 # Políticas de escrita (`escopo`) que fogem da regra da empresa. As demais tabelas novas seguem `EMPRESA_POLITICA`.
 ESCRITA_POR_TABELA = {
@@ -90,6 +103,9 @@ ESCRITA_POR_TABELA = {
     TABELA_CRUZAMENTO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_QUADRO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_ITEM_QUADRO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_PROPOSTA: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_VALOR: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_LOTE: POLITICA_ESCRITA_POR_FAZENDA,
 }
 # Leitura (`leitura`) de registro vinculado à fazenda segue o escopo da fazenda, igual à escrita (Codex P1, PR 163): quem
 # tem só a F1 não lê execução, resultado nem exceção da F2 da mesma empresa. O resto segue `POLITICA_LEITURA` (cadastro da
@@ -103,6 +119,9 @@ LEITURA_POR_TABELA = {
     TABELA_CRUZAMENTO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_QUADRO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_ITEM_QUADRO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_PROPOSTA: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_VALOR: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_LOTE: POLITICA_ESCRITA_POR_FAZENDA,
 }
 # Grants por tabela (C6, R44, plan.md §Modelo de dados). Nenhuma tabela ganha DELETE.
 GRANTS = {
@@ -113,7 +132,13 @@ GRANTS = {
     TABELA_EXCECAO: ('SELECT', 'INSERT'), TABELA_VINCULO: ('SELECT', 'INSERT'),
     TABELA_CERTIFICACAO: ('SELECT', 'INSERT'), TABELA_CRUZAMENTO: ('SELECT', 'INSERT'),
     TABELA_QUADRO: ('SELECT', 'INSERT'), TABELA_ITEM_QUADRO: ('SELECT', 'INSERT'),
+    TABELA_PROPOSTA: ('SELECT', 'INSERT'), TABELA_VALOR: ('SELECT', 'INSERT'),
+    TABELA_LOTE: ('SELECT', 'INSERT', 'UPDATE'),
 }
+# C6 por coluna (R44, A27): `UPDATE` só nas colunas de decisão da proposta, sem `UPDATE` na tabela inteira. A lista é a mesma
+# para a migração (`GRANT UPDATE (...)`) e para o teste de `information_schema.role_column_grants`.
+COLUNAS_DECISAO_PROPOSTA = ('estado', 'decidido_por_id', 'decidido_em', 'justificativa')
+GRANTS_DE_COLUNA = {TABELA_PROPOSTA: COLUNAS_DECISAO_PROPOSTA}
 # (filho, nome, colunas do filho, pai, colunas do pai). Chaves do pai: as UNIQUE de 0001 e 0007.
 CHAVES_COMPOSTAS = (
     (TABELA_MARCA, 'marca_camada_da_empresa', '(camada_esperada_id, empresa_id)',
@@ -169,6 +194,22 @@ CHAVES_COMPOSTAS = (
     (TABELA_ITEM_QUADRO, 'item_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
     (TABELA_ITEM_QUADRO, 'item_camada_da_empresa', '(camada_esperada_id, empresa_id)', 'catalogo_camada_esperada',
      '(id, empresa_id)'),
+    # Fase 7a (T7.1): proposta e valor validado são da fazenda e da feição da própria linha (FK composta, como nas fases 3 a 5).
+    (TABELA_PROPOSTA, 'proposta_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
+    (TABELA_PROPOSTA, 'proposta_feicao_da_fazenda', '(feicao_id, empresa_id, fazenda_id)', 'catalogo_feicao',
+     '(id, empresa_id, fazenda_id)'),
+    (TABELA_VALOR, 'valor_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
+    (TABELA_VALOR, 'valor_feicao_da_fazenda', '(feicao_id, empresa_id, fazenda_id)', 'catalogo_feicao',
+     '(id, empresa_id, fazenda_id)'),
+    # O valor validado é da mesma proposta, feição e fazenda (a chave composta da proposta, em `operations`).
+    (TABELA_VALOR, 'valor_proposta_da_feicao', '(proposta_id, empresa_id, fazenda_id, feicao_id)', TABELA_PROPOSTA,
+     '(id, empresa_id, fazenda_id, feicao_id)'),
+    # Fase 7b (T7.9): lote é da fazenda e da versão da empresa; a proposta de lote é do mesmo lote (lote_id nulo: sem checagem).
+    (TABELA_LOTE, 'lote_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
+    (TABELA_LOTE, 'lote_versao_da_fazenda', '(versao_id, empresa_id, fazenda_id)', 'catalogo_versao_camada',
+     '(id, empresa_id, fazenda_id)'),
+    (TABELA_PROPOSTA, 'proposta_lote_da_fazenda', '(lote_id, empresa_id, fazenda_id)', TABELA_LOTE,
+     '(id, empresa_id, fazenda_id)'),
 )
 NOME_CATEGORIA_PESSOAL = 'Dado pessoal'
 CHAVE_CATEGORIA_PESSOAL = 'pessoal'  # cópia de `permissao.categorias_dado.CHAVE_CATEGORIA_PESSOAL` (0017 cria a chave)
@@ -364,6 +405,8 @@ def _politicas_e_grants(apps, schema_editor):
         # sem este REVOKE o papel app apagava linha de `catalogo_regra` (teste de DELETE). Tira tudo e concede a lista.
         schema_editor.execute(f'REVOKE ALL ON {nome} FROM {app}')
         schema_editor.execute(f'GRANT {", ".join(GRANTS[tabela])} ON {nome} TO {app}')
+        if tabela in GRANTS_DE_COLUNA:  # colunas fixas do módulo, não entrada de usuário
+            schema_editor.execute(f'GRANT UPDATE ({", ".join(GRANTS_DE_COLUNA[tabela])}) ON {nome} TO {app}')
         seq = schema_editor.quote_name(f'{tabela}_id_seq')
         schema_editor.execute(f'GRANT USAGE, SELECT ON SEQUENCE {seq} TO {app}')
 
@@ -378,6 +421,8 @@ def _desfazer_politicas_e_grants(apps, schema_editor):
         schema_editor.execute(f'ALTER TABLE {nome} DISABLE ROW LEVEL SECURITY')
         # Grants dados acima: sem REVOKE a reversão deixa privilégio órfão no papel app.
         schema_editor.execute(f'REVOKE {", ".join(GRANTS[tabela])} ON {nome} FROM {app}')
+        if tabela in GRANTS_DE_COLUNA:  # sem isto a reversão deixa o UPDATE por coluna órfão no papel app
+            schema_editor.execute(f'REVOKE UPDATE ({", ".join(GRANTS_DE_COLUNA[tabela])}) ON {nome} FROM {app}')
         schema_editor.execute(f'REVOKE USAGE, SELECT ON SEQUENCE {seq} FROM {app}')
 
 
@@ -966,6 +1011,92 @@ class Migration(migrations.Migration):
         migrations.AddConstraint(
             model_name='itemquadroarea',
             constraint=models.UniqueConstraint(fields=('quadro', 'ordem'), name='item_quadro_ordem_unica'),
+        ),
+        # Fase 7a (T7.1): proposta e valor validado. As FKs compostas ficam em `_chaves_compostas`, depois destas chaves únicas.
+        migrations.CreateModel(
+            name='PropostaAtributo',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('nome_atributo', models.CharField(max_length=100)),
+                ('valor_proposto', models.JSONField()),
+                ('estado', models.CharField(default='proposto', max_length=20)),
+                ('proposto_por_id', models.BigIntegerField()),
+                ('proposto_em', models.DateTimeField(auto_now_add=True)),
+                ('decidido_por_id', models.BigIntegerField(blank=True, null=True)),
+                ('decidido_em', models.DateTimeField(blank=True, null=True)),
+                ('justificativa', models.TextField(blank=True, default='')),
+                ('lote_id', models.BigIntegerField(blank=True, null=True)),
+                ('chave_envio', models.UUIDField(blank=True, editable=False, null=True)),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
+                ('feicao', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='propostas_atributo', to='catalogo.feicao')),
+            ],
+            options={'db_table': TABELA_PROPOSTA},
+        ),
+        migrations.AddConstraint(
+            model_name='propostaatributo',
+            constraint=models.CheckConstraint(condition=Q(estado__in=['proposto', 'validado', 'recusado', 'conflito']), name='proposta_estado_conhecido'),
+        ),
+        migrations.AddConstraint(
+            model_name='propostaatributo',
+            constraint=models.CheckConstraint(condition=~Q(estado__in=['validado', 'recusado']) | Q(decidido_por_id__isnull=False), name='proposta_decidida_tem_quem_decidiu'),
+        ),
+        migrations.AddConstraint(
+            model_name='propostaatributo',
+            constraint=models.UniqueConstraint(condition=Q(chave_envio__isnull=False), fields=('empresa', 'chave_envio'), name='proposta_chave_envio_unica'),
+        ),
+        migrations.AddConstraint(
+            model_name='propostaatributo',
+            constraint=models.UniqueConstraint(fields=('id', 'empresa', 'fazenda', 'feicao'), name='proposta_chave_composta'),
+        ),
+        migrations.CreateModel(
+            name='ValorAtributoValidado',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('nome_atributo', models.CharField(max_length=100)),
+                ('valor', models.JSONField()),
+                ('fonte', models.CharField(blank=True, default='', max_length=300)),
+                ('metodo', models.CharField(blank=True, default='', max_length=300)),
+                ('validado_por_id', models.BigIntegerField()),
+                ('validado_em', models.DateTimeField(auto_now_add=True)),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
+                ('feicao', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='valores_atributo_validado', to='catalogo.feicao')),
+                ('proposta', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='valor_validado', to='catalogo.propostaatributo')),
+            ],
+            options={'db_table': TABELA_VALOR},
+        ),
+        migrations.AddConstraint(
+            model_name='valoratributovalidado',
+            constraint=models.UniqueConstraint(fields=('proposta',), name='valor_validado_unico_por_proposta'),
+        ),
+        # Fase 7b (T7.9, R47): lote da edição em massa. Criado antes das FKs compostas (`_chaves_compostas`, abaixo).
+        migrations.CreateModel(
+            name='LoteEdicao',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('nome_atributo', models.CharField(max_length=100)),
+                ('total_feicoes', models.PositiveIntegerField()),
+                ('criado_por_id', models.BigIntegerField()),
+                ('criado_em', models.DateTimeField(auto_now_add=True)),
+                ('chave_envio', models.UUIDField(blank=True, editable=False, null=True)),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
+                ('versao', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.versaocamada')),
+            ],
+            options={'db_table': TABELA_LOTE},
+        ),
+        migrations.AddConstraint(
+            model_name='loteedicao',
+            constraint=models.CheckConstraint(condition=Q(total_feicoes__gte=1), name='lote_total_positivo'),
+        ),
+        migrations.AddConstraint(
+            model_name='loteedicao',
+            constraint=models.UniqueConstraint(condition=Q(chave_envio__isnull=False), fields=('empresa', 'chave_envio'), name='lote_chave_envio_unica'),
+        ),
+        migrations.AddConstraint(
+            model_name='loteedicao',
+            constraint=models.UniqueConstraint(fields=('id', 'empresa', 'fazenda'), name='lote_chave_composta'),
         ),
         migrations.RunPython(_chaves_compostas, _desfazer_chaves_compostas),
         migrations.RunPython(_politicas_e_grants, _desfazer_politicas_e_grants),

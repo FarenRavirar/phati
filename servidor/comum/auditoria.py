@@ -136,6 +136,10 @@ def _lugar_do_alvo(alvo):
         return alvo.fazenda_id, None
     if tipo in ('CertificacaoFundiaria', 'CruzamentoGeometria', 'QuadroAreas'):  # 017 fases 4 e 5 (R42): lugar da fazenda, sem sub-área
         return alvo.fazenda_id, None
+    if tipo == 'PropostaAtributo':  # 017 fase 7a (R42, R36): a proposta é da fazenda da feição, sem sub-área no evento
+        return alvo.fazenda_id, None
+    if tipo == 'LoteEdicao':  # 017 fase 7b (R42, R47): o lote é da fazenda, sem sub-área no evento
+        return alvo.fazenda_id, None
     return None, None
 
 

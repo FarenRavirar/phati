@@ -1041,3 +1041,106 @@ class ItemQuadroArea(models.Model):
             models.CheckConstraint(condition=Q(ordem__gte=1), name='item_quadro_ordem_positiva'),
             models.UniqueConstraint(fields=['quadro', 'ordem'], name='item_quadro_ordem_unica'),
         ]
+
+
+# Fase 7a (spec 017, T7.1; R36 a R38, R40, R44): edição de atributo por proposta e valor validado. Estados e aberta/decidida
+# são dados do banco (CHECK abaixo); o serviço é `catalogo/atributos.py`.
+ESTADOS_PROPOSTA = ('proposto', 'validado', 'recusado', 'conflito')
+ESTADOS_PROPOSTA_ABERTA = ('proposto', 'conflito')
+
+
+class PropostaAtributo(models.Model):
+    """Proposta de novo valor para um atributo de uma feição (spec 017, R36 e R37; RF-14 e RF-15). Quem propõe grava a linha
+    (`propor_valor`); a decisão (`decidir_proposta`) muda só `estado`, `decidido_por_id`, `decidido_em` e `justificativa`, que
+    são os únicos `UPDATE` concedidos por coluna (C6, `GRANTS_DE_COLUNA` da migração 0009). Duas propostas abertas no mesmo
+    atributo da feição viram `conflito` e nenhuma sobrescreve a outra (R37)."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    feicao = models.ForeignKey(Feicao, on_delete=models.PROTECT, related_name='propostas_atributo')
+    nome_atributo = models.CharField(max_length=100)
+    valor_proposto = models.JSONField()
+    estado = models.CharField(max_length=20, default='proposto')
+    # Sem FK: o id de quem propõe e decide segue a convenção do catálogo (quem registra é sempre pessoa).
+    proposto_por_id = models.BigIntegerField()
+    proposto_em = models.DateTimeField(auto_now_add=True)
+    decidido_por_id = models.BigIntegerField(null=True, blank=True)
+    decidido_em = models.DateTimeField(null=True, blank=True)
+    justificativa = models.TextField(blank=True, default='')
+    # Lote da edição em massa (fase 7b, R47): nulo na edição única. FK composta com o lote (0009, `proposta_lote_da_fazenda`).
+    lote_id = models.BigIntegerField(null=True, blank=True)
+    # Chave de envio do cliente: o reenvio da mesma chave, da mesma pessoa, devolve a proposta gravada (molde de excecao).
+    chave_envio = models.UUIDField(null=True, blank=True, editable=False)
+
+    empresa_id: int
+    fazenda_id: int
+    feicao_id: int
+
+    class Meta:
+        db_table = 'catalogo_proposta_atributo'
+        constraints = [
+            models.CheckConstraint(condition=Q(estado__in=['proposto', 'validado', 'recusado', 'conflito']),
+                                   name='proposta_estado_conhecido'),
+            models.CheckConstraint(condition=~Q(estado__in=['validado', 'recusado']) | Q(decidido_por_id__isnull=False),
+                                   name='proposta_decidida_tem_quem_decidiu'),
+            models.UniqueConstraint(fields=['empresa', 'chave_envio'], condition=Q(chave_envio__isnull=False),
+                                    name='proposta_chave_envio_unica'),
+            # Chave que o valor validado referencia (FK composta): o valor é da mesma feição, fazenda e empresa da proposta.
+            models.UniqueConstraint(fields=['id', 'empresa', 'fazenda', 'feicao'], name='proposta_chave_composta'),
+        ]
+
+
+class ValorAtributoValidado(models.Model):
+    """Valor oficial de um atributo da feição, gravado quando a proposta é validada (spec 017, R38 e R40; aceite 26). Append-only
+    (C6: `SELECT, INSERT`): a validação é linha nova, ligada à proposta de origem. Não altera `Feicao.valores` (R38). Fonte e
+    método vêm do atributo esperado no momento da validação; vazios quando o esquema não os informa (ausente, não zero)."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    feicao = models.ForeignKey(Feicao, on_delete=models.PROTECT, related_name='valores_atributo_validado')
+    nome_atributo = models.CharField(max_length=100)
+    valor = models.JSONField()
+    fonte = models.CharField(max_length=300, blank=True, default='')
+    metodo = models.CharField(max_length=300, blank=True, default='')
+    proposta = models.ForeignKey(PropostaAtributo, on_delete=models.PROTECT, related_name='valor_validado')
+    validado_por_id = models.BigIntegerField()
+    validado_em = models.DateTimeField(auto_now_add=True)
+
+    empresa_id: int
+    fazenda_id: int
+    feicao_id: int
+    proposta_id: int
+
+    class Meta:
+        db_table = 'catalogo_valor_atributo_validado'
+        constraints = [
+            models.UniqueConstraint(fields=['proposta'], name='valor_validado_unico_por_proposta'),
+        ]
+
+
+class LoteEdicao(models.Model):
+    """Lote de edição em massa de um atributo (spec 017, R47 a R50; fase 7b). Agrupa uma proposta por feição (R50: cada uma
+    tem histórico e conflito próprios). Append-only (C6: `SELECT, INSERT, UPDATE`, sem DELETE). Quem propôs o lote é
+    `criado_por_id`; a validação do lote não aceita ninguém que o propôs (R48, `decidir_proposta`)."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    versao = models.ForeignKey(VersaoCamada, on_delete=models.PROTECT, related_name='+')
+    nome_atributo = models.CharField(max_length=100)
+    total_feicoes = models.PositiveIntegerField()
+    # Sem FK: quem propõe é pessoa, pelo id (convenção do catálogo, como em `PropostaAtributo`).
+    criado_por_id = models.BigIntegerField()
+    criado_em = models.DateTimeField(auto_now_add=True)
+    # Chave de envio do cliente: o reenvio da mesma chave, da mesma pessoa, devolve o lote gravado (molde de `PropostaAtributo`).
+    chave_envio = models.UUIDField(null=True, blank=True, editable=False)
+
+    empresa_id: int
+    fazenda_id: int
+    versao_id: int
+
+    class Meta:
+        db_table = 'catalogo_lote_edicao'
+        constraints = [
+            models.CheckConstraint(condition=Q(total_feicoes__gte=1), name='lote_total_positivo'),
+            models.UniqueConstraint(fields=['empresa', 'chave_envio'], condition=Q(chave_envio__isnull=False),
+                                    name='lote_chave_envio_unica'),
+            # Chave que a proposta referencia (FK composta): a proposta é do mesmo lote, fazenda e empresa.
+            models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='lote_chave_composta'),
+        ]

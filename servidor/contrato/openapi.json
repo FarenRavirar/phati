@@ -3892,6 +3892,365 @@
         ]
       }
     },
+    "/api/v1/feicoes/{feicao_id}/atributos/{nome}/historico": {
+      "get": {
+        "operationId": "catalogo_api_historico_atributo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "feicao_id",
+            "required": true,
+            "schema": {
+              "title": "Feicao Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "nome",
+            "required": true,
+            "schema": {
+              "title": "Nome",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Historico Atributo",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/feicoes/{feicao_id}/propostas": {
+      "post": {
+        "operationId": "catalogo_api_propor_atributo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "feicao_id",
+            "required": true,
+            "schema": {
+              "title": "Feicao Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "chave_envio": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Chave Envio"
+                  },
+                  "nome": {
+                    "title": "Nome",
+                    "type": "string"
+                  },
+                  "valor": {
+                    "title": "Valor"
+                  }
+                },
+                "required": [
+                  "nome",
+                  "valor"
+                ],
+                "title": "EntradaProposta",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Propor Atributo",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/lotes-edicao": {
+      "post": {
+        "operationId": "catalogo_api_propor_lote_edicao",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "chave_envio": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Chave Envio"
+                  },
+                  "feicao_ids": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "title": "Feicao Ids",
+                    "type": "array"
+                  },
+                  "nome": {
+                    "title": "Nome",
+                    "type": "string"
+                  },
+                  "valor": {
+                    "title": "Valor"
+                  }
+                },
+                "required": [
+                  "feicao_ids",
+                  "nome",
+                  "valor"
+                ],
+                "title": "EntradaLoteEdicao",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Propor Lote Edicao",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/lotes-edicao/{lote_id}/decisao": {
+      "post": {
+        "operationId": "catalogo_api_decidir_lote_edicao",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lote_id",
+            "required": true,
+            "schema": {
+              "title": "Lote Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "itens": {
+                    "items": {
+                      "$ref": "#/components/schemas/ItemDecisaoLote"
+                    },
+                    "title": "Itens",
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "itens"
+                ],
+                "title": "EntradaDecisaoLote",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Decidir Lote Edicao",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
     "/api/v1/permissoes": {
       "get": {
         "operationId": "permissao_api_listar_permissoes",
@@ -4154,6 +4513,98 @@
         "summary": "Redefinir Senha",
         "tags": [
           "permissao"
+        ]
+      }
+    },
+    "/api/v1/propostas/{proposta_id}/decisao": {
+      "post": {
+        "operationId": "catalogo_api_decidir_atributo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "proposta_id",
+            "required": true,
+            "schema": {
+              "title": "Proposta Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "aceitar": {
+                    "title": "Aceitar",
+                    "type": "boolean"
+                  },
+                  "justificativa": {
+                    "default": "",
+                    "title": "Justificativa",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "aceitar"
+                ],
+                "title": "EntradaDecisao",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Decidir Atributo",
+        "tags": [
+          "catalogo"
         ]
       }
     },
