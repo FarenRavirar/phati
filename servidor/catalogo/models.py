@@ -907,3 +907,71 @@ class VinculoDocumentoFeicao(models.Model):
         constraints = [
             models.UniqueConstraint(fields=['documento', 'feicao'], name='vinculo_documento_feicao_unico'),
         ]
+
+
+# Fase 4 (spec 017, T4.1): sistema é dado, guardado em coluna com CHECK (plan §Modelo de dados), não constante de código.
+SISTEMAS_CERTIFICACAO = ('SIGEF', 'SNCI')
+SISTEMAS_CRUZAMENTO = ('SIGEF', 'CAR')
+SITUACOES_CERTIFICACAO = ('identificada', 'nao_identificada_apos_consulta', 'pendente_verificacao')
+SHA256 = r'^[0-9a-f]{64}$'
+
+
+class CertificacaoFundiaria(models.Model):
+    """Registro manual de certificação de uma matrícula em um sistema (spec 017, R23 a R25; T4.1 e T4.2). Append-only (C6:
+    `SELECT, INSERT`): cada registro é uma linha nova, então o histórico fica. Cada sistema tem a própria linha; registrar um
+    não altera o outro (R24). "Não identificada após consulta" exige data da consulta e fonte (CHECK abaixo); "pendente" não."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    feicao = models.ForeignKey(Feicao, on_delete=models.PROTECT, related_name='certificacoes')
+    sistema = models.CharField(max_length=10, choices=[(s, s) for s in SISTEMAS_CERTIFICACAO])
+    codigo = models.CharField(max_length=100, blank=True, default='')
+    area_certificada = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True)
+    situacao = models.CharField(max_length=30, choices=[(s, s) for s in SITUACOES_CERTIFICACAO])
+    data_consulta = models.DateField(null=True, blank=True)
+    fonte = models.CharField(max_length=300, blank=True, default='')
+    registrada_por_id = models.BigIntegerField(null=True, blank=True)
+    registrada_em = models.DateTimeField(auto_now_add=True)
+
+    empresa_id: int
+    fazenda_id: int
+    feicao_id: int
+
+    class Meta:
+        db_table = 'catalogo_certificacao_fundiaria'
+        constraints = [
+            models.CheckConstraint(condition=Q(sistema__in=list(SISTEMAS_CERTIFICACAO)), name='certificacao_sistema_conhecido'),
+            models.CheckConstraint(condition=Q(situacao__in=list(SITUACOES_CERTIFICACAO)),
+                                   name='certificacao_situacao_conhecida'),
+            models.CheckConstraint(
+                condition=~Q(situacao='nao_identificada_apos_consulta')
+                | (Q(data_consulta__isnull=False) & Q(fonte__regex=REGEX_NAO_VAZIO)),
+                name='certificacao_nao_identificada_exige_data_e_fonte'),
+            models.CheckConstraint(condition=Q(area_certificada__isnull=True) | Q(area_certificada__gte=0),
+                                   name='certificacao_area_nao_negativa'),
+        ]
+
+
+class CruzamentoGeometria(models.Model):
+    """Resultado de um cruzamento de geometria por upload (spec 017, R26 e R54; T4.3 e T4.3a). Append-only (C6). Guarda o
+    original no disco privado (`catalogo/original.py`, sem rota de download; MÉDIO-9) e só o apontamento: a geometria da
+    `Feicao` não muda. `sistema` é SIGEF ou CAR (dado, com CHECK)."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    feicao = models.ForeignKey(Feicao, on_delete=models.PROTECT, related_name='cruzamentos')
+    sistema = models.CharField(max_length=10, choices=[(s, s) for s in SISTEMAS_CRUZAMENTO])
+    arquivo_interno = models.CharField(max_length=36)
+    sha256 = models.CharField(max_length=64)
+    resultado = models.JSONField(default=dict)
+    executado_por_id = models.BigIntegerField(null=True, blank=True)
+    executado_em = models.DateTimeField(auto_now_add=True)
+
+    empresa_id: int
+    fazenda_id: int
+    feicao_id: int
+
+    class Meta:
+        db_table = 'catalogo_cruzamento_geometria'
+        constraints = [
+            models.CheckConstraint(condition=Q(sistema__in=list(SISTEMAS_CRUZAMENTO)), name='cruzamento_sistema_conhecido'),
+            models.CheckConstraint(condition=Q(sha256__regex=SHA256), name='cruzamento_sha256'),
+        ]

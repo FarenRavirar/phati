@@ -3112,7 +3112,87 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "area_certificada": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Area Certificada"
+                  },
+                  "codigo": {
+                    "default": "",
+                    "title": "Codigo",
+                    "type": "string"
+                  },
+                  "data_consulta": {
+                    "anyOf": [
+                      {
+                        "format": "date",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Data Consulta"
+                  },
+                  "feicao_id": {
+                    "title": "Feicao Id",
+                    "type": "integer"
+                  },
+                  "fonte": {
+                    "default": "",
+                    "title": "Fonte",
+                    "type": "string"
+                  },
+                  "sistema": {
+                    "title": "Sistema",
+                    "type": "string"
+                  },
+                  "situacao": {
+                    "title": "Situacao",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "feicao_id",
+                  "sistema",
+                  "situacao"
+                ],
+                "title": "EntradaCertificacao",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -3124,6 +3204,18 @@
               }
             },
             "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
           }
         },
         "security": [
@@ -3135,6 +3227,119 @@
           }
         ],
         "summary": "Registrar Certificacao",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/fazendas/{fazenda_id}/cruzamentos": {
+      "post": {
+        "operationId": "catalogo_api_cruzamento_enviar",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fazenda_id",
+            "required": true,
+            "schema": {
+              "title": "Fazenda Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "arquivo": {
+                    "anyOf": [
+                      {
+                        "format": "binary",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Arquivo"
+                  },
+                  "feicao_id": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Feicao Id"
+                  },
+                  "sistema": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Sistema"
+                  }
+                },
+                "title": "MultiPartBodyParams",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Cruzamento Enviar",
         "tags": [
           "catalogo"
         ]

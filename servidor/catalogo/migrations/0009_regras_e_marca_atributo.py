@@ -23,6 +23,9 @@
 # Fase 3 (T3.1, 2026-12-10; mesma 0009, ainda não deployada): acrescenta `catalogo_vinculo_documento_feicao` (SELECT, INSERT;
 # RLS por fazenda; FKs compostas com documento e feição, cada uma com `(id, empresa_id, fazenda_id)`) e a chave composta
 # `feicao_chave_composta` em `catalogo_feicao`. Só aditivo: nenhuma coluna ou tabela existente muda.
+# Fase 4 (T4.1, 2026-12-11; mesma 0009, ainda não deployada: o SHA 7c39b1e não a contém): acrescenta
+# `catalogo_certificacao_fundiaria` (CHECK: não identificada após consulta exige data da consulta e fonte) e
+# `catalogo_cruzamento_geometria` (coluna `sistema`, SIGEF ou CAR), ambas SELECT, INSERT, RLS por fazenda e FKs compostas.
 
 import importlib
 import re
@@ -63,9 +66,13 @@ TABELA_RESULTADO = 'catalogo_resultado_regra'
 TABELA_EXCECAO = 'catalogo_excecao_regra'
 # Fase 3 (spec 017, T3.1): vínculo de anexo (016) a feição, append-only (C6), na fazenda do vínculo.
 TABELA_VINCULO = 'catalogo_vinculo_documento_feicao'
+# Fase 4 (spec 017, T4.1): certificação fundiária por matrícula e cruzamento de geometria, append-only (C6).
+TABELA_CERTIFICACAO = 'catalogo_certificacao_fundiaria'
+TABELA_CRUZAMENTO = 'catalogo_cruzamento_geometria'
 TABELAS_NOVAS = (
     TABELA_REGRA, TABELA_MARCA, TABELA_ESQUEMA, TABELA_ATRIBUTO_ESPERADO, TABELA_MAPEAMENTO,
     TABELA_PAR, TABELA_EXECUCAO, TABELA_RESULTADO, TABELA_EXCECAO, TABELA_VINCULO,
+    TABELA_CERTIFICACAO, TABELA_CRUZAMENTO,
 )
 # Políticas de escrita (`escopo`) que fogem da regra da empresa. As demais tabelas novas seguem `EMPRESA_POLITICA`.
 ESCRITA_POR_TABELA = {
@@ -73,6 +80,8 @@ ESCRITA_POR_TABELA = {
     TABELA_EXCECAO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_RESULTADO: POLITICA_ESCRITA_DO_RESULTADO,
     TABELA_VINCULO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_CERTIFICACAO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_CRUZAMENTO: POLITICA_ESCRITA_POR_FAZENDA,
 }
 # Leitura (`leitura`) de registro vinculado à fazenda segue o escopo da fazenda, igual à escrita (Codex P1, PR 163): quem
 # tem só a F1 não lê execução, resultado nem exceção da F2 da mesma empresa. O resto segue `POLITICA_LEITURA` (cadastro da
@@ -82,6 +91,8 @@ LEITURA_POR_TABELA = {
     TABELA_EXCECAO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_RESULTADO: POLITICA_ESCRITA_DO_RESULTADO,
     TABELA_VINCULO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_CERTIFICACAO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_CRUZAMENTO: POLITICA_ESCRITA_POR_FAZENDA,
 }
 # Grants por tabela (C6, R44, plan.md §Modelo de dados). Nenhuma tabela ganha DELETE.
 GRANTS = {
@@ -90,6 +101,7 @@ GRANTS = {
     TABELA_MAPEAMENTO: ('SELECT', 'INSERT', 'UPDATE'),
     TABELA_PAR: ('SELECT', 'INSERT', 'UPDATE'), TABELA_EXECUCAO: ('SELECT', 'INSERT'), TABELA_RESULTADO: ('SELECT', 'INSERT'),
     TABELA_EXCECAO: ('SELECT', 'INSERT'), TABELA_VINCULO: ('SELECT', 'INSERT'),
+    TABELA_CERTIFICACAO: ('SELECT', 'INSERT'), TABELA_CRUZAMENTO: ('SELECT', 'INSERT'),
 }
 # (filho, nome, colunas do filho, pai, colunas do pai). Chaves do pai: as UNIQUE de 0001 e 0007.
 CHAVES_COMPOSTAS = (
@@ -129,6 +141,13 @@ CHAVES_COMPOSTAS = (
     (TABELA_VINCULO, 'vinculo_documento_da_fazenda', '(documento_id, empresa_id, fazenda_id)', 'catalogo_documento',
      '(id, empresa_id, fazenda_id)'),
     (TABELA_VINCULO, 'vinculo_feicao_da_fazenda', '(feicao_id, empresa_id, fazenda_id)', 'catalogo_feicao',
+     '(id, empresa_id, fazenda_id)'),
+    # Fase 4 (T4.1): matrícula e fazenda de cada certificação e cruzamento são as da própria linha (FK composta).
+    (TABELA_CERTIFICACAO, 'certificacao_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
+    (TABELA_CERTIFICACAO, 'certificacao_feicao_da_fazenda', '(feicao_id, empresa_id, fazenda_id)', 'catalogo_feicao',
+     '(id, empresa_id, fazenda_id)'),
+    (TABELA_CRUZAMENTO, 'cruzamento_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
+    (TABELA_CRUZAMENTO, 'cruzamento_feicao_da_fazenda', '(feicao_id, empresa_id, fazenda_id)', 'catalogo_feicao',
      '(id, empresa_id, fazenda_id)'),
 )
 NOME_CATEGORIA_PESSOAL = 'Dado pessoal'
@@ -798,6 +817,65 @@ class Migration(migrations.Migration):
         migrations.AddConstraint(
             model_name='vinculodocumentofeicao',
             constraint=models.UniqueConstraint(fields=('documento', 'feicao'), name='vinculo_documento_feicao_unico'),
+        ),
+        # Fase 4 (T4.1): certificação por matrícula e cruzamento de geometria. As FKs compostas ficam em `_chaves_compostas`.
+        migrations.CreateModel(
+            name='CertificacaoFundiaria',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('sistema', models.CharField(choices=[('SIGEF', 'SIGEF'), ('SNCI', 'SNCI')], max_length=10)),
+                ('codigo', models.CharField(blank=True, default='', max_length=100)),
+                ('area_certificada', models.DecimalField(blank=True, decimal_places=4, max_digits=18, null=True)),
+                ('situacao', models.CharField(choices=[('identificada', 'identificada'), ('nao_identificada_apos_consulta', 'nao_identificada_apos_consulta'), ('pendente_verificacao', 'pendente_verificacao')], max_length=30)),
+                ('data_consulta', models.DateField(blank=True, null=True)),
+                ('fonte', models.CharField(blank=True, default='', max_length=300)),
+                ('registrada_por_id', models.BigIntegerField(blank=True, null=True)),
+                ('registrada_em', models.DateTimeField(auto_now_add=True)),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
+                ('feicao', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='certificacoes', to='catalogo.feicao')),
+            ],
+            options={'db_table': TABELA_CERTIFICACAO},
+        ),
+        migrations.AddConstraint(
+            model_name='certificacaofundiaria',
+            constraint=models.CheckConstraint(condition=Q(sistema__in=['SIGEF', 'SNCI']), name='certificacao_sistema_conhecido'),
+        ),
+        migrations.AddConstraint(
+            model_name='certificacaofundiaria',
+            constraint=models.CheckConstraint(condition=Q(situacao__in=['identificada', 'nao_identificada_apos_consulta', 'pendente_verificacao']), name='certificacao_situacao_conhecida'),
+        ),
+        migrations.AddConstraint(
+            model_name='certificacaofundiaria',
+            constraint=models.CheckConstraint(condition=~Q(situacao='nao_identificada_apos_consulta') | (Q(data_consulta__isnull=False) & Q(fonte__regex=REGEX_NAO_VAZIO)), name='certificacao_nao_identificada_exige_data_e_fonte'),
+        ),
+        migrations.AddConstraint(
+            model_name='certificacaofundiaria',
+            constraint=models.CheckConstraint(condition=Q(area_certificada__isnull=True) | Q(area_certificada__gte=0), name='certificacao_area_nao_negativa'),
+        ),
+        migrations.CreateModel(
+            name='CruzamentoGeometria',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('sistema', models.CharField(choices=[('SIGEF', 'SIGEF'), ('CAR', 'CAR')], max_length=10)),
+                ('arquivo_interno', models.CharField(max_length=36)),
+                ('sha256', models.CharField(max_length=64)),
+                ('resultado', models.JSONField(default=dict)),
+                ('executado_por_id', models.BigIntegerField(blank=True, null=True)),
+                ('executado_em', models.DateTimeField(auto_now_add=True)),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
+                ('feicao', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='cruzamentos', to='catalogo.feicao')),
+            ],
+            options={'db_table': TABELA_CRUZAMENTO},
+        ),
+        migrations.AddConstraint(
+            model_name='cruzamentogeometria',
+            constraint=models.CheckConstraint(condition=Q(sistema__in=['SIGEF', 'CAR']), name='cruzamento_sistema_conhecido'),
+        ),
+        migrations.AddConstraint(
+            model_name='cruzamentogeometria',
+            constraint=models.CheckConstraint(condition=Q(sha256__regex=r'^[0-9a-f]{64}$'), name='cruzamento_sha256'),
         ),
         migrations.RunPython(_chaves_compostas, _desfazer_chaves_compostas),
         migrations.RunPython(_politicas_e_grants, _desfazer_politicas_e_grants),
