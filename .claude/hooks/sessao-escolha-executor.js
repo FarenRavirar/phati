@@ -30,7 +30,8 @@ function contexto(padrao) {
   return 'Regra do projeto (CLAUDE.md, decisão do mantenedor): antes de qualquer trabalho neste chat, '
     + `o orquestrador pergunta por AskUserQuestion: "${gate.PERGUNTA_EXECUTOR_CHAT}", com as opções nesta ordem: ${opcoes}. `
     + 'Junto da pergunta, a regra pede PushNotification com status "proactive". '
-    + 'Se o primeiro prompt do mantenedor já definir o executor (frase "use X"), não pergunte. '
+    + 'Se o primeiro prompt do mantenedor já definir o executor do chat ("X como padrão", "defina X como padrão"), não pergunte. '
+    + '"use X" sozinho é pedido de tarefa única e não dispensa a pergunta. '
     + 'A resposta grava o padrão do chat pelo hook executor-padrao-gate.';
 }
 

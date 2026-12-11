@@ -8,6 +8,9 @@
 // Estado: ${HOME}/.claude/state/executor-padrao/<session_id>.json
 //   { "padrao": "deepseek"|"haiku"|"codex"|"gemini-ph"|"gemini-tati"|null, "pedido_tarefa": ...|null }
 // Executor efetivo = pedido_tarefa || padrao. Sem nenhum, o hook permite tudo.
+// Arquivo ausente = sessão sem padrão. Arquivo existente e ilegível (JSON quebrado) = fail-closed:
+// o PreToolUse nega chamada a executor até o mantenedor gravar o padrão de novo.
+// Gravação é atômica (temporário + rename) e sob trava por sessão (<estado>.lock).
 //
 // session_id ausente ou fora de [A-Za-z0-9_-]: não grava e não bloqueia (o id
 // vira nome de arquivo, então o filtro também barra travessia de caminho).
@@ -18,6 +21,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
@@ -154,30 +158,102 @@ function caminhoEstado(home, sessionId) {
   return path.join(home, '.claude', 'state', 'executor-padrao', `${sessionId}.json`);
 }
 
+// Arquivo ausente é sessão sem padrão. Arquivo que existe e não lê como objeto JSON é
+// `invalido: true`: o PreToolUse nega chamada a executor (fail-closed), em vez de liberar tudo.
 function lerEstado(caminho) {
+  let bruto;
   try {
-    const dados = JSON.parse(fs.readFileSync(caminho, 'utf8'));
-    return {
-      padrao: VALIDOS.has(dados && dados.padrao) ? dados.padrao : null,
-      pedido_tarefa: VALIDOS.has(dados && dados.pedido_tarefa) ? dados.pedido_tarefa : null,
-      // Estado antigo, sem o campo, lê como false.
-      espera: Boolean(dados && dados.espera === true),
-    };
-  } catch {
-    return { padrao: null, pedido_tarefa: null, espera: false };
+    bruto = fs.readFileSync(caminho, 'utf8');
+  } catch (erro) {
+    if (erro.code === 'ENOENT') return { padrao: null, pedido_tarefa: null, espera: false };
+    return { padrao: null, pedido_tarefa: null, espera: false, invalido: true };
   }
+  let dados;
+  try {
+    dados = JSON.parse(bruto);
+  } catch {
+    return { padrao: null, pedido_tarefa: null, espera: false, invalido: true };
+  }
+  if (!dados || typeof dados !== 'object' || Array.isArray(dados)) {
+    return { padrao: null, pedido_tarefa: null, espera: false, invalido: true };
+  }
+  return {
+    padrao: VALIDOS.has(dados.padrao) ? dados.padrao : null,
+    pedido_tarefa: VALIDOS.has(dados.pedido_tarefa) ? dados.pedido_tarefa : null,
+    // Estado antigo, sem o campo, lê como false.
+    espera: dados.espera === true,
+  };
 }
 
+// Escrita atômica: grava num arquivo temporário da mesma pasta e troca pelo definitivo
+// (rename). Falha é avisada em stderr e devolve false; não derruba o hook.
 function salvarEstado(caminho, estado) {
+  const temporario = `${caminho}.${randomUUID()}.tmp`;
   try {
     fs.mkdirSync(path.dirname(caminho), { recursive: true });
-    fs.writeFileSync(caminho, JSON.stringify({
+    fs.writeFileSync(temporario, JSON.stringify({
       padrao: estado.padrao ?? null,
       pedido_tarefa: estado.pedido_tarefa ?? null,
       espera: estado.espera === true,
     }));
+    fs.renameSync(temporario, caminho);
+    return true;
+  } catch (erro) {
+    try { fs.rmSync(temporario, { force: true }); } catch { /* sem temporário para limpar */ }
+    process.stderr.write(`executor-padrao-gate: falha ao gravar o estado da sessão (${erro.code || erro.message}); o padrão pode não valer\n`);
+    return false;
+  }
+}
+
+// Trava por sessão: arquivo `<estado>.lock` criado com 'wx' (falha se existe). Espera curta
+// entre tentativas, com teto; trava com mais de TRAVA_VELHA_MS é de processo morto e expira.
+const TRAVA_TENTATIVAS = 100;
+const TRAVA_ESPERA_MS = 20;
+const TRAVA_VELHA_MS = 10000;
+
+function esperarMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function adquirirTrava(caminho, { tentativas, esperaMs }) {
+  const trava = `${caminho}.lock`;
+  try {
+    fs.mkdirSync(path.dirname(caminho), { recursive: true });
   } catch {
-    // falha de escrita não pode derrubar a sessão
+    return null; // pasta sem acesso: a gravação também falharia, e ela avisa
+  }
+  for (let i = 0; i < tentativas; i += 1) {
+    try {
+      fs.closeSync(fs.openSync(trava, 'wx'));
+      return trava;
+    } catch (erro) {
+      if (erro.code !== 'EEXIST') return null;
+      try {
+        if (Date.now() - fs.statSync(trava).mtimeMs > TRAVA_VELHA_MS) fs.rmSync(trava, { force: true });
+      } catch { /* sumiu entre o teste e o stat: tenta de novo */ }
+      esperarMs(esperaMs);
+    }
+  }
+  return null;
+}
+
+// Leitura, mudança e gravação do estado sob a trava da sessão. `mudar` recebe o estado
+// atual e devolve o novo, ou null para não gravar. Devolve false se não gravou.
+function atualizarComTrava(caminho, mudar, opcoes = {}) {
+  const trava = adquirirTrava(caminho, {
+    tentativas: opcoes.tentativas ?? TRAVA_TENTATIVAS,
+    esperaMs: opcoes.esperaMs ?? TRAVA_ESPERA_MS,
+  });
+  if (!trava) {
+    process.stderr.write('executor-padrao-gate: estado da sessão indisponível (trava ocupada ou pasta sem acesso); esta atualização não foi gravada\n');
+    return false;
+  }
+  try {
+    const novo = mudar(lerEstado(caminho));
+    if (novo === null) return true;
+    return salvarEstado(caminho, novo);
+  } finally {
+    fs.rmSync(trava, { force: true });
   }
 }
 
@@ -264,10 +340,10 @@ function processarPrompt(entrada, home) {
   if (!ehFalaDoMantenedor(entrada.prompt)) return;
   const delta = interpretarPrompt(entrada.prompt);
   const espera = esperaNoPrompt(entrada.prompt);
-  const caminho = caminhoEstado(home, entrada.session_id);
-  const atual = lerEstado(caminho);
-  if (!delta.mudou && atual.espera === espera) return;
-  salvarEstado(caminho, atualizarEstado(atual, { ...delta, espera }));
+  atualizarComTrava(caminhoEstado(home, entrada.session_id), (atual) => {
+    if (!delta.mudou && atual.espera === espera) return null;
+    return atualizarEstado(atual, { ...delta, espera });
+  });
 }
 
 // Divide a linha de comando imitando o shell: respeita aspas simples/duplas e
@@ -508,12 +584,21 @@ function decidirAskUserQuestion(input, efetivo, janela, home) {
 
 // Espera do mantenedor: nega acionar executor (Agent executor/ajudante-haiku e wrapper
 // externo pelo Bash). Subagente em andamento (agent_id) não é afetado.
-function bloqueadaPelaEspera(entrada, input) {
-  if (entrada.agent_id) return false;
+function chamadaDeExecutor(entrada, input) {
   if (entrada.tool_name === 'Agent') return input.subagent_type === 'executor' || input.subagent_type === 'ajudante-haiku';
   if (entrada.tool_name === 'Bash') return analisarInvocacoes(input.command).length > 0;
   return false;
 }
+
+function bloqueadaPelaEspera(entrada, input) {
+  if (entrada.agent_id) return false;
+  return chamadaDeExecutor(entrada, input);
+}
+
+// Estado existente e ilegível: não se sabe o padrão, então nega acionar executor até o
+// mantenedor gravar de novo (um prompt com "X como padrão"). Fail-closed.
+const MSG_ESTADO_INVALIDO = 'o arquivo de estado desta sessão está ilegível, então não dá para saber o executor padrão; '
+  + 'não acione executor. Peça ao mantenedor que defina o padrão de novo (ex.: "Haiku como padrão").';
 
 function decidirPreToolUse(entrada, estado, home, agora) {
   if (!entrada || typeof entrada !== 'object') return null;
@@ -523,6 +608,8 @@ function decidirPreToolUse(entrada, estado, home, agora) {
   const janela = calcularJanelaPico(agora ?? process.env.PHATI_AGORA_UTC);
 
   if (estado && estado.espera === true && bloqueadaPelaEspera(entrada, input)) return ESPERA_MSG;
+
+  if (estado && estado.invalido === true && chamadaDeExecutor(entrada, input)) return MSG_ESTADO_INVALIDO;
 
   // A trava do pico vale mesmo sem executor padrão definido.
   if (entrada.tool_name === 'Bash') {
@@ -601,11 +688,10 @@ function gravarRespostaPico(home, perguntas, respostas) {
 // Resposta "Esperar..." liga a espera; outra resposta desliga. Grava só se mudou.
 function gravarEspera(entrada, home, respostas) {
   if (!sessaoValida(entrada.session_id)) return;
-  const caminho = caminhoEstado(home, entrada.session_id);
-  const atual = lerEstado(caminho);
   const espera = respostaEsperaAtiva(respostas);
-  if (atual.espera === espera) return;
-  salvarEstado(caminho, atualizarEstado(atual, { espera }));
+  atualizarComTrava(caminhoEstado(home, entrada.session_id), (atual) => (
+    atual.espera === espera ? null : atualizarEstado(atual, { espera })
+  ));
 }
 
 // Pergunta de escolha do executor no início do chat (hook sessao-escolha-executor.js).
@@ -625,8 +711,8 @@ function gravarPadraoEscolhido(entrada, home, perguntas, respostas) {
   if (!perguntas.some((q) => q && q.question === PERGUNTA_EXECUTOR_CHAT)) return;
   const escolha = respostas[PERGUNTA_EXECUTOR_CHAT];
   if (typeof escolha !== 'string' || !Object.prototype.hasOwnProperty.call(OPCOES_EXECUTOR_CHAT, escolha)) return;
-  const caminho = caminhoEstado(home, entrada.session_id);
-  salvarEstado(caminho, atualizarEstado(lerEstado(caminho), { padrao: OPCOES_EXECUTOR_CHAT[escolha] }));
+  const padrao = OPCOES_EXECUTOR_CHAT[escolha];
+  atualizarComTrava(caminhoEstado(home, entrada.session_id), (atual) => atualizarEstado(atual, { padrao }));
 }
 
 function processarPostToolUse(entrada, home) {
@@ -641,8 +727,10 @@ function processarPostToolUse(entrada, home) {
     gravarRespostaPico(home, picoPerguntas, respostas);
     return;
   }
+  const escolhaDeExecutor = perguntas.some((q) => q && q.question === PERGUNTA_EXECUTOR_CHAT);
   gravarPadraoEscolhido(entrada, home, perguntas, respostas);
-  gravarEspera(entrada, home, respostas);
+  // Resposta à escolha do executor não mexe na espera: a espera ativa segue até o próximo prompt.
+  if (!escolhaDeExecutor) gravarEspera(entrada, home, respostas);
 }
 
 function executar(entrada) {
@@ -672,6 +760,8 @@ module.exports = {
   caminhoEstado,
   lerEstado,
   salvarEstado,
+  atualizarEstado,
+  atualizarComTrava,
   calcularJanelaPico,
   dirEstadoPico,
   janelaPicoAprovada,

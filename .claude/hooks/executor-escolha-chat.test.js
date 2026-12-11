@@ -93,3 +93,12 @@ test('payload quebrado sai com 0 e não grava', () => {
   assert.equal(r.stdout, '');
   assert.equal(fs.existsSync(path.join(home, '.claude', 'state', 'executor-padrao')), false);
 });
+
+test('resposta à escolha do executor grava o padrão e não cancela a espera ativa', () => {
+  const home = homeTemp();
+  rodar({ hook_event_name: 'UserPromptSubmit', session_id: ID, prompt: 'esperar' }, home);
+  const r = rodar(respostaEscolha(PERGUNTA, 'DeepSeek'), home);
+  assert.equal(r.status, 0, r.stderr);
+  const estado = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'state', 'executor-padrao', `${ID}.json`), 'utf8'));
+  assert.deepEqual(estado, { padrao: 'deepseek', pedido_tarefa: null, espera: true });
+});

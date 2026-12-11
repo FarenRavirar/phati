@@ -71,3 +71,10 @@ test('estado quebrado conta como sem padrão e volta à pergunta', () => {
   gravarEstado(home, 'sess-c', '{quebrado');
   assert.match(rodar(JSON.stringify({ session_id: 'sess-c' }), home), /Qual executor usar neste chat\?/);
 });
+
+test('"use X" simples não dispensa a pergunta; só "X como padrão" dispensa', () => {
+  const contexto = rodar(JSON.stringify({ session_id: 'sess-d' }), homeTemp());
+  assert.match(contexto, /"X como padrão", "defina X como padrão"/);
+  assert.match(contexto, /"use X" sozinho é pedido de tarefa única e não dispensa a pergunta/);
+  assert.doesNotMatch(contexto, /frase "use X"/);
+});

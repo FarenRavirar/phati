@@ -19,7 +19,8 @@ const EVENTOS = new Set(['SessionStart', 'SubagentStart']);
 
 const REGRA = 'Regra de resposta do projeto (decisão do mantenedor, 2026-12-11): no chat, a resposta tem no máximo '
   + '1 linha, com poucas palavras. Vocabulário preferido: "sim", "não", "seguindo", "continuando". '
-  + 'Exceções, em prosa normal: aviso de segurança, ação irreversível, pergunta ao mantenedor por AskUserQuestion '
+  + 'Exceções, em prosa normal: aviso de segurança, ação irreversível, pergunta ao mantenedor por AskUserQuestion, '
+  + 'falha (com o erro) e saída de comando ou teste com o rc citado (o orquestrador precisa da evidência), '
   + 'e texto que sai do chat (código, commit, doc, PR).';
 
 function montarSaida(evento) {

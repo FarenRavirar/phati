@@ -49,3 +49,9 @@ test('evento desconhecido ou ausente não injeta nada e sai com 0', () => {
   assert.equal(rodar('PreToolUse', '{}'), '');
   assert.equal(rodar(undefined, '{}'), '');
 });
+
+test('falha e saída de comando ou teste com rc citado são exceções em prosa normal', () => {
+  const texto = contextoDe(rodar('SubagentStart', ''));
+  assert.match(texto, /falha \(com o erro\)/);
+  assert.match(texto, /saída de comando ou teste com o rc citado/);
+});
