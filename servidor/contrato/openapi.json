@@ -354,6 +354,51 @@
         "title": "EntradaFazenda",
         "type": "object"
       },
+      "EntradaLinhaQuadro": {
+        "properties": {
+          "area_informada": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Area Informada"
+          },
+          "camada_esperada_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Camada Esperada Id"
+          },
+          "classe": {
+            "title": "Classe",
+            "type": "string"
+          },
+          "sobreposta": {
+            "default": false,
+            "title": "Sobreposta",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "classe"
+        ],
+        "title": "EntradaLinhaQuadro",
+        "type": "object"
+      },
       "EntradaNome": {
         "properties": {
           "nome": {
@@ -3521,7 +3566,67 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "estudo_id": {
+                    "title": "Estudo Id",
+                    "type": "integer"
+                  },
+                  "linhas": {
+                    "items": {
+                      "$ref": "#/components/schemas/EntradaLinhaQuadro"
+                    },
+                    "title": "Linhas",
+                    "type": "array"
+                  },
+                  "origem": {
+                    "default": "digitado",
+                    "title": "Origem",
+                    "type": "string"
+                  },
+                  "referencia": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Referencia"
+                  }
+                },
+                "required": [
+                  "estudo_id",
+                  "linhas"
+                ],
+                "title": "EntradaQuadro",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -3533,6 +3638,18 @@
               }
             },
             "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
           }
         },
         "security": [
@@ -3544,6 +3661,98 @@
           }
         ],
         "summary": "Gerenciar Quadro Areas",
+        "tags": [
+          "catalogo"
+        ]
+      }
+    },
+    "/api/v1/fazendas/{fazenda_id}/quadros-de-areas/planilha": {
+      "post": {
+        "operationId": "catalogo_api_quadro_areas_planilha",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fazenda_id",
+            "required": true,
+            "schema": {
+              "title": "Fazenda Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "arquivo": {
+                    "format": "binary",
+                    "type": "string"
+                  },
+                  "estudo_id": {
+                    "type": "string"
+                  },
+                  "referencia": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "arquivo",
+                  "estudo_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "AutenticacaoAplicativo": []
+          },
+          {
+            "AutenticacaoNavegador": []
+          }
+        ],
+        "summary": "Quadro Areas Planilha",
         "tags": [
           "catalogo"
         ]

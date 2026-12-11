@@ -1,7 +1,7 @@
 """Rotas reservadas do acervo (spec 017, T05.7; R43, R11; A17). Dado sintético.
 
-As quatro ações de R43 ainda sem serviço ganham rota já, com `pode()` no servidor (`registrar_certificacao` tem serviço
-desde a fase 4 e está em `test_fundiario.py`). Sem a ação (ou fora da empresa, ou alvo
+As ações de R43 ainda sem serviço ganham rota já, com `pode()` no servidor (`registrar_certificacao` tem serviço desde a
+fase 4 e está em `test_fundiario.py`; `gerenciar_quadro_areas` tem serviço desde a fase 5 e está em `test_quadro_areas.py`). Sem a ação (ou fora da empresa, ou alvo
 inexistente), 404 `nao_encontrado`, igual ao de inexistente, pela API e pela URL direta (é a mesma rota). Com a ação,
 404 `nao_disponivel`, porque o serviço e a tela ainda não existem. Nenhuma delas responde 403, para não revelar a ação.
 """
@@ -25,11 +25,10 @@ NAO_DISPONIVEL = {'detalhe': 'nao_disponivel'}
 INEXISTENTE = 999_999_999
 
 # (ação, caminho da rota, atributo do cenário que é o alvo). A regra do acervo é da empresa inteira (`catalogo/regras.py:150`);
-# as outras quatro são da fazenda.
+# as outras são da fazenda.
 ROTAS = [
     ('gerenciar_esquema_atributo', 'fazendas/{}/esquema-atributos', 'f1'),
     ('gerenciar_regras_acervo', 'empresas/{}/regras-acervo', 'x'),
-    ('gerenciar_quadro_areas', 'fazendas/{}/quadros-de-areas', 'f1'),
     ('definir_restricao_atributo', 'fazendas/{}/restricoes-de-atributo', 'f1'),
 ]
 ACOES = [acao for acao, _, _ in ROTAS]
@@ -57,7 +56,7 @@ def _cargo_com(cenario, nome, base, acao):
 @pytest.mark.parametrize('base', ['tecnico', 'usuario', 'curador'])
 @pytest.mark.parametrize('acao, caminho, alvo', ROTAS, ids=ACOES)
 def test_sem_a_acao_responde_404_nao_encontrado(cenario, fabrica_pessoa, conceder_direto, base, acao, caminho, alvo):
-    # Negativo R43: técnico, usuário e Curador de fábrica não têm as cinco ações novas.
+    # Negativo R43: técnico, usuário e Curador de fábrica não têm as ações novas.
     pessoa = fabrica_pessoa(f'{base} sem {acao}')
     conceder_direto(pessoa, cenario.cargos_x[base], getattr(cenario, alvo))
     resposta = _post(pessoa, _url(caminho, getattr(cenario, alvo).pk))

@@ -25,7 +25,9 @@ const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 
 const RE_COMMIT = /\b(?:commit\w*|comitar|push\w*|empurrar)\b/;
-const RE_SPECS = /phati-specs|\bspecs?\b|\.specify|\bsessoes\b|\bdocs?\b.{0,20}\b017\b/;
+// Alvo do commit é o repo phati-specs: o nome, o symlink `specs/` ou os caminhos/docs dele. `spec 017` sozinho é
+// referência de spec (toda commit do phati-dev cita a spec), não alvo; por isso não entra aqui.
+const RE_SPECS = /phati-specs|\bspecs\b|\.specify|\bsessoes\b|\bdocs?\b.{0,20}\b017\b/;
 const MOTIVO = '[sem-pergunta-commit-specs-gate] regra do mantenedor 2026-12-11: não perguntar commit/push do phati-specs; só commita specs a pedido expresso do mantenedor.';
 
 // Normaliza para comparar: sem acento, sem caixa.

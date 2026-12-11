@@ -134,7 +134,7 @@ def _lugar_do_alvo(alvo):
         return alvo.fazenda_id, getattr(alvo, 'sub_area_id', None)
     if tipo in ('Documento', 'CotaArmazenamento'):  # 016: lugar da fazenda, sem sub-área
         return alvo.fazenda_id, None
-    if tipo in ('CertificacaoFundiaria', 'CruzamentoGeometria'):  # 017 fase 4 (R42): lugar da fazenda, sem sub-área
+    if tipo in ('CertificacaoFundiaria', 'CruzamentoGeometria', 'QuadroAreas'):  # 017 fases 4 e 5 (R42): lugar da fazenda, sem sub-área
         return alvo.fazenda_id, None
     return None, None
 
