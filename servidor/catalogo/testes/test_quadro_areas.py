@@ -321,6 +321,8 @@ def test_gravacao_audita_quadro_alterado(base):
     evento = EventoAuditoria.objects.get(acao='quadro_alterado', alvo_id=quadro['quadro_id'])
     # As chaves são as da allowlist de `comum/auditoria.py` (R42): fora dela o detalhe some em silêncio.
     assert evento.detalhes == {'estudo_id': base.estudo.pk, 'versao': 1, 'contagem': 2}
+    # Lugar da fazenda do quadro (PR 169, P2): sem ele o evento some da atividade de quem só vê a fazenda.
+    assert (evento.fazenda_id, evento.sub_area_id) == (base.cenario.f1.pk, None)
 
 
 # --- T5.5: o banco recusa valor negativo mesmo fora do serviço (CHECK) ---------------------------------------------------------
