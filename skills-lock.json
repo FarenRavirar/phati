@@ -1,0 +1,37 @@
+{
+  "skills": {
+    "differential-review": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "41b93cf300a463adf697abb9467fc281fd0b6cdadee1092db8f11619e9be4362",
+      "ref": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "skillPath": "plugins/differential-review/skills/differential-review/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    },
+    "insecure-defaults": {
+      "source": "local",
+      "commit": null,
+      "skillPath": ".agents/skills/insecure-defaults/SKILL.md",
+      "fonteRef": "https://github.com/trailofbits/skills/tree/c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5/plugins/insecure-defaults",
+      "data": "2026-12-11",
+      "nota": "local, atualizar manualmente: sem SKILL.md no repositório trailofbits/skills (medido: skills add --list não lista insecure-defaults)"
+    },
+    "karpathy-guidelines": {
+      "commit": "2c606141936f1eeef17fa3043a72095b4765b9c2",
+      "computedHash": "e64131803b0a34b8c39afc11338a74f8305cf8f69f750620bdf6cb38f6865c52",
+      "ref": "2c606141936f1eeef17fa3043a72095b4765b9c2",
+      "skillPath": "skills/karpathy-guidelines/SKILL.md",
+      "source": "multica-ai/andrej-karpathy-skills",
+      "sourceType": "github"
+    },
+    "sharp-edges": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "fa36c2d4f9fa315eebcf03b4687dc760ff6b5805de69a3d2614a6b0fce695c6d",
+      "ref": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "skillPath": "plugins/sharp-edges/skills/sharp-edges/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

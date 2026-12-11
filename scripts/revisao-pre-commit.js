@@ -1,0 +1,234 @@
+#!/usr/bin/env node
+// Marcador da revisão pré-commit (AGENTS.md §Git). Liga o diff staged ao registro da revisão e às
+// versões das skills aplicadas.
+//
+// Lista e versões vêm do skills-lock.json (dinâmico: nenhuma lista de skills ou SHA no código).
+// Cada skill da lista tem origem resolvida em tempo de execução:
+//   - `.agents/skills/<skill>/SKILL.md` com entrada no lock: origem `skills-lock` (fonte e commit do
+//     lock) ou, para `source: "local"`, `local` (SHA-256 do SKILL.md, manutenção manual);
+//   - sem cópia em .agents/skills: plugin user-level em ~/.claude/plugins/installed_plugins.json
+//     com `skills/<skill>/SKILL.md` no installPath (origem `plugin-user`, gitCommitSha).
+//
+// O revisor-pre-commit (.claude/agents/revisor-pre-commit.md) roda as skills do lock sobre
+// `git diff --cached`; o hook SubagentStop chama `registrar`, que grava o SHA-256 do diff staged, as origens e a data.
+// `verificar` (gate PreToolUse e .githooks/pre-commit) libera só se o hash do stage for o do marcador,
+// zero bloqueante, e cada origem atual for a registrada (mesma fonte e mesmo SHA). Skill trocada nega.
+//
+// Uso (na raiz do repositório): node scripts/revisao-pre-commit.js verificar
+// rc 0 = ok; rc 1 = revisão ausente ou vencida; rc 2 = uso ou fora de repositório.
+// O registro (`registrar`) não tem subcomando de CLI: só o hook SubagentStop (.claude/hooks/revisor-registro-stop.js)
+// importa a função e grava o marcador.
+//
+// Chave do marcador: a raiz do repositório (o registrador não conhece a sessão).
+//
+// shortcut: o marcador prova o registro com o hash e as origens certas, não que as skills foram lidas;
+//   a leitura é disciplina do revisor. Upgrade: o revisor gravar o relatório das skills e o registro
+//   conferir o trecho.
+// shortcut: o hash cobre o stage, não a árvore. O gate nega mudança fora do stage (git diff sem
+//   --cached não vazio), o que fecha `git commit -a` e commit por caminho.
+//
+// Marcador em <git-dir>/revisao-pre-commit/<hash-do-diff>.json, gravação atômica (tmp + rename).
+// Vale por diff (o hash é o nome do arquivo), por worktree (git-dir) e não vaza entre repositórios.
+
+'use strict';
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const sha256 = (dados) => crypto.createHash('sha256').update(dados).digest('hex');
+
+function git(cwd, args) {
+  const r = spawnSync('git', args, { cwd, maxBuffer: 512 * 1024 * 1024 });
+  return { status: r.error ? -1 : r.status, out: r.stdout || Buffer.alloc(0) };
+}
+
+// Raiz real do repositório, ou null (fora de repositório).
+function raizRepo(cwd) {
+  const r = git(cwd, ['rev-parse', '--show-toplevel']);
+  if (r.status !== 0) return null;
+  return fs.realpathSync(r.out.toString('utf8').trim());
+}
+
+// Entradas do skills-lock.json (objeto skill -> entrada), ou null se ausente ou ilegível.
+function lerLock(raiz) {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(raiz, 'skills-lock.json'), 'utf8'));
+    return j && j.skills && typeof j.skills === 'object' ? j.skills : null;
+  } catch {
+    return null;
+  }
+}
+
+// Lista de skills obrigatórias = chaves do lock. Sem lock, lista vazia (o registro nega).
+function skillsObrigatorias(raiz) {
+  const lock = lerLock(raiz);
+  return lock ? Object.keys(lock) : [];
+}
+
+// Hash do que o commit vai gravar. Mesma chamada para registrar e verificar.
+function hashStaged(raiz) {
+  const r = git(raiz, ['diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv']);
+  if (r.status !== 0) return { erro: 'git diff --cached falhou' };
+  if (r.out.length === 0) return { erro: 'nada em stage' };
+  return { hash: sha256(r.out) };
+}
+
+// Mudança na árvore que não está no stage (tracked). Não vazia: o commit deixaria algo de fora.
+function mudancaForaDoStage(raiz) {
+  const r = git(raiz, ['diff', '--name-only', '--no-ext-diff']);
+  if (r.status !== 0) return { erro: 'git diff falhou' };
+  return { existe: r.out.length > 0 };
+}
+
+// Plugin user-level que traz a skill: entrada de installed_plugins.json cujo installPath tem o SKILL.md.
+function pluginUserDaSkill(skill) {
+  let registro;
+  try {
+    registro = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'plugins', 'installed_plugins.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+  for (const [chave, entradas] of Object.entries((registro && registro.plugins) || {})) {
+    for (const e of Array.isArray(entradas) ? entradas : []) {
+      if (e && e.installPath && fs.existsSync(path.join(e.installPath, 'skills', skill, 'SKILL.md'))) {
+        return { origem: 'plugin-user', fonte: chave, sha: e.gitCommitSha || null };
+      }
+    }
+  }
+  return null;
+}
+
+// Origem atual da skill: `.agents/skills` com entrada no lock, senão plugin user-level. Null se nenhuma.
+function origemDaSkill(raiz, skill) {
+  const entrada = (lerLock(raiz) || {})[skill];
+  if (!entrada) return null;
+  const skillMd = path.join(raiz, '.agents', 'skills', skill, 'SKILL.md');
+  if (fs.existsSync(skillMd)) {
+    if (entrada.source === 'local') return { origem: 'local', fonte: entrada.fonteRef || 'local', sha: sha256(fs.readFileSync(skillMd)) };
+    if (entrada.commit) return { origem: 'skills-lock', fonte: entrada.source, sha: entrada.commit, computedHash: entrada.computedHash || null };
+    return null;
+  }
+  return pluginUserDaSkill(skill);
+}
+
+// Regra mínima do conjunto de skills (não é lista: a lista é a do lock). Tem de haver karpathy-guidelines e
+// ao menos uma das três de revisão de código.
+const OBRIGATORIA_KARPATHY = 'karpathy-guidelines';
+const REVISAO_CODIGO = ['differential-review', 'sharp-edges', 'insecure-defaults'];
+
+function minimoDoLock(obrigatorias) {
+  if (!obrigatorias.includes(OBRIGATORIA_KARPATHY)) return `lock sem ${OBRIGATORIA_KARPATHY}`;
+  if (!obrigatorias.some((s) => REVISAO_CODIGO.includes(s))) return `lock sem skill de revisão (${REVISAO_CODIGO.join(', ')})`;
+  return null;
+}
+
+// Hash do skills-lock.json inteiro: mudou o lock, a revisão vence (skill atualizada → revisar de novo).
+function hashLock(raiz) {
+  try {
+    return sha256(fs.readFileSync(path.join(raiz, 'skills-lock.json')));
+  } catch {
+    return null;
+  }
+}
+
+// Marcador no git-dir do repositório: <git-dir>/revisao-pre-commit/<hash-do-diff>.json. Por hash do diff,
+// então marcador de outro diff não vale; fica no git-dir, então não vaza entre repositórios.
+function arquivoEstado(raiz, hash) {
+  const r = git(raiz, ['rev-parse', '--git-dir']);
+  if (r.status !== 0) return null;
+  const gitDir = path.resolve(raiz, r.out.toString('utf8').trim());
+  return path.join(gitDir, 'revisao-pre-commit', `${hash}.json`);
+}
+
+function registrar(raiz, { skills, bloqueantes, data = new Date().toISOString() }) {
+  if (bloqueantes !== 0) {
+    return { ok: false, motivo: `achados bloqueantes: ${bloqueantes}. Corrija e rode a revisão de novo; sem zero bloqueante não há marcador.` };
+  }
+  const obrigatorias = skillsObrigatorias(raiz);
+  if (!obrigatorias.length) return { ok: false, motivo: 'skills-lock.json ausente ou sem skills: não há lista de skills obrigatórias' };
+  const minimo = minimoDoLock(obrigatorias);
+  if (minimo) return { ok: false, motivo: minimo };
+  const faltam = obrigatorias.filter((s) => !skills.includes(s));
+  if (faltam.length) return { ok: false, motivo: `skills não aplicadas: ${faltam.join(', ')}` };
+  const origens = {};
+  const ausentes = [];
+  for (const s of obrigatorias) {
+    const o = origemDaSkill(raiz, s);
+    if (o) origens[s] = o;
+    else ausentes.push(s);
+  }
+  if (ausentes.length) return { ok: false, motivo: `skills indisponíveis (sem .agents/skills com lock nem plugin user-level): ${ausentes.join(', ')}` };
+  const fora = mudancaForaDoStage(raiz);
+  if (fora.erro) return { ok: false, motivo: fora.erro };
+  if (fora.existe) return { ok: false, motivo: 'há mudança fora do stage: rode git add antes de registrar' };
+  const h = hashStaged(raiz);
+  if (h.erro) return { ok: false, motivo: h.erro };
+  const arquivo = arquivoEstado(raiz, h.hash);
+  if (!arquivo) return { ok: false, motivo: 'git-dir não lido' };
+  fs.mkdirSync(path.dirname(arquivo), { recursive: true });
+  const tmp = `${arquivo}.${process.pid}.tmp`;
+  const conteudo = { hash: h.hash, skills: [...skills].sort(), lockHash: hashLock(raiz), origens, bloqueantes: 0, data };
+  fs.writeFileSync(tmp, `${JSON.stringify(conteudo, null, 2)}\n`);
+  fs.renameSync(tmp, arquivo);
+  return { ok: true, hash: h.hash, arquivo, origens };
+}
+
+function verificar(raiz) {
+  const obrigatorias = skillsObrigatorias(raiz);
+  if (!obrigatorias.length) return { ok: false, motivo: 'skills-lock.json ausente ou sem skills: não há lista de skills obrigatórias' };
+  const minimo = minimoDoLock(obrigatorias);
+  if (minimo) return { ok: false, motivo: minimo };
+  const fora = mudancaForaDoStage(raiz);
+  if (fora.erro) return { ok: false, motivo: fora.erro };
+  if (fora.existe) return { ok: false, motivo: 'há mudança fora do stage: rode git add antes do commit' };
+  const h = hashStaged(raiz);
+  if (h.erro) return { ok: false, motivo: h.erro };
+  const arquivo = arquivoEstado(raiz, h.hash);
+  if (!arquivo) return { ok: false, motivo: 'git-dir não lido' };
+  let estado;
+  try {
+    estado = JSON.parse(fs.readFileSync(arquivo, 'utf8'));
+  } catch (erro) {
+    return { ok: false, motivo: erro.code === 'ENOENT' ? 'sem marcador de revisão para este diff' : 'marcador de revisão ilegível' };
+  }
+  if (!estado || typeof estado !== 'object') return { ok: false, motivo: 'marcador de revisão ilegível' };
+  if (estado.hash !== h.hash) return { ok: false, motivo: 'diff mudou depois da revisão (o hash do stage não bate com o marcador)' };
+  if (estado.bloqueantes !== 0) return { ok: false, motivo: 'marcador com achados bloqueantes' };
+  if (estado.lockHash !== hashLock(raiz)) return { ok: false, motivo: 'skills-lock.json mudou depois da revisão: revise de novo' };
+  const faltam = obrigatorias.filter((s) => !(estado.skills || []).includes(s));
+  if (faltam.length) return { ok: false, motivo: `marcador sem as skills: ${faltam.join(', ')}` };
+  for (const s of obrigatorias) {
+    const atual = origemDaSkill(raiz, s);
+    const marcada = (estado.origens || {})[s];
+    if (!atual || !marcada || atual.origem !== marcada.origem || atual.sha !== marcada.sha
+      || (atual.computedHash || null) !== (marcada.computedHash || null)) {
+      return { ok: false, motivo: `skill ${s} mudou ou sumiu desde a revisão (origem, commit ou computedHash diferente do marcador)` };
+    }
+  }
+  return { ok: true };
+}
+
+function main(argv) {
+  const [sub, ...resto] = argv;
+  const raiz = raizRepo(process.cwd());
+  if (!raiz) {
+    console.error('revisão pré-commit: fora de repositório git');
+    return 2;
+  }
+  if (sub === 'verificar') {
+    const r = verificar(raiz);
+    console.log(r.ok ? 'revisão pré-commit: ok' : `revisão pré-commit: ${r.motivo}`);
+    return r.ok ? 0 : 1;
+  }
+  console.error('uso: node scripts/revisao-pre-commit.js verificar');
+  return 2;
+}
+
+if (require.main === module) {
+  process.exitCode = main(process.argv.slice(2));
+}
+
+module.exports = { lerLock, skillsObrigatorias, minimoDoLock, raizRepo, hashStaged, origemDaSkill, registrar, verificar, arquivoEstado, hashLock };
