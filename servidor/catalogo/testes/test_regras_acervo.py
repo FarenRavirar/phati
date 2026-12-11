@@ -150,6 +150,15 @@ def test_tecnico_com_gerenciar_regras_cria_padrao_pessoal_mas_nao_regra_de_erro(
                     severidade='alerta_de_regra')  # negativo: regra de atributo é de base administrador
 
 
+def test_tecnico_sem_gerenciar_regras_nao_cria_padrao_pessoal(cenario, fabrica_pessoa, conceder_direto):
+    # Negativo (R43, T6.2): técnico com `ver` na empresa e sem `gerenciar_regras_acervo` não cria padrão pessoal.
+    tecnico = fabrica_pessoa('Técnica sem gerenciar')
+    conceder_direto(tecnico, _cargo_com(cenario.x, 'tecnico', ['ver']), cenario.x)
+    with pytest.raises(RegraNaoPermitida):
+        criar_regra(tecnico, cenario.x.pk, codigo='padrao_sem_acao', tipo='classificacao', parametros={'padrao': 'CPF'})
+    assert not Regra.objects.filter(codigo='padrao_sem_acao').exists()
+
+
 def test_usuario_sem_permissao_nao_cria_nem_padrao(cenario, fabrica_pessoa):
     # Caminho infeliz: sem nenhuma concessão, nem o padrão pessoal entra.
     usuario = fabrica_pessoa('Sem concessão')

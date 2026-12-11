@@ -608,6 +608,27 @@ function gravarEspera(entrada, home, respostas) {
   salvarEstado(caminho, atualizarEstado(atual, { espera }));
 }
 
+// Pergunta de escolha do executor no início do chat (hook sessao-escolha-executor.js).
+// Texto e rótulos ficam só aqui: o hook de sessão lê estas constantes, sem copiar.
+const PERGUNTA_EXECUTOR_CHAT = 'Qual executor usar neste chat?';
+const OPCOES_EXECUTOR_CHAT = {
+  'Haiku (Recomendado)': 'haiku',
+  DeepSeek: 'deepseek',
+  'Gemini PH': 'gemini-ph',
+  'Gemini Tati': 'gemini-tati',
+};
+
+// Resposta à pergunta de escolha grava o padrão do chat, igual ao "use X como padrão" do prompt.
+// Resposta fora dos rótulos, ou pergunta diferente, não grava nada.
+function gravarPadraoEscolhido(entrada, home, perguntas, respostas) {
+  if (!sessaoValida(entrada.session_id)) return;
+  if (!perguntas.some((q) => q && q.question === PERGUNTA_EXECUTOR_CHAT)) return;
+  const escolha = respostas[PERGUNTA_EXECUTOR_CHAT];
+  if (typeof escolha !== 'string' || !Object.prototype.hasOwnProperty.call(OPCOES_EXECUTOR_CHAT, escolha)) return;
+  const caminho = caminhoEstado(home, entrada.session_id);
+  salvarEstado(caminho, atualizarEstado(lerEstado(caminho), { padrao: OPCOES_EXECUTOR_CHAT[escolha] }));
+}
+
 function processarPostToolUse(entrada, home) {
   if (!entrada || typeof entrada !== 'object' || entrada.tool_name !== 'AskUserQuestion') return;
   const input = entrada.tool_input && typeof entrada.tool_input === 'object' ? entrada.tool_input : {};
@@ -620,6 +641,7 @@ function processarPostToolUse(entrada, home) {
     gravarRespostaPico(home, picoPerguntas, respostas);
     return;
   }
+  gravarPadraoEscolhido(entrada, home, perguntas, respostas);
   gravarEspera(entrada, home, respostas);
 }
 
@@ -655,6 +677,9 @@ module.exports = {
   janelaPicoAprovada,
   janelaPicoRecusada,
   processarPostToolUse,
+  gravarPadraoEscolhido,
+  PERGUNTA_EXECUTOR_CHAT,
+  OPCOES_EXECUTOR_CHAT,
   classificarRespostaPico,
   esperaNoPrompt,
   respostaEsperaAtiva,
