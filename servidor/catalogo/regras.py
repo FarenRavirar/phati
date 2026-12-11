@@ -606,11 +606,18 @@ def _quadro(regra, ctx):
         return _nao_verificado('classe sem área informada')
     if not all(isinstance(v, Decimal) for v in [referencia, *classes]):
         raise TypeError('áreas do quadro têm de ser Decimal')
-    soma = sum(classes, Decimal(0))
-    if soma > referencia:
+    soma = soma_excede_referencia(referencia, classes)
+    if soma is not None:
         return _nao_atendido('soma das classes maior que a área de referência',
                              soma=str(soma), referencia=str(referencia))
     return _atendido()
+
+
+def soma_excede_referencia(referencia, classes):
+    """Soma das classes quando passa da área de referência (decisão 25, R30), senão `None`. Único ponto da regra `quadro`;
+    o quadro de áreas (`catalogo/quadro_areas.py`) usa o mesmo, para o alerta não ter segunda conta."""
+    soma = sum(classes, Decimal(0))
+    return soma if soma > referencia else None
 
 
 def _area_uniao(ids, ctx):

@@ -20,7 +20,7 @@ from ninja.errors import HttpError
 from ninja.files import UploadedFile
 from pydantic import ValidationError
 
-from catalogo import envios, fundiario, publicacao, regras
+from catalogo import envios, fundiario, publicacao, quadro_areas, regras
 from catalogo.atributos import lidos_por_no, nos_que_leem
 from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, classe_consultavel_da_camada, filtro_de_alcance,
                               revisoes_atuais, versoes_visiveis)
@@ -322,10 +322,18 @@ def gerenciar_regras_acervo(request, empresa_id: int):
     _reservada_ate_a_tela()
 
 
-@roteador.post('fazendas/{fazenda_id}/quadros-de-areas', url_name='catalogo_quadro_areas_gerenciar', response={404: dict})
-@exige_permissao('gerenciar_quadro_areas', _fazenda_visivel('gerenciar_quadro_areas'))
-def gerenciar_quadro_areas(request, fazenda_id: int):
-    _reservada_ate_a_tela()
+class EntradaLinhaQuadro(Schema):
+    classe: str
+    area_informada: Decimal | None = None
+    camada_esperada_id: int | None = None
+    sobreposta: bool = False
+
+
+class EntradaQuadro(Schema):
+    estudo_id: int
+    referencia: Decimal | None = None
+    origem: str = 'digitado'
+    linhas: list[EntradaLinhaQuadro]
 
 
 class EntradaCertificacao(Schema):
@@ -381,6 +389,49 @@ def cruzamento_enviar(request, fazenda_id: int, arquivo: Annotated[UploadedFile 
     except (fundiario.RecusaFundiaria, RecusaIngestao) as erro:
         return _recusado(erro.erros)
     return Status(201, {'cruzamento_id': cruzamento.pk, 'sistema': cruzamento.sistema, 'resultado': cruzamento.resultado})
+
+
+# 017 R28 a R30 (T5.2): quadro de áreas por estudo, versão nova a cada gravação. Sem `gerenciar_quadro_areas`, 404 pela API e
+# pela URL direta (R11); o corpo é lido depois da permissão, como em certificação.
+@roteador.post('fazendas/{fazenda_id}/quadros-de-areas', url_name='catalogo_quadro_areas_gerenciar', response={201: dict, 422: dict, 404: dict},
+               openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': EntradaQuadro.model_json_schema()}}}})
+@exige_permissao('gerenciar_quadro_areas', _fazenda_visivel('gerenciar_quadro_areas'))
+def gerenciar_quadro_areas(request, fazenda_id: int):
+    try:
+        dados = EntradaQuadro.model_validate_json(request.body)
+    except ValidationError:
+        return _recusado(['corpo do quadro inválido'])
+    linhas = [linha.model_dump() for linha in dados.linhas]
+    try:
+        quadro = quadro_areas.criar_quadro(request.user, Fazenda.objects.get(pk=fazenda_id), dados.estudo_id,
+                                           referencia=dados.referencia, itens=linhas, origem=dados.origem)
+    except quadro_areas.RecusaQuadro as erro:
+        return _recusado(erro.erros)
+    return Status(201, quadro)
+
+
+# 017 R31 (T5.3): importação da primeira planilha do quadro, tudo ou nada. Sem `gerenciar_quadro_areas`, 404 (R11); o arquivo
+# é lido depois da permissão, como no cruzamento. Campos opcionais como texto para a permissão vir antes da validação.
+@roteador.post('fazendas/{fazenda_id}/quadros-de-areas/planilha', url_name='catalogo_quadro_areas_planilha', response={201: dict, 404: dict, 422: dict})
+@exige_permissao('gerenciar_quadro_areas', _fazenda_visivel('gerenciar_quadro_areas'))
+def quadro_areas_planilha(request, fazenda_id: int, arquivo: Annotated[UploadedFile | None, parametros.File()] = None,
+                          estudo_id: Annotated[str | None, parametros.Form()] = None,
+                          referencia: Annotated[str | None, parametros.Form()] = None):
+    if arquivo is None or estudo_id is None:
+        return _recusado(['envio incompleto: arquivo e estudo_id são obrigatórios'])
+    try:
+        estudo_pk = int(estudo_id)
+    except ValueError:
+        return _recusado(['estudo_id deve ser um número inteiro'])
+    dados = _ler_limitado(arquivo)
+    if dados is None:
+        return _recusado([MENSAGEM_TAMANHO])
+    try:
+        quadro = quadro_areas.importar_planilha(request.user, Fazenda.objects.get(pk=fazenda_id), estudo_pk,
+                                                referencia_texto=referencia, dados=dados)
+    except quadro_areas.RecusaQuadro as erro:
+        return _recusado(erro.erros)
+    return Status(201, quadro)
 
 
 @roteador.post('fazendas/{fazenda_id}/restricoes-de-atributo', url_name='catalogo_restricao_atributo_definir', response={404: dict})

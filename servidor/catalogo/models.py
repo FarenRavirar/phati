@@ -975,3 +975,68 @@ class CruzamentoGeometria(models.Model):
             models.CheckConstraint(condition=Q(sistema__in=list(SISTEMAS_CRUZAMENTO)), name='cruzamento_sistema_conhecido'),
             models.CheckConstraint(condition=Q(sha256__regex=SHA256), name='cruzamento_sha256'),
         ]
+
+
+# Fase 5 (spec 017, T5.1; R28 a R30): quadro de áreas por estudo, append-only (C6). Cada quadro é uma versão nova; o total por
+# união é calculado na criação e nunca é atualizado (sem UPDATE). `area_informada` é o valor digitado ou importado, sem
+# recalcular (R29). NULL é "não informada", nunca zero.
+ORIGENS_QUADRO = ('digitado', 'planilha')
+
+
+class QuadroAreas(models.Model):
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    estudo = models.ForeignKey(Estudo, on_delete=models.PROTECT, related_name='quadros')
+    versao = models.PositiveIntegerField()
+    origem = models.CharField(max_length=10, choices=[(o, o) for o in ORIGENS_QUADRO])
+    area_referencia = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    # Método do total por união (R28, MERCADO-14); NULL só se o cálculo não rodou. Total NULL = "Sem dados" (R30).
+    metodo_calculo = models.TextField(null=True, blank=True)
+    total_uniao_calculada = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    calculada_em = models.DateTimeField(null=True, blank=True)
+    criado_por_id = models.BigIntegerField(null=True, blank=True)
+    criado_em = models.DateTimeField(auto_now_add=True)
+
+    empresa_id: int
+    fazenda_id: int
+    estudo_id: int
+
+    class Meta:
+        db_table = 'catalogo_quadro_areas'
+        constraints = [
+            models.UniqueConstraint(fields=['estudo', 'versao'], name='quadro_versao_unica_no_estudo'),
+            models.CheckConstraint(condition=Q(versao__gte=1), name='quadro_versao_positiva'),
+            models.CheckConstraint(condition=Q(origem__in=list(ORIGENS_QUADRO)), name='quadro_origem_conhecida'),
+            models.CheckConstraint(condition=Q(area_referencia__isnull=True) | Q(area_referencia__gte=0),
+                                   name='quadro_referencia_nao_negativa'),
+            models.CheckConstraint(condition=Q(total_uniao_calculada__isnull=True) | Q(total_uniao_calculada__gte=0),
+                                   name='quadro_total_nao_negativo'),
+            # Chave que os itens referenciam (FK composta): o quadro é da mesma empresa e da mesma fazenda do item.
+            models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='quadro_chave_composta'),
+        ]
+
+
+class ItemQuadroArea(models.Model):
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    quadro = models.ForeignKey(QuadroAreas, on_delete=models.PROTECT, related_name='itens')
+    # Classe com geometria vinculada (fonte do total por união, R30); NULL = sem geometria vinculada.
+    camada_esperada = models.ForeignKey(CamadaEsperada, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    classe = models.CharField(max_length=200)
+    area_informada = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    sobreposta = models.BooleanField(default=False)
+    ordem = models.PositiveIntegerField()
+
+    empresa_id: int
+    fazenda_id: int
+    quadro_id: int
+    camada_esperada_id: int | None
+
+    class Meta:
+        db_table = 'catalogo_item_quadro_area'
+        constraints = [
+            models.CheckConstraint(condition=Q(area_informada__isnull=True) | Q(area_informada__gte=0),
+                                   name='item_quadro_area_nao_negativa'),
+            models.CheckConstraint(condition=Q(ordem__gte=1), name='item_quadro_ordem_positiva'),
+            models.UniqueConstraint(fields=['quadro', 'ordem'], name='item_quadro_ordem_unica'),
+        ]

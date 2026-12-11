@@ -41,7 +41,8 @@ test('nega commit/push de specs quando o termo está no header, na label ou na d
 
 test('nega com caixa e acento variados e com termos de specs (spec, .specify, sessões, docs da 017)', () => {
   assert.equal(negada(pergunta({ question: 'COMMIT no PHATI-SPECS agora?' })), true);
-  assert.equal(negada(pergunta({ question: 'Fazer push da spec 017?' })), true);
+  assert.equal(negada(pergunta({ question: 'Fazer push da spec 017 no phati-specs?' })), true);
+  assert.equal(negada(pergunta({ question: 'Fazer push de specs/017/spec.md?' })), true);
   assert.equal(negada(pergunta({ question: 'Commit de .specify/memory/decisions.md?' })), true);
   assert.equal(negada(pergunta({ question: 'Commitar as sessões?' })), true);
   assert.equal(negada(pergunta({ question: 'Commitar as sessoes?' })), true);
@@ -60,6 +61,11 @@ test('passa commit de phati-dev, sem termo de specs', () => {
 test('passa pergunta de deploy, aprovação e merge sem commit de specs', () => {
   assert.equal(negada(pergunta({ question: 'Aprovar deploy dev?', labels: ['Aprovar deploy dev', 'Não agora'] })), false);
   assert.equal(negada(pergunta({ question: 'Merge da PR #167 no dev?', labels: ['Fazer merge', 'Não'] })), false);
+});
+
+test('passa commit do phati-dev que cita a spec 017 como referência (caso real da fase 5)', () => {
+  assert.equal(negada(pergunta({ question: 'Autoriza o commit desta fase no phati-dev?', header: 'Commit', labels: ['Sim', 'Não'] })), false);
+  assert.equal(negada(pergunta({ question: 'Autoriza o commit da spec 017 (fase 5) no phati-dev?', labels: ['Sim', 'Não'] })), false);
 });
 
 test('passa pergunta que cita specs sem commit ou push', () => {

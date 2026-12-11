@@ -26,6 +26,9 @@
 # Fase 4 (T4.1, 2026-12-11; mesma 0009, ainda não deployada: o SHA 7c39b1e não a contém): acrescenta
 # `catalogo_certificacao_fundiaria` (CHECK: não identificada após consulta exige data da consulta e fonte) e
 # `catalogo_cruzamento_geometria` (coluna `sistema`, SIGEF ou CAR), ambas SELECT, INSERT, RLS por fazenda e FKs compostas.
+# Fase 5 (T5.1, 2026-12-11; mesma 0009, ainda não deployada): acrescenta `catalogo_quadro_areas` (versão por estudo, UNIQUE
+# (estudo, versão), total por união com método, sem UPDATE) e `catalogo_item_quadro_area` (`area_informada` numeric(14,2),
+# NULL = não informada, CHECK de não negativo), ambas SELECT, INSERT, RLS por fazenda e FKs compostas.
 
 import importlib
 import re
@@ -69,10 +72,13 @@ TABELA_VINCULO = 'catalogo_vinculo_documento_feicao'
 # Fase 4 (spec 017, T4.1): certificação fundiária por matrícula e cruzamento de geometria, append-only (C6).
 TABELA_CERTIFICACAO = 'catalogo_certificacao_fundiaria'
 TABELA_CRUZAMENTO = 'catalogo_cruzamento_geometria'
+# Fase 5 (spec 017, T5.1): quadro de áreas por estudo e itens (classes e áreas informadas), append-only (C6).
+TABELA_QUADRO = 'catalogo_quadro_areas'
+TABELA_ITEM_QUADRO = 'catalogo_item_quadro_area'
 TABELAS_NOVAS = (
     TABELA_REGRA, TABELA_MARCA, TABELA_ESQUEMA, TABELA_ATRIBUTO_ESPERADO, TABELA_MAPEAMENTO,
     TABELA_PAR, TABELA_EXECUCAO, TABELA_RESULTADO, TABELA_EXCECAO, TABELA_VINCULO,
-    TABELA_CERTIFICACAO, TABELA_CRUZAMENTO,
+    TABELA_CERTIFICACAO, TABELA_CRUZAMENTO, TABELA_QUADRO, TABELA_ITEM_QUADRO,
 )
 # Políticas de escrita (`escopo`) que fogem da regra da empresa. As demais tabelas novas seguem `EMPRESA_POLITICA`.
 ESCRITA_POR_TABELA = {
@@ -82,6 +88,8 @@ ESCRITA_POR_TABELA = {
     TABELA_VINCULO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_CERTIFICACAO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_CRUZAMENTO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_QUADRO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_ITEM_QUADRO: POLITICA_ESCRITA_POR_FAZENDA,
 }
 # Leitura (`leitura`) de registro vinculado à fazenda segue o escopo da fazenda, igual à escrita (Codex P1, PR 163): quem
 # tem só a F1 não lê execução, resultado nem exceção da F2 da mesma empresa. O resto segue `POLITICA_LEITURA` (cadastro da
@@ -93,6 +101,8 @@ LEITURA_POR_TABELA = {
     TABELA_VINCULO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_CERTIFICACAO: POLITICA_ESCRITA_POR_FAZENDA,
     TABELA_CRUZAMENTO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_QUADRO: POLITICA_ESCRITA_POR_FAZENDA,
+    TABELA_ITEM_QUADRO: POLITICA_ESCRITA_POR_FAZENDA,
 }
 # Grants por tabela (C6, R44, plan.md §Modelo de dados). Nenhuma tabela ganha DELETE.
 GRANTS = {
@@ -102,6 +112,7 @@ GRANTS = {
     TABELA_PAR: ('SELECT', 'INSERT', 'UPDATE'), TABELA_EXECUCAO: ('SELECT', 'INSERT'), TABELA_RESULTADO: ('SELECT', 'INSERT'),
     TABELA_EXCECAO: ('SELECT', 'INSERT'), TABELA_VINCULO: ('SELECT', 'INSERT'),
     TABELA_CERTIFICACAO: ('SELECT', 'INSERT'), TABELA_CRUZAMENTO: ('SELECT', 'INSERT'),
+    TABELA_QUADRO: ('SELECT', 'INSERT'), TABELA_ITEM_QUADRO: ('SELECT', 'INSERT'),
 }
 # (filho, nome, colunas do filho, pai, colunas do pai). Chaves do pai: as UNIQUE de 0001 e 0007.
 CHAVES_COMPOSTAS = (
@@ -149,6 +160,15 @@ CHAVES_COMPOSTAS = (
     (TABELA_CRUZAMENTO, 'cruzamento_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
     (TABELA_CRUZAMENTO, 'cruzamento_feicao_da_fazenda', '(feicao_id, empresa_id, fazenda_id)', 'catalogo_feicao',
      '(id, empresa_id, fazenda_id)'),
+    # Fase 5 (T5.1): estudo e fazenda do quadro são da mesma empresa; cada item é do próprio quadro, com a fazenda dele.
+    (TABELA_QUADRO, 'quadro_estudo_da_fazenda', '(estudo_id, empresa_id, fazenda_id)', 'catalogo_estudo',
+     '(id, empresa_id, fazenda_id)'),
+    (TABELA_QUADRO, 'quadro_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
+    (TABELA_ITEM_QUADRO, 'item_quadro_da_fazenda', '(quadro_id, empresa_id, fazenda_id)', TABELA_QUADRO,
+     '(id, empresa_id, fazenda_id)'),
+    (TABELA_ITEM_QUADRO, 'item_fazenda_da_empresa', '(fazenda_id, empresa_id)', 'fazenda', '(id, empresa_id)'),
+    (TABELA_ITEM_QUADRO, 'item_camada_da_empresa', '(camada_esperada_id, empresa_id)', 'catalogo_camada_esperada',
+     '(id, empresa_id)'),
 )
 NOME_CATEGORIA_PESSOAL = 'Dado pessoal'
 CHAVE_CATEGORIA_PESSOAL = 'pessoal'  # cópia de `permissao.categorias_dado.CHAVE_CATEGORIA_PESSOAL` (0017 cria a chave)
@@ -876,6 +896,76 @@ class Migration(migrations.Migration):
         migrations.AddConstraint(
             model_name='cruzamentogeometria',
             constraint=models.CheckConstraint(condition=Q(sha256__regex=r'^[0-9a-f]{64}$'), name='cruzamento_sha256'),
+        ),
+        # Fase 5 (T5.1): quadro de áreas (versão por estudo) e itens. As FKs compostas ficam em `_chaves_compostas`.
+        migrations.CreateModel(
+            name='QuadroAreas',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('versao', models.PositiveIntegerField()),
+                ('origem', models.CharField(choices=[('digitado', 'digitado'), ('planilha', 'planilha')], max_length=10)),
+                ('area_referencia', models.DecimalField(blank=True, decimal_places=2, max_digits=14, null=True)),
+                ('metodo_calculo', models.TextField(blank=True, null=True)),
+                ('total_uniao_calculada', models.DecimalField(blank=True, decimal_places=2, max_digits=14, null=True)),
+                ('calculada_em', models.DateTimeField(blank=True, null=True)),
+                ('criado_por_id', models.BigIntegerField(blank=True, null=True)),
+                ('criado_em', models.DateTimeField(auto_now_add=True)),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
+                ('estudo', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='quadros', to='catalogo.estudo')),
+            ],
+            options={'db_table': TABELA_QUADRO},
+        ),
+        migrations.AddConstraint(
+            model_name='quadroareas',
+            constraint=models.UniqueConstraint(fields=('estudo', 'versao'), name='quadro_versao_unica_no_estudo'),
+        ),
+        migrations.AddConstraint(
+            model_name='quadroareas',
+            constraint=models.CheckConstraint(condition=Q(versao__gte=1), name='quadro_versao_positiva'),
+        ),
+        migrations.AddConstraint(
+            model_name='quadroareas',
+            constraint=models.CheckConstraint(condition=Q(origem__in=['digitado', 'planilha']), name='quadro_origem_conhecida'),
+        ),
+        migrations.AddConstraint(
+            model_name='quadroareas',
+            constraint=models.CheckConstraint(condition=Q(area_referencia__isnull=True) | Q(area_referencia__gte=0), name='quadro_referencia_nao_negativa'),
+        ),
+        migrations.AddConstraint(
+            model_name='quadroareas',
+            constraint=models.CheckConstraint(condition=Q(total_uniao_calculada__isnull=True) | Q(total_uniao_calculada__gte=0), name='quadro_total_nao_negativo'),
+        ),
+        migrations.AddConstraint(
+            model_name='quadroareas',
+            constraint=models.UniqueConstraint(fields=('id', 'empresa', 'fazenda'), name='quadro_chave_composta'),
+        ),
+        migrations.CreateModel(
+            name='ItemQuadroArea',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('classe', models.CharField(max_length=200)),
+                ('area_informada', models.DecimalField(blank=True, decimal_places=2, max_digits=14, null=True)),
+                ('sobreposta', models.BooleanField(default=False)),
+                ('ordem', models.PositiveIntegerField()),
+                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
+                ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
+                ('quadro', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='itens', to='catalogo.quadroareas')),
+                ('camada_esperada', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='catalogo.camadaesperada')),
+            ],
+            options={'db_table': TABELA_ITEM_QUADRO},
+        ),
+        migrations.AddConstraint(
+            model_name='itemquadroarea',
+            constraint=models.CheckConstraint(condition=Q(area_informada__isnull=True) | Q(area_informada__gte=0), name='item_quadro_area_nao_negativa'),
+        ),
+        migrations.AddConstraint(
+            model_name='itemquadroarea',
+            constraint=models.CheckConstraint(condition=Q(ordem__gte=1), name='item_quadro_ordem_positiva'),
+        ),
+        migrations.AddConstraint(
+            model_name='itemquadroarea',
+            constraint=models.UniqueConstraint(fields=('quadro', 'ordem'), name='item_quadro_ordem_unica'),
         ),
         migrations.RunPython(_chaves_compostas, _desfazer_chaves_compostas),
         migrations.RunPython(_politicas_e_grants, _desfazer_politicas_e_grants),
