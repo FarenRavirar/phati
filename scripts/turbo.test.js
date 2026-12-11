@@ -101,6 +101,7 @@ test('tarefas de node e flock têm cache e o node cobre os arquivos que os teste
   assert.ok(inputs.some((i) => i === '!$TURBO_ROOT$/navegador/dados.json'), 'testes:node sem exclusão de dados.json');
   assert.ok(inputs.some((i) => i === '!$TURBO_ROOT$/**/.turbo/**'), 'testes:node sem exclusão do log local do turbo (cache nunca acerta)');
   assert.ok(inputs.includes('!$TURBO_ROOT$/servidor/segredos/**'), 'testes:node sem exclusão do diretório de segredos');
+  assert.ok(inputs.includes('$TURBO_ROOT$/infra/vm/**'), 'testes:node sem infra/vm nos inputs (a limpeza e o alerta são testados lá)');
 });
 
 // Regressão: o acerto de cache de testes:navegador repetia o log sem gerar navegador/dados.json, e o passo de listas quebrava (ENOENT).

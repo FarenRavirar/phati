@@ -6,3 +6,5 @@ Documentation=file:///opt/phati/repo/infra/vm/README.md
 Type=oneshot
 # Trava igual à do backup.sh: não roda com uma implantação (flock -w 3600 -E 75 /opt/phati/.trava).
 ExecStart=/usr/bin/flock -w 3600 -E 75 /opt/phati/.trava /usr/local/sbin/phati-limpeza-docker
+# Folga sobre a espera da trava (até 3600 s) mais a limpeza; sem isso o systemd corta o serviço antes do flock terminar.
+TimeoutStartSec=2h

@@ -29,9 +29,13 @@ function ambiente(saida = SAIDA_OK, rc = 0, extra = {}) {
   fs.writeFileSync(path.join(dir, 'saida'), saida);
   // O comando do destino (`for s in pgb1`) roda de verdade, com o docker de mentira, como faria o shell da VM.
   // Os demais comandos (a consulta) gravam o SQL da entrada padrão e devolvem `saida`.
+  // FAKE_TROCA_DESTINO: o banco troca no meio da consulta. Ao enviar o SQL (não na leitura do destino), os arquivos de
+  // /cfg dos dois PgBouncers passam a valer o novo destino; a releitura depois da consulta tem de ver a troca.
+  const TROCA = `if [[ -n "\${FAKE_TROCA_DESTINO:-}" ]]; then printf '%s\\n' "$FAKE_TROCA_DESTINO" > "${dir}/cfg-pgb1"; printf '%s\\n' "$FAKE_TROCA_DESTINO" > "${dir}/cfg-pgb2"; fi`;
   fs.writeFileSync(path.join(fake, 'ssh'), `#!/usr/bin/env bash
 printf '%s\\n' "$@" >> "${dir}/args"
 if [[ "$2" == *"for s in pgb1"* ]]; then exec sh -c "$2"; fi
+${TROCA}
 cat > "${dir}/sql"
 cat "${dir}/saida"
 exit ${rc}
@@ -71,6 +75,7 @@ case "$1" in
       if [[ -s "$f" ]]; then cat "$f"; else echo __AUSENTE__; fi
       exit 0
     fi
+    ${TROCA}
     cat > "${dir}/sql"
     cat "${dir}/saida"
     exit \${FAKE_EXEC_RC:-0}
@@ -460,4 +465,30 @@ test('arquivo da consulta que é diretório (não regular) é recusado como ause
   assert.equal(r.status, 2);
   assert.match(r.stderr, /arquivo da consulta ausente/);
   assert.equal(chamou(amb), false);
+});
+
+// Releitura do destino depois da consulta: se o banco trocou no meio, recusa (rc 3) e não imprime nada.
+test('local: banco que troca durante a consulta é recusado (rc 3), sem linha impressa', () => {
+  const amb = ambiente(SAIDA_OK, 0, { ...LOCAL, FAKE_TROCA_DESTINO: 'banco_novo', FAKE_BANCO_NOVO: 'sim' });
+  const r = rodar([NOME], amb);
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stderr, /destino mudou durante a consulta/);
+  assert.equal(r.stdout, '');
+});
+
+test('ssh: banco que troca durante a consulta é recusado (rc 3), sem linha impressa', () => {
+  const amb = ambiente(SAIDA_OK, 0, { FAKE_LOCAL: 'nao', FAKE_DESTINO: 'banco', FAKE_DESTINO2: 'banco', FAKE_TROCA_DESTINO: 'banco_novo' });
+  const r = rodar([NOME], amb);
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stderr, /destino mudou durante a consulta/);
+  assert.equal(r.stdout, '');
+});
+
+test('destino estável entre a leitura e a releitura continua imprimindo a contagem (local e ssh)', () => {
+  for (const extra of [LOCAL, { FAKE_LOCAL: 'nao', FAKE_DESTINO: 'banco', FAKE_DESTINO2: 'banco' }]) {
+    const amb = ambiente(SAIDA_OK, 0, extra);
+    const r = rodar([NOME], amb);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, SAIDA_OK);
+  }
 });

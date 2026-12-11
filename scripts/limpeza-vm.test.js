@@ -44,7 +44,9 @@ function rodarLimpeza(env) {
 
 // Varre os artefatos que rodam sem humano (workflows, scripts e unidades de infra/vm) e devolve as linhas que apagam volume
 // em massa. `volume rm` e `compose down -v` de nome exato (trocar-banco.sh, ci.yml) não entram: são ações pontuais, não limpeza.
-const PROIBIDO = /docker\s+(volume\s+prune|system\s+prune[^\n]*--volumes)/;
+// Aceita `docker` direto e por variável (`"$docker"`, `${docker}`, `"$DOCKER"`), sem diferenciar maiúscula. Os prunes seguros
+// (container, image, builder) não casam: o nome do subcomando é que decide.
+const PROIBIDO = /(?:docker|\$\{?docker\}?)"?\s+(volume\s+prune|system\s+prune[^\n]*--volumes)/i;
 function achados(texto) {
   return texto.split('\n').filter((linha) => PROIBIDO.test(linha));
 }
@@ -52,15 +54,23 @@ function achados(texto) {
 function achadosNos(arquivos) {
   return arquivos.flatMap((arquivo) => achados(fs.readFileSync(arquivo, 'utf8')).map((l) => `${arquivo}: ${l}`));
 }
-function artefatos() {
+// Desce em subpastas (exceto node_modules) e devolve os arquivos que `aceita` aceita. Sem `readdirSync` raso: um script
+// aninhado em scripts/ também é varrido.
+function listar(dir, aceita) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entrada) => {
+    const caminho = path.join(dir, entrada.name);
+    if (entrada.isDirectory()) return entrada.name === 'node_modules' ? [] : listar(caminho, aceita);
+    return entrada.isFile() && aceita(entrada.name) ? [caminho] : [];
+  });
+}
+// Artefatos que rodam sem humano, sob a raiz dada (o repositório, por padrão; tmp na prova de regressão).
+function artefatos(raiz = RAIZ) {
   const dirs = [
-    [path.join(RAIZ, '.github', 'workflows'), (n) => n.endsWith('.yml')],
-    [path.join(RAIZ, 'scripts'), (n) => n.endsWith('.sh') || n.endsWith('.js') && !n.endsWith('.test.js')],
-    [VM, (n) => /\.(sh|service|timer)$/.test(n)],
+    [path.join(raiz, '.github', 'workflows'), (n) => n.endsWith('.yml')],
+    [path.join(raiz, 'scripts'), (n) => n.endsWith('.sh') || n.endsWith('.js') && !n.endsWith('.test.js')],
+    [path.join(raiz, 'infra', 'vm'), (n) => /\.(sh|service|timer)$/.test(n)],
   ];
-  return dirs.flatMap(([dir, aceita]) =>
-    fs.readdirSync(dir).filter(aceita).map((n) => path.join(dir, n)),
-  );
+  return dirs.flatMap(([dir, aceita]) => listar(dir, aceita));
 }
 
 test('prova da regra: a varredura pega `volume prune` e `system prune --volumes`, e não pega o prune seguro', () => {
@@ -68,6 +78,57 @@ test('prova da regra: a varredura pega `volume prune` e `system prune --volumes`
   assert.equal(achados('docker system prune -af --volumes').length, 1);
   assert.equal(achados('docker image prune -f --filter until=168h').length, 0);
   assert.equal(achados('docker container prune -f').length, 0);
+});
+
+test('prova da regra (variável): `docker` por $docker, ${docker}, "$DOCKER" e "${DOCKER}" também é varrido', () => {
+  assert.equal(achados('"$docker" volume prune -f').length, 1);
+  assert.equal(achados('${docker} volume prune -f').length, 1);
+  assert.equal(achados('"$DOCKER" system prune -af --volumes').length, 1);
+  assert.equal(achados('"${DOCKER}" system prune -af --volumes').length, 1);
+  assert.equal(achados('"$docker" container prune -f --filter until=168h').length, 0);
+  assert.equal(achados('${docker} image prune -f --filter until=168h').length, 0);
+  assert.equal(achados('"$DOCKER" builder prune -f --filter until=168h').length, 0);
+});
+
+test('regressão (descoberta recursiva): script aninhado com `docker volume prune -f` é achado pela descoberta e pela varredura', () => {
+  const raiz = pasta('descoberta-');
+  try {
+    for (const d of ['.github/workflows', 'scripts/sub', 'infra/vm']) fs.mkdirSync(path.join(raiz, d), { recursive: true });
+    const aninhado = path.join(raiz, 'scripts', 'sub', 'limpa.sh');
+    fs.writeFileSync(aninhado, 'docker volume prune -f\n');
+    fs.writeFileSync(path.join(raiz, 'scripts', 'sub', 'ok.test.js'), 'docker volume prune -f\n');
+    const achadoPelaDescoberta = artefatos(raiz);
+    assert.ok(achadoPelaDescoberta.includes(aninhado), 'a descoberta tem que descer até scripts/sub');
+    assert.ok(!achadoPelaDescoberta.some((a) => a.endsWith('ok.test.js')), '*.test.js continua fora');
+    const pegos = achadosNos(achadoPelaDescoberta);
+    assert.equal(pegos.length, 1);
+    assert.match(pegos[0], /limpa\.sh: docker volume prune -f/);
+  } finally {
+    fs.rmSync(raiz, { recursive: true, force: true });
+  }
+});
+
+// Timeout de início do serviço: parse de `TimeoutStartSec` na seção [Service] (s, min ou h), em segundos; null se ausente.
+function timeoutInicioSegundos(texto) {
+  const secao = texto.split('[Service]')[1] ?? '';
+  const m = secao.match(/^TimeoutStartSec=(\d+)(s|min|h)?$/m);
+  if (!m) return null;
+  return Number(m[1]) * { s: 1, min: 60, h: 3600 }[m[2] ?? 's'];
+}
+
+test('unidade da limpeza: TimeoutStartSec passa da espera da trava (3600 s) mais a limpeza', () => {
+  const servico = fs.readFileSync(path.join(VM, 'phati-limpeza-docker.service'), 'utf8');
+  const s = timeoutInicioSegundos(servico);
+  assert.notEqual(s, null, 'sem TimeoutStartSec na seção [Service]');
+  assert.ok(s > 3600, `TimeoutStartSec de ${s} s não passa de 3600 s`);
+});
+
+test('regressão (timeout): TimeoutStartSec ausente, igual a 3600 s ou em minutos abaixo disso é recusado', () => {
+  const base = fs.readFileSync(path.join(VM, 'phati-limpeza-docker.service'), 'utf8');
+  const semLinha = base.replace(/^TimeoutStartSec=.*\n/m, '');
+  assert.equal(timeoutInicioSegundos(semLinha), null);
+  assert.equal(timeoutInicioSegundos(base.replace('TimeoutStartSec=2h', 'TimeoutStartSec=3600')), 3600);
+  assert.equal(timeoutInicioSegundos(base.replace('TimeoutStartSec=2h', 'TimeoutStartSec=30min')), 1800);
 });
 
 test('nenhum workflow, script ou unidade de infra/vm apaga volume (volume prune, system prune --volumes)', () => {

@@ -91,20 +91,33 @@ cd /opt/phati || exit 3
 docker compose -p phati --env-file .env -f repo/servidor/compose.yaml -f repo/servidor/compose.implantacao.yaml exec -T "$DEST" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -A -t -F "|" -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d "${PHATI_BANCO_NOME:-phati}" -f -'
 REMOTO
 
+# Lê e valida o destino pelo caminho da VM (local, com `P` = projeto detectado) ou pelo ssh. Imprime o destino ou recusa (rc 3).
+ler_destino() {
+  local saida_destino
+  if [[ -n "$proj" ]]; then
+    saida_destino="$(P="$proj" sh -c "$destino_sh")" || { echo "destino dos PgBouncers não lido (recusada)" >&2; return 3; }
+  else
+    saida_destino="$(ssh maruko "P=phati"$'\n'"$destino_sh" </dev/null)" || { echo "destino dos PgBouncers não lido (recusada)" >&2; return 3; }
+  fi
+  resolve_destino "$saida_destino"
+}
+
 proj="$(local_projeto)" || proj=""
+destino="$(ler_destino)" || exit 3
 if [[ -n "$proj" ]]; then
-  # Na VM da homologação: destino dos PgBouncers e consulta pelo contêiner local.
-  saida_destino="$(P="$proj" sh -c "$destino_sh")" || { echo "destino dos PgBouncers não lido (recusada)" >&2; exit 3; }
-  destino="$(resolve_destino "$saida_destino")" || exit 3
+  # Na VM da homologação: consulta pelo contêiner local.
   id="$(docker ps -q --filter label=com.docker.compose.project="$proj" --filter label=com.docker.compose.service="$destino")"
   id="${id%%$'\n'*}"
   [[ -n "$id" ]] || { echo "contêiner do banco ativo ausente (recusada)" >&2; exit 3; }
   saida="$(printf '%s\n' "$sql" | docker exec -i "$id" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -A -t -F "|" -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d "${PHATI_BANCO_NOME:-phati}" -f -')" || { echo "consulta falhou (rc $?), sem saída" >&2; exit 1; }
 else
-  saida_destino="$(ssh maruko "P=phati"$'\n'"$destino_sh" </dev/null)" || { echo "destino dos PgBouncers não lido (recusada)" >&2; exit 3; }
-  destino="$(resolve_destino "$saida_destino")" || exit 3
   saida="$(printf '%s\n' "$sql" | ssh maruko "DEST=$destino"$'\n'"$remoto")" || { echo "consulta falhou (rc $?), sem saída" >&2; exit 1; }
 fi
+
+# Releitura do destino depois da consulta, pelo mesmo caminho: se o banco trocou no meio, a contagem é de um banco que já não
+# está ativo, e nada é impresso.
+destino_depois="$(ler_destino)" || exit 3
+[[ "$destino_depois" == "$destino" ]] || { echo "destino mudou durante a consulta (recusada, nada impresso)" >&2; exit 3; }
 
 # Guarda de saída: só linhas `chave|inteiro`. Valida tudo antes de imprimir: nenhuma linha sai se alguma for recusada.
 valida=""

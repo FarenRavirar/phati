@@ -84,6 +84,7 @@
         "$TURBO_ROOT$/.githooks/**",
         "$TURBO_ROOT$/.claude/**",
         "$TURBO_ROOT$/scripts/**",
+        "$TURBO_ROOT$/infra/vm/**",
         "$TURBO_ROOT$/navegador/**",
         "$TURBO_ROOT$/playwright.config.js",
         "$TURBO_ROOT$/playwright.config.test.js",
