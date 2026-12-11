@@ -99,6 +99,10 @@ sudo apt-get update && sudo apt-get install -y <pacote>
 persistente novo, alterar arquitetura, mexer em DNS/tunnel ou executar deploy —
 cada um segue exigindo aprovação própria e nominal.
 
+## Fase de spec fechada
+
+Antes de pedir aprovação que diga que uma fase de spec está fechada (commit, PR ou merge da fase), rodar `node scripts/fase-sem-pendencia.js --spec NNN` e citar o rc no bloco. rc 1 não fecha a fase: a pendência vai no pedido como decisão, nunca como "fechada". O hook `fase-sem-pendencia-gate` nega o commit, a PR e o merge com rc 1 de qualquer forma.
+
 ## O erro que este procedimento existe para evitar
 
 Aprovação pedida sobre opção **não medida**. O `AGENTS.md` §Evidência item 3 é

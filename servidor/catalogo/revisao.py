@@ -613,9 +613,18 @@ def _conferir_pode_excecao(pessoa, revisao, resultado):
         raise RecusaRevisao(['execução desatualizada: a revisão mudou depois das regras; execute de novo'], codigo='execucao')
 
 
+def _itens_da_excecao(revisao, resultado):
+    """Itens da revisão que o resultado cobre: os da sigla que a regra cita; regra sem camada (estudo inteiro) cobre todos."""
+    siglas = motor._siglas_da_regra(resultado.regra)
+    itens = ItemRevisao.objects.filter(revisao=revisao).select_related('versao')
+    return list(itens if siglas is None else itens.filter(camada_esperada__sigla__in=siglas))
+
+
 def _criar_excecao(pessoa, revisao, resultado, texto, chave_envio):
-    """Grava a exceção e a auditoria (R42). Quem publicou a camada da revisão fica marcado (decisão 21)."""
-    mesma_pessoa = ItemRevisao.objects.filter(revisao=revisao, versao__enviada_por_id=pessoa.pk).exists()
+    """Grava a exceção e a auditoria (R42). Marca `mesma_pessoa_que_publicou` só quando a pessoa publicou todas as camadas
+    que o resultado cobre (decisão 21). Sem item determinável (nenhuma camada casa), não é afirmado: fica False."""
+    itens = _itens_da_excecao(revisao, resultado)
+    mesma_pessoa = bool(itens) and all(item.versao.enviada_por_id == pessoa.pk for item in itens)
     excecao = ExcecaoRegra.objects.create(
         empresa_id=revisao.empresa_id, fazenda_id=revisao.fazenda_id, revisao=revisao, resultado=resultado,
         justificativa=texto, registrada_por_id=pessoa.pk, mesma_pessoa_que_publicou=mesma_pessoa,

@@ -174,6 +174,8 @@ Estas práticas foram derivadas de busca web em fontes secundárias (OWASP Top 1
 
 ### Conclusão e registro
 
+Fase de spec só fecha com `node scripts/fase-sem-pendencia.js` rc 0 citado no relato; pendência dentro de fase fechada só com `ORDEM-DO-MANTENEDOR: AAAA-MM-DD` na própria linha ou `MOVIDA: T<fase>.<n>` para tarefa que existe no mesmo tasks.md (barreira: `scripts/fase-sem-pendencia.js` e hook `fase-sem-pendencia-gate`, decisão do mantenedor de 2026-12-10).
+
 Conclusão é afirmação e exige medição: busca final retorna o esperado, comando real executou, nenhum arquivo parcial. Nunca declarar "parcial" ou percentual como concluído. Aceite que pede comando só fecha rodando o comando.
 
 Definição de pronto, conferida antes de relatar: (1) cada decisão técnica com o registro do Portão (regra zero-c, passo 4); (2) teste do caminho feliz e do infeliz, com a saída do comando e a mutação manual que o faz falhar; (3) diagnóstico do LSP e suíte do arquivo verdes; (4) tela, quando houver, vista nos dois tamanhos; (5) o que ficou sem fazer, dito.
