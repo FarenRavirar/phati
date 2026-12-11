@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const gate = require('./executor-padrao-gate.js');
 
 const HOOK = path.join(__dirname, 'executor-padrao-gate.js');
@@ -973,4 +973,106 @@ test('session_id hostil não grava espera nem bloqueia', () => {
   permitido(pre(home, '../x', 'Agent', { subagent_type: 'executor' }));
   permitido(rodar({ hook_event_name: 'PostToolUse', session_id: '../x', tool_name: 'AskUserQuestion', tool_input: perguntaComOpcoes('Ok?', ['Sim']), tool_response: { answers: { 'Ok?': 'Esperar' } } }, home));
   assert.equal(fs.existsSync(path.join(home, '.claude', 'state', 'executor-padrao')), false);
+});
+
+// --- Estado: escrita atômica, falha avisada, fail-closed e trava -----------
+function caminhoDoEstado(home) {
+  return gate.caminhoEstado(home, ID);
+}
+
+function gravarBruto(home, conteudo) {
+  fs.mkdirSync(path.dirname(caminhoDoEstado(home)), { recursive: true });
+  fs.writeFileSync(caminhoDoEstado(home), conteudo);
+}
+
+test('estado existente e inválido nega chamada a executor (fail-closed), com mensagem clara', () => {
+  const home = homeTemp();
+  gravarBruto(home, '{quebrado');
+  assert.match(motivo(pre(home, ID, 'Agent', { subagent_type: 'executor' })), /ilegível/);
+  motivo(pre(home, ID, 'Agent', { subagent_type: 'ajudante-haiku' }));
+  motivo(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }));
+  permitido(pre(home, ID, 'Agent', { subagent_type: 'general-purpose' }));
+  permitido(pre(home, ID, 'Bash', { command: 'ls' }));
+});
+
+test('estado existente e inválido não é tratado como vazio: o prompt de padrão o regrava', () => {
+  const home = homeTemp();
+  gravarBruto(home, '[]solto');
+  prompt(home, ID, 'use haiku como padrão');
+  assert.deepEqual(ler(home, ID), { padrao: 'haiku', pedido_tarefa: null, espera: false });
+});
+
+test('arquivo de estado ausente é sem padrão e não nega', () => {
+  const home = homeTemp();
+  permitido(pre(home, ID, 'Agent', { subagent_type: 'executor' }));
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }));
+});
+
+test('lerEstado: JSON quebrado marca invalido; arquivo ausente não', () => {
+  const home = homeTemp();
+  assert.equal(gate.lerEstado(caminhoDoEstado(home)).invalido, undefined);
+  gravarBruto(home, '{quebrado');
+  assert.equal(gate.lerEstado(caminhoDoEstado(home)).invalido, true);
+});
+
+test('falha de gravação do estado é avisada em stderr e o hook segue com 0', () => {
+  const home = homeTemp();
+  fs.mkdirSync(caminhoDoEstado(home), { recursive: true }); // caminho ocupado por diretório: a troca atômica falha
+  const r = prompt(home, ID, 'use haiku como padrão');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /falha ao gravar o estado/);
+});
+
+test('escrita bem-sucedida não deixa arquivo temporário nem trava na pasta de estado', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use haiku como padrão');
+  const dir = path.dirname(caminhoDoEstado(home));
+  assert.deepEqual(fs.readdirSync(dir), [`${ID}.json`]);
+});
+
+test('trava ocupada e fresca não grava: devolve falso e preserva a trava de outro processo', () => {
+  const home = homeTemp();
+  const caminho = caminhoDoEstado(home);
+  fs.mkdirSync(path.dirname(caminho), { recursive: true });
+  fs.writeFileSync(`${caminho}.lock`, 'outro');
+  const ok = gate.atualizarComTrava(caminho, (e) => gate.atualizarEstado(e, { padrao: 'haiku' }), { tentativas: 3, esperaMs: 1 });
+  assert.equal(ok, false);
+  assert.equal(fs.existsSync(caminho), false);
+  assert.equal(fs.readFileSync(`${caminho}.lock`, 'utf8'), 'outro');
+});
+
+test('trava velha (mais de 10 s) expira e a atualização segue', () => {
+  const home = homeTemp();
+  const caminho = caminhoDoEstado(home);
+  fs.mkdirSync(path.dirname(caminho), { recursive: true });
+  fs.writeFileSync(`${caminho}.lock`, 'morta');
+  const antigo = new Date(Date.now() - 60000);
+  fs.utimesSync(`${caminho}.lock`, antigo, antigo);
+  assert.equal(gate.atualizarComTrava(caminho, (e) => gate.atualizarEstado(e, { padrao: 'haiku' })), true);
+  assert.equal(gate.lerEstado(caminho).padrao, 'haiku');
+  assert.equal(fs.existsSync(`${caminho}.lock`), false);
+});
+
+test('trava é removida no finally mesmo quando a mudança lança erro', () => {
+  const home = homeTemp();
+  const caminho = caminhoDoEstado(home);
+  assert.throws(() => gate.atualizarComTrava(caminho, () => { throw new Error('falha de teste'); }), /falha de teste/);
+  assert.equal(fs.existsSync(`${caminho}.lock`), false);
+});
+
+test('duas atualizações simultâneas de processos diferentes não perdem campo', async () => {
+  const home = homeTemp();
+  const caminho = caminhoDoEstado(home);
+  const hook = JSON.stringify(path.join(__dirname, 'executor-padrao-gate.js'));
+  const script = `const g=require(${hook});const c=process.argv[1];`
+    + 'for(let i=0;i<100;i++){g.atualizarComTrava(c,(e)=>g.atualizarEstado(e,{espera:!e.espera}));'
+    + "g.atualizarComTrava(c,(e)=>g.atualizarEstado(e,{pedido_tarefa:e.pedido_tarefa?null:'haiku'}));}";
+  const filho = () => new Promise((resolve) => {
+    const p = spawn(process.execPath, ['-e', script, caminho], { env: { ...process.env, HOME: home } });
+    p.on('close', (codigo) => resolve(codigo));
+  });
+  assert.deepEqual(await Promise.all([filho(), filho()]), [0, 0]);
+  // 200 inversões de espera e 200 de pedido: os dois campos voltam ao valor inicial só sem perda.
+  assert.deepEqual(gate.lerEstado(caminho), { padrao: null, pedido_tarefa: null, espera: false });
+  assert.equal(fs.existsSync(`${caminho}.lock`), false);
 });

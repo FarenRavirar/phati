@@ -253,6 +253,13 @@ def test_cultura_restrita_sai_para_o_administrador(mundo, divisao_com_cultura_re
     assert cultura.valores == (VALOR_PESSOAL,)
 
 
+def test_cultura_restrita_sai_para_quem_tem_a_categoria(mundo, divisao_com_cultura_restrita):
+    # Controle (R34): quem tem a categoria pessoal lê a cultura da coluna restrita no nó; o negativo fica no teste acima.
+    _, cultura, _ = resolver_divisao(mundo.tecnica_com_categoria, mundo.t1)
+    assert cultura is not None
+    assert cultura.valores == (VALOR_PESSOAL,)
+
+
 # --- opções de cultura da revisão (R34, `_opcoes_de_cultura`) ----------------------------------------------------------
 
 def test_opcoes_de_cultura_omitem_a_coluna_restrita_para_quem_nao_le(mundo, divisao_com_cultura_restrita):
