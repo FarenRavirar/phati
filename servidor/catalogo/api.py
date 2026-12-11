@@ -336,6 +336,24 @@ class EntradaQuadro(Schema):
     linhas: list[EntradaLinhaQuadro]
 
 
+# O `$defs` que o pydantic põe no corpo não resolve no documento: o schema aponta para `components/schemas`, onde
+# `projeto.api` registra `COMPONENTES_EXTRAS`. Sem o `$defs`, a referência fica completa.
+def _sem_defs(modelo):
+    esquema = modelo.model_json_schema(ref_template='#/components/schemas/{model}')
+    esquema.pop('$defs', None)
+    return esquema
+
+
+COMPONENTES_EXTRAS = {'EntradaLinhaQuadro': _sem_defs(EntradaLinhaQuadro)}
+# Planilha: `arquivo` e `estudo_id` obrigatórios no contrato, sem alternativa nula. A assinatura da rota segue opcional de
+# propósito: o ninja validaria antes da permissão e responderia 422 a quem não tem a ação (R11). A checagem de `None` é no corpo.
+# O corpo substitui o gerado pelo ninja por `operationId` (`projeto.api`): `openapi_extra` mescla e mantém o `anyOf` com null.
+CORPOS_SUBSTITUIDOS = {'catalogo_api_quadro_areas_planilha': {'required': True, 'content': {'multipart/form-data': {'schema': {
+    'type': 'object', 'required': ['arquivo', 'estudo_id'],
+    'properties': {'arquivo': {'type': 'string', 'format': 'binary'}, 'estudo_id': {'type': 'string'},
+                   'referencia': {'type': 'string'}}}}}}}
+
+
 class EntradaCertificacao(Schema):
     feicao_id: int
     sistema: str
@@ -394,7 +412,7 @@ def cruzamento_enviar(request, fazenda_id: int, arquivo: Annotated[UploadedFile 
 # 017 R28 a R30 (T5.2): quadro de áreas por estudo, versão nova a cada gravação. Sem `gerenciar_quadro_areas`, 404 pela API e
 # pela URL direta (R11); o corpo é lido depois da permissão, como em certificação.
 @roteador.post('fazendas/{fazenda_id}/quadros-de-areas', url_name='catalogo_quadro_areas_gerenciar', response={201: dict, 422: dict, 404: dict},
-               openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': EntradaQuadro.model_json_schema()}}}})
+               openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaQuadro)}}}})
 @exige_permissao('gerenciar_quadro_areas', _fazenda_visivel('gerenciar_quadro_areas'))
 def gerenciar_quadro_areas(request, fazenda_id: int):
     try:

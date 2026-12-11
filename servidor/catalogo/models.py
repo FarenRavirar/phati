@@ -990,8 +990,9 @@ class QuadroAreas(models.Model):
     versao = models.PositiveIntegerField()
     origem = models.CharField(max_length=10, choices=[(o, o) for o in ORIGENS_QUADRO])
     area_referencia = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
-    # Método do total por união (R28, MERCADO-14); NULL só se o cálculo não rodou. Total NULL = "Sem dados" (R30).
-    metodo_calculo = models.TextField(null=True, blank=True)
+    # Método do total por união (R28, MERCADO-14); vazio só se o cálculo não rodou (texto ausente é '', não NULL).
+    # Total NULL = "Sem dados" (R30).
+    metodo_calculo = models.TextField(blank=True, default='')
     total_uniao_calculada = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
     calculada_em = models.DateTimeField(null=True, blank=True)
     criado_por_id = models.BigIntegerField(null=True, blank=True)

@@ -19,9 +19,10 @@ from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
 from catalogo import conteudo_documento
-from catalogo.alcance import alcance_de_feicoes, versoes_visiveis
-from catalogo.models import ORIGENS_QUADRO, CamadaEsperada, Estudo, Feicao, ItemQuadroArea, QuadroAreas
+from catalogo.alcance import alcance_de_feicoes
+from catalogo.models import (ORIGENS_QUADRO, CamadaEsperada, Estudo, Feicao, ItemQuadroArea, ItemRevisao, QuadroAreas)
 from catalogo.regras import soma_excede_referencia
+from catalogo.revisao import _vigente
 from comum.auditoria import auditar
 from permissao.pode import pode
 from territorio.models import Fazenda
@@ -39,6 +40,12 @@ MODO_ARREDONDAMENTO = ROUND_HALF_UP
 LIMITE = Decimal(10) ** 12  # numeric(14,2): 12 dígitos inteiros
 TAMANHO_CLASSE = 200  # ItemQuadroArea.classe
 MENSAGEM_NAO_XLSX = 'arquivo não é planilha .xlsx'
+MENSAGEM_ILEGIVEL = 'planilha ilegível: conteúdo de célula não pode ser lido'
+MENSAGEM_SEM_ABA = 'planilha sem abas'
+MENSAGEM_LINHAS_DEMAIS = 'planilha com mais de {} linhas de dados'
+# shortcut: teto de linhas percorridas da primeira aba (vazias contam), para a planilha não consumir o servidor; valor inicial
+# não medido. Subir só com medição de uma planilha real da operação.
+MAXIMO_LINHAS = 2000
 # ALTO-6: célula de texto que começa assim vira fórmula no Excel. Lista da doc OWASP (CSV Injection, consultada em 2026-12-11,
 # https://owasp.org/www-community/attacks/CSV_Injection): = + - @, tabulador 0x09, retorno 0x0D, avanço de linha 0x0A e as
 # variantes de largura total (＝ ＋ － ＠) que algumas localidades leem como fórmula.
@@ -98,11 +105,18 @@ def _linha(item, estudo, ordem):
 
 
 def _total_uniao(pessoa, fazenda, estudo, ids_camadas):
-    """Área da união das feições das classes vinculadas, em m² (`ROUND` no banco, sem float). `None` = "Sem dados": alguma
-    classe sem feição visível, geometria inválida, ou feição fora do alcance da pessoa (não vaza área que ela não vê)."""
-    feicoes = Feicao.objects.filter(versao__in=versoes_visiveis(pessoa, fazenda, consultaveis=True), versao__camada__estudo=estudo,
-                                    versao__camada__camada_esperada_id__in=ids_camadas)
-    presentes = set(feicoes.values_list('versao__camada__camada_esperada_id', flat=True))
+    """Área da união das feições das classes vinculadas na revisão vigente do estudo, em m² (`ROUND` no banco, sem float).
+    Substituída, arquivada e em análise não entram (AGENTS, §Código): sem vigente, `None`. `None` = "Sem dados": alguma classe
+    sem feição na vigente, geometria inválida, ou feição fora do alcance da pessoa (não vaza área que ela não vê)."""
+    vigente = _vigente(estudo)
+    if vigente is None:
+        return None
+    # Vínculo da classe é o do item da vigente (ItemRevisao.camada_esperada, o que a publicação gravou), não o da Camada:
+    # a reserva `Camada.camada_esperada` pode estar fora de sincronia com a revisão publicada.
+    itens = ItemRevisao.objects.filter(revisao=vigente, estudo=estudo, camada_esperada_id__in=ids_camadas)
+    classe_da_versao = dict(itens.values_list('versao_id', 'camada_esperada_id'))
+    feicoes = Feicao.objects.filter(versao_id__in=list(classe_da_versao))
+    presentes = {classe_da_versao[versao] for versao in feicoes.values_list('versao_id', flat=True).distinct()}
     if not set(ids_camadas) <= presentes:
         return None
     alcance = alcance_de_feicoes(pessoa, fazenda)
@@ -253,13 +267,19 @@ def _ler_planilha(dados):
     except (InvalidFileException, KeyError, ValueError, TypeError):  # a inspeção já conferiu o pacote; o que sobra é XML inválido
         raise RecusaQuadro([MENSAGEM_NAO_XLSX]) from None
     try:
+        if not livro.worksheets:
+            raise RecusaQuadro([MENSAGEM_SEM_ABA])
         itens, erros = [], []
         for ordem, celulas in enumerate(livro.worksheets[0].iter_rows(min_row=2, max_col=3), start=2):
-            valores = [c for c in celulas]
+            if ordem - 1 > MAXIMO_LINHAS:  # linhas vazias contam: o teto limita o que se percorre, não só o que se grava
+                raise RecusaQuadro([MENSAGEM_LINHAS_DEMAIS.format(MAXIMO_LINHAS)])
+            valores = list(celulas)
             if all(c.value is None for c in valores):
                 continue
             item, erro = _linha_da_planilha(valores, ordem)
             (erros.append(erro) if erro else itens.append(item))
+    except (ValueError, TypeError, KeyError, InvalidFileException):  # openpyxl converte a célula só na leitura: `<v>abc</v>` numérico
+        raise RecusaQuadro([MENSAGEM_ILEGIVEL]) from None
     finally:
         livro.close()
     return itens, erros

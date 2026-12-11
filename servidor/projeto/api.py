@@ -17,6 +17,8 @@ from ninja.security import APIKeyCookie, HttpBearer
 from identidade import sessao
 from identidade.api import roteador as roteador_identidade
 from permissao.api import roteador as roteador_permissao
+from catalogo.api import COMPONENTES_EXTRAS as COMPONENTES_CATALOGO
+from catalogo.api import CORPOS_SUBSTITUIDOS as CORPOS_CATALOGO
 from catalogo.api import roteador as roteador_catalogo
 from catalogo.api_tipos import roteador as roteador_catalogo_tipos
 from territorio.api import roteador as roteador_territorio
@@ -69,9 +71,15 @@ class _ApiEstavel(NinjaAPI):
     # aceitar descrição por status.
     def get_openapi_schema(self, *args, **kwargs):
         esquema = super().get_openapi_schema(*args, **kwargs)
+        # Componentes que as rotas referenciam sem `$defs` próprio (catalogo.api, achado do CodeRabbit no quadro de áreas).
+        esquema.setdefault('components', {}).setdefault('schemas', {}).update(COMPONENTES_CATALOGO)
         for operacoes in esquema.get('paths', {}).values():
             for operacao in operacoes.values():
                 if isinstance(operacao, dict):
+                    # shortcut: o ninja mescla `openapi_extra` no corpo gerado dos parâmetros e mantém o `anyOf` com null; o corpo
+                    # listado em `CORPOS_CATALOGO` substitui o gerado. Remover quando o ninja trocar o corpo em vez de mesclar.
+                    if operacao.get('operationId') in CORPOS_CATALOGO:
+                        operacao['requestBody'] = CORPOS_CATALOGO[operacao['operationId']]
                     for codigo, resposta in operacao.get('responses', {}).items():
                         if str(codigo) == '422':
                             resposta['description'] = _DESCRICAO_422

@@ -17,10 +17,12 @@ import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, connection, transaction
 from django.test import Client
+from django.utils import timezone
 from openpyxl import Workbook
 
 from catalogo import quadro_areas
-from catalogo.models import CamadaEsperada, Estudo, Feicao, ItemQuadroArea, QuadroAreas, Tema
+from catalogo.models import (ESTADO_EM_ANALISE, ESTADO_SUBSTITUIDA, Camada, CamadaEsperada, Estudo, Feicao, ItemQuadroArea,
+                             ItemRevisao, QuadroAreas, RevisaoEstudo, Tema, VersaoCamada)
 from catalogo.testes.test_regras_acervo import _camada, _camada_esperada, _estudo, _poligono, mundo  # noqa: F401 (fixture)
 from comum.models import EventoAuditoria
 from identidade import sessao
@@ -83,6 +85,29 @@ def _corpo(base, **campos):
 
 def _post(base, pessoa, corpo):
     return Client().post(_url(base), data=corpo, content_type='application/json', headers=_token(pessoa))
+
+
+def _camada_fora_da_vigente(base, mundo, sigla, geometria, estado):
+    """Camada `sigla` com uma feição numa revisão `estado` (substituída ou em análise), sem item na vigente. A revisão recebe
+    o número seguinte ao das existentes, para não colidir com a vigente criada depois pelo `_camada`."""
+    fazenda = base.cenario.f1
+    estudo = _estudo(mundo, fazenda)
+    camada = Camada.objects.create(estudo=estudo, empresa=base.cenario.x, fazenda=fazenda, nome=f'{sigla} fora da vigente',
+                                   camada_esperada=_camada_esperada(mundo, sigla))
+    versao = VersaoCamada.objects.create(
+        camada=camada, empresa=base.cenario.x, fazenda=fazenda, numero=1, sistema_original='EPSG:4674',
+        origem='Levantamento sintético', hash_original='d' * 64, caminho_original='originais/fora_da_vigente.bin',
+        enviada_por=base.admin, data_referencia=None)
+    Feicao.objects.create(versao=versao, empresa=base.cenario.x, fazenda=fazenda, geometria=geometria, valores={})
+    numero = RevisaoEstudo.objects.filter(estudo=estudo).count() + 1
+    decidida = estado == ESTADO_SUBSTITUIDA
+    revisao = RevisaoEstudo.objects.create(
+        empresa_id=base.cenario.x.pk, fazenda=fazenda, estudo=estudo, numero=numero, estado=estado, criada_por=base.admin,
+        resumo_mudanca='Resumo sintético' if decidida else '', decidida_por=base.admin if decidida else None,
+        decidida_em=timezone.now() if decidida else None, justificativa='Decisão sintética' if decidida else '',
+        substituida_em=timezone.now() if decidida else None)
+    ItemRevisao.objects.create(revisao=revisao, camada=camada, versao=versao, estudo=estudo, empresa_id=base.cenario.x.pk,
+                               fazenda_id=fazenda.pk, camada_esperada_id=camada.camada_esperada_id)
 
 
 # --- T5.2: exemplo do Rev06, percentual, informada preservada e ausência ------------------------------------------------------
@@ -166,13 +191,66 @@ def test_classe_vinculada_sem_feicao_visivel_da_total_sem_dados(base, mundo):
     assert quadro['total_uniao']['valor'] is None
 
 
+# Regressão (Codex P1): o total usa só a revisão vigente. Antes, a união pegava substituída, arquivada e em análise.
+
+
+def test_revisao_substituida_com_area_maior_nao_entra_no_total(base, mundo):
+    ce = _camada_esperada(mundo, 'ALFA').pk
+    _camada_fora_da_vigente(base, mundo, 'ALFA', _poligono(0, 0, 10, 10), ESTADO_SUBSTITUIDA)  # antiga, 100 vezes maior
+    versao_nova = _camada(mundo, 'ALFA', [(_poligono(0, 0, 1, 1), {})])
+    quadro = _criar(base, itens=_itens(('Classe A', Decimal('1.00'), ce)), referencia=Decimal('2.00'))
+    assert Decimal(quadro['total_uniao']['valor']) == _area_de(Feicao.objects.get(versao=versao_nova).pk)
+
+
+def test_total_usa_o_vinculo_do_item_da_vigente_mesmo_sem_reserva_na_camada(base, mundo):
+    # Regressão (CodeRabbit): a reserva `Camada.camada_esperada` vazia não pode apagar a classe que a vigente publicou.
+    ce = _camada_esperada(mundo, 'ALFA').pk
+    versao = _camada(mundo, 'ALFA', [(_poligono(0, 0, 1, 1), {})])
+    Camada.objects.filter(pk=versao.camada_id).update(camada_esperada=None)
+    quadro = _criar(base, itens=_itens(('Classe A', Decimal('1.00'), ce)), referencia=Decimal('2.00'))
+    assert Decimal(quadro['total_uniao']['valor']) == _area_de(Feicao.objects.get(versao=versao).pk)
+
+
+def test_total_ignora_reserva_desatualizada_da_camada(base, mundo):
+    # Regressão (CodeRabbit): a reserva aponta outra classe; a vigente publicou ALFA. A classe BETA não tem feição vinculada.
+    ce_alfa = _camada_esperada(mundo, 'ALFA').pk
+    ce_beta = _camada_esperada(mundo, 'BETA').pk
+    versao = _camada(mundo, 'ALFA', [(_poligono(0, 0, 1, 1), {})])
+    Camada.objects.filter(pk=versao.camada_id).update(camada_esperada_id=ce_beta)
+    quadro = _criar(base, itens=_itens(('Beta', Decimal('1.00'), ce_beta)), referencia=Decimal('2.00'))
+    assert quadro['total_uniao']['rotulo'] == 'Sem dados'
+    assert quadro['total_uniao']['valor'] is None
+    quadro_alfa = _criar(base, itens=_itens(('Alfa', Decimal('1.00'), ce_alfa)), referencia=Decimal('2.00'))
+    assert Decimal(quadro_alfa['total_uniao']['valor']) == _area_de(Feicao.objects.get(versao=versao).pk)
+
+
+def test_classe_retirada_da_vigente_nao_conta_no_total(base, mundo):
+    ce_alfa = _camada_esperada(mundo, 'ALFA').pk
+    ce_beta = _camada_esperada(mundo, 'BETA').pk
+    _camada(mundo, 'ALFA', [(_poligono(0, 0, 1, 1), {})])
+    _camada_fora_da_vigente(base, mundo, 'BETA', _poligono(0, 0, 10, 10), ESTADO_SUBSTITUIDA)  # BETA saiu da vigente
+    quadro = _criar(base, itens=_itens(('Alfa', Decimal('1.00'), ce_alfa), ('Beta', Decimal('1.00'), ce_beta)),
+                    referencia=Decimal('2.00'))
+    assert quadro['total_uniao']['rotulo'] == 'Sem dados'
+    assert quadro['total_uniao']['valor'] is None
+
+
+def test_so_revisao_em_analise_da_total_sem_dados(base, mundo):
+    ce = _camada_esperada(mundo, 'ALFA').pk
+    _camada_fora_da_vigente(base, mundo, 'ALFA', _poligono(0, 0, 1, 1), ESTADO_EM_ANALISE)  # sem vigente: análise não substitui
+    quadro = _criar(base, itens=_itens(('Classe A', Decimal('1.00'), ce)), referencia=Decimal('2.00'))
+    assert quadro['total_uniao']['rotulo'] == 'Sem dados'
+    assert quadro['total_uniao']['valor'] is None
+
+
 def test_classe_de_outro_tema_e_recusada(base, mundo):
     outro_tema = Tema.objects.create(empresa=base.cenario.x, nome='Outro tipo de estudo')
     ce_outra = CamadaEsperada.objects.create(
         tema=outro_tema, empresa=base.cenario.x, sigla='OMEGA', nome='Omega', geometrias=['poligono'],
         obrigatoriedade='opcional', ordem_cadastro=99, ordem_desenho=99)
+    itens = _itens(('Fora', Decimal('1.00'), ce_outra.pk))
     with pytest.raises(quadro_areas.RecusaQuadro):
-        _criar(base, itens=_itens(('Fora', Decimal('1.00'), ce_outra.pk)))
+        _criar(base, itens=itens)
 
 
 # --- T5.2: alerta de soma (decisão 25) -----------------------------------------------------------------------------------------
@@ -197,8 +275,9 @@ def test_soma_igual_a_referencia_nao_gera_alerta(base):
 @pytest.mark.parametrize('valor', [720.13, '720.13', Decimal('-1'), Decimal('NaN'), Decimal('Infinity'), Decimal('1E+13'),
                                    Decimal('720.131')], ids=['float', 'texto', 'negativo', 'nan', 'infinito', 'limite', 'tres_casas'])
 def test_valor_invalido_e_recusado_antes_do_banco(base, valor):
+    itens = _itens(('Cultivo', valor, None))
     with pytest.raises(quadro_areas.RecusaQuadro):
-        _criar(base, itens=_itens(('Cultivo', valor, None)))
+        _criar(base, itens=itens)
     assert not QuadroAreas.objects.exists()
 
 
@@ -218,9 +297,9 @@ def test_linhas_invalidas_sao_recusadas(base, itens):
 
 
 def test_origem_desconhecida_e_recusada(base):
+    itens = _itens(('C', Decimal('1'), None))
     with pytest.raises(quadro_areas.RecusaQuadro):
-        quadro_areas.criar_quadro(base.admin, base.cenario.f1, base.estudo.pk, referencia=None,
-                                  itens=_itens(('C', Decimal('1'), None)), origem='pdf')
+        quadro_areas.criar_quadro(base.admin, base.cenario.f1, base.estudo.pk, referencia=None, itens=itens, origem='pdf')
 
 
 def test_estudo_de_outra_fazenda_e_recusado_como_inexistente(base):
@@ -280,6 +359,19 @@ def test_sem_a_acao_a_url_direta_responde_o_mesmo_404(base):
     resposta = _post(base, base.tecnica, _corpo(base, estudo_id=999_999_999))
     assert resposta.status_code == 404
     assert resposta.json() == {'detalhe': 'nao_encontrado'}
+
+
+def test_planilha_sem_arquivo_e_sem_a_acao_responde_404_antes_da_validacao(base):
+    # R11: a permissão é checada antes do corpo; sem a ação, o envio incompleto ainda é 404, nunca 422.
+    resposta = Client().post(f'{_url(base)}/planilha', data={'estudo_id': str(base.estudo.pk)}, headers=_token(base.tecnica))
+    assert resposta.status_code == 404
+    assert not QuadroAreas.objects.exists()
+
+
+def test_planilha_sem_arquivo_com_a_acao_responde_422(base):
+    resposta = Client().post(f'{_url(base)}/planilha', data={'estudo_id': str(base.estudo.pk)}, headers=_token(base.admin))
+    assert resposta.status_code == 422
+    assert not QuadroAreas.objects.exists()
 
 
 def test_sem_credencial_recebe_401(base):
@@ -351,40 +443,46 @@ def test_planilha_area_vazia_e_nao_informada_e_nunca_zero(base):
 
 
 def test_planilha_sem_linhas_de_dados_e_recusada(base):
+    dados = _xlsx()
     with pytest.raises(quadro_areas.RecusaQuadro):
-        _importar(base, _xlsx())
+        _importar(base, dados)
     assert not QuadroAreas.objects.exists()
 
 
 def test_formula_na_area_e_recusada_e_nada_e_gravado(base):
+    dados = _xlsx(('Cultivo', '=720.13+0', None))
     with pytest.raises(quadro_areas.RecusaQuadro) as erro:
-        _importar(base, _xlsx(('Cultivo', '=720.13+0', None)))
+        _importar(base, dados)
     assert erro.value.erros == ['linha 2: fórmula não aceita na área']
     assert not QuadroAreas.objects.exists()
 
 
 def test_formula_na_classe_e_recusada(base):
+    dados = _xlsx(('=SOMA(A1:A2)', 1.0, None))
     with pytest.raises(quadro_areas.RecusaQuadro):
-        _importar(base, _xlsx(('=SOMA(A1:A2)', 1.0, None)))
+        _importar(base, dados)
     assert not QuadroAreas.objects.exists()
 
 
 def test_numero_com_mais_de_duas_casas_e_recusado(base):
+    dados = _xlsx(('Cultivo', 720.131, None))
     with pytest.raises(quadro_areas.RecusaQuadro) as erro:
-        _importar(base, _xlsx(('Cultivo', 720.131, None)))
+        _importar(base, dados)
     assert erro.value.erros == ['linha 2: no máximo duas casas decimais']
     assert not QuadroAreas.objects.exists()
 
 
 def test_area_em_texto_ambigua_e_recusada(base):
+    dados = _xlsx(('Cultivo', '720,13', None))
     with pytest.raises(quadro_areas.RecusaQuadro) as erro:
-        _importar(base, _xlsx(('Cultivo', '720,13', None)))
+        _importar(base, dados)
     assert erro.value.erros == ['linha 2: área deve ser número, não texto']
 
 
 def test_tudo_ou_nada_uma_linha_ruim_nao_grava_nenhuma(base):
+    dados = _xlsx(('Cultivo', 720.13, None), ('Reserva', 79.87, None), ('Pasto', -1, None))
     with pytest.raises(quadro_areas.RecusaQuadro) as erro:
-        _importar(base, _xlsx(('Cultivo', 720.13, None), ('Reserva', 79.87, None), ('Pasto', -1, None)))
+        _importar(base, dados)
     assert erro.value.erros == ['linha 4: área não pode ser negativa']
     assert not QuadroAreas.objects.exists()
     assert not ItemQuadroArea.objects.exists()
@@ -396,16 +494,18 @@ def test_tudo_ou_nada_uma_linha_ruim_nao_grava_nenhuma(base):
     (('Cultivo', 1.0, 'sim'), 'linha 2: sobreposta deve ser verdadeiro ou falso'),
 ], ids=['classe_numero', 'classe_vazia', 'sobreposta_texto'])
 def test_linha_com_tipo_invalido_e_recusada(base, linha, erro):
+    dados = _xlsx(linha)
     with pytest.raises(quadro_areas.RecusaQuadro) as recusa:
-        _importar(base, _xlsx(linha))
+        _importar(base, dados)
     assert recusa.value.erros == [erro]
     assert not QuadroAreas.objects.exists()
 
 
 @pytest.mark.parametrize('referencia', ['abc', '1,5'], ids=['texto', 'virgula'])
 def test_referencia_que_nao_e_decimal_e_recusada(base, referencia):
+    dados = _xlsx(('Cultivo', 1.0, None))
     with pytest.raises(quadro_areas.RecusaQuadro):
-        _importar(base, _xlsx(('Cultivo', 1.0, None)), referencia=referencia)
+        _importar(base, dados, referencia=referencia)
     assert not QuadroAreas.objects.exists()
 
 
@@ -420,8 +520,9 @@ def test_zip_que_nao_e_planilha_e_recusado(base):
     arquivo = io.BytesIO()
     with zipfile.ZipFile(arquivo, 'w') as zf:
         zf.writestr('readme.txt', 'sem planilha')
+    dados = arquivo.getvalue()
     with pytest.raises(quadro_areas.RecusaQuadro):
-        _importar(base, arquivo.getvalue())
+        _importar(base, dados)
     assert not QuadroAreas.objects.exists()
 
 
@@ -483,4 +584,84 @@ def test_api_planilha_sem_arquivo_ou_estudo_responde_422(base):
     assert sem_arquivo.status_code == 422
     estudo_invalido = _post_planilha(base, base.admin, _xlsx(('Cultivo', 1.0, None)), estudo_id='nao-numero')
     assert estudo_invalido.status_code == 422
+    assert not QuadroAreas.objects.exists()
+
+
+# Regressão (Codex P2): célula numérica com texto no XML levantava ValueError na iteração das linhas (fora do tratamento) e a
+# rota respondia 500. O .xlsx abaixo é montado à mão em ZIP OOXML: a célula B2 tem `<v>abc</v>` sem `t`, ou seja, número.
+
+_XML = '<?xml version="1.0" encoding="UTF-8"?>'
+_NS_PLANILHA = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+_NS_RELACAO = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+
+
+def _xlsx_com_celula_b2(celula_b2, *, abas='<sheet name="Quadro" sheetId="1" r:id="rId1"/>'):
+    partes = {
+        '[Content_Types].xml': f'{_XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                               '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                               '<Default Extension="xml" ContentType="application/xml"/>'
+                               '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.'
+                               'spreadsheetml.sheet.main+xml"/>'
+                               '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-'
+                               'officedocument.spreadsheetml.worksheet+xml"/></Types>',
+        '_rels/.rels': f'{_XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                       f'<Relationship Id="rId1" Type="{_NS_RELACAO}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+        'xl/workbook.xml': f'{_XML}<workbook xmlns="{_NS_PLANILHA}" xmlns:r="{_NS_RELACAO}"><sheets>{abas}</sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': f'{_XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                                      f'<Relationship Id="rId1" Type="{_NS_RELACAO}/worksheet" Target="worksheets/sheet1.xml"/>'
+                                      '</Relationships>',
+        'xl/worksheets/sheet1.xml': f'{_XML}<worksheet xmlns="{_NS_PLANILHA}"><sheetData>'
+                                    '<row r="1"><c r="A1" t="inlineStr"><is><t>classe</t></is></c></row>'
+                                    f'<row r="2"><c r="A2" t="inlineStr"><is><t>Cultivo</t></is></c>{celula_b2}</row>'
+                                    '</sheetData></worksheet>',
+    }
+    arquivo = io.BytesIO()
+    with zipfile.ZipFile(arquivo, 'w') as zf:
+        for nome, conteudo in partes.items():
+            zf.writestr(nome, conteudo)
+    return arquivo.getvalue()
+
+
+def test_xlsx_com_numero_textual_no_xml_e_recusado_sem_excecao(base):
+    dados = _xlsx_com_celula_b2('<c r="B2"><v>abc</v></c>')
+    with pytest.raises(quadro_areas.RecusaQuadro) as erro:
+        _importar(base, dados)
+    assert erro.value.erros == ['planilha ilegível: conteúdo de célula não pode ser lido']
+    assert not QuadroAreas.objects.exists()
+
+
+def test_api_xlsx_com_numero_textual_responde_422_e_nao_500(base):
+    resposta = _post_planilha(base, base.admin, _xlsx_com_celula_b2('<c r="B2"><v>abc</v></c>'))
+    assert resposta.status_code == 422
+    assert resposta.json()['erros'] == ['planilha ilegível: conteúdo de célula não pode ser lido']
+    assert not QuadroAreas.objects.exists()
+
+
+def test_xlsx_montado_a_mao_com_numero_valido_e_lido(base):
+    # Controle do helper: a mesma planilha com número válido passa, então a recusa acima vem do valor, não da montagem.
+    quadro = _importar(base, _xlsx_com_celula_b2('<c r="B2"><v>720.13</v></c>'))
+    assert quadro['linhas'][0]['area_informada'] == '720.13'
+
+
+def test_planilha_no_limite_de_linhas_e_aceita(base, monkeypatch):
+    monkeypatch.setattr(quadro_areas, 'MAXIMO_LINHAS', 2)
+    quadro = _importar(base, _xlsx(('Cultivo', 1.0, None), ('Reserva', 2.0, None)), referencia=None)
+    assert len(quadro['linhas']) == 2
+
+
+def test_planilha_acima_do_limite_de_linhas_e_recusada_e_nada_e_gravado(base, monkeypatch):
+    monkeypatch.setattr(quadro_areas, 'MAXIMO_LINHAS', 2)
+    dados = _xlsx(('Cultivo', 1.0, None), ('Reserva', 2.0, None), ('Pasto', 3.0, None))
+    with pytest.raises(quadro_areas.RecusaQuadro) as erro:
+        _importar(base, dados)
+    assert erro.value.erros == ['planilha com mais de 2 linhas de dados']
+    assert not QuadroAreas.objects.exists()
+    assert not ItemQuadroArea.objects.exists()
+
+
+def test_planilha_sem_aba_e_recusada(base):
+    dados = _xlsx_com_celula_b2('<c r="B2"><v>1</v></c>', abas='')  # o openpyxl não grava livro sem aba visível: monta-se à mão
+    with pytest.raises(quadro_areas.RecusaQuadro) as erro:
+        _importar(base, dados)
+    assert erro.value.erros == ['planilha sem abas']
     assert not QuadroAreas.objects.exists()

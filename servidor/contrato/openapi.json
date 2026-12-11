@@ -354,6 +354,51 @@
         "title": "EntradaFazenda",
         "type": "object"
       },
+      "EntradaLinhaQuadro": {
+        "properties": {
+          "area_informada": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Area Informada"
+          },
+          "camada_esperada_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Camada Esperada Id"
+          },
+          "classe": {
+            "title": "Classe",
+            "type": "string"
+          },
+          "sobreposta": {
+            "default": false,
+            "title": "Sobreposta",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "classe"
+        ],
+        "title": "EntradaLinhaQuadro",
+        "type": "object"
+      },
       "EntradaNome": {
         "properties": {
           "nome": {
@@ -3525,53 +3570,6 @@
           "content": {
             "application/json": {
               "schema": {
-                "$defs": {
-                  "EntradaLinhaQuadro": {
-                    "properties": {
-                      "area_informada": {
-                        "anyOf": [
-                          {
-                            "type": "number"
-                          },
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ],
-                        "default": null,
-                        "title": "Area Informada"
-                      },
-                      "camada_esperada_id": {
-                        "anyOf": [
-                          {
-                            "type": "integer"
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ],
-                        "default": null,
-                        "title": "Camada Esperada Id"
-                      },
-                      "classe": {
-                        "title": "Classe",
-                        "type": "string"
-                      },
-                      "sobreposta": {
-                        "default": false,
-                        "title": "Sobreposta",
-                        "type": "boolean"
-                      }
-                    },
-                    "required": [
-                      "classe"
-                    ],
-                    "title": "EntradaLinhaQuadro",
-                    "type": "object"
-                  }
-                },
                 "properties": {
                   "estudo_id": {
                     "title": "Estudo Id",
@@ -3579,7 +3577,7 @@
                   },
                   "linhas": {
                     "items": {
-                      "$ref": "#/$defs/EntradaLinhaQuadro"
+                      "$ref": "#/components/schemas/EntradaLinhaQuadro"
                     },
                     "title": "Linhas",
                     "type": "array"
@@ -3688,41 +3686,20 @@
               "schema": {
                 "properties": {
                   "arquivo": {
-                    "anyOf": [
-                      {
-                        "format": "binary",
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ],
-                    "title": "Arquivo"
+                    "format": "binary",
+                    "type": "string"
                   },
                   "estudo_id": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ],
-                    "title": "Estudo Id"
+                    "type": "string"
                   },
                   "referencia": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ],
-                    "title": "Referencia"
+                    "type": "string"
                   }
                 },
-                "title": "MultiPartBodyParams",
+                "required": [
+                  "arquivo",
+                  "estudo_id"
+                ],
                 "type": "object"
               }
             }

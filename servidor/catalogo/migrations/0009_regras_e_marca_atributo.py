@@ -905,7 +905,7 @@ class Migration(migrations.Migration):
                 ('versao', models.PositiveIntegerField()),
                 ('origem', models.CharField(choices=[('digitado', 'digitado'), ('planilha', 'planilha')], max_length=10)),
                 ('area_referencia', models.DecimalField(blank=True, decimal_places=2, max_digits=14, null=True)),
-                ('metodo_calculo', models.TextField(blank=True, null=True)),
+                ('metodo_calculo', models.TextField(blank=True, default='')),
                 ('total_uniao_calculada', models.DecimalField(blank=True, decimal_places=2, max_digits=14, null=True)),
                 ('calculada_em', models.DateTimeField(blank=True, null=True)),
                 ('criado_por_id', models.BigIntegerField(blank=True, null=True)),
