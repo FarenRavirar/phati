@@ -9,6 +9,7 @@ Mutação (saída no relatório da tarefa): trocar a união por soma de áreas f
 
 import io
 import json
+import re
 import zipfile
 from decimal import Decimal
 from types import SimpleNamespace
@@ -523,6 +524,53 @@ def test_zip_que_nao_e_planilha_e_recusado(base):
     dados = arquivo.getvalue()
     with pytest.raises(quadro_areas.RecusaQuadro):
         _importar(base, dados)
+    assert not QuadroAreas.objects.exists()
+
+
+def _reescrever_aba(dados, padrao, novo):
+    """Troca no XML da primeira aba (`xl/worksheets/sheet1.xml`) o trecho que casa com `padrao`. Exige uma troca: senão o teste
+    estaria medindo um `.xlsx` que não é o que descreve."""
+    origem = zipfile.ZipFile(io.BytesIO(dados))
+    saida = io.BytesIO()
+    trocas = 0
+    with zipfile.ZipFile(saida, 'w', zipfile.ZIP_DEFLATED) as destino:
+        for info in origem.infolist():
+            conteudo = origem.read(info.filename)
+            if info.filename == 'xl/worksheets/sheet1.xml':
+                texto, trocas = re.subn(padrao, novo, conteudo.decode('utf-8'), count=1)
+                conteudo = texto.encode('utf-8')
+            destino.writestr(info.filename, conteudo)
+    assert trocas == 1
+    return saida.getvalue()
+
+
+def test_dimensao_declarada_menor_que_os_dados_nao_corta_as_linhas(base):
+    # A `<dimension>` declara só a linha 1, mas há duas linhas de dados: a leitura percorre a aba inteira (read_only do openpyxl).
+    dados = _reescrever_aba(_xlsx(('Cultivo', 720.13, False), ('Reserva', 79.87, None)),
+                            r'<dimension ref="[^"]*"\s*/>', '<dimension ref="A1:C1"/>')
+    quadro = _importar(base, dados)
+    assert [linha['classe'] for linha in quadro['linhas']] == ['Cultivo', 'Reserva']
+
+
+def test_teto_de_linhas_ainda_recusa_com_dimensao_pequena(base, monkeypatch):
+    # Dimensão declarada pequena não pode burlar o teto: três linhas de dados com teto 2 são recusadas.
+    monkeypatch.setattr(quadro_areas, 'MAXIMO_LINHAS', 2)
+    dados = _reescrever_aba(_xlsx(('A', 1.0, None), ('B', 1.0, None), ('C', 1.0, None)),
+                            r'<dimension ref="[^"]*"\s*/>', '<dimension ref="A1:C1"/>')
+    with pytest.raises(quadro_areas.RecusaQuadro) as erro:
+        _importar(base, dados)
+    assert erro.value.erros == [quadro_areas.MENSAGEM_LINHAS_DEMAIS.format(2)]
+    assert not QuadroAreas.objects.exists()
+
+
+def test_indice_de_texto_compartilhado_inexistente_e_ilegivel(base):
+    # Célula `t="s"` apontando para fora da tabela de textos: o openpyxl levanta IndexError ao ler; vira recusa legível, não erro 500.
+    # O openpyxl grava texto como `inlineStr`; a célula passa a apontar para o índice 999 de uma tabela que não existe.
+    dados = _reescrever_aba(_xlsx(('Cultivo', 720.13, None)), r'<c r="A2" t="inlineStr"><is><t>Cultivo</t></is></c>',
+                            '<c r="A2" t="s"><v>999</v></c>')
+    with pytest.raises(quadro_areas.RecusaQuadro) as erro:
+        _importar(base, dados)
+    assert erro.value.erros == [quadro_areas.MENSAGEM_ILEGIVEL]
     assert not QuadroAreas.objects.exists()
 
 

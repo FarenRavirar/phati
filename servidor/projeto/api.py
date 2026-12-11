@@ -65,24 +65,39 @@ class LeitorJson(Parser):
 _DESCRICAO_422 = 'Unprocessable Entity'  # a do contrato commitado; o `http.client` de 3.15 diz 'Unprocessable Content'
 
 
-class _ApiEstavel(NinjaAPI):
+def _operacoes(esquema):
+    # Só os dicts de operação: o item de caminho traz também `parameters` (lista), que não é operação.
+    for operacoes in esquema.get('paths', {}).values():
+        for operacao in operacoes.values():
+            if isinstance(operacao, dict):
+                yield operacao
+
+
+def _completar_esquema_do_catalogo(esquema):
+    # Componentes que as rotas referenciam sem `$defs` próprio (catalogo.api, achado do CodeRabbit no quadro de áreas).
+    esquema.setdefault('components', {}).setdefault('schemas', {}).update(COMPONENTES_CATALOGO)
+    # shortcut: o ninja mescla `openapi_extra` no corpo gerado dos parâmetros e mantém o `anyOf` com null; o corpo
+    # listado em `CORPOS_CATALOGO` substitui o gerado. Remover quando o ninja trocar o corpo em vez de mesclar.
+    for operacao in _operacoes(esquema):
+        if operacao.get('operationId') in CORPOS_CATALOGO:
+            operacao['requestBody'] = CORPOS_CATALOGO[operacao['operationId']]
+
+
+def _normalizar_descricao_422(esquema):
     # shortcut: troca só a descrição do 422 no esquema, porque o ninja a lê de `http.client.responses` (muda por versão do
     # Python; medido: 3.10 e 3.12 dão 'Unprocessable Entity', 3.15 dá 'Unprocessable Content'). Remover quando o ninja
     # aceitar descrição por status.
+    for operacao in _operacoes(esquema):
+        for codigo, resposta in operacao.get('responses', {}).items():
+            if str(codigo) == '422':
+                resposta['description'] = _DESCRICAO_422
+
+
+class _ApiEstavel(NinjaAPI):
     def get_openapi_schema(self, *args, **kwargs):
         esquema = super().get_openapi_schema(*args, **kwargs)
-        # Componentes que as rotas referenciam sem `$defs` próprio (catalogo.api, achado do CodeRabbit no quadro de áreas).
-        esquema.setdefault('components', {}).setdefault('schemas', {}).update(COMPONENTES_CATALOGO)
-        for operacoes in esquema.get('paths', {}).values():
-            for operacao in operacoes.values():
-                if isinstance(operacao, dict):
-                    # shortcut: o ninja mescla `openapi_extra` no corpo gerado dos parâmetros e mantém o `anyOf` com null; o corpo
-                    # listado em `CORPOS_CATALOGO` substitui o gerado. Remover quando o ninja trocar o corpo em vez de mesclar.
-                    if operacao.get('operationId') in CORPOS_CATALOGO:
-                        operacao['requestBody'] = CORPOS_CATALOGO[operacao['operationId']]
-                    for codigo, resposta in operacao.get('responses', {}).items():
-                        if str(codigo) == '422':
-                            resposta['description'] = _DESCRICAO_422
+        _completar_esquema_do_catalogo(esquema)
+        _normalizar_descricao_422(esquema)
         return esquema
 
 

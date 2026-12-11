@@ -269,8 +269,11 @@ def _ler_planilha(dados):
     try:
         if not livro.worksheets:
             raise RecusaQuadro([MENSAGEM_SEM_ABA])
+        folha = livro.worksheets[0]
+        # A `<dimension>` do arquivo pode declarar menos linhas que os dados; sem o reset, o read_only corta a leitura nela.
+        folha.reset_dimensions()
         itens, erros = [], []
-        for ordem, celulas in enumerate(livro.worksheets[0].iter_rows(min_row=2, max_col=3), start=2):
+        for ordem, celulas in enumerate(folha.iter_rows(min_row=2, max_col=3), start=2):
             if ordem - 1 > MAXIMO_LINHAS:  # linhas vazias contam: o teto limita o que se percorre, não só o que se grava
                 raise RecusaQuadro([MENSAGEM_LINHAS_DEMAIS.format(MAXIMO_LINHAS)])
             valores = list(celulas)
@@ -278,7 +281,7 @@ def _ler_planilha(dados):
                 continue
             item, erro = _linha_da_planilha(valores, ordem)
             (erros.append(erro) if erro else itens.append(item))
-    except (ValueError, TypeError, KeyError, InvalidFileException):  # openpyxl converte a célula só na leitura: `<v>abc</v>` numérico
+    except (ValueError, TypeError, KeyError, IndexError, InvalidFileException):  # openpyxl converte a célula só na leitura: `<v>abc</v>` numérico; índice de texto fora da tabela dá IndexError
         raise RecusaQuadro([MENSAGEM_ILEGIVEL]) from None
     finally:
         livro.close()
