@@ -1,0 +1,10 @@
+[Unit]
+Description=Limpeza diária do Docker da VM phati
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target

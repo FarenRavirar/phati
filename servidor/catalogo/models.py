@@ -8,7 +8,7 @@ import uuid
 from django.contrib.gis.db import models as gis
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
-from django.db.models import Q
+from django.db.models import F, Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 
@@ -22,6 +22,7 @@ ESTADO_ARQUIVADA = 'arquivada'
 ESTADOS_DA_REVISAO = (ESTADO_EM_ANALISE, ESTADO_VIGENTE, ESTADO_SUBSTITUIDA, ESTADO_ARQUIVADA)
 # Texto com pelo menos um caractere que não é espaço (regex do PostgreSQL): vazio e só espaço são recusados pelo CHECK.
 REGEX_NAO_VAZIO = r'[^[:space:]]'
+REGEX_SHA256 = r'^[0-9a-f]{64}$'  # hash em hexadecimal minúsculo (envio, execução); constante para o Sonar S1192
 SRID_GUARDA = 4674  # SIRGAS 2000 geográfico (D114 / plan §Propostas)
 EMPRESA = 'territorio.Empresa'
 FAZENDA = 'territorio.Fazenda'
@@ -129,6 +130,8 @@ class RevisaoEstudo(models.Model):
     conferida_em = models.DateTimeField(null=True, blank=True)
     edicao_conferida = models.PositiveIntegerField(null=True, blank=True)
     observacao_conferencia = models.TextField(blank=True, default='', db_default='')
+    # Data de referência da AEF, por revisão (spec 017, R22, decisões 20 e 23). Nula = não informada, nunca zero.
+    data_referencia = models.DateField(null=True, blank=True)
     estudo_id: int
     empresa_id: int
     fazenda_id: int
@@ -257,6 +260,8 @@ class VersaoCamada(models.Model):
     # Estudo da camada, preenchido junto com `revisao_de_entrada`; a FK composta da migração 0007 confere que a
     # revisão de entrada é do mesmo estudo (NULL enquanto a versão não foi ligada a uma revisão).
     estudo = models.ForeignKey(Estudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+', db_index=False)
+    # Esquema da camada usado na publicação (spec 017, R2); nulo em versão anterior à fase 1 (sem esquema).
+    esquema = models.ForeignKey('EsquemaCamada', null=True, blank=True, on_delete=models.PROTECT, related_name='+', db_index=False)
     camada_id: int
     empresa_id: int
     fazenda_id: int
@@ -335,6 +340,13 @@ class AtributoVersao(models.Model):
     rotulo = models.CharField(max_length=200, blank=True)
     unidade = models.CharField(max_length=50, blank=True)
     visivel = models.BooleanField(default=True)
+    # Spec 017, fase 1 (R1, R40): tipo, obrigatoriedade e marca de estimativa do atributo na publicação; vazio ou falso
+    # em versão anterior (ausente nunca vira zero). Texto vazio é a ausência do tipo, não nulo.
+    tipo = models.CharField(max_length=20, blank=True, default='', db_default='')
+    obrigatorio = models.BooleanField(default=False, db_default=False)
+    derivado = models.BooleanField(default=False, db_default=False)
+    esquema_atributo = models.ForeignKey('AtributoEsperado', null=True, blank=True, on_delete=models.PROTECT,
+                                         related_name='+', db_index=False)
     versao_id: int
     empresa_id: int
     fazenda_id: int
@@ -358,6 +370,14 @@ class Feicao(models.Model):
     empresa_id: int
     fazenda_id: int
     sub_area_id: int | None  # anotação para o pyright: o Django cria `sub_area_id` (FK nulável)
+
+    class Meta:
+        # Sem `db_table`: o nome padrão já é `catalogo_feicao` e o estado das migrações não fixa a opção (medido: o
+        # autodetector gera `AlterModelTable feicao` se o modelo a traz; test_chave_composta_da_sub_area_esta_no_modelo_e_as_migracoes_em_dia).
+        # Chave que o vínculo de documento referencia (FK composta, spec 017 T3.1): a feição é da mesma fazenda do vínculo.
+        constraints = [
+            models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='feicao_chave_composta'),
+        ]
 
 
 class EnvioCamada(models.Model):
@@ -389,7 +409,7 @@ class EnvioCamada(models.Model):
     class Meta:
         db_table = 'catalogo_envio_camada'
         constraints = [
-            models.CheckConstraint(condition=Q(hash_original__regex=r'^[0-9a-f]{64}$'), name='envio_camada_hash_valido'),
+            models.CheckConstraint(condition=Q(hash_original__regex=REGEX_SHA256), name='envio_camada_hash_valido'),
             # Vazio vira NULL, nunca string vazia nem só espaço (mesmo critério de `versao_camada_origem_nao_vazia`).
             models.CheckConstraint(condition=Q(nome_original__isnull=True) | Q(nome_original__regex=REGEX_NAO_VAZIO),
                                    name='envio_camada_nome_original_nao_vazio'),
@@ -403,7 +423,6 @@ ORIGENS_DOCUMENTO = ('arquivo', 'link_drive')  # 016 R29: anexo enviado ou link 
 LINK_HTTPS = 'https://'
 CLOUD_TYPE_DOCUMENTO = 'authenticated'  # 016 R5: original e derivados protegidos; nunca `private` nem `upload`
 RECURSOS_CLOUD = ('image', 'raw')
-REGEX_SHA256 = r'^[0-9a-f]{64}$'
 
 
 class CategoriaDocumento(Arquivavel):
@@ -591,7 +610,7 @@ class CotaArmazenamento(models.Model):
 
 # Spec 017 (fase 0.5; R5, R33, decisão 28). Padrão pessoal é regra `classificacao` do catálogo da empresa; a restrição
 # e o rótulo de um atributo vivem na marca, por camada esperada e nome, e não na versão (C3).
-REGRA_TIPOS = ('atributo', 'fechamento', 'cobertura', 'fundiaria', 'validade', 'classificacao', 'quadro', 'unicidade')
+REGRA_TIPOS = ('atributo', 'fechamento', 'cobertura', 'fundiaria', 'validade', 'classificacao', 'quadro', 'unicidade', 'presenca')
 REGRA_SEVERIDADES = ('erro_grave', 'alerta_de_regra', 'informacao')
 TIPO_CLASSIFICACAO = 'classificacao'
 
@@ -617,6 +636,8 @@ class Regra(models.Model):
         db_table = 'catalogo_regra'
         constraints = [
             models.UniqueConstraint(fields=['empresa', 'codigo', 'versao'], name='regra_versao_unica_na_empresa'),
+            # Chave que `catalogo_resultado_regra` referencia (FK composta na migração 0009): regra da mesma empresa.
+            models.UniqueConstraint(fields=['id', 'empresa'], name='regra_chave_composta'),
             models.CheckConstraint(condition=Q(tipo__in=list(REGRA_TIPOS)), name='regra_tipo_conhecido'),
             models.CheckConstraint(
                 condition=Q(severidade__isnull=True) | Q(severidade__in=list(REGRA_SEVERIDADES)),
@@ -647,4 +668,376 @@ class MarcaAtributo(models.Model):
             models.UniqueConstraint(
                 fields=['camada_esperada'], condition=Q(rotulo_do_mapa=True), name='marca_rotulo_unico_por_camada',
             ),
+        ]
+
+
+# Spec 017, fase 1 (R1, R2, R3, R5, R40, R44). Esquema versionado por camada esperada: alterar cria nova `EsquemaCamada`.
+TIPOS_DE_ATRIBUTO = ('texto', 'numero', 'data', 'booleano', 'escolha')
+DEPENDENCIA_TIPOS = ('obrigatorio_quando', 'valores_permitidos_quando')
+
+
+class EsquemaCamada(models.Model):
+    """Versão do esquema de uma camada esperada (R2). Versão publicada aponta para a sua; nunca muda depois."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    camada_esperada = models.ForeignKey(CamadaEsperada, on_delete=models.PROTECT, related_name='esquemas')
+    versao = models.PositiveIntegerField()
+    criado_por_id = models.BigIntegerField(null=True, blank=True)  # sem FK: carga de fábrica não tem pessoa
+    criado_em = models.DateTimeField(auto_now_add=True)
+
+    camada_esperada_id: int
+    empresa_id: int
+
+    class Meta:
+        db_table = 'catalogo_esquema_camada'
+        constraints = [
+            models.UniqueConstraint(fields=['camada_esperada', 'versao'], name='esquema_versao_unica_na_camada'),
+            models.CheckConstraint(condition=Q(versao__gte=1), name='esquema_versao_positiva'),
+            models.UniqueConstraint(fields=['id', 'empresa'], name='esquema_chave_composta'),
+        ]
+
+
+class AtributoEsperado(models.Model):
+    """Atributo de uma versão do esquema (R1). Restrição e rótulo do mapa não ficam aqui: vivem em `MarcaAtributo`."""
+    esquema = models.ForeignKey(EsquemaCamada, on_delete=models.PROTECT, related_name='atributos')
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    nome = models.CharField(max_length=100)
+    rotulo = models.CharField(max_length=200)
+    tipo = models.CharField(max_length=20)
+    unidade = models.CharField(max_length=50, blank=True, default='')
+    obrigatoriedade = models.CharField(max_length=20, default='opcional')
+    dominio = models.JSONField(null=True, blank=True)
+    faixa_minima = models.DecimalField(max_digits=20, decimal_places=6, null=True, blank=True)
+    faixa_maxima = models.DecimalField(max_digits=20, decimal_places=6, null=True, blank=True)
+    formato = models.CharField(max_length=100, blank=True, default='')  # máscara de alfabeto fechado (plan, T0.4d)
+    dependencias = models.JSONField(default=list)
+    valor_padrao = models.JSONField(null=True, blank=True)
+    somente_leitura = models.BooleanField(default=False)
+    mensagem_erro = models.CharField(max_length=300, blank=True, default='')
+    fonte = models.CharField(max_length=300, blank=True, default='')
+    metodo = models.CharField(max_length=300, blank=True, default='')
+    derivado = models.BooleanField(default=False)  # estimativa, nunca medição de campo (R40)
+    ordem = models.PositiveIntegerField(default=1)
+    arquivado_em = models.DateTimeField(null=True, blank=True)
+
+    esquema_id: int
+    empresa_id: int
+
+    class Meta:
+        db_table = 'catalogo_atributo_esperado'
+        constraints = [
+            models.UniqueConstraint(fields=['esquema', 'nome'], name='atributo_esperado_nome_unico'),
+            models.CheckConstraint(condition=Q(tipo__in=list(TIPOS_DE_ATRIBUTO)), name='atributo_esperado_tipo_conhecido'),
+            models.CheckConstraint(condition=Q(obrigatoriedade__in=list(OBRIGATORIEDADES)),
+                                   name='atributo_esperado_obrigatoriedade_conhecida'),
+            models.CheckConstraint(condition=Q(faixa_minima__isnull=True) | Q(faixa_maxima__isnull=True)
+                                   | Q(faixa_minima__lte=F('faixa_maxima')), name='atributo_esperado_faixa_coerente'),
+            models.CheckConstraint(condition=Q(faixa_minima__isnull=True) | Q(tipo='numero'),
+                                   name='atributo_esperado_faixa_so_numero'),
+            models.CheckConstraint(condition=Q(ordem__gte=1), name='atributo_esperado_ordem_positiva'),
+            models.UniqueConstraint(fields=['id', 'empresa'], name='atributo_esperado_chave_composta'),
+            # Chave composta: o atributo é da mesma empresa do esquema (FK composta na migração 0009).
+        ]
+
+
+class MapeamentoColuna(models.Model):
+    """Coluna do arquivo confirmada para um atributo esperado, lembrada por camada esperada (R5, R6)."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    camada_esperada = models.ForeignKey(CamadaEsperada, on_delete=models.PROTECT, related_name='mapeamentos_de_coluna')
+    coluna_normalizada = models.CharField(max_length=100)
+    atributo = models.ForeignKey(AtributoEsperado, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    atualizado_por_id = models.BigIntegerField(null=True, blank=True)
+    atualizado_em = models.DateTimeField(default=timezone.now)
+
+    camada_esperada_id: int
+    empresa_id: int
+
+    class Meta:
+        db_table = 'catalogo_mapeamento_coluna'
+        constraints = [
+            models.UniqueConstraint(fields=['camada_esperada', 'coluna_normalizada'], name='mapeamento_coluna_unico'),
+        ]
+
+
+# Spec 017, fase 2a (R9, R13, R17, R22, R44; decisões 20, 23). Histórico append-only: o papel app só tem SELECT e INSERT
+# (C6), e a constraint de estado e severidade é do banco. Severidade usa REGRA_SEVERIDADES (cópia da regra no momento).
+RESULTADO_ESTADOS = ('atendido', 'nao_atendido', 'nao_verificado')
+
+
+class ParSobreposicao(models.Model):
+    """Par de camadas esperadas cuja sobreposição é permitida no tema (R17, resposta 14). Sem par, sobreposição gera alerta."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    tema = models.ForeignKey(Tema, on_delete=models.PROTECT, related_name='+')
+    camada_a = models.ForeignKey(CamadaEsperada, on_delete=models.PROTECT, related_name='+')
+    camada_b = models.ForeignKey(CamadaEsperada, on_delete=models.PROTECT, related_name='+')
+    # Sem FK: o id de quem criou o par segue a convenção do catálogo (nulo = sistema).
+    criado_por_id = models.BigIntegerField(null=True, blank=True)
+    criado_em = models.DateTimeField(auto_now_add=True)
+
+    empresa_id: int
+    camada_a_id: int
+    camada_b_id: int
+
+    class Meta:
+        db_table = 'catalogo_par_sobreposicao'
+        constraints = [
+            # Ordem canônica (a < b): o mesmo par não entra duas vezes, em ordem trocada.
+            models.CheckConstraint(condition=Q(camada_a__lt=F('camada_b')), name='par_sobreposicao_ordenado'),
+            models.UniqueConstraint(fields=['empresa', 'camada_a', 'camada_b'], name='par_sobreposicao_unico'),
+        ]
+
+
+class ExecucaoValidacao(models.Model):
+    """Uma execução do motor de regras sobre uma versão ou uma revisão (spec 017, R9, R13, R22). Append-only."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    # Alvo: exatamente um, a versão da camada ou a revisão do estudo (CHECK abaixo).
+    alvo_versao = models.ForeignKey('VersaoCamada', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    alvo_revisao = models.ForeignKey(RevisaoEstudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    esquema = models.ForeignKey(EsquemaCamada, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    # Data de referência usada na execução, copiada da revisão (decisões 20 e 23). Nula = não informada.
+    data_referencia = models.DateField(null=True, blank=True)
+    # Sem FK: o id de quem executou segue a convenção do catálogo (nulo = sistema).
+    executada_por_id = models.BigIntegerField(null=True, blank=True)
+    executada_em = models.DateTimeField(auto_now_add=True)
+    # SHA-256 da entrada avaliada (valores, esquema e mapeamento), em hexadecimal minúsculo.
+    entrada_hash = models.CharField(max_length=64)
+    versao_regras = models.PositiveIntegerField()
+
+    empresa_id: int
+    fazenda_id: int
+    alvo_versao_id: int | None
+    alvo_revisao_id: int | None
+    esquema_id: int | None
+
+    class Meta:
+        db_table = 'catalogo_execucao_validacao'
+        constraints = [
+            models.UniqueConstraint(fields=['id', 'empresa'], name='execucao_chave_composta'),
+            models.CheckConstraint(
+                condition=(Q(alvo_versao__isnull=False, alvo_revisao__isnull=True)
+                           | Q(alvo_versao__isnull=True, alvo_revisao__isnull=False)),
+                name='execucao_um_alvo',
+            ),
+            models.CheckConstraint(condition=Q(entrada_hash__regex=REGEX_SHA256), name='execucao_entrada_sha256'),
+            models.CheckConstraint(condition=Q(versao_regras__gte=1), name='execucao_versao_regras_positiva'),
+        ]
+
+
+class ResultadoRegra(models.Model):
+    """Resultado de uma regra em uma execução: estado, severidade no momento e motivo quando não verificado (R9, R13)."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    execucao = models.ForeignKey(ExecucaoValidacao, on_delete=models.PROTECT, related_name='resultados')
+    regra = models.ForeignKey(Regra, on_delete=models.PROTECT, related_name='+')
+    # Revisão da execução, copiada (R3): nula só quando a execução é de versão.
+    alvo_revisao = models.ForeignKey(RevisaoEstudo, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    severidade = models.CharField(max_length=20)
+    estado = models.CharField(max_length=20)
+    motivo = models.TextField(blank=True, default='')
+    detalhe = models.JSONField(default=dict)
+
+    execucao_id: int
+    regra_id: int
+    empresa_id: int
+
+    class Meta:
+        db_table = 'catalogo_resultado_regra'
+        constraints = [
+            models.UniqueConstraint(fields=['execucao', 'regra'], name='resultado_regra_unico_por_execucao'),
+            # Chave que `catalogo_excecao_regra` referencia (FK composta na migração 0009): resultado da mesma empresa.
+            models.UniqueConstraint(fields=['id', 'empresa'], name='resultado_chave_composta'),
+            models.CheckConstraint(condition=Q(estado__in=list(RESULTADO_ESTADOS)), name='resultado_estado_conhecido'),
+            models.CheckConstraint(condition=Q(severidade__in=list(REGRA_SEVERIDADES)), name='resultado_severidade_conhecida'),
+            # Não verificado exige motivo de verdade (regex recusa '' e só espaço).
+            models.CheckConstraint(
+                condition=~Q(estado='nao_verificado') | Q(motivo__regex=REGEX_NAO_VAZIO),
+                name='resultado_nao_verificado_com_motivo',
+            ),
+        ]
+
+
+class ExcecaoRegra(models.Model):
+    """Exceção registrada por quem decide a vigência sobre um resultado de alerta ou de erro grave não atendido (spec 017,
+    R10, R12, R13; decisões 1 e 21). Append-only (C6: `SELECT, INSERT`). Erro grave só pela base `administrador`, checagem
+    na aplicação (`catalogo.regras.pode_decidir_erro_grave_e_tolerancia`, T05.4). Justificativa sanitizada na aplicação
+    (sem `<>` nem controle) e limitada a 2000 caracteres (`catalogo.metadados.LIMITE_TEXTO`)."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    revisao = models.ForeignKey(RevisaoEstudo, on_delete=models.PROTECT, related_name='+')
+    resultado = models.ForeignKey(ResultadoRegra, on_delete=models.PROTECT, related_name='+')
+    justificativa = models.CharField(max_length=2000)
+    # Sem FK: o id de quem decide segue a convenção do catálogo (quem registra é sempre pessoa).
+    registrada_por_id = models.BigIntegerField()
+    registrada_em = models.DateTimeField(auto_now_add=True)
+    # Quem publicou a camada da revisão aceita a própria exceção (decisão 21): a aceitação fica marcada, não bloqueada.
+    mesma_pessoa_que_publicou = models.BooleanField(default=False)
+    # Chave de envio do cliente: o reenvio da mesma chave devolve a mesma exceção (molde de `Documento.chave_envio`).
+    chave_envio = models.UUIDField(null=True, blank=True, editable=False)
+
+    empresa_id: int
+    fazenda_id: int
+    revisao_id: int
+    resultado_id: int
+
+    class Meta:
+        db_table = 'catalogo_excecao_regra'
+        constraints = [
+            models.UniqueConstraint(fields=['resultado'], name='excecao_unica_por_resultado'),
+            models.UniqueConstraint(fields=['empresa', 'chave_envio'], condition=Q(chave_envio__isnull=False),
+                                    name='excecao_chave_envio_unica'),
+            models.CheckConstraint(condition=Q(justificativa__regex=REGEX_NAO_VAZIO), name='excecao_justificativa_nao_vazia'),
+        ]
+
+
+class VinculoDocumentoFeicao(models.Model):
+    """Vínculo de um anexo (016) a uma feição, sem copiar o arquivo (spec 017, R21; plan §Modelo de dados). Append-only
+    (C6: `SELECT, INSERT`). A FK composta com `(id, empresa, fazenda)` prende documento e feição à mesma fazenda. Quem
+    lê o vínculo precisa ler o documento (`catalogo.documentos.documentos_da_feicao`, checagem na aplicação)."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    documento = models.ForeignKey(Documento, on_delete=models.PROTECT, related_name='vinculos_feicao')
+    feicao = models.ForeignKey(Feicao, on_delete=models.PROTECT, related_name='vinculos_documento')
+
+    empresa_id: int
+    fazenda_id: int
+    documento_id: int
+    feicao_id: int
+
+    class Meta:
+        db_table = 'catalogo_vinculo_documento_feicao'
+        constraints = [
+            models.UniqueConstraint(fields=['documento', 'feicao'], name='vinculo_documento_feicao_unico'),
+        ]
+
+
+# Fase 4 (spec 017, T4.1): sistema é dado, guardado em coluna com CHECK (plan §Modelo de dados), não constante de código.
+SISTEMAS_CERTIFICACAO = ('SIGEF', 'SNCI')
+SISTEMAS_CRUZAMENTO = ('SIGEF', 'CAR')
+SITUACOES_CERTIFICACAO = ('identificada', 'nao_identificada_apos_consulta', 'pendente_verificacao')
+SHA256 = r'^[0-9a-f]{64}$'
+
+
+class CertificacaoFundiaria(models.Model):
+    """Registro manual de certificação de uma matrícula em um sistema (spec 017, R23 a R25; T4.1 e T4.2). Append-only (C6:
+    `SELECT, INSERT`): cada registro é uma linha nova, então o histórico fica. Cada sistema tem a própria linha; registrar um
+    não altera o outro (R24). "Não identificada após consulta" exige data da consulta e fonte (CHECK abaixo); "pendente" não."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    feicao = models.ForeignKey(Feicao, on_delete=models.PROTECT, related_name='certificacoes')
+    sistema = models.CharField(max_length=10, choices=[(s, s) for s in SISTEMAS_CERTIFICACAO])
+    codigo = models.CharField(max_length=100, blank=True, default='')
+    area_certificada = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True)
+    situacao = models.CharField(max_length=30, choices=[(s, s) for s in SITUACOES_CERTIFICACAO])
+    data_consulta = models.DateField(null=True, blank=True)
+    fonte = models.CharField(max_length=300, blank=True, default='')
+    registrada_por_id = models.BigIntegerField(null=True, blank=True)
+    registrada_em = models.DateTimeField(auto_now_add=True)
+
+    empresa_id: int
+    fazenda_id: int
+    feicao_id: int
+
+    class Meta:
+        db_table = 'catalogo_certificacao_fundiaria'
+        constraints = [
+            models.CheckConstraint(condition=Q(sistema__in=list(SISTEMAS_CERTIFICACAO)), name='certificacao_sistema_conhecido'),
+            models.CheckConstraint(condition=Q(situacao__in=list(SITUACOES_CERTIFICACAO)),
+                                   name='certificacao_situacao_conhecida'),
+            models.CheckConstraint(
+                condition=~Q(situacao='nao_identificada_apos_consulta')
+                | (Q(data_consulta__isnull=False) & Q(fonte__regex=REGEX_NAO_VAZIO)),
+                name='certificacao_nao_identificada_exige_data_e_fonte'),
+            models.CheckConstraint(condition=Q(area_certificada__isnull=True) | Q(area_certificada__gte=0),
+                                   name='certificacao_area_nao_negativa'),
+        ]
+
+
+class CruzamentoGeometria(models.Model):
+    """Resultado de um cruzamento de geometria por upload (spec 017, R26 e R54; T4.3 e T4.3a). Append-only (C6). Guarda o
+    original no disco privado (`catalogo/original.py`, sem rota de download; MÉDIO-9) e só o apontamento: a geometria da
+    `Feicao` não muda. `sistema` é SIGEF ou CAR (dado, com CHECK)."""
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    feicao = models.ForeignKey(Feicao, on_delete=models.PROTECT, related_name='cruzamentos')
+    sistema = models.CharField(max_length=10, choices=[(s, s) for s in SISTEMAS_CRUZAMENTO])
+    arquivo_interno = models.CharField(max_length=36)
+    sha256 = models.CharField(max_length=64)
+    resultado = models.JSONField(default=dict)
+    executado_por_id = models.BigIntegerField(null=True, blank=True)
+    executado_em = models.DateTimeField(auto_now_add=True)
+
+    empresa_id: int
+    fazenda_id: int
+    feicao_id: int
+
+    class Meta:
+        db_table = 'catalogo_cruzamento_geometria'
+        constraints = [
+            models.CheckConstraint(condition=Q(sistema__in=list(SISTEMAS_CRUZAMENTO)), name='cruzamento_sistema_conhecido'),
+            models.CheckConstraint(condition=Q(sha256__regex=SHA256), name='cruzamento_sha256'),
+        ]
+
+
+# Fase 5 (spec 017, T5.1; R28 a R30): quadro de áreas por estudo, append-only (C6). Cada quadro é uma versão nova; o total por
+# união é calculado na criação e nunca é atualizado (sem UPDATE). `area_informada` é o valor digitado ou importado, sem
+# recalcular (R29). NULL é "não informada", nunca zero.
+ORIGENS_QUADRO = ('digitado', 'planilha')
+
+
+class QuadroAreas(models.Model):
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    estudo = models.ForeignKey(Estudo, on_delete=models.PROTECT, related_name='quadros')
+    versao = models.PositiveIntegerField()
+    origem = models.CharField(max_length=10, choices=[(o, o) for o in ORIGENS_QUADRO])
+    area_referencia = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    # Método do total por união (R28, MERCADO-14); vazio só se o cálculo não rodou (texto ausente é '', não NULL).
+    # Total NULL = "Sem dados" (R30).
+    metodo_calculo = models.TextField(blank=True, default='')
+    total_uniao_calculada = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    calculada_em = models.DateTimeField(null=True, blank=True)
+    criado_por_id = models.BigIntegerField(null=True, blank=True)
+    criado_em = models.DateTimeField(auto_now_add=True)
+
+    empresa_id: int
+    fazenda_id: int
+    estudo_id: int
+
+    class Meta:
+        db_table = 'catalogo_quadro_areas'
+        constraints = [
+            models.UniqueConstraint(fields=['estudo', 'versao'], name='quadro_versao_unica_no_estudo'),
+            models.CheckConstraint(condition=Q(versao__gte=1), name='quadro_versao_positiva'),
+            models.CheckConstraint(condition=Q(origem__in=list(ORIGENS_QUADRO)), name='quadro_origem_conhecida'),
+            models.CheckConstraint(condition=Q(area_referencia__isnull=True) | Q(area_referencia__gte=0),
+                                   name='quadro_referencia_nao_negativa'),
+            models.CheckConstraint(condition=Q(total_uniao_calculada__isnull=True) | Q(total_uniao_calculada__gte=0),
+                                   name='quadro_total_nao_negativo'),
+            # Chave que os itens referenciam (FK composta): o quadro é da mesma empresa e da mesma fazenda do item.
+            models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='quadro_chave_composta'),
+        ]
+
+
+class ItemQuadroArea(models.Model):
+    empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
+    fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
+    quadro = models.ForeignKey(QuadroAreas, on_delete=models.PROTECT, related_name='itens')
+    # Classe com geometria vinculada (fonte do total por união, R30); NULL = sem geometria vinculada.
+    camada_esperada = models.ForeignKey(CamadaEsperada, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    classe = models.CharField(max_length=200)
+    area_informada = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    sobreposta = models.BooleanField(default=False)
+    ordem = models.PositiveIntegerField()
+
+    empresa_id: int
+    fazenda_id: int
+    quadro_id: int
+    camada_esperada_id: int | None
+
+    class Meta:
+        db_table = 'catalogo_item_quadro_area'
+        constraints = [
+            models.CheckConstraint(condition=Q(area_informada__isnull=True) | Q(area_informada__gte=0),
+                                   name='item_quadro_area_nao_negativa'),
+            models.CheckConstraint(condition=Q(ordem__gte=1), name='item_quadro_ordem_positiva'),
+            models.UniqueConstraint(fields=['quadro', 'ordem'], name='item_quadro_ordem_unica'),
         ]

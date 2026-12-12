@@ -1,9 +1,9 @@
 ---
-name: resumo-de-fase
+name: relatorio
 description: Escreve o resumo de produto de uma fase de spec para a Tati (sem código, só o que a pessoa faz, quem pode o quê, decisões e pendências). Use quando o mantenedor disser que uma fase terminou, ou pedir "resumo da fase N", "resumo para a Tati" ou "o que foi a fase N".
 ---
 
-# Resumo de fase para a Tati
+# Relatório de fase para a Tati
 
 Texto que sai do chat e vai para uma pessoa de produto: prosa normal em português, não `caveman`. Nada de código.
 
@@ -17,6 +17,8 @@ Spec e fase. O mantenedor manda "terminei a fase N" (spec = a que está em andam
 2. `specs/NNN-slug/tasks.md`: o bloco da fase, com o que foi feito, o que falta e o que ficou decidido.
 3. `.specify/memory/decisions.md`: só as decisões `D` citadas pelos requisitos da fase.
 4. Estado da entrega: `rtk git log` e `gh pr view` da branch da fase. Dizer só em palavras: "em desenvolvimento", "em revisão" ou "mesclada". Nunca SHA, nome de branch nem número de PR.
+
+5. Gate de fechamento: rodar `node scripts/fase-sem-pendencia.js --spec NNN` e citar o rc antes de chamar a fase de fechada. rc 1 é fase com pendência: a fase não fecha e a pendência vai para "O que falta fechar"; rc 0 com `specs não disponíveis` (CI público) não conta como fechamento medido.
 
 Afirmação sem fonte não entra. O que não deu para medir vai para "O que falta fechar", dito assim.
 

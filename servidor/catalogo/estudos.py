@@ -5,6 +5,7 @@ desarquivar tipo de estudo, camada esperada e estudo passam por aqui, com `pode(
 Arquivar nunca apaga. O detalhe da auditoria leva só ids, sigla e nome, sem valor de atributo nem dado pessoal.
 """
 
+import logging
 import uuid
 from typing import NoReturn
 
@@ -12,6 +13,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
+from catalogo import regras as motor
 from catalogo.alcance import camadas_visiveis
 from catalogo.models import (ESTADO_EM_ANALISE, ESTADO_VIGENTE, GEOMETRIAS, OBRIGATORIEDADES, Camada, CamadaEsperada, Estudo,
                              RevisaoEstudo, Tema)
@@ -20,6 +22,7 @@ from comum.auditoria import auditar
 from permissao.pode import com_permissao, esquecer, pode
 from territorio.models import Empresa, Fazenda
 
+log = logging.getLogger(__name__)
 ROTULO_NOME = 'um nome'
 MENSAGEM_TIPO_ARQUIVADO = 'Tipo de estudo arquivado: restaure o tipo antes de alterá-lo.'
 
@@ -379,6 +382,19 @@ def _conferir_conflito_ao_restaurar(estudo):
         raise ValidationError('divisão (ou limite) já vigente em outro estudo desta fazenda', code='conflito_vigencia')
 
 
+def _executar_regras_ao_restaurar(pessoa, estudo):
+    """Grava a execução das regras das revisões atuais do estudo restaurado, na mesma transação (decisão do mantenedor,
+    017). Sem bloqueio: o cruzamento com outra matrícula que voltou a sobrepor aparece como não atendido na leitura. Falha
+    aqui não desfaz a restauração; o savepoint isola a falha da transação. Falha dentro do motor já vira não verificado
+    por regra (`_resultado_da_regra`), nunca atendido."""
+    for revisao in RevisaoEstudo.objects.filter(estudo=estudo, estado__in=(ESTADO_VIGENTE, ESTADO_EM_ANALISE)):
+        try:
+            with transaction.atomic():
+                motor.execucao_vigente(pessoa, revisao)
+        except Exception:  # a restauração segue; o motor já marca a regra que falhou como não verificado
+            log.exception('execução das regras ao restaurar o estudo %s falhou', estudo.pk)
+
+
 def desarquivar_estudo(pessoa, estudo):
     with com_permissao(pessoa, 'criar_estudo'):
         try:
@@ -400,6 +416,7 @@ def desarquivar_estudo(pessoa, estudo):
                 Estudo.objects.filter(pk=estudo.pk).update(arquivada_em=None, arquivada_por=None, arquivamento=None)
                 auditar('estudo_desarquivado', pessoa, estudo, estudo.empresa_id,
                         {'estudo_id': estudo.pk, 'fazenda_id': estudo.fazenda_id, 'nome': estudo.nome})
+                _executar_regras_ao_restaurar(pessoa, estudo)
         except IntegrityError as erro:
             _traduzir(erro)
         estudo.refresh_from_db()

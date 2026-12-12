@@ -39,6 +39,8 @@ DATAS = ('data_coleta', 'data_referencia', 'data_elaboracao', 'data_documento', 
 # shortcut: limites de texto iniciais, a medir com amostra sintética; nome e tema seguem Camada.nome e Estudo.nome (200).
 LIMITE_NOME = 200
 LIMITE_TEXTO = 2000
+# Controle, nulo e `<>` (texto de HTML). Fica aqui, sem importar `envios` (que importa `revisao`): evita ciclo de import.
+CARACTERE_PROIBIDO = re.compile(r'[\x00-\x1f\x7f<>]')
 LIMITE_NOME_ATRIBUTO = 100  # AtributoVersao.nome
 
 

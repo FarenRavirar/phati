@@ -75,6 +75,8 @@ privado/
 
 # --- Estado local do agente e das ferramentas ---
 .claude/settings.local.json
+# Pausa do gate de complexidade pelo mantenedor (local à VM; o CI não a tem)
+.claude/complexidade-pausada
 .claude/mcp/node_modules/
 .playwright-mcp/
 .code-review-graph/

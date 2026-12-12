@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from django.utils import timezone
 
-from catalogo.models import Camada, CategoriaDocumento, Estudo, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
+from catalogo.models import Camada, CategoriaDocumento, Estudo, ItemRevisao, QuadroAreas, RevisaoEstudo, Tema, VersaoCamada
 from comum.auditoria import ACOES, auditar
 from comum.models import EventoAuditoria
 from territorio.models import Fazenda
@@ -146,6 +146,21 @@ def test_evento_de_estudo_aparece_para_quem_ve_atividade_so_na_fazenda(cenario, 
         'estudo_id': estudo.pk, 'fazenda_id': cenario.f1.pk, 'tema_id': tipo.pk, 'nome': estudo.nome,
     }).pk
     assert criado in _ids(curador, cenario.x)
+
+
+def test_quadro_alterado_aparece_para_quem_ve_atividade_so_na_fazenda(cenario, fabrica_pessoa, conceder_direto):
+    # Regressão (PR 169, achado P2): o quadro é alvo de auditoria; sem o lugar da fazenda, `_candidatos` (fazenda_id__in)
+    # perdia o evento de quem só tem `ver_atividade` na fazenda. O negativo: curador de outra fazenda não vê.
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.x, 'Técnico X')
+    curador = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f1, 'Curador F1')
+    outro = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['curador'], cenario.f2, 'Curador F2')
+    tipo = Tema.objects.create(empresa=cenario.x, nome='Uso do Solo')
+    estudo = Estudo.objects.create(empresa=cenario.x, fazenda=cenario.f1, tema=tipo, nome='Estudo sintético')
+    quadro = QuadroAreas.objects.create(empresa=cenario.x, fazenda=cenario.f1, estudo=estudo, versao=1, origem='digitado')
+    alterado = auditar('quadro_alterado', tecnico, quadro, cenario.x.pk,
+                       {'estudo_id': estudo.pk, 'versao': 1, 'contagem': 2}).pk
+    assert alterado in _ids(curador, cenario.x)
+    assert alterado not in _ids(outro, cenario.x)
 
 
 def test_curador_de_outra_empresa_nao_ve_nada_daqui(cenario, fabrica_pessoa, conceder_direto, eventos):
@@ -685,3 +700,13 @@ def test_valor_restrito_nao_sai_na_linha_da_atividade(cenario, fabrica_pessoa, c
     linha = next(linha for linha in _ler(curador, cenario.x) if linha['id'] == evento.pk)
     assert 'titular sintetico' not in str(linha)
     assert 'R$ 10' not in str(linha)
+
+
+def test_evento_do_acervo_aparece_ao_administrador_e_nao_ao_tecnico_sem_ver_atividade(cenario, fabrica_pessoa, conceder_direto):
+    # 012 R28 (decisão do mantenedor, 2026-12-10): o evento do acervo entra na lista. Positivo: quem tem `ver_atividade` no
+    # lugar vê. Negativo: técnico sem `ver_atividade` não vê, mesmo no lugar da fazenda do evento.
+    admin = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['administrador'], cenario.x, 'Admin acervo lista')
+    tecnico = _quem(fabrica_pessoa, conceder_direto, cenario.cargos_x['tecnico'], cenario.f1, 'Técnico acervo lista')
+    evento = auditar('esquema_alterado', admin, cenario.f1, cenario.x.pk, {'esquema_id': 1, 'versao': 1, 'contagem': 3})
+    assert evento.pk in _ids(admin, cenario.x)
+    assert evento.pk not in _ids(tecnico, cenario.x)

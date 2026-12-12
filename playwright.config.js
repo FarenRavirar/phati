@@ -38,7 +38,8 @@ module.exports = defineConfig({
   fullyParallel: false,
   retries: 0,
   reporter: process.env.CI ? [['list'], ['github']] : 'list',
-  use: { baseURL, trace: 'off' },
+  // Trace e captura só em falha: a evidência da falha intermitente no CI sai pelo passo `Guardar evidência da falha do navegador`.
+  use: { baseURL, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   projects: [
     { name: 'computador-1280x720', testIgnore: foraDaRodadaComum, use: { browserName: 'chromium', viewport: { width: 1280, height: 720 }, launchOptions: { args: argumentosWebgl } } },
     { name: 'celular-320x568', testIgnore: [/zoom\.spec\.js$/, ...foraDaRodadaComum], use: { browserName: 'chromium', viewport: { width: 320, height: 568 }, launchOptions: { args: argumentosWebgl } } },

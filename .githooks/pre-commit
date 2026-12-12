@@ -1,4 +1,4 @@
 #!/bin/sh
 # Hook de pré-commit do phati. Ativar uma vez por clone: git config core.hooksPath .githooks
 raiz="$(git rev-parse --show-toplevel)"
-node "$raiz/.githooks/verificar-vazamento.js" && node "$raiz/.githooks/verificar-par-teste.js" && node "$raiz/.githooks/verificar-migracao.js"
+node "$raiz/.githooks/verificar-vazamento.js" && node "$raiz/.githooks/verificar-par-teste.js" && node "$raiz/.githooks/verificar-migracao.js" && { [ ! -f "$raiz/skills-lock.json" ] || node "$raiz/scripts/revisao-pre-commit.js" verificar; }

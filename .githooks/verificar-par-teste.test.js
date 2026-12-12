@@ -8,6 +8,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { verificar, parEsperado } = require('./verificar-par-teste.js');
+const { registrar } = require('../scripts/revisao-pre-commit.js');
+
+const SKILLS_TESTE = ['differential-review', 'insecure-defaults', 'sharp-edges', 'karpathy-guidelines'];
 
 test('Python de app exige o par em testes/', () => {
   assert.equal(parEsperado('servidor/permissao/pode.py'), 'servidor/permissao/testes/test_pode.py');
@@ -185,16 +188,35 @@ test('de ponta a ponta: teste renomeado só com git add -N não conta (sem --no-
 
 test('o pre-commit propaga a falha de cada verificador (vazamento e par)', () => {
   const { git, escrever, executar, limpar, repositorio } = criarRepositorio();
+  // HOME temporário: o marcador da revisão pré-commit não grava no estado real do mantenedor.
+  const homeAntigo = process.env.HOME;
+  process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'par-home-'));
   try {
     git('init', '-q');
     for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js']) {
       fs.mkdirSync(path.join(repositorio, '.githooks'), { recursive: true });
       fs.copyFileSync(path.join(__dirname, arquivo), path.join(repositorio, '.githooks', arquivo));
     }
+    fs.mkdirSync(path.join(repositorio, 'scripts'), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, '..', 'scripts', 'revisao-pre-commit.js'), path.join(repositorio, 'scripts', 'revisao-pre-commit.js'));
     const executarPreCommit = () => executar('sh', '.githooks/pre-commit');
     escrever('servidor/x/y.py');
     escrever('servidor/x/testes/test_y.py');
     git('add', 'servidor/x/y.py', 'servidor/x/testes/test_y.py');
+    // Com skills-lock.json (repositório phati), o último verificador do pre-commit exige o marcador do stage atual.
+    const lock = { version: 2, skills: {} };
+    for (const skill of SKILLS_TESTE) {
+      escrever(`.agents/skills/${skill}/SKILL.md`, `---\nname: ${skill}\n---\n`);
+      lock.skills[skill] = { source: 'fixture/teste', commit: 'a'.repeat(40) };
+    }
+    escrever('skills-lock.json', JSON.stringify(lock));
+    // Lock e skills no stage: arquivo fora do stage nega o registro. Os hooks e o revisor copiados ficam fora
+    // do stage (exclude local), como no teste original; senão o par exigido pelo próprio revisor nega o commit.
+    fs.appendFileSync(path.join(repositorio, '.git', 'info', 'exclude'), '.githooks/\nscripts/\n');
+    git('add', '-A');
+    assert.notEqual(executarPreCommit(), 0, 'sem marcador da revisão, o último verificador nega');
+    const raizReal = fs.realpathSync(repositorio);
+    assert.equal(registrar(raizReal, { skills: SKILLS_TESTE, bloqueantes: 0 }).ok, true, 'marcador da revisão');
     assert.equal(executarPreCommit(), 0, 'sem problema, passa');
     git('rm', '-q', '--cached', 'servidor/x/testes/test_y.py');
     assert.notEqual(executarPreCommit(), 0, 'o primeiro verificador passa e o segundo (par) falha');
@@ -203,6 +225,8 @@ test('o pre-commit propaga a falha de cada verificador (vazamento e par)', () =>
     git('add', '-f', '.env');
     assert.notEqual(executarPreCommit(), 0, 'o primeiro verificador (vazamento) falha');
   } finally {
+    fs.rmSync(process.env.HOME, { recursive: true, force: true });
+    process.env.HOME = homeAntigo;
     limpar();
   }
 });
@@ -210,4 +234,22 @@ test('o pre-commit propaga a falha de cada verificador (vazamento e par)', () =>
 test('pre-commit está versionado como executável (o git ignora hook sem o bit +x)', () => {
   const saida = execFileSync('git', ['ls-files', '-s', '.githooks/pre-commit'], { encoding: 'utf8' });
   assert.match(saida, /^100755 /);
+});
+
+test('o pre-commit não exige marcador em repositório sem skills-lock.json (ex.: phati-specs)', () => {
+  const { git, escrever, executar, limpar, repositorio } = criarRepositorio();
+  try {
+    git('init', '-q');
+    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js']) {
+      fs.mkdirSync(path.join(repositorio, '.githooks'), { recursive: true });
+      fs.copyFileSync(path.join(__dirname, arquivo), path.join(repositorio, '.githooks', arquivo));
+    }
+    fs.mkdirSync(path.join(repositorio, 'scripts'), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, '..', 'scripts', 'revisao-pre-commit.js'), path.join(repositorio, 'scripts', 'revisao-pre-commit.js'));
+    escrever('docs/nota.md', '# nota\n');
+    git('add', 'docs/nota.md');
+    assert.equal(executar('sh', '.githooks/pre-commit'), 0, 'sem skills-lock.json o último passo não se aplica');
+  } finally {
+    limpar();
+  }
 });

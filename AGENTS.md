@@ -37,8 +37,8 @@ Revisar com atenção a:
 - Resposta em caveman ultracave em toda sessão. Exceções da skill: aviso de segurança, ação irreversível, texto que sai do chat (código, commit, doc, PR) em prosa normal.
 - Método: pesquisar, decidir, implementar, verificar; sem preguiça e sem caminho feliz (§Método).
 - Agir por padrão; pausar só na Pausa 1 (aprovação nominal) e na Pausa 2 (decisão de produto) (§Decisão, pausa e dúvida).
-- VM maruko: nunca desligada, reiniciada ou suspensa pelo agente.
-- Ao terminar: fechar o que o agente subiu no PC (o vmmemWSL travou o PC): contêiner phati* (docker stop <nome>, ex.: phati-pg18-local), servidor de desenvolvimento e Playwright, antes da resposta final (processo nativo é com o agente). Conferir docker ps vazio e tasklist sem vmmemWSL; depois wsl --shutdown, sem pedir quando há a regra local; sem ela, avisar o mantenedor. deny de shutdown vale para máquina e VM maruko. Hooks: .agents/skills/hooks-do-projeto/SKILL.md.
+- VM maruko: nunca desligada, reiniciada ou suspensa pelo agente. O agente roda nesta própria VM, a mesma da homologação.
+- Ao terminar: fechar o que o agente subiu nesta VM: contêiner phati* de teste (docker stop <nome>, ex.: phati-pg18-local), servidor de desenvolvimento e Playwright, antes da resposta final (processo nativo é com o agente). Não parar os contêineres da homologação que já estavam de pé antes da sessão (ex.: phati-app_*, phati-banco_*, phati-pgb*, phati-nginx-*, phati-cloudflared-*). Conferir com docker ps. Deny de shutdown vale para a VM maruko. Hooks: .agents/skills/hooks-do-projeto/SKILL.md.
 - Estado do código não se escreve em doc (commit, merge, SHA, branch, PR): git/gh medem.
 - Toda modificação da árvore entra no mesmo commit (§Git).
 - Validação repo-wide roda no CI da PR, não local (decisão do mantenedor, 2026-12-09).
@@ -46,7 +46,7 @@ Revisar com atenção a:
 
 ## O que é o phati
 
-Projeto de PH e Tati (nome pelas iniciais). Repositório público no GitHub, para o CodeRabbit, o Codex e o SonarQube Cloud analisarem o código; produto em VM própria (alias SSH maruko, definido só na máquina local).
+Projeto de PH e Tati (nome pelas iniciais). Repositório público no GitHub, para o CodeRabbit, o Codex e o SonarQube Cloud analisarem o código; produto em VM própria, a maruko, onde o agente também roda. O alias SSH maruko só vale em outras máquinas, definido na máquina local.
 
 Produto: GeoPortal, plataforma privada de gestão e inteligência territorial: app Android nativo (sem Apple) e web no computador para quem gere. O usuário escolhe uma fazenda, liga camadas (vetoriais e raster), toca num ponto e recebe atributos, fontes, datas, ressalvas e documentos; substitui a consulta a mapas PDF (Avenza). Ambiente inicial: um cliente com 15+ fazendas; expansão para outras organizações. Nome de cliente, de fazenda e de pessoa externa nunca entra no repositório.
 
@@ -121,12 +121,12 @@ Antes de commit, branch, push, PR, promoção ou deploy, ler .agents/skills/git-
 - Nada é commitado direto em dev nem em main. main só avança por fast-forward a partir de dev, pelo workflow promover-dev-para-main.
 - Proibições: as de §Decisão, pausa e dúvida, mais git checkout entre dev e main na promoção e --no-verify.
 - Commit e merge: autorização nominal, por ação (Pausa 1). Correção depois do review é commit novo, com autorização nova; achado de bot ou de revisor não autoriza nada. Os achados de todos os revisores são juntados, esperando os bots terminarem, e corrigidos num commit por rodada (decisão do mantenedor, 2026-12-09).
-- Toda modificação da árvore entra no mesmo commit (git add -A), salvo exclusão explícita do mantenedor que nomeie o que sai.
+- Toda modificação da árvore entra no mesmo commit (git add -A), salvo exclusão explícita do mantenedor que nomeie o que sai. Antes de cada commit, o revisor-pre-commit roda as 4 skills (differential-review, insecure-defaults, sharp-edges, karpathy-guidelines) sobre o stage e registra o marcador; o hook revisao-pre-commit-gate nega commit sem ele, e o .githooks/pre-commit confere de novo (inventário em hooks-do-projeto).
 - Promover não é publicar: mover main só move o ponteiro; nunca declarar "em produção" sem disparar e confirmar o deploy.
 - Deploy dev (decisão do mantenedor, 2026-12-07): o agente pede por um único AskUserQuestion (SHA de dev, CI verde medido, opções "Aprovar deploy dev" recomendada e "Não agora"). Aprovado, faz tudo sem nova interação: promover; conferir o run `implantar` que a promoção já criou (nunca disparar duplicado; `concurrency: implantar` faz o segundo ficar pending); aprovar o pending deployment do Environment `homologacao` desse run e desse SHA pela API (`gh api -X POST repos/{owner}/{repo}/actions/runs/{run_id}/pending_deployments`, comando e doc em git-e-deploy); acompanhar até o fim; rodar a verificação; só então avisar "pronto para testar" por AskUserQuestion. A proteção do Environment permanece: a aprovação pela API vale só para o SHA e a ordem daquele ask. Falha em qualquer etapa: para e avisa.
 - PR nova: pronta para revisão (não rascunho), base dev; outra base não muda sem pedido.
-- Depois de abrir ou atualizar a PR, o agente para. Nunca escrever na conversa da PR (responder, comentar, resolver thread, reagir, acionar revisores); resposta a revisor é do mantenedor.
-- phati-specs: specs não entram em commit nem PR de phati-dev.
+- Depois de abrir ou atualizar a PR, o agente acompanha o CI e roda a rotina de revisão (skill rotina-revisao-pr); na conversa da PR escreve só `@codex review` e `@coderabbitai full review`, a cada commit novo, por ordem do mantenedor (2026-12-11); não responde, não resolve thread, não reage e não aciona outro revisor, e resposta a revisor é do mantenedor.
+- phati-specs: specs não entram em commit nem PR de phati-dev. Commit e push do phati-specs só por pedido expresso do mantenedor; nunca são sugeridos, perguntados nem oferecidos como opção (decisão do mantenedor, 2026-12-11).
 
 ### Código
 
@@ -149,7 +149,8 @@ Vale para toda linguagem e stack do projeto. A escolha do framework é técnica;
 - Bug corrigido exige teste de regressão que falhe antes e passe depois; rodar os dois estados e citar o resultado. Teste que não pode falhar não conta: remover a correção e ver falhar.
 - Regras de domínio e acesso têm caso negativo obrigatório: quem não tem permissão de aprovação cartográfica não torna vigente; usuário sem permissão não acessa mapa, API, arquivo ou anexo, nem por URL direta.
 - Proibido .skip, xfail, teste comentado, mock que reproduz o código testado, ou apagar teste para passar. Teste quebrado se corrige ou se explica o bloqueio.
-- Durante o trabalho e antes do commit: só os testes dos arquivos alterados (ou caso/afetado) e os tipos (comando único: `bash scripts/turbo/testes-afetados.sh`, que recusa o que não tem par). A suíte completa roda no CI da PR, dividida em partes (decisão do mantenedor, 2026-12-09); a trava `scripts/turbo/trava-suite.js` recusa a suíte inteira local, e só o mantenedor a libera, com `PHATI_SUITE_LOCAL=mantenedor`. Na dúvida, perguntar ao mantenedor.
+- Complexidade cognitiva do Python alterado: teto 15, o mesmo do S3776 do SonarQube Cloud. A ferramenta é o complexipy 9.0.0, fixado em `servidor/requirements-complexidade.txt` (fora do lock da imagem do app; o CI instala só nesse passo). Mede-se com `npm run complexidade`, contra `origin/dev` (ou `PHATI_BASE`); em host sem wheel binário, `PHATI_COMPLEXIPY` aponta outro binário: função nova ou que subiu reprova; função antiga sem mudança não reprova. Falha dura no CI (parte 2 de `testes-parte`) e no `testes-afetados`; não se suprime para passar.
+- Durante o trabalho e antes do commit: só os testes dos arquivos alterados (ou caso/afetado), os tipos e a complexidade do Python alterado (comando único: `bash scripts/turbo/testes-afetados.sh`, que recusa o que não tem par e roda `npm run tipos` e `npm run complexidade`). A suíte completa roda no CI da PR, dividida em partes (decisão do mantenedor, 2026-12-09); a trava `scripts/turbo/trava-suite.js` recusa a suíte inteira local, e só o mantenedor a libera, com `PHATI_SUITE_LOCAL=mantenedor`. Na dúvida, perguntar ao mantenedor.
 - Aceite que cita comando só fecha com o comando rodado e a saída citada. Dado real de cliente não entra em teste nem em fixture.
 - Código gerado por IA é não confiável até passar por teste e revisão: nome de pacote, função e API conferidos na doc (a IA inventa nomes).
 - Par arquivo–teste, cobertura, tipos, comandos do Turborepo e verde antes da PR: .agents/skills/testes-e-validacao/SKILL.md.
@@ -172,6 +173,8 @@ Dez práticas, derivadas do OWASP Top 10 para LLM 2025 e de guias de segurança 
 Estas práticas foram derivadas de busca web em fontes secundárias (OWASP Top 10 LLM 2025, guias de agentes). O documento primário OWASP Top 10 for LLM Applications 2025 e o OWASP Agentic AI Threats and Mitigations ainda não foram lidos por inteiro; revisar a lista contra eles na spec 001.
 
 ### Conclusão e registro
+
+Fase de spec só fecha com `node scripts/fase-sem-pendencia.js` rc 0 citado no relato; pendência dentro de fase fechada só com `ORDEM-DO-MANTENEDOR: AAAA-MM-DD` na própria linha ou `MOVIDA: T<fase>.<n>` para tarefa que existe no mesmo tasks.md (barreira: `scripts/fase-sem-pendencia.js` e hook `fase-sem-pendencia-gate`, decisão do mantenedor de 2026-12-10).
 
 Conclusão é afirmação e exige medição: busca final retorna o esperado, comando real executou, nenhum arquivo parcial. Nunca declarar "parcial" ou percentual como concluído. Aceite que pede comando só fecha rodando o comando.
 

@@ -50,6 +50,38 @@ test('libera o arquivo alterado, o pacote e os tipos', () => {
   }
 });
 
+test('libera node --test com arquivos explícitos e checagem de sintaxe (bash -n, node --check)', () => {
+  const comandos = [
+    'node --test scripts/turbo/limites.test.js',
+    'node --test scripts/turbo/limites.test.js scripts/turbo/lista-testes-node.test.js',
+    'node --test .claude/hooks/suite-completa-gate.test.js',
+    'bash -n scripts/turbo/lib.sh',
+    'bash -n scripts/turbo/testes-python.sh',
+    'sh -n scripts/turbo/testes-afetados.sh',
+    'node --check .claude/hooks/suite-completa-gate.js',
+  ];
+  for (const comando of comandos) {
+    assert.equal(decidir(bash(comando), SEM_CI), null, `não deveria negar: ${comando}`);
+  }
+});
+
+test('nega node --test sem alvo, por pasta, por glob e o complexidade.test.js pausado', () => {
+  const comandos = [
+    'node --test',
+    'node --test scripts/turbo/',
+    "node --test 'scripts/turbo/*.test.js'",
+    'node --test scripts/turbo/complexidade.test.js',
+    'node --test scripts/turbo/limites.test.js scripts/turbo/complexidade.test.js',
+    'bash scripts/turbo/testes-python.sh',
+    'npm run testes:node',
+  ];
+  for (const comando of comandos) {
+    const negar = decidir(bash(comando), SEM_CI);
+    assert.ok(negar, `deveria negar: ${comando}`);
+    assert.equal(negar.permissionDecision, 'deny');
+  }
+});
+
 test('libera tudo no runner do CI (variável CI definida)', () => {
   assert.equal(decidir(bash('npm run testes'), { CI: 'true' }), null);
 });

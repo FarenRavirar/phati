@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Testes do que mudou contra a base (PHATI_BASE, padrão origin/dev). O escopo sai do git, sem lista de arquivos no código:
 # par arquivo–teste por convenção (servidor/<app>/<modulo>.py ↔ servidor/<app>/testes/test_<modulo>.py; <nome>.js ↔ <nome>.test.js),
-# spec de navegador alterado vai ao Playwright como alvo, e `npm run tipos` roda quando há Python alterado.
+# spec de navegador alterado vai ao Playwright como alvo, e `npm run tipos` e `npm run complexidade` rodam quando há Python alterado.
 # Sem par ou sem mapa para um arquivo de código (migração, apps.py, __init__, manage, wsgi, asgi, template), recusa (exit 2) e manda ao CI: nunca passa com zero testes.
 # Só roda local; no CI (CI=true) a suíte completa é o que vale, e este comando não é o aceite.
 set -euo pipefail
@@ -72,6 +72,17 @@ if (( codigo == 0 )); then
   exit 0
 fi
 
+# Pausa do gate de complexidade (complexidade.js, `pausaDe`): com a chave, o teste dele sai da lista node, como no testes:node.
+# Antes do plano e do retorno antecipado, para o plano mostrar o escopo real que rodaria.
+if node -e 'const { pausaDe } = require(process.argv[1]); process.exit(pausaDe(process.argv[2]) ? 0 : 1)' "$RAIZ/scripts/turbo/complexidade.js" "$RAIZ" && (( ${#js[@]} > 0 )); then
+  mantidos=()
+  for arq in "${js[@]}"; do
+    [[ "$arq" == scripts/turbo/complexidade.test.js ]] || mantidos+=("$arq")
+  done
+  js=()
+  if (( ${#mantidos[@]} > 0 )); then js=("${mantidos[@]}"); fi
+fi
+
 # Plano sem execução (PHATI_AFETADOS_PLANO=1): mostra o escopo que rodaria, para conferir o mapa.
 if [[ "${PHATI_AFETADOS_PLANO:-0}" == 1 ]]; then
   printf 'pytest: %s\n' "${py[*]:-}"
@@ -95,5 +106,7 @@ if (( ${#spec[@]} > 0 )); then
 fi
 if printf '%s\n' "$mudancas" | grep -q '\.py$'; then
   (cd "$RAIZ" && npm run tipos) || status=$?
+  # Teto de complexidade cognitiva (15) do Python alterado contra a base (AGENTS.md §Testes); fora do Turborepo porque o resultado depende da base.
+  (cd "$RAIZ" && npm run complexidade) || status=$?
 fi
 exit "$status"

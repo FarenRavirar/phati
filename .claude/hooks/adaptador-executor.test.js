@@ -43,10 +43,10 @@ test('Bash commit pede aprovação exata e depois passa', () => {
     assert.match(negado.motivo, /^APROVACAO_PENDENTE: git commit -m x/);
     const aceito = comEnv(ambiente(comando), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
     assert.equal(aceito.decisao, 'allow');
-    // O settings real tem o `branch-gate`, que nega commit quando o checkout está em `dev`/`main`
-    // (o CI de push roda em `dev`). Aqui só interessa a autorização do adaptador, então o gate de
-    // branch é desligado: sem isso o teste passa em PR (HEAD destacado) e falha no push de dev.
-    const executado = comEnv({ ...ambiente(comando), PHATI_GATE_BRANCH: '0' }, () => adaptar(entrada('Bash', { command: comando })));
+    // O settings real tem o `branch-gate` (nega commit em `dev`/`main`) e o `revisao-pre-commit-gate`
+    // (nega commit sem marcador de revisão). Aqui só interessa a autorização do adaptador: o settings
+    // é o fixture, senão o teste depende do estado da branch e do stage (passa em PR e falha no dev).
+    const executado = comEnv({ ...ambiente(comando), PHATI_GATE_BRANCH: '0' }, () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
     assert.equal(executado.decisao, 'allow');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

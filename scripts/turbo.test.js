@@ -68,6 +68,7 @@ test('pytest tem cache, cobre o servidor e ignora teste node (par arquivo–test
   assert.ok(inputs.includes('$TURBO_ROOT$/servidor/**'), 'pytest sem o servidor nos inputs');
   assert.ok(inputs.includes('$TURBO_ROOT$/scripts/turbo/**'), 'pytest sem o script que o executa nos inputs');
   assert.ok(inputs.includes('$TURBO_ROOT$/.github/**'), 'pytest sem o ci.yml que test_ci_portas e test_imagem_banco leem');
+  assert.ok(inputs.includes('$TURBO_ROOT$/scripts/consultas/**'), 'pytest sem o SQL de scripts/consultas que test_consulta_revisoes_divergentes executa');
   assert.ok(inputs.some((i) => i.startsWith('!') && i.endsWith('*.test.js')), 'pytest sem exclusão de *.test.js');
   assert.ok(inputs.some((i) => i === '!$TURBO_ROOT$/**/.turbo/**'), 'pytest sem exclusão do log local do turbo (cache nunca acerta)');
   assert.deepEqual(tarefa.outputs, ['coverage.xml', '.coverage'], 'cache do pytest sem a cobertura');
@@ -100,6 +101,7 @@ test('tarefas de node e flock têm cache e o node cobre os arquivos que os teste
   assert.ok(inputs.some((i) => i === '!$TURBO_ROOT$/navegador/dados.json'), 'testes:node sem exclusão de dados.json');
   assert.ok(inputs.some((i) => i === '!$TURBO_ROOT$/**/.turbo/**'), 'testes:node sem exclusão do log local do turbo (cache nunca acerta)');
   assert.ok(inputs.includes('!$TURBO_ROOT$/servidor/segredos/**'), 'testes:node sem exclusão do diretório de segredos');
+  assert.ok(inputs.includes('$TURBO_ROOT$/infra/vm/**'), 'testes:node sem infra/vm nos inputs (a limpeza e o alerta são testados lá)');
 });
 
 // Regressão: o acerto de cache de testes:navegador repetia o log sem gerar navegador/dados.json, e o passo de listas quebrava (ENOENT).
@@ -304,6 +306,7 @@ exit 0
     const script = `
       set -euo pipefail
       source "$1"
+      carregar_limites
       limpar() { derrubar_banco_descartavel; }
       trap limpar EXIT
       subir_banco_descartavel regressao
@@ -349,6 +352,7 @@ exit 0
     const script = `
       set -euo pipefail
       source "$1"
+      carregar_limites
       limpar() { derrubar_banco_descartavel; }
       trap limpar EXIT
       subir_banco_descartavel prontidao
@@ -387,7 +391,7 @@ function executavel(caminho, conteudo) {
 function prepararScripts(pasta) {
   fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
   // A trava (trava-suite.js) é chamada pelos runners: o fixture precisa dela, senão o runner quebra antes do teste.
-  for (const nome of ['lib.sh', 'testes-python.sh', 'testes-navegador.sh', 'trava-suite.js', 'alvos-navegador.js']) {
+  for (const nome of ['lib.sh', 'limites.js', 'testes-python.sh', 'testes-navegador.sh', 'trava-suite.js', 'alvos-navegador.js']) {
     fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
   }
 }
@@ -439,7 +443,7 @@ exit 0
         cwd: pasta,
         env: {
           ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
-          FAKE_DOCKER_LOG: log, FAKE_DOCKER_TMPDIRS: temporarios,
+          FAKE_DOCKER_LOG: log, FAKE_DOCKER_TMPDIRS: temporarios, PHATI_CARGA_LOAD1: '0',
         },
       });
       let erro = '';
@@ -725,6 +729,7 @@ test('testes-python.sh encerra no SIGTERM sem iniciar o runner depois da limpeza
     executavel(path.join(bin, 'docker'), `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 case "$1" in
+  image) case "$*" in *phati-teste-turbo-pytest-runner*) exit 1 ;; esac ;;
   build) sleep "\${FAKE_BUILD_SLEEP:-0.6}" ;;
   port) printf '127.0.0.1:54321\\n' ;;
 esac
@@ -735,6 +740,7 @@ exit 0
       cwd: pasta,
       env: {
         ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log,
+        PHATI_CARGA_LOAD1: '0',
       },
     });
     let erro = '';
@@ -749,6 +755,92 @@ exit 0
     assert.equal(status, 143, 'SIGTERM deveria encerrar com 143');
     const chamadas = fs.readFileSync(log, 'utf8');
     assert.doesNotMatch(chamadas, /--name phati-teste-turbo-pytest-runner-/, 'o runner iniciou depois do sinal');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+// Fixture do runner com docker, stat e (opcional) systemd-run falsos: o build dura pouco e o runner não toca o host.
+function montarRunnerFalso(pasta) {
+  const bin = path.join(pasta, 'bin');
+  prepararScripts(pasta);
+  fs.mkdirSync(bin);
+  fs.mkdirSync(path.join(pasta, 'servidor', 'banco'), { recursive: true });
+  fs.writeFileSync(path.join(pasta, 'servidor', 'compose.yaml'), 'services:\n  nginx:\n    image: nginx:1.27-alpine\n');
+  fs.mkdirSync(path.join(pasta, 'tmp'));
+  executavel(path.join(bin, 'docker'), `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "$1" in
+  image) case "$*" in *phati-teste-turbo-pytest-runner*) exit 1 ;; esac ;;
+  build) sleep "\${FAKE_BUILD_SLEEP:-0.6}" ;;
+  port) printf '127.0.0.1:54321\\n' ;;
+esac
+exit 0
+`);
+  executavel(path.join(bin, 'stat'), '#!/usr/bin/env bash\nprintf \'0\\n\'\n');
+  return bin;
+}
+
+// Diretório de vagas exclusivo da fixture (dentro da pasta temporária): corridas de outros testes não ocupam a vaga.
+function iniciarRunnerFalso(pasta, bin, log, extra = {}) {
+  return spawn('bash', ['scripts/turbo/testes-python.sh'], {
+    cwd: pasta,
+    env: {
+      ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log,
+      PHATI_CARGA_LOAD1: '0', PHATI_TESTES_VAGAS_DIR: path.join(pasta, 'vagas'), ...extra,
+    },
+  });
+}
+
+// Espera o primeiro build aparecer no log do docker falso (o build é a 1ª chamada que o runner faz ao docker).
+async function esperarBuild(log, filho, erro) {
+  const inicio = Date.now();
+  while (!(fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes('build'))) {
+    if (Date.now() - inicio > 3000) throw new Error(`o primeiro build não começou: ${erro()}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return filho;
+}
+
+test('testes-python.sh encerra no SIGHUP com 129, faz a limpeza por label e não inicia o runner', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-hup-'));
+  const log = path.join(pasta, 'docker.log');
+  try {
+    const bin = montarRunnerFalso(pasta);
+    let erro = '';
+    const filho = iniciarRunnerFalso(pasta, bin, log, { FAKE_BUILD_SLEEP: '0.6' });
+    filho.stderr.on('data', (parte) => { erro += parte; });
+    await esperarBuild(log, filho, () => erro);
+    filho.kill('SIGHUP');
+    const status = await new Promise((resolve) => filho.on('close', resolve));
+    assert.equal(status, 129, `SIGHUP deveria encerrar com 129: ${erro}`);
+    const chamadas = fs.readFileSync(log, 'utf8');
+    assert.match(chamadas, /ps -aq --filter label=phati\.teste=/, 'a limpeza por label não rodou');
+    assert.doesNotMatch(chamadas, /--name phati-teste-turbo-pytest-runner-/, 'o runner iniciou depois do sinal');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('testes-python.sh: sonda systemd-run --user --scope --quiet true falha, e o fallback sem unidade roda o pytest direto', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-sonda-'));
+  const log = path.join(pasta, 'docker.log');
+  const sistema = path.join(pasta, 'systemd.log');
+  try {
+    const bin = montarRunnerFalso(pasta);
+    // systemd-run falso: registra a chamada e sai 1, como um host sem o gerenciador de usuário.
+    executavel(path.join(bin, 'systemd-run'), '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$FAKE_SYSTEMD_LOG"\nexit 1\n');
+    let saida = '';
+    let erro = '';
+    const filho = iniciarRunnerFalso(pasta, bin, log, { FAKE_SYSTEMD_LOG: sistema, FAKE_BUILD_SLEEP: '0' });
+    filho.stdout.on('data', (parte) => { saida += parte; });
+    filho.stderr.on('data', (parte) => { erro += parte; });
+    const status = await new Promise((resolve) => filho.on('close', resolve));
+    assert.equal(status, 0, erro);
+    assert.match(saida, /mecanismo: docker --cpus\/--cpu-shares\/--memory, nice -n 10, timeout \(systemd-run --user indisponível/);
+    // Só a sonda foi chamada: nenhuma unidade (--unit) foi criada.
+    assert.deepEqual(fs.readFileSync(sistema, 'utf8').trim().split('\n'), ['--user --scope --quiet true']);
+    assert.match(fs.readFileSync(log, 'utf8'), /run --rm --name phati-teste-turbo-pytest-runner-/, 'o pytest não foi rodado no fallback');
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }
@@ -783,7 +875,7 @@ exit 3
 // Ambiente de `tipos` com a .venv da raiz: o `tipos.sh` do repo e o pyproject real, em uma pasta temporária.
 function prepararTipos(pasta) {
   fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
-  for (const nome of ['lib.sh', 'tipos.sh']) {
+  for (const nome of ['lib.sh', 'limites.js', 'tipos.sh']) {
     fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
   }
   fs.mkdirSync(path.join(pasta, 'servidor'));
@@ -902,7 +994,7 @@ exit 0
 // Alvo de arquivo por padrão: fora do CI, a trava nega pytest sem alvo antes do Docker.
 function rodarPytestFalso(pasta, extra, args = ['projeto/testes/test_x.py']) {
   const log = path.join(pasta, 'docker.log');
-  const ambiente = { ...process.env, PATH: `${path.join(pasta, 'bin')}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log };
+  const ambiente = { ...process.env, PATH: `${path.join(pasta, 'bin')}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log, PHATI_CARGA_LOAD1: '0' };
   delete ambiente.PHATI_TESTES_LOCAL;
   Object.assign(ambiente, extra);
   const r = spawnSync('bash', ['scripts/turbo/testes-python.sh', ...args], { cwd: pasta, encoding: 'utf8', env: ambiente });
@@ -964,7 +1056,8 @@ function repoAfetados(baseArquivos, alteracoes) {
     fs.writeFileSync(path.join(pasta, nome), conteudo);
   };
   fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
-  for (const nome of ['lib.sh', 'testes-afetados.sh']) {
+  // complexidade.js: a pausa do gate (pausaDe) é lida pelo testes-afetados.sh antes do plano.
+  for (const nome of ['lib.sh', 'limites.js', 'testes-afetados.sh', 'complexidade.js']) {
     fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
   }
   // A resolução do par vem do pré-commit (parEsperado): o fixture precisa do mesmo módulo.
@@ -1066,7 +1159,7 @@ test('afetados: pasta sem git recusa, porque não há escopo para ler', () => {
   const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'afetados-sem-git-'));
   try {
     fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
-    for (const nome of ['lib.sh', 'testes-afetados.sh']) {
+    for (const nome of ['lib.sh', 'limites.js', 'testes-afetados.sh']) {
       fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
     }
     const r = planoAfetados(pasta);
@@ -1117,12 +1210,48 @@ test('afetados: migração, apps.py, __init__.py e manage.py sem mapa seguro rec
   }
 });
 
+// Pausa do gate de complexidade (.claude/complexidade-pausada, lida por pausaDe): o teste dele sai do plano node antes do plano.
+test('afetados: sem a chave de pausa, o teste do gate de complexidade entra no plano node', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'scripts/turbo/complexidade.test.js': '// mudou\n', 'servidor/projeto/static/projeto/mapa.js': '// mudou\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: scripts\/turbo\/complexidade\.test\.js servidor\/projeto\/static\/projeto\/mapa\.test\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: com a chave de pausa, o plano tira o teste do gate e mantém o outro (lista mista)', () => {
+  const pasta = repoAfetados({ ...BASE_PAR, '.claude/complexidade-pausada': '' }, { 'scripts/turbo/complexidade.test.js': '// mudou\n', 'servidor/projeto/static/projeto/mapa.js': '// mudou\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: servidor\/projeto\/static\/projeto\/mapa\.test\.js$/m);
+    assert.doesNotMatch(r.stdout, /complexidade\.test\.js/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: com a chave de pausa, o complexidade.test.js sozinho deixa o plano node vazio e sai 0', () => {
+  const pasta = repoAfetados({ ...BASE_PAR, '.claude/complexidade-pausada': '' }, { 'scripts/turbo/complexidade.test.js': '// mudou\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: $/m);
+    assert.doesNotMatch(r.stdout, /complexidade/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
 // ---- Execução do que mudou (sem PHATI_AFETADOS_PLANO): executores falsos por PATH e um log, para provar alvos, variáveis e status. ----
 
 const script = (...linhas) => `${linhas.join('\n')}\n`;
 const FAKE_PYTEST = script('#!/usr/bin/env bash', 'printf "pytest PHATI_TESTES_LOCAL=%s %s\\n" "${PHATI_TESTES_LOCAL:-}" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_PYTEST:-0}"');
 const FAKE_NAVEGADOR = script('#!/usr/bin/env bash', 'printf "navegador %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_NAVEGADOR:-0}"');
-const FAKE_NPM = script('#!/usr/bin/env bash', 'printf "npm %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_TIPOS:-0}"');
+const FAKE_NPM = script('#!/usr/bin/env bash', 'printf "npm %s\\n" "$*" >>"$FAKE_LOG"', 'case "$*" in *complexidade*) exit "${FAKE_SAIDA_COMPLEXIDADE:-0}" ;; esac', 'exit "${FAKE_SAIDA_TIPOS:-0}"');
 const FAKE_TESTE_NODE = script("require('node:fs').appendFileSync(process.env.FAKE_LOG, 'node mapa.test.js\\n');");
 
 const BASE_EXEC = {
@@ -1162,6 +1291,7 @@ test('afetados execução: cada executor recebe o próprio alvo, pytest com PHAT
     assert.ok(linhas.includes('navegador navegador/tela.spec.js'), linhas.join(' | '));
     assert.ok(linhas.includes('node mapa.test.js'), `${linhas.join(' | ')}\n${r.stdout}\n${r.stderr}`);
     assert.ok(linhas.includes('npm run tipos'), linhas.join(' | '));
+    assert.ok(linhas.includes('npm run complexidade'), linhas.join(' | '));
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
     fs.rmSync(ambiente.tmp, { recursive: true, force: true });
@@ -1208,9 +1338,41 @@ test('afetados execução: rodada sem alvo não roda (só Python não chama node
   }
 });
 
+test('afetados execução: a complexidade do Python alterado reprova o que mudou (rc 1 sai 1) e não roda sem Python', () => {
+  const pasta = repoAfetados(BASE_EXEC, { 'servidor/app/modulo.py': 'x = 2\n' });
+  const ambiente = ambienteExecucao();
+  try {
+    const r = executarAfetados(pasta, ambiente, { FAKE_SAIDA_COMPLEXIDADE: '1' });
+    assert.equal(r.status, 1, `a complexidade reprovada deveria sair 1: ${r.stderr}`);
+    assert.ok(linhasLog(ambiente).includes('npm run complexidade'), linhasLog(ambiente).join(' | '));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+  const pastaSpec = repoAfetados(BASE_EXEC, { 'navegador/tela.spec.js': '// mudou\n' });
+  const ambienteSpec = ambienteExecucao();
+  try {
+    const r = executarAfetados(pastaSpec, ambienteSpec, { FAKE_SAIDA_COMPLEXIDADE: '1' });
+    assert.equal(r.status, 0, `sem Python não há complexidade a reprovar: ${r.stderr}`);
+    assert.ok(!linhasLog(ambienteSpec).some((l) => l.includes('complexidade')), linhasLog(ambienteSpec).join(' | '));
+  } finally {
+    fs.rmSync(pastaSpec, { recursive: true, force: true });
+    fs.rmSync(ambienteSpec.tmp, { recursive: true, force: true });
+  }
+});
+
 test('testes-navegador.sh sem alvo recusa antes do Docker (a trava nega a suíte completa)', () => {
   const { CI, PHATI_SUITE_LOCAL, PHATI_SUITE_ALVO, ...resto } = process.env;
   const r = spawnSync('bash', [path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador.sh')], { cwd: RAIZ, encoding: 'utf8', env: resto, timeout: 60000 });
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /Suíte completa local negada/);
+});
+
+test('turbo.json repassa ao runner toda PHATI_TESTES_* que o limites.js lê', () => {
+  const tarefa = JSON.parse(fs.readFileSync(path.join(RAIZ, 'turbo.json'), 'utf8')).tasks['testes:python'];
+  const lidas = new Set(fs.readFileSync(path.join(RAIZ, 'scripts', 'turbo', 'limites.js'), 'utf8').match(/PHATI_TESTES_[A-Z_]+/g));
+  assert.ok(lidas.size >= 3, 'o limites.js deveria ler ao menos as três sobrescritas');
+  for (const nome of lidas) {
+    assert.ok(tarefa.env.includes(nome), `${nome} não está no env de testes:python do turbo.json (não entraria na chave de cache)`);
+  }
 });

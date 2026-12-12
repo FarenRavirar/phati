@@ -52,6 +52,10 @@ jobs:
       PHATI_BANCO_APP_USUARIO: app
       PHATI_SHARD: ${{ matrix.shard }}
       PHATI_SHARD_INDICE: ${{ matrix.parte }}
+      # Runner hospedado e dedicado: sem fração de CPU e sem vagas. Com 0,80 e 2 vagas o contêiner recebia 0,4 núcleo e
+      # os testes de tempo do login (Argon2) falhavam (run 48489362808). Ver .agents/skills/testes-e-validacao/SKILL.md.
+      PHATI_TESTES_FRACAO_CPU: "1"
+      PHATI_TESTES_VAGAS: "1"
       TURBO_TELEMETRY_DISABLED: "1"
       DO_NOT_TRACK: "1"
     steps:
@@ -63,10 +67,14 @@ jobs:
       - name: Bibliotecas geoespaciais do sistema
         if: ${{ needs.escopo.outputs.python != 'false' }}
         run: sudo apt-get install -y --no-install-recommends libgdal34t64 libgeos-c1t64 libproj25
+      # Parte 2 roda os testes Node, que incluem o teste de integração da complexidade: nesse caso o Python também é preciso.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: ${{ needs.escopo.outputs.python != 'false' }}
+        if: ${{ needs.escopo.outputs.python != 'false' || (matrix.parte == 2 && needs.escopo.outputs.node != 'false') }}
         with:
           python-version: "3.15"
+          # Cache só dos downloads do pip (wheels); o --require-hashes e o --only-binary seguem valendo a cada instalação.
+          cache: pip
+          cache-dependency-path: servidor/requirements*.txt
       - run: "pip install --only-binary=:all: -r requirements.lock.txt"
         if: ${{ needs.escopo.outputs.python != 'false' }}
         working-directory: servidor
@@ -94,6 +102,25 @@ jobs:
       # Versões e hashes vêm do `package-lock.json`; nenhum pacote da cadeia tem script de instalação (D072).
       - run: npm ci --ignore-scripts
         if: ${{ needs.escopo.outputs.node != 'false' || needs.escopo.outputs.python != 'false' }}
+      # Ferramenta da complexidade (fora da imagem do app), com hash, antes dos testes Node que a usam (integração).
+      # PHATI_COMPLEXIPY aponta o binário por caminho absoluto; o turbo.json o declara no testes:node.
+      - name: Ferramenta de complexidade (fora da imagem do app)
+        if: ${{ matrix.parte == 2 && (needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false') }}
+        run: |
+          pip install --require-hashes --only-binary=:all: -r requirements-complexidade.txt
+          echo "PHATI_COMPLEXIPY=$(command -v complexipy)" >> "$GITHUB_ENV"
+        working-directory: servidor
+      # Cache de camadas das imagens do runner e do banco (type=gha). Depois do npm ci, para o hash do contexto (lib.sh)
+      # bater com o que o turbo calcula; o scripts/ci-cache-imagens.sh carrega cada imagem com a tag que o garantir_imagem procura.
+      # Expõe ACTIONS_RUNTIME_TOKEN e ACTIONS_CACHE_URL ao `docker buildx` do script: passo `run` não as recebe sozinho
+      # (doc Docker, backend gha: "manually exposed"; a forma recomendada é este action). Fixado por SHA, tag v4.1.0.
+      - uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+        if: ${{ needs.escopo.outputs.python != 'false' }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: ${{ needs.escopo.outputs.python != 'false' }}
+      - name: Imagens de teste com cache de camadas
+        if: ${{ needs.escopo.outputs.python != 'false' }}
+        run: bash scripts/ci-cache-imagens.sh
       # Uma sessão só do Turborepo orquestra pytest, pyright, node e flock; cada tarefa sobe a própria base descartável.
       - name: Testes via Turborepo (parte ${{ matrix.parte }})
         run: |
@@ -105,6 +132,11 @@ jobs:
           # A suíte já usa 4 workers dentro do contêiner; somar as tarefas de node/tipos disputa os 4 núcleos do runner
           # e transforma espera de 30 s em timeout.
           npx turbo run "${tarefas[@]}" --concurrency=1
+      # Teto de complexidade cognitiva (15) do Python alterado contra origin/dev (AGENTS.md §Testes). Fora do Turborepo: o
+      # resultado depende da base, e a tarefa não pode ter cache. Falha dura: reprova a parte 2 e, pelo agregador, a PR.
+      - name: Complexidade cognitiva do Python alterado (parte 2)
+        if: ${{ matrix.parte == 2 && needs.escopo.outputs.python != 'false' }}
+        run: npm run complexidade
       # A cobertura de cada parte vira um XML próprio; o agregador junta os dois (diff-cover aceita vários relatórios).
       - name: Cobertura desta parte
         if: ${{ needs.escopo.outputs.python != 'false' }}
@@ -155,6 +187,8 @@ jobs:
         if: ${{ needs.escopo.outputs.python != 'false' }}
         with:
           python-version: "3.15"
+          cache: pip
+          cache-dependency-path: servidor/requirements*.txt
       # diff-cover (11.0.4) vem do lock, o mesmo das partes; instalar o lock inteiro evita um arquivo de dependências a mais.
       - run: "pip install --only-binary=:all: --require-hashes -r requirements.cobertura.txt"
         if: ${{ needs.escopo.outputs.python != 'false' }}
@@ -310,6 +344,18 @@ jobs:
       - name: Testes de navegador via Turborepo
         # A tarefa sobe a própria pilha descartável (banco, app e nginx), popula e derruba; nada fica no runner.
         run: npx turbo run testes:navegador
+      # Evidência da falha (trace, captura e error-context do Playwright, ligados em falha pelo playwright.config.js): sem ela,
+      # falha intermitente de navegador não tem causa. Só roda quando a parte falha.
+      - name: Guardar evidência da falha do navegador
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: resultado-navegador-${{ matrix.shard }}
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
       # Prova de partição: a lista completa e a da parte, em cada modo de prova (rodada comum e as três à parte, como em
       # testes-navegador.sh). Roda depois da rodada porque a coleta importa navegador/dados.json, que o stack gera; sem o
       # arquivo o `--list` sai com erro. Nenhum erro é engolido: lista vazia ou `--list` com erro reprova o passo.

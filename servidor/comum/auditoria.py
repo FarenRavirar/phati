@@ -105,7 +105,8 @@ CAMPOS_PERMITIDOS = {
     'esquema_alterado': frozenset({'esquema_id', 'versao', 'contagem'}),
     'regra_alterada': frozenset({'regra_id', 'tipo', 'versao'}),
     'validacao_executada': frozenset({'execucao_id', 'versao', 'contagem'}),
-    'excecao_registrada': frozenset({'excecao_id', 'tipo'}),
+    # 017 T2.8: `tipo` é a severidade do resultado (alerta_de_regra ou erro_grave); sem texto de justificativa nem valor.
+    'excecao_registrada': frozenset({'excecao_id', 'tipo', 'resultado_id'}),
     'quadro_alterado': frozenset({'estudo_id', 'versao', 'contagem'}),
     'certificacao_registrada': frozenset({'certificacao_id', 'sistema'}),
     'cruzamento_executado': frozenset({'cruzamento_id', 'sistema', 'contagem'}),
@@ -132,6 +133,8 @@ def _lugar_do_alvo(alvo):
     if tipo in ('Concessao', 'Convite', 'VersaoCamada', 'Estudo', 'RevisaoEstudo'):
         return alvo.fazenda_id, getattr(alvo, 'sub_area_id', None)
     if tipo in ('Documento', 'CotaArmazenamento'):  # 016: lugar da fazenda, sem sub-área
+        return alvo.fazenda_id, None
+    if tipo in ('CertificacaoFundiaria', 'CruzamentoGeometria', 'QuadroAreas'):  # 017 fases 4 e 5 (R42): lugar da fazenda, sem sub-área
         return alvo.fazenda_id, None
     return None, None
 

@@ -16,12 +16,14 @@ from django.db import connection
 from django.test import Client
 from django.utils import timezone
 
+from catalogo import regras as motor
 from catalogo import revisao
 from catalogo.ingestao import Limites, MENSAGEM_TAMANHO
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
-from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao,
-                             RevisaoEstudo, Tema, VersaoCamada)
+from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, ExcecaoRegra, Feicao, ItemRevisao,
+                             Regra, RevisaoEstudo, Tema, VersaoCamada)
 from catalogo.testes.suporte_revisao import na_revisao_vigente
+from catalogo.testes.test_excecoes_regra import _cargo_com_todas_as_acoes
 from catalogo.testes.test_ingestao import geojson
 from identidade import cpf as modulo_cpf
 from projeto.ficha import CAMPOS, SEM_INFORMACAO
@@ -1019,3 +1021,179 @@ def test_acesso_negado_por_url_nao_mostra_previa_nem_area(camadas, mundo):
         assert resposta.status_code == 404
         assert resposta.json() == NAO_ENCONTRADO
         assert 'area_somada_m2' not in resposta.json()
+
+
+# --- exceção de erro grave na publicação pela API (spec 017, R10; T2.8): justificativa, hash visto e chave -------------
+
+@pytest.fixture
+def erro_grave(mundo):
+    # Regra que a publicação não atende (sem o atributo `matricula`): publicar exige exceção da base administrador.
+    Regra.objects.create(empresa=mundo.x, codigo='erro_matricula', versao=1, tipo='atributo',
+                         parametros={'atributo': 'matricula'}, severidade='erro_grave')
+    return mundo
+
+
+def _publicar_com_erro_grave(pessoa, envio_id, mundo, **corpo):
+    return _publicar(pessoa, envio_id, estudo_id=mundo.estudo.pk, nos=[mundo.g1.pk, mundo.g1.pk], **corpo)
+
+
+def _hash_visto(mundo):
+    """Hash das regras que a tela mostra antes de publicar (achado CodeRabbit 3): o da revisão em análise do estudo."""
+    em_analise = revisao.revisao_em_analise(mundo.estudo) or revisao.abrir_em_analise(mundo.estudo, mundo.operador)
+    return motor.hash_da_entrada_atual(mundo.operador, em_analise)
+
+
+def _erros_da_tela_api(mundo, envio_id):
+    """Linhas da recusa sem exceção, como a tela as recebe; a tela as devolve em `erros_vistos` (R10)."""
+    resposta = _publicar_com_erro_grave(mundo.operador, envio_id, mundo)
+    assert resposta.status_code == 422, resposta.content
+    return resposta.json()['erros']
+
+
+def test_administrador_com_justificativa_publica_com_erro_grave_e_grava_a_excecao(camadas, erro_grave):
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
+                                        justificativa_excecao='Erro aceito pela direção', entrada_hash_vista=_hash_visto(erro_grave),
+                                        erros_vistos=_erros_da_tela_api(erro_grave, envio_id))
+    assert resposta.status_code == 201, resposta.content
+    excecao = ExcecaoRegra.objects.get()
+    assert excecao.resultado.regra.codigo == 'erro_matricula'
+    assert 'Erro aceito pela direção' in excecao.justificativa
+
+
+def test_excecao_sem_erros_vistos_na_publicacao_recusa_422_sem_gravar_excecao(camadas, erro_grave):
+    # Regressão (CodeRabbit Major): a exceção não cobre erro grave que a tela não mostrou. Sem `erros_vistos`, 422.
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
+                                        justificativa_excecao='Erro aceito pela direção', entrada_hash_vista=_hash_visto(erro_grave))
+    assert resposta.status_code == 422, resposta.content
+    assert 'não visto na tela' in str(resposta.json()['erros'])
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(publico_id=envio_id).exists()
+
+
+def test_erros_vistos_que_nao_batem_na_publicacao_recusa_422(camadas, erro_grave):
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
+                                        justificativa_excecao='Erro aceito pela direção', entrada_hash_vista=_hash_visto(erro_grave),
+                                        erros_vistos=['regra antiga: erro grave não atendido (outro motivo)'])
+    assert resposta.status_code == 422, resposta.content
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(publico_id=envio_id).exists()
+
+
+def test_sem_justificativa_publica_com_erro_grave_recusa_422_e_mantem_o_envio(camadas, erro_grave):
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave)
+    assert resposta.status_code == 422, resposta.content
+    assert 'erro grave não atendido' in str(resposta.json()['erros'])
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(publico_id=envio_id).exists()
+
+
+@pytest.mark.parametrize('bruta', ['', '   ', '<>', None])
+def test_justificativa_vazia_ou_nula_na_publicacao_recusa_422(camadas, erro_grave, bruta):
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave, justificativa_excecao=bruta,
+                                        entrada_hash_vista=_hash_visto(erro_grave))
+    assert resposta.status_code == 422, resposta.content
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(publico_id=envio_id).exists()
+
+
+def test_curador_sem_base_administrador_com_justificativa_recusa_422_sem_gravar_excecao(camadas, erro_grave, fabrica_pessoa, conceder_direto):
+    # Cargo com todas as ações (inclusive publicar_camada) menos tornar_revisao_vigente: a permissão de publicar passa,
+    # a de decidir erro grave não. A recusa é a mesma lista de erros, sem dizer que a exceção existe (R10).
+    curador = fabrica_pessoa('Curadora sintetica de publicacao')
+    conceder_direto(curador, _cargo_com_todas_as_acoes(erro_grave.x, 'curador', excluir=('tornar_revisao_vigente',)),
+                    erro_grave.x)
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(curador, envio_id, erro_grave, justificativa_excecao='Tentativa da curadoria',
+                                        entrada_hash_vista=_hash_visto(erro_grave))
+    assert resposta.status_code == 422, resposta.content
+    assert 'erro grave não atendido' in str(resposta.json()['erros'])
+    assert not ExcecaoRegra.objects.exists()
+
+
+def test_hash_visto_diferente_na_publicacao_com_excecao_recusa_422(camadas, erro_grave):
+    envio_id = _envio_do_operador(erro_grave)
+    _hash_visto(erro_grave)  # cria a revisão em análise: com ela existente, o hash visto é conferido
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
+                                        justificativa_excecao='Erro aceito', entrada_hash_vista='0' * 64)
+    assert resposta.status_code == 422, resposta.content
+    assert 'recarregue a página' in str(resposta.json()['erros'])
+    assert not ExcecaoRegra.objects.exists()
+
+
+def test_justificativa_sem_hash_visto_na_publicacao_recusa_422_sem_gravar_excecao(camadas, erro_grave):
+    # Achado CodeRabbit 3 (fail-closed): com revisão em análise, a tela manda justificativa sem o hash visto. Recusa 422.
+    envio_id = _envio_do_operador(erro_grave)
+    _hash_visto(erro_grave)  # cria a revisão em análise: o hash visto é obrigatório com ela
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave, justificativa_excecao='Erro aceito')
+    assert resposta.status_code == 422, resposta.content
+    assert 'recarregue a página' in str(resposta.json()['erros'])
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(publico_id=envio_id).exists()
+
+
+def test_chave_de_excecao_invalida_na_publicacao_recusa_422(camadas, erro_grave):
+    envio_id = _envio_do_operador(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
+                                        justificativa_excecao='Erro aceito', chave_excecao='nao-e-uuid',
+                                        entrada_hash_vista=_hash_visto(erro_grave),
+                                        erros_vistos=_erros_da_tela_api(erro_grave, envio_id))
+    assert resposta.status_code == 422, resposta.content
+    assert 'chave de envio inválida' in str(resposta.json()['erros'])
+    assert not ExcecaoRegra.objects.exists()
+
+
+# --- primeira publicação do estudo (sem revisão em análise): sem hash, a exceção vale sobre `erros_vistos` ----------------
+
+def _sem_revisao_em_analise(mundo):
+    # Medição: a primeira publicação cria a revisão dentro da transação; nenhum teste abre a revisão antes do pedido.
+    assert revisao.revisao_em_analise(mundo.estudo) is None
+
+
+def test_primeira_publicacao_com_erro_grave_devolve_linhas_e_publica_com_erros_vistos(camadas, erro_grave):
+    envio_id = _envio_do_operador(erro_grave)
+    _sem_revisao_em_analise(erro_grave)
+    erros = _erros_da_tela_api(erro_grave, envio_id)
+    assert 'erro grave não atendido' in str(erros)
+    assert revisao.revisao_em_analise(erro_grave.estudo) is None  # a recusa desfez a revisão aberta na tentativa
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave,
+                                        justificativa_excecao='Erro aceito pela direção', erros_vistos=erros)
+    assert resposta.status_code == 201, resposta.content
+    assert ExcecaoRegra.objects.get().resultado.regra.codigo == 'erro_matricula'
+
+
+def test_primeira_publicacao_sem_erros_vistos_recusa_422_sem_gravar_excecao(camadas, erro_grave):
+    envio_id = _envio_do_operador(erro_grave)
+    _sem_revisao_em_analise(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave, justificativa_excecao='Erro aceito pela direção')
+    assert resposta.status_code == 422, resposta.content
+    assert 'não visto na tela' in str(resposta.json()['erros'])
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(publico_id=envio_id).exists()
+
+
+def test_primeira_publicacao_com_erros_vistos_diferentes_recusa_422_sem_gravar_excecao(camadas, erro_grave):
+    envio_id = _envio_do_operador(erro_grave)
+    _sem_revisao_em_analise(erro_grave)
+    resposta = _publicar_com_erro_grave(erro_grave.operador, envio_id, erro_grave, justificativa_excecao='Erro aceito pela direção',
+                                        erros_vistos=['regra antiga: erro grave não atendido (outro motivo)'])
+    assert resposta.status_code == 422, resposta.content
+    assert not ExcecaoRegra.objects.exists()
+    assert EnvioCamada.objects.filter(publico_id=envio_id).exists()
+
+
+def test_primeira_publicacao_de_curador_sem_aprovacao_recusa_422(camadas, erro_grave, fabrica_pessoa, conceder_direto):
+    curador = fabrica_pessoa('Curadora sintetica de publicacao')
+    conceder_direto(curador, _cargo_com_todas_as_acoes(erro_grave.x, 'curador', excluir=('tornar_revisao_vigente',)),
+                    erro_grave.x)
+    envio_id = _envio_do_operador(erro_grave)
+    _sem_revisao_em_analise(erro_grave)
+    erros = _publicar_com_erro_grave(curador, envio_id, erro_grave).json()['erros']
+    resposta = _publicar_com_erro_grave(curador, envio_id, erro_grave, justificativa_excecao='Tentativa da curadoria',
+                                        erros_vistos=erros)
+    assert resposta.status_code == 422, resposta.content
+    assert not ExcecaoRegra.objects.exists()
