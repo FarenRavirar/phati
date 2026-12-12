@@ -718,11 +718,34 @@ def test_reverter_0009_com_dados_nas_tabelas_novas_passa(catalogo_da_corrida, ce
 
 
 def test_opcao_legada_com_maior_que_entra_e_tag_html_ou_nul_seguem_recusados():
-    # Achado 9 da PR 172: "Área > 10" é comparação de texto, não HTML, e a importação legítima dela volta a entrar.
-    # Tag HTML e NUL seguem recusados (AGENTS §Código). Mutação (voltar a recusar `>`): o primeiro caso falha.
+    # Achados 9 e 11 da PR 172: "Área > 10", "a < b" e "x<y" são comparação de texto, não HTML, e voltam a entrar.
+    # Tag HTML completa e NUL seguem recusados (AGENTS §Código; o HTML é escapado na renderização).
+    # Mutação (voltar a recusar `<` seguido de letra sem fechamento): os casos `x<y` e `<b` falham.
     from catalogo.esquema import tem_caractere_proibido
 
     assert 'Área > 10' in str(validar_atributos(_regra_permitidos(['Área > 10', 'Soja'])))
+    assert validar_atributos([_base('sistema', 'escolha', dominio=['x<y', 'Soja'])])[0]['dominio'] == ['x<y', 'Soja']
     assert not tem_caractere_proibido('Área > 10') and not tem_caractere_proibido('a < b')
-    assert tem_caractere_proibido('<script>x</script>') and tem_caractere_proibido('</b>') and tem_caractere_proibido('<b')
+    assert not tem_caractere_proibido('x<y') and not tem_caractere_proibido('<b')  # sem ">": não é tag completa
+    assert tem_caractere_proibido('<script>x</script>') and tem_caractere_proibido('</b>') and tem_caractere_proibido('<b>')
     assert tem_caractere_proibido('a\x00b')
+
+
+@pytest.mark.django_db
+def test_reimportar_esquema_com_opcao_legada_preserva_o_texto(cenario):
+    # Achado 11 da PR 172: exportação e reimportação na mesma empresa preservam "x<y" sem mudar o valor.
+    camada = _camada_mat(cenario.x)
+    origem = criar_esquema(cenario.x, camada, [_base('sistema', 'escolha', dominio=['x<y', 'Soja'])])
+    destino = importar_esquema(cenario.x, camada, exportar_esquema(origem))
+    assert AtributoEsperado.objects.get(esquema=destino, nome='sistema').dominio == ['x<y', 'Soja']
+
+
+@pytest.mark.django_db
+def test_alterar_outro_atributo_com_opcao_legada_no_esquema_nao_recusa(cenario):
+    # Achado 11 da PR 172: a alteração revalida o esquema inteiro; a opção legada não pode derrubar a alteração de outro
+    # atributo, e o valor dela segue intacto na versão nova.
+    camada = _camada_mat(cenario.x)
+    criar_esquema(cenario.x, camada, [_base('area', 'numero'), _base('sistema', 'escolha', dominio=['x<y', 'Soja'])])
+    nova = alterar_atributo(cenario.x, camada, 'area', {'unidade': 'ha'})
+    assert AtributoEsperado.objects.get(esquema=nova, nome='area').unidade == 'ha'
+    assert AtributoEsperado.objects.get(esquema=nova, nome='sistema').dominio == ['x<y', 'Soja']

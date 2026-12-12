@@ -27,6 +27,7 @@ from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.db.models import Aggregate, DateTimeField, Exists, F, Func, JSONField, OuterRef, Subquery, TextField, Value
 from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
+from psycopg import sql
 
 from catalogo.alcance import versoes_visiveis
 from catalogo.esquema import tem_caractere_proibido
@@ -36,8 +37,8 @@ from catalogo.padroes_pessoais import casa_algum_padrao, padroes_vivos
 from comum.auditoria import auditar
 from permissao.categorias_dado import CHAVE_CATEGORIA_PESSOAL
 from permissao.models import BASES_COM_CATEGORIA, CategoriaDado
-from permissao.pode import Alvo, age_em_algum_escopo, memoria_de, pode
-from territorio.models import SubArea
+from permissao.pode import Alvo, escopos_da_acao, memoria_de, pode
+from territorio.models import Empresa, Fazenda, SubArea
 
 ACAO_DE_LEITURA = 'ver'
 ACAO_PROPOR = 'propor_alteracao_atributo'  # cargos_base.py:13 (técnico e acima)
@@ -57,14 +58,15 @@ ITEM_FORA_DO_LOTE = 'proposta fora deste lote'
 ATRIBUTO_SOMENTE_LEITURA = 'atributo somente leitura: edição não permitida'
 CHAVE_EM_USO = 'chave de envio já usada nesta operação'
 TRAVA_OCUPADA = 'feição em edição por outra operação: tente de novo em instantes'
+NOME_INVALIDO = 'nome do atributo com caractere não permitido'  # NUL: o PostgreSQL recusa e o driver levanta ValueError (500)
 # Limite de inteiro para o JSON e o front (RFC 8259 §6, interoperabilidade IEEE 754): acima disso, `json.dumps` recusa com
 # ValueError (medido: `json.dumps(10**5000)` dá "Exceeds the limit (4300 digits)") e a gravação do valor viraria 500.
 LIMITE_INTEIRO_SEGURO = 2**53 - 1
 # 55P03 `lock_not_available` (estouro de `lock_timeout`), 57014 `query_canceled` (estouro de `statement_timeout`). Molde: documentos.py.
 SQLSTATES_DE_ESPERA = frozenset({'55P03', '57014'})
 # Prazo total do lote de decisão (achado 7 da PR 172): o orçamento é `ATRIBUTO_ESPERA_TRAVA_MS`, e esta margem fica para gravar,
-# desfazer e responder antes de o worker (GUNICORN_TIMEOUT_S) estourar.
-MARGEM_PRAZO_LOTE_MS = 500
+# desfazer e responder antes de o worker (GUNICORN_TIMEOUT_S) estourar. O valor é o de `settings` (piso da espera, 500 ms).
+MARGEM_PRAZO_LOTE_MS = settings.MARGEM_PRAZO_LOTE_MS
 
 
 def _relogio_monotonico():
@@ -305,7 +307,9 @@ def _travar(consulta, espera_ms=None):
     resto da transação não herdar o teto curto. Justificativa: `set_config(..., true)` vale só até o fim da transação, mas
     dentro de um bloco que continua (lote, decisão em lote) a espera curta vazaria para os comandos seguintes. Medido em
     `test_trava_restaura_o_timeout_anterior`. Em erro a transação está abortada e volta inteira: não há o que restaurar."""
-    espera = f'{espera_ms or settings.ATRIBUTO_ESPERA_TRAVA_MS}ms'
+    if espera_ms is not None and espera_ms < 1:  # 0 no PostgreSQL é sem limite: orçamento abaixo de 1 ms recusa, não espera
+        raise TravaOcupada()
+    espera = f'{settings.ATRIBUTO_ESPERA_TRAVA_MS if espera_ms is None else espera_ms}ms'
     with connection.cursor() as cursor:
         cursor.execute("SELECT current_setting('lock_timeout'), current_setting('statement_timeout')")
         anteriores = list(cursor.fetchone())
@@ -333,6 +337,65 @@ def feicao_da_pessoa(pessoa, acao, feicao_id):
     if feicao is None or not pode(pessoa, acao, alvo_da_feicao(feicao)):
         raise Feicao.DoesNotExist()
     return feicao
+
+
+def age_exercivel(pessoa, acao):
+    """A pessoa exerce `acao` em algum lugar onde `pode()` diz sim, com o arquivamento contado (R11). Concessão só em escopo
+    arquivado não conta: `age_em_algum_escopo` ignora o arquivamento e deixava a guarda do corpo passar (422 em vez de 404)."""
+    escopos = escopos_da_acao(pessoa, acao)
+    if escopos.plataforma:
+        return True
+    alvos = [*Empresa.objects.filter(pk__in=escopos.empresas), *Fazenda.objects.filter(pk__in=escopos.fazendas),
+             *SubArea.objects.filter(pk__in=escopos.sub_areas)]
+    return any(pode(pessoa, acao, alvo) for alvo in alvos)
+
+
+class _TravaCompartilhada:
+    """Consulta `SELECT ... FOR SHARE` por SQL. O ORM só oferece `FOR UPDATE` e `FOR NO KEY UPDATE` (`select_for_update`,
+    Django 6.1.3, medido: não existe `select_for_share`). `FOR SHARE` é a única trava de linha que não conflita com ela
+    mesma e conflita com o `FOR NO KEY UPDATE` do arquivamento (PostgreSQL 18, "Conflicting Row-Level Locks",
+    https://www.postgresql.org/docs/18/explicit-locking.html#ROW-LOCK-CONFLICTS): gravações concorrentes não se bloqueiam
+    e o arquivamento, que trava as mesmas linhas, serializa com a revalidação. `_travar` a executa, com a espera limitada."""
+
+    def __init__(self, modelo, ids):
+        self.model = modelo  # usado pelos testes que distinguem a trava da feição da trava da cadeia
+        self._ids = ids
+
+    def __iter__(self):
+        tabela = sql.Identifier(self.model._meta.db_table)
+        with connection.cursor() as cursor:
+            cursor.execute(sql.SQL('SELECT id FROM {tabela} WHERE id = ANY(%s) ORDER BY id FOR SHARE').format(tabela=tabela),
+                           [self._ids])
+            yield from cursor.fetchall()
+
+
+def _travar_cadeia(feicoes, espera_ms=None):
+    """Trava compartilhada (`FOR SHARE`) da cadeia de escopo das feições: empresa, fazenda e sub-áreas com ancestrais, nessa
+    ordem. O arquivamento trava as mesmas linhas com `FOR NO KEY UPDATE` (`territorio/cadastro.py`, `_travar_arvore`): a
+    gravação espera o arquivamento em curso e depois lê o estado confirmado. Gravações concorrentes não se bloqueiam entre si."""
+    empresas = sorted({feicao.empresa_id for feicao in feicoes})
+    fazendas = sorted({feicao.fazenda_id for feicao in feicoes})
+    sub_areas = sorted({pk for feicao in feicoes if feicao.sub_area_id is not None for pk in _caminho_da_sub_area(feicao.sub_area)})
+    for modelo, ids in ((Empresa, empresas), (Fazenda, fazendas), (SubArea, sub_areas)):
+        if ids:
+            _travar(_TravaCompartilhada(modelo, ids), espera_ms)
+
+
+def _caminho_da_sub_area(sub_area):
+    return [int(pk) for pk in sub_area.caminho.split('/') if pk] + [sub_area.pk]
+
+
+def _confere_alcance_travado(pessoa, acao, feicoes, espera_ms=None):
+    """Revalida o alcance depois de travar as feições e a cadeia de escopo. A checagem anterior à trava não faz alvo negado
+    esperar; esta é a que vale para a gravação, porque o arquivamento pode ter confirmado enquanto a feição estava em espera."""
+    _travar_cadeia(feicoes, espera_ms)
+    return all(_pode_na_feicao(pessoa, acao, feicao) for feicao in feicoes)
+
+
+def _confere_nome(nome):
+    """`nome` vem do corpo ou da URL. NUL não chega ao banco: recusa antes de qualquer consulta, como entrada inválida."""
+    if '\x00' in nome:
+        raise RecusaAtributo([NOME_INVALIDO])
 
 
 def _le_na_feicao(pessoa, feicao, nome):
@@ -418,9 +481,12 @@ def propor_valor(pessoa, feicao_id, nome, valor, *, chave_envio=None):
     """Proposta nova de valor para `nome` na feição (R36, R37). Exige `propor_alteracao_atributo` no nó. Com proposta aberta
     no mesmo atributo, a nova e a anterior viram `conflito` (nenhuma sobrescreve). A chave de envio repetida pela mesma
     pessoa devolve a proposta gravada, sem linha nova."""
+    _confere_nome(nome)
     feicao = feicao_da_pessoa(pessoa, ACAO_PROPOR, feicao_id)
     with transaction.atomic():
         _travar(Feicao.objects.select_for_update().filter(pk=feicao.pk))  # ALTO-3: travada até o fim da gravação
+        if not _confere_alcance_travado(pessoa, ACAO_PROPOR, [feicao]):
+            raise Feicao.DoesNotExist()
         atributo = _le_na_feicao(pessoa, feicao, nome)
         if atributo is None:
             raise RecusaAtributo([NAO_ENCONTRADO])
@@ -485,6 +551,8 @@ def _feicoes_do_lote(pessoa, acao, ids):
                       .filter(pk__in=[feicao.pk for feicao in lidas]).order_by('pk'))
     if len(feicoes) != len(ids):  # apagada entre a leitura e a trava: como inexistente
         raise RecusaAtributo([FEICAO_NAO_ENCONTRADA])
+    if not _confere_alcance_travado(pessoa, acao, feicoes):  # arquivada enquanto esperava a trava: como fora do alcance
+        raise RecusaAtributo([FEICAO_NAO_ENCONTRADA])
     if len({feicao.versao_id for feicao in feicoes}) != 1:
         raise RecusaAtributo([LOTE_MISTO])
     return feicoes
@@ -535,6 +603,11 @@ def _cria_lote(pessoa, feicoes, nome, valor_pronto, chave_envio):
     except IntegrityError as erro:
         if chave_envio is None or not _colisao_de_chave(erro):
             raise  # só a unicidade da chave de envio vira recusa; o resto relança
+        # Reenvio concorrente da mesma pessoa: a outra sessão gravou o lote antes desta (ela segurava a trava das feições).
+        # Mesmo conteúdo devolve o gravado, como o reenvio depois do commit; conteúdo diferente segue recusado.
+        gravado = _lote_da_chave_na_empresa(pessoa, chave_envio, versao.empresa_id)
+        if gravado is not None and _mesmo_lote(gravado, feicoes, nome, valor_pronto):
+            return gravado
         raise RecusaAtributo([CHAVE_EM_USO]) from None
     for feicao in feicoes:
         _gravar_proposta(pessoa, feicao, nome, valor_pronto, lote=lote)
@@ -551,12 +624,13 @@ def propor_em_massa(pessoa, feicao_ids, nome, valor, *, chave_envio=None):
     de histórico e de conflito (R50). A chave de envio repetida pela mesma pessoa devolve o lote gravado, mesmo com o teto
     reduzido depois da gravação (achado 5): a recuperação vem antes do teto."""
     ids = list(feicao_ids)
-    if not age_em_algum_escopo(pessoa, ACAO_PROPOR):
+    if not age_exercivel(pessoa, ACAO_PROPOR):
         raise Feicao.DoesNotExist()
     _confere_forma_do_lote(ids)
+    _confere_nome(nome)
     with transaction.atomic():
         if chave_envio is not None:
-            ja_gravado = LoteEdicao.objects.filter(chave_envio=chave_envio, criado_por_id=pessoa.pk).first()
+            ja_gravado = _lote_da_chave(pessoa, chave_envio, ids)
             if ja_gravado is not None:
                 return _recupera_lote(pessoa, ja_gravado, ids, nome, valor)
         if len(ids) > settings.LOTE_EDICAO_MAXIMO:
@@ -564,6 +638,22 @@ def propor_em_massa(pessoa, feicao_ids, nome, valor, *, chave_envio=None):
         feicoes = _feicoes_do_lote(pessoa, ACAO_PROPOR, ids)
         valor_pronto = _valor_do_lote(pessoa, feicoes, nome, valor)
         return _cria_lote(pessoa, feicoes, nome, valor_pronto, chave_envio)
+
+
+def _lote_da_chave(pessoa, chave_envio, ids):
+    """Lote gravado com a chave, pela mesma pessoa, na empresa das feições pedidas: `lote_chave_envio_unica` é por empresa, então
+    a mesma chave em outra empresa é outro envio. Só pede feições (`pk__in`) quando há lote com o mesmo tamanho, para o lote
+    não montar consulta grande antes do teto. A autorização fica em `_recupera_lote`."""
+    candidatos = LoteEdicao.objects.filter(chave_envio=chave_envio, criado_por_id=pessoa.pk, total_feicoes=len(ids))
+    if not candidatos.exists():
+        return None
+    empresas = Feicao.objects.filter(pk__in=ids).order_by().values_list('empresa_id', flat=True).distinct()
+    return candidatos.filter(empresa_id__in=list(empresas)).first()
+
+
+def _lote_da_chave_na_empresa(pessoa, chave_envio, empresa_id):
+    """Lote gravado com a chave, pela mesma pessoa, na empresa dada (recuperação depois de colisão de unicidade)."""
+    return LoteEdicao.objects.filter(chave_envio=chave_envio, criado_por_id=pessoa.pk, empresa_id=empresa_id).first()
 
 
 def _mesmo_lote(lote, feicoes, nome, valor):
@@ -598,6 +688,8 @@ def _decidir(pessoa, proposta_id, *, aceitar, justificativa='', em_lote=False, e
     feicao = feicao_da_pessoa(pessoa, ACAO_VALIDAR, proposta.feicao_id)
     with transaction.atomic():
         _travar(Feicao.objects.select_for_update().filter(pk=feicao.pk), espera_ms)  # ALTO-3: a decisão trava antes de ler o estado
+        if not _confere_alcance_travado(pessoa, ACAO_VALIDAR, [feicao], espera_ms):
+            raise Feicao.DoesNotExist()  # arquivada enquanto esperava a trava: a decisão não grava (como fora do alcance)
         proposta.refresh_from_db()
         if proposta.estado not in ESTADOS_PROPOSTA_ABERTA:
             return proposta, False
@@ -654,7 +746,7 @@ def _lote_e_propostas_do_lote(pessoa, lote_id, itens):
     dentro do limite, sem item repetido e todo item do lote. Devolve (lote, {proposta_id: proposta}); recusa com a mensagem certa."""
     lote = LoteEdicao.objects.select_related('fazenda').filter(pk=lote_id).first()
     # Lote de outra fazenda ou inexistente: a mesma resposta (404, C5), sem revelar que existe.
-    if lote is None or not age_em_algum_escopo(pessoa, ACAO_VALIDAR) or not _pode_validar_no_lote(pessoa, lote):
+    if lote is None or not age_exercivel(pessoa, ACAO_VALIDAR) or not _pode_validar_no_lote(pessoa, lote):
         raise LoteEdicao.DoesNotExist()
     if lote.criado_por_id == pessoa.pk:  # quem propôs o lote não valida nenhum item (R48), antes de olhar os itens
         raise RecusaAtributo([QUEM_PROPOS])
@@ -677,7 +769,7 @@ def _decidir_itens_do_lote(pessoa, ordem, inicio):
     resultados, decididas, conflitos = [], [], []
     for item in ordem:
         restante_ms = settings.ATRIBUTO_ESPERA_TRAVA_MS - (_relogio_monotonico() - inicio) * 1000 - MARGEM_PRAZO_LOTE_MS
-        if restante_ms <= 0:
+        if restante_ms < 1:  # menos de 1 ms de orçamento: recusa, sem travar (0 no PostgreSQL seria sem limite)
             raise TravaOcupada()
         try:
             decidida, decidiu = _decidir(pessoa, item['proposta_id'], aceitar=item['aceitar'],
@@ -765,6 +857,7 @@ def _feicao_consultavel(pessoa, feicao_id):
 def historico(pessoa, feicao_id, nome):
     """Histórico de um atributo da feição, com valor exibido e proveniência (R38, R40; ALTO-7). Exige `ver` no nó e atributo
     lido por `pessoa`; senão, 404 igual ao de atributo inexistente (C5)."""
+    _confere_nome(nome)
     feicao = _feicao_consultavel(pessoa, feicao_id)
     atributo = _le_na_feicao(pessoa, feicao, nome)
     if atributo is None:

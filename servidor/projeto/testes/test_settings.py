@@ -604,3 +604,19 @@ def test_espera_de_atributo_no_teto_passa_e_acima_recusa(monkeypatch):
     monkeypatch.setenv('PHATI_ATRIBUTO_ESPERA_TRAVA_MS', '20001')
     with pytest.raises(ImproperlyConfigured):
         runpy.run_path(str(CAMINHO))
+
+
+@pytest.mark.parametrize('valor', ['1', '500'])
+def test_espera_de_atributo_abaixo_do_piso_do_lote_recusa_na_partida(monkeypatch, valor):
+    # Piso: acima da margem do lote (`MARGEM_PRAZO_LOTE_MS`, 500 ms). Com 500 ms ou menos, o primeiro item do lote estoura sem
+    # contenção (achado do CodeRabbit na PR 172). Mutação (sem `minimo`): 500 passa e o teste falha.
+    monkeypatch.setenv('PHATI_ATRIBUTO_ESPERA_TRAVA_MS', valor)
+    with pytest.raises(ImproperlyConfigured):
+        runpy.run_path(str(CAMINHO))
+
+
+def test_espera_de_atributo_no_piso_do_lote_passa(monkeypatch):
+    monkeypatch.setenv('PHATI_ATRIBUTO_ESPERA_TRAVA_MS', '501')
+    configuracao = runpy.run_path(str(CAMINHO))
+    assert configuracao['ATRIBUTO_ESPERA_TRAVA_MS'] == 501
+    assert configuracao['MARGEM_PRAZO_LOTE_MS'] == 500

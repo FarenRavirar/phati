@@ -82,15 +82,16 @@ def _campos_basicos(bruto, indice, erros):
     return nome, rotulo, tipo, obrigatoriedade, unidade
 
 
-# Texto que vira valor ou rótulo exibido não leva NUL (o PostgreSQL recusa NUL em text e jsonb) nem abertura de tag HTML
-# (`<` seguido de letra, `/`, `!` ou `?`). AGENTS §Código manda sanitizar HTML antes de persistir ou renderizar; a legado
-# "Área > 10" (comparação, sem tag) não é HTML e volta a entrar na importação (achado 9 da PR 172, rodada 2026-12-12).
-# Regra única: o domínio do esquema e o valor de escolha em `catalogo/atributos.py` usam esta função.
-_ABERTURA_DE_TAG = re.compile(r'<[A-Za-z/!?]')  # sem espaço: "a < b" é comparação, "<b" é tag
+# Texto que vira valor ou rótulo exibido não leva NUL (o PostgreSQL recusa NUL em text e jsonb) nem tag HTML completa
+# (`<` seguido de letra, `/`, `!` ou `?` e fechado por `>`). AGENTS §Código manda sanitizar HTML antes de persistir ou
+# renderizar; aqui só a tag completa é recusada, e a renderização escapa o texto. Comparação sem fechamento é texto simples
+# e volta a entrar: "Área > 10", "a < b" e "x<y" (achados 9 e 11 da PR 172, rodada 2026-12-12). Regra única: o domínio do
+# esquema e o valor de escolha em `catalogo/atributos.py` usam esta função.
+_TAG_HTML = re.compile(r'<[A-Za-z/!?][^<>]*>')  # "x<y" e "a < b" não têm ">": são comparação, não tag
 
 
 def tem_caractere_proibido(texto):
-    return '\x00' in texto or _ABERTURA_DE_TAG.search(texto) is not None
+    return '\x00' in texto or _TAG_HTML.search(texto) is not None
 
 
 def _dominio_valido(dominio):

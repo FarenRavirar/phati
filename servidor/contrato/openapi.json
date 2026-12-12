@@ -807,6 +807,53 @@
         "title": "ParametrosDaLista",
         "type": "object"
       },
+      "PropostaDoLote": {
+        "additionalProperties": false,
+        "properties": {
+          "feicao_id": {
+            "title": "Feicao Id",
+            "type": "integer"
+          },
+          "proposta_id": {
+            "title": "Proposta Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "feicao_id",
+          "proposta_id"
+        ],
+        "title": "PropostaDoLote",
+        "type": "object"
+      },
+      "RespostaLoteEdicao": {
+        "additionalProperties": false,
+        "description": "Resposta 201 da criação do lote: os IDs que a decisão em lote pede (achado 2). Fechada: propriedade fora daqui não existe.",
+        "properties": {
+          "lote_id": {
+            "title": "Lote Id",
+            "type": "integer"
+          },
+          "propostas": {
+            "items": {
+              "$ref": "#/components/schemas/PropostaDoLote"
+            },
+            "title": "Propostas",
+            "type": "array"
+          },
+          "total_feicoes": {
+            "title": "Total Feicoes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lote_id",
+          "total_feicoes",
+          "propostas"
+        ],
+        "title": "RespostaLoteEdicao",
+        "type": "object"
+      },
       "SaidaCamadaEsperada": {
         "properties": {
           "arquivada": {
@@ -3916,7 +3963,7 @@
         ]
       }
     },
-    "/api/v1/feicoes/{feicao_id}/atributos/{nome}/historico": {
+    "/api/v1/feicoes/{feicao_id}/atributos/historico": {
       "get": {
         "operationId": "catalogo_api_historico_atributo",
         "parameters": [
@@ -3930,7 +3977,7 @@
             }
           },
           {
-            "in": "path",
+            "in": "query",
             "name": "nome",
             "required": true,
             "schema": {
@@ -3963,6 +4010,18 @@
               }
             },
             "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
           }
         },
         "security": [
@@ -4150,9 +4209,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RespostaLoteEdicao"
                 }
               }
             },

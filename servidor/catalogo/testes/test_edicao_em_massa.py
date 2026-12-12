@@ -96,6 +96,10 @@ def _itens(propostas, aceitar=True, justificativa=''):
     return [{'proposta_id': proposta.pk, 'aceitar': aceitar, 'justificativa': justificativa} for proposta in propostas]
 
 
+def _itens_json(propostas):
+    return [{'proposta_id': proposta.pk, 'aceitar': True} for proposta in propostas]
+
+
 # ---------------------------------------------------------------- caminho feliz (serviço, T7.9 e T7.10)
 
 
@@ -484,3 +488,95 @@ def test_lote_da_propria_fazenda_e_decidido_por_quem_valida_nela(base, fabrica_p
     lote = atributos.propor_em_massa(base.tecnico, _ids(feicoes_f2), 'area_ha', 12.5)
     resultado = atributos.decidir_lote(validadora_f2, lote.pk, _itens(_propostas_do_lote(lote)))
     assert [item['estado'] for item in resultado['itens']] == ['validado'] * 2
+
+
+# ---------------------------------------------------------------- revisão do CodeRabbit na PR 172 (rodada 2026-12-12)
+
+
+def test_rota_decide_lote_com_item_fora_do_alcance_recusa_tudo_e_nao_valida_nenhum(base, fabrica_pessoa, conceder_direto, settings):
+    # Achado: a pessoa valida só no nó G1; o lote tem um item em G1 e outro em G2. A decisão pela URL direta recusa o lote
+    # inteiro (422 com ITEM_FORA_DO_LOTE) e nenhum item fica validado: tudo ou nada.
+    settings.LOTE_EDICAO_MAXIMO = 10
+    curador_g1 = fabrica_pessoa('Curadora só do G1 de lote')
+    conceder_direto(curador_g1, base.cenario.cargos_x['curador'], base.g1)
+    feicao_g1 = nova_feicao(base.versao, valores={'area_ha': 1}, sub_area=base.g1)
+    feicao_g2 = nova_feicao(base.versao, valores={'area_ha': 1}, sub_area=base.g2)
+    lote = atributos.propor_em_massa(base.tecnico, _ids([feicao_g1, feicao_g2]), 'area_ha', 12.5)
+    url = f'/api/v1/lotes-edicao/{lote.pk}/decisao'
+    recusada = _post(url, curador_g1, {'itens': _itens_json(_propostas_do_lote(lote))})
+    assert recusada.status_code == 422
+    assert recusada.json()['erros'] == [ITEM_FORA_DO_LOTE]
+    assert PropostaAtributo.objects.filter(lote_id=lote.pk, estado='validado').count() == 0
+    so_g1 = atributos.propor_em_massa(base.tecnico, _ids([feicao_g1]), 'area_ha', 12.5)
+    decidida = _post(f'/api/v1/lotes-edicao/{so_g1.pk}/decisao', curador_g1, {'itens': _itens_json(_propostas_do_lote(so_g1))})
+    assert decidida.status_code == 200
+
+
+def test_auditoria_do_lote_traz_contagem_conflito_e_o_id_pendente(base, settings):
+    # Achado: o teste anterior só via zeros. Um item decidido e outro em conflito: o evento tem contagem 1, conflitos 1 e o
+    # ID da proposta que ficou pendente.
+    from comum.models import EventoAuditoria
+    settings.LOTE_EDICAO_MAXIMO = 3
+    segunda = nova_feicao(base.versao, valores={'area_ha': 1})
+    atributos.propor_valor(base.outra_tecnica, segunda.pk, 'area_ha', 9)  # proposta aberta: a do lote vira conflito nela
+    lote = atributos.propor_em_massa(base.tecnico, _ids([base.feicao, segunda]), 'area_ha', 12.5)
+    propostas = {proposta.feicao_id: proposta for proposta in _propostas_do_lote(lote)}
+    assert propostas[segunda.pk].estado == 'conflito'
+    atributos.decidir_lote(base.curador, lote.pk, _itens([propostas[base.feicao.pk], propostas[segunda.pk]]))
+    evento = EventoAuditoria.objects.filter(acao='lote_decidido', alvo_tipo='LoteEdicao', alvo_id=lote.pk).latest('id')
+    assert evento.detalhes['contagem'] == 1
+    assert evento.detalhes['conflitos'] == 1
+    assert evento.detalhes['ids_em_conflito'] == [propostas[segunda.pk].pk]
+    assert PropostaAtributo.objects.get(pk=propostas[base.feicao.pk].pk).estado == 'validado'
+
+
+def test_colisao_de_chave_com_mesmo_conteudo_devolve_o_lote_gravado(base, settings):
+    # Achado: reenvio concorrente que perdeu a corrida na unicidade. Mesmo conteúdo devolve o gravado; outro conteúdo recusa.
+    settings.LOTE_EDICAO_MAXIMO = 10
+    chave = uuid.uuid4()
+    gravado = atributos.propor_em_massa(base.tecnico, [base.feicao.pk], 'area_ha', 12.5, chave_envio=chave)
+    feicoes = list(Feicao.objects.select_related('versao').filter(pk=base.feicao.pk))
+    assert atributos._cria_lote(base.tecnico, feicoes, 'area_ha', 12.5, chave).pk == gravado.pk
+    assert LoteEdicao.objects.filter(chave_envio=chave).count() == 1
+    with pytest.raises(RecusaAtributo) as diferente:
+        atributos._cria_lote(base.tecnico, feicoes, 'area_ha', 13, chave)
+    assert diferente.value.erros == [atributos.CHAVE_EM_USO]
+
+
+def test_chave_de_envio_vale_por_empresa(base, cenario, conceder_direto):
+    # Achado: a chave repetida em outra empresa é outro envio (a unicidade é por empresa). Na mesma empresa, a recuperação segue.
+    conceder_direto(base.tecnico, cenario.cargos_y['tecnico'], cenario.y)
+    _estudo, _camada, versao_y = nova_camada(cenario.fy, base.admin)
+    _atributo(versao_y, 'area_ha', 'numero', unidade='ha')
+    feicao_y = nova_feicao(versao_y, valores={'area_ha': 1})
+    chave = uuid.uuid4()
+    lote_x = atributos.propor_em_massa(base.tecnico, [base.feicao.pk], 'area_ha', 5, chave_envio=chave)
+    lote_y = atributos.propor_em_massa(base.tecnico, [feicao_y.pk], 'area_ha', 5, chave_envio=chave)
+    assert lote_y.pk != lote_x.pk
+    assert lote_y.empresa_id == cenario.y.pk
+    assert atributos.propor_em_massa(base.tecnico, [feicao_y.pk], 'area_ha', 5, chave_envio=chave).pk == lote_y.pk
+
+
+def test_rota_recusa_ids_e_aceitar_fora_do_tipo_json(base, settings):
+    # Achado: IDs e `aceitar` no modo normal do pydantic aceitam "2" e true. O contrato é inteiro e booleano JSON.
+    settings.LOTE_EDICAO_MAXIMO = 10
+    assert _post('/api/v1/lotes-edicao', base.tecnico,
+                 {'feicao_ids': [str(base.feicao.pk)], 'nome': 'area_ha', 'valor': 12.5}).status_code == 422
+    lote = atributos.propor_em_massa(base.tecnico, [base.feicao.pk], 'area_ha', 12.5)
+    proposta = _propostas_do_lote(lote)[0]
+    url = f'/api/v1/lotes-edicao/{lote.pk}/decisao'
+    assert _post(url, base.curador, {'itens': [{'proposta_id': str(proposta.pk), 'aceitar': True}]}).status_code == 422
+    assert _post(url, base.curador, {'itens': [{'proposta_id': proposta.pk, 'aceitar': 'yes'}]}).status_code == 422
+    assert PropostaAtributo.objects.filter(lote_id=lote.pk, estado='validado').count() == 0
+    assert _post(url, base.curador, {'itens': [{'proposta_id': proposta.pk, 'aceitar': True}]}).status_code == 200
+
+
+def test_resposta_201_do_lote_traz_os_ids_que_a_decisao_pede(base, settings):
+    # Achado: o contrato 201 traz `lote_id` e `propostas[].proposta_id`, e a resposta é a que a rota devolve.
+    settings.LOTE_EDICAO_MAXIMO = 10
+    resposta = _post('/api/v1/lotes-edicao', base.tecnico, {'feicao_ids': [base.feicao.pk], 'nome': 'area_ha', 'valor': 12.5})
+    assert resposta.status_code == 201
+    corpo = resposta.json()
+    assert set(corpo) == {'lote_id', 'total_feicoes', 'propostas'}
+    proposta = _propostas_do_lote(LoteEdicao.objects.get(pk=corpo['lote_id']))[0]
+    assert corpo['propostas'] == [{'feicao_id': base.feicao.pk, 'proposta_id': proposta.pk}]

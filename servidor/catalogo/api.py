@@ -18,7 +18,7 @@ from ninja import Router, Schema, Status
 from ninja.params import functions as parametros  # as funções reais: o `File`/`Query` de `ninja` é alias para o type checker
 from ninja.errors import HttpError
 from ninja.files import UploadedFile
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, ValidationError
 
 from catalogo import atributos, envios, fundiario, publicacao, quadro_areas, regras
 from catalogo.atributos import RecusaAtributo, lidos_por_no, nos_que_leem
@@ -500,7 +500,7 @@ class EntradaProposta(BaseModel):
 
 class EntradaDecisao(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    aceitar: bool
+    aceitar: StrictBool  # booleano JSON: o modo normal do pydantic aceita "yes" e 1 como True (medido na rodada 2026-12-12)
     justificativa: str = ''
 
 
@@ -534,10 +534,14 @@ def decidir_atributo(request, proposta_id: int):
     return {'proposta_id': proposta.pk, 'estado': proposta.estado}
 
 
-@roteador.get('feicoes/{feicao_id}/atributos/{nome}/historico', url_name='catalogo_atributo_historico', response={200: dict, 404: dict})
+@roteador.get('feicoes/{feicao_id}/atributos/historico', url_name='catalogo_atributo_historico', response={200: dict, 404: dict, 422: dict})
 @exige_permissao(atributos.ACAO_DE_LEITURA, _feicao_visivel(atributos.ACAO_DE_LEITURA))
 def historico_atributo(request, feicao_id: int, nome: str):
-    return atributos.historico(request.user, feicao_id, nome)
+    # `nome` vai na consulta: nome de coluna pode ter barra (`area/ha`, `catalogo/metadados.py`), e o segmento de caminho não a aceita (404).
+    try:
+        return atributos.historico(request.user, feicao_id, nome)
+    except RecusaAtributo as erro:
+        return _recusado_atributo(erro)
 
 
 # ---------------------------------------------------------------- edição em massa (017 fase 7b; R47 a R50, C5)
@@ -547,16 +551,30 @@ def historico_atributo(request, feicao_id: int, nome: str):
 
 class EntradaLoteEdicao(BaseModel):
     model_config = ConfigDict(extra='forbid')  # geometria e qualquer campo fora do contrato saem por aqui (R39)
-    feicao_ids: list[int]
+    feicao_ids: list[StrictInt]  # inteiro JSON: "2" e true não viram id (o modo normal do pydantic os converte)
     nome: str
     valor: Any
     chave_envio: UUID | None = None
 
 
+class PropostaDoLote(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    feicao_id: int
+    proposta_id: int
+
+
+class RespostaLoteEdicao(BaseModel):
+    """Resposta 201 da criação do lote: os IDs que a decisão em lote pede (achado 2). Fechada: propriedade fora daqui não existe."""
+    model_config = ConfigDict(extra='forbid')
+    lote_id: int
+    total_feicoes: int
+    propostas: list[PropostaDoLote]
+
+
 class ItemDecisaoLote(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    proposta_id: int
-    aceitar: bool
+    proposta_id: StrictInt
+    aceitar: StrictBool
     justificativa: str = ''
 
 
@@ -569,12 +587,12 @@ class EntradaDecisaoLote(BaseModel):
 COMPONENTES_EXTRAS['ItemDecisaoLote'] = _sem_defs(ItemDecisaoLote)
 
 
-@roteador.post('lotes-edicao', url_name='catalogo_lote_edicao_propor', response={201: dict, 404: dict, 409: dict, 422: dict},
+@roteador.post('lotes-edicao', url_name='catalogo_lote_edicao_propor', response={201: RespostaLoteEdicao, 404: dict, 409: dict, 422: dict},
                openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaLoteEdicao)}}}})
 @exige_permissao(atributos.ACAO_PROPOR, multialvo=True)
 def propor_lote_edicao(request):
     # R49a: sem a ação em nenhum alcance, 404 antes de olhar o corpo (multialvo=True não checa `pode`).
-    if not atributos.age_em_algum_escopo(request.user, atributos.ACAO_PROPOR):
+    if not atributos.age_exercivel(request.user, atributos.ACAO_PROPOR):
         raise Feicao.DoesNotExist()
     try:
         dados = EntradaLoteEdicao.model_validate_json(request.body)
@@ -593,7 +611,7 @@ def propor_lote_edicao(request):
 @exige_permissao(atributos.ACAO_VALIDAR, multialvo=True)
 def decidir_lote_edicao(request, lote_id: int):
     # R49a: sem `validar_atributo` em nenhum alcance, 404 antes de olhar o corpo.
-    if not atributos.age_em_algum_escopo(request.user, atributos.ACAO_VALIDAR):
+    if not atributos.age_exercivel(request.user, atributos.ACAO_VALIDAR):
         raise atributos.LoteEdicao.DoesNotExist()
     try:
         dados = EntradaDecisaoLote.model_validate_json(request.body)

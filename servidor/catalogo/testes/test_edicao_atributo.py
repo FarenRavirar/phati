@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import pytest
 from django.contrib.gis.geos import GEOSGeometry
@@ -20,7 +21,7 @@ from django.test import Client
 from django.utils import timezone
 
 from catalogo import atributos, regras
-from catalogo.atributos import NAO_ENCONTRADO, RecusaAtributo
+from catalogo.atributos import NAO_ENCONTRADO, NOME_INVALIDO, RecusaAtributo, TravaOcupada
 from catalogo.exportacao_area import _feature
 from catalogo.models import (AtributoEsperado, AtributoVersao, CamadaEsperada, EsquemaCamada, Feicao, LoteEdicao, PropostaAtributo,
                              Regra, RevisaoEstudo, ValorAtributoValidado)
@@ -29,6 +30,7 @@ from catalogo.testes.suporte_area import feicao as nova_feicao, item as nova_ite
 from identidade import sessao
 from permissao.categorias_dado import NOME_CATEGORIA_PESSOAL
 from permissao.models import CategoriaDado
+from territorio import cadastro
 
 pytestmark = pytest.mark.django_db(transaction=True, databases=['default', 'app'])
 
@@ -93,7 +95,8 @@ def _url_decidir(proposta):
 
 
 def _url_historico(feicao, nome):
-    return f'/api/v1/feicoes/{feicao.pk}/atributos/{nome}/historico'
+    # `nome` na consulta: nome de coluna pode ter barra (`area/ha`), que o segmento de caminho recusa com 404.
+    return f'/api/v1/feicoes/{feicao.pk}/atributos/historico?{urlencode({"nome": nome})}'
 
 
 def _post(url, pessoa, corpo):
@@ -104,15 +107,37 @@ def _recarregada(feicao):
     return Feicao.objects.get(pk=feicao.pk)
 
 
-def _espera_pela_trava(limite_s=30):
-    """Espera até alguma sessão estar bloqueada numa trava de `catalogo_feicao` (`pg_stat_activity.wait_event_type = 'Lock'`)."""
+def _xmins(feicao):
+    """{proposta_id: xmin} das propostas da feição. O `xmin` da linha muda a cada UPDATE, mesmo com o mesmo valor."""
+    with connection.cursor() as cursor:
+        cursor.execute(f'SELECT id, xmin::text FROM {PropostaAtributo._meta.db_table} WHERE feicao_id = %s', [feicao.pk])
+        return dict(cursor.fetchall())
+
+
+def _pid_da_sessao():
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT pg_backend_pid()')
+        return cursor.fetchone()[0]
+
+
+def _espera_pela_trava(pid_bloqueante, pid_bloqueada, limite_s=30):
+    """Espera até a sessão `pid_bloqueada` estar bloqueada pela `pid_bloqueante` (`pg_blocking_pids`). Sinal do banco da
+    sessão dada, não de qualquer sessão: outro teste pode ter bloqueio próprio em andamento."""
     fim = time.monotonic() + limite_s
     while time.monotonic() < fim:
         with connection.cursor() as cursor:
-            cursor.execute("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE %s",
-                           ['%catalogo_feicao%'])
-            if cursor.fetchone()[0] >= 1:
+            cursor.execute('SELECT %s = ANY(pg_blocking_pids(%s))', [pid_bloqueante, pid_bloqueada])
+            if cursor.fetchone()[0]:
                 return True
+        time.sleep(0.05)
+    return False
+
+
+def _espera_ate(condicao, limite_s=30):
+    fim = time.monotonic() + limite_s
+    while time.monotonic() < fim:
+        if condicao():
+            return True
         time.sleep(0.05)
     return False
 
@@ -215,9 +240,10 @@ def test_decisao_repetida_devolve_a_decisao_gravada_sem_linha_nova(base):
     assert ValorAtributoValidado.objects.filter(proposta=proposta).count() == 1
 
 
-def test_duas_decisoes_simultaneas_gravam_um_valor_so(base, monkeypatch):
+def test_duas_decisoes_simultaneas_gravam_um_valor_so(base, monkeypatch, settings):
     """ALTO-3 (T7.3): a primeira decisão trava a feição e pausa antes de gravar; a segunda espera a trava e, ao entrar, vê a
     proposta já validada e não grava outro valor. Sem o `select_for_update` da feição, as duas gravariam um valor cada."""
+    settings.ATRIBUTO_ESPERA_TRAVA_MS = 5000  # folga para a espera da segunda; o teste não depende do valor do ambiente
     proposta = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 12.5)
     original = atributos._le_na_feicao
     dentro = threading.Event()
@@ -233,9 +259,11 @@ def test_duas_decisoes_simultaneas_gravam_um_valor_so(base, monkeypatch):
 
     monkeypatch.setattr(atributos, '_le_na_feicao', pausar_na_primeira)
     resultado = {}
+    pids = {}
 
     def decidir(nome):
         try:
+            pids[nome] = _pid_da_sessao()
             resultado[nome] = atributos.decidir_proposta(base.curador, proposta.pk, aceitar=True)
         except Exception as erro:  # o erro aparece na asserção, não some na thread
             resultado[nome] = erro
@@ -249,9 +277,9 @@ def test_duas_decisoes_simultaneas_gravam_um_valor_so(base, monkeypatch):
         assert dentro.wait(timeout=30)
         segunda = threading.Thread(target=decidir, args=('segunda',))
         segunda.start()
-        # Sinal no banco, não tempo fixo: a segunda sessão está bloqueada na trava da feição antes de a primeira gravar.
-        # Sem o `select_for_update`, ela não bloqueia, e este teste falha.
-        assert _espera_pela_trava(), 'a segunda decisão não esperou a trava da feição'
+        # Sinal no banco, não tempo fixo: a sessão da segunda está bloqueada pela da primeira na trava da feição.
+        assert _espera_ate(lambda: 'segunda' in pids), 'a segunda decisão não abriu sessão'
+        assert _espera_pela_trava(pids['primeira'], pids['segunda']), 'a segunda decisão não esperou a trava da feição'
     finally:
         liberar.set()
         primeira.join(timeout=60)
@@ -584,6 +612,8 @@ def test_trava_ocupada_responde_409_e_nao_500(base, monkeypatch, settings):
     finally:
         liberar.set()
         primeira.join(timeout=60)
+        if segunda is not None:
+            segunda.join(timeout=60)  # a thread da segunda acaba antes de o teste ler o resultado
     assert isinstance(resultado.get('segunda'), atributos.TravaOcupada), resultado
     assert resultado['segunda'].status == 409
     assert resultado['segunda'].erros == [atributos.TRAVA_OCUPADA]
@@ -865,7 +895,12 @@ def test_proposta_repetida_marca_so_as_proposto_e_nao_regrava_as_em_conflito(bas
     # Achado 6: a 3ª proposta vê duas abertas em conflito e não as regrava; as três ficam em conflito, como antes.
     primeira = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 1)
     segunda = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 2)
+    xmin_antes = _xmins(base.feicao)
     terceira = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 3)
+    xmin_depois = _xmins(base.feicao)
+    # `xmin` muda a cada UPDATE da linha, mesmo com o mesmo valor: a terceira não pode regravar as duas já em conflito.
+    assert xmin_depois[primeira.pk] == xmin_antes[primeira.pk]
+    assert xmin_depois[segunda.pk] == xmin_antes[segunda.pk]
     estados = dict(PropostaAtributo.objects.filter(feicao=base.feicao).values_list('pk', 'estado'))
     assert estados == {primeira.pk: 'conflito', segunda.pk: 'conflito', terceira.pk: 'conflito'}
     assert terceira.estado == 'conflito'
@@ -958,6 +993,7 @@ def test_decisao_em_lote_tem_prazo_total_e_estoura_em_409_sem_gravar(base, monke
     # exato em binário): esperas 1500, 1000, 500; no 4º item o restante é 0 e estoura, e nada é gravado. Mutação (prazo por trava,
     # ou sem o `restante_ms`): o 4º item tenta travar e o teste falha.
     settings.ATRIBUTO_ESPERA_TRAVA_MS = 2000
+    settings.LOTE_EDICAO_MAXIMO = 10  # o teto do ambiente não pode recusar a preparação; o prazo é o que se testa
     feicoes = [base.feicao] + [nova_feicao(base.versao, valores={'area_ha': 1}) for _ in range(4)]
     lote = atributos.propor_em_massa(base.tecnico, [f.pk for f in feicoes], 'area_ha', 7)
     itens = [{'proposta_id': p['proposta_id'], 'aceitar': True} for p in atributos.propostas_do_lote(lote)]
@@ -966,6 +1002,8 @@ def test_decisao_em_lote_tem_prazo_total_e_estoura_em_409_sem_gravar(base, monke
     real = atributos._travar
 
     def travar_gastando(consulta, espera_ms=None):
+        if consulta.model is not Feicao:  # a cadeia de escopo (FOR SHARE) não entra na conta do prazo da feição
+            return real(consulta, espera_ms)
         esperas.append(espera_ms)
         relogio['t'] += 0.5
         return real(consulta, espera_ms)
@@ -981,6 +1019,7 @@ def test_decisao_em_lote_tem_prazo_total_e_estoura_em_409_sem_gravar(base, monke
 def test_decisao_em_lote_dentro_do_prazo_grava_tudo(base, monkeypatch, settings):
     # Caminho feliz do prazo: dois itens cabem no orçamento e o lote inteiro é validado.
     settings.ATRIBUTO_ESPERA_TRAVA_MS = 2000
+    settings.LOTE_EDICAO_MAXIMO = 10  # o teto do ambiente não pode recusar a preparação do lote
     segunda = nova_feicao(base.versao, valores={'area_ha': 1})
     lote = atributos.propor_em_massa(base.tecnico, [base.feicao.pk, segunda.pk], 'area_ha', 7)
     itens = [{'proposta_id': p['proposta_id'], 'aceitar': True} for p in atributos.propostas_do_lote(lote)]
@@ -1042,7 +1081,162 @@ def test_concorrencia_pela_rota_responde_409_e_nao_grava_a_segunda_proposta(base
     finally:
         liberar.set()
         primeira.join(timeout=60)
+        if segunda is not None:
+            segunda.join(timeout=60)  # a thread da rota acaba antes de o teste ler a resposta (sem KeyError)
     resposta = resultado['resposta']
     assert resposta.status_code == 409
     assert resposta.json() == {'detalhe': 'recusado', 'erros': [atributos.TRAVA_OCUPADA]}
     assert not PropostaAtributo.objects.filter(feicao=base.feicao, valor_proposto=20).exists()
+
+
+# ---------------------------------------------------------------- revisão do CodeRabbit na PR 172 (rodada 2026-12-12)
+
+
+def _arquivar_na_primeira_trava(monkeypatch, admin, alvo):
+    """Arquiva `alvo` logo antes da primeira trava de feição: a checagem anterior à trava já passou, e o alcance muda antes
+    de a gravação travar. Mesma transação do teste, então o arquivamento vale para a leitura seguinte."""
+    real = atributos._travar
+    feitas = []
+
+    def travar_depois_do_arquivamento(consulta, espera_ms=None):
+        if consulta.model is Feicao and not feitas:
+            feitas.append(True)
+            cadastro.arquivar(admin, alvo)
+        return real(consulta, espera_ms)
+
+    monkeypatch.setattr(atributos, '_travar', travar_depois_do_arquivamento)
+
+
+def test_proposta_que_esperou_o_arquivamento_da_fazenda_nao_grava(base, monkeypatch):
+    # Achado Major: a autorização passou com o nó ativo; a fazenda é arquivada antes da trava. A gravação revalida e recusa.
+    _arquivar_na_primeira_trava(monkeypatch, base.admin, base.f1)
+    with pytest.raises(Feicao.DoesNotExist):
+        atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 12.5)
+    assert not PropostaAtributo.objects.filter(feicao=base.feicao).exists()
+
+
+def test_decisao_que_esperou_o_arquivamento_da_fazenda_nao_grava(base, monkeypatch):
+    proposta = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 12.5)
+    _arquivar_na_primeira_trava(monkeypatch, base.admin, base.f1)
+    with pytest.raises(Feicao.DoesNotExist):
+        atributos.decidir_proposta(base.curador, proposta.pk, aceitar=True)
+    proposta.refresh_from_db()
+    assert proposta.estado == 'proposto'
+    assert not ValorAtributoValidado.objects.exists()
+
+
+def test_controle_proposta_em_no_ativo_continua_gravando_com_a_revalidacao(base):
+    # Controle do achado: sem arquivamento, a revalidação não bloqueia a edição de nó ativo.
+    assert atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 12.5).estado == 'proposto'
+
+
+def test_lote_que_esperou_o_arquivamento_recusa_e_nao_grava(base, monkeypatch, settings):
+    settings.LOTE_EDICAO_MAXIMO = 10
+    segunda = nova_feicao(base.versao, valores={'area_ha': 1})
+    _arquivar_na_primeira_trava(monkeypatch, base.admin, base.f1)
+    with pytest.raises(RecusaAtributo) as erro:
+        atributos.propor_em_massa(base.tecnico, [base.feicao.pk, segunda.pk], 'area_ha', 5)
+    assert erro.value.erros == [atributos.FEICAO_NAO_ENCONTRADA]
+    assert not LoteEdicao.objects.exists()
+    assert not PropostaAtributo.objects.filter(feicao__in=[base.feicao, segunda]).exists()
+
+
+def test_concessao_so_em_fazenda_arquivada_nao_passa_a_guarda_do_corpo(base):
+    # Achado: concessão só em escopo arquivado não conta como ação exercível; com corpo inválido a rota responde 404, não 422.
+    assert atributos.age_exercivel(base.tecnico_f2, atributos.ACAO_PROPOR)
+    cadastro.arquivar(base.admin, base.f2)
+    assert not atributos.age_exercivel(base.tecnico_f2, atributos.ACAO_PROPOR)
+    assert _post('/api/v1/lotes-edicao', base.tecnico_f2, {'corpo': 'invalido'}).status_code == 404
+    assert atributos.age_exercivel(base.tecnico, atributos.ACAO_PROPOR)  # quem tem o escopo ativo segue no 422 do corpo
+    assert _post('/api/v1/lotes-edicao', base.tecnico, {'corpo': 'invalido'}).status_code == 422
+
+
+def test_trava_com_orcamento_abaixo_de_1_ms_recusa_sem_pedir_trava(base):
+    # 0 no PostgreSQL é espera sem limite: o orçamento que sobra abaixo de 1 ms recusa antes de a trava ser pedida.
+    with pytest.raises(TravaOcupada), transaction.atomic():
+        atributos._travar(Feicao.objects.select_for_update().filter(pk=base.feicao.pk), espera_ms=0)
+    with transaction.atomic():  # controle: 1 ms é orçamento válido e a trava é pedida
+        assert list(atributos._travar(Feicao.objects.select_for_update().filter(pk=base.feicao.pk), espera_ms=1))
+
+
+def test_decisao_em_lote_com_menos_de_1_ms_de_orcamento_recusa_sem_travar(base, monkeypatch, settings):
+    # Gasto de 1499,5 ms de um orçamento de 2000 ms: sobram 0,5 ms depois da margem de 500 ms. O `int` dava 0, e 0 virava o
+    # teto cheio (mutação: `espera_ms or ...`). Agora recusa antes de pedir a trava.
+    settings.ATRIBUTO_ESPERA_TRAVA_MS = 2000
+    settings.LOTE_EDICAO_MAXIMO = 10
+    lote = atributos.propor_em_massa(base.tecnico, [base.feicao.pk], 'area_ha', 7)
+    itens = [{'proposta_id': p['proposta_id'], 'aceitar': True} for p in atributos.propostas_do_lote(lote)]
+    leituras = iter([0.0])
+    monkeypatch.setattr(atributos, '_relogio_monotonico', lambda: next(leituras, 1.4995))
+    pedidos = []
+    real = atributos._travar
+    monkeypatch.setattr(atributos, '_travar', lambda consulta, espera_ms=None: pedidos.append(espera_ms) or real(consulta, espera_ms))
+    with pytest.raises(TravaOcupada):
+        atributos.decidir_lote(base.curador, lote.pk, itens)
+    assert pedidos == []
+    assert PropostaAtributo.objects.filter(lote_id=lote.pk, estado='validado').count() == 0
+
+
+def test_decisao_em_lote_sem_contencao_com_o_piso_de_501_ms_decide_o_primeiro_item(base, monkeypatch, settings):
+    # Piso aceito pela configuração (`ATRIBUTO_ESPERA_TRAVA_MS` > `MARGEM_PRAZO_LOTE_MS`, 500 ms): o primeiro item sai decidido.
+    settings.ATRIBUTO_ESPERA_TRAVA_MS = 501
+    settings.LOTE_EDICAO_MAXIMO = 10
+    lote = atributos.propor_em_massa(base.tecnico, [base.feicao.pk], 'area_ha', 7)
+    itens = [{'proposta_id': p['proposta_id'], 'aceitar': True} for p in atributos.propostas_do_lote(lote)]
+    monkeypatch.setattr(atributos, '_relogio_monotonico', lambda: 0.0)
+    resultado = atributos.decidir_lote(base.curador, lote.pk, itens)
+    assert [item['estado'] for item in resultado['itens']] == ['validado']
+
+
+def test_nome_com_nul_e_recusado_antes_da_consulta_nas_rotas_e_servicos(base):
+    # Achado: NUL no `nome` chegava ao banco e virava 500 (ValueError do driver). Agora é 422 com a mesma forma de entrada inválida.
+    with pytest.raises(RecusaAtributo) as proposta:
+        atributos.propor_valor(base.tecnico, base.feicao.pk, 'area\x00', 1)
+    assert proposta.value.erros == [NOME_INVALIDO]
+    with pytest.raises(RecusaAtributo) as historico:
+        atributos.historico(base.tecnico, base.feicao.pk, 'area\x00')
+    assert historico.value.erros == [NOME_INVALIDO]
+    resposta = _post(_url_propor(base.feicao), base.tecnico, {'nome': 'area\x00', 'valor': 1})
+    assert resposta.status_code == 422
+    assert resposta.json()['erros'] == [NOME_INVALIDO]
+    leitura = Client().get(_url_historico(base.feicao, 'area\x00'), headers=_token(base.curador))
+    assert leitura.status_code == 422
+    assert not PropostaAtributo.objects.exists()
+
+
+def test_historico_aceita_nome_com_barra_e_o_nome_comum(base):
+    # Achado: `area/ha` (nome preservado pela publicação) dava 404 no segmento de caminho. Na consulta, vale o nome de verdade.
+    _atributo(base.versao, 'area/ha', 'numero', unidade='ha')
+    for nome in ('area/ha', 'area_ha'):
+        resposta = Client().get(_url_historico(base.feicao, nome), headers=_token(base.curador))
+        assert resposta.status_code == 200, nome
+        assert resposta.json()['atributo'] == nome
+    inexistente = Client().get(_url_historico(base.feicao, 'nao_existe'), headers=_token(base.curador))
+    assert inexistente.status_code == 404
+
+
+def test_proposta_com_lote_de_outra_fazenda_e_recusada_pelo_banco(base):
+    # Achado (migração 0009, FK `proposta_lote_da_fazenda`): lote da F2 não serve a proposta da F1 da mesma empresa.
+    _estudo, _camada, versao_f2 = nova_camada(base.f2, base.admin)
+    _atributo(versao_f2, 'area_ha', 'numero', unidade='ha')
+    feicao_f2 = nova_feicao(versao_f2, valores={'area_ha': 1})
+    lote_f2 = atributos.propor_em_massa(base.tecnico, [feicao_f2.pk], 'area_ha', 5)
+    with pytest.raises(IntegrityError) as erro, transaction.atomic():
+        PropostaAtributo.objects.create(empresa_id=base.cenario.x.pk, fazenda_id=base.f1.pk, feicao=base.feicao, nome_atributo='area_ha',
+                                        valor_proposto=5, estado='proposto', proposto_por_id=base.tecnico.pk, lote_id=lote_f2.pk)
+    assert 'proposta_lote_da_fazenda' in str(erro.value)
+    # Controle: sem lote (`lote_id` nulo) a mesma proposta grava.
+    avulsa = PropostaAtributo.objects.create(empresa_id=base.cenario.x.pk, fazenda_id=base.f1.pk, feicao=base.feicao,
+                                             nome_atributo='area_ha', valor_proposto=5, estado='proposto',
+                                             proposto_por_id=base.tecnico.pk, lote_id=None)
+    assert avulsa.lote_id is None
+
+
+def test_decisao_individual_recusa_aceitar_textual_e_aceita_booleano(base):
+    # Achado: `aceitar` em modo normal do pydantic aceitava "yes" e 1. Booleano JSON é o único aceito.
+    proposta = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 12.5)
+    assert _post(_url_decidir(proposta), base.curador, {'aceitar': 'yes'}).status_code == 422
+    assert _post(_url_decidir(proposta), base.curador, {'aceitar': 1}).status_code == 422
+    proposta.refresh_from_db()
+    assert proposta.estado == 'proposto'
+    assert _post(_url_decidir(proposta), base.curador, {'aceitar': True}).status_code == 200

@@ -141,7 +141,7 @@ MAPA_GOOGLE_GRATIS_MENSAL = _total_do_monitor('PHATI_MAPA_GOOGLE_GRATIS_MENSAL',
 CLOUDINARY_URL = os.environ.get('CLOUDINARY_URL', '').strip()
 
 
-def _inteiro_positivo(nome, padrao, maximo=10**12):
+def _inteiro_positivo(nome, padrao, maximo=10**12, minimo=1):
     # Teto abaixo do limite de `timedelta` (999999999 dias): valor maior estoura `timedelta` na carga, não na configuração.
     bruto = os.environ.get(nome, '').strip()
     if not bruto:
@@ -150,6 +150,8 @@ def _inteiro_positivo(nome, padrao, maximo=10**12):
         raise ImproperlyConfigured(f'{nome} deve ser um inteiro positivo.')
     if int(bruto) > maximo:
         raise ImproperlyConfigured(f'{nome} deve ser um inteiro positivo de no máximo {maximo}.')
+    if int(bruto) < minimo:
+        raise ImproperlyConfigured(f'{nome} deve ser um inteiro de pelo menos {minimo}.')
     return int(bruto)
 
 
@@ -185,7 +187,13 @@ ANEXO_ESPERA_TRAVA_MS = _inteiro_positivo('PHATI_ANEXO_ESPERA_TRAVA_MS', 5000, m
 # Espera máxima por trava de feição na edição de atributo (017 fase 7a e 7b, achado 7 da PR 172), em milissegundos. Valor inicial
 # técnico, não medido. Vale como `lock_timeout` (por aquisição de trava) e `statement_timeout` (o comando inteiro, porque o lote
 # trava uma linha por vez). Teto: o timeout do gunicorn menos a margem da requisição. Fonte do timeout: a mesma do bloco acima.
-ATRIBUTO_ESPERA_TRAVA_MS = _inteiro_positivo('PHATI_ATRIBUTO_ESPERA_TRAVA_MS', 5000, maximo=GUNICORN_TIMEOUT_S * 1000 - MARGEM_DA_REQUISICAO_MS)
+# Piso: o lote de decisão tira `MARGEM_PRAZO_LOTE_MS` do prazo para gravar e responder (achado 7 da PR 172), então a espera
+# precisa passar dessa margem; com 500 ms ou menos, o primeiro item do lote já estoura sem contenção. Por isso a partida
+# recusa o valor até 500 ms e o menor aceito é 501 ms (testes em test_settings.py e test_edicao_atributo.py). Valor da
+# margem: inicial técnico, não medido.
+MARGEM_PRAZO_LOTE_MS = 500
+ATRIBUTO_ESPERA_TRAVA_MS = _inteiro_positivo('PHATI_ATRIBUTO_ESPERA_TRAVA_MS', 5000, maximo=GUNICORN_TIMEOUT_S * 1000 - MARGEM_DA_REQUISICAO_MS,
+                                             minimo=MARGEM_PRAZO_LOTE_MS + 1)
 # Só a resposta do mapa com a flag do Google usa esta política: a Map Tiles API serve sessão, viewport e tiles em
 # `tile.googleapis.com`. O MapLibre busca o tile por fetch (`connect-src`) e o desenha como blob (`img-src blob:`, já na do mapa).
 GOOGLE_TILES = 'https://tile.googleapis.com'
