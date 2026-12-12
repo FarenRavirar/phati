@@ -57,6 +57,8 @@ beforeEach(() => {
     lock.skills[s] = { source: 'fixture/teste', commit: 'a'.repeat(40) };
   }
   fs.writeFileSync(path.join(raiz, 'skills-lock.json'), JSON.stringify(lock));
+  git(['add', '-A']);
+  git(['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'skills']);
   fs.writeFileSync(path.join(raiz, 'a.txt'), 'um\n');
   git(['add', 'a.txt']);
 });
@@ -183,6 +185,9 @@ function instalarLockESkills(dir) {
     lock.skills[s] = { source: 'fixture/teste', commit: 'a'.repeat(40) };
   }
   fs.writeFileSync(path.join(dir, 'skills-lock.json'), JSON.stringify(lock));
+  // Commitado como no repositório real: lock e skills rastreados, fora do stage (arquivo não rastreado nega o registro).
+  gitEm(dir, ['add', '-A']);
+  gitEm(dir, ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'skills']);
 }
 
 function transcriptCompleto(dir) {

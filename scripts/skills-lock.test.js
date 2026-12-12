@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { verificarVersoes, atualizarSkills, envSemTelemetria, CLI_SKILLS } = require('./skills-lock.js');
+const { ambienteFixo } = require('./revisao-pre-commit.js');
 
 const SHA_ANTIGO = 'a'.repeat(40);
 const SHA_NOVO = 'b'.repeat(40);
@@ -166,15 +167,21 @@ test('atualizar: fonte local (insecure-defaults) não entra na atualização', a
 });
 
 test('envSemTelemetria: o env do npx skills leva DISABLE_TELEMETRY e DO_NOT_TRACK, sem perder o resto', () => {
-  const env = envSemTelemetria({ PATH: '/bin', DO_NOT_TRACK: '0' });
+  const env = envSemTelemetria({ HOME: '/h', DO_NOT_TRACK: '0' });
   assert.equal(env.DISABLE_TELEMETRY, '1');
   assert.equal(env.DO_NOT_TRACK, '1');
-  assert.equal(env.PATH, '/bin');
+  assert.equal(env.HOME, '/h');
 });
 
-test('envSemTelemetria (infeliz): ambiente vazio ainda leva as duas variáveis', () => {
+test('envSemTelemetria (infeliz): PATH hostil de quem chamou não vai ao CLI; sai o PATH fixo', () => {
+  const env = envSemTelemetria({ PATH: '/tmp/hostil', HOME: '/h' });
+  assert.equal(env.PATH, ambienteFixo({}).PATH);
+  assert.ok(!env.PATH.split(path.delimiter).includes('/tmp/hostil'));
+});
+
+test('envSemTelemetria (infeliz): ambiente vazio ainda leva as duas variáveis e o PATH fixo', () => {
   const env = envSemTelemetria({});
-  assert.deepEqual(Object.keys(env).sort(), ['DISABLE_TELEMETRY', 'DO_NOT_TRACK']);
+  assert.deepEqual(Object.keys(env).sort(), ['DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'PATH']);
 });
 
 test('envSemTelemetria: variável fora da lista (segredo de outro uso) não vai ao CLI', () => {

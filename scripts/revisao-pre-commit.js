@@ -40,8 +40,31 @@ const { spawnSync } = require('node:child_process');
 
 const sha256 = (dados) => crypto.createHash('sha256').update(dados).digest('hex');
 
+// Diretórios fixos e não graváveis por usuário comum. Comando externo sai daqui, nunca de um PATH livre.
+const DIRS_FIXOS = ['/usr/local/bin', '/usr/bin', '/bin'];
+
+// Diretório do node que roda este script (o do setup-node no CI, o do nvm localmente) vem antes dos fixos:
+// lá estão npx e o `#!/usr/bin/env node` deles. Medido (2026-12-11): git, npx, gh e node em /usr/bin.
+const dirsDeBusca = () => [path.dirname(process.execPath), ...DIRS_FIXOS];
+
+// Caminho absoluto de um comando externo nos diretórios de busca, ou null se não existe.
+function executavel(nome) {
+  for (const dir of dirsDeBusca()) {
+    const p = path.join(dir, nome);
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+// Ambiente do filho: o do pai com PATH fixo. O PATH de quem chamou não entra no comando externo.
+function ambienteFixo(base = process.env) {
+  return { ...base, PATH: dirsDeBusca().join(path.delimiter) };
+}
+
 function git(cwd, args) {
-  const r = spawnSync('git', args, { cwd, maxBuffer: 512 * 1024 * 1024 });
+  const bin = executavel('git');
+  if (!bin) return { status: -1, out: Buffer.alloc(0) };
+  const r = spawnSync(bin, args, { cwd, env: ambienteFixo(), maxBuffer: 512 * 1024 * 1024 });
   return { status: r.error ? -1 : r.status, out: r.stdout || Buffer.alloc(0) };
 }
 
@@ -56,7 +79,7 @@ function raizRepo(cwd) {
 function lerLock(raiz) {
   try {
     const j = JSON.parse(fs.readFileSync(path.join(raiz, 'skills-lock.json'), 'utf8'));
-    return j && j.skills && typeof j.skills === 'object' ? j.skills : null;
+    return j?.skills && typeof j.skills === 'object' ? j.skills : null;
   } catch {
     return null;
   }
@@ -76,11 +99,14 @@ function hashStaged(raiz) {
   return { hash: sha256(r.out) };
 }
 
-// Mudança na árvore que não está no stage (tracked). Não vazia: o commit deixaria algo de fora.
+// Mudança na árvore fora do stage: rastreada modificada ou arquivo novo não rastreado (sem ignorado pelo
+// .gitignore). Não vazia: o commit deixaria algo de fora.
 function mudancaForaDoStage(raiz) {
   const r = git(raiz, ['diff', '--name-only', '--no-ext-diff']);
   if (r.status !== 0) return { erro: 'git diff falhou' };
-  return { existe: r.out.length > 0 };
+  const novos = git(raiz, ['ls-files', '--others', '--exclude-standard']);
+  if (novos.status !== 0) return { erro: 'git ls-files falhou' };
+  return { existe: r.out.length > 0 || novos.out.length > 0 };
 }
 
 // Plugin user-level que traz a skill: entrada de installed_plugins.json cujo installPath tem o SKILL.md.
@@ -91,9 +117,9 @@ function pluginUserDaSkill(skill) {
   } catch {
     return null;
   }
-  for (const [chave, entradas] of Object.entries((registro && registro.plugins) || {})) {
+  for (const [chave, entradas] of Object.entries(registro?.plugins || {})) {
     for (const e of Array.isArray(entradas) ? entradas : []) {
-      if (e && e.installPath && fs.existsSync(path.join(e.installPath, 'skills', skill, 'SKILL.md'))) {
+      if (e?.installPath && fs.existsSync(path.join(e.installPath, 'skills', skill, 'SKILL.md'))) {
         return { origem: 'plugin-user', fonte: chave, sha: e.gitCommitSha || null };
       }
     }
@@ -103,7 +129,7 @@ function pluginUserDaSkill(skill) {
 
 // Origem atual da skill: `.agents/skills` com entrada no lock, senão plugin user-level. Null se nenhuma.
 function origemDaSkill(raiz, skill) {
-  const entrada = (lerLock(raiz) || {})[skill];
+  const entrada = lerLock(raiz)?.[skill];
   if (!entrada) return null;
   const skillMd = path.join(raiz, '.agents', 'skills', skill, 'SKILL.md');
   if (fs.existsSync(skillMd)) {
@@ -170,7 +196,9 @@ function registrar(raiz, { skills, bloqueantes, data = new Date().toISOString() 
   if (!arquivo) return { ok: false, motivo: 'git-dir não lido' };
   fs.mkdirSync(path.dirname(arquivo), { recursive: true });
   const tmp = `${arquivo}.${process.pid}.tmp`;
-  const conteudo = { hash: h.hash, skills: [...skills].sort(), lockHash: hashLock(raiz), origens, bloqueantes: 0, data };
+  // Ordem por código (não por locale): o marcador é o mesmo em qualquer máquina.
+  const ordenadas = [...skills].sort((a, b) => Number(a > b) - Number(a < b));
+  const conteudo = { hash: h.hash, skills: ordenadas, lockHash: hashLock(raiz), origens, bloqueantes: 0, data };
   fs.writeFileSync(tmp, `${JSON.stringify(conteudo, null, 2)}\n`);
   fs.renameSync(tmp, arquivo);
   return { ok: true, hash: h.hash, arquivo, origens };
@@ -191,28 +219,34 @@ function verificar(raiz) {
   let estado;
   try {
     estado = JSON.parse(fs.readFileSync(arquivo, 'utf8'));
-  } catch (erro) {
-    return { ok: false, motivo: erro.code === 'ENOENT' ? 'sem marcador de revisão para este diff' : 'marcador de revisão ilegível' };
+  } catch (error_) {
+    return { ok: false, motivo: error_.code === 'ENOENT' ? 'sem marcador de revisão para este diff' : 'marcador de revisão ilegível' };
   }
+  return conferirMarcador(raiz, obrigatorias, h.hash, estado);
+}
+
+// Skill do lock mudou ou sumiu desde o marcador (origem, SHA ou computedHash). Sem marcada, mudou.
+function skillMudou(raiz, s, marcada) {
+  const atual = origemDaSkill(raiz, s);
+  return !atual || !marcada || atual.origem !== marcada.origem || atual.sha !== marcada.sha
+    || (atual.computedHash || null) !== (marcada.computedHash || null);
+}
+
+// Confere o marcador lido contra o stage atual, o lock e as origens de cada skill.
+function conferirMarcador(raiz, obrigatorias, hash, estado) {
   if (!estado || typeof estado !== 'object') return { ok: false, motivo: 'marcador de revisão ilegível' };
-  if (estado.hash !== h.hash) return { ok: false, motivo: 'diff mudou depois da revisão (o hash do stage não bate com o marcador)' };
+  if (estado.hash !== hash) return { ok: false, motivo: 'diff mudou depois da revisão (o hash do stage não bate com o marcador)' };
   if (estado.bloqueantes !== 0) return { ok: false, motivo: 'marcador com achados bloqueantes' };
   if (estado.lockHash !== hashLock(raiz)) return { ok: false, motivo: 'skills-lock.json mudou depois da revisão: revise de novo' };
-  const faltam = obrigatorias.filter((s) => !(estado.skills || []).includes(s));
+  const faltam = obrigatorias.filter((s) => !estado.skills?.includes(s));
   if (faltam.length) return { ok: false, motivo: `marcador sem as skills: ${faltam.join(', ')}` };
-  for (const s of obrigatorias) {
-    const atual = origemDaSkill(raiz, s);
-    const marcada = (estado.origens || {})[s];
-    if (!atual || !marcada || atual.origem !== marcada.origem || atual.sha !== marcada.sha
-      || (atual.computedHash || null) !== (marcada.computedHash || null)) {
-      return { ok: false, motivo: `skill ${s} mudou ou sumiu desde a revisão (origem, commit ou computedHash diferente do marcador)` };
-    }
-  }
+  const trocada = obrigatorias.find((s) => skillMudou(raiz, s, estado.origens?.[s]));
+  if (trocada) return { ok: false, motivo: `skill ${trocada} mudou ou sumiu desde a revisão (origem, commit ou computedHash diferente do marcador)` };
   return { ok: true };
 }
 
 function main(argv) {
-  const [sub, ...resto] = argv;
+  const [sub] = argv;
   const raiz = raizRepo(process.cwd());
   if (!raiz) {
     console.error('revisão pré-commit: fora de repositório git');
@@ -231,4 +265,4 @@ if (require.main === module) {
   process.exitCode = main(process.argv.slice(2));
 }
 
-module.exports = { lerLock, skillsObrigatorias, minimoDoLock, raizRepo, hashStaged, origemDaSkill, registrar, verificar, arquivoEstado, hashLock };
+module.exports = { lerLock, skillsObrigatorias, minimoDoLock, raizRepo, hashStaged, origemDaSkill, registrar, verificar, arquivoEstado, hashLock, executavel, ambienteFixo, mudancaForaDoStage };

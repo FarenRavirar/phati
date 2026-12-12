@@ -54,6 +54,9 @@ beforeEach(() => {
     lock.skills[s] = { source: 'fixture/teste', commit: 'a'.repeat(40) };
   }
   fs.writeFileSync(path.join(raiz, 'skills-lock.json'), JSON.stringify(lock));
+  // Linha de base commitada, como no repositório real: skills e lock rastreados (sem isso, são arquivos fora do stage).
+  git(['add', '-A']);
+  git(['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'base']);
 });
 
 afterEach(() => {

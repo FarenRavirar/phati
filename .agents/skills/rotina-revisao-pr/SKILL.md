@@ -1,6 +1,6 @@
 ---
 name: rotina-revisao-pr
-description: Rotina depois de abrir ou atualizar a PR do phati: acompanhar o CI, pedir a revisão do Codex e do CodeRabbit, juntar os achados, corrigir o que vale e fechar cada rodada com um commit com autorização nominal. Usar após todo push de PR. Limite de 5 rodadas.
+description: Rotina depois de abrir ou atualizar a PR do phati: acompanhar o CI, pedir a revisão do Codex e do CodeRabbit (com espera do limite de taxa do CodeRabbit), juntar os achados, corrigir o que vale e fechar cada rodada com um commit com autorização nominal. Usar após todo push de PR. Limite de 5 rodadas.
 ---
 
 # Rotina de revisão da PR
@@ -9,15 +9,26 @@ Complementa `AGENTS.md` §Git e `git-e-deploy`. Não muda a regra de commit (aut
 
 ## 1. Acompanhar o CI
 
-- Veja os checks: `gh pr checks <n>`. Para quando terminarem, com `gh run watch <run-id>` ou nova consulta de `gh pr checks`, com intervalo de 60 s ou mais. Sem polling curto.
+- Veja os checks: `gh pr checks <n>`. Espere o fim com `gh run watch <run-id>` ou nova consulta, com intervalo de 60 s ou mais. Sem polling curto.
 - Rerun de job ou run de CI: passa sem pergunta (`gh run rerun`).
-- Rerun de run do workflow `implantar` (deploy): sempre AskUserQuestion, nunca direto. O hook `.claude/hooks/rerun-implantar-gate.js` pergunta; a rotina não contorna.
+- Rerun de run do workflow `implantar` (deploy): sempre AskUserQuestion. O hook `rerun-implantar-gate.js` pergunta; a rotina não contorna.
 - Falha de CI entra na lista de achados do passo 4.
 
-## 2. Pedir a revisão (só isto na conversa da PR)
+## 2. Pedir a revisão
 
-- A cada commit novo na PR, escreva exatamente dois comentários: `@codex review` e `@coderabbitai full review`.
-- Nada além disso: não responder thread, não resolver, não reagir, não comentar outra coisa (ordem do mantenedor, 2026-12-11).
+- A cada commit novo: comente `@codex review` (uma vez).
+- Comente `@coderabbitai full review` (uma vez por commit). Se o CodeRabbit avisar limite de taxa, siga o passo 2a.
+- Na conversa da PR, só esses comentários. Nada além, nada de resposta, reação ou resolução de thread.
+
+### 2a. Limite de taxa do CodeRabbit
+
+- Ao ver o aviso no PR (comentário ou review do CodeRabbit com espera), leia o prazo pedido: procure `(\d+)\s*(min|minute|minutes|minuto|minutos)` e `(\d+)\s*(s|sec|seconds|segundo|segundos)`, somando os dois. Se não houver prazo legível, use 60 min.
+- Calcule `falta = horário_do_aviso + prazo + 2 min (margem) - agora`.
+- Avise o mantenedor em uma linha com o tempo que falta.
+- Agende só o `@coderabbitai full review` para esse horário: CronCreate de disparo único em data fixa, ou ScheduleWakeup se a sessão estiver em /loop. Nunca espera ocupada nem polling curto.
+- Ao disparar: confira se o SHA da PR ainda é o mesmo e se não chegou aviso mais novo. Se mudou, recalcule em vez de comentar.
+- Comente uma vez por solicitação, sem spam. O `@codex review` não se repete.
+- Se a espera reaparecer, recalcule o prazo do aviso mais recente.
 
 ## 3. Esperar os revisores
 

@@ -210,6 +210,10 @@ test('o pre-commit propaga a falha de cada verificador (vazamento e par)', () =>
       lock.skills[skill] = { source: 'fixture/teste', commit: 'a'.repeat(40) };
     }
     escrever('skills-lock.json', JSON.stringify(lock));
+    // Lock e skills no stage: arquivo fora do stage nega o registro. Os hooks e o revisor copiados ficam fora
+    // do stage (exclude local), como no teste original; senão o par exigido pelo próprio revisor nega o commit.
+    fs.appendFileSync(path.join(repositorio, '.git', 'info', 'exclude'), '.githooks/\nscripts/\n');
+    git('add', '-A');
     assert.notEqual(executarPreCommit(), 0, 'sem marcador da revisão, o último verificador nega');
     const raizReal = fs.realpathSync(repositorio);
     assert.equal(registrar(raizReal, { skills: SKILLS_TESTE, bloqueantes: 0 }).ok, true, 'marcador da revisão');
