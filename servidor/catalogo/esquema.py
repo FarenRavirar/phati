@@ -82,8 +82,18 @@ def _campos_basicos(bruto, indice, erros):
     return nome, rotulo, tipo, obrigatoriedade, unidade
 
 
+# Texto que vira valor ou rótulo exibido não leva HTML (`<`, `>`) nem NUL (o PostgreSQL recusa NUL em text e jsonb; AGENTS §Código).
+# Regra única: o domínio do esquema e o valor de escolha em `catalogo/atributos.py` usam esta função.
+CARACTERES_PROIBIDOS = ('<', '>', '\x00')
+
+
+def tem_caractere_proibido(texto):
+    return any(caractere in texto for caractere in CARACTERES_PROIBIDOS)
+
+
 def _dominio_valido(dominio):
-    return isinstance(dominio, list) and bool(dominio) and all(isinstance(v, str) and v.strip() for v in dominio)
+    return (isinstance(dominio, list) and bool(dominio)
+            and all(isinstance(v, str) and v.strip() and not tem_caractere_proibido(v) for v in dominio))
 
 
 def _validar_dominio(dominio, tipo, indice, erros):

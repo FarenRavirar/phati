@@ -79,8 +79,7 @@ test('push proibido continua negado no executor, mesmo com --aprovado do comando
     const proibidos = [
       'git push --force origin feat/x',
       'git push -f origin feat/x',
-      'git push --delete origin feat/x',
-      'git push origin :feat/x',
+      'git push --delete origin dev',
       'git push origin +feat/x',
       'git push origin main',
       'git push -u origin dev',
@@ -168,4 +167,30 @@ test('adaptador aplica updatedInput do hook (contrato do plugin OpenCode)', () =
 test('settings continua sendo a única fonte de hooks', () => {
   const settings = JSON.parse(fs.readFileSync(path.join(RAIZ, '.claude/settings.json'), 'utf8'));
   assert.ok(Array.isArray(settings.hooks.PreToolUse));
+});
+
+test('apagar branch comum no executor pede aprovação exata; com --aprovado do comando exato passa; apagar dev segue negado', () => {
+  // Medido (2026-12-11, adaptar com settings do gate): sem aprovação, `ask` do gate chega ao executor como deny com
+  // APROVACAO_PENDENTE; com `--aprovado` do comando exato, allow. Apagar dev é deny com e sem aprovação.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-delete-'));
+  try {
+    const settingsPath = path.join(dir, 'settings.json');
+    const autorizacao = path.join(__dirname, 'autorizacao-gate.js');
+    const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(autorizacao)}` }] }] } };
+    fs.writeFileSync(settingsPath, JSON.stringify(settings));
+    for (const comando of ['git push --delete origin feat/x', 'git push origin :feat/x']) {
+      const semAprovacao = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
+      assert.equal(semAprovacao.decisao, 'deny', comando);
+      assert.match(String(semAprovacao.motivo || ''), /APROVACAO_PENDENTE/, comando);
+      const comAprovacao = comEnv(ambiente(comando), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
+      assert.equal(comAprovacao.decisao, 'allow', `${comando} com --aprovado`);
+    }
+    for (const comando of ['git push --delete origin dev', 'git push origin :dev']) {
+      const dev = comEnv(ambiente(comando), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
+      assert.equal(dev.decisao, 'deny', comando);
+      assert.doesNotMatch(String(dev.motivo || ''), /APROVACAO_PENDENTE/, comando);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

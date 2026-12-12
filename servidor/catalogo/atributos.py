@@ -18,12 +18,17 @@ lê: técnico e usuário ficam de fora. A marca `visivel` de publicação contin
 import math
 import unicodedata
 from datetime import date
+from types import SimpleNamespace
 from decimal import Decimal
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, IntegrityError, connection, transaction
+from django.db.models import DateTimeField, F, Func, JSONField, OuterRef, Subquery, TextField, Value
+from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
 
+from catalogo.alcance import versoes_visiveis
+from catalogo.esquema import tem_caractere_proibido
 from catalogo.models import (ESTADOS_PROPOSTA_ABERTA, AtributoVersao, Feicao, ItemRevisao, LoteEdicao, MarcaAtributo,
                              PropostaAtributo, ValorAtributoValidado)
 from catalogo.padroes_pessoais import casa_algum_padrao, padroes_vivos
@@ -46,7 +51,50 @@ LOTE_REPETIDO = 'feição repetida no lote'
 LOTE_MISTO = 'lote com feições de camadas diferentes'
 LOTE_ACIMA = 'lote acima do limite de {} feições'
 ITEM_REPETIDO = 'proposta repetida no lote'
+QUEM_PROPOS = 'quem propôs não valida a própria proposta'  # mesma mensagem por item e por lote
 ITEM_FORA_DO_LOTE = 'proposta fora deste lote'
+ATRIBUTO_SOMENTE_LEITURA = 'atributo somente leitura: edição não permitida'
+CHAVE_EM_USO = 'chave de envio já usada nesta operação'
+TRAVA_OCUPADA = 'feição em edição por outra operação: tente de novo em instantes'
+# Limite de inteiro para o JSON e o front (RFC 8259 §6, interoperabilidade IEEE 754): acima disso, `json.dumps` recusa com
+# ValueError (medido: `json.dumps(10**5000)` dá "Exceeds the limit (4300 digits)") e a gravação do valor viraria 500.
+LIMITE_INTEIRO_SEGURO = 2**53 - 1
+# 55P03 `lock_not_available` (estouro de `lock_timeout`), 57014 `query_canceled` (estouro de `statement_timeout`). Molde: documentos.py.
+SQLSTATES_DE_ESPERA = frozenset({'55P03', '57014'})
+
+
+# ---------------------------------------------------------------- valor oficial na leitura (achado 2 da PR 172, decisão do mantenedor)
+# O valor que a lista, o filtro, a busca, a cultura e a exportação mostram é o último validado da feição (R38), e o importado
+# (`Feicao.valores`) só quando não há validado. Uma expressão só (`valor_oficial_json`) casa filtro, busca e cultura com o que é
+# exibido. Ausente segue ausente: sem validado e sem importado, o resultado é NULL, nunca zero.
+
+
+def valor_oficial_json(nome):
+    """Expressão jsonb: último `ValorAtributoValidado` da coluna `nome` na feição (`OuterRef('pk')`), ou `Feicao.valores -> nome`."""
+    validado = Subquery(ValorAtributoValidado.objects.filter(feicao=OuterRef('pk'), nome_atributo=nome).order_by('-id')
+                        .values('valor')[:1], output_field=JSONField())
+    importado = Func(F('valores'), Cast(Value(nome), output_field=TextField()), template='(%(expressions)s)', arg_joiner=' -> ',
+                     output_field=JSONField())
+    return Coalesce(validado, importado, output_field=JSONField())
+
+
+def valor_oficial_texto(nome):
+    """Mesma escolha de `valor_oficial_json`, como texto (`#>> '{}'`): filtro e busca comparam texto, como antes do achado 2."""
+    return Func(valor_oficial_json(nome), template="(%(expressions)s #>> '{}')", output_field=TextField())
+
+
+def valores_oficiais(*, versao_id=None, feicao_ids=None):
+    """{feicao_id: {nome: último ValorAtributoValidado}}: uma consulta em lote (DISTINCT ON por feição e atributo, mais recente
+    por id), para a página da lista ou a versão inteira da exportação. Sem validado, a feição não aparece no mapa."""
+    consulta = ValorAtributoValidado.objects.all()
+    if versao_id is not None:
+        consulta = consulta.filter(feicao__versao_id=versao_id)
+    if feicao_ids is not None:
+        consulta = consulta.filter(feicao_id__in=list(feicao_ids))
+    mapa = {}
+    for validado in consulta.order_by('feicao_id', 'nome_atributo', '-id').distinct('feicao_id', 'nome_atributo'):
+        mapa.setdefault(validado.feicao_id, {})[validado.nome_atributo] = validado
+    return mapa
 
 
 def atributos_visiveis(pessoa, versao):
@@ -201,9 +249,43 @@ def _le(vinculo, alvo, categoria):
 
 
 class RecusaAtributo(Exception):
+    status = 422  # erro de regra ou de entrada; a rota responde com este código
+
     def __init__(self, erros):
         super().__init__(erros)
         self.erros = list(erros)
+
+
+class TravaOcupada(RecusaAtributo):
+    """Feição travada por outra operação além de `ATRIBUTO_ESPERA_TRAVA_MS`: 409, nova tentativa (molde de documentos.py)."""
+    status = 409
+
+    def __init__(self):
+        super().__init__([TRAVA_OCUPADA])
+
+
+def _travar(consulta):
+    """Executa a consulta de trava da feição (`SELECT ... FOR UPDATE`) com espera limitada (achado 7). `lock_timeout` limita cada
+    aquisição de trava; `statement_timeout` limita o comando inteiro, porque o lote trava uma linha por vez e o teto por trava
+    sozinho não limita a soma. Estouro vira `TravaOcupada`. Chamar dentro de `transaction.atomic()`.
+    Restauração (molde de `catalogo/documentos.py`, `_travar_consultiva`): o valor anterior volta depois da consulta, para o
+    resto da transação não herdar o teto curto. Justificativa: `set_config(..., true)` vale só até o fim da transação, mas
+    dentro de um bloco que continua (lote, decisão em lote) a espera curta vazaria para os comandos seguintes. Medido em
+    `test_trava_restaura_o_timeout_anterior`. Em erro a transação está abortada e volta inteira: não há o que restaurar."""
+    espera = f'{settings.ATRIBUTO_ESPERA_TRAVA_MS}ms'
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT current_setting('lock_timeout'), current_setting('statement_timeout')")
+        anteriores = list(cursor.fetchone())
+        cursor.execute("SELECT set_config('lock_timeout', %s, true), set_config('statement_timeout', %s, true)", [espera, espera])
+    try:
+        linhas = list(consulta)
+    except DatabaseError as erro:
+        if getattr(erro.__cause__, 'sqlstate', None) in SQLSTATES_DE_ESPERA:
+            raise TravaOcupada() from None
+        raise
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT set_config('lock_timeout', %s, true), set_config('statement_timeout', %s, true)", anteriores)
+    return linhas
 
 
 def alvo_da_feicao(feicao):
@@ -237,29 +319,56 @@ def _texto_livre(texto, rotulo):
         return None, [f'{rotulo} vazio ou fora do tipo']
     if len(texto) > TAMANHO_TEXTO:
         return None, [f'{rotulo} longo demais']
-    if '<' in texto or '>' in texto:
+    if tem_caractere_proibido(texto):  # HTML e NUL: a mesma regra do domínio (`esquema.tem_caractere_proibido`)
         return None, [f'{rotulo} com caractere não permitido']
     return texto.strip(), []
 
 
+def _numero(valor, esquema):
+    """Número pronto para gravar. Inteiro é checado antes de qualquer conversão (sem `float`, sem `str`), com o limite seguro
+    (`LIMITE_INTEIRO_SEGURO`); float precisa ser finito. Faixa do esquema compara em `Decimal`."""
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+        return None, ['número fora do tipo']
+    if isinstance(valor, int):
+        if abs(valor) > LIMITE_INTEIRO_SEGURO:
+            return None, ['número inteiro fora do intervalo seguro']
+        exato = Decimal(valor)
+    else:
+        if not math.isfinite(valor):
+            return None, ['número fora do tipo']
+        exato = Decimal(str(valor))
+    if esquema is not None:
+        if esquema.faixa_minima is not None and exato < esquema.faixa_minima:
+            return None, ['número abaixo da faixa do atributo']
+        if esquema.faixa_maxima is not None and exato > esquema.faixa_maxima:
+            return None, ['número acima da faixa do atributo']
+    return valor, []
+
+
+def _escolha(valor, esquema):
+    dominio = esquema.dominio if esquema is not None else None
+    if not dominio:
+        return None, ['escolha sem domínio definido']
+    if not isinstance(valor, str):
+        return None, ['valor fora do domínio']
+    if tem_caractere_proibido(valor):
+        return None, ['valor com caractere não permitido']
+    return (valor, []) if valor in dominio else (None, ['valor fora do domínio'])
+
+
 def _valor_do_tipo(atributo, valor):
-    """Valor pronto para gravar e erros, pelo tipo do atributo da versão. Ausente (`None`) não vira padrão (ausente ≠ zero).
-    Faixa e domínio vêm do atributo esperado quando a versão tem esquema (`esquema_atributo`)."""
+    """Valor pronto para gravar e erros, pelo tipo do atributo da versão. Atributo somente leitura recusa antes de olhar o valor.
+    Ausente (`None`) não vira padrão (ausente ≠ zero). Faixa e domínio vêm do atributo esperado quando a versão tem esquema."""
+    esquema = atributo.esquema_atributo
+    if esquema is not None and esquema.somente_leitura:
+        return None, [ATRIBUTO_SOMENTE_LEITURA]
     if valor is None:
         return None, ['valor não informado']
     tipo = atributo.tipo
-    esquema = atributo.esquema_atributo
     if tipo == 'texto':
         return _texto_livre(valor, 'texto')
     if tipo == 'numero':
-        if isinstance(valor, bool) or not isinstance(valor, (int, float)) or not math.isfinite(valor):
-            return None, ['número fora do tipo']
-        if esquema is not None:
-            if esquema.faixa_minima is not None and Decimal(str(valor)) < esquema.faixa_minima:
-                return None, ['número abaixo da faixa do atributo']
-            if esquema.faixa_maxima is not None and Decimal(str(valor)) > esquema.faixa_maxima:
-                return None, ['número acima da faixa do atributo']
-        return valor, []
+        return _numero(valor, esquema)
     if tipo == 'booleano':
         return (valor, []) if isinstance(valor, bool) else (None, ['booleano fora do tipo'])
     if tipo == 'data':
@@ -268,10 +377,7 @@ def _valor_do_tipo(atributo, valor):
         except (TypeError, ValueError):
             return None, ['data fora do tipo: use AAAA-MM-DD']
     if tipo == 'escolha':
-        dominio = esquema.dominio if esquema is not None else None
-        if not dominio:
-            return None, ['escolha sem domínio definido']
-        return (valor, []) if isinstance(valor, str) and valor in dominio else (None, ['valor fora do domínio'])
+        return _escolha(valor, esquema)
     return None, ['atributo sem tipo definido: edição indisponível']
 
 
@@ -281,33 +387,49 @@ def propor_valor(pessoa, feicao_id, nome, valor, *, chave_envio=None):
     pessoa devolve a proposta gravada, sem linha nova."""
     feicao = feicao_da_pessoa(pessoa, ACAO_PROPOR, feicao_id)
     with transaction.atomic():
-        Feicao.objects.select_for_update().get(pk=feicao.pk)  # ALTO-3: a feição fica travada até o fim da gravação
-        if chave_envio is not None:
-            ja_gravada = PropostaAtributo.objects.filter(empresa_id=feicao.empresa_id, chave_envio=chave_envio,
-                                                         proposto_por_id=pessoa.pk).first()
-            if ja_gravada is not None:
-                return ja_gravada
+        _travar(Feicao.objects.select_for_update().filter(pk=feicao.pk))  # ALTO-3: travada até o fim da gravação
         atributo = _le_na_feicao(pessoa, feicao, nome)
         if atributo is None:
             raise RecusaAtributo([NAO_ENCONTRADO])
         valor_pronto, erros = _valor_do_tipo(atributo, valor)
         if erros:
             raise RecusaAtributo(erros)
+        if chave_envio is not None:
+            ja_gravada = PropostaAtributo.objects.filter(empresa_id=feicao.empresa_id, chave_envio=chave_envio,
+                                                         proposto_por_id=pessoa.pk).first()
+            if ja_gravada is not None:  # reenvio idêntico devolve a gravada; a mesma chave para outra operação recusa
+                if ja_gravada.feicao_id == feicao.pk and ja_gravada.nome_atributo == nome and ja_gravada.valor_proposto == valor_pronto:
+                    return ja_gravada
+                raise RecusaAtributo([CHAVE_EM_USO])
         proposta = _gravar_proposta(pessoa, feicao, nome, valor_pronto, chave_envio=chave_envio)
         auditar('atributo_proposto', pessoa=pessoa, alvo=proposta, empresa_id=feicao.empresa_id,
                 detalhes={'feicao_id': feicao.pk, 'atributo_id': atributo.pk, 'versao': feicao.versao.numero})
     return proposta
 
 
+CHAVES_DE_ENVIO = frozenset({'proposta_chave_envio_unica', 'lote_chave_envio_unica'})  # nomes das UniqueConstraint (models.py)
+
+
+def _colisao_de_chave(erro):
+    """A violação veio da unicidade da chave de envio? Confere o nome da constraint no diagnóstico do psycopg."""
+    return getattr(getattr(erro.__cause__, 'diag', None), 'constraint_name', None) in CHAVES_DE_ENVIO
+
+
 def _gravar_proposta(pessoa, feicao, nome, valor_pronto, *, lote=None, chave_envio=None):
     """Grava a proposta da feição. Com proposta aberta no mesmo atributo, a nova e as abertas viram `conflito` (R37).
     Quem chama já travou a feição (`SELECT FOR UPDATE`) e validou o valor."""
     abertas = list(PropostaAtributo.objects.filter(feicao=feicao, nome_atributo=nome, estado__in=ESTADOS_PROPOSTA_ABERTA))
-    proposta = PropostaAtributo.objects.create(
-        empresa_id=feicao.empresa_id, fazenda_id=feicao.fazenda_id, feicao=feicao, nome_atributo=nome,
-        valor_proposto=valor_pronto, estado='conflito' if abertas else 'proposto', proposto_por_id=pessoa.pk,
-        chave_envio=chave_envio, lote_id=lote.pk if lote is not None else None,
-    )
+    try:
+        with transaction.atomic():  # savepoint: a colisão da chave (outra feição, mesma pessoa) não derruba a transação
+            proposta = PropostaAtributo.objects.create(
+                empresa_id=feicao.empresa_id, fazenda_id=feicao.fazenda_id, feicao=feicao, nome_atributo=nome,
+                valor_proposto=valor_pronto, estado='conflito' if abertas else 'proposto', proposto_por_id=pessoa.pk,
+                chave_envio=chave_envio, lote_id=lote.pk if lote is not None else None,
+            )
+    except IntegrityError as erro:
+        if chave_envio is None or not _colisao_de_chave(erro):
+            raise  # outra constraint (FK composta, por exemplo) não vira recusa de chave
+        raise RecusaAtributo([CHAVE_EM_USO]) from None
     if abertas:
         PropostaAtributo.objects.filter(pk__in=[aberta.pk for aberta in abertas]).update(estado='conflito')
     return proposta
@@ -321,8 +443,8 @@ def _pode_na_feicao(pessoa, acao, feicao):
 def _feicoes_do_lote(pessoa, acao, ids):
     """Feições do lote travadas por id (ALTO-3, `SELECT FOR UPDATE OF feição`). Inexistente, fora do alcance ou de outra
     camada: o lote inteiro é recusado (R49, C5), com a mesma mensagem para inexistente e fora do alcance."""
-    feicoes = list(Feicao.objects.select_related('sub_area', 'fazenda', 'versao__camada').select_for_update(of=('self',))
-                   .filter(pk__in=ids).order_by('pk'))
+    feicoes = _travar(Feicao.objects.select_related('sub_area', 'fazenda', 'versao__camada').select_for_update(of=('self',))
+                      .filter(pk__in=ids).order_by('pk'))
     if len(feicoes) != len(ids) or not all(_pode_na_feicao(pessoa, acao, feicao) for feicao in feicoes):
         raise RecusaAtributo([FEICAO_NAO_ENCONTRADA])
     if len({feicao.versao_id for feicao in feicoes}) != 1:
@@ -348,11 +470,6 @@ def propor_em_massa(pessoa, feicao_ids, nome, valor, *, chave_envio=None):
     with transaction.atomic():
         feicoes = _feicoes_do_lote(pessoa, ACAO_PROPOR, ids)
         versao = feicoes[0].versao
-        if chave_envio is not None:
-            ja_gravado = LoteEdicao.objects.filter(empresa_id=versao.empresa_id, chave_envio=chave_envio,
-                                                   criado_por_id=pessoa.pk).first()
-            if ja_gravado is not None:
-                return ja_gravado
         atributos_lidos = []
         for feicao in feicoes:
             atributo = _le_na_feicao(pessoa, feicao, nome)
@@ -362,10 +479,23 @@ def propor_em_massa(pessoa, feicao_ids, nome, valor, *, chave_envio=None):
         valor_pronto, erros = _valor_do_tipo(atributos_lidos[0], valor)
         if erros:
             raise RecusaAtributo(erros)
-        lote = LoteEdicao.objects.create(
-            empresa_id=versao.empresa_id, fazenda_id=versao.fazenda_id, versao=versao, nome_atributo=nome,
-            total_feicoes=len(feicoes), criado_por_id=pessoa.pk, chave_envio=chave_envio,
-        )
+        if chave_envio is not None:
+            ja_gravado = LoteEdicao.objects.filter(empresa_id=versao.empresa_id, chave_envio=chave_envio,
+                                                   criado_por_id=pessoa.pk).first()
+            if ja_gravado is not None:  # reenvio idêntico devolve o lote; a mesma chave para outro lote recusa
+                if _mesmo_lote(ja_gravado, feicoes, nome, valor_pronto):
+                    return ja_gravado
+                raise RecusaAtributo([CHAVE_EM_USO])
+        try:
+            with transaction.atomic():  # savepoint: a colisão da chave não derruba a transação; a unicidade é por proponente
+                lote = LoteEdicao.objects.create(
+                    empresa_id=versao.empresa_id, fazenda_id=versao.fazenda_id, versao=versao, nome_atributo=nome,
+                    total_feicoes=len(feicoes), criado_por_id=pessoa.pk, chave_envio=chave_envio,
+                )
+        except IntegrityError as erro:
+            if chave_envio is None or not _colisao_de_chave(erro):
+                raise  # só a unicidade da chave de envio vira recusa; o resto relança
+            raise RecusaAtributo([CHAVE_EM_USO]) from None
         for feicao in feicoes:
             _gravar_proposta(pessoa, feicao, nome, valor_pronto, lote=lote)
         auditar('lote_proposto', pessoa=pessoa, alvo=lote, empresa_id=versao.empresa_id,
@@ -373,25 +503,44 @@ def propor_em_massa(pessoa, feicao_ids, nome, valor, *, chave_envio=None):
     return lote
 
 
+def _mesmo_lote(lote, feicoes, nome, valor):
+    """Reenvio idêntico: o lote gravado tem as mesmas feições, o mesmo atributo e o mesmo valor normalizado."""
+    gravadas = list(PropostaAtributo.objects.filter(lote_id=lote.pk).values_list('feicao_id', 'nome_atributo', 'valor_proposto'))
+    return (lote.nome_atributo == nome and {feicao for feicao, _, _ in gravadas} == {feicao.pk for feicao in feicoes}
+            and all(nome_gravado == nome and valor_gravado == valor for _, nome_gravado, valor_gravado in gravadas))
+
+
+def propostas_do_lote(lote):
+    """Id da proposta de cada feição do lote (`feicao_id`, `proposta_id`), em ordem de feição. É o que a decisão em lote pede."""
+    return [{'feicao_id': feicao_id, 'proposta_id': proposta_id} for feicao_id, proposta_id in
+            PropostaAtributo.objects.filter(lote_id=lote.pk).order_by('feicao_id').values_list('feicao_id', 'pk')]
+
+
 def decidir_proposta(pessoa, proposta_id, *, aceitar, justificativa='', em_lote=False):
     """Valida (`aceitar=True`) ou recusa a proposta (R36, R37, C5). Exige `validar_atributo` no nó. Quem propôs não decide a
     própria proposta (422). Proposta já decidida devolve a decisão gravada, sem gravar de novo (ALTO-3). Validar grava o valor
     oficial e recusa as outras propostas abertas do mesmo atributo. `em_lote`: item em conflito não entra na aceitação e
     fica pendente, devolvido como está (R48); a checagem de quem propôs vale antes disso."""
+    return _decidir(pessoa, proposta_id, aceitar=aceitar, justificativa=justificativa, em_lote=em_lote)[0]
+
+
+def _decidir(pessoa, proposta_id, *, aceitar, justificativa='', em_lote=False):
+    """Corpo de `decidir_proposta`. Devolve (proposta, decidiu): `decidiu` é falso quando a proposta já estava decidida ou ficou
+    em conflito no lote (pendente), para o lote contar só o que gravou."""
     proposta = PropostaAtributo.objects.select_related('feicao__sub_area', 'feicao__fazenda', 'feicao__versao__camada').filter(
         pk=proposta_id).first()
     if proposta is None:
         raise PropostaAtributo.DoesNotExist()
     feicao = feicao_da_pessoa(pessoa, ACAO_VALIDAR, proposta.feicao_id)
     with transaction.atomic():
-        Feicao.objects.select_for_update().get(pk=feicao.pk)  # ALTO-3: a decisão trava a feição antes de ler o estado
+        _travar(Feicao.objects.select_for_update().filter(pk=feicao.pk))  # ALTO-3: a decisão trava a feição antes de ler o estado
         proposta.refresh_from_db()
         if proposta.estado not in ESTADOS_PROPOSTA_ABERTA:
-            return proposta
+            return proposta, False
         if proposta.proposto_por_id == pessoa.pk:
             raise RecusaAtributo(['quem propôs não valida a própria proposta'])
         if em_lote and proposta.estado == 'conflito':
-            return proposta
+            return proposta, False
         atributo = _le_na_feicao(pessoa, feicao, proposta.nome_atributo)
         if atributo is None:
             raise RecusaAtributo([NAO_ENCONTRADO])
@@ -423,7 +572,17 @@ def decidir_proposta(pessoa, proposta_id, *, aceitar, justificativa='', em_lote=
             acao_de_auditoria = 'atributo_recusado'
         auditar(acao_de_auditoria, pessoa=pessoa, alvo=proposta, empresa_id=feicao.empresa_id,
                 detalhes={'feicao_id': feicao.pk, 'atributo_id': atributo.pk, 'versao': feicao.versao.numero})
-    return proposta
+    return proposta, True
+
+
+def _pode_validar_no_lote(pessoa, lote):
+    """O lote existe para quem pode `validar_atributo` na fazenda dele ou no nó de alguma feição dele. Sem lista fixa: o
+    `pode` de cada alvo decide (achado 3 da rodada de 2026-12-11)."""
+    if pode(pessoa, ACAO_VALIDAR, lote.fazenda):
+        return True
+    feicoes = Feicao.objects.select_related('sub_area', 'fazenda').filter(
+        pk__in=PropostaAtributo.objects.filter(lote_id=lote.pk).values('feicao_id'))
+    return any(_pode_na_feicao(pessoa, ACAO_VALIDAR, feicao) for feicao in feicoes)
 
 
 def decidir_lote(pessoa, lote_id, itens):
@@ -432,11 +591,16 @@ def decidir_lote(pessoa, lote_id, itens):
     conflito ficam pendentes. Quem propôs o lote não valida nenhum item (422 do lote). Tudo ou nada: qualquer recusa desfaz o
     lote inteiro. Sem `validar_atributo` em nenhum alcance da pessoa: 404. Reenviar o lote não duplica decisão: item já decidido
     devolve a decisão gravada."""
-    lote = LoteEdicao.objects.filter(pk=lote_id).first()
-    if lote is None or not age_em_algum_escopo(pessoa, ACAO_VALIDAR):
+    lote = LoteEdicao.objects.select_related('fazenda').filter(pk=lote_id).first()
+    # Lote de outra fazenda ou inexistente: a mesma resposta (404, C5), sem revelar que existe.
+    if lote is None or not age_em_algum_escopo(pessoa, ACAO_VALIDAR) or not _pode_validar_no_lote(pessoa, lote):
         raise LoteEdicao.DoesNotExist()
+    if lote.criado_por_id == pessoa.pk:  # quem propôs o lote não valida nenhum item (R48), antes de olhar os itens
+        raise RecusaAtributo([QUEM_PROPOS])
     if not itens:
         raise RecusaAtributo([LOTE_VAZIO])
+    if len(itens) > settings.LOTE_EDICAO_MAXIMO:  # antes de montar a consulta de `pk__in` (achado 12)
+        raise RecusaAtributo([LOTE_ACIMA.format(settings.LOTE_EDICAO_MAXIMO)])
     ids = [item['proposta_id'] for item in itens]
     if len(set(ids)) != len(ids):
         raise RecusaAtributo([ITEM_REPETIDO])
@@ -444,17 +608,23 @@ def decidir_lote(pessoa, lote_id, itens):
     if len(propostas) != len(ids):
         raise RecusaAtributo([ITEM_FORA_DO_LOTE])
     ordem = sorted(itens, key=lambda item: (propostas[item['proposta_id']].feicao_id, item['proposta_id']))
-    resultados = []
+    resultados, decididas, conflitos = [], [], []
     with transaction.atomic():
         for item in ordem:
             try:
-                decidida = decidir_proposta(pessoa, item['proposta_id'], aceitar=item['aceitar'],
-                                            justificativa=item.get('justificativa', ''), em_lote=True)
-            except Feicao.DoesNotExist:  # feição fora do alcance: o lote inteiro cai com a mesma mensagem da proposta (R49c)
-                raise RecusaAtributo([FEICAO_NAO_ENCONTRADA])
+                decidida, decidiu = _decidir(pessoa, item['proposta_id'], aceitar=item['aceitar'],
+                                             justificativa=item.get('justificativa', ''), em_lote=True)
+            except Feicao.DoesNotExist:  # fora do alcance ou inexistente: o item não existe para quem decide (sem vazar existência)
+                raise RecusaAtributo([ITEM_FORA_DO_LOTE])
             resultados.append({'proposta_id': decidida.pk, 'estado': decidida.estado})
-        auditar('lote_decidido', pessoa=pessoa, alvo=lote, empresa_id=lote.empresa_id,
-                detalhes={'lote_id': lote.pk, 'contagem': len(resultados)})
+            if decidiu:
+                decididas.append(decidida.pk)
+            elif decidida.estado == 'conflito':
+                conflitos.append(decidida.pk)
+        if decididas:  # lote sem decisão gravada (tudo já decidido ou em conflito) não gera evento
+            auditar('lote_decidido', pessoa=pessoa, alvo=lote, empresa_id=lote.empresa_id,
+                    detalhes={'lote_id': lote.pk, 'contagem': len(decididas), 'conflitos': len(conflitos),
+                              'ids_em_conflito': conflitos})
     return {'lote_id': lote.pk, 'itens': resultados}
 
 
@@ -464,16 +634,20 @@ def _texto_do_esquema(atributo, campo):
     return getattr(esquema, campo) if esquema is not None else ''
 
 
-def valor_exibido(feicao, nome):
-    """Valor oficial = último validado sobre a feição (R38). Proposta aberta aparece como 'nao_validado', com o valor proposto
-    fora do campo `valor` (RF-14): nunca vira valor oficial. Sem nada, 'sem_valor_validado' (ausente, não zero)."""
-    validado = ValorAtributoValidado.objects.filter(feicao=feicao, nome_atributo=nome).order_by('-id').first()
+def _valor_exibido(validado, abertas):
+    """Valor oficial = último validado sobre a feição (R38). A proposta em aberto sai à parte, em `proposta_aberta` (a mais
+    recente, RF-14): nunca vira `valor`, mesmo com valor validado. Sem nada, 'sem_valor_validado' (ausente, não zero).
+    `abertas` vem em ordem de id, então a última é a mais recente (validar recusa as abertas, logo toda aberta é posterior)."""
+    pendente = None
+    if abertas:
+        ultima = abertas[-1]
+        pendente = {'proposta_id': ultima.pk, 'estado': ultima.estado, 'valor_proposto': ultima.valor_proposto}
     if validado is not None:
-        return {'situacao': 'validado', 'valor': validado.valor, 'validado_em': validado.validado_em.isoformat()}
-    aberta = PropostaAtributo.objects.filter(feicao=feicao, nome_atributo=nome, estado__in=ESTADOS_PROPOSTA_ABERTA).order_by('-id').first()
-    if aberta is not None:
-        return {'situacao': 'nao_validado', 'valor': None, 'valor_proposto': aberta.valor_proposto}
-    return {'situacao': 'sem_valor_validado', 'valor': None}
+        return {'situacao': 'validado', 'valor': validado.valor, 'validado_em': validado.validado_em.isoformat(),
+                'proposta_aberta': pendente}
+    if pendente is not None:
+        return {'situacao': 'nao_validado', 'valor': None, 'valor_proposto': pendente['valor_proposto'], 'proposta_aberta': pendente}
+    return {'situacao': 'sem_valor_validado', 'valor': None, 'proposta_aberta': None}
 
 
 def proveniencia(atributo, validado=None):
@@ -488,19 +662,49 @@ def proveniencia(atributo, validado=None):
     }
 
 
+def valor_exibido(feicao, nome):
+    """Valor exibido de `nome` na feição, lido sem instantâneo (uso fora do histórico). O histórico usa `_valor_exibido` no
+    mesmo estado travado (achado 8)."""
+    validado = ValorAtributoValidado.objects.filter(feicao=feicao, nome_atributo=nome).order_by('-id').first()
+    abertas = list(PropostaAtributo.objects.filter(feicao=feicao, nome_atributo=nome, estado__in=ESTADOS_PROPOSTA_ABERTA).order_by('id'))
+    return _valor_exibido(validado, abertas)
+
+
+def _feicao_consultavel(pessoa, feicao_id):
+    """Feição que `pessoa` lê com a versão numa revisão consultável (achado 15, A42): versão só em análise ou arquivada, sem
+    `ver_revisao_em_analise`, responde como feição inexistente (C5). Mesma regra da rota de feições, `versoes_visiveis`."""
+    feicao = feicao_da_pessoa(pessoa, ACAO_DE_LEITURA, feicao_id)
+    if not versoes_visiveis(pessoa, feicao.fazenda, consultaveis=True).filter(pk=feicao.versao_id).exists():
+        raise Feicao.DoesNotExist()
+    return feicao
+
+
 def historico(pessoa, feicao_id, nome):
     """Histórico de um atributo da feição, com valor exibido e proveniência (R38, R40; ALTO-7). Exige `ver` no nó e atributo
     lido por `pessoa`; senão, 404 igual ao de atributo inexistente (C5)."""
-    feicao = feicao_da_pessoa(pessoa, ACAO_DE_LEITURA, feicao_id)
+    feicao = _feicao_consultavel(pessoa, feicao_id)
     atributo = _le_na_feicao(pessoa, feicao, nome)
     if atributo is None:
         raise AtributoVersao.DoesNotExist()
-    validado = ValorAtributoValidado.objects.filter(feicao=feicao, nome_atributo=nome).order_by('-id').first()
-    propostas = PropostaAtributo.objects.filter(feicao=feicao, nome_atributo=nome).order_by('id')
+    # Um comando só, sem trava (achado 1 da rodada de 2026-12-11): sem `FOR UPDATE`, a leitura não espera decisão nem gera 409.
+    # Em READ COMMITTED cada comando enxerga um instantâneo do início dele (PostgreSQL 18, "Transaction Isolation",
+    # https://www.postgresql.org/docs/18/transaction-iso.html): o validado e as propostas saem do mesmo comando. O validado é
+    # o da proposta mais recente que tem `ValorAtributoValidado` (a validação grava os dois juntos, e validar recusa as
+    # abertas, então a validada mais recente tem o maior id).
+    validado_da_proposta = ValorAtributoValidado.objects.filter(proposta=OuterRef('pk'))
+    propostas = list(PropostaAtributo.objects.filter(feicao=feicao, nome_atributo=nome).annotate(
+        _validado_valor=Subquery(validado_da_proposta.values('valor')[:1], output_field=JSONField()),
+        _validado_em=Subquery(validado_da_proposta.values('validado_em')[:1], output_field=DateTimeField()),
+    ).order_by('id'))
+    # Anotações do próprio comando (não campos do modelo): valor e data da validação de cada proposta.
+    com_validado = [(getattr(proposta, '_validado_valor', None), getattr(proposta, '_validado_em', None)) for proposta in propostas]
+    com_validado = [(valor, em) for valor, em in com_validado if em is not None]
+    validado = SimpleNamespace(valor=com_validado[-1][0], validado_em=com_validado[-1][1]) if com_validado else None
+    abertas = [proposta for proposta in propostas if proposta.estado in ESTADOS_PROPOSTA_ABERTA]
     return {
         'atributo': nome,
         'proveniencia': proveniencia(atributo, validado),
-        'valor_exibido': valor_exibido(feicao, nome),
+        'valor_exibido': _valor_exibido(validado, abertas),
         'historico': [
             {
                 'proposta_id': proposta.pk, 'estado': proposta.estado, 'valor_proposto': proposta.valor_proposto,

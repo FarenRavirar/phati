@@ -57,3 +57,25 @@ def test_update_da_proposta_so_nas_quatro_colunas_de_decisao():
         assert {linha[0] for linha in consulta.fetchall()} == set(migracao.COLUNAS_DECISAO_PROPOSTA)
     assert 'UPDATE' not in _privilegios_da_tabela(tabela)
     assert 'UPDATE' not in _privilegios_da_tabela(migracao.TABELA_VALOR)
+
+
+def _colunas_com_update(tabela):
+    with connection.cursor() as consulta:
+        consulta.execute(
+            "SELECT column_name FROM information_schema.role_column_grants "
+            "WHERE table_name = %s AND grantee = %s AND privilege_type = 'UPDATE'",
+            [tabela, settings.DATABASES['app']['USER']],
+        )
+        return {linha[0] for linha in consulta.fetchall()}
+
+
+def test_valor_validado_e_append_only_sem_nenhuma_coluna_com_update():
+    # Achado CodeRabbit: `ValorAtributoValidado` é só `SELECT, INSERT` (C6); nenhuma coluna pode receber UPDATE.
+    assert _colunas_com_update(migracao.TABELA_VALOR) == set()
+    assert 'UPDATE' not in _privilegios_da_tabela(migracao.TABELA_VALOR)
+
+
+def test_lote_de_edicao_nao_tem_update_de_tabela_nem_de_coluna():
+    # Lote é imutável depois de criado: `SELECT, INSERT`, sem UPDATE em tabela nem em coluna (achado 6).
+    assert _privilegios_da_tabela(migracao.TABELA_LOTE) == {'SELECT', 'INSERT'}
+    assert _colunas_com_update(migracao.TABELA_LOTE) == set()

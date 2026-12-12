@@ -12,8 +12,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from django.conf import settings
-from django.db.models import Count, F, Func, OuterRef, Q, Subquery, TextField, Value
-from django.db.models.functions import Cast
+from django.db.models import Count, OuterRef, Q, Subquery
 from ninja import Router, Schema, Status
 from ninja.params import functions as parametros  # as funções reais: o `File`/`Query` de `ninja` é alias para o type checker
 from ninja.errors import HttpError
@@ -58,6 +57,11 @@ class EntradaPublicacao(Schema):
 def _recusado(erros):
     # Só a lista de erros: sem valor de atributo e sem caminho interno (R14, R15).
     return Status(422, {'detalhe': 'recusado', 'erros': erros})
+
+
+def _recusado_atributo(erro):
+    # 422 de regra; 409 quando a feição está travada por outra operação (`TravaOcupada`, nova tentativa). Mesma forma de corpo.
+    return Status(erro.status, {'detalhe': 'recusado', 'erros': erro.erros})
 
 
 def _fazenda_visivel(acao, pelo_alcance=False):
@@ -120,12 +124,6 @@ def _ler_limitado(arquivo):
     dados = arquivo.read(limite + 1)
     return None if len(dados) > limite else dados
 
-
-def _valor_texto(nome):
-    """Valor da coluna como texto: `valores ->> CAST(nome AS text)`. `KeyTextTransform` trata nome numérico ("2026")
-    como índice de array; aqui a chave segue como texto, sempre chave de objeto JSON (achado Codex, P2)."""
-    return Func(F('valores'), Cast(Value(nome), output_field=TextField()), template='(%(expressions)s)',
-                arg_joiner=' ->> ', output_field=TextField())
 
 
 def _camada_pk(camada_publica):
@@ -282,20 +280,31 @@ def feicoes(request, camada_id: UUID, numero: int, limite: Annotated[int, parame
     qs = Feicao.objects.filter(versao=versao).filter(filtro).annotate(_indice=Subquery(ordinal)).order_by('id')
     if coluna is not None:
         # Só casa feição de nó que a pessoa lê a coluna (017 R34/R35): fora dele não entra no filtro nem na contagem.
-        qs = qs.annotate(_filtro=_valor_texto(coluna)).filter(_filtro=valor).filter(_nos_q(nos_que_leem(lidos_da_versao, coluna)))
+        # O filtro casa o valor oficial (último validado, ou o importado), o mesmo que a página mostra (achado 2).
+        qs = qs.annotate(_filtro=atributos.valor_oficial_texto(coluna)).filter(_filtro=valor).filter(_nos_q(nos_que_leem(lidos_da_versao, coluna)))
     if busca:
         # Busca só nas colunas visíveis e só nos nós que lêem cada coluna: a oculta não entra no alcance da busca (R9).
-        qs = qs.annotate(**{f'_c{i}': _valor_texto(nome) for i, nome in enumerate(visiveis)})
+        qs = qs.annotate(**{f'_c{i}': atributos.valor_oficial_texto(nome) for i, nome in enumerate(visiveis)})
         alcance = Q(pk__in=[])
         for i, nome in enumerate(visiveis):
             alcance |= _nos_q(nos_que_leem(lidos_da_versao, nome)) & Q(**{f'_c{i}__icontains': busca})
         qs = qs.filter(alcance)
-    itens = [
-        {'indice': linha['_indice'], 'geometria': json.loads(linha['geometria'].json),
-         'valores': {nome: linha['valores'].get(nome)
-                     for nome in sorted(lidos_da_versao.get(linha['sub_area_id'], frozenset()))}}
-        for linha in qs.values('_indice', 'geometria', 'valores', 'sub_area_id')[deslocamento:deslocamento + limite]
-    ]
+    linhas = list(qs.values('id', '_indice', 'geometria', 'valores', 'sub_area_id')[deslocamento:deslocamento + limite])
+    # Uma consulta por página para os validados (achado 2), sem N+1. Proveniência só nos nomes com validado (ausente não vira zero).
+    oficiais = atributos.valores_oficiais(feicao_ids=[linha['id'] for linha in linhas])
+    definicoes = {atributo.nome: atributo for atributo in atributos.AtributoVersao.objects.filter(
+        versao_id=versao.pk).select_related('esquema_atributo')}
+    itens = []
+    for linha in linhas:
+        nomes = sorted(lidos_da_versao.get(linha['sub_area_id'], frozenset()))
+        da_feicao = oficiais.get(linha['id'], {})
+        importado = linha['valores'] if isinstance(linha['valores'], dict) else {}
+        itens.append({
+            'indice': linha['_indice'], 'feicao_id': linha['id'], 'geometria': json.loads(linha['geometria'].json),
+            'valores': {nome: da_feicao[nome].valor if nome in da_feicao else importado.get(nome) for nome in nomes},
+            'proveniencia': {nome: atributos.proveniencia(definicoes[nome], da_feicao[nome])
+                             for nome in nomes if nome in da_feicao and nome in definicoes},
+        })
     return {'itens': itens, 'limite': limite, 'deslocamento': deslocamento}
 
 
@@ -492,7 +501,7 @@ class EntradaDecisao(BaseModel):
     justificativa: str = ''
 
 
-@roteador.post('feicoes/{feicao_id}/propostas', url_name='catalogo_proposta_atributo_propor', response={201: dict, 404: dict, 422: dict},
+@roteador.post('feicoes/{feicao_id}/propostas', url_name='catalogo_proposta_atributo_propor', response={201: dict, 404: dict, 409: dict, 422: dict},
                openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaProposta)}}}})
 @exige_permissao(atributos.ACAO_PROPOR, _feicao_visivel(atributos.ACAO_PROPOR))
 def propor_atributo(request, feicao_id: int):
@@ -503,11 +512,11 @@ def propor_atributo(request, feicao_id: int):
     try:
         proposta = atributos.propor_valor(request.user, feicao_id, dados.nome, dados.valor, chave_envio=dados.chave_envio)
     except RecusaAtributo as erro:
-        return _recusado(erro.erros)
+        return _recusado_atributo(erro)
     return Status(201, {'proposta_id': proposta.pk, 'estado': proposta.estado})
 
 
-@roteador.post('propostas/{proposta_id}/decisao', url_name='catalogo_proposta_atributo_decidir', response={200: dict, 404: dict, 422: dict},
+@roteador.post('propostas/{proposta_id}/decisao', url_name='catalogo_proposta_atributo_decidir', response={200: dict, 404: dict, 409: dict, 422: dict},
                openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaDecisao)}}}})
 @exige_permissao(atributos.ACAO_VALIDAR, _proposta_visivel(atributos.ACAO_VALIDAR))
 def decidir_atributo(request, proposta_id: int):
@@ -518,7 +527,7 @@ def decidir_atributo(request, proposta_id: int):
     try:
         proposta = atributos.decidir_proposta(request.user, proposta_id, aceitar=dados.aceitar, justificativa=dados.justificativa)
     except RecusaAtributo as erro:
-        return _recusado(erro.erros)
+        return _recusado_atributo(erro)
     return {'proposta_id': proposta.pk, 'estado': proposta.estado}
 
 
@@ -553,10 +562,17 @@ class EntradaDecisaoLote(BaseModel):
     itens: list[ItemDecisaoLote]
 
 
-@roteador.post('lotes-edicao', url_name='catalogo_lote_edicao_propor', response={201: dict, 404: dict, 422: dict},
+# `EntradaDecisaoLote` aponta para `ItemDecisaoLote` pela `$ref`; sem o componente registrado, a referência não resolve (achado 13).
+COMPONENTES_EXTRAS['ItemDecisaoLote'] = _sem_defs(ItemDecisaoLote)
+
+
+@roteador.post('lotes-edicao', url_name='catalogo_lote_edicao_propor', response={201: dict, 404: dict, 409: dict, 422: dict},
                openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaLoteEdicao)}}}})
 @exige_permissao(atributos.ACAO_PROPOR, listagem=True)
 def propor_lote_edicao(request):
+    # R49a: sem a ação em nenhum alcance, 404 antes de olhar o corpo (listagem=True não checa `pode`).
+    if not atributos.age_em_algum_escopo(request.user, atributos.ACAO_PROPOR):
+        raise Feicao.DoesNotExist()
     try:
         dados = EntradaLoteEdicao.model_validate_json(request.body)
     except ValidationError:
@@ -564,14 +580,18 @@ def propor_lote_edicao(request):
     try:
         lote = atributos.propor_em_massa(request.user, dados.feicao_ids, dados.nome, dados.valor, chave_envio=dados.chave_envio)
     except RecusaAtributo as erro:
-        return _recusado(erro.erros)
-    return Status(201, {'lote_id': lote.pk, 'total_feicoes': lote.total_feicoes})
+        return _recusado_atributo(erro)
+    # `propostas`: o `proposta_id` de cada feição, que a decisão em lote pede (achado 2 do CodeRabbit: fluxo sem IDs ausentes).
+    return Status(201, {'lote_id': lote.pk, 'total_feicoes': lote.total_feicoes, 'propostas': atributos.propostas_do_lote(lote)})
 
 
-@roteador.post('lotes-edicao/{lote_id}/decisao', url_name='catalogo_lote_edicao_decidir', response={200: dict, 404: dict, 422: dict},
+@roteador.post('lotes-edicao/{lote_id}/decisao', url_name='catalogo_lote_edicao_decidir', response={200: dict, 404: dict, 409: dict, 422: dict},
                openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaDecisaoLote)}}}})
 @exige_permissao(atributos.ACAO_VALIDAR, listagem=True)
 def decidir_lote_edicao(request, lote_id: int):
+    # R49a: sem `validar_atributo` em nenhum alcance, 404 antes de olhar o corpo.
+    if not atributos.age_em_algum_escopo(request.user, atributos.ACAO_VALIDAR):
+        raise atributos.LoteEdicao.DoesNotExist()
     try:
         dados = EntradaDecisaoLote.model_validate_json(request.body)
     except ValidationError:
@@ -579,4 +599,4 @@ def decidir_lote_edicao(request, lote_id: int):
     try:
         return atributos.decidir_lote(request.user, lote_id, [item.model_dump() for item in dados.itens])
     except RecusaAtributo as erro:
-        return _recusado(erro.erros)
+        return _recusado_atributo(erro)

@@ -182,6 +182,10 @@ TRAVAS_POR_ENVIO = 3
 MARGEM_DA_REQUISICAO_MS = 10_000
 ANEXO_ESPERA_TRAVA_TETO_MS = (GUNICORN_TIMEOUT_S * 1000 - MARGEM_DA_REQUISICAO_MS) // TRAVAS_POR_ENVIO
 ANEXO_ESPERA_TRAVA_MS = _inteiro_positivo('PHATI_ANEXO_ESPERA_TRAVA_MS', 5000, maximo=ANEXO_ESPERA_TRAVA_TETO_MS)
+# Espera máxima por trava de feição na edição de atributo (017 fase 7a e 7b, achado 7 da PR 172), em milissegundos. Valor inicial
+# técnico, não medido. Vale como `lock_timeout` (por aquisição de trava) e `statement_timeout` (o comando inteiro, porque o lote
+# trava uma linha por vez). Teto: o timeout do gunicorn menos a margem da requisição. Fonte do timeout: a mesma do bloco acima.
+ATRIBUTO_ESPERA_TRAVA_MS = _inteiro_positivo('PHATI_ATRIBUTO_ESPERA_TRAVA_MS', 5000, maximo=GUNICORN_TIMEOUT_S * 1000 - MARGEM_DA_REQUISICAO_MS)
 # Só a resposta do mapa com a flag do Google usa esta política: a Map Tiles API serve sessão, viewport e tiles em
 # `tile.googleapis.com`. O MapLibre busca o tile por fetch (`connect-src`) e o desenha como blob (`img-src blob:`, já na do mapa).
 GOOGLE_TILES = 'https://tile.googleapis.com'

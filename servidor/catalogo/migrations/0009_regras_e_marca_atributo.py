@@ -34,7 +34,7 @@
 # `justificativa`; sem DELETE; RLS por fazenda; FK composta com feição) e `catalogo_valor_atributo_validado` (SELECT, INSERT,
 # append-only; uma linha por proposta; FK composta com a proposta). Só aditivo: `Feicao.valores` não muda.
 # Fase 7b (T7.9, 2026-12-11; mesma 0009, ainda não deployada): acrescenta `catalogo_lote_edicao` (lote da edição em massa,
-# SELECT, INSERT, UPDATE, sem DELETE; RLS por fazenda; FKs compostas com empresa, fazenda e versão) e a FK composta de
+# SELECT, INSERT, sem UPDATE nem DELETE; RLS por fazenda; FKs compostas com empresa, fazenda e versão) e a FK composta de
 # `catalogo_proposta_atributo.lote_id` com o lote (`proposta_lote_da_fazenda`, nula na edição única: MATCH SIMPLE).
 
 import importlib
@@ -133,7 +133,7 @@ GRANTS = {
     TABELA_CERTIFICACAO: ('SELECT', 'INSERT'), TABELA_CRUZAMENTO: ('SELECT', 'INSERT'),
     TABELA_QUADRO: ('SELECT', 'INSERT'), TABELA_ITEM_QUADRO: ('SELECT', 'INSERT'),
     TABELA_PROPOSTA: ('SELECT', 'INSERT'), TABELA_VALOR: ('SELECT', 'INSERT'),
-    TABELA_LOTE: ('SELECT', 'INSERT', 'UPDATE'),
+    TABELA_LOTE: ('SELECT', 'INSERT'),  # achado 6: o lote não muda depois de criado; sem UPDATE de tabela nem de coluna
 }
 # C6 por coluna (R44, A27): `UPDATE` só nas colunas de decisão da proposta, sem `UPDATE` na tabela inteira. A lista é a mesma
 # para a migração (`GRANT UPDATE (...)`) e para o teste de `information_schema.role_column_grants`.
@@ -1025,7 +1025,7 @@ class Migration(migrations.Migration):
                 ('decidido_por_id', models.BigIntegerField(blank=True, null=True)),
                 ('decidido_em', models.DateTimeField(blank=True, null=True)),
                 ('justificativa', models.TextField(blank=True, default='')),
-                ('lote_id', models.BigIntegerField(blank=True, null=True)),
+                ('lote_id', models.BigIntegerField(blank=True, db_index=True, null=True)),
                 ('chave_envio', models.UUIDField(blank=True, editable=False, null=True)),
                 ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.empresa')),
                 ('fazenda', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='territorio.fazenda')),
@@ -1043,7 +1043,11 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='propostaatributo',
-            constraint=models.UniqueConstraint(condition=Q(chave_envio__isnull=False), fields=('empresa', 'chave_envio'), name='proposta_chave_envio_unica'),
+            constraint=models.CheckConstraint(condition=~Q(estado__in=['validado', 'recusado']) | Q(decidido_em__isnull=False), name='proposta_decidida_tem_quando'),
+        ),
+        migrations.AddConstraint(
+            model_name='propostaatributo',
+            constraint=models.UniqueConstraint(condition=Q(chave_envio__isnull=False), fields=('empresa', 'proposto_por_id', 'chave_envio'), name='proposta_chave_envio_unica'),
         ),
         migrations.AddConstraint(
             model_name='propostaatributo',
@@ -1070,6 +1074,12 @@ class Migration(migrations.Migration):
             model_name='valoratributovalidado',
             constraint=models.UniqueConstraint(fields=('proposta',), name='valor_validado_unico_por_proposta'),
         ),
+        # Último validado da feição e do atributo (`valor_oficial_json`, `valores_oficiais`, histórico): índice por feição,
+        # atributo e id decrescente, para o DISTINCT ON e o subselect `LIMIT 1` não varrerem a tabela inteira.
+        migrations.AddIndex(
+            model_name='valoratributovalidado',
+            index=models.Index(fields=['feicao', 'nome_atributo', '-id'], name='valor_feicao_nome_recente'),
+        ),
         # Fase 7b (T7.9, R47): lote da edição em massa. Criado antes das FKs compostas (`_chaves_compostas`, abaixo).
         migrations.CreateModel(
             name='LoteEdicao',
@@ -1092,7 +1102,7 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='loteedicao',
-            constraint=models.UniqueConstraint(condition=Q(chave_envio__isnull=False), fields=('empresa', 'chave_envio'), name='lote_chave_envio_unica'),
+            constraint=models.UniqueConstraint(condition=Q(chave_envio__isnull=False), fields=('empresa', 'criado_por_id', 'chave_envio'), name='lote_chave_envio_unica'),
         ),
         migrations.AddConstraint(
             model_name='loteedicao',

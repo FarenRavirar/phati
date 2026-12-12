@@ -572,3 +572,35 @@ def test_teto_da_espera_da_trava_cabe_no_timeout_efetivo_do_worker():
     assert configuracao['GUNICORN_TIMEOUT_S'] == efetivo
     gasto = configuracao['ANEXO_ESPERA_TRAVA_TETO_MS'] * configuracao['TRAVAS_POR_ENVIO'] + configuracao['MARGEM_DA_REQUISICAO_MS']
     assert gasto <= efetivo * 1000, 'as esperas das travas somadas mais a margem passam do timeout do worker'
+
+
+@pytest.mark.parametrize(('nome', 'padrao'), [('PHATI_LOTE_EDICAO_MAXIMO', 200), ('PHATI_ATRIBUTO_ESPERA_TRAVA_MS', 5000)])
+@pytest.mark.parametrize('valor', [None, ''])
+def test_limite_de_lote_e_espera_usam_o_padrao_sem_variavel_ou_vazia(monkeypatch, nome, padrao, valor):
+    # Padrão técnico, não medido (decisão de 2026-12-11): sem variável ou vazia, o valor é o padrão, nunca zero nem vazio.
+    if valor is None:
+        monkeypatch.delenv(nome, raising=False)
+    else:
+        monkeypatch.setenv(nome, valor)
+    assert runpy.run_path(str(CAMINHO))[nome.replace('PHATI_', '', 1)] == padrao
+
+
+def test_limite_de_lote_explicito_vale(monkeypatch):
+    monkeypatch.setenv('PHATI_LOTE_EDICAO_MAXIMO', '50')
+    assert runpy.run_path(str(CAMINHO))['LOTE_EDICAO_MAXIMO'] == 50
+
+
+@pytest.mark.parametrize('valor', ['0', '-3', 'abc', '1.5'])
+def test_limite_de_lote_invalido_recusa_na_partida(monkeypatch, valor):
+    monkeypatch.setenv('PHATI_LOTE_EDICAO_MAXIMO', valor)
+    with pytest.raises(ImproperlyConfigured):
+        runpy.run_path(str(CAMINHO))
+
+
+def test_espera_de_atributo_no_teto_passa_e_acima_recusa(monkeypatch):
+    # Teto: timeout do gunicorn (30 s) menos a margem da requisição (10 s), em ms.
+    monkeypatch.setenv('PHATI_ATRIBUTO_ESPERA_TRAVA_MS', '20000')
+    assert runpy.run_path(str(CAMINHO))['ATRIBUTO_ESPERA_TRAVA_MS'] == 20000
+    monkeypatch.setenv('PHATI_ATRIBUTO_ESPERA_TRAVA_MS', '20001')
+    with pytest.raises(ImproperlyConfigured):
+        runpy.run_path(str(CAMINHO))

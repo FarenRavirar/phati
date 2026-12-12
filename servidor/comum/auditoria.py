@@ -114,7 +114,8 @@ CAMPOS_PERMITIDOS = {
     'atributo_validado': frozenset({'feicao_id', 'atributo_id', 'versao'}),
     'atributo_recusado': frozenset({'feicao_id', 'atributo_id', 'versao'}),
     'lote_proposto': frozenset({'lote_id', 'contagem'}),
-    'lote_decidido': frozenset({'lote_id', 'contagem'}),
+    # Decisão em lote (achado 9): quantos foram decididos e quais itens ficaram em conflito (ids de proposta, sem valor).
+    'lote_decidido': frozenset({'lote_id', 'contagem', 'conflitos', 'ids_em_conflito'}),
     'mapeamento_salvo': frozenset({'camada_esperada_id', 'versao', 'contagem'}),
     'restricao_alterada': frozenset({'camada_esperada_id', 'categoria_dado_id'}),
     'rotulo_alterado': frozenset({'camada_esperada_id', 'atributo_id'}),

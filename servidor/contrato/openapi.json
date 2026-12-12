@@ -668,6 +668,30 @@
         "title": "EntradaTrocarSenha",
         "type": "object"
       },
+      "ItemDecisaoLote": {
+        "additionalProperties": false,
+        "properties": {
+          "aceitar": {
+            "title": "Aceitar",
+            "type": "boolean"
+          },
+          "justificativa": {
+            "default": "",
+            "title": "Justificativa",
+            "type": "string"
+          },
+          "proposta_id": {
+            "title": "Proposta Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "proposta_id",
+          "aceitar"
+        ],
+        "title": "ItemDecisaoLote",
+        "type": "object"
+      },
       "ParametrosDaAuditoria": {
         "description": "Cursor por id decrescente: `depois` é o último id recebido e 0 pede a primeira página (005 R2).",
         "properties": {
@@ -4032,6 +4056,18 @@
             },
             "description": "Not Found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -4134,6 +4170,18 @@
             },
             "description": "Not Found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -4223,6 +4271,18 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "content": {
@@ -4580,6 +4640,18 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "content": {

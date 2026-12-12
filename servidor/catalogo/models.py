@@ -1067,7 +1067,7 @@ class PropostaAtributo(models.Model):
     decidido_em = models.DateTimeField(null=True, blank=True)
     justificativa = models.TextField(blank=True, default='')
     # Lote da edição em massa (fase 7b, R47): nulo na edição única. FK composta com o lote (0009, `proposta_lote_da_fazenda`).
-    lote_id = models.BigIntegerField(null=True, blank=True)
+    lote_id = models.BigIntegerField(null=True, blank=True, db_index=True)  # índice: a decisão e a leitura em lote filtram por ele
     # Chave de envio do cliente: o reenvio da mesma chave, da mesma pessoa, devolve a proposta gravada (molde de excecao).
     chave_envio = models.UUIDField(null=True, blank=True, editable=False)
 
@@ -1082,7 +1082,11 @@ class PropostaAtributo(models.Model):
                                    name='proposta_estado_conhecido'),
             models.CheckConstraint(condition=~Q(estado__in=['validado', 'recusado']) | Q(decidido_por_id__isnull=False),
                                    name='proposta_decidida_tem_quem_decidiu'),
-            models.UniqueConstraint(fields=['empresa', 'chave_envio'], condition=Q(chave_envio__isnull=False),
+            # Estado decidido tem quando (achado Sourcery, 1043): `decidir_proposta` grava `decidido_em` junto de `estado`.
+            models.CheckConstraint(condition=~Q(estado__in=['validado', 'recusado']) | Q(decidido_em__isnull=False),
+                                   name='proposta_decidida_tem_quando'),
+            # Chave de envio é por proponente (achado 3): a busca do reenvio filtra por `proposto_por_id`, então o escopo é o mesmo.
+            models.UniqueConstraint(fields=['empresa', 'proposto_por_id', 'chave_envio'], condition=Q(chave_envio__isnull=False),
                                     name='proposta_chave_envio_unica'),
             # Chave que o valor validado referencia (FK composta): o valor é da mesma feição, fazenda e empresa da proposta.
             models.UniqueConstraint(fields=['id', 'empresa', 'fazenda', 'feicao'], name='proposta_chave_composta'),
@@ -1114,11 +1118,15 @@ class ValorAtributoValidado(models.Model):
         constraints = [
             models.UniqueConstraint(fields=['proposta'], name='valor_validado_unico_por_proposta'),
         ]
+        # Índice do último validado por feição e atributo (achado 4 da rodada de 2026-12-11).
+        indexes = [
+            models.Index(fields=['feicao', 'nome_atributo', '-id'], name='valor_feicao_nome_recente'),
+        ]
 
 
 class LoteEdicao(models.Model):
     """Lote de edição em massa de um atributo (spec 017, R47 a R50; fase 7b). Agrupa uma proposta por feição (R50: cada uma
-    tem histórico e conflito próprios). Append-only (C6: `SELECT, INSERT, UPDATE`, sem DELETE). Quem propôs o lote é
+    tem histórico e conflito próprios). Append-only, sem UPDATE nem DELETE (C6: `SELECT, INSERT`; o lote não muda depois de criado, então nenhuma coluna ganha UPDATE, achado 6). Quem propôs o lote é
     `criado_por_id`; a validação do lote não aceita ninguém que o propôs (R48, `decidir_proposta`)."""
     empresa = models.ForeignKey(EMPRESA, on_delete=models.PROTECT, related_name='+')
     fazenda = models.ForeignKey(FAZENDA, on_delete=models.PROTECT, related_name='+')
@@ -1139,7 +1147,7 @@ class LoteEdicao(models.Model):
         db_table = 'catalogo_lote_edicao'
         constraints = [
             models.CheckConstraint(condition=Q(total_feicoes__gte=1), name='lote_total_positivo'),
-            models.UniqueConstraint(fields=['empresa', 'chave_envio'], condition=Q(chave_envio__isnull=False),
+            models.UniqueConstraint(fields=['empresa', 'criado_por_id', 'chave_envio'], condition=Q(chave_envio__isnull=False),
                                     name='lote_chave_envio_unica'),
             # Chave que a proposta referencia (FK composta): a proposta é do mesmo lote, fazenda e empresa.
             models.UniqueConstraint(fields=['id', 'empresa', 'fazenda'], name='lote_chave_composta'),

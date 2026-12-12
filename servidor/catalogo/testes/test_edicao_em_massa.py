@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 from django.conf import settings
+from django.db import connection
 from django.test import Client
 
 from catalogo import atributos
@@ -21,7 +22,7 @@ from catalogo.atributos import (FEICAO_NAO_ENCONTRADA, ITEM_FORA_DO_LOTE, LOTE_A
                                 RecusaAtributo)
 from catalogo.models import AtributoVersao, Feicao, LoteEdicao, PropostaAtributo, ValorAtributoValidado
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
-from catalogo.testes.suporte_area import feicao as nova_feicao, nova_camada
+from catalogo.testes.suporte_area import feicao as nova_feicao, item as nova_item, nova_camada, revisao as nova_revisao
 from identidade import sessao
 from permissao.categorias_dado import NOME_CATEGORIA_PESSOAL
 from permissao.models import CategoriaDado
@@ -37,9 +38,10 @@ def _catalogo_recarregado(catalogo_da_corrida):
 
 
 @pytest.fixture
-def base(cenario, fabrica_pessoa, conceder_direto):
+def base(cenario, fabrica_pessoa, conceder_direto, settings):
     """Camada da F1 com três atributos (numérico, texto restrito e booleano) e uma feição sem nó; pessoas com cada cargo de
     fábrica, um técnico só no nó G1 e um técnico só na F2."""
+    settings.LOTE_EDICAO_MAXIMO = 200  # limite fixado: os negativos não dependem do ambiente (achado CodeRabbit); o teste de fronteira sobrescreve
     m = SimpleNamespace(cenario=cenario, f1=cenario.f1, f2=cenario.f2, g1=cenario.g1, g2=cenario.g2)
     m.admin = fabrica_pessoa('Administradora de lote')
     conceder_direto(m.admin, cenario.cargos_x['administrador'], cenario.x)
@@ -60,6 +62,7 @@ def base(cenario, fabrica_pessoa, conceder_direto):
     m.tecnica_com_categoria = fabrica_pessoa('Técnica com a categoria pessoal de lote')
     conceder_direto(m.tecnica_com_categoria, cenario.cargos_x['tecnico'], cenario.x, categorias=(m.categoria,))
     m.estudo, m.camada, m.versao = nova_camada(cenario.f1, m.admin)
+    nova_item(nova_revisao(m.estudo, m.admin), m.camada, m.versao)  # consultável para o histórico (achado 15)
     _atributo(m.versao, 'area_ha', 'numero', unidade='ha')
     _atributo(m.versao, NOME_RESTRITO, 'texto')
     _atributo(m.versao, 'ativo', 'booleano')
@@ -305,6 +308,14 @@ def test_recusa_sem_justificativa_no_meio_do_lote_desfaz_o_lote_inteiro(base, mo
 # ---------------------------------------------------------------- rotas (T7.11, R39, R11)
 
 
+def test_lote_id_tem_indice_no_banco(base):
+    # Achado Sourcery (1070): a decisão e a leitura em lote filtram `lote_id`; o índice é do modelo e da migração.
+    with connection.cursor() as consulta:
+        consulta.execute("SELECT indexdef FROM pg_indexes WHERE tablename = 'catalogo_proposta_atributo'")
+        definicoes = [linha[0] for linha in consulta.fetchall()]
+    assert any('(lote_id)' in definicao for definicao in definicoes), definicoes
+
+
 def _post(url, pessoa, corpo):
     return Client().post(url, data=json.dumps(corpo), content_type='application/json', headers=_token(pessoa))
 
@@ -357,3 +368,119 @@ def test_rota_decisao_com_campo_fora_do_contrato_e_422(base):
     proposta = _propostas_do_lote(lote)[0]
     corpo = {'itens': [{'proposta_id': proposta.pk, 'aceitar': True, 'estado': 'validado'}]}
     assert _post(f'/api/v1/lotes-edicao/{lote.pk}/decisao', base.curador, corpo).status_code == 422
+
+
+# ---------------------------------------------------------------- dono do lote, limite da decisão, ids e rotas (achados 1 a 3 do CodeRabbit)
+
+
+def test_quem_propos_o_lote_nao_decide_mas_outro_curador_pode(base, monkeypatch):
+    monkeypatch.setattr(settings, 'LOTE_EDICAO_MAXIMO', 3)
+    feicoes = [base.feicao, *_feicoes(base, 1)]
+    lote = atributos.propor_em_massa(base.curador, _ids(feicoes), 'area_ha', 12.5)
+    with pytest.raises(RecusaAtributo) as dono:
+        atributos.decidir_lote(base.curador, lote.pk, _itens(_propostas_do_lote(lote)))
+    assert dono.value.erros == [atributos.QUEM_PROPOS]
+    assert all(p.estado == 'proposto' for p in _propostas_do_lote(lote))  # nada decidido pelo dono
+    resultado = atributos.decidir_lote(base.admin, lote.pk, _itens(_propostas_do_lote(lote)))
+    assert [item['estado'] for item in resultado['itens']] == ['validado'] * 2
+
+
+def test_decisao_em_lote_acima_do_limite_recusa_antes_de_consultar(base, monkeypatch):
+    monkeypatch.setattr(settings, 'LOTE_EDICAO_MAXIMO', 3)
+    lote = atributos.propor_em_massa(base.tecnico, _ids([base.feicao, *_feicoes(base, 1)]), 'area_ha', 12.5)
+    itens = [{'proposta_id': 10_000 + i, 'aceitar': True, 'justificativa': ''} for i in range(4)]
+    with pytest.raises(RecusaAtributo) as acima:
+        atributos.decidir_lote(base.curador, lote.pk, itens)
+    assert acima.value.erros == [atributos.LOTE_ACIMA.format(3)]
+    assert all(p.estado == 'proposto' for p in _propostas_do_lote(lote))
+
+
+def test_resposta_do_lote_traz_a_proposta_de_cada_feicao_e_a_decisao_usa_esses_ids(base, monkeypatch):
+    monkeypatch.setattr(settings, 'LOTE_EDICAO_MAXIMO', 3)
+    feicoes = [base.feicao, *_feicoes(base, 1)]
+    resposta = _post('/api/v1/lotes-edicao', base.tecnico, {'feicao_ids': _ids(feicoes), 'nome': 'area_ha', 'valor': 12.5})
+    assert resposta.status_code == 201
+    propostas = resposta.json()['propostas']
+    assert sorted(p['feicao_id'] for p in propostas) == sorted(_ids(feicoes))
+    decisao = _post(f"/api/v1/lotes-edicao/{resposta.json()['lote_id']}/decisao", base.curador,
+                    {'itens': [{'proposta_id': p['proposta_id'], 'aceitar': True} for p in propostas]})
+    assert decisao.status_code == 200
+    assert [item['estado'] for item in decisao.json()['itens']] == ['validado'] * len(feicoes)
+
+
+def test_rota_do_lote_sem_a_acao_responde_404_mesmo_com_corpo_invalido(base):
+    # R49a: sem `propor_alteracao_atributo` em nenhum alcance, 404 antes de olhar o corpo; com a ação e corpo inválido, 422.
+    resposta_sem_acao = _post('/api/v1/lotes-edicao', base.usuario, {'corpo': 'invalido'})
+    assert resposta_sem_acao.status_code == 404
+    resposta_com_acao = _post('/api/v1/lotes-edicao', base.tecnico, {'corpo': 'invalido'})
+    assert resposta_com_acao.status_code == 422
+
+
+def test_rota_de_decisao_do_lote_sem_a_acao_responde_404_mesmo_com_corpo_invalido(base, monkeypatch):
+    monkeypatch.setattr(settings, 'LOTE_EDICAO_MAXIMO', 3)
+    lote = atributos.propor_em_massa(base.tecnico, _ids([base.feicao, *_feicoes(base, 1)]), 'area_ha', 12.5)
+    assert _post(f'/api/v1/lotes-edicao/{lote.pk}/decisao', base.usuario, {'itens': 'invalido'}).status_code == 404
+    assert _post(f'/api/v1/lotes-edicao/{lote.pk}/decisao', base.curador, {'itens': 'invalido'}).status_code == 422
+
+
+def test_reenvio_do_lote_com_mesma_chave_devolve_o_lote_e_outro_conteudo_recusa(base, monkeypatch):
+    monkeypatch.setattr(settings, 'LOTE_EDICAO_MAXIMO', 3)
+    feicoes = [base.feicao, *_feicoes(base, 1)]
+    chave = uuid.uuid4()
+    primeiro = atributos.propor_em_massa(base.tecnico, _ids(feicoes), 'area_ha', 12.5, chave_envio=chave)
+    assert atributos.propor_em_massa(base.tecnico, _ids(feicoes), 'area_ha', 12.5, chave_envio=chave).pk == primeiro.pk
+    with pytest.raises(RecusaAtributo) as outro_valor:
+        atributos.propor_em_massa(base.tecnico, _ids(feicoes), 'area_ha', 13, chave_envio=chave)
+    assert outro_valor.value.erros == [atributos.CHAVE_EM_USO]
+    with pytest.raises(RecusaAtributo) as outras_feicoes:
+        atributos.propor_em_massa(base.tecnico, _ids([base.feicao]), 'area_ha', 12.5, chave_envio=chave)
+    assert outras_feicoes.value.erros == [atributos.CHAVE_EM_USO]
+
+
+def test_decisao_em_lote_grava_a_auditoria_com_contagem_e_conflitos(base, monkeypatch):
+    from comum.models import EventoAuditoria
+    monkeypatch.setattr(settings, 'LOTE_EDICAO_MAXIMO', 3)
+    lote = atributos.propor_em_massa(base.tecnico, _ids([base.feicao, *_feicoes(base, 1)]), 'area_ha', 12.5)
+    atributos.decidir_lote(base.curador, lote.pk, _itens(_propostas_do_lote(lote)))
+    evento = EventoAuditoria.objects.filter(acao='lote_decidido', alvo_tipo='LoteEdicao', alvo_id=lote.pk).latest('id')
+    assert evento.detalhes['contagem'] == 2
+    assert evento.detalhes['conflitos'] == 0
+    assert evento.detalhes['ids_em_conflito'] == []
+
+
+def test_decisao_repetida_nao_grava_evento_de_lote(base, monkeypatch):
+    from comum.models import EventoAuditoria
+    monkeypatch.setattr(settings, 'LOTE_EDICAO_MAXIMO', 3)
+    lote = atributos.propor_em_massa(base.tecnico, _ids([base.feicao, *_feicoes(base, 1)]), 'area_ha', 12.5)
+    atributos.decidir_lote(base.curador, lote.pk, _itens(_propostas_do_lote(lote)))
+    antes = EventoAuditoria.objects.filter(acao='lote_decidido', alvo_tipo='LoteEdicao', alvo_id=lote.pk).count()
+    atributos.decidir_lote(base.curador, lote.pk, _itens(_propostas_do_lote(lote)))  # tudo já decidido
+    assert EventoAuditoria.objects.filter(acao='lote_decidido', alvo_tipo='LoteEdicao', alvo_id=lote.pk).count() == antes
+
+
+def test_lote_de_outra_fazenda_e_404_para_quem_valida_so_em_outra_e_igual_ao_inexistente(base, fabrica_pessoa, conceder_direto):
+    """Achado 3 (rodada de 2026-12-11): quem valida só na F2 não vê lote da F1; a resposta é igual à de lote inexistente."""
+    validadora_f2 = fabrica_pessoa('Curadora só da F2 de lote')
+    conceder_direto(validadora_f2, base.cenario.cargos_x['curador'], base.cenario.f2)
+    lote_f1 = atributos.propor_em_massa(base.tecnico, _ids([base.feicao, *_feicoes(base, 1)]), 'area_ha', 12.5)
+    itens = _itens(_propostas_do_lote(lote_f1))
+    recusa = _post(f'/api/v1/lotes-edicao/{lote_f1.pk}/decisao', validadora_f2, {'itens': itens})
+    inexistente = _post('/api/v1/lotes-edicao/999999/decisao', validadora_f2, {'itens': itens})
+    assert recusa.status_code == 404
+    assert inexistente.status_code == 404
+    assert recusa.json() == inexistente.json()
+    with pytest.raises(LoteEdicao.DoesNotExist):
+        atributos.decidir_lote(validadora_f2, lote_f1.pk, itens)
+    assert all(p.estado == 'proposto' for p in _propostas_do_lote(lote_f1))  # nada decidido
+
+
+def test_lote_da_propria_fazenda_e_decidido_por_quem_valida_nela(base, fabrica_pessoa, conceder_direto):
+    validadora_f2 = fabrica_pessoa('Curadora só da F2 de lote (positivo)')
+    conceder_direto(validadora_f2, base.cenario.cargos_x['curador'], base.cenario.f2)
+    estudo, camada, versao_f2 = nova_camada(base.f2, base.admin)
+    nova_item(nova_revisao(estudo, base.admin), camada, versao_f2)
+    _atributo(versao_f2, 'area_ha', 'numero', unidade='ha')
+    feicoes_f2 = [nova_feicao(versao_f2, valores={'area_ha': 1}), nova_feicao(versao_f2, valores={'area_ha': 2})]
+    lote = atributos.propor_em_massa(base.tecnico, _ids(feicoes_f2), 'area_ha', 12.5)
+    resultado = atributos.decidir_lote(validadora_f2, lote.pk, _itens(_propostas_do_lote(lote)))
+    assert [item['estado'] for item in resultado['itens']] == ['validado'] * 2
