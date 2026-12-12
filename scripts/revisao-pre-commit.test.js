@@ -1,0 +1,357 @@
+// Testes do marcador da revisão pré-commit (scripts/revisao-pre-commit.js). Repositório git
+// temporário e HOME temporário: nada grava no estado real do mantenedor.
+'use strict';
+
+const { test, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const { raizRepo, registrar, verificar, arquivoEstado, hashStaged, minimoDoLock, executavel, ambienteFixo } = require('./revisao-pre-commit.js');
+
+// Marcador do diff staged atual (no git-dir do repositório de teste).
+function marcador() {
+  return arquivoEstado(raiz, hashStaged(raiz).hash);
+}
+
+// Nomes das skills do skills-lock de teste (fixture; o código lê a lista do lock).
+const TODAS = ['differential-review', 'insecure-defaults', 'sharp-edges', 'karpathy-guidelines'];
+let raiz;
+let homeAntigo;
+let home;
+
+function git(args) {
+  const r = spawnSync('git', args, { cwd: raiz, encoding: 'utf8' });
+  assert.equal(r.status, 0, `git ${args.join(' ')} falhou: ${r.stderr}`);
+  return r.stdout;
+}
+
+const SHA_TESTE = 'a'.repeat(40);
+
+// Skills em .agents/skills com entrada no skills-lock.json (origem e SHA fixos de teste).
+function instalarSkills(skills = TODAS, sha = SHA_TESTE) {
+  const lock = { version: 2, skills: {} };
+  for (const s of skills) {
+    const dir = path.join(raiz, '.agents', 'skills', s);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${s}\n---\n`);
+    lock.skills[s] = { source: 'fixture/teste', commit: sha, skillPath: `${s}/SKILL.md` };
+  }
+  fs.writeFileSync(path.join(raiz, 'skills-lock.json'), JSON.stringify(lock));
+}
+
+// Plugin user-level: registro em HOME/.claude/plugins/installed_plugins.json, com a skill no installPath.
+function instalarPluginUser(skills, sha) {
+  const installPath = path.join(home, 'cache', 'plugin-teste');
+  for (const s of skills) {
+    fs.mkdirSync(path.join(installPath, 'skills', s), { recursive: true });
+    fs.writeFileSync(path.join(installPath, 'skills', s, 'SKILL.md'), `---\nname: ${s}\n---\n`);
+  }
+  const dir = path.join(home, '.claude', 'plugins');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'installed_plugins.json'), JSON.stringify({
+    version: 2,
+    plugins: { 'plugin-teste@fixture': [{ scope: 'user', installPath, gitCommitSha: sha }] },
+  }));
+}
+
+function escrever(nome, conteudo) {
+  fs.writeFileSync(path.join(raiz, nome), conteudo);
+}
+
+// Linha de base commitada, como no repositório real (skills e lock já rastreados). Sem ela, tudo seria não rastreado.
+function baseline() {
+  git(['add', '-A']);
+  git(['-c', 'user.name=teste', '-c', 'user.email=teste@exemplo.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'base']);
+}
+
+// Depois de mudar o stage, o marcador antigo vale só para o hash antigo. Copia-o para o hash novo, para a
+// conferência chegar ao motivo que o teste quer provar (e não parar antes no "mudança fora do stage").
+function reexpor(conteudoAntigo) {
+  git(['add', '-A']);
+  const estado = JSON.parse(conteudoAntigo);
+  estado.hash = hashStaged(raiz).hash;
+  fs.writeFileSync(marcador(), JSON.stringify(estado));
+}
+
+beforeEach(() => {
+  raiz = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rpc-repo-')));
+  home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rpc-home-')));
+  homeAntigo = process.env.HOME;
+  process.env.HOME = home;
+  git(['init', '-q']);
+  instalarSkills();
+  baseline();
+});
+
+afterEach(() => {
+  process.env.HOME = homeAntigo;
+  fs.rmSync(raiz, { recursive: true, force: true });
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('feliz: registra com zero bloqueante e as quatro skills, e verificar libera o mesmo stage', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  const r = registrar(raiz, { skills: TODAS, bloqueantes: 0 });
+  assert.equal(r.ok, true, r.motivo);
+  assert.equal(verificar(raiz).ok, true);
+});
+
+test('infeliz: diff mudou depois da revisão nega (hash do stage diferente do marcador)', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+  escrever('a.txt', 'dois\n');
+  git(['add', 'a.txt']);
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /sem marcador de revisão para este diff/);
+});
+
+test('infeliz: sem marcador nega', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /sem marcador/);
+});
+
+test('infeliz: marcador ilegível nega', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  fs.mkdirSync(path.dirname(marcador()), { recursive: true });
+  fs.writeFileSync(marcador(), '{não é json');
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /ilegível/);
+});
+
+test('infeliz: achado bloqueante não registra marcador', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  const r = registrar(raiz, { skills: TODAS, bloqueantes: 2 });
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /achados bloqueantes: 2/);
+  assert.equal(fs.existsSync(marcador()), false);
+});
+
+test('infeliz: bloqueante ausente ou não numérico não registra (valor hostil)', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: Number('x') }).ok, false);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: undefined }).ok, false);
+});
+
+test('infeliz: falta uma das skills obrigatórias não registra', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  const r = registrar(raiz, { skills: ['differential-review', 'sharp-edges'], bloqueantes: 0 });
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /skills não aplicadas: insecure-defaults, karpathy-guidelines/);
+});
+
+test('infeliz: skill aplicada mas não instalada em .agents/skills não registra', () => {
+  fs.rmSync(path.join(raiz, '.agents', 'skills', 'karpathy-guidelines'), { recursive: true });
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  const r = registrar(raiz, { skills: TODAS, bloqueantes: 0 });
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /skills indisponíveis.*karpathy-guidelines/);
+});
+
+test('feliz: o marcador grava origem e SHA de cada skill aplicada', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+  const estado = JSON.parse(fs.readFileSync(marcador(), 'utf8'));
+  for (const s of TODAS) {
+    assert.deepEqual(estado.origens[s], { origem: 'skills-lock', fonte: 'fixture/teste', sha: SHA_TESTE, computedHash: null });
+  }
+});
+
+test('feliz: skill sem .agents/skills vem do plugin user-level, com o SHA do plugin', () => {
+  git(['rm', '-r', '-q', '.agents']);
+  const sha = 'b'.repeat(40);
+  instalarPluginUser(TODAS, sha);
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  const r = registrar(raiz, { skills: TODAS, bloqueantes: 0 });
+  assert.equal(r.ok, true, r.motivo);
+  const estado = JSON.parse(fs.readFileSync(marcador(), 'utf8'));
+  assert.deepEqual(estado.origens['sharp-edges'],{ origem: 'plugin-user', fonte: 'plugin-teste@fixture', sha });
+  assert.equal(verificar(raiz).ok, true);
+});
+
+test('infeliz: skill trocada depois da revisão (SHA diferente) nega', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+  const antigo = fs.readFileSync(marcador(), 'utf8');
+  instalarSkills(TODAS, 'c'.repeat(40));
+  reexpor(antigo);
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /mudou depois da revisão|mudou ou sumiu desde a revisão/);
+});
+
+test('infeliz: sem skills-lock.json não há lista e o registro nega', () => {
+  fs.rmSync(path.join(raiz, 'skills-lock.json'));
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  const r = registrar(raiz, { skills: TODAS, bloqueantes: 0 });
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /skills-lock.json ausente/);
+});
+
+test('infeliz: stage vazio não registra e não verifica', () => {
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, false);
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /nada em stage/);
+});
+
+test('infeliz: mudança fora do stage nega a verificação (fecha git commit -a e por caminho)', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+  escrever('a.txt', 'um-e-meio\n');
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /mudança fora do stage/);
+});
+
+test('infeliz: arquivo novo não rastreado fora do stage nega o registro', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  escrever('novo.txt', 'solto\n');
+  const r = registrar(raiz, { skills: TODAS, bloqueantes: 0 });
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /mudança fora do stage/);
+});
+
+test('infeliz: arquivo novo não rastreado depois do registro nega a verificação', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+  escrever('novo.txt', 'solto\n');
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /mudança fora do stage/);
+});
+
+test('feliz: arquivo ignorado pelo .gitignore fora do stage não nega', () => {
+  escrever('.gitignore', 'ignorado.log\n');
+  escrever('ignorado.log', 'lixo\n');
+  escrever('a.txt', 'um\n');
+  git(['add', '.gitignore', 'a.txt']);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+  assert.equal(verificar(raiz).ok, true);
+});
+
+test('feliz: executavel acha git em diretório fixo, com caminho absoluto', () => {
+  const bin = executavel('git');
+  assert.ok(bin && path.isAbsolute(bin), String(bin));
+  assert.equal(fs.existsSync(bin), true);
+});
+
+test('infeliz: executavel de comando inexistente devolve null', () => {
+  assert.equal(executavel('comando-que-nao-existe-phati'), null);
+});
+
+test('feliz e infeliz: ambienteFixo troca PATH hostil pelo fixo e mantém o resto', () => {
+  const env = ambienteFixo({ PATH: '/tmp/hostil', HOME: '/h', X: '1' });
+  assert.ok(!env.PATH.split(path.delimiter).includes('/tmp/hostil'), env.PATH);
+  assert.ok(env.PATH.split(path.delimiter).includes('/usr/bin'), env.PATH);
+  assert.equal(env.HOME, '/h');
+  assert.equal(env.X, '1');
+});
+
+test('infeliz: marcador com bloqueante gravado à mão nega', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+  const estado = JSON.parse(fs.readFileSync(marcador(), 'utf8'));
+  estado.bloqueantes = 1;
+  fs.writeFileSync(marcador(), JSON.stringify(estado));
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /achados bloqueantes/);
+});
+
+test('raizRepo fora de repositório devolve null', () => {
+  const fora = fs.mkdtempSync(path.join(os.tmpdir(), 'rpc-fora-'));
+  try {
+    assert.equal(raizRepo(fora), null);
+  } finally {
+    fs.rmSync(fora, { recursive: true, force: true });
+  }
+});
+
+test('feliz e infeliz: skill local (source local) registra o SHA-256 do SKILL.md e nega se o conteúdo mudar', () => {
+  const lock = JSON.parse(fs.readFileSync(path.join(raiz, 'skills-lock.json'), 'utf8'));
+  lock.skills['insecure-defaults'] = { source: 'local', commit: null, fonteRef: 'https://exemplo/local' };
+  fs.writeFileSync(path.join(raiz, 'skills-lock.json'), JSON.stringify(lock));
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt', 'skills-lock.json']);
+  const r = registrar(raiz, { skills: TODAS, bloqueantes: 0 });
+  assert.equal(r.ok, true, r.motivo);
+  assert.equal(r.origens['insecure-defaults'].origem, 'local');
+  assert.equal(verificar(raiz).ok, true);
+  const antigo = fs.readFileSync(marcador(), 'utf8');
+  fs.writeFileSync(path.join(raiz, '.agents', 'skills', 'insecure-defaults', 'SKILL.md'), 'alterado\n');
+  reexpor(antigo);
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /skill insecure-defaults mudou/);
+});
+
+test('infeliz: lock sem karpathy-guidelines não registra (mínimo do conjunto)', () => {
+  const lock = JSON.parse(fs.readFileSync(path.join(raiz, 'skills-lock.json'), 'utf8'));
+  delete lock.skills['karpathy-guidelines'];
+  fs.writeFileSync(path.join(raiz, 'skills-lock.json'), JSON.stringify(lock));
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  const r = registrar(raiz, { skills: Object.keys(lock.skills), bloqueantes: 0 });
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /lock sem karpathy-guidelines/);
+});
+
+test('infeliz: lock só com karpathy (sem skill de revisão de código) não registra', () => {
+  fs.writeFileSync(path.join(raiz, 'skills-lock.json'), JSON.stringify({ version: 2, skills: { 'karpathy-guidelines': { source: 'fixture/teste', commit: SHA_TESTE } } }));
+  assert.equal(minimoDoLock(['karpathy-guidelines']), 'lock sem skill de revisão (differential-review, sharp-edges, insecure-defaults)');
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  const r = registrar(raiz, { skills: ['karpathy-guidelines'], bloqueantes: 0 });
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /sem skill de revisão/);
+});
+
+test('infeliz: skills-lock.json mudou depois da revisão nega (skill atualizada → revisar de novo)', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+  const antigo = fs.readFileSync(marcador(), 'utf8');
+  const lock = JSON.parse(fs.readFileSync(path.join(raiz, 'skills-lock.json'), 'utf8'));
+  lock.skills['sharp-edges'].computedHash = 'f'.repeat(64);
+  fs.writeFileSync(path.join(raiz, 'skills-lock.json'), JSON.stringify(lock));
+  reexpor(antigo);
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /skills-lock.json mudou depois da revisão/);
+});
+
+test('feliz: o marcador grava computedHash do lock e fica no git-dir, por hash do diff', () => {
+  const lock = JSON.parse(fs.readFileSync(path.join(raiz, 'skills-lock.json'), 'utf8'));
+  lock.skills['sharp-edges'].computedHash = 'e'.repeat(64);
+  fs.writeFileSync(path.join(raiz, 'skills-lock.json'), JSON.stringify(lock));
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt', 'skills-lock.json']);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+  const arquivo = marcador();
+  assert.ok(arquivo.includes(path.join('.git', 'revisao-pre-commit')), arquivo);
+  assert.ok(fs.existsSync(arquivo));
+  assert.equal(JSON.parse(fs.readFileSync(arquivo, 'utf8')).origens['sharp-edges'].computedHash, 'e'.repeat(64));
+});
