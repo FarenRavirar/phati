@@ -13,8 +13,9 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+from catalogo import atributos
 from catalogo.area import area_da_fazenda, area_da_sub_area, areas_das_fazendas, cultura_da_sub_area
-from catalogo.models import Estudo
+from catalogo.models import AtributoVersao, Estudo
 from catalogo.testes.suporte_area import QUADRADO, atributo, feicao, item, nova_camada, revisao
 from territorio.models import Fazenda
 
@@ -130,6 +131,25 @@ def test_cultura_traz_valores_distintos_em_ordem_alfabetica(cenario, fabrica_pes
     assert cultura is not None
     assert cultura.valores == ('Milho', 'Soja')
     assert 'revisão 1' in cultura.fonte
+
+
+def test_cultura_da_sub_area_mostra_o_validado_e_sem_validado_fica_o_importado(cenario, fabrica_pessoa, conceder_direto):
+    """Achado 3 da PR 172: importado Soja; validado Milho sai na cultura. Sem validado, o importado (fallback)."""
+    admin = _admin(cenario, fabrica_pessoa, conceder_direto)
+    tecnico = fabrica_pessoa('Técnica de cultura validada')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.x)
+    estudo, camada, versao = nova_camada(cenario.f1, admin)
+    atributo(versao, 'CULTURA')
+    AtributoVersao.objects.filter(versao=versao, nome='CULTURA').update(tipo='texto')  # a proposta exige tipo definido
+    cultivo = feicao(versao, sub_area=cenario.t1, valores={'CULTURA': 'Soja'})
+    revisao_ = revisao(estudo, admin)
+    item(revisao_, camada, versao, coluna_no='NOME', coluna_cultura='CULTURA')
+    antes = cultura_da_sub_area(admin, cenario.t1)
+    assert antes is not None and antes.valores == ('Soja',)  # sem validado: o importado
+    proposta = atributos.propor_valor(tecnico, cultivo.pk, 'CULTURA', 'Milho')
+    atributos.decidir_proposta(admin, proposta.pk, aceitar=True)
+    depois = cultura_da_sub_area(admin, cenario.t1)
+    assert depois is not None and depois.valores == ('Milho',)  # com validado: o oficial, não o importado
 
 
 def test_cultura_oculta_e_sem_informacao(cenario, fabrica_pessoa, conceder_direto):

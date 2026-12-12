@@ -30,8 +30,9 @@
 //
 // Decisao do mantenedor (2026-12-05): so COMMIT e MERGE (`git merge`, `gh pr merge`) pedem autorizacao nominal, por
 // acao. Push de branch de trabalho decorre do commit autorizado e nao pergunta mais. O que continua negado aqui e o
-// push proibido (dev, main, --delete, :ref, +ref, e push sem destino com a branch atual dev/main), regra
-// `push-proibido`; o force segue em `push-force`. O merge
+// push proibido (dev, main, +ref, --all, e push sem destino com a branch atual dev/main), regra
+// `push-proibido`; o force segue em `push-force`. Decisão do mantenedor (2026-12-11): apagar branch comum
+// (`--delete`/`-d`, `:ref`) PERGUNTA, regra `push-delete` (ask); dev, main e phati-specs seguem negados. O merge
 // tambem fica no `permissions.ask` de .claude/settings.json (segunda camada).
 // Decisao do mantenedor (2026-12-06): o repo phati-specs (../phati-specs, por realpath) recebe docs direto em main.
 // Nele, so o destino main e isento de `push-proibido`; dev, --all/--branches/--mirror, --delete, `:ref`, `+ref`
@@ -140,6 +141,32 @@ function ehSpecs(alvo) {
   }
 }
 
+// Apagar branch remota (`--delete`/`-d`, ou refspec `:ref`) vira PERGUNTA (decisão do mantenedor, 2026-12-11), só
+// quando é o único motivo de negar. Qualquer outro argumento proibido, branch protegida, phati-specs ou --all/+ref
+// continuam negados: o `ask` só sai se o comando inteiro for apagar uma branch comum.
+function pushDeleteLimpo(alvo) {
+  if (alvo.profundidade || alvo.indeterminado || !alvo.dir) return false;
+  if (ehSpecs(alvo)) return false;
+  const args = alvo.resto.map((p) => p.v);
+  if (!args.some((a) => a === '--delete' || a === '-d' || a.startsWith(':'))) return false;
+  if (args.some((a) => ['--all', '--branches', '--mirror'].includes(a) || a.startsWith('+'))) return false;
+  const posicionais = args.filter((v) => !v.startsWith('-'));
+  if (posicionais.length < 2 && !posicionais.some((v) => v.startsWith(':'))) return false;
+  return posicionais.every((v) => {
+    const ref = v.startsWith(':') ? v.slice(1) : v;
+    return ref !== '' && !ref.includes(':') && !BRANCHES_PROTEGIDAS.has(ref.replace(/^refs\/heads\//, ''));
+  });
+}
+
+// Regra `push-delete` (ask): o alvo de cada git push. Pergunta só se houver apagamento limpo e nenhum outro
+// comando do mesmo texto que negue; se algum outro negar, fica no deny (`push-proibido`).
+function pushDeleteNoAlvo(command, cwd) {
+  const { achados } = coletar(command, cwd || process.cwd(), 'push');
+  const alvos = achados.filter((a) => !a.profundidade);
+  if (alvos.some((a) => violaPush(a) && !pushDeleteLimpo(a))) return false;
+  return alvos.some((a) => pushDeleteLimpo(a));
+}
+
 // Um `git push` (achado do coletar, um por comando simples): nega se houver argumento proibido, ou se for push
 // sem destino com a branch atual protegida. Alvo phati-specs: só o destino main é isento.
 // Push sem destino empurra a branch atual; alvo indeterminado ou HEAD destacado: falha aberta.
@@ -204,6 +231,13 @@ const REGRAS = [
     decisao: 'deny',
     test: /\bgit\s+push\b[^;&|]*(?:--force(?!-with-lease)|--force-with-lease|\s-f\b)/,
     porque: 'AGENTS.md: push que reescreve historico de branch em review exige aprovacao nominal do mantenedor, nunca por inercia.',
+  },
+  // push-delete é `ask` e vem antes de push-proibido: só pergunta o apagamento limpo; o resto cai no deny abaixo.
+  {
+    nome: 'push-delete',
+    decisao: 'ask',
+    casa: (ctx) => pushDeleteNoAlvo(ctx.command, ctx.cwd),
+    porque: 'AGENTS.md §Git: apagar branch remota (git push --delete, refspec :ref) exige autorizacao nominal do mantenedor, por acao. Branch dev ou main, phati-specs, --all/--branches/--mirror e +ref seguem negados.',
   },
   {
     nome: 'push-proibido',

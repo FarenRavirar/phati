@@ -363,3 +363,18 @@ def test_categoria_de_dado_grava_so_o_id_e_descarta_chave_extra(cenario, platafo
     evento = auditar(acao, plataforma, solo, cenario.x.pk, {'categoria_dado_id': solo.pk, 'nome': 'Solo'})
     evento.refresh_from_db()
     assert evento.detalhes == {'categoria_dado_id': solo.pk}
+
+
+@pytest.mark.parametrize('tipo', ['PropostaAtributo', 'LoteEdicao'])
+def test_proposta_e_lote_de_atributo_gravam_a_fazenda_do_alvo_sem_subarea(tipo):
+    # 017 fases 7a e 7b (R42): o lugar do evento é a fazenda do alvo, sem sub-área.
+    from comum.auditoria import _lugar_do_alvo
+    alvo = type(tipo, (), {'fazenda_id': 77})()
+    assert _lugar_do_alvo(alvo) == (77, None)
+
+
+def test_tipo_sem_lugar_de_atributo_nao_herda_a_fazenda():
+    # Negativo: um tipo fora da lista não ganha lugar só por ter `fazenda_id` (fica no escopo de empresa).
+    from comum.auditoria import _lugar_do_alvo
+    alvo = type('ItemQualquer', (), {'fazenda_id': 77})()
+    assert _lugar_do_alvo(alvo) == (None, None)

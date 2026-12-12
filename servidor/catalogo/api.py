@@ -6,26 +6,26 @@ permissão, fora do escopo ou inexistentes, a resposta é a mesma 404 `nao_encon
 """
 
 import json
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated
+from types import SimpleNamespace
+from typing import Annotated, Any
 from uuid import UUID
 
 from django.conf import settings
-from django.db.models import Count, F, Func, OuterRef, Q, Subquery, TextField, Value
-from django.db.models.functions import Cast
+from django.db.models import Count, OuterRef, Q, Subquery
 from ninja import Router, Schema, Status
 from ninja.params import functions as parametros  # as funções reais: o `File`/`Query` de `ninja` é alias para o type checker
 from ninja.errors import HttpError
 from ninja.files import UploadedFile
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, ValidationError
 
-from catalogo import envios, fundiario, publicacao, quadro_areas, regras
-from catalogo.atributos import lidos_por_no, nos_que_leem
+from catalogo import atributos, envios, fundiario, publicacao, quadro_areas, regras
+from catalogo.atributos import RecusaAtributo, lidos_por_no, nos_que_leem
 from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, classe_consultavel_da_camada, filtro_de_alcance,
                               revisoes_atuais, versoes_visiveis)
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao
-from catalogo.models import (ESTADO_EM_ANALISE, Camada, EnvioCamada, Feicao, ItemRevisao,
+from catalogo.models import (ESTADO_EM_ANALISE, Camada, EnvioCamada, Feicao, ItemRevisao, PropostaAtributo,
                              VersaoCamada)
 from catalogo.publicacao import (AUSENTE, AlvoDaPublicacao, EnvioNaoEncontrado, ExcecaoDaPublicacao, RecusaPublicacao,
                                  publicar_envio)
@@ -58,6 +58,11 @@ class EntradaPublicacao(Schema):
 def _recusado(erros):
     # Só a lista de erros: sem valor de atributo e sem caminho interno (R14, R15).
     return Status(422, {'detalhe': 'recusado', 'erros': erros})
+
+
+def _recusado_atributo(erro):
+    # 422 de regra; 409 quando a feição está travada por outra operação (`TravaOcupada`, nova tentativa). Mesma forma de corpo.
+    return Status(erro.status, {'detalhe': 'recusado', 'erros': erro.erros})
 
 
 def _fazenda_visivel(acao, pelo_alcance=False):
@@ -120,12 +125,6 @@ def _ler_limitado(arquivo):
     dados = arquivo.read(limite + 1)
     return None if len(dados) > limite else dados
 
-
-def _valor_texto(nome):
-    """Valor da coluna como texto: `valores ->> CAST(nome AS text)`. `KeyTextTransform` trata nome numérico ("2026")
-    como índice de array; aqui a chave segue como texto, sempre chave de objeto JSON (achado Codex, P2)."""
-    return Func(F('valores'), Cast(Value(nome), output_field=TextField()), template='(%(expressions)s)',
-                arg_joiner=' ->> ', output_field=TextField())
 
 
 def _camada_pk(camada_publica):
@@ -282,20 +281,33 @@ def feicoes(request, camada_id: UUID, numero: int, limite: Annotated[int, parame
     qs = Feicao.objects.filter(versao=versao).filter(filtro).annotate(_indice=Subquery(ordinal)).order_by('id')
     if coluna is not None:
         # Só casa feição de nó que a pessoa lê a coluna (017 R34/R35): fora dele não entra no filtro nem na contagem.
-        qs = qs.annotate(_filtro=_valor_texto(coluna)).filter(_filtro=valor).filter(_nos_q(nos_que_leem(lidos_da_versao, coluna)))
+        # O filtro casa o valor oficial (último validado, ou o importado), o mesmo que a página mostra (achado 2).
+        qs = qs.annotate(_filtro=atributos.valor_oficial_texto(coluna)).filter(_filtro=valor).filter(_nos_q(nos_que_leem(lidos_da_versao, coluna)))
     if busca:
         # Busca só nas colunas visíveis e só nos nós que lêem cada coluna: a oculta não entra no alcance da busca (R9).
-        qs = qs.annotate(**{f'_c{i}': _valor_texto(nome) for i, nome in enumerate(visiveis)})
+        qs = qs.annotate(**{f'_c{i}': atributos.valor_oficial_texto(nome) for i, nome in enumerate(visiveis)})
         alcance = Q(pk__in=[])
         for i, nome in enumerate(visiveis):
             alcance |= _nos_q(nos_que_leem(lidos_da_versao, nome)) & Q(**{f'_c{i}__icontains': busca})
         qs = qs.filter(alcance)
-    itens = [
-        {'indice': linha['_indice'], 'geometria': json.loads(linha['geometria'].json),
-         'valores': {nome: linha['valores'].get(nome)
-                     for nome in sorted(lidos_da_versao.get(linha['sub_area_id'], frozenset()))}}
-        for linha in qs.values('_indice', 'geometria', 'valores', 'sub_area_id')[deslocamento:deslocamento + limite]
-    ]
+    # Validados e página na mesma instrução (achado 2 da PR 172): a subconsulta `_validados` sai com a linha, sem segunda leitura.
+    linhas = list(qs.annotate(_validados=atributos.valores_validados_da_feicao()).values(
+        'id', '_indice', 'geometria', 'valores', 'sub_area_id', '_validados')[deslocamento:deslocamento + limite])
+    definicoes = {atributo.nome: atributo for atributo in atributos.AtributoVersao.objects.filter(
+        versao_id=versao.pk).select_related('esquema_atributo')}
+    itens = []
+    for linha in linhas:
+        nomes = sorted(lidos_da_versao.get(linha['sub_area_id'], frozenset()))
+        da_feicao = linha['_validados'] or {}
+        importado = linha['valores'] if isinstance(linha['valores'], dict) else {}
+        # Proveniência só nos nomes com validado (ausente não vira zero); `validado_em` volta da JSON como texto ISO.
+        proveniencia = {nome: atributos.proveniencia(definicoes[nome], SimpleNamespace(
+            validado_em=datetime.fromisoformat(da_feicao[nome]['validado_em']))) for nome in nomes if nome in da_feicao and nome in definicoes}
+        itens.append({
+            'indice': linha['_indice'], 'feicao_id': linha['id'], 'geometria': json.loads(linha['geometria'].json),
+            'valores': {nome: da_feicao[nome]['valor'] if nome in da_feicao else importado.get(nome) for nome in nomes},
+            'proveniencia': proveniencia,
+        })
     return {'itens': itens, 'limite': limite, 'deslocamento': deslocamento}
 
 
@@ -456,3 +468,156 @@ def quadro_areas_planilha(request, fazenda_id: int, arquivo: Annotated[UploadedF
 @exige_permissao('definir_restricao_atributo', _fazenda_visivel('definir_restricao_atributo'))
 def definir_restricao_atributo(request, fazenda_id: int):
     _reservada_ate_a_tela()
+
+
+# ---------------------------------------------------------------- edição de atributo (017 fase 7a; R36 a R40, C5)
+# Alvo da permissão: o nó da feição (ou a fazenda, sem nó). Sem a ação, inexistente ou de outra empresa: 404 igual (R11).
+# O corpo é lido depois da permissão. Campo fora do contrato, geometria incluída, é recusado com 422 (R39): a edição não
+# muda geometria; mudança dela é novo envio.
+
+
+def _feicao_visivel(acao):
+    def obter(requisicao, feicao_id, **_):
+        return atributos.alvo_da_feicao(atributos.feicao_da_pessoa(requisicao.user, acao, feicao_id))
+    return obter
+
+
+def _proposta_visivel(acao):
+    def obter(requisicao, proposta_id, **_):
+        proposta = PropostaAtributo.objects.select_related('feicao').filter(pk=proposta_id).first()
+        if proposta is None:
+            raise PropostaAtributo.DoesNotExist()
+        return atributos.alvo_da_feicao(atributos.feicao_da_pessoa(requisicao.user, acao, proposta.feicao_id))
+    return obter
+
+
+class EntradaProposta(BaseModel):
+    model_config = ConfigDict(extra='forbid')  # geometria e qualquer campo fora do contrato saem por aqui (R39)
+    nome: str
+    valor: Any
+    chave_envio: UUID | None = None
+
+
+class EntradaDecisao(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    aceitar: StrictBool  # booleano JSON: o modo normal do pydantic aceita "yes" e 1 como True (medido na rodada 2026-12-12)
+    justificativa: str = ''
+
+
+@roteador.post('feicoes/{feicao_id}/propostas', url_name='catalogo_proposta_atributo_propor', response={201: dict, 404: dict, 409: dict, 422: dict},
+               openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaProposta)}}}})
+@exige_permissao(atributos.ACAO_PROPOR, _feicao_visivel(atributos.ACAO_PROPOR))
+def propor_atributo(request, feicao_id: int):
+    try:
+        dados = EntradaProposta.model_validate_json(request.body)
+    except ValidationError:
+        return _recusado(['corpo da proposta inválido: só nome, valor e chave_envio; geometria não se edita aqui (R39)'])
+    try:
+        proposta = atributos.propor_valor(request.user, feicao_id, dados.nome, dados.valor, chave_envio=dados.chave_envio)
+    except RecusaAtributo as erro:
+        return _recusado_atributo(erro)
+    return Status(201, {'proposta_id': proposta.pk, 'estado': proposta.estado})
+
+
+@roteador.post('propostas/{proposta_id}/decisao', url_name='catalogo_proposta_atributo_decidir', response={200: dict, 404: dict, 409: dict, 422: dict},
+               openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaDecisao)}}}})
+@exige_permissao(atributos.ACAO_VALIDAR, _proposta_visivel(atributos.ACAO_VALIDAR))
+def decidir_atributo(request, proposta_id: int):
+    try:
+        dados = EntradaDecisao.model_validate_json(request.body)
+    except ValidationError:
+        return _recusado(['corpo da decisão inválido: aceitar (booleano) e justificativa (texto)'])
+    try:
+        proposta = atributos.decidir_proposta(request.user, proposta_id, aceitar=dados.aceitar, justificativa=dados.justificativa)
+    except RecusaAtributo as erro:
+        return _recusado_atributo(erro)
+    return {'proposta_id': proposta.pk, 'estado': proposta.estado}
+
+
+@roteador.get('feicoes/{feicao_id}/atributos/historico', url_name='catalogo_atributo_historico', response={200: dict, 404: dict, 422: dict})
+@exige_permissao(atributos.ACAO_DE_LEITURA, _feicao_visivel(atributos.ACAO_DE_LEITURA))
+def historico_atributo(request, feicao_id: int, nome: str):
+    # `nome` vai na consulta: nome de coluna pode ter barra (`area/ha`, `catalogo/metadados.py`), e o segmento de caminho não a aceita (404).
+    try:
+        return atributos.historico(request.user, feicao_id, nome)
+    except RecusaAtributo as erro:
+        return _recusado_atributo(erro)
+
+
+# ---------------------------------------------------------------- edição em massa (017 fase 7b; R47 a R50, C5)
+# Lote com várias feições não tem um alvo só: `multialvo=True` abre o bloco da ação e o serviço checa cada feição no nó dela
+# (`_feicoes_do_lote`, `decidir_lote`). Sem a ação em nenhum alcance: 404 (R49a); feição fora do alcance: 422 do lote (R49c).
+
+
+class EntradaLoteEdicao(BaseModel):
+    model_config = ConfigDict(extra='forbid')  # geometria e qualquer campo fora do contrato saem por aqui (R39)
+    feicao_ids: list[StrictInt]  # inteiro JSON: "2" e true não viram id (o modo normal do pydantic os converte)
+    nome: str
+    valor: Any
+    chave_envio: UUID | None = None
+
+
+class PropostaDoLote(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    feicao_id: int
+    proposta_id: int
+
+
+class RespostaLoteEdicao(BaseModel):
+    """Resposta 201 da criação do lote: os IDs que a decisão em lote pede (achado 2). Fechada: propriedade fora daqui não existe."""
+    model_config = ConfigDict(extra='forbid')
+    lote_id: int
+    total_feicoes: int
+    propostas: list[PropostaDoLote]
+
+
+class ItemDecisaoLote(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    proposta_id: StrictInt
+    aceitar: StrictBool
+    justificativa: str = ''
+
+
+class EntradaDecisaoLote(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    itens: list[ItemDecisaoLote]
+
+
+# `EntradaDecisaoLote` aponta para `ItemDecisaoLote` pela `$ref`; sem o componente registrado, a referência não resolve (achado 13).
+COMPONENTES_EXTRAS['ItemDecisaoLote'] = _sem_defs(ItemDecisaoLote)
+
+
+@roteador.post('lotes-edicao', url_name='catalogo_lote_edicao_propor', response={201: RespostaLoteEdicao, 404: dict, 409: dict, 422: dict},
+               openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaLoteEdicao)}}}})
+@exige_permissao(atributos.ACAO_PROPOR, multialvo=True)
+def propor_lote_edicao(request):
+    # R49a: sem a ação em nenhum alcance, 404 antes de olhar o corpo (multialvo=True não checa `pode`).
+    if not atributos.age_exercivel(request.user, atributos.ACAO_PROPOR):
+        raise Feicao.DoesNotExist()
+    try:
+        dados = EntradaLoteEdicao.model_validate_json(request.body)
+    except ValidationError:
+        return _recusado(['corpo do lote inválido: feicao_ids (lista de inteiros), nome, valor e chave_envio; geometria não se edita aqui (R39)'])
+    try:
+        lote = atributos.propor_em_massa(request.user, dados.feicao_ids, dados.nome, dados.valor, chave_envio=dados.chave_envio)
+    except RecusaAtributo as erro:
+        return _recusado_atributo(erro)
+    # `propostas`: o `proposta_id` de cada feição, que a decisão em lote pede (achado 2 do CodeRabbit: fluxo sem IDs ausentes).
+    return Status(201, {'lote_id': lote.pk, 'total_feicoes': lote.total_feicoes, 'propostas': atributos.propostas_do_lote(lote)})
+
+
+@roteador.post('lotes-edicao/{lote_id}/decisao', url_name='catalogo_lote_edicao_decidir', response={200: dict, 404: dict, 409: dict, 422: dict},
+               openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaDecisaoLote)}}}})
+@exige_permissao(atributos.ACAO_VALIDAR, multialvo=True)
+def decidir_lote_edicao(request, lote_id: int):
+    # R49a: sem `validar_atributo` em nenhum alcance, 404 antes de olhar o corpo.
+    if not atributos.age_exercivel(request.user, atributos.ACAO_VALIDAR):
+        raise atributos.LoteEdicao.DoesNotExist()
+    try:
+        dados = EntradaDecisaoLote.model_validate_json(request.body)
+    except ValidationError:
+        return _recusado(['corpo da decisão do lote inválido: itens (proposta_id, aceitar e justificativa)'])
+    try:
+        return atributos.decidir_lote(request.user, lote_id, [item.model_dump() for item in dados.itens])
+    except RecusaAtributo as erro:
+        return _recusado_atributo(erro)

@@ -13,9 +13,10 @@ from django.contrib.gis.geos import GEOSGeometry
 from django.core.exceptions import PermissionDenied
 from django.utils import timezone
 
+from catalogo import atributos
 from catalogo.exportacao_area import RecusaExportacao, _feature, exportar_area
 from catalogo.ingestao import Limites
-from catalogo.models import Estudo, VersaoCamada
+from catalogo.models import AtributoVersao, Estudo, VersaoCamada
 from catalogo.testes.suporte_area import atributo, feicao, item, nova_camada, revisao
 from comum.models import EventoAuditoria
 from permissao.models import Cargo, CargoPermissao
@@ -174,3 +175,41 @@ def test_feicao_exportada_converte_para_wgs84():
     longitude, latitude = feature['geometry']['coordinates']
     assert -180 <= longitude <= 180
     assert -90 <= latitude <= 90
+
+
+def test_exportacao_entrega_o_valor_validado_no_geojson_ponta_a_ponta(cenario, fabrica_pessoa, conceder_direto):
+    """Ponta a ponta com `exportar_area` real: o valor validado (não o importado) sai no GeoJSON da feição exportada."""
+    admin = _admin(cenario, fabrica_pessoa, conceder_direto)
+    tecnico = fabrica_pessoa('Tecnica da exportacao')
+    conceder_direto(tecnico, cenario.cargos_x['tecnico'], cenario.x)
+    estudo, versao = _divisao(cenario.f1, admin)
+    AtributoVersao.objects.create(versao=versao, empresa_id=versao.empresa_id, fazenda_id=versao.fazenda_id, nome='cultura', tipo='texto')
+    feicao_validada = feicao(versao, sub_area=cenario.t1, valores={'cultura': 'Soja'})
+    proposta = atributos.propor_valor(tecnico, feicao_validada.pk, 'cultura', 'Milho validado')
+    atributos.decidir_proposta(admin, proposta.pk, aceitar=True)
+    colecao = exportar_area(admin, estudo, 'divisao')
+    propriedades = {f['properties'].get('cultura') for f in colecao['features']}
+    assert 'Milho validado' in propriedades  # o validado sai
+    assert 'Soja' not in propriedades  # o importado antigo não sai onde há validado
+
+
+def test_limite_exato_exporta_e_limite_mais_um_recusa_sem_carregar_a_versao_inteira(cenario, fabrica_pessoa, conceder_direto):
+    """Teto de feições: no limite exato a exportação sai; com uma a mais, recusa e a consulta traz no máximo teto + 1 linhas."""
+    admin = _admin(cenario, fabrica_pessoa, conceder_direto)
+    estudo, versao = _divisao(cenario.f1, admin)
+    for _ in range(3):
+        feicao(versao, sub_area=cenario.t1, valores={})
+    assert len(exportar_area(admin, estudo, 'divisao', limites=Limites(feicoes=3))['features']) == 3
+    with pytest.raises(RecusaExportacao) as recusa:
+        exportar_area(admin, estudo, 'divisao', limites=Limites(feicoes=2))
+    assert recusa.value.codigo == 'teto'
+    # Mutação (carregar tudo antes do teto) faz a consulta trazer as 3 linhas e este teste falhar: ver o `[:limite + 1]`.
+    from django.test.utils import CaptureQueriesContext
+    from django.db import connection
+    with CaptureQueriesContext(connection) as consultas:
+        with pytest.raises(RecusaExportacao):
+            exportar_area(admin, estudo, 'divisao', limites=Limites(feicoes=2))
+    sql = [q['sql'] for q in consultas.captured_queries if 'catalogo_feicao' in q['sql'] and 'LIMIT' in q['sql']]
+    assert sql, 'a consulta de feições tem de trazer LIMIT (teto + 1)'
+    # Teto 2 vira `LIMIT 3` na consulta principal (achado 14 da PR 172): só a presença de LIMIT não basta, o valor é que prova o corte.
+    assert any(' LIMIT 3' in trecho for trecho in sql), sql
