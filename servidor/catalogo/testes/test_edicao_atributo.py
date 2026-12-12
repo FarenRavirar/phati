@@ -672,6 +672,32 @@ def test_expressao_oficial_usa_o_validado_e_ausente_nao_vira_zero(base):
     assert valores == [(12.5, None)]
 
 
+def test_expressoes_oficiais_zero_falso_e_texto_nao_viram_ausente(base):
+    # Importado zero e falso são valores; ausente é NULL. Validado só vence quando existe.
+    Feicao.objects.filter(pk=base.feicao.pk).update(valores={'area_ha': 0, 'ativo': False, 'nome': 'Campo', 'zero': 0, '2026': 7})
+    proposta = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 12.5)
+    atributos.decidir_proposta(base.curador, proposta.pk, aceitar=True)
+    valores = list(Feicao.objects.filter(pk=base.feicao.pk).annotate(
+        _validado=atributos.valor_oficial_json('area_ha'), _falso=atributos.valor_oficial_json('ativo'),
+        _zero=atributos.valor_oficial_json('zero'), _ausente=atributos.valor_oficial_json('ausente'),
+        _numerico=atributos.valor_oficial_json('2026'),
+        _texto=atributos.valor_oficial_texto('nome'), _texto_ausente=atributos.valor_oficial_texto('ausente'),
+    ).values_list('_validado', '_falso', '_zero', '_ausente', '_numerico', '_texto', '_texto_ausente'))
+    assert valores == [(12.5, False, 0, None, 7, 'Campo', None)]  # chave "2026" é nome, não índice de array
+
+
+def test_valores_validados_da_feicao_pega_o_mais_recente_e_vazio_sem_validado(base):
+    vazio = list(Feicao.objects.filter(pk=base.feicao.pk).annotate(_v=atributos.valores_validados_da_feicao()).values_list('_v', flat=True))
+    assert vazio == [{}]  # sem validado: objeto vazio, não ausente
+    for valor in (12.5, 13):
+        proposta = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', valor)
+        atributos.decidir_proposta(base.curador, proposta.pk, aceitar=True)
+    mapa = list(Feicao.objects.filter(pk=base.feicao.pk).annotate(_v=atributos.valores_validados_da_feicao()).values_list('_v', flat=True))[0]
+    assert set(mapa) == {'area_ha'}
+    assert mapa['area_ha']['valor'] == 13  # o último validado, não o primeiro
+    assert mapa['area_ha']['validado_em'] is not None
+
+
 def test_valores_oficiais_sao_uma_consulta_por_pagina(base, django_assert_num_queries):
     proposta = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 12.5)
     atributos.decidir_proposta(base.curador, proposta.pk, aceitar=True)

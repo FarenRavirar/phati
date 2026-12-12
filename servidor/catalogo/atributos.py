@@ -24,8 +24,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import DatabaseError, IntegrityError, connection, transaction
-from django.db.models import DateTimeField, F, Func, JSONField, OuterRef, Subquery, TextField, Value
-from django.db.models.expressions import RawSQL
+from django.db.models import Aggregate, DateTimeField, Exists, F, Func, JSONField, OuterRef, Subquery, TextField, Value
 from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
 
@@ -83,6 +82,8 @@ def valor_oficial_json(nome):
     """Expressão jsonb: último `ValorAtributoValidado` da coluna `nome` na feição (`OuterRef('pk')`), ou `Feicao.valores -> nome`."""
     validado = Subquery(ValorAtributoValidado.objects.filter(feicao=OuterRef('pk'), nome_atributo=nome).order_by('-id')
                         .values('valor')[:1], output_field=JSONField())
+    # `valores -> nome` com o nome como texto: KeyTransform converte chave numérica ("2026") em índice de array (regressão do teste
+    # test_coluna_com_nome_numerico_filtra_e_entra_na_busca, medida em 2026-12-11).
     importado = Func(F('valores'), Cast(Value(nome), output_field=TextField()), template='(%(expressions)s)', arg_joiner=' -> ',
                      output_field=JSONField())
     return Coalesce(validado, importado, output_field=JSONField())
@@ -93,18 +94,25 @@ def valor_oficial_texto(nome):
     return Func(valor_oficial_json(nome), template="(%(expressions)s #>> '{}')", output_field=TextField())
 
 
+class _JsonObjetoAgregado(Aggregate):
+    """`jsonb_object_agg(chave, valor)`: monta o objeto `{nome: {...}}` num agregado só, sem SQL escrito à mão."""
+    function = 'jsonb_object_agg'
+
+
 def valores_validados_da_feicao():
     """Expressão jsonb `{nome: {'valor', 'validado_em'}}` com o último validado de cada nome da feição (`OuterRef` implícito na
     linha de `catalogo_feicao`). Vem numa subconsulta da mesma instrução que lê a feição: a página da lista e o motor de regras
-    leem o mesmo instantâneo, sem consulta separada (achado 2 da PR 172 para a página; achado 1 para o motor)."""
-    tabela_feicao = Feicao._meta.db_table
-    tabela_validado = ValorAtributoValidado._meta.db_table
-    return RawSQL(
-        f"(SELECT COALESCE(jsonb_object_agg(u.nome_atributo, jsonb_build_object('valor', u.valor, 'validado_em', u.validado_em)), "
-        f"'{{}}'::jsonb) FROM (SELECT DISTINCT ON (nome_atributo) nome_atributo, valor, validado_em FROM {tabela_validado} "
-        f"WHERE feicao_id = {tabela_feicao}.id ORDER BY nome_atributo, id DESC) u)",
-        [], output_field=JSONField(),
-    )
+    leem o mesmo instantâneo, sem consulta separada (achado 2 da PR 172 para a página; achado 1 para o motor). "Último" é o de
+    maior id por nome: sem outro validado da mesma feição e nome com id maior (`NOT EXISTS`), o mesmo que o DISTINCT ON fazia.
+    Sem validado, o resultado é `{}` (vazio, não ausente de zero)."""
+    mais_novo = ValorAtributoValidado.objects.filter(feicao=OuterRef('feicao'), nome_atributo=OuterRef('nome_atributo'),
+                                                     id__gt=OuterRef('id'))
+    ultimos = ValorAtributoValidado.objects.filter(feicao=OuterRef('pk')).filter(~Exists(mais_novo)).order_by()
+    par = Func(Cast(Value('valor'), output_field=TextField()), F('valor'), Cast(Value('validado_em'), output_field=TextField()),
+               F('validado_em'), function='jsonb_build_object', output_field=JSONField())
+    agregado = ultimos.values('feicao').annotate(_objeto=_JsonObjetoAgregado(F('nome_atributo'), par, output_field=JSONField())) \
+        .values('_objeto')
+    return Coalesce(Subquery(agregado, output_field=JSONField()), Value({}, output_field=JSONField()), output_field=JSONField())
 
 
 def valores_oficiais(*, versao_id=None, feicao_ids=None):
@@ -641,12 +649,9 @@ def _pode_validar_no_lote(pessoa, lote):
     return any(_pode_na_feicao(pessoa, ACAO_VALIDAR, feicao) for feicao in feicoes)
 
 
-def decidir_lote(pessoa, lote_id, itens):
-    """Validação em lote (R48, fase 7b): cada item é `decidir_proposta` com `validar_atributo` na própria feição, travada por
-    `SELECT FOR UPDATE` na ordem da feição (ALTO-3). `itens`: dicts com `proposta_id`, `aceitar` e `justificativa`. Itens em
-    conflito ficam pendentes. Quem propôs o lote não valida nenhum item (422 do lote). Tudo ou nada: qualquer recusa desfaz o
-    lote inteiro. Sem `validar_atributo` em nenhum alcance da pessoa: 404. Reenviar o lote não duplica decisão: item já decidido
-    devolve a decisão gravada."""
+def _lote_e_propostas_do_lote(pessoa, lote_id, itens):
+    """Validações do lote antes de qualquer trava (R48): lote visível para a pessoa, quem propôs não valida, lista não vazia e
+    dentro do limite, sem item repetido e todo item do lote. Devolve (lote, {proposta_id: proposta}); recusa com a mensagem certa."""
     lote = LoteEdicao.objects.select_related('fazenda').filter(pk=lote_id).first()
     # Lote de outra fazenda ou inexistente: a mesma resposta (404, C5), sem revelar que existe.
     if lote is None or not age_em_algum_escopo(pessoa, ACAO_VALIDAR) or not _pode_validar_no_lote(pessoa, lote):
@@ -663,26 +668,42 @@ def decidir_lote(pessoa, lote_id, itens):
     propostas = {proposta.pk: proposta for proposta in PropostaAtributo.objects.filter(lote_id=lote.pk, pk__in=ids)}
     if len(propostas) != len(ids):
         raise RecusaAtributo([ITEM_FORA_DO_LOTE])
-    ordem = sorted(itens, key=lambda item: (propostas[item['proposta_id']].feicao_id, item['proposta_id']))
+    return lote, propostas
+
+
+def _decidir_itens_do_lote(pessoa, ordem, inicio):
+    """Decide os itens já ordenados por feição (ALTO-3), dentro da transação do lote. O prazo total (achado 7) sai de `inicio`:
+    cada trava espera só o que sobrou, menos a margem para gravar e responder. Devolve (resultados, decididas, conflitos)."""
     resultados, decididas, conflitos = [], [], []
+    for item in ordem:
+        restante_ms = settings.ATRIBUTO_ESPERA_TRAVA_MS - (_relogio_monotonico() - inicio) * 1000 - MARGEM_PRAZO_LOTE_MS
+        if restante_ms <= 0:
+            raise TravaOcupada()
+        try:
+            decidida, decidiu = _decidir(pessoa, item['proposta_id'], aceitar=item['aceitar'],
+                                         justificativa=item.get('justificativa', ''), em_lote=True,
+                                         espera_ms=int(restante_ms))
+        except Feicao.DoesNotExist:  # fora do alcance ou inexistente: o item não existe para quem decide (sem vazar existência)
+            raise RecusaAtributo([ITEM_FORA_DO_LOTE])
+        resultados.append({'proposta_id': decidida.pk, 'estado': decidida.estado})
+        if decidiu:
+            decididas.append(decidida.pk)
+        elif decidida.estado == 'conflito':
+            conflitos.append(decidida.pk)
+    return resultados, decididas, conflitos
+
+
+def decidir_lote(pessoa, lote_id, itens):
+    """Validação em lote (R48, fase 7b): cada item é `decidir_proposta` com `validar_atributo` na própria feição, travada por
+    `SELECT FOR UPDATE` na ordem da feição (ALTO-3). `itens`: dicts com `proposta_id`, `aceitar` e `justificativa`. Itens em
+    conflito ficam pendentes. Quem propôs o lote não valida nenhum item (422 do lote). Tudo ou nada: qualquer recusa desfaz o
+    lote inteiro. Sem `validar_atributo` em nenhum alcance da pessoa: 404. Reenviar o lote não duplica decisão: item já decidido
+    devolve a decisão gravada."""
+    lote, propostas = _lote_e_propostas_do_lote(pessoa, lote_id, itens)
+    ordem = sorted(itens, key=lambda item: (propostas[item['proposta_id']].feicao_id, item['proposta_id']))
     inicio = _relogio_monotonico()
     with transaction.atomic():
-        for item in ordem:
-            # Prazo total do lote (achado 7): cada trava espera só o que sobrou, menos a margem para gravar e responder.
-            restante_ms = settings.ATRIBUTO_ESPERA_TRAVA_MS - (_relogio_monotonico() - inicio) * 1000 - MARGEM_PRAZO_LOTE_MS
-            if restante_ms <= 0:
-                raise TravaOcupada()
-            try:
-                decidida, decidiu = _decidir(pessoa, item['proposta_id'], aceitar=item['aceitar'],
-                                             justificativa=item.get('justificativa', ''), em_lote=True,
-                                             espera_ms=int(restante_ms))
-            except Feicao.DoesNotExist:  # fora do alcance ou inexistente: o item não existe para quem decide (sem vazar existência)
-                raise RecusaAtributo([ITEM_FORA_DO_LOTE])
-            resultados.append({'proposta_id': decidida.pk, 'estado': decidida.estado})
-            if decidiu:
-                decididas.append(decidida.pk)
-            elif decidida.estado == 'conflito':
-                conflitos.append(decidida.pk)
+        resultados, decididas, conflitos = _decidir_itens_do_lote(pessoa, ordem, inicio)
         if decididas:  # lote sem decisão gravada (tudo já decidido ou em conflito) não gera evento
             auditar('lote_decidido', pessoa=pessoa, alvo=lote, empresa_id=lote.empresa_id,
                     detalhes={'lote_id': lote.pk, 'contagem': len(decididas), 'conflitos': len(conflitos),
