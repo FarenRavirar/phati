@@ -54,7 +54,8 @@ def test_update_da_proposta_so_nas_quatro_colunas_de_decisao():
             "WHERE table_name = %s AND grantee = %s AND privilege_type = 'UPDATE'",
             [tabela, settings.DATABASES['app']['USER']],
         )
-        assert {linha[0] for linha in consulta.fetchall()} == set(migracao.COLUNAS_DECISAO_PROPOSTA)
+        # Lista independente da migração (achado 13 da PR 172): se alguém pôr `valor_proposto` em COLUNAS_DECISAO_PROPOSTA, falha.
+        assert {linha[0] for linha in consulta.fetchall()} == {'estado', 'decidido_por_id', 'decidido_em', 'justificativa'}
     assert 'UPDATE' not in _privilegios_da_tabela(tabela)
     assert 'UPDATE' not in _privilegios_da_tabela(migracao.TABELA_VALOR)
 

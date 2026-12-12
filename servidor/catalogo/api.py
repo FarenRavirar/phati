@@ -6,8 +6,9 @@ permissão, fora do escopo ou inexistentes, a resposta é a mesma 404 `nao_encon
 """
 
 import json
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -289,21 +290,23 @@ def feicoes(request, camada_id: UUID, numero: int, limite: Annotated[int, parame
         for i, nome in enumerate(visiveis):
             alcance |= _nos_q(nos_que_leem(lidos_da_versao, nome)) & Q(**{f'_c{i}__icontains': busca})
         qs = qs.filter(alcance)
-    linhas = list(qs.values('id', '_indice', 'geometria', 'valores', 'sub_area_id')[deslocamento:deslocamento + limite])
-    # Uma consulta por página para os validados (achado 2), sem N+1. Proveniência só nos nomes com validado (ausente não vira zero).
-    oficiais = atributos.valores_oficiais(feicao_ids=[linha['id'] for linha in linhas])
+    # Validados e página na mesma instrução (achado 2 da PR 172): a subconsulta `_validados` sai com a linha, sem segunda leitura.
+    linhas = list(qs.annotate(_validados=atributos.valores_validados_da_feicao()).values(
+        'id', '_indice', 'geometria', 'valores', 'sub_area_id', '_validados')[deslocamento:deslocamento + limite])
     definicoes = {atributo.nome: atributo for atributo in atributos.AtributoVersao.objects.filter(
         versao_id=versao.pk).select_related('esquema_atributo')}
     itens = []
     for linha in linhas:
         nomes = sorted(lidos_da_versao.get(linha['sub_area_id'], frozenset()))
-        da_feicao = oficiais.get(linha['id'], {})
+        da_feicao = linha['_validados'] or {}
         importado = linha['valores'] if isinstance(linha['valores'], dict) else {}
+        # Proveniência só nos nomes com validado (ausente não vira zero); `validado_em` volta da JSON como texto ISO.
+        proveniencia = {nome: atributos.proveniencia(definicoes[nome], SimpleNamespace(
+            validado_em=datetime.fromisoformat(da_feicao[nome]['validado_em']))) for nome in nomes if nome in da_feicao and nome in definicoes}
         itens.append({
             'indice': linha['_indice'], 'feicao_id': linha['id'], 'geometria': json.loads(linha['geometria'].json),
-            'valores': {nome: da_feicao[nome].valor if nome in da_feicao else importado.get(nome) for nome in nomes},
-            'proveniencia': {nome: atributos.proveniencia(definicoes[nome], da_feicao[nome])
-                             for nome in nomes if nome in da_feicao and nome in definicoes},
+            'valores': {nome: da_feicao[nome]['valor'] if nome in da_feicao else importado.get(nome) for nome in nomes},
+            'proveniencia': proveniencia,
         })
     return {'itens': itens, 'limite': limite, 'deslocamento': deslocamento}
 
@@ -538,7 +541,7 @@ def historico_atributo(request, feicao_id: int, nome: str):
 
 
 # ---------------------------------------------------------------- edição em massa (017 fase 7b; R47 a R50, C5)
-# Lote com várias feições não tem um alvo só: `listagem=True` abre o bloco da ação e o serviço checa cada feição no nó dela
+# Lote com várias feições não tem um alvo só: `multialvo=True` abre o bloco da ação e o serviço checa cada feição no nó dela
 # (`_feicoes_do_lote`, `decidir_lote`). Sem a ação em nenhum alcance: 404 (R49a); feição fora do alcance: 422 do lote (R49c).
 
 
@@ -568,9 +571,9 @@ COMPONENTES_EXTRAS['ItemDecisaoLote'] = _sem_defs(ItemDecisaoLote)
 
 @roteador.post('lotes-edicao', url_name='catalogo_lote_edicao_propor', response={201: dict, 404: dict, 409: dict, 422: dict},
                openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaLoteEdicao)}}}})
-@exige_permissao(atributos.ACAO_PROPOR, listagem=True)
+@exige_permissao(atributos.ACAO_PROPOR, multialvo=True)
 def propor_lote_edicao(request):
-    # R49a: sem a ação em nenhum alcance, 404 antes de olhar o corpo (listagem=True não checa `pode`).
+    # R49a: sem a ação em nenhum alcance, 404 antes de olhar o corpo (multialvo=True não checa `pode`).
     if not atributos.age_em_algum_escopo(request.user, atributos.ACAO_PROPOR):
         raise Feicao.DoesNotExist()
     try:
@@ -587,7 +590,7 @@ def propor_lote_edicao(request):
 
 @roteador.post('lotes-edicao/{lote_id}/decisao', url_name='catalogo_lote_edicao_decidir', response={200: dict, 404: dict, 409: dict, 422: dict},
                openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaDecisaoLote)}}}})
-@exige_permissao(atributos.ACAO_VALIDAR, listagem=True)
+@exige_permissao(atributos.ACAO_VALIDAR, multialvo=True)
 def decidir_lote_edicao(request, lote_id: int):
     # R49a: sem `validar_atributo` em nenhum alcance, 404 antes de olhar o corpo.
     if not atributos.age_em_algum_escopo(request.user, atributos.ACAO_VALIDAR):

@@ -82,13 +82,15 @@ def _campos_basicos(bruto, indice, erros):
     return nome, rotulo, tipo, obrigatoriedade, unidade
 
 
-# Texto que vira valor ou rótulo exibido não leva HTML (`<`, `>`) nem NUL (o PostgreSQL recusa NUL em text e jsonb; AGENTS §Código).
+# Texto que vira valor ou rótulo exibido não leva NUL (o PostgreSQL recusa NUL em text e jsonb) nem abertura de tag HTML
+# (`<` seguido de letra, `/`, `!` ou `?`). AGENTS §Código manda sanitizar HTML antes de persistir ou renderizar; a legado
+# "Área > 10" (comparação, sem tag) não é HTML e volta a entrar na importação (achado 9 da PR 172, rodada 2026-12-12).
 # Regra única: o domínio do esquema e o valor de escolha em `catalogo/atributos.py` usam esta função.
-CARACTERES_PROIBIDOS = ('<', '>', '\x00')
+_ABERTURA_DE_TAG = re.compile(r'<[A-Za-z/!?]')  # sem espaço: "a < b" é comparação, "<b" é tag
 
 
 def tem_caractere_proibido(texto):
-    return any(caractere in texto for caractere in CARACTERES_PROIBIDOS)
+    return '\x00' in texto or _ABERTURA_DE_TAG.search(texto) is not None
 
 
 def _dominio_valido(dominio):

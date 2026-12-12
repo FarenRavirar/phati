@@ -17,11 +17,13 @@ import pytest
 from django.contrib.gis.geos import GEOSGeometry
 from django.db import IntegrityError, connection, transaction
 from django.test import Client
+from django.utils import timezone
 
-from catalogo import atributos
+from catalogo import atributos, regras
 from catalogo.atributos import NAO_ENCONTRADO, RecusaAtributo
 from catalogo.exportacao_area import _feature
-from catalogo.models import AtributoEsperado, AtributoVersao, CamadaEsperada, EsquemaCamada, Feicao, PropostaAtributo, ValorAtributoValidado
+from catalogo.models import (AtributoEsperado, AtributoVersao, CamadaEsperada, EsquemaCamada, Feicao, LoteEdicao, PropostaAtributo,
+                             Regra, RevisaoEstudo, ValorAtributoValidado)
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
 from catalogo.testes.suporte_area import feicao as nova_feicao, item as nova_item, nova_camada, revisao as nova_revisao
 from identidade import sessao
@@ -411,17 +413,22 @@ def test_recusa_sem_justificativa_e_com_html_nao_decide(base):
     assert proposta.estado == 'proposto'
 
 
-@pytest.mark.parametrize('campos', [
-    {'estado': 'inventado'},
-    {'estado': 'validado', 'decidido_por_id': None},
-], ids=['estado_desconhecido', 'decidida_sem_quem_decidiu'])
-def test_check_do_banco_recusa_estado_desconhecido_e_decisao_sem_quem_decidiu(base, campos):
+@pytest.mark.parametrize(('campos', 'constraint'), [
+    ({'estado': 'inventado'}, None),
+    # Achado 12 da PR 172: só `decidido_por_id` nulo (com data válida), para a constraint de quem decidiu ser a que dispara.
+    ({'estado': 'validado', 'decidido_por_id': None, 'decidido_em': timezone.now()}, 'proposta_decidida_tem_quem_decidiu'),
+    # Caso separado: só `decidido_em` nulo (com decidido_por_id), para a constraint de quando decidiu.
+    ({'estado': 'validado', 'decidido_em': None}, 'proposta_decidida_tem_quando'),
+], ids=['estado_desconhecido', 'decidida_sem_quem_decidiu', 'decidida_sem_quando'])
+def test_check_do_banco_recusa_estado_desconhecido_e_decisao_sem_quem_decidiu(base, campos, constraint):
     # T7.1: os CHECK de `catalogo_proposta_atributo` recusam o que o serviço também recusa; o banco é a segunda barreira.
     dados = {'empresa': base.cenario.x, 'fazenda': base.f1, 'feicao': base.feicao, 'nome_atributo': 'area_ha',
-             'valor_proposto': 1, 'proposto_por_id': base.tecnico.pk}
+             'valor_proposto': 1, 'proposto_por_id': base.tecnico.pk, 'decidido_por_id': base.curador.pk}
     dados.update(campos)
-    with pytest.raises(IntegrityError), transaction.atomic():
+    with pytest.raises(IntegrityError) as erro, transaction.atomic():
         PropostaAtributo.objects.create(**dados)
+    if constraint is not None:  # a recusa veio da constraint certa, não de outra
+        assert constraint in str(erro.value)
 
 
 def test_proposta_inexistente_recebe_404(base):
@@ -786,3 +793,230 @@ def test_valor_validado_de_coluna_restrita_so_aparece_para_quem_le_no_no(base):
     busca = _lista(base.tecnico, base, '?busca=segredo-validado')
     assert busca.json()['itens'] == []
     assert 'segredo-validado' not in busca.content.decode()
+
+
+# ---------------------------------------------------------------- achados 1, 5 a 8, 10 e 11 da PR 172 (rodada 2026-12-12)
+
+
+def test_edicao_validada_depois_da_conferencia_muda_a_entrada_do_motor_e_o_hash(base):
+    # Achado 1 (Codex P1): o motor avaliava só o importado. Com validado, a feição que ele lê tem o valor oficial e a entrada
+    # muda: a conferência não reaproveita a execução de antes. Mutação: sem `valores_validados_da_feicao` o hash não muda e falha.
+    regra = Regra.objects.create(empresa=base.cenario.x, codigo='atr_area', versao=1, tipo='atributo',
+                                        parametros={'atributo': 'area_ha'}, severidade='alerta_de_regra')
+    revisao = RevisaoEstudo.objects.get(estudo=base.estudo, estado='vigente')
+    antes = regras.hash_da_entrada_atual(base.admin, revisao)
+    assert antes is not None
+    assert regras.hash_da_entrada_atual(base.admin, revisao) == antes  # sem validado nada muda
+    proposta = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 99)
+    atributos.decidir_proposta(base.curador, proposta.pk, aceitar=True)
+    depois = regras.hash_da_entrada_atual(base.admin, revisao)
+    assert depois != antes
+    contexto = regras._preparar(base.admin, revisao, regras=[regra])[1]
+    assert [f.valores['area_ha'] for f in contexto.feicoes if f.id == base.feicao.pk] == [99]
+
+
+def test_expressao_do_motor_nao_inventa_valor_sem_validado(base):
+    # Negativo do achado 1: feição sem validado segue com o importado (10), e a expressão devolve vazio, não zero.
+    regra = Regra.objects.create(empresa=base.cenario.x, codigo='atr_area2', versao=1, tipo='atributo',
+                                        parametros={'atributo': 'area_ha'}, severidade='alerta_de_regra')
+    revisao = RevisaoEstudo.objects.get(estudo=base.estudo, estado='vigente')
+    contexto = regras._preparar(base.admin, revisao, regras=[regra])[1]
+    assert [f.valores['area_ha'] for f in contexto.feicoes if f.id == base.feicao.pk] == [10]
+
+
+def test_valor_validado_da_outra_feicao_nao_entra_na_feicao(base):
+    # Achado 10 (FK composta): proposta da 1ª feição não serve a um valor validado da 2ª, mesmo da mesma fazenda.
+    outra = nova_feicao(base.versao, valores={'area_ha': 1})
+    proposta = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 12.5)
+    with pytest.raises(IntegrityError) as erro, transaction.atomic():
+        ValorAtributoValidado.objects.create(empresa_id=base.cenario.x.pk, fazenda_id=base.f1.pk, feicao=outra,
+                                             nome_atributo='area_ha', valor=12.5, fonte='', metodo='', proposta=proposta,
+                                             validado_por_id=base.curador.pk)
+    assert 'valor_proposta_da_feicao' in str(erro.value)
+
+
+def test_proposta_repetida_marca_so_as_proposto_e_nao_regrava_as_em_conflito(base):
+    # Achado 6: a 3ª proposta vê duas abertas em conflito e não as regrava; as três ficam em conflito, como antes.
+    primeira = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 1)
+    segunda = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 2)
+    terceira = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 3)
+    estados = dict(PropostaAtributo.objects.filter(feicao=base.feicao).values_list('pk', 'estado'))
+    assert estados == {primeira.pk: 'conflito', segunda.pk: 'conflito', terceira.pk: 'conflito'}
+    assert terceira.estado == 'conflito'
+
+
+def test_chave_do_lote_recupera_o_lote_mesmo_com_teto_reduzido(base, settings):
+    # Achado 5: lote gravado com teto 2; reenvio da mesma chave com teto 1 devolve o lote, não 422 por teto.
+    settings.LOTE_EDICAO_MAXIMO = 2
+    segunda = nova_feicao(base.versao, valores={'area_ha': 1})
+    chave = uuid.uuid4()
+    lote = atributos.propor_em_massa(base.tecnico, [base.feicao.pk, segunda.pk], 'area_ha', 5, chave_envio=chave)
+    settings.LOTE_EDICAO_MAXIMO = 1
+    assert atributos.propor_em_massa(base.tecnico, [base.feicao.pk, segunda.pk], 'area_ha', 5, chave_envio=chave).pk == lote.pk
+    # Lote novo acima do teto segue recusado; chave reutilizada com conteúdo diferente também.
+    with pytest.raises(RecusaAtributo) as acima:
+        atributos.propor_em_massa(base.tecnico, [base.feicao.pk, segunda.pk], 'area_ha', 5, chave_envio=uuid.uuid4())
+    assert acima.value.erros == [atributos.LOTE_ACIMA.format(1)]
+    with pytest.raises(RecusaAtributo) as diferente:
+        atributos.propor_em_massa(base.tecnico, [base.feicao.pk, segunda.pk], 'area_ha', 6, chave_envio=chave)
+    assert diferente.value.erros == [atributos.CHAVE_EM_USO]
+
+
+def test_chave_do_lote_de_outra_pessoa_nao_recupera_o_lote(base):
+    # Negativo do achado 5: a recuperação vale só para o proponente; outra pessoa com a mesma chave cria o lote dela.
+    chave = uuid.uuid4()
+    lote = atributos.propor_em_massa(base.tecnico, [base.feicao.pk], 'area_ha', 5, chave_envio=chave)
+    outro = atributos.propor_em_massa(base.outra_tecnica, [base.feicao.pk], 'area_ha', 5, chave_envio=chave)
+    assert outro.pk != lote.pk
+
+
+def test_feicao_fora_do_alcance_no_lote_responde_422_sem_travar(base, monkeypatch, settings):
+    # Achado 8: a feição do lote fora do alcance da pessoa não é travada. Com outra sessão segurando a trava dela, a resposta é o
+    # 422 do lote (como inexistente), e não 409. Mutação (travar antes de checar): 409 e o teste falha.
+    settings.ATRIBUTO_ESPERA_TRAVA_MS = 200
+    dentro = threading.Event()
+    liberar = threading.Event()
+
+    def segurar():
+        try:
+            with transaction.atomic():
+                Feicao.objects.select_for_update().filter(pk=base.feicao.pk).first()
+                dentro.set()
+                liberar.wait(timeout=30)
+        finally:
+            connection.close()
+
+    segurando = threading.Thread(target=segurar)
+    segurando.start()
+    try:
+        assert dentro.wait(timeout=30)
+        with pytest.raises(RecusaAtributo) as fora:
+            atributos.propor_em_massa(base.tecnico_g1, [base.feicao.pk], 'area_ha', 12.5)
+        with pytest.raises(RecusaAtributo) as inexistente:
+            atributos.propor_em_massa(base.tecnico_g1, [999999], 'area_ha', 12.5)
+    finally:
+        liberar.set()
+        segurando.join(timeout=60)
+    assert fora.value.erros == [atributos.FEICAO_NAO_ENCONTRADA]
+    assert inexistente.value.erros == [atributos.FEICAO_NAO_ENCONTRADA]
+
+
+def test_lote_com_feicao_autorizada_sob_contencao_responde_409(base, settings):
+    # Achado 8, lado positivo: feição autorizada travada por outra sessão continua 409 (TravaOcupada) no lote.
+    settings.ATRIBUTO_ESPERA_TRAVA_MS = 200
+    dentro = threading.Event()
+    liberar = threading.Event()
+
+    def segurar():
+        try:
+            with transaction.atomic():
+                Feicao.objects.select_for_update().filter(pk=base.feicao.pk).first()
+                dentro.set()
+                liberar.wait(timeout=30)
+        finally:
+            connection.close()
+
+    segurando = threading.Thread(target=segurar)
+    segurando.start()
+    try:
+        assert dentro.wait(timeout=30)
+        with pytest.raises(atributos.TravaOcupada):
+            atributos.propor_em_massa(base.tecnico, [base.feicao.pk], 'area_ha', 12.5)
+    finally:
+        liberar.set()
+        segurando.join(timeout=60)
+
+
+def test_decisao_em_lote_tem_prazo_total_e_estoura_em_409_sem_gravar(base, monkeypatch, settings):
+    # Achado 7: cada trava espera o que sobra do prazo do lote. Orçamento 2000 ms, margem 500 ms, 500 ms gastos por trava (passo
+    # exato em binário): esperas 1500, 1000, 500; no 4º item o restante é 0 e estoura, e nada é gravado. Mutação (prazo por trava,
+    # ou sem o `restante_ms`): o 4º item tenta travar e o teste falha.
+    settings.ATRIBUTO_ESPERA_TRAVA_MS = 2000
+    feicoes = [base.feicao] + [nova_feicao(base.versao, valores={'area_ha': 1}) for _ in range(4)]
+    lote = atributos.propor_em_massa(base.tecnico, [f.pk for f in feicoes], 'area_ha', 7)
+    itens = [{'proposta_id': p['proposta_id'], 'aceitar': True} for p in atributos.propostas_do_lote(lote)]
+    relogio = {'t': 0.0}
+    esperas = []
+    real = atributos._travar
+
+    def travar_gastando(consulta, espera_ms=None):
+        esperas.append(espera_ms)
+        relogio['t'] += 0.5
+        return real(consulta, espera_ms)
+
+    monkeypatch.setattr(atributos, '_relogio_monotonico', lambda: relogio['t'])
+    monkeypatch.setattr(atributos, '_travar', travar_gastando)
+    with pytest.raises(atributos.TravaOcupada):
+        atributos.decidir_lote(base.curador, lote.pk, itens)
+    assert esperas == [1500, 1000, 500]
+    assert PropostaAtributo.objects.filter(lote_id=lote.pk, estado='validado').count() == 0
+
+
+def test_decisao_em_lote_dentro_do_prazo_grava_tudo(base, monkeypatch, settings):
+    # Caminho feliz do prazo: dois itens cabem no orçamento e o lote inteiro é validado.
+    settings.ATRIBUTO_ESPERA_TRAVA_MS = 2000
+    segunda = nova_feicao(base.versao, valores={'area_ha': 1})
+    lote = atributos.propor_em_massa(base.tecnico, [base.feicao.pk, segunda.pk], 'area_ha', 7)
+    itens = [{'proposta_id': p['proposta_id'], 'aceitar': True} for p in atributos.propostas_do_lote(lote)]
+    relogio = {'t': 0.0}
+    monkeypatch.setattr(atributos, '_relogio_monotonico', lambda: relogio['t'])
+    resultado = atributos.decidir_lote(base.curador, lote.pk, itens)
+    assert [item['estado'] for item in resultado['itens']] == ['validado', 'validado']
+
+
+def test_lote_de_decisao_com_item_fora_do_alcance_recusa_tudo(base):
+    # Negativo: quem não valida na feição do item (técnico) não decide o lote; nada muda.
+    lote = atributos.propor_em_massa(base.tecnico, [base.feicao.pk], 'area_ha', 7)
+    itens = [{'proposta_id': p['proposta_id'], 'aceitar': True} for p in atributos.propostas_do_lote(lote)]
+    with pytest.raises(LoteEdicao.DoesNotExist):
+        atributos.decidir_lote(base.tecnico_g1, lote.pk, itens)
+    assert PropostaAtributo.objects.filter(lote_id=lote.pk, estado='validado').count() == 0
+
+
+def test_concorrencia_pela_rota_responde_409_e_nao_grava_a_segunda_proposta(base, settings, monkeypatch):
+    # Achado 11: a segunda proposta chega pela rota POST enquanto a primeira sessão segura a trava: 409 com o corpo de erro,
+    # e o valor da segunda não é gravado.
+    settings.ATRIBUTO_ESPERA_TRAVA_MS = 200
+    proposta = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 12.5)
+    original = atributos._le_na_feicao
+    dentro = threading.Event()
+    liberar = threading.Event()
+    chamadas = []
+
+    def pausar_na_primeira(pessoa, feicao, nome):
+        chamadas.append(pessoa.pk)
+        if len(chamadas) == 1:
+            dentro.set()
+            liberar.wait(timeout=30)
+        return original(pessoa, feicao, nome)
+
+    monkeypatch.setattr(atributos, '_le_na_feicao', pausar_na_primeira)
+    resultado = {}
+
+    def decidir():
+        try:
+            atributos.decidir_proposta(base.curador, proposta.pk, aceitar=True)
+        finally:
+            connection.close()
+
+    def propor_pela_rota():
+        try:
+            resultado['resposta'] = _post(_url_propor(base.feicao), base.tecnico, {'nome': 'area_ha', 'valor': 20})
+        finally:
+            connection.close()
+
+    primeira = threading.Thread(target=decidir)
+    primeira.start()
+    segunda = None
+    try:
+        assert dentro.wait(timeout=30)
+        segunda = threading.Thread(target=propor_pela_rota)
+        segunda.start()
+        segunda.join(timeout=30)
+    finally:
+        liberar.set()
+        primeira.join(timeout=60)
+    resposta = resultado['resposta']
+    assert resposta.status_code == 409
+    assert resposta.json() == {'detalhe': 'recusado', 'erros': [atributos.TRAVA_OCUPADA]}
+    assert not PropostaAtributo.objects.filter(feicao=base.feicao, valor_proposto=20).exists()

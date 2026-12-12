@@ -715,3 +715,14 @@ def test_reverter_0009_com_dados_nas_tabelas_novas_passa(catalogo_da_corrida, ce
     executor = MigrationExecutor(connection)
     executor.migrate(executor.loader.graph.leaf_nodes())
     assert _tabela_existe('catalogo_esquema_camada')
+
+
+def test_opcao_legada_com_maior_que_entra_e_tag_html_ou_nul_seguem_recusados():
+    # Achado 9 da PR 172: "Área > 10" é comparação de texto, não HTML, e a importação legítima dela volta a entrar.
+    # Tag HTML e NUL seguem recusados (AGENTS §Código). Mutação (voltar a recusar `>`): o primeiro caso falha.
+    from catalogo.esquema import tem_caractere_proibido
+
+    assert 'Área > 10' in str(validar_atributos(_regra_permitidos(['Área > 10', 'Soja'])))
+    assert not tem_caractere_proibido('Área > 10') and not tem_caractere_proibido('a < b')
+    assert tem_caractere_proibido('<script>x</script>') and tem_caractere_proibido('</b>') and tem_caractere_proibido('<b')
+    assert tem_caractere_proibido('a\x00b')

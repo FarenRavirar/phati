@@ -449,7 +449,7 @@ def com_permissao_categoria(pessoa, empresa_id, *, usando=DEFAULT_DB_ALIAS):
             restaurar_categoria(consulta, anteriores)
 
 
-def exige_permissao(acao, obter_alvo=None, obter_categoria=None, listagem=False):
+def exige_permissao(acao, obter_alvo=None, obter_categoria=None, listagem=False, multialvo=False):
     """Decorador de rota: nega com `PermissionDenied` (403) antes de a rota rodar, dentro de `com_permissao`.
 
     `obter_alvo(requisicao, *args, **kwargs)` devolve o alvo da ação e `obter_categoria(...)`, a categoria do dado, se
@@ -460,6 +460,10 @@ def exige_permissao(acao, obter_alvo=None, obter_categoria=None, listagem=False)
     não chama `pode()`, porque `pode()` sem alvo só passa a plataforma. A rota filtra por `escopos_da_acao` (ou por
     serviço que o faz) e materializa a lista antes de sair do bloco; a varredura lê `listagem` e o teste negativo
     de cada listagem prova que pessoa sem concessão recebe lista vazia.
+
+    `multialvo=True` é para rota de escrita que toca várias feições (lote): mesmo bloco da ação, sem `pode()` no decorador,
+    porque o serviço checa cada alvo no nó dele e responde como inexistente quando não pode. É marca separada de `listagem`
+    (que vale só para leitura de lista, GET), para a varredura de rotas manter a regra de listagem.
     """
 
     def decorar(funcao):
@@ -470,12 +474,13 @@ def exige_permissao(acao, obter_alvo=None, obter_categoria=None, listagem=False)
             with com_permissao(requisicao.user, acao):
                 alvo = obter_alvo(requisicao, *args, **kwargs) if obter_alvo else None
                 categoria = obter_categoria(requisicao, *args, **kwargs) if obter_categoria else None
-                if not listagem and not pode(requisicao.user, acao, alvo, categoria):
+                if not (listagem or multialvo) and not pode(requisicao.user, acao, alvo, categoria):
                     raise PermissionDenied
                 return funcao(requisicao, *args, **kwargs)
 
         setattr(interna, 'acao_exigida', acao)
         setattr(interna, 'listagem', listagem)
+        setattr(interna, 'multialvo', multialvo)
         return interna
 
     return decorar

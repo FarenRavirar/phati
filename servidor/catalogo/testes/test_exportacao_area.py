@@ -211,3 +211,5 @@ def test_limite_exato_exporta_e_limite_mais_um_recusa_sem_carregar_a_versao_inte
             exportar_area(admin, estudo, 'divisao', limites=Limites(feicoes=2))
     sql = [q['sql'] for q in consultas.captured_queries if 'catalogo_feicao' in q['sql'] and 'LIMIT' in q['sql']]
     assert sql, 'a consulta de feições tem de trazer LIMIT (teto + 1)'
+    # Teto 2 vira `LIMIT 3` na consulta principal (achado 14 da PR 172): só a presença de LIMIT não basta, o valor é que prova o corte.
+    assert any(' LIMIT 3' in trecho for trecho in sql), sql
