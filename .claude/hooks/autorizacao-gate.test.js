@@ -110,10 +110,26 @@ const CASOS = [
   ['git push origin feat/x:feat/x', null],
   ['git push -f origin feat/x:feat/y', 'push-force'],
 
-  // --- BLOQUEIA: push proibido (dev, main, delete, refspec +ref ou :ref), com rtk, -u e bash -lc ---
-  ['git push --delete origin feat/x', 'push-proibido'],
-  ['git push -d origin feat/x', 'push-proibido'],
-  ['git push origin :feat/x', 'push-proibido'],
+  // --- PERGUNTA: apagar branch comum (--delete, -d, :ref), com rtk, -u e bash -lc (decisão 2026-12-11) ---
+  ['git push --delete origin feat/x', 'push-delete'],
+  ['git push -d origin feat/x', 'push-delete'],
+  ['git push origin :feat/x', 'push-delete'],
+  ['git push :feat/x', 'push-delete'],
+  ['rtk git push -u --delete origin feat/x', 'push-delete'],
+  ["bash -lc 'git push --delete origin feat/x'", 'push-delete'],
+  // Apagar branch protegida, ou apagar junto com outro motivo de negar, segue negado (push-proibido).
+  ['git push --delete origin dev', 'push-proibido'],
+  ['git push --delete origin main', 'push-proibido'],
+  ['git push origin :main', 'push-proibido'],
+  ['git push origin :refs/heads/dev', 'push-proibido'],
+  ['git push --all --delete origin feat/x', 'push-proibido'],
+  ['git push origin :feat/x +feat/y', 'push-proibido'],
+  ['git push --delete origin feat/x:dev', 'push-proibido'],
+  ['git push origin :', 'push-proibido'],
+  // Hostil: apagamento limpo colado a push para main no mesmo comando não vira pergunta.
+  ['git push origin :feat/x; git push origin main', 'push-proibido'],
+  ['git push --delete origin feat/x && git push origin dev', 'push-proibido'],
+  ['echo ok && git push --delete origin feat/x && git push -f origin feat/x', 'push-force'],
   ['git push origin +feat/x', 'push-proibido'],
   ['git push origin HEAD:main', 'push-proibido'],
   ['git push origin feat/x:refs/heads/dev', 'push-proibido'],
@@ -138,6 +154,8 @@ const CASOS = [
   [`git -C ${SPECS} push origin +main`, 'push-proibido'],
   [`git -C ${SPECS} push --all origin`, 'push-proibido'],
   [`git -C ${SPECS} push --delete origin main`, 'push-proibido'],
+  [`git -C ${SPECS} push --delete origin feat/x`, 'push-proibido'],
+  [`git -C ${SPECS} push origin :feat/x`, 'push-proibido'],
   [`git -C ${PHATI_DEV} push origin main`, 'push-proibido'],
   [`cd ${PHATI_DEV} && git push origin main`, 'push-proibido'],
   [`git -C ${SPECS} push origin main && git -C ${PHATI_DEV} push origin main`, 'push-proibido'],
@@ -245,7 +263,12 @@ const DECISOES = [
   // Push proibido segue negado, sem pergunta (o hook é a barreira; o `ask` do push saiu).
   ['git push origin main', 'deny'],
   ['rtk git push -u origin dev', 'deny'],
-  ['git push --delete origin feat/x', 'deny'],
+  // Apagar branch comum pergunta (decisão 2026-12-11); dev, main e phati-specs seguem negados.
+  ['git push --delete origin feat/x', 'ask'],
+  ['git push -d origin feat/x', 'ask'],
+  ['git push origin :feat/x', 'ask'],
+  ['git push --delete origin dev', 'deny'],
+  ['git push origin :main', 'deny'],
   ['git push origin +feat/x', 'deny'],
   ['git push origin HEAD:main', 'deny'],
   ['git push --all origin', 'deny'],

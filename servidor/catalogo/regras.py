@@ -389,12 +389,20 @@ def _teto_pares():
     return getattr(settings, 'REGRAS_TETO_PARES', TETO_PARES_PADRAO)
 
 
+def _valores_oficiais_da_linha(linha):
+    """Valores que o motor avalia: o importado, trocado pelo último validado de cada nome (`valores_validados_da_feicao`)."""
+    importado = linha['valores'] if isinstance(linha['valores'], dict) else {}
+    validados = linha['_validados'] or {}
+    return {**importado, **{nome: validado['valor'] for nome, validado in validados.items()}}
+
+
 def _carregar_feicoes(por_versao, prazo):
     """(feições, motivo de teto ou None). Confere o prazo a cada feição, antes da validação de geometria (achado CodeRabbit 5):
-    prazo esgotado devolve a lista parcial com o motivo, e `_contexto` marca a execução como transitória."""
-    linhas = Feicao.objects.filter(versao_id__in=list(por_versao)).order_by('pk').values(
-        'id', 'versao_id', 'sub_area_id', 'valores', 'geometria',
-    )
+    prazo esgotado devolve a lista parcial com o motivo, e `_contexto` marca a execução como transitória.
+    Os valores são os oficiais (último validado de cada nome, sobre o importado): o motor avalia o que a feição mostra (achado 1
+    da PR 172). Vêm na mesma consulta que lê a feição, então o instantâneo é um só."""
+    linhas = Feicao.objects.filter(versao_id__in=list(por_versao)).order_by('pk').annotate(
+        _validados=atributos.valores_validados_da_feicao()).values('id', 'versao_id', 'sub_area_id', 'valores', 'geometria', '_validados')
     feicoes = []
     for linha in linhas:
         if _agora() >= prazo:
@@ -404,8 +412,8 @@ def _carregar_feicoes(por_versao, prazo):
         geom = linha['geometria']
         feicoes.append(_Feicao(
             id=linha['id'], versao_id=linha['versao_id'], sigla=ce.sigla if ce else None,
-            camada_esperada_id=item.camada_esperada_id, sub_area_id=linha['sub_area_id'], valores=linha['valores'],
-            geom=geom, valida=geom.valid,
+            camada_esperada_id=item.camada_esperada_id, sub_area_id=linha['sub_area_id'],
+            valores=_valores_oficiais_da_linha(linha), geom=geom, valida=geom.valid,
         ))
     return feicoes, None
 

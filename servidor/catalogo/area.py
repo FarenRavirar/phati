@@ -17,7 +17,7 @@ from django.db import connection
 from django.utils.formats import number_format
 
 from catalogo.alcance import tem_acesso_integral
-from catalogo.atributos import lidos_no
+from catalogo.atributos import lidos_no, valor_oficial_json
 from catalogo.models import ESTADO_VIGENTE, Feicao, ItemRevisao
 from permissao.pode import com_permissao, escopos_da_acao, pode
 
@@ -158,10 +158,11 @@ def _cultura_do_item(pessoa, item, sub_area):
     if item.coluna_cultura not in lidos_no(pessoa, item.versao, sub_area):
         return None
     valores = set()
-    for mapa in Feicao.objects.filter(versao_id=item.versao_id, sub_area_id=sub_area.pk).values_list('valores', flat=True):
-        if not isinstance(mapa, dict):
-            continue
-        texto = _texto_do_valor(mapa.get(item.coluna_cultura))
+    # Cultura do valor oficial (último validado, ou o importado): mesma expressão do filtro e da lista (achado 2).
+    culturas = Feicao.objects.filter(versao_id=item.versao_id, sub_area_id=sub_area.pk).annotate(
+        _cultura=valor_oficial_json(item.coluna_cultura)).values_list('_cultura', flat=True)
+    for valor in culturas:
+        texto = _texto_do_valor(valor)
         if texto:
             valores.add(texto)
     if not valores:

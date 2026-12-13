@@ -74,6 +74,17 @@ def test_listagem_so_em_rota_de_leitura():
             assert operacao.methods == ['GET']
 
 
+def test_multialvo_so_em_rota_de_escrita_com_acao():
+    # Lote de edição: escrita que toca várias feições. A marca tem de vir com a ação, e nunca com GET (que é listagem).
+    marcadas = [(operacao.url_name, operacao.methods) for operacao, _ in _operacoes()
+                if getattr(operacao.view_func, 'multialvo', False)]
+    assert marcadas == [('catalogo_lote_edicao_propor', ['POST']), ('catalogo_lote_edicao_decidir', ['POST'])]
+    for operacao, _ in _operacoes():
+        if getattr(operacao.view_func, 'multialvo', False):
+            assert getattr(operacao.view_func, 'acao_exigida', None) is not None
+            assert not getattr(operacao.view_func, 'listagem', False)
+
+
 @pytest.mark.parametrize('prefixo', ['/docs', '/openapi.json'])
 def test_documentacao_automatica_do_ninja_fica_desligada(prefixo):
     from django.test import Client

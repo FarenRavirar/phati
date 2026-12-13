@@ -12,7 +12,7 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 
 from catalogo.alcance import alcance_de_feicoes, filtro_de_alcance
-from catalogo.atributos import lidos_por_no
+from catalogo.atributos import lidos_por_no, valores_oficiais
 from catalogo.ingestao import LIMITES_PADRAO
 from catalogo.models import ESTADO_VIGENTE, Estudo, Feicao, ItemRevisao
 from comum.auditoria import auditar
@@ -50,12 +50,14 @@ def _item(estudo, tipo):
     return consulta.exclude(coluna_no='').first()
 
 
-def _feature(feicao, visiveis, fonte, data):
+def _feature(feicao, visiveis, fonte, data, oficiais=None):
     """Uma feição GeoJSON em WGS 84 (RFC 7946 §4), no molde da prévia de publicação (`catalogo/publicacao.py`).
 
-    `fonte` e `data` não podem ser sobrescritos pelo arquivo.
+    `fonte` e `data` não podem ser sobrescritos pelo arquivo. `oficiais`: {nome: valor} do último validado da feição, que
+    vale sobre o importado (achado 2); sem validado, sai o importado.
     """
     valores = feicao.valores if isinstance(feicao.valores, dict) else {}
+    valores = {**valores, **(oficiais or {})}
     atributos = {chave: valor for chave, valor in valores.items() if chave in visiveis}
     atributos['fonte'] = fonte
     atributos['data'] = data
@@ -84,14 +86,18 @@ def exportar_area(pessoa, estudo, tipo, limites=LIMITES_PADRAO):
         if item is not None:
             versao = item.versao
             alcance = alcance_de_feicoes(pessoa, estudo.fazenda)
-            feicoes = Feicao.objects.filter(versao=versao).filter(filtro_de_alcance(alcance)).order_by('pk')
-            total = feicoes.count()
-            if total > limites.feicoes:
+            # Carrega no máximo o teto + 1: se vier mais, recusa sem trazer a versão inteira para a memória.
+            feicoes = list(Feicao.objects.filter(versao=versao).filter(filtro_de_alcance(alcance)).order_by('pk')[:limites.feicoes + 1])
+            if len(feicoes) > limites.feicoes:
                 raise RecusaExportacao([f'exportação acima do limite de {limites.feicoes} feições'], codigo='teto')
             # 017 R34: coluna restrita que a pessoa não lê no nó da feição não sai na exportação, junto com a marca `visivel`.
             lidos = lidos_por_no(pessoa, versao)
             data = versao.data_referencia.isoformat() if versao.data_referencia else None
-            features = [_feature(feicao, lidos.get(feicao.sub_area_id, frozenset()), versao.origem, data) for feicao in feicoes]
+            # Valor oficial (achado 2): um validado por feição e atributo, em lote, só das feições exportadas (do alcance).
+            oficiais = valores_oficiais(feicao_ids=[feicao.pk for feicao in feicoes])
+            features = [_feature(feicao, lidos.get(feicao.sub_area_id, frozenset()), versao.origem, data,
+                                 {nome: validado.valor for nome, validado in oficiais.get(feicao.pk, {}).items()})
+                        for feicao in feicoes]
         # R16: exportação atendida audita sempre, inclusive com 0 feições.
         auditar('dados_exportados', pessoa, estudo, estudo.empresa_id,
                 {'quantidade': len(features), 'formato': 'geojson', 'tipo': tipo})

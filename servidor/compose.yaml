@@ -51,6 +51,8 @@ x-app: &app
     PHATI_ANEXO_PRAZO_SEGUNDOS: ${PHATI_ANEXO_PRAZO_SEGUNDOS:-}
     PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS: ${PHATI_ANEXO_IDADE_MINIMA_SEGUNDOS:-}
     PHATI_ANEXO_ESPERA_TRAVA_MS: ${PHATI_ANEXO_ESPERA_TRAVA_MS:-}
+    PHATI_ATRIBUTO_ESPERA_TRAVA_MS: ${PHATI_ATRIBUTO_ESPERA_TRAVA_MS:-}
+    PHATI_LOTE_EDICAO_MAXIMO: ${PHATI_LOTE_EDICAO_MAXIMO:-}
     PHATI_CONVITE_PISO_MS: ${PHATI_CONVITE_PISO_MS:-}  # piso de tempo do convite por CPF (permissao/convite.py); vazio = 500 ms
   volumes:
     - pacotes:${PHATI_PACOTES_DIR:-/pacotes}  # versões do pacote offline (004b); sem volume sumiriam a cada recriação do contêiner

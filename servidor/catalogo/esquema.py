@@ -82,8 +82,21 @@ def _campos_basicos(bruto, indice, erros):
     return nome, rotulo, tipo, obrigatoriedade, unidade
 
 
+# Texto que vira valor ou rótulo exibido não leva NUL (o PostgreSQL recusa NUL em text e jsonb) nem tag HTML completa
+# (`<` seguido de letra, `/`, `!` ou `?` e fechado por `>`). AGENTS §Código manda sanitizar HTML antes de persistir ou
+# renderizar; aqui só a tag completa é recusada, e a renderização escapa o texto. Comparação sem fechamento é texto simples
+# e volta a entrar: "Área > 10", "a < b" e "x<y" (achados 9 e 11 da PR 172, rodada 2026-12-12). Regra única: o domínio do
+# esquema e o valor de escolha em `catalogo/atributos.py` usam esta função.
+_TAG_HTML = re.compile(r'<[A-Za-z/!?][^<>]*>')  # "x<y" e "a < b" não têm ">": são comparação, não tag
+
+
+def tem_caractere_proibido(texto):
+    return '\x00' in texto or _TAG_HTML.search(texto) is not None
+
+
 def _dominio_valido(dominio):
-    return isinstance(dominio, list) and bool(dominio) and all(isinstance(v, str) and v.strip() for v in dominio)
+    return (isinstance(dominio, list) and bool(dominio)
+            and all(isinstance(v, str) and v.strip() and not tem_caractere_proibido(v) for v in dominio))
 
 
 def _validar_dominio(dominio, tipo, indice, erros):
