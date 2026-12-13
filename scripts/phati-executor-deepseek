@@ -224,7 +224,7 @@ else
   fi
 fi
 # opencode run desta versão (v2.4.6, medido) não tem --dir: o diretório vem do cwd (systemd usa WorkingDirectory).
-comando=("$BIN" run --format json --agent build --model "$MODELO" "$prompt")
+comando=("$BIN" --standalone run --format json --agent build --model "$MODELO" "$prompt")
 cd -- "$alvo"
 # Cria a saída antes do processo em segundo plano: a vigia lê o tamanho dos arquivos e não pode correr antes da redireção.
 : >"$JSON_FILE"; : >"$STDERR_FILE"

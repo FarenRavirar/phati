@@ -30,7 +30,7 @@ from django.utils import timezone
 from psycopg import sql
 
 from catalogo.alcance import versoes_visiveis
-from catalogo.esquema import tem_caractere_proibido
+from catalogo.esquema import _erros_de_atributo, tem_caractere_proibido
 from catalogo.models import (ESTADOS_PROPOSTA_ABERTA, AtributoVersao, Feicao, ItemRevisao, LoteEdicao, MarcaAtributo,
                              PropostaAtributo, ValorAtributoValidado)
 from catalogo.padroes_pessoais import casa_algum_padrao, padroes_vivos
@@ -72,6 +72,31 @@ MARGEM_PRAZO_LOTE_MS = settings.MARGEM_PRAZO_LOTE_MS
 def _relogio_monotonico():
     """Relógio do prazo do lote; função própria para o teste trocar por um relógio falso."""
     return time.monotonic()
+
+
+def _margem_do_prazo():
+    """Margem para concluir e desfazer a transação: no máximo a margem configurada, e nunca mais que metade do orçamento.
+    Com a margem fixa, o menor valor aceito de `ATRIBUTO_ESPERA_TRAVA_MS` (501 ms) deixaria 1 ms de prazo e a primeira
+    decisão sem contenção recusaria só porque o relógio avançou (achado da revisão da PR 172)."""
+    return min(MARGEM_PRAZO_LOTE_MS, settings.ATRIBUTO_ESPERA_TRAVA_MS // 2)
+
+
+def _prazo_do_lote(inicio):
+    """Prazo absoluto (relógio monotônico) do lote: início mais o orçamento, menos a margem para gravar e responder. Um prazo
+    absoluto, e não um `espera_ms` fixo, porque cada aquisição (feição, empresa, fazenda, sub-áreas) desconta o que as
+    anteriores gastaram (achado da revisão da PR 172)."""
+    return inicio + (settings.ATRIBUTO_ESPERA_TRAVA_MS - _margem_do_prazo()) / 1000
+
+
+def _restante_ms(prazo):
+    """Milissegundos que sobram até o prazo absoluto; negativo quando ele já passou. `_travar` recusa abaixo de 1 ms."""
+    return (prazo - _relogio_monotonico()) * 1000
+
+
+def _espera_da_trava(prazo):
+    """Espera (ms) desta aquisição, pelo prazo absoluto do lote; sem prazo (operação avulsa), `None` mantém o teto da
+    configuração. O restante é recalculado a cada chamada, então a soma das travas não passa do orçamento."""
+    return None if prazo is None else int(_restante_ms(prazo))
 
 
 # ---------------------------------------------------------------- valor oficial na leitura (achado 2 da PR 172, decisão do mantenedor)
@@ -369,26 +394,29 @@ class _TravaCompartilhada:
             yield from cursor.fetchall()
 
 
-def _travar_cadeia(feicoes, espera_ms=None):
+def _travar_cadeia(feicoes, prazo=None):
     """Trava compartilhada (`FOR SHARE`) da cadeia de escopo das feições: empresa, fazenda e sub-áreas com ancestrais, nessa
     ordem. O arquivamento trava as mesmas linhas com `FOR NO KEY UPDATE` (`territorio/cadastro.py`, `_travar_arvore`): a
-    gravação espera o arquivamento em curso e depois lê o estado confirmado. Gravações concorrentes não se bloqueiam entre si."""
+    gravação espera o arquivamento em curso e depois lê o estado confirmado. Gravações concorrentes não se bloqueiam entre si.
+    `prazo` (absoluto, do lote): antes de cada aquisição o restante é recalculado; sem ele, cada trava usa o teto da
+    configuração, como antes."""
     empresas = sorted({feicao.empresa_id for feicao in feicoes})
     fazendas = sorted({feicao.fazenda_id for feicao in feicoes})
     sub_areas = sorted({pk for feicao in feicoes if feicao.sub_area_id is not None for pk in _caminho_da_sub_area(feicao.sub_area)})
     for modelo, ids in ((Empresa, empresas), (Fazenda, fazendas), (SubArea, sub_areas)):
         if ids:
-            _travar(_TravaCompartilhada(modelo, ids), espera_ms)
+            _travar(_TravaCompartilhada(modelo, ids), _espera_da_trava(prazo))
 
 
 def _caminho_da_sub_area(sub_area):
     return [int(pk) for pk in sub_area.caminho.split('/') if pk] + [sub_area.pk]
 
 
-def _confere_alcance_travado(pessoa, acao, feicoes, espera_ms=None):
+def _confere_alcance_travado(pessoa, acao, feicoes, prazo=None):
     """Revalida o alcance depois de travar as feições e a cadeia de escopo. A checagem anterior à trava não faz alvo negado
-    esperar; esta é a que vale para a gravação, porque o arquivamento pode ter confirmado enquanto a feição estava em espera."""
-    _travar_cadeia(feicoes, espera_ms)
+    esperar; esta é a que vale para a gravação, porque o arquivamento pode ter confirmado enquanto a feição estava em espera.
+    `prazo`: o absoluto do lote, repassado para a cadeia recalcular o restante a cada aquisição."""
+    _travar_cadeia(feicoes, prazo)
     return all(_pode_na_feicao(pessoa, acao, feicao) for feicao in feicoes)
 
 
@@ -454,12 +482,22 @@ def _escolha(valor, esquema):
 
 def _valor_do_tipo(atributo, valor):
     """Valor pronto para gravar e erros, pelo tipo do atributo da versão. Atributo somente leitura recusa antes de olhar o valor.
-    Ausente (`None`) não vira padrão (ausente ≠ zero). Faixa e domínio vêm do atributo esperado quando a versão tem esquema."""
+    Ausente (`None`) não vira padrão (ausente ≠ zero). Depois do tipo, o que o esquema manda (formato, faixa, domínio e
+    obrigatoriedade) fecha pela mesma validação da importação (`esquema._erros_de_atributo`): a edição individual e a em massa
+    recusam o mesmo valor que a publicação recusaria (achado da revisão da PR 172)."""
     esquema = atributo.esquema_atributo
     if esquema is not None and esquema.somente_leitura:
         return None, [ATRIBUTO_SOMENTE_LEITURA]
     if valor is None:
         return None, ['valor não informado']
+    pronto, erros = _valor_por_tipo(atributo, valor, esquema)
+    if erros:
+        return None, erros
+    return pronto, _erros_do_esquema(esquema, pronto)
+
+
+def _valor_por_tipo(atributo, valor, esquema):
+    """Conversão pelo tipo do atributo da versão. A checagem do esquema fica em `_valor_do_tipo`, depois da conversão."""
     tipo = atributo.tipo
     if tipo == 'texto':
         return _texto_livre(valor, 'texto')
@@ -477,15 +515,40 @@ def _valor_do_tipo(atributo, valor):
     return None, ['atributo sem tipo definido: edição indisponível']
 
 
+def _erros_do_esquema(esquema, valor_pronto):
+    """Formato, faixa, domínio e obrigatoriedade do atributo esperado, pela mesma regra da importação
+    (`esquema._erros_de_atributo`). Sem esquema, nada a conferir; o tipo já foi conferido antes daqui."""
+    if esquema is None:
+        return []
+    return _erros_de_atributo(esquema, {esquema.nome: valor_pronto}, 1)
+
+
+def _forma_canonica(valor):
+    """Número na representação decimal canônica (`Decimal` a partir do texto), para comparar o valor lido do JSONB com o
+    pronto. O inteiro não passa por `float`: acima de 2**53 o float arredonda e dois valores diferentes virariam iguais.
+    Booleano, texto e o resto voltam como estão (bool não é número aqui)."""
+    if isinstance(valor, bool) or not isinstance(valor, (int, float, Decimal)):
+        return valor
+    return Decimal(str(valor))
+
+
+def _mesmo_valor(gravado, novo):
+    """Mesmo valor entre o que voltou do JSONB e o pronto para gravar: número compara pela forma decimal (`12`, `12.0` e
+    `Decimal('12')` são o mesmo valor); o resto, por igualdade. A chave de envio repetida com valor diferente segue
+    recusada (CHAVE_EM_USO)."""
+    return _forma_canonica(gravado) == _forma_canonica(novo)
+
+
 def propor_valor(pessoa, feicao_id, nome, valor, *, chave_envio=None):
     """Proposta nova de valor para `nome` na feição (R36, R37). Exige `propor_alteracao_atributo` no nó. Com proposta aberta
     no mesmo atributo, a nova e a anterior viram `conflito` (nenhuma sobrescreve). A chave de envio repetida pela mesma
     pessoa devolve a proposta gravada, sem linha nova."""
     _confere_nome(nome)
     feicao = feicao_da_pessoa(pessoa, ACAO_PROPOR, feicao_id)
+    prazo = _prazo_do_lote(_relogio_monotonico())  # antes da primeira trava; cada uma espera só o que sobra (achado da PR 172)
     with transaction.atomic():
-        _travar(Feicao.objects.select_for_update().filter(pk=feicao.pk))  # ALTO-3: travada até o fim da gravação
-        if not _confere_alcance_travado(pessoa, ACAO_PROPOR, [feicao]):
+        _travar(Feicao.objects.select_for_update().filter(pk=feicao.pk), _espera_da_trava(prazo))  # ALTO-3: travada até o fim
+        if not _confere_alcance_travado(pessoa, ACAO_PROPOR, [feicao], prazo):
             raise Feicao.DoesNotExist()
         atributo = _le_na_feicao(pessoa, feicao, nome)
         if atributo is None:
@@ -497,7 +560,8 @@ def propor_valor(pessoa, feicao_id, nome, valor, *, chave_envio=None):
             ja_gravada = PropostaAtributo.objects.filter(empresa_id=feicao.empresa_id, chave_envio=chave_envio,
                                                          proposto_por_id=pessoa.pk).first()
             if ja_gravada is not None:  # reenvio idêntico devolve a gravada; a mesma chave para outra operação recusa
-                if ja_gravada.feicao_id == feicao.pk and ja_gravada.nome_atributo == nome and ja_gravada.valor_proposto == valor_pronto:
+                if (ja_gravada.feicao_id == feicao.pk and ja_gravada.nome_atributo == nome
+                        and _mesmo_valor(ja_gravada.valor_proposto, valor_pronto)):
                     return ja_gravada
                 raise RecusaAtributo([CHAVE_EM_USO])
         proposta = _gravar_proposta(pessoa, feicao, nome, valor_pronto, chave_envio=chave_envio)
@@ -540,18 +604,19 @@ def _pode_na_feicao(pessoa, acao, feicao):
     return pode(pessoa, acao, alvo_da_feicao(feicao))
 
 
-def _feicoes_do_lote(pessoa, acao, ids):
+def _feicoes_do_lote(pessoa, acao, ids, prazo=None):
     """Feições do lote. Lê sem trava e checa o alcance; só então trava (`SELECT FOR UPDATE OF feição`, ALTO-3) as autorizadas
     (achado 8 da PR 172). Inexistente ou fora do alcance: o lote inteiro é recusado com a mesma mensagem (R49, C5), sem
-    trava nem 409 para quem não pode ver a feição. Feição de outra camada: recusa do lote."""
+    trava nem 409 para quem não pode ver a feição. Feição de outra camada: recusa do lote. `prazo`: o absoluto do lote,
+    repassado às travas e à cadeia de escopo (achado da revisão da PR 172)."""
     lidas = list(Feicao.objects.select_related('sub_area', 'fazenda', 'versao__camada').filter(pk__in=ids))
     if len(lidas) != len(ids) or not all(_pode_na_feicao(pessoa, acao, feicao) for feicao in lidas):
         raise RecusaAtributo([FEICAO_NAO_ENCONTRADA])
     feicoes = _travar(Feicao.objects.select_related('sub_area', 'fazenda', 'versao__camada').select_for_update(of=('self',))
-                      .filter(pk__in=[feicao.pk for feicao in lidas]).order_by('pk'))
+                      .filter(pk__in=[feicao.pk for feicao in lidas]).order_by('pk'), _espera_da_trava(prazo))
     if len(feicoes) != len(ids):  # apagada entre a leitura e a trava: como inexistente
         raise RecusaAtributo([FEICAO_NAO_ENCONTRADA])
-    if not _confere_alcance_travado(pessoa, acao, feicoes):  # arquivada enquanto esperava a trava: como fora do alcance
+    if not _confere_alcance_travado(pessoa, acao, feicoes, prazo):  # arquivada enquanto esperava: fora do alcance
         raise RecusaAtributo([FEICAO_NAO_ENCONTRADA])
     if len({feicao.versao_id for feicao in feicoes}) != 1:
         raise RecusaAtributo([LOTE_MISTO])
@@ -566,25 +631,43 @@ def _confere_forma_do_lote(ids):
         raise RecusaAtributo([LOTE_REPETIDO])
 
 
+def _atributo_lido_no_lote(pessoa, feicoes, nome):
+    """Atributo visível `nome` da versão (definição e restrições carregadas uma vez, não por feição) que `pessoa` lê em cada
+    nó distinto do lote; None quando não existe/está oculto ou algum nó não lê. As feições do lote compartilham a versão
+    (`_feicoes_do_lote`), então o atributo é um só; a leitura continua decidida por nó (C5, R49b)."""
+    versao = feicoes[0].versao
+    atributo = AtributoVersao.objects.select_related('esquema_atributo').filter(
+        versao=versao, nome=nome, visivel=True).first()
+    if atributo is None:
+        return None
+    restricoes = _restricoes_de(versao.empresa_id, _camadas_esperadas_da_versao(versao), [nome])
+    lidos_por_no = {}
+    for feicao in feicoes:
+        chave = feicao.sub_area_id
+        if chave not in lidos_por_no:
+            lidos_por_no[chave] = _lidos(pessoa, versao.empresa_id, feicao.fazenda_id, feicao.sub_area, restricoes)
+        if nome not in lidos_por_no[chave]:
+            return None
+    return atributo
+
+
 def _valor_do_lote(pessoa, feicoes, nome, valor):
     """Valor pronto do lote. O atributo tem de ser lido por `pessoa` em cada feição (C5, R49b: restrito sem categoria no nó de
-    uma delas derruba o lote) e o valor tem de passar no tipo do atributo da primeira feição."""
-    atributos_lidos = []
-    for feicao in feicoes:
-        atributo = _le_na_feicao(pessoa, feicao, nome)
-        if atributo is None:
-            raise RecusaAtributo([NAO_ENCONTRADO])
-        atributos_lidos.append(atributo)
-    valor_pronto, erros = _valor_do_tipo(atributos_lidos[0], valor)
+    uma delas derruba o lote) e o valor tem de passar no tipo do atributo da versão."""
+    atributo = _atributo_lido_no_lote(pessoa, feicoes, nome)
+    if atributo is None:
+        raise RecusaAtributo([NAO_ENCONTRADO])
+    valor_pronto, erros = _valor_do_tipo(atributo, valor)
     if erros:
         raise RecusaAtributo(erros)
     return valor_pronto
 
 
-def _recupera_lote(pessoa, ja_gravado, ids, nome, valor):
+def _recupera_lote(pessoa, ja_gravado, ids, nome, valor, prazo=None):
     """Reenvio com chave já usada pela pessoa: devolve o lote gravado se o pedido é o mesmo, mesmo com o teto reduzido depois
-    da gravação (achado 5 da PR 172). Autorização e alcance são checados antes; lote diferente recusa (CHAVE_EM_USO)."""
-    feicoes = _feicoes_do_lote(pessoa, ACAO_PROPOR, ids)
+    da gravação (achado 5 da PR 172). Autorização e alcance são checados antes; lote diferente recusa (CHAVE_EM_USO).
+    `prazo`: o absoluto do lote, repassado às travas."""
+    feicoes = _feicoes_do_lote(pessoa, ACAO_PROPOR, ids, prazo)
     valor_pronto = _valor_do_lote(pessoa, feicoes, nome, valor)
     if _mesmo_lote(ja_gravado, feicoes, nome, valor_pronto):
         return ja_gravado
@@ -628,14 +711,15 @@ def propor_em_massa(pessoa, feicao_ids, nome, valor, *, chave_envio=None):
         raise Feicao.DoesNotExist()
     _confere_forma_do_lote(ids)
     _confere_nome(nome)
+    prazo = _prazo_do_lote(_relogio_monotonico())  # antes da primeira trava; cada uma espera só o que sobra (achado da PR 172)
     with transaction.atomic():
         if chave_envio is not None:
             ja_gravado = _lote_da_chave(pessoa, chave_envio, ids)
             if ja_gravado is not None:
-                return _recupera_lote(pessoa, ja_gravado, ids, nome, valor)
+                return _recupera_lote(pessoa, ja_gravado, ids, nome, valor, prazo)
         if len(ids) > settings.LOTE_EDICAO_MAXIMO:
             raise RecusaAtributo([LOTE_ACIMA.format(settings.LOTE_EDICAO_MAXIMO)])
-        feicoes = _feicoes_do_lote(pessoa, ACAO_PROPOR, ids)
+        feicoes = _feicoes_do_lote(pessoa, ACAO_PROPOR, ids, prazo)
         valor_pronto = _valor_do_lote(pessoa, feicoes, nome, valor)
         return _cria_lote(pessoa, feicoes, nome, valor_pronto, chave_envio)
 
@@ -660,7 +744,7 @@ def _mesmo_lote(lote, feicoes, nome, valor):
     """Reenvio idêntico: o lote gravado tem as mesmas feições, o mesmo atributo e o mesmo valor normalizado."""
     gravadas = list(PropostaAtributo.objects.filter(lote_id=lote.pk).values_list('feicao_id', 'nome_atributo', 'valor_proposto'))
     return (lote.nome_atributo == nome and {feicao for feicao, _, _ in gravadas} == {feicao.pk for feicao in feicoes}
-            and all(nome_gravado == nome and valor_gravado == valor for _, nome_gravado, valor_gravado in gravadas))
+            and all(nome_gravado == nome and _mesmo_valor(valor_gravado, valor) for _, nome_gravado, valor_gravado in gravadas))
 
 
 def propostas_do_lote(lote):
@@ -673,22 +757,24 @@ def decidir_proposta(pessoa, proposta_id, *, aceitar, justificativa='', em_lote=
     """Valida (`aceitar=True`) ou recusa a proposta (R36, R37, C5). Exige `validar_atributo` no nó. Quem propôs não decide a
     própria proposta (422). Proposta já decidida devolve a decisão gravada, sem gravar de novo (ALTO-3). Validar grava o valor
     oficial e recusa as outras propostas abertas do mesmo atributo. `em_lote`: item em conflito não entra na aceitação e
-    fica pendente, devolvido como está (R48); a checagem de quem propôs vale antes disso."""
-    return _decidir(pessoa, proposta_id, aceitar=aceitar, justificativa=justificativa, em_lote=em_lote)[0]
+    fica pendente, devolvido como está (R48); a checagem de quem propôs vale antes disso. O prazo monotônico começa antes da
+    primeira trava, como no lote (achado da revisão da PR 172)."""
+    return _decidir(pessoa, proposta_id, aceitar=aceitar, justificativa=justificativa, em_lote=em_lote,
+                    prazo=_prazo_do_lote(_relogio_monotonico()))[0]
 
 
-def _decidir(pessoa, proposta_id, *, aceitar, justificativa='', em_lote=False, espera_ms=None):
+def _decidir(pessoa, proposta_id, *, aceitar, justificativa='', em_lote=False, prazo=None):
     """Corpo de `decidir_proposta`. Devolve (proposta, decidiu): `decidiu` é falso quando a proposta já estava decidida ou ficou
-    em conflito no lote (pendente), para o lote contar só o que gravou. `espera_ms`: teto da espera pela trava (o lote passa
-    o que sobra do prazo total)."""
+    em conflito no lote (pendente), para o lote contar só o que gravou. `prazo`: o absoluto do lote; antes de cada aquisição
+    (a feição e cada linha da cadeia de escopo) o restante é recalculado, para a soma não passar do orçamento total."""
     proposta = PropostaAtributo.objects.select_related('feicao__sub_area', 'feicao__fazenda', 'feicao__versao__camada').filter(
         pk=proposta_id).first()
     if proposta is None:
         raise PropostaAtributo.DoesNotExist()
     feicao = feicao_da_pessoa(pessoa, ACAO_VALIDAR, proposta.feicao_id)
     with transaction.atomic():
-        _travar(Feicao.objects.select_for_update().filter(pk=feicao.pk), espera_ms)  # ALTO-3: a decisão trava antes de ler o estado
-        if not _confere_alcance_travado(pessoa, ACAO_VALIDAR, [feicao], espera_ms):
+        _travar(Feicao.objects.select_for_update().filter(pk=feicao.pk), _espera_da_trava(prazo))  # ALTO-3: decide depois de travar
+        if not _confere_alcance_travado(pessoa, ACAO_VALIDAR, [feicao], prazo):
             raise Feicao.DoesNotExist()  # arquivada enquanto esperava a trava: a decisão não grava (como fora do alcance)
         proposta.refresh_from_db()
         if proposta.estado not in ESTADOS_PROPOSTA_ABERTA:
@@ -763,18 +849,17 @@ def _lote_e_propostas_do_lote(pessoa, lote_id, itens):
     return lote, propostas
 
 
-def _decidir_itens_do_lote(pessoa, ordem, inicio):
-    """Decide os itens já ordenados por feição (ALTO-3), dentro da transação do lote. O prazo total (achado 7) sai de `inicio`:
-    cada trava espera só o que sobrou, menos a margem para gravar e responder. Devolve (resultados, decididas, conflitos)."""
+def _decidir_itens_do_lote(pessoa, ordem, prazo):
+    """Decide os itens já ordenados por feição (ALTO-3), dentro da transação do lote. `prazo` é o absoluto do lote (achado 7):
+    cada item e cada trava dentro dele esperam só o que sobrou dele, recalculado antes da aquisição. Devolve (resultados,
+    decididas, conflitos)."""
     resultados, decididas, conflitos = [], [], []
     for item in ordem:
-        restante_ms = settings.ATRIBUTO_ESPERA_TRAVA_MS - (_relogio_monotonico() - inicio) * 1000 - MARGEM_PRAZO_LOTE_MS
-        if restante_ms < 1:  # menos de 1 ms de orçamento: recusa, sem travar (0 no PostgreSQL seria sem limite)
+        if _restante_ms(prazo) < 1:  # menos de 1 ms de orçamento: recusa, sem travar (0 no PostgreSQL seria sem limite)
             raise TravaOcupada()
         try:
             decidida, decidiu = _decidir(pessoa, item['proposta_id'], aceitar=item['aceitar'],
-                                         justificativa=item.get('justificativa', ''), em_lote=True,
-                                         espera_ms=int(restante_ms))
+                                         justificativa=item.get('justificativa', ''), em_lote=True, prazo=prazo)
         except Feicao.DoesNotExist:  # fora do alcance ou inexistente: o item não existe para quem decide (sem vazar existência)
             raise RecusaAtributo([ITEM_FORA_DO_LOTE])
         resultados.append({'proposta_id': decidida.pk, 'estado': decidida.estado})
@@ -793,9 +878,9 @@ def decidir_lote(pessoa, lote_id, itens):
     devolve a decisão gravada."""
     lote, propostas = _lote_e_propostas_do_lote(pessoa, lote_id, itens)
     ordem = sorted(itens, key=lambda item: (propostas[item['proposta_id']].feicao_id, item['proposta_id']))
-    inicio = _relogio_monotonico()
+    prazo = _prazo_do_lote(_relogio_monotonico())
     with transaction.atomic():
-        resultados, decididas, conflitos = _decidir_itens_do_lote(pessoa, ordem, inicio)
+        resultados, decididas, conflitos = _decidir_itens_do_lote(pessoa, ordem, prazo)
         if decididas:  # lote sem decisão gravada (tudo já decidido ou em conflito) não gera evento
             auditar('lote_decidido', pessoa=pessoa, alvo=lote, empresa_id=lote.empresa_id,
                     detalhes={'lote_id': lote.pk, 'contagem': len(decididas), 'conflitos': len(conflitos),

@@ -131,6 +131,15 @@ test('adaptador marca o processo do hook como caminho do executor', () => {
   }
 });
 
+// Caso negativo (2026-12-13): o DeepSeek lê arquivo pelo gate de Read; leitura de .env é negada
+// mesmo sem arquivo existir. Fixture só de caminho, nunca conteúdo. Barreira: este teste.
+test('Read de arquivo .env é negado pelo segredos-gate no caminho do executor (fixture sem conteúdo)', () => {
+  const caminho = path.join(os.tmpdir(), 'phati-fixture-sintetico', '.env');
+  const veredito = adaptar(entrada('Read', { file_path: caminho }));
+  assert.equal(veredito.decisao, 'deny');
+  assert.match(String(veredito.motivo || ''), /segredo/);
+});
+
 test('payload inválido falha fechado', () => {
   assert.equal(adaptar(null).decisao, 'deny');
   const processo = execFileSync('node', [path.join(__dirname, 'codex-pretooluse.js')], { input: '{', encoding: 'utf8' });

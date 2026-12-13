@@ -11,6 +11,7 @@ import json
 import threading
 import time
 import uuid
+from decimal import Decimal
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
@@ -517,6 +518,28 @@ def _somente_leitura(base, nome):
     base.versao.atributos.filter(nome=nome).update(esquema_atributo=esperado)
 
 
+def _com_formato(base, nome, formato):
+    """Atributo de texto da versão ligado a um `AtributoEsperado` com máscara (`formato`), para a regra do esquema valer."""
+    esperada = CamadaEsperada.objects.create(tema=base.estudo.tema, empresa=base.cenario.x, sigla='FMT', nome='Formato',
+                                             geometrias=['poligono'], obrigatoriedade='opcional', ordem_cadastro=8, ordem_desenho=8)
+    esquema = EsquemaCamada.objects.create(empresa=base.cenario.x, camada_esperada=esperada, versao=1)
+    esperado = AtributoEsperado.objects.create(esquema=esquema, empresa=base.cenario.x, nome=nome, rotulo='Formato',
+                                               tipo='texto', formato=formato)
+    base.versao.atributos.filter(nome=nome).update(esquema_atributo=esperado)
+
+
+def test_formato_do_esquema_e_conferido_na_edicao_individual(base):
+    # Achado: o formato AA-000 do esquema não era conferido na proposta, e qualquer texto entrava. A edição usa a validação
+    # do esquema (`esquema._erros_de_atributo`), a mesma da importação; o valor fora da máscara recusa sem gravar.
+    _atributo(base.versao, 'codigo', 'texto')
+    _com_formato(base, 'codigo', 'AA-000')
+    with pytest.raises(RecusaAtributo) as recusa:
+        atributos.propor_valor(base.tecnico, base.feicao.pk, 'codigo', 'invalido')
+    assert recusa.value.erros == ['linha 1: codigo: formato diferente do esquema']
+    assert not PropostaAtributo.objects.exists()
+    assert atributos.propor_valor(base.tecnico, base.feicao.pk, 'codigo', 'AB-123').valor_proposto == 'AB-123'
+
+
 def test_atributo_somente_leitura_recusa_a_proposta_antes_de_olhar_o_valor(base):
     _somente_leitura(base, 'area_ha')
     with pytest.raises(RecusaAtributo) as recusa:
@@ -626,8 +649,10 @@ def test_estado_decidido_exige_quando_no_banco(base):
         PropostaAtributo.objects.filter(pk=pendente.pk).update(decidido_em=None)  # aberta sem data: permitido
     decidida = atributos.propor_valor(base.tecnico, base.feicao.pk, 'area_ha', 13)
     atributos.decidir_proposta(base.curador, decidida.pk, aceitar=True)
-    with pytest.raises(IntegrityError), transaction.atomic():
-        PropostaAtributo.objects.filter(pk=decidida.pk).update(decidido_em=None)
+    consulta = PropostaAtributo.objects.filter(pk=decidida.pk)
+    with transaction.atomic():
+        with pytest.raises(IntegrityError):
+            consulta.update(decidido_em=None)
 
 
 def test_chave_de_envio_por_proponente_e_colisao_recusa_sem_erro_interno(base):
@@ -648,6 +673,26 @@ def test_chave_de_envio_por_proponente_e_colisao_recusa_sem_erro_interno(base):
     segunda = atributos.propor_valor(base.outra_tecnica, base.feicao.pk, 'area_ha', 12.5, chave_envio=chave)
     assert segunda.pk != primeira.pk
     assert segunda.proposto_por_id == base.outra_tecnica.pk
+
+
+def test_mesmo_valor_com_1e23_e_inteiro_vindo_do_jsonb_nao_colapsa_no_float(base, settings):
+    # Regressão: 1e23 enviado como float é gravado no JSONB e volta como inteiro (10**23). A comparação do reenvio é decimal:
+    # 1e23 e 10**23 são o mesmo valor, mas 10**23 + 1 não é. Mutação: converter o inteiro para float em `_forma_canonica`
+    # colapsa 10**23 e 10**23 + 1 no mesmo float 1e23, e a recusa do valor diferente deixa de acontecer.
+    settings.LOTE_EDICAO_MAXIMO = 10
+    assert atributos._mesmo_valor(1e23, 10**23) is True
+    assert atributos._mesmo_valor(10**23, 1e23) is True
+    assert atributos._mesmo_valor(1e23, 10**23 - 1) is False  # 10**23 - 1 colapsa em float 1e23
+    assert atributos._mesmo_valor(Decimal('1e23'), 10**23) is True
+    chave = uuid.uuid4()
+    lote = atributos.propor_em_massa(base.tecnico, [base.feicao.pk], 'area_ha', 1e23, chave_envio=chave)
+    gravado = PropostaAtributo.objects.get(lote_id=lote.pk).valor_proposto
+    assert gravado == 10**23  # o JSONB devolveu o inteiro do 1e23 enviado
+    assert atributos.propor_em_massa(base.tecnico, [base.feicao.pk], 'area_ha', 1e23, chave_envio=chave).pk == lote.pk
+    PropostaAtributo.objects.filter(lote_id=lote.pk).update(valor_proposto=10**23 - 1)  # outro inteiro, exato no JSONB
+    with pytest.raises(RecusaAtributo) as outro:
+        atributos.propor_em_massa(base.tecnico, [base.feicao.pk], 'area_ha', 1e23, chave_envio=chave)
+    assert outro.value.erros == [atributos.CHAVE_EM_USO]
 
 
 def test_historico_de_versao_em_analise_sem_a_acao_responde_como_inexistente(base):
@@ -1016,6 +1061,31 @@ def test_decisao_em_lote_tem_prazo_total_e_estoura_em_409_sem_gravar(base, monke
     assert PropostaAtributo.objects.filter(lote_id=lote.pk, estado='validado').count() == 0
 
 
+def test_prazo_do_lote_recalcula_o_restante_entre_a_feicao_e_cada_trava_da_cadeia(base, monkeypatch, settings):
+    # O orçamento é um prazo absoluto: cada aquisição (feição, empresa, fazenda) desconta o que as anteriores gastaram. Com
+    # 2000 ms de orçamento, 500 ms de margem e 500 ms por trava, a feição espera 1500, a empresa 1000 e a fazenda 500; o
+    # segundo item encontra o prazo vencido e recusa sem travar. Antes do recálculo, as três recebiam os mesmos 1500 ms.
+    settings.ATRIBUTO_ESPERA_TRAVA_MS = 2000
+    settings.LOTE_EDICAO_MAXIMO = 10
+    segunda = nova_feicao(base.versao, valores={'area_ha': 1})
+    lote = atributos.propor_em_massa(base.tecnico, [base.feicao.pk, segunda.pk], 'area_ha', 7)
+    itens = [{'proposta_id': p['proposta_id'], 'aceitar': True} for p in atributos.propostas_do_lote(lote)]
+    relogio = {'t': 0.0}
+    esperas = []
+
+    def travar_gastando(consulta, espera_ms=None):
+        esperas.append((consulta.model.__name__, espera_ms))
+        relogio['t'] += 0.5
+        return []
+
+    monkeypatch.setattr(atributos, '_relogio_monotonico', lambda: relogio['t'])
+    monkeypatch.setattr(atributos, '_travar', travar_gastando)
+    with pytest.raises(TravaOcupada):
+        atributos.decidir_lote(base.curador, lote.pk, itens)
+    assert esperas == [('Feicao', 1500), ('Empresa', 1000), ('Fazenda', 500)]
+    assert PropostaAtributo.objects.filter(lote_id=lote.pk, estado='validado').count() == 0
+
+
 def test_decisao_em_lote_dentro_do_prazo_grava_tudo(base, monkeypatch, settings):
     # Caminho feliz do prazo: dois itens cabem no orçamento e o lote inteiro é validado.
     settings.ATRIBUTO_ESPERA_TRAVA_MS = 2000
@@ -1153,10 +1223,12 @@ def test_concessao_so_em_fazenda_arquivada_nao_passa_a_guarda_do_corpo(base):
 
 def test_trava_com_orcamento_abaixo_de_1_ms_recusa_sem_pedir_trava(base):
     # 0 no PostgreSQL é espera sem limite: o orçamento que sobra abaixo de 1 ms recusa antes de a trava ser pedida.
-    with pytest.raises(TravaOcupada), transaction.atomic():
-        atributos._travar(Feicao.objects.select_for_update().filter(pk=base.feicao.pk), espera_ms=0)
+    consulta = Feicao.objects.select_for_update().filter(pk=base.feicao.pk)
+    with transaction.atomic():
+        with pytest.raises(TravaOcupada):
+            atributos._travar(consulta, espera_ms=0)
     with transaction.atomic():  # controle: 1 ms é orçamento válido e a trava é pedida
-        assert list(atributos._travar(Feicao.objects.select_for_update().filter(pk=base.feicao.pk), espera_ms=1))
+        assert list(atributos._travar(consulta, espera_ms=1))
 
 
 def test_decisao_em_lote_com_menos_de_1_ms_de_orcamento_recusa_sem_travar(base, monkeypatch, settings):
@@ -1186,6 +1258,21 @@ def test_decisao_em_lote_sem_contencao_com_o_piso_de_501_ms_decide_o_primeiro_it
     monkeypatch.setattr(atributos, '_relogio_monotonico', lambda: 0.0)
     resultado = atributos.decidir_lote(base.curador, lote.pk, itens)
     assert [item['estado'] for item in resultado['itens']] == ['validado']
+
+
+def test_piso_de_501_ms_com_relogio_avancando_decide_o_primeiro_item(base, monkeypatch, settings):
+    # Piso aceito pela configuração com o relógio avançando entre o prazo e a primeira trava: a margem é `min(500, 501 // 2)`
+    # = 250 ms, sobram 251 ms, e 100 ms de avanço deixam ~151 ms para a feição, e a decisão grava. Com a margem fixa de 500 ms
+    # sobraria 1 ms, o avanço de 100 ms faria a primeira trava recusar e este teste falharia (mutação: `_margem_do_prazo` fixa).
+    settings.ATRIBUTO_ESPERA_TRAVA_MS = 501
+    settings.LOTE_EDICAO_MAXIMO = 10
+    lote = atributos.propor_em_massa(base.tecnico, [base.feicao.pk], 'area_ha', 7)
+    itens = [{'proposta_id': p['proposta_id'], 'aceitar': True} for p in atributos.propostas_do_lote(lote)]
+    leituras = iter([0.0, 0.0, 0.1])  # prazo, checagem do item e primeira trava; depois o relógio fica em 0.1
+    monkeypatch.setattr(atributos, '_relogio_monotonico', lambda: next(leituras, 0.1))
+    resultado = atributos.decidir_lote(base.curador, lote.pk, itens)
+    assert [item['estado'] for item in resultado['itens']] == ['validado']
+    assert ValorAtributoValidado.objects.count() == 1
 
 
 def test_nome_com_nul_e_recusado_antes_da_consulta_nas_rotas_e_servicos(base):

@@ -187,10 +187,11 @@ ANEXO_ESPERA_TRAVA_MS = _inteiro_positivo('PHATI_ANEXO_ESPERA_TRAVA_MS', 5000, m
 # Espera máxima por trava de feição na edição de atributo (017 fase 7a e 7b, achado 7 da PR 172), em milissegundos. Valor inicial
 # técnico, não medido. Vale como `lock_timeout` (por aquisição de trava) e `statement_timeout` (o comando inteiro, porque o lote
 # trava uma linha por vez). Teto: o timeout do gunicorn menos a margem da requisição. Fonte do timeout: a mesma do bloco acima.
-# Piso: o lote de decisão tira `MARGEM_PRAZO_LOTE_MS` do prazo para gravar e responder (achado 7 da PR 172), então a espera
-# precisa passar dessa margem; com 500 ms ou menos, o primeiro item do lote já estoura sem contenção. Por isso a partida
-# recusa o valor até 500 ms e o menor aceito é 501 ms (testes em test_settings.py e test_edicao_atributo.py). Valor da
-# margem: inicial técnico, não medido.
+# Piso: o lote de decisão reserva uma margem para gravar e responder, e a espera precisa passar dessa margem. A margem é
+# `min(MARGEM_PRAZO_LOTE_MS, orçamento // 2)` (`atributos._margem_do_prazo`): o teto configurado, mas nunca mais que metade
+# do orçamento, para o menor valor aceito (501 ms) ainda deixar ~251 ms para a primeira trava sem contenção. Por isso a
+# partida recusa o valor até 500 ms e o menor aceito é 501 ms (testes em test_settings.py e test_edicao_atributo.py). Valor
+# da margem: inicial técnico, não medido.
 MARGEM_PRAZO_LOTE_MS = 500
 ATRIBUTO_ESPERA_TRAVA_MS = _inteiro_positivo('PHATI_ATRIBUTO_ESPERA_TRAVA_MS', 5000, maximo=GUNICORN_TIMEOUT_S * 1000 - MARGEM_DA_REQUISICAO_MS,
                                              minimo=MARGEM_PRAZO_LOTE_MS + 1)

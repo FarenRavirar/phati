@@ -854,6 +854,26 @@
         "title": "RespostaLoteEdicao",
         "type": "object"
       },
+      "RespostaProposta": {
+        "additionalProperties": false,
+        "description": "Resposta 200/201 da proposta e da decisão: o id e o estado gravados (R36, R37). Fechada: é o corpo que a rota devolve.",
+        "properties": {
+          "estado": {
+            "title": "Estado",
+            "type": "string"
+          },
+          "proposta_id": {
+            "title": "Proposta Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "proposta_id",
+          "estado"
+        ],
+        "title": "RespostaProposta",
+        "type": "object"
+      },
       "SaidaCamadaEsperada": {
         "properties": {
           "arquivada": {
@@ -4095,9 +4115,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RespostaProposta"
                 }
               }
             },
@@ -4678,9 +4696,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RespostaProposta"
                 }
               }
             },

@@ -33,6 +33,7 @@ for arg in "$@"; do
   fi
 done
 echo "cwd:$PWD" >> "$FAKE_LOG"
+printf '%s\n' "$*" > "$FAKE_LOG.args"
 echo '{"type":"text","part":{"text":"ok"}}'
 `;
 
@@ -100,6 +101,15 @@ function motivoDe(r) {
 function logDe(amb) {
   return fs.existsSync(amb.log) ? fs.readFileSync(amb.log, 'utf8') : null;
 }
+
+// Regressão (2026-12-13): sem --standalone, `opencode run` usa o serviço de fundo já aberto, que
+// ignora o perfil e o plugin deste wrapper. Barreira: esta asserção (o falso grava os argumentos).
+test('feliz: o opencode roda com --standalone, para usar o perfil e o plugin deste wrapper', () => {
+  const amb = ambiente();
+  const r = rodar([REPO, 'tarefa'], amb);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(fs.readFileSync(amb.log + '.args', 'utf8'), /^--standalone run --format json /);
+});
 
 test('feliz: opencode sem --dir roda com cwd no diretório alvo e status concluido', () => {
   const amb = ambiente();

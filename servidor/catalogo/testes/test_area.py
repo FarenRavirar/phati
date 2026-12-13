@@ -145,11 +145,13 @@ def test_cultura_da_sub_area_mostra_o_validado_e_sem_validado_fica_o_importado(c
     revisao_ = revisao(estudo, admin)
     item(revisao_, camada, versao, coluna_no='NOME', coluna_cultura='CULTURA')
     antes = cultura_da_sub_area(admin, cenario.t1)
-    assert antes is not None and antes.valores == ('Soja',)  # sem validado: o importado
+    assert antes is not None
+    assert antes.valores == ('Soja',)  # sem validado: o importado
     proposta = atributos.propor_valor(tecnico, cultivo.pk, 'CULTURA', 'Milho')
     atributos.decidir_proposta(admin, proposta.pk, aceitar=True)
     depois = cultura_da_sub_area(admin, cenario.t1)
-    assert depois is not None and depois.valores == ('Milho',)  # com validado: o oficial, não o importado
+    assert depois is not None
+    assert depois.valores == ('Milho',)  # com validado: o oficial, não o importado
 
 
 def test_cultura_oculta_e_sem_informacao(cenario, fabrica_pessoa, conceder_direto):

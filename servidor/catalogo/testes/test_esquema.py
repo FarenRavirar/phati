@@ -725,9 +725,13 @@ def test_opcao_legada_com_maior_que_entra_e_tag_html_ou_nul_seguem_recusados():
 
     assert 'Área > 10' in str(validar_atributos(_regra_permitidos(['Área > 10', 'Soja'])))
     assert validar_atributos([_base('sistema', 'escolha', dominio=['x<y', 'Soja'])])[0]['dominio'] == ['x<y', 'Soja']
-    assert not tem_caractere_proibido('Área > 10') and not tem_caractere_proibido('a < b')
-    assert not tem_caractere_proibido('x<y') and not tem_caractere_proibido('<b')  # sem ">": não é tag completa
-    assert tem_caractere_proibido('<script>x</script>') and tem_caractere_proibido('</b>') and tem_caractere_proibido('<b>')
+    assert not tem_caractere_proibido('Área > 10')
+    assert not tem_caractere_proibido('a < b')
+    assert not tem_caractere_proibido('x<y')
+    assert not tem_caractere_proibido('<b')  # sem ">": não é tag completa
+    assert tem_caractere_proibido('<script>x</script>')
+    assert tem_caractere_proibido('</b>')
+    assert tem_caractere_proibido('<b>')
     assert tem_caractere_proibido('a\x00b')
 
 

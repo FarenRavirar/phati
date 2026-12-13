@@ -504,7 +504,14 @@ class EntradaDecisao(BaseModel):
     justificativa: str = ''
 
 
-@roteador.post('feicoes/{feicao_id}/propostas', url_name='catalogo_proposta_atributo_propor', response={201: dict, 404: dict, 409: dict, 422: dict},
+class RespostaProposta(BaseModel):
+    """Resposta 200/201 da proposta e da decisão: o id e o estado gravados (R36, R37). Fechada: é o corpo que a rota devolve."""
+    model_config = ConfigDict(extra='forbid')
+    proposta_id: int
+    estado: str
+
+
+@roteador.post('feicoes/{feicao_id}/propostas', url_name='catalogo_proposta_atributo_propor', response={201: RespostaProposta, 404: dict, 409: dict, 422: dict},
                openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaProposta)}}}})
 @exige_permissao(atributos.ACAO_PROPOR, _feicao_visivel(atributos.ACAO_PROPOR))
 def propor_atributo(request, feicao_id: int):
@@ -519,7 +526,7 @@ def propor_atributo(request, feicao_id: int):
     return Status(201, {'proposta_id': proposta.pk, 'estado': proposta.estado})
 
 
-@roteador.post('propostas/{proposta_id}/decisao', url_name='catalogo_proposta_atributo_decidir', response={200: dict, 404: dict, 409: dict, 422: dict},
+@roteador.post('propostas/{proposta_id}/decisao', url_name='catalogo_proposta_atributo_decidir', response={200: RespostaProposta, 404: dict, 409: dict, 422: dict},
                openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaDecisao)}}}})
 @exige_permissao(atributos.ACAO_VALIDAR, _proposta_visivel(atributos.ACAO_VALIDAR))
 def decidir_atributo(request, proposta_id: int):

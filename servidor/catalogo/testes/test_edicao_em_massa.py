@@ -14,13 +14,14 @@ from types import SimpleNamespace
 
 import pytest
 from django.conf import settings
-from django.db import connection
+from django.db import IntegrityError, connection, transaction
 from django.test import Client
 
 from catalogo import atributos
 from catalogo.atributos import (FEICAO_NAO_ENCONTRADA, ITEM_FORA_DO_LOTE, LOTE_ACIMA, LOTE_MISTO, LOTE_VAZIO, NAO_ENCONTRADO,
                                 RecusaAtributo)
-from catalogo.models import AtributoVersao, Feicao, LoteEdicao, PropostaAtributo, ValorAtributoValidado
+from catalogo.models import (AtributoEsperado, AtributoVersao, CamadaEsperada, EsquemaCamada, Feicao, LoteEdicao, PropostaAtributo,
+                             ValorAtributoValidado)
 from catalogo.padroes_pessoais import carregar_padroes_pessoais
 from catalogo.testes.suporte_area import feicao as nova_feicao, item as nova_item, nova_camada, revisao as nova_revisao
 from identidade import sessao
@@ -73,6 +74,16 @@ def base(cenario, fabrica_pessoa, conceder_direto, settings):
 def _atributo(versao, nome, tipo, *, unidade=''):
     return AtributoVersao.objects.create(versao=versao, empresa_id=versao.empresa_id, fazenda_id=versao.fazenda_id, nome=nome,
                                          tipo=tipo, unidade=unidade)
+
+
+def _com_formato(base, nome, formato):
+    """Atributo de texto da versão ligado a um `AtributoEsperado` com máscara, para a regra do esquema valer no lote."""
+    esperada = CamadaEsperada.objects.create(tema=base.estudo.tema, empresa=base.cenario.x, sigla='FMT', nome='Formato',
+                                             geometrias=['poligono'], obrigatoriedade='opcional', ordem_cadastro=8, ordem_desenho=8)
+    esquema = EsquemaCamada.objects.create(empresa=base.cenario.x, camada_esperada=esperada, versao=1)
+    esperado = AtributoEsperado.objects.create(esquema=esquema, empresa=base.cenario.x, nome=nome, rotulo='Formato',
+                                               tipo='texto', formato=formato)
+    base.versao.atributos.filter(nome=nome).update(esquema_atributo=esperado)
 
 
 def _feicoes(base, quantidade, versao=None):
@@ -181,8 +192,9 @@ def test_cada_feicao_do_lote_tem_historico_proprio(base, monkeypatch):
 def test_limite_mais_um_e_recusado_por_inteiro_e_nada_e_gravado(base, monkeypatch):
     monkeypatch.setattr(settings, 'LOTE_EDICAO_MAXIMO', 3)
     feicoes = [base.feicao, *_feicoes(base, 3)]
+    ids = _ids(feicoes)
     with pytest.raises(RecusaAtributo) as recusa:
-        atributos.propor_em_massa(base.tecnico, _ids(feicoes), 'area_ha', 12.5)
+        atributos.propor_em_massa(base.tecnico, ids, 'area_ha', 12.5)
     assert recusa.value.erros == [LOTE_ACIMA.format(3)]
     assert not PropostaAtributo.objects.exists()
     assert not LoteEdicao.objects.exists()
@@ -209,6 +221,8 @@ def test_usuario_sem_propor_em_nenhum_alcance_recebe_404_e_nada_e_gravado(base):
     with pytest.raises(Feicao.DoesNotExist):
         atributos.propor_em_massa(base.usuario, [base.feicao.pk], 'area_ha', 12.5)
     assert not LoteEdicao.objects.exists()
+    assert not PropostaAtributo.objects.exists()
+    assert not ValorAtributoValidado.objects.exists()
 
 
 def test_feicao_fora_do_alcance_recusa_o_lote_com_a_mesma_mensagem_de_inexistente(base):
@@ -256,18 +270,34 @@ def test_lote_de_camadas_diferentes_e_recusado(base):
 
 
 def test_valor_fora_do_tipo_recusa_o_lote_e_nada_e_gravado(base):
+    ids = _ids([base.feicao, *_feicoes(base, 1)])
     with pytest.raises(RecusaAtributo) as recusa:
-        atributos.propor_em_massa(base.tecnico, _ids([base.feicao, *_feicoes(base, 1)]), 'area_ha', 'abc')
+        atributos.propor_em_massa(base.tecnico, ids, 'area_ha', 'abc')
     assert recusa.value.erros == ['número fora do tipo']
     assert not PropostaAtributo.objects.exists()
+
+
+def test_formato_do_esquema_e_conferido_na_edicao_em_massa(base):
+    # Achado: o lote aceitava texto fora da máscara do esquema. A validação é a do esquema (`_erros_de_atributo`), a mesma
+    # da edição individual e da importação: valor fora de AA-000 recusa o lote inteiro; o valor na máscara entra.
+    _atributo(base.versao, 'codigo', 'texto')
+    _com_formato(base, 'codigo', 'AA-000')
+    ids = _ids([base.feicao, *_feicoes(base, 1)])
+    with pytest.raises(RecusaAtributo) as recusa:
+        atributos.propor_em_massa(base.tecnico, ids, 'codigo', 'invalido')
+    assert recusa.value.erros == ['linha 1: codigo: formato diferente do esquema']
+    assert not PropostaAtributo.objects.exists()
+    lote = atributos.propor_em_massa(base.tecnico, ids, 'codigo', 'AB-123')
+    assert lote.total_feicoes == 2
 
 
 def test_quem_propos_o_lote_nao_valida_nenhum_item(base, monkeypatch):
     # T7.10 (R48): mutação verificada — removendo a checagem de quem propôs em `decidir_proposta`, este teste falha.
     monkeypatch.setattr(settings, 'LOTE_EDICAO_MAXIMO', 3)
     lote = atributos.propor_em_massa(base.curador, _ids([base.feicao, *_feicoes(base, 1)]), 'area_ha', 12.5)
+    itens = _itens(_propostas_do_lote(lote))
     with pytest.raises(RecusaAtributo) as recusa:
-        atributos.decidir_lote(base.curador, lote.pk, _itens(_propostas_do_lote(lote)))
+        atributos.decidir_lote(base.curador, lote.pk, itens)
     assert recusa.value.erros == ['quem propôs não valida a própria proposta']
     assert not ValorAtributoValidado.objects.exists()
 
@@ -275,23 +305,26 @@ def test_quem_propos_o_lote_nao_valida_nenhum_item(base, monkeypatch):
 def test_quem_propos_o_lote_nao_valida_nem_quando_o_lote_inteiro_esta_em_conflito(base):
     atributos.propor_valor(base.outra_tecnica, base.feicao.pk, 'area_ha', 9)
     lote = atributos.propor_em_massa(base.curador, [base.feicao.pk], 'area_ha', 12.5)
+    itens = _itens(_propostas_do_lote(lote))
     with pytest.raises(RecusaAtributo) as recusa:
-        atributos.decidir_lote(base.curador, lote.pk, _itens(_propostas_do_lote(lote)))
+        atributos.decidir_lote(base.curador, lote.pk, itens)
     assert recusa.value.erros == ['quem propôs não valida a própria proposta']
 
 
 def test_tecnico_sem_validar_recebe_404_na_decisao_do_lote(base):
     lote = atributos.propor_em_massa(base.tecnico, [base.feicao.pk], 'area_ha', 12.5)
+    itens = _itens(_propostas_do_lote(lote))
     with pytest.raises(LoteEdicao.DoesNotExist):
-        atributos.decidir_lote(base.tecnico, lote.pk, _itens(_propostas_do_lote(lote)))
+        atributos.decidir_lote(base.tecnico, lote.pk, itens)
     assert not ValorAtributoValidado.objects.exists()
 
 
 def test_decisao_com_item_fora_do_lote_e_recusada(base):
     lote = atributos.propor_em_massa(base.tecnico, [base.feicao.pk], 'area_ha', 12.5)
     avulsa = atributos.propor_valor(base.tecnico, nova_feicao(base.versao, valores={}).pk, 'area_ha', 3)
+    itens = _itens([avulsa])
     with pytest.raises(RecusaAtributo) as recusa:
-        atributos.decidir_lote(base.curador, lote.pk, _itens([avulsa]))
+        atributos.decidir_lote(base.curador, lote.pk, itens)
     assert recusa.value.erros == [ITEM_FORA_DO_LOTE]
 
 
@@ -320,6 +353,17 @@ def test_lote_id_tem_indice_no_banco(base):
     assert any('(lote_id)' in definicao for definicao in definicoes), definicoes
 
 
+def test_total_de_feicoes_zero_barrado_pela_constraint_do_banco(base):
+    # R47/C6: o lote não existe vazio. A constraint `lote_total_positivo` barra o INSERT direto no banco, não só o serviço.
+    # Mutação: trocar a condição da constraint para `gte=0` na migração 0009 (o teste roda sobre as migrações) faz este teste
+    # falhar; restaurada a condição, volta a passar.
+    with transaction.atomic():
+        with pytest.raises(IntegrityError) as erro:
+            LoteEdicao.objects.create(empresa_id=base.cenario.x.pk, fazenda_id=base.f1.pk, versao=base.versao,
+                                      nome_atributo='area_ha', total_feicoes=0, criado_por_id=base.tecnico.pk)
+    assert 'lote_total_positivo' in str(erro.value)
+
+
 def _post(url, pessoa, corpo):
     return Client().post(url, data=json.dumps(corpo), content_type='application/json', headers=_token(pessoa))
 
@@ -334,6 +378,8 @@ def test_rota_propor_lote_sem_permissao_responde_404_e_nada_e_gravado(base):
     resposta = _post('/api/v1/lotes-edicao', base.usuario, {'feicao_ids': [base.feicao.pk], 'nome': 'area_ha', 'valor': 12.5})
     assert resposta.status_code == 404
     assert not LoteEdicao.objects.exists()
+    assert not PropostaAtributo.objects.exists()
+    assert not ValorAtributoValidado.objects.exists()
 
 
 def test_rota_recusa_lote_acima_do_limite_com_422(base, monkeypatch):
@@ -362,6 +408,8 @@ def test_rota_decide_lote_200_e_sem_validar_responde_404(base):
     proposta = _propostas_do_lote(lote)[0]
     negada = _post(f'/api/v1/lotes-edicao/{lote.pk}/decisao', base.tecnico, {'itens': [{'proposta_id': proposta.pk, 'aceitar': True}]})
     assert negada.status_code == 404
+    assert PropostaAtributo.objects.get(pk=proposta.pk).estado == 'proposto'
+    assert not ValorAtributoValidado.objects.exists()
     decidida = _post(f'/api/v1/lotes-edicao/{lote.pk}/decisao', base.curador, {'itens': [{'proposta_id': proposta.pk, 'aceitar': True}]})
     assert decidida.status_code == 200
     assert decidida.json() == {'lote_id': lote.pk, 'itens': [{'proposta_id': proposta.pk, 'estado': 'validado'}]}
@@ -381,8 +429,9 @@ def test_quem_propos_o_lote_nao_decide_mas_outro_curador_pode(base, monkeypatch)
     monkeypatch.setattr(settings, 'LOTE_EDICAO_MAXIMO', 3)
     feicoes = [base.feicao, *_feicoes(base, 1)]
     lote = atributos.propor_em_massa(base.curador, _ids(feicoes), 'area_ha', 12.5)
+    itens = _itens(_propostas_do_lote(lote))
     with pytest.raises(RecusaAtributo) as dono:
-        atributos.decidir_lote(base.curador, lote.pk, _itens(_propostas_do_lote(lote)))
+        atributos.decidir_lote(base.curador, lote.pk, itens)
     assert dono.value.erros == [atributos.QUEM_PROPOS]
     assert all(p.estado == 'proposto' for p in _propostas_do_lote(lote))  # nada decidido pelo dono
     resultado = atributos.decidir_lote(base.admin, lote.pk, _itens(_propostas_do_lote(lote)))
@@ -431,13 +480,15 @@ def test_reenvio_do_lote_com_mesma_chave_devolve_o_lote_e_outro_conteudo_recusa(
     monkeypatch.setattr(settings, 'LOTE_EDICAO_MAXIMO', 3)
     feicoes = [base.feicao, *_feicoes(base, 1)]
     chave = uuid.uuid4()
-    primeiro = atributos.propor_em_massa(base.tecnico, _ids(feicoes), 'area_ha', 12.5, chave_envio=chave)
-    assert atributos.propor_em_massa(base.tecnico, _ids(feicoes), 'area_ha', 12.5, chave_envio=chave).pk == primeiro.pk
+    ids = _ids(feicoes)
+    primeiro = atributos.propor_em_massa(base.tecnico, ids, 'area_ha', 12.5, chave_envio=chave)
+    assert atributos.propor_em_massa(base.tecnico, ids, 'area_ha', 12.5, chave_envio=chave).pk == primeiro.pk
     with pytest.raises(RecusaAtributo) as outro_valor:
-        atributos.propor_em_massa(base.tecnico, _ids(feicoes), 'area_ha', 13, chave_envio=chave)
+        atributos.propor_em_massa(base.tecnico, ids, 'area_ha', 13, chave_envio=chave)
     assert outro_valor.value.erros == [atributos.CHAVE_EM_USO]
+    ids_uma = _ids([base.feicao])
     with pytest.raises(RecusaAtributo) as outras_feicoes:
-        atributos.propor_em_massa(base.tecnico, _ids([base.feicao]), 'area_ha', 12.5, chave_envio=chave)
+        atributos.propor_em_massa(base.tecnico, ids_uma, 'area_ha', 12.5, chave_envio=chave)
     assert outras_feicoes.value.erros == [atributos.CHAVE_EM_USO]
 
 
@@ -507,9 +558,16 @@ def test_rota_decide_lote_com_item_fora_do_alcance_recusa_tudo_e_nao_valida_nenh
     assert recusada.status_code == 422
     assert recusada.json()['erros'] == [ITEM_FORA_DO_LOTE]
     assert PropostaAtributo.objects.filter(lote_id=lote.pk, estado='validado').count() == 0
-    so_g1 = atributos.propor_em_massa(base.tecnico, _ids([feicao_g1]), 'area_ha', 12.5)
-    decidida = _post(f'/api/v1/lotes-edicao/{so_g1.pk}/decisao', curador_g1, {'itens': _itens_json(_propostas_do_lote(so_g1))})
+    # Positivo com uma feição distinta: `feicao_g1` ainda tem a proposta aberta do lote recusado, então renová-la viraria
+    # conflito e o 200 não provaria validação. A feição nova, sem proposta aberta, é validada de fato.
+    feicao_g1b = nova_feicao(base.versao, valores={'area_ha': 1}, sub_area=base.g1)
+    so_g1 = atributos.propor_em_massa(base.tecnico, _ids([feicao_g1b]), 'area_ha', 12.5)
+    proposta_g1 = _propostas_do_lote(so_g1)[0]
+    decidida = _post(f'/api/v1/lotes-edicao/{so_g1.pk}/decisao', curador_g1, {'itens': _itens_json([proposta_g1])})
     assert decidida.status_code == 200
+    assert decidida.json()['itens'] == [{'proposta_id': proposta_g1.pk, 'estado': 'validado'}]
+    assert PropostaAtributo.objects.get(pk=proposta_g1.pk).estado == 'validado'
+    assert ValorAtributoValidado.objects.filter(proposta_id=proposta_g1.pk).exists()
 
 
 def test_auditoria_do_lote_traz_contagem_conflito_e_o_id_pendente(base, settings):
