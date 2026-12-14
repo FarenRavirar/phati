@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-# uso: phati-executor-hermes [--aprovado '<comando>']... <diretorio> '<tarefa>'
+# uso: phati-executor-hermes [--luna|--deepseek] [--aprovado '<comando>']... <diretorio> '<tarefa>'
 # Claude chama o Hermes como executor (spec 018, R19): `hermes chat -q --oneshot -Q` no
 # diretório dado, com os mesmos hooks do projeto. A marca de executor é o título da
 # sessão (`-c phati-executor-<nonce> --create-if-missing`), lido pelo adaptador: o
@@ -17,7 +17,7 @@ ler_config() {
   local k v
   while IFS='=' read -r k v || [[ -n "${k:-}" ]]; do
     case "$k" in
-      PHATI_HERMES_BIN|PHATI_HERMES_MODELO|PHATI_HERMES_PRAZO_S)
+      PHATI_HERMES_BIN|PHATI_HERMES_MODELO|PHATI_HERMES_PROVEDOR|PHATI_HERMES_PRAZO_S|PHATI_HERMES_LUNA_MODELO|PHATI_HERMES_LUNA_PROVEDOR|PHATI_HERMES_DEEPSEEK_MODELO|PHATI_HERMES_DEEPSEEK_PROVEDOR|PHATI_HORARIO_DEEPSEEK|PHATI_REPO)
         [[ -n "${!k:-}" ]] || printf -v "$k" '%s' "$v" ;;
     esac
   done < "$CONFIG"
@@ -26,7 +26,13 @@ ler_config
 
 BIN="${PHATI_HERMES_BIN:-}"
 MODELO="${PHATI_HERMES_MODELO:-}"
+PROVEDOR="${PHATI_HERMES_PROVEDOR:-}"
 PRAZO="${PHATI_HERMES_PRAZO_S:-0}"
+# Regra única do pico DeepSeek (seg-sex 01-04h e 06-10h UTC, exceto feriado
+# chinês), a mesma que o hook e o wrapper direto leem. A cópia instalada fica
+# fora do repo: PHATI_REPO aponta para ele; no repo, o próprio script se localiza.
+REPO_PHATI="${PHATI_REPO:-$(cd -P -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)}"
+HORARIO_DEEPSEEK="${PHATI_HORARIO_DEEPSEEK:-$REPO_PHATI/.claude/hooks/deepseek-horario.js}"
 PREFIXO_TITULO='phati-executor-'
 # Binário do Claude real: só o Claude interativo encontrado no PATH ganha a exceção do
 # vazamento do tmux; um binário copiado com o nome `claude` não casa.
@@ -37,14 +43,20 @@ CLAUDE_REAL="$(readlink -f -- "$(command -v claude 2>/dev/null || true)" 2>/dev/
 BASE_EXECUTOR="$HOME/.phati-executor"
 APROVADOS_DIR="${PHATI_HERMES_APROVADOS_DIR:-$BASE_EXECUTOR/aprovados}"
 SESSOES_DIR="${PHATI_HERMES_SESSOES_DIR:-$BASE_EXECUTOR/sessoes}"
+TRAVAS_DIR="${PHATI_HERMES_TRAVAS_DIR:-$BASE_EXECUTOR/travas}"
 APROVADOS_ARQ=''
 SESSAO_ARQ=''
+TRAVA_ARQ=''
 INICIO="$(date +%s)"
 TEMP_DIR=''
 CODIGO_SAIDA=0
 SAIDA_FINAL=0
 STATUS='entrada_invalida'
 MOTIVO=''
+APRENDIZADO=''
+PICO_APROVADO=0
+PICO_JANELA=''
+PICO_DIR="${PHATI_ESTADO_PICO_DIR:-${HOME}/.claude/state/deepseek-pico}"
 
 limpar() {
   [[ -z "$APROVADOS_ARQ" ]] || rm -f -- "$APROVADOS_ARQ" 2>/dev/null || true
@@ -58,10 +70,63 @@ resultado() {
   printf 'executor: hermes\nmodelo: %s\ncodigo_saida: %s\nstatus: %s\nduracao_s: %s\n' \
     "${MODELO:-padrao}" "$CODIGO_SAIDA" "$STATUS" "$duracao"
   [[ -z "$MOTIVO" ]] || printf 'motivo: %s\n' "$MOTIVO"
+  [[ -z "$APRENDIZADO" ]] || printf 'aprendizado: %s\n' "$APRENDIZADO"
   exit "$SAIDA_FINAL"
 }
 
 falhar() { CODIGO_SAIDA="$1"; SAIDA_FINAL="$1"; STATUS="$2"; MOTIVO="${3:-}"; resultado; }
+
+# Pico DeepSeek. A regra de horário é a única de .claude/hooks/deepseek-horario.js,
+# calculada pelo mesmo módulo do hook executor-padrao-gate. Retorno: 0 = pico
+# (PICO_JANELA definido), 1 = fora do pico, 2 = falha. PHATI_AGORA_UTC permite testar.
+# Falha fechado: só rc 1 é off-peak; módulo quebrado não libera horário caro.
+calcular_janela_pico() {
+  local id rc=0
+  id="$(node "$HORARIO_DEEPSEEK" "${PHATI_AGORA_UTC:-}" 2>/dev/null)" || rc=$?
+  case "$rc" in
+    0) [[ -n "$id" ]] || return 2; PICO_JANELA="$id"; return 0 ;;
+    1) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+janela_pico_aprovada() {
+  local arq="$PICO_DIR/$PICO_JANELA.json"
+  [[ -f "$arq" ]] && grep -q '"aprovado"[[:space:]]*:[[:space:]]*true' "$arq" 2>/dev/null
+}
+
+gravar_aprovacao_pico() {
+  local arq="$PICO_DIR/$PICO_JANELA.json"
+  mkdir -p -- "$PICO_DIR" 2>/dev/null || return 0
+  printf '{"aprovado":true,"janela":"%s"}\n' "$PICO_JANELA" > "$arq" 2>/dev/null || true
+}
+
+janela_pico_recusada() {
+  local arq="$PICO_DIR/$PICO_JANELA.json"
+  [[ -f "$arq" ]] && grep -q '"recusado"[[:space:]]*:[[:space:]]*true' "$arq" 2>/dev/null
+}
+
+# Recusa do mantenedor vale para a janela inteira, até com --pico-aprovado: não chama a API.
+conferir_pico() {
+  local rc=0
+  calcular_janela_pico || rc=$?
+  case "$rc" in
+    0) ;;
+    1) return 0 ;;
+    *) falhar 3 indisponivel horario_deepseek_falhou ;;
+  esac
+  if janela_pico_recusada; then
+    printf 'o mantenedor recusou o DeepSeek nesta janela de pico; siga a tarefa com o Haiku (Agent subagent_type executor; ajudante-haiku para leitura), sem perguntar de novo\n'
+    falhar 3 indisponivel pico_recusado
+  fi
+  janela_pico_aprovada && return 0
+  if (( PICO_APROVADO )); then
+    gravar_aprovacao_pico
+    return 0
+  fi
+  printf 'entrou no horário de pico DeepSeek (preço dobrado): seg-sex 01-04h e 06-10h UTC, exceto feriados chineses; fim de semana e feriado são off-peak. Pergunte ao mantenedor se quer continuar e repita com --pico-aprovado\n'
+  CODIGO_SAIDA=8; SAIDA_FINAL=8; STATUS='aprovacao'; MOTIVO='pico_nao_aprovado'; resultado
+}
 
 # O executor não pode chamar o próprio wrapper para se auto-aprovar com `--aprovado`.
 # A marca PHATI_EXECUTOR_ATIVO vai no ambiente do processo `hermes` filho; a cadeia de
@@ -108,8 +173,14 @@ if executor_ancestral; then
 fi
 
 APROVADOS=()
+PERFIL=''
 while true; do
   case "${1:-}" in
+    --luna|--deepseek)
+      [[ -z "$PERFIL" ]] || falhar 2 entrada_invalida perfil_repetido
+      PERFIL="${1#--}"
+      shift
+      ;;
     --aprovado)
       [[ -n "${2:-}" ]] || falhar 2 entrada_invalida aprovado_ausente
       # O arquivo de aprovações é uma linha por comando: quebra de linha dentro do valor viraria
@@ -117,6 +188,10 @@ while true; do
       [[ "$2" != *$'\n'* && "$2" != *$'\r'* ]] || falhar 2 entrada_invalida aprovado_invalido
       APROVADOS+=("$2")
       shift 2
+      ;;
+    --pico-aprovado)
+      PICO_APROVADO=1
+      shift
       ;;
     *) break ;;
   esac
@@ -127,9 +202,45 @@ diretorio="$1"; prompt="$2"
 [[ "$PRAZO" =~ ^[0-9]{1,7}$ ]] || falhar 2 entrada_invalida prazo_invalido
 PRAZO=$((10#$PRAZO))
 [[ -x "$BIN" ]] || falhar 3 indisponivel binario_inexistente
+if [[ "$PERFIL" == luna ]]; then
+  MODELO="${PHATI_HERMES_LUNA_MODELO:-gpt-5.6-luna}"
+  PROVEDOR="${PHATI_HERMES_LUNA_PROVEDOR:-openai-codex}"
+elif [[ "$PERFIL" == deepseek ]]; then
+  MODELO="${PHATI_HERMES_DEEPSEEK_MODELO:-deepseek/deepseek-flash}"
+  PROVEDOR="${PHATI_HERMES_DEEPSEEK_PROVEDOR:-deepseek}"
+fi
 
 alvo="$(realpath -e -- "$diretorio" 2>/dev/null)" || falhar 2 entrada_invalida diretorio_invalido
 [[ -d "$alvo" ]] || falhar 2 entrada_invalida diretorio_invalido
+
+# O pico vale para o DeepSeek, seja pelo wrapper Hermes ou pelo fallback direto; Luna não
+# tem janela de pico. A checagem roda antes da trava para não ocupar o diretório.
+if [[ "$PERFIL" == deepseek ]]; then
+  [[ -r "$HORARIO_DEEPSEEK" ]] || falhar 3 indisponivel horario_deepseek_ausente
+  conferir_pico
+fi
+
+# Trava por diretório da tarefa com flock (util-linux), o mesmo mecanismo de
+# scripts/implantar.sh. O kernel libera a trava quando o dono morre, então trava órfã
+# (sem pid) não ocupa o diretório para sempre, e nenhum processo remove a trava de outro.
+# Não há trava global: diretórios diferentes rodam em paralelo; a segunda chamada no mesmo
+# diretório falha ocupado. O arquivo de trava não é apagado no fim: o próximo dono trava o
+# mesmo inode, senão um terceiro processo criaria outro arquivo e passaria junto.
+command -v flock >/dev/null 2>&1 || falhar 3 indisponivel flock_ausente
+mkdir -p -- "$TRAVAS_DIR" 2>/dev/null || falhar 3 indisponivel travas_dir_indisponivel
+alvo_hash="$(printf '%s' "$alvo" | sha256sum | awk '{print $1}')"
+TRAVA_ARQ="$TRAVAS_DIR/$alvo_hash.lock"
+exec 9>>"$TRAVA_ARQ" || falhar 3 indisponivel trava_indisponivel
+set +e
+flock -n 9
+codigo_trava="$?"
+set -e
+if (( codigo_trava == 1 )); then
+  exec 9>&-
+  falhar 5 ocupado executor_ocupado
+elif (( codigo_trava != 0 )); then
+  falhar 3 indisponivel trava_indisponivel
+fi
 
 # Sem o adaptador consentido no Hermes, a sessão rodaria sem os hooks do projeto (o
 # registro do hook falha aberto quando não há consentimento): falha fechado.
@@ -137,13 +248,13 @@ if (( PRAZO > 0 )); then
   restante=$((PRAZO - ($(date +%s) - INICIO)))
   (( restante > 0 )) || falhar 6 timeout prazo_excedido
   set +e
-  HOOKS="$(timeout --signal=TERM --kill-after=5 "$restante" "$BIN" hooks list 2>/dev/null)"
+  HOOKS="$(timeout --signal=TERM --kill-after=5 "$restante" "$BIN" hooks list 2>/dev/null 9>&-)"
   codigo_hooks="$?"
   set -e
   (( codigo_hooks == 124 || codigo_hooks == 137 || codigo_hooks == 143 )) && falhar 6 timeout prazo_excedido
   (( codigo_hooks == 0 )) || falhar 3 indisponivel hooks_indisponiveis
 else
-  HOOKS="$("$BIN" hooks list 2>/dev/null)" || falhar 3 indisponivel hooks_indisponiveis
+  HOOKS="$("$BIN" hooks list 2>/dev/null 9>&-)" || falhar 3 indisponivel hooks_indisponiveis
 fi
 # O consentimento é da linha do adaptador: outro hook permitido não vale para ele. Se houver
 # `matcher`, ele tem de casar as quatro ferramentas que o adaptador protege: um matcher restrito
@@ -168,10 +279,26 @@ fi
 TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/phati-executor-hermes.XXXXXX")"
 chmod 700 -- "$TEMP_DIR"
 SAIDA_FILE="$TEMP_DIR/saida"; ERRO_FILE="$TEMP_DIR/erro"
+SAIDA_JSON=''
+
+# Hermes clássico (`-c <título> --create-if-missing`) cria a sessão sem a policy do
+# `-m`/`--provider` e depois a retoma como resume, recusando os overrides de criação
+# ("creation overrides are unsupported on resume"). A forma suportada com modelo é o
+# cliente de transporte (`--format stream-json`), que cria a sessão já com a policy;
+# sem modelo/provider, o caminho clássico de texto continua. O texto final vem do
+# evento `result`, e o JSONL cru fica para diagnóstico/status.
+USAR_STREAM_JSON=0
+if [[ -n "$MODELO" || -n "$PROVEDOR" ]]; then
+  USAR_STREAM_JSON=1
+  SAIDA_JSON="$TEMP_DIR/saida.jsonl"
+fi
 
 TITULO="${PREFIXO_TITULO}$$-$(date +%s%N)"
-comando=("$BIN" chat -c "$TITULO" --create-if-missing -q "$prompt" --oneshot -Q)
-[[ -z "$MODELO" ]] || comando+=(-m "$MODELO")
+comando=("$BIN" chat -c "$TITULO" --create-if-missing)
+(( USAR_STREAM_JSON == 0 )) || comando+=(--format stream-json)
+[[ -z "$MODELO" ]] || comando+=(--model "$MODELO")
+[[ -z "$PROVEDOR" ]] || comando+=(--provider "$PROVEDOR")
+comando+=(-q "$prompt" --oneshot -Q)
 # Marcador da sessão: o adaptador só marca como executor o título com este arquivo e o pid do
 # wrapper vivo, então um título escolhido pelo usuário não concede a marca. Gravado antes da
 # chamada e apagado no EXIT (stale com pid morto não vale).
@@ -189,22 +316,55 @@ if (( ${#APROVADOS[@]} > 0 )); then
   printf '%s\n' "${APROVADOS[@]}" >"$APROVADOS_ARQ" 2>/dev/null || falhar 3 indisponivel aprovados_indisponiveis
   chmod 600 -- "$APROVADOS_ARQ" 2>/dev/null || true
 fi
+
+# Extrai o texto do evento terminal `result` do JSONL. As deltas também trazem texto,
+# mas `result.text` é a resposta final consolidada (contrato do stream-json). `-I` roda
+# isolado e sem o diretório da tarefa no sys.path: um json.py plantado ali não é executado.
+extrair_texto_resultado() {
+  python3 -I - "$1" <<'PY'
+import json
+import sys
+
+texto = ''
+with open(sys.argv[1], encoding='utf-8', errors='replace') as arquivo:
+    for linha in arquivo:
+        try:
+            evento = json.loads(linha)
+        except ValueError:
+            continue
+        if isinstance(evento, dict) and evento.get('type') == 'result':
+            valor = evento.get('text')
+            texto = valor if isinstance(valor, str) else ''
+sys.stdout.write(texto)
+PY
+}
+
+DESTINO_SAIDA="$SAIDA_FILE"
+(( USAR_STREAM_JSON == 0 )) || DESTINO_SAIDA="$SAIDA_JSON"
 cd -- "$alvo"
+# `9>&-` fecha no processo hermes o fd da trava (flock). Sem isso o filho herda o fd e mantém
+# a trava viva depois que o wrapper sai (gateway que continua rodando), prendendo o diretório.
 set +e
 if (( PRAZO > 0 )); then
   restante=$((PRAZO - ($(date +%s) - INICIO)))
   if (( restante > 0 )); then
-    PHATI_EXECUTOR_ATIVO=1 timeout --signal=TERM --kill-after=5 "$restante" "${comando[@]}" </dev/null >"$SAIDA_FILE" 2>"$ERRO_FILE"
+    PHATI_EXECUTOR_ATIVO=1 timeout --signal=TERM --kill-after=5 "$restante" "${comando[@]}" </dev/null >"$DESTINO_SAIDA" 2>"$ERRO_FILE" 9>&-
   else
     falhar 6 timeout prazo_excedido
   fi
 else
-  PHATI_EXECUTOR_ATIVO=1 "${comando[@]}" </dev/null >"$SAIDA_FILE" 2>"$ERRO_FILE"
+  PHATI_EXECUTOR_ATIVO=1 "${comando[@]}" </dev/null >"$DESTINO_SAIDA" 2>"$ERRO_FILE" 9>&-
 fi
 CODIGO_SAIDA="$?"
 set -e
+if (( USAR_STREAM_JSON )); then
+  extrair_texto_resultado "$SAIDA_JSON" >"$SAIDA_FILE" || falhar 1 falha saida_invalida
+fi
 cat -- "$SAIDA_FILE"
 
+# Só contam o texto consolidado do evento `result` (já extraído em SAIDA_FILE) e o stderr.
+# O JSONL cru traz texto de ferramenta, e um trecho como "APROVACAO_PENDENTE:" ou
+# "quota exceeded" vindo de arquivo lido geraria status falso (aprovacao, limite, auth).
 PENDENTE="$(grep -m1 'APROVACAO_PENDENTE:' "$SAIDA_FILE" "$ERRO_FILE" 2>/dev/null || true)"
 if [[ -n "$PENDENTE" ]]; then
   printf 'aprovacao_pendente: %s\n' "${PENDENTE#*: }"
@@ -225,5 +385,23 @@ else
   elif [[ "$erro_texto" =~ busy|locked|resource.unavailable ]]; then STATUS='ocupado'; SAIDA_FINAL=5; MOTIVO='executor_ocupado'
   else STATUS='falha'; SAIDA_FINAL=1; MOTIVO='erro_execucao'; fi
   shopt -u nocasematch
+fi
+# Aprendizado pedido só depois de turno concluído com sucesso e antes de o EXIT apagar o
+# marcador da sessão. Origem: o review automático do Hermes é bloqueado em turno finito
+# (hermes-agent/agent/background_review.py:304-314), e `/refine` usa explicit=True para o
+# Hermes gravar memória/skill. Segunda chamada na mesma sessão, sem `--create-if-missing`,
+# `--model` ou `--provider`, com stdin fechado, fd 9 fechado e prazo curto; a saída não entra
+# no texto final e falha aqui não muda status nem código de saída.
+if [[ "$STATUS" == 'concluido' && "$SAIDA_FINAL" -eq 0 ]]; then
+  set +e
+  PHATI_EXECUTOR_ATIVO=1 timeout --signal=TERM --kill-after=5 60 \
+    "$BIN" chat -c "$TITULO" -q "/refine" </dev/null >/dev/null 2>&1 9>&-
+  codigo_refine=$?
+  set -e
+  if (( codigo_refine == 0 )); then
+    APRENDIZADO='pedido'
+  else
+    APRENDIZADO='falhou'
+  fi
 fi
 resultado

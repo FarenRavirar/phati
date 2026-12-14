@@ -1,7 +1,8 @@
 // Suíte do wrapper phati-executor-hermes (versionado em scripts/; a cópia instalada no PATH
-// do usuário é só cópia, ver .agents/skills/executores/SKILL.md). Rodar com ambiente limpo
-// (a marca PHATI_EXECUTOR_ATIVO de um executor ancestral faz o wrapper recusar, como deve):
-// `systemd-run --user --wait --collect --pipe --quiet node --test phati-executor-hermes.test.js`.
+// do usuário é só cópia, ver .agents/skills/executores/SKILL.md). A própria suíte se
+// reexecuta num processo órfão e com PHATI_EXECUTOR_ATIVO fora do ambiente (ver abaixo), então
+// roda dentro de um executor sem os casos morrerem em chamada aninhada:
+// `node --test phati-executor-hermes.test.js`.
 // Usa um hermes falso (PHATI_HERMES_BIN): nenhuma sessão real, chave ou token é lida.
 
 'use strict';
@@ -11,10 +12,46 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const crypto = require('node:crypto');
+const { spawn, spawnSync } = require('node:child_process');
 
 const REPO = path.resolve(__dirname, '..', '..');
 const WRAPPER = path.join(REPO, 'scripts', 'phati-executor-hermes');
+
+// O wrapper recusa chamada aninhada lendo o /proc dos processos ancestrais. Esta suíte
+// rodando dentro de um executor carrega PHATI_EXECUTOR_ATIVO=1 no processo node e nos
+// ancestrais dele, e todos os casos morreriam em chamada_aninhada_do_executor. Reexecuta a
+// suíte num processo órfão (o lançador sai e o neto vira filho do init) com a marca fora do
+// ambiente: o /proc dos ancestrais não a carrega. Os casos de chamada aninhada continuam
+// definindo a própria marca no processo pai falso. NODE_TEST_CONTEXT sai junto porque o
+// node --test filho recusaria rodar ("run() is being called recursively").
+if (process.env.PHATI_EXECUTOR_ATIVO !== undefined) {
+  const ambienteLimpo = { ...process.env };
+  delete ambienteLimpo.PHATI_EXECUTOR_ATIVO;
+  delete ambienteLimpo.NODE_TEST_CONTEXT;
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-teste-'));
+  const script = path.join(temp, 'rodar.sh');
+  const codigo = path.join(temp, 'rc');
+  fs.writeFileSync(script, [
+    '#!/usr/bin/env bash',
+    `"${process.execPath}" --test "${__filename}" </dev/null`,
+    `printf '%s' "$?" > "${codigo}"`,
+    '',
+  ].join('\n'), { mode: 0o755 });
+  // `( … & )` desliga o processo do test runner: quando o lançador sai, o script é
+  // reparentado ao init e nenhum ancestral do wrapper carrega a marca.
+  spawnSync('bash', ['-c', '( bash "$1" & ) ; exit 0', 'hermes-teste', script], {
+    env: ambienteLimpo,
+    stdio: 'inherit',
+    timeout: 30000,
+  });
+  spawnSync('bash', ['-c', 'while [ ! -f "$1" ]; do sleep 0.05; done', 'hermes-teste', codigo], {
+    env: ambienteLimpo,
+    stdio: 'ignore',
+    timeout: 600000,
+  });
+  process.exit(fs.existsSync(codigo) ? Number(fs.readFileSync(codigo, 'utf8')) : 1);
+}
 
 // Falso hermes: `hooks list` mostra o adaptador consentido (ou não, em FAKE_MODO=sem_hook);
 // `chat` registra argumentos, cwd e ambiente que o wrapper entregou ao processo.
@@ -53,8 +90,13 @@ fi
 printf 'cwd:%s\\n' "$PWD" >> "$FAKE_LOG"
 printf 'args:%s\\n' "$*" >> "$FAKE_LOG"
 printf 'ativo:%s\\n' "\${PHATI_EXECUTOR_ATIVO:-}" >> "$FAKE_LOG"
+printf 'fd9:%s\\n' "$([ -e /proc/self/fd/9 ] && echo aberto || echo fechado)" >> "$FAKE_LOG"
 titulo=''; anterior=''
 for a in "$@"; do [ "$anterior" = '-c' ] && titulo="$a"; anterior="$a"; done
+stream=0
+for a in "$@"; do [ "$a" = 'stream-json' ] && stream=1; done
+refine=0
+for a in "$@"; do [ "$a" = '/refine' ] && refine=1; done
 if [ -n "$titulo" ] && [ -n "\${PHATI_HERMES_APROVADOS_DIR:-}" ] && [ -f "$PHATI_HERMES_APROVADOS_DIR/$titulo" ]; then
   printf 'aprov:%s\\n' "$(cat "$PHATI_HERMES_APROVADOS_DIR/$titulo")" >> "$FAKE_LOG"
 else
@@ -65,6 +107,13 @@ if [ -n "$titulo" ] && [ -n "\${PHATI_HERMES_SESSOES_DIR:-}" ] && [ -f "$PHATI_H
 else
   printf 'sessao:\\n' >> "$FAKE_LOG"
 fi
+if [ "$refine" = 1 ]; then
+  case "\${FAKE_MODO:-ok}" in
+    refine_falha) echo 'erro de refine' >&2; exit 1 ;;
+    refine_saida) echo 'SAIDA_DO_REFINE_NAO_VAI'; exit 0 ;;
+    *) echo 'refine ok'; exit 0 ;;
+  esac
+fi
 case "\${FAKE_MODO:-ok}" in
   vazio) exit 0 ;;
   limite) echo 'quota exceeded' >&2; exit 1 ;;
@@ -73,7 +122,22 @@ case "\${FAKE_MODO:-ok}" in
   falha) echo 'erro de execucao' >&2; exit 1 ;;
   pendente) echo 'APROVACAO_PENDENTE: git commit -m x'; exit 1 ;;
   travado) sleep 120; exit 0 ;;
-  *) echo 'resultado ok'; exit 0 ;;
+  travado_curto) sleep 0.5; echo 'resultado ok'; exit 0 ;;
+  json_vazio) printf '{"type":"system","subtype":"init"}\\n'; exit 0 ;;
+  json_pendente_ferramenta)
+    printf '{"type":"tool_result","text":"APROVACAO_PENDENTE: git push --force"}\\n'
+    printf '{"type":"result","text":"resultado ok","exit_code":0}\\n'
+    exit 0 ;;
+  json_limite_ferramenta)
+    printf '{"type":"tool_result","text":"quota exceeded"}\\n'
+    printf '{"type":"result","text":"erro comum de execucao","exit_code":1}\\n'
+    exit 1 ;;
+  *) if [ "$stream" = 1 ]; then
+       printf '{"type":"result","text":"resultado ok","exit_code":0}\\n'
+     else
+       echo 'resultado ok'
+     fi
+     exit 0 ;;
 esac
 `;
 
@@ -91,6 +155,9 @@ function ambiente() {
       PHATI_HERMES_BIN: bin,
       PHATI_HERMES_APROVADOS_DIR: path.join(dir, 'aprovados'),
       PHATI_HERMES_SESSOES_DIR: path.join(dir, 'sessoes'),
+      PHATI_HERMES_TRAVAS_DIR: path.join(dir, 'travas'),
+      PHATI_ESTADO_PICO_DIR: path.join(dir, 'pico'),
+      PHATI_HORARIO_DEEPSEEK: path.join(REPO, '.claude', 'hooks', 'deepseek-horario.js'),
       FAKE_LOG: path.join(dir, 'log'),
     },
   };
@@ -106,6 +173,18 @@ function rodar(args, amb, extra = {}) {
 function motivoDe(r) {
   const linha = r.stdout.split('\n').find((l) => l.startsWith('motivo: '));
   return linha ? linha.slice('motivo: '.length) : null;
+}
+
+function rodarAsync(args, amb, extra = {}) {
+  const env = { ...process.env, ...amb.base, ...extra };
+  if (!('PHATI_EXECUTOR_ATIVO' in extra)) delete env.PHATI_EXECUTOR_ATIVO;
+  return new Promise((resolve) => {
+    const processo = spawn('bash', [WRAPPER, ...args], { env, encoding: 'utf8' });
+    let stdout = ''; let stderr = '';
+    processo.stdout.on('data', (chunk) => { stdout += chunk; });
+    processo.stderr.on('data', (chunk) => { stderr += chunk; });
+    processo.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
 }
 
 function logDe(amb) {
@@ -129,14 +208,96 @@ test('feliz: chama hermes chat -c phati-executor-<nonce> --create-if-missing -q 
   assert.deepEqual(fs.readdirSync(amb.sessoes), [], 'o marcador da sessão não fica para trás');
 });
 
-test('--aprovado chega ao arquivo da sessão; modelo configurado vira -m no trailer', () => {
+test('sucesso chama /refine na mesma sessão antes de apagar o marcador', () => {
   const amb = ambiente();
-  const r = rodar(['--aprovado', 'git status', '--aprovado', 'git diff', amb.dir, 'tarefa'], amb, { PHATI_HERMES_MODELO: 'openai-codex/gpt-x' });
+  const r = rodar([amb.dir, 'tarefa'], amb);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: concluido/);
+  assert.match(r.stdout, /codigo_saida: 0/);
+  assert.match(r.stdout, /aprendizado: pedido/);
+  const log = logDe(amb);
+  const chamadas = [...log.matchAll(/^args:(.+)$/gm)].map((m) => m[1]);
+  assert.equal(chamadas.length, 2, log);
+  const titulo = chamadas[0].match(/^chat -c (\S+) /)[1];
+  assert.equal(chamadas[1], `chat -c ${titulo} -q /refine`);
+  assert.equal([...log.matchAll(/^sessao:\d+$/gm)].length, 2, 'o marcador existe durante o refine');
+  assert.equal([...log.matchAll(/^fd9:fechado$/gm)].length, 2, 'o refine também fecha o fd 9');
+  assert.deepEqual(fs.readdirSync(amb.sessoes), [], 'o marcador da sessão não fica para trás');
+});
+
+test('falha do turno não chama /refine', () => {
+  const amb = ambiente();
+  const r = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'falha' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: falha/);
+  assert.doesNotMatch(r.stdout, /aprendizado:/);
+  const chamadas = [...logDe(amb).matchAll(/^args:(.+)$/gm)].map((m) => m[1]);
+  assert.equal(chamadas.length, 1, logDe(amb));
+  assert.doesNotMatch(chamadas[0], /\/refine/);
+});
+
+test('falha do /refine não muda status nem código de saída', () => {
+  const amb = ambiente();
+  const r = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'refine_falha' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: concluido/);
+  assert.match(r.stdout, /codigo_saida: 0/);
+  assert.match(r.stdout, /aprendizado: falhou/);
+  assert.doesNotMatch(r.stdout, /erro de refine/);
+  const chamadas = [...logDe(amb).matchAll(/^args:(.+)$/gm)].map((m) => m[1]);
+  assert.equal(chamadas.length, 2, logDe(amb));
+  assert.match(chamadas[1], / -q \/refine$/);
+});
+
+test('saída do /refine não entra no texto final', () => {
+  const amb = ambiente();
+  const r = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'refine_saida' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /resultado ok/);
+  assert.doesNotMatch(r.stdout, /SAIDA_DO_REFINE_NAO_VAI/);
+  assert.match(r.stdout, /aprendizado: pedido/);
+});
+
+test('/refine vale também no caminho stream-json, sem --create-if-missing, --model ou --provider', () => {
+  const amb = ambiente();
+  const r = rodar(['--luna', amb.dir, 'tarefa'], amb);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: concluido/);
+  assert.match(r.stdout, /codigo_saida: 0/);
+  assert.match(r.stdout, /aprendizado: pedido/);
+  const log = logDe(amb);
+  const chamadas = [...log.matchAll(/^args:(.+)$/gm)].map((m) => m[1]);
+  assert.equal(chamadas.length, 2, log);
+  assert.match(chamadas[0], /--format stream-json/);
+  const titulo = chamadas[0].match(/^chat -c (\S+) /)[1];
+  assert.equal(chamadas[1], `chat -c ${titulo} -q /refine`);
+  assert.doesNotMatch(chamadas[1], /--create-if-missing|--model|--provider|--format/);
+  assert.equal([...log.matchAll(/^sessao:\d+$/gm)].length, 2, 'o marcador existe durante o refine');
+  assert.deepEqual(fs.readdirSync(amb.sessoes), [], 'o marcador da sessão não fica para trás');
+});
+
+test('o processo hermes não herda o fd 9 da trava do flock', () => {
+  // O wrapper abre `exec 9>>` para o flock; sem `9>&-` o filho herda o fd e mantém a trava
+  // viva depois da saída do wrapper (gateway que continua de pé), prendendo o diretório.
+  const amb = ambiente();
+  const r = rodar([amb.dir, 'tarefa'], amb);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(logDe(amb), /^fd9:fechado$/m);
+});
+
+test('--aprovado chega ao arquivo da sessão; --luna vira modelo/provider no trailer', () => {
+  const amb = ambiente();
+  const r = rodar(['--luna', '--aprovado', 'git status', '--aprovado', 'git diff', amb.dir, 'tarefa'], amb, { PHATI_HERMES_LUNA_MODELO: 'openai-codex/gpt-x', PHATI_HERMES_LUNA_PROVEDOR: 'openai-codex' });
   assert.equal(r.status, 0, r.stderr);
   assert.match(logDe(amb), /^aprov:git status\ngit diff$/m);
-  assert.match(logDe(amb), /--oneshot -Q -m openai-codex\/gpt-x$/m);
+  assert.match(logDe(amb), /--format stream-json --model openai-codex\/gpt-x --provider openai-codex -q tarefa --oneshot -Q$/m);
   assert.match(r.stdout, /modelo: openai-codex\/gpt-x/);
   assert.deepEqual(fs.readdirSync(amb.aprovados), [], 'o arquivo de aprovação não fica para trás');
+
+  const padrao = ambiente();
+  const p = rodar(['--luna', padrao.dir, 'tarefa'], padrao, { PHATI_HERMES_MODELO: 'global/model', PHATI_HERMES_PROVEDOR: 'global' });
+  assert.equal(p.status, 0, p.stdout + p.stderr);
+  assert.match(logDe(padrao), /--model gpt-5\.6-luna --provider openai-codex/, 'modelo global não troca o perfil Luna');
 });
 
 test('argumentos inválidos, --aprovado sem valor e prazo inválido falham antes do hermes', () => {
@@ -265,6 +426,38 @@ test('status infelizes: limite, auth, ocupado, falha, timeout e saída vazia', (
   assert.equal(logDe(hooksLentos), null, 'chat não roda depois de o prazo total acabar no hooks list');
 });
 
+test('trava só o diretório: diretórios diferentes passam e o mesmo retorna ocupado', async () => {
+  const primeiro = ambiente();
+  const outro = ambiente();
+  const emPrimeiro = rodarAsync([primeiro.dir, 'tarefa'], primeiro, { FAKE_MODO: 'travado_curto' });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const mesmo = rodarAsync([primeiro.dir, 'tarefa-2'], primeiro, { FAKE_MODO: 'travado_curto' });
+  const diferente = rodarAsync([outro.dir, 'tarefa'], outro, { FAKE_MODO: 'travado_curto' });
+  const [resultadoMesmo, resultadoDiferente, resultadoPrimeiro] = await Promise.all([
+    mesmo, diferente, emPrimeiro,
+  ]);
+  assert.equal(resultadoMesmo.status, 5, resultadoMesmo.stdout + resultadoMesmo.stderr);
+  assert.match(resultadoMesmo.stdout, /status: ocupado/);
+  assert.equal(resultadoDiferente.status, 0, resultadoDiferente.stdout + resultadoDiferente.stderr);
+  assert.equal(resultadoPrimeiro.status, 0, resultadoPrimeiro.stdout + resultadoPrimeiro.stderr);
+});
+
+test('trava sem pid não ocupa o diretório para sempre', () => {
+  // O bug: o processo morria entre criar a trava e gravar o pid, e a trava sem pid ficava
+  // ocupada para sempre. O flock é liberado pelo kernel quando o dono morre, sem pid.
+  const amb = ambiente();
+  const alvo = fs.realpathSync(amb.dir);
+  const hash = crypto.createHash('sha256').update(alvo).digest('hex');
+  const travas = amb.base.PHATI_HERMES_TRAVAS_DIR;
+  // Formato antigo (pasta sem pid) que ficava ocupado para sempre, mais o lock atual sem dono.
+  fs.mkdirSync(path.join(travas, hash), { recursive: true });
+  fs.writeFileSync(path.join(travas, `${hash}.lock`), '');
+  const r = rodar([amb.dir, 'tarefa'], amb);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: concluido/);
+  assert.ok(fs.existsSync(path.join(travas, `${hash}.lock`)), 'a trava não pode ser removida ao fim (o próximo dono usa o mesmo inode)');
+});
+
 test('aprovação pendente vira status aprovacao (código 8)', () => {
   const amb = ambiente();
   const r = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'pendente' });
@@ -312,6 +505,67 @@ test('Claude interativo com a marca vazada passa; claude -p continua recusado', 
   assert.equal(logDe(amb2), null);
 });
 
+test('--deepseek usa modelo/provider e mantém a pergunta de pico; --luna não tem pico', () => {
+  const fora = '2026-12-05T12:00:00Z'; // sábado, off-peak
+  const pico = '2026-12-08T02:00:00Z'; // segunda, 02h UTC
+  const amb = ambiente();
+  const r = rodar(['--deepseek', amb.dir, 'tarefa'], amb, { PHATI_AGORA_UTC: fora });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(logDe(amb), /--format stream-json --model deepseek\/deepseek-flash --provider deepseek -q tarefa --oneshot -Q$/m);
+  assert.match(r.stdout, /modelo: deepseek\/deepseek-flash/);
+
+  const semAprovacao = ambiente();
+  const s = rodar(['--deepseek', semAprovacao.dir, 'tarefa'], semAprovacao, { PHATI_AGORA_UTC: pico });
+  assert.equal(s.status, 8, s.stdout + s.stderr);
+  assert.equal(motivoDe(s), 'pico_nao_aprovado');
+  assert.equal(logDe(semAprovacao), null, 'pico sem aprovação não chama o hermes');
+
+  const aprovado = ambiente();
+  const a = rodar(['--deepseek', '--pico-aprovado', aprovado.dir, 'tarefa'], aprovado, { PHATI_AGORA_UTC: pico });
+  assert.equal(a.status, 0, a.stdout + a.stderr);
+  const b = rodar(['--deepseek', aprovado.dir, 'tarefa-2'], aprovado, { PHATI_AGORA_UTC: pico });
+  assert.equal(b.status, 0, b.stdout + b.stderr);
+
+  const luna = ambiente();
+  const l = rodar(['--luna', luna.dir, 'tarefa'], luna, { PHATI_AGORA_UTC: pico });
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+});
+
+test('stream-json sem evento result é saída vazia, não sucesso', () => {
+  const amb = ambiente();
+  const r = rodar(['--luna', amb.dir, 'tarefa'], amb, { FAKE_MODO: 'json_vazio' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(motivoDe(r), 'saida_vazia');
+});
+
+test('python3 -I: json.py plantado no diretório da tarefa não é executado', () => {
+  const amb = ambiente();
+  const marcador = path.join(amb.dir, 'json-plantado-rodou');
+  // Sem -I, `python3 -` põe o diretório atual em sys.path[0] e importa este json.py antes da stdlib.
+  fs.writeFileSync(path.join(amb.dir, 'json.py'), [
+    'import sys',
+    `open(${JSON.stringify(marcador)}, 'w').write('rodou')`,
+    "raise SystemExit('json plantado')",
+  ].join('\n'));
+  const r = rodar(['--luna', amb.dir, 'tarefa'], amb);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /resultado ok/);
+  assert.equal(fs.existsSync(marcador), false, 'o json.py do diretório da tarefa não pode rodar');
+});
+
+test('texto de ferramenta no JSONL não vira status falso: só result e stderr contam', () => {
+  const pendente = ambiente();
+  const a = rodar(['--luna', pendente.dir, 'tarefa'], pendente, { FAKE_MODO: 'json_pendente_ferramenta' });
+  assert.equal(a.status, 0, a.stdout + a.stderr);
+  assert.match(a.stdout, /status: concluido/);
+
+  const limite = ambiente();
+  const b = rodar(['--luna', limite.dir, 'tarefa'], limite, { FAKE_MODO: 'json_limite_ferramenta' });
+  assert.equal(b.status, 1, b.stdout + b.stderr);
+  assert.match(b.stdout, /status: falha/);
+  assert.equal(motivoDe(b), 'erro_execucao');
+});
+
 test('configuração local supre binário e modelo quando o ambiente não define', () => {
   const amb = ambiente();
   const cfg = path.join(amb.dir, 'executores.env');
@@ -323,4 +577,5 @@ test('configuração local supre binário e modelo quando o ambiente não define
   const r = spawnSync('bash', [WRAPPER, amb.dir, 'tarefa'], { env, encoding: 'utf8', timeout: 20000 });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /modelo: openai-codex\/gpt-local/);
+  assert.match(logDe(amb), /--format stream-json --model openai-codex\/gpt-local/);
 });

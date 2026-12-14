@@ -43,7 +43,8 @@ const {
   sessaoValida, caminhoEstado, lerEstado, chamadaDoExecutor, WRAPPER_GEMINI,
 } = require(path.join(__dirname, 'executor-padrao-gate.js'));
 const { MARCA_BOT_B } = require(path.join(__dirname, 'adaptador-executor.js'));
-const { percorrer, desmontarGit } = require(path.join(__dirname, 'shell-analise.js'));
+const { percorrer, desmontarGit, segmentos } = require(path.join(__dirname, 'shell-analise.js'));
+const { nomeDoSegmento } = require(path.join(__dirname, 'nome-do-segmento.js'));
 
 const FERRAMENTAS_EDICAO = new Set(['Edit', 'Write', 'NotebookEdit']);
 // `phati-executor-hermes` é o par do Claude (spec 018, R19): o Claude chama o Hermes como
@@ -51,7 +52,7 @@ const FERRAMENTAS_EDICAO = new Set(['Edit', 'Write', 'NotebookEdit']);
 // como os demais; a aprovação e os hooks continuam no processo do executor.
 const WRAPPER_HERMES = 'phati-executor-hermes';
 const WRAPPERS = new Set(['phati-executor-codex', 'phati-executor-deepseek', WRAPPER_GEMINI, WRAPPER_HERMES]);
-const EXTERNOS = new Set(['deepseek', 'codex', 'gemini-ph', 'gemini-tati']);
+const EXTERNOS = new Set(['luna', 'deepseek', 'gemini-ph', 'gemini-tati']);
 const LEITURA = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'date']);
 const GIT_LEITURA = new Set(['status', 'diff', 'log']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'fish']);
@@ -89,7 +90,7 @@ function mensagem(entrada, home, ferramenta, alvo, comando) {
   const executor = executorDoChat(entrada, home);
   const wrapper = executor
     ? chamadaDoExecutor(executor)
-    : 'phati-executor-codex (ou phati-executor-deepseek, ou phati-executor-gemini ph|tati)';
+    : 'phati-executor-hermes --luna (ou phati-executor-hermes --deepseek, ou phati-executor-gemini ph|tati)';
   const alvoTxt = alvo ? ` (${String(alvo).split(path.sep).join('/')})` : '';
   const cmdTxt = comando ? ` Comando negado: ${comando}` : '';
   return `[delegar-executor-gate] ${ferramenta}${alvoTxt} na sessão principal.${cmdTxt} `
@@ -161,139 +162,13 @@ function varrer(texto) {
   return { tokens, separadores, redir, sub, subForaDeAspas, aspaAberta: aspa !== null };
 }
 
-// Segmentos separados por ; & | nova linha ( ) fora de aspas e de escape.
-function segmentos(texto) {
-  const saida = [];
-  let atual = '';
-  let aspa = null;
-  for (let i = 0; i < texto.length; i++) {
-    const c = texto[i];
-    if (aspa) {
-      atual += c;
-      if (c === '\\' && aspa === '"' && i + 1 < texto.length) atual += texto[++i];
-      else if (c === aspa) aspa = null;
-      continue;
-    }
-    if (c === '\\' && i + 1 < texto.length) {
-      atual += c + texto[++i];
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      aspa = c;
-      atual += c;
-      continue;
-    }
-    if (c === ';' || c === '&' || c === '|' || c === '\n' || c === '(' || c === ')') {
-      saida.push(atual);
-      atual = '';
-      continue;
-    }
-    atual += c;
-  }
-  saida.push(atual);
-  return saida;
-}
+// O corte em segmentos vem de shell-analise.js (importado acima), o mesmo usado aqui e no
+// executor-padrao-gate: `;`, `&`, `|`, nova linha e parênteses fora de aspas, um parser só.
 
-function palavrasDe(segmento) {
-  const ps = [];
-  let atual = '';
-  let tem = false;
-  let aspa = null;
-  const fim = () => {
-    if (tem) ps.push(atual);
-    atual = '';
-    tem = false;
-  };
-  for (let i = 0; i < segmento.length; i++) {
-    const c = segmento[i];
-    if (aspa) {
-      if (c === '\\' && aspa === '"' && i + 1 < segmento.length) {
-        atual += segmento[++i];
-        tem = true;
-      } else if (c === aspa) {
-        aspa = null;
-      } else {
-        atual += c;
-        tem = true;
-      }
-      continue;
-    }
-    if (c === '\\' && i + 1 < segmento.length) {
-      atual += segmento[++i];
-      tem = true;
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      aspa = c;
-      tem = true;
-      continue;
-    }
-    if (c === ' ' || c === '\t' || c === '\r') {
-      fim();
-      continue;
-    }
-    atual += c;
-    tem = true;
-  }
-  fim();
-  return ps;
-}
-
-// Nome do executável de um segmento, pulando atribuições e envoltórios que o
-// shell aplica ao comando (`rtk`, `env`, `sudo`, `time`...). `DINAMICO` quando o
-// próprio nome vem de variável/substituição: não dá para provar que é leitura.
-function nomeDoSegmento(segmento) {
-  const ps = palavrasDe(segmento);
-  const envoltorios = new Set([
-    'rtk', 'bypass', 'command', 'builtin', 'exec', 'nohup', 'time', '!', '{', '}',
-    'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until',
-  ]);
-  const sudoComValor = new Set([
-    '-u', '-g', '-C', '-h', '-p', '-r', '-t', '-T', '-U',
-    '--user', '--group', '--close-from', '--host', '--prompt', '--role', '--type', '--other-user', '--chdir',
-  ]);
-  let k = 0;
-  for (;;) {
-    const p = ps[k];
-    if (p === undefined) return null;
-    if (/^[A-Za-z_]\w*=/.test(p)) {
-      k++;
-      continue;
-    }
-    if (envoltorios.has(p)) {
-      k++;
-      continue;
-    }
-    if (p === 'sudo') {
-      k++;
-      while (k < ps.length && ps[k].startsWith('-')) k += sudoComValor.has(ps[k]) ? 2 : 1;
-      continue;
-    }
-    if (p === 'env') {
-      k++;
-      while (k < ps.length && (/^[A-Za-z_]\w*=/.test(ps[k]) || ps[k].startsWith('-'))) k++;
-      continue;
-    }
-    if (p === 'nice') {
-      k++;
-      if (ps[k] === '-n') k += 2;
-      else if (/^-\d+$/.test(ps[k] ?? '')) k++;
-      continue;
-    }
-    if (p === 'timeout') {
-      k++;
-      const comValor = new Set(['-s', '--signal', '-k', '--kill-after']);
-      while (k < ps.length && ps[k].startsWith('-')) k += comValor.has(ps[k]) ? 2 : 1;
-      k++; // a duração
-      continue;
-    }
-    break;
-  }
-  const nome = ps[k];
-  if (nome === undefined) return null;
-  if (nome.includes('$') || nome.includes('`')) return 'DINAMICO';
-  return path.basename(nome);
-}
+// O nome do executável de um segmento vem do módulo único nome-do-segmento.js, o
+// mesmo lido pelo executor-padrao-gate: pula atribuições e os envoltórios que o shell
+// aplica ao comando (`rtk`, `env`, `sudo`, `nice`, `timeout`, `nohup`, `command`,
+// `exec`...). Sem segunda lista de envoltórios, um bypass fechado num gate fecha no outro.
 
 function temShell(texto) {
   return segmentos(texto).some((seg) => {
@@ -315,11 +190,15 @@ function comandoPermitido(cmd) {
 // Wrapper só passa como comando único. O argumento entre aspas é opaco: o
 // texto dele pode ser qualquer coisa (inclusive `npm test; sed -i`) e não é
 // inspecionado nem negado.
-function ehWrapperUnico(texto) {
+function ehWrapperUnico(texto, fallbacks = []) {
   const v = varrer(texto);
   if (v.separadores !== 0 || v.redir || v.subForaDeAspas || v.aspaAberta) return false;
   const primeiro = v.tokens[0];
-  return typeof primeiro === 'string' && WRAPPERS.has(path.basename(primeiro));
+  if (typeof primeiro !== 'string' || !WRAPPERS.has(path.basename(primeiro))) return false;
+  const wrapper = path.basename(primeiro);
+  if (wrapper === 'phati-executor-codex' && !fallbacks.includes('codex')) return false;
+  if (wrapper === 'phati-executor-deepseek' && !fallbacks.includes('deepseek')) return false;
+  return true;
 }
 
 // Bot B (adaptador do Hermes sem marca de executor): `claude -p` é o subagente do bot.
@@ -351,9 +230,9 @@ function ehClaudePUnico(texto) {
   return !prompt.startsWith('-');
 }
 
-function bashPermitido(texto, { botB = false } = {}) {
+function bashPermitido(texto, { botB = false, fallbacks = [] } = {}) {
   if (texto.trim() === '') return true;
-  if (ehWrapperUnico(texto)) return true;
+  if (ehWrapperUnico(texto, fallbacks)) return true;
   if (botB && ehClaudePUnico(texto)) return true;
 
   const v = varrer(texto);
@@ -387,7 +266,11 @@ function decidir(entrada, raiz, home) {
     const input = entrada.tool_input;
     const comando = input && typeof input === 'object' ? input.command : undefined;
     if (typeof comando !== 'string' || comando.trim() === '') return null;
-    if (bashPermitido(comando, { botB: vemDoBotB() })) return null;
+    const estado = sessaoValida(entrada.session_id)
+      ? lerEstado(caminhoEstado(home || process.env.HOME || os.homedir(), entrada.session_id))
+      : {};
+    const fallbacks = Array.isArray(estado.fallbacks) ? estado.fallbacks : [];
+    if (bashPermitido(comando, { botB: vemDoBotB(), fallbacks })) return null;
     return mensagem(entrada, home, 'Bash', null, comando);
   }
 

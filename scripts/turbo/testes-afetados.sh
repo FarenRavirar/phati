@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Testes do que mudou contra a base (PHATI_BASE, padrão origin/dev). O escopo sai do git, sem lista de arquivos no código:
 # par arquivo–teste por convenção (servidor/<app>/<modulo>.py ↔ servidor/<app>/testes/test_<modulo>.py; <nome>.js ↔ <nome>.test.js),
-# spec de navegador alterado vai ao Playwright como alvo, e `npm run tipos` e `npm run complexidade` rodam quando há Python alterado.
+# wrapper scripts/phati-executor-* ↔ .claude/hooks/<nome>.test.js + phati-executor-caminhos.test.js, spec de navegador alterado
+# vai ao Playwright como alvo, e `npm run tipos` e `npm run complexidade` rodam quando há Python alterado.
 # Sem par ou sem mapa para um arquivo de código (migração, apps.py, __init__, manage, wsgi, asgi, template), recusa (exit 2) e manda ao CI: nunca passa com zero testes.
 # Só roda local; no CI (CI=true) a suíte completa é o que vale, e este comando não é o aceite.
 set -euo pipefail
@@ -42,7 +43,23 @@ while IFS= read -r arq; do
     *.md | docs/* | .agents/* | .specify/* | sessoes/* | specs/*) continue ;;
     navegador/*.spec.js) spec+=("$arq"); codigo=1; continue ;;
     */testes/test_*.py) py+=("${arq#servidor/}"); codigo=1; continue ;;
+    # Scripts shell do próprio harness: o par é scripts/turbo.test.js, que roda o plano e a
+    # execução de cada um em repositório fixture.
+    scripts/turbo/*.sh)
+      codigo=1
+      [[ -f "$RAIZ/scripts/turbo.test.js" ]] && js+=("scripts/turbo.test.js")
+      continue ;;
     *.test.js) js+=("$arq"); codigo=1; continue ;;
+    # Wrappers de executor não têm extensão: o teste é o irmão pelo nome, mais o de caminhos,
+    # que cobre os três wrappers (barreira do E050). Fonte versionada em scripts/.
+    scripts/phati-executor-*)
+      codigo=1
+      nome="${arq#scripts/}"
+      for par in ".claude/hooks/$nome.test.js" .claude/hooks/phati-executor-caminhos.test.js; do
+        [[ -f "$RAIZ/$par" ]] || continue
+        [[ " ${js[*]} " == *" $par "* ]] || js+=("$par")
+      done
+      continue ;;
     # Sem par e sem mapa seguro: migração e apps.py não têm teste 1:1 (46 migrações em servidor/*/migrations/, e os
     # testes de migração cobrem regras, não um arquivo cada). Recusa e manda ao CI, em vez de passar em silêncio.
     servidor/*/__init__.py | */migrations/* | */manage.py | */apps.py | */wsgi.py | */asgi.py) codigo=1; sem_par+=("$arq"); continue ;;
@@ -61,6 +78,12 @@ while IFS= read -r arq; do
       ;;
   esac
 done <<<"$mudancas"
+
+# Sem duplicata: o mesmo teste entra pelo próprio diff e pelo par do arquivo alterado. mapfile
+# preserva a linha inteira; atribuição sem aspas (`x=($(...))`) quebrava caminho com espaço em
+# vários alvos e mandava o pedaço solto ao pytest/node.
+mapfile -t py < <(printf '%s\n' "${py[@]}" | awk 'NF && !visto[$0]++')
+mapfile -t js < <(printf '%s\n' "${js[@]}" | awk 'NF && !visto[$0]++')
 
 if (( ${#sem_par[@]} > 0 )); then
   echo "sem par ou mapa para: ${sem_par[*]}" >&2

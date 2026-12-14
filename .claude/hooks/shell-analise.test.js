@@ -9,7 +9,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const os = require('node:os');
 const path = require('node:path');
-const { percorrer, desmontarGit, resolverDir, PROFUNDIDADE_MAX } = require('./shell-analise.js');
+const { percorrer, desmontarGit, resolverDir, segmentos, PROFUNDIDADE_MAX } = require('./shell-analise.js');
 
 const BASE = '/base-inexistente-do-teste';
 const TMP = os.tmpdir();
@@ -170,4 +170,13 @@ test('entrada vazia ou só de operadores não visita nada', () => {
 
 test('aspa não fechada não derruba a análise', () => {
   assert.deepEqual(nomes('git commit -m "x'), ['git']);
+});
+
+test('segmentos corta operadores colados à palavra e respeita aspas (mapa único dos gates)', () => {
+  assert.deepEqual(segmentos('cd /a; phati-executor-codex /x t'), ['cd /a', ' phati-executor-codex /x t']);
+  assert.deepEqual(segmentos('cd /a&& phati-executor-codex /x t'), ['cd /a', '', ' phati-executor-codex /x t']);
+  assert.deepEqual(segmentos('cd /a\nphati-executor-codex /x t'), ['cd /a', 'phati-executor-codex /x t']);
+  assert.deepEqual(segmentos('(phati-executor-codex /x t)'), ['', 'phati-executor-codex /x t', '']);
+  // O `;` dentro de aspas continua no mesmo segmento.
+  assert.deepEqual(segmentos("bash -c 'cd /a; phati-executor-codex /x t'"), ["bash -c 'cd /a; phati-executor-codex /x t'"]);
 });

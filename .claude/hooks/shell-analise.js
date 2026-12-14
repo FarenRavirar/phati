@@ -81,6 +81,42 @@ function fimSub(t, j) {
   return t.length;
 }
 
+// Segmentos crus separados por `;`, `&`, `|`, nova linha, `(` e `)` fora de aspas e de escape.
+// Cada segmento guarda o texto como veio (com aspas), para o `tokenizar`/`palavrasDe` de quem
+// consome. O delegar-executor-gate e o executor-padrao-gate usam este mesmo corte: sem segundo
+// parser, `cd /a; wrapper`, `cd /a&& wrapper` e a quebra de linha não escondem o comando.
+function segmentos(texto) {
+  const saida = [];
+  let atual = '';
+  let aspa = null;
+  for (let i = 0; i < texto.length; i++) {
+    const c = texto[i];
+    if (aspa) {
+      atual += c;
+      if (c === '\\' && aspa === '"' && i + 1 < texto.length) atual += texto[++i];
+      else if (c === aspa) aspa = null;
+      continue;
+    }
+    if (c === '\\' && i + 1 < texto.length) {
+      atual += c + texto[++i];
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      aspa = c;
+      atual += c;
+      continue;
+    }
+    if (c === ';' || c === '&' || c === '|' || c === '\n' || c === '(' || c === ')') {
+      saida.push(atual);
+      atual = '';
+      continue;
+    }
+    atual += c;
+  }
+  saida.push(atual);
+  return saida;
+}
+
 // Lexer: devolve tokens { t: 'p' (palavra), 'op' (; && || | &), 'r' (redirecionamento), '(' , ')' }.
 // Palavra: { t, v (sem aspas), din, subs (textos de $( ) e crases), citado }.
 function lexar(texto) {
@@ -467,4 +503,4 @@ function desmontarGit(palavras) {
   return { globais, sub: palavras[k]?.v, resto: palavras.slice(k + 1) };
 }
 
-module.exports = { percorrer, desmontarGit, resolverDir, PROFUNDIDADE_MAX };
+module.exports = { percorrer, desmontarGit, resolverDir, segmentos, PROFUNDIDADE_MAX };

@@ -6,8 +6,9 @@
 // (PreToolUse) a chamada que contraria esse padrão.
 //
 // Estado: ${HOME}/.claude/state/executor-padrao/<session_id>.json
-//   { "padrao": "deepseek"|"haiku"|"codex"|"gemini-ph"|"gemini-tati"|null, "pedido_tarefa": ...|null }
-// Executor efetivo = pedido_tarefa || padrao. Sem nenhum, o hook permite tudo.
+//   { "padrao": ..., "pedido_tarefa": ...|null, "fallbacks": ["codex"|"deepseek"] }
+// Executor efetivo = pedido_tarefa || padrao. Sem nenhum, o hook permite tudo, menos o
+// wrapper direto de fallback (Codex/DeepSeek), que sempre exige autorização nominal.
 // Arquivo ausente = sessão sem padrão. Arquivo existente e ilegível (JSON quebrado) = fail-closed:
 // o PreToolUse nega chamada a executor até o mantenedor gravar o padrão de novo.
 // Gravação é atômica (temporário + rename) e sob trava por sessão (<estado>.lock).
@@ -25,10 +26,13 @@ const { randomUUID } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
+const { indiceDoComando } = require(path.join(__dirname, 'nome-do-segmento.js'));
+const { segmentos } = require(path.join(__dirname, 'shell-analise.js'));
 
-const VALIDOS = new Set(['deepseek', 'haiku', 'codex', 'gemini-ph', 'gemini-tati']);
+const VALIDOS = new Set(['luna', 'deepseek', 'haiku', 'gemini-ph', 'gemini-tati']);
+const FALLBACKS = new Set(['codex', 'deepseek']);
 const ALIAS = {
-  deepseek: 'deepseek', haiku: 'haiku', codex: 'codex', luna: 'codex', gpt: 'codex',
+  luna: 'luna', codex: 'luna', gpt: 'luna', deepseek: 'deepseek', haiku: 'haiku',
   'gemini ph': 'gemini-ph', 'gemini tati': 'gemini-tati', tati: 'gemini-tati',
 };
 // "PH" e "Tati" só valem como executor depois de "use"/"como padrão" (ou com "Gemini"),
@@ -108,6 +112,16 @@ const NEGACAO = /\b(?:nao|nunca|jamais|sem|nem)\b/;
 const PREFIXO_IMPERATIVO = /^(?:(?:agora|entao|por favor|pfv|pf|ok)[\s,]*)*$/;
 const DESFAZER = /\b(?:desfa[çc]a|desfaz|desfazer|remova|remover|tire|tirar|apague|apagar)\b[^.\n]{0,40}?\bpadr[ãa]o\b/i;
 const SEM_PADRAO = /\bsem\s+padr[ãa]o\b/i;
+// Fallback (Codex/DeepSeek) só entra por ordem do mantenedor no início do prompt:
+// "autorizo fallback codex". Pergunta ("como autorizar fallback do codex?"), citação da
+// negativa do próprio hook e "autorizo fallback? não. codex" não autorizam: a frase tem de
+// ser imperativa no começo, sem "?" e sem negação depois.
+const AUTORIZACAO_FALLBACK = /^\s*autorizo\s+(?:o\s+)?fallback\s+(?:do\s+|da\s+|de\s+)?(codex|luna|deepseek)\b/i;
+const AUTORIZACAO_FALLBACK_DEPOIS_PROIBIDO = /\?|\b(?:nao|nunca|jamais|nem)\b|\bsem\b/i;
+// Pergunta de commit/merge/push/PR não é sobre o executor, mesmo citando o fallback.
+const AUTORIZACAO_FALLBACK_FORA = /\b(?:commit|merge|push|pull\s*request|\bpr\b)\b/i;
+// Revogação posterior: "não", "sem fallback" ou "sem padrão" desfaz a autorização.
+const REVOGA_FALLBACK = /^\s*nao\b|\bsem\s+fallback\b|\bsem\s+padr[ãa]o\b/i;
 
 // "esperar" do mantenedor segura o executor até o próximo prompt. Texto sem acento
 // (semAcento). Exceção: pedido que já manda usar executor ("com executor", "monitore").
@@ -136,6 +150,7 @@ function chaveGemini(executor) {
 
 // Como o usuário chama o executor no Bash (texto da mensagem e da negativa).
 function chamadaDoExecutor(executor) {
+  if (executor === 'luna' || executor === 'deepseek') return `phati-executor-hermes --${executor}`;
   const chave = chaveGemini(executor);
   return chave ? `${WRAPPER_GEMINI} ${chave}` : `phati-executor-${executor}`;
 }
@@ -168,8 +183,8 @@ function lerEstado(caminho) {
   try {
     bruto = fs.readFileSync(caminho, 'utf8');
   } catch (erro) {
-    if (erro.code === 'ENOENT') return { padrao: null, pedido_tarefa: null, espera: false };
-    return { padrao: null, pedido_tarefa: null, espera: false, invalido: true };
+    if (erro.code === 'ENOENT') return { padrao: null, pedido_tarefa: null, espera: false, fallbacks: [] };
+    return { padrao: null, pedido_tarefa: null, espera: false, fallbacks: [], invalido: true };
   }
   let dados;
   try {
@@ -180,11 +195,17 @@ function lerEstado(caminho) {
   if (!dados || typeof dados !== 'object' || Array.isArray(dados)) {
     return { padrao: null, pedido_tarefa: null, espera: false, invalido: true };
   }
+  const fallbacks = Array.isArray(dados.fallbacks)
+    ? dados.fallbacks.filter((x) => FALLBACKS.has(x))
+    : [];
+  // Estado antigo gravava `codex`; o Codex CLI virou o fallback de Luna, então lê como luna.
+  const executor = (valor) => (valor === 'codex' ? 'luna' : valor);
   return {
-    padrao: VALIDOS.has(dados.padrao) ? dados.padrao : null,
-    pedido_tarefa: VALIDOS.has(dados.pedido_tarefa) ? dados.pedido_tarefa : null,
+    padrao: VALIDOS.has(executor(dados.padrao)) ? executor(dados.padrao) : null,
+    pedido_tarefa: VALIDOS.has(executor(dados.pedido_tarefa)) ? executor(dados.pedido_tarefa) : null,
     // Estado antigo, sem o campo, lê como false.
     espera: dados.espera === true,
+    ...(fallbacks.length > 0 ? { fallbacks } : {}),
   };
 }
 
@@ -194,11 +215,16 @@ function salvarEstado(caminho, estado) {
   const temporario = `${caminho}.${randomUUID()}.tmp`;
   try {
     fs.mkdirSync(path.dirname(caminho), { recursive: true });
-    fs.writeFileSync(temporario, JSON.stringify({
+    const dados = {
       padrao: estado.padrao ?? null,
       pedido_tarefa: estado.pedido_tarefa ?? null,
       espera: estado.espera === true,
-    }));
+    };
+    const fallbacks = Array.isArray(estado.fallbacks)
+      ? estado.fallbacks.filter((x) => FALLBACKS.has(x))
+      : [];
+    if (fallbacks.length > 0) dados.fallbacks = fallbacks;
+    fs.writeFileSync(temporario, JSON.stringify(dados));
     fs.renameSync(temporario, caminho);
     return true;
   } catch (erro) {
@@ -266,10 +292,29 @@ function atualizarEstado(estado, delta) {
     pedido_tarefa: estado.pedido_tarefa ?? null,
     espera: estado.espera === true,
   };
+  if (Array.isArray(estado.fallbacks)) novo.fallbacks = estado.fallbacks.filter((x) => FALLBACKS.has(x));
   if (Object.prototype.hasOwnProperty.call(delta, 'padrao')) novo.padrao = delta.padrao;
   if (Object.prototype.hasOwnProperty.call(delta, 'pedido_tarefa')) novo.pedido_tarefa = delta.pedido_tarefa;
   if (Object.prototype.hasOwnProperty.call(delta, 'espera')) novo.espera = delta.espera === true;
+  if (Object.prototype.hasOwnProperty.call(delta, 'fallbacks')) {
+    novo.fallbacks = [...new Set(delta.fallbacks.filter((x) => FALLBACKS.has(x)))];
+  }
   return novo;
+}
+
+function fallbackAutorizado(texto) {
+  if (typeof texto !== 'string') return null;
+  const frase = semAcento(texto);
+  const match = frase.match(AUTORIZACAO_FALLBACK);
+  if (!match) return null;
+  const resto = frase.slice(match[0].length);
+  if (AUTORIZACAO_FALLBACK_DEPOIS_PROIBIDO.test(resto) || AUTORIZACAO_FALLBACK_FORA.test(resto)) return null;
+  return match[1] === 'luna' ? 'codex' : match[1];
+}
+
+// "não", "sem fallback" ou "sem padrão" num prompt posterior revoga a autorização.
+function revogaFallback(texto) {
+  return typeof texto === 'string' && REVOGA_FALLBACK.test(semAcento(texto));
 }
 
 // Primeira ocorrência de `re` que `valido` aceita (ou null). Ocorrência recusada
@@ -294,8 +339,18 @@ function trechoAntes(prompt, indice) {
 function interpretarPrompt(prompt) {
   if (typeof prompt !== 'string') return { mudou: false };
 
+  const fallback = fallbackAutorizado(prompt);
+  const revoga = fallback ? false : revogaFallback(prompt);
+  // A autorização não descarta o padrão/pedido dito no mesmo prompt; a revogação
+  // acompanha a mudança de padrão em vez de sumir no retorno antecipado.
+  const comFallback = (delta) => {
+    if (fallback) return { ...delta, mudou: true, fallback };
+    if (revoga) return { ...delta, mudou: true, fallbacks: [] };
+    return delta;
+  };
+
   if (DESFAZER.test(prompt) || SEM_PADRAO.test(prompt)) {
-    return { mudou: true, padrao: null };
+    return comFallback({ mudou: true, padrao: null });
   }
 
   const semNegacao = (m, texto) => !NEGACAO.test(trechoAntes(texto, m.index));
@@ -304,21 +359,21 @@ function interpretarPrompt(prompt) {
     if (m) {
       const executor = normalizarExecutor(m[1]);
       // Definir padrão descarta o pedido avulso para o padrão valer já.
-      if (executor) return { mudou: true, padrao: executor, pedido_tarefa: null };
+      if (executor) return comFallback({ mudou: true, padrao: executor, pedido_tarefa: null });
     }
   }
 
   const pedido = primeiroValido(prompt, PEDIDO, (m, texto) => PREFIXO_IMPERATIVO.test(trechoAntes(texto, m.index)));
   if (pedido) {
     const executor = normalizarExecutor(pedido[1]);
-    if (executor) return { mudou: true, pedido_tarefa: executor };
+    if (executor) return comFallback({ mudou: true, pedido_tarefa: executor });
   }
 
   if (!MENCIONA_SOLTA.test(prompt)) {
-    return { mudou: true, pedido_tarefa: null };
+    return comFallback({ mudou: true, pedido_tarefa: null });
   }
 
-  return { mudou: false };
+  return comFallback({ mudou: false });
 }
 
 // Texto que o Claude Code ou outra sessão injeta no UserPromptSubmit (relatório de
@@ -345,7 +400,9 @@ function processarPrompt(entrada, home) {
   const espera = esperaNoPrompt(entrada.prompt);
   atualizarComTrava(caminhoEstado(home, entrada.session_id), (atual) => {
     if (!delta.mudou && atual.espera === espera) return null;
-    return atualizarEstado(atual, { ...delta, espera });
+    const deltaEstado = { ...delta, espera };
+    if (delta.fallback) deltaEstado.fallbacks = [...(atual.fallbacks || []), delta.fallback];
+    return atualizarEstado(atual, deltaEstado);
   });
 }
 
@@ -405,50 +462,37 @@ function separarArgs(args) {
   return { posicionais, flags };
 }
 
-const ATRIBUICAO = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const SHELL_C = /^-[a-zA-Z]*c[a-zA-Z]*$/;
 
-// Comando que o segmento executa: pula `rtk [bypass]`, `env [-opt] VAR=v` e
-// atribuições `VAR=v`. Devolve [] se não sobrar comando.
+// Comando que o segmento executa: usa o mapa único de envoltórios (nome-do-segmento.js),
+// que pula `rtk [bypass]`, `env`, `sudo`, `nice`, `timeout`, `nohup`, `command`, `exec` e
+// atribuições `VAR=v`; sem isso, `timeout 9 phati-executor-deepseek ...` passaria sem
+// autorização. Devolve [] se não sobrar comando.
 function comandoExecutado(tokens) {
-  let i = 0;
-  while (i < tokens.length) {
-    const t = tokens[i];
-    if (ATRIBUICAO.test(t)) { i += 1; continue; }
-    const base = path.basename(t);
-    if (base === 'rtk') { i += tokens[i + 1] === 'bypass' ? 2 : 1; continue; }
-    if (base === 'env') {
-      i += 1;
-      while (i < tokens.length && (ATRIBUICAO.test(tokens[i]) || tokens[i].startsWith('-'))) i += 1;
-      continue;
-    }
-    return tokens.slice(i);
-  }
-  return [];
+  const indice = indiceDoComando(tokens);
+  return indice < 0 ? [] : tokens.slice(indice);
 }
 
 // Só conta wrapper que é o comando executado de um segmento. Citado como
 // argumento (ls, cat, grep...) ou dentro de texto entre aspas não conta.
 // `bash|sh -c '<texto>'` é analisado como um comando novo.
+// O corte em segmentos vem de shell-analise.js, o mesmo do delegar-executor-gate: o
+// tokenizador daqui não separa `;`, `&&` e quebra de linha colados à palavra, e
+// `cd /a; phati-executor-codex ...` passava como se o comando fosse o `cd`.
 function coletarWrappers(comando, acc) {
-  const tokens = tokenizar(comando);
-  let segmento = [];
-  const processar = () => {
-    const cmd = comandoExecutado(segmento);
-    segmento = [];
-    if (cmd.length === 0) return;
+  // Barra + quebra de linha é continuação no shell; sem removê-la antes do corte em
+  // segmentos, o wrapper fica escondido atrás de `cd` ou `timeout`.
+  const semContinuacao = comando.replace(/\\\r?\n/g, '');
+  for (const segmento of segmentos(semContinuacao)) {
+    const cmd = comandoExecutado(tokenizar(segmento));
+    if (cmd.length === 0) continue;
     const base = path.basename(cmd[0]);
     if ((base === 'bash' || base === 'sh') && cmd.length >= 3 && SHELL_C.test(cmd[1])) {
       coletarWrappers(cmd[2], acc);
     } else if (base === WRAPPER_DEEPSEEK || base === WRAPPER_CODEX || base === WRAPPER_GEMINI || base === WRAPPER_HERMES) {
       acc.push({ wrapper: base, args: cmd.slice(1) });
     }
-  };
-  for (const t of tokens) {
-    if (OPERADORES.has(t)) processar();
-    else segmento.push(t);
   }
-  processar();
   return acc;
 }
 
@@ -459,7 +503,7 @@ function analisarInvocacoes(comando) {
   return coletarWrappers(comando, []).map(({ wrapper, args }) => {
     const { posicionais, flags } = separarArgs(args);
     const temTimeout = posicionais.length >= 2 && /^[0-9]+$/.test(posicionais[1]);
-    return { wrapper, posicionais, temTimeout, picoAprovado: flags.has('--pico-aprovado') };
+    return { wrapper, posicionais, flags, temTimeout, picoAprovado: flags.has('--pico-aprovado') };
   });
 }
 
@@ -471,7 +515,9 @@ function decidirPicoBash(comando, janela, home) {
   const recusada = janelaPicoRecusada(home, janela);
   if (!recusada && janelaPicoAprovada(home, janela)) return null;
   for (const inv of analisarInvocacoes(comando)) {
-    if (inv.wrapper !== WRAPPER_DEEPSEEK) continue;
+    const deepseek = inv.wrapper === WRAPPER_DEEPSEEK
+      || (inv.wrapper === WRAPPER_HERMES && inv.flags.has('--deepseek'));
+    if (!deepseek) continue;
     if (recusada) return RECUSA_DEEPSEEK_MSG;
     if (inv.picoAprovado) continue;
     return PICO_DEEPSEEK_MSG;
@@ -490,9 +536,21 @@ function motivoHaiku(wrapperChamado) {
     + `não use ${wrapperChamado} nem troque de executor por conta própria.`;
 }
 
-function decidirBash(comando, efetivo) {
+function decidirBash(comando, efetivo, estado = {}) {
   const invocacoes = analisarInvocacoes(comando);
   if (invocacoes.length === 0) return null;
+
+  // Wrapper direto de fallback exige autorização nominal, com ou sem padrão gravado:
+  // sem padrão o retorno antecipado não pode liberar a chamada.
+  const fallbacks = Array.isArray(estado.fallbacks) ? estado.fallbacks : [];
+  for (const inv of invocacoes) {
+    if ((inv.wrapper === WRAPPER_CODEX && !fallbacks.includes('codex'))
+      || (inv.wrapper === WRAPPER_DEEPSEEK && !fallbacks.includes('deepseek'))) {
+      return `wrapper direto ${inv.wrapper} negado; autorização nominal de fallback do mantenedor necessária, sem fallback automático`;
+    }
+  }
+
+  if (!efetivo) return null;
 
   for (const inv of invocacoes) {
     if (inv.temTimeout) {
@@ -500,24 +558,28 @@ function decidirBash(comando, efetivo) {
     }
   }
 
-  const permitidos = efetivo === 'deepseek' ? new Set([WRAPPER_DEEPSEEK])
-    : efetivo === 'codex' ? new Set([WRAPPER_CODEX])
-      : chaveGemini(efetivo) ? new Set([WRAPPER_GEMINI])
-        : new Set();
-  // `phati-executor-hermes` é o canal entre os bots (spec 018, R19), não a escolha de executor do
-  // chat: sem ele o Claude não chama o Hermes, que é o próprio requisito. Os executores externos
-  // continuam presos ao padrão/pedido do chat.
-  permitidos.add(WRAPPER_HERMES);
-
   for (const inv of invocacoes) {
-    if (!permitidos.has(inv.wrapper)) {
+    // Canal entre os bots (spec 018, R19): Hermes sem --luna/--deepseek é opaco e passa
+    // em qualquer padrão; com perfil, tem de ser o perfil do executor efetivo.
+    if (inv.wrapper === WRAPPER_HERMES) {
+      const perfil = perfilHermes(inv);
+      if (!perfil || perfil === efetivo) continue;
       return efetivo === 'haiku' ? motivoHaiku(inv.wrapper) : motivoExecutor(efetivo);
     }
     // Gemini tem duas chaves: a chamada tem de usar a do executor efetivo, sem trocar.
-    if (inv.wrapper === WRAPPER_GEMINI && chaveGemini(efetivo) && inv.posicionais[0] !== chaveGemini(efetivo)) {
-      return motivoExecutor(efetivo);
+    if (inv.wrapper === WRAPPER_GEMINI) {
+      const chave = chaveGemini(efetivo);
+      if (chave && inv.posicionais[0] === chave) continue;
+      return efetivo === 'haiku' ? motivoHaiku(inv.wrapper) : motivoExecutor(efetivo);
     }
   }
+  return null;
+}
+
+// Perfil que o wrapper do Hermes seleciona; null é o canal puro, sem executor escolhido.
+function perfilHermes(inv) {
+  if (inv.flags.has('--luna')) return 'luna';
+  if (inv.flags.has('--deepseek')) return 'deepseek';
   return null;
 }
 
@@ -572,6 +634,58 @@ function perguntaPicoDeepSeek(q) {
     && /^sim\b|continuar|usar o deepseek/.test(o.label.toLowerCase()));
 }
 
+// Pergunta de autorização de fallback: texto e rótulos exatos, como PERGUNTA_EXECUTOR_CHAT.
+// Só a pergunta daqui, respondida com o rótulo afirmativo daqui, autoriza. Outra pergunta
+// ("Sigo sem o fallback?") e recusa ("Pode esperar, sem fallback", "Sim, mas não agora",
+// "Não, sem fallback") não autorizam e podem revogar.
+const PERGUNTA_FALLBACK_CHAT = {
+  codex: 'Autorizo o fallback do Codex neste chat?',
+  deepseek: 'Autorizo o fallback do DeepSeek neste chat?',
+};
+const OPCOES_FALLBACK_CHAT = {
+  'Autorizo o fallback': true,
+  'Não, sem fallback': false,
+};
+
+function perguntaFallback(q) {
+  if (!q || typeof q.question !== 'string') return null;
+  for (const [executor, pergunta] of Object.entries(PERGUNTA_FALLBACK_CHAT)) {
+    if (q.question === pergunta) return executor;
+  }
+  return null;
+}
+
+// null = resposta fora dos rótulos da pergunta, não muda o estado.
+function respostaFallback(resposta) {
+  if (typeof resposta !== 'string' || !Object.prototype.hasOwnProperty.call(OPCOES_FALLBACK_CHAT, resposta)) {
+    return null;
+  }
+  return OPCOES_FALLBACK_CHAT[resposta];
+}
+
+function respostaFallbackAfirmativa(resposta) {
+  return respostaFallback(resposta) === true;
+}
+
+function gravarFallbackAskUser(entrada, home, perguntas, respostas) {
+  if (!sessaoValida(entrada.session_id)) return;
+  // Cada pergunta de fallback tem o próprio executor: a mesma AskUserQuestion pode trazer
+  // as duas (Codex e DeepSeek), e as duas respostas valem, não só a primeira.
+  for (const q of perguntas) {
+    const executor = perguntaFallback(q);
+    if (!executor) continue;
+    const escolha = respostaFallback(respostas[q.question]);
+    if (escolha === null) continue;
+    atualizarComTrava(caminhoEstado(home, entrada.session_id), (atual) => {
+      const atuais = atual.fallbacks || [];
+      const fallbacks = escolha
+        ? [...atuais, executor]
+        : atuais.filter((x) => x !== executor);
+      return atualizarEstado(atual, { fallbacks });
+    });
+  }
+}
+
 // Janela recusada: a pergunta de pico do DeepSeek não é reaberta.
 function decidirRecusaAskUser(input, janela, home) {
   if (!janela || !janelaPicoRecusada(home, janela)) return null;
@@ -581,11 +695,20 @@ function decidirRecusaAskUser(input, janela, home) {
 
 function decidirAskUserQuestion(input, efetivo, janela, home) {
   if (efetivo !== 'deepseek') return null;
-  const texto = textoPergunta(input);
-  const pede = texto.split(/[.!?\n;]+/).some(sentencaPedeAutorizacaoDeepSeek);
+  const perguntas = Array.isArray(input.questions) ? input.questions : [];
+  // Cada isenção vale só para a própria pergunta. A pergunta de fallback é a via legítima da
+  // autorização nominal (a resposta é lida no PostToolUse), mas não pode isentar outra
+  // pergunta da mesma chamada que peça autorização por tarefa; o mesmo vale para a de pico.
+  const picoAberto = Boolean(janela) && !janelaPicoAprovada(home, janela);
+  const pede = perguntas.some((q) => {
+    if (!q || typeof q.question !== 'string') return false;
+    if (perguntaFallback(q) !== null) return false;
+    const texto = textoPergunta(q);
+    // Exceção do pico: a pergunta que cita o pico é justamente a autorizada.
+    if (picoAberto && /\bpico\b/.test(texto)) return false;
+    return texto.split(/[.!?\n;]+/).some(sentencaPedeAutorizacaoDeepSeek);
+  });
   if (!pede) return null;
-  // Exceção do pico: a pergunta que cita o pico é justamente a autorizada.
-  if (janela && !janelaPicoAprovada(home, janela) && /\bpico\b/.test(texto)) return null;
   return 'DeepSeek é o executor do chat; não pedir autorização por tarefa.';
 }
 
@@ -629,6 +752,12 @@ function decidirPreToolUse(entrada, estado, home, agora) {
     if (recusa) return recusa;
   }
 
+  // Bash vem antes do retorno de "sem padrão": o wrapper direto de fallback continua
+  // exigindo autorização nominal mesmo sem executor efetivo.
+  if (entrada.tool_name === 'Bash') {
+    return decidirBash(input.command, efetivo, estado);
+  }
+
   if (!efetivo) return null;
 
   if (entrada.tool_name === 'Agent') {
@@ -639,10 +768,6 @@ function decidirPreToolUse(entrada, estado, home, agora) {
       return motivoExecutor(efetivo);
     }
     return null;
-  }
-
-  if (entrada.tool_name === 'Bash') {
-    return decidirBash(input.command, efetivo);
   }
 
   if (entrada.tool_name === 'AskUserQuestion') {
@@ -703,22 +828,50 @@ function gravarEspera(entrada, home, respostas) {
 
 // Pergunta de escolha do executor no início do chat (hook sessao-escolha-executor.js).
 // Texto e rótulos ficam só aqui: o hook de sessão lê estas constantes, sem copiar.
+// "Gemini" sozinho não é conta: a resposta delega a segunda pergunta abaixo, e só a
+// resposta da conta grava gemini-ph/gemini-tati (decisão do mantenedor, 2026-12-14).
 const PERGUNTA_EXECUTOR_CHAT = 'Qual executor usar neste chat?';
+const ESCOLHA_GEMINI = 'Gemini';
 const OPCOES_EXECUTOR_CHAT = {
   'Haiku (Recomendado)': 'haiku',
   DeepSeek: 'deepseek',
-  'Gemini PH': 'gemini-ph',
-  'Gemini Tati': 'gemini-tati',
+  Luna: 'luna',
+  [ESCOLHA_GEMINI]: null,
+};
+const PERGUNTA_GEMINI_CHAT = 'Qual conta Gemini usar neste chat?';
+const OPCOES_GEMINI_CHAT = {
+  PH: 'gemini-ph',
+  Tati: 'gemini-tati',
 };
 
+// Padrão que a resposta à(s) pergunta(s) de escolha grava. "Gemini" sozinho devolve null:
+// a conta vem da segunda pergunta. Resposta fora dos rótulos, ou pergunta diferente, null.
+function padraoDaEscolha(perguntas, respostas) {
+  const inclui = (texto) => perguntas.some((q) => q && q.question === texto);
+  const comConta = () => {
+    const conta = respostas[PERGUNTA_GEMINI_CHAT];
+    return inclui(PERGUNTA_GEMINI_CHAT)
+      && Object.prototype.hasOwnProperty.call(OPCOES_GEMINI_CHAT, conta)
+      ? OPCOES_GEMINI_CHAT[conta]
+      : null;
+  };
+  if (inclui(PERGUNTA_EXECUTOR_CHAT)) {
+    const escolha = respostas[PERGUNTA_EXECUTOR_CHAT];
+    if (escolha === ESCOLHA_GEMINI) return comConta();
+    if (typeof escolha === 'string' && Object.prototype.hasOwnProperty.call(OPCOES_EXECUTOR_CHAT, escolha)) {
+      return OPCOES_EXECUTOR_CHAT[escolha] || null;
+    }
+    return null;
+  }
+  // Segunda pergunta numa chamada própria: vale o rótulo exato da conta.
+  return inclui(PERGUNTA_GEMINI_CHAT) ? comConta() : null;
+}
+
 // Resposta à pergunta de escolha grava o padrão do chat, igual ao "use X como padrão" do prompt.
-// Resposta fora dos rótulos, ou pergunta diferente, não grava nada.
 function gravarPadraoEscolhido(entrada, home, perguntas, respostas) {
   if (!sessaoValida(entrada.session_id)) return;
-  if (!perguntas.some((q) => q && q.question === PERGUNTA_EXECUTOR_CHAT)) return;
-  const escolha = respostas[PERGUNTA_EXECUTOR_CHAT];
-  if (typeof escolha !== 'string' || !Object.prototype.hasOwnProperty.call(OPCOES_EXECUTOR_CHAT, escolha)) return;
-  const padrao = OPCOES_EXECUTOR_CHAT[escolha];
+  const padrao = padraoDaEscolha(perguntas, respostas);
+  if (!padrao) return;
   atualizarComTrava(caminhoEstado(home, entrada.session_id), (atual) => atualizarEstado(atual, { padrao }));
 }
 
@@ -734,7 +887,8 @@ function processarPostToolUse(entrada, home) {
     gravarRespostaPico(home, picoPerguntas, respostas);
     return;
   }
-  const escolhaDeExecutor = perguntas.some((q) => q && q.question === PERGUNTA_EXECUTOR_CHAT);
+  const escolhaDeExecutor = perguntas.some((q) => q && (q.question === PERGUNTA_EXECUTOR_CHAT || q.question === PERGUNTA_GEMINI_CHAT));
+  gravarFallbackAskUser(entrada, home, perguntas, respostas);
   gravarPadraoEscolhido(entrada, home, perguntas, respostas);
   // Resposta à escolha do executor não mexe na espera: a espera ativa segue até o próximo prompt.
   if (!escolhaDeExecutor) gravarEspera(entrada, home, respostas);
@@ -777,7 +931,16 @@ module.exports = {
   gravarPadraoEscolhido,
   PERGUNTA_EXECUTOR_CHAT,
   OPCOES_EXECUTOR_CHAT,
+  ESCOLHA_GEMINI,
+  PERGUNTA_GEMINI_CHAT,
+  OPCOES_GEMINI_CHAT,
+  padraoDaEscolha,
   classificarRespostaPico,
+  perguntaFallback,
+  respostaFallbackAfirmativa,
+  gravarFallbackAskUser,
+  PERGUNTA_FALLBACK_CHAT,
+  OPCOES_FALLBACK_CHAT,
   esperaNoPrompt,
   respostaEsperaAtiva,
   ESPERA_MSG,

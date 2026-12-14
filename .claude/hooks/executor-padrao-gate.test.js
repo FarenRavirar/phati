@@ -76,21 +76,21 @@ test('grava padrão deepseek por todas as frases previstas', () => {
   }
 });
 
-test('luna e gpt viram codex', () => {
+test('luna permanece luna; gpt vira luna', () => {
   const comLuna = homeTemp();
   prompt(comLuna, ID, 'use luna como padrão');
-  assert.equal(ler(comLuna, ID).padrao, 'codex');
+  assert.equal(ler(comLuna, ID).padrao, 'luna');
 
   const comGpt = homeTemp();
   prompt(comGpt, ID, 'use gpt como padrão');
-  assert.equal(ler(comGpt, ID).padrao, 'codex');
+  assert.equal(ler(comGpt, ID).padrao, 'luna');
 });
 
 test('reconhece substantivo entre "como" e "padrão"', () => {
   const casos = [
     ['ative o deepseek como modelo padrão de subagente', 'deepseek'],
     ['use o haiku como executor padrão', 'haiku'],
-    ['codex como o modelo padrão', 'codex'],
+    ['codex como o modelo padrão', 'luna'],
   ];
   for (const [frase, esperado] of casos) {
     const home = homeTemp();
@@ -120,9 +120,9 @@ test('desfaz o padrão', () => {
 });
 
 test('interpretarPrompt separa padrão, pedido, desfazer e silêncio', () => {
-  assert.deepEqual(gate.interpretarPrompt('use luna como padrão'), { mudou: true, padrao: 'codex', pedido_tarefa: null });
+  assert.deepEqual(gate.interpretarPrompt('use luna como padrão'), { mudou: true, padrao: 'luna', pedido_tarefa: null });
   assert.deepEqual(gate.interpretarPrompt('use haiku'), { mudou: true, pedido_tarefa: 'haiku' });
-  assert.deepEqual(gate.interpretarPrompt('sem padrão'), { mudou: true, padrao: null });
+  assert.deepEqual(gate.interpretarPrompt('sem padrão'), { mudou: true, padrao: null, fallbacks: [] });
   assert.deepEqual(gate.interpretarPrompt('bom dia'), { mudou: true, pedido_tarefa: null });
   assert.equal(gate.interpretarPrompt('o deepseek falhou').mudou, false);
 });
@@ -135,7 +135,7 @@ test('Agent executor é negado com padrão deepseek', () => {
 
   const razao = motivo(pre(home, ID, 'Agent', { subagent_type: 'executor' }));
   assert.match(razao, /deepseek/);
-  assert.match(razao, /phati-executor-deepseek/);
+  assert.match(razao, /phati-executor-hermes --deepseek/);
   assert.match(razao, /não troque de executor por conta própria/);
 
   motivo(pre(home, ID, 'Agent', { subagent_type: 'ajudante-haiku' }));
@@ -158,22 +158,188 @@ test('Bash com wrapper errado é negado; wrapper certo passa', () => {
   const razao = motivo(pre(home, ID, 'Bash', {
     command: 'phati-executor-codex /home/ubuntu/phati-dev "tarefa"',
   }));
-  assert.match(razao, /deepseek/);
+  assert.match(razao, /fallback/);
 
-  // Par do Claude (spec 018, R19): o wrapper do Hermes é o canal entre os bots e passa mesmo
-  // com outro executor padrão; não é troca de executor.
+  // Par do Claude (spec 018, R19): o wrapper do Hermes, sem perfil, é o canal entre os bots e
+  // passa mesmo com outro executor padrão; não é troca de executor.
   permitido(pre(home, ID, 'Bash', {
     command: 'phati-executor-hermes /home/ubuntu/phati-dev "tarefa"',
   }));
 
   permitido(pre(home, ID, 'Bash', {
-    command: 'phati-executor-deepseek /home/ubuntu/phati-dev "tarefa"',
+    command: 'phati-executor-hermes --deepseek /home/ubuntu/phati-dev "tarefa"',
   }));
+});
+
+test('phati-executor-hermes sem --luna/--deepseek passa em qualquer padrão', () => {
+  const frases = [
+    'use haiku como padrão',
+    'use luna como padrão',
+    'use deepseek como padrão',
+    'use PH como padrão',
+    'bom dia',
+  ];
+  for (const frase of frases) {
+    const home = homeTemp();
+    prompt(home, ID, frase);
+    permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes /dir "tarefa"' }));
+    permitido(pre(home, ID, 'Bash', { command: "phati-executor-hermes --aprovado 'git status' /dir \"tarefa\"" }));
+  }
+});
+
+test('fallback é separado por wrapper e não acontece automaticamente', () => {
+  const luna = homeTemp();
+  prompt(luna, ID, 'use luna como padrão');
+  assert.match(motivo(pre(luna, ID, 'Bash', {
+    command: 'phati-executor-codex /dir "tarefa"',
+  })), /fallback/);
+  prompt(luna, ID, 'autorizo fallback deepseek');
+  assert.match(motivo(pre(luna, ID, 'Bash', {
+    command: 'phati-executor-codex /dir "tarefa"',
+  })), /fallback/);
+
+  const deepseek = homeTemp();
+  prompt(deepseek, ID, 'use deepseek como padrão');
+  prompt(deepseek, ID, 'autorizo fallback codex');
+  assert.match(motivo(pre(deepseek, ID, 'Bash', {
+    command: 'phati-executor-deepseek /dir "tarefa"',
+  })), /fallback/);
+});
+
+test('fallback por AskUserQuestion grava só o executor perguntado e respeita resposta negativa', () => {
+  assert.deepEqual(gate.interpretarPrompt('autorizo fallback luna'), { mudou: true, fallback: 'codex' });
+  assert.deepEqual(gate.interpretarPrompt('autorizo fallback deepseek'), { mudou: true, fallback: 'deepseek' });
+  assert.equal(gate.interpretarPrompt('autorizo fallback codex no commit').fallback, undefined,
+    '"no commit" depois da ordem conta como negação/assunto de commit');
+  assert.equal(gate.interpretarPrompt('não autorizo fallback codex').fallback, undefined,
+    'negativa não autoriza fallback');
+
+  const home = homeTemp();
+  prompt(home, ID, 'use luna como padrão');
+  posFallback(home, ID, 'Autorizo o fallback');
+  assert.deepEqual(ler(home, ID).fallbacks, ['codex']);
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' }));
+  assert.match(motivo(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' })), /fallback/);
+
+  const negado = homeTemp();
+  prompt(negado, ID, 'use luna como padrão');
+  posFallback(negado, ID, 'Não, sem fallback');
+  assert.equal(ler(negado, ID).fallbacks, undefined);
+  assert.match(motivo(pre(negado, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' })), /fallback/);
+});
+
+test('autorização de fallback só vale como ordem imperativa no início do prompt', () => {
+  const negados = [
+    'o fallback codex precisa de autorizar antes?',
+    'Como autorizar fallback do codex?',
+    'Como autorizar fallback do deepseek?',
+    'autorizo fallback? não. codex',
+    'autorizo fallback codex. não agora',
+    'eu autorizo fallback codex',
+    'wrapper direto phati-executor-codex negado; autorização nominal de fallback do mantenedor necessária, sem fallback automático',
+  ];
+  for (const frase of negados) {
+    assert.equal(gate.interpretarPrompt(frase).fallback, undefined, frase);
+    const home = homeTemp();
+    prompt(home, ID, 'use luna como padrão');
+    prompt(home, ID, frase);
+    assert.equal(ler(home, ID).fallbacks, undefined, frase);
+  }
+
+  assert.equal(gate.interpretarPrompt('autorizo fallback codex').fallback, 'codex');
+  assert.equal(gate.interpretarPrompt('Autorizo o fallback do DeepSeek').fallback, 'deepseek');
+  assert.equal(gate.interpretarPrompt('autorizo fallback luna').fallback, 'codex');
+});
+
+test('autorização de fallback não descarta o padrão dito no mesmo prompt', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'autorizo fallback codex. use deepseek como padrão');
+  assert.deepEqual(ler(home, ID), {
+    padrao: 'deepseek', pedido_tarefa: null, espera: false, fallbacks: ['codex'],
+  });
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' }));
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "t"' }));
+});
+
+test('duas perguntas de fallback na mesma AskUserQuestion gravam as duas respostas', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use deepseek como padrão');
+  const perguntas = Object.entries(gate.PERGUNTA_FALLBACK_CHAT).map(([, pergunta]) => ({
+    question: pergunta,
+    options: Object.keys(gate.OPCOES_FALLBACK_CHAT).map((label) => ({ label, description: label })),
+  }));
+  const respostas = Object.fromEntries(perguntas.map(({ question }) => [question, 'Autorizo o fallback']));
+  const r = rodar({
+    hook_event_name: 'PostToolUse',
+    session_id: ID,
+    tool_name: 'AskUserQuestion',
+    tool_input: { questions: perguntas },
+    tool_response: { answers: respostas },
+  }, home);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual([...ler(home, ID).fallbacks].sort(), ['codex', 'deepseek']);
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' }));
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' }));
+});
+
+test('resposta de AskUserQuestion só autoriza com pergunta e rótulo exatos', () => {
+  const casos = [
+    ['Pode esperar, sem fallback', gate.PERGUNTA_FALLBACK_CHAT.codex],
+    ['Sim, mas não agora', gate.PERGUNTA_FALLBACK_CHAT.codex],
+    ['Sim', 'Sigo sem o fallback do DeepSeek?'],
+  ];
+  for (const [resposta, pergunta] of casos) {
+    const home = homeTemp();
+    prompt(home, ID, 'use luna como padrão');
+    const r = rodar({
+      hook_event_name: 'PostToolUse',
+      session_id: ID,
+      tool_name: 'AskUserQuestion',
+      tool_input: { questions: [{ question: pergunta, options: [{ label: resposta, description: resposta }] }] },
+      tool_response: { answers: { [pergunta]: resposta } },
+    }, home);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(ler(home, ID).fallbacks, undefined, `${resposta} em "${pergunta}"`);
+    assert.match(motivo(pre(home, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' })), /fallback/);
+  }
+});
+
+test('autorização de fallback é revogada por "não", "sem fallback" e "sem padrão" posterior', () => {
+  for (const frase of ['não', 'sem fallback', 'sem padrão']) {
+    const home = homeTemp();
+    prompt(home, ID, 'use luna como padrão');
+    prompt(home, ID, 'autorizo fallback codex');
+    assert.deepEqual(ler(home, ID).fallbacks, ['codex'], frase);
+
+    prompt(home, ID, frase);
+    assert.equal(ler(home, ID).fallbacks, undefined, frase);
+    assert.match(motivo(pre(home, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' })), /fallback/);
+  }
+
+  // A resposta negativa à pergunta de fallback também revoga a autorização.
+  const home = homeTemp();
+  prompt(home, ID, 'use luna como padrão');
+  posFallback(home, ID, 'Autorizo o fallback');
+  assert.deepEqual(ler(home, ID).fallbacks, ['codex']);
+  posFallback(home, ID, 'Não, sem fallback');
+  assert.equal(ler(home, ID).fallbacks, undefined);
+  assert.match(motivo(pre(home, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' })), /fallback/);
+});
+
+test('sem padrão gravado, wrapper direto de fallback continua negado', () => {
+  const home = homeTemp();
+  for (const command of ['phati-executor-codex /dir "t"', 'phati-executor-deepseek /dir "t"']) {
+    assert.match(motivo(pre(home, ID, 'Bash', { command })), /fallback/, command);
+  }
+  prompt(home, ID, 'autorizo fallback codex');
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' }));
+  assert.match(motivo(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' })), /fallback/);
 });
 
 test('forma antiga com timeout é negada; forma nova com --aprovado passa', () => {
   const home = homeTemp();
   prompt(home, ID, 'use deepseek como padrão');
+  prompt(home, ID, 'autorizo fallback deepseek');
 
   const velho = motivo(pre(home, ID, 'Bash', {
     command: 'phati-executor-deepseek /home/ubuntu/phati-dev 600 "tarefa"',
@@ -182,6 +348,7 @@ test('forma antiga com timeout é negada; forma nova com --aprovado passa', () =
   assert.match(velho, /\(sem timeout\)/);
 
   // Negada mesmo quando o wrapper não é o efetivo.
+  prompt(home, ID, 'autorizo fallback codex');
   const velhoCodex = motivo(pre(home, ID, 'Bash', {
     command: 'phati-executor-codex /home/ubuntu/phati-dev 600 "tarefa"',
   }));
@@ -209,25 +376,90 @@ test('analisarInvocacoes respeita --aprovado e detecta o timeout', () => {
   assert.deepEqual(hermes[0].posicionais, ['/dir', 'tarefa']);
 });
 
-test('padrão haiku nega os dois wrappers; padrão codex nega Agent e wrapper deepseek', () => {
+test('envoltórios de shell não escondem a chamada do wrapper', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use haiku como padrão');
+  const comandos = [
+    'timeout 9 phati-executor-deepseek /x "t"',
+    'timeout --signal=TERM --kill-after=5 9 phati-executor-deepseek /x "t"',
+    'nohup phati-executor-codex /x "t"',
+    'nice -n 5 phati-executor-deepseek /x "t"',
+    'command phati-executor-codex /x "t"',
+    'exec phati-executor-deepseek /x "t"',
+    'rtk bypass env VAR=1 nohup phati-executor-codex /x "t"',
+  ];
+  for (const comando of comandos) {
+    const invocacoes = gate.analisarInvocacoes(comando);
+    assert.equal(invocacoes.length, 1, comando);
+    assert.match(invocacoes[0].wrapper, /^phati-executor-(codex|deepseek)$/, comando);
+    assert.match(motivo(pre(home, ID, 'Bash', { command: comando })), /fallback/, comando);
+  }
+});
+
+test('separador colado ao comando não esconde a chamada do wrapper', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use haiku como padrão');
+  // Antes, o tokenizador não cortava `;`, `&&`, `||`, `|`, `&` nem quebra de linha colados à
+  // palavra, e o segmento inteiro virava um comando `cd`: o wrapper passava sem ser visto.
+  const comandos = [
+    'cd /a; phati-executor-codex /x "t"',
+    'cd /a&& phati-executor-codex /x "t"',
+    'cd /a\nphati-executor-codex /x "t"',
+    'cd /a|| phati-executor-codex /x "t"',
+    'cd /a| phati-executor-codex /x "t"',
+    'cd /a& phati-executor-codex /x "t"',
+    '(phati-executor-codex /x "t")',
+    "bash -c 'cd /a; phati-executor-codex /x t'",
+  ];
+  for (const comando of comandos) {
+    const invocacoes = gate.analisarInvocacoes(comando);
+    assert.equal(invocacoes.length, 1, comando);
+    assert.equal(invocacoes[0].wrapper, 'phati-executor-codex', comando);
+    assert.match(motivo(pre(home, ID, 'Bash', { command: comando })), /fallback/, comando);
+  }
+});
+
+test('continuação de linha com barra não esconde a chamada do wrapper', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use haiku como padrão');
+  // A barra seguida de quebra de linha continua o comando no shell; sem removê-la antes do
+  // corte em segmentos, o wrapper ficava escondido atrás de `cd` ou `timeout`.
+  const comandos = [
+    'cd /a && \\\n  phati-executor-codex /x t',
+    'timeout 600 \\\n  phati-executor-codex /x t',
+  ];
+  for (const comando of comandos) {
+    const invocacoes = gate.analisarInvocacoes(comando);
+    assert.equal(invocacoes.length, 1, comando);
+    assert.equal(invocacoes[0].wrapper, 'phati-executor-codex', comando);
+    assert.match(motivo(pre(home, ID, 'Bash', { command: comando })), /fallback/, comando);
+  }
+});
+
+test('padrão haiku nega wrappers; padrão luna nega Codex direto sem fallback', () => {
   const homeHaiku = homeTemp();
   prompt(homeHaiku, ID, 'use haiku como padrão');
   permitido(pre(homeHaiku, ID, 'Agent', { subagent_type: 'executor' }));
-  assert.match(motivo(pre(homeHaiku, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' })), /haiku/);
-  motivo(pre(homeHaiku, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' }));
-  // R19: o Hermes é o canal entre os bots e passa no padrão Haiku.
+  assert.match(motivo(pre(homeHaiku, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "t"' })), /haiku/);
+  assert.match(motivo(pre(homeHaiku, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' })), /fallback/);
+  // Hermes sem perfil é o canal entre os bots: passa em qualquer padrão.
   permitido(pre(homeHaiku, ID, 'Bash', { command: 'phati-executor-hermes /dir "t"' }));
 
-  const homeCodex = homeTemp();
-  prompt(homeCodex, ID, 'use codex como padrão');
-  const agente = motivo(pre(homeCodex, ID, 'Agent', { subagent_type: 'executor' }));
-  assert.match(agente, /codex/);
-  assert.match(agente, /phati-executor-codex/);
-  motivo(pre(homeCodex, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' }));
-  permitido(pre(homeCodex, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' }));
+  const homeLuna = homeTemp();
+  prompt(homeLuna, ID, 'use codex como padrão');
+  assert.equal(ler(homeLuna, ID).padrao, 'luna', 'Codex é o fallback de Luna, não um padrão próprio');
+  const agente = motivo(pre(homeLuna, ID, 'Agent', { subagent_type: 'executor' }));
+  assert.match(agente, /luna/);
+  assert.match(agente, /phati-executor-hermes --luna/);
+  assert.match(motivo(pre(homeLuna, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "t"' })), /--luna/);
+  assert.match(motivo(pre(homeLuna, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' })), /fallback/);
+  permitido(pre(homeLuna, ID, 'Bash', { command: 'phati-executor-hermes --luna /dir "t"' }));
+
+  prompt(homeLuna, ID, 'autorizo fallback codex');
+  permitido(pre(homeLuna, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' }));
 });
 
-test('padrão Gemini com chave não aplica a checagem de chave ao wrapper do Hermes', () => {
+test('padrão Gemini não aplica a checagem de chave ao wrapper do Hermes sem perfil', () => {
   const home = homeTemp();
   prompt(home, ID, 'use PH como padrão');
   permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --aprovado "git status" /dir "tarefa"' }));
@@ -293,6 +525,59 @@ test('AskUserQuestion de commit citando deepseek no relato é permitido', () => 
     }],
   };
   permitido(pre(home, ID, 'AskUserQuestion', multiSentenca));
+});
+
+test('pergunta de fallback exata não é negada, mesmo com DeepSeek como padrão', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use deepseek como padrão');
+  // A resposta é lida no PostToolUse; a pergunta é a via legítima da autorização nominal.
+  for (const pergunta of Object.values(gate.PERGUNTA_FALLBACK_CHAT)) {
+    permitido(pre(home, ID, 'AskUserQuestion', {
+      questions: [{
+        question: pergunta,
+        options: [
+          { label: 'Autorizo o fallback', description: 'autorizar' },
+          { label: 'Não, sem fallback', description: 'seguir sem' },
+        ],
+      }],
+    }));
+  }
+});
+
+test('pergunta de fallback não isenta outra pergunta da mesma AskUserQuestion', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use deepseek como padrão');
+  // A isenção da pergunta de fallback é só dela; antes, a presença dela liberava a chamada
+  // inteira e uma segunda pergunta pedindo autorização por tarefa também passava.
+  const input = {
+    questions: [
+      {
+        question: gate.PERGUNTA_FALLBACK_CHAT.deepseek,
+        options: [
+          { label: 'Autorizo o fallback', description: 'autorizar' },
+          { label: 'Não, sem fallback', description: 'seguir sem' },
+        ],
+      },
+      {
+        question: 'Posso usar o DeepSeek nesta tarefa?',
+        options: [{ label: 'Sim', description: 'autorizar deepseek' }],
+      },
+    ],
+  };
+  assert.match(motivo(pre(home, ID, 'AskUserQuestion', input)), /executor do chat/);
+  // Só a pergunta de fallback continua permitida.
+  permitido(pre(home, ID, 'AskUserQuestion', { questions: [input.questions[0]] }));
+});
+
+test('segunda pergunta da conta Gemini não é bloqueada pelo padrão do chat', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use deepseek como padrão');
+  permitido(pre(home, ID, 'AskUserQuestion', {
+    questions: [{
+      question: 'Qual conta Gemini usar neste chat?',
+      options: [{ label: 'PH', description: 'conta do PH' }, { label: 'Tati', description: 'conta da Tati' }],
+    }],
+  }));
 });
 
 test('AskUserQuestion pedindo uso do DeepSeek é negado em variações', () => {
@@ -500,34 +785,34 @@ test('sábado, domingo e feriado permitem a chamada ao wrapper sem --pico-aprova
     '2027-05-04T01:00:00Z', // feriado (terça)
   ];
   for (const agora of datas) {
-    permitido(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' }, { PHATI_AGORA_UTC: agora }));
+    permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "t"' }, { PHATI_AGORA_UTC: agora }));
   }
 });
 
 test('pico sem flag e sem aprovação nega a chamada ao wrapper DeepSeek', () => {
   const home = homeTemp();
-  const r = pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }, PICO_06);
+  const r = pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "tarefa"' }, PICO_06);
   assert.equal(motivo(r), gate.PICO_DEEPSEEK_MSG);
   assert.match(motivo(r), /--pico-aprovado/);
 });
 
 test('pico com --pico-aprovado permite; janela aprovada também', () => {
   const home = homeTemp();
-  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek --pico-aprovado /dir "tarefa"' }, PICO_06));
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek --pico-aprovado /dir "tarefa"' }, PICO_06));
 
   const homeAprovada = homeTemp();
   gravarPico(homeAprovada, '2026-12-02T06', '{"aprovado":true}');
-  permitido(pre(homeAprovada, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }, PICO_06));
+  permitido(pre(homeAprovada, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "tarefa"' }, PICO_06));
 });
 
 test('janela aprovada libera várias chamadas; janela nova volta a pedir', () => {
   const home = homeTemp();
   gravarPico(home, '2026-12-02T06', '{"aprovado":true}');
   const dentro = { PHATI_AGORA_UTC: '2026-12-02T09:59:00Z' };
-  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "um"' }, dentro));
-  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "dois"' }, dentro));
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "um"' }, dentro));
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "dois"' }, dentro));
 
-  const nova = pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tres"' }, {
+  const nova = pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "tres"' }, {
     PHATI_AGORA_UTC: '2026-12-03T01:00:00Z',
   });
   assert.equal(motivo(nova), gate.PICO_DEEPSEEK_MSG);
@@ -536,13 +821,13 @@ test('janela aprovada libera várias chamadas; janela nova volta a pedir', () =>
 test('arquivo de estado ilegível não aprova', () => {
   const home = homeTemp();
   gravarPico(home, '2026-12-02T06', '{quebrado');
-  assert.equal(motivo(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' }, PICO_06)), gate.PICO_DEEPSEEK_MSG);
+  assert.equal(motivo(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "t"' }, PICO_06)), gate.PICO_DEEPSEEK_MSG);
 });
 
 test('fora do pico nada muda, mesmo sem flag', () => {
   const home = homeTemp();
   prompt(home, ID, 'use deepseek como padrão');
-  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }));
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "tarefa"' }));
 });
 
 test('UserPromptSubmit não injeta lembrete de pico', () => {
@@ -599,6 +884,23 @@ function posAskUser(home, id, resposta, envExtra = {}, pergunta = PERGUNTA_PICO)
     tool_input: { questions: [{ question: pergunta, options: [{ label: 'Sim', description: 'continuar' }] }] },
     tool_response: { answers: { [pergunta]: resposta } },
   }, home, envExtra);
+}
+
+// Resposta à pergunta de fallback com as constantes exatas do hook.
+function posFallback(home, id, resposta, alvo = 'codex') {
+  const pergunta = gate.PERGUNTA_FALLBACK_CHAT[alvo];
+  return rodar({
+    hook_event_name: 'PostToolUse',
+    session_id: id,
+    tool_name: 'AskUserQuestion',
+    tool_input: {
+      questions: [{
+        question: pergunta,
+        options: Object.keys(gate.OPCOES_FALLBACK_CHAT).map((label) => ({ label, description: label })),
+      }],
+    },
+    tool_response: { answers: { [pergunta]: resposta } },
+  }, home);
 }
 
 function lerPico(home, janela) {
@@ -665,7 +967,7 @@ test('PostToolUse sem resposta medida, malformado ou quebrado não derruba nem g
 test('janela recusada nega o wrapper DeepSeek, mesmo com --pico-aprovado', () => {
   const home = homeTemp();
   gravarPico(home, '2026-12-02T06', RECUSA_06);
-  const sem = motivo(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }, PICO_06));
+  const sem = motivo(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "tarefa"' }, PICO_06));
   assert.equal(sem, gate.RECUSA_DEEPSEEK_MSG);
   assert.match(sem, /o mantenedor recusou o DeepSeek nesta janela de pico/);
   assert.match(sem, /siga a tarefa com o Haiku \(Agent subagent_type executor; ajudante-haiku para leitura\)/);
@@ -679,9 +981,10 @@ test('recusa não muda outra janela nem o wrapper de outro executor', () => {
   const home = homeTemp();
   gravarPico(home, '2026-12-02T06', RECUSA_06);
   assert.equal(
-    motivo(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' }, { PHATI_AGORA_UTC: '2026-12-02T01:00:00Z' })),
+    motivo(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "t"' }, { PHATI_AGORA_UTC: '2026-12-02T01:00:00Z' })),
     gate.PICO_DEEPSEEK_MSG,
   );
+  prompt(home, ID, 'autorizo fallback codex');
   permitido(pre(home, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' }, PICO_06));
 });
 
@@ -689,12 +992,12 @@ test('resposta positiva depois da recusa libera a janela', () => {
   const home = homeTemp();
   prompt(home, ID, 'use deepseek como padrão');
   posAskUser(home, ID, 'Não', PICO_06);
-  assert.equal(motivo(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' }, PICO_06)), gate.RECUSA_DEEPSEEK_MSG);
+  assert.equal(motivo(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "t"' }, PICO_06)), gate.RECUSA_DEEPSEEK_MSG);
   posAskUser(home, ID, 'Sim', PICO_06);
-  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' }, PICO_06));
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "t"' }, PICO_06));
 });
 
-test('janela recusada libera Agent executor com padrão deepseek; sem recusa ou com padrão codex segue negado', () => {
+test('janela recusada libera Agent executor com padrão deepseek; sem recusa ou com padrão luna segue negado', () => {
   const recusada = homeTemp();
   prompt(recusada, ID, 'use deepseek como padrão');
   gravarPico(recusada, '2026-12-02T06', RECUSA_06);
@@ -705,10 +1008,10 @@ test('janela recusada libera Agent executor com padrão deepseek; sem recusa ou 
   prompt(semRecusa, ID, 'use deepseek como padrão');
   motivo(pre(semRecusa, ID, 'Agent', { subagent_type: 'executor' }, PICO_06));
 
-  const codex = homeTemp();
-  prompt(codex, ID, 'use codex como padrão');
-  gravarPico(codex, '2026-12-02T06', RECUSA_06);
-  motivo(pre(codex, ID, 'Agent', { subagent_type: 'executor' }, PICO_06));
+  const luna = homeTemp();
+  prompt(luna, ID, 'use luna como padrão');
+  gravarPico(luna, '2026-12-02T06', RECUSA_06);
+  assert.match(motivo(pre(luna, ID, 'Agent', { subagent_type: 'executor' }, PICO_06)), /luna/);
 });
 
 // --- Wrapper só conta quando é o comando executado do segmento -------------
@@ -725,26 +1028,26 @@ test('wrapper citado como argumento ou texto não é chamada; comando executado 
     'head /x/phati-executor-deepseek',
     'bash -n /x/phati-executor-deepseek',
     "bash -lc 'ls /x/phati-executor-deepseek'",
-    'echo "rode phati-executor-deepseek /dir tarefa"',
+    'echo "rode phati-executor-hermes --deepseek /dir tarefa"',
     'git commit -m "usei phati-executor-deepseek"',
   ];
   for (const cmd of naoChamada) assert.equal(gate.analisarInvocacoes(cmd).length, 0, cmd);
 
   const chamada = [
-    "phati-executor-deepseek /dir 'x'",
-    "cd /a && phati-executor-deepseek /dir 'x'",
-    "rtk phati-executor-deepseek /dir 'x'",
-    "rtk bypass phati-executor-deepseek /dir 'x'",
-    '/home/ubuntu/.local/bin/phati-executor-deepseek /dir x',
-    'X=1 phati-executor-deepseek /dir x',
-    'env X=1 phati-executor-deepseek /dir x',
-    "bash -lc 'cd /a && phati-executor-deepseek /dir x'",
-    "sh -c 'phati-executor-deepseek /dir x'",
+    "phati-executor-hermes --deepseek /dir 'x'",
+    "cd /a && phati-executor-hermes --deepseek /dir 'x'",
+    "rtk phati-executor-hermes --deepseek /dir 'x'",
+    "rtk bypass phati-executor-hermes --deepseek /dir 'x'",
+    '/home/ubuntu/.local/bin/phati-executor-hermes --deepseek /dir x',
+    'X=1 phati-executor-hermes --deepseek /dir x',
+    'env X=1 phati-executor-hermes --deepseek /dir x',
+    "bash -lc 'cd /a && phati-executor-hermes --deepseek /dir x'",
+    "sh -c 'phati-executor-hermes --deepseek /dir x'",
   ];
   for (const cmd of chamada) {
     const inv = gate.analisarInvocacoes(cmd);
     assert.equal(inv.length, 1, cmd);
-    assert.equal(inv[0].wrapper, 'phati-executor-deepseek', cmd);
+    assert.equal(inv[0].wrapper, 'phati-executor-hermes', cmd);
   }
 });
 
@@ -755,7 +1058,7 @@ test('ls do wrapper não dispara negação, nem com padrão haiku nem no pico se
   permitido(pre(home, ID, 'Bash', ls));
   permitido(pre(home, ID, 'Bash', ls, PICO_06));
   // Chamada de verdade continua negada com o mesmo padrão.
-  motivo(pre(home, ID, 'Bash', { command: 'cd /a && phati-executor-deepseek /dir "t"' }));
+  motivo(pre(home, ID, 'Bash', { command: 'cd /a && phati-executor-hermes --deepseek /dir "t"' }));
 });
 
 // --- Janela recusada e pergunta sobre o pico do DeepSeek -------------------
@@ -941,7 +1244,7 @@ test('Bash com wrapper codex, deepseek, gemini ou hermes é negado em espera', (
   prompt(home, ID, 'esperar');
   for (const command of [
     'phati-executor-codex /dir "tarefa"',
-    'phati-executor-deepseek /dir "tarefa"',
+    'phati-executor-hermes --deepseek /dir "tarefa"',
     'phati-executor-gemini ph /dir "tarefa"',
     'phati-executor-hermes /dir "tarefa"',
   ]) {
@@ -968,7 +1271,7 @@ test('subagente em andamento (agent_id) não é afetado pela espera', () => {
 test('espera com pico DeepSeek nega pela espera, não pela janela', () => {
   const home = homeTemp();
   prompt(home, ID, 'esperar');
-  const r = pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }, PICO_06);
+  const r = pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "tarefa"' }, PICO_06);
   assert.equal(motivo(r), gate.ESPERA_MSG);
 });
 
@@ -976,7 +1279,8 @@ test('fora da espera nada muda: Agent executor sem padrão é permitido', () => 
   const home = homeTemp();
   prompt(home, ID, 'bom dia');
   permitido(pre(home, ID, 'Agent', { subagent_type: 'executor' }));
-  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-codex /dir "tarefa"' }));
+  // O canal do Hermes segue livre; o wrapper direto de fallback pede autorização (outro teste).
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes /dir "tarefa"' }));
 });
 
 test('estado antigo sem o campo espera lê como false', () => {
@@ -985,7 +1289,7 @@ test('estado antigo sem o campo espera lê como false', () => {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, `${ID}.json`), JSON.stringify({ padrao: 'deepseek', pedido_tarefa: null }));
   assert.deepEqual(gate.lerEstado(path.join(dir, `${ID}.json`)), { padrao: 'deepseek', pedido_tarefa: null, espera: false });
-  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }));
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "tarefa"' }));
 });
 
 test('session_id hostil não grava espera nem bloqueia', () => {
@@ -1013,7 +1317,7 @@ test('estado existente e inválido nega chamada a executor (fail-closed), com me
   gravarBruto(home, '{quebrado');
   assert.match(motivo(pre(home, ID, 'Agent', { subagent_type: 'executor' })), /ilegível/);
   motivo(pre(home, ID, 'Agent', { subagent_type: 'ajudante-haiku' }));
-  motivo(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }));
+  motivo(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "tarefa"' }));
   permitido(pre(home, ID, 'Agent', { subagent_type: 'general-purpose' }));
   permitido(pre(home, ID, 'Bash', { command: 'ls' }));
 });
@@ -1028,7 +1332,7 @@ test('estado existente e inválido não é tratado como vazio: o prompt de padr�
 test('arquivo de estado ausente é sem padrão e não nega', () => {
   const home = homeTemp();
   permitido(pre(home, ID, 'Agent', { subagent_type: 'executor' }));
-  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }));
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "tarefa"' }));
 });
 
 test('lerEstado: JSON quebrado marca invalido; arquivo ausente não', () => {

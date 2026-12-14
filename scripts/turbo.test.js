@@ -1110,6 +1110,38 @@ test('afetados: spec de navegador alterado vai ao Playwright, e o par do JS vai 
   }
 });
 
+test('afetados execução: caminho com espaço vai inteiro ao pytest e ao node', () => {
+  // O mesmo teste entra pelo próprio diff e pelo par do arquivo alterado. A atribuição sem
+  // aspas (`js=($(...))`/`py=($(...))`) fazia o word splitting do caminho com espaço e entregava
+  // pedaços soltos ao executor; mapfile mantém a linha inteira e o dedupe continua valendo.
+  const pasta = repoAfetados(
+    {
+      ...BASE_EXEC,
+      'servidor/projeto/static/projeto/meu mapa.js': '// base\n',
+      'servidor/projeto/static/projeto/meu mapa.test.js': '// base\n',
+      'servidor/app/modulo extra.py': 'x = 1\n',
+      'servidor/app/testes/test_modulo extra.py': 'def test_x():\n    pass\n',
+    },
+    {
+      'servidor/projeto/static/projeto/meu mapa.js': '// mudou\n',
+      'servidor/projeto/static/projeto/meu mapa.test.js': '// mudou\n',
+      'servidor/app/modulo extra.py': 'x = 2\n',
+      'servidor/app/testes/test_modulo extra.py': 'def test_x():\n    assert True\n',
+    },
+  );
+  const ambiente = ambienteExecucao();
+  try {
+    const r = executarAfetados(pasta, ambiente);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const linhas = linhasLog(ambiente);
+    assert.ok(linhas.includes('pytest_args=1'), linhas.join(' | '));
+    assert.ok(linhas.includes('pytest PHATI_TESTES_LOCAL=1 app/testes/test_modulo extra.py'), linhas.join(' | '));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
 test('afetados: código sem par recusa (exit 2) e manda ao CI, sem passar com zero testes', () => {
   const pasta = repoAfetados(BASE_PAR, { 'servidor/app/novo.py': 'y = 1\n' });
   try {
@@ -1246,10 +1278,44 @@ test('afetados: com a chave de pausa, o complexidade.test.js sozinho deixa o pla
   }
 });
 
+test('afetados: wrapper de executor tem mapa para o teste do wrapper e o de caminhos', () => {
+  for (const wrapper of ['phati-executor-hermes', 'phati-executor-deepseek', 'phati-executor-gemini']) {
+    const base = {
+      [`scripts/${wrapper}`]: '#!/usr/bin/env bash\n',
+      [`.claude/hooks/${wrapper}.test.js`]: '// base\n',
+      '.claude/hooks/phati-executor-caminhos.test.js': '// base\n',
+    };
+    const pasta = repoAfetados(base, { [`scripts/${wrapper}`]: '#!/usr/bin/env bash\n# mudou\n' });
+    try {
+      const r = planoAfetados(pasta);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(
+        r.stdout,
+        new RegExp(`^node: \\.claude/hooks/${wrapper}\\.test\\.js \\.claude/hooks/phati-executor-caminhos\\.test\\.js$`, 'm'),
+        wrapper,
+      );
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
+});
+
+test('afetados: script shell do turbo tem mapa para scripts/turbo.test.js', () => {
+  const base = { 'scripts/turbo/tipos.sh': '#!/usr/bin/env bash\necho base\n', 'scripts/turbo.test.js': '// base\n' };
+  const pasta = repoAfetados(base, { 'scripts/turbo/tipos.sh': '#!/usr/bin/env bash\necho mudou\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: scripts\/turbo\.test\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
 // ---- Execução do que mudou (sem PHATI_AFETADOS_PLANO): executores falsos por PATH e um log, para provar alvos, variáveis e status. ----
 
 const script = (...linhas) => `${linhas.join('\n')}\n`;
-const FAKE_PYTEST = script('#!/usr/bin/env bash', 'printf "pytest PHATI_TESTES_LOCAL=%s %s\\n" "${PHATI_TESTES_LOCAL:-}" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_PYTEST:-0}"');
+const FAKE_PYTEST = script('#!/usr/bin/env bash', 'printf "pytest PHATI_TESTES_LOCAL=%s %s\\n" "${PHATI_TESTES_LOCAL:-}" "$*" >>"$FAKE_LOG"', 'printf "pytest_args=%s\\n" "$#" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_PYTEST:-0}"');
 const FAKE_NAVEGADOR = script('#!/usr/bin/env bash', 'printf "navegador %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_NAVEGADOR:-0}"');
 const FAKE_NPM = script('#!/usr/bin/env bash', 'printf "npm %s\\n" "$*" >>"$FAKE_LOG"', 'case "$*" in *complexidade*) exit "${FAKE_SAIDA_COMPLEXIDADE:-0}" ;; esac', 'exit "${FAKE_SAIDA_TIPOS:-0}"');
 const FAKE_TESTE_NODE = script("require('node:fs').appendFileSync(process.env.FAKE_LOG, 'node mapa.test.js\\n');");
