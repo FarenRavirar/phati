@@ -102,9 +102,11 @@ test('processo: decisão deny do hook é repassada', () => {
 });
 
 test('processo: pedido ask vira deny APROVACAO_PENDENTE', () => {
-  const { json } = executar({ tool_name: 'Bash', tool_input: { command: 'git commit -m x' }, cwd: RAIZ });
+  // `git merge` e não `git commit`: com o stage vazio, o revisao-pre-commit-gate nega o commit antes
+  // de o ask do autorizacao-gate chegar ao adaptador, e o veredito deixa de ser o APROVACAO_PENDENTE.
+  const { json } = executar({ tool_name: 'Bash', tool_input: { command: 'git merge feature-x' }, cwd: RAIZ });
   assert.equal(json.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(json.hookSpecificOutput.permissionDecisionReason, /^APROVACAO_PENDENTE: git commit -m x/);
+  assert.match(json.hookSpecificOutput.permissionDecisionReason, /^APROVACAO_PENDENTE: git merge feature-x/);
 });
 
 test('processo: JSON quebrado falha fechado', () => {

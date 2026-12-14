@@ -160,12 +160,11 @@ test('Bash com wrapper errado é negado; wrapper certo passa', () => {
   }));
   assert.match(razao, /deepseek/);
 
-  // Par do Claude (spec 018, R19): com padrão escolhido, o wrapper do Hermes também é
-  // negado pela mesma regra de não trocar de executor.
-  const hermes = motivo(pre(home, ID, 'Bash', {
+  // Par do Claude (spec 018, R19): o wrapper do Hermes é o canal entre os bots e passa mesmo
+  // com outro executor padrão; não é troca de executor.
+  permitido(pre(home, ID, 'Bash', {
     command: 'phati-executor-hermes /home/ubuntu/phati-dev "tarefa"',
   }));
-  assert.match(hermes, /deepseek/);
 
   permitido(pre(home, ID, 'Bash', {
     command: 'phati-executor-deepseek /home/ubuntu/phati-dev "tarefa"',
@@ -216,7 +215,8 @@ test('padrão haiku nega os dois wrappers; padrão codex nega Agent e wrapper de
   permitido(pre(homeHaiku, ID, 'Agent', { subagent_type: 'executor' }));
   assert.match(motivo(pre(homeHaiku, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' })), /haiku/);
   motivo(pre(homeHaiku, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' }));
-  motivo(pre(homeHaiku, ID, 'Bash', { command: 'phati-executor-hermes /dir "t"' }));
+  // R19: o Hermes é o canal entre os bots e passa no padrão Haiku.
+  permitido(pre(homeHaiku, ID, 'Bash', { command: 'phati-executor-hermes /dir "t"' }));
 
   const homeCodex = homeTemp();
   prompt(homeCodex, ID, 'use codex como padrão');
@@ -225,6 +225,14 @@ test('padrão haiku nega os dois wrappers; padrão codex nega Agent e wrapper de
   assert.match(agente, /phati-executor-codex/);
   motivo(pre(homeCodex, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' }));
   permitido(pre(homeCodex, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' }));
+});
+
+test('padrão Gemini com chave não aplica a checagem de chave ao wrapper do Hermes', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use PH como padrão');
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --aprovado "git status" /dir "tarefa"' }));
+  // A troca de chave do Gemini continua negada (o primeiro posicional é a chave, não o diretório).
+  assert.ok(motivo(pre(home, ID, 'Bash', { command: 'phati-executor-gemini tati /dir "tarefa"' })));
 });
 
 // --- PreToolUse: AskUserQuestion ------------------------------------------

@@ -40,8 +40,8 @@ const MENCIONA_SOLTA = /\b(?:deepseek|haiku|codex|luna|gpt|gemini)\b/i;
 const WRAPPER_DEEPSEEK = 'phati-executor-deepseek';
 const WRAPPER_CODEX = 'phati-executor-codex';
 const WRAPPER_GEMINI = 'phati-executor-gemini';
-// Par do Claude (spec 018, R19). Não é executor escolhível por padrão: chamar o wrapper
-// continua sujeito à regra "não troque de executor por conta própria".
+// Par do Claude (spec 018, R19): é o canal entre os bots, não um executor externo escolhível
+// por padrão. Por isso passa em qualquer padrão do chat; a espera continua bloqueando.
 const WRAPPER_HERMES = 'phati-executor-hermes';
 
 const PICO_DEEPSEEK_MSG = 'entrou no horário de pico DeepSeek; pergunte ao mantenedor por AskUserQuestion se quer continuar e, se sim, repita com --pico-aprovado';
@@ -504,13 +504,17 @@ function decidirBash(comando, efetivo) {
     : efetivo === 'codex' ? new Set([WRAPPER_CODEX])
       : chaveGemini(efetivo) ? new Set([WRAPPER_GEMINI])
         : new Set();
+  // `phati-executor-hermes` é o canal entre os bots (spec 018, R19), não a escolha de executor do
+  // chat: sem ele o Claude não chama o Hermes, que é o próprio requisito. Os executores externos
+  // continuam presos ao padrão/pedido do chat.
+  permitidos.add(WRAPPER_HERMES);
 
   for (const inv of invocacoes) {
     if (!permitidos.has(inv.wrapper)) {
       return efetivo === 'haiku' ? motivoHaiku(inv.wrapper) : motivoExecutor(efetivo);
     }
     // Gemini tem duas chaves: a chamada tem de usar a do executor efetivo, sem trocar.
-    if (chaveGemini(efetivo) && inv.posicionais[0] !== chaveGemini(efetivo)) {
+    if (inv.wrapper === WRAPPER_GEMINI && chaveGemini(efetivo) && inv.posicionais[0] !== chaveGemini(efetivo)) {
       return motivoExecutor(efetivo);
     }
   }

@@ -70,6 +70,7 @@ function adaptar(entrada, { settingsPath = SETTINGS, marcaExecutor = true, aprov
   let atual = { ...entrada, tool_input: { ...entrada.tool_input } };
   let reescrito;
   let pendente;
+  let aprovacaoUtilizada = false;
   for (const grupo of grupos) {
     if (!matcherCasa(grupo?.matcher, atual.tool_name) || !Array.isArray(grupo?.hooks)) continue;
     for (const hook of grupo.hooks) {
@@ -88,7 +89,12 @@ function adaptar(entrada, { settingsPath = SETTINGS, marcaExecutor = true, aprov
         // Como no Claude Code, `deny` de qualquer hook vence `ask`: o ask fica pendente e
         // o laço segue até um deny ou o fim. Parar no primeiro ask deixava um deny posterior sem efeito.
         const comando = atual.tool_input?.command;
-        if (typeof comando === 'string' && aprovadosDaChamada.has(comando)) continue;
+        if (typeof comando === 'string' && aprovadosDaChamada.has(comando)) {
+          // Quem consome a aprovação é o chamador (o adaptador do Hermes apaga a linha): aqui só
+          // se registra que o `ask` foi coberto pela aprovação da sessão.
+          aprovacaoUtilizada = true;
+          continue;
+        }
         pendente ??= `APROVACAO_PENDENTE: ${comando || '(comando ausente)'}`;
         continue;
       }
@@ -99,7 +105,7 @@ function adaptar(entrada, { settingsPath = SETTINGS, marcaExecutor = true, aprov
     }
   }
   if (pendente) return negado(pendente);
-  return { decisao: 'allow', ...(reescrito ? { updatedInput: reescrito } : {}) };
+  return { decisao: 'allow', ...(aprovacaoUtilizada ? { aprovacaoUtilizada: true } : {}), ...(reescrito ? { updatedInput: reescrito } : {}) };
 }
 
 function principal() {

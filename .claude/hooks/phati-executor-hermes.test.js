@@ -29,9 +29,12 @@ if [ "\${1:-}" = hooks ] && [ "\${2:-}" = list ]; then
     echo "Configured shell hooks (2 total):"
     echo "    - node /x/.claude/hooks/adaptador-hermes.js matcher='terminal' (timeout=30s, ✗ not allowed)"
     echo "    - node /x/.claude/hooks/outro.js (timeout=30s, ✓ allowed)"
-  else
+  elif [ "\${FAKE_MODO:-}" = hook_matcher ]; then
     echo "Configured shell hooks (1 total):"
     echo "    - node /x/.claude/hooks/adaptador-hermes.js matcher='terminal' (timeout=30s, ✓ allowed)"
+  else
+    echo "Configured shell hooks (1 total):"
+    echo "    - node /x/.claude/hooks/adaptador-hermes.js matcher='terminal|write_file|patch|read_file' (timeout=30s, ✓ allowed)"
   fi
   exit 0
 fi
@@ -44,6 +47,11 @@ if [ -n "$titulo" ] && [ -n "\${PHATI_HERMES_APROVADOS_DIR:-}" ] && [ -f "$PHATI
   printf 'aprov:%s\\n' "$(cat "$PHATI_HERMES_APROVADOS_DIR/$titulo")" >> "$FAKE_LOG"
 else
   printf 'aprov:\\n' >> "$FAKE_LOG"
+fi
+if [ -n "$titulo" ] && [ -n "\${PHATI_HERMES_SESSOES_DIR:-}" ] && [ -f "$PHATI_HERMES_SESSOES_DIR/$titulo" ]; then
+  printf 'sessao:%s\\n' "$(cat "$PHATI_HERMES_SESSOES_DIR/$titulo")" >> "$FAKE_LOG"
+else
+  printf 'sessao:\\n' >> "$FAKE_LOG"
 fi
 case "\${FAKE_MODO:-ok}" in
   vazio) exit 0 ;;
@@ -65,10 +73,12 @@ function ambiente() {
     dir,
     log: path.join(dir, 'log'),
     aprovados: path.join(dir, 'aprovados'),
+    sessoes: path.join(dir, 'sessoes'),
     base: {
       PHATI_EXECUTORES_CONFIG: path.join(dir, 'sem-configuracao.env'),
       PHATI_HERMES_BIN: bin,
       PHATI_HERMES_APROVADOS_DIR: path.join(dir, 'aprovados'),
+      PHATI_HERMES_SESSOES_DIR: path.join(dir, 'sessoes'),
       FAKE_LOG: path.join(dir, 'log'),
     },
   };
@@ -100,8 +110,11 @@ test('feliz: chama hermes chat -c phati-executor-<nonce> --create-if-missing -q 
   assert.match(r.stdout, /resultado ok/);
   const log = logDe(amb);
   assert.match(log, new RegExp(`^cwd:${amb.dir}$`, 'm'));
-  assert.match(log, /^args:chat -c phati-executor-\S+ --create-if-missing -q tarefa --oneshot -Q$/m);
+  assert.match(log, /^args:chat -c phati-executor-\d+-\d+ --create-if-missing -q tarefa --oneshot -Q$/m);
   assert.match(log, /^ativo:1$/m);
+  // O marcador da sessão existe durante a chamada, com o pid do wrapper, e não fica para trás.
+  assert.match(log, /^sessao:\d+$/m);
+  assert.deepEqual(fs.readdirSync(amb.sessoes), [], 'o marcador da sessão não fica para trás');
 });
 
 test('--aprovado chega ao arquivo da sessão; modelo configurado vira -m no trailer', () => {
@@ -120,6 +133,8 @@ test('argumentos inválidos, --aprovado sem valor e prazo inválido falham antes
     [[], 'argumentos_invalidos'],
     [[amb.dir], 'argumentos_invalidos'],
     [['--aprovado'], 'aprovado_ausente'],
+    // Aprovação com quebra de linha viraria várias aprovações no arquivo da sessão.
+    [['--aprovado', 'git status\ngit push --force', amb.dir, 'tarefa'], 'aprovado_invalido'],
     [['a', 'b', 'c'], 'argumentos_invalidos'],
     [[amb.dir, ''], 'tarefa_invalida'],
     [[amb.dir, 'tarefa'], 'prazo_invalido', { PHATI_HERMES_PRAZO_S: 'abc' }],
@@ -162,6 +177,13 @@ test('hook do adaptador não consentido falha fechado: hermes não roda sem os h
   assert.equal(r3.status, 3, r3.stdout + r3.stderr);
   assert.equal(motivoDe(r3), 'hook_do_adaptador_nao_consentido');
   assert.equal(logDe(misto), null);
+
+  // Matcher restrito consentido deixaria write_file/patch/read_file sem hook: falha fechado.
+  const restrito = ambiente();
+  const r4 = rodar([restrito.dir, 'tarefa'], restrito, { FAKE_MODO: 'hook_matcher' });
+  assert.equal(r4.status, 3, r4.stdout + r4.stderr);
+  assert.equal(motivoDe(r4), 'hook_do_adaptador_com_matcher_restrito');
+  assert.equal(logDe(restrito), null);
 });
 
 test('status infelizes: limite, auth, ocupado, falha, timeout e saída vazia', () => {

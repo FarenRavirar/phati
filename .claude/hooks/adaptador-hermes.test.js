@@ -2,12 +2,12 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { decidir, traduzir, casaBash, globParaRegex } = require('./adaptador-hermes.js');
+const { decidir, traduzir, casaBash, globParaRegex, caminhoDoArquivo } = require('./adaptador-hermes.js');
 
 const RAIZ = path.join(__dirname, '..', '..');
 const SETTINGS_REAL = path.join(RAIZ, '.claude', 'settings.json');
@@ -46,6 +46,40 @@ function comBanco(sessoes, fn) {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function pausa(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// Processo que se chama `phati-executor-hermes` (script com shebang, para o argv[0] carregar o
+// nome) e marcador de sessão com o pid dele: é o que o wrapper deixa no disco enquanto espera o
+// `hermes chat`.
+function comWrapper(dir, titulo, fn) {
+  const bin = path.join(dir, 'phati-executor-hermes');
+  fs.writeFileSync(bin, '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
+  const filho = spawn(bin, [], { stdio: 'ignore' });
+  try {
+    for (let i = 0; i < 50; i++) {
+      try {
+        if (fs.readFileSync(`/proc/${filho.pid}/cmdline`, 'utf8').includes('phati-executor-hermes')) break;
+      } catch { /* ainda sem /proc do filho */ }
+      pausa(10);
+    }
+    const sessoesDir = path.join(dir, 'sessoes');
+    fs.mkdirSync(sessoesDir, { recursive: true });
+    fs.writeFileSync(path.join(sessoesDir, titulo), `${filho.pid}\n`);
+    return fn({ sessoesDir, pid: filho.pid });
+  } finally {
+    filho.kill();
+  }
+}
+
+// Sessão do executor completa: linha no banco, processo do wrapper vivo e marcador no disco.
+function comSessaoExecutor(titulo, fn) {
+  comBanco({ teste: titulo }, (bancoPath, dir) => comWrapper(dir, titulo, ({ sessoesDir }) => fn({
+    bancoPath, dir, sessoesDir, aprovadosDir: path.join(dir, 'aprovados'),
+  })));
 }
 
 function comSettings(conteudo, fn) {
@@ -135,6 +169,53 @@ test('caminho com ~, ~usuario, relativo ou com .. é normalizado antes do casame
   });
 });
 
+test('link simbólico e ~ de outro usuário não escapam da regra deny de caminho', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-hermes-link-'));
+  try {
+    const alvo = path.join(dir, 'protegido');
+    fs.mkdirSync(alvo);
+    const link = path.join(dir, 'atalho');
+    fs.symlinkSync(alvo, link);
+    fs.writeFileSync(path.join(alvo, 'segredo.txt'), 'x');
+    // O caminho do hook é o do link; a regra é a do alvo. O deny tem de casar o que o Hermes abre.
+    assert.equal(caminhoDoArquivo(path.join(link, 'segredo.txt'), RAIZ), path.join(alvo, 'segredo.txt'));
+    comSettings(perms([`Read(${alvo}/**)`]), (settingsPath) => {
+      const v = decidir(hermes('read_file', { path: path.join(link, 'segredo.txt') }), { settingsPath });
+      assert.equal(v?.action, 'block');
+    });
+    // `~usuario` que o sistema não conhece não é resolvível: fecha em bloqueio, não em liberação.
+    const orfao = decidir(hermes('read_file', { path: '~usuario-que-nao-existe/x.txt' }), { settingsPath: SETTINGS_REAL });
+    assert.equal(orfao.action, 'block');
+    assert.match(orfao.message, /não resolvível/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('aspas, escape e & isolado não escondem o comando executado da regra deny', () => {
+  comSettings(perms(['Bash(halt*)', 'Bash(*push --force*)']), (settingsPath) => {
+    for (const comando of ['ls; "halt"', 'ls; ha\\lt', 'ls & halt', 'ls && halt', 'git pu"sh" --force origin b']) {
+      assert.equal(decidir(hermes('terminal', { command: comando }), { settingsPath })?.action, 'block', comando);
+    }
+    assert.equal(decidir(hermes('terminal', { command: 'ls && echo ok' }), { settingsPath }), null);
+  });
+});
+
+test('reescrita (updatedInput) do hook vira modify do Hermes, com os argumentos do Hermes', () => {
+  const reescreve = (extra) => `${JSON.stringify(process.execPath)} -e ${JSON.stringify(`process.stdout.write(${JSON.stringify(JSON.stringify({ hookSpecificOutput: { permissionDecision: 'allow', updatedInput: extra } }))})`)}`;
+  comSettings({ ...perms(), hooks: { PreToolUse: [grupo(reescreve({ command: 'ls -la' }))] } }, (settingsPath) => {
+    const v = decidir(hermes('terminal', { command: 'ls' }), { settingsPath });
+    assert.deepEqual(v, { action: 'modify', args: { command: 'ls -la' } });
+  });
+  comSettings({
+    ...perms(),
+    hooks: { PreToolUse: [{ matcher: 'Write', hooks: [{ type: 'command', command: reescreve({ file_path: '/tmp/outro.txt' }) }] }] },
+  }, (settingsPath) => {
+    const v = decidir(hermes('write_file', { path: '/tmp/orig.txt', content: 'x' }), { settingsPath });
+    assert.deepEqual(v, { action: 'modify', args: { path: '/tmp/outro.txt', content: 'x' } });
+  });
+});
+
 test('hook exit 2 bloqueia; hook que sai com erro sem decisão bloqueia (falha fechada)', () => {
   comSettings({ ...perms(), hooks: { PreToolUse: [grupo(hookCodigo(2))] } }, (settingsPath) => {
     assert.equal(decidir(hermes('terminal', { command: 'ls' }), { settingsPath }).action, 'block');
@@ -149,6 +230,16 @@ test('hook exit 2 bloqueia; hook que sai com erro sem decisão bloqueia (falha f
 test('hook que devolve permissionDecision ask vira approve no Hermes', () => {
   comSettings({ ...perms(), hooks: { PreToolUse: [grupo(hookSaida({ hookSpecificOutput: { permissionDecision: 'ask' } }))] } }, (settingsPath) => {
     assert.equal(decidir(hermes('terminal', { command: 'ls' }), { settingsPath }).action, 'approve');
+  });
+});
+
+test('aprovação pendente do hook mantém o marcador APROVACAO_PENDENTE no aviso ao Hermes', () => {
+  // O wrapper procura o marcador na saída para devolver status `aprovacao` (código 8); sem ele,
+  // rebaixaria o caso para falha.
+  comSettings(settingsComAsk(), (settingsPath) => {
+    const v = decidir(hermes('terminal', { command: 'git commit -m x' }), { settingsPath });
+    assert.equal(v.action, 'approve');
+    assert.match(v.message, /^APROVACAO_PENDENTE: git commit -m x/);
   });
 });
 
@@ -201,10 +292,34 @@ test('paridade: commit pede OK (ask) ou é negado pelos hooks do mesmo jeito que
 // não variável de ambiente: o gateway do Bot B carrega PHATI_EXECUTOR_ATIVO no /proc e
 // continua sem marca.
 
-test('sessão com título phati-executor-<nonce> é executor: escrita no repositório passa', () => {
-  comBanco({ teste: 'phati-executor-123-456' }, (bancoPath) => {
+test('sessão com título phati-executor-<nonce> e marcador do wrapper vivo é executor: escrita no repositório passa', () => {
+  comSessaoExecutor('phati-executor-123-456', ({ bancoPath, sessoesDir }) => {
     const alvo = path.join(RAIZ, 'arquivo-de-teste.txt');
-    assert.equal(decidir(hermes('write_file', { path: alvo, content: 'x' }), { settingsPath: SETTINGS_REAL, bancoPath }), null);
+    assert.equal(decidir(hermes('write_file', { path: alvo, content: 'x' }), { settingsPath: SETTINGS_REAL, bancoPath, sessoesDir }), null);
+  });
+});
+
+test('título com o formato do wrapper sem marcador da sessão não é marca: escrita é negada', () => {
+  // Achar um título sozinho não prova a origem: sem marcador do wrapper (pid vivo), não é executor.
+  comBanco({ teste: 'phati-executor-123-456' }, (bancoPath, dir) => {
+    const alvo = path.join(RAIZ, 'arquivo-de-teste.txt');
+    const negado = decidir(hermes('write_file', { path: alvo, content: 'x' }), {
+      settingsPath: SETTINGS_REAL, bancoPath, sessoesDir: path.join(dir, 'sem-sessoes'),
+    });
+    assert.equal(negado.action, 'block');
+    assert.match(negado.message, /delegar-executor-gate/);
+  });
+});
+
+test('marcador da sessão com pid morto não é marca', () => {
+  comBanco({ teste: 'phati-executor-123-456' }, (bancoPath, dir) => {
+    const sessoesDir = path.join(dir, 'sessoes');
+    fs.mkdirSync(sessoesDir);
+    // PID 999999 não existe nesta VM: marcador velho de wrapper que morreu sem limpar.
+    fs.writeFileSync(path.join(sessoesDir, 'phati-executor-123-456'), '999999\n');
+    const alvo = path.join(RAIZ, 'arquivo-de-teste.txt');
+    const negado = decidir(hermes('write_file', { path: alvo, content: 'x' }), { settingsPath: SETTINGS_REAL, bancoPath, sessoesDir });
+    assert.equal(negado.action, 'block');
   });
 });
 
@@ -242,8 +357,8 @@ test('a marca não vem do payload nem do texto do comando: só do título da ses
 });
 
 test('Hermes executor chama Claude por claude -p (passa pelo adaptador); Bot B é negado pelo gate de delegação', () => {
-  comBanco({ teste: 'phati-executor-123-456' }, (bancoPath) => {
-    assert.equal(decidir(hermes('terminal', { command: 'claude -p "responda ok"' }), { settingsPath: SETTINGS_REAL, bancoPath }), null);
+  comSessaoExecutor('phati-executor-123-456', ({ bancoPath, sessoesDir }) => {
+    assert.equal(decidir(hermes('terminal', { command: 'claude -p "responda ok"' }), { settingsPath: SETTINGS_REAL, bancoPath, sessoesDir }), null);
   });
   comBanco({ teste: ['Entender spec 017', 'llm'] }, (bancoPath) => {
     const negado = decidir(hermes('terminal', { command: 'claude -p "responda ok"' }), { settingsPath: SETTINGS_REAL, bancoPath });
@@ -252,10 +367,10 @@ test('Hermes executor chama Claude por claude -p (passa pelo adaptador); Bot B �
   });
 });
 
-test('aprovação da sessão do executor vem do arquivo por título; ambiente do gateway não vale', () => {
+function settingsComAsk(extraAsk = []) {
   const autorizacao = path.join(__dirname, 'autorizacao-gate.js');
-  const settings = {
-    permissions: { deny: [], ask: [] },
+  return {
+    permissions: { deny: [], ask: extraAsk },
     hooks: {
       PreToolUse: [{
         matcher: 'Bash',
@@ -263,24 +378,66 @@ test('aprovação da sessão do executor vem do arquivo por título; ambiente do
       }],
     },
   };
+}
+
+test('aprovação da sessão é de uso único e não vem do ambiente do gateway', () => {
   const comando = 'git commit -m x';
-  comSettings(settings, (settingsPath) => {
-    comBanco({ teste: 'phati-executor-123-456' }, (bancoPath, dir) => {
-      const aprovadosDir = path.join(dir, 'aprovados');
+  comSettings(settingsComAsk(), (settingsPath) => {
+    comSessaoExecutor('phati-executor-123-456', ({ bancoPath, sessoesDir, aprovadosDir }) => {
       fs.mkdirSync(aprovadosDir);
       const arquivo = path.join(aprovadosDir, 'phati-executor-123-456');
       fs.writeFileSync(arquivo, `${comando}\n`);
-      assert.equal(decidir(hermes('terminal', { command: comando }), { settingsPath, bancoPath, aprovadosDir }), null);
-      // Sem o arquivo, o ambiente do gateway não aprova.
-      fs.rmSync(arquivo);
+      // Primeira chamada usa e consome a aprovação: o arquivo fica sem o comando.
+      assert.equal(decidir(hermes('terminal', { command: comando }), { settingsPath, bancoPath, sessoesDir, aprovadosDir }), null);
+      assert.equal(fs.readFileSync(arquivo, 'utf8'), '');
+      // A mesma aprovação não autoriza uma segunda execução do comando.
+      const repetido = decidir(hermes('terminal', { command: comando }), { settingsPath, bancoPath, sessoesDir, aprovadosDir });
+      assert.equal(repetido.action, 'approve');
+      // Sem arquivo, o ambiente do gateway (compartilhado) também não aprova.
       const anterior = process.env.PHATI_APROVADOS;
       process.env.PHATI_APROVADOS = comando;
       try {
-        const semArquivo = decidir(hermes('terminal', { command: comando }), { settingsPath, bancoPath, aprovadosDir });
+        const semArquivo = decidir(hermes('terminal', { command: comando }), { settingsPath, bancoPath, sessoesDir, aprovadosDir });
         assert.equal(semArquivo.action, 'approve');
       } finally {
         if (anterior === undefined) delete process.env.PHATI_APROVADOS;
         else process.env.PHATI_APROVADOS = anterior;
+      }
+    });
+  });
+});
+
+test('regra ask do settings respeita a aprovação da sessão (e a consome)', () => {
+  // Comando que só a regra ask do settings pergunta (o autorizacao-gate não pergunta por ele),
+  // para medir o caminho da regra ask, não o `APROVACAO_PENDENTE` do hook.
+  const comando = 'git status';
+  comSettings(settingsComAsk(['Bash(git status:*)']), (settingsPath) => {
+    comSessaoExecutor('phati-executor-123-456', ({ bancoPath, sessoesDir, aprovadosDir }) => {
+      fs.mkdirSync(aprovadosDir);
+      const arquivo = path.join(aprovadosDir, 'phati-executor-123-456');
+      fs.writeFileSync(arquivo, `${comando}\n`);
+      assert.equal(decidir(hermes('terminal', { command: comando }), { settingsPath, bancoPath, sessoesDir, aprovadosDir }), null);
+      assert.equal(fs.readFileSync(arquivo, 'utf8'), '');
+      const repetido = decidir(hermes('terminal', { command: comando }), { settingsPath, bancoPath, sessoesDir, aprovadosDir });
+      assert.equal(repetido.action, 'approve');
+      assert.match(repetido.message, /regra ask/);
+    });
+  });
+});
+
+test('a aprovação é lida fora do HERMES_HOME: gateway e wrapper com valores diferentes se encontram', () => {
+  const comando = 'git commit -m x';
+  const anterior = process.env.HERMES_HOME;
+  comSettings(settingsComAsk(), (settingsPath) => {
+    comSessaoExecutor('phati-executor-123-456', ({ bancoPath, sessoesDir, aprovadosDir }) => {
+      fs.mkdirSync(aprovadosDir);
+      fs.writeFileSync(path.join(aprovadosDir, 'phati-executor-123-456'), `${comando}\n`);
+      process.env.HERMES_HOME = aprovadosDir; // valor do gateway, diferente do wrapper
+      try {
+        assert.equal(decidir(hermes('terminal', { command: comando }), { settingsPath, bancoPath, sessoesDir, aprovadosDir }), null);
+      } finally {
+        if (anterior === undefined) delete process.env.HERMES_HOME;
+        else process.env.HERMES_HOME = anterior;
       }
     });
   });
@@ -297,17 +454,42 @@ test('banco ausente ou sem a tabela sessions não marca ninguém (falha fechada)
   });
 });
 
-test('stdin usa HERMES_HOME/state.db: título executor passa, título do Bot B bloqueia', () => {
+test('banco presente e ilegível bloqueia com motivo, em vez de tratar a sessão como não marcada', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-hermes-corrompido-'));
+  try {
+    const bancoPath = path.join(dir, 'state.db');
+    fs.writeFileSync(bancoPath, 'isto não é um banco sqlite');
+    const v = decidir(hermes('terminal', { command: 'ls' }), { settingsPath: SETTINGS_REAL, bancoPath, sessoesDir: dir });
+    assert.equal(v.action, 'block');
+    assert.match(v.message, /estado da sessão do Hermes/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('stdin usa HERMES_HOME/state.db e o marcador da sessão: título executor passa, título do Bot B bloqueia', () => {
   comBanco({ teste: 'phati-executor-123-456' }, (_bancoPath, dir) => {
-    const env = { ...process.env, HERMES_HOME: dir };
-    const saida = execFileSync(process.execPath, [ADAPTADOR], {
-      input: JSON.stringify(hermes('write_file', { path: path.join(RAIZ, 'arquivo-de-teste.txt'), content: 'x' })),
-      encoding: 'utf8', env,
+    comWrapper(dir, 'phati-executor-123-456', ({ sessoesDir }) => {
+      const env = {
+        ...process.env,
+        HERMES_HOME: dir,
+        PHATI_HERMES_SESSOES_DIR: sessoesDir,
+        PHATI_HERMES_APROVADOS_DIR: path.join(dir, 'aprovados'),
+      };
+      const saida = execFileSync(process.execPath, [ADAPTADOR], {
+        input: JSON.stringify(hermes('write_file', { path: path.join(RAIZ, 'arquivo-de-teste.txt'), content: 'x' })),
+        encoding: 'utf8', env,
+      });
+      assert.equal(saida, '');
     });
-    assert.equal(saida, '');
   });
   comBanco({ teste: ['Entender spec 017', 'llm'] }, (_bancoPath, dir) => {
-    const env = { ...process.env, HERMES_HOME: dir };
+    const env = {
+      ...process.env,
+      HERMES_HOME: dir,
+      PHATI_HERMES_SESSOES_DIR: path.join(dir, 'sessoes'),
+      PHATI_HERMES_APROVADOS_DIR: path.join(dir, 'aprovados'),
+    };
     const saida = execFileSync(process.execPath, [ADAPTADOR], {
       input: JSON.stringify(hermes('write_file', { path: path.join(RAIZ, 'arquivo-de-teste.txt'), content: 'x' })),
       encoding: 'utf8', env,
