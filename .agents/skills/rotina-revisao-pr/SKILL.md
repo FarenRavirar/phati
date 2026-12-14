@@ -1,9 +1,11 @@
 ---
 name: rotina-revisao-pr
-description: Rotina depois de abrir ou atualizar a PR do phati: acompanhar o CI, pedir a revisão do Codex e do CodeRabbit (com espera do limite de taxa do CodeRabbit), juntar os achados, corrigir o que vale e fechar cada rodada com um commit com autorização nominal. Usar após todo push de PR. Limite de 5 rodadas.
+description: Rotina de revisão da PR do phati: acompanhar o CI, pedir a revisão do Codex e do CodeRabbit (com espera do limite de taxa), juntar os achados, corrigir o que vale e fechar cada rodada com um commit com autorização nominal. Só usar quando o mantenedor pedir no prompt do chat (decisão do mantenedor, 2026-12-14); abrir ou atualizar PR não dispara. Limite de 5 rodadas.
 ---
 
 # Rotina de revisão da PR
+
+Só roda quando o mantenedor pede a revisão no prompt do chat (decisão do mantenedor, 2026-12-14): abrir ou atualizar PR não dispara a rotina. O gate `revisao-pedida-gate` nega esta skill e os comentários `@codex`/`@coderabbitai` sem pedido no prompt.
 
 Complementa `AGENTS.md` §Git e `git-e-deploy`. Não muda a regra de commit (autorização nominal por ação) nem a de merge.
 
