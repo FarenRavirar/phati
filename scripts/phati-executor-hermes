@@ -125,6 +125,7 @@ done
 diretorio="$1"; prompt="$2"
 [[ -n "$prompt" && ${#prompt} -le 20000 ]] || falhar 2 entrada_invalida tarefa_invalida
 [[ "$PRAZO" =~ ^[0-9]{1,7}$ ]] || falhar 2 entrada_invalida prazo_invalido
+PRAZO=$((10#$PRAZO))
 [[ -x "$BIN" ]] || falhar 3 indisponivel binario_inexistente
 
 alvo="$(realpath -e -- "$diretorio" 2>/dev/null)" || falhar 2 entrada_invalida diretorio_invalido
@@ -132,12 +133,28 @@ alvo="$(realpath -e -- "$diretorio" 2>/dev/null)" || falhar 2 entrada_invalida d
 
 # Sem o adaptador consentido no Hermes, a sessão rodaria sem os hooks do projeto (o
 # registro do hook falha aberto quando não há consentimento): falha fechado.
-HOOKS="$("$BIN" hooks list 2>/dev/null)" || falhar 3 indisponivel hooks_indisponiveis
+if (( PRAZO > 0 )); then
+  restante=$((PRAZO - ($(date +%s) - INICIO)))
+  (( restante > 0 )) || falhar 6 timeout prazo_excedido
+  set +e
+  HOOKS="$(timeout --signal=TERM --kill-after=5 "$restante" "$BIN" hooks list 2>/dev/null)"
+  codigo_hooks="$?"
+  set -e
+  (( codigo_hooks == 124 || codigo_hooks == 137 || codigo_hooks == 143 )) && falhar 6 timeout prazo_excedido
+  (( codigo_hooks == 0 )) || falhar 3 indisponivel hooks_indisponiveis
+else
+  HOOKS="$("$BIN" hooks list 2>/dev/null)" || falhar 3 indisponivel hooks_indisponiveis
+fi
 # O consentimento é da linha do adaptador: outro hook permitido não vale para ele. Se houver
 # `matcher`, ele tem de casar as quatro ferramentas que o adaptador protege: um matcher restrito
 # (ex.: `terminal`) deixaria write_file, patch e read_file sem nenhum hook. O matcher é regex
 # (fullmatch no Hermes); casar com grep -xE recusa sintaxe que o grep não entende — falha fechado.
-LINHA_ADAPTADOR="$(grep -m1 'adaptador-hermes\.js.*✓ allowed' <<<"$HOOKS" || true)"
+# O cabeçalho do Hermes vem com espaços antes do colchete (`  [pre_tool_call]`, hermes_cli/hooks.py:52).
+# Só conta a linha depois do cabeçalho pre_tool_call; saída sem esse cabeçalho não casa: recusa.
+LINHA_ADAPTADOR="$(awk '
+  /^[[:space:]]*\[[^]]+\][[:space:]]*$/ { em_pre = ($0 ~ /^[[:space:]]*\[pre_tool_call\][[:space:]]*$/); next }
+  em_pre && /adaptador-hermes\.js.*✓ allowed/ { print; exit }
+' <<<"$HOOKS")"
 if [[ -z "$LINHA_ADAPTADOR" ]]; then
   falhar 3 indisponivel hook_do_adaptador_nao_consentido
 fi
@@ -175,7 +192,12 @@ fi
 cd -- "$alvo"
 set +e
 if (( PRAZO > 0 )); then
-  PHATI_EXECUTOR_ATIVO=1 timeout --signal=TERM --kill-after=5 "$PRAZO" "${comando[@]}" </dev/null >"$SAIDA_FILE" 2>"$ERRO_FILE"
+  restante=$((PRAZO - ($(date +%s) - INICIO)))
+  if (( restante > 0 )); then
+    PHATI_EXECUTOR_ATIVO=1 timeout --signal=TERM --kill-after=5 "$restante" "${comando[@]}" </dev/null >"$SAIDA_FILE" 2>"$ERRO_FILE"
+  else
+    falhar 6 timeout prazo_excedido
+  fi
 else
   PHATI_EXECUTOR_ATIVO=1 "${comando[@]}" </dev/null >"$SAIDA_FILE" 2>"$ERRO_FILE"
 fi

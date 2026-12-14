@@ -20,19 +20,31 @@ const WRAPPER = path.join(REPO, 'scripts', 'phati-executor-hermes');
 // `chat` registra argumentos, cwd e ambiente que o wrapper entregou ao processo.
 const FALSO_HERMES = `#!/usr/bin/env bash
 if [ "\${1:-}" = hooks ] && [ "\${2:-}" = list ]; then
+  if [ "\${FAKE_MODO:-}" = hooks_lento ]; then sleep 2; fi
   if [ "\${FAKE_MODO:-}" = sem_hook ]; then
     echo "Configured shell hooks (0 total):"
   elif [ "\${FAKE_MODO:-}" = hook_negado ]; then
     echo "Configured shell hooks (1 total):"
+    echo "  [pre_tool_call]"
     echo "    - node /x/.claude/hooks/adaptador-hermes.js matcher='terminal' (timeout=30s, ✗ not allowed)"
   elif [ "\${FAKE_MODO:-}" = hook_negado_com_outro_permitido ]; then
     echo "Configured shell hooks (2 total):"
+    echo "  [pre_tool_call]"
     echo "    - node /x/.claude/hooks/adaptador-hermes.js matcher='terminal' (timeout=30s, ✗ not allowed)"
     echo "    - node /x/.claude/hooks/outro.js (timeout=30s, ✓ allowed)"
   elif [ "\${FAKE_MODO:-}" = hook_matcher ]; then
     echo "Configured shell hooks (1 total):"
+    echo "  [pre_tool_call]"
     echo "    - node /x/.claude/hooks/adaptador-hermes.js matcher='terminal' (timeout=30s, ✓ allowed)"
+  elif [ "\${FAKE_MODO:-}" = hook_post_only ]; then
+    echo "Configured shell hooks (1 total):"
+    echo "  [post_tool_call]"
+    echo "    - node /x/.claude/hooks/adaptador-hermes.js matcher='terminal|write_file|patch|read_file' (timeout=30s, ✓ allowed)"
+  elif [ "\${FAKE_MODO:-}" = sem_cabecalho ]; then
+    echo "Configured shell hooks (1 total):"
+    echo "    - node /x/.claude/hooks/adaptador-hermes.js matcher='terminal|write_file|patch|read_file' (timeout=30s, ✓ allowed)"
   else
+    echo "  [pre_tool_call]"
     echo "Configured shell hooks (1 total):"
     echo "    - node /x/.claude/hooks/adaptador-hermes.js matcher='terminal|write_file|patch|read_file' (timeout=30s, ✓ allowed)"
   fi
@@ -184,6 +196,38 @@ test('hook do adaptador não consentido falha fechado: hermes não roda sem os h
   assert.equal(r4.status, 3, r4.stdout + r4.stderr);
   assert.equal(motivoDe(r4), 'hook_do_adaptador_com_matcher_restrito');
   assert.equal(logDe(restrito), null);
+
+  const pos = ambiente();
+  const r5 = rodar([pos.dir, 'tarefa'], pos, { FAKE_MODO: 'hook_post_only' });
+  assert.equal(r5.status, 3, r5.stdout + r5.stderr);
+  assert.equal(motivoDe(r5), 'hook_do_adaptador_nao_consentido');
+  assert.equal(logDe(pos), null);
+
+  // Saída sem cabeçalho [pre_tool_call] não diz em qual evento o adaptador está: recusa.
+  const semCabecalho = ambiente();
+  const r6 = rodar([semCabecalho.dir, 'tarefa'], semCabecalho, { FAKE_MODO: 'sem_cabecalho' });
+  assert.equal(r6.status, 3, r6.stdout + r6.stderr);
+  assert.equal(motivoDe(r6), 'hook_do_adaptador_nao_consentido');
+  assert.equal(logDe(semCabecalho), null);
+});
+
+test('prazo total esgotado depois do hooks list não roda o chat (código 6, determinístico)', () => {
+  // Relógio falso no PATH: INICIO e o hooks list leem 1000; a checagem antes do chat lê 1005.
+  // Assim o restante fica negativo sem depender de tempo real.
+  const amb = ambiente();
+  const relogio = path.join(amb.dir, 'relogio');
+  fs.mkdirSync(relogio);
+  const contador = path.join(amb.dir, 'contador');
+  fs.writeFileSync(path.join(relogio, 'date'), `#!/usr/bin/env bash
+if [[ "$*" == *%N* ]]; then echo 1000000000; exit 0; fi
+n=$(( $(cat "${contador}" 2>/dev/null || echo 0) + 1 )); echo "$n" > "${contador}"
+if (( n <= 2 )); then echo 1000; else echo 1005; fi
+`, { mode: 0o755 });
+  const r = rodar([amb.dir, 'tarefa'], amb, { PHATI_HERMES_PRAZO_S: '3', PATH: `${relogio}:${process.env.PATH}` });
+  assert.equal(r.status, 6, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: timeout/);
+  assert.equal(motivoDe(r), 'prazo_excedido');
+  assert.equal(logDe(amb), null, 'chat não pode rodar com o prazo total esgotado');
 });
 
 test('status infelizes: limite, auth, ocupado, falha, timeout e saída vazia', () => {
@@ -205,6 +249,20 @@ test('status infelizes: limite, auth, ocupado, falha, timeout e saída vazia', (
   const lento = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'travado', PHATI_HERMES_PRAZO_S: '2' });
   assert.equal(lento.status, 6);
   assert.match(lento.stdout, /status: timeout/);
+
+  const octal = ambiente();
+  const prazoOito = rodar([octal.dir, 'tarefa'], octal, { FAKE_MODO: 'travado', PHATI_HERMES_PRAZO_S: '08' });
+  assert.equal(prazoOito.status, 6, prazoOito.stdout + prazoOito.stderr);
+  assert.match(prazoOito.stdout, /status: timeout/);
+
+  const hooksLentos = ambiente();
+  const prazoTotal = rodar([hooksLentos.dir, 'tarefa'], hooksLentos, {
+    FAKE_MODO: 'hooks_lento',
+    PHATI_HERMES_PRAZO_S: '1',
+  });
+  assert.equal(prazoTotal.status, 6, prazoTotal.stdout + prazoTotal.stderr);
+  assert.match(prazoTotal.stdout, /status: timeout/);
+  assert.equal(logDe(hooksLentos), null, 'chat não roda depois de o prazo total acabar no hooks list');
 });
 
 test('aprovação pendente vira status aprovacao (código 8)', () => {
