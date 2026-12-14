@@ -7,8 +7,8 @@
 // conferia `HEAD` ancestral de `origin/dev`, e 8ad6308 não é, então o commit passou.
 //
 // Regra: a branch tem PR MERGED com o mesmo nome (`gh pr list --state merged --head <nome>`) e o
-// headRefOid dessa PR é igual ao HEAD ou ancestral dele. Aí nega. Sem PR mergeada, ou com
-// headRefOid fora do histórico do HEAD (branch nova com o mesmo nome), passa.
+// headRefOid dessa PR está em `git rev-list --first-parent HEAD`. Aí nega. Sem PR mergeada, ou
+// com headRefOid fora desse histórico (branch recriada com o mesmo nome), passa.
 //
 // Falha de rede ou de `gh` (sem autenticação, sem rede, JSON ilegível): falha aberta, sem negar.
 // A regra de `origin/dev` do branch-gate continua valendo sem rede. Isto é decisão registrada: a
@@ -34,7 +34,7 @@ function lerPrsMergeadas(nome, cwd) {
   }
 }
 
-// Veredito puro sobre as PRs já lidas. `ancestral(oid)` diz se `oid` é ancestral do HEAD (ou igual).
+// Veredito puro sobre as PRs já lidas. `ancestral(oid)` diz se `oid` está no primeiro-pai.
 function decidirMergeada({ nome, prs, ancestral }) {
   for (const pr of prs) {
     if (ancestral(pr.headRefOid)) {
@@ -44,12 +44,22 @@ function decidirMergeada({ nome, prs, ancestral }) {
   return null;
 }
 
+function primeiroPai(cwd) {
+  const historico = spawnSync('git', ['rev-list', '--first-parent', 'HEAD'], {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024,
+  });
+  if (historico.error || historico.status !== 0) return null;
+  return new Set((historico.stdout || '').split('\n').filter(Boolean));
+}
+
 // Entrada completa: lê as PRs (injetável para teste), confere e devolve veredito ou null.
 // Falha de leitura devolve null (falha aberta, documentada no cabeçalho).
-function mergeadaPorPr({ nome, cwd, ancestral, lerPrs = lerPrsMergeadas }) {
+function mergeadaPorPr({ nome, cwd, lerPrs = lerPrsMergeadas }) {
   const lidas = lerPrs(nome, cwd);
   if (lidas.erro || !lidas.prs.length) return null;
-  return decidirMergeada({ nome, prs: lidas.prs, ancestral });
+  const historico = primeiroPai(cwd);
+  if (!historico) return null;
+  return decidirMergeada({ nome, prs: lidas.prs, ancestral: (oid) => historico.has(oid) });
 }
 
 module.exports = { decidirMergeada, mergeadaPorPr, lerPrsMergeadas };
@@ -59,8 +69,7 @@ if (require.main === module) {
   const ramo = spawnSync('git', ['symbolic-ref', '--short', '-q', 'HEAD'], { cwd, encoding: 'utf8' });
   const nome = (ramo.stdout || '').trim();
   if (ramo.status !== 0 || !nome) process.exit(0); // HEAD destacado: fora da regra
-  const ancestral = (oid) => spawnSync('git', ['merge-base', '--is-ancestor', oid, 'HEAD'], { cwd }).status === 0;
-  const veredito = mergeadaPorPr({ nome, cwd, ancestral });
+  const veredito = mergeadaPorPr({ nome, cwd });
   if (veredito) {
     process.stderr.write(`[branch-mergeada] ${veredito.motivo}\n`);
     process.exit(1);

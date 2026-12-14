@@ -193,7 +193,7 @@ test('o pre-commit propaga a falha de cada verificador (vazamento e par)', () =>
   process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'par-home-'));
   try {
     git('init', '-q');
-    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js']) {
+    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js', 'branch-mergeada.js']) {
       fs.mkdirSync(path.join(repositorio, '.githooks'), { recursive: true });
       fs.copyFileSync(path.join(__dirname, arquivo), path.join(repositorio, '.githooks', arquivo));
     }
@@ -240,7 +240,7 @@ test('o pre-commit não exige marcador em repositório sem skills-lock.json (ex.
   const { git, escrever, executar, limpar, repositorio } = criarRepositorio();
   try {
     git('init', '-q');
-    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js']) {
+    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js', 'branch-mergeada.js']) {
       fs.mkdirSync(path.join(repositorio, '.githooks'), { recursive: true });
       fs.copyFileSync(path.join(__dirname, arquivo), path.join(repositorio, '.githooks', arquivo));
     }

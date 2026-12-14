@@ -95,8 +95,6 @@ titulo=''; anterior=''
 for a in "$@"; do [ "$anterior" = '-c' ] && titulo="$a"; anterior="$a"; done
 stream=0
 for a in "$@"; do [ "$a" = 'stream-json' ] && stream=1; done
-refine=0
-for a in "$@"; do [ "$a" = '/refine' ] && refine=1; done
 if [ -n "$titulo" ] && [ -n "\${PHATI_HERMES_APROVADOS_DIR:-}" ] && [ -f "$PHATI_HERMES_APROVADOS_DIR/$titulo" ]; then
   printf 'aprov:%s\\n' "$(cat "$PHATI_HERMES_APROVADOS_DIR/$titulo")" >> "$FAKE_LOG"
 else
@@ -106,13 +104,6 @@ if [ -n "$titulo" ] && [ -n "\${PHATI_HERMES_SESSOES_DIR:-}" ] && [ -f "$PHATI_H
   printf 'sessao:%s\\n' "$(cat "$PHATI_HERMES_SESSOES_DIR/$titulo")" >> "$FAKE_LOG"
 else
   printf 'sessao:\\n' >> "$FAKE_LOG"
-fi
-if [ "$refine" = 1 ]; then
-  case "\${FAKE_MODO:-ok}" in
-    refine_falha) echo 'erro de refine' >&2; exit 1 ;;
-    refine_saida) echo 'SAIDA_DO_REFINE_NAO_VAI'; exit 0 ;;
-    *) echo 'refine ok'; exit 0 ;;
-  esac
 fi
 case "\${FAKE_MODO:-ok}" in
   vazio) exit 0 ;;
@@ -210,26 +201,23 @@ test('feliz: chama hermes chat -c phati-executor-<nonce> --create-if-missing -q 
   assert.deepEqual(fs.readdirSync(amb.sessoes), [], 'o marcador da sessão não fica para trás');
 });
 
-test('sucesso chama /refine na mesma sessão antes de apagar o marcador', () => {
+test('sucesso faz uma só chamada ao hermes, sem /refine', () => {
   const amb = ambiente();
   const r = rodar(['--aprovado', 'git status', amb.dir, 'tarefa'], amb);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /status: concluido/);
   assert.match(r.stdout, /codigo_saida: 0/);
-  assert.match(r.stdout, /aprendizado: pedido/);
+  assert.doesNotMatch(r.stdout, /aprendizado:/);
   const log = logDe(amb);
   const chamadas = [...log.matchAll(/^args:(.+)$/gm)].map((m) => m[1]);
-  assert.equal(chamadas.length, 2, log);
-  const titulo = chamadas[0].match(/^chat -c (\S+) /)[1];
-  assert.equal(chamadas[1], `chat -c ${titulo} -q /refine`);
+  assert.equal(chamadas.length, 1, log);
+  assert.doesNotMatch(chamadas[0], /\/refine/);
   assert.match(log, /^aprov:git status$/m);
-  assert.match(log, /^aprov:$/m);
-  assert.equal([...log.matchAll(/^sessao:\d+$/gm)].length, 2, 'o marcador existe durante o refine');
-  assert.equal([...log.matchAll(/^fd9:fechado$/gm)].length, 2, 'o refine também fecha o fd 9');
+  assert.equal([...log.matchAll(/^sessao:\d+$/gm)].length, 1, 'o marcador existe durante o turno');
   assert.deepEqual(fs.readdirSync(amb.sessoes), [], 'o marcador da sessão não fica para trás');
 });
 
-test('falha do turno não chama /refine', () => {
+test('falha do turno faz uma só chamada ao hermes', () => {
   const amb = ambiente();
   const r = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'falha' });
   assert.equal(r.status, 1, r.stdout + r.stderr);
@@ -237,7 +225,6 @@ test('falha do turno não chama /refine', () => {
   assert.doesNotMatch(r.stdout, /aprendizado:/);
   const chamadas = [...logDe(amb).matchAll(/^args:(.+)$/gm)].map((m) => m[1]);
   assert.equal(chamadas.length, 1, logDe(amb));
-  assert.doesNotMatch(chamadas[0], /\/refine/);
 });
 
 test('erro_execucao imprime o rc do hermes e o fim do stderr', () => {
@@ -264,46 +251,6 @@ test('erro_execucao sem stderr imprime stderr_fim (vazio)', () => {
   const r = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'falha_sem_saida' });
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /hermes_rc: 1\nstderr_fim:\n\(vazio\)\n/);
-});
-
-test('falha do /refine não muda status nem código de saída', () => {
-  const amb = ambiente();
-  const r = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'refine_falha' });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /status: concluido/);
-  assert.match(r.stdout, /codigo_saida: 0/);
-  assert.match(r.stdout, /aprendizado: falhou/);
-  assert.doesNotMatch(r.stdout, /erro de refine/);
-  const chamadas = [...logDe(amb).matchAll(/^args:(.+)$/gm)].map((m) => m[1]);
-  assert.equal(chamadas.length, 2, logDe(amb));
-  assert.match(chamadas[1], / -q \/refine$/);
-});
-
-test('saída do /refine não entra no texto final', () => {
-  const amb = ambiente();
-  const r = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'refine_saida' });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /resultado ok/);
-  assert.doesNotMatch(r.stdout, /SAIDA_DO_REFINE_NAO_VAI/);
-  assert.match(r.stdout, /aprendizado: pedido/);
-});
-
-test('/refine vale também no caminho stream-json, sem --create-if-missing, --model ou --provider', () => {
-  const amb = ambiente();
-  const r = rodar(['--luna', amb.dir, 'tarefa'], amb);
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /status: concluido/);
-  assert.match(r.stdout, /codigo_saida: 0/);
-  assert.match(r.stdout, /aprendizado: pedido/);
-  const log = logDe(amb);
-  const chamadas = [...log.matchAll(/^args:(.+)$/gm)].map((m) => m[1]);
-  assert.equal(chamadas.length, 2, log);
-  assert.match(chamadas[0], /--format stream-json/);
-  const titulo = chamadas[0].match(/^chat -c (\S+) /)[1];
-  assert.equal(chamadas[1], `chat -c ${titulo} -q /refine`);
-  assert.doesNotMatch(chamadas[1], /--create-if-missing|--model|--provider|--format/);
-  assert.equal([...log.matchAll(/^sessao:\d+$/gm)].length, 2, 'o marcador existe durante o refine');
-  assert.deepEqual(fs.readdirSync(amb.sessoes), [], 'o marcador da sessão não fica para trás');
 });
 
 test('o processo hermes não herda o fd 9 da trava do flock', () => {
@@ -622,6 +569,36 @@ test('mascara valor com aspas em JSON e atribuição Python', () => {
   assert.doesNotMatch(s, /VALORFALSO/);
   assert.match(s, /\*\*\*/);
 });
+
+test('mascara credenciais após texto, tab ou cor ANSI', () => {
+  const entradas = [
+    ['{"password":"SENHA_FALSA","token":"TOKEN_FALSO"}\n', '{"password":***\n'],
+    ['PASSWORD=A,B;key=1\n', 'PASSWORD=***\n'],
+    ['\tPASSWORD=TAB_FALSA\n', '\tPASSWORD=***\n'],
+    ['\u001b[31mPASSWORD=ANSI_FALSA\u001b[0m\n', '\u001b[31mPASSWORD=***\n'],
+  ];
+  for (const [entrada, esperada] of entradas) {
+    assert.equal(mascararTexto(entrada), esperada);
+  }
+});
+
+test('suprime a linha inteira de credencial com delimitador', () => {
+  const s = mascararTexto('{"password": "VALORFALSO,continua; ainda"}\\n');
+  assert.doesNotMatch(s, /VALORFALSO|continua|ainda/);
+  assert.match(s, /\*\*\*/);
+});
+
+for (const [rotulo, chave, valor] of [
+  ['password', 'password', 'SENHA_FALSA,com;separadores\\\\\\"escapados'],
+  ['TOKEN', 'TOKEN', 'TOKEN_FALSO,com;separadores\\\\\\"escapados'],
+  ['COOKIE', 'COOKIE', 'COOKIE_FALSO,com;separadores\\\\\\"escapados'],
+]) {
+  test(`mascara valor completo de ${rotulo}`, () => {
+    const s = mascararTexto(`${chave}=\\"${valor}\\"\\n`);
+    assert.doesNotMatch(s, /SENHA_FALSA|TOKEN_FALSO|COOKIE_FALSO|com|separadores|escapados/);
+    assert.match(s, /\*\*\*/);
+  });
+}
 
 test('mascara o resto do valor depois de Authorization', () => {
   const s = mascararTexto("Authorization: Basic VALORFALSO4\n{'Authorization': 'Basic VALORFALSO5'}\ntoken VALORFALSO6\n");

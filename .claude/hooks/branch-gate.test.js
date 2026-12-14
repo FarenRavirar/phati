@@ -589,6 +589,19 @@ function repoFeatComPrMergeada() {
   return { dir, c1: git(dir, 'rev-parse', 'HEAD~1') };
 }
 
+function repoComMergeNaoSquash() {
+  const dir = repo('dev');
+  origemDev(dir);
+  git(dir, 'switch', '-q', '-c', 'feat/x');
+  commitVazio(dir, 'pr mergeada');
+  const c1 = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'switch', '-q', 'dev');
+  commitVazio(dir, 'dev paralelo');
+  git(dir, 'merge', '--no-ff', '-qm', 'merge não-squash', 'feat/x');
+  origemDev(dir);
+  return { dir, c1 };
+}
+
 test('PR mergeada com headRefOid ancestral do HEAD nega (regra mergeada-pr)', () => {
   const { dir, c1 } = repoFeatComPrMergeada();
   const json = JSON.stringify([{ headRefOid: c1, mergedAt: '2026-12-14T17:46:13Z' }]);
@@ -599,6 +612,23 @@ test('PR mergeada com headRefOid igual ao HEAD também nega', () => {
   const { dir } = repoFeatComPrMergeada();
   const head = git(dir, 'rev-parse', 'HEAD');
   assertNegado(rodar('git commit -m x', { cwd: dir, ambiente: comGh(JSON.stringify([{ headRefOid: head }])) }), 'mergeada-pr');
+});
+
+test('branch recriada de origin/dev após merge não-squash, com commit novo, passa', () => {
+  const { dir, c1 } = repoComMergeNaoSquash();
+  git(dir, 'branch', '-Dq', 'feat/x');
+  git(dir, 'switch', '-q', '-c', 'feat/x', 'origin/dev');
+  commitVazio(dir, 'trabalho novo');
+  const json = JSON.stringify([{ headRefOid: c1, mergedAt: '2026-12-14T17:46:13Z' }]);
+  assert.equal(rodar('git commit -m x', { cwd: dir, ambiente: comGh(json) }), null);
+});
+
+test('continuação da branch antiga após merge não-squash é negada', () => {
+  const { dir, c1 } = repoComMergeNaoSquash();
+  git(dir, 'switch', '-q', 'feat/x');
+  commitVazio(dir, 'continuação antiga');
+  const json = JSON.stringify([{ headRefOid: c1, mergedAt: '2026-12-14T17:46:13Z' }]);
+  assertNegado(rodar('git commit -m x', { cwd: dir, ambiente: comGh(json) }), 'mergeada-pr');
 });
 
 test('negativo: sem PR mergeada com o nome, commit passa', () => {

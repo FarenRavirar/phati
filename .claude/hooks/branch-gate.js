@@ -11,9 +11,9 @@
 //   1. branch `dev` ou `main` do repositório-alvo: nada é commitado direto nelas.
 //   2. nome fora de `^(feat|fix|chore|docs|infra)/[a-z0-9][a-z0-9._-]*$`.
 //   3. HEAD é ancestral de origin/dev e diferente dele: branch já mergeada, reuso proibido.
-//   3b. PR MERGED com o mesmo nome (gh) cujo headRefOid é o HEAD ou ancestral dele: nega. Cobre o
-//      caso medido em 2026-12-14 (PR #178 mergeada, commit 8ad6308 depois dela, fora de origin/dev).
-//      Lógica em .githooks/branch-mergeada.js, compartilhada com o pre-commit.
+//   3b. PR MERGED com o mesmo nome (gh) cujo headRefOid está em `git rev-list --first-parent HEAD`:
+//      nega. Cobre o caso medido em 2026-12-14 (PR #178 mergeada, commit 8ad6308 depois dela, fora
+//      de `origin/dev`). Lógica em .githooks/branch-mergeada.js, compartilhada com o pre-commit.
 //   4. phati-specs: o repositório para onde aponta o symlink `specs` da raiz do projeto
 //      (CLAUDE_PROJECT_DIR, ou derivado de __dirname; sem caminho fixo). Só `main`, e o commit
 //      exige o prefixo inline `PHATI_GATE_BRANCH=0` e identidade git. Sem o prefixo nega e
@@ -164,7 +164,6 @@ function decidirBranch(alvo) {
   const mergeada = mergeadaPorPr({
     nome,
     cwd: alvo.dir,
-    ancestral: (oid) => git(alvo, ['merge-base', '--is-ancestor', oid, 'HEAD']).status === 0,
   });
   if (mergeada) return negar('mergeada-pr', `${mergeada.motivo} ${DICA}`);
 
