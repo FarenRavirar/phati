@@ -22,8 +22,9 @@
 // processo, não do `tool_input`; comando do agente não a forja.
 //
 // Bash é lista de PERMISSÃO, não de negação:
-//   - wrapper do executor (`phati-executor-codex` / `phati-executor-deepseek`) como
-//     comando único; o argumento entre aspas é opaco e não é inspecionado;
+//   - wrapper do executor (`phati-executor-codex`, `phati-executor-deepseek`,
+//     `phati-executor-gemini`, `phati-executor-hermes`) como comando único; o argumento
+//     entre aspas é opaco e não é inspecionado;
 //   - leitura estrita: ls, cat, head, tail, wc, rg, grep, date,
 //     git status|diff|log, docker ps — com ou sem `rtk`, e com `cd`.
 // Fora disso, nega: redirecionamento, substituição de comando, shell (`bash -c`),
@@ -42,7 +43,11 @@ const {
 const { percorrer, desmontarGit } = require(path.join(__dirname, 'shell-analise.js'));
 
 const FERRAMENTAS_EDICAO = new Set(['Edit', 'Write', 'NotebookEdit']);
-const WRAPPERS = new Set(['phati-executor-codex', 'phati-executor-deepseek', WRAPPER_GEMINI]);
+// `phati-executor-hermes` é o par do Claude (spec 018, R19): o Claude chama o Hermes como
+// executor pelo wrapper, e o Hermes chama o Claude por `claude -p`. O wrapper é opaco aqui,
+// como os demais; a aprovação e os hooks continuam no processo do executor.
+const WRAPPER_HERMES = 'phati-executor-hermes';
+const WRAPPERS = new Set(['phati-executor-codex', 'phati-executor-deepseek', WRAPPER_GEMINI, WRAPPER_HERMES]);
 const EXTERNOS = new Set(['deepseek', 'codex', 'gemini-ph', 'gemini-tati']);
 const LEITURA = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'date']);
 const GIT_LEITURA = new Set(['status', 'diff', 'log']);

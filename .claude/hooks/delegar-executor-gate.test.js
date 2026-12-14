@@ -179,6 +179,8 @@ test('leitura estrita passa, com ou sem rtk e cd', () => {
 test('wrappers passam como comando único', () => {
   assert.equal(decidir(bash("phati-executor-codex /projeto 'tarefa'"), RAIZ), null);
   assert.equal(decidir(bash("phati-executor-deepseek /projeto 'tarefa'"), RAIZ), null);
+  // Par do Claude (spec 018, R19): o Hermes é executor chamado pelo wrapper.
+  assert.equal(decidir(bash("phati-executor-hermes /projeto 'tarefa'"), RAIZ), null);
   assert.equal(decidir(bash("/home/ubuntu/.local/bin/phati-executor-codex /projeto 'tarefa'"), RAIZ), null);
 });
 
@@ -186,6 +188,7 @@ test('argumento entre aspas do wrapper é opaco: texto hostil não é negado', (
   const hostil = 'npm test; sed -i "s/a/b/" x; git switch -c y && echo > f';
   assert.equal(decidir(bash(`phati-executor-codex /projeto '${hostil}'`), RAIZ), null);
   assert.equal(decidir(bash(`phati-executor-deepseek /projeto "${hostil}"`), RAIZ), null);
+  assert.equal(decidir(bash(`phati-executor-hermes /projeto '${hostil}'`), RAIZ), null);
   assert.equal(decidir(bash("phati-executor-codex /projeto 'echo $(rm -rf /)'"), RAIZ), null);
   assert.equal(decidir(bash('phati-executor-codex /projeto "$(rm -rf /)"'), RAIZ), null);
 });
@@ -301,6 +304,12 @@ test('ponta a ponta: subagente + bash fora da lista não emite nada e sai 0', ()
 
 test('ponta a ponta: wrapper não emite nada e sai 0', () => {
   const r = rodar(JSON.stringify(bash("phati-executor-codex /projeto 'tarefa'")));
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+});
+
+test('ponta a ponta: wrapper do Hermes não emite nada e sai 0', () => {
+  const r = rodar(JSON.stringify(bash("phati-executor-hermes /projeto 'tarefa'")));
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
 });

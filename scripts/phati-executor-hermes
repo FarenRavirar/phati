@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+# uso: phati-executor-hermes [--aprovado '<comando>']... <diretorio> '<tarefa>'
+# Claude chama o Hermes como executor (spec 018, R19): `hermes chat -q --oneshot -Q` no
+# diretório dado, com os mesmos hooks do projeto. A marca de executor é o título da
+# sessão (`-c phati-executor-<nonce> --create-if-missing`), lido pelo adaptador: o
+# ambiente do gateway é fixo desde o start, então variável de ambiente do wrapper não
+# chega a uma sessão anexada a um gateway já em execução (medido em 2026-12-13). O Bot B
+# do Telegram abre sessão com título próprio e continua sem a marca. Caminhos locais
+# (binário, modelo) vêm de variável de ambiente ou do arquivo de configuração local
+# (.agents/skills/executores/SKILL.md). Sem valor, a chamada falha fechado.
+
+CONFIG="${PHATI_EXECUTORES_CONFIG:-$HOME/.config/phati-executores/executores.env}"
+# Lê só as chaves conhecidas, sem executar o arquivo; variável já presente no ambiente vence.
+ler_config() {
+  [[ -f "$CONFIG" && ! -L "$CONFIG" ]] || return 0
+  local k v
+  while IFS='=' read -r k v || [[ -n "${k:-}" ]]; do
+    case "$k" in
+      PHATI_HERMES_BIN|PHATI_HERMES_MODELO|PHATI_HERMES_PRAZO_S)
+        [[ -n "${!k:-}" ]] || printf -v "$k" '%s' "$v" ;;
+    esac
+  done < "$CONFIG"
+}
+ler_config
+
+BIN="${PHATI_HERMES_BIN:-}"
+MODELO="${PHATI_HERMES_MODELO:-}"
+PRAZO="${PHATI_HERMES_PRAZO_S:-0}"
+PREFIXO_TITULO='phati-executor-'
+# Binário do Claude real: só o Claude interativo encontrado no PATH ganha a exceção do
+# vazamento do tmux; um binário copiado com o nome `claude` não casa.
+CLAUDE_REAL="$(readlink -f -- "$(command -v claude 2>/dev/null || true)" 2>/dev/null || true)"
+# Aprovações da sessão: arquivo por título, fora do ambiente do gateway (que é compartilhado
+# e fixo desde o start). O adaptador lê `<HERMES_HOME>/phati-executor/aprovados/<título>`.
+APROVADOS_DIR="${PHATI_HERMES_APROVADOS_DIR:-${HERMES_HOME:-$HOME/.hermes}/phati-executor/aprovados}"
+APROVADOS_ARQ=''
+INICIO="$(date +%s)"
+TEMP_DIR=''
+CODIGO_SAIDA=0
+SAIDA_FINAL=0
+STATUS='entrada_invalida'
+MOTIVO=''
+
+limpar() {
+  [[ -z "$APROVADOS_ARQ" ]] || rm -f -- "$APROVADOS_ARQ" 2>/dev/null || true
+  [[ -z "$TEMP_DIR" ]] || rm -rf -- "$TEMP_DIR"
+}
+trap limpar EXIT
+
+resultado() {
+  local duracao=$(( $(date +%s) - INICIO ))
+  printf 'executor: hermes\nmodelo: %s\ncodigo_saida: %s\nstatus: %s\nduracao_s: %s\n' \
+    "${MODELO:-padrao}" "$CODIGO_SAIDA" "$STATUS" "$duracao"
+  [[ -z "$MOTIVO" ]] || printf 'motivo: %s\n' "$MOTIVO"
+  exit "$SAIDA_FINAL"
+}
+
+falhar() { CODIGO_SAIDA="$1"; SAIDA_FINAL="$1"; STATUS="$2"; MOTIVO="${3:-}"; resultado; }
+
+# O executor não pode chamar o próprio wrapper para se auto-aprovar com `--aprovado`.
+# A marca PHATI_EXECUTOR_ATIVO vai no ambiente do processo `hermes` filho; a cadeia de
+# PPid e o /proc dos ancestrais são lidos porque o comando do agente não altera o
+# ambiente dos ancestrais, então a marca não é forjável de dentro da sessão do executor.
+# Exceção medida em 2026-12-13: o servidor tmux desta VM nasceu dentro de um executor e
+# vazou a marca para o Claude do Bot A (e para o gateway do Bot B). Shell de ferramenta
+# herda a marca do pai e o Claude interativo não é executor; por isso a cadeia pula shell
+# e tmux, e só aceita como principal o binário real do Claude (`command -v claude`) sem
+# `-p`/`--print`. OpenCode, Codex, Gemini, o gateway do Hermes e `claude -p` seguem
+# recusados como antes.
+executor_ancestral() {
+  local pid exe base cmd
+  # Começa no pai: o próprio wrapper herda a marca do executor e um prefixo manual
+  # `PHATI_EXECUTOR_ATIVO=1` só no comando não pode conceder nem negar nada.
+  pid="$(awk '/^PPid:/{print $2}' "/proc/$$/status" 2>/dev/null)" || return 1
+  while [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )); do
+    if [[ -r "/proc/$pid/environ" ]] \
+      && cat -- "/proc/$pid/environ" 2>/dev/null | tr '\0' '\n' | grep -qx 'PHATI_EXECUTOR_ATIVO=1'; then
+      exe="$(readlink -f -- "/proc/$pid/exe" 2>/dev/null || true)"
+      base="${exe##*/}"
+      case "$base" in
+        bash|sh|dash|zsh|ksh|mksh|ash|fish) ;; # shell de ferramenta: olha o pai
+        tmux|tmux:*) ;; # servidor tmux com a marca herdada: não é executor do phati
+        claude)
+          cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+          if [[ -n "$CLAUDE_REAL" && "$exe" == "$CLAUDE_REAL" ]] \
+            && [[ " $cmd " != *" -p "* && " $cmd " != *" --print "* ]]; then
+            : # Claude interativo (Bot A): a marca vazou pelo tmux; segue a cadeia
+          else
+            return 0 # `claude -p`: recursão
+          fi
+          ;;
+        *) return 0 ;; # opencode, codex, gemini, hermes, python do gateway...
+      esac
+    fi
+    pid="$(awk '/^PPid:/{print $2}' "/proc/$pid/status" 2>/dev/null)" || return 1
+    [[ -n "$pid" ]] || return 1
+  done
+  return 1
+}
+if executor_ancestral; then
+  falhar 2 entrada_invalida chamada_aninhada_do_executor
+fi
+
+APROVADOS=()
+while true; do
+  case "${1:-}" in
+    --aprovado)
+      [[ -n "${2:-}" ]] || falhar 2 entrada_invalida aprovado_ausente
+      APROVADOS+=("$2")
+      shift 2
+      ;;
+    *) break ;;
+  esac
+done
+[[ "$#" -eq 2 ]] || falhar 2 entrada_invalida argumentos_invalidos
+diretorio="$1"; prompt="$2"
+[[ -n "$prompt" && ${#prompt} -le 20000 ]] || falhar 2 entrada_invalida tarefa_invalida
+[[ "$PRAZO" =~ ^[0-9]{1,7}$ ]] || falhar 2 entrada_invalida prazo_invalido
+[[ -x "$BIN" ]] || falhar 3 indisponivel binario_inexistente
+
+alvo="$(realpath -e -- "$diretorio" 2>/dev/null)" || falhar 2 entrada_invalida diretorio_invalido
+[[ -d "$alvo" ]] || falhar 2 entrada_invalida diretorio_invalido
+
+# Sem o adaptador consentido no Hermes, a sessão rodaria sem os hooks do projeto (o
+# registro do hook falha aberto quando não há consentimento): falha fechado.
+HOOKS="$("$BIN" hooks list 2>/dev/null)" || falhar 3 indisponivel hooks_indisponiveis
+# O consentimento é da linha do adaptador: outro hook permitido não vale para ele.
+if ! grep -q 'adaptador-hermes\.js.*✓ allowed' <<<"$HOOKS"; then
+  falhar 3 indisponivel hook_do_adaptador_nao_consentido
+fi
+
+TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/phati-executor-hermes.XXXXXX")"
+chmod 700 -- "$TEMP_DIR"
+SAIDA_FILE="$TEMP_DIR/saida"; ERRO_FILE="$TEMP_DIR/erro"
+
+TITULO="${PREFIXO_TITULO}$$-$(date +%s%N)"
+comando=("$BIN" chat -c "$TITULO" --create-if-missing -q "$prompt" --oneshot -Q)
+[[ -z "$MODELO" ]] || comando+=(-m "$MODELO")
+# Grava as aprovações antes da chamada: o adaptador lê por título da sessão. Sem
+# aprovação, nenhum arquivo; o `ask` do gate segue para o gate humano do Hermes.
+if (( ${#APROVADOS[@]} > 0 )); then
+  mkdir -p -- "$APROVADOS_DIR" 2>/dev/null || falhar 3 indisponivel aprovados_dir_indisponivel
+  chmod 700 -- "$APROVADOS_DIR" 2>/dev/null || true
+  APROVADOS_ARQ="$APROVADOS_DIR/$TITULO"
+  printf '%s\n' "${APROVADOS[@]}" >"$APROVADOS_ARQ" 2>/dev/null || falhar 3 indisponivel aprovados_indisponiveis
+  chmod 600 -- "$APROVADOS_ARQ" 2>/dev/null || true
+fi
+cd -- "$alvo"
+set +e
+if (( PRAZO > 0 )); then
+  PHATI_EXECUTOR_ATIVO=1 timeout --signal=TERM --kill-after=5 "$PRAZO" "${comando[@]}" </dev/null >"$SAIDA_FILE" 2>"$ERRO_FILE"
+else
+  PHATI_EXECUTOR_ATIVO=1 "${comando[@]}" </dev/null >"$SAIDA_FILE" 2>"$ERRO_FILE"
+fi
+CODIGO_SAIDA="$?"
+set -e
+cat -- "$SAIDA_FILE"
+
+PENDENTE="$(grep -m1 'APROVACAO_PENDENTE:' "$SAIDA_FILE" "$ERRO_FILE" 2>/dev/null || true)"
+if [[ -n "$PENDENTE" ]]; then
+  printf 'aprovacao_pendente: %s\n' "${PENDENTE#*: }"
+  STATUS='aprovacao'; SAIDA_FINAL=8; MOTIVO='aprovacao_pendente'; resultado
+fi
+if [[ "$CODIGO_SAIDA" -eq 124 || "$CODIGO_SAIDA" -eq 137 ]]; then
+  STATUS='timeout'; SAIDA_FINAL=6
+elif [[ "$CODIGO_SAIDA" -eq 0 ]]; then
+  if [[ -s "$SAIDA_FILE" ]]; then
+    STATUS='concluido'; SAIDA_FINAL=0
+  else
+    STATUS='falha'; SAIDA_FINAL=1; MOTIVO='saida_vazia'
+  fi
+else
+  erro_texto="$(cat -- "$SAIDA_FILE" "$ERRO_FILE" 2>/dev/null || true)"; shopt -s nocasematch
+  if [[ "$erro_texto" =~ rate|quota|limit|exhausted|429 ]]; then STATUS='limite'; SAIDA_FINAL=7; MOTIVO='limite_api'
+  elif [[ "$erro_texto" =~ auth|unauthorized|401|login|api.?key ]]; then STATUS='auth'; SAIDA_FINAL=4; MOTIVO='autenticacao'
+  elif [[ "$erro_texto" =~ busy|locked|resource.unavailable ]]; then STATUS='ocupado'; SAIDA_FINAL=5; MOTIVO='executor_ocupado'
+  else STATUS='falha'; SAIDA_FINAL=1; MOTIVO='erro_execucao'; fi
+  shopt -u nocasematch
+fi
+resultado

@@ -40,6 +40,9 @@ const MENCIONA_SOLTA = /\b(?:deepseek|haiku|codex|luna|gpt|gemini)\b/i;
 const WRAPPER_DEEPSEEK = 'phati-executor-deepseek';
 const WRAPPER_CODEX = 'phati-executor-codex';
 const WRAPPER_GEMINI = 'phati-executor-gemini';
+// Par do Claude (spec 018, R19). Não é executor escolhível por padrão: chamar o wrapper
+// continua sujeito à regra "não troque de executor por conta própria".
+const WRAPPER_HERMES = 'phati-executor-hermes';
 
 const PICO_DEEPSEEK_MSG = 'entrou no horário de pico DeepSeek; pergunte ao mantenedor por AskUserQuestion se quer continuar e, se sim, repita com --pico-aprovado';
 const RECUSA_DEEPSEEK_MSG = 'o mantenedor recusou o DeepSeek nesta janela de pico; siga a tarefa com o Haiku (Agent subagent_type executor; ajudante-haiku para leitura), sem perguntar de novo';
@@ -437,7 +440,7 @@ function coletarWrappers(comando, acc) {
     const base = path.basename(cmd[0]);
     if ((base === 'bash' || base === 'sh') && cmd.length >= 3 && SHELL_C.test(cmd[1])) {
       coletarWrappers(cmd[2], acc);
-    } else if (base === WRAPPER_DEEPSEEK || base === WRAPPER_CODEX || base === WRAPPER_GEMINI) {
+    } else if (base === WRAPPER_DEEPSEEK || base === WRAPPER_CODEX || base === WRAPPER_GEMINI || base === WRAPPER_HERMES) {
       acc.push({ wrapper: base, args: cmd.slice(1) });
     }
   };
@@ -777,6 +780,7 @@ module.exports = {
   chamadaDoExecutor,
   chaveGemini,
   WRAPPER_GEMINI,
+  WRAPPER_HERMES,
   PICO_DEEPSEEK_MSG,
   RECUSA_DEEPSEEK_MSG,
 };
