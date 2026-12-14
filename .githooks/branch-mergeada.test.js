@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { decidirMergeada, mergeadaPorPr } = require('./branch-mergeada.js');
+const { decidirMergeada, mergeadaPorPr, lerPrsMergeadas } = require('./branch-mergeada.js');
 
 const OID = 'a'.repeat(40);
 const OUTRO = 'b'.repeat(40);
@@ -32,6 +32,24 @@ test('sem PR mergeada não dá veredito', () => {
 test('leitura do gh com erro é falha aberta (null, sem negar)', () => {
   const lerPrs = () => ({ erro: 'gh pr list falhou (rc 1)' });
   assert.equal(mergeadaPorPr({ nome: 'chore/x', cwd: '/', lerPrs }), null);
+});
+
+test('gh lento expira no prazo injetado e falha aberta', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'branch-mergeada-timeout-'));
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nsleep 2\nprintf \'[]\\n\'\n', { mode: 0o755 });
+  const anterior = process.env.PATH;
+  process.env.PATH = `${bin}:${anterior}`;
+  try {
+    const inicio = Date.now();
+    const lidas = lerPrsMergeadas('fix/lenta', dir, { timeout: 20 });
+    assert.ok(Date.now() - inicio < 1000);
+    assert.match(lidas.erro, /gh pr list falhou/);
+  } finally {
+    process.env.PATH = anterior;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('leitura do gh com PR válida devolve o veredito da entrada completa', () => {

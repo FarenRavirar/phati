@@ -605,6 +605,12 @@ test('mascara o resto do valor depois de Authorization', () => {
   assert.doesNotMatch(s, /VALORFALSO/);
 });
 
+test('mascara Bearer e Basic sem distinguir caixa, aceita tab e não casa falsos', () => {
+  const entrada = 'BEARER SEGREDO_FALSO\nbAsIc\tOUTRO_FALSO\nBearerhood permanece\nbasic_value permanece\nBearer\nBasic\t\n';
+  const s = mascararTexto(entrada);
+  assert.equal(s, 'BEARER ***\nbAsIc ***\nBearerhood permanece\nbasic_value permanece\nBearer\nBasic\t\n');
+});
+
 test('mascara senha em URL e token de bot do Telegram', () => {
   // Valores falsos montados em tempo de execução por concatenação: o pré-commit lê string
   // literal com senha de URL como segredo, e aqui o dado é só um marcador de teste.

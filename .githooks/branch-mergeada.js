@@ -21,9 +21,11 @@ const { spawnSync } = require('node:child_process');
 const OID = /^[0-9a-f]{40}$/;
 
 // Lista as PRs mergeadas com o nome da branch. Erro (sem gh, sem rede, saída ilegível): `erro`.
-function lerPrsMergeadas(nome, cwd) {
+function lerPrsMergeadas(nome, cwd, { timeout = 5000 } = {}) {
   const r = spawnSync('gh', ['pr', 'list', '--state', 'merged', '--head', nome,
-    '--json', 'headRefOid,mergedAt', '--limit', '20'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    '--json', 'headRefOid,mergedAt', '--limit', '20'], {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout,
+  });
   if (r.error || r.status !== 0) return { erro: `gh pr list falhou (rc ${r.status})` };
   try {
     const lista = JSON.parse(r.stdout || '[]');
