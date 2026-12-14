@@ -269,6 +269,22 @@ test('mutação: ci.yml invalida pytest (test_ci_portas lê o arquivo) e não in
   }
 });
 
+test('afetados: ci.yml mapeia node e pytest, incluindo test_ci_portas', () => {
+  const pasta = repoAfetados({ ...BASE_PAR, 'scripts/turbo.test.js': '// mapa\n' }, { '.github/workflows/ci.yml': 'name: ci\n# mudou\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    const linhaNode = r.stdout.split('\n').find((linha) => linha.startsWith('node: '));
+    for (const esperado of [
+      'scripts/ci-cache.test.js', 'scripts/ci-listas-particao.test.js', 'scripts/escopo-ci.test.js',
+      'scripts/turbo/ci-limites.test.js', 'scripts/turbo/ci-navegador.test.js', 'scripts/turbo/ci-rust.test.js',
+    ]) assert.ok(linhaNode.includes(esperado), `${esperado}: ${linhaNode}`);
+    assert.match(r.stdout, /^pytest: projeto\/testes\/test_ci_portas\.py$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
 test('mutação: playwright.config.test.js invalida testes:node do navegador e não invalida pytest', () => {
   const pasta = criarFixture();
   try {
@@ -1059,8 +1075,7 @@ function repoAfetados(baseArquivos, alteracoes) {
     fs.writeFileSync(path.join(pasta, nome), conteudo);
   };
   fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
-  // complexidade.js: a pausa do gate (pausaDe) é lida pelo testes-afetados.sh antes do plano.
-  for (const nome of ['lib.sh', 'limites.js', 'testes-afetados.sh', 'complexidade.js']) {
+  for (const nome of ['lib.sh', 'limites.js', 'testes-afetados.sh']) {
     fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
   }
   // A resolução do par vem do pré-commit (parEsperado): o fixture precisa do mesmo módulo.
@@ -1157,6 +1172,19 @@ test('afetados: código sem par recusa (exit 2) e manda ao CI, sem passar com ze
   }
 });
 
+test('afetados: teste node apagado vira sem_par (exit 2)', () => {
+  const arquivo = 'scripts/turbo/apagado.test.js';
+  const pasta = repoAfetados({ ...BASE_PAR, [arquivo]: '// base\n' }, {});
+  try {
+    fs.unlinkSync(path.join(pasta, arquivo));
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: scripts\/turbo\/apagado\.test\.js/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
 test('afetados: .rs com #[cfg(test)] só em comentário é recusado (mesmo critério do pré-commit)', () => {
   const pasta = repoAfetados(BASE_PAR, { 'crates/dominio/src/lib.rs': '// #[cfg(test)]\n/* #[cfg(test)] */\npub fn f() {}\n' });
   try {
@@ -1196,7 +1224,7 @@ test('afetados: ferramentas-rust.toml alterado roda também o teste do CI Rust',
   const pasta = repoAfetados({ ...BASE_PAR, 'ferramentas-rust.toml': 'cargo-deny = "0.22.3"\n' }, { 'ferramentas-rust.toml': 'cargo-deny = "0.22.4"\n' });
   const ambiente = ambienteRust();
   try {
-    const r = planoAfetados(pasta, { PATH: `${ambiente.bin}:${process.env.PATH}`, FAKE_LOG: ambiente.log, FAKE_METADATA: ambiente.meta });
+    const r = planoAfetados(pasta, { PHATI_CARGO: path.join(ambiente.bin, 'cargo'), PATH: `${ambiente.bin}:${process.env.PATH}`, FAKE_LOG: ambiente.log, FAKE_METADATA: ambiente.meta });
     assert.equal(r.status, 0, r.stderr);
     const linha = r.stdout.split('\n').find((l) => l.startsWith('node: '));
     assert.ok(linha.includes('scripts/turbo/ci-rust.test.js'), linha);
@@ -1348,42 +1376,6 @@ test('afetados: migração, apps.py, __init__.py e manage.py sem mapa seguro rec
   }
 });
 
-// Pausa do gate de complexidade (.claude/complexidade-pausada, lida por pausaDe): o teste dele sai do plano node antes do plano.
-test('afetados: sem a chave de pausa, o teste do gate de complexidade entra no plano node', () => {
-  const pasta = repoAfetados(BASE_PAR, { 'scripts/turbo/complexidade.test.js': '// mudou\n', 'servidor/projeto/static/projeto/mapa.js': '// mudou\n' });
-  try {
-    const r = planoAfetados(pasta);
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /^node: scripts\/turbo\/complexidade\.test\.js servidor\/projeto\/static\/projeto\/mapa\.test\.js$/m);
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
-});
-
-test('afetados: com a chave de pausa, o plano tira o teste do gate e mantém o outro (lista mista)', () => {
-  const pasta = repoAfetados({ ...BASE_PAR, '.claude/complexidade-pausada': '' }, { 'scripts/turbo/complexidade.test.js': '// mudou\n', 'servidor/projeto/static/projeto/mapa.js': '// mudou\n' });
-  try {
-    const r = planoAfetados(pasta);
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /^node: servidor\/projeto\/static\/projeto\/mapa\.test\.js$/m);
-    assert.doesNotMatch(r.stdout, /complexidade\.test\.js/);
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
-});
-
-test('afetados: com a chave de pausa, o complexidade.test.js sozinho deixa o plano node vazio e sai 0', () => {
-  const pasta = repoAfetados({ ...BASE_PAR, '.claude/complexidade-pausada': '' }, { 'scripts/turbo/complexidade.test.js': '// mudou\n' });
-  try {
-    const r = planoAfetados(pasta);
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /^node: $/m);
-    assert.doesNotMatch(r.stdout, /complexidade/);
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
-});
-
 test('afetados: wrapper de executor tem mapa para o teste do wrapper e o de caminhos', () => {
   for (const wrapper of ['phati-executor-hermes', 'phati-executor-deepseek', 'phati-executor-gemini']) {
     const base = {
@@ -1420,12 +1412,28 @@ test('afetados: script shell do turbo tem mapa para scripts/turbo.test.js', () =
   }
 });
 
-// ---- Execução do que mudou (sem PHATI_AFETADOS_PLANO): executores falsos por PATH e um log, para provar alvos, variáveis e status. ----
+test('afetados: settings tem mapa para os três gates e o adaptador Hermes', () => {
+  const base = {
+    '.claude/settings.json': '{}\n',
+    '.claude/hooks/adaptador-hermes.test.js': '// base\n',
+    '.claude/hooks/autorizacao-gate.test.js': '// base\n',
+    '.claude/hooks/regra-negada-explicada.test.js': '// base\n',
+  };
+  const pasta = repoAfetados(base, { '.claude/settings.json': '{"mudou":true}\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: \.claude\/hooks\/adaptador-hermes\.test\.js \.claude\/hooks\/autorizacao-gate\.test\.js \.claude\/hooks\/regra-negada-explicada\.test\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
 
 const script = (...linhas) => `${linhas.join('\n')}\n`;
 const FAKE_PYTEST = script('#!/usr/bin/env bash', 'printf "pytest PHATI_TESTES_LOCAL=%s %s\\n" "${PHATI_TESTES_LOCAL:-}" "$*" >>"$FAKE_LOG"', 'printf "pytest_args=%s\\n" "$#" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_PYTEST:-0}"');
 const FAKE_NAVEGADOR = script('#!/usr/bin/env bash', 'printf "navegador %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_NAVEGADOR:-0}"');
-const FAKE_NPM = script('#!/usr/bin/env bash', 'printf "npm %s\\n" "$*" >>"$FAKE_LOG"', 'case "$*" in *complexidade*) exit "${FAKE_SAIDA_COMPLEXIDADE:-0}" ;; esac', 'exit "${FAKE_SAIDA_TIPOS:-0}"');
+const FAKE_NPM = script('#!/usr/bin/env bash', 'printf "npm %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_TIPOS:-0}"');
 const FAKE_TESTE_NODE = script("require('node:fs').appendFileSync(process.env.FAKE_LOG, 'node mapa.test.js\\n');");
 
 const BASE_EXEC = {
@@ -1465,7 +1473,6 @@ test('afetados execução: cada executor recebe o próprio alvo, pytest com PHAT
     assert.ok(linhas.includes('navegador navegador/tela.spec.js'), linhas.join(' | '));
     assert.ok(linhas.includes('node mapa.test.js'), `${linhas.join(' | ')}\n${r.stdout}\n${r.stderr}`);
     assert.ok(linhas.includes('npm run tipos'), linhas.join(' | '));
-    assert.ok(linhas.includes('npm run complexidade'), linhas.join(' | '));
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
     fs.rmSync(ambiente.tmp, { recursive: true, force: true });
@@ -1506,29 +1513,6 @@ test('afetados execução: rodada sem alvo não roda (só Python não chama node
     const r = executarAfetados(pastaSpec, ambienteSpec);
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(linhasLog(ambienteSpec), ['navegador navegador/tela.spec.js']);
-  } finally {
-    fs.rmSync(pastaSpec, { recursive: true, force: true });
-    fs.rmSync(ambienteSpec.tmp, { recursive: true, force: true });
-  }
-});
-
-test('afetados execução: a complexidade do Python alterado reprova o que mudou (rc 1 sai 1) e não roda sem Python', () => {
-  const pasta = repoAfetados(BASE_EXEC, { 'servidor/app/modulo.py': 'x = 2\n' });
-  const ambiente = ambienteExecucao();
-  try {
-    const r = executarAfetados(pasta, ambiente, { FAKE_SAIDA_COMPLEXIDADE: '1' });
-    assert.equal(r.status, 1, `a complexidade reprovada deveria sair 1: ${r.stderr}`);
-    assert.ok(linhasLog(ambiente).includes('npm run complexidade'), linhasLog(ambiente).join(' | '));
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
-  }
-  const pastaSpec = repoAfetados(BASE_EXEC, { 'navegador/tela.spec.js': '// mudou\n' });
-  const ambienteSpec = ambienteExecucao();
-  try {
-    const r = executarAfetados(pastaSpec, ambienteSpec, { FAKE_SAIDA_COMPLEXIDADE: '1' });
-    assert.equal(r.status, 0, `sem Python não há complexidade a reprovar: ${r.stderr}`);
-    assert.ok(!linhasLog(ambienteSpec).some((l) => l.includes('complexidade')), linhasLog(ambienteSpec).join(' | '));
   } finally {
     fs.rmSync(pastaSpec, { recursive: true, force: true });
     fs.rmSync(ambienteSpec.tmp, { recursive: true, force: true });
@@ -1588,12 +1572,59 @@ function ambienteRust(metadata = METADATA_RUST) {
 function planoRust(pasta, ambiente) {
   return spawnSync('bash', ['scripts/turbo/testes-afetados.sh'], {
     cwd: pasta, encoding: 'utf8',
-    env: { ...process.env, PHATI_BASE: 'HEAD', PHATI_AFETADOS_PLANO: '1', PATH: `${ambiente.bin}:${process.env.PATH}`, FAKE_LOG: ambiente.log, FAKE_METADATA: ambiente.meta },
+    env: { ...process.env, PHATI_BASE: 'HEAD', PHATI_AFETADOS_PLANO: '1', PHATI_CARGO: path.join(ambiente.bin, 'cargo'), PATH: `${ambiente.bin}:${process.env.PATH}`, FAKE_LOG: ambiente.log, FAKE_METADATA: ambiente.meta },
   });
 }
 
+test('afetados rust: sem PHATI_CARGO usa fallback em $HOME/.cargo/bin/cargo', () => {
+  const pasta = repoAfetados(BASE_RUST, { 'crates/dominio/src/lib.rs': 'pub fn y() {}\n#[cfg(test)]\nmod tests {}\n' });
+  const ambiente = ambienteRust();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cargo-home-'));
+  try {
+    fs.mkdirSync(path.join(home, '.cargo', 'bin'), { recursive: true });
+    fs.copyFileSync(path.join(ambiente.bin, 'cargo'), path.join(home, '.cargo', 'bin', 'cargo'));
+    fs.chmodSync(path.join(home, '.cargo', 'bin', 'cargo'), 0o755);
+    const { PHATI_CARGO, ...semCargo } = process.env;
+    const r = spawnSync('bash', ['scripts/turbo/testes-afetados.sh'], {
+      cwd: pasta, encoding: 'utf8',
+      env: {
+        ...semCargo,
+        HOME: home,
+        PHATI_BASE: 'HEAD',
+        PHATI_AFETADOS_PLANO: '1',
+        PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
+        FAKE_LOG: ambiente.log,
+        FAKE_METADATA: ambiente.meta,
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^rust: app dominio$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust: sem PHATI_CARGO usa cargo encontrado no PATH', () => {
+  const pasta = repoAfetados(BASE_RUST, { 'crates/dominio/src/lib.rs': 'pub fn y() {}\n#[cfg(test)]\nmod tests {}\n' });
+  const ambiente = ambienteRust();
+  try {
+    const { PHATI_CARGO, ...semCargo } = process.env;
+    const r = spawnSync('bash', ['scripts/turbo/testes-afetados.sh'], {
+      cwd: pasta, encoding: 'utf8',
+      env: { ...semCargo, PHATI_BASE: 'HEAD', PHATI_AFETADOS_PLANO: '1', PATH: `${ambiente.bin}:${process.env.PATH}`, FAKE_LOG: ambiente.log, FAKE_METADATA: ambiente.meta },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^rust: app dominio$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
 function executarRust(pasta, ambiente, falhas = {}) {
-  return executarAfetados(pasta, ambiente, { FAKE_METADATA: ambiente.meta, ...falhas });
+  return executarAfetados(pasta, ambiente, { PHATI_CARGO: path.join(ambiente.bin, 'cargo'), FAKE_METADATA: ambiente.meta, ...falhas });
 }
 
 test('afetados rust: .rs em dominio escolhe dominio e o dependente app pelo cargo metadata', () => {
@@ -1770,13 +1801,14 @@ test('afetados: .sh de scripts/turbo sem teste irmão recusa (exit 2), como ante
   }
 });
 
-test('afetados: turbo.json e .gitignore alterados seguem a regra antiga: sem mapa, recusam (exit 2)', () => {
-  for (const nome of ['turbo.json', '.gitignore']) {
+test('afetados: configs do runner usam o teste que as valida', () => {
+  for (const nome of ['turbo.json', '.gitignore', 'package.json', '.sonarcloud.properties']) {
     const pasta = repoAfetados(BASE_PAR, { [nome]: '{}\n' });
     try {
+      fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo.test.js'), path.join(pasta, 'scripts', 'turbo.test.js'));
       const r = planoAfetados(pasta);
-      assert.equal(r.status, 2, `${nome}: ${r.stdout}`);
-      assert.match(r.stderr, new RegExp(`sem par ou mapa para: ${nome.replace('.', '\\.')}`));
+      assert.equal(r.status, 0, `${nome}: ${r.stderr}`);
+      assert.match(r.stdout, /^node: scripts\/turbo\.test\.js$/m);
     } finally {
       fs.rmSync(pasta, { recursive: true, force: true });
     }

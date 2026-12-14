@@ -51,7 +51,7 @@ case "$*" in
   *) exit 1;;
 esac
 `, { mode: 0o755 });
-  const r = spawnSync(process.execPath, [path.join(__dirname, 'coderabbit-revisao.js'), '--varrer', '--repo', 'owner/repo'], { cwd: path.join(__dirname, '..'), env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PHATI_CODERABBIT_AGORA: '2026-12-14T10:20:00Z' }, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'coderabbit-revisao.js'), '--varrer', '--repo', 'owner/repo'], { cwd: path.join(__dirname, '..'), env: { ...process.env, PHATI_CODERABBIT_GH: path.join(bin, 'gh'), PHATI_CODERABBIT_AGORA: '2026-12-14T10:20:00Z' }, encoding: 'utf8' });
   assert.equal(r.status, 1, r.stderr); assert.deepEqual(JSON.parse(r.stdout), { publicados: 1, falhas: 2 });
   const posts = fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean);
   assert.equal(posts.length, 2); assert.ok(posts.every((body) => body.includes('body=@coderabbitai full review')));
@@ -66,7 +66,7 @@ if [ "$1" = repo ] && [ "$2" = view ]; then printf '%s' 'owner/repo'; exit 0; fi
 if [ "$1" = api ]; then printf '%s' '[]'; exit 0; fi
 exit 1
 `, { mode: 0o755 });
-  const r = spawnSync(process.execPath, [path.join(__dirname, 'coderabbit-revisao.js'), '--varrer'], { cwd: path.join(__dirname, '..'), env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: '', PHATI_CODERABBIT_AGORA: '2026-12-14T10:20:00Z' }, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'coderabbit-revisao.js'), '--varrer'], { cwd: path.join(__dirname, '..'), env: { ...process.env, PHATI_CODERABBIT_GH: path.join(bin, 'gh'), GITHUB_REPOSITORY: '', PHATI_CODERABBIT_AGORA: '2026-12-14T10:20:00Z' }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr); assert.deepEqual(JSON.parse(r.stdout), { publicados: 0, falhas: 0 });
   assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['repo view --json nameWithOwner -q .nameWithOwner', 'api repos/owner/repo/pulls?state=open&per_page=100 --paginate --slurp']);
 });

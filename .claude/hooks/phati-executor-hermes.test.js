@@ -73,6 +73,10 @@ if [ "\${1:-}" = hooks ] && [ "\${2:-}" = list ]; then
     echo "Configured shell hooks (1 total):"
     echo "  [pre_tool_call]"
     echo "    - node /x/.claude/hooks/adaptador-hermes.js matcher='terminal' (timeout=30s, ✓ allowed)"
+  elif [ "\${FAKE_MODO:-}" = hook_matcher_invalido ]; then
+    echo "Configured shell hooks (1 total):"
+    echo "  [pre_tool_call]"
+    echo "    - node /x/.claude/hooks/adaptador-hermes.js matcher='[' (timeout=30s, ✓ allowed)"
   elif [ "\${FAKE_MODO:-}" = hook_post_only ]; then
     echo "Configured shell hooks (1 total):"
     echo "  [post_tool_call]"
@@ -107,13 +111,19 @@ else
 fi
 case "\${FAKE_MODO:-ok}" in
   vazio) exit 0 ;;
+  protected_file) if [ "$stream" = 1 ]; then printf '{"type":"result","text":"resultado ok"}\\n'; else echo 'resultado ok'; fi; echo 'protected file blocked' >&2; exit 0 ;;
+  protected_file_rc) if [ "$stream" = 1 ]; then printf '{"type":"result","text":"resultado parcial"}\\n'; else echo 'resultado parcial'; fi; echo 'protected file blocked' >&2; exit 1 ;;
+  tool_approval) if [ "$stream" = 1 ]; then printf '{"type":"result","text":"resultado ok"}\\n'; else echo 'resultado ok'; fi; echo 'tool approval required' >&2; exit 0 ;;
+  tool_approval_rc) if [ "$stream" = 1 ]; then printf '{"type":"result","text":"resultado parcial"}\\n'; else echo 'resultado parcial'; fi; echo 'tool approval required' >&2; exit 1 ;;
+  blocked) if [ "$stream" = 1 ]; then printf '{"type":"result","text":"resultado ok"}\\n'; else echo 'resultado ok'; fi; echo 'BLOCKED' >&2; exit 0 ;;
   limite) echo 'quota exceeded' >&2; exit 1 ;;
   auth) echo '401 unauthorized' >&2; exit 1 ;;
   ocupado) echo 'resource unavailable' >&2; exit 1 ;;
+  cancelado) echo 'cancelled by user' >&2; exit 130 ;;
   falha) echo 'erro de execucao' >&2; exit 1 ;;
   falha_segredo) printf 'linha 1 comum\\n' >&2; echo 'erro de conexao Bearer SEGREDO_AAAA1234 chave sk-SEGREDO_CCCC9999xyz' >&2; echo 'config SENHA=SEGREDO_DDDD5678 fim' >&2; exit 1 ;;
   falha_sem_saida) exit 1 ;;
-  pendente) echo 'APROVACAO_PENDENTE: git commit -m x'; exit 1 ;;
+  pendente) if [ "$stream" = 1 ]; then printf '{"type":"result","text":"APROVACAO_PENDENTE: git commit -m x"}\\n'; else echo 'APROVACAO_PENDENTE: git commit -m x'; fi; exit 1 ;;
   travado) sleep 120; exit 0 ;;
   travado_curto) sleep 0.5; echo 'resultado ok'; exit 0 ;;
   json_vazio) printf '{"type":"system","subtype":"init"}\\n'; exit 0 ;;
@@ -134,10 +144,21 @@ case "\${FAKE_MODO:-ok}" in
 esac
 `;
 
+const FALSO_CODEX = `#!/usr/bin/env bash
+printf 'codex_args:%s\\n' "$*" >> "$FAKE_LOG"
+printf 'codex_ativo:%s\\n' "\${PHATI_EXECUTOR_ATIVO:-}" >> "$FAKE_LOG"
+printf 'codex_prompt:%s\\n' "\${*: -1}" >> "$FAKE_LOG"
+printf 'executor: codex\\nstatus: %s\\ncodigo_saida: %s\\n' "\${FAKE_CODEX_STATUS:-concluido}" "\${FAKE_CODEX_RC:-0}"
+echo 'resultado codex'
+exit "\${FAKE_CODEX_RC:-0}"
+`;
+
 function ambiente() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'executor-hermes-wrap-'));
   const bin = path.join(dir, 'hermes');
+  const codex = path.join(dir, 'phati-executor-codex');
   fs.writeFileSync(bin, FALSO_HERMES, { mode: 0o755 });
+  fs.writeFileSync(codex, FALSO_CODEX, { mode: 0o755 });
   return {
     dir,
     log: path.join(dir, 'log'),
@@ -152,6 +173,7 @@ function ambiente() {
       PHATI_ESTADO_PICO_DIR: path.join(dir, 'pico'),
       PHATI_HORARIO_DEEPSEEK: path.join(REPO, '.claude', 'hooks', 'deepseek-horario.js'),
       FAKE_LOG: path.join(dir, 'log'),
+      PATH: `${dir}:${process.env.PATH}`,
     },
   };
 }
@@ -335,6 +357,12 @@ test('hook do adaptador não consentido falha fechado: hermes não roda sem os h
   assert.equal(motivoDe(r4), 'hook_do_adaptador_com_matcher_restrito');
   assert.equal(logDe(restrito), null);
 
+  const regexInvalida = ambiente();
+  const r4b = rodar([regexInvalida.dir, 'tarefa'], regexInvalida, { FAKE_MODO: 'hook_matcher_invalido' });
+  assert.equal(r4b.status, 3, r4b.stdout + r4b.stderr);
+  assert.equal(motivoDe(r4b), 'hook_do_adaptador_com_matcher_restrito');
+  assert.equal(logDe(regexInvalida), null);
+
   const pos = ambiente();
   const r5 = rodar([pos.dir, 'tarefa'], pos, { FAKE_MODO: 'hook_post_only' });
   assert.equal(r5.status, 3, r5.stdout + r5.stderr);
@@ -401,6 +429,124 @@ test('status infelizes: limite, auth, ocupado, falha, timeout e saída vazia', (
   assert.equal(prazoTotal.status, 6, prazoTotal.stdout + prazoTotal.stderr);
   assert.match(prazoTotal.stdout, /status: timeout/);
   assert.equal(logDe(hooksLentos), null, 'chat não roda depois de o prazo total acabar no hooks list');
+});
+
+test('Luna cai uma vez para Codex nos status recuperáveis, preserva tarefa e não repassa aprovações', () => {
+  const casos = [
+    ['falha', 'falha:erro_execucao'],
+    ['limite', 'limite:limite_api'],
+    ['auth', 'auth:autenticacao'],
+    ['cancelado', null],
+    ['blocked', 'bloqueio_protected_tool_approval'],
+    ['protected_file_rc', 'bloqueio_protected_tool_approval'],
+    ['tool_approval_rc', 'bloqueio_protected_tool_approval'],
+  ];
+  for (const [modo, fallback] of casos) {
+    const amb = ambiente();
+    const extra = { FAKE_MODO: modo };
+    if (modo === 'cancelado') extra.FAKE_CODEX_RC = '9';
+    extra.PHATI_EXECUTOR_ATIVO = '1';
+    const r = rodar(['--luna', '--aprovado', 'git status', '--aprovado', 'git diff', amb.dir, 'tarefa'], amb, extra);
+    const log = logDe(amb);
+    if (fallback) {
+      assert.equal(r.status, 0, `${modo}: ${r.stdout}${r.stderr}`);
+      assert.equal([...log.matchAll(/^codex_args:/gm)].length, 1, modo);
+      assert.match(r.stdout, /fallback: sim/);
+      assert.match(r.stdout, /executor_efetivo: codex/);
+      assert.match(r.stdout, /status: concluido/);
+      assert.match(r.stdout, new RegExp(`fallback_motivo: ${fallback.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}`));
+      assert.match(log, /^codex_args:[^\n]* /m);
+      assert.doesNotMatch(log, /^codex_args:.*--aprovado/m);
+      assert.match(log, /codex_prompt:.*git status e git diff.*escritas parciais.*tarefa/m);
+      assert.match(log, /^codex_ativo:1$/m);
+    } else {
+      assert.equal(r.status, 130, `${modo}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stdout, /status: cancelado/);
+      assert.doesNotMatch(r.stdout, /fallback: sim/);
+      assert.doesNotMatch(log || '', /^codex_args:/m);
+    }
+  }
+
+  for (const modo of ['protected_file', 'tool_approval']) {
+    const amb = ambiente();
+    const r = rodar(['--luna', amb.dir, 'tarefa'], amb, { FAKE_MODO: modo });
+    assert.equal(r.status, 0, `${modo}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /status: concluido/);
+    assert.doesNotMatch(r.stdout, /fallback: sim/);
+    assert.doesNotMatch(logDe(amb) || '', /^codex_args:/m);
+  }
+
+  const indisponivel = ambiente();
+  const indisponivelResultado = rodar(['--luna', indisponivel.dir, 'tarefa'], indisponivel, { FAKE_MODO: 'sem_hook' });
+  assert.equal(indisponivelResultado.status, 0, indisponivelResultado.stdout + indisponivelResultado.stderr);
+  assert.match(indisponivelResultado.stdout, /fallback: sim/);
+  assert.match(indisponivelResultado.stdout, /fallback_motivo: indisponivel:hook_do_adaptador_nao_consentido/);
+  assert.equal([...logDe(indisponivel).matchAll(/^codex_args:/gm)].length, 1);
+
+  const timeout = ambiente();
+  const timeoutResultado = rodar(['--luna', timeout.dir, 'tarefa'], timeout, { FAKE_MODO: 'travado', PHATI_HERMES_PRAZO_S: '1' });
+  assert.equal(timeoutResultado.status, 0, timeoutResultado.stdout + timeoutResultado.stderr);
+  assert.match(timeoutResultado.stdout, /fallback_motivo: timeout:prazo_excedido/);
+  assert.equal([...logDe(timeout).matchAll(/^codex_args:/gm)].length, 1);
+
+  const falhaCodex = ambiente();
+  const falhaCodexResultado = rodar(['--luna', falhaCodex.dir, 'tarefa'], falhaCodex, {
+    FAKE_MODO: 'falha',
+    FAKE_CODEX_RC: '9',
+  });
+  assert.equal(falhaCodexResultado.status, 9, falhaCodexResultado.stdout + falhaCodexResultado.stderr);
+  assert.match(falhaCodexResultado.stdout, /executor_efetivo: codex/);
+  assert.match(falhaCodexResultado.stdout, /codigo_saida: 9/);
+});
+
+test('trailer final usa o status devolvido pelo Codex e preserva o motivo do fallback', () => {
+  const amb = ambiente();
+  const r = rodar(['--luna', amb.dir, 'tarefa'], amb, { FAKE_MODO: 'falha' });
+  const trailers = r.stdout.trim().split(/\n(?=executor: )/);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(trailers.at(-1), /executor: codex/);
+  assert.match(trailers.at(-1), /status: concluido/);
+  assert.match(trailers.at(-1), /fallback_motivo: falha:erro_execucao/);
+  assert.doesNotMatch(trailers.at(-1), /status: falha/);
+});
+
+test('Luna preserva o diretório no fallback por binário Hermes ausente', () => {
+  const amb = ambiente();
+  const r = rodar(['--luna', amb.dir, 'tarefa'], amb, {
+    PHATI_HERMES_BIN: path.join(amb.dir, 'nao-existe'),
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /fallback_motivo: indisponivel:binario_inexistente/);
+  assert.match(logDe(amb), new RegExp(`^codex_args:${amb.dir} `, 'm'));
+  assert.match(logDe(amb), /codex_prompt:.*git status e git diff.*escritas parciais.*tarefa/m);
+});
+
+test('Luna não cai para Codex em entrada_invalida, aprovação, ocupado ou DeepSeek', async () => {
+  const invalida = ambiente();
+  const a = rodar(['--luna', invalida.dir, ''], invalida);
+  assert.equal(a.status, 2);
+  assert.doesNotMatch(a.stdout, /fallback: sim/);
+  assert.equal(logDe(invalida), null);
+
+  const aprovacao = ambiente();
+  const b = rodar(['--luna', aprovacao.dir, 'tarefa'], aprovacao, { FAKE_MODO: 'pendente' });
+  assert.equal(b.status, 8);
+  assert.doesNotMatch(b.stdout, /fallback: sim/);
+  assert.doesNotMatch(logDe(aprovacao) || '', /^codex_args:/m);
+
+  const primeiro = ambiente();
+  const emPrimeiro = rodarAsync(['--luna', primeiro.dir, 'tarefa'], primeiro, { FAKE_MODO: 'travado_curto' });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const ocupado = rodar(['--luna', primeiro.dir, 'tarefa-2'], primeiro, { FAKE_MODO: 'travado_curto' });
+  assert.equal(ocupado.status, 5);
+  assert.doesNotMatch(ocupado.stdout, /fallback: sim/);
+  assert.equal((await emPrimeiro).status, 0);
+
+  const deepseek = ambiente();
+  const d = rodar(['--deepseek', deepseek.dir, 'tarefa'], deepseek, { FAKE_MODO: 'falha', PHATI_AGORA_UTC: '2026-12-05T12:00:00Z' });
+  assert.equal(d.status, 1);
+  assert.doesNotMatch(d.stdout, /fallback: sim/);
+  assert.doesNotMatch(logDe(deepseek) || '', /^codex_args:/m);
 });
 
 test('trava só o diretório: diretórios diferentes passam e o mesmo retorna ocupado', async () => {
@@ -510,7 +656,7 @@ test('--deepseek usa modelo/provider e mantém a pergunta de pico; --luna não t
 
 test('stream-json sem evento result é saída vazia, não sucesso', () => {
   const amb = ambiente();
-  const r = rodar(['--luna', amb.dir, 'tarefa'], amb, { FAKE_MODO: 'json_vazio' });
+  const r = rodar(['--luna', amb.dir, 'tarefa'], amb, { FAKE_MODO: 'json_vazio', PATH: '/usr/local/bin:/usr/bin:/bin' });
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.equal(motivoDe(r), 'saida_vazia');
 });
@@ -532,12 +678,12 @@ test('python3 -I: json.py plantado no diretório da tarefa não é executado', (
 
 test('texto de ferramenta no JSONL não vira status falso: só result e stderr contam', () => {
   const pendente = ambiente();
-  const a = rodar(['--luna', pendente.dir, 'tarefa'], pendente, { FAKE_MODO: 'json_pendente_ferramenta' });
+  const a = rodar(['--luna', pendente.dir, 'tarefa'], pendente, { FAKE_MODO: 'json_pendente_ferramenta', PATH: '/usr/local/bin:/usr/bin:/bin' });
   assert.equal(a.status, 0, a.stdout + a.stderr);
   assert.match(a.stdout, /status: concluido/);
 
   const limite = ambiente();
-  const b = rodar(['--luna', limite.dir, 'tarefa'], limite, { FAKE_MODO: 'json_limite_ferramenta' });
+  const b = rodar(['--luna', limite.dir, 'tarefa'], limite, { FAKE_MODO: 'json_limite_ferramenta', PATH: '/usr/local/bin:/usr/bin:/bin' });
   assert.equal(b.status, 1, b.stdout + b.stderr);
   assert.match(b.stdout, /status: falha/);
   assert.equal(motivoDe(b), 'erro_execucao');

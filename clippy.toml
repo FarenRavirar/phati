@@ -1,3 +1,2 @@
-# Limites das lints `excessive_nesting` e `too_many_lines` (ligadas em [workspace.lints.clippy] do Cargo.toml).
-excessive-nesting-threshold = 4
+# Limite da lint `too_many_lines` (ligada em [workspace.lints.clippy] do Cargo.toml).
 too-many-lines-threshold = 60

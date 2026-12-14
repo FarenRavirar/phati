@@ -1,27 +1,22 @@
 #!/usr/bin/env node
 'use strict';
-// Descoberta dos testes node de scripts/ (`testes:node` em scripts/package.json). Os padrões são os de antes, relativos a
-// scripts/. Com a pausa do gate de complexidade (AGENTS.md §Testes; chave .claude/complexidade-pausada, lida por `pausaDe`
-// em complexidade.js), o teste dele sai da lista: não entra no runner nem na saída. Sem a chave (CI), a lista é a de sempre.
+// Descoberta dos testes node de scripts/ (`testes:node` em scripts/package.json). Os padrões são relativos a scripts.
 // A trava (trava-suite.js) envolve este script sem alvo, então a suíte local continua negada.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { pausaDe } = require('./complexidade.js');
 const { OPCOES_COM_VALOR } = require('./trava-suite.js');
 
 const PADROES = ['*.test.js', 'turbo/*.test.js'];
-const SOB_PAUSA = new Set(['turbo/complexidade.test.js']);
 
 // Lista os testes de `<raiz>/scripts`, relativos a scripts/. Sem scripts/, lança erro: não roda suíte em pasta errada.
 function listar(raiz) {
   const pasta = path.join(raiz, 'scripts');
   if (!fs.existsSync(pasta)) throw new Error(`scripts/ não existe em ${raiz}`);
-  const pausado = pausaDe(raiz) !== null;
   const achados = [...new Set(PADROES.flatMap((padrao) => fs.globSync(padrao, { cwd: pasta })))];
   // Ordem por unidade de código (a mesma do sort padrão), para a lista não mudar entre máquinas.
-  return achados.filter((arquivo) => !(pausado && SOB_PAUSA.has(arquivo))).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return achados.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 // O que o usuário passou: opções (com o valor das que pedem valor separado) e alvos posicionais. O `--` que a trava põe
@@ -55,7 +50,7 @@ function argumentosNode(argv, arquivos) {
   return ['--test', ...opcoes, ...(alvos.length > 0 ? alvos : arquivos)];
 }
 
-module.exports = { PADROES, SOB_PAUSA, listar, argumentosNode, separarArgumentos };
+module.exports = { PADROES, listar, argumentosNode, separarArgumentos };
 
 if (require.main === module) {
   const raiz = path.join(__dirname, '..', '..');

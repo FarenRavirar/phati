@@ -65,13 +65,11 @@ test('libera node --test com arquivos explícitos e checagem de sintaxe (bash -n
   }
 });
 
-test('nega node --test sem alvo, por pasta, por glob e o complexidade.test.js pausado', () => {
+test('nega node --test sem alvo, por pasta e por glob', () => {
   const comandos = [
     'node --test',
     'node --test scripts/turbo/',
     "node --test 'scripts/turbo/*.test.js'",
-    'node --test scripts/turbo/complexidade.test.js',
-    'node --test scripts/turbo/limites.test.js scripts/turbo/complexidade.test.js',
     'bash scripts/turbo/testes-python.sh',
     'npm run testes:node',
   ];

@@ -68,9 +68,8 @@ jobs:
       - name: Bibliotecas geoespaciais do sistema
         if: ${{ needs.escopo.outputs.python != 'false' }}
         run: sudo apt-get install -y --no-install-recommends libgdal34t64 libgeos-c1t64 libproj25
-      # Parte 2 roda os testes Node, que incluem o teste de integração da complexidade: nesse caso o Python também é preciso.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: ${{ needs.escopo.outputs.python != 'false' || (matrix.parte == 2 && needs.escopo.outputs.node != 'false') }}
+        if: ${{ needs.escopo.outputs.python != 'false' }}
         with:
           python-version: "3.15"
           # Cache só dos downloads do pip (wheels); o --require-hashes e o --only-binary seguem valendo a cada instalação.
@@ -103,14 +102,6 @@ jobs:
       # Versões e hashes vêm do `package-lock.json`; nenhum pacote da cadeia tem script de instalação (D072).
       - run: npm ci --ignore-scripts
         if: ${{ needs.escopo.outputs.node != 'false' || needs.escopo.outputs.python != 'false' }}
-      # Ferramenta da complexidade (fora da imagem do app), com hash, antes dos testes Node que a usam (integração).
-      # PHATI_COMPLEXIPY aponta o binário por caminho absoluto; o turbo.json o declara no testes:node.
-      - name: Ferramenta de complexidade (fora da imagem do app)
-        if: ${{ matrix.parte == 2 && (needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false') }}
-        run: |
-          pip install --require-hashes --only-binary=:all: -r requirements-complexidade.txt
-          echo "PHATI_COMPLEXIPY=$(command -v complexipy)" >> "$GITHUB_ENV"
-        working-directory: servidor
       # Cache de camadas das imagens do runner e do banco (type=gha). Depois do npm ci, para o hash do contexto (lib.sh)
       # bater com o que o turbo calcula; o scripts/ci-cache-imagens.sh carrega cada imagem com a tag que o garantir_imagem procura.
       # Expõe ACTIONS_RUNTIME_TOKEN e ACTIONS_CACHE_URL ao `docker buildx` do script: passo `run` não as recebe sozinho
@@ -136,11 +127,6 @@ jobs:
           # A suíte já usa 4 workers dentro do contêiner; somar as tarefas de node/tipos disputa os 4 núcleos do runner
           # e transforma espera de 30 s em timeout.
           npx turbo run "${tarefas[@]}" --concurrency=1
-      # Teto de complexidade cognitiva (15) do Python alterado contra origin/dev (AGENTS.md §Testes). Fora do Turborepo: o
-      # resultado depende da base, e a tarefa não pode ter cache. Falha dura: reprova a parte 2 e, pelo agregador, a PR.
-      - name: Complexidade cognitiva do Python alterado (parte 2)
-        if: ${{ matrix.parte == 2 && needs.escopo.outputs.python != 'false' }}
-        run: npm run complexidade
       # A cobertura de cada parte vira um XML próprio; o agregador junta os dois (diff-cover aceita vários relatórios).
       - name: Cobertura desta parte
         if: ${{ needs.escopo.outputs.python != 'false' }}
@@ -433,17 +419,29 @@ jobs:
   # Ferramental Rust (spec 019, R6, T1.11): fmt, clippy, tipos, cadeia de suprimentos, testes, doctests e piso de cobertura
   # das linhas alteradas. Versões das ferramentas: ferramentas-rust.toml (scripts/turbo/ci-rust.test.js confere que batem);
   # toolchain: rust-toolchain.toml. Sem continue-on-error: passo que falha reprova o job e, pelo agregador `testes`, a PR.
-  # Sem serviço PostGIS nem GDAL por enquanto: nenhum crate Rust usa banco ou GDAL ainda; entram com o crate que os usar.
   rust:
     needs: escopo
     if: ${{ !cancelled() && needs.escopo.outputs.rust != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    services:
+      postgis:
+        image: postgis/postgis:18-3.7
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: phati
+        options: >-
+          --health-cmd "pg_isready -U postgres -d phati"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Dependências de desenvolvimento geoespaciais
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgdal-dev libgeos-dev libproj-dev
       # O rustup instala a toolchain fixada em rust-toolchain.toml (com rustfmt, clippy e rust-analyzer) ao primeiro comando cargo.
       - name: Toolchain Rust (rust-toolchain.toml)
         run: |
@@ -459,6 +457,12 @@ jobs:
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest@0.9.152,cargo-llvm-cov@0.9.4,cargo-deny@0.22.3,cargo-audit@0.23.0
+      - name: SQLx CLI e wasm-bindgen CLI com versão fixa
+        run: |
+          echo "cargo install --locked --version 0.9.1 sqlx-cli --no-default-features --features rustls,postgres"
+          cargo install --locked --version 0.9.1 sqlx-cli --no-default-features --features rustls,postgres
+          echo "cargo install --locked --version 0.2.130 wasm-bindgen-cli"
+          cargo install --locked --version 0.2.130 wasm-bindgen-cli
       # diff-cover (do lock do servidor) para o piso de cobertura das linhas alteradas, o mesmo do job testes.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

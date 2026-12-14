@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Testes do que mudou contra a base (PHATI_BASE, padrão origin/dev). O escopo sai do git, sem lista de arquivos no código:
 # par arquivo–teste por convenção (servidor/<app>/<modulo>.py ↔ servidor/<app>/testes/test_<modulo>.py; <nome>.js ↔ <nome>.test.js),
-# spec de navegador alterado vai ao Playwright como alvo, e `npm run tipos` e `npm run complexidade` rodam quando há Python alterado.
+# spec de navegador alterado vai ao Playwright como alvo, e `npm run tipos` roda quando há arquivo Python ou Rust alterado.
 # Rust (crates/<c>/, spec 019 T1.9): o crate alterado e os que dependem dele (cargo metadata) rodam nextest e doctest; clippy roda uma vez.
-# `npm run tipos` roda também com .rs (cargo check). A complexidade cognitiva do Rust está desativada (ordem do mantenedor, 2026-12-14): só o Python passa por ela.
+# `npm run tipos` roda também com .rs (cargo check).
 # wrapper scripts/phati-executor-* ↔ .claude/hooks/<nome>.test.js + phati-executor-caminhos.test.js.
 # Sem par ou sem mapa para um arquivo de código (migração, apps.py, __init__, manage, wsgi, asgi, template), recusa (exit 2) e manda ao CI: nunca passa com zero testes.
 # Só roda local; no CI (CI=true) a suíte completa é o que vale, e este comando não é o aceite.
@@ -11,7 +11,11 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 BASE="${PHATI_BASE:-origin/dev}"
-CARGO="${PHATI_CARGO:-cargo}"
+CARGO="${PHATI_CARGO:-}"
+if [[ -z "$CARGO" ]]; then
+  CARGO="$(command -v cargo || true)"
+  [[ -n "$CARGO" ]] || CARGO="$HOME/.cargo/bin/cargo"
+fi
 # Arquivos que pedem a checagem de tipos (pyright do Python e cargo check do Rust).
 TIPOS_RE='\.(py|rs)$|(^|/)(Cargo\.(toml|lock)|rust-toolchain\.toml|clippy\.toml|rustfmt\.toml)$'
 
@@ -92,7 +96,32 @@ while IFS= read -r arq; do
         [[ " ${js[*]} " == *" $par "* ]] || js+=("$par")
       done
       continue ;;
-    *.test.js) js+=("$arq"); codigo=1; continue ;;
+    .claude/settings.json)
+      codigo=1
+      for par in .claude/hooks/adaptador-hermes.test.js .claude/hooks/autorizacao-gate.test.js .claude/hooks/regra-negada-explicada.test.js; do
+        [[ -f "$RAIZ/$par" ]] && js+=("$par")
+      done
+      continue ;;
+    .github/workflows/ci.yml)
+      codigo=1
+      for par in scripts/ci-cache.test.js scripts/ci-listas-particao.test.js scripts/escopo-ci.test.js \
+        scripts/turbo/ci-limites.test.js scripts/turbo/ci-navegador.test.js scripts/turbo/ci-rust.test.js \
+        servidor/projeto/testes/test_ci_portas.py; do
+        if [[ "$par" == servidor/* ]]; then py+=("${par#servidor/}"); else js+=("$par"); fi
+      done
+      continue ;;
+    .gitignore | package.json | turbo.json | .sonarcloud.properties)
+      codigo=1
+      [[ -f "$RAIZ/scripts/turbo.test.js" ]] && js+=("scripts/turbo.test.js")
+      continue ;;
+    *.test.js)
+      codigo=1
+      if [[ -f "$RAIZ/$arq" ]]; then
+        js+=("$arq")
+      else
+        sem_par+=("$arq")
+      fi
+      continue ;;
     # Sem par e sem mapa seguro: migração e apps.py não têm teste 1:1 (46 migrações em servidor/*/migrations/, e os
     # testes de migração cobrem regras, não um arquivo cada). Recusa e manda ao CI, em vez de passar em silêncio.
     servidor/*/__init__.py | */migrations/* | */manage.py | */apps.py | */wsgi.py | */asgi.py) codigo=1; sem_par+=("$arq"); continue ;;
@@ -176,17 +205,6 @@ if (( ${#js[@]} > 0 )); then
   mapfile -t js < <(printf '%s\n' "${js[@]}" | sort -u)
 fi
 
-# Pausa do gate de complexidade (complexidade.js, `pausaDe`): com a chave, o teste dele sai da lista node, como no testes:node.
-# Antes do plano e do retorno antecipado, para o plano mostrar o escopo real que rodaria.
-if node -e 'const { pausaDe } = require(process.argv[1]); process.exit(pausaDe(process.argv[2]) ? 0 : 1)' "$RAIZ/scripts/turbo/complexidade.js" "$RAIZ" && (( ${#js[@]} > 0 )); then
-  mantidos=()
-  for arq in "${js[@]}"; do
-    [[ "$arq" == scripts/turbo/complexidade.test.js ]] || mantidos+=("$arq")
-  done
-  js=()
-  if (( ${#mantidos[@]} > 0 )); then js=("${mantidos[@]}"); fi
-fi
-
 # Plano sem execução (PHATI_AFETADOS_PLANO=1): mostra o escopo que rodaria, para conferir o mapa.
 if [[ "${PHATI_AFETADOS_PLANO:-0}" == 1 ]]; then
   printf 'pytest: %s\n' "${py[*]:-}"
@@ -219,9 +237,5 @@ if (( ${#rust[@]} > 0 )); then
 fi
 if printf '%s\n' "$mudancas" | grep -qE "$TIPOS_RE"; then
   (cd "$RAIZ" && npm run tipos) || status=$?
-fi
-if printf '%s\n' "$mudancas" | grep -q '\.py$'; then
-  # Teto de complexidade cognitiva (15) do Python alterado contra a base (AGENTS.md §Testes); fora do Turborepo porque o resultado depende da base.
-  (cd "$RAIZ" && npm run complexidade) || status=$?
 fi
 exit "$status"

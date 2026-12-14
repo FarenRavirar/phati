@@ -150,7 +150,7 @@ segredo_base64_32() {
 hash_do_contexto() {
   local dir="$1"
   (cd "$dir" && find . -type f \
-    ! -path '*/__pycache__/*' ! -path './.pytest_cache/*' ! -path './.complexipy_cache/*' ! -path './.turbo/*' \
+    ! -path '*/__pycache__/*' ! -path './.pytest_cache/*' ! -path './.turbo/*' \
     ! -path './.venv/*' ! -path '*/node_modules/*' ! -name '*.pyc' ! -name 'coverage.xml' ! -name '.coverage*' \
     ! -name '.env' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
 }

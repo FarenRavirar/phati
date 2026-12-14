@@ -53,6 +53,9 @@ CODIGO_SAIDA=0
 SAIDA_FINAL=0
 STATUS='entrada_invalida'
 MOTIVO=''
+FALLBACK_FEITO=0
+FALLBACK_MOTIVO=''
+EXECUTOR_EFETIVO='hermes'
 PICO_APROVADO=0
 PICO_JANELA=''
 PICO_DIR="${PHATI_ESTADO_PICO_DIR:-${HOME}/.claude/state/deepseek-pico}"
@@ -66,13 +69,44 @@ trap limpar EXIT
 
 resultado() {
   local duracao=$(( $(date +%s) - INICIO ))
-  printf 'executor: hermes\nmodelo: %s\ncodigo_saida: %s\nstatus: %s\nduracao_s: %s\n' \
-    "${MODELO:-padrao}" "$CODIGO_SAIDA" "$STATUS" "$duracao"
+  printf 'executor: %s\nmodelo: %s\ncodigo_saida: %s\nstatus: %s\nduracao_s: %s\nfallback: %s\nfallback_motivo: %s\nexecutor_efetivo: %s\n' \
+    "$EXECUTOR_EFETIVO" "${MODELO:-padrao}" "$CODIGO_SAIDA" "$STATUS" "$duracao" \
+    "$([[ "$FALLBACK_FEITO" -eq 1 ]] && printf sim || printf nao)" "${FALLBACK_MOTIVO:--}" "$EXECUTOR_EFETIVO"
   [[ -z "$MOTIVO" ]] || printf 'motivo: %s\n' "$MOTIVO"
   exit "$SAIDA_FINAL"
 }
 
-falhar() { CODIGO_SAIDA="$1"; SAIDA_FINAL="$1"; STATUS="$2"; MOTIVO="${3:-}"; resultado; }
+fallback_codex() {
+  local motivo_original="$1" fallback_prompt codigo_fallback fallback_saida status_fallback
+  [[ "${PERFIL:-}" == luna && "$FALLBACK_FEITO" -eq 0 ]] || return 1
+  case "$STATUS" in
+    falha|timeout|limite|auth|indisponivel) ;;
+    *) return 1 ;;
+  esac
+  command -v phati-executor-codex >/dev/null 2>&1 || return 1
+  FALLBACK_FEITO=1
+  FALLBACK_MOTIVO="$motivo_original"
+  EXECUTOR_EFETIVO='codex'
+  fallback_prompt="[fallback Luna->Codex; motivo: $motivo_original] Inspecione git status e git diff antes de agir, pois podem existir escritas parciais. ${prompt:-}"
+  fallback_saida="$(mktemp "${TMPDIR:-/tmp}/phati-executor-codex.XXXXXX")"
+  set +e
+  phati-executor-codex "${alvo:-}" "$fallback_prompt" >"$fallback_saida"
+  codigo_fallback="$?"
+  set -e
+  cat -- "$fallback_saida"
+  status_fallback="$(grep -E '^status: ' "$fallback_saida" | tail -n 1 | cut -d' ' -f2-)"
+  rm -f -- "$fallback_saida"
+  CODIGO_SAIDA="$codigo_fallback"
+  SAIDA_FINAL="$codigo_fallback"
+  [[ -z "$status_fallback" ]] || STATUS="$status_fallback"
+  return 0
+}
+
+falhar() {
+  CODIGO_SAIDA="$1"; SAIDA_FINAL="$1"; STATUS="$2"; MOTIVO="${3:-}"
+  fallback_codex "$STATUS${MOTIVO:+:$MOTIVO}" || resultado
+  resultado
+}
 
 # Mascara segredo no stdin antes de imprimir: token com prefixo conhecido, Bearer, valor após
 # nome sensível (KEY, TOKEN, SECRET, SENHA...) e sequência opaca longa.
@@ -226,7 +260,6 @@ diretorio="$1"; prompt="$2"
 [[ -n "$prompt" && ${#prompt} -le 20000 ]] || falhar 2 entrada_invalida tarefa_invalida
 [[ "$PRAZO" =~ ^[0-9]{1,7}$ ]] || falhar 2 entrada_invalida prazo_invalido
 PRAZO=$((10#$PRAZO))
-[[ -x "$BIN" ]] || falhar 3 indisponivel binario_inexistente
 if [[ "$PERFIL" == luna ]]; then
   MODELO="${PHATI_HERMES_LUNA_MODELO:-gpt-5.6-luna}"
   PROVEDOR="${PHATI_HERMES_LUNA_PROVEDOR:-openai-codex}"
@@ -237,6 +270,7 @@ fi
 
 alvo="$(realpath -e -- "$diretorio" 2>/dev/null)" || falhar 2 entrada_invalida diretorio_invalido
 [[ -d "$alvo" ]] || falhar 2 entrada_invalida diretorio_invalido
+[[ -x "$BIN" ]] || falhar 3 indisponivel binario_inexistente
 
 # O pico vale para o DeepSeek, seja pelo wrapper Hermes ou pelo fallback direto; Luna não
 # tem janela de pico. A checagem roda antes da trava para não ocupar o diretório.
@@ -395,8 +429,16 @@ if [[ -n "$PENDENTE" ]]; then
   printf 'aprovacao_pendente: %s\n' "${PENDENTE#*: }"
   STATUS='aprovacao'; SAIDA_FINAL=8; MOTIVO='aprovacao_pendente'; resultado
 fi
+if { (( CODIGO_SAIDA != 0 )) && grep -Eiq 'protected[[:space:]_-]*file|tool[[:space:]_-]*approval|approval[[:space:]_-]*(required|blocked)|file[[:space:]_-]*blocked' "$SAIDA_FILE" "$ERRO_FILE" 2>/dev/null; } \
+  || grep -Fxq 'BLOCKED' "$SAIDA_FILE" "$ERRO_FILE" 2>/dev/null; then
+  STATUS='falha'; SAIDA_FINAL=1; MOTIVO='bloqueio_protected_tool_approval'
+  fallback_codex "$MOTIVO" || resultado
+  resultado
+fi
 if [[ "$CODIGO_SAIDA" -eq 124 || "$CODIGO_SAIDA" -eq 137 ]]; then
-  STATUS='timeout'; SAIDA_FINAL=6
+  STATUS='timeout'; SAIDA_FINAL=6; MOTIVO='prazo_excedido'
+elif [[ "$CODIGO_SAIDA" -eq 130 || "$CODIGO_SAIDA" -eq 143 ]]; then
+  STATUS='cancelado'; SAIDA_FINAL="$CODIGO_SAIDA"
 elif [[ "$CODIGO_SAIDA" -eq 0 ]]; then
   if [[ -s "$SAIDA_FILE" ]]; then
     STATUS='concluido'; SAIDA_FINAL=0
@@ -413,4 +455,5 @@ else
   # erro_execucao sem diagnóstico era opaco: o stderr ficava só no TEMP_DIR, apagado no EXIT.
   if [[ "$MOTIVO" == erro_execucao ]]; then diagnostico_erro; fi
 fi
+fallback_codex "$STATUS${MOTIVO:+:$MOTIVO}" || true
 resultado

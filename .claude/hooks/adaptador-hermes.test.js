@@ -410,7 +410,7 @@ test('Bot B não escreve em ~/.local/bin (PATH do Bot B): write_file e patch sã
     const alvo = path.join(os.homedir(), '.local', 'bin', 'claude');
     const escrita = decidir(hermes('write_file', { path: alvo, content: '#!/bin/sh\n' }), { settingsPath: SETTINGS_REAL, bancoPath });
     assert.equal(escrita?.action, 'block');
-    assert.match(escrita.message, /regra deny de \.claude\/settings\.json/);
+    assert.match(escrita.message, /delegar-executor-gate/);
     const patch = decidir(hermes('patch', { path: alvo, old_string: 'a', new_string: 'b' }), { settingsPath: SETTINGS_REAL, bancoPath });
     assert.equal(patch?.action, 'block');
   });
