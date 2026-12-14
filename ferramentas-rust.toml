@@ -1,0 +1,15 @@
+# Versões fixas das ferramentas Rust do phati (spec 019, T1.4; plan.md §"Ferramental de qualidade (R6)").
+# Instalação: cargo install --locked --version <versão> <nome> (sqlx-cli com --no-default-features --features rustls,postgres).
+# O CI instala por este arquivo. Atualizar só com decisão registrada no Portão (AGENTS.md, regra zero-c).
+# Toolchain do compilador fica em rust-toolchain.toml; o componente llvm-tools-preview vem com `rustup component add llvm-tools-preview`.
+
+[ferramentas]
+cargo-nextest = "0.9.152"
+cargo-llvm-cov = "0.9.4"
+cargo-deny = "0.22.3"
+cargo-audit = "0.23.0"
+# instalado no CI com o primeiro crate de banco
+sqlx-cli = "0.9.1"
+
+# wasm-bindgen-cli 0.2.130 (crates.io, max_stable_version) entra com o primeiro crate wasm (fatia web), não nesta fase.
+# A ferramenta de complexidade cognitiva (T1.6) entra quando for escolhida pelo Portão.

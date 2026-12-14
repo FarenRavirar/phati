@@ -1,0 +1,7 @@
+[Unit]
+Description=Varre PRs e agenda revisão do CodeRabbit
+
+[Service]
+Type=oneshot
+WorkingDirectory=__PHATI_ROOT__
+ExecStart=/usr/bin/env node __PHATI_ROOT__/scripts/coderabbit-revisao.js --varrer

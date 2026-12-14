@@ -1,0 +1,4 @@
+# Toolchain Rust fixada (spec 019, T1.1). Instalada pelo rustup oficial; atualizar só por decisão registrada.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy", "rust-analyzer"]
