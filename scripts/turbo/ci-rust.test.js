@@ -10,6 +10,9 @@ const path = require('node:path');
 const RAIZ = path.resolve(__dirname, '..', '..');
 const CI = path.join(RAIZ, '.github', 'workflows', 'ci.yml');
 const FERRAMENTAS = path.join(RAIZ, 'ferramentas-rust.toml');
+const AUDIT = path.join(RAIZ, '.cargo', 'audit.toml');
+const DENY = path.join(RAIZ, 'deny.toml');
+const CLIPPY = path.join(RAIZ, 'clippy.toml');
 
 // Comandos que o job rust tem de rodar, na ordem em que aparecem no job.
 const PASSOS_OBRIGATORIOS = [
@@ -74,6 +77,19 @@ test('ci: o job rust existe, roda em ubuntu-24.04 e tem tempo máximo', () => {
   assert.ok(JOB_RUST, 'job rust não encontrado no ci.yml');
   assert.match(JOB_RUST, /\n {4}runs-on: ubuntu-24\.04\n/);
   assert.match(JOB_RUST, /\n {4}timeout-minutes: \d+\n/);
+});
+
+test('políticas Rust permanecem fechadas e com os limites decididos', () => {
+  const audit = fs.readFileSync(AUDIT, 'utf8');
+  const deny = fs.readFileSync(DENY, 'utf8');
+  const clippy = fs.readFileSync(CLIPPY, 'utf8');
+  assert.match(audit, /\[output\][\s\S]*deny\s*=\s*\["warnings"\]/);
+  assert.match(deny, /\[advisories\][\s\S]*ignore\s*=\s*\[\]/);
+  assert.match(deny, /wildcards\s*=\s*"deny"/);
+  assert.match(deny, /unknown-registry\s*=\s*"deny"/);
+  assert.match(deny, /unknown-git\s*=\s*"deny"/);
+  assert.match(clippy, /excessive-nesting-threshold\s*=\s*4/);
+  assert.match(clippy, /too-many-lines-threshold\s*=\s*60/);
 });
 
 test('ci: o job rust roda todos os passos obrigatórios, na ordem', () => {

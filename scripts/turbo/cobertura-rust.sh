@@ -13,6 +13,9 @@ PISO=90
 LCOV="${1:-$RAIZ/target/cobertura-rust/lcov.info}"
 LCOV_PRONTO="${PHATI_LCOV_RUST:-}"
 CARGO="${PHATI_CARGO:-cargo}"
+if [[ "$LCOV" != /* ]]; then
+  LCOV="$PWD/$LCOV"
+fi
 
 if [[ -n "$LCOV_PRONTO" ]]; then
   if [[ ! -f "$LCOV_PRONTO" ]]; then

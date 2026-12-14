@@ -80,7 +80,8 @@
       "env": [
         "PHATI_PYTHON",
         "PHATI_PYRIGHT",
-        "PHATI_TIPOS_RUST"
+        "PHATI_TIPOS_RUST",
+        "PHATI_CARGO"
       ]
     },
     "testes:node": {

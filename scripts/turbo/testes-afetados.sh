@@ -133,6 +133,12 @@ if (( ${#crates[@]} > 0 )); then
     echo "cargo metadata falhou: não há escopo Rust seguro local; rode no CI da PR" >&2
     exit 2
   fi
+  for crate in "${crates[@]}"; do
+    if [[ "$crate" != "*" ]] && ! grep -Fxq "$crate" <<<"$pacotes_txt"; then
+      echo "crate alterado sem pacote no workspace: $crate" >&2
+      exit 2
+    fi
+  done
   while IFS= read -r pacote; do
     [[ -n "$pacote" ]] && rust+=("$pacote")
   done <<<"$pacotes_txt"

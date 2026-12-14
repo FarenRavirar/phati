@@ -8,6 +8,9 @@
 // adição (AM), senão um rename alterado sairia como R e escaparia da checagem. rc 1 e 2 bloqueiam; rc 3 passa com aviso
 // (marcador de caminho antigo: exige parada do site e aprovação do mantenedor). python3 ausente bloqueia (falha fechada).
 // Sem migração no commit, sai 0 sem chamar o python.
+//
+// Migração SQL do sqlx (spec 019 T1.10): `crates/<c>/migrations/*.sql`. Migração SQL já existente e modificada é recusada
+// (sqlx aplicada é imutável: cria-se outra no lugar).
 
 const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -15,153 +18,196 @@ const os = require('node:os');
 const path = require('node:path');
 
 const MIGRACAO = /^servidor\/[^/]+\/migrations\/[0-9][^/]*\.py$/;
-// Migração SQL do sqlx (spec 019 T1.10): `crates/<c>/migrations/*.sql`. Não é python: a barreira lê o texto do índice.
 const MIGRACAO_SQL = /^crates\/[^/]+\/migrations\/[^/]+\.sql$/;
-const MARCADOR_SQL = "-- bluegreen: incompativel-por-design";
-// Padrões destrutivos, em SQL maiúsculo sem comentário. Ordem e nome viram a mensagem.
+const MARCADOR_SQL = '-- bluegreen: incompativel-por-design';
+// Padrões destrutivos, procurados no texto CRU do SQL (comentário, string e corpo $$ incluídos: na dúvida, reprova).
+// Quem precisa de uma instrução destrutiva usa o marcador no cabeçalho do arquivo (ver `cabecalhoIsenta`).
 const PADROES_SQL = [
-  [/\bDROP\s+TABLE\b/, "DROP TABLE"],
-  [/\bDROP\s+COLUMN\b/, "DROP COLUMN"],
-  [/\bDROP\s+SCHEMA\b/, "DROP SCHEMA"],
-  [/\bDROP\s+TYPE\b/, "DROP TYPE"],
-  [/\bDROP\s+FUNCTION\b/, "DROP FUNCTION"],
-  [/\bDROP\s+MATERIALIZED\s+VIEW\b/, "DROP MATERIALIZED VIEW"],
-  [/\bDROP\s+SEQUENCE\b/, "DROP SEQUENCE"],
-  [/\bDROP\s+EXTENSION\b/, "DROP EXTENSION"],
-  [/\bDROP\s+DOMAIN\b/, "DROP DOMAIN"],
-  [/\bDROP\s+ROLE\b/, "DROP ROLE"],
-  [/\bDROP\s+DATABASE\b/, "DROP DATABASE"],
-  [/\bDELETE\s+FROM\b/, "DELETE FROM"],
-  [/\bTRUNCATE\b/, "TRUNCATE"],
-  [/\bRENAME\b/, "RENAME"],
-  [/\bALTER\s+(?:COLUMN\s+)?\S+\s+(?:SET\s+DATA\s+)?TYPE\b/, "ALTER COLUMN ... TYPE"],
-  [/\bDROP\s+POLICY\b/, "DROP POLICY"],
+  [/\bDROP\s+TABLE\b/, 'DROP TABLE'],
+  [/\bDROP\s+COLUMN\b/, 'DROP COLUMN'],
+  [/\bDROP\s+SCHEMA\b/, 'DROP SCHEMA'],
+  [/\bDROP\s+TYPE\b/, 'DROP TYPE'],
+  [/\bDROP\s+FUNCTION\b/, 'DROP FUNCTION'],
+  [/\bDROP\s+MATERIALIZED\s+VIEW\b/, 'DROP MATERIALIZED VIEW'],
+  [/\bDROP\s+SEQUENCE\b/, 'DROP SEQUENCE'],
+  [/\bDROP\s+EXTENSION\b/, 'DROP EXTENSION'],
+  [/\bDROP\s+DOMAIN\b/, 'DROP DOMAIN'],
+  [/\bDROP\s+ROLE\b/, 'DROP ROLE'],
+  [/\bDROP\s+DATABASE\b/, 'DROP DATABASE'],
+  [/\bDELETE\s+FROM\b/, 'DELETE FROM'],
+  [/\bTRUNCATE\b/, 'TRUNCATE'],
+  [/\bRENAME\b/, 'RENAME'],
+  [/\bALTER\s+(?:COLUMN\s+)?(?:"[^"]+"|\S+)\s+(?:SET\s+DATA\s+)?TYPE\b/, 'ALTER COLUMN ... TYPE'],
+  [/\bDROP\s+POLICY\b/, 'DROP POLICY'],
   // RLS é a barreira de acesso do projeto (AGENTS.md §Código): tirar a política ou desligar o RLS reprova.
-  [/\bDISABLE\s+ROW\s+LEVEL\s+SECURITY\b/, "DISABLE ROW LEVEL SECURITY"],
-  [/\bNO\s+FORCE\s+ROW\s+LEVEL\s+SECURITY\b/, "NO FORCE ROW LEVEL SECURITY"],
-  [/\bDISABLE\s+TRIGGER\b/, "DISABLE TRIGGER"],
-  [/\bDISABLE\s+RULE\b/, "DISABLE RULE"],
-  [/\bNO\s+FORCE\b(?!\s+ROW\s+LEVEL\s+SECURITY\b)/, "NO FORCE"],
+  [/\bDISABLE\s+ROW\s+LEVEL\s+SECURITY\b/, 'DISABLE ROW LEVEL SECURITY'],
+  [/\bNO\s+FORCE\s+ROW\s+LEVEL\s+SECURITY\b/, 'NO FORCE ROW LEVEL SECURITY'],
+  [/\bDISABLE\s+TRIGGER\b/, 'DISABLE TRIGGER'],
+  [/\bDISABLE\s+RULE\b/, 'DISABLE RULE'],
+  [/\bNO\s+FORCE\b(?!\s+ROW\s+LEVEL\s+SECURITY\b)/, 'NO FORCE'],
 ];
-const NAO_ANALISAVEL_SEM_FECHAMENTO = "SQL não analisável: string sem fechamento";
+// DROP seguido de um desses já é coberto por um padrão da lista acima (com nome próprio).
+const DROP_CONHECIDO = /^\s+(?:TABLE|COLUMN|SCHEMA|TYPE|FUNCTION|MATERIALIZED\s+VIEW|SEQUENCE|EXTENSION|DOMAIN|ROLE|DATABASE|POLICY)\b/i;
+// Única exceção de DROP, e só dentro de ALTER TABLE: tirar restrição, default ou NOT NULL não apaga dado.
+const DROP_PERMITIDO = /^\s+(?:CONSTRAINT|DEFAULT|NOT\s+NULL)\b/i;
+const ALTER_TABLE = /\bALTER\s+TABLE\b/i;
+const NAO_ANALISAVEL = 'SQL não analisável: string sem fechamento';
+// Coluna nova: ADD [COLUMN [IF NOT EXISTS]] nome, com nome simples ou entre aspas. Restrição (ADD CONSTRAINT, PRIMARY...) não é coluna.
+const ADD_COLUNA = /^ADD\s+(?:COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?)?(?!(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|EXCLUDE)\b)(?:"|\w)/i;
+// DEFAULT NULL não é default: a coluna continua sem valor para a versão no ar.
+const DEFAULT_REAL = /\bDEFAULT\b(?!\s+NULL\b)/i;
+const TAMANHO_MAXIMO_SAIDA = 256 * 1024 * 1024;
 
-// Separa o SQL em instruções (`;`) e devolve o código de cada uma, sem comentário de linha, sem comentário de bloco e
-// sem o conteúdo de string nem o de identificador entre aspas (vira `"x"`, com espaço trocado por `_`). Marcador
-// `-- bluegreen: incompativel-por-design` isenta a instrução em que aparece, se ela já tem código (mesmo em linha
-// anterior); fora de instrução, com o `;` na mesma linha, isenta a que esse `;` fechou; em linha própria entre
-// instruções, isenta a seguinte (pendente, zerado por qualquer `;`). shortcut: corpo `$$` (dollar quoting) não é
-// reconhecido; a instrução com ele precisa do marcador ou de reescrita.
-function instrucoesSql(conteudo) {
-  const instrucoes = [];
+// Cópia do SQL do mesmo tamanho com o conteúdo de comentário, string e identificador entre aspas trocado por espaço
+// (quebra de linha mantida, então índice e número de linha continuam valendo). Serve só à análise de ações; os padrões
+// destrutivos leem o texto cru. Corpo `$$` não é mascarado (é código para a análise). Sem fechamento de comentário de
+// bloco, string ou identificador: entra em `problemas` com o índice de abertura (falha fechada).
+function mascararSql(conteudo) {
+  const chars = conteudo.split('');
+  const apagar = (inicio, fim) => {
+    for (let k = inicio; k < fim; k += 1) if (chars[k] !== '\n') chars[k] = ' ';
+  };
   const problemas = [];
-  let codigo = "";
-  let marcada = false;
-  let pendente = false;
-  let fechadaNaLinha = null;
-  const fecha = () => {
-    instrucoes.push({ codigo, marcada });
-    codigo = "";
-    marcada = false;
-  };
-  // Primeiro código de instrução com marcador pendente: essa instrução é a isenta.
-  const iniciaCodigo = () => {
-    if (pendente && codigo.trim() === "") {
-      marcada = true;
-      pendente = false;
-    }
-  };
   let i = 0;
   while (i < conteudo.length) {
-    if (conteudo.startsWith("--", i)) {
-      const fim = conteudo.indexOf("\n", i);
-      const fimDoComentario = fim === -1 ? conteudo.length : fim;
-      if (conteudo.slice(i, fimDoComentario).includes(MARCADOR_SQL)) {
-        if (codigo.trim() !== "") marcada = true;
-        else if (fechadaNaLinha !== null) instrucoes[fechadaNaLinha].marcada = true;
-        else pendente = true;
+    if (conteudo.startsWith('--', i)) {
+      const fim = conteudo.indexOf('\n', i);
+      const limite = fim === -1 ? conteudo.length : fim;
+      apagar(i, limite);
+      i = limite;
+    } else if (conteudo.startsWith('/*', i)) {
+      let fim = conteudo.indexOf('*/', i + 2);
+      if (fim === -1) {
+        problemas.push(i);
+        fim = conteudo.length;
+      } else {
+        fim += 2;
       }
-      i = fimDoComentario;
-    } else if (conteudo.startsWith("/*", i)) {
-      const fim = conteudo.indexOf("*/", i + 2);
-      if (fim === -1) problemas.push(NAO_ANALISAVEL_SEM_FECHAMENTO);
-      codigo += " ";
-      i = fim === -1 ? conteudo.length : fim + 2;
+      apagar(i, fim);
+      i = fim;
     } else if (conteudo[i] === "'") {
-      // E-string (E'...', E sem identificador antes): a barra escapa a próxima char. Em string comum a barra é literal.
-      const eString = /(^|[^A-Za-z0-9_])[Ee]$/.test(codigo);
+      // E-string (E'...'): a barra escapa a próxima char. Em string comum a barra é literal.
+      const eString = /(^|[^A-Za-z0-9_])[Ee]$/.test(conteudo.slice(Math.max(0, i - 2), i));
       let j = i + 1;
       while (j < conteudo.length && !(conteudo[j] === "'" && conteudo[j + 1] !== "'")) {
         if (conteudo[j] === "'") j += 2;
-        else if (eString && conteudo[j] === "\\") j += 2;
+        else if (eString && conteudo[j] === '\\') j += 2;
         else j += 1;
       }
-      // Sem fechamento: falha fechada, o que sobrou dentro dela não pode passar como código.
-      if (j >= conteudo.length) problemas.push(NAO_ANALISAVEL_SEM_FECHAMENTO);
-      iniciaCodigo();
-      codigo += "''";
+      if (j >= conteudo.length) problemas.push(i);
+      apagar(i + 1, Math.min(j, conteudo.length));
       i = j + 1;
     } else if (conteudo[i] === '"') {
-      // Identificador entre aspas: o conteúdo não é comentário nem quebra o prefixo do ALTER TABLE (espaço vira `_`).
       let j = i + 1;
       while (j < conteudo.length && !(conteudo[j] === '"' && conteudo[j + 1] !== '"')) j += conteudo[j] === '"' ? 2 : 1;
-      if (j >= conteudo.length) problemas.push(NAO_ANALISAVEL_SEM_FECHAMENTO);
-      iniciaCodigo();
-      codigo += `"${conteudo.slice(i + 1, j).replace(/\s+/g, "_")}"`;
+      if (j >= conteudo.length) problemas.push(i);
+      apagar(i + 1, Math.min(j, conteudo.length));
       i = j + 1;
-    } else if (conteudo[i] === ";") {
-      fechadaNaLinha = instrucoes.length;
-      fecha();
-      pendente = false;
-      i += 1;
-    } else if (conteudo[i] === "\n") {
-      fechadaNaLinha = null;
-      codigo += " ";
-      i += 1;
     } else {
-      const c = conteudo[i];
-      if (!/\s/.test(c)) iniciaCodigo();
-      codigo += c;
       i += 1;
     }
   }
-  fecha();
-  return { instrucoes: instrucoes.filter((instrucao) => instrucao.codigo.trim() !== ""), problemas };
+  return { mascarado: chars.join(''), problemas };
 }
 
-// Ações de uma instrução: em ALTER TABLE, sem o prefixo `ALTER TABLE [IF EXISTS] [ONLY] nome`; separadas por vírgula
-// fora de parênteses. shortcut: a vírgula de tipo como numeric(10,2) é detectada pelo parêntese, não por parser SQL.
-function acoesSql(sql) {
-  const corpo = sql.replace(/^ALTER TABLE (?:IF EXISTS )?(?:ONLY )?\S+ ?/, "");
-  return corpo.split(/,(?![^(]*\))/).map((acao) => acao.trim());
+// Número da linha (1 a N) do índice `indice` no texto.
+function linhaDe(conteudo, indice) {
+  return conteudo.slice(0, indice).split('\n').length;
 }
 
-// Achados de uma migração sqlx (texto do índice), por instrução e por ação. Um DEFAULT de uma ação não isenta outra.
-function achadosSql(conteudo) {
-  const { instrucoes, problemas } = instrucoesSql(conteudo);
-  const achados = new Set(problemas);
-  for (const { codigo, marcada } of instrucoes) {
-    if (marcada) continue;
-    const sql = codigo.replace(/\s+/g, " ").trim().toUpperCase();
-    for (const [padrao, nome] of PADROES_SQL) if (padrao.test(sql)) achados.add(nome);
-    const alterTabela = /^ALTER TABLE\b/.test(sql);
-    for (const acao of acoesSql(sql)) {
-      // Qualquer DROP fora das exceções aditivas reprova, em qualquer posição da ação (DROP IDENTITY, corpo $$).
-      // Identificador entre aspas não conta: já vem como "x" no codigo e é removido aqui.
-      const semAspas = acao.replace(/"[^"]*"/g, '""');
-      const restante = alterTabela ? semAspas.replace(/\bDROP (?:CONSTRAINT|DEFAULT|NOT NULL)\b/g, '') : semAspas;
-      if (/\bDROP\b/.test(restante)) {
-        const dropConhecido = /\bDROP\s+(?:TABLE|COLUMN|SCHEMA|TYPE|FUNCTION|MATERIALIZED\s+VIEW|SEQUENCE|EXTENSION|DOMAIN|ROLE|DATABASE|POLICY)\b/.test(acao);
-        if (!dropConhecido) achados.add(alterTabela ? "DROP COLUMN" : "DROP");
-      }
-      if (/\bSET NOT NULL\b/.test(acao) && !/\bDEFAULT\b/.test(acao)) achados.add("SET NOT NULL sem DEFAULT");
-      // Coluna nova obrigatória sem default quebra a versão no ar (AGENTS.md §Código: coluna nula ou com default).
-      if (ADD_COLUNA.test(acao) && /\bNOT NULL\b/.test(acao) && !/\bDEFAULT\b/.test(acao)) achados.add("ADD COLUMN NOT NULL sem DEFAULT");
+// Marcador isenta a migração inteira, mas só como linha de comentário no cabeçalho: antes de qualquer SQL.
+function cabecalhoIsenta(conteudo) {
+  for (const linha of conteudo.split('\n')) {
+    const texto = linha.trim();
+    if (texto === '') continue;
+    if (!texto.startsWith('--')) return false;
+    if (texto.startsWith(MARCADOR_SQL)) return true;
+  }
+  return false;
+}
+
+// Divide as ações de ALTER TABLE por vírgula fora de parênteses (`numeric(10,2)` não divide).
+function dividirAcoes(texto) {
+  const acoes = [];
+  let profundidade = 0;
+  let inicio = 0;
+  for (let k = 0; k < texto.length; k += 1) {
+    const c = texto[k];
+    if (c === '(') profundidade += 1;
+    else if (c === ')') profundidade = Math.max(0, profundidade - 1);
+    else if (c === ',' && profundidade === 0) {
+      acoes.push({ texto: texto.slice(inicio, k), inicio });
+      inicio = k + 1;
     }
   }
-  return [...achados];
+  acoes.push({ texto: texto.slice(inicio), inicio });
+  return acoes;
 }
-const ADD_COLUNA = /\bADD\s+(?:COLUMN\s+)?(?!(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|EXCLUDE)\b)\w/;
-const TAMANHO_MAXIMO_SAIDA = 256 * 1024 * 1024;
+
+// Só o texto fora de parênteses: `CHECK (x IS NOT NULL)` e `numeric(10,2)` não contam como NOT NULL ou DEFAULT da coluna.
+function nivelZero(texto) {
+  let profundidade = 0;
+  let saida = '';
+  for (const c of texto) {
+    if (c === '(') {
+      profundidade += 1;
+      saida += ' ';
+    } else if (c === ')') {
+      profundidade = Math.max(0, profundidade - 1);
+      saida += ' ';
+    } else {
+      saida += profundidade === 0 ? c : ' ';
+    }
+  }
+  return saida;
+}
+
+// Achados de uma migração sqlx: `[{ nome, linha }]`, uma entrada por nome (a primeira ocorrência). Marcador no cabeçalho
+// isenta o arquivo todo; fora disso, nada é isento (falha fechada).
+function achadosSqlComLinha(conteudo) {
+  if (cabecalhoIsenta(conteudo)) return [];
+  const { mascarado, problemas } = mascararSql(conteudo);
+  const achados = new Map();
+  const registrar = (nome, indice) => {
+    if (!achados.has(nome)) achados.set(nome, linhaDe(conteudo, indice));
+  };
+  for (const indice of problemas) registrar(NAO_ANALISAVEL, indice);
+  for (const texto of [conteudo, mascarado]) {
+    for (const [padrao, nome] of PADROES_SQL) {
+      for (const m of texto.matchAll(new RegExp(padrao.source, 'gi'))) registrar(nome, m.index);
+    }
+  }
+  for (const m of conteudo.matchAll(/\bDROP\b/gi)) {
+    const depois = conteudo.slice(m.index + 'DROP'.length);
+    if (DROP_CONHECIDO.test(depois) || DROP_CONHECIDO.test(depois.replace(/\/\*[\s\S]*?\*\//g, ' '))) continue;
+    const inicio = conteudo.lastIndexOf(';', m.index) + 1;
+    const emAlter = ALTER_TABLE.test(mascarado.slice(inicio, m.index));
+    if (emAlter && DROP_PERMITIDO.test(depois)) continue;
+    registrar(emAlter ? 'DROP COLUMN' : 'DROP', m.index);
+  }
+  for (const m of mascarado.matchAll(/\bALTER\s+TABLE\b/gi)) {
+    // Vai até o `;` seguinte: ALTER TABLE dentro de corpo $$ também é analisado.
+    const fim = mascarado.indexOf(';', m.index);
+    const instrucao = mascarado.slice(m.index, fim === -1 ? mascarado.length : fim);
+    const identificador = '(?:"[^"]*"|[^\\s,;().]+)';
+    const prefixo = new RegExp(`^ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?${identificador}(?:\\s*\\.\\s*${identificador})*\\s*`, 'i').exec(instrucao);
+    const corpo = prefixo ? prefixo[0].length : 'ALTER TABLE'.length;
+    for (const acao of dividirAcoes(instrucao.slice(corpo))) {
+      const plano = nivelZero(acao.texto).trim();
+      const indice = m.index + corpo + acao.inicio + (acao.texto.length - acao.texto.trimStart().length);
+      if (ADD_COLUNA.test(plano) && /\bNOT\s+NULL\b/i.test(plano) && !DEFAULT_REAL.test(plano)) {
+        registrar('ADD COLUMN NOT NULL sem DEFAULT', indice);
+      }
+      if (/\bSET\s+NOT\s+NULL\b/i.test(plano) && !DEFAULT_REAL.test(plano)) registrar('SET NOT NULL sem DEFAULT', indice);
+    }
+  }
+  return [...achados].map(([nome, linha]) => ({ nome, linha }));
+}
+
+// Só os nomes (sem linha), para quem compara o conjunto de achados.
+function achadosSql(conteudo) {
+  return achadosSqlComLinha(conteudo).map(({ nome }) => nome);
+}
 
 function ehMigracao(caminho) {
   return MIGRACAO.test(caminho.replace(/\\/g, '/'));
@@ -188,6 +234,15 @@ function git(argumentos, cwd, codificacao) {
 
 function listar(cwd, argumentos) {
   return git(argumentos, cwd, 'utf8').split('\0').filter(Boolean);
+}
+
+function existeRef(raiz, ref) {
+  try {
+    git(['rev-parse', '--verify', `${ref}^{commit}`], raiz, 'utf8');
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 // Copia para um diretório temporário só as migrações `alvos`, como estão no índice, e roda o verificador sobre elas.
@@ -218,17 +273,30 @@ function verificarNoIndice(raiz, alvos, python) {
 // Só SQL: a parte python (compat_migracao) segue no pré-commit, que lê o índice.
 function principal(python = 'python3', base = null) {
   const raiz = git(['rev-parse', '--show-toplevel'], process.cwd(), 'utf8').trim();
-  const alterados = base
-    ? listar(raiz, ['diff', '--name-only', '--no-renames', '--diff-filter=AM', '-z', `${base}...HEAD`])
-    : listar(raiz, ['diff', '--cached', '--name-only', '--no-renames', '--diff-filter=AM', '-z']);
+  const baseMesclada = base || process.env.PHATI_BASE || 'origin/dev';
+  const comparaComBase = Boolean(base) || existeRef(raiz, baseMesclada);
+  const diferenca = (filtro) => (base
+    ? listar(raiz, ['diff', '--name-only', '--no-renames', `--diff-filter=${filtro}`, '-z', `${baseMesclada}...HEAD`])
+    : comparaComBase
+      ? listar(raiz, ['diff', '--cached', '--merge-base', baseMesclada, '--name-only', '--no-renames', `--diff-filter=${filtro}`, '-z'])
+      : listar(raiz, ['diff', '--cached', '--name-only', '--no-renames', `--diff-filter=${filtro}`, '-z']));
+  const alterados = diferenca('AM');
+  const imutaveisSql = [...diferenca('M'), ...diferenca('D')].filter((c) => MIGRACAO_SQL.test(c.replace(/\\/g, '/')));
+  if (imutaveisSql.length > 0) {
+    process.stderr.write('COMMIT BLOQUEADO: migração SQL já existente foi modificada, apagada ou renomeada. Migração do sqlx aplicada é imutável: crie outra migração no lugar (AGENTS.md §Código).\n');
+    for (const arquivo of imutaveisSql) process.stderr.write(`  ${arquivo}\n`);
+    return 1;
+  }
   const prefixo = base ? 'HEAD:' : ':';
   const sql = alterados.filter((c) => MIGRACAO_SQL.test(c.replace(/\\/g, '/')));
   const sqlComProblema = sql
-    .map((arquivo) => ({ arquivo, achados: achadosSql(git(['show', `${prefixo}${arquivo}`], raiz, 'utf8')) }))
+    .map((arquivo) => ({ arquivo, achados: achadosSqlComLinha(git(['show', `${prefixo}${arquivo}`], raiz, 'utf8')) }))
     .filter((r) => r.achados.length > 0);
   if (sqlComProblema.length > 0) {
-    process.stderr.write('COMMIT BLOQUEADO: migração SQL destrutiva (AGENTS.md §Código). Torne-a aditiva ou marque a instrução com "' + MARCADOR_SQL + '" e aprovação do mantenedor.\n');
-    for (const r of sqlComProblema) process.stderr.write(`  ${r.arquivo}: ${[...new Set(r.achados)].join(", ")}\n`);
+    process.stderr.write(`COMMIT BLOQUEADO: migração SQL destrutiva (AGENTS.md §Código). Torne-a aditiva ou marque o cabeçalho do arquivo com "${MARCADOR_SQL}" e aprovação do mantenedor.\n`);
+    for (const r of sqlComProblema) {
+      process.stderr.write(`  ${r.arquivo}: ${r.achados.map(({ nome, linha }) => `${nome} (linha ${linha})`).join(', ')}\n`);
+    }
     return 1;
   }
   if (base) return 0;
@@ -253,4 +321,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { ehMigracao, decidir, principal, achadosSql, MIGRACAO_SQL };
+module.exports = { ehMigracao, decidir, principal, achadosSql, achadosSqlComLinha, MIGRACAO_SQL };

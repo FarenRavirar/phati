@@ -1441,6 +1441,11 @@ test('turbo.json repassa ao runner toda PHATI_TESTES_* que o limites.js lê', ()
   }
 });
 
+test('turbo.json repassa PHATI_CARGO à tarefa de tipos Rust', () => {
+  const tarefa = JSON.parse(fs.readFileSync(path.join(RAIZ, 'turbo.json'), 'utf8')).tasks.tipos;
+  assert.ok(tarefa.env.includes('PHATI_CARGO'), 'tipos sem PHATI_CARGO no env do turbo.json');
+});
+
 // ---- Rust no que mudou (spec 019, T1.9): cargo falso com o metadata do workspace num arquivo e log das chamadas. ----
 
 const METADATA_RUST = JSON.stringify({
@@ -1524,6 +1529,23 @@ test('afetados rust: .rs sem cfg(test) passa quando o crate tem tests/, e .rs de
 
 test('afetados rust: crate alterado sem pacote no workspace recusa com rc 2', () => {
   const pasta = repoAfetados(BASE_RUST, { 'crates/fantasma/src/lib.rs': '#[cfg(test)]\nmod tests {}\n' });
+  const ambiente = ambienteRust();
+  try {
+    const r = executarRust(pasta, ambiente);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /crate alterado sem pacote no workspace: fantasma/);
+    assert.ok(!linhasLog(ambiente).some((l) => l.includes('nextest')));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust: crate real junto com crate fantasma recusa antes de rodar qualquer crate', () => {
+  const pasta = repoAfetados(BASE_RUST, {
+    'crates/dominio/src/lib.rs': 'pub fn y() {}\n#[cfg(test)]\nmod tests {}\n',
+    'crates/fantasma/src/lib.rs': '#[cfg(test)]\nmod tests {}\n',
+  });
   const ambiente = ambienteRust();
   try {
     const r = executarRust(pasta, ambiente);

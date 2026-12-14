@@ -306,6 +306,42 @@ test('#[cfg(test)] só em comentário de linha ou de bloco não conta como teste
   assert.equal(verificar({ caminhos: ['crates/dominio/src/lib.rs'], rastreados: ['crates/dominio/src/lib.rs'], conteudo: () => bloco }).length, 1);
 });
 
+test('#[cfg(test)] dentro de string, raw string, char literal ou comentário aninhado não conta', () => {
+  const casos = [
+    'pub fn f() { let x = "#[cfg(test)] // não é teste"; }\n',
+    'pub fn f() { let x = r###"#[cfg(test)] // não é teste"###; }\n',
+    "pub fn f() { let x = '#'; let y = '\"'; } // #[cfg(test)]\n",
+    '/* externo /* interno #[cfg(test)] */ ainda comentário */\npub fn f() {}\n',
+  ];
+  for (const conteudo of casos) {
+    assert.equal(verificar({ caminhos: ['crates/dominio/src/lib.rs'], rastreados: ['crates/dominio/src/lib.rs'], conteudo: () => conteudo }).length, 1);
+  }
+});
+
+test('byte string comum respeita escape, e não engole cfg(test) depois dela', () => {
+  const q = 'const Q: &[u8] = b"\\\"";\n#[cfg(test)]\nmod tests {}\n';
+  const comCfgDentro = 'const texto = b"x\\\"#[cfg(test)]";\n';
+  assert.deepEqual(verificar({
+    caminhos: ['crates/dominio/src/lib.rs'],
+    rastreados: ['crates/dominio/src/lib.rs'],
+    conteudo: () => q,
+  }), []);
+  assert.deepEqual(verificar({
+    caminhos: ['crates/dominio/src/lib.rs'],
+    rastreados: ['crates/dominio/src/lib.rs'],
+    conteudo: () => comCfgDentro,
+  }), [{ arquivo: 'crates/dominio/src/lib.rs', par: '#[cfg(test)] no arquivo ou tests/ em crates/dominio' }]);
+});
+
+test('lifetime não apaga o restante do Rust e raw string sem # não apaga código', () => {
+  const conteudo = [
+    "fn f<'a>(valor: &'a str) -> &'a str { valor }",
+    'fn caminho() { let valor = r"C:\\\\#[cfg(test)]"; let _ = valor; }',
+    '#[cfg(test)]\nmod tests {}',
+  ].join('\n');
+  assert.deepEqual(verificar({ caminhos: ['crates/dominio/src/lib.rs'], rastreados: ['crates/dominio/src/lib.rs'], conteudo: () => conteudo }), []);
+});
+
 test('#[cfg(test)] real depois de um comentário com o mesmo texto conta', () => {
   const conteudo = '// antes: #[cfg(test)] citado\n#[cfg(test)]\nmod tests {}\n';
   assert.deepEqual(verificar({ caminhos: ['crates/dominio/src/lib.rs'], rastreados: ['crates/dominio/src/lib.rs'], conteudo: () => conteudo }), []);

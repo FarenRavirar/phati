@@ -54,28 +54,61 @@ function ehRustQueExigePar(caminho) {
   return RUST_DE_CRATE.test(caminho) && !/^crates\/[^/]+\/tests\//.test(caminho);
 }
 
-// Texto do Rust sem comentário de linha (`//`) nem de bloco (`/* */`), para `#[cfg(test)]` citado em comentário não contar.
-// Strings "..." são preservadas (um `//` dentro de string não é comentário). shortcut: literais de char e raw strings
-// (r"...") não são reconhecidos; um `//` dentro deles pode apagar código depois dele, e o teste do crate já cobre o caso comum.
+// Texto do Rust sem comentários, strings, literais de char e raw strings, para `#[cfg(test)]` citado neles não contar.
 function semComentariosRust(texto) {
   let saida = '';
   let i = 0;
+  const fimCharLiteral = (inicio) => {
+    let fim = inicio + 1;
+    if (texto[fim] === '\\') fim += 2;
+    else if (texto[fim] && texto[fim] !== '\n' && texto[fim] !== '\r' && texto[fim] !== "'") fim += 1;
+    else return null;
+    return texto[fim] === "'" ? fim + 1 : null;
+  };
+  const copiaEspacos = (fim) => {
+    saida += texto.slice(i, fim).replace(/[^\n]/g, ' ');
+    i = fim;
+  };
   while (i < texto.length) {
     if (texto.startsWith('//', i)) {
       const fim = texto.indexOf('\n', i);
-      i = fim === -1 ? texto.length : fim;
+      copiaEspacos(fim === -1 ? texto.length : fim);
     } else if (texto.startsWith('/*', i)) {
-      const fim = texto.indexOf('*/', i + 2);
-      saida += ' ';
-      i = fim === -1 ? texto.length : fim + 2;
-    } else if (texto[i] === '"') {
-      let j = i + 1;
-      while (j < texto.length && texto[j] !== '"') j += texto[j] === '\\' ? 2 : 1;
-      saida += texto.slice(i, j + 1);
-      i = j + 1;
+      let profundidade = 1;
+      let fim = i + 2;
+      while (fim < texto.length && profundidade > 0) {
+        if (texto.startsWith('/*', fim)) { profundidade += 1; fim += 2; }
+        else if (texto.startsWith('*/', fim)) { profundidade -= 1; fim += 2; }
+        else fim += 1;
+      }
+      copiaEspacos(fim);
     } else {
-      saida += texto[i];
-      i += 1;
+      const cru = /^(?:br|r|cr)(#+)?"/.exec(texto.slice(i));
+      if (cru) {
+        const fimMarcador = `"${cru[1] || ''}`;
+        const fim = texto.indexOf(fimMarcador, i + cru[0].length);
+        copiaEspacos(fim === -1 ? texto.length : fim + fimMarcador.length);
+      } else if (texto[i] === '"' || texto[i] === "'") {
+        const fim = texto[i] === "'" ? fimCharLiteral(i) : null;
+        if (texto[i] === '"' || fim !== null) {
+          const aspas = texto[i];
+          let j = fim || i + 1;
+          if (fim === null) {
+            while (j < texto.length) {
+              if (texto[j] === '\\') j += 2;
+              else if (texto[j] === aspas) { j += 1; break; }
+              else j += 1;
+            }
+          }
+          copiaEspacos(j);
+        } else {
+          saida += texto[i];
+          i += 1;
+        }
+      } else {
+        saida += texto[i];
+        i += 1;
+      }
     }
   }
   return saida;

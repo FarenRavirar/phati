@@ -104,3 +104,18 @@ test('cobertura-rust.sh sem PHATI_LCOV_RUST (variável vazia conta como ausente)
   assert.equal(linhas[0], `cargo llvm-cov nextest --workspace --lcov --output-path ${lcov}`);
   assert.equal(linhas.length, 2);
 });
+
+test('cobertura-rust.sh resolve caminho LCOV relativo ao diretório atual', (t) => {
+  const pasta = pastaTemporaria(t);
+  const relativo = 'lcov-relativo.info';
+  const log = path.join(pasta, 'log-relativo.txt');
+  const cargo = falso(pasta, 'cargo-relativo', 0);
+  const diff = falso(pasta, 'diff-cover-relativo', 0);
+  const r = spawnSync(BASH, [SCRIPT, relativo], {
+    cwd: pasta,
+    encoding: 'utf8',
+    env: { ...process.env, PHATI_BASE: 'origin/dev', PHATI_LCOV_RUST: '', PHATI_CARGO: cargo, PHATI_DIFF_COVER: diff, FAKE_LOG: log },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(fs.readFileSync(log, 'utf8'), /--output-path \/tmp\/turbo-cobertura-rust-[^/]+\/lcov-relativo\.info/);
+});
