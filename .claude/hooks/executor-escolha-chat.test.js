@@ -51,8 +51,7 @@ test('cada rótulo da pergunta de escolha grava o padrão correspondente', () =>
   const casos = [
     ['Haiku (Recomendado)', 'haiku'],
     ['DeepSeek', 'deepseek'],
-    ['Gemini PH', 'gemini-ph'],
-    ['Gemini Tati', 'gemini-tati'],
+    ['Luna', 'luna'],
   ];
   for (const [rotulo, padrao] of casos) {
     const home = homeTemp();
@@ -63,10 +62,25 @@ test('cada rótulo da pergunta de escolha grava o padrão correspondente', () =>
   }
 });
 
+test('Gemini sozinho não grava padrão; a segunda pergunta grava a conta escolhida', () => {
+  for (const [conta, padrao] of [['PH', 'gemini-ph'], ['Tati', 'gemini-tati']]) {
+    const home = homeTemp();
+    const primeira = rodar(respostaEscolha(PERGUNTA, 'Gemini'), home);
+    assert.equal(primeira.status, 0, primeira.stderr);
+    assert.equal(lerPadrao(home), null, '"Gemini" sozinho não decide a conta');
+
+    const segunda = rodar(respostaEscolha('Qual conta Gemini usar neste chat?', conta), home);
+    assert.equal(segunda.status, 0, segunda.stderr);
+    assert.equal(lerPadrao(home), padrao, conta);
+  }
+});
+
 test('resposta fora dos rótulos não grava padrão', () => {
   const home = homeTemp();
   rodar(respostaEscolha(PERGUNTA, 'Codex'), home);
   rodar(respostaEscolha(PERGUNTA, 'haiku'), home);
+  rodar(respostaEscolha(PERGUNTA, 'Gemini PH'), home);
+  rodar(respostaEscolha('Qual conta Gemini usar neste chat?', 'Gemini'), home);
   assert.equal(lerPadrao(home), null);
 });
 

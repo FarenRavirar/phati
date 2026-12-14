@@ -374,3 +374,55 @@ test('relatorioHandback: transcript ilegível lança erro na própria função',
   const { relatorioHandback } = require('./revisor-registro-stop.js');
   assert.throws(() => relatorioHandback(path.join(os.tmpdir(), 'nao-existe-rrs.jsonl')), /ENOENT/);
 });
+
+// Registro por delta (scripts/revisao-delta.js): gravado ao fim de toda revisão com as skills carregadas.
+const { lerRegistro, treeAtual } = require(path.join(__dirname, '..', '..', 'scripts', 'revisao-delta.js'));
+
+test('registro por delta (feliz): revisão aprovada grava ultima-revisao.json com a árvore do stage', () => {
+  comWorktree(({ base, wt, transcript }) => {
+    const v = decidir({ agent_type: AGENTE_TESTE, cwd: base, agent_transcript_path: transcript, last_assistant_message: `repositorio: ${wt}\nbloqueantes: 0` });
+    assert.equal(v.acao, 'registrado', v.motivo);
+    const reg = lerRegistro(wt);
+    assert.ok(reg, 'registro ausente');
+    assert.equal(reg.tree, treeAtual(wt).tree);
+    assert.deepEqual(reg.achadosAbertos, []);
+    assert.equal(reg.revisaoCompleta, false);
+  });
+});
+
+test('registro por delta (infeliz): revisão bloqueada grava o registro com o achado aberto e não grava marcador', () => {
+  comWorktree(({ base, wt, transcript }) => {
+    const msg = `achado: a.txt:1 | sharp-edges | erro de uso | bloqueante: sim\nrepositorio: ${wt}\nbloqueantes: 1`;
+    const v = decidir({ agent_type: AGENTE_TESTE, cwd: base, agent_transcript_path: transcript, last_assistant_message: msg });
+    assert.equal(v.acao, 'nao-registrar');
+    assert.match(v.motivo, /achados abertos: a\.txt/);
+    const reg = lerRegistro(wt);
+    assert.deepEqual(reg.achadosAbertos.map((a) => a.arquivo), ['a.txt']);
+    assert.equal(verificar(wt).ok, false);
+  });
+});
+
+test('registro por delta (infeliz): achado aberto de arquivo que mudou, não declarado corrigido, não libera mesmo com bloqueantes 0', () => {
+  comWorktree(({ base, wt, transcript }) => {
+    const bloqueada = `achado: a.txt:1 | sharp-edges | erro | bloqueante: sim\nrepositorio: ${wt}\nbloqueantes: 1`;
+    decidir({ agent_type: AGENTE_TESTE, cwd: base, agent_transcript_path: transcript, last_assistant_message: bloqueada });
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'dois\n');
+    gitEm(wt, ['add', 'a.txt']);
+    const v = decidir({ agent_type: AGENTE_TESTE, cwd: base, agent_transcript_path: transcript, last_assistant_message: `repositorio: ${wt}\nbloqueantes: 0` });
+    assert.equal(v.acao, 'nao-registrar');
+    assert.match(v.motivo, /achados abertos: a\.txt/);
+    assert.equal(verificar(wt).ok, false);
+  });
+});
+
+test('registro por delta (feliz): achado aberto declarado corrigido libera a aprovação no delta', () => {
+  comWorktree(({ base, wt, transcript }) => {
+    const bloqueada = `achado: a.txt:1 | sharp-edges | erro | bloqueante: sim\nrepositorio: ${wt}\nbloqueantes: 1`;
+    decidir({ agent_type: AGENTE_TESTE, cwd: base, agent_transcript_path: transcript, last_assistant_message: bloqueada });
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'dois\n');
+    gitEm(wt, ['add', 'a.txt']);
+    const v = decidir({ agent_type: AGENTE_TESTE, cwd: base, agent_transcript_path: transcript, last_assistant_message: `corrigido: a.txt\nrepositorio: ${wt}\nbloqueantes: 0` });
+    assert.equal(v.acao, 'registrado', v.motivo);
+    assert.equal(verificar(wt).ok, true);
+  });
+});

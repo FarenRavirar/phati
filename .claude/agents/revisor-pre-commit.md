@@ -14,7 +14,9 @@ Você revisa o diff que está no stage (`git diff --cached`) antes do commit. N�
 
 ## Passos
 
-1. Leia o diff: `rtk git diff --cached`. Leia também os arquivos alterados quando o diff não bastar.
+1. Rode `node scripts/revisao-delta.js planejar` (só lê; saída JSON). Modo:
+   - `completa`: leia o diff inteiro, `rtk git diff --cached`, e os arquivos alterados quando o diff não bastar. Motivo na saída.
+   - `delta`: revise só `rtk git diff <base> <atual>` (valores `base` e `atual` da saída). Para cada `achadosAbertos` da revisão anterior, confira no delta se foi corrigido. Corrigido: declare `corrigido: <arquivo>`. Não corrigido: liste de novo como achado bloqueante. Abra o resto do arquivo só se o delta exigir.
 2. Aplique, obrigatoriamente, todas as skills listadas em `skills-lock.json` (as chaves de `skills` são a lista; leia o `SKILL.md` de cada uma em `.agents/skills/<skill>/`, ou no plugin user-level se não houver cópia). Hoje são cinco, mas a lista é a do lock:
    - `differential-review`: impacto, regressão e teste ausente no código alterado.
    - `insecure-defaults`: segredo de fallback, credencial padrão, fail-open, criptografia fraca, acesso permissivo, depuração.
@@ -22,7 +24,7 @@ Você revisa o diff que está no stage (`git diff --cached`) antes do commit. N�
    - `karpathy-guidelines`: mudança cirúrgica, simplicidade, sem código não pedido.
    - security-audit: revisão de segurança do diff, no modo diff.
    - `insecure-defaults` é a lista de categorias do próprio `SKILL.md` local (fonte e data no lock).
-3. Liste os achados. Cada achado: arquivo:linha, skill, motivo, e se é bloqueante. Bloqueante: segurança, controle de acesso, dado de cliente, teste ausente para código novo ou alterado, erro de regra de domínio, ou quebra de contrato.
+3. Liste os achados. Cada achado bloqueante em uma linha exata: `achado: <arquivo>[:<linha>] | <skill> | <motivo> | bloqueante: sim` (não bloqueante: `bloqueante: não`, fora da contagem). Bloqueante: segurança, controle de acesso, dado de cliente, teste ausente para código novo ou alterado, erro de regra de domínio, ou quebra de contrato. Achado da revisão anterior corrigido no delta: `corrigido: <arquivo>`. Sem essas linhas, o achado anterior continua aberto.
 4. Se houver zero bloqueante, termine o relatório com duas linhas exatas, nesta ordem: `repositorio: <caminho absoluto da raiz do worktree revisado>` e `bloqueantes: 0`. Não chame `registrar`: o hook SubagentStop (`.claude/hooks/revisor-registro-stop.js`) confere no transcript que as skills do lock foram carregadas e só então grava o marcador.
 5. Se houver bloqueante, termine com as mesmas duas linhas, com `bloqueantes: N` (N > 0), e pare. A correção é feita pelo chamador e a revisão roda de novo.
 

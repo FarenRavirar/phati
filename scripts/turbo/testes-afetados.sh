@@ -4,6 +4,7 @@
 # spec de navegador alterado vai ao Playwright como alvo, e `npm run tipos` e `npm run complexidade` rodam quando há Python alterado.
 # Rust (crates/<c>/, spec 019 T1.9): o crate alterado e os que dependem dele (cargo metadata) rodam nextest e doctest; clippy roda uma vez.
 # `npm run tipos` roda também com .rs (cargo check). A complexidade cognitiva do Rust está desativada (ordem do mantenedor, 2026-12-14): só o Python passa por ela.
+# wrapper scripts/phati-executor-* ↔ .claude/hooks/<nome>.test.js + phati-executor-caminhos.test.js.
 # Sem par ou sem mapa para um arquivo de código (migração, apps.py, __init__, manage, wsgi, asgi, template), recusa (exit 2) e manda ao CI: nunca passa com zero testes.
 # Só roda local; no CI (CI=true) a suíte completa é o que vale, e este comando não é o aceite.
 set -euo pipefail
@@ -81,6 +82,16 @@ while IFS= read -r arq; do
       fi
       continue ;;
     */testes/test_*.py) py+=("${arq#servidor/}"); codigo=1; continue ;;
+    # Wrappers de executor não têm extensão: o teste é o irmão pelo nome, mais o de caminhos,
+    # que cobre os três wrappers (barreira do E050). Fonte versionada em scripts/.
+    scripts/phati-executor-*)
+      codigo=1
+      nome="${arq#scripts/}"
+      for par in ".claude/hooks/$nome.test.js" .claude/hooks/phati-executor-caminhos.test.js; do
+        [[ -f "$RAIZ/$par" ]] || continue
+        [[ " ${js[*]} " == *" $par "* ]] || js+=("$par")
+      done
+      continue ;;
     *.test.js) js+=("$arq"); codigo=1; continue ;;
     # Sem par e sem mapa seguro: migração e apps.py não têm teste 1:1 (46 migrações em servidor/*/migrations/, e os
     # testes de migração cobrem regras, não um arquivo cada). Recusa e manda ao CI, em vez de passar em silêncio.
@@ -104,10 +115,16 @@ while IFS= read -r arq; do
     # tipos.sh chama tipos-rust.sh (spec 019 T1.7): o teste dele e o do Turborepo rodam quando o tipos.sh muda.
     scripts/turbo/tipos.sh)
       codigo=1; js+=("scripts/turbo/tipos-rust.test.js" "scripts/turbo.test.js"); continue ;;
-    # Script de scripts/turbo/ com teste irmão (<nome>.test.js ao lado) vai ao irmão; sem irmão, recusa como qualquer arquivo sem par.
+    # Script de scripts/turbo/ usa teste irmão; sem irmão, usa o teste da raiz só se ele citar o script.
     scripts/turbo/*.sh)
       codigo=1
-      if [[ -f "$RAIZ/${arq%.sh}.test.js" ]]; then js+=("${arq%.sh}.test.js"); else sem_par+=("$arq"); fi
+      if [[ -f "$RAIZ/${arq%.sh}.test.js" ]]; then
+        js+=("${arq%.sh}.test.js")
+      elif [[ -f "$RAIZ/scripts/turbo.test.js" ]] && grep -Fq -- "$arq" "$RAIZ/scripts/turbo.test.js"; then
+        js+=("scripts/turbo.test.js")
+      else
+        sem_par+=("$arq")
+      fi
       continue ;;
     *)
       # Template, CSS e outros arquivos de tela não têm grafo que o Playwright enxergue: recusa.
@@ -116,6 +133,12 @@ while IFS= read -r arq; do
       ;;
   esac
 done <<<"$mudancas"
+
+# Sem duplicata: o mesmo teste entra pelo próprio diff e pelo par do arquivo alterado. mapfile
+# preserva a linha inteira; atribuição sem aspas (`x=($(...))`) quebrava caminho com espaço em
+# vários alvos e mandava o pedaço solto ao pytest/node.
+mapfile -t py < <(printf '%s\n' "${py[@]}" | awk 'NF && !visto[$0]++')
+mapfile -t js < <(printf '%s\n' "${js[@]}" | awk 'NF && !visto[$0]++')
 
 if (( ${#sem_par[@]} > 0 )); then
   echo "sem par ou mapa para: ${sem_par[*]}" >&2

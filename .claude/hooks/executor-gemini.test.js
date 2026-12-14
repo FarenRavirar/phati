@@ -100,7 +100,7 @@ test('padrão gemini-ph: wrapper ph passa; chave tati, deepseek e Agent executor
   permitido(bash(home, `phati-executor-gemini --aprovado 'git status' ph ${REPO} 'tarefa'`));
   const outraChave = motivo(bash(home, `phati-executor-gemini tati ${REPO} 'tarefa'`));
   assert.match(outraChave, /phati-executor-gemini ph/);
-  assert.match(motivo(bash(home, `phati-executor-deepseek ${REPO} 'tarefa'`)), /phati-executor-gemini ph/);
+  assert.match(motivo(bash(home, `phati-executor-deepseek ${REPO} 'tarefa'`)), /fallback/);
   const agente = rodarHook({ hook_event_name: 'PreToolUse', session_id: ID, tool_name: 'Agent', tool_input: { subagent_type: 'executor' } }, home);
   assert.match(motivo(agente), /gemini-ph/);
 });

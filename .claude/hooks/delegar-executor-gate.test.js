@@ -28,8 +28,10 @@ test('sessão principal + Edit em servidor/ é negada e manda ao executor', () =
   const motivo = decidir(sessaoPrincipal('Edit', { file_path: arq('servidor', 'comum', 'x.py') }), RAIZ);
   assert.ok(motivo, 'deveria negar');
   assert.match(motivo, /executor/);
-  assert.match(motivo, /phati-executor-codex/);
-  assert.match(motivo, /phati-executor-deepseek/);
+  assert.match(motivo, /phati-executor-hermes --luna/);
+  assert.match(motivo, /phati-executor-hermes --deepseek/);
+  assert.doesNotMatch(motivo, /phati-executor-codex|phati-executor-deepseek/,
+    'a mensagem não manda usar os wrappers diretos, que são só fallback autorizado');
 });
 
 test('sessão principal + Write em navegador/ e scripts/ é negada', () => {
@@ -177,20 +179,36 @@ test('leitura estrita passa, com ou sem rtk e cd', () => {
 });
 
 test('wrappers passam como comando único', () => {
-  assert.equal(decidir(bash("phati-executor-codex /projeto 'tarefa'"), RAIZ), null);
-  assert.equal(decidir(bash("phati-executor-deepseek /projeto 'tarefa'"), RAIZ), null);
+  assert.ok(decidir(bash("phati-executor-codex /projeto 'tarefa'"), RAIZ));
+  assert.ok(decidir(bash("phati-executor-deepseek /projeto 'tarefa'"), RAIZ));
   // Par do Claude (spec 018, R19): o Hermes é executor chamado pelo wrapper.
   assert.equal(decidir(bash("phati-executor-hermes /projeto 'tarefa'"), RAIZ), null);
-  assert.equal(decidir(bash("/home/ubuntu/.local/bin/phati-executor-codex /projeto 'tarefa'"), RAIZ), null);
+  assert.ok(decidir(bash("/home/ubuntu/.local/bin/phati-executor-codex /projeto 'tarefa'"), RAIZ));
+});
+
+test('wrapper direto de fallback exige autorização separada por executor', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'delegar-fallback-'));
+  const estado = path.join(home, '.claude', 'state', 'executor-padrao', 'sessao.json');
+  fs.mkdirSync(path.dirname(estado), { recursive: true });
+  const entrada = { ...bash("phati-executor-codex /projeto 'tarefa'"), session_id: 'sessao' };
+
+  assert.ok(decidir(entrada, RAIZ, home), 'sem estado, wrapper direto é fallback negado');
+  fs.writeFileSync(estado, JSON.stringify({ padrao: 'luna', fallbacks: ['deepseek'] }));
+  assert.ok(decidir(entrada, RAIZ, home), 'autorização do DeepSeek não libera o Codex');
+  fs.writeFileSync(estado, JSON.stringify({ padrao: 'luna', fallbacks: ['codex'] }));
+  assert.equal(decidir(entrada, RAIZ, home), null, 'autorização própria libera o fallback');
+
+  const editar = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: 'sessao' };
+  assert.match(decidir(editar, RAIZ, home), /phati-executor-hermes --luna/);
 });
 
 test('argumento entre aspas do wrapper é opaco: texto hostil não é negado', () => {
   const hostil = 'npm test; sed -i "s/a/b/" x; git switch -c y && echo > f';
-  assert.equal(decidir(bash(`phati-executor-codex /projeto '${hostil}'`), RAIZ), null);
-  assert.equal(decidir(bash(`phati-executor-deepseek /projeto "${hostil}"`), RAIZ), null);
+  assert.ok(decidir(bash(`phati-executor-codex /projeto '${hostil}'`), RAIZ));
+  assert.ok(decidir(bash(`phati-executor-deepseek /projeto "${hostil}"`), RAIZ));
   assert.equal(decidir(bash(`phati-executor-hermes /projeto '${hostil}'`), RAIZ), null);
-  assert.equal(decidir(bash("phati-executor-codex /projeto 'echo $(rm -rf /)'"), RAIZ), null);
-  assert.equal(decidir(bash('phati-executor-codex /projeto "$(rm -rf /)"'), RAIZ), null);
+  assert.ok(decidir(bash("phati-executor-codex /projeto 'echo $(rm -rf /)'"), RAIZ));
+  assert.ok(decidir(bash('phati-executor-codex /projeto "$(rm -rf /)"'), RAIZ));
 });
 
 test('substituição fora de aspas no wrapper é negada', () => {
@@ -204,7 +222,7 @@ test('wrapper encadeado com comando fora da lista é negado', () => {
 });
 
 test('bashPermitido e ehWrapperUnico reconhecem os casos de borda', () => {
-  assert.equal(ehWrapperUnico("phati-executor-codex /projeto 'x'"), true);
+  assert.equal(ehWrapperUnico("phati-executor-codex /projeto 'x'"), false);
   assert.equal(ehWrapperUnico("phati-executor-codex /projeto 'x' && ls"), false);
   assert.equal(bashPermitido('git status'), true);
   assert.equal(bashPermitido('git commit -m x'), false);
@@ -314,7 +332,7 @@ test('estado deepseek cita phati-executor-deepseek', () => {
   const entrada = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: 'sessao-ok' };
   const motivo = decidir(entrada, RAIZ, home);
   assert.ok(motivo, 'deveria negar');
-  assert.match(motivo, /Delegue ao executor do chat: phati-executor-deepseek/);
+  assert.match(motivo, /Delegue ao executor do chat: phati-executor-hermes --deepseek/);
   assert.doesNotMatch(motivo, /phati-executor-codex/);
 });
 
@@ -322,16 +340,17 @@ test('pedido de tarefa deepseek também cita o wrapper', () => {
   const home = homeTemp();
   gravarEstado(home, 'sessao-ok', { padrao: 'haiku', pedido_tarefa: 'deepseek' });
   const entrada = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: 'sessao-ok' };
-  assert.match(decidir(entrada, RAIZ, home), /phati-executor-deepseek/);
+  assert.match(decidir(entrada, RAIZ, home), /phati-executor-hermes --deepseek/);
 });
 
-test('sem estado cita os dois wrappers', () => {
+test('sem estado cita os wrappers do Hermes, não os diretos de fallback', () => {
   const home = homeTemp();
   const entrada = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: 'sessao-sem-estado' };
   const motivo = decidir(entrada, RAIZ, home);
   assert.ok(motivo, 'deveria negar');
-  assert.match(motivo, /phati-executor-codex/);
-  assert.match(motivo, /phati-executor-deepseek/);
+  assert.match(motivo, /phati-executor-hermes --luna/);
+  assert.match(motivo, /phati-executor-hermes --deepseek/);
+  assert.doesNotMatch(motivo, /phati-executor-codex\b|phati-executor-deepseek\b/);
 });
 
 test('session_id hostil cai na mensagem padrão', () => {
@@ -340,7 +359,7 @@ test('session_id hostil cai na mensagem padrão', () => {
   const entrada = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: '../x' };
   const motivo = decidir(entrada, RAIZ, home);
   assert.ok(motivo, 'deveria negar');
-  assert.match(motivo, /phati-executor-codex/);
+  assert.match(motivo, /phati-executor-hermes --luna/);
 });
 
 // --- Entrada malformada ------------------------------------------------------
@@ -388,8 +407,8 @@ test('ponta a ponta: subagente + bash fora da lista não emite nada e sai 0', ()
   assert.equal(r.stdout, '');
 });
 
-test('ponta a ponta: wrapper não emite nada e sai 0', () => {
-  const r = rodar(JSON.stringify(bash("phati-executor-codex /projeto 'tarefa'")));
+test('ponta a ponta: wrapper Hermes não emite nada e sai 0', () => {
+  const r = rodar(JSON.stringify(bash("phati-executor-hermes --luna /projeto 'tarefa'")));
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
 });

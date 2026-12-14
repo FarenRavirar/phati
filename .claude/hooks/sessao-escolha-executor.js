@@ -30,6 +30,9 @@ function contexto(padrao) {
   return 'Regra do projeto (CLAUDE.md, decisão do mantenedor): antes de qualquer trabalho neste chat, '
     + `o orquestrador pergunta por AskUserQuestion: "${gate.PERGUNTA_EXECUTOR_CHAT}", com as opções nesta ordem: ${opcoes}. `
     + 'Junto da pergunta, a regra pede PushNotification com status "proactive". '
+    + `Se a resposta for "${gate.ESCOLHA_GEMINI}", o orquestrador faz uma segunda pergunta AskUserQuestion: "${gate.PERGUNTA_GEMINI_CHAT}", com as opções ${Object.keys(gate.OPCOES_GEMINI_CHAT).join(' e ')}; `
+    + 'só a resposta dessa segunda pergunta grava gemini-ph ou gemini-tati, e "Gemini" sozinho não grava padrão. '
+    + 'Haiku (Recomendado), DeepSeek e Luna gravam o próprio padrão. '
     + 'Se o primeiro prompt do mantenedor já definir o executor do chat ("X como padrão", "defina X como padrão"), não pergunte. '
     + '"use X" sozinho é pedido de tarefa única e não dispensa a pergunta. '
     + 'A resposta grava o padrão do chat pelo hook executor-padrao-gate.';

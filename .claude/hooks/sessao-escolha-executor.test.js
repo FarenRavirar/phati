@@ -40,13 +40,16 @@ function rodar(entrada, home) {
 test('sem padrão gravado, pede a pergunta de executor com os rótulos na ordem certa', () => {
   const contexto = rodar(JSON.stringify({ session_id: 'sess-a', source: 'startup' }), homeTemp());
   assert.match(contexto, /Qual executor usar neste chat\?/);
-  const ordem = ['Haiku (Recomendado)', 'DeepSeek', 'Gemini PH', 'Gemini Tati'].map((r) => contexto.indexOf(r));
+  const ordem = ['Haiku (Recomendado)', 'DeepSeek', 'Luna', 'Gemini'].map((r) => contexto.indexOf(r));
   ordem.forEach((pos) => assert.ok(pos >= 0, 'rótulo ausente'));
   assert.deepEqual(ordem, [...ordem].sort((a, b) => a - b));
   assert.match(contexto, /AskUserQuestion/);
   assert.match(contexto, /PushNotification/);
   assert.match(contexto, /proactive/);
   assert.match(contexto, /se o primeiro prompt do mantenedor já definir o executor/i);
+  assert.match(contexto, /Qual conta Gemini usar neste chat\?/);
+  assert.match(contexto, /PH e Tati/);
+  assert.match(contexto, /só a resposta dessa segunda pergunta grava/i);
 });
 
 test('com padrão gravado na sessão, informa o padrão e não pede a pergunta', () => {
