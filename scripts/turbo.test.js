@@ -1462,7 +1462,7 @@ const BASE_RUST = {
   'crates/dominio/src/lib.rs': 'pub fn x() {}\n#[cfg(test)]\nmod tests {}\n',
   'crates/app/Cargo.toml': '[package]\n',
   'crates/app/src/lib.rs': '#[cfg(test)]\nmod tests {}\n',
-  'crates/app/tests/fluxo.rs': 'fn fluxo() {}\n',
+  'crates/app/tests/fluxo.rs': '#[test]\nfn fluxo() {}\n',
   'crates/outro/Cargo.toml': '[package]\n',
   'crates/outro/src/lib.rs': '#[cfg(test)]\nmod tests {}\n',
 };

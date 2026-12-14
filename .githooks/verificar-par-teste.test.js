@@ -264,7 +264,22 @@ test('Rust em crates/ passa com #[cfg(test)] no próprio arquivo', () => {
 
 test('Rust em crates/ passa quando o crate tem tests/ no índice, mesmo sem #[cfg(test)]', () => {
   const rastreados = ['crates/dominio/tests/regras.rs'];
-  assert.deepEqual(verificar({ caminhos: ['crates/dominio/src/lib.rs'], rastreados, conteudo: () => RS_SEM_TESTE }), []);
+  assert.deepEqual(verificar({ caminhos: ['crates/dominio/src/lib.rs'], rastreados, conteudo: (c) => c.endsWith('regras.rs') ? '#[test] fn regra() {}' : RS_SEM_TESTE }), []);
+});
+
+test('Rust em crates/ não aceita arquivo de integração vazio ou auxiliar como teste', () => {
+  const rastreados = ['crates/dominio/tests/auxiliar.rs'];
+  assert.deepEqual(verificar({ caminhos: ['crates/dominio/src/lib.rs'], rastreados, conteudo: () => RS_SEM_TESTE }), [
+    { arquivo: 'crates/dominio/src/lib.rs', par: '#[cfg(test)] no arquivo ou tests/ em crates/dominio' },
+  ]);
+});
+
+test('apagar o último teste de integração Rust revalida o módulo restante', () => {
+  const rastreados = ['crates/dominio/src/lib.rs'];
+  assert.deepEqual(verificar({ caminhos: [], removidos: ['crates/dominio/tests/regras.rs'], rastreados, conteudo: () => RS_SEM_TESTE }), [
+    { arquivo: 'crates/dominio/src/lib.rs', par: 'teste Rust restante em crates/dominio' },
+  ]);
+  assert.deepEqual(verificar({ caminhos: [], removidos: ['crates/dominio/tests/regras.rs'], rastreados: ['crates/dominio/src/lib.rs', 'crates/dominio/tests/outro.rs'], conteudo: (c) => c.endsWith('outro.rs') ? '#[test] fn outro() {}' : RS_SEM_TESTE }), []);
 });
 
 test('Rust em crates/ reprova sem #[cfg(test)] e sem tests/ no crate, citando o crate', () => {
@@ -272,6 +287,12 @@ test('Rust em crates/ reprova sem #[cfg(test)] e sem tests/ no crate, citando o 
   assert.equal(achados.length, 1);
   assert.equal(achados[0].arquivo, 'crates/dominio/src/lib.rs');
   assert.match(achados[0].par, /#\[cfg\(test\)\].*crates\/dominio/);
+});
+
+test('Rust reconhece atributos de teste parametrizados', () => {
+  for (const atributo of ['#[tokio::test(flavor = "multi_thread")]', '#[sqlx::test(migrations = "migrations")]']) {
+    assert.deepEqual(verificar({ caminhos: ['crates/dominio/src/lib.rs'], rastreados: ['crates/dominio/src/lib.rs', 'crates/dominio/tests/regras.rs'], conteudo: (c) => c.endsWith('regras.rs') ? `${atributo}\nfn regra() {}` : RS_SEM_TESTE }), []);
+  }
 });
 
 test('tests/ de outro crate não conta como teste do crate alterado', () => {
@@ -316,6 +337,13 @@ test('#[cfg(test)] dentro de string, raw string, char literal ou comentário ani
   for (const conteudo of casos) {
     assert.equal(verificar({ caminhos: ['crates/dominio/src/lib.rs'], rastreados: ['crates/dominio/src/lib.rs'], conteudo: () => conteudo }).length, 1);
   }
+});
+
+test('texto literal de #[cfg(test)] não vale como teste Rust', () => {
+  const conteudo = 'const MARCADOR: &str = "#[cfg(test)]";\n';
+  assert.deepEqual(verificar({ caminhos: ['crates/dominio/src/lib.rs'], rastreados: ['crates/dominio/src/lib.rs'], conteudo: () => conteudo }), [
+    { arquivo: 'crates/dominio/src/lib.rs', par: '#[cfg(test)] no arquivo ou tests/ em crates/dominio' },
+  ]);
 });
 
 test('byte string comum respeita escape, e não engole cfg(test) depois dela', () => {

@@ -39,6 +39,13 @@ const PADROES_SQL = [
   [/\bRENAME\b/, 'RENAME'],
   [/\bALTER\s+(?:COLUMN\s+)?(?:"[^"]+"|\S+)\s+(?:SET\s+DATA\s+)?TYPE\b/, 'ALTER COLUMN ... TYPE'],
   [/\bDROP\s+POLICY\b/, 'DROP POLICY'],
+  [/\bDROP\s+CONSTRAINT\b/, 'DROP CONSTRAINT'],
+  [/\bDROP\s+NOT\s+NULL\b/, 'DROP NOT NULL'],
+  [/\bCREATE\s+POLICY\b[\s\S]*?\bUSING\s*\(\s*TRUE\s*\)/, 'CREATE POLICY USING (true)'],
+  [/\bCREATE\s+POLICY\b[\s\S]*?\bWITH\s+CHECK\s*\(\s*TRUE\s*\)/, 'CREATE POLICY WITH CHECK (true)'],
+  [/\bALTER\s+POLICY\b[\s\S]*?\bUSING\s*\(\s*TRUE\s*\)/, 'ALTER POLICY USING (true)'],
+  [/\bALTER\s+POLICY\b[\s\S]*?\bWITH\s+CHECK\s*\(\s*TRUE\s*\)/, 'ALTER POLICY WITH CHECK (true)'],
+  [/\bSET\s+SESSION_REPLICATION_ROLE\s*=\s*REPLICA\b/, 'SET session_replication_role = replica'],
   // RLS é a barreira de acesso do projeto (AGENTS.md §Código): tirar a política ou desligar o RLS reprova.
   [/\bDISABLE\s+ROW\s+LEVEL\s+SECURITY\b/, 'DISABLE ROW LEVEL SECURITY'],
   [/\bNO\s+FORCE\s+ROW\s+LEVEL\s+SECURITY\b/, 'NO FORCE ROW LEVEL SECURITY'],
@@ -47,9 +54,9 @@ const PADROES_SQL = [
   [/\bNO\s+FORCE\b(?!\s+ROW\s+LEVEL\s+SECURITY\b)/, 'NO FORCE'],
 ];
 // DROP seguido de um desses já é coberto por um padrão da lista acima (com nome próprio).
-const DROP_CONHECIDO = /^\s+(?:TABLE|COLUMN|SCHEMA|TYPE|FUNCTION|MATERIALIZED\s+VIEW|SEQUENCE|EXTENSION|DOMAIN|ROLE|DATABASE|POLICY)\b/i;
-// Única exceção de DROP, e só dentro de ALTER TABLE: tirar restrição, default ou NOT NULL não apaga dado.
-const DROP_PERMITIDO = /^\s+(?:CONSTRAINT|DEFAULT|NOT\s+NULL)\b/i;
+const DROP_CONHECIDO = /^\s+(?:TABLE|COLUMN|SCHEMA|TYPE|FUNCTION|MATERIALIZED\s+VIEW|SEQUENCE|EXTENSION|DOMAIN|ROLE|DATABASE|POLICY|CONSTRAINT|NOT\s+NULL)\b/i;
+// Única exceção de DROP, e só dentro de ALTER TABLE: tirar o default não apaga dado.
+const DROP_PERMITIDO = /^\s+DEFAULT\b/i;
 const ALTER_TABLE = /\bALTER\s+TABLE\b/i;
 const NAO_ANALISAVEL = 'SQL não analisável: string sem fechamento';
 // Coluna nova: ADD [COLUMN [IF NOT EXISTS]] nome, com nome simples ou entre aspas. Restrição (ADD CONSTRAINT, PRIMARY...) não é coluna.
@@ -76,12 +83,16 @@ function mascararSql(conteudo) {
       apagar(i, limite);
       i = limite;
     } else if (conteudo.startsWith('/*', i)) {
-      let fim = conteudo.indexOf('*/', i + 2);
-      if (fim === -1) {
+      let profundidade = 1;
+      let fim = i + 2;
+      while (fim < conteudo.length && profundidade > 0) {
+        if (conteudo.startsWith('/*', fim)) { profundidade += 1; fim += 2; }
+        else if (conteudo.startsWith('*/', fim)) { profundidade -= 1; fim += 2; }
+        else fim += 1;
+      }
+      if (profundidade > 0) {
         problemas.push(i);
         fim = conteudo.length;
-      } else {
-        fim += 2;
       }
       apagar(i, fim);
       i = fim;
@@ -172,9 +183,11 @@ function achadosSqlComLinha(conteudo) {
     if (!achados.has(nome)) achados.set(nome, linhaDe(conteudo, indice));
   };
   for (const indice of problemas) registrar(NAO_ANALISAVEL, indice);
-  for (const texto of [conteudo, mascarado]) {
+  for (const [indiceTexto, texto] of [conteudo, mascarado].entries()) {
     for (const [padrao, nome] of PADROES_SQL) {
-      for (const m of texto.matchAll(new RegExp(padrao.source, 'gi'))) registrar(nome, m.index);
+      // No texto cru, `\\x27DROP` também é começo de palavra destrutiva; não há pareamento de aspas.
+      const fonte = indiceTexto === 0 ? padrao.source.replace(/^\\b/, '(?:\\b|(?<=\\\\x27))') : padrao.source;
+      for (const m of texto.matchAll(new RegExp(fonte, 'gi'))) registrar(nome, m.index);
     }
   }
   for (const m of conteudo.matchAll(/\bDROP\b/gi)) {
@@ -195,7 +208,8 @@ function achadosSqlComLinha(conteudo) {
     for (const acao of dividirAcoes(instrucao.slice(corpo))) {
       const plano = nivelZero(acao.texto).trim();
       const indice = m.index + corpo + acao.inicio + (acao.texto.length - acao.texto.trimStart().length);
-      if (ADD_COLUNA.test(plano) && /\bNOT\s+NULL\b/i.test(plano) && !DEFAULT_REAL.test(plano)) {
+      const colunaObrigatoria = /\b(?:NOT\s+NULL|PRIMARY\s+KEY)\b/i.test(plano);
+      if (ADD_COLUNA.test(plano) && colunaObrigatoria && !DEFAULT_REAL.test(plano)) {
         registrar('ADD COLUMN NOT NULL sem DEFAULT', indice);
       }
       if (/\bSET\s+NOT\s+NULL\b/i.test(plano) && !DEFAULT_REAL.test(plano)) registrar('SET NOT NULL sem DEFAULT', indice);

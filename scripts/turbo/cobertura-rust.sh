@@ -18,6 +18,9 @@ if [[ "$LCOV" != /* ]]; then
 fi
 
 if [[ -n "$LCOV_PRONTO" ]]; then
+  if [[ "$LCOV_PRONTO" != /* ]]; then
+    LCOV_PRONTO="$PWD/$LCOV_PRONTO"
+  fi
   if [[ ! -f "$LCOV_PRONTO" ]]; then
     echo "cobertura-rust: PHATI_LCOV_RUST aponta para arquivo inexistente: $LCOV_PRONTO. Gere o LCOV antes (cargo llvm-cov nextest --lcov)." >&2
     exit 2

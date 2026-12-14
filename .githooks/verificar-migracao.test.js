@@ -239,13 +239,13 @@ test('DROP de coluna sem a palavra COLUMN é remoção e reprova', () => {
   assert.deepEqual(achadosSql('ALTER TABLE t ADD COLUMN y int NULL, DROP x;'), ['DROP COLUMN']);
 });
 
-test('DROP CONSTRAINT, DROP DEFAULT e DROP NOT NULL não são remoção de coluna', () => {
-  assert.deepEqual(achadosSql('ALTER TABLE t DROP CONSTRAINT c;'), []);
+test('DROP CONSTRAINT e DROP NOT NULL são estreitamentos bloqueados; DROP DEFAULT é aditivo', () => {
+  assert.deepEqual(achadosSql('ALTER TABLE t DROP CONSTRAINT c;'), ['DROP CONSTRAINT']);
   assert.deepEqual(achadosSql('ALTER TABLE t ALTER COLUMN x DROP DEFAULT;'), []);
-  assert.deepEqual(achadosSql('ALTER TABLE t ALTER COLUMN x DROP NOT NULL;'), []);
+  assert.deepEqual(achadosSql('ALTER TABLE t ALTER COLUMN x DROP NOT NULL;'), ['DROP NOT NULL']);
 });
 
-test('TRUNCATE e toda ação DROP reprovam, salvo as exceções aditivas de ALTER TABLE', () => {
+test('TRUNCATE e toda ação DROP reprovam, salvo DROP DEFAULT', () => {
   assert.deepEqual(achadosSql('TRUNCATE fazenda;'), ['TRUNCATE']);
   assert.deepEqual(achadosSql('DROP SCHEMA s CASCADE;'), ['DROP SCHEMA']);
   assert.deepEqual(achadosSql('DROP TYPE t;'), ['DROP TYPE']);
@@ -258,7 +258,7 @@ test('TRUNCATE e toda ação DROP reprovam, salvo as exceções aditivas de ALTE
     'DROP OWNED BY usuario;',
     'DROP AGGREGATE a(int);',
   ]) assert.deepEqual(achadosSql(sql), ['DROP'], sql);
-  assert.deepEqual(achadosSql('ALTER TABLE t DROP CONSTRAINT c, DROP DEFAULT, DROP NOT NULL;'), []);
+  assert.deepEqual(achadosSql('ALTER TABLE t DROP CONSTRAINT c, DROP DEFAULT, DROP NOT NULL;'), ['DROP CONSTRAINT', 'DROP NOT NULL']);
 });
 
 test('migração SQL do sqlx staged: aditiva passa e destrutiva bloqueia pelo principal', () => {
@@ -330,6 +330,11 @@ test('DEFAULT NULL não torna ADD COLUMN NOT NULL aditivo; DEFAULT só em coment
 
 test('ADD COLUMN NOT NULL com identificador entre aspas é reconhecido como coluna', () => {
   assert.deepEqual(achadosSql('ALTER TABLE fazenda ADD "nome novo" text NOT NULL;'), ['ADD COLUMN NOT NULL sem DEFAULT']);
+});
+
+test('PRIMARY KEY em coluna adicionada conta como não nula sem DEFAULT', () => {
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda ADD COLUMN codigo integer PRIMARY KEY;'), ['ADD COLUMN NOT NULL sem DEFAULT']);
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda ADD COLUMN codigo integer PRIMARY KEY DEFAULT 0;'), []);
 });
 
 test('ADD COLUMN NOT NULL aceita tabela qualificada com partes entre aspas', () => {
@@ -406,10 +411,11 @@ test('marcador entre instruções isenta a próxima, e um ; no meio zera a marca
 });
 
 // Revisão: identificador entre aspas duplas é tratado como string para o analisador (não vira comentário nem parte do prefixo).
-test('identificador entre aspas duplas não quebra o prefixo nem vira comentário', () => {
+test('identificador entre aspas duplas não quebra o prefixo e palavra destrutiva continua acusada', () => {
   assert.deepEqual(achadosSql('ALTER TABLE "a b" DROP x;'), ['DROP COLUMN']);
   assert.deepEqual(achadosSql('ALTER TABLE t ADD COLUMN "--x" int; DROP TABLE z;'), ['DROP TABLE']);
   assert.deepEqual(achadosSql('CREATE TABLE "DROP AGGREGATE" (id int);'), ['DROP']);
+  assert.deepEqual(achadosSql('CREATE TABLE t ("rename" int, "truncate" int);'), ['TRUNCATE', 'RENAME']);
 });
 
 // Revisão: remoção de função, view materializada e sequência, e apagar linhas, quebram a versão no ar ou apagam dado.
@@ -442,9 +448,36 @@ test('achado SQL cita a linha da primeira ocorrência', () => {
   assert.deepEqual(achadosSqlComLinha('CREATE TABLE a (id int);\n\nDROP TABLE b;'), [{ nome: 'DROP TABLE', linha: 3 }]);
 });
 
-test('DROP em identificador entre aspas ou comentário reprova pelo texto cru', () => {
+test('DROP em comentário e identificador entre aspas reprova pelo texto cru', () => {
   assert.deepEqual(achadosSql('CREATE TABLE "DROP" (id int);'), ['DROP']);
   assert.deepEqual(achadosSql('-- DROP VIEW v;\nCREATE TABLE a (i int);'), ['DROP']);
+});
+
+test('aspa dupla em string ou comentário não esconde DROP seguinte', () => {
+  assert.deepEqual(achadosSql(`INSERT INTO t VALUES ('"'); DROP VIEW v;`), ['DROP']);
+  assert.deepEqual(achadosSql(`-- cano de 5"\nDROP INDEX i;`), ['DROP']);
+  assert.deepEqual(achadosSql(`-- comentário com aspa, DO $$ BEGIN EXECUTE 'DROP TABLE x'; END $$;`), ['DROP TABLE']);
+  assert.deepEqual(achadosSql(`-- comentário com aspa\nDO $$ BEGIN EXECUTE \\x27DROP TABLE x\\x27; END $$;\n-- comentário com aspa`), ['DROP TABLE']);
+  assert.deepEqual(achadosSql(`-- comentário com aspa\nDO $$ BEGIN EXECUTE \\x27TRUNCATE fazenda\\x27; END $$;\n-- comentário com aspa`), ['TRUNCATE']);
+  assert.deepEqual(achadosSql(`\\x27"\\x27 DROP VIEW v; \\x27"\\x27`), ['DROP']);
+  assert.deepEqual(achadosSql('/* a /* b */ " */ DROP VIEW v;'), ['DROP']);
+  assert.deepEqual(achadosSql(`-- comentário com aspa\nDROP INDEX i;`), ['DROP']);
+});
+
+test('ALTER POLICY USING true é bloqueado junto da política equivalente', () => {
+  assert.deepEqual(achadosSql('ALTER POLICY p ON t USING (true);'), ['ALTER POLICY USING (true)']);
+});
+
+test('política RLS irrestrita e session_replication_role replica são bloqueadas', () => {
+  assert.deepEqual(achadosSql('CREATE POLICY p ON tenant USING (true);'), ['CREATE POLICY USING (true)']);
+  assert.deepEqual(achadosSql('CREATE POLICY p ON tenant WITH CHECK (true);'), ['CREATE POLICY WITH CHECK (true)']);
+  assert.deepEqual(achadosSql('SET session_replication_role = replica;'), ['SET session_replication_role = replica']);
+  assert.deepEqual(achadosSql('CREATE POLICY p ON tenant USING (tenant_id = current_setting(\'app.tenant\')::int);'), []);
+});
+
+test('comentários de bloco SQL aninhados não escondem DROP executável', () => {
+  assert.deepEqual(achadosSql('/* externo /* interno */ -- */ DROP /* separador */ TABLE fazenda;'), ['DROP TABLE']);
+  assert.deepEqual(achadosSql('/* externo /* interno */ DROP TABLE fazenda;'), ['SQL não analisável: string sem fechamento', 'DROP TABLE']);
 });
 
 // Revisão (spec 019): E-string (`E'...'`) escapa aspa por barra; string sem fechamento falha fechada.
@@ -486,10 +519,10 @@ test('DISABLE TRIGGER, DISABLE RULE e NO FORCE reprovam', () => {
   assert.deepEqual(achadosSql('ALTER TABLE fazenda NO FORCE;'), ['NO FORCE']);
 });
 
-test('ENABLE e FORCE ROW LEVEL SECURITY e CREATE POLICY passam', () => {
+test('ENABLE e FORCE ROW LEVEL SECURITY passam, mas política irrestrita reprova', () => {
   assert.deepEqual(achadosSql('ALTER TABLE fazenda ENABLE ROW LEVEL SECURITY;'), []);
   assert.deepEqual(achadosSql('ALTER TABLE fazenda FORCE ROW LEVEL SECURITY;'), []);
-  assert.deepEqual(achadosSql('CREATE POLICY p_leitura ON fazenda FOR SELECT USING (true);'), []);
+  assert.deepEqual(achadosSql('CREATE POLICY p_leitura ON fazenda FOR SELECT USING (tenant_id = current_user);'), []);
 });
 
 // Modo de base (uso do CI, sem stage): lê `base...HEAD` e o conteúdo de HEAD. Só SQL; python segue no pré-commit.

@@ -65,9 +65,11 @@ test('cobertura-rust.sh não chama o diff-cover quando o cargo falha, e sai com 
 
 test('cobertura-rust.sh recusa com rc 2 quando o diff-cover indicado não é executável', (t) => {
   const pasta = pastaTemporaria(t);
+  const env = { ...process.env, PHATI_CARGO: falso(pasta, 'cargo', 0), PHATI_DIFF_COVER: path.join(pasta, 'nao-existe') };
+  delete env.PHATI_LCOV_RUST;
   const r = spawnSync(BASH, [SCRIPT, path.join(pasta, 'lcov.info')], {
     cwd: pasta, encoding: 'utf8',
-    env: { ...process.env, PHATI_CARGO: falso(pasta, 'cargo', 0), PHATI_DIFF_COVER: path.join(pasta, 'nao-existe') },
+    env,
   });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /diff-cover não executável/);
@@ -118,4 +120,18 @@ test('cobertura-rust.sh resolve caminho LCOV relativo ao diretório atual', (t) 
   });
   assert.equal(r.status, 0, r.stderr);
   assert.match(fs.readFileSync(log, 'utf8'), /--output-path \/tmp\/turbo-cobertura-rust-[^/]+\/lcov-relativo\.info/);
+});
+
+test('cobertura-rust.sh normaliza PHATI_LCOV_RUST relativo antes do cd para a raiz', (t) => {
+  const pasta = pastaTemporaria(t);
+  const pronto = path.join(pasta, 'lcov-rust.info');
+  fs.writeFileSync(pronto, 'TN:\nend_of_record\n');
+  const diff = falso(pasta, 'diff-cover-env', 0);
+  const log = path.join(pasta, 'log-env.txt');
+  const r = spawnSync(BASH, [SCRIPT], {
+    cwd: pasta, encoding: 'utf8',
+    env: { ...process.env, PHATI_BASE: 'origin/dev', PHATI_LCOV_RUST: 'lcov-rust.info', PHATI_DIFF_COVER: diff, FAKE_LOG: log },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(log, 'utf8'), `diff-cover-env ${pronto} --compare-branch=origin/dev --fail-under=90\n`);
 });

@@ -92,6 +92,21 @@ test('políticas Rust permanecem fechadas e com os limites decididos', () => {
   assert.match(clippy, /too-many-lines-threshold\s*=\s*60/);
 });
 
+test('políticas Rust têm testes que detectam remoção ou alteração das regras', () => {
+  const audit = fs.readFileSync(AUDIT, 'utf8');
+  const deny = fs.readFileSync(DENY, 'utf8');
+  const clippy = fs.readFileSync(CLIPPY, 'utf8');
+  const cargo = fs.readFileSync(path.join(RAIZ, 'Cargo.toml'), 'utf8');
+  const crate = fs.readFileSync(path.join(RAIZ, 'crates', 'dominio', 'Cargo.toml'), 'utf8');
+  const exigeRegra = (texto, expressao, nome) => assert.match(texto, expressao, nome);
+  exigeRegra(audit, /\[output\][\s\S]*deny\s*=\s*\["warnings"\]/, 'audit deve negar warnings');
+  exigeRegra(deny, /wildcards\s*=\s*"deny"/, 'deny deve bloquear wildcards');
+  exigeRegra(deny, /unknown-registry\s*=\s*"deny"/, 'deny deve bloquear registry desconhecido');
+  exigeRegra(clippy, /excessive-nesting-threshold\s*=\s*4/, 'clippy deve manter o limite');
+  assert.match(cargo, /\[workspace\.lints\.clippy\][\s\S]*excessive_nesting\s*=\s*"warn"[\s\S]*too_many_lines\s*=\s*"warn"/);
+  exigeRegra(crate, /\[lints\]\s*\nworkspace\s*=\s*true/, 'crate deve herdar lints');
+});
+
 test('ci: o job rust roda todos os passos obrigatórios, na ordem', () => {
   assert.equal(primeiroPassoAusente(JOB_RUST, PASSOS_OBRIGATORIOS), null);
 });

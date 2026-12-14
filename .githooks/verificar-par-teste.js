@@ -117,8 +117,11 @@ function semComentariosRust(texto) {
 // `tests/` do crate só conta se tem arquivo `.rs` no índice: um LEIAME.md ou pasta vazia não é o teste.
 function temTesteRust(caminho, indice, conteudo) {
   const crate = caminho.split('/').slice(0, 2).join('/');
+  const temAtributoTeste = (texto) => /#\s*\[\s*(?:[A-Za-z_][\w]*::)?test(?:\s*\([^\n]*\))?\s*\]/.test(semComentariosRust(texto));
   if (semComentariosRust(conteudo(caminho)).includes('#[cfg(test)]')) return true;
-  return [...indice].some((c) => c.startsWith(`${crate}/tests/`) && c.endsWith('.rs'));
+  return [...indice]
+    .filter((c) => c.startsWith(`${crate}/tests/`) && c.endsWith('.rs'))
+    .some((c) => temAtributoTeste(conteudo(c)));
 }
 
 // Núcleo puro. `rastreados` é o índice do git depois do commit (nunca o disco: arquivo untracked e
@@ -142,6 +145,24 @@ function verificar({ caminhos, removidos = [], rastreados, conteudo = () => '' }
   for (const modulo of indice) {
     const par = parEsperado(modulo);
     if (par && apagados.has(par) && !indice.has(par)) achados.push({ arquivo: modulo, par });
+  }
+  for (const removido of apagados) {
+    const partes = removido.split('/');
+    if (partes[0] !== 'crates' || partes.length < 4 || partes[2] !== 'tests' || !removido.endsWith('.rs')) continue;
+    const crate = partes.slice(0, 2).join('/');
+    const aindaTemTeste = [...indice]
+      .filter((c) => c.startsWith(`${crate}/`) && c.endsWith('.rs') && !c.includes('/tests/'))
+      .some((c) => temTesteRust(c, indice, conteudo))
+      || [...indice]
+        .filter((c) => c.startsWith(`${crate}/tests/`) && c.endsWith('.rs'))
+        .some((c) => /#\s*\[\s*(?:[A-Za-z_][\w]*::)?test(?:\s*\([^\n]*\))?\s*\]/.test(semComentariosRust(conteudo(c))));
+    if (!aindaTemTeste) {
+      for (const modulo of indice) {
+        if (modulo.startsWith(`${crate}/`) && modulo.endsWith('.rs') && !modulo.includes('/tests/')) {
+          achados.push({ arquivo: modulo, par: `teste Rust restante em ${crate}` });
+        }
+      }
+    }
   }
   return achados;
 }
@@ -200,7 +221,9 @@ function cliRsTemPar(arquivo) {
     return 2;
   }
   const crate = caminho.split('/').slice(0, 2).join('/');
-  if (temTesteRust(caminho, rsDeTestesNoDisco(crate), () => texto)) return 0;
+  if (temTesteRust(caminho, rsDeTestesNoDisco(crate), (arquivo) => {
+    try { return fs.readFileSync(arquivo, 'utf8'); } catch (_) { return texto; }
+  })) return 0;
   process.stderr.write(`${caminho}: sem #[cfg(test)] fora de comentário nem arquivo .rs em ${crate}/tests/\n`);
   return 1;
 }
