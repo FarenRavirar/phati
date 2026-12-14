@@ -10,12 +10,19 @@ const LINGUAGENS = {
   codeql_javascript_typescript: /\.(m?js|cjs|jsx|ts|tsx|html?)$/,
   codeql_actions: /^\.github\//,
 };
-const CHAVES = [...JOBS, ...Object.keys(LINGUAGENS)];
+// `rust` é escopo próprio (job rust, spec 019 T1.11): não entra em JOBS, que é o que `decidir` devolve.
+const CHAVES = [...JOBS, 'rust', ...Object.keys(LINGUAGENS)];
 const BASE_VALIDA = /^[A-Za-z0-9._/-]+$/;
 
-// Primeira regra que casa vence. Lista = jobs que o arquivo aciona.
+// Primeira regra que casa vence. Lista = chaves que o arquivo aciona (jobs e `rust`).
 const REGRAS = [
+  // ci.yml muda o job rust além dos jobs de sempre (o próprio job rust é a checagem dele).
+  [/^\.github\/workflows\/ci\.yml$/, [...JOBS, 'rust']],
   [/^\.github\//, JOBS],
+  // Cadeia e código Rust: só o job rust; sem Python, navegador nem docker.
+  // ferramentas-rust.toml também liga node: ci-rust.test.js confere a versão dela contra o ci.yml, e roda no node.
+  [/^ferramentas-rust\.toml$/, ['rust', 'node']],
+  [/^(crates\/|\.cargo\/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|rustfmt\.toml$|deny\.toml$)/, ['rust']],
   [/^servidor\/.*\.md$/, ['python', 'docker']],
   [/^servidor\/.*\.py$/, ['python', 'docker']],
   // JS de static é lido por pytest (test_paginas, test_pmtiles_terceiros) e por node (mapa.test.js e cia.).
@@ -26,6 +33,8 @@ const REGRAS = [
   // O turbo.json define as tarefas de pytest (python), node/flock e navegador, e os inputs de cada uma.
   [/^turbo\.jsonc?$/, ['python', 'node', 'navegador']],
   // Scripts do Turborepo: o de pytest aciona python; o de navegador e o override do compose acionam navegador.
+  // Os dois scripts que o job rust usa (cobertura e tipos do Rust) também acionam rust.
+  [/^scripts\/turbo\/(cobertura-rust|tipos-rust)\.sh$/, ['python', 'node', 'navegador', 'rust']],
   [/^scripts\/turbo\//, ['python', 'node', 'navegador']],
   [/^(scripts|\.githooks|\.claude)\//, ['node']],
   [/^\.agents\//, []],
@@ -77,6 +86,12 @@ function decidirCodeql(args) {
   return Object.fromEntries(Object.keys(LINGUAGENS).map((k) => [k, r[k]]));
 }
 
+// Jobs de `decidir` mais `rust`: o quadro completo do que um arquivo aciona.
+function decidirRust(args) {
+  const r = classificar(args);
+  return Object.fromEntries([...JOBS, 'rust'].map((k) => [k, r[k]]));
+}
+
 // `-z` e `--no-renames`: nome com espaço ou quebra de linha sai inteiro, e renomeado conta nos dois lados.
 // Caminho fixo: um `git` na frente do PATH não pode ser executado (SonarCloud S4036).
 const GIT = '/usr/bin/git';
@@ -101,4 +116,4 @@ function principal() {
 
 if (require.main === module) principal();
 
-module.exports = { decidir, decidirCodeql, jobsDoArquivo, listarPadrao };
+module.exports = { decidir, decidirCodeql, decidirRust, jobsDoArquivo, listarPadrao };

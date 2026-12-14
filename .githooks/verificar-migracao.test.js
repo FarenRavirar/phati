@@ -7,7 +7,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ehMigracao, decidir, principal } = require('./verificar-migracao.js');
+const { ehMigracao, decidir, principal, achadosSql, MIGRACAO_SQL } = require('./verificar-migracao.js');
 
 const RAIZ = path.resolve(__dirname, '..');
 const SCRIPT = path.join(__dirname, 'verificar-migracao.js');
@@ -164,4 +164,276 @@ test('migração staged com python ausente bloqueia pelo principal (falha fechad
   gravar(repo, 'servidor/app/migrations/0001_a.py', fonte(ADITIVA));
   adicionar(repo, ['servidor/app/migrations/0001_a.py']);
   assert.equal(comDiretorio(repo, () => principal('/nao/existe/python3')), 1);
+});
+
+// Migração SQL do sqlx (spec 019 T1.10): aditiva passa; cada caso destrutivo reprova; marcador exime a instrução.
+const SQL_ADITIVO = [
+  'CREATE TABLE fazenda (id bigint PRIMARY KEY, nome text NOT NULL);',
+  'ALTER TABLE fazenda ADD COLUMN area_ha numeric NULL;',
+  'ALTER TABLE fazenda ADD COLUMN ativa boolean NOT NULL DEFAULT true;',
+  'CREATE INDEX fazenda_nome ON fazenda (nome);',
+  'ALTER TABLE fazenda ALTER COLUMN ativa SET DEFAULT true;',
+  'ALTER TABLE fazenda ALTER COLUMN ativa DROP DEFAULT;',
+  '-- drop table antiga, rename e tipo: só comentário, não conta',
+  'ALTER TABLE fazenda ADD COLUMN apelido text;',
+].join('\n');
+
+test('SQL aditivo do sqlx não gera achado', () => {
+  assert.deepEqual(achadosSql(SQL_ADITIVO), []);
+});
+
+test('cada caso destrutivo do sqlx gera o achado com o nome do padrão', () => {
+  assert.deepEqual(achadosSql('DROP TABLE fazenda;'), ['DROP TABLE']);
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda DROP COLUMN area_ha;'), ['DROP COLUMN']);
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda RENAME TO propriedade;'), ['RENAME']);
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda RENAME COLUMN nome TO titulo;'), ['RENAME']);
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda ALTER COLUMN area_ha TYPE integer;'), ['ALTER COLUMN ... TYPE']);
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda ALTER COLUMN area_ha SET DATA TYPE integer;'), ['ALTER COLUMN ... TYPE']);
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda ALTER COLUMN area_ha SET NOT NULL;'), ['SET NOT NULL sem DEFAULT']);
+});
+
+test('SET NOT NULL é checado por ação: DEFAULT de outra ação não isenta', () => {
+  assert.deepEqual(
+    achadosSql('ALTER TABLE fazenda ALTER COLUMN ativa SET NOT NULL, ALTER COLUMN ativa SET DEFAULT true;'),
+    ['SET NOT NULL sem DEFAULT'],
+  );
+});
+
+test('instrução destrutiva com o marcador -- bluegreen: incompativel-por-design passa', () => {
+  assert.deepEqual(achadosSql('-- bluegreen: incompativel-por-design\nALTER TABLE fazenda DROP COLUMN area_ha;'), []);
+  // Marcador depois do ; na mesma linha: isenta a instrução dessa linha (a anterior), não a seguinte.
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda DROP COLUMN area_ha; -- bluegreen: incompativel-por-design'), []);
+});
+
+test('marcador no fim da linha de uma instrução não vaza para a instrução seguinte', () => {
+  assert.deepEqual(achadosSql('CREATE TABLE a(i int); -- bluegreen: incompativel-por-design\nDROP TABLE b;'), ['DROP TABLE']);
+  assert.deepEqual(achadosSql('ALTER TABLE t DROP x -- bluegreen: incompativel-por-design\n;\nDROP TABLE b;'), ['DROP TABLE']);
+});
+
+test('comentário de bloco é removido antes da análise', () => {
+  assert.deepEqual(achadosSql('DROP /* c */ TABLE t;'), ['DROP TABLE']);
+  assert.deepEqual(achadosSql('/* DROP TABLE t; */ CREATE TABLE a(i int);'), []);
+});
+
+test('ponto e vírgula dentro de comentário de linha não cria instrução; texto de string não conta', () => {
+  assert.deepEqual(achadosSql('-- drop; rename\nCREATE TABLE a(i int);'), []);
+  assert.deepEqual(achadosSql("INSERT INTO t VALUES ('DROP TABLE x; RENAME');"), []);
+  assert.deepEqual(achadosSql("INSERT INTO t VALUES ('DROP AGGREGATE a(int)');"), []);
+  assert.deepEqual(achadosSql('-- DROP AGGREGATE a(int);\nCREATE TABLE a(i int);'), []);
+});
+
+test('DROP de coluna sem a palavra COLUMN é remoção e reprova', () => {
+  assert.deepEqual(achadosSql('ALTER TABLE t DROP x;'), ['DROP COLUMN']);
+  assert.deepEqual(achadosSql('ALTER TABLE t DROP IF EXISTS x;'), ['DROP COLUMN']);
+  assert.deepEqual(achadosSql('ALTER TABLE t ADD COLUMN y int NULL, DROP x;'), ['DROP COLUMN']);
+});
+
+test('DROP CONSTRAINT, DROP DEFAULT e DROP NOT NULL não são remoção de coluna', () => {
+  assert.deepEqual(achadosSql('ALTER TABLE t DROP CONSTRAINT c;'), []);
+  assert.deepEqual(achadosSql('ALTER TABLE t ALTER COLUMN x DROP DEFAULT;'), []);
+  assert.deepEqual(achadosSql('ALTER TABLE t ALTER COLUMN x DROP NOT NULL;'), []);
+});
+
+test('TRUNCATE e toda ação DROP reprovam, salvo as exceções aditivas de ALTER TABLE', () => {
+  assert.deepEqual(achadosSql('TRUNCATE fazenda;'), ['TRUNCATE']);
+  assert.deepEqual(achadosSql('DROP SCHEMA s CASCADE;'), ['DROP SCHEMA']);
+  assert.deepEqual(achadosSql('DROP TYPE t;'), ['DROP TYPE']);
+  for (const sql of [
+    'DROP INDEX i;',
+    'DROP VIEW v;',
+    'DROP TRIGGER t ON fazenda;',
+    'DROP PROCEDURE p;',
+    'DROP FOREIGN TABLE t;',
+    'DROP OWNED BY usuario;',
+    'DROP AGGREGATE a(int);',
+  ]) assert.deepEqual(achadosSql(sql), ['DROP'], sql);
+  assert.deepEqual(achadosSql('ALTER TABLE t DROP CONSTRAINT c, DROP DEFAULT, DROP NOT NULL;'), []);
+});
+
+test('migração SQL do sqlx staged: aditiva passa e destrutiva bloqueia pelo principal', () => {
+  assert.equal(MIGRACAO_SQL.test('crates/banco/migrations/0002_fazenda.sql'), true);
+  assert.equal(MIGRACAO_SQL.test('crates/banco/src/migracao.sql'), false);
+  const repo = criarRepositorio();
+  gravar(repo, 'crates/banco/migrations/0002_fazenda.sql', SQL_ADITIVO);
+  adicionar(repo, ['crates/banco/migrations/0002_fazenda.sql']);
+  const aditiva = rodar(repo);
+  assert.equal(aditiva.status, 0, aditiva.stderr);
+  gravar(repo, 'crates/banco/migrations/0002_fazenda.sql', 'ALTER TABLE fazenda DROP COLUMN area_ha;\n');
+  adicionar(repo, ['crates/banco/migrations/0002_fazenda.sql']);
+  const destrutiva = rodar(repo);
+  assert.equal(destrutiva.status, 1);
+  assert.match(destrutiva.stderr, /COMMIT BLOQUEADO: migração SQL destrutiva/);
+  assert.match(destrutiva.stderr, /0002_fazenda\.sql: DROP COLUMN/);
+});
+
+// Coluna nova obrigatória sem DEFAULT quebra a versão no ar: reprova. Com DEFAULT, ou nula, passa.
+test('ADD COLUMN NOT NULL sem DEFAULT na mesma instrução é recusado', () => {
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda ADD COLUMN area_ha numeric NOT NULL;'), ['ADD COLUMN NOT NULL sem DEFAULT']);
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda ADD area_ha numeric NOT NULL;'), ['ADD COLUMN NOT NULL sem DEFAULT']);
+});
+
+test('ADD COLUMN NOT NULL com DEFAULT na mesma instrução passa', () => {
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda ADD COLUMN ativa boolean NOT NULL DEFAULT true;'), []);
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda ADD COLUMN area_ha numeric NULL;'), []);
+});
+
+test('DEFAULT de uma ação não isenta NOT NULL sem DEFAULT de outra ação da mesma instrução', () => {
+  assert.deepEqual(
+    achadosSql('ALTER TABLE fazenda ADD COLUMN a int NOT NULL DEFAULT 1, ADD COLUMN b int NOT NULL;'),
+    ['ADD COLUMN NOT NULL sem DEFAULT'],
+  );
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda ADD COLUMN a numeric(10,2) NOT NULL DEFAULT 0, ADD COLUMN b int NULL;'), []);
+});
+
+test('ADD CONSTRAINT com NOT NULL dentro não é coluna nova e passa', () => {
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda ADD CONSTRAINT fazenda_area CHECK (area_ha IS NOT NULL);'), []);
+});
+
+test('CREATE TABLE com NOT NULL é tabela nova e passa', () => {
+  assert.deepEqual(achadosSql('CREATE TABLE talhao (id bigint NOT NULL PRIMARY KEY);'), []);
+});
+
+test('ADD COLUMN NOT NULL sem DEFAULT staged bloqueia pelo principal', () => {
+  const repo = criarRepositorio();
+  gravar(repo, 'crates/banco/migrations/0003_area.sql', 'ALTER TABLE fazenda ADD COLUMN area_ha numeric NOT NULL;\n');
+  adicionar(repo, ['crates/banco/migrations/0003_area.sql']);
+  const resultado = rodar(repo);
+  assert.equal(resultado.status, 1);
+  assert.match(resultado.stderr, /0003_area\.sql: ADD COLUMN NOT NULL sem DEFAULT/);
+});
+
+// Revisão: o marcador isenta a instrução em que aparece; em linha própria entre instruções, isenta a seguinte; `;` zera.
+test('marcador em linha própria no meio de instrução isenta a instrução corrente, não a seguinte', () => {
+  assert.deepEqual(
+    achadosSql('ALTER TABLE t\n-- bluegreen: incompativel-por-design\nADD COLUMN y int NULL;\nDROP TABLE b;'),
+    ['DROP TABLE'],
+  );
+  assert.deepEqual(
+    achadosSql('ALTER TABLE t\n-- bluegreen: incompativel-por-design\nDROP COLUMN x;\nDROP TABLE b;'),
+    ['DROP TABLE'],
+  );
+});
+
+test('marcador entre instruções isenta a próxima, e um ; no meio zera a marcação pendente', () => {
+  assert.deepEqual(achadosSql('CREATE TABLE a(i int);\n-- bluegreen: incompativel-por-design\nDROP TABLE b;'), []);
+  assert.deepEqual(achadosSql('-- bluegreen: incompativel-por-design\n;\nDROP TABLE b;'), ['DROP TABLE']);
+});
+
+// Revisão: identificador entre aspas duplas é tratado como string para o analisador (não vira comentário nem parte do prefixo).
+test('identificador entre aspas duplas não quebra o prefixo nem vira comentário', () => {
+  assert.deepEqual(achadosSql('ALTER TABLE "a b" DROP x;'), ['DROP COLUMN']);
+  assert.deepEqual(achadosSql('ALTER TABLE t ADD COLUMN "--x" int; DROP TABLE z;'), ['DROP TABLE']);
+  assert.deepEqual(achadosSql('CREATE TABLE "DROP AGGREGATE" (id int);'), []);
+});
+
+// Revisão: remoção de função, view materializada e sequência, e apagar linhas, quebram a versão no ar ou apagam dado.
+test('DROP FUNCTION, DROP MATERIALIZED VIEW, DROP SEQUENCE, DROP VIEW e DELETE FROM reprovam', () => {
+  assert.deepEqual(achadosSql('DROP FUNCTION f();'), ['DROP FUNCTION']);
+  assert.deepEqual(achadosSql('DROP MATERIALIZED VIEW mv;'), ['DROP MATERIALIZED VIEW']);
+  assert.deepEqual(achadosSql('DROP SEQUENCE s;'), ['DROP SEQUENCE']);
+  assert.deepEqual(achadosSql('DELETE FROM fazenda;'), ['DELETE FROM']);
+  assert.deepEqual(achadosSql('DROP VIEW v;'), ['DROP']);
+});
+
+// Revisão: qualquer DROP fora das exceções de ALTER TABLE reprova, inclusive em ação que não começa por DROP e em corpo $$.
+test('DROP em ação que não começa por DROP reprova (DROP IDENTITY, DROP EXPRESSION)', () => {
+  assert.deepEqual(achadosSql('ALTER TABLE t ALTER COLUMN id DROP IDENTITY;'), ['DROP COLUMN']);
+  assert.deepEqual(achadosSql('ALTER TABLE t ALTER COLUMN x DROP EXPRESSION;'), ['DROP COLUMN']);
+  assert.deepEqual(achadosSql('ALTER TABLE t ALTER COLUMN x DROP DEFAULT, ALTER COLUMN y DROP IDENTITY;'), ['DROP COLUMN']);
+});
+
+test('DROP em ALTER de outro objeto (TYPE, FOREIGN TABLE) reprova', () => {
+  assert.deepEqual(achadosSql('ALTER TYPE x DROP ATTRIBUTE a;'), ['DROP']);
+  assert.deepEqual(achadosSql('ALTER FOREIGN TABLE t DROP x;'), ['DROP']);
+});
+
+test('DROP dentro de corpo $$ reprova (DO $$ ... $$)', () => {
+  assert.deepEqual(achadosSql('DO $$ BEGIN DROP VIEW v; END $$;'), ['DROP']);
+  assert.deepEqual(achadosSql('DO $$ BEGIN ALTER TABLE t DROP x; END $$;'), ['DROP']);
+});
+
+test('DROP só em identificador entre aspas ou em comentário não reprova', () => {
+  assert.deepEqual(achadosSql('CREATE TABLE "DROP" (id int);'), []);
+  assert.deepEqual(achadosSql('-- DROP VIEW v;\nCREATE TABLE a (i int);'), []);
+});
+
+// Revisão (spec 019): E-string (`E'...'`) escapa aspa por barra; string sem fechamento falha fechada.
+test('E-string com aspa escapada por barra não engole o DROP seguinte', () => {
+  assert.deepEqual(achadosSql("INSERT INTO t VALUES (E'\\''); DROP TABLE x;"), ['DROP TABLE']);
+});
+
+test('string comum com barra não é E-string: a aspa fecha e o DROP seguinte é lido', () => {
+  assert.deepEqual(achadosSql("SELECT 'a\\'; DROP TABLE x;"), ['DROP TABLE']);
+});
+
+test('string sem fechamento é achado de não analisável (falha fechada)', () => {
+  assert.deepEqual(achadosSql("SELECT 'abc"), ['SQL não analisável: string sem fechamento']);
+  assert.deepEqual(achadosSql("SELECT 'abc''"), ['SQL não analisável: string sem fechamento']);
+});
+
+test('comentário de bloco e aspas duplas sem fechamento também falham fechados', () => {
+  assert.deepEqual(achadosSql('SELECT 1 /* DROP TABLE x;'), ['SQL não analisável: string sem fechamento']);
+  assert.deepEqual(achadosSql('SELECT "nome; DROP TABLE x;'), ['SQL não analisável: string sem fechamento']);
+});
+
+test('DROP EXTENSION, DROP DOMAIN, DROP ROLE e DROP DATABASE reprovam', () => {
+  assert.deepEqual(achadosSql('DROP EXTENSION postgis;'), ['DROP EXTENSION']);
+  assert.deepEqual(achadosSql('DROP DOMAIN dominio;'), ['DROP DOMAIN']);
+  assert.deepEqual(achadosSql('DROP ROLE operador;'), ['DROP ROLE']);
+  assert.deepEqual(achadosSql('DROP DATABASE dados;'), ['DROP DATABASE']);
+});
+
+// Revisão (spec 019, AGENTS.md §Código): o projeto depende de RLS, então tirar a política ou desligar o RLS reprova.
+test('DROP POLICY, DISABLE ROW LEVEL SECURITY e NO FORCE ROW LEVEL SECURITY reprovam', () => {
+  assert.deepEqual(achadosSql('DROP POLICY p_leitura ON fazenda;'), ['DROP POLICY']);
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda DISABLE ROW LEVEL SECURITY;'), ['DISABLE ROW LEVEL SECURITY']);
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda NO FORCE ROW LEVEL SECURITY;'), ['NO FORCE ROW LEVEL SECURITY']);
+});
+
+test('DISABLE TRIGGER, DISABLE RULE e NO FORCE reprovam', () => {
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda DISABLE TRIGGER confere;'), ['DISABLE TRIGGER']);
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda DISABLE RULE regra;'), ['DISABLE RULE']);
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda NO FORCE;'), ['NO FORCE']);
+});
+
+test('ENABLE e FORCE ROW LEVEL SECURITY e CREATE POLICY passam', () => {
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda ENABLE ROW LEVEL SECURITY;'), []);
+  assert.deepEqual(achadosSql('ALTER TABLE fazenda FORCE ROW LEVEL SECURITY;'), []);
+  assert.deepEqual(achadosSql('CREATE POLICY p_leitura ON fazenda FOR SELECT USING (true);'), []);
+});
+
+// Modo de base (uso do CI, sem stage): lê `base...HEAD` e o conteúdo de HEAD. Só SQL; python segue no pré-commit.
+function commitarArquivo(repo, caminho, conteudo, mensagem) {
+  gravar(repo, caminho, conteudo);
+  adicionar(repo, [caminho]);
+  commitar(repo, mensagem);
+}
+
+function rodarComBase(repo, base) {
+  return spawnSync(process.execPath, [SCRIPT, base], { cwd: repo, encoding: 'utf8' });
+}
+
+test('modo de base: SQL destrutivo de base...HEAD reprova; aditivo passa; o stage não conta', () => {
+  const repo = criarRepositorio();
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE fazenda (id bigint);\n', 'base');
+  execFileSync('git', ['branch', 'origem'], { cwd: repo });
+  commitarArquivo(repo, 'crates/banco/migrations/0002_fazenda.sql', 'ALTER TABLE fazenda DROP COLUMN area_ha;\n', 'destrutiva');
+  const destrutiva = rodarComBase(repo, 'origem');
+  assert.equal(destrutiva.status, 1);
+  assert.match(destrutiva.stderr, /0002_fazenda\.sql: DROP COLUMN/);
+
+  execFileSync('git', ['reset', '-q', '--hard', 'origem'], { cwd: repo });
+  commitarArquivo(repo, 'crates/banco/migrations/0002_fazenda.sql', 'ALTER TABLE fazenda ADD COLUMN area_ha numeric NULL;\n', 'aditiva');
+  assert.equal(rodarComBase(repo, 'origem').status, 0);
+
+  // Stage destrutivo, sem commit: o modo de base lê HEAD e não o vê.
+  gravar(repo, 'crates/banco/migrations/0003_stage.sql', 'DROP TABLE x;\n');
+  adicionar(repo, ['crates/banco/migrations/0003_stage.sql']);
+  assert.equal(rodarComBase(repo, 'origem').status, 0);
+});
+
+test('modo de base: base inexistente falha fechada (rc diferente de 0)', () => {
+  const repo = criarRepositorio();
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int);\n', 'base');
+  assert.notEqual(rodarComBase(repo, 'nao-existe').status, 0);
 });

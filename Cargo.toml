@@ -1,0 +1,13 @@
+# Workspace Rust da reescrita (spec 019, plan.md §"Molde da fatia (R1)"). O Python congelado fica em servidor/.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+
+# Limites de complexidade ficam em clippy.toml (excessive-nesting-threshold, too-many-lines-threshold).
+[workspace.lints.clippy]
+excessive_nesting = "warn"
+too_many_lines = "warn"

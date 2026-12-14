@@ -1,0 +1,205 @@
+// Job rust do CI (.github/workflows/ci.yml, spec 019 T1.11): passos obrigatórios, ações fixadas por SHA, versões iguais às de
+// ferramentas-rust.toml e o agregador `testes` reprovando quando o job falha. O CI roda o job de verdade; este teste
+// só pega a edição que tira um passo, solta uma versão ou desfaz a trava do agregador. Roda com:
+// npm run testes:node -- --filter=@phati/scripts
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const RAIZ = path.resolve(__dirname, '..', '..');
+const CI = path.join(RAIZ, '.github', 'workflows', 'ci.yml');
+const FERRAMENTAS = path.join(RAIZ, 'ferramentas-rust.toml');
+
+// Comandos que o job rust tem de rodar, na ordem em que aparecem no job.
+const PASSOS_OBRIGATORIOS = [
+  'cargo fmt --check',
+  'cargo clippy --all-targets --message-format=json > clippy.json',
+  'cargo clippy --all-targets -- -D warnings',
+  'cargo check --workspace --all-targets',
+  'cargo deny check',
+  'cargo audit',
+  'cargo nextest run --workspace',
+  'cargo test --doc --workspace',
+  'cargo llvm-cov nextest --workspace --lcov --output-path lcov-rust.info',
+  'bash scripts/turbo/cobertura-rust.sh',
+];
+
+// Trecho de um job: do cabeçalho `  nome:` até o próximo cabeçalho de job (duas espaços, nome, dois pontos).
+function trechoDoJob(texto, nome) {
+  const inicio = texto.indexOf(`\n  ${nome}:\n`);
+  if (inicio === -1) return null;
+  const proximo = texto.slice(inicio + 1).search(/\n {2}[a-z-]+:\n/);
+  return proximo === -1 ? texto.slice(inicio) : texto.slice(inicio, inicio + 1 + proximo);
+}
+
+// Confere a ordem: cada comando aparece e depois do anterior. Devolve o primeiro que falta ou sai fora de ordem, ou null.
+function primeiroPassoAusente(trecho, passos) {
+  let posicao = 0;
+  for (const passo of passos) {
+    const achado = trecho.indexOf(passo, posicao);
+    if (achado === -1) return passo;
+    posicao = achado + passo.length;
+  }
+  return null;
+}
+
+// Versões de [ferramentas] em ferramentas-rust.toml, como { nome: versão }.
+function ferramentasFixas(texto) {
+  const bloco = texto.slice(texto.indexOf('[ferramentas]') + '[ferramentas]'.length);
+  const fixas = {};
+  for (const linha of bloco.split('\n')) {
+    const m = /^([a-z0-9-]+) = "([^"]+)"/.exec(linha.trim());
+    if (m) fixas[m[1]] = m[2];
+  }
+  return fixas;
+}
+
+// Lista `tool:` do install-action: "nome@versão,nome@versão" -> { nome: versão }.
+function ferramentasDoInstalador(trecho) {
+  const m = /tool: ([^\n]+)/.exec(trecho);
+  if (!m) return null;
+  const mapa = {};
+  for (const item of m[1].trim().split(',')) {
+    const [nome, versao] = item.split('@');
+    mapa[nome] = versao;
+  }
+  return mapa;
+}
+
+const TEXTO = fs.readFileSync(CI, 'utf8');
+const JOB_RUST = trechoDoJob(TEXTO, 'rust');
+
+test('ci: o job rust existe, roda em ubuntu-24.04 e tem tempo máximo', () => {
+  assert.ok(JOB_RUST, 'job rust não encontrado no ci.yml');
+  assert.match(JOB_RUST, /\n {4}runs-on: ubuntu-24\.04\n/);
+  assert.match(JOB_RUST, /\n {4}timeout-minutes: \d+\n/);
+});
+
+test('ci: o job rust roda todos os passos obrigatórios, na ordem', () => {
+  assert.equal(primeiroPassoAusente(JOB_RUST, PASSOS_OBRIGATORIOS), null);
+});
+
+test('ci: a checagem acusa passo removido do job rust (caminho infeliz)', () => {
+  const sem = JOB_RUST.replace(/^ +run: cargo deny check\n/m, '');
+  assert.equal(primeiroPassoAusente(sem, PASSOS_OBRIGATORIOS), 'cargo deny check');
+  const fora = JOB_RUST.replace('cargo fmt --check', 'cargo fmt');
+  assert.equal(primeiroPassoAusente(fora, PASSOS_OBRIGATORIOS), 'cargo fmt --check');
+});
+
+test('ci: o job rust não suprime falha (sem continue-on-error)', () => {
+  assert.equal(/continue-on-error/.test(JOB_RUST), false);
+  const com = `${JOB_RUST}\n    continue-on-error: true\n`;
+  assert.equal(/continue-on-error/.test(com), true, 'a checagem deveria pegar continue-on-error');
+});
+
+test('ci: toda ação do job rust é fixada por SHA de 40 caracteres', () => {
+  const usos = [...JOB_RUST.matchAll(/uses: ([^\s#]+)@([^\s#]+)/g)];
+  assert.ok(usos.length >= 5, `esperava ao menos 5 ações, achei ${usos.length}`);
+  for (const [, acao, ref] of usos) {
+    assert.match(ref, /^[0-9a-f]{40}$/, `${acao} não está fixada por SHA (${ref})`);
+  }
+});
+
+test('ci: a versão das ferramentas instaladas é a de ferramentas-rust.toml (sqlx-cli sai do install-action)', () => {
+  const trecho = trechoDoJob(TEXTO, 'rust');
+  const instaladas = ferramentasDoInstalador(trecho);
+  assert.ok(instaladas, 'job rust sem `tool:` do install-action');
+  const { 'sqlx-cli': sqlx, ...fixas } = ferramentasFixas(fs.readFileSync(FERRAMENTAS, 'utf8'));
+  for (const [nome, versao] of Object.entries(fixas)) {
+    assert.equal(instaladas[nome], versao, `${nome}: ci.yml instala ${instaladas[nome]}, ferramentas-rust.toml fixa ${versao}`);
+  }
+  assert.equal(Object.keys(instaladas).length, Object.keys(fixas).length, 'ci.yml e ferramentas-rust.toml listam ferramentas diferentes');
+  const trocada = trecho.replace('cargo-deny@0.22.3', 'cargo-deny@0.22.2');
+  assert.notEqual(ferramentasDoInstalador(trocada)['cargo-deny'], fixas['cargo-deny'], 'a checagem deveria pegar versão trocada');
+  assert.equal(instaladas['sqlx-cli'], undefined, 'sqlx-cli não passa pelo install-action (sem features)');
+});
+
+// Revisão: o sqlx-cli só entra no CI com o primeiro crate de banco (nenhum passo usa ainda). Fica fixado no toml.
+test('ci: o job rust não instala sqlx-cli (entra com o primeiro crate de banco)', () => {
+  assert.equal(JOB_RUST.includes('sqlx-cli'), false, 'sqlx-cli no job rust antes de haver crate de banco');
+  assert.equal(/cargo install/.test(JOB_RUST), false, 'cargo install no job rust sem necessidade');
+});
+
+test('ferramentas-rust.toml mantém sqlx-cli fixado, com o comentário de quando entra no CI', () => {
+  const texto = fs.readFileSync(FERRAMENTAS, 'utf8');
+  assert.equal(ferramentasFixas(texto)['sqlx-cli'], '0.9.1');
+  assert.match(texto, /# instalado no CI com o primeiro crate de banco\nsqlx-cli = "0\.9\.1"/);
+});
+
+test('ci: o job rust roda só com o escopo rust (molde dos outros jobs) e o agregador aceita o skip', () => {
+  assert.match(JOB_RUST, /\n {4}needs: escopo\n/);
+  assert.match(JOB_RUST, /\n {4}if: \$\{\{ !cancelled\(\) && needs\.escopo\.outputs\.rust != 'false' \}\}\n/);
+  assert.match(TEXTO, /\n {6}rust: \$\{\{ steps\.escopo\.outputs\.rust \}\}\n/);
+  const agregador = trechoDoJob(TEXTO, 'testes');
+  assert.match(agregador, /RUST_ESCOPO: \$\{\{ needs\.escopo\.outputs\.rust \}\}/);
+  assert.match(agregador, /if \[ "\$RUST_ESCOPO" != "false" \] && \[ "\$RUST" != "success" \]; then[^\n]*exit 1; fi/);
+  const semSkip = agregador.replace('if [ "$RUST_ESCOPO" != "false" ] && [ "$RUST" != "success" ]', 'if [ "$RUST" != "success" ]');
+  assert.equal(/if \[ "\$RUST_ESCOPO" != "false" \] && /.test(semSkip), false, 'a checagem deveria pegar o agregador sem o escopo rust');
+});
+
+test('ci: a toolchain vem de rust-toolchain.toml, sem versão escrita no job', () => {
+  assert.equal(/toolchain: /.test(JOB_RUST), false);
+  assert.match(JOB_RUST, /rustup show active-toolchain/);
+});
+
+test('ci: o job rust envia clippy.json e lcov-rust.info como artefato', () => {
+  assert.match(JOB_RUST, /name: relatorios-rust[\s\S]*clippy\.json[\s\S]*lcov-rust\.info/);
+});
+
+test('ci: a parte 2 roda tipos sem toolchain Rust no job testes-parte: PHATI_TIPOS_RUST=0 no passo do turbo, e a tarefa tipos recebe a variável', () => {
+  const parte = trechoDoJob(TEXTO, 'testes-parte');
+  const passo = parte.slice(parte.indexOf('- name: Testes via Turborepo'), parte.indexOf('- name: Complexidade cognitiva'));
+  assert.match(passo, /\n {8}env:\n {10}PHATI_TIPOS_RUST: "0"\n/);
+  assert.equal(passo.includes('npx turbo run'), true, 'o passo do turbo mudou de lugar');
+  const turbo = JSON.parse(fs.readFileSync(path.join(RAIZ, 'turbo.json'), 'utf8'));
+  assert.ok(turbo.tasks.tipos.env.includes('PHATI_TIPOS_RUST'), 'tipos sem PHATI_TIPOS_RUST em env: o turbo não repassa');
+  assert.equal(passo.includes('PHATI_TIPOS_RUST: "0"'), true);
+});
+
+test('ci: o agregador testes espera o job rust e reprova quando ele falha', () => {
+  const agregador = trechoDoJob(TEXTO, 'testes');
+  assert.match(agregador, /needs: \[escopo, testes-parte, rust\]/);
+  assert.match(agregador, /RUST: \$\{\{ needs\.rust\.result \}\}/);
+  assert.match(agregador, /if \[ "\$RUST_ESCOPO" != "false" \] && \[ "\$RUST" != "success" \]; then[^\n]*exit 1; fi/);
+  const sem = agregador.replace('needs: [escopo, testes-parte, rust]', 'needs: [escopo, testes-parte]');
+  assert.equal(/needs: \[escopo, testes-parte, rust\]/.test(sem), false, 'a remoção de rust do needs deveria ser pega');
+});
+
+test('ci: o passo do piso usa o LCOV do passo llvm-cov (PHATI_LCOV_RUST), sem refazer o llvm-cov', () => {
+  const piso = JOB_RUST.slice(JOB_RUST.indexOf('- name: Piso de cobertura'), JOB_RUST.indexOf('- name: Enviar relatórios'));
+  assert.match(piso, /PHATI_LCOV_RUST: lcov-rust\.info/);
+  assert.equal(/llvm-cov/.test(piso), false, 'o piso não pode rodar o llvm-cov de novo');
+  const sem = piso.replace('PHATI_LCOV_RUST: lcov-rust.info\n', '');
+  assert.equal(/PHATI_LCOV_RUST/.test(sem), false, 'a checagem deveria pegar a variável ausente');
+});
+
+// Passos do job `testes` (agregador), cada um como texto a partir de `- ` (6 espaços). Revisão (spec 019): o par e a
+// barreira SQL de crates/ precisam rodar com escopo só rust, então checkout e setup-node também valem para rust.
+function passosDoAgregador() {
+  return trechoDoJob(TEXTO, 'testes').split('\n      - ').slice(1);
+}
+
+test('ci: checkout, setup-node e o passo do par rodam também com escopo rust (par de .rs em crates/ e migração SQL)', () => {
+  const passos = passosDoAgregador();
+  const checkout = passos.find((p) => p.includes('actions/checkout'));
+  const setupNode = passos.find((p) => p.includes('actions/setup-node'));
+  const par = passos.find((p) => p.startsWith('name: Par arquivo'));
+  for (const [nome, passo] of [['checkout', checkout], ['setup-node', setupNode], ['Par arquivo–teste', par]]) {
+    assert.ok(passo, `passo ${nome} não achado no job testes`);
+    assert.match(passo, /needs\.escopo\.outputs\.rust != 'false'/, `${nome} sem o escopo rust no if`);
+  }
+});
+
+test('ci: a checagem do par acusa passo sem o escopo rust (caminho infeliz)', () => {
+  const par = passosDoAgregador().find((p) => p.startsWith('name: Par arquivo'));
+  const sem = par.replace(/ \|\| needs\.escopo\.outputs\.rust != 'false'/, '');
+  assert.equal(sem.includes("needs.escopo.outputs.rust != 'false'"), false, 'a remoção do escopo rust deveria ser pega');
+});
+
+test('ci: o passo do par roda o par de testes e a barreira SQL de crates/ contra a base, no mesmo passo', () => {
+  const par = passosDoAgregador().find((p) => p.startsWith('name: Par arquivo'));
+  assert.match(par, /BASE: origin\/\$\{\{ github\.base_ref \}\}/);
+  assert.match(par, /\n {10}node \.githooks\/verificar-par-teste\.js "\$BASE"\n/);
+  assert.match(par, /\n {10}node \.githooks\/verificar-migracao\.js "\$BASE"\n/);
+});

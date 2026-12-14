@@ -1,0 +1,30 @@
+# Configuração do cargo-deny (spec 019, T1.5): advisories, licenças, bans e origens do workspace Rust.
+
+[advisories]
+# Vulnerabilidades (RUSTSEC com severidade) reprovam por padrão. Sem exceção nesta fase.
+ignore = []
+
+[licenses]
+# Só licenças permissivas compatíveis com o projeto. Licença fora desta lista reprova o cargo-deny.
+# Crate do workspace com publish = false (privado, do monorepo) não entra na checagem de licença (doc do cargo-deny, licenses/cfg, `private`).
+private = { ignore = true }
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+# Versões múltiplas de um mesmo crate avisam; não reprovam (a árvore do sqlx e do nextest tem duplicatas).
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+# Só crates.io. Git e registro desconhecido reprovam.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
