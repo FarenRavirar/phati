@@ -309,6 +309,12 @@ function comandosAprovadosDaSessao(titulo, aprovadosDir) {
 function consumirAprovacao(titulo, comando, aprovadosDir) {
   if (typeof comando !== 'string') return false;
   const arquivo = arquivoDeAprovados(titulo, aprovadosDir);
+  const trava = `${arquivo}.lock`;
+  try {
+    fs.mkdirSync(trava);
+  } catch {
+    return false;
+  }
   try {
     const linhas = fs.readFileSync(arquivo, 'utf8').split(/\r?\n/).filter(Boolean);
     let removido = false;
@@ -323,6 +329,8 @@ function consumirAprovacao(titulo, comando, aprovadosDir) {
     return true;
   } catch {
     return false;
+  } finally {
+    try { fs.rmdirSync(trava); } catch { /* outra falha já nega a chamada */ }
   }
 }
 

@@ -223,24 +223,61 @@ function comBotB(fn) {
   }
 }
 
-test('Bot B passa claude -p como comando único', () => {
+test('Bot B passa /usr/bin/claude -p <texto> como comando único', () => {
   comBotB(() => {
-    assert.equal(decidir(bash('claude -p "responda ok"'), RAIZ), null);
-    assert.equal(decidir(bash("claude -p 'responda ok'"), RAIZ), null);
     assert.equal(decidir(bash('/usr/bin/claude -p "responda ok"'), RAIZ), null);
+    assert.equal(decidir(bash("/usr/bin/claude -p 'responda ok'"), RAIZ), null);
+    assert.equal(bashPermitido('/usr/bin/claude -p "responda ok"', { botB: true }), true);
   });
 });
 
-test('Bot B: claude -p encadeado, redirecionado, com substituição ou outra opção segue negado', () => {
+test('Bot B: claude sem caminho absoluto (PATH gravável pelo bot) é negado, mesmo com -p', () => {
+  // Medido: PATH do Bot B tem /home/ubuntu/.local/bin, gravável pelo mesmo usuário.
   comBotB(() => {
     for (const comando of [
-      'claude -p "x" && npm test',
-      'claude -p "x"; rm -rf /tmp/x',
-      'claude -p "x" | grep y',
-      'claude -p "x" > saida',
-      'claude -p "x" &',
-      'claude -p "$(rm -rf /tmp/x)"',
-      'claude -p `rm -rf /tmp/x`',
+      'claude -p "responda ok"',
+      "claude -p 'responda ok'",
+      '/home/ubuntu/.local/bin/claude -p "x"',
+      '/tmp/claude-1001/claude -p "x"',
+      './claude -p "x"',
+      '/usr/bin/claude2 -p "x"',
+    ]) {
+      assert.ok(decidir(bash(comando), RAIZ), `deveria negar: ${comando}`);
+    }
+  });
+});
+
+test('Bot B: /usr/bin/claude com qualquer opção além de -p, sem texto ou com stdin é negado', () => {
+  comBotB(() => {
+    for (const comando of [
+      '/usr/bin/claude -p "x" --dangerously-skip-permissions',
+      '/usr/bin/claude --dangerously-skip-permissions -p "x"',
+      '/usr/bin/claude -p --dangerously-skip-permissions "x"',
+      '/usr/bin/claude -p --permission-mode bypassPermissions "x"',
+      '/usr/bin/claude -p --settings /tmp/s.json "x"',
+      '/usr/bin/claude -p --print "x"',
+      '/usr/bin/claude -p --bare "x"',
+      '/usr/bin/claude -p "-x"',
+      '/usr/bin/claude -p -',
+      '/usr/bin/claude -p',
+      '/usr/bin/claude -p ""',
+      '/usr/bin/claude -p {x,--dangerously-skip-permissions}',
+      "/usr/bin/claude -p $'--dangerously-skip-permissions'",
+      '/usr/bin/claude -p x$IFS--bare',
+      '/usr/bin/claude -p $X',
+      '/usr/bin/claude -p "$HOME"',
+      '/usr/bin/claude -p "a" "b"',
+      '/usr/bin/claude -p "x" extra',
+      '/usr/bin/claude -p "x" < /tmp/entrada',
+      'cat /tmp/entrada | /usr/bin/claude -p',
+      'FOO=1 /usr/bin/claude -p "x"',
+      '/usr/bin/claude -p "x" && npm test',
+      '/usr/bin/claude -p "x"; rm -rf /tmp/x',
+      '/usr/bin/claude -p "x" | grep y',
+      '/usr/bin/claude -p "x" > saida',
+      '/usr/bin/claude -p "x" &',
+      '/usr/bin/claude -p "$(rm -rf /tmp/x)"',
+      '/usr/bin/claude -p `rm -rf /tmp/x`',
       'claude --print "x"',
       'claude "x"',
       'git commit -m x',
@@ -252,11 +289,11 @@ test('Bot B: claude -p encadeado, redirecionado, com substituição ou outra op�
   });
 });
 
-test('sem a marca do Bot B, claude -p segue negado na sessão principal', () => {
+test('sem a marca do Bot B, /usr/bin/claude -p segue negado na sessão principal', () => {
   delete process.env.PHATI_ADAPTADOR_BOT_B;
-  assert.ok(decidir(bash('claude -p "responda ok"'), RAIZ));
+  assert.ok(decidir(bash('/usr/bin/claude -p "responda ok"'), RAIZ));
   // Variável inline no comando não muda o ambiente do processo do hook.
-  assert.ok(decidir(bash('PHATI_ADAPTADOR_BOT_B=1 claude -p "responda ok"'), RAIZ));
+  assert.ok(decidir(bash('PHATI_ADAPTADOR_BOT_B=1 /usr/bin/claude -p "responda ok"'), RAIZ));
 });
 
 // --- Mensagem lê o executor padrão do chat (HOME temporário) ----------------

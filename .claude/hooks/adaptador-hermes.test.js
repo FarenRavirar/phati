@@ -356,12 +356,38 @@ test('a marca não vem do payload nem do texto do comando: só do título da ses
   });
 });
 
-test('Bot B (sem marca de executor) chama Claude por claude -p; executor também passa', () => {
+test('Bot B (sem marca de executor) chama Claude por /usr/bin/claude -p; executor também passa', () => {
   comBanco({ teste: ['Entender spec 017', 'llm'] }, (bancoPath) => {
-    assert.equal(decidir(hermes('terminal', { command: 'claude -p "responda ok"' }), { settingsPath: SETTINGS_REAL, bancoPath }), null);
+    assert.equal(decidir(hermes('terminal', { command: '/usr/bin/claude -p "responda ok"' }), { settingsPath: SETTINGS_REAL, bancoPath }), null);
   });
   comSessaoExecutor('phati-executor-123-456', ({ bancoPath, sessoesDir }) => {
-    assert.equal(decidir(hermes('terminal', { command: 'claude -p "responda ok"' }), { settingsPath: SETTINGS_REAL, bancoPath, sessoesDir }), null);
+    assert.equal(decidir(hermes('terminal', { command: '/usr/bin/claude -p "responda ok"' }), { settingsPath: SETTINGS_REAL, bancoPath, sessoesDir }), null);
+  });
+});
+
+test('Bot B não escreve em ~/.local/bin (PATH do Bot B): write_file e patch são negados pelo settings real', () => {
+  // Regressão: sem a regra, o Bot B criaria um `claude` falso no PATH e o `claude -p` passaria a ser ele.
+  comBanco({ teste: ['Entender spec 017', 'llm'] }, (bancoPath) => {
+    const alvo = path.join(os.homedir(), '.local', 'bin', 'claude');
+    const escrita = decidir(hermes('write_file', { path: alvo, content: '#!/bin/sh\n' }), { settingsPath: SETTINGS_REAL, bancoPath });
+    assert.equal(escrita?.action, 'block');
+    assert.match(escrita.message, /regra deny de \.claude\/settings\.json/);
+    const patch = decidir(hermes('patch', { path: alvo, old_string: 'a', new_string: 'b' }), { settingsPath: SETTINGS_REAL, bancoPath });
+    assert.equal(patch?.action, 'block');
+  });
+});
+
+test('Bot B: claude -p sem caminho absoluto (PATH gravável) e com opção extra é bloqueado', () => {
+  comBanco({ teste: ['Entender spec 017', 'llm'] }, (bancoPath) => {
+    for (const comando of [
+      'claude -p "responda ok"',
+      '/usr/bin/claude -p "x" --dangerously-skip-permissions',
+      '/usr/bin/claude -p --permission-mode bypassPermissions "x"',
+    ]) {
+      const negado = decidir(hermes('terminal', { command: comando }), { settingsPath: SETTINGS_REAL, bancoPath });
+      assert.equal(negado?.action, 'block', `deveria bloquear: ${comando}`);
+      assert.match(negado.message, /delegar-executor-gate/);
+    }
   });
 });
 
@@ -421,6 +447,21 @@ test('aprovação da sessão é de uso único e não vem do ambiente do gateway'
         if (anterior === undefined) delete process.env.PHATI_APROVADOS;
         else process.env.PHATI_APROVADOS = anterior;
       }
+    });
+  });
+});
+
+test('aprovação falha fechado quando outra chamada já consome o arquivo', () => {
+  const comando = 'git status';
+  comSettings(settingsComAsk(['Bash(git status:*)']), (settingsPath) => {
+    comSessaoExecutor('phati-executor-123-456', ({ bancoPath, sessoesDir, aprovadosDir }) => {
+      fs.mkdirSync(aprovadosDir);
+      const arquivo = path.join(aprovadosDir, 'phati-executor-123-456');
+      fs.writeFileSync(arquivo, `${comando}\n`);
+      fs.mkdirSync(`${arquivo}.lock`);
+      const bloqueado = decidir(hermes('terminal', { command: comando }), { settingsPath, bancoPath, sessoesDir, aprovadosDir });
+      assert.equal(bloqueado.action, 'block');
+      assert.match(bloqueado.message, /consumir a aprovação/);
     });
   });
 });

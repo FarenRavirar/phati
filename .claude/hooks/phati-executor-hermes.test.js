@@ -216,8 +216,8 @@ test('aprovação pendente vira status aprovacao (código 8)', () => {
 });
 
 // Simula o processo pai que chamou o wrapper: uma cópia de /bin/sh com o nome dado
-// (`opencode`, `claude`) e a marca PHATI_EXECUTOR_ATIVO no ambiente. O `/proc/<pid>/exe`
-// do pai é a cópia, então a checagem de exe e argv do wrapper roda de verdade.
+// (`opencode`, `claude`) e a marca PHATI_EXECUTOR_ATIVO no ambiente. O `/proc/<pid>/exe` do pai
+// é a cópia, então a checagem de exe e argv do wrapper roda de verdade.
 function rodarComPaiFalso(amb, nome, { comP = false } = {}) {
   const dir = fs.mkdtempSync(path.join(amb.dir, 'pai-'));
   const bin = path.join(dir, nome);
