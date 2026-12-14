@@ -192,6 +192,10 @@
       {
         "matcher": "Agent|Bash|AskUserQuestion",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" }]
+      },
+      {
+        "matcher": "Skill|Bash",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pedida-gate.js\"" }]
       }
     ],
     "PostToolUse": [
@@ -212,7 +216,8 @@
       {
         "hooks": [
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" },
-          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-suite-sessao.js\"" }
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-suite-sessao.js\"" },
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pedida-gate.js\"" }
         ]
       }
     ]

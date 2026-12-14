@@ -11,6 +11,9 @@
 //   1. branch `dev` ou `main` do repositório-alvo: nada é commitado direto nelas.
 //   2. nome fora de `^(feat|fix|chore|docs|infra)/[a-z0-9][a-z0-9._-]*$`.
 //   3. HEAD é ancestral de origin/dev e diferente dele: branch já mergeada, reuso proibido.
+//   3b. PR MERGED com o mesmo nome (gh) cujo headRefOid é o HEAD ou ancestral dele: nega. Cobre o
+//      caso medido em 2026-12-14 (PR #178 mergeada, commit 8ad6308 depois dela, fora de origin/dev).
+//      Lógica em .githooks/branch-mergeada.js, compartilhada com o pre-commit.
 //   4. phati-specs: o repositório para onde aponta o symlink `specs` da raiz do projeto
 //      (CLAUDE_PROJECT_DIR, ou derivado de __dirname; sem caminho fixo). Só `main`, e o commit
 //      exige o prefixo inline `PHATI_GATE_BRANCH=0` e identidade git. Sem o prefixo nega e
@@ -24,7 +27,8 @@
 // ao prompt. Branch errada só aparece tarde, no PR.
 //
 // shortcut: a regra 3 não detecta squash merge nem origin/dev desatualizado (exigiria
-//   `git fetch` ou `gh`). Upgrade: consultar `gh pr list --state merged` quando houver rede.
+//   `git fetch`). A regra 3b cobre o caso com `gh` (headRefOid); sem rede ela falha aberta.
+//   Upgrade: `git fetch origin` antes da regra 3, quando o custo de rede compensar.
 // shortcut: troca de ramo em OUTRA chamada do Bash, entre a leitura deste hook e o commit, não
 //   é vista: PreToolUse não é atômico. Upgrade: pre-commit no próprio phati-specs conferindo ramo.
 //
@@ -43,6 +47,7 @@ const path = require('node:path');
 
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const { percorrer, desmontarGit, resolverDir } = require(path.join(__dirname, 'shell-analise.js'));
+const { mergeadaPorPr } = require(path.join(__dirname, '..', '..', '.githooks', 'branch-mergeada.js'));
 
 const MOLDE = /^(feat|fix|chore|docs|infra)\/[a-z0-9][a-z0-9._-]*$/;
 const BRANCHES_PROTEGIDAS = ['dev', 'main'];
@@ -153,6 +158,15 @@ function decidirBranch(alvo) {
   if (!MOLDE.test(nome)) {
     return negar('nome', `Branch ${nome} fora do molde <tipo>/<escopo> (feat, fix, chore, docs, infra). ${DICA}`);
   }
+
+  // PR mergeada com este nome e headRefOid no histórico do HEAD: reuso proibido. Não depende de
+  // origin/dev local; falha de gh é falha aberta (ver .githooks/branch-mergeada.js).
+  const mergeada = mergeadaPorPr({
+    nome,
+    cwd: alvo.dir,
+    ancestral: (oid) => git(alvo, ['merge-base', '--is-ancestor', oid, 'HEAD']).status === 0,
+  });
+  if (mergeada) return negar('mergeada-pr', `${mergeada.motivo} ${DICA}`);
 
   // shortcut: sem origin/dev local a checagem de mergeada não roda (ver cabeçalho).
   const dev = git(alvo, ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/dev']);

@@ -572,3 +572,52 @@ test('módulo: shq cita aspa simples escapando a interna', () => {
   assert.equal(modulo.shq("a'b"), "'a'\\''b'");
   assert.equal(modulo.shq('/home/x y'), "'/home/x y'");
 });
+
+// --- PR mergeada com o nome da branch (causa medida em 2026-12-14: PR #178 + commit 8ad6308) ---
+// gh falso no PATH: imprime FAKE_GH_JSON e sai com FAKE_GH_RC. Não há rede nem GitHub nos testes.
+const FAKE_GH_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'branch-gate-gh-'));
+TMP.push(FAKE_GH_DIR);
+fs.writeFileSync(path.join(FAKE_GH_DIR, 'gh'), '#!/bin/sh\nprintf "%s" "$FAKE_GH_JSON"\nexit "${FAKE_GH_RC:-0}"\n', { mode: 0o755 });
+const comGh = (json, rc = 0) => ({ PATH: `${FAKE_GH_DIR}:${process.env.PATH}`, FAKE_GH_JSON: json, FAKE_GH_RC: String(rc) });
+
+// feat/x com dois commits: c1 (base da PR mergeada) e c2 (commit depois da mergeada, como 8ad6308).
+function repoFeatComPrMergeada() {
+  const dir = repo('dev');
+  git(dir, 'switch', '-q', '-c', 'feat/x');
+  commitVazio(dir, 'pr mergeada');
+  commitVazio(dir, 'depois da mergeada');
+  return { dir, c1: git(dir, 'rev-parse', 'HEAD~1') };
+}
+
+test('PR mergeada com headRefOid ancestral do HEAD nega (regra mergeada-pr)', () => {
+  const { dir, c1 } = repoFeatComPrMergeada();
+  const json = JSON.stringify([{ headRefOid: c1, mergedAt: '2026-12-14T17:46:13Z' }]);
+  assertNegado(rodar('git commit -m x', { cwd: dir, ambiente: comGh(json) }), 'mergeada-pr');
+});
+
+test('PR mergeada com headRefOid igual ao HEAD também nega', () => {
+  const { dir } = repoFeatComPrMergeada();
+  const head = git(dir, 'rev-parse', 'HEAD');
+  assertNegado(rodar('git commit -m x', { cwd: dir, ambiente: comGh(JSON.stringify([{ headRefOid: head }])) }), 'mergeada-pr');
+});
+
+test('negativo: sem PR mergeada com o nome, commit passa', () => {
+  const { dir } = repoFeatComPrMergeada();
+  assert.equal(rodar('git commit -m x', { cwd: dir, ambiente: comGh('[]') }), null);
+});
+
+test('negativo: headRefOid fora do histórico do HEAD (branch nova com nome reusado) passa', () => {
+  const { dir } = repoFeatComPrMergeada();
+  const fora = '0123456789abcdef0123456789abcdef01234567';
+  assert.equal(rodar('git commit -m x', { cwd: dir, ambiente: comGh(JSON.stringify([{ headRefOid: fora }])) }), null);
+});
+
+test('negativo: gh com falha de rede passa (falha aberta, regra de origin/dev continua valendo)', () => {
+  const { dir } = repoFeatComPrMergeada();
+  assert.equal(rodar('git commit -m x', { cwd: dir, ambiente: comGh('', 1) }), null);
+});
+
+test('negativo: gh devolve JSON ilegível passa (falha aberta)', () => {
+  const { dir } = repoFeatComPrMergeada();
+  assert.equal(rodar('git commit -m x', { cwd: dir, ambiente: comGh('{não é json') }), null);
+});
