@@ -10,6 +10,8 @@
 // (chamada da ferramenta Skill com `input.skill`, ou Read de `.agents/skills/<skill>/SKILL.md`) e (2) o
 // último relatório do revisor traz a linha `bloqueantes: 0`. Senão não grava e diz o motivo em stderr.
 // O agente não chama `registrar`: a gravação fica com este hook.
+// Também grava o registro da revisão por delta (scripts/revisao-delta.js) a cada revisão com as skills carregadas,
+// aprovada ou bloqueada; achado aberto no relatório ou da revisão anterior não corrigido impede o marcador.
 //
 // shortcut: o transcript é arquivo que o próprio Claude Code escreve; o agente não o edita pelas
 //   ferramentas do revisor (sem Write). A linha `bloqueantes: 0` é texto do relatório, não é checada
@@ -25,6 +27,7 @@ const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const { spawnSync } = require('node:child_process');
 const { raizRepo, skillsObrigatorias, registrar } = require(path.join(__dirname, '..', '..', 'scripts', 'revisao-pre-commit.js'));
+const { planejarRevisao, consolidarRevisao, gravarRegistro } = require(path.join(__dirname, '..', '..', 'scripts', 'revisao-delta.js'));
 
 const AGENTE = 'revisor-pre-commit';
 // Último `bloqueantes: N` do relatório (o final vale; um 0 no meio, em exemplo, não conta).
@@ -133,6 +136,12 @@ function decidir(payload) {
   }
   const faltam = obrigatorias.filter((s) => !carregadas.has(s));
   if (faltam.length) return { acao: 'nao-registrar', motivo: `skills do lock não carregadas pelo revisor: ${faltam.join(', ')}` };
+  // Registro por delta: gravado ao fim de toda revisão com as skills carregadas, aprovada ou bloqueada.
+  const consolidado = consolidarRevisao(raiz, planejarRevisao(raiz), texto, bloqueantesDoRelatorio(texto));
+  if (consolidado.erro) return { acao: 'nao-registrar', motivo: consolidado.erro };
+  if (!gravarRegistro(raiz, consolidado.registro)) return { acao: 'nao-registrar', motivo: 'registro da revisão não gravado' };
+  const abertos = consolidado.registro.achadosAbertos;
+  if (abertos.length) return { acao: 'nao-registrar', motivo: `achados abertos: ${abertos.map((a) => a.arquivo).join(', ')}` };
   if (bloqueantesDoRelatorio(texto) !== 0) {
     return { acao: 'nao-registrar', motivo: 'última linha "bloqueantes:" do relatório ausente ou diferente de 0' };
   }

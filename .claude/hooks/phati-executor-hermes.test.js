@@ -210,7 +210,7 @@ test('feliz: chama hermes chat -c phati-executor-<nonce> --create-if-missing -q 
 
 test('sucesso chama /refine na mesma sessão antes de apagar o marcador', () => {
   const amb = ambiente();
-  const r = rodar([amb.dir, 'tarefa'], amb);
+  const r = rodar(['--aprovado', 'git status', amb.dir, 'tarefa'], amb);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /status: concluido/);
   assert.match(r.stdout, /codigo_saida: 0/);
@@ -220,6 +220,8 @@ test('sucesso chama /refine na mesma sessão antes de apagar o marcador', () => 
   assert.equal(chamadas.length, 2, log);
   const titulo = chamadas[0].match(/^chat -c (\S+) /)[1];
   assert.equal(chamadas[1], `chat -c ${titulo} -q /refine`);
+  assert.match(log, /^aprov:git status$/m);
+  assert.match(log, /^aprov:$/m);
   assert.equal([...log.matchAll(/^sessao:\d+$/gm)].length, 2, 'o marcador existe durante o refine');
   assert.equal([...log.matchAll(/^fd9:fechado$/gm)].length, 2, 'o refine também fecha o fd 9');
   assert.deepEqual(fs.readdirSync(amb.sessoes), [], 'o marcador da sessão não fica para trás');

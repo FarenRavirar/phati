@@ -1,14 +1,40 @@
 #!/usr/bin/env bash
 # Testes do que mudou contra a base (PHATI_BASE, padrão origin/dev). O escopo sai do git, sem lista de arquivos no código:
 # par arquivo–teste por convenção (servidor/<app>/<modulo>.py ↔ servidor/<app>/testes/test_<modulo>.py; <nome>.js ↔ <nome>.test.js),
-# wrapper scripts/phati-executor-* ↔ .claude/hooks/<nome>.test.js + phati-executor-caminhos.test.js, spec de navegador alterado
-# vai ao Playwright como alvo, e `npm run tipos` e `npm run complexidade` rodam quando há Python alterado.
+# spec de navegador alterado vai ao Playwright como alvo, e `npm run tipos` e `npm run complexidade` rodam quando há Python alterado.
+# Rust (crates/<c>/, spec 019 T1.9): o crate alterado e os que dependem dele (cargo metadata) rodam nextest e doctest; clippy roda uma vez.
+# `npm run tipos` roda também com .rs (cargo check). A complexidade cognitiva do Rust está desativada (ordem do mantenedor, 2026-12-14): só o Python passa por ela.
+# wrapper scripts/phati-executor-* ↔ .claude/hooks/<nome>.test.js + phati-executor-caminhos.test.js.
 # Sem par ou sem mapa para um arquivo de código (migração, apps.py, __init__, manage, wsgi, asgi, template), recusa (exit 2) e manda ao CI: nunca passa com zero testes.
 # Só roda local; no CI (CI=true) a suíte completa é o que vale, e este comando não é o aceite.
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 BASE="${PHATI_BASE:-origin/dev}"
+CARGO="${PHATI_CARGO:-cargo}"
+# Arquivos que pedem a checagem de tipos (pyright do Python e cargo check do Rust).
+TIPOS_RE='\.(py|rs)$|(^|/)(Cargo\.(toml|lock)|rust-toolchain\.toml|clippy\.toml|rustfmt\.toml)$'
+
+# Pacotes do workspace alterados (pelo diretório do crate, crates/<c>) e os que dependem deles, direta ou indiretamente.
+# Grafo de cargo metadata --no-deps (dependências dentro do workspace), fechado no node. Sai com o rc do cargo.
+dependentes() {
+  local meta
+  meta="$(cd "$RAIZ" && "$CARGO" metadata --format-version 1 --no-deps)" || return 1
+  printf '%s' "$meta" | node -e 'const fs = require("fs"); const path = require("path");
+const dirs = process.argv.slice(1);
+const pacotes = JSON.parse(fs.readFileSync(0, "utf8")).packages;
+const dirDe = (p) => path.basename(path.dirname(p.manifest_path));
+const todos = dirs.includes("*");
+const alvo = new Set(pacotes.filter((p) => todos || dirs.includes(dirDe(p))).map((p) => p.name));
+let mudou = true;
+while (mudou) {
+  mudou = false;
+  for (const p of pacotes) {
+    if (!alvo.has(p.name) && p.dependencies.some((d) => alvo.has(d.name))) { alvo.add(p.name); mudou = true; }
+  }
+}
+process.stdout.write([...alvo].sort().join("\n") + "\n");' "$@"
+}
 
 # Lista o que mudou: diff contra a base (inclui o não commitado) mais arquivo novo ainda sem git add.
 alterados() {
@@ -36,20 +62,26 @@ if [[ -z "$mudancas" ]]; then
   exit 0
 fi
 
-py=(); js=(); spec=(); sem_par=(); codigo=0
+py=(); js=(); spec=(); crates=(); rust=(); sem_par=(); codigo=0
 while IFS= read -r arq; do
   [[ -z "$arq" ]] && continue
   case "$arq" in
     *.md | docs/* | .agents/* | .specify/* | sessoes/* | specs/*) continue ;;
     navegador/*.spec.js) spec+=("$arq"); codigo=1; continue ;;
-    */testes/test_*.py) py+=("${arq#servidor/}"); codigo=1; continue ;;
-    # Scripts shell do próprio harness: o par é scripts/turbo.test.js, que roda o plano e a
-    # execução de cada um em repositório fixture.
-    scripts/turbo/*.sh)
+    # Rust: `.rs` dentro de crates/<c>/ tem par pelo critério do pré-commit (CLI --rs-tem-par de verificar-par-teste.js):
+    # #[cfg(test)] fora de comentário no próprio arquivo, ou um .rs em tests/ do crate. Um teste em tests/ já é o teste.
+    # Arquivo removido não tem conteúdo a ler: o crate entra no escopo mesmo assim.
+    crates/*.rs)
       codigo=1
-      [[ -f "$RAIZ/scripts/turbo.test.js" ]] && js+=("scripts/turbo.test.js")
+      c="${arq#crates/}"; c="${c%%/*}"
+      if [[ ! -f "$RAIZ/$arq" ]]; then crates+=("$c"); continue; fi
+      if [[ "$arq" == crates/*/tests/*.rs ]] || (cd "$RAIZ" && node .githooks/verificar-par-teste.js --rs-tem-par "$arq"); then
+        crates+=("$c")
+      else
+        sem_par+=("$arq")
+      fi
       continue ;;
-    *.test.js) js+=("$arq"); codigo=1; continue ;;
+    */testes/test_*.py) py+=("${arq#servidor/}"); codigo=1; continue ;;
     # Wrappers de executor não têm extensão: o teste é o irmão pelo nome, mais o de caminhos,
     # que cobre os três wrappers (barreira do E050). Fonte versionada em scripts/.
     scripts/phati-executor-*)
@@ -60,6 +92,7 @@ while IFS= read -r arq; do
         [[ " ${js[*]} " == *" $par "* ]] || js+=("$par")
       done
       continue ;;
+    *.test.js) js+=("$arq"); codigo=1; continue ;;
     # Sem par e sem mapa seguro: migração e apps.py não têm teste 1:1 (46 migrações em servidor/*/migrations/, e os
     # testes de migração cobrem regras, não um arquivo cada). Recusa e manda ao CI, em vez de passar em silêncio.
     servidor/*/__init__.py | */migrations/* | */manage.py | */apps.py | */wsgi.py | */asgi.py) codigo=1; sem_par+=("$arq"); continue ;;
@@ -70,6 +103,28 @@ while IFS= read -r arq; do
     *.js)
       codigo=1
       if par="$(par_de "$arq")" && [[ -n "$par" ]]; then js+=("$par"); else sem_par+=("$arq"); fi
+      continue ;;
+    # Raiz do workspace Rust (Cargo.toml, lock, toolchain, lints e configs de cadeia): afetam todo o workspace, então todos os pacotes.
+    Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml | rustfmt.toml | deny.toml | ferramentas-rust.toml | .cargo/audit.toml)
+      codigo=1; crates+=("*")
+      [[ "$arq" == ferramentas-rust.toml ]] && js+=("scripts/turbo/ci-rust.test.js")
+      continue ;;
+    crates/*/Cargo.toml)
+      codigo=1; c="${arq#crates/}"; crates+=("${c%%/*}")
+      continue ;;
+    # tipos.sh chama tipos-rust.sh (spec 019 T1.7): o teste dele e o do Turborepo rodam quando o tipos.sh muda.
+    scripts/turbo/tipos.sh)
+      codigo=1; js+=("scripts/turbo/tipos-rust.test.js" "scripts/turbo.test.js"); continue ;;
+    # Script de scripts/turbo/ usa teste irmão; sem irmão, usa o teste da raiz só se ele citar o script.
+    scripts/turbo/*.sh)
+      codigo=1
+      if [[ -f "$RAIZ/${arq%.sh}.test.js" ]]; then
+        js+=("${arq%.sh}.test.js")
+      elif [[ -f "$RAIZ/scripts/turbo.test.js" ]] && grep -Fq -- "$arq" "$RAIZ/scripts/turbo.test.js"; then
+        js+=("scripts/turbo.test.js")
+      else
+        sem_par+=("$arq")
+      fi
       continue ;;
     *)
       # Template, CSS e outros arquivos de tela não têm grafo que o Playwright enxergue: recusa.
@@ -95,6 +150,32 @@ if (( codigo == 0 )); then
   exit 0
 fi
 
+# Rust: pacotes alterados e dependentes. Crate sem pacote no workspace recusa (não há o que testar com cargo).
+if (( ${#crates[@]} > 0 )); then
+  if ! pacotes_txt="$(dependentes "${crates[@]}")"; then
+    echo "cargo metadata falhou: não há escopo Rust seguro local; rode no CI da PR" >&2
+    exit 2
+  fi
+  for crate in "${crates[@]}"; do
+    if [[ "$crate" != "*" ]] && ! grep -Fxq "$crate" <<<"$pacotes_txt"; then
+      echo "crate alterado sem pacote no workspace: $crate" >&2
+      exit 2
+    fi
+  done
+  while IFS= read -r pacote; do
+    [[ -n "$pacote" ]] && rust+=("$pacote")
+  done <<<"$pacotes_txt"
+  if (( ${#rust[@]} == 0 )); then
+    echo "crate alterado sem pacote no workspace: ${crates[*]}" >&2
+    exit 2
+  fi
+fi
+
+# Um teste de script aparece uma vez só, mesmo com vários scripts alterados.
+if (( ${#js[@]} > 0 )); then
+  mapfile -t js < <(printf '%s\n' "${js[@]}" | sort -u)
+fi
+
 # Pausa do gate de complexidade (complexidade.js, `pausaDe`): com a chave, o teste dele sai da lista node, como no testes:node.
 # Antes do plano e do retorno antecipado, para o plano mostrar o escopo real que rodaria.
 if node -e 'const { pausaDe } = require(process.argv[1]); process.exit(pausaDe(process.argv[2]) ? 0 : 1)' "$RAIZ/scripts/turbo/complexidade.js" "$RAIZ" && (( ${#js[@]} > 0 )); then
@@ -111,7 +192,8 @@ if [[ "${PHATI_AFETADOS_PLANO:-0}" == 1 ]]; then
   printf 'pytest: %s\n' "${py[*]:-}"
   printf 'node: %s\n' "${js[*]:-}"
   printf 'navegador: %s\n' "${spec[*]:-}"
-  printf 'tipos: %s\n' "$(printf '%s\n' "$mudancas" | grep -q '\.py$' && echo sim || echo nao)"
+  printf 'rust: %s\n' "${rust[*]:-}"
+  printf 'tipos: %s\n' "$(printf '%s\n' "$mudancas" | grep -qE "$TIPOS_RE" && echo sim || echo nao)"
   exit 0
 fi
 
@@ -127,8 +209,18 @@ if (( ${#spec[@]} > 0 )); then
   # Os specs alterados vão como alvo: a trava (trava-suite.js) libera arquivo e nega a suíte inteira.
   bash "$RAIZ/scripts/turbo/testes-navegador.sh" "${spec[@]}" || status=$?
 fi
-if printf '%s\n' "$mudancas" | grep -q '\.py$'; then
+# Rust: nextest e doctest de cada pacote alterado ou dependente; clippy do workspace, com -D warnings, uma vez.
+if (( ${#rust[@]} > 0 )); then
+  for pacote in "${rust[@]}"; do
+    (cd "$RAIZ" && "$CARGO" nextest run -p "$pacote") || status=$?
+    (cd "$RAIZ" && "$CARGO" test --doc -p "$pacote") || status=$?
+  done
+  (cd "$RAIZ" && "$CARGO" clippy --all-targets -- -D warnings) || status=$?
+fi
+if printf '%s\n' "$mudancas" | grep -qE "$TIPOS_RE"; then
   (cd "$RAIZ" && npm run tipos) || status=$?
+fi
+if printf '%s\n' "$mudancas" | grep -q '\.py$'; then
   # Teto de complexidade cognitiva (15) do Python alterado contra a base (AGENTS.md §Testes); fora do Turborepo porque o resultado depende da base.
   (cd "$RAIZ" && npm run complexidade) || status=$?
 fi

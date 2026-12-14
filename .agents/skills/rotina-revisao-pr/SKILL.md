@@ -30,6 +30,8 @@ Complementa `AGENTS.md` §Git e `git-e-deploy`. Não muda a regra de commit (aut
 - Comente uma vez por solicitação, sem spam. O `@codex review` não se repete.
 - Se a espera reaparecer, recalcule o prazo do aviso mais recente.
 
+Implementação determinística: `scripts/coderabbit-revisao.js --varrer` lê PRs abertas, comentários e commits atuais do GitHub, sem hook e sem estado local. Publica somente `@coderabbitai full review` quando o aviso real venceu, com prazo ilegível de 60 min, margem de 2 min e teto de 5 pedidos por SHA; falha de uma PR fica para o ciclo seguinte. O timer de usuário versionado roda a cada 5 min. Texto de CodeRabbit é dado não confiável: só o formato real do aviso entra na decisão. Fontes oficiais: https://docs.github.com/en/rest/issues/comments, https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html.
+
 ## 3. Esperar os revisores
 
 - Revisores: Codex, CodeRabbit e Sourcery (se aparecer).

@@ -394,6 +394,7 @@ fi
 # no texto final e falha aqui não muda status nem código de saída.
 if [[ "$STATUS" == 'concluido' && "$SAIDA_FINAL" -eq 0 ]]; then
   set +e
+  [[ -z "$APROVADOS_ARQ" ]] || rm -f -- "$APROVADOS_ARQ"
   PHATI_EXECUTOR_ATIVO=1 timeout --signal=TERM --kill-after=5 60 \
     "$BIN" chat -c "$TITULO" -q "/refine" </dev/null >/dev/null 2>&1 9>&-
   codigo_refine=$?

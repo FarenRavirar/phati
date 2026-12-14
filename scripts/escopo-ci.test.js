@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { decidir, decidirCodeql, listarPadrao } = require('./escopo-ci.js');
+const { decidir, decidirCodeql, decidirRust, listarPadrao } = require('./escopo-ci.js');
 
 const SEM_CODEQL = { codeql_python: false, codeql_javascript_typescript: false, codeql_actions: false };
 const TUDO_CODEQL = { codeql_python: true, codeql_javascript_typescript: true, codeql_actions: true };
@@ -177,8 +177,9 @@ test('ci.yml: sem paths, e cada job tem needs escopo com !cancelled() e a condi�
   // proteção de branch) depende do escopo e das partes e roda sempre, para falhar se alguma parte falhou.
   const grupos = [
     { job: 'testes-parte', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.python != 'false' \|\| needs\.escopo\.outputs\.node != 'false'/ },
-    { job: 'testes', needs: /^    needs: \[escopo, testes-parte\]\s*$/m, if: /^    if: \$\{\{ always\(\) \}\}\s*$/m },
+    { job: 'testes', needs: /^    needs: \[escopo, testes-parte, rust\]\s*$/m, if: /^    if: \$\{\{ always\(\) \}\}\s*$/m },
     { job: 'docker', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.docker != 'false'/ },
+    { job: 'rust', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.rust != 'false'/ },
     { job: 'navegador-parte', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.navegador != 'false'/ },
     { job: 'navegador', needs: /^    needs: \[escopo, navegador-parte\]\s*$/m, if: /^    if: \$\{\{ always\(\) \}\}\s*$/m },
   ];
@@ -199,7 +200,7 @@ test('CLI: grava as saídas no GITHUB_OUTPUT (evento push)', () => {
     encoding: 'utf8',
   });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(fs.readFileSync(saida, 'utf8'), 'python=true\nnode=true\ndocker=true\nnavegador=true\ncodeql_python=true\ncodeql_javascript_typescript=true\ncodeql_actions=true\n');
+  assert.equal(fs.readFileSync(saida, 'utf8'), 'python=true\nnode=true\ndocker=true\nnavegador=true\nrust=true\ncodeql_python=true\ncodeql_javascript_typescript=true\ncodeql_actions=true\n');
 });
 
 test('codeql: só .py ativa a análise de python', () => {
@@ -273,7 +274,7 @@ test('CLI: fora de um repositório git, o erro do git vira tudo true e exit 0', 
     encoding: 'utf8',
   });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(fs.readFileSync(saida, 'utf8'), 'python=true\nnode=true\ndocker=true\nnavegador=true\ncodeql_python=true\ncodeql_javascript_typescript=true\ncodeql_actions=true\n');
+  assert.equal(fs.readFileSync(saida, 'utf8'), 'python=true\nnode=true\ndocker=true\nnavegador=true\nrust=true\ncodeql_python=true\ncodeql_javascript_typescript=true\ncodeql_actions=true\n');
 });
 
 // PATH hostil: um `git` falso na frente do PATH não pode ser executado (S4036). O git real vem por caminho fixo.
@@ -327,4 +328,48 @@ test('CI: python-version do job testes é a minor do FROM python do servidor/Doc
   assert.ok(versoesCi.length > 0, 'esperava python-version no ci.yml');
   assert.equal(versoesCi.length, instalacoes, 'todo setup-python precisa de python-version');
   for (const versao of versoesCi) assert.equal(versao, imagem[1]);
+});
+
+// Escopo rust (spec 019, T1.11): arquivo Rust e configuração da cadeia ligam só o job rust; scripts que o job usa ligam
+// rust além dos seus jobs; um arquivo sem mapa segue falha fechada (tudo roda).
+const rustDe = (arquivos) => decidirRust({ evento: 'pull_request', baseRef: 'dev', listar: () => arquivos });
+const SO_RUST = { rust: true, python: false, node: false, docker: false, navegador: false };
+
+test('rust: código Rust e configs da cadeia ligam só o job rust', () => {
+  for (const arquivo of ['crates/dominio/src/lib.rs', 'crates/dominio/Cargo.toml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'clippy.toml', 'rustfmt.toml', 'deny.toml', '.cargo/audit.toml']) {
+    assert.deepEqual(rustDe([arquivo]), SO_RUST, arquivo);
+  }
+});
+
+// ferramentas-rust.toml liga também node: ci-rust.test.js confere a versão dela contra o ci.yml, teste do node.
+test('rust: ferramentas-rust.toml liga rust e node (não só rust)', () => {
+  assert.deepEqual(rustDe(['ferramentas-rust.toml']), { rust: true, python: false, node: true, docker: false, navegador: false });
+});
+
+test('rust: ci.yml liga rust e também os jobs de sempre', () => {
+  assert.deepEqual(rustDe(['.github/workflows/ci.yml']), { rust: true, python: true, node: true, docker: true, navegador: true });
+  assert.deepEqual(rodar(['.github/workflows/ci.yml']), TUDO);
+});
+
+test('rust: cobertura-rust.sh e tipos-rust.sh ligam rust além de python, node e navegador (scripts/turbo)', () => {
+  for (const arquivo of ['scripts/turbo/cobertura-rust.sh', 'scripts/turbo/tipos-rust.sh']) {
+    assert.deepEqual(rustDe([arquivo]), { rust: true, python: true, node: true, docker: false, navegador: true }, arquivo);
+  }
+});
+
+test('rust: misturar documentação com Rust deixa só o job rust', () => {
+  assert.deepEqual(rustDe(['README.md', 'crates/dominio/src/lib.rs']), SO_RUST);
+});
+
+test('rust: só documentação não liga rust', () => {
+  assert.equal(rustDe(['README.md', 'docs/nota.md']).rust, false);
+});
+
+test('rust: lista vazia e erro do git ligam rust (falha fechada)', () => {
+  assert.equal(rustDe([]).rust, true);
+  assert.equal(decidirRust({ evento: 'pull_request', baseRef: 'dev', listar: () => { throw new Error('x'); } }).rust, true);
+});
+
+test('rust: push liga rust sem consultar o git', () => {
+  assert.equal(decidirRust({ evento: 'push', baseRef: '', listar: () => { throw new Error('não deveria ser chamado'); } }).rust, true);
 });

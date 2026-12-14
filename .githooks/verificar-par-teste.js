@@ -16,6 +16,8 @@
 // Com um argumento (`<base>`), confere `<base>...HEAD` em vez do stage: é o uso do CI, que não tem stage.
 
 const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const ISENTOS_PY = new Set(['__init__.py', 'manage.py', 'apps.py', 'wsgi.py', 'asgi.py']);
 const EXTENSOES_JS = /\.(js|jsx|ts|tsx|mjs|cjs)$/;
@@ -45,13 +47,97 @@ function parEsperado(caminho) {
   return null;
 }
 
+// Rust em crates/ (spec 019 T1.10): o par não é um arquivo com nome fixo. Vale o teste no próprio arquivo (`#[cfg(test)]`)
+// ou o crate com `tests/` no índice. Um `.rs` dentro de `tests/` já é o teste, então não exige par.
+const RUST_DE_CRATE = /^crates\/[^/]+\/.+\.rs$/;
+function ehRustQueExigePar(caminho) {
+  return RUST_DE_CRATE.test(caminho) && !/^crates\/[^/]+\/tests\//.test(caminho);
+}
+
+// Texto do Rust sem comentários, strings, literais de char e raw strings, para `#[cfg(test)]` citado neles não contar.
+function semComentariosRust(texto) {
+  let saida = '';
+  let i = 0;
+  const fimCharLiteral = (inicio) => {
+    let fim = inicio + 1;
+    if (texto[fim] === '\\') fim += 2;
+    else if (texto[fim] && texto[fim] !== '\n' && texto[fim] !== '\r' && texto[fim] !== "'") fim += 1;
+    else return null;
+    return texto[fim] === "'" ? fim + 1 : null;
+  };
+  const copiaEspacos = (fim) => {
+    saida += texto.slice(i, fim).replace(/[^\n]/g, ' ');
+    i = fim;
+  };
+  while (i < texto.length) {
+    if (texto.startsWith('//', i)) {
+      const fim = texto.indexOf('\n', i);
+      copiaEspacos(fim === -1 ? texto.length : fim);
+    } else if (texto.startsWith('/*', i)) {
+      let profundidade = 1;
+      let fim = i + 2;
+      while (fim < texto.length && profundidade > 0) {
+        if (texto.startsWith('/*', fim)) { profundidade += 1; fim += 2; }
+        else if (texto.startsWith('*/', fim)) { profundidade -= 1; fim += 2; }
+        else fim += 1;
+      }
+      copiaEspacos(fim);
+    } else {
+      const cru = /^(?:br|r|cr)(#+)?"/.exec(texto.slice(i));
+      if (cru) {
+        const fimMarcador = `"${cru[1] || ''}`;
+        const fim = texto.indexOf(fimMarcador, i + cru[0].length);
+        copiaEspacos(fim === -1 ? texto.length : fim + fimMarcador.length);
+      } else if (texto[i] === '"' || texto[i] === "'") {
+        const fim = texto[i] === "'" ? fimCharLiteral(i) : null;
+        if (texto[i] === '"' || fim !== null) {
+          const aspas = texto[i];
+          let j = fim || i + 1;
+          if (fim === null) {
+            while (j < texto.length) {
+              if (texto[j] === '\\') j += 2;
+              else if (texto[j] === aspas) { j += 1; break; }
+              else j += 1;
+            }
+          }
+          copiaEspacos(j);
+        } else {
+          saida += texto[i];
+          i += 1;
+        }
+      } else {
+        saida += texto[i];
+        i += 1;
+      }
+    }
+  }
+  return saida;
+}
+
+// `tests/` do crate só conta se tem arquivo `.rs` no índice: um LEIAME.md ou pasta vazia não é o teste.
+function temTesteRust(caminho, indice, conteudo) {
+  const crate = caminho.split('/').slice(0, 2).join('/');
+  const temAtributoTeste = (texto) => /#\s*\[\s*(?:[A-Za-z_][\w]*::)?test(?:\s*\([^\n]*\))?\s*\]/.test(semComentariosRust(texto));
+  if (semComentariosRust(conteudo(caminho)).includes('#[cfg(test)]')) return true;
+  return [...indice]
+    .filter((c) => c.startsWith(`${crate}/tests/`) && c.endsWith('.rs'))
+    .some((c) => temAtributoTeste(conteudo(c)));
+}
+
 // Núcleo puro. `rastreados` é o índice do git depois do commit (nunca o disco: arquivo untracked e
 // fora do stage não vai para o commit); `caminhos` são os adicionados/alterados e `removidos` os apagados
-// (renomeação conta o nome antigo como removido).
-function verificar({ caminhos, removidos = [], rastreados }) {
+// (renomeação conta o nome antigo como removido). `conteudo(caminho)` devolve o texto que vai para o commit.
+function verificar({ caminhos, removidos = [], rastreados, conteudo = () => '' }) {
   const indice = new Set(rastreados.map((c) => c.replace(/\\/g, '/')));
   const achados = [];
   for (const caminho of caminhos) {
+    if (ehRustQueExigePar(caminho)) {
+      if (!temTesteRust(caminho, indice, conteudo)) {
+        const crate = caminho.split('/').slice(0, 2).join('/');
+        achados.push({ arquivo: caminho, par: `#[cfg(test)] no arquivo ou tests/ em ${crate}` });
+      }
+      continue;
+    }
     const par = parEsperado(caminho);
     if (par && !indice.has(par)) achados.push({ arquivo: caminho, par });
   }
@@ -59,6 +145,24 @@ function verificar({ caminhos, removidos = [], rastreados }) {
   for (const modulo of indice) {
     const par = parEsperado(modulo);
     if (par && apagados.has(par) && !indice.has(par)) achados.push({ arquivo: modulo, par });
+  }
+  for (const removido of apagados) {
+    const partes = removido.split('/');
+    if (partes[0] !== 'crates' || partes.length < 4 || partes[2] !== 'tests' || !removido.endsWith('.rs')) continue;
+    const crate = partes.slice(0, 2).join('/');
+    const aindaTemTeste = [...indice]
+      .filter((c) => c.startsWith(`${crate}/`) && c.endsWith('.rs') && !c.includes('/tests/'))
+      .some((c) => temTesteRust(c, indice, conteudo))
+      || [...indice]
+        .filter((c) => c.startsWith(`${crate}/tests/`) && c.endsWith('.rs'))
+        .some((c) => /#\s*\[\s*(?:[A-Za-z_][\w]*::)?test(?:\s*\([^\n]*\))?\s*\]/.test(semComentariosRust(conteudo(c))));
+    if (!aindaTemTeste) {
+      for (const modulo of indice) {
+        if (modulo.startsWith(`${crate}/`) && modulo.endsWith('.rs') && !modulo.includes('/tests/')) {
+          achados.push({ arquivo: modulo, par: `teste Rust restante em ${crate}` });
+        }
+      }
+    }
   }
   return achados;
 }
@@ -84,14 +188,48 @@ function principal() {
   const rastreados = process.argv[2]
     ? listar(raiz, ['ls-tree', '-r', '-z', '--name-only', 'HEAD'])
     : listar(raiz, ['ls-files', '-z']).filter((c) => !soIntencao.has(c));
-  const achados = verificar({ caminhos, removidos, rastreados });
+  // Conteúdo do que vai para o commit: o índice (stage) ou a árvore de HEAD (com <base>, no CI).
+  const prefixo = process.argv[2] ? 'HEAD:' : ':';
+  const conteudo = (caminho) => git(['show', `${prefixo}${caminho}`], { cwd: raiz, encoding: 'utf8' });
+  const achados = verificar({ caminhos, removidos, rastreados, conteudo });
   if (achados.length === 0) return 0;
   process.stderr.write('COMMIT BLOQUEADO: arquivo de código sem teste irmão (AGENTS.md §Testes).\n');
   for (const a of achados) process.stderr.write(`  ${a.arquivo} — falta ${a.par}\n`);
   return 1;
 }
 
+// `.rs` de `crates/<c>/tests/` no disco, como caminhos relativos à raiz (o CLI lê o disco, não o índice).
+function rsDeTestesNoDisco(crate) {
+  const pasta = path.join(crate, 'tests');
+  if (!fs.existsSync(pasta)) return [];
+  return fs.readdirSync(pasta, { recursive: true }).map((nome) => `${crate}/tests/${String(nome).split(path.sep).join('/')}`);
+}
+
+// `--rs-tem-par <arquivo.rs>` (uso do testes-afetados.sh, na raiz do repositório): mesmo critério do pré-commit.
+// rc 0 tem par, 1 não tem, 2 não consegue ler o arquivo.
+function cliRsTemPar(arquivo) {
+  if (!arquivo) {
+    process.stderr.write('uso: verificar-par-teste.js --rs-tem-par <arquivo.rs>\n');
+    return 2;
+  }
+  const caminho = arquivo.replace(/\\/g, '/');
+  let texto;
+  try {
+    texto = fs.readFileSync(arquivo, 'utf8');
+  } catch (erro) {
+    process.stderr.write(`--rs-tem-par: não lê ${arquivo} (${erro.code || erro.message})\n`);
+    return 2;
+  }
+  const crate = caminho.split('/').slice(0, 2).join('/');
+  if (temTesteRust(caminho, rsDeTestesNoDisco(crate), (arquivo) => {
+    try { return fs.readFileSync(arquivo, 'utf8'); } catch (_) { return texto; }
+  })) return 0;
+  process.stderr.write(`${caminho}: sem #[cfg(test)] fora de comentário nem arquivo .rs em ${crate}/tests/\n`);
+  return 1;
+}
+
 if (require.main === module) {
+  if (process.argv[2] === '--rs-tem-par') process.exit(cliRsTemPar(process.argv[3]));
   try {
     process.exit(principal());
   } catch (erro) {
@@ -100,4 +238,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { verificar, parEsperado };
+module.exports = { verificar, parEsperado, temTesteRust };
