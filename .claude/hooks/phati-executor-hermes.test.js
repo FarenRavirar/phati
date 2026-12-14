@@ -95,8 +95,6 @@ titulo=''; anterior=''
 for a in "$@"; do [ "$anterior" = '-c' ] && titulo="$a"; anterior="$a"; done
 stream=0
 for a in "$@"; do [ "$a" = 'stream-json' ] && stream=1; done
-refine=0
-for a in "$@"; do [ "$a" = '/refine' ] && refine=1; done
 if [ -n "$titulo" ] && [ -n "\${PHATI_HERMES_APROVADOS_DIR:-}" ] && [ -f "$PHATI_HERMES_APROVADOS_DIR/$titulo" ]; then
   printf 'aprov:%s\\n' "$(cat "$PHATI_HERMES_APROVADOS_DIR/$titulo")" >> "$FAKE_LOG"
 else
@@ -107,19 +105,14 @@ if [ -n "$titulo" ] && [ -n "\${PHATI_HERMES_SESSOES_DIR:-}" ] && [ -f "$PHATI_H
 else
   printf 'sessao:\\n' >> "$FAKE_LOG"
 fi
-if [ "$refine" = 1 ]; then
-  case "\${FAKE_MODO:-ok}" in
-    refine_falha) echo 'erro de refine' >&2; exit 1 ;;
-    refine_saida) echo 'SAIDA_DO_REFINE_NAO_VAI'; exit 0 ;;
-    *) echo 'refine ok'; exit 0 ;;
-  esac
-fi
 case "\${FAKE_MODO:-ok}" in
   vazio) exit 0 ;;
   limite) echo 'quota exceeded' >&2; exit 1 ;;
   auth) echo '401 unauthorized' >&2; exit 1 ;;
   ocupado) echo 'resource unavailable' >&2; exit 1 ;;
   falha) echo 'erro de execucao' >&2; exit 1 ;;
+  falha_segredo) printf 'linha 1 comum\\n' >&2; echo 'erro de conexao Bearer SEGREDO_AAAA1234 chave sk-SEGREDO_CCCC9999xyz' >&2; echo 'config SENHA=SEGREDO_DDDD5678 fim' >&2; exit 1 ;;
+  falha_sem_saida) exit 1 ;;
   pendente) echo 'APROVACAO_PENDENTE: git commit -m x'; exit 1 ;;
   travado) sleep 120; exit 0 ;;
   travado_curto) sleep 0.5; echo 'resultado ok'; exit 0 ;;
@@ -208,26 +201,23 @@ test('feliz: chama hermes chat -c phati-executor-<nonce> --create-if-missing -q 
   assert.deepEqual(fs.readdirSync(amb.sessoes), [], 'o marcador da sessão não fica para trás');
 });
 
-test('sucesso chama /refine na mesma sessão antes de apagar o marcador', () => {
+test('sucesso faz uma só chamada ao hermes, sem /refine', () => {
   const amb = ambiente();
   const r = rodar(['--aprovado', 'git status', amb.dir, 'tarefa'], amb);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /status: concluido/);
   assert.match(r.stdout, /codigo_saida: 0/);
-  assert.match(r.stdout, /aprendizado: pedido/);
+  assert.doesNotMatch(r.stdout, /aprendizado:/);
   const log = logDe(amb);
   const chamadas = [...log.matchAll(/^args:(.+)$/gm)].map((m) => m[1]);
-  assert.equal(chamadas.length, 2, log);
-  const titulo = chamadas[0].match(/^chat -c (\S+) /)[1];
-  assert.equal(chamadas[1], `chat -c ${titulo} -q /refine`);
+  assert.equal(chamadas.length, 1, log);
+  assert.doesNotMatch(chamadas[0], /\/refine/);
   assert.match(log, /^aprov:git status$/m);
-  assert.match(log, /^aprov:$/m);
-  assert.equal([...log.matchAll(/^sessao:\d+$/gm)].length, 2, 'o marcador existe durante o refine');
-  assert.equal([...log.matchAll(/^fd9:fechado$/gm)].length, 2, 'o refine também fecha o fd 9');
+  assert.equal([...log.matchAll(/^sessao:\d+$/gm)].length, 1, 'o marcador existe durante o turno');
   assert.deepEqual(fs.readdirSync(amb.sessoes), [], 'o marcador da sessão não fica para trás');
 });
 
-test('falha do turno não chama /refine', () => {
+test('falha do turno faz uma só chamada ao hermes', () => {
   const amb = ambiente();
   const r = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'falha' });
   assert.equal(r.status, 1, r.stdout + r.stderr);
@@ -235,47 +225,32 @@ test('falha do turno não chama /refine', () => {
   assert.doesNotMatch(r.stdout, /aprendizado:/);
   const chamadas = [...logDe(amb).matchAll(/^args:(.+)$/gm)].map((m) => m[1]);
   assert.equal(chamadas.length, 1, logDe(amb));
-  assert.doesNotMatch(chamadas[0], /\/refine/);
 });
 
-test('falha do /refine não muda status nem código de saída', () => {
+test('erro_execucao imprime o rc do hermes e o fim do stderr', () => {
   const amb = ambiente();
-  const r = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'refine_falha' });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /status: concluido/);
-  assert.match(r.stdout, /codigo_saida: 0/);
-  assert.match(r.stdout, /aprendizado: falhou/);
-  assert.doesNotMatch(r.stdout, /erro de refine/);
-  const chamadas = [...logDe(amb).matchAll(/^args:(.+)$/gm)].map((m) => m[1]);
-  assert.equal(chamadas.length, 2, logDe(amb));
-  assert.match(chamadas[1], / -q \/refine$/);
+  const r = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'falha_segredo' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /motivo: erro_execucao/);
+  assert.match(r.stdout, /hermes_rc: 1/);
+  assert.match(r.stdout, /stderr_fim:\n/);
+  assert.match(r.stdout, /linha 1 comum/);
+  assert.match(r.stdout, /erro de conexao Bearer \*\*\*/);
 });
 
-test('saída do /refine não entra no texto final', () => {
+test('erro_execucao não imprime segredo do stderr, só mascarado', () => {
   const amb = ambiente();
-  const r = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'refine_saida' });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /resultado ok/);
-  assert.doesNotMatch(r.stdout, /SAIDA_DO_REFINE_NAO_VAI/);
-  assert.match(r.stdout, /aprendizado: pedido/);
+  const r = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'falha_segredo' });
+  assert.doesNotMatch(r.stdout, /SEGREDO_/);
+  assert.match(r.stdout, /chave \*\*\*\n/);
+  assert.match(r.stdout, /SENHA=\*\*\*/);
 });
 
-test('/refine vale também no caminho stream-json, sem --create-if-missing, --model ou --provider', () => {
+test('erro_execucao sem stderr imprime stderr_fim (vazio)', () => {
   const amb = ambiente();
-  const r = rodar(['--luna', amb.dir, 'tarefa'], amb);
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /status: concluido/);
-  assert.match(r.stdout, /codigo_saida: 0/);
-  assert.match(r.stdout, /aprendizado: pedido/);
-  const log = logDe(amb);
-  const chamadas = [...log.matchAll(/^args:(.+)$/gm)].map((m) => m[1]);
-  assert.equal(chamadas.length, 2, log);
-  assert.match(chamadas[0], /--format stream-json/);
-  const titulo = chamadas[0].match(/^chat -c (\S+) /)[1];
-  assert.equal(chamadas[1], `chat -c ${titulo} -q /refine`);
-  assert.doesNotMatch(chamadas[1], /--create-if-missing|--model|--provider|--format/);
-  assert.equal([...log.matchAll(/^sessao:\d+$/gm)].length, 2, 'o marcador existe durante o refine');
-  assert.deepEqual(fs.readdirSync(amb.sessoes), [], 'o marcador da sessão não fica para trás');
+  const r = rodar([amb.dir, 'tarefa'], amb, { FAKE_MODO: 'falha_sem_saida' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /hermes_rc: 1\nstderr_fim:\n\(vazio\)\n/);
 });
 
 test('o processo hermes não herda o fd 9 da trava do flock', () => {
@@ -580,4 +555,74 @@ test('configuração local supre binário e modelo quando o ambiente não define
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /modelo: openai-codex\/gpt-local/);
   assert.match(logDe(amb), /--format stream-json --model openai-codex\/gpt-local/);
+});
+
+// Chama só a função mascarar do wrapper (extraída do arquivo), com valores falsos.
+function mascararTexto(entrada) {
+  const r = spawnSync('bash', ['-c', 'source <(sed -n "/^mascarar()/,/^}/p" "$1"); mascarar', 'x', WRAPPER], { input: entrada, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
+
+test('mascara valor com aspas em JSON e atribuição Python', () => {
+  const s = mascararTexto('{"api_key": "VALORFALSO1", "refresh_token": "VALORFALSO2"}\napi_key="VALORFALSO3"\n');
+  assert.doesNotMatch(s, /VALORFALSO/);
+  assert.match(s, /\*\*\*/);
+});
+
+test('mascara credenciais após texto, tab ou cor ANSI', () => {
+  const entradas = [
+    ['{"password":"SENHA_FALSA","token":"TOKEN_FALSO"}\n', '{"password":***\n'],
+    ['PASSWORD=A,B;key=1\n', 'PASSWORD=***\n'],
+    ['\tPASSWORD=TAB_FALSA\n', '\tPASSWORD=***\n'],
+    ['\u001b[31mPASSWORD=ANSI_FALSA\u001b[0m\n', '\u001b[31mPASSWORD=***\n'],
+  ];
+  for (const [entrada, esperada] of entradas) {
+    assert.equal(mascararTexto(entrada), esperada);
+  }
+});
+
+test('suprime a linha inteira de credencial com delimitador', () => {
+  const s = mascararTexto('{"password": "VALORFALSO,continua; ainda"}\\n');
+  assert.doesNotMatch(s, /VALORFALSO|continua|ainda/);
+  assert.match(s, /\*\*\*/);
+});
+
+for (const [rotulo, chave, valor] of [
+  ['password', 'password', 'SENHA_FALSA,com;separadores\\\\\\"escapados'],
+  ['TOKEN', 'TOKEN', 'TOKEN_FALSO,com;separadores\\\\\\"escapados'],
+  ['COOKIE', 'COOKIE', 'COOKIE_FALSO,com;separadores\\\\\\"escapados'],
+]) {
+  test(`mascara valor completo de ${rotulo}`, () => {
+    const s = mascararTexto(`${chave}=\\"${valor}\\"\\n`);
+    assert.doesNotMatch(s, /SENHA_FALSA|TOKEN_FALSO|COOKIE_FALSO|com|separadores|escapados/);
+    assert.match(s, /\*\*\*/);
+  });
+}
+
+test('mascara o resto do valor depois de Authorization', () => {
+  const s = mascararTexto("Authorization: Basic VALORFALSO4\n{'Authorization': 'Basic VALORFALSO5'}\ntoken VALORFALSO6\n");
+  assert.doesNotMatch(s, /VALORFALSO/);
+});
+
+test('mascara Bearer e Basic sem distinguir caixa, aceita tab e não casa falsos', () => {
+  const entrada = 'BEARER SEGREDO_FALSO\nbAsIc\tOUTRO_FALSO\nBearerhood permanece\nbasic_value permanece\nBearer\nBasic\t\n';
+  const s = mascararTexto(entrada);
+  assert.equal(s, 'BEARER ***\nbAsIc ***\nBearerhood permanece\nbasic_value permanece\nBearer\nBasic\t\n');
+});
+
+test('mascara senha em URL e token de bot do Telegram', () => {
+  // Valores falsos montados em tempo de execução por concatenação: o pré-commit lê string
+  // literal com senha de URL como segredo, e aqui o dado é só um marcador de teste.
+  const esquema = 'https://';
+  const credencial = 'usuario:' + 'VALORFALSO7' + '@servidor.exemplo/x';
+  const bot = 'https://api.telegram.org/bot' + '123456789:' + 'VALORFALSO8abcdefghijklmnop' + '/getUpdates';
+  const s = mascararTexto('conexao ' + esquema + credencial + ' e ' + bot + '\n');
+  assert.doesNotMatch(s, /VALORFALSO/);
+  assert.match(s, /servidor\.exemplo/);
+});
+
+test('texto comum sem segredo passa inalterado', () => {
+  const entrada = 'linha de erro comum: arquivo nao encontrado\n';
+  assert.equal(mascararTexto(entrada), entrada);
 });

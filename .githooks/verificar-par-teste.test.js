@@ -193,7 +193,7 @@ test('o pre-commit propaga a falha de cada verificador (vazamento e par)', () =>
   process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'par-home-'));
   try {
     git('init', '-q');
-    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js']) {
+    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js', 'branch-mergeada.js']) {
       fs.mkdirSync(path.join(repositorio, '.githooks'), { recursive: true });
       fs.copyFileSync(path.join(__dirname, arquivo), path.join(repositorio, '.githooks', arquivo));
     }
@@ -231,6 +231,43 @@ test('o pre-commit propaga a falha de cada verificador (vazamento e par)', () =>
   }
 });
 
+test('pre-commit real bloqueia branch com PR mergeada e passa sem PR mergeada', () => {
+  const { git, escrever, executar, limpar, repositorio } = criarRepositorio();
+  const bin = path.join(repositorio, 'bin');
+  fs.mkdirSync(bin);
+  try {
+    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js', 'branch-mergeada.js']) {
+      fs.mkdirSync(path.join(repositorio, '.githooks'), { recursive: true });
+      fs.copyFileSync(path.join(__dirname, arquivo), path.join(repositorio, '.githooks', arquivo));
+    }
+    fs.mkdirSync(path.join(repositorio, 'scripts'), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, '..', 'scripts', 'revisao-pre-commit.js'), path.join(repositorio, 'scripts', 'revisao-pre-commit.js'));
+    git('init', '-q', '-b', 'dev');
+    git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base', '--no-verify');
+    git('switch', '-q', '-c', 'fix/reuso');
+    escrever('mudanca.txt', 'mudanca\n');
+    git('add', 'mudanca.txt');
+    git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'mudanca', '--no-verify');
+    const oid = git('rev-parse', 'HEAD').toString().trim();
+    fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nprintf '[{"headRefOid":"${oid}"}]\\n'\n`, { mode: 0o755 });
+    escrever('prova.txt', 'prova\n');
+    git('add', 'prova.txt');
+    const bloqueado = spawnSync('sh', ['.githooks/pre-commit'], {
+      cwd: repositorio, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8',
+    });
+    assert.notEqual(bloqueado.status, 0, `${bloqueado.stdout}\n${bloqueado.stderr}`);
+    assert.match(bloqueado.stderr, /\[branch-mergeada\]/);
+
+    fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nprintf \'[]\\n\'\n', { mode: 0o755 });
+    const passa = spawnSync('sh', ['.githooks/pre-commit'], {
+      cwd: repositorio, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8',
+    });
+    assert.equal(passa.status, 0, passa.stderr);
+  } finally {
+    limpar();
+  }
+});
+
 test('pre-commit está versionado como executável (o git ignora hook sem o bit +x)', () => {
   const saida = execFileSync('git', ['ls-files', '-s', '.githooks/pre-commit'], { encoding: 'utf8' });
   assert.match(saida, /^100755 /);
@@ -240,7 +277,7 @@ test('o pre-commit não exige marcador em repositório sem skills-lock.json (ex.
   const { git, escrever, executar, limpar, repositorio } = criarRepositorio();
   try {
     git('init', '-q');
-    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js']) {
+    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js', 'branch-mergeada.js']) {
       fs.mkdirSync(path.join(repositorio, '.githooks'), { recursive: true });
       fs.copyFileSync(path.join(__dirname, arquivo), path.join(repositorio, '.githooks', arquivo));
     }

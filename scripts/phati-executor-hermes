@@ -53,7 +53,6 @@ CODIGO_SAIDA=0
 SAIDA_FINAL=0
 STATUS='entrada_invalida'
 MOTIVO=''
-APRENDIZADO=''
 PICO_APROVADO=0
 PICO_JANELA=''
 PICO_DIR="${PHATI_ESTADO_PICO_DIR:-${HOME}/.claude/state/deepseek-pico}"
@@ -70,11 +69,37 @@ resultado() {
   printf 'executor: hermes\nmodelo: %s\ncodigo_saida: %s\nstatus: %s\nduracao_s: %s\n' \
     "${MODELO:-padrao}" "$CODIGO_SAIDA" "$STATUS" "$duracao"
   [[ -z "$MOTIVO" ]] || printf 'motivo: %s\n' "$MOTIVO"
-  [[ -z "$APRENDIZADO" ]] || printf 'aprendizado: %s\n' "$APRENDIZADO"
   exit "$SAIDA_FINAL"
 }
 
 falhar() { CODIGO_SAIDA="$1"; SAIDA_FINAL="$1"; STATUS="$2"; MOTIVO="${3:-}"; resultado; }
+
+# Mascara segredo no stdin antes de imprimir: token com prefixo conhecido, Bearer, valor após
+# nome sensível (KEY, TOKEN, SECRET, SENHA...) e sequência opaca longa.
+mascarar() {
+  sed -E \
+    -e 's/((KEY|TOKEN|SECRET|PASSWORD|PASS|SENHA|AUTH|COOKIE|CREDENCIAL)[A-Za-z0-9_-]*["'"'"']?[[:space:]]*[:=][[:space:]]*).*/\1***/I' \
+    -e 's#(://[^:/@ ]+:)[^@ /]+@#\1***@#g' \
+    -e 's#bot[0-9]+:[A-Za-z0-9_-]+#bot***#g' \
+    -e 's#[0-9]{6,}:[A-Za-z0-9_-]{20,}#***#g' \
+    -e 's/((Proxy-)?Authorization["'"'"']?([ ]*[:=][ ]*|[ ]+)).*/\1***/Ig' \
+    -e 's/([A-Za-z0-9_-]*(KEY|TOKEN|SECRET|PASSWORD|PASS|SENHA|AUTH|COOKIE|CREDENCIAL)[A-Za-z0-9_-]*["'"'"']?([ ]*[:=][ ]*|[ ]+)["'"'"']?)[^"'"'"', ;})]+/\1***/Ig' \
+    -e 's/(Bearer|Basic)[[:space:]]+[^ "'"'"',;})]+/\1 ***/Ig' \
+    -e 's/(sk|ghp|gho|ghs|github_pat|xox[abpr])[-_][A-Za-z0-9_-]{8,}/***/g' \
+    -e 's/[A-Za-z0-9_+/=-]{40,}/***/g'
+}
+
+# Diagnóstico do erro_execucao: rc do hermes e o fim do stderr, já mascarado, antes do EXIT apagar
+# o TEMP_DIR. Limite: 15 linhas e 300 caracteres por linha.
+diagnostico_erro() {
+  printf 'hermes_rc: %s\n' "$CODIGO_SAIDA"
+  printf 'stderr_fim:\n'
+  if [[ -s "$ERRO_FILE" ]]; then
+    tail -n 15 -- "$ERRO_FILE" | mascarar | cut -c1-300 || true
+  else
+    printf '(vazio)\n'
+  fi
+}
 
 # Pico DeepSeek. A regra de horário é a única de .claude/hooks/deepseek-horario.js,
 # calculada pelo mesmo módulo do hook executor-padrao-gate. Retorno: 0 = pico
@@ -385,24 +410,7 @@ else
   elif [[ "$erro_texto" =~ busy|locked|resource.unavailable ]]; then STATUS='ocupado'; SAIDA_FINAL=5; MOTIVO='executor_ocupado'
   else STATUS='falha'; SAIDA_FINAL=1; MOTIVO='erro_execucao'; fi
   shopt -u nocasematch
-fi
-# Aprendizado pedido só depois de turno concluído com sucesso e antes de o EXIT apagar o
-# marcador da sessão. Origem: o review automático do Hermes é bloqueado em turno finito
-# (hermes-agent/agent/background_review.py:304-314), e `/refine` usa explicit=True para o
-# Hermes gravar memória/skill. Segunda chamada na mesma sessão, sem `--create-if-missing`,
-# `--model` ou `--provider`, com stdin fechado, fd 9 fechado e prazo curto; a saída não entra
-# no texto final e falha aqui não muda status nem código de saída.
-if [[ "$STATUS" == 'concluido' && "$SAIDA_FINAL" -eq 0 ]]; then
-  set +e
-  [[ -z "$APROVADOS_ARQ" ]] || rm -f -- "$APROVADOS_ARQ"
-  PHATI_EXECUTOR_ATIVO=1 timeout --signal=TERM --kill-after=5 60 \
-    "$BIN" chat -c "$TITULO" -q "/refine" </dev/null >/dev/null 2>&1 9>&-
-  codigo_refine=$?
-  set -e
-  if (( codigo_refine == 0 )); then
-    APRENDIZADO='pedido'
-  else
-    APRENDIZADO='falhou'
-  fi
+  # erro_execucao sem diagnóstico era opaco: o stderr ficava só no TEMP_DIR, apagado no EXIT.
+  if [[ "$MOTIVO" == erro_execucao ]]; then diagnostico_erro; fi
 fi
 resultado

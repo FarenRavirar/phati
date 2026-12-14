@@ -1,15 +1,19 @@
 ---
 name: rotina-revisao-pr
-description: Rotina depois de abrir ou atualizar a PR do phati: acompanhar o CI, pedir a revisão do Codex e do CodeRabbit (com espera do limite de taxa do CodeRabbit), juntar os achados, corrigir o que vale e fechar cada rodada com um commit com autorização nominal. Usar após todo push de PR. Limite de 5 rodadas.
+description: "Rotina de revisão da PR do phati: acompanhar o CI, pedir a revisão do Codex e do CodeRabbit (com espera do limite de taxa), juntar os achados, corrigir o que vale e fechar cada rodada com um commit com autorização nominal. Só usar quando o mantenedor pedir no prompt do chat (decisão do mantenedor, 2026-12-14); abrir ou atualizar PR não dispara. Limite de 5 rodadas."
 ---
 
 # Rotina de revisão da PR
+
+Só roda quando o mantenedor pede a revisão no prompt do chat (decisão do mantenedor, 2026-12-14): abrir ou atualizar PR não dispara a rotina. O gate `revisao-pedida-gate` nega esta skill e os comentários `@codex`/`@coderabbitai` sem pedido no prompt.
 
 Complementa `AGENTS.md` §Git e `git-e-deploy`. Não muda a regra de commit (autorização nominal por ação) nem a de merge.
 
 ## 1. Acompanhar o CI
 
 - Veja os checks: `gh pr checks <n>`. Espere o fim com `gh run watch <run-id>` ou nova consulta, com intervalo de 60 s ou mais. Sem polling curto.
+- Ao diagnosticar falha, trate `gh run view --log-failed` como saída sensível: não imprima nem guarde o log bruto; extraia apenas nomes de jobs, testes, arquivos, linhas e erros, porque logs de CI podem conter valores de ambiente mascarados ou secretos.
+- Se a tarefa exigir auditoria de variáveis do log, faça o filtro no mesmo processo que lê a saída e devolva apenas nome, linha e origem; classifique cada nome conferindo workflow, fixture/teste versionado e `secrets.*`, sem persistir ou imprimir valores.
 - Rerun de job ou run de CI: passa sem pergunta (`gh run rerun`).
 - Rerun de run do workflow `implantar` (deploy): sempre AskUserQuestion. O hook `rerun-implantar-gate.js` pergunta; a rotina não contorna.
 - Falha de CI entra na lista de achados do passo 4.
@@ -35,6 +39,7 @@ Implementação determinística: `scripts/coderabbit-revisao.js --varrer` lê PR
 ## 3. Esperar os revisores
 
 - Revisores: Codex, CodeRabbit e Sourcery (se aparecer).
+- Se o resumo ou os comentários REST não trouxerem o achado inline, consulte `gh api graphql` em `pullRequest.reviewThreads`; filtre pelo autor, arquivo e linha antes de imprimir o comentário.
 - Terminaram quando o check do CodeRabbit concluiu e não chegou comentário novo em duas consultas seguidas, espaçadas por 60 s ou mais.
 
 ## 4. Juntar e tratar os achados

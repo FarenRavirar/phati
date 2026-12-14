@@ -243,9 +243,11 @@ function dadosDaSessao(sessionId, bancoPath) {
     try {
       const { DatabaseSync } = require('node:sqlite');
       banco = new DatabaseSync(caminho, { readOnly: true, timeout: 1000 });
-      const linha = banco.prepare('SELECT title, title_source FROM sessions WHERE id = ?').get(sessionId);
-      if (!linha || typeof linha.title !== 'string') return null;
-      return { titulo: linha.title, fonteDoTitulo: linha.title_source };
+      const linha = banco.prepare('SELECT title, title_source, parent_session_id FROM sessions WHERE id = ?').get(sessionId);
+      if (!linha) return null;
+      // Subagente do Hermes (delegate_task) nasce sem título: a linha existe, o título é nulo.
+      const titulo = typeof linha.title === 'string' ? linha.title : null;
+      return { titulo, fonteDoTitulo: linha.title_source, pai: linha.parent_session_id || null };
     } catch (e) {
       ultimoErro = e;
       const codigo = String(e?.code || '');
@@ -282,6 +284,22 @@ function sessaoDoWrapper(titulo, sessoesDir) {
 
 function ehSessaoExecutor(dados, sessoesDir) {
   return Boolean(dados && !dados.erro && dados.fonteDoTitulo === 'user' && sessaoDoWrapper(dados.titulo, sessoesDir));
+}
+
+// Subagente do executor (medido em 2026-12-14: sessão `source=subagent`, título nulo, `parent_session_id`
+// apontando para a sessão `oneshot` com título `phati-executor-*`) herda a marca da sessão-pai. Sobe a
+// cadeia de pais até uma sessão marcada; sem pai marcado, devolve null (falha fechada). Limite de 4 níveis
+// e corte por ciclo, para o banco corrompido não prender o hook.
+function dadosDoExecutorDaSessao(dados, bancoPath, sessoesDir) {
+  const visto = new Set();
+  let atual = dados;
+  for (let nivel = 0; nivel < 4 && atual && !atual.erro; nivel++) {
+    if (ehSessaoExecutor(atual, sessoesDir)) return atual;
+    if (!atual.pai || visto.has(atual.pai)) return null;
+    visto.add(atual.pai);
+    atual = dadosDaSessao(atual.pai, bancoPath);
+  }
+  return null;
 }
 
 function arquivoDeAprovados(titulo, aprovadosDir) {
@@ -375,10 +393,12 @@ function decidir(entrada, { settingsPath = SETTINGS, bancoPath, aprovadosDir, se
 
   const dados = dadosDaSessao(entrada.session_id, bancoPath);
   if (dados?.erro) return bloqueio(`não foi possível ler o estado da sessão do Hermes (${dados.erro}): falha fechada`);
-  const marcaExecutor = ehSessaoExecutor(dados, sessoesDir);
+  const dadosExecutor = dadosDoExecutorDaSessao(dados, bancoPath, sessoesDir);
+  const marcaExecutor = dadosExecutor !== null;
   // Fora da sessão do executor, nem a aprovação do arquivo nem a do ambiente valem: o
-  // conjunto vazio fecha o `ask` do gateway compartilhado.
-  const aprovados = marcaExecutor ? comandosAprovadosDaSessao(dados.titulo, aprovadosDir) : new Set();
+  // conjunto vazio fecha o `ask` do gateway compartilhado. Subagente usa a aprovação da sessão-pai.
+  const tituloExecutor = marcaExecutor ? dadosExecutor.titulo : null;
+  const aprovados = marcaExecutor ? comandosAprovadosDaSessao(tituloExecutor, aprovadosDir) : new Set();
   const hooks = adaptar({ ...entrada, ...t }, { settingsPath, marcaExecutor, aprovados });
   if (hooks.decisao === 'deny') {
     // O marcador é o contrato com o wrapper (status `aprovacao`, código 8): não se perde na tradução.
@@ -395,7 +415,7 @@ function decidir(entrada, { settingsPath = SETTINGS, bancoPath, aprovadosDir, se
     }
     usouAprovacao = true;
   }
-  if (usouAprovacao && !consumirAprovacao(dados.titulo, comando, aprovadosDir)) {
+  if (usouAprovacao && !consumirAprovacao(tituloExecutor, comando, aprovadosDir)) {
     return bloqueio('não foi possível consumir a aprovação da sessão: falha fechada');
   }
   if (hooks.updatedInput && typeof hooks.updatedInput === 'object' && Object.keys(hooks.updatedInput).length) {

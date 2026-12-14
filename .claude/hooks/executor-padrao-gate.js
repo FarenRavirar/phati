@@ -944,6 +944,8 @@ module.exports = {
   esperaNoPrompt,
   respostaEsperaAtiva,
   ESPERA_MSG,
+  ehFalaDoMantenedor,
+  semAcento,
   chamadaDoExecutor,
   chaveGemini,
   WRAPPER_GEMINI,

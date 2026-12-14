@@ -35,11 +35,11 @@ function comBanco(sessoes, fn) {
     const bancoPath = path.join(dir, 'state.db');
     const { DatabaseSync } = require('node:sqlite');
     const banco = new DatabaseSync(bancoPath);
-    banco.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, title_source TEXT NOT NULL)');
-    const inserir = banco.prepare('INSERT INTO sessions (id, title, title_source) VALUES (?, ?, ?)');
+    banco.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, title_source TEXT, parent_session_id TEXT)');
+    const inserir = banco.prepare('INSERT INTO sessions (id, title, title_source, parent_session_id) VALUES (?, ?, ?, ?)');
     for (const [id, valor] of Object.entries(sessoes)) {
-      const [titulo, fonte] = Array.isArray(valor) ? valor : [valor, 'user'];
-      inserir.run(id, titulo, fonte);
+      const [titulo, fonte, pai] = Array.isArray(valor) ? valor : [valor, 'user'];
+      inserir.run(id, titulo, fonte, pai ?? null);
     }
     banco.close();
     return fn(bancoPath, dir);
@@ -331,6 +331,45 @@ test('sessão do Bot B (título próprio) e sessão sem linha continuam sem a ma
     assert.match(negado.message, /delegar-executor-gate/);
     const semLinha = decidir(hermes('write_file', { path: alvo, content: 'x' }, { session_id: 'outra' }), { settingsPath: SETTINGS_REAL, bancoPath });
     assert.equal(semLinha.action, 'block');
+  });
+});
+
+// Subagente do executor (delegate_task do Hermes): sessão sem título, com `parent_session_id` apontando
+// para a sessão marcada. A medição de 2026-12-14 mostrou o gate negando `git fetch` nesse caso.
+const SUB = { sub: [null, 'subagent', 'teste'] };
+
+test('subagente de sessão do executor herda a marca: escrita no repositório passa', () => {
+  comBanco({ teste: ['phati-executor-123-456', 'user'], ...SUB }, (bancoPath, dir) => comWrapper(dir, 'phati-executor-123-456', ({ sessoesDir }) => {
+    const alvo = path.join(RAIZ, 'arquivo-de-teste.txt');
+    assert.equal(decidir(hermes('write_file', { path: alvo, content: 'x' }, { session_id: 'sub' }), { settingsPath: SETTINGS_REAL, bancoPath, sessoesDir }), null);
+  }));
+});
+
+test('subagente de sessão do Bot B (pai sem marca) continua sem a marca: escrita é negada', () => {
+  comBanco({ teste: ['Entender spec 017', 'user'], ...SUB }, (bancoPath, dir) => comWrapper(dir, 'phati-executor-123-456', ({ sessoesDir }) => {
+    const alvo = path.join(RAIZ, 'arquivo-de-teste.txt');
+    const negado = decidir(hermes('write_file', { path: alvo, content: 'x' }, { session_id: 'sub' }), { settingsPath: SETTINGS_REAL, bancoPath, sessoesDir });
+    assert.equal(negado.action, 'block');
+    assert.match(negado.message, /delegar-executor-gate/);
+  }));
+});
+
+test('subagente cujo pai tem marcador de wrapper morto continua sem a marca', () => {
+  comBanco({ teste: ['phati-executor-123-456', 'user'], ...SUB }, (bancoPath, dir) => {
+    const sessoesDir = path.join(dir, 'sessoes');
+    fs.mkdirSync(sessoesDir, { recursive: true });
+    fs.writeFileSync(path.join(sessoesDir, 'phati-executor-123-456'), '999999\n');
+    const negado = decidir(hermes('terminal', { command: 'git fetch origin' }, { session_id: 'sub' }), { settingsPath: SETTINGS_REAL, bancoPath, sessoesDir });
+    assert.equal(negado.action, 'block');
+    assert.match(negado.message, /delegar-executor-gate/);
+  });
+});
+
+test('cadeia de pais em ciclo não trava o hook e não concede a marca', () => {
+  comBanco({ a: [null, 'subagent', 'b'], b: [null, 'subagent', 'a'] }, (bancoPath) => {
+    const alvo = path.join(RAIZ, 'arquivo-de-teste.txt');
+    const negado = decidir(hermes('write_file', { path: alvo, content: 'x' }, { session_id: 'a' }), { settingsPath: SETTINGS_REAL, bancoPath });
+    assert.equal(negado.action, 'block');
   });
 });
 
