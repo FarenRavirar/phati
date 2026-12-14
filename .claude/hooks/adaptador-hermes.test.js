@@ -356,14 +356,32 @@ test('a marca não vem do payload nem do texto do comando: só do título da ses
   });
 });
 
-test('Hermes executor chama Claude por claude -p (passa pelo adaptador); Bot B é negado pelo gate de delegação', () => {
+test('Bot B (sem marca de executor) chama Claude por claude -p; executor também passa', () => {
+  comBanco({ teste: ['Entender spec 017', 'llm'] }, (bancoPath) => {
+    assert.equal(decidir(hermes('terminal', { command: 'claude -p "responda ok"' }), { settingsPath: SETTINGS_REAL, bancoPath }), null);
+  });
   comSessaoExecutor('phati-executor-123-456', ({ bancoPath, sessoesDir }) => {
     assert.equal(decidir(hermes('terminal', { command: 'claude -p "responda ok"' }), { settingsPath: SETTINGS_REAL, bancoPath, sessoesDir }), null);
   });
+});
+
+test('Bot B: claude -p encadeado ou redirecionado segue negado, assim como escrita e commit', () => {
   comBanco({ teste: ['Entender spec 017', 'llm'] }, (bancoPath) => {
-    const negado = decidir(hermes('terminal', { command: 'claude -p "responda ok"' }), { settingsPath: SETTINGS_REAL, bancoPath });
-    assert.equal(negado.action, 'block');
-    assert.match(negado.message, /delegar-executor-gate/);
+    for (const comando of [
+      'claude -p "x" && npm test',
+      'claude -p "x" > saida',
+      'claude -p "$(rm -rf /tmp/x)"',
+      'claude --print "x"',
+    ]) {
+      const negado = decidir(hermes('terminal', { command: comando }), { settingsPath: SETTINGS_REAL, bancoPath });
+      assert.equal(negado?.action, 'block', `deveria bloquear: ${comando}`);
+      assert.ok(negado.message, `bloqueio sem motivo: ${comando}`);
+    }
+    const alvo = path.join(RAIZ, 'arquivo-de-teste.txt');
+    assert.equal(decidir(hermes('write_file', { path: alvo, content: 'x' }), { settingsPath: SETTINGS_REAL, bancoPath }).action, 'block');
+    const commit = decidir(hermes('terminal', { command: 'git commit -m x' }), { settingsPath: SETTINGS_REAL, bancoPath });
+    assert.equal(commit.action, 'block');
+    assert.ok(commit.message);
   });
 });
 

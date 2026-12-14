@@ -25,6 +25,8 @@
 //   - wrapper do executor (`phati-executor-codex`, `phati-executor-deepseek`,
 //     `phati-executor-gemini`, `phati-executor-hermes`) como comando único; o argumento
 //     entre aspas é opaco e não é inspecionado;
+//   - no Bot B (Hermes sem marca de executor), `claude -p` como comando único, sem
+//     encadeamento nem redirecionamento: é o subagente do bot;
 //   - leitura estrita: ls, cat, head, tail, wc, rg, grep, date,
 //     git status|diff|log, docker ps — com ou sem `rtk`, e com `cd`.
 // Fora disso, nega: redirecionamento, substituição de comando, shell (`bash -c`),
@@ -40,6 +42,7 @@ const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const {
   sessaoValida, caminhoEstado, lerEstado, chamadaDoExecutor, WRAPPER_GEMINI,
 } = require(path.join(__dirname, 'executor-padrao-gate.js'));
+const { MARCA_BOT_B } = require(path.join(__dirname, 'adaptador-executor.js'));
 const { percorrer, desmontarGit } = require(path.join(__dirname, 'shell-analise.js'));
 
 const FERRAMENTAS_EDICAO = new Set(['Edit', 'Write', 'NotebookEdit']);
@@ -319,9 +322,27 @@ function ehWrapperUnico(texto) {
   return typeof primeiro === 'string' && WRAPPERS.has(path.basename(primeiro));
 }
 
-function bashPermitido(texto) {
+// Bot B (adaptador do Hermes sem marca de executor): `claude -p` é o subagente do bot.
+// Só o comando único e literal passa; a marca vem do ambiente do processo do hook, não do
+// `tool_input` (o comando do agente não a forja).
+function vemDoBotB() {
+  return process.env[MARCA_BOT_B] === '1' && process.env[MARCA_EXECUTOR] !== '1';
+}
+
+// `claude -p` só passa como comando único, com a opção exata `-p`. Encadeamento,
+// redirecionamento, substituição de comando e `--print` seguem negados.
+function ehClaudePUnico(texto) {
+  const v = varrer(texto);
+  if (v.separadores !== 0 || v.redir || v.sub || v.aspaAberta) return false;
+  const [nome, opcao] = v.tokens;
+  if (typeof nome !== 'string' || path.basename(nome) !== 'claude') return false;
+  return opcao === '-p';
+}
+
+function bashPermitido(texto, { botB = false } = {}) {
   if (texto.trim() === '') return true;
   if (ehWrapperUnico(texto)) return true;
+  if (botB && ehClaudePUnico(texto)) return true;
 
   const v = varrer(texto);
   if (v.redir || v.sub || v.aspaAberta) return false;
@@ -354,7 +375,7 @@ function decidir(entrada, raiz, home) {
     const input = entrada.tool_input;
     const comando = input && typeof input === 'object' ? input.command : undefined;
     if (typeof comando !== 'string' || comando.trim() === '') return null;
-    if (bashPermitido(comando)) return null;
+    if (bashPermitido(comando, { botB: vemDoBotB() })) return null;
     return mensagem(entrada, home, 'Bash', null, comando);
   }
 

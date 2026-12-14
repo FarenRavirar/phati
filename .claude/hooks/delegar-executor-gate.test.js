@@ -210,6 +210,55 @@ test('bashPermitido e ehWrapperUnico reconhecem os casos de borda', () => {
   assert.equal(bashPermitido('git commit -m x'), false);
 });
 
+// --- Bot B (Hermes sem marca de executor): `claude -p` como subagente -------
+
+function comBotB(fn) {
+  const anterior = process.env.PHATI_ADAPTADOR_BOT_B;
+  process.env.PHATI_ADAPTADOR_BOT_B = '1';
+  try {
+    return fn();
+  } finally {
+    if (anterior === undefined) delete process.env.PHATI_ADAPTADOR_BOT_B;
+    else process.env.PHATI_ADAPTADOR_BOT_B = anterior;
+  }
+}
+
+test('Bot B passa claude -p como comando único', () => {
+  comBotB(() => {
+    assert.equal(decidir(bash('claude -p "responda ok"'), RAIZ), null);
+    assert.equal(decidir(bash("claude -p 'responda ok'"), RAIZ), null);
+    assert.equal(decidir(bash('/usr/bin/claude -p "responda ok"'), RAIZ), null);
+  });
+});
+
+test('Bot B: claude -p encadeado, redirecionado, com substituição ou outra opção segue negado', () => {
+  comBotB(() => {
+    for (const comando of [
+      'claude -p "x" && npm test',
+      'claude -p "x"; rm -rf /tmp/x',
+      'claude -p "x" | grep y',
+      'claude -p "x" > saida',
+      'claude -p "x" &',
+      'claude -p "$(rm -rf /tmp/x)"',
+      'claude -p `rm -rf /tmp/x`',
+      'claude --print "x"',
+      'claude "x"',
+      'git commit -m x',
+      'git push origin feat/x',
+      'npm test',
+    ]) {
+      assert.ok(decidir(bash(comando), RAIZ), `deveria negar: ${comando}`);
+    }
+  });
+});
+
+test('sem a marca do Bot B, claude -p segue negado na sessão principal', () => {
+  delete process.env.PHATI_ADAPTADOR_BOT_B;
+  assert.ok(decidir(bash('claude -p "responda ok"'), RAIZ));
+  // Variável inline no comando não muda o ambiente do processo do hook.
+  assert.ok(decidir(bash('PHATI_ADAPTADOR_BOT_B=1 claude -p "responda ok"'), RAIZ));
+});
+
 // --- Mensagem lê o executor padrão do chat (HOME temporário) ----------------
 
 function homeTemp() {

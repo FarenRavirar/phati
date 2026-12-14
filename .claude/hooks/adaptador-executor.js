@@ -13,6 +13,9 @@ const SETTINGS = path.join(RAIZ, '.claude', 'settings.json');
 // que está no executor e não aplicar a regra de delegação. Fica no ambiente do
 // processo filho do hook, não no `tool_input`: o comando do agente não a alcança.
 const MARCA_EXECUTOR = 'PHATI_EXECUTOR_ADAPTADOR';
+// Marca do Bot B (adaptador do Hermes sem marca de executor). Vai no ambiente do processo do
+// hook, não no `tool_input`: só o adaptador a escreve e o comando do agente não a alcança.
+const MARCA_BOT_B = 'PHATI_ADAPTADOR_BOT_B';
 
 function negado(motivo) { return { decisao: 'deny', motivo: String(motivo || 'hook sem motivo') }; }
 
@@ -63,10 +66,16 @@ function adaptar(entrada, { settingsPath = SETTINGS, marcaExecutor = true, aprov
   const payload = JSON.stringify(entrada);
   const aprovadosDaChamada = aprovados instanceof Set ? aprovados : comandosAprovados();
   // `marcaExecutor: false` tem de ausentar a marca, não apenas deixar de acrescentá-la:
-  // o ambiente herdado pode trazê-la (gateway do Hermes fixo desde o start).
+  // o ambiente herdado pode trazê-la (gateway do Hermes fixo desde o start). Na mesma linha,
+  // o Bot B só recebe a marca própria quando não é o executor.
   const ambienteDoHook = { ...process.env, CLAUDE_PROJECT_DIR: RAIZ };
-  if (marcaExecutor) ambienteDoHook[MARCA_EXECUTOR] = '1';
-  else delete ambienteDoHook[MARCA_EXECUTOR];
+  if (marcaExecutor) {
+    ambienteDoHook[MARCA_EXECUTOR] = '1';
+    delete ambienteDoHook[MARCA_BOT_B];
+  } else {
+    delete ambienteDoHook[MARCA_EXECUTOR];
+    ambienteDoHook[MARCA_BOT_B] = '1';
+  }
   let atual = { ...entrada, tool_input: { ...entrada.tool_input } };
   let reescrito;
   let pendente;
@@ -119,5 +128,5 @@ function principal() {
   });
 }
 
-module.exports = { adaptar, matcherCasa };
+module.exports = { adaptar, matcherCasa, MARCA_BOT_B };
 if (require.main === module) principal();

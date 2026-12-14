@@ -206,6 +206,32 @@ test('marcaExecutor false ausenta a marca mesmo que o ambiente herdado a traga',
   }
 });
 
+test('marcaExecutor false sinaliza Bot B no processo do hook e true remove a marca herdada', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-bot-b-'));
+  const anteriorExecutor = process.env.PHATI_EXECUTOR_ADAPTADOR;
+  const anteriorBotB = process.env.PHATI_ADAPTADOR_BOT_B;
+  process.env.PHATI_EXECUTOR_ADAPTADOR = '1';
+  process.env.PHATI_ADAPTADOR_BOT_B = '1';
+  try {
+    const saida = path.join(dir, 'marca.txt');
+    const gancho = path.join(dir, 'gancho.js');
+    fs.writeFileSync(gancho, `require('node:fs').writeFileSync(${JSON.stringify(saida)}, [String(process.env.PHATI_EXECUTOR_ADAPTADOR), String(process.env.PHATI_ADAPTADOR_BOT_B)].join('|'));`);
+    const settingsPath = path.join(dir, 'settings.json');
+    const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(gancho)}` }] }] } };
+    fs.writeFileSync(settingsPath, JSON.stringify(settings));
+    assert.equal(adaptar(entrada('Bash', { command: 'ls' }), { settingsPath, marcaExecutor: false }).decisao, 'allow');
+    assert.equal(fs.readFileSync(saida, 'utf8'), 'undefined|1');
+    assert.equal(adaptar(entrada('Bash', { command: 'ls' }), { settingsPath }).decisao, 'allow');
+    assert.equal(fs.readFileSync(saida, 'utf8'), '1|undefined');
+  } finally {
+    if (anteriorExecutor === undefined) delete process.env.PHATI_EXECUTOR_ADAPTADOR;
+    else process.env.PHATI_EXECUTOR_ADAPTADOR = anteriorExecutor;
+    if (anteriorBotB === undefined) delete process.env.PHATI_ADAPTADOR_BOT_B;
+    else process.env.PHATI_ADAPTADOR_BOT_B = anteriorBotB;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('payload inválido falha fechado', () => {
   assert.equal(adaptar(null).decisao, 'deny');
   const processo = execFileSync('node', [path.join(__dirname, 'codex-pretooluse.js')], { input: '{', encoding: 'utf8' });
