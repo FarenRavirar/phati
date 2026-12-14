@@ -160,6 +160,12 @@ test('Bash com wrapper errado é negado; wrapper certo passa', () => {
   }));
   assert.match(razao, /deepseek/);
 
+  // Par do Claude (spec 018, R19): o wrapper do Hermes é o canal entre os bots e passa mesmo
+  // com outro executor padrão; não é troca de executor.
+  permitido(pre(home, ID, 'Bash', {
+    command: 'phati-executor-hermes /home/ubuntu/phati-dev "tarefa"',
+  }));
+
   permitido(pre(home, ID, 'Bash', {
     command: 'phati-executor-deepseek /home/ubuntu/phati-dev "tarefa"',
   }));
@@ -195,6 +201,12 @@ test('analisarInvocacoes respeita --aprovado e detecta o timeout', () => {
   const velha = gate.analisarInvocacoes('phati-executor-codex /dir 600 "tarefa"');
   assert.equal(velha[0].temTimeout, true);
   assert.deepEqual(velha[0].posicionais, ['/dir', '600', 'tarefa']);
+
+  // O wrapper do Hermes é reconhecido como chamada de executor, no mesmo molde.
+  const hermes = gate.analisarInvocacoes("phati-executor-hermes --aprovado 'git status' /dir \"tarefa\"");
+  assert.equal(hermes.length, 1);
+  assert.equal(hermes[0].wrapper, 'phati-executor-hermes');
+  assert.deepEqual(hermes[0].posicionais, ['/dir', 'tarefa']);
 });
 
 test('padrão haiku nega os dois wrappers; padrão codex nega Agent e wrapper deepseek', () => {
@@ -203,6 +215,8 @@ test('padrão haiku nega os dois wrappers; padrão codex nega Agent e wrapper de
   permitido(pre(homeHaiku, ID, 'Agent', { subagent_type: 'executor' }));
   assert.match(motivo(pre(homeHaiku, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' })), /haiku/);
   motivo(pre(homeHaiku, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' }));
+  // R19: o Hermes é o canal entre os bots e passa no padrão Haiku.
+  permitido(pre(homeHaiku, ID, 'Bash', { command: 'phati-executor-hermes /dir "t"' }));
 
   const homeCodex = homeTemp();
   prompt(homeCodex, ID, 'use codex como padrão');
@@ -211,6 +225,14 @@ test('padrão haiku nega os dois wrappers; padrão codex nega Agent e wrapper de
   assert.match(agente, /phati-executor-codex/);
   motivo(pre(homeCodex, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' }));
   permitido(pre(homeCodex, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' }));
+});
+
+test('padrão Gemini com chave não aplica a checagem de chave ao wrapper do Hermes', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use PH como padrão');
+  permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --aprovado "git status" /dir "tarefa"' }));
+  // A troca de chave do Gemini continua negada (o primeiro posicional é a chave, não o diretório).
+  assert.ok(motivo(pre(home, ID, 'Bash', { command: 'phati-executor-gemini tati /dir "tarefa"' })));
 });
 
 // --- PreToolUse: AskUserQuestion ------------------------------------------
@@ -913,7 +935,7 @@ test('Agent executor e ajudante-haiku são negados em espera, sem executor padr�
   assert.equal(motivo(pre(home, ID, 'Agent', { subagent_type: 'ajudante-haiku' })), gate.ESPERA_MSG);
 });
 
-test('Bash com wrapper codex, deepseek ou gemini é negado em espera', () => {
+test('Bash com wrapper codex, deepseek, gemini ou hermes é negado em espera', () => {
   const home = homeTemp();
   prompt(home, ID, 'use deepseek como padrão');
   prompt(home, ID, 'esperar');
@@ -921,6 +943,7 @@ test('Bash com wrapper codex, deepseek ou gemini é negado em espera', () => {
     'phati-executor-codex /dir "tarefa"',
     'phati-executor-deepseek /dir "tarefa"',
     'phati-executor-gemini ph /dir "tarefa"',
+    'phati-executor-hermes /dir "tarefa"',
   ]) {
     assert.equal(motivo(pre(home, ID, 'Bash', { command })), gate.ESPERA_MSG, command);
   }

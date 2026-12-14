@@ -25,6 +25,13 @@ Este arquivo lista as skills que não são texto do projeto. Versões e SHAs fic
 - Licença: MIT, declarada em `skills/karpathy-guidelines/SKILL.md` (campo `license: MIT`) e em `.claude-plugin/plugin.json`. O repositório não tem arquivo LICENSE: `gh api repos/forrestchang/andrej-karpathy-skills/license` devolve 404 (medido em 2026-12-11).
 - Copiado sem modificação: sim, conferido com `diff -r` contra o clone no SHA travado (sem diferença). Só o SKILL.md foi copiado; o CLAUDE.md do repositório não entrou.
 
+## security-audit
+
+- Origem: https://github.com/cloudflare/security-audit-skill
+- Commit travado (skills-lock.json): `b76cf16b6b6b9d386f37ca15dbc8b4d292c9a7f6`
+- Licença: MIT (`LICENSE` no commit travado).
+- Copiado sem modificação: sim, conferido com diff contra o clone no SHA travado (sem diferença). `parsers.test.cjs` é teste do phati e não faz parte da cópia.
+
 ## insecure-defaults (texto próprio, sem corpus)
 
 - Não é cópia de terceiros. É um SKILL.md escrito para o projeto, que nomeia as seis categorias do plugin `insecure-defaults` da Trail of Bits (https://github.com/trailofbits/skills/tree/c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5/plugins/insecure-defaults), sem copiar o corpus CC-BY-SA.

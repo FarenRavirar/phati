@@ -31,6 +31,14 @@
       "skillPath": "plugins/sharp-edges/skills/sharp-edges/SKILL.md",
       "source": "trailofbits/skills",
       "sourceType": "github"
+    },
+    "security-audit": {
+      "commit": "b76cf16b6b6b9d386f37ca15dbc8b4d292c9a7f6",
+      "computedHash": "84a0ca736d4079141e148b9b5710b84f72b3c7c8428f279d8602b045bfd08ffc",
+      "ref": "b76cf16b6b6b9d386f37ca15dbc8b4d292c9a7f6",
+      "skillPath": "skills/security-audit/SKILL.md",
+      "source": "cloudflare/security-audit-skill",
+      "sourceType": "github"
     }
   },
   "version": 2

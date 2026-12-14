@@ -179,6 +179,8 @@ test('leitura estrita passa, com ou sem rtk e cd', () => {
 test('wrappers passam como comando único', () => {
   assert.equal(decidir(bash("phati-executor-codex /projeto 'tarefa'"), RAIZ), null);
   assert.equal(decidir(bash("phati-executor-deepseek /projeto 'tarefa'"), RAIZ), null);
+  // Par do Claude (spec 018, R19): o Hermes é executor chamado pelo wrapper.
+  assert.equal(decidir(bash("phati-executor-hermes /projeto 'tarefa'"), RAIZ), null);
   assert.equal(decidir(bash("/home/ubuntu/.local/bin/phati-executor-codex /projeto 'tarefa'"), RAIZ), null);
 });
 
@@ -186,6 +188,7 @@ test('argumento entre aspas do wrapper é opaco: texto hostil não é negado', (
   const hostil = 'npm test; sed -i "s/a/b/" x; git switch -c y && echo > f';
   assert.equal(decidir(bash(`phati-executor-codex /projeto '${hostil}'`), RAIZ), null);
   assert.equal(decidir(bash(`phati-executor-deepseek /projeto "${hostil}"`), RAIZ), null);
+  assert.equal(decidir(bash(`phati-executor-hermes /projeto '${hostil}'`), RAIZ), null);
   assert.equal(decidir(bash("phati-executor-codex /projeto 'echo $(rm -rf /)'"), RAIZ), null);
   assert.equal(decidir(bash('phati-executor-codex /projeto "$(rm -rf /)"'), RAIZ), null);
 });
@@ -205,6 +208,92 @@ test('bashPermitido e ehWrapperUnico reconhecem os casos de borda', () => {
   assert.equal(ehWrapperUnico("phati-executor-codex /projeto 'x' && ls"), false);
   assert.equal(bashPermitido('git status'), true);
   assert.equal(bashPermitido('git commit -m x'), false);
+});
+
+// --- Bot B (Hermes sem marca de executor): `claude -p` como subagente -------
+
+function comBotB(fn) {
+  const anterior = process.env.PHATI_ADAPTADOR_BOT_B;
+  process.env.PHATI_ADAPTADOR_BOT_B = '1';
+  try {
+    return fn();
+  } finally {
+    if (anterior === undefined) delete process.env.PHATI_ADAPTADOR_BOT_B;
+    else process.env.PHATI_ADAPTADOR_BOT_B = anterior;
+  }
+}
+
+test('Bot B passa /usr/bin/claude -p <texto> como comando único', () => {
+  comBotB(() => {
+    assert.equal(decidir(bash('/usr/bin/claude -p "responda ok"'), RAIZ), null);
+    assert.equal(decidir(bash("/usr/bin/claude -p 'responda ok'"), RAIZ), null);
+    assert.equal(bashPermitido('/usr/bin/claude -p "responda ok"', { botB: true }), true);
+  });
+});
+
+test('Bot B: claude sem caminho absoluto (PATH gravável pelo bot) é negado, mesmo com -p', () => {
+  // Medido: PATH do Bot B tem /home/ubuntu/.local/bin, gravável pelo mesmo usuário.
+  comBotB(() => {
+    for (const comando of [
+      'claude -p "responda ok"',
+      "claude -p 'responda ok'",
+      '/home/ubuntu/.local/bin/claude -p "x"',
+      '/tmp/claude-1001/claude -p "x"',
+      './claude -p "x"',
+      '/usr/bin/claude2 -p "x"',
+    ]) {
+      assert.ok(decidir(bash(comando), RAIZ), `deveria negar: ${comando}`);
+    }
+  });
+});
+
+test('Bot B: /usr/bin/claude com qualquer opção além de -p, sem texto ou com stdin é negado', () => {
+  comBotB(() => {
+    for (const comando of [
+      '/usr/bin/claude -p "x" --dangerously-skip-permissions',
+      '/usr/bin/claude --dangerously-skip-permissions -p "x"',
+      '/usr/bin/claude -p --dangerously-skip-permissions "x"',
+      '/usr/bin/claude -p --permission-mode bypassPermissions "x"',
+      '/usr/bin/claude -p --settings /tmp/s.json "x"',
+      '/usr/bin/claude -p --print "x"',
+      '/usr/bin/claude -p --bare "x"',
+      '/usr/bin/claude -p "-x"',
+      '/usr/bin/claude -p -',
+      '/usr/bin/claude -p',
+      '/usr/bin/claude -p ""',
+      '/usr/bin/claude -p {x,--dangerously-skip-permissions}',
+      "/usr/bin/claude -p $'--dangerously-skip-permissions'",
+      '/usr/bin/claude -p x$IFS--bare',
+      '/usr/bin/claude -p $X',
+      '/usr/bin/claude -p "$HOME"',
+      '/usr/bin/claude -p "a" "b"',
+      '/usr/bin/claude -p "x" extra',
+      '/usr/bin/claude -p "x" < /tmp/entrada',
+      'cat /tmp/entrada | /usr/bin/claude -p',
+      'FOO=1 /usr/bin/claude -p "x"',
+      '/usr/bin/claude -p "x" && npm test',
+      '/usr/bin/claude -p "x"; rm -rf /tmp/x',
+      '/usr/bin/claude -p "x" | grep y',
+      '/usr/bin/claude -p "x" > saida',
+      '/usr/bin/claude -p "x" &',
+      '/usr/bin/claude -p "$(rm -rf /tmp/x)"',
+      '/usr/bin/claude -p `rm -rf /tmp/x`',
+      'claude --print "x"',
+      'claude "x"',
+      'git commit -m x',
+      'git push origin feat/x',
+      'npm test',
+    ]) {
+      assert.ok(decidir(bash(comando), RAIZ), `deveria negar: ${comando}`);
+    }
+  });
+});
+
+test('sem a marca do Bot B, /usr/bin/claude -p segue negado na sessão principal', () => {
+  delete process.env.PHATI_ADAPTADOR_BOT_B;
+  assert.ok(decidir(bash('/usr/bin/claude -p "responda ok"'), RAIZ));
+  // Variável inline no comando não muda o ambiente do processo do hook.
+  assert.ok(decidir(bash('PHATI_ADAPTADOR_BOT_B=1 /usr/bin/claude -p "responda ok"'), RAIZ));
 });
 
 // --- Mensagem lê o executor padrão do chat (HOME temporário) ----------------
@@ -301,6 +390,12 @@ test('ponta a ponta: subagente + bash fora da lista não emite nada e sai 0', ()
 
 test('ponta a ponta: wrapper não emite nada e sai 0', () => {
   const r = rodar(JSON.stringify(bash("phati-executor-codex /projeto 'tarefa'")));
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+});
+
+test('ponta a ponta: wrapper do Hermes não emite nada e sai 0', () => {
+  const r = rodar(JSON.stringify(bash("phati-executor-hermes /projeto 'tarefa'")));
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
 });

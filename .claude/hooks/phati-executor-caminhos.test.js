@@ -11,8 +11,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const REPO = path.resolve(__dirname, '..', '..');
-const TESTES = ['phati-executor-gemini.test.js', 'phati-executor-deepseek.test.js'].map((n) => path.join(__dirname, n));
-const WRAPPERS = ['phati-executor-gemini', 'phati-executor-deepseek'].map((n) => path.join(REPO, 'scripts', n));
+const TESTES = ['phati-executor-gemini.test.js', 'phati-executor-deepseek.test.js', 'phati-executor-hermes.test.js'].map((n) => path.join(__dirname, n));
+const WRAPPERS = ['phati-executor-gemini', 'phati-executor-deepseek', 'phati-executor-hermes'].map((n) => path.join(REPO, 'scripts', n));
 
 // Padrões que reproduzem o erro original: wrapper em ~/.local/bin e caminho absoluto do usuário.
 const PROIBIDOS_NO_TESTE = [/os\.homedir\(\)/, /\.local\/bin/, /process\.env\.HOME\b/, /\/home\/[A-Za-z0-9_.-]+\//];
