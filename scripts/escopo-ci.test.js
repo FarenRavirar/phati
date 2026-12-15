@@ -239,6 +239,17 @@ test('codeql.yml: sem paths, job escopo próprio, analisar com needs escopo e pa
   for (const l of ifs) assert.match(l, /github\.event_name != 'pull_request'/);
 });
 
+test('ci.yml: instalação Python fica coberta só pelo escopo Python', () => {
+  const texto = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
+  const passo = /- run: "pip install --only-binary=:all: -r requirements\.lock\.txt"\n(\s+)if: \$\{\{ ([^\n]+) \}\}/.exec(texto);
+  assert.ok(passo, 'passo pip install não encontrado');
+  assert.equal(passo[2], "needs.escopo.outputs.python != 'false'");
+  assert.equal(rodar(['package.json']).python, false);
+  assert.equal(rodar(['package.json']).node, true);
+  assert.equal(rodar(['servidor/projeto/views.py']).python, true);
+  assert.equal(rodar(['servidor/projeto/views.py']).node, false);
+});
+
 test('ci.yml: cada passo Python só roda com python, cada passo Node só com node', () => {
   const texto = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
   // Do job `testes-parte` (matriz) até o `docker`: cobre a parte e o agregador `testes`.

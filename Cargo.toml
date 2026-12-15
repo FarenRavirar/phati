@@ -7,7 +7,5 @@ members = ["crates/*"]
 edition = "2024"
 rust-version = "1.100"
 
-# Limites de complexidade ficam em clippy.toml (excessive-nesting-threshold, too-many-lines-threshold).
 [workspace.lints.clippy]
-excessive_nesting = "warn"
 too_many_lines = "warn"

@@ -9,27 +9,32 @@ const PRAZO_PADRAO_SEG = 3600;
 const MARGEM_SEG = 120;
 const TETO_TENTATIVAS = 5;
 const RAIZ = path.resolve(__dirname, '..');
+const GH_PADRAO = 'gh';
 function agora() { return process.env.PHATI_CODERABBIT_AGORA ? new Date(process.env.PHATI_CODERABBIT_AGORA) : new Date(); }
-function gh(argumentos) { return spawnSync('gh', ['api', ...argumentos], { cwd: RAIZ, encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] }); }
+function comandoGh() { return process.env.PHATI_CODERABBIT_GH || GH_PADRAO; }
+function gh(argumentos) { return spawnSync(comandoGh(), ['api', ...argumentos], { cwd: RAIZ, encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] }); }
 function ghJson(argumentos) { const r = gh(argumentos); if (r.error || r.status !== 0) throw new Error('gh api falhou'); try { return JSON.parse(r.stdout); } catch { throw new Error('gh api devolveu JSON inválido'); } }
 function ghLista(url) { const valor = ghJson([url, '--paginate', '--slurp']); return Array.isArray(valor) && valor.every(Array.isArray) ? valor.flat() : valor; }
 function numeroSeguro(valor, padrao = 0) { const n = Number(valor); return Number.isSafeInteger(n) && n >= 0 ? n : padrao; }
 function prazoSegundos(texto) {
-  const corpo = String(texto || '').toLowerCase();
-  const h = corpo.match(/(\d+)\s*(?:h|hour|hours|hora|horas)\b/);
-  const m = corpo.match(/(\d+)\s*(?:min|minute|minutes|minuto|minutos)\b/);
-  const s = corpo.match(/(\d+)\s*(?:s|sec|second|seconds|segundo|segundos)\b/);
-  if (!h && !m && !s) return PRAZO_PADRAO_SEG;
-  return numeroSeguro(h?.[1]) * 3600 + numeroSeguro(m?.[1]) * 60 + numeroSeguro(s?.[1]);
+  const unidades = { h: 3600, hour: 3600, hours: 3600, hora: 3600, horas: 3600, min: 60, minute: 60, minutes: 60, minuto: 60, minutos: 60, s: 1, sec: 1, second: 1, seconds: 1, segundo: 1, segundos: 1 };
+  const encontrados = [...String(texto || '').toLowerCase().matchAll(/(\d+)\s*([a-z]+)/g)];
+  let reconhecido = false;
+  const total = encontrados.reduce((soma, [, numero, unidade]) => {
+    if (!Object.hasOwn(unidades, unidade)) return soma;
+    reconhecido = true;
+    return soma + numeroSeguro(numero) * unidades[unidade];
+  }, 0);
+  return reconhecido ? total : PRAZO_PADRAO_SEG;
 }
 function eAvisoCodeRabbit(item) {
   const corpo = String(item?.body || '').trim();
   if (String(item?.user?.login || '').toLowerCase() !== 'coderabbitai[bot]') return false;
-  const formatoAntigo = /^<!-- coderabbit-ai-generated:v1 -->\s*<!-- This is an auto-generated reply by CodeRabbit -->\s*Your included review limit is currently reached under our \[Fair Usage Limits Policy\]\(https:\/\/docs\.coderabbit\.ai\/management\/rate-limits#fair-usage-limits-policy\)\. This review may still proceed through usage-based billing if eligible\. Your next included review will be available in \d+ (?:minutes?|hours?|seconds?)\.$/i.test(corpo);
+  const formatoAntigo = /^<!-- coderabbit-ai-generated:v1 -->\s*<!-- This is an auto-generated reply by CodeRabbit -->\s*Your included review limit is currently reached[^\n]*Your next included review will be available in /i.test(corpo);
   const comandoManualLimitado = /<!-- CodeRabbit review command invocation:/i.test(corpo)
     && /Action not completed/i.test(corpo)
     && /Review rate limited\./i.test(corpo);
-  const limiteAtingido = /(?:^|\n)>?\s*## Review limit reached\b/i.test(corpo);
+  const limiteAtingido = corpo.split('\n').some((linha) => /^>?\s*## Review limit reached\b/i.test(linha));
   return formatoAntigo || comandoManualLimitado || limiteAtingido;
 }
 function dataItem(item) { const d = new Date(item?.updated_at || item?.created_at || 0); return Number.isNaN(d.getTime()) ? null : d; }
@@ -50,7 +55,7 @@ function verificarPR(repo, pr, referencia = agora()) {
   if (pedidos >= TETO_TENTATIVAS) return { publicado: false, motivo: 'teto atingido' };
   return publicar(repo, pr) ? { publicado: true } : { publicado: false, motivo: 'gh api falhou' };
 }
-function repositorio(argv) { const i = argv.indexOf('--repo'); if (i !== -1 && argv[i + 1]) return argv[i + 1]; if (process.env.GITHUB_REPOSITORY) return process.env.GITHUB_REPOSITORY; const r = spawnSync('gh', ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], { cwd: RAIZ, encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] }); return !r.error && r.status === 0 ? r.stdout.trim() : ''; }
+function repositorio(argv) { const i = argv.indexOf('--repo'); if (i !== -1 && argv[i + 1]) return argv[i + 1]; if (process.env.GITHUB_REPOSITORY) return process.env.GITHUB_REPOSITORY; const r = spawnSync(comandoGh(), ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], { cwd: RAIZ, encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] }); return !r.error && r.status === 0 ? r.stdout.trim() : ''; }
 function varrer(repo, referencia = agora()) {
   if (!repo) return { publicados: 0, falhas: 1 };
   let prs;

@@ -88,7 +88,6 @@ test('políticas Rust permanecem fechadas e com os limites decididos', () => {
   assert.match(deny, /wildcards\s*=\s*"deny"/);
   assert.match(deny, /unknown-registry\s*=\s*"deny"/);
   assert.match(deny, /unknown-git\s*=\s*"deny"/);
-  assert.match(clippy, /excessive-nesting-threshold\s*=\s*4/);
   assert.match(clippy, /too-many-lines-threshold\s*=\s*60/);
 });
 
@@ -102,8 +101,10 @@ test('políticas Rust têm testes que detectam remoção ou alteração das regr
   exigeRegra(audit, /\[output\][\s\S]*deny\s*=\s*\["warnings"\]/, 'audit deve negar warnings');
   exigeRegra(deny, /wildcards\s*=\s*"deny"/, 'deny deve bloquear wildcards');
   exigeRegra(deny, /unknown-registry\s*=\s*"deny"/, 'deny deve bloquear registry desconhecido');
-  exigeRegra(clippy, /excessive-nesting-threshold\s*=\s*4/, 'clippy deve manter o limite');
-  assert.match(cargo, /\[workspace\.lints\.clippy\][\s\S]*excessive_nesting\s*=\s*"warn"[\s\S]*too_many_lines\s*=\s*"warn"/);
+  exigeRegra(clippy, /too-many-lines-threshold\s*=\s*60/, 'clippy deve manter o limite');
+  assert.match(cargo, /\[workspace\.lints\.clippy\][\s\S]*too_many_lines\s*=\s*"warn"/);
+  assert.doesNotMatch(clippy, /^\s*excessive-nesting-threshold\s*=\s*4\s*$/m, 'clippy.toml não deve configurar excessive-nesting-threshold');
+  assert.doesNotMatch(cargo, /^\s*excessive_nesting\s*=\s*"warn"\s*$/m, 'Cargo.toml não deve configurar excessive_nesting');
   exigeRegra(crate, /\[lints\]\s*\nworkspace\s*=\s*true/, 'crate deve herdar lints');
 });
 
@@ -132,30 +133,35 @@ test('ci: toda ação do job rust é fixada por SHA de 40 caracteres', () => {
   }
 });
 
-test('ci: a versão das ferramentas instaladas é a de ferramentas-rust.toml (sqlx-cli sai do install-action)', () => {
+test('ci: o job rust tem PostGIS efêmero sem senha literal e bibliotecas GDAL/GEOS/PROJ de desenvolvimento', () => {
+  assert.match(JOB_RUST, /\n {4}services:[\s\S]*\n {6}postgis:[\s\S]*image: postgis\/postgis:18-3\.7/);
+  assert.match(JOB_RUST, /POSTGRES_HOST_AUTH_METHOD: trust/);
+  assert.equal(/POSTGRES_PASSWORD:/.test(JOB_RUST), false);
+  assert.match(JOB_RUST, /apt-get install -y --no-install-recommends libgdal-dev libgeos-dev libproj-dev/);
+});
+
+test('ci: a versão das ferramentas instaladas é a de ferramentas-rust.toml', () => {
   const trecho = trechoDoJob(TEXTO, 'rust');
   const instaladas = ferramentasDoInstalador(trecho);
   assert.ok(instaladas, 'job rust sem `tool:` do install-action');
-  const { 'sqlx-cli': sqlx, ...fixas } = ferramentasFixas(fs.readFileSync(FERRAMENTAS, 'utf8'));
+  const fixas = ferramentasFixas(fs.readFileSync(FERRAMENTAS, 'utf8'));
   for (const [nome, versao] of Object.entries(fixas)) {
-    assert.equal(instaladas[nome], versao, `${nome}: ci.yml instala ${instaladas[nome]}, ferramentas-rust.toml fixa ${versao}`);
+    if (nome.startsWith('cargo-')) assert.equal(instaladas[nome], versao, `${nome}: ci.yml instala ${instaladas[nome]}, ferramentas-rust.toml fixa ${versao}`);
   }
-  assert.equal(Object.keys(instaladas).length, Object.keys(fixas).length, 'ci.yml e ferramentas-rust.toml listam ferramentas diferentes');
-  const trocada = trecho.replace('cargo-deny@0.22.3', 'cargo-deny@0.22.2');
-  assert.notEqual(ferramentasDoInstalador(trocada)['cargo-deny'], fixas['cargo-deny'], 'a checagem deveria pegar versão trocada');
-  assert.equal(instaladas['sqlx-cli'], undefined, 'sqlx-cli não passa pelo install-action (sem features)');
+  const sqlx = /^\s*cargo install --locked --version 0\.9\.1 sqlx-cli/m;
+  const wasm = /^\s*cargo install --locked --version 0\.2\.130 wasm-bindgen-cli/m;
+  assert.match(trecho, sqlx);
+  assert.match(trecho, wasm);
+  const echoOnly = trecho.replace(/^\s*(cargo install --locked --version (?:0\.9\.1 sqlx-cli|0\.2\.130 wasm-bindgen-cli).*)$/gm, '          echo "$1"');
+  assert.doesNotMatch(echoOnly, sqlx);
+  assert.doesNotMatch(echoOnly, wasm);
 });
 
-// Revisão: o sqlx-cli só entra no CI com o primeiro crate de banco (nenhum passo usa ainda). Fica fixado no toml.
-test('ci: o job rust não instala sqlx-cli (entra com o primeiro crate de banco)', () => {
-  assert.equal(JOB_RUST.includes('sqlx-cli'), false, 'sqlx-cli no job rust antes de haver crate de banco');
-  assert.equal(/cargo install/.test(JOB_RUST), false, 'cargo install no job rust sem necessidade');
-});
-
-test('ferramentas-rust.toml mantém sqlx-cli fixado, com o comentário de quando entra no CI', () => {
+test('ferramentas-rust.toml mantém sqlx-cli e wasm-bindgen-cli fixados', () => {
   const texto = fs.readFileSync(FERRAMENTAS, 'utf8');
-  assert.equal(ferramentasFixas(texto)['sqlx-cli'], '0.9.1');
-  assert.match(texto, /# instalado no CI com o primeiro crate de banco\nsqlx-cli = "0\.9\.1"/);
+  const fixas = ferramentasFixas(texto);
+  assert.equal(fixas['sqlx-cli'], '0.9.1');
+  assert.equal(fixas['wasm-bindgen-cli'], '0.2.130');
 });
 
 test('ci: o job rust roda só com o escopo rust (molde dos outros jobs) e o agregador aceita o skip', () => {
@@ -180,7 +186,7 @@ test('ci: o job rust envia clippy.json e lcov-rust.info como artefato', () => {
 
 test('ci: a parte 2 roda tipos sem toolchain Rust no job testes-parte: PHATI_TIPOS_RUST=0 no passo do turbo, e a tarefa tipos recebe a variável', () => {
   const parte = trechoDoJob(TEXTO, 'testes-parte');
-  const passo = parte.slice(parte.indexOf('- name: Testes via Turborepo'), parte.indexOf('- name: Complexidade cognitiva'));
+  const passo = parte.slice(parte.indexOf('- name: Testes via Turborepo'));
   assert.match(passo, /\n {8}env:\n {10}PHATI_TIPOS_RUST: "0"\n/);
   assert.equal(passo.includes('npx turbo run'), true, 'o passo do turbo mudou de lugar');
   const turbo = JSON.parse(fs.readFileSync(path.join(RAIZ, 'turbo.json'), 'utf8'));

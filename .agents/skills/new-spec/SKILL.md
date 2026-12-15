@@ -87,6 +87,10 @@ Na dúvida, os dois: o comentário sobrevive ao refactor, o `tasks.md` sobrevive
 
 **Como não inchar o arquivo** (`AGENTS.md` §Conclusão de Tarefas: doc descreve estado, não histórico): reescrever o bloco da task, nunca anexar "estado em <data>" embaixo do anterior. Medir com `rtk git diff --stat` ao fechar — doc de estado só com inserções é sinal de empilhamento.
 
+## Correção de estado por medição externa
+
+Ao reabrir ou fechar task com base em PR/CI, faça leitura fresca antes de editar: `gh pr view <n> --json statusCheckRollup` e, para um check falho, `gh api repos/{owner}/{repo}/check-runs/<id>/annotations`. Registre na própria task a condição falha, os arquivos/linhas anotados, os comandos e seus rc; não registre só `FAILURE`. Se o aceite ainda exige trabalho não medido, volte a task para `[ ]`. Se a última task da fase depende de gates anteriores, mantenha-a aberta até esses gates fecharem. Edite somente o bloco da task e confirme depois que nenhum arquivo extra foi alterado ou staged.
+
 ## Review de bot: comentário no código, não em documento
 
 Correção vinda de revisor automático (CodeRabbit, Codex, Sonar, Amazon Q, Snyk, GitHub Advanced Security) é documentada **no próprio código, no ponto corrigido**, referenciando a origem. Não vira registro em sessão nem em arquivo de review.

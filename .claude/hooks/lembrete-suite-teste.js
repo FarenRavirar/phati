@@ -162,7 +162,7 @@ function classificarPytest(args, cwds) {
   return { decisao: 'duvida', motivo: 'pytest com pasta/glob' };
 }
 
-// `negar: true` marca o que o suite-completa-gate nega mesmo sendo dúvida (pasta, glob, e o complexidade.test.js pausado).
+// `negar: true` marca o que o suite-completa-gate nega mesmo sendo dúvida (pasta ou glob).
 // O lembrete só lembra; o gate lê o campo. Sem o campo, a decisão é a de antes.
 function classificarNode(args, cwds) {
   if (!args.some((p) => !p.din && p.v === '--test')) return null;
@@ -171,9 +171,6 @@ function classificarNode(args, cwds) {
   if (posicionais.some((p) => p.din)) return { decisao: 'duvida', motivo: 'alvo depende de variável' };
   if (posicionais.length === 0) return { decisao: 'completa', motivo: 'node --test sem alvo' };
   if (posicionais.some((p) => GLOB_AMPLO.has(p.v))) return { decisao: 'completa', motivo: 'node --test com todos os globs' };
-  if (posicionais.some((p) => path.basename(p.v) === 'complexidade.test.js')) {
-    return { decisao: 'duvida', motivo: 'node --test com complexidade.test.js (pausado)', negar: true };
-  }
   if (posicionais.every((p) => ehArquivo(p.v, cwds) || (!temGlob(p.v) && /\.(?:js|mjs|cjs|ts|mts|cts)$/i.test(p.v)))) {
     return { decisao: 'restrito', motivo: 'node --test por arquivo' };
   }

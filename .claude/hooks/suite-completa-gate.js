@@ -6,8 +6,7 @@
 // A regra de liberação é a de scripts/turbo/trava-suite.js (um só lugar): CI, alvo ou PHATI_SUITE_LOCAL=mantenedor.
 // O marcador no texto do comando vale como essa variável. A trava técnica está nos runners e nos scripts `testes*`
 // (raiz e workspaces); este gate cobre o comando digitado direto, como `node --test` solto, que não passa por eles.
-// Decisão `restrito` passa, e `duvida` também, salvo a marcada `negar` (node --test por pasta/glob e complexidade.test.js
-// pausado; decisão do mantenedor, 2026-12-10). Arquivo explícito e `bash -n`/`node --check` (checagem de sintaxe) passam.
+// Decisão `restrito` passa, e `duvida` também, salvo a marcada `negar` (node --test por pasta/glob).
 // Falha aberta em JSON inválido ou em erro do classificador (o gate só nega o que reconhece como suíte completa).
 
 const { analisarComando } = require('./lembrete-suite-teste.js');
@@ -27,7 +26,7 @@ function decidir(entrada, ambiente) {
   } catch {
     return null;
   }
-  // `completa`, e a dúvida marcada `negar` (node --test por pasta, glob ou complexidade.test.js), são negadas.
+  // `completa`, e a dúvida marcada `negar` (node --test por pasta ou glob), são negadas.
   if (!resultado || (resultado.decisao !== 'completa' && !resultado.negar)) return null;
   // O marcador no texto do comando vale como a variável de liberação do mantenedor.
   const ambienteComando = MARCADOR.test(comando) ? { ...ambiente, PHATI_SUITE_LOCAL: 'mantenedor' } : ambiente;

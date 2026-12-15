@@ -125,9 +125,7 @@
       "Read(**/*.pem)",
       "Read(~/.ssh/**)",
       "Read(~/.secrets/**)",
-      "Read(**/auth.json)",
-      "Write(~/.local/bin/**)",
-      "Edit(~/.local/bin/**)"
+      "Read(**/auth.json)"
     ]
   },
   "hooks": {

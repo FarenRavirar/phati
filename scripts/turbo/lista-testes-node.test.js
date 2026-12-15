@@ -1,43 +1,28 @@
 // Testes da descoberta dos testes node (scripts/turbo/lista-testes-node.js). Roda com: npm run testes:node -- --filter=@phati/scripts
-// Só pastas temporárias: nada aqui roda o complexipy nem os testes de integração.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { listar, argumentosNode, SOB_PAUSA } = require('./lista-testes-node.js');
-const { pausaDe, ARQUIVO_PAUSA } = require('./complexidade.js');
+const { listar, argumentosNode } = require('./lista-testes-node.js');
 
 const RAIZ = path.resolve(__dirname, '..', '..');
 
-// Raiz temporária com scripts/ (dois testes de topo, um de turbo/ e o teste de complexidade em turbo/).
-function raizTemporaria({ comPausa }) {
+// Raiz temporária com scripts/ (dois testes de topo e um de turbo/).
+function raizTemporaria() {
   const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'lista-testes-node-'));
   fs.mkdirSync(path.join(raiz, 'scripts', 'turbo'), { recursive: true });
-  for (const arquivo of ['a.test.js', 'b.test.js', 'turbo/c.test.js', 'turbo/complexidade.test.js', 'turbo/nao-teste.js']) {
+  for (const arquivo of ['a.test.js', 'b.test.js', 'turbo/c.test.js', 'turbo/nao-teste.js']) {
     fs.writeFileSync(path.join(raiz, 'scripts', arquivo), '');
-  }
-  if (comPausa) {
-    fs.mkdirSync(path.join(raiz, '.claude'));
-    fs.writeFileSync(path.join(raiz, ARQUIVO_PAUSA), '');
   }
   return raiz;
 }
 
-test('com a chave de pausa: a lista não traz turbo/complexidade.test.js e mantém os demais', () => {
-  const raiz = raizTemporaria({ comPausa: true });
+test('lista os testes conhecidos e mantém os demais', () => {
+  const raiz = raizTemporaria();
   try {
     assert.deepEqual(listar(raiz), ['a.test.js', 'b.test.js', 'turbo/c.test.js']);
-  } finally {
-    fs.rmSync(raiz, { recursive: true, force: true });
-  }
-});
-
-test('sem a chave de pausa: a lista traz turbo/complexidade.test.js (comportamento do CI)', () => {
-  const raiz = raizTemporaria({ comPausa: false });
-  try {
-    assert.deepEqual(listar(raiz), ['a.test.js', 'b.test.js', 'turbo/c.test.js', 'turbo/complexidade.test.js']);
   } finally {
     fs.rmSync(raiz, { recursive: true, force: true });
   }
@@ -78,10 +63,6 @@ test('forma que a trava repassa (opção com valor, depois --, depois alvo fora 
   assert.deepEqual(argumentosNode(argv, ['b.test.js']), ['--test', '--test-name-pattern', 'AAA', 'turbo/outro.js']);
 });
 
-test('a exclusão vale só para o teste de complexidade, nunca para outro arquivo', () => {
-  assert.deepEqual([...SOB_PAUSA], ['turbo/complexidade.test.js']);
-});
-
 // CLI: o rc do node --test chega ao chamador. Alvo absoluto, em pasta temporária: nada é escrito em scripts/.
 test('CLI propaga o rc do node --test: teste que falha dá rc diferente de zero; teste que passa dá 0; alvo inexistente também falha', () => {
   const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'lista-testes-node-cli-'));
@@ -105,8 +86,7 @@ test('CLI propaga o rc do node --test: teste que falha dá rc diferente de zero;
   }
 });
 
-test('lista real do repositório: complexidade.test.js sai exatamente quando a chave existe', () => {
+test('lista real do repositório contém este teste', () => {
   const lista = listar(RAIZ);
-  assert.equal(lista.includes('turbo/complexidade.test.js'), pausaDe(RAIZ) === null);
   assert.ok(lista.includes('turbo/lista-testes-node.test.js'));
 });

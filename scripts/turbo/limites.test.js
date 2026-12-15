@@ -629,21 +629,26 @@ test('testes-python.sh: limpar chama encerrar_heartbeat_imagem (o heartbeat do b
   assert.match(corpo, /encerrar_heartbeat_imagem/);
 });
 
-test('hash do contexto muda com o conteúdo e ignora o que o .dockerignore exclui', () => {
+test('hash do contexto muda com conteúdo e inclui .complexipy_cache, mas ignora __pycache__', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-hash-'));
   const scripts = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-hash-scripts-'));
   try {
     fs.writeFileSync(path.join(dir, 'a.py'), 'x = 1\n');
     fs.mkdirSync(path.join(dir, '__pycache__'));
     fs.writeFileSync(path.join(dir, '__pycache__', 'marcador.txt'), 'v1');
+    fs.mkdirSync(path.join(dir, '.complexipy_cache'));
+    fs.writeFileSync(path.join(dir, '.complexipy_cache', 'marcador.txt'), 'v1');
     // O script fica fora do diretório hasheado: senão o próprio script mudaria o hash.
     const hash = () => rodarComLib(scripts, 'hash_do_contexto "$1"', [dir], process.env).stdout.trim();
     const h1 = hash();
     assert.match(h1, /^[0-9a-f]{16}$/);
+    fs.writeFileSync(path.join(dir, '.complexipy_cache', 'marcador.txt'), 'v2');
+    const h2 = hash();
+    assert.notEqual(h2, h1, '.complexipy_cache mudou e o hash não');
     fs.writeFileSync(path.join(dir, '__pycache__', 'marcador.txt'), 'v2');
-    assert.equal(hash(), h1, 'bytecode não deveria mudar o hash');
+    assert.equal(hash(), h2, '__pycache__ não deveria mudar o hash');
     fs.writeFileSync(path.join(dir, 'a.py'), 'x = 2\n');
-    assert.notEqual(hash(), h1, 'conteúdo mudou e o hash não');
+    assert.notEqual(hash(), h2, 'conteúdo mudou e o hash não');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(scripts, { recursive: true, force: true });
