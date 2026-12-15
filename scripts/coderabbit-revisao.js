@@ -30,7 +30,7 @@ function prazoSegundos(texto) {
 function eAvisoCodeRabbit(item) {
   const corpo = String(item?.body || '').trim();
   if (String(item?.user?.login || '').toLowerCase() !== 'coderabbitai[bot]') return false;
-  const formatoAntigo = corpo.startsWith('<!-- coderabbit-ai-generated:v1 -->') && corpo.includes('<!-- This is an auto-generated reply by CodeRabbit -->') && corpo.includes('Your included review limit is currently reached') && corpo.includes('Your next included review will be available in ');
+  const formatoAntigo = /^<!-- coderabbit-ai-generated:v1 -->\s*<!-- This is an auto-generated reply by CodeRabbit -->\s*Your included review limit is currently reached[^\n]*Your next included review will be available in /i.test(corpo);
   const comandoManualLimitado = /<!-- CodeRabbit review command invocation:/i.test(corpo)
     && /Action not completed/i.test(corpo)
     && /Review rate limited\./i.test(corpo);

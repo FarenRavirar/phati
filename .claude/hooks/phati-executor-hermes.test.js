@@ -58,6 +58,8 @@ if (process.env.PHATI_EXECUTOR_ATIVO !== undefined) {
 const FALSO_HERMES = `#!/usr/bin/env bash
 if [ "\${1:-}" = hooks ] && [ "\${2:-}" = list ]; then
   if [ "\${FAKE_MODO:-}" = hooks_lento ]; then sleep 2; fi
+  if [ "\${FAKE_MODO:-}" = hooks_cancelado ]; then exit 130; fi
+  if [ "\${FAKE_MODO:-}" = hooks_cancelado_143 ]; then exit 143; fi
   if [ "\${FAKE_MODO:-}" = sem_hook ]; then
     echo "Configured shell hooks (0 total):"
   elif [ "\${FAKE_MODO:-}" = hook_negado ]; then
@@ -152,6 +154,7 @@ printf 'codex_ativo:%s\\n' "\${PHATI_EXECUTOR_ATIVO:-}" >> "$FAKE_LOG"
 printf 'codex_prompt:%s\\n' "\${*: -1}" >> "$FAKE_LOG"
 if [ "\${FAKE_CODEX_MODO:-}" = demorado ]; then sleep 120; fi
 printf 'executor: codex\\nstatus: %s\\ncodigo_saida: %s\\n' "\${FAKE_CODEX_STATUS:-concluido}" "\${FAKE_CODEX_RC:-0}"
+if [ -n "\${FAKE_CODEX_MOTIVO:-}" ]; then printf 'motivo: %s\\n' "\${FAKE_CODEX_MOTIVO}"; fi
 echo 'resultado codex'
 exit "\${FAKE_CODEX_RC:-0}"
 `;
@@ -380,6 +383,20 @@ test('hook do adaptador não consentido falha fechado: hermes não roda sem os h
   assert.equal(logDe(semCabecalho), null);
 });
 
+test('hooks list cancelado preserva rc 130/143, sem indisponível nem fallback, com prazo 0 e positivo', () => {
+  for (const codigo of [130, 143]) {
+    for (const prazo of ['0', '10']) {
+      const amb = ambiente();
+      const modo = codigo === 130 ? 'hooks_cancelado' : 'hooks_cancelado_143';
+      const r = rodar(['--luna', amb.dir, 'tarefa'], amb, { FAKE_MODO: modo, PHATI_HERMES_PRAZO_S: prazo });
+      assert.equal(r.status, codigo, `${codigo}/${prazo}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stdout, /status: cancelado/);
+      assert.doesNotMatch(r.stdout, /status: indisponivel|fallback: sim/);
+      assert.doesNotMatch(logDe(amb) || '', /^codex_args:/m);
+    }
+  }
+});
+
 test('prazo total esgotado depois do hooks list não roda o chat (código 6, determinístico)', () => {
   // Relógio falso no PATH: INICIO e o hooks list leem 1000; a checagem antes do chat lê 1005.
   // Assim o restante fica negativo sem depender de tempo real.
@@ -584,6 +601,16 @@ test('Luna cai uma vez para Codex nos status recuperáveis, preserva tarefa e n�
   assert.match(falhaCodexResultado.stdout, /codigo_saida: 9/);
 });
 
+test('falha do Codex usa o motivo do Codex e não o motivo Hermes no trailer', () => {
+  const amb = ambiente();
+  const r = rodar(['--luna', amb.dir, 'tarefa'], amb, { FAKE_MODO: 'falha', FAKE_CODEX_RC: '9', FAKE_CODEX_STATUS: 'falha', FAKE_CODEX_MOTIVO: 'erro_codex' });
+  assert.equal(r.status, 9, r.stdout + r.stderr);
+  const trailer = r.stdout.trim().split(/\n(?=executor: )/).at(-1);
+  assert.match(trailer, /fallback_motivo: falha:erro_execucao/);
+  assert.match(trailer, /motivo: erro_codex/);
+  assert.doesNotMatch(trailer, /motivo: erro_execucao/);
+});
+
 test('trailer final usa o status devolvido pelo Codex e preserva o motivo do fallback', () => {
   const amb = ambiente();
   const r = rodar(['--luna', amb.dir, 'tarefa'], amb, { FAKE_MODO: 'falha' });
@@ -593,6 +620,7 @@ test('trailer final usa o status devolvido pelo Codex e preserva o motivo do fal
   assert.match(trailers.at(-1), /status: concluido/);
   assert.match(trailers.at(-1), /fallback_motivo: falha:erro_execucao/);
   assert.doesNotMatch(trailers.at(-1), /status: falha/);
+  assert.doesNotMatch(trailers.at(-1), /^motivo:/m);
 });
 
 test('Luna preserva o diretório no fallback por binário Hermes ausente', () => {
@@ -604,6 +632,17 @@ test('Luna preserva o diretório no fallback por binário Hermes ausente', () =>
   assert.match(r.stdout, /fallback_motivo: indisponivel:binario_inexistente/);
   assert.match(logDe(amb), new RegExp(`^codex_args:${amb.dir} `, 'm'));
   assert.match(logDe(amb), /codex_prompt:.*git status e git diff.*escritas parciais.*tarefa/m);
+});
+
+test('falha ao preparar trava não inicia Codex, mesmo com Luna', () => {
+  const amb = ambiente();
+  const travas = path.join(amb.dir, 'travas-invalida');
+  fs.writeFileSync(travas, 'não é diretório');
+  const r = rodar(['--luna', amb.dir, 'tarefa'], amb, { PHATI_HERMES_TRAVAS_DIR: travas });
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.match(r.stdout, /motivo: travas_dir_indisponivel/);
+  assert.doesNotMatch(r.stdout, /fallback: sim/);
+  assert.doesNotMatch(logDe(amb) || '', /^codex_args:/m);
 });
 
 test('Luna não cai para Codex em entrada_invalida, aprovação, ocupado ou DeepSeek', async () => {

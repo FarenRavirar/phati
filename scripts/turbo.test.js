@@ -1803,7 +1803,7 @@ test('afetados: .sh de scripts/turbo sem teste irmão recusa (exit 2), como ante
 
 test('afetados: configs do runner usam o teste que as valida', () => {
   for (const nome of ['turbo.json', '.gitignore', 'package.json', '.sonarcloud.properties']) {
-    const pasta = repoAfetados(BASE_PAR, { [nome]: '{}\n' });
+    const pasta = repoAfetados({ ...BASE_PAR, 'scripts/turbo.test.js': '// base\n' }, { [nome]: '{}\n' });
     try {
       fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo.test.js'), path.join(pasta, 'scripts', 'turbo.test.js'));
       const r = planoAfetados(pasta);

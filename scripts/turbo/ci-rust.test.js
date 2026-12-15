@@ -103,6 +103,8 @@ test('políticas Rust têm testes que detectam remoção ou alteração das regr
   exigeRegra(deny, /unknown-registry\s*=\s*"deny"/, 'deny deve bloquear registry desconhecido');
   exigeRegra(clippy, /too-many-lines-threshold\s*=\s*60/, 'clippy deve manter o limite');
   assert.match(cargo, /\[workspace\.lints\.clippy\][\s\S]*too_many_lines\s*=\s*"warn"/);
+  assert.doesNotMatch(clippy, /^\s*excessive-nesting-threshold\s*=\s*4\s*$/m, 'clippy.toml não deve configurar excessive-nesting-threshold');
+  assert.doesNotMatch(cargo, /^\s*excessive_nesting\s*=\s*"warn"\s*$/m, 'Cargo.toml não deve configurar excessive_nesting');
   exigeRegra(crate, /\[lints\]\s*\nworkspace\s*=\s*true/, 'crate deve herdar lints');
 });
 

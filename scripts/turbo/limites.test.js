@@ -648,7 +648,7 @@ test('hash do contexto muda com conteúdo e inclui .complexipy_cache, mas ignora
     fs.writeFileSync(path.join(dir, '__pycache__', 'marcador.txt'), 'v2');
     assert.equal(hash(), h2, '__pycache__ não deveria mudar o hash');
     fs.writeFileSync(path.join(dir, 'a.py'), 'x = 2\n');
-    assert.notEqual(hash(), h1, 'conteúdo mudou e o hash não');
+    assert.notEqual(hash(), h2, 'conteúdo mudou e o hash não');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(scripts, { recursive: true, force: true });

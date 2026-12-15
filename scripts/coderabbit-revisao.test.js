@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { prazoSegundos, eAvisoCodeRabbit, avisosCodeRabbit, pedidoDepois, segundosAguardar, TETO_TENTATIVAS } = require('./coderabbit-revisao.js');
+const { prazoSegundos, eAvisoCodeRabbit, avisosCodeRabbit, pedidoDepois, segundosAguardar, verificarPR, TETO_TENTATIVAS } = require('./coderabbit-revisao.js');
 
 const textoAviso = (p) => `<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated reply by CodeRabbit -->\nYour included review limit is currently reached under our [Fair Usage Limits Policy](https://docs.coderabbit.ai/management/rate-limits#fair-usage-limits-policy). This review may still proceed through usage-based billing if eligible. Your next included review will be available in ${p}.`;
 const avisoManual = (p, prefixo = '') => `${prefixo}<!-- coderabbit-ai-generated:v1 -->\n<!-- This is an auto-generated reply by CodeRabbit -->\n<!-- CodeRabbit review command invocation: v2:fixture -->\n<details>\n<summary>Action not completed</summary>\n<dl><dd><br>\nReview rate limited.\n\n---\n\nYour included review limit is currently reached under our [Fair Usage Limits Policy](https://docs.coderabbit.ai/management/rate-limits#fair-usage-limits-policy). This review may still proceed through usage-based billing if eligible. Your next included review will be available in ${p}.\n</dd></dl>\n</details>`;
@@ -25,9 +25,30 @@ test('lê minutos, preserva zero e usa o padrão só sem duração reconhecida',
   assert.equal(prazoSegundos('next review in 0 minutes'), 0);
   assert.equal(prazoSegundos('texto sem prazo legível'), 3600);
 });
-test('aviso antigo sem marcador obrigatório é rejeitado', () => {
-  const corpo = textoAviso('9 minutes').replace('Your included review limit is currently reached', 'Review limit reached');
-  assert.equal(eAvisoCodeRabbit(aviso(1, corpo)), false);
+test('aviso antigo exige o envelope e o trecho contíguo; verificarPR não publica separado', () => {
+  const separado = '<!-- coderabbit-ai-generated:v1 -->\n<!-- This is an auto-generated reply by CodeRabbit -->\nYour included review limit is currently reached\nYour next included review will be available in 9 minutes.';
+  assert.equal(eAvisoCodeRabbit(aviso(1, separado)), false);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coderabbit-separado-'));
+  const bin = path.join(dir, 'gh'); const posts = path.join(dir, 'posts');
+  fs.writeFileSync(bin, `#!/bin/sh
+case "$*" in
+*pulls?state=open*) printf '%s' '[{"number":1}]';;
+*issues/1/comments*) printf '%s' '${JSON.stringify([{ id: 1, body: separado, created_at: '2026-12-14T09:00:00Z', updated_at: '2026-12-14T09:00:00Z', user: { login: 'coderabbitai[bot]' } }])}';;
+*pulls/1/commits*) printf '%s' '[{"sha":"s1","commit":{"committer":{"date":"2026-12-14T08:00:00Z"}}}]';;
+*pulls/1*) printf '%s' '{"state":"open","head":{"sha":"s1"}}';;
+*--method*POST*) printf '%s' posted >> '${posts}';;
+*) exit 1;;
+esac
+`, { mode: 0o755 });
+const anterior = process.env.PHATI_CODERABBIT_GH;
+process.env.PHATI_CODERABBIT_GH = bin;
+try {
+  const resultado = verificarPR('owner/repo', 1, new Date('2026-12-14T10:00:00Z'));
+  assert.deepEqual(resultado, { publicado: false, motivo: 'sem aviso aplicável' });
+} finally {
+  if (anterior === undefined) delete process.env.PHATI_CODERABBIT_GH; else process.env.PHATI_CODERABBIT_GH = anterior;
+}
+assert.equal(fs.existsSync(posts), false);
 });
 test('aviso ilegível usa uma hora mais a margem', () => {
   const [a] = avisosCodeRabbit([aviso(1, textoAviso('sem prazo legível'))]);
