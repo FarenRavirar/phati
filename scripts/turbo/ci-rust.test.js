@@ -131,8 +131,10 @@ test('ci: toda ação do job rust é fixada por SHA de 40 caracteres', () => {
   }
 });
 
-test('ci: o job rust tem serviço PostGIS e bibliotecas GDAL/GEOS/PROJ de desenvolvimento', () => {
+test('ci: o job rust tem PostGIS efêmero sem senha literal e bibliotecas GDAL/GEOS/PROJ de desenvolvimento', () => {
   assert.match(JOB_RUST, /\n {4}services:[\s\S]*\n {6}postgis:[\s\S]*image: postgis\/postgis:18-3\.7/);
+  assert.match(JOB_RUST, /POSTGRES_HOST_AUTH_METHOD: trust/);
+  assert.equal(/POSTGRES_PASSWORD:/.test(JOB_RUST), false);
   assert.match(JOB_RUST, /apt-get install -y --no-install-recommends libgdal-dev libgeos-dev libproj-dev/);
 });
 

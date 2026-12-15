@@ -428,7 +428,7 @@ jobs:
       postgis:
         image: postgis/postgis:18-3.7
         env:
-          POSTGRES_PASSWORD: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
           POSTGRES_DB: phati
         options: >-
           --health-cmd "pg_isready -U postgres -d phati"
