@@ -119,7 +119,7 @@ test('cobertura-rust.sh resolve caminho LCOV relativo ao diretório atual', (t) 
     env: { ...process.env, PHATI_BASE: 'origin/dev', PHATI_LCOV_RUST: '', PHATI_CARGO: cargo, PHATI_DIFF_COVER: diff, FAKE_LOG: log },
   });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(fs.readFileSync(log, 'utf8'), /--output-path \/tmp\/turbo-cobertura-rust-[^/]+\/lcov-relativo\.info/);
+  assert.equal(fs.readFileSync(log, 'utf8').includes(`--output-path ${path.join(pasta, relativo)}`), true);
 });
 
 test('cobertura-rust.sh normaliza PHATI_LCOV_RUST relativo antes do cd para a raiz', (t) => {
