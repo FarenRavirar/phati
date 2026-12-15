@@ -107,9 +107,12 @@ const PADRAO_PARTIR = new RegExp(`\\ba\\s+partir\\s+(?:de|do|da|deste|desta|dos|
 // "use X"/"usa X" em forma imperativa = pedido só desta tarefa. "usar", "usei" e
 // "utilize" não contam (citação, não ordem).
 const PEDIDO = new RegExp(`\\b(?:use|usa)\\s+(?:o\\s+|a\\s+)?${EXEC}\\b`, 'i');
-// "deepseek pelo opencode" e "via opencode": o OpenCode é a rota do DeepSeek (wrapper
-// phati-executor-deepseek), então a frase pede o DeepSeek, sem o verbo "use".
-const PEDIDO_OPENCODE = /\b(?:deepseek\s+(?:pelo|pela|via|no)\s+opencode|(?:pelo|pela|via)\s+opencode)\b/i;
+// "deepseek pelo opencode", "via opencode", "deepseek" e "opencode" na mesma mensagem:
+// o OpenCode é a rota do DeepSeek (wrapper phati-executor-deepseek), então a frase
+// pede o DeepSeek mesmo sem o verbo "use" no início.
+const PEDIDO_OPENCODE = /\b(?:deepseek[\s\S]{0,120}?\bopencode|opencode[\s\S]{0,120}?\bdeepseek|(?:pelo|pela|via|no)\s+opencode)\b/i;
+// "lembre de usar o deepseek": pedido explícito com verbo "usar", que sozinho não é ordem.
+const LEMBRE_USAR = new RegExp(`\\blembr(?:e|a)(?:-se)?\\s+de\\s+usar\\s+(?:o\\s+|a\\s+)?${EXEC}\\b`, 'i');
 // Negação na mesma frase, antes do executor (texto sem acento). Vale para padrão e pedido.
 const NEGACAO = /\b(?:nao|nunca|jamais|sem|nem)\b/;
 // O que pode vir antes do "use" para ainda ser ordem: nada, ou "por favor"/"agora"/"então"/"ok".
@@ -341,6 +344,28 @@ function trechoAntes(prompt, indice) {
   return semAcento(antes.slice(corte + 1)).trim();
 }
 
+// Trecho antes do match dentro da cláusula (`,` também corta), para negar só o que vale
+// para aquele pedido: "não haiku, use deepseek pelo opencode" ainda pede DeepSeek.
+function trechoAntesClausula(prompt, indice) {
+  const antes = prompt.slice(0, indice);
+  const corte = Math.max(...['.', '!', '?', ';', '\n', ','].map((c) => antes.lastIndexOf(c)));
+  return semAcento(antes.slice(corte + 1)).trim();
+}
+
+const INICIO_PERGUNTA = /^(?:como|qual|quais|quando|onde|por\s+que|sera\s+que|posso|podemos|devo|deve|da\s+para|tem\s+como)\b/;
+
+// Pergunta sobre o OpenCode não é ordem ("Como usar deepseek pelo opencode?").
+function ehPergunta(prompt, m) {
+  const antes = prompt.slice(0, m.index);
+  const inicio = Math.max(...['.', '!', '?', ';', '\n'].map((c) => antes.lastIndexOf(c))) + 1;
+  const depois = prompt.slice(m.index + m[0].length);
+  const fimRel = depois.search(/[.!?;\n]/);
+  const fim = fimRel === -1 ? prompt.length : m.index + m[0].length + fimRel;
+  const frase = prompt.slice(inicio, fim);
+  return (fimRel !== -1 && depois[fimRel] === '?')
+    || INICIO_PERGUNTA.test(semAcento(frase).trim());
+}
+
 // Traduz o prompt em mudanças de estado. Cada chave presente no delta é uma
 // escrita; a ausência de chave significa "não mexe".
 function interpretarPrompt(prompt) {
@@ -376,7 +401,15 @@ function interpretarPrompt(prompt) {
     if (executor) return comFallback({ mudou: true, pedido_tarefa: executor });
   }
 
-  const viaOpencode = primeiroValido(prompt, PEDIDO_OPENCODE, (m, texto) => PREFIXO_IMPERATIVO.test(trechoAntes(texto, m.index)));
+  const lembre = primeiroValido(prompt, LEMBRE_USAR, (m, texto) => !NEGACAO.test(trechoAntesClausula(texto, m.index)));
+  if (lembre) {
+    const executor = normalizarExecutor(lembre[1]);
+    if (executor) return comFallback({ mudou: true, pedido_tarefa: executor });
+  }
+
+  const viaOpencode = primeiroValido(prompt, PEDIDO_OPENCODE, (m, texto) => (
+    !ehPergunta(texto, m) && !NEGACAO.test(trechoAntesClausula(texto, m.index))
+  ));
   if (viaOpencode) return comFallback({ mudou: true, pedido_tarefa: 'deepseek' });
 
   if (!MENCIONA_SOLTA.test(prompt)) {
@@ -704,6 +737,23 @@ function gravarFallbackAskUser(entrada, home, perguntas, respostas) {
   }
 }
 
+// Resposta a AskUserQuestion que autoriza o OpenCode (DeepSeek) no chat: contém "opencode"
+// e não nega antes dele. Vale para o resto do chat como padrão deepseek.
+function respostaAutorizaOpencode(resposta) {
+  if (typeof resposta !== 'string') return false;
+  const texto = semAcento(resposta).trim();
+  if (!/\bopencode\b/.test(texto)) return false;
+  return !/\b(?:nao|nunca|jamais|sem)\b[^.!?\n]*\bopencode\b/.test(texto);
+}
+
+function gravarOpenCodeAskUser(entrada, home, respostas) {
+  if (!sessaoValida(entrada.session_id)) return;
+  if (!Object.values(respostas).some(respostaAutorizaOpencode)) return;
+  atualizarComTrava(caminhoEstado(home, entrada.session_id), (atual) => (
+    atualizarEstado(atual, { padrao: 'deepseek', pedido_tarefa: null })
+  ));
+}
+
 // Janela recusada: a pergunta de pico do DeepSeek não é reaberta.
 function decidirRecusaAskUser(input, janela, home) {
   if (!janela || !janelaPicoRecusada(home, janela)) return null;
@@ -901,6 +951,7 @@ function processarPostToolUse(entrada, home) {
   const resposta = entrada.tool_response && typeof entrada.tool_response === 'object' ? entrada.tool_response : {};
   const respostas = resposta.answers && typeof resposta.answers === 'object' ? resposta.answers : {};
   const perguntas = Array.isArray(input.questions) ? input.questions : [];
+  gravarOpenCodeAskUser(entrada, home, respostas);
   const picoPerguntas = perguntas.filter(perguntaPicoDeepSeek);
   // Pergunta de pico decide a janela, não a espera.
   if (picoPerguntas.length > 0) {

@@ -237,6 +237,51 @@ test('DeepSeek direto (OpenCode) passa quando o executor do chat é deepseek, se
   permitido(pre(comPadraoDeepseek, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }));
 });
 
+test('pedido de DeepSeek pelo OpenCode em todas as formas grava deepseek e libera o wrapper', () => {
+  const frases = [
+    'use o deepseek pelo opencode',
+    'deepseek como ajudante, pelo opencode',
+    'deepseek como ajudante. pelo opencode',
+    'Pedi desde o começo pra rodar pelo opencode',
+    'Corrija o hook pra quando eu pedir usar pelo opencode, seguir',
+    'rodar pelo opencode',
+    'usar pelo opencode',
+    'deepseek via opencode',
+    'opencode com deepseek',
+    'use o deepseek como ajudante. pelo opencode. deixe o haiku para outras coisas',
+    'lembre de usar o deepseek para arrumar. não haiku',
+  ];
+  for (const frase of frases) {
+    const home = homeTemp();
+    prompt(home, ID, frase);
+    assert.equal(ler(home, ID).pedido_tarefa, 'deepseek', frase);
+    permitido(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }));
+  }
+});
+
+test('"pelo opencode" sozinho continua o pedido anterior e "use deepseek como padrão" grava o padrão', () => {
+  const complemento = homeTemp();
+  prompt(complemento, ID, 'use deepseek');
+  prompt(complemento, ID, 'pelo opencode');
+  assert.equal(ler(complemento, ID).pedido_tarefa, 'deepseek');
+  permitido(pre(complemento, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }));
+
+  const padrao = homeTemp();
+  prompt(padrao, ID, 'Pedi desde o começo pra rodar pelo opencode');
+  prompt(padrao, ID, 'Use deepseek como padrão');
+  assert.deepEqual(ler(padrao, ID), { padrao: 'deepseek', pedido_tarefa: null, espera: false });
+  permitido(pre(padrao, ID, 'Bash', { command: 'phati-executor-deepseek /dir "tarefa"' }));
+});
+
+test('negação e pergunta com OpenCode não gravam o pedido', () => {
+  for (const frase of ['não use deepseek pelo opencode', 'Como usar o opencode?', 'não quero mais opencode com deepseek']) {
+    const home = homeTemp();
+    prompt(home, ID, frase);
+    assert.notEqual(ler(home, ID)?.pedido_tarefa, 'deepseek', frase);
+    assert.notEqual(ler(home, ID)?.padrao, 'deepseek', frase);
+  }
+});
+
 test('DeepSeek direto segue negado quando o executor do chat não é deepseek', () => {
   const semEstado = homeTemp();
   assert.match(motivo(pre(semEstado, ID, 'Bash', { command: 'phati-executor-deepseek /dir "t"' })), /fallback/);
