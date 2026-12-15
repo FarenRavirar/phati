@@ -21,6 +21,8 @@ pub enum ErroBanco {
     AssinaturaInvalida,
     #[error("ambiente sintético e dados sintéticos exigidos")]
     AmbienteSinteticoAusente,
+    #[error("URL do seed precisa apontar para banco sintético em host local")]
+    UrlNaoSintetica,
     #[error("contexto de acesso inválido")]
     ContextoInvalido,
     #[error("conexão excedeu o tempo limite")]
@@ -146,6 +148,13 @@ pub async fn transacao_com_contexto<'a>(
             .execute(&mut *tx)
             .await?;
     }
+    // O banco é a fonte da verdade: contexto com assinatura ou chave erradas não vira Ok(tx).
+    let valido: bool = sqlx::query_scalar("SELECT app.contexto_valido()")
+        .fetch_one(&mut *tx)
+        .await?;
+    if !valido {
+        return Err(ErroBanco::ContextoInvalido);
+    }
     Ok(tx)
 }
 
@@ -210,7 +219,24 @@ pub fn url_do_seed(
     if ambiente != Some("teste") || dados != Some("sinteticos") {
         return Err(ErroBanco::AmbienteSinteticoAusente);
     }
-    url.map(str::to_owned).ok_or(ErroBanco::UrlAusente)
+    let url = url.ok_or(ErroBanco::UrlAusente)?;
+    let opcoes = PgConnectOptions::from_str(url).map_err(|_| ErroBanco::UrlNaoSintetica)?;
+    let host = opcoes.get_host();
+    let host_sem_colchete = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    let host_local = host_sem_colchete == "localhost"
+        || host_sem_colchete
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    let banco_sintetico = opcoes
+        .get_database()
+        .is_some_and(|db| db.starts_with("phati_teste") || db.starts_with("phati020_seed_"));
+    if !host_local || !banco_sintetico {
+        return Err(ErroBanco::UrlNaoSintetica);
+    }
+    Ok(url.to_owned())
 }
 
 // A trava roda antes de qualquer conexão: ambiente ou dados errados não conectam nem migram.

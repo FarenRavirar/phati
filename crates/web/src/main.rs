@@ -10,10 +10,20 @@ pub async fn servir(listener: tokio::net::TcpListener) -> std::io::Result<()> {
     axum::serve(listener, app()).await
 }
 
+// Bind e servidor no mesmo caminho do main, com a porta efetiva devolvida para o teste.
+async fn iniciar(
+    endereco: &str,
+) -> std::io::Result<(u16, tokio::task::JoinHandle<std::io::Result<()>>)> {
+    let listener = tokio::net::TcpListener::bind(endereco).await?;
+    let porta = listener.local_addr()?.port();
+    let servidor = tokio::spawn(servir(listener));
+    Ok((porta, servidor))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
-    servir(listener).await?;
+    let (_, servidor) = iniciar("127.0.0.1:3000").await?;
+    servidor.await??;
     Ok(())
 }
 #[cfg(test)]
@@ -55,6 +65,14 @@ mod tests {
         assert!(saude.ends_with("ok"), "{saude}");
         let fazendas = requisitar(porta, "/fazendas").await;
         assert!(fazendas.starts_with("HTTP/1.1 404"), "{fazendas}");
+        servidor.abort();
+    }
+    #[tokio::test]
+    async fn iniciar_liga_e_responde_saude_em_porta_zero() {
+        let (porta, servidor) = iniciar("127.0.0.1:0").await.unwrap();
+        let saude = requisitar(porta, "/saude").await;
+        assert!(saude.starts_with("HTTP/1.1 200"), "{saude}");
+        assert!(saude.ends_with("ok"), "{saude}");
         servidor.abort();
     }
     #[tokio::test]

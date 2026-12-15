@@ -1,10 +1,16 @@
 use banco::{ErroBanco, url_do_seed};
+use sqlx::AssertSqlSafe;
+
+mod common;
 
 const URL: &str = "postgres://u@127.0.0.1:5432/phati_teste";
 
 #[test]
 fn seed_feliz_com_ambiente_sintetico_e_url() {
-    assert_eq!(url_do_seed(Some("teste"), Some("sinteticos"), Some(URL)).unwrap(), URL);
+    assert_eq!(
+        url_do_seed(Some("teste"), Some("sinteticos"), Some(URL)).unwrap(),
+        URL
+    );
 }
 
 #[test]
@@ -41,6 +47,35 @@ fn seed_sem_url_de_teste_falha() {
     ));
 }
 
+#[test]
+fn seed_recusa_url_fora_do_destino_sintetico_local() {
+    for url in [
+        "postgres://u@10.0.0.5:5432/phati_teste",
+        "postgres://u@exemplo.com:5432/phati_teste",
+        "postgres://u@127.0.0.1:5432/phati",
+        "postgres://u@127.0.0.1:5432/producao",
+        "nao-e-url",
+    ] {
+        assert!(
+            matches!(
+                url_do_seed(Some("teste"), Some("sinteticos"), Some(url)),
+                Err(ErroBanco::UrlNaoSintetica)
+            ),
+            "url {url} deveria ser recusada"
+        );
+    }
+    for url in [
+        "postgres://u@127.0.0.1:5432/phati_teste?sslmode=disable",
+        "postgres://u@localhost:5432/phati020_seed_1",
+        "postgres://u@[::1]:5432/phati_teste",
+    ] {
+        assert!(
+            url_do_seed(Some("teste"), Some("sinteticos"), Some(url)).is_ok(),
+            "url {url} deveria ser aceita"
+        );
+    }
+}
+
 // Binário de ponta a ponta com ambiente limpo: a trava tem que recusar antes de qualquer conexão.
 #[test]
 fn binario_seed_sem_ambiente_recusa() {
@@ -52,4 +87,58 @@ fn binario_seed_sem_ambiente_recusa() {
     assert!(!saida.status.success());
     let erro = String::from_utf8_lossy(&saida.stderr);
     assert!(erro.contains("AmbienteSinteticoAusente"), "stderr: {erro}");
+}
+
+// Caminho válido do binário: ambiente teste + sintéticos + URL de banco temporário com prefixo
+// sintético; executa o seed, é idempotente e sai com seed_ok.
+#[tokio::test]
+async fn binario_seed_valido_executa_e_e_idempotente() {
+    let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
+    let banco_teste = format!("phati020_seed_{}_bin", std::process::id());
+    let admin_url = common::url_com_banco(&base, "postgres");
+    let admin_pool = banco::conectar(&admin_url).await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
+    admin_pool.close().await;
+    let url = common::url_com_banco(&base, &banco_teste);
+    let executar = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_banco"))
+            .arg("seed")
+            .env_clear()
+            .env("PHATI_AMBIENTE", "teste")
+            .env("PHATI_DADOS", "sinteticos")
+            .env("PHATI_TEST_DATABASE_URL", &url)
+            .output()
+            .unwrap()
+    };
+    let primeira = executar();
+    let segunda = executar();
+    let pool = banco::conectar(&url).await.unwrap();
+    let contagens: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM app.empresa), (SELECT count(*) FROM app.fazenda), (SELECT count(*) FROM app.feicao), (SELECT count(*) FROM app.valor_atributo)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    let admin_pool = banco::conectar(&admin_url).await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {banco_teste} WITH (FORCE)"
+    )))
+    .execute(&admin_pool)
+    .await
+    .unwrap();
+    admin_pool.close().await;
+    for (rotulo, saida) in [("primeira", &primeira), ("segunda", &segunda)] {
+        assert!(
+            saida.status.success(),
+            "{rotulo} execução falhou: {}",
+            String::from_utf8_lossy(&saida.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&saida.stdout);
+        assert!(stdout.contains("seed_ok"), "{rotulo} stdout: {stdout:?}");
+    }
+    assert_eq!(contagens, (1, 2, 2, 3));
 }

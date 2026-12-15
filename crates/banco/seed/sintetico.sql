@@ -5,7 +5,7 @@ INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome) VALUES (1,1,1,NU
 INSERT INTO app.pessoa (id,cpf,senha_hash) VALUES (1,'52998224725','$argon2id$v=19$m=19456,t=2,p=1$c2ludGV0aWNv$uQm1sintetico') ON CONFLICT DO NOTHING;
 INSERT INTO app.cargo (id,empresa_id,nome,nivel) VALUES (1,1,'Leitura',0) ON CONFLICT DO NOTHING;
 INSERT INTO app.permissao (id,chave) VALUES (1,'ver') ON CONFLICT DO NOTHING;
-INSERT INTO app.cargo_permissao (cargo_id,permissao_id) VALUES (1,1) ON CONFLICT DO NOTHING;
+INSERT INTO app.cargo_permissao (cargo_id,permissao_id) SELECT 1,id FROM app.permissao WHERE chave='ver' ON CONFLICT DO NOTHING;
 INSERT INTO app.concessao (id,pessoa_id,empresa_id,fazenda_id,sub_area_id,cargo_id) VALUES (1,1,1,1,NULL,1),(2,1,1,2,NULL,1) ON CONFLICT DO NOTHING;
 INSERT INTO app.camada (id,empresa_id,fazenda_id,nome) VALUES (1,1,1,'Camada Sintetica Um'),(2,1,2,'Camada Sintetica Dois') ON CONFLICT DO NOTHING;
 INSERT INTO app.versao_camada (id,empresa_id,fazenda_id,camada_id,vigente) VALUES (1,1,1,1,true),(2,1,2,2,true) ON CONFLICT DO NOTHING;

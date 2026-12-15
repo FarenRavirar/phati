@@ -57,3 +57,15 @@ async fn transacao_aceita_contexto_bem_formado() {
         r.unwrap().rollback().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn transacao_recusa_assinatura_ou_chave_incorreta_na_criacao() {
+    let pool = common::banco().await;
+    for segredo in [b"".as_slice(), b"segredo-errado".as_slice()] {
+        let r = banco::transacao_com_contexto(&pool, 30, "", "10", "10", "20", segredo).await;
+        assert!(
+            matches!(r, Err(ErroBanco::ContextoInvalido)),
+            "segredo {segredo:?} deveria ser rejeitado na criação da transação"
+        );
+    }
+}

@@ -138,11 +138,11 @@ function caminhosExcluidos(raiz) {
 // Saída com -z (NUL): sem ela o git põe o nome acentuado entre aspas com escape octal e a comparação com a
 // exclusão (nome literal) não casa.
 function mudancaForaDoStage(raiz) {
-  const r = git(raiz, ['diff', '--name-only', '-z', '--no-ext-diff']);
+  const r = git(raiz, ['diff', '--name-only', '-z', '--no-ext-diff', '--no-renames']);
   if (r.status !== 0) return { erro: 'git diff falhou' };
   const novos = git(raiz, ['ls-files', '--others', '--exclude-standard', '-z']);
   if (novos.status !== 0) return { erro: 'git ls-files falhou' };
-  const staged = git(raiz, ['diff', '--cached', '--name-only', '-z', '--no-ext-diff']);
+  const staged = git(raiz, ['diff', '--cached', '--name-only', '-z', '--no-ext-diff', '--no-renames']);
   if (staged.status !== 0) return { erro: 'git diff --cached falhou' };
   const excluidos = caminhosExcluidos(raiz);
   const lista = (saida) => saida.toString('utf8').split('\0').filter(Boolean);

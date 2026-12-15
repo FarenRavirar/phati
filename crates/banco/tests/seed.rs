@@ -1,5 +1,7 @@
 use sqlx::AssertSqlSafe;
 
+mod common;
+
 async fn verificar_seed(url: String) {
     banco::executar_seed(Some("teste"), Some("sinteticos"), Some(&url))
         .await
@@ -44,17 +46,14 @@ async fn verificar_seed(url: String) {
 async fn seed_idempotente_e_preserva_ausencia_distinta_de_zero() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
     let banco_teste = format!("phati020_seed_{}", std::process::id());
-    let admin = base
-        .rsplit_once('/')
-        .map(|(prefix, _)| format!("{prefix}/postgres"))
-        .unwrap();
+    let admin = common::url_com_banco(&base, "postgres");
     let admin_pool = banco::conectar(&admin).await.unwrap();
     sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
         .execute(&admin_pool)
         .await
         .unwrap();
     admin_pool.close().await;
-    let url = format!("{}/{}", base.rsplit_once('/').unwrap().0, banco_teste);
+    let url = common::url_com_banco(&base, &banco_teste);
 
     let verificacao = tokio::spawn(verificar_seed(url));
     let resultado = verificacao.await;
@@ -73,4 +72,21 @@ async fn seed_idempotente_e_preserva_ausencia_distinta_de_zero() {
             Err(cancelada) => panic!("verificação do seed cancelada: {cancelada}"),
         }
     }
+}
+
+#[test]
+fn url_do_banco_temporario_preserva_query() {
+    let base = "postgres://u@127.0.0.1:5432/phati?sslrootcert=/tmp/ca.pem&sslmode=require";
+    assert_eq!(
+        common::url_com_banco(base, "phati020_seed_1"),
+        "postgres://u@127.0.0.1:5432/phati020_seed_1?sslrootcert=/tmp/ca.pem&sslmode=require"
+    );
+    assert_eq!(
+        common::url_com_banco(base, "postgres"),
+        "postgres://u@127.0.0.1:5432/postgres?sslrootcert=/tmp/ca.pem&sslmode=require"
+    );
+    assert_eq!(
+        common::url_com_banco("postgres://u@127.0.0.1:5432/phati", "phati020_seed_1"),
+        "postgres://u@127.0.0.1:5432/phati020_seed_1"
+    );
 }

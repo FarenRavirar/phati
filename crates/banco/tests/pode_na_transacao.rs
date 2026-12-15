@@ -19,7 +19,10 @@ async fn papel_app_recebe_permitido_no_proprio_escopo() {
     let ok = banco::pode_na_transacao_com_regra(&mut tx, 30, Acao::Ver, 10, 20, None, 0)
         .await
         .unwrap();
-    assert!(ok, "pessoa 30 com permissão 'ver' na fazenda 20 deveria passar");
+    assert!(
+        ok,
+        "pessoa 30 com permissão 'ver' na fazenda 20 deveria passar"
+    );
 }
 
 #[tokio::test]
@@ -73,5 +76,8 @@ async fn papel_app_nega_pessoa_diferente_do_contexto() {
     let ok = banco::pode_na_transacao_com_regra(&mut tx, 31, Acao::Ver, 10, 20, None, 0)
         .await
         .unwrap();
-    assert!(!ok, "contexto é da pessoa 30; a pessoa 31 não pode ser decidida nessa sessão");
+    assert!(
+        !ok,
+        "contexto é da pessoa 30; a pessoa 31 não pode ser decidida nessa sessão"
+    );
 }

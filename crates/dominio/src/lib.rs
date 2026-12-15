@@ -108,6 +108,8 @@ fn pode_autorizacao(
         || a.fim
         || a.empresa_id != empresa_do_alvo(alvo)
         || nivel < requerido
+        // Vínculo com sub-área sem fazenda é malformado e não autoriza nada.
+        || (a.fazenda_id.is_none() && a.sub_area_id.is_some())
     {
         return false;
     }
@@ -121,7 +123,8 @@ fn pode_autorizacao(
         return false;
     }
     match alvo {
-        Alvo::Empresa(_) => true,
+        // Como em app.autorizado: vínculo restrito a fazenda ou sub-área não cobre a empresa inteira.
+        Alvo::Empresa(_) => a.fazenda_id.is_none() && a.sub_area_id.is_none(),
         // Como em app.autorizado: vínculo restrito a sub-área não cobre a fazenda inteira.
         Alvo::Fazenda { fazenda_id, .. } => {
             a.sub_area_id.is_none() && (a.fazenda_id.is_none() || a.fazenda_id == Some(fazenda_id))
@@ -237,6 +240,52 @@ mod tests {
             },
             &[vinculo()]
         ));
+    }
+    #[test]
+    fn empresa_so_aceita_vinculo_sem_fazenda_nem_sub_area() {
+        let empresa = Autorizacao {
+            fazenda_id: None,
+            sub_area_id: None,
+            ..vinculo()
+        };
+        assert!(pode(7, Acao::Ver, Alvo::Empresa(1), &[empresa]));
+        assert!(!pode(7, Acao::Ver, Alvo::Empresa(1), &[vinculo()]));
+        let restrita = Autorizacao {
+            sub_area_id: Some(3),
+            ..vinculo()
+        };
+        assert!(!pode(7, Acao::Ver, Alvo::Empresa(1), &[restrita]));
+        let malformado = Autorizacao {
+            fazenda_id: None,
+            sub_area_id: Some(3),
+            ..vinculo()
+        };
+        assert!(!pode(7, Acao::Ver, Alvo::Empresa(1), &[malformado]));
+    }
+    #[test]
+    fn vinculo_malformado_com_sub_area_sem_fazenda_e_negado() {
+        let malformado = Autorizacao {
+            fazenda_id: None,
+            sub_area_id: Some(3),
+            ..vinculo()
+        };
+        for alvo in [
+            Alvo::Empresa(1),
+            Alvo::Fazenda {
+                empresa_id: 1,
+                fazenda_id: 2,
+            },
+            Alvo::SubArea {
+                empresa_id: 1,
+                fazenda_id: 2,
+                sub_area_id: 3,
+            },
+        ] {
+            assert!(
+                !pode(7, Acao::Ver, alvo, &[malformado]),
+                "vínculo malformado deveria negar {alvo:?}"
+            );
+        }
     }
     #[test]
     fn pode_com_regra_permite_com_categoria_nivel_e_vigencia_validas() {

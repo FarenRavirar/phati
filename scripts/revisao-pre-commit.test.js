@@ -381,3 +381,14 @@ test('infeliz: arquivo novo com nome acentuado fora do stage bloqueia', () => {
   escrever('ação nova.txt', 'solto\n');
   assert.equal(mudancaForaDoStage(raiz).existe, true);
 });
+
+// Sem --no-renames o git lista só o destino no stage; a origem recriada fora do stage e
+// excluída passaria como "não staged", escondendo a renomeação.
+test('infeliz: renomeação com origem recriada fora do stage e excluída continua bloqueando', () => {
+  escrever('origem.txt', 'um\n');
+  baseline();
+  git(['mv', 'origem.txt', 'destino.txt']);
+  escrever('origem.txt', 'solto\n');
+  fs.writeFileSync(path.join(raiz, '.git', 'phati-excluir-do-commit'), 'origem.txt\n');
+  assert.equal(mudancaForaDoStage(raiz).existe, true);
+});

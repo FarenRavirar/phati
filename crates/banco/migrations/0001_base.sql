@@ -4,14 +4,38 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 DO $$ BEGIN
     CREATE ROLE app NOLOGIN NOSUPERUSER NOBYPASSRLS;
-EXCEPTION WHEN duplicate_object THEN NULL;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
 END $$;
 DO $$ BEGIN
     CREATE ROLE phati_migracao NOLOGIN NOSUPERUSER NOBYPASSRLS;
-EXCEPTION WHEN duplicate_object THEN NULL;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
 END $$;
-ALTER ROLE app NOSUPERUSER NOBYPASSRLS;
-ALTER ROLE phati_migracao NOSUPERUSER BYPASSRLS;
+DO $$
+DECLARE tentativa integer;
+BEGIN
+    FOR tentativa IN 1..20 LOOP
+        BEGIN
+            EXECUTE 'ALTER ROLE app NOSUPERUSER NOBYPASSRLS';
+            EXIT;
+        EXCEPTION WHEN SQLSTATE 'XX000' THEN
+            IF tentativa = 20 THEN RAISE; END IF;
+            PERFORM pg_sleep(0.05);
+        END;
+    END LOOP;
+END $$;
+DO $$
+DECLARE tentativa integer;
+BEGIN
+    FOR tentativa IN 1..20 LOOP
+        BEGIN
+            EXECUTE 'ALTER ROLE phati_migracao NOSUPERUSER BYPASSRLS';
+            EXIT;
+        EXCEPTION WHEN SQLSTATE 'XX000' THEN
+            IF tentativa = 20 THEN RAISE; END IF;
+            PERFORM pg_sleep(0.05);
+        END;
+    END LOOP;
+END $$;
 
 CREATE TABLE app.rls_segredo (
     id boolean PRIMARY KEY DEFAULT true CHECK (id),
@@ -302,7 +326,7 @@ AS $$
                        SELECT 1 FROM descendentes WHERE id = alvo_sub_area
                    )
                )))))
-          AND c.revogada_em IS NULL AND c.inicio <= now() AND (c.fim IS NULL OR c.fim > now())
+          AND c.revogada_em IS NULL AND c.inicio <= statement_timestamp() AND (c.fim IS NULL OR c.fim > statement_timestamp())
           AND ca.nivel >= nivel_requerido
           AND (categoria IS NULL OR EXISTS (SELECT 1 FROM app.concessao_categoria cc WHERE cc.concessao_id = c.id AND cc.categoria = autorizado.categoria))
     )

@@ -21,8 +21,24 @@ pub async fn banco() -> PgPool {
     .await
     .unwrap();
     sqlx::query("INSERT INTO app.fazenda (id,empresa_id,nome) VALUES (20,10,'Fazenda Sintetica') ON CONFLICT DO NOTHING").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO app.pessoa (id,cpf,senha_hash) VALUES (30,'52998224725','hash') ON CONFLICT DO NOTHING").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO app.pessoa (id,cpf,senha_hash) VALUES (30,'39053344705','hash') ON CONFLICT DO NOTHING").execute(&pool).await.unwrap();
     pool
+}
+
+// Troca só o nome do banco na URL, preservando a query string (ex.: `?sslrootcert=...`).
+pub fn url_com_banco(url: &str, banco: &str) -> String {
+    let (sem_query, query) = match url.split_once('?') {
+        Some((parte, q)) => (parte, Some(q)),
+        None => (url, None),
+    };
+    let base = sem_query
+        .rsplit_once('/')
+        .map(|(prefixo, _)| prefixo)
+        .expect("URL PostgreSQL com caminho de banco");
+    match query {
+        Some(q) => format!("{base}/{banco}?{q}"),
+        None => format!("{base}/{banco}"),
+    }
 }
 
 pub async fn segredo(pool: &PgPool) -> Vec<u8> {
@@ -38,7 +54,8 @@ pub async fn inserir_catalogo(pool: &PgPool) {
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO app.cargo_permissao (cargo_id,permissao_id) VALUES (40,50) ON CONFLICT DO NOTHING").execute(pool).await.unwrap();
+    // Reusa a permissão 'ver' se o seed sintético já a criou (chave é única no banco).
+    sqlx::query("INSERT INTO app.cargo_permissao (cargo_id,permissao_id) SELECT 40,id FROM app.permissao WHERE chave='ver' ON CONFLICT DO NOTHING").execute(pool).await.unwrap();
     sqlx::query("INSERT INTO app.concessao (id,pessoa_id,empresa_id,fazenda_id,cargo_id) VALUES (60,30,10,20,40) ON CONFLICT DO NOTHING").execute(pool).await.unwrap();
     sqlx::query("INSERT INTO app.camada (id,empresa_id,fazenda_id,nome) VALUES (70,10,20,'Camada Sintetica') ON CONFLICT DO NOTHING").execute(pool).await.unwrap();
 }

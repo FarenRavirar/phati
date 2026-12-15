@@ -107,3 +107,50 @@ async fn bootstrap_de_vinculos_exige_identidade_assinada_e_papel_app() {
         .unwrap();
     assert_eq!(forjada, 0);
 }
+
+// O bootstrap de vínculos só exige identidade assinada: sem escopo assinado (app.assinatura,
+// app.empresas etc.), só app.pessoa + app.assinatura_pessoa já basta.
+#[tokio::test]
+async fn bootstrap_de_vinculos_funciona_so_com_assinatura_pessoa() {
+    let pool = common::banco().await;
+    common::inserir_catalogo(&pool).await;
+    let segredo = common::segredo(&pool).await;
+    let mut tx = pool.begin().await.unwrap();
+    let txid: i64 = sqlx::query_scalar("SELECT txid_current()::bigint")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let sig = banco::assinatura_pessoa(&segredo, txid, 30);
+    sqlx::query(
+        "SELECT set_config('app.pessoa','30',true), set_config('app.assinatura_pessoa',$1,true)",
+    )
+    .bind(sig)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("SET LOCAL ROLE app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let com_identidade: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM app.vinculos_da_pessoa(30, now()) WHERE concessao_id = 60
+         )",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(
+        com_identidade,
+        "bootstrap deve funcionar só com assinatura de pessoa, sem escopo assinado"
+    );
+    let escopo_ausente: bool = sqlx::query_scalar("SELECT app.contexto_valido()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert!(
+        !escopo_ausente,
+        "controle: o escopo assinado completo não foi instalado"
+    );
+    tx.rollback().await.unwrap();
+}
