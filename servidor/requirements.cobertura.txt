@@ -1,8 +1,9 @@
 # Requisitos do job agregador `testes` do CI (só diff-cover e a cadeia dele). Versões iguais às de requirements.lock.txt
 # (o teste scripts/requisitos-cobertura.test.js confere) e SHA-256 de cada wheel x86_64 e aarch64 no PyPI (fonte oficial).
 # Instalação: pip install --require-hashes --only-binary=:all: -r requirements.cobertura.txt. Regerar: ao subir a versão no lock.
-diff-cover==11.0.4 \
-    --hash=sha256:41555d73bc237dc35e42927feb70729dc2fb0a6d2ece8c14cfb10d5f4a48b551
+diff-cover==12.0.0 \
+    --hash=sha256:2781d647f53f05745fda6e429de4de8d4c21acac423daa9914c94b564f5d4b83 \
+    --hash=sha256:c42473c76db8d8e78477e8562988aab1dcfa4da9637dda7e09df746e2383ad55
 chardet==7.7.0 \
     --hash=sha256:f8783b6e24a044ed9b53aa130ffafac4286aaf4a953f7843a3c1a261d7c77971 \
     --hash=sha256:2a990ca38150936cc8f63d66f360ba8c50310632f159ef482008f033185fb004 \
