@@ -1,0 +1,72 @@
+#![allow(dead_code)]
+
+use banco::migrar;
+use sqlx::{PgPool, Row};
+
+pub async fn banco() -> PgPool {
+    let url = std::env::var("PHATI_TEST_DATABASE_URL")
+        .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
+    let pool = banco::conectar(&url)
+        .await
+        .expect("conecta no banco descartável");
+    migrar(&pool).await.expect("migra banco descartável");
+    sqlx::query("INSERT INTO app.rls_segredo (segredo) VALUES (gen_random_bytes(32)) ON CONFLICT DO NOTHING")
+        .execute(&pool)
+        .await
+        .expect("provisiona segredo de teste fora da migração");
+    sqlx::query(
+        "INSERT INTO app.empresa (id,nome) VALUES (10,'Empresa Sintetica') ON CONFLICT DO NOTHING",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO app.fazenda (id,empresa_id,nome) VALUES (20,10,'Fazenda Sintetica') ON CONFLICT DO NOTHING").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO app.pessoa (id,cpf,senha_hash) VALUES (30,'52998224725','hash') ON CONFLICT DO NOTHING").execute(&pool).await.unwrap();
+    pool
+}
+
+pub async fn segredo(pool: &PgPool) -> Vec<u8> {
+    sqlx::query_scalar("SELECT segredo FROM app.rls_segredo WHERE id")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+pub async fn inserir_catalogo(pool: &PgPool) {
+    sqlx::query("INSERT INTO app.cargo (id,empresa_id,nome) VALUES (40,10,'Leitura') ON CONFLICT DO NOTHING").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO app.permissao (id,chave) VALUES (50,'ver') ON CONFLICT DO NOTHING")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO app.cargo_permissao (cargo_id,permissao_id) VALUES (40,50) ON CONFLICT DO NOTHING").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO app.concessao (id,pessoa_id,empresa_id,fazenda_id,cargo_id) VALUES (60,30,10,20,40) ON CONFLICT DO NOTHING").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO app.camada (id,empresa_id,fazenda_id,nome) VALUES (70,10,20,'Camada Sintetica') ON CONFLICT DO NOTHING").execute(pool).await.unwrap();
+}
+
+pub async fn count_as_app(pool: &PgPool, tabela: &str) -> i64 {
+    let mut conn = pool.acquire().await.unwrap();
+    sqlx::query("SET ROLE app")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let total = match tabela {
+        "empresa" => sqlx::query("SELECT count(*) AS total FROM app.empresa")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap()
+            .get::<i64, _>("total"),
+        "fazenda" => sqlx::query("SELECT count(*) AS total FROM app.fazenda")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap()
+            .get::<i64, _>("total"),
+        "camada" => sqlx::query("SELECT count(*) AS total FROM app.camada")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap()
+            .get::<i64, _>("total"),
+        _ => panic!("tabela de teste não permitida"),
+    };
+    sqlx::query("RESET ROLE").execute(&mut *conn).await.unwrap();
+    total
+}

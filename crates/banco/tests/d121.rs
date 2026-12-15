@@ -1,0 +1,93 @@
+mod common;
+
+#[tokio::test]
+async fn concessao_de_no_cobre_so_no_e_descendentes() {
+    let pool = common::banco().await;
+    common::inserir_catalogo(&pool).await;
+    sqlx::query(
+        "INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome) VALUES
+         (100,10,20,99,'No'), (99,10,20,NULL,'Pai'),
+         (101,10,20,100,'Descendente'), (102,10,20,99,'Irma')
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO app.pessoa (id,cpf,senha_hash) VALUES (31,'00000000031','hash') ON CONFLICT DO NOTHING")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO app.concessao (id,pessoa_id,empresa_id,fazenda_id,sub_area_id,cargo_id)
+         VALUES (61,31,10,20,100,40) ON CONFLICT DO NOTHING",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let segredo = common::segredo(&pool).await;
+    let mut tx = banco::transacao_com_contexto(&pool, 31, "", "10", "10", "20", &segredo)
+        .await
+        .unwrap();
+    sqlx::query("SET LOCAL ROLE app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let resultados: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT id, app.autorizado(10,20,id,'ver')
+         FROM (VALUES (100::bigint),(101::bigint),(99::bigint),(102::bigint)) alvos(id)
+         ORDER BY id",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        resultados,
+        vec![(99, false), (100, true), (101, true), (102, false)]
+    );
+    assert!(
+        !sqlx::query_scalar::<_, bool>("SELECT app.autorizado(10,20,NULL,'ver')")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !sqlx::query_scalar::<_, bool>("SELECT app.autorizado(10,21,NULL,'ver')")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn bootstrap_de_vinculos_exige_identidade_assinada_e_papel_app() {
+    let pool = common::banco().await;
+    common::inserir_catalogo(&pool).await;
+    let segredo = common::segredo(&pool).await;
+    let mut tx = banco::transacao_com_contexto(&pool, 30, "", "10", "10", "20", &segredo)
+        .await
+        .unwrap();
+    sqlx::query("SET LOCAL ROLE app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let com_identidade: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM app.vinculos_da_pessoa(30, now()) WHERE concessao_id = 60
+         )",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(com_identidade);
+
+    sqlx::query("SELECT set_config('app.assinatura_pessoa','forjada',true)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let forjada: i64 = sqlx::query_scalar("SELECT count(*) FROM app.vinculos_da_pessoa(30, now())")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(forjada, 0);
+}

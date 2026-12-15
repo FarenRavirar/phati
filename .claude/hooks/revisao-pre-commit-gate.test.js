@@ -11,7 +11,7 @@ const { spawnSync } = require('node:child_process');
 
 const HOOK = path.join(__dirname, 'revisao-pre-commit-gate.js');
 const LIB = path.join(__dirname, '..', '..', 'scripts', 'revisao-pre-commit.js');
-const { registrar } = require(LIB);
+const { registrar, mudancaForaDoStage } = require(LIB);
 // Nomes das skills do skills-lock de teste (fixture; o código lê a lista do lock).
 const TODAS = ['differential-review', 'insecure-defaults', 'sharp-edges', 'karpathy-guidelines'];
 
@@ -149,4 +149,55 @@ test('feliz: repositório sem skills-lock.json (ex.: phati-specs) não é negado
   } finally {
     fs.rmSync(semLock, { recursive: true, force: true });
   }
+});
+
+// Exclusão explícita do mantenedor (<git-dir>/phati-excluir-do-commit): só a checagem de fora do stage.
+function excluir(conteudo) {
+  fs.writeFileSync(path.join(raiz, '.git', 'phati-excluir-do-commit'), conteudo);
+}
+
+test('negativo: sem lista de exclusão, arquivo não rastreado fora do stage barra', () => {
+  escrever('solto.txt', 'x\n');
+  assert.equal(mudancaForaDoStage(raiz).existe, true);
+});
+
+test('feliz: arquivo não rastreado listado na exclusão não barra, com comentário e linha vazia', () => {
+  escrever('solto.txt', 'x\n');
+  excluir('# comentário\n\nsolto.txt\n');
+  assert.equal(mudancaForaDoStage(raiz).existe, false);
+});
+
+test('feliz: arquivo rastreado modificado e listado também não barra', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  git(['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'a']);
+  escrever('a.txt', 'dois\n');
+  excluir('a.txt\n');
+  assert.equal(mudancaForaDoStage(raiz).existe, false);
+});
+
+test('hostil: caminho com .., absoluto, glob, diretório ou inexistente não exclui e barra', () => {
+  escrever('solto.txt', 'x\n');
+  fs.mkdirSync(path.join(raiz, 'pasta'));
+  fs.writeFileSync(path.join(raiz, 'pasta', 'dentro.txt'), 'y\n');
+  for (const linha of ['../solto.txt', '/etc/passwd', `${raiz}/solto.txt`, '*.txt', 'solto.*', 'pasta', 'pasta/', 'nao-existe.txt', './solto.txt', 'pasta//dentro.txt']) {
+    excluir(`${linha}\n`);
+    assert.equal(mudancaForaDoStage(raiz).existe, true, `linha ${linha} não deveria excluir`);
+  }
+});
+
+test('hostil: caminho listado mas no stage continua contando', () => {
+  escrever('solto.txt', 'x\n');
+  git(['add', 'solto.txt']);
+  excluir('solto.txt\n');
+  escrever('solto.txt', 'x mudado\n');
+  assert.equal(mudancaForaDoStage(raiz).existe, true);
+});
+
+test('mutação alvo: a exclusão de arquivo listado é o que libera (sem ela o mesmo caso barra)', () => {
+  escrever('solto.txt', 'x\n');
+  excluir('solto.txt\n');
+  assert.equal(mudancaForaDoStage(raiz).existe, false);
+  fs.rmSync(path.join(raiz, '.git', 'phati-excluir-do-commit'));
+  assert.equal(mudancaForaDoStage(raiz).existe, true);
 });

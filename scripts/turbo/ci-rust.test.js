@@ -138,6 +138,8 @@ test('ci: o job rust tem PostGIS efêmero sem senha literal e bibliotecas GDAL/G
   assert.match(JOB_RUST, /POSTGRES_HOST_AUTH_METHOD: trust/);
   assert.equal(/POSTGRES_PASSWORD:/.test(JOB_RUST), false);
   assert.match(JOB_RUST, /apt-get install -y --no-install-recommends libgdal-dev libgeos-dev libproj-dev/);
+  assert.match(JOB_RUST, /ports:\n {10}- 5432:5432/);
+  assert.match(JOB_RUST, /PHATI_TEST_DATABASE_URL: postgres:\/\/postgres@127\.0\.0\.1:5432\/phati/);
 });
 
 test('ci: a versão das ferramentas instaladas é a de ferramentas-rust.toml', () => {

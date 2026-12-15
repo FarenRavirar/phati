@@ -124,7 +124,15 @@ while IFS= read -r arq; do
       continue ;;
     # Sem par e sem mapa seguro: migração e apps.py não têm teste 1:1 (46 migrações em servidor/*/migrations/, e os
     # testes de migração cobrem regras, não um arquivo cada). Recusa e manda ao CI, em vez de passar em silêncio.
-    servidor/*/__init__.py | */migrations/* | */manage.py | */apps.py | */wsgi.py | */asgi.py) codigo=1; sem_par+=("$arq"); continue ;;
+    crates/*/migrations/*.sql | crates/*/seed/*.sql)
+      codigo=1
+      c="${arq#crates/}"; crates+=("${c%%/*}")
+      continue ;;
+    infra/rust/pgbouncer.ini)
+      codigo=1
+      crates+=("banco")
+      continue ;;
+    */migrations/* | */manage.py | */apps.py | */wsgi.py | */asgi.py | servidor/*/__init__.py) codigo=1; sem_par+=("$arq"); continue ;;
     servidor/*.py | servidor/*/*.py | servidor/*/*/*.py | servidor/*/*/*/*.py)
       codigo=1
       if par="$(par_de "$arq")" && [[ -n "$par" ]]; then py+=("${par#servidor/}"); else sem_par+=("$arq"); fi
@@ -231,7 +239,9 @@ fi
 if (( ${#rust[@]} > 0 )); then
   for pacote in "${rust[@]}"; do
     (cd "$RAIZ" && "$CARGO" nextest run -p "$pacote") || status=$?
-    (cd "$RAIZ" && "$CARGO" test --doc -p "$pacote") || status=$?
+    if [[ -f "$RAIZ/crates/$pacote/src/lib.rs" ]]; then
+      (cd "$RAIZ" && "$CARGO" test --doc -p "$pacote") || status=$?
+    fi
   done
   (cd "$RAIZ" && "$CARGO" clippy --all-targets -- -D warnings) || status=$?
 fi
