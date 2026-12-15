@@ -77,28 +77,44 @@ resultado() {
 }
 
 fallback_codex() {
-  local motivo_original="$1" fallback_prompt codigo_fallback fallback_saida status_fallback
+  local motivo_original="$1" fallback_prompt codigo_fallback fallback_saida status_fallback restante_fallback
   [[ "${PERFIL:-}" == luna && "$FALLBACK_FEITO" -eq 0 ]] || return 1
   case "$STATUS" in
-    falha|timeout|limite|auth|indisponivel) ;;
+    falha|limite|auth|indisponivel) ;;
     *) return 1 ;;
   esac
   command -v phati-executor-codex >/dev/null 2>&1 || return 1
+  if (( PRAZO > 0 )); then
+    command -v timeout >/dev/null 2>&1 || return 1
+    restante_fallback=$((PRAZO - ($(date +%s) - INICIO)))
+    if (( restante_fallback <= 0 )); then
+      CODIGO_SAIDA=6; SAIDA_FINAL=6; STATUS='timeout'; MOTIVO='prazo_excedido'
+      return 0
+    fi
+  fi
   FALLBACK_FEITO=1
   FALLBACK_MOTIVO="$motivo_original"
   EXECUTOR_EFETIVO='codex'
   fallback_prompt="[fallback Luna->Codex; motivo: $motivo_original] Inspecione git status e git diff antes de agir, pois podem existir escritas parciais. ${prompt:-}"
   fallback_saida="$(mktemp "${TMPDIR:-/tmp}/phati-executor-codex.XXXXXX")"
   set +e
-  phati-executor-codex "${alvo:-}" "$fallback_prompt" >"$fallback_saida"
+  if (( PRAZO > 0 )); then
+    timeout --signal=TERM --kill-after=5 "$restante_fallback" phati-executor-codex "${alvo:-}" "$fallback_prompt" >"$fallback_saida"
+  else
+    phati-executor-codex "${alvo:-}" "$fallback_prompt" >"$fallback_saida"
+  fi
   codigo_fallback="$?"
   set -e
   cat -- "$fallback_saida"
   status_fallback="$(grep -E '^status: ' "$fallback_saida" | tail -n 1 | cut -d' ' -f2-)"
   rm -f -- "$fallback_saida"
-  CODIGO_SAIDA="$codigo_fallback"
-  SAIDA_FINAL="$codigo_fallback"
-  [[ -z "$status_fallback" ]] || STATUS="$status_fallback"
+  if (( PRAZO > 0 )) && [[ "$codigo_fallback" -eq 124 || "$codigo_fallback" -eq 137 ]]; then
+    CODIGO_SAIDA=6; SAIDA_FINAL=6; STATUS='timeout'; MOTIVO='prazo_excedido'
+  else
+    CODIGO_SAIDA="$codigo_fallback"
+    SAIDA_FINAL="$codigo_fallback"
+    [[ -z "$status_fallback" ]] || STATUS="$status_fallback"
+  fi
   return 0
 }
 
@@ -429,17 +445,20 @@ if [[ -n "$PENDENTE" ]]; then
   printf 'aprovacao_pendente: %s\n' "${PENDENTE#*: }"
   STATUS='aprovacao'; SAIDA_FINAL=8; MOTIVO='aprovacao_pendente'; resultado
 fi
+if [[ "$CODIGO_SAIDA" -eq 130 || "$CODIGO_SAIDA" -eq 143 ]]; then
+  STATUS='cancelado'; SAIDA_FINAL="$CODIGO_SAIDA"; MOTIVO=''; resultado
+fi
+if [[ "$CODIGO_SAIDA" -eq 124 || "$CODIGO_SAIDA" -eq 137 ]]; then
+  STATUS='timeout'; SAIDA_FINAL=6; MOTIVO='prazo_excedido'
+  resultado
+fi
 if { (( CODIGO_SAIDA != 0 )) && grep -Eiq 'protected[[:space:]_-]*file|tool[[:space:]_-]*approval|approval[[:space:]_-]*(required|blocked)|file[[:space:]_-]*blocked' "$SAIDA_FILE" "$ERRO_FILE" 2>/dev/null; } \
   || grep -Fxq 'BLOCKED' "$SAIDA_FILE" "$ERRO_FILE" 2>/dev/null; then
   STATUS='falha'; SAIDA_FINAL=1; MOTIVO='bloqueio_protected_tool_approval'
   fallback_codex "$MOTIVO" || resultado
   resultado
 fi
-if [[ "$CODIGO_SAIDA" -eq 124 || "$CODIGO_SAIDA" -eq 137 ]]; then
-  STATUS='timeout'; SAIDA_FINAL=6; MOTIVO='prazo_excedido'
-elif [[ "$CODIGO_SAIDA" -eq 130 || "$CODIGO_SAIDA" -eq 143 ]]; then
-  STATUS='cancelado'; SAIDA_FINAL="$CODIGO_SAIDA"
-elif [[ "$CODIGO_SAIDA" -eq 0 ]]; then
+if [[ "$CODIGO_SAIDA" -eq 0 ]]; then
   if [[ -s "$SAIDA_FILE" ]]; then
     STATUS='concluido'; SAIDA_FINAL=0
   else

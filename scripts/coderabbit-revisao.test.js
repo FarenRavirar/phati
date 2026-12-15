@@ -18,7 +18,21 @@ test('reconhece os corpos reais dos PRs 104, 98, 3, 8 e 175, sem casar resumo', 
   assert.equal(eAvisoCodeRabbit(aviso(99, '**Estimated code review effort:** 4 (Complex) | ~70 minutes')), false);
   assert.equal(eAvisoCodeRabbit({ ...aviso(100, corpos[0]), user: { login: 'outra-conta[bot]' } }), false);
 });
-test('lê horas e minutos e usa 60 minutos em prazo ilegível', () => { assert.equal(prazoSegundos('next review in 1 hour and 2 minutes'), 3720); assert.equal(prazoSegundos('texto sem prazo legível'), 3600); });
+test('lê minutos, preserva zero e usa o padrão só sem duração reconhecida', () => {
+  assert.equal(prazoSegundos('next review in 1 minute'), 60);
+  assert.equal(prazoSegundos('next review in 1 hour and 2 minutes'), 3720);
+  assert.equal(prazoSegundos('3 constructor'), 3600);
+  assert.equal(prazoSegundos('next review in 0 minutes'), 0);
+  assert.equal(prazoSegundos('texto sem prazo legível'), 3600);
+});
+test('aviso antigo sem marcador obrigatório é rejeitado', () => {
+  const corpo = textoAviso('9 minutes').replace('Your included review limit is currently reached', 'Review limit reached');
+  assert.equal(eAvisoCodeRabbit(aviso(1, corpo)), false);
+});
+test('aviso ilegível usa uma hora mais a margem', () => {
+  const [a] = avisosCodeRabbit([aviso(1, textoAviso('sem prazo legível'))]);
+  assert.equal(segundosAguardar(a, new Date('2026-12-14T10:00:00Z')), 3720);
+});
 test('aviso de 9 minutos soma margem de 2 minutos', () => { const [a] = avisosCodeRabbit([aviso(1, textoAviso('9 minutes'))]); assert.equal(segundosAguardar(a, new Date('2026-12-14T10:00:00Z')), 660); });
 test('pedido posterior impede repetição e aviso no prazo não vence', () => { const cs = [aviso(1, textoAviso('9 minutes')), { body: '@coderabbitai full review', created_at: '2026-12-14T10:01:00Z' }]; assert.equal(pedidoDepois(cs, new Date('2026-12-14T10:00:00Z')), true); assert.ok(segundosAguardar(avisosCodeRabbit(cs)[0], new Date('2026-12-14T10:01:00Z')) > 0); });
 

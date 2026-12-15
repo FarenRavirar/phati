@@ -19,8 +19,13 @@ function numeroSeguro(valor, padrao = 0) { const n = Number(valor); return Numbe
 function prazoSegundos(texto) {
   const unidades = { h: 3600, hour: 3600, hours: 3600, hora: 3600, horas: 3600, min: 60, minute: 60, minutes: 60, minuto: 60, minutos: 60, s: 1, sec: 1, second: 1, seconds: 1, segundo: 1, segundos: 1 };
   const encontrados = [...String(texto || '').toLowerCase().matchAll(/(\d+)\s*([a-z]+)/g)];
-  const total = encontrados.reduce((soma, [, numero, unidade]) => soma + numeroSeguro(numero) * (unidades[unidade] || 0), 0);
-  return total || PRAZO_PADRAO_SEG;
+  let reconhecido = false;
+  const total = encontrados.reduce((soma, [, numero, unidade]) => {
+    if (!Object.hasOwn(unidades, unidade)) return soma;
+    reconhecido = true;
+    return soma + numeroSeguro(numero) * unidades[unidade];
+  }, 0);
+  return reconhecido ? total : PRAZO_PADRAO_SEG;
 }
 function eAvisoCodeRabbit(item) {
   const corpo = String(item?.body || '').trim();

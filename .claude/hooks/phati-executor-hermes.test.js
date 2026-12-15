@@ -120,12 +120,14 @@ case "\${FAKE_MODO:-ok}" in
   auth) echo '401 unauthorized' >&2; exit 1 ;;
   ocupado) echo 'resource unavailable' >&2; exit 1 ;;
   cancelado) echo 'cancelled by user' >&2; exit 130 ;;
+  cancelado_143) echo 'cancelled by user BLOCKED' >&2; exit 143 ;;
   falha) echo 'erro de execucao' >&2; exit 1 ;;
   falha_segredo) printf 'linha 1 comum\\n' >&2; echo 'erro de conexao Bearer SEGREDO_AAAA1234 chave sk-SEGREDO_CCCC9999xyz' >&2; echo 'config SENHA=SEGREDO_DDDD5678 fim' >&2; exit 1 ;;
   falha_sem_saida) exit 1 ;;
   pendente) if [ "$stream" = 1 ]; then printf '{"type":"result","text":"APROVACAO_PENDENTE: git commit -m x"}\\n'; else echo 'APROVACAO_PENDENTE: git commit -m x'; fi; exit 1 ;;
   travado) sleep 120; exit 0 ;;
   travado_curto) sleep 0.5; echo 'resultado ok'; exit 0 ;;
+  timeout_rc) echo 'tool approval required' >&2; exit 124 ;;
   json_vazio) printf '{"type":"system","subtype":"init"}\\n'; exit 0 ;;
   json_pendente_ferramenta)
     printf '{"type":"tool_result","text":"APROVACAO_PENDENTE: git push --force"}\\n'
@@ -148,6 +150,7 @@ const FALSO_CODEX = `#!/usr/bin/env bash
 printf 'codex_args:%s\\n' "$*" >> "$FAKE_LOG"
 printf 'codex_ativo:%s\\n' "\${PHATI_EXECUTOR_ATIVO:-}" >> "$FAKE_LOG"
 printf 'codex_prompt:%s\\n' "\${*: -1}" >> "$FAKE_LOG"
+if [ "\${FAKE_CODEX_MODO:-}" = demorado ]; then sleep 120; fi
 printf 'executor: codex\\nstatus: %s\\ncodigo_saida: %s\\n' "\${FAKE_CODEX_STATUS:-concluido}" "\${FAKE_CODEX_RC:-0}"
 echo 'resultado codex'
 exit "\${FAKE_CODEX_RC:-0}"
@@ -396,6 +399,86 @@ if (( n <= 2 )); then echo 1000; else echo 1005; fi
   assert.equal(logDe(amb), null, 'chat não pode rodar com o prazo total esgotado');
 });
 
+test('prazo esgotado não chama Codex no fallback', () => {
+  const amb = ambiente();
+  const r = rodar(['--luna', amb.dir, 'tarefa'], amb, { FAKE_MODO: 'travado', PHATI_HERMES_PRAZO_S: '1' });
+  assert.equal(r.status, 6, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: timeout/);
+  assert.doesNotMatch(r.stdout, /fallback: sim/);
+  assert.doesNotMatch(logDe(amb) || '', /^codex_args:/m);
+});
+
+test('orçamento esgotado antes do fallback termina em timeout sem chamar Codex', () => {
+  const amb = ambiente();
+  const relogio = path.join(amb.dir, 'relogio');
+  const contador = path.join(amb.dir, 'contador');
+  fs.mkdirSync(relogio);
+  fs.writeFileSync(path.join(relogio, 'date'), `#!/usr/bin/env bash
+n=$(( $(cat "${contador}" 2>/dev/null || echo 0) + 1 )); echo "$n" > "${contador}"
+if (( n == 1 )); then echo 1000; else echo 1001; fi
+`, { mode: 0o755 });
+  const r = rodar(['--luna', amb.dir, 'tarefa'], amb, {
+    FAKE_MODO: 'falha',
+    PHATI_HERMES_PRAZO_S: '1',
+    PATH: `${relogio}:${process.env.PATH}`,
+  });
+  assert.equal(r.status, 6, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: timeout/);
+  assert.equal(motivoDe(r), 'prazo_excedido');
+  assert.doesNotMatch(logDe(amb) || '', /^codex_args:/m);
+});
+
+test('timeout do Codex (124 ou 137) termina em código 6 e status timeout', () => {
+  for (const codigo of ['124', '137']) {
+    const amb = ambiente();
+    const r = rodar(['--luna', amb.dir, 'tarefa'], amb, {
+      FAKE_MODO: 'falha',
+      FAKE_CODEX_RC: codigo,
+      PHATI_HERMES_PRAZO_S: '10',
+    });
+    assert.equal(r.status, 6, `${codigo}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /status: timeout/);
+    assert.match(r.stdout, /motivo: prazo_excedido/);
+    assert.match(logDe(amb), /^codex_args:/m);
+  }
+});
+
+test('timeout sem confirmação não chama Codex mesmo com prazo restante', () => {
+  const amb = ambiente();
+  const r = rodar(['--luna', amb.dir, 'tarefa'], amb, { FAKE_MODO: 'timeout_rc', PHATI_HERMES_PRAZO_S: '10' });
+  assert.equal(r.status, 6, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: timeout/);
+  assert.doesNotMatch(r.stdout, /fallback: sim/);
+  assert.doesNotMatch(logDe(amb) || '', /^codex_args:/m);
+});
+
+test('limite de tempo do fallback Codex termina em código 6', () => {
+  const amb = ambiente();
+  const r = rodar(['--luna', amb.dir, 'tarefa'], amb, {
+    FAKE_MODO: 'falha',
+    FAKE_CODEX_MODO: 'demorado',
+    PHATI_HERMES_PRAZO_S: '3',
+  });
+  assert.equal(r.status, 6, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: timeout/);
+  assert.match(r.stdout, /motivo: prazo_excedido/);
+  assert.match(logDe(amb), /^codex_args:/m);
+});
+
+test('PRAZO=0 preserva rc e status devolvidos pelo Codex', () => {
+  for (const codigo of ['124', '137']) {
+    const amb = ambiente();
+    const r = rodar(['--luna', amb.dir, 'tarefa'], amb, {
+      FAKE_MODO: 'falha',
+      FAKE_CODEX_RC: codigo,
+      PHATI_HERMES_PRAZO_S: '0',
+    });
+    assert.equal(r.status, Number(codigo), `${codigo}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /status: concluido/);
+    assert.match(r.stdout, new RegExp(`codigo_saida: ${codigo}`));
+    assert.match(logDe(amb), /^codex_args:/m);
+  }
+});
 test('status infelizes: limite, auth, ocupado, falha, timeout e saída vazia', () => {
   const casos = [
     ['limite', 7, 'limite_api', /status: limite/],
@@ -437,6 +520,7 @@ test('Luna cai uma vez para Codex nos status recuperáveis, preserva tarefa e n�
     ['limite', 'limite:limite_api'],
     ['auth', 'auth:autenticacao'],
     ['cancelado', null],
+    ['cancelado_143', null],
     ['blocked', 'bloqueio_protected_tool_approval'],
     ['protected_file_rc', 'bloqueio_protected_tool_approval'],
     ['tool_approval_rc', 'bloqueio_protected_tool_approval'],
@@ -460,7 +544,7 @@ test('Luna cai uma vez para Codex nos status recuperáveis, preserva tarefa e n�
       assert.match(log, /codex_prompt:.*git status e git diff.*escritas parciais.*tarefa/m);
       assert.match(log, /^codex_ativo:1$/m);
     } else {
-      assert.equal(r.status, 130, `${modo}: ${r.stdout}${r.stderr}`);
+      assert.equal(r.status, modo === 'cancelado_143' ? 143 : 130, `${modo}: ${r.stdout}${r.stderr}`);
       assert.match(r.stdout, /status: cancelado/);
       assert.doesNotMatch(r.stdout, /fallback: sim/);
       assert.doesNotMatch(log || '', /^codex_args:/m);
@@ -485,9 +569,10 @@ test('Luna cai uma vez para Codex nos status recuperáveis, preserva tarefa e n�
 
   const timeout = ambiente();
   const timeoutResultado = rodar(['--luna', timeout.dir, 'tarefa'], timeout, { FAKE_MODO: 'travado', PHATI_HERMES_PRAZO_S: '1' });
-  assert.equal(timeoutResultado.status, 0, timeoutResultado.stdout + timeoutResultado.stderr);
-  assert.match(timeoutResultado.stdout, /fallback_motivo: timeout:prazo_excedido/);
-  assert.equal([...logDe(timeout).matchAll(/^codex_args:/gm)].length, 1);
+  assert.equal(timeoutResultado.status, 6, timeoutResultado.stdout + timeoutResultado.stderr);
+  assert.match(timeoutResultado.stdout, /status: timeout/);
+  assert.doesNotMatch(timeoutResultado.stdout, /fallback: sim/);
+  assert.doesNotMatch(logDe(timeout) || '', /^codex_args:/m);
 
   const falhaCodex = ambiente();
   const falhaCodexResultado = rodar(['--luna', falhaCodex.dir, 'tarefa'], falhaCodex, {

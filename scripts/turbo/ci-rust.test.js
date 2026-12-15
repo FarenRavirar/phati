@@ -146,10 +146,13 @@ test('ci: a versão das ferramentas instaladas é a de ferramentas-rust.toml', (
   for (const [nome, versao] of Object.entries(fixas)) {
     if (nome.startsWith('cargo-')) assert.equal(instaladas[nome], versao, `${nome}: ci.yml instala ${instaladas[nome]}, ferramentas-rust.toml fixa ${versao}`);
   }
-  assert.match(trecho, /cargo install --locked --version 0\.9\.1 sqlx-cli/);
-  assert.match(trecho, /cargo install --locked --version 0\.2\.130 wasm-bindgen-cli/);
-  assert.match(trecho, /echo "cargo install --locked --version 0\.9\.1 sqlx-cli/);
-  assert.match(trecho, /echo "cargo install --locked --version 0\.2\.130 wasm-bindgen-cli/);
+  const sqlx = /^\s*cargo install --locked --version 0\.9\.1 sqlx-cli/m;
+  const wasm = /^\s*cargo install --locked --version 0\.2\.130 wasm-bindgen-cli/m;
+  assert.match(trecho, sqlx);
+  assert.match(trecho, wasm);
+  const echoOnly = trecho.replace(/^\s*(cargo install --locked --version (?:0\.9\.1 sqlx-cli|0\.2\.130 wasm-bindgen-cli).*)$/gm, '          echo "$1"');
+  assert.doesNotMatch(echoOnly, sqlx);
+  assert.doesNotMatch(echoOnly, wasm);
 });
 
 test('ferramentas-rust.toml mantém sqlx-cli e wasm-bindgen-cli fixados', () => {
