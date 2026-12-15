@@ -8,7 +8,9 @@
 // Estado: ${HOME}/.claude/state/executor-padrao/<session_id>.json
 //   { "padrao": ..., "pedido_tarefa": ...|null, "fallbacks": ["codex"|"deepseek"] }
 // Executor efetivo = pedido_tarefa || padrao. Sem nenhum, o hook permite tudo, menos o
-// wrapper direto de fallback (Codex/DeepSeek), que sempre exige autorização nominal.
+// wrapper direto de fallback (Codex; DeepSeek sem ser o executor efetivo), que exige
+// autorização nominal. Com o DeepSeek como executor efetivo, `phati-executor-deepseek`
+// (OpenCode) passa direto, sem fallback (decisão do mantenedor, 2026-12-15).
 // Arquivo ausente = sessão sem padrão. Arquivo existente e ilegível (JSON quebrado) = fail-closed:
 // o PreToolUse nega chamada a executor até o mantenedor gravar o padrão de novo.
 // Gravação é atômica (temporário + rename) e sob trava por sessão (<estado>.lock).
@@ -105,6 +107,9 @@ const PADRAO_PARTIR = new RegExp(`\\ba\\s+partir\\s+(?:de|do|da|deste|desta|dos|
 // "use X"/"usa X" em forma imperativa = pedido só desta tarefa. "usar", "usei" e
 // "utilize" não contam (citação, não ordem).
 const PEDIDO = new RegExp(`\\b(?:use|usa)\\s+(?:o\\s+|a\\s+)?${EXEC}\\b`, 'i');
+// "deepseek pelo opencode" e "via opencode": o OpenCode é a rota do DeepSeek (wrapper
+// phati-executor-deepseek), então a frase pede o DeepSeek, sem o verbo "use".
+const PEDIDO_OPENCODE = /\b(?:deepseek\s+(?:pelo|pela|via|no)\s+opencode|(?:pelo|pela|via)\s+opencode)\b/i;
 // Negação na mesma frase, antes do executor (texto sem acento). Vale para padrão e pedido.
 const NEGACAO = /\b(?:nao|nunca|jamais|sem|nem)\b/;
 // O que pode vir antes do "use" para ainda ser ordem: nada, ou "por favor"/"agora"/"então"/"ok".
@@ -148,9 +153,11 @@ function chaveGemini(executor) {
   return executor === 'gemini-ph' ? 'ph' : executor === 'gemini-tati' ? 'tati' : null;
 }
 
-// Como o usuário chama o executor no Bash (texto da mensagem e da negativa).
+// Como o usuário chama o executor no Bash (texto da mensagem e da negativa). O DeepSeek
+// tem wrapper próprio (OpenCode); Luna segue pelo Hermes.
 function chamadaDoExecutor(executor) {
-  if (executor === 'luna' || executor === 'deepseek') return `phati-executor-hermes --${executor}`;
+  if (executor === 'deepseek') return WRAPPER_DEEPSEEK;
+  if (executor === 'luna') return `phati-executor-hermes --${executor}`;
   const chave = chaveGemini(executor);
   return chave ? `${WRAPPER_GEMINI} ${chave}` : `phati-executor-${executor}`;
 }
@@ -369,6 +376,9 @@ function interpretarPrompt(prompt) {
     if (executor) return comFallback({ mudou: true, pedido_tarefa: executor });
   }
 
+  const viaOpencode = primeiroValido(prompt, PEDIDO_OPENCODE, (m, texto) => PREFIXO_IMPERATIVO.test(trechoAntes(texto, m.index)));
+  if (viaOpencode) return comFallback({ mudou: true, pedido_tarefa: 'deepseek' });
+
   if (!MENCIONA_SOLTA.test(prompt)) {
     return comFallback({ mudou: true, pedido_tarefa: null });
   }
@@ -536,16 +546,24 @@ function motivoHaiku(wrapperChamado) {
     + `não use ${wrapperChamado} nem troque de executor por conta própria.`;
 }
 
+// Wrapper direto do DeepSeek (OpenCode) passa quando o DeepSeek é o executor efetivo do
+// chat (pedido ou padrão), sem autorização de fallback; fora disso exige a autorização
+// nominal. Ponto único: o delegar-executor-gate usa esta mesma regra.
+function wrapperDeepseekLiberado(efetivo, fallbacks) {
+  return efetivo === 'deepseek' || (Array.isArray(fallbacks) && fallbacks.includes('deepseek'));
+}
+
 function decidirBash(comando, efetivo, estado = {}) {
   const invocacoes = analisarInvocacoes(comando);
   if (invocacoes.length === 0) return null;
 
   // Wrapper direto de fallback exige autorização nominal, com ou sem padrão gravado:
-  // sem padrão o retorno antecipado não pode liberar a chamada.
+  // sem padrão o retorno antecipado não pode liberar a chamada. O DeepSeek é a exceção
+  // quando ele é o executor efetivo (wrapperDeepseekLiberado).
   const fallbacks = Array.isArray(estado.fallbacks) ? estado.fallbacks : [];
   for (const inv of invocacoes) {
     if ((inv.wrapper === WRAPPER_CODEX && !fallbacks.includes('codex'))
-      || (inv.wrapper === WRAPPER_DEEPSEEK && !fallbacks.includes('deepseek'))) {
+      || (inv.wrapper === WRAPPER_DEEPSEEK && !wrapperDeepseekLiberado(efetivo, fallbacks))) {
       return `wrapper direto ${inv.wrapper} negado; autorização nominal de fallback do mantenedor necessária, sem fallback automático`;
     }
   }
@@ -868,11 +886,13 @@ function padraoDaEscolha(perguntas, respostas) {
 }
 
 // Resposta à pergunta de escolha grava o padrão do chat, igual ao "use X como padrão" do prompt.
+// A escolha vale como "X como padrão": descarta o pedido avulso anterior, senão um
+// "use deepseek" antigo continuaria mandando sobre o padrão escolhido agora.
 function gravarPadraoEscolhido(entrada, home, perguntas, respostas) {
   if (!sessaoValida(entrada.session_id)) return;
   const padrao = padraoDaEscolha(perguntas, respostas);
   if (!padrao) return;
-  atualizarComTrava(caminhoEstado(home, entrada.session_id), (atual) => atualizarEstado(atual, { padrao }));
+  atualizarComTrava(caminhoEstado(home, entrada.session_id), (atual) => atualizarEstado(atual, { padrao, pedido_tarefa: null }));
 }
 
 function processarPostToolUse(entrada, home) {
@@ -914,6 +934,8 @@ module.exports = {
   interpretarPrompt,
   decidirPreToolUse,
   decidirBash,
+  wrapperDeepseekLiberado,
+  WRAPPER_DEEPSEEK,
   analisarInvocacoes,
   processarPrompt,
   processarPreToolUse,

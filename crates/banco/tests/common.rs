@@ -70,3 +70,42 @@ pub async fn count_as_app(pool: &PgPool, tabela: &str) -> i64 {
     sqlx::query("RESET ROLE").execute(&mut *conn).await.unwrap();
     total
 }
+
+// Contexto montado à mão, com assinaturas válidas para as strings dadas, sem passar pela validação do
+// Rust: serve para provar que o próprio banco recusa lista malformada (app.contexto_valido).
+pub async fn contexto_bruto(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    segredo: &[u8],
+    pessoa: i64,
+    plataforma: &str,
+    empresas: &str,
+    empresas_de_fazendas: &str,
+    fazendas: &str,
+) {
+    let txid: i64 = sqlx::query_scalar("SELECT txid_current()::bigint")
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap();
+    let assinatura = banco::assinatura(
+        segredo,
+        txid,
+        plataforma,
+        empresas,
+        empresas_de_fazendas,
+        fazendas,
+    );
+    let assinatura_pessoa = banco::assinatura_pessoa(segredo, txid, pessoa);
+    sqlx::query(
+        "SELECT set_config('app.pessoa',$1,true), set_config('app.plataforma',$2,true), set_config('app.empresas',$3,true), set_config('app.empresas_de_fazendas',$4,true), set_config('app.fazendas',$5,true), set_config('app.assinatura',$6,true), set_config('app.assinatura_pessoa',$7,true)",
+    )
+    .bind(pessoa.to_string())
+    .bind(plataforma)
+    .bind(empresas)
+    .bind(empresas_de_fazendas)
+    .bind(fazendas)
+    .bind(assinatura)
+    .bind(assinatura_pessoa)
+    .execute(&mut **tx)
+    .await
+    .unwrap();
+}

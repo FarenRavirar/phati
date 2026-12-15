@@ -1822,3 +1822,87 @@ test('tipos tem .cargo/** nos inputs (a config do cargo muda o resultado do carg
   const semCargo = inputs.filter((i) => i !== '$TURBO_ROOT$/.cargo/**');
   assert.equal(semCargo.includes('$TURBO_ROOT$/.cargo/**'), false, 'a checagem deveria pegar a ausência de .cargo/**');
 });
+
+// ---- Rust: migração, seed e pgbouncer.ini vão ao crate banco; crate sem src/lib.rs não roda doctest. ----
+
+const METADATA_BANCO = JSON.stringify({
+  packages: [
+    { name: 'dominio', manifest_path: '/x/crates/dominio/Cargo.toml', dependencies: [] },
+    { name: 'banco', manifest_path: '/x/crates/banco/Cargo.toml', dependencies: [{ name: 'dominio' }] },
+    { name: 'web', manifest_path: '/x/crates/web/Cargo.toml', dependencies: [] },
+  ],
+});
+const BASE_BANCO = {
+  ...BASE_PAR,
+  'crates/dominio/Cargo.toml': '[package]\n',
+  'crates/dominio/src/lib.rs': 'pub fn x() {}\n',
+  'crates/banco/Cargo.toml': '[package]\n',
+  'crates/banco/src/lib.rs': 'pub fn b() {}\n',
+  'crates/banco/migrations/0001_base.sql': '-- base\n',
+  'crates/banco/seed/sintetico.sql': '-- base\n',
+  'infra/rust/pgbouncer.ini': '; base\n',
+  'crates/web/Cargo.toml': '[package]\n',
+  'crates/web/src/main.rs': 'fn main() {}\n',
+};
+
+test('afetados rust: migração SQL do banco escolhe só o pacote banco, sem tipos', () => {
+  const pasta = repoAfetados(BASE_BANCO, { 'crates/banco/migrations/0001_base.sql': '-- mudou\n' });
+  const ambiente = ambienteRust(METADATA_BANCO);
+  try {
+    const r = planoRust(pasta, ambiente);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^rust: banco$/m);
+    assert.match(r.stdout, /^tipos: nao$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust: seed SQL e pgbouncer.ini escolhem o pacote banco', () => {
+  for (const arquivo of ['crates/banco/seed/sintetico.sql', 'infra/rust/pgbouncer.ini']) {
+    const pasta = repoAfetados(BASE_BANCO, { [arquivo]: 'mudou\n' });
+    const ambiente = ambienteRust(METADATA_BANCO);
+    try {
+      const r = planoRust(pasta, ambiente);
+      assert.equal(r.status, 0, `${arquivo}: ${r.stderr}`);
+      assert.match(r.stdout, /^rust: banco$/m, arquivo);
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+      fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+    }
+  }
+});
+
+test('afetados rust execução: migração do banco roda nextest, doctest (banco tem lib.rs) e clippy, sem tipos', () => {
+  const pasta = repoAfetados(BASE_BANCO, { 'crates/banco/migrations/0001_base.sql': '-- mudou\n' });
+  const ambiente = ambienteRust(METADATA_BANCO);
+  try {
+    const r = executarRust(pasta, ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = linhasLog(ambiente);
+    assert.ok(linhas.includes('cargo nextest run -p banco'), linhas.join(' | '));
+    assert.ok(linhas.includes('cargo test --doc -p banco'), linhas.join(' | '));
+    assert.ok(linhas.includes('cargo clippy --all-targets -- -D warnings'), linhas.join(' | '));
+    assert.ok(!linhas.includes('npm run tipos'), linhas.join(' | '));
+    assert.ok(!linhas.some((l) => l.includes('-p dominio') || l.includes('-p web')), linhas.join(' | '));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust execução: crate sem src/lib.rs roda nextest e não roda doctest', () => {
+  const pasta = repoAfetados(BASE_BANCO, { 'crates/web/src/main.rs': '#[cfg(test)]\nfn main() {}\n' });
+  const ambiente = ambienteRust(METADATA_BANCO);
+  try {
+    const r = executarRust(pasta, ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = linhasLog(ambiente);
+    assert.ok(linhas.includes('cargo nextest run -p web'), linhas.join(' | '));
+    assert.ok(!linhas.some((l) => l.startsWith('cargo test --doc')), linhas.join(' | '));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});

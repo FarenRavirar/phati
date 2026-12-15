@@ -73,6 +73,8 @@ pub struct RegraAutorizacao<'a> {
     pub nivel_requerido: i32,
 }
 
+// Os vínculos recebidos aqui já vêm com os descendentes de sub-área resolvidos: esta função compara só o nó
+// (a expansão fica em app.autorizado, no banco, pela CTE recursiva). Sem a expansão, a regra pura nega o filho.
 pub fn pode(pessoa: i64, acao: Acao, alvo: Alvo, autorizacoes: &[Autorizacao]) -> bool {
     autorizacoes
         .iter()
@@ -120,8 +122,9 @@ fn pode_autorizacao(
     }
     match alvo {
         Alvo::Empresa(_) => true,
+        // Como em app.autorizado: vínculo restrito a sub-área não cobre a fazenda inteira.
         Alvo::Fazenda { fazenda_id, .. } => {
-            a.fazenda_id.is_none() || a.fazenda_id == Some(fazenda_id)
+            a.sub_area_id.is_none() && (a.fazenda_id.is_none() || a.fazenda_id == Some(fazenda_id))
         }
         Alvo::SubArea {
             fazenda_id,
@@ -174,6 +177,137 @@ mod tests {
             area_informada(Some(f64::NEG_INFINITY)),
             Err(ErroArea::NaoFinita)
         );
+    }
+    fn vinculo() -> Autorizacao {
+        Autorizacao {
+            pessoa_id: 7,
+            empresa_id: 1,
+            fazenda_id: Some(2),
+            sub_area_id: None,
+            pode_ver: true,
+            pode_editar: true,
+            revogada: false,
+            inicio: true,
+            fim: false,
+        }
+    }
+    #[test]
+    fn sub_area_restrita_nao_ve_a_fazenda_inteira() {
+        let restrita = Autorizacao {
+            sub_area_id: Some(3),
+            ..vinculo()
+        };
+        assert!(!pode(
+            7,
+            Acao::Ver,
+            Alvo::Fazenda {
+                empresa_id: 1,
+                fazenda_id: 2
+            },
+            &[restrita]
+        ));
+        assert!(pode(
+            7,
+            Acao::Ver,
+            Alvo::SubArea {
+                empresa_id: 1,
+                fazenda_id: 2,
+                sub_area_id: 3
+            },
+            &[restrita]
+        ));
+    }
+    #[test]
+    fn fazenda_sem_sub_area_ve_a_fazenda_e_nao_outra() {
+        assert!(pode(
+            7,
+            Acao::Ver,
+            Alvo::Fazenda {
+                empresa_id: 1,
+                fazenda_id: 2
+            },
+            &[vinculo()]
+        ));
+        assert!(!pode(
+            7,
+            Acao::Ver,
+            Alvo::Fazenda {
+                empresa_id: 1,
+                fazenda_id: 9
+            },
+            &[vinculo()]
+        ));
+    }
+    #[test]
+    fn pode_com_regra_permite_com_categoria_nivel_e_vigencia_validas() {
+        let regra = RegraAutorizacao {
+            autorizacao: vinculo(),
+            categorias: &["pesquisa"],
+            categoria: Some("pesquisa"),
+            nivel: 2,
+            nivel_requerido: 2,
+        };
+        assert!(pode_com_regra(
+            regra,
+            7,
+            Acao::Ver,
+            Alvo::Fazenda {
+                empresa_id: 1,
+                fazenda_id: 2
+            }
+        ));
+    }
+    #[test]
+    fn pode_com_regra_nega_cada_condicao_isoladamente() {
+        let ok = RegraAutorizacao {
+            autorizacao: vinculo(),
+            categorias: &["pesquisa"],
+            categoria: Some("pesquisa"),
+            nivel: 2,
+            nivel_requerido: 2,
+        };
+        let alvo = Alvo::Fazenda {
+            empresa_id: 1,
+            fazenda_id: 2,
+        };
+        let outra_categoria = RegraAutorizacao {
+            categoria: Some("outra"),
+            ..ok
+        };
+        let nivel_baixo = RegraAutorizacao { nivel: 1, ..ok };
+        let revogada = RegraAutorizacao {
+            autorizacao: Autorizacao {
+                revogada: true,
+                ..vinculo()
+            },
+            ..ok
+        };
+        let ainda_nao_comecou = RegraAutorizacao {
+            autorizacao: Autorizacao {
+                inicio: false,
+                ..vinculo()
+            },
+            ..ok
+        };
+        let expirada = RegraAutorizacao {
+            autorizacao: Autorizacao {
+                fim: true,
+                ..vinculo()
+            },
+            ..ok
+        };
+        for (nome, regra) in [
+            ("categoria", outra_categoria),
+            ("nivel", nivel_baixo),
+            ("revogada", revogada),
+            ("inicio", ainda_nao_comecou),
+            ("fim", expirada),
+        ] {
+            assert!(
+                !pode_com_regra(regra, 7, Acao::Ver, alvo),
+                "{nome} deveria negar"
+            );
+        }
     }
     #[test]
     fn permissao_exige_acao_escopo_e_vigencia() {

@@ -9,8 +9,16 @@ fn opcoes_de_pool_tem_timeout_de_cinco_segundos() {
 
 #[tokio::test]
 async fn transacao_com_contexto_e_local() {
-    let pool = common::banco().await;
-    let segredo = common::segredo(&pool).await;
+    let preparo = common::banco().await;
+    let segredo = common::segredo(&preparo).await;
+    preparo.close().await;
+    // Pool de uma conexão: a leitura depois do COMMIT usa a mesma conexão da transação.
+    let url = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
     let mut tx = banco::transacao_com_contexto(&pool, 30, "", "10", "10", "20", &segredo)
         .await
         .unwrap();
@@ -26,11 +34,13 @@ async fn transacao_com_contexto_e_local() {
         .unwrap();
     assert_eq!(argumento, 42);
     tx.commit().await.unwrap();
-    let limpo: Option<String> = sqlx::query_scalar("SELECT current_setting('app.pessoa', true)")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(limpo, None);
+    let limpo: bool =
+        sqlx::query_scalar("SELECT NULLIF(current_setting('app.pessoa', true), '') IS NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(limpo, "app.pessoa vazou para fora da transação");
+    pool.close().await;
 }
 
 #[tokio::test]
@@ -60,4 +70,7 @@ fn pool_e_pgbouncer_usam_um_unico_molde_de_configuracao() {
     assert!(config.contains("max_prepared_statements = 200"));
     assert!(config.contains("ignore_startup_parameters = extra_float_digits"));
     assert_eq!(banco::REQUEST_TIMEOUT_SECS, 30);
+    // pgbouncer não tem tcp_connect_timeout: o tempo de conexão ao servidor é server_connect_timeout.
+    assert!(!config.contains("tcp_connect_timeout"));
+    assert!(config.contains("server_connect_timeout = 5"));
 }

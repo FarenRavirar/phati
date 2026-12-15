@@ -135,18 +135,19 @@ function caminhosExcluidos(raiz) {
 // Mudança na árvore fora do stage: rastreada modificada ou arquivo novo não rastreado (sem ignorado pelo
 // .gitignore). Não vazia: o commit deixaria algo de fora. Caminho excluído pelo mantenedor não conta, desde que
 // não esteja no stage: se estiver, conta como qualquer outro.
+// Saída com -z (NUL): sem ela o git põe o nome acentuado entre aspas com escape octal e a comparação com a
+// exclusão (nome literal) não casa.
 function mudancaForaDoStage(raiz) {
-  const r = git(raiz, ['diff', '--name-only', '--no-ext-diff']);
+  const r = git(raiz, ['diff', '--name-only', '-z', '--no-ext-diff']);
   if (r.status !== 0) return { erro: 'git diff falhou' };
-  const novos = git(raiz, ['ls-files', '--others', '--exclude-standard']);
+  const novos = git(raiz, ['ls-files', '--others', '--exclude-standard', '-z']);
   if (novos.status !== 0) return { erro: 'git ls-files falhou' };
-  const staged = git(raiz, ['diff', '--cached', '--name-only', '--no-ext-diff']);
+  const staged = git(raiz, ['diff', '--cached', '--name-only', '-z', '--no-ext-diff']);
   if (staged.status !== 0) return { erro: 'git diff --cached falhou' };
   const excluidos = caminhosExcluidos(raiz);
-  const noStage = new Set(staged.out.toString('utf8').split('\n').filter(Boolean));
-  const pendentes = [...r.out.toString('utf8').split('\n'), ...novos.out.toString('utf8').split('\n')]
-    .filter(Boolean)
-    .filter((p) => !(excluidos.has(p) && !noStage.has(p)));
+  const lista = (saida) => saida.toString('utf8').split('\0').filter(Boolean);
+  const noStage = new Set(lista(staged.out));
+  const pendentes = [...lista(r.out), ...lista(novos.out)].filter((p) => !(excluidos.has(p) && !noStage.has(p)));
   return { existe: pendentes.length > 0 };
 }
 

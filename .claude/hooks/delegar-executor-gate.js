@@ -41,6 +41,7 @@ const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const {
   sessaoValida, caminhoEstado, lerEstado, chamadaDoExecutor, WRAPPER_GEMINI,
+  wrapperDeepseekLiberado,
 } = require(path.join(__dirname, 'executor-padrao-gate.js'));
 const { MARCA_BOT_B } = require(path.join(__dirname, 'adaptador-executor.js'));
 const { percorrer, desmontarGit, segmentos } = require(path.join(__dirname, 'shell-analise.js'));
@@ -66,15 +67,22 @@ function vemDoExecutor() {
   return process.env[MARCA_EXECUTOR] === '1';
 }
 
-// Executor efetivo do chat (pedido da tarefa ou padrão) quando ele é externo
-// (deepseek/codex). Sem estado, estado inválido, session_id hostil ou haiku:
-// null, e a mensagem cita os dois wrappers.
+// Executor efetivo do chat (pedido da tarefa ou padrão) quando a mensagem sabe apontar
+// o caminho dele: externo (deepseek/luna/gemini) ou haiku (Agent executor). Sem estado,
+// estado inválido ou session_id hostil: null, e a mensagem cita os wrappers do Hermes.
 function executorDoChat(entrada, home) {
   if (!entrada || !sessaoValida(entrada.session_id)) return null;
   const base = home || process.env.HOME || os.homedir();
   const estado = lerEstado(caminhoEstado(base, entrada.session_id));
   const efetivo = estado.pedido_tarefa || estado.padrao;
-  return EXTERNOS.has(efetivo) ? efetivo : null;
+  return EXTERNOS.has(efetivo) || efetivo === 'haiku' ? efetivo : null;
+}
+
+// Instrução de delegação ao executor do chat, no formato que ele aceita.
+function instrucaoDelegar(executor, dir) {
+  if (executor === 'haiku') return 'Agent subagent_type=executor (Haiku)';
+  if (executor) return `${chamadaDoExecutor(executor)} ${dir} '<tarefa>' (sem timeout)`;
+  return `phati-executor-hermes --luna ${dir} '<tarefa>' (sem timeout) (ou phati-executor-hermes --deepseek ${dir} '<tarefa>' (sem timeout), ou phati-executor-gemini ph|tati ${dir} '<tarefa>' (sem timeout))`;
 }
 
 function ehScratchpad(alvo) {
@@ -87,14 +95,11 @@ function ehScratchpad(alvo) {
 
 function mensagem(entrada, home, ferramenta, alvo, comando) {
   const dir = (entrada && entrada.cwd) || process.env.CLAUDE_PROJECT_DIR || '/caminho/do/repositorio';
-  const executor = executorDoChat(entrada, home);
-  const wrapper = executor
-    ? chamadaDoExecutor(executor)
-    : 'phati-executor-hermes --luna (ou phati-executor-hermes --deepseek, ou phati-executor-gemini ph|tati)';
+  const instrucao = instrucaoDelegar(executorDoChat(entrada, home), dir);
   const alvoTxt = alvo ? ` (${String(alvo).split(path.sep).join('/')})` : '';
   const cmdTxt = comando ? ` Comando negado: ${comando}` : '';
   return `[delegar-executor-gate] ${ferramenta}${alvoTxt} na sessão principal.${cmdTxt} `
-    + `Delegue ao executor do chat: ${wrapper} ${dir} '<tarefa>' (sem timeout). `
+    + `Delegue ao executor do chat: ${instrucao}. `
     + 'A sessão principal só planeja, lê pela lista estrita e confere a saída.';
 }
 
@@ -270,7 +275,10 @@ function decidir(entrada, raiz, home) {
       ? lerEstado(caminhoEstado(home || process.env.HOME || os.homedir(), entrada.session_id))
       : {};
     const fallbacks = Array.isArray(estado.fallbacks) ? estado.fallbacks : [];
-    if (bashPermitido(comando, { botB: vemDoBotB(), fallbacks })) return null;
+    // DeepSeek é executor efetivo do chat: o wrapper direto dele passa sem fallback.
+    const efetivo = estado.pedido_tarefa || estado.padrao || null;
+    const liberados = wrapperDeepseekLiberado(efetivo, fallbacks) ? [...fallbacks, 'deepseek'] : fallbacks;
+    if (bashPermitido(comando, { botB: vemDoBotB(), fallbacks: liberados })) return null;
     return mensagem(entrada, home, 'Bash', null, comando);
   }
 

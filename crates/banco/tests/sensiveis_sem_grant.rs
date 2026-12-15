@@ -6,7 +6,7 @@ async fn app_de_outra_empresa_nao_le(sql: &'static str) {
     let pool = common::banco().await;
     common::inserir_catalogo(&pool).await;
     let segredo = common::segredo(&pool).await;
-    let mut tx = banco::transacao_com_contexto(&pool, 30, "", "999", "999:20", "20", &segredo)
+    let mut tx = banco::transacao_com_contexto(&pool, 30, "", "999", "999", "20", &segredo)
         .await
         .unwrap();
     sqlx::query("SET LOCAL ROLE app")
@@ -14,7 +14,10 @@ async fn app_de_outra_empresa_nao_le(sql: &'static str) {
         .await
         .unwrap();
     let lida: Result<i64, sqlx::Error> = sqlx::query_scalar(sql).fetch_one(&mut *tx).await;
-    assert!(lida.is_err(), "papel app de outra empresa leu tabela sensível: {lida:?}");
+    assert!(
+        lida.is_err(),
+        "papel app de outra empresa leu tabela sensível: {lida:?}"
+    );
 }
 
 #[tokio::test]
@@ -35,4 +38,21 @@ async fn app_de_outra_empresa_nao_le_cargo_permissao() {
 #[tokio::test]
 async fn app_de_outra_empresa_nao_le_concessao_categoria() {
     app_de_outra_empresa_nao_le("SELECT count(*) FROM app.concessao_categoria").await;
+}
+
+// O papel app só lê tabelas e executa funções: nenhuma sequência do schema app é usável por ele.
+// CASE: has_sequence_privilege só para relkind 'S' (medido: a ordem do WHERE não garante, e tipo não é sequência).
+#[tokio::test]
+async fn app_nao_tem_uso_de_sequencias() {
+    let pool = common::banco().await;
+    let sequencias: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'app' AND c.relkind = 'S'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(sequencias > 0, "controle: o schema app tem sequências");
+    let com_uso: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'app' AND c.relkind = 'S' AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege('app', c.oid, 'USAGE') END")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(com_uso, 0, "papel app tem USAGE em sequência do schema app");
 }

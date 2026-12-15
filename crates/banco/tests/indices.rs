@@ -31,4 +31,15 @@ async fn cada_indice_de_escopo_fk_e_auditoria_existe() {
         .unwrap();
         assert!(existe, "índice ausente: {nome}");
     }
+    // O nome não basta: a definição do índice geométrico é gist sobre feicao.geometria.
+    let definicao: String = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname='app' AND indexname='feicao_geometria_idx'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        definicao.contains("ON app.feicao USING gist (geometria)"),
+        "definição inesperada: {definicao}"
+    );
 }

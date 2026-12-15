@@ -10,7 +10,7 @@ INSERT INTO app.concessao (id,pessoa_id,empresa_id,fazenda_id,sub_area_id,cargo_
 INSERT INTO app.camada (id,empresa_id,fazenda_id,nome) VALUES (1,1,1,'Camada Sintetica Um'),(2,1,2,'Camada Sintetica Dois') ON CONFLICT DO NOTHING;
 INSERT INTO app.versao_camada (id,empresa_id,fazenda_id,camada_id,vigente) VALUES (1,1,1,1,true),(2,1,2,2,true) ON CONFLICT DO NOTHING;
 INSERT INTO app.feicao (id,empresa_id,fazenda_id,sub_area_id,versao_id,geometria) VALUES (1,1,1,1,1,ST_GeomFromText('POINT(-47 -15)',4326)),(2,1,2,3,2,ST_GeomFromText('POINT(-48 -16)',4326)) ON CONFLICT DO NOTHING;
-INSERT INTO app.valor_atributo (id,empresa_id,fazenda_id,sub_area_id,feicao_id,chave,valor,origem,unidade,fonte,data_referencia,metodo) VALUES (1,1,1,1,1,'area','12.5','medicao','ha','Fonte sintetica',CURRENT_DATE,'campo'),(2,1,2,3,2,'area',NULL,'estimativa','ha','Fonte sintetica',CURRENT_DATE,'modelo') ON CONFLICT DO NOTHING;
+INSERT INTO app.valor_atributo (id,empresa_id,fazenda_id,sub_area_id,feicao_id,chave,valor,origem,unidade,fonte,data_referencia,metodo) VALUES (1,1,1,1,1,'area','12.5','medicao','ha','Fonte sintetica',CURRENT_DATE,'campo'),(2,1,2,3,2,'area',NULL,'estimativa','ha','Fonte sintetica',CURRENT_DATE,'modelo'),(3,1,1,1,1,'area','0','medicao','ha','Fonte sintetica',CURRENT_DATE,'campo') ON CONFLICT DO NOTHING;
 SELECT setval(pg_get_serial_sequence('app.empresa','id'), (SELECT max(id) FROM app.empresa));
 SELECT setval(pg_get_serial_sequence('app.fazenda','id'), (SELECT max(id) FROM app.fazenda));
 SELECT setval(pg_get_serial_sequence('app.sub_area','id'), (SELECT max(id) FROM app.sub_area));

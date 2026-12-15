@@ -332,15 +332,46 @@ test('estado deepseek cita phati-executor-deepseek', () => {
   const entrada = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: 'sessao-ok' };
   const motivo = decidir(entrada, RAIZ, home);
   assert.ok(motivo, 'deveria negar');
-  assert.match(motivo, /Delegue ao executor do chat: phati-executor-hermes --deepseek/);
-  assert.doesNotMatch(motivo, /phati-executor-codex/);
+  assert.match(motivo, /Delegue ao executor do chat: phati-executor-deepseek \/projeto/);
+  assert.doesNotMatch(motivo, /phati-executor-hermes|phati-executor-codex/);
 });
 
 test('pedido de tarefa deepseek também cita o wrapper', () => {
   const home = homeTemp();
   gravarEstado(home, 'sessao-ok', { padrao: 'haiku', pedido_tarefa: 'deepseek' });
   const entrada = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: 'sessao-ok' };
-  assert.match(decidir(entrada, RAIZ, home), /phati-executor-hermes --deepseek/);
+  assert.match(decidir(entrada, RAIZ, home), /phati-executor-deepseek \/projeto/);
+});
+
+test('estado haiku cita o Agent executor, não um wrapper do Hermes', () => {
+  const home = homeTemp();
+  gravarEstado(home, 'sessao-ok', { padrao: 'haiku', pedido_tarefa: null });
+  const entrada = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: 'sessao-ok' };
+  const motivo = decidir(entrada, RAIZ, home);
+  assert.match(motivo, /Agent subagent_type=executor \(Haiku\)/);
+  assert.doesNotMatch(motivo, /phati-executor-hermes/);
+});
+
+test('wrapper direto do DeepSeek passa na sessão principal quando o executor do chat é deepseek', () => {
+  const home = homeTemp();
+  gravarEstado(home, 'sessao-ok', { padrao: 'haiku', pedido_tarefa: 'deepseek' });
+  const entrada = { ...bash("phati-executor-deepseek /projeto 'tarefa'"), session_id: 'sessao-ok' };
+  assert.equal(decidir(entrada, RAIZ, home), null, 'pedido deepseek libera o wrapper direto');
+
+  gravarEstado(home, 'sessao-ok', { padrao: 'luna', pedido_tarefa: null });
+  assert.ok(decidir(entrada, RAIZ, home), 'executor luna sem autorização de fallback nega');
+
+  gravarEstado(home, 'sessao-ok', { padrao: 'luna', pedido_tarefa: null, fallbacks: ['deepseek'] });
+  assert.equal(decidir(entrada, RAIZ, home), null, 'autorização de fallback do DeepSeek ainda libera');
+});
+
+test('wrapper direto do DeepSeek com redirecionamento segue negado, com a mensagem do executor do chat', () => {
+  const home = homeTemp();
+  gravarEstado(home, 'sessao-ok', { padrao: 'deepseek', pedido_tarefa: null });
+  const entrada = { ...bash("phati-executor-deepseek /projeto 'tarefa' > /tmp/x"), session_id: 'sessao-ok' };
+  const motivo = decidir(entrada, RAIZ, home);
+  assert.ok(motivo, 'redirecionamento não entra na lista de permissão');
+  assert.match(motivo, /phati-executor-deepseek \/projeto/);
 });
 
 test('sem estado cita os wrappers do Hermes, não os diretos de fallback', () => {

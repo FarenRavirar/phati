@@ -21,6 +21,8 @@ pub enum ErroBanco {
     AssinaturaInvalida,
     #[error("ambiente sintético e dados sintéticos exigidos")]
     AmbienteSinteticoAusente,
+    #[error("contexto de acesso inválido")]
+    ContextoInvalido,
     #[error("conexão excedeu o tempo limite")]
     ConexaoTimeout,
     #[error(transparent)]
@@ -73,6 +75,35 @@ pub async fn migrar(pool: &PgPool) -> Result<(), ErroBanco> {
     Ok(())
 }
 
+// Formato das listas que o banco aceita (app.contexto_valido): vazia (ausência de IDs) ou IDs decimais separados por vírgula,
+// cada um dentro de i64. Conferido aqui antes de abrir a transação: contexto malformado não vira transação.
+pub fn validar_contexto(
+    pessoa: i64,
+    plataforma: &str,
+    empresas: &str,
+    empresas_de_fazendas: &str,
+    fazendas: &str,
+) -> Result<(), ErroBanco> {
+    let lista_valida = |s: &str| {
+        s.is_empty()
+            || s.split(',').all(|id| {
+                !id.is_empty()
+                    && id.bytes().all(|b| b.is_ascii_digit())
+                    && id.parse::<i64>().is_ok()
+            })
+    };
+    let valido = pessoa >= 0
+        && matches!(plataforma, "" | "1")
+        && lista_valida(empresas)
+        && lista_valida(empresas_de_fazendas)
+        && lista_valida(fazendas);
+    if valido {
+        Ok(())
+    } else {
+        Err(ErroBanco::ContextoInvalido)
+    }
+}
+
 pub async fn transacao_com_contexto<'a>(
     pool: &'a PgPool,
     pessoa: i64,
@@ -82,6 +113,7 @@ pub async fn transacao_com_contexto<'a>(
     fazendas: &str,
     secret: &[u8],
 ) -> Result<Transaction<'a, Postgres>, ErroBanco> {
+    validar_contexto(pessoa, plataforma, empresas, empresas_de_fazendas, fazendas)?;
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT set_config('lock_timeout', $1, true)")
         .bind(format!("{LOCK_TIMEOUT_MS}ms"))
@@ -181,16 +213,14 @@ pub fn url_do_seed(
     url.map(str::to_owned).ok_or(ErroBanco::UrlAusente)
 }
 
-pub fn seed_database_url() -> Result<String, ErroBanco> {
-    url_do_seed(
-        std::env::var("PHATI_AMBIENTE").ok().as_deref(),
-        std::env::var("PHATI_DADOS").ok().as_deref(),
-        std::env::var("PHATI_TEST_DATABASE_URL").ok().as_deref(),
-    )
-}
-
-pub async fn executar_seed(url: &str) -> Result<(), ErroBanco> {
-    let pool = conectar(url).await?;
+// A trava roda antes de qualquer conexão: ambiente ou dados errados não conectam nem migram.
+pub async fn executar_seed(
+    ambiente: Option<&str>,
+    dados: Option<&str>,
+    url: Option<&str>,
+) -> Result<(), ErroBanco> {
+    let url = url_do_seed(ambiente, dados, url)?;
+    let pool = conectar(&url).await?;
     migrar(&pool).await?;
     let mut tx = pool.begin().await?;
     for consulta in include_str!("../seed/sintetico.sql").split(';') {

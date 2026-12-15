@@ -5,10 +5,15 @@ use axum::{Router, routing::get};
 pub fn app() -> Router {
     Router::new().route("/saude", get(|| async { "ok" }))
 }
+// Serve num listener já aberto: o teste sobe na porta 0 pelo mesmo caminho de produção.
+pub async fn servir(listener: tokio::net::TcpListener) -> std::io::Result<()> {
+    axum::serve(listener, app()).await
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
-    axum::serve(listener, app()).await?;
+    servir(listener).await?;
     Ok(())
 }
 #[cfg(test)]
@@ -18,11 +23,49 @@ mod tests {
         body::Body,
         http::{Request, StatusCode},
     };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tower::ServiceExt;
+
+    // HTTP/1.1 escrito à mão, sem cliente novo: a resposta inteira até o fechamento da conexão.
+    async fn requisitar(porta: u16, caminho: &str) -> String {
+        let mut conexao = tokio::net::TcpStream::connect(("127.0.0.1", porta))
+            .await
+            .unwrap();
+        conexao
+            .write_all(
+                format!("GET {caminho} HTTP/1.1\r\nHost: teste\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut resposta = Vec::new();
+        conexao.read_to_end(&mut resposta).await.unwrap();
+        String::from_utf8_lossy(&resposta).into_owned()
+    }
+
+    #[tokio::test]
+    async fn servidor_real_responde_saude_e_nega_rota_removida() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let porta = listener.local_addr().unwrap().port();
+        let servidor = tokio::spawn(servir(listener));
+        let saude = requisitar(porta, "/saude").await;
+        assert!(saude.starts_with("HTTP/1.1 200"), "{saude}");
+        assert!(saude.ends_with("ok"), "{saude}");
+        let fazendas = requisitar(porta, "/fazendas").await;
+        assert!(fazendas.starts_with("HTTP/1.1 404"), "{fazendas}");
+        servidor.abort();
+    }
     #[tokio::test]
     async fn saude_responde_ok() {
         let r = app()
-            .oneshot(Request::builder().uri("/saude").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/saude")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(r.status(), StatusCode::OK);

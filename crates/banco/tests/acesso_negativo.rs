@@ -5,19 +5,38 @@ async fn outra_empresa_e_sem_concessao_nao_veem_linhas() {
     let pool = common::banco().await;
     common::inserir_catalogo(&pool).await;
     let segredo = common::segredo(&pool).await;
-    let mut tx = banco::transacao_com_contexto(&pool, 30, "", "999", "999:20", "20", &segredo)
+    // Controle: com a empresa 10 no contexto, a pessoa 30 vê a camada 70.
+    let mut tx = banco::transacao_com_contexto(&pool, 30, "", "10", "10", "20", &segredo)
         .await
         .unwrap();
     sqlx::query("SET LOCAL ROLE app")
         .execute(&mut *tx)
         .await
         .unwrap();
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM app.camada")
+    let controle: i64 = sqlx::query_scalar("SELECT count(*) FROM app.camada WHERE id = 70")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        controle, 1,
+        "controle positivo: a pessoa 30 deveria ver a camada 70"
+    );
+    tx.rollback().await.unwrap();
+    // Mesma pessoa e mesmas fazendas; só a lista de empresas muda para uma sem concessão.
+    let mut tx = banco::transacao_com_contexto(&pool, 30, "", "999", "10", "20", &segredo)
+        .await
+        .unwrap();
+    sqlx::query("SET LOCAL ROLE app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM app.camada WHERE id = 70")
         .fetch_one(&mut *tx)
         .await
         .unwrap();
     assert_eq!(total, 0);
     tx.rollback().await.unwrap();
+    // Pessoa sem identidade no contexto: nada visível.
     let mut tx = banco::transacao_com_contexto(&pool, 999, "", "10", "10", "20", &segredo)
         .await
         .unwrap();

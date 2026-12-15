@@ -1,5 +1,20 @@
 mod common;
 
+async fn confirmar_concessao_161(pool: &sqlx::PgPool) {
+    // Confere a concessão esperada (não só que o insert foi ignorado por conflito de id).
+    let esperada: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app.concessao
+         WHERE id = 161 AND pessoa_id = 31 AND empresa_id = 10 AND fazenda_id = 20 AND sub_area_id = 100",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        esperada, 1,
+        "concessão 161 da pessoa 31 no nó 100 não está no banco"
+    );
+}
+
 #[tokio::test]
 async fn concessao_de_no_cobre_so_no_e_descendentes() {
     let pool = common::banco().await;
@@ -19,11 +34,12 @@ async fn concessao_de_no_cobre_so_no_e_descendentes() {
         .unwrap();
     sqlx::query(
         "INSERT INTO app.concessao (id,pessoa_id,empresa_id,fazenda_id,sub_area_id,cargo_id)
-         VALUES (61,31,10,20,100,40) ON CONFLICT DO NOTHING",
+         VALUES (161,31,10,20,100,40) ON CONFLICT DO NOTHING",
     )
     .execute(&pool)
     .await
     .unwrap();
+    confirmar_concessao_161(&pool).await;
 
     let segredo = common::segredo(&pool).await;
     let mut tx = banco::transacao_com_contexto(&pool, 31, "", "10", "10", "20", &segredo)
