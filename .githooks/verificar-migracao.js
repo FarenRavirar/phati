@@ -16,6 +16,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { conferirDeploy, shaDeployado } = require('../.claude/hooks/lembrete-migracao.js');
 
 const MIGRACAO = /^servidor\/[^/]+\/migrations\/[0-9][^/]*\.py$/;
 const MIGRACAO_SQL = /^crates\/[^/]+\/migrations\/[^/]+\.sql$/;
@@ -259,6 +260,24 @@ function existeRef(raiz, ref) {
   }
 }
 
+// Uma execução consulta o GitHub uma vez. A ausência do caminho no SHA do deploy é a única prova conclusiva
+// que permite editar SQL aditivo ainda não aplicado; falha de consulta, SHA ausente ou caminho presente bloqueiam.
+function provaSqlNaoAplicado(raiz, arquivos) {
+  let consultado = false;
+  let sha = null;
+  const shaUmaVez = (rodar) => {
+    if (!consultado) {
+      consultado = true;
+      sha = shaDeployado(rodar);
+    }
+    return sha;
+  };
+  return arquivos.map((arquivo) => ({
+    arquivo,
+    estado: conferirDeploy(arquivo, { raiz, shaDeployado: shaUmaVez }),
+  }));
+}
+
 // Copia para um diretório temporário só as migrações `alvos`, como estão no índice, e roda o verificador sobre elas.
 function verificarNoIndice(raiz, alvos, python) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-migracoes-'));
@@ -295,10 +314,11 @@ function principal(python = 'python3', base = null) {
       ? listar(raiz, ['diff', '--cached', '--merge-base', baseMesclada, '--name-only', '--no-renames', `--diff-filter=${filtro}`, '-z'])
       : listar(raiz, ['diff', '--cached', '--name-only', '--no-renames', `--diff-filter=${filtro}`, '-z']));
   const alterados = diferenca('AM');
-  const imutaveisSql = [...diferenca('M'), ...diferenca('D')].filter((c) => MIGRACAO_SQL.test(c.replace(/\\/g, '/')));
-  if (imutaveisSql.length > 0) {
-    process.stderr.write('COMMIT BLOQUEADO: migração SQL já existente foi modificada, apagada ou renomeada. Migração do sqlx aplicada é imutável: crie outra migração no lugar (AGENTS.md §Código).\n');
-    for (const arquivo of imutaveisSql) process.stderr.write(`  ${arquivo}\n`);
+  const sqlModificado = diferenca('M').filter((c) => MIGRACAO_SQL.test(c.replace(/\\/g, '/')));
+  const sqlApagado = diferenca('D').filter((c) => MIGRACAO_SQL.test(c.replace(/\\/g, '/')));
+  if (sqlApagado.length > 0) {
+    process.stderr.write('COMMIT BLOQUEADO: migração SQL foi apagada ou renomeada. Migração do sqlx aplicada é imutável: não apague nem renomeie a migração (AGENTS.md §Código).\n');
+    for (const arquivo of sqlApagado) process.stderr.write(`  ${arquivo}\n`);
     return 1;
   }
   const prefixo = base ? 'HEAD:' : ':';
@@ -312,6 +332,17 @@ function principal(python = 'python3', base = null) {
       process.stderr.write(`  ${r.arquivo}: ${r.achados.map(({ nome, linha }) => `${nome} (linha ${linha})`).join(', ')}\n`);
     }
     return 1;
+  }
+  if (sqlModificado.length > 0) {
+    const provas = provaSqlNaoAplicado(raiz, sqlModificado);
+    const bloqueios = provas.filter(({ estado }) => estado.estado !== 'nao_deployada');
+    if (bloqueios.length > 0) {
+      process.stderr.write('COMMIT BLOQUEADO: edição de migração SQL sem prova conclusiva de ausência no deploy efetivo. SQL potencialmente aplicado ou estado indeterminado é imutável.\n');
+      for (const { arquivo, estado } of bloqueios) {
+        process.stderr.write(`  ${arquivo}: ${estado.estado}${estado.motivo ? ` (${estado.motivo})` : ''}\n`);
+      }
+      return 1;
+    }
   }
   if (base) return 0;
   const migracoes = alterados.filter(ehMigracao);
@@ -335,4 +366,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { ehMigracao, decidir, principal, achadosSql, achadosSqlComLinha, MIGRACAO_SQL };
+module.exports = { ehMigracao, decidir, principal, achadosSql, achadosSqlComLinha, MIGRACAO_SQL, provaSqlNaoAplicado };

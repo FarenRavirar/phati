@@ -34,6 +34,31 @@ pub fn area_informada(valor: Option<f64>) -> Result<Area, ErroArea> {
     Ok(Area(valor))
 }
 
+/// Normaliza e valida CPF sem aceitar pontuação parcial ou dígitos repetidos.
+pub fn cpf_normalizado(valor: &str) -> Option<String> {
+    let cpf: String = valor.chars().filter(|c| c.is_ascii_digit()).collect();
+    if cpf.len() != 11 || cpf.chars().all(|c| c == cpf.chars().next().unwrap()) {
+        return None;
+    }
+    let digitos: Vec<u32> = cpf.bytes().map(|b| u32::from(b - b'0')).collect();
+    let primeiro: u32 = digitos[..9]
+        .iter()
+        .enumerate()
+        .map(|(i, d)| d * (10 - i as u32))
+        .sum();
+    let esperado1 = (primeiro * 10 % 11) % 10;
+    if esperado1 != digitos[9] {
+        return None;
+    }
+    let segundo: u32 = digitos[..10]
+        .iter()
+        .enumerate()
+        .map(|(i, d)| d * (11 - i as u32))
+        .sum();
+    let esperado2 = (segundo * 10 % 11) % 10;
+    (esperado2 == digitos[10]).then_some(cpf)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Acao {
     Ver,
@@ -180,6 +205,21 @@ mod tests {
             area_informada(Some(f64::NEG_INFINITY)),
             Err(ErroArea::NaoFinita)
         );
+    }
+
+    #[test]
+    fn cpf_valido_normaliza_com_pontuacao() {
+        assert_eq!(
+            cpf_normalizado("529.982.247-25"),
+            Some("52998224725".into())
+        );
+    }
+
+    #[test]
+    fn cpf_invalido_recusa_digitos_e_verificadores() {
+        assert_eq!(cpf_normalizado("111.111.111-11"), None);
+        assert_eq!(cpf_normalizado("52998224724"), None);
+        assert_eq!(cpf_normalizado("5299822472"), None);
     }
     fn vinculo() -> Autorizacao {
         Autorizacao {

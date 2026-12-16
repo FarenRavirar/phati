@@ -110,6 +110,10 @@ while IFS= read -r arq; do
         if [[ "$par" == servidor/* ]]; then py+=("${par#servidor/}"); else js+=("$par"); fi
       done
       continue ;;
+    scripts/codex-hooks.json)
+      codigo=1
+      [[ -f "$RAIZ/.claude/hooks/codex-userpromptsubmit.test.js" ]] && js+=(".claude/hooks/codex-userpromptsubmit.test.js")
+      continue ;;
     .gitignore | package.json | turbo.json | .sonarcloud.properties)
       codigo=1
       [[ -f "$RAIZ/scripts/turbo.test.js" ]] && js+=("scripts/turbo.test.js")

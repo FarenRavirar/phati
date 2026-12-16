@@ -1,0 +1,29 @@
+mod common;
+
+use web::login::{AcaoAuditoria, registrar_auditoria};
+
+#[tokio::test]
+async fn auditoria_e_contador_desfazem_juntos_no_rollback_e_allowlist_reprova_chave_extra() {
+    let (pool, base, nome) = common::banco_isolado().await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE app.pessoa SET falhas_login=5 WHERE id=7")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    registrar_auditoria(&mut tx, Some(7), AcaoAuditoria::ContaBloqueada, Some(30))
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    let falhas: i32 = sqlx::query_scalar("SELECT falhas_login FROM app.pessoa WHERE id=7")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let eventos: i64 = sqlx::query_scalar("SELECT count(*) FROM app.evento_auditoria")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!((falhas, eventos), (0, 0));
+    let erro = sqlx::query("INSERT INTO app.evento_auditoria (pessoa_id, acao, detalhe) VALUES (7, 'conta_bloqueada', '{\"segundos\":30,\"cpf\":\"52998224725\"}')").execute(&pool).await;
+    assert!(erro.is_err());
+    common::limpar(&base, &nome).await;
+}

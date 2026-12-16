@@ -367,6 +367,24 @@ mod tests {
     }
 
     #[test]
+    fn contexto_recusa_ids_hostis_sem_consultar_catalogo() {
+        for valor in [
+            "-1",
+            "1,",
+            "1\u{0000}2",
+            "<script>alert(1)</script>",
+            "999999999999999999999999",
+        ] {
+            assert!(
+                validar_contexto(7, "", valor, "", "").is_err(),
+                "id aceito: {valor:?}"
+            );
+        }
+        assert!(validar_contexto(-1, "", "", "", "").is_err());
+        assert!(validar_contexto(7, "", "", "", "").is_ok());
+    }
+
+    #[test]
     fn hostaddr_do_ambiente_so_aceita_loopback() {
         assert!(hostaddr_ambiente_e_local(None));
         assert!(hostaddr_ambiente_e_local(Some("")));

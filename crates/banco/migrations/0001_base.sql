@@ -388,3 +388,23 @@ GRANT EXECUTE ON FUNCTION app.contexto() TO app;
 GRANT EXECUTE ON FUNCTION app.identidade_valida(bigint) TO app;
 GRANT EXECUTE ON FUNCTION app.vinculos_da_pessoa(bigint,timestamptz) TO app;
 GRANT EXECUTE ON FUNCTION app.autorizado(bigint,bigint,bigint,text,text,integer) TO app;
+
+ALTER TABLE app.pessoa
+    ADD COLUMN falhas_login integer NOT NULL DEFAULT 0 CHECK (falhas_login >= 0),
+    ADD COLUMN bloqueado_ate timestamptz;
+
+CREATE SCHEMA IF NOT EXISTS tower_sessions;
+CREATE TABLE tower_sessions.session (
+    id text PRIMARY KEY NOT NULL,
+    data bytea NOT NULL,
+    expiry_date timestamptz NOT NULL
+);
+
+ALTER TABLE tower_sessions.session OWNER TO phati_migracao;
+REVOKE ALL ON SCHEMA tower_sessions FROM PUBLIC;
+GRANT USAGE ON SCHEMA tower_sessions TO app;
+REVOKE ALL ON TABLE tower_sessions.session FROM PUBLIC, app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE tower_sessions.session TO app;
+
+GRANT SELECT, UPDATE (falhas_login, bloqueado_ate) ON app.pessoa TO app;
+GRANT INSERT ON app.evento_auditoria TO app;

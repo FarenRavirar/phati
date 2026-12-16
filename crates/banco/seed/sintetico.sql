@@ -2,7 +2,7 @@ INSERT INTO app.rls_segredo (segredo) VALUES (gen_random_bytes(32)) ON CONFLICT 
 INSERT INTO app.empresa (id,nome) VALUES (1, 'Empresa Sintetica') ON CONFLICT DO NOTHING;
 INSERT INTO app.fazenda (id,empresa_id,nome) VALUES (1,1,'Fazenda Sintetica Um'),(2,1,'Fazenda Sintetica Dois') ON CONFLICT DO NOTHING;
 INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome) VALUES (1,1,1,NULL,'Subarea Sintetica Raiz'),(2,1,1,1,'Subarea Sintetica Filha'),(3,1,2,NULL,'Subarea Sintetica Dois') ON CONFLICT DO NOTHING;
-INSERT INTO app.pessoa (id,cpf,senha_hash) VALUES (1,'52998224725','$argon2id$v=19$m=19456,t=2,p=1$c2ludGV0aWNv$uQm1sintetico') ON CONFLICT DO NOTHING;
+INSERT INTO app.pessoa (id,cpf,senha_hash) VALUES (1,'52998224725','$argon2id$v=19$m=19456,t=2,p=1$7geYNo+Ct8ZRQsDY66gbDQ$WK7lmGH+p9Q6s+XZoWTXVoI3mJr+u9yFWabdyjypYxs') ON CONFLICT DO NOTHING;
 INSERT INTO app.cargo (id,empresa_id,nome,nivel) VALUES (1,1,'Leitura',0) ON CONFLICT DO NOTHING;
 INSERT INTO app.permissao (id,chave) VALUES (1,'ver') ON CONFLICT DO NOTHING;
 INSERT INTO app.cargo_permissao (cargo_id,permissao_id) SELECT 1,id FROM app.permissao WHERE chave='ver' ON CONFLICT DO NOTHING;

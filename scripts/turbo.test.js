@@ -1288,6 +1288,20 @@ test('afetados: .sh sem irmão nem citação recusa', () => {
   }
 });
 
+test('afetados: configuração do Codex usa o teste do hook, não cai em sem_par', () => {
+  const pasta = repoAfetados(
+    { ...BASE_PAR, 'scripts/codex-hooks.json': '{"versao":1}\n', '.claude/hooks/codex-userpromptsubmit.test.js': '// teste\n' },
+    { 'scripts/codex-hooks.json': '{"versao":2}\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: \.claude\/hooks\/codex-userpromptsubmit\.test\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
 test('afetados: template de tela sem spec recusa, porque o grafo do Playwright não o vê', () => {
   const pasta = repoAfetados(BASE_PAR, { 'servidor/projeto/templates/tela.html': '<p>x</p>\n' });
   try {

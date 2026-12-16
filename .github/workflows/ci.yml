@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   # Escopo do PR (scripts/escopo-ci.js): só filtra em pull_request; push em dev roda tudo. Sem `paths:` (check obrigatório pendente bloquearia o merge).
@@ -216,6 +217,7 @@ jobs:
         if: ${{ github.event_name == 'pull_request' && (needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false' || needs.escopo.outputs.rust != 'false') }}
         env:
           BASE: origin/${{ github.base_ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           node .githooks/verificar-par-teste.js "$BASE"
           node .githooks/verificar-migracao.js "$BASE"
