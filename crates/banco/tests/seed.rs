@@ -1,15 +1,28 @@
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
+use banco::ErroBanco;
 use sqlx::AssertSqlSafe;
 
 mod common;
 
+const CPF_SINTETICO: &str = "52998224725";
+
 async fn verificar_seed(url: String) {
-    banco::executar_seed(Some("teste"), Some("sinteticos"), Some(&url))
-        .await
-        .unwrap();
-    banco::executar_seed(Some("teste"), Some("sinteticos"), Some(&url))
-        .await
-        .unwrap();
+    banco::executar_seed(
+        Some("teste"),
+        Some("sinteticos"),
+        Some(&url),
+        Some(common::CHAVE_CPF_TESTE),
+    )
+    .await
+    .unwrap();
+    banco::executar_seed(
+        Some("teste"),
+        Some("sinteticos"),
+        Some(&url),
+        Some(common::CHAVE_CPF_TESTE),
+    )
+    .await
+    .unwrap();
     let pool = banco::conectar(&url).await.unwrap();
     let contagens: (i64, i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM app.empresa), (SELECT count(*) FROM app.fazenda), (SELECT count(*) FROM app.feicao), (SELECT count(*) FROM app.valor_atributo)",
@@ -89,15 +102,19 @@ async fn seed_grava_hash_que_valida_senha_correta_e_recusa_incorreta() {
     let url = common::url_com_banco(&base, &banco_teste);
 
     let verificacao = tokio::spawn(async move {
-        banco::executar_seed(Some("teste"), Some("sinteticos"), Some(&url))
+        banco::executar_seed(
+            Some("teste"),
+            Some("sinteticos"),
+            Some(&url),
+            Some(common::CHAVE_CPF_TESTE),
+        )
+        .await
+        .unwrap();
+        let pool = banco::conectar(&url).await.unwrap();
+        let hash: String = sqlx::query_scalar("SELECT senha_hash FROM app.pessoa WHERE id = 1")
+            .fetch_one(&pool)
             .await
             .unwrap();
-        let pool = banco::conectar(&url).await.unwrap();
-        let hash: String =
-            sqlx::query_scalar("SELECT senha_hash FROM app.pessoa WHERE cpf = '52998224725'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
         pool.close().await;
         hash
     });
@@ -128,6 +145,124 @@ async fn seed_grava_hash_que_valida_senha_correta_e_recusa_incorreta() {
         Argon2::default()
             .verify_password(b"senha-errada", &hash)
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn seed_grava_cpf_protegido_sem_cpf_em_claro_em_arquivo_ou_tabela() {
+    assert!(
+        !include_str!("../seed/sintetico.sql").contains(CPF_SINTETICO),
+        "arquivo do seed não pode conter o CPF em claro"
+    );
+    let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
+    let banco_teste = format!("phati020_seed_cpf_{}", std::process::id());
+    let admin_url = common::url_com_banco(&base, "postgres");
+    let admin = banco::conectar(&admin_url).await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    let url = common::url_com_banco(&base, &banco_teste);
+
+    let verificacao = tokio::spawn(async move {
+        banco::executar_seed(
+            Some("teste"),
+            Some("sinteticos"),
+            Some(&url),
+            Some(common::CHAVE_CPF_TESTE),
+        )
+        .await
+        .unwrap();
+        let pool = banco::conectar(&url).await.unwrap();
+        let (legado, busca, cifrado): (String, Option<String>, Option<Vec<u8>>) =
+            sqlx::query_as("SELECT cpf, cpf_busca, cpf_cifrado FROM app.pessoa WHERE id = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let chave = common::chave_teste();
+        assert_eq!(busca.unwrap(), chave.busca(CPF_SINTETICO));
+        assert_eq!(chave.decifrar(&cifrado.unwrap()).unwrap(), CPF_SINTETICO);
+        assert_ne!(legado, CPF_SINTETICO);
+        let linha: String =
+            sqlx::query_scalar("SELECT row_to_json(p)::text FROM app.pessoa p WHERE id = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            !linha.contains(CPF_SINTETICO),
+            "CPF em claro na tabela: {linha}"
+        );
+        pool.close().await;
+    });
+    let resultado = verificacao.await;
+
+    let admin = banco::conectar(&admin_url).await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {banco_teste} WITH (FORCE)"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
+    if let Err(falha) = resultado {
+        match falha.try_into_panic() {
+            Ok(panico) => std::panic::resume_unwind(panico),
+            Err(cancelada) => panic!("verificação do seed cancelada: {cancelada}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn seed_recusa_chave_cpf_ausente_malformada_ou_fora_da_canonica() {
+    const URL: &str = "postgres://u@127.0.0.1:1/phati_teste";
+    assert!(matches!(
+        banco::executar_seed(Some("teste"), Some("sinteticos"), Some(URL), None).await,
+        Err(ErroBanco::ChaveCpfAusente)
+    ));
+    for malformada in ["", "curta", "Y2hhdmUtZGUtdGVzdGU=", "nao-base64!"] {
+        assert!(
+            matches!(
+                banco::executar_seed(
+                    Some("teste"),
+                    Some("sinteticos"),
+                    Some(URL),
+                    Some(malformada)
+                )
+                .await,
+                Err(ErroBanco::ChaveCpfInvalida)
+            ),
+            "chave malformada foi aceita: {malformada:?}"
+        );
+    }
+    let base = std::process::Command::new(env!("CARGO_BIN_EXE_banco"))
+        .arg("seed")
+        .env_clear()
+        .env("PHATI_AMBIENTE", "teste")
+        .env("PHATI_DADOS", "sinteticos")
+        .env("PHATI_TEST_DATABASE_URL", URL)
+        .output()
+        .unwrap();
+    assert!(!base.status.success());
+    assert!(
+        String::from_utf8_lossy(&base.stderr).contains("ChaveCpfAusente"),
+        "stderr sem chave ausente: {}",
+        String::from_utf8_lossy(&base.stderr)
+    );
+    let malformada = std::process::Command::new(env!("CARGO_BIN_EXE_banco"))
+        .arg("seed")
+        .env_clear()
+        .env("PHATI_AMBIENTE", "teste")
+        .env("PHATI_DADOS", "sinteticos")
+        .env("PHATI_TEST_DATABASE_URL", URL)
+        .env("PHATI_CHAVE_CPF", "curta")
+        .output()
+        .unwrap();
+    assert!(!malformada.status.success());
+    assert!(
+        String::from_utf8_lossy(&malformada.stderr).contains("ChaveCpfInvalida"),
+        "stderr com chave malformada: {}",
+        String::from_utf8_lossy(&malformada.stderr)
     );
 }
 

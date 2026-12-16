@@ -1,3 +1,5 @@
+mod cpf;
+
 use dominio::Acao;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
@@ -7,7 +9,12 @@ use sqlx::{
 };
 use std::{str::FromStr, time::Duration};
 
+pub use cpf::{ChaveCpf, VARIAVEL_CHAVE_CPF, valor_legado};
+
 pub type HmacSha256 = Hmac<Sha256>;
+
+// Hash Argon2id sintético do seed (mesmo custo do login); não é segredo.
+const HASH_SENHA_SINTETICO: &str = "$argon2id$v=19$m=19456,t=2,p=1$7geYNo+Ct8ZRQsDY66gbDQ$WK7lmGH+p9Q6s+XZoWTXVoI3mJr+u9yFWabdyjypYxs";
 pub const CONNECT_TIMEOUT_SECS: u64 = 5;
 pub const ACQUIRE_TIMEOUT_SECS: u64 = 5;
 pub const REQUEST_TIMEOUT_SECS: u64 = 30;
@@ -25,12 +32,39 @@ pub enum ErroBanco {
     UrlNaoSintetica,
     #[error("contexto de acesso inválido")]
     ContextoInvalido,
+    #[error("PHATI_CHAVE_CPF ausente")]
+    ChaveCpfAusente,
+    #[error("PHATI_CHAVE_CPF fora da forma canônica base64url de 32 bytes")]
+    ChaveCpfInvalida,
+    #[error("cifra de CPF inválida")]
+    CifraCpfInvalida,
+    #[error("CPF legado inválido na coluna antiga")]
+    CpfLegadoInvalido,
+    #[error(transparent)]
+    Auditoria(#[from] dominio::auditoria::ErroAuditoria),
     #[error("conexão excedeu o tempo limite")]
     ConexaoTimeout,
     #[error(transparent)]
     Sqlx(#[from] sqlx::Error),
     #[error(transparent)]
     Migracao(#[from] sqlx::migrate::MigrateError),
+}
+
+/// Grava o evento na transação da ação, aplicando o contrato único de ações/allowlist.
+pub async fn registrar_auditoria(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa_id: Option<i64>,
+    acao: &str,
+    detalhes: serde_json::Map<String, serde_json::Value>,
+) -> Result<(), ErroBanco> {
+    let detalhe = dominio::auditoria::detalhe_filtrado(acao, detalhes)?;
+    sqlx::query("INSERT INTO app.evento_auditoria (pessoa_id, acao, detalhe) VALUES ($1, $2, $3)")
+        .bind(pessoa_id)
+        .bind(acao)
+        .bind(serde_json::Value::Object(detalhe))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 pub fn assinatura(
@@ -80,6 +114,53 @@ pub async fn migrar(pool: &PgPool) -> Result<(), ErroBanco> {
     Ok(())
 }
 
+// Migração aditiva + preenchimento das linhas legadas: o SQL não tem a chave, então a conversão
+// para cpf_busca/cpf_cifrado (HKDF + AEAD) roda em Rust na mesma partida que migra o banco.
+pub async fn migrar_com_chave(pool: &PgPool, chave: &ChaveCpf) -> Result<(), ErroBanco> {
+    migrar(pool).await?;
+    proteger_cpfs_existentes(pool, chave).await?;
+    Ok(())
+}
+
+pub async fn proteger_cpfs_existentes(pool: &PgPool, chave: &ChaveCpf) -> Result<usize, ErroBanco> {
+    type LinhaCpfPendente = (i64, String, Option<String>, Option<Vec<u8>>);
+    let mut tx = pool.begin().await?;
+    let pendentes: Vec<LinhaCpfPendente> = sqlx::query_as(
+        "SELECT id, cpf, cpf_busca, cpf_cifrado FROM app.pessoa
+         WHERE cpf_busca IS NULL OR cpf_cifrado IS NULL OR cpf <> 'removido:' || id::text
+         FOR UPDATE",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let total = pendentes.len();
+    for (id, cpf_legado, busca_atual, cifrado_atual) in pendentes {
+        let (busca, cifrado) = match (busca_atual, cifrado_atual) {
+            (Some(busca), Some(cifrado)) => (busca, cifrado),
+            (busca_atual, cifrado_atual) => {
+                let cpf =
+                    dominio::cpf_normalizado(&cpf_legado).ok_or(ErroBanco::CpfLegadoInvalido)?;
+                let busca = busca_atual.unwrap_or_else(|| chave.busca(&cpf));
+                let cifrado = match cifrado_atual {
+                    Some(cifrado) => cifrado,
+                    None => chave.cifrar(&cpf)?,
+                };
+                (busca, cifrado)
+            }
+        };
+        sqlx::query(
+            "UPDATE app.pessoa SET cpf = $1, cpf_busca = $2, cpf_cifrado = $3 WHERE id = $4",
+        )
+        .bind(valor_legado(id))
+        .bind(busca)
+        .bind(cifrado)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(total)
+}
+
 // Formato das listas que o banco aceita (app.contexto_valido): vazia (ausência de IDs) ou IDs decimais separados por vírgula,
 // cada um dentro de i64. Conferido aqui antes de abrir a transação: contexto malformado não vira transação.
 pub fn validar_contexto(
@@ -109,6 +190,18 @@ pub fn validar_contexto(
     }
 }
 
+// Um único caminho para o `lock_timeout` local (set_config(..., true)) onde há trava; sem
+// `statement_timeout` global para não cortar migração ou consulta longa legítima.
+pub async fn aplicar_lock_timeout_local(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(format!("{LOCK_TIMEOUT_MS}ms"))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 pub async fn transacao_com_contexto<'a>(
     pool: &'a PgPool,
     pessoa: i64,
@@ -120,10 +213,7 @@ pub async fn transacao_com_contexto<'a>(
 ) -> Result<Transaction<'a, Postgres>, ErroBanco> {
     validar_contexto(pessoa, plataforma, empresas, empresas_de_fazendas, fazendas)?;
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
-        .bind(format!("{LOCK_TIMEOUT_MS}ms"))
-        .execute(&mut *tx)
-        .await?;
+    aplicar_lock_timeout_local(&mut tx).await?;
     let txid: i64 = sqlx::query_scalar("SELECT txid_current()::bigint")
         .fetch_one(&mut *tx)
         .await?;
@@ -319,16 +409,50 @@ pub fn url_do_seed(
     Ok(url.to_owned())
 }
 
-// A trava roda antes de qualquer conexão: ambiente ou dados errados não conectam nem migram.
+// CPF sintético é derivado dos nove dígitos-base com os verificadores calculados; não fica
+// gravado em claro no arquivo nem no código do seed.
+fn cpf_sintetico() -> String {
+    let mut digitos = vec![5u32, 2, 9, 9, 8, 2, 2, 4, 7];
+    for tamanho in [9usize, 10] {
+        let soma: u32 = digitos[..tamanho]
+            .iter()
+            .enumerate()
+            .map(|(i, digito)| digito * (tamanho as u32 + 1 - i as u32))
+            .sum();
+        digitos.push((soma * 10 % 11) % 10);
+    }
+    digitos
+        .into_iter()
+        .map(|digito| char::from_digit(digito, 10).expect("dígito decimal"))
+        .collect()
+}
+
+// A trava roda antes de qualquer conexão: ambiente, dados, URL ou chave errados não conectam nem migram.
 pub async fn executar_seed(
     ambiente: Option<&str>,
     dados: Option<&str>,
     url: Option<&str>,
+    chave_cpf: Option<&str>,
 ) -> Result<(), ErroBanco> {
     let (_, opcoes) = opcoes_do_seed(ambiente, dados, url)?;
+    let chave = ChaveCpf::de_variavel(chave_cpf)?;
     let pool = conectar_com_opcoes(opcoes).await?;
-    migrar(&pool).await?;
+    migrar_com_chave(&pool, &chave).await?;
+    let cpf = cpf_sintetico();
+    debug_assert!(dominio::cpf_normalizado(&cpf).is_some());
+    let cpf_busca = chave.busca(&cpf);
+    let cpf_cifrado = chave.cifrar(&cpf)?;
     let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO app.pessoa (id, cpf, cpf_busca, cpf_cifrado, senha_hash)
+         VALUES (1, $1, $2, $3, $4) ON CONFLICT DO NOTHING",
+    )
+    .bind(valor_legado(1))
+    .bind(cpf_busca)
+    .bind(cpf_cifrado)
+    .bind(HASH_SENHA_SINTETICO)
+    .execute(&mut *tx)
+    .await?;
     for consulta in include_str!("../seed/sintetico.sql").split(';') {
         if !consulta.trim().is_empty() {
             sqlx::query(consulta).execute(&mut *tx).await?;

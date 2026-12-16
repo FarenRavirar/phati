@@ -1,7 +1,13 @@
 #![allow(dead_code)]
 
-use banco::migrar;
+use banco::{ChaveCpf, migrar};
 use sqlx::{PgPool, Row};
+
+pub const CHAVE_CPF_TESTE: &str = "Y2hhdmUtZGUtdGVzdGUtY2ktMzItYnl0ZXMtLS0tLS0=";
+
+pub fn chave_teste() -> ChaveCpf {
+    ChaveCpf::de_texto(CHAVE_CPF_TESTE).expect("chave de teste canônica")
+}
 
 pub async fn banco() -> PgPool {
     let url = std::env::var("PHATI_TEST_DATABASE_URL")
@@ -21,7 +27,16 @@ pub async fn banco() -> PgPool {
     .await
     .unwrap();
     sqlx::query("INSERT INTO app.fazenda (id,empresa_id,nome) VALUES (20,10,'Fazenda Sintetica') ON CONFLICT DO NOTHING").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO app.pessoa (id,cpf,senha_hash) VALUES (30,'39053344705','hash') ON CONFLICT DO NOTHING").execute(&pool).await.unwrap();
+    let chave = chave_teste();
+    let cpf_busca = chave.busca("39053344705");
+    let cpf_cifrado = chave.cifrar("39053344705").unwrap();
+    sqlx::query("INSERT INTO app.pessoa (id,cpf,cpf_busca,cpf_cifrado,senha_hash) VALUES (30,$1,$2,$3,'hash') ON CONFLICT DO NOTHING")
+        .bind(banco::valor_legado(30))
+        .bind(cpf_busca)
+        .bind(cpf_cifrado)
+        .execute(&pool)
+        .await
+        .unwrap();
     pool
 }
 

@@ -21,22 +21,60 @@ test('todo `uses:` dos workflows é fixado por SHA de 40 caracteres', () => {
   }
 });
 
-test('CodeQL: python, javascript-typescript e actions, escrita só em security-events no job', () => {
+test('CodeQL: python, javascript-typescript, actions e rust com fonte oficial, escrita só em security-events no job', () => {
   const texto = ler('.github', 'workflows', 'codeql.yml');
-  for (const linguagem of ['python', 'javascript-typescript', 'actions']) {
+  for (const linguagem of ['python', 'javascript-typescript', 'actions', 'rust']) {
     assert.match(texto, new RegExp(`^ {10}- ${linguagem}$`, 'm'), `falta ${linguagem}`);
   }
+  assert.match(
+    texto,
+    /codeql\.github\.com\/docs\/codeql-overview\/supported-languages-and-frameworks/,
+    'CodeQL Rust precisa da fonte oficial da versão consultada',
+  );
   assert.match(texto, /^permissions:\n {2}contents: read\n/m, 'permissão global só de leitura');
   assert.match(texto, /security-events: write/);
   assert.equal((texto.match(/: write/g) ?? []).length, 1, 'única permissão de escrita é security-events');
   assert.match(texto, /build-mode: none/);
 });
 
-test('Dependabot: github-actions, pip, docker e docker-compose, todos semanais', () => {
+test('Dependabot: github-actions, pip, cargo, docker e docker-compose, todos semanais', () => {
   const texto = ler('.github', 'dependabot.yml');
-  for (const ecossistema of ['github-actions', 'pip', 'docker', 'docker-compose']) {
-    assert.match(texto, new RegExp(`package-ecosystem: ${ecossistema}$`, 'm'), `falta ${ecossistema}`);
+  for (const ecossistema of ['github-actions', 'pip', 'cargo', 'docker', 'docker-compose']) {
+    assert.match(texto, new RegExp(`^  - package-ecosystem: ${ecossistema}$`, 'm'), `falta ${ecossistema}`);
   }
-  assert.equal((texto.match(/interval: weekly/g) ?? []).length, 4);
+  assert.equal((texto.match(/interval: weekly/g) ?? []).length, 5);
   assert.doesNotMatch(texto, /auto-?merge/i, 'Dependabot só abre PR; nunca mergeia');
+
+  const inicioCargo = texto.indexOf('  - package-ecosystem: cargo\n');
+  assert.ok(inicioCargo >= 0, 'bloco do cargo ausente');
+  const resto = texto.slice(inicioCargo);
+  const proximo = resto.indexOf('\n  - package-ecosystem:', 1);
+  const blocoCargo = proximo === -1 ? resto : resto.slice(0, proximo);
+  assert.match(blocoCargo, /^    directory: "\/"$/m);
+  assert.match(blocoCargo, /^      interval: weekly$/m);
+  assert.match(blocoCargo, /^      - dependencies$/m);
+  assert.match(blocoCargo, /^      - rust$/m);
+});
+
+test('Cargo.lock: todo pacote de registro tem checksum SHA-256', () => {
+  const lock = ler('Cargo.lock');
+  const pacotes = lock.split('[[package]]').slice(1);
+  assert.ok(pacotes.length > 0, 'Cargo.lock sem pacotes');
+  for (const pacote of pacotes) {
+    if (!/^source = "registry\+/m.test(pacote)) continue;
+    const nome = /^name = "([^"]+)"/m.exec(pacote)?.[1] ?? 'desconhecido';
+    assert.match(
+      pacote,
+      /^checksum = "[0-9a-f]{64}"$/m,
+      `pacote ${nome} sem checksum SHA-256`,
+    );
+  }
+});
+
+test('CI Rust: cargo deny e cargo audit seguem passos obrigatórios', () => {
+  const ci = ler('.github', 'workflows', 'ci.yml');
+  assert.match(ci, /^\s*- name: Licenças, origens e advisories \(cargo deny\)$/m);
+  assert.match(ci, /^\s*run: cargo deny check$/m);
+  assert.match(ci, /^\s*- name: Vulnerabilidades \(cargo audit\)$/m);
+  assert.match(ci, /^\s*run: cargo audit$/m);
 });

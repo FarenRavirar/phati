@@ -6,12 +6,18 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use banco::migrar;
+use banco::{ChaveCpf, migrar};
 use sqlx::AssertSqlSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tower::ServiceExt;
 
 static SEQUENCIA: AtomicU64 = AtomicU64::new(0);
+pub const CHAVE_CPF_TESTE: &str = "Y2hhdmUtZGUtdGVzdGUtY2ktMzItYnl0ZXMtLS0tLS0=";
+pub const CPF_SINTETICO: &str = "52998224725";
+
+pub fn chave_teste() -> ChaveCpf {
+    ChaveCpf::de_texto(CHAVE_CPF_TESTE).expect("chave de teste canônica")
+}
 
 pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
@@ -35,11 +41,20 @@ pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
         .hash_password(b"senha-correta")
         .unwrap()
         .to_string();
-    sqlx::query("INSERT INTO app.pessoa (id, cpf, senha_hash) VALUES (7, '52998224725', $1)")
-        .bind(hash)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let chave = chave_teste();
+    let cpf_busca = chave.busca(CPF_SINTETICO);
+    let cpf_cifrado = chave.cifrar(CPF_SINTETICO).unwrap();
+    sqlx::query(
+        "INSERT INTO app.pessoa (id, cpf, cpf_busca, cpf_cifrado, senha_hash)
+         VALUES (7, $1, $2, $3, $4)",
+    )
+    .bind(banco::valor_legado(7))
+    .bind(cpf_busca)
+    .bind(cpf_cifrado)
+    .bind(hash)
+    .execute(&pool)
+    .await
+    .unwrap();
     (pool, base, nome)
 }
 

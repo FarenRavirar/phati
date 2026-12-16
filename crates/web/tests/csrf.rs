@@ -7,17 +7,22 @@ use web::roteador;
 #[tokio::test]
 async fn mutacao_sem_token_ou_origem_e_negada() {
     let (pool, base, nome) = common::banco_isolado().await;
-    let resposta = roteador(pool.clone(), "https://exemplo.test", false)
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/sair")
-                .header(header::CONTENT_LENGTH, "0")
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let resposta = roteador(
+        pool.clone(),
+        common::chave_teste(),
+        "https://exemplo.test",
+        false,
+    )
+    .oneshot(
+        Request::builder()
+            .method("POST")
+            .uri("/sair")
+            .header(header::CONTENT_LENGTH, "0")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
     assert_eq!(resposta.status(), StatusCode::FORBIDDEN);
     common::limpar(&base, &nome).await;
     pool.close().await;
@@ -26,7 +31,12 @@ async fn mutacao_sem_token_ou_origem_e_negada() {
 #[tokio::test]
 async fn logout_exige_csrf_e_so_encerra_sessao_com_token_correto() {
     let (pool, base, nome) = common::banco_isolado().await;
-    let app = roteador(pool.clone(), "https://exemplo.test", false);
+    let app = roteador(
+        pool.clone(),
+        common::chave_teste(),
+        "https://exemplo.test",
+        false,
+    );
     let (cookie_antigo, token) = common::obter_sessao_inicial(&app).await;
     let login = common::enviar_login(&app, &cookie_antigo, &token, "%2Fpainel").await;
     assert_eq!(login.status(), StatusCode::SEE_OTHER);

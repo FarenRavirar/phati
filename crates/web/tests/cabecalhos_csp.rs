@@ -7,15 +7,20 @@ use web::roteador;
 #[tokio::test]
 async fn csp_e_nonce_chegam_na_resposta_e_no_html() {
     let (pool, base, nome) = common::banco_isolado().await;
-    let resposta = roteador(pool.clone(), "https://exemplo.test", true)
-        .oneshot(
-            Request::builder()
-                .uri("/entrar")
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let resposta = roteador(
+        pool.clone(),
+        common::chave_teste(),
+        "https://exemplo.test",
+        true,
+    )
+    .oneshot(
+        Request::builder()
+            .uri("/entrar")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
     let politica = resposta.headers()["content-security-policy"]
         .to_str()
         .unwrap()
@@ -67,7 +72,12 @@ fn nonce_do_elemento(html: &str, tag: &str) -> String {
 #[tokio::test]
 async fn proxy_controlado_redireciona_http_mas_deixa_saude_publica() {
     let (pool, base, nome) = common::banco_isolado().await;
-    let app = roteador(pool.clone(), "https://exemplo.test", true);
+    let app = roteador(
+        pool.clone(),
+        common::chave_teste(),
+        "https://exemplo.test",
+        true,
+    );
     let resposta = app
         .clone()
         .oneshot(

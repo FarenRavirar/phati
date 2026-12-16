@@ -13,7 +13,7 @@ async fn vencimento_e_reavaliado_dentro_da_mesma_transacao() {
         .unwrap();
     sqlx::query("INSERT INTO app.pessoa (id,cpf,senha_hash) VALUES ($1,$2,'hash')")
         .bind(pessoa)
-        .bind(format!("cpf-{pessoa}"))
+        .bind(format!("removido:{pessoa}"))
         .execute(&mut *tx)
         .await
         .unwrap();

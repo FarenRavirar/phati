@@ -1,5 +1,5 @@
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
-use banco::LOCK_TIMEOUT_MS;
+use banco::{ChaveCpf, aplicar_lock_timeout_local};
 use dominio::cpf_normalizado;
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -28,6 +28,8 @@ pub enum ResultadoLogin {
 pub enum ErroLogin {
     #[error(transparent)]
     Banco(#[from] sqlx::Error),
+    #[error(transparent)]
+    BancoAuditoria(#[from] banco::ErroBanco),
     #[error("ação de auditoria inválida")]
     AcaoInvalida,
     #[error("tarefa de verificação de senha falhou: {0}")]
@@ -55,24 +57,23 @@ impl AcaoAuditoria {
 
 pub async fn autenticar(
     pool: &PgPool,
+    chave_cpf: &ChaveCpf,
     cpf: &str,
     senha: &str,
 ) -> Result<ResultadoLogin, ErroLogin> {
     let Some(cpf) = cpf_normalizado(cpf) else {
         return Ok(ResultadoLogin::CpfInvalido);
     };
+    let cpf_busca = chave_cpf.busca(&cpf);
     let senha = senha.to_owned();
     // O semáforo é adquirido antes da transação: esperar vaga não segura a linha FOR UPDATE.
     let permit = obter_permit(&SEMAFORO_VERIFICACOES).await?;
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
-        .bind(format!("{LOCK_TIMEOUT_MS}ms"))
-        .execute(&mut *tx)
-        .await?;
+    aplicar_lock_timeout_local(&mut tx).await?;
     let pessoa = sqlx::query_as::<_, (i64, String, bool, i32, Option<i64>)>(
-        "SELECT id, senha_hash, ativo, falhas_login, EXTRACT(EPOCH FROM (bloqueado_ate - now()))::bigint FROM app.pessoa WHERE cpf = $1 FOR UPDATE",
+        "SELECT id, senha_hash, ativo, falhas_login, EXTRACT(EPOCH FROM (bloqueado_ate - now()))::bigint FROM app.pessoa WHERE cpf_busca = $1 FOR UPDATE",
     )
-    .bind(&cpf)
+    .bind(&cpf_busca)
     .fetch_optional(&mut *tx)
     .await?;
     let (id, hash, ativo, falhas, bloqueado_ate) =
@@ -158,23 +159,21 @@ pub async fn registrar_auditoria(
     acao: AcaoAuditoria,
     segundos: Option<i64>,
 ) -> Result<(), ErroLogin> {
-    let detalhe = match acao {
+    let mut detalhes = serde_json::Map::new();
+    match acao {
         AcaoAuditoria::ContaBloqueada => {
-            json!({"segundos": segundos.ok_or(ErroLogin::AcaoInvalida)?})
+            detalhes.insert(
+                "segundos".to_owned(),
+                json!(segundos.ok_or(ErroLogin::AcaoInvalida)?),
+            );
         }
         AcaoAuditoria::LoginSucesso | AcaoAuditoria::LoginFalha => {
             if segundos.is_some() {
                 return Err(ErroLogin::AcaoInvalida);
             }
-            json!({})
         }
-    };
-    sqlx::query("INSERT INTO app.evento_auditoria (pessoa_id, acao, detalhe) VALUES ($1, $2, $3)")
-        .bind(pessoa)
-        .bind(acao.nome())
-        .bind(detalhe)
-        .execute(&mut **tx)
-        .await?;
+    }
+    banco::registrar_auditoria(tx, pessoa, acao.nome(), detalhes).await?;
     Ok(())
 }
 
@@ -182,10 +181,7 @@ pub async fn registrar_auditoria(
 pub fn redigir_log(campos: &[(&str, &str)]) -> String {
     campos
         .iter()
-        .map(|(chave, valor)| {
-            let sensivel = matches!(*chave, "cpf" | "senha" | "token" | "cookie" | "chave_api");
-            format!("{chave}={}", if sensivel { "[REDACTED]" } else { valor })
-        })
+        .map(|(chave, valor)| format!("{chave}={}", crate::log_global::redigir_valor(chave, valor)))
         .collect::<Vec<_>>()
         .join(" ")
 }

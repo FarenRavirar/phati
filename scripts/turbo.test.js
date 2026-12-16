@@ -1360,6 +1360,45 @@ test('afetados: ci.yml sem um dos testes mapeados recusa (exit 2)', () => {
   }
 });
 
+test('afetados: dependabot e codeql usam os testes de varredura e escopo', () => {
+  for (const arquivo of ['.github/dependabot.yml', '.github/workflows/codeql.yml']) {
+    const base = {
+      ...BASE_PAR,
+      [arquivo]: 'nome: base\n',
+      'scripts/varredura-seguranca.test.js': '// base\n',
+      'scripts/escopo-ci.test.js': '// base\n',
+    };
+    const pasta = repoAfetados(base, { [arquivo]: 'nome: mudou\n' });
+    try {
+      const r = planoAfetados(pasta);
+      assert.equal(r.status, 0, `${arquivo}: ${r.stderr}`);
+      assert.match(
+        r.stdout,
+        /^node: scripts\/escopo-ci\.test\.js scripts\/varredura-seguranca\.test\.js$/m,
+        arquivo,
+      );
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
+});
+
+test('afetados: dependabot ou codeql sem um dos testes mapeados recusa (exit 2)', () => {
+  for (const arquivo of ['.github/dependabot.yml', '.github/workflows/codeql.yml']) {
+    const pasta = repoAfetados(
+      { ...BASE_PAR, [arquivo]: 'nome: base\n', 'scripts/escopo-ci.test.js': '// base\n' },
+      { [arquivo]: 'nome: mudou\n' },
+    );
+    try {
+      const r = planoAfetados(pasta);
+      assert.equal(r.status, 2, `${arquivo}: ${r.stdout}`);
+      assert.match(r.stderr, new RegExp(`sem par ou mapa para: ${arquivo}`));
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
+});
+
 test('afetados: template de tela sem spec recusa, porque o grafo do Playwright não o vê', () => {
   const pasta = repoAfetados(BASE_PAR, { 'servidor/projeto/templates/tela.html': '<p>x</p>\n' });
   try {
