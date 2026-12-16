@@ -199,6 +199,10 @@ test('o pre-commit propaga a falha de cada verificador (vazamento e par)', () =>
     }
     fs.mkdirSync(path.join(repositorio, 'scripts'), { recursive: true });
     fs.copyFileSync(path.join(__dirname, '..', 'scripts', 'revisao-pre-commit.js'), path.join(repositorio, 'scripts', 'revisao-pre-commit.js'));
+    fs.mkdirSync(path.join(repositorio, '.claude', 'hooks'), { recursive: true });
+    for (const arquivo of ['lembrete-migracao.js', 'ler-payload.js']) {
+      fs.copyFileSync(path.join(__dirname, '..', '.claude', 'hooks', arquivo), path.join(repositorio, '.claude', 'hooks', arquivo));
+    }
     const executarPreCommit = () => executar('sh', '.githooks/pre-commit');
     escrever('servidor/x/y.py');
     escrever('servidor/x/testes/test_y.py');
@@ -212,7 +216,7 @@ test('o pre-commit propaga a falha de cada verificador (vazamento e par)', () =>
     escrever('skills-lock.json', JSON.stringify(lock));
     // Lock e skills no stage: arquivo fora do stage nega o registro. Os hooks e o revisor copiados ficam fora
     // do stage (exclude local), como no teste original; senão o par exigido pelo próprio revisor nega o commit.
-    fs.appendFileSync(path.join(repositorio, '.git', 'info', 'exclude'), '.githooks/\nscripts/\n');
+    fs.appendFileSync(path.join(repositorio, '.git', 'info', 'exclude'), '.githooks/\nscripts/\n.claude/\n');
     git('add', '-A');
     assert.notEqual(executarPreCommit(), 0, 'sem marcador da revisão, o último verificador nega');
     const raizReal = fs.realpathSync(repositorio);
@@ -242,6 +246,10 @@ test('pre-commit real bloqueia branch com PR mergeada e passa sem PR mergeada', 
     }
     fs.mkdirSync(path.join(repositorio, 'scripts'), { recursive: true });
     fs.copyFileSync(path.join(__dirname, '..', 'scripts', 'revisao-pre-commit.js'), path.join(repositorio, 'scripts', 'revisao-pre-commit.js'));
+    fs.mkdirSync(path.join(repositorio, '.claude', 'hooks'), { recursive: true });
+    for (const arquivo of ['lembrete-migracao.js', 'ler-payload.js']) {
+      fs.copyFileSync(path.join(__dirname, '..', '.claude', 'hooks', arquivo), path.join(repositorio, '.claude', 'hooks', arquivo));
+    }
     git('init', '-q', '-b', 'dev');
     git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base', '--no-verify');
     git('switch', '-q', '-c', 'fix/reuso');
@@ -283,6 +291,10 @@ test('o pre-commit não exige marcador em repositório sem skills-lock.json (ex.
     }
     fs.mkdirSync(path.join(repositorio, 'scripts'), { recursive: true });
     fs.copyFileSync(path.join(__dirname, '..', 'scripts', 'revisao-pre-commit.js'), path.join(repositorio, 'scripts', 'revisao-pre-commit.js'));
+    fs.mkdirSync(path.join(repositorio, '.claude', 'hooks'), { recursive: true });
+    for (const arquivo of ['lembrete-migracao.js', 'ler-payload.js']) {
+      fs.copyFileSync(path.join(__dirname, '..', '.claude', 'hooks', arquivo), path.join(repositorio, '.claude', 'hooks', arquivo));
+    }
     escrever('docs/nota.md', '# nota\n');
     git('add', 'docs/nota.md');
     assert.equal(executar('sh', '.githooks/pre-commit'), 0, 'sem skills-lock.json o último passo não se aplica');

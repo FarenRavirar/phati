@@ -207,19 +207,34 @@ async fn destino_com_caractere_de_controle_cai_no_painel() {
 #[tokio::test]
 async fn sessao_postgres_expira_depois_de_31_minutos_de_inatividade() {
     let (app, pool, base, nome) = app().await;
-    let cookie = sessao_sintetica(&pool, OffsetDateTime::now_utc()).await;
-    let id = cookie.strip_prefix("phati_sessao=").unwrap();
+    let (cookie_antigo, token) = obter_sessao_inicial(&app).await;
+    let login = enviar_login(&app, &cookie_antigo, &token).await;
+    assert_eq!(login.status(), StatusCode::SEE_OTHER);
+    let cookie = cookie_da(login.headers());
+    let id = cookie.strip_prefix("phati_sessao=").unwrap().to_owned();
+    let expiry: OffsetDateTime =
+        sqlx::query_scalar("SELECT expiry_date FROM tower_sessions.session WHERE id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let restante = expiry - OffsetDateTime::now_utc();
+    assert!(
+        restante > Duration::minutes(30) - Duration::seconds(10)
+            && restante < Duration::minutes(30) + Duration::seconds(10),
+        "expiry_date deveria ficar a ~30 min da criação, ficou {restante}"
+    );
     sqlx::query(
         "UPDATE tower_sessions.session SET expiry_date = now() - interval '1 minute' WHERE id = $1",
     )
-    .bind(id)
+    .bind(&id)
     .execute(&pool)
     .await
     .unwrap();
     let expiracao: bool = sqlx::query_scalar(
         "SELECT expiry_date <= now() - interval '1 minute' FROM tower_sessions.session WHERE id = $1",
     )
-    .bind(id)
+    .bind(&id)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -239,6 +254,134 @@ async fn sessao_postgres_expira_depois_de_31_minutos_de_inatividade() {
         .await
         .unwrap();
     assert_eq!(resposta.status(), StatusCode::SEE_OTHER);
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn uso_em_requisicao_de_leitura_renova_inatividade_no_postgres() {
+    let (app, pool, base, nome) = app().await;
+    let (cookie_antigo, token) = obter_sessao_inicial(&app).await;
+    let login = enviar_login(&app, &cookie_antigo, &token).await;
+    assert_eq!(login.status(), StatusCode::SEE_OTHER);
+    let cookie = cookie_da(login.headers());
+    let id = cookie.strip_prefix("phati_sessao=").unwrap().to_owned();
+    sqlx::query(
+        "UPDATE tower_sessions.session SET expiry_date = now() + interval '5 minutes' WHERE id = $1",
+    )
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let recuado: OffsetDateTime =
+        sqlx::query_scalar("SELECT expiry_date FROM tower_sessions.session WHERE id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(recuado < OffsetDateTime::now_utc() + Duration::minutes(10));
+
+    let resposta = app
+        .oneshot(
+            Request::builder()
+                .uri("/painel")
+                .header(header::COOKIE, cookie)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resposta.status(), StatusCode::OK);
+    let renovado: OffsetDateTime =
+        sqlx::query_scalar("SELECT expiry_date FROM tower_sessions.session WHERE id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let restante = renovado - OffsetDateTime::now_utc();
+    assert!(
+        restante > Duration::minutes(30) - Duration::seconds(10)
+            && restante < Duration::minutes(30) + Duration::seconds(10),
+        "GET /painel de leitura não renovou expiry_date: {restante}"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn entrar_so_navega_no_sucesso_e_mostra_erro_sem_redirecionar() {
+    let (app, pool, base, nome) = app().await;
+    let entrada = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/entrar")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cookie = cookie_da(entrada.headers());
+    let corpo = to_bytes(entrada.into_body(), 128 * 1024).await.unwrap();
+    let html = String::from_utf8(corpo.to_vec()).unwrap();
+    let token = token_do_html(&html);
+    assert!(html.contains("id=\"erro-login\"") && html.contains("role=\"alert\""));
+    assert!(html.contains("if(resposta.ok)") || html.contains("if (resposta.ok)"));
+    assert!(html.contains("textContent"));
+    assert!(!html.contains("innerHTML"));
+    assert!(html.contains("name=destino value=\""));
+
+    let corpo_post = "cpf=52998224725&senha=errada&destino=%2Fpainel";
+    let resposta = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/entrar")
+                .header(header::ORIGIN, "https://exemplo.test")
+                .header("x-csrf-token", token)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::CONTENT_LENGTH, corpo_post.len().to_string())
+                .header(header::COOKIE, cookie)
+                .body(axum::body::Body::from(corpo_post))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resposta.status(), StatusCode::UNAUTHORIZED);
+    assert!(resposta.headers().get(header::LOCATION).is_none());
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn login_com_linha_bloqueada_responde_503_no_handler() {
+    let (app, pool, base, nome) = app().await;
+    let (cookie, token) = obter_sessao_inicial(&app).await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM app.pessoa WHERE id = 7 FOR UPDATE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let corpo = "cpf=52998224725&senha=senha-correta&destino=%2Fpainel";
+    let futuro = app.clone().oneshot(
+        Request::builder()
+            .method("POST")
+            .uri("/entrar")
+            .header(header::ORIGIN, "https://exemplo.test")
+            .header("x-csrf-token", token)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::CONTENT_LENGTH, corpo.len().to_string())
+            .header(header::COOKIE, cookie)
+            .body(axum::body::Body::from(corpo))
+            .unwrap(),
+    );
+    let resposta = tokio::time::timeout(std::time::Duration::from_secs(8), futuro)
+        .await
+        .expect("handler esperou além do lock_timeout")
+        .unwrap();
+    assert_eq!(resposta.status(), StatusCode::SERVICE_UNAVAILABLE);
+    tx.rollback().await.unwrap();
     common::limpar(&base, &nome).await;
     pool.close().await;
 }

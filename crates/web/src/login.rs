@@ -1,4 +1,5 @@
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
+use banco::LOCK_TIMEOUT_MS;
 use dominio::cpf_normalizado;
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -50,6 +51,10 @@ pub async fn autenticar(
         return Ok(ResultadoLogin::CpfInvalido);
     };
     let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(format!("{LOCK_TIMEOUT_MS}ms"))
+        .execute(&mut *tx)
+        .await?;
     let pessoa = sqlx::query_as::<_, (i64, String, bool, i32, Option<i64>)>(
         "SELECT id, senha_hash, ativo, falhas_login, EXTRACT(EPOCH FROM (bloqueado_ate - now()))::bigint FROM app.pessoa WHERE cpf = $1 FOR UPDATE",
     )

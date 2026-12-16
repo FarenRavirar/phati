@@ -121,6 +121,7 @@ dependencies = [
 name = "banco"
 version = "0.0.0"
 dependencies = [
+ "argon2",
  "dominio",
  "hex",
  "hmac",

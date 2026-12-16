@@ -15,6 +15,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [dev-dependencies]
+argon2 = "0.6.0"
 serial_test = "3"
 
 [[bin]]

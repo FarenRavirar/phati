@@ -68,3 +68,36 @@ async fn cinco_falhas_bloqueiam_dobram_e_login_correto_zera() {
     assert_eq!(falhas, 0);
     common::limpar(&base, &nome).await;
 }
+
+#[tokio::test]
+async fn login_com_linha_bloqueada_falha_apos_lock_timeout() {
+    let (pool, base, nome) = common::banco_isolado().await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM app.pessoa WHERE id = 7 FOR UPDATE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let inicio = std::time::Instant::now();
+    let resultado = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        autenticar(&pool, "52998224725", "senha-correta"),
+    )
+    .await;
+    let decorrido = inicio.elapsed();
+    assert!(
+        resultado.is_ok(),
+        "autenticar esperou além do lock_timeout: {decorrido:?}"
+    );
+    assert!(
+        matches!(resultado.unwrap(), Err(web::login::ErroLogin::Banco(_))),
+        "login bloqueado deveria devolver erro de banco"
+    );
+    assert!(
+        decorrido >= std::time::Duration::from_millis(banco::LOCK_TIMEOUT_MS - 500)
+            && decorrido < std::time::Duration::from_secs(7),
+        "tempo fora do lock_timeout esperado: {decorrido:?}"
+    );
+    tx.rollback().await.unwrap();
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

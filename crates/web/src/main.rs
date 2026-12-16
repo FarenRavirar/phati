@@ -1,6 +1,6 @@
 use banco::{conectar, database_url};
 use sqlx::PgPool;
-use web::roteador;
+use web::{INTERVALO_LIMPEZA_SESSOES, agendar_limpeza_sessoes, roteador};
 
 fn origem_publica() -> String {
     std::env::var("PHATI_ORIGEM_PUBLICA").unwrap_or_else(|_| "http://127.0.0.1:3000".to_owned())
@@ -19,6 +19,16 @@ pub fn app(pool: PgPool) -> axum::Router {
 }
 // Serve num listener já aberto: o teste sobe na porta 0 pelo mesmo caminho de produção.
 pub async fn servir(listener: tokio::net::TcpListener, pool: PgPool) -> std::io::Result<()> {
+    struct AbortarAoFim(tokio::task::JoinHandle<()>);
+    impl Drop for AbortarAoFim {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let _limpeza = AbortarAoFim(agendar_limpeza_sessoes(
+        pool.clone(),
+        INTERVALO_LIMPEZA_SESSOES,
+    ));
     axum::serve(listener, app(pool)).await
 }
 
@@ -42,8 +52,92 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 #[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
 mod tests {
-    use super::confiar_proxy_de;
+    use super::{app, common, confiar_proxy_de, iniciar, servir};
+    use axum::http::{Request, StatusCode};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tower::ServiceExt;
+
+    async fn requisitar(porta: u16, caminho: &str) -> String {
+        let mut conexao = tokio::net::TcpStream::connect(("127.0.0.1", porta))
+            .await
+            .unwrap();
+        conexao
+            .write_all(
+                format!("GET {caminho} HTTP/1.1\r\nHost: teste\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut resposta = Vec::new();
+        conexao.read_to_end(&mut resposta).await.unwrap();
+        String::from_utf8_lossy(&resposta).into_owned()
+    }
+
+    #[tokio::test]
+    async fn servidor_real_responde_saude_pelo_listener_com_pool_encaminhado() {
+        let (pool, base, nome) = common::banco_isolado().await;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let porta = listener.local_addr().unwrap().port();
+        let servidor = tokio::spawn(servir(listener, pool.clone()));
+        let saude = requisitar(porta, "/saude").await;
+        assert!(saude.starts_with("HTTP/1.1 200"), "{saude}");
+        assert!(saude.ends_with("ok"), "{saude}");
+        servidor.abort();
+        let _ = servidor.await;
+        common::limpar(&base, &nome).await;
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn iniciar_liga_e_responde_saude_em_porta_zero() {
+        let (pool, base, nome) = common::banco_isolado().await;
+        let (porta, servidor) = iniciar("127.0.0.1:0", pool.clone()).await.unwrap();
+        let saude = requisitar(porta, "/saude").await;
+        assert!(saude.starts_with("HTTP/1.1 200"), "{saude}");
+        assert!(saude.ends_with("ok"), "{saude}");
+        servidor.abort();
+        let _ = servidor.await;
+        common::limpar(&base, &nome).await;
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn iniciar_falha_em_porta_ocupada_e_endereco_invalido() {
+        let (pool, base, nome) = common::banco_isolado().await;
+        let ocupado = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let endereco = ocupado.local_addr().unwrap().to_string();
+        assert!(iniciar(&endereco, pool.clone()).await.is_err());
+        assert!(iniciar("127.0.0.1:99999", pool.clone()).await.is_err());
+        drop(ocupado);
+        common::limpar(&base, &nome).await;
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn roteador_responde_saude_ok() {
+        let (pool, base, nome) = common::banco_isolado().await;
+        let resposta = app(pool.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/saude")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resposta.status(), StatusCode::OK);
+        common::limpar(&base, &nome).await;
+        pool.close().await;
+    }
 
     #[test]
     fn proxy_so_e_confiavel_com_valor_explicito() {

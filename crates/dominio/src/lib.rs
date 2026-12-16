@@ -36,7 +36,20 @@ pub fn area_informada(valor: Option<f64>) -> Result<Area, ErroArea> {
 
 /// Normaliza e valida CPF sem aceitar pontuação parcial ou dígitos repetidos.
 pub fn cpf_normalizado(valor: &str) -> Option<String> {
-    let cpf: String = valor.chars().filter(|c| c.is_ascii_digit()).collect();
+    let bytes = valor.as_bytes();
+    let cpf: String = if bytes.len() == 11 && bytes.iter().all(u8::is_ascii_digit) {
+        valor.to_owned()
+    } else if bytes.len() == 14
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            3 | 7 => *b == b'.',
+            11 => *b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+    {
+        valor.chars().filter(char::is_ascii_digit).collect()
+    } else {
+        return None;
+    };
     if cpf.len() != 11 || cpf.chars().all(|c| c == cpf.chars().next().unwrap()) {
         return None;
     }
@@ -220,6 +233,20 @@ mod tests {
         assert_eq!(cpf_normalizado("111.111.111-11"), None);
         assert_eq!(cpf_normalizado("52998224724"), None);
         assert_eq!(cpf_normalizado("5299822472"), None);
+    }
+
+    #[test]
+    fn cpf_recusa_forma_parcial_ou_pontuacao_fora_da_mascara() {
+        for valor in [
+            "529.982247-25",
+            "529982247-25",
+            "529.982.24725",
+            "529 982 247 25",
+            "5299822472a5",
+        ] {
+            assert_eq!(cpf_normalizado(valor), None, "forma aceita: {valor:?}");
+        }
+        assert_eq!(cpf_normalizado("52998224725"), Some("52998224725".into()));
     }
     fn vinculo() -> Autorizacao {
         Autorizacao {

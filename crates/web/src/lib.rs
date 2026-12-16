@@ -15,12 +15,31 @@ use serde::Deserialize;
 use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
 use tower_sessions::cookie::SameSite;
-use tower_sessions::{Expiry, Session, SessionManagerLayer};
+use tower_sessions::{ExpiredDeletion, Expiry, Session, SessionManagerLayer};
 use tower_sessions_sqlx_store::PostgresStore;
 
 const SESSAO_PESSOA: &str = "pessoa_id";
 const SESSAO_ENTRADA: &str = "entrada_em";
 const LIMITE_CORPO: u64 = 64 * 1024;
+pub const INTERVALO_LIMPEZA_SESSOES: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub fn agendar_limpeza_sessoes(
+    pool: PgPool,
+    intervalo: std::time::Duration,
+) -> tokio::task::JoinHandle<()> {
+    let store = PostgresStore::new(pool);
+    tokio::spawn(async move {
+        loop {
+            match store.clone().continuously_delete_expired(intervalo).await {
+                Ok(()) => break,
+                Err(erro) => {
+                    tracing::error!(erro = %erro, "falha ao remover sessões vencidas");
+                    tokio::time::sleep(intervalo).await;
+                }
+            }
+        }
+    })
+}
 
 #[derive(Clone)]
 pub struct EstadoWeb {
@@ -60,7 +79,9 @@ pub fn roteador(pool: PgPool, origem_publica: impl Into<String>, confiar_proxy: 
         .with_http_only(true)
         .with_secure(true)
         .with_same_site(SameSite::Lax)
-        .with_expiry(Expiry::OnInactivity(Duration::minutes(30)));
+        .with_expiry(Expiry::OnInactivity(Duration::minutes(30)))
+        // Sem always_save o tower-sessions 0.15 só grava sessão modificada; a leitura não renova a inatividade.
+        .with_always_save(true);
 
     Router::new()
         .route("/saude", get(saude))
@@ -97,7 +118,7 @@ async fn entrar(
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         format!(
-            "<style nonce=\"{nonce}\"></style><main><h1>Entrar</h1>{}<form method=post action=/entrar><input name=cpf><input name=senha type=password><input type=hidden name=destino value=\"{}\"><input type=hidden name=csrf_token value=\"{token}\"><button>Entrar</button></form><script nonce=\"{nonce}\">document.querySelector('form').addEventListener('submit',async(event)=>{{event.preventDefault();const form=event.currentTarget;const resposta=await fetch(form.action,{{method:'POST',body:new URLSearchParams(new FormData(form)),headers:{{'x-csrf-token':form.elements.csrf_token.value}}}});window.location.assign(resposta.url);}});</script></main>",
+            "<style nonce=\"{nonce}\"></style><main><h1>Entrar</h1>{}<p id=\"erro-login\" role=\"alert\" aria-live=\"polite\"></p><form method=post action=/entrar><input name=cpf><input name=senha type=password><input type=hidden name=destino value=\"{}\"><input type=hidden name=csrf_token value=\"{token}\"><button>Entrar</button></form><script nonce=\"{nonce}\">document.querySelector('form').addEventListener('submit',async(event)=>{{event.preventDefault();const form=event.currentTarget;const mensagem=document.getElementById('erro-login');mensagem.textContent='';try{{const resposta=await fetch(form.action,{{method:'POST',body:new URLSearchParams(new FormData(form)),headers:{{'x-csrf-token':form.elements.csrf_token.value}}}});if(resposta.ok){{window.location.assign(resposta.url||form.elements.destino.value);return;}}mensagem.textContent=resposta.status===401?'CPF ou senha inválidos.':resposta.status===503?'Serviço indisponível. Tente novamente.':'Não foi possível entrar. Tente novamente.';}}catch(_erro){{mensagem.textContent='Falha de conexão. Tente novamente.';}}}});</script></main>",
             if consulta.aviso.as_deref() == Some("sessao_expirada") {
                 "<p>Sua sessão expirou.</p>"
             } else {
@@ -162,10 +183,32 @@ async fn painel(OriginalUri(uri): OriginalUri, session: Session) -> Response {
     (StatusCode::OK, "painel").into_response()
 }
 
+fn percent_encoding_valida(texto: &str) -> bool {
+    let bytes = texto.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
+                return false;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    true
+}
+
 fn busca_valida(query: Option<&str>) -> bool {
     let Some(query) = query else {
         return true;
     };
+    if !percent_encoding_valida(query) {
+        return false;
+    }
     let Ok(consulta) = serde_urlencoded::from_str::<ConsultaPainel>(query) else {
         return false;
     };
@@ -380,5 +423,8 @@ mod tests {
         assert!(!busca_valida(Some(&format!("busca={}", "a".repeat(101)))));
         assert!(!busca_valida(Some("busca=%00")));
         assert!(!busca_valida(Some("busca=%")));
+        assert!(!busca_valida(Some("busca=%0")));
+        assert!(!busca_valida(Some("busca=%GG")));
+        assert!(busca_valida(Some("busca=%41")));
     }
 }

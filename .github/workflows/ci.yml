@@ -6,14 +6,14 @@ on:
   pull_request:
     branches: [dev]
 
-permissions:
-  contents: read
-  actions: read
+permissions: {}
 
 jobs:
   # Escopo do PR (scripts/escopo-ci.js): só filtra em pull_request; push em dev roda tudo. Sem `paths:` (check obrigatório pendente bloquearia o merge).
   escopo:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     outputs:
       python: ${{ steps.escopo.outputs.python }}
       node: ${{ steps.escopo.outputs.node }}
@@ -36,6 +36,8 @@ jobs:
     if: ${{ !cancelled() && (needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false') }}
     name: testes-parte ${{ matrix.parte }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -154,6 +156,9 @@ jobs:
     needs: [escopo, testes-parte, rust]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Decidir pelo resultado das partes
         env:
@@ -226,6 +231,8 @@ jobs:
     needs: escopo
     if: ${{ !cancelled() && needs.escopo.outputs.docker != 'false' }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: servidor
@@ -314,6 +321,8 @@ jobs:
     if: ${{ !cancelled() && needs.escopo.outputs.navegador != 'false' }}
     name: navegador-parte ${{ matrix.shard }}/4
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -385,6 +394,8 @@ jobs:
     needs: [escopo, navegador-parte]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - name: Decidir pelo resultado das partes
         env:
@@ -425,6 +436,8 @@ jobs:
     needs: escopo
     if: ${{ !cancelled() && needs.escopo.outputs.rust != 'false' }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     timeout-minutes: 40
     services:
       postgis:

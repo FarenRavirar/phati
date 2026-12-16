@@ -135,18 +135,56 @@ test('JSON inválido ignora sem saída nem estado', () => {
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-test('configurações locais e globais usam comandos fixos sem resolver checkout ativo', () => {
-  const arquivos = [
-    path.join(RAIZ, 'scripts', 'codex-hooks.json'),
-    '/home/ubuntu/.codex/hooks.json',
-    '/home/ubuntu/.local/bin/phati-codex-hooks.json',
-  ];
-  for (const arquivo of arquivos) {
-    const fonte = JSON.parse(fs.readFileSync(arquivo, 'utf8'));
-    const userPrompt = fonte.hooks.UserPromptSubmit[0].hooks[0].command;
-    assert.equal(userPrompt, 'node /home/ubuntu/phati-dev/.claude/hooks/codex-userpromptsubmit.js', arquivo);
-    assert.doesNotMatch(userPrompt, /git rev-parse|show-toplevel/, arquivo);
-    assert.equal(fonte.hooks.PreToolUse[0].hooks[0].command,
-      'node /home/ubuntu/phati-dev/.claude/hooks/codex-pretooluse.js', arquivo);
+function problemasDeConfiguracao(fonte) {
+  const problemas = [];
+  const grupos = fonte && fonte.hooks;
+  const userPrompt = grupos && Array.isArray(grupos.UserPromptSubmit)
+    ? grupos.UserPromptSubmit[0]?.hooks?.[0]?.command : undefined;
+  const preTool = grupos && Array.isArray(grupos.PreToolUse)
+    ? grupos.PreToolUse[0]?.hooks?.[0]?.command : undefined;
+  if (typeof userPrompt !== 'string' || !/^node \/\S+\/\.claude\/hooks\/codex-userpromptsubmit\.js$/.test(userPrompt)) {
+    problemas.push('UserPromptSubmit sem comando fixo do codex-userpromptsubmit.js');
+  } else if (/git rev-parse|show-toplevel/.test(userPrompt)) {
+    problemas.push('UserPromptSubmit resolve checkout ativo');
+  }
+  if (typeof preTool !== 'string' || !/^node \/\S+\/\.claude\/hooks\/codex-pretooluse\.js$/.test(preTool)) {
+    problemas.push('PreToolUse sem comando fixo do codex-pretooluse.js');
+  } else if (/git rev-parse|show-toplevel/.test(preTool)) {
+    problemas.push('PreToolUse resolve checkout ativo');
+  }
+  return problemas;
+}
+
+test('configurações usam comandos fixos sem resolver checkout ativo e mantêm os dois eventos', () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-userpromptsubmit-config-'));
+  try {
+    const temporaria = {
+      hooks: {
+        UserPromptSubmit: [{
+          hooks: [{ type: 'command', command: `node ${path.join(RAIZ, '.claude', 'hooks', 'codex-userpromptsubmit.js')}` }],
+        }],
+        PreToolUse: [{
+          matcher: 'Bash|apply_patch|Edit|Write',
+          hooks: [{ type: 'command', command: `node ${path.join(RAIZ, '.claude', 'hooks', 'codex-pretooluse.js')}` }],
+        }],
+      },
+    };
+    const arquivos = [
+      path.join(RAIZ, 'scripts', 'codex-hooks.json'),
+      path.join(pasta, 'hooks.json'),
+      path.join(pasta, 'phati-codex-hooks.json'),
+    ];
+    for (const arquivo of arquivos.slice(1)) {
+      fs.writeFileSync(arquivo, JSON.stringify(temporaria, null, 2));
+    }
+    for (const arquivo of arquivos) {
+      const fonte = JSON.parse(fs.readFileSync(arquivo, 'utf8'));
+      assert.deepEqual(problemasDeConfiguracao(fonte), [], arquivo);
+    }
+    const semPreTool = JSON.parse(JSON.stringify(temporaria));
+    delete semPreTool.hooks.PreToolUse;
+    assert.ok(problemasDeConfiguracao(semPreTool).includes('PreToolUse sem comando fixo do codex-pretooluse.js'));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
   }
 });

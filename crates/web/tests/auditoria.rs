@@ -13,6 +13,17 @@ async fn auditoria_e_contador_desfazem_juntos_no_rollback_e_allowlist_reprova_ch
     registrar_auditoria(&mut tx, Some(7), AcaoAuditoria::ContaBloqueada, Some(30))
         .await
         .unwrap();
+    let (pessoa_id, acao, detalhe): (Option<i64>, String, String) =
+        sqlx::query_as("SELECT pessoa_id, acao, detalhe::text FROM app.evento_auditoria")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(pessoa_id, Some(7));
+    assert_eq!(acao, "conta_bloqueada");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&detalhe).unwrap(),
+        serde_json::json!({"segundos": 30})
+    );
     tx.rollback().await.unwrap();
     let falhas: i32 = sqlx::query_scalar("SELECT falhas_login FROM app.pessoa WHERE id=7")
         .fetch_one(&pool)
