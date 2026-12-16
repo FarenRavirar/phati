@@ -19,8 +19,15 @@ async fn login_tem_resposta_igual_para_cpf_inexistente_e_senha_errada() {
     let (pool, base, nome) = common::banco_isolado().await;
     let errado = autenticar(&pool, "529.982.247-25", "errada").await.unwrap();
     let ausente = autenticar(&pool, "935.411.347-80", "errada").await.unwrap();
+    let ausente_com_dummy_correta = autenticar(&pool, "935.411.347-80", "senha-correta")
+        .await
+        .unwrap();
     assert_eq!(errado, ResultadoLogin::CredenciaisInvalidas);
     assert_eq!(ausente, ResultadoLogin::CredenciaisInvalidas);
+    assert_eq!(
+        ausente_com_dummy_correta,
+        ResultadoLogin::CredenciaisInvalidas
+    );
     common::limpar(&base, &nome).await;
 }
 

@@ -1,5 +1,6 @@
 pub mod login;
 
+use async_trait::async_trait;
 use axum::{
     Form, Router,
     body::Body,
@@ -15,12 +16,17 @@ use serde::Deserialize;
 use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
 use tower_sessions::cookie::SameSite;
-use tower_sessions::{ExpiredDeletion, Expiry, Session, SessionManagerLayer};
+use tower_sessions::session::{Id, Record};
+use tower_sessions::{
+    ExpiredDeletion, Expiry, Session, SessionManagerLayer, SessionStore, session_store,
+};
 use tower_sessions_sqlx_store::PostgresStore;
 
 const SESSAO_PESSOA: &str = "pessoa_id";
 const SESSAO_ENTRADA: &str = "entrada_em";
 const LIMITE_CORPO: u64 = 64 * 1024;
+// Busca de 100 caracteres escapada em percent-encoding cabe em 1200 bytes; 2048 cobre o path_and_query apoiado.
+const LIMITE_DESTINO: usize = 2048;
 pub const INTERVALO_LIMPEZA_SESSOES: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub fn agendar_limpeza_sessoes(
@@ -67,13 +73,59 @@ struct ConsultaPainel {
     busca: Option<String>,
 }
 
+// Distingue criação de renovação: `save` só atualiza uma sessão que ainda existe no store, enquanto `create`
+// (sessão nova ou `cycle_id`) continua inserindo. Assim um GET que carregou a sessão antes do logout não recria o id.
+#[derive(Clone, Debug)]
+pub struct ArmazemSessao {
+    store: PostgresStore,
+    pool: PgPool,
+}
+
+impl ArmazemSessao {
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            store: PostgresStore::new(pool.clone()),
+            pool,
+        }
+    }
+}
+
+#[async_trait]
+impl SessionStore for ArmazemSessao {
+    async fn create(&self, record: &mut Record) -> session_store::Result<()> {
+        self.store.create(record).await
+    }
+
+    async fn save(&self, record: &Record) -> session_store::Result<()> {
+        // Diferente do upsert do store SQLx, a renovação só atualiza a linha ainda existente.
+        let data = rmp_serde::to_vec(record)
+            .map_err(|erro| session_store::Error::Encode(erro.to_string()))?;
+        sqlx::query("UPDATE tower_sessions.session SET data = $1, expiry_date = $2 WHERE id = $3")
+            .bind(data)
+            .bind(record.expiry_date)
+            .bind(record.id.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(|erro| session_store::Error::Backend(erro.to_string()))?;
+        Ok(())
+    }
+
+    async fn load(&self, session_id: &Id) -> session_store::Result<Option<Record>> {
+        self.store.load(session_id).await
+    }
+
+    async fn delete(&self, session_id: &Id) -> session_store::Result<()> {
+        self.store.delete(session_id).await
+    }
+}
+
 pub fn roteador(pool: PgPool, origem_publica: impl Into<String>, confiar_proxy: bool) -> Router {
     let estado = EstadoWeb {
         pool,
         origem_publica: origem_publica.into(),
         confiar_proxy,
     };
-    let store = PostgresStore::new(estado.pool.clone());
+    let store = ArmazemSessao::new(estado.pool.clone());
     let sessoes = SessionManagerLayer::new(store)
         .with_name("phati_sessao")
         .with_http_only(true)
@@ -118,7 +170,7 @@ async fn entrar(
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         format!(
-            "<style nonce=\"{nonce}\"></style><main><h1>Entrar</h1>{}<p id=\"erro-login\" role=\"alert\" aria-live=\"polite\"></p><form method=post action=/entrar><input name=cpf><input name=senha type=password><input type=hidden name=destino value=\"{}\"><input type=hidden name=csrf_token value=\"{token}\"><button>Entrar</button></form><script nonce=\"{nonce}\">document.querySelector('form').addEventListener('submit',async(event)=>{{event.preventDefault();const form=event.currentTarget;const mensagem=document.getElementById('erro-login');mensagem.textContent='';try{{const resposta=await fetch(form.action,{{method:'POST',body:new URLSearchParams(new FormData(form)),headers:{{'x-csrf-token':form.elements.csrf_token.value}}}});if(resposta.ok){{window.location.assign(resposta.url||form.elements.destino.value);return;}}mensagem.textContent=resposta.status===401?'CPF ou senha inválidos.':resposta.status===503?'Serviço indisponível. Tente novamente.':'Não foi possível entrar. Tente novamente.';}}catch(_erro){{mensagem.textContent='Falha de conexão. Tente novamente.';}}}});</script></main>",
+            "<style nonce=\"{nonce}\"></style><main><h1>Entrar</h1>{}<p id=\"erro-login\" role=\"alert\" aria-live=\"polite\"></p><form method=post action=/entrar><label for=\"cpf\">CPF</label><input id=\"cpf\" name=\"cpf\"><label for=\"senha\">Senha</label><input id=\"senha\" name=\"senha\" type=password><input type=hidden name=destino value=\"{}\"><input type=hidden name=csrf_token value=\"{token}\"><button>Entrar</button></form><script nonce=\"{nonce}\">document.querySelector('form').addEventListener('submit',async(event)=>{{event.preventDefault();const form=event.currentTarget;const mensagem=document.getElementById('erro-login');mensagem.textContent='';try{{const resposta=await fetch(form.action,{{method:'POST',body:new URLSearchParams(new FormData(form)),headers:{{'x-csrf-token':form.elements.csrf_token.value,Accept:'application/json'}}}});if(resposta.ok){{const resultado=await resposta.json();if(resultado.autenticado===true&&typeof resultado.destino==='string'){{window.location.assign(resultado.destino);return;}}mensagem.textContent='Não foi possível entrar. Tente novamente.';return;}}mensagem.textContent=resposta.status===401?'CPF ou senha inválidos.':resposta.status===503?'Serviço indisponível. Tente novamente.':'Não foi possível entrar. Tente novamente.';}}catch(_erro){{mensagem.textContent='Falha de conexão. Tente novamente.';}}}});</script></main>",
             if consulta.aviso.as_deref() == Some("sessao_expirada") {
                 "<p>Sua sessão expirou.</p>"
             } else {
@@ -133,9 +185,11 @@ async fn entrar(
 async fn entrar_post(
     State(estado): State<EstadoWeb>,
     session: Session,
+    headers: axum::http::HeaderMap,
     Form(entrada): Form<EntradaLogin>,
 ) -> Response {
-    if entrada.cpf.len() > 32 || entrada.senha.len() > 256 || entrada.destino.len() > 256 {
+    if entrada.cpf.len() > 32 || entrada.senha.len() > 256 || entrada.destino.len() > LIMITE_DESTINO
+    {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let resultado = match autenticar(&estado.pool, &entrada.cpf, &entrada.senha).await {
@@ -157,7 +211,18 @@ async fn entrar_post(
             {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
-            Redirect::to(&destino_interna(&entrada.destino)).into_response()
+            let destino = destino_interna(&entrada.destino);
+            if pede_json(&headers) {
+                return (
+                    StatusCode::OK,
+                    axum::Json(serde_json::json!({
+                        "autenticado": true,
+                        "destino": destino,
+                    })),
+                )
+                    .into_response();
+            }
+            Redirect::to(&destino).into_response()
         }
         ResultadoLogin::ContaBloqueada { .. }
         | ResultadoLogin::CredenciaisInvalidas
@@ -236,6 +301,17 @@ async fn sessao_valida(session: &Session) -> bool {
 
 fn dentro_teto_absoluto(entrada: OffsetDateTime, agora: OffsetDateTime) -> bool {
     agora - entrada <= Duration::hours(12)
+}
+
+fn pede_json(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|valor| valor.to_str().ok())
+        .is_some_and(|valor| {
+            valor
+                .split(',')
+                .any(|parte| parte.trim().eq_ignore_ascii_case("application/json"))
+        })
 }
 
 fn destino_interna(destino: &str) -> String {

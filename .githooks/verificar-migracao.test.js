@@ -637,12 +637,28 @@ test('modo de base mantém bloqueio destrutivo mesmo com prova de ausência no d
 
 test('modo de base mantém bloqueio de apagar SQL mesmo ausente no deploy', () => {
   const repo = criarRepositorio();
-  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int);\n', 'base');
+  commitarArquivo(repo, 'LEIAME.md', 'deploy\n', 'deploy efetivo');
   const deploy = sha(repo);
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int);\n', 'base');
+  assert.notEqual(
+    spawnSync('git', ['cat-file', '-e', `${deploy}:crates/banco/migrations/0001_base.sql`], { cwd: repo }).status,
+    0,
+    'o SHA do deploy não pode conter a migração',
+  );
   execFileSync('git', ['branch', 'origem'], { cwd: repo });
   execFileSync('git', ['rm', '-q', 'crates/banco/migrations/0001_base.sql'], { cwd: repo });
   commitar(repo, 'apagada');
   const resultado = rodarComBase(repo, 'origem', ambienteGh(repo, `[{"headSha":"${deploy}"}]`));
   assert.equal(resultado.status, 1);
   assert.match(resultado.stderr, /apagada ou renomeada/);
+});
+
+test('modo de base bloqueia edição SQL quando o SHA do deploy não é objeto válido neste clone', () => {
+  const repo = criarRepositorio();
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int);\n', 'base');
+  execFileSync('git', ['branch', 'origem'], { cwd: repo });
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int, nome text);\n', 'edição aditiva');
+  const resultado = rodarComBase(repo, 'origem', ambienteGh(repo, `[{"headSha":"${'0'.repeat(40)}"}]`));
+  assert.equal(resultado.status, 1);
+  assert.match(resultado.stderr, /estado indeterminado/);
 });

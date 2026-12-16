@@ -3,11 +3,18 @@ use banco::LOCK_TIMEOUT_MS;
 use dominio::cpf_normalizado;
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const MAX_BLOQUEIO: i64 = 15 * 60;
 const PRIMEIRO_BLOQUEIO: i64 = 30;
+const LIMITE_VERIFICACOES_SENHA: usize = 2;
 const HASH_DUMMY: &str = "$argon2id$v=19$m=19456,t=2,p=1$7geYNo+Ct8ZRQsDY66gbDQ$WK7lmGH+p9Q6s+XZoWTXVoI3mJr+u9yFWabdyjypYxs";
+
+// Argon2 é CPU-bound: roda fora do runtime async e com teto de tarefas simultâneas (docs.rs/tokio 1.54.2).
+static SEMAFORO_VERIFICACOES: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(LIMITE_VERIFICACOES_SENHA)));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultadoLogin {
@@ -23,6 +30,10 @@ pub enum ErroLogin {
     Banco(#[from] sqlx::Error),
     #[error("ação de auditoria inválida")]
     AcaoInvalida,
+    #[error("tarefa de verificação de senha falhou: {0}")]
+    Tarefa(#[from] tokio::task::JoinError),
+    #[error("verificação de senha falhou: {0}")]
+    Verificacao(String),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -50,6 +61,9 @@ pub async fn autenticar(
     let Some(cpf) = cpf_normalizado(cpf) else {
         return Ok(ResultadoLogin::CpfInvalido);
     };
+    let senha = senha.to_owned();
+    // O semáforo é adquirido antes da transação: esperar vaga não segura a linha FOR UPDATE.
+    let permit = obter_permit(&SEMAFORO_VERIFICACOES).await?;
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT set_config('lock_timeout', $1, true)")
         .bind(format!("{LOCK_TIMEOUT_MS}ms"))
@@ -63,7 +77,8 @@ pub async fn autenticar(
     .await?;
     let (id, hash, ativo, falhas, bloqueado_ate) =
         pessoa.unwrap_or((0, HASH_DUMMY.into(), false, 0, None));
-    let senha_correta = verificar_senha(&hash, senha)?;
+    let senha_correta =
+        executar_bloqueante(permit, move || verificar_senha(&hash, &senha)).await??;
     if id != 0 && bloqueado_ate.is_some_and(|segundos| segundos > 0) {
         return Ok(ResultadoLogin::ContaBloqueada {
             segundos: bloqueado_ate.unwrap().max(1),
@@ -100,14 +115,32 @@ pub async fn autenticar(
     Ok(ResultadoLogin::Sucesso { pessoa_id: id })
 }
 
+async fn obter_permit(semaforo: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, ErroLogin> {
+    semaforo.clone().acquire_owned().await.map_err(|erro| {
+        ErroLogin::Verificacao(format!("semáforo de verificação indisponível: {erro}"))
+    })
+}
+
+async fn executar_bloqueante<F, T>(_permit: OwnedSemaphorePermit, tarefa: F) -> Result<T, ErroLogin>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(tarefa)
+        .await
+        .map_err(ErroLogin::Tarefa)
+}
+
 fn verificar_senha(hash: &str, senha: &str) -> Result<bool, ErroLogin> {
     let Ok(hash) = PasswordHash::new(hash) else {
         // Hash legado inválido não transforma uma tentativa em erro 500.
         return Ok(false);
     };
-    Ok(Argon2::default()
-        .verify_password(senha.as_bytes(), &hash)
-        .is_ok())
+    match Argon2::default().verify_password(senha.as_bytes(), &hash) {
+        Ok(()) => Ok(true),
+        Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
+        Err(erro) => Err(ErroLogin::Verificacao(erro.to_string())),
+    }
 }
 
 fn duracao_bloqueio(falhas: i32) -> i64 {
@@ -164,6 +197,8 @@ pub fn duracao_bloqueio_publica(falhas: i32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     #[test]
     fn bloqueio_cresce_e_tem_teto() {
         assert_eq!(duracao_bloqueio(4), 0);
@@ -171,6 +206,14 @@ mod tests {
         assert_eq!(duracao_bloqueio(6), 60);
         assert_eq!(duracao_bloqueio(20), 900);
     }
+
+    #[test]
+    fn duracao_publica_antes_do_limiar_no_primeiro_bloqueio_e_no_teto() {
+        assert_eq!(duracao_bloqueio_publica(4), Duration::from_secs(0));
+        assert_eq!(duracao_bloqueio_publica(5), Duration::from_secs(30));
+        assert_eq!(duracao_bloqueio_publica(20), Duration::from_secs(900));
+    }
+
     #[test]
     fn log_redige_campos_sensiveis() {
         let texto = redigir_log(&[
@@ -187,5 +230,72 @@ mod tests {
         assert!(verificar_senha(HASH_DUMMY, "senha-correta").unwrap());
         assert!(HASH_DUMMY.contains("m=19456,t=2,p=1"));
         assert!(!verificar_senha(HASH_DUMMY, "senha-errada").unwrap());
+    }
+
+    #[test]
+    fn hash_com_parametros_invalidos_propaga_erro_de_verificacao() {
+        let invalido = HASH_DUMMY.replace("m=19456,t=2,p=1", "m=8,t=1,p=2");
+        let resultado = verificar_senha(&invalido, "senha-correta");
+        assert!(
+            matches!(resultado, Err(ErroLogin::Verificacao(_))),
+            "resultado: {resultado:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn verificacao_em_tarefa_bloqueante_preserva_feliz_errada_e_dummy() {
+        let semaforo = Arc::new(Semaphore::new(1));
+        for (senha, esperado) in [
+            ("senha-correta", true),
+            ("senha-errada", false),
+            ("outra", false),
+        ] {
+            let permit = obter_permit(&semaforo).await.unwrap();
+            let hash = HASH_DUMMY.to_owned();
+            let tentativa = senha.to_owned();
+            let correto = executar_bloqueante(permit, move || verificar_senha(&hash, &tentativa))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(correto, esperado, "senha {senha}");
+        }
+    }
+
+    #[tokio::test]
+    async fn falha_da_tarefa_bloqueante_e_propagada_como_erro() {
+        let semaforo = Arc::new(Semaphore::new(1));
+        let permit = obter_permit(&semaforo).await.unwrap();
+        let resultado: Result<(), ErroLogin> =
+            executar_bloqueante(permit, || panic!("falha sintética")).await;
+        assert!(matches!(resultado, Err(ErroLogin::Tarefa(_))));
+    }
+
+    #[tokio::test]
+    async fn limite_de_concorrencia_das_verificacoes_e_respeitado() {
+        let limite = 2;
+        let semaforo = Arc::new(Semaphore::new(limite));
+        let ativos = Arc::new(AtomicUsize::new(0));
+        let maximo = Arc::new(AtomicUsize::new(0));
+        let mut tarefas = Vec::new();
+        for _ in 0..6 {
+            let semaforo = semaforo.clone();
+            let ativos = ativos.clone();
+            let maximo = maximo.clone();
+            tarefas.push(tokio::spawn(async move {
+                let permit = obter_permit(&semaforo).await.unwrap();
+                executar_bloqueante(permit, move || {
+                    let atual = ativos.fetch_add(1, Ordering::SeqCst) + 1;
+                    maximo.fetch_max(atual, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(100));
+                    ativos.fetch_sub(1, Ordering::SeqCst);
+                })
+                .await
+                .unwrap();
+            }));
+        }
+        for tarefa in tarefas {
+            tarefa.await.unwrap();
+        }
+        assert_eq!(maximo.load(Ordering::SeqCst), limite);
     }
 }

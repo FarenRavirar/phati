@@ -98,21 +98,39 @@ while IFS= read -r arq; do
       continue ;;
     .claude/settings.json)
       codigo=1
+      faltou=0
       for par in .claude/hooks/adaptador-hermes.test.js .claude/hooks/autorizacao-gate.test.js .claude/hooks/regra-negada-explicada.test.js; do
-        [[ -f "$RAIZ/$par" ]] && js+=("$par")
+        if [[ -f "$RAIZ/$par" ]]; then
+          js+=("$par")
+        else
+          faltou=1
+        fi
       done
+      if [[ "$faltou" == 1 ]]; then sem_par+=("$arq"); fi
       continue ;;
     .github/workflows/ci.yml)
       codigo=1
+      faltou=0
       for par in scripts/ci-cache.test.js scripts/ci-listas-particao.test.js scripts/escopo-ci.test.js \
         scripts/turbo/ci-limites.test.js scripts/turbo/ci-navegador.test.js scripts/turbo/ci-rust.test.js \
         servidor/projeto/testes/test_ci_portas.py; do
-        if [[ "$par" == servidor/* ]]; then py+=("${par#servidor/}"); else js+=("$par"); fi
+        if [[ "$par" == servidor/* ]]; then
+          if [[ -f "$RAIZ/$par" ]]; then py+=("${par#servidor/}"); else faltou=1; fi
+        elif [[ -f "$RAIZ/$par" ]]; then
+          js+=("$par")
+        else
+          faltou=1
+        fi
       done
+      if [[ "$faltou" == 1 ]]; then sem_par+=("$arq"); fi
       continue ;;
     scripts/codex-hooks.json)
       codigo=1
-      [[ -f "$RAIZ/.claude/hooks/codex-userpromptsubmit.test.js" ]] && js+=(".claude/hooks/codex-userpromptsubmit.test.js")
+      if [[ -f "$RAIZ/.claude/hooks/codex-userpromptsubmit.test.js" ]]; then
+        js+=(".claude/hooks/codex-userpromptsubmit.test.js")
+      else
+        sem_par+=("$arq")
+      fi
       continue ;;
     .gitignore | package.json | turbo.json | .sonarcloud.properties)
       codigo=1

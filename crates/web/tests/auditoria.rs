@@ -1,6 +1,6 @@
 mod common;
 
-use web::login::{AcaoAuditoria, registrar_auditoria};
+use web::login::{AcaoAuditoria, ErroLogin, registrar_auditoria};
 
 #[tokio::test]
 async fn auditoria_e_contador_desfazem_juntos_no_rollback_e_allowlist_reprova_chave_extra() {
@@ -37,4 +37,28 @@ async fn auditoria_e_contador_desfazem_juntos_no_rollback_e_allowlist_reprova_ch
     let erro = sqlx::query("INSERT INTO app.evento_auditoria (pessoa_id, acao, detalhe) VALUES (7, 'conta_bloqueada', '{\"segundos\":30,\"cpf\":\"52998224725\"}')").execute(&pool).await;
     assert!(erro.is_err());
     common::limpar(&base, &nome).await;
+}
+
+#[tokio::test]
+async fn auditoria_recusa_combinacoes_invalidas_sem_inserir_evento() {
+    let (pool, base, nome) = common::banco_isolado().await;
+    let mut tx = pool.begin().await.unwrap();
+    for (acao, segundos) in [
+        (AcaoAuditoria::ContaBloqueada, None),
+        (AcaoAuditoria::LoginSucesso, Some(30)),
+        (AcaoAuditoria::LoginFalha, Some(30)),
+    ] {
+        let erro = registrar_auditoria(&mut tx, Some(7), acao, segundos)
+            .await
+            .unwrap_err();
+        assert!(matches!(erro, ErroLogin::AcaoInvalida));
+    }
+    let eventos: i64 = sqlx::query_scalar("SELECT count(*) FROM app.evento_auditoria")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(eventos, 0);
+    tx.rollback().await.unwrap();
+    common::limpar(&base, &nome).await;
+    pool.close().await;
 }
