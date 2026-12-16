@@ -1,7 +1,7 @@
 mod common;
 
-// Sessão do papel app de outra empresa não lê tabela sensível: senha, auditoria e
-// vínculos brutos só saem pelas funções SECURITY DEFINER, nunca por SELECT direto.
+// Sessão do papel app de outra empresa não lê tabela sensível: auditoria e vínculos brutos só saem pelas funções
+// SECURITY DEFINER, nunca por SELECT direto. Pessoa é exceção: o login ocorre antes do escopo.
 async fn app_de_outra_empresa_nao_le(sql: &'static str) {
     let pool = common::banco().await;
     common::inserir_catalogo(&pool).await;
@@ -21,8 +21,18 @@ async fn app_de_outra_empresa_nao_le(sql: &'static str) {
 }
 
 #[tokio::test]
-async fn app_de_outra_empresa_nao_le_pessoa() {
-    app_de_outra_empresa_nao_le("SELECT count(*) FROM app.pessoa").await;
+async fn app_le_pessoa_para_login_antes_do_escopo() {
+    let pool = common::banco().await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM app.pessoa")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert!(total >= 1);
 }
 
 #[tokio::test]

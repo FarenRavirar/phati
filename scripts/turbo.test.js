@@ -270,7 +270,18 @@ test('mutação: ci.yml invalida pytest (test_ci_portas lê o arquivo) e não in
 });
 
 test('afetados: ci.yml mapeia node e pytest, incluindo test_ci_portas', () => {
-  const pasta = repoAfetados({ ...BASE_PAR, 'scripts/turbo.test.js': '// mapa\n' }, { '.github/workflows/ci.yml': 'name: ci\n# mudou\n' });
+  const base = {
+    ...BASE_PAR,
+    'scripts/turbo.test.js': '// mapa\n',
+    'scripts/ci-cache.test.js': '// base\n',
+    'scripts/ci-listas-particao.test.js': '// base\n',
+    'scripts/escopo-ci.test.js': '// base\n',
+    'scripts/turbo/ci-limites.test.js': '// base\n',
+    'scripts/turbo/ci-navegador.test.js': '// base\n',
+    'scripts/turbo/ci-rust.test.js': '// base\n',
+    'servidor/projeto/testes/test_ci_portas.py': 'def test_ci():\n    pass\n',
+  };
+  const pasta = repoAfetados(base, { '.github/workflows/ci.yml': 'name: ci\n# mudou\n' });
   try {
     const r = planoAfetados(pasta);
     assert.equal(r.status, 0, r.stderr);
@@ -1283,6 +1294,67 @@ test('afetados: .sh sem irmão nem citação recusa', () => {
     const r = planoAfetados(pasta);
     assert.equal(r.status, 2, r.stdout);
     assert.match(r.stderr, /sem par ou mapa para: scripts\/turbo\/monitor-vm\.sh/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: configuração do Codex usa o teste do hook, não cai em sem_par', () => {
+  const pasta = repoAfetados(
+    { ...BASE_PAR, 'scripts/codex-hooks.json': '{"versao":1}\n', '.claude/hooks/codex-userpromptsubmit.test.js': '// teste\n' },
+    { 'scripts/codex-hooks.json': '{"versao":2}\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: \.claude\/hooks\/codex-userpromptsubmit\.test\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: configuração do Codex sem o teste mapeado recusa (exit 2)', () => {
+  const pasta = repoAfetados(
+    { ...BASE_PAR, 'scripts/codex-hooks.json': '{"versao":1}\n' },
+    { 'scripts/codex-hooks.json': '{"versao":2}\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: scripts\/codex-hooks\.json/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: settings sem um dos testes mapeados recusa (exit 2)', () => {
+  const pasta = repoAfetados(
+    {
+      ...BASE_PAR,
+      '.claude/settings.json': '{}\n',
+      '.claude/hooks/adaptador-hermes.test.js': '// base\n',
+      '.claude/hooks/autorizacao-gate.test.js': '// base\n',
+    },
+    { '.claude/settings.json': '{"mudou":true}\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: \.claude\/settings\.json/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: ci.yml sem um dos testes mapeados recusa (exit 2)', () => {
+  const pasta = repoAfetados(
+    { ...BASE_PAR, '.github/workflows/ci.yml': 'name: ci\n' },
+    { '.github/workflows/ci.yml': 'name: ci\n# mudou\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: \.github\/workflows\/ci\.yml/);
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }

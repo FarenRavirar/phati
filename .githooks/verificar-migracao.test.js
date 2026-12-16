@@ -305,7 +305,11 @@ test('migração SQL já existente modificada, apagada ou renomeada bloqueia', (
       preparar(repo);
       const resultado = rodar(repo);
       assert.equal(resultado.status, 1, `${nome}: ${resultado.stderr}`);
-      assert.match(resultado.stderr, /migração SQL já existente foi modificada, apagada ou renomeada/);
+      if (nome === 'modificada') {
+        assert.match(resultado.stderr, /edição de migração SQL sem prova conclusiva/);
+      } else {
+        assert.match(resultado.stderr, /migração SQL foi apagada ou renomeada/);
+      }
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
@@ -532,8 +536,21 @@ function commitarArquivo(repo, caminho, conteudo, mensagem) {
   commitar(repo, mensagem);
 }
 
-function rodarComBase(repo, base) {
-  return spawnSync(process.execPath, [SCRIPT, base], { cwd: repo, encoding: 'utf8' });
+function rodarComBase(repo, base, ambiente = {}) {
+  return spawnSync(process.execPath, [SCRIPT, base], {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, ...ambiente },
+  });
+}
+
+function ambienteGh(repo, saida) {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-migracao-'));
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nprintf '%s' '${saida}'\n`, 'utf8');
+  fs.chmodSync(path.join(bin, 'gh'), 0o755);
+  return { PATH: `${bin}:${process.env.PATH}` };
+}
+
+function sha(repo) {
+  return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
 }
 
 test('modo de base: SQL destrutivo de base...HEAD reprova; aditivo passa; o stage não conta', () => {
@@ -572,4 +589,76 @@ test('modo staged compara migração nova ainda não mesclada com a base, não c
     cwd: repo, encoding: 'utf8', env: { ...process.env, PHATI_BASE: 'origin/dev' },
   });
   assert.equal(resultado.status, 0, resultado.stderr);
+});
+
+test('modo de base libera edição SQL aditiva quando a migração não existe no SHA deployado', () => {
+  const repo = criarRepositorio();
+  commitarArquivo(repo, 'LEIAME.md', 'deploy\n', 'deploy efetivo');
+  const deploy = sha(repo);
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int);\n', 'base');
+  execFileSync('git', ['branch', 'origem'], { cwd: repo });
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int, nome text);\n', 'edição aditiva');
+  const resultado = rodarComBase(repo, 'origem', ambienteGh(repo, `[{"headSha":"${deploy}"}]`));
+  assert.equal(resultado.status, 0, resultado.stderr);
+});
+
+test('modo de base bloqueia edição SQL de migração potencialmente aplicada', () => {
+  const repo = criarRepositorio();
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int);\n', 'deploy efetivo');
+  const deploy = sha(repo);
+  execFileSync('git', ['branch', 'origem'], { cwd: repo });
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int, nome text);\n', 'edição aditiva');
+  const resultado = rodarComBase(repo, 'origem', ambienteGh(repo, `[{"headSha":"${deploy}"}]`));
+  assert.equal(resultado.status, 1);
+  assert.match(resultado.stderr, /potencialmente aplicado/);
+});
+
+test('modo de base bloqueia edição SQL sem evidência conclusiva de deploy', () => {
+  const repo = criarRepositorio();
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int);\n', 'base');
+  execFileSync('git', ['branch', 'origem'], { cwd: repo });
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int, nome text);\n', 'edição aditiva');
+  const resultado = rodarComBase(repo, 'origem', ambienteGh(repo, '[]'));
+  assert.equal(resultado.status, 1);
+  assert.match(resultado.stderr, /estado indeterminado/);
+});
+
+test('modo de base mantém bloqueio destrutivo mesmo com prova de ausência no deploy', () => {
+  const repo = criarRepositorio();
+  commitarArquivo(repo, 'LEIAME.md', 'deploy\n', 'deploy efetivo');
+  const deploy = sha(repo);
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int);\n', 'base');
+  execFileSync('git', ['branch', 'origem'], { cwd: repo });
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int);\nDROP TABLE b;\n', 'destrutiva');
+  const resultado = rodarComBase(repo, 'origem', ambienteGh(repo, `[{"headSha":"${deploy}"}]`));
+  assert.equal(resultado.status, 1);
+  assert.match(resultado.stderr, /DROP TABLE/);
+});
+
+test('modo de base mantém bloqueio de apagar SQL mesmo ausente no deploy', () => {
+  const repo = criarRepositorio();
+  commitarArquivo(repo, 'LEIAME.md', 'deploy\n', 'deploy efetivo');
+  const deploy = sha(repo);
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int);\n', 'base');
+  assert.notEqual(
+    spawnSync('git', ['cat-file', '-e', `${deploy}:crates/banco/migrations/0001_base.sql`], { cwd: repo }).status,
+    0,
+    'o SHA do deploy não pode conter a migração',
+  );
+  execFileSync('git', ['branch', 'origem'], { cwd: repo });
+  execFileSync('git', ['rm', '-q', 'crates/banco/migrations/0001_base.sql'], { cwd: repo });
+  commitar(repo, 'apagada');
+  const resultado = rodarComBase(repo, 'origem', ambienteGh(repo, `[{"headSha":"${deploy}"}]`));
+  assert.equal(resultado.status, 1);
+  assert.match(resultado.stderr, /apagada ou renomeada/);
+});
+
+test('modo de base bloqueia edição SQL quando o SHA do deploy não é objeto válido neste clone', () => {
+  const repo = criarRepositorio();
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int);\n', 'base');
+  execFileSync('git', ['branch', 'origem'], { cwd: repo });
+  commitarArquivo(repo, 'crates/banco/migrations/0001_base.sql', 'CREATE TABLE a (i int, nome text);\n', 'edição aditiva');
+  const resultado = rodarComBase(repo, 'origem', ambienteGh(repo, `[{"headSha":"${'0'.repeat(40)}"}]`));
+  assert.equal(resultado.status, 1);
+  assert.match(resultado.stderr, /estado indeterminado/);
 });

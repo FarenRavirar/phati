@@ -73,6 +73,28 @@ function ferramentasDoInstalador(trecho) {
 const TEXTO = fs.readFileSync(CI, 'utf8');
 const JOB_RUST = trechoDoJob(TEXTO, 'rust');
 
+// Permissões mínimas do workflow: o topo não concede nada; cada job pede só contents: read, e o job `testes` pede
+// actions: read porque o passo do par usa GH_TOKEN. O passo do par precisa declarar esse GH_TOKEN.
+function problemasPermissoesCI(texto) {
+  const problemas = [];
+  if (!/^permissions: \{\}$/m.test(texto)) problemas.push('workflow sem permissions: {}');
+  for (const job of ['escopo', 'testes-parte', 'testes', 'docker', 'navegador-parte', 'navegador', 'rust']) {
+    const trecho = trechoDoJob(texto, job);
+    if (!trecho) {
+      problemas.push(`job ${job} ausente`);
+      continue;
+    }
+    if (!/^ {4}permissions:\n {6}contents: read\n/m.test(trecho)) {
+      problemas.push(`job ${job} sem permissions contents: read`);
+    }
+  }
+  const testes = trechoDoJob(texto, 'testes') || '';
+  if (!/^ {6}actions: read$/m.test(testes)) problemas.push('job testes sem actions: read');
+  const par = testes.split('\n      - ').find((p) => p.startsWith('name: Par arquivo')) || '';
+  if (!/^ {10}GH_TOKEN: \$\{\{ github\.token \}\}$/m.test(par)) problemas.push('passo do par sem GH_TOKEN');
+  return problemas;
+}
+
 test('ci: o job rust existe, roda em ubuntu-24.04 e tem tempo máximo', () => {
   assert.ok(JOB_RUST, 'job rust não encontrado no ci.yml');
   assert.match(JOB_RUST, /\n {4}runs-on: ubuntu-24\.04\n/);
@@ -241,4 +263,18 @@ test('ci: o passo do par roda o par de testes e a barreira SQL de crates/ contra
   assert.match(par, /BASE: origin\/\$\{\{ github\.base_ref \}\}/);
   assert.match(par, /\n {10}node \.githooks\/verificar-par-teste\.js "\$BASE"\n/);
   assert.match(par, /\n {10}node \.githooks\/verificar-migracao\.js "\$BASE"\n/);
+});
+
+test('ci: permissões mínimas por job e GH_TOKEN no passo do par', () => {
+  assert.deepEqual(problemasPermissoesCI(TEXTO), []);
+});
+
+test('ci: a checagem de permissões acusa passo sem GH_TOKEN e job testes sem actions: read (caminho infeliz)', () => {
+  const semToken = TEXTO.replace('          GH_TOKEN: ${{ github.token }}\n', '');
+  assert.notEqual(semToken, TEXTO, 'mutação não aplicou');
+  assert.ok(problemasPermissoesCI(semToken).includes('passo do par sem GH_TOKEN'));
+
+  const semActions = TEXTO.replace('      contents: read\n      actions: read\n    steps:', '      contents: read\n    steps:');
+  assert.notEqual(semActions, TEXTO, 'mutação não aplicou');
+  assert.ok(problemasPermissoesCI(semActions).includes('job testes sem actions: read'));
 });

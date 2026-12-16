@@ -7,8 +7,23 @@ publish = false
 
 [dependencies]
 axum = "0.8"
-tower = "0.5"
-tokio = { version = "1", features = ["macros", "net", "io-util", "rt-multi-thread"] }
+axum-tower-sessions-csrf = "0.1.4"
+argon2 = "0.6.0"
+async-trait = "0.1"
+banco = { path = "../banco", version = "0.0.0" }
+dominio = { path = "../dominio", version = "0.0.0" }
+rmp-serde = "1"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+serde_urlencoded = "0.7"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
+thiserror = "2"
+tower = { version = "0.5", features = ["util"] }
+tower-sessions = "0.15.0"
+tower-sessions-sqlx-store = { version = "0.16.0", features = ["postgres"] }
+tokio = { version = "1", features = ["macros", "net", "io-util", "rt-multi-thread", "sync"] }
+tracing = "0.1"
+time = "0.3"
 
 [lints]
 workspace = true

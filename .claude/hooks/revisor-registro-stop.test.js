@@ -12,7 +12,7 @@ const { decidir, skillsCarregadas, gravarRastro } = require('./revisor-registro-
 const AGENTE_TESTE = 'revisor-pre-commit';
 const { verificar } = require(path.join(__dirname, '..', '..', 'scripts', 'revisao-pre-commit.js'));
 
-const SKILLS = ['differential-review', 'insecure-defaults', 'sharp-edges', 'karpathy-guidelines'];
+const SKILLS = ['differential-review', 'insecure-defaults', 'sharp-edges', 'karpathy-guidelines', 'security-audit'];
 let raiz;
 let tmp;
 
@@ -82,6 +82,58 @@ test('feliz: Read de SKILL.md também conta como carregada', () => {
   const p = path.join(tmp, 'read.jsonl');
   fs.writeFileSync(p, [JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: `${raiz}/.agents/skills/differential-review/SKILL.md` } }] } }), ...linhas].join('\n'));
   assert.equal(decidir(payload({ agent_transcript_path: p })).acao, 'registrado');
+});
+
+function linhaBash(comando) {
+  return JSON.stringify({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: comando } }] },
+  });
+}
+
+function transcriptBash(nomeArquivo, comandos) {
+  const p = path.join(tmp, nomeArquivo);
+  fs.writeFileSync(p, comandos.map(linhaBash).join('\n') + '\n');
+  return p;
+}
+
+test('feliz: Bash com rtk read único de cada SKILL.md conta as 5 skills como carregadas', () => {
+  const p = transcriptBash('rtk-read.jsonl', SKILLS.map((s) => `rtk read /home/ubuntu/phati-dev/.agents/skills/${s}/SKILL.md`));
+  const achadas = skillsCarregadas(p);
+  assert.deepEqual([...achadas].sort(), [...SKILLS].sort());
+  assert.equal(achadas.size, 5);
+});
+
+test('feliz: Bash com rtk read e flag (-n) também conta como carregada', () => {
+  const p = transcriptBash('rtk-read-flag.jsonl', SKILLS.map((s) => `rtk read -n .agents/skills/${s}/SKILL.md`));
+  const achadas = skillsCarregadas(p);
+  assert.deepEqual([...achadas].sort(), [...SKILLS].sort());
+});
+
+test('infeliz: comandos que não são rtk read único de SKILL.md não contam', () => {
+  const comandos = [
+    'cat .agents/skills/x/SKILL.md',
+    'echo .agents/skills/x/SKILL.md',
+    'rtk read a/SKILL.md; echo .agents/skills/x/SKILL.md',
+    'rtk read .agents/skills/x/SKILL.md | head',
+    'rtk read .agents/skills/x/OUTRO.md',
+    'rtk grep -n x .agents/skills/x/SKILL.md',
+    'rtk read .agents/skills/x/SKILL.md && echo ok',
+    'rtk read .agents/skills/x/SKILL.md > /tmp/x',
+    'rtk read $(echo .agents/skills/x/SKILL.md)',
+    'rtk read .agents/skills/x/SKILL.md\necho ok',
+  ];
+  const p = transcriptBash('rtk-read-negativo.jsonl', comandos);
+  const achadas = skillsCarregadas(p);
+  assert.equal(achadas.has('x'), false);
+  assert.equal(achadas.size, 0);
+});
+
+test('feliz: caso original (Bash rtk read nas 5 skills) leva decidir a registrar', () => {
+  const p = transcriptBash('rtk-read-decidir.jsonl', SKILLS.map((s) => `rtk read /home/ubuntu/phati-dev/.agents/skills/${s}/SKILL.md`));
+  const v = decidir(payload({ agent_transcript_path: p }));
+  assert.equal(v.acao, 'registrado', v.motivo);
+  assert.equal(temMarcador(), true);
 });
 
 test('infeliz: skill do lock sem carregamento no transcript não grava', () => {

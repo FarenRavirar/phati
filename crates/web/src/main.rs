@@ -1,42 +1,67 @@
-use axum::{Router, routing::get};
+use banco::{conectar, database_url};
+use sqlx::PgPool;
+use web::{INTERVALO_LIMPEZA_SESSOES, agendar_limpeza_sessoes, roteador};
 
-// Só /saude por enquanto: /fazendas saiu porque autenticava pela mera presença de x-pessoa-id.
-// Volta com autenticação real (assinatura e contexto, como no crate banco) em tarefa própria.
-pub fn app() -> Router {
-    Router::new().route("/saude", get(|| async { "ok" }))
+fn origem_publica() -> String {
+    std::env::var("PHATI_ORIGEM_PUBLICA").unwrap_or_else(|_| "http://127.0.0.1:3000".to_owned())
+}
+
+fn confiar_proxy() -> bool {
+    confiar_proxy_de(std::env::var("PHATI_CONFIAR_PROXY").ok().as_deref())
+}
+
+fn confiar_proxy_de(valor: Option<&str>) -> bool {
+    matches!(valor, Some("1") | Some("true"))
+}
+
+pub fn app(pool: PgPool) -> axum::Router {
+    roteador(pool, origem_publica(), confiar_proxy())
 }
 // Serve num listener já aberto: o teste sobe na porta 0 pelo mesmo caminho de produção.
-pub async fn servir(listener: tokio::net::TcpListener) -> std::io::Result<()> {
-    axum::serve(listener, app()).await
+pub async fn servir(listener: tokio::net::TcpListener, pool: PgPool) -> std::io::Result<()> {
+    struct AbortarAoFim(tokio::task::JoinHandle<()>);
+    impl Drop for AbortarAoFim {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let _limpeza = AbortarAoFim(agendar_limpeza_sessoes(
+        pool.clone(),
+        INTERVALO_LIMPEZA_SESSOES,
+    ));
+    axum::serve(listener, app(pool)).await
 }
 
 // Bind e servidor no mesmo caminho do main, com a porta efetiva devolvida para o teste.
 async fn iniciar(
     endereco: &str,
+    pool: PgPool,
 ) -> std::io::Result<(u16, tokio::task::JoinHandle<std::io::Result<()>>)> {
     let listener = tokio::net::TcpListener::bind(endereco).await?;
     let porta = listener.local_addr()?.port();
-    let servidor = tokio::spawn(servir(listener));
+    let servidor = tokio::spawn(servir(listener, pool));
     Ok((porta, servidor))
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let (_, servidor) = iniciar("127.0.0.1:3000").await?;
+    let url = database_url()?;
+    let pool = conectar(&url).await?;
+    let (_, servidor) = iniciar("127.0.0.1:3000", pool).await?;
     servidor.await??;
     Ok(())
 }
 #[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
 mod tests {
-    use super::*;
-    use axum::{
-        body::Body,
-        http::{Request, StatusCode},
-    };
+    use super::{app, common, confiar_proxy_de, iniciar, servir};
+    use axum::http::{Request, StatusCode};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tower::ServiceExt;
 
-    // HTTP/1.1 escrito à mão, sem cliente novo: a resposta inteira até o fechamento da conexão.
     async fn requisitar(porta: u16, caminho: &str) -> String {
         let mut conexao = tokio::net::TcpStream::connect(("127.0.0.1", porta))
             .await
@@ -54,54 +79,71 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn servidor_real_responde_saude_e_nega_rota_removida() {
+    async fn servidor_real_responde_saude_pelo_listener_com_pool_encaminhado() {
+        let (pool, base, nome) = common::banco_isolado().await;
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
         let porta = listener.local_addr().unwrap().port();
-        let servidor = tokio::spawn(servir(listener));
+        let servidor = tokio::spawn(servir(listener, pool.clone()));
         let saude = requisitar(porta, "/saude").await;
         assert!(saude.starts_with("HTTP/1.1 200"), "{saude}");
         assert!(saude.ends_with("ok"), "{saude}");
-        let fazendas = requisitar(porta, "/fazendas").await;
-        assert!(fazendas.starts_with("HTTP/1.1 404"), "{fazendas}");
         servidor.abort();
+        let _ = servidor.await;
+        common::limpar(&base, &nome).await;
+        pool.close().await;
     }
+
     #[tokio::test]
     async fn iniciar_liga_e_responde_saude_em_porta_zero() {
-        let (porta, servidor) = iniciar("127.0.0.1:0").await.unwrap();
+        let (pool, base, nome) = common::banco_isolado().await;
+        let (porta, servidor) = iniciar("127.0.0.1:0", pool.clone()).await.unwrap();
         let saude = requisitar(porta, "/saude").await;
         assert!(saude.starts_with("HTTP/1.1 200"), "{saude}");
         assert!(saude.ends_with("ok"), "{saude}");
         servidor.abort();
+        let _ = servidor.await;
+        common::limpar(&base, &nome).await;
+        pool.close().await;
     }
+
     #[tokio::test]
-    async fn saude_responde_ok() {
-        let r = app()
+    async fn iniciar_falha_em_porta_ocupada_e_endereco_invalido() {
+        let (pool, base, nome) = common::banco_isolado().await;
+        let ocupado = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let endereco = ocupado.local_addr().unwrap().to_string();
+        assert!(iniciar(&endereco, pool.clone()).await.is_err());
+        assert!(iniciar("127.0.0.1:99999", pool.clone()).await.is_err());
+        drop(ocupado);
+        common::limpar(&base, &nome).await;
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn roteador_responde_saude_ok() {
+        let (pool, base, nome) = common::banco_isolado().await;
+        let resposta = app(pool.clone())
             .oneshot(
                 Request::builder()
                     .uri("/saude")
-                    .body(Body::empty())
+                    .body(axum::body::Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(resposta.status(), StatusCode::OK);
+        common::limpar(&base, &nome).await;
+        pool.close().await;
     }
 
-    // Caso negativo: /fazendas não existe mais, então nem com x-pessoa-id válido há acesso.
-    #[tokio::test]
-    async fn fazendas_nao_expostas_com_ou_sem_identidade() {
-        for cabecalho in [None, Some(""), Some("30"), Some("abc")] {
-            let mut req = Request::builder().uri("/fazendas");
-            if let Some(valor) = cabecalho {
-                req = req.header("x-pessoa-id", valor);
-            }
-            let r = app()
-                .oneshot(req.body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(r.status(), StatusCode::NOT_FOUND, "cabeçalho {cabecalho:?}");
-        }
+    #[test]
+    fn proxy_so_e_confiavel_com_valor_explicito() {
+        assert!(!confiar_proxy_de(None));
+        assert!(!confiar_proxy_de(Some("false")));
+        assert!(confiar_proxy_de(Some("true")));
+        assert!(confiar_proxy_de(Some("1")));
     }
 }

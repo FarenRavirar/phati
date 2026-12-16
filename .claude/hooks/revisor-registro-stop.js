@@ -7,8 +7,9 @@
 // `message.content[]`, com blocos `tool_use` (`name`, `input`).
 //
 // Regra: registra o marcador só se (1) o transcript mostra cada skill do skills-lock.json carregada
-// (chamada da ferramenta Skill com `input.skill`, ou Read de `.agents/skills/<skill>/SKILL.md`) e (2) o
-// último relatório do revisor traz a linha `bloqueantes: 0`. Senão não grava e diz o motivo em stderr.
+// (chamada da ferramenta Skill com `input.skill`, Read de `.agents/skills/<skill>/SKILL.md`, ou Bash com
+// `rtk read` único e ancorado desse mesmo `SKILL.md`) e (2) o último relatório do revisor traz a linha
+// `bloqueantes: 0`. Senão não grava e diz o motivo em stderr.
 // O agente não chama `registrar`: a gravação fica com este hook.
 // Também grava o registro da revisão por delta (scripts/revisao-delta.js) a cada revisão com as skills carregadas,
 // aprovada ou bloqueada; achado aberto no relatório ou da revisão anterior não corrigido impede o marcador.
@@ -39,7 +40,16 @@ function bloqueantesDoRelatorio(texto) {
   return ultimo;
 }
 
-// Skills do lock que aparecem no transcript: Skill (input.skill) ou Read de .agents/skills/<s>/SKILL.md.
+// Skills do lock que aparecem no transcript: Skill (input.skill), Read ou Bash `rtk read` de
+// .agents/skills/<s>/SKILL.md.
+// `rtk read` no Bash: AGENTS.md §Ferramentas e T0 manda `rtk` no lugar do comando cru; medido em
+// ~/.claude/projects/-home-ubuntu-phati-dev/783d8aee-2fb8-4332-bd0b-879aadf872a2/subagents/agent-a0eee964356ac34a9.jsonl:41
+// (tool_use `Bash`, `input.command` com `rtk read .agents/skills/$s/SKILL.md`), o revisor lê os SKILL.md
+// por `rtk read`. Só conta um comando único e ancorado, sem encadear (`;`, `&&`, `||`, `|`, redirecionamento,
+// `$(`, crase ou quebra de linha), para não forjar leitura com `echo`/`cat`.
+const RTK_READ_SKILL = /^rtk read( +-\S+)* +(?:"|')?(\S*\.agents\/skills\/([^/\s"']+)\/SKILL\.md)(?:"|')?$/;
+const COMANDO_ENCADEADO = /[;&|`<>\r\n]|\$\(/;
+
 function skillsCarregadas(transcriptPath) {
   const caminho = transcriptPath.startsWith('~') ? path.join(os.homedir(), transcriptPath.slice(1)) : transcriptPath;
   const linhas = fs.readFileSync(caminho, 'utf8').split('\n');
@@ -58,6 +68,13 @@ function skillsCarregadas(transcriptPath) {
       if (b.name === 'Read' && typeof b.input.file_path === 'string') {
         const m = b.input.file_path.match(/\.agents\/skills\/([^/]+)\/SKILL\.md$/);
         if (m) achadas.add(m[1]);
+      }
+      if (b.name === 'Bash' && typeof b.input.command === 'string') {
+        const comando = b.input.command.trim();
+        if (!COMANDO_ENCADEADO.test(comando)) {
+          const m = comando.match(RTK_READ_SKILL);
+          if (m) achadas.add(m[3]);
+        }
       }
     }
   }

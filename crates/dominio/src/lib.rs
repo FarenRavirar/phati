@@ -34,6 +34,44 @@ pub fn area_informada(valor: Option<f64>) -> Result<Area, ErroArea> {
     Ok(Area(valor))
 }
 
+/// Normaliza e valida CPF sem aceitar pontuação parcial ou dígitos repetidos.
+pub fn cpf_normalizado(valor: &str) -> Option<String> {
+    let bytes = valor.as_bytes();
+    let cpf: String = if bytes.len() == 11 && bytes.iter().all(u8::is_ascii_digit) {
+        valor.to_owned()
+    } else if bytes.len() == 14
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            3 | 7 => *b == b'.',
+            11 => *b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+    {
+        valor.chars().filter(char::is_ascii_digit).collect()
+    } else {
+        return None;
+    };
+    if cpf.len() != 11 || cpf.chars().all(|c| c == cpf.chars().next().unwrap()) {
+        return None;
+    }
+    let digitos: Vec<u32> = cpf.bytes().map(|b| u32::from(b - b'0')).collect();
+    let primeiro: u32 = digitos[..9]
+        .iter()
+        .enumerate()
+        .map(|(i, d)| d * (10 - i as u32))
+        .sum();
+    let esperado1 = (primeiro * 10 % 11) % 10;
+    if esperado1 != digitos[9] {
+        return None;
+    }
+    let segundo: u32 = digitos[..10]
+        .iter()
+        .enumerate()
+        .map(|(i, d)| d * (11 - i as u32))
+        .sum();
+    let esperado2 = (segundo * 10 % 11) % 10;
+    (esperado2 == digitos[10]).then_some(cpf)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Acao {
     Ver,
@@ -180,6 +218,35 @@ mod tests {
             area_informada(Some(f64::NEG_INFINITY)),
             Err(ErroArea::NaoFinita)
         );
+    }
+
+    #[test]
+    fn cpf_valido_normaliza_com_pontuacao() {
+        assert_eq!(
+            cpf_normalizado("529.982.247-25"),
+            Some("52998224725".into())
+        );
+    }
+
+    #[test]
+    fn cpf_invalido_recusa_digitos_e_verificadores() {
+        assert_eq!(cpf_normalizado("111.111.111-11"), None);
+        assert_eq!(cpf_normalizado("52998224724"), None);
+        assert_eq!(cpf_normalizado("5299822472"), None);
+    }
+
+    #[test]
+    fn cpf_recusa_forma_parcial_ou_pontuacao_fora_da_mascara() {
+        for valor in [
+            "529.982247-25",
+            "529982247-25",
+            "529.982.24725",
+            "529 982 247 25",
+            "5299822472a5",
+        ] {
+            assert_eq!(cpf_normalizado(valor), None, "forma aceita: {valor:?}");
+        }
+        assert_eq!(cpf_normalizado("52998224725"), Some("52998224725".into()));
     }
     fn vinculo() -> Autorizacao {
         Autorizacao {

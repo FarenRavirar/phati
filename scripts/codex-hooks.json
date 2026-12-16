@@ -1,0 +1,30 @@
+{
+  "description": "Hooks do phati para executar UserPromptSubmit e PreToolUse no Codex CLI.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /home/ubuntu/phati-dev/.claude/hooks/codex-userpromptsubmit.js",
+            "timeout": 30,
+            "statusMessage": "Registrando governança do phati"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /home/ubuntu/phati-dev/.claude/hooks/codex-pretooluse.js",
+            "timeout": 30,
+            "statusMessage": "Aplicando governança do phati"
+          }
+        ]
+      }
+    ]
+  }
+}
