@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const { raizRepo, registrar, verificar, arquivoEstado, hashStaged, minimoDoLock, executavel, ambienteFixo } = require('./revisao-pre-commit.js');
+const { raizRepo, registrar, verificar, arquivoEstado, hashStaged, minimoDoLock, executavel, ambienteFixo, caminhosExcluidos, mudancaForaDoStage } = require('./revisao-pre-commit.js');
 
 // Marcador do diff staged atual (no git-dir do repositório de teste).
 function marcador() {
@@ -354,4 +354,65 @@ test('feliz: o marcador grava computedHash do lock e fica no git-dir, por hash d
   assert.ok(arquivo.includes(path.join('.git', 'revisao-pre-commit')), arquivo);
   assert.ok(fs.existsSync(arquivo));
   assert.equal(JSON.parse(fs.readFileSync(arquivo, 'utf8')).origens['sharp-edges'].computedHash, 'e'.repeat(64));
+});
+
+// Nome acentuado: sem `-z` o git devolve o caminho entre aspas com escape octal, e a exclusão pelo nome literal não casava.
+test('feliz: arquivo com nome acentuado excluído pelo mantenedor, modificado fora do stage, não bloqueia', () => {
+  escrever('nota-ação.txt', 'um\n');
+  baseline();
+  escrever('nota-ação.txt', 'dois\n');
+  fs.writeFileSync(path.join(raiz, '.git', 'phati-excluir-do-commit'), 'nota-ação.txt\n');
+  assert.equal(mudancaForaDoStage(raiz).existe, false);
+});
+
+test('infeliz: arquivo acentuado excluído mas parcialmente staged continua bloqueando', () => {
+  escrever('nota-ação.txt', 'um\n');
+  baseline();
+  escrever('nota-ação.txt', 'dois\n');
+  git(['add', 'nota-ação.txt']);
+  escrever('nota-ação.txt', 'tres\n');
+  fs.writeFileSync(path.join(raiz, '.git', 'phati-excluir-do-commit'), 'nota-ação.txt\n');
+  assert.equal(mudancaForaDoStage(raiz).existe, true);
+});
+
+test('infeliz: arquivo novo com nome acentuado fora do stage bloqueia', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  escrever('ação nova.txt', 'solto\n');
+  assert.equal(mudancaForaDoStage(raiz).existe, true);
+});
+
+// Sem --no-renames o git lista só o destino no stage; a origem recriada fora do stage e
+// excluída passaria como "não staged", escondendo a renomeação.
+test('infeliz: renomeação com origem recriada fora do stage e excluída continua bloqueando', () => {
+  escrever('origem.txt', 'um\n');
+  baseline();
+  git(['mv', 'origem.txt', 'destino.txt']);
+  escrever('origem.txt', 'solto\n');
+  fs.writeFileSync(path.join(raiz, '.git', 'phati-excluir-do-commit'), 'origem.txt\n');
+  assert.equal(mudancaForaDoStage(raiz).existe, true);
+});
+
+test('infeliz: caminhosExcluidos rejeita linha absoluta, glob, barra final, .., ., diretório e arquivo inexistente', () => {
+  escrever('novo.txt', 'solto\n');
+  fs.mkdirSync(path.join(raiz, 'pasta'), { recursive: true });
+  escrever('pasta/arquivo.txt', 'solto\n');
+  const linhas = [
+    path.join(raiz, 'novo.txt'),
+    '*.txt',
+    'novo.txt/',
+    'pasta/../novo.txt',
+    './novo.txt',
+    'pasta',
+    'inexistente.txt',
+  ];
+  fs.writeFileSync(path.join(raiz, '.git', 'phati-excluir-do-commit'), `${linhas.join('\n')}\n`);
+  assert.deepEqual([...caminhosExcluidos(raiz)], []);
+});
+
+test('feliz: arquivo novo não rastreado excluído explicitamente não bloqueia', () => {
+  escrever('novo.txt', 'solto\n');
+  fs.writeFileSync(path.join(raiz, '.git', 'phati-excluir-do-commit'), 'novo.txt\n');
+  assert.deepEqual([...caminhosExcluidos(raiz)], ['novo.txt']);
+  assert.equal(mudancaForaDoStage(raiz).existe, false);
 });

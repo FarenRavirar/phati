@@ -99,14 +99,56 @@ function hashStaged(raiz) {
   return { hash: sha256(r.out) };
 }
 
+// Exclusão explícita do mantenedor: <git-dir>/phati-excluir-do-commit, um caminho de arquivo por linha, relativo
+// à raiz. Ausente = nada excluído. Linha vazia e `#` ignoradas. Inválida (absoluta, com `..`, glob, diretório
+// ou arquivo que não existe) é ignorada e continua barrando (fail-closed).
+const ARQUIVO_EXCLUSAO = 'phati-excluir-do-commit';
+const GLOB = /[*?[\]{}]/;
+
+function caminhosExcluidos(raiz) {
+  const r = git(raiz, ['rev-parse', '--git-dir']);
+  if (r.status !== 0) return new Set();
+  const gitDir = path.resolve(raiz, r.out.toString('utf8').trim());
+  let texto;
+  try {
+    texto = fs.readFileSync(path.join(gitDir, ARQUIVO_EXCLUSAO), 'utf8');
+  } catch {
+    return new Set();
+  }
+  const aceitos = new Set();
+  for (const bruta of texto.split(/\r?\n/)) {
+    const linha = bruta.trim();
+    if (!linha || linha.startsWith('#')) continue;
+    if (path.isAbsolute(linha) || GLOB.test(linha) || linha.endsWith('/')) continue;
+    const partes = linha.split('/');
+    if (partes.includes('..') || partes.includes('.') || partes.includes('')) continue;
+    try {
+      if (!fs.statSync(path.join(raiz, linha)).isFile()) continue;
+    } catch {
+      continue;
+    }
+    aceitos.add(linha);
+  }
+  return aceitos;
+}
+
 // Mudança na árvore fora do stage: rastreada modificada ou arquivo novo não rastreado (sem ignorado pelo
-// .gitignore). Não vazia: o commit deixaria algo de fora.
+// .gitignore). Não vazia: o commit deixaria algo de fora. Caminho excluído pelo mantenedor não conta, desde que
+// não esteja no stage: se estiver, conta como qualquer outro.
+// Saída com -z (NUL): sem ela o git põe o nome acentuado entre aspas com escape octal e a comparação com a
+// exclusão (nome literal) não casa.
 function mudancaForaDoStage(raiz) {
-  const r = git(raiz, ['diff', '--name-only', '--no-ext-diff']);
+  const r = git(raiz, ['diff', '--name-only', '-z', '--no-ext-diff', '--no-renames']);
   if (r.status !== 0) return { erro: 'git diff falhou' };
-  const novos = git(raiz, ['ls-files', '--others', '--exclude-standard']);
+  const novos = git(raiz, ['ls-files', '--others', '--exclude-standard', '-z']);
   if (novos.status !== 0) return { erro: 'git ls-files falhou' };
-  return { existe: r.out.length > 0 || novos.out.length > 0 };
+  const staged = git(raiz, ['diff', '--cached', '--name-only', '-z', '--no-ext-diff', '--no-renames']);
+  if (staged.status !== 0) return { erro: 'git diff --cached falhou' };
+  const excluidos = caminhosExcluidos(raiz);
+  const lista = (saida) => saida.toString('utf8').split('\0').filter(Boolean);
+  const noStage = new Set(lista(staged.out));
+  const pendentes = [...lista(r.out), ...lista(novos.out)].filter((p) => !(excluidos.has(p) && !noStage.has(p)));
+  return { existe: pendentes.length > 0 };
 }
 
 // Plugin user-level que traz a skill: entrada de installed_plugins.json cujo installPath tem o SKILL.md.
@@ -265,4 +307,4 @@ if (require.main === module) {
   process.exitCode = main(process.argv.slice(2));
 }
 
-module.exports = { lerLock, skillsObrigatorias, minimoDoLock, raizRepo, hashStaged, origemDaSkill, registrar, verificar, arquivoEstado, hashLock, executavel, ambienteFixo, mudancaForaDoStage, git };
+module.exports = { lerLock, skillsObrigatorias, minimoDoLock, raizRepo, hashStaged, origemDaSkill, registrar, verificar, arquivoEstado, hashLock, executavel, ambienteFixo, caminhosExcluidos, mudancaForaDoStage, git };

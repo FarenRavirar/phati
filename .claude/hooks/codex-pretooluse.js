@@ -11,9 +11,15 @@ function normalizar(payload) {
 }
 
 function emitir(veredito) {
-  const saida = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: veredito.decisao } };
-  if (veredito.motivo) saida.hookSpecificOutput.permissionDecisionReason = veredito.motivo;
-  if (veredito.updatedInput) saida.hookSpecificOutput.updatedInput = veredito.updatedInput;
+  const hookSpecificOutput = { hookEventName: 'PreToolUse' };
+  if (veredito.decisao === 'allow' && veredito.updatedInput !== undefined) {
+    hookSpecificOutput.permissionDecision = 'allow';
+    hookSpecificOutput.updatedInput = veredito.updatedInput;
+  } else if (veredito.decisao !== 'allow') {
+    hookSpecificOutput.permissionDecision = 'deny';
+    hookSpecificOutput.permissionDecisionReason = veredito.motivo || 'hook sem motivo';
+  }
+  const saida = { hookSpecificOutput };
   process.stdout.write(JSON.stringify(saida));
 }
 

@@ -108,6 +108,61 @@ test('payload quebrado sai com 0 e não grava', () => {
   assert.equal(fs.existsSync(path.join(home, '.claude', 'state', 'executor-padrao')), false);
 });
 
+function preAgent(home, subagent_type) {
+  return rodar({ hook_event_name: 'PreToolUse', session_id: ID, tool_name: 'Agent', tool_input: { subagent_type } }, home);
+}
+
+function preBash(home, command) {
+  return rodar({ hook_event_name: 'PreToolUse', session_id: ID, tool_name: 'Bash', tool_input: { command } }, home);
+}
+
+function lerEstadoChat(home) {
+  return JSON.parse(fs.readFileSync(path.join(home, '.claude', 'state', 'executor-padrao', `${ID}.json`), 'utf8'));
+}
+
+test('escolha Haiku no chat limpa o pedido avulso deepseek e libera o Agent executor', () => {
+  const home = homeTemp();
+  rodar({ hook_event_name: 'UserPromptSubmit', session_id: ID, prompt: 'use deepseek' }, home);
+  assert.equal(lerEstadoChat(home).pedido_tarefa, 'deepseek', 'pré-condição: pedido avulso gravado');
+
+  const r = rodar(respostaEscolha(PERGUNTA, 'Haiku (Recomendado)'), home);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(lerEstadoChat(home), { padrao: 'haiku', pedido_tarefa: null, espera: false });
+
+  const agent = preAgent(home, 'executor');
+  assert.equal(agent.status, 0, agent.stderr);
+  assert.equal(agent.stdout, '', `Agent executor devia passar com padrão haiku e veio: ${agent.stdout}`);
+});
+
+test('escolha Haiku no chat não libera o wrapper direto do DeepSeek sem autorização', () => {
+  const home = homeTemp();
+  rodar({ hook_event_name: 'UserPromptSubmit', session_id: ID, prompt: 'use deepseek' }, home);
+  rodar(respostaEscolha(PERGUNTA, 'Haiku (Recomendado)'), home);
+  const r = preBash(home, 'phati-executor-deepseek /dir "tarefa"');
+  const saida = JSON.parse(r.stdout);
+  assert.equal(saida.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(saida.hookSpecificOutput.permissionDecisionReason, /fallback/);
+});
+
+test('resposta com "Autorizo o OpenCode agora" autoriza o wrapper DeepSeek para o resto do chat', () => {
+  const home = homeTemp();
+  const r = rodar(respostaEscolha('Posso usar o DeepSeek pelo OpenCode?', 'Autorizo o OpenCode agora'), home);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(lerPadrao(home), 'deepseek');
+  const bash = preBash(home, 'phati-executor-deepseek /dir "tarefa"');
+  assert.equal(bash.status, 0, bash.stderr);
+  assert.equal(bash.stdout, '', `wrapper devia passar e veio: ${bash.stdout}`);
+});
+
+test('resposta negando o OpenCode não autoriza o wrapper DeepSeek', () => {
+  const home = homeTemp();
+  const r = rodar(respostaEscolha('Posso usar o DeepSeek pelo OpenCode?', 'Não autorizo o OpenCode'), home);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(lerPadrao(home), null);
+  const bash = preBash(home, 'phati-executor-deepseek /dir "tarefa"');
+  assert.equal(JSON.parse(bash.stdout).hookSpecificOutput.permissionDecision, 'deny');
+});
+
 test('resposta à escolha do executor grava o padrão e não cancela a espera ativa', () => {
   const home = homeTemp();
   rodar({ hook_event_name: 'UserPromptSubmit', session_id: ID, prompt: 'esperar' }, home);
