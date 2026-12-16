@@ -62,6 +62,7 @@ async fn seed_idempotente_e_preserva_ausencia_distinta_de_zero() {
     let banco_teste = format!("phati020_seed_{}", std::process::id());
     let admin = common::url_com_banco(&base, "postgres");
     let admin_pool = banco::conectar(&admin).await.unwrap();
+    common::provisionar_papeis(&admin_pool).await;
     sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
         .execute(&admin_pool)
         .await
@@ -94,6 +95,7 @@ async fn seed_grava_hash_que_valida_senha_correta_e_recusa_incorreta() {
     let banco_teste = format!("phati020_seed_senha_{}", std::process::id());
     let admin_url = common::url_com_banco(&base, "postgres");
     let admin = banco::conectar(&admin_url).await.unwrap();
+    common::provisionar_papeis(&admin).await;
     sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
         .execute(&admin)
         .await
@@ -158,6 +160,7 @@ async fn seed_grava_cpf_protegido_sem_cpf_em_claro_em_arquivo_ou_tabela() {
     let banco_teste = format!("phati020_seed_cpf_{}", std::process::id());
     let admin_url = common::url_com_banco(&base, "postgres");
     let admin = banco::conectar(&admin_url).await.unwrap();
+    common::provisionar_papeis(&admin).await;
     sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
         .execute(&admin)
         .await
@@ -175,11 +178,7 @@ async fn seed_grava_cpf_protegido_sem_cpf_em_claro_em_arquivo_ou_tabela() {
         .await
         .unwrap();
         let pool = banco::conectar(&url).await.unwrap();
-        let (legado, busca, cifrado): (String, Option<String>, Option<Vec<u8>>) =
-            sqlx::query_as("SELECT cpf, cpf_busca, cpf_cifrado FROM app.pessoa WHERE id = 1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let (legado, busca, cifrado) = common::ler_cpf_protegido(&pool, 1).await;
         let chave = common::chave_teste();
         assert_eq!(busca.unwrap(), chave.busca(CPF_SINTETICO));
         assert_eq!(chave.decifrar(&cifrado.unwrap()).unwrap(), CPF_SINTETICO);
@@ -235,9 +234,10 @@ async fn seed_recusa_chave_cpf_ausente_malformada_ou_fora_da_canonica() {
             "chave malformada foi aceita: {malformada:?}"
         );
     }
-    let base = tokio::process::Command::new(env!("CARGO_BIN_EXE_banco"))
-        .arg("seed")
-        .env_clear()
+    let mut comando = tokio::process::Command::new(env!("CARGO_BIN_EXE_banco"));
+    comando.arg("seed").env_clear();
+    common::preservar_perfil(&mut comando);
+    let base = comando
         .env("PHATI_AMBIENTE", "teste")
         .env("PHATI_DADOS", "sinteticos")
         .env("PHATI_TEST_DATABASE_URL", URL)
@@ -250,9 +250,10 @@ async fn seed_recusa_chave_cpf_ausente_malformada_ou_fora_da_canonica() {
         "stderr sem chave ausente: {}",
         String::from_utf8_lossy(&base.stderr)
     );
-    let malformada = tokio::process::Command::new(env!("CARGO_BIN_EXE_banco"))
-        .arg("seed")
-        .env_clear()
+    let mut comando = tokio::process::Command::new(env!("CARGO_BIN_EXE_banco"));
+    comando.arg("seed").env_clear();
+    common::preservar_perfil(&mut comando);
+    let malformada = comando
         .env("PHATI_AMBIENTE", "teste")
         .env("PHATI_DADOS", "sinteticos")
         .env("PHATI_TEST_DATABASE_URL", URL)

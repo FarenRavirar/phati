@@ -1,38 +1,10 @@
 use banco::{ChaveCpf, ErroBanco};
-use sqlx::AssertSqlSafe;
 
 mod common;
 
 const CPF_A: &str = "52998224725";
 const CPF_B: &str = "93541134780";
-
-fn banco_temporario_url(base: &str, nome: &str) -> String {
-    common::url_com_banco(base, nome)
-}
-
-async fn criar_banco(base: &str, nome: &str) {
-    let admin = banco::conectar(&common::url_com_banco(base, "postgres"))
-        .await
-        .unwrap();
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {nome}")))
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
-}
-
-async fn limpar_banco(base: &str, nome: &str) {
-    let admin = banco::conectar(&common::url_com_banco(base, "postgres"))
-        .await
-        .unwrap();
-    sqlx::raw_sql(AssertSqlSafe(format!(
-        "DROP DATABASE IF EXISTS {nome} WITH (FORCE)"
-    )))
-    .execute(&admin)
-    .await
-    .unwrap();
-    admin.close().await;
-}
+const CPF_C: &str = "11144477735";
 
 #[test]
 fn hmac_estavel_e_distinto_por_cpf_e_bate_com_o_algoritmo_do_python() {
@@ -107,21 +79,30 @@ fn chave_ausente_ou_fora_da_forma_canonica_e_recusada() {
     }
 }
 
+#[test]
+#[serial_test::serial]
+fn chave_do_ambiente_le_variavel_e_ausente_falha() {
+    unsafe { std::env::remove_var(banco::VARIAVEL_CHAVE_CPF) };
+    assert!(matches!(
+        ChaveCpf::do_ambiente(),
+        Err(ErroBanco::ChaveCpfAusente)
+    ));
+    unsafe { std::env::set_var(banco::VARIAVEL_CHAVE_CPF, common::CHAVE_CPF_TESTE) };
+    assert!(ChaveCpf::do_ambiente().is_ok());
+    unsafe { std::env::remove_var(banco::VARIAVEL_CHAVE_CPF) };
+}
+
 #[tokio::test]
 async fn preenchimento_protege_linha_legada_e_remove_cpf_em_claro() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
     let nome = format!("phati020_cpf_{}", std::process::id());
-    criar_banco(&base, &nome).await;
-    let url = banco_temporario_url(&base, &nome);
+    common::criar_banco(&base, &nome).await;
+    let url = common::url_com_banco(&base, &nome);
 
     let verificacao = tokio::spawn(async move {
         let pool = banco::conectar(&url).await.unwrap();
         banco::migrar(&pool).await.unwrap();
-        sqlx::query("INSERT INTO app.pessoa (id, cpf, senha_hash) VALUES (1, $1, 'hash')")
-            .bind(CPF_A)
-            .execute(&pool)
-            .await
-            .unwrap();
+        common::inserir_pessoa_legada(&pool, CPF_A).await;
         let chave = common::chave_teste();
         let total = banco::proteger_cpfs_existentes(&pool, &chave)
             .await
@@ -131,11 +112,7 @@ async fn preenchimento_protege_linha_legada_e_remove_cpf_em_claro() {
             .await
             .unwrap();
         assert_eq!(segunda, 0, "preenchimento precisa ser idempotente");
-        let (legado, busca, cifrado): (String, Option<String>, Option<Vec<u8>>) =
-            sqlx::query_as("SELECT cpf, cpf_busca, cpf_cifrado FROM app.pessoa WHERE id = 1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let (legado, busca, cifrado) = common::ler_cpf_protegido(&pool, 1).await;
         let busca = busca.expect("cpf_busca preenchido");
         let cifrado = cifrado.expect("cpf_cifrado preenchido");
         assert_eq!(busca, chave.busca(CPF_A));
@@ -150,7 +127,7 @@ async fn preenchimento_protege_linha_legada_e_remove_cpf_em_claro() {
         pool.close().await;
     });
     let resultado = verificacao.await;
-    limpar_banco(&base, &nome).await;
+    common::limpar_banco(&base, &nome).await;
     if let Err(falha) = resultado {
         match falha.try_into_panic() {
             Ok(panico) => std::panic::resume_unwind(panico),
@@ -163,8 +140,8 @@ async fn preenchimento_protege_linha_legada_e_remove_cpf_em_claro() {
 async fn preenchimento_recusa_cpf_legado_invalido_e_nao_altera_nenhuma_linha() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
     let nome = format!("phati020_cpf_invalido_{}", std::process::id());
-    criar_banco(&base, &nome).await;
-    let url = banco_temporario_url(&base, &nome);
+    common::criar_banco(&base, &nome).await;
+    let url = common::url_com_banco(&base, &nome);
 
     let verificacao = tokio::spawn(async move {
         let pool = banco::conectar(&url).await.unwrap();
@@ -193,7 +170,81 @@ async fn preenchimento_recusa_cpf_legado_invalido_e_nao_altera_nenhuma_linha() {
         pool.close().await;
     });
     let resultado = verificacao.await;
-    limpar_banco(&base, &nome).await;
+    common::limpar_banco(&base, &nome).await;
+    if let Err(falha) = resultado {
+        match falha.try_into_panic() {
+            Ok(panico) => std::panic::resume_unwind(panico),
+            Err(cancelada) => panic!("verificação do CPF cancelada: {cancelada}"),
+        }
+    }
+}
+
+async fn conferir_linha_protegida(
+    pool: &sqlx::PgPool,
+    id: i64,
+    chave: &ChaveCpf,
+    busca: &str,
+    cpf: &str,
+    cifrado_esperado: Option<&[u8]>,
+) {
+    let (legado, busca_gravada, cifrado) = common::ler_cpf_protegido(pool, id).await;
+    let busca_gravada = busca_gravada.expect("cpf_busca preenchido");
+    let cifrado = cifrado.expect("cpf_cifrado preenchido");
+    assert_eq!(legado, banco::valor_legado(id));
+    assert_eq!(busca_gravada, busca);
+    if let Some(esperado) = cifrado_esperado {
+        assert_eq!(cifrado, esperado, "cifra existente precisa ser preservada");
+    } else {
+        assert_eq!(chave.decifrar(&cifrado).unwrap(), cpf);
+    }
+}
+
+async fn verificar_estados_parciais(pool: &sqlx::PgPool, chave: &ChaveCpf) {
+    let busca_a = chave.busca(CPF_A);
+    let busca_c = chave.busca(CPF_C);
+    let cifrado_a = chave.cifrar(CPF_A).unwrap();
+    let cifrado_b = chave.cifrar(CPF_B).unwrap();
+    sqlx::query(
+        "INSERT INTO app.pessoa (id, cpf, cpf_busca, cpf_cifrado, senha_hash) VALUES
+         (1, $1, $2, $3, 'hash'), (2, $4, NULL, $5, 'hash'), (3, $6, $7, NULL, 'hash')",
+    )
+    .bind(CPF_A)
+    .bind(&busca_a)
+    .bind(&cifrado_a)
+    .bind(CPF_B)
+    .bind(&cifrado_b)
+    .bind(CPF_C)
+    .bind(&busca_c)
+    .execute(pool)
+    .await
+    .unwrap();
+    let total = banco::proteger_cpfs_existentes(pool, chave).await.unwrap();
+    assert_eq!(total, 3, "as três linhas legadas precisam ser atualizadas");
+    let segunda = banco::proteger_cpfs_existentes(pool, chave).await.unwrap();
+    assert_eq!(
+        segunda, 0,
+        "segunda execução parcial precisa ser idempotente"
+    );
+    conferir_linha_protegida(pool, 1, chave, &busca_a, CPF_A, Some(&cifrado_a)).await;
+    conferir_linha_protegida(pool, 2, chave, &chave.busca(CPF_B), CPF_B, Some(&cifrado_b)).await;
+    conferir_linha_protegida(pool, 3, chave, &busca_c, CPF_C, None).await;
+}
+
+#[tokio::test]
+async fn preenchimento_completa_so_o_que_falta_e_atualiza_legado_ainda_em_claro() {
+    let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
+    let nome = format!("phati020_cpf_parcial_{}", std::process::id());
+    common::criar_banco(&base, &nome).await;
+    let url = common::url_com_banco(&base, &nome);
+    let chave = common::chave_teste();
+    let verificacao = tokio::spawn(async move {
+        let pool = banco::conectar(&url).await.unwrap();
+        banco::migrar(&pool).await.unwrap();
+        verificar_estados_parciais(&pool, &chave).await;
+        pool.close().await;
+    });
+    let resultado = verificacao.await;
+    common::limpar_banco(&base, &nome).await;
     if let Err(falha) = resultado {
         match falha.try_into_panic() {
             Ok(panico) => std::panic::resume_unwind(panico),

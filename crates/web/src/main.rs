@@ -6,6 +6,18 @@ fn origem_publica() -> String {
     std::env::var("PHATI_ORIGEM_PUBLICA").unwrap_or_else(|_| "http://127.0.0.1:3000".to_owned())
 }
 
+// Porta configurável para o teste subir o binário em porta livre; produção mantém 3000.
+fn endereco_servidor() -> String {
+    endereco_de(std::env::var("PHATI_PORTA").ok().as_deref())
+}
+
+fn endereco_de(porta: Option<&str>) -> String {
+    match porta {
+        Some(porta) => format!("127.0.0.1:{porta}"),
+        None => "127.0.0.1:3000".to_owned(),
+    }
+}
+
 fn confiar_proxy() -> bool {
     confiar_proxy_de(std::env::var("PHATI_CONFIAR_PROXY").ok().as_deref())
 }
@@ -56,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Sem preenchimento aqui: o papel app não escreve em app.pessoa (RLS). Os CPFs legados são
     // protegidos por `banco migrar`, com as variáveis de dono PHATI_BANCO_DONO_*, antes de subir o processo.
     let pool = conectar(&url).await?;
-    let (_, servidor) = iniciar("127.0.0.1:3000", pool, chave_cpf).await?;
+    let (_, servidor) = iniciar(&endereco_servidor(), pool, chave_cpf).await?;
     servidor.await??;
     Ok(())
 }
@@ -66,7 +78,7 @@ mod common;
 
 #[cfg(test)]
 mod tests {
-    use super::{app, common, confiar_proxy_de, iniciar, servir};
+    use super::{app, common, confiar_proxy_de, endereco_de, iniciar, servir};
     use axum::http::{Request, StatusCode};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tower::ServiceExt;
@@ -164,5 +176,11 @@ mod tests {
         assert!(!confiar_proxy_de(Some("false")));
         assert!(confiar_proxy_de(Some("true")));
         assert!(confiar_proxy_de(Some("1")));
+    }
+
+    #[test]
+    fn endereco_usa_porta_do_ambiente_e_mantem_3000_por_padrao() {
+        assert_eq!(endereco_de(None), "127.0.0.1:3000");
+        assert_eq!(endereco_de(Some("45001")), "127.0.0.1:45001");
     }
 }

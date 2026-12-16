@@ -39,6 +39,7 @@ async fn migracao_aditiva_mantem_coluna_antiga_e_preenche_linha_existente() {
     let banco_teste = format!("phati020_migracao_cpf_{}", std::process::id());
     let admin_url = common::url_com_banco(&base, "postgres");
     let admin_pool = banco::conectar(&admin_url).await.unwrap();
+    common::provisionar_papeis(&admin_pool).await;
     sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
         .execute(&admin_pool)
         .await
@@ -59,11 +60,9 @@ async fn migracao_aditiva_mantem_coluna_antiga_e_preenche_linha_existente() {
         banco::proteger_cpfs_existentes(&pool, &chave)
             .await
             .unwrap();
-        let (legado, busca, cifrado): (String, String, Vec<u8>) =
-            sqlx::query_as("SELECT cpf, cpf_busca, cpf_cifrado FROM app.pessoa WHERE id = 1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let (legado, busca, cifrado) = common::ler_cpf_protegido(&pool, 1).await;
+        let busca = busca.expect("cpf_busca preenchido");
+        let cifrado = cifrado.expect("cpf_cifrado preenchido");
         assert_eq!(busca, chave.busca("52998224725"));
         assert_eq!(chave.decifrar(&cifrado).unwrap(), "52998224725");
         assert!(!legado.contains("52998224725"));
@@ -95,6 +94,7 @@ async fn migracao_deixa_rls_segredo_vazio_antes_do_provisionamento() {
     let banco_teste = format!("phati020_migracao_{}", std::process::id());
     let admin_url = common::url_com_banco(&base, "postgres");
     let admin_pool = banco::conectar(&admin_url).await.unwrap();
+    common::provisionar_papeis(&admin_pool).await;
     sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
         .execute(&admin_pool)
         .await

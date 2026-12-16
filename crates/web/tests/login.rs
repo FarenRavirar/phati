@@ -55,21 +55,32 @@ async fn login_encontra_pessoa_por_cpf_busca_com_cpf_legado_removido() {
     pool.close().await;
 }
 
+fn comando_web() -> std::process::Command {
+    let mut comando = std::process::Command::new(env!("CARGO_BIN_EXE_web"));
+    comando.env_clear();
+    common::preservar_perfil_std(&mut comando);
+    comando
+}
+
 #[test]
 fn partida_falha_com_chave_cpf_ausente_ou_malformada() {
-    let ausente = std::process::Command::new(env!("CARGO_BIN_EXE_web"))
-        .env_clear()
-        .output()
-        .unwrap();
+    let ausente = comando_web().output().unwrap();
     assert!(!ausente.status.success());
     assert!(
         String::from_utf8_lossy(&ausente.stderr).contains("ChaveCpfAusente"),
         "stderr: {}",
         String::from_utf8_lossy(&ausente.stderr)
     );
+    // Filtro de log explícito no ambiente exercita a outra ramificação de instalar_log_global.
+    let com_filtro = comando_web().env("RUST_LOG", "debug").output().unwrap();
+    assert!(!com_filtro.status.success());
+    assert!(
+        String::from_utf8_lossy(&com_filtro.stderr).contains("ChaveCpfAusente"),
+        "stderr: {}",
+        String::from_utf8_lossy(&com_filtro.stderr)
+    );
     for invalida in ["", "curta", "nao-base64!"] {
-        let saida = std::process::Command::new(env!("CARGO_BIN_EXE_web"))
-            .env_clear()
+        let saida = comando_web()
             .env("PHATI_CHAVE_CPF", invalida)
             .output()
             .unwrap();

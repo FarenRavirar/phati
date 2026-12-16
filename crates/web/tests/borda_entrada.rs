@@ -213,8 +213,10 @@ async fn busca_hostil_e_recusada_ou_neutralizada_sem_500() {
     pool.close().await;
 }
 
-#[tokio::test]
-async fn ids_de_url_hostis_nao_quebram_nem_escolhem_alvo() {
+#[test]
+fn ids_de_url_hostis_sao_recusados_pelo_helper() {
+    // Não há rota registrada que use `id_url_valido`; os testes diretos cobrem o helper sem
+    // confundir o 404 do fallback do roteador com validação de ID.
     for (bruto, esperado) in [
         ("1", Some(1)),
         ("7", Some(7)),
@@ -240,42 +242,6 @@ async fn ids_de_url_hostis_nao_quebram_nem_escolhem_alvo() {
     ] {
         assert_eq!(id_url_valido(&hostil), None, "id hostil {hostil:?}");
     }
-
-    let (pool, base, nome) = common::banco_isolado().await;
-    let app = roteador(
-        pool.clone(),
-        common::chave_teste(),
-        "https://exemplo.test",
-        false,
-    );
-    let cookie = sessao_sintetica(&pool).await;
-    for caminho in [
-        "/empresa/%3Cscript%3E/fazenda/0/camadas.geojson",
-        "/empresa/1e3/fazenda/999999999999999999999999999999/camadas.geojson",
-        "/empresa/0/fazenda/%00/camadas.geojson",
-        "/empresa/09/fazenda/09",
-    ] {
-        for cabecalho in [None, Some((header::COOKIE, cookie.as_str()))] {
-            let mut pedido = Request::builder().uri(caminho);
-            if let Some((nome, valor)) = cabecalho {
-                pedido = pedido.header(nome, valor);
-            }
-            let resposta = app
-                .clone()
-                .oneshot(pedido.body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(
-                resposta.status(),
-                StatusCode::NOT_FOUND,
-                "caminho hostil {caminho}"
-            );
-            let corpo = to_bytes(resposta.into_body(), 1024).await.unwrap();
-            assert!(!corpo.windows(6).any(|janela| janela == b"painel"));
-        }
-    }
-    common::limpar(&base, &nome).await;
-    pool.close().await;
 }
 
 #[tokio::test]

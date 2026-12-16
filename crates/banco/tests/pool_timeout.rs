@@ -145,15 +145,15 @@ async fn conexao_que_aceita_tcp_mas_nao_fala_expira_em_cinco_segundos() {
     tarefa.abort();
 }
 
+// Limitação explícita: o job rust do CI provisiona só PostgreSQL, não PgBouncer; este teste
+// exercita a conexão direta e prova o mesmo contrato de transação sem pooler. A configuração
+// do PgBouncer (transaction + prepared statements) é conferida no teste estático abaixo.
 #[tokio::test]
-async fn transacao_com_contexto_passa_pelo_pgbouncer_em_pool_mode_transaction() {
-    let direto = common::banco().await;
-    let segredo = common::segredo(&direto).await;
-    direto.close().await;
-    // No CI o serviço é só PostgreSQL; onde há PgBouncer descartável, a URL dele é usada.
-    let url = std::env::var("PHATI_TEST_PGBOUNCER_URL").unwrap_or_else(|_| {
-        std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste")
-    });
+async fn transacao_com_contexto_direta_nao_deixa_app_pessoa_vazar() {
+    let preparo = common::banco().await;
+    let segredo = common::segredo(&preparo).await;
+    preparo.close().await;
+    let url = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
     let pool = banco::conectar(&url).await.unwrap();
     let mut tx = banco::transacao_com_contexto(&pool, 30, "", "10", "10", "20", &segredo)
         .await
@@ -177,7 +177,7 @@ async fn transacao_com_contexto_passa_pelo_pgbouncer_em_pool_mode_transaction() 
             .unwrap();
     assert!(
         limpo,
-        "app.pessoa vazou para fora da transação via PgBouncer"
+        "app.pessoa vazou para fora da transação na conexão direta"
     );
     pool.close().await;
 }

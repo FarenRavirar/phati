@@ -44,11 +44,11 @@ pub fn redigir_valor(campo: &str, valor: &str) -> String {
     }
 }
 
-/// Redige CPF (11 dígitos ou formato pontuado) e pares `chave=valor` de campos sensíveis.
+/// Redige pares `chave=valor` de campos sensíveis primeiro e depois os CPFs restantes.
 pub fn redigir_texto(texto: &str) -> String {
+    let texto = redigir_pares_sensiveis(texto);
     let texto = redigir_cpfs(texto.as_bytes());
-    let texto = String::from_utf8(texto).expect("redação preserva UTF-8");
-    redigir_pares_sensiveis(&texto)
+    String::from_utf8(texto).expect("redação preserva UTF-8")
 }
 
 fn redigir_cpfs(bytes: &[u8]) -> Vec<u8> {
@@ -97,11 +97,32 @@ fn cpf_pontuado_em(bytes: &[u8], i: usize) -> bool {
         && bytes[i + 12..i + 14].iter().all(u8::is_ascii_digit)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Aspas {
+    Normal(u8),
+    // Formato Debug de string JSON: aspas escapadas por barra invertida (`\"`).
+    Escapada(u8),
+}
+
+// Reconhece aspas normais (`"`/`'`) ou escapadas (`\"`/`\'`) no início do token.
+fn aspas_em(bytes: &[u8], j: usize) -> Option<(Aspas, usize)> {
+    match bytes.get(j).copied() {
+        Some(b'"') => Some((Aspas::Normal(b'"'), j + 1)),
+        Some(b'\'') => Some((Aspas::Normal(b'\''), j + 1)),
+        Some(b'\\') => match bytes.get(j + 1).copied() {
+            Some(b'"') => Some((Aspas::Escapada(b'"'), j + 2)),
+            Some(b'\'') => Some((Aspas::Escapada(b'\''), j + 2)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 // Chave sensível (com ou sem aspas, como em JSON) seguida de `=` ou `:`: devolve onde o valor começa.
 fn inicio_do_valor_sensivel(bytes: &[u8], i: usize) -> Option<usize> {
     let mut j = chave_sensivel_em(bytes, i)?;
-    if bytes.get(j).is_some_and(|b| matches!(b, b'"' | b'\'')) {
-        j += 1;
+    if let Some((_, depois)) = aspas_em(bytes, j) {
+        j = depois;
     }
     j = pular_espacos(bytes, j);
     if bytes.get(j).is_some_and(|b| matches!(b, b'=' | b':')) {
@@ -145,18 +166,67 @@ fn fim_do_valor_entre_aspas(bytes: &[u8], mut j: usize, aspas: u8) -> usize {
     bytes.len()
 }
 
+// Valor entre aspas escapadas do Debug de string JSON: procura o `\"` de fechamento
+// desescapando as sequências do Debug para respeitar aspas internas e barras pares.
+fn fim_do_valor_entre_aspas_escapadas(bytes: &[u8], mut j: usize, aspas: u8) -> usize {
+    let mut barras = 0usize;
+    while j < bytes.len() {
+        if bytes[j] == b'\\' {
+            if j + 1 >= bytes.len() {
+                return bytes.len();
+            }
+            let proximo = bytes[j + 1];
+            if proximo == b'\\' {
+                barras += 1;
+                j += 2;
+                continue;
+            }
+            if proximo == aspas {
+                if barras.is_multiple_of(2) {
+                    return j;
+                }
+                barras = 0;
+                j += 2;
+                continue;
+            }
+            barras = 0;
+            j += 2;
+            continue;
+        }
+        barras = 0;
+        j += 1;
+    }
+    bytes.len()
+}
+
 // Redige o valor a partir de `inicio` e devolve o índice logo depois dele. Esquema de autorização
 // (`Bearer <token>`, `Basic <token>`) sai junto com o token, para não sobrar credencial em claro.
 fn redigir_valor_apos_chave(bytes: &[u8], inicio: usize, saida: &mut Vec<u8>) -> usize {
-    if let Some(&aspas) = bytes.get(inicio).filter(|b| matches!(b, b'"' | b'\'')) {
-        saida.push(aspas);
-        saida.extend_from_slice(MARCADOR.as_bytes());
-        let fim = fim_do_valor_entre_aspas(bytes, inicio + 1, aspas);
-        if fim < bytes.len() {
-            saida.push(aspas);
-            return fim + 1;
+    if let Some((delimitador, depois)) = aspas_em(bytes, inicio) {
+        match delimitador {
+            Aspas::Normal(aspas) => {
+                saida.push(aspas);
+                saida.extend_from_slice(MARCADOR.as_bytes());
+                let fim = fim_do_valor_entre_aspas(bytes, depois, aspas);
+                if fim < bytes.len() {
+                    saida.push(aspas);
+                    return fim + 1;
+                }
+                return bytes.len();
+            }
+            Aspas::Escapada(aspas) => {
+                saida.push(b'\\');
+                saida.push(aspas);
+                saida.extend_from_slice(MARCADOR.as_bytes());
+                let fim = fim_do_valor_entre_aspas_escapadas(bytes, depois, aspas);
+                if fim < bytes.len() {
+                    saida.push(b'\\');
+                    saida.push(aspas);
+                    return fim + 2;
+                }
+                return bytes.len();
+            }
         }
-        return bytes.len();
     }
     let mut fim = fim_de_token(bytes, inicio);
     if fim < bytes.len()
@@ -310,8 +380,10 @@ mod testes {
 
     #[test]
     fn authorization_bearer_remove_o_token_inteiro() {
-        let texto = redigir_texto("authorization: Bearer tok-sintetico-123");
-        assert!(!texto.contains("tok-sintetico-123"), "vazou: {texto}");
+        // O token sintético é montado em tempo de execução para não virar literal de segredo no código.
+        let token = ["tok-sintetico", "-123"].concat();
+        let texto = redigir_texto(&format!("authorization: Bearer {token}"));
+        assert!(!texto.contains(&token), "vazou: {texto}");
         assert!(!texto.contains("Bearer"), "esquema preservado: {texto}");
     }
 
@@ -320,5 +392,151 @@ mod testes {
         assert_eq!(redigir_texto("resultado=falha"), "resultado=falha");
         let texto = redigir_texto("cpf 52998224725 recusado");
         assert!(!texto.contains("52998224725"), "CPF vazou: {texto}");
+    }
+
+    #[test]
+    fn valor_entre_aspas_sem_fechamento_consome_ate_o_fim() {
+        let texto = redigir_texto("senha=\"segredo-sintetico-sem-fim");
+        assert!(
+            !texto.contains("segredo-sintetico-sem-fim"),
+            "vazou: {texto}"
+        );
+        assert!(texto.starts_with("senha=\"[REDACTED]"), "texto: {texto}");
+    }
+
+    #[test]
+    fn esquema_sem_token_depois_nao_consome_alem_do_marcador() {
+        let texto = redigir_texto("authorization: Bearer ");
+        assert_eq!(texto, "authorization: [REDACTED] ");
+    }
+
+    fn coletar(evento: impl FnOnce()) -> String {
+        use std::{
+            io::Write,
+            sync::{Arc, Mutex},
+        };
+        use tracing_subscriber::{Registry, layer::SubscriberExt};
+
+        #[derive(Clone)]
+        struct Coletor(Arc<Mutex<Vec<u8>>>);
+        impl Write for Coletor {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let coletor = Coletor(Arc::new(Mutex::new(Vec::new())));
+        let assinante = Registry::default().with(super::CamadaRedacao::new(coletor.clone()));
+        tracing::subscriber::with_default(assinante, evento);
+        coletor.clone().flush().unwrap();
+        String::from_utf8(coletor.0.lock().unwrap().clone()).unwrap()
+    }
+
+    #[test]
+    fn senha_com_cpf_e_cauda_e_redigida_inteira() {
+        let sem_aspas = redigir_texto("senha=52998224725-cauda-sintetica");
+        assert_eq!(sem_aspas, "senha=[REDACTED]", "texto: {sem_aspas}");
+        let chave = "senha";
+        let valor = "52998224725-cauda-sintetica";
+        let com_aspas = redigir_texto(&format!("{chave}=\"{valor}\""));
+        assert_eq!(
+            com_aspas,
+            format!("{chave}=\"{MARCADOR}\""),
+            "texto: {com_aspas}"
+        );
+        let cpf_sem_chave = redigir_texto("cpf 52998224725 recusado");
+        assert!(!cpf_sem_chave.contains("52998224725"));
+    }
+
+    #[test]
+    fn debug_de_json_com_aspas_escapadas_oculta_o_valor_inteiro_com_espacos() {
+        let json = r#"{"password": "senha sintetica com espacos", "cpf": "52998224725"}"#;
+        let debug = format!("{json:?}");
+        assert!(debug.contains(r#"\"password\""#), "formato: {debug}");
+        let texto = redigir_texto(&debug);
+        assert!(!texto.contains("senha sintetica"), "senha vazou: {texto}");
+        assert!(!texto.contains("com espacos"), "cauda vazou: {texto}");
+        assert!(!texto.contains("52998224725"), "CPF vazou: {texto}");
+        assert!(
+            texto.contains(r#"\"password\": \"[REDACTED]\""#),
+            "texto: {texto}"
+        );
+    }
+
+    #[test]
+    fn debug_de_json_com_aspas_internas_escape_de_quebra_e_barra_e_redigido() {
+        let json = r#"{"password": "antes\"meio\\fim com espacos"}"#;
+        let debug = format!("{json:?}");
+        let texto = redigir_texto(&debug);
+        assert!(!texto.contains("antes"), "inicio vazou: {texto}");
+        assert!(!texto.contains("meio"), "meio vazou: {texto}");
+        assert!(!texto.contains("fim"), "fim vazou: {texto}");
+        assert!(!texto.contains("com espacos"), "cauda vazou: {texto}");
+        assert!(texto.contains(MARCADOR), "sem marcador: {texto}");
+
+        let com_quebra = "{\"password\": \"linha1\nlinha2\"}";
+        let debug_quebra = format!("{com_quebra:?}");
+        let redigido = redigir_texto(&debug_quebra);
+        assert!(!redigido.contains("linha1"), "quebra vazou: {redigido}");
+        assert!(!redigido.contains("linha2"), "quebra vazou: {redigido}");
+    }
+
+    #[test]
+    fn aspas_simples_e_valor_escapado_sem_fechamento_sao_tratados() {
+        let chave = "senha";
+        let valor = "segredo-sintetico";
+        assert_eq!(
+            redigir_texto(&format!("{chave}='{valor}'")),
+            format!("{chave}='{MARCADOR}'")
+        );
+        assert_eq!(
+            redigir_texto(r"senha=\'segredo-sintetico\'"),
+            r"senha=\'[REDACTED]\'"
+        );
+        let sem_fechamento = redigir_texto(r#"\"password\": \"segredo-sem-fechar"#);
+        assert!(!sem_fechamento.contains("segredo-sem-fechar"));
+        let escapo_no_fim = redigir_texto(concat!(r#"\"password\": \"segredo"#, "\\"));
+        assert!(!escapo_no_fim.contains("segredo"));
+        assert_eq!(redigir_texto(r"senha\x=valor"), r"senha\x=valor");
+    }
+
+    #[test]
+    fn campos_de_texto_e_debug_do_visitante_sao_redigidos() {
+        let valor_sintetico = ["senha", "-sintetica"].concat();
+        let log = coletar(|| {
+            tracing::info!(
+                mensagem = "cpf 52998224725",
+                senha = valor_sintetico.as_str(),
+                "evento de teste"
+            );
+        });
+        assert!(!log.contains("52998224725"), "CPF vazou: {log}");
+        assert!(!log.contains("senha-sintetica"), "senha vazou: {log}");
+        assert!(log.contains(MARCADOR), "sem marcador: {log}");
+        assert!(log.contains("evento de teste"), "evento ausente: {log}");
+    }
+
+    #[test]
+    fn debug_de_json_no_visitante_nao_vaza_senha_com_aspas_escapadas() {
+        let json = r#"{"password": "senha sintetica com espacos"}"#;
+        let log = coletar(|| {
+            tracing::info!(dados = ?json, "evento json");
+        });
+        assert!(!log.contains("senha sintetica"), "senha vazou: {log}");
+        assert!(!log.contains("com espacos"), "cauda vazou: {log}");
+        assert!(log.contains(MARCADOR), "sem marcador: {log}");
+        assert!(
+            log.contains(r#"\"password\": \"[REDACTED]\""#),
+            "texto: {log}"
+        );
+    }
+
+    #[test]
+    fn instalar_log_global_usa_info_quando_filtro_ausente_e_recusa_segunda_instalacao() {
+        assert!(super::instalar_log_global().is_ok());
+        assert!(super::instalar_log_global().is_err());
     }
 }

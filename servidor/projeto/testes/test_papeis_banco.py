@@ -43,7 +43,13 @@ def _linha_do_replicador():
 
 
 def _linha_do_alter():
-    achadas = [linha for linha in LINHAS if 'ALTER ROLE %I' in linha]
+    achadas = [linha for linha in LINHAS if 'ALTER ROLE %I' in linha and 'REPLICATION' in linha]
+    assert len(achadas) == 1, achadas
+    return achadas[0]
+
+
+def _linha_da_migracao():
+    achadas = [linha for linha in LINHAS if "CREATE ROLE %I NOLOGIN NOSUPERUSER BYPASSRLS" in linha]
     assert len(achadas) == 1, achadas
     return achadas[0]
 
@@ -113,9 +119,32 @@ def test_papeis_e_banco_sao_idempotentes():
     # Rodar de novo num banco existente (homologação) não pode falhar: cada criação tem guarda.
     sql = _sem_comentarios(PAPEIS)
     criacoes = re.findall(r'CREATE (?:ROLE|DATABASE) .*', sql)
-    assert len(criacoes) == 4
+    assert len(criacoes) == 5
     guardadas = re.findall(r'\)\s*WHERE NOT EXISTS', sql)
-    assert len(guardadas) == 4
+    assert len(guardadas) == 5
+
+
+def test_papel_migracao_criado_sem_login_com_bypassrls_e_sem_superuser():
+    linha = _linha_da_migracao()
+    tokens = _tokens(linha)
+    assert 'NOLOGIN' in tokens
+    assert 'NOSUPERUSER' in tokens
+    assert 'BYPASSRLS' in tokens
+    assert not _tem_senha_literal(_sem_comentarios(PAPEIS))
+
+
+def test_papel_migracao_tem_alter_idempotente_e_dono_recebe_adesao():
+    sql = _sem_comentarios(PAPEIS)
+    assert "ALTER ROLE %I NOLOGIN NOSUPERUSER BYPASSRLS NOCREATEDB NOCREATEROLE" in sql
+    assert "GRANT %I TO %I" in sql
+    assert ":'usuario_migracao', :'usuario_dono'" in sql
+
+
+def test_migracao_nao_cria_nem_altera_papeis():
+    migracao = (Path(settings.DIRETORIO_BASE).parent / 'crates' / 'banco' / 'migrations' / '0001_base.sql').read_text(encoding='utf-8')
+    sql = _sem_comentarios(migracao)
+    assert 'CREATE ROLE' not in sql
+    assert 'ALTER ROLE' not in sql
 
 
 def test_pg_hba_necessario_documentado_sem_ser_aplicado():

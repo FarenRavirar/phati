@@ -520,7 +520,10 @@ mod tests {
             "PHATI_BANCO_NOME" => Some("phati".to_owned()),
             _ => None,
         };
+        assert_eq!(ambiente("OUTRA"), None);
         assert!(opcoes_migracao_de(ambiente).is_ok());
+        let minimo = |nome: &str| (nome == "PHATI_BANCO_DONO_USUARIO").then(|| "dono".to_owned());
+        assert!(opcoes_migracao_de(minimo).is_ok());
         assert!(matches!(
             opcoes_migracao_de(|_| None),
             Err(ErroBanco::UrlAusente)

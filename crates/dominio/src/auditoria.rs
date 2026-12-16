@@ -331,6 +331,13 @@ mod tests {
     }
 
     #[test]
+    fn erro_de_auditoria_mostra_a_acao_recusada() {
+        let erro = ErroAuditoria::AcaoDesconhecida("acao_inventada".into());
+        assert!(erro.to_string().contains("acao_inventada"));
+        assert!(std::error::Error::source(&erro).is_none());
+    }
+
+    #[test]
     fn acao_desconhecida_falha() {
         assert_eq!(
             detalhe_filtrado("acao_inventada", mapa(json!({"valor": "x"}))),

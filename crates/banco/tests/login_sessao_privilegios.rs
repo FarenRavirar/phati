@@ -19,6 +19,7 @@ async fn papel_app_tem_so_os_privilegios_de_login_auditoria_e_sessao() {
     let nome = format!("phati020_privilegios_{}", std::process::id());
     let admin_url = common::url_com_banco(&base, "postgres");
     let admin = banco::conectar(&admin_url).await.unwrap();
+    common::provisionar_papeis(&admin).await;
     sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {nome}")))
         .execute(&admin)
         .await

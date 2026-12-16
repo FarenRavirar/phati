@@ -1,23 +1,29 @@
 #![allow(dead_code)]
 
+#[path = "../../../banco/tests/common.rs"]
+pub mod banco_apoio;
+
+pub use banco_apoio::{chave_teste, url_com_banco};
+
+// Cobertura do subprocesso instrumentado: `env_clear` não pode apagar o perfil do cargo-llvm-cov.
+pub fn preservar_perfil_std(comando: &mut std::process::Command) {
+    if let Ok(valor) = std::env::var("LLVM_PROFILE_FILE") {
+        comando.env("LLVM_PROFILE_FILE", valor);
+    }
+}
+
 use argon2::{Argon2, PasswordHasher};
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use banco::{ChaveCpf, migrar};
-use sqlx::AssertSqlSafe;
+use banco::migrar;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tower::ServiceExt;
 
 static SEQUENCIA: AtomicU64 = AtomicU64::new(0);
-pub const CHAVE_CPF_TESTE: &str = "Y2hhdmUtZGUtdGVzdGUtY2ktMzItYnl0ZXMtLS0tLS0=";
 pub const CPF_SINTETICO: &str = "52998224725";
-
-pub fn chave_teste() -> ChaveCpf {
-    ChaveCpf::de_texto(CHAVE_CPF_TESTE).expect("chave de teste canônica")
-}
 
 pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
@@ -26,14 +32,7 @@ pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
         std::process::id(),
         SEQUENCIA.fetch_add(1, Ordering::Relaxed)
     );
-    let admin = banco::conectar(&url_com_banco(&base, "postgres"))
-        .await
-        .unwrap();
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {nome}")))
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
+    banco_apoio::criar_banco(&base, &nome).await;
     let url = url_com_banco(&base, &nome);
     let pool = banco::conectar(&url).await.unwrap();
     migrar(&pool).await.unwrap();
@@ -59,16 +58,7 @@ pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
 }
 
 pub async fn limpar(base: &str, nome: &str) {
-    let admin = banco::conectar(&url_com_banco(base, "postgres"))
-        .await
-        .unwrap();
-    sqlx::raw_sql(AssertSqlSafe(format!(
-        "DROP DATABASE IF EXISTS {nome} WITH (FORCE)"
-    )))
-    .execute(&admin)
-    .await
-    .unwrap();
-    admin.close().await;
+    banco_apoio::limpar_banco(base, nome).await;
 }
 
 pub async fn abrir_entrar(app: &Router) -> (String, String, String) {
@@ -178,14 +168,4 @@ pub fn token_do_html(texto: &str) -> String {
         .next()
         .unwrap()
         .to_owned()
-}
-
-fn url_com_banco(url: &str, banco: &str) -> String {
-    let (base, query) = url.split_once('?').unwrap_or((url, ""));
-    let prefixo = base.rsplit_once('/').map(|(p, _)| p).unwrap();
-    if query.is_empty() {
-        format!("{prefixo}/{banco}")
-    } else {
-        format!("{prefixo}/{banco}?{query}")
-    }
 }

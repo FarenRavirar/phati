@@ -355,8 +355,31 @@ fn achados_em(texto: &str) -> Vec<String> {
     achados
 }
 
-// Cabeçalho de função (`CREATE [OR REPLACE] FUNCTION ... ` até o `$$` do corpo), em bytes: é o único
-// lugar onde `SET search_path` de função é permitido nas migrações.
+// Fim do cabeçalho de função: posição do delimitador de abertura do corpo (`$$` ou `$tag$`), em
+// minúsculas. O delimitador tem `$`, tag opcional de identificador e `$`; o fechamento correspondente
+// usa a mesma tag, e o corpo (inclusive com `SET search_path`) fica depois do cabeçalho.
+fn fim_do_cabecalho(baixo: &[u8], apos: usize) -> usize {
+    let mut i = apos;
+    while i < baixo.len() {
+        if baixo[i] == b'$' {
+            let mut j = i + 1;
+            if j < baixo.len() && (baixo[j].is_ascii_alphabetic() || baixo[j] == b'_') {
+                j += 1;
+                while j < baixo.len() && (baixo[j].is_ascii_alphanumeric() || baixo[j] == b'_') {
+                    j += 1;
+                }
+            }
+            if j < baixo.len() && baixo[j] == b'$' {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    baixo.len()
+}
+
+// Cabeçalho de função (`CREATE [OR REPLACE] FUNCTION ... ` até o delimitador de abertura do corpo),
+// em bytes: é o único lugar onde `SET search_path` de função é permitido nas migrações.
 fn cabecalhos_de_funcao(texto: &str) -> Vec<(usize, usize)> {
     let baixo = texto.to_ascii_lowercase();
     let bb = baixo.as_bytes();
@@ -366,7 +389,7 @@ fn cabecalhos_de_funcao(texto: &str) -> Vec<(usize, usize)> {
         if !baixo[inicio..p].contains("create") {
             continue;
         }
-        let fim = baixo[p..].find("$$").map_or(bb.len(), |i| p + i);
+        let fim = fim_do_cabecalho(bb, p);
         cabecalhos.push((inicio, fim));
     }
     cabecalhos
@@ -471,8 +494,19 @@ fn sql_so_permite_set_search_path_no_cabecalho_de_funcao() {
         "{:?}",
         achados_sql(cabecalho)
     );
+    let cabecalho_com_tag = "CREATE FUNCTION f()\nRETURNS trigger\nLANGUAGE plpgsql\nSET search_path = app\nAS $corpo$ BEGIN END $corpo$;\n";
+    assert!(
+        achados_sql(cabecalho_com_tag).is_empty(),
+        "{:?}",
+        achados_sql(cabecalho_com_tag)
+    );
     let no_corpo = "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$\nSET search_path = app;\nSELECT 1 $$;\n";
     assert!(!achados_sql(no_corpo).is_empty(), "corpo de função passou");
+    let no_corpo_com_tag = "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $corpo_1$\nSET search_path = app;\nSELECT 1 $corpo_1$;\n";
+    assert!(
+        !achados_sql(no_corpo_com_tag).is_empty(),
+        "corpo de função com dollar-quote com tag passou"
+    );
     let solto = "SET search_path = app;\n";
     assert!(!achados_sql(solto).is_empty(), "SET solto passou");
     let outro_atributo =

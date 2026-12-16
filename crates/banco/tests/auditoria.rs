@@ -1,10 +1,6 @@
 mod common;
 
-use serde_json::{Map, Value, json};
-
-fn mapa(valor: Value) -> Map<String, Value> {
-    valor.as_object().cloned().expect("objeto de teste")
-}
+use serde_json::{Value, json};
 
 #[tokio::test]
 async fn evento_e_contador_desfazem_juntos_no_rollback() {
@@ -18,7 +14,7 @@ async fn evento_e_contador_desfazem_juntos_no_rollback() {
         &mut tx,
         Some(30),
         "conta_bloqueada",
-        mapa(json!({"segundos": 30})),
+        common::objeto(json!({"segundos": 30})),
     )
     .await
     .unwrap();

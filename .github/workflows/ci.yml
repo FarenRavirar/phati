@@ -461,6 +461,8 @@ jobs:
           fetch-depth: 0
       - name: Dependências de desenvolvimento geoespaciais
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgdal-dev libgeos-dev libproj-dev
+      - name: Cliente PostgreSQL (provisionamento de papéis)
+        run: sudo apt-get install -y --no-install-recommends postgresql-client
       # O rustup instala a toolchain fixada em rust-toolchain.toml (com rustfmt, clippy e rust-analyzer) ao primeiro comando cargo.
       - name: Toolchain Rust (rust-toolchain.toml)
         run: |
@@ -503,6 +505,17 @@ jobs:
         run: cargo deny check
       - name: Vulnerabilidades (cargo audit)
         run: cargo audit
+      # Papéis e ALTER ROLE são provisionamento privilegiado (superusuário), separados da migração; o papel dono
+      # criado por papeis.sql é NOSUPERUSER/NOCREATEROLE e é quem executa `banco migrar`.
+      - name: Papéis do banco (provisionamento privilegiado)
+        run: |
+          senha="$(openssl rand -hex 16)"
+          PHATI_BANCO_NOME=phati \
+          PHATI_BANCO_DONO_USUARIO=dono PHATI_BANCO_DONO_SENHA="$senha" \
+          PHATI_BANCO_APP_USUARIO=app PHATI_BANCO_APP_SENHA="$senha" \
+          PHATI_BANCO_REPLICADOR_SENHA="" \
+            psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -f servidor/banco/papeis.sql
+          psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE phati OWNER TO dono"
       # A mesma migração de dono que o `migracao` do compose roda antes do app; aqui usa as variáveis PHATI_BANCO_*
       # do ambiente de deploy/teste (sem inventar URL só do crate) e roda antes dos testes que sobem o servidor.
       - name: Migração do banco (banco migrar)
@@ -510,7 +523,7 @@ jobs:
           PHATI_BANCO_HOST: 127.0.0.1
           PHATI_BANCO_PORTA: "5432"
           PHATI_BANCO_NOME: phati
-          PHATI_BANCO_DONO_USUARIO: postgres
+          PHATI_BANCO_DONO_USUARIO: dono
           PHATI_BANCO_DONO_SENHA: ""
           PHATI_CHAVE_CPF: Y2hhdmUtZGUtdGVzdGUtY2ktMzItYnl0ZXMtLS0tLS0=
         run: cargo run --locked -p banco -- migrar

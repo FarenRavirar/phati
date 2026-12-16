@@ -95,11 +95,16 @@ fn seed_recusa_hostaddr_remoto_na_url() {
 }
 
 // PGHOSTADDR herdado do ambiente pode redirecionar a conexão mesmo com a URL local.
+fn comando_binario() -> std::process::Command {
+    let mut comando = std::process::Command::new(env!("CARGO_BIN_EXE_banco"));
+    comando.arg("seed").env_clear();
+    common::preservar_perfil_std(&mut comando);
+    comando
+}
+
 #[test]
 fn binario_seed_recusa_pghostaddr_remoto() {
-    let saida = std::process::Command::new(env!("CARGO_BIN_EXE_banco"))
-        .arg("seed")
-        .env_clear()
+    let saida = comando_binario()
         .env("PHATI_AMBIENTE", "teste")
         .env("PHATI_DADOS", "sinteticos")
         .env(
@@ -117,9 +122,7 @@ fn binario_seed_recusa_pghostaddr_remoto() {
 
 #[test]
 fn binario_seed_aceita_pghostaddr_local() {
-    let saida = std::process::Command::new(env!("CARGO_BIN_EXE_banco"))
-        .arg("seed")
-        .env_clear()
+    let saida = comando_binario()
         .env("PHATI_AMBIENTE", "teste")
         .env("PHATI_DADOS", "sinteticos")
         .env(
@@ -138,11 +141,7 @@ fn binario_seed_aceita_pghostaddr_local() {
 // Binário de ponta a ponta com ambiente limpo: a trava tem que recusar antes de qualquer conexão.
 #[test]
 fn binario_seed_sem_ambiente_recusa() {
-    let saida = std::process::Command::new(env!("CARGO_BIN_EXE_banco"))
-        .arg("seed")
-        .env_clear()
-        .output()
-        .unwrap();
+    let saida = comando_binario().output().unwrap();
     assert!(!saida.status.success());
     let erro = String::from_utf8_lossy(&saida.stderr);
     assert!(erro.contains("AmbienteSinteticoAusente"), "stderr: {erro}");
@@ -150,9 +149,7 @@ fn binario_seed_sem_ambiente_recusa() {
 
 fn executar_binario(url: &str) -> (std::process::Output, std::process::Output) {
     let executar = || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_banco"))
-            .arg("seed")
-            .env_clear()
+        comando_binario()
             .env("PHATI_AMBIENTE", "teste")
             .env("PHATI_DADOS", "sinteticos")
             .env("PHATI_TEST_DATABASE_URL", url)
@@ -206,6 +203,7 @@ async fn binario_seed_valido_executa_e_e_idempotente() {
     let banco_teste = format!("phati020_seed_{}_bin", std::process::id());
     let admin_url = common::url_com_banco(&base, "postgres");
     let admin_pool = banco::conectar(&admin_url).await.unwrap();
+    common::provisionar_papeis(&admin_pool).await;
     sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
         .execute(&admin_pool)
         .await

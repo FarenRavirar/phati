@@ -1,12 +1,146 @@
 #![allow(dead_code)]
 
 use banco::{ChaveCpf, migrar};
-use sqlx::{PgPool, Row};
+use serde_json::{Map, Value};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 
 pub const CHAVE_CPF_TESTE: &str = "Y2hhdmUtZGUtdGVzdGUtY2ktMzItYnl0ZXMtLS0tLS0=";
 
+// Cobertura do subprocesso instrumentado: `env_clear` não pode apagar o perfil do cargo-llvm-cov.
+pub fn preservar_perfil(comando: &mut tokio::process::Command) {
+    if let Ok(valor) = std::env::var("LLVM_PROFILE_FILE") {
+        comando.env("LLVM_PROFILE_FILE", valor);
+    }
+}
+
+pub fn preservar_perfil_std(comando: &mut std::process::Command) {
+    if let Ok(valor) = std::env::var("LLVM_PROFILE_FILE") {
+        comando.env("LLVM_PROFILE_FILE", valor);
+    }
+}
+
 pub fn chave_teste() -> ChaveCpf {
     ChaveCpf::de_texto(CHAVE_CPF_TESTE).expect("chave de teste canônica")
+}
+
+// Papéis e atributos são provisionamento privilegiado (superusuário), fora da migração (papeis.sql).
+pub async fn provisionar_papeis(pool: &PgPool) {
+    sqlx::raw_sql(
+        "DO $$ BEGIN
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'app') THEN
+                BEGIN
+                    CREATE ROLE app NOLOGIN NOSUPERUSER NOBYPASSRLS;
+                EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+                END;
+            END IF;
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'phati_migracao') THEN
+                BEGIN
+                    CREATE ROLE phati_migracao NOLOGIN NOSUPERUSER BYPASSRLS;
+                EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+                END;
+            END IF;
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'app' AND (rolsuper OR rolbypassrls OR rolcanlogin)) THEN
+                ALTER ROLE app NOLOGIN NOSUPERUSER NOBYPASSRLS;
+            END IF;
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'phati_migracao' AND (rolsuper OR NOT rolbypassrls OR rolcanlogin)) THEN
+                ALTER ROLE phati_migracao NOLOGIN NOSUPERUSER BYPASSRLS;
+            END IF;
+        END $$;",
+    )
+    .execute(pool)
+    .await
+    .expect("provisiona papéis de teste");
+}
+
+pub async fn criar_banco(base: &str, nome: &str) {
+    let admin = banco::conectar(&url_com_banco(base, "postgres"))
+        .await
+        .unwrap();
+    provisionar_papeis(&admin).await;
+    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {nome}")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+}
+
+pub async fn limpar_banco(base: &str, nome: &str) {
+    let admin = banco::conectar(&url_com_banco(base, "postgres"))
+        .await
+        .unwrap();
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {nome} WITH (FORCE)"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
+}
+
+pub fn objeto(valor: Value) -> Map<String, Value> {
+    valor.as_object().cloned().expect("objeto de teste")
+}
+
+pub async fn detalhe_evento(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pessoa_id: i64,
+    acao: &str,
+) -> Value {
+    let detalhe: String = sqlx::query_scalar(
+        "SELECT detalhe::text FROM app.evento_auditoria
+         WHERE pessoa_id = $1 AND acao = $2
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(pessoa_id)
+    .bind(acao)
+    .fetch_one(&mut **tx)
+    .await
+    .unwrap();
+    serde_json::from_str(&detalhe).unwrap()
+}
+
+pub async fn ler_cpf_protegido(
+    pool: &PgPool,
+    id: i64,
+) -> (String, Option<String>, Option<Vec<u8>>) {
+    sqlx::query_as("SELECT cpf, cpf_busca, cpf_cifrado FROM app.pessoa WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+pub async fn inserir_pessoa_legada(pool: &PgPool, cpf: &str) {
+    sqlx::query("INSERT INTO app.pessoa (id, cpf, senha_hash) VALUES (1, $1, 'hash')")
+        .bind(cpf)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+pub async fn registrar_e_conferir_detalhe(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pessoa_id: i64,
+    acao: &str,
+    entrada: Value,
+    esperado: Value,
+) {
+    banco::registrar_auditoria(tx, Some(pessoa_id), acao, objeto(entrada))
+        .await
+        .unwrap();
+    assert_eq!(
+        detalhe_evento(tx, pessoa_id, acao).await,
+        esperado,
+        "detalhe filtrado da ação {acao}"
+    );
+}
+
+pub fn assert_erro_acao_desconhecida(erro: banco::ErroBanco, acao: &str) {
+    assert!(matches!(
+        erro,
+        banco::ErroBanco::Auditoria(dominio::auditoria::ErroAuditoria::AcaoDesconhecida(ref nome))
+            if nome == acao
+    ));
 }
 
 pub async fn banco() -> PgPool {
@@ -15,6 +149,7 @@ pub async fn banco() -> PgPool {
     let pool = banco::conectar(&url)
         .await
         .expect("conecta no banco descartável");
+    provisionar_papeis(&pool).await;
     migrar(&pool).await.expect("migra banco descartável");
     sqlx::query("INSERT INTO app.rls_segredo (segredo) VALUES (gen_random_bytes(32)) ON CONFLICT DO NOTHING")
         .execute(&pool)
@@ -54,6 +189,29 @@ pub fn url_com_banco(url: &str, banco: &str) -> String {
         Some(q) => format!("{base}/{banco}?{q}"),
         None => format!("{base}/{banco}"),
     }
+}
+
+pub fn url_com_usuario(url: &str, usuario: &str) -> String {
+    let (sem_query, query) = match url.split_once('?') {
+        Some((parte, q)) => (parte, Some(q)),
+        None => (url, None),
+    };
+    let (esquema, resto) = sem_query
+        .split_once("://")
+        .expect("URL PostgreSQL com esquema");
+    let barra = resto
+        .find('/')
+        .expect("URL PostgreSQL com caminho de banco");
+    let (autoridade, caminho) = resto.split_at(barra);
+    let host_porta = autoridade
+        .rsplit_once('@')
+        .map_or(autoridade, |(_, host)| host);
+    let mut nova = format!("{esquema}://{usuario}@{host_porta}{caminho}");
+    if let Some(q) = query {
+        nova.push('?');
+        nova.push_str(q);
+    }
+    nova
 }
 
 pub async fn segredo(pool: &PgPool) -> Vec<u8> {

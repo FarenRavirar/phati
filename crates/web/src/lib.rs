@@ -265,14 +265,8 @@ fn cabecalhos_sensiveis(headers: &axum::http::HeaderMap) -> (&str, &str, &str) {
 // A camada global redige os valores sensíveis antes de qualquer formatação de log.
 fn logar_tentativa_login(entrada: &EntradaLogin, headers: &axum::http::HeaderMap) {
     let (token, cookie, chave_api) = cabecalhos_sensiveis(headers);
-    tracing::info!(
-        cpf = %entrada.cpf,
-        senha = %entrada.senha,
-        token = %token,
-        cookie = %cookie,
-        chave_api = %chave_api,
-        "tentativa de login"
-    );
+    #[rustfmt::skip]
+    tracing::info!(cpf = %entrada.cpf, senha = %entrada.senha, token = %token, cookie = %cookie, chave_api = %chave_api, "tentativa de login");
 }
 
 fn logar_falha_login(
@@ -281,15 +275,8 @@ fn logar_falha_login(
     erro: &login::ErroLogin,
 ) {
     let (token, cookie, chave_api) = cabecalhos_sensiveis(headers);
-    tracing::error!(
-        cpf = %entrada.cpf,
-        senha = %entrada.senha,
-        token = %token,
-        cookie = %cookie,
-        chave_api = %chave_api,
-        erro = %erro,
-        "falha ao autenticar"
-    );
+    #[rustfmt::skip]
+    tracing::error!(cpf = %entrada.cpf, senha = %entrada.senha, token = %token, cookie = %cookie, chave_api = %chave_api, erro = %erro, "falha ao autenticar");
 }
 
 async fn painel(OriginalUri(uri): OriginalUri, session: Session) -> Response {

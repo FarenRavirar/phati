@@ -124,10 +124,22 @@ while IFS= read -r arq; do
       done
       if [[ "$faltou" == 1 ]]; then sem_par+=("$arq"); fi
       continue ;;
-    .github/dependabot.yml | .github/workflows/codeql.yml)
+    .github/dependabot.yml)
       codigo=1
       faltou=0
       for par in scripts/varredura-seguranca.test.js scripts/escopo-ci.test.js; do
+        if [[ -f "$RAIZ/$par" ]]; then
+          js+=("$par")
+        else
+          faltou=1
+        fi
+      done
+      if [[ "$faltou" == 1 ]]; then sem_par+=("$arq"); fi
+      continue ;;
+    .github/workflows/codeql.yml)
+      codigo=1
+      faltou=0
+      for par in scripts/codeql-ligacao.test.js scripts/varredura-seguranca.test.js scripts/escopo-ci.test.js; do
         if [[ -f "$RAIZ/$par" ]]; then
           js+=("$par")
         else
@@ -156,6 +168,8 @@ while IFS= read -r arq; do
         sem_par+=("$arq")
       fi
       continue ;;
+    servidor/banco/papeis.sql)
+      codigo=1; py+=("projeto/testes/test_papeis_banco.py"); continue ;;
     # Sem par e sem mapa seguro: migração e apps.py não têm teste 1:1 (46 migrações em servidor/*/migrations/, e os
     # testes de migração cobrem regras, não um arquivo cada). Recusa e manda ao CI, em vez de passar em silêncio.
     crates/*/migrations/*.sql | crates/*/seed/*.sql)

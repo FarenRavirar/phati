@@ -2,40 +2,10 @@ CREATE SCHEMA IF NOT EXISTS app;
 CREATE EXTENSION IF NOT EXISTS postgis;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
-DO $$ BEGIN
-    CREATE ROLE app NOLOGIN NOSUPERUSER NOBYPASSRLS;
-EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
-END $$;
-DO $$ BEGIN
-    CREATE ROLE phati_migracao NOLOGIN NOSUPERUSER NOBYPASSRLS;
-EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
-END $$;
-DO $$
-DECLARE tentativa integer;
-BEGIN
-    FOR tentativa IN 1..20 LOOP
-        BEGIN
-            EXECUTE 'ALTER ROLE app NOSUPERUSER NOBYPASSRLS';
-            EXIT;
-        EXCEPTION WHEN SQLSTATE 'XX000' THEN
-            IF tentativa = 20 THEN RAISE; END IF;
-            PERFORM pg_sleep(0.05);
-        END;
-    END LOOP;
-END $$;
-DO $$
-DECLARE tentativa integer;
-BEGIN
-    FOR tentativa IN 1..20 LOOP
-        BEGIN
-            EXECUTE 'ALTER ROLE phati_migracao NOSUPERUSER BYPASSRLS';
-            EXIT;
-        EXCEPTION WHEN SQLSTATE 'XX000' THEN
-            IF tentativa = 20 THEN RAISE; END IF;
-            PERFORM pg_sleep(0.05);
-        END;
-    END LOOP;
-END $$;
+-- O provisionamento privilegiado dos papéis (CREATE/ALTER ROLE e atributos) fica em
+-- servidor/banco/papeis.sql, rodado por superusuário. A migração roda com o papel dono
+-- (NOSUPERUSER/NOCREATEROLE), então aqui só há concessões e transferência de posse.
+GRANT USAGE, CREATE ON SCHEMA app TO phati_migracao;
 
 CREATE TABLE app.rls_segredo (
     id boolean PRIMARY KEY DEFAULT true CHECK (id),
@@ -428,6 +398,9 @@ DO $$ DECLARE t text; BEGIN
     END LOOP;
 END $$;
 ALTER TABLE app.rls_segredo OWNER TO phati_migracao;
+-- O executor da migração (papel dono) preenche CPF legado em app.pessoa depois de a posse passar
+-- para phati_migracao; o GRANT dinâmico evita nome fixo de papel no SQL.
+GRANT SELECT, UPDATE ON app.pessoa TO CURRENT_USER;
 
 REVOKE ALL ON SCHEMA app FROM PUBLIC;
 GRANT USAGE ON SCHEMA app TO phati_migracao;
@@ -458,6 +431,7 @@ CREATE TABLE tower_sessions.session (
     expiry_date timestamptz NOT NULL
 );
 
+GRANT USAGE, CREATE ON SCHEMA tower_sessions TO phati_migracao;
 ALTER TABLE tower_sessions.session OWNER TO phati_migracao;
 REVOKE ALL ON SCHEMA tower_sessions FROM PUBLIC;
 GRANT USAGE ON SCHEMA tower_sessions TO app;
