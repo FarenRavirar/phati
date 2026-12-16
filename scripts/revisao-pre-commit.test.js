@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const { raizRepo, registrar, verificar, arquivoEstado, hashStaged, minimoDoLock, executavel, ambienteFixo, mudancaForaDoStage } = require('./revisao-pre-commit.js');
+const { raizRepo, registrar, verificar, arquivoEstado, hashStaged, minimoDoLock, executavel, ambienteFixo, caminhosExcluidos, mudancaForaDoStage } = require('./revisao-pre-commit.js');
 
 // Marcador do diff staged atual (no git-dir do repositório de teste).
 function marcador() {
@@ -391,4 +391,28 @@ test('infeliz: renomeação com origem recriada fora do stage e excluída contin
   escrever('origem.txt', 'solto\n');
   fs.writeFileSync(path.join(raiz, '.git', 'phati-excluir-do-commit'), 'origem.txt\n');
   assert.equal(mudancaForaDoStage(raiz).existe, true);
+});
+
+test('infeliz: caminhosExcluidos rejeita linha absoluta, glob, barra final, .., ., diretório e arquivo inexistente', () => {
+  escrever('novo.txt', 'solto\n');
+  fs.mkdirSync(path.join(raiz, 'pasta'), { recursive: true });
+  escrever('pasta/arquivo.txt', 'solto\n');
+  const linhas = [
+    path.join(raiz, 'novo.txt'),
+    '*.txt',
+    'novo.txt/',
+    'pasta/../novo.txt',
+    './novo.txt',
+    'pasta',
+    'inexistente.txt',
+  ];
+  fs.writeFileSync(path.join(raiz, '.git', 'phati-excluir-do-commit'), `${linhas.join('\n')}\n`);
+  assert.deepEqual([...caminhosExcluidos(raiz)], []);
+});
+
+test('feliz: arquivo novo não rastreado excluído explicitamente não bloqueia', () => {
+  escrever('novo.txt', 'solto\n');
+  fs.writeFileSync(path.join(raiz, '.git', 'phati-excluir-do-commit'), 'novo.txt\n');
+  assert.deepEqual([...caminhosExcluidos(raiz)], ['novo.txt']);
+  assert.equal(mudancaForaDoStage(raiz).existe, false);
 });

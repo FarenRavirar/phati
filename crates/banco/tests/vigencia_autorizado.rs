@@ -1,7 +1,7 @@
 mod common;
 
 // A vigência de app.autorizado é reavaliada por statement_timestamp() dentro da mesma transação:
-// with now() (transaction_timestamp) a concessão vencida continuaria valendo até o COMMIT.
+// Com now() (transaction_timestamp) a concessão vencida continuaria valendo até o COMMIT.
 #[tokio::test]
 async fn vencimento_e_reavaliado_dentro_da_mesma_transacao() {
     let pool = common::banco().await;
@@ -19,9 +19,16 @@ async fn vencimento_e_reavaliado_dentro_da_mesma_transacao() {
         .unwrap();
     sqlx::query(
         "INSERT INTO app.concessao (id,pessoa_id,empresa_id,fazenda_id,cargo_id,inicio,fim)
-         VALUES ($1,$2,10,20,40, statement_timestamp() - interval '1 second', statement_timestamp() + interval '500 milliseconds')",
+         VALUES ($1,$2,10,20,40, statement_timestamp() - interval '1 second', NULL)",
     )
     .bind(pessoa)
+    .bind(pessoa)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE app.concessao SET fim = statement_timestamp() + interval '2 seconds' WHERE id = $1",
+    )
     .bind(pessoa)
     .execute(&mut *tx)
     .await
@@ -38,7 +45,7 @@ async fn vencimento_e_reavaliado_dentro_da_mesma_transacao() {
         antes,
         "controle positivo: concessão ainda vigente deveria autorizar"
     );
-    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
     let depois: bool = sqlx::query_scalar("SELECT app.autorizado(10,20,NULL,'ver')")
         .fetch_one(&mut *tx)
         .await

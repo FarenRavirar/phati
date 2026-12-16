@@ -62,14 +62,17 @@ pub fn pool_options() -> PgPoolOptions {
         .acquire_timeout(Duration::from_secs(ACQUIRE_TIMEOUT_SECS))
 }
 
-pub async fn conectar(url: &str) -> Result<PgPool, ErroBanco> {
-    let opcoes = PgConnectOptions::from_str(url)?;
+async fn conectar_com_opcoes(opcoes: PgConnectOptions) -> Result<PgPool, ErroBanco> {
     Ok(tokio::time::timeout(
         Duration::from_secs(CONNECT_TIMEOUT_SECS),
         pool_options().connect_with(opcoes),
     )
     .await
     .map_err(|_| ErroBanco::ConexaoTimeout)??)
+}
+
+pub async fn conectar(url: &str) -> Result<PgPool, ErroBanco> {
+    conectar_com_opcoes(PgConnectOptions::from_str(url)?).await
 }
 
 pub async fn migrar(pool: &PgPool) -> Result<(), ErroBanco> {
@@ -206,8 +209,104 @@ pub async fn pode_na_transacao_com_regra(
     Ok(permitido)
 }
 
+fn database_url_de(valor: Option<&str>) -> Result<String, ErroBanco> {
+    valor.map(str::to_owned).ok_or(ErroBanco::UrlAusente)
+}
+
 pub fn database_url() -> Result<String, ErroBanco> {
-    std::env::var("DATABASE_URL").map_err(|_| ErroBanco::UrlAusente)
+    let valor = std::env::var("DATABASE_URL").ok();
+    database_url_de(valor.as_deref())
+}
+
+fn host_e_local(host: &str) -> bool {
+    let host_sem_colchete = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    host_sem_colchete == "localhost"
+        || host_sem_colchete
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn hostaddr_ambiente_e_local(hostaddr: Option<&str>) -> bool {
+    match hostaddr.map(str::trim) {
+        None | Some("") => true,
+        Some(valor) => valor
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+    }
+}
+
+fn valor_hexadecimal(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decodificar(texto: &str) -> String {
+    let bytes = texto.as_bytes();
+    let mut saida = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(alto), Some(baixo)) = (
+                valor_hexadecimal(bytes[i + 1]),
+                valor_hexadecimal(bytes[i + 2]),
+            )
+        {
+            saida.push(alto * 16 + baixo);
+            i += 3;
+            continue;
+        }
+        if bytes[i] == b'+' {
+            saida.push(b' ');
+        } else {
+            saida.push(bytes[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&saida).into_owned()
+}
+
+fn url_tem_parametro_hostaddr(url: &str) -> bool {
+    let Some((_, query)) = url.split_once('?') else {
+        return false;
+    };
+    query.split('&').any(|parametro| {
+        let chave = parametro.split('=').next().unwrap_or("");
+        percent_decodificar(chave) == "hostaddr"
+    })
+}
+
+fn opcoes_do_seed<'a>(
+    ambiente: Option<&str>,
+    dados: Option<&str>,
+    url: Option<&'a str>,
+) -> Result<(&'a str, PgConnectOptions), ErroBanco> {
+    if ambiente != Some("teste") || dados != Some("sinteticos") {
+        return Err(ErroBanco::AmbienteSinteticoAusente);
+    }
+    let url = url.ok_or(ErroBanco::UrlAusente)?;
+    // sqlx 0.9.1 não expõe getter de hostaddr em PgConnectOptions (só o setter), então não dá
+    // para inspecionar o valor já parseado: o parâmetro hostaddr na query é recusado e o
+    // PGHOSTADDR herdado do ambiente só passa quando é loopback.
+    let hostaddr_ambiente = std::env::var("PGHOSTADDR").ok();
+    if !hostaddr_ambiente_e_local(hostaddr_ambiente.as_deref()) || url_tem_parametro_hostaddr(url) {
+        return Err(ErroBanco::UrlNaoSintetica);
+    }
+    let opcoes = PgConnectOptions::from_str(url).map_err(|_| ErroBanco::UrlNaoSintetica)?;
+    let banco_sintetico = opcoes
+        .get_database()
+        .is_some_and(|db| db.starts_with("phati_teste") || db.starts_with("phati020_seed_"));
+    if !host_e_local(opcoes.get_host()) || !banco_sintetico {
+        return Err(ErroBanco::UrlNaoSintetica);
+    }
+    Ok((url, opcoes))
 }
 
 // Função pura: recebe os valores lidos do ambiente, para o teste cobrir cada caminho sem mexer em env global.
@@ -216,26 +315,7 @@ pub fn url_do_seed(
     dados: Option<&str>,
     url: Option<&str>,
 ) -> Result<String, ErroBanco> {
-    if ambiente != Some("teste") || dados != Some("sinteticos") {
-        return Err(ErroBanco::AmbienteSinteticoAusente);
-    }
-    let url = url.ok_or(ErroBanco::UrlAusente)?;
-    let opcoes = PgConnectOptions::from_str(url).map_err(|_| ErroBanco::UrlNaoSintetica)?;
-    let host = opcoes.get_host();
-    let host_sem_colchete = host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
-    let host_local = host_sem_colchete == "localhost"
-        || host_sem_colchete
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-    let banco_sintetico = opcoes
-        .get_database()
-        .is_some_and(|db| db.starts_with("phati_teste") || db.starts_with("phati020_seed_"));
-    if !host_local || !banco_sintetico {
-        return Err(ErroBanco::UrlNaoSintetica);
-    }
+    let (url, _) = opcoes_do_seed(ambiente, dados, url)?;
     Ok(url.to_owned())
 }
 
@@ -245,8 +325,8 @@ pub async fn executar_seed(
     dados: Option<&str>,
     url: Option<&str>,
 ) -> Result<(), ErroBanco> {
-    let url = url_do_seed(ambiente, dados, url)?;
-    let pool = conectar(&url).await?;
+    let (_, opcoes) = opcoes_do_seed(ambiente, dados, url)?;
+    let pool = conectar_com_opcoes(opcoes).await?;
     migrar(&pool).await?;
     let mut tx = pool.begin().await?;
     for consulta in include_str!("../seed/sintetico.sql").split(';') {
@@ -271,5 +351,41 @@ mod tests {
             assinatura_pessoa(b"segredo", 10, 7),
             assinatura_pessoa(b"segredo", 10, 8)
         );
+    }
+
+    #[test]
+    fn database_url_ausente_vira_erro_url_ausente() {
+        assert!(matches!(database_url_de(None), Err(ErroBanco::UrlAusente)));
+    }
+
+    #[test]
+    fn database_url_presente_e_devolvida() {
+        assert_eq!(
+            database_url_de(Some("postgres://u@127.0.0.1:5432/phati")).unwrap(),
+            "postgres://u@127.0.0.1:5432/phati"
+        );
+    }
+
+    #[test]
+    fn hostaddr_do_ambiente_so_aceita_loopback() {
+        assert!(hostaddr_ambiente_e_local(None));
+        assert!(hostaddr_ambiente_e_local(Some("")));
+        assert!(hostaddr_ambiente_e_local(Some("127.0.0.1")));
+        assert!(hostaddr_ambiente_e_local(Some("::1")));
+        assert!(!hostaddr_ambiente_e_local(Some("10.0.0.5")));
+        assert!(!hostaddr_ambiente_e_local(Some("exemplo.com")));
+    }
+
+    #[test]
+    fn url_com_hostaddr_na_query_e_detectada_mesmo_codificada() {
+        assert!(url_tem_parametro_hostaddr(
+            "postgres://u@127.0.0.1:5432/phati_teste?hostaddr=10.0.0.5"
+        ));
+        assert!(url_tem_parametro_hostaddr(
+            "postgres://u@127.0.0.1:5432/phati_teste?sslmode=disable&%68ostaddr=10.0.0.5"
+        ));
+        assert!(!url_tem_parametro_hostaddr(
+            "postgres://u@127.0.0.1:5432/phati_teste?sslmode=disable"
+        ));
     }
 }

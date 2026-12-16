@@ -307,4 +307,4 @@ if (require.main === module) {
   process.exitCode = main(process.argv.slice(2));
 }
 
-module.exports = { lerLock, skillsObrigatorias, minimoDoLock, raizRepo, hashStaged, origemDaSkill, registrar, verificar, arquivoEstado, hashLock, executavel, ambienteFixo, mudancaForaDoStage, git };
+module.exports = { lerLock, skillsObrigatorias, minimoDoLock, raizRepo, hashStaged, origemDaSkill, registrar, verificar, arquivoEstado, hashLock, executavel, ambienteFixo, caminhosExcluidos, mudancaForaDoStage, git };

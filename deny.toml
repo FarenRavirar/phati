@@ -16,6 +16,8 @@ allow = [
     "ISC",
     "Unicode-3.0",
     "Zlib",
+    # webpki-roots (via sqlx tls-rustls) distribui os certificados raiz da Mozilla/CCADB sob esta licença permissiva de dados.
+    "CDLA-Permissive-2.0",
 ]
 
 [bans]
