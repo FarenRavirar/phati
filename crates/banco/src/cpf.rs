@@ -31,7 +31,7 @@ impl ChaveCpf {
         if bruta.len() != TAMANHO_CHAVE || URL_SAFE.encode(&bruta) != texto {
             return Err(ErroBanco::ChaveCpfInvalida);
         }
-        Self::da_raiz(&bruta)
+        Ok(Self::da_raiz(&bruta))
     }
 
     pub fn de_variavel(valor: Option<&str>) -> Result<Self, ErroBanco> {
@@ -43,18 +43,12 @@ impl ChaveCpf {
         Self::de_variavel(texto.as_deref())
     }
 
-    fn da_raiz(raiz: &[u8]) -> Result<Self, ErroBanco> {
-        let hkdf = Hkdf::<Sha256>::new(None, raiz);
-        let mut subchave_busca = [0u8; TAMANHO_CHAVE];
-        hkdf.expand(ROTULO_BUSCA, &mut subchave_busca)
-            .map_err(|_| ErroBanco::ChaveCpfInvalida)?;
-        let mut subchave_cifra = [0u8; TAMANHO_CHAVE];
-        hkdf.expand(ROTULO_CIFRA, &mut subchave_cifra)
-            .map_err(|_| ErroBanco::ChaveCpfInvalida)?;
-        Ok(Self {
-            subchave_busca,
-            subchave_cifra,
-        })
+    fn da_raiz(raiz: &[u8]) -> Self {
+        let (prk, _) = Hkdf::<Sha256>::extract(None, raiz);
+        Self {
+            subchave_busca: expandir_um_bloco(&prk, ROTULO_BUSCA),
+            subchave_cifra: expandir_um_bloco(&prk, ROTULO_CIFRA),
+        }
     }
 
     /// HMAC-SHA256 em hex de 64 caracteres, igual ao `cpf_busca` do Python.
@@ -97,6 +91,16 @@ pub fn valor_legado(id: i64) -> String {
     format!("removido:{id}")
 }
 
+// HKDF-Expand de um bloco só (L = 32 = HashLen): T(1) = HMAC(PRK, rotulo || 0x01). Sai igual ao
+// `Hkdf::expand` e o `cpf_busca` gravado não muda. Sem buffer inicializado com zeros: a saída é o
+// próprio HMAC, então nenhum valor fixo entra como chave.
+fn expandir_um_bloco(prk: &[u8], rotulo: &[u8]) -> [u8; TAMANHO_CHAVE] {
+    let mut mac = Hmac::<Sha256>::new_from_slice(prk).expect("HMAC aceita PRK de qualquer tamanho");
+    mac.update(rotulo);
+    mac.update(&[1u8]);
+    mac.finalize().into_bytes().into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,7 +108,20 @@ mod tests {
     #[test]
     fn subchaves_de_busca_e_cifra_sao_distintas() {
         let raiz = [7u8; TAMANHO_CHAVE];
-        let chave = ChaveCpf::da_raiz(&raiz).unwrap();
+        let chave = ChaveCpf::da_raiz(&raiz);
         assert_ne!(chave.subchave_busca, chave.subchave_cifra);
+    }
+
+    #[test]
+    fn expansao_de_um_bloco_bate_com_hkdf_expand_da_biblioteca() {
+        let raiz = [7u8; TAMANHO_CHAVE];
+        let hkdf = Hkdf::<Sha256>::new(None, &raiz);
+        let mut esperado = vec![0u8; TAMANHO_CHAVE];
+        hkdf.expand(ROTULO_CIFRA, &mut esperado).unwrap();
+        let (prk, _) = Hkdf::<Sha256>::extract(None, &raiz);
+        assert_eq!(
+            expandir_um_bloco(&prk, ROTULO_CIFRA).as_slice(),
+            esperado.as_slice()
+        );
     }
 }

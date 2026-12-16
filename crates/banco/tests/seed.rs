@@ -235,13 +235,14 @@ async fn seed_recusa_chave_cpf_ausente_malformada_ou_fora_da_canonica() {
             "chave malformada foi aceita: {malformada:?}"
         );
     }
-    let base = std::process::Command::new(env!("CARGO_BIN_EXE_banco"))
+    let base = tokio::process::Command::new(env!("CARGO_BIN_EXE_banco"))
         .arg("seed")
         .env_clear()
         .env("PHATI_AMBIENTE", "teste")
         .env("PHATI_DADOS", "sinteticos")
         .env("PHATI_TEST_DATABASE_URL", URL)
         .output()
+        .await
         .unwrap();
     assert!(!base.status.success());
     assert!(
@@ -249,7 +250,7 @@ async fn seed_recusa_chave_cpf_ausente_malformada_ou_fora_da_canonica() {
         "stderr sem chave ausente: {}",
         String::from_utf8_lossy(&base.stderr)
     );
-    let malformada = std::process::Command::new(env!("CARGO_BIN_EXE_banco"))
+    let malformada = tokio::process::Command::new(env!("CARGO_BIN_EXE_banco"))
         .arg("seed")
         .env_clear()
         .env("PHATI_AMBIENTE", "teste")
@@ -257,6 +258,7 @@ async fn seed_recusa_chave_cpf_ausente_malformada_ou_fora_da_canonica() {
         .env("PHATI_TEST_DATABASE_URL", URL)
         .env("PHATI_CHAVE_CPF", "curta")
         .output()
+        .await
         .unwrap();
     assert!(!malformada.status.success());
     assert!(

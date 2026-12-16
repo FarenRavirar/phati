@@ -109,6 +109,34 @@ pub async fn conectar(url: &str) -> Result<PgPool, ErroBanco> {
     conectar_com_opcoes(PgConnectOptions::from_str(url)?).await
 }
 
+// Conexão de dono da migração: reusa as mesmas variáveis do serviço `migracao` do compose
+// (PHATI_BANCO_*), em vez de uma URL só do crate `banco`.
+fn opcoes_migracao_de(
+    valor: impl Fn(&str) -> Option<String>,
+) -> Result<PgConnectOptions, ErroBanco> {
+    let usuario = valor("PHATI_BANCO_DONO_USUARIO").ok_or(ErroBanco::UrlAusente)?;
+    let senha = valor("PHATI_BANCO_DONO_SENHA").unwrap_or_default();
+    let host = valor("PHATI_BANCO_HOST").unwrap_or_else(|| "banco".to_owned());
+    let porta = match valor("PHATI_BANCO_PORTA") {
+        Some(texto) => texto.parse::<u16>().map_err(|_| ErroBanco::UrlAusente)?,
+        None => 5432,
+    };
+    let banco = valor("PHATI_BANCO_NOME").unwrap_or_else(|| "phati".to_owned());
+    let mut opcoes = PgConnectOptions::new()
+        .host(&host)
+        .port(porta)
+        .username(&usuario)
+        .database(&banco);
+    if !senha.is_empty() {
+        opcoes = opcoes.password(&senha);
+    }
+    Ok(opcoes)
+}
+
+pub async fn conectar_migracao() -> Result<PgPool, ErroBanco> {
+    conectar_com_opcoes(opcoes_migracao_de(|nome| std::env::var(nome).ok())?).await
+}
+
 pub async fn migrar(pool: &PgPool) -> Result<(), ErroBanco> {
     sqlx::migrate!().run(pool).await?;
     Ok(())
@@ -480,6 +508,34 @@ mod tests {
     #[test]
     fn database_url_ausente_vira_erro_url_ausente() {
         assert!(matches!(database_url_de(None), Err(ErroBanco::UrlAusente)));
+    }
+
+    #[test]
+    fn opcoes_de_migracao_reusam_variaveis_do_compose() {
+        let ambiente = |nome: &str| match nome {
+            "PHATI_BANCO_DONO_USUARIO" => Some("dono".to_owned()),
+            "PHATI_BANCO_DONO_SENHA" => Some("senha".to_owned()),
+            "PHATI_BANCO_HOST" => Some("banco".to_owned()),
+            "PHATI_BANCO_PORTA" => Some("5432".to_owned()),
+            "PHATI_BANCO_NOME" => Some("phati".to_owned()),
+            _ => None,
+        };
+        assert!(opcoes_migracao_de(ambiente).is_ok());
+        assert!(matches!(
+            opcoes_migracao_de(|_| None),
+            Err(ErroBanco::UrlAusente)
+        ));
+        let porta_invalida = |nome: &str| {
+            if nome == "PHATI_BANCO_PORTA" {
+                Some("porta".to_owned())
+            } else {
+                ambiente(nome)
+            }
+        };
+        assert!(matches!(
+            opcoes_migracao_de(porta_invalida),
+            Err(ErroBanco::UrlAusente)
+        ));
     }
 
     #[test]

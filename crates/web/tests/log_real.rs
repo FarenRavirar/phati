@@ -40,6 +40,16 @@ fn pedido_login(cookie: &str, token: &str, valor_x: &str, cpf: &str, senha: &str
         .unwrap()
 }
 
+// A mensagem de falha cita só o índice: o segredo sintético não entra em texto de teste nem em log.
+fn sem_segredos(log: &str, segredos: &[&str]) {
+    for (indice, secreto) in segredos.iter().enumerate() {
+        assert!(
+            !log.contains(secreto),
+            "segredo da posição {indice} vazou no log"
+        );
+    }
+}
+
 #[tokio::test]
 async fn log_real_de_handler_e_erro_sai_redigido() {
     let (pool, base, nome) = common::banco_isolado().await;
@@ -89,17 +99,18 @@ async fn log_real_de_handler_e_erro_sai_redigido() {
     assert!(log.contains("tentativa de login"), "log ausente: {log}");
     assert!(log.contains("falha ao autenticar"), "log ausente: {log}");
     assert!(log.contains("[REDACTED]"), "log sem marcador: {log}");
-    for secreto in [
-        common::CPF_SINTETICO,
-        "senha-correta",
-        token.as_str(),
-        cookie.as_str(),
-        valor_x,
-        token_erro.as_str(),
-        cookie_erro.as_str(),
-    ] {
-        assert!(!log.contains(secreto), "segredo vazou no log: {secreto}");
-    }
+    sem_segredos(
+        &log,
+        &[
+            common::CPF_SINTETICO,
+            "senha-correta",
+            token.as_str(),
+            cookie.as_str(),
+            valor_x,
+            token_erro.as_str(),
+            cookie_erro.as_str(),
+        ],
+    );
     common::limpar(&base, &nome).await;
     pool.close().await;
 }

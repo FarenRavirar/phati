@@ -158,3 +158,46 @@ async fn preenchimento_protege_linha_legada_e_remove_cpf_em_claro() {
         }
     }
 }
+
+#[tokio::test]
+async fn preenchimento_recusa_cpf_legado_invalido_e_nao_altera_nenhuma_linha() {
+    let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
+    let nome = format!("phati020_cpf_invalido_{}", std::process::id());
+    criar_banco(&base, &nome).await;
+    let url = banco_temporario_url(&base, &nome);
+
+    let verificacao = tokio::spawn(async move {
+        let pool = banco::conectar(&url).await.unwrap();
+        banco::migrar(&pool).await.unwrap();
+        // Uma linha válida e uma inválida: a transação inteira é desfeita, a válida não fica meio protegida.
+        sqlx::query("INSERT INTO app.pessoa (id, cpf, senha_hash) VALUES (1, $1, 'hash'), (2, '123', 'hash')")
+            .bind(CPF_A)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let resultado = banco::proteger_cpfs_existentes(&pool, &common::chave_teste()).await;
+        assert!(
+            matches!(resultado, Err(ErroBanco::CpfLegadoInvalido)),
+            "CPF legado inválido precisa ser recusado: {resultado:?}"
+        );
+        let (cpf, busca): (String, Option<String>) =
+            sqlx::query_as("SELECT cpf, cpf_busca FROM app.pessoa WHERE id = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            cpf, CPF_A,
+            "linha válida não pode mudar quando o lote falha"
+        );
+        assert!(busca.is_none(), "cpf_busca gravado apesar do erro");
+        pool.close().await;
+    });
+    let resultado = verificacao.await;
+    limpar_banco(&base, &nome).await;
+    if let Err(falha) = resultado {
+        match falha.try_into_panic() {
+            Ok(panico) => std::panic::resume_unwind(panico),
+            Err(cancelada) => panic!("verificação do CPF cancelada: {cancelada}"),
+        }
+    }
+}

@@ -1,4 +1,4 @@
-use banco::{ChaveCpf, conectar, database_url, proteger_cpfs_existentes};
+use banco::{ChaveCpf, conectar, database_url};
 use sqlx::PgPool;
 use web::{INTERVALO_LIMPEZA_SESSOES, agendar_limpeza_sessoes, roteador};
 
@@ -53,8 +53,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     web::log_global::instalar_log_global()?;
     let chave_cpf = ChaveCpf::do_ambiente()?;
     let url = database_url()?;
+    // Sem preenchimento aqui: o papel app não escreve em app.pessoa (RLS). Os CPFs legados são
+    // protegidos por `banco migrar`, com as variáveis de dono PHATI_BANCO_DONO_*, antes de subir o processo.
     let pool = conectar(&url).await?;
-    proteger_cpfs_existentes(&pool, &chave_cpf).await?;
     let (_, servidor) = iniciar("127.0.0.1:3000", pool, chave_cpf).await?;
     servidor.await??;
     Ok(())

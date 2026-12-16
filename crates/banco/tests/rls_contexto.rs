@@ -1,6 +1,7 @@
 mod common;
 
 use std::{
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
 };
@@ -219,134 +220,132 @@ fn e_identificador(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
+// Palavra inteira (sem identificador colado) na posição `i` de `baixo`, já em minúsculas.
+fn palavra_em(baixo: &[u8], i: usize, palavra: &[u8]) -> bool {
+    let fim = i + palavra.len();
+    fim <= baixo.len()
+        && &baixo[i..fim] == palavra
+        && (i == 0 || !e_identificador(baixo[i - 1]))
+        && (fim == baixo.len() || !e_identificador(baixo[fim]))
+}
+
+fn pular_brancos(bytes: &[u8], mut j: usize) -> usize {
+    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    j
+}
+
+fn fim_de_identificador(bytes: &[u8], mut j: usize) -> usize {
+    while j < bytes.len() && e_identificador(bytes[j]) {
+        j += 1;
+    }
+    j
+}
+
+// Posição logo depois do `)` que fecha o parêntese aberto antes de `inicio` (ou o fim do texto).
+fn fim_dos_parenteses(bytes: &[u8], inicio: usize) -> usize {
+    let mut nivel = 1usize;
+    let mut k = inicio;
+    while k < bytes.len() && nivel > 0 {
+        match bytes[k] {
+            b'(' => nivel += 1,
+            b')' => nivel -= 1,
+            _ => {}
+        }
+        k += 1;
+    }
+    if nivel == 0 { k - 1 } else { bytes.len() }
+}
+
+// `set_config(...)` cujo último argumento não é `true` (escopo de transação) vira achado.
+fn achado_set_config(texto: &str, apos_nome: usize) -> Option<String> {
+    let bytes = texto.as_bytes();
+    let j = pular_brancos(bytes, apos_nome);
+    if bytes.get(j) != Some(&b'(') {
+        return None;
+    }
+    let inicio = j + 1;
+    let dentro = &texto[inicio..fim_dos_parenteses(bytes, inicio)];
+    let ultimo = dentro
+        .rsplit(',')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    (ultimo != "true").then(|| format!("set_config({dentro})"))
+}
+
 fn achados_set_config(texto: &str) -> Vec<String> {
     let baixo = texto.to_ascii_lowercase();
-    let bytes = texto.as_bytes();
     let baixo_bytes = baixo.as_bytes();
-    let mut achados = Vec::new();
-    let mut i = 0;
-    while i + 10 <= baixo_bytes.len() {
-        let palavra = &baixo_bytes[i..i + 10];
-        let inicio_ok = i == 0 || !e_identificador(baixo_bytes[i - 1]);
-        let fim_ok = i + 10 == baixo_bytes.len() || !e_identificador(baixo_bytes[i + 10]);
-        if palavra == b"set_config" && inicio_ok && fim_ok {
-            let mut j = i + 10;
-            while j < baixo_bytes.len() && baixo_bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j < baixo_bytes.len() && baixo_bytes[j] == b'(' {
-                let inicio = j + 1;
-                let mut nivel = 1usize;
-                let mut k = inicio;
-                while k < bytes.len() && nivel > 0 {
-                    match bytes[k] {
-                        b'(' => nivel += 1,
-                        b')' => nivel -= 1,
-                        _ => {}
-                    }
-                    k += 1;
-                }
-                let fim = if nivel == 0 { k - 1 } else { bytes.len() };
-                let dentro = &texto[inicio..fim];
-                let ultimo = dentro
-                    .rsplit(',')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_ascii_lowercase();
-                if ultimo != "true" {
-                    achados.push(format!("set_config({dentro})"));
-                }
-            }
-        }
-        i += 1;
+    (0..baixo_bytes.len())
+        .filter(|&i| palavra_em(baixo_bytes, i, b"set_config"))
+        .filter_map(|i| achado_set_config(texto, i + "set_config".len()))
+        .collect()
+}
+
+// `SET` é comando de sessão quando começa a instrução: no início da linha ou depois de `;` ou aspa.
+fn comeca_instrucao(bytes: &[u8], i: usize) -> bool {
+    let mut p = i;
+    while p > 0 && bytes[p - 1].is_ascii_whitespace() && bytes[p - 1] != b'\n' {
+        p -= 1;
     }
-    achados
+    if p == 0 || bytes[p - 1] == b'\n' {
+        return true;
+    }
+    let mut q = i;
+    while q > 0 && bytes[q - 1].is_ascii_whitespace() {
+        q -= 1;
+    }
+    q > 0 && matches!(bytes[q - 1], b';' | b'\'' | b'"' | b'`')
+}
+
+// Nome logo depois de `SET`; `LOCAL` é o único escopo permitido.
+fn alvo_do_set(texto: &str, apos_set: usize) -> Option<String> {
+    let bytes = texto.as_bytes();
+    let inicio = pular_brancos(bytes, apos_set);
+    let fim = fim_de_identificador(bytes, inicio);
+    let palavra = texto[inicio..fim].to_ascii_lowercase();
+    (!palavra.is_empty() && palavra != "local").then(|| format!("SET {palavra}"))
 }
 
 fn comandos_set(texto: &str) -> Vec<String> {
     let baixo = texto.to_ascii_lowercase();
-    let bytes = texto.as_bytes();
     let baixo_bytes = baixo.as_bytes();
-    let mut achados = Vec::new();
-    let mut i = 0;
-    while i + 3 <= baixo_bytes.len() {
-        if &baixo_bytes[i..i + 3] == b"set"
-            && (i == 0 || !e_identificador(baixo_bytes[i - 1]))
-            && (i + 3 == baixo_bytes.len() || !e_identificador(baixo_bytes[i + 3]))
-        {
-            let mut p = i;
-            while p > 0 && bytes[p - 1].is_ascii_whitespace() && bytes[p - 1] != b'\n' {
-                p -= 1;
-            }
-            let inicio_de_linha = p == 0 || bytes[p - 1] == b'\n';
-            let separador = if inicio_de_linha {
-                true
-            } else {
-                let mut q = i;
-                while q > 0 && bytes[q - 1].is_ascii_whitespace() {
-                    q -= 1;
-                }
-                q > 0 && matches!(bytes[q - 1], b';' | b'\'' | b'"' | b'`')
-            };
-            if separador {
-                let mut j = i + 3;
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                let inicio_palavra = j;
-                while j < bytes.len() && e_identificador(bytes[j]) {
-                    j += 1;
-                }
-                let palavra = &baixo[inicio_palavra..j];
-                if !palavra.is_empty() && palavra != "local" {
-                    achados.push(format!("SET {palavra}"));
-                }
-            }
+    (0..baixo_bytes.len())
+        .filter(|&i| palavra_em(baixo_bytes, i, b"set") && comeca_instrucao(texto.as_bytes(), i))
+        .filter_map(|i| alvo_do_set(texto, i + "set".len()))
+        .collect()
+}
+
+// `ALTER ROLE|DATABASE|USER ... SET` até o fim da instrução (`;` ou aspa).
+fn alter_com_set(baixo: &[u8], apos_alter: usize, alvo: &str) -> Option<String> {
+    let mut k = apos_alter;
+    while k < baixo.len() && !matches!(baixo[k], b';' | b'\'' | b'"' | b'`') {
+        if palavra_em(baixo, k, b"set") {
+            return Some(format!("ALTER {alvo} ... SET"));
         }
-        i += 1;
+        k += 1;
     }
-    achados
+    None
 }
 
 fn alteracoes_permanentes(texto: &str) -> Vec<String> {
     let baixo = texto.to_ascii_lowercase();
     let bytes = texto.as_bytes();
     let baixo_bytes = baixo.as_bytes();
-    let mut achados = Vec::new();
-    let mut i = 0;
-    while i + 5 <= baixo_bytes.len() {
-        if &baixo_bytes[i..i + 5] == b"alter"
-            && (i == 0 || !e_identificador(baixo_bytes[i - 1]))
-            && (i + 5 == bytes.len() || !e_identificador(baixo_bytes[i + 5]))
-        {
-            let mut j = i + 5;
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            let inicio_alvo = j;
-            while j < bytes.len() && e_identificador(bytes[j]) {
-                j += 1;
-            }
-            let alvo = &baixo[inicio_alvo..j];
-            if matches!(alvo, "role" | "database" | "user") {
-                let mut k = j;
-                while k < bytes.len() && !matches!(bytes[k], b';' | b'\'' | b'"' | b'`') {
-                    if k + 3 <= bytes.len()
-                        && &baixo_bytes[k..k + 3] == b"set"
-                        && (k == 0 || !e_identificador(baixo_bytes[k - 1]))
-                        && (k + 3 == bytes.len() || !e_identificador(baixo_bytes[k + 3]))
-                    {
-                        achados.push(format!("ALTER {alvo} ... SET"));
-                        break;
-                    }
-                    k += 1;
-                }
-            }
-        }
-        i += 1;
-    }
-    achados
+    (0..baixo_bytes.len())
+        .filter(|&i| palavra_em(baixo_bytes, i, b"alter"))
+        .filter_map(|i| {
+            let inicio = pular_brancos(bytes, i + "alter".len());
+            let fim = fim_de_identificador(bytes, inicio);
+            let alvo = &baixo[inicio..fim];
+            matches!(alvo, "role" | "database" | "user")
+                .then(|| alter_com_set(baixo_bytes, fim, alvo))
+                .flatten()
+        })
+        .collect()
 }
 
 fn achados_em(texto: &str) -> Vec<String> {
@@ -356,10 +355,43 @@ fn achados_em(texto: &str) -> Vec<String> {
     achados
 }
 
+// Cabeçalho de função (`CREATE [OR REPLACE] FUNCTION ... ` até o `$$` do corpo), em bytes: é o único
+// lugar onde `SET search_path` de função é permitido nas migrações.
+fn cabecalhos_de_funcao(texto: &str) -> Vec<(usize, usize)> {
+    let baixo = texto.to_ascii_lowercase();
+    let bb = baixo.as_bytes();
+    let mut cabecalhos = Vec::new();
+    for p in (0..bb.len()).filter(|&i| palavra_em(bb, i, b"function")) {
+        let inicio = baixo[..p].rfind(';').map_or(0, |i| i + 1);
+        if !baixo[inicio..p].contains("create") {
+            continue;
+        }
+        let fim = baixo[p..].find("$$").map_or(bb.len(), |i| p + i);
+        cabecalhos.push((inicio, fim));
+    }
+    cabecalhos
+}
+
+// Em SQL, `SET search_path` só passa no cabeçalho de função; no corpo e em instrução solta, barra.
+fn achados_sql(texto: &str) -> Vec<String> {
+    let mut achados = Vec::new();
+    let mut mascara = texto.as_bytes().to_vec();
+    for (inicio, fim) in cabecalhos_de_funcao(texto) {
+        achados.extend(
+            achados_em(&texto[inicio..fim])
+                .into_iter()
+                .filter(|achado| achado != "SET search_path"),
+        );
+        mascara[inicio..fim].fill(b' ');
+    }
+    achados.extend(achados_em(&String::from_utf8_lossy(&mascara)));
+    achados
+}
+
 fn coletar_arquivos(dir: &Path, raiz: &Path, saida: &mut Vec<PathBuf>) {
     for entrada in fs::read_dir(dir).unwrap() {
         let caminho = entrada.unwrap().path();
-        let nome = caminho.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let nome = caminho.file_name().and_then(OsStr::to_str).unwrap_or("");
         if caminho.is_dir() {
             if matches!(nome, "tests" | "target" | ".git") {
                 continue;
@@ -367,7 +399,7 @@ fn coletar_arquivos(dir: &Path, raiz: &Path, saida: &mut Vec<PathBuf>) {
             coletar_arquivos(&caminho, raiz, saida);
             continue;
         }
-        let extensao = caminho.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let extensao = caminho.extension().and_then(OsStr::to_str).unwrap_or("");
         let relativo = caminho.strip_prefix(raiz).unwrap();
         let migracao_sql = extensao == "sql" && relativo.starts_with("crates/banco/migrations");
         if extensao == "rs" || migracao_sql {
@@ -413,18 +445,41 @@ fn codigo_do_rust_so_usa_set_config_local() {
             .to_string_lossy()
             .into_owned();
         let texto = fs::read_to_string(&arquivo).unwrap();
-        let eh_sql = arquivo.extension().and_then(|e| e.to_str()) == Some("sql");
-        for achado in achados_em(&texto) {
-            // Atributo `SET search_path` de função nas migrações não é GUC de sessão; o resto de SET é barrado.
-            if eh_sql && achado == "SET search_path" {
-                continue;
-            }
-            achados.push(format!("{relativo}: {achado}"));
-        }
+        let eh_sql = arquivo.extension().and_then(OsStr::to_str) == Some("sql");
+        let do_arquivo = if eh_sql {
+            achados_sql(&texto)
+        } else {
+            achados_em(&texto)
+        };
+        achados.extend(
+            do_arquivo
+                .into_iter()
+                .map(|achado| format!("{relativo}: {achado}")),
+        );
     }
     assert!(
         achados.is_empty(),
         "código usa variável de RLS não local: {achados:?}"
+    );
+}
+
+#[test]
+fn sql_so_permite_set_search_path_no_cabecalho_de_funcao() {
+    let cabecalho = "CREATE FUNCTION f()\nRETURNS trigger\nLANGUAGE plpgsql\nSET search_path = app\nAS $$ BEGIN END $$;\n";
+    assert!(
+        achados_sql(cabecalho).is_empty(),
+        "{:?}",
+        achados_sql(cabecalho)
+    );
+    let no_corpo = "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$\nSET search_path = app;\nSELECT 1 $$;\n";
+    assert!(!achados_sql(no_corpo).is_empty(), "corpo de função passou");
+    let solto = "SET search_path = app;\n";
+    assert!(!achados_sql(solto).is_empty(), "SET solto passou");
+    let outro_atributo =
+        "CREATE FUNCTION f()\nRETURNS int\nSET work_mem = '64MB'\nAS $$ SELECT 1 $$;\n";
+    assert!(
+        !achados_sql(outro_atributo).is_empty(),
+        "atributo diferente de search_path passou"
     );
 }
 
