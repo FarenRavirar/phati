@@ -41,10 +41,27 @@ function rodar(programa, entrada, home, extraEnv = {}) {
   });
 }
 
-function preTool(home, sessionId = ID) {
+function escreverTranscript(home) {
+  const arquivo = path.join(home, 'transcript.jsonl');
+  const leitura = (skill) => JSON.stringify({
+    type: 'assistant',
+    message: {
+      content: [{
+        type: 'tool_use',
+        name: 'Read',
+        input: { file_path: `/projeto/.agents/skills/${skill}/SKILL.md` },
+      }],
+    },
+  });
+  fs.writeFileSync(arquivo, `${leitura('interrogate')}\n${leitura('blast-radius')}\n`);
+  return arquivo;
+}
+
+function preTool(home, sessionId = ID, transcriptPath = escreverTranscript(home)) {
   return rodar(PRETOOL, {
     hook_event_name: 'PreToolUse',
     session_id: sessionId,
+    transcript_path: transcriptPath,
     tool_name: 'Bash',
     tool_input: { command: `phati-executor-codex ${RAIZ} tarefa-sintetica` },
     cwd: RAIZ,
