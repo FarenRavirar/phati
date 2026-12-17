@@ -6,7 +6,7 @@ cffi==2.1.1
 chardet==7.7.0
 colorama==0.4.6
 coverage==7.18.0
-cryptography==50.0.2
+cryptography==51.0.1
 defusedxml==0.7.1
 diff_cover==11.0.4
 Django==6.1.4
