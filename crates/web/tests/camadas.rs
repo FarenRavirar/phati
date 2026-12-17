@@ -166,6 +166,37 @@ async fn estimativa_sem_os_quatro_campos_nao_recebe_rotulo_estimativa() {
 }
 
 #[tokio::test]
+async fn estimativa_sem_metodo_vira_sem_informacao_sem_derrubar_camadas() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    sqlx::query(
+        "INSERT INTO app.valor_atributo
+             (id, empresa_id, fazenda_id, sub_area_id, feicao_id, chave, valor, origem,
+              unidade, fonte, data_referencia, metodo, situacao, ressalva, restrito, oculto, categoria)
+         VALUES (213, 10, 20, 100, 90, 'estimativa_sem_metodo', '1', 'estimativa',
+                 '%', 'Fonte sintetica', DATE '2026-01-15', NULL,
+                 'vigente', 'Dado sintetico.', false, false, NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+    let (status, corpo, _) = corpo_json(get(&app, Some(&cookie), ROTA, None).await).await;
+    assert_eq!(status, StatusCode::OK);
+    let feature = corpo["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["properties"]["atributo"] == "estimativa_sem_metodo")
+        .expect("estimativa sem método não pode derrubar a camada");
+    assert_eq!(feature["properties"]["origem"], "Sem informação");
+    assert_ne!(feature["properties"]["origem"], "Estimativa");
+    assert_ne!(feature["properties"]["origem"], "Medição de campo");
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn origem_ausente_vira_sem_informacao_sem_derrubar_camadas() {
     let (pool, base, nome) = common::banco_catalogo_isolado().await;
     sqlx::query(
@@ -190,6 +221,84 @@ async fn origem_ausente_vira_sem_informacao_sem_derrubar_camadas() {
         .find(|f| f["properties"]["atributo"] == "origem_ausente")
         .expect("feição da origem ausente");
     assert_eq!(feature["properties"]["origem"], "Sem informação");
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+async fn inserir_feicoes_sem_atributo_ou_so_com_restrito_oculto(pool: &sqlx::PgPool) {
+    sqlx::query(
+        "INSERT INTO app.feicao (id, empresa_id, fazenda_id, sub_area_id, versao_id, geometria, chave) VALUES
+            (95, 10, 20, 100, 80, ST_GeomFromText('POINT(-47.2 -15.2)',4326), 'feicao-sem-atributo'),
+            (96, 10, 20, 100, 81, ST_GeomFromText('POINT(-47.3 -15.3)',4326), 'feicao-so-restrito')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.valor_atributo
+             (id, empresa_id, fazenda_id, sub_area_id, feicao_id, chave, valor, origem,
+              unidade, fonte, data_referencia, metodo, situacao, ressalva, restrito, oculto, categoria) VALUES
+            (220, 10, 20, 100, 96, 'restrito_chave', 'segredo-restrito', 'medicao',
+             '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.',
+             true, false, 'pesquisa'),
+            (221, 10, 20, 100, 96, 'oculto_chave', 'segredo-oculto', 'medicao',
+             '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.',
+             false, true, 'pesquisa')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn feicoes_sem_atributo_ou_so_com_restrito_oculto_preservam_geometria_sem_vazar() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    inserir_feicoes_sem_atributo_ou_so_com_restrito_oculto(&pool).await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie_usuario = common::sessao_para(&pool, 33).await;
+    let (status, corpo, _) = corpo_json(get(&app, Some(&cookie_usuario), ROTA, None).await).await;
+    assert_eq!(status, StatusCode::OK);
+    let features = corpo["features"].as_array().unwrap();
+    for (feicao_id, x, y) in [(95, -47.2, -15.2), (96, -47.3, -15.3)] {
+        let da_feicao: Vec<&serde_json::Value> = features
+            .iter()
+            .filter(|f| f["properties"]["feicao_id"] == feicao_id)
+            .collect();
+        assert_eq!(
+            da_feicao.len(),
+            1,
+            "feição {feicao_id} precisa aparecer uma vez com geometria preservada"
+        );
+        let feature = da_feicao[0];
+        assert_eq!(feature["geometry"]["type"], "Point");
+        assert_eq!(feature["geometry"]["coordinates"][0], x);
+        assert_eq!(feature["geometry"]["coordinates"][1], y);
+        assert_eq!(feature["properties"]["atributo"], "Sem informação");
+        assert_eq!(feature["properties"]["valor"], "Sem informação");
+        assert_ne!(feature["properties"]["valor"], "0");
+    }
+    let texto_usuario = corpo.to_string();
+    for segredo in [
+        "segredo-restrito",
+        "segredo-oculto",
+        "restrito_chave",
+        "oculto_chave",
+    ] {
+        assert!(
+            !texto_usuario.contains(segredo),
+            "usuário sem categoria não pode receber {segredo}"
+        );
+    }
+
+    let cookie_admin = common::sessao_para(&pool, 30).await;
+    let (status, corpo_admin, _) =
+        corpo_json(get(&app, Some(&cookie_admin), ROTA, None).await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(tem_atributo(&corpo_admin, "restrito_chave"));
+    assert!(tem_atributo(&corpo_admin, "oculto_chave"));
+    let texto_admin = corpo_admin.to_string();
+    assert!(texto_admin.contains("segredo-restrito"));
+    assert!(texto_admin.contains("segredo-oculto"));
     common::limpar(&base, &nome).await;
     pool.close().await;
 }

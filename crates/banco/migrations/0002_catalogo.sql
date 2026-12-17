@@ -52,7 +52,7 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
 AS $$
     SELECT lower(translate(texto,
         'ÁÀÂÃÄÇÉÈÊËÍÌÎÏÑÓÒÔÕÖÚÙÛÜáàâãäçéèêëíìîïñóòôõöúùûü',
-        'AAAACEEEEIIIINOOOOOUUUUaaaaaceeeeiiiinooooouuuu'))
+        'AAAAACEEEEIIIINOOOOOUUUUaaaaaceeeeiiiinooooouuuu'))
 $$;
 ALTER FUNCTION app.normalizar_texto(text) OWNER TO phati_migracao;
 REVOKE ALL ON FUNCTION app.normalizar_texto(text) FROM PUBLIC;

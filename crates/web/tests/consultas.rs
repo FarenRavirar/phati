@@ -17,6 +17,8 @@ use tracing_subscriber::{
 };
 
 static CONSULTAS: AtomicUsize = AtomicUsize::new(0);
+// O contador é global do processo de teste: os testes deste arquivo não podem medir em paralelo.
+static SERIALIZACAO: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct CamadaContador;
 
@@ -126,6 +128,7 @@ async fn plano(pool: &sqlx::PgPool, sql: &'static str) -> String {
 
 #[tokio::test]
 async fn consultas_em_lote_nao_crescem_com_n_sem_n_mais_um() {
+    let _guarda = SERIALIZACAO.lock().await;
     instalar_contador();
     let (pool, base, nome) = common::banco_catalogo_isolado().await;
     let app = common::app_catalogo(&pool).await;
@@ -207,6 +210,7 @@ async fn afirmar_explain(pool: &sqlx::PgPool, sql: &'static str, indice: &str) {
 
 #[tokio::test]
 async fn indices_de_escopo_busca_e_gist_existem_e_aparecem_no_explain() {
+    let _guarda = SERIALIZACAO.lock().await;
     let (pool, base, nome) = common::banco_catalogo_isolado().await;
     let indices: HashSet<String> =
         sqlx::query_scalar("SELECT indexname::text FROM pg_indexes WHERE schemaname = 'app'")

@@ -32,6 +32,8 @@ pub fn validar_origem_metodo(
 
 /// R8: "Estimativa" exige unidade, fonte, data e método presentes; sem eles o rótulo vira
 /// ausência ("Sem informação"), nunca "Medição de campo" (plan.md §"Raster, tiles e buscas").
+/// Na exibição a estimativa incompleta não derruba a camada; a recusa explícita de método
+/// continua em `validar_origem_metodo` para seed e escrita (T3.1).
 pub fn origem_para_exibicao(
     origem: &str,
     metodo: Option<&str>,
@@ -39,7 +41,7 @@ pub fn origem_para_exibicao(
     fonte: Option<&str>,
     data: Option<&str>,
 ) -> Result<&'static str, ErroOrigem> {
-    let rotulo = validar_origem_metodo(origem, metodo)?;
+    let rotulo = rotulo_origem(origem).ok_or(ErroOrigem::OrigemDesconhecida)?;
     if origem == "estimativa"
         && [metodo, unidade, fonte, data]
             .iter()
@@ -208,6 +210,7 @@ mod tests {
                 Some("15/01/2026"),
             ),
             (Some("Interpolação"), Some("%"), Some("Fonte"), None),
+            (None, Some("%"), Some("Fonte"), Some("15/01/2026")),
         ] {
             assert_eq!(
                 origem_para_exibicao("estimativa", metodo, unidade, fonte, data),
@@ -216,14 +219,8 @@ mod tests {
             );
         }
         assert_eq!(
-            origem_para_exibicao(
-                "estimativa",
-                None,
-                Some("%"),
-                Some("Fonte"),
-                Some("15/01/2026")
-            ),
-            Err(ErroOrigem::EstimativaSemMetodo)
+            origem_para_exibicao("campo", None, None, None, None),
+            Err(ErroOrigem::OrigemDesconhecida)
         );
     }
 

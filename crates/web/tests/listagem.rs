@@ -124,6 +124,55 @@ async fn listagem_pagina_25_em_25_com_contagem_filtrada_e_total() {
 }
 
 #[tokio::test]
+async fn busca_normaliza_acentuado_e_nao_acentuado_igual() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let iguacu: String = sqlx::query_scalar("SELECT app.normalizar_texto('Iguaçu')")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(iguacu, "iguacu");
+    let ubere: String = sqlx::query_scalar("SELECT app.normalizar_texto('Über')")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(ubere, "uber");
+
+    sqlx::query(
+        "INSERT INTO app.fazenda (id, empresa_id, nome, area_ha, municipio) VALUES
+            (320, 10, 'Fazenda Iguaçu Sintetica', 1, 'Municipio Sintetico'),
+            (321, 10, 'Fazenda Iguacu Sintetica', 1, 'Municipio Sintetico'),
+            (322, 10, 'Fazenda Über Sintetica', 1, 'Municipio Sintetico')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, cargo_id) VALUES
+            (10320, 30, 10, 320, 40), (10321, 30, 10, 321, 40), (10322, 30, 10, 322, 40)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    for (busca, esperado) in [
+        ("iguacu", 2_usize),
+        ("Igua%C3%A7u", 2),
+        ("IGUA%C3%87U", 2),
+        ("uber", 1),
+        ("%C3%9Cber", 1),
+    ] {
+        let uri = format!("/fazendas?busca={busca}");
+        let (status, corpo) = json(get(&app, &cookie, &uri).await).await;
+        assert_eq!(status, StatusCode::OK, "busca={busca}");
+        assert_eq!(corpo["total_filtrado"], esperado, "busca={busca}");
+    }
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn busca_hostil_nul_limite_e_nao_texto_sao_neutralizados_sem_500() {
     assert_eq!(texto_da_busca(None), "");
     assert_eq!(texto_da_busca(Some("")), "");

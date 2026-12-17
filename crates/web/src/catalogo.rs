@@ -348,7 +348,7 @@ async fn arvore_impl(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let arvore = montar_arvore(&linhas, None);
+    let arvore = montar_arvore(&linhas);
     Ok(Json(json!({
         "fazenda_id": fazenda_id,
         "niveis_maximos": 3,
@@ -357,19 +357,34 @@ async fn arvore_impl(
     .into_response())
 }
 
-fn montar_arvore(linhas: &[(i64, Option<i64>, String, i32)], pai: Option<i64>) -> Vec<Value> {
-    linhas
-        .iter()
-        .filter(|(_, pai_id, _, _)| *pai_id == pai)
-        .map(|(id, _, nome, nivel)| {
-            json!({
-                "id": id,
-                "nome": nome,
-                "nivel": nivel,
-                "filhos": montar_arvore(linhas, Some(*id)),
-            })
+type LinhaArvore = (i64, Option<i64>, String, i32);
+type FilhosPorPai<'a> = HashMap<Option<i64>, Vec<&'a LinhaArvore>>;
+
+fn montar_arvore(linhas: &[LinhaArvore]) -> Vec<Value> {
+    let mut por_pai: FilhosPorPai<'_> = HashMap::new();
+    for linha in linhas {
+        por_pai.entry(linha.1).or_default().push(linha);
+    }
+    montar_filhos(&por_pai, None)
+}
+
+fn montar_filhos(por_pai: &FilhosPorPai<'_>, pai: Option<i64>) -> Vec<Value> {
+    por_pai
+        .get(&pai)
+        .map(|filhos| {
+            filhos
+                .iter()
+                .map(|linha| {
+                    json!({
+                        "id": linha.0,
+                        "nome": linha.2,
+                        "nivel": linha.3,
+                        "filhos": montar_filhos(por_pai, Some(linha.0)),
+                    })
+                })
+                .collect()
         })
-        .collect()
+        .unwrap_or_default()
 }
 
 struct PerfilEfetivo {
@@ -549,8 +564,8 @@ async fn catalogo_impl(
 }
 
 struct LinhaAtributo {
-    valor_id: i64,
-    chave: String,
+    valor_id: Option<i64>,
+    chave: Option<String>,
     valor: Option<String>,
     origem: Option<String>,
     unidade: Option<String>,
@@ -641,17 +656,19 @@ async fn linhas_de_camadas(
     sqlx::query_as(
         "SELECT v.id AS valor_id, v.chave, v.valor, v.origem, v.unidade, v.fonte,
                 to_char(v.data_referencia, 'DD/MM/YYYY') AS data_texto,
-                v.metodo, v.situacao, v.ressalva, v.restrito, v.oculto, v.categoria,
+                v.metodo, v.situacao, v.ressalva,
+                COALESCE(v.restrito, false) AS restrito,
+                COALESCE(v.oculto, false) AS oculto, v.categoria,
                 c.id AS camada_id, c.nome AS camada_nome,
                 f.id AS feicao_id, ST_AsGeoJSON(f.geometria)::text AS geometria_geojson
-         FROM app.valor_atributo v
-         JOIN app.feicao f
-           ON f.id = v.feicao_id AND f.empresa_id = v.empresa_id AND f.fazenda_id = v.fazenda_id
+         FROM app.feicao f
          JOIN app.versao_camada vc
            ON vc.id = f.versao_id AND vc.empresa_id = f.empresa_id AND vc.fazenda_id = f.fazenda_id
          JOIN app.camada c
            ON c.id = vc.camada_id AND c.empresa_id = vc.empresa_id AND c.fazenda_id = vc.fazenda_id
-         WHERE v.empresa_id = $1 AND v.fazenda_id = $2 AND vc.vigente
+         LEFT JOIN app.valor_atributo v
+           ON v.empresa_id = f.empresa_id AND v.fazenda_id = f.fazenda_id AND v.feicao_id = f.id
+         WHERE f.empresa_id = $1 AND f.fazenda_id = $2 AND vc.vigente
          ORDER BY c.ordem, c.id, f.id, v.id",
     )
     .bind(empresa_id)
@@ -680,16 +697,23 @@ async fn alertas_de_camadas(
     .await
 }
 
-fn feature_camada(linha: LinhaAtributo, perfil: &PerfilEfetivo) -> Result<Option<Value>, Falha> {
-    if !atributo_visivel(
-        perfil.perfil,
-        &perfil.categorias,
-        linha.restrito,
-        linha.oculto,
-        linha.categoria.as_deref(),
-    ) {
-        return Ok(None);
-    }
+fn linha_visivel(linha: &LinhaAtributo, perfil: &PerfilEfetivo) -> bool {
+    linha.valor_id.is_some()
+        && atributo_visivel(
+            perfil.perfil,
+            &perfil.categorias,
+            linha.restrito,
+            linha.oculto,
+            linha.categoria.as_deref(),
+        )
+}
+
+fn feature_camada(linha: LinhaAtributo) -> Result<Value, Falha> {
+    let valor_id = linha.valor_id.ok_or(Falha::Servico)?;
+    let chave = linha
+        .chave
+        .clone()
+        .unwrap_or_else(|| SEM_INFORMACAO.to_owned());
     let rotulo = match linha
         .origem
         .as_deref()
@@ -707,13 +731,13 @@ fn feature_camada(linha: LinhaAtributo, perfil: &PerfilEfetivo) -> Result<Option
     };
     let geometria: Value =
         serde_json::from_str(&linha.geometria_geojson).map_err(|_| Falha::Servico)?;
-    Ok(Some(json!({
+    Ok(json!({
         "type": "Feature",
-        "id": linha.valor_id,
+        "id": valor_id,
         "geometry": geometria,
         "properties": {
             "camada": linha.camada_nome,
-            "atributo": linha.chave,
+            "atributo": chave,
             "valor": valor_exibido(linha.valor.as_deref(), linha.unidade.as_deref()),
             "unidade": texto_ou_ausente(linha.unidade.as_deref()),
             "fonte": texto_ou_ausente(linha.fonte.as_deref()),
@@ -726,7 +750,32 @@ fn feature_camada(linha: LinhaAtributo, perfil: &PerfilEfetivo) -> Result<Option
             "feicao_id": linha.feicao_id,
             "grupo": linha.camada_nome,
         }
-    })))
+    }))
+}
+
+fn feature_sem_informacao(linha: &LinhaAtributo) -> Result<Value, Falha> {
+    let geometria: Value =
+        serde_json::from_str(&linha.geometria_geojson).map_err(|_| Falha::Servico)?;
+    Ok(json!({
+        "type": "Feature",
+        "id": null,
+        "geometry": geometria,
+        "properties": {
+            "camada": linha.camada_nome.clone(),
+            "atributo": SEM_INFORMACAO,
+            "valor": SEM_INFORMACAO,
+            "unidade": SEM_INFORMACAO,
+            "fonte": SEM_INFORMACAO,
+            "data": SEM_INFORMACAO,
+            "situacao": SEM_INFORMACAO,
+            "ressalva": SEM_INFORMACAO,
+            "origem": SEM_INFORMACAO,
+            "metodo": SEM_INFORMACAO,
+            "camada_id": linha.camada_id,
+            "feicao_id": linha.feicao_id,
+            "grupo": linha.camada_nome,
+        }
+    }))
 }
 
 fn alerta_resposta(alerta: LinhaAlerta, pessoa: i64) -> Result<Option<Value>, Falha> {
@@ -800,9 +849,27 @@ async fn camadas_impl(
     let alertas_linhas = alertas_de_camadas(&mut tx, empresa_id, fazenda_id).await?;
     tx.commit().await?;
     let mut features = Vec::new();
-    for linha in linhas {
-        if let Some(feature) = feature_camada(linha, &perfil)? {
-            features.push(feature);
+    let mut linhas = linhas.into_iter().peekable();
+    while let Some(primeira) = linhas.next() {
+        let camada_id = primeira.camada_id;
+        let feicao_id = primeira.feicao_id;
+        let mut grupo = vec![primeira];
+        while linhas
+            .peek()
+            .is_some_and(|linha| linha.camada_id == camada_id && linha.feicao_id == feicao_id)
+        {
+            if let Some(linha) = linhas.next() {
+                grupo.push(linha);
+            }
+        }
+        if grupo.iter().any(|linha| linha_visivel(linha, &perfil)) {
+            for linha in grupo {
+                if linha_visivel(&linha, &perfil) {
+                    features.push(feature_camada(linha)?);
+                }
+            }
+        } else if let Some(linha) = grupo.first() {
+            features.push(feature_sem_informacao(linha)?);
         }
     }
     let mut alertas = Vec::new();
@@ -824,4 +891,31 @@ fn etag_confere(headers: &HeaderMap, etag: &str) -> bool {
                 parte == "*" || parte == etag || parte.strip_prefix("W/") == Some(etag)
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn montar_arvore_indexa_por_pai_e_preserva_ordem() {
+        let linhas = vec![
+            (2, None, "Raiz B".to_owned(), 1),
+            (1, None, "Raiz A".to_owned(), 1),
+            (4, Some(2), "Filha B".to_owned(), 2),
+            (3, Some(1), "Filha A".to_owned(), 2),
+        ];
+        let arvore = montar_arvore(&linhas);
+        assert_eq!(arvore.len(), 2);
+        assert_eq!(arvore[0]["id"], 2);
+        assert_eq!(arvore[1]["id"], 1);
+        assert_eq!(arvore[0]["filhos"][0]["id"], 4);
+        assert_eq!(arvore[1]["filhos"][0]["id"], 3);
+        assert!(
+            arvore[0]["filhos"][0]["filhos"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

@@ -56,10 +56,10 @@ impl Write for Coletor {
 static SEQUENCIA: AtomicU64 = AtomicU64::new(0);
 pub const CPF_SINTETICO: &str = "52998224725";
 
-pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
+async fn banco_migrado(prefixo: &str) -> (sqlx::PgPool, String, String) {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
     let nome = format!(
-        "phati020_login_{}_{}",
+        "{prefixo}_{}_{}",
         std::process::id(),
         SEQUENCIA.fetch_add(1, Ordering::Relaxed)
     );
@@ -67,6 +67,11 @@ pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
     let url = url_com_banco(&base, &nome);
     let pool = banco::conectar(&url).await.unwrap();
     migrar(&pool).await.unwrap();
+    (pool, base, nome)
+}
+
+pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
+    let (pool, base, nome) = banco_migrado("phati020_login").await;
     let hash = Argon2::default()
         .hash_password(b"senha-correta")
         .unwrap()
@@ -155,16 +160,7 @@ const FIXTURE_CATALOGO_SQL: &str = r#"
 /// perfis Administrador/Curador/Técnico/Usuário, camadas sobrepostas, atributos restrito/oculto,
 /// valor ausente/zero e alertas de leitura e detalhe técnico.
 pub async fn banco_catalogo_isolado() -> (sqlx::PgPool, String, String) {
-    let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
-    let nome = format!(
-        "phati020_catalogo_{}_{}",
-        std::process::id(),
-        SEQUENCIA.fetch_add(1, Ordering::Relaxed)
-    );
-    banco_apoio::criar_banco(&base, &nome).await;
-    let url = url_com_banco(&base, &nome);
-    let pool = banco::conectar(&url).await.unwrap();
-    migrar(&pool).await.unwrap();
+    let (pool, base, nome) = banco_migrado("phati020_catalogo").await;
     sqlx::raw_sql(FIXTURE_CATALOGO_SQL)
         .execute(&pool)
         .await

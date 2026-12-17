@@ -1,5 +1,6 @@
 use dominio::catalogo::{
-    ErroOrigem, PerfilBase, alerta_visivel, atributo_visivel, rotulo_origem, validar_origem_metodo,
+    ErroOrigem, PerfilBase, SEM_INFORMACAO, alerta_visivel, atributo_visivel, origem_para_exibicao,
+    rotulo_origem, validar_origem_metodo,
 };
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -62,7 +63,18 @@ fn verificar_regras_puras() {
     assert_eq!(
         validar_origem_metodo("estimativa", None),
         Err(ErroOrigem::EstimativaSemMetodo),
-        "estimativa sem método precisa ser recusada com erro explícito"
+        "estimativa sem método precisa ser recusada com erro explícito no seed/escrita"
+    );
+    assert_eq!(
+        origem_para_exibicao(
+            "estimativa",
+            None,
+            Some("%"),
+            Some("Fonte"),
+            Some("15/01/2026")
+        ),
+        Ok(SEM_INFORMACAO),
+        "na exibição a estimativa sem método vira ausência, sem derrubar a camada"
     );
     let categorias = vec!["pesquisa".to_owned()];
     assert!(atributo_visivel(
@@ -124,6 +136,19 @@ async fn verificar_catalogo(url: String) {
     )
     .await
     .unwrap();
+    let pool = banco::conectar(&url).await.unwrap();
+    sqlx::query("UPDATE app.camada SET ordem = 99 WHERE id = 3")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE app.versao_camada SET autor_envio_pessoa_id = NULL WHERE id = 3")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE app.valor_atributo SET data_referencia = DATE '1999-01-01' WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
     banco::executar_seed(
         Some("teste"),
         Some("sinteticos"),
@@ -132,7 +157,31 @@ async fn verificar_catalogo(url: String) {
     )
     .await
     .unwrap();
-    let pool = banco::conectar(&url).await.unwrap();
+    let ordem: i32 = sqlx::query_scalar("SELECT ordem FROM app.camada WHERE id = 3")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(ordem, 2, "seed deve reconciliar a ordem da camada");
+    let autor: Option<i64> =
+        sqlx::query_scalar("SELECT autor_envio_pessoa_id FROM app.versao_camada WHERE id = 3")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        autor,
+        Some(1),
+        "seed deve reconciliar o autor de envio da versão"
+    );
+    let data: String = sqlx::query_scalar(
+        "SELECT to_char(data_referencia, 'YYYY-MM-DD') FROM app.valor_atributo WHERE id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        data, "2026-01-15",
+        "seed deve reconciliar a data de referência"
+    );
     verificar_pontos_e_atributos(&pool).await;
     verificar_regras_puras();
     verificar_nomes_sinteticos(&pool).await;
