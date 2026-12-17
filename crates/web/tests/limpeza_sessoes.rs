@@ -38,3 +38,33 @@ async fn limpeza_remove_sessoes_vencidas_e_preserva_vigentes() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+// Falha do store no evento de lib: registra o erro redigido, espera o intervalo e tenta de novo.
+#[tokio::test]
+async fn limpeza_loga_erro_do_store_e_volta_a_tentar() {
+    let (pool, base, nome) = common::banco_isolado().await;
+    sqlx::query("ALTER TABLE tower_sessions.session RENAME TO session_indisponivel")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let coletor = common::Coletor::novo();
+    web::log_global::instalar_log_com_saida("info", coletor.clone()).unwrap();
+    let tarefa = agendar_limpeza_sessoes(pool.clone(), Duration::from_millis(10));
+    let mut registrou = false;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let log = coletor.texto();
+        if log.matches("falha ao remover sessões vencidas").count() >= 2 {
+            registrou = true;
+            break;
+        }
+    }
+    tarefa.abort();
+    let _ = tarefa.await;
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+    assert!(
+        registrou,
+        "evento de falha não foi repetido após o intervalo"
+    );
+}

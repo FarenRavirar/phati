@@ -1,3 +1,4 @@
+pub mod log_global;
 pub mod login;
 
 use async_trait::async_trait;
@@ -11,6 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use axum_tower_sessions_csrf::{TOKEN_HEADER, get_or_create_token};
+use banco::ChaveCpf;
 use login::{ResultadoLogin, autenticar};
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -50,6 +52,7 @@ pub fn agendar_limpeza_sessoes(
 #[derive(Clone)]
 pub struct EstadoWeb {
     pub pool: PgPool,
+    pub chave_cpf: ChaveCpf,
     pub origem_publica: String,
     pub confiar_proxy: bool,
 }
@@ -119,9 +122,15 @@ impl SessionStore for ArmazemSessao {
     }
 }
 
-pub fn roteador(pool: PgPool, origem_publica: impl Into<String>, confiar_proxy: bool) -> Router {
+pub fn roteador(
+    pool: PgPool,
+    chave_cpf: ChaveCpf,
+    origem_publica: impl Into<String>,
+    confiar_proxy: bool,
+) -> Router {
     let estado = EstadoWeb {
         pool,
+        chave_cpf,
         origem_publica: origem_publica.into(),
         confiar_proxy,
     };
@@ -192,14 +201,21 @@ async fn entrar_post(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let resultado = match autenticar(&estado.pool, &entrada.cpf, &entrada.senha).await {
+    logar_tentativa_login(&entrada, &headers);
+    let resultado = match autenticar(
+        &estado.pool,
+        &estado.chave_cpf,
+        &entrada.cpf,
+        &entrada.senha,
+    )
+    .await
+    {
         Ok(resultado) => resultado,
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(erro) => {
+            logar_falha_login(&entrada, &headers, &erro);
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
     };
-    tracing::info!(
-        evento = %login::redigir_log(&[("resultado", "processado")]),
-        "autenticacao"
-    );
     match resultado {
         ResultadoLogin::Sucesso { pessoa_id } => {
             if session.cycle_id().await.is_err()
@@ -228,6 +244,39 @@ async fn entrar_post(
         | ResultadoLogin::CredenciaisInvalidas
         | ResultadoLogin::CpfInvalido => StatusCode::UNAUTHORIZED.into_response(),
     }
+}
+
+fn cabecalhos_sensiveis(headers: &axum::http::HeaderMap) -> (&str, &str, &str) {
+    let token = headers
+        .get("x-csrf-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let cookie = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let chave_api = headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    (token, cookie, chave_api)
+}
+
+// A camada global redige os valores sensíveis antes de qualquer formatação de log.
+fn logar_tentativa_login(entrada: &EntradaLogin, headers: &axum::http::HeaderMap) {
+    let (token, cookie, chave_api) = cabecalhos_sensiveis(headers);
+    #[rustfmt::skip]
+    tracing::info!(cpf = %entrada.cpf, senha = %entrada.senha, token = %token, cookie = %cookie, chave_api = %chave_api, "tentativa de login");
+}
+
+fn logar_falha_login(
+    entrada: &EntradaLogin,
+    headers: &axum::http::HeaderMap,
+    erro: &login::ErroLogin,
+) {
+    let (token, cookie, chave_api) = cabecalhos_sensiveis(headers);
+    #[rustfmt::skip]
+    tracing::error!(cpf = %entrada.cpf, senha = %entrada.senha, token = %token, cookie = %cookie, chave_api = %chave_api, erro = %erro, "falha ao autenticar");
 }
 
 async fn painel(OriginalUri(uri): OriginalUri, session: Session) -> Response {
@@ -265,6 +314,17 @@ fn percent_encoding_valida(texto: &str) -> bool {
         }
     }
     true
+}
+
+// Id de URL é inteiro positivo decimal, sem NUL e com o mesmo teto de tamanho da busca (R16).
+pub fn id_url_valido(bruto: &str) -> Option<i64> {
+    if bruto.is_empty() || bruto.len() > 100 || bruto.contains('\0') {
+        return None;
+    }
+    if !bruto.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    bruto.parse::<i64>().ok().filter(|id| *id > 0)
 }
 
 fn busca_valida(query: Option<&str>) -> bool {
@@ -502,5 +562,28 @@ mod tests {
         assert!(!busca_valida(Some("busca=%0")));
         assert!(!busca_valida(Some("busca=%GG")));
         assert!(busca_valida(Some("busca=%41")));
+    }
+
+    #[test]
+    fn id_de_url_aceita_so_inteiro_positivo_no_limite() {
+        assert_eq!(id_url_valido("1"), Some(1));
+        assert_eq!(id_url_valido("9223372036854775807"), Some(i64::MAX));
+        let mut hostis = vec![
+            "".to_owned(),
+            "0".to_owned(),
+            "-1".to_owned(),
+            "+1".to_owned(),
+            "1.5".to_owned(),
+            "1e3".to_owned(),
+            "9".repeat(30),
+            "9".repeat(100),
+            "7\0".to_owned(),
+            "%3Cscript%3E".to_owned(),
+            " 7".to_owned(),
+        ];
+        hostis.extend(["9".repeat(101), "9".repeat(100) + "\0"]);
+        for hostil in hostis {
+            assert_eq!(id_url_valido(&hostil), None, "id hostil {hostil:?}");
+        }
     }
 }

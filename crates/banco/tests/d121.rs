@@ -28,7 +28,7 @@ async fn concessao_de_no_cobre_so_no_e_descendentes() {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO app.pessoa (id,cpf,senha_hash) VALUES (31,'00000000031','hash') ON CONFLICT DO NOTHING")
+    sqlx::query("INSERT INTO app.pessoa (id,cpf,senha_hash) VALUES (31,'removido:31','hash') ON CONFLICT DO NOTHING")
         .execute(&pool)
         .await
         .unwrap();
@@ -106,6 +106,72 @@ async fn bootstrap_de_vinculos_exige_identidade_assinada_e_papel_app() {
         .await
         .unwrap();
     assert_eq!(forjada, 0);
+}
+
+#[tokio::test]
+async fn bootstrap_de_vinculos_nega_identidade_ausente_ou_de_outra_pessoa() {
+    let pool = common::banco().await;
+    common::inserir_catalogo(&pool).await;
+    sqlx::query("INSERT INTO app.pessoa (id,cpf,senha_hash) VALUES (32,'removido:32','hash') ON CONFLICT DO NOTHING")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO app.concessao (id,pessoa_id,empresa_id,fazenda_id,cargo_id)
+         VALUES (62,32,10,20,40) ON CONFLICT DO NOTHING",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let conferida: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM app.concessao WHERE id = 62 AND pessoa_id = 32")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(conferida, 1, "concessão 62 da pessoa 32 deve existir");
+
+    let mut sem_identidade = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE app")
+        .execute(&mut *sem_identidade)
+        .await
+        .unwrap();
+    let ausente: i64 = sqlx::query_scalar("SELECT count(*) FROM app.vinculos_da_pessoa(32, now())")
+        .fetch_one(&mut *sem_identidade)
+        .await
+        .unwrap();
+    assert_eq!(ausente, 0, "identidade ausente não pode listar vínculos");
+    sem_identidade.rollback().await.unwrap();
+
+    let segredo = common::segredo(&pool).await;
+    let mut tx = banco::transacao_com_contexto(&pool, 30, "", "10", "10", "20", &segredo)
+        .await
+        .unwrap();
+    sqlx::query("SET LOCAL ROLE app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let de_outra: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM app.vinculos_da_pessoa(32, now())")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(
+        de_outra, 0,
+        "assinatura da pessoa 30 não pode listar vínculos da pessoa 32"
+    );
+    let propria: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM app.vinculos_da_pessoa(30, now()) WHERE concessao_id = 60
+         )",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(
+        propria,
+        "controle positivo: a própria identidade lista vínculo"
+    );
+    tx.rollback().await.unwrap();
 }
 
 // O bootstrap de vínculos só exige identidade assinada: sem escopo assinado (app.assinatura,

@@ -37,6 +37,23 @@ updates:
           - minor
           - patch
 
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore(deps)"
+    labels:
+      - dependencies
+      - rust
+    open-pull-requests-limit: 5
+    groups:
+      rust:
+        update-types:
+          - major
+          - minor
+          - patch
+
   # Imagens fixadas por digest no Dockerfile e no compose.yaml.
   - package-ecosystem: docker
     directory: "/servidor"

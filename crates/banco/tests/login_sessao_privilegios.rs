@@ -2,17 +2,23 @@ mod common;
 
 use sqlx::AssertSqlSafe;
 
+async fn inserir_pessoa(pool: &sqlx::PgPool) {
+    let chave = banco::ChaveCpf::de_texto(common::CHAVE_CPF_TESTE).unwrap();
+    sqlx::query("INSERT INTO app.pessoa (id, cpf, cpf_busca, cpf_cifrado, senha_hash) VALUES (30, $1, $2, $3, 'hash')")
+        .bind(banco::valor_legado(30))
+        .bind(chave.busca("39053344705"))
+        .bind(chave.cifrar("39053344705").unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn papel_app_tem_so_os_privilegios_de_login_auditoria_e_sessao() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
     let nome = format!("phati020_privilegios_{}", std::process::id());
     let admin_url = common::url_com_banco(&base, "postgres");
-    let admin = banco::conectar(&admin_url).await.unwrap();
-    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {nome}")))
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
+    common::criar_banco(&base, &nome).await;
     let pool = banco::conectar(&common::url_com_banco(&base, &nome))
         .await
         .unwrap();
@@ -21,10 +27,7 @@ async fn papel_app_tem_so_os_privilegios_de_login_auditoria_e_sessao() {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO app.pessoa (id, cpf, senha_hash) VALUES (30, '39053344705', 'hash')")
-        .execute(&pool)
-        .await
-        .unwrap();
+    inserir_pessoa(&pool).await;
     let mut conexao = pool.acquire().await.unwrap();
     sqlx::query("SET ROLE app")
         .execute(&mut *conexao)

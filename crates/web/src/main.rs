@@ -1,9 +1,21 @@
-use banco::{conectar, database_url};
+use banco::{ChaveCpf, conectar, database_url};
 use sqlx::PgPool;
 use web::{INTERVALO_LIMPEZA_SESSOES, agendar_limpeza_sessoes, roteador};
 
 fn origem_publica() -> String {
     std::env::var("PHATI_ORIGEM_PUBLICA").unwrap_or_else(|_| "http://127.0.0.1:3000".to_owned())
+}
+
+// Porta configurável para o teste subir o binário em porta livre; produção mantém 3000.
+fn endereco_servidor() -> String {
+    endereco_de(std::env::var("PHATI_PORTA").ok().as_deref())
+}
+
+fn endereco_de(porta: Option<&str>) -> String {
+    match porta {
+        Some(porta) => format!("127.0.0.1:{porta}"),
+        None => "127.0.0.1:3000".to_owned(),
+    }
 }
 
 fn confiar_proxy() -> bool {
@@ -14,11 +26,15 @@ fn confiar_proxy_de(valor: Option<&str>) -> bool {
     matches!(valor, Some("1") | Some("true"))
 }
 
-pub fn app(pool: PgPool) -> axum::Router {
-    roteador(pool, origem_publica(), confiar_proxy())
+pub fn app(pool: PgPool, chave_cpf: ChaveCpf) -> axum::Router {
+    roteador(pool, chave_cpf, origem_publica(), confiar_proxy())
 }
 // Serve num listener já aberto: o teste sobe na porta 0 pelo mesmo caminho de produção.
-pub async fn servir(listener: tokio::net::TcpListener, pool: PgPool) -> std::io::Result<()> {
+pub async fn servir(
+    listener: tokio::net::TcpListener,
+    pool: PgPool,
+    chave_cpf: ChaveCpf,
+) -> std::io::Result<()> {
     struct AbortarAoFim(tokio::task::JoinHandle<()>);
     impl Drop for AbortarAoFim {
         fn drop(&mut self) {
@@ -29,25 +45,30 @@ pub async fn servir(listener: tokio::net::TcpListener, pool: PgPool) -> std::io:
         pool.clone(),
         INTERVALO_LIMPEZA_SESSOES,
     ));
-    axum::serve(listener, app(pool)).await
+    axum::serve(listener, app(pool, chave_cpf)).await
 }
 
 // Bind e servidor no mesmo caminho do main, com a porta efetiva devolvida para o teste.
 async fn iniciar(
     endereco: &str,
     pool: PgPool,
+    chave_cpf: ChaveCpf,
 ) -> std::io::Result<(u16, tokio::task::JoinHandle<std::io::Result<()>>)> {
     let listener = tokio::net::TcpListener::bind(endereco).await?;
     let porta = listener.local_addr()?.port();
-    let servidor = tokio::spawn(servir(listener, pool));
+    let servidor = tokio::spawn(servir(listener, pool, chave_cpf));
     Ok((porta, servidor))
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    web::log_global::instalar_log_global()?;
+    let chave_cpf = ChaveCpf::do_ambiente()?;
     let url = database_url()?;
+    // Sem preenchimento aqui: o papel app não escreve em app.pessoa (RLS). Os CPFs legados são
+    // protegidos por `banco migrar`, com as variáveis de dono PHATI_BANCO_DONO_*, antes de subir o processo.
     let pool = conectar(&url).await?;
-    let (_, servidor) = iniciar("127.0.0.1:3000", pool).await?;
+    let (_, servidor) = iniciar(&endereco_servidor(), pool, chave_cpf).await?;
     servidor.await??;
     Ok(())
 }
@@ -57,7 +78,7 @@ mod common;
 
 #[cfg(test)]
 mod tests {
-    use super::{app, common, confiar_proxy_de, iniciar, servir};
+    use super::{app, common, confiar_proxy_de, endereco_de, iniciar, servir};
     use axum::http::{Request, StatusCode};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tower::ServiceExt;
@@ -85,7 +106,7 @@ mod tests {
             .await
             .unwrap();
         let porta = listener.local_addr().unwrap().port();
-        let servidor = tokio::spawn(servir(listener, pool.clone()));
+        let servidor = tokio::spawn(servir(listener, pool.clone(), common::chave_teste()));
         let saude = requisitar(porta, "/saude").await;
         assert!(saude.starts_with("HTTP/1.1 200"), "{saude}");
         assert!(saude.ends_with("ok"), "{saude}");
@@ -98,7 +119,9 @@ mod tests {
     #[tokio::test]
     async fn iniciar_liga_e_responde_saude_em_porta_zero() {
         let (pool, base, nome) = common::banco_isolado().await;
-        let (porta, servidor) = iniciar("127.0.0.1:0", pool.clone()).await.unwrap();
+        let (porta, servidor) = iniciar("127.0.0.1:0", pool.clone(), common::chave_teste())
+            .await
+            .unwrap();
         let saude = requisitar(porta, "/saude").await;
         assert!(saude.starts_with("HTTP/1.1 200"), "{saude}");
         assert!(saude.ends_with("ok"), "{saude}");
@@ -115,8 +138,16 @@ mod tests {
             .await
             .unwrap();
         let endereco = ocupado.local_addr().unwrap().to_string();
-        assert!(iniciar(&endereco, pool.clone()).await.is_err());
-        assert!(iniciar("127.0.0.1:99999", pool.clone()).await.is_err());
+        assert!(
+            iniciar(&endereco, pool.clone(), common::chave_teste())
+                .await
+                .is_err()
+        );
+        assert!(
+            iniciar("127.0.0.1:99999", pool.clone(), common::chave_teste())
+                .await
+                .is_err()
+        );
         drop(ocupado);
         common::limpar(&base, &nome).await;
         pool.close().await;
@@ -125,7 +156,7 @@ mod tests {
     #[tokio::test]
     async fn roteador_responde_saude_ok() {
         let (pool, base, nome) = common::banco_isolado().await;
-        let resposta = app(pool.clone())
+        let resposta = app(pool.clone(), common::chave_teste())
             .oneshot(
                 Request::builder()
                     .uri("/saude")
@@ -145,5 +176,11 @@ mod tests {
         assert!(!confiar_proxy_de(Some("false")));
         assert!(confiar_proxy_de(Some("true")));
         assert!(confiar_proxy_de(Some("1")));
+    }
+
+    #[test]
+    fn endereco_usa_porta_do_ambiente_e_mantem_3000_por_padrao() {
+        assert_eq!(endereco_de(None), "127.0.0.1:3000");
+        assert_eq!(endereco_de(Some("45001")), "127.0.0.1:45001");
     }
 }

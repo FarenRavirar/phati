@@ -24,6 +24,7 @@ tower-sessions-sqlx-store = { version = "0.16.0", features = ["postgres"] }
 tokio = { version = "1", features = ["macros", "net", "io-util", "rt-multi-thread", "sync"] }
 tracing = "0.1"
 time = "0.3"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
 [lints]
 workspace = true

@@ -124,6 +124,30 @@ while IFS= read -r arq; do
       done
       if [[ "$faltou" == 1 ]]; then sem_par+=("$arq"); fi
       continue ;;
+    .github/dependabot.yml)
+      codigo=1
+      faltou=0
+      for par in scripts/varredura-seguranca.test.js scripts/escopo-ci.test.js; do
+        if [[ -f "$RAIZ/$par" ]]; then
+          js+=("$par")
+        else
+          faltou=1
+        fi
+      done
+      if [[ "$faltou" == 1 ]]; then sem_par+=("$arq"); fi
+      continue ;;
+    .github/workflows/codeql.yml)
+      codigo=1
+      faltou=0
+      for par in scripts/codeql-ligacao.test.js scripts/varredura-seguranca.test.js scripts/escopo-ci.test.js; do
+        if [[ -f "$RAIZ/$par" ]]; then
+          js+=("$par")
+        else
+          faltou=1
+        fi
+      done
+      if [[ "$faltou" == 1 ]]; then sem_par+=("$arq"); fi
+      continue ;;
     scripts/codex-hooks.json)
       codigo=1
       if [[ -f "$RAIZ/.claude/hooks/codex-userpromptsubmit.test.js" ]]; then
@@ -140,6 +164,14 @@ while IFS= read -r arq; do
       codigo=1
       if [[ -f "$RAIZ/$arq" ]]; then
         js+=("$arq")
+      else
+        sem_par+=("$arq")
+      fi
+      continue ;;
+    servidor/banco/papeis.sql)
+      codigo=1
+      if [[ -f "$RAIZ/servidor/projeto/testes/test_papeis_banco.py" ]]; then
+        py+=("projeto/testes/test_papeis_banco.py")
       else
         sem_par+=("$arq")
       fi
