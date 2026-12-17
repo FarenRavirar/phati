@@ -55,6 +55,43 @@ test('terceiros embutidos ficam isentos; JS do produto no mesmo static continua 
   assert.equal(parEsperado(`${base}/outro-terceiros/x.mjs`), `${base}/outro-terceiros/x.test.mjs`);
 });
 
+test('scripts de terceiro do pstack em .agents/skills/ ficam isentos; .ts novo fora da lista continua barrado', () => {
+  for (const c of [
+    '.agents/skills/poteto-mode/scripts/bootstrap.ts',
+    '.agents/skills/poteto-mode/scripts/watch-pr/github.ts',
+    '.agents/skills/poteto-mode/scripts/watch-pr/fakes.test-helper.ts',
+    '.agents/skills/statechart/scripts/run.ts',
+    '.agents/skills/statechart/scripts/lean/passes/check.ts',
+  ]) {
+    assert.equal(parEsperado(c), null, c);
+  }
+  assert.equal(parEsperado('.agents/skills/novo/scripts/x.ts'), '.agents/skills/novo/scripts/x.test.ts');
+  assert.equal(parEsperado('crates/scripts/novo.ts'), 'crates/scripts/novo.test.ts');
+  assert.equal(parEsperado('scripts/novo.ts'), 'scripts/novo.test.ts');
+  assert.equal(verificar({ caminhos: ['.agents/skills/novo/scripts/x.ts'], rastreados: ['.agents/skills/novo/scripts/x.ts'] }).length, 1);
+  assert.equal(verificar({ caminhos: ['crates/scripts/novo.ts'], rastreados: ['crates/scripts/novo.ts'] }).length, 1);
+});
+
+test('de ponta a ponta: .ts de terceiro do pstack passa; .ts novo em skill ou em script do projeto bloqueia', () => {
+  const { git, escrever, executarHook, limpar } = criarRepositorio();
+  try {
+    git('init', '-q');
+    escrever('.agents/skills/poteto-mode/scripts/bootstrap.ts');
+    escrever('.agents/skills/statechart/scripts/lean/run.ts');
+    git('add', '.');
+    assert.equal(executarHook(), 0, 'script de terceiro listado passa sem teste irmão');
+    escrever('.agents/skills/novo/scripts/novo.ts');
+    git('add', '.');
+    assert.equal(executarHook(), 1, 'script de skill fora da lista continua bloqueando');
+    git('rm', '-q', '--cached', '.agents/skills/novo/scripts/novo.ts');
+    escrever('crates/scripts/novo.ts');
+    git('add', 'crates/scripts/novo.ts');
+    assert.equal(executarHook(), 1, 'script do projeto continua bloqueando');
+  } finally {
+    limpar();
+  }
+});
+
 test('apagar o teste de um auxiliar de navegador ainda rastreado bloqueia', () => {
   const achados = verificar({ caminhos: [], removidos: ['navegador/axe.test.js'], rastreados: ['navegador/axe.js'] });
   assert.deepEqual(achados, [{ arquivo: 'navegador/axe.js', par: 'navegador/axe.test.js' }]);

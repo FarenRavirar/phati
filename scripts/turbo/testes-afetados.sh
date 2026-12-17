@@ -99,7 +99,7 @@ while IFS= read -r arq; do
     .claude/settings.json)
       codigo=1
       faltou=0
-      for par in .claude/hooks/adaptador-hermes.test.js .claude/hooks/autorizacao-gate.test.js .claude/hooks/regra-negada-explicada.test.js; do
+      for par in .claude/hooks/adaptador-hermes.test.js .claude/hooks/analise-antes-gate.test.js .claude/hooks/autorizacao-gate.test.js .claude/hooks/pstack-gate.test.js .claude/hooks/regra-negada-explicada.test.js; do
         if [[ -f "$RAIZ/$par" ]]; then
           js+=("$par")
         else

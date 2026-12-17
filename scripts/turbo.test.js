@@ -1364,6 +1364,7 @@ test('afetados: settings sem um dos testes mapeados recusa (exit 2)', () => {
       ...BASE_PAR,
       '.claude/settings.json': '{}\n',
       '.claude/hooks/adaptador-hermes.test.js': '// base\n',
+      '.claude/hooks/analise-antes-gate.test.js': '// base\n',
       '.claude/hooks/autorizacao-gate.test.js': '// base\n',
     },
     { '.claude/settings.json': '{"mudou":true}\n' },
@@ -1557,18 +1558,20 @@ test('afetados: script shell do turbo tem mapa para scripts/turbo.test.js', () =
   }
 });
 
-test('afetados: settings tem mapa para os três gates e o adaptador Hermes', () => {
+test('afetados: settings tem mapa para os cinco gates e o adaptador Hermes', () => {
   const base = {
     '.claude/settings.json': '{}\n',
     '.claude/hooks/adaptador-hermes.test.js': '// base\n',
+    '.claude/hooks/analise-antes-gate.test.js': '// base\n',
     '.claude/hooks/autorizacao-gate.test.js': '// base\n',
+    '.claude/hooks/pstack-gate.test.js': '// base\n',
     '.claude/hooks/regra-negada-explicada.test.js': '// base\n',
   };
   const pasta = repoAfetados(base, { '.claude/settings.json': '{"mudou":true}\n' });
   try {
     const r = planoAfetados(pasta);
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /^node: \.claude\/hooks\/adaptador-hermes\.test\.js \.claude\/hooks\/autorizacao-gate\.test\.js \.claude\/hooks\/regra-negada-explicada\.test\.js$/m);
+    assert.match(r.stdout, /^node: \.claude\/hooks\/adaptador-hermes\.test\.js \.claude\/hooks\/analise-antes-gate\.test\.js \.claude\/hooks\/autorizacao-gate\.test\.js \.claude\/hooks\/pstack-gate\.test\.js \.claude\/hooks\/regra-negada-explicada\.test\.js$/m);
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }
