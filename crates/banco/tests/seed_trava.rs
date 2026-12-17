@@ -224,5 +224,5 @@ async fn binario_seed_valido_executa_e_e_idempotente() {
             Err(cancelada) => panic!("verificação do binário cancelada: {cancelada}"),
         },
     };
-    assert_eq!(contagens, (1, 2, 2, 3));
+    assert_eq!(contagens, (1, 2, 4, 6));
 }

@@ -2,16 +2,29 @@ mod cpf;
 
 use dominio::Acao;
 use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use sqlx::{
     PgPool, Postgres, Transaction,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
-use std::{str::FromStr, time::Duration};
+use std::{collections::BTreeSet, str::FromStr, time::Duration};
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE};
 pub use cpf::{ChaveCpf, VARIAVEL_CHAVE_CPF, valor_legado};
 
 pub type HmacSha256 = Hmac<Sha256>;
+pub const VARIAVEL_SEGREDO_RLS: &str = "PHATI_SEGREDO_RLS";
+
+/// Hash SHA-256 em hexadecimal minúsculo (ETag das camadas GeoJSON).
+pub fn sha256_hex(dados: &[u8]) -> String {
+    hex::encode(Sha256::digest(dados))
+}
+
+/// Segredo da RLS em 32 bytes no base64url canônico de `PHATI_SEGREDO_RLS`.
+pub fn segredo_rls_de_texto(texto: &str) -> Option<Vec<u8>> {
+    let bruto = URL_SAFE.decode(texto.as_bytes()).ok()?;
+    (bruto.len() == 32 && URL_SAFE.encode(&bruto) == texto).then_some(bruto)
+}
 
 // Hash Argon2id sintético do seed (mesmo custo do login); não é segredo.
 const HASH_SENHA_SINTETICO: &str = "$argon2id$v=19$m=19456,t=2,p=1$7geYNo+Ct8ZRQsDY66gbDQ$WK7lmGH+p9Q6s+XZoWTXVoI3mJr+u9yFWabdyjypYxs";
@@ -230,6 +243,76 @@ pub async fn aplicar_lock_timeout_local(
     Ok(())
 }
 
+/// Escopos assinados da pessoa ativa, calculados a partir dos vínculos reais no banco.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EscopoPessoa {
+    pub plataforma: String,
+    pub empresas: String,
+    pub empresas_de_fazendas: String,
+    pub fazendas: String,
+}
+
+fn lista_de_ids(ids: BTreeSet<i64>) -> String {
+    ids.into_iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Lê os vínculos ativos da pessoa pela identidade assinada (função SECURITY DEFINER) e monta
+/// os escopos do contexto transacional; o papel `app` não lê concessão fora do próprio vínculo.
+pub async fn escopo_da_pessoa(
+    pool: &PgPool,
+    pessoa: i64,
+    secret: &[u8],
+) -> Result<EscopoPessoa, ErroBanco> {
+    let mut tx = pool.begin().await?;
+    aplicar_lock_timeout_local(&mut tx).await?;
+    let txid: i64 = sqlx::query_scalar("SELECT txid_current()::bigint")
+        .fetch_one(&mut *tx)
+        .await?;
+    let sig_pessoa = assinatura_pessoa(secret, txid, pessoa);
+    for (k, v) in [
+        ("app.pessoa", pessoa.to_string()),
+        ("app.assinatura_pessoa", sig_pessoa),
+    ] {
+        sqlx::query("SELECT set_config($1, $2, true)")
+            .bind(k)
+            .bind(v)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("SET LOCAL ROLE app").execute(&mut *tx).await?;
+    let linhas: Vec<(i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT empresa_id, fazenda_id, sub_area_id FROM app.vinculos_com_base($1, statement_timestamp())",
+    )
+    .bind(pessoa)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let mut empresas = BTreeSet::new();
+    let mut empresas_de_fazendas = BTreeSet::new();
+    let mut fazendas = BTreeSet::new();
+    for (empresa_id, fazenda_id, _sub_area_id) in linhas {
+        empresas.insert(empresa_id);
+        empresas_de_fazendas.insert(empresa_id);
+        fazendas.insert(fazenda_id);
+    }
+    Ok(EscopoPessoa {
+        plataforma: String::new(),
+        empresas: lista_de_ids(empresas),
+        empresas_de_fazendas: lista_de_ids(empresas_de_fazendas),
+        fazendas: lista_de_ids(fazendas),
+    })
+}
+
+struct EscoposTransacao<'a> {
+    plataforma: &'a str,
+    empresas: &'a str,
+    empresas_de_fazendas: &'a str,
+    fazendas: &'a str,
+}
+
 pub async fn transacao_com_contexto<'a>(
     pool: &'a PgPool,
     pessoa: i64,
@@ -239,8 +322,67 @@ pub async fn transacao_com_contexto<'a>(
     fazendas: &str,
     secret: &[u8],
 ) -> Result<Transaction<'a, Postgres>, ErroBanco> {
-    validar_contexto(pessoa, plataforma, empresas, empresas_de_fazendas, fazendas)?;
-    let mut tx = pool.begin().await?;
+    transacao_com_contexto_iniciada(
+        pool,
+        pessoa,
+        EscoposTransacao {
+            plataforma,
+            empresas,
+            empresas_de_fazendas,
+            fazendas,
+        },
+        secret,
+        false,
+    )
+    .await
+}
+
+/// Transação com snapshot único (REPEATABLE READ) definido no BEGIN, antes de qualquer consulta:
+/// leitura de perfil e de atributos enxergam o mesmo estado mesmo com escrita concorrente.
+pub async fn transacao_com_contexto_repetivel<'a>(
+    pool: &'a PgPool,
+    pessoa: i64,
+    plataforma: &str,
+    empresas: &str,
+    empresas_de_fazendas: &str,
+    fazendas: &str,
+    secret: &[u8],
+) -> Result<Transaction<'a, Postgres>, ErroBanco> {
+    transacao_com_contexto_iniciada(
+        pool,
+        pessoa,
+        EscoposTransacao {
+            plataforma,
+            empresas,
+            empresas_de_fazendas,
+            fazendas,
+        },
+        secret,
+        true,
+    )
+    .await
+}
+
+async fn transacao_com_contexto_iniciada<'a>(
+    pool: &'a PgPool,
+    pessoa: i64,
+    escopos: EscoposTransacao<'_>,
+    secret: &[u8],
+    repetivel: bool,
+) -> Result<Transaction<'a, Postgres>, ErroBanco> {
+    validar_contexto(
+        pessoa,
+        escopos.plataforma,
+        escopos.empresas,
+        escopos.empresas_de_fazendas,
+        escopos.fazendas,
+    )?;
+    let mut tx = if repetivel {
+        pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            .await?
+    } else {
+        pool.begin().await?
+    };
     aplicar_lock_timeout_local(&mut tx).await?;
     let txid: i64 = sqlx::query_scalar("SELECT txid_current()::bigint")
         .fetch_one(&mut *tx)
@@ -248,18 +390,21 @@ pub async fn transacao_com_contexto<'a>(
     let sig = assinatura(
         secret,
         txid,
-        plataforma,
-        empresas,
-        empresas_de_fazendas,
-        fazendas,
+        escopos.plataforma,
+        escopos.empresas,
+        escopos.empresas_de_fazendas,
+        escopos.fazendas,
     );
     let sig_pessoa = assinatura_pessoa(secret, txid, pessoa);
     for (k, v) in [
         ("app.pessoa", pessoa.to_string()),
-        ("app.plataforma", plataforma.to_owned()),
-        ("app.empresas", empresas.to_owned()),
-        ("app.empresas_de_fazendas", empresas_de_fazendas.to_owned()),
-        ("app.fazendas", fazendas.to_owned()),
+        ("app.plataforma", escopos.plataforma.to_owned()),
+        ("app.empresas", escopos.empresas.to_owned()),
+        (
+            "app.empresas_de_fazendas",
+            escopos.empresas_de_fazendas.to_owned(),
+        ),
+        ("app.fazendas", escopos.fazendas.to_owned()),
         ("app.assinatura", sig),
         ("app.assinatura_pessoa", sig_pessoa),
     ] {
@@ -490,6 +635,28 @@ pub async fn executar_seed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn segredo_rls_de_texto_exige_32_bytes_base64url_canonico() {
+        let valido = URL_SAFE.encode([9u8; 32]);
+        assert_eq!(segredo_rls_de_texto(&valido), Some(vec![9u8; 32]));
+        assert_eq!(segredo_rls_de_texto(""), None);
+        assert_eq!(segredo_rls_de_texto(&URL_SAFE.encode([9u8; 31])), None);
+        assert_eq!(segredo_rls_de_texto(&URL_SAFE.encode([9u8; 33])), None);
+        assert_eq!(segredo_rls_de_texto("!!!nao-base64!!!"), None);
+        let mut nao_canonico = valido.clone().into_bytes();
+        let pos = nao_canonico.len() - 2;
+        const ALFABETO: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let idx = ALFABETO
+            .iter()
+            .position(|&c| c == nao_canonico[pos])
+            .expect("caractere base64url");
+        nao_canonico[pos] = ALFABETO[(idx & !3) | 1];
+        let nao_canonico = String::from_utf8(nao_canonico).expect("ASCII");
+        assert_eq!(segredo_rls_de_texto(&nao_canonico), None);
+        assert_eq!(segredo_rls_de_texto(valido.trim_end_matches('=')), None);
+        assert_eq!(segredo_rls_de_texto(&format!(" {valido}")), None);
+    }
+
     #[test]
     fn assinatura_muda_com_transacao_escopo_e_identidade() {
         let a = assinatura(b"segredo", 10, "1", "1", "1:2", "2");

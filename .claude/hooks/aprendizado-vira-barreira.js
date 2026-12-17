@@ -75,6 +75,29 @@ function analisar(atual, base) {
     + 'com o motivo medido:\n' + problemas.map((p) => `- ${p}`).join('\n');
 }
 
+// Varredura completa (`--todos`): devolve os problemas de todas as entradas do arquivo, inclusive as antigas.
+function problemasDeTodas(texto, raiz = RAIZ) {
+  const problemas = [];
+  for (const linha of entradas(texto)) {
+    const problema = problemaDeBarreira(linha, raiz);
+    if (problema) problemas.push(`${linha.slice(0, 60)}… — ${problema}`);
+  }
+  return problemas;
+}
+
+function contar(texto, raiz = RAIZ) {
+  const linhas = entradas(texto);
+  let comBarreira = 0;
+  let nenhuma = 0;
+  let semCampo = 0;
+  for (const linha of linhas) {
+    if (!BARREIRA.test(linha)) { semCampo += 1; continue; }
+    comBarreira += 1;
+    if (/Barreira:\s*nenhuma\b/i.test(linha)) nenhuma += 1;
+  }
+  return { total: linhas.length, comBarreira, nenhuma, semCampo, problemas: problemasDeTodas(texto, raiz).length };
+}
+
 function decidir(entrada) {
   const alvo = entrada?.tool_input?.file_path;
   if (typeof alvo !== 'string' || !ERROS.test(alvo.replace(/\\/g, '/'))) return null;
@@ -90,9 +113,26 @@ function decidir(entrada) {
   return motivo ? { decision: 'block', reason: motivo } : null;
 }
 
-module.exports = { analisar, problemaDeBarreira, entradas, decidir, RAIZ };
+module.exports = { analisar, problemaDeBarreira, problemasDeTodas, contar, entradas, decidir, RAIZ };
 
 if (require.main === module) {
+  if (process.argv.includes('--todos')) {
+    const i = process.argv.indexOf('--todos');
+    const arg = process.argv[i + 1];
+    const alvo = arg && !arg.startsWith('--') ? arg : path.join(RAIZ, '.specify', 'memory', 'errors.md');
+    try {
+      const real = fs.realpathSync(alvo);
+      const texto = fs.readFileSync(real, 'utf8');
+      const c = contar(texto);
+      const problemas = problemasDeTodas(texto);
+      process.stdout.write(`errors: ${c.total} entradas, ${c.comBarreira} com Barreira, ${c.nenhuma} nenhuma, ${c.semCampo} sem Barreira\n`);
+      for (const p of problemas) process.stdout.write(`- ${p}\n`);
+      process.exit(problemas.length === 0 ? 0 : 1);
+    } catch (erro) {
+      process.stderr.write(`aprendizado-vira-barreira --todos: ${erro.message}\n`);
+      process.exit(1);
+    }
+  }
   lerPayload((raw) => {
     let entrada;
     try { entrada = JSON.parse(raw); } catch { process.exit(0); }

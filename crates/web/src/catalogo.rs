@@ -1,0 +1,993 @@
+//! Catálogo mínimo, listagem paginada, árvore de sub-áreas e camadas GeoJSON (spec 020, R5/R6/R10/R16/R18).
+
+use std::collections::{BTreeSet, HashMap};
+
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+};
+use banco::ErroBanco;
+use dominio::catalogo::{
+    PerfilBase, SEM_DADOS, SEM_INFORMACAO, alerta_visivel, atributo_visivel, origem_para_exibicao,
+    situacao_exibida, texto_ou_ausente, valor_exibido,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
+use tower_sessions::Session;
+
+use crate::{EstadoWeb, SESSAO_PESSOA, resposta_login, sessao_valida};
+
+pub const ITENS_POR_PAGINA: i64 = 25;
+pub const TAMANHO_MAXIMO_BUSCA: usize = 100;
+
+enum Falha {
+    NaoEncontrada,
+    Servico,
+}
+
+impl From<ErroBanco> for Falha {
+    fn from(erro: ErroBanco) -> Self {
+        match erro {
+            ErroBanco::ContextoInvalido => Self::NaoEncontrada,
+            _ => Self::Servico,
+        }
+    }
+}
+
+impl From<sqlx::Error> for Falha {
+    fn from(_: sqlx::Error) -> Self {
+        Self::Servico
+    }
+}
+
+fn resposta_falha(falha: Falha) -> Response {
+    match falha {
+        Falha::NaoEncontrada => nao_encontrado(),
+        Falha::Servico => (StatusCode::SERVICE_UNAVAILABLE, "indisponivel").into_response(),
+    }
+}
+
+fn nao_encontrado() -> Response {
+    // Mesmo corpo e mesmo status para inexistente, fora do escopo e sem contexto (D063).
+    (StatusCode::NOT_FOUND, "nao encontrado").into_response()
+}
+
+async fn sessao_pessoa(session: &Session, uri: &Uri) -> Result<i64, Response> {
+    if !sessao_valida(session).await {
+        return Err(resposta_login(uri));
+    }
+    match session.get::<i64>(SESSAO_PESSOA).await {
+        Ok(Some(id)) if id > 0 => Ok(id),
+        _ => Err(resposta_login(uri)),
+    }
+}
+
+async fn abrir_transacao<'a>(
+    estado: &'a EstadoWeb,
+    pessoa: i64,
+) -> Result<Transaction<'a, Postgres>, ErroBanco> {
+    if estado.segredo_rls.len() != 32 {
+        return Err(ErroBanco::ContextoInvalido);
+    }
+    let escopo = banco::escopo_da_pessoa(&estado.pool, pessoa, &estado.segredo_rls).await?;
+    let mut tx = banco::transacao_com_contexto_repetivel(
+        &estado.pool,
+        pessoa,
+        &escopo.plataforma,
+        &escopo.empresas,
+        &escopo.empresas_de_fazendas,
+        &escopo.fazendas,
+        &estado.segredo_rls,
+    )
+    .await?;
+    sqlx::query("SET LOCAL ROLE app").execute(&mut *tx).await?;
+    Ok(tx)
+}
+
+fn ids_validos(empresa: &str, fazenda: &str) -> Option<(i64, i64)> {
+    Some((
+        crate::id_url_valido(empresa)?,
+        crate::id_url_valido(fazenda)?,
+    ))
+}
+
+type LinhaFazenda = (i64, i64, String, Option<f64>, Option<String>);
+type LinhaAtributoCatalogo = (i64, String, bool, bool, Option<String>, Option<i64>);
+
+struct FazendaBasica {
+    id: i64,
+    empresa_id: i64,
+    nome: String,
+    area_ha: Option<f64>,
+    municipio: Option<String>,
+}
+
+async fn fazenda_autorizada(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa: i64,
+    empresa_id: i64,
+    fazenda_id: i64,
+) -> Result<Option<FazendaBasica>, Falha> {
+    let permitido = banco::pode_na_transacao(tx, pessoa, empresa_id, fazenda_id, true).await?;
+    if !permitido {
+        return Ok(None);
+    }
+    let linha: Option<LinhaFazenda> = sqlx::query_as(
+        "SELECT id, empresa_id, nome, area_ha, municipio FROM app.fazenda
+         WHERE id = $1 AND empresa_id = $2",
+    )
+    .bind(fazenda_id)
+    .bind(empresa_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(
+        linha.map(|(id, empresa_id, nome, area_ha, municipio)| FazendaBasica {
+            id,
+            empresa_id,
+            nome,
+            area_ha,
+            municipio,
+        }),
+    )
+}
+
+fn escapar_like(texto: &str) -> String {
+    let mut saida = String::with_capacity(texto.len());
+    for caractere in texto.chars() {
+        if matches!(caractere, '\\' | '%' | '_') {
+            saida.push('\\');
+        }
+        saida.push(caractere);
+    }
+    saida
+}
+
+/// Busca validada como `territorio/listagem.py:151-155`: sem NUL, no máximo 100 caracteres,
+/// espaço aparado; ausência ou valor vazio vira busca vazia.
+pub fn texto_da_busca(bruto: Option<&str>) -> String {
+    let Some(bruto) = bruto else {
+        return String::new();
+    };
+    let sem_nul: String = bruto.chars().filter(|c| *c != '\0').collect();
+    sem_nul
+        .chars()
+        .take(TAMANHO_MAXIMO_BUSCA)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// Página inválida cai em página servível: não numérica vira 1; zero/negativa ou além do fim vão
+/// para a última página (como `Paginator.get_page` medido em `test_listagem.py:420-432`).
+pub fn pagina_servivel(pedida: Option<&str>, total_paginas: i64) -> i64 {
+    let total = total_paginas.max(1);
+    match pedida.map(str::trim) {
+        None | Some("") => 1,
+        Some(texto) => match texto.parse::<i64>() {
+            Ok(numero) if numero <= 0 => total,
+            Ok(numero) if numero > total => total,
+            Ok(numero) => numero,
+            Err(_) => 1,
+        },
+    }
+}
+
+fn formatar_area(valor: f64) -> String {
+    if valor.is_finite() && valor.fract() == 0.0 {
+        format!("{} ha", valor as i64)
+    } else {
+        format!("{valor} ha")
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ConsultaListagem {
+    busca: Option<String>,
+    pagina: Option<String>,
+    empresa_id: Option<String>,
+}
+
+pub async fn listar_fazendas(
+    State(estado): State<EstadoWeb>,
+    session: Session,
+    uri: Uri,
+    Query(consulta): Query<ConsultaListagem>,
+) -> Response {
+    let pessoa = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match listar_fazendas_impl(&estado, pessoa, consulta).await {
+        Ok(resposta) => resposta,
+        Err(falha) => resposta_falha(falha),
+    }
+}
+
+async fn contar_fazendas(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: Option<i64>,
+    padrao: &str,
+) -> Result<(i64, i64), sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT count(*)::bigint,
+                  count(*) FILTER (WHERE $2 = ''
+                      OR app.normalizar_texto(nome) LIKE '%' || app.normalizar_texto($2) || '%' ESCAPE E'\\'
+                      OR app.normalizar_texto(COALESCE(municipio, '')) LIKE '%' || app.normalizar_texto($2) || '%' ESCAPE E'\\')::bigint
+           FROM app.fazenda WHERE ($1::bigint IS NULL OR empresa_id = $1)"#,
+    )
+    .bind(empresa_id)
+    .bind(padrao)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+async fn pagina_de_fazendas(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: Option<i64>,
+    padrao: &str,
+    pagina: i64,
+) -> Result<Vec<LinhaFazenda>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT id, empresa_id, nome, area_ha, municipio FROM app.fazenda
+           WHERE ($1::bigint IS NULL OR empresa_id = $1)
+             AND ($2 = ''
+                  OR app.normalizar_texto(nome) LIKE '%' || app.normalizar_texto($2) || '%' ESCAPE E'\\'
+                  OR app.normalizar_texto(COALESCE(municipio, '')) LIKE '%' || app.normalizar_texto($2) || '%' ESCAPE E'\\')
+           ORDER BY app.normalizar_texto(nome), id
+           LIMIT $3 OFFSET $4"#,
+    )
+    .bind(empresa_id)
+    .bind(padrao)
+    .bind(ITENS_POR_PAGINA)
+    .bind((pagina - 1) * ITENS_POR_PAGINA)
+    .fetch_all(&mut **tx)
+    .await
+}
+
+fn resposta_listagem(
+    total: i64,
+    total_filtrado: i64,
+    pagina: i64,
+    linhas: Vec<LinhaFazenda>,
+) -> Response {
+    let itens: Vec<Value> = linhas
+        .into_iter()
+        .map(|(id, empresa_id, nome, area_ha, municipio)| {
+            let area = area_ha
+                .map(formatar_area)
+                .unwrap_or_else(|| SEM_DADOS.to_owned());
+            json!({
+                "id": id,
+                "empresa_id": empresa_id,
+                "nome": nome,
+                "municipio": municipio,
+                "area_ha": area_ha,
+                "area": area,
+            })
+        })
+        .collect();
+    Json(json!({
+        "pagina": pagina,
+        "itens_por_pagina": ITENS_POR_PAGINA,
+        "total": total,
+        "total_filtrado": total_filtrado,
+        "itens": itens,
+    }))
+    .into_response()
+}
+
+async fn listar_fazendas_impl(
+    estado: &EstadoWeb,
+    pessoa: i64,
+    consulta: ConsultaListagem,
+) -> Result<Response, Falha> {
+    let mut tx = abrir_transacao(estado, pessoa).await?;
+    let empresa_id = consulta
+        .empresa_id
+        .as_deref()
+        .and_then(crate::id_url_valido);
+    let padrao = escapar_like(&texto_da_busca(consulta.busca.as_deref()));
+    let (total, total_filtrado) = contar_fazendas(&mut tx, empresa_id, &padrao).await?;
+    let total_paginas = (total_filtrado + ITENS_POR_PAGINA - 1) / ITENS_POR_PAGINA;
+    let pagina = pagina_servivel(consulta.pagina.as_deref(), total_paginas);
+    let linhas = pagina_de_fazendas(&mut tx, empresa_id, &padrao, pagina).await?;
+    tx.commit().await?;
+    Ok(resposta_listagem(total, total_filtrado, pagina, linhas))
+}
+
+pub async fn arvore_de_subareas(
+    State(estado): State<EstadoWeb>,
+    session: Session,
+    uri: Uri,
+    Path((empresa, fazenda)): Path<(String, String)>,
+) -> Response {
+    let pessoa = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match arvore_impl(&estado, pessoa, &empresa, &fazenda).await {
+        Ok(resposta) => resposta,
+        Err(falha) => resposta_falha(falha),
+    }
+}
+
+async fn arvore_impl(
+    estado: &EstadoWeb,
+    pessoa: i64,
+    empresa: &str,
+    fazenda: &str,
+) -> Result<Response, Falha> {
+    let Some((empresa_id, fazenda_id)) = ids_validos(empresa, fazenda) else {
+        return Ok(nao_encontrado());
+    };
+    let mut tx = abrir_transacao(estado, pessoa).await?;
+    if fazenda_autorizada(&mut tx, pessoa, empresa_id, fazenda_id)
+        .await?
+        .is_none()
+    {
+        return Ok(nao_encontrado());
+    }
+    let linhas: Vec<(i64, Option<i64>, String, i32)> = sqlx::query_as(
+        "WITH RECURSIVE arvore AS (
+             SELECT id, pai_id, nome, 1 AS nivel
+             FROM app.sub_area
+             WHERE empresa_id = $1 AND fazenda_id = $2 AND pai_id IS NULL
+             UNION ALL
+             SELECT s.id, s.pai_id, s.nome, a.nivel + 1
+             FROM app.sub_area s
+             JOIN arvore a ON s.pai_id = a.id AND s.empresa_id = $1 AND s.fazenda_id = $2
+             WHERE a.nivel < 3
+         )
+         SELECT id, pai_id, nome, nivel FROM arvore
+         ORDER BY nivel, app.normalizar_texto(nome), id",
+    )
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let arvore = montar_arvore(&linhas);
+    Ok(Json(json!({
+        "fazenda_id": fazenda_id,
+        "niveis_maximos": 3,
+        "arvore": arvore,
+    }))
+    .into_response())
+}
+
+type LinhaArvore = (i64, Option<i64>, String, i32);
+type FilhosPorPai<'a> = HashMap<Option<i64>, Vec<&'a LinhaArvore>>;
+
+fn montar_arvore(linhas: &[LinhaArvore]) -> Vec<Value> {
+    let mut por_pai: FilhosPorPai<'_> = HashMap::new();
+    for linha in linhas {
+        por_pai.entry(linha.1).or_default().push(linha);
+    }
+    montar_filhos(&por_pai, None)
+}
+
+fn montar_filhos(por_pai: &FilhosPorPai<'_>, pai: Option<i64>) -> Vec<Value> {
+    por_pai
+        .get(&pai)
+        .map(|filhos| {
+            filhos
+                .iter()
+                .map(|linha| {
+                    json!({
+                        "id": linha.0,
+                        "nome": linha.2,
+                        "nivel": linha.3,
+                        "filhos": montar_filhos(por_pai, Some(linha.0)),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+struct PerfilEfetivo {
+    perfil: PerfilBase,
+    categorias: Vec<String>,
+}
+
+struct Vinculo {
+    base: Option<PerfilBase>,
+    categorias: Vec<String>,
+    sub_area_id: Option<i64>,
+}
+
+struct PerfisEfetivos {
+    vinculos: Vec<Vinculo>,
+    pais: HashMap<i64, Option<i64>>,
+}
+
+impl PerfisEfetivos {
+    /// Mesmo alcance de app.autorizado: concessão de fazenda (sub_area_id NULL) cobre todas as
+    /// sub-áreas; concessão local cobre a própria sub-área e as descendentes.
+    fn alcanca(&self, concessao: Option<i64>, alvo: Option<i64>) -> bool {
+        match (concessao, alvo) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(concessao), Some(alvo)) => {
+                let mut visitados = BTreeSet::new();
+                let mut atual = Some(alvo);
+                while let Some(id) = atual {
+                    if !visitados.insert(id) {
+                        break;
+                    }
+                    if id == concessao {
+                        return true;
+                    }
+                    atual = self.pais.get(&id).copied().flatten();
+                }
+                false
+            }
+        }
+    }
+
+    fn para(&self, sub_area_id: Option<i64>) -> PerfilEfetivo {
+        let mut perfil = PerfilBase::Usuario;
+        let mut categorias = BTreeSet::new();
+        for vinculo in &self.vinculos {
+            if !self.alcanca(vinculo.sub_area_id, sub_area_id) {
+                continue;
+            }
+            if let Some(candidato) = vinculo.base
+                && candidato.prioridade() > perfil.prioridade()
+            {
+                perfil = candidato;
+            }
+            categorias.extend(vinculo.categorias.iter().cloned());
+        }
+        PerfilEfetivo {
+            perfil,
+            categorias: categorias.into_iter().collect(),
+        }
+    }
+}
+
+async fn perfis_efetivos(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa: i64,
+    empresa_id: i64,
+    fazenda_id: i64,
+) -> Result<PerfisEfetivos, Falha> {
+    let linhas: Vec<(String, Vec<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT base, categorias, sub_area_id FROM app.vinculos_com_base($1, statement_timestamp())
+         WHERE empresa_id = $2 AND fazenda_id = $3",
+    )
+    .bind(pessoa)
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let pais: HashMap<i64, Option<i64>> = if linhas.iter().any(|(_, _, sub)| sub.is_some()) {
+        let arvore: Vec<(i64, Option<i64>)> = sqlx::query_as(
+            "SELECT id, pai_id FROM app.sub_area WHERE empresa_id = $1 AND fazenda_id = $2",
+        )
+        .bind(empresa_id)
+        .bind(fazenda_id)
+        .fetch_all(&mut **tx)
+        .await?;
+        arvore.into_iter().collect()
+    } else {
+        HashMap::new()
+    };
+    let vinculos = linhas
+        .into_iter()
+        .map(|(base, categorias, sub_area_id)| Vinculo {
+            base: PerfilBase::de_texto(&base),
+            categorias,
+            sub_area_id,
+        })
+        .collect();
+    Ok(PerfisEfetivos { vinculos, pais })
+}
+
+pub async fn catalogo_da_fazenda(
+    State(estado): State<EstadoWeb>,
+    session: Session,
+    uri: Uri,
+    Path((empresa, fazenda)): Path<(String, String)>,
+) -> Response {
+    let pessoa = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match catalogo_impl(&estado, pessoa, &empresa, &fazenda).await {
+        Ok(resposta) => resposta,
+        Err(falha) => resposta_falha(falha),
+    }
+}
+
+async fn camadas_do_catalogo(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i64,
+    fazenda_id: i64,
+) -> Result<Vec<(i64, String, i32, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT c.id, c.nome, c.ordem, count(f.id)::bigint
+         FROM app.camada c
+         JOIN app.versao_camada v
+           ON v.empresa_id = c.empresa_id AND v.fazenda_id = c.fazenda_id
+          AND v.camada_id = c.id AND v.vigente
+         LEFT JOIN app.feicao f
+           ON f.empresa_id = v.empresa_id AND f.fazenda_id = v.fazenda_id AND f.versao_id = v.id
+         WHERE c.empresa_id = $1 AND c.fazenda_id = $2
+         GROUP BY c.id, c.nome, c.ordem
+         ORDER BY c.ordem, c.id",
+    )
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .fetch_all(&mut **tx)
+    .await
+}
+
+async fn atributos_do_catalogo(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i64,
+    fazenda_id: i64,
+) -> Result<Vec<LinhaAtributoCatalogo>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT c.id, val.chave, val.restrito, val.oculto, val.categoria, f.sub_area_id
+         FROM app.camada c
+         JOIN app.versao_camada vc
+           ON vc.empresa_id = c.empresa_id AND vc.fazenda_id = c.fazenda_id
+          AND vc.camada_id = c.id AND vc.vigente
+         JOIN app.feicao f
+           ON f.empresa_id = vc.empresa_id AND f.fazenda_id = vc.fazenda_id AND f.versao_id = vc.id
+         JOIN app.valor_atributo val
+           ON val.empresa_id = f.empresa_id AND val.fazenda_id = f.fazenda_id AND val.feicao_id = f.id
+         WHERE c.empresa_id = $1 AND c.fazenda_id = $2
+         ORDER BY c.id, val.chave",
+    )
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .fetch_all(&mut **tx)
+    .await
+}
+
+fn resposta_catalogo(
+    fazenda: FazendaBasica,
+    camadas: Vec<(i64, String, i32, i64)>,
+    atributos: Vec<LinhaAtributoCatalogo>,
+    perfis: &PerfisEfetivos,
+) -> Response {
+    let mut visiveis: HashMap<i64, BTreeSet<String>> = HashMap::new();
+    let mut por_subarea: HashMap<Option<i64>, PerfilEfetivo> = HashMap::new();
+    for (camada_id, chave, restrito, oculto, categoria, sub_area_id) in atributos {
+        let perfil = por_subarea
+            .entry(sub_area_id)
+            .or_insert_with(|| perfis.para(sub_area_id));
+        if atributo_visivel(
+            perfil.perfil,
+            &perfil.categorias,
+            restrito,
+            oculto,
+            categoria.as_deref(),
+        ) {
+            visiveis.entry(camada_id).or_default().insert(chave);
+        }
+    }
+    let camadas_json: Vec<Value> = camadas
+        .into_iter()
+        .map(|(id, nome, ordem, total_feicoes)| {
+            let atributos = visiveis
+                .remove(&id)
+                .map(|nomes| nomes.into_iter().collect::<Vec<_>>())
+                .unwrap_or_default();
+            json!({
+                "id": id,
+                "nome": nome,
+                "ordem": ordem,
+                "feicoes": total_feicoes,
+                "atributos": atributos,
+            })
+        })
+        .collect();
+    let area = fazenda
+        .area_ha
+        .map(formatar_area)
+        .unwrap_or_else(|| SEM_DADOS.to_owned());
+    Json(json!({
+        "fazenda": {
+            "id": fazenda.id,
+            "empresa_id": fazenda.empresa_id,
+            "nome": fazenda.nome,
+            "area": area,
+            "municipio": fazenda.municipio,
+        },
+        "camadas": camadas_json,
+    }))
+    .into_response()
+}
+
+async fn catalogo_impl(
+    estado: &EstadoWeb,
+    pessoa: i64,
+    empresa: &str,
+    fazenda: &str,
+) -> Result<Response, Falha> {
+    let Some((empresa_id, fazenda_id)) = ids_validos(empresa, fazenda) else {
+        return Ok(nao_encontrado());
+    };
+    let mut tx = abrir_transacao(estado, pessoa).await?;
+    let Some(fazenda_basica) = fazenda_autorizada(&mut tx, pessoa, empresa_id, fazenda_id).await?
+    else {
+        return Ok(nao_encontrado());
+    };
+    let perfis = perfis_efetivos(&mut tx, pessoa, empresa_id, fazenda_id).await?;
+    let camadas = camadas_do_catalogo(&mut tx, empresa_id, fazenda_id).await?;
+    let atributos = atributos_do_catalogo(&mut tx, empresa_id, fazenda_id).await?;
+    tx.commit().await?;
+    Ok(resposta_catalogo(
+        fazenda_basica,
+        camadas,
+        atributos,
+        &perfis,
+    ))
+}
+
+struct LinhaAtributo {
+    valor_id: Option<i64>,
+    chave: Option<String>,
+    valor: Option<String>,
+    origem: Option<String>,
+    unidade: Option<String>,
+    fonte: Option<String>,
+    data_texto: Option<String>,
+    metodo: Option<String>,
+    situacao: Option<String>,
+    ressalva: Option<String>,
+    restrito: bool,
+    oculto: bool,
+    categoria: Option<String>,
+    camada_id: i64,
+    camada_nome: String,
+    feicao_id: i64,
+    sub_area_id: Option<i64>,
+    geometria_geojson: String,
+}
+
+impl<'r> sqlx::FromRow<'r, PgRow> for LinhaAtributo {
+    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            valor_id: row.try_get("valor_id")?,
+            chave: row.try_get("chave")?,
+            valor: row.try_get("valor")?,
+            origem: row.try_get("origem")?,
+            unidade: row.try_get("unidade")?,
+            fonte: row.try_get("fonte")?,
+            data_texto: row.try_get("data_texto")?,
+            metodo: row.try_get("metodo")?,
+            situacao: row.try_get("situacao")?,
+            ressalva: row.try_get("ressalva")?,
+            restrito: row.try_get("restrito")?,
+            oculto: row.try_get("oculto")?,
+            categoria: row.try_get("categoria")?,
+            camada_id: row.try_get("camada_id")?,
+            camada_nome: row.try_get("camada_nome")?,
+            feicao_id: row.try_get("feicao_id")?,
+            sub_area_id: row.try_get("sub_area_id")?,
+            geometria_geojson: row.try_get("geometria_geojson")?,
+        })
+    }
+}
+
+struct LinhaAlerta {
+    id: i64,
+    tipo: String,
+    estado: String,
+    motivo: String,
+    visibilidade: String,
+    autor_envio_pessoa_id: i64,
+    geometria_geojson: String,
+}
+
+impl<'r> sqlx::FromRow<'r, PgRow> for LinhaAlerta {
+    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            tipo: row.try_get("tipo")?,
+            estado: row.try_get("estado")?,
+            motivo: row.try_get("motivo")?,
+            visibilidade: row.try_get("visibilidade")?,
+            autor_envio_pessoa_id: row.try_get("autor_envio_pessoa_id")?,
+            geometria_geojson: row.try_get("geometria_geojson")?,
+        })
+    }
+}
+
+pub async fn camadas_geojson(
+    State(estado): State<EstadoWeb>,
+    session: Session,
+    uri: Uri,
+    Path((empresa, fazenda)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let pessoa = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match camadas_impl(&estado, pessoa, &empresa, &fazenda, &headers).await {
+        Ok(resposta) => resposta,
+        Err(falha) => resposta_falha(falha),
+    }
+}
+
+async fn linhas_de_camadas(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i64,
+    fazenda_id: i64,
+) -> Result<Vec<LinhaAtributo>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT v.id AS valor_id, v.chave, v.valor, v.origem, v.unidade, v.fonte,
+                to_char(v.data_referencia, 'DD/MM/YYYY') AS data_texto,
+                v.metodo, v.situacao, v.ressalva,
+                COALESCE(v.restrito, false) AS restrito,
+                COALESCE(v.oculto, false) AS oculto, v.categoria,
+                c.id AS camada_id, c.nome AS camada_nome,
+                f.id AS feicao_id, f.sub_area_id,
+                ST_AsGeoJSON(f.geometria)::text AS geometria_geojson
+         FROM app.feicao f
+         JOIN app.versao_camada vc
+           ON vc.id = f.versao_id AND vc.empresa_id = f.empresa_id AND vc.fazenda_id = f.fazenda_id
+         JOIN app.camada c
+           ON c.id = vc.camada_id AND c.empresa_id = vc.empresa_id AND c.fazenda_id = vc.fazenda_id
+         LEFT JOIN app.valor_atributo v
+           ON v.empresa_id = f.empresa_id AND v.fazenda_id = f.fazenda_id AND v.feicao_id = f.id
+         WHERE f.empresa_id = $1 AND f.fazenda_id = $2 AND vc.vigente
+         ORDER BY c.ordem, c.id, f.id, v.id",
+    )
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .fetch_all(&mut **tx)
+    .await
+}
+
+async fn alertas_de_camadas(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i64,
+    fazenda_id: i64,
+) -> Result<Vec<LinhaAlerta>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT a.id, a.tipo, a.estado, a.motivo, a.visibilidade, a.autor_envio_pessoa_id,
+                ST_AsGeoJSON(a.geometria)::text AS geometria_geojson
+         FROM app.alerta_estudo a
+         JOIN app.versao_camada vc
+           ON vc.id = a.versao_id AND vc.empresa_id = a.empresa_id AND vc.fazenda_id = a.fazenda_id
+         WHERE a.empresa_id = $1 AND a.fazenda_id = $2 AND vc.vigente
+         ORDER BY a.id",
+    )
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .fetch_all(&mut **tx)
+    .await
+}
+
+fn linha_visivel(linha: &LinhaAtributo, perfil: &PerfilEfetivo) -> bool {
+    linha.valor_id.is_some()
+        && atributo_visivel(
+            perfil.perfil,
+            &perfil.categorias,
+            linha.restrito,
+            linha.oculto,
+            linha.categoria.as_deref(),
+        )
+}
+
+fn feature_camada(linha: LinhaAtributo) -> Result<Value, Falha> {
+    let valor_id = linha.valor_id.ok_or(Falha::Servico)?;
+    let chave = linha
+        .chave
+        .clone()
+        .unwrap_or_else(|| SEM_INFORMACAO.to_owned());
+    let rotulo = match linha
+        .origem
+        .as_deref()
+        .filter(|origem| !origem.trim().is_empty())
+    {
+        None => SEM_INFORMACAO,
+        Some(origem) => origem_para_exibicao(
+            origem,
+            linha.metodo.as_deref(),
+            linha.unidade.as_deref(),
+            linha.fonte.as_deref(),
+            linha.data_texto.as_deref(),
+        )
+        .map_err(|_| Falha::Servico)?,
+    };
+    let geometria: Value =
+        serde_json::from_str(&linha.geometria_geojson).map_err(|_| Falha::Servico)?;
+    Ok(json!({
+        "type": "Feature",
+        "id": valor_id,
+        "geometry": geometria,
+        "properties": {
+            "camada": linha.camada_nome,
+            "atributo": chave,
+            "valor": valor_exibido(linha.valor.as_deref(), linha.unidade.as_deref()),
+            "unidade": texto_ou_ausente(linha.unidade.as_deref()),
+            "fonte": texto_ou_ausente(linha.fonte.as_deref()),
+            "data": linha.data_texto.unwrap_or_else(|| SEM_INFORMACAO.to_owned()),
+            "situacao": situacao_exibida(linha.situacao.as_deref()),
+            "ressalva": texto_ou_ausente(linha.ressalva.as_deref()),
+            "origem": rotulo,
+            "metodo": texto_ou_ausente(linha.metodo.as_deref()),
+            "camada_id": linha.camada_id,
+            "feicao_id": linha.feicao_id,
+            "grupo": linha.camada_nome,
+        }
+    }))
+}
+
+fn feature_sem_informacao(linha: &LinhaAtributo) -> Result<Value, Falha> {
+    let geometria: Value =
+        serde_json::from_str(&linha.geometria_geojson).map_err(|_| Falha::Servico)?;
+    Ok(json!({
+        "type": "Feature",
+        "id": null,
+        "geometry": geometria,
+        "properties": {
+            "camada": linha.camada_nome.clone(),
+            "atributo": SEM_INFORMACAO,
+            "valor": SEM_INFORMACAO,
+            "unidade": SEM_INFORMACAO,
+            "fonte": SEM_INFORMACAO,
+            "data": SEM_INFORMACAO,
+            "situacao": SEM_INFORMACAO,
+            "ressalva": SEM_INFORMACAO,
+            "origem": SEM_INFORMACAO,
+            "metodo": SEM_INFORMACAO,
+            "camada_id": linha.camada_id,
+            "feicao_id": linha.feicao_id,
+            "grupo": linha.camada_nome,
+        }
+    }))
+}
+
+fn alerta_resposta(alerta: LinhaAlerta, pessoa: i64) -> Result<Option<Value>, Falha> {
+    if !alerta_visivel(&alerta.visibilidade, alerta.autor_envio_pessoa_id, pessoa) {
+        return Ok(None);
+    }
+    let geometria: Value =
+        serde_json::from_str(&alerta.geometria_geojson).map_err(|_| Falha::Servico)?;
+    Ok(Some(json!({
+        "id": alerta.id,
+        "tipo": alerta.tipo,
+        "estado": alerta.estado,
+        "motivo": alerta.motivo,
+        "visibilidade": alerta.visibilidade,
+        "geometria": geometria,
+    })))
+}
+
+fn resposta_camadas(
+    features: Vec<Value>,
+    alertas: Vec<Value>,
+    headers: &HeaderMap,
+) -> Result<Response, Falha> {
+    let corpo = json!({
+        "type": "FeatureCollection",
+        "features": features,
+        "alertas": alertas,
+    });
+    let bytes = serde_json::to_vec(&corpo).map_err(|_| Falha::Servico)?;
+    let etag = format!("\"{}\"", banco::sha256_hex(&bytes));
+    let mut resposta = if etag_confere(headers, &etag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/geo+json")],
+            bytes,
+        )
+            .into_response()
+    };
+    resposta.headers_mut().insert(
+        header::ETAG,
+        HeaderValue::from_str(&etag).map_err(|_| Falha::Servico)?,
+    );
+    resposta.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    Ok(resposta)
+}
+
+async fn camadas_impl(
+    estado: &EstadoWeb,
+    pessoa: i64,
+    empresa: &str,
+    fazenda: &str,
+    headers: &HeaderMap,
+) -> Result<Response, Falha> {
+    let Some((empresa_id, fazenda_id)) = ids_validos(empresa, fazenda) else {
+        return Ok(nao_encontrado());
+    };
+    let mut tx = abrir_transacao(estado, pessoa).await?;
+    if fazenda_autorizada(&mut tx, pessoa, empresa_id, fazenda_id)
+        .await?
+        .is_none()
+    {
+        return Ok(nao_encontrado());
+    }
+    let perfis = perfis_efetivos(&mut tx, pessoa, empresa_id, fazenda_id).await?;
+    let linhas = linhas_de_camadas(&mut tx, empresa_id, fazenda_id).await?;
+    let alertas_linhas = alertas_de_camadas(&mut tx, empresa_id, fazenda_id).await?;
+    tx.commit().await?;
+    let mut features = Vec::new();
+    let mut linhas = linhas.into_iter().peekable();
+    while let Some(primeira) = linhas.next() {
+        let camada_id = primeira.camada_id;
+        let feicao_id = primeira.feicao_id;
+        let mut grupo = vec![primeira];
+        while linhas
+            .peek()
+            .is_some_and(|linha| linha.camada_id == camada_id && linha.feicao_id == feicao_id)
+        {
+            if let Some(linha) = linhas.next() {
+                grupo.push(linha);
+            }
+        }
+        let perfil = perfis.para(grupo.first().and_then(|linha| linha.sub_area_id));
+        if grupo.iter().any(|linha| linha_visivel(linha, &perfil)) {
+            for linha in grupo {
+                if linha_visivel(&linha, &perfil) {
+                    features.push(feature_camada(linha)?);
+                }
+            }
+        } else if let Some(linha) = grupo.first() {
+            features.push(feature_sem_informacao(linha)?);
+        }
+    }
+    let mut alertas = Vec::new();
+    for alerta in alertas_linhas {
+        if let Some(item) = alerta_resposta(alerta, pessoa)? {
+            alertas.push(item);
+        }
+    }
+    resposta_camadas(features, alertas, headers)
+}
+
+fn etag_confere(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|valor| valor.to_str().ok())
+        .is_some_and(|bruto| {
+            bruto.split(',').any(|parte| {
+                let parte = parte.trim();
+                parte == "*" || parte == etag || parte.strip_prefix("W/") == Some(etag)
+            })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn montar_arvore_indexa_por_pai_e_preserva_ordem() {
+        let linhas = vec![
+            (2, None, "Raiz B".to_owned(), 1),
+            (1, None, "Raiz A".to_owned(), 1),
+            (4, Some(2), "Filha B".to_owned(), 2),
+            (3, Some(1), "Filha A".to_owned(), 2),
+        ];
+        let arvore = montar_arvore(&linhas);
+        assert_eq!(arvore.len(), 2);
+        assert_eq!(arvore[0]["id"], 2);
+        assert_eq!(arvore[1]["id"], 1);
+        assert_eq!(arvore[0]["filhos"][0]["id"], 4);
+        assert_eq!(arvore[1]["filhos"][0]["id"], 3);
+        assert!(
+            arvore[0]["filhos"][0]["filhos"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { analisar, problemaDeBarreira, entradas, decidir } = require('./aprendizado-vira-barreira.js');
+const { analisar, problemaDeBarreira, problemasDeTodas, contar, entradas, decidir } = require('./aprendizado-vira-barreira.js');
 
 const HOOK = path.join(__dirname, 'aprendizado-vira-barreira.js');
 const ANTIGA = '- `E001` — sintoma antigo · causa · solução · Barreira: nenhuma (motivo medido em teste de antes)';
@@ -75,6 +75,29 @@ test('entrada alterada sem barreira é cobrada de novo, mesmo tendo sido cobrada
 
 test('entrada nova com barreira válida não bloqueia', () => {
   assert.equal(analisar(`${ANTIGA}\n${COM_BARREIRA}\n`, `${ANTIGA}\n`), null);
+});
+
+test('varredura completa reprova entrada antiga sem Barreira, que a checagem incremental ignora', () => {
+  const texto = `${ANTIGA}\n${SEM_BARREIRA}\n${COM_BARREIRA}\n`;
+  const problemas = problemasDeTodas(texto);
+  assert.equal(problemas.length, 1);
+  assert.match(problemas[0], /E002/);
+  assert.equal(contar(texto).total, 3);
+  assert.equal(contar(texto).comBarreira, 2);
+  assert.equal(contar(texto).semCampo, 1);
+});
+
+test('--todos sai rc 1 quando há entrada sem Barreira e rc 0 quando todas têm', () => {
+  const repo = repoComErrors(`# Erros\n\n${ANTIGA}\n${COM_BARREIRA}\n`);
+  const comFalha = path.join(repo, '.specify', 'memory', 'errors.md');
+  const falha = spawnSync(process.execPath, [HOOK, '--todos', comFalha], { encoding: 'utf8' });
+  assert.equal(falha.status, 0);
+  const texto = `${ANTIGA}\n${SEM_BARREIRA}\n`;
+  fs.writeFileSync(comFalha, texto, 'utf8');
+  const ruim = spawnSync(process.execPath, [HOOK, '--todos', comFalha], { encoding: 'utf8' });
+  assert.equal(ruim.status, 1);
+  assert.match(ruim.stdout, /E002/);
+  assert.match(ruim.stdout, /1 sem Barreira/);
 });
 
 test('decidir: arquivo que não é errors.md não é cobrado', () => {

@@ -24,7 +24,10 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
+use tower_sessions::{Expiry, Session};
+use tower_sessions_sqlx_store::PostgresStore;
 
 #[derive(Clone)]
 pub struct Coletor(Arc<Mutex<Vec<u8>>>);
@@ -53,10 +56,10 @@ impl Write for Coletor {
 static SEQUENCIA: AtomicU64 = AtomicU64::new(0);
 pub const CPF_SINTETICO: &str = "52998224725";
 
-pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
+async fn banco_migrado(prefixo: &str) -> (sqlx::PgPool, String, String) {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
     let nome = format!(
-        "phati020_login_{}_{}",
+        "{prefixo}_{}_{}",
         std::process::id(),
         SEQUENCIA.fetch_add(1, Ordering::Relaxed)
     );
@@ -64,6 +67,11 @@ pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
     let url = url_com_banco(&base, &nome);
     let pool = banco::conectar(&url).await.unwrap();
     migrar(&pool).await.unwrap();
+    (pool, base, nome)
+}
+
+pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
+    let (pool, base, nome) = banco_migrado("phati020_login").await;
     let hash = Argon2::default()
         .hash_password(b"senha-correta")
         .unwrap()
@@ -87,6 +95,152 @@ pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
 
 pub async fn limpar(base: &str, nome: &str) {
     banco_apoio::limpar_banco(base, nome).await;
+}
+
+/// Concede à pessoa 33 (usuário sem categoria) perfil técnico e categoria `pesquisa` apenas na
+/// sub-área 101, com um atributo restrito na feição 91 dessa sub-área.
+pub async fn inserir_concessao_local_e_restrito(pool: &sqlx::PgPool) {
+    sqlx::query(
+        "INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id)
+         VALUES (68, 33, 10, 20, 101, 42)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.concessao_categoria (concessao_id, categoria) VALUES (68, 'pesquisa')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.valor_atributo
+             (id, empresa_id, fazenda_id, sub_area_id, feicao_id, chave, valor, origem,
+              unidade, fonte, data_referencia, metodo, situacao, ressalva, restrito, oculto, categoria)
+         VALUES (222, 10, 20, 101, 91, 'restrito_local', 'segredo-local', 'medicao',
+                 '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.',
+                 true, false, 'pesquisa')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Espera alguma conexão do banco do teste ficar bloqueada por trava, para intercalar escrita
+/// concorrente entre a leitura do perfil e a dos atributos.
+pub async fn esperar_bloqueio_de_trava(pool: &sqlx::PgPool) {
+    for _ in 0..100 {
+        let esperando: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if esperando > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("nenhuma consulta ficou aguardando a trava");
+}
+
+const FIXTURE_CATALOGO_SQL: &str = r#"
+        INSERT INTO app.rls_segredo (segredo) VALUES (gen_random_bytes(32)) ON CONFLICT DO NOTHING;
+        INSERT INTO app.empresa (id, nome) VALUES (10, 'Empresa Sintetica'), (11, 'Outra Empresa Sintetica');
+        INSERT INTO app.fazenda (id, empresa_id, nome, area_ha, municipio) VALUES
+            (20, 10, 'Fazenda Sintetica A', 0, 'Municipio Sintetico'),
+            (21, 10, 'Fazenda Sintetica B', NULL, NULL),
+            (22, 11, 'Fazenda Sintetica C', 12.5, 'Outro Municipio');
+        INSERT INTO app.pessoa (id, cpf, senha_hash) VALUES
+            (30, 'removido:30', 'hash'), (31, 'removido:31', 'hash'), (32, 'removido:32', 'hash'),
+            (33, 'removido:33', 'hash'), (34, 'removido:34', 'hash'), (35, 'removido:35', 'hash'),
+            (36, 'removido:36', 'hash'), (37, 'removido:37', 'hash');
+        INSERT INTO app.cargo (id, empresa_id, nome, nivel, base) VALUES
+            (40, 10, 'Administrador Sintetico', 4, 'administrador'),
+            (41, 10, 'Curador Sintetico', 3, 'curador'),
+            (42, 10, 'Tecnico Sintetico', 2, 'tecnico'),
+            (43, 10, 'Usuario Sintetico', 1, 'usuario'),
+            (44, 10, 'Sem Ver Sintetico', 2, 'tecnico'),
+            (45, 11, 'Administrador Outra Sintetico', 4, 'administrador');
+        INSERT INTO app.permissao (id, chave) VALUES (50, 'ver');
+        INSERT INTO app.cargo_permissao (cargo_id, permissao_id) VALUES
+            (40, 50), (41, 50), (42, 50), (43, 50), (45, 50);
+        INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id) VALUES
+            (60, 30, 10, 20, NULL, 40), (61, 31, 10, 20, NULL, 41),
+            (62, 32, 10, 20, NULL, 42), (63, 33, 10, 20, NULL, 43),
+            (64, 34, 10, 20, NULL, 43), (65, 36, 11, 22, NULL, 45),
+            (66, 37, 10, 20, NULL, 44), (67, 30, 10, 21, NULL, 40);
+        INSERT INTO app.concessao_categoria (concessao_id, categoria) VALUES (62, 'pesquisa'), (64, 'pesquisa');
+        INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome) VALUES
+            (100, 10, 20, NULL, 'Subarea Sintetica Raiz'), (101, 10, 20, 100, 'Subarea Sintetica Filha'),
+            (102, 10, 20, 101, 'Subarea Sintetica Neta'), (103, 10, 20, 102, 'Subarea Sintetica Quarta'),
+            (104, 10, 21, NULL, 'Subarea Sintetica B');
+        INSERT INTO app.camada (id, empresa_id, fazenda_id, nome, ordem) VALUES
+            (70, 10, 20, 'Camada Sintetica A', 1), (71, 10, 20, 'Camada Sintetica B', 2),
+            (72, 10, 21, 'Camada Sintetica C', 1), (73, 11, 22, 'Camada Sintetica D', 1);
+        INSERT INTO app.versao_camada (id, empresa_id, fazenda_id, camada_id, vigente, autor_envio_pessoa_id) VALUES
+            (80, 10, 20, 70, true, 33), (81, 10, 20, 71, true, 33),
+            (82, 10, 21, 72, true, 33), (83, 11, 22, 73, true, 36),
+            (84, 10, 20, 70, false, 33);
+        INSERT INTO app.feicao (id, empresa_id, fazenda_id, sub_area_id, versao_id, geometria, chave) VALUES
+            (90, 10, 20, 100, 80, ST_GeomFromText('POLYGON((-47.1 -15.1,-46.9 -15.1,-46.9 -14.9,-47.1 -14.9,-47.1 -15.1))',4326), 'feicao-a'),
+            (91, 10, 20, 101, 81, ST_GeomFromText('POLYGON((-47.05 -15.05,-46.95 -15.05,-46.95 -14.95,-47.05 -14.95,-47.05 -15.05))',4326), 'feicao-b'),
+            (92, 10, 21, 104, 82, ST_GeomFromText('POINT(-48 -16)',4326), 'feicao-c'),
+            (93, 11, 22, NULL, 83, ST_GeomFromText('POINT(-49 -17)',4326), 'feicao-d'),
+            (94, 10, 20, 100, 84, ST_GeomFromText('POINT(-47 -15)',4326), 'feicao-nao-vigente');
+        INSERT INTO app.valor_atributo (id, empresa_id, fazenda_id, sub_area_id, feicao_id, chave, valor, origem, unidade, fonte, data_referencia, metodo, situacao, ressalva, restrito, oculto, categoria) VALUES
+            (200, 10, 20, 100, 90, 'argila', '32', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', false, false, NULL),
+            (201, 10, 20, 100, 90, 'restrito', 'segredo-restrito', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', true, false, 'pesquisa'),
+            (202, 10, 20, 100, 90, 'oculto', 'segredo-oculto', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', false, true, 'pesquisa'),
+            (203, 10, 20, 100, 91, 'acidez', '5.8', 'estimativa', 'pH', 'Fonte sintetica', DATE '2026-01-15', 'Interpolacao sintetica', 'vigente', 'Dado sintetico.', false, false, NULL),
+            (204, 10, 20, 100, 91, 'declividade', NULL, 'estimativa', '%', 'Fonte sintetica', DATE '2026-01-15', 'Interpolacao sintetica', 'em analise', 'Dado sintetico ausente.', false, false, NULL),
+            (205, 10, 20, 100, 91, 'zero', '0', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', false, false, NULL),
+            (206, 10, 20, 100, 94, 'nao_vigente', '999', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', false, false, NULL),
+            (207, 10, 21, 104, 92, 'argila', '10', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', false, false, NULL),
+            (208, 11, 22, NULL, 93, 'argila', '20', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', false, false, NULL);
+        INSERT INTO app.alerta_estudo (id, empresa_id, fazenda_id, sub_area_id, versao_id, tipo, geometria, estado, motivo, visibilidade, autor_envio_pessoa_id) VALUES
+            (50, 10, 20, 100, 80, 'lacuna', ST_GeomFromText('POINT(-47 -15)',4326), 'aberto', 'Lacuna sintetica de leitura', 'leitura', 30),
+            (51, 10, 20, 100, 80, 'sobreposicao', ST_GeomFromText('POINT(-47 -15)',4326), 'aberto', 'Detalhe tecnico sintetico', 'detalhe_tecnico', 33);
+    "#;
+
+/// Banco descartável com o catálogo sintético de teste da Fase 3: empresa 10/11, fazendas 20/21/22,
+/// perfis Administrador/Curador/Técnico/Usuário, camadas sobrepostas, atributos restrito/oculto,
+/// valor ausente/zero e alertas de leitura e detalhe técnico.
+pub async fn banco_catalogo_isolado() -> (sqlx::PgPool, String, String) {
+    let (pool, base, nome) = banco_migrado("phati020_catalogo").await;
+    sqlx::raw_sql(FIXTURE_CATALOGO_SQL)
+        .execute(&pool)
+        .await
+        .unwrap();
+    (pool, base, nome)
+}
+
+pub async fn sessao_para(pool: &sqlx::PgPool, pessoa_id: i64) -> String {
+    let store = Arc::new(PostgresStore::new(pool.clone()));
+    let session = Session::new(
+        None,
+        store,
+        Some(Expiry::OnInactivity(Duration::minutes(30))),
+    );
+    session.insert("pessoa_id", pessoa_id).await.unwrap();
+    session
+        .insert("entrada_em", OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    session.save().await.unwrap();
+    format!("phati_sessao={}", session.id().unwrap())
+}
+
+pub async fn app_catalogo(pool: &sqlx::PgPool) -> Router {
+    let segredo = banco_apoio::segredo(pool).await;
+    web::roteador_com_segredo(
+        pool.clone(),
+        chave_teste(),
+        "https://exemplo.test",
+        false,
+        segredo,
+    )
 }
 
 pub async fn abrir_entrar(app: &Router) -> (String, String, String) {
