@@ -85,6 +85,10 @@ AS $$
     WHERE CASE WHEN app.identidade_valida(pessoa)
           THEN current_setting('app.pessoa', true)::bigint = pessoa END
       AND c.pessoa_id = pessoa
+      AND EXISTS (
+          SELECT 1 FROM app.pessoa p
+          WHERE p.id = c.pessoa_id AND p.ativo
+      )
       AND c.revogada_em IS NULL
       AND c.inicio <= agora
       AND (c.fim IS NULL OR c.fim > agora)

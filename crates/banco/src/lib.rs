@@ -306,6 +306,13 @@ pub async fn escopo_da_pessoa(
     })
 }
 
+struct EscoposTransacao<'a> {
+    plataforma: &'a str,
+    empresas: &'a str,
+    empresas_de_fazendas: &'a str,
+    fazendas: &'a str,
+}
+
 pub async fn transacao_com_contexto<'a>(
     pool: &'a PgPool,
     pessoa: i64,
@@ -315,8 +322,67 @@ pub async fn transacao_com_contexto<'a>(
     fazendas: &str,
     secret: &[u8],
 ) -> Result<Transaction<'a, Postgres>, ErroBanco> {
-    validar_contexto(pessoa, plataforma, empresas, empresas_de_fazendas, fazendas)?;
-    let mut tx = pool.begin().await?;
+    transacao_com_contexto_iniciada(
+        pool,
+        pessoa,
+        EscoposTransacao {
+            plataforma,
+            empresas,
+            empresas_de_fazendas,
+            fazendas,
+        },
+        secret,
+        false,
+    )
+    .await
+}
+
+/// Transação com snapshot único (REPEATABLE READ) definido no BEGIN, antes de qualquer consulta:
+/// leitura de perfil e de atributos enxergam o mesmo estado mesmo com escrita concorrente.
+pub async fn transacao_com_contexto_repetivel<'a>(
+    pool: &'a PgPool,
+    pessoa: i64,
+    plataforma: &str,
+    empresas: &str,
+    empresas_de_fazendas: &str,
+    fazendas: &str,
+    secret: &[u8],
+) -> Result<Transaction<'a, Postgres>, ErroBanco> {
+    transacao_com_contexto_iniciada(
+        pool,
+        pessoa,
+        EscoposTransacao {
+            plataforma,
+            empresas,
+            empresas_de_fazendas,
+            fazendas,
+        },
+        secret,
+        true,
+    )
+    .await
+}
+
+async fn transacao_com_contexto_iniciada<'a>(
+    pool: &'a PgPool,
+    pessoa: i64,
+    escopos: EscoposTransacao<'_>,
+    secret: &[u8],
+    repetivel: bool,
+) -> Result<Transaction<'a, Postgres>, ErroBanco> {
+    validar_contexto(
+        pessoa,
+        escopos.plataforma,
+        escopos.empresas,
+        escopos.empresas_de_fazendas,
+        escopos.fazendas,
+    )?;
+    let mut tx = if repetivel {
+        pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            .await?
+    } else {
+        pool.begin().await?
+    };
     aplicar_lock_timeout_local(&mut tx).await?;
     let txid: i64 = sqlx::query_scalar("SELECT txid_current()::bigint")
         .fetch_one(&mut *tx)
@@ -324,18 +390,21 @@ pub async fn transacao_com_contexto<'a>(
     let sig = assinatura(
         secret,
         txid,
-        plataforma,
-        empresas,
-        empresas_de_fazendas,
-        fazendas,
+        escopos.plataforma,
+        escopos.empresas,
+        escopos.empresas_de_fazendas,
+        escopos.fazendas,
     );
     let sig_pessoa = assinatura_pessoa(secret, txid, pessoa);
     for (k, v) in [
         ("app.pessoa", pessoa.to_string()),
-        ("app.plataforma", plataforma.to_owned()),
-        ("app.empresas", empresas.to_owned()),
-        ("app.empresas_de_fazendas", empresas_de_fazendas.to_owned()),
-        ("app.fazendas", fazendas.to_owned()),
+        ("app.plataforma", escopos.plataforma.to_owned()),
+        ("app.empresas", escopos.empresas.to_owned()),
+        (
+            "app.empresas_de_fazendas",
+            escopos.empresas_de_fazendas.to_owned(),
+        ),
+        ("app.fazendas", escopos.fazendas.to_owned()),
         ("app.assinatura", sig),
         ("app.assinatura_pessoa", sig_pessoa),
     ] {

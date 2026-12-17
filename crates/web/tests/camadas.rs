@@ -561,3 +561,61 @@ async fn negacao_de_camadas_tem_o_mesmo_404_do_inexistente_e_nao_vaza_corpo() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+#[tokio::test]
+async fn concessao_local_avalia_perfil_e_categoria_na_subarea_sem_propagar() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    common::inserir_concessao_local_e_restrito(&pool).await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 33).await;
+    let (status, corpo, _) = corpo_json(get(&app, Some(&cookie), ROTA, None).await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        tem_atributo(&corpo, "restrito_local"),
+        "concessão local à subárea 101 autoriza o restrito da feição na subárea 101"
+    );
+    let texto_corpo = corpo.to_string();
+    assert!(
+        texto_corpo.contains("segredo-local"),
+        "valor do atributo restrito local deveria ser exibido"
+    );
+    assert!(
+        !texto_corpo.contains("segredo-restrito") && !texto_corpo.contains("segredo-oculto"),
+        "concessão local à subárea 101 não pode valer para a subárea 100"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn camadas_usam_snapshot_repetivel_entre_perfil_e_atributos() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 33).await;
+    let mut trava = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE app.feicao IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *trava)
+        .await
+        .unwrap();
+    let requisicao = tokio::spawn(async move {
+        let resposta = get(&app, Some(&cookie), ROTA, None).await;
+        let status = resposta.status();
+        let corpo = to_bytes(resposta.into_body(), 512 * 1024).await.unwrap();
+        (status, corpo)
+    });
+    common::esperar_bloqueio_de_trava(&pool).await;
+    sqlx::query("UPDATE app.valor_atributo SET restrito = false WHERE id = 201")
+        .execute(&pool)
+        .await
+        .unwrap();
+    trava.rollback().await.unwrap();
+    let (status, corpo) = requisicao.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    let texto_corpo = String::from_utf8(corpo.to_vec()).unwrap();
+    assert!(
+        !texto_corpo.contains("segredo-restrito"),
+        "snapshot repetível mantém o restrito fora quando não havia categoria no início da transação"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

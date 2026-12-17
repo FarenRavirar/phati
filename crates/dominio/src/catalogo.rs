@@ -68,10 +68,10 @@ pub fn valor_ou_sem_dados(valor: Option<&str>) -> String {
 }
 
 pub fn valor_exibido(valor: Option<&str>, unidade: Option<&str>) -> String {
-    let Some(valor) = valor.filter(|texto| !texto.is_empty()) else {
+    let Some(valor) = valor.map(str::trim).filter(|texto| !texto.is_empty()) else {
         return SEM_INFORMACAO.to_owned();
     };
-    match unidade.filter(|texto| !texto.is_empty()) {
+    match unidade.map(str::trim).filter(|texto| !texto.is_empty()) {
         Some(unidade) => format!("{valor} {unidade}"),
         None => valor.to_owned(),
     }
@@ -228,7 +228,20 @@ mod tests {
     fn ausente_nao_vira_zero_em_ficha_e_indicador() {
         assert_eq!(valor_exibido(None, Some("ha")), "Sem informação");
         assert_eq!(valor_exibido(Some(""), Some("ha")), "Sem informação");
+        assert_eq!(valor_exibido(Some("   "), Some("ha")), "Sem informação");
         assert_eq!(valor_exibido(Some("0"), Some("ha")), "0 ha");
+        assert_eq!(valor_exibido(Some(" 0 "), Some(" ha ")), "0 ha");
+        assert_eq!(
+            valor_exibido(Some(" 32 "), Some(" % ")),
+            "32 %",
+            "espaços ao redor são normalizados em valor e unidade válidos"
+        );
+        assert_eq!(
+            valor_exibido(Some("32"), Some("   ")),
+            "32",
+            "unidade em branco é omitida"
+        );
+        assert_eq!(valor_exibido(Some("32"), Some("")), "32");
         assert_eq!(valor_ou_sem_dados(None), "Sem dados");
         assert_eq!(valor_ou_sem_dados(Some("0")), "0");
         assert_eq!(situacao_exibida(Some("em análise")), "Em análise");

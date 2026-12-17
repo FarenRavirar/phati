@@ -97,6 +97,54 @@ pub async fn limpar(base: &str, nome: &str) {
     banco_apoio::limpar_banco(base, nome).await;
 }
 
+/// Concede à pessoa 33 (usuário sem categoria) perfil técnico e categoria `pesquisa` apenas na
+/// sub-área 101, com um atributo restrito na feição 91 dessa sub-área.
+pub async fn inserir_concessao_local_e_restrito(pool: &sqlx::PgPool) {
+    sqlx::query(
+        "INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id)
+         VALUES (68, 33, 10, 20, 101, 42)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.concessao_categoria (concessao_id, categoria) VALUES (68, 'pesquisa')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.valor_atributo
+             (id, empresa_id, fazenda_id, sub_area_id, feicao_id, chave, valor, origem,
+              unidade, fonte, data_referencia, metodo, situacao, ressalva, restrito, oculto, categoria)
+         VALUES (222, 10, 20, 101, 91, 'restrito_local', 'segredo-local', 'medicao',
+                 '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.',
+                 true, false, 'pesquisa')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Espera alguma conexão do banco do teste ficar bloqueada por trava, para intercalar escrita
+/// concorrente entre a leitura do perfil e a dos atributos.
+pub async fn esperar_bloqueio_de_trava(pool: &sqlx::PgPool) {
+    for _ in 0..100 {
+        let esperando: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if esperando > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("nenhuma consulta ficou aguardando a trava");
+}
+
 const FIXTURE_CATALOGO_SQL: &str = r#"
         INSERT INTO app.rls_segredo (segredo) VALUES (gen_random_bytes(32)) ON CONFLICT DO NOTHING;
         INSERT INTO app.empresa (id, nome) VALUES (10, 'Empresa Sintetica'), (11, 'Outra Empresa Sintetica');

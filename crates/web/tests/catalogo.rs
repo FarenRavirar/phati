@@ -224,3 +224,125 @@ async fn catalogo_minimo_nega_igual_inexistente_e_sem_rota_de_escrita() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+#[tokio::test]
+async fn pessoa_inativa_nao_recebe_vinculos_nem_acesso_ao_catalogo() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let segredo = common::banco_apoio::segredo(&pool).await;
+    assert_ne!(
+        banco::escopo_da_pessoa(&pool, 30, &segredo).await.unwrap(),
+        banco::EscopoPessoa::default()
+    );
+    sqlx::query("UPDATE app.pessoa SET ativo = false WHERE id = 30")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let escopo = banco::escopo_da_pessoa(&pool, 30, &segredo).await.unwrap();
+    assert_eq!(
+        escopo,
+        banco::EscopoPessoa::default(),
+        "pessoa inativa não pode receber concessões de app.vinculos_com_base"
+    );
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+    let resposta = requisitar(
+        &app,
+        Some(&cookie),
+        "GET",
+        "/empresa/10/fazenda/20/catalogo",
+    )
+    .await;
+    assert_eq!(resposta.status(), StatusCode::NOT_FOUND);
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn concessao_local_avalia_perfil_e_categoria_na_subarea_sem_propagar() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    common::inserir_concessao_local_e_restrito(&pool).await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 33).await;
+    let (status, corpo) = json_da(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "GET",
+            "/empresa/10/fazenda/20/catalogo",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let atributos = |camada_id: i64| -> Vec<String> {
+        corpo["camadas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == camada_id)
+            .unwrap()["atributos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|valor| valor.as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(
+        atributos(71).contains(&"restrito_local".to_owned()),
+        "concessão local à subárea 101 autoriza o restrito da feição na subárea 101"
+    );
+    let fora_do_alcance = atributos(70);
+    assert!(
+        !fora_do_alcance.contains(&"restrito".to_owned())
+            && !fora_do_alcance.contains(&"oculto".to_owned()),
+        "concessão local à subárea 101 não pode valer para a subárea 100: {fora_do_alcance:?}"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn catalogo_usa_snapshot_repetivel_entre_perfil_e_atributos() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 33).await;
+    let mut trava = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE app.feicao IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *trava)
+        .await
+        .unwrap();
+    let requisicao = tokio::spawn(async move {
+        requisitar(
+            &app,
+            Some(&cookie),
+            "GET",
+            "/empresa/10/fazenda/20/catalogo",
+        )
+        .await
+    });
+    common::esperar_bloqueio_de_trava(&pool).await;
+    sqlx::query("UPDATE app.valor_atributo SET restrito = false WHERE id = 201")
+        .execute(&pool)
+        .await
+        .unwrap();
+    trava.rollback().await.unwrap();
+    let (status, corpo) = json_da(requisicao.await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    let atributos: Vec<&str> = corpo["camadas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == 70)
+        .unwrap()["atributos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|valor| valor.as_str().unwrap())
+        .collect();
+    assert!(
+        !atributos.contains(&"restrito"),
+        "snapshot repetível mantém o restrito fora quando não havia categoria no início da transação: {atributos:?}"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

@@ -73,7 +73,7 @@ async fn abrir_transacao<'a>(
         return Err(ErroBanco::ContextoInvalido);
     }
     let escopo = banco::escopo_da_pessoa(&estado.pool, pessoa, &estado.segredo_rls).await?;
-    let mut tx = banco::transacao_com_contexto(
+    let mut tx = banco::transacao_com_contexto_repetivel(
         &estado.pool,
         pessoa,
         &escopo.plataforma,
@@ -95,6 +95,7 @@ fn ids_validos(empresa: &str, fazenda: &str) -> Option<(i64, i64)> {
 }
 
 type LinhaFazenda = (i64, i64, String, Option<f64>, Option<String>);
+type LinhaAtributoCatalogo = (i64, String, bool, bool, Option<String>, Option<i64>);
 
 struct FazendaBasica {
     id: i64,
@@ -392,35 +393,98 @@ struct PerfilEfetivo {
     categorias: Vec<String>,
 }
 
-async fn perfil_efetivo(
+struct Vinculo {
+    base: Option<PerfilBase>,
+    categorias: Vec<String>,
+    sub_area_id: Option<i64>,
+}
+
+struct PerfisEfetivos {
+    vinculos: Vec<Vinculo>,
+    pais: HashMap<i64, Option<i64>>,
+}
+
+impl PerfisEfetivos {
+    /// Mesmo alcance de app.autorizado: concessão de fazenda (sub_area_id NULL) cobre todas as
+    /// sub-áreas; concessão local cobre a própria sub-área e as descendentes.
+    fn alcanca(&self, concessao: Option<i64>, alvo: Option<i64>) -> bool {
+        match (concessao, alvo) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(concessao), Some(alvo)) => {
+                let mut visitados = BTreeSet::new();
+                let mut atual = Some(alvo);
+                while let Some(id) = atual {
+                    if !visitados.insert(id) {
+                        break;
+                    }
+                    if id == concessao {
+                        return true;
+                    }
+                    atual = self.pais.get(&id).copied().flatten();
+                }
+                false
+            }
+        }
+    }
+
+    fn para(&self, sub_area_id: Option<i64>) -> PerfilEfetivo {
+        let mut perfil = PerfilBase::Usuario;
+        let mut categorias = BTreeSet::new();
+        for vinculo in &self.vinculos {
+            if !self.alcanca(vinculo.sub_area_id, sub_area_id) {
+                continue;
+            }
+            if let Some(candidato) = vinculo.base
+                && candidato.prioridade() > perfil.prioridade()
+            {
+                perfil = candidato;
+            }
+            categorias.extend(vinculo.categorias.iter().cloned());
+        }
+        PerfilEfetivo {
+            perfil,
+            categorias: categorias.into_iter().collect(),
+        }
+    }
+}
+
+async fn perfis_efetivos(
     tx: &mut Transaction<'_, Postgres>,
     pessoa: i64,
     empresa_id: i64,
     fazenda_id: i64,
-) -> Result<PerfilEfetivo, Falha> {
-    let linhas: Vec<(String, Vec<String>)> = sqlx::query_as(
-        "SELECT base, categorias FROM app.vinculos_com_base($1, statement_timestamp())
-         WHERE empresa_id = $2 AND fazenda_id = $3 AND sub_area_id IS NULL",
+) -> Result<PerfisEfetivos, Falha> {
+    let linhas: Vec<(String, Vec<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT base, categorias, sub_area_id FROM app.vinculos_com_base($1, statement_timestamp())
+         WHERE empresa_id = $2 AND fazenda_id = $3",
     )
     .bind(pessoa)
     .bind(empresa_id)
     .bind(fazenda_id)
     .fetch_all(&mut **tx)
     .await?;
-    let mut perfil = PerfilBase::Usuario;
-    let mut categorias = BTreeSet::new();
-    for (base, lista) in linhas {
-        if let Some(candidato) = PerfilBase::de_texto(&base)
-            && candidato.prioridade() > perfil.prioridade()
-        {
-            perfil = candidato;
-        }
-        categorias.extend(lista);
-    }
-    Ok(PerfilEfetivo {
-        perfil,
-        categorias: categorias.into_iter().collect(),
-    })
+    let pais: HashMap<i64, Option<i64>> = if linhas.iter().any(|(_, _, sub)| sub.is_some()) {
+        let arvore: Vec<(i64, Option<i64>)> = sqlx::query_as(
+            "SELECT id, pai_id FROM app.sub_area WHERE empresa_id = $1 AND fazenda_id = $2",
+        )
+        .bind(empresa_id)
+        .bind(fazenda_id)
+        .fetch_all(&mut **tx)
+        .await?;
+        arvore.into_iter().collect()
+    } else {
+        HashMap::new()
+    };
+    let vinculos = linhas
+        .into_iter()
+        .map(|(base, categorias, sub_area_id)| Vinculo {
+            base: PerfilBase::de_texto(&base),
+            categorias,
+            sub_area_id,
+        })
+        .collect();
+    Ok(PerfisEfetivos { vinculos, pais })
 }
 
 pub async fn catalogo_da_fazenda(
@@ -466,9 +530,9 @@ async fn atributos_do_catalogo(
     tx: &mut Transaction<'_, Postgres>,
     empresa_id: i64,
     fazenda_id: i64,
-) -> Result<Vec<(i64, String, bool, bool, Option<String>)>, sqlx::Error> {
+) -> Result<Vec<LinhaAtributoCatalogo>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT c.id, val.chave, val.restrito, val.oculto, val.categoria
+        "SELECT c.id, val.chave, val.restrito, val.oculto, val.categoria, f.sub_area_id
          FROM app.camada c
          JOIN app.versao_camada vc
            ON vc.empresa_id = c.empresa_id AND vc.fazenda_id = c.fazenda_id
@@ -489,11 +553,15 @@ async fn atributos_do_catalogo(
 fn resposta_catalogo(
     fazenda: FazendaBasica,
     camadas: Vec<(i64, String, i32, i64)>,
-    atributos: Vec<(i64, String, bool, bool, Option<String>)>,
-    perfil: &PerfilEfetivo,
+    atributos: Vec<LinhaAtributoCatalogo>,
+    perfis: &PerfisEfetivos,
 ) -> Response {
     let mut visiveis: HashMap<i64, BTreeSet<String>> = HashMap::new();
-    for (camada_id, chave, restrito, oculto, categoria) in atributos {
+    let mut por_subarea: HashMap<Option<i64>, PerfilEfetivo> = HashMap::new();
+    for (camada_id, chave, restrito, oculto, categoria, sub_area_id) in atributos {
+        let perfil = por_subarea
+            .entry(sub_area_id)
+            .or_insert_with(|| perfis.para(sub_area_id));
         if atributo_visivel(
             perfil.perfil,
             &perfil.categorias,
@@ -551,7 +619,7 @@ async fn catalogo_impl(
     else {
         return Ok(nao_encontrado());
     };
-    let perfil = perfil_efetivo(&mut tx, pessoa, empresa_id, fazenda_id).await?;
+    let perfis = perfis_efetivos(&mut tx, pessoa, empresa_id, fazenda_id).await?;
     let camadas = camadas_do_catalogo(&mut tx, empresa_id, fazenda_id).await?;
     let atributos = atributos_do_catalogo(&mut tx, empresa_id, fazenda_id).await?;
     tx.commit().await?;
@@ -559,7 +627,7 @@ async fn catalogo_impl(
         fazenda_basica,
         camadas,
         atributos,
-        &perfil,
+        &perfis,
     ))
 }
 
@@ -580,6 +648,7 @@ struct LinhaAtributo {
     camada_id: i64,
     camada_nome: String,
     feicao_id: i64,
+    sub_area_id: Option<i64>,
     geometria_geojson: String,
 }
 
@@ -602,6 +671,7 @@ impl<'r> sqlx::FromRow<'r, PgRow> for LinhaAtributo {
             camada_id: row.try_get("camada_id")?,
             camada_nome: row.try_get("camada_nome")?,
             feicao_id: row.try_get("feicao_id")?,
+            sub_area_id: row.try_get("sub_area_id")?,
             geometria_geojson: row.try_get("geometria_geojson")?,
         })
     }
@@ -660,7 +730,8 @@ async fn linhas_de_camadas(
                 COALESCE(v.restrito, false) AS restrito,
                 COALESCE(v.oculto, false) AS oculto, v.categoria,
                 c.id AS camada_id, c.nome AS camada_nome,
-                f.id AS feicao_id, ST_AsGeoJSON(f.geometria)::text AS geometria_geojson
+                f.id AS feicao_id, f.sub_area_id,
+                ST_AsGeoJSON(f.geometria)::text AS geometria_geojson
          FROM app.feicao f
          JOIN app.versao_camada vc
            ON vc.id = f.versao_id AND vc.empresa_id = f.empresa_id AND vc.fazenda_id = f.fazenda_id
@@ -844,7 +915,7 @@ async fn camadas_impl(
     {
         return Ok(nao_encontrado());
     }
-    let perfil = perfil_efetivo(&mut tx, pessoa, empresa_id, fazenda_id).await?;
+    let perfis = perfis_efetivos(&mut tx, pessoa, empresa_id, fazenda_id).await?;
     let linhas = linhas_de_camadas(&mut tx, empresa_id, fazenda_id).await?;
     let alertas_linhas = alertas_de_camadas(&mut tx, empresa_id, fazenda_id).await?;
     tx.commit().await?;
@@ -862,6 +933,7 @@ async fn camadas_impl(
                 grupo.push(linha);
             }
         }
+        let perfil = perfis.para(grupo.first().and_then(|linha| linha.sub_area_id));
         if grupo.iter().any(|linha| linha_visivel(linha, &perfil)) {
             for linha in grupo {
                 if linha_visivel(&linha, &perfil) {
