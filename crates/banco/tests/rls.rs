@@ -68,4 +68,9 @@ async fn force_rls_e_app_sem_bypass() {
     let (bypass, dono): (bool, bool) = sqlx::query_as("SELECT rolbypassrls, pg_get_userbyid(relowner) = 'app' FROM pg_roles r JOIN pg_class c ON c.relname='empresa' WHERE r.rolname='app'").fetch_one(&pool).await.unwrap();
     assert!(!bypass);
     assert!(!dono);
+    let tabelas_com_dono_app: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='app' AND c.relkind='r' AND pg_get_userbyid(c.relowner)='app'").fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        tabelas_com_dono_app, 0,
+        "papel app não pode ser dono de tabela do schema app"
+    );
 }

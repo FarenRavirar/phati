@@ -95,11 +95,16 @@ fn seed_recusa_hostaddr_remoto_na_url() {
 }
 
 // PGHOSTADDR herdado do ambiente pode redirecionar a conexão mesmo com a URL local.
+fn comando_binario() -> std::process::Command {
+    let mut comando = std::process::Command::new(env!("CARGO_BIN_EXE_banco"));
+    comando.arg("seed").env_clear();
+    common::preservar_perfil_std(&mut comando);
+    comando
+}
+
 #[test]
 fn binario_seed_recusa_pghostaddr_remoto() {
-    let saida = std::process::Command::new(env!("CARGO_BIN_EXE_banco"))
-        .arg("seed")
-        .env_clear()
+    let saida = comando_binario()
         .env("PHATI_AMBIENTE", "teste")
         .env("PHATI_DADOS", "sinteticos")
         .env(
@@ -107,6 +112,7 @@ fn binario_seed_recusa_pghostaddr_remoto() {
             "postgres://u@127.0.0.1:1/phati_teste",
         )
         .env("PGHOSTADDR", "10.0.0.5")
+        .env("PHATI_CHAVE_CPF", common::CHAVE_CPF_TESTE)
         .output()
         .unwrap();
     assert!(!saida.status.success());
@@ -116,9 +122,7 @@ fn binario_seed_recusa_pghostaddr_remoto() {
 
 #[test]
 fn binario_seed_aceita_pghostaddr_local() {
-    let saida = std::process::Command::new(env!("CARGO_BIN_EXE_banco"))
-        .arg("seed")
-        .env_clear()
+    let saida = comando_binario()
         .env("PHATI_AMBIENTE", "teste")
         .env("PHATI_DADOS", "sinteticos")
         .env(
@@ -126,6 +130,7 @@ fn binario_seed_aceita_pghostaddr_local() {
             "postgres://u@127.0.0.1:1/phati_teste",
         )
         .env("PGHOSTADDR", "127.0.0.1")
+        .env("PHATI_CHAVE_CPF", common::CHAVE_CPF_TESTE)
         .output()
         .unwrap();
     assert!(!saida.status.success());
@@ -136,11 +141,7 @@ fn binario_seed_aceita_pghostaddr_local() {
 // Binário de ponta a ponta com ambiente limpo: a trava tem que recusar antes de qualquer conexão.
 #[test]
 fn binario_seed_sem_ambiente_recusa() {
-    let saida = std::process::Command::new(env!("CARGO_BIN_EXE_banco"))
-        .arg("seed")
-        .env_clear()
-        .output()
-        .unwrap();
+    let saida = comando_binario().output().unwrap();
     assert!(!saida.status.success());
     let erro = String::from_utf8_lossy(&saida.stderr);
     assert!(erro.contains("AmbienteSinteticoAusente"), "stderr: {erro}");
@@ -148,12 +149,11 @@ fn binario_seed_sem_ambiente_recusa() {
 
 fn executar_binario(url: &str) -> (std::process::Output, std::process::Output) {
     let executar = || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_banco"))
-            .arg("seed")
-            .env_clear()
+        comando_binario()
             .env("PHATI_AMBIENTE", "teste")
             .env("PHATI_DADOS", "sinteticos")
             .env("PHATI_TEST_DATABASE_URL", url)
+            .env("PHATI_CHAVE_CPF", common::CHAVE_CPF_TESTE)
             .output()
             .unwrap()
     };
@@ -181,6 +181,15 @@ async fn verificar_binario(url: String) -> (i64, i64, i64, i64) {
         );
         let stdout = String::from_utf8_lossy(&saida.stdout);
         assert!(stdout.contains("seed_ok"), "{rotulo} stdout: {stdout:?}");
+        assert!(
+            !stdout.contains("52998224725"),
+            "{rotulo} vazou CPF em claro: {stdout:?}"
+        );
+        let stderr = String::from_utf8_lossy(&saida.stderr);
+        assert!(
+            !stderr.contains("52998224725"),
+            "{rotulo} vazou CPF em claro no stderr: {stderr:?}"
+        );
     }
     contagens
 }
@@ -193,12 +202,7 @@ async fn binario_seed_valido_executa_e_e_idempotente() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
     let banco_teste = format!("phati020_seed_{}_bin", std::process::id());
     let admin_url = common::url_com_banco(&base, "postgres");
-    let admin_pool = banco::conectar(&admin_url).await.unwrap();
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
-        .execute(&admin_pool)
-        .await
-        .unwrap();
-    admin_pool.close().await;
+    common::criar_banco(&base, &banco_teste).await;
     let url = common::url_com_banco(&base, &banco_teste);
 
     let verificacao = tokio::spawn(verificar_binario(url));

@@ -14,7 +14,12 @@ use web::roteador;
 
 async fn app() -> (Router, sqlx::PgPool, String, String) {
     let (pool, base, nome) = common::banco_isolado().await;
-    let app = roteador(pool.clone(), "https://exemplo.test", true);
+    let app = roteador(
+        pool.clone(),
+        common::chave_teste(),
+        "https://exemplo.test",
+        true,
+    );
     (app, pool, base, nome)
 }
 
@@ -55,7 +60,13 @@ async fn pagina_protegida_sem_sessao_redireciona_e_resposta_tem_cabecalhos() {
         )
         .await
         .unwrap();
-    assert!(expirou.headers().contains_key("strict-transport-security"));
+    let hsts = expirou.headers()["strict-transport-security"]
+        .to_str()
+        .unwrap();
+    assert!(
+        hsts.contains("max-age=2592000"),
+        "HSTS deveria ter 30 dias: {hsts}"
+    );
     let corpo = to_bytes(expirou.into_body(), 128 * 1024).await.unwrap();
     assert!(
         std::str::from_utf8(&corpo)

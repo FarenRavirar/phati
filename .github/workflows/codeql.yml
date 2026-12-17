@@ -2,7 +2,9 @@ name: codeql
 
 # CodeQL (SAST nativo do GitHub), grátis em repositório público. Resultados em Security -> Code scanning.
 # Sem segredo e sem serviço externo. Linguagens do phati:
-# python (servidor/), javascript-typescript (hooks do git e scripts) e actions (os próprios workflows).
+# python (servidor/), javascript-typescript (hooks do git e scripts), actions (os próprios workflows) e
+# rust (crates/; editions 2021/2024, build-mode none):
+# https://codeql.github.com/docs/codeql-overview/supported-languages-and-frameworks/
 on:
   pull_request:
     branches:
@@ -26,6 +28,7 @@ jobs:
       codeql_python: ${{ steps.escopo.outputs.codeql_python }}
       codeql_javascript_typescript: ${{ steps.escopo.outputs.codeql_javascript_typescript }}
       codeql_actions: ${{ steps.escopo.outputs.codeql_actions }}
+      codeql_rust: ${{ steps.escopo.outputs.rust }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,6 +53,7 @@ jobs:
           - python
           - javascript-typescript
           - actions
+          - rust
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,7 +61,7 @@ jobs:
           persist-credentials: false
 
       - name: Inicializar o CodeQL
-        if: ${{ github.event_name != 'pull_request' || (matrix.linguagem == 'python' && needs.escopo.outputs.codeql_python != 'false') || (matrix.linguagem == 'javascript-typescript' && needs.escopo.outputs.codeql_javascript_typescript != 'false') || (matrix.linguagem == 'actions' && needs.escopo.outputs.codeql_actions != 'false') }}
+        if: ${{ github.event_name != 'pull_request' || (matrix.linguagem == 'python' && needs.escopo.outputs.codeql_python != 'false') || (matrix.linguagem == 'javascript-typescript' && needs.escopo.outputs.codeql_javascript_typescript != 'false') || (matrix.linguagem == 'actions' && needs.escopo.outputs.codeql_actions != 'false') || (matrix.linguagem == 'rust' && needs.escopo.outputs.codeql_rust != 'false') }}
         # Terceiro fixado por SHA; a troca de versão vem pelo Dependabot (SHA e comentário juntos).
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
@@ -65,7 +69,7 @@ jobs:
           build-mode: none
 
       - name: Executar a análise do CodeQL
-        if: ${{ github.event_name != 'pull_request' || (matrix.linguagem == 'python' && needs.escopo.outputs.codeql_python != 'false') || (matrix.linguagem == 'javascript-typescript' && needs.escopo.outputs.codeql_javascript_typescript != 'false') || (matrix.linguagem == 'actions' && needs.escopo.outputs.codeql_actions != 'false') }}
+        if: ${{ github.event_name != 'pull_request' || (matrix.linguagem == 'python' && needs.escopo.outputs.codeql_python != 'false') || (matrix.linguagem == 'javascript-typescript' && needs.escopo.outputs.codeql_javascript_typescript != 'false') || (matrix.linguagem == 'actions' && needs.escopo.outputs.codeql_actions != 'false') || (matrix.linguagem == 'rust' && needs.escopo.outputs.codeql_rust != 'false') }}
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:${{ matrix.linguagem }}"

@@ -13,6 +13,7 @@ const FERRAMENTAS = path.join(RAIZ, 'ferramentas-rust.toml');
 const AUDIT = path.join(RAIZ, '.cargo', 'audit.toml');
 const DENY = path.join(RAIZ, 'deny.toml');
 const CLIPPY = path.join(RAIZ, 'clippy.toml');
+const { problemasPassosSeguranca, mutarPassosSeguranca } = require('../passos-ci.js');
 
 // Comandos que o job rust tem de rodar, na ordem em que aparecem no job.
 const PASSOS_OBRIGATORIOS = [
@@ -22,6 +23,7 @@ const PASSOS_OBRIGATORIOS = [
   'cargo check --workspace --all-targets',
   'cargo deny check',
   'cargo audit',
+  'cargo run --locked -p banco -- migrar',
   'cargo nextest run --workspace',
   'cargo test --doc --workspace',
   'cargo llvm-cov nextest --workspace --lcov --output-path lcov-rust.info',
@@ -134,11 +136,88 @@ test('ci: o job rust roda todos os passos obrigatórios, na ordem', () => {
   assert.equal(primeiroPassoAusente(JOB_RUST, PASSOS_OBRIGATORIOS), null);
 });
 
+test('ci: cargo deny e cargo audit ficam habilitados, sem if que desabilite', () => {
+  assert.deepEqual(problemasPassosSeguranca(TEXTO), []);
+
+  const mutado = mutarPassosSeguranca(TEXTO);
+  assert.notEqual(mutado, TEXTO, 'mutação com if falso não aplicou');
+  assert.deepEqual(problemasPassosSeguranca(mutado), [
+    'passo desabilitado por if: Licenças, origens e advisories (cargo deny)',
+    'passo desabilitado por if: Vulnerabilidades (cargo audit)',
+  ]);
+});
+
 test('ci: a checagem acusa passo removido do job rust (caminho infeliz)', () => {
   const sem = JOB_RUST.replace(/^ +run: cargo deny check\n/m, '');
   assert.equal(primeiroPassoAusente(sem, PASSOS_OBRIGATORIOS), 'cargo deny check');
   const fora = JOB_RUST.replace('cargo fmt --check', 'cargo fmt');
   assert.equal(primeiroPassoAusente(fora, PASSOS_OBRIGATORIOS), 'cargo fmt --check');
+  const semMigrar = JOB_RUST.replace(/^ +run: cargo run --locked -p banco -- migrar\n/m, '');
+  assert.equal(primeiroPassoAusente(semMigrar, PASSOS_OBRIGATORIOS), 'cargo run --locked -p banco -- migrar');
+});
+
+test('ci: banco migrar roda antes dos testes com as variáveis de dono já usadas', () => {
+  const passo = JOB_RUST.slice(
+    JOB_RUST.indexOf('- name: Migração do banco (banco migrar)'),
+    JOB_RUST.indexOf('- name: Testes (cargo nextest)'),
+  );
+  assert.match(passo, /PHATI_BANCO_DONO_USUARIO:/);
+  assert.match(passo, /PHATI_BANCO_DONO_SENHA:/);
+  assert.match(passo, /PHATI_CHAVE_CPF:/);
+  assert.doesNotMatch(passo, /DATABASE_URL_MIGRACAO/);
+  const migrar = JOB_RUST.indexOf('cargo run --locked -p banco -- migrar');
+  assert.ok(migrar >= 0, 'passo banco migrar ausente');
+  assert.ok(migrar < JOB_RUST.indexOf('cargo nextest run --workspace'));
+});
+
+// Passo `Variáveis efêmeras` do job `docker`: todo valor de segredo gerado por `openssl rand` tem de receber
+// `::add-mask::` antes de ir para `$GITHUB_ENV`; caso contrário o valor fica exposto no log do job.
+function blocoVariaveisEfemeas(texto) {
+  const inicio = texto.indexOf('- name: Variáveis efêmeras');
+  const corpo = texto.slice(inicio);
+  const fim = corpo.indexOf('\n      - ');
+  return inicio === -1 ? '' : corpo.slice(0, fim === -1 ? undefined : fim);
+}
+
+function problemasDaMascaraDocker(texto) {
+  const bloco = blocoVariaveisEfemeas(texto);
+  if (!bloco) return ['passo Variáveis efêmeras ausente'];
+  const problemas = [];
+  const sensiveis = [
+    'PHATI_CHAVE_SECRETA',
+    'PHATI_CHAVE_CPF',
+    'PHATI_SEGREDO_RLS',
+    'PHATI_BANCO_SUPER_SENHA',
+    'PHATI_BANCO_DONO_SENHA',
+    'PHATI_BANCO_APP_SENHA',
+    'PHATI_BANCO_REPLICADOR_SENHA',
+  ];
+  if (!/mascarar\(\) \{\n\s*printf '::add-mask::%s\\n' "\$2"\n\s*printf '%s=%s\\n' "\$1" "\$2" >> "\$GITHUB_ENV"/.test(bloco)) {
+    problemas.push('função mascarar sem ::add-mask antes de $GITHUB_ENV');
+  }
+  for (const nome of sensiveis) {
+    if (new RegExp(`echo "${nome}=`).test(bloco)) problemas.push(`${nome} vai direto para GITHUB_ENV sem máscara`);
+    if (!new RegExp(`mascarar ${nome} "\\$\\(openssl rand`).test(bloco)) problemas.push(`${nome} sem mascarar após openssl rand`);
+  }
+  return problemas;
+}
+
+test('ci: job docker mascara todo valor sensível gerado com openssl rand antes de gravar em GITHUB_ENV', () => {
+  assert.deepEqual(problemasDaMascaraDocker(TEXTO), []);
+});
+
+test('ci: a checagem acusa valor sensível sem add-mask (caminho infeliz)', () => {
+  const bloco = blocoVariaveisEfemeas(TEXTO);
+  assert.ok(bloco.length > 0);
+  const mutado = TEXTO.replace(
+    'mascarar PHATI_BANCO_DONO_SENHA "$(openssl rand -hex 16)"',
+    'echo "PHATI_BANCO_DONO_SENHA=$(openssl rand -hex 16)" >> "$GITHUB_ENV"',
+  );
+  assert.notEqual(mutado, TEXTO, 'mutação não aplicou');
+  assert.ok(problemasDaMascaraDocker(mutado).includes('PHATI_BANCO_DONO_SENHA vai direto para GITHUB_ENV sem máscara'));
+  const semAddMask = TEXTO.replace("printf '::add-mask::%s\\n' \"$2\"\n", '');
+  assert.notEqual(semAddMask, TEXTO, 'mutação não aplicou');
+  assert.ok(problemasDaMascaraDocker(semAddMask).includes('função mascarar sem ::add-mask antes de $GITHUB_ENV'));
 });
 
 test('ci: o job rust não suprime falha (sem continue-on-error)', () => {

@@ -1183,6 +1183,37 @@ test('afetados: código sem par recusa (exit 2) e manda ao CI, sem passar com ze
   }
 });
 
+test('afetados: provisionamento de papéis do banco vai ao teste estático papeis_banco', () => {
+  const pasta = repoAfetados(
+    {
+      'servidor/banco/papeis.sql': '-- base\n',
+      'servidor/projeto/testes/test_papeis_banco.py': 'def test_x():\n    pass\n',
+    },
+    { 'servidor/banco/papeis.sql': '-- mudou\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^pytest: projeto\/testes\/test_papeis_banco\.py$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: provisionamento de papéis sem test_papeis_banco.py vira sem_par (exit 2)', () => {
+  const pasta = repoAfetados(
+    { 'servidor/banco/papeis.sql': '-- base\n' },
+    { 'servidor/banco/papeis.sql': '-- mudou\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: servidor\/banco\/papeis\.sql/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
 test('afetados: teste node apagado vira sem_par (exit 2)', () => {
   const arquivo = 'scripts/turbo/apagado.test.js';
   const pasta = repoAfetados({ ...BASE_PAR, [arquivo]: '// base\n' }, {});
@@ -1357,6 +1388,48 @@ test('afetados: ci.yml sem um dos testes mapeados recusa (exit 2)', () => {
     assert.match(r.stderr, /sem par ou mapa para: \.github\/workflows\/ci\.yml/);
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: dependabot usa varredura e escopo; codeql inclui a ligação do job rust', () => {
+  for (const [arquivo, esperado] of [
+    ['.github/dependabot.yml', /^node: scripts\/escopo-ci\.test\.js scripts\/varredura-seguranca\.test\.js$/m],
+    [
+      '.github/workflows/codeql.yml',
+      /^node: scripts\/codeql-ligacao\.test\.js scripts\/escopo-ci\.test\.js scripts\/varredura-seguranca\.test\.js$/m,
+    ],
+  ]) {
+    const base = {
+      ...BASE_PAR,
+      [arquivo]: 'nome: base\n',
+      'scripts/codeql-ligacao.test.js': '// base\n',
+      'scripts/varredura-seguranca.test.js': '// base\n',
+      'scripts/escopo-ci.test.js': '// base\n',
+    };
+    const pasta = repoAfetados(base, { [arquivo]: 'nome: mudou\n' });
+    try {
+      const r = planoAfetados(pasta);
+      assert.equal(r.status, 0, `${arquivo}: ${r.stderr}`);
+      assert.match(r.stdout, esperado, arquivo);
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
+});
+
+test('afetados: dependabot ou codeql sem um dos testes mapeados recusa (exit 2)', () => {
+  for (const arquivo of ['.github/dependabot.yml', '.github/workflows/codeql.yml']) {
+    const pasta = repoAfetados(
+      { ...BASE_PAR, [arquivo]: 'nome: base\n', 'scripts/escopo-ci.test.js': '// base\n' },
+      { [arquivo]: 'nome: mudou\n' },
+    );
+    try {
+      const r = planoAfetados(pasta);
+      assert.equal(r.status, 2, `${arquivo}: ${r.stdout}`);
+      assert.match(r.stderr, new RegExp(`sem par ou mapa para: ${arquivo}`));
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
   }
 });
 

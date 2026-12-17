@@ -1,5 +1,15 @@
 #![allow(dead_code)]
 
+#[path = "../../../banco/tests/common.rs"]
+pub mod banco_apoio;
+
+pub use banco_apoio::{chave_teste, url_com_banco};
+
+// Cobertura do subprocesso instrumentado: `env_clear` não pode apagar o perfil do cargo-llvm-cov.
+pub fn preservar_perfil_std(comando: &mut std::process::Command) {
+    banco_apoio::preservar_perfil_std(comando);
+}
+
 use argon2::{Argon2, PasswordHasher};
 use axum::{
     Router,
@@ -7,11 +17,41 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use banco::migrar;
-use sqlx::AssertSqlSafe;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    io::Write,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 use tower::ServiceExt;
 
+#[derive(Clone)]
+pub struct Coletor(Arc<Mutex<Vec<u8>>>);
+
+impl Coletor {
+    pub fn novo() -> Self {
+        Self(Arc::new(Mutex::new(Vec::new())))
+    }
+
+    pub fn texto(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+impl Write for Coletor {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 static SEQUENCIA: AtomicU64 = AtomicU64::new(0);
+pub const CPF_SINTETICO: &str = "52998224725";
 
 pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
@@ -20,14 +60,7 @@ pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
         std::process::id(),
         SEQUENCIA.fetch_add(1, Ordering::Relaxed)
     );
-    let admin = banco::conectar(&url_com_banco(&base, "postgres"))
-        .await
-        .unwrap();
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {nome}")))
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
+    banco_apoio::criar_banco(&base, &nome).await;
     let url = url_com_banco(&base, &nome);
     let pool = banco::conectar(&url).await.unwrap();
     migrar(&pool).await.unwrap();
@@ -35,25 +68,25 @@ pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {
         .hash_password(b"senha-correta")
         .unwrap()
         .to_string();
-    sqlx::query("INSERT INTO app.pessoa (id, cpf, senha_hash) VALUES (7, '52998224725', $1)")
-        .bind(hash)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let chave = chave_teste();
+    let cpf_busca = chave.busca(CPF_SINTETICO);
+    let cpf_cifrado = chave.cifrar(CPF_SINTETICO).unwrap();
+    sqlx::query(
+        "INSERT INTO app.pessoa (id, cpf, cpf_busca, cpf_cifrado, senha_hash)
+         VALUES (7, $1, $2, $3, $4)",
+    )
+    .bind(banco::valor_legado(7))
+    .bind(cpf_busca)
+    .bind(cpf_cifrado)
+    .bind(hash)
+    .execute(&pool)
+    .await
+    .unwrap();
     (pool, base, nome)
 }
 
 pub async fn limpar(base: &str, nome: &str) {
-    let admin = banco::conectar(&url_com_banco(base, "postgres"))
-        .await
-        .unwrap();
-    sqlx::raw_sql(AssertSqlSafe(format!(
-        "DROP DATABASE IF EXISTS {nome} WITH (FORCE)"
-    )))
-    .execute(&admin)
-    .await
-    .unwrap();
-    admin.close().await;
+    banco_apoio::limpar_banco(base, nome).await;
 }
 
 pub async fn abrir_entrar(app: &Router) -> (String, String, String) {
@@ -163,14 +196,4 @@ pub fn token_do_html(texto: &str) -> String {
         .next()
         .unwrap()
         .to_owned()
-}
-
-fn url_com_banco(url: &str, banco: &str) -> String {
-    let (base, query) = url.split_once('?').unwrap_or((url, ""));
-    let prefixo = base.rsplit_once('/').map(|(p, _)| p).unwrap();
-    if query.is_empty() {
-        format!("{prefixo}/{banco}")
-    } else {
-        format!("{prefixo}/{banco}?{query}")
-    }
 }

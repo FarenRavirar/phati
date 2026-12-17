@@ -1,4 +1,5 @@
 //! Regras de domínio puras, sem IO (spec 019, plan.md §"Molde da fatia (R1)").
+pub mod auditoria;
 
 /// Área informada, em hectares, já validada. Só existe com valor finito e não negativo.
 #[derive(Debug, Clone, Copy, PartialEq)]
