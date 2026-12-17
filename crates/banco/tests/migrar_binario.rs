@@ -89,6 +89,29 @@ fn aplicar_dono_decodifica_usuario_e_senha_percent_encoded() {
     assert_eq!(valor("PHATI_BANCO_DONO_SENHA"), "senha:com/barra@fim");
 }
 
+#[test]
+fn url_com_usuario_remove_parametro_user_e_preserva_os_demais() {
+    let original = [
+        "postgres://postgres@127.0.0.1:55433/phati020",
+        "?sslmode=disable&user=postgres&application_name=teste",
+    ]
+    .concat();
+    assert_eq!(
+        common::url_com_usuario(&original, "papel_sintetico"),
+        "postgres://papel_sintetico@127.0.0.1:55433/phati020?sslmode=disable&application_name=teste"
+    );
+    let so_user = "postgres://postgres@127.0.0.1:55433/phati020?user=postgres";
+    assert_eq!(
+        common::url_com_usuario(so_user, "papel_sintetico"),
+        "postgres://papel_sintetico@127.0.0.1:55433/phati020"
+    );
+    let sem_query = "postgres://postgres@127.0.0.1:55433/phati020";
+    assert_eq!(
+        common::url_com_usuario(sem_query, "papel_sintetico"),
+        "postgres://papel_sintetico@127.0.0.1:55433/phati020"
+    );
+}
+
 #[tokio::test]
 async fn migrar_com_dono_preenche_cpf_legado_sem_cpf_em_claro() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
@@ -238,7 +261,18 @@ async fn limpar_papel_nao_superuser(admin_url: &str, papel: &str, nome: &str) {
     admin.close().await;
 }
 
-async fn verificar_migracao_papel_nao_superuser(url: String) {
+async fn verificar_migracao_papel_nao_superuser(url: String, papel: String) {
+    let pool = banco::conectar(&url).await.unwrap();
+    let conectado: String = sqlx::query_scalar("SELECT current_user")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        conectado, papel,
+        "o parâmetro ?user=postgres não pode prevalecer sobre o usuário da URL"
+    );
+    pool.close().await;
+
     migrar_com_sucesso(&url, "migração com papel NOSUPERUSER/NOCREATEROLE").await;
     let pool = banco::conectar(&url).await.unwrap();
     let dono_pessoa: String = sqlx::query_scalar(
@@ -270,8 +304,16 @@ async fn migrar_com_papel_dono_nao_superuser_preenche_cpf_legado() {
     preparar_papel_nao_superuser(&admin, &papel, &nome).await;
     admin.close().await;
 
-    let url = common::url_com_usuario(&common::url_com_banco(&base, &nome), &papel);
-    let resultado = tokio::spawn(verificar_migracao_papel_nao_superuser(url)).await;
+    let admin_db_url = common::url_com_banco(&base, &nome);
+    let url = common::url_com_usuario(
+        &format!("{admin_db_url}?user=postgres&application_name=teste"),
+        &papel,
+    );
+    assert!(
+        !url.contains("user=postgres"),
+        "user da query não foi removido: {url}"
+    );
+    let resultado = tokio::spawn(verificar_migracao_papel_nao_superuser(url, papel.clone())).await;
     limpar_papel_nao_superuser(&admin_url, &papel, &nome).await;
     repassar_panico(resultado);
 }

@@ -58,3 +58,30 @@ test('mutarPassosSeguranca desabilita os dois passos com if falso', () => {
     'passo desabilitado por if: Vulnerabilidades (cargo audit)',
   ]);
 });
+
+test('problemasPassosSeguranca recusa qualquer if nos passos de seguranca', () => {
+  const comIf = CI_OK.replace(
+    '        run: cargo deny check',
+    '        if: ${{ failure() }}\n        run: cargo deny check',
+  );
+  assert.deepEqual(problemasPassosSeguranca(comIf), [
+    'passo desabilitado por if: Licenças, origens e advisories (cargo deny)',
+  ]);
+  const comIfVerdadeiro = CI_OK.replace(
+    '        run: cargo audit',
+    '        if: success()\n        run: cargo audit',
+  );
+  assert.deepEqual(problemasPassosSeguranca(comIfVerdadeiro), [
+    'passo desabilitado por if: Vulnerabilidades (cargo audit)',
+  ]);
+});
+
+test('condicaoEhFalsa e passoDesabilitado lidam com entrada hostil longa', () => {
+  const espacos = ' '.repeat(40000);
+  const inicio = Date.now();
+  assert.equal(condicaoEhFalsa(`false${espacos}x`), false);
+  assert.equal(condicaoEhFalsa(`false${espacos}# comentario`), true);
+  assert.equal(condicaoEhFalsa(`${espacos}false`), true);
+  assert.equal(passoDesabilitado(`- name: x\n  if:${espacos}false\n  run: x`), true);
+  assert.ok(Date.now() - inicio < 500, 'regex voltou a ter backtracking super-linear');
+});

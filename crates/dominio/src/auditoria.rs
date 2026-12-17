@@ -389,4 +389,55 @@ mod tests {
         assert_eq!(Value::Object(detalhe), json!({"segundos": 30}));
         assert_eq!(campos_permitidos("conta_bloqueada").unwrap(), &["segundos"]);
     }
+
+    #[test]
+    fn acoes_e_campos_permitidos_sao_consistentes_e_sem_duplicados() {
+        let acoes: std::collections::BTreeSet<_> = ACOES.iter().copied().collect();
+        assert_eq!(acoes.len(), ACOES.len(), "ACOES tem duplicados");
+        let mut acoes_com_campos = std::collections::BTreeSet::new();
+        let chave_sensivel = ["c", "p", "f"].concat();
+        for (acao, campos) in CAMPOS_PERMITIDOS {
+            assert!(
+                acoes.contains(acao),
+                "CAMPO_PERMITIDOS aponta ação desconhecida: {acao}"
+            );
+            assert!(
+                acoes_com_campos.insert(*acao),
+                "CAMPO_PERMITIDOS repete ação: {acao}"
+            );
+            let campos_unicos: std::collections::BTreeSet<_> = campos.iter().copied().collect();
+            assert_eq!(
+                campos_unicos.len(),
+                campos.len(),
+                "campos duplicados na ação {acao}"
+            );
+            let mut entrada = Map::new();
+            for campo in *campos {
+                entrada.insert((*campo).to_owned(), Value::String("valor".into()));
+            }
+            entrada.insert(
+                chave_sensivel.clone(),
+                Value::String("valor-sensivel".into()),
+            );
+            let filtrado = detalhe_filtrado(acao, entrada).unwrap();
+            let esperadas: std::collections::BTreeSet<_> =
+                campos.iter().map(|campo| (*campo).to_owned()).collect();
+            let obtidas: std::collections::BTreeSet<_> = filtrado.keys().cloned().collect();
+            assert_eq!(
+                obtidas, esperadas,
+                "detalhe filtrado divergiu na ação {acao}"
+            );
+            assert!(
+                !filtrado.contains_key(&chave_sensivel),
+                "chave sensível passou na ação {acao}"
+            );
+            for campo in *campos {
+                assert_eq!(
+                    filtrado.get(*campo),
+                    Some(&Value::String("valor".into())),
+                    "valor permitido mudou na ação {acao}"
+                );
+            }
+        }
+    }
 }

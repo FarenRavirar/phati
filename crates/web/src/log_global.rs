@@ -136,6 +136,75 @@ fn inicio_do_valor_sensivel(bytes: &[u8], i: usize) -> Option<(usize, bool)> {
     }
 }
 
+// Fim de uma lista/objeto (`[...]`/`{...}`) contando apenas delimitadores fora de strings.
+// Entrada malformada sem fechamento consome até o fim para não deixar cauda sensível.
+fn fim_de_estrutura_balanceada(bytes: &[u8], inicio: usize) -> Option<usize> {
+    let fecha = match bytes.get(inicio).copied()? {
+        b'{' => b'}',
+        b'[' => b']',
+        _ => return None,
+    };
+    let mut pilha = vec![fecha];
+    let mut aspas: Option<u8> = None;
+    let mut j = inicio + 1;
+    while j < bytes.len() {
+        let b = bytes[j];
+        if let Some(q) = aspas {
+            if b == b'\\' {
+                j = (j + 2).min(bytes.len());
+                continue;
+            }
+            if b == q {
+                if bytes.get(j + 1) == Some(&q) {
+                    j += 2;
+                    continue;
+                }
+                aspas = None;
+            }
+            j += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => {
+                aspas = Some(b);
+                j += 1;
+            }
+            b'{' => {
+                pilha.push(b'}');
+                j += 1;
+            }
+            b'[' => {
+                pilha.push(b']');
+                j += 1;
+            }
+            b'}' | b']' => {
+                if pilha.last() == Some(&b) {
+                    pilha.pop();
+                    j += 1;
+                    if pilha.is_empty() {
+                        return Some(j);
+                    }
+                } else {
+                    return Some(bytes.len());
+                }
+            }
+            _ => j += 1,
+        }
+    }
+    Some(bytes.len())
+}
+
+// Estrutura Debug `Tipo { campo: valor, ... }`: consome o identificador e o bloco balanceado.
+fn fim_de_estrutura_debug(bytes: &[u8], inicio: usize) -> Option<usize> {
+    let fim_ident = fim_de_identificador_ascii(bytes, inicio);
+    if fim_ident == inicio {
+        return None;
+    }
+    let abre = pular_espacos(bytes, fim_ident);
+    (bytes.get(abre) == Some(&b'{'))
+        .then(|| fim_de_estrutura_balanceada(bytes, abre).unwrap_or(bytes.len()))
+}
+
 fn pular_espacos(bytes: &[u8], mut j: usize) -> usize {
     while j < bytes.len() && bytes[j].is_ascii_whitespace() {
         j += 1;
@@ -281,9 +350,18 @@ fn esquema_de_autorizacao(token: &[u8]) -> bool {
     token.eq_ignore_ascii_case(b"bearer") || token.eq_ignore_ascii_case(b"basic")
 }
 
+// Identifica um par `chave=valor`/`chave: valor` com chave sensível, com ou sem aspas (inclusive
+// escapadas do formato Debug), para não engolir o campo seguinte como credencial do esquema.
+fn chave_sensivel_com_valor_em(bytes: &[u8], i: usize) -> bool {
+    inicio_do_valor_sensivel(bytes, i).is_some()
+        || aspas_em(bytes, i)
+            .is_some_and(|(_, depois)| inicio_do_valor_sensivel(bytes, depois).is_some())
+}
+
 // Redige o valor a partir de `inicio` e devolve o índice logo depois dele. Esquema de autorização
-// suportado (`Bearer <token>`, `Basic <token>`) sai junto com o token, para não sobrar credencial em
-// claro; valor comum (ex.: `abc`) para no próprio token e não engole a chave do campo seguinte.
+// suportado (`Bearer <token>`, `Basic <token>`) sai junto com o token em qualquer chave sensível
+// (exceto Cookie), para não sobrar credencial em claro; valor comum (ex.: `abc`) para no próprio
+// token e não engole a chave do campo seguinte.
 fn redigir_valor_apos_chave(
     bytes: &[u8],
     inicio: usize,
@@ -291,6 +369,12 @@ fn redigir_valor_apos_chave(
     saida: &mut Vec<u8>,
 ) -> usize {
     if let Some(fim) = fim_de_contenedor_debug_com_aspas(bytes, inicio) {
+        saida.extend_from_slice(MARCADOR.as_bytes());
+        return fim;
+    }
+    if let Some(fim) =
+        fim_de_estrutura_debug(bytes, inicio).or_else(|| fim_de_estrutura_balanceada(bytes, inicio))
+    {
         saida.extend_from_slice(MARCADOR.as_bytes());
         return fim;
     }
@@ -332,7 +416,7 @@ fn redigir_valor_apos_chave(
         }
         if inicio_token > fim {
             let fim_token = fim_de_token(bytes, inicio_token);
-            if fim_token > inicio_token {
+            if fim_token > inicio_token && !chave_sensivel_com_valor_em(bytes, inicio_token) {
                 fim = fim_token;
             }
         }
@@ -543,6 +627,117 @@ mod testes {
         assert_eq!(texto, format!("{chave}=\"{MARCADOR}\""));
         assert!(!texto.contains(&valor), "valor vazou: {texto}");
         assert!(!texto.contains("espacos"), "cauda vazou: {texto}");
+    }
+
+    #[test]
+    fn valor_sensivel_em_lista_e_objeto_json_consome_o_conteiner_inteiro() {
+        let lista = redigir_texto(
+            r#"{"senha": ["inicio-sintetico", "cauda-sintetica"], "resultado": "ok"}"#,
+        );
+        assert!(!lista.contains("inicio-sintetico"), "inicio vazou: {lista}");
+        assert!(!lista.contains("cauda-sintetica"), "cauda vazou: {lista}");
+        assert!(
+            lista.contains(r#""resultado": "ok""#),
+            "campo seguinte mudou: {lista}"
+        );
+        let objeto = redigir_texto(
+            r#"{"senha": {"valor": "inicio-sintetico", "cauda": "cauda-sintetica"}, "resultado": "ok"}"#,
+        );
+        assert!(
+            !objeto.contains("inicio-sintetico"),
+            "inicio vazou: {objeto}"
+        );
+        assert!(!objeto.contains("cauda-sintetica"), "cauda vazou: {objeto}");
+        assert!(
+            objeto.contains(r#""resultado": "ok""#),
+            "campo seguinte mudou: {objeto}"
+        );
+    }
+
+    #[test]
+    fn valor_sensivel_em_estrutura_debug_redige_toda_a_estrutura() {
+        let texto = redigir_texto(
+            r#"senha: Senha { valor: "inicio-sintetico cauda-sintetica" } resultado=ok"#,
+        );
+        assert!(!texto.contains("inicio-sintetico"), "inicio vazou: {texto}");
+        assert!(!texto.contains("cauda-sintetica"), "cauda vazou: {texto}");
+        assert!(
+            texto.contains("resultado=ok"),
+            "campo seguinte mudou: {texto}"
+        );
+    }
+
+    #[test]
+    fn esquema_bearer_nao_consome_chave_sensivel_seguinte() {
+        let texto = redigir_texto(r#"senha=Bearer token="X" resultado=ok"#);
+        assert!(!texto.contains("Bearer"), "esquema vazou: {texto}");
+        assert!(!texto.contains("\"X\""), "token seguinte vazou: {texto}");
+        assert!(
+            texto.contains("resultado=ok"),
+            "campo seguinte sumiu: {texto}"
+        );
+        assert_eq!(
+            texto,
+            format!("senha={MARCADOR} token=\"{MARCADOR}\" resultado=ok")
+        );
+    }
+
+    #[test]
+    fn esquema_bearer_em_chave_sensivel_qualquer_redige_a_credencial_inteira() {
+        let credencial = ["abc", "123"].concat();
+        let basic = ["dXN1", "YXJpbw=="].concat();
+        let igual = redigir_texto(&format!("token=Bearer {credencial}"));
+        assert_eq!(igual, format!("token={MARCADOR}"));
+        assert!(!igual.contains(&credencial), "credencial vazou: {igual}");
+        assert!(!igual.contains("Bearer"), "esquema vazou: {igual}");
+
+        let dois_pontos = redigir_texto(&format!("token: Bearer {credencial}"));
+        assert_eq!(dois_pontos, format!("token: {MARCADOR}"));
+        assert!(
+            !dois_pontos.contains(&credencial),
+            "credencial vazou: {dois_pontos}"
+        );
+        assert!(
+            !dois_pontos.contains("Bearer"),
+            "esquema vazou: {dois_pontos}"
+        );
+
+        let auth_bearer = redigir_texto(&format!("Authorization: Bearer {credencial}"));
+        assert_eq!(auth_bearer, format!("Authorization: {MARCADOR}"));
+        let auth_basic = redigir_texto(&format!("Authorization: Basic {basic}"));
+        assert_eq!(auth_basic, format!("Authorization: {MARCADOR}"));
+        assert!(
+            !auth_bearer.contains(&credencial),
+            "credencial bearer vazou: {auth_bearer}"
+        );
+        assert!(
+            !auth_basic.contains(&basic),
+            "credencial basic vazou: {auth_basic}"
+        );
+    }
+
+    #[test]
+    fn conteiner_sensivel_hostil_nao_vaza_cauda() {
+        let aninhado = redigir_texto(
+            r#"{"senha": [{"a": "x]y-sintetico", "b": "z\"w-sintetico"}], "resultado": "ok"}"#,
+        );
+        assert!(
+            !aninhado.contains("x]y-sintetico"),
+            "aninhado vazou: {aninhado}"
+        );
+        assert!(
+            !aninhado.contains("z\\\"w-sintetico"),
+            "string interna vazou: {aninhado}"
+        );
+        assert!(
+            aninhado.contains(r#""resultado": "ok""#),
+            "campo seguinte mudou: {aninhado}"
+        );
+        let sem_fim = redigir_texto("senha=[inicio-sintetico, cauda-sintetica");
+        assert!(
+            !sem_fim.contains("cauda-sintetica"),
+            "lista sem fim vazou: {sem_fim}"
+        );
     }
 
     #[test]

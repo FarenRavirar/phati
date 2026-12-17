@@ -1,6 +1,9 @@
 mod common;
 
-use std::{ffi::OsString, process::Command};
+use std::{
+    ffi::{OsStr, OsString},
+    process::Command,
+};
 
 const VARIAVEL: &str = "LLVM_PROFILE_FILE";
 
@@ -8,7 +11,7 @@ fn valor_de(comando: &Command) -> Option<Option<OsString>> {
     comando
         .get_envs()
         .find(|(nome, _)| nome.to_str() == Some(VARIAVEL))
-        .map(|(_, valor)| valor.map(|v| v.to_os_string()))
+        .map(|(_, valor)| valor.map(OsStr::to_os_string))
 }
 
 fn com_variavel<T>(valor: Option<&str>, executar: impl FnOnce() -> T) -> T {
@@ -51,14 +54,19 @@ fn preservar_perfil_std_nao_adiciona_variavel_quando_ausente() {
     });
 }
 
+fn comando_tokio_com_perfil() -> tokio::process::Command {
+    let mut comando = tokio::process::Command::new("verdade");
+    comando.env_clear();
+    common::preservar_perfil(&mut comando);
+    comando
+}
+
 #[test]
 #[serial_test::serial]
 fn preservar_perfil_tokio_copia_llvm_profile_file_quando_presente() {
     let perfil = ["perfil", "-sintetico.profraw"].concat();
     com_variavel(Some(&perfil), || {
-        let mut comando = tokio::process::Command::new("verdade");
-        comando.env_clear();
-        common::preservar_perfil(&mut comando);
+        let comando = comando_tokio_com_perfil();
         assert_eq!(
             valor_de(comando.as_std()),
             Some(Some(OsString::from(&perfil)))
@@ -70,9 +78,7 @@ fn preservar_perfil_tokio_copia_llvm_profile_file_quando_presente() {
 #[serial_test::serial]
 fn preservar_perfil_tokio_nao_adiciona_variavel_quando_ausente() {
     com_variavel(None, || {
-        let mut comando = tokio::process::Command::new("verdade");
-        comando.env_clear();
-        common::preservar_perfil(&mut comando);
+        let comando = comando_tokio_com_perfil();
         assert_eq!(valor_de(comando.as_std()), None);
     });
 }

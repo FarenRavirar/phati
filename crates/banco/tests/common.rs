@@ -221,12 +221,16 @@ pub async fn banco() -> PgPool {
     pool
 }
 
-// Troca só o nome do banco na URL, preservando a query string (ex.: `?sslrootcert=...`).
-pub fn url_com_banco(url: &str, banco: &str) -> String {
-    let (sem_query, query) = match url.split_once('?') {
+fn separar_query(url: &str) -> (&str, Option<&str>) {
+    match url.split_once('?') {
         Some((parte, q)) => (parte, Some(q)),
         None => (url, None),
-    };
+    }
+}
+
+// Troca só o nome do banco na URL, preservando a query string (ex.: `?sslrootcert=...`).
+pub fn url_com_banco(url: &str, banco: &str) -> String {
+    let (sem_query, query) = separar_query(url);
     let base = sem_query
         .rsplit_once('/')
         .map(|(prefixo, _)| prefixo)
@@ -238,10 +242,7 @@ pub fn url_com_banco(url: &str, banco: &str) -> String {
 }
 
 pub fn url_com_usuario(url: &str, usuario: &str) -> String {
-    let (sem_query, query) = match url.split_once('?') {
-        Some((parte, q)) => (parte, Some(q)),
-        None => (url, None),
-    };
+    let (sem_query, query) = separar_query(url);
     let (esquema, resto) = sem_query
         .split_once("://")
         .expect("URL PostgreSQL com esquema");
@@ -253,9 +254,21 @@ pub fn url_com_usuario(url: &str, usuario: &str) -> String {
         .rsplit_once('@')
         .map_or(autoridade, |(_, host)| host);
     let mut nova = format!("{esquema}://{usuario}@{host_porta}{caminho}");
+    // SQLx 0.9.1 lê `?user=` por cima do usuário da autoridade; removê-lo mantém os demais parâmetros.
+    let query = query
+        .map(|q| {
+            q.split('&')
+                .filter(|parametro| {
+                    let chave = parametro.split('=').next().unwrap_or("");
+                    !chave.eq_ignore_ascii_case("user")
+                })
+                .collect::<Vec<_>>()
+                .join("&")
+        })
+        .filter(|q| !q.is_empty());
     if let Some(q) = query {
         nova.push('?');
-        nova.push_str(q);
+        nova.push_str(&q);
     }
     nova
 }

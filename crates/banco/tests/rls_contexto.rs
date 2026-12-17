@@ -243,19 +243,52 @@ fn fim_de_identificador(bytes: &[u8], mut j: usize) -> usize {
     j
 }
 
-// Posição logo depois do `)` que fecha o parêntese aberto antes de `inicio` (ou o fim do texto).
-fn fim_dos_parenteses(bytes: &[u8], inicio: usize) -> usize {
-    let mut nivel = 1usize;
-    let mut k = inicio;
-    while k < bytes.len() && nivel > 0 {
-        match bytes[k] {
-            b'(' => nivel += 1,
-            b')' => nivel -= 1,
-            _ => {}
+fn fim_de_token_entre_aspas(bytes: &[u8], inicio: usize) -> usize {
+    let aspa = bytes[inicio];
+    let mut k = inicio + 1;
+    while k < bytes.len() {
+        if bytes[k] == aspa {
+            if bytes.get(k + 1) == Some(&aspa) {
+                k += 2;
+                continue;
+            }
+            return k + 1;
         }
         k += 1;
     }
-    if nivel == 0 { k - 1 } else { bytes.len() }
+    bytes.len()
+}
+
+// Fim da chamada aberta em `inicio - 1` e início do último argumento, contando parênteses e
+// vírgulas só fora de literais/identificadores entre aspas.
+fn fim_dos_parenteses(bytes: &[u8], inicio: usize) -> (usize, usize) {
+    let mut nivel = 1usize;
+    let mut k = inicio;
+    let mut inicio_ultimo = inicio;
+    while k < bytes.len() && nivel > 0 {
+        match bytes[k] {
+            b'\'' | b'"' => {
+                k = fim_de_token_entre_aspas(bytes, k);
+            }
+            b'(' => {
+                nivel += 1;
+                k += 1;
+            }
+            b')' => {
+                nivel -= 1;
+                if nivel == 0 {
+                    return (k, inicio_ultimo);
+                }
+                k += 1;
+            }
+            b',' if nivel == 1 => {
+                inicio_ultimo = k + 1;
+                k += 1;
+            }
+            _ => k += 1,
+        }
+    }
+    (bytes.len(), inicio_ultimo)
 }
 
 // `set_config(...)` cujo último argumento não é `true` (escopo de transação) vira achado.
@@ -266,13 +299,9 @@ fn achado_set_config(texto: &str, apos_nome: usize) -> Option<String> {
         return None;
     }
     let inicio = j + 1;
-    let dentro = &texto[inicio..fim_dos_parenteses(bytes, inicio)];
-    let ultimo = dentro
-        .rsplit(',')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
+    let (fim, inicio_ultimo) = fim_dos_parenteses(bytes, inicio);
+    let dentro = &texto[inicio..fim];
+    let ultimo = texto[inicio_ultimo..fim].trim().to_ascii_lowercase();
     (ultimo != "true").then(|| format!("set_config({dentro})"))
 }
 
@@ -358,10 +387,15 @@ fn comeca_instrucao(bytes: &[u8], i: usize) -> bool {
     }
 }
 
-// Nome logo depois de `SET`; comentários de bloco e de linha são separadores e `LOCAL` é o único escopo permitido.
+// Nome logo depois de `SET` (simples ou entre aspas); comentários de bloco e de linha são
+// separadores e `LOCAL` não entre aspas é o único escopo permitido.
 fn alvo_do_set(texto: &str, apos_set: usize) -> Option<String> {
     let bytes = texto.as_bytes();
     let inicio = pular_comentarios_e_brancos(bytes, apos_set);
+    if bytes.get(inicio) == Some(&b'"') {
+        let fim = fim_de_token_entre_aspas(bytes, inicio);
+        return (fim > inicio).then(|| format!("SET {}", &texto[inicio..fim]));
+    }
     let fim = fim_de_identificador(bytes, inicio);
     let palavra = texto[inicio..fim].to_ascii_lowercase();
     (!palavra.is_empty() && palavra != "local").then(|| format!("SET {palavra}"))
@@ -389,14 +423,21 @@ fn comandos_set(texto: &str) -> Vec<String> {
         .collect()
 }
 
-// `ALTER ROLE|DATABASE|USER ... SET` até o fim da instrução (`;` ou aspa).
+// `ALTER ROLE|DATABASE|USER ... SET` até o fim da instrução (`;`), pulando identificadores e
+// literais entre aspas para reconhecer alvos como `"app"` sem falso positivo de `"set"`.
 fn alter_com_set(baixo: &[u8], apos_alter: usize, alvo: &str) -> Option<String> {
     let mut k = apos_alter;
-    while k < baixo.len() && !matches!(baixo[k], b';' | b'\'' | b'"' | b'`') {
-        if palavra_em(baixo, k, b"set") {
-            return Some(format!("ALTER {alvo} ... SET"));
+    while k < baixo.len() {
+        match baixo[k] {
+            b';' => return None,
+            b'\'' | b'"' | b'`' => k = fim_de_token_entre_aspas(baixo, k),
+            _ => {
+                if palavra_em(baixo, k, b"set") {
+                    return Some(format!("ALTER {alvo} ... SET"));
+                }
+                k += 1;
+            }
         }
-        k += 1;
     }
     None
 }
@@ -659,6 +700,59 @@ fn definir_variavel_com_false_ou_ultimo_argumento_calculado_e_barrado() {
 fn definir_variavel_local_passa() {
     assert!(achados_set_config("SELECT set_config('app.empresas', '1', true)").is_empty());
     assert!(achados_set_config("SELECT set_config(%s, %s, TRUE)").is_empty());
+}
+
+#[test]
+fn set_config_reconhece_literais_antes_de_contar_parenteses_e_virgulas() {
+    assert!(
+        !achados_set_config("SELECT set_config('app.teste', 'x,true)', false)").is_empty(),
+        "terceiro argumento false dentro de literal com vírgula e parêntese passou"
+    );
+    assert!(
+        achados_set_config("SELECT set_config('app.teste', ')', true)").is_empty(),
+        "literal contendo ')' com terceiro argumento true gerou achado falso"
+    );
+    assert!(
+        !achados_set_config("SELECT set_config('app.teste', '1', false)").is_empty(),
+        "false fora de literal deixou de ser recusado"
+    );
+    assert!(
+        achados_set_config("SELECT set_config('app.teste', '1', true)").is_empty(),
+        "true fora de literal deixou de ser aceito"
+    );
+}
+
+#[test]
+fn set_e_alter_com_identificador_entre_aspas_geram_achado() {
+    for texto in [
+        r#"SET "app"."empresas" = '1'"#,
+        r#"SET "app"."empresas" TO '1'"#,
+        r#"execute('SET "app"."empresas" = 1')"#,
+    ] {
+        assert!(
+            !comandos_set(texto).is_empty(),
+            "SET entre aspas passou: {texto}"
+        );
+    }
+    for texto in [
+        r#"ALTER ROLE "app" SET "app"."pessoa" = '1'"#,
+        r#"ALTER DATABASE "phati" SET "app"."pessoa" TO '1'"#,
+        r#"ALTER USER "app" SET "app"."pessoa" = '1'"#,
+        "ALTER ROLE app SET app.pessoa = '1'",
+    ] {
+        assert!(
+            !alteracoes_permanentes(texto).is_empty(),
+            "ALTER ... SET entre aspas passou: {texto}"
+        );
+    }
+    assert!(
+        comandos_set(r#"SET LOCAL "app"."empresas" = '1'"#).is_empty(),
+        "SET LOCAL entre aspas deve continuar permitido"
+    );
+    assert!(
+        comandos_set("SET LOCAL app.empresas = '1'").is_empty(),
+        "SET LOCAL sem aspas deve continuar permitido"
+    );
 }
 
 #[test]

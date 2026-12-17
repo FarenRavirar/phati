@@ -19,18 +19,46 @@ function blocoDoPasso(texto, nome) {
   return linhas.slice(inicio, fim).join('\n');
 }
 
+const ESPACO = /\s/;
+
+// Corta o comentário final ` # ...` por varredura linear; o regex anterior tinha backtracking quadrático.
+function cortarComentarioFinal(valor) {
+  for (let i = 1; i < valor.length; i += 1) {
+    if (valor[i] === '#' && ESPACO.test(valor[i - 1])) {
+      let fim = i;
+      while (fim > 0 && ESPACO.test(valor[fim - 1])) fim -= 1;
+      return valor.slice(0, fim);
+    }
+  }
+  return valor;
+}
+
 function condicaoEhFalsa(valor) {
-  let expressao = valor.trim().replace(/\s+#.*$/, '').trim();
-  expressao = expressao.replace(/^['"]|['"]$/g, '').trim();
-  const dentro = /^\$\{\{([\s\S]*)\}\}$/.exec(expressao);
-  if (dentro) expressao = dentro[1].trim();
-  expressao = expressao.replace(/^\((.*)\)$/, '$1').trim();
-  return /^(?:false|0)$/i.test(expressao) || /^!\s*true$/i.test(expressao);
+  let expressao = cortarComentarioFinal(valor.trim()).trim();
+  if (expressao.startsWith("'") || expressao.startsWith('"')) expressao = expressao.slice(1).trim();
+  if (expressao.endsWith("'") || expressao.endsWith('"')) expressao = expressao.slice(0, -1).trim();
+  if (expressao.startsWith('${{') && expressao.endsWith('}}')) {
+    expressao = expressao.slice(3, -2).trim();
+  }
+  if (expressao.startsWith('(') && expressao.endsWith(')')) {
+    expressao = expressao.slice(1, -1).trim();
+  }
+  const minuscula = expressao.toLowerCase();
+  if (minuscula === 'false' || minuscula === '0') return true;
+  return expressao.startsWith('!') && expressao.slice(1).trim().toLowerCase() === 'true';
+}
+
+function condicaoIf(passo) {
+  for (const linha of passo.split(/\r?\n/)) {
+    const texto = linha.trimStart();
+    if (texto.startsWith('if:')) return texto.slice(3).trim();
+  }
+  return null;
 }
 
 function passoDesabilitado(passo) {
-  const condicao = /^\s*if:\s*(.+)$/m.exec(passo);
-  return Boolean(condicao && condicaoEhFalsa(condicao[1]));
+  const valor = condicaoIf(passo);
+  return valor !== null && condicaoEhFalsa(valor);
 }
 
 function problemasPassosSeguranca(ci) {
@@ -45,9 +73,12 @@ function problemasPassosSeguranca(ci) {
       problemas.push(`passo ausente: ${nome}`);
       continue;
     }
-    const run = new RegExp(`^\\s*run:\\s*${comando.replace(/ /g, '\\s+')}\\s*$`, 'm');
+    const run = new RegExp(
+      String.raw`^\s*run:\s*${comando.replaceAll(' ', String.raw`\s+`)}\s*$`,
+      'm',
+    );
     if (!run.test(bloco)) problemas.push(`passo sem run: ${nome}`);
-    if (passoDesabilitado(bloco)) problemas.push(`passo desabilitado por if: ${nome}`);
+    if (condicaoIf(bloco) !== null) problemas.push(`passo desabilitado por if: ${nome}`);
   }
   return problemas;
 }

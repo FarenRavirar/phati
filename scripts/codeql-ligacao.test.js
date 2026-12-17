@@ -10,6 +10,15 @@ const path = require('node:path');
 const RAIZ = path.join(__dirname, '..');
 const CAMINHO = path.join(RAIZ, '.github', 'workflows', 'codeql.yml');
 const GATE_RUST = "matrix.linguagem == 'rust' && needs.escopo.outputs.codeql_rust != 'false'";
+const PASSOS_GATE = ['Inicializar o CodeQL', 'Executar a análise do CodeQL'];
+const { blocoDoPasso } = require('./passos-ci.js');
+
+function passoComGate(texto, nome) {
+  const bloco = blocoDoPasso(texto, nome);
+  if (!bloco) return false;
+  const linhaIf = bloco.split(/\r?\n/).find((linha) => linha.trimStart().startsWith('if:'));
+  return Boolean(linhaIf && linhaIf.includes(GATE_RUST));
+}
 
 // Devolve a lista de problemas do texto do workflow; vazia = ligação íntegra.
 function problemasDaLigacao(texto) {
@@ -18,8 +27,9 @@ function problemasDaLigacao(texto) {
   if (!/^ {6}codeql_rust: \$\{\{ steps\.escopo\.outputs\.rust \}\}$/m.test(texto)) {
     problemas.push('job escopo não expõe codeql_rust');
   }
-  const passos = texto.split(GATE_RUST).length - 1;
-  if (passos < 2) problemas.push(`gate rust em ${passos} passo(s), esperado 2 (init e análise)`);
+  for (const nome of PASSOS_GATE) {
+    if (!passoComGate(texto, nome)) problemas.push(`gate rust ausente no passo: ${nome}`);
+  }
   if (!texto.includes('languages: ${{ matrix.linguagem }}')) problemas.push('init sem matrix.linguagem');
   if (!texto.includes('category: "/language:${{ matrix.linguagem }}"')) problemas.push('análise sem categoria por linguagem');
   return problemas;
@@ -35,7 +45,24 @@ test('reprova se o gate rust sair de um dos dois passos', () => {
   const texto = lerWorkflow();
   const primeiro = texto.indexOf(GATE_RUST);
   const sem_um_gate = texto.slice(0, primeiro) + texto.slice(primeiro).replace(GATE_RUST, 'true');
-  assert.ok(problemasDaLigacao(sem_um_gate).some((p) => p.startsWith('gate rust em 1')));
+  assert.ok(
+    problemasDaLigacao(sem_um_gate).some((p) => p.includes('Inicializar o CodeQL')),
+    problemasDaLigacao(sem_um_gate).join('; '),
+  );
+});
+
+test('reprova gate removido do segundo passo mesmo duplicado no primeiro', () => {
+  const texto = lerWorkflow();
+  const primeiro = texto.indexOf(GATE_RUST);
+  const segundo = texto.indexOf(GATE_RUST, primeiro + GATE_RUST.length);
+  assert.ok(segundo > primeiro, 'dois gates esperados');
+  // Remove só o gate do segundo passo; o total de ocorrências continua >= 2 pelo primeiro duplicado.
+  const semSegundo = texto.slice(0, segundo) + texto.slice(segundo).replace(GATE_RUST, 'true');
+  const mutado = semSegundo.slice(0, primeiro) + semSegundo.slice(primeiro).replace(GATE_RUST, `${GATE_RUST} && ${GATE_RUST}`);
+  assert.ok(
+    problemasDaLigacao(mutado).some((p) => p.includes('Executar a análise do CodeQL')),
+    problemasDaLigacao(mutado).join('; '),
+  );
 });
 
 test('reprova se o escopo parar de expor codeql_rust ou a matriz perder rust', () => {

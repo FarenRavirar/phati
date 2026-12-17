@@ -62,12 +62,15 @@ def _migracao_restrita(linha):
     return all(token in tokens for token in exigidos) and not any(token in tokens for token in proibidos)
 
 
+GRANT_MIGRACAO_AO_DONO = re.compile(
+    r"SELECT\s+format\(\s*'GRANT\s+%I\s+TO\s+%I'\s*,\s*:usuario_migracao_sql\s*,\s*:'usuario_dono'\s*\)",
+    re.IGNORECASE,
+)
+
+
 def _migracao_concede_ao_dono(sql):
-    return (
-        re.search(r'\bGRANT\s+%I\s+TO\s+%I\b', sql, re.IGNORECASE) is not None
-        and ':usuario_migracao_sql' in sql
-        and ":'usuario_dono'" in sql
-    )
+    # O destinatário tem de estar no mesmo comando GRANT do remetente, não só em outra linha do arquivo.
+    return GRANT_MIGRACAO_AO_DONO.search(sql) is not None
 
 
 def _migracao_nao_mexe_em_papeis(sql):
@@ -223,6 +226,16 @@ def test_papel_migracao_sem_concessao_ao_dono_reprova():
     assert _migracao_concede_ao_dono("SELECT format('GRANT %I TO %I', :usuario_migracao_sql, :'usuario_dono') \\gexec")
     assert not _migracao_concede_ao_dono('SELECT 1;')
     assert not _migracao_concede_ao_dono("SELECT format('GRANT %I TO %I', :usuario_migracao_sql, :'usuario_app') \\gexec")
+
+
+def test_mutacao_do_destinatario_do_grant_no_arquivo_completo_reprova():
+    linha = "SELECT format('GRANT %I TO %I', :usuario_migracao_sql, :'usuario_dono') \\gexec"
+    assert linha in PAPEIS
+    mutado = PAPEIS.replace(
+        linha,
+        "SELECT format('GRANT %I TO %I', :usuario_migracao_sql, :'usuario_app') \\gexec",
+    )
+    assert not _migracao_concede_ao_dono(_sem_comentarios(mutado))
 
 
 def test_migracao_com_create_ou_alter_role_de_migracao_reprova():
