@@ -1,12 +1,43 @@
 mod common;
 
 use std::{process::Stdio, time::Duration};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-fn comando_web(url: &str, porta: u16) -> std::process::Command {
-    let mut comando = std::process::Command::new(env!("CARGO_BIN_EXE_web"));
+const PEDIDO_SAUDE: &[u8] = b"GET /saude HTTP/1.1\r\nHost: teste\r\nConnection: close\r\n\r\n";
+
+async fn consultar_saude<S>(conexao: &mut S) -> Result<Vec<u8>, String>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    conexao
+        .write_all(PEDIDO_SAUDE)
+        .await
+        .map_err(|erro| format!("falha ao escrever pedido /saude: {erro}"))?;
+    let mut bytes = Vec::new();
+    conexao
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|erro| format!("falha ao ler resposta /saude: {erro}"))?;
+    Ok(bytes)
+}
+
+async fn aguardar_resposta_saude(porta: u16) -> (bool, String, Option<String>) {
+    for _ in 0..120 {
+        if let Ok(mut conexao) = tokio::net::TcpStream::connect(("127.0.0.1", porta)).await {
+            return match consultar_saude(&mut conexao).await {
+                Ok(bytes) => (true, String::from_utf8_lossy(&bytes).into_owned(), None),
+                Err(erro) => (false, String::new(), Some(erro)),
+            };
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    (false, String::new(), None)
+}
+
+fn comando_web(url: &str, porta: u16) -> tokio::process::Command {
+    let mut comando = tokio::process::Command::new(env!("CARGO_BIN_EXE_web"));
     comando.env_clear();
-    common::preservar_perfil_std(&mut comando);
+    common::banco_apoio::preservar_perfil(&mut comando);
     comando
         .env("DATABASE_URL", url)
         .env("PHATI_PORTA", porta.to_string())
@@ -30,6 +61,7 @@ async fn binario_web_instala_log_sobe_serve_saude_e_encerra() {
     let verificacao = tokio::spawn(async move {
         let falha = comando_web(&url, porta)
             .output()
+            .await
             .expect("executa binário web");
         drop(ocupada);
 
@@ -37,24 +69,12 @@ async fn binario_web_instala_log_sobe_serve_saude_e_encerra() {
         comando.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut filho = comando.spawn().expect("sobe binário web");
 
-        let mut resposta = String::new();
-        let mut abriu = false;
-        for _ in 0..120 {
-            if let Ok(mut conexao) = tokio::net::TcpStream::connect(("127.0.0.1", porta)).await {
-                conexao
-                    .write_all(b"GET /saude HTTP/1.1\r\nHost: teste\r\nConnection: close\r\n\r\n")
-                    .await
-                    .unwrap();
-                let mut bytes = Vec::new();
-                conexao.read_to_end(&mut bytes).await.unwrap();
-                resposta = String::from_utf8_lossy(&bytes).into_owned();
-                abriu = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        let (abriu, resposta, erro_verificacao) = aguardar_resposta_saude(porta).await;
+        let _ = filho.kill().await;
+        let saida = filho.wait_with_output().await.expect("aguarda binário web");
+        if let Some(erro) = erro_verificacao {
+            panic!("{erro}");
         }
-        let _ = filho.kill();
-        let saida = filho.wait_with_output().expect("aguarda binário web");
         (falha, abriu, resposta, saida)
     });
     let resultado = verificacao.await;
@@ -87,4 +107,70 @@ async fn binario_web_instala_log_sobe_serve_saude_e_encerra() {
     );
     assert!(resposta.starts_with("HTTP/1.1 200"), "{resposta}");
     assert!(resposta.ends_with("ok"), "{resposta}");
+}
+
+struct FalhaIo {
+    falha_escrita: bool,
+}
+
+impl AsyncWrite for FalhaIo {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        if self.falha_escrita {
+            return std::task::Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "escrita sintetica",
+            )));
+        }
+        std::task::Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncRead for FalhaIo {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        _buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "leitura sintetica",
+        )))
+    }
+}
+
+#[tokio::test]
+async fn falhas_de_escrita_e_leitura_viram_erro_resultado_sem_panico() {
+    let mut escrita = FalhaIo {
+        falha_escrita: true,
+    };
+    let erro = consultar_saude(&mut escrita)
+        .await
+        .expect_err("falha de escrita deveria virar erro");
+    assert!(erro.contains("escrever"), "{erro}");
+
+    let mut leitura = FalhaIo {
+        falha_escrita: false,
+    };
+    let erro = consultar_saude(&mut leitura)
+        .await
+        .expect_err("falha de leitura deveria virar erro");
+    assert!(erro.contains("ler"), "{erro}");
 }

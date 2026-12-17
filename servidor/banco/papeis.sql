@@ -26,11 +26,12 @@ SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASS
 -- sem superuser e com BYPASSRLS (as funções leem sob FORCE RLS). Só o superusuário cria ou altera
 -- papéis; a migração Rust roda como dono (NOSUPERUSER/NOCREATEROLE).
 \set usuario_migracao phati_migracao
-SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER BYPASSRLS NOCREATEDB NOCREATEROLE', :'usuario_migracao')
-  WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'usuario_migracao') \gexec
-SELECT format('ALTER ROLE %I NOLOGIN NOSUPERUSER BYPASSRLS NOCREATEDB NOCREATEROLE', :'usuario_migracao') \gexec
+\set usuario_migracao_sql :'usuario_migracao'
+SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER BYPASSRLS NOCREATEDB NOCREATEROLE', :usuario_migracao_sql)
+  WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :usuario_migracao_sql) \gexec
+SELECT format('ALTER ROLE %I NOLOGIN NOSUPERUSER BYPASSRLS NOCREATEDB NOCREATEROLE', :usuario_migracao_sql) \gexec
 -- A adesão permite ao dono transferir a posse das tabelas/funções e preencher app.pessoa depois.
-SELECT format('GRANT %I TO %I', :'usuario_migracao', :'usuario_dono') \gexec
+SELECT format('GRANT %I TO %I', :usuario_migracao_sql, :'usuario_dono') \gexec
 -- Replicação lógica (spec 009 R15, decisão 10): papel só para a assinatura da troca de banco. REPLICATION permite o
 -- fluxo de replicação; sem ele o assinante não conecta. BYPASSRLS: a cópia inicial e o fluxo lógico leem todas as linhas;
 -- sem ele, as políticas de RLS (escopo, leitura_por_fazenda, propria) filtram o que vai ao destino, sem erro. Só o modo

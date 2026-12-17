@@ -23,9 +23,24 @@ pub fn chave_teste() -> ChaveCpf {
     ChaveCpf::de_texto(CHAVE_CPF_TESTE).expect("chave de teste canônica")
 }
 
+// Mesma chave em todos os chamadores (crates/banco e crates/web) para serializar a criação dos papéis.
+pub const CHAVE_LOCK_PROVISIONAMENTO: i64 = 0x5048_4154_4930_3138;
+
 // Papéis e atributos são provisionamento privilegiado (superusuário), fora da migração (papeis.sql).
+// O advisory lock fica no banco administrativo `postgres`: uma trava local em cada banco de teste não
+// serializaria processos que provisionam os mesmos papéis em bancos diferentes.
 pub async fn provisionar_papeis(pool: &PgPool) {
-    sqlx::raw_sql(
+    let base = std::env::var("PHATI_TEST_DATABASE_URL")
+        .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
+    let admin = banco::conectar(&url_com_banco(&base, "postgres"))
+        .await
+        .expect("conecta banco administrativo para serializar provisionamento");
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(CHAVE_LOCK_PROVISIONAMENTO)
+        .execute(&admin)
+        .await
+        .expect("adquire trava de provisionamento de papéis");
+    let resultado = sqlx::raw_sql(
         "DO $$ BEGIN
             IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'app') THEN
                 BEGIN
@@ -48,8 +63,14 @@ pub async fn provisionar_papeis(pool: &PgPool) {
         END $$;",
     )
     .execute(pool)
-    .await
-    .expect("provisiona papéis de teste");
+    .await;
+    let desbloqueio = sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(CHAVE_LOCK_PROVISIONAMENTO)
+        .execute(&admin)
+        .await;
+    admin.close().await;
+    resultado.expect("provisiona papéis de teste");
+    desbloqueio.expect("libera trava de provisionamento de papéis");
 }
 
 pub async fn criar_banco(base: &str, nome: &str) {

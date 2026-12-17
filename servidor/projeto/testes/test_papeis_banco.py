@@ -54,6 +54,26 @@ def _linha_da_migracao():
     return achadas[0]
 
 
+def _migracao_restrita(linha):
+    # Papel das migrações: NOLOGIN, NOSUPERUSER e BYPASSRLS, sem os atributos opostos.
+    tokens = _tokens(linha)
+    exigidos = ('NOLOGIN', 'NOSUPERUSER', 'BYPASSRLS')
+    proibidos = ('LOGIN', 'SUPERUSER', 'NOBYPASSRLS')
+    return all(token in tokens for token in exigidos) and not any(token in tokens for token in proibidos)
+
+
+def _migracao_concede_ao_dono(sql):
+    return (
+        re.search(r'\bGRANT\s+%I\s+TO\s+%I\b', sql, re.IGNORECASE) is not None
+        and ':usuario_migracao_sql' in sql
+        and ":'usuario_dono'" in sql
+    )
+
+
+def _migracao_nao_mexe_em_papeis(sql):
+    return re.search(r'\b(?:CREATE|ALTER)\s+ROLE\b', sql, re.IGNORECASE) is None
+
+
 def test_papeis_cria_replicador_com_replication_e_login():
     assert _pode_replicar(_linha_do_replicador())
 
@@ -126,25 +146,29 @@ def test_papeis_e_banco_sao_idempotentes():
 
 def test_papel_migracao_criado_sem_login_com_bypassrls_e_sem_superuser():
     linha = _linha_da_migracao()
-    tokens = _tokens(linha)
-    assert 'NOLOGIN' in tokens
-    assert 'NOSUPERUSER' in tokens
-    assert 'BYPASSRLS' in tokens
+    assert _migracao_restrita(linha)
     assert not _tem_senha_literal(_sem_comentarios(PAPEIS))
 
 
 def test_papel_migracao_tem_alter_idempotente_e_dono_recebe_adesao():
     sql = _sem_comentarios(PAPEIS)
     assert "ALTER ROLE %I NOLOGIN NOSUPERUSER BYPASSRLS NOCREATEDB NOCREATEROLE" in sql
-    assert "GRANT %I TO %I" in sql
-    assert ":'usuario_migracao', :'usuario_dono'" in sql
+    assert _migracao_concede_ao_dono(sql)
+
+
+def test_nome_do_papel_migracao_vem_de_variavel_psql_e_nao_repete_literal():
+    # Sonar: o literal `usuario_migracao` entre aspas repetia 4 vezes. Fica só no \set; o resto usa a variável pronta.
+    sql = _sem_comentarios(PAPEIS)
+    assert '\\set usuario_migracao phati_migracao' in PAPEIS
+    assert "\\set usuario_migracao_sql :'usuario_migracao'" in sql
+    assert sql.count("'usuario_migracao'") == 1
+    assert sql.count(':usuario_migracao_sql') >= 4
 
 
 def test_migracao_nao_cria_nem_altera_papeis():
     migracao = (Path(settings.DIRETORIO_BASE).parent / 'crates' / 'banco' / 'migrations' / '0001_base.sql').read_text(encoding='utf-8')
     sql = _sem_comentarios(migracao)
-    assert 'CREATE ROLE' not in sql
-    assert 'ALTER ROLE' not in sql
+    assert _migracao_nao_mexe_em_papeis(sql)
 
 
 def test_pg_hba_necessario_documentado_sem_ser_aplicado():
@@ -170,3 +194,26 @@ def test_papel_sem_bypassrls_reprova_a_checagem_do_replicador():
     # NOBYPASSRLS explícito, ou atributo ausente (o padrão do PostgreSQL): a leitura passaria pelas políticas de RLS.
     assert not _pode_ler_sob_rls('CREATE ROLE %I LOGIN REPLICATION NOBYPASSRLS PASSWORD %L')
     assert not _pode_ler_sob_rls('CREATE ROLE %I LOGIN REPLICATION NOSUPERUSER PASSWORD %L')
+
+
+def test_papel_migracao_sem_atributos_restritivos_reprova():
+    assert _migracao_restrita('CREATE ROLE %I NOLOGIN NOSUPERUSER BYPASSRLS NOCREATEDB NOCREATEROLE')
+    for ruim in [
+        'CREATE ROLE %I NOSUPERUSER BYPASSRLS',
+        'CREATE ROLE %I NOLOGIN BYPASSRLS',
+        'CREATE ROLE %I NOLOGIN NOSUPERUSER',
+        'CREATE ROLE %I LOGIN NOSUPERUSER BYPASSRLS',
+    ]:
+        assert not _migracao_restrita(ruim), ruim
+
+
+def test_papel_migracao_sem_concessao_ao_dono_reprova():
+    assert _migracao_concede_ao_dono("SELECT format('GRANT %I TO %I', :usuario_migracao_sql, :'usuario_dono') \\gexec")
+    assert not _migracao_concede_ao_dono('SELECT 1;')
+    assert not _migracao_concede_ao_dono("SELECT format('GRANT %I TO %I', :usuario_migracao_sql, :'usuario_app') \\gexec")
+
+
+def test_migracao_com_create_ou_alter_role_de_migracao_reprova():
+    assert _migracao_nao_mexe_em_papeis('SELECT 1;')
+    assert not _migracao_nao_mexe_em_papeis('CREATE ROLE phati_migracao NOLOGIN;')
+    assert not _migracao_nao_mexe_em_papeis('ALTER ROLE phati_migracao NOLOGIN;')

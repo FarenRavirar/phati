@@ -135,6 +135,29 @@ async fn conta_bloqueada_nao_autentica_nem_abre_sessao() {
         common::status_painel(&app, &cookie).await,
         StatusCode::SEE_OTHER
     );
+    if login.headers().contains_key(header::SET_COOKIE) {
+        let cookie_do_login = common::cookie_da(login.headers());
+        let resposta = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/painel")
+                    .header(header::COOKIE, &cookie_do_login)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resposta.status(), StatusCode::SEE_OTHER);
+        assert!(
+            resposta.headers()[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .starts_with("/entrar"),
+            "cookie do login recusado deveria redirecionar ao login: {:?}",
+            resposta.headers()[header::LOCATION]
+        );
+    }
     common::limpar(&base, &nome).await;
     pool.close().await;
 }

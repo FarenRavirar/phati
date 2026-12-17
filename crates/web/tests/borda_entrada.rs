@@ -64,12 +64,27 @@ async fn corpo_no_teto_e_aceito_e_um_byte_acima_e_recusado() {
     );
 
     let acima = format!("{no_teto}a");
+    assert_eq!(acima.len(), TETO + 1);
     let resposta = app
         .clone()
         .oneshot(pedido_form(&cookie, &token, &acima))
         .await
         .unwrap();
     assert_eq!(resposta.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    let resposta = app
+        .clone()
+        .oneshot(pedido_form_com_content_length(
+            &cookie, &token, &acima, TETO,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resposta.status(),
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "corpo real de {} bytes com Content-Length {TETO} deveria ser recusado",
+        acima.len()
+    );
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
@@ -298,13 +313,22 @@ async fn parametro_busca_valida_limites_e_sessao() {
 }
 
 fn pedido_form(cookie: &str, token: &str, corpo: &str) -> Request<Body> {
+    pedido_form_com_content_length(cookie, token, corpo, corpo.len())
+}
+
+fn pedido_form_com_content_length(
+    cookie: &str,
+    token: &str,
+    corpo: &str,
+    content_length: usize,
+) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri("/entrar")
         .header(header::ORIGIN, "https://exemplo.test")
         .header("x-csrf-token", token)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .header(header::CONTENT_LENGTH, corpo.len().to_string())
+        .header(header::CONTENT_LENGTH, content_length.to_string())
         .header(header::COOKIE, cookie)
         .body(Body::from(corpo.to_owned()))
         .unwrap()

@@ -285,29 +285,101 @@ fn achados_set_config(texto: &str) -> Vec<String> {
         .collect()
 }
 
-// `SET` é comando de sessão quando começa a instrução: no início da linha ou depois de `;` ou aspa.
-fn comeca_instrucao(bytes: &[u8], i: usize) -> bool {
-    let mut p = i;
-    while p > 0 && bytes[p - 1].is_ascii_whitespace() && bytes[p - 1] != b'\n' {
-        p -= 1;
-    }
-    if p == 0 || bytes[p - 1] == b'\n' {
-        return true;
-    }
-    let mut q = i;
-    while q > 0 && bytes[q - 1].is_ascii_whitespace() {
-        q -= 1;
-    }
-    q > 0 && matches!(bytes[q - 1], b';' | b'\'' | b'"' | b'`')
+fn inicio_da_linha(bytes: &[u8], i: usize) -> usize {
+    bytes[..i]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |p| p + 1)
 }
 
-// Nome logo depois de `SET`; `LOCAL` é o único escopo permitido.
+fn comentario_de_linha(linha: &[u8]) -> Option<usize> {
+    linha
+        .windows(2)
+        .position(|par| par[0] == b'-' && par[1] == b'-')
+}
+
+fn pular_comentarios_e_brancos(bytes: &[u8], mut j: usize) -> usize {
+    loop {
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j + 1 < bytes.len() && bytes[j] == b'-' && bytes[j + 1] == b'-' {
+            j += 2;
+            while j < bytes.len() && bytes[j] != b'\n' {
+                j += 1;
+            }
+            continue;
+        }
+        if j + 1 < bytes.len() && bytes[j] == b'/' && bytes[j + 1] == b'*' {
+            j += 2;
+            let mut nivel = 1usize;
+            while j < bytes.len() && nivel > 0 {
+                if j + 1 < bytes.len() && bytes[j] == b'/' && bytes[j + 1] == b'*' {
+                    nivel += 1;
+                    j += 2;
+                } else if j + 1 < bytes.len() && bytes[j] == b'*' && bytes[j + 1] == b'/' {
+                    nivel -= 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            continue;
+        }
+        return j;
+    }
+}
+
+// `SET` é comando de sessão quando começa a instrução: no início do texto ou depois de `;`, aspa ou `$`.
+// Quebra de linha entre tokens não basta (`UPDATE t\nSET x = 1` é cláusula do UPDATE); comentário de
+// linha antes do `SET` é pulado, e `SET` dentro de comentário de linha não é comando.
+fn comeca_instrucao(bytes: &[u8], i: usize) -> bool {
+    if comentario_de_linha(&bytes[inicio_da_linha(bytes, i)..i]).is_some() {
+        return false;
+    }
+    let mut fim = i;
+    loop {
+        let mut q = fim;
+        while q > 0 && bytes[q - 1].is_ascii_whitespace() {
+            q -= 1;
+        }
+        if q == 0 {
+            return true;
+        }
+        if matches!(bytes[q - 1], b';' | b'\'' | b'"' | b'`' | b'$') {
+            return true;
+        }
+        let inicio = inicio_da_linha(bytes, q);
+        if let Some(pos) = comentario_de_linha(&bytes[inicio..q]) {
+            fim = inicio + pos;
+            continue;
+        }
+        return false;
+    }
+}
+
+// Nome logo depois de `SET`; comentários de bloco e de linha são separadores e `LOCAL` é o único escopo permitido.
 fn alvo_do_set(texto: &str, apos_set: usize) -> Option<String> {
     let bytes = texto.as_bytes();
-    let inicio = pular_brancos(bytes, apos_set);
+    let inicio = pular_comentarios_e_brancos(bytes, apos_set);
     let fim = fim_de_identificador(bytes, inicio);
     let palavra = texto[inicio..fim].to_ascii_lowercase();
     (!palavra.is_empty() && palavra != "local").then(|| format!("SET {palavra}"))
+}
+
+fn comandos_set_no_inicio_da_linha(texto: &str) -> Vec<String> {
+    let baixo = texto.to_ascii_lowercase();
+    let baixo_bytes = baixo.as_bytes();
+    (0..baixo_bytes.len())
+        .filter(|&i| palavra_em(baixo_bytes, i, b"set"))
+        .filter(|&i| {
+            let inicio = inicio_da_linha(baixo_bytes, i);
+            baixo_bytes[inicio..i]
+                .iter()
+                .all(|b| b.is_ascii_whitespace())
+        })
+        .filter_map(|i| alvo_do_set(texto, i + "set".len()))
+        .collect()
 }
 
 fn comandos_set(texto: &str) -> Vec<String> {
@@ -400,8 +472,14 @@ fn achados_sql(texto: &str) -> Vec<String> {
     let mut achados = Vec::new();
     let mut mascara = texto.as_bytes().to_vec();
     for (inicio, fim) in cabecalhos_de_funcao(texto) {
+        let cabecalho = &texto[inicio..fim];
         achados.extend(
-            achados_em(&texto[inicio..fim])
+            achados_em(cabecalho)
+                .into_iter()
+                .filter(|achado| achado != "SET search_path"),
+        );
+        achados.extend(
+            comandos_set_no_inicio_da_linha(cabecalho)
                 .into_iter()
                 .filter(|achado| achado != "SET search_path"),
         );
@@ -539,6 +617,9 @@ fn definir_sem_local_e_barrado() {
         "SET app.empresas = '1'",
         "execute('SET SESSION app.empresas = 1')",
         "a; SET app.fazendas TO '1'",
+        "SET/* comentario */ app.empresas = 10;",
+        "SET -- comentario\napp.empresas = 10;",
+        "-- comentario\nSET app.empresas = '1'",
     ] {
         assert!(!comandos_set(texto).is_empty(), "deveria barrar: {texto}");
     }
@@ -547,6 +628,8 @@ fn definir_sem_local_e_barrado() {
 #[test]
 fn definir_local_passa() {
     assert!(comandos_set("SET LOCAL app.empresas = '1'").is_empty());
+    assert!(comandos_set("SET LOCAL /* comentario */ app.empresas = '1'").is_empty());
+    assert!(comandos_set("SET /* comentario */ LOCAL app.empresas = '1'").is_empty());
 }
 
 #[test]
@@ -556,6 +639,7 @@ fn atributo_de_funcao_e_update_no_meio_da_linha_passam() {
             .is_empty()
     );
     assert!(comandos_set("UPDATE fazenda SET nome = 'x'").is_empty());
+    assert!(comandos_set("UPDATE t\nSET x = 1").is_empty());
 }
 
 #[test]

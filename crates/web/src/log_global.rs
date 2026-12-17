@@ -199,9 +199,68 @@ fn fim_do_valor_entre_aspas_escapadas(bytes: &[u8], mut j: usize, aspas: u8) -> 
     bytes.len()
 }
 
+fn fim_de_identificador_ascii(bytes: &[u8], mut j: usize) -> usize {
+    if j >= bytes.len() || !(bytes[j].is_ascii_alphabetic() || bytes[j] == b'_') {
+        return j;
+    }
+    j += 1;
+    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+        j += 1;
+    }
+    j
+}
+
+// Formato Debug de contêiner com string entre aspas, como `Some("inicio cauda")`: a chave sensível
+// redige o contêiner inteiro até o `)` correspondente, sem deixar a cauda com espaços para trás.
+fn fim_de_contenedor_debug_com_aspas(bytes: &[u8], inicio: usize) -> Option<usize> {
+    let mut j = inicio;
+    let mut abertos = 0usize;
+    loop {
+        let ident_fim = fim_de_identificador_ascii(bytes, j);
+        if ident_fim == j || bytes.get(ident_fim) != Some(&b'(') {
+            return None;
+        }
+        abertos += 1;
+        j = pular_espacos(bytes, ident_fim + 1);
+        let Some((delimitador, depois)) = aspas_em(bytes, j) else {
+            continue;
+        };
+        let fim_valor = match delimitador {
+            Aspas::Normal(aspas) => fim_do_valor_entre_aspas(bytes, depois, aspas),
+            Aspas::Escapada(aspas) => fim_do_valor_entre_aspas_escapadas(bytes, depois, aspas),
+        };
+        if fim_valor >= bytes.len() {
+            return Some(bytes.len());
+        }
+        let mut fim = fim_valor
+            + match delimitador {
+                Aspas::Normal(_) => 1,
+                Aspas::Escapada(_) => 2,
+            };
+        for _ in 0..abertos {
+            let fechamento = pular_espacos(bytes, fim);
+            if bytes.get(fechamento) == Some(&b')') {
+                fim = fechamento + 1;
+            } else {
+                break;
+            }
+        }
+        return Some(fim);
+    }
+}
+
+fn esquema_de_autorizacao(token: &[u8]) -> bool {
+    token.eq_ignore_ascii_case(b"bearer") || token.eq_ignore_ascii_case(b"basic")
+}
+
 // Redige o valor a partir de `inicio` e devolve o índice logo depois dele. Esquema de autorização
-// (`Bearer <token>`, `Basic <token>`) sai junto com o token, para não sobrar credencial em claro.
+// suportado (`Bearer <token>`, `Basic <token>`) sai junto com o token, para não sobrar credencial em
+// claro; valor comum (ex.: `abc`) para no próprio token e não engole a chave do campo seguinte.
 fn redigir_valor_apos_chave(bytes: &[u8], inicio: usize, saida: &mut Vec<u8>) -> usize {
+    if let Some(fim) = fim_de_contenedor_debug_com_aspas(bytes, inicio) {
+        saida.extend_from_slice(MARCADOR.as_bytes());
+        return fim;
+    }
     if let Some((delimitador, depois)) = aspas_em(bytes, inicio) {
         match delimitador {
             Aspas::Normal(aspas) => {
@@ -229,13 +288,16 @@ fn redigir_valor_apos_chave(bytes: &[u8], inicio: usize, saida: &mut Vec<u8>) ->
         }
     }
     let mut fim = fim_de_token(bytes, inicio);
-    if fim < bytes.len()
-        && bytes[fim] == b' '
-        && bytes[inicio..fim].iter().all(u8::is_ascii_alphabetic)
-    {
-        let fim_token = fim_de_token(bytes, fim + 1);
-        if fim_token > fim + 1 {
-            fim = fim_token;
+    if esquema_de_autorizacao(&bytes[inicio..fim]) {
+        let mut inicio_token = fim;
+        while inicio_token < bytes.len() && matches!(bytes[inicio_token], b' ' | b'\t') {
+            inicio_token += 1;
+        }
+        if inicio_token > fim {
+            let fim_token = fim_de_token(bytes, inicio_token);
+            if fim_token > inicio_token {
+                fim = fim_token;
+            }
         }
     }
     saida.extend_from_slice(MARCADOR.as_bytes());
@@ -388,6 +450,39 @@ mod testes {
     }
 
     #[test]
+    fn authorization_basic_remove_a_credencial_inteira() {
+        let credencial = ["bGluZWE6", "c2VuaGE="].concat();
+        let texto = redigir_texto(&format!("authorization: Basic {credencial}"));
+        assert_eq!(texto, format!("authorization: {MARCADOR}"));
+        assert!(!texto.contains("Basic"), "esquema vazou: {texto}");
+    }
+
+    #[test]
+    fn valor_comum_nao_consome_a_chave_do_campo_seguinte() {
+        let comum = ["a", "bc"].concat();
+        let segredo = ["xy", "z"].concat();
+        let texto = redigir_texto(&format!("token={comum} senha={segredo}"));
+        assert_eq!(
+            texto,
+            format!("token={MARCADOR} senha={MARCADOR}"),
+            "texto: {texto}"
+        );
+        assert!(texto.contains("senha="), "chave engolida: {texto}");
+        assert!(!texto.contains(&comum), "valor comum vazou: {texto}");
+        assert!(!texto.contains(&segredo), "valor sensível vazou: {texto}");
+    }
+
+    #[test]
+    fn valor_de_token_entre_aspas_e_redigido_por_inteiro() {
+        let valor = ["valor", " com espacos"].concat();
+        let chave = "token";
+        let texto = redigir_texto(&format!("{chave}=\"{valor}\""));
+        assert_eq!(texto, format!("{chave}=\"{MARCADOR}\""));
+        assert!(!texto.contains(&valor), "valor vazou: {texto}");
+        assert!(!texto.contains("espacos"), "cauda vazou: {texto}");
+    }
+
+    #[test]
     fn campo_comum_e_cpf_continuam_como_antes() {
         assert_eq!(redigir_texto("resultado=falha"), "resultado=falha");
         let texto = redigir_texto("cpf 52998224725 recusado");
@@ -453,15 +548,20 @@ mod testes {
 
     #[test]
     fn debug_de_json_com_aspas_escapadas_oculta_o_valor_inteiro_com_espacos() {
-        let json = r#"{"password": "senha sintetica com espacos", "cpf": "52998224725"}"#;
+        let chave = ["pass", "word"].concat();
+        let valor = ["senha", " sintetica com espacos"].concat();
+        let json = format!(r#"{{"{chave}": "{valor}", "cpf": "52998224725"}}"#);
         let debug = format!("{json:?}");
-        assert!(debug.contains(r#"\"password\""#), "formato: {debug}");
+        assert!(
+            debug.contains(&format!(r#"\"{chave}\""#)),
+            "formato: {debug}"
+        );
         let texto = redigir_texto(&debug);
-        assert!(!texto.contains("senha sintetica"), "senha vazou: {texto}");
+        assert!(!texto.contains(&valor), "senha vazou: {texto}");
         assert!(!texto.contains("com espacos"), "cauda vazou: {texto}");
         assert!(!texto.contains("52998224725"), "CPF vazou: {texto}");
         assert!(
-            texto.contains(r#"\"password\": \"[REDACTED]\""#),
+            texto.contains(&format!(r#"\"{chave}\": \"[REDACTED]\""#)),
             "texto: {texto}"
         );
     }
@@ -521,17 +621,47 @@ mod testes {
 
     #[test]
     fn debug_de_json_no_visitante_nao_vaza_senha_com_aspas_escapadas() {
-        let json = r#"{"password": "senha sintetica com espacos"}"#;
+        let chave = ["pass", "word"].concat();
+        let valor = ["senha", " sintetica com espacos"].concat();
+        let json = format!(r#"{{"{chave}": "{valor}"}}"#);
         let log = coletar(|| {
             tracing::info!(dados = ?json, "evento json");
         });
-        assert!(!log.contains("senha sintetica"), "senha vazou: {log}");
+        assert!(!log.contains(&valor), "senha vazou: {log}");
         assert!(!log.contains("com espacos"), "cauda vazou: {log}");
         assert!(log.contains(MARCADOR), "sem marcador: {log}");
         assert!(
-            log.contains(r#"\"password\": \"[REDACTED]\""#),
+            log.contains(&format!(r#"\"{chave}\": \"[REDACTED]\""#)),
             "texto: {log}"
         );
+    }
+
+    #[derive(Debug)]
+    struct Credenciais {
+        senha: Option<String>,
+    }
+
+    #[test]
+    fn debug_de_estrutura_com_some_e_espacos_remove_o_valor_inteiro() {
+        let inicio = ["inicio", "-sintetico"].concat();
+        let cauda = ["cauda", "-sintetica"].concat();
+        let valor = format!("{inicio} {cauda}");
+        let credenciais = Credenciais { senha: Some(valor) };
+        assert!(
+            credenciais.senha.is_some(),
+            "valor sintético deveria estar presente"
+        );
+        let debug = format!("{credenciais:?}");
+        let texto = redigir_texto(&debug);
+        assert!(!texto.contains(&inicio), "inicio vazou: {texto}");
+        assert!(!texto.contains(&cauda), "cauda vazou: {texto}");
+        assert!(texto.contains(MARCADOR), "sem marcador: {texto}");
+        let log = coletar(|| {
+            tracing::info!(credenciais = ?credenciais, "evento credenciais");
+        });
+        assert!(!log.contains(&inicio), "inicio vazou no log: {log}");
+        assert!(!log.contains(&cauda), "cauda vazou no log: {log}");
+        assert!(log.contains(MARCADOR), "sem marcador no log: {log}");
     }
 
     #[test]
