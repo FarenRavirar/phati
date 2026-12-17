@@ -130,9 +130,9 @@ numpy==2.5.5 \
     #   rasterio
     #   shapely
     #   supermercado
-pmtiles==3.8.1 \
-    --hash=sha256:0f594a61b37fca039f06162428781f76a4233f5beea94444702f0dc41f20f007 \
-    --hash=sha256:718561bb21f8c7dd5464fdcc3b9ad0e7b1c917be60ddfdf9a5ab56b8c67f7bde
+pmtiles==3.8.2 \
+    --hash=sha256:0adce945de29ede94c551bb6498db20624759faba6cb4bfb3efbfc4dc66fdfce \
+    --hash=sha256:32248f65ac1bb19f1e03ed196b82aec3c296f29af04824a9158ab2479ebb59d7
     # via
     #   -r C:/Users/paulo/AppData/Local/Temp/claude/pins.in
     #   rio-pmtiles
