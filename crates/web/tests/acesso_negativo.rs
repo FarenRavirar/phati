@@ -287,3 +287,282 @@ async fn sessao_sintetica(pool: &sqlx::PgPool, entrada_em: OffsetDateTime) -> St
     session.save().await.unwrap();
     format!("phati_sessao={}", session.id().unwrap())
 }
+
+async fn pedir_com_cookie(
+    app: &Router,
+    cookie: Option<&str>,
+    metodo: &str,
+    uri: &str,
+) -> axum::response::Response {
+    let mut pedido = Request::builder().method(metodo).uri(uri);
+    if let Some(cookie) = cookie {
+        pedido = pedido.header(header::COOKIE, cookie);
+    }
+    app.clone()
+        .oneshot(pedido.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+// R5/R6/R10: camadas por URL direta, pessoa de outra empresa, pessoa sem `ver`, sem sessão e
+// escrita. Mutações que reprovam: remover `pode_na_transacao`/RLS (`fazenda_autorizada` ou
+// `SET LOCAL ROLE app`) faz o 404 virar 200; remover a checagem de sessão faz o 302 virar 200/404.
+#[tokio::test]
+async fn r5_r6_r10_camadas_negam_url_direta_outra_empresa_sem_ver_e_sem_sessao() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let rota = "/empresa/10/fazenda/20/camadas.geojson";
+    let cookie_admin = common::sessao_para(&pool, 30).await;
+    let inexistente = pedir_com_cookie(
+        &app,
+        Some(&cookie_admin),
+        "GET",
+        "/empresa/10/fazenda/999999/camadas.geojson",
+    )
+    .await;
+    assert_eq!(inexistente.status(), StatusCode::NOT_FOUND);
+    let corpo_inexistente = to_bytes(inexistente.into_body(), 1024).await.unwrap();
+    for (pessoa, requisito) in [
+        (36, "R10: pessoa de outra empresa por URL direta"),
+        (37, "R10: pessoa sem permissão ver na fazenda"),
+        (35, "R10: pessoa sem concessão"),
+    ] {
+        let cookie = common::sessao_para(&pool, pessoa).await;
+        let negado = pedir_com_cookie(&app, Some(&cookie), "GET", rota).await;
+        assert_eq!(negado.status(), StatusCode::NOT_FOUND, "{requisito}");
+        let corpo = to_bytes(negado.into_body(), 1024).await.unwrap();
+        assert_eq!(corpo, corpo_inexistente, "{requisito}");
+        assert!(!String::from_utf8_lossy(&corpo).contains("FeatureCollection"));
+    }
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn r5_r6_r10_camadas_recusam_escrita_download_e_sessao_ausente() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let rota = "/empresa/10/fazenda/20/camadas.geojson";
+    let cookie_admin = common::sessao_para(&pool, 30).await;
+    let cookie_outra = common::sessao_para(&pool, 36).await;
+    let propria = pedir_com_cookie(
+        &app,
+        Some(&cookie_outra),
+        "GET",
+        "/empresa/11/fazenda/22/camadas.geojson",
+    )
+    .await;
+    assert_eq!(
+        propria.status(),
+        StatusCode::OK,
+        "controle positivo da outra empresa"
+    );
+    let sem_sessao = pedir_com_cookie(&app, None, "GET", rota).await;
+    assert_eq!(
+        sem_sessao.status(),
+        StatusCode::FOUND,
+        "R6: sem sessão vai ao login"
+    );
+    assert_eq!(
+        sem_sessao.headers()[header::LOCATION],
+        "/entrar?aviso=sessao_expirada&proximo=/empresa/10/fazenda/20/camadas.geojson"
+    );
+    for metodo in ["POST", "PUT", "PATCH", "DELETE"] {
+        let escrita = pedir_com_cookie(&app, Some(&cookie_admin), metodo, rota).await;
+        assert_eq!(escrita.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let download = pedir_com_cookie(
+        &app,
+        Some(&cookie_admin),
+        "GET",
+        "/empresa/10/fazenda/20/camadas.geojson/download",
+    )
+    .await;
+    assert_eq!(
+        download.status(),
+        StatusCode::NOT_FOUND,
+        "R6: 020 sem rota de download"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// R5/R6/R10: tabela de atributos e atributo restrito/oculto negados sem concessão ou categoria;
+// oculto é igual a restrito (D200). Mutação que reprova: trocar `atributo_visivel` por `true`
+// (ou ignorar a categoria) faz o usuário sem categoria receber `segredo-restrito`/`segredo-oculto`.
+#[tokio::test]
+async fn r5_r10_tabela_e_atributos_restrito_oculto_seguem_perfil_e_categoria() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let rota = "/empresa/10/fazenda/20/camadas.geojson";
+    for (pessoa, esperado, requisito) in [
+        (
+            30,
+            true,
+            "R5/R10: Administrador sem categoria lê restrito e oculto",
+        ),
+        (
+            31,
+            true,
+            "R5/R10: Curador sem categoria lê restrito e oculto",
+        ),
+        (
+            32,
+            true,
+            "R5/R10: Técnico com categoria lê restrito e oculto",
+        ),
+        (
+            34,
+            true,
+            "R5/R10: Usuário com categoria lê restrito e oculto",
+        ),
+        (
+            33,
+            false,
+            "R5/R10: Usuário sem categoria não lê restrito nem oculto",
+        ),
+    ] {
+        let cookie = common::sessao_para(&pool, pessoa).await;
+        let resposta = pedir_com_cookie(&app, Some(&cookie), "GET", rota).await;
+        assert_eq!(resposta.status(), StatusCode::OK, "{requisito}");
+        let corpo = to_bytes(resposta.into_body(), 512 * 1024).await.unwrap();
+        let texto = String::from_utf8(corpo.to_vec()).unwrap();
+        assert!(texto.contains("argila"), "{requisito}: atributo comum");
+        assert_eq!(
+            texto.contains("segredo-restrito"),
+            esperado,
+            "{requisito}: restrito"
+        );
+        assert_eq!(
+            texto.contains("segredo-oculto"),
+            esperado,
+            "{requisito}: oculto igual a restrito (D200)"
+        );
+    }
+    let sem_concessao = common::sessao_para(&pool, 35).await;
+    let negado = pedir_com_cookie(&app, Some(&sem_concessao), "GET", rota).await;
+    assert_eq!(
+        negado.status(),
+        StatusCode::NOT_FOUND,
+        "R5/R10: sem concessão não recebe a tabela"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// R14/R6: contexto de acesso ausente no banco (papel app sem contexto e segredo errado) devolve
+// zero linhas nas tabelas novas e nega a rota com o mesmo 404. Mutação que reprova: retirar
+// `SET LOCAL ROLE app`/`app.contexto_valido()` da transação deixa a rota/consulta abrir linhas.
+#[tokio::test]
+async fn r14_contexto_ausente_nega_camadas_e_devolve_zero_no_banco() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let cookie = common::sessao_para(&pool, 30).await;
+    let rota = "/empresa/10/fazenda/20/camadas.geojson";
+    let inexistente = pedir_com_cookie(
+        &app_negado(&pool, &common::banco_apoio::segredo(&pool).await).await,
+        Some(&cookie),
+        "GET",
+        "/empresa/10/fazenda/999999/camadas.geojson",
+    )
+    .await;
+    let corpo_inexistente = to_bytes(inexistente.into_body(), 1024).await.unwrap();
+    let mut segredo_errado = common::banco_apoio::segredo(&pool).await;
+    segredo_errado[0] ^= 0xff;
+    let app = app_negado(&pool, &segredo_errado).await;
+    let negado = pedir_com_cookie(&app, Some(&cookie), "GET", rota).await;
+    assert_eq!(
+        negado.status(),
+        StatusCode::NOT_FOUND,
+        "R14: contexto inválido nega"
+    );
+    assert_eq!(
+        to_bytes(negado.into_body(), 1024).await.unwrap(),
+        corpo_inexistente
+    );
+
+    let consultas = [
+        "SELECT count(*) FROM app.camada",
+        "SELECT count(*) FROM app.feicao",
+        "SELECT count(*) FROM app.valor_atributo",
+        "SELECT count(*) FROM app.alerta_estudo",
+    ];
+    for sql in consultas {
+        let dono: i64 = sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap();
+        assert!(dono > 0, "controle positivo do dono: {sql}");
+    }
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    for sql in consultas {
+        let total: i64 = sqlx::query_scalar(sql).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(total, 0, "R14: papel app sem contexto viu {sql}");
+    }
+    let valido: bool = sqlx::query_scalar("SELECT app.contexto_valido()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert!(!valido);
+    tx.rollback().await.unwrap();
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+async fn app_negado(pool: &sqlx::PgPool, segredo: &[u8]) -> Router {
+    web::roteador_com_segredo(
+        pool.clone(),
+        common::chave_teste(),
+        "https://exemplo.test",
+        false,
+        segredo.to_vec(),
+    )
+}
+
+// R6/R10, referência única 027 R13 (D156/D167): alerta de leitura aparece para todos com acesso;
+// detalhe técnico só para quem enviou. Mutação que reprova: retirar `alerta_visivel` (ou ignorar
+// `autor_envio_pessoa_id`) faz o Administrador/Curador ver `Detalhe tecnico sintetico`.
+#[tokio::test]
+async fn r6_r10_alerta_de_detalhe_tecnico_so_aparece_para_quem_enviou() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let rota = "/empresa/10/fazenda/20/camadas.geojson";
+    let cookie_admin = common::sessao_para(&pool, 30).await;
+    let cookie_curador = common::sessao_para(&pool, 31).await;
+    let cookie_usuario = common::sessao_para(&pool, 33).await; // autora do detalhe técnico
+    for (cookie, requisito) in [
+        (
+            &cookie_admin,
+            "R10/027 R13: Administrador não vê detalhe técnico alheio",
+        ),
+        (
+            &cookie_curador,
+            "R10/027 R13: Curador não vê detalhe técnico alheio",
+        ),
+    ] {
+        let resposta = pedir_com_cookie(&app, Some(cookie), "GET", rota).await;
+        assert_eq!(resposta.status(), StatusCode::OK);
+        let texto = String::from_utf8(
+            to_bytes(resposta.into_body(), 512 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(texto.contains("Lacuna sintetica de leitura"), "{requisito}");
+        assert!(!texto.contains("Detalhe tecnico sintetico"), "{requisito}");
+    }
+    let resposta = pedir_com_cookie(&app, Some(&cookie_usuario), "GET", rota).await;
+    assert_eq!(resposta.status(), StatusCode::OK);
+    let texto = String::from_utf8(
+        to_bytes(resposta.into_body(), 512 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(texto.contains("Lacuna sintetica de leitura"));
+    assert!(texto.contains("Detalhe tecnico sintetico"));
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

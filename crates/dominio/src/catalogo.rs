@@ -1,0 +1,288 @@
+//! Regras puras do catálogo mínimo, atributos e alertas (spec 020, R5/R6/R8/R10; 027 R10/R13).
+
+pub const SEM_INFORMACAO: &str = "Sem informação";
+pub const SEM_DADOS: &str = "Sem dados";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErroOrigem {
+    OrigemDesconhecida,
+    EstimativaSemMetodo,
+}
+
+/// Rótulo de origem exibido na ficha; derivado nunca se rotula como medição (D158, R8).
+pub fn rotulo_origem(origem: &str) -> Option<&'static str> {
+    match origem {
+        "medicao" => Some("Medição de campo"),
+        "estimativa" => Some("Estimativa"),
+        _ => None,
+    }
+}
+
+/// Valida a origem e exige método em estimativa (AGENTS.md §Código; `ficha.py:41-42`).
+pub fn validar_origem_metodo(
+    origem: &str,
+    metodo: Option<&str>,
+) -> Result<&'static str, ErroOrigem> {
+    let rotulo = rotulo_origem(origem).ok_or(ErroOrigem::OrigemDesconhecida)?;
+    if origem == "estimativa" && !metodo.is_some_and(|texto| !texto.trim().is_empty()) {
+        return Err(ErroOrigem::EstimativaSemMetodo);
+    }
+    Ok(rotulo)
+}
+
+/// R8: "Estimativa" exige unidade, fonte, data e método presentes; sem eles o rótulo vira
+/// ausência ("Sem informação"), nunca "Medição de campo" (plan.md §"Raster, tiles e buscas").
+pub fn origem_para_exibicao(
+    origem: &str,
+    metodo: Option<&str>,
+    unidade: Option<&str>,
+    fonte: Option<&str>,
+    data: Option<&str>,
+) -> Result<&'static str, ErroOrigem> {
+    let rotulo = validar_origem_metodo(origem, metodo)?;
+    if origem == "estimativa"
+        && [metodo, unidade, fonte, data]
+            .iter()
+            .any(|campo| !campo.is_some_and(|texto| !texto.trim().is_empty()))
+    {
+        return Ok(SEM_INFORMACAO);
+    }
+    Ok(rotulo)
+}
+
+pub fn texto_ou_ausente(valor: Option<&str>) -> String {
+    match valor.map(str::trim) {
+        Some(texto) if !texto.is_empty() => texto.to_owned(),
+        _ => SEM_INFORMACAO.to_owned(),
+    }
+}
+
+/// Item ausente em lista/indicador nunca vira zero (R5, R16; D102 A4).
+pub fn valor_ou_sem_dados(valor: Option<&str>) -> String {
+    match valor {
+        Some(texto) if !texto.is_empty() => texto.to_owned(),
+        _ => SEM_DADOS.to_owned(),
+    }
+}
+
+pub fn valor_exibido(valor: Option<&str>, unidade: Option<&str>) -> String {
+    let Some(valor) = valor.filter(|texto| !texto.is_empty()) else {
+        return SEM_INFORMACAO.to_owned();
+    };
+    match unidade.filter(|texto| !texto.is_empty()) {
+        Some(unidade) => format!("{valor} {unidade}"),
+        None => valor.to_owned(),
+    }
+}
+
+pub fn situacao_exibida(situacao: Option<&str>) -> String {
+    let Some(situacao) = situacao.filter(|texto| !texto.trim().is_empty()) else {
+        return SEM_INFORMACAO.to_owned();
+    };
+    let mut caracteres = situacao.trim().chars();
+    let Some(primeiro) = caracteres.next() else {
+        return SEM_INFORMACAO.to_owned();
+    };
+    let resto: String = caracteres.flat_map(char::to_lowercase).collect();
+    format!("{}{resto}", primeiro.to_uppercase())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PerfilBase {
+    Administrador,
+    Curador,
+    Tecnico,
+    Usuario,
+}
+
+impl PerfilBase {
+    pub fn de_texto(texto: &str) -> Option<Self> {
+        match texto {
+            "administrador" => Some(Self::Administrador),
+            "curador" => Some(Self::Curador),
+            "tecnico" => Some(Self::Tecnico),
+            "usuario" => Some(Self::Usuario),
+            _ => None,
+        }
+    }
+
+    pub fn prioridade(self) -> u8 {
+        match self {
+            Self::Usuario => 1,
+            Self::Tecnico => 2,
+            Self::Curador => 3,
+            Self::Administrador => 4,
+        }
+    }
+
+    pub fn le_restrito_sempre(self) -> bool {
+        matches!(self, Self::Administrador | Self::Curador)
+    }
+}
+
+/// Regra única do atributo restrito/oculto (027 R10, D158, D187, D200): oculto é igual a restrito.
+/// Administrador e Curador leem sempre; Técnico e Usuário só com a categoria efetiva do atributo.
+/// Perfil desconhecido ou categoria exigida ausente nega por padrão.
+pub fn atributo_visivel(
+    perfil: PerfilBase,
+    categorias: &[String],
+    restrito: bool,
+    oculto: bool,
+    categoria_exigida: Option<&str>,
+) -> bool {
+    if !restrito && !oculto {
+        return true;
+    }
+    if perfil.le_restrito_sempre() {
+        return true;
+    }
+    match categoria_exigida.filter(|texto| !texto.is_empty()) {
+        Some(categoria) => categorias.iter().any(|efetiva| efetiva == categoria),
+        None => false,
+    }
+}
+
+/// Regra única de visibilidade do alerta (027 R13, D156, D167): leitura para quem tem acesso ao
+/// estudo; detalhe técnico só para quem enviou. Valor desconhecido nega por padrão.
+pub fn alerta_visivel(visibilidade: &str, autor_envio_pessoa_id: i64, pessoa_id: i64) -> bool {
+    match visibilidade {
+        "leitura" => true,
+        "detalhe_tecnico" => autor_envio_pessoa_id == pessoa_id,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn estimativa_exige_metodo_e_rotulo_nunca_vira_medicao() {
+        assert_eq!(
+            validar_origem_metodo("medicao", None),
+            Ok("Medição de campo")
+        );
+        assert_eq!(
+            validar_origem_metodo("estimativa", Some("Interpolação sintética")),
+            Ok("Estimativa")
+        );
+        for metodo in [None, Some(""), Some("   ")] {
+            assert_eq!(
+                validar_origem_metodo("estimativa", metodo),
+                Err(ErroOrigem::EstimativaSemMetodo)
+            );
+        }
+        assert_eq!(
+            validar_origem_metodo("campo", Some("x")),
+            Err(ErroOrigem::OrigemDesconhecida)
+        );
+    }
+
+    #[test]
+    fn estimativa_sem_os_quatro_campos_de_rastreabilidade_vira_ausencia() {
+        assert_eq!(
+            origem_para_exibicao(
+                "estimativa",
+                Some("Interpolação"),
+                Some("%"),
+                Some("Fonte"),
+                Some("15/01/2026")
+            ),
+            Ok("Estimativa")
+        );
+        assert_eq!(
+            origem_para_exibicao("medicao", None, None, None, None),
+            Ok("Medição de campo")
+        );
+        for (metodo, unidade, fonte, data) in [
+            (
+                Some("Interpolação"),
+                None,
+                Some("Fonte"),
+                Some("15/01/2026"),
+            ),
+            (
+                Some("Interpolação"),
+                Some("%"),
+                Some("   "),
+                Some("15/01/2026"),
+            ),
+            (Some("Interpolação"), Some("%"), Some("Fonte"), None),
+        ] {
+            assert_eq!(
+                origem_para_exibicao("estimativa", metodo, unidade, fonte, data),
+                Ok(SEM_INFORMACAO),
+                "estimativa incompleta não pode receber rótulo Estimativa"
+            );
+        }
+        assert_eq!(
+            origem_para_exibicao(
+                "estimativa",
+                None,
+                Some("%"),
+                Some("Fonte"),
+                Some("15/01/2026")
+            ),
+            Err(ErroOrigem::EstimativaSemMetodo)
+        );
+    }
+
+    #[test]
+    fn ausente_nao_vira_zero_em_ficha_e_indicador() {
+        assert_eq!(valor_exibido(None, Some("ha")), "Sem informação");
+        assert_eq!(valor_exibido(Some(""), Some("ha")), "Sem informação");
+        assert_eq!(valor_exibido(Some("0"), Some("ha")), "0 ha");
+        assert_eq!(valor_ou_sem_dados(None), "Sem dados");
+        assert_eq!(valor_ou_sem_dados(Some("0")), "0");
+        assert_eq!(situacao_exibida(Some("em análise")), "Em análise");
+        assert_eq!(situacao_exibida(None), "Sem informação");
+    }
+
+    #[test]
+    fn atributo_restrito_e_oculto_tem_a_mesma_regra_por_perfil_e_categoria() {
+        let com_categoria = vec!["pesquisa".to_owned()];
+        let sem_categoria: Vec<String> = Vec::new();
+        for (perfil, categorias, esperado) in [
+            (PerfilBase::Administrador, &sem_categoria, true),
+            (PerfilBase::Curador, &sem_categoria, true),
+            (PerfilBase::Tecnico, &com_categoria, true),
+            (PerfilBase::Usuario, &com_categoria, true),
+            (PerfilBase::Tecnico, &sem_categoria, false),
+            (PerfilBase::Usuario, &sem_categoria, false),
+        ] {
+            assert_eq!(
+                atributo_visivel(perfil, categorias, true, false, Some("pesquisa")),
+                esperado,
+                "restrito {perfil:?}"
+            );
+            assert_eq!(
+                atributo_visivel(perfil, categorias, false, true, Some("pesquisa")),
+                esperado,
+                "oculto {perfil:?}"
+            );
+            assert!(atributo_visivel(perfil, categorias, false, false, None));
+        }
+        assert!(!atributo_visivel(
+            PerfilBase::Tecnico,
+            &com_categoria,
+            true,
+            false,
+            None
+        ));
+        assert!(!atributo_visivel(
+            PerfilBase::Tecnico,
+            &com_categoria,
+            true,
+            false,
+            Some("outra")
+        ));
+    }
+
+    #[test]
+    fn visibilidade_de_alerta_e_unica_para_leitura_e_detalhe_tecnico() {
+        assert!(alerta_visivel("leitura", 7, 9));
+        assert!(alerta_visivel("detalhe_tecnico", 7, 7));
+        assert!(!alerta_visivel("detalhe_tecnico", 7, 9));
+        assert!(!alerta_visivel("desconhecida", 7, 7));
+    }
+}

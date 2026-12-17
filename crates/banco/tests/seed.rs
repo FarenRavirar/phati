@@ -27,7 +27,7 @@ async fn verificar_seed(url: String) {
     let contagens: (i64, i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM app.empresa), (SELECT count(*) FROM app.fazenda), (SELECT count(*) FROM app.feicao), (SELECT count(*) FROM app.valor_atributo)",
     ).fetch_one(&pool).await.unwrap();
-    assert_eq!(contagens, (1, 2, 2, 3));
+    assert_eq!(contagens, (1, 2, 4, 6));
     // Sequências avançadas após os INSERTs com id explícito: insert sem id não colide com o seed.
     sqlx::query("INSERT INTO app.empresa (nome) VALUES ('Empresa depois do seed')")
         .execute(&pool)

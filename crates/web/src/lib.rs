@@ -1,3 +1,4 @@
+pub mod catalogo;
 pub mod log_global;
 pub mod login;
 
@@ -24,7 +25,7 @@ use tower_sessions::{
 };
 use tower_sessions_sqlx_store::PostgresStore;
 
-const SESSAO_PESSOA: &str = "pessoa_id";
+pub(crate) const SESSAO_PESSOA: &str = "pessoa_id";
 const SESSAO_ENTRADA: &str = "entrada_em";
 const LIMITE_CORPO: u64 = 64 * 1024;
 // Busca de 100 caracteres escapada em percent-encoding cabe em 1200 bytes; 2048 cobre o path_and_query apoiado.
@@ -55,6 +56,7 @@ pub struct EstadoWeb {
     pub chave_cpf: ChaveCpf,
     pub origem_publica: String,
     pub confiar_proxy: bool,
+    pub segredo_rls: Vec<u8>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,17 +124,47 @@ impl SessionStore for ArmazemSessao {
     }
 }
 
+fn segredo_rls_do_ambiente_com(
+    ler: impl FnOnce(&str) -> Result<String, std::env::VarError>,
+) -> Vec<u8> {
+    ler(banco::VARIAVEL_SEGREDO_RLS)
+        .ok()
+        .and_then(|texto| banco::segredo_rls_de_texto(&texto))
+        .unwrap_or_default()
+}
+
+fn segredo_rls_do_ambiente() -> Vec<u8> {
+    segredo_rls_do_ambiente_com(|nome| std::env::var(nome))
+}
+
 pub fn roteador(
     pool: PgPool,
     chave_cpf: ChaveCpf,
     origem_publica: impl Into<String>,
     confiar_proxy: bool,
 ) -> Router {
+    roteador_com_segredo(
+        pool,
+        chave_cpf,
+        origem_publica,
+        confiar_proxy,
+        segredo_rls_do_ambiente(),
+    )
+}
+
+pub fn roteador_com_segredo(
+    pool: PgPool,
+    chave_cpf: ChaveCpf,
+    origem_publica: impl Into<String>,
+    confiar_proxy: bool,
+    segredo_rls: Vec<u8>,
+) -> Router {
     let estado = EstadoWeb {
         pool,
         chave_cpf,
         origem_publica: origem_publica.into(),
         confiar_proxy,
+        segredo_rls,
     };
     let store = ArmazemSessao::new(estado.pool.clone());
     let sessoes = SessionManagerLayer::new(store)
@@ -149,6 +181,19 @@ pub fn roteador(
         .route("/entrar", get(entrar).post(entrar_post))
         .route("/painel", get(painel))
         .route("/sair", post(sair))
+        .route("/fazendas", get(catalogo::listar_fazendas))
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/catalogo",
+            get(catalogo::catalogo_da_fazenda),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/arvore",
+            get(catalogo::arvore_de_subareas),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/camadas.geojson",
+            get(catalogo::camadas_geojson),
+        )
         .with_state(estado.clone())
         .layer(middleware::from_fn_with_state(estado.clone(), cabecalhos))
         .layer(middleware::from_fn_with_state(estado, proteger_mutacao))
@@ -349,7 +394,7 @@ async fn sair(session: Session) -> Response {
     Redirect::to("/entrar").into_response()
 }
 
-async fn sessao_valida(session: &Session) -> bool {
+pub(crate) async fn sessao_valida(session: &Session) -> bool {
     let Ok(Some(pessoa_id)) = session.get::<i64>(SESSAO_PESSOA).await else {
         return false;
     };
@@ -386,7 +431,7 @@ fn destino_interna(destino: &str) -> String {
     }
 }
 
-fn percent_encode(valor: &str) -> String {
+pub(crate) fn percent_encode(valor: &str) -> String {
     valor
         .bytes()
         .flat_map(|byte| match byte {
@@ -420,6 +465,30 @@ fn html_atributo(valor: &str) -> String {
         .collect()
 }
 
+fn resposta_login(uri: &axum::http::Uri) -> Response {
+    let destino = uri
+        .path_and_query()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "/".to_owned());
+    let mut resposta = StatusCode::FOUND.into_response();
+    let local = format!(
+        "/entrar?aviso=sessao_expirada&proximo={}",
+        percent_encode(&destino)
+    );
+    if let Ok(valor) = HeaderValue::from_str(&local) {
+        resposta.headers_mut().insert(header::LOCATION, valor);
+    }
+    resposta
+}
+
+fn rota_somente_leitura(caminho: &str) -> bool {
+    caminho == "/fazendas"
+        || (caminho.starts_with("/empresa/")
+            && (caminho.ends_with("/catalogo")
+                || caminho.ends_with("/arvore")
+                || caminho.ends_with("/camadas.geojson")))
+}
+
 async fn proteger_mutacao(
     State(estado): State<EstadoWeb>,
     session: Session,
@@ -429,7 +498,8 @@ async fn proteger_mutacao(
     if matches!(
         request.method(),
         &Method::POST | &Method::PUT | &Method::PATCH | &Method::DELETE
-    ) {
+    ) && !rota_somente_leitura(request.uri().path())
+    {
         let Some(comprimento) = request.headers().get(header::CONTENT_LENGTH) else {
             return StatusCode::LENGTH_REQUIRED.into_response();
         };
@@ -534,6 +604,21 @@ async fn cabecalhos(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segredo_rls_do_ambiente_aceita_so_valor_canonico() {
+        let ausente = segredo_rls_do_ambiente_com(|_| Err(std::env::VarError::NotPresent));
+        assert!(ausente.is_empty());
+        let vazio = segredo_rls_do_ambiente_com(|_| Ok(String::new()));
+        assert!(vazio.is_empty());
+        let invalido = segredo_rls_do_ambiente_com(|_| Ok("curto".to_owned()));
+        assert!(invalido.is_empty());
+        let valido = segredo_rls_do_ambiente_com(|nome| {
+            assert_eq!(nome, banco::VARIAVEL_SEGREDO_RLS);
+            Ok("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned())
+        });
+        assert_eq!(valido, vec![0u8; 32]);
+    }
 
     #[test]
     fn teto_absoluto_recusa_doze_horas_e_um_segundo() {
