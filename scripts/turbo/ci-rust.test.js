@@ -13,6 +13,7 @@ const FERRAMENTAS = path.join(RAIZ, 'ferramentas-rust.toml');
 const AUDIT = path.join(RAIZ, '.cargo', 'audit.toml');
 const DENY = path.join(RAIZ, 'deny.toml');
 const CLIPPY = path.join(RAIZ, 'clippy.toml');
+const { problemasPassosSeguranca, mutarPassosSeguranca } = require('../passos-ci.js');
 
 // Comandos que o job rust tem de rodar, na ordem em que aparecem no job.
 const PASSOS_OBRIGATORIOS = [
@@ -35,57 +36,6 @@ function trechoDoJob(texto, nome) {
   if (inicio === -1) return null;
   const proximo = texto.slice(inicio + 1).search(/\n {2}[a-z-]+:\n/);
   return proximo === -1 ? texto.slice(inicio) : texto.slice(inicio, inicio + 1 + proximo);
-}
-
-// Bloco de um passo do workflow: da linha `- name: <nome>` até o próximo item no mesmo recuo ou menos.
-function blocoDoPasso(texto, nome) {
-  const linhas = texto.split(/\r?\n/);
-  const inicio = linhas.findIndex((linha) => linha.trim() === `- name: ${nome}`);
-  if (inicio === -1) return null;
-  const indentacao = linhas[inicio].match(/^(\s*)/)[1].length;
-  let fim = linhas.length;
-  for (let i = inicio + 1; i < linhas.length; i += 1) {
-    if (linhas[i].trim() === '') continue;
-    const recuo = linhas[i].match(/^(\s*)/)[1].length;
-    if (recuo <= indentacao) {
-      fim = i;
-      break;
-    }
-  }
-  return linhas.slice(inicio, fim).join('\n');
-}
-
-function condicaoEhFalsa(valor) {
-  let expressao = valor.trim().replace(/\s+#.*$/, '').trim();
-  expressao = expressao.replace(/^['"]|['"]$/g, '').trim();
-  const dentro = /^\$\{\{([\s\S]*)\}\}$/.exec(expressao);
-  if (dentro) expressao = dentro[1].trim();
-  expressao = expressao.replace(/^\((.*)\)$/, '$1').trim();
-  return /^(?:false|0)$/i.test(expressao) || /^!\s*true$/i.test(expressao);
-}
-
-function passoDesabilitado(passo) {
-  const condicao = /^\s*if:\s*(.+)$/m.exec(passo);
-  return Boolean(condicao && condicaoEhFalsa(condicao[1]));
-}
-
-function problemasPassosSeguranca(texto) {
-  const problemas = [];
-  const passos = [
-    { nome: 'Licenças, origens e advisories (cargo deny)', comando: 'cargo deny check' },
-    { nome: 'Vulnerabilidades (cargo audit)', comando: 'cargo audit' },
-  ];
-  for (const { nome, comando } of passos) {
-    const bloco = blocoDoPasso(texto, nome);
-    if (!bloco) {
-      problemas.push(`passo ausente: ${nome}`);
-      continue;
-    }
-    const run = new RegExp(`^\\s*run:\\s*${comando.replace(/ /g, '\\s+')}\\s*$`, 'm');
-    if (!run.test(bloco)) problemas.push(`passo sem run: ${nome}`);
-    if (passoDesabilitado(bloco)) problemas.push(`passo desabilitado por if: ${nome}`);
-  }
-  return problemas;
 }
 
 // Confere a ordem: cada comando aparece e depois do anterior. Devolve o primeiro que falta ou sai fora de ordem, ou null.
@@ -189,25 +139,12 @@ test('ci: o job rust roda todos os passos obrigatórios, na ordem', () => {
 test('ci: cargo deny e cargo audit ficam habilitados, sem if que desabilite', () => {
   assert.deepEqual(problemasPassosSeguranca(TEXTO), []);
 
-  const mutado = TEXTO
-    .replace(
-      '      - name: Licenças, origens e advisories (cargo deny)\n        run: cargo deny check',
-      '      - name: Licenças, origens e advisories (cargo deny)\n        if: ${{ false }}\n        run: cargo deny check',
-    )
-    .replace(
-      '      - name: Vulnerabilidades (cargo audit)\n        run: cargo audit',
-      '      - name: Vulnerabilidades (cargo audit)\n        if: ${{ false }}\n        run: cargo audit',
-    );
+  const mutado = mutarPassosSeguranca(TEXTO);
   assert.notEqual(mutado, TEXTO, 'mutação com if falso não aplicou');
-  const problemas = problemasPassosSeguranca(mutado);
-  assert.ok(
-    problemas.some((problema) => problema.includes('cargo deny')),
-    `cargo deny desabilitado não foi rejeitado: ${JSON.stringify(problemas)}`,
-  );
-  assert.ok(
-    problemas.some((problema) => problema.includes('cargo audit')),
-    `cargo audit desabilitado não foi rejeitado: ${JSON.stringify(problemas)}`,
-  );
+  assert.deepEqual(problemasPassosSeguranca(mutado), [
+    'passo desabilitado por if: Licenças, origens e advisories (cargo deny)',
+    'passo desabilitado por if: Vulnerabilidades (cargo audit)',
+  ]);
 });
 
 test('ci: a checagem acusa passo removido do job rust (caminho infeliz)', () => {

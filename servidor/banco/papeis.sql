@@ -50,6 +50,10 @@ SELECT format('CREATE DATABASE %I OWNER %I', :'nome_banco', :'usuario_dono')
 -- variável (medido em 2026-11-23, PostgreSQL 18 no contêiner descartável). `ALTER DEFAULT PRIVILEGES FOR ROLE dono` cobre
 -- tabelas que as migrações do dono criarem depois; o GRANT cobre as tabelas que já existem (banco homologação).
 \connect :"nome_banco"
+-- Extensões são provisionamento privilegiado (superusuário), como os papéis: a migração roda como dono
+-- NOSUPERUSER/NOCREATEROLE e só usa CREATE EXTENSION IF NOT EXISTS. Provisiona todas as extensões da 0001_base.sql.
+CREATE EXTENSION IF NOT EXISTS postgis;
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
 \if :tem_senha_replicador
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO :"usuario_replicador";
 ALTER DEFAULT PRIVILEGES FOR ROLE :"usuario_dono" IN SCHEMA public GRANT SELECT ON TABLES TO :"usuario_replicador";

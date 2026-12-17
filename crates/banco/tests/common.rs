@@ -8,9 +8,7 @@ pub const CHAVE_CPF_TESTE: &str = "Y2hhdmUtZGUtdGVzdGUtY2ktMzItYnl0ZXMtLS0tLS0="
 
 // Cobertura do subprocesso instrumentado: `env_clear` não pode apagar o perfil do cargo-llvm-cov.
 pub fn preservar_perfil(comando: &mut tokio::process::Command) {
-    if let Ok(valor) = std::env::var("LLVM_PROFILE_FILE") {
-        comando.env("LLVM_PROFILE_FILE", valor);
-    }
+    preservar_perfil_std(comando.as_std_mut());
 }
 
 pub fn preservar_perfil_std(comando: &mut std::process::Command) {
@@ -26,7 +24,24 @@ pub fn chave_teste() -> ChaveCpf {
 // Mesma chave em todos os chamadores (crates/banco e crates/web) para serializar a criação dos papéis.
 pub const CHAVE_LOCK_PROVISIONAMENTO: i64 = 0x5048_4154_4930_3138;
 
-// Papéis e atributos são provisionamento privilegiado (superusuário), fora da migração (papeis.sql).
+// Extensões da migração: também são provisionamento privilegiado (superusuário), como os papéis.
+// A migração usa CREATE EXTENSION IF NOT EXISTS e roda com o dono NOSUPERUSER/NOCREATEROLE.
+async fn aplicar_extensoes(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::raw_sql(
+        "CREATE EXTENSION IF NOT EXISTS postgis; CREATE EXTENSION IF NOT EXISTS pgcrypto;",
+    )
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
+pub async fn provisionar_extensoes(pool: &PgPool) {
+    aplicar_extensoes(pool)
+        .await
+        .expect("provisiona extensões da migração");
+}
+
+// Papéis, atributos e extensões são provisionamento privilegiado (superusuário), fora da migração (papeis.sql).
 // O advisory lock fica no banco administrativo `postgres`: uma trava local em cada banco de teste não
 // serializaria processos que provisionam os mesmos papéis em bancos diferentes.
 pub async fn provisionar_papeis(pool: &PgPool) {
@@ -63,13 +78,20 @@ pub async fn provisionar_papeis(pool: &PgPool) {
         END $$;",
     )
     .execute(pool)
-    .await;
+    .await
+    .map(|_| ());
+    let extensoes = if resultado.is_ok() {
+        aplicar_extensoes(pool).await
+    } else {
+        Ok(())
+    };
     let desbloqueio = sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(CHAVE_LOCK_PROVISIONAMENTO)
         .execute(&admin)
         .await;
     admin.close().await;
     resultado.expect("provisiona papéis de teste");
+    extensoes.expect("provisiona extensões de teste");
     desbloqueio.expect("libera trava de provisionamento de papéis");
 }
 
@@ -83,6 +105,9 @@ pub async fn criar_banco(base: &str, nome: &str) {
         .await
         .unwrap();
     admin.close().await;
+    let novo = banco::conectar(&url_com_banco(base, nome)).await.unwrap();
+    provisionar_extensoes(&novo).await;
+    novo.close().await;
 }
 
 pub async fn limpar_banco(base: &str, nome: &str) {

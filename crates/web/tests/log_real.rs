@@ -4,26 +4,8 @@ use axum::{
     body::Body,
     http::{Request, StatusCode, header},
 };
-use std::{
-    io::Write,
-    sync::{Arc, Mutex},
-};
 use tower::ServiceExt;
 use web::log_global::instalar_log_com_saida;
-
-#[derive(Clone)]
-struct Coletor(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Coletor {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
 
 fn pedido_login(cookie: &str, token: &str, valor_x: &str, cpf: &str, senha: &str) -> Request<Body> {
     let corpo = format!("cpf={cpf}&senha={senha}&destino=%2Fpainel");
@@ -53,7 +35,7 @@ fn sem_segredos(log: &str, segredos: &[&str]) {
 #[tokio::test]
 async fn log_real_de_handler_e_erro_sai_redigido() {
     let (pool, base, nome) = common::banco_isolado().await;
-    let coletor = Coletor(Arc::new(Mutex::new(Vec::new())));
+    let coletor = common::Coletor::novo();
     instalar_log_com_saida("info", coletor.clone()).unwrap();
 
     let app = web::roteador(
@@ -95,7 +77,7 @@ async fn log_real_de_handler_e_erro_sai_redigido() {
         .unwrap();
     assert_eq!(resposta_erro.status(), StatusCode::SERVICE_UNAVAILABLE);
 
-    let log = String::from_utf8(coletor.0.lock().unwrap().clone()).unwrap();
+    let log = coletor.texto();
     assert!(log.contains("tentativa de login"), "log ausente: {log}");
     assert!(log.contains("falha ao autenticar"), "log ausente: {log}");
     assert!(log.contains("[REDACTED]"), "log sem marcador: {log}");

@@ -515,6 +515,7 @@ jobs:
           PHATI_BANCO_APP_USUARIO=app PHATI_BANCO_APP_SENHA="$senha" \
           PHATI_BANCO_REPLICADOR_SENHA="" \
             psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -f servidor/banco/papeis.sql
+          psql -h 127.0.0.1 -p 5432 -U postgres -d phati -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS postgis; CREATE EXTENSION IF NOT EXISTS pgcrypto;"
           psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE phati OWNER TO dono"
       # A mesma migração de dono que o `migracao` do compose roda antes do app; aqui usa as variáveis PHATI_BANCO_*
       # do ambiente de deploy/teste (sem inventar URL só do crate) e roda antes dos testes que sobem o servidor.

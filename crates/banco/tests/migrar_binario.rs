@@ -17,40 +17,8 @@ async fn banco_com_legado(base: &str, nome: &str) -> String {
     url
 }
 
-fn valor_hexadecimal(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
-// Userinfo da URL é percent-encoded; sqlx decodifica usuário e senha ao parsear, e o compose
-// recebe os valores já decodificados como texto literal em PHATI_BANCO_DONO_*.
-fn percent_decodificar(texto: &str) -> String {
-    let bytes = texto.as_bytes();
-    let mut saida = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(alto), Some(baixo)) = (
-                valor_hexadecimal(bytes[i + 1]),
-                valor_hexadecimal(bytes[i + 2]),
-            )
-        {
-            saida.push(alto * 16 + baixo);
-            i += 3;
-            continue;
-        }
-        saida.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&saida).into_owned()
-}
-
-// `PgConnectOptions` não expõe getter de senha; extrai o userinfo cru e percent-decodifica igual ao sqlx.
+// `PgConnectOptions` não expõe getter de senha; extrai o userinfo cru e usa o mesmo decoder do lib.rs
+// (url::Url do sqlx percent-decodifica usuário e senha e não troca `+` por espaço no userinfo).
 fn senha_da_url(url: &str) -> String {
     let sem_esquema = url.split_once("://").map_or(url, |(_, resto)| resto);
     let autoridade = sem_esquema
@@ -61,7 +29,7 @@ fn senha_da_url(url: &str) -> String {
         .rsplit_once('@')
         .map_or("", |(credenciais, _)| credenciais);
     let senha = credenciais.split_once(':').map_or("", |(_, senha)| senha);
-    percent_decodificar(senha)
+    banco::percent_decodificar(senha)
 }
 
 // Separa a URL sintética do banco de teste nas variáveis de dono do compose (`PHATI_BANCO_*`).
@@ -128,40 +96,40 @@ async fn migrar_com_dono_preenche_cpf_legado_sem_cpf_em_claro() {
     let url = banco_com_legado(&base, &nome).await;
 
     let verificacao = tokio::spawn(async move {
-        let saida = comando_migrar(Some(&url), Some(common::CHAVE_CPF_TESTE))
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            saida.status.success(),
-            "{}",
-            String::from_utf8_lossy(&saida.stderr)
-        );
-        assert!(String::from_utf8_lossy(&saida.stdout).contains("migrar_ok"));
+        migrar_com_sucesso(&url, "migração com dono").await;
         let pool = banco::conectar(&url).await.unwrap();
-        let (cpf, busca, cifrado) = common::ler_cpf_protegido(&pool, 1).await;
-        let chave = ChaveCpf::de_texto(common::CHAVE_CPF_TESTE).unwrap();
-        assert_eq!(
-            busca.expect("cpf_busca preenchido"),
-            chave.busca(CPF_LEGADO)
-        );
-        assert_eq!(
-            chave
-                .decifrar(&cifrado.expect("cpf_cifrado preenchido"))
-                .unwrap(),
-            CPF_LEGADO
-        );
-        assert_ne!(cpf, CPF_LEGADO, "CPF continua em claro na coluna legada");
+        conferir_cpf_protegido(&pool, 1).await;
         pool.close().await;
     });
     let resultado = verificacao.await;
     common::limpar_banco(&base, &nome).await;
+    repassar_panico(resultado);
+}
+
+fn repassar_panico(resultado: Result<(), tokio::task::JoinError>) {
     if let Err(falha) = resultado {
         match falha.try_into_panic() {
             Ok(panico) => std::panic::resume_unwind(panico),
             Err(cancelada) => panic!("verificação da migração cancelada: {cancelada}"),
         }
     }
+}
+
+async fn conferir_cpf_protegido(pool: &sqlx::PgPool, id: i64) {
+    let (cpf, busca, cifrado) = common::ler_cpf_protegido(pool, id).await;
+    assert_ne!(cpf, CPF_LEGADO, "CPF continua em claro na coluna legada");
+    assert_eq!(cpf, banco::valor_legado(id));
+    let chave = ChaveCpf::de_texto(common::CHAVE_CPF_TESTE).unwrap();
+    assert_eq!(
+        busca.expect("cpf_busca preenchido"),
+        chave.busca(CPF_LEGADO)
+    );
+    assert_eq!(
+        chave
+            .decifrar(&cifrado.expect("cpf_cifrado preenchido"))
+            .unwrap(),
+        CPF_LEGADO
+    );
 }
 
 #[tokio::test]
@@ -202,12 +170,7 @@ async fn migrar_sem_chave_cpf_falha_e_nao_muda_linha_legada() {
     });
     let resultado = verificacao.await;
     common::limpar_banco(&base, &nome).await;
-    if let Err(falha) = resultado {
-        match falha.try_into_panic() {
-            Ok(panico) => std::panic::resume_unwind(panico),
-            Err(cancelada) => panic!("verificação da migração cancelada: {cancelada}"),
-        }
-    }
+    repassar_panico(resultado);
 }
 
 async fn migrar_com_sucesso(url: &str, contexto: &str) {
@@ -251,6 +214,13 @@ async fn preparar_papel_nao_superuser(admin: &sqlx::PgPool, papel: &str, nome: &
     .execute(admin)
     .await
     .unwrap();
+    // Extensões são provisionamento privilegiado: o superusuário cria no banco novo antes de o dono migrar.
+    let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
+    let admin_banco = banco::conectar(&common::url_com_banco(&base, nome))
+        .await
+        .unwrap();
+    common::provisionar_extensoes(&admin_banco).await;
+    admin_banco.close().await;
 }
 
 async fn limpar_papel_nao_superuser(admin_url: &str, papel: &str, nome: &str) {
@@ -285,19 +255,7 @@ async fn verificar_migracao_papel_nao_superuser(url: String) {
 
     migrar_com_sucesso(&url, "preenchimento posterior de CPF pelo dono").await;
     let pool = banco::conectar(&url).await.unwrap();
-    let (cpf, busca, cifrado) = common::ler_cpf_protegido(&pool, 1).await;
-    let chave = ChaveCpf::de_texto(common::CHAVE_CPF_TESTE).unwrap();
-    assert_eq!(cpf, banco::valor_legado(1));
-    assert_eq!(
-        busca.expect("cpf_busca preenchido"),
-        chave.busca(CPF_LEGADO)
-    );
-    assert_eq!(
-        chave
-            .decifrar(&cifrado.expect("cpf_cifrado preenchido"))
-            .unwrap(),
-        CPF_LEGADO
-    );
+    conferir_cpf_protegido(&pool, 1).await;
     pool.close().await;
 }
 
@@ -315,10 +273,5 @@ async fn migrar_com_papel_dono_nao_superuser_preenche_cpf_legado() {
     let url = common::url_com_usuario(&common::url_com_banco(&base, &nome), &papel);
     let resultado = tokio::spawn(verificar_migracao_papel_nao_superuser(url)).await;
     limpar_papel_nao_superuser(&admin_url, &papel, &nome).await;
-    if let Err(falha) = resultado {
-        match falha.try_into_panic() {
-            Ok(panico) => std::panic::resume_unwind(panico),
-            Err(cancelada) => panic!("verificação da migração cancelada: {cancelada}"),
-        }
-    }
+    repassar_panico(resultado);
 }

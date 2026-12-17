@@ -1185,13 +1185,30 @@ test('afetados: código sem par recusa (exit 2) e manda ao CI, sem passar com ze
 
 test('afetados: provisionamento de papéis do banco vai ao teste estático papeis_banco', () => {
   const pasta = repoAfetados(
-    { 'servidor/banco/papeis.sql': '-- base\n' },
+    {
+      'servidor/banco/papeis.sql': '-- base\n',
+      'servidor/projeto/testes/test_papeis_banco.py': 'def test_x():\n    pass\n',
+    },
     { 'servidor/banco/papeis.sql': '-- mudou\n' },
   );
   try {
     const r = planoAfetados(pasta);
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /^pytest: projeto\/testes\/test_papeis_banco\.py$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: provisionamento de papéis sem test_papeis_banco.py vira sem_par (exit 2)', () => {
+  const pasta = repoAfetados(
+    { 'servidor/banco/papeis.sql': '-- base\n' },
+    { 'servidor/banco/papeis.sql': '-- mudou\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: servidor\/banco\/papeis\.sql/);
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }

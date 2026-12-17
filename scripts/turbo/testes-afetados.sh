@@ -169,7 +169,13 @@ while IFS= read -r arq; do
       fi
       continue ;;
     servidor/banco/papeis.sql)
-      codigo=1; py+=("projeto/testes/test_papeis_banco.py"); continue ;;
+      codigo=1
+      if [[ -f "$RAIZ/servidor/projeto/testes/test_papeis_banco.py" ]]; then
+        py+=("projeto/testes/test_papeis_banco.py")
+      else
+        sem_par+=("$arq")
+      fi
+      continue ;;
     # Sem par e sem mapa seguro: migração e apps.py não têm teste 1:1 (46 migrações em servidor/*/migrations/, e os
     # testes de migração cobrem regras, não um arquivo cada). Recusa e manda ao CI, em vez de passar em silêncio.
     crates/*/migrations/*.sql | crates/*/seed/*.sql)

@@ -171,6 +171,18 @@ def test_migracao_nao_cria_nem_altera_papeis():
     assert _migracao_nao_mexe_em_papeis(sql)
 
 
+def test_papeis_provisiona_todas_as_extensoes_da_migracao_no_banco_do_app():
+    migracao = (Path(settings.DIRETORIO_BASE).parent / 'crates' / 'banco' / 'migrations' / '0001_base.sql').read_text(encoding='utf-8')
+    extensoes = re.findall(r'CREATE EXTENSION IF NOT EXISTS ([a-z0-9_]+)', _sem_comentarios(migracao), re.IGNORECASE)
+    assert extensoes, 'migração sem extensões para provisionar'
+    sql = _sem_comentarios(PAPEIS)
+    conexao = sql.index('\\connect :"nome_banco"')
+    depois = sql[conexao:]
+    for extensao in extensoes:
+        assert re.search(rf'CREATE EXTENSION IF NOT EXISTS {extensao}\s*;', depois, re.IGNORECASE), extensao
+    assert not re.search(r'CREATE EXTENSION (?!IF NOT EXISTS)', _sem_comentarios(migracao), re.IGNORECASE)
+
+
 def test_pg_hba_necessario_documentado_sem_ser_aplicado():
     # O pg_hba não é gerenciado pelo repositório: a linha fica só no comentário, não vira configuração.
     texto = PAPEIS

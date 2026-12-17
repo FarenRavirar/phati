@@ -1,4 +1,7 @@
 CREATE SCHEMA IF NOT EXISTS app;
+-- Extensões são provisionamento privilegiado (superusuário): rodam em servidor/banco/papeis.sql, no passo do CI
+-- e no helper de teste. A migração só usa IF NOT EXISTS para funcionar quando o papel dono NOSUPERUSER encontra
+-- as extensões já criadas.
 CREATE EXTENSION IF NOT EXISTS postgis;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 

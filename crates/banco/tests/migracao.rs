@@ -38,13 +38,7 @@ async fn migracao_aditiva_mantem_coluna_antiga_e_preenche_linha_existente() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
     let banco_teste = format!("phati020_migracao_cpf_{}", std::process::id());
     let admin_url = common::url_com_banco(&base, "postgres");
-    let admin_pool = banco::conectar(&admin_url).await.unwrap();
-    common::provisionar_papeis(&admin_pool).await;
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
-        .execute(&admin_pool)
-        .await
-        .unwrap();
-    admin_pool.close().await;
+    common::criar_banco(&base, &banco_teste).await;
     let url = common::url_com_banco(&base, &banco_teste);
 
     let verificacao = tokio::spawn(async move {
@@ -93,13 +87,7 @@ async fn migracao_deixa_rls_segredo_vazio_antes_do_provisionamento() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
     let banco_teste = format!("phati020_migracao_{}", std::process::id());
     let admin_url = common::url_com_banco(&base, "postgres");
-    let admin_pool = banco::conectar(&admin_url).await.unwrap();
-    common::provisionar_papeis(&admin_pool).await;
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
-        .execute(&admin_pool)
-        .await
-        .unwrap();
-    admin_pool.close().await;
+    common::criar_banco(&base, &banco_teste).await;
     let url = common::url_com_banco(&base, &banco_teste);
 
     let verificacao = tokio::spawn(async move {

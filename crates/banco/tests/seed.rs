@@ -61,13 +61,7 @@ async fn seed_idempotente_e_preserva_ausencia_distinta_de_zero() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
     let banco_teste = format!("phati020_seed_{}", std::process::id());
     let admin = common::url_com_banco(&base, "postgres");
-    let admin_pool = banco::conectar(&admin).await.unwrap();
-    common::provisionar_papeis(&admin_pool).await;
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
-        .execute(&admin_pool)
-        .await
-        .unwrap();
-    admin_pool.close().await;
+    common::criar_banco(&base, &banco_teste).await;
     let url = common::url_com_banco(&base, &banco_teste);
 
     let verificacao = tokio::spawn(verificar_seed(url));
@@ -94,13 +88,7 @@ async fn seed_grava_hash_que_valida_senha_correta_e_recusa_incorreta() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
     let banco_teste = format!("phati020_seed_senha_{}", std::process::id());
     let admin_url = common::url_com_banco(&base, "postgres");
-    let admin = banco::conectar(&admin_url).await.unwrap();
-    common::provisionar_papeis(&admin).await;
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
+    common::criar_banco(&base, &banco_teste).await;
     let url = common::url_com_banco(&base, &banco_teste);
 
     let verificacao = tokio::spawn(async move {
@@ -159,13 +147,7 @@ async fn seed_grava_cpf_protegido_sem_cpf_em_claro_em_arquivo_ou_tabela() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
     let banco_teste = format!("phati020_seed_cpf_{}", std::process::id());
     let admin_url = common::url_com_banco(&base, "postgres");
-    let admin = banco::conectar(&admin_url).await.unwrap();
-    common::provisionar_papeis(&admin).await;
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
+    common::criar_banco(&base, &banco_teste).await;
     let url = common::url_com_banco(&base, &banco_teste);
 
     let verificacao = tokio::spawn(async move {

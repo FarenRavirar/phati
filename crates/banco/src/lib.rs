@@ -365,7 +365,8 @@ fn valor_hexadecimal(byte: u8) -> Option<u8> {
     }
 }
 
-fn percent_decodificar(texto: &str) -> String {
+// Mesmo decoder do userinfo do sqlx (url::Url): percent-decoda sem transformar `+` em espaço.
+pub fn percent_decodificar(texto: &str) -> String {
     let bytes = texto.as_bytes();
     let mut saida = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -381,11 +382,7 @@ fn percent_decodificar(texto: &str) -> String {
             i += 3;
             continue;
         }
-        if bytes[i] == b'+' {
-            saida.push(b' ');
-        } else {
-            saida.push(bytes[i]);
-        }
+        saida.push(bytes[i]);
         i += 1;
     }
     String::from_utf8_lossy(&saida).into_owned()
@@ -397,7 +394,7 @@ fn url_tem_parametro_hostaddr(url: &str) -> bool {
     };
     query.split('&').any(|parametro| {
         let chave = parametro.split('=').next().unwrap_or("");
-        percent_decodificar(chave) == "hostaddr"
+        percent_decodificar(&chave.replace('+', " ")) == "hostaddr"
     })
 }
 

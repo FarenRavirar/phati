@@ -202,13 +202,7 @@ async fn binario_seed_valido_executa_e_e_idempotente() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
     let banco_teste = format!("phati020_seed_{}_bin", std::process::id());
     let admin_url = common::url_com_banco(&base, "postgres");
-    let admin_pool = banco::conectar(&admin_url).await.unwrap();
-    common::provisionar_papeis(&admin_pool).await;
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {banco_teste}")))
-        .execute(&admin_pool)
-        .await
-        .unwrap();
-    admin_pool.close().await;
+    common::criar_banco(&base, &banco_teste).await;
     let url = common::url_com_banco(&base, &banco_teste);
 
     let verificacao = tokio::spawn(verificar_binario(url));

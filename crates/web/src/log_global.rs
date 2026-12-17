@@ -118,15 +118,19 @@ fn aspas_em(bytes: &[u8], j: usize) -> Option<(Aspas, usize)> {
     }
 }
 
-// Chave sensível (com ou sem aspas, como em JSON) seguida de `=` ou `:`: devolve onde o valor começa.
-fn inicio_do_valor_sensivel(bytes: &[u8], i: usize) -> Option<usize> {
-    let mut j = chave_sensivel_em(bytes, i)?;
+// Chave sensível (com ou sem aspas, como em JSON) seguida de `=` ou `:`: devolve onde o valor
+// começa e se é um cabeçalho Cookie, cujo valor é uma lista de cookies separada por `;`.
+fn inicio_do_valor_sensivel(bytes: &[u8], i: usize) -> Option<(usize, bool)> {
+    let fim_chave = chave_sensivel_em(bytes, i)?;
+    let eh_cookie = std::str::from_utf8(&bytes[i..fim_chave])
+        .is_ok_and(|palavra| palavra.to_ascii_lowercase().contains("cookie"));
+    let mut j = fim_chave;
     if let Some((_, depois)) = aspas_em(bytes, j) {
         j = depois;
     }
     j = pular_espacos(bytes, j);
     if bytes.get(j).is_some_and(|b| matches!(b, b'=' | b':')) {
-        Some(pular_espacos(bytes, j + 1))
+        Some((pular_espacos(bytes, j + 1), eh_cookie))
     } else {
         None
     }
@@ -149,6 +153,30 @@ fn fim_de_token(bytes: &[u8], mut j: usize) -> usize {
         j += 1;
     }
     j
+}
+
+// Valor de Cookie em texto livre: consome todos os pares separados por `;`, parando em vírgula,
+// quebra de linha, `&` ou fechamento para não engolir o campo/cabeçalho seguinte.
+fn fim_do_valor_cookie(bytes: &[u8], inicio: usize) -> usize {
+    let mut fim = fim_de_token(bytes, inicio);
+    loop {
+        let mut j = fim;
+        while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+            j += 1;
+        }
+        if bytes.get(j) != Some(&b';') {
+            return fim;
+        }
+        j += 1;
+        while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+            j += 1;
+        }
+        let fim_proximo = fim_de_token(bytes, j);
+        if fim_proximo == j {
+            return fim;
+        }
+        fim = fim_proximo;
+    }
 }
 
 // Valor entre aspas: `\` pula o próximo byte, então aspa escapada não encerra o valor cedo.
@@ -256,7 +284,12 @@ fn esquema_de_autorizacao(token: &[u8]) -> bool {
 // Redige o valor a partir de `inicio` e devolve o índice logo depois dele. Esquema de autorização
 // suportado (`Bearer <token>`, `Basic <token>`) sai junto com o token, para não sobrar credencial em
 // claro; valor comum (ex.: `abc`) para no próprio token e não engole a chave do campo seguinte.
-fn redigir_valor_apos_chave(bytes: &[u8], inicio: usize, saida: &mut Vec<u8>) -> usize {
+fn redigir_valor_apos_chave(
+    bytes: &[u8],
+    inicio: usize,
+    eh_cookie: bool,
+    saida: &mut Vec<u8>,
+) -> usize {
     if let Some(fim) = fim_de_contenedor_debug_com_aspas(bytes, inicio) {
         saida.extend_from_slice(MARCADOR.as_bytes());
         return fim;
@@ -287,8 +320,12 @@ fn redigir_valor_apos_chave(bytes: &[u8], inicio: usize, saida: &mut Vec<u8>) ->
             }
         }
     }
-    let mut fim = fim_de_token(bytes, inicio);
-    if esquema_de_autorizacao(&bytes[inicio..fim]) {
+    let mut fim = if eh_cookie {
+        fim_do_valor_cookie(bytes, inicio)
+    } else {
+        fim_de_token(bytes, inicio)
+    };
+    if !eh_cookie && esquema_de_autorizacao(&bytes[inicio..fim]) {
         let mut inicio_token = fim;
         while inicio_token < bytes.len() && matches!(bytes[inicio_token], b' ' | b'\t') {
             inicio_token += 1;
@@ -310,9 +347,9 @@ fn redigir_pares_sensiveis(texto: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         match inicio_do_valor_sensivel(bytes, i) {
-            Some(inicio_valor) => {
+            Some((inicio_valor, eh_cookie)) => {
                 saida.extend_from_slice(&bytes[i..inicio_valor]);
-                i = redigir_valor_apos_chave(bytes, inicio_valor, &mut saida);
+                i = redigir_valor_apos_chave(bytes, inicio_valor, eh_cookie, &mut saida);
             }
             None => {
                 saida.push(bytes[i]);
@@ -455,6 +492,32 @@ mod testes {
         let texto = redigir_texto(&format!("authorization: Basic {credencial}"));
         assert_eq!(texto, format!("authorization: {MARCADOR}"));
         assert!(!texto.contains("Basic"), "esquema vazou: {texto}");
+    }
+
+    #[test]
+    fn cookie_em_texto_livre_redige_todos_os_cookies_sem_engolir_o_seguinte() {
+        let primeiro = ["ses", "sao-sintetica"].concat();
+        let segundo = ["pref", "erencia-sintetica"].concat();
+        let texto = redigir_texto(&format!(
+            "cookie: sessao={primeiro}; preferencia={segundo}, host=exemplo"
+        ));
+        assert_eq!(texto, format!("cookie: {MARCADOR}, host=exemplo"));
+        assert!(!texto.contains(&primeiro), "primeiro cookie vazou: {texto}");
+        assert!(!texto.contains(&segundo), "cookie posterior vazou: {texto}");
+        assert!(
+            texto.contains("host=exemplo"),
+            "campo seguinte engolido: {texto}"
+        );
+
+        let linha = redigir_texto(&format!(
+            "Cookie: sessao={primeiro}; preferencia={segundo}\nHost: exemplo"
+        ));
+        assert_eq!(linha, format!("Cookie: {MARCADOR}\nHost: exemplo"));
+
+        let espaco = redigir_texto(&format!(
+            "cookie=sessao={primeiro}; preferencia={segundo} host=exemplo"
+        ));
+        assert_eq!(espaco, format!("cookie={MARCADOR} host=exemplo"));
     }
 
     #[test]

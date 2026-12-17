@@ -1,10 +1,6 @@
 mod common;
 
-use std::{
-    io::Write,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::time::Duration;
 use web::agendar_limpeza_sessoes;
 
 #[tokio::test]
@@ -43,20 +39,6 @@ async fn limpeza_remove_sessoes_vencidas_e_preserva_vigentes() {
     pool.close().await;
 }
 
-#[derive(Clone)]
-struct Coletor(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Coletor {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 // Falha do store no evento de lib: registra o erro redigido, espera o intervalo e tenta de novo.
 #[tokio::test]
 async fn limpeza_loga_erro_do_store_e_volta_a_tentar() {
@@ -65,13 +47,13 @@ async fn limpeza_loga_erro_do_store_e_volta_a_tentar() {
         .execute(&pool)
         .await
         .unwrap();
-    let coletor = Coletor(Arc::new(Mutex::new(Vec::new())));
+    let coletor = common::Coletor::novo();
     web::log_global::instalar_log_com_saida("info", coletor.clone()).unwrap();
     let tarefa = agendar_limpeza_sessoes(pool.clone(), Duration::from_millis(10));
     let mut registrou = false;
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(20)).await;
-        let log = String::from_utf8_lossy(&coletor.0.lock().unwrap()).into_owned();
+        let log = coletor.texto();
         if log.matches("falha ao remover sessões vencidas").count() >= 2 {
             registrou = true;
             break;

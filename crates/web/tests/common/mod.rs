@@ -7,9 +7,7 @@ pub use banco_apoio::{chave_teste, url_com_banco};
 
 // Cobertura do subprocesso instrumentado: `env_clear` não pode apagar o perfil do cargo-llvm-cov.
 pub fn preservar_perfil_std(comando: &mut std::process::Command) {
-    if let Ok(valor) = std::env::var("LLVM_PROFILE_FILE") {
-        comando.env("LLVM_PROFILE_FILE", valor);
-    }
+    banco_apoio::preservar_perfil_std(comando);
 }
 
 use argon2::{Argon2, PasswordHasher};
@@ -19,8 +17,38 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use banco::migrar;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    io::Write,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 use tower::ServiceExt;
+
+#[derive(Clone)]
+pub struct Coletor(Arc<Mutex<Vec<u8>>>);
+
+impl Coletor {
+    pub fn novo() -> Self {
+        Self(Arc::new(Mutex::new(Vec::new())))
+    }
+
+    pub fn texto(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+impl Write for Coletor {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 static SEQUENCIA: AtomicU64 = AtomicU64::new(0);
 pub const CPF_SINTETICO: &str = "52998224725";

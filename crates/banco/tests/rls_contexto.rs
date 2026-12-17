@@ -374,9 +374,7 @@ fn comandos_set_no_inicio_da_linha(texto: &str) -> Vec<String> {
         .filter(|&i| palavra_em(baixo_bytes, i, b"set"))
         .filter(|&i| {
             let inicio = inicio_da_linha(baixo_bytes, i);
-            baixo_bytes[inicio..i]
-                .iter()
-                .all(|b| b.is_ascii_whitespace())
+            baixo_bytes[inicio..i].iter().all(u8::is_ascii_whitespace)
         })
         .filter_map(|i| alvo_do_set(texto, i + "set".len()))
         .collect()
@@ -427,9 +425,35 @@ fn achados_em(texto: &str) -> Vec<String> {
     achados
 }
 
-// Fim do cabeçalho de função: posição do delimitador de abertura do corpo (`$$` ou `$tag$`), em
-// minúsculas. O delimitador tem `$`, tag opcional de identificador e `$`; o fechamento correspondente
-// usa a mesma tag, e o corpo (inclusive com `SET search_path`) fica depois do cabeçalho.
+fn palavra_anterior(bytes: &[u8], mut i: usize) -> Option<&[u8]> {
+    while i > 0 && bytes[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    let fim = i;
+    while i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
+        i -= 1;
+    }
+    (i < fim).then_some(&bytes[i..fim])
+}
+
+fn fim_de_literal_simples(bytes: &[u8], inicio: usize) -> usize {
+    let mut j = inicio + 1;
+    while j < bytes.len() {
+        if bytes[j] == b'\'' {
+            if bytes.get(j + 1) == Some(&b'\'') {
+                j += 2;
+                continue;
+            }
+            return j + 1;
+        }
+        j += 1;
+    }
+    bytes.len()
+}
+
+// Fim do cabeçalho de função: posição do delimitador de abertura do corpo (`$$`, `$tag$` ou
+// `'...'` depois de `AS`), em minúsculas. O fechamento correspondente usa a mesma tag e o corpo
+// (inclusive com `SET search_path`) fica depois do cabeçalho.
 fn fim_do_cabecalho(baixo: &[u8], apos: usize) -> usize {
     let mut i = apos;
     while i < baixo.len() {
@@ -444,6 +468,13 @@ fn fim_do_cabecalho(baixo: &[u8], apos: usize) -> usize {
             if j < baixo.len() && baixo[j] == b'$' {
                 return i;
             }
+        }
+        if baixo[i] == b'\'' {
+            if palavra_anterior(baixo, i) == Some(b"as") {
+                return i;
+            }
+            i = fim_de_literal_simples(baixo, i);
+            continue;
         }
         i += 1;
     }
@@ -577,6 +608,25 @@ fn sql_so_permite_set_search_path_no_cabecalho_de_funcao() {
         achados_sql(cabecalho_com_tag).is_empty(),
         "{:?}",
         achados_sql(cabecalho_com_tag)
+    );
+    let cabecalho_com_aspas =
+        "CREATE FUNCTION f()\nRETURNS int\nLANGUAGE sql\nSET search_path = app\nAS 'SELECT 1';\n";
+    assert!(
+        achados_sql(cabecalho_com_aspas).is_empty(),
+        "{:?}",
+        achados_sql(cabecalho_com_aspas)
+    );
+    let corpo_com_aspas_e_set =
+        "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1';\nSET search_path = app;\n";
+    assert!(
+        !achados_sql(corpo_com_aspas_e_set).is_empty(),
+        "SET search_path depois do corpo com aspas simples foi descartado"
+    );
+    let atributo_com_aspas = "CREATE FUNCTION f(a text DEFAULT 'x')\nRETURNS int\nLANGUAGE sql\nSET search_path = app\nAS $$ SELECT 1 $$;\n";
+    assert!(
+        achados_sql(atributo_com_aspas).is_empty(),
+        "{:?}",
+        achados_sql(atributo_com_aspas)
     );
     let no_corpo = "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$\nSET search_path = app;\nSELECT 1 $$;\n";
     assert!(!achados_sql(no_corpo).is_empty(), "corpo de função passou");
