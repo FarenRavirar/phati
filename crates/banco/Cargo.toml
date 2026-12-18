@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-base64 = "0.22.1"
+base64 = "0.23.1"
 chacha20poly1305 = "0.11.0"
 dominio = { path = "../dominio", version = "0.0.0" }
 hkdf = "0.13.0"
@@ -20,7 +20,7 @@ tokio = { version = "1", features = ["macros", "process", "rt-multi-thread"] }
 
 [dev-dependencies]
 argon2 = "0.6.0"
-serial_test = "3"
+serial_test = "4"
 
 [[bin]]
 name = "banco"
