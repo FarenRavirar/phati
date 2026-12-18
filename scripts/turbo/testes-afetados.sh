@@ -244,6 +244,11 @@ while IFS= read -r arq; do
       codigo=1
       if [[ -f "$RAIZ/scripts/implantacao.test.js" ]]; then js+=("scripts/implantacao.test.js"); else sem_par+=("$arq"); fi
       continue ;;
+    # Workflow da revisão automática de PR: teto de turnos/timeout e log conferidos pelo teste próprio.
+    .github/workflows/pr-code-review.yml)
+      codigo=1
+      if [[ -f "$RAIZ/scripts/revisao-pr-workflow.test.js" ]]; then js+=("scripts/revisao-pr-workflow.test.js"); else sem_par+=("$arq"); fi
+      continue ;;
     *)
       # Template, CSS e outros arquivos de tela não têm grafo que o Playwright enxergue: recusa.
       codigo=1

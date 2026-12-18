@@ -2000,6 +2000,7 @@ const BASE_IMPLANTACAO = {
   'scripts/estado-implantacao.test.js': '// base\n',
   'scripts/infra-rust.test.js': '// base\n',
   'scripts/nginx-rust.test.js': '// base\n',
+  'scripts/revisao-pr-workflow.test.js': '// base\n',
 };
 
 test('afetados: estado-implantacao.sh vai ao próprio teste; scripts e infra da pilha Rust acionam os testes certos', () => {
@@ -2009,6 +2010,7 @@ test('afetados: estado-implantacao.sh vai ao próprio teste; scripts e infra da 
     { arq: 'infra/rust/compose.yaml', esperado: /^node: scripts\/implantacao\.test\.js scripts\/infra-rust\.test\.js$/m },
     { arq: 'infra/rust/nginx/default.conf', esperado: /^node: scripts\/implantacao\.test\.js scripts\/infra-rust\.test\.js scripts\/nginx-rust\.test\.js$/m },
     { arq: '.github/workflows/implantar-rust.yml', esperado: /^node: scripts\/implantacao\.test\.js$/m },
+    { arq: '.github/workflows/pr-code-review.yml', esperado: /^node: scripts\/revisao-pr-workflow\.test\.js$/m },
   ];
   for (const { arq, esperado } of casos) {
     const pasta = repoAfetados(BASE_IMPLANTACAO, { [arq]: 'mudou\n' });
@@ -2030,6 +2032,7 @@ test('afetados: script/infra/workflow novo sem o teste obrigatório recusa (exit
     { base: { 'scripts/infra-rust.test.js': '// base\n' }, arq: 'infra/rust/compose.yaml', falta: 'scripts/implantacao.test.js' },
     { base: { 'scripts/implantacao.test.js': '// base\n' }, arq: 'infra/rust/nginx/default.conf', falta: 'scripts/nginx-rust.test.js' },
     { base: {}, arq: '.github/workflows/implantar-rust.yml', falta: 'scripts/implantacao.test.js' },
+    { base: {}, arq: '.github/workflows/pr-code-review.yml', falta: 'scripts/revisao-pr-workflow.test.js' },
   ];
   for (const { base, arq, falta } of casos) {
     const pasta = repoAfetados(base, { [arq]: 'mudou\n' });

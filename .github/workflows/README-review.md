@@ -35,7 +35,7 @@ O `gh secret set` pede o valor no terminal, sem gravá-lo no histórico do shell
 1. Checkout com `fetch-depth: 0` e sem credencial persistida.
 2. Diff do PR sem lockfiles, assets e builds, limitado a 4000 linhas (aviso no diff quando corta).
 3. Lista das linhas do lado novo que aceitam comentário inline, decodificando caminhos citados pelo Git.
-4. O agente lê a skill e escreve um JSON de revisão em disco. Ele não publica nada e não recebe o `GITHUB_TOKEN`.
+4. O agente lê a skill e escreve um JSON de revisão em disco, com teto de 120 turnos e 30 min no passo de revisão (a saída do CLI fica no log via `tee`; 60 turnos foi insuficiente para um diff de ~1,8 mil linhas, run 50391449245). Ele não publica nada e não recebe o `GITHUB_TOKEN`.
 5. Um script valida todos os achados antes de tocar no GitHub e então publica: no máximo 8 achados por severidade; comentário inline só em linha do diff; o restante vai no resumo. Um único comentário-resumo é atualizado a cada push. Inline de execução anterior é apagado antes do novo; falha de consulta, remoção ou publicação interrompe o passo com erro.
 6. Se o agente falhar ou o JSON for inválido, o resumo recebe um aviso "não concluída" e o job fica vermelho. Execução cancelada por push novo não publica nada.
 
