@@ -37,11 +37,13 @@ function entradaCom(registros, extra = {}) {
 }
 
 const longo = 'a'.repeat(400);
+const DUAS_LINHAS = 'a\nb';
+const AVISO_VAZIO = '[resposta-final] resposta final vazia, parada permitida\n';
 const CASES = [
   [
-    'parada com texto vazio (só ferramenta) permite',
+    'parada com texto vazio (só ferramenta) permite e grava linha em stderr',
     entradaCom([usuario('faz'), assistente(ferramenta())]),
-    (r) => r.code === 0 && r.stderr === '',
+    (r) => r.code === 0 && r.stderr === AVISO_VAZIO,
   ],
   [
     '"ok" permite',
@@ -59,46 +61,51 @@ const CASES = [
     (r) => r.code === 0 && r.stderr === '',
   ],
   [
-    'exatamente 40 caracteres permite (limite inclusivo)',
-    entradaCom([usuario('faz'), assistente(txt('a'.repeat(40)))]),
+    '"não" permite (vocabulário preferido)',
+    entradaCom([usuario('faz'), assistente(txt('não'))]),
     (r) => r.code === 0 && r.stderr === '',
   ],
   [
-    '41 caracteres bloqueia (limite de 40)',
-    entradaCom([usuario('faz'), assistente(txt('a'.repeat(41)))]),
+    '1 linha de 400 caracteres permite (a medida é linha, não caracteres)',
+    entradaCom([usuario('faz'), assistente(txt(longo))]),
+    (r) => r.code === 0 && r.stderr === '',
+  ],
+  [
+    'duas linhas bloqueia',
+    entradaCom([usuario('faz'), assistente(txt(DUAS_LINHAS))]),
     (r) => r.code === 2,
   ],
   [
-    'texto de 400 caracteres bloqueia',
-    entradaCom([usuario('faz'), assistente(txt(longo))]),
-    (r) => r.code === 2 && r.stderr.includes('Resposta longa demais'),
+    'texto longo de duas linhas bloqueia e cita "mais de 1 linha"',
+    entradaCom([usuario('faz'), assistente(txt(longo + '\n' + longo))]),
+    (r) => r.code === 2 && r.stderr.includes('mais de 1 linha'),
   ],
   [
-    'texto longo com rc=1 e comando permite',
+    'texto longo com rc=1 e comando em segunda linha permite',
     entradaCom([
       usuario('roda o teste'),
-      assistente(txt('a'.repeat(100) + ' Falha: `rtk npm test` saiu com rc=1.')),
+      assistente(txt('a'.repeat(100) + '\nFalha: `rtk npm test` saiu com rc=1.')),
     ]),
     (r) => r.code === 0 && r.stderr === '',
   ],
   [
-    'texto longo com aviso de segurança permite',
-    entradaCom([usuario('faz'), assistente(txt('a'.repeat(100) + ' Aviso de segurança: token exposto.'))]),
+    'texto longo com aviso de segurança em segunda linha permite',
+    entradaCom([usuario('faz'), assistente(txt('a'.repeat(100) + '\nAviso de segurança: token exposto.'))]),
     (r) => r.code === 0,
   ],
   [
-    'texto longo com ação irreversível permite',
-    entradaCom([usuario('faz'), assistente(txt('a'.repeat(100) + ' Isso é irreversível, confirme.'))]),
+    'texto longo com ação irreversível em segunda linha permite',
+    entradaCom([usuario('faz'), assistente(txt('a'.repeat(100) + '\nIsso é irreversível, confirme.'))]),
     (r) => r.code === 0,
   ],
   [
-    'texto longo de commit permite',
-    entradaCom([usuario('faz'), assistente(txt('a'.repeat(100) + ' Commit feito na branch.'))]),
+    'texto longo de commit em segunda linha permite',
+    entradaCom([usuario('faz'), assistente(txt('a'.repeat(100) + '\nCommit feito na branch.'))]),
     (r) => r.code === 0,
   ],
   [
-    'stop_hook_active true permite mesmo com texto longo',
-    entradaCom([usuario('faz'), assistente(txt(longo))], { stop_hook_active: true }),
+    'stop_hook_active true permite mesmo com duas linhas',
+    entradaCom([usuario('faz'), assistente(txt(DUAS_LINHAS))], { stop_hook_active: true }),
     (r) => r.code === 0 && r.stderr === '',
   ],
   [
@@ -127,17 +134,17 @@ const CASES = [
     (r) => r.code === 0 && r.stderr.includes('payload inválido'),
   ],
   [
-    'só o último turno conta: texto longo de turno antigo não bloqueia',
-    entradaCom([usuario('a'), assistente(txt(longo)), usuario('oi'), assistente(txt('ok'))]),
+    'só o último turno conta: duas linhas de turno antigo não bloqueiam',
+    entradaCom([usuario('a'), assistente(txt(DUAS_LINHAS)), usuario('oi'), assistente(txt('ok'))]),
     (r) => r.code === 0 && r.stderr === '',
   ],
   [
-    'blocos de texto do mesmo turno são somados (50 caracteres bloqueia)',
+    'blocos de texto do mesmo turno são somados em linhas (duas linhas bloqueia)',
     entradaCom([usuario('faz'), assistente(txt('a'.repeat(25)), txt('a'.repeat(25)))]),
     (r) => r.code === 2,
   ],
   [
-    'resultado de ferramenta não inicia novo turno (61 caracteres bloqueia)',
+    'resultado de ferramenta não inicia novo turno (duas linhas bloqueia)',
     entradaCom([
       usuario('faz'),
       assistente(txt('a'.repeat(30))),
@@ -148,12 +155,12 @@ const CASES = [
   ],
   [
     'saída de bloqueio emite decision block no stdout',
-    entradaCom([usuario('faz'), assistente(txt(longo))]),
+    entradaCom([usuario('faz'), assistente(txt(DUAS_LINHAS))]),
     (r) => JSON.parse(r.stdout).decision === 'block',
   ],
   [
-    'mensagem nomeia exceções, negação e caveman/ponytail obrigatórios',
-    entradaCom([usuario('faz'), assistente(txt(longo))]),
+    'mensagem nomeia exceções, negação, vocabulário e caveman/ponytail obrigatórios',
+    entradaCom([usuario('faz'), assistente(txt(DUAS_LINHAS))]),
     (r) =>
       r.stderr.includes('caveman ultracave') &&
       r.stderr.includes('ponytail ultra') &&
@@ -161,31 +168,33 @@ const CASES = [
       r.stderr.includes('irreversível') &&
       r.stderr.includes('commit') &&
       r.stderr.includes('negação') &&
-      r.stderr.includes('falha (comando, saída, rc)'),
+      r.stderr.includes('falha (com o erro e comando, saída ou rc)') &&
+      r.stderr.includes('sim, não, seguindo, continuando') &&
+      r.stderr.includes('ok, pronto, aguardo, parado'),
   ],
   [
     'mensagem manda perguntar por AskUserQuestion e cabe em 400 caracteres',
-    entradaCom([usuario('faz'), assistente(txt(longo))]),
+    entradaCom([usuario('faz'), assistente(txt(DUAS_LINHAS))]),
     (r) => r.stderr.includes('AskUserQuestion') && r.stderr.length <= 400,
   ],
   [
-    'campo last_assistant_message curto permite (transcript inexistente, campo tem precedência)',
+    'campo last_assistant_message de 1 linha permite (transcript inexistente, campo tem precedência)',
     JSON.stringify({ last_assistant_message: 'ok', transcript_path: path.join(dir, 'nao-existe.jsonl') }),
     (r) => r.code === 0 && r.stderr === '',
   ],
   [
-    'campo last_assistant_message longo bloqueia (transcript inexistente, campo tem precedência)',
-    JSON.stringify({ last_assistant_message: longo, transcript_path: path.join(dir, 'nao-existe.jsonl') }),
-    (r) => r.code === 2 && r.stderr.includes('Resposta longa demais'),
+    'campo last_assistant_message com duas linhas bloqueia (transcript inexistente, campo tem precedência)',
+    JSON.stringify({ last_assistant_message: DUAS_LINHAS, transcript_path: path.join(dir, 'nao-existe.jsonl') }),
+    (r) => r.code === 2 && r.stderr.includes('mais de 1 linha'),
   ],
   [
-    'campo last_assistant_message vazio permite',
+    'campo last_assistant_message vazio permite e grava linha em stderr',
     JSON.stringify({ last_assistant_message: '' }),
-    (r) => r.code === 0 && r.stderr === '',
+    (r) => r.code === 0 && r.stderr === AVISO_VAZIO,
   ],
   [
-    'campo last_assistant_message ausente cai no transcript (400 caracteres bloqueia)',
-    entradaCom([usuario('faz'), assistente(txt(longo))]),
+    'campo last_assistant_message ausente cai no transcript (duas linhas bloqueia)',
+    entradaCom([usuario('faz'), assistente(txt(DUAS_LINHAS))]),
     (r) => r.code === 2,
   ],
   [
@@ -194,18 +203,18 @@ const CASES = [
     (r) => r.code === 0 && r.stderr.includes('transcript ilegível'),
   ],
   [
-    '"pr" solto não libera texto longo (bloqueia)',
-    JSON.stringify({ last_assistant_message: 'a'.repeat(100) + ' pr do time ficou pronto.' }),
+    '"pr" solto em segunda linha não libera texto (bloqueia)',
+    JSON.stringify({ last_assistant_message: 'a'.repeat(100) + '\npr do time ficou pronto.' }),
     (r) => r.code === 2,
   ],
   [
-    '"PR #12" libera texto longo',
-    JSON.stringify({ last_assistant_message: 'a'.repeat(100) + ' Veja o PR #12 agora.' }),
+    '"PR #12" em segunda linha libera texto',
+    JSON.stringify({ last_assistant_message: 'a'.repeat(100) + '\nVeja o PR #12 agora.' }),
     (r) => r.code === 0,
   ],
   [
-    'caminho de doc (docs/ ou .md) libera texto longo',
-    JSON.stringify({ last_assistant_message: 'a'.repeat(100) + ' Ajustei docs/regras.md aqui.' }),
+    'caminho de doc (docs/ ou .md) em segunda linha libera texto',
+    JSON.stringify({ last_assistant_message: 'a'.repeat(100) + '\nAjustei docs/regras.md aqui.' }),
     (r) => r.code === 0,
   ],
 ];

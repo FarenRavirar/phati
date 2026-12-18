@@ -85,10 +85,38 @@ function lerLock(raiz) {
   }
 }
 
-// Lista de skills obrigatórias = chaves do lock. Sem lock, lista vazia (o registro nega).
+// Condição de claude-api (decisão do mantenedor, 2026-12-18): só é exigida quando o stage toca o que ela revisa
+// (prompt, harness, configuração de agente/Claude, uso de SDK ou API Anthropic). Única fonte desta regra; o hook
+// SubagentStop (.claude/hooks/revisor-registro-stop.js) usa skillsObrigatorias, então não duplica a lógica.
+const SKILL_CLAUDE_API = 'claude-api';
+const CLAUDE_API_CAMINHOS = /^(\.claude\/|\.agents\/|AGENTS\.md$|CLAUDE\.md$)/;
+const CLAUDE_API_LINHAS = /anthropic|claude-(opus|sonnet|haiku|fable|mythos)|@anthropic-ai\//i;
+
+// true se o stage toca algo que claude-api revisa. Falha de git lança: quem chama decide (fail-closed).
+function stageTocaClaudeApi(raiz) {
+  const nomes = git(raiz, ['diff', '--cached', '--name-only', '-z', '--no-ext-diff', '--no-renames']);
+  if (nomes.status !== 0) throw new Error('git diff --cached --name-only falhou');
+  const caminhos = nomes.out.toString('utf8').split('\0').filter(Boolean);
+  if (caminhos.some((c) => CLAUDE_API_CAMINHOS.test(c))) return true;
+  const diff = git(raiz, ['diff', '--cached', '-U0', '--no-ext-diff', '--no-textconv']);
+  if (diff.status !== 0) throw new Error('git diff --cached falhou');
+  return diff.out.toString('utf8').split('\n').some((l) => l.startsWith('+') && !l.startsWith('+++') && CLAUDE_API_LINHAS.test(l));
+}
+
+// Lista de skills obrigatórias = chaves do lock, menos claude-api quando o stage não a toca. Sem lock, lista vazia
+// (o registro nega). Erro ao medir o stage exige todas as do lock (fail-closed: nunca menos).
 function skillsObrigatorias(raiz) {
   const lock = lerLock(raiz);
-  return lock ? Object.keys(lock) : [];
+  if (!lock) return [];
+  const todas = Object.keys(lock);
+  if (!todas.includes(SKILL_CLAUDE_API)) return todas;
+  let toca;
+  try {
+    toca = stageTocaClaudeApi(raiz);
+  } catch {
+    return todas;
+  }
+  return toca ? todas : todas.filter((s) => s !== SKILL_CLAUDE_API);
 }
 
 // Hash do que o commit vai gravar. Mesma chamada para registrar e verificar.
@@ -307,4 +335,4 @@ if (require.main === module) {
   process.exitCode = main(process.argv.slice(2));
 }
 
-module.exports = { lerLock, skillsObrigatorias, minimoDoLock, raizRepo, hashStaged, origemDaSkill, registrar, verificar, arquivoEstado, hashLock, executavel, ambienteFixo, caminhosExcluidos, mudancaForaDoStage, git };
+module.exports = { lerLock, skillsObrigatorias, stageTocaClaudeApi, minimoDoLock, raizRepo, hashStaged, origemDaSkill, registrar, verificar, arquivoEstado, hashLock, executavel, ambienteFixo, caminhosExcluidos, mudancaForaDoStage, git };

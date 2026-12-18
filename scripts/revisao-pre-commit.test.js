@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const { raizRepo, registrar, verificar, arquivoEstado, hashStaged, minimoDoLock, executavel, ambienteFixo, caminhosExcluidos, mudancaForaDoStage } = require('./revisao-pre-commit.js');
+const { raizRepo, registrar, verificar, arquivoEstado, hashStaged, minimoDoLock, executavel, ambienteFixo, caminhosExcluidos, mudancaForaDoStage, skillsObrigatorias, stageTocaClaudeApi } = require('./revisao-pre-commit.js');
 
 // Marcador do diff staged atual (no git-dir do repositório de teste).
 function marcador() {
@@ -58,6 +58,7 @@ function instalarPluginUser(skills, sha) {
 }
 
 function escrever(nome, conteudo) {
+  fs.mkdirSync(path.dirname(path.join(raiz, nome)), { recursive: true });
   fs.writeFileSync(path.join(raiz, nome), conteudo);
 }
 
@@ -415,4 +416,66 @@ test('feliz: arquivo novo não rastreado excluído explicitamente não bloqueia'
   fs.writeFileSync(path.join(raiz, '.git', 'phati-excluir-do-commit'), 'novo.txt\n');
   assert.deepEqual([...caminhosExcluidos(raiz)], ['novo.txt']);
   assert.equal(mudancaForaDoStage(raiz).existe, false);
+});
+
+// claude-api (decisão do mantenedor, 2026-12-18): exigida só quando o stage toca o que ela revisa.
+// O lock com claude-api é staged junto (senão a árvore fica fora do stage e o registro nega antes).
+function comClaudeApi() {
+  const lock = JSON.parse(fs.readFileSync(path.join(raiz, 'skills-lock.json'), 'utf8'));
+  lock.skills['claude-api'] = { source: 'fixture/teste', commit: SHA_TESTE };
+  fs.writeFileSync(path.join(raiz, 'skills-lock.json'), JSON.stringify(lock));
+  git(['add', 'skills-lock.json']);
+}
+
+test('feliz: stage só Rust não exige claude-api (as demais do lock continuam)', () => {
+  comClaudeApi();
+  escrever('crates/x/src/lib.rs', 'pub fn soma(a: u32) -> u32 { a }\n');
+  git(['add', 'crates/x/src/lib.rs']);
+  const obrigatorias = skillsObrigatorias(raiz);
+  assert.equal(obrigatorias.includes('claude-api'), false, obrigatorias.join(','));
+  assert.ok(obrigatorias.includes('differential-review'));
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+});
+
+test('feliz: stage com caminho de harness (.claude/) exige claude-api', () => {
+  comClaudeApi();
+  escrever('.claude/hooks/x.js', 'module.exports = 1;\n');
+  git(['add', '.claude/hooks/x.js']);
+  assert.equal(skillsObrigatorias(raiz).includes('claude-api'), true);
+  const r = registrar(raiz, { skills: TODAS, bloqueantes: 0 });
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /skills não aplicadas: claude-api/);
+});
+
+test('feliz: linha com modelo Claude em arquivo .rs exige claude-api', () => {
+  comClaudeApi();
+  escrever('crates/x/src/lib.rs', 'const MODELO: &str = "claude-opus-5-5";\n');
+  git(['add', 'crates/x/src/lib.rs']);
+  assert.equal(stageTocaClaudeApi(raiz), true);
+  assert.equal(skillsObrigatorias(raiz).includes('claude-api'), true);
+});
+
+test('feliz: linha de SDK Anthropic (caixa livre) exige claude-api', () => {
+  comClaudeApi();
+  escrever('crates/x/src/lib.rs', 'use ANTHROPIC_SDK::Client;\n');
+  git(['add', 'crates/x/src/lib.rs']);
+  assert.equal(skillsObrigatorias(raiz).includes('claude-api'), true);
+});
+
+test('infeliz: lock sem claude-api devolve exatamente as chaves do lock, mesmo com harness no stage', () => {
+  escrever('.claude/hooks/x.js', 'module.exports = 1;\n');
+  git(['add', '.claude/hooks/x.js']);
+  assert.deepEqual(skillsObrigatorias(raiz), TODAS);
+});
+
+test('infeliz: erro ao medir o stage (fora de repositório) exige todas as do lock, nunca menos', () => {
+  const semGit = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rpc-semgit-')));
+  try {
+    const lock = { version: 2, skills: { 'claude-api': {}, 'karpathy-guidelines': {}, 'differential-review': {} } };
+    fs.writeFileSync(path.join(semGit, 'skills-lock.json'), JSON.stringify(lock));
+    assert.throws(() => stageTocaClaudeApi(semGit), /falhou/);
+    assert.deepEqual(skillsObrigatorias(semGit), ['claude-api', 'karpathy-guidelines', 'differential-review']);
+  } finally {
+    fs.rmSync(semGit, { recursive: true, force: true });
+  }
 });

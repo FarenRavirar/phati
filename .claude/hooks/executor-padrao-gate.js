@@ -96,10 +96,10 @@ function gravarDecisaoPico(base, janela, aprovado) {
   }
 }
 
-// "X como padrão (deste chat)", com substantivo opcional:
-// "X como modelo padrão", "X como o executor padrão", "X como subagente padrão".
+// "X como padrão" e formas curtas usadas pelo mantenedor:
+// "X como subagente" e "X como executor" também definem o padrão do chat.
 const PADRAO_COMO = new RegExp(
-  `\\b${EXEC}\\s+como\\s+(?:o\\s+)?(?:(?:modelo|executor|agente|subagente)\\s+)?padr[ãa]o\\b`,
+  `(?:^|[.!?;\\n])\\s*(?:(?:por\\s+favor|agora)\\s+)*(?:(?:(?:use|usa|defina|ative)\\s+(?:o\\s+|a\\s+)?))?${EXEC}\\s+como\\s+(?:o\\s+)?(?:(?:modelo|executor|agente|subagente)\\s+)?(?:padr[ãa]o|executor|agente|subagente)\\b`,
   'i',
 );
 // "a partir do próximo use X", "a partir de agora use X".
@@ -184,6 +184,49 @@ function sessaoValida(id) {
 
 function caminhoEstado(home, sessionId) {
   return path.join(home, '.claude', 'state', 'executor-padrao', `${sessionId}.json`);
+}
+
+function caminhoVinculos(home) {
+  return path.join(home, '.claude', 'state', 'executor-padrao', 'vinculos.json');
+}
+
+function chaveVinculo(entrada) {
+  if (typeof entrada?.transcript_path !== 'string' || !entrada.transcript_path
+    || typeof entrada.cwd !== 'string' || !entrada.cwd) return null;
+  return `${entrada.cwd}\n${entrada.transcript_path}`;
+}
+
+function lerVinculos(home) {
+  try {
+    const dados = JSON.parse(fs.readFileSync(caminhoVinculos(home), 'utf8'));
+    return dados && typeof dados === 'object' && !Array.isArray(dados) ? dados : {};
+  } catch {
+    return {};
+  }
+}
+
+function gravarVinculo(entrada, home) {
+  const chave = chaveVinculo(entrada);
+  if (!chave || !sessaoValida(entrada.session_id)) return;
+  const estado = lerEstado(caminhoEstado(home, entrada.session_id));
+  if (estado.invalido) return;
+  atualizarVinculosComTrava(caminhoVinculos(home), (dados) => {
+    const atualizados = { ...dados };
+    delete atualizados[chave];
+    atualizados[chave] = { ...estado, session_id: entrada.session_id };
+    return Object.fromEntries(Object.entries(atualizados).slice(-200));
+  }, home);
+}
+
+function herdarVinculo(entrada, home) {
+  if (!['resume', 'compact'].includes(entrada?.source) || !sessaoValida(entrada.session_id)) return;
+  const chave = chaveVinculo(entrada);
+  if (!chave) return;
+  const vinculo = lerVinculos(home)[chave];
+  if (!vinculo || vinculo.session_id === entrada.session_id) return;
+  const atual = lerEstado(caminhoEstado(home, entrada.session_id));
+  if (atual.padrao || atual.pedido_tarefa || atual.espera || atual.invalido) return;
+  salvarEstado(caminhoEstado(home, entrada.session_id), vinculo);
 }
 
 // Arquivo ausente é sessão sem padrão. Arquivo que existe e não lê como objeto JSON é
@@ -293,6 +336,34 @@ function atualizarComTrava(caminho, mudar, opcoes = {}) {
     return salvarEstado(caminho, novo);
   } finally {
     fs.rmSync(trava, { force: true });
+  }
+}
+
+function atualizarVinculosComTrava(caminho, mudar, home) {
+  const trava = adquirirTrava(caminho, {
+    tentativas: TRAVA_TENTATIVAS,
+    esperaMs: TRAVA_ESPERA_MS,
+  });
+  if (!trava) return false;
+  try {
+    const novo = mudar(lerVinculos(home));
+    if (novo === null) return true;
+    return salvarVinculos(caminho, novo);
+  } finally {
+    fs.rmSync(trava, { force: true });
+  }
+}
+
+function salvarVinculos(caminho, dados) {
+  const temporario = `${caminho}.${randomUUID()}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(caminho), { recursive: true });
+    fs.writeFileSync(temporario, JSON.stringify(dados));
+    fs.renameSync(temporario, caminho);
+    return true;
+  } catch {
+    try { fs.rmSync(temporario, { force: true }); } catch { /* sem temporário para limpar */ }
+    return false;
   }
 }
 
@@ -447,6 +518,7 @@ function processarPrompt(entrada, home) {
     if (delta.fallback) deltaEstado.fallbacks = [...(atual.fallbacks || []), delta.fallback];
     return atualizarEstado(atual, deltaEstado);
   });
+  gravarVinculo(entrada, home);
 }
 
 // Divide a linha de comando imitando o shell: respeita aspas simples/duplas e
@@ -963,6 +1035,11 @@ function processarPostToolUse(entrada, home) {
   gravarPadraoEscolhido(entrada, home, perguntas, respostas);
   // Resposta à escolha do executor não mexe na espera: a espera ativa segue até o próximo prompt.
   if (!escolhaDeExecutor) gravarEspera(entrada, home, respostas);
+  gravarVinculo(entrada, home);
+}
+
+function processarSessionStart(entrada, home) {
+  herdarVinculo(entrada, home);
 }
 
 function executar(entrada) {
@@ -978,6 +1055,8 @@ function executar(entrada) {
     processarPrompt(entrada, home);
   } else if (evento === 'PostToolUse') {
     processarPostToolUse(entrada, home);
+  } else if (evento === 'SessionStart') {
+    processarSessionStart(entrada, home);
   }
 }
 
@@ -990,6 +1069,7 @@ module.exports = {
   analisarInvocacoes,
   processarPrompt,
   processarPreToolUse,
+  processarSessionStart,
   sessaoValida,
   caminhoEstado,
   lerEstado,

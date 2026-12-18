@@ -137,6 +137,10 @@
       {
         "matcher": "startup|resume|clear|compact",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/sessao-escolha-executor.js\"" }]
+      },
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" }]
       }
     ],
     "SubagentStart": [

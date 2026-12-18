@@ -30,6 +30,7 @@ test('SessionStart injeta a regra com o nome do evento', () => {
   const texto = saida.hookSpecificOutput.additionalContext;
   assert.match(texto, /no máximo 1 linha/);
   assert.match(texto, /"sim", "não", "seguindo", "continuando"/);
+  assert.match(texto, /"ok", "pronto", "aguardo", "parado"/);
   assert.match(texto, /AskUserQuestion/);
   assert.match(texto, /aviso de segurança/);
 });
