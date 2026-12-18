@@ -65,11 +65,19 @@ test('scripts de terceiro do pstack em .agents/skills/ ficam isentos; .ts novo f
   ]) {
     assert.equal(parEsperado(c), null, c);
   }
-  assert.equal(parEsperado('.agents/skills/novo/scripts/x.ts'), '.agents/skills/novo/scripts/x.test.ts');
+  assert.equal(parEsperado('.agents/skills/novo/scripts/x.ts'), null);
   assert.equal(parEsperado('crates/scripts/novo.ts'), 'crates/scripts/novo.test.ts');
   assert.equal(parEsperado('scripts/novo.ts'), 'scripts/novo.test.ts');
-  assert.equal(verificar({ caminhos: ['.agents/skills/novo/scripts/x.ts'], rastreados: ['.agents/skills/novo/scripts/x.ts'] }).length, 1);
+  assert.equal(verificar({ caminhos: ['.agents/skills/novo/scripts/x.ts'], rastreados: ['.agents/skills/novo/scripts/x.ts'] }).length, 0);
   assert.equal(verificar({ caminhos: ['crates/scripts/novo.ts'], rastreados: ['crates/scripts/novo.ts'] }).length, 1);
+});
+
+test('.agents/ fica isento de par (decisão do mantenedor, 2026-12-18); script do projeto e .claude/hooks/ seguem exigindo', () => {
+  assert.equal(parEsperado('.agents/skills/x/y.mjs'), null);
+  assert.equal(parEsperado('scripts/z.js'), 'scripts/z.test.js');
+  assert.equal(parEsperado('.claude/hooks/h.js'), '.claude/hooks/h.test.js');
+  assert.equal(verificar({ caminhos: ['.agents/skills/x/y.mjs'], rastreados: ['.agents/skills/x/y.mjs'] }).length, 0);
+  assert.equal(verificar({ caminhos: ['scripts/z.js'], rastreados: ['scripts/z.js'] }).length, 1);
 });
 
 test('de ponta a ponta: .ts de terceiro do pstack passa; .ts novo em skill ou em script do projeto bloqueia', () => {
@@ -82,7 +90,7 @@ test('de ponta a ponta: .ts de terceiro do pstack passa; .ts novo em skill ou em
     assert.equal(executarHook(), 0, 'script de terceiro listado passa sem teste irmão');
     escrever('.agents/skills/novo/scripts/novo.ts');
     git('add', '.');
-    assert.equal(executarHook(), 1, 'script de skill fora da lista continua bloqueando');
+    assert.equal(executarHook(), 0, 'script em .agents/ é isento (decisão do mantenedor, 2026-12-18)');
     git('rm', '-q', '--cached', '.agents/skills/novo/scripts/novo.ts');
     escrever('crates/scripts/novo.ts');
     git('add', 'crates/scripts/novo.ts');

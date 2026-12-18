@@ -108,6 +108,23 @@ test('infeliz: commit com stage vazio nega (nada revisado)', () => {
   assert.match(r.motivo, /nada em stage/);
 });
 
+test('feliz: commit com stage só de config de agente passa sem marcador (fora da revisão)', () => {
+  fs.mkdirSync(path.join(raiz, '.githooks'), { recursive: true });
+  escrever('.githooks/pre-commit', '#!/bin/sh\n');
+  git(['add', '.githooks/pre-commit']);
+  assert.deepEqual(rodar('git commit -F -'), { rc: 0, negado: false, motivo: '' });
+});
+
+test('infeliz: commit com config de agente e código no stage, sem marcador, nega', () => {
+  escrever('a.txt', 'um\n');
+  fs.mkdirSync(path.join(raiz, '.claude', 'hooks'), { recursive: true });
+  escrever('.claude/hooks/x.js', 'um\n');
+  git(['add', 'a.txt', '.claude/hooks/x.js']);
+  const r = rodar('git commit -F -');
+  assert.equal(r.negado, true);
+  assert.match(r.motivo, /sem marcador/);
+});
+
 test('feliz: comando que não é commit passa sem decisão', () => {
   escrever('a.txt', 'um\n');
   git(['add', 'a.txt']);

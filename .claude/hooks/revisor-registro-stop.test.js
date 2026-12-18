@@ -90,14 +90,26 @@ test('feliz: stage só Rust com claude-api no lock registra sem o revisor carreg
   assert.equal(v.acao, 'registrado', v.motivo);
 });
 
-test('infeliz: stage com harness (.claude/) e claude-api no lock não registra sem o revisor carregá-la', () => {
+test('infeliz: código com linha Anthropic e claude-api no lock não registra sem o revisor carregá-la', () => {
   comClaudeApiNoLock();
+  fs.mkdirSync(path.join(raiz, '.claude', 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(raiz, '.claude', 'hooks', 'x.js'), 'module.exports = 1;\n');
+  fs.writeFileSync(path.join(raiz, 'lib.rs'), 'const K: &str = "claude-opus-5-5";\n');
+  git(['add', '.claude/hooks/x.js', 'lib.rs']);
+  const v = decidir(payload());
+  assert.equal(v.acao, 'nao-registrar');
+  assert.match(v.motivo, /skills do lock não carregadas pelo revisor: claude-api/);
+});
+
+test('feliz: stage só de config de agente não grava marcador (nada de código a revisar)', () => {
+  git(['rm', '-q', '--cached', 'a.txt']);
+  fs.rmSync(path.join(raiz, 'a.txt'));
   fs.mkdirSync(path.join(raiz, '.claude', 'hooks'), { recursive: true });
   fs.writeFileSync(path.join(raiz, '.claude', 'hooks', 'x.js'), 'module.exports = 1;\n');
   git(['add', '.claude/hooks/x.js']);
   const v = decidir(payload());
   assert.equal(v.acao, 'nao-registrar');
-  assert.match(v.motivo, /skills do lock não carregadas pelo revisor: claude-api/);
+  assert.match(v.motivo, /nada de código para revisar/);
 });
 
 test('feliz: Read de SKILL.md também conta como carregada', () => {

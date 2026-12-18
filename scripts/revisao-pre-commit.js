@@ -21,6 +21,9 @@
 //
 // Chave do marcador: a raiz do repositório (o registrador não conhece a sessão).
 //
+// Ferramenta de agente e hook (config do agente e os scripts só de hooks/agentes, em `CAMINHOS_CONFIG_AGENTE`) fica
+// fora da revisão: o hash e o diff do revisor usam o pathspec dessa lista. Stage só com ferramenta passa sem marcador.
+//
 // shortcut: o marcador prova o registro com o hash e as origens certas, não que as skills foram lidas;
 //   a leitura é disciplina do revisor. Upgrade: o revisor gravar o relatório das skills e o registro
 //   conferir o trecho.
@@ -85,20 +88,31 @@ function lerLock(raiz) {
   }
 }
 
-// Condição de claude-api (decisão do mantenedor, 2026-12-18): só é exigida quando o stage toca o que ela revisa
-// (prompt, harness, configuração de agente/Claude, uso de SDK ou API Anthropic). Única fonte desta regra; o hook
-// SubagentStop (.claude/hooks/revisor-registro-stop.js) usa skillsObrigatorias, então não duplica a lógica.
+// Ferramenta de agente e hook (decisão do mantenedor, 2026-12-18): fica fora da revisão, do hash do marcador e do
+// diff do delta. Inclui a config do agente (.claude, .agents, .githooks, AGENTS.md, CLAUDE.md) e os scripts em
+// scripts/ que só servem a hooks, gates e agentes, com seus testes. Scripts usados pelo produto ou pelo CI
+// (.github, package.json, turbo.json, servidor/, apps/, crates/) ficam na revisão. Fonte única destes caminhos;
+// os pathspecs de exclusão do git saem daqui. Caminho de diretório exclui tudo abaixo dele. Espelhado em
+// AGENTS.md §Review guidelines, .coderabbit.yaml e .sonarcloud.properties (mesmo conjunto).
+const CAMINHOS_CONFIG_AGENTE = [
+  '.claude', '.agents', '.githooks', 'AGENTS.md', 'CLAUDE.md',
+  'scripts/revisao-pre-commit.js', 'scripts/revisao-pre-commit.test.js',
+  'scripts/revisao-delta.js', 'scripts/revisao-delta.test.js',
+  'scripts/fase-sem-pendencia.js', 'scripts/fase-sem-pendencia.test.js',
+  'scripts/codex-hooks.json',
+  'scripts/phati-executor-deepseek', 'scripts/phati-executor-gemini', 'scripts/phati-executor-hermes',
+];
+const PATHSPEC_SEM_CONFIG = ['--', '.', ...CAMINHOS_CONFIG_AGENTE.map((c) => `:(exclude)${c}`)];
+
+// Condição de claude-api (decisão do mantenedor, 2026-12-18): só é exigida quando o código revisado toca a API ou o
+// SDK Anthropic (linha com `anthropic` ou modelo Claude). Config de agente não conta: já sai da revisão. Única fonte
+// desta regra; o hook SubagentStop (.claude/hooks/revisor-registro-stop.js) usa skillsObrigatorias, sem lógica própria.
 const SKILL_CLAUDE_API = 'claude-api';
-const CLAUDE_API_CAMINHOS = /^(\.claude\/|\.agents\/|AGENTS\.md$|CLAUDE\.md$)/;
 const CLAUDE_API_LINHAS = /anthropic|claude-(opus|sonnet|haiku|fable|mythos)|@anthropic-ai\//i;
 
-// true se o stage toca algo que claude-api revisa. Falha de git lança: quem chama decide (fail-closed).
+// true se o código do stage (sem config de agente) toca a API Anthropic. Falha de git lança: quem chama decide (fail-closed).
 function stageTocaClaudeApi(raiz) {
-  const nomes = git(raiz, ['diff', '--cached', '--name-only', '-z', '--no-ext-diff', '--no-renames']);
-  if (nomes.status !== 0) throw new Error('git diff --cached --name-only falhou');
-  const caminhos = nomes.out.toString('utf8').split('\0').filter(Boolean);
-  if (caminhos.some((c) => CLAUDE_API_CAMINHOS.test(c))) return true;
-  const diff = git(raiz, ['diff', '--cached', '-U0', '--no-ext-diff', '--no-textconv']);
+  const diff = git(raiz, ['diff', '--cached', '-U0', '--no-ext-diff', '--no-textconv', ...PATHSPEC_SEM_CONFIG]);
   if (diff.status !== 0) throw new Error('git diff --cached falhou');
   return diff.out.toString('utf8').split('\n').some((l) => l.startsWith('+') && !l.startsWith('+++') && CLAUDE_API_LINHAS.test(l));
 }
@@ -119,12 +133,22 @@ function skillsObrigatorias(raiz) {
   return toca ? todas : todas.filter((s) => s !== SKILL_CLAUDE_API);
 }
 
-// Hash do que o commit vai gravar. Mesma chamada para registrar e verificar.
+// Hash do código que o commit vai gravar (sem config de agente). Mesma chamada para registrar e verificar.
 function hashStaged(raiz) {
-  const r = git(raiz, ['diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv']);
+  const r = git(raiz, ['diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv', ...PATHSPEC_SEM_CONFIG]);
   if (r.status !== 0) return { erro: 'git diff --cached falhou' };
   if (r.out.length === 0) return { erro: 'nada em stage' };
   return { hash: sha256(r.out) };
+}
+
+// Contagem de caminhos no stage: `total` (tudo) e `codigo` (sem config de agente). Erro de git devolve `erro`.
+function stageContagem(raiz) {
+  const base = ['diff', '--cached', '--name-only', '-z', '--no-ext-diff', '--no-renames'];
+  const todos = git(raiz, base);
+  const codigo = git(raiz, [...base, ...PATHSPEC_SEM_CONFIG]);
+  if (todos.status !== 0 || codigo.status !== 0) return { erro: 'git diff --cached --name-only falhou' };
+  const conta = (r) => r.out.toString('utf8').split('\0').filter(Boolean).length;
+  return { total: conta(todos), codigo: conta(codigo) };
 }
 
 // Exclusão explícita do mantenedor: <git-dir>/phati-excluir-do-commit, um caminho de arquivo por linha, relativo
@@ -164,11 +188,11 @@ function caminhosExcluidos(raiz) {
 // .gitignore). Não vazia: o commit deixaria algo de fora. Caminho excluído pelo mantenedor não conta, desde que
 // não esteja no stage: se estiver, conta como qualquer outro.
 // Saída com -z (NUL): sem ela o git põe o nome acentuado entre aspas com escape octal e a comparação com a
-// exclusão (nome literal) não casa.
+// exclusão (nome literal) não casa. Config de agente fora do stage não conta (CAMINHOS_CONFIG_AGENTE).
 function mudancaForaDoStage(raiz) {
-  const r = git(raiz, ['diff', '--name-only', '-z', '--no-ext-diff', '--no-renames']);
+  const r = git(raiz, ['diff', '--name-only', '-z', '--no-ext-diff', '--no-renames', ...PATHSPEC_SEM_CONFIG]);
   if (r.status !== 0) return { erro: 'git diff falhou' };
-  const novos = git(raiz, ['ls-files', '--others', '--exclude-standard', '-z']);
+  const novos = git(raiz, ['ls-files', '--others', '--exclude-standard', '-z', ...PATHSPEC_SEM_CONFIG]);
   if (novos.status !== 0) return { erro: 'git ls-files falhou' };
   const staged = git(raiz, ['diff', '--cached', '--name-only', '-z', '--no-ext-diff', '--no-renames']);
   if (staged.status !== 0) return { erro: 'git diff --cached falhou' };
@@ -260,6 +284,10 @@ function registrar(raiz, { skills, bloqueantes, data = new Date().toISOString() 
   const fora = mudancaForaDoStage(raiz);
   if (fora.erro) return { ok: false, motivo: fora.erro };
   if (fora.existe) return { ok: false, motivo: 'há mudança fora do stage: rode git add antes de registrar' };
+  const stage = stageContagem(raiz);
+  if (stage.erro) return { ok: false, motivo: stage.erro };
+  if (stage.total === 0) return { ok: false, motivo: 'nada em stage' };
+  if (stage.codigo === 0) return { ok: false, motivo: 'stage só com config de agente: nada de código para revisar' };
   const h = hashStaged(raiz);
   if (h.erro) return { ok: false, motivo: h.erro };
   const arquivo = arquivoEstado(raiz, h.hash);
@@ -282,6 +310,11 @@ function verificar(raiz) {
   const fora = mudancaForaDoStage(raiz);
   if (fora.erro) return { ok: false, motivo: fora.erro };
   if (fora.existe) return { ok: false, motivo: 'há mudança fora do stage: rode git add antes do commit' };
+  const stage = stageContagem(raiz);
+  if (stage.erro) return { ok: false, motivo: stage.erro };
+  if (stage.total === 0) return { ok: false, motivo: 'nada em stage' };
+  // Stage só com config de agente: fora da revisão, não há hash de código para conferir com o marcador.
+  if (stage.codigo === 0) return { ok: true, motivo: 'stage só com config de agente: fora da revisão' };
   const h = hashStaged(raiz);
   if (h.erro) return { ok: false, motivo: h.erro };
   const arquivo = arquivoEstado(raiz, h.hash);
@@ -335,4 +368,4 @@ if (require.main === module) {
   process.exitCode = main(process.argv.slice(2));
 }
 
-module.exports = { lerLock, skillsObrigatorias, stageTocaClaudeApi, minimoDoLock, raizRepo, hashStaged, origemDaSkill, registrar, verificar, arquivoEstado, hashLock, executavel, ambienteFixo, caminhosExcluidos, mudancaForaDoStage, git };
+module.exports = { lerLock, skillsObrigatorias, stageTocaClaudeApi, minimoDoLock, raizRepo, hashStaged, stageContagem, origemDaSkill, registrar, verificar, arquivoEstado, hashLock, executavel, ambienteFixo, caminhosExcluidos, mudancaForaDoStage, git, CAMINHOS_CONFIG_AGENTE, PATHSPEC_SEM_CONFIG };
