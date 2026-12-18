@@ -185,7 +185,7 @@ const FIXTURE_CATALOGO_SQL: &str = r#"
             (84, 10, 20, 70, false, 33);
         INSERT INTO app.feicao (id, empresa_id, fazenda_id, sub_area_id, versao_id, geometria, chave) VALUES
             (90, 10, 20, 100, 80, ST_GeomFromText('POLYGON((-47.1 -15.1,-46.9 -15.1,-46.9 -14.9,-47.1 -14.9,-47.1 -15.1))',4326), 'feicao-a'),
-            (91, 10, 20, 101, 81, ST_GeomFromText('POLYGON((-47.05 -15.05,-46.95 -15.05,-46.95 -14.95,-47.05 -14.95,-47.05 -15.05))',4326), 'feicao-b'),
+            (91, 10, 20, 101, 81, ST_GeomFromText('LINESTRING(-47.05 -15.05,-46.95 -14.95)',4326), 'feicao-b'),
             (92, 10, 21, 104, 82, ST_GeomFromText('POINT(-48 -16)',4326), 'feicao-c'),
             (93, 11, 22, NULL, 83, ST_GeomFromText('POINT(-49 -17)',4326), 'feicao-d'),
             (94, 10, 20, 100, 84, ST_GeomFromText('POINT(-47 -15)',4326), 'feicao-nao-vigente');

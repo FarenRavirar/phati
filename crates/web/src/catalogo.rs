@@ -1,6 +1,9 @@
 //! Catálogo mínimo, listagem paginada, árvore de sub-áreas e camadas GeoJSON (spec 020, R5/R6/R10/R16/R18).
 
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::LazyLock,
+};
 
 use axum::{
     Json,
@@ -13,7 +16,7 @@ use dominio::catalogo::{
     PerfilBase, SEM_DADOS, SEM_INFORMACAO, alerta_visivel, atributo_visivel, origem_para_exibicao,
     situacao_exibida, texto_ou_ausente, valor_exibido,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use tower_sessions::Session;
@@ -22,8 +25,30 @@ use crate::{EstadoWeb, SESSAO_PESSOA, resposta_login, sessao_valida};
 
 pub const ITENS_POR_PAGINA: i64 = 25;
 pub const TAMANHO_MAXIMO_BUSCA: usize = 100;
+const PALETA_CAMADAS_V1: &str = include_str!("../fixtures/paleta_camadas_v1.json");
 
-enum Falha {
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct EstiloCamada {
+    cor: String,
+    preenchimento: String,
+    contorno: String,
+    transparencia: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PaletaCamadas {
+    versao: String,
+    tipos: HashMap<String, EstiloCamada>,
+    fallback: EstiloCamada,
+}
+
+static PALETA_CAMADAS: LazyLock<Result<PaletaCamadas, String>> =
+    LazyLock::new(|| serde_json::from_str(PALETA_CAMADAS_V1).map_err(|erro| erro.to_string()));
+
+#[derive(Debug)]
+pub(crate) enum Falha {
     NaoEncontrada,
     Servico,
 }
@@ -50,12 +75,12 @@ fn resposta_falha(falha: Falha) -> Response {
     }
 }
 
-fn nao_encontrado() -> Response {
+pub(crate) fn nao_encontrado() -> Response {
     // Mesmo corpo e mesmo status para inexistente, fora do escopo e sem contexto (D063).
     (StatusCode::NOT_FOUND, "nao encontrado").into_response()
 }
 
-async fn sessao_pessoa(session: &Session, uri: &Uri) -> Result<i64, Response> {
+pub(crate) async fn sessao_pessoa(session: &Session, uri: &Uri) -> Result<i64, Response> {
     if !sessao_valida(session).await {
         return Err(resposta_login(uri));
     }
@@ -65,7 +90,7 @@ async fn sessao_pessoa(session: &Session, uri: &Uri) -> Result<i64, Response> {
     }
 }
 
-async fn abrir_transacao<'a>(
+pub(crate) async fn abrir_transacao<'a>(
     estado: &'a EstadoWeb,
     pessoa: i64,
 ) -> Result<Transaction<'a, Postgres>, ErroBanco> {
@@ -87,7 +112,7 @@ async fn abrir_transacao<'a>(
     Ok(tx)
 }
 
-fn ids_validos(empresa: &str, fazenda: &str) -> Option<(i64, i64)> {
+pub(crate) fn ids_validos(empresa: &str, fazenda: &str) -> Option<(i64, i64)> {
     Some((
         crate::id_url_valido(empresa)?,
         crate::id_url_valido(fazenda)?,
@@ -132,6 +157,17 @@ async fn fazenda_autorizada(
             municipio,
         }),
     )
+}
+
+pub(crate) async fn fazenda_tem_acesso(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa: i64,
+    empresa_id: i64,
+    fazenda_id: i64,
+) -> Result<bool, Falha> {
+    Ok(fazenda_autorizada(tx, pessoa, empresa_id, fazenda_id)
+        .await?
+        .is_some())
 }
 
 fn escapar_like(texto: &str) -> String {
@@ -507,9 +543,14 @@ async fn camadas_do_catalogo(
     tx: &mut Transaction<'_, Postgres>,
     empresa_id: i64,
     fazenda_id: i64,
-) -> Result<Vec<(i64, String, i32, i64)>, sqlx::Error> {
+) -> Result<Vec<(i64, String, i32, i64, Vec<String>)>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT c.id, c.nome, c.ordem, count(f.id)::bigint
+        "SELECT c.id, c.nome, c.ordem, count(f.id)::bigint,
+                COALESCE(
+                    array_agg(DISTINCT ST_GeometryType(f.geometria))
+                        FILTER (WHERE f.id IS NOT NULL),
+                    ARRAY[]::text[]
+                ) AS tipos_geometria
          FROM app.camada c
          JOIN app.versao_camada v
            ON v.empresa_id = c.empresa_id AND v.fazenda_id = c.fazenda_id
@@ -524,6 +565,31 @@ async fn camadas_do_catalogo(
     .bind(fazenda_id)
     .fetch_all(&mut **tx)
     .await
+}
+
+fn tipo_camada(tipos: &[String]) -> &'static str {
+    let mut resultado = None;
+    for tipo in tipos {
+        let normalizado = match tipo.as_str() {
+            "ST_Point" | "ST_MultiPoint" => "ponto",
+            "ST_LineString" | "ST_MultiLineString" => "linha",
+            "ST_Polygon" | "ST_MultiPolygon" => "poligono",
+            _ => return "desconhecido",
+        };
+        if resultado.is_some_and(|anterior| anterior != normalizado) {
+            return "desconhecido";
+        }
+        resultado = Some(normalizado);
+    }
+    resultado.unwrap_or("desconhecido")
+}
+
+fn paleta_camadas() -> Result<&'static PaletaCamadas, Falha> {
+    PALETA_CAMADAS.as_ref().map_err(|_| Falha::Servico)
+}
+
+fn estilo_camada<'a>(paleta: &'a PaletaCamadas, tipo: &str) -> &'a EstiloCamada {
+    paleta.tipos.get(tipo).unwrap_or(&paleta.fallback)
 }
 
 async fn atributos_do_catalogo(
@@ -552,10 +618,12 @@ async fn atributos_do_catalogo(
 
 fn resposta_catalogo(
     fazenda: FazendaBasica,
-    camadas: Vec<(i64, String, i32, i64)>,
+    camadas: Vec<(i64, String, i32, i64, Vec<String>)>,
     atributos: Vec<LinhaAtributoCatalogo>,
     perfis: &PerfisEfetivos,
-) -> Response {
+) -> Result<Response, Falha> {
+    let paleta = paleta_camadas()?;
+    let paleta_json = serde_json::to_value(paleta).map_err(|_| Falha::Servico)?;
     let mut visiveis: HashMap<i64, BTreeSet<String>> = HashMap::new();
     let mut por_subarea: HashMap<Option<i64>, PerfilEfetivo> = HashMap::new();
     for (camada_id, chave, restrito, oculto, categoria, sub_area_id) in atributos {
@@ -574,25 +642,30 @@ fn resposta_catalogo(
     }
     let camadas_json: Vec<Value> = camadas
         .into_iter()
-        .map(|(id, nome, ordem, total_feicoes)| {
+        .map(|(id, nome, ordem, total_feicoes, tipos)| {
+            let tipo = tipo_camada(&tipos);
+            let estilo =
+                serde_json::to_value(estilo_camada(paleta, tipo)).map_err(|_| Falha::Servico)?;
             let atributos = visiveis
                 .remove(&id)
                 .map(|nomes| nomes.into_iter().collect::<Vec<_>>())
                 .unwrap_or_default();
-            json!({
+            Ok(json!({
                 "id": id,
                 "nome": nome,
                 "ordem": ordem,
+                "tipo": tipo,
+                "estilo": estilo,
                 "feicoes": total_feicoes,
                 "atributos": atributos,
-            })
+            }))
         })
-        .collect();
+        .collect::<Result<_, Falha>>()?;
     let area = fazenda
         .area_ha
         .map(formatar_area)
         .unwrap_or_else(|| SEM_DADOS.to_owned());
-    Json(json!({
+    Ok(Json(json!({
         "fazenda": {
             "id": fazenda.id,
             "empresa_id": fazenda.empresa_id,
@@ -600,9 +673,10 @@ fn resposta_catalogo(
             "area": area,
             "municipio": fazenda.municipio,
         },
+        "paleta": paleta_json,
         "camadas": camadas_json,
     }))
-    .into_response()
+    .into_response())
 }
 
 async fn catalogo_impl(
@@ -623,12 +697,7 @@ async fn catalogo_impl(
     let camadas = camadas_do_catalogo(&mut tx, empresa_id, fazenda_id).await?;
     let atributos = atributos_do_catalogo(&mut tx, empresa_id, fazenda_id).await?;
     tx.commit().await?;
-    Ok(resposta_catalogo(
-        fazenda_basica,
-        camadas,
-        atributos,
-        &perfis,
-    ))
+    resposta_catalogo(fazenda_basica, camadas, atributos, &perfis)
 }
 
 struct LinhaAtributo {
@@ -868,12 +937,32 @@ fn alerta_resposta(alerta: LinhaAlerta, pessoa: i64) -> Result<Option<Value>, Fa
 fn resposta_camadas(
     features: Vec<Value>,
     alertas: Vec<Value>,
+    camadas: Vec<(i64, String, i32, i64, Vec<String>)>,
     headers: &HeaderMap,
 ) -> Result<Response, Falha> {
+    let paleta = paleta_camadas()?;
+    let paleta_json = serde_json::to_value(paleta).map_err(|_| Falha::Servico)?;
+    let camadas_json: Vec<Value> = camadas
+        .into_iter()
+        .map(|(id, nome, ordem, _, tipos)| {
+            let tipo = tipo_camada(&tipos);
+            let estilo =
+                serde_json::to_value(estilo_camada(paleta, tipo)).map_err(|_| Falha::Servico)?;
+            Ok(json!({
+                "id": id,
+                "nome": nome,
+                "ordem": ordem,
+                "tipo": tipo,
+                "estilo": estilo,
+            }))
+        })
+        .collect::<Result<_, Falha>>()?;
     let corpo = json!({
         "type": "FeatureCollection",
         "features": features,
         "alertas": alertas,
+        "paleta": paleta_json,
+        "camadas": camadas_json,
     });
     let bytes = serde_json::to_vec(&corpo).map_err(|_| Falha::Servico)?;
     let etag = format!("\"{}\"", banco::sha256_hex(&bytes));
@@ -916,6 +1005,7 @@ async fn camadas_impl(
         return Ok(nao_encontrado());
     }
     let perfis = perfis_efetivos(&mut tx, pessoa, empresa_id, fazenda_id).await?;
+    let camadas = camadas_do_catalogo(&mut tx, empresa_id, fazenda_id).await?;
     let linhas = linhas_de_camadas(&mut tx, empresa_id, fazenda_id).await?;
     let alertas_linhas = alertas_de_camadas(&mut tx, empresa_id, fazenda_id).await?;
     tx.commit().await?;
@@ -950,7 +1040,7 @@ async fn camadas_impl(
             alertas.push(item);
         }
     }
-    resposta_camadas(features, alertas, headers)
+    resposta_camadas(features, alertas, camadas, headers)
 }
 
 fn etag_confere(headers: &HeaderMap, etag: &str) -> bool {
@@ -968,6 +1058,38 @@ fn etag_confere(headers: &HeaderMap, etag: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paleta_versionada_tem_tipos_e_quatro_campos_por_estilo() {
+        let paleta = paleta_camadas().expect("fixture versionada");
+        assert_eq!(paleta.versao, "v1");
+        for tipo in ["ponto", "linha", "poligono"] {
+            let estilo = paleta.tipos.get(tipo).expect("tipo da fixture");
+            assert!(!estilo.cor.is_empty());
+            assert!(!estilo.preenchimento.is_empty());
+            assert!(!estilo.contorno.is_empty());
+            assert!((0.0..=1.0).contains(&estilo.transparencia));
+        }
+        assert_eq!(
+            estilo_camada(paleta, "desconhecido").cor,
+            paleta.fallback.cor
+        );
+    }
+
+    #[test]
+    fn tipo_camada_normaliza_geometrias_e_faz_fallback_desconhecido() {
+        assert_eq!(tipo_camada(&["ST_Point".to_owned()]), "ponto");
+        assert_eq!(tipo_camada(&["ST_LineString".to_owned()]), "linha");
+        assert_eq!(tipo_camada(&["ST_Polygon".to_owned()]), "poligono");
+        assert_eq!(
+            tipo_camada(&["ST_GeometryCollection".to_owned()]),
+            "desconhecido"
+        );
+        assert_eq!(
+            tipo_camada(&["ST_Point".to_owned(), "ST_Polygon".to_owned()]),
+            "desconhecido"
+        );
+    }
 
     #[test]
     fn montar_arvore_indexa_por_pai_e_preserva_ordem() {

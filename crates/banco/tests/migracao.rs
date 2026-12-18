@@ -80,6 +80,22 @@ async fn migracao_aditiva_mantem_coluna_antiga_e_preenche_linha_existente() {
     }
 }
 
+#[tokio::test]
+async fn migracao_catalogo_tem_alertas_e_autor_de_envio_sem_reescrever_esquema_anterior() {
+    let sql = include_str!("../migrations/0002_catalogo.sql");
+    for trecho in [
+        "ALTER TABLE app.versao_camada",
+        "ADD COLUMN autor_envio_pessoa_id bigint REFERENCES app.pessoa(id)",
+        "CREATE TABLE app.alerta_estudo",
+        "visibilidade text NOT NULL CHECK",
+        "autor_envio_pessoa_id bigint NOT NULL REFERENCES app.pessoa(id)",
+    ] {
+        assert!(sql.contains(trecho), "migração sem {trecho}");
+    }
+    assert!(!sql.contains("DROP COLUMN"));
+    assert!(!sql.contains("RENAME"));
+}
+
 // Banco novo que não passou por common::banco() (que provisiona o segredo): a migração
 // sozinha tem de deixar app.rls_segredo vazio.
 #[tokio::test]

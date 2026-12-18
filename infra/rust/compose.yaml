@@ -1,0 +1,72 @@
+services:
+  banco:
+    image: phati-banco_novo:latest
+    environment:
+      POSTGRES_PASSWORD: super-sintetica
+      PHATI_BANCO_NOME: phati_teste
+      PHATI_BANCO_DONO_USUARIO: dono
+      PHATI_BANCO_DONO_SENHA: dono-sintetica
+      PHATI_BANCO_APP_USUARIO: app
+      PHATI_BANCO_APP_SENHA: app-sintetica
+      PHATI_BANCO_REPLICADOR_SENHA: replicador-sintetica
+    volumes:
+      - /var/lib/postgresql
+      - ../../servidor/banco/papeis.sql:/papeis.sql:ro
+      - ../../servidor/banco/inicializar-papeis.sh:/docker-entrypoint-initdb.d/inicializar-papeis.sh:ro
+    ports:
+      - "127.0.0.1:55499:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d phati_teste"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  migracao:
+    image: rust:1.100-bookworm
+    working_dir: /workspace
+    volumes:
+      - ../..:/workspace
+    environment:
+      DATABASE_URL: postgres://dono@banco:5432/phati_teste
+      PGPASSWORD: dono-sintetica
+      PHATI_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:55499/phati_teste
+      PHATI_BANCO_NOME: phati_teste
+      PHATI_BANCO_HOST: banco
+      PHATI_BANCO_DONO_USUARIO: dono
+      PHATI_BANCO_DONO_SENHA: dono-sintetica
+      PHATI_CHAVE_CPF: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      PHATI_SEGREDO_RLS: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+    command: target/debug/banco migrar
+    depends_on:
+      banco: {condition: service_healthy}
+  provisionar:
+    image: phati-banco_novo:latest
+    environment:
+      PGPASSWORD: super-sintetica
+    command:
+      - sh
+      - -c
+      - >-
+        psql -h banco -U postgres -d phati_teste -c
+        "INSERT INTO app.rls_segredo (id, segredo) VALUES (true, decode('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', 'base64'))
+        ON CONFLICT (id) DO UPDATE SET segredo = EXCLUDED.segredo"
+    depends_on:
+      migracao: {condition: service_completed_successfully}
+  app:
+    image: rust:1.100-bookworm
+    working_dir: /workspace
+    volumes:
+      - ../..:/workspace
+    network_mode: host
+    environment:
+      DATABASE_URL: postgres://app@127.0.0.1:55499/phati_teste
+      PGPASSWORD: app-sintetica
+      PHATI_PORTA: "30001"
+      PHATI_ORIGEM_PUBLICA: http://localhost:30001
+      PHATI_CHAVE_CPF: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      PHATI_SEGREDO_RLS: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      PHATI_PONTE_MAPA_JS: /workspace/target/wasm32-unknown-unknown/debug/ponte_mapa.js
+      PHATI_PONTE_MAPA_WASM: /workspace/target/wasm32-unknown-unknown/debug/ponte_mapa_bg.wasm
+    command: target/debug/web
+    ports: []
+    depends_on:
+      provisionar: {condition: service_completed_successfully}

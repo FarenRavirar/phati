@@ -1,0 +1,29 @@
+{
+  "versao": "v1",
+  "tipos": {
+    "ponto": {
+      "cor": "#2563eb",
+      "preenchimento": "#2563eb",
+      "contorno": "#1e3a8a",
+      "transparencia": 0.45
+    },
+    "linha": {
+      "cor": "#d97706",
+      "preenchimento": "#d97706",
+      "contorno": "#92400e",
+      "transparencia": 0.45
+    },
+    "poligono": {
+      "cor": "#438851",
+      "preenchimento": "#438851",
+      "contorno": "#1f5d31",
+      "transparencia": 0.45
+    }
+  },
+  "fallback": {
+    "cor": "#6b7280",
+    "preenchimento": "#6b7280",
+    "contorno": "#374151",
+    "transparencia": 0.7
+  }
+}
