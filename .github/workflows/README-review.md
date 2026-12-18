@@ -41,7 +41,7 @@ O `gh secret set` pede o valor no terminal, sem gravá-lo no histórico do shell
 
 ## Limitações
 
-- O passo de publicação lê `.github/scripts/publicar_revisao.py` da base do PR. Quando o arquivo ainda não existe na base (o primeiro PR que o adiciona), usa o arquivo do próprio PR como bootstrap; no PR seguinte volta a ler da base. O parser do diff (`linhas_validas_diff.py`) e a truncagem em 4000 linhas (`montar_diff.py`) rodam só no checkout e não recebem token.
+- O passo de publicação usa só o `.github/scripts/publicar_revisao.py` da base do PR; enquanto a base não tiver o arquivo, a publicação é pulada com um aviso e o checkout da PR nunca roda com token de escrita. O parser do diff (`linhas_validas_diff.py`) e a truncagem em 4000 linhas (`montar_diff.py`) rodam só no checkout e não recebem token.
 - Os comentários-resumo e inline só são atualizados ou apagados quando o autor é `github-actions[bot]`; um comentário humano que copie o marcador fica intacto.
 - PR de fork não roda: o job pula quando o head não é do próprio repositório, porque forks não recebem secrets.
 - O agente roda com o código do PR no checkout. `CLAUDE.md`, `.claude/` e configurações do próprio PR podem ser lidos pelo CLI. Não medi se há como desligar essa leitura sem `--bare`, que não usamos porque a doc do modo `--bare` não confirmou a autenticação por `ANTHROPIC_AUTH_TOKEN`.

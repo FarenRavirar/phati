@@ -72,10 +72,27 @@ test.describe('Mapa Rust T4.2-T4.5', () => {
     await expect(page.locator('#ficha dt')).toHaveCount(10);
     await expect(page.locator('#ficha')).toContainText('Medição de campo');
     await expect(page.locator('#ficha')).toContainText('<script>alert(1)</script>');
-    const inseguro = await page.evaluate(() => ({ scripts: [...document.scripts].filter((script) => script.textContent.includes('<script>alert(1)</script>')).length, texto: document.body.textContent.includes('<script>alert(1)</script>') }));
-    expect(inseguro).toEqual({ scripts: 0, texto: true });
+    const inseguro = await page.evaluate(() => {
+      const campos = {};
+      const dl = document.querySelector('#ficha dl');
+      if (dl) {
+        const itens = [...dl.querySelectorAll('dt, dd')];
+        for (let i = 0; i + 1 < itens.length; i += 2) campos[itens[i].textContent] = itens[i + 1].textContent;
+      }
+      return {
+        scriptsNaFicha: document.querySelectorAll('#ficha script').length,
+        valor: campos.Valor,
+        ressalva: campos.Ressalva,
+      };
+    });
+    expect(inseguro).toEqual({
+      scriptsNaFicha: 0,
+      valor: '<script>alert(1)</script>',
+      ressalva: '<script>alert(1)</script>',
+    });
     await primeira.uncheck();
     await expect(page.locator('#legenda [data-camada-id]')).toHaveCount(0);
+    await expect(page.locator('#ficha')).toBeHidden();
   });
 
   test('geolocalização após clique não envia coordenadas em URL nem corpo e termina antes das verificações', async ({ page }) => {
@@ -272,7 +289,7 @@ test.describe('Mapa Rust T4.2-T4.5', () => {
     expect(legenda).toEqual([11, 10]);
     expect(await ordemDaFicha()).toEqual(['Estimativas', 'Poligonos']);
     const mapaOrdem = await page.evaluate(() => document.getElementById('mapa').mapa.getStyle().layers.map((camada) => camada.id).filter((id) => id.startsWith('camada-')));
-    expect(mapaOrdem).toEqual(['camada-11', 'camada-10']);
+    expect(mapaOrdem).toEqual(['camada-10', 'camada-11']);
   });
 
   test('seleção usa a geometria clicada: ponto aceita tolerância em pixels e polígono ignora fora da forma', async ({ page }) => {
@@ -311,7 +328,7 @@ test.describe('Mapa Rust T4.2-T4.5', () => {
     await expect(page.locator('#ficha-itens')).toContainText('ponto');
     await page.locator('#lista-camadas input[data-camada-id="10"]').uncheck();
     await page.locator('#lista-camadas input[data-camada-id="11"]').check();
-    const fora = await page.evaluate(() => { const p = document.getElementById('mapa').mapa.project([-47.96, -14.92]); return { x: p.x, y: p.y }; });
+    const fora = await page.evaluate(() => { const p = document.getElementById('mapa').mapa.project([-47.92, -14.92]); return { x: p.x, y: p.y }; });
     await page.mouse.click(caixaMapa.x + fora.x, caixaMapa.y + fora.y);
     await expect(page.locator('#ficha')).toBeHidden();
   });

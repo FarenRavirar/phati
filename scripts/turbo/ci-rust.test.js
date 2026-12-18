@@ -149,7 +149,7 @@ function ampliarIgnoreAtivo(texto) {
   const linhas = texto.split('\n');
   const indice = linhas.findIndex((linha) => /^ignore\s*=\s*\[/.test(linha));
   assert.notEqual(indice, -1, 'linha ignore ativa ausente');
-  linhas[indice] = linhas[indice].replace(']', ', "RUSTSEC-0000-0000"]');
+  linhas[indice] = linhas[indice].replace(/\]\s*$/, ', "RUSTSEC-0000-0000"]');
   return linhas.join('\n');
 }
 

@@ -34,6 +34,13 @@ async fn ponte_mapa_carrega_arquivo_configurado() {
     let corpo = to_bytes(resposta.into_body(), 1024).await.unwrap();
 
     assert_eq!(corpo.as_ref(), b"fixture wasm");
+
+    // Segunda leitura sai do cache do recurso (sem reler o arquivo).
+    let resposta = web::fazenda::ponte_mapa_wasm().await;
+    assert_eq!(resposta.headers()[header::CONTENT_TYPE], "application/wasm");
+    let corpo = to_bytes(resposta.into_body(), 1024).await.unwrap();
+    assert_eq!(corpo.as_ref(), b"fixture wasm");
+
     unsafe { std::env::remove_var("PHATI_PONTE_MAPA_WASM") };
     fs::remove_file(caminho).unwrap();
 }
@@ -61,12 +68,18 @@ async fn ponte_mapa_falha_sem_expor_configuracao_ou_io() {
 }
 #[tokio::test]
 async fn recurso_estatico_tem_tipo_e_cache_privado() {
-    let resposta = web::fazenda::maplibre_css().await;
-    assert_eq!(resposta.headers()[header::CONTENT_TYPE], "text/css");
-    assert_eq!(
-        resposta.headers()[header::CACHE_CONTROL],
-        "private, no-cache"
-    );
+    for (resposta, tipo) in [
+        (web::fazenda::maplibre_css().await, "text/css"),
+        (web::fazenda::maplibre_js().await, "text/javascript"),
+        (web::fazenda::maplibre_worker().await, "text/javascript"),
+        (web::fazenda::fundo_google_js().await, "text/javascript"),
+    ] {
+        assert_eq!(resposta.headers()[header::CONTENT_TYPE], tipo);
+        assert_eq!(
+            resposta.headers()[header::CACHE_CONTROL],
+            "private, no-cache"
+        );
+    }
 }
 #[tokio::test]
 async fn fazenda_sem_sessao_redireciona_ao_entrar() {
@@ -123,6 +136,65 @@ async fn fazenda_sem_concessao_retorna_404() {
     let app = common::app_catalogo(&pool).await;
     let cookie = common::sessao_para(&pool, 35).await;
     let resposta = pedir_fazenda(&app, Some(&cookie)).await;
+    assert_eq!(resposta.status(), StatusCode::NOT_FOUND);
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn fazenda_autorizada_renderiza_mapa_com_html_e_recursos() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+    let resposta = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/empresa/10/fazenda/20")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resposta.status(), StatusCode::OK);
+    assert_eq!(
+        resposta.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    let corpo = to_bytes(resposta.into_body(), 256 * 1024).await.unwrap();
+    let html = String::from_utf8(corpo.to_vec()).unwrap();
+    for esperado in [
+        "Mapa da fazenda",
+        "const empresa = 10;",
+        "const fazenda = 20;",
+        "Mapa carregando.",
+        "data-google-ativo=\"false\"",
+        "alertas-destaque-area",
+        "fundo-google",
+    ] {
+        assert!(html.contains(esperado), "HTML sem {esperado}");
+    }
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn fazenda_com_id_invalido_retorna_404() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+    let resposta = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/empresa/invalido/fazenda/20")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(resposta.status(), StatusCode::NOT_FOUND);
     common::limpar(&base, &nome).await;
     pool.close().await;

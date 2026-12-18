@@ -22,7 +22,11 @@ class LinhasValidasDiff(unittest.TestCase):
             destino = os.path.join(d, "linhas.tsv")
             with open(origem, "wb") as f:
                 f.write(dados)
-            r = subprocess.run([sys.executable, SCRIPT, origem, destino], capture_output=True)
+            r = subprocess.run(
+                [sys.executable, SCRIPT, origem, destino],
+                capture_output=True,
+                env={**os.environ, "RUNNER_TEMP": d},
+            )
             self.assertEqual(r.returncode, 0, r.stderr)
             with open(destino, "rb") as f:
                 return f.read().splitlines()
@@ -76,7 +80,12 @@ class LinhasValidasDiff(unittest.TestCase):
     def test_git_real_quote_path(self):
         with tempfile.TemporaryDirectory() as d:
             def git(*args):
-                return subprocess.run(["git", "-c", "user.email=t@e", "-c", "user.name=t", "-C", d, *args], check=True, capture_output=True)
+                return subprocess.run(
+                    ["git", "-c", "user.email=t@e", "-c", "user.name=t", "-C", d, *args],
+                    check=True,
+                    capture_output=True,
+                    env={**os.environ, "RUNNER_TEMP": d},
+                )
             git("init", "-q")
             with open(os.path.join(d, "a\u00e7\u00e3o.py"), "w", encoding="utf-8") as f:
                 f.write("um\n")

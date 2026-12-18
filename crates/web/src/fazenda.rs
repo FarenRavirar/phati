@@ -117,8 +117,8 @@ function definicoesDeCamada(camada) {{
   ];
 }}
 function idsDaCamada(camada) {{ return definicoesDeCamada(camada).map((definicao) => definicao.id); }}
-function definicoesOrdenadas() {{ return camadasOrdenadas().flatMap((camada) => definicoesDeCamada(camada)); }}
-function ordemNoMapa() {{ return definicoesOrdenadas().map((definicao) => definicao.id); }}
+function definicoesDeDesenho() {{ return camadasOrdenadas().reverse().flatMap((camada) => definicoesDeCamada(camada)); }}
+function ordemNoMapa() {{ return definicoesDeDesenho().map((definicao) => definicao.id); }}
 function manterAlertasAcima() {{
   for (const id of ['alertas-destaque-area', 'alertas-destaque-linha', 'alertas-destaque']) {{
     if (mapa.getLayer(id)) mapa.moveLayer(id);
@@ -184,7 +184,7 @@ function reordenar(id, deslocamento) {{
 }}
 function instalarCamadas() {{
   normalizarOrdem();
-  for (const definicao of definicoesOrdenadas()) mapa.addLayer(definicao);
+  for (const definicao of definicoesDeDesenho()) mapa.addLayer(definicao);
   for (const camada of camadasOrdenadas()) {{
     const ids = idsDaCamada(camada); const origem = 'origem-' + camada.id;
     const li = document.createElement('li'); const rotulo = document.createElement('label'); const check = document.createElement('input'); check.type = 'checkbox'; check.dataset.camadaId = camada.id; check.setAttribute('aria-label', 'Ligar ' + camada.nome);
@@ -194,6 +194,7 @@ function instalarCamadas() {{
     check.addEventListener('change', () => {{
       const ligada = check.checked; estado.visiveis[ligada ? 'add' : 'delete'](camada.id);
       for (const id of ids) mapa.setLayoutProperty(id, 'visibility', ligada ? 'visible' : 'none');
+      renderFicha([]);
       renderLegenda();
     }});
     range.addEventListener('input', () => {{
@@ -221,10 +222,18 @@ function paresDeCoordenadas(valor, saida = []) {{
 }}
 function coordenadasDaGeometria(geometria) {{ return paresDeCoordenadas(geometria?.coordinates); }}
 function enquadrarExtensao() {{
-  const pontos = estado.dados.features.flatMap((feature) => coordenadasDaGeometria(feature.geometry));
-  if (!pontos.length) return;
-  const longitudes = pontos.map(([longitude]) => longitude); const latitudes = pontos.map(([, latitude]) => latitude);
-  mapa.fitBounds([[Math.min(...longitudes), Math.min(...latitudes)], [Math.max(...longitudes), Math.max(...latitudes)]], {{padding:40,maxZoom:16}});
+  let oeste = Infinity, sul = Infinity, leste = -Infinity, norte = -Infinity;
+  for (const feature of estado.dados.features) {{
+    for (const [longitude, latitude] of coordenadasDaGeometria(feature.geometry)) {{
+      if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) continue;
+      if (longitude < oeste) oeste = longitude;
+      if (longitude > leste) leste = longitude;
+      if (latitude < sul) sul = latitude;
+      if (latitude > norte) norte = latitude;
+    }}
+  }}
+  if (!Number.isFinite(oeste)) return;
+  mapa.fitBounds([[oeste, sul], [leste, norte]], {{padding:40,maxZoom:16}});
 }}
 function camadasDeConsulta() {{
   const poligono = []; const linhaOuPonto = [];

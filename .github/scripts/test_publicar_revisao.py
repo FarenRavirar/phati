@@ -302,7 +302,11 @@ class MontagemDoDiff(unittest.TestCase):
             destino = os.path.join(d, "linhas.tsv")
             with open(origem, "wb") as f:
                 f.write(diff)
-            r = subprocess.run([sys.executable, os.path.join(self.AQUI, "linhas_validas_diff.py"), origem, destino], capture_output=True)
+            r = subprocess.run(
+                [sys.executable, os.path.join(self.AQUI, "linhas_validas_diff.py"), origem, destino],
+                capture_output=True,
+                env={**os.environ, "RUNNER_TEMP": d},
+            )
             self.assertEqual(r.returncode, 0, r.stderr)
             with open(destino, "rb") as f:
                 return f.read().splitlines()
@@ -349,13 +353,21 @@ class MontagemDoDiff(unittest.TestCase):
                 destino = os.path.join(d, "saida")
                 with open(origem_fora, "wb") as f:
                     f.write(b"diff\n")
-                with mock.patch.dict(os.environ, {"RUNNER_TEMP": d}):
-                    r = subprocess.run([sys.executable, os.path.join(self.AQUI, "linhas_validas_diff.py"), origem_fora, destino], capture_output=True)
-                    self.assertEqual(r.returncode, 2)
-                    self.assertIn("fora do diretório temporário permitido", r.stderr.decode())
-                    r2 = subprocess.run([sys.executable, os.path.join(self.AQUI, "montar_diff.py"), origem_fora, destino], capture_output=True)
-                    self.assertEqual(r2.returncode, 2)
-                    self.assertIn("fora do diretório temporário permitido", r2.stderr.decode())
+                env = {**os.environ, "RUNNER_TEMP": d}
+                r = subprocess.run(
+                    [sys.executable, os.path.join(self.AQUI, "linhas_validas_diff.py"), origem_fora, destino],
+                    capture_output=True,
+                    env=env,
+                )
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("fora do diretório temporário permitido", r.stderr.decode())
+                r2 = subprocess.run(
+                    [sys.executable, os.path.join(self.AQUI, "montar_diff.py"), origem_fora, destino],
+                    capture_output=True,
+                    env=env,
+                )
+                self.assertEqual(r2.returncode, 2)
+                self.assertIn("fora do diretório temporário permitido", r2.stderr.decode())
                 self.assertFalse(os.path.exists(destino))
             finally:
                 import shutil
@@ -367,12 +379,21 @@ class MontagemDoDiff(unittest.TestCase):
             saida = os.path.join(d, "pr.diff")
             with open(origem, "wb") as f:
                 f.write(b"a\nb\nc\n")
-            r = subprocess.run([sys.executable, os.path.join(self.AQUI, "montar_diff.py"), origem, saida, "2"], capture_output=True)
+            env = {**os.environ, "RUNNER_TEMP": d}
+            r = subprocess.run(
+                [sys.executable, os.path.join(self.AQUI, "montar_diff.py"), origem, saida, "2"],
+                capture_output=True,
+                env=env,
+            )
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn(b"::warning::Diff com 3 linhas", r.stdout)
             with open(saida, "rb") as f:
                 self.assertEqual(f.read(), b"a\nb\n\n[diff truncado pelo workflow: mostradas 2 de 3 linhas]\n")
-            r2 = subprocess.run([sys.executable, os.path.join(self.AQUI, "montar_diff.py"), origem, saida, "5"], capture_output=True)
+            r2 = subprocess.run(
+                [sys.executable, os.path.join(self.AQUI, "montar_diff.py"), origem, saida, "5"],
+                capture_output=True,
+                env=env,
+            )
             self.assertEqual(r2.returncode, 0, r2.stderr)
             self.assertNotIn(b"::warning::", r2.stdout)
             with open(saida, "rb") as f:
@@ -380,16 +401,20 @@ class MontagemDoDiff(unittest.TestCase):
 
 
 class WorkflowPublicacao(unittest.TestCase):
-    def test_workflow_usa_fallback_quando_base_nao_tem_script(self):
+    def test_workflow_publica_so_com_script_da_base(self):
         caminho = os.path.join(os.path.dirname(__file__), "..", "workflows", "pr-code-review.yml")
         with open(caminho, encoding="utf-8") as f:
             texto = f.read()
         self.assertIn('git cat-file -e "$BASE_SHA:.github/scripts/publicar_revisao.py"', texto)
-        self.assertIn('cp .github/scripts/publicar_revisao.py', texto)
+        self.assertIn('git show "$BASE_SHA:.github/scripts/publicar_revisao.py"', texto)
+        self.assertIn("publicação pulada", texto)
+        self.assertNotIn("cp .github/scripts/publicar_revisao.py", texto)
+        self.assertNotIn("elif [ -f .github/scripts/publicar_revisao.py ]", texto)
         self.assertNotIn("issues: write", texto)
         self.assertIn("linhas_validas_diff.py", texto)
         self.assertIn("montar_diff.py", texto)
         self.assertIn("--ignore-scripts", texto)
+        self.assertIn("install.cjs", texto)
 
     def test_filtro_seleciona_apenas_bot_esperado(self):
         self.assertIn('select((.user.login // "") == "github-actions[bot]")', pr.filtro_bot(pr.MARCADOR))

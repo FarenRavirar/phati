@@ -122,7 +122,7 @@ jobs:
           claude -p "$(cat "$RUNNER_TEMP/prompt-revisao.md")" \
             --model "$ANTHROPIC_MODEL" \
             --output-format text \
-            --max-turns 40 \
+            --max-turns 60 \
             --permission-mode default \
             --add-dir "$RUNNER_TEMP" \
             --allowedTools "Read,Glob,Grep,Write,Bash(git show:*),Bash(git log:*),Bash(git ls-files:*)" \
@@ -142,16 +142,12 @@ jobs:
           CLAUDE_OUTCOME: ${{ steps.revisar.outcome }}
           MODELO: ${{ vars.DEEPSEEK_MODEL || 'deepseek-flash' }}
         run: |
-          # Script vem da base do PR quando existe. No primeiro PR que o adiciona a base ainda não o tem,
-          # então usa o arquivo do próprio PR só como bootstrap; PR seguinte volta a ler da base.
-          if git cat-file -e "$BASE_SHA:.github/scripts/publicar_revisao.py" 2>/dev/null; then
-            git show "$BASE_SHA:.github/scripts/publicar_revisao.py" > "$RUNNER_TEMP/publicar_revisao.py"
-          elif [ -f .github/scripts/publicar_revisao.py ]; then
-            cp .github/scripts/publicar_revisao.py "$RUNNER_TEMP/publicar_revisao.py"
-          else
-            echo "::error::publicar_revisao.py ausente na base e no PR" >&2
-            exit 1
+          # Só o publicador da base do PR roda com token de escrita: nada do checkout da PR é copiado nem executado.
+          if ! git cat-file -e "$BASE_SHA:.github/scripts/publicar_revisao.py" 2>/dev/null; then
+            echo "::notice::publicar_revisao.py ausente na base; publicação pulada até o publicador entrar em dev."
+            exit 0
           fi
+          git show "$BASE_SHA:.github/scripts/publicar_revisao.py" > "$RUNNER_TEMP/publicar_revisao.py"
           python3 "$RUNNER_TEMP/publicar_revisao.py" \
             --review "$RUNNER_TEMP/review.json" \
             --valid-lines "$RUNNER_TEMP/linhas-validas.tsv" \
