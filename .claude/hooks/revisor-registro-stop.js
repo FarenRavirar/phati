@@ -6,6 +6,7 @@
 // Transcript em JSONL medido em ~/.claude/projects/.../subagents/*.jsonl: linhas com
 // `message.content[]`, com blocos `tool_use` (`name`, `input`).
 //
+// Config de agente fora da revisão (CAMINHOS_CONFIG_AGENTE em scripts/revisao-pre-commit.js): só o código entra no delta e no marcador.
 // Regra: registra o marcador só se (1) o transcript mostra cada skill do skills-lock.json carregada
 // (chamada da ferramenta Skill com `input.skill`, Read de `.agents/skills/<skill>/SKILL.md`, ou Bash com
 // `rtk read` único e ancorado desse mesmo `SKILL.md`) e (2) o último relatório do revisor traz a linha

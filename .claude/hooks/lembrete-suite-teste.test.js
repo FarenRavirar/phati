@@ -46,6 +46,8 @@ function desfecho(comando) {
 }
 
 const RESTRITOS = [
+  ['cargo nextest por crate', 'cargo nextest run -p web'],
+  ['cargo test por crate', 'cargo test --doc -p web'],
   ['pytest por arquivo', 'pytest a/test_x.py'],
   ['pytest por caso', 'pytest a/test_x.py::test_x'],
   ['pytest por -k', 'pytest -k test_x'],
@@ -68,6 +70,8 @@ const RESTRITOS = [
 ];
 
 const COMPLETOS = [
+  ['cargo nextest sem alvo', 'cargo nextest run'],
+  ['cargo test sem alvo', 'cargo test'],
   ['pytest sem alvo', 'pytest'],
   ['pytest com flags e sem alvo', 'pytest -q'],
   ['node --test sem alvo', 'node --test'],
@@ -95,6 +99,50 @@ const COMPLETOS = [
   ['cd encadeado com pytest sem alvo', 'cd a && pytest'],
 ];
 
+test('runner Rust com alvo explícito é restrito e sem alvo é completo', () => {
+  assert.equal(analisarComando('bash scripts/turbo/testes-navegador-rust.sh navegador/rust-mapa-ui.spec.js', RAIZ)?.decisao, 'restrito');
+  assert.equal(analisarComando('bash scripts/turbo/testes-navegador-rust.sh', RAIZ)?.decisao, 'completa');
+});
+
+test('runner Rust com glob não conta como alvo explícito', () => {
+  assert.equal(
+    analisarComando('bash scripts/turbo/testes-navegador-rust.sh navegador/rust-*.spec.js', RAIZ)?.decisao,
+    'completa',
+  );
+});
+
+test('runner Rust com alvo seguido de suíte completa não fica restrito', () => {
+  for (const teste of ['pytest', 'cargo test', 'npx playwright test']) {
+    for (const separador of ['&&', ';', '|', '||', '&', '\n']) {
+      assert.equal(
+        analisarComando(`bash scripts/turbo/testes-navegador-rust.sh navegador/rust-mapa-ui.spec.js ${separador} ${teste}`, RAIZ)?.decisao,
+        'completa',
+        `${teste} com ${JSON.stringify(separador)}`,
+      );
+    }
+  }
+});
+
+test('runner Rust com alvo seguido de runner Django completo não fica restrito', () => {
+  for (const separador of ['&&', ';', '|', '||', '&', '\n']) {
+    assert.equal(
+      analisarComando(`bash scripts/turbo/testes-navegador-rust.sh navegador/rust-mapa-ui.spec.js ${separador} bash scripts/turbo/testes-navegador.sh`, RAIZ)?.decisao,
+      'completa',
+      JSON.stringify(separador),
+    );
+  }
+});
+
+test('runner Rust aceita os dois alvos Rust explícitos', () => {
+  for (const alvo of ['navegador/rust-acesso.spec.js', 'navegador/rust-mapa-ui.spec.js']) {
+    assert.equal(
+      analisarComando(`bash scripts/turbo/testes-navegador-rust.sh ${alvo}`, RAIZ)?.decisao,
+      'restrito',
+      alvo,
+    );
+  }
+});
+
 const DUVIDOSOS = [
   ['pytest com pasta', 'pytest a'],
   ['pytest com pasta com barra', 'pytest tests/'],
@@ -111,7 +159,8 @@ const DUVIDOSOS = [
 for (const [nome, comando] of RESTRITOS) {
   test(`restrito passa sem nada: ${nome}`, () => {
     assert.equal(desfecho(comando), 'passa');
-    assert.equal(analisarComando(comando, RAIZ), null);
+    const resultado = analisarComando(comando, RAIZ);
+    assert.ok(resultado === null || resultado.decisao === 'restrito');
   });
 }
 

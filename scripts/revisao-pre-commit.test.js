@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const { raizRepo, registrar, verificar, arquivoEstado, hashStaged, minimoDoLock, executavel, ambienteFixo, caminhosExcluidos, mudancaForaDoStage } = require('./revisao-pre-commit.js');
+const { raizRepo, registrar, verificar, arquivoEstado, hashStaged, minimoDoLock, executavel, ambienteFixo, caminhosExcluidos, mudancaForaDoStage, skillsObrigatorias, stageTocaClaudeApi } = require('./revisao-pre-commit.js');
 
 // Marcador do diff staged atual (no git-dir do repositório de teste).
 function marcador() {
@@ -58,6 +58,7 @@ function instalarPluginUser(skills, sha) {
 }
 
 function escrever(nome, conteudo) {
+  fs.mkdirSync(path.dirname(path.join(raiz, nome)), { recursive: true });
   fs.writeFileSync(path.join(raiz, nome), conteudo);
 }
 
@@ -415,4 +416,170 @@ test('feliz: arquivo novo não rastreado excluído explicitamente não bloqueia'
   fs.writeFileSync(path.join(raiz, '.git', 'phati-excluir-do-commit'), 'novo.txt\n');
   assert.deepEqual([...caminhosExcluidos(raiz)], ['novo.txt']);
   assert.equal(mudancaForaDoStage(raiz).existe, false);
+});
+
+// claude-api (decisão do mantenedor, 2026-12-18): exigida só quando o stage toca o que ela revisa.
+// O lock com claude-api é staged junto (senão a árvore fica fora do stage e o registro nega antes).
+function comClaudeApi() {
+  const lock = JSON.parse(fs.readFileSync(path.join(raiz, 'skills-lock.json'), 'utf8'));
+  lock.skills['claude-api'] = { source: 'fixture/teste', commit: SHA_TESTE };
+  fs.writeFileSync(path.join(raiz, 'skills-lock.json'), JSON.stringify(lock));
+  git(['add', 'skills-lock.json']);
+}
+
+test('feliz: stage só Rust não exige claude-api (as demais do lock continuam)', () => {
+  comClaudeApi();
+  escrever('crates/x/src/lib.rs', 'pub fn soma(a: u32) -> u32 { a }\n');
+  git(['add', 'crates/x/src/lib.rs']);
+  const obrigatorias = skillsObrigatorias(raiz);
+  assert.equal(obrigatorias.includes('claude-api'), false, obrigatorias.join(','));
+  assert.ok(obrigatorias.includes('differential-review'));
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+});
+
+test('feliz: config de agente com linha Anthropic não exige claude-api (fica fora da revisão)', () => {
+  comClaudeApi();
+  escrever('.claude/hooks/x.js', 'use anthropic;\n');
+  escrever('AGENTS.md', 'claude-opus-5-5\n');
+  git(['add', '.claude/hooks/x.js', 'AGENTS.md']);
+  assert.equal(stageTocaClaudeApi(raiz), false);
+  assert.equal(skillsObrigatorias(raiz).includes('claude-api'), false);
+});
+
+test('feliz: stage misto (config com Anthropic + código Rust sem SDK) registra sem exigir claude-api', () => {
+  comClaudeApi();
+  escrever('.claude/hooks/x.js', 'use anthropic;\n');
+  escrever('crates/x/src/lib.rs', 'pub fn f() {}\n');
+  git(['add', '.claude/hooks/x.js', 'crates/x/src/lib.rs']);
+  assert.equal(skillsObrigatorias(raiz).includes('claude-api'), false);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+});
+
+// Config de agente (decisão do mantenedor, 2026-12-18): fica fora da revisão, do hash do marcador e do diff.
+test('feliz: stage só com config de agente passa a verificação sem marcador', () => {
+  escrever('.githooks/pre-commit', '#!/bin/sh\n');
+  git(['add', '.githooks/pre-commit']);
+  const v = verificar(raiz);
+  assert.equal(v.ok, true, v.motivo);
+  assert.equal(fs.existsSync(path.join(raiz, '.git', 'revisao-pre-commit')), false);
+});
+
+test('infeliz: registrar com stage só de config de agente nega (nada de código para revisar)', () => {
+  escrever('.githooks/pre-commit', '#!/bin/sh\n');
+  git(['add', '.githooks/pre-commit']);
+  const r = registrar(raiz, { skills: TODAS, bloqueantes: 0 });
+  assert.equal(r.ok, false);
+  assert.match(r.motivo, /nada de código para revisar/);
+});
+
+test('infeliz: stage só de config com código modificado fora do stage continua negando', () => {
+  escrever('.claude/hooks/x.js', 'um\n');
+  git(['add', '.claude/hooks/x.js']);
+  escrever('a.txt', 'solto\n');
+  git(['add', 'a.txt']);
+  git(['reset', '-q', 'a.txt']);
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /mudança fora do stage/);
+});
+
+test('feliz: stage misto, mudar só o config depois de registrar (sem reestagiar) não invalida o marcador', () => {
+  escrever('a.txt', 'um\n');
+  escrever('.claude/hooks/x.js', 'um\n');
+  git(['add', 'a.txt', '.claude/hooks/x.js']);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+  escrever('.claude/hooks/x.js', 'dois\n');
+  assert.equal(verificar(raiz).ok, true);
+});
+
+// Alvo da mutação: sem o pathspec no hash, reestagiar o config muda o hash e este teste falha.
+test('feliz: stage misto, mudar o config e reestagiar depois de registrar não invalida o marcador', () => {
+  escrever('a.txt', 'um\n');
+  escrever('.claude/hooks/x.js', 'um\n');
+  git(['add', 'a.txt', '.claude/hooks/x.js']);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+  escrever('.claude/hooks/x.js', 'dois\n');
+  git(['add', '.claude/hooks/x.js']);
+  const v = verificar(raiz);
+  assert.equal(v.ok, true, v.motivo);
+});
+
+test('infeliz: mudar o código staged depois de registrar invalida o marcador', () => {
+  escrever('a.txt', 'um\n');
+  escrever('.claude/hooks/x.js', 'um\n');
+  git(['add', 'a.txt', '.claude/hooks/x.js']);
+  assert.equal(registrar(raiz, { skills: TODAS, bloqueantes: 0 }).ok, true);
+  escrever('a.txt', 'dois\n');
+  git(['add', 'a.txt']);
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /sem marcador de revisão para este diff/);
+});
+
+test('infeliz: erro de git ao medir o stage nega a verificação (fail-closed)', () => {
+  escrever('a.txt', 'um\n');
+  git(['add', 'a.txt']);
+  fs.writeFileSync(path.join(raiz, '.git', 'index'), 'não é um índice do git');
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /falhou/);
+});
+
+test('feliz: linha com modelo Claude em arquivo .rs exige claude-api', () => {
+  comClaudeApi();
+  escrever('crates/x/src/lib.rs', 'const MODELO: &str = "claude-opus-5-5";\n');
+  git(['add', 'crates/x/src/lib.rs']);
+  assert.equal(stageTocaClaudeApi(raiz), true);
+  assert.equal(skillsObrigatorias(raiz).includes('claude-api'), true);
+});
+
+test('feliz: linha de SDK Anthropic (caixa livre) exige claude-api', () => {
+  comClaudeApi();
+  escrever('crates/x/src/lib.rs', 'use ANTHROPIC_SDK::Client;\n');
+  git(['add', 'crates/x/src/lib.rs']);
+  assert.equal(skillsObrigatorias(raiz).includes('claude-api'), true);
+});
+
+test('infeliz: lock sem claude-api devolve exatamente as chaves do lock, mesmo com harness no stage', () => {
+  escrever('.claude/hooks/x.js', 'module.exports = 1;\n');
+  git(['add', '.claude/hooks/x.js']);
+  assert.deepEqual(skillsObrigatorias(raiz), TODAS);
+});
+
+test('infeliz: erro ao medir o stage (fora de repositório) exige todas as do lock, nunca menos', () => {
+  const semGit = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rpc-semgit-')));
+  try {
+    const lock = { version: 2, skills: { 'claude-api': {}, 'karpathy-guidelines': {}, 'differential-review': {} } };
+    fs.writeFileSync(path.join(semGit, 'skills-lock.json'), JSON.stringify(lock));
+    assert.throws(() => stageTocaClaudeApi(semGit), /falhou/);
+    assert.deepEqual(skillsObrigatorias(semGit), ['claude-api', 'karpathy-guidelines', 'differential-review']);
+  } finally {
+    fs.rmSync(semGit, { recursive: true, force: true });
+  }
+});
+
+test('feliz: stage só com ferramenta de agente (scripts só de hooks) passa sem marcador', () => {
+  escrever('scripts/revisao-pre-commit.js', '// ferramenta\n');
+  escrever('scripts/phati-executor-hermes', '#!/bin/sh\n');
+  git(['add', '-A']);
+  const v = verificar(raiz);
+  assert.equal(v.ok, true, v.motivo);
+  assert.match(v.motivo, /fora da revisão/);
+});
+
+test('infeliz: stage com script do produto (fora da lista de agente) exige marcador', () => {
+  escrever('scripts/particao.js', '// produto\n');
+  git(['add', '-A']);
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /sem marcador de revisão/);
+});
+
+test('infeliz: ferramenta de agente junto com código do produto no stage exige marcador', () => {
+  escrever('scripts/revisao-delta.js', '// ferramenta\n');
+  escrever('scripts/escopo-ci.js', '// CI do produto\n');
+  git(['add', '-A']);
+  const v = verificar(raiz);
+  assert.equal(v.ok, false);
+  assert.match(v.motivo, /sem marcador de revisão/);
 });

@@ -22,10 +22,13 @@ const path = require('node:path');
 const ISENTOS_PY = new Set(['__init__.py', 'manage.py', 'apps.py', 'wsgi.py', 'asgi.py']);
 const EXTENSOES_JS = /\.(js|jsx|ts|tsx|mjs|cjs)$/;
 // Código de terceiro vendorizado do pstack (origem e commit em `.agents/skills/pstack-origem.md`): scripts instalados sem teste irmão.
-// Só as pastas listadas na origem; `.ts` novo em outra skill ou no projeto continua exigindo par.
+// Além de `.agents/` (ferramenta de agente, isento por decisão do mantenedor de 2026-12-18), só as pastas listadas na origem;
+// `.ts` novo no projeto (fora de `.agents/`) continua exigindo par.
+// `.agents/` é ferramenta de agente, não código do projeto: isento por decisão do mantenedor (2026-12-18).
 const PASTAS_TERCEIROS_PSTACK = [
   '.agents/skills/poteto-mode/scripts/',
   '.agents/skills/statechart/scripts/',
+  '.agents/',
 ];
 
 // Devolve o caminho do par esperado, ou null quando o arquivo não exige par.

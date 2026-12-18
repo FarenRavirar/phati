@@ -76,6 +76,26 @@ test('grava padrão deepseek por todas as frases previstas', () => {
   }
 });
 
+test('formas como subagente e como executor gravam padrão do chat', () => {
+  for (const [frase, esperado] of [['luna como subagente', 'luna'], ['deepseek como executor', 'deepseek']]) {
+    const home = homeTemp();
+    prompt(home, ID, frase);
+    assert.equal(ler(home, ID).padrao, esperado, frase);
+  }
+});
+
+test('menções soltas não gravam padrão', () => {
+  for (const frase of ['o luna como agente falhou', 'o luna como subagente demorou']) {
+    const home = homeTemp();
+    prompt(home, ID, frase);
+    assert.equal(ler(home, ID), null, frase);
+  }
+  for (const frase of ['luna como subagente', 'use luna como executor']) {
+    const home = homeTemp();
+    prompt(home, ID, frase);
+    assert.equal(ler(home, ID).padrao, 'luna', frase);
+  }
+});
 test('luna permanece luna; gpt vira luna', () => {
   const comLuna = homeTemp();
   prompt(comLuna, ID, 'use luna como padrão');
@@ -86,6 +106,70 @@ test('luna permanece luna; gpt vira luna', () => {
   assert.equal(ler(comGpt, ID).padrao, 'luna');
 });
 
+test('padrão herda só em resume/compact com mesmo transcript e projeto', () => {
+  for (const source of ['resume', 'compact']) {
+    const home = homeTemp();
+    const antigo = { hook_event_name: 'UserPromptSubmit', session_id: 'sessao-antiga', prompt: 'luna como subagente', transcript_path: '/tmp/chat.jsonl', cwd: '/repo' };
+    assert.equal(rodar(antigo, home).status, 0);
+    const retomada = { hook_event_name: 'SessionStart', source, session_id: `sessao-${source}`, transcript_path: '/tmp/chat.jsonl', cwd: '/repo' };
+    assert.equal(rodar(retomada, home).status, 0);
+    assert.equal(ler(home, `sessao-${source}`).padrao, 'luna', source);
+  }
+  const home = homeTemp();
+  rodar({ hook_event_name: 'UserPromptSubmit', session_id: 'sessao-antiga', prompt: 'luna como subagente', transcript_path: '/tmp/chat.jsonl', cwd: '/repo' }, home);
+  rodar({ hook_event_name: 'SessionStart', source: 'startup', session_id: 'sessao-start', transcript_path: '/tmp/chat.jsonl', cwd: '/repo' }, home);
+  assert.equal(ler(home, 'sessao-start'), null);
+  rodar({ hook_event_name: 'SessionStart', source: 'resume', session_id: 'sessao-outro-projeto', transcript_path: '/tmp/chat.jsonl', cwd: '/outro' }, home);
+  assert.equal(ler(home, 'sessao-outro-projeto'), null);
+});
+
+test('vínculos mantém no máximo 200 entradas e descarta as mais antigas', () => {
+  const home = homeTemp();
+  for (let i = 0; i < 201; i += 1) {
+    gate.processarPrompt({
+      hook_event_name: 'UserPromptSubmit',
+      session_id: `sessao-${i}`,
+      prompt: 'luna como subagente',
+      transcript_path: `/tmp/chat-${i}.jsonl`,
+      cwd: '/repo',
+    }, home);
+  }
+  const vinculos = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'state', 'executor-padrao', 'vinculos.json'), 'utf8'));
+  assert.equal(Object.keys(vinculos).length, 200);
+  assert.equal(Object.values(vinculos).some((v) => v.session_id === 'sessao-0'), false);
+  assert.equal(Object.values(vinculos).some((v) => v.session_id === 'sessao-200'), true);
+});
+
+test('atualizar vínculo reinsere a chave no fim da janela', () => {
+  const home = homeTemp();
+  for (let i = 0; i < 200; i += 1) {
+    gate.processarPrompt({
+      hook_event_name: 'UserPromptSubmit',
+      session_id: `sessao-${i}`,
+      prompt: 'luna como subagente',
+      transcript_path: `/tmp/chat-${i}.jsonl`,
+      cwd: '/repo',
+    }, home);
+  }
+  gate.processarPrompt({
+    hook_event_name: 'UserPromptSubmit',
+    session_id: 'sessao-0',
+    prompt: 'luna como subagente',
+    transcript_path: '/tmp/chat-0.jsonl',
+    cwd: '/repo',
+  }, home);
+  gate.processarPrompt({
+    hook_event_name: 'UserPromptSubmit',
+    session_id: 'sessao-200',
+    prompt: 'luna como subagente',
+    transcript_path: '/tmp/chat-200.jsonl',
+    cwd: '/repo',
+  }, home);
+  const vinculos = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'state', 'executor-padrao', 'vinculos.json'), 'utf8'));
+  assert.equal(Object.keys(vinculos).length, 200);
+  assert.equal(vinculos['/repo\n/tmp/chat-0.jsonl'].session_id, 'sessao-0');
+  assert.equal(vinculos['/repo\n/tmp/chat-1.jsonl'], undefined);
+});
 test('reconhece substantivo entre "como" e "padrão"', () => {
   const casos = [
     ['ative o deepseek como modelo padrão de subagente', 'deepseek'],
