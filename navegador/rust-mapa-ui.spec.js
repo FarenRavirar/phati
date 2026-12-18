@@ -1,7 +1,7 @@
 const { test, expect } = require('@playwright/test');
 
 const base = process.env.PHATI_URL_NAVEGADOR;
-expect(base, 'PHATI_URL_NAVEGADOR').toBeTruthy();
+test.beforeAll(() => { expect(base, 'PHATI_URL_NAVEGADOR').toBeTruthy(); });
 
 const catalogo = {
   fazenda: { id: 1, empresa_id: 1, nome: 'Fazenda Fixture', area: '10 ha', municipio: 'Municipio Fixture' },

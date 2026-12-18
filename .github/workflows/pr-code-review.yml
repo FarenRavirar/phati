@@ -56,6 +56,7 @@ jobs:
           CLAUDE_CODE_VERSAO: "2.1.352"
         run: |
           npm install --ignore-scripts --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSAO}"
+          node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs"
           claude --version
 
       - name: Montar diff filtrado e linhas válidas para comentário inline

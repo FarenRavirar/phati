@@ -778,7 +778,8 @@ mod tests {
 
     fn estado_teste(configuracao_csp_mapa: ConfiguracaoCspMapa) -> EstadoWeb {
         EstadoWeb {
-            pool: PgPool::connect_lazy("postgres://postgres@127.0.0.1:1/teste")
+            pool: banco::pool_options()
+                .connect_lazy("postgres://postgres@127.0.0.1:1/teste")
                 .expect("pool preguiçoso"),
             chave_cpf: banco::ChaveCpf::de_texto("Y2hhdmUtZGUtdGVzdGUtY2ktMzItYnl0ZXMtLS0tLS0=")
                 .expect("chave de teste"),

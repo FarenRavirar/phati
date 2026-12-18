@@ -524,7 +524,8 @@ exit 0
 `);
   executavel(path.join(pasta, 'node_modules', '.bin', 'playwright'), `#!/usr/bin/env bash
 printf '%s|google=%s|mapa=%s|anexos=%s|armaz=%s|cloud=%s\\n' "$*" "\${PHATI_PROVA_GOOGLE:-}" "\${PHATI_PROVA_MAPA_DESLIGADO:-}" "\${PHATI_PROVA_ANEXOS_DESLIGADOS:-}" "\${PHATI_ARMAZENAMENTO_TESTE-ausente}" "\${CLOUDINARY_URL-ausente}" >> "$FAKE_PLAYWRIGHT_LOG"
-if [ "\${FAKE_PLAYWRIGHT_SO_ANEXOS:-0}" = "1" ] && [ "\${PHATI_PROVA_ANEXOS_DESLIGADOS:-}" != "1" ]; then exit 0; fi
+if [[ -n "\${FAKE_PLAYWRIGHT_RUST_LOG:-}" ]]; then printf '%s\\n' "\${PHATI_ALVO_RUST-ausente}" >> "$FAKE_PLAYWRIGHT_RUST_LOG"; fi
+if [[ "\${FAKE_PLAYWRIGHT_SO_ANEXOS:-0}" = "1" && "\${PHATI_PROVA_ANEXOS_DESLIGADOS:-}" != "1" ]]; then exit 0; fi
 exit "\${FAKE_PLAYWRIGHT_STATUS:-0}"
 `);
   return bin;
@@ -714,6 +715,35 @@ test('testes-navegador.sh recusa com exit 2, antes do Docker, um spec que nenhum
   assert.match(r.stderr, /navegador\/apoio\.js/);
   assert.equal(rodadas.length, 0, 'nenhuma rodada deveria rodar');
   assert.equal(chamadas.filter((linha) => /up -d/.test(linha)).length, 0, 'o Docker não deveria subir');
+});
+
+test('testes-navegador.sh ignora PHATI_ALVO_RUST herdado e mantém a seleção Django no Playwright', () => {
+  for (const herdado of [undefined, '1']) {
+    const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-rust-herdado-'));
+    const log = path.join(pasta, 'docker.log');
+    const playwright = path.join(pasta, 'playwright.log');
+    const rustLog = path.join(pasta, 'rust.log');
+    try {
+      const bin = prepararNavegador(pasta);
+      const ambiente = {
+        ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
+        FAKE_DOCKER_LOG: log, FAKE_PLAYWRIGHT_LOG: playwright, FAKE_PLAYWRIGHT_RUST_LOG: rustLog,
+      };
+      if (herdado === undefined) delete ambiente.PHATI_ALVO_RUST;
+      else ambiente.PHATI_ALVO_RUST = herdado;
+      const r = spawnSync('bash', ['scripts/turbo/testes-navegador.sh', 'navegador/casca.spec.js'], {
+        cwd: pasta, encoding: 'utf8', env: ambiente, timeout: 60000,
+      });
+      assert.equal(r.status, 0, `caso ${herdado}: ${r.stderr}`);
+      const rodadas = fs.readFileSync(playwright, 'utf8').trim().split('\n');
+      assert.equal(rodadas.length, 1, `caso ${herdado}: ${rodadas.join(' || ')}`);
+      assert.match(rodadas[0], /^test navegador\/casca\.spec\.js\|/);
+      assert.doesNotMatch(rodadas[0], /rust-/);
+      assert.equal(fs.readFileSync(rustLog, 'utf8').trim(), 'ausente', `caso ${herdado}: Playwright recebeu PHATI_ALVO_RUST`);
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
 });
 
 test('testes-navegador.sh usa um projeto Compose exclusivo por execução', async () => {

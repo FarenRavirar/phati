@@ -3,6 +3,7 @@
 Rodar: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 """
 
+import io
 import json
 import os
 import stat
@@ -67,7 +68,7 @@ class PublicarRevisao(unittest.TestCase):
         with open(self.linhas, "w", encoding="utf-8") as f:
             f.write("app/a.py\t10\napp/a.py\t11\n")
         self.review = os.path.join(self.dir, "review.json")
-        self.env = {"GH_BIN": self.gh, "GH_LOG": self.log, "GH_BODY_LOG": self.body_log}
+        self.env = {"GH_BIN": self.gh, "GH_LOG": self.log, "GH_BODY_LOG": self.body_log, "RUNNER_TEMP": self.dir}
 
     def rodar(self, outcome="success", corpo_review=None, texto=None, **extras):
         if texto is not None:
@@ -269,13 +270,24 @@ class PublicarRevisao(unittest.TestCase):
     def test_linhas_validas_fora_do_diretorio_temporario_sao_recusadas(self):
         outro = tempfile.mkdtemp()
         try:
-            rc, chamadas = self.rodar(
-                corpo_review={"resumo": "R.", "achados": [self.achado("HIGH", "app/a.py", 10)]},
-                RUNNER_TEMP=outro,
-            )
+            with open(self.review, "w", encoding="utf-8") as f:
+                json.dump({"resumo": "R.", "achados": [self.achado("HIGH", "app/a.py", 10)]}, f)
+            linhas_fora = os.path.join(outro, "linhas.tsv")
+            with open(linhas_fora, "w", encoding="utf-8") as f:
+                f.write("app/a.py\t10\n")
+            args = ["--review", self.review, "--valid-lines", linhas_fora, "--repo", "o/r",
+                    "--pr", "5", "--head-sha", "abc123", "--claude-outcome", "success", "--modelo", "m"]
+            saida = io.StringIO()
+            erro = io.StringIO()
+            with mock.patch.dict(os.environ, self.env), mock.patch("sys.stdout", saida), mock.patch("sys.stderr", erro):
+                rc = pr.main(args)
             self.assertEqual(rc, 1)
-            texto = [" ".join(c) for c in chamadas]
-            self.assertFalse(any("DELETE" in c or "POST" in c for c in texto))
+            self.assertIn("linhas válidas fora do diretório temporário permitido", saida.getvalue() + erro.getvalue())
+            chamadas = []
+            if os.path.exists(self.log):
+                with open(self.log, encoding="utf-8") as f:
+                    chamadas = [json.loads(l) for l in f if l.strip()]
+            self.assertEqual(chamadas, [], "nenhuma chamada de publicação deveria ocorrer")
         finally:
             import shutil
             shutil.rmtree(outro)
@@ -328,6 +340,26 @@ class MontagemDoDiff(unittest.TestCase):
         self.assertTrue(truncado.endswith(b"\n[diff truncado pelo workflow: mostradas 4000 de 4005 linhas]\n"))
         self.assertEqual(truncado.count(b"\n"), 4000 + 2)
         self.assertEqual(md.montar(b"curto\n"), (b"curto\n", 1, False))
+
+    def test_cli_recusa_caminho_fora_do_diretorio_temporario(self):
+        with tempfile.TemporaryDirectory() as d:
+            fora = tempfile.mkdtemp()
+            try:
+                origem_fora = os.path.join(fora, "fora.diff")
+                destino = os.path.join(d, "saida")
+                with open(origem_fora, "wb") as f:
+                    f.write(b"diff\n")
+                with mock.patch.dict(os.environ, {"RUNNER_TEMP": d}):
+                    r = subprocess.run([sys.executable, os.path.join(self.AQUI, "linhas_validas_diff.py"), origem_fora, destino], capture_output=True)
+                    self.assertEqual(r.returncode, 2)
+                    self.assertIn("fora do diretório temporário permitido", r.stderr.decode())
+                    r2 = subprocess.run([sys.executable, os.path.join(self.AQUI, "montar_diff.py"), origem_fora, destino], capture_output=True)
+                    self.assertEqual(r2.returncode, 2)
+                    self.assertIn("fora do diretório temporário permitido", r2.stderr.decode())
+                self.assertFalse(os.path.exists(destino))
+            finally:
+                import shutil
+                shutil.rmtree(fora)
 
     def test_cli_montar_diff_respeita_limite_e_nao_trunca_abaixo_dele(self):
         with tempfile.TemporaryDirectory() as d:

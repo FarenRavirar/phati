@@ -2,13 +2,13 @@ services:
   banco:
     image: phati-banco_novo:latest
     environment:
-      POSTGRES_PASSWORD: super-sintetica
+      POSTGRES_PASSWORD: ${PHATI_BANCO_SUPER_SENHA:?}
       PHATI_BANCO_NOME: phati_teste
       PHATI_BANCO_DONO_USUARIO: dono
-      PHATI_BANCO_DONO_SENHA: dono-sintetica
+      PHATI_BANCO_DONO_SENHA: ${PHATI_BANCO_DONO_SENHA:?}
       PHATI_BANCO_APP_USUARIO: app
-      PHATI_BANCO_APP_SENHA: app-sintetica
-      PHATI_BANCO_REPLICADOR_SENHA: replicador-sintetica
+      PHATI_BANCO_APP_SENHA: ${PHATI_BANCO_APP_SENHA:?}
+      PHATI_BANCO_REPLICADOR_SENHA: ${PHATI_BANCO_REPLICADOR_SENHA:?}
     volumes:
       - /var/lib/postgresql
       - ../../servidor/banco/papeis.sql:/papeis.sql:ro
@@ -27,12 +27,12 @@ services:
       - ../..:/workspace
     environment:
       DATABASE_URL: postgres://dono@banco:5432/phati_teste
-      PGPASSWORD: dono-sintetica
+      PGPASSWORD: ${PHATI_BANCO_DONO_SENHA:?}
       PHATI_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:55499/phati_teste
       PHATI_BANCO_NOME: phati_teste
       PHATI_BANCO_HOST: banco
       PHATI_BANCO_DONO_USUARIO: dono
-      PHATI_BANCO_DONO_SENHA: dono-sintetica
+      PHATI_BANCO_DONO_SENHA: ${PHATI_BANCO_DONO_SENHA:?}
       PHATI_CHAVE_CPF: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
       PHATI_SEGREDO_RLS: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
     command: target/debug/banco migrar
@@ -41,7 +41,7 @@ services:
   provisionar:
     image: phati-banco_novo:latest
     environment:
-      PGPASSWORD: super-sintetica
+      PGPASSWORD: ${PHATI_BANCO_SUPER_SENHA:?}
     command:
       - sh
       - -c
@@ -59,7 +59,7 @@ services:
     network_mode: host
     environment:
       DATABASE_URL: postgres://app@127.0.0.1:55499/phati_teste
-      PGPASSWORD: app-sintetica
+      PGPASSWORD: ${PHATI_BANCO_APP_SENHA:?}
       PHATI_PORTA: "30001"
       PHATI_ORIGEM_PUBLICA: http://localhost:30001
       PHATI_CHAVE_CPF: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=

@@ -5,9 +5,24 @@ Uso: montar_diff.py <diff-completo> <diff-saida> [maximo]
 Quando o diff passa do limite, a saída recebe o mesmo aviso textual da truncagem e o passo do workflow imprime `::warning::`.
 """
 
+import os
 import sys
+import tempfile
 
 LIMITE_PADRAO = 4000
+
+
+def caminho_permitido(caminho, rotulo):
+    """Resolve o caminho e recusa qualquer arquivo fora do diretório temporário permitido."""
+    raiz = os.path.realpath(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir())
+    real = os.path.realpath(caminho)
+    try:
+        dentro = real != raiz and os.path.commonpath((raiz, real)) == raiz
+    except ValueError:
+        dentro = False
+    if not dentro:
+        raise ValueError(f"{rotulo} fora do diretório temporário permitido")
+    return real
 
 
 def montar(conteudo, limite=LIMITE_PADRAO):
@@ -34,10 +49,16 @@ def principal(argv):
         except ValueError:
             print("maximo precisa ser inteiro", file=sys.stderr)
             return 2
-    with open(argv[1], "rb") as f:
+    try:
+        origem = caminho_permitido(argv[1], "diff")
+        destino = caminho_permitido(argv[2], "saida")
+    except ValueError as erro:
+        print(erro, file=sys.stderr)
+        return 2
+    with open(origem, "rb") as f:
         conteudo = f.read()
     truncado, total, truncou = montar(conteudo, limite)
-    with open(argv[2], "wb") as f:
+    with open(destino, "wb") as f:
         f.write(truncado)
     if truncou:
         print(f"::warning::Diff com {total} linhas; revisão limitada às primeiras {limite}.")

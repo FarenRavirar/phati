@@ -192,7 +192,7 @@ def main(argv=None):
     try:
         with open(caminho_sob_temporario(a.review, "revisão"), encoding="utf-8") as f:
             dados = validar_revisao(json.load(f))
-    except (OSError, ValueError, json.JSONDecodeError, ErroPublicacao):
+    except (OSError, ValueError, ErroPublicacao):
         dados = None
     if dados is None:
         return aviso_falha(a.repo, a.pr, "O agente não gerou um JSON de revisão válido.")

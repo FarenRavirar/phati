@@ -31,7 +31,7 @@ else if (soAnexosDesligados) proveSozinha = 'anexos_desligado.spec.js';
 // Specs Rust: dependem da pilha Wasm/Rust e não do Django. Ficam fora da rodada Django e entram só quando o runner Rust
 // define PHATI_ALVO_RUST=1 (scripts/turbo/testes-navegador-rust.sh); a partição comum do CI também usa esta config.
 const soRust = process.env.PHATI_ALVO_RUST === '1';
-const specsRust = [/rust-.*\.spec\.js$/];
+const specsRust = [/\/rust-[^/]*\.spec\.js$/];
 
 // `testIgnore` de projeto substitui o da raiz (não soma), então cada projeto repete a exclusão das provas à parte.
 const foraDaRodadaComum = [...(proveSozinha ? [] : [/fundo-google\.spec\.js$/, /mapa-desligado\.spec\.js$/, /anexos_desligado\.spec\.js$/]), ...specsRust];

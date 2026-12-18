@@ -8,7 +8,7 @@ const arquivos = {
 };
 
 const base = process.env.PHATI_URL_NAVEGADOR;
-expect(base, 'PHATI_URL_NAVEGADOR').toBeTruthy();
+test.beforeAll(() => { expect(base, 'PHATI_URL_NAVEGADOR').toBeTruthy(); });
 
 test('MapLibre local mantém integridade e WebGL2', async ({ page, request }) => {
   const hosts = new Set();

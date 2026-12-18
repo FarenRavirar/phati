@@ -96,10 +96,9 @@ document.getElementById('mapa').mapa = mapa;
 const estado = {{catalogo:null, dados:null, visiveis:new Set(), mapa, fundos:{{}}, controles:new Map(), fichaFeatures:[]}};
 function item(tag, valor, classe) {{ const no = document.createElement(tag); if (classe) no.className = classe; no.textContent = sem(valor); return no; }}
 function camadasOrdenadas() {{ return [...estado.catalogo.camadas].sort((a, b) => (a.ordem - b.ordem) || (a.id - b.id)); }}
-function normalizarOrdem() {{
-  const ordenadas = camadasOrdenadas();
-  ordenadas.forEach((camada, indice) => {{ camada.ordem = indice + 1; }});
-  estado.catalogo.camadas = ordenadas;
+function normalizarOrdem(camadas = camadasOrdenadas()) {{
+  camadas.forEach((camada, indice) => {{ camada.ordem = indice + 1; }});
+  estado.catalogo.camadas = camadas;
 }}
 function filtroGeometria(tipos) {{ return ['in', ['geometry-type'], ['literal', tipos]]; }}
 function definicoesDeCamada(camada) {{
@@ -118,7 +117,8 @@ function definicoesDeCamada(camada) {{
   ];
 }}
 function idsDaCamada(camada) {{ return definicoesDeCamada(camada).map((definicao) => definicao.id); }}
-function ordemNoMapa() {{ return camadasOrdenadas().flatMap((camada) => idsDaCamada(camada)); }}
+function definicoesOrdenadas() {{ return camadasOrdenadas().flatMap((camada) => definicoesDeCamada(camada)); }}
+function ordemNoMapa() {{ return definicoesOrdenadas().map((definicao) => definicao.id); }}
 function manterAlertasAcima() {{
   for (const id of ['alertas-destaque-area', 'alertas-destaque-linha', 'alertas-destaque']) {{
     if (mapa.getLayer(id)) mapa.moveLayer(id);
@@ -176,8 +176,7 @@ function reordenar(id, deslocamento) {{
   if (indice < 0 || destino < 0 || destino >= camadas.length) return;
   const [atual] = camadas.splice(indice, 1);
   camadas.splice(destino, 0, atual);
-  estado.catalogo.camadas = camadas;
-  normalizarOrdem();
+  normalizarOrdem(camadas);
   renderControles();
   renderLegenda();
   renderFicha(estado.fichaFeatures);
@@ -185,7 +184,7 @@ function reordenar(id, deslocamento) {{
 }}
 function instalarCamadas() {{
   normalizarOrdem();
-  for (const definicao of ordemNoMapa()) mapa.addLayer(definicao);
+  for (const definicao of definicoesOrdenadas()) mapa.addLayer(definicao);
   for (const camada of camadasOrdenadas()) {{
     const ids = idsDaCamada(camada); const origem = 'origem-' + camada.id;
     const li = document.createElement('li'); const rotulo = document.createElement('label'); const check = document.createElement('input'); check.type = 'checkbox'; check.dataset.camadaId = camada.id; check.setAttribute('aria-label', 'Ligar ' + camada.nome);
