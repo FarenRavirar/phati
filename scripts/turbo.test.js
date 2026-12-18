@@ -1996,6 +1996,8 @@ test('afetados: configs do runner usam o teste que as valida', () => {
 const BASE_IMPLANTACAO = {
   'scripts/implantar.sh': '#!/usr/bin/env bash\n',
   'scripts/implantacao.test.js': '// base\n',
+  'scripts/banco-ativo-destino.test.js': '// base\n',
+  'scripts/implantar-comando-forcado.test.js': '// base\n',
   'scripts/estado-implantacao.sh': '#!/usr/bin/env bash\n',
   'scripts/estado-implantacao.test.js': '// base\n',
   'scripts/infra-rust.test.js': '// base\n',
@@ -2006,7 +2008,7 @@ const BASE_IMPLANTACAO = {
 test('afetados: estado-implantacao.sh vai ao próprio teste; scripts e infra da pilha Rust acionam os testes certos', () => {
   const casos = [
     { arq: 'scripts/estado-implantacao.sh', esperado: /^node: scripts\/estado-implantacao\.test\.js$/m },
-    { arq: 'scripts/implantar.sh', esperado: /^node: scripts\/implantacao\.test\.js$/m },
+    { arq: 'scripts/implantar.sh', esperado: /^node: scripts\/banco-ativo-destino\.test\.js scripts\/implantacao\.test\.js scripts\/implantar-comando-forcado\.test\.js$/m },
     { arq: 'infra/rust/compose.yaml', esperado: /^node: scripts\/implantacao\.test\.js scripts\/infra-rust\.test\.js$/m },
     { arq: 'infra/rust/nginx/default.conf', esperado: /^node: scripts\/implantacao\.test\.js scripts\/infra-rust\.test\.js scripts\/nginx-rust\.test\.js$/m },
     { arq: '.github/workflows/implantar-rust.yml', esperado: /^node: scripts\/implantacao\.test\.js$/m },
@@ -2027,6 +2029,7 @@ test('afetados: estado-implantacao.sh vai ao próprio teste; scripts e infra da 
 test('afetados: script/infra/workflow novo sem o teste obrigatório recusa (exit 2)', () => {
   const casos = [
     { base: { 'scripts/implantar.sh': '#!/usr/bin/env bash\n' }, arq: 'scripts/implantar.sh', falta: 'scripts/implantacao.test.js' },
+    { base: { 'scripts/implantar.sh': '#!/usr/bin/env bash\n', 'scripts/implantacao.test.js': '// base\n', 'scripts/implantar-comando-forcado.test.js': '// base\n' }, arq: 'scripts/implantar.sh', falta: 'scripts/banco-ativo-destino.test.js' },
     { base: { 'scripts/estado-implantacao.sh': '#!/usr/bin/env bash\n' }, arq: 'scripts/estado-implantacao.sh', falta: 'scripts/estado-implantacao.test.js' },
     { base: { 'scripts/implantacao.test.js': '// base\n' }, arq: 'infra/rust/compose.yaml', falta: 'scripts/infra-rust.test.js' },
     { base: { 'scripts/infra-rust.test.js': '// base\n' }, arq: 'infra/rust/compose.yaml', falta: 'scripts/implantacao.test.js' },

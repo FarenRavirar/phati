@@ -2,7 +2,10 @@
 # `rust-toolchain.toml` (1.100.1) e o `wasm-bindgen-cli` fixado em `ferramentas-rust.toml` (0.2.130).
 # Contexto: a raiz do repositório (`infra/rust/compose.yaml` usa `context: ../..`). Produz um único
 # binário `banco` (migração/seed) e um binário `web` (axum + Leptos), mais a ponte wasm do mapa.
-FROM rust:1.100-bookworm AS construcao
+# Imagens-base fixadas por versão e digest multi-arquitetura do índice (Docker Hub, conferidos em 2026-12-18;
+# `docker buildx imagetools inspect`): a tag sozinha é mutável e o mesmo commit poderia compilar com toolchain/OS
+# diferentes. Atualizar só com decisão registrada.
+FROM rust:1.100-bookworm@sha256:348bbd81d9ca743b08e1093f830fb4c0460cedbf34e99689bb8f68872a33efd8 AS construcao
 WORKDIR /workspace
 # Alvo wasm e o CLI do wasm-bindgen: versões do ferramentas-rust.toml, sem CDN nem rede no runtime.
 RUN rustup target add wasm32-unknown-unknown \
@@ -19,7 +22,7 @@ RUN cargo build --locked --release -p banco -p web \
 
 # Imagem final: só os artefatos e o que o runtime precisa. `ca-certificates` para o rustls do sqlx
 # (padrão `prefer` de SSL do Postgres); o banco e o web não dependem do toolchain.
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \

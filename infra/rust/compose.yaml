@@ -100,6 +100,12 @@ services:
       - |
         psql -v ON_ERROR_STOP=1 -h banco -U postgres -d "$$PHATI_BANCO_NOME" <<'SQL'
         \getenv segredo PHATI_SEGREDO_RLS
+        SELECT :'segredo' = translate(encode(decode(replace(replace(:'segredo', '-', '+'), '_', '/'), 'base64'), 'base64'), '+/', '-_') AS canonico \gset
+        \if :canonico
+        \else
+        \echo 'ERRO: PHATI_SEGREDO_RLS fora da forma base64url canonica de 32 bytes (com padding =)'
+        DO 'BEGIN RAISE EXCEPTION ''PHATI_SEGREDO_RLS fora da forma base64url canonica''; END';
+        \endif
         INSERT INTO app.rls_segredo (id, segredo)
         VALUES (true, decode(replace(replace(:'segredo', '-', '+'), '_', '/'), 'base64'))
         ON CONFLICT (id) DO NOTHING;

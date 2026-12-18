@@ -3500,9 +3500,13 @@ test('backup.sh (pilha Rust) faz o pg_dump do banco da pilha com o compose próp
     const r = v.rodar(BACKUP, ['rust'], { PHATI_PILHA: 'rust' });
     assert.equal(r.status, 0, r.stderr);
     assert.ok(v.lerChamadas().some((l) => l.includes('infra/rust/compose.yaml')), 'compose da pilha Rust ausente');
-    assert.ok(v.lerChamadas().some((l) => l.includes('exec -T banco') && l.includes('pg_dump')), 'pg_dump ausente');
-    // Rust: tabelas com FORCE RLS e dono phati_migracao; o pg_dump precisa assumir o papel (BYPASSRLS).
-    assert.ok(v.lerChamadas().some((l) => l.includes('pg_dump') && l.includes('--role=phati_migracao')), 'pg_dump sem --role=phati_migracao');
+    const dump = v.lerChamadas().find((l) => l.includes('exec -T banco') && l.includes('pg_dump'));
+    assert.ok(dump, 'pg_dump ausente');
+    // Rust: tabelas com FORCE RLS; o pg_dump roda como superusuário do contêiner, sem depender de concessão
+    // criada por migração (que roda depois do backup).
+    assert.match(dump, /PGPASSWORD="\$\{POSTGRES_PASSWORD:-\}"/);
+    assert.match(dump, /-U "\$\{POSTGRES_USER:-postgres\}"/);
+    assert.doesNotMatch(dump, /--role=phati_migracao/);
     const dumps = fs.readdirSync(path.join(v.vm, 'backups'));
     assert.equal(dumps.length, 1);
     assert.match(fs.readFileSync(path.join(v.vm, 'backups', dumps[0]), 'utf8'), /dados-do-banco/);
@@ -3619,6 +3623,33 @@ test('pilha Rust: falha depois da troca reverte para a cor anterior; reversão q
     assert.match(r2.stderr, /cloudflared falhou depois da troca; .+ alvo\.conf revertido, mas o nginx não recarregou; recupere com:/);
     assert.ok(r2.stderr.includes(`printf 'set $alvo app_azul;\\n' > ${unix(v.alvo)}/alvo.conf`), r2.stderr);
     assert.doesNotMatch(r2.stderr, /set \$pilha/, 'comando de recuperação Rust não pode usar $pilha');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('pilha Rust: pilha.conf é lida do SHA pedido, não do clone antigo (clone sem pilha.conf ainda implanta)', () => {
+  const v = criarVm();
+  try {
+    // Clone no SHA anterior à infraestrutura Rust (sem infra/rust/pilha.conf); o SHA pedido traz a infraestrutura.
+    git(v.repo, 'checkout', '-q', '--detach', v.semInfra);
+    assert.equal(fs.existsSync(path.join(v.repo, 'infra', 'rust', 'pilha.conf')), false, 'o clone antigo não tem pilha.conf');
+    const r = v.rodar(IMPLANTAR, [v.promovido], { PHATI_PILHA: 'rust' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(v.registro(), /OK/);
+    assert.ok(v.lerChamadas().some((l) => l.includes('infra/rust/compose.yaml')), 'compose da pilha Rust ausente');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('pilha Rust: SHA sem infra/rust/pilha.conf recusa com mensagem clara antes do Docker', () => {
+  const v = criarVm();
+  try {
+    const r = v.rodar(IMPLANTAR, [v.semInfra], { PHATI_PILHA: 'rust' });
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /não traz infra\/rust\/pilha\.conf/);
+    assert.equal(v.lerChamadas().length, 0, 'nenhuma chamada ao Docker');
   } finally {
     v.limpar();
   }

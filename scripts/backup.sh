@@ -90,12 +90,15 @@ trap 'rm -f -- "$parcial"' EXIT
 arquivo="$dir/backups/phati-$(date -u +%Y%m%dT%H%M%SZ)-$rotulo.dump"
 # As credenciais ficam no ambiente do contêiner do banco; nada delas passa por este script nem pela saída.
 # A pilha Rust tem as tabelas do `app` com FORCE RLS e dono `phati_migracao` (BYPASSRLS); `dono` é NOBYPASSRLS e
-# não lê as linhas sem assumir o papel, então o `pg_dump` falha. `--role=phati_migracao` faz o SET ROLE autorizado
-# (dono é membro de phati_migracao, ver servidor/banco/papeis.sql). Sem dump filtrado por RLS.
-dump_role=()
-if [[ "$pilha" == rust ]]; then dump_role=(--role=phati_migracao); fi
+# não lê as linhas sem assumir o papel. O superusuário do contêiner (POSTGRES_PASSWORD) lê tudo sem RLS e não
+# depende de concessão criada por migração (que só roda depois do backup; senão um banco existente travaria).
+if [[ "$pilha" == rust ]]; then
+  dump_cmd='PGPASSWORD="${POSTGRES_PASSWORD:-}" pg_dump -h 127.0.0.1 -U "${POSTGRES_USER:-postgres}" -Fc "$PHATI_BANCO_NOME"'
+else
+  dump_cmd='PGPASSWORD="$PHATI_BANCO_DONO_SENHA" pg_dump -h 127.0.0.1 -U "$PHATI_BANCO_DONO_USUARIO" -Fc "$PHATI_BANCO_NOME"'
+fi
 # O prazo evita que um Docker ou banco travado segure a trava da implantação para sempre; `-k` mata de vez quem ignorar o TERM.
-if ! timeout -k "${PHATI_BACKUP_ABATE:-10}" "${PHATI_BACKUP_LIMITE:-1800}" "$docker" compose --env-file "$dir/.env" -f "$dir/repo/$compose_base" -f "$dir/repo/$compose_impl" ${extra_logica[@]+"${extra_logica[@]}"} exec -T "$banco_srv" sh -c 'PGPASSWORD="$PHATI_BANCO_DONO_SENHA" pg_dump "$@" -h 127.0.0.1 -U "$PHATI_BANCO_DONO_USUARIO" -Fc "$PHATI_BANCO_NOME"' sh ${dump_role[@]+"${dump_role[@]}"} > "$parcial"; then
+if ! timeout -k "${PHATI_BACKUP_ABATE:-10}" "${PHATI_BACKUP_LIMITE:-1800}" "$docker" compose --env-file "$dir/.env" -f "$dir/repo/$compose_base" -f "$dir/repo/$compose_impl" ${extra_logica[@]+"${extra_logica[@]}"} exec -T "$banco_srv" sh -c "$dump_cmd" > "$parcial"; then
   erro "pg_dump falhou ou passou do prazo (banco parado?)"
 fi
 [[ -s "$parcial" ]] || erro "backup vazio: $arquivo"

@@ -217,8 +217,17 @@ while IFS= read -r arq; do
         sem_par+=("$arq")
       fi
       continue ;;
-    # Scripts de implantação: implantacao.test.js cobre implantar, backup, restaurar, smoke e guardar.
-    scripts/implantar.sh | scripts/backup.sh | scripts/restaurar.sh | scripts/smoke-implantacao.sh | scripts/guardar-implantacao.sh)
+    # Scripts de implantação: além de implantacao.test.js, banco-ativo-destino.test.js executa implantar/backup/restaurar
+    # e implantar-comando-forcado.test.js executa implantar.
+    scripts/implantar.sh | scripts/backup.sh | scripts/restaurar.sh)
+      codigo=1
+      faltou=0
+      for par in scripts/implantacao.test.js scripts/banco-ativo-destino.test.js scripts/implantar-comando-forcado.test.js; do
+        if [[ -f "$RAIZ/$par" ]]; then js+=("$par"); else faltou=1; fi
+      done
+      if [[ "$faltou" == 1 ]]; then sem_par+=("$arq"); fi
+      continue ;;
+    scripts/smoke-implantacao.sh | scripts/guardar-implantacao.sh)
       codigo=1
       if [[ -f "$RAIZ/scripts/implantacao.test.js" ]]; then js+=("scripts/implantacao.test.js"); else sem_par+=("$arq"); fi
       continue ;;

@@ -41,6 +41,8 @@ test('compose de produção provisiona app.rls_segredo depois da migração, ant
   assert.doesNotMatch(compose, /ON CONFLICT \(id\) DO UPDATE SET segredo/, 'não pode sobrescrever o segredo em uso');
   assert.match(compose, /\\getenv segredo PHATI_SEGREDO_RLS/);
   assert.match(compose, /AS rls_ok \\gset/);
+  assert.match(compose, /AS canonico \\gset/, 'provisionar precisa validar base64url canônico antes de gravar');
+  assert.match(compose, /PHATI_SEGREDO_RLS fora da forma base64url canonica/);
   assert.match(compose, /provisionar: \{condition: service_completed_successfully\}/, 'o app precisa depender do provisionar');
   assert.match(compose, /migracao: \{condition: service_completed_successfully\}/, 'provisionar precisa rodar depois da migração');
 });
@@ -61,7 +63,8 @@ test('nginx da pilha Rust monta diretório conf.d (não arquivo: inode obsoleto 
 });
 
 test('Dockerfile da pilha Rust constrói os binários e a ponte wasm, roda como usuário não-root e executa o web', () => {
-  assert.match(dockerfile, /FROM rust:1\.100-bookworm AS construcao/);
+  assert.match(dockerfile, /FROM rust:1\.100-bookworm@sha256:[0-9a-f]{64} AS construcao/, 'imagem de build sem digest fixo');
+  assert.match(dockerfile, /FROM debian:bookworm-slim@sha256:[0-9a-f]{64}/, 'imagem final sem digest fixo');
   assert.match(dockerfile, /cargo build --locked --release -p banco -p web/);
   assert.match(dockerfile, /cargo build --locked --release -p ponte_mapa --target wasm32-unknown-unknown/);
   assert.match(dockerfile, /wasm-bindgen target\/wasm32-unknown-unknown\/release\/ponte_mapa\.wasm --target web/);

@@ -28,9 +28,9 @@ else
   opcao="${opcao:-}"
 fi
 
-# Pilha: Django por padrão; `PHATI_PILHA=rust` troca para a homologação Rust (spec 020 R9). A configuração da pilha
-# (diretório, compose, projeto, serviços e migração) vem de `infra/rust/pilha.conf`, lida do clone em `$dir/repo`
-# (os scripts rodam instalados em `$dir/bin`, fora do clone); sem a variável, Django inalterada.
+# Pilha: Django por padrão; `PHATI_PILHA=rust` troca para a homologação Rust (spec 020 R9). `infra/rust/pilha.conf`
+# (compose, serviços e migração) é lida mais adiante do SHA pedido via `git show`, não do clone antigo; sem a
+# variável, Django inalterada.
 pilha="${PHATI_PILHA:-django}"
 [[ "$pilha" == django || "$pilha" == rust ]] || { echo "ERRO: PHATI_PILHA inválida: só django (padrão) ou rust" >&2; exit 1; }
 compose_base="servidor/compose.yaml"
@@ -40,15 +40,12 @@ migracao_modo="django"
 if [[ "$pilha" == rust ]]; then
   # O `PHATI_DIR` explícito vence; sem ele, o padrão da Rust é `/opt/phati-rust` (o mesmo valor de pilha.conf).
   dir="${PHATI_DIR:-/opt/phati-rust}"
-  [[ -r "$dir/repo/infra/rust/pilha.conf" ]] || { echo "ERRO: $dir/repo/infra/rust/pilha.conf ausente (clone do repositório em $dir/repo)" >&2; exit 1; }
-  # shellcheck disable=SC1091
-  source "$dir/repo/infra/rust/pilha.conf"
-  compose_base="$PILHA_COMPOSE_BASE"
-  compose_impl="$PILHA_COMPOSE_IMPL"
-  infra_arquivos=( "${PILHA_INFRA_ARQUIVOS[@]}" )
-  migracao_modo="$PILHA_MIGRACAO"
+  projeto="${PHATI_PROJETO:-phati-rust}"
+  banco_srv=banco
+  volume_banco="dados_$banco_srv"
 else
   dir="${PHATI_DIR:-/opt/phati}"
+  projeto="${PHATI_PROJETO:-phati}"
 fi
 ref="${PHATI_REF:-origin/main}"
 docker="${DOCKER:-docker}"
@@ -145,15 +142,14 @@ erro() {
   exit 1
 }
 
-# Nome do projeto Compose: `phati` na VM; `PHATI_PROJETO` só troca no ensaio local (spec 009, X4a). Valor inválido para antes de qualquer ação.
-projeto="${PHATI_PROJETO:-phati}"
+# Nome do projeto Compose: `phati` (Django) ou `phati-rust` na VM; `PHATI_PROJETO` só troca no ensaio local (spec 009, X4a).
 [[ "$projeto" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || erro "PHATI_PROJETO inválido: use minúsculas, números, _ e -, começando por letra ou número"
 export COMPOSE_PROJECT_NAME="$projeto"
 # Banco ativo: só a pilha Django tem troca de banco (spec 009 R15, T5.4c). A Rust usa sempre o serviço `banco`
 # (PILHA_BANCO), sem `banco-ativo`, `banco_novo`, marcador de troca nem destino divergente.
 if [[ "$pilha" == rust ]]; then
-  banco_srv="$PILHA_BANCO"
-  volume_banco="dados_$banco_srv"
+  # `banco_srv`/`volume_banco` já vêm definidos acima; `pilha.conf` do SHA ajusta os valores depois do fetch.
+  :
 else
   # `banco` até a troca, `banco_novo` depois (o trocar-banco.sh grava `banco-ativo`). Valor fora da lista vira nome
   # de serviço do compose: recusa antes de qualquer chamada ao Docker.
@@ -236,6 +232,20 @@ cd "$dir/repo"
 git fetch -q origin
 git cat-file -e "$sha^{commit}" 2>/dev/null || erro "o SHA $sha não existe no repositório"
 git merge-base --is-ancestor "$sha" "$ref" || erro "o SHA $sha não é ancestral de $ref: só entra o que foi promovido"
+# Configuração da pilha Rust lida do SHA pedido, não do clone antigo (o checkout ainda não aconteceu): o clone pode
+# estar num SHA anterior a `pilha.conf` ou com uma versão antiga do arquivo.
+if [[ "$pilha" == rust ]]; then
+  tipo_conf="$(git cat-file -t "$sha:infra/rust/pilha.conf" 2>/dev/null || true)"
+  [[ "$tipo_conf" == blob ]] || erro "o SHA $sha não traz infra/rust/pilha.conf"
+  # shellcheck disable=SC1091
+  source <(git show "$sha:infra/rust/pilha.conf")
+  compose_base="$PILHA_COMPOSE_BASE"
+  compose_impl="$PILHA_COMPOSE_IMPL"
+  infra_arquivos=( "${PILHA_INFRA_ARQUIVOS[@]}" )
+  migracao_modo="$PILHA_MIGRACAO"
+  banco_srv="$PILHA_BANCO"
+  volume_banco="dados_$banco_srv"
+fi
 # Antes do checkout: sem a infraestrutura, o checkout apaga o `servidor/nginx` que o nginx monta (bug da VM, spec 009 T3.4).
 faltando="$(infra_faltando "$sha")"
 [[ -z "$faltando" ]] || erro "o SHA não traz a infraestrutura de implantação blue-green: $faltando"
