@@ -50,6 +50,13 @@ function criarVm({ comEnv = true, nomeVm = 'vm' } = {}) {
   fs.writeFileSync(path.join(trabalho, 'servidor', 'compose.implantacao.yaml'), 'services:\n  banco:\n    image: sintetica\n  banco_novo:\n    image: sintetica\n');
   git(trabalho, 'add', '.');
   git(trabalho, 'commit', '-q', '-m', 'tres: serviço banco_novo');
+  // Infraestrutura da pilha Rust (spec 020 T5.1/T5.2): os arquivos que o `infra_faltando` e o `compor` da pilha Rust usam.
+  fs.mkdirSync(path.join(trabalho, 'infra', 'rust'), { recursive: true });
+  fs.writeFileSync(path.join(trabalho, 'infra', 'rust', 'compose.yaml'), 'services: {}\n');
+  fs.writeFileSync(path.join(trabalho, 'infra', 'rust', 'compose.implantacao.yaml'), 'services: {}\n');
+  fs.writeFileSync(path.join(trabalho, 'infra', 'rust', 'nginx.conf'), 'server {}\n');
+  git(trabalho, 'add', '.');
+  git(trabalho, 'commit', '-q', '-m', 'quatro: infraestrutura da pilha Rust');
   git(trabalho, 'branch', '-M', 'main');
   git(trabalho, 'push', '-q', 'origin', 'main');
   const promovido = git(trabalho, 'rev-parse', 'HEAD');
@@ -100,6 +107,7 @@ function criarVm({ comEnv = true, nomeVm = 'vm' } = {}) {
       '  *"ps -q pgb1"*) [[ "${DUBLE_PGB:-0}" == 1 || -e "$PGB_MARCA" ]] && echo pgb11 ;;',
       '  *"ps -q pgb2"*) [[ "${DUBLE_PGB:-0}" == 1 || -e "$PGB_MARCA" ]] && echo pgb21 ;;',
       '  *"ps -q pgb_ns"*) [[ "${DUBLE_PGB:-0}" == 1 || -e "$PGB_MARCA" ]] && echo pgbns1 ;;',
+      '  *"ps -q pgbouncer"*) echo pgbouncer1 ;;',
       '  *"up -d --no-deps pgb_ns"*) touch "$PGB_MARCA" ;;',
       '  *"service=nginx"*) [[ "${DUBLE_NGINX_AUSENTE:-0}" == 1 ]] || echo nginx1 ;;',
       '  *"ps -aq --filter"*) [[ "${DUBLE_ORFAO:-0}" == 1 ]] && echo orfao1 ;;',
@@ -780,6 +788,21 @@ test('workflow implantar: dispara à mão, só em main, com revisor, SSH com hos
   assert.match(texto, /bash scripts\/guardar-implantacao\.sh "\$REF" "\$PRIVADO" "\$SHA"/);
   assert.match(texto, /ssh -i ~\/\.ssh\/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "\$VM_USUARIO@\$VM_HOST" "\$SHA"/);
   assert.match(texto, /bash scripts\/smoke-implantacao\.sh "https:\/\/\$FQDN"/);
+  assert.match(texto, /persist-credentials: false/);
+  assert.doesNotMatch(texto, /StrictHostKeyChecking=no/);
+  assert.doesNotMatch(texto, /run: .*\$\{\{/, 'valor de fora entra por env, nunca dentro do comando');
+});
+
+test('workflow implantar-rust: à mão, com revisor, chave própria da pilha e smoke com PHATI_PILHA=rust', () => {
+  const texto = fs.readFileSync(path.join(PASTA, '..', '.github', 'workflows', 'implantar-rust.yml'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(texto, /on:\n {2}workflow_dispatch:\n {4}inputs:\n {6}sha:/);
+  assert.match(texto, /\npermissions:\n {2}contents: read\n/);
+  assert.match(texto, /concurrency:\n {2}group: implantar-rust\n {2}cancel-in-progress: false/);
+  assert.match(texto, /environment: homologacao/);
+  assert.match(texto, /bash scripts\/guardar-implantacao\.sh "\$REF" "\$PRIVADO" "\$SHA"/);
+  assert.match(texto, /SSH_CHAVE_PRIVADA_RUST/);
+  assert.match(texto, /ssh -i ~\/\.ssh\/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "\$VM_USUARIO@\$VM_HOST" "\$SHA"/);
+  assert.match(texto, /PHATI_PILHA=rust bash scripts\/smoke-implantacao\.sh "https:\/\/\$FQDN"/);
   assert.match(texto, /persist-credentials: false/);
   assert.doesNotMatch(texto, /StrictHostKeyChecking=no/);
   assert.doesNotMatch(texto, /run: .*\$\{\{/, 'valor de fora entra por env, nunca dentro do comando');
@@ -3422,6 +3445,106 @@ test('migração fora do fluxo + nginx falha depois da troca: não reverte, mant
     assert.equal(v.lerArquivo('ativa').trim(), 'verde');
     assert.equal(v.contarChamadas('nginx -s reload'), 1, 'só o reload da troca');
     assert.equal(v.indice('up -d --no-deps cloudflared'), -1, 'o túnel não é tocado quando o nginx falha');
+  } finally {
+    v.limpar();
+  }
+});
+
+// ===== Pilha Rust (spec 020 T5.2/T5.3/T5.4a) =====
+
+const ALVO_RUST_AZUL = 'set $alvo app_azul;\n';
+
+test('implantar (pilha Rust, sem ativa): compose e serviços da pilha, migra por sqlx, pgbouncer único e alvo sem $pilha', () => {
+  const v = criarVm();
+  try {
+    const r = v.rodar(IMPLANTAR, [v.promovido], { PHATI_PILHA: 'rust' });
+    assert.equal(r.status, 0, r.stderr);
+    const ordem = ['pg_dump', ' build', 'run --rm --no-deps pgb_auth', 'up -d --no-deps pgbouncer', 'run --rm migracao', 'up -d --no-deps app_azul', 'run --rm --no-deps nginx nginx -t', 'exec -T nginx wget', 'up -d --no-deps cloudflared'].map((t) => v.indice(t));
+    assert.ok(ordem.every((i) => i >= 0), `faltou passo: ${ordem}`);
+    assert.deepEqual([...ordem].sort((a, b) => a - b), ordem, 'passos fora de ordem');
+    // A pilha Rust usa os arquivos de compose próprios, não os da Django.
+    assert.ok(v.lerChamadas().some((l) => l.includes('infra/rust/compose.yaml')), 'compose da pilha Rust ausente nas chamadas');
+    assert.equal(v.indice('servidor/compose.yaml'), -1, 'não usa o compose da Django');
+    // Sem troca de banco, sem extensões separadas, sem estáticos/pacotes/camadas e sem o triple PgBouncer.
+    assert.equal(v.indice('banco_extensoes'), -1);
+    assert.equal(v.indice('estaticos_'), -1);
+    assert.equal(v.indice('pacotes_dono'), -1);
+    assert.equal(v.indice('camadas_dono'), -1);
+    assert.equal(v.indice('pgb_ns'), -1);
+    assert.equal(v.indice('comum.compat_migracao'), -1, 'migração Rust não passa pelo verificador do Django');
+    // O alvo.conf da Rust aponta só o serviço do app (sem `set $pilha`).
+    assert.equal(v.lerAlvo(), ALVO_RUST_AZUL);
+    assert.match(v.registro(), /OK/);
+  } finally {
+    v.limpar();
+  }
+});
+
+test('implantar (pilha Rust) recusa PHATI_PILHA fora de django/rust antes de qualquer chamada', () => {
+  const v = criarVm();
+  try {
+    const r = v.rodar(IMPLANTAR, [v.promovido], { PHATI_PILHA: 'inventada' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /PHATI_PILHA inválida/);
+    assert.equal(v.lerChamadas().length, 0, 'nenhuma chamada ao Docker');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('backup.sh (pilha Rust) faz o pg_dump do banco da pilha com o compose próprio', () => {
+  const v = criarVm();
+  try {
+    const r = v.rodar(BACKUP, ['rust'], { PHATI_PILHA: 'rust' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(v.lerChamadas().some((l) => l.includes('infra/rust/compose.yaml')), 'compose da pilha Rust ausente');
+    assert.ok(v.lerChamadas().some((l) => l.includes('exec -T banco') && l.includes('pg_dump')), 'pg_dump ausente');
+    const dumps = fs.readdirSync(path.join(v.vm, 'backups'));
+    assert.equal(dumps.length, 1);
+    assert.match(fs.readFileSync(path.join(v.vm, 'backups', dumps[0]), 'utf8'), /dados-do-banco/);
+  } finally {
+    v.limpar();
+  }
+});
+
+const ROTAS_OK_RUST = {
+  '/saude': { status: 200, corpo: 'ok' },
+  '/entrar': { status: 200, cabecalhos: { 'Content-Security-Policy': "default-src 'self'" } },
+  '/fazendas': { status: 302, cabecalhos: { Location: '/entrar' } },
+};
+
+test('smoke (pilha Rust) confere /saude ok, /entrar com CSP e /fazendas negando sem sessão', async () => {
+  const ok = await comServidor(ROTAS_OK_RUST, (url) => smoke(url, { PHATI_PILHA: 'rust' }));
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /smoke_ok/);
+  const defeitos = {
+    'saúde fora': { ...ROTAS_OK_RUST, '/saude': { status: 503, corpo: 'indisponivel' } },
+    'saúde com corpo da Django (JSON) reprova': { ...ROTAS_OK_RUST, '/saude': { status: 200, corpo: '{"estado": "ok"}' } },
+    'entrar sem CSP': { ...ROTAS_OK_RUST, '/entrar': { status: 200 } },
+    'fazendas aberta': { ...ROTAS_OK_RUST, '/fazendas': { status: 200 } },
+    'fazendas 404 (rota ausente, não negação)': { ...ROTAS_OK_RUST, '/fazendas': { status: 404 } },
+  };
+  for (const [nome, rotas] of Object.entries(defeitos)) {
+    const r = await comServidor(rotas, (url) => smoke(url, { PHATI_PILHA: 'rust' }));
+    assert.equal(r.status, 1, nome);
+    assert.match(r.stderr, /FALHA/, nome);
+  }
+});
+
+test('restaurar (pilha Rust) usa o compose próprio e restaura o banco da pilha', () => {
+  const v = criarVm();
+  try {
+    const pasta = path.join(v.vm, 'backups');
+    fs.mkdirSync(pasta);
+    const dump = path.join(pasta, 'phati-1.dump');
+    fs.writeFileSync(dump, 'dados');
+    const r = v.rodar(RESTAURAR, [unix(dump), 'RESTAURAR'], { PHATI_PILHA: 'rust' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(v.lerChamadas().some((l) => l.includes('infra/rust/compose.yaml')), 'compose da pilha Rust ausente');
+    assert.ok(v.lerChamadas().some((l) => l.includes('exec -T banco') && l.includes('pg_restore')), 'pg_restore ausente');
+    const ordem = ['stop app', 'up -d --wait banco', 'pg_restore', 'up -d --no-deps app'].map((t) => v.indice(t));
+    assert.ok(ordem.every((i) => i >= 0));
+    assert.deepEqual([...ordem].sort((a, b) => a - b), ordem);
   } finally {
     v.limpar();
   }

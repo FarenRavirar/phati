@@ -6,15 +6,24 @@ fn origem_publica() -> String {
     std::env::var("PHATI_ORIGEM_PUBLICA").unwrap_or_else(|_| "http://127.0.0.1:3000".to_owned())
 }
 
-// Porta configurável para o teste subir o binário em porta livre; produção mantém 3000.
-fn endereco_servidor() -> String {
-    endereco_de(std::env::var("PHATI_PORTA").ok().as_deref())
+// Bind configurável (R9): dev/teste mantêm 127.0.0.1 (só a própria máquina); a homologação atrás do nginx
+// usa 0.0.0.0 dentro do contêiner, para o blue-green (app_azul/app_verde) ser alcançado pela rede do compose.
+fn endereco_bind() -> String {
+    std::env::var("PHATI_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned())
 }
 
-fn endereco_de(porta: Option<&str>) -> String {
+// Porta configurável para o teste subir o binário em porta livre; produção mantém 3000.
+fn endereco_servidor() -> String {
+    endereco_de(
+        &endereco_bind(),
+        std::env::var("PHATI_PORTA").ok().as_deref(),
+    )
+}
+
+fn endereco_de(bind: &str, porta: Option<&str>) -> String {
     match porta {
-        Some(porta) => format!("127.0.0.1:{porta}"),
-        None => "127.0.0.1:3000".to_owned(),
+        Some(porta) => format!("{bind}:{porta}"),
+        None => format!("{bind}:3000"),
     }
 }
 
@@ -180,7 +189,10 @@ mod tests {
 
     #[test]
     fn endereco_usa_porta_do_ambiente_e_mantem_3000_por_padrao() {
-        assert_eq!(endereco_de(None), "127.0.0.1:3000");
-        assert_eq!(endereco_de(Some("45001")), "127.0.0.1:45001");
+        assert_eq!(endereco_de("127.0.0.1", None), "127.0.0.1:3000");
+        assert_eq!(endereco_de("127.0.0.1", Some("45001")), "127.0.0.1:45001");
+        // Homologação atrás do nginx: bind 0.0.0.0 no contêiner, sem publicar porta no host.
+        assert_eq!(endereco_de("0.0.0.0", None), "0.0.0.0:3000");
+        assert_eq!(endereco_de("0.0.0.0", Some("3000")), "0.0.0.0:3000");
     }
 }

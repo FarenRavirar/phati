@@ -1,0 +1,65 @@
+name: implantar-rust
+
+# Implantação da pilha Rust na VM de homologação (spec 020 T5.2). Espelha o `implantar.yml`, mas usa a chave própria
+# da pilha Rust — cujo comando forçado em `authorized_keys` executa `implantar.sh` com `PHATI_PILHA=rust` (fora do
+# repositório) — e o smoke da pilha Rust no domínio `agrion.artificiorpg.com`. Disparado à mão (a promoção de dev para
+# main só dispara o `implantar` da Django; a Rust sobe por aprovação própria). O job para no Environment `homologacao`,
+# que exige revisor, como a Django (R9: mesmo Environment de aprovação). Secrets/Variables próprios da Rust são
+# configurados fora do repositório: `SSH_CHAVE_PRIVADA_RUST`, `SSH_HOST_CONHECIDO_RUST`, `VM_HOST_RUST`, `VM_USUARIO_RUST`
+# e `FQDN_RUST`.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "SHA completo (40 caracteres) de main a implantar na pilha Rust"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Uma implantação por vez; a segunda espera a primeira terminar (nunca cancela uma implantação no meio).
+concurrency:
+  group: implantar-rust
+  cancel-in-progress: false
+
+jobs:
+  implantar-rust:
+    name: Implantar na homologação Rust
+    runs-on: ubuntu-24.04
+    environment: homologacao
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Guarda (main, repositório público, SHA promovido)
+        env:
+          REF: ${{ github.ref }}
+          PRIVADO: ${{ github.event.repository.private }}
+          SHA: ${{ inputs.sha }}
+        run: bash scripts/guardar-implantacao.sh "$REF" "$PRIVADO" "$SHA"
+
+      - name: Chave SSH e host conhecido (Rust)
+        env:
+          CHAVE: ${{ secrets.SSH_CHAVE_PRIVADA_RUST }}
+          HOST_CONHECIDO: ${{ secrets.SSH_HOST_CONHECIDO_RUST }}
+        run: |
+          install -d -m 700 ~/.ssh
+          (umask 077; printf '%s\n' "$CHAVE" > ~/.ssh/deploy)
+          printf '%s\n' "$HOST_CONHECIDO" > ~/.ssh/known_hosts
+
+      # O único argumento é o SHA, já validado pela guarda; a chave Rust só executa `implantar.sh` com PHATI_PILHA=rust.
+      - name: Implantar (pilha Rust)
+        env:
+          SHA: ${{ inputs.sha }}
+          VM_HOST: ${{ vars.VM_HOST_RUST }}
+          VM_USUARIO: ${{ vars.VM_USUARIO_RUST }}
+        run: ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$VM_USUARIO@$VM_HOST" "$SHA"
+
+      - name: Smoke externo (pilha Rust)
+        env:
+          FQDN: ${{ vars.FQDN_RUST }}
+        run: PHATI_PILHA=rust bash scripts/smoke-implantacao.sh "https://$FQDN"
