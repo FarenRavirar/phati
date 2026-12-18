@@ -23,6 +23,9 @@ test('caminho que escapa da pasta de testes com .. não é admitido', () => {
 
 test('spec que um testIgnore da config exclui não é admitido', () => {
   assert.equal(admite('navegador/fundo-google.spec.js'), false);
+  for (const arquivo of ['navegador/rust-acesso.spec.js', 'navegador/rust-mapa-ui.spec.js', 'navegador/rust-mapa.spec.js']) {
+    assert.equal(admite(arquivo), false, arquivo);
+  }
 });
 
 // Semântica de testIgnore (Playwright 1.64.1, medida com `playwright test --list` e reporter json, 2026-12-09):

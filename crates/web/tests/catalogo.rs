@@ -135,6 +135,13 @@ async fn catalogo_minimo_filtra_atributos_por_perfil_e_categoria() {
     assert_eq!(status, StatusCode::OK);
     let camadas = corpo["camadas"].as_array().unwrap();
     assert_eq!(camadas.len(), 2);
+    assert_eq!(camadas[0]["tipo"], "poligono");
+    assert_eq!(camadas[1]["tipo"], "linha");
+    for camada in camadas {
+        for chave in ["cor", "preenchimento", "contorno", "transparencia"] {
+            assert!(camada["estilo"].get(chave).is_some(), "estilo sem {chave}");
+        }
+    }
     let camada_a = camadas.iter().find(|c| c["id"] == 70).unwrap();
     let atributos_admin: Vec<&str> = camada_a["atributos"]
         .as_array()

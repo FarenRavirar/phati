@@ -1,4 +1,5 @@
 pub mod catalogo;
+pub mod fazenda;
 pub mod log_global;
 pub mod login;
 
@@ -7,7 +8,7 @@ use axum::{
     Form, Router,
     body::Body,
     extract::{DefaultBodyLimit, OriginalUri, Query, Request, State},
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -31,6 +32,125 @@ const LIMITE_CORPO: u64 = 64 * 1024;
 // Busca de 100 caracteres escapada em percent-encoding cabe em 1200 bytes; 2048 cobre o path_and_query apoiado.
 const LIMITE_DESTINO: usize = 2048;
 pub const INTERVALO_LIMPEZA_SESSOES: std::time::Duration = std::time::Duration::from_secs(60);
+pub const VARIAVEL_MAPA_GOOGLE_ATIVO: &str = "PHATI_MAPA_FUNDO_GOOGLE_ATIVO";
+pub const VARIAVEL_MAPA_GOOGLE_TILES_ORIGEM: &str = "PHATI_MAPA_GOOGLE_TILES_ORIGEM";
+pub const VARIAVEL_MAPA_GOOGLE_CHAVE: &str = "PHATI_MAPA_GOOGLE_CHAVE";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfiguracaoCspMapa {
+    pub fundo_google_ativo: bool,
+    pub origem_tiles: Option<String>,
+    pub chave_google: String,
+}
+
+impl ConfiguracaoCspMapa {
+    pub fn do_ambiente() -> Self {
+        let ativo = std::env::var(VARIAVEL_MAPA_GOOGLE_ATIVO).is_ok_and(|valor| valor == "1");
+        let origem_tiles = std::env::var(VARIAVEL_MAPA_GOOGLE_TILES_ORIGEM)
+            .ok()
+            .and_then(|valor| origem_tiles_valida(&valor));
+        let chave_google = if ativo {
+            std::env::var(VARIAVEL_MAPA_GOOGLE_CHAVE)
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        } else {
+            String::new()
+        };
+        Self {
+            fundo_google_ativo: ativo,
+            origem_tiles,
+            chave_google,
+        }
+    }
+
+    pub fn nova(fundo_google_ativo: bool, origem_tiles: Option<&str>) -> Self {
+        Self {
+            fundo_google_ativo,
+            origem_tiles: origem_tiles.and_then(origem_tiles_valida),
+            chave_google: String::new(),
+        }
+    }
+
+    pub fn nova_com_chave(
+        fundo_google_ativo: bool,
+        origem_tiles: Option<&str>,
+        chave_google: &str,
+    ) -> Self {
+        Self {
+            fundo_google_ativo,
+            origem_tiles: origem_tiles.and_then(origem_tiles_valida),
+            chave_google: if fundo_google_ativo {
+                chave_google.trim().to_owned()
+            } else {
+                String::new()
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CabecalhosCsp {
+    pub politica: String,
+    pub politica_referenciador: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PoliticaMapa;
+
+pub fn marcar_resposta_mapa(mut resposta: Response) -> Response {
+    resposta.extensions_mut().insert(PoliticaMapa);
+    resposta
+}
+
+pub fn cabecalhos_csp(
+    rota_mapa: bool,
+    nonce: &str,
+    configuracao: &ConfiguracaoCspMapa,
+) -> CabecalhosCsp {
+    let origem_tiles = (rota_mapa && configuracao.fundo_google_ativo)
+        .then_some(configuracao.origem_tiles.as_deref())
+        .flatten();
+    let mut img_src = "'self' data:".to_owned();
+    if rota_mapa {
+        img_src.push_str(" blob:");
+    }
+    if let Some(origem) = origem_tiles {
+        img_src.push(' ');
+        img_src.push_str(origem);
+    }
+    let connect_src = origem_tiles.map(|origem| format!("; connect-src 'self' {origem}"));
+    let script_src = if rota_mapa {
+        format!("'self' 'nonce-{nonce}' 'wasm-unsafe-eval'")
+    } else {
+        format!("'self' 'nonce-{nonce}'")
+    };
+    CabecalhosCsp {
+        politica: format!(
+            "default-src 'self'; script-src {script_src}; style-src 'self' 'nonce-{nonce}'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; img-src {img_src}{}",
+            connect_src.as_deref().unwrap_or("")
+        ),
+        politica_referenciador: if origem_tiles.is_some() {
+            "strict-origin-when-cross-origin"
+        } else {
+            "same-origin"
+        },
+    }
+}
+
+fn origem_tiles_valida(valor: &str) -> Option<String> {
+    let valor = valor.trim_end_matches('/');
+    let uri = valor.parse::<Uri>().ok()?;
+    if uri.scheme_str() != Some("https")
+        || uri.host().is_none()
+        || (uri.path() != "" && uri.path() != "/")
+        || uri.query().is_some()
+        || uri.authority()?.as_str().contains('@')
+    {
+        return None;
+    }
+    Some(valor.to_owned())
+}
 
 pub fn agendar_limpeza_sessoes(
     pool: PgPool,
@@ -57,6 +177,7 @@ pub struct EstadoWeb {
     pub origem_publica: String,
     pub confiar_proxy: bool,
     pub segredo_rls: Vec<u8>,
+    pub configuracao_csp_mapa: ConfiguracaoCspMapa,
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,6 +258,19 @@ fn segredo_rls_do_ambiente() -> Vec<u8> {
     segredo_rls_do_ambiente_com(|nome| std::env::var(nome))
 }
 
+fn sessao_segura_da_origem(origem_publica: &str) -> bool {
+    let Ok(uri) = origem_publica.parse::<Uri>() else {
+        return true;
+    };
+    let local = uri.host().is_some_and(|host| {
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        host.eq_ignore_ascii_case("localhost")
+            || host.eq_ignore_ascii_case("127.0.0.1")
+            || host == "::1"
+    });
+    !(uri.scheme_str() == Some("http") && local)
+}
+
 pub fn roteador(
     pool: PgPool,
     chave_cpf: ChaveCpf,
@@ -152,6 +286,7 @@ pub fn roteador(
     )
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn roteador_com_segredo(
     pool: PgPool,
     chave_cpf: ChaveCpf,
@@ -165,12 +300,14 @@ pub fn roteador_com_segredo(
         origem_publica: origem_publica.into(),
         confiar_proxy,
         segredo_rls,
+        configuracao_csp_mapa: ConfiguracaoCspMapa::do_ambiente(),
     };
     let store = ArmazemSessao::new(estado.pool.clone());
+    let sessao_segura = sessao_segura_da_origem(&estado.origem_publica);
     let sessoes = SessionManagerLayer::new(store)
         .with_name("phati_sessao")
         .with_http_only(true)
-        .with_secure(true)
+        .with_secure(sessao_segura)
         .with_same_site(SameSite::Lax)
         .with_expiry(Expiry::OnInactivity(Duration::minutes(30)))
         // Sem always_save o tower-sessions 0.15 só grava sessão modificada; a leitura não renova a inatividade.
@@ -182,6 +319,28 @@ pub fn roteador_com_segredo(
         .route("/painel", get(painel))
         .route("/sair", post(sair))
         .route("/fazendas", get(catalogo::listar_fazendas))
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}",
+            get(fazenda::pagina),
+        )
+        .route(
+            "/static/projeto/terceiros/maplibre/maplibre-gl.mjs",
+            get(fazenda::maplibre_js),
+        )
+        .route(
+            "/static/projeto/terceiros/maplibre/maplibre-gl-worker.mjs",
+            get(fazenda::maplibre_worker),
+        )
+        .route(
+            "/static/projeto/terceiros/maplibre/maplibre-gl.css",
+            get(fazenda::maplibre_css),
+        )
+        .route(
+            "/static/projeto/fundo-google.js",
+            get(fazenda::fundo_google_js),
+        )
+        .route("/static/ponte-mapa.js", get(fazenda::ponte_mapa_js))
+        .route("/static/ponte-mapa.wasm", get(fazenda::ponte_mapa_wasm))
         .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}/catalogo",
             get(catalogo::catalogo_da_fazenda),
@@ -578,16 +737,18 @@ async fn cabecalhos(
     }
     request.extensions_mut().insert(nonce.clone());
     let mut resposta = next.run(request).await;
-    let csp = format!(
-        "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'nonce-{nonce}'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:"
-    );
+    let rota_mapa = resposta.extensions().get::<PoliticaMapa>().is_some();
+    let politica = cabecalhos_csp(rota_mapa, &nonce, &estado.configuracao_csp_mapa);
     let cabecalhos = resposta.headers_mut();
     cabecalhos.insert(
         "content-security-policy",
-        HeaderValue::from_str(&csp).expect("nonce ASCII"),
+        HeaderValue::from_str(&politica.politica).expect("nonce ASCII"),
     );
     cabecalhos.insert("x-frame-options", HeaderValue::from_static("DENY"));
-    cabecalhos.insert("referrer-policy", HeaderValue::from_static("same-origin"));
+    cabecalhos.insert(
+        "referrer-policy",
+        HeaderValue::from_static(politica.politica_referenciador),
+    );
     cabecalhos.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
@@ -604,6 +765,86 @@ async fn cabecalhos(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{Router, routing::get};
+    use tower::ServiceExt;
+
+    async fn resposta_mapa() -> Response {
+        marcar_resposta_mapa(StatusCode::OK.into_response())
+    }
+
+    async fn resposta_sem_marcador() -> Response {
+        StatusCode::OK.into_response()
+    }
+
+    fn estado_teste(configuracao_csp_mapa: ConfiguracaoCspMapa) -> EstadoWeb {
+        EstadoWeb {
+            pool: banco::pool_options()
+                .connect_lazy("postgres://postgres@127.0.0.1:1/teste")
+                .expect("pool preguiçoso"),
+            chave_cpf: banco::ChaveCpf::de_texto("Y2hhdmUtZGUtdGVzdGUtY2ktMzItYnl0ZXMtLS0tLS0=")
+                .expect("chave de teste"),
+            origem_publica: "https://exemplo.test".to_owned(),
+            confiar_proxy: false,
+            segredo_rls: Vec::new(),
+            configuracao_csp_mapa,
+        }
+    }
+
+    async fn csp_da_resposta(app: Router, caminho: &str) -> String {
+        app.oneshot(
+            Request::builder()
+                .uri(caminho)
+                .body(Body::empty())
+                .expect("requisição de teste"),
+        )
+        .await
+        .expect("resposta de teste")
+        .headers()
+        .get("content-security-policy")
+        .expect("CSP")
+        .to_str()
+        .expect("CSP ASCII")
+        .to_owned()
+    }
+
+    #[tokio::test]
+    async fn cabecalhos_usam_marcador_e_nao_o_caminho() {
+        let estado = estado_teste(ConfiguracaoCspMapa::nova(
+            true,
+            Some("https://tile.googleapis.com"),
+        ));
+        let app = Router::new()
+            .route("/", get(resposta_mapa))
+            .route("/x/mapa", get(resposta_sem_marcador))
+            .with_state(estado.clone())
+            .layer(middleware::from_fn_with_state(estado, cabecalhos));
+
+        let marcado = csp_da_resposta(app.clone(), "/").await;
+        assert!(marcado.contains("img-src 'self' data: blob: https://tile.googleapis.com"));
+        assert!(marcado.contains("connect-src 'self' https://tile.googleapis.com"));
+        assert!(marcado.contains("'wasm-unsafe-eval'"));
+        assert!(!marcado.contains("'unsafe-eval'"));
+
+        let sem_marcador = csp_da_resposta(app, "/x/mapa").await;
+        assert!(!sem_marcador.contains("blob:"));
+        assert!(!sem_marcador.contains("tile.googleapis.com"));
+    }
+
+    #[test]
+    fn chave_google_so_existe_quando_o_fundo_esta_ativo() {
+        let ativo = ConfiguracaoCspMapa::nova_com_chave(
+            true,
+            Some("https://tile.googleapis.com"),
+            " chave-sintetica ",
+        );
+        assert_eq!(ativo.chave_google, "chave-sintetica");
+        let desligado = ConfiguracaoCspMapa::nova_com_chave(
+            false,
+            Some("https://tile.googleapis.com"),
+            "chave-sintetica",
+        );
+        assert!(desligado.chave_google.is_empty());
+    }
 
     #[test]
     fn segredo_rls_do_ambiente_aceita_so_valor_canonico() {
@@ -628,6 +869,19 @@ mod tests {
             entrada,
             entrada + Duration::hours(12) + Duration::seconds(1)
         ));
+    }
+
+    #[test]
+    fn secure_segue_a_origem_e_so_http_localhost_e_falso() {
+        assert!(sessao_segura_da_origem("https://exemplo.test"));
+        assert!(sessao_segura_da_origem("http://exemplo.test"));
+        assert!(!sessao_segura_da_origem("http://localhost"));
+        assert!(!sessao_segura_da_origem("http://localhost:30001"));
+        assert!(!sessao_segura_da_origem("http://LOCALHOST:30001"));
+        assert!(!sessao_segura_da_origem("http://[::1]"));
+        assert!(!sessao_segura_da_origem("http://[::1]:30001"));
+        assert!(!sessao_segura_da_origem("http://127.0.0.1:30001"));
+        assert!(sessao_segura_da_origem("http://127.0.0.2:30001"));
     }
 
     #[test]

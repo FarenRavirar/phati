@@ -61,10 +61,10 @@ fn tem_atributo(body: &serde_json::Value, chave: &str) -> bool {
 
 fn verificar_geometria_e_campos(feicao: &serde_json::Value) {
     let coords = feicao["geometry"]["coordinates"].as_array().unwrap();
-    let aros: Vec<&serde_json::Value> = if feicao["geometry"]["type"] == "Polygon" {
-        coords[0].as_array().unwrap().iter().collect()
-    } else {
-        vec![&feicao["geometry"]["coordinates"]]
+    let aros: Vec<&serde_json::Value> = match feicao["geometry"]["type"].as_str() {
+        Some("Polygon") => coords[0].as_array().unwrap().iter().collect(),
+        Some("LineString") => coords.iter().collect(),
+        _ => vec![&feicao["geometry"]["coordinates"]],
     };
     for coord in aros {
         let lon = coord[0].as_f64().unwrap();
@@ -100,6 +100,18 @@ async fn camadas_autorizadas_devolvem_geojson_wgs84_com_ficha_completa() {
     );
     let corpo: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(corpo["type"], "FeatureCollection");
+    assert_eq!(corpo["paleta"]["versao"], "v1");
+    let camadas = corpo["camadas"].as_array().unwrap();
+    assert_eq!(camadas.len(), 2);
+    assert_eq!(camadas[0]["ordem"], 1);
+    assert_eq!(camadas[1]["ordem"], 2);
+    assert_eq!(camadas[0]["tipo"], "poligono");
+    assert_eq!(camadas[1]["tipo"], "linha");
+    for camada in camadas {
+        for chave in ["cor", "preenchimento", "contorno", "transparencia"] {
+            assert!(camada["estilo"].get(chave).is_some(), "estilo sem {chave}");
+        }
+    }
     let features = corpo["features"].as_array().unwrap();
     assert!(!features.is_empty());
     assert!(!corpo.to_string().contains("nao_vigente"));

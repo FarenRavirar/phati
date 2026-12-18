@@ -1,8 +1,11 @@
 # Configuração do cargo-deny (spec 019, T1.5): advisories, licenças, bans e origens do workspace Rust.
 
 [advisories]
-# Vulnerabilidades (RUSTSEC com severidade) reprovam por padrão. Sem exceção nesta fase.
-ignore = []
+# Vulnerabilidades (RUSTSEC com severidade) reprovam por padrão; só a exceção documentada abaixo fica de fora.
+# RUSTSEC-2024-0436 (RustSec, 2025-03-07): `paste` 1.0.15 é apenas não mantido,
+# sem versão corrigida; dependência transitiva fixa de Leptos, tachys e reactive_graph.
+# Fonte: https://rustsec.org/advisories/RUSTSEC-2024-0436.html
+ignore = ["RUSTSEC-2024-0436"]
 
 [licenses]
 # Só licenças permissivas compatíveis com o projeto. Licença fora desta lista reprova o cargo-deny.
@@ -16,6 +19,8 @@ allow = [
     "ISC",
     "Unicode-3.0",
     "Zlib",
+    "CC0-1.0", # base16, via Leptos/wasm_split; licença permissiva de domínio público.
+    "BSL-1.0", # xxhash-rust, via Leptos/server_fn; licença permissiva aprovada pela OSI.
     # webpki-roots (via sqlx tls-rustls) distribui os certificados raiz da Mozilla/CCADB sob esta licença permissiva de dados.
     "CDLA-Permissive-2.0",
 ]

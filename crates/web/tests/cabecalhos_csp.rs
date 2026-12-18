@@ -4,6 +4,10 @@ use axum::{body::to_bytes, http::Request};
 use tower::ServiceExt;
 use web::roteador;
 
+fn nonce_dinamico() -> String {
+    axum_tower_sessions_csrf::generate_token()
+}
+
 #[tokio::test]
 async fn csp_e_nonce_chegam_na_resposta_e_no_html() {
     let (pool, base, nome) = common::banco_isolado().await;
@@ -67,6 +71,68 @@ fn nonce_do_elemento(html: &str, tag: &str) -> String {
     let resto = &atributos[pos + "nonce=\"".len()..];
     let fim = resto.find('"').expect("nonce fechado");
     resto[..fim].to_owned()
+}
+
+#[tokio::test]
+async fn variante_do_mapa_so_acrescenta_blob_e_nao_vaza_google() {
+    let desligado = web::cabecalhos_csp(
+        true,
+        &nonce_dinamico(),
+        &web::ConfiguracaoCspMapa::nova(false, Some("https://tile.googleapis.com")),
+    );
+    assert!(desligado.politica.contains("img-src 'self' data: blob:"));
+    assert!(!desligado.politica.contains("tile.googleapis.com"));
+    assert_eq!(desligado.politica_referenciador, "same-origin");
+
+    let fora = web::cabecalhos_csp(
+        false,
+        &nonce_dinamico(),
+        &web::ConfiguracaoCspMapa::nova(true, Some("https://tile.googleapis.com")),
+    );
+    assert!(!fora.politica.contains("blob:"));
+    assert!(!fora.politica.contains("tile.googleapis.com"));
+    assert!(!fora.politica.contains("connect-src"));
+    assert_eq!(fora.politica_referenciador, "same-origin");
+}
+
+#[test]
+fn variante_google_restringe_so_a_origem_dos_tiles() {
+    let cabecalhos = web::cabecalhos_csp(
+        true,
+        &nonce_dinamico(),
+        &web::ConfiguracaoCspMapa::nova(true, Some("https://tile.googleapis.com")),
+    );
+    assert!(
+        cabecalhos
+            .politica
+            .contains("connect-src 'self' https://tile.googleapis.com")
+    );
+    assert!(
+        cabecalhos
+            .politica
+            .contains("img-src 'self' data: blob: https://tile.googleapis.com")
+    );
+    assert_eq!(
+        cabecalhos.politica_referenciador,
+        "strict-origin-when-cross-origin"
+    );
+}
+
+#[test]
+fn configuracao_hostil_ou_ausente_falha_fechado() {
+    for origem in [
+        None,
+        Some("http://tiles.exemplo"),
+        Some("https://user@tiles.exemplo"),
+        Some("https://tiles.exemplo/mapa"),
+        Some("https://tiles.exemplo?x=1"),
+    ] {
+        let configuracao = web::ConfiguracaoCspMapa::nova(true, origem);
+        let cabecalhos = web::cabecalhos_csp(true, &nonce_dinamico(), &configuracao);
+        assert!(!cabecalhos.politica.contains("connect-src"));
+        assert!(!cabecalhos.politica.contains("tiles.exemplo"));
+        assert_eq!(cabecalhos.politica_referenciador, "same-origin");
+    }
 }
 
 #[tokio::test]

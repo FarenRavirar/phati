@@ -524,7 +524,8 @@ exit 0
 `);
   executavel(path.join(pasta, 'node_modules', '.bin', 'playwright'), `#!/usr/bin/env bash
 printf '%s|google=%s|mapa=%s|anexos=%s|armaz=%s|cloud=%s\\n' "$*" "\${PHATI_PROVA_GOOGLE:-}" "\${PHATI_PROVA_MAPA_DESLIGADO:-}" "\${PHATI_PROVA_ANEXOS_DESLIGADOS:-}" "\${PHATI_ARMAZENAMENTO_TESTE-ausente}" "\${CLOUDINARY_URL-ausente}" >> "$FAKE_PLAYWRIGHT_LOG"
-if [ "\${FAKE_PLAYWRIGHT_SO_ANEXOS:-0}" = "1" ] && [ "\${PHATI_PROVA_ANEXOS_DESLIGADOS:-}" != "1" ]; then exit 0; fi
+if [[ -n "\${FAKE_PLAYWRIGHT_RUST_LOG:-}" ]]; then printf '%s\\n' "\${PHATI_ALVO_RUST-ausente}" >> "$FAKE_PLAYWRIGHT_RUST_LOG"; fi
+if [[ "\${FAKE_PLAYWRIGHT_SO_ANEXOS:-0}" = "1" && "\${PHATI_PROVA_ANEXOS_DESLIGADOS:-}" != "1" ]]; then exit 0; fi
 exit "\${FAKE_PLAYWRIGHT_STATUS:-0}"
 `);
   return bin;
@@ -714,6 +715,35 @@ test('testes-navegador.sh recusa com exit 2, antes do Docker, um spec que nenhum
   assert.match(r.stderr, /navegador\/apoio\.js/);
   assert.equal(rodadas.length, 0, 'nenhuma rodada deveria rodar');
   assert.equal(chamadas.filter((linha) => /up -d/.test(linha)).length, 0, 'o Docker não deveria subir');
+});
+
+test('testes-navegador.sh ignora PHATI_ALVO_RUST herdado e mantém a seleção Django no Playwright', () => {
+  for (const herdado of [undefined, '1']) {
+    const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-rust-herdado-'));
+    const log = path.join(pasta, 'docker.log');
+    const playwright = path.join(pasta, 'playwright.log');
+    const rustLog = path.join(pasta, 'rust.log');
+    try {
+      const bin = prepararNavegador(pasta);
+      const ambiente = {
+        ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
+        FAKE_DOCKER_LOG: log, FAKE_PLAYWRIGHT_LOG: playwright, FAKE_PLAYWRIGHT_RUST_LOG: rustLog,
+      };
+      if (herdado === undefined) delete ambiente.PHATI_ALVO_RUST;
+      else ambiente.PHATI_ALVO_RUST = herdado;
+      const r = spawnSync('bash', ['scripts/turbo/testes-navegador.sh', 'navegador/casca.spec.js'], {
+        cwd: pasta, encoding: 'utf8', env: ambiente, timeout: 60000,
+      });
+      assert.equal(r.status, 0, `caso ${herdado}: ${r.stderr}`);
+      const rodadas = fs.readFileSync(playwright, 'utf8').trim().split('\n');
+      assert.equal(rodadas.length, 1, `caso ${herdado}: ${rodadas.join(' || ')}`);
+      assert.match(rodadas[0], /^test navegador\/casca\.spec\.js\|/);
+      assert.doesNotMatch(rodadas[0], /rust-/);
+      assert.equal(fs.readFileSync(rustLog, 'utf8').trim(), 'ausente', `caso ${herdado}: Playwright recebeu PHATI_ALVO_RUST`);
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
 });
 
 test('testes-navegador.sh usa um projeto Compose exclusivo por execução', async () => {
@@ -2053,4 +2083,131 @@ test('afetados rust execução: crate sem src/lib.rs roda nextest e não roda do
     fs.rmSync(pasta, { recursive: true, force: true });
     fs.rmSync(ambiente.tmp, { recursive: true, force: true });
   }
+});
+
+// ---- Runner dos testes Rust de navegador (scripts/turbo/testes-navegador-rust.sh) e guarda do runner Django ----
+
+const SCRIPT_NOVEGADOR_RUST = path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador-rust.sh');
+const SCRIPT_NOVEGADOR = path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador.sh');
+
+function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false } = {}) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rust-nav-'));
+  const bin = path.join(tmp, 'bin');
+  fs.mkdirSync(bin);
+  const log = path.join(tmp, 'log.txt');
+  const saudeOk = path.join(tmp, 'saude-ok');
+  if (reusa) fs.writeFileSync(saudeOk, '1');
+  const escrever = (nome, corpo) => {
+    fs.writeFileSync(path.join(bin, nome), `#!/usr/bin/env bash\n${corpo}\n`, { mode: 0o755 });
+  };
+  escrever('cargo', 'printf \'cargo %s\\n\' "$*" >>"$FAKE_LOG"');
+  escrever('wasm-bindgen', 'printf \'wasm-bindgen %s\\n\' "$*" >>"$FAKE_LOG"');
+  escrever('curl', `if [ -f "$FAKE_SAUDE_OK" ]; then exit 0; fi; printf 'curl %s\\n' "$*" >>"$FAKE_LOG"; exit 1`);
+  escrever('docker', [
+    'printf \'docker %s\\n\' "$*" >>"$FAKE_LOG"',
+    'if [ "$1" = inspect ]; then printf \'true\\n\'; exit 0; fi',
+    `if [[ " $* " == *" up -d "* ]]; then ${falhaUp ? 'exit 1' : 'touch "$FAKE_SAUDE_OK"'}; fi`,
+    'exit 0',
+  ].join('\n'));
+  escrever('npx', 'printf \'npx %s url=%s alvo=%s\\n\' "$*" "${PHATI_URL_NAVEGADOR:-}" "${PHATI_ALVO_RUST:-}" >>"$FAKE_LOG"');
+  return {
+    tmp, log,
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      FAKE_LOG: log,
+      FAKE_SAUDE_OK: saudeOk,
+      TMPDIR: tmp,
+      PHATI_RUST_MANTER_PILHA: manter ? '1' : '0',
+    },
+  };
+}
+
+function executarNavegadorRust(args, ambiente) {
+  return spawnSync('bash', [SCRIPT_NOVEGADOR_RUST, ...args], { cwd: RAIZ, encoding: 'utf8', env: ambiente.env, timeout: 30000 });
+}
+
+const logNavegadorRust = (ambiente) => (fs.existsSync(ambiente.log) ? fs.readFileSync(ambiente.log, 'utf8').split('\n').filter(Boolean) : []);
+
+test('runner Rust de navegador: sem alvo e alvo inválido recusam sem subir nada', () => {
+  const ambiente = ambienteNavegadorRust();
+  try {
+    const sem = executarNavegadorRust([], ambiente);
+    assert.equal(sem.status, 2);
+    assert.match(sem.stderr, /exija ao menos um alvo/);
+    const invalido = executarNavegadorRust(['navegador/mapa.spec.js'], ambiente);
+    assert.equal(invalido.status, 2);
+    assert.match(invalido.stderr, /alvo inválido/);
+    assert.deepEqual(logNavegadorRust(ambiente), []);
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Rust de navegador: criação prepara banco/web/wasm, sobe a pilha, popula e limpa ao fim', () => {
+  const ambiente = ambienteNavegadorRust();
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(linhas.includes('cargo build --locked -p banco -p web'), linhas.join(' | '));
+    assert.ok(linhas.includes('cargo build --locked -p ponte_mapa --target wasm32-unknown-unknown'), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.startsWith('wasm-bindgen target/wasm32-unknown-unknown/debug/ponte_mapa.wasm --target web')), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.startsWith('docker compose -p phati020-rust') && l.includes(' up -d')), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.includes(' exec ') && l.endsWith(' app target/debug/banco seed')), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.startsWith('npx playwright test navegador/rust-mapa.spec.js') && l.includes('url=http://localhost:30001') && l.includes('alvo=1')), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.startsWith('docker compose -p phati020-rust') && l.includes(' down ')), `limpeza ausente: ${linhas.join(' | ')}`);
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Rust de navegador: reuso não sobe nem derruba a pilha, mas reconstrói app e wasm e reinicia app', () => {
+  const ambiente = ambienteNavegadorRust({ reusa: true });
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa-ui.spec.js'], ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(linhas.includes('cargo build --locked -p web'), linhas.join(' | '));
+    assert.ok(!linhas.some((l) => l.includes(' up -d')), linhas.join(' | '));
+    assert.ok(!linhas.some((l) => l.includes(' down ')), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.includes(' restart app')), linhas.join(' | '));
+    assert.ok(!linhas.some((l) => l.includes('exec ') && l.includes('seed')), linhas.join(' | '));
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Rust de navegador: falha parcial do up ainda limpa a pilha criada', () => {
+  const ambiente = ambienteNavegadorRust({ falhaUp: true });
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
+    assert.notEqual(r.status, 0, 'o up que falha deveria reprovar o runner');
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(linhas.some((l) => l.includes(' up -d')), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.includes(' down ')), `trap não limpou após falha do up: ${linhas.join(' | ')}`);
+    assert.ok(!linhas.some((l) => l.startsWith('npx ')), 'não deveria rodar Playwright depois do up falhar');
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Rust de navegador: PHATI_RUST_MANTER_PILHA mantém a pilha criada', () => {
+  const ambiente = ambienteNavegadorRust({ manter: true });
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(linhas.some((l) => l.includes(' up -d')));
+    assert.ok(!linhas.some((l) => l.includes(' down ')));
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Django recusa spec Rust antes de qualquer Docker', () => {
+  const { CI, PHATI_SUITE_LOCAL, PHATI_SUITE_ALVO, ...resto } = process.env;
+  const r = spawnSync('bash', [SCRIPT_NOVEGADOR, 'navegador/rust-mapa.spec.js'], { cwd: RAIZ, encoding: 'utf8', env: resto, timeout: 30000 });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /spec Rust exige o job local infra\/rust/);
 });

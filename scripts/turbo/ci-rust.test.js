@@ -5,7 +5,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const RAIZ = path.resolve(__dirname, '..', '..');
 const CI = path.join(RAIZ, '.github', 'workflows', 'ci.yml');
@@ -103,28 +105,77 @@ test('ci: o job rust existe, roda em ubuntu-24.04 e tem tempo máximo', () => {
   assert.match(JOB_RUST, /\n {4}timeout-minutes: \d+\n/);
 });
 
+// Parser TOML de verdade (tomllib do Python, o mesmo usado pelo servidor): comentários e chaves comentadas não contam.
+function lerTomlTexto(texto) {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'toml-ci-rust-'));
+  try {
+    const arquivo = path.join(pasta, 'config.toml');
+    fs.writeFileSync(arquivo, texto);
+    const r = spawnSync('python3', ['-c', 'import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))))', arquivo], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+}
+
+const lerToml = (arquivo) => lerTomlTexto(fs.readFileSync(arquivo, 'utf8'));
+const ignoradosDeToml = (toml) => toml?.advisories?.ignore ?? null;
+
+const IGNORADOS_PERMITIDOS = ['RUSTSEC-2024-0436'];
+
 test('políticas Rust permanecem fechadas e com os limites decididos', () => {
-  const audit = fs.readFileSync(AUDIT, 'utf8');
-  const deny = fs.readFileSync(DENY, 'utf8');
+  const audit = lerToml(AUDIT);
+  const deny = lerToml(DENY);
   const clippy = fs.readFileSync(CLIPPY, 'utf8');
-  assert.match(audit, /\[output\][\s\S]*deny\s*=\s*\["warnings"\]/);
-  assert.match(deny, /\[advisories\][\s\S]*ignore\s*=\s*\[\]/);
-  assert.match(deny, /wildcards\s*=\s*"deny"/);
-  assert.match(deny, /unknown-registry\s*=\s*"deny"/);
-  assert.match(deny, /unknown-git\s*=\s*"deny"/);
+  assert.deepEqual(audit.output?.deny, ['warnings'], 'audit deve negar warnings');
+  assert.deepEqual(ignoradosDeToml(audit), IGNORADOS_PERMITIDOS, 'audit só aceita a exceção documentada');
+  assert.deepEqual(ignoradosDeToml(deny), IGNORADOS_PERMITIDOS, 'deny só aceita a exceção documentada');
+  assert.equal(deny.bans?.['multiple-versions'], 'warn');
+  assert.equal(deny.bans?.wildcards, 'deny');
+  assert.equal(deny.sources?.['unknown-registry'], 'deny');
+  assert.equal(deny.sources?.['unknown-git'], 'deny');
   assert.match(clippy, /too-many-lines-threshold\s*=\s*60/);
 });
 
+test('chave ignore comentada não conta como exceção ativa no TOML', () => {
+  const soComentada = lerTomlTexto('[advisories]\n# ignore = ["RUSTSEC-0000-0000"]\nignore = ["RUSTSEC-2024-0436"]\n');
+  assert.deepEqual(ignoradosDeToml(soComentada), IGNORADOS_PERMITIDOS);
+  const extraAtiva = lerTomlTexto('[advisories]\n# ignore = ["RUSTSEC-0000-0000"]\nignore = ["RUSTSEC-2024-0436", "RUSTSEC-0000-0000"]\n');
+  assert.notDeepEqual(ignoradosDeToml(extraAtiva), IGNORADOS_PERMITIDOS);
+});
+
+function ampliarIgnoreAtivo(texto) {
+  const linhas = texto.split('\n');
+  const indice = linhas.findIndex((linha) => /^ignore\s*=\s*\[/.test(linha));
+  assert.notEqual(indice, -1, 'linha ignore ativa ausente');
+  linhas[indice] = linhas[indice].replace(/\]\s*$/, ', "RUSTSEC-0000-0000"]');
+  return linhas.join('\n');
+}
+
+test('exceções de advisory reprovam quando a lista permitida é ampliada (caminho infeliz)', () => {
+  for (const [arquivo, nome] of [[AUDIT, 'audit'], [DENY, 'deny']]) {
+    const texto = fs.readFileSync(arquivo, 'utf8');
+    const ampliado = ampliarIgnoreAtivo(texto);
+    assert.notEqual(ampliado, texto, `${nome}: mutação não aplicou`);
+    const toml = lerTomlTexto(ampliado);
+    assert.notDeepEqual(ignoradosDeToml(toml), IGNORADOS_PERMITIDOS, `${nome}: exceção extra deveria reprovar`);
+    assert.deepEqual(ignoradosDeToml(toml), [...IGNORADOS_PERMITIDOS, 'RUSTSEC-0000-0000']);
+  }
+});
+
 test('políticas Rust têm testes que detectam remoção ou alteração das regras', () => {
-  const audit = fs.readFileSync(AUDIT, 'utf8');
-  const deny = fs.readFileSync(DENY, 'utf8');
+  const audit = lerToml(AUDIT);
+  const deny = lerToml(DENY);
   const clippy = fs.readFileSync(CLIPPY, 'utf8');
   const cargo = fs.readFileSync(path.join(RAIZ, 'Cargo.toml'), 'utf8');
   const crate = fs.readFileSync(path.join(RAIZ, 'crates', 'dominio', 'Cargo.toml'), 'utf8');
   const exigeRegra = (texto, expressao, nome) => assert.match(texto, expressao, nome);
-  exigeRegra(audit, /\[output\][\s\S]*deny\s*=\s*\["warnings"\]/, 'audit deve negar warnings');
-  exigeRegra(deny, /wildcards\s*=\s*"deny"/, 'deny deve bloquear wildcards');
-  exigeRegra(deny, /unknown-registry\s*=\s*"deny"/, 'deny deve bloquear registry desconhecido');
+  assert.deepEqual(audit.output?.deny, ['warnings'], 'audit deve negar warnings');
+  assert.deepEqual(ignoradosDeToml(audit), IGNORADOS_PERMITIDOS, 'audit deve manter só a exceção documentada');
+  assert.deepEqual(ignoradosDeToml(deny), IGNORADOS_PERMITIDOS, 'deny deve manter só a exceção documentada');
+  assert.equal(deny.bans?.wildcards, 'deny', 'deny deve bloquear wildcards');
+  assert.equal(deny.sources?.['unknown-registry'], 'deny', 'deny deve bloquear registry desconhecido');
   exigeRegra(clippy, /too-many-lines-threshold\s*=\s*60/, 'clippy deve manter o limite');
   assert.match(cargo, /\[workspace\.lints\.clippy\][\s\S]*too_many_lines\s*=\s*"warn"/);
   assert.doesNotMatch(clippy, /^\s*excessive-nesting-threshold\s*=\s*4\s*$/m, 'clippy.toml não deve configurar excessive-nesting-threshold');
