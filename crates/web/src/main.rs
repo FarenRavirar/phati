@@ -87,7 +87,7 @@ mod common;
 
 #[cfg(test)]
 mod tests {
-    use super::{app, common, confiar_proxy_de, endereco_de, iniciar, servir};
+    use super::{app, common, confiar_proxy_de, endereco_bind, endereco_de, iniciar, servir};
     use axum::http::{Request, StatusCode};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tower::ServiceExt;
@@ -194,5 +194,24 @@ mod tests {
         // Homologação atrás do nginx: bind 0.0.0.0 no contêiner, sem publicar porta no host.
         assert_eq!(endereco_de("0.0.0.0", None), "0.0.0.0:3000");
         assert_eq!(endereco_de("0.0.0.0", Some("3000")), "0.0.0.0:3000");
+    }
+
+    // O teste mexe em `PHATI_BIND` (process-wide): serializa com o mutex e restaura o valor ao final.
+    static BIND_AMBIENTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn endereco_bind_usa_127_0_0_1_quando_ausente_e_le_0_0_0_0() {
+        let _guarda = BIND_AMBIENTE.lock().unwrap_or_else(|e| e.into_inner());
+        let anterior = std::env::var_os("PHATI_BIND");
+        // Sem a variável: só a própria máquina (padrão seguro de dev/teste).
+        unsafe { std::env::remove_var("PHATI_BIND") };
+        assert_eq!(endereco_bind(), "127.0.0.1");
+        // Homologação atrás do nginx: 0.0.0.0 dentro do contêiner (o nome do serviço no compose alcança).
+        unsafe { std::env::set_var("PHATI_BIND", "0.0.0.0") };
+        assert_eq!(endereco_bind(), "0.0.0.0");
+        match anterior {
+            Some(v) => unsafe { std::env::set_var("PHATI_BIND", v) },
+            None => unsafe { std::env::remove_var("PHATI_BIND") },
+        }
     }
 }

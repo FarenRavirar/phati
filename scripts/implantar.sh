@@ -29,7 +29,8 @@ else
 fi
 
 # Pilha: Django por padrão; `PHATI_PILHA=rust` troca para a homologação Rust (spec 020 R9). A configuração da pilha
-# (diretório, compose, projeto, serviços e migração) vem de `infra/rust/pilha.conf`; sem a variável, Django inalterada.
+# (diretório, compose, projeto, serviços e migração) vem de `infra/rust/pilha.conf`, lida do clone em `$dir/repo`
+# (os scripts rodam instalados em `$dir/bin`, fora do clone); sem a variável, Django inalterada.
 pilha="${PHATI_PILHA:-django}"
 [[ "$pilha" == django || "$pilha" == rust ]] || { echo "ERRO: PHATI_PILHA inválida: só django (padrão) ou rust" >&2; exit 1; }
 compose_base="servidor/compose.yaml"
@@ -37,15 +38,18 @@ compose_impl="servidor/compose.implantacao.yaml"
 infra_arquivos=( servidor/compose.implantacao.yaml servidor/nginx/default.conf )
 migracao_modo="django"
 if [[ "$pilha" == rust ]]; then
+  # O `PHATI_DIR` explícito vence; sem ele, o padrão da Rust é `/opt/phati-rust` (o mesmo valor de pilha.conf).
+  dir="${PHATI_DIR:-/opt/phati-rust}"
+  [[ -r "$dir/repo/infra/rust/pilha.conf" ]] || { echo "ERRO: $dir/repo/infra/rust/pilha.conf ausente (clone do repositório em $dir/repo)" >&2; exit 1; }
   # shellcheck disable=SC1091
-  source "$(dirname "$0")/../infra/rust/pilha.conf"
+  source "$dir/repo/infra/rust/pilha.conf"
   compose_base="$PILHA_COMPOSE_BASE"
   compose_impl="$PILHA_COMPOSE_IMPL"
   infra_arquivos=( "${PILHA_INFRA_ARQUIVOS[@]}" )
   migracao_modo="$PILHA_MIGRACAO"
+else
+  dir="${PHATI_DIR:-/opt/phati}"
 fi
-
-dir="${PHATI_DIR:-/opt/phati}"
 ref="${PHATI_REF:-origin/main}"
 docker="${DOCKER:-docker}"
 registro="$dir/implantacoes.log"
@@ -514,7 +518,7 @@ passo=build
 # Só a candidata e os one-shots: a ativa segue de pé com a imagem que já tem. A pilha Rust não tem estáticos/pacotes/
 # camadas donos nem extensões separadas (o PostGIS já está na imagem do banco; os estáticos são embutidos no app).
 if [[ "$pilha" == rust ]]; then
-  compor build app_"$cand" migracao pgb_auth
+  compor build app_"$cand" migracao pgb_auth provisionar
 else
   compor build app_"$cand" migracao estaticos_"$cand" pacotes_dono camadas_dono banco_extensoes pgb_auth
 fi
@@ -571,6 +575,10 @@ if [[ "$opcao" != "--sem-migracao" ]]; then
       [[ -n "$backup_arquivo" && -s "$backup_arquivo" ]] || erro "backup verificado ausente ou vazio: a migração não roda"
     fi
     compor run --rm migracao
+    # A migração deixa `app.rls_segredo` vazio por contrato; sem a linha, `app.contexto_valido()` recusa e o login
+    # vira 503. Provisiona o mesmo `PHATI_SEGREDO_RLS` do app (idempotente) antes de liberar a candidata.
+    passo=provisionar
+    compor run --rm --no-deps provisionar
     migracao="sqlx"
   else
   # R17: nenhuma migração entre o início da replicação lógica e a troca (DDL não é replicado). A publicação criada pelo

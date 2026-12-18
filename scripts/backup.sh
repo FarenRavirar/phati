@@ -15,12 +15,16 @@ pilha="${PHATI_PILHA:-django}"
 compose_base="servidor/compose.yaml"
 compose_impl="servidor/compose.implantacao.yaml"
 if [[ "$pilha" == rust ]]; then
+  # `PHATI_DIR` explícito vence; os scripts rodam em `$dir/bin` (fora do clone), então pilha.conf é lida do clone.
+  dir="${PHATI_DIR:-/opt/phati-rust}"
+  [[ -r "$dir/repo/infra/rust/pilha.conf" ]] || { echo "ERRO: $dir/repo/infra/rust/pilha.conf ausente (clone do repositório em $dir/repo)" >&2; exit 1; }
   # shellcheck disable=SC1091
-  source "$(dirname "$0")/../infra/rust/pilha.conf"
+  source "$dir/repo/infra/rust/pilha.conf"
   compose_base="$PILHA_COMPOSE_BASE"
   compose_impl="$PILHA_COMPOSE_IMPL"
+else
+  dir="${PHATI_DIR:-/opt/phati}"
 fi
-dir="${PHATI_DIR:-/opt/phati}"
 docker="${DOCKER:-docker}"
 rotulo="${1:-cron}"
 
@@ -85,8 +89,13 @@ parcial="$(mktemp "$dir/backups/.parcial.XXXXXX")"
 trap 'rm -f -- "$parcial"' EXIT
 arquivo="$dir/backups/phati-$(date -u +%Y%m%dT%H%M%SZ)-$rotulo.dump"
 # As credenciais ficam no ambiente do contêiner do banco; nada delas passa por este script nem pela saída.
+# A pilha Rust tem as tabelas do `app` com FORCE RLS e dono `phati_migracao` (BYPASSRLS); `dono` é NOBYPASSRLS e
+# não lê as linhas sem assumir o papel, então o `pg_dump` falha. `--role=phati_migracao` faz o SET ROLE autorizado
+# (dono é membro de phati_migracao, ver servidor/banco/papeis.sql). Sem dump filtrado por RLS.
+dump_role=()
+if [[ "$pilha" == rust ]]; then dump_role=(--role=phati_migracao); fi
 # O prazo evita que um Docker ou banco travado segure a trava da implantação para sempre; `-k` mata de vez quem ignorar o TERM.
-if ! timeout -k "${PHATI_BACKUP_ABATE:-10}" "${PHATI_BACKUP_LIMITE:-1800}" "$docker" compose --env-file "$dir/.env" -f "$dir/repo/$compose_base" -f "$dir/repo/$compose_impl" ${extra_logica[@]+"${extra_logica[@]}"} exec -T "$banco_srv" sh -c 'PGPASSWORD="$PHATI_BANCO_DONO_SENHA" pg_dump -h 127.0.0.1 -U "$PHATI_BANCO_DONO_USUARIO" -Fc "$PHATI_BANCO_NOME"' > "$parcial"; then
+if ! timeout -k "${PHATI_BACKUP_ABATE:-10}" "${PHATI_BACKUP_LIMITE:-1800}" "$docker" compose --env-file "$dir/.env" -f "$dir/repo/$compose_base" -f "$dir/repo/$compose_impl" ${extra_logica[@]+"${extra_logica[@]}"} exec -T "$banco_srv" sh -c 'PGPASSWORD="$PHATI_BANCO_DONO_SENHA" pg_dump "$@" -h 127.0.0.1 -U "$PHATI_BANCO_DONO_USUARIO" -Fc "$PHATI_BANCO_NOME"' sh ${dump_role[@]+"${dump_role[@]}"} > "$parcial"; then
   erro "pg_dump falhou ou passou do prazo (banco parado?)"
 fi
 [[ -s "$parcial" ]] || erro "backup vazio: $arquivo"

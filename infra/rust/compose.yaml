@@ -82,6 +82,38 @@ services:
     depends_on:
       banco: {condition: service_healthy}
 
+  # Provisiona o segredo da RLS no banco novo (a migração deixa `app.rls_segredo` vazio por contrato, ver
+  # crates/banco/tests/migracao.rs). Superusuário e idempotente: grava o `PHATI_SEGREDO_RLS` (base64url) do app se
+  # a linha falta e CONFERE se ela bate com o configurado; se já existe outro segredo (cor ativa ainda o usa), não
+  # sobrescreve e falha o deploy. Segredo vazio/inválido falha no CHECK de 32 bytes. Sem isso `app.contexto_valido()`
+  # e `app.identidade_valida()` recusam e o login vira 503. O deploy roda este one-shot depois da migração, antes
+  # de liberar as duas cores.
+  provisionar:
+    build: ../../servidor/banco
+    environment:
+      PGPASSWORD: ${PHATI_BANCO_SUPER_SENHA:-}
+      PHATI_BANCO_NOME: ${PHATI_BANCO_NOME:-phati}
+      PHATI_SEGREDO_RLS: ${PHATI_SEGREDO_RLS:-}
+    command:
+      - sh
+      - -c
+      - |
+        psql -v ON_ERROR_STOP=1 -h banco -U postgres -d "$$PHATI_BANCO_NOME" <<'SQL'
+        \getenv segredo PHATI_SEGREDO_RLS
+        INSERT INTO app.rls_segredo (id, segredo)
+        VALUES (true, decode(replace(replace(:'segredo', '-', '+'), '_', '/'), 'base64'))
+        ON CONFLICT (id) DO NOTHING;
+        SELECT (SELECT segredo FROM app.rls_segredo WHERE id)
+          IS NOT DISTINCT FROM decode(replace(replace(:'segredo', '-', '+'), '_', '/'), 'base64') AS rls_ok \gset
+        \if :rls_ok
+        \else
+        \echo 'ERRO: app.rls_segredo difere do PHATI_SEGREDO_RLS configurado; nao sobrescrevo o segredo em uso'
+        DO 'BEGIN RAISE EXCEPTION ''rls_segredo divergente: nao sobrescrevo o segredo em uso''; END';
+        \endif
+        SQL
+    depends_on:
+      migracao: {condition: service_completed_successfully}
+
   # Molde do app Rust: bind 0.0.0.0 no contêiner (o nginx alcança pelo nome do serviço), banco via PgBouncer, ponte wasm
   # do mapa em disco. As duas cores sobem juntas na implantação (compose.implantacao.yaml zera o profile do verde).
   x-app-rust: &app-rust
@@ -103,6 +135,7 @@ services:
     depends_on:
       pgbouncer: {condition: service_healthy}
       migracao: {condition: service_completed_successfully}
+      provisionar: {condition: service_completed_successfully}
 
   app_azul:
     <<: *app-rust
@@ -117,7 +150,9 @@ services:
     image: nginx:1.31-alpine@sha256:785835ea65db4bba6f021acc0f3be91b0fef76a53fe41f8588c6698d2aed0606
     restart: unless-stopped
     volumes:
-      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      # Diretório (não arquivo): o git checkout troca o inode do arquivo montado e o nginx deixaria de ver a config nova.
+      # Mesmo padrão da Django (`servidor/compose.yaml`); o `include` padrão lê `conf.d/*.conf` (só o default.conf entra).
+      - ./nginx:/etc/nginx/conf.d:ro
       - ${PHATI_ALVO_DIR:-./alvo}:/etc/nginx/alvo:ro
     depends_on:
       app_azul: {condition: service_started}

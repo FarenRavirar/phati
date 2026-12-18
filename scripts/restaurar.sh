@@ -16,12 +16,16 @@ pilha="${PHATI_PILHA:-django}"
 compose_base="servidor/compose.yaml"
 compose_impl="servidor/compose.implantacao.yaml"
 if [[ "$pilha" == rust ]]; then
+  # `PHATI_DIR` explícito vence; os scripts rodam em `$dir/bin` (fora do clone), então pilha.conf é lida do clone.
+  dir="${PHATI_DIR:-/opt/phati-rust}"
+  [[ -r "$dir/repo/infra/rust/pilha.conf" ]] || { echo "ERRO: $dir/repo/infra/rust/pilha.conf ausente (clone do repositório em $dir/repo)" >&2; exit 1; }
   # shellcheck disable=SC1091
-  source "$(dirname "$0")/../infra/rust/pilha.conf"
+  source "$dir/repo/infra/rust/pilha.conf"
   compose_base="$PILHA_COMPOSE_BASE"
   compose_impl="$PILHA_COMPOSE_IMPL"
+else
+  dir="${PHATI_DIR:-/opt/phati}"
 fi
-dir="${PHATI_DIR:-/opt/phati}"
 docker="${DOCKER:-docker}"
 
 [[ "$confirmacao" == "RESTAURAR" ]] || { echo "ERRO: a confirmação precisa ser RESTAURAR" >&2; exit 1; }
@@ -120,9 +124,17 @@ compor stop app_"$ativa"
 passo=banco
 compor up -d --wait "$banco_srv"
 passo=restaurar-dump
-# `pg_restore -f` falhando (dump inválido) para antes do `psql`, que só então apaga e recria o schema. O GRANT devolve o
+# `pg_restore -f` falhando (dump inválido) para antes do `psql`, que só então apaga e recria os schemas. O GRANT devolve o
 # USAGE que o schema `public` novo não tem e o papel `app` precisa. O SQL temporário (com dado) é apagado ao sair.
-compor exec -T "$banco_srv" sh -c 'set -e; trap "rm -f /tmp/restaurar-dump.sql /tmp/restaurar-total.sql" EXIT; export PGPASSWORD="$PHATI_BANCO_DONO_SENHA"; pg_restore --no-owner -f /tmp/restaurar-dump.sql; { echo "DROP SCHEMA public CASCADE;"; echo "CREATE SCHEMA public;"; echo "GRANT USAGE ON SCHEMA public TO PUBLIC;"; cat /tmp/restaurar-dump.sql; } > /tmp/restaurar-total.sql; psql -q -v ON_ERROR_STOP=1 --single-transaction -h 127.0.0.1 -U "$PHATI_BANCO_DONO_USUARIO" -d "$PHATI_BANCO_NOME" -f /tmp/restaurar-total.sql' < "$arquivo"
+# Rust: as tabelas moram em `app` e `tower_sessions` (FORCE RLS, posse de `phati_migracao`), fora de `public`. A
+# restauração limpa esses schemas também, preserva a posse (funções SECURITY DEFINER precisam de phati_migracao) e roda
+# como superusuário, que recria as extensões e seus GRANT/COMMENT. Django mantém `public` e o papel dono.
+if [[ "$pilha" == rust ]]; then
+  comando_restaurar='set -e; trap "rm -f /tmp/restaurar-dump.sql /tmp/restaurar-total.sql" EXIT; export PGPASSWORD="${POSTGRES_PASSWORD:-}"; pg_restore -f /tmp/restaurar-dump.sql; { echo "DROP SCHEMA IF EXISTS app CASCADE;"; echo "DROP SCHEMA IF EXISTS tower_sessions CASCADE;"; echo "DROP SCHEMA public CASCADE;"; echo "CREATE SCHEMA public;"; echo "GRANT USAGE ON SCHEMA public TO PUBLIC;"; cat /tmp/restaurar-dump.sql; } > /tmp/restaurar-total.sql; psql -q -v ON_ERROR_STOP=1 --single-transaction -h 127.0.0.1 -U "${POSTGRES_USER:-postgres}" -d "$PHATI_BANCO_NOME" -f /tmp/restaurar-total.sql'
+else
+  comando_restaurar='set -e; trap "rm -f /tmp/restaurar-dump.sql /tmp/restaurar-total.sql" EXIT; export PGPASSWORD="$PHATI_BANCO_DONO_SENHA"; pg_restore --no-owner -f /tmp/restaurar-dump.sql; { echo "DROP SCHEMA public CASCADE;"; echo "CREATE SCHEMA public;"; echo "GRANT USAGE ON SCHEMA public TO PUBLIC;"; cat /tmp/restaurar-dump.sql; } > /tmp/restaurar-total.sql; psql -q -v ON_ERROR_STOP=1 --single-transaction -h 127.0.0.1 -U "$PHATI_BANCO_DONO_USUARIO" -d "$PHATI_BANCO_NOME" -f /tmp/restaurar-total.sql'
+fi
+compor exec -T "$banco_srv" sh -c "$comando_restaurar" < "$arquivo"
 # Restauração confirmada: o banco mudou para o dump, então o SHA guardado da pilha inativa deixa de valer.
 inativa=verde
 if [[ "$ativa" == verde ]]; then inativa=azul; fi

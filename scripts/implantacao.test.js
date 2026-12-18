@@ -51,10 +51,12 @@ function criarVm({ comEnv = true, nomeVm = 'vm' } = {}) {
   git(trabalho, 'add', '.');
   git(trabalho, 'commit', '-q', '-m', 'tres: serviço banco_novo');
   // Infraestrutura da pilha Rust (spec 020 T5.1/T5.2): os arquivos que o `infra_faltando` e o `compor` da pilha Rust usam.
-  fs.mkdirSync(path.join(trabalho, 'infra', 'rust'), { recursive: true });
+  // A `pilha.conf` do clone é a cópia real do repositório: os scripts a leem em `$dir/repo/infra/rust/pilha.conf`.
+  fs.mkdirSync(path.join(trabalho, 'infra', 'rust', 'nginx'), { recursive: true });
   fs.writeFileSync(path.join(trabalho, 'infra', 'rust', 'compose.yaml'), 'services: {}\n');
   fs.writeFileSync(path.join(trabalho, 'infra', 'rust', 'compose.implantacao.yaml'), 'services: {}\n');
-  fs.writeFileSync(path.join(trabalho, 'infra', 'rust', 'nginx.conf'), 'server {}\n');
+  fs.writeFileSync(path.join(trabalho, 'infra', 'rust', 'nginx', 'default.conf'), 'server {}\n');
+  fs.copyFileSync(path.join(PASTA, '..', 'infra', 'rust', 'pilha.conf'), path.join(trabalho, 'infra', 'rust', 'pilha.conf'));
   git(trabalho, 'add', '.');
   git(trabalho, 'commit', '-q', '-m', 'quatro: infraestrutura da pilha Rust');
   git(trabalho, 'branch', '-M', 'main');
@@ -3459,7 +3461,7 @@ test('implantar (pilha Rust, sem ativa): compose e serviços da pilha, migra por
   try {
     const r = v.rodar(IMPLANTAR, [v.promovido], { PHATI_PILHA: 'rust' });
     assert.equal(r.status, 0, r.stderr);
-    const ordem = ['pg_dump', ' build', 'run --rm --no-deps pgb_auth', 'up -d --no-deps pgbouncer', 'run --rm migracao', 'up -d --no-deps app_azul', 'run --rm --no-deps nginx nginx -t', 'exec -T nginx wget', 'up -d --no-deps cloudflared'].map((t) => v.indice(t));
+    const ordem = ['pg_dump', ' build', 'run --rm --no-deps pgb_auth', 'up -d --no-deps pgbouncer', 'run --rm migracao', 'run --rm --no-deps provisionar', 'up -d --no-deps app_azul', 'run --rm --no-deps nginx nginx -t', 'exec -T nginx wget', 'up -d --no-deps cloudflared'].map((t) => v.indice(t));
     assert.ok(ordem.every((i) => i >= 0), `faltou passo: ${ordem}`);
     assert.deepEqual([...ordem].sort((a, b) => a - b), ordem, 'passos fora de ordem');
     // A pilha Rust usa os arquivos de compose próprios, não os da Django.
@@ -3499,6 +3501,8 @@ test('backup.sh (pilha Rust) faz o pg_dump do banco da pilha com o compose próp
     assert.equal(r.status, 0, r.stderr);
     assert.ok(v.lerChamadas().some((l) => l.includes('infra/rust/compose.yaml')), 'compose da pilha Rust ausente');
     assert.ok(v.lerChamadas().some((l) => l.includes('exec -T banco') && l.includes('pg_dump')), 'pg_dump ausente');
+    // Rust: tabelas com FORCE RLS e dono phati_migracao; o pg_dump precisa assumir o papel (BYPASSRLS).
+    assert.ok(v.lerChamadas().some((l) => l.includes('pg_dump') && l.includes('--role=phati_migracao')), 'pg_dump sem --role=phati_migracao');
     const dumps = fs.readdirSync(path.join(v.vm, 'backups'));
     assert.equal(dumps.length, 1);
     assert.match(fs.readFileSync(path.join(v.vm, 'backups', dumps[0]), 'utf8'), /dados-do-banco/);
@@ -3541,10 +3545,80 @@ test('restaurar (pilha Rust) usa o compose próprio e restaura o banco da pilha'
     const r = v.rodar(RESTAURAR, [unix(dump), 'RESTAURAR'], { PHATI_PILHA: 'rust' });
     assert.equal(r.status, 0, r.stderr);
     assert.ok(v.lerChamadas().some((l) => l.includes('infra/rust/compose.yaml')), 'compose da pilha Rust ausente');
-    assert.ok(v.lerChamadas().some((l) => l.includes('exec -T banco') && l.includes('pg_restore')), 'pg_restore ausente');
+    const restauracao = v.lerChamadas().find((l) => l.includes('exec -T banco') && l.includes('pg_restore'));
+    assert.ok(restauracao, 'pg_restore ausente');
+    // Rust: limpa os schemas app/tower_sessions/public, preserva a posse (sem --no-owner) e roda como superusuário.
+    assert.match(restauracao, /DROP SCHEMA IF EXISTS app CASCADE/);
+    assert.match(restauracao, /DROP SCHEMA IF EXISTS tower_sessions CASCADE/);
+    assert.match(restauracao, /DROP SCHEMA public CASCADE/);
+    assert.match(restauracao, /-U "\$\{POSTGRES_USER:-postgres\}"/);
+    assert.match(restauracao, /PGPASSWORD="\$\{POSTGRES_PASSWORD:-\}"/);
+    assert.doesNotMatch(restauracao, /pg_restore --no-owner/, 'a posse de phati_migracao precisa ser preservada');
     const ordem = ['stop app', 'up -d --wait banco', 'pg_restore', 'up -d --no-deps app'].map((t) => v.indice(t));
     assert.ok(ordem.every((i) => i >= 0));
     assert.deepEqual([...ordem].sort((a, b) => a - b), ordem);
+  } finally {
+    v.limpar();
+  }
+});
+
+test('scripts instalados fora do clone (VM: $dir/bin) leem a pilha.conf do clone em $dir/repo', () => {
+  const v = criarVm();
+  try {
+    const bin = path.join(v.vm, 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    for (const nome of ['implantar.sh', 'backup.sh', 'restaurar.sh']) {
+      fs.copyFileSync(path.join(PASTA, nome), path.join(bin, nome));
+    }
+    const r = v.rodar(path.join(bin, 'implantar.sh'), [v.promovido], { PHATI_PILHA: 'rust' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(v.registro(), /OK/);
+    const b = v.rodar(path.join(bin, 'backup.sh'), ['vm'], { PHATI_PILHA: 'rust' });
+    assert.equal(b.status, 0, b.stderr);
+    const dump = path.join(v.vm, 'backups', fs.readdirSync(path.join(v.vm, 'backups'))[0]);
+    const rest = v.rodar(path.join(bin, 'restaurar.sh'), [unix(dump), 'RESTAURAR'], { PHATI_PILHA: 'rust' });
+    assert.equal(rest.status, 0, rest.stderr);
+  } finally {
+    v.limpar();
+  }
+});
+
+test('pilha Rust: ativa x alvo.conf divergente recusa antes de qualquer chamada ao Docker', () => {
+  const v = criarVm();
+  try {
+    fs.mkdirSync(v.alvo, { recursive: true });
+    fs.writeFileSync(path.join(v.vm, 'ativa'), 'azul\n');
+    fs.writeFileSync(path.join(v.alvo, 'alvo.conf'), 'set $alvo app_verde;\n');
+    const r = v.rodar(IMPLANTAR, [v.promovido], { PHATI_PILHA: 'rust' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /ativa=azul mas alvo\.conf serve verde/);
+    assert.equal(v.lerChamadas().length, 0, 'nenhuma chamada ao Docker');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('pilha Rust: falha depois da troca reverte para a cor anterior; reversão quebrada traz o comando Rust de recuperação', () => {
+  const v = criarVm();
+  try {
+    const primeira = v.rodar(IMPLANTAR, [v.promovido], { PHATI_PILHA: 'rust' });
+    assert.equal(primeira.status, 0, primeira.stderr);
+    const b = v.promover();
+    v.zerar();
+    const r = v.rodar(IMPLANTAR, [b], { PHATI_PILHA: 'rust', DUBLE_NGINX_UP_2_FALHA: '1' });
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /nginx falhou depois da troca; cloudflared não foi tentado; alvo\.conf revertido para app_azul, que segue servindo/);
+    assert.equal(v.indice('up -d --no-deps cloudflared'), -1, 'o túnel não é tocado quando o nginx falha');
+    assert.equal(v.lerAlvo(), ALVO_RUST_AZUL);
+    assert.equal(v.lerArquivo('ativa').trim(), 'azul');
+    // Reversão que também falha (reload) traz o comando de recuperação com o alvo Rust (sem `$pilha`).
+    v.zerar();
+    const b2 = v.promover();
+    const r2 = v.rodar(IMPLANTAR, [b2], { PHATI_PILHA: 'rust', DUBLE_TUNEL_FALHA: '1', DUBLE_RELOAD_2_FALHA: '1' });
+    assert.equal(r2.status, 1, r2.stderr);
+    assert.match(r2.stderr, /cloudflared falhou depois da troca; .+ alvo\.conf revertido, mas o nginx não recarregou; recupere com:/);
+    assert.ok(r2.stderr.includes(`printf 'set $alvo app_azul;\\n' > ${unix(v.alvo)}/alvo.conf`), r2.stderr);
+    assert.doesNotMatch(r2.stderr, /set \$pilha/, 'comando de recuperação Rust não pode usar $pilha');
   } finally {
     v.limpar();
   }

@@ -9,5 +9,5 @@ services:
     profiles: !reset []
   nginx:
     volumes:
-      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx:/etc/nginx/conf.d:ro
       - ${PHATI_ALVO_DIR:?}:/etc/nginx/alvo:ro
