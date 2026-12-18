@@ -4,6 +4,8 @@
 # Segredos sintéticos são gerados na hora; nada é impresso. Tudo com prefixo `phati-teste-turbo`.
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+# Este runner é a rodada Django: nunca herda o alvo Rust da config do Playwright.
+unset PHATI_ALVO_RUST
 # Trava da suíte (AGENTS.md §Testes): sem CI, sem alvo e sem PHATI_SUITE_LOCAL=mantenedor, recusa antes de subir a pilha.
 node "$RAIZ/scripts/turbo/trava-suite.js" --checar -- "$@"
 # Alvo de spec (.js) vai só às rodadas que a config admite; flags e valores vão a todas, como antes.

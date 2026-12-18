@@ -103,16 +103,45 @@ test('ci: o job rust existe, roda em ubuntu-24.04 e tem tempo máximo', () => {
   assert.match(JOB_RUST, /\n {4}timeout-minutes: \d+\n/);
 });
 
+// Bloco `[secao]` de um TOML mínimo, até o próximo cabeçalho de seção.
+function blocoToml(texto, secao) {
+  const inicio = texto.indexOf(`[${secao}]`);
+  if (inicio === -1) return '';
+  const resto = texto.slice(inicio + secao.length + 2);
+  const fim = resto.search(/^\s*\[/m);
+  return fim === -1 ? resto : resto.slice(0, fim);
+}
+
+// Lista `ignore = [...]` de um bloco; null quando o campo ou o bloco não existe.
+function ignoradosDe(texto, secao) {
+  const bloco = blocoToml(texto, secao);
+  const m = /\bignore\s*=\s*\[([^\]]*)\]/.exec(bloco);
+  if (!m) return null;
+  return [...m[1].matchAll(/"([^"]+)"/g)].map((item) => item[1]);
+}
+
+const IGNORADOS_PERMITIDOS = ['RUSTSEC-2024-0436'];
+
 test('políticas Rust permanecem fechadas e com os limites decididos', () => {
   const audit = fs.readFileSync(AUDIT, 'utf8');
   const deny = fs.readFileSync(DENY, 'utf8');
   const clippy = fs.readFileSync(CLIPPY, 'utf8');
   assert.match(audit, /\[output\][\s\S]*deny\s*=\s*\["warnings"\]/);
-  assert.match(deny, /\[advisories\][\s\S]*ignore\s*=\s*\[\]/);
+  assert.deepEqual(ignoradosDe(audit, 'advisories'), IGNORADOS_PERMITIDOS, 'audit só aceita a exceção documentada');
+  assert.deepEqual(ignoradosDe(deny, 'advisories'), IGNORADOS_PERMITIDOS, 'deny só aceita a exceção documentada');
   assert.match(deny, /wildcards\s*=\s*"deny"/);
   assert.match(deny, /unknown-registry\s*=\s*"deny"/);
   assert.match(deny, /unknown-git\s*=\s*"deny"/);
   assert.match(clippy, /too-many-lines-threshold\s*=\s*60/);
+});
+
+test('exceções de advisory reprovam quando a lista permitida é ampliada (caminho infeliz)', () => {
+  for (const [arquivo, nome] of [[AUDIT, 'audit'], [DENY, 'deny']]) {
+    const texto = fs.readFileSync(arquivo, 'utf8');
+    const ampliado = texto.replace(/ignore\s*=\s*\["RUSTSEC-2024-0436"\]/, 'ignore = ["RUSTSEC-2024-0436", "RUSTSEC-0000-0000"]');
+    assert.notEqual(ampliado, texto, `${nome}: mutação não aplicou`);
+    assert.notDeepEqual(ignoradosDe(ampliado, 'advisories'), IGNORADOS_PERMITIDOS, `${nome}: exceção extra deveria reprovar`);
+  }
 });
 
 test('políticas Rust têm testes que detectam remoção ou alteração das regras', () => {
@@ -123,6 +152,8 @@ test('políticas Rust têm testes que detectam remoção ou alteração das regr
   const crate = fs.readFileSync(path.join(RAIZ, 'crates', 'dominio', 'Cargo.toml'), 'utf8');
   const exigeRegra = (texto, expressao, nome) => assert.match(texto, expressao, nome);
   exigeRegra(audit, /\[output\][\s\S]*deny\s*=\s*\["warnings"\]/, 'audit deve negar warnings');
+  assert.deepEqual(ignoradosDe(audit, 'advisories'), IGNORADOS_PERMITIDOS, 'audit deve manter só a exceção documentada');
+  assert.deepEqual(ignoradosDe(deny, 'advisories'), IGNORADOS_PERMITIDOS, 'deny deve manter só a exceção documentada');
   exigeRegra(deny, /wildcards\s*=\s*"deny"/, 'deny deve bloquear wildcards');
   exigeRegra(deny, /unknown-registry\s*=\s*"deny"/, 'deny deve bloquear registry desconhecido');
   exigeRegra(clippy, /too-many-lines-threshold\s*=\s*60/, 'clippy deve manter o limite');

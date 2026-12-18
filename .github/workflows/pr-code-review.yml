@@ -27,7 +27,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,7 +55,7 @@ jobs:
         env:
           CLAUDE_CODE_VERSAO: "2.1.352"
         run: |
-          npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSAO}"
+          npm install --ignore-scripts --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSAO}"
           claude --version
 
       - name: Montar diff filtrado e linhas válidas para comentário inline
@@ -76,18 +75,9 @@ jobs:
             ':(exclude)*.gz' ':(exclude)*.wasm'
           )
           git diff --no-color --no-ext-diff "$BASE_SHA...$HEAD_SHA" -- . "${excluir[@]}" > "$RUNNER_TEMP/pr-completo.diff"
-          total=$(wc -l < "$RUNNER_TEMP/pr-completo.diff")
-          head -n "$DIFF_MAX_LINHAS" "$RUNNER_TEMP/pr-completo.diff" > "$RUNNER_TEMP/pr.diff"
-          if [ "$total" -gt "$DIFF_MAX_LINHAS" ]; then
-            printf '\n[diff truncado pelo workflow: mostradas %s de %s linhas]\n' "$DIFF_MAX_LINHAS" "$total" >> "$RUNNER_TEMP/pr.diff"
-            echo "::warning::Diff com $total linhas; revisão limitada às primeiras $DIFF_MAX_LINHAS."
-          fi
+          python3 .github/scripts/montar_diff.py "$RUNNER_TEMP/pr-completo.diff" "$RUNNER_TEMP/pr.diff" "$DIFF_MAX_LINHAS"
           # Linhas do lado novo que aceitam comentário inline: arquivo<TAB>número, só linhas adicionadas.
-          git diff --no-color --no-ext-diff -U0 "$BASE_SHA...$HEAD_SHA" -- . "${excluir[@]}" | awk '
-            /^\+\+\+ /{ f = substr($0, 7); sub(/^b\//, "", f); next }
-            /^@@/{ s = $3; sub(/^\+/, "", s); split(s, a, ","); n = a[1] + 0; next }
-            /^\+/{ print f "\t" n; n++ }
-          ' > "$RUNNER_TEMP/linhas-validas.tsv"
+          python3 .github/scripts/linhas_validas_diff.py "$RUNNER_TEMP/pr-completo.diff" "$RUNNER_TEMP/linhas-validas.tsv"
           echo "linhas_do_diff=$(wc -l < "$RUNNER_TEMP/pr.diff") linhas_validas=$(wc -l < "$RUNNER_TEMP/linhas-validas.tsv")"
 
       - name: Revisar PR com DeepSeek
@@ -151,8 +141,16 @@ jobs:
           CLAUDE_OUTCOME: ${{ steps.revisar.outcome }}
           MODELO: ${{ vars.DEEPSEEK_MODEL || 'deepseek-flash' }}
         run: |
-          # Script vem da base do PR, não da cabeça: PR não altera o código que usa o token.
-          git show "$BASE_SHA:.github/scripts/publicar_revisao.py" > "$RUNNER_TEMP/publicar_revisao.py"
+          # Script vem da base do PR quando existe. No primeiro PR que o adiciona a base ainda não o tem,
+          # então usa o arquivo do próprio PR só como bootstrap; PR seguinte volta a ler da base.
+          if git cat-file -e "$BASE_SHA:.github/scripts/publicar_revisao.py" 2>/dev/null; then
+            git show "$BASE_SHA:.github/scripts/publicar_revisao.py" > "$RUNNER_TEMP/publicar_revisao.py"
+          elif [ -f .github/scripts/publicar_revisao.py ]; then
+            cp .github/scripts/publicar_revisao.py "$RUNNER_TEMP/publicar_revisao.py"
+          else
+            echo "::error::publicar_revisao.py ausente na base e no PR" >&2
+            exit 1
+          fi
           python3 "$RUNNER_TEMP/publicar_revisao.py" \
             --review "$RUNNER_TEMP/review.json" \
             --valid-lines "$RUNNER_TEMP/linhas-validas.tsv" \

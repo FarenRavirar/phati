@@ -129,6 +129,37 @@ test('a prova dos anexos desligados roda à parte: fora da rodada comum, e sozin
   }
 });
 
+test('specs Rust ficam fora da rodada Django (comum e provas) e só entram com PHATI_ALVO_RUST=1', () => {
+  const salvo = process.env.PHATI_ALVO_RUST;
+  try {
+    delete process.env.PHATI_ALVO_RUST;
+    delete process.env.PHATI_PROVA_GOOGLE;
+    delete process.env.PHATI_PROVA_MAPA_DESLIGADO;
+    delete process.env.PHATI_PROVA_ANEXOS_DESLIGADOS;
+    const comum = carregar();
+    for (const arquivo of ['navegador/rust-acesso.spec.js', 'navegador/rust-mapa-ui.spec.js', 'navegador/rust-mapa.spec.js']) {
+      for (const projeto of comum.projects) {
+        assert.ok([].concat(projeto.testIgnore).some((r) => r.test(arquivo)), `${projeto.name} não ignora ${arquivo}`);
+      }
+    }
+    process.env.PHATI_ALVO_RUST = '1';
+    const rust = carregar();
+    assert.equal(rust.testMatch, 'rust-*.spec.js');
+    for (const projeto of rust.projects) {
+      for (const arquivo of ['navegador/rust-acesso.spec.js', 'navegador/rust-mapa-ui.spec.js', 'navegador/rust-mapa.spec.js']) {
+        assert.equal([].concat(projeto.testIgnore).some((r) => r.test(arquivo)), false, `${projeto.name} excluiu ${arquivo}`);
+      }
+      assert.equal([].concat(projeto.testIgnore).some((r) => r.test('navegador/mapa.spec.js')), false);
+      assert.equal([].concat(projeto.testIgnore).some((r) => r.test('navegador/zoom.spec.js')), projeto.name === 'celular-320x568');
+    }
+    process.env.PHATI_ALVO_RUST = 'true'; // só o valor 1 liga o alvo Rust
+    assert.equal(carregar().testMatch, '*.spec.js');
+  } finally {
+    if (salvo === undefined) delete process.env.PHATI_ALVO_RUST;
+    else process.env.PHATI_ALVO_RUST = salvo;
+  }
+});
+
 test('as provas são exclusivas: anexos com o Google ou com o mapa desligado falha clara, não prova calada', () => {
   const salvo = { g: process.env.PHATI_PROVA_GOOGLE, m: process.env.PHATI_PROVA_MAPA_DESLIGADO, a: process.env.PHATI_PROVA_ANEXOS_DESLIGADOS };
   try {

@@ -1,7 +1,7 @@
 # Configuração do cargo-deny (spec 019, T1.5): advisories, licenças, bans e origens do workspace Rust.
 
 [advisories]
-# Vulnerabilidades (RUSTSEC com severidade) reprovam por padrão. Sem exceção nesta fase.
+# Vulnerabilidades (RUSTSEC com severidade) reprovam por padrão; só a exceção documentada abaixo fica de fora.
 # RUSTSEC-2024-0436 (RustSec, 2025-03-07): `paste` 1.0.15 é apenas não mantido,
 # sem versão corrigida; dependência transitiva fixa de Leptos, tachys e reactive_graph.
 # Fonte: https://rustsec.org/advisories/RUSTSEC-2024-0436.html

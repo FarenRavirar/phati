@@ -2,7 +2,7 @@ use axum::{
     Extension,
     extract::{OriginalUri, Path, State},
     http::{HeaderValue, header},
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
 };
 use std::sync::OnceLock;
 
@@ -76,34 +76,93 @@ pub async fn pagina(
         r#"<h1 id="titulo-fazenda">Mapa da fazenda</h1>"#,
         &cabecalho,
     );
+    let nonce_html = html_atributo(&nonce);
+    let empresa_js = html_atributo(&empresa_id.to_string());
+    let fazenda_js = html_atributo(&fazenda_id.to_string());
     let script = format!(
         r#"
-<script nonce="{nonce}" type="module">
+<script nonce="{nonce_html}" type="module">
 import {{ Map as MapLibre, setWorkerUrl }} from '/static/projeto/terceiros/maplibre/maplibre-gl.mjs';
 setWorkerUrl('/static/projeto/terceiros/maplibre/maplibre-gl-worker.mjs');
-const empresa = {empresa_id};
-const fazenda = {fazenda_id};
+const empresa = {empresa_js};
+const fazenda = {fazenda_js};
+const TOLERANCIA_DE_TOQUE_PX = 6;
 const texto = (id, valor) => document.getElementById(id).textContent = String(valor ?? 'Sem informação');
 const mensagem = (valor) => texto('mensagem-mapa', valor);
 const sem = (valor) => valor === null || valor === undefined || valor === '' ? 'Sem informação' : String(valor);
 const campos = [['camada', 'Camada'], ['atributo', 'Atributo'], ['valor', 'Valor'], ['unidade', 'Unidade'], ['fonte', 'Fonte'], ['data', 'Data'], ['situacao', 'Situação'], ['ressalva', 'Ressalva'], ['origem', 'Origem'], ['metodo', 'Método']];
 const mapa = new MapLibre({{container:'mapa', center:[-48,-15], zoom:3, style:{{version:8,sources:{{}},layers:[]}}, attributionControl:false}});
-const estado = {{catalogo:null, dados:null, visiveis:new Set(), mapa, fundos:{{}}}};
+document.getElementById('mapa').mapa = mapa;
+const estado = {{catalogo:null, dados:null, visiveis:new Set(), mapa, fundos:{{}}, controles:new Map(), fichaFeatures:[]}};
 function item(tag, valor, classe) {{ const no = document.createElement(tag); if (classe) no.className = classe; no.textContent = sem(valor); return no; }}
+function camadasOrdenadas() {{ return [...estado.catalogo.camadas].sort((a, b) => (a.ordem - b.ordem) || (a.id - b.id)); }}
+function normalizarOrdem() {{
+  const ordenadas = camadasOrdenadas();
+  ordenadas.forEach((camada, indice) => {{ camada.ordem = indice + 1; }});
+  estado.catalogo.camadas = ordenadas;
+}}
+function filtroGeometria(tipos) {{ return ['in', ['geometry-type'], ['literal', tipos]]; }}
+function definicoesDeCamada(camada) {{
+  const id = 'camada-' + camada.id; const origem = 'origem-' + camada.id; const e = camada.estilo;
+  const base = {{ source: origem, layout: {{ visibility: 'none' }} }};
+  const preenchimento = {{ 'fill-color': e.preenchimento, 'fill-outline-color': e.contorno, 'fill-opacity': e.transparencia }};
+  const linha = {{ 'line-color': e.contorno, 'line-opacity': e.transparencia, 'line-width': 2 }};
+  const ponto = {{ 'circle-color': e.preenchimento, 'circle-opacity': e.transparencia, 'circle-radius': 5 }};
+  if (camada.tipo === 'linha') return [{{ ...base, id, type: 'line', paint: linha }}];
+  if (camada.tipo === 'ponto') return [{{ ...base, id, type: 'circle', paint: ponto }}];
+  if (camada.tipo === 'poligono') return [{{ ...base, id, type: 'fill', paint: preenchimento }}];
+  return [
+    {{ ...base, id: id + '-poligono', type: 'fill', filter: filtroGeometria(['Polygon', 'MultiPolygon']), paint: preenchimento }},
+    {{ ...base, id: id + '-linha', type: 'line', filter: filtroGeometria(['LineString', 'MultiLineString']), paint: linha }},
+    {{ ...base, id: id + '-ponto', type: 'circle', filter: filtroGeometria(['Point', 'MultiPoint']), paint: ponto }},
+  ];
+}}
+function idsDaCamada(camada) {{ return definicoesDeCamada(camada).map((definicao) => definicao.id); }}
+function ordemNoMapa() {{ return camadasOrdenadas().flatMap((camada) => idsDaCamada(camada)); }}
+function manterAlertasAcima() {{
+  for (const id of ['alertas-destaque-area', 'alertas-destaque-linha', 'alertas-destaque']) {{
+    if (mapa.getLayer(id)) mapa.moveLayer(id);
+  }}
+}}
+function sincronizarOrdemNoMapa() {{
+  for (const id of ordemNoMapa()) mapa.moveLayer(id);
+  manterAlertasAcima();
+}}
 function renderLegenda() {{
   const lista = document.getElementById('legenda'); lista.replaceChildren();
-  for (const camada of estado.catalogo.camadas.filter((c) => estado.visiveis.has(c.id)).sort((a,b) => a.ordem-b.ordem || a.id-b.id)) {{
+  for (const camada of camadasOrdenadas().filter((c) => estado.visiveis.has(c.id))) {{
     const li = item('li', camada.nome); li.dataset.camadaId = camada.id; li.style.borderLeftColor = camada.estilo.cor; lista.append(li);
   }}
   if ((estado.dados.alertas || []).length) {{
     const li = item('li', 'Alertas'); li.id = 'legenda-alertas'; li.style.borderLeftColor = '#b91c1c'; lista.append(li);
   }}
 }}
+function renderControles() {{
+  const lista = document.getElementById('lista-camadas'); lista.replaceChildren();
+  for (const camada of camadasOrdenadas()) {{
+    const controle = estado.controles.get(camada.id);
+    if (controle) lista.append(controle.li);
+  }}
+}}
+function chaveDaFeicao(feature) {{
+  const propriedades = feature.properties || {{}};
+  return [feature.id ?? '', propriedades.camada_id ?? '', propriedades.feicao_id ?? '', propriedades.atributo ?? ''].join('\u001f');
+}}
 function renderFicha(features) {{
+  estado.fichaFeatures = features || [];
   const ficha = document.getElementById('ficha'); const itens = document.getElementById('ficha-itens'); itens.replaceChildren();
   const porCamada = new Map();
-  for (const feature of features) {{ const id = feature.properties?.camada_id; if (!porCamada.has(id)) porCamada.set(id, feature); }}
-  const ordenadas = [...porCamada.values()].sort((a,b) => (estado.catalogo.camadas.find((c) => c.id === a.properties?.camada_id)?.ordem ?? 0) - (estado.catalogo.camadas.find((c) => c.id === b.properties?.camada_id)?.ordem ?? 0));
+  for (const feature of estado.fichaFeatures) {{
+    const id = feature.properties?.camada_id;
+    if (!porCamada.has(id)) porCamada.set(id, new Map());
+    const grupo = porCamada.get(id);
+    const chave = chaveDaFeicao(feature);
+    if (!grupo.has(chave)) grupo.set(chave, feature);
+  }}
+  const ordem = (id) => estado.catalogo.camadas.find((c) => c.id === id)?.ordem ?? Number.MAX_SAFE_INTEGER;
+  const ordenadas = [...porCamada.entries()]
+    .sort(([a], [b]) => ordem(a) - ordem(b) || (a ?? 0) - (b ?? 0))
+    .flatMap(([, grupo]) => [...grupo.values()]);
   for (const feature of ordenadas) {{
     const propriedades = feature.properties || {{}}; const dl = document.createElement('dl');
     for (const [chave, rotulo] of campos) {{ const dt = item('dt', rotulo); const dd = item('dd', propriedades[chave]); dl.append(dt, dd); }}
@@ -112,24 +171,43 @@ function renderFicha(features) {{
   ficha.hidden = ordenadas.length === 0;
 }}
 function reordenar(id, deslocamento) {{
-  const indice = estado.catalogo.camadas.findIndex((camada) => camada.id === id); const destino = indice + deslocamento;
-  if (indice < 0 || destino < 0 || destino >= estado.catalogo.camadas.length) return;
-  const atual = estado.catalogo.camadas[indice]; estado.catalogo.camadas[indice] = estado.catalogo.camadas[destino]; estado.catalogo.camadas[destino] = atual;
-  const antes = estado.catalogo.camadas[destino + 1]?.id; mapa.moveLayer('camada-' + id, antes ? 'camada-' + antes : undefined);
+  const camadas = camadasOrdenadas();
+  const indice = camadas.findIndex((camada) => camada.id === id); const destino = indice + deslocamento;
+  if (indice < 0 || destino < 0 || destino >= camadas.length) return;
+  const [atual] = camadas.splice(indice, 1);
+  camadas.splice(destino, 0, atual);
+  estado.catalogo.camadas = camadas;
+  normalizarOrdem();
+  renderControles();
   renderLegenda();
+  renderFicha(estado.fichaFeatures);
+  sincronizarOrdemNoMapa();
 }}
 function instalarCamadas() {{
-  for (const camada of estado.catalogo.camadas) {{
-    const id = 'camada-' + camada.id; const origem = 'origem-' + camada.id;
-    mapa.addLayer({{id, type: camada.tipo === 'linha' ? 'line' : camada.tipo === 'ponto' ? 'circle' : 'fill', source: origem, layout:{{visibility:'none'}}, paint: camada.tipo === 'linha' ? {{'line-color':camada.estilo.contorno,'line-opacity':camada.estilo.transparencia,'line-width':2}} : camada.tipo === 'ponto' ? {{'circle-color':camada.estilo.preenchimento,'circle-opacity':camada.estilo.transparencia,'circle-radius':5}} : {{'fill-color':camada.estilo.preenchimento,'fill-outline-color':camada.estilo.contorno,'fill-opacity':camada.estilo.transparencia}}}});
+  normalizarOrdem();
+  for (const definicao of ordemNoMapa()) mapa.addLayer(definicao);
+  for (const camada of camadasOrdenadas()) {{
+    const ids = idsDaCamada(camada); const origem = 'origem-' + camada.id;
     const li = document.createElement('li'); const rotulo = document.createElement('label'); const check = document.createElement('input'); check.type = 'checkbox'; check.dataset.camadaId = camada.id; check.setAttribute('aria-label', 'Ligar ' + camada.nome);
     const nome = item('span', camada.nome); const range = document.createElement('input'); range.type = 'range'; range.min = '0'; range.max = '1'; range.step = '0.05'; range.value = String(camada.estilo.transparencia); range.setAttribute('aria-label', 'Transparência ' + camada.nome);
     const cima = document.createElement('button'); cima.type = 'button'; cima.textContent = 'Subir'; cima.addEventListener('click', () => reordenar(camada.id, -1));
     const baixo = document.createElement('button'); baixo.type = 'button'; baixo.textContent = 'Descer'; baixo.addEventListener('click', () => reordenar(camada.id, 1));
-    check.addEventListener('change', () => {{ const ligada = check.checked; estado.visiveis[ligada ? 'add' : 'delete'](camada.id); mapa.setLayoutProperty(id, 'visibility', ligada ? 'visible' : 'none'); renderLegenda(); }});
-    range.addEventListener('input', () => {{ const valor = Number(range.value); const tipo = camada.tipo === 'linha' ? 'line-opacity' : camada.tipo === 'ponto' ? 'circle-opacity' : 'fill-opacity'; mapa.setPaintProperty(id, tipo, valor); }});
-    rotulo.append(check, nome); li.append(rotulo, range, cima, baixo); document.getElementById('lista-camadas').append(li);
+    check.addEventListener('change', () => {{
+      const ligada = check.checked; estado.visiveis[ligada ? 'add' : 'delete'](camada.id);
+      for (const id of ids) mapa.setLayoutProperty(id, 'visibility', ligada ? 'visible' : 'none');
+      renderLegenda();
+    }});
+    range.addEventListener('input', () => {{
+      const valor = Number(range.value);
+      for (const definicao of definicoesDeCamada(camada)) {{
+        const propriedade = definicao.type === 'line' ? 'line-opacity' : definicao.type === 'circle' ? 'circle-opacity' : 'fill-opacity';
+        mapa.setPaintProperty(definicao.id, propriedade, valor);
+      }}
+    }});
+    rotulo.append(check, nome); li.append(rotulo, range, cima, baixo);
+    estado.controles.set(camada.id, {{ li, check, range, cima, baixo }});
   }}
+  renderControles();
   renderLegenda();
 }}
 function instalarAlertas() {{
@@ -149,26 +227,79 @@ function enquadrarExtensao() {{
   const longitudes = pontos.map(([longitude]) => longitude); const latitudes = pontos.map(([, latitude]) => latitude);
   mapa.fitBounds([[Math.min(...longitudes), Math.min(...latitudes)], [Math.max(...longitudes), Math.max(...latitudes)]], {{padding:40,maxZoom:16}});
 }}
-function distanciaAoQuadrado([longitude, latitude], ponto) {{ return (longitude - ponto.lng) ** 2 + (latitude - ponto.lat) ** 2; }}
-function feicoesNoPonto(ponto) {{
-  return estado.dados.features
-    .filter((feature) => estado.visiveis.has(feature.properties?.camada_id))
-    .map((feature) => {{ const pontos = coordenadasDaGeometria(feature.geometry); const longitudes = pontos.map(([longitude]) => longitude); const latitudes = pontos.map(([, latitude]) => latitude); return {{feature, pontos, distancia: Math.min(...pontos.map((item) => distanciaAoQuadrado(item, ponto))), dentro: pontos.length && ponto.lng >= Math.min(...longitudes) && ponto.lng <= Math.max(...longitudes) && ponto.lat >= Math.min(...latitudes) && ponto.lat <= Math.max(...latitudes)}}; }})
-    .filter((item) => item.dentro)
-    .sort((a, b) => a.distancia - b.distancia)
-    .map((item) => item.feature);
+function camadasDeConsulta() {{
+  const poligono = []; const linhaOuPonto = [];
+  for (const camada of camadasOrdenadas()) {{
+    if (!estado.visiveis.has(camada.id)) continue;
+    for (const definicao of definicoesDeCamada(camada)) {{
+      if (definicao.type === 'fill') poligono.push(definicao.id); else linhaOuPonto.push(definicao.id);
+    }}
+  }}
+  return {{ poligono, linhaOuPonto }};
+}}
+function feicoesNoPonto(evento) {{
+  const {{ x, y }} = evento.point;
+  const caixa = [[x - TOLERANCIA_DE_TOQUE_PX, y - TOLERANCIA_DE_TOQUE_PX], [x + TOLERANCIA_DE_TOQUE_PX, y + TOLERANCIA_DE_TOQUE_PX]];
+  const {{ poligono, linhaOuPonto }} = camadasDeConsulta();
+  const achadas = [
+    ...(poligono.length ? mapa.queryRenderedFeatures(evento.point, {{ layers: poligono }}) : []),
+    ...(linhaOuPonto.length ? mapa.queryRenderedFeatures(caixa, {{ layers: linhaOuPonto }}) : []),
+  ];
+  const vistas = new Set();
+  const unicas = achadas.filter((feature) => {{
+    const chave = chaveDaFeicao(feature);
+    if (vistas.has(chave)) return false;
+    vistas.add(chave);
+    return true;
+  }});
+  const ordem = new Map(camadasOrdenadas().map((camada, indice) => [camada.id, indice]));
+  return unicas.sort((a, b) => (ordem.get(a.properties?.camada_id) ?? 0) - (ordem.get(b.properties?.camada_id) ?? 0));
 }}
 function instalarAlertasNoMapa() {{
   const alertas = (estado.dados.alertas || []).map((alerta) => ({{type:'Feature', geometry:alerta.geometria, properties:{{id:alerta.id, tipo:alerta.tipo}}}}));
   mapa.addSource('origem-alertas', {{type:'geojson', data:{{type:'FeatureCollection', features:alertas}}}});
-  mapa.addLayer({{id:'alertas-destaque', type:'circle', source:'origem-alertas', paint:{{'circle-color':'#b91c1c','circle-radius':8,'circle-stroke-color':'#fff','circle-stroke-width':2}}}});
+  mapa.addLayer({{id:'alertas-destaque-area', type:'fill', source:'origem-alertas', filter:filtroGeometria(['Polygon', 'MultiPolygon']), paint:{{'fill-color':'#b91c1c','fill-opacity':0.35,'fill-outline-color':'#fff'}}}});
+  mapa.addLayer({{id:'alertas-destaque-linha', type:'line', source:'origem-alertas', filter:filtroGeometria(['LineString', 'MultiLineString']), paint:{{'line-color':'#b91c1c','line-width':4,'line-opacity':0.9}}}});
+  mapa.addLayer({{id:'alertas-destaque', type:'circle', source:'origem-alertas', filter:filtroGeometria(['Point', 'MultiPoint']), paint:{{'circle-color':'#b91c1c','circle-radius':8,'circle-stroke-color':'#fff','circle-stroke-width':2}}}});
 }}
 async function fundoSobDemanda() {{
   if (estado.fundos.google) return;
-  try {{ const modulo = await import('/static/projeto/fundo-google.js'); const chave = document.body.dataset.googleKey; if (!chave) throw new Error('satélite indisponível'); const fundo = await modulo.criarFundo({{chave}}); estado.fundos.google = fundo; for (const [id, fonte] of Object.entries(fundo.fontes)) mapa.addSource(id, fonte); for (const camada of fundo.camadas) mapa.addLayer(camada, 'alertas-destaque'); mensagem('Satélite ligado.'); }} catch (_) {{ mensagem('Não foi possível ligar o satélite.'); }}
+  try {{
+    const modulo = await import('/static/projeto/fundo-google.js');
+    const chave = document.body.dataset.googleKey;
+    if (!chave) throw new Error('satélite indisponível');
+    const fundo = await modulo.criarFundo({{chave}});
+    estado.fundos.google = fundo;
+    for (const [id, fonte] of Object.entries(fundo.fontes)) mapa.addSource(id, fonte);
+    const primeiraCamadaDeDados = (mapa.getStyle().layers || []).find((camada) => camada.id.startsWith('camada-'))?.id;
+    const antesDoFundo = primeiraCamadaDeDados ?? (mapa.getLayer('alertas-destaque') ? 'alertas-destaque' : undefined);
+    for (const camada of fundo.camadas) mapa.addLayer(camada, antesDoFundo);
+    fundo.aoCriarMapa?.(mapa, {{ dados: document.getElementById('credito-fundo') }});
+    mensagem('Satélite ligado.');
+  }} catch (_) {{ mensagem('Não foi possível ligar o satélite.'); }}
 }}
 mapa.on('load', async () => {{
-  try {{ const ponte = await import('/static/ponte-mapa.js'); await ponte.default('/static/ponte-mapa.wasm'); ponte.enquadrar(); const [respostaCatalogo, respostaCamadas] = await Promise.all([fetch(`/empresa/${{empresa}}/fazenda/${{fazenda}}/catalogo`), fetch(`/empresa/${{empresa}}/fazenda/${{fazenda}}/camadas.geojson`)]); if (!respostaCatalogo.ok) throw new Error('Não foi possível carregar o catálogo.'); if (!respostaCamadas.ok) throw new Error('Não foi possível carregar as camadas.'); const [catalogo, resposta] = await Promise.all([respostaCatalogo.json(), respostaCamadas.json()]); estado.catalogo = catalogo; estado.dados = resposta; texto('titulo-fazenda', catalogo.fazenda.nome); for (const camada of catalogo.camadas) mapa.addSource(`origem-${{camada.id}}`, {{type:'geojson', data:{{type:'FeatureCollection',features:resposta.features.filter((f) => f.properties?.camada_id === camada.id)}}}});        instalarCamadas(); instalarAlertas(); instalarAlertasNoMapa(); document.getElementById('enquadrar').addEventListener('click', enquadrarExtensao); document.getElementById('fundo-google').hidden = !document.body.dataset.googleAtivo; document.getElementById('fundo-google').addEventListener('click', fundoSobDemanda); mapa.on('click', (evento) => {{ renderFicha(feicoesNoPonto(evento.lngLat)); }}); enquadrarExtensao(); texto('ponte-status', 'Mapa pronto.'); }} catch (erro) {{ texto('ponte-status', erro instanceof Error ? erro.message : 'Não foi possível carregar o mapa.'); }}
+  try {{
+    const ponte = await import('/static/ponte-mapa.js');
+    await ponte.default('/static/ponte-mapa.wasm');
+    const [respostaCatalogo, respostaCamadas] = await Promise.all([fetch(`/empresa/${{empresa}}/fazenda/${{fazenda}}/catalogo`), fetch(`/empresa/${{empresa}}/fazenda/${{fazenda}}/camadas.geojson`)]);
+    if (!respostaCatalogo.ok) throw new Error('Não foi possível carregar o catálogo.');
+    if (!respostaCamadas.ok) throw new Error('Não foi possível carregar as camadas.');
+    const [catalogo, resposta] = await Promise.all([respostaCatalogo.json(), respostaCamadas.json()]);
+    estado.catalogo = catalogo; estado.dados = resposta;
+    texto('titulo-fazenda', catalogo.fazenda.nome);
+    normalizarOrdem();
+    for (const camada of estado.catalogo.camadas) mapa.addSource(`origem-${{camada.id}}`, {{type:'geojson', data:{{type:'FeatureCollection',features:resposta.features.filter((f) => f.properties?.camada_id === camada.id)}}}});
+    instalarCamadas(); instalarAlertas(); instalarAlertasNoMapa();
+    document.getElementById('enquadrar').addEventListener('click', enquadrarExtensao);
+    const botaoFundo = document.getElementById('fundo-google');
+    botaoFundo.hidden = document.body.dataset.googleAtivo !== 'true';
+    botaoFundo.addEventListener('click', fundoSobDemanda);
+    mapa.on('click', (evento) => {{ renderFicha(feicoesNoPonto(evento)); }});
+    enquadrarExtensao();
+    ponte.enquadrar();
+    texto('ponte-status', 'Mapa pronto.');
+  }} catch (erro) {{ texto('ponte-status', erro instanceof Error ? erro.message : 'Não foi possível carregar o mapa.'); }}
 }});
 document.getElementById('minha-localizacao').addEventListener('click', () => {{ if (!navigator.geolocation) return mensagem('Geolocalização não disponível.'); navigator.geolocation.getCurrentPosition((posicao) => mapa.flyTo({{center:[posicao.coords.longitude,posicao.coords.latitude],zoom:15}}), () => mensagem('Não foi possível obter sua localização.')); }});
 </script>
@@ -178,13 +309,15 @@ document.getElementById('minha-localizacao').addEventListener('click', () => {{ 
     let ativo_google = estado.configuracao_csp_mapa.fundo_google_ativo
         && !estado.configuracao_csp_mapa.chave_google.is_empty();
     let html = format!(
-        r#"<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fazenda — Mapa</title><link rel="stylesheet" href="/static/projeto/terceiros/maplibre/maplibre-gl.css"><style nonce="{nonce}">*{{box-sizing:border-box}}body{{margin:0;font:16px system-ui,sans-serif;color:#152015}}main{{padding:12px;max-width:1600px;margin:auto}}.cabecalho-mapa{{display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}}h1,h2,p{{margin:6px 0}}.barra-mapa{{display:flex;gap:8px;align-items:center;flex-wrap:wrap}}button{{padding:8px 12px}}.estrutura-mapa{{display:grid;grid-template-columns:minmax(220px,280px) 1fr;gap:12px}}aside{{border:1px solid #bbb;padding:10px;overflow:auto;max-height:70vh}}#lista-camadas,#legenda{{list-style:none;padding:0;margin:0}}#lista-camadas li{{display:grid;gap:6px;padding:8px 0;border-bottom:1px solid #ddd}}#lista-camadas label{{display:flex;gap:6px;align-items:center}}#legenda li{{border-left:12px solid;padding:3px 6px;margin:4px 0}}#mapa{{height:70vh;min-height:320px;background:#dfe8df}}#ficha{{border:1px solid #bbb;margin-top:12px;padding:10px}}#ficha-itens{{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}}dl{{margin:0;border:1px solid #ddd;padding:8px}}dt{{font-weight:700}}dd{{margin:0 0 6px;overflow-wrap:anywhere}}#mensagem-mapa{{color:#8a1c1c}}@media(max-width:600px){{main{{padding:8px}}.estrutura-mapa{{grid-template-columns:1fr}}aside{{max-height:none;order:2}}#mapa{{height:55vh;min-height:280px}}}}</style></head><body data-google-ativo="{ativo_google}" data-google-key="{chave_google}">{corpo}{script}</body></html>"#,
+        r#"<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fazenda — Mapa</title><link rel="stylesheet" href="/static/projeto/terceiros/maplibre/maplibre-gl.css"><style nonce="{nonce_html}">*{{box-sizing:border-box}}body{{margin:0;font:16px system-ui,sans-serif;color:#152015}}main{{padding:12px;max-width:1600px;margin:auto}}.cabecalho-mapa{{display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}}h1,h2,p{{margin:6px 0}}.barra-mapa{{display:flex;gap:8px;align-items:center;flex-wrap:wrap}}button{{padding:8px 12px}}.estrutura-mapa{{display:grid;grid-template-columns:minmax(220px,280px) 1fr;gap:12px}}aside{{border:1px solid #bbb;padding:10px;overflow:auto;max-height:70vh}}#lista-camadas,#legenda{{list-style:none;padding:0;margin:0}}#lista-camadas li{{display:grid;gap:6px;padding:8px 0;border-bottom:1px solid #ddd}}#lista-camadas label{{display:flex;gap:6px;align-items:center}}#legenda li{{border-left:12px solid;padding:3px 6px;margin:4px 0}}#mapa{{height:70vh;min-height:320px;background:#dfe8df}}#ficha{{border:1px solid #bbb;margin-top:12px;padding:10px}}#ficha-itens{{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}}dl{{margin:0;border:1px solid #ddd;padding:8px}}dt{{font-weight:700}}dd{{margin:0 0 6px;overflow-wrap:anywhere}}#mensagem-mapa{{color:#8a1c1c}}@media(max-width:600px){{main{{padding:8px}}.estrutura-mapa{{grid-template-columns:1fr}}aside{{max-height:none;order:2}}#mapa{{height:55vh;min-height:280px}}}}</style></head><body data-google-ativo="{ativo_google}" data-google-key="{chave_google}">{corpo}{script}</body></html>"#,
+        nonce_html = nonce_html,
         ativo_google = ativo_google,
         chave_google = chave_google,
         corpo = corpo,
         script = script
     );
-    marcar_resposta_mapa(Html(html).into_response())
+    let resposta = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
+    marcar_resposta_mapa(resposta)
 }
 
 fn indisponivel() -> Response {

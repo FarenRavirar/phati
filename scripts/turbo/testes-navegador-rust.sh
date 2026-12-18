@@ -2,7 +2,7 @@
 # Sobe/reusa a pilha Rust separada e roda somente specs Rust.
 # PHATI_RUST_MANTER_PILHA=1 mantém a pilha que este script subir para o próximo ciclo.
 set -euo pipefail
-export PATH=/home/ubuntu/.cargo/bin:$PATH
+export PATH="$PATH:/home/ubuntu/.cargo/bin"
 export RUSTC_WRAPPER="${RUSTC_WRAPPER:-sccache}"
 if [ "$#" -eq 0 ]; then
   printf '%s\n' 'exija ao menos um alvo navegador/rust-*.spec.js' >&2
@@ -15,6 +15,11 @@ for alvo in "$@"; do
   fi
 done
 raiz="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Pilha fixa (30001/55499) e reuso opcional entre ciclos: uma trava estrutural serializa o ciclo inteiro, inclusive criação,
+# reuso, testes e limpeza, para duas execuções concorrentes não compartilharem projeto/portas nem se derrubarem.
+trava="${TMPDIR:-/tmp}/phati-testes-navegador-rust.lock"
+exec {TRAVA_FD}>"$trava"
+flock -x "$TRAVA_FD"
 compose=(docker compose -p phati020-rust -f "$raiz/infra/rust/compose.yaml")
 manter_pilha="${PHATI_RUST_MANTER_PILHA:-0}"
 subiu_pilha=0
@@ -33,8 +38,9 @@ if [ "$reusar_pilha" -eq 1 ]; then
   cargo build --locked -p web
 else
   cargo build --locked -p banco -p web
-  "${compose[@]}" up -d
+  # Marca antes do up: se a criação falhar no meio, o trap ainda derruba o que subiu. Pilha só reutilizada não é limpa.
   subiu_pilha=1
+  "${compose[@]}" up -d
 fi
 cargo build --locked -p ponte_mapa --target wasm32-unknown-unknown
 wasm-bindgen target/wasm32-unknown-unknown/debug/ponte_mapa.wasm --target web --out-dir target/wasm32-unknown-unknown/debug
@@ -71,4 +77,5 @@ if [ "$reusar_pilha" -eq 0 ]; then
     app target/debug/banco seed
 fi
 export PHATI_URL_NAVEGADOR=http://localhost:30001
+export PHATI_ALVO_RUST=1
 npx playwright test "$@"

@@ -1070,10 +1070,29 @@ mod tests {
             assert!(!estilo.contorno.is_empty());
             assert!((0.0..=1.0).contains(&estilo.transparencia));
         }
-        assert_eq!(
-            estilo_camada(paleta, "desconhecido").cor,
-            paleta.fallback.cor
-        );
+    }
+
+    #[test]
+    fn estilo_camada_devolve_os_quatro_campos_do_tipo_e_o_fallback_completo() {
+        let paleta = paleta_camadas().expect("fixture versionada");
+        for (tipo, esperado) in &paleta.tipos {
+            let estilo = estilo_camada(paleta, tipo);
+            assert_eq!(estilo.cor, esperado.cor, "cor de {tipo}");
+            assert_eq!(
+                estilo.preenchimento, esperado.preenchimento,
+                "preenchimento de {tipo}"
+            );
+            assert_eq!(estilo.contorno, esperado.contorno, "contorno de {tipo}");
+            assert_eq!(
+                estilo.transparencia, esperado.transparencia,
+                "transparencia de {tipo}"
+            );
+        }
+        let fallback = estilo_camada(paleta, "desconhecido");
+        assert_eq!(fallback.cor, paleta.fallback.cor);
+        assert_eq!(fallback.preenchimento, paleta.fallback.preenchimento);
+        assert_eq!(fallback.contorno, paleta.fallback.contorno);
+        assert_eq!(fallback.transparencia, paleta.fallback.transparencia);
     }
 
     #[test]

@@ -6,13 +6,12 @@ use axum::{
 };
 use std::{
     fs,
-    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tower::ServiceExt;
 use web::roteador_com_segredo;
 
-static PONTE_AMBIENTE: Mutex<()> = Mutex::new(());
+static PONTE_AMBIENTE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn caminho_temporario(nome: &str) -> std::path::PathBuf {
     let nanos = SystemTime::now()
@@ -24,7 +23,7 @@ fn caminho_temporario(nome: &str) -> std::path::PathBuf {
 
 #[tokio::test]
 async fn ponte_mapa_carrega_arquivo_configurado() {
-    let _guarda = PONTE_AMBIENTE.lock().unwrap();
+    let _guarda = PONTE_AMBIENTE.lock().await;
     let caminho = caminho_temporario("ponte-wasm");
     fs::write(&caminho, b"fixture wasm").unwrap();
     // A variável de ambiente é a configuração externa do recurso, não dado de cliente.
@@ -41,7 +40,7 @@ async fn ponte_mapa_carrega_arquivo_configurado() {
 
 #[tokio::test]
 async fn ponte_mapa_falha_sem_expor_configuracao_ou_io() {
-    let _guarda = PONTE_AMBIENTE.lock().unwrap();
+    let _guarda = PONTE_AMBIENTE.lock().await;
     unsafe { std::env::remove_var("PHATI_PONTE_MAPA_JS") };
     let resposta = web::fazenda::ponte_mapa_js().await;
     assert_eq!(resposta.status(), StatusCode::INTERNAL_SERVER_ERROR);

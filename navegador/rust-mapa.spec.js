@@ -53,3 +53,36 @@ test('URL direta sem sessão termina no login', async ({ request }) => {
   expect(resposta.status()).toBe(302);
   expect(resposta.headers().location).toMatch(/^\/entrar\?/);
 });
+
+test('export wasm da ponte altera o DOM a partir de sentinela e falha sem ponte-status', async ({ page }) => {
+  await page.goto(new URL('/empresa/1/fazenda/1', base).toString());
+  await expect(page).toHaveURL(/\/entrar\?/);
+  await page.locator('#cpf').fill('52998224725');
+  await page.locator('#senha').fill('senha-correta');
+  await page.locator('form button').click();
+  await page.waitForURL(/\/empresa\/1\/fazenda\/1$/);
+  await page.waitForFunction(() => document.querySelector('#ponte-status')?.textContent === 'Mapa pronto.');
+  const resultado = await page.evaluate(async () => {
+    const modulo = await import('/static/ponte-mapa.js');
+    await modulo.default('/static/ponte-mapa.wasm');
+    const elemento = document.createElement('p');
+    elemento.id = 'ponte-status';
+    elemento.textContent = 'sentinela';
+    const existente = document.getElementById('ponte-status');
+    existente?.remove();
+    document.body.append(elemento);
+    await modulo.enquadrar();
+    const alterado = elemento.textContent;
+    elemento.id = 'ponte-status-removido';
+    let erro = null;
+    try {
+      await modulo.enquadrar();
+    } catch (falha) {
+      erro = String(falha);
+    }
+    return { alterado, erro };
+  });
+  expect(resultado.alterado).not.toBe('sentinela');
+  expect(resultado.alterado).toBe('Mapa pronto.');
+  expect(resultado.erro).toContain('status do mapa ausente');
+});

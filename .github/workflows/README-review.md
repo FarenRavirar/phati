@@ -34,14 +34,15 @@ O `gh secret set` pede o valor no terminal, sem gravá-lo no histórico do shell
 
 1. Checkout com `fetch-depth: 0` e sem credencial persistida.
 2. Diff do PR sem lockfiles, assets e builds, limitado a 4000 linhas (aviso no diff quando corta).
-3. Lista das linhas do lado novo que aceitam comentário inline.
+3. Lista das linhas do lado novo que aceitam comentário inline, decodificando caminhos citados pelo Git.
 4. O agente lê a skill e escreve um JSON de revisão em disco. Ele não publica nada e não recebe o `GITHUB_TOKEN`.
-5. Um script publica: no máximo 8 achados por severidade; comentário inline só em linha do diff; o restante vai no resumo. Um único comentário-resumo é atualizado a cada push. Inline de execução anterior é apagado antes do novo.
+5. Um script valida todos os achados antes de tocar no GitHub e então publica: no máximo 8 achados por severidade; comentário inline só em linha do diff; o restante vai no resumo. Um único comentário-resumo é atualizado a cada push. Inline de execução anterior é apagado antes do novo; falha de consulta, remoção ou publicação interrompe o passo com erro.
 6. Se o agente falhar ou o JSON for inválido, o resumo recebe um aviso "não concluída" e o job fica vermelho. Execução cancelada por push novo não publica nada.
 
 ## Limitações
 
-- O primeiro PR que adiciona este workflow não roda a revisão: o passo de publicação lê `.github/scripts/publicar_revisao.py` da base do PR, que ainda não existe em `dev` antes do merge.
+- O passo de publicação lê `.github/scripts/publicar_revisao.py` da base do PR. Quando o arquivo ainda não existe na base (o primeiro PR que o adiciona), usa o arquivo do próprio PR como bootstrap; no PR seguinte volta a ler da base. O parser do diff (`linhas_validas_diff.py`) e a truncagem em 4000 linhas (`montar_diff.py`) rodam só no checkout e não recebem token.
+- Os comentários-resumo e inline só são atualizados ou apagados quando o autor é `github-actions[bot]`; um comentário humano que copie o marcador fica intacto.
 - PR de fork não roda: o job pula quando o head não é do próprio repositório, porque forks não recebem secrets.
 - O agente roda com o código do PR no checkout. `CLAUDE.md`, `.claude/` e configurações do próprio PR podem ser lidos pelo CLI. Não medi se há como desligar essa leitura sem `--bare`, que não usamos porque a doc do modo `--bare` não confirmou a autenticação por `ANTHROPIC_AUTH_TOKEN`.
 - Comentários inline antigos são apagados a cada execução. O script só apaga comentários que trazem o marcador `pr-code-review-deepseek:inline`; o token tem `pull-requests: write`, então poderia apagar outros, mas o código não faz isso.
