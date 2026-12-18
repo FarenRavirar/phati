@@ -43,9 +43,8 @@
 // Agora o hook usa a resposta final do turno: `last_assistant_message` do payload
 // de `Stop` quando existir (string); sem o campo, junta os blocos `text` do último
 // turno do assistente no `transcript_path` (desde a última mensagem do usuário) e:
-//   - permite a parada se o texto for vazio, tiver até `LIMITE` caracteres ou for
-//     só uma palavra da lista `PALAVRAS_PERMITIDAS` (em qualquer caixa e com
-//     pontuação final);
+//   - permite a parada se o texto for vazio (grava uma linha em stderr) ou tiver
+//     1 linha só (decisão do mantenedor, 2026-12-18: mede linha, não caracteres);
 //   - permite se o texto trouxer aviso de segurança, ação irreversível, ou falha
 //     com comando e saída/rc (padrões em `RE_EXCECAO`), ou texto de
 //     commit/doc/PR (que sai do chat e segue a skill git-e-deploy);
@@ -60,16 +59,16 @@
 // quando existir, e cair no transcript só quando o campo estiver ausente.
 //
 // COMO ESCAPAR
-// Resposta curta (`ok`, `sim`, `continuando`, `pronto`) ou o que cabe nas
-// exceções. Resposta longa sem exceção: reescrever em `ok` e perguntar por
-// `AskUserQuestion`.
+// Resposta de 1 linha (vocabulário: `sim`, `não`, `seguindo`, `continuando`) ou o
+// que cabe nas exceções. Mais de 1 linha sem exceção: reescrever em 1 linha e
+// perguntar por `AskUserQuestion`.
 
 const fs = require('node:fs');
 const { lerPayload } = require(require('node:path').join(__dirname, 'ler-payload.js'));
 
-// Decisão do mantenedor (2026-12-09): até 40 caracteres passam sem lembrete.
-const LIMITE = 40;
-const PALAVRAS_PERMITIDAS = ['ok', 'sim', 'continuando', 'pronto', 'aguardo', 'parado'];
+// Decisão do mantenedor (2026-12-18): a medida é 1 linha, não caracteres. Quem
+// sabe o vocabulário é `sessao-regra-resposta.js` (REGRA); esta mensagem cita a
+// mesma lista.
 
 // Segurança, irreversível, falha com comando e saída/rc, commit/doc/PR.
 const RE_SEGURANCA = /segurança|seguranca|segredo|vazad|vazament|credencial|senha|token/i;
@@ -84,13 +83,14 @@ const RE_EXCECAO = [
   RE_COMMIT_DOC_PR,
 ];
 
-// Mensagem do bloqueio (decisão do mantenedor, 2026-12-09). Mantém a negação e
-// `caveman ultracave` + `ponytail ultra` obrigatórios.
+// Mensagem do bloqueio. Mantém a negação e `caveman ultracave` + `ponytail ultra`
+// obrigatórios.
 const MOTIVO =
-  '[resposta-final] Resposta longa demais. Reescreva em `ok`, `sim`, `continuando` ou `pronto`; ' +
-  'o que depende do mantenedor vai em `AskUserQuestion`, nunca em texto. Prosa só para segurança, ' +
-  'irreversível, falha (comando, saída, rc), commit/doc/PR. `caveman ultracave` e `ponytail ultra` ' +
-  'obrigatórios. Manter negação.';
+  '[resposta-final] Resposta com mais de 1 linha. Reescreva em 1 linha, com poucas palavras: ' +
+  'sim, não, seguindo, continuando (também ok, pronto, aguardo, parado). ' +
+  'O que depende do mantenedor vai em AskUserQuestion. Prosa só para segurança, ' +
+  'irreversível, falha (com o erro e comando, saída ou rc), commit/doc/PR. ' +
+  '`caveman ultracave` e `ponytail ultra` obrigatórios. Manter negação.';
 
 /**
  * Texto da resposta final do turno. Prefere `last_assistant_message` do payload
@@ -131,10 +131,11 @@ function textoDoTurno(entrada) {
 
 /** Permite a parada? Vazio, curto, palavra da lista, ou exceção de conteúdo. */
 function podeParar(texto) {
-  if (texto === '') return true;
-  if (Array.from(texto).length <= LIMITE) return true;
-  const palavra = texto.toLowerCase().replace(/[.!?,;:…]+$/u, '');
-  if (PALAVRAS_PERMITIDAS.includes(palavra)) return true;
+  if (texto === '') {
+    process.stderr.write('[resposta-final] resposta final vazia, parada permitida\n');
+    return true;
+  }
+  if (!texto.includes('\n')) return true;
   if (RE_EXCECAO.some((re) => re.test(texto))) return true;
   return RE_FALHA.test(texto) && RE_COMANDO_OU_SAIDA.test(texto);
 }

@@ -30,7 +30,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { git, raizRepo, hashLock } = require(path.join(__dirname, 'revisao-pre-commit.js'));
+const { git, raizRepo, hashLock, PATHSPEC_SEM_CONFIG } = require(path.join(__dirname, 'revisao-pre-commit.js'));
 
 const NOME_REGISTRO = 'ultima-revisao.json';
 const HEX_ARVORE = /^[0-9a-f]{40,64}$/;
@@ -70,9 +70,10 @@ function arvoreExiste(raiz, tree) {
   return git(raiz, ['cat-file', '-e', `${tree}^{tree}`]).status === 0;
 }
 
-// Arquivos que mudaram entre duas árvores (sem renomeação: remoção e inclusão contam como dois). Null se o git falha.
+// Arquivos de código que mudaram entre duas árvores (sem renomeação: remoção e inclusão contam como dois; config de
+// agente fica de fora, como no marcador). Null se o git falha.
 function arquivosMudados(raiz, base, atual) {
-  const r = git(raiz, ['diff', '--name-only', '-z', '--no-renames', base, atual]);
+  const r = git(raiz, ['diff', '--name-only', '-z', '--no-renames', base, atual, ...PATHSPEC_SEM_CONFIG]);
   if (r.status !== 0) return null;
   return r.out.toString('utf8').split('\0').filter(Boolean);
 }

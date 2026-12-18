@@ -39,6 +39,13 @@ test('nega a suíte completa local em todas as formas sem alvo', () => {
   }
 });
 
+test('libera o runner Rust quando há specs Rust explícitos e nega sem alvo', () => {
+  assert.equal(decidir(bash('bash scripts/turbo/testes-navegador-rust.sh navegador/rust-mapa-ui.spec.js'), SEM_CI), null);
+  const negar = decidir(bash('bash scripts/turbo/testes-navegador-rust.sh'), SEM_CI);
+  assert.ok(negar);
+  assert.equal(negar.permissionDecision, 'deny');
+});
+
 test('libera o arquivo alterado, o pacote e os tipos', () => {
   const comandos = [
     'npm run testes:python -- -- servidor/projeto/testes/test_particao.py',

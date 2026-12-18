@@ -16,7 +16,6 @@ Caminhos relativos a `.agents/skills/`. Gate: `.claude/hooks/pstack-gate.js` (Pr
 | Skill | Risco | Evidência (arquivo:linha) | Barreira |
 |---|---|---|---|
 | setup-pstack | escrita fora do projeto (rules do usuário) | `setup-pstack/SKILL.md:11-13,55,79` | `pstack-gate/escrita-fora` + `skill-restrita` |
-| make-bot-ui | rede, sudo, credencial | `make-bot-ui/SKILL.md:37,46-51,89,95,113` | `pstack-gate/skill-restrita`, `sudo`, `curl-pipe-shell` |
 | automate-me | leitura de transcript, escrita fora do projeto | `automate-me/SKILL.md:19,31-39,75-77` | `pstack-gate/transcript`, `escrita-fora` |
 | recall | leitura de transcript, rede (gh) | `recall/SKILL.md:15-27` | `pstack-gate/transcript` |
 | reflect | leitura de transcript, escrita fora do projeto | `reflect/SKILL.md:11,17` | `pstack-gate/transcript`, `escrita-fora` |

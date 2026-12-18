@@ -209,3 +209,29 @@ test('infeliz: gravação em git-dir inexistente devolve false, não derruba', (
     fs.rmSync(fora, { recursive: true, force: true });
   }
 });
+
+// Config de agente fica fora do delta (mesma exclusão do marcador, CAMINHOS_CONFIG_AGENTE).
+test('feliz: mudança só em config de agente não entra no delta (arquivos vazio)', () => {
+  fs.mkdirSync(path.join(raiz, '.claude'), { recursive: true });
+  escrever('.claude/x.js', 'um\n');
+  git(['add', '-A']);
+  revisar(APROVADO, 0);
+  escrever('.claude/x.js', 'dois\n');
+  git(['add', '-A']);
+  const p = planejarRevisao(raiz);
+  assert.equal(p.modo, 'delta', JSON.stringify(p));
+  assert.deepEqual(p.arquivos, []);
+});
+
+test('feliz: mudança de código junto com config no delta lista só o código', () => {
+  fs.mkdirSync(path.join(raiz, '.claude'), { recursive: true });
+  escrever('.claude/x.js', 'um\n');
+  git(['add', '-A']);
+  revisar(APROVADO, 0);
+  escrever('.claude/x.js', 'dois\n');
+  escrever('a.txt', 'um mudado\n');
+  git(['add', '-A']);
+  const p = planejarRevisao(raiz);
+  assert.equal(p.modo, 'delta', JSON.stringify(p));
+  assert.deepEqual(p.arquivos, ['a.txt']);
+});
