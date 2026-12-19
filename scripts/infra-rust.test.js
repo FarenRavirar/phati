@@ -202,3 +202,20 @@ test('runner de navegador da pilha Rust usa compose.dev.yaml, que define os serv
   assert.match(composeDev, /network_mode: host/);
   assert.match(composeDev, /PHATI_PORTA: "30001"/);
 });
+
+test('serviço semente da homologação: one-shot por profile, fora do up, único com PHATI_AMBIENTE=homologacao, senha sem padrão', () => {
+  assert.match(compose, /PHATI_SEED_SENHA: \$\{PHATI_SEED_SENHA-\}/, 'senha da semente precisa vir sem padrão');
+  assert.doesNotMatch(compose, /PHATI_SEED_SENHA: \$\{PHATI_SEED_SENHA:-/, 'senha da semente não pode ter padrão');
+  const servicos = spawnSync('docker', ['compose', '-f', path.join(RUST, 'compose.yaml'), 'config', '--services'], { cwd: RAIZ, encoding: 'utf8' });
+  assert.equal(servicos.status, 0, servicos.stderr);
+  assert.ok(!servicos.stdout.split('\n').includes('semente'), 'semente não pode subir com o up (profile inativo)');
+  const cfg = spawnSync('docker', ['compose', '--profile', 'semente', '-f', path.join(RUST, 'compose.yaml'), 'config', '--format', 'json'], { cwd: RAIZ, encoding: 'utf8' });
+  assert.equal(cfg.status, 0, cfg.stderr);
+  const servicosCfg = JSON.parse(cfg.stdout).services;
+  assert.deepEqual(servicosCfg.semente.profiles, ['semente']);
+  assert.equal(servicosCfg.semente.environment.PHATI_AMBIENTE, 'homologacao');
+  assert.equal(servicosCfg.semente.environment.PHATI_DADOS, 'sinteticos');
+  for (const [nome, servico] of Object.entries(servicosCfg)) {
+    if (nome !== 'semente') assert.notEqual(servico.environment?.PHATI_AMBIENTE, 'homologacao', `${nome} não pode definir PHATI_AMBIENTE=homologacao`);
+  }
+});

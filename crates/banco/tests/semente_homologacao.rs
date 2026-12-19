@@ -1,0 +1,318 @@
+// Semente da homologação (spec 020 T5.5): a guarda e a escrita `semear` no modo homologação. O caminho com conexão
+// fixa (host `banco`, banco `phati`) não roda aqui, então os testes chamam `verificar_banco_sintetico` e `semear`
+// direto. O dono da semente é um papel NOSUPERUSER NOBYPASSRLS membro de phati_migracao (como o dono do compose,
+// servidor/banco/papeis.sql:34): sob FORCE RLS é esse papel que precisa passar. Setup e modo teste usam o superusuário.
+use banco::ErroBanco;
+use sqlx::AssertSqlSafe;
+
+mod common;
+
+const HASH_DO_MODO_TESTE: &str = "hash-do-modo-teste";
+const HASH_DA_HOMOLOGACAO: &str = "hash-da-homologacao";
+
+struct Banco {
+    admin: String,
+    url: String,
+    nome: String,
+    papel: String,
+}
+
+async fn banco_descartavel(sufixo: &str) -> Banco {
+    let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
+    let pid = std::process::id();
+    let nome = format!("phati020_seed_semente_{sufixo}_{pid}");
+    let papel = format!("phati020_semente_dono_{sufixo}_{pid}");
+    let admin = common::url_com_banco(&base, "postgres");
+    common::criar_banco(&base, &nome).await;
+    let url = common::url_com_banco(&base, &nome);
+    let pool_admin = banco::conectar(&admin).await.unwrap();
+    common::provisionar_papeis(&pool_admin).await;
+    sqlx::raw_sql(AssertSqlSafe(format!("DROP ROLE IF EXISTS {papel}")))
+        .execute(&pool_admin)
+        .await
+        .unwrap();
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "CREATE ROLE {papel} LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE"
+    )))
+    .execute(&pool_admin)
+    .await
+    .unwrap();
+    sqlx::raw_sql(AssertSqlSafe(format!("GRANT phati_migracao TO {papel}")))
+        .execute(&pool_admin)
+        .await
+        .unwrap();
+    pool_admin.close().await;
+    Banco {
+        admin,
+        url,
+        nome,
+        papel,
+    }
+}
+
+impl Banco {
+    fn url_dono(&self) -> String {
+        common::url_com_usuario(&self.url, &self.papel)
+    }
+
+    async fn descartar(&self) {
+        let pool = banco::conectar(&self.admin).await.unwrap();
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+            self.nome
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(AssertSqlSafe(format!("DROP ROLE IF EXISTS {}", self.papel)))
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+}
+
+async fn contagem(pool: &sqlx::PgPool, sql: &str) -> i64 {
+    sqlx::query_scalar(AssertSqlSafe(sql.to_owned()))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn hash_da_pessoa_1(pool: &sqlx::PgPool) -> String {
+    sqlx::query_scalar("SELECT senha_hash FROM app.pessoa WHERE id = 1")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+// Desempacota o resultado da tarefa; panic dentro dela propaga depois da limpeza do banco.
+fn resultado_da_tarefa<T>(resultado: Result<T, tokio::task::JoinError>) -> T {
+    match resultado {
+        Ok(valor) => valor,
+        Err(falha) => match falha.try_into_panic() {
+            Ok(panico) => std::panic::resume_unwind(panico),
+            Err(cancelada) => panic!("verificação cancelada: {cancelada}"),
+        },
+    }
+}
+
+#[tokio::test]
+async fn homologacao_como_dono_passa_em_banco_vazio_e_grava_a_senha_da_semente() {
+    let banco = banco_descartavel("vazio").await;
+    let url = banco.url.clone();
+    let url_dono = banco.url_dono();
+    let tarefa = tokio::spawn(async move {
+        let chave = common::chave_teste();
+        let pool_dono = banco::conectar(&url_dono).await.unwrap();
+        // Banco sem schema: a guarda passa antes da migração.
+        banco::verificar_banco_sintetico(&pool_dono, &chave)
+            .await
+            .unwrap();
+        let pool_su = banco::conectar(&url).await.unwrap();
+        banco::migrar_com_chave(&pool_su, &chave).await.unwrap();
+        banco::semear(&pool_dono, &chave, HASH_DA_HOMOLOGACAO, true)
+            .await
+            .unwrap();
+        let hash = hash_da_pessoa_1(&pool_su).await;
+        pool_dono.close().await;
+        pool_su.close().await;
+        hash
+    });
+    let resultado = tarefa.await;
+    banco.descartar().await;
+    assert_eq!(resultado_da_tarefa(resultado), HASH_DA_HOMOLOGACAO);
+}
+
+#[tokio::test]
+async fn homologacao_repetida_atualiza_senha_e_teste_nao_atualiza() {
+    let banco = banco_descartavel("repete").await;
+    let url = banco.url.clone();
+    let url_dono = banco.url_dono();
+    let tarefa = tokio::spawn(async move {
+        let chave = common::chave_teste();
+        let pool_su = banco::conectar(&url).await.unwrap();
+        banco::migrar_com_chave(&pool_su, &chave).await.unwrap();
+        banco::semear(&pool_su, &chave, HASH_DO_MODO_TESTE, false)
+            .await
+            .unwrap();
+        let pool_dono = banco::conectar(&url_dono).await.unwrap();
+        // Banco já semeado passa pela guarda; a senha da homologação entra.
+        banco::semear(&pool_dono, &chave, HASH_DA_HOMOLOGACAO, true)
+            .await
+            .unwrap();
+        let depois_homologacao = hash_da_pessoa_1(&pool_su).await;
+        // Modo teste repetido não mexe na senha já gravada (ON CONFLICT DO NOTHING, sem UPDATE).
+        banco::semear(&pool_su, &chave, HASH_DO_MODO_TESTE, false)
+            .await
+            .unwrap();
+        let depois_teste = hash_da_pessoa_1(&pool_su).await;
+        pool_dono.close().await;
+        pool_su.close().await;
+        (depois_homologacao, depois_teste)
+    });
+    let resultado = tarefa.await;
+    banco.descartar().await;
+    let (depois_homologacao, depois_teste) = resultado_da_tarefa(resultado);
+    assert_eq!(depois_homologacao, HASH_DA_HOMOLOGACAO);
+    assert_eq!(depois_teste, HASH_DA_HOMOLOGACAO);
+}
+
+// Cada caso põe um dado fora do sintético. A semente de homologação recusa e não grava nada.
+#[tokio::test]
+async fn homologacao_recusa_banco_com_empresa_real_sem_escrever() {
+    let banco = banco_descartavel("empresa_real").await;
+    let url = banco.url.clone();
+    let url_dono = banco.url_dono();
+    let tarefa = tokio::spawn(async move {
+        let chave = common::chave_teste();
+        let pool_su = banco::conectar(&url).await.unwrap();
+        banco::migrar_com_chave(&pool_su, &chave).await.unwrap();
+        sqlx::query("INSERT INTO app.empresa (id, nome) VALUES (99, 'Empresa Real')")
+            .execute(&pool_su)
+            .await
+            .unwrap();
+        let pool_dono = banco::conectar(&url_dono).await.unwrap();
+        let guarda = banco::verificar_banco_sintetico(&pool_dono, &chave)
+            .await
+            .unwrap_err();
+        let escrita = banco::semear(&pool_dono, &chave, HASH_DA_HOMOLOGACAO, true)
+            .await
+            .unwrap_err();
+        let sem_escrita = (
+            contagem(&pool_su, "SELECT count(*) FROM app.pessoa").await,
+            contagem(&pool_su, "SELECT count(*) FROM app.fazenda").await,
+            contagem(
+                &pool_su,
+                "SELECT count(*) FROM app.empresa WHERE nome = 'Empresa Sintetica'",
+            )
+            .await,
+        );
+        pool_dono.close().await;
+        pool_su.close().await;
+        (guarda, escrita, sem_escrita)
+    });
+    let resultado = tarefa.await;
+    banco.descartar().await;
+    let (guarda, escrita, sem_escrita) = resultado_da_tarefa(resultado);
+    assert!(
+        matches!(guarda, ErroBanco::BancoNaoSintetico),
+        "guarda: {guarda}"
+    );
+    assert!(
+        matches!(escrita, ErroBanco::BancoNaoSintetico),
+        "escrita: {escrita}"
+    );
+    assert_eq!(sem_escrita, (0, 0, 0));
+}
+
+#[tokio::test]
+async fn homologacao_recusa_pessoa_fora_do_sintetico() {
+    let banco = banco_descartavel("pessoa_real").await;
+    let url = banco.url.clone();
+    let url_dono = banco.url_dono();
+    let tarefa = tokio::spawn(async move {
+        let chave = common::chave_teste();
+        let pool_su = banco::conectar(&url).await.unwrap();
+        banco::migrar_com_chave(&pool_su, &chave).await.unwrap();
+        banco::semear(&pool_su, &chave, HASH_DO_MODO_TESTE, false)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO app.pessoa (id, cpf, cpf_busca, cpf_cifrado, senha_hash)
+             VALUES (2, 'outro', 'busca-de-pessoa-real', '\\x00'::bytea, 'hash-real')",
+        )
+        .execute(&pool_su)
+        .await
+        .unwrap();
+        let pool_dono = banco::conectar(&url_dono).await.unwrap();
+        let erro = banco::semear(&pool_dono, &chave, HASH_DA_HOMOLOGACAO, true)
+            .await
+            .unwrap_err();
+        let hash = hash_da_pessoa_1(&pool_su).await;
+        pool_dono.close().await;
+        pool_su.close().await;
+        (erro, hash)
+    });
+    let resultado = tarefa.await;
+    banco.descartar().await;
+    let (erro, hash) = resultado_da_tarefa(resultado);
+    assert!(matches!(erro, ErroBanco::BancoNaoSintetico), "erro: {erro}");
+    assert_eq!(
+        hash, HASH_DO_MODO_TESTE,
+        "senha da pessoa 1 não pode mudar numa recusa"
+    );
+}
+
+#[tokio::test]
+async fn homologacao_recusa_fazenda_renomeada() {
+    let banco = banco_descartavel("fazenda_real").await;
+    let url = banco.url.clone();
+    let url_dono = banco.url_dono();
+    let tarefa = tokio::spawn(async move {
+        let chave = common::chave_teste();
+        let pool_su = banco::conectar(&url).await.unwrap();
+        banco::migrar_com_chave(&pool_su, &chave).await.unwrap();
+        banco::semear(&pool_su, &chave, HASH_DO_MODO_TESTE, false)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE app.fazenda SET nome = 'Fazenda Real' WHERE id = 1")
+            .execute(&pool_su)
+            .await
+            .unwrap();
+        let pool_dono = banco::conectar(&url_dono).await.unwrap();
+        let erro = banco::semear(&pool_dono, &chave, HASH_DA_HOMOLOGACAO, true)
+            .await
+            .unwrap_err();
+        let hash = hash_da_pessoa_1(&pool_su).await;
+        pool_dono.close().await;
+        pool_su.close().await;
+        (erro, hash)
+    });
+    let resultado = tarefa.await;
+    banco.descartar().await;
+    let (erro, hash) = resultado_da_tarefa(resultado);
+    assert!(matches!(erro, ErroBanco::BancoNaoSintetico), "erro: {erro}");
+    assert_eq!(hash, HASH_DO_MODO_TESTE);
+}
+
+// cpf_busca nulo na pessoa sintética: a condição dá NULL e NOT(...) deixava passar; IS NOT TRUE recusa.
+#[tokio::test]
+async fn homologacao_recusa_pessoa_sintetica_com_cpf_busca_nulo() {
+    let banco = banco_descartavel("busca_nula").await;
+    let url = banco.url.clone();
+    let url_dono = banco.url_dono();
+    let tarefa = tokio::spawn(async move {
+        let chave = common::chave_teste();
+        let pool_su = banco::conectar(&url).await.unwrap();
+        banco::migrar_com_chave(&pool_su, &chave).await.unwrap();
+        banco::semear(&pool_su, &chave, HASH_DO_MODO_TESTE, false)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE app.pessoa SET cpf_busca = NULL WHERE id = 1")
+            .execute(&pool_su)
+            .await
+            .unwrap();
+        let pool_dono = banco::conectar(&url_dono).await.unwrap();
+        let guarda = banco::verificar_banco_sintetico(&pool_dono, &chave)
+            .await
+            .unwrap_err();
+        let escrita = banco::semear(&pool_dono, &chave, HASH_DA_HOMOLOGACAO, true)
+            .await
+            .unwrap_err();
+        pool_dono.close().await;
+        pool_su.close().await;
+        (guarda, escrita)
+    });
+    let resultado = tarefa.await;
+    banco.descartar().await;
+    let (guarda, escrita) = resultado_da_tarefa(resultado);
+    assert!(
+        matches!(guarda, ErroBanco::BancoNaoSintetico),
+        "guarda: {guarda}"
+    );
+    assert!(
+        matches!(escrita, ErroBanco::BancoNaoSintetico),
+        "escrita: {escrita}"
+    );
+}

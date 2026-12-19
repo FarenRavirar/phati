@@ -120,6 +120,29 @@ services:
     depends_on:
       migracao: {condition: service_completed_successfully}
 
+  # Semente sintética da homologação (spec 020 T5.5): one-shot fora do `up` (profile `semente`). Só este serviço define
+  # PHATI_AMBIENTE=homologacao; o app, a migração e o `up` não. Roda: `docker compose ... run --rm semente`.
+  semente:
+    build:
+      context: ../..
+      dockerfile: infra/rust/Dockerfile
+    environment:
+      PHATI_AMBIENTE: homologacao
+      PHATI_DADOS: sinteticos
+      PHATI_BANCO_HOST: banco
+      PHATI_BANCO_PORTA: "5432"
+      PHATI_BANCO_NOME: ${PHATI_BANCO_NOME:-phati}
+      PHATI_BANCO_DONO_USUARIO: ${PHATI_BANCO_DONO_USUARIO:-dono}
+      PHATI_BANCO_DONO_SENHA: ${PHATI_BANCO_DONO_SENHA:-}
+      PHATI_CHAVE_CPF: ${PHATI_CHAVE_CPF:-}
+      # Sem padrão de propósito: senha da semente só vem do .env da VM; vazia é recusada pelo binário.
+      PHATI_SEED_SENHA: ${PHATI_SEED_SENHA-}
+    command: ["banco", "seed"]
+    profiles: ["semente"]
+    depends_on:
+      banco: {condition: service_healthy}
+      provisionar: {condition: service_completed_successfully}
+
   # Molde do app Rust: bind 0.0.0.0 no contêiner (o nginx alcança pelo nome do serviço), banco via PgBouncer, ponte wasm
   # do mapa em disco. As duas cores sobem juntas na implantação (compose.implantacao.yaml zera o profile do verde).
   x-app-rust: &app-rust
