@@ -54,8 +54,18 @@ const REGRAS_CONTEUDO = [
     regra: 'senha ou segredo atribuído',
     teste: /\b(senha|password|passwd|secret|segredo|token|api[_-]?key|chave[_-]?api)\w*\s*[:=]\s*['"][^'"\s]{8,}['"]/i,
   },
-  { regra: 'string de conexão com senha', teste: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:[^\s@/]+@[^\s/]+/i },
+  // Exceção estreita: senha que é inteiramente `$NOME` ou `${NOME}` (variável de ambiente) não é segredo no texto.
+  { regra: 'string de conexão com senha', teste: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:[^\s@/]+@[^\s/]+/i, exceto: senhasSoVariavel },
 ];
+
+const CONEXAO_COM_SENHA_GLOBAL = /\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:([^\s@/]+)@[^\s/]+/gi;
+const SENHA_VARIAVEL = /^\$(\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/;
+
+// Vale só se toda URL com senha da linha tiver senha-variável; uma senha literal na mesma linha continua barrada.
+function senhasSoVariavel(linha) {
+  const achados = [...linha.matchAll(CONEXAO_COM_SENHA_GLOBAL)];
+  return achados.length > 0 && achados.every((m) => SENHA_VARIAVEL.test(m[1]));
+}
 
 const crypto = require('node:crypto');
 
@@ -112,7 +122,7 @@ function verificarConteudo(caminho, texto, termos) {
   texto.split(/\r?\n/).forEach((linha, indice) => {
     const numero = indice + 1;
     for (const r of REGRAS_CONTEUDO) {
-      if (r.teste.test(linha)) achados.push({ arquivo: caminho, linha: numero, regra: r.regra });
+      if (r.teste.test(linha) && !(r.exceto && r.exceto(linha))) achados.push({ arquivo: caminho, linha: numero, regra: r.regra });
     }
     // Versão fixada de pacote com quatro números (`nome==a.b.c.d`) não é endereço, mas só vale em arquivo de requisitos e na linha que
     // é exatamente isso: em qualquer outro texto `ip>=<IP>` segue examinado (Qodo e Sourcery, PR #50).
