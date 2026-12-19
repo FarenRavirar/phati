@@ -708,8 +708,10 @@ async fn contar_nao_sinteticos(
 }
 
 // Escrita da semente numa transação. Na homologação, a transação inteira roda como papel de migração (o dono é
-// NOBYPASSRLS e sob FORCE RLS recusa o INSERT), a guarda roda antes do INSERT e o UPDATE aplica a senha da semente
-// (o ON CONFLICT não troca o hash de uma pessoa que já existe). No modo teste nada disso muda.
+// NOBYPASSRLS e sob FORCE RLS recusa o INSERT). Antes da escrita, a guarda. Depois dela, duas checagens: linha
+// pré-existente alterada, e contagem de `pessoa` mais as tabelas do sintetico.sql igual à de uma semente em tabelas
+// vazias (`conteudos_de_referencia`), linha a linha. Só se as duas passarem a semente ajusta as sequências (setval),
+// que não é transacional: por isso ele roda por último. Recusa desfaz a transação sem mexer em sequência.
 pub async fn semear(
     pool: &PgPool,
     chave: &ChaveCpf,
@@ -738,6 +740,46 @@ pub async fn semear(
             .await?;
         }
     }
+    // Modo teste: setval segue no fluxo normal (inalterado). Homologação: setval fica para depois das checagens.
+    escrever_semente(
+        &mut tx,
+        &cpf_busca,
+        &cpf_cifrado,
+        hash_senha,
+        homologacao,
+        !homologacao,
+    )
+    .await?;
+    if homologacao {
+        if linhas_pre_existentes_alteradas(&mut tx, &tabelas).await? > 0 {
+            return Err(ErroBanco::BancoNaoSintetico);
+        }
+        // `pessoa` tem o INSERT no código, então entra na comparação junto das tabelas do sintetico.sql.
+        let mut comparadas = tabelas.clone();
+        comparadas.push("pessoa");
+        let esperado =
+            conteudos_de_referencia(&mut tx, &comparadas, &cpf_busca, &cpf_cifrado, hash_senha)
+                .await?;
+        let real = conteudos_das_tabelas(&mut tx, &comparadas).await?;
+        if esperado != real {
+            return Err(ErroBanco::BancoNaoSintetico);
+        }
+        ajustar_sequencias(&mut tx).await?;
+        sqlx::query("RESET ROLE").execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+// Os INSERTs e UPDATEs da semente. Na homologação, o segredo RLS fica de fora (é do provisionar, compose.yaml).
+async fn escrever_semente(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    cpf_busca: &str,
+    cpf_cifrado: &[u8],
+    hash_senha: &str,
+    homologacao: bool,
+    com_sequencias: bool,
+) -> Result<(), ErroBanco> {
     sqlx::query(
         "INSERT INTO app.pessoa (id, cpf, cpf_busca, cpf_cifrado, senha_hash)
          VALUES (1, $1, $2, $3, $4) ON CONFLICT DO NOTHING",
@@ -746,36 +788,121 @@ pub async fn semear(
     .bind(cpf_busca)
     .bind(cpf_cifrado)
     .bind(hash_senha)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     if homologacao {
-        sqlx::query("UPDATE app.pessoa SET senha_hash = $1 WHERE id = 1")
+        // Zera também o que o login grava (falhas_login, bloqueado_ate): sem isso a re-semeadura recusa por conteúdo.
+        sqlx::query(
+            "UPDATE app.pessoa SET senha_hash = $1, falhas_login = 0, bloqueado_ate = NULL WHERE id = 1",
+        )
             .bind(hash_senha)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
     }
-    for consulta in include_str!("../seed/sintetico.sql").split(';') {
-        // Na homologação o segredo RLS é do provisionar (compose.yaml): a semente não grava em app.rls_segredo.
+    for consulta in consultas_da_semente() {
         if homologacao && consulta.contains("app.rls_segredo") {
             continue;
         }
-        if !consulta.trim().is_empty() {
-            sqlx::query(consulta).execute(&mut *tx).await?;
+        if consulta.contains("setval") && !com_sequencias {
+            continue;
         }
+        sqlx::query(consulta).execute(&mut **tx).await?;
     }
-    if homologacao {
-        if linhas_pre_existentes_alteradas(&mut tx, &tabelas).await? > 0 {
-            return Err(ErroBanco::BancoNaoSintetico);
-        }
-        sqlx::query("RESET ROLE").execute(&mut *tx).await?;
-    }
-    tx.commit().await?;
     Ok(())
+}
+
+// setval não é desfeito por ROLLBACK: só a semente sem recusa ajusta as sequências (ver `semear`).
+async fn ajustar_sequencias(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(), ErroBanco> {
+    for consulta in consultas_da_semente().filter(|c| c.contains("setval")) {
+        sqlx::query(consulta).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+fn consultas_da_semente() -> impl Iterator<Item = &'static str> {
+    include_str!("../seed/sintetico.sql")
+        .split(';')
+        .map(str::trim)
+        .filter(|consulta| !consulta.is_empty())
+}
+
+// Conteúdo de cada tabela depois de uma semente em tabelas vazias. Roda dentro de um SAVEPOINT: as tabelas são
+// esvaziadas, a semente é refeita, lê-se o conteúdo para o Rust, e o ROLLBACK TO devolve o estado real. TRUNCATE é
+// transacional no Postgres. Não há INSERT de migração nas tabelas da semente (medido: grep em crates/banco/migrations
+// sem resultado).
+async fn conteudos_de_referencia(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tabelas: &[&str],
+    cpf_busca: &str,
+    cpf_cifrado: &[u8],
+    hash_senha: &str,
+) -> Result<Vec<Vec<String>>, ErroBanco> {
+    sqlx::query("SAVEPOINT referencia_semente")
+        .execute(&mut **tx)
+        .await?;
+    let lista = tabelas
+        .iter()
+        .map(|tabela| format!("app.{tabela}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // Fail-closed: sem o lock em poucos segundos, o TRUNCATE falha e a semente recusa (não espera indefinidamente).
+    sqlx::query("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!("TRUNCATE {lista} CASCADE")))
+        .execute(&mut **tx)
+        .await?;
+    escrever_semente(tx, cpf_busca, cpf_cifrado, hash_senha, true, false).await?;
+    let conteudos = conteudos_das_tabelas(tx, tabelas).await?;
+    sqlx::query("ROLLBACK TO SAVEPOINT referencia_semente")
+        .execute(&mut **tx)
+        .await?;
+    Ok(conteudos)
+}
+
+// Linhas de cada tabela como JSON texto, ordenadas pelo próprio banco (a referência e a real ficam na mesma ordem).
+// Fora da comparação, colunas que não podem ser iguais entre uma semente e outra: com default que chama função
+// (now(), nextval()), e as de tipo bytea, que o cpf_cifrado usa com nonce aleatório (cpf.rs). A coluna de identidade
+// entra: o sintetico.sql e o INSERT de pessoa dão id explícito em toda tabela da semente com coluna de identidade
+// (medido: 10 tabelas e pessoa), então o id é determinístico e trocar ids entre linhas é divergência. Tabela de identidade que a semente
+// não preenche daria falso positivo na re-semeadura (TRUNCATE sem RESTART IDENTITY); hoje não há (cargo_permissao
+// não tem id). A lista sai do catálogo (pg_attribute, pg_attrdef), não é escrita à mão. Sem colunas comparáveis, recusa.
+async fn conteudos_das_tabelas(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tabelas: &[&str],
+) -> Result<Vec<Vec<String>>, ErroBanco> {
+    let mut conteudos = Vec::with_capacity(tabelas.len());
+    for tabela in tabelas {
+        let colunas: Option<String> = sqlx::query_scalar(
+            "SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum)
+             FROM pg_attribute AS a
+             WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped
+               AND a.atttypid <> 'bytea'::regtype
+               AND NOT EXISTS (
+                   SELECT 1 FROM pg_attrdef AS d
+                   WHERE d.adrelid = a.attrelid AND d.adnum = a.attnum
+                     AND pg_get_expr(d.adbin, d.adrelid) LIKE '%(%')",
+        )
+        .bind(format!("app.{tabela}"))
+        .fetch_one(&mut **tx)
+        .await?;
+        let colunas = colunas.ok_or(ErroBanco::BancoNaoSintetico)?;
+        let linhas: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT row_to_json(x)::text FROM (SELECT {colunas} FROM app.{tabela}) AS x ORDER BY 1"
+        )))
+        .fetch_all(&mut **tx)
+        .await?;
+        conteudos.push(linhas);
+    }
+    Ok(conteudos)
 }
 
 // Tabelas que o próprio sintetico.sql escreve (INSERT INTO app.<tabela>), sem lista à mão. `rls_segredo` fica de fora:
 // a foto não copia segredo para memória; a semente só faz DO NOTHING nele. `pessoa` tem o INSERT no código e o UPDATE
-// da senha, e a guarda dela é a de contar_nao_sinteticos (id e cpf_busca).
+// da senha e dos campos de login; entra na comparação de conteúdo, e a guarda dela antes da escrita é a de
+// contar_nao_sinteticos (id e cpf_busca).
 fn tabelas_da_semente() -> Vec<&'static str> {
     let mut tabelas: Vec<&'static str> = include_str!("../seed/sintetico.sql")
         .split("INSERT INTO app.")
