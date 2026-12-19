@@ -97,9 +97,9 @@ class PublicarBase(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def manifesto(self, partes=1, revisados=("app/a.py", "app/b.py"), nao=(), vazio=False, total=20):
-        dados = {"total_linhas": total, "partes": partes, "linhas_revisadas": total - 2,
-                 "linhas_nao_revisadas": 2, "arquivos_revisados": list(revisados),
+    def manifesto(self, partes=1, revisados=("app/a.py", "app/b.py"), nao=(), vazio=False, total=20, linhas_nao=2):
+        dados = {"total_linhas": total, "partes": partes, "linhas_revisadas": total - linhas_nao,
+                 "linhas_nao_revisadas": linhas_nao, "arquivos_revisados": list(revisados),
                  "arquivos_nao_revisados": list(nao), "vazio": vazio}
         with open(self.manifesto_arq, "w", encoding="utf-8") as f:
             json.dump(dados, f)
@@ -263,6 +263,30 @@ class PartesEMerge(PublicarBase):
         self.assertEqual(rc, 0)
         self.assertIn("- merge_recommendation: approve_with_changes", self.corpo())
         self.assertNotIn("- merge_recommendation: approve\n", self.corpo())
+
+    def test_approve_rebaixado_com_linha_nao_revisada_no_manifesto(self):
+        self.manifesto(partes=1, linhas_nao=2)
+        self.parte(1, {"resumo": "R.", "achados": [], "merge_recommendation": "approve"})
+        rc, _ = self.rodar()
+        self.assertEqual(rc, 0)
+        self.assertIn("- merge_recommendation: approve_with_changes", self.corpo())
+        self.assertNotIn("- merge_recommendation: approve\n", self.corpo())
+
+    def test_approve_rebaixado_com_arquivo_nao_revisado_no_manifesto(self):
+        self.manifesto(partes=1, nao=("app/b.py",), linhas_nao=0)
+        self.parte(1, {"resumo": "R.", "achados": [], "merge_recommendation": "approve"})
+        rc, _ = self.rodar()
+        self.assertEqual(rc, 0)
+        self.assertIn("- merge_recommendation: approve_with_changes", self.corpo())
+        self.assertNotIn("- merge_recommendation: approve\n", self.corpo())
+
+    def test_approve_mantido_com_cobertura_total_do_manifesto(self):
+        # controle: sem linha nem arquivo fora da revisão, o approve de todas as partes continua approve
+        self.manifesto(partes=1, linhas_nao=0)
+        self.parte(1, {"resumo": "R.", "achados": [], "merge_recommendation": "approve"})
+        rc, _ = self.rodar()
+        self.assertEqual(rc, 0)
+        self.assertIn("- merge_recommendation: approve\n", self.corpo() + "\n")
 
     def test_agregacao_pega_o_pior_risco_entre_partes(self):
         self.manifesto(partes=2)

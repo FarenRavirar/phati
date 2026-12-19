@@ -7,10 +7,10 @@ Usa o Claude Code CLI (`@anthropic-ai/claude-code`, versão fixa 2.1.352) aponta
 ## Quando roda
 
 - `pull_request` com `opened`, `reopened`, `ready_for_review` ou `synchronize` (revisão a cada commit enviado à PR, pedido do mantenedor).
-- Comentário `/revisar` na PR (`issue_comment`, `created`), aceito só de `OWNER`, `MEMBER` ou `COLLABORATOR`. O comando precisa começar o corpo do comentário. Comentário de outro autor não passa do `if` do job.
-- PR de fork não roda, nos dois caminhos: o passo `pr` consulta a API e compara o repositório do head com o do workflow antes de qualquer checkout.
+- Não há gatilho por comentário. O `issue_comment` saiu: o checkout do commit era resolvido depois do comentário, e o código podia mudar no meio (TOCTOU, CodeQL `actions/untrusted-checkout-toctou`, 3 alertas críticos). Para revisar sem commit, fecha e reabre a PR (`reopened`).
+- PR de fork não roda: o passo `pr` consulta a API e compara o repositório do head com o do workflow antes de qualquer checkout.
 - Concorrência por PR com `cancel-in-progress: false`: uma revisão em andamento termina e a próxima espera. Não há cancelamento no meio.
-- Bootstrap: `/revisar` só funciona depois que este workflow chega ao branch padrão (`dev`), porque o GitHub usa a versão do branch padrão para `issue_comment`. Enquanto `dev` não tiver os cinco arquivos do contrato, o passo `base` dá notice e pula revisão e publicação. O job fica verde.
+- Bootstrap: enquanto `dev` não tiver os cinco arquivos do contrato, o passo `base` dá notice e pula revisão e publicação. O job fica verde.
 
 ## Dois jobs, com permissão mínima em cada um
 

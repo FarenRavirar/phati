@@ -308,8 +308,8 @@ def validar_parte(dados):
     return {"resumo": dados["resumo"], "achados": achados, "campos": campos}, avisos
 
 
-def agregar_campos(campos_por_parte, partes_total, partes_ok):
-    """Junta os campos estruturados das partes. Ausente não vira zero; 'approve' exige todas as partes."""
+def agregar_campos(campos_por_parte, partes_total, partes_ok, sobra_fora_da_revisao=False):
+    """Junta os campos estruturados das partes. Ausente não vira zero; 'approve' exige todas as partes e cobertura total."""
     saida = {}
     if not campos_por_parte:
         return saida
@@ -319,7 +319,8 @@ def agregar_campos(campos_por_parte, partes_total, partes_ok):
     recs = [c["merge_recommendation"] for c in campos_por_parte if "merge_recommendation" in c]
     if recs:
         pior = max(recs, key=RECOMENDACOES.index)
-        if pior == "approve" and partes_ok < partes_total:
+        # Linha ou arquivo fora da revisão (sobra do manifesto) também impede approve, como parte que falhou.
+        if pior == "approve" and (partes_ok < partes_total or sobra_fora_da_revisao):
             pior = "approve_with_changes"
         saida["merge_recommendation"] = pior
     scores = [c["score"] for c in campos_por_parte if "score" in c]
@@ -738,7 +739,8 @@ def publicar(a, id_resumo, anteriores, avisos, achados_brutos, campos_ok, resumo
     if manifesto["arquivos_nao_revisados"]:
         # Nome de arquivo do PR é texto do PR: sanear cada nome aqui (montar_corpo não sanitiza a cobertura de novo).
         cobertura += " Sem revisão: " + ", ".join(sanear(x) for x in manifesto["arquivos_nao_revisados"]) + "."
-    campos = agregar_campos(campos_ok, total_partes, qtd_ok)
+    sobra = manifesto["linhas_nao_revisadas"] > 0 or bool(manifesto["arquivos_nao_revisados"])
+    campos = agregar_campos(campos_ok, total_partes, qtd_ok, sobra)
     marcador, fora_estado = montar_estado(estado_gravar, head_gravar)
     if fora_estado:
         # Na cobertura (antes dos achados), para o aviso sobreviver se o corpo for cortado pelo limite do GitHub.

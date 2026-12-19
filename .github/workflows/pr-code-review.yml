@@ -15,32 +15,23 @@ name: pr-code-review
 # como entrada não confiável. Só `publicar` tem pull-requests: write.
 #
 # Gatilhos: a PR abre, reabre, sai de rascunho ou recebe commit novo (synchronize: revisão a cada commit, pedido do
-# mantenedor), e o comentário `/revisar` de OWNER, MEMBER ou COLLABORATOR revisa sob demanda. Um comentário de
-# issue_comment só dispara depois que este arquivo chega ao branch padrão (o GitHub usa a versão do branch padrão).
+# mantenedor). Não há gatilho por comentário: o checkout do commit resolvido depois do comentário dava TOCTOU (CodeQL
+# untrusted-checkout-toctou). Para revisar sem commit, fecha e reabre a PR.
 
 on:
   pull_request:
     types: [opened, reopened, ready_for_review, synchronize]
-  issue_comment:
-    types: [created]
 
 permissions: {}
 
 # Sem cancelar: uma revisão em andamento termina e a próxima espera (o publicador atualiza o mesmo resumo).
 concurrency:
-  group: pr-code-review-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: pr-code-review-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 jobs:
   revisar:
     # PR de fork não recebe secret: o passo `pr` também recusa fork, pela API, antes de qualquer checkout.
-    if: >-
-      ${{
-        github.event_name == 'pull_request' ||
-        (github.event.issue.pull_request &&
-         startsWith(github.event.comment.body, '/revisar') &&
-         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
-      }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
     permissions:
@@ -71,9 +62,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          NUMERO: ${{ github.event.pull_request.number || github.event.issue.number }}
+          NUMERO: ${{ github.event.pull_request.number }}
         run: |
-          # Evento de comentário não traz head_ref nem head.sha: tudo vem da API, inclusive o repositório do head (fork).
+          # head_ref e head.sha vêm da API, junto com o repositório do head (fork).
           dados=$(gh api "repos/$REPO/pulls/$NUMERO" --jq '[.base.sha, .head.sha, .head.repo.full_name] | @tsv')
           IFS=$'\t' read -r base_sha head_sha head_repo <<< "$dados"
           echo "numero=$NUMERO" >> "$GITHUB_OUTPUT"
@@ -167,7 +158,8 @@ jobs:
               extras+=("$h" "$RUNNER_TEMP/revisao/desde-$h.bin")
             fi
           done
-          python3 -c 'import json,sys
+          # -I: sem diretório do script nem cwd no sys.path. O cwd é o checkout da PR, então um json.py plantado seria importado.
+          python3 -I -c 'import json,sys
           def lista(caminho):
               with open(caminho, "rb") as f:
                   return [x.decode("utf-8", "replace") for x in f.read().split(b"\0") if x]

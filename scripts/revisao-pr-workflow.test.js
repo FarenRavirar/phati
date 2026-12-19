@@ -44,11 +44,11 @@ function shellDoPasso(id) {
   return corpo.join('\n');
 }
 
-test('gatilhos: abertura, reabertura, pronta, a cada commit (synchronize) e comando /revisar', () => {
+test('gatilhos: abertura, reabertura, pronta e a cada commit (synchronize); sem issue_comment', () => {
   // Só o bloco `on:` conta: o cabeçalho do arquivo fala de synchronize em comentário.
   const bloco = WF.slice(WF.indexOf('\non:'), WF.indexOf('\npermissions:'));
   assert.match(bloco, /pull_request:\s*\n\s*types: \[opened, reopened, ready_for_review, synchronize\]/);
-  assert.match(bloco, /issue_comment:\s*\n\s*types: \[created\]/);
+  assert.doesNotMatch(bloco, /issue_comment/, 'gatilho por comentário tem TOCTOU (CodeQL untrusted-checkout-toctou)');
   assert.match(bloco, /synchronize/, 'revisão a cada commit enviado à PR (pedido do mantenedor)');
   assert.doesNotMatch(WF, /pull_request_target/, 'pull_request_target daria secret a código de fork');
 });
@@ -58,13 +58,14 @@ test('concorrência não cancela revisão em andamento (cancel-in-progress: fals
   assert.doesNotMatch(WF, /cancel-in-progress: true/);
 });
 
-test('comando /revisar: só OWNER, MEMBER ou COLLABORATOR, só em PR, só com o comando no início', () => {
-  assert.match(WF, /contains\(fromJSON\('\["OWNER","MEMBER","COLLABORATOR"\]'\), github\.event\.comment\.author_association\)/);
-  assert.match(WF, /github\.event\.issue\.pull_request/);
-  assert.match(WF, /startsWith\(github\.event\.comment\.body, '\/revisar'\)/);
+test('sem comando /revisar: nenhuma menção, nenhum author_association, nenhum evento de comentário no workflow', () => {
+  assert.doesNotMatch(WF, /\/revisar/);
+  assert.doesNotMatch(WF, /author_association/);
+  assert.doesNotMatch(WF, /github\.event\.issue\b/);
+  assert.doesNotMatch(WF, /github\.event\.comment\b/);
 });
 
-test('PR de fork é recusada pela API antes do checkout, também no caminho do comentário', () => {
+test('PR de fork é recusada pela API antes do checkout', () => {
   const resolver = trechoDoPasso('pr');
   assert.match(resolver, /repos\/\$REPO\/pulls\/\$NUMERO/, 'resolve base e head pela API');
   assert.match(resolver, /\[\[ "\$head_repo" != "\$REPO" \]\]/, 'compara o repositório do head com o do workflow');
@@ -475,6 +476,58 @@ test('revisar: shell propaga o pior rc do CLI, uma chamada por parte, descarta c
     limpar();
     const expirou = executar(1, { FAKE_CLAUDE_RC: '124', FAKE_REVIEW: 'ausente' });
     assert.equal(expirou.status, 124);
+  } finally {
+    fs.rmSync(raiz, { recursive: true, force: true });
+  }
+});
+
+test('B3: passo de mudanças com python -I: json.py plantado no checkout não é importado', () => {
+  // Checkout da PR simulado: repositório com base e head; o head traz um json.py que grava marcador ao ser importado.
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'mudancas-json-'));
+  try {
+    const checkout = path.join(raiz, 'checkout');
+    const temp = path.join(raiz, 'runner');
+    fs.mkdirSync(checkout);
+    fs.mkdirSync(temp);
+    const git = (...args) => {
+      const r = spawnSync('git', args, { cwd: checkout, encoding: 'utf8' });
+      assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    git('init', '-q');
+    git('config', 'user.email', 'teste@example.invalid');
+    git('config', 'user.name', 'teste');
+    fs.writeFileSync(path.join(checkout, 'a.txt'), 'um\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'base');
+    const base = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(checkout, 'b.txt'), 'dois\n');
+    fs.writeFileSync(path.join(checkout, 'json.py'),
+      `open(${JSON.stringify(path.join(temp, 'MARCADOR'))}, 'w').write('plantado')\n`);
+    git('add', '-A');
+    git('commit', '-q', '-m', 'head');
+    const head = git('rev-parse', 'HEAD');
+
+    const script = path.join(raiz, 'mudancas.sh');
+    fs.writeFileSync(script, shellDoPasso('mudancas'));
+    const r = spawnSync('bash', ['-e', script], {
+      cwd: checkout,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        RUNNER_TEMP: temp,
+        HEAD_SHA: head,
+        HEAD_ANTERIOR: base,
+        HEADS_ANTERIORES: '',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.existsSync(path.join(temp, 'MARCADOR')), false, 'json.py plantado no checkout foi importado');
+    const mudancas = JSON.parse(fs.readFileSync(path.join(temp, 'revisao', 'mudancas.json'), 'utf8'));
+    assert.equal(mudancas.head_anterior, base);
+    assert.deepEqual(mudancas.arquivos_mudados, ['b.txt', 'json.py']);
+    assert.deepEqual(mudancas.por_head, {});
   } finally {
     fs.rmSync(raiz, { recursive: true, force: true });
   }
