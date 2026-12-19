@@ -9,7 +9,13 @@ fn origem_publica() -> String {
 // Bind configurável (R9): dev/teste mantêm 127.0.0.1 (só a própria máquina); a homologação atrás do nginx
 // usa 0.0.0.0 dentro do contêiner, para o blue-green (app_azul/app_verde) ser alcançado pela rede do compose.
 fn endereco_bind() -> String {
-    std::env::var("PHATI_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned())
+    endereco_bind_de(std::env::var("PHATI_BIND").ok().as_deref())
+}
+
+// Lógica pura do bind: o teste não muta o ambiente do processo (set_var/remove_var concorrente com outras
+// leituras em threads é comportamento indefinido na edition 2024).
+fn endereco_bind_de(valor: Option<&str>) -> String {
+    valor.unwrap_or("127.0.0.1").to_owned()
 }
 
 // Porta configurável para o teste subir o binário em porta livre; produção mantém 3000.
@@ -87,7 +93,7 @@ mod common;
 
 #[cfg(test)]
 mod tests {
-    use super::{app, common, confiar_proxy_de, endereco_bind, endereco_de, iniciar, servir};
+    use super::{app, common, confiar_proxy_de, endereco_bind_de, endereco_de, iniciar, servir};
     use axum::http::{Request, StatusCode};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tower::ServiceExt;
@@ -196,22 +202,11 @@ mod tests {
         assert_eq!(endereco_de("0.0.0.0", Some("3000")), "0.0.0.0:3000");
     }
 
-    // O teste mexe em `PHATI_BIND` (process-wide): serializa com o mutex e restaura o valor ao final.
-    static BIND_AMBIENTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn endereco_bind_usa_127_0_0_1_quando_ausente_e_le_0_0_0_0() {
-        let _guarda = BIND_AMBIENTE.lock().unwrap_or_else(|e| e.into_inner());
-        let anterior = std::env::var_os("PHATI_BIND");
         // Sem a variável: só a própria máquina (padrão seguro de dev/teste).
-        unsafe { std::env::remove_var("PHATI_BIND") };
-        assert_eq!(endereco_bind(), "127.0.0.1");
+        assert_eq!(endereco_bind_de(None), "127.0.0.1");
         // Homologação atrás do nginx: 0.0.0.0 dentro do contêiner (o nome do serviço no compose alcança).
-        unsafe { std::env::set_var("PHATI_BIND", "0.0.0.0") };
-        assert_eq!(endereco_bind(), "0.0.0.0");
-        match anterior {
-            Some(v) => unsafe { std::env::set_var("PHATI_BIND", v) },
-            None => unsafe { std::env::remove_var("PHATI_BIND") },
-        }
+        assert_eq!(endereco_bind_de(Some("0.0.0.0")), "0.0.0.0");
     }
 }

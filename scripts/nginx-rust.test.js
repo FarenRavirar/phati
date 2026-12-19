@@ -14,6 +14,9 @@ const ativo = (texto) => texto.split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).jo
 const CONFIG = ativo(CRU);
 // Comenta a linha que casa com o padrão e devolve o texto resultante (para o caso negativo).
 const comentar = (padrao) => CRU.replace(padrao, (linha) => `#${linha}`);
+// Lista completa das diretivas ativas de origem confiável (o teste compara a lista inteira, não só a presença).
+const origensConfiaveis = (texto) =>
+  [...texto.matchAll(/^\s*set_real_ip_from\s+([^;\s]+)\s*;/gm)].map((m) => m[1]);
 
 test('nginx Rust: .mjs como text/javascript com mime.types e types (ignora comentário)', () => {
   const mime = /include mime\.types;/;
@@ -33,13 +36,14 @@ test('nginx Rust: limit_req das rotas públicas com zona e burst (ignora coment�
   assert.doesNotMatch(ativo(comentada), burst, 'limit_req comentado não pode passar');
 });
 
-test('nginx Rust: CF-Connecting-IP só da sub-rede do túnel (real_ip restrito; ignora comentário)', () => {
-  const rede = /set_real_ip_from\s+172\.29\.251\.0\/24;/;
+test('nginx Rust: CF-Connecting-IP só da sub-rede do túnel (lista completa de origens; ignora comentário)', () => {
   const cabecalho = /real_ip_header\s+CF-Connecting-IP;/;
-  assert.match(CONFIG, rede);
+  assert.deepEqual(origensConfiaveis(CONFIG), ['172.29.251.0/24'], 'só a sub-rede do túnel pode confiar no cabeçalho');
   assert.match(CONFIG, cabecalho);
   const comentada = comentar(/^\s*set_real_ip_from\s+172\.29\.251\.0\/24;$/m);
-  assert.doesNotMatch(ativo(comentada), rede, 'set_real_ip_from comentado não pode passar');
+  assert.deepEqual(origensConfiaveis(ativo(comentada)), [], 'set_real_ip_from comentado não pode passar');
+  const comExcesso = origensConfiaveis(`${CONFIG}\nset_real_ip_from 0.0.0.0/0;\n`);
+  assert.notDeepEqual(comExcesso, ['172.29.251.0/24'], 'origem adicional (0.0.0.0/0) precisa reprovar a lista');
 });
 
 test('nginx Rust: client_max_body_size coerente com o teto do app (ignora comentário)', () => {
@@ -49,7 +53,35 @@ test('nginx Rust: client_max_body_size coerente com o teto do app (ignora coment
   assert.doesNotMatch(ativo(comentada), corpo, 'client_max_body_size comentado não pode passar');
 });
 
-test('nginx Rust: server_tokens off e 429 no formato do app (ignora comentário)', () => {
-  assert.match(CONFIG, /server_tokens\s+off;/);
+test('nginx Rust: mapa da chave de limitação só para POST /entrar, por origem (ignora comentário)', () => {
+  const bloco = CONFIG.match(/map\s+"\$request_method \$uri"\s+\$chave_rotas_publicas\s*\{([\s\S]*?)\}/);
+  assert.ok(bloco, 'map $chave_rotas_publicas ausente');
+  const entradas = [...bloco[1].matchAll(/^\s*"~([^"]+)"\s+([^;]+);/gm)].map((m) => ({
+    padrao: new RegExp(m[1]),
+    valor: m[2].trim(),
+  }));
+  const post = entradas.find((e) => e.padrao.test('POST /entrar'));
+  assert.ok(post, 'POST /entrar precisa receber a chave de limitação');
+  assert.equal(post.valor, '$binary_remote_addr', 'POST /entrar precisa limitar por origem');
+  assert.equal(entradas.some((e) => e.padrao.test('GET /entrar')), false, 'GET /entrar não pode casar o mapa');
+});
+
+test('nginx Rust: server_tokens off, 429 encaminhado para @taxa_pagina com Retry-After (ignora comentário)', () => {
+  const tokens = [...CONFIG.matchAll(/^\s*server_tokens\s+([^;]+);/gm)].map((m) => m[1].trim());
+  assert.deepEqual(tokens, ['off'], 'server_tokens precisa ser exatamente off');
   assert.match(CONFIG, /limit_req_status\s+429;/);
+  const encaminha = /error_page\s+429\s+@taxa_pagina;/;
+  assert.match(CONFIG, encaminha, '429 precisa ser encaminhado para @taxa_pagina');
+  const pagina = CONFIG.match(/location\s+@taxa_pagina\s*\{([\s\S]*?)\}/);
+  assert.ok(pagina, 'location @taxa_pagina ausente');
+  assert.match(pagina[1], /add_header\s+Retry-After\s+1\s+always;/);
+  assert.match(pagina[1], /return\s+429\b/);
+  // Casos negativos: sem o encaminhamento, com server_tokens indesejado ou com diretiva extra reprovam.
+  const semEncaminhamento = comentar(/^\s*error_page\s+429\s+@taxa_pagina;$/m);
+  assert.doesNotMatch(ativo(semEncaminhamento), encaminha, 'error_page comentado não pode passar');
+  const tokensLigados = ativo(CRU.replace(/^\s*server_tokens\s+off;/m, 'server_tokens on;'));
+  const encontrados = [...tokensLigados.matchAll(/^\s*server_tokens\s+([^;]+);/gm)].map((m) => m[1].trim());
+  assert.notDeepEqual(encontrados, ['off'], 'server_tokens on precisa reprovar');
+  const tokensExtras = [...ativo(`${CRU}\nserver_tokens build;\n`).matchAll(/^\s*server_tokens\s+([^;]+);/gm)].map((m) => m[1].trim());
+  assert.notDeepEqual(tokensExtras, ['off'], 'diretiva server_tokens adicional precisa reprovar');
 });

@@ -47,6 +47,96 @@ test('compose de produção provisiona app.rls_segredo depois da migração, ant
   assert.match(compose, /migracao: \{condition: service_completed_successfully\}/, 'provisionar precisa rodar depois da migração');
 });
 
+test('provisionar executa contra Postgres descartável: grava, repete e recusa divergente e inválido sem alterar o valor', () => {
+  const cfg = spawnSync('docker', ['compose', '-f', path.join(RUST, 'compose.yaml'), 'config', '--format', 'json'], { cwd: RAIZ, encoding: 'utf8' });
+  assert.equal(cfg.status, 0, cfg.stderr);
+  const comando = JSON.parse(cfg.stdout).services.provisionar.command;
+  assert.ok(Array.isArray(comando) && comando[0] === 'sh' && comando[1] === '-c', 'comando do provisionar inesperado');
+  // O `docker compose config` devolve o `$$` escapado; no contêiner o shell recebe `$`.
+  const script = comando[2].replaceAll('$$', '$');
+  const imagem = 'postgres:18@sha256:e754b839f447639b7004895f4d8a4bfcb4e9dbe3a1bc035f27f646562a16fd61';
+  const acesso = 'sintetica';
+  const nome = `phati-infra-rust-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
+  const subir = spawnSync(
+    'docker',
+    [
+      'run',
+      '-d',
+      '--rm',
+      '--name',
+      nome,
+      '--label',
+      `phati.teste=${process.pid}`,
+      '--add-host',
+      'banco:127.0.0.1',
+      '-e',
+      `POSTGRES_PASSWORD=${acesso}`,
+      imagem,
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(subir.status, 0, subir.stderr);
+  try {
+    let pronto = false;
+    for (let i = 0; i < 60 && !pronto; i += 1) {
+      const r = spawnSync('docker', ['exec', '-e', `PGPASSWORD=${acesso}`, nome, 'psql', '-q', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'postgres', '-c', 'SELECT 1'], { encoding: 'utf8' });
+      if (r.status === 0) pronto = true;
+      else spawnSync('sleep', ['0.5']);
+    }
+    assert.ok(pronto, 'Postgres descartável não ficou pronto');
+    const preparar = spawnSync(
+      'docker',
+      ['exec', '-e', `PGPASSWORD=${acesso}`, nome, 'psql', '-q', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'postgres', '-c',
+        'CREATE SCHEMA app; CREATE TABLE app.rls_segredo (id boolean PRIMARY KEY DEFAULT true CHECK (id), segredo bytea NOT NULL CHECK (octet_length(segredo) = 32));'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(preparar.status, 0, preparar.stderr);
+
+    const rodar = (segredo) =>
+      spawnSync(
+        'docker',
+        ['exec', '-e', `PGPASSWORD=${acesso}`, '-e', 'PHATI_BANCO_NOME=postgres', '-e', `PHATI_SEGREDO_RLS=${segredo}`, nome, comando[0], comando[1], script],
+        { encoding: 'utf8' },
+      );
+    const ler = () => {
+      const r = spawnSync('docker', ['exec', '-e', `PGPASSWORD=${acesso}`, nome, 'psql', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'postgres', '-Atc', "SELECT encode(segredo, 'hex') FROM app.rls_segredo WHERE id"], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim();
+    };
+
+    const bytes1 = Buffer.from(Array.from({ length: 32 }, (_, i) => 0xfb - (i % 4)));
+    const bytes2 = Buffer.alloc(32, 0x01);
+    const segredo1 = bytes1.toString('base64').replaceAll('+', '-').replaceAll('/', '_');
+    const segredo2 = bytes2.toString('base64').replaceAll('+', '-').replaceAll('/', '_');
+    const invalidoPadrao = bytes1.toString('base64');
+    assert.match(invalidoPadrao, /[+/]/, 'o caso inválido precisa ter caractere fora do base64url');
+
+    const inicial = rodar(segredo1);
+    assert.equal(inicial.status, 0, inicial.stderr);
+    assert.equal(ler(), bytes1.toString('hex'), 'gravação inicial');
+
+    const repetida = rodar(segredo1);
+    assert.equal(repetida.status, 0, repetida.stderr);
+    assert.equal(ler(), bytes1.toString('hex'), 'repetição com o mesmo segredo');
+
+    const divergente = rodar(segredo2);
+    assert.notEqual(divergente.status, 0, 'segredo diferente precisa falhar');
+    assert.match(divergente.stderr, /rls_segredo divergente/);
+    assert.equal(ler(), bytes1.toString('hex'), 'segredo divergente não pode sobrescrever o valor');
+
+    const invalido = rodar(invalidoPadrao);
+    assert.notEqual(invalido.status, 0, 'segredo fora do base64url canônico precisa falhar');
+    assert.match(invalido.stderr, /base64url canonica/);
+    assert.equal(ler(), bytes1.toString('hex'), 'segredo inválido não pode alterar o valor');
+
+    const semPadding = rodar(segredo1.replace(/=$/, ''));
+    assert.notEqual(semPadding.status, 0, 'segredo sem padding canônico precisa falhar');
+    assert.equal(ler(), bytes1.toString('hex'), 'segredo sem padding não pode alterar o valor');
+  } finally {
+    spawnSync('docker', ['rm', '-f', nome], { encoding: 'utf8' });
+  }
+});
+
 test('alvo inicial da pilha Rust aponta um serviço definido no compose', () => {
   const m = alvo.match(/^set \$alvo ([a-z0-9_]+);$/m);
   assert.ok(m, `alvo.conf sem set $alvo: ${alvo}`);
