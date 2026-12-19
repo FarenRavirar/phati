@@ -43,6 +43,10 @@ pub enum ErroBanco {
     AmbienteSinteticoAusente,
     #[error("URL do seed precisa apontar para banco sintético em host local")]
     UrlNaoSintetica,
+    #[error("PHATI_SEED_SENHA ausente, vazia ou com menos de 16 caracteres")]
+    SenhaSementeInvalida,
+    #[error("banco de homologação tem dado além do sintético; semente recusada sem gravar")]
+    BancoNaoSintetico,
     #[error("contexto de acesso inválido")]
     ContextoInvalido,
     #[error("PHATI_CHAVE_CPF ausente")]
@@ -569,6 +573,45 @@ fn opcoes_do_seed<'a>(
     Ok((url, opcoes))
 }
 
+// Semente da homologação Rust (spec 020 T5.5). Só o serviço `semente` do compose define PHATI_AMBIENTE=homologacao
+// (nenhum serviço do `up` define; o padrão do compose não tem o valor). Não usa URL: conecta como dono pelas
+// PHATI_BANCO_* da própria pilha, e só aceita o host `banco` e o banco `phati` dela, sem PGHOSTADDR.
+const AMBIENTE_HOMOLOGACAO: &str = "homologacao";
+const HOST_PILHA_HOMOLOGACAO: &str = "banco";
+const BANCO_PILHA_HOMOLOGACAO: &str = "phati";
+
+// Senha da semente de homologação vem de PHATI_SEED_SENHA (nunca versionada; o repositório é público).
+const TAMANHO_MINIMO_SENHA_SEMENTE: usize = 16;
+
+// Hash Argon2id (mesmo padrão do login) da senha da semente; a senha nunca é impressa nem persistida em claro.
+fn hash_senha_de_homologacao(valor: impl Fn(&str) -> Option<String>) -> Result<String, ErroBanco> {
+    let senha = valor("PHATI_SEED_SENHA").unwrap_or_default();
+    if senha.trim().chars().count() < TAMANHO_MINIMO_SENHA_SEMENTE {
+        return Err(ErroBanco::SenhaSementeInvalida);
+    }
+    use argon2::PasswordHasher;
+    argon2::Argon2::default()
+        .hash_password(senha.as_bytes())
+        .map(|hash| hash.to_string())
+        .map_err(|_| ErroBanco::SenhaSementeInvalida)
+}
+
+fn opcoes_de_homologacao(
+    dados: Option<&str>,
+    valor: impl Fn(&str) -> Option<String>,
+) -> Result<PgConnectOptions, ErroBanco> {
+    if dados != Some("sinteticos") {
+        return Err(ErroBanco::AmbienteSinteticoAusente);
+    }
+    let host = valor("PHATI_BANCO_HOST").unwrap_or_else(|| HOST_PILHA_HOMOLOGACAO.to_owned());
+    let banco = valor("PHATI_BANCO_NOME").unwrap_or_else(|| BANCO_PILHA_HOMOLOGACAO.to_owned());
+    let hostaddr_presente = valor("PGHOSTADDR").is_some_and(|texto| !texto.trim().is_empty());
+    if host != HOST_PILHA_HOMOLOGACAO || banco != BANCO_PILHA_HOMOLOGACAO || hostaddr_presente {
+        return Err(ErroBanco::UrlNaoSintetica);
+    }
+    opcoes_migracao_de(&valor)
+}
+
 // Função pura: recebe os valores lidos do ambiente, para o teste cobrir cada caminho sem mexer em env global.
 pub fn url_do_seed(
     ambiente: Option<&str>,
@@ -604,15 +647,97 @@ pub async fn executar_seed(
     url: Option<&str>,
     chave_cpf: Option<&str>,
 ) -> Result<(), ErroBanco> {
-    let (_, opcoes) = opcoes_do_seed(ambiente, dados, url)?;
+    let homologacao = ambiente == Some(AMBIENTE_HOMOLOGACAO);
+    let (opcoes, hash_senha) = if homologacao {
+        let opcoes = opcoes_de_homologacao(dados, |nome| std::env::var(nome).ok())?;
+        let hash = hash_senha_de_homologacao(|nome| std::env::var(nome).ok())?;
+        (opcoes, hash)
+    } else {
+        (
+            opcoes_do_seed(ambiente, dados, url)?.1,
+            HASH_SENHA_SINTETICO.to_owned(),
+        )
+    };
     let chave = ChaveCpf::de_variavel(chave_cpf)?;
     let pool = conectar_com_opcoes(opcoes).await?;
+    if homologacao {
+        verificar_banco_sintetico(&pool, &chave).await?;
+    }
     migrar_com_chave(&pool, &chave).await?;
+    semear(&pool, &chave, &hash_senha, homologacao).await
+}
+
+// Guarda da homologação: só leitura, em transação própria, antes de qualquer DDL ou INSERT. Sob FORCE RLS o dono
+// não enxerga as linhas; por isso lê como o papel de migração (BYPASSRLS), do qual o dono é membro
+// (servidor/banco/papeis.sql:34). Banco sem o schema (vazio) passa.
+pub async fn verificar_banco_sintetico(pool: &PgPool, chave: &ChaveCpf) -> Result<(), ErroBanco> {
+    let cpf_busca = chave.busca(&cpf_sintetico());
+    let mut tx = pool.begin().await?;
+    let existe: bool = sqlx::query_scalar("SELECT to_regclass('app.empresa') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await?;
+    if !existe {
+        tx.rollback().await?;
+        return Ok(());
+    }
+    sqlx::query("SET LOCAL ROLE phati_migracao")
+        .execute(&mut *tx)
+        .await?;
+    let nao_sinteticos = contar_nao_sinteticos(&mut tx, &cpf_busca).await?;
+    tx.rollback().await?;
+    if nao_sinteticos > 0 {
+        return Err(ErroBanco::BancoNaoSintetico);
+    }
+    Ok(())
+}
+
+// Linhas fora do sintético. `IS NOT TRUE` conta também a condição que dá NULL (cpf_busca nulo), que NOT(...) deixava passar.
+async fn contar_nao_sinteticos(
+    conexao: &mut sqlx::PgConnection,
+    cpf_busca: &str,
+) -> Result<i64, ErroBanco> {
+    let total: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM app.empresa WHERE (id = 1 AND nome = 'Empresa Sintetica') IS NOT TRUE)
+              + (SELECT count(*) FROM app.fazenda WHERE (empresa_id = 1 AND nome IN ('Fazenda Sintetica Um', 'Fazenda Sintetica Dois')) IS NOT TRUE)
+              + (SELECT count(*) FROM app.pessoa WHERE (id = 1 AND cpf_busca = $1) IS NOT TRUE)",
+    )
+    .bind(cpf_busca)
+    .fetch_one(conexao)
+    .await?;
+    Ok(total)
+}
+
+// Escrita da semente numa transação. Na homologação, a transação inteira roda como papel de migração (o dono é
+// NOBYPASSRLS e sob FORCE RLS recusa o INSERT), a guarda roda antes do INSERT e o UPDATE aplica a senha da semente
+// (o ON CONFLICT não troca o hash de uma pessoa que já existe). No modo teste nada disso muda.
+pub async fn semear(
+    pool: &PgPool,
+    chave: &ChaveCpf,
+    hash_senha: &str,
+    homologacao: bool,
+) -> Result<(), ErroBanco> {
     let cpf = cpf_sintetico();
     debug_assert!(dominio::cpf_normalizado(&cpf).is_some());
     let cpf_busca = chave.busca(&cpf);
     let cpf_cifrado = chave.cifrar(&cpf)?;
     let mut tx = pool.begin().await?;
+    let tabelas = tabelas_da_semente();
+    if homologacao {
+        sqlx::query("SET LOCAL ROLE phati_migracao")
+            .execute(&mut *tx)
+            .await?;
+        if contar_nao_sinteticos(&mut tx, &cpf_busca).await? > 0 {
+            return Err(ErroBanco::BancoNaoSintetico);
+        }
+        // Foto das tabelas que a semente escreve: se o seed sobrescrever linha pré-existente, a escrita é desfeita.
+        for tabela in &tabelas {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE TEMP TABLE snap_{tabela} ON COMMIT DROP AS SELECT * FROM app.{tabela}"
+            )))
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
     sqlx::query(
         "INSERT INTO app.pessoa (id, cpf, cpf_busca, cpf_cifrado, senha_hash)
          VALUES (1, $1, $2, $3, $4) ON CONFLICT DO NOTHING",
@@ -620,16 +745,68 @@ pub async fn executar_seed(
     .bind(valor_legado(1))
     .bind(cpf_busca)
     .bind(cpf_cifrado)
-    .bind(HASH_SENHA_SINTETICO)
+    .bind(hash_senha)
     .execute(&mut *tx)
     .await?;
+    if homologacao {
+        sqlx::query("UPDATE app.pessoa SET senha_hash = $1 WHERE id = 1")
+            .bind(hash_senha)
+            .execute(&mut *tx)
+            .await?;
+    }
     for consulta in include_str!("../seed/sintetico.sql").split(';') {
+        // Na homologação o segredo RLS é do provisionar (compose.yaml): a semente não grava em app.rls_segredo.
+        if homologacao && consulta.contains("app.rls_segredo") {
+            continue;
+        }
         if !consulta.trim().is_empty() {
             sqlx::query(consulta).execute(&mut *tx).await?;
         }
     }
+    if homologacao {
+        if linhas_pre_existentes_alteradas(&mut tx, &tabelas).await? > 0 {
+            return Err(ErroBanco::BancoNaoSintetico);
+        }
+        sqlx::query("RESET ROLE").execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(())
+}
+
+// Tabelas que o próprio sintetico.sql escreve (INSERT INTO app.<tabela>), sem lista à mão. `rls_segredo` fica de fora:
+// a foto não copia segredo para memória; a semente só faz DO NOTHING nele. `pessoa` tem o INSERT no código e o UPDATE
+// da senha, e a guarda dela é a de contar_nao_sinteticos (id e cpf_busca).
+fn tabelas_da_semente() -> Vec<&'static str> {
+    let mut tabelas: Vec<&'static str> = include_str!("../seed/sintetico.sql")
+        .split("INSERT INTO app.")
+        .skip(1)
+        .filter_map(|trecho| {
+            trecho
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .next()
+        })
+        .filter(|tabela| *tabela != "rls_segredo")
+        .collect();
+    tabelas.sort_unstable();
+    tabelas.dedup();
+    tabelas
+}
+
+// Linhas que já existiam na foto e mudaram ou sumiram. Compara a linha inteira como texto (serve a qualquer tipo).
+async fn linhas_pre_existentes_alteradas(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tabelas: &[&str],
+) -> Result<i64, ErroBanco> {
+    let mut alteradas = 0;
+    for tabela in tabelas {
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM (SELECT t::text FROM snap_{tabela} AS t EXCEPT ALL SELECT t::text FROM app.{tabela} AS t) AS d"
+        )))
+        .fetch_one(&mut **tx)
+        .await?;
+        alteradas += total;
+    }
+    Ok(alteradas)
 }
 
 #[cfg(test)]
@@ -752,5 +929,154 @@ mod tests {
         assert!(!url_tem_parametro_hostaddr(
             "postgres://u@127.0.0.1:5432/phati_teste?sslmode=disable"
         ));
+    }
+
+    // Ambiente da pilha de homologação: `valor` simula as variáveis; nenhum teste conecta.
+    fn ambiente_pilha<'a>(pares: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |nome| {
+            pares
+                .iter()
+                .find(|(chave, _)| *chave == nome)
+                .map(|(_, valor)| (*valor).to_owned())
+                .or_else(|| (nome == "PHATI_BANCO_DONO_USUARIO").then(|| "dono".to_owned()))
+        }
+    }
+
+    #[test]
+    fn homologacao_feliz_conecta_no_host_e_banco_da_pilha() {
+        let pares = [("PHATI_BANCO_HOST", "banco"), ("PHATI_BANCO_NOME", "phati")];
+        let opcoes = opcoes_de_homologacao(Some("sinteticos"), ambiente_pilha(&pares)).unwrap();
+        assert_eq!(opcoes.get_host(), "banco");
+        assert_eq!(opcoes.get_database(), Some("phati"));
+    }
+
+    #[test]
+    fn homologacao_sem_variaveis_usa_padrao_da_pilha() {
+        let opcoes = opcoes_de_homologacao(Some("sinteticos"), ambiente_pilha(&[])).unwrap();
+        assert_eq!(opcoes.get_host(), "banco");
+        assert_eq!(opcoes.get_database(), Some("phati"));
+    }
+
+    #[test]
+    fn homologacao_recusa_dados_ausentes_ou_reais() {
+        for dados in [None, Some("reais"), Some("")] {
+            assert!(
+                matches!(
+                    opcoes_de_homologacao(dados, ambiente_pilha(&[])),
+                    Err(ErroBanco::AmbienteSinteticoAusente)
+                ),
+                "dados {dados:?} deveriam ser recusados"
+            );
+        }
+    }
+
+    #[test]
+    fn homologacao_recusa_host_fora_da_pilha() {
+        for host in ["127.0.0.1", "exemplo.com", "banco.exemplo.com", "Banco", ""] {
+            let pares = [("PHATI_BANCO_HOST", host), ("PHATI_BANCO_NOME", "phati")];
+            assert!(
+                matches!(
+                    opcoes_de_homologacao(Some("sinteticos"), ambiente_pilha(&pares)),
+                    Err(ErroBanco::UrlNaoSintetica)
+                ),
+                "host {host:?} deveria ser recusado"
+            );
+        }
+    }
+
+    #[test]
+    fn homologacao_recusa_banco_fora_da_pilha() {
+        for banco in ["producao", "phati_teste", "phati2", ""] {
+            let pares = [("PHATI_BANCO_HOST", "banco"), ("PHATI_BANCO_NOME", banco)];
+            assert!(
+                matches!(
+                    opcoes_de_homologacao(Some("sinteticos"), ambiente_pilha(&pares)),
+                    Err(ErroBanco::UrlNaoSintetica)
+                ),
+                "banco {banco:?} deveria ser recusado"
+            );
+        }
+    }
+
+    #[test]
+    fn homologacao_recusa_pghostaddr_presente() {
+        for hostaddr in ["10.0.0.5", "127.0.0.1"] {
+            let pares = [("PGHOSTADDR", hostaddr)];
+            assert!(
+                matches!(
+                    opcoes_de_homologacao(Some("sinteticos"), ambiente_pilha(&pares)),
+                    Err(ErroBanco::UrlNaoSintetica)
+                ),
+                "PGHOSTADDR {hostaddr} deveria ser recusado"
+            );
+        }
+    }
+
+    #[test]
+    fn homologacao_aceita_pghostaddr_vazio() {
+        let pares = [("PGHOSTADDR", "  ")];
+        assert!(opcoes_de_homologacao(Some("sinteticos"), ambiente_pilha(&pares)).is_ok());
+    }
+
+    #[test]
+    fn senha_semente_feliz_grava_hash_que_valida_a_senha() {
+        use argon2::{PasswordHash, PasswordVerifier};
+        let pares = [("PHATI_SEED_SENHA", "senha-da-semente-2026")];
+        let hash = hash_senha_de_homologacao(ambiente_pilha(&pares)).unwrap();
+        let hash = PasswordHash::new(&hash).unwrap();
+        assert!(
+            argon2::Argon2::default()
+                .verify_password(b"senha-da-semente-2026", &hash)
+                .is_ok()
+        );
+        assert!(
+            argon2::Argon2::default()
+                .verify_password(b"outra-senha-longa", &hash)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn senha_semente_recusa_ausente_vazia_ou_curta() {
+        let casos: [Vec<(&str, &str)>; 4] = [
+            vec![],
+            vec![("PHATI_SEED_SENHA", "")],
+            vec![("PHATI_SEED_SENHA", "                ")],
+            vec![("PHATI_SEED_SENHA", "curta-demais-15")],
+        ];
+        for pares in casos {
+            assert!(
+                matches!(
+                    hash_senha_de_homologacao(ambiente_pilha(&pares)),
+                    Err(ErroBanco::SenhaSementeInvalida)
+                ),
+                "pares {pares:?} deveriam ser recusados"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn executar_seed_homologacao_sem_dados_sinteticos_recusa_antes_de_conectar() {
+        let erro = executar_seed(Some(AMBIENTE_HOMOLOGACAO), Some("reais"), None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(erro, ErroBanco::AmbienteSinteticoAusente));
+    }
+
+    #[test]
+    fn ambiente_forjado_nao_entra_no_modo_homologacao() {
+        for ambiente in ["Homologacao", "homologacao ", "producao"] {
+            assert!(
+                matches!(
+                    opcoes_do_seed(
+                        Some(ambiente),
+                        Some("sinteticos"),
+                        Some("postgres://u@127.0.0.1:5432/phati")
+                    ),
+                    Err(ErroBanco::AmbienteSinteticoAusente)
+                ),
+                "ambiente {ambiente:?} deveria ser recusado"
+            );
+        }
     }
 }
