@@ -406,8 +406,8 @@ async fn homologacao_recusa_camada_com_ordem_alterada() {
     assert_eq!(ordem, 9, "a escrita não pode sobrescrever a camada");
 }
 
-// Medição nova e não sintética em valor_atributo (id que a semente não escreve): a contagem por tabela não bate com
-// a de uma semente em tabelas vazias, a recusa vem depois da escrita, e a transação inteira é desfeita.
+// Medição nova e não sintética em valor_atributo (id que a semente não escreve): o conteúdo das tabelas não bate com
+// o de uma semente em tabelas vazias, a recusa vem depois da escrita, e a transação inteira é desfeita.
 #[tokio::test]
 async fn homologacao_recusa_medicao_nova_nao_sintetica_sem_gravar() {
     let banco = banco_descartavel("medicao_nova").await;
@@ -549,4 +549,85 @@ async fn homologacao_com_lock_preso_recusa_por_lock_timeout_sem_gravar() {
         hash, HASH_DO_MODO_TESTE,
         "a senha não pode mudar com a semente recusada"
     );
+}
+
+// Nome de camada trocado com a ordem igual à do sintético: o DO UPDATE do sintetico.sql só regrava a ordem, então a
+// linha fica com nome real e a contagem por tabela bate. A comparação de conteúdo recusa sem gravar nada.
+#[tokio::test]
+async fn homologacao_recusa_camada_com_nome_trocado_e_ordem_igual_sem_gravar() {
+    let banco = banco_descartavel("camada_nome").await;
+    let url = banco.url.clone();
+    let url_dono = banco.url_dono();
+    let tarefa = tokio::spawn(async move {
+        let chave = common::chave_teste();
+        let pool_su = banco::conectar(&url).await.unwrap();
+        banco::migrar_com_chave(&pool_su, &chave).await.unwrap();
+        banco::semear(&pool_su, &chave, HASH_DO_MODO_TESTE, false)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE app.camada SET nome = 'Camada Real' WHERE id = 1")
+            .execute(&pool_su)
+            .await
+            .unwrap();
+        let pool_dono = banco::conectar(&url_dono).await.unwrap();
+        let erro = banco::semear(&pool_dono, &chave, HASH_DA_HOMOLOGACAO, true)
+            .await
+            .unwrap_err();
+        let nome: String = sqlx::query_scalar("SELECT nome FROM app.camada WHERE id = 1")
+            .fetch_one(&pool_su)
+            .await
+            .unwrap();
+        let hash = hash_da_pessoa_1(&pool_su).await;
+        pool_dono.close().await;
+        pool_su.close().await;
+        (erro, nome, hash)
+    });
+    let resultado = tarefa.await;
+    banco.descartar().await;
+    let (erro, nome, hash) = resultado_da_tarefa(resultado);
+    assert!(matches!(erro, ErroBanco::BancoNaoSintetico), "erro: {erro}");
+    assert_eq!(nome, "Camada Real", "a recusa não pode gravar a camada");
+    assert_eq!(
+        hash, HASH_DO_MODO_TESTE,
+        "a senha não pode mudar numa recusa"
+    );
+}
+
+// Login falho grava falhas_login e bloqueado_ate em pessoa. Re-semeadura legítima do sintético tem de passar: a
+// semente zera esses campos junto da senha, então a comparação de conteúdo bate com a referência.
+#[tokio::test]
+async fn re_semeadura_passa_com_falhas_de_login_gravadas() {
+    let banco = banco_descartavel("falhas_login").await;
+    let url = banco.url.clone();
+    let url_dono = banco.url_dono();
+    let tarefa = tokio::spawn(async move {
+        let chave = common::chave_teste();
+        let pool_su = banco::conectar(&url).await.unwrap();
+        banco::migrar_com_chave(&pool_su, &chave).await.unwrap();
+        banco::semear(&pool_su, &chave, HASH_DO_MODO_TESTE, false)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE app.pessoa SET falhas_login = 5, bloqueado_ate = now() + interval '1 hour' WHERE id = 1",
+        )
+        .execute(&pool_su)
+        .await
+        .unwrap();
+        let pool_dono = banco::conectar(&url_dono).await.unwrap();
+        let resultado = banco::semear(&pool_dono, &chave, HASH_DA_HOMOLOGACAO, true).await;
+        let falhas: i32 = sqlx::query_scalar("SELECT falhas_login FROM app.pessoa WHERE id = 1")
+            .fetch_one(&pool_su)
+            .await
+            .unwrap();
+        let hash = hash_da_pessoa_1(&pool_su).await;
+        pool_dono.close().await;
+        pool_su.close().await;
+        (resultado, falhas, hash)
+    });
+    let resultado = tarefa.await;
+    banco.descartar().await;
+    let (resultado, falhas, hash) = resultado_da_tarefa(resultado);
+    assert!(resultado.is_ok(), "re-semeadura recusada: {resultado:?}");
+    assert_eq!(falhas, 0, "a semente zera falhas_login");
+    assert_eq!(hash, HASH_DA_HOMOLOGACAO);
 }
