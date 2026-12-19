@@ -708,8 +708,10 @@ async fn contar_nao_sinteticos(
 }
 
 // Escrita da semente numa transação. Na homologação, a transação inteira roda como papel de migração (o dono é
-// NOBYPASSRLS e sob FORCE RLS recusa o INSERT), a guarda roda antes do INSERT e o UPDATE aplica a senha da semente
-// (o ON CONFLICT não troca o hash de uma pessoa que já existe). No modo teste nada disso muda.
+// NOBYPASSRLS e sob FORCE RLS recusa o INSERT). Antes da escrita, a guarda. Depois dela, duas checagens: linha
+// pré-existente alterada, e contagem de `pessoa` mais as tabelas do sintetico.sql igual à de uma semente em tabelas
+// vazias (`contagens_de_referencia`). Só se as duas passarem a semente ajusta as sequências (setval), que não é
+// transacional: por isso ele roda por último. Recusa desfaz a transação sem mexer em sequência.
 pub async fn semear(
     pool: &PgPool,
     chave: &ChaveCpf,
@@ -738,6 +740,46 @@ pub async fn semear(
             .await?;
         }
     }
+    // Modo teste: setval segue no fluxo normal (inalterado). Homologação: setval fica para depois das checagens.
+    escrever_semente(
+        &mut tx,
+        &cpf_busca,
+        &cpf_cifrado,
+        hash_senha,
+        homologacao,
+        !homologacao,
+    )
+    .await?;
+    if homologacao {
+        if linhas_pre_existentes_alteradas(&mut tx, &tabelas).await? > 0 {
+            return Err(ErroBanco::BancoNaoSintetico);
+        }
+        // `pessoa` tem o INSERT no código, então entra na contagem junto das tabelas do sintetico.sql.
+        let mut contadas = tabelas.clone();
+        contadas.push("pessoa");
+        let esperadas =
+            contagens_de_referencia(&mut tx, &contadas, &cpf_busca, &cpf_cifrado, hash_senha)
+                .await?;
+        let reais = contagens_das_tabelas(&mut tx, &contadas).await?;
+        if esperadas != reais {
+            return Err(ErroBanco::BancoNaoSintetico);
+        }
+        ajustar_sequencias(&mut tx).await?;
+        sqlx::query("RESET ROLE").execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+// Os INSERTs e UPDATEs da semente. Na homologação, o segredo RLS fica de fora (é do provisionar, compose.yaml).
+async fn escrever_semente(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    cpf_busca: &str,
+    cpf_cifrado: &[u8],
+    hash_senha: &str,
+    homologacao: bool,
+    com_sequencias: bool,
+) -> Result<(), ErroBanco> {
     sqlx::query(
         "INSERT INTO app.pessoa (id, cpf, cpf_busca, cpf_cifrado, senha_hash)
          VALUES (1, $1, $2, $3, $4) ON CONFLICT DO NOTHING",
@@ -746,31 +788,90 @@ pub async fn semear(
     .bind(cpf_busca)
     .bind(cpf_cifrado)
     .bind(hash_senha)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     if homologacao {
         sqlx::query("UPDATE app.pessoa SET senha_hash = $1 WHERE id = 1")
             .bind(hash_senha)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
     }
-    for consulta in include_str!("../seed/sintetico.sql").split(';') {
-        // Na homologação o segredo RLS é do provisionar (compose.yaml): a semente não grava em app.rls_segredo.
+    for consulta in consultas_da_semente() {
         if homologacao && consulta.contains("app.rls_segredo") {
             continue;
         }
-        if !consulta.trim().is_empty() {
-            sqlx::query(consulta).execute(&mut *tx).await?;
+        if consulta.contains("setval") && !com_sequencias {
+            continue;
         }
+        sqlx::query(consulta).execute(&mut **tx).await?;
     }
-    if homologacao {
-        if linhas_pre_existentes_alteradas(&mut tx, &tabelas).await? > 0 {
-            return Err(ErroBanco::BancoNaoSintetico);
-        }
-        sqlx::query("RESET ROLE").execute(&mut *tx).await?;
-    }
-    tx.commit().await?;
     Ok(())
+}
+
+// setval não é desfeito por ROLLBACK: só a semente sem recusa ajusta as sequências (ver `semear`).
+async fn ajustar_sequencias(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(), ErroBanco> {
+    for consulta in consultas_da_semente().filter(|c| c.contains("setval")) {
+        sqlx::query(consulta).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+fn consultas_da_semente() -> impl Iterator<Item = &'static str> {
+    include_str!("../seed/sintetico.sql")
+        .split(';')
+        .map(str::trim)
+        .filter(|consulta| !consulta.is_empty())
+}
+
+// Contagem de cada tabela depois de uma semente em tabelas vazias. Roda dentro de um SAVEPOINT: as tabelas são
+// esvaziadas, a semente é refeita, conta-se, e o ROLLBACK TO devolve o estado real. TRUNCATE é transacional no
+// Postgres. Não há INSERT de migração nas tabelas da semente (medido: grep em crates/banco/migrations sem resultado).
+async fn contagens_de_referencia(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tabelas: &[&str],
+    cpf_busca: &str,
+    cpf_cifrado: &[u8],
+    hash_senha: &str,
+) -> Result<Vec<i64>, ErroBanco> {
+    sqlx::query("SAVEPOINT referencia_semente")
+        .execute(&mut **tx)
+        .await?;
+    let lista = tabelas
+        .iter()
+        .map(|tabela| format!("app.{tabela}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // Fail-closed: sem o lock em poucos segundos, o TRUNCATE falha e a semente recusa (não espera indefinidamente).
+    sqlx::query("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!("TRUNCATE {lista} CASCADE")))
+        .execute(&mut **tx)
+        .await?;
+    escrever_semente(tx, cpf_busca, cpf_cifrado, hash_senha, true, false).await?;
+    let contagens = contagens_das_tabelas(tx, tabelas).await?;
+    sqlx::query("ROLLBACK TO SAVEPOINT referencia_semente")
+        .execute(&mut **tx)
+        .await?;
+    Ok(contagens)
+}
+
+async fn contagens_das_tabelas(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tabelas: &[&str],
+) -> Result<Vec<i64>, ErroBanco> {
+    let mut contagens = Vec::with_capacity(tabelas.len());
+    for tabela in tabelas {
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM app.{tabela}"
+        )))
+        .fetch_one(&mut **tx)
+        .await?;
+        contagens.push(total);
+    }
+    Ok(contagens)
 }
 
 // Tabelas que o próprio sintetico.sql escreve (INSERT INTO app.<tabela>), sem lista à mão. `rls_segredo` fica de fora:
