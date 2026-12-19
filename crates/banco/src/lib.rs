@@ -864,8 +864,11 @@ async fn conteudos_de_referencia(
 
 // Linhas de cada tabela como JSON texto, ordenadas pelo próprio banco (a referência e a real ficam na mesma ordem).
 // Fora da comparação, colunas que não podem ser iguais entre uma semente e outra: com default que chama função
-// (now(), nextval()) ou de identidade, e as de tipo bytea, que o cpf_cifrado usa com nonce aleatório (cpf.rs).
-// A lista sai do catálogo (pg_attribute, pg_attrdef), não é escrita à mão. Sem colunas comparáveis, recusa.
+// (now(), nextval()), e as de tipo bytea, que o cpf_cifrado usa com nonce aleatório (cpf.rs). A coluna de identidade
+// entra: o sintetico.sql e o INSERT de pessoa dão id explícito em toda tabela da semente com coluna de identidade
+// (medido: 10 tabelas e pessoa), então o id é determinístico e trocar ids entre linhas é divergência. Tabela de identidade que a semente
+// não preenche daria falso positivo na re-semeadura (TRUNCATE sem RESTART IDENTITY); hoje não há (cargo_permissao
+// não tem id). A lista sai do catálogo (pg_attribute, pg_attrdef), não é escrita à mão. Sem colunas comparáveis, recusa.
 async fn conteudos_das_tabelas(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tabelas: &[&str],
@@ -876,7 +879,7 @@ async fn conteudos_das_tabelas(
             "SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum)
              FROM pg_attribute AS a
              WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped
-               AND a.attidentity = '' AND a.atttypid <> 'bytea'::regtype
+               AND a.atttypid <> 'bytea'::regtype
                AND NOT EXISTS (
                    SELECT 1 FROM pg_attrdef AS d
                    WHERE d.adrelid = a.attrelid AND d.adnum = a.attnum

@@ -406,6 +406,57 @@ async fn homologacao_recusa_camada_com_ordem_alterada() {
     assert_eq!(ordem, 9, "a escrita não pode sobrescrever a camada");
 }
 
+// Ids trocados entre duas concessões da semente (1 e 2), com o conteúdo de cada uma preservado: concessão tem ON CONFLICT
+// DO NOTHING, então a semente não corrige o id. Sem id na comparação, o multiconjunto das linhas bate e a guarda deixava
+// passar; com a identidade comparada, a recusa vem antes da escrita e a troca fica como estava.
+#[tokio::test]
+async fn homologacao_recusa_ids_de_concessao_trocados_sem_gravar() {
+    let banco = banco_descartavel("concessao_ids_trocados").await;
+    let url = banco.url.clone();
+    let url_dono = banco.url_dono();
+    let tarefa = tokio::spawn(async move {
+        let chave = common::chave_teste();
+        let pool_su = banco::conectar(&url).await.unwrap();
+        banco::migrar_com_chave(&pool_su, &chave).await.unwrap();
+        banco::semear(&pool_su, &chave, HASH_DO_MODO_TESTE, false)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE app.concessao SET id = id + 100 WHERE id IN (1, 2)")
+            .execute(&pool_su)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE app.concessao SET id = 3 - (id - 100) WHERE id IN (101, 102)")
+            .execute(&pool_su)
+            .await
+            .unwrap();
+        let pool_dono = banco::conectar(&url_dono).await.unwrap();
+        let erro = banco::semear(&pool_dono, &chave, HASH_DA_HOMOLOGACAO, true)
+            .await
+            .unwrap_err();
+        let fazenda_do_id_1: i64 =
+            sqlx::query_scalar("SELECT fazenda_id FROM app.concessao WHERE id = 1")
+                .fetch_one(&pool_su)
+                .await
+                .unwrap();
+        let senha = hash_da_pessoa_1(&pool_su).await;
+        pool_dono.close().await;
+        pool_su.close().await;
+        (erro, fazenda_do_id_1, senha)
+    });
+    let resultado = tarefa.await;
+    banco.descartar().await;
+    let (erro, fazenda_do_id_1, senha) = resultado_da_tarefa(resultado);
+    assert!(matches!(erro, ErroBanco::BancoNaoSintetico), "erro: {erro}");
+    assert_eq!(
+        fazenda_do_id_1, 2,
+        "a troca de ids não pode ser desfeita nem aceita"
+    );
+    assert_eq!(
+        senha, HASH_DO_MODO_TESTE,
+        "a recusa não pode gravar a senha da homologação"
+    );
+}
+
 // Medição nova e não sintética em valor_atributo (id que a semente não escreve): o conteúdo das tabelas não bate com
 // o de uma semente em tabelas vazias, a recusa vem depois da escrita, e a transação inteira é desfeita.
 #[tokio::test]
