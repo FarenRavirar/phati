@@ -121,7 +121,7 @@ services:
       migracao: {condition: service_completed_successfully}
 
   # Semente sintética da homologação (spec 020 T5.5): one-shot fora do `up` (profile `semente`). Só este serviço define
-  # PHATI_AMBIENTE=homologacao; o app, a migração e o `up` não. Roda: `docker compose ... run --rm semente`.
+  # PHATI_AMBIENTE=homologacao; o app, a migração e o `up` não. Roda: `docker compose ... run --build --rm semente`.
   semente:
     build:
       context: ../..
@@ -139,9 +139,10 @@ services:
       PHATI_SEED_SENHA: ${PHATI_SEED_SENHA-}
     command: ["banco", "seed"]
     profiles: ["semente"]
+    # Só o banco: a pilha já foi migrada e provisionada pelo deploy. Depender de migracao/provisionar faria o
+    # `run` escrever (DDL e RLS) antes da guarda da semente. A guarda roda antes de qualquer escrita.
     depends_on:
       banco: {condition: service_healthy}
-      provisionar: {condition: service_completed_successfully}
 
   # Molde do app Rust: bind 0.0.0.0 no contêiner (o nginx alcança pelo nome do serviço), banco via PgBouncer, ponte wasm
   # do mapa em disco. As duas cores sobem juntas na implantação (compose.implantacao.yaml zera o profile do verde).

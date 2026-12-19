@@ -721,12 +721,21 @@ pub async fn semear(
     let cpf_busca = chave.busca(&cpf);
     let cpf_cifrado = chave.cifrar(&cpf)?;
     let mut tx = pool.begin().await?;
+    let tabelas = tabelas_da_semente();
     if homologacao {
         sqlx::query("SET LOCAL ROLE phati_migracao")
             .execute(&mut *tx)
             .await?;
         if contar_nao_sinteticos(&mut tx, &cpf_busca).await? > 0 {
             return Err(ErroBanco::BancoNaoSintetico);
+        }
+        // Foto das tabelas que a semente escreve: se o seed sobrescrever linha pré-existente, a escrita é desfeita.
+        for tabela in &tabelas {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE TEMP TABLE snap_{tabela} ON COMMIT DROP AS SELECT * FROM app.{tabela}"
+            )))
+            .execute(&mut *tx)
+            .await?;
         }
     }
     sqlx::query(
@@ -746,15 +755,58 @@ pub async fn semear(
             .await?;
     }
     for consulta in include_str!("../seed/sintetico.sql").split(';') {
+        // Na homologação o segredo RLS é do provisionar (compose.yaml): a semente não grava em app.rls_segredo.
+        if homologacao && consulta.contains("app.rls_segredo") {
+            continue;
+        }
         if !consulta.trim().is_empty() {
             sqlx::query(consulta).execute(&mut *tx).await?;
         }
     }
     if homologacao {
+        if linhas_pre_existentes_alteradas(&mut tx, &tabelas).await? > 0 {
+            return Err(ErroBanco::BancoNaoSintetico);
+        }
         sqlx::query("RESET ROLE").execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(())
+}
+
+// Tabelas que o próprio sintetico.sql escreve (INSERT INTO app.<tabela>), sem lista à mão. `rls_segredo` fica de fora:
+// a foto não copia segredo para memória; a semente só faz DO NOTHING nele. `pessoa` tem o INSERT no código e o UPDATE
+// da senha, e a guarda dela é a de contar_nao_sinteticos (id e cpf_busca).
+fn tabelas_da_semente() -> Vec<&'static str> {
+    let mut tabelas: Vec<&'static str> = include_str!("../seed/sintetico.sql")
+        .split("INSERT INTO app.")
+        .skip(1)
+        .filter_map(|trecho| {
+            trecho
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .next()
+        })
+        .filter(|tabela| *tabela != "rls_segredo")
+        .collect();
+    tabelas.sort_unstable();
+    tabelas.dedup();
+    tabelas
+}
+
+// Linhas que já existiam na foto e mudaram ou sumiram. Compara a linha inteira como texto (serve a qualquer tipo).
+async fn linhas_pre_existentes_alteradas(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tabelas: &[&str],
+) -> Result<i64, ErroBanco> {
+    let mut alteradas = 0;
+    for tabela in tabelas {
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM (SELECT t::text FROM snap_{tabela} AS t EXCEPT ALL SELECT t::text FROM app.{tabela} AS t) AS d"
+        )))
+        .fetch_one(&mut **tx)
+        .await?;
+        alteradas += total;
+    }
+    Ok(alteradas)
 }
 
 #[cfg(test)]

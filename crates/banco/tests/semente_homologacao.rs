@@ -115,13 +115,20 @@ async fn homologacao_como_dono_passa_em_banco_vazio_e_grava_a_senha_da_semente()
             .await
             .unwrap();
         let hash = hash_da_pessoa_1(&pool_su).await;
+        // A semente não grava o segredo RLS: quem grava é o provisionar do compose.
+        let segredos = contagem(&pool_su, "SELECT count(*) FROM app.rls_segredo").await;
         pool_dono.close().await;
         pool_su.close().await;
-        hash
+        (hash, segredos)
     });
     let resultado = tarefa.await;
     banco.descartar().await;
-    assert_eq!(resultado_da_tarefa(resultado), HASH_DA_HOMOLOGACAO);
+    let (hash, segredos) = resultado_da_tarefa(resultado);
+    assert_eq!(hash, HASH_DA_HOMOLOGACAO);
+    assert_eq!(
+        segredos, 0,
+        "semente de homologação não pode gravar app.rls_segredo"
+    );
 }
 
 #[tokio::test]
@@ -315,4 +322,86 @@ async fn homologacao_recusa_pessoa_sintetica_com_cpf_busca_nulo() {
         matches!(escrita, ErroBanco::BancoNaoSintetico),
         "escrita: {escrita}"
     );
+}
+
+// Sobrescrita de linha sintética por dado de outra origem: a semente (DO UPDATE) reescreveria o método do valor.
+// A foto das tabelas da semente pega a mudança e a escrita inteira é desfeita.
+#[tokio::test]
+async fn homologacao_recusa_sobrescrita_de_valor_atributo_sem_escrever() {
+    let banco = banco_descartavel("sobrescrita_valor").await;
+    let url = banco.url.clone();
+    let url_dono = banco.url_dono();
+    let tarefa = tokio::spawn(async move {
+        let chave = common::chave_teste();
+        let pool_su = banco::conectar(&url).await.unwrap();
+        banco::migrar_com_chave(&pool_su, &chave).await.unwrap();
+        banco::semear(&pool_su, &chave, HASH_DO_MODO_TESTE, false)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE app.valor_atributo SET metodo = 'digitacao_real' WHERE id = 1")
+            .execute(&pool_su)
+            .await
+            .unwrap();
+        let pool_dono = banco::conectar(&url_dono).await.unwrap();
+        let erro = banco::semear(&pool_dono, &chave, HASH_DA_HOMOLOGACAO, true)
+            .await
+            .unwrap_err();
+        let metodo: String =
+            sqlx::query_scalar("SELECT metodo FROM app.valor_atributo WHERE id = 1")
+                .fetch_one(&pool_su)
+                .await
+                .unwrap();
+        let hash = hash_da_pessoa_1(&pool_su).await;
+        pool_dono.close().await;
+        pool_su.close().await;
+        (erro, metodo, hash)
+    });
+    let resultado = tarefa.await;
+    banco.descartar().await;
+    let (erro, metodo, hash) = resultado_da_tarefa(resultado);
+    assert!(matches!(erro, ErroBanco::BancoNaoSintetico), "erro: {erro}");
+    assert_eq!(
+        metodo, "digitacao_real",
+        "a escrita não pode sobrescrever o valor"
+    );
+    assert_eq!(
+        hash, HASH_DO_MODO_TESTE,
+        "a senha não pode mudar numa recusa"
+    );
+}
+
+// Mesmo caso em outra tabela da semente: a camada tem a ordem reescrita pelo DO UPDATE do sintetico.sql.
+#[tokio::test]
+async fn homologacao_recusa_camada_com_ordem_alterada() {
+    let banco = banco_descartavel("camada_ordem").await;
+    let url = banco.url.clone();
+    let url_dono = banco.url_dono();
+    let tarefa = tokio::spawn(async move {
+        let chave = common::chave_teste();
+        let pool_su = banco::conectar(&url).await.unwrap();
+        banco::migrar_com_chave(&pool_su, &chave).await.unwrap();
+        banco::semear(&pool_su, &chave, HASH_DO_MODO_TESTE, false)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE app.camada SET ordem = 9 WHERE id = 1")
+            .execute(&pool_su)
+            .await
+            .unwrap();
+        let pool_dono = banco::conectar(&url_dono).await.unwrap();
+        let erro = banco::semear(&pool_dono, &chave, HASH_DA_HOMOLOGACAO, true)
+            .await
+            .unwrap_err();
+        let ordem: i32 = sqlx::query_scalar("SELECT ordem FROM app.camada WHERE id = 1")
+            .fetch_one(&pool_su)
+            .await
+            .unwrap();
+        pool_dono.close().await;
+        pool_su.close().await;
+        (erro, ordem)
+    });
+    let resultado = tarefa.await;
+    banco.descartar().await;
+    let (erro, ordem) = resultado_da_tarefa(resultado);
+    assert!(matches!(erro, ErroBanco::BancoNaoSintetico), "erro: {erro}");
+    assert_eq!(ordem, 9, "a escrita não pode sobrescrever a camada");
 }

@@ -213,6 +213,7 @@ test('serviço semente da homologação: one-shot por profile, fora do up, únic
   assert.equal(cfg.status, 0, cfg.stderr);
   const servicosCfg = JSON.parse(cfg.stdout).services;
   assert.deepEqual(servicosCfg.semente.profiles, ['semente']);
+  assert.deepEqual(Object.keys(servicosCfg.semente.depends_on ?? {}), ['banco'], 'semente não pode depender de migracao/provisionar: escreveriam antes da guarda');
   assert.equal(servicosCfg.semente.environment.PHATI_AMBIENTE, 'homologacao');
   assert.equal(servicosCfg.semente.environment.PHATI_DADOS, 'sinteticos');
   for (const [nome, servico] of Object.entries(servicosCfg)) {
