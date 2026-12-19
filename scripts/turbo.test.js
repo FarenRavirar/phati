@@ -1993,6 +1993,62 @@ test('afetados: configs do runner usam o teste que as valida', () => {
   }
 });
 
+const BASE_IMPLANTACAO = {
+  'scripts/implantar.sh': '#!/usr/bin/env bash\n',
+  'scripts/implantacao.test.js': '// base\n',
+  'scripts/banco-ativo-destino.test.js': '// base\n',
+  'scripts/implantar-comando-forcado.test.js': '// base\n',
+  'scripts/estado-implantacao.sh': '#!/usr/bin/env bash\n',
+  'scripts/estado-implantacao.test.js': '// base\n',
+  'scripts/infra-rust.test.js': '// base\n',
+  'scripts/nginx-rust.test.js': '// base\n',
+  'scripts/revisao-pr-workflow.test.js': '// base\n',
+};
+
+test('afetados: estado-implantacao.sh vai ao próprio teste; scripts e infra da pilha Rust acionam os testes certos', () => {
+  const casos = [
+    { arq: 'scripts/estado-implantacao.sh', esperado: /^node: scripts\/estado-implantacao\.test\.js$/m },
+    { arq: 'scripts/implantar.sh', esperado: /^node: scripts\/banco-ativo-destino\.test\.js scripts\/implantacao\.test\.js scripts\/implantar-comando-forcado\.test\.js$/m },
+    { arq: 'infra/rust/compose.yaml', esperado: /^node: scripts\/implantacao\.test\.js scripts\/infra-rust\.test\.js$/m },
+    { arq: 'infra/rust/nginx/default.conf', esperado: /^node: scripts\/implantacao\.test\.js scripts\/infra-rust\.test\.js scripts\/nginx-rust\.test\.js$/m },
+    { arq: '.github/workflows/implantar-rust.yml', esperado: /^node: scripts\/implantacao\.test\.js$/m },
+    { arq: '.github/workflows/pr-code-review.yml', esperado: /^node: scripts\/revisao-pr-workflow\.test\.js$/m },
+  ];
+  for (const { arq, esperado } of casos) {
+    const pasta = repoAfetados(BASE_IMPLANTACAO, { [arq]: 'mudou\n' });
+    try {
+      const r = planoAfetados(pasta);
+      assert.equal(r.status, 0, `${arq}: ${r.stderr}`);
+      assert.match(r.stdout, esperado, `${arq}:\n${r.stdout}`);
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
+});
+
+test('afetados: script/infra/workflow novo sem o teste obrigatório recusa (exit 2)', () => {
+  const casos = [
+    { base: { 'scripts/implantar.sh': '#!/usr/bin/env bash\n' }, arq: 'scripts/implantar.sh', falta: 'scripts/implantacao.test.js' },
+    { base: { 'scripts/implantar.sh': '#!/usr/bin/env bash\n', 'scripts/implantacao.test.js': '// base\n', 'scripts/implantar-comando-forcado.test.js': '// base\n' }, arq: 'scripts/implantar.sh', falta: 'scripts/banco-ativo-destino.test.js' },
+    { base: { 'scripts/estado-implantacao.sh': '#!/usr/bin/env bash\n' }, arq: 'scripts/estado-implantacao.sh', falta: 'scripts/estado-implantacao.test.js' },
+    { base: { 'scripts/implantacao.test.js': '// base\n' }, arq: 'infra/rust/compose.yaml', falta: 'scripts/infra-rust.test.js' },
+    { base: { 'scripts/infra-rust.test.js': '// base\n' }, arq: 'infra/rust/compose.yaml', falta: 'scripts/implantacao.test.js' },
+    { base: { 'scripts/implantacao.test.js': '// base\n' }, arq: 'infra/rust/nginx/default.conf', falta: 'scripts/nginx-rust.test.js' },
+    { base: {}, arq: '.github/workflows/implantar-rust.yml', falta: 'scripts/implantacao.test.js' },
+    { base: {}, arq: '.github/workflows/pr-code-review.yml', falta: 'scripts/revisao-pr-workflow.test.js' },
+  ];
+  for (const { base, arq, falta } of casos) {
+    const pasta = repoAfetados(base, { [arq]: 'mudou\n' });
+    try {
+      const r = planoAfetados(pasta);
+      assert.equal(r.status, 2, `${arq} sem ${falta}: ${r.stdout}`);
+      assert.match(r.stderr, new RegExp(`sem par ou mapa para: .*${arq.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
+});
+
 // Revisão (spec 019): a config do cargo (.cargo/audit.toml, .cargo/config) muda o que o cargo check e o clippy leem, então entra nos inputs de tipos.
 test('tipos tem .cargo/** nos inputs (a config do cargo muda o resultado do cargo check)', () => {
   const inputs = [].concat(turbo.tasks.tipos.inputs);
@@ -2154,6 +2210,8 @@ test('runner Rust de navegador: criação prepara banco/web/wasm, sobe a pilha, 
     assert.ok(linhas.includes('cargo build --locked -p ponte_mapa --target wasm32-unknown-unknown'), linhas.join(' | '));
     assert.ok(linhas.some((l) => l.startsWith('wasm-bindgen target/wasm32-unknown-unknown/debug/ponte_mapa.wasm --target web')), linhas.join(' | '));
     assert.ok(linhas.some((l) => l.startsWith('docker compose -p phati020-rust') && l.includes(' up -d')), linhas.join(' | '));
+    const composeDev = path.join(RAIZ, 'infra', 'rust', 'compose.dev.yaml');
+    assert.ok(linhas.some((l) => l.startsWith('docker compose -p phati020-rust') && l.includes(`-f ${composeDev}`)), `runner não usa compose.dev.yaml: ${linhas.join(' | ')}`);
     assert.ok(linhas.some((l) => l.includes(' exec ') && l.endsWith(' app target/debug/banco seed')), linhas.join(' | '));
     assert.ok(linhas.some((l) => l.startsWith('npx playwright test navegador/rust-mapa.spec.js') && l.includes('url=http://localhost:30001') && l.includes('alvo=1')), linhas.join(' | '));
     assert.ok(linhas.some((l) => l.startsWith('docker compose -p phati020-rust') && l.includes(' down ')), `limpeza ausente: ${linhas.join(' | ')}`);

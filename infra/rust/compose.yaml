@@ -1,72 +1,182 @@
+# Pilha Rust de produção/homologação (spec 019 R9; spec 020 T5.1). Diferente da Django: app Rust (axum + Leptos),
+# banco PostGIS novo, um único PgBouncer em `transaction` (T0.2) e o túnel Cloudflare como única entrada. Nenhum serviço
+# publica porta no host. `docker compose config` passa sem segredo: tudo usa `${VAR:-padrao}`; os valores reais vêm do
+# `.env` da VM (fora do repositório), como na pilha Django. O `compose.implantacao.yaml` soma o que a implantação exige
+# (blue-green, restart, sub-rede fixa, destino do nginx).
+networks:
+  default:
+    ipam:
+      config:
+        # Sub-rede própria, diferente da pilha Django (172.29.250.0/24) para os dois projetos coexistirem na VM.
+        - subnet: 172.29.251.0/24
 services:
+  # Banco PostGIS novo: mesma imagem da pilha Django (PostgreSQL 18 + PostGIS, servidor/banco/Dockerfile), instância nova.
   banco:
-    image: phati-banco_novo:latest
+    build: ../../servidor/banco
     environment:
-      POSTGRES_PASSWORD: ${PHATI_BANCO_SUPER_SENHA:?}
-      PHATI_BANCO_NOME: phati_teste
-      PHATI_BANCO_DONO_USUARIO: dono
-      PHATI_BANCO_DONO_SENHA: ${PHATI_BANCO_DONO_SENHA:?}
-      PHATI_BANCO_APP_USUARIO: app
-      PHATI_BANCO_APP_SENHA: ${PHATI_BANCO_APP_SENHA:?}
-      PHATI_BANCO_REPLICADOR_SENHA: ${PHATI_BANCO_REPLICADOR_SENHA:?}
+      POSTGRES_PASSWORD: ${PHATI_BANCO_SUPER_SENHA:-}
+      PHATI_BANCO_NOME: ${PHATI_BANCO_NOME:-phati}
+      PHATI_BANCO_DONO_USUARIO: ${PHATI_BANCO_DONO_USUARIO:-dono}
+      PHATI_BANCO_DONO_SENHA: ${PHATI_BANCO_DONO_SENHA:-}
+      PHATI_BANCO_APP_USUARIO: ${PHATI_BANCO_APP_USUARIO:-app}
+      PHATI_BANCO_APP_SENHA: ${PHATI_BANCO_APP_SENHA:-}
+      PHATI_BANCO_REPLICADOR_SENHA: ${PHATI_BANCO_REPLICADOR_SENHA:-}
     volumes:
-      - /var/lib/postgresql
+      - dados_banco:/var/lib/postgresql
       - ../../servidor/banco/papeis.sql:/papeis.sql:ro
       - ../../servidor/banco/inicializar-papeis.sh:/docker-entrypoint-initdb.d/inicializar-papeis.sh:ro
-    ports:
-      - "127.0.0.1:55499:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d phati_teste"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-  migracao:
-    image: rust:1.100-bookworm
-    working_dir: /workspace
-    volumes:
-      - ../..:/workspace
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d $$PHATI_BANCO_NOME"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Verificador SCRAM do papel `app` (uma vez), como o `pgb_auth` da Django: grava `/cfg/userlist.txt`.
+  pgb_auth:
+    build: ../../servidor/pgbouncer
+    command: ["auth"]
     environment:
-      DATABASE_URL: postgres://dono@banco:5432/phati_teste
-      PGPASSWORD: ${PHATI_BANCO_DONO_SENHA:?}
-      PHATI_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:55499/phati_teste
-      PHATI_BANCO_NOME: phati_teste
-      PHATI_BANCO_HOST: banco
-      PHATI_BANCO_DONO_USUARIO: dono
-      PHATI_BANCO_DONO_SENHA: ${PHATI_BANCO_DONO_SENHA:?}
-      PHATI_CHAVE_CPF: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-      PHATI_SEGREDO_RLS: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-    command: target/debug/banco migrar
+      PGHOST: banco
+      PGUSER: postgres
+      PGPASSWORD: ${PHATI_BANCO_SUPER_SENHA:-}
+      PHATI_BANCO_APP_USUARIO: ${PHATI_BANCO_APP_USUARIO:-app}
+    volumes:
+      - pgb_cfg:/cfg
     depends_on:
       banco: {condition: service_healthy}
-  provisionar:
-    image: phati-banco_novo:latest
+
+  # Um único PgBouncer na frente do banco novo (T0.2): pool_mode=transaction, prepared statements e o modelo da pilha.
+  pgbouncer:
+    build: ../../servidor/pgbouncer
     environment:
-      PGPASSWORD: ${PHATI_BANCO_SUPER_SENHA:?}
+      PGB_INSTANCIA: pgb
+      PGB_MODELO: /etc/pgbouncer/modelo-rust.ini
+      PHATI_BANCO_NOME: ${PHATI_BANCO_NOME:-phati}
+      PHATI_BANCO_DESTINO: banco
+    volumes:
+      - pgb_cfg:/cfg:ro
+      - ./pgbouncer.ini:/etc/pgbouncer/modelo-rust.ini:ro
+    depends_on:
+      banco: {condition: service_healthy}
+      pgb_auth: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "test", "-S", "/tmp/pgb/pgb/.s.PGSQL.6432"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Migração aditiva do banco novo: o binário `banco migrar` roda como papel dono (PHATI_BANCO_DONO_*), por conexão
+  # direta ao `banco` (T0.2), e preenche os CPFs legados. Um one-shot; o deploy espera ele concluir antes do app.
+  migracao:
+    build:
+      context: ../..
+      dockerfile: infra/rust/Dockerfile
+    environment:
+      PHATI_BANCO_HOST: banco
+      PHATI_BANCO_PORTA: "5432"
+      PHATI_BANCO_NOME: ${PHATI_BANCO_NOME:-phati}
+      PHATI_BANCO_DONO_USUARIO: ${PHATI_BANCO_DONO_USUARIO:-dono}
+      PHATI_BANCO_DONO_SENHA: ${PHATI_BANCO_DONO_SENHA:-}
+      PHATI_CHAVE_CPF: ${PHATI_CHAVE_CPF:-}
+    command: ["banco", "migrar"]
+    depends_on:
+      banco: {condition: service_healthy}
+
+  # Provisiona o segredo da RLS no banco novo (a migração deixa `app.rls_segredo` vazio por contrato, ver
+  # crates/banco/tests/migracao.rs). Superusuário e idempotente: grava o `PHATI_SEGREDO_RLS` (base64url) do app se
+  # a linha falta e CONFERE se ela bate com o configurado; se já existe outro segredo (cor ativa ainda o usa), não
+  # sobrescreve e falha o deploy. Segredo vazio/inválido falha no CHECK de 32 bytes. Sem isso `app.contexto_valido()`
+  # e `app.identidade_valida()` recusam e o login vira 503. O deploy roda este one-shot depois da migração, antes
+  # de liberar as duas cores.
+  provisionar:
+    build: ../../servidor/banco
+    environment:
+      PGPASSWORD: ${PHATI_BANCO_SUPER_SENHA:-}
+      PHATI_BANCO_NOME: ${PHATI_BANCO_NOME:-phati}
+      PHATI_SEGREDO_RLS: ${PHATI_SEGREDO_RLS:-}
     command:
       - sh
       - -c
-      - >-
-        psql -h banco -U postgres -d phati_teste -c
-        "INSERT INTO app.rls_segredo (id, segredo) VALUES (true, decode('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', 'base64'))
-        ON CONFLICT (id) DO UPDATE SET segredo = EXCLUDED.segredo"
+      - |
+        psql -v ON_ERROR_STOP=1 -h banco -U postgres -d "$$PHATI_BANCO_NOME" <<'SQL'
+        \getenv segredo PHATI_SEGREDO_RLS
+        SELECT :'segredo' = translate(encode(decode(replace(replace(:'segredo', '-', '+'), '_', '/'), 'base64'), 'base64'), '+/', '-_') AS canonico \gset
+        \if :canonico
+        \else
+        \echo 'ERRO: PHATI_SEGREDO_RLS fora da forma base64url canonica de 32 bytes (com padding =)'
+        DO 'BEGIN RAISE EXCEPTION ''PHATI_SEGREDO_RLS fora da forma base64url canonica''; END';
+        \endif
+        INSERT INTO app.rls_segredo (id, segredo)
+        VALUES (true, decode(replace(replace(:'segredo', '-', '+'), '_', '/'), 'base64'))
+        ON CONFLICT (id) DO NOTHING;
+        SELECT (SELECT segredo FROM app.rls_segredo WHERE id)
+          IS NOT DISTINCT FROM decode(replace(replace(:'segredo', '-', '+'), '_', '/'), 'base64') AS rls_ok \gset
+        \if :rls_ok
+        \else
+        \echo 'ERRO: app.rls_segredo difere do PHATI_SEGREDO_RLS configurado; nao sobrescrevo o segredo em uso'
+        DO 'BEGIN RAISE EXCEPTION ''rls_segredo divergente: nao sobrescrevo o segredo em uso''; END';
+        \endif
+        SQL
     depends_on:
       migracao: {condition: service_completed_successfully}
-  app:
-    image: rust:1.100-bookworm
-    working_dir: /workspace
-    volumes:
-      - ../..:/workspace
-    network_mode: host
+
+  # Molde do app Rust: bind 0.0.0.0 no contêiner (o nginx alcança pelo nome do serviço), banco via PgBouncer, ponte wasm
+  # do mapa em disco. As duas cores sobem juntas na implantação (compose.implantacao.yaml zera o profile do verde).
+  x-app-rust: &app-rust
+    build:
+      context: ../..
+      dockerfile: infra/rust/Dockerfile
     environment:
-      DATABASE_URL: postgres://app@127.0.0.1:55499/phati_teste
-      PGPASSWORD: ${PHATI_BANCO_APP_SENHA:?}
-      PHATI_PORTA: "30001"
-      PHATI_ORIGEM_PUBLICA: http://localhost:30001
-      PHATI_CHAVE_CPF: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-      PHATI_SEGREDO_RLS: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-      PHATI_PONTE_MAPA_JS: /workspace/target/wasm32-unknown-unknown/debug/ponte_mapa.js
-      PHATI_PONTE_MAPA_WASM: /workspace/target/wasm32-unknown-unknown/debug/ponte_mapa_bg.wasm
-    command: target/debug/web
-    ports: []
+      # Default com `-` (não `:-`): o `:-` vira `usuario:senha@host` falso no verificador de vazamento.
+      DATABASE_URL: postgres://${PHATI_BANCO_APP_USUARIO-app}@pgbouncer:6432/${PHATI_BANCO_NOME:-phati}
+      PGPASSWORD: ${PHATI_BANCO_APP_SENHA:-}
+      PHATI_BIND: 0.0.0.0
+      PHATI_PORTA: "3000"
+      PHATI_ORIGEM_PUBLICA: ${PHATI_ORIGEM_PUBLICA:-https://agrion.artificiorpg.com}
+      PHATI_CONFIAR_PROXY: "1"
+      PHATI_CHAVE_CPF: ${PHATI_CHAVE_CPF:-}
+      PHATI_SEGREDO_RLS: ${PHATI_SEGREDO_RLS:-}
+      PHATI_PONTE_MAPA_JS: /srv/ponte/ponte_mapa.js
+      PHATI_PONTE_MAPA_WASM: /srv/ponte/ponte_mapa_bg.wasm
     depends_on:
+      pgbouncer: {condition: service_healthy}
+      migracao: {condition: service_completed_successfully}
       provisionar: {condition: service_completed_successfully}
+
+  app_azul:
+    <<: *app-rust
+
+  app_verde:
+    <<: *app-rust
+    profiles: ["bluegreen"]
+
+  # nginx da pilha: o único gateway HTTP interno. O destino (`app_azul`/`app_verde`) vem do `alvo.conf` escrito pelo
+  # implantar.sh; o `CF-Connecting-IP` só é confiado da sub-rede do túnel (ver nginx.conf). Mesma imagem/digest da Django.
+  nginx:
+    image: nginx:1.31-alpine@sha256:785835ea65db4bba6f021acc0f3be91b0fef76a53fe41f8588c6698d2aed0606
+    restart: unless-stopped
+    volumes:
+      # Diretório (não arquivo): o git checkout troca o inode do arquivo montado e o nginx deixaria de ver a config nova.
+      # Mesmo padrão da Django (`servidor/compose.yaml`); o `include` padrão lê `conf.d/*.conf` (só o default.conf entra).
+      - ./nginx:/etc/nginx/conf.d:ro
+      - ${PHATI_ALVO_DIR:-./alvo}:/etc/nginx/alvo:ro
+    depends_on:
+      app_azul: {condition: service_started}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/saude || exit 1"]
+      interval: 5s
+      retries: 10
+
+  # Túnel Cloudflare: única entrada, mesma imagem/digest fixados da pilha Django (2026-11-04). Sem porta publicada.
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    command: tunnel --no-autoupdate run
+    restart: unless-stopped
+    environment:
+      TUNNEL_TOKEN: ${PHATI_TUNEL_TOKEN:-}
+    depends_on:
+      nginx: {condition: service_started}
+
+volumes:
+  dados_banco:
+  pgb_cfg:

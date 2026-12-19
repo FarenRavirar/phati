@@ -6,15 +6,30 @@ fn origem_publica() -> String {
     std::env::var("PHATI_ORIGEM_PUBLICA").unwrap_or_else(|_| "http://127.0.0.1:3000".to_owned())
 }
 
-// Porta configurável para o teste subir o binário em porta livre; produção mantém 3000.
-fn endereco_servidor() -> String {
-    endereco_de(std::env::var("PHATI_PORTA").ok().as_deref())
+// Bind configurável (R9): dev/teste mantêm 127.0.0.1 (só a própria máquina); a homologação atrás do nginx
+// usa 0.0.0.0 dentro do contêiner, para o blue-green (app_azul/app_verde) ser alcançado pela rede do compose.
+fn endereco_bind() -> String {
+    endereco_bind_de(std::env::var("PHATI_BIND").ok().as_deref())
 }
 
-fn endereco_de(porta: Option<&str>) -> String {
+// Lógica pura do bind: o teste não muta o ambiente do processo (set_var/remove_var concorrente com outras
+// leituras em threads é comportamento indefinido na edition 2024).
+fn endereco_bind_de(valor: Option<&str>) -> String {
+    valor.unwrap_or("127.0.0.1").to_owned()
+}
+
+// Porta configurável para o teste subir o binário em porta livre; produção mantém 3000.
+fn endereco_servidor() -> String {
+    endereco_de(
+        &endereco_bind(),
+        std::env::var("PHATI_PORTA").ok().as_deref(),
+    )
+}
+
+fn endereco_de(bind: &str, porta: Option<&str>) -> String {
     match porta {
-        Some(porta) => format!("127.0.0.1:{porta}"),
-        None => "127.0.0.1:3000".to_owned(),
+        Some(porta) => format!("{bind}:{porta}"),
+        None => format!("{bind}:3000"),
     }
 }
 
@@ -78,7 +93,7 @@ mod common;
 
 #[cfg(test)]
 mod tests {
-    use super::{app, common, confiar_proxy_de, endereco_de, iniciar, servir};
+    use super::{app, common, confiar_proxy_de, endereco_bind_de, endereco_de, iniciar, servir};
     use axum::http::{Request, StatusCode};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tower::ServiceExt;
@@ -180,7 +195,18 @@ mod tests {
 
     #[test]
     fn endereco_usa_porta_do_ambiente_e_mantem_3000_por_padrao() {
-        assert_eq!(endereco_de(None), "127.0.0.1:3000");
-        assert_eq!(endereco_de(Some("45001")), "127.0.0.1:45001");
+        assert_eq!(endereco_de("127.0.0.1", None), "127.0.0.1:3000");
+        assert_eq!(endereco_de("127.0.0.1", Some("45001")), "127.0.0.1:45001");
+        // Homologação atrás do nginx: bind 0.0.0.0 no contêiner, sem publicar porta no host.
+        assert_eq!(endereco_de("0.0.0.0", None), "0.0.0.0:3000");
+        assert_eq!(endereco_de("0.0.0.0", Some("3000")), "0.0.0.0:3000");
+    }
+
+    #[test]
+    fn endereco_bind_usa_127_0_0_1_quando_ausente_e_le_0_0_0_0() {
+        // Sem a variável: só a própria máquina (padrão seguro de dev/teste).
+        assert_eq!(endereco_bind_de(None), "127.0.0.1");
+        // Homologação atrás do nginx: 0.0.0.0 dentro do contêiner (o nome do serviço no compose alcança).
+        assert_eq!(endereco_bind_de(Some("0.0.0.0")), "0.0.0.0");
     }
 }

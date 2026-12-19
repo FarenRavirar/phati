@@ -23,7 +23,7 @@ jobs:
     # PR de fork não recebe secret: pula antes de qualquer checkout.
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 40
     permissions:
       contents: read
       pull-requests: write
@@ -84,7 +84,7 @@ jobs:
       - name: Revisar PR com DeepSeek
         id: revisar
         if: ${{ steps.chave.outputs.ativa == 'true' }}
-        timeout-minutes: 20
+        timeout-minutes: 30
         env:
           # Credencial e vars entram só neste passo. Sem GH_TOKEN: quem publica é o passo seguinte.
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -108,7 +108,7 @@ jobs:
           Passos:
           1. Leia .github/skills/dsh-code-review/SKILL.md com a ferramenta Read e siga-o como instruções principais. Ignore referências a arquivos e comandos que não existem neste repositório e registre isso no resumo.
           2. Leia o diff filtrado com a ferramenta Read no arquivo ${DIFF_ARQ}. Ele pode trazer a marca "[diff truncado". Nesse caso diga no resumo que a revisão cobriu só parte do diff.
-          3. Inspecione o repositório além do diff quando for preciso (Read, Glob, Grep, git show, git log, git ls-files) para validar contratos de interface, efeitos colaterais e estado compartilhado.
+          3. Inspecione o repositório além do diff quando for preciso (Read, Glob, Grep, git show, git log, git ls-files) para validar contratos de interface, efeitos colaterais e estado compartilhado. Seja econômico em ferramentas: não releia arquivo já lido e escreva review.json assim que tiver a conclusão.
 
           Foco: bugs de corretude, perda ou corrupção de estado, falhas de segurança (XSS, injeção, segredo versionado, controle de acesso) e regressões. Ignore estilo, formatação e nitpicks.
 
@@ -122,13 +122,17 @@ jobs:
           claude -p "$(cat "$RUNNER_TEMP/prompt-revisao.md")" \
             --model "$ANTHROPIC_MODEL" \
             --output-format text \
-            --max-turns 60 \
+            --max-turns 120 \
             --permission-mode default \
             --add-dir "$RUNNER_TEMP" \
             --allowedTools "Read,Glob,Grep,Write,Bash(git show:*),Bash(git log:*),Bash(git ls-files:*)" \
-            --disallowedTools "Edit,NotebookEdit,WebFetch,WebSearch"
-          rc=$?
+            --disallowedTools "Edit,NotebookEdit,WebFetch,WebSearch" \
+            2>&1 | tee "$RUNNER_TEMP/claude-saida.log"
+          rc=${PIPESTATUS[0]}
           echo "claude_rc=$rc"
+          if [[ ! -s "$RUNNER_TEMP/review.json" ]]; then
+            echo "::notice::review.json não foi escrito (claude_rc=$rc)"
+          fi
           exit $rc
 
       - name: Publicar revisão (resumo único e inline)

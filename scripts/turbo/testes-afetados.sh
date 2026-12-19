@@ -217,6 +217,47 @@ while IFS= read -r arq; do
         sem_par+=("$arq")
       fi
       continue ;;
+    # Scripts de implantação: além de implantacao.test.js, banco-ativo-destino.test.js executa implantar/backup/restaurar
+    # e implantar-comando-forcado.test.js executa implantar.
+    scripts/implantar.sh | scripts/backup.sh | scripts/restaurar.sh)
+      codigo=1
+      faltou=0
+      for par in scripts/implantacao.test.js scripts/banco-ativo-destino.test.js scripts/implantar-comando-forcado.test.js; do
+        if [[ -f "$RAIZ/$par" ]]; then js+=("$par"); else faltou=1; fi
+      done
+      if [[ "$faltou" == 1 ]]; then sem_par+=("$arq"); fi
+      continue ;;
+    scripts/smoke-implantacao.sh | scripts/guardar-implantacao.sh)
+      codigo=1
+      if [[ -f "$RAIZ/scripts/implantacao.test.js" ]]; then js+=("scripts/implantacao.test.js"); else sem_par+=("$arq"); fi
+      continue ;;
+    # estado-implantacao.sh tem teste próprio (estado-implantacao.test.js), que o executa.
+    scripts/estado-implantacao.sh)
+      codigo=1
+      if [[ -f "$RAIZ/scripts/estado-implantacao.test.js" ]]; then js+=("scripts/estado-implantacao.test.js"); else sem_par+=("$arq"); fi
+      continue ;;
+    # Infra da pilha Rust (spec 020 T5.1): o compose/pilha/exemplo são cobertos pelo teste estático e pelo teste de
+    # implantação (a pilha.conf é lida pelos scripts); o nginx.conf tem o teste próprio.
+    infra/rust/*)
+      codigo=1
+      faltou=0
+      if [[ -f "$RAIZ/scripts/infra-rust.test.js" ]]; then js+=("scripts/infra-rust.test.js"); else faltou=1; fi
+      if [[ -f "$RAIZ/scripts/implantacao.test.js" ]]; then js+=("scripts/implantacao.test.js"); else faltou=1; fi
+      if [[ "$arq" == infra/rust/nginx/* ]]; then
+        if [[ -f "$RAIZ/scripts/nginx-rust.test.js" ]]; then js+=("scripts/nginx-rust.test.js"); else faltou=1; fi
+      fi
+      if [[ "$faltou" == 1 ]]; then sem_par+=("$arq"); fi
+      continue ;;
+    # Workflow de deploy da pilha Rust: o texto é conferido pelo teste de implantação (como o implantar.yml).
+    .github/workflows/implantar-rust.yml)
+      codigo=1
+      if [[ -f "$RAIZ/scripts/implantacao.test.js" ]]; then js+=("scripts/implantacao.test.js"); else sem_par+=("$arq"); fi
+      continue ;;
+    # Workflow da revisão automática de PR: teto de turnos/timeout e log conferidos pelo teste próprio.
+    .github/workflows/pr-code-review.yml)
+      codigo=1
+      if [[ -f "$RAIZ/scripts/revisao-pr-workflow.test.js" ]]; then js+=("scripts/revisao-pr-workflow.test.js"); else sem_par+=("$arq"); fi
+      continue ;;
     *)
       # Template, CSS e outros arquivos de tela não têm grafo que o Playwright enxergue: recusa.
       codigo=1
