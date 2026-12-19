@@ -28,19 +28,26 @@ if (soGoogle) proveSozinha = 'fundo-google.spec.js';
 else if (soDesligado) proveSozinha = 'mapa-desligado.spec.js';
 else if (soAnexosDesligados) proveSozinha = 'anexos_desligado.spec.js';
 
+// Specs Rust: dependem da pilha Wasm/Rust e não do Django. Ficam fora da rodada Django e entram só quando o runner Rust
+// define PHATI_ALVO_RUST=1 (scripts/turbo/testes-navegador-rust.sh); a partição comum do CI também usa esta config.
+const soRust = process.env.PHATI_ALVO_RUST === '1';
+const specsRust = [/\/rust-[^/]*\.spec\.js$/];
+
 // `testIgnore` de projeto substitui o da raiz (não soma), então cada projeto repete a exclusão das provas à parte.
-const foraDaRodadaComum = proveSozinha ? [] : [/fundo-google\.spec\.js$/, /mapa-desligado\.spec\.js$/, /anexos_desligado\.spec\.js$/];
+const foraDaRodadaComum = [...(proveSozinha ? [] : [/fundo-google\.spec\.js$/, /mapa-desligado\.spec\.js$/, /anexos_desligado\.spec\.js$/]), ...specsRust];
+const ignoradosProjetos = soRust ? [] : foraDaRodadaComum;
 
 module.exports = defineConfig({
   testDir: 'navegador',
-  testMatch: proveSozinha ?? '*.spec.js',
-  testIgnore: foraDaRodadaComum,
+  testMatch: soRust ? 'rust-*.spec.js' : (proveSozinha ?? '*.spec.js'),
+  testIgnore: ignoradosProjetos,
   fullyParallel: false,
   retries: 0,
   reporter: process.env.CI ? [['list'], ['github']] : 'list',
-  use: { baseURL, trace: 'off' },
+  // Trace e captura só em falha: a evidência da falha intermitente no CI sai pelo passo `Guardar evidência da falha do navegador`.
+  use: { baseURL, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   projects: [
-    { name: 'computador-1280x720', testIgnore: foraDaRodadaComum, use: { browserName: 'chromium', viewport: { width: 1280, height: 720 }, launchOptions: { args: argumentosWebgl } } },
-    { name: 'celular-320x568', testIgnore: [/zoom\.spec\.js$/, ...foraDaRodadaComum], use: { browserName: 'chromium', viewport: { width: 320, height: 568 }, launchOptions: { args: argumentosWebgl } } },
+    { name: 'computador-1280x720', testIgnore: ignoradosProjetos, use: { browserName: 'chromium', viewport: { width: 1280, height: 720 }, launchOptions: { args: argumentosWebgl } } },
+    { name: 'celular-320x568', testIgnore: soRust ? [/zoom\.spec\.js$/] : [/zoom\.spec\.js$/, ...ignoradosProjetos], use: { browserName: 'chromium', viewport: { width: 320, height: 568 }, launchOptions: { args: argumentosWebgl } } },
   ],
 });

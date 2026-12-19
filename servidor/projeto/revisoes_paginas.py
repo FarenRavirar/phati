@@ -16,6 +16,7 @@ from catalogo.alcance import alcance_de_feicoes, filtro_de_alcance, revisoes_con
 from catalogo.atributos import atributos_visiveis, marcas_lidas
 from catalogo.models import (ESTADO_ARQUIVADA, ESTADO_EM_ANALISE, ESTADO_SUBSTITUIDA, ESTADO_VIGENTE,
                              CamadaEsperada, Estudo, Feicao, ItemRevisao)
+from catalogo.regras import hash_da_entrada_atual
 from catalogo.revisao import AUSENTE, RecusaRevisao
 from catalogo.revisao import conferir as conferir_revisao
 from catalogo.revisao import editar as editar_revisao
@@ -190,6 +191,11 @@ def _montar_revisao(requisicao, empresa, fazenda, estudo, revisao, *, erro=None,
     efetivas = permissoes_efetivas(requisicao.user, fazenda)
     pode_editar = ativo and em_analise and 'publicar_camada' in efetivas
     pode_aprovar = ativo and em_analise and 'tornar_revisao_vigente' in efetivas
+    # Mesmo hash da tela de decisão (`_decisao`, ALTO-2): o diálogo com JS também o envia, senão a aprovação recusa.
+    entrada_hash = ''
+    if pode_aprovar:
+        with com_permissao(requisicao.user, 'ver'):
+            entrada_hash = hash_da_entrada_atual(requisicao.user, revisao) or ''
     pode_conferir = ativo and em_analise and 'conferir_revisao_enviada' in efetivas
     pode_nova = ativo and revisao.estado in ESTADOS_DECIDIDOS and 'publicar_camada' in efetivas
     tem_itens = ItemRevisao.objects.filter(revisao=revisao).exists()
@@ -203,6 +209,7 @@ def _montar_revisao(requisicao, empresa, fazenda, estudo, revisao, *, erro=None,
         'estudo_arquivado': estudo.arquivada_em is not None, 'em_analise': em_analise,
         'conferencia_desatualizada': conferencia_desatualizada, 'edicao_mudou': edicao_mudou,
         'pode_editar': pode_editar, 'pode_aprovar': pode_aprovar, 'pode_conferir': pode_conferir, 'pode_nova': pode_nova,
+        'entrada_hash': entrada_hash,
         'tem_itens': tem_itens, 'resumo_preenchido': resumo_preenchido,
         'url_historico': _url_historico(empresa, fazenda, estudo),
         'url_tornar': _url_acao(empresa, fazenda, estudo, revisao, 'tornar'),
@@ -249,17 +256,20 @@ def _decisao(requisicao, empresa_id, fazenda_id, estudo_id, numero, *, recusar):
     cancelar = _url_revisao(empresa, fazenda, estudo, alvo)
     with com_permissao(requisicao.user, 'ver'):
         conferencia = _conferencia_do_formulario(alvo)
+        # Hash das regras que o formulário mostra (ALTO-2): a aprovação só passa se a entrada ainda for esta no POST.
+        entrada_atual = hash_da_entrada_atual(requisicao.user, alvo) or ''
     if requisicao.method == 'GET':
-        return formulario(requisicao, titulo, campos, botao, cancelar, escondidos={'edicao': alvo.edicao},
+        return formulario(requisicao, titulo, campos, botao, cancelar, escondidos=_escondidos(alvo.edicao, entrada_atual),
                           subtitulo=f'{estudo.nome} · {fazenda.nome}', empresa=empresa, fazenda=fazenda,
                           historico=conferencia)
     justificativa = requisicao.POST.get('justificativa', '')
     edicao_vista = _edicao_vista(requisicao)
+    entrada_vista = requisicao.POST.get('entrada_hash', '')  # ausente vira '': a aprovação exige a entrada vista (fail-closed)
     try:
         if recusar:
             recusar_revisao(requisicao.user, alvo, justificativa, edicao_vista)
         else:
-            tornar_vigente(requisicao.user, alvo, justificativa, edicao_vista)
+            tornar_vigente(requisicao.user, alvo, justificativa, edicao_vista, entrada_hash_vista=entrada_vista)
     except PermissionDenied:
         raise Http404 from None
     except RecusaRevisao as erro:
@@ -267,9 +277,14 @@ def _decisao(requisicao, empresa_id, fazenda_id, estudo_id, numero, *, recusar):
         if releitura is not None:
             return releitura
         return formulario(requisicao, titulo, campos, botao, cancelar, erro=_texto_da_recusa(erro),
-                          escondidos={'edicao': edicao_vista}, subtitulo=f'{estudo.nome} · {fazenda.nome}',
+                          escondidos=_escondidos(edicao_vista, entrada_vista), subtitulo=f'{estudo.nome} · {fazenda.nome}',
                           empresa=empresa, fazenda=fazenda, codigo_http=400, historico=conferencia)
     return redirect(cancelar + '?feito=revisao_decidida')
+
+
+def _escondidos(edicao, entrada_hash):
+    """Campos ocultos da decisão: a edição vista e o hash das regras vistas (`entrada_hash_vista` de `tornar_vigente`)."""
+    return {'edicao': edicao, 'entrada_hash': entrada_hash}
 
 
 @pagina('tornar_revisao_vigente')

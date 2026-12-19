@@ -64,30 +64,37 @@ test('emitir deny inclui motivo', () => {
   });
 });
 
-test('emitir allow omite motivo e updatedInput ausentes', () => {
+test('emitir allow sem reescrita passa neutro', () => {
   const saida = capturarEmitir({ decisao: 'allow' });
+  assert.deepEqual(saida, { hookSpecificOutput: { hookEventName: 'PreToolUse' } });
+});
+
+test('emitir allow com reescrita leva allow e updatedInput', () => {
+  const saida = capturarEmitir({ decisao: 'allow', updatedInput: { command: 'rtk git status --short' } });
   assert.equal(saida.hookSpecificOutput.permissionDecision, 'allow');
+  assert.deepEqual(saida.hookSpecificOutput.updatedInput, { command: 'rtk git status --short' });
   assert.equal('permissionDecisionReason' in saida.hookSpecificOutput, false);
+});
+
+test('emitir ask vira deny com motivo', () => {
+  const saida = capturarEmitir({ decisao: 'ask', motivo: 'confirmar', updatedInput: { command: 'ls' } });
+  assert.equal(saida.hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(saida.hookSpecificOutput.permissionDecisionReason, 'confirmar');
   assert.equal('updatedInput' in saida.hookSpecificOutput, false);
 });
 
-test('emitir repassa decisão ask e updatedInput', () => {
-  const saida = capturarEmitir({ decisao: 'ask', motivo: 'confirmar', updatedInput: { command: 'ls' } });
-  assert.equal(saida.hookSpecificOutput.permissionDecision, 'ask');
-  assert.equal(saida.hookSpecificOutput.permissionDecisionReason, 'confirmar');
-  assert.deepEqual(saida.hookSpecificOutput.updatedInput, { command: 'ls' });
-});
-
-test('emitir trata motivo vazio como ausente', () => {
+test('emitir deny sem motivo usa motivo obrigatório', () => {
   const saida = capturarEmitir({ decisao: 'deny', motivo: '' });
-  assert.equal('permissionDecisionReason' in saida.hookSpecificOutput, false);
+  assert.equal(saida.hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(saida.hookSpecificOutput.permissionDecisionReason, 'hook sem motivo');
 });
 
-test('processo: comando permitido recebe allow', () => {
+test('processo: comando permitido passa sem decisão Codex', () => {
   const { status, json } = executar({ tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: RAIZ });
   assert.equal(status, 0);
   assert.equal(json.hookSpecificOutput.hookEventName, 'PreToolUse');
-  assert.equal(json.hookSpecificOutput.permissionDecision, 'allow');
+  assert.equal('permissionDecision' in json.hookSpecificOutput, false);
+  assert.equal('permissionDecisionReason' in json.hookSpecificOutput, false);
 });
 
 test('processo: shell é tratado como Bash e herda o deny', () => {
@@ -102,9 +109,11 @@ test('processo: decisão deny do hook é repassada', () => {
 });
 
 test('processo: pedido ask vira deny APROVACAO_PENDENTE', () => {
-  const { json } = executar({ tool_name: 'Bash', tool_input: { command: 'git commit -m x' }, cwd: RAIZ });
+  // `git merge` e não `git commit`: com o stage vazio, o revisao-pre-commit-gate nega o commit antes
+  // de o ask do autorizacao-gate chegar ao adaptador, e o veredito deixa de ser o APROVACAO_PENDENTE.
+  const { json } = executar({ tool_name: 'Bash', tool_input: { command: 'git merge feature-x' }, cwd: RAIZ });
   assert.equal(json.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(json.hookSpecificOutput.permissionDecisionReason, /^APROVACAO_PENDENTE: git commit -m x/);
+  assert.match(json.hookSpecificOutput.permissionDecisionReason, /^APROVACAO_PENDENTE: git merge feature-x/);
 });
 
 test('processo: JSON quebrado falha fechado', () => {

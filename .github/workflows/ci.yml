@@ -6,18 +6,20 @@ on:
   pull_request:
     branches: [dev]
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   # Escopo do PR (scripts/escopo-ci.js): só filtra em pull_request; push em dev roda tudo. Sem `paths:` (check obrigatório pendente bloquearia o merge).
   escopo:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     outputs:
       python: ${{ steps.escopo.outputs.python }}
       node: ${{ steps.escopo.outputs.node }}
       docker: ${{ steps.escopo.outputs.docker }}
       navegador: ${{ steps.escopo.outputs.navegador }}
+      rust: ${{ steps.escopo.outputs.rust }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,6 +36,8 @@ jobs:
     if: ${{ !cancelled() && (needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false') }}
     name: testes-parte ${{ matrix.parte }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -52,6 +56,10 @@ jobs:
       PHATI_BANCO_APP_USUARIO: app
       PHATI_SHARD: ${{ matrix.shard }}
       PHATI_SHARD_INDICE: ${{ matrix.parte }}
+      # Runner hospedado e dedicado: sem fração de CPU e sem vagas. Com 0,80 e 2 vagas o contêiner recebia 0,4 núcleo e
+      # os testes de tempo do login (Argon2) falhavam (run 48489362808). Ver .agents/skills/testes-e-validacao/SKILL.md.
+      PHATI_TESTES_FRACAO_CPU: "1"
+      PHATI_TESTES_VAGAS: "1"
       TURBO_TELEMETRY_DISABLED: "1"
       DO_NOT_TRACK: "1"
     steps:
@@ -67,6 +75,9 @@ jobs:
         if: ${{ needs.escopo.outputs.python != 'false' }}
         with:
           python-version: "3.15"
+          # Cache só dos downloads do pip (wheels); o --require-hashes e o --only-binary seguem valendo a cada instalação.
+          cache: pip
+          cache-dependency-path: servidor/requirements*.txt
       - run: "pip install --only-binary=:all: -r requirements.lock.txt"
         if: ${{ needs.escopo.outputs.python != 'false' }}
         working-directory: servidor
@@ -94,8 +105,22 @@ jobs:
       # Versões e hashes vêm do `package-lock.json`; nenhum pacote da cadeia tem script de instalação (D072).
       - run: npm ci --ignore-scripts
         if: ${{ needs.escopo.outputs.node != 'false' || needs.escopo.outputs.python != 'false' }}
+      # Cache de camadas das imagens do runner e do banco (type=gha). Depois do npm ci, para o hash do contexto (lib.sh)
+      # bater com o que o turbo calcula; o scripts/ci-cache-imagens.sh carrega cada imagem com a tag que o garantir_imagem procura.
+      # Expõe ACTIONS_RUNTIME_TOKEN e ACTIONS_CACHE_URL ao `docker buildx` do script: passo `run` não as recebe sozinho
+      # (doc Docker, backend gha: "manually exposed"; a forma recomendada é este action). Fixado por SHA, tag v4.1.0.
+      - uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+        if: ${{ needs.escopo.outputs.python != 'false' }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: ${{ needs.escopo.outputs.python != 'false' }}
+      - name: Imagens de teste com cache de camadas
+        if: ${{ needs.escopo.outputs.python != 'false' }}
+        run: bash scripts/ci-cache-imagens.sh
       # Uma sessão só do Turborepo orquestra pytest, pyright, node e flock; cada tarefa sobe a própria base descartável.
       - name: Testes via Turborepo (parte ${{ matrix.parte }})
+        # Este job não tem toolchain Rust: o tipos-rust.sh sai 0 sem o cargo (o job rust cobre o cargo check).
+        env:
+          PHATI_TIPOS_RUST: "0"
         run: |
           tarefas=()
           if [ "${{ needs.escopo.outputs.python }}" != "false" ]; then tarefas+=(testes:python); fi
@@ -128,33 +153,42 @@ jobs:
   # Agregador do job `testes` (nome exigido pela proteção de branch): falha se o escopo falhou, se alguma parte falhou ou
   # foi cancelada, se a união das partes não é a coleta inteira, se a cobertura cai do piso ou se o par arquivo–teste falha.
   testes:
-    needs: [escopo, testes-parte]
+    needs: [escopo, testes-parte, rust]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Decidir pelo resultado das partes
         env:
           ESCOPO: ${{ needs.escopo.result }}
           PARTES: ${{ needs.testes-parte.result }}
+          RUST: ${{ needs.rust.result }}
+          RUST_ESCOPO: ${{ needs.escopo.outputs.rust }}
           PYTHON: ${{ needs.escopo.outputs.python }}
           NODE: ${{ needs.escopo.outputs.node }}
         run: |
           if [ "$ESCOPO" != "success" ]; then echo "escopo: $ESCOPO"; exit 1; fi
+          # Rust segue o molde dos outros grupos: skipped é aceito quando o escopo não liga o job rust.
+          if [ "$RUST_ESCOPO" != "false" ] && [ "$RUST" != "success" ]; then echo "rust: $RUST (fmt, clippy, cargo, cobertura ou piso)"; exit 1; fi
           if [ "$PYTHON" = "false" ] && [ "$NODE" = "false" ]; then echo "testes: nenhuma parte necessária nesta PR"; exit 0; fi
           if [ "$PARTES" != "success" ]; then echo "testes-parte: $PARTES (uma parte falhou ou foi cancelada)"; exit 1; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false' }}
+        if: ${{ needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false' || needs.escopo.outputs.rust != 'false' }}
         with:
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: ${{ needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false' }}
+        if: ${{ needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false' || needs.escopo.outputs.rust != 'false' }}
         with:
           node-version: "24"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: ${{ needs.escopo.outputs.python != 'false' }}
         with:
           python-version: "3.15"
+          cache: pip
+          cache-dependency-path: servidor/requirements*.txt
       # diff-cover (11.0.4) vem do lock, o mesmo das partes; instalar o lock inteiro evita um arquivo de dependências a mais.
       - run: "pip install --only-binary=:all: --require-hashes -r requirements.cobertura.txt"
         if: ${{ needs.escopo.outputs.python != 'false' }}
@@ -183,16 +217,22 @@ jobs:
         run: |
           cmp particao/pytest/completa-1.txt particao/pytest/completa-2.txt
           node scripts/particao.js particao/pytest/completa-1.txt particao/pytest/parte-1.txt particao/pytest/parte-2.txt
-      - name: Par arquivo–teste
-        if: ${{ github.event_name == 'pull_request' && (needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false') }}
+      # Par de teste e barreira SQL (crates/*/migrations/*.sql) contra a base: as mesmas barreiras do pré-commit, sem stage.
+      - name: Par arquivo–teste e migração SQL
+        if: ${{ github.event_name == 'pull_request' && (needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false' || needs.escopo.outputs.rust != 'false') }}
         env:
           BASE: origin/${{ github.base_ref }}
-        run: node .githooks/verificar-par-teste.js "$BASE"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node .githooks/verificar-par-teste.js "$BASE"
+          node .githooks/verificar-migracao.js "$BASE"
 
   docker:
     needs: escopo
     if: ${{ !cancelled() && needs.escopo.outputs.docker != 'false' }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: servidor
@@ -202,17 +242,19 @@ jobs:
           persist-credentials: false
       - name: Variáveis efêmeras
         run: |
-          {
-            echo "PHATI_CHAVE_SECRETA=$(openssl rand -hex 32)"
-            echo "PHATI_CHAVE_CPF=$(openssl rand -base64 32 | tr '+/' '-_')"
-            echo "PHATI_SEGREDO_RLS=$(openssl rand -base64 32 | tr '+/' '-_')"
-            echo "PHATI_BANCO_SUPER_SENHA=$(openssl rand -hex 16)"
-            echo "PHATI_BANCO_DONO_USUARIO=dono"
-            echo "PHATI_BANCO_DONO_SENHA=$(openssl rand -hex 16)"
-            echo "PHATI_BANCO_APP_USUARIO=app"
-            echo "PHATI_BANCO_APP_SENHA=$(openssl rand -hex 16)"
-            echo "PHATI_BANCO_REPLICADOR_SENHA=$(openssl rand -hex 16)"
-          } >> "$GITHUB_ENV"
+          mascarar() {
+            printf '::add-mask::%s\n' "$2"
+            printf '%s=%s\n' "$1" "$2" >> "$GITHUB_ENV"
+          }
+          mascarar PHATI_CHAVE_SECRETA "$(openssl rand -hex 32)"
+          mascarar PHATI_CHAVE_CPF "$(openssl rand -base64 32 | tr '+/' '-_')"
+          mascarar PHATI_SEGREDO_RLS "$(openssl rand -base64 32 | tr '+/' '-_')"
+          mascarar PHATI_BANCO_SUPER_SENHA "$(openssl rand -hex 16)"
+          echo "PHATI_BANCO_DONO_USUARIO=dono" >> "$GITHUB_ENV"
+          mascarar PHATI_BANCO_DONO_SENHA "$(openssl rand -hex 16)"
+          echo "PHATI_BANCO_APP_USUARIO=app" >> "$GITHUB_ENV"
+          mascarar PHATI_BANCO_APP_SENHA "$(openssl rand -hex 16)"
+          mascarar PHATI_BANCO_REPLICADOR_SENHA "$(openssl rand -hex 16)"
       - run: docker compose up -d --build
       - name: Implantação não publica porta em nenhum serviço (spec 006 A1)
         env:
@@ -281,6 +323,8 @@ jobs:
     if: ${{ !cancelled() && needs.escopo.outputs.navegador != 'false' }}
     name: navegador-parte ${{ matrix.shard }}/4
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -310,6 +354,18 @@ jobs:
       - name: Testes de navegador via Turborepo
         # A tarefa sobe a própria pilha descartável (banco, app e nginx), popula e derruba; nada fica no runner.
         run: npx turbo run testes:navegador
+      # Evidência da falha (trace, captura e error-context do Playwright, ligados em falha pelo playwright.config.js): sem ela,
+      # falha intermitente de navegador não tem causa. Só roda quando a parte falha.
+      - name: Guardar evidência da falha do navegador
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: resultado-navegador-${{ matrix.shard }}
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
       # Prova de partição: a lista completa e a da parte, em cada modo de prova (rodada comum e as três à parte, como em
       # testes-navegador.sh). Roda depois da rodada porque a coleta importa navegador/dados.json, que o stack gera; sem o
       # arquivo o `--list` sai com erro. Nenhum erro é engolido: lista vazia ou `--list` com erro reprova o passo.
@@ -340,6 +396,8 @@ jobs:
     needs: [escopo, navegador-parte]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - name: Decidir pelo resultado das partes
         env:
@@ -372,3 +430,127 @@ jobs:
             for i in 2 3 4; do cmp "completa-$modo-1.txt" "completa-$modo-$i.txt"; done
             node "$GITHUB_WORKSPACE/scripts/particao.js" "completa-$modo-1.txt" parte-"$modo"-*.txt
           done
+
+  # Ferramental Rust (spec 019, R6, T1.11): fmt, clippy, tipos, cadeia de suprimentos, testes, doctests e piso de cobertura
+  # das linhas alteradas. Versões das ferramentas: ferramentas-rust.toml (scripts/turbo/ci-rust.test.js confere que batem);
+  # toolchain: rust-toolchain.toml. Sem continue-on-error: passo que falha reprova o job e, pelo agregador `testes`, a PR.
+  rust:
+    needs: escopo
+    if: ${{ !cancelled() && needs.escopo.outputs.rust != 'false' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 40
+    services:
+      postgis:
+        image: postgis/postgis:18-3.7
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: phati
+        options: >-
+          --health-cmd "pg_isready -U postgres -d phati"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Dependências de desenvolvimento geoespaciais
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgdal-dev libgeos-dev libproj-dev
+      - name: Cliente PostgreSQL (provisionamento de papéis)
+        run: sudo apt-get install -y --no-install-recommends postgresql-client
+      # O rustup instala a toolchain fixada em rust-toolchain.toml (com rustfmt, clippy e rust-analyzer) ao primeiro comando cargo.
+      - name: Toolchain Rust (rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain
+          cargo --version
+          rustc --version
+      - name: Componente llvm-tools (cobertura)
+        run: rustup component add llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Mesmas versões de ferramentas-rust.toml. taiki-e/install-action baixa binário pré-compilado quando existe; sem ele,
+      # cargo-binstall; e, sem binário, compila.
+      - name: Ferramentas Rust com versão fixa (ferramentas-rust.toml)
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest@0.9.152,cargo-llvm-cov@0.9.4,cargo-deny@0.22.3,cargo-audit@0.23.0
+      - name: SQLx CLI e wasm-bindgen CLI com versão fixa
+        run: |
+          echo "cargo install --locked --version 0.9.1 sqlx-cli --no-default-features --features rustls,postgres"
+          cargo install --locked --version 0.9.1 sqlx-cli --no-default-features --features rustls,postgres
+          echo "cargo install --locked --version 0.2.130 wasm-bindgen-cli"
+          cargo install --locked --version 0.2.130 wasm-bindgen-cli
+      # diff-cover (do lock do servidor) para o piso de cobertura das linhas alteradas, o mesmo do job testes.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+          cache: pip
+          cache-dependency-path: servidor/requirements*.txt
+      - run: "pip install --only-binary=:all: --require-hashes -r requirements.cobertura.txt"
+        working-directory: servidor
+      - name: Formatação (cargo fmt)
+        run: cargo fmt --check
+      # O relatório JSON é gravado antes da checagem que reprova: o artefato sai mesmo quando o clippy falha.
+      - name: Clippy (relatório JSON)
+        run: cargo clippy --all-targets --message-format=json > clippy.json
+      - name: Clippy (avisos são erro)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tipos (cargo check)
+        run: cargo check --workspace --all-targets
+      - name: Licenças, origens e advisories (cargo deny)
+        run: cargo deny check
+      - name: Vulnerabilidades (cargo audit)
+        run: cargo audit
+      # Papéis e ALTER ROLE são provisionamento privilegiado (superusuário), separados da migração; o papel dono
+      # criado por papeis.sql é NOSUPERUSER/NOCREATEROLE e é quem executa `banco migrar`.
+      - name: Papéis do banco (provisionamento privilegiado)
+        run: |
+          senha="$(openssl rand -hex 16)"
+          PHATI_BANCO_NOME=phati \
+          PHATI_BANCO_DONO_USUARIO=dono PHATI_BANCO_DONO_SENHA="$senha" \
+          PHATI_BANCO_APP_USUARIO=app PHATI_BANCO_APP_SENHA="$senha" \
+          PHATI_BANCO_REPLICADOR_SENHA="" \
+            psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -f servidor/banco/papeis.sql
+          psql -h 127.0.0.1 -p 5432 -U postgres -d phati -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS postgis; CREATE EXTENSION IF NOT EXISTS pgcrypto;"
+          psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE phati OWNER TO dono"
+      # A mesma migração de dono que o `migracao` do compose roda antes do app; aqui usa as variáveis PHATI_BANCO_*
+      # do ambiente de deploy/teste (sem inventar URL só do crate) e roda antes dos testes que sobem o servidor.
+      - name: Migração do banco (banco migrar)
+        env:
+          PHATI_BANCO_HOST: 127.0.0.1
+          PHATI_BANCO_PORTA: "5432"
+          PHATI_BANCO_NOME: phati
+          PHATI_BANCO_DONO_USUARIO: dono
+          PHATI_BANCO_DONO_SENHA: ""
+          PHATI_CHAVE_CPF: Y2hhdmUtZGUtdGVzdGUtY2ktMzItYnl0ZXMtLS0tLS0=
+        run: cargo run --locked -p banco -- migrar
+      - name: Testes (cargo nextest)
+        env:
+          PHATI_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/phati
+        run: cargo nextest run --workspace
+      - name: Doctests
+        run: cargo test --doc --workspace
+      - name: Cobertura LCOV (cargo llvm-cov)
+        env:
+          PHATI_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/phati
+        run: cargo llvm-cov nextest --workspace --lcov --output-path lcov-rust.info
+      # O piso usa o LCOV que o passo anterior já gerou (PHATI_LCOV_RUST), sem refazer o llvm-cov; confere 90% nas linhas alteradas contra a base.
+      - name: Piso de cobertura das linhas alteradas (cobertura-rust.sh)
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          PHATI_BASE: origin/${{ github.base_ref }}
+          PHATI_LCOV_RUST: lcov-rust.info
+        run: bash scripts/turbo/cobertura-rust.sh
+      - name: Enviar relatórios do Clippy e LCOV
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: relatorios-rust
+          path: |
+            clippy.json
+            lcov-rust.info
+          if-no-files-found: ignore

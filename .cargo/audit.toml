@@ -1,0 +1,14 @@
+# Configuração do cargo-audit (spec 019, T1.5). Formato conferido no arquivo de exemplo audit.toml.example do rustsec/rustsec
+# (https://raw.githubusercontent.com/RustSec/rustsec/main/cargo-audit/audit.toml.example). O cargo-audit 0.23.0 exige todos os
+# campos de [output] (`quiet` faltando dá erro de parse). deny = ["warnings"] equivale a --deny warnings.
+
+[advisories]
+# Apenas não mantido, sem versão corrigida; dependência transitiva de Leptos.
+# Fonte: https://rustsec.org/advisories/RUSTSEC-2024-0436.html
+ignore = ["RUSTSEC-2024-0436"]
+
+[output]
+deny = ["warnings"]
+format = "terminal"
+quiet = false
+show_tree = true

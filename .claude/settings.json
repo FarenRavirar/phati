@@ -1,4 +1,7 @@
 {
+  "env": {
+    "PONYTAIL_MAP": "0"
+  },
   "permissions": {
     "defaultMode": "default",
     "disableBypassPermissionsMode": "disable",
@@ -36,6 +39,7 @@
       "Bash(ssh maruko docker stats:*)",
       "Bash(ssh maruko docker images:*)",
       "Bash(ssh maruko systemctl status:*)",
+      "Bash(bash scripts/consulta-homologacao.sh revisoes_com_datas_divergentes)",
       "Bash(ssh maruko docker exec phati-app-1 printenv PHATI_AMBIENTE)",
       "Bash(ssh maruko docker exec phati-app-1 printenv PHATI_MAPA_TESTE_ATIVO)",
       "Bash(ssh maruko docker exec phati-app-1 printenv PHATI_MAPA_FUNDO_GOOGLE_ATIVO)",
@@ -65,6 +69,45 @@
       "Bash(*Restart-Computer*)",
       "Bash(*reboot*)",
       "Bash(*poweroff*)",
+      "Bash(*systemctl suspend*)",
+      "Bash(*systemctl hibernate*)",
+      "Bash(*systemctl halt*)",
+      "Bash(*systemctl kexec*)",
+      "Bash(halt*)",
+      "Bash(*; halt*)",
+      "Bash(*&& halt*)",
+      "Bash(*| halt*)",
+      "Bash(*ssh maruko*halt*)",
+      "Bash(suspend*)",
+      "Bash(*; suspend*)",
+      "Bash(*&& suspend*)",
+      "Bash(*| suspend*)",
+      "Bash(*ssh maruko*suspend*)",
+      "Bash(init 0*)",
+      "Bash(init 6*)",
+      "Bash(*; init 0*)",
+      "Bash(*; init 6*)",
+      "Bash(*&& init 0*)",
+      "Bash(*&& init 6*)",
+      "Bash(*| init 0*)",
+      "Bash(*| init 6*)",
+      "Bash(*ssh maruko*init 0*)",
+      "Bash(*ssh maruko*init 6*)",
+      "Bash(telinit*)",
+      "Bash(*; telinit*)",
+      "Bash(*&& telinit*)",
+      "Bash(*| telinit*)",
+      "Bash(*ssh maruko*telinit*)",
+      "Bash(rtk halt*)",
+      "Bash(sudo halt*)",
+      "Bash(rtk suspend*)",
+      "Bash(sudo suspend*)",
+      "Bash(rtk init 0*)",
+      "Bash(rtk init 6*)",
+      "Bash(sudo init 0*)",
+      "Bash(sudo init 6*)",
+      "Bash(rtk telinit*)",
+      "Bash(sudo telinit*)",
       "Bash(*commit --amend*)",
       "Bash(*push --force*)",
       "Bash(*push -f *)",
@@ -86,6 +129,31 @@
     ]
   },
   "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/sessao-regra-resposta.js\" SessionStart" }]
+      },
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/sessao-escolha-executor.js\"" }]
+      },
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" }]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/sessao-regra-resposta.js\" SubagentStart" }]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "matcher": "revisor-pre-commit",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisor-registro-stop.js\"" }]
+      }
+    ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/caveman-resposta-final.js\"" }] },
       { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/recursos-locais-gate.js\"" }] }
@@ -102,11 +170,21 @@
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/rtk-enforce.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/git-commit-msg-gate.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/autorizacao-gate.js\"" },
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/rerun-implantar-gate.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/branch-gate.js\"" },
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pre-commit-gate.js\"" },
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/analise-antes-gate.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/implantacao-gate.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/suite-completa-gate.js\"" },
-          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-suite-teste.js\"" }
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/fase-sem-pendencia-gate.js\"" },
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-revisao-antes-teste.js\"" },
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-suite-teste.js\"" },
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pstack-gate.js\"" }
         ]
+      },
+      {
+        "matcher": "Skill|Edit|Write|NotebookEdit|Read|Grep|Glob",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pstack-gate.js\"" }]
       },
       {
         "matcher": "Bash|Edit|Write|NotebookEdit",
@@ -117,8 +195,16 @@
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/segredos-gate.js\"" }]
       },
       {
+        "matcher": "AskUserQuestion",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/sem-pergunta-commit-specs-gate.js\"" }]
+      },
+      {
         "matcher": "Agent|Bash|AskUserQuestion",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" }]
+      },
+      {
+        "matcher": "Skill|Bash",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pedida-gate.js\"" }]
       }
     ],
     "PostToolUse": [
@@ -139,13 +225,14 @@
       {
         "hooks": [
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" },
-          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-suite-sessao.js\"" }
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-suite-sessao.js\"" },
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pedida-gate.js\"" },
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pstack-gate.js\"" }
         ]
       }
     ]
   },
   "enabledPlugins": {
-    "agent-skills@addy-agent-skills": true,
     "ponytail@ponytail": true,
     "humanizer@humanizer": true,
     "caveman@caveman": true,

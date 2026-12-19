@@ -39,6 +39,13 @@ test('nega a suíte completa local em todas as formas sem alvo', () => {
   }
 });
 
+test('libera o runner Rust quando há specs Rust explícitos e nega sem alvo', () => {
+  assert.equal(decidir(bash('bash scripts/turbo/testes-navegador-rust.sh navegador/rust-mapa-ui.spec.js'), SEM_CI), null);
+  const negar = decidir(bash('bash scripts/turbo/testes-navegador-rust.sh'), SEM_CI);
+  assert.ok(negar);
+  assert.equal(negar.permissionDecision, 'deny');
+});
+
 test('libera o arquivo alterado, o pacote e os tipos', () => {
   const comandos = [
     'npm run testes:python -- -- servidor/projeto/testes/test_particao.py',
@@ -47,6 +54,36 @@ test('libera o arquivo alterado, o pacote e os tipos', () => {
   ];
   for (const comando of comandos) {
     assert.equal(decidir(bash(comando), SEM_CI), null, `não deveria negar: ${comando}`);
+  }
+});
+
+test('libera node --test com arquivos explícitos e checagem de sintaxe (bash -n, node --check)', () => {
+  const comandos = [
+    'node --test scripts/turbo/limites.test.js',
+    'node --test scripts/turbo/limites.test.js scripts/turbo/lista-testes-node.test.js',
+    'node --test .claude/hooks/suite-completa-gate.test.js',
+    'bash -n scripts/turbo/lib.sh',
+    'bash -n scripts/turbo/testes-python.sh',
+    'sh -n scripts/turbo/testes-afetados.sh',
+    'node --check .claude/hooks/suite-completa-gate.js',
+  ];
+  for (const comando of comandos) {
+    assert.equal(decidir(bash(comando), SEM_CI), null, `não deveria negar: ${comando}`);
+  }
+});
+
+test('nega node --test sem alvo, por pasta e por glob', () => {
+  const comandos = [
+    'node --test',
+    'node --test scripts/turbo/',
+    "node --test 'scripts/turbo/*.test.js'",
+    'bash scripts/turbo/testes-python.sh',
+    'npm run testes:node',
+  ];
+  for (const comando of comandos) {
+    const negar = decidir(bash(comando), SEM_CI);
+    assert.ok(negar, `deveria negar: ${comando}`);
+    assert.equal(negar.permissionDecision, 'deny');
   }
 });
 

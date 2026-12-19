@@ -78,6 +78,24 @@ test('executar: filtro do turbo fica antes do `--`, como flag', () => {
   assert.deepEqual(r.args, ['run', 'testes:node', '--filter=@phati/scripts']);
 });
 
+test('executar: --test-name-pattern com valor separado mantém o AAA junto da opção (não vira alvo solto)', () => {
+  const r = executar(['node', 'lista.js', '--', '--test-name-pattern', 'AAA'], { ...SEM_VARIAVEIS });
+  assert.deepEqual(r.args, ['lista.js', '--test-name-pattern', 'AAA']);
+  assert.equal(r.alvoTexto, '--test-name-pattern AAA');
+});
+
+test('executar: opção com valor e alvo fora de PADROES saem na ordem da trava: opção+valor, `--`, alvo', () => {
+  const r = executar(['node', 'lista.js', '--', '--test-name-pattern', 'AAA', 'turbo/outro.js'], { ...SEM_VARIAVEIS });
+  assert.deepEqual(r.args, ['lista.js', '--test-name-pattern', 'AAA', '--', 'turbo/outro.js']);
+});
+
+test('separarOpcoes: valor de opção com valor separado fica com ela; alvo sem valor vai a plains', () => {
+  const { separarOpcoes } = require('./trava-suite');
+  assert.deepEqual(separarOpcoes(['--test-name-pattern', 'AAA', 'x.js']), { flags: ['--test-name-pattern', 'AAA'], plains: ['x.js'] });
+  assert.deepEqual(separarOpcoes(['--test-name-pattern=AAA', 'x.js']), { flags: ['--test-name-pattern=AAA'], plains: ['x.js'] });
+  assert.deepEqual(separarOpcoes(['--test-name-pattern']), { flags: ['--test-name-pattern'], plains: [] });
+});
+
 test('executar: `--checar` sem alvo nega sem executar; com alvo só checa', () => {
   assert.equal(executar(['--checar', '--'], { ...SEM_VARIAVEIS }).codigo, 2);
   assert.deepEqual(executar(['--checar', '--', 'a.py'], { ...SEM_VARIAVEIS }), { codigo: 0 });
@@ -205,7 +223,10 @@ test('barreira: pega script de suíte sem a trava (fixture em pasta temporária)
 test('barreira: todo *.test.js de scripts/ casa com o padrão do testes:node (sem editar lista)', () => {
   const pacote = JSON.parse(fs.readFileSync(path.join(RAIZ, 'scripts', 'package.json'), 'utf8'));
   const comando = pacote.scripts['testes:node'];
-  const padroes = [...comando.matchAll(/"([^"]*\.test\.js)"|(\S+\.test\.js)/g)].map((m) => m[1] || m[2]);
+  // Os padrões saem do script de descoberta (lista-testes-node.js), não do texto do comando: o comando só o chama.
+  assert.match(comando, /turbo\/lista-testes-node\.js/, 'testes:node não chama o script de descoberta');
+  const { PADROES } = require('./lista-testes-node.js');
+  const padroes = PADROES;
   assert.ok(padroes.length > 0, 'testes:node sem padrão de teste');
   const fora = testesJs(path.join(RAIZ, 'scripts')).filter((arquivo) => !padroes.some((p) => path.matchesGlob(arquivo, p)));
   assert.deepEqual(fora, []);

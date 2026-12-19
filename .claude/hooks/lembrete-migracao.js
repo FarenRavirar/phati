@@ -120,11 +120,17 @@ function gitTemObjeto(sha, raiz, rodar) {
   return rodar('git', ['-C', raiz, 'cat-file', '-e', `${sha}^{commit}`], {}).ok;
 }
 
+// Lê a árvore do commit no SHA: só a listagem bem-sucedida prova presença ou ausência do caminho.
+// Erro do git, objeto ausente ou árvore ilegível devolvem `indeterminado` (nunca `nao_deployada`).
 function gitTemCaminho(sha, relativo, raiz, rodar) {
-  return rodar('git', ['-C', raiz, 'cat-file', '-e', `${sha}:${relativo}`], {}).ok;
+  const resultado = rodar('git', ['-C', raiz, 'ls-tree', '-z', sha, '--', `:(literal)${relativo}`], {});
+  if (!resultado.ok) {
+    return { estado: 'indeterminado', motivo: `git não conseguiu ler a árvore de ${sha.slice(0, 12)}` };
+  }
+  return { estado: resultado.stdout ? 'presente' : 'ausente' };
 }
 
-// Estado de deploy de um caminho: 'deployada', 'nao_deployada' ou 'indeterminado' (gh, rede ou SHA ausente no clone).
+// Estado de deploy de um caminho: 'deployada', 'nao_deployada' ou 'indeterminado' (gh, rede, SHA ou árvore ausente no clone).
 function conferirDeploy(relativo, deps = {}) {
   if (typeof relativo !== 'string' || relativo === '') return { estado: 'indeterminado', motivo: 'caminho da migração desconhecido' };
   const raiz = deps.raiz || RAIZ;
@@ -134,7 +140,14 @@ function conferirDeploy(relativo, deps = {}) {
   const existe = deps.shaExiste ? deps.shaExiste(sha) : gitTemObjeto(sha, raiz, rodar);
   if (!existe) return { estado: 'indeterminado', sha, motivo: `o SHA ${sha.slice(0, 12)} do deploy não existe neste clone` };
   const contem = deps.contemNoSha ? deps.contemNoSha(sha, relativo) : gitTemCaminho(sha, relativo, raiz, rodar);
-  return { estado: contem ? 'deployada' : 'nao_deployada', sha };
+  if (typeof contem === 'boolean') return { estado: contem ? 'deployada' : 'nao_deployada', sha };
+  if (contem && contem.estado === 'presente') return { estado: 'deployada', sha };
+  if (contem && contem.estado === 'ausente') return { estado: 'nao_deployada', sha };
+  return {
+    estado: 'indeterminado',
+    sha,
+    motivo: (contem && contem.motivo) || `não foi possível confirmar se ${relativo} existe no deploy ${sha.slice(0, 12)}`,
+  };
 }
 
 function conferir(relativo, deps) {

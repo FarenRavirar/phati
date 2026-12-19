@@ -18,9 +18,9 @@ from django.utils import timezone
 
 from catalogo import envios, original, publicacao, revisao
 from catalogo.models import (AtributoVersao, Camada, CamadaEsperada, EnvioCamada, Estudo, Feicao, ItemRevisao,
-                             RevisaoEstudo, Tema, VersaoCamada)
+                             MarcaAtributo, RevisaoEstudo, Tema, VersaoCamada)
 from catalogo.no_sugerido import contornos_da_divisao
-from catalogo.publicacao import EnvioNaoEncontrado, RecusaPublicacao, ler_previa, publicar_envio
+from catalogo.publicacao import AlvoDaPublicacao, EnvioNaoEncontrado, RecusaPublicacao, ler_previa, publicar_envio
 from catalogo.testes.test_ingestao import geojson, ponto_geojson
 from comum.models import EventoAuditoria
 from identidade.models import Pessoa
@@ -95,8 +95,10 @@ def _item_da(versao):
 def _publicar(mundo, envio, pessoa=None, nome=None, **kwargs):
     kwargs.setdefault('nos', [mundo.g1.pk, mundo.g1.pk])
     kwargs.setdefault('sistema_confirmado', True)
+    alvo = {chave: kwargs.pop(chave) for chave in ('camada_id', 'camada_esperada_id') if chave in kwargs}
     metadados = {**METADADOS, 'nome': nome} if nome else dict(METADADOS)
-    return publicar_envio(pessoa or mundo.operador, envio.pk, estudo_id=mundo.estudo.pk, metadados=metadados, **kwargs)
+    return publicar_envio(pessoa or mundo.operador, envio.pk, estudo_id=mundo.estudo.pk, metadados=metadados,
+                          alvo=AlvoDaPublicacao(**alvo), **kwargs)
 
 
 @contextmanager
@@ -426,7 +428,7 @@ def test_camada_de_outro_estudo_recusa(camadas, mundo):
     envio = _criar(mundo)
     with pytest.raises(RecusaPublicacao):
         publicar_envio(mundo.operador, envio.pk, estudo_id=outro.pk, metadados=dict(METADADOS), nos=[mundo.g1.pk, mundo.g1.pk],
-                       camada_id=primeira.camada_id, sistema_confirmado=True)
+                       alvo=AlvoDaPublicacao(camada_id=primeira.camada_id), sistema_confirmado=True)
 
 
 def test_falha_no_meio_deixa_o_banco_como_estava_e_o_envio_serve_de_novo(camadas, mundo, monkeypatch):
@@ -646,8 +648,9 @@ def _publicador(mundo, envio_pk, **kwargs):
     def publicar():
         pessoa = Pessoa.objects.get(pk=mundo.operador.pk)
         kwargs.setdefault('nos', [mundo.g1.pk, mundo.g1.pk])
+        alvo = {chave: kwargs.pop(chave) for chave in ('camada_id', 'camada_esperada_id') if chave in kwargs}
         return publicar_envio(pessoa, envio_pk, estudo_id=mundo.estudo.pk, metadados=dict(METADADOS),
-                              sistema_confirmado=True, **kwargs)
+                              sistema_confirmado=True, alvo=AlvoDaPublicacao(**alvo), **kwargs)
     return publicar
 
 
@@ -1189,3 +1192,97 @@ def test_camada_esperada_de_trabalho_acompanha_editar_item(camadas, mundo):
     revisao.editar_item(mundo.operador, revisao_atual, item, revisao_atual.edicao, vinculo=esperada_y)
     segunda = _publicar(mundo, _criar(mundo, _poligonos()), camada_id=primeira.camada_id, nome='Camada')
     assert _item_da(segunda).camada_esperada_id == esperada_y.pk
+
+
+# --- esquema de atributos (spec 017, fase 1; T1.6a, T1.7; R2, R7, R8, C3, C7). Dado sintético. -----------------------
+
+def _esquema_pontos(mundo, brutos):
+    """Camada esperada de pontos com esquema (sintético); a publicação com `camada_esperada_id` usa esse esquema."""
+    from catalogo.esquema import criar_esquema
+    esperada = _esperada(mundo, geometrias=('ponto',), tema=mundo.tema)
+    return esperada, criar_esquema(mundo.x, esperada, brutos)
+
+
+def test_publicar_com_esquema_grava_o_esquema_e_o_tipo_de_cada_atributo(camadas, mundo):
+    esperada, esquema = _esquema_pontos(mundo, [
+        {'nome': 'valor', 'rotulo': 'Valor', 'tipo': 'numero', 'ordem': 1},
+        {'nome': 'obs', 'rotulo': 'Observação', 'tipo': 'texto', 'ordem': 2},
+    ])
+    versao = _publicar(mundo, _criar(mundo), camada_esperada_id=esperada.pk)
+    assert versao.esquema_id == esquema.pk  # T1.6a: a versão guarda o esquema usado
+    atributo = AtributoVersao.objects.get(versao=versao, nome='valor')
+    assert (atributo.tipo, atributo.obrigatorio, atributo.derivado) == ('numero', False, False)
+    assert atributo.esquema_atributo.nome == 'valor'
+
+
+def test_nova_versao_do_esquema_nao_muda_a_versao_publicada(camadas, mundo):
+    from catalogo.esquema import criar_esquema
+    esperada, esquema_v1 = _esquema_pontos(mundo, [{'nome': 'valor', 'rotulo': 'Valor', 'tipo': 'numero'}])
+    versao = _publicar(mundo, _criar(mundo), camada_esperada_id=esperada.pk)
+    criar_esquema(mundo.x, esperada, [{'nome': 'valor', 'rotulo': 'Valor', 'tipo': 'texto'}])
+    versao.refresh_from_db()
+    assert versao.esquema_id == esquema_v1.pk  # A1: a publicada segue com a versão que usou
+    assert AtributoVersao.objects.get(versao=versao, nome='valor').tipo == 'numero'
+
+
+def test_obrigatoria_ausente_recusa_a_publicacao_sem_gravar_nada(camadas, mundo):
+    esperada, _ = _esquema_pontos(mundo, [{'nome': 'obs', 'rotulo': 'Obs', 'tipo': 'texto', 'obrigatoriedade': 'obrigatoria'}])
+    envio = _criar(mundo)
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio, camada_esperada_id=esperada.pk)
+    assert excinfo.value.erros == ['linha 2: obs: obrigatório ausente']  # a segunda feição tem obs ausente
+    assert _contagem() == antes  # recusa desfaz tudo (R13)
+
+
+def test_valor_fora_da_faixa_recusa_a_publicacao_sem_mostrar_o_valor(camadas, mundo):
+    esperada, _ = _esquema_pontos(mundo, [{'nome': 'valor', 'rotulo': 'Valor', 'tipo': 'numero', 'faixa_maxima': '-1'}])
+    envio = _criar(mundo)
+    antes = _contagem()
+    with pytest.raises(RecusaPublicacao) as excinfo:
+        _publicar(mundo, envio, camada_esperada_id=esperada.pk)
+    assert excinfo.value.erros == ['linha 1: valor: fora da faixa']  # o zero da 1ª feição; a 2ª é ausente, sem alerta
+    assert '-1' not in excinfo.value.erros[0]  # erro sem valor de célula (C7)
+    assert _contagem() == antes
+
+
+def test_camada_sem_esquema_publica_como_antes(camadas, mundo):
+    esperada = _esperada(mundo, geometrias=('ponto',), tema=mundo.tema)
+    versao = _publicar(mundo, _criar(mundo), camada_esperada_id=esperada.pk)
+    assert versao.esquema_id is None  # sem esquema, nada a conferir e nada gravado (ausente não vira valor)
+    assert AtributoVersao.objects.filter(versao=versao, esquema_atributo__isnull=False).count() == 0
+
+
+def test_restricao_nao_entra_na_versao_e_marca_depois_muda_a_leitura_da_versao_antiga(
+        camadas, mundo, fabrica_pessoa, conceder_direto):
+    # T1.6a (R2 x R33, C3): a versão não copia a restrição. Marca criada depois da publicação vale para a versão antiga;
+    # nova versão do esquema não muda a restrição. Dado sintético.
+    from catalogo.atributos import atributos_visiveis
+    from catalogo.esquema import criar_esquema
+    from catalogo.padroes_pessoais import carregar_padroes_pessoais
+    from permissao.categorias_dado import NOME_CATEGORIA_PESSOAL
+    from permissao.models import CategoriaDado
+
+    esperada, _esquema = _esquema_pontos(mundo, [
+        {'nome': 'valor', 'rotulo': 'Valor', 'tipo': 'numero', 'ordem': 1},
+        {'nome': 'obs', 'rotulo': 'Observação', 'tipo': 'texto', 'ordem': 2},
+    ])
+    versao = _publicar(mundo, _criar(mundo), camada_esperada_id=esperada.pk)
+    tecnica = fabrica_pessoa('Tecnica sintetica')
+    conceder_direto(tecnica, mundo.cargos['tecnico'], mundo.f1)
+    assert 'obs' in {a.nome for a in atributos_visiveis(tecnica, versao)}
+
+    carregar_padroes_pessoais(mundo.x)
+    categoria = CategoriaDado.objects.get(empresa=mundo.x, nome=NOME_CATEGORIA_PESSOAL)
+    MarcaAtributo.objects.create(empresa=mundo.x, camada_esperada=esperada, nome='obs', categoria_dado=categoria,
+                                 rotulo_do_mapa=False, definida_por_id=None)
+    criar_esquema(mundo.x, esperada, [
+        {'nome': 'valor', 'rotulo': 'Valor', 'tipo': 'numero', 'ordem': 1},
+        {'nome': 'obs', 'rotulo': 'Observação', 'tipo': 'texto', 'ordem': 2},
+    ])
+
+    assert 'obs' not in {a.nome for a in atributos_visiveis(tecnica, versao)}
+    com_categoria = fabrica_pessoa('Tecnica com categoria')
+    conceder_direto(com_categoria, mundo.cargos['tecnico'], mundo.f1, categorias=(categoria,))
+    assert 'obs' in {a.nome for a in atributos_visiveis(com_categoria, versao)}
+    assert 'categoria_dado' not in {c.name for c in AtributoVersao._meta.get_fields()}

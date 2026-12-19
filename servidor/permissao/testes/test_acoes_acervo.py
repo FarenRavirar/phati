@@ -2,7 +2,8 @@
 
 As seis ações são de dado (`Permissao`), não de lista de papel: o que decide é a concessão no cargo, pelo `pode()`.
 Concedidas à base administrador; `ver_resultado_conferencia` também ao Curador de fábrica (P-B). Sem ação de erro grave
-(C4 é checagem por base). A checagem por API (404 pela rota e pela URL direta) fica para as rotas de T2.1b e T2.9b.
+(C4 é checagem por base). A checagem por API (404 pela rota e pela URL direta) está em
+`catalogo/testes/test_rotas_acervo_reservadas.py` (T05.7, decisão do mantenedor 2026-12-10).
 """
 
 import importlib

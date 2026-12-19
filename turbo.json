@@ -21,6 +21,7 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/servidor/**",
         "$TURBO_ROOT$/scripts/turbo/**",
+        "$TURBO_ROOT$/scripts/consultas/**",
         "$TURBO_ROOT$/.github/**",
         "!$TURBO_ROOT$/servidor/**/*.test.js",
         "!$TURBO_ROOT$/servidor/**/*.spec.js",
@@ -43,6 +44,11 @@
         "PHATI_PYTHON",
         "PHATI_PYRIGHT",
         "PHATI_TESTES_LOCAL",
+        "PHATI_TESTES_FRACAO_CPU",
+        "PHATI_TESTES_MEM_MB",
+        "PHATI_TESTES_TIMEOUT_SEG",
+        "PHATI_TESTES_VAGAS",
+        "PHATI_TESTES_ESPERA_SEG",
         "PHATI_SHARD",
         "PHATI_SHARD_INDICE"
       ]
@@ -53,6 +59,13 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/servidor/**",
         "$TURBO_ROOT$/scripts/turbo/**",
+        "$TURBO_ROOT$/Cargo.toml",
+        "$TURBO_ROOT$/Cargo.lock",
+        "$TURBO_ROOT$/.cargo/**",
+        "$TURBO_ROOT$/rust-toolchain.toml",
+        "$TURBO_ROOT$/clippy.toml",
+        "$TURBO_ROOT$/rustfmt.toml",
+        "$TURBO_ROOT$/crates/**",
         "!$TURBO_ROOT$/servidor/coverage.xml",
         "!$TURBO_ROOT$/servidor/.coverage",
         "!$TURBO_ROOT$/servidor/.pytest_cache/**",
@@ -66,7 +79,9 @@
       ],
       "env": [
         "PHATI_PYTHON",
-        "PHATI_PYRIGHT"
+        "PHATI_PYRIGHT",
+        "PHATI_TIPOS_RUST",
+        "PHATI_CARGO"
       ]
     },
     "testes:node": {
@@ -77,13 +92,17 @@
         "$TURBO_ROOT$/.github/**",
         "$TURBO_ROOT$/.githooks/**",
         "$TURBO_ROOT$/.claude/**",
+        "$TURBO_ROOT$/.agents/**",
         "$TURBO_ROOT$/scripts/**",
+        "$TURBO_ROOT$/infra/vm/**",
         "$TURBO_ROOT$/navegador/**",
         "$TURBO_ROOT$/playwright.config.js",
         "$TURBO_ROOT$/playwright.config.test.js",
         "$TURBO_ROOT$/turbo.json",
         "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/skills-lock.json",
         "$TURBO_ROOT$/.gitignore",
+        "$TURBO_ROOT$/ferramentas-rust.toml",
         "!$TURBO_ROOT$/servidor/coverage.xml",
         "!$TURBO_ROOT$/servidor/.coverage",
         "!$TURBO_ROOT$/servidor/.pytest_cache/**",

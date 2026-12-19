@@ -13,6 +13,9 @@ const SETTINGS = path.join(RAIZ, '.claude', 'settings.json');
 // que está no executor e não aplicar a regra de delegação. Fica no ambiente do
 // processo filho do hook, não no `tool_input`: o comando do agente não a alcança.
 const MARCA_EXECUTOR = 'PHATI_EXECUTOR_ADAPTADOR';
+// Marca do Bot B (adaptador do Hermes sem marca de executor). Vai no ambiente do processo do
+// hook, não no `tool_input`: só o adaptador a escreve e o comando do agente não a alcança.
+const MARCA_BOT_B = 'PHATI_ADAPTADOR_BOT_B';
 
 function negado(motivo) { return { decisao: 'deny', motivo: String(motivo || 'hook sem motivo') }; }
 
@@ -42,11 +45,17 @@ function lerSaidaHook(stdout, stderr, codigo) {
   const especifica = resultado?.hookSpecificOutput;
   if (especifica?.permissionDecision) return especifica;
   if (codigo === 2) return { permissionDecision: 'deny', permissionDecisionReason: String(stderr || 'hook retornou código 2').trim() };
+  // Falha sem decisão nega (falha fechada): no Claude Code um erro comum deixaria passar.
+  if (codigo !== 0) return { permissionDecision: 'deny', permissionDecisionReason: `hook saiu com código ${codigo} sem decisão` };
   if (stdout && !resultado) return { permissionDecision: 'deny', permissionDecisionReason: 'saída inválida de hook' };
   return null;
 }
 
-function adaptar(entrada, { settingsPath = SETTINGS } = {}) {
+// `marcaExecutor: false` é usado pelo adaptador do Hermes (spec 018): o Bot B não é o executor,
+// então o `delegar-executor-gate` vale para ele como vale para a sessão principal.
+// `aprovados` (Set) substitui o `PHATI_APROVADOS` do ambiente: o adaptador do Hermes entrega a
+// aprovação da sessão, que não pode vir do ambiente do gateway (compartilhado entre sessões).
+function adaptar(entrada, { settingsPath = SETTINGS, marcaExecutor = true, aprovados } = {}) {
   const erro = validar(entrada);
   if (erro) return erro;
   let settings;
@@ -55,15 +64,29 @@ function adaptar(entrada, { settingsPath = SETTINGS } = {}) {
   if (!Array.isArray(grupos)) return negado('settings.json sem hooks.PreToolUse');
 
   const payload = JSON.stringify(entrada);
+  const aprovadosDaChamada = aprovados instanceof Set ? aprovados : comandosAprovados();
+  // `marcaExecutor: false` tem de ausentar a marca, não apenas deixar de acrescentá-la:
+  // o ambiente herdado pode trazê-la (gateway do Hermes fixo desde o start). Na mesma linha,
+  // o Bot B só recebe a marca própria quando não é o executor.
+  const ambienteDoHook = { ...process.env, CLAUDE_PROJECT_DIR: RAIZ };
+  if (marcaExecutor) {
+    ambienteDoHook[MARCA_EXECUTOR] = '1';
+    delete ambienteDoHook[MARCA_BOT_B];
+  } else {
+    delete ambienteDoHook[MARCA_EXECUTOR];
+    ambienteDoHook[MARCA_BOT_B] = '1';
+  }
   let atual = { ...entrada, tool_input: { ...entrada.tool_input } };
   let reescrito;
+  let pendente;
+  let aprovacaoUtilizada = false;
   for (const grupo of grupos) {
     if (!matcherCasa(grupo?.matcher, atual.tool_name) || !Array.isArray(grupo?.hooks)) continue;
     for (const hook of grupo.hooks) {
       if (hook?.type !== 'command' || typeof hook.command !== 'string' || !hook.command) continue;
       const processo = spawnSync(hook.command, {
         shell: true, cwd: atual.cwd, input: JSON.stringify(atual), encoding: 'utf8',
-        env: { ...process.env, CLAUDE_PROJECT_DIR: RAIZ, [MARCA_EXECUTOR]: '1' }, maxBuffer: 1024 * 1024,
+        env: ambienteDoHook, maxBuffer: 1024 * 1024,
       });
       if (processo.error || processo.signal) return negado(`falha ao executar hook: ${processo.error?.message || processo.signal}`);
       const veredito = lerSaidaHook(processo.stdout, processo.stderr, processo.status);
@@ -72,9 +95,17 @@ function adaptar(entrada, { settingsPath = SETTINGS } = {}) {
       const motivo = veredito.permissionDecisionReason || 'hook sem motivo';
       if (decisao === 'deny') return negado(motivo);
       if (decisao === 'ask') {
+        // Como no Claude Code, `deny` de qualquer hook vence `ask`: o ask fica pendente e
+        // o laço segue até um deny ou o fim. Parar no primeiro ask deixava um deny posterior sem efeito.
         const comando = atual.tool_input?.command;
-        if (typeof comando === 'string' && comandosAprovados().has(comando)) continue;
-        return negado(`APROVACAO_PENDENTE: ${comando || '(comando ausente)'}`);
+        if (typeof comando === 'string' && aprovadosDaChamada.has(comando)) {
+          // Quem consome a aprovação é o chamador (o adaptador do Hermes apaga a linha): aqui só
+          // se registra que o `ask` foi coberto pela aprovação da sessão.
+          aprovacaoUtilizada = true;
+          continue;
+        }
+        pendente ??= `APROVACAO_PENDENTE: ${comando || '(comando ausente)'}`;
+        continue;
       }
       if (decisao === 'allow' && veredito.updatedInput && typeof veredito.updatedInput === 'object') {
         atual = { ...atual, tool_input: { ...atual.tool_input, ...veredito.updatedInput } };
@@ -82,7 +113,8 @@ function adaptar(entrada, { settingsPath = SETTINGS } = {}) {
       }
     }
   }
-  return { decisao: 'allow', ...(reescrito ? { updatedInput: reescrito } : {}) };
+  if (pendente) return negado(pendente);
+  return { decisao: 'allow', ...(aprovacaoUtilizada ? { aprovacaoUtilizada: true } : {}), ...(reescrito ? { updatedInput: reescrito } : {}) };
 }
 
 function principal() {
@@ -96,5 +128,5 @@ function principal() {
   });
 }
 
-module.exports = { adaptar, matcherCasa };
+module.exports = { adaptar, matcherCasa, MARCA_BOT_B };
 if (require.main === module) principal();

@@ -45,6 +45,37 @@ def test_422_do_contrato_nao_depende_da_frase_da_biblioteca_padrao(monkeypatch):
     assert set(descricoes) == {'Unprocessable Entity'}
 
 
+def test_normalizar_descricao_422_troca_so_o_422():
+    esquema = {'paths': {'/a': {'get': {'responses': {'200': {'description': 'OK'}, '422': {'description': 'x'}}}}}}
+    api_do_projeto._normalizar_descricao_422(esquema)
+    respostas = esquema['paths']['/a']['get']['responses']
+    assert respostas['422']['description'] == 'Unprocessable Entity'
+    assert respostas['200']['description'] == 'OK'
+
+
+def test_normalizar_descricao_422_ignora_o_que_nao_e_operacao():
+    # Item de caminho traz `parameters` (lista), que não é operação: não pode quebrar a varredura.
+    esquema = {'paths': {'/a': {'parameters': [], 'post': {'responses': {'422': {'description': 'x'}}}}}}
+    api_do_projeto._normalizar_descricao_422(esquema)
+    assert esquema['paths']['/a']['post']['responses']['422']['description'] == 'Unprocessable Entity'
+
+
+def test_operacoes_devolve_so_os_dicts_de_operacao():
+    esquema = {'paths': {'/a': {'parameters': [], 'get': {'x': 1}, 'post': {'y': 2}}, '/b': {'put': {'z': 3}}}}
+    assert list(api_do_projeto._operacoes(esquema)) == [{'x': 1}, {'y': 2}, {'z': 3}]
+
+
+def test_operacoes_sem_caminhos_ou_so_parametros_nao_devolve_nada():
+    assert list(api_do_projeto._operacoes({})) == []
+    assert list(api_do_projeto._operacoes({'paths': {'/a': {'parameters': []}}})) == []
+
+
+def test_normalizar_descricao_422_sem_caminhos_nao_quebra():
+    esquema = {}
+    api_do_projeto._normalizar_descricao_422(esquema)
+    assert esquema == {}
+
+
 def test_outro_status_segue_a_descricao_da_biblioteca(monkeypatch):
     monkeypatch.setitem(http.client.responses, 200, 'Trocado')
     descricoes = _descricoes_do_status(api_do_projeto.api.get_openapi_schema(), '200')

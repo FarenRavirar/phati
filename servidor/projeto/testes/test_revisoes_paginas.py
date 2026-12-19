@@ -5,6 +5,7 @@ URL direta); Curador vê e confere, mas não torna vigente nem edita; o CSRF é 
 escapado. Dado sintético.
 """
 
+import re
 import uuid
 from datetime import datetime
 from types import SimpleNamespace
@@ -15,7 +16,10 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
-from catalogo.models import AtributoVersao, Camada, CamadaEsperada, Estudo, Feicao, ItemRevisao, RevisaoEstudo, Tema, VersaoCamada
+from catalogo.models import (
+    AtributoVersao, Camada, CamadaEsperada, Estudo, ExcecaoRegra, Feicao, ItemRevisao, Regra, RevisaoEstudo, Tema, VersaoCamada,
+)
+from catalogo.regras import hash_da_entrada_atual
 from identidade.models import Pessoa
 from projeto.testes.conftest import SENHA
 
@@ -288,7 +292,8 @@ def test_administrador_torna_vigente_pela_tela(admin, cenario, estudo):
     _item(nova, camada, versao)
 
     resposta = admin.cliente.post(_url_acao(cenario, estudo, nova, 'tornar'),
-                                  {'justificativa': 'Aprovação sintética', 'edicao': nova.edicao})
+                                  {'justificativa': 'Aprovação sintética', 'edicao': nova.edicao,
+                                   'entrada_hash': _hash_visto(admin.pessoa, nova)})
     assert resposta.status_code == 302
     anterior.refresh_from_db()
     nova.refresh_from_db()
@@ -296,6 +301,184 @@ def test_administrador_torna_vigente_pela_tela(admin, cenario, estudo):
     assert anterior.substituida_em is not None
     assert nova.estado == 'vigente'
     assert nova.justificativa == 'Aprovação sintética'
+
+
+def _revisao_com_alerta(quem, cenario, estudo):
+    """Revisão em análise com um alerta não verificado: regra de atributo numa camada sem feição (sintético)."""
+    Regra.objects.create(empresa=cenario.x, codigo='atr_mat', versao=1, tipo='atributo',
+                         parametros={'atributo': 'matricula', 'camada': 'MAT'}, severidade='alerta_de_regra')
+    camada = _camada(estudo)
+    versao = _versao(camada, quem.pessoa)
+    revisao = _analise(estudo, quem.pessoa, numero=1)
+    _item(revisao, camada, versao)
+    return revisao
+
+
+def test_administrador_torna_vigente_registrando_excecao_do_alerta_nao_verificado(admin, cenario, estudo):
+    # Regressão (PR 163, Codex P1-a): alerta não verificado de regra de fábrica não bloqueia a aprovação quando a justificativa
+    # da aprovação vira a exceção de cada alerta pendente (R10, R22), na mesma transação.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    resposta = admin.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
+                                  {'justificativa': 'Aceito o alerta sintético', 'edicao': revisao.edicao,
+                                   'entrada_hash': _hash_visto(admin.pessoa, revisao)})
+    assert resposta.status_code == 302
+    revisao.refresh_from_db()
+    assert revisao.estado == 'vigente'
+    excecao = ExcecaoRegra.objects.get(revisao=revisao)
+    assert excecao.resultado.regra.codigo == 'atr_mat'
+    assert excecao.justificativa == 'Aceito o alerta sintético'
+    assert excecao.registrada_por_id == admin.pessoa.pk
+
+
+def test_tornar_vigente_com_alerta_sem_justificativa_recusa_e_nao_grava_nada(admin, cenario, estudo):
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    resposta = admin.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
+                                  {'justificativa': '   ', 'edicao': revisao.edicao,
+                                   'entrada_hash': _hash_visto(admin.pessoa, revisao)})
+    assert resposta.status_code == 400
+    revisao.refresh_from_db()
+    assert revisao.estado == 'em_analise'
+
+
+def _hash_visto(pessoa, revisao):
+    """Hash das regras como a tela o mostra agora (`hash_da_entrada_atual`); vazio sem regra avaliável."""
+    return hash_da_entrada_atual(pessoa, revisao) or ''
+
+
+def test_formulario_de_aprovacao_leva_o_hash_das_regras_mostradas(admin, cenario, estudo):
+    # ALTO-2 na tela: o hash das regras vai no formulário, como campo oculto, para o POST conferir a mesma entrada.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    hash_visto = _hash_visto(admin.pessoa, revisao)
+    assert len(hash_visto) == 64
+    html = admin.cliente.get(_url_acao(cenario, estudo, revisao, 'tornar')).content.decode()
+    assert 'name="entrada_hash"' in html
+    assert hash_visto in html
+
+
+def test_aprovacao_com_hash_diferente_do_visto_recusa_e_nao_grava_nada(admin, cenario, estudo):
+    # Regra mudou entre o GET e o POST (alterar_regra): a aprovação é recusada, sem exceção nem vigência.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    resposta = admin.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
+                                  {'justificativa': 'Aceito o alerta sintético', 'edicao': revisao.edicao,
+                                   'entrada_hash': '0' * 64})
+    assert resposta.status_code == 400
+    assert 'as regras mudaram' in resposta.content.decode()
+    revisao.refresh_from_db()
+    assert revisao.estado == 'em_analise'
+    assert not ExcecaoRegra.objects.filter(revisao=revisao).exists()
+
+
+def test_aprovacao_sem_o_campo_de_hash_e_recusada_quando_ha_regra(admin, cenario, estudo):
+    # Fail-closed: POST sem `entrada_hash` não prova que a entrada foi vista; com regra avaliável, recusa.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    resposta = admin.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
+                                  {'justificativa': 'Aceito o alerta sintético', 'edicao': revisao.edicao})
+    assert resposta.status_code == 400
+    revisao.refresh_from_db()
+    assert revisao.estado == 'em_analise'
+    assert not ExcecaoRegra.objects.filter(revisao=revisao).exists()
+    assert not ExcecaoRegra.objects.filter(revisao=revisao).exists()
+
+
+def _secao_do_dialogo(html, id_dialogo, proximo):
+    """Trecho do HTML do diálogo `id_dialogo` até o próximo diálogo: o formulário que o navegador (com JS) envia."""
+    return html.split(f'id="{id_dialogo}"', 1)[1].split(f'id="{proximo}"', 1)[0]
+
+
+def test_dialogo_tornar_vigente_da_revisao_leva_o_hash_das_regras(admin, cenario, estudo):
+    # Regressão (CI navegador, revisao.spec.js): o diálogo "Tornar vigente" da página da revisão não tinha `entrada_hash`.
+    # Com JS, o navegador envia só edicao e justificativa, e a aprovação recusava com "as regras mudaram". Mesmo fluxo do
+    # navegador: o HTML da página da revisão (não o da tela de decisão sem JS) traz o hash que o POST confere.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    html = admin.cliente.get(_url_revisao(cenario, estudo, revisao)).content.decode()
+    secao = _secao_do_dialogo(html, 'dialogo-tornar', 'dialogo-recusar')
+    hash_visto = _campo_oculto(secao, 'entrada_hash')
+    assert hash_visto == _hash_visto(admin.pessoa, revisao)
+    dados = {'entrada_hash': hash_visto, 'edicao': _campo_oculto(secao, 'edicao')}
+    resposta = admin.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
+                                  {**dados, 'justificativa': 'Aceito o alerta sintético'})
+    assert resposta.status_code == 302, resposta.content.decode()[:300]
+    revisao.refresh_from_db()
+    assert revisao.estado == 'vigente'
+
+
+def test_pagina_da_revisao_sem_permissao_de_aprovar_nao_traz_hash_das_regras(curador, cenario, estudo):
+    # Quem não aprova não recebe o hash nem o diálogo de decisão: o campo só existe onde a aprovação é possível.
+    revisao = _revisao_com_alerta(curador, cenario, estudo)
+    html = curador.cliente.get(_url_revisao(cenario, estudo, revisao)).content.decode()
+    assert 'name="entrada_hash"' not in html
+
+
+def _campo_oculto(html, nome):
+    """Valor do campo oculto como o navegador o envia: lido do HTML devolvido pelo GET (não recalculado)."""
+    achado = re.search(rf'name="{nome}" value="([^"]*)"', html)
+    assert achado is not None, f'campo oculto {nome} ausente no formulário'
+    return achado.group(1)
+
+
+def _post_do_formulario(cliente, url):
+    """GET da tela de decisão, POST com os campos ocultos que o GET devolveu (fluxo do navegador)."""
+    html = cliente.get(url).content.decode()
+    return {'entrada_hash': _campo_oculto(html, 'entrada_hash'), 'edicao': _campo_oculto(html, 'edicao')}
+
+
+def test_navegador_sem_regra_avaliavel_torna_vigente_com_o_campo_oculto(admin, cenario, estudo):
+    # Regressão (CI navegador, revisao.spec.js): sem regra avaliável o GET põe `entrada_hash` vazio; o POST com esse valor vigora.
+    camada = _camada(estudo)
+    versao = _versao(camada, admin.pessoa)
+    revisao = _analise(estudo, admin.pessoa, numero=1)
+    _item(revisao, camada, versao)
+    url = _url_acao(cenario, estudo, revisao, 'tornar')
+    dados = _post_do_formulario(admin.cliente, url)
+    resposta = admin.cliente.post(url, {**dados, 'justificativa': 'Aprovação sintética'})
+    assert resposta.status_code == 302, resposta.content.decode()[:300]
+    revisao.refresh_from_db()
+    assert revisao.estado == 'vigente'
+
+
+def test_navegador_com_regra_avaliavel_torna_vigente_com_o_campo_oculto(admin, cenario, estudo):
+    # Mesmo fluxo com regra avaliável: o hash lido do HTML é o da entrada atual, então a aprovação passa e grava a exceção.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    url = _url_acao(cenario, estudo, revisao, 'tornar')
+    dados = _post_do_formulario(admin.cliente, url)
+    assert len(dados['entrada_hash']) == 64
+    resposta = admin.cliente.post(url, {**dados, 'justificativa': 'Aceito o alerta sintético'})
+    assert resposta.status_code == 302, resposta.content.decode()[:300]
+    revisao.refresh_from_db()
+    assert revisao.estado == 'vigente'
+    assert ExcecaoRegra.objects.filter(revisao=revisao).exists()
+
+
+def test_navegador_com_regra_avaliavel_e_hash_do_html_adulterado_recusa(admin, cenario, estudo):
+    # Fail-closed com o mesmo fluxo: hash que não é o da entrada vista recusa, sem gravar nada.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    url = _url_acao(cenario, estudo, revisao, 'tornar')
+    dados = _post_do_formulario(admin.cliente, url)
+    resposta = admin.cliente.post(url, {**dados, 'entrada_hash': '0' * 64, 'justificativa': 'Aceito o alerta sintético'})
+    assert resposta.status_code == 400
+    revisao.refresh_from_db()
+    assert revisao.estado == 'em_analise'
+
+
+def test_navegador_recusar_sem_hash_nao_e_bloqueado_por_regra(admin, cenario, estudo):
+    # Recusar não depende do hash das regras: com regra avaliável e sem o campo, a recusa passa.
+    revisao = _revisao_com_alerta(admin, cenario, estudo)
+    url = _url_acao(cenario, estudo, revisao, 'recusar')
+    dados = _post_do_formulario(admin.cliente, url)
+    resposta = admin.cliente.post(url, {'edicao': dados['edicao'], 'justificativa': 'Motivo da recusa'})
+    assert resposta.status_code == 302, resposta.content.decode()[:300]
+    revisao.refresh_from_db()
+    assert revisao.estado == 'arquivada'
+
+
+def test_tecnico_com_alerta_recebe_404_e_nao_registra_excecao(tecnico, cenario, estudo):
+    revisao = _revisao_com_alerta(tecnico, cenario, estudo)
+    resposta = tecnico.cliente.post(_url_acao(cenario, estudo, revisao, 'tornar'),
+                                    {'justificativa': 'Tentativa', 'edicao': revisao.edicao})
+    assert resposta.status_code == 404
+    revisao.refresh_from_db()
+    assert revisao.estado == 'em_analise'
+    assert not ExcecaoRegra.objects.filter(revisao=revisao).exists()
 
 
 def test_recusar_pela_tela_arquiva_com_motivo(admin, cenario, estudo):

@@ -43,11 +43,32 @@ test('Bash commit pede aprovação exata e depois passa', () => {
     assert.match(negado.motivo, /^APROVACAO_PENDENTE: git commit -m x/);
     const aceito = comEnv(ambiente(comando), () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
     assert.equal(aceito.decisao, 'allow');
-    // O settings real tem o `branch-gate`, que nega commit quando o checkout está em `dev`/`main`
-    // (o CI de push roda em `dev`). Aqui só interessa a autorização do adaptador, então o gate de
-    // branch é desligado: sem isso o teste passa em PR (HEAD destacado) e falha no push de dev.
-    const executado = comEnv({ ...ambiente(comando), PHATI_GATE_BRANCH: '0' }, () => adaptar(entrada('Bash', { command: comando })));
+    // O settings real tem o `branch-gate` (nega commit em `dev`/`main`) e o `revisao-pre-commit-gate`
+    // (nega commit sem marcador de revisão). Aqui só interessa a autorização do adaptador: o settings
+    // é o fixture, senão o teste depende do estado da branch e do stage (passa em PR e falha no dev).
+    const executado = comEnv({ ...ambiente(comando), PHATI_GATE_BRANCH: '0' }, () => adaptar(entrada('Bash', { command: comando }), { settingsPath }));
     assert.equal(executado.decisao, 'allow');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('adaptar aceita a lista de aprovação da sessão (aprovados) no lugar do ambiente', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-aprovados-sessao-'));
+  try {
+    const settingsPath = path.join(dir, 'settings.json');
+    const autorizacao = path.join(__dirname, 'autorizacao-gate.js');
+    const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(autorizacao)}` }] }] } };
+    fs.writeFileSync(settingsPath, JSON.stringify(settings));
+    const comando = 'git commit -m y';
+    const semArquivo = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: comando }), { settingsPath, aprovados: new Set() }));
+    assert.equal(semArquivo.decisao, 'deny');
+    assert.match(semArquivo.motivo, /^APROVACAO_PENDENTE:/);
+    const comSet = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: comando }), { settingsPath, aprovados: new Set([comando]) }));
+    assert.equal(comSet.decisao, 'allow');
+    // O conjunto explícito vence o ambiente: lista vazia não herda o PHATI_APROVADOS.
+    const ambienteComLista = comEnv(ambiente(comando), () => adaptar(entrada('Bash', { command: comando }), { settingsPath, aprovados: new Set() }));
+    assert.equal(ambienteComLista.decisao, 'deny');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -115,6 +136,38 @@ test('Edit no caminho do adaptador (executor) passa, com ou sem agent_id', () =>
   assert.equal(adaptar(entrada('Edit', { file_path: arquivo }, { agent_id: 'executor-sintetico' })).decisao, 'allow');
 });
 
+test('deny de um hook vence ask de outro, qualquer que seja a ordem (como no Claude Code)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-deny-ask-'));
+  try {
+    const pergunta = `${JSON.stringify(process.execPath)} -e ${JSON.stringify("process.stdout.write(JSON.stringify({hookSpecificOutput:{permissionDecision:'ask'}}))")}`;
+    const nega = `${JSON.stringify(process.execPath)} -e ${JSON.stringify("process.stdout.write(JSON.stringify({hookSpecificOutput:{permissionDecision:'deny',permissionDecisionReason:'negado por teste'}}))")}`;
+    const settingsPath = path.join(dir, 'settings.json');
+    const comandoBash = (c) => ({ matcher: 'Bash', hooks: [{ type: 'command', command: c }] });
+    fs.writeFileSync(settingsPath, JSON.stringify({ hooks: { PreToolUse: [comandoBash(pergunta), comandoBash(nega)] } }));
+    const veredito = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: 'git commit -m x' }), { settingsPath }));
+    assert.equal(veredito.decisao, 'deny');
+    assert.equal(veredito.motivo, 'negado por teste');
+    fs.writeFileSync(settingsPath, JSON.stringify({ hooks: { PreToolUse: [comandoBash(nega), comandoBash(pergunta)] } }));
+    assert.equal(adaptar(entrada('Bash', { command: 'git commit -m x' }), { settingsPath }).decisao, 'deny');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('hook que sai com código diferente de 0 e 2 sem decisão nega (falha fechada)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-falha-'));
+  try {
+    const falha = `${JSON.stringify(process.execPath)} -e ${JSON.stringify('process.exit(1)')}`;
+    const settingsPath = path.join(dir, 'settings.json');
+    fs.writeFileSync(settingsPath, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: falha }] }] } }));
+    const veredito = adaptar(entrada('Bash', { command: 'ls' }), { settingsPath });
+    assert.equal(veredito.decisao, 'deny');
+    assert.match(veredito.motivo, /saiu com código 1 sem decisão/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('adaptador marca o processo do hook como caminho do executor', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-marca-'));
   try {
@@ -128,6 +181,53 @@ test('adaptador marca o processo do hook como caminho do executor', () => {
     assert.equal(veredito.decisao, 'allow');
     assert.equal(fs.readFileSync(saida, 'utf8'), '1');
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('marcaExecutor false ausenta a marca mesmo que o ambiente herdado a traga', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-sem-marca-'));
+  const anterior = process.env.PHATI_EXECUTOR_ADAPTADOR;
+  process.env.PHATI_EXECUTOR_ADAPTADOR = '1';
+  try {
+    const saida = path.join(dir, 'marca.txt');
+    const gancho = path.join(dir, 'gancho.js');
+    fs.writeFileSync(gancho, `require('node:fs').writeFileSync(${JSON.stringify(saida)}, String(process.env.PHATI_EXECUTOR_ADAPTADOR));`);
+    const settingsPath = path.join(dir, 'settings.json');
+    const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(gancho)}` }] }] } };
+    fs.writeFileSync(settingsPath, JSON.stringify(settings));
+    const veredito = adaptar(entrada('Bash', { command: 'ls' }), { settingsPath, marcaExecutor: false });
+    assert.equal(veredito.decisao, 'allow');
+    assert.equal(fs.readFileSync(saida, 'utf8'), 'undefined');
+  } finally {
+    if (anterior === undefined) delete process.env.PHATI_EXECUTOR_ADAPTADOR;
+    else process.env.PHATI_EXECUTOR_ADAPTADOR = anterior;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('marcaExecutor false sinaliza Bot B no processo do hook e true remove a marca herdada', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-bot-b-'));
+  const anteriorExecutor = process.env.PHATI_EXECUTOR_ADAPTADOR;
+  const anteriorBotB = process.env.PHATI_ADAPTADOR_BOT_B;
+  process.env.PHATI_EXECUTOR_ADAPTADOR = '1';
+  process.env.PHATI_ADAPTADOR_BOT_B = '1';
+  try {
+    const saida = path.join(dir, 'marca.txt');
+    const gancho = path.join(dir, 'gancho.js');
+    fs.writeFileSync(gancho, `require('node:fs').writeFileSync(${JSON.stringify(saida)}, [String(process.env.PHATI_EXECUTOR_ADAPTADOR), String(process.env.PHATI_ADAPTADOR_BOT_B)].join('|'));`);
+    const settingsPath = path.join(dir, 'settings.json');
+    const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(gancho)}` }] }] } };
+    fs.writeFileSync(settingsPath, JSON.stringify(settings));
+    assert.equal(adaptar(entrada('Bash', { command: 'ls' }), { settingsPath, marcaExecutor: false }).decisao, 'allow');
+    assert.equal(fs.readFileSync(saida, 'utf8'), 'undefined|1');
+    assert.equal(adaptar(entrada('Bash', { command: 'ls' }), { settingsPath }).decisao, 'allow');
+    assert.equal(fs.readFileSync(saida, 'utf8'), '1|undefined');
+  } finally {
+    if (anteriorExecutor === undefined) delete process.env.PHATI_EXECUTOR_ADAPTADOR;
+    else process.env.PHATI_EXECUTOR_ADAPTADOR = anteriorExecutor;
+    if (anteriorBotB === undefined) delete process.env.PHATI_ADAPTADOR_BOT_B;
+    else process.env.PHATI_ADAPTADOR_BOT_B = anteriorBotB;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

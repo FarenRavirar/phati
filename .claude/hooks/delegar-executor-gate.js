@@ -22,8 +22,11 @@
 // processo, não do `tool_input`; comando do agente não a forja.
 //
 // Bash é lista de PERMISSÃO, não de negação:
-//   - wrapper do executor (`phati-executor-codex` / `phati-executor-deepseek`) como
-//     comando único; o argumento entre aspas é opaco e não é inspecionado;
+//   - wrapper do executor (`phati-executor-codex`, `phati-executor-deepseek`,
+//     `phati-executor-gemini`, `phati-executor-hermes`) como comando único; o argumento
+//     entre aspas é opaco e não é inspecionado;
+//   - no Bot B (Hermes sem marca de executor), `/usr/bin/claude -p <texto>` como comando
+//     único (caminho absoluto, sem outra opção, sem stdin): é o subagente do bot;
 //   - leitura estrita: ls, cat, head, tail, wc, rg, grep, date,
 //     git status|diff|log, docker ps — com ou sem `rtk`, e com `cd`.
 // Fora disso, nega: redirecionamento, substituição de comando, shell (`bash -c`),
@@ -38,12 +41,19 @@ const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const {
   sessaoValida, caminhoEstado, lerEstado, chamadaDoExecutor, WRAPPER_GEMINI,
+  wrapperDeepseekLiberado,
 } = require(path.join(__dirname, 'executor-padrao-gate.js'));
-const { percorrer, desmontarGit } = require(path.join(__dirname, 'shell-analise.js'));
+const { MARCA_BOT_B } = require(path.join(__dirname, 'adaptador-executor.js'));
+const { percorrer, desmontarGit, segmentos } = require(path.join(__dirname, 'shell-analise.js'));
+const { nomeDoSegmento } = require(path.join(__dirname, 'nome-do-segmento.js'));
 
 const FERRAMENTAS_EDICAO = new Set(['Edit', 'Write', 'NotebookEdit']);
-const WRAPPERS = new Set(['phati-executor-codex', 'phati-executor-deepseek', WRAPPER_GEMINI]);
-const EXTERNOS = new Set(['deepseek', 'codex', 'gemini-ph', 'gemini-tati']);
+// `phati-executor-hermes` é o par do Claude (spec 018, R19): o Claude chama o Hermes como
+// executor pelo wrapper, e o Hermes chama o Claude por `claude -p`. O wrapper é opaco aqui,
+// como os demais; a aprovação e os hooks continuam no processo do executor.
+const WRAPPER_HERMES = 'phati-executor-hermes';
+const WRAPPERS = new Set(['phati-executor-codex', 'phati-executor-deepseek', WRAPPER_GEMINI, WRAPPER_HERMES]);
+const EXTERNOS = new Set(['luna', 'deepseek', 'gemini-ph', 'gemini-tati']);
 const LEITURA = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'date']);
 const GIT_LEITURA = new Set(['status', 'diff', 'log']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'fish']);
@@ -57,15 +67,22 @@ function vemDoExecutor() {
   return process.env[MARCA_EXECUTOR] === '1';
 }
 
-// Executor efetivo do chat (pedido da tarefa ou padrão) quando ele é externo
-// (deepseek/codex). Sem estado, estado inválido, session_id hostil ou haiku:
-// null, e a mensagem cita os dois wrappers.
+// Executor efetivo do chat (pedido da tarefa ou padrão) quando a mensagem sabe apontar
+// o caminho dele: externo (deepseek/luna/gemini) ou haiku (Agent executor). Sem estado,
+// estado inválido ou session_id hostil: null, e a mensagem cita os wrappers do Hermes.
 function executorDoChat(entrada, home) {
   if (!entrada || !sessaoValida(entrada.session_id)) return null;
   const base = home || process.env.HOME || os.homedir();
   const estado = lerEstado(caminhoEstado(base, entrada.session_id));
   const efetivo = estado.pedido_tarefa || estado.padrao;
-  return EXTERNOS.has(efetivo) ? efetivo : null;
+  return EXTERNOS.has(efetivo) || efetivo === 'haiku' ? efetivo : null;
+}
+
+// Instrução de delegação ao executor do chat, no formato que ele aceita.
+function instrucaoDelegar(executor, dir) {
+  if (executor === 'haiku') return 'Agent subagent_type=executor (Haiku)';
+  if (executor) return `${chamadaDoExecutor(executor)} ${dir} '<tarefa>' (sem timeout)`;
+  return `phati-executor-hermes --luna ${dir} '<tarefa>' (sem timeout) (ou phati-executor-hermes --deepseek ${dir} '<tarefa>' (sem timeout), ou phati-executor-gemini ph|tati ${dir} '<tarefa>' (sem timeout))`;
 }
 
 function ehScratchpad(alvo) {
@@ -78,14 +95,11 @@ function ehScratchpad(alvo) {
 
 function mensagem(entrada, home, ferramenta, alvo, comando) {
   const dir = (entrada && entrada.cwd) || process.env.CLAUDE_PROJECT_DIR || '/caminho/do/repositorio';
-  const executor = executorDoChat(entrada, home);
-  const wrapper = executor
-    ? chamadaDoExecutor(executor)
-    : 'phati-executor-codex (ou phati-executor-deepseek, ou phati-executor-gemini ph|tati)';
+  const instrucao = instrucaoDelegar(executorDoChat(entrada, home), dir);
   const alvoTxt = alvo ? ` (${String(alvo).split(path.sep).join('/')})` : '';
   const cmdTxt = comando ? ` Comando negado: ${comando}` : '';
   return `[delegar-executor-gate] ${ferramenta}${alvoTxt} na sessão principal.${cmdTxt} `
-    + `Delegue ao executor do chat: ${wrapper} ${dir} '<tarefa>' (sem timeout). `
+    + `Delegue ao executor do chat: ${instrucao}. `
     + 'A sessão principal só planeja, lê pela lista estrita e confere a saída.';
 }
 
@@ -153,139 +167,13 @@ function varrer(texto) {
   return { tokens, separadores, redir, sub, subForaDeAspas, aspaAberta: aspa !== null };
 }
 
-// Segmentos separados por ; & | nova linha ( ) fora de aspas e de escape.
-function segmentos(texto) {
-  const saida = [];
-  let atual = '';
-  let aspa = null;
-  for (let i = 0; i < texto.length; i++) {
-    const c = texto[i];
-    if (aspa) {
-      atual += c;
-      if (c === '\\' && aspa === '"' && i + 1 < texto.length) atual += texto[++i];
-      else if (c === aspa) aspa = null;
-      continue;
-    }
-    if (c === '\\' && i + 1 < texto.length) {
-      atual += c + texto[++i];
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      aspa = c;
-      atual += c;
-      continue;
-    }
-    if (c === ';' || c === '&' || c === '|' || c === '\n' || c === '(' || c === ')') {
-      saida.push(atual);
-      atual = '';
-      continue;
-    }
-    atual += c;
-  }
-  saida.push(atual);
-  return saida;
-}
+// O corte em segmentos vem de shell-analise.js (importado acima), o mesmo usado aqui e no
+// executor-padrao-gate: `;`, `&`, `|`, nova linha e parênteses fora de aspas, um parser só.
 
-function palavrasDe(segmento) {
-  const ps = [];
-  let atual = '';
-  let tem = false;
-  let aspa = null;
-  const fim = () => {
-    if (tem) ps.push(atual);
-    atual = '';
-    tem = false;
-  };
-  for (let i = 0; i < segmento.length; i++) {
-    const c = segmento[i];
-    if (aspa) {
-      if (c === '\\' && aspa === '"' && i + 1 < segmento.length) {
-        atual += segmento[++i];
-        tem = true;
-      } else if (c === aspa) {
-        aspa = null;
-      } else {
-        atual += c;
-        tem = true;
-      }
-      continue;
-    }
-    if (c === '\\' && i + 1 < segmento.length) {
-      atual += segmento[++i];
-      tem = true;
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      aspa = c;
-      tem = true;
-      continue;
-    }
-    if (c === ' ' || c === '\t' || c === '\r') {
-      fim();
-      continue;
-    }
-    atual += c;
-    tem = true;
-  }
-  fim();
-  return ps;
-}
-
-// Nome do executável de um segmento, pulando atribuições e envoltórios que o
-// shell aplica ao comando (`rtk`, `env`, `sudo`, `time`...). `DINAMICO` quando o
-// próprio nome vem de variável/substituição: não dá para provar que é leitura.
-function nomeDoSegmento(segmento) {
-  const ps = palavrasDe(segmento);
-  const envoltorios = new Set([
-    'rtk', 'bypass', 'command', 'builtin', 'exec', 'nohup', 'time', '!', '{', '}',
-    'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until',
-  ]);
-  const sudoComValor = new Set([
-    '-u', '-g', '-C', '-h', '-p', '-r', '-t', '-T', '-U',
-    '--user', '--group', '--close-from', '--host', '--prompt', '--role', '--type', '--other-user', '--chdir',
-  ]);
-  let k = 0;
-  for (;;) {
-    const p = ps[k];
-    if (p === undefined) return null;
-    if (/^[A-Za-z_]\w*=/.test(p)) {
-      k++;
-      continue;
-    }
-    if (envoltorios.has(p)) {
-      k++;
-      continue;
-    }
-    if (p === 'sudo') {
-      k++;
-      while (k < ps.length && ps[k].startsWith('-')) k += sudoComValor.has(ps[k]) ? 2 : 1;
-      continue;
-    }
-    if (p === 'env') {
-      k++;
-      while (k < ps.length && (/^[A-Za-z_]\w*=/.test(ps[k]) || ps[k].startsWith('-'))) k++;
-      continue;
-    }
-    if (p === 'nice') {
-      k++;
-      if (ps[k] === '-n') k += 2;
-      else if (/^-\d+$/.test(ps[k] ?? '')) k++;
-      continue;
-    }
-    if (p === 'timeout') {
-      k++;
-      const comValor = new Set(['-s', '--signal', '-k', '--kill-after']);
-      while (k < ps.length && ps[k].startsWith('-')) k += comValor.has(ps[k]) ? 2 : 1;
-      k++; // a duração
-      continue;
-    }
-    break;
-  }
-  const nome = ps[k];
-  if (nome === undefined) return null;
-  if (nome.includes('$') || nome.includes('`')) return 'DINAMICO';
-  return path.basename(nome);
-}
+// O nome do executável de um segmento vem do módulo único nome-do-segmento.js, o
+// mesmo lido pelo executor-padrao-gate: pula atribuições e os envoltórios que o shell
+// aplica ao comando (`rtk`, `env`, `sudo`, `nice`, `timeout`, `nohup`, `command`,
+// `exec`...). Sem segunda lista de envoltórios, um bypass fechado num gate fecha no outro.
 
 function temShell(texto) {
   return segmentos(texto).some((seg) => {
@@ -307,16 +195,50 @@ function comandoPermitido(cmd) {
 // Wrapper só passa como comando único. O argumento entre aspas é opaco: o
 // texto dele pode ser qualquer coisa (inclusive `npm test; sed -i`) e não é
 // inspecionado nem negado.
-function ehWrapperUnico(texto) {
+function ehWrapperUnico(texto, fallbacks = []) {
   const v = varrer(texto);
   if (v.separadores !== 0 || v.redir || v.subForaDeAspas || v.aspaAberta) return false;
   const primeiro = v.tokens[0];
-  return typeof primeiro === 'string' && WRAPPERS.has(path.basename(primeiro));
+  if (typeof primeiro !== 'string' || !WRAPPERS.has(path.basename(primeiro))) return false;
+  const wrapper = path.basename(primeiro);
+  if (wrapper === 'phati-executor-codex' && !fallbacks.includes('codex')) return false;
+  if (wrapper === 'phati-executor-deepseek' && !fallbacks.includes('deepseek')) return false;
+  return true;
 }
 
-function bashPermitido(texto) {
+// Bot B (adaptador do Hermes sem marca de executor): `claude -p` é o subagente do bot.
+// Só o comando único e literal passa; a marca vem do ambiente do processo do hook, não do
+// `tool_input` (o comando do agente não a forja).
+function vemDoBotB() {
+  return process.env[MARCA_BOT_B] === '1' && process.env[MARCA_EXECUTOR] !== '1';
+}
+
+// `claude -p <texto>` só passa como comando único, com exatamente três tokens: o binário
+// oficial por caminho absoluto, `-p` e um texto que não começa com `-`. Nome solto (`claude`)
+// não vale: o PATH do Bot B tem `~/.local/bin`, gravável pelo mesmo usuário, e um `claude`
+// falso ali viraria o subagente. Qualquer outra opção (`--print`, `--bare`, `--settings`,
+// `--permission-mode`, `--dangerously-skip-permissions`), sem texto, com stdin, encadeamento,
+// redirecionamento ou substituição, segue negado. Medido: `claude --help` lista `--bare` (pula
+// os hooks), `--settings` (carrega settings extras) e `--dangerously-skip-permissions`.
+const CLAUDE_OFICIAL = '/usr/bin/claude';
+// Conferido no texto cru, antes da expansão do shell: aspas duplas sem `$`, crase ou `\`;
+// aspas simples sem `'`; ou palavra sem metacaractere (sem `{`, `$`, `\`, aspas, espaço).
+// Chaves, `$'…'`, `$IFS` e `$X` ficam de fora, porque o shell os expande antes do claude.
+const CLAUDE_P_CRU = /^\/usr\/bin\/claude -p (?:"[^"$`\\\n]+"|'[^'\n]+'|[A-Za-z0-9_][\w.,:/+=@%-]*)$/;
+function ehClaudePUnico(texto) {
+  if (!CLAUDE_P_CRU.test(texto.trim())) return false;
+  const v = varrer(texto);
+  if (v.separadores !== 0 || v.redir || v.sub || v.aspaAberta) return false;
+  if (v.tokens.length !== 3) return false;
+  const [binario, opcao, prompt] = v.tokens;
+  if (binario !== CLAUDE_OFICIAL || opcao !== '-p') return false;
+  return !prompt.startsWith('-');
+}
+
+function bashPermitido(texto, { botB = false, fallbacks = [] } = {}) {
   if (texto.trim() === '') return true;
-  if (ehWrapperUnico(texto)) return true;
+  if (ehWrapperUnico(texto, fallbacks)) return true;
+  if (botB && ehClaudePUnico(texto)) return true;
 
   const v = varrer(texto);
   if (v.redir || v.sub || v.aspaAberta) return false;
@@ -349,7 +271,14 @@ function decidir(entrada, raiz, home) {
     const input = entrada.tool_input;
     const comando = input && typeof input === 'object' ? input.command : undefined;
     if (typeof comando !== 'string' || comando.trim() === '') return null;
-    if (bashPermitido(comando)) return null;
+    const estado = sessaoValida(entrada.session_id)
+      ? lerEstado(caminhoEstado(home || process.env.HOME || os.homedir(), entrada.session_id))
+      : {};
+    const fallbacks = Array.isArray(estado.fallbacks) ? estado.fallbacks : [];
+    // DeepSeek é executor efetivo do chat: o wrapper direto dele passa sem fallback.
+    const efetivo = estado.pedido_tarefa || estado.padrao || null;
+    const liberados = wrapperDeepseekLiberado(efetivo, fallbacks) ? [...fallbacks, 'deepseek'] : fallbacks;
+    if (bashPermitido(comando, { botB: vemDoBotB(), fallbacks: liberados })) return null;
     return mensagem(entrada, home, 'Bash', null, comando);
   }
 

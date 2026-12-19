@@ -1,0 +1,2 @@
+# Limite da lint `too_many_lines` (ligada em [workspace.lints.clippy] do Cargo.toml).
+too-many-lines-threshold = 60

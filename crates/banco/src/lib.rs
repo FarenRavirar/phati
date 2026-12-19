@@ -1,0 +1,756 @@
+mod cpf;
+
+use dominio::Acao;
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::{Digest, Sha256};
+use sqlx::{
+    PgPool, Postgres, Transaction,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
+use std::{collections::BTreeSet, str::FromStr, time::Duration};
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE};
+pub use cpf::{ChaveCpf, VARIAVEL_CHAVE_CPF, valor_legado};
+
+pub type HmacSha256 = Hmac<Sha256>;
+pub const VARIAVEL_SEGREDO_RLS: &str = "PHATI_SEGREDO_RLS";
+
+/// Hash SHA-256 em hexadecimal minúsculo (ETag das camadas GeoJSON).
+pub fn sha256_hex(dados: &[u8]) -> String {
+    hex::encode(Sha256::digest(dados))
+}
+
+/// Segredo da RLS em 32 bytes no base64url canônico de `PHATI_SEGREDO_RLS`.
+pub fn segredo_rls_de_texto(texto: &str) -> Option<Vec<u8>> {
+    let bruto = URL_SAFE.decode(texto.as_bytes()).ok()?;
+    (bruto.len() == 32 && URL_SAFE.encode(&bruto) == texto).then_some(bruto)
+}
+
+// Hash Argon2id sintético do seed (mesmo custo do login); não é segredo.
+const HASH_SENHA_SINTETICO: &str = "$argon2id$v=19$m=19456,t=2,p=1$7geYNo+Ct8ZRQsDY66gbDQ$WK7lmGH+p9Q6s+XZoWTXVoI3mJr+u9yFWabdyjypYxs";
+pub const CONNECT_TIMEOUT_SECS: u64 = 5;
+pub const ACQUIRE_TIMEOUT_SECS: u64 = 5;
+pub const REQUEST_TIMEOUT_SECS: u64 = 30;
+pub const LOCK_TIMEOUT_MS: u64 = 5_000;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ErroBanco {
+    #[error("DATABASE_URL ausente")]
+    UrlAusente,
+    #[error("assinatura inválida")]
+    AssinaturaInvalida,
+    #[error("ambiente sintético e dados sintéticos exigidos")]
+    AmbienteSinteticoAusente,
+    #[error("URL do seed precisa apontar para banco sintético em host local")]
+    UrlNaoSintetica,
+    #[error("contexto de acesso inválido")]
+    ContextoInvalido,
+    #[error("PHATI_CHAVE_CPF ausente")]
+    ChaveCpfAusente,
+    #[error("PHATI_CHAVE_CPF fora da forma canônica base64url de 32 bytes")]
+    ChaveCpfInvalida,
+    #[error("cifra de CPF inválida")]
+    CifraCpfInvalida,
+    #[error("CPF legado inválido na coluna antiga")]
+    CpfLegadoInvalido,
+    #[error(transparent)]
+    Auditoria(#[from] dominio::auditoria::ErroAuditoria),
+    #[error("conexão excedeu o tempo limite")]
+    ConexaoTimeout,
+    #[error(transparent)]
+    Sqlx(#[from] sqlx::Error),
+    #[error(transparent)]
+    Migracao(#[from] sqlx::migrate::MigrateError),
+}
+
+/// Grava o evento na transação da ação, aplicando o contrato único de ações/allowlist.
+pub async fn registrar_auditoria(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa_id: Option<i64>,
+    acao: &str,
+    detalhes: serde_json::Map<String, serde_json::Value>,
+) -> Result<(), ErroBanco> {
+    let detalhe = dominio::auditoria::detalhe_filtrado(acao, detalhes)?;
+    sqlx::query("INSERT INTO app.evento_auditoria (pessoa_id, acao, detalhe) VALUES ($1, $2, $3)")
+        .bind(pessoa_id)
+        .bind(acao)
+        .bind(serde_json::Value::Object(detalhe))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+pub fn assinatura(
+    secret: &[u8],
+    transacao: i64,
+    plataforma: &str,
+    empresas: &str,
+    empresas_de_fazendas: &str,
+    fazendas: &str,
+) -> String {
+    let mut mac =
+        HmacSha256::new_from_slice(secret).expect("HMAC aceita segredo de qualquer tamanho");
+    mac.update(
+        format!("{transacao}|{plataforma}|{empresas}|{empresas_de_fazendas}|{fazendas}").as_bytes(),
+    );
+    hex::encode(mac.finalize().into_bytes())
+}
+
+pub fn assinatura_pessoa(secret: &[u8], transacao: i64, pessoa: i64) -> String {
+    let mut mac =
+        HmacSha256::new_from_slice(secret).expect("HMAC aceita segredo de qualquer tamanho");
+    mac.update(format!("{transacao}|{pessoa}").as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+pub fn pool_options() -> PgPoolOptions {
+    PgPoolOptions::new()
+        .max_connections(10)
+        .acquire_timeout(Duration::from_secs(ACQUIRE_TIMEOUT_SECS))
+}
+
+async fn conectar_com_opcoes(opcoes: PgConnectOptions) -> Result<PgPool, ErroBanco> {
+    Ok(tokio::time::timeout(
+        Duration::from_secs(CONNECT_TIMEOUT_SECS),
+        pool_options().connect_with(opcoes),
+    )
+    .await
+    .map_err(|_| ErroBanco::ConexaoTimeout)??)
+}
+
+pub async fn conectar(url: &str) -> Result<PgPool, ErroBanco> {
+    conectar_com_opcoes(PgConnectOptions::from_str(url)?).await
+}
+
+// Conexão de dono da migração: reusa as mesmas variáveis do serviço `migracao` do compose
+// (PHATI_BANCO_*), em vez de uma URL só do crate `banco`.
+fn opcoes_migracao_de(
+    valor: impl Fn(&str) -> Option<String>,
+) -> Result<PgConnectOptions, ErroBanco> {
+    let usuario = valor("PHATI_BANCO_DONO_USUARIO").ok_or(ErroBanco::UrlAusente)?;
+    let senha = valor("PHATI_BANCO_DONO_SENHA").unwrap_or_default();
+    let host = valor("PHATI_BANCO_HOST").unwrap_or_else(|| "banco".to_owned());
+    let porta = match valor("PHATI_BANCO_PORTA") {
+        Some(texto) => texto.parse::<u16>().map_err(|_| ErroBanco::UrlAusente)?,
+        None => 5432,
+    };
+    let banco = valor("PHATI_BANCO_NOME").unwrap_or_else(|| "phati".to_owned());
+    let mut opcoes = PgConnectOptions::new()
+        .host(&host)
+        .port(porta)
+        .username(&usuario)
+        .database(&banco);
+    if !senha.is_empty() {
+        opcoes = opcoes.password(&senha);
+    }
+    Ok(opcoes)
+}
+
+pub async fn conectar_migracao() -> Result<PgPool, ErroBanco> {
+    conectar_com_opcoes(opcoes_migracao_de(|nome| std::env::var(nome).ok())?).await
+}
+
+pub async fn migrar(pool: &PgPool) -> Result<(), ErroBanco> {
+    sqlx::migrate!().run(pool).await?;
+    Ok(())
+}
+
+// Migração aditiva + preenchimento das linhas legadas: o SQL não tem a chave, então a conversão
+// para cpf_busca/cpf_cifrado (HKDF + AEAD) roda em Rust na mesma partida que migra o banco.
+pub async fn migrar_com_chave(pool: &PgPool, chave: &ChaveCpf) -> Result<(), ErroBanco> {
+    migrar(pool).await?;
+    proteger_cpfs_existentes(pool, chave).await?;
+    Ok(())
+}
+
+pub async fn proteger_cpfs_existentes(pool: &PgPool, chave: &ChaveCpf) -> Result<usize, ErroBanco> {
+    type LinhaCpfPendente = (i64, String, Option<String>, Option<Vec<u8>>);
+    let mut tx = pool.begin().await?;
+    let pendentes: Vec<LinhaCpfPendente> = sqlx::query_as(
+        "SELECT id, cpf, cpf_busca, cpf_cifrado FROM app.pessoa
+         WHERE cpf_busca IS NULL OR cpf_cifrado IS NULL OR cpf <> 'removido:' || id::text
+         FOR UPDATE",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let total = pendentes.len();
+    for (id, cpf_legado, busca_atual, cifrado_atual) in pendentes {
+        let (busca, cifrado) = match (busca_atual, cifrado_atual) {
+            (Some(busca), Some(cifrado)) => (busca, cifrado),
+            (busca_atual, cifrado_atual) => {
+                let cpf =
+                    dominio::cpf_normalizado(&cpf_legado).ok_or(ErroBanco::CpfLegadoInvalido)?;
+                let busca = busca_atual.unwrap_or_else(|| chave.busca(&cpf));
+                let cifrado = match cifrado_atual {
+                    Some(cifrado) => cifrado,
+                    None => chave.cifrar(&cpf)?,
+                };
+                (busca, cifrado)
+            }
+        };
+        sqlx::query(
+            "UPDATE app.pessoa SET cpf = $1, cpf_busca = $2, cpf_cifrado = $3 WHERE id = $4",
+        )
+        .bind(valor_legado(id))
+        .bind(busca)
+        .bind(cifrado)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(total)
+}
+
+// Formato das listas que o banco aceita (app.contexto_valido): vazia (ausência de IDs) ou IDs decimais separados por vírgula,
+// cada um dentro de i64. Conferido aqui antes de abrir a transação: contexto malformado não vira transação.
+pub fn validar_contexto(
+    pessoa: i64,
+    plataforma: &str,
+    empresas: &str,
+    empresas_de_fazendas: &str,
+    fazendas: &str,
+) -> Result<(), ErroBanco> {
+    let lista_valida = |s: &str| {
+        s.is_empty()
+            || s.split(',').all(|id| {
+                !id.is_empty()
+                    && id.bytes().all(|b| b.is_ascii_digit())
+                    && id.parse::<i64>().is_ok()
+            })
+    };
+    let valido = pessoa >= 0
+        && matches!(plataforma, "" | "1")
+        && lista_valida(empresas)
+        && lista_valida(empresas_de_fazendas)
+        && lista_valida(fazendas);
+    if valido {
+        Ok(())
+    } else {
+        Err(ErroBanco::ContextoInvalido)
+    }
+}
+
+// Um único caminho para o `lock_timeout` local (set_config(..., true)) onde há trava; sem
+// `statement_timeout` global para não cortar migração ou consulta longa legítima.
+pub async fn aplicar_lock_timeout_local(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(format!("{LOCK_TIMEOUT_MS}ms"))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Escopos assinados da pessoa ativa, calculados a partir dos vínculos reais no banco.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EscopoPessoa {
+    pub plataforma: String,
+    pub empresas: String,
+    pub empresas_de_fazendas: String,
+    pub fazendas: String,
+}
+
+fn lista_de_ids(ids: BTreeSet<i64>) -> String {
+    ids.into_iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Lê os vínculos ativos da pessoa pela identidade assinada (função SECURITY DEFINER) e monta
+/// os escopos do contexto transacional; o papel `app` não lê concessão fora do próprio vínculo.
+pub async fn escopo_da_pessoa(
+    pool: &PgPool,
+    pessoa: i64,
+    secret: &[u8],
+) -> Result<EscopoPessoa, ErroBanco> {
+    let mut tx = pool.begin().await?;
+    aplicar_lock_timeout_local(&mut tx).await?;
+    let txid: i64 = sqlx::query_scalar("SELECT txid_current()::bigint")
+        .fetch_one(&mut *tx)
+        .await?;
+    let sig_pessoa = assinatura_pessoa(secret, txid, pessoa);
+    for (k, v) in [
+        ("app.pessoa", pessoa.to_string()),
+        ("app.assinatura_pessoa", sig_pessoa),
+    ] {
+        sqlx::query("SELECT set_config($1, $2, true)")
+            .bind(k)
+            .bind(v)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("SET LOCAL ROLE app").execute(&mut *tx).await?;
+    let linhas: Vec<(i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT empresa_id, fazenda_id, sub_area_id FROM app.vinculos_com_base($1, statement_timestamp())",
+    )
+    .bind(pessoa)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let mut empresas = BTreeSet::new();
+    let mut empresas_de_fazendas = BTreeSet::new();
+    let mut fazendas = BTreeSet::new();
+    for (empresa_id, fazenda_id, _sub_area_id) in linhas {
+        empresas.insert(empresa_id);
+        empresas_de_fazendas.insert(empresa_id);
+        fazendas.insert(fazenda_id);
+    }
+    Ok(EscopoPessoa {
+        plataforma: String::new(),
+        empresas: lista_de_ids(empresas),
+        empresas_de_fazendas: lista_de_ids(empresas_de_fazendas),
+        fazendas: lista_de_ids(fazendas),
+    })
+}
+
+struct EscoposTransacao<'a> {
+    plataforma: &'a str,
+    empresas: &'a str,
+    empresas_de_fazendas: &'a str,
+    fazendas: &'a str,
+}
+
+pub async fn transacao_com_contexto<'a>(
+    pool: &'a PgPool,
+    pessoa: i64,
+    plataforma: &str,
+    empresas: &str,
+    empresas_de_fazendas: &str,
+    fazendas: &str,
+    secret: &[u8],
+) -> Result<Transaction<'a, Postgres>, ErroBanco> {
+    transacao_com_contexto_iniciada(
+        pool,
+        pessoa,
+        EscoposTransacao {
+            plataforma,
+            empresas,
+            empresas_de_fazendas,
+            fazendas,
+        },
+        secret,
+        false,
+    )
+    .await
+}
+
+/// Transação com snapshot único (REPEATABLE READ) definido no BEGIN, antes de qualquer consulta:
+/// leitura de perfil e de atributos enxergam o mesmo estado mesmo com escrita concorrente.
+pub async fn transacao_com_contexto_repetivel<'a>(
+    pool: &'a PgPool,
+    pessoa: i64,
+    plataforma: &str,
+    empresas: &str,
+    empresas_de_fazendas: &str,
+    fazendas: &str,
+    secret: &[u8],
+) -> Result<Transaction<'a, Postgres>, ErroBanco> {
+    transacao_com_contexto_iniciada(
+        pool,
+        pessoa,
+        EscoposTransacao {
+            plataforma,
+            empresas,
+            empresas_de_fazendas,
+            fazendas,
+        },
+        secret,
+        true,
+    )
+    .await
+}
+
+async fn transacao_com_contexto_iniciada<'a>(
+    pool: &'a PgPool,
+    pessoa: i64,
+    escopos: EscoposTransacao<'_>,
+    secret: &[u8],
+    repetivel: bool,
+) -> Result<Transaction<'a, Postgres>, ErroBanco> {
+    validar_contexto(
+        pessoa,
+        escopos.plataforma,
+        escopos.empresas,
+        escopos.empresas_de_fazendas,
+        escopos.fazendas,
+    )?;
+    let mut tx = if repetivel {
+        pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            .await?
+    } else {
+        pool.begin().await?
+    };
+    aplicar_lock_timeout_local(&mut tx).await?;
+    let txid: i64 = sqlx::query_scalar("SELECT txid_current()::bigint")
+        .fetch_one(&mut *tx)
+        .await?;
+    let sig = assinatura(
+        secret,
+        txid,
+        escopos.plataforma,
+        escopos.empresas,
+        escopos.empresas_de_fazendas,
+        escopos.fazendas,
+    );
+    let sig_pessoa = assinatura_pessoa(secret, txid, pessoa);
+    for (k, v) in [
+        ("app.pessoa", pessoa.to_string()),
+        ("app.plataforma", escopos.plataforma.to_owned()),
+        ("app.empresas", escopos.empresas.to_owned()),
+        (
+            "app.empresas_de_fazendas",
+            escopos.empresas_de_fazendas.to_owned(),
+        ),
+        ("app.fazendas", escopos.fazendas.to_owned()),
+        ("app.assinatura", sig),
+        ("app.assinatura_pessoa", sig_pessoa),
+    ] {
+        sqlx::query("SELECT set_config($1, $2, true)")
+            .bind(k)
+            .bind(v)
+            .execute(&mut *tx)
+            .await?;
+    }
+    // O banco é a fonte da verdade: contexto com assinatura ou chave erradas não vira Ok(tx).
+    let valido: bool = sqlx::query_scalar("SELECT app.contexto_valido()")
+        .fetch_one(&mut *tx)
+        .await?;
+    if !valido {
+        return Err(ErroBanco::ContextoInvalido);
+    }
+    Ok(tx)
+}
+
+pub async fn pode_na_transacao(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa: i64,
+    empresa: i64,
+    fazenda: i64,
+    ver: bool,
+) -> Result<bool, ErroBanco> {
+    pode_na_transacao_com_regra(
+        tx,
+        pessoa,
+        if ver { Acao::Ver } else { Acao::Editar },
+        empresa,
+        fazenda,
+        None,
+        0,
+    )
+    .await
+}
+
+// Decide pela função SECURITY DEFINER app.autorizado (única regra de acesso do banco), sem
+// SELECT direto em tabela de permissão. O último termo exige que a pessoa pedida seja a do contexto.
+pub async fn pode_na_transacao_com_regra(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa: i64,
+    acao: Acao,
+    empresa: i64,
+    fazenda: i64,
+    sub_area: Option<i64>,
+    nivel_requerido: i32,
+) -> Result<bool, ErroBanco> {
+    let chave = match acao {
+        Acao::Ver => "ver",
+        Acao::Editar => "editar",
+    };
+    let (permitido,): (bool,) = sqlx::query_as(
+        "SELECT app.autorizado($1, $2, $3, $4, NULL, $5) AND COALESCE((SELECT c.pessoa_id = $6 FROM app.contexto() c), false)",
+    )
+    .bind(empresa)
+    .bind(fazenda)
+    .bind(sub_area)
+    .bind(chave)
+    .bind(nivel_requerido)
+    .bind(pessoa)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(permitido)
+}
+
+fn database_url_de(valor: Option<&str>) -> Result<String, ErroBanco> {
+    valor.map(str::to_owned).ok_or(ErroBanco::UrlAusente)
+}
+
+pub fn database_url() -> Result<String, ErroBanco> {
+    let valor = std::env::var("DATABASE_URL").ok();
+    database_url_de(valor.as_deref())
+}
+
+fn host_e_local(host: &str) -> bool {
+    let host_sem_colchete = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    host_sem_colchete == "localhost"
+        || host_sem_colchete
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn hostaddr_ambiente_e_local(hostaddr: Option<&str>) -> bool {
+    match hostaddr.map(str::trim) {
+        None | Some("") => true,
+        Some(valor) => valor
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+    }
+}
+
+fn valor_hexadecimal(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+// Mesmo decoder do userinfo do sqlx (url::Url): percent-decoda sem transformar `+` em espaço.
+pub fn percent_decodificar(texto: &str) -> String {
+    let bytes = texto.as_bytes();
+    let mut saida = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(alto), Some(baixo)) = (
+                valor_hexadecimal(bytes[i + 1]),
+                valor_hexadecimal(bytes[i + 2]),
+            )
+        {
+            saida.push(alto * 16 + baixo);
+            i += 3;
+            continue;
+        }
+        saida.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&saida).into_owned()
+}
+
+fn url_tem_parametro_hostaddr(url: &str) -> bool {
+    let Some((_, query)) = url.split_once('?') else {
+        return false;
+    };
+    query.split('&').any(|parametro| {
+        let chave = parametro.split('=').next().unwrap_or("");
+        percent_decodificar(&chave.replace('+', " ")) == "hostaddr"
+    })
+}
+
+fn opcoes_do_seed<'a>(
+    ambiente: Option<&str>,
+    dados: Option<&str>,
+    url: Option<&'a str>,
+) -> Result<(&'a str, PgConnectOptions), ErroBanco> {
+    if ambiente != Some("teste") || dados != Some("sinteticos") {
+        return Err(ErroBanco::AmbienteSinteticoAusente);
+    }
+    let url = url.ok_or(ErroBanco::UrlAusente)?;
+    // sqlx 0.9.1 não expõe getter de hostaddr em PgConnectOptions (só o setter), então não dá
+    // para inspecionar o valor já parseado: o parâmetro hostaddr na query é recusado e o
+    // PGHOSTADDR herdado do ambiente só passa quando é loopback.
+    let hostaddr_ambiente = std::env::var("PGHOSTADDR").ok();
+    if !hostaddr_ambiente_e_local(hostaddr_ambiente.as_deref()) || url_tem_parametro_hostaddr(url) {
+        return Err(ErroBanco::UrlNaoSintetica);
+    }
+    let opcoes = PgConnectOptions::from_str(url).map_err(|_| ErroBanco::UrlNaoSintetica)?;
+    let banco_sintetico = opcoes
+        .get_database()
+        .is_some_and(|db| db.starts_with("phati_teste") || db.starts_with("phati020_seed_"));
+    if !host_e_local(opcoes.get_host()) || !banco_sintetico {
+        return Err(ErroBanco::UrlNaoSintetica);
+    }
+    Ok((url, opcoes))
+}
+
+// Função pura: recebe os valores lidos do ambiente, para o teste cobrir cada caminho sem mexer em env global.
+pub fn url_do_seed(
+    ambiente: Option<&str>,
+    dados: Option<&str>,
+    url: Option<&str>,
+) -> Result<String, ErroBanco> {
+    let (url, _) = opcoes_do_seed(ambiente, dados, url)?;
+    Ok(url.to_owned())
+}
+
+// CPF sintético é derivado dos nove dígitos-base com os verificadores calculados; não fica
+// gravado em claro no arquivo nem no código do seed.
+fn cpf_sintetico() -> String {
+    let mut digitos = vec![5u32, 2, 9, 9, 8, 2, 2, 4, 7];
+    for tamanho in [9usize, 10] {
+        let soma: u32 = digitos[..tamanho]
+            .iter()
+            .enumerate()
+            .map(|(i, digito)| digito * (tamanho as u32 + 1 - i as u32))
+            .sum();
+        digitos.push((soma * 10 % 11) % 10);
+    }
+    digitos
+        .into_iter()
+        .map(|digito| char::from_digit(digito, 10).expect("dígito decimal"))
+        .collect()
+}
+
+// A trava roda antes de qualquer conexão: ambiente, dados, URL ou chave errados não conectam nem migram.
+pub async fn executar_seed(
+    ambiente: Option<&str>,
+    dados: Option<&str>,
+    url: Option<&str>,
+    chave_cpf: Option<&str>,
+) -> Result<(), ErroBanco> {
+    let (_, opcoes) = opcoes_do_seed(ambiente, dados, url)?;
+    let chave = ChaveCpf::de_variavel(chave_cpf)?;
+    let pool = conectar_com_opcoes(opcoes).await?;
+    migrar_com_chave(&pool, &chave).await?;
+    let cpf = cpf_sintetico();
+    debug_assert!(dominio::cpf_normalizado(&cpf).is_some());
+    let cpf_busca = chave.busca(&cpf);
+    let cpf_cifrado = chave.cifrar(&cpf)?;
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO app.pessoa (id, cpf, cpf_busca, cpf_cifrado, senha_hash)
+         VALUES (1, $1, $2, $3, $4) ON CONFLICT DO NOTHING",
+    )
+    .bind(valor_legado(1))
+    .bind(cpf_busca)
+    .bind(cpf_cifrado)
+    .bind(HASH_SENHA_SINTETICO)
+    .execute(&mut *tx)
+    .await?;
+    for consulta in include_str!("../seed/sintetico.sql").split(';') {
+        if !consulta.trim().is_empty() {
+            sqlx::query(consulta).execute(&mut *tx).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn segredo_rls_de_texto_exige_32_bytes_base64url_canonico() {
+        let valido = URL_SAFE.encode([9u8; 32]);
+        assert_eq!(segredo_rls_de_texto(&valido), Some(vec![9u8; 32]));
+        assert_eq!(segredo_rls_de_texto(""), None);
+        assert_eq!(segredo_rls_de_texto(&URL_SAFE.encode([9u8; 31])), None);
+        assert_eq!(segredo_rls_de_texto(&URL_SAFE.encode([9u8; 33])), None);
+        assert_eq!(segredo_rls_de_texto("!!!nao-base64!!!"), None);
+        let mut nao_canonico = valido.clone().into_bytes();
+        let pos = nao_canonico.len() - 2;
+        const ALFABETO: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let idx = ALFABETO
+            .iter()
+            .position(|&c| c == nao_canonico[pos])
+            .expect("caractere base64url");
+        nao_canonico[pos] = ALFABETO[(idx & !3) | 1];
+        let nao_canonico = String::from_utf8(nao_canonico).expect("ASCII");
+        assert_eq!(segredo_rls_de_texto(&nao_canonico), None);
+        assert_eq!(segredo_rls_de_texto(valido.trim_end_matches('=')), None);
+        assert_eq!(segredo_rls_de_texto(&format!(" {valido}")), None);
+    }
+
+    #[test]
+    fn assinatura_muda_com_transacao_escopo_e_identidade() {
+        let a = assinatura(b"segredo", 10, "1", "1", "1:2", "2");
+        assert_ne!(a, assinatura(b"segredo", 11, "1", "1", "1:2", "2"));
+        assert_ne!(a, assinatura(b"segredo", 10, "1", "1", "1:2", "3"));
+        assert_eq!(a.len(), 64);
+        assert_ne!(
+            assinatura_pessoa(b"segredo", 10, 7),
+            assinatura_pessoa(b"segredo", 10, 8)
+        );
+    }
+
+    #[test]
+    fn database_url_ausente_vira_erro_url_ausente() {
+        assert!(matches!(database_url_de(None), Err(ErroBanco::UrlAusente)));
+    }
+
+    #[test]
+    fn opcoes_de_migracao_reusam_variaveis_do_compose() {
+        let ambiente = |nome: &str| match nome {
+            "PHATI_BANCO_DONO_USUARIO" => Some("dono".to_owned()),
+            "PHATI_BANCO_DONO_SENHA" => Some("senha".to_owned()),
+            "PHATI_BANCO_HOST" => Some("banco".to_owned()),
+            "PHATI_BANCO_PORTA" => Some("5432".to_owned()),
+            "PHATI_BANCO_NOME" => Some("phati".to_owned()),
+            _ => None,
+        };
+        assert_eq!(ambiente("OUTRA"), None);
+        assert!(opcoes_migracao_de(ambiente).is_ok());
+        let minimo = |nome: &str| (nome == "PHATI_BANCO_DONO_USUARIO").then(|| "dono".to_owned());
+        assert!(opcoes_migracao_de(minimo).is_ok());
+        assert!(matches!(
+            opcoes_migracao_de(|_| None),
+            Err(ErroBanco::UrlAusente)
+        ));
+        let porta_invalida = |nome: &str| {
+            if nome == "PHATI_BANCO_PORTA" {
+                Some("porta".to_owned())
+            } else {
+                ambiente(nome)
+            }
+        };
+        assert!(matches!(
+            opcoes_migracao_de(porta_invalida),
+            Err(ErroBanco::UrlAusente)
+        ));
+    }
+
+    #[test]
+    fn database_url_presente_e_devolvida() {
+        assert_eq!(
+            database_url_de(Some("postgres://u@127.0.0.1:5432/phati")).unwrap(),
+            "postgres://u@127.0.0.1:5432/phati"
+        );
+    }
+
+    #[test]
+    fn contexto_recusa_ids_hostis_sem_consultar_catalogo() {
+        for valor in [
+            "-1",
+            "1,",
+            "1\u{0000}2",
+            "<script>alert(1)</script>",
+            "999999999999999999999999",
+        ] {
+            assert!(
+                validar_contexto(7, "", valor, "", "").is_err(),
+                "id aceito: {valor:?}"
+            );
+        }
+        assert!(validar_contexto(-1, "", "", "", "").is_err());
+        assert!(validar_contexto(7, "", "", "", "").is_ok());
+    }
+
+    #[test]
+    fn hostaddr_do_ambiente_so_aceita_loopback() {
+        assert!(hostaddr_ambiente_e_local(None));
+        assert!(hostaddr_ambiente_e_local(Some("")));
+        assert!(hostaddr_ambiente_e_local(Some("127.0.0.1")));
+        assert!(hostaddr_ambiente_e_local(Some("::1")));
+        assert!(!hostaddr_ambiente_e_local(Some("10.0.0.5")));
+        assert!(!hostaddr_ambiente_e_local(Some("exemplo.com")));
+    }
+
+    #[test]
+    fn url_com_hostaddr_na_query_e_detectada_mesmo_codificada() {
+        assert!(url_tem_parametro_hostaddr(
+            "postgres://u@127.0.0.1:5432/phati_teste?hostaddr=10.0.0.5"
+        ));
+        assert!(url_tem_parametro_hostaddr(
+            "postgres://u@127.0.0.1:5432/phati_teste?sslmode=disable&%68ostaddr=10.0.0.5"
+        ));
+        assert!(!url_tem_parametro_hostaddr(
+            "postgres://u@127.0.0.1:5432/phati_teste?sslmode=disable"
+        ));
+    }
+}

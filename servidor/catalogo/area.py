@@ -153,6 +153,8 @@ def _cultura_do_item(pessoa, item, sub_area):
     não lê (017 R34, `_cultura_do_item` é a saída de cultura) ou nenhum valor (R14)."""
     if not item.coluna_cultura:
         return None
+    # Recorte por nó, não `atributos_visiveis` (união dos nós): a união deixa sair cultura do nó com valor de outro nó em que a
+    # pessoa não lê a coluna (017 R34, PR 149). Medido: teste de cultura do outro nó falha com a união.
     if item.coluna_cultura not in lidos_no(pessoa, item.versao, sub_area):
         return None
     valores = set()

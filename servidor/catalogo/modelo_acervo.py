@@ -8,7 +8,10 @@ O tipo 07 (Gestão Agrícola) fica para a frente H (safra) e não entra aqui.
 congelada destes dados (não importa este módulo): depois da migração, a empresa é dona da própria cópia editável.
 """
 
+from django.db import DEFAULT_DB_ALIAS, connections, transaction
+
 from catalogo.models import CamadaEsperada, Tema
+from permissao.categorias_dado import CHAVE_CATEGORIA_PESSOAL
 
 # (sigla, nome, descrição curta, geometrias, obrigatoriedade). Siglas sem valor na especificação são derivadas (ver relatório).
 TIPOS = (
@@ -90,3 +93,87 @@ def carregar_modelo_acervo(empresa):
                     'ordem_cadastro': posicao, 'ordem_desenho': posicao,
                 },
             )
+
+
+# Spec 017, fase 1 (R3, R4; E8 do Rev06): esquema inicial da camada MAT (Divisão de Matrículas). Só o nome, o rótulo, o
+# tipo, a unidade e o domínio de escolha; obrigatoriedade fica na camada (APR e MAT já são obrigatórias na carga acima).
+# Titularidade é restrita (R33): a marca vai em `MarcaAtributo`, não na versão (C3).
+ATRIBUTOS_MAT = (
+    ('id_interno', 'ID interno permanente', 'texto', '', None),
+    ('numero_matricula', 'Número da matrícula', 'texto', '', None),
+    ('cartorio', 'Cartório', 'texto', '', None),
+    ('cns', 'CNS', 'texto', '', None),
+    ('municipio', 'Município', 'texto', '', None),
+    ('uf', 'UF', 'texto', '', None),
+    ('titularidade', 'Titularidade', 'texto', '', None),
+    ('area_registral', 'Área registral', 'numero', 'ha', None),
+    ('area_espacial', 'Área espacial', 'numero', 'ha', None),
+    ('situacao_registral', 'Situação registral', 'texto', '', None),
+    ('sistema', 'Sistema de certificação', 'escolha', '', ['SIGEF', 'SNCI']),
+    ('codigo_parcela', 'Código da parcela', 'texto', '', None),
+    ('area_certificada', 'Área certificada', 'numero', 'ha', None),
+    ('situacao_certificacao', 'Situação da certificação', 'texto', '', None),
+    ('data_consulta', 'Data da consulta', 'data', '', None),
+    ('fonte', 'Fonte', 'texto', '', None),
+    ('origem', 'Origem', 'texto', '', None),
+    ('revisao_geometria', 'Revisão da geometria', 'texto', '', None),
+    ('matricula_antecessora', 'Matrícula antecessora', 'texto', '', None),
+    ('matricula_sucessora', 'Matrícula sucessora', 'texto', '', None),
+    ('observacoes', 'Observações', 'texto', '', None),
+)
+SIGLA_MAT = 'MAT'
+NOME_ATRIBUTO_RESTRITO_MAT = 'titularidade'
+
+
+def carregar_esquema_rev06(empresa):
+    """Cria o esquema inicial da MAT e a restrição de titularidade. Idempotente: camada com esquema fica como está.
+    Chamar depois de `carregar_padroes_pessoais` (a categoria `pessoal` nasce ali). Grava com a identidade da empresa
+    (`fixar_contexto`), como a carga de padrões."""
+    # Import local: esquema.py importa o modelo, e este módulo é importado pelo cadastro antes das outras cargas.
+    from catalogo.esquema import criar_esquema, esquema_atual
+    from catalogo.models import MarcaAtributo
+    from permissao.contexto import fixar_contexto, ler_contexto, restaurar_contexto
+    from permissao.models import CategoriaDado
+
+    mat = CamadaEsperada.objects.filter(empresa=empresa, sigla__iexact=SIGLA_MAT, arquivada_em__isnull=True).first()
+    if mat is None or esquema_atual(mat) is not None:
+        return
+    criar_esquema(empresa, mat, [
+        {'nome': nome, 'rotulo': rotulo, 'tipo': tipo, 'unidade': unidade, 'dominio': dominio, 'ordem': posicao}
+        for posicao, (nome, rotulo, tipo, unidade, dominio) in enumerate(ATRIBUTOS_MAT, start=1)
+    ])
+    with transaction.atomic(), connections[DEFAULT_DB_ALIAS].cursor() as consulta:
+        anteriores = ler_contexto(consulta)
+        fixar_contexto(consulta, '', str(empresa.pk), '', '')
+        pessoal = CategoriaDado.objects.get(empresa=empresa, chave=CHAVE_CATEGORIA_PESSOAL)
+        MarcaAtributo.objects.get_or_create(
+            empresa=empresa, camada_esperada=mat, nome=NOME_ATRIBUTO_RESTRITO_MAT,
+            defaults={'categoria_dado': pessoal, 'rotulo_do_mapa': False, 'definida_por_id': None},
+        )
+        restaurar_contexto(consulta, anteriores)
+
+
+# Spec 017, fase 3 (R20): esquema v1 da AEF. Validade e emissão são data; condicionantes, texto. O vínculo com documento
+# não é atributo: é `VinculoDocumentoFeicao` (R21). Validade ausente é não informado (R22), nunca zero: sem padrão.
+ATRIBUTOS_AEF = (
+    ('processo', 'Processo', 'texto', '', None),
+    ('orgao_emissor', 'Órgão emissor', 'texto', '', None),
+    ('data_emissao', 'Data de emissão', 'data', '', None),
+    ('validade', 'Validade', 'data', '', None),
+    ('condicionantes', 'Condicionantes', 'texto', '', None),
+)
+SIGLA_AEF = 'AEF'
+
+
+def carregar_esquema_aef(empresa):
+    """Cria o esquema v1 de cada camada AEF ativa da empresa. Idempotente: camada com esquema fica como está. Sem camada
+    AEF, não faz nada. Mesma forma de `carregar_esquema_rev06`, sem a marca (a AEF não tem atributo restrito)."""
+    # Import local: esquema.py importa o modelo, e este módulo é importado pelo cadastro antes das outras cargas.
+    from catalogo.esquema import criar_esquema, esquema_atual
+
+    for aef in CamadaEsperada.objects.filter(empresa=empresa, sigla__iexact=SIGLA_AEF, arquivada_em__isnull=True):
+        if esquema_atual(aef) is None:
+            criar_esquema(empresa, aef, [
+                {'nome': nome, 'rotulo': rotulo, 'tipo': tipo, 'unidade': unidade, 'dominio': dominio, 'ordem': posicao}
+                for posicao, (nome, rotulo, tipo, unidade, dominio) in enumerate(ATRIBUTOS_AEF, start=1)
+            ])

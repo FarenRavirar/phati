@@ -239,3 +239,13 @@ def validar(dados, nome=None):
         tipo=canonico, mime=mime, recurso=recurso, extensao=canonico,
         sha256=hashlib.sha256(dados).hexdigest(), nome_exibicao=nome_exibicao, tamanho_bytes=len(dados),
     )
+
+
+def zip_aberto(dados):
+    """Chamada pública de `_zip_aberto` (T5.3, planilha do quadro): mesmo comportamento, sem mudar a inspeção."""
+    return _zip_aberto(dados)
+
+
+def inspecionar_ooxml(zf):
+    """Chamada pública de `_inspecionar_ooxml` (T5.3, planilha do quadro): mesmo comportamento, sem mudar a inspeção."""
+    return _inspecionar_ooxml(zf)

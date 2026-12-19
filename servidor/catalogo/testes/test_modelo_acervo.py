@@ -114,3 +114,19 @@ def test_sob_o_papel_app_empresa_b_recebe_e_ve_so_o_seu_acervo(catalogo_da_corri
         assert set(Tema.objects.values_list('empresa_id', flat=True)) == {duas_empresas.b.pk}
         assert Tema.objects.filter(empresa=duas_empresas.b).count() == 6
         assert Tema.objects.filter(empresa=duas_empresas.a).count() == 0  # o tema da empresa A não aparece para B
+
+
+@pytest.mark.django_db
+def test_carga_do_esquema_rev06_nao_cria_nem_altera_camada_dos_tipos_01_a_06(cenario):
+    """Spec 017, T1.5 (R3): o esquema da MAT é aditivo; camadas e temas existentes ficam como estão."""
+    from catalogo.modelo_acervo import carregar_esquema_rev06
+    from catalogo.padroes_pessoais import carregar_padroes_pessoais
+    from permissao.categorias_dado import carregar_categorias_de_fabrica
+    carregar_modelo_acervo(cenario.x)
+    carregar_categorias_de_fabrica(cenario.x)
+    carregar_padroes_pessoais(cenario.x)
+    antes = sorted(CamadaEsperada.objects.filter(empresa=cenario.x).values_list('id', 'sigla', 'obrigatoriedade', 'ordem_cadastro'))
+    carregar_esquema_rev06(cenario.x)
+    depois = sorted(CamadaEsperada.objects.filter(empresa=cenario.x).values_list('id', 'sigla', 'obrigatoriedade', 'ordem_cadastro'))
+    assert antes == depois
+    assert CamadaEsperada.objects.filter(empresa=cenario.x).count() == TOTAL_DE_CAMADAS

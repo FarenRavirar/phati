@@ -1,0 +1,7 @@
+[Unit]
+Description=Alerta de disco da VM phati (limite 80%)
+
+[Service]
+Type=oneshot
+# Sai 1 com ALERTA acima do limite: a unidade fica "failed" no systemctl e no journal. O canal de aviso é decisão do mantenedor.
+ExecStart=/usr/local/sbin/phati-alerta-disco

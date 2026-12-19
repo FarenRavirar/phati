@@ -13,6 +13,13 @@ const LIBERACAO_MANTENEDOR = 'mantenedor';
 const FILTRO = /^--(?:filter|grep|test-name-pattern|shard)(?:=|$)/;
 const ARQUIVO = /\.(?:py|js|mjs|cjs|sh|ts|tsx)$/;
 const PASTAS_INTEIRAS = new Set(['.', './', '..', '../']);
+// Opções do `node --test` que recebem valor separado (`--test-name-pattern AAA`, além da forma `--opcao=valor`). Medido em
+// `node --help` (v24.23.0): test-concurrency, test-isolation, test-name-pattern, test-reporter, test-reporter-destination,
+// test-shard, test-skip-pattern, test-timeout. O valor segue a opção, nunca vira alvo.
+const OPCOES_COM_VALOR = new Set([
+  '--test-concurrency', '--test-isolation', '--test-name-pattern', '--test-reporter', '--test-reporter-destination',
+  '--test-shard', '--test-skip-pattern', '--test-timeout',
+]);
 
 const MENSAGEM = [
   'Suíte completa local negada (AGENTS.md §Testes; decisão do mantenedor, 2026-12-09): a suíte inteira roda no CI da PR, em partes.',
@@ -26,6 +33,26 @@ function ehAlvo(argumento) {
   if (FILTRO.test(argumento)) return true;
   if (argumento.startsWith('-')) return false;
   return ARQUIVO.test(argumento) || argumento.includes('/');
+}
+
+// Separa opções (`-x`, e o valor de uma opção de OPCOES_COM_VALOR junto dela) de alvos posicionais. Não descarta nada:
+// o que não é opção vira alvo, na ordem em que veio. Sem isso, `--test-name-pattern AAA` perdia o AAA.
+function separarOpcoes(validos) {
+  const flags = [];
+  const plains = [];
+  for (let i = 0; i < validos.length; i += 1) {
+    const argumento = validos[i];
+    if (!argumento.startsWith('-')) {
+      plains.push(argumento);
+      continue;
+    }
+    flags.push(argumento);
+    if (OPCOES_COM_VALOR.has(argumento) && i + 1 < validos.length) {
+      i += 1;
+      flags.push(validos[i]);
+    }
+  }
+  return { flags, plains };
 }
 
 // `alvos`: o que foi passado depois do `--`. Devolve { liberada, motivo, mensagem }.
@@ -52,13 +79,12 @@ function executar(argv, ambiente = {}) {
   if (comando.length === 0) return { codigo: 2, saida: 'trava-suite: nada para executar depois do `--`' };
 
   const validos = alvos.filter((a) => a !== '--');
-  const flags = validos.filter((a) => a.startsWith('-'));
-  const plains = validos.filter((a) => !a.startsWith('-'));
+  const { flags, plains } = separarOpcoes(validos);
   const args = [...comando.slice(1), ...flags, ...(plains.length ? ['--', ...plains] : [])];
   return { codigo: null, comando: comando[0], args, alvoTexto: validos.join(' ') };
 }
 
-module.exports = { decidir, executar, ehAlvo };
+module.exports = { decidir, executar, ehAlvo, separarOpcoes, OPCOES_COM_VALOR };
 
 if (require.main === module) {
   const resultado = executar(process.argv.slice(2), process.env);

@@ -14,7 +14,7 @@ from django.utils import timezone
 from catalogo import original
 from catalogo.alcance import camadas_do_estudo_para_publicar
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao, ingerir_envio
-from catalogo.metadados import verificar_texto
+from catalogo.metadados import CARACTERE_PROIBIDO, verificar_texto
 from catalogo.models import CamadaEsperada, EnvioCamada, Estudo
 from catalogo.revisao import camada_esperada_para_link
 from permissao.pode import com_permissao, pode
@@ -25,7 +25,6 @@ ACAO = 'publicar_camada'
 LIMITE_NOME_ORIGINAL = 255  # NAME_MAX de Linux e Windows; nome mais longo é cortado, não recusado
 LIMITE_NOME_CAMADA = 200  # Camada.nome e Estudo.nome
 COMPONENTE_DE_CAMINHO = re.compile(r'[\\/]')
-CARACTERE_PROIBIDO = re.compile(r'[\x00-\x1f\x7f<>]')  # controle, nulo e `<>` (texto de HTML); a sanitização é aqui, antes de gravar
 
 
 def _nome_original(bruto):

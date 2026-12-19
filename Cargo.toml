@@ -1,0 +1,11 @@
+# Workspace Rust da reescrita (spec 019, plan.md §"Molde da fatia (R1)"). O Python congelado fica em servidor/.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+
+[workspace.lints.clippy]
+too_many_lines = "warn"

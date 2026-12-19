@@ -105,7 +105,7 @@
 {% endif %}
 
 {% if pode_aprovar %}
-{% include "componentes/dialogo.html" with id="dialogo-tornar" titulo="Tornar vigente" descricao="A vigente anterior passa a substituída na mesma transação." corpo="revisao_dialogo_corpo.html" dialogo_destino=url_tornar dialogo_campo_id="dialogo-tornar-justificativa" dialogo_campo="justificativa" dialogo_rotulo="Justificativa" dialogo_ajuda="A pessoa, a data e a justificativa ficam registradas na revisão." dialogo_botao="Tornar vigente" dialogo_variante="primario" dialogo_obrigatorio=True %}
+{% include "componentes/dialogo.html" with id="dialogo-tornar" titulo="Tornar vigente" descricao="A vigente anterior passa a substituída na mesma transação." corpo="revisao_dialogo_corpo.html" dialogo_destino=url_tornar dialogo_campo_id="dialogo-tornar-justificativa" dialogo_campo="justificativa" dialogo_rotulo="Justificativa" dialogo_ajuda="A pessoa, a data e a justificativa ficam registradas na revisão." dialogo_botao="Tornar vigente" dialogo_variante="primario" dialogo_obrigatorio=True dialogo_hash=entrada_hash %}
 {% include "componentes/dialogo.html" with id="dialogo-recusar" titulo="Recusar revisão" descricao="A revisão fica arquivada com o motivo da recusa." corpo="revisao_dialogo_corpo.html" dialogo_destino=url_recusar dialogo_campo_id="dialogo-recusar-justificativa" dialogo_campo="justificativa" dialogo_rotulo="Motivo da recusa" dialogo_ajuda="O motivo fica registrado com a pessoa e a data." dialogo_botao="Recusar" dialogo_variante="perigo" dialogo_obrigatorio=True %}
 {% endif %}
 {% if pode_conferir %}

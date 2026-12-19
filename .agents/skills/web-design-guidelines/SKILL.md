@@ -22,5 +22,5 @@ Mudança em relação ao original, por segurança (`AGENTS.md` §Segurança com 
 ## Regras que não valem no phati
 
 - **Teclado** (`onKeyDown`, alternativa de teclado para gesto): fora de escopo por D062. Foco visível (`:focus-visible`) continua valendo.
-- **React/Next** (hidratação, `onChange`, `<Link>`, `nuqs`): a stack é Django com JS leve.
+- **React/Next** (hidratação, `onChange`, `<Link>`, `nuqs`): a stack é Rust/Leptos (axum + Leptos SSR); as regras de React/Next ficam só como referência de revisão quando o componente for JS do front legado.
 - **Texto em inglês** (Title Case, `&` no lugar de "e", aspas curvas inglesas): o produto é pt-BR; aplicar só pontuação e clareza que valem em português.

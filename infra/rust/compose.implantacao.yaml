@@ -1,0 +1,13 @@
+# Implantação da pilha Rust (spec 020 T5.1): `docker compose -f compose.yaml -f compose.implantacao.yaml up -d`.
+# Soma o que a VM exige além da base: as duas cores do blue-green de pé, restart, e o destino do nginx (`alvo.conf`)
+# obrigatório, escrito pelo `implantar.sh` (a variável `${PHATI_ALVO_DIR:?}` recusa subir sem ele, como na Django).
+services:
+  app_azul:
+    restart: unless-stopped
+  app_verde:
+    restart: unless-stopped
+    profiles: !reset []
+  nginx:
+    volumes:
+      - ./nginx:/etc/nginx/conf.d:ro
+      - ${PHATI_ALVO_DIR:?}:/etc/nginx/alvo:ro

@@ -162,6 +162,8 @@ function classificarPytest(args, cwds) {
   return { decisao: 'duvida', motivo: 'pytest com pasta/glob' };
 }
 
+// `negar: true` marca o que o suite-completa-gate nega mesmo sendo dúvida (pasta ou glob).
+// O lembrete só lembra; o gate lê o campo. Sem o campo, a decisão é a de antes.
 function classificarNode(args, cwds) {
   if (!args.some((p) => !p.din && p.v === '--test')) return null;
   const { posicionais, flags } = separar(args, NODE_TEST_VAL);
@@ -172,7 +174,20 @@ function classificarNode(args, cwds) {
   if (posicionais.every((p) => ehArquivo(p.v, cwds) || (!temGlob(p.v) && /\.(?:js|mjs|cjs|ts|mts|cts)$/i.test(p.v)))) {
     return { decisao: 'restrito', motivo: 'node --test por arquivo' };
   }
-  return { decisao: 'duvida', motivo: 'node --test com pasta/glob' };
+  return { decisao: 'duvida', motivo: 'node --test com pasta/glob', negar: true };
+}
+
+function classificarCargo(args) {
+  const subcomando = args[0]?.v;
+  if (!['test', 'nextest'].includes(subcomando)) return null;
+  const alvo = new Set(['-p', '--package', '--test', '--bin', '--example', '--bench', '--lib', '--doc']);
+  const temAlvo = args.slice(1).some((p) => {
+    if (p.din) return true;
+    return alvo.has(p.v) || [...alvo].some((flag) => p.v.startsWith(`${flag}=`));
+  });
+  return temAlvo
+    ? { decisao: 'restrito', motivo: `cargo ${subcomando} com alvo explícito` }
+    : { decisao: 'completa', motivo: `cargo ${subcomando} sem alvo explícito` };
 }
 
 function classificarPlaywright(args, cwds) {
@@ -227,7 +242,9 @@ function scriptDeSuiteNoRepo(nome, cwds) {
   });
 }
 
+// `bash -n <arquivo>` só checa a sintaxe (não executa nada): não é suíte.
 function classificarShellComScript(args, cwds) {
+  if (args.some((p) => !p.din && p.v === '-n')) return null;
   const alvo = args.find((p) => !p.din && !p.v.startsWith('-'));
   if (!alvo) return null;
   const base = path.basename(alvo.v);
@@ -238,6 +255,7 @@ function classificarShellComScript(args, cwds) {
 
 function classificarComando(nome, args, cwds) {
   if (nome === 'pytest' || nome === 'py.test') return classificarPytest(args, cwds);
+  if (nome === 'cargo') return classificarCargo(args);
   if (nome === 'python' || nome === 'python3' || nome === 'py') {
     if (args[0]?.v === '-m' && args[1]?.v === 'pytest') return classificarPytest(args.slice(2), cwds);
     return null;
@@ -278,32 +296,52 @@ function mascararCitados(comando) {
 // `scripts/turbo/testes*.sh`/`test*.sh`, que é a forma conhecida de suíte completa.
 function detectarScriptDeSuite(comando) {
   const limpo = mascararCitados(String(comando));
-  const nome = '(?:testes?|test)[\\w.-]*\\.sh';
+  const nome = '(?:testes(?!-navegador-rust)|test(?!es-navegador-rust))[\\w.-]*\\.sh';
   const caminho = `[^\\s;&|()<>]*scripts/turbo/${nome}`;
   const prefixos = '(?:(?:rtk|bypass|command|exec|sudo(?:\\s+-\\S+)*|env(?:\\s+\\S+=\\S+)*)\\s+)*';
-  const comShell = new RegExp(`(?:^|[;&|(])\\s*${prefixos}(?:bash|sh|zsh|dash|ksh)\\s+(?:-{1,2}[A-Za-z][\\w-]*\\s+)*(${caminho})`);
+  // `-n` (só checa sintaxe) não conta como execução: o lookahead deixa de casar esse flag.
+  const comShell = new RegExp(`(?:^|[;&|(])\\s*${prefixos}(?:bash|sh|zsh|dash|ksh)\\s+(?:-{1,2}(?!n(?:\\s|$))[A-Za-z][\\w-]*\\s+)*(${caminho})`);
   if (comShell.test(limpo)) return true;
   return new RegExp(`(?:^|[;&|(])\\s*${prefixos}(${caminho})`).test(limpo);
+}
+
+// O runner Rust aceita somente specs Rust explícitos; sem alvo continua sendo suíte inteira.
+function classificarScriptNavegadorRust(comando) {
+  const texto = String(comando);
+  const encontrado = texto.match(/(?:^|[;&|(])\s*(?:(?:rtk|bypass|command|exec)\s+)*(?:(?:bash|sh|zsh|dash|ksh)\s+)?(?:[^\s;&|()<>]*\/)?scripts\/turbo\/testes-navegador-rust\.sh(?:\s+([^;&|()<>]*))?/);
+  if (!encontrado) return null;
+  const argumentos = (encontrado[1] ?? '').trim().split(/\s+/).filter(Boolean);
+  if (argumentos.length > 0 && argumentos.every((alvo) => !temGlob(alvo) && /^navegador\/rust-[^/\s]+\.spec\.js$/.test(alvo))) {
+    return { decisao: 'restrito', motivo: 'testes-navegador-rust.sh com specs Rust explícitos' };
+  }
+  return { decisao: 'completa', motivo: argumentos.length ? 'testes-navegador-rust.sh sem alvo Rust válido' : 'testes-navegador-rust.sh sem alvo' };
 }
 
 // Analisa o comando inteiro pelo shell-analise e devolve a decisão mais forte:
 // completa > dúvida > restrito. null = nenhum comando de teste reconhecido.
 function analisarComando(comando, cwd) {
   const cwds = [typeof cwd === 'string' && cwd ? cwd : process.cwd()];
-  let completa = detectarScriptDeSuite(comando) ? { decisao: 'completa', motivo: 'script de suíte em scripts/turbo' } : null;
+  const rust = classificarScriptNavegadorRust(comando);
+  let completa = rust?.decisao === 'completa'
+    ? rust
+    : (detectarScriptDeSuite(comando) ? { decisao: 'completa', motivo: 'script de suíte em scripts/turbo' } : null);
   let duvida = null;
+  let negada = null;
+  let restrito = rust?.decisao === 'restrito' ? rust : null;
   try {
     percorrer(String(comando), cwds, (info) => {
       if (info.profundidade || info.dado) return;
       const resultado = classificarComando(info.nome, info.palavras, info.cwds ?? cwds);
       if (!resultado) return;
       if (resultado.decisao === 'completa' && !completa) completa = resultado;
+      else if (resultado.decisao === 'duvida' && resultado.negar && !negada) negada = resultado;
       else if (resultado.decisao === 'duvida' && !duvida) duvida = resultado;
+      else if (resultado.decisao === 'restrito' && !restrito) restrito = resultado;
     });
   } catch {
     return null;
   }
-  return completa ?? duvida ?? null;
+  return completa ?? negada ?? duvida ?? restrito ?? null;
 }
 
 function emitir(resultado, comando) {

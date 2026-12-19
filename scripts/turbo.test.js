@@ -68,6 +68,7 @@ test('pytest tem cache, cobre o servidor e ignora teste node (par arquivo–test
   assert.ok(inputs.includes('$TURBO_ROOT$/servidor/**'), 'pytest sem o servidor nos inputs');
   assert.ok(inputs.includes('$TURBO_ROOT$/scripts/turbo/**'), 'pytest sem o script que o executa nos inputs');
   assert.ok(inputs.includes('$TURBO_ROOT$/.github/**'), 'pytest sem o ci.yml que test_ci_portas e test_imagem_banco leem');
+  assert.ok(inputs.includes('$TURBO_ROOT$/scripts/consultas/**'), 'pytest sem o SQL de scripts/consultas que test_consulta_revisoes_divergentes executa');
   assert.ok(inputs.some((i) => i.startsWith('!') && i.endsWith('*.test.js')), 'pytest sem exclusão de *.test.js');
   assert.ok(inputs.some((i) => i === '!$TURBO_ROOT$/**/.turbo/**'), 'pytest sem exclusão do log local do turbo (cache nunca acerta)');
   assert.deepEqual(tarefa.outputs, ['coverage.xml', '.coverage'], 'cache do pytest sem a cobertura');
@@ -100,6 +101,10 @@ test('tarefas de node e flock têm cache e o node cobre os arquivos que os teste
   assert.ok(inputs.some((i) => i === '!$TURBO_ROOT$/navegador/dados.json'), 'testes:node sem exclusão de dados.json');
   assert.ok(inputs.some((i) => i === '!$TURBO_ROOT$/**/.turbo/**'), 'testes:node sem exclusão do log local do turbo (cache nunca acerta)');
   assert.ok(inputs.includes('!$TURBO_ROOT$/servidor/segredos/**'), 'testes:node sem exclusão do diretório de segredos');
+  assert.ok(inputs.includes('$TURBO_ROOT$/infra/vm/**'), 'testes:node sem infra/vm nos inputs (a limpeza e o alerta são testados lá)');
+  assert.ok(inputs.includes('$TURBO_ROOT$/ferramentas-rust.toml'), 'testes:node sem ferramentas-rust.toml (ci-rust.test.js lê o arquivo)');
+  assert.ok(inputs.includes('$TURBO_ROOT$/.agents/**'), 'testes:node sem .agents (testes de skills leem os arquivos)');
+  assert.ok(inputs.includes('$TURBO_ROOT$/skills-lock.json'), 'testes:node sem skills-lock.json (testes de skills leem o lock)');
 });
 
 // Regressão: o acerto de cache de testes:navegador repetia o log sem gerar navegador/dados.json, e o passo de listas quebrava (ENOENT).
@@ -264,6 +269,33 @@ test('mutação: ci.yml invalida pytest (test_ci_portas lê o arquivo) e não in
   }
 });
 
+test('afetados: ci.yml mapeia node e pytest, incluindo test_ci_portas', () => {
+  const base = {
+    ...BASE_PAR,
+    'scripts/turbo.test.js': '// mapa\n',
+    'scripts/ci-cache.test.js': '// base\n',
+    'scripts/ci-listas-particao.test.js': '// base\n',
+    'scripts/escopo-ci.test.js': '// base\n',
+    'scripts/turbo/ci-limites.test.js': '// base\n',
+    'scripts/turbo/ci-navegador.test.js': '// base\n',
+    'scripts/turbo/ci-rust.test.js': '// base\n',
+    'servidor/projeto/testes/test_ci_portas.py': 'def test_ci():\n    pass\n',
+  };
+  const pasta = repoAfetados(base, { '.github/workflows/ci.yml': 'name: ci\n# mudou\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    const linhaNode = r.stdout.split('\n').find((linha) => linha.startsWith('node: '));
+    for (const esperado of [
+      'scripts/ci-cache.test.js', 'scripts/ci-listas-particao.test.js', 'scripts/escopo-ci.test.js',
+      'scripts/turbo/ci-limites.test.js', 'scripts/turbo/ci-navegador.test.js', 'scripts/turbo/ci-rust.test.js',
+    ]) assert.ok(linhaNode.includes(esperado), `${esperado}: ${linhaNode}`);
+    assert.match(r.stdout, /^pytest: projeto\/testes\/test_ci_portas\.py$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
 test('mutação: playwright.config.test.js invalida testes:node do navegador e não invalida pytest', () => {
   const pasta = criarFixture();
   try {
@@ -304,6 +336,7 @@ exit 0
     const script = `
       set -euo pipefail
       source "$1"
+      carregar_limites
       limpar() { derrubar_banco_descartavel; }
       trap limpar EXIT
       subir_banco_descartavel regressao
@@ -349,6 +382,7 @@ exit 0
     const script = `
       set -euo pipefail
       source "$1"
+      carregar_limites
       limpar() { derrubar_banco_descartavel; }
       trap limpar EXIT
       subir_banco_descartavel prontidao
@@ -387,7 +421,7 @@ function executavel(caminho, conteudo) {
 function prepararScripts(pasta) {
   fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
   // A trava (trava-suite.js) é chamada pelos runners: o fixture precisa dela, senão o runner quebra antes do teste.
-  for (const nome of ['lib.sh', 'testes-python.sh', 'testes-navegador.sh', 'trava-suite.js', 'alvos-navegador.js']) {
+  for (const nome of ['lib.sh', 'limites.js', 'testes-python.sh', 'testes-navegador.sh', 'trava-suite.js', 'alvos-navegador.js']) {
     fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
   }
 }
@@ -439,7 +473,7 @@ exit 0
         cwd: pasta,
         env: {
           ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
-          FAKE_DOCKER_LOG: log, FAKE_DOCKER_TMPDIRS: temporarios,
+          FAKE_DOCKER_LOG: log, FAKE_DOCKER_TMPDIRS: temporarios, PHATI_CARGA_LOAD1: '0',
         },
       });
       let erro = '';
@@ -490,7 +524,8 @@ exit 0
 `);
   executavel(path.join(pasta, 'node_modules', '.bin', 'playwright'), `#!/usr/bin/env bash
 printf '%s|google=%s|mapa=%s|anexos=%s|armaz=%s|cloud=%s\\n' "$*" "\${PHATI_PROVA_GOOGLE:-}" "\${PHATI_PROVA_MAPA_DESLIGADO:-}" "\${PHATI_PROVA_ANEXOS_DESLIGADOS:-}" "\${PHATI_ARMAZENAMENTO_TESTE-ausente}" "\${CLOUDINARY_URL-ausente}" >> "$FAKE_PLAYWRIGHT_LOG"
-if [ "\${FAKE_PLAYWRIGHT_SO_ANEXOS:-0}" = "1" ] && [ "\${PHATI_PROVA_ANEXOS_DESLIGADOS:-}" != "1" ]; then exit 0; fi
+if [[ -n "\${FAKE_PLAYWRIGHT_RUST_LOG:-}" ]]; then printf '%s\\n' "\${PHATI_ALVO_RUST-ausente}" >> "$FAKE_PLAYWRIGHT_RUST_LOG"; fi
+if [[ "\${FAKE_PLAYWRIGHT_SO_ANEXOS:-0}" = "1" && "\${PHATI_PROVA_ANEXOS_DESLIGADOS:-}" != "1" ]]; then exit 0; fi
 exit "\${FAKE_PLAYWRIGHT_STATUS:-0}"
 `);
   return bin;
@@ -682,6 +717,35 @@ test('testes-navegador.sh recusa com exit 2, antes do Docker, um spec que nenhum
   assert.equal(chamadas.filter((linha) => /up -d/.test(linha)).length, 0, 'o Docker não deveria subir');
 });
 
+test('testes-navegador.sh ignora PHATI_ALVO_RUST herdado e mantém a seleção Django no Playwright', () => {
+  for (const herdado of [undefined, '1']) {
+    const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-rust-herdado-'));
+    const log = path.join(pasta, 'docker.log');
+    const playwright = path.join(pasta, 'playwright.log');
+    const rustLog = path.join(pasta, 'rust.log');
+    try {
+      const bin = prepararNavegador(pasta);
+      const ambiente = {
+        ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
+        FAKE_DOCKER_LOG: log, FAKE_PLAYWRIGHT_LOG: playwright, FAKE_PLAYWRIGHT_RUST_LOG: rustLog,
+      };
+      if (herdado === undefined) delete ambiente.PHATI_ALVO_RUST;
+      else ambiente.PHATI_ALVO_RUST = herdado;
+      const r = spawnSync('bash', ['scripts/turbo/testes-navegador.sh', 'navegador/casca.spec.js'], {
+        cwd: pasta, encoding: 'utf8', env: ambiente, timeout: 60000,
+      });
+      assert.equal(r.status, 0, `caso ${herdado}: ${r.stderr}`);
+      const rodadas = fs.readFileSync(playwright, 'utf8').trim().split('\n');
+      assert.equal(rodadas.length, 1, `caso ${herdado}: ${rodadas.join(' || ')}`);
+      assert.match(rodadas[0], /^test navegador\/casca\.spec\.js\|/);
+      assert.doesNotMatch(rodadas[0], /rust-/);
+      assert.equal(fs.readFileSync(rustLog, 'utf8').trim(), 'ausente', `caso ${herdado}: Playwright recebeu PHATI_ALVO_RUST`);
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
+});
+
 test('testes-navegador.sh usa um projeto Compose exclusivo por execução', async () => {
   const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-projeto-'));
   const log = path.join(pasta, 'docker.log');
@@ -725,6 +789,7 @@ test('testes-python.sh encerra no SIGTERM sem iniciar o runner depois da limpeza
     executavel(path.join(bin, 'docker'), `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 case "$1" in
+  image) case "$*" in *phati-teste-turbo-pytest-runner*) exit 1 ;; esac ;;
   build) sleep "\${FAKE_BUILD_SLEEP:-0.6}" ;;
   port) printf '127.0.0.1:54321\\n' ;;
 esac
@@ -735,6 +800,7 @@ exit 0
       cwd: pasta,
       env: {
         ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log,
+        PHATI_CARGA_LOAD1: '0',
       },
     });
     let erro = '';
@@ -749,6 +815,92 @@ exit 0
     assert.equal(status, 143, 'SIGTERM deveria encerrar com 143');
     const chamadas = fs.readFileSync(log, 'utf8');
     assert.doesNotMatch(chamadas, /--name phati-teste-turbo-pytest-runner-/, 'o runner iniciou depois do sinal');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+// Fixture do runner com docker, stat e (opcional) systemd-run falsos: o build dura pouco e o runner não toca o host.
+function montarRunnerFalso(pasta) {
+  const bin = path.join(pasta, 'bin');
+  prepararScripts(pasta);
+  fs.mkdirSync(bin);
+  fs.mkdirSync(path.join(pasta, 'servidor', 'banco'), { recursive: true });
+  fs.writeFileSync(path.join(pasta, 'servidor', 'compose.yaml'), 'services:\n  nginx:\n    image: nginx:1.27-alpine\n');
+  fs.mkdirSync(path.join(pasta, 'tmp'));
+  executavel(path.join(bin, 'docker'), `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "$1" in
+  image) case "$*" in *phati-teste-turbo-pytest-runner*) exit 1 ;; esac ;;
+  build) sleep "\${FAKE_BUILD_SLEEP:-0.6}" ;;
+  port) printf '127.0.0.1:54321\\n' ;;
+esac
+exit 0
+`);
+  executavel(path.join(bin, 'stat'), '#!/usr/bin/env bash\nprintf \'0\\n\'\n');
+  return bin;
+}
+
+// Diretório de vagas exclusivo da fixture (dentro da pasta temporária): corridas de outros testes não ocupam a vaga.
+function iniciarRunnerFalso(pasta, bin, log, extra = {}) {
+  return spawn('bash', ['scripts/turbo/testes-python.sh'], {
+    cwd: pasta,
+    env: {
+      ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log,
+      PHATI_CARGA_LOAD1: '0', PHATI_TESTES_VAGAS_DIR: path.join(pasta, 'vagas'), ...extra,
+    },
+  });
+}
+
+// Espera o primeiro build aparecer no log do docker falso (o build é a 1ª chamada que o runner faz ao docker).
+async function esperarBuild(log, filho, erro) {
+  const inicio = Date.now();
+  while (!(fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes('build'))) {
+    if (Date.now() - inicio > 3000) throw new Error(`o primeiro build não começou: ${erro()}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return filho;
+}
+
+test('testes-python.sh encerra no SIGHUP com 129, faz a limpeza por label e não inicia o runner', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-hup-'));
+  const log = path.join(pasta, 'docker.log');
+  try {
+    const bin = montarRunnerFalso(pasta);
+    let erro = '';
+    const filho = iniciarRunnerFalso(pasta, bin, log, { FAKE_BUILD_SLEEP: '0.6' });
+    filho.stderr.on('data', (parte) => { erro += parte; });
+    await esperarBuild(log, filho, () => erro);
+    filho.kill('SIGHUP');
+    const status = await new Promise((resolve) => filho.on('close', resolve));
+    assert.equal(status, 129, `SIGHUP deveria encerrar com 129: ${erro}`);
+    const chamadas = fs.readFileSync(log, 'utf8');
+    assert.match(chamadas, /ps -aq --filter label=phati\.teste=/, 'a limpeza por label não rodou');
+    assert.doesNotMatch(chamadas, /--name phati-teste-turbo-pytest-runner-/, 'o runner iniciou depois do sinal');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('testes-python.sh: sonda systemd-run --user --scope --quiet true falha, e o fallback sem unidade roda o pytest direto', async () => {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-sonda-'));
+  const log = path.join(pasta, 'docker.log');
+  const sistema = path.join(pasta, 'systemd.log');
+  try {
+    const bin = montarRunnerFalso(pasta);
+    // systemd-run falso: registra a chamada e sai 1, como um host sem o gerenciador de usuário.
+    executavel(path.join(bin, 'systemd-run'), '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$FAKE_SYSTEMD_LOG"\nexit 1\n');
+    let saida = '';
+    let erro = '';
+    const filho = iniciarRunnerFalso(pasta, bin, log, { FAKE_SYSTEMD_LOG: sistema, FAKE_BUILD_SLEEP: '0' });
+    filho.stdout.on('data', (parte) => { saida += parte; });
+    filho.stderr.on('data', (parte) => { erro += parte; });
+    const status = await new Promise((resolve) => filho.on('close', resolve));
+    assert.equal(status, 0, erro);
+    assert.match(saida, /mecanismo: docker --cpus\/--cpu-shares\/--memory, nice -n 10, timeout \(systemd-run --user indisponível/);
+    // Só a sonda foi chamada: nenhuma unidade (--unit) foi criada.
+    assert.deepEqual(fs.readFileSync(sistema, 'utf8').trim().split('\n'), ['--user --scope --quiet true']);
+    assert.match(fs.readFileSync(log, 'utf8'), /run --rm --name phati-teste-turbo-pytest-runner-/, 'o pytest não foi rodado no fallback');
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }
@@ -783,7 +935,7 @@ exit 3
 // Ambiente de `tipos` com a .venv da raiz: o `tipos.sh` do repo e o pyproject real, em uma pasta temporária.
 function prepararTipos(pasta) {
   fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
-  for (const nome of ['lib.sh', 'tipos.sh']) {
+  for (const nome of ['lib.sh', 'limites.js', 'tipos.sh']) {
     fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
   }
   fs.mkdirSync(path.join(pasta, 'servidor'));
@@ -902,7 +1054,7 @@ exit 0
 // Alvo de arquivo por padrão: fora do CI, a trava nega pytest sem alvo antes do Docker.
 function rodarPytestFalso(pasta, extra, args = ['projeto/testes/test_x.py']) {
   const log = path.join(pasta, 'docker.log');
-  const ambiente = { ...process.env, PATH: `${path.join(pasta, 'bin')}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log };
+  const ambiente = { ...process.env, PATH: `${path.join(pasta, 'bin')}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'), FAKE_DOCKER_LOG: log, PHATI_CARGA_LOAD1: '0' };
   delete ambiente.PHATI_TESTES_LOCAL;
   Object.assign(ambiente, extra);
   const r = spawnSync('bash', ['scripts/turbo/testes-python.sh', ...args], { cwd: pasta, encoding: 'utf8', env: ambiente });
@@ -964,7 +1116,7 @@ function repoAfetados(baseArquivos, alteracoes) {
     fs.writeFileSync(path.join(pasta, nome), conteudo);
   };
   fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
-  for (const nome of ['lib.sh', 'testes-afetados.sh']) {
+  for (const nome of ['lib.sh', 'limites.js', 'testes-afetados.sh']) {
     fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
   }
   // A resolução do par vem do pré-commit (parEsperado): o fixture precisa do mesmo módulo.
@@ -978,10 +1130,10 @@ function repoAfetados(baseArquivos, alteracoes) {
   return pasta;
 }
 
-function planoAfetados(pasta) {
+function planoAfetados(pasta, ambiente = {}) {
   return spawnSync('bash', ['scripts/turbo/testes-afetados.sh'], {
     cwd: pasta, encoding: 'utf8',
-    env: { ...process.env, PHATI_BASE: 'HEAD', PHATI_AFETADOS_PLANO: '1' },
+    env: { ...process.env, PHATI_BASE: 'HEAD', PHATI_AFETADOS_PLANO: '1', ...ambiente },
   });
 }
 
@@ -1017,6 +1169,38 @@ test('afetados: spec de navegador alterado vai ao Playwright, e o par do JS vai 
   }
 });
 
+test('afetados execução: caminho com espaço vai inteiro ao pytest e ao node', () => {
+  // O mesmo teste entra pelo próprio diff e pelo par do arquivo alterado. A atribuição sem
+  // aspas (`js=($(...))`/`py=($(...))`) fazia o word splitting do caminho com espaço e entregava
+  // pedaços soltos ao executor; mapfile mantém a linha inteira e o dedupe continua valendo.
+  const pasta = repoAfetados(
+    {
+      ...BASE_EXEC,
+      'servidor/projeto/static/projeto/meu mapa.js': '// base\n',
+      'servidor/projeto/static/projeto/meu mapa.test.js': '// base\n',
+      'servidor/app/modulo extra.py': 'x = 1\n',
+      'servidor/app/testes/test_modulo extra.py': 'def test_x():\n    pass\n',
+    },
+    {
+      'servidor/projeto/static/projeto/meu mapa.js': '// mudou\n',
+      'servidor/projeto/static/projeto/meu mapa.test.js': '// mudou\n',
+      'servidor/app/modulo extra.py': 'x = 2\n',
+      'servidor/app/testes/test_modulo extra.py': 'def test_x():\n    assert True\n',
+    },
+  );
+  const ambiente = ambienteExecucao();
+  try {
+    const r = executarAfetados(pasta, ambiente);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const linhas = linhasLog(ambiente);
+    assert.ok(linhas.includes('pytest_args=1'), linhas.join(' | '));
+    assert.ok(linhas.includes('pytest PHATI_TESTES_LOCAL=1 app/testes/test_modulo extra.py'), linhas.join(' | '));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
 test('afetados: código sem par recusa (exit 2) e manda ao CI, sem passar com zero testes', () => {
   const pasta = repoAfetados(BASE_PAR, { 'servidor/app/novo.py': 'y = 1\n' });
   try {
@@ -1026,6 +1210,257 @@ test('afetados: código sem par recusa (exit 2) e manda ao CI, sem passar com ze
     assert.match(r.stderr, /CI da PR/);
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: provisionamento de papéis do banco vai ao teste estático papeis_banco', () => {
+  const pasta = repoAfetados(
+    {
+      'servidor/banco/papeis.sql': '-- base\n',
+      'servidor/projeto/testes/test_papeis_banco.py': 'def test_x():\n    pass\n',
+    },
+    { 'servidor/banco/papeis.sql': '-- mudou\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^pytest: projeto\/testes\/test_papeis_banco\.py$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: provisionamento de papéis sem test_papeis_banco.py vira sem_par (exit 2)', () => {
+  const pasta = repoAfetados(
+    { 'servidor/banco/papeis.sql': '-- base\n' },
+    { 'servidor/banco/papeis.sql': '-- mudou\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: servidor\/banco\/papeis\.sql/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: teste node apagado vira sem_par (exit 2)', () => {
+  const arquivo = 'scripts/turbo/apagado.test.js';
+  const pasta = repoAfetados({ ...BASE_PAR, [arquivo]: '// base\n' }, {});
+  try {
+    fs.unlinkSync(path.join(pasta, arquivo));
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: scripts\/turbo\/apagado\.test\.js/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: .rs com #[cfg(test)] só em comentário é recusado (mesmo critério do pré-commit)', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'crates/dominio/src/lib.rs': '// #[cfg(test)]\n/* #[cfg(test)] */\npub fn f() {}\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /sem par ou mapa para: crates\/dominio\/src\/lib\.rs/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: crate com tests/ sem arquivo .rs não isenta o .rs alterado', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'crates/dominio/src/lib.rs': 'pub fn f() {}\n', 'crates/dominio/tests/LEIAME.md': 'x\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /sem par ou mapa para: crates\/dominio\/src\/lib\.rs/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: tipos.sh alterado roda também o teste do tipos-rust.sh (e o do turbo)', () => {
+  const pasta = repoAfetados({ ...BASE_PAR, 'scripts/turbo/tipos.sh': '# base\n', 'scripts/turbo/monitor-vm.sh': '# base\n' }, { 'scripts/turbo/tipos.sh': '# mudou\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    const linha = r.stdout.split('\n').find((l) => l.startsWith('node: '));
+    assert.ok(linha.includes('scripts/turbo/tipos-rust.test.js'), linha);
+    assert.ok(linha.includes('scripts/turbo.test.js'), linha);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: ferramentas-rust.toml alterado roda também o teste do CI Rust', () => {
+  const pasta = repoAfetados({ ...BASE_PAR, 'ferramentas-rust.toml': 'cargo-deny = "0.22.3"\n' }, { 'ferramentas-rust.toml': 'cargo-deny = "0.22.4"\n' });
+  const ambiente = ambienteRust();
+  try {
+    const r = planoAfetados(pasta, { PHATI_CARGO: path.join(ambiente.bin, 'cargo'), PATH: `${ambiente.bin}:${process.env.PATH}`, FAKE_LOG: ambiente.log, FAKE_METADATA: ambiente.meta });
+    assert.equal(r.status, 0, r.stderr);
+    const linha = r.stdout.split('\n').find((l) => l.startsWith('node: '));
+    assert.ok(linha.includes('scripts/turbo/ci-rust.test.js'), linha);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados: outro .sh alterado (monitor-vm.sh), sem teste irmão, recusa e não puxa o teste do tipos-rust.sh', () => {
+  const pasta = repoAfetados({ ...BASE_PAR, 'scripts/turbo/tipos.sh': '# base\n', 'scripts/turbo/monitor-vm.sh': '# base\n' }, { 'scripts/turbo/monitor-vm.sh': '# mudou\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: scripts\/turbo\/monitor-vm\.sh/);
+    assert.ok(!r.stdout.includes('tipos-rust.test.js'), r.stdout);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: .sh usa teste irmão antes do teste da raiz', () => {
+  const pasta = repoAfetados(
+    { ...BASE_PAR, 'scripts/turbo/monitor-vm.sh': '# base\n', 'scripts/turbo/monitor-vm.test.js': '// base\n', 'scripts/turbo.test.js': '// scripts/turbo/monitor-vm.sh\n' },
+    { 'scripts/turbo/monitor-vm.sh': '# mudou\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: scripts\/turbo\/monitor-vm\.test\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: .sh sem irmão usa teste da raiz só com citação', () => {
+  const pasta = repoAfetados(
+    { ...BASE_PAR, 'scripts/turbo/monitor-vm.sh': '# base\n', 'scripts/turbo.test.js': '// scripts/turbo/monitor-vm.sh\n' },
+    { 'scripts/turbo/monitor-vm.sh': '# mudou\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: scripts\/turbo\.test\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: .sh sem irmão nem citação recusa', () => {
+  const pasta = repoAfetados(
+    { ...BASE_PAR, 'scripts/turbo/monitor-vm.sh': '# base\n', 'scripts/turbo.test.js': '// outro script\n' },
+    { 'scripts/turbo/monitor-vm.sh': '# mudou\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: scripts\/turbo\/monitor-vm\.sh/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: configuração do Codex usa o teste do hook, não cai em sem_par', () => {
+  const pasta = repoAfetados(
+    { ...BASE_PAR, 'scripts/codex-hooks.json': '{"versao":1}\n', '.claude/hooks/codex-userpromptsubmit.test.js': '// teste\n' },
+    { 'scripts/codex-hooks.json': '{"versao":2}\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: \.claude\/hooks\/codex-userpromptsubmit\.test\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: configuração do Codex sem o teste mapeado recusa (exit 2)', () => {
+  const pasta = repoAfetados(
+    { ...BASE_PAR, 'scripts/codex-hooks.json': '{"versao":1}\n' },
+    { 'scripts/codex-hooks.json': '{"versao":2}\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: scripts\/codex-hooks\.json/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: settings sem um dos testes mapeados recusa (exit 2)', () => {
+  const pasta = repoAfetados(
+    {
+      ...BASE_PAR,
+      '.claude/settings.json': '{}\n',
+      '.claude/hooks/adaptador-hermes.test.js': '// base\n',
+      '.claude/hooks/analise-antes-gate.test.js': '// base\n',
+      '.claude/hooks/autorizacao-gate.test.js': '// base\n',
+    },
+    { '.claude/settings.json': '{"mudou":true}\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: \.claude\/settings\.json/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: ci.yml sem um dos testes mapeados recusa (exit 2)', () => {
+  const pasta = repoAfetados(
+    { ...BASE_PAR, '.github/workflows/ci.yml': 'name: ci\n' },
+    { '.github/workflows/ci.yml': 'name: ci\n# mudou\n' },
+  );
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: \.github\/workflows\/ci\.yml/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: dependabot usa varredura e escopo; codeql inclui a ligação do job rust', () => {
+  for (const [arquivo, esperado] of [
+    ['.github/dependabot.yml', /^node: scripts\/escopo-ci\.test\.js scripts\/varredura-seguranca\.test\.js$/m],
+    [
+      '.github/workflows/codeql.yml',
+      /^node: scripts\/codeql-ligacao\.test\.js scripts\/escopo-ci\.test\.js scripts\/varredura-seguranca\.test\.js$/m,
+    ],
+  ]) {
+    const base = {
+      ...BASE_PAR,
+      [arquivo]: 'nome: base\n',
+      'scripts/codeql-ligacao.test.js': '// base\n',
+      'scripts/varredura-seguranca.test.js': '// base\n',
+      'scripts/escopo-ci.test.js': '// base\n',
+    };
+    const pasta = repoAfetados(base, { [arquivo]: 'nome: mudou\n' });
+    try {
+      const r = planoAfetados(pasta);
+      assert.equal(r.status, 0, `${arquivo}: ${r.stderr}`);
+      assert.match(r.stdout, esperado, arquivo);
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
+});
+
+test('afetados: dependabot ou codeql sem um dos testes mapeados recusa (exit 2)', () => {
+  for (const arquivo of ['.github/dependabot.yml', '.github/workflows/codeql.yml']) {
+    const pasta = repoAfetados(
+      { ...BASE_PAR, [arquivo]: 'nome: base\n', 'scripts/escopo-ci.test.js': '// base\n' },
+      { [arquivo]: 'nome: mudou\n' },
+    );
+    try {
+      const r = planoAfetados(pasta);
+      assert.equal(r.status, 2, `${arquivo}: ${r.stdout}`);
+      assert.match(r.stderr, new RegExp(`sem par ou mapa para: ${arquivo}`));
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
   }
 });
 
@@ -1066,7 +1501,7 @@ test('afetados: pasta sem git recusa, porque não há escopo para ler', () => {
   const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'afetados-sem-git-'));
   try {
     fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
-    for (const nome of ['lib.sh', 'testes-afetados.sh']) {
+    for (const nome of ['lib.sh', 'limites.js', 'testes-afetados.sh']) {
       fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
     }
     const r = planoAfetados(pasta);
@@ -1117,10 +1552,64 @@ test('afetados: migração, apps.py, __init__.py e manage.py sem mapa seguro rec
   }
 });
 
-// ---- Execução do que mudou (sem PHATI_AFETADOS_PLANO): executores falsos por PATH e um log, para provar alvos, variáveis e status. ----
+test('afetados: wrapper de executor tem mapa para o teste do wrapper e o de caminhos', () => {
+  for (const wrapper of ['phati-executor-hermes', 'phati-executor-deepseek', 'phati-executor-gemini']) {
+    const base = {
+      [`scripts/${wrapper}`]: '#!/usr/bin/env bash\n',
+      [`.claude/hooks/${wrapper}.test.js`]: '// base\n',
+      '.claude/hooks/phati-executor-caminhos.test.js': '// base\n',
+    };
+    const pasta = repoAfetados(base, { [`scripts/${wrapper}`]: '#!/usr/bin/env bash\n# mudou\n' });
+    try {
+      const r = planoAfetados(pasta);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(
+        r.stdout,
+        new RegExp(`^node: \\.claude/hooks/phati-executor-caminhos\\.test\\.js \\.claude/hooks/${wrapper}\\.test\\.js$`, 'm'),
+        wrapper,
+      );
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
+});
+
+test('afetados: script shell do turbo tem mapa para scripts/turbo.test.js', () => {
+  const base = { 'scripts/turbo/tipos.sh': '#!/usr/bin/env bash\necho base\n', 'scripts/turbo.test.js': '// base\n' };
+  const pasta = repoAfetados(base, { 'scripts/turbo/tipos.sh': '#!/usr/bin/env bash\necho mudou\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    const linha = r.stdout.split('\n').find((l) => l.startsWith('node: '));
+    assert.ok(linha.includes('scripts/turbo.test.js'), linha);
+    assert.ok(linha.includes('scripts/turbo/tipos-rust.test.js'), linha);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: settings tem mapa para os cinco gates e o adaptador Hermes', () => {
+  const base = {
+    '.claude/settings.json': '{}\n',
+    '.claude/hooks/adaptador-hermes.test.js': '// base\n',
+    '.claude/hooks/analise-antes-gate.test.js': '// base\n',
+    '.claude/hooks/autorizacao-gate.test.js': '// base\n',
+    '.claude/hooks/pstack-gate.test.js': '// base\n',
+    '.claude/hooks/regra-negada-explicada.test.js': '// base\n',
+  };
+  const pasta = repoAfetados(base, { '.claude/settings.json': '{"mudou":true}\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: \.claude\/hooks\/adaptador-hermes\.test\.js \.claude\/hooks\/analise-antes-gate\.test\.js \.claude\/hooks\/autorizacao-gate\.test\.js \.claude\/hooks\/pstack-gate\.test\.js \.claude\/hooks\/regra-negada-explicada\.test\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
 
 const script = (...linhas) => `${linhas.join('\n')}\n`;
-const FAKE_PYTEST = script('#!/usr/bin/env bash', 'printf "pytest PHATI_TESTES_LOCAL=%s %s\\n" "${PHATI_TESTES_LOCAL:-}" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_PYTEST:-0}"');
+const FAKE_PYTEST = script('#!/usr/bin/env bash', 'printf "pytest PHATI_TESTES_LOCAL=%s %s\\n" "${PHATI_TESTES_LOCAL:-}" "$*" >>"$FAKE_LOG"', 'printf "pytest_args=%s\\n" "$#" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_PYTEST:-0}"');
 const FAKE_NAVEGADOR = script('#!/usr/bin/env bash', 'printf "navegador %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_NAVEGADOR:-0}"');
 const FAKE_NPM = script('#!/usr/bin/env bash', 'printf "npm %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_TIPOS:-0}"');
 const FAKE_TESTE_NODE = script("require('node:fs').appendFileSync(process.env.FAKE_LOG, 'node mapa.test.js\\n');");
@@ -1213,4 +1702,570 @@ test('testes-navegador.sh sem alvo recusa antes do Docker (a trava nega a suíte
   const r = spawnSync('bash', [path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador.sh')], { cwd: RAIZ, encoding: 'utf8', env: resto, timeout: 60000 });
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /Suíte completa local negada/);
+});
+
+test('turbo.json repassa ao runner toda PHATI_TESTES_* que o limites.js lê', () => {
+  const tarefa = JSON.parse(fs.readFileSync(path.join(RAIZ, 'turbo.json'), 'utf8')).tasks['testes:python'];
+  const lidas = new Set(fs.readFileSync(path.join(RAIZ, 'scripts', 'turbo', 'limites.js'), 'utf8').match(/PHATI_TESTES_[A-Z_]+/g));
+  assert.ok(lidas.size >= 3, 'o limites.js deveria ler ao menos as três sobrescritas');
+  for (const nome of lidas) {
+    assert.ok(tarefa.env.includes(nome), `${nome} não está no env de testes:python do turbo.json (não entraria na chave de cache)`);
+  }
+});
+
+test('turbo.json repassa PHATI_CARGO à tarefa de tipos Rust', () => {
+  const tarefa = JSON.parse(fs.readFileSync(path.join(RAIZ, 'turbo.json'), 'utf8')).tasks.tipos;
+  assert.ok(tarefa.env.includes('PHATI_CARGO'), 'tipos sem PHATI_CARGO no env do turbo.json');
+});
+
+// ---- Rust no que mudou (spec 019, T1.9): cargo falso com o metadata do workspace num arquivo e log das chamadas. ----
+
+const METADATA_RUST = JSON.stringify({
+  packages: [
+    { name: 'dominio', manifest_path: '/x/crates/dominio/Cargo.toml', dependencies: [] },
+    { name: 'app', manifest_path: '/x/crates/app/Cargo.toml', dependencies: [{ name: 'dominio' }] },
+    { name: 'outro', manifest_path: '/x/crates/outro/Cargo.toml', dependencies: [] },
+  ],
+});
+const FAKE_CARGO = script('#!/usr/bin/env bash', 'if [ "$1" = metadata ]; then cat "$FAKE_METADATA"; exit "${FAKE_SAIDA_METADATA:-0}"; fi', 'printf "cargo %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_CARGO:-0}"');
+const BASE_RUST = {
+  ...BASE_PAR,
+  'crates/dominio/Cargo.toml': '[package]\n',
+  'crates/dominio/src/lib.rs': 'pub fn x() {}\n#[cfg(test)]\nmod tests {}\n',
+  'crates/app/Cargo.toml': '[package]\n',
+  'crates/app/src/lib.rs': '#[cfg(test)]\nmod tests {}\n',
+  'crates/app/tests/fluxo.rs': '#[test]\nfn fluxo() {}\n',
+  'crates/outro/Cargo.toml': '[package]\n',
+  'crates/outro/src/lib.rs': '#[cfg(test)]\nmod tests {}\n',
+};
+
+function ambienteRust(metadata = METADATA_RUST) {
+  const ambiente = ambienteExecucao();
+  const meta = path.join(ambiente.tmp, 'metadata.json');
+  fs.writeFileSync(meta, metadata);
+  fs.writeFileSync(path.join(ambiente.bin, 'cargo'), FAKE_CARGO, { mode: 0o755 });
+  return { ...ambiente, meta };
+}
+
+function planoRust(pasta, ambiente) {
+  return spawnSync('bash', ['scripts/turbo/testes-afetados.sh'], {
+    cwd: pasta, encoding: 'utf8',
+    env: { ...process.env, PHATI_BASE: 'HEAD', PHATI_AFETADOS_PLANO: '1', PHATI_CARGO: path.join(ambiente.bin, 'cargo'), PATH: `${ambiente.bin}:${process.env.PATH}`, FAKE_LOG: ambiente.log, FAKE_METADATA: ambiente.meta },
+  });
+}
+
+test('afetados rust: sem PHATI_CARGO usa fallback em $HOME/.cargo/bin/cargo', () => {
+  const pasta = repoAfetados(BASE_RUST, { 'crates/dominio/src/lib.rs': 'pub fn y() {}\n#[cfg(test)]\nmod tests {}\n' });
+  const ambiente = ambienteRust();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cargo-home-'));
+  try {
+    fs.mkdirSync(path.join(home, '.cargo', 'bin'), { recursive: true });
+    fs.copyFileSync(path.join(ambiente.bin, 'cargo'), path.join(home, '.cargo', 'bin', 'cargo'));
+    fs.chmodSync(path.join(home, '.cargo', 'bin', 'cargo'), 0o755);
+    const { PHATI_CARGO, ...semCargo } = process.env;
+    const r = spawnSync('bash', ['scripts/turbo/testes-afetados.sh'], {
+      cwd: pasta, encoding: 'utf8',
+      env: {
+        ...semCargo,
+        HOME: home,
+        PHATI_BASE: 'HEAD',
+        PHATI_AFETADOS_PLANO: '1',
+        PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
+        FAKE_LOG: ambiente.log,
+        FAKE_METADATA: ambiente.meta,
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^rust: app dominio$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust: sem PHATI_CARGO usa cargo encontrado no PATH', () => {
+  const pasta = repoAfetados(BASE_RUST, { 'crates/dominio/src/lib.rs': 'pub fn y() {}\n#[cfg(test)]\nmod tests {}\n' });
+  const ambiente = ambienteRust();
+  try {
+    const { PHATI_CARGO, ...semCargo } = process.env;
+    const r = spawnSync('bash', ['scripts/turbo/testes-afetados.sh'], {
+      cwd: pasta, encoding: 'utf8',
+      env: { ...semCargo, PHATI_BASE: 'HEAD', PHATI_AFETADOS_PLANO: '1', PATH: `${ambiente.bin}:${process.env.PATH}`, FAKE_LOG: ambiente.log, FAKE_METADATA: ambiente.meta },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^rust: app dominio$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+function executarRust(pasta, ambiente, falhas = {}) {
+  return executarAfetados(pasta, ambiente, { PHATI_CARGO: path.join(ambiente.bin, 'cargo'), FAKE_METADATA: ambiente.meta, ...falhas });
+}
+
+test('afetados rust: .rs em dominio escolhe dominio e o dependente app pelo cargo metadata', () => {
+  const pasta = repoAfetados(BASE_RUST, { 'crates/dominio/src/lib.rs': 'pub fn y() {}\n#[cfg(test)]\nmod tests {}\n' });
+  const ambiente = ambienteRust();
+  try {
+    const r = planoRust(pasta, ambiente);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^rust: app dominio$/m);
+    assert.match(r.stdout, /^tipos: sim$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust: .rs sem #[cfg(test)] e sem tests/ no crate é recusado (rc 2), sem chamar cargo', () => {
+  const pasta = repoAfetados(BASE_RUST, { 'crates/dominio/src/novo.rs': 'pub fn z() {}\n' });
+  const ambiente = ambienteRust();
+  try {
+    const r = planoRust(pasta, ambiente);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: crates\/dominio\/src\/novo\.rs/);
+    assert.deepEqual(linhasLog(ambiente), []);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust: .rs sem cfg(test) passa quando o crate tem tests/, e .rs dentro de tests/ conta como teste', () => {
+  const pasta = repoAfetados(BASE_RUST, { 'crates/app/src/nova.rs': 'pub fn n() {}\n', 'crates/outro/tests/novo.rs': '#[test]\nfn n() {}\n' });
+  const ambiente = ambienteRust();
+  try {
+    const r = planoRust(pasta, ambiente);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^rust: app outro$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust: crate alterado sem pacote no workspace recusa com rc 2', () => {
+  const pasta = repoAfetados(BASE_RUST, { 'crates/fantasma/src/lib.rs': '#[cfg(test)]\nmod tests {}\n' });
+  const ambiente = ambienteRust();
+  try {
+    const r = executarRust(pasta, ambiente);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /crate alterado sem pacote no workspace: fantasma/);
+    assert.ok(!linhasLog(ambiente).some((l) => l.includes('nextest')));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust: crate real junto com crate fantasma recusa antes de rodar qualquer crate', () => {
+  const pasta = repoAfetados(BASE_RUST, {
+    'crates/dominio/src/lib.rs': 'pub fn y() {}\n#[cfg(test)]\nmod tests {}\n',
+    'crates/fantasma/src/lib.rs': '#[cfg(test)]\nmod tests {}\n',
+  });
+  const ambiente = ambienteRust();
+  try {
+    const r = executarRust(pasta, ambiente);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /crate alterado sem pacote no workspace: fantasma/);
+    assert.ok(!linhasLog(ambiente).some((l) => l.includes('nextest')));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust: falha do cargo metadata recusa com rc 2 e não roda nextest', () => {
+  const pasta = repoAfetados(BASE_RUST, { 'crates/dominio/src/lib.rs': 'pub fn y() {}\n#[cfg(test)]\nmod tests {}\n' });
+  const ambiente = ambienteRust();
+  try {
+    const r = executarRust(pasta, ambiente, { FAKE_SAIDA_METADATA: '1' });
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /cargo metadata falhou/);
+    assert.ok(!linhasLog(ambiente).some((l) => l.includes('nextest')));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust execução: .rs em dominio roda nextest e doctest de dominio e app, clippy uma vez, e tipos', () => {
+  const pasta = repoAfetados(BASE_RUST, { 'crates/dominio/src/lib.rs': 'pub fn y() {}\n#[cfg(test)]\nmod tests {}\n' });
+  const ambiente = ambienteRust();
+  try {
+    const r = executarRust(pasta, ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = linhasLog(ambiente);
+    for (const esperada of ['cargo nextest run -p dominio', 'cargo nextest run -p app', 'cargo test --doc -p dominio', 'cargo test --doc -p app', 'npm run tipos']) {
+      assert.ok(linhas.includes(esperada), `${esperada} ausente em: ${linhas.join(' | ')}`);
+    }
+    assert.equal(linhas.filter((l) => l === 'cargo clippy --all-targets -- -D warnings').length, 1, linhas.join(' | '));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust execução: falha do nextest sai com o rc e o clippy ainda roda', () => {
+  const pasta = repoAfetados(BASE_RUST, { 'crates/dominio/src/lib.rs': 'pub fn y() {}\n#[cfg(test)]\nmod tests {}\n' });
+  const ambiente = ambienteRust();
+  try {
+    const r = executarRust(pasta, ambiente, { FAKE_SAIDA_CARGO: '101' });
+    assert.equal(r.status, 101, r.stderr);
+    assert.ok(linhasLog(ambiente).includes('cargo clippy --all-targets -- -D warnings'));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust execução: sem .rs alterado o cargo não é chamado', () => {
+  const pasta = repoAfetados({ ...BASE_EXEC, ...BASE_RUST }, { 'servidor/app/modulo.py': 'x = 2\n' });
+  const ambiente = ambienteRust();
+  try {
+    const r = executarRust(pasta, ambiente);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!linhasLog(ambiente).some((l) => l.startsWith('cargo ')), linhasLog(ambiente).join(' | '));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust: Cargo.toml da raiz (workspace) escolhe todos os pacotes; Cargo.toml de crate escolhe o crate e os dependentes', () => {
+  const pasta = repoAfetados(BASE_RUST, { 'Cargo.toml': '[workspace]\nresolver = "3"\nmembers = ["crates/*"]\n' });
+  const ambiente = ambienteRust();
+  try {
+    const r = planoRust(pasta, ambiente);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^rust: app dominio outro$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+  const pasta2 = repoAfetados(BASE_RUST, { 'crates/dominio/Cargo.toml': '[package]\nname = "dominio"\n' });
+  const ambiente2 = ambienteRust();
+  try {
+    const r = planoRust(pasta2, ambiente2);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^rust: app dominio$/m);
+  } finally {
+    fs.rmSync(pasta2, { recursive: true, force: true });
+    fs.rmSync(ambiente2.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados: .sh de scripts/turbo com teste irmão vai ao irmão, sem puxar o teste do Turborepo', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'scripts/turbo/cobertura-rust.sh': '#!/usr/bin/env bash\n', 'scripts/turbo/cobertura-rust.test.js': '// x\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^node: scripts\/turbo\/cobertura-rust\.test\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: .sh de scripts/turbo sem teste irmão recusa (exit 2), como antes', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'scripts/turbo/limites.sh': '#!/usr/bin/env bash\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: scripts\/turbo\/limites\.sh/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: configs do runner usam o teste que as valida', () => {
+  for (const nome of ['turbo.json', '.gitignore', 'package.json', '.sonarcloud.properties']) {
+    const pasta = repoAfetados({ ...BASE_PAR, 'scripts/turbo.test.js': '// base\n' }, { [nome]: '{}\n' });
+    try {
+      fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo.test.js'), path.join(pasta, 'scripts', 'turbo.test.js'));
+      const r = planoAfetados(pasta);
+      assert.equal(r.status, 0, `${nome}: ${r.stderr}`);
+      assert.match(r.stdout, /^node: scripts\/turbo\.test\.js$/m);
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
+});
+
+const BASE_IMPLANTACAO = {
+  'scripts/implantar.sh': '#!/usr/bin/env bash\n',
+  'scripts/implantacao.test.js': '// base\n',
+  'scripts/banco-ativo-destino.test.js': '// base\n',
+  'scripts/implantar-comando-forcado.test.js': '// base\n',
+  'scripts/estado-implantacao.sh': '#!/usr/bin/env bash\n',
+  'scripts/estado-implantacao.test.js': '// base\n',
+  'scripts/infra-rust.test.js': '// base\n',
+  'scripts/nginx-rust.test.js': '// base\n',
+  'scripts/revisao-pr-workflow.test.js': '// base\n',
+};
+
+test('afetados: estado-implantacao.sh vai ao próprio teste; scripts e infra da pilha Rust acionam os testes certos', () => {
+  const casos = [
+    { arq: 'scripts/estado-implantacao.sh', esperado: /^node: scripts\/estado-implantacao\.test\.js$/m },
+    { arq: 'scripts/implantar.sh', esperado: /^node: scripts\/banco-ativo-destino\.test\.js scripts\/implantacao\.test\.js scripts\/implantar-comando-forcado\.test\.js$/m },
+    { arq: 'infra/rust/compose.yaml', esperado: /^node: scripts\/implantacao\.test\.js scripts\/infra-rust\.test\.js$/m },
+    { arq: 'infra/rust/nginx/default.conf', esperado: /^node: scripts\/implantacao\.test\.js scripts\/infra-rust\.test\.js scripts\/nginx-rust\.test\.js$/m },
+    { arq: '.github/workflows/implantar-rust.yml', esperado: /^node: scripts\/implantacao\.test\.js$/m },
+    { arq: '.github/workflows/pr-code-review.yml', esperado: /^node: scripts\/revisao-pr-workflow\.test\.js$/m },
+  ];
+  for (const { arq, esperado } of casos) {
+    const pasta = repoAfetados(BASE_IMPLANTACAO, { [arq]: 'mudou\n' });
+    try {
+      const r = planoAfetados(pasta);
+      assert.equal(r.status, 0, `${arq}: ${r.stderr}`);
+      assert.match(r.stdout, esperado, `${arq}:\n${r.stdout}`);
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
+});
+
+test('afetados: script/infra/workflow novo sem o teste obrigatório recusa (exit 2)', () => {
+  const casos = [
+    { base: { 'scripts/implantar.sh': '#!/usr/bin/env bash\n' }, arq: 'scripts/implantar.sh', falta: 'scripts/implantacao.test.js' },
+    { base: { 'scripts/implantar.sh': '#!/usr/bin/env bash\n', 'scripts/implantacao.test.js': '// base\n', 'scripts/implantar-comando-forcado.test.js': '// base\n' }, arq: 'scripts/implantar.sh', falta: 'scripts/banco-ativo-destino.test.js' },
+    { base: { 'scripts/estado-implantacao.sh': '#!/usr/bin/env bash\n' }, arq: 'scripts/estado-implantacao.sh', falta: 'scripts/estado-implantacao.test.js' },
+    { base: { 'scripts/implantacao.test.js': '// base\n' }, arq: 'infra/rust/compose.yaml', falta: 'scripts/infra-rust.test.js' },
+    { base: { 'scripts/infra-rust.test.js': '// base\n' }, arq: 'infra/rust/compose.yaml', falta: 'scripts/implantacao.test.js' },
+    { base: { 'scripts/implantacao.test.js': '// base\n' }, arq: 'infra/rust/nginx/default.conf', falta: 'scripts/nginx-rust.test.js' },
+    { base: {}, arq: '.github/workflows/implantar-rust.yml', falta: 'scripts/implantacao.test.js' },
+    { base: {}, arq: '.github/workflows/pr-code-review.yml', falta: 'scripts/revisao-pr-workflow.test.js' },
+  ];
+  for (const { base, arq, falta } of casos) {
+    const pasta = repoAfetados(base, { [arq]: 'mudou\n' });
+    try {
+      const r = planoAfetados(pasta);
+      assert.equal(r.status, 2, `${arq} sem ${falta}: ${r.stdout}`);
+      assert.match(r.stderr, new RegExp(`sem par ou mapa para: .*${arq.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
+  }
+});
+
+// Revisão (spec 019): a config do cargo (.cargo/audit.toml, .cargo/config) muda o que o cargo check e o clippy leem, então entra nos inputs de tipos.
+test('tipos tem .cargo/** nos inputs (a config do cargo muda o resultado do cargo check)', () => {
+  const inputs = [].concat(turbo.tasks.tipos.inputs);
+  assert.ok(inputs.includes('$TURBO_ROOT$/.cargo/**'), 'tipos sem .cargo/** nos inputs');
+  const semCargo = inputs.filter((i) => i !== '$TURBO_ROOT$/.cargo/**');
+  assert.equal(semCargo.includes('$TURBO_ROOT$/.cargo/**'), false, 'a checagem deveria pegar a ausência de .cargo/**');
+});
+
+// ---- Rust: migração, seed e pgbouncer.ini vão ao crate banco; crate sem src/lib.rs não roda doctest. ----
+
+const METADATA_BANCO = JSON.stringify({
+  packages: [
+    { name: 'dominio', manifest_path: '/x/crates/dominio/Cargo.toml', dependencies: [] },
+    { name: 'banco', manifest_path: '/x/crates/banco/Cargo.toml', dependencies: [{ name: 'dominio' }] },
+    { name: 'web', manifest_path: '/x/crates/web/Cargo.toml', dependencies: [] },
+  ],
+});
+const BASE_BANCO = {
+  ...BASE_PAR,
+  'crates/dominio/Cargo.toml': '[package]\n',
+  'crates/dominio/src/lib.rs': 'pub fn x() {}\n',
+  'crates/banco/Cargo.toml': '[package]\n',
+  'crates/banco/src/lib.rs': 'pub fn b() {}\n',
+  'crates/banco/migrations/0001_base.sql': '-- base\n',
+  'crates/banco/seed/sintetico.sql': '-- base\n',
+  'infra/rust/pgbouncer.ini': '; base\n',
+  'crates/web/Cargo.toml': '[package]\n',
+  'crates/web/src/main.rs': 'fn main() {}\n',
+};
+
+test('afetados rust: migração SQL do banco escolhe só o pacote banco, sem tipos', () => {
+  const pasta = repoAfetados(BASE_BANCO, { 'crates/banco/migrations/0001_base.sql': '-- mudou\n' });
+  const ambiente = ambienteRust(METADATA_BANCO);
+  try {
+    const r = planoRust(pasta, ambiente);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^rust: banco$/m);
+    assert.match(r.stdout, /^tipos: nao$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust: seed SQL e pgbouncer.ini escolhem o pacote banco', () => {
+  for (const arquivo of ['crates/banco/seed/sintetico.sql', 'infra/rust/pgbouncer.ini']) {
+    const pasta = repoAfetados(BASE_BANCO, { [arquivo]: 'mudou\n' });
+    const ambiente = ambienteRust(METADATA_BANCO);
+    try {
+      const r = planoRust(pasta, ambiente);
+      assert.equal(r.status, 0, `${arquivo}: ${r.stderr}`);
+      assert.match(r.stdout, /^rust: banco$/m, arquivo);
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+      fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+    }
+  }
+});
+
+test('afetados rust execução: migração do banco roda nextest, doctest (banco tem lib.rs) e clippy, sem tipos', () => {
+  const pasta = repoAfetados(BASE_BANCO, { 'crates/banco/migrations/0001_base.sql': '-- mudou\n' });
+  const ambiente = ambienteRust(METADATA_BANCO);
+  try {
+    const r = executarRust(pasta, ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = linhasLog(ambiente);
+    assert.ok(linhas.includes('cargo nextest run -p banco'), linhas.join(' | '));
+    assert.ok(linhas.includes('cargo test --doc -p banco'), linhas.join(' | '));
+    assert.ok(linhas.includes('cargo clippy --all-targets -- -D warnings'), linhas.join(' | '));
+    assert.ok(!linhas.includes('npm run tipos'), linhas.join(' | '));
+    assert.ok(!linhas.some((l) => l.includes('-p dominio') || l.includes('-p web')), linhas.join(' | '));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust execução: crate sem src/lib.rs roda nextest e não roda doctest', () => {
+  const pasta = repoAfetados(BASE_BANCO, { 'crates/web/src/main.rs': '#[cfg(test)]\nfn main() {}\n' });
+  const ambiente = ambienteRust(METADATA_BANCO);
+  try {
+    const r = executarRust(pasta, ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = linhasLog(ambiente);
+    assert.ok(linhas.includes('cargo nextest run -p web'), linhas.join(' | '));
+    assert.ok(!linhas.some((l) => l.startsWith('cargo test --doc')), linhas.join(' | '));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+// ---- Runner dos testes Rust de navegador (scripts/turbo/testes-navegador-rust.sh) e guarda do runner Django ----
+
+const SCRIPT_NOVEGADOR_RUST = path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador-rust.sh');
+const SCRIPT_NOVEGADOR = path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador.sh');
+
+function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false } = {}) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rust-nav-'));
+  const bin = path.join(tmp, 'bin');
+  fs.mkdirSync(bin);
+  const log = path.join(tmp, 'log.txt');
+  const saudeOk = path.join(tmp, 'saude-ok');
+  if (reusa) fs.writeFileSync(saudeOk, '1');
+  const escrever = (nome, corpo) => {
+    fs.writeFileSync(path.join(bin, nome), `#!/usr/bin/env bash\n${corpo}\n`, { mode: 0o755 });
+  };
+  escrever('cargo', 'printf \'cargo %s\\n\' "$*" >>"$FAKE_LOG"');
+  escrever('wasm-bindgen', 'printf \'wasm-bindgen %s\\n\' "$*" >>"$FAKE_LOG"');
+  escrever('curl', `if [ -f "$FAKE_SAUDE_OK" ]; then exit 0; fi; printf 'curl %s\\n' "$*" >>"$FAKE_LOG"; exit 1`);
+  escrever('docker', [
+    'printf \'docker %s\\n\' "$*" >>"$FAKE_LOG"',
+    'if [ "$1" = inspect ]; then printf \'true\\n\'; exit 0; fi',
+    `if [[ " $* " == *" up -d "* ]]; then ${falhaUp ? 'exit 1' : 'touch "$FAKE_SAUDE_OK"'}; fi`,
+    'exit 0',
+  ].join('\n'));
+  escrever('npx', 'printf \'npx %s url=%s alvo=%s\\n\' "$*" "${PHATI_URL_NAVEGADOR:-}" "${PHATI_ALVO_RUST:-}" >>"$FAKE_LOG"');
+  return {
+    tmp, log,
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      FAKE_LOG: log,
+      FAKE_SAUDE_OK: saudeOk,
+      TMPDIR: tmp,
+      PHATI_RUST_MANTER_PILHA: manter ? '1' : '0',
+    },
+  };
+}
+
+function executarNavegadorRust(args, ambiente) {
+  return spawnSync('bash', [SCRIPT_NOVEGADOR_RUST, ...args], { cwd: RAIZ, encoding: 'utf8', env: ambiente.env, timeout: 30000 });
+}
+
+const logNavegadorRust = (ambiente) => (fs.existsSync(ambiente.log) ? fs.readFileSync(ambiente.log, 'utf8').split('\n').filter(Boolean) : []);
+
+test('runner Rust de navegador: sem alvo e alvo inválido recusam sem subir nada', () => {
+  const ambiente = ambienteNavegadorRust();
+  try {
+    const sem = executarNavegadorRust([], ambiente);
+    assert.equal(sem.status, 2);
+    assert.match(sem.stderr, /exija ao menos um alvo/);
+    const invalido = executarNavegadorRust(['navegador/mapa.spec.js'], ambiente);
+    assert.equal(invalido.status, 2);
+    assert.match(invalido.stderr, /alvo inválido/);
+    assert.deepEqual(logNavegadorRust(ambiente), []);
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Rust de navegador: criação prepara banco/web/wasm, sobe a pilha, popula e limpa ao fim', () => {
+  const ambiente = ambienteNavegadorRust();
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(linhas.includes('cargo build --locked -p banco -p web'), linhas.join(' | '));
+    assert.ok(linhas.includes('cargo build --locked -p ponte_mapa --target wasm32-unknown-unknown'), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.startsWith('wasm-bindgen target/wasm32-unknown-unknown/debug/ponte_mapa.wasm --target web')), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.startsWith('docker compose -p phati020-rust') && l.includes(' up -d')), linhas.join(' | '));
+    const composeDev = path.join(RAIZ, 'infra', 'rust', 'compose.dev.yaml');
+    assert.ok(linhas.some((l) => l.startsWith('docker compose -p phati020-rust') && l.includes(`-f ${composeDev}`)), `runner não usa compose.dev.yaml: ${linhas.join(' | ')}`);
+    assert.ok(linhas.some((l) => l.includes(' exec ') && l.endsWith(' app target/debug/banco seed')), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.startsWith('npx playwright test navegador/rust-mapa.spec.js') && l.includes('url=http://localhost:30001') && l.includes('alvo=1')), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.startsWith('docker compose -p phati020-rust') && l.includes(' down ')), `limpeza ausente: ${linhas.join(' | ')}`);
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Rust de navegador: reuso não sobe nem derruba a pilha, mas reconstrói app e wasm e reinicia app', () => {
+  const ambiente = ambienteNavegadorRust({ reusa: true });
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa-ui.spec.js'], ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(linhas.includes('cargo build --locked -p web'), linhas.join(' | '));
+    assert.ok(!linhas.some((l) => l.includes(' up -d')), linhas.join(' | '));
+    assert.ok(!linhas.some((l) => l.includes(' down ')), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.includes(' restart app')), linhas.join(' | '));
+    assert.ok(!linhas.some((l) => l.includes('exec ') && l.includes('seed')), linhas.join(' | '));
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Rust de navegador: falha parcial do up ainda limpa a pilha criada', () => {
+  const ambiente = ambienteNavegadorRust({ falhaUp: true });
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
+    assert.notEqual(r.status, 0, 'o up que falha deveria reprovar o runner');
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(linhas.some((l) => l.includes(' up -d')), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.includes(' down ')), `trap não limpou após falha do up: ${linhas.join(' | ')}`);
+    assert.ok(!linhas.some((l) => l.startsWith('npx ')), 'não deveria rodar Playwright depois do up falhar');
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Rust de navegador: PHATI_RUST_MANTER_PILHA mantém a pilha criada', () => {
+  const ambiente = ambienteNavegadorRust({ manter: true });
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(linhas.some((l) => l.includes(' up -d')));
+    assert.ok(!linhas.some((l) => l.includes(' down ')));
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Django recusa spec Rust antes de qualquer Docker', () => {
+  const { CI, PHATI_SUITE_LOCAL, PHATI_SUITE_ALVO, ...resto } = process.env;
+  const r = spawnSync('bash', [SCRIPT_NOVEGADOR, 'navegador/rust-mapa.spec.js'], { cwd: RAIZ, encoding: 'utf8', env: resto, timeout: 30000 });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /spec Rust exige o job local infra\/rust/);
 });

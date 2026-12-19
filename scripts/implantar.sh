@@ -28,7 +28,25 @@ else
   opcao="${opcao:-}"
 fi
 
-dir="${PHATI_DIR:-/opt/phati}"
+# Pilha: Django por padrão; `PHATI_PILHA=rust` troca para a homologação Rust (spec 020 R9). `infra/rust/pilha.conf`
+# (compose, serviços e migração) é lida mais adiante do SHA pedido via `git show`, não do clone antigo; sem a
+# variável, Django inalterada.
+pilha="${PHATI_PILHA:-django}"
+[[ "$pilha" == django || "$pilha" == rust ]] || { echo "ERRO: PHATI_PILHA inválida: só django (padrão) ou rust" >&2; exit 1; }
+compose_base="servidor/compose.yaml"
+compose_impl="servidor/compose.implantacao.yaml"
+infra_arquivos=( servidor/compose.implantacao.yaml servidor/nginx/default.conf )
+migracao_modo="django"
+if [[ "$pilha" == rust ]]; then
+  # O `PHATI_DIR` explícito vence; sem ele, o padrão da Rust é `/opt/phati-rust` (o mesmo valor de pilha.conf).
+  dir="${PHATI_DIR:-/opt/phati-rust}"
+  projeto="${PHATI_PROJETO:-phati-rust}"
+  banco_srv=banco
+  volume_banco="dados_$banco_srv"
+else
+  dir="${PHATI_DIR:-/opt/phati}"
+  projeto="${PHATI_PROJETO:-phati}"
+fi
 ref="${PHATI_REF:-origin/main}"
 docker="${DOCKER:-docker}"
 registro="$dir/implantacoes.log"
@@ -72,7 +90,7 @@ registrar() {
 # Comando compose para o operador colar: caminhos e nome do projeto saem com `printf %q` (espaço ou caractere de shell não
 # divide o comando). Texto igual ao antigo para valor simples; o `$1` é texto fixo do script.
 comando_compose() {
-  printf 'PHATI_ALVO_DIR=%q COMPOSE_PROJECT_NAME=%q docker compose --env-file %q -f %q -f %q %s\n' "$alvo_dir" "$COMPOSE_PROJECT_NAME" "$dir/.env" "$dir/repo/servidor/compose.yaml" "$dir/repo/servidor/compose.implantacao.yaml" "$1"
+  printf 'PHATI_ALVO_DIR=%q COMPOSE_PROJECT_NAME=%q docker compose --env-file %q -f %q -f %q %s\n' "$alvo_dir" "$COMPOSE_PROJECT_NAME" "$dir/.env" "$dir/repo/$compose_base" "$dir/repo/$compose_impl" "$1"
 }
 # Comando exato para subir a ativa de volta (usado quando ela foi parada e a implantação falhou depois).
 comando_subir_ativa() {
@@ -83,7 +101,7 @@ comando_subir_ativa() {
 # montagem: link simbólico (120000) ou diretório (040000) com o mesmo nome não serve (medido com git ls-tree).
 infra_faltando() {
   local rev="$1" arq modo
-  for arq in servidor/compose.implantacao.yaml servidor/nginx/default.conf; do
+  for arq in "${infra_arquivos[@]}"; do
     modo="$(git ls-tree "$rev" -- "$arq" | cut -d' ' -f1)"
     [[ "$modo" == 100644 || "$modo" == 100755 ]] || { echo "$arq"; return 0; }
   done
@@ -124,42 +142,48 @@ erro() {
   exit 1
 }
 
-# Nome do projeto Compose: `phati` na VM; `PHATI_PROJETO` só troca no ensaio local (spec 009, X4a). Valor inválido para antes de qualquer ação.
-projeto="${PHATI_PROJETO:-phati}"
+# Nome do projeto Compose: `phati` (Django) ou `phati-rust` na VM; `PHATI_PROJETO` só troca no ensaio local (spec 009, X4a).
 [[ "$projeto" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || erro "PHATI_PROJETO inválido: use minúsculas, números, _ e -, começando por letra ou número"
 export COMPOSE_PROJECT_NAME="$projeto"
-# Banco ativo (spec 009 R15, T5.4c): `banco` até a troca, `banco_novo` depois (o trocar-banco.sh grava `banco-ativo`). Valor
-# fora da lista vira nome de serviço do compose: recusa antes de qualquer chamada ao Docker.
-banco_srv=banco
-if [[ -f "$dir/banco-ativo" ]]; then banco_srv="$(cat "$dir/banco-ativo")"; fi
-[[ "$banco_srv" == banco || "$banco_srv" == banco_novo ]] || erro "$dir/banco-ativo tem valor inválido"
-# O serviço `banco_novo` só existe com o profile da troca: sem ele o compose não o enxerga.
-if [[ "$banco_srv" == banco_novo ]]; then export COMPOSE_PROFILES=troca-banco; fi
-volume_banco="dados_$banco_srv"
-# Troca de banco interrompida (spec 009 R15): o marcador do trocar-banco.sh recusa antes de qualquer chamada ao Docker.
-[[ ! -e "$dir/troca-banco-em-curso" ]] || erro "troca de banco interrompida (marcador $dir/troca-banco-em-curso): reconcilie antes de implantar"
-# O destino do compose (`PHATI_BANCO_DESTINO`) tem de dizer o mesmo banco que `banco-ativo`, nas duas direções (volta): vazio conta
-# como banco, o padrão do compose. Com banco_novo, o ambiente vence o `.env` (`--env-file`): exporta. Com banco, o destino tem de ser
-# banco ou vazio; banco_novo é divergência (a checagem de banco_novo recusa o que não for banco_novo). Só essa chave é lida.
-# Valor do `.env` como o Compose o lê: aspas que cercam o valor saem e ` #comentário` depois dele é cortado (sem isso, `"banco_novo"`
-# passaria pela comparação e o compose receberia banco_novo mesmo com banco-ativo=banco).
-valor_env() {
-  local v="$1"
-  v="${v#"${v%%[![:space:]]*}"}"
-  if [[ "$v" =~ ^\"([^\"]*)\" || "$v" =~ ^\'([^\']*)\' ]]; then v="${BASH_REMATCH[1]}"; else v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; fi
-  printf '%s' "$v"
-}
-# Precedência do Compose (doc: https://docs.docker.com/compose/how-tos/environment-variables/envvars-precedence/; medido com o
-# Docker 29.10.1): variável do shell vence o `.env`, mesmo vazia (vazia cai no padrão banco); no `.env` a última linha vence.
-destino_arq="$(valor_env "$(grep '^PHATI_BANCO_DESTINO=' "$dir/.env" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)")"
-if [[ -n "${PHATI_BANCO_DESTINO+x}" ]]; then
-  [[ "${PHATI_BANCO_DESTINO:-banco}" == "$banco_srv" ]] || erro "estado de banco divergente: ambiente aponta ${PHATI_BANCO_DESTINO:-banco}, banco-ativo $banco_srv"
-fi
-if [[ "$banco_srv" == banco_novo ]]; then
-  [[ -z "$destino_arq" || "$destino_arq" == banco_novo ]] || erro "estado de banco divergente: .env aponta $destino_arq, banco-ativo banco_novo"
+# Banco ativo: só a pilha Django tem troca de banco (spec 009 R15, T5.4c). A Rust usa sempre o serviço `banco`
+# (PILHA_BANCO), sem `banco-ativo`, `banco_novo`, marcador de troca nem destino divergente.
+if [[ "$pilha" == rust ]]; then
+  # `banco_srv`/`volume_banco` já vêm definidos acima; `pilha.conf` do SHA ajusta os valores depois do fetch.
+  :
 else
-  [[ "$destino_arq" != banco_novo ]] || erro "estado de banco divergente: .env aponta banco_novo, banco-ativo não"
-  [[ -z "$destino_arq" || "$destino_arq" == banco ]] || erro "estado de banco divergente: .env aponta $destino_arq, banco-ativo banco"
+  # `banco` até a troca, `banco_novo` depois (o trocar-banco.sh grava `banco-ativo`). Valor fora da lista vira nome
+  # de serviço do compose: recusa antes de qualquer chamada ao Docker.
+  banco_srv=banco
+  if [[ -f "$dir/banco-ativo" ]]; then banco_srv="$(cat "$dir/banco-ativo")"; fi
+  [[ "$banco_srv" == banco || "$banco_srv" == banco_novo ]] || erro "$dir/banco-ativo tem valor inválido"
+  # O serviço `banco_novo` só existe com o profile da troca: sem ele o compose não o enxerga.
+  if [[ "$banco_srv" == banco_novo ]]; then export COMPOSE_PROFILES=troca-banco; fi
+  volume_banco="dados_$banco_srv"
+  # Troca de banco interrompida (spec 009 R15): o marcador do trocar-banco.sh recusa antes de qualquer chamada ao Docker.
+  [[ ! -e "$dir/troca-banco-em-curso" ]] || erro "troca de banco interrompida (marcador $dir/troca-banco-em-curso): reconcilie antes de implantar"
+  # O destino do compose (`PHATI_BANCO_DESTINO`) tem de dizer o mesmo banco que `banco-ativo`, nas duas direções (volta): vazio conta
+  # como banco, o padrão do compose. Com banco_novo, o ambiente vence o `.env` (`--env-file`): exporta. Com banco, o destino tem de ser
+  # banco ou vazio; banco_novo é divergência (a checagem de banco_novo recusa o que não for banco_novo). Só essa chave é lida.
+  # Valor do `.env` como o Compose o lê: aspas que cercam o valor saem e ` #comentário` depois dele é cortado (sem isso, `"banco_novo"`
+  # passaria pela comparação e o compose receberia banco_novo mesmo com banco-ativo=banco).
+  valor_env() {
+    local v="$1"
+    v="${v#"${v%%[![:space:]]*}"}"
+    if [[ "$v" =~ ^\"([^\"]*)\" || "$v" =~ ^\'([^\']*)\' ]]; then v="${BASH_REMATCH[1]}"; else v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; fi
+    printf '%s' "$v"
+  }
+  # Precedência do Compose (doc: https://docs.docker.com/compose/how-tos/environment-variables/envvars-precedence/; medido com o
+  # Docker 29.10.1): variável do shell vence o `.env`, mesmo vazia (vazia cai no padrão banco); no `.env` a última linha vence.
+  destino_arq="$(valor_env "$(grep '^PHATI_BANCO_DESTINO=' "$dir/.env" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)")"
+  if [[ -n "${PHATI_BANCO_DESTINO+x}" ]]; then
+    [[ "${PHATI_BANCO_DESTINO:-banco}" == "$banco_srv" ]] || erro "estado de banco divergente: ambiente aponta ${PHATI_BANCO_DESTINO:-banco}, banco-ativo $banco_srv"
+  fi
+  if [[ "$banco_srv" == banco_novo ]]; then
+    [[ -z "$destino_arq" || "$destino_arq" == banco_novo ]] || erro "estado de banco divergente: .env aponta $destino_arq, banco-ativo banco_novo"
+  else
+    [[ "$destino_arq" != banco_novo ]] || erro "estado de banco divergente: .env aponta banco_novo, banco-ativo não"
+    [[ -z "$destino_arq" || "$destino_arq" == banco ]] || erro "estado de banco divergente: .env aponta $destino_arq, banco-ativo banco"
+  fi
 fi
 # Uma implantação ou restauração por vez (o workflow já serializa, mas o SSH direto e o restaurar.sh não). O script roda
 # de novo dentro de `flock -w <limite> -E 75 <arquivo> comando`: o sistema solta a trava quando o processo morre, sem trava
@@ -208,6 +232,20 @@ cd "$dir/repo"
 git fetch -q origin
 git cat-file -e "$sha^{commit}" 2>/dev/null || erro "o SHA $sha não existe no repositório"
 git merge-base --is-ancestor "$sha" "$ref" || erro "o SHA $sha não é ancestral de $ref: só entra o que foi promovido"
+# Configuração da pilha Rust lida do SHA pedido, não do clone antigo (o checkout ainda não aconteceu): o clone pode
+# estar num SHA anterior a `pilha.conf` ou com uma versão antiga do arquivo.
+if [[ "$pilha" == rust ]]; then
+  tipo_conf="$(git cat-file -t "$sha:infra/rust/pilha.conf" 2>/dev/null || true)"
+  [[ "$tipo_conf" == blob ]] || erro "o SHA $sha não traz infra/rust/pilha.conf"
+  # shellcheck disable=SC1091
+  source <(git show "$sha:infra/rust/pilha.conf")
+  compose_base="$PILHA_COMPOSE_BASE"
+  compose_impl="$PILHA_COMPOSE_IMPL"
+  infra_arquivos=( "${PILHA_INFRA_ARQUIVOS[@]}" )
+  migracao_modo="$PILHA_MIGRACAO"
+  banco_srv="$PILHA_BANCO"
+  volume_banco="dados_$banco_srv"
+fi
 # Antes do checkout: sem a infraestrutura, o checkout apaga o `servidor/nginx` que o nginx monta (bug da VM, spec 009 T3.4).
 faltando="$(infra_faltando "$sha")"
 [[ -z "$faltando" ]] || erro "o SHA não traz a infraestrutura de implantação blue-green: $faltando"
@@ -226,14 +264,15 @@ fi
 
 # O compose monta este diretório em /etc/nginx/alvo; o mesmo caminho é o que o script escreve (variável obrigatória lá).
 export PHATI_ALVO_DIR="$alvo_dir"
-# Modo lógico concluído (banco-logico, spec 009 E5): sem o override, o `up` do banco recriaria o banco_novo sem wal_level=logical.
+# Modo lógico concluído (banco-logico, spec 009 E5): só a Django tem troca lógica. Sem o override, o `up` do banco
+# recriaria o banco_novo sem wal_level=logical.
 extra_logica=()
-if [[ -f "$dir/banco-logico" ]]; then
+if [[ "$pilha" == django && -f "$dir/banco-logico" ]]; then
   # Depois do checkout: `erro` devolve o clone ao SHA anterior (X3c); `exit 1` deixaria o clone no SHA recusado.
   [[ -f "$dir/repo/servidor/compose.troca-logica.yaml" ]] || erro "banco-logico existe, mas $dir/repo/servidor/compose.troca-logica.yaml não está no clone"
   extra_logica=(-f "$dir/repo/servidor/compose.troca-logica.yaml")
 fi
-compor() { "$docker" compose --env-file "$dir/.env" -f "$dir/repo/servidor/compose.yaml" -f "$dir/repo/servidor/compose.implantacao.yaml" ${extra_logica[@]+"${extra_logica[@]}"} "$@"; }
+compor() { "$docker" compose --env-file "$dir/.env" -f "$dir/repo/$compose_base" -f "$dir/repo/$compose_impl" ${extra_logica[@]+"${extra_logica[@]}"} "$@"; }
 mkdir -p "$alvo_dir"
 
 passo=inicio
@@ -247,8 +286,13 @@ if [[ -f "$dir/ativa" ]]; then
 fi
 # Divergência ativa x alvo.conf (falha da reversão pós-troca grava `ativa` antiga com o destino novo no nginx): recusa antes de
 # calcular a candidata e antes de qualquer chamada ao Docker, senão a próxima implantação sobrescreveria a pilha que serve.
+# O alvo.conf da Django marca a cor em `set $pilha`; o da Rust, em `set $alvo` (sem linha `$pilha`).
 if [[ -n "$ativa" && -e "$alvo_conf" ]]; then
-  servida="$(grep -E '^set \$pilha (azul|verde);$' "$alvo_conf" 2>/dev/null | grep -oE 'azul|verde' || true)"
+  if [[ "$pilha" == rust ]]; then
+    servida="$(grep -E '^set \$alvo app_(azul|verde);$' "$alvo_conf" 2>/dev/null | grep -oE 'azul|verde' || true)"
+  else
+    servida="$(grep -E '^set \$pilha (azul|verde);$' "$alvo_conf" 2>/dev/null | grep -oE 'azul|verde' || true)"
+  fi
   if [[ "$servida" != "$ativa" ]]; then
     antes_da_troca=0
     erro "ativa=$ativa mas alvo.conf serve ${servida:-outra coisa}: reconcilie à mão antes de implantar"
@@ -272,7 +316,15 @@ gravar_atomico() {
   printf '%s\n' "$conteudo" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$destino" || { rm -f "$tmp"; return 1; }
 }
 # Mesmo contrato de `servidor/nginx/alvo/alvo.conf`: `$alvo` é o app e `$pilha` o volume de estáticos.
-conteudo_alvo() { local cor="$1"; printf 'set $alvo app_%s;\nset $pilha %s;' "$cor" "$cor"; }
+conteudo_alvo() {
+  local cor="$1"
+  if [[ "$pilha" == rust ]]; then
+    # O nginx da Rust não serve estáticos de volume: o alvo.conf aponta só o serviço do app.
+    printf 'set $alvo app_%s;' "$cor"
+  else
+    printf 'set $alvo app_%s;\nset $pilha %s;' "$cor" "$cor"
+  fi
+}
 
 # Todo `up` do nginx passa aqui: `nginx -t` num contêiner descartável (com o template e o `.env` atuais) antes do `up`. Reprovado,
 # o `up` não roda e o nginx vivo segue com o mesmo contêiner (ensaio 016, achado Codex P1: `up` com PHATI_ANEXO_TAXA_POR_SEGUNDO=abc
@@ -364,7 +416,11 @@ comando_recuperacao() {
   if [[ -z "$ativa_antes" ]]; then comando_subir nginx; return; fi
   # A ativa volta antes do alvo.conf: se só o alvo.conf voltasse, a ativa ficaria na candidata e a próxima implantação recusaria a divergência.
   local ativa_grava="printf '%s\\n' $ativa_antes > $(printf '%q' "$dir/ativa")"
-  grava="printf 'set \$alvo app_$ativa_antes;\\nset \$pilha $ativa_antes;\\n' > $(printf '%q' "$alvo_conf")"
+  if [[ "$pilha" == rust ]]; then
+    grava="printf 'set \$alvo app_$ativa_antes;\\n' > $(printf '%q' "$alvo_conf")"
+  else
+    grava="printf 'set \$alvo app_$ativa_antes;\\nset \$pilha $ativa_antes;\\n' > $(printf '%q' "$alvo_conf")"
+  fi
   echo "$ativa_grava && $grava && $(comando_compose "exec -T nginx nginx -s reload")"
 }
 # Comando para subir só o túnel à mão, quando o cloudflared falhou depois da troca.
@@ -463,50 +519,78 @@ if [[ "$tem_dados" == 1 && "$opcao" != "--sem-migracao" ]]; then
   # Banco parado com volume é instalação existente: sobe o banco e tira o backup antes de migrar.
   compor up -d --wait "$banco_srv"
   # backup.sh fica ao lado deste script (na VM, em /opt/phati/bin, de dono root, como ele).
-  backup_arquivo="$(PHATI_DIR="$dir" DOCKER="$docker" bash "$(dirname "$0")/backup.sh" "${anterior:0:12}")"
+  backup_arquivo="$(PHATI_DIR="$dir" PHATI_PILHA="$pilha" DOCKER="$docker" bash "$(dirname "$0")/backup.sh" "${anterior:0:12}")"
 elif [[ "$tem_dados" == 0 ]]; then
   echo "sem banco nem volume: primeira implantação, sem backup"
 fi
 
 passo=build
-# Só a candidata e os one-shots: a ativa segue de pé com a imagem que já tem.
-compor build app_"$cand" migracao estaticos_"$cand" pacotes_dono camadas_dono banco_extensoes pgb_auth
+# Só a candidata e os one-shots: a ativa segue de pé com a imagem que já tem. A pilha Rust não tem estáticos/pacotes/
+# camadas donos nem extensões separadas (o PostGIS já está na imagem do banco; os estáticos são embutidos no app).
+if [[ "$pilha" == rust ]]; then
+  compor build app_"$cand" migracao pgb_auth provisionar
+else
+  compor build app_"$cand" migracao estaticos_"$cand" pacotes_dono camadas_dono banco_extensoes pgb_auth
+fi
 
 passo=banco
 compor up -d --wait "$banco_srv"
-# PostGIS em volume que já existia (o init só roda em volume vazio). Commit antigo sem o serviço: pula e segue.
-# `servicos=$(...)` fora do `if` faz falha do Compose cair no ERR, não virar "pulado" (falha fechada).
-passo=extensoes
-servicos="$(compor config --services)"
-if grep -qx banco_extensoes <<<"$servicos"; then
-  compor run --rm banco_extensoes
-else
-  echo "pulado: compose sem banco_extensoes"
-  registrar "pulado: compose sem banco_extensoes"
+# PostGIS em volume que já existia (o init só roda em volume vazio). Só a Django tem o serviço separado `banco_extensoes`.
+if [[ "$pilha" == django ]]; then
+  # Commit antigo sem o serviço: pula e segue. `servicos=$(...)` fora do `if` faz falha do Compose cair no ERR, não
+  # virar "pulado" (falha fechada).
+  passo=extensoes
+  servicos="$(compor config --services)"
+  if grep -qx banco_extensoes <<<"$servicos"; then
+    compor run --rm banco_extensoes
+  else
+    echo "pulado: compose sem banco_extensoes"
+    registrar "pulado: compose sem banco_extensoes"
+  fi
 fi
 
-# PgBouncer permanente na frente do banco (R18): auth gerado, depois os dois processos, que a app já usa.
-# shortcut: o PgBouncer não é recriado por este fluxo se já está de pé (recriar pgb_ns derruba o banco da ativa). Mudança de
-# configuração do PgBouncer é procedimento manual, um processo por vez, com `docker kill -s TERM` (nunca `SHUTDOWN` por console);
-# upgrade: quando houver rotina de reconfiguração no script (X3b).
-pgb_no_ar=0
-if saudavel_agora pgb1 && saudavel_agora pgb2 && [[ -n "$(compor ps -q pgb_ns 2>/dev/null || true)" ]]; then
-  pgb_no_ar=1
-fi
-passo=pgb
-if [[ "$pgb_no_ar" == 0 ]]; then
+# PgBouncer na frente do banco. A Rust tem um único pool (T0.2): auth gerado e o `pgbouncer` de pé. A Django mantém os
+# dois processos (pgb1/pgb2) com o `pgb_ns`, recriados só quando não estão de pé (recriar derruba o banco da ativa).
+if [[ "$pilha" == rust ]]; then
   passo=pgb-auth
   compor run --rm --no-deps pgb_auth
-  compor up -d --no-deps pgb_ns pgb1 pgb2
-  for svc in pgb1 pgb2; do
-    esperar_saude "$svc" || erro "$svc não ficou saudável (estado: ${estado:-desconhecido})"
-  done
+  compor up -d --no-deps pgbouncer
+  esperar_saude pgbouncer || erro "pgbouncer não ficou saudável (estado: ${estado:-desconhecido})"
+else
+  # shortcut: o PgBouncer da Django não é recriado por este fluxo se já está de pé. Mudança de configuração é
+  # procedimento manual, um processo por vez, com `docker kill -s TERM` (nunca `SHUTDOWN` por console).
+  pgb_no_ar=0
+  if saudavel_agora pgb1 && saudavel_agora pgb2 && [[ -n "$(compor ps -q pgb_ns 2>/dev/null || true)" ]]; then
+    pgb_no_ar=1
+  fi
+  passo=pgb
+  if [[ "$pgb_no_ar" == 0 ]]; then
+    passo=pgb-auth
+    compor run --rm --no-deps pgb_auth
+    compor up -d --no-deps pgb_ns pgb1 pgb2
+    for svc in pgb1 pgb2; do
+      esperar_saude "$svc" || erro "$svc não ficou saudável (estado: ${estado:-desconhecido})"
+    done
+  fi
 fi
 
 passo=migracao
 migracao=pulada
 if [[ "$opcao" != "--sem-migracao" ]]; then
   migracao=nenhuma
+  if [[ "$migracao_modo" == sqlx ]]; then
+    # Rust: `banco migrar` (aditivo, spec 020), por conexão direta do papel dono. Sem replicação lógica nem o
+    # verificador de compatibilidade do Django; o backup antes de migrar (R8) continua valendo.
+    if [[ "$tem_dados" == 1 ]]; then
+      [[ -n "$backup_arquivo" && -s "$backup_arquivo" ]] || erro "backup verificado ausente ou vazio: a migração não roda"
+    fi
+    compor run --rm migracao
+    # A migração deixa `app.rls_segredo` vazio por contrato; sem a linha, `app.contexto_valido()` recusa e o login
+    # vira 503. Provisiona o mesmo `PHATI_SEGREDO_RLS` do app (idempotente) antes de liberar a candidata.
+    passo=provisionar
+    compor run --rm --no-deps provisionar
+    migracao="sqlx"
+  else
   # R17: nenhuma migração entre o início da replicação lógica e a troca (DDL não é replicado). A publicação criada pelo
   # trocar-banco.sh existe na origem desde antes do marcador da troca; qualquer publicação na origem recusa a migração.
   # Consulta que falha recusa também (fecha falhado).
@@ -556,14 +640,18 @@ if [[ "$opcao" != "--sem-migracao" ]]; then
   # Migração fora do fluxo: a partir daqui o banco pode ter mudado; `erro()` então não manda subir a versão anterior.
   if [[ "$migracao" == fora-do-fluxo ]]; then esquema_migrado=1; fi
   compor run --rm migracao
+  fi
 fi
 # `up --no-deps` não dispara o depends_on: os donos dos volumes de pacotes e camadas rodam aqui, antes da candidata.
-passo=estaticos
-compor run --rm --no-deps estaticos_"$cand"
-passo=pacotes-dono
-compor run --rm --no-deps pacotes_dono
-passo=camadas-dono
-compor run --rm --no-deps camadas_dono
+# Só a Django tem esses volumes (a Rust embute os estáticos no app).
+if [[ "$pilha" == django ]]; then
+  passo=estaticos
+  compor run --rm --no-deps estaticos_"$cand"
+  passo=pacotes-dono
+  compor run --rm --no-deps pacotes_dono
+  passo=camadas-dono
+  compor run --rm --no-deps camadas_dono
+fi
 passo=app-candidata
 # X3c: o estado não pode mentir. Antes de (re)criar a candidata, tira o SHA antigo dela: a partir daqui o contêiner roda
 # código novo. Só grava o SHA novo quando ela ficou saudável (a troca pode falhar depois: a pilha roda esse SHA mesmo assim).

@@ -239,6 +239,30 @@ def test_insert_sem_as_colunas_novas_continua_valido_e_grava_nulo(cenario):
 
 
 
+# --- Acervo da 017 (fases 4 e 5): lugar da fazenda, sem sub-área (R42) ----------------------------------------------------
+
+
+def _alvo_falso(nome, pk=7, fazenda_id=3):
+    """Objeto com `pk` e `fazenda_id` de classe chamada `nome`: o que `_lugar_do_alvo` lê pelo nome da classe."""
+    alvo = type(nome, (), {})()
+    alvo.pk, alvo.fazenda_id = pk, fazenda_id
+    return alvo
+
+
+@pytest.mark.parametrize('nome', ['QuadroAreas', 'CertificacaoFundiaria', 'CruzamentoGeometria'])
+def test_alvo_do_acervo_da_17_tem_lugar_da_fazenda_sem_sub_area(nome):
+    from comum.auditoria import _lugar_do_alvo
+
+    assert _lugar_do_alvo(_alvo_falso(nome, fazenda_id=3)) == (3, None)
+
+
+def test_alvo_de_acervo_sem_fazenda_nao_inventa_lugar():
+    # Negativo: o nome da classe não basta para inventar lugar; quem não é da lista continua sem fazenda.
+    from comum.auditoria import _lugar_do_alvo
+
+    assert _lugar_do_alvo(_alvo_falso('ItemQuadroArea', fazenda_id=3)) == (None, None)
+
+
 # --- Anexos de fazenda (016 T3.4, R16, R24) ------------------------------------------------------------------------------
 
 

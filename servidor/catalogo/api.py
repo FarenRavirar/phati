@@ -6,6 +6,8 @@ permissão, fora do escopo ou inexistentes, a resposta é a mesma 404 `nao_encon
 """
 
 import json
+from datetime import date
+from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
@@ -16,17 +18,19 @@ from ninja import Router, Schema, Status
 from ninja.params import functions as parametros  # as funções reais: o `File`/`Query` de `ninja` é alias para o type checker
 from ninja.errors import HttpError
 from ninja.files import UploadedFile
+from pydantic import ValidationError
 
-from catalogo import envios, publicacao
+from catalogo import envios, fundiario, publicacao, quadro_areas, regras
 from catalogo.atributos import lidos_por_no, nos_que_leem
 from catalogo.alcance import (alcance_de_feicoes, camadas_visiveis, classe_consultavel_da_camada, filtro_de_alcance,
                               revisoes_atuais, versoes_visiveis)
 from catalogo.ingestao import LIMITES_PADRAO, MENSAGEM_TAMANHO, RecusaIngestao
 from catalogo.models import (ESTADO_EM_ANALISE, Camada, EnvioCamada, Feicao, ItemRevisao,
                              VersaoCamada)
-from catalogo.publicacao import AUSENTE, EnvioNaoEncontrado, RecusaPublicacao, publicar_envio
+from catalogo.publicacao import (AUSENTE, AlvoDaPublicacao, EnvioNaoEncontrado, ExcecaoDaPublicacao, RecusaPublicacao,
+                                 publicar_envio)
 from permissao.pode import exige_permissao, pode
-from territorio.models import Fazenda, SubArea
+from territorio.models import Empresa, Fazenda, SubArea
 
 roteador = Router(tags=['catalogo'])
 LIMITE_PADRAO = 50
@@ -44,6 +48,11 @@ class EntradaPublicacao(Schema):
     limite: bool | None = None
     coluna_cultura: str | None = None
     sistema_confirmado: bool = False
+    # Exceção de erro grave (R10): ausente = sem exceção, e a publicação com erro grave recusa. Só a base administrador aceita.
+    justificativa_excecao: str | None = None
+    entrada_hash_vista: str | None = None  # hash das regras que a tela mostrou; se mudou, recusa (ALTO-2)
+    chave_excecao: str | None = None  # chave de envio da exceção: o reenvio não duplica
+    erros_vistos: list[str] = []  # linhas de erro grave da recusa anterior; a exceção só vale sobre elas (R10)
 
 
 def _recusado(erros):
@@ -64,6 +73,16 @@ def _fazenda_visivel(acao, pelo_alcance=False):
         if not alcance:  # sem nó alcançado: 404 igual ao de inexistente (R11)
             raise Fazenda.DoesNotExist()
         return SubArea.objects.get(pk=alcance[0])  # o alvo é um nó que a pessoa lê (como em `_camada_visivel`)
+    return obter
+
+
+def _empresa_visivel(acao):
+    """Alvo da rota de empresa inteira (regra do acervo, C4). Sem `pode` ou inexistente: 404 igual (R11)."""
+    def obter(requisicao, empresa_id, **_):
+        empresa = Empresa.objects.filter(pk=empresa_id).first()
+        if empresa is None or not pode(requisicao.user, acao, empresa):
+            raise Empresa.DoesNotExist()
+        return empresa
     return obter
 
 
@@ -178,18 +197,35 @@ def publicar(request, envio_id: UUID, dados: EntradaPublicacao):
     coluna_no = dados.coluna_no if 'coluna_no' in campos else AUSENTE
     limite = dados.limite if 'limite' in campos else AUSENTE
     coluna_cultura = dados.coluna_cultura if 'coluna_cultura' in campos else AUSENTE
+    # Exceção: ausente não é nulo. Nulo explícito de justificativa chega ao serviço e recusa (422), não vira "sem exceção".
+    excecao = ExcecaoDaPublicacao(
+        justificativa=dados.justificativa_excecao if 'justificativa_excecao' in campos else AUSENTE,
+        entrada_hash_vista=dados.entrada_hash_vista if 'entrada_hash_vista' in campos else AUSENTE,
+        chave=dados.chave_excecao,
+        erros_vistos=tuple(dados.erros_vistos),
+    )
     try:
         versao = publicar_envio(
-            request.user, envio.pk, estudo_id=dados.estudo_id, metadados=dados.metadados, camada_id=_camada_pk(dados.camada_id),
-            camada_esperada_id=camada_esperada_id, ocultos=tuple(dados.ocultos), nos=dados.nos,
+            request.user, envio.pk, estudo_id=dados.estudo_id, metadados=dados.metadados,
+            alvo=AlvoDaPublicacao(camada_id=_camada_pk(dados.camada_id), camada_esperada_id=camada_esperada_id),
+            ocultos=tuple(dados.ocultos), nos=dados.nos,
             coluna_no=coluna_no, limite=limite, coluna_cultura=coluna_cultura,
-            sistema_confirmado=dados.sistema_confirmado,
+            sistema_confirmado=dados.sistema_confirmado, excecao=excecao,
         )
     except EnvioNaoEncontrado:
         raise EnvioCamada.DoesNotExist() from None
     except (RecusaPublicacao, RecusaIngestao) as erro:
         return _recusado(erro.erros)
     return Status(201, {'camada_id': str(versao.camada.publico_id), 'versao': versao.numero})
+
+
+@roteador.get('fazendas/{fazenda_id}/resultados', url_name='catalogo_resultados_listar', response={200: dict})
+@exige_permissao('ver_resultado_conferencia', _fazenda_visivel('ver_resultado_conferencia'))
+def resultados(request, fazenda_id: int):
+    # 017 R52 (T2.9b): a checagem é só a do `exige_permissao` (`pode()` com a ação no alvo da fazenda). Sem ela: 404, pela
+    # API e pela URL direta, igual ao de fazenda inexistente (R11). Sem nome de cargo no código.
+    fazenda = Fazenda.objects.get(pk=fazenda_id)
+    return {'itens': regras.resultados_da_fazenda(request.user, fazenda)}
 
 
 @roteador.get('fazendas/{fazenda_id}/camadas', url_name='catalogo_camadas_listar', response={200: dict})
@@ -261,3 +297,162 @@ def feicoes(request, camada_id: UUID, numero: int, limite: Annotated[int, parame
         for linha in qs.values('_indice', 'geometria', 'valores', 'sub_area_id')[deslocamento:deslocamento + limite]
     ]
     return {'itens': itens, 'limite': limite, 'deslocamento': deslocamento}
+
+
+# ---------------------------------------------------------------- rotas reservadas do acervo (017 T05.7, R43)
+# Cinco ações de R43 ganham rota agora, para que a checagem por `pode()` valha desde a primeira entrega: sem a ação, 404
+# `nao_encontrado` pela API e pela URL direta (o mesmo de inexistente); com a ação, 404 `nao_disponivel`, porque o serviço e
+# a tela ainda não existem. Sem corpo de requisição: a checagem roda antes de qualquer validação de entrada.
+
+
+def _reservada_ate_a_tela():
+    # shortcut: sem serviço nem tela ainda (fase 9, T9.x); trocar pelo serviço da ação quando ele existir.
+    raise HttpError(404, 'nao_disponivel')
+
+
+@roteador.post('fazendas/{fazenda_id}/esquema-atributos', url_name='catalogo_esquema_atributo_gerenciar', response={404: dict})
+@exige_permissao('gerenciar_esquema_atributo', _fazenda_visivel('gerenciar_esquema_atributo'))
+def gerenciar_esquema_atributo(request, fazenda_id: int):
+    _reservada_ate_a_tela()
+
+
+@roteador.post('empresas/{empresa_id}/regras-acervo', url_name='catalogo_regras_acervo_gerenciar', response={404: dict})
+@exige_permissao('gerenciar_regras_acervo', _empresa_visivel('gerenciar_regras_acervo'))
+def gerenciar_regras_acervo(request, empresa_id: int):
+    _reservada_ate_a_tela()
+
+
+class EntradaLinhaQuadro(Schema):
+    classe: str
+    area_informada: Decimal | None = None
+    camada_esperada_id: int | None = None
+    sobreposta: bool = False
+
+
+class EntradaQuadro(Schema):
+    estudo_id: int
+    referencia: Decimal | None = None
+    origem: str = 'digitado'
+    linhas: list[EntradaLinhaQuadro]
+
+
+# O `$defs` que o pydantic põe no corpo não resolve no documento: o schema aponta para `components/schemas`, onde
+# `projeto.api` registra `COMPONENTES_EXTRAS`. Sem o `$defs`, a referência fica completa.
+def _sem_defs(modelo):
+    esquema = modelo.model_json_schema(ref_template='#/components/schemas/{model}')
+    esquema.pop('$defs', None)
+    return esquema
+
+
+COMPONENTES_EXTRAS = {'EntradaLinhaQuadro': _sem_defs(EntradaLinhaQuadro)}
+# Planilha: `arquivo` e `estudo_id` obrigatórios no contrato, sem alternativa nula. A assinatura da rota segue opcional de
+# propósito: o ninja validaria antes da permissão e responderia 422 a quem não tem a ação (R11). A checagem de `None` é no corpo.
+# O corpo substitui o gerado pelo ninja por `operationId` (`projeto.api`): `openapi_extra` mescla e mantém o `anyOf` com null.
+CORPOS_SUBSTITUIDOS = {'catalogo_api_quadro_areas_planilha': {'required': True, 'content': {'multipart/form-data': {'schema': {
+    'type': 'object', 'required': ['arquivo', 'estudo_id'],
+    'properties': {'arquivo': {'type': 'string', 'format': 'binary'}, 'estudo_id': {'type': 'string'},
+                   'referencia': {'type': 'string'}}}}}}}
+
+
+class EntradaCertificacao(Schema):
+    feicao_id: int
+    sistema: str
+    situacao: str
+    codigo: str = ''
+    area_certificada: Decimal | None = None
+    data_consulta: date | None = None
+    fonte: str = ''
+
+
+# 017 R25 (T4.2): sem `registrar_certificacao`, 404 pela API e pela URL direta (R11). Cada registro é uma linha nova.
+# O corpo entra no contrato por `openapi_extra`, já que a rota lê `request.body` depois da permissão (sem schema de entrada do Ninja).
+@roteador.post('fazendas/{fazenda_id}/certificacoes', url_name='catalogo_certificacao_registrar', response={201: dict, 422: dict, 404: dict},
+               openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': EntradaCertificacao.model_json_schema()}}}})
+@exige_permissao('registrar_certificacao', _fazenda_visivel('registrar_certificacao'))
+def registrar_certificacao(request, fazenda_id: int):
+    # O corpo é lido aqui, depois do `exige_permissao`: a ninja validaria o corpo antes e responderia 400/422 a quem não
+    # tem a ação, em vez do 404 de R11. Dado externo é unknown até o validador tipado (AGENTS §Código).
+    try:
+        dados = EntradaCertificacao.model_validate_json(request.body)
+    except ValidationError:
+        return _recusado(['corpo da certificação inválido'])
+    try:
+        certificacao = fundiario.registrar_certificacao(
+            request.user, Fazenda.objects.get(pk=fazenda_id), dados.feicao_id, sistema=dados.sistema, situacao=dados.situacao,
+            codigo=dados.codigo, area_certificada=dados.area_certificada, data_consulta=dados.data_consulta, fonte=dados.fonte,
+        )
+    except fundiario.RecusaFundiaria as erro:
+        return _recusado(erro.erros)
+    return Status(201, {'certificacao_id': certificacao.pk})
+
+
+# 017 R26 e R54 (T4.3 e T4.3a): upload do arquivo baixado à mão. Mesma checagem da certificação; o original não tem rota.
+@roteador.post('fazendas/{fazenda_id}/cruzamentos', url_name='catalogo_cruzamento_enviar', response={201: dict, 404: dict, 422: dict})
+@exige_permissao('registrar_certificacao', _fazenda_visivel('registrar_certificacao'))
+def cruzamento_enviar(request, fazenda_id: int, arquivo: Annotated[UploadedFile | None, parametros.File()] = None,
+                      feicao_id: Annotated[str | None, parametros.Form()] = None, sistema: Annotated[str | None, parametros.Form()] = None):
+    # Campos opcionais e como texto na assinatura: a ninja validaria antes da permissão (422 a quem não tem a ação). O id é
+    # convertido aqui, depois de `exige_permissao`.
+    if arquivo is None or feicao_id is None or sistema is None:
+        return _recusado(['envio incompleto: arquivo, feicao_id e sistema são obrigatórios'])
+    try:
+        feicao_pk = int(feicao_id)
+    except ValueError:
+        return _recusado(['feicao_id deve ser um número inteiro'])
+    dados = _ler_limitado(arquivo)
+    if dados is None:
+        return _recusado([MENSAGEM_TAMANHO])
+    try:
+        cruzamento = fundiario.cruzar_geometria(request.user, Fazenda.objects.get(pk=fazenda_id), feicao_pk, sistema, dados)
+    except (fundiario.RecusaFundiaria, RecusaIngestao) as erro:
+        return _recusado(erro.erros)
+    return Status(201, {'cruzamento_id': cruzamento.pk, 'sistema': cruzamento.sistema, 'resultado': cruzamento.resultado})
+
+
+# 017 R28 a R30 (T5.2): quadro de áreas por estudo, versão nova a cada gravação. Sem `gerenciar_quadro_areas`, 404 pela API e
+# pela URL direta (R11); o corpo é lido depois da permissão, como em certificação.
+@roteador.post('fazendas/{fazenda_id}/quadros-de-areas', url_name='catalogo_quadro_areas_gerenciar', response={201: dict, 422: dict, 404: dict},
+               openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {'schema': _sem_defs(EntradaQuadro)}}}})
+@exige_permissao('gerenciar_quadro_areas', _fazenda_visivel('gerenciar_quadro_areas'))
+def gerenciar_quadro_areas(request, fazenda_id: int):
+    try:
+        dados = EntradaQuadro.model_validate_json(request.body)
+    except ValidationError:
+        return _recusado(['corpo do quadro inválido'])
+    linhas = [linha.model_dump() for linha in dados.linhas]
+    try:
+        quadro = quadro_areas.criar_quadro(request.user, Fazenda.objects.get(pk=fazenda_id), dados.estudo_id,
+                                           referencia=dados.referencia, itens=linhas, origem=dados.origem)
+    except quadro_areas.RecusaQuadro as erro:
+        return _recusado(erro.erros)
+    return Status(201, quadro)
+
+
+# 017 R31 (T5.3): importação da primeira planilha do quadro, tudo ou nada. Sem `gerenciar_quadro_areas`, 404 (R11); o arquivo
+# é lido depois da permissão, como no cruzamento. Campos opcionais como texto para a permissão vir antes da validação.
+@roteador.post('fazendas/{fazenda_id}/quadros-de-areas/planilha', url_name='catalogo_quadro_areas_planilha', response={201: dict, 404: dict, 422: dict})
+@exige_permissao('gerenciar_quadro_areas', _fazenda_visivel('gerenciar_quadro_areas'))
+def quadro_areas_planilha(request, fazenda_id: int, arquivo: Annotated[UploadedFile | None, parametros.File()] = None,
+                          estudo_id: Annotated[str | None, parametros.Form()] = None,
+                          referencia: Annotated[str | None, parametros.Form()] = None):
+    if arquivo is None or estudo_id is None:
+        return _recusado(['envio incompleto: arquivo e estudo_id são obrigatórios'])
+    try:
+        estudo_pk = int(estudo_id)
+    except ValueError:
+        return _recusado(['estudo_id deve ser um número inteiro'])
+    dados = _ler_limitado(arquivo)
+    if dados is None:
+        return _recusado([MENSAGEM_TAMANHO])
+    try:
+        quadro = quadro_areas.importar_planilha(request.user, Fazenda.objects.get(pk=fazenda_id), estudo_pk,
+                                                referencia_texto=referencia, dados=dados)
+    except quadro_areas.RecusaQuadro as erro:
+        return _recusado(erro.erros)
+    return Status(201, quadro)
+
+
+@roteador.post('fazendas/{fazenda_id}/restricoes-de-atributo', url_name='catalogo_restricao_atributo_definir', response={404: dict})
+@exige_permissao('definir_restricao_atributo', _fazenda_visivel('definir_restricao_atributo'))
+def definir_restricao_atributo(request, fazenda_id: int):
+    _reservada_ate_a_tela()

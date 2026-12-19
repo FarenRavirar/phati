@@ -204,6 +204,27 @@ test('conferirDeploy: deployada, não deployada e indeterminado (sem SHA, SHA au
   assert.match(ausente.motivo, /não existe neste clone/);
 });
 
+// Regressão: falha ao ler a árvore do SHA (objeto ausente ou erro do git) não é prova de ausência.
+test('conferirDeploy: objeto ausente ou erro do git ao ler a árvore é indeterminado, nunca nao_deployada', () => {
+  const repo = montarRepo();
+  spawnSync('git', ['-C', repo, 'init', '-q'], { encoding: 'utf8' });
+  const semObjeto = conferirDeploy('servidor/app/migrations/0001_a.py', {
+    raiz: repo,
+    shaDeployado: () => '0'.repeat(40),
+    shaExiste: () => true,
+  });
+  assert.equal(semObjeto.estado, 'indeterminado');
+  assert.match(semObjeto.motivo, /árvore/);
+  const erroGit = conferirDeploy('servidor/app/migrations/0001_a.py', {
+    raiz: repo,
+    shaDeployado: () => 'sha-ativo',
+    shaExiste: () => true,
+    rodarComando: () => ({ ok: false, status: 128, stdout: '', stderr: 'fatal: not a tree object' }),
+  });
+  assert.equal(erroGit.estado, 'indeterminado');
+  assert.match(erroGit.motivo, /árvore/);
+});
+
 test('migracaoAnterior devolve a migração imediatamente anterior pela ordem numérica', () => {
   const repo = montarRepo();
   const pasta = path.join('servidor', 'app', 'migrations');
