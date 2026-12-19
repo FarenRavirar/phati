@@ -34,29 +34,72 @@ def caminho_permitido(caminho, rotulo):
     return real
 
 
+def _caminho_do_diff_git(linha):
+    """Lado novo (b/) do cabeçalho `diff --git`, para bloco sem `---`/`+++` (modo, rename, binário).
+
+    Sem aspas, o separador é o último ` b/` (caminho com ` b/` dentro é o limite conhecido). Citado: lvd decodifica.
+    """
+    resto = linha[len(b"diff --git "):].rstrip(b"\n")
+    try:
+        if resto.startswith(b'"'):
+            resto = resto[lvd._fim_das_aspas(resto) + 1:].lstrip(b" ")
+        else:
+            indice = resto.rfind(b" b/")
+            if indice < 0:
+                indice = resto.rfind(b' "b/')
+            if indice < 0:
+                return None
+            resto = resto[indice + 1:]
+        return lvd.caminho_do_cabecalho(b"+++ " + resto + b"\n")
+    except ValueError:
+        return None
+
+
+def _caminho_do_lado(linha):
+    """Caminho de uma linha `--- a/...` (lado antigo) ou `+++ b/...` (lado novo); None para /dev/null."""
+    try:
+        if linha.startswith(b"+++ "):
+            return lvd.caminho_do_cabecalho(linha)
+        resto = linha[4:]
+        if resto.startswith(b'"a/'):
+            resto = b'"b/' + resto[3:]
+        elif resto.startswith(b"a/"):
+            resto = b"b/" + resto[2:]
+        return lvd.caminho_do_cabecalho(b"+++ " + resto)
+    except ValueError:
+        return None
+
+
 def blocos_por_arquivo(conteudo):
     """Quebra o diff em blocos, um por `diff --git`. Devolve [(caminho ou None, bytes do bloco)].
 
-    O caminho vem do cabeçalho `+++` (lado novo, decodificado como o TSV de linhas válidas). Arquivo removido
-    não tem lado novo: caminho None, e então não entra na lista de arquivos revisados.
+    Caminho: lado novo (`+++`); arquivo removido (`+++ /dev/null`) usa o lado antigo (`---`); sem nenhum dos
+    dois (modo, rename sem mais, binário), o cabeçalho `diff --git`. `---` e `+++` só valem antes do primeiro
+    `@@`: depois, uma linha `--- x` é conteúdo removido. None só se nem o cabeçalho se decodifica.
     """
     blocos = []
     atual = None
+    cabecalho = False
     for linha in conteudo.splitlines(keepends=True):
         if linha.startswith(b"diff --git "):
-            atual = {"caminho": None, "linhas": [linha]}
+            atual = {"dc": _caminho_do_diff_git(linha), "antigo": None, "novo": None, "linhas": [linha]}
             blocos.append(atual)
+            cabecalho = True
             continue
         if atual is None:
             continue
-        if atual["caminho"] is None and linha.startswith(b"+++ "):
-            try:
-                cru = lvd.caminho_do_cabecalho(linha)
-            except ValueError:
-                cru = None
-            atual["caminho"] = cru.decode("utf-8", "replace") if cru else None
+        if linha.startswith(b"@@"):
+            cabecalho = False
+        elif cabecalho and linha.startswith(b"--- "):
+            atual["antigo"] = _caminho_do_lado(linha)
+        elif cabecalho and linha.startswith(b"+++ "):
+            atual["novo"] = _caminho_do_lado(linha)
         atual["linhas"].append(linha)
-    return [(b["caminho"], b"".join(b["linhas"])) for b in blocos]
+    saida = []
+    for b in blocos:
+        cru = b["novo"] or b["antigo"] or b["dc"]
+        saida.append((cru.decode("utf-8", "replace") if cru else None, b"".join(b["linhas"])))
+    return saida
 
 
 def dividir(conteudo, limite=LIMITE_PADRAO, max_partes=MAX_PARTES_PADRAO):

@@ -14,13 +14,13 @@ name: pr-code-review
 # entrega os JSON como artefato. `publicar` não faz checkout do PR: roda os scripts do SHA base e trata o artefato
 # como entrada não confiável. Só `publicar` tem pull-requests: write.
 #
-# Gatilhos: a PR abre, reabre ou sai de rascunho (sem synchronize: não roda a cada commit), e o comentário `/revisar`
-# de OWNER, MEMBER ou COLLABORATOR revisa sob demanda. Um comentário de issue_comment só dispara depois que este
-# arquivo chega ao branch padrão (o GitHub usa a versão do branch padrão para esse evento).
+# Gatilhos: a PR abre, reabre, sai de rascunho ou recebe commit novo (synchronize: revisão a cada commit, pedido do
+# mantenedor), e o comentário `/revisar` de OWNER, MEMBER ou COLLABORATOR revisa sob demanda. Um comentário de
+# issue_comment só dispara depois que este arquivo chega ao branch padrão (o GitHub usa a versão do branch padrão).
 
 on:
   pull_request:
-    types: [opened, reopened, ready_for_review]
+    types: [opened, reopened, ready_for_review, synchronize]
   issue_comment:
     types: [created]
 
@@ -136,9 +136,11 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMERO: ${{ steps.pr.outputs.numero }}
         run: |
-          # Só leitura do estado guardado pelo publicador da base. Vazio quando não há revisão anterior.
-          anterior=$(python3 "$RUNNER_TEMP/base/publicar_revisao.py" --ler-head-anterior --repo "$REPO" --pr "$PR_NUMERO")
-          echo "head=$anterior" >> "$GITHUB_OUTPUT"
+          # Só leitura do estado guardado pelo publicador da base. Linha 1: head global (vazia se não há revisão anterior);
+          # linhas seguintes: heads distintos dos achados, que o passo de mudanças usa um a um.
+          saida=$(python3 "$RUNNER_TEMP/base/publicar_revisao.py" --ler-head-anterior --repo "$REPO" --pr "$PR_NUMERO")
+          echo "head=$(printf '%s\n' "$saida" | head -n 1)" >> "$GITHUB_OUTPUT"
+          echo "heads=$(printf '%s\n' "$saida" | tail -n +2 | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
 
       - name: Arquivos alterados desde a revisão anterior
         id: mudancas
@@ -146,16 +148,35 @@ jobs:
         env:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           HEAD_ANTERIOR: ${{ steps.anterior.outputs.head }}
+          HEADS_ANTERIORES: ${{ steps.anterior.outputs.heads }}
         run: |
           # Sem head anterior válido e alcançável, não dá para afirmar que um arquivo mudou: lista fica null.
+          # Nomes saem com NUL (-z): o git não escapa caminho acentuado. por_head: mudanças desde cada head dos achados.
           mkdir -p "$RUNNER_TEMP/revisao"
+          # Global (head anterior) e por_head são independentes: sem global válido, o global fica null e por_head
+          # ainda traz os heads dos achados que estão no checkout.
+          global=""
           if [[ -n "$HEAD_ANTERIOR" ]] && git cat-file -e "$HEAD_ANTERIOR^{commit}" 2>/dev/null; then
-            git diff --name-only "$HEAD_ANTERIOR" "$HEAD_SHA" > "$RUNNER_TEMP/revisao/alterados.txt"
-            python3 -c 'import json,sys; print(json.dumps({"head_anterior": sys.argv[1], "arquivos_mudados": [l for l in open(sys.argv[2], encoding="utf-8").read().split("\n") if l]}))' \
-              "$HEAD_ANTERIOR" "$RUNNER_TEMP/revisao/alterados.txt" > "$RUNNER_TEMP/revisao/mudancas.json"
-          else
-            echo '{"head_anterior": null, "arquivos_mudados": null}' > "$RUNNER_TEMP/revisao/mudancas.json"
+            git diff --name-only -z "$HEAD_ANTERIOR" "$HEAD_SHA" > "$RUNNER_TEMP/revisao/alterados.bin"
+            global="$RUNNER_TEMP/revisao/alterados.bin"
           fi
+          extras=()
+          for h in $HEADS_ANTERIORES; do
+            if git cat-file -e "$h^{commit}" 2>/dev/null; then
+              git diff --name-only -z "$h" "$HEAD_SHA" > "$RUNNER_TEMP/revisao/desde-$h.bin"
+              extras+=("$h" "$RUNNER_TEMP/revisao/desde-$h.bin")
+            fi
+          done
+          python3 -c 'import json,sys
+          def lista(caminho):
+              with open(caminho, "rb") as f:
+                  return [x.decode("utf-8", "replace") for x in f.read().split(b"\0") if x]
+          a = sys.argv[1:]
+          dados = {"head_anterior": a[1] or None, "arquivos_mudados": lista(a[2]) if a[2] else None,
+                   "por_head": {a[i]: lista(a[i + 1]) for i in range(3, len(a), 2)}}
+          with open(a[0], "w", encoding="utf-8") as f:
+              json.dump(dados, f, ensure_ascii=False)' \
+              "$RUNNER_TEMP/revisao/mudancas.json" "$HEAD_ANTERIOR" "$global" "${extras[@]}"
 
       - name: Remover links simbólicos e submódulos do checkout (antes do modelo)
         id: limpeza
@@ -277,7 +298,8 @@ jobs:
                 > "$log" 2>&1
               rc=$?
               echo "parte-$n lente-$lente claude_rc=$rc" | tee -a "$RUNNER_TEMP/revisao/status.txt"
-              if [[ "$rc" != "0" ]]; then pior=$rc; fi
+              # Chamada com erro ou timeout não conta como revisão, mesmo com JSON gravado: o arquivo sai.
+              if [[ "$rc" != "0" ]]; then pior=$rc; rm -f "$saida"; fi
               # Credencial do DeepSeek nunca vai ao artefato: se o modelo copiou o valor, o JSON é descartado.
               if [[ -n "${ANTHROPIC_AUTH_TOKEN:-}" && -s "$saida" ]] && grep -qF -- "$ANTHROPIC_AUTH_TOKEN" "$saida"; then
                 rm -f "$saida"

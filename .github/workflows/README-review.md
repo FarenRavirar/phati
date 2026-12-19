@@ -6,7 +6,7 @@ Usa o Claude Code CLI (`@anthropic-ai/claude-code`, versão fixa 2.1.352) aponta
 
 ## Quando roda
 
-- `pull_request` com `opened`, `reopened` ou `ready_for_review`. Não roda a cada commit (`synchronize` saiu).
+- `pull_request` com `opened`, `reopened`, `ready_for_review` ou `synchronize` (revisão a cada commit enviado à PR, pedido do mantenedor).
 - Comentário `/revisar` na PR (`issue_comment`, `created`), aceito só de `OWNER`, `MEMBER` ou `COLLABORATOR`. O comando precisa começar o corpo do comentário. Comentário de outro autor não passa do `if` do job.
 - PR de fork não roda, nos dois caminhos: o passo `pr` consulta a API e compara o repositório do head com o do workflow antes de qualquer checkout.
 - Concorrência por PR com `cancel-in-progress: false`: uma revisão em andamento termina e a próxima espera. Não há cancelamento no meio.
@@ -76,12 +76,12 @@ Cada achado recebe chave (SHA-256 de arquivo e título normalizado, 16 caractere
 
 - `novo`: achado que não estava ativo na execução anterior.
 - `ainda aberto`: achado que estava ativo e continua.
-- `resolvido`: achado ativo que sumiu, **e** cujo arquivo mudou desde `head_revisado` (lista `arquivos_mudados` do `git diff --name-only head_revisado HEAD`), **e** o arquivo foi revisado nesta execução, com todas as partes válidas. Os resolvidos aparecem sempre no resumo, com o título.
+- `resolvido`: achado ativo que sumiu, **e** cujo arquivo mudou desde o head do próprio achado (campo `head`; sem ele, desde `head_revisado`, pela lista `arquivos_mudados` do `git diff -z`), **e** o arquivo não ficou de fora da revisão (nem na sobra do manifesto), com todas as partes válidas. Arquivo revertido à base (saiu do diff) também resolve. Os resolvidos aparecem sempre no resumo, com o título.
 - `ainda aberto` (fora do trecho): arquivo não revisado nesta execução (sobra ou parte falha).
-- Sem a lista de mudanças (head anterior ausente ou inalcançável no checkout), nenhum achado vira resolvido, e o resumo avisa isso.
+- Sem a lista de mudanças do head do próprio achado (campo `head` ausente ou inalcançável no checkout), o achado não vira resolvido por essa via. Se o achado tem `head` alcançável, ele pode ser resolvido sem o head global (`head_revisado`). Sem o head global e sem o `head` do achado, nenhum achado vira resolvido, e o resumo avisa isso.
 - O `head_revisado` só anda quando todas as partes são válidas. Falha parcial ou falha total mantém o head anterior.
 
-O estado é entrada não confiável. Só o comentário do `github-actions[bot]` é lido (filtro jq antes do corpo). O marcador precisa ter o formato exato (versão 1, campos, tipos, `head_revisado` de 40 hex quando presente, até 60 entradas). Estado ilegível ou fora do formato é ignorado com aviso visível no resumo.
+O estado é entrada não confiável. Só o comentário do `github-actions[bot]` é lido (filtro jq antes do corpo). O marcador precisa ter o formato exato (versão 1, campos, tipos, `head_revisado` de 40 hex quando presente, até 500 entradas, `head` de 40 hex por achado quando presente). Ao gravar, o estado cabe em 40000 caracteres: o que não cabe sai (mais severo primeiro) e o resumo avisa quantos achados deixam de ser rastreados. Estado ilegível ou fora do formato é ignorado com aviso visível no resumo.
 
 Sem teto de achados: todos os achados com evidência são publicados. Os que têm linha no diff saem inline; os demais saem no corpo do resumo.
 

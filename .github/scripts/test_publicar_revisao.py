@@ -104,10 +104,16 @@ class PublicarBase(unittest.TestCase):
         with open(self.manifesto_arq, "w", encoding="utf-8") as f:
             json.dump(dados, f)
 
-    def mudancas(self, arquivos, com_arquivo=True):
-        """Escreve a lista de arquivos alterados desde o head revisado anterior (entrada do publicador)."""
+    def mudancas(self, arquivos, com_arquivo=True, por_head=None):
+        """Escreve a lista de arquivos alterados desde o head revisado anterior (entrada do publicador).
+
+        por_head: {sha: [arquivos]} alterados desde cada head guardado nos achados (campo `head` do estado).
+        """
+        dados = {"head_anterior": "cd" * 20, "arquivos_mudados": list(arquivos)}
+        if por_head is not None:
+            dados["por_head"] = por_head
         with open(self.mudancas_arq, "w", encoding="utf-8") as f:
-            json.dump({"head_anterior": "cd" * 20, "arquivos_mudados": list(arquivos)}, f)
+            json.dump(dados, f)
         self.com_mudancas = com_arquivo
 
     def parte(self, n, dados):
@@ -140,6 +146,14 @@ class PublicarBase(unittest.TestCase):
 
     def corpo(self):
         return "\n".join(self.corpos)
+
+    def estado_gravado(self):
+        """Estado do último comentário publicado, lido de volta pelo mesmo leitor da revisão seguinte."""
+        marcador = pr.RE_ESTADO.findall(self.corpo())[-1]
+        estado, avisos = pr.ler_estado("<!-- pr-code-review-deepseek -->\n<!-- pr-code-review-deepseek:estado="
+                                       + marcador + " -->")
+        assert estado is not None, f"estado gravado não relido: {avisos}"
+        return estado
 
     def achado(self, sev, arq, linha, titulo="problema", **extra):
         return {"severidade": sev, "arquivo": arq, "linha": linha, "titulo": titulo,
@@ -349,22 +363,22 @@ class Falhas(PublicarBase):
         self.assertIn("FALHA da API", self.corpo())
 
     def test_revisao_fora_do_temporario_e_recusada(self):
+        # Manifesto e TSV ficam dentro da raiz; só o JSON da revisão vem de fora. Controle: o mesmo JSON dentro é aceito.
         outro = tempfile.mkdtemp()
+        achado = self.achado("HIGH", "app/a.py", 10, "vindo de fora")
         try:
             self.manifesto()
-            self.parte(1, {"resumo": "R.", "achados": []})
-            with mock.patch.dict(os.environ, {**self.env, "RUNNER_TEMP": outro}), \
-                    mock.patch("sys.stdout"), mock.patch("sys.stderr"):
-                rc = pr.main(["--revisoes", self.revisoes, "--manifesto", self.manifesto_arq,
-                              "--valid-lines", self.linhas, "--repo", "o/r", "--pr", "5",
-                              "--head-sha", "abc", "--modelo", "m"])
+            with open(os.path.join(outro, "review-parte-1.json"), "w", encoding="utf-8") as f:
+                json.dump({"resumo": "R.", "achados": [achado]}, f)
+            rc, chamadas = self.rodar(args_extra=["--revisoes", outro])
             self.assertEqual(rc, 1)
-            chamadas = []
-            if os.path.exists(self.log):
-                with open(self.log, encoding="utf-8") as f:
-                    chamadas = [" ".join(json.loads(l)) for l in f if l.strip()]
-            self.assertFalse(any("DELETE" in c for c in chamadas))
+            self.assertIn("Parte 1: o agente não gerou um JSON de revisão válido.", self.corpo())
+            self.assertNotIn("vindo de fora", self.corpo())
             self.assertFalse(any("pulls/5/comments" in c and "POST" in c for c in chamadas))
+            self.parte(1, {"resumo": "R.", "achados": [achado]})
+            rc, chamadas = self.rodar()
+            self.assertEqual(rc, 0)
+            self.assertTrue(any("pulls/5/comments" in c and "POST" in c for c in chamadas), "dentro da raiz é aceito")
         finally:
             shutil.rmtree(outro, ignore_errors=True)
 
@@ -393,6 +407,295 @@ class Falhas(PublicarBase):
             self.assertFalse(any("PATCH" in c or ("POST" in c and "issues/5/comments" in c) for c in chamadas))
         finally:
             shutil.rmtree(outro, ignore_errors=True)
+
+
+def corpo_com_estado(obj):
+    codigo = base64.b64encode(json.dumps(obj, ensure_ascii=False).encode("utf-8")).decode("ascii")
+    return f"<!-- pr-code-review-deepseek -->\n<!-- pr-code-review-deepseek:estado={codigo} -->\n"
+
+
+class RevertidoEHeadPorAchado(PublicarBase):
+    """Achado de arquivo revertido à base; head por achado; head global que só anda com cobertura completa."""
+
+    def test_arquivo_revertido_a_base_vira_resolvido(self):
+        self.manifesto(partes=1, revisados=("app/a.py",))  # app/gone.py saiu do diff
+        self.mudancas(["app/gone.py"])
+        self.parte(1, {"resumo": "R.", "achados": []})
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(estado_com(achado_estado("app/gone.py", "bug revertido")))})
+        self.assertEqual(rc, 0)
+        self.assertIn("Resolvidos desde a última revisão", self.corpo())
+        self.assertIn("bug revertido", self.corpo())
+
+    def test_arquivo_fora_do_diff_sem_mudanca_na_lista_continua_aberto(self):
+        self.manifesto(partes=1, revisados=("app/a.py",))
+        self.mudancas(["app/a.py"])
+        self.parte(1, {"resumo": "R.", "achados": []})
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(estado_com(achado_estado("app/gone.py", "sem mudança")))})
+        self.assertEqual(rc, 0)
+        self.assertNotIn("Resolvidos desde a última revisão", self.corpo())
+        self.assertIn("Ainda abertos, fora do trecho revisado", self.corpo())
+
+    def test_achado_com_head_so_resolve_se_mudou_desde_o_proprio_head(self):
+        head_achado = "ef" * 20
+        self.manifesto(partes=1, revisados=("app/a.py",))
+        # Global diz que mudou, mas desde o head do achado nada mudou: continua aberto.
+        self.mudancas(["app/a.py"], por_head={head_achado: []})
+        self.parte(1, {"resumo": "R.", "achados": []})
+        estado = estado_com({**achado_estado("app/a.py", "bug antigo"), "head": head_achado})
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(estado)})
+        self.assertEqual(rc, 0)
+        self.assertNotIn("Resolvidos desde a última revisão", self.corpo())
+        self.assertIn("Ainda abertos, fora do trecho revisado", self.corpo())
+
+    def test_achado_com_head_resolve_quando_mudou_desde_o_proprio_head(self):
+        head_achado = "ef" * 20
+        self.manifesto(partes=1, revisados=("app/a.py",))
+        self.mudancas([], por_head={head_achado: ["app/a.py"]})
+        self.parte(1, {"resumo": "R.", "achados": []})
+        estado = estado_com({**achado_estado("app/a.py", "bug antigo"), "head": head_achado})
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(estado)})
+        self.assertEqual(rc, 0)
+        self.assertIn("Resolvidos desde a última revisão", self.corpo())
+        self.assertIn("bug antigo", self.corpo())
+
+    def test_achado_com_head_sem_lista_fica_aberto_com_aviso(self):
+        self.manifesto(partes=1, revisados=("app/a.py",))
+        self.mudancas(["app/a.py"], por_head={})  # head do achado não foi alcançado: não dá para provar a mudança
+        self.parte(1, {"resumo": "R.", "achados": []})
+        estado = estado_com({**achado_estado("app/a.py", "bug antigo"), "head": "ef" * 20})
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(estado)})
+        self.assertEqual(rc, 0)
+        self.assertNotIn("Resolvidos desde a última revisão", self.corpo())
+        self.assertIn("Sem a lista de arquivos alterados desde a revisão anterior", self.corpo())
+
+    def test_head_por_achado_novo_e_do_head_atual_e_mantido_preserva_o_seu(self):
+        self.manifesto(partes=1, revisados=("app/a.py",))
+        self.parte(1, {"resumo": "R.", "achados": [self.achado("HIGH", "app/a.py", 10, "bug novo")]})
+        mantido = {**achado_estado("app/a.py", "bug mantido"), "head": "ef" * 20}
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(estado_com(mantido))})
+        self.assertEqual(rc, 0)
+        por_titulo = {a["titulo"]: a for a in self.estado_gravado()["achados"]}
+        self.assertEqual(por_titulo["bug novo"]["head"], HEAD)
+        self.assertEqual(por_titulo["bug mantido"]["head"], "ef" * 20)
+
+    def test_falha_parcial_com_arquivo_fora_da_revisao_nao_avanca_o_head(self):
+        self.manifesto(partes=1, revisados=("app/a.py",), nao=("app/b.py",))
+        self.parte(1, {"resumo": "R.", "achados": []})
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot({"versao": 1, "head_revisado": HEAD_ANTERIOR, "achados": []})})
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.estado_gravado()["head_revisado"], HEAD_ANTERIOR, "sobra do manifesto: head não anda")
+
+    def test_cobertura_completa_avanca_o_head(self):
+        self.manifesto(partes=1, revisados=("app/a.py",), nao=())
+        self.parte(1, {"resumo": "R.", "achados": []})
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot({"versao": 1, "head_revisado": HEAD_ANTERIOR, "achados": []})})
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.estado_gravado()["head_revisado"], HEAD)
+
+    def test_ler_head_imprime_o_global_e_os_heads_distintos_dos_achados(self):
+        estado = estado_com(
+            {**achado_estado("app/a.py", "um"), "head": "ef" * 20},
+            {**achado_estado("app/a.py", "dois"), "head": "ef" * 20},
+            {**achado_estado("app/b.py", "tres"), "head": "aa" * 20},
+            achado_estado("app/b.py", "sem head"))
+        estado["head_revisado"] = HEAD_ANTERIOR
+        saida = io.StringIO()
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_RESUMO": resumo_do_bot(estado)}), \
+                mock.patch("sys.stdout", saida), mock.patch("sys.stderr", io.StringIO()):
+            rc = pr.principal_ler_head("o/r", "5")
+        self.assertEqual(rc, 0)
+        self.assertEqual(saida.getvalue().splitlines(), [HEAD_ANTERIOR, "ef" * 20, "aa" * 20])
+
+    def test_head_invalido_em_item_do_estado_e_ignorado_com_aviso(self):
+        self.manifesto(partes=1)
+        self.parte(1, {"resumo": "R.", "achados": []})
+        ruim = estado_com({**achado_estado("app/a.py", "bug"), "head": "nao-e-sha"})
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(ruim)})
+        self.assertEqual(rc, 0)
+        self.assertIn("Estado da revisão anterior com formato inválido", self.corpo())
+
+
+class EstadoSemCredencial(PublicarBase):
+    def test_credencial_no_titulo_nao_vai_ao_estado_publicado(self):
+        chave = "sk-" + "x" * 24  # credencial sintética de fixture
+        self.manifesto()
+        self.parte(1, {"resumo": "R.", "achados": [self.achado("HIGH", "app/a.py", 10, f"vazou {chave}")]})
+        rc, _ = self.rodar()
+        self.assertEqual(rc, 0)
+        self.assertNotIn(chave, self.corpo(), "corpo visível sem a credencial")
+        achado = self.estado_gravado()["achados"][0]
+        self.assertNotIn(chave, achado["titulo"], "estado decodificado sem a credencial")
+        self.assertIn("[redigido]", achado["titulo"])
+        self.assertEqual(achado["chave"], pr.chave_de("app/a.py", f"vazou {chave}"), "chave usa o título original")
+
+
+class FronteiraERedacao(PublicarBase):
+    def test_prefixo_sk_dentro_de_nome_de_arquivo_nao_e_redigido(self):
+        nome = "app/task-priority-scheduler.py"
+        self.assertEqual(pr.redigir(nome), nome)
+        self.manifesto()
+        self.parte(1, {"resumo": "R.", "achados": [self.achado("HIGH", nome, 10, "t")]})
+        rc, _ = self.rodar()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.estado_gravado()["achados"][0]["arquivo"], nome)
+
+    def test_credencial_isolada_ainda_e_redigida(self):
+        chave = "sk-" + "x" * 24
+        self.assertEqual(pr.redigir(f"chave {chave} fim"), "chave [redigido] fim")
+
+    def test_token_github_colado_depois_de_underscore_e_redigido(self):
+        # Fronteira à esquerda só no sk-: gh[pousr]_ precedido de "_" ainda é token e tem que sair.
+        token = "_ghp_" + "a" * 30 + "_"
+        self.assertEqual(pr.redigir(token), "_[redigido]_")
+
+    def test_prefixo_sk_dentro_de_nome_de_arquivo_nao_e_redigido_com_regras_novas(self):
+        nome = "app/task-priority-scheduler.py"
+        self.assertEqual(pr.redigir(nome), nome)
+
+    def test_titulo_redigido_antes_de_truncar_nao_deixa_pedaco_da_chave(self):
+        chave = "sk-" + "x" * 24
+        titulo = "a" * 190 + " " + chave  # 215 caracteres: cortar em 200 antes deixaria "sk-xxxxxxx" sem redação
+        self.manifesto()
+        self.parte(1, {"resumo": "R.", "achados": [self.achado("HIGH", "app/a.py", 10, titulo)]})
+        rc, _ = self.rodar()
+        self.assertEqual(rc, 0)
+        gravado = self.estado_gravado()["achados"][0]["titulo"]
+        self.assertNotIn("sk-", gravado)
+        self.assertNotIn("xxx", gravado)
+        self.assertEqual(len(gravado), 200)
+
+    def test_por_head_que_nao_e_objeto_nao_estoura(self):
+        for valor in (["x"], "texto", 7):
+            with self.subTest(por_head=valor):
+                with open(self.mudancas_arq, "w", encoding="utf-8") as f:
+                    json.dump({"arquivos_mudados": ["app/a.py"], "por_head": valor}, f)
+                with mock.patch.dict(os.environ, self.env):
+                    globais, por_head = pr.carregar_mudancas(self.mudancas_arq)
+                self.assertEqual(globais, {"app/a.py"})
+                self.assertEqual(por_head, {})
+
+    def test_lista_global_null_com_head_do_achado_resolve_sem_aviso(self):
+        head = "ef" * 20
+        self.manifesto(partes=1, revisados=("app/a.py",))
+        with open(self.mudancas_arq, "w", encoding="utf-8") as f:
+            json.dump({"head_anterior": None, "arquivos_mudados": None, "por_head": {head: ["app/a.py"]}}, f)
+        self.parte(1, {"resumo": "R.", "achados": []})
+        estado = estado_com({**achado_estado("app/a.py", "bug antigo"), "head": head})
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(estado)})
+        self.assertEqual(rc, 0)
+        self.assertIn("Resolvidos desde a última revisão", self.corpo())
+        self.assertNotIn("Sem a lista de arquivos alterados", self.corpo())
+
+
+class LimiteLinha(PublicarBase):
+    def achado_em(self, linha):
+        return {"severidade": "HIGH", "arquivo": "app/a.py", "linha": linha, "titulo": "t", "evidencia": "e"}
+
+    def test_erro_achado_aceita_o_limite_e_recusa_o_primeiro_acima(self):
+        self.assertIsNone(pr.erro_achado(self.achado_em(pr.LIMITE_LINHA)))
+        self.assertEqual(pr.erro_achado(self.achado_em(pr.LIMITE_LINHA + 1)), "linha")
+
+    def test_estado_relido_aceita_o_limite_e_recusa_o_primeiro_acima(self):
+        dentro = estado_com(achado_estado("app/a.py", "no limite", linha=pr.LIMITE_LINHA))
+        lido, avisos = pr.ler_estado(corpo_com_estado(dentro))
+        self.assertEqual(avisos, [])
+        self.assertEqual(lido["achados"][0]["linha"], pr.LIMITE_LINHA)
+        acima = estado_com(achado_estado("app/a.py", "acima", linha=pr.LIMITE_LINHA + 1))
+        lido, avisos = pr.ler_estado(corpo_com_estado(acima))
+        self.assertIsNone(lido)
+        self.assertIn("Estado da revisão anterior com formato inválido; ignorado.", avisos)
+
+    def test_publicacao_grava_no_limite_e_derruba_a_parte_acima(self):
+        self.manifesto()
+        self.parte(1, {"resumo": "R.", "achados": [self.achado_em_parte(pr.LIMITE_LINHA + 1)]})
+        rc, _ = self.rodar()
+        self.assertEqual(rc, 1)
+        self.parte(1, {"resumo": "R.", "achados": [self.achado_em_parte(pr.LIMITE_LINHA)]})
+        rc, _ = self.rodar()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.estado_gravado()["achados"][0]["linha"], pr.LIMITE_LINHA)
+
+    def achado_em_parte(self, linha):
+        return self.achado("HIGH", "app/a.py", linha, "t")
+
+
+class OrcamentoEstado(PublicarBase):
+    def test_duas_execucoes_com_mais_de_60_achados_mantem_todos(self):
+        self.manifesto()
+        achados = [self.achado("MEDIUM", "app/a.py", 10, f"achado {i:03d}") for i in range(70)]
+        self.parte(1, {"resumo": "R.", "achados": achados})
+        rc, _ = self.rodar()
+        self.assertEqual(rc, 0)
+        primeiro = self.estado_gravado()
+        self.assertEqual(len(primeiro["achados"]), 70)
+        self.assertNotIn("deixam de ser rastreados", self.corpo())
+        self.manifesto()
+        self.parte(1, {"resumo": "R.", "achados": achados})
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(primeiro)})
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(self.estado_gravado()["achados"]), 70, "a segunda execução não pode perder achados")
+        self.assertNotIn("Estado da revisão anterior com formato inválido", self.corpo())
+
+    def test_estado_acima_do_orcamento_avisa_e_prioriza_a_severidade(self):
+        self.manifesto()
+        achados = [self.achado("MEDIUM", "app/a.py", 10, f"{i:03d} " + "t" * 60) for i in range(200)]
+        achados.append(self.achado("CRITICAL", "app/a.py", 11, "critico final"))
+        self.parte(1, {"resumo": "R.", "achados": achados})
+        rc, _ = self.rodar()
+        self.assertEqual(rc, 0)
+        estado = self.estado_gravado()
+        gravados = len(estado["achados"])
+        self.assertGreater(gravados, 60, "o teto antigo de 60 não existe mais")
+        self.assertLess(gravados, 201)
+        self.assertIn(f"{201 - gravados} achado(s) não couberam no estado e deixam de ser rastreados", self.corpo())
+        self.assertIn("critico final", [a["titulo"] for a in estado["achados"]], "severidade mais alta fica")
+        marcador = pr.RE_ESTADO.findall(self.corpo())[-1]
+        self.assertLessEqual(len(marcador), pr.LIMITE_ESTADO_CODIFICADO)
+        self.assertIn("critico final", self.corpo())
+
+    def test_segunda_execucao_le_o_estado_cheio_sem_recusar(self):
+        self.manifesto()
+        achados = [self.achado("MEDIUM", "app/a.py", 10, f"{i:03d} " + "t" * 60) for i in range(200)]
+        self.parte(1, {"resumo": "R.", "achados": achados})
+        self.rodar()
+        cheio = self.estado_gravado()
+        self.manifesto()
+        self.parte(1, {"resumo": "R.", "achados": []})
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(cheio)})
+        self.assertEqual(rc, 0)
+        self.assertNotIn("Estado da revisão anterior com formato inválido", self.corpo())
+
+
+class LentesTresChamadas(PublicarBase):
+    LENTES = ["seguranca_dados", "qualidade_performance", "bugs_regressao"]
+
+    def escrever_lente(self, lente):
+        with open(os.path.join(self.revisoes, f"review-parte-1-{lente}.json"), "w", encoding="utf-8") as f:
+            json.dump({"resumo": f"R {lente}.", "achados": [self.achado("HIGH", "app/a.py", 10, f"achado {lente}")]}, f)
+
+    def test_tres_lentes_sao_publicadas_e_o_head_avanca(self):
+        self.manifesto(partes=1)
+        for lente in self.LENTES:
+            self.escrever_lente(lente)
+        rc, _ = self.rodar(args_extra=["--lentes", ",".join(self.LENTES)])
+        self.assertEqual(rc, 0)
+        for lente in self.LENTES:
+            self.assertIn(f"achado {lente}", self.corpo())
+            self.assertIn(f"lente `{lente}`", self.corpo())
+        self.assertEqual(self.estado_gravado()["head_revisado"], HEAD)
+
+    def test_sem_o_arquivo_de_uma_lente_as_outras_duas_saem_e_o_head_nao_avanca(self):
+        self.manifesto(partes=1)
+        for lente in ("seguranca_dados", "bugs_regressao"):
+            self.escrever_lente(lente)
+        estado = {"versao": 1, "head_revisado": HEAD_ANTERIOR, "achados": []}
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(estado)}, args_extra=["--lentes", ",".join(self.LENTES)])
+        self.assertEqual(rc, 0)
+        self.assertIn("achado seguranca_dados", self.corpo())
+        self.assertIn("achado bugs_regressao", self.corpo())
+        self.assertNotIn("achado qualidade_performance", self.corpo())
+        self.assertIn("Parte 1, lente qualidade_performance: o agente não gerou um JSON", self.corpo())
+        self.assertEqual(self.estado_gravado()["head_revisado"], HEAD_ANTERIOR)
 
 
 class Seguranca(PublicarBase):
@@ -764,8 +1067,11 @@ class Unitarios(unittest.TestCase):
         ruim = estado_com(achado_estado("app/a.py", "t"))
         ruim["achados"][0]["linha"] = True
         self.assertIsNone(pr.validar_estado(ruim))
-        grande = estado_com(*[achado_estado("app/a.py", f"t{i}") for i in range(61)])
-        self.assertIsNone(pr.validar_estado(grande))
+        # Teto de itens do estado ao ler: 500 passam, 501 são recusados (o antigo teto de 60 não existe mais).
+        no_teto = estado_com(*[achado_estado("app/a.py", f"t{i}") for i in range(pr.LIMITE_ITENS_ESTADO)])
+        self.assertIsNotNone(pr.validar_estado(no_teto))
+        acima = estado_com(*[achado_estado("app/a.py", f"t{i}") for i in range(pr.LIMITE_ITENS_ESTADO + 1)])
+        self.assertIsNone(pr.validar_estado(acima))
 
     def test_chave_ignora_caixa_e_espacos_do_titulo(self):
         self.assertEqual(pr.chave_de("a.py", "Bug X"), pr.chave_de("a.py", "  bug x "))

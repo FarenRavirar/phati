@@ -44,12 +44,43 @@ class Dividir(unittest.TestCase):
         self.assertEqual(manifesto["partes"], 0)
         self.assertTrue(manifesto["vazio"])
 
-    def test_arquivo_removido_nao_entra_na_lista_de_revisados(self):
+    def test_arquivo_removido_entra_na_lista_de_revisados_pelo_lado_antigo(self):
         diff = b"diff --git a/velho.py b/velho.py\n--- a/velho.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n"
         manifesto, partes = md.dividir(diff)
-        self.assertEqual(manifesto["arquivos_revisados"], [])
+        self.assertEqual(manifesto["arquivos_revisados"], ["velho.py"])
         self.assertEqual(manifesto["arquivos_nao_revisados"], [])
         self.assertEqual(len(partes), 1)
+
+    def test_removido_excedente_entra_em_nao_revisados(self):
+        # Bloco 1 ocupa 7 linhas; o removido tem 6. Com limite 8 e uma parte, o removido sobra e precisa ser declarado.
+        cabe = arquivo_diff("app/a.py", 3)
+        removido = b"diff --git a/velho.py b/velho.py\n--- a/velho.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n"
+        manifesto, partes = md.dividir(cabe + removido, limite=8, max_partes=1)
+        self.assertEqual(manifesto["arquivos_revisados"], ["app/a.py"])
+        self.assertEqual(manifesto["arquivos_nao_revisados"], ["velho.py"])
+        self.assertEqual(len(partes), 1)
+
+    def test_mudanca_so_de_modo_entra_pelo_cabecalho_diff_git(self):
+        diff = b"diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n"
+        manifesto, _ = md.dividir(diff)
+        self.assertEqual(manifesto["arquivos_revisados"], ["run.sh"])
+
+    def test_rename_sem_mais_usa_o_destino(self):
+        diff = (b"diff --git a/antigo.py b/novo.py\nsimilarity index 100%\n"
+                b"rename from antigo.py\nrename to novo.py\n")
+        manifesto, _ = md.dividir(diff)
+        self.assertEqual(manifesto["arquivos_revisados"], ["novo.py"])
+
+    def test_modo_com_caminho_citado_pelo_git_vira_texto(self):
+        diff = (b'diff --git "a/a\\303\\247\\303\\243o.py" "b/a\\303\\247\\303\\243o.py"\nold mode 100644\nnew mode 100755\n')
+        manifesto, _ = md.dividir(diff)
+        self.assertEqual(manifesto["arquivos_revisados"], ["ação.py"])
+
+    def test_linha_de_conteudo_que_parece_cabecalho_nao_muda_o_caminho(self):
+        # Após o `@@`, `--- sql` é conteúdo removido, não cabeçalho: o caminho continua c.sql.
+        diff = (b"diff --git a/c.sql b/c.sql\n--- a/c.sql\n+++ /dev/null\n@@ -1,1 +0,0 @@\n--- sql\n")
+        manifesto, _ = md.dividir(diff)
+        self.assertEqual(manifesto["arquivos_revisados"], ["c.sql"])
 
     def test_caminho_acentuado_citado_pelo_git_vira_texto(self):
         diff = (b'diff --git "a/a\\303\\247\\303\\243o.py" "b/a\\303\\247\\303\\243o.py"\n'

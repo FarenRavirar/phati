@@ -44,12 +44,12 @@ function shellDoPasso(id) {
   return corpo.join('\n');
 }
 
-test('gatilhos: abertura, reabertura, pronta e comando /revisar; sem synchronize', () => {
+test('gatilhos: abertura, reabertura, pronta, a cada commit (synchronize) e comando /revisar', () => {
   // Só o bloco `on:` conta: o cabeçalho do arquivo fala de synchronize em comentário.
   const bloco = WF.slice(WF.indexOf('\non:'), WF.indexOf('\npermissions:'));
-  assert.match(bloco, /pull_request:\s*\n\s*types: \[opened, reopened, ready_for_review\]/);
+  assert.match(bloco, /pull_request:\s*\n\s*types: \[opened, reopened, ready_for_review, synchronize\]/);
   assert.match(bloco, /issue_comment:\s*\n\s*types: \[created\]/);
-  assert.doesNotMatch(bloco, /synchronize/, 'synchronize não pode voltar: a revisão não roda a cada commit');
+  assert.match(bloco, /synchronize/, 'revisão a cada commit enviado à PR (pedido do mantenedor)');
   assert.doesNotMatch(WF, /pull_request_target/, 'pull_request_target daria secret a código de fork');
 });
 
@@ -210,9 +210,70 @@ test('limites de tempo: 3 partes x 3 lentes de até 15 min cabem no passo (180) 
 
 test('mudanças desde a revisão anterior: lista null sem head válido (nunca afirma que nada mudou)', () => {
   const passo = trechoDoPasso('mudancas');
-  assert.match(passo, /"arquivos_mudados": null/);
-  assert.match(WF, /git diff --name-only "\$HEAD_ANTERIOR" "\$HEAD_SHA"/);
+  assert.match(passo, /lista\(a\[2\]\) if a\[2\] else None/, 'lista global fica null quando não há head válido');
+  assert.match(WF, /git diff --name-only -z "\$HEAD_ANTERIOR" "\$HEAD_SHA"/);
   assert.match(WF, /git cat-file -e "\$HEAD_ANTERIOR\^\{commit\}"/);
+});
+
+test('mudanças: nomes saem com NUL (-z), acentuado sem escape e ASCII; head inalcançável vira null', () => {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'revisao-pr-mudancas-'));
+  try {
+    const repo = path.join(raiz, 'repo');
+    const temp = path.join(raiz, 'runner');
+    fs.mkdirSync(repo);
+    fs.mkdirSync(temp);
+    const git = (...args) => {
+      const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+      assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    git('init', '-q');
+    git('config', 'user.email', 'teste@exemplo.invalid');
+    git('config', 'user.name', 'teste');
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'x\n');
+    git('add', 'base.txt');
+    git('commit', '-q', '-m', 'base');
+    const antigo = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(repo, 'ação.py'), 'a\n');
+    fs.writeFileSync(path.join(repo, 'ascii.py'), 'b\n');
+    git('add', 'ação.py', 'ascii.py');
+    git('commit', '-q', '-m', 'mudanças');
+    const novo = git('rev-parse', 'HEAD');
+    const executar = (anterior, heads) => spawnSync('bash', ['-c', shellDoPasso('mudancas')], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { ...process.env, RUNNER_TEMP: temp, HEAD_SHA: novo, HEAD_ANTERIOR: anterior, HEADS_ANTERIORES: heads },
+    });
+    const arquivo = path.join(temp, 'revisao', 'mudancas.json');
+
+    const ok = executar(antigo, antigo);
+    assert.equal(ok.status, 0, ok.stderr);
+    const bruto = fs.readFileSync(arquivo, 'utf8');
+    assert.match(bruto, /"ação\.py"/, 'nome acentuado sai cru, sem escape do git');
+    assert.match(bruto, /"ascii\.py"/);
+    assert.doesNotMatch(bruto, /\\u00e7|\\303/, 'sem escape do JSON nem octal do git');
+    const dados = JSON.parse(bruto);
+    assert.deepEqual([...dados.arquivos_mudados].sort(), ['ascii.py', 'ação.py']);
+    assert.deepEqual(dados.por_head[antigo], ['ascii.py', 'ação.py'], 'lista por head alcançável (ordem do git)');
+
+    const sem = executar('b'.repeat(40), '');
+    assert.equal(sem.status, 0, sem.stderr);
+    assert.match(fs.readFileSync(arquivo, 'utf8'), /"arquivos_mudados": null/, 'head inalcançável não afirma nada');
+
+    // por_head não depende do head global: inalcançável ou vazio, os heads dos achados alcançáveis entram.
+    const inalcancavel = executar('b'.repeat(40), antigo);
+    assert.equal(inalcancavel.status, 0, inalcancavel.stderr);
+    const dadosInalcancavel = JSON.parse(fs.readFileSync(arquivo, 'utf8'));
+    assert.equal(dadosInalcancavel.arquivos_mudados, null);
+    assert.deepEqual(dadosInalcancavel.por_head[antigo], ['ascii.py', 'ação.py'], 'por_head com global inalcançável');
+    const vazio = executar('', antigo);
+    assert.equal(vazio.status, 0, vazio.stderr);
+    const dadosVazio = JSON.parse(fs.readFileSync(arquivo, 'utf8'));
+    assert.equal(dadosVazio.arquivos_mudados, null);
+    assert.deepEqual(dadosVazio.por_head[antigo], ['ascii.py', 'ação.py'], 'por_head com global vazio');
+  } finally {
+    fs.rmSync(raiz, { recursive: true, force: true });
+  }
 });
 
 test('artefato: JSON, manifesto, mudanças e linhas válidas; sem diff nem log do CLI', () => {
@@ -397,6 +458,18 @@ test('revisar: shell propaga o pior rc do CLI, uma chamada por parte, descarta c
       assert.equal(fs.existsSync(path.join(temp, 'artefato', `review-parte-1-${lente}.json`)), false, 'o JSON com a credencial sai');
     }
     assert.doesNotMatch(vaza.stdout, /SEGREDO_DE_TESTE_123/, 'o valor da credencial não aparece no log');
+
+    // Chamada que grava JSON válido e sai com erro (ou estoura o timeout): o JSON não conta como revisão.
+    // As três lentes são chamadas (uma falha não para as outras), e nenhum JSON sobra no artefato.
+    limpar();
+    const erroComJson = executar(1, { FAKE_CLAUDE_RC: '7', FAKE_REVIEW: 'ok' });
+    assert.equal(erroComJson.status, 7);
+    assert.equal((fs.readFileSync(path.join(temp, 'args.log'), 'utf8').match(/--safe-mode/g) || []).length, 3,
+      'as outras lentes seguem depois da que falhou');
+    for (const lente of lentes) {
+      assert.equal(fs.existsSync(path.join(temp, 'artefato', `review-parte-1-${lente}.json`)), false,
+        `JSON de chamada com rc != 0 sai do artefato (${lente})`);
+    }
 
     // Parte única com rc 124 do timeout em todas as lentes: o passo termina com o rc do timeout.
     limpar();

@@ -25,8 +25,10 @@ RE_ESTADO = re.compile(r"<!-- pr-code-review-deepseek:estado=(\S*) -->")
 RE_CHAVE = re.compile(r"[0-9a-f]{16}")
 RE_SHA = re.compile(r"[0-9a-f]{40}")
 # Padrões de credencial que não podem sair no comentário público, mesmo que o modelo os copie de um arquivo lido.
+# Fronteira à esquerda só no sk-: `sk-` dentro de `task-priority-scheduler` não é credencial. Os demais padrões
+# não têm essa fronteira, para token colado logo depois de `_` ou de outro caractere ainda sair redigido.
 REDACAO_PADROES = [
-    re.compile(r"sk-[A-Za-z0-9_\-]{16,}"),
+    re.compile(r"(?<![A-Za-z0-9_\-])sk-[A-Za-z0-9_\-]{16,}"),
     re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
     re.compile(r"Bearer\s+[A-Za-z0-9._\-]{16,}", re.IGNORECASE),
@@ -38,7 +40,11 @@ LENTES = ["seguranca_dados", "qualidade_performance", "bugs_regressao"]
 STATUS = ["novo", "aberto", "resolvido"]
 RISCOS = ["low", "medium", "high"]
 RECOMENDACOES = ["approve", "approve_with_changes", "do_not_merge"]
-LIMITE_ESTADO = 60
+# Estado: até 500 itens ao ler; ao gravar, cabe no orçamento de caracteres codificados (o que não cabe é contado no aviso).
+LIMITE_ITENS_ESTADO = 500
+LIMITE_ESTADO_CODIFICADO = 40000
+# Linha de achado e de estado: o mesmo teto nos dois lados (o que o estado aceita, a revisão também grava).
+LIMITE_LINHA = 10_000_000
 LIMITE_FALHAS_MODO = 3
 LIMITE_CORPO = 60000
 OPCIONAIS_TEXTO = ("impacto", "causa", "cenario", "correcao", "verificacao", "patch")
@@ -150,6 +156,13 @@ def chave_de(arquivo, titulo):
     return hashlib.sha256(f"{arquivo}\n{titulo.strip().lower()}".encode("utf-8")).hexdigest()[:16]
 
 
+def redigir(texto):
+    """Troca credencial por [redigido], sem o escape de markdown do sanear (usado no estado, que não é renderizado)."""
+    for padrao in REDACAO_PADROES:
+        texto = padrao.sub("[redigido]", texto)
+    return texto
+
+
 def sanear(texto):
     """Texto do modelo antes de publicar: sem menção `@`, sem marcador oculto forjado, sem cerca de código."""
     if not isinstance(texto, str):
@@ -159,9 +172,7 @@ def sanear(texto):
              .replace("[", "\\[").replace("]", "\\]").replace("://", ":\u200b//")
              .replace("@", "@\u200b").replace("```", "'''"))
     # Redação depois do escape: o marcador [redigido] fica literal, sem barra antes do colchete.
-    for padrao in REDACAO_PADROES:
-        texto = padrao.sub("[redigido]", texto)
-    return texto
+    return redigir(texto)
 
 
 def validar_estado(obj):
@@ -169,7 +180,7 @@ def validar_estado(obj):
     if not isinstance(obj, dict) or obj.get("versao") != 1:
         return None
     itens = obj.get("achados")
-    if not isinstance(itens, list) or len(itens) > LIMITE_ESTADO:
+    if not isinstance(itens, list) or len(itens) > LIMITE_ITENS_ESTADO:
         return None
     limpos = []
     for item in itens:
@@ -177,18 +188,24 @@ def validar_estado(obj):
             return None
         chave, arquivo, linha = item.get("chave"), item.get("arquivo"), item.get("linha")
         severidade, titulo, status = item.get("severidade"), item.get("titulo"), item.get("status")
+        head_item = item.get("head")
         if not (isinstance(chave, str) and RE_CHAVE.fullmatch(chave)):
             return None
         if not (isinstance(arquivo, str) and 0 < len(arquivo) <= 300):
             return None
-        if type(linha) is not int or not 0 <= linha <= 10_000_000:
+        if type(linha) is not int or not 0 <= linha <= LIMITE_LINHA:
             return None
         if severidade not in SEVERIDADES or status not in STATUS:
             return None
         if not (isinstance(titulo, str) and 0 < len(titulo) <= 200):
             return None
-        limpos.append({"chave": chave, "arquivo": arquivo, "linha": linha,
-                       "severidade": severidade, "titulo": titulo, "status": status})
+        if head_item is not None and not (isinstance(head_item, str) and RE_SHA.fullmatch(head_item)):
+            return None
+        limpo = {"chave": chave, "arquivo": arquivo, "linha": linha,
+                 "severidade": severidade, "titulo": titulo, "status": status}
+        if head_item is not None:
+            limpo["head"] = head_item  # head em que o achado foi observado; ausente = usa a lista global de mudanças
+        limpos.append(limpo)
     head = obj.get("head_revisado")
     if head is not None and not (isinstance(head, str) and RE_SHA.fullmatch(head)):
         return None
@@ -224,7 +241,7 @@ def erro_achado(item):
     if not _texto(item.get("arquivo")) or len(item["arquivo"]) > 300:
         return "arquivo"
     linha = item.get("linha")
-    if type(linha) is not int or linha <= 0:
+    if type(linha) is not int or not 0 < linha <= LIMITE_LINHA:
         return "linha"
     for campo in ("titulo", "evidencia"):
         if not _texto(item.get(campo)):
@@ -373,12 +390,26 @@ def achado_inline(item, status):
     return "\n".join(linhas)
 
 
-def montar_estado(achados_ativos, head=None):
-    obj = {"versao": 1, "achados": achados_ativos[:LIMITE_ESTADO]}
+def _marcador_estado(achados, head):
+    obj = {"versao": 1, "achados": achados}
     if head:
         obj["head_revisado"] = head  # head da última revisão com todas as partes válidas (base da regra de resolvido)
     codificado = base64.b64encode(json.dumps(obj, ensure_ascii=False).encode("utf-8")).decode("ascii")
     return f"<!-- pr-code-review-deepseek:estado={codificado} -->"
+
+
+def montar_estado(achados_ativos, head=None):
+    """(marcador do estado, quantos achados ficaram de fora). Mais severo primeiro; o marcador cabe em
+    LIMITE_ESTADO_CODIFICADO caracteres. Achado que não cabe sai do estado e é contado para o aviso."""
+    ordenados = sorted(achados_ativos, key=lambda e: SEVERIDADES.index(e["severidade"]))
+    escolhidos = []
+    for item in ordenados:
+        if len(escolhidos) >= LIMITE_ITENS_ESTADO:
+            break
+        candidatos = escolhidos + [item]
+        if len(_marcador_estado(candidatos, head)) <= LIMITE_ESTADO_CODIFICADO:
+            escolhidos = candidatos
+    return _marcador_estado(escolhidos, head), len(ordenados) - len(escolhidos)
 
 
 def montar_corpo(*, resumos, campos, achados_mostrados, fora_do_corpo, resolvidos, ainda_abertos,
@@ -438,10 +469,13 @@ def apagar_inline_antigos(repo, pr):
 def aviso_falha(repo, pr, id_resumo, anteriores, motivos, head=None):
     """Resumo de falha: nenhum achado novo; os ativos anteriores seguem abertos e o head revisado anterior é mantido."""
     ativos = [dict(e, status="aberto") for e in anteriores if e["status"] in ("novo", "aberto")]
+    marcador, fora = montar_estado(ativos, head)
+    if fora:
+        motivos = list(motivos) + [f"{fora} achado(s) não couberam no estado e deixam de ser rastreados."]
     corpo = (f"{MARCADOR}\n\n## Revisão automática não concluída\n\n"
              + "\n".join(f"- {sanear(m)}" for m in motivos)
              + "\n\nNenhum achado novo foi publicado nesta execução. Veja o log do job `revisar`.\n\n"
-             + montar_estado(ativos, head) + "\n")
+             + marcador + "\n")
     atualizar_resumo(repo, pr, id_resumo, corpo)
     for motivo in motivos:
         print(f"::error::{motivo}")
@@ -486,29 +520,41 @@ def carregar_manifesto(caminho):
 
 
 def carregar_mudancas(caminho):
-    """Arquivos alterados desde o head revisado anterior, ou None quando não dá para afirmar isso."""
+    """(arquivos alterados desde o head global ou None, {head: arquivos} dos heads dos achados).
+
+    None quando não dá para afirmar a lista global. O mapa por head vem do workflow e pode faltar (vazio).
+    """
     if not caminho:
-        return None
+        return None, {}
     try:
         with open(caminho_sob_temporario(caminho, "mudanças"), encoding="utf-8") as f:
             dados = json.load(f)
     except (OSError, ValueError, ErroPublicacao):
-        return None
-    arquivos = dados.get("arquivos_mudados") if isinstance(dados, dict) else None
-    if not isinstance(arquivos, list) or not all(isinstance(x, str) for x in arquivos):
-        return None
-    return set(arquivos)
+        return None, {}
+    if not isinstance(dados, dict):
+        return None, {}
+    arquivos = dados.get("arquivos_mudados")
+    globais = set(arquivos) if isinstance(arquivos, list) and all(isinstance(x, str) for x in arquivos) else None
+    por_head = {}
+    brutos = dados.get("por_head")
+    for head, lista in (brutos.items() if isinstance(brutos, dict) else []):
+        if RE_SHA.fullmatch(str(head)) and isinstance(lista, list) and all(isinstance(x, str) for x in lista):
+            por_head[head] = set(lista)
+    return globais, por_head
 
 
 def principal_ler_head(repo, pr):
-    """Imprime o head revisado guardado no estado (linha vazia se não há). Só leitura."""
+    """Linha 1: head revisado global (vazia se não há). Linhas seguintes: heads distintos dos achados. Só leitura."""
     try:
         _, corpo = resumo_do_bot(repo, pr)
     except ErroPublicacao as erro:
-        print(f"::error::{erro}", file=sys.stderr)  # stdout é o canal do head
+        print(f"::error::{erro}", file=sys.stderr)  # stdout é o canal dos heads
         return 1
     estado, _ = ler_estado(corpo)
-    print((estado or {}).get("head_revisado") or "")
+    estado = estado or {"achados": []}
+    print(estado.get("head_revisado") or "")
+    for head in dict.fromkeys(e["head"] for e in estado["achados"] if "head" in e):
+        print(head)
     return 0
 
 
@@ -539,7 +585,7 @@ def main(argv=None):
     estado, avisos = ler_estado(corpo_antigo)
     anteriores = estado["achados"] if estado else []
     head_anterior = estado.get("head_revisado") if estado else None
-    mudados = carregar_mudancas(a.mudancas)
+    mudados, por_head = carregar_mudancas(a.mudancas)
 
     try:
         manifesto, avisos_manifesto = carregar_manifesto(a.manifesto)
@@ -553,7 +599,7 @@ def main(argv=None):
         texto = ("Nenhuma alteração de código revisável neste PR depois dos filtros; nada a revisar."
                  if manifesto["vazio"] else "O diff não tem linhas de código para revisar.")
         return publicar(a, id_resumo, anteriores, avisos, [], [], [texto], 0, 0, manifesto, set(), True,
-                        mudados, head_anterior)
+                        mudados, head_anterior, por_head)
 
     avisos = list(avisos)
     lentes = a.lentes
@@ -600,12 +646,18 @@ def main(argv=None):
         return 1
 
     return publicar(a, id_resumo, anteriores, avisos, achados_brutos, campos_ok, resumos,
-                    total_unidades, len(ok), manifesto, validas, len(ok) == total_unidades, mudados, head_anterior)
+                    total_unidades, len(ok), manifesto, validas, len(ok) == total_unidades, mudados, head_anterior,
+                    por_head)
 
 
 def publicar(a, id_resumo, anteriores, avisos, achados_brutos, campos_ok, resumos,
-             total_partes, qtd_ok, manifesto, validas, estado_partes_ok, mudados, head_anterior):
-    """Monta achados com status, publica inline e atualiza o resumo. Também atende o diff vazio (zero partes)."""
+             total_partes, qtd_ok, manifesto, validas, estado_partes_ok, mudados, head_anterior, por_head=None):
+    """Monta achados com status, publica inline e atualiza o resumo. Também atende o diff vazio (zero partes).
+
+    mudados: arquivos alterados desde o head global (None = não dá para afirmar). por_head: {head: arquivos} para
+    achados que guardam o próprio head; achado sem head usa a lista global.
+    """
+    por_head = por_head or {}
     ordem = {s: i for i, s in enumerate(SEVERIDADES)}
     unicos, vistos = [], set()
     for item in achados_brutos:
@@ -617,19 +669,25 @@ def publicar(a, id_resumo, anteriores, avisos, achados_brutos, campos_ok, resumo
 
     ativos_anteriores = {e["chave"]: e for e in anteriores if e["status"] in ("novo", "aberto")}
     atuais = {chave for chave, _ in unicos}
-    revisados = set(manifesto["arquivos_revisados"]) if estado_partes_ok else set()
+    nao_revisados = set(manifesto["arquivos_nao_revisados"])
+
+    def mudou(e):
+        """True/False se o arquivo mudou desde o head do próprio achado (ou o global); None se não dá para provar."""
+        lista = por_head.get(e["head"]) if "head" in e else mudados
+        return None if lista is None else e["arquivo"] in lista
+
     resolvidos, ainda_abertos = [], []
     candidatos_sem_diff = False
     for chave, e in ativos_anteriores.items():
         if chave in atuais:
             continue
-        if e["arquivo"] not in revisados:
-            ainda_abertos.append(e)
-        elif mudados is None:
-            # Sem a lista de mudanças desde o head anterior, não dá para provar que o arquivo mudou: fica aberto.
+        # Resolvido: arquivo do diff (revisado) ou fora do diff (revertido à base), com todas as partes válidas e
+        # sem sobra no manifesto, e que mudou desde o head do achado. Sem prova de mudança, fica aberto com aviso.
+        mudanca = mudou(e) if estado_partes_ok and e["arquivo"] not in nao_revisados else False
+        if mudanca is None:
             candidatos_sem_diff = True
             ainda_abertos.append(e)
-        elif e["arquivo"] in mudados:
+        elif mudanca:
             resolvidos.append(e)
         else:
             ainda_abertos.append(e)
@@ -643,11 +701,13 @@ def publicar(a, id_resumo, anteriores, avisos, achados_brutos, campos_ok, resumo
     estado_gravar = []
     for chave, item in unicos:
         status = "aberto" if chave in ativos_anteriores else "novo"
-        estado_gravar.append({"chave": chave, "arquivo": item["arquivo"], "linha": item["linha"],
-                              "severidade": item["severidade"], "titulo": item["titulo"][:200], "status": status})
+        # Arquivo e título são redigidos (credencial não vai ao estado público); a chave usa os originais.
+        estado_gravar.append({"chave": chave, "arquivo": redigir(item["arquivo"]), "linha": item["linha"],
+                              "severidade": item["severidade"], "titulo": redigir(item["titulo"])[:200],
+                              "status": status, "head": a.head_sha})
     estado_gravar += [dict(e, status="aberto") for e in ainda_abertos]
-    # O head só anda quando todas as partes foram válidas; senão a base da regra de resolvido fica como estava.
-    head_gravar = a.head_sha if estado_partes_ok else head_anterior
+    # O head só anda com todas as partes válidas e sem arquivo fora da revisão (sobra do manifesto).
+    head_gravar = a.head_sha if estado_partes_ok and not nao_revisados else head_anterior
 
     try:
         apagar_inline_antigos(a.repo, a.pr)
@@ -679,10 +739,14 @@ def publicar(a, id_resumo, anteriores, avisos, achados_brutos, campos_ok, resumo
         # Nome de arquivo do PR é texto do PR: sanear cada nome aqui (montar_corpo não sanitiza a cobertura de novo).
         cobertura += " Sem revisão: " + ", ".join(sanear(x) for x in manifesto["arquivos_nao_revisados"]) + "."
     campos = agregar_campos(campos_ok, total_partes, qtd_ok)
+    marcador, fora_estado = montar_estado(estado_gravar, head_gravar)
+    if fora_estado:
+        # Na cobertura (antes dos achados), para o aviso sobreviver se o corpo for cortado pelo limite do GitHub.
+        cobertura += (f" {fora_estado} achado(s) não couberam no estado e deixam de ser rastreados nesta execução.")
     corpo = montar_corpo(
         resumos=resumos, campos=campos, achados_mostrados=mostrados_render, fora_do_corpo=fora,
         resolvidos=resolvidos, ainda_abertos=ainda_abertos, avisos=avisos, cobertura=cobertura,
-        modelo=a.modelo, estado=montar_estado(estado_gravar, head_gravar), com_revisao=total_partes > 0)
+        modelo=a.modelo, estado=marcador, com_revisao=total_partes > 0)
     if not atualizar_resumo(a.repo, a.pr, id_resumo, corpo):
         print("::error::Falha ao publicar o comentário-resumo.")
         return 1
