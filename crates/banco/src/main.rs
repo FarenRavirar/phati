@@ -1,4 +1,4 @@
-use banco::{ChaveCpf, conectar_migracao, executar_seed, migrar_com_chave};
+use banco::{ChaveCpf, ErroBanco, conectar_migracao, executar_seed, migrar_com_chave};
 
 // `migrar` roda com o papel dono (PHATI_BANCO_DONO_*): o preenchimento dos CPFs legados faz UPDATE em
 // app.pessoa, que o papel app não pode escrever por RLS. O processo web só recebe DATABASE_URL (papel app).
@@ -23,28 +23,45 @@ async fn executar_comando(
             println!("migrar_ok");
             Ok(())
         }
+        Some("importar") => {
+            let relatorio = banco::importar_do_ambiente(|nome| std::env::var(nome).ok()).await?;
+            print!("{relatorio}");
+            println!("importar_ok");
+            Ok(())
+        }
         _ => {
-            eprintln!("uso: banco seed|migrar");
+            eprintln!("uso: banco seed|migrar|importar");
             Ok(())
         }
     }
 }
 
+// Erro sai pelo `resumo_seguro`, nunca pelo `Debug` do `main` (que imprimiria o DETAIL do Postgres).
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> std::process::ExitCode {
     let comando = std::env::args().nth(1);
     let ambiente = std::env::var("PHATI_AMBIENTE").ok();
     let dados = std::env::var("PHATI_DADOS").ok();
     let url_seed = std::env::var("PHATI_TEST_DATABASE_URL").ok();
     let chave_cpf = std::env::var(banco::VARIAVEL_CHAVE_CPF).ok();
-    executar_comando(
+    let resultado = executar_comando(
         comando.as_deref(),
         ambiente.as_deref(),
         dados.as_deref(),
         url_seed.as_deref(),
         chave_cpf.as_deref(),
     )
-    .await
+    .await;
+    match resultado {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(erro) => {
+            match erro.downcast_ref::<ErroBanco>() {
+                Some(erro_banco) => eprintln!("{}", banco::resumo_seguro(erro_banco)),
+                None => eprintln!("erro: {erro}"),
+            }
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]
@@ -56,9 +73,11 @@ mod tests {
         erro.downcast_ref::<ErroBanco>()
     }
 
-    #[test]
-    fn main_sem_comando_sintetico_so_mostra_uso() {
-        super::main().unwrap();
+    #[tokio::test]
+    async fn main_sem_comando_sintetico_so_mostra_uso_sem_erro() {
+        executar_comando(None, None, None, None, None)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

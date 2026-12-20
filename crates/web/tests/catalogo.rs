@@ -353,3 +353,250 @@ async fn catalogo_usa_snapshot_repetivel_entre_perfil_e_atributos() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+// Só o status: a resposta negada não é JSON, e o corpo não entra na asserção.
+async fn status_sem_corpo(app: &Router, cookie: &str, uri: &str) -> StatusCode {
+    requisitar(app, Some(cookie), "GET", uri).await.status()
+}
+
+// Escopo de plataforma pela rota: o Administrador ativo vê empresa onde não tem concessão; a flag desligada ou a
+// pessoa inativa não vê. A fazenda 22 é da empresa 11, onde a pessoa 37 não tem vínculo (fixture).
+#[tokio::test]
+async fn administrador_de_plataforma_sem_concessao_ve_a_empresa_pela_rota() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    sqlx::query("UPDATE app.pessoa SET administrador_plataforma = true WHERE id = 37")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cookie = common::sessao_para(&pool, 37).await;
+    let (status, catalogo) = json_da(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "GET",
+            "/empresa/11/fazenda/22/catalogo",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "administrador ativo deveria ver a empresa 11: {catalogo}"
+    );
+    assert_eq!(catalogo["fazenda"]["id"], 22);
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sem_a_flag_ou_inativo_o_administrador_nao_ve_a_empresa_pela_rota() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    // Infeliz 1: sem a flag, a pessoa 37 (sem vínculo com a empresa 11) recebe 404 idêntico ao de inexistente.
+    let cookie = common::sessao_para(&pool, 37).await;
+    let status = status_sem_corpo(&app, &cookie, "/empresa/11/fazenda/22/catalogo").await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "sem a flag não pode ver a empresa 11"
+    );
+    // Infeliz 2: flag ativa, mas pessoa inativa: 404 também.
+    sqlx::query(
+        "UPDATE app.pessoa SET administrador_plataforma = true, ativo = false WHERE id = 37",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let status = status_sem_corpo(&app, &cookie, "/empresa/11/fazenda/22/catalogo").await;
+    assert_ne!(
+        status,
+        StatusCode::OK,
+        "pessoa inativa não pode ver a empresa 11"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Concessão de empresa inteira (fazenda nula): alcança as duas fazendas da empresa 10 e não alcança a empresa 11.
+#[tokio::test]
+async fn concessao_de_empresa_inteira_aparece_nas_fazendas_da_empresa_pela_rota() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    sqlx::query("INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id) VALUES (69, 37, 10, NULL, NULL, 40)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Atributo restrito na fazenda 21 (feição 92, sub-área 104, categoria `pesquisa`): só o perfil efetivo do
+    // vínculo de empresa inteira (Administrador, cargo 40) o lê. Sem a fazenda nula no perfil, ele some.
+    sqlx::query("INSERT INTO app.valor_atributo (id, empresa_id, fazenda_id, sub_area_id, feicao_id, chave, valor, origem, unidade, fonte, data_referencia, metodo, situacao, ressalva, restrito, oculto, categoria) VALUES (209, 10, 21, 104, 92, 'restrito_fazenda_b', '7', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', true, false, 'pesquisa')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cookie = common::sessao_para(&pool, 37).await;
+    for uri in [
+        "/empresa/10/fazenda/20/catalogo",
+        "/empresa/10/fazenda/21/catalogo",
+    ] {
+        let (status, corpo) = json_da(requisitar(&app, Some(&cookie), "GET", uri).await).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {corpo}");
+        if uri.ends_with("/21/catalogo") {
+            let camada_c = corpo["camadas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == 72)
+                .expect("camada 72 da fazenda 21");
+            let atributos: Vec<&str> = camada_c["atributos"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            assert!(
+                atributos.contains(&"restrito_fazenda_b"),
+                "o perfil de empresa inteira deve ler o restrito da fazenda 21: {atributos:?}"
+            );
+        }
+    }
+    let status = status_sem_corpo(&app, &cookie, "/empresa/11/fazenda/22/catalogo").await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "empresa inteira não pode alcançar a empresa 11"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Arquivado sai da listagem, como no Django: fazenda 21 arquivada some de `/fazendas` (total e itens); a 20 segue.
+#[tokio::test]
+async fn fazenda_arquivada_sai_da_listagem() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    sqlx::query("UPDATE app.fazenda SET arquivada_em = now(), arquivada_por_id = 30, arquivamento = gen_random_uuid() WHERE id = 21")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cookie = common::sessao_para(&pool, 30).await;
+    let (status, corpo) = json_da(requisitar(&app, Some(&cookie), "GET", "/fazendas").await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(corpo["total"], 1, "arquivada não conta no total: {corpo}");
+    let itens = corpo["itens"].as_array().unwrap();
+    assert!(
+        itens.iter().all(|item| item["id"] != 21),
+        "arquivada apareceu na listagem"
+    );
+    assert!(
+        itens.iter().any(|item| item["id"] == 20),
+        "a fazenda ativa deveria continuar listada"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Administrador de plataforma lê restrito e oculto sem categoria, como o Django (atributos.py). Feliz: flag ativa
+// na empresa 11, onde a pessoa 37 não tem concessão. Infeliz: a mesma pessoa sem a flag recebe 404 e nada vaza.
+#[tokio::test]
+async fn administrador_de_plataforma_le_restrito_e_oculto_pela_rota() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    sqlx::query(
+        "INSERT INTO app.valor_atributo (id, empresa_id, fazenda_id, sub_area_id, feicao_id, chave, valor, origem, unidade, fonte, data_referencia, metodo, situacao, ressalva, restrito, oculto, categoria) VALUES
+         (211, 11, 22, NULL, 93, 'restrito_plataforma', 'segredo-plataforma', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', true, false, 'pesquisa'),
+         (212, 11, 22, NULL, 93, 'oculto_plataforma', 'segredo-oculto-plataforma', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', false, true, 'pesquisa')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rota = "/empresa/11/fazenda/22/catalogo";
+
+    sqlx::query("UPDATE app.pessoa SET administrador_plataforma = true WHERE id = 37")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cookie = common::sessao_para(&pool, 37).await;
+    let (status, corpo) = json_da(requisitar(&app, Some(&cookie), "GET", rota).await).await;
+    assert_eq!(status, StatusCode::OK, "{corpo}");
+    let camada = corpo["camadas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == 73)
+        .expect("camada 73 da fazenda 22");
+    let atributos: Vec<&str> = camada["atributos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        atributos.contains(&"restrito_plataforma"),
+        "administrador de plataforma deve ler o restrito: {atributos:?}"
+    );
+    assert!(
+        atributos.contains(&"oculto_plataforma"),
+        "administrador de plataforma deve ler o oculto: {atributos:?}"
+    );
+
+    sqlx::query("UPDATE app.pessoa SET administrador_plataforma = false WHERE id = 37")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let status = status_sem_corpo(&app, &cookie, rota).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "sem a flag a pessoa 37 não alcança a empresa 11"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Sub-área arquivada sai da árvore (filtro no nó arquivado e nas descendentes); a raiz ativa segue.
+#[tokio::test]
+async fn sub_area_arquivada_sai_da_arvore_com_as_descendentes() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    sqlx::query("UPDATE app.sub_area SET arquivada_em = now(), arquivada_por_id = 30, arquivamento = gen_random_uuid() WHERE id = 101")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cookie = common::sessao_para(&pool, 30).await;
+    let (status, corpo) =
+        json_da(requisitar(&app, Some(&cookie), "GET", "/empresa/10/fazenda/20/arvore").await)
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    let texto = serde_json::to_string(&corpo).unwrap();
+    assert!(texto.contains("Subarea Sintetica Raiz"), "{texto}");
+    assert!(
+        !texto.contains("Subarea Sintetica Filha"),
+        "arquivada apareceu na árvore: {texto}"
+    );
+    assert!(
+        !texto.contains("Subarea Sintetica Neta"),
+        "descendente de arquivada apareceu na árvore: {texto}"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Sub-área raiz arquivada: a árvore inteira some (filtro no nó raiz da consulta recursiva).
+#[tokio::test]
+async fn sub_area_raiz_arquivada_esvazia_a_arvore() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    sqlx::query("UPDATE app.sub_area SET arquivada_em = now(), arquivada_por_id = 30, arquivamento = gen_random_uuid() WHERE id = 100")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cookie = common::sessao_para(&pool, 30).await;
+    let (status, corpo) =
+        json_da(requisitar(&app, Some(&cookie), "GET", "/empresa/10/fazenda/20/arvore").await)
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(corpo["arvore"], serde_json::json!([]), "{corpo}");
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

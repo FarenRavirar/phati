@@ -72,6 +72,12 @@ impl ChaveCpf {
         Ok(saida)
     }
 
+    /// Chave Fernet (base64url, 32 bytes) da cifra legada do Django: a subchave `phati/cpf/cifra` que
+    /// `servidor/identidade/cpf.py` deriva da mesma raiz. Só a importação one-shot (T5.13) decifra com ela.
+    pub fn chave_fernet(&self) -> String {
+        URL_SAFE.encode(self.subchave_cifra)
+    }
+
     pub fn decifrar(&self, cifrado: &[u8]) -> Result<String, ErroBanco> {
         if cifrado.len() < TAMANHO_NONCE + TAMANHO_TAG {
             return Err(ErroBanco::CifraCpfInvalida);
@@ -110,6 +116,30 @@ mod tests {
         let raiz = [7u8; TAMANHO_CHAVE];
         let chave = ChaveCpf::da_raiz(&raiz);
         assert_ne!(chave.subchave_busca, chave.subchave_cifra);
+    }
+
+    // Vetor sintético gerado com `servidor/identidade/cpf.py` (HKDF SHA-256, info `phati/cpf/cifra`, raiz 0x11 × 32):
+    // a chave Fernet e o token saem de `cryptography` do Python, não desta implementação.
+    const CHAVE_FERNET_DJANGO_SINTETICA: &str = "kF5R-OPGMxx4-2gsr_YXIors5yX_f3_LRpnn9_8OKeE=";
+    const TOKEN_DJANGO_SINTETICO: &str = "gAAAAABrJ_EZSsYvTUk4Ng4GkSfzZGosFDpIM20R-mZ5cbeBgjjtgqzXbXkVHLKMr0ZRk5Rptzwjvpp3qelkyq5KHbRzfxUpxA==";
+
+    #[test]
+    fn chave_fernet_bate_com_o_vetor_do_django() {
+        let chave = ChaveCpf::da_raiz(&[0x11u8; TAMANHO_CHAVE]);
+        assert_eq!(chave.chave_fernet(), CHAVE_FERNET_DJANGO_SINTETICA);
+    }
+
+    #[test]
+    fn token_do_django_decifra_com_a_chave_legada_e_nao_com_outra() {
+        let chave = ChaveCpf::da_raiz(&[0x11u8; TAMANHO_CHAVE]);
+        let fernet = fernet::Fernet::new(&chave.chave_fernet()).expect("chave Fernet canônica");
+        let claro = fernet
+            .decrypt(TOKEN_DJANGO_SINTETICO)
+            .expect("token do Django sintético");
+        assert_eq!(claro, b"52998224725");
+        let outra = ChaveCpf::da_raiz(&[0x22u8; TAMANHO_CHAVE]);
+        let errada = fernet::Fernet::new(&outra.chave_fernet()).expect("chave Fernet canônica");
+        assert!(errada.decrypt(TOKEN_DJANGO_SINTETICO).is_err());
     }
 
     #[test]

@@ -209,7 +209,7 @@ async fn migrar_com_sucesso(url: &str, contexto: &str) {
     assert!(String::from_utf8_lossy(&saida.stdout).contains("migrar_ok"));
 }
 
-async fn preparar_papel_nao_superuser(admin: &sqlx::PgPool, papel: &str, nome: &str) {
+async fn preparar_papel_nao_superuser(admin: &sqlx::PgPool, papel: &str, senha: &str, nome: &str) {
     common::provisionar_papeis(admin).await;
     sqlx::raw_sql(AssertSqlSafe(format!(
         "DROP DATABASE IF EXISTS {nome} WITH (FORCE)"
@@ -222,7 +222,7 @@ async fn preparar_papel_nao_superuser(admin: &sqlx::PgPool, papel: &str, nome: &
         .await
         .unwrap();
     sqlx::raw_sql(AssertSqlSafe(format!(
-        "CREATE ROLE {papel} LOGIN CREATEDB NOSUPERUSER NOCREATEROLE NOBYPASSRLS"
+        "CREATE ROLE {papel} LOGIN PASSWORD '{senha}' CREATEDB NOSUPERUSER NOCREATEROLE NOBYPASSRLS"
     )))
     .execute(admin)
     .await
@@ -301,13 +301,16 @@ async fn migrar_com_papel_dono_nao_superuser_preenche_cpf_legado() {
     let nome = format!("phati020_migrar_ns_{pid}");
     let admin_url = common::url_com_banco(&base, "postgres");
     let admin = banco::conectar(&admin_url).await.unwrap();
-    preparar_papel_nao_superuser(&admin, &papel, &nome).await;
+    // Senha própria do papel: sem ela a conexão por TCP ao contêiner cai em scram-sha-256 e falha (medido).
+    let senha = format!("senha-ns-{pid}");
+    preparar_papel_nao_superuser(&admin, &papel, &senha, &nome).await;
     admin.close().await;
 
     let admin_db_url = common::url_com_banco(&base, &nome);
-    let url = common::url_com_usuario(
+    let url = common::url_com_credenciais(
         &format!("{admin_db_url}?user=postgres&application_name=teste"),
         &papel,
+        &senha,
     );
     assert!(
         !url.contains("user=postgres"),

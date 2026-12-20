@@ -252,7 +252,7 @@ async fn contar_fazendas(
                   count(*) FILTER (WHERE $2 = ''
                       OR app.normalizar_texto(nome) LIKE '%' || app.normalizar_texto($2) || '%' ESCAPE E'\\'
                       OR app.normalizar_texto(COALESCE(municipio, '')) LIKE '%' || app.normalizar_texto($2) || '%' ESCAPE E'\\')::bigint
-           FROM app.fazenda WHERE ($1::bigint IS NULL OR empresa_id = $1)"#,
+           FROM app.fazenda WHERE ($1::bigint IS NULL OR empresa_id = $1) AND arquivada_em IS NULL"#,
     )
     .bind(empresa_id)
     .bind(padrao)
@@ -269,6 +269,7 @@ async fn pagina_de_fazendas(
     sqlx::query_as(
         r#"SELECT id, empresa_id, nome, area_ha, municipio FROM app.fazenda
            WHERE ($1::bigint IS NULL OR empresa_id = $1)
+             AND arquivada_em IS NULL
              AND ($2 = ''
                   OR app.normalizar_texto(nome) LIKE '%' || app.normalizar_texto($2) || '%' ESCAPE E'\\'
                   OR app.normalizar_texto(COALESCE(municipio, '')) LIKE '%' || app.normalizar_texto($2) || '%' ESCAPE E'\\')
@@ -370,12 +371,12 @@ async fn arvore_impl(
         "WITH RECURSIVE arvore AS (
              SELECT id, pai_id, nome, 1 AS nivel
              FROM app.sub_area
-             WHERE empresa_id = $1 AND fazenda_id = $2 AND pai_id IS NULL
+             WHERE empresa_id = $1 AND fazenda_id = $2 AND pai_id IS NULL AND arquivada_em IS NULL
              UNION ALL
              SELECT s.id, s.pai_id, s.nome, a.nivel + 1
              FROM app.sub_area s
              JOIN arvore a ON s.pai_id = a.id AND s.empresa_id = $1 AND s.fazenda_id = $2
-             WHERE a.nivel < 3
+             WHERE a.nivel < 3 AND s.arquivada_em IS NULL
          )
          SELECT id, pai_id, nome, nivel FROM arvore
          ORDER BY nivel, app.normalizar_texto(nome), id",
@@ -491,9 +492,24 @@ async fn perfis_efetivos(
     empresa_id: i64,
     fazenda_id: i64,
 ) -> Result<PerfisEfetivos, Falha> {
+    let de_plataforma: bool = sqlx::query_scalar("SELECT app.administrador_de_plataforma($1)")
+        .bind(pessoa)
+        .fetch_one(&mut **tx)
+        .await?;
+    if de_plataforma {
+        // Administrador de plataforma lê todos os atributos, como servidor/catalogo/atributos.py (Django).
+        return Ok(PerfisEfetivos {
+            vinculos: vec![Vinculo {
+                base: Some(PerfilBase::Administrador),
+                categorias: Vec::new(),
+                sub_area_id: None,
+            }],
+            pais: HashMap::new(),
+        });
+    }
     let linhas: Vec<(String, Vec<String>, Option<i64>)> = sqlx::query_as(
         "SELECT base, categorias, sub_area_id FROM app.vinculos_com_base($1, statement_timestamp())
-         WHERE empresa_id = $2 AND fazenda_id = $3",
+         WHERE empresa_id = $2 AND (fazenda_id = $3 OR fazenda_id IS NULL)",
     )
     .bind(pessoa)
     .bind(empresa_id)

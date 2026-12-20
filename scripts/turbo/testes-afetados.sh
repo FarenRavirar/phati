@@ -37,7 +37,11 @@ while (mudou) {
     if (!alvo.has(p.name) && p.dependencies.some((d) => alvo.has(d.name))) { alvo.add(p.name); mudou = true; }
   }
 }
-process.stdout.write([...alvo].sort().join("\n") + "\n");' "$@"
+// Doctest só roda em crate com alvo de biblioteca (lib, rlib, dylib, proc-macro). cdylib puro não tem: cargo sai com rc 101.
+const TEM_LIB = ["lib", "rlib", "dylib", "proc-macro"];
+const comLib = (p) => p.targets.some((t) => t.kind.some((k) => TEM_LIB.includes(k)));
+const nomes = pacotes.filter((p) => alvo.has(p.name));
+process.stdout.write([...alvo].sort().join("\n") + "\n" + nomes.filter(comLib).map((p) => "lib:" + p.name).join("\n") + (nomes.some(comLib) ? "\n" : ""));' "$@"
 }
 
 # Lista o que mudou: diff contra a base (inclui o não commitado) mais arquivo novo ainda sem git add.
@@ -66,7 +70,7 @@ if [[ -z "$mudancas" ]]; then
   exit 0
 fi
 
-py=(); js=(); spec=(); crates=(); rust=(); sem_par=(); codigo=0
+py=(); js=(); spec=(); crates=(); rust=(); libs=(); sem_par=(); codigo=0
 while IFS= read -r arq; do
   [[ -z "$arq" ]] && continue
   case "$arq" in
@@ -294,8 +298,12 @@ if (( ${#crates[@]} > 0 )); then
       exit 2
     fi
   done
-  while IFS= read -r pacote; do
-    [[ -n "$pacote" ]] && rust+=("$pacote")
+  while IFS= read -r linha; do
+    case "$linha" in
+      "") ;;
+      lib:*) libs+=("${linha#lib:}") ;;
+      *) rust+=("$linha") ;;
+    esac
   done <<<"$pacotes_txt"
   if (( ${#rust[@]} == 0 )); then
     echo "crate alterado sem pacote no workspace: ${crates[*]}" >&2
@@ -334,7 +342,7 @@ fi
 if (( ${#rust[@]} > 0 )); then
   for pacote in "${rust[@]}"; do
     (cd "$RAIZ" && "$CARGO" nextest run -p "$pacote") || status=$?
-    if [[ -f "$RAIZ/crates/$pacote/src/lib.rs" ]]; then
+    if [[ " ${libs[*]} " == *" $pacote "* ]]; then
       (cd "$RAIZ" && "$CARGO" test --doc -p "$pacote") || status=$?
     fi
   done

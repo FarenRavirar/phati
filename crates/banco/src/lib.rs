@@ -1,4 +1,9 @@
 mod cpf;
+pub mod importar;
+
+pub use importar::{
+    Relatorio, hash_django_para_rust, importar, importar_com_plataforma, importar_do_ambiente,
+};
 
 use dominio::Acao;
 use hmac::{Hmac, KeyInit, Mac};
@@ -57,6 +62,38 @@ pub enum ErroBanco {
     CifraCpfInvalida,
     #[error("CPF legado inválido na coluna antiga")]
     CpfLegadoInvalido,
+    #[error(
+        "tabela {0} do Django tem linhas e não tem destino no Rust; importação recusada sem gravar"
+    )]
+    TabelaSemDestino(String),
+    #[error("tabela {0} do Django não existe na origem; importação recusada sem gravar")]
+    OrigemIncompleta(String),
+    #[error("referência para a tabela {0} sem linha importada; importação recusada sem gravar")]
+    ReferenciaSemDestino(String),
+    #[error(
+        "tabela {tabela}, coluna {coluna}: dado sem destino no Rust; importação recusada sem gravar"
+    )]
+    ColunaSemDestino { tabela: String, coluna: String },
+    #[error("tabela {tabela}, campo {campo} ausente ou fora do tipo esperado")]
+    CampoOrigemInvalido { tabela: String, campo: String },
+    #[error("senha da origem sem o prefixo argon2id do Django; importação recusada sem gravar")]
+    HashSemPrefixoArgon2,
+    #[error("CPF da origem inválido; importação recusada sem gravar")]
+    CpfOrigemInvalido,
+    #[error(
+        "cifra do CPF da origem não decifra com PHATI_CHAVE_CPF_ORIGEM; importação recusada sem gravar"
+    )]
+    CifraOrigemInvalida,
+    #[error("registro de origem já gravado por outra execução; transação desfeita")]
+    ImportacaoConflito,
+    #[error("importação sem contexto de plataforma assinado; nada gravado")]
+    ImportacaoContextoAusente,
+    #[error(
+        "destino não vazio: há pessoa ou empresa sem origem importada (semente ou dado de teste); esvazie o banco Rust de teste antes de importar; nada gravado"
+    )]
+    DestinoNaoVazio,
+    #[error("variável {0} ausente ou inválida para a importação")]
+    ImportacaoVariavelAusente(&'static str),
     #[error(transparent)]
     Auditoria(#[from] dominio::auditoria::ErroAuditoria),
     #[error("conexão excedeu o tempo limite")]
@@ -65,6 +102,34 @@ pub enum ErroBanco {
     Sqlx(#[from] sqlx::Error),
     #[error(transparent)]
     Migracao(#[from] sqlx::migrate::MigrateError),
+}
+
+/// Texto seguro para o operador: o `DETAIL` do Postgres traz valor de linha (CPF, e-mail), então não sai.
+/// Violação de restrição vira SQLSTATE, tabela e restrição. Os demais erros saem pelo `Debug` (nome da variante
+/// e identificadores de tabela, coluna ou ação), que não carregam valor de linha; `Sqlx` sem banco usa o `Display`.
+pub fn resumo_seguro(erro: &ErroBanco) -> String {
+    match erro {
+        ErroBanco::Sqlx(sqlx_erro)
+        | ErroBanco::Migracao(sqlx::migrate::MigrateError::Execute(sqlx_erro))
+        | ErroBanco::Migracao(sqlx::migrate::MigrateError::ExecuteMigration(sqlx_erro, _)) => {
+            resumo_sqlx(sqlx_erro)
+        }
+        outro => format!("{outro:?}"),
+    }
+}
+
+// Debug de `sqlx::Error::Database` imprime o DETAIL do Postgres (valor da linha): por isso o caminho da migração
+// também passa por aqui, e não pelo Debug do `MigrateError`.
+fn resumo_sqlx(erro: &sqlx::Error) -> String {
+    match erro {
+        sqlx::Error::Database(banco) => format!(
+            "erro do banco: sqlstate={} tabela={} restricao={}",
+            banco.code().as_deref().unwrap_or("-"),
+            banco.table().unwrap_or("-"),
+            banco.constraint().unwrap_or("-")
+        ),
+        outro => outro.to_string(),
+    }
 }
 
 /// Grava o evento na transação da ação, aplicando o contrato único de ações/allowlist.
@@ -287,25 +352,30 @@ pub async fn escopo_da_pessoa(
             .await?;
     }
     sqlx::query("SET LOCAL ROLE app").execute(&mut *tx).await?;
-    let linhas: Vec<(i64, i64, Option<i64>)> = sqlx::query_as(
-        "SELECT empresa_id, fazenda_id, sub_area_id FROM app.vinculos_com_base($1, statement_timestamp())",
+    let de_plataforma: bool = sqlx::query_scalar("SELECT app.administrador_de_plataforma($1)")
+        .bind(pessoa)
+        .fetch_one(&mut *tx)
+        .await?;
+    let empresas_vinculadas: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT empresa_id FROM app.vinculos_com_base($1, statement_timestamp())",
+    )
+    .bind(pessoa)
+    .fetch_all(&mut *tx)
+    .await?;
+    // Fazenda nula no vínculo (concessão de empresa inteira) entra como todas as fazendas da empresa.
+    let fazendas_vinculadas: Vec<i64> = sqlx::query_scalar(
+        "SELECT fazenda_id FROM app.fazendas_vinculadas($1, statement_timestamp())",
     )
     .bind(pessoa)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let mut empresas = BTreeSet::new();
-    let mut empresas_de_fazendas = BTreeSet::new();
-    let mut fazendas = BTreeSet::new();
-    for (empresa_id, fazenda_id, _sub_area_id) in linhas {
-        empresas.insert(empresa_id);
-        empresas_de_fazendas.insert(empresa_id);
-        fazendas.insert(fazenda_id);
-    }
+    let empresas: BTreeSet<i64> = empresas_vinculadas.into_iter().collect();
+    let fazendas: BTreeSet<i64> = fazendas_vinculadas.into_iter().collect();
     Ok(EscopoPessoa {
-        plataforma: String::new(),
+        plataforma: if de_plataforma { "1" } else { "" }.to_string(),
+        empresas_de_fazendas: lista_de_ids(empresas.clone()),
         empresas: lista_de_ids(empresas),
-        empresas_de_fazendas: lista_de_ids(empresas_de_fazendas),
         fazendas: lista_de_ids(fazendas),
     })
 }

@@ -189,6 +189,222 @@ pub fn assert_erro_acao_desconhecida(erro: banco::ErroBanco, acao: &str) {
     ));
 }
 
+// Fixture do banco Django sintético (T5.13/T5.15). Só dado inventado: ver comentário no topo do bloco.
+pub const DJANGO_SINTETICO_SQL: &str = r##"
+-- Banco Django sintético para o teste da importação (spec 020 T5.13/T5.15, R33). Só dado inventado:
+-- CPFs de teste, nomes "Sintetica", e-mails em domínio .invalido. Os tokens Fernet foram gerados com a
+-- derivação de servidor/identidade/cpf.py (raiz 0x11 × 32); a senha da origem é "senha-da-semente-2026".
+-- Mesma forma (colunas e tipos) das tabelas do Django medidas em 2026-12-20; sem FK, para o fixture ser pequeno.
+
+CREATE TABLE pessoa (id bigint PRIMARY KEY, senha varchar NOT NULL, ultimo_acesso timestamptz, nome varchar NOT NULL,
+    email varchar NOT NULL, cpf_busca varchar NOT NULL, cpf_cifrado text NOT NULL, senha_temporaria_ate timestamptz,
+    deve_trocar_senha boolean NOT NULL, falhas_consecutivas integer NOT NULL, bloqueada_ate timestamptz,
+    administrador_plataforma boolean NOT NULL, empresa_origem_id bigint);
+CREATE TABLE empresa (id bigint PRIMARY KEY, nome varchar NOT NULL, criada_em timestamptz NOT NULL, titular_id bigint,
+    arquivada_em timestamptz, arquivada_por_id bigint, arquivamento uuid);
+CREATE TABLE categoria_dado (id bigint PRIMARY KEY, nome varchar NOT NULL, empresa_id bigint NOT NULL,
+    arquivada_em timestamptz, arquivada_por_id bigint, arquivamento uuid, chave varchar);
+CREATE TABLE fazenda (id bigint PRIMARY KEY, nome varchar NOT NULL, criada_em timestamptz NOT NULL, empresa_id bigint NOT NULL,
+    arquivada_em timestamptz, arquivada_por_id bigint, arquivamento uuid);
+CREATE TABLE nivel_divisao (id bigint PRIMARY KEY, nivel smallint NOT NULL, nome varchar NOT NULL, empresa_id bigint NOT NULL);
+CREATE TABLE sub_area (id bigint PRIMARY KEY, nivel smallint NOT NULL, nome varchar NOT NULL, caminho text NOT NULL,
+    empresa_id bigint NOT NULL, fazenda_id bigint NOT NULL, pai_id bigint, arquivada_em timestamptz,
+    arquivada_por_id bigint, arquivamento uuid);
+CREATE TABLE cargo (id bigint PRIMARY KEY, nome varchar NOT NULL, base varchar NOT NULL, empresa_id bigint NOT NULL,
+    versao integer NOT NULL, de_base boolean NOT NULL);
+CREATE TABLE permissao (codigo varchar PRIMARY KEY, descricao varchar NOT NULL, delegavel boolean NOT NULL);
+CREATE TABLE cargo_permissao (id bigint PRIMARY KEY, cargo_id bigint NOT NULL, permissao_id varchar NOT NULL);
+CREATE TABLE concessao (id bigint PRIMARY KEY, inicio timestamptz NOT NULL, fim timestamptz, revogada_em timestamptz,
+    cargo_id bigint NOT NULL, concedida_por_id bigint NOT NULL, empresa_id bigint NOT NULL, fazenda_id bigint,
+    pessoa_id bigint NOT NULL, revogada_por_id bigint, sub_area_id bigint);
+CREATE TABLE convite (id bigint PRIMARY KEY, inicio timestamptz, fim timestamptz, empresa_nome varchar NOT NULL,
+    cargo_nome varchar NOT NULL, criado_em timestamptz NOT NULL, expira_em timestamptz NOT NULL, aceito_em timestamptz,
+    recusado_em timestamptz, cancelado_em timestamptz, enviado_em timestamptz NOT NULL, envios smallint NOT NULL,
+    cargo_id bigint NOT NULL, convidado_por_id bigint NOT NULL, empresa_id bigint NOT NULL, fazenda_id bigint,
+    pessoa_id bigint NOT NULL, sub_area_id bigint);
+CREATE TABLE convite_categoria (id bigint PRIMARY KEY, categoria_id bigint NOT NULL, convite_id bigint NOT NULL);
+CREATE TABLE pedido_redefinicao (id bigint PRIMARY KEY, hash_segredo varchar NOT NULL, expira_em timestamptz NOT NULL,
+    usado_em timestamptz, tentativas smallint NOT NULL, pessoa_id bigint NOT NULL, solicitado_por_id bigint);
+CREATE TABLE uso_acao (id bigint PRIMARY KEY, acao varchar NOT NULL, contagem integer NOT NULL, ultimo_uso timestamptz,
+    fixado boolean NOT NULL, oculto boolean NOT NULL, pessoa_id bigint NOT NULL);
+CREATE TABLE evento_auditoria (id bigint PRIMARY KEY, pessoa_id bigint, acao varchar NOT NULL, alvo_tipo varchar NOT NULL,
+    alvo_id bigint, empresa_id bigint, detalhes jsonb NOT NULL, hora_servidor timestamptz NOT NULL, fazenda_id bigint,
+    sub_area_id bigint);
+CREATE TABLE catalogo_tema (id bigint PRIMARY KEY, nome varchar NOT NULL, empresa_id bigint NOT NULL,
+    arquivada_em timestamptz, arquivada_por_id bigint, arquivamento uuid, descricao text NOT NULL);
+CREATE TABLE catalogo_estudo (id bigint PRIMARY KEY, publico_id uuid NOT NULL, nome varchar NOT NULL, empresa_id bigint NOT NULL,
+    fazenda_id bigint NOT NULL, tema_id bigint NOT NULL, arquivada_em timestamptz, arquivada_por_id bigint, arquivamento uuid);
+CREATE TABLE catalogo_regra (id bigint PRIMARY KEY, codigo varchar NOT NULL, versao integer NOT NULL, tipo varchar NOT NULL,
+    parametros jsonb NOT NULL, severidade varchar, mensagem text NOT NULL, criado_por_id bigint, criado_em timestamptz NOT NULL,
+    arquivada_em timestamptz, empresa_id bigint NOT NULL);
+CREATE TABLE catalogo_camada_esperada (id bigint PRIMARY KEY, arquivada_em timestamptz, arquivamento uuid, sigla varchar NOT NULL,
+    nome varchar NOT NULL, descricao text NOT NULL, geometrias text[] NOT NULL, obrigatoriedade varchar NOT NULL,
+    ordem_cadastro integer NOT NULL, ordem_desenho integer NOT NULL, empresa_id bigint NOT NULL, tema_id bigint NOT NULL,
+    arquivada_por_id bigint);
+CREATE TABLE catalogo_esquema_camada (id bigint PRIMARY KEY, versao integer NOT NULL, criado_por_id bigint,
+    criado_em timestamptz NOT NULL, camada_esperada_id bigint NOT NULL, empresa_id bigint NOT NULL);
+CREATE TABLE catalogo_atributo_esperado (id bigint PRIMARY KEY, nome varchar NOT NULL, rotulo varchar NOT NULL,
+    tipo varchar NOT NULL, unidade varchar NOT NULL, obrigatoriedade varchar NOT NULL, dominio jsonb,
+    faixa_minima numeric, faixa_maxima numeric, formato varchar NOT NULL, dependencias jsonb NOT NULL, valor_padrao jsonb,
+    somente_leitura boolean NOT NULL, mensagem_erro varchar NOT NULL, fonte varchar NOT NULL, metodo varchar NOT NULL,
+    derivado boolean NOT NULL, ordem integer NOT NULL, arquivado_em timestamptz, esquema_id bigint NOT NULL, empresa_id bigint NOT NULL);
+CREATE TABLE catalogo_marca_atributo (id bigint PRIMARY KEY, nome varchar NOT NULL, rotulo_do_mapa boolean NOT NULL,
+    definida_por_id bigint, definida_em timestamptz NOT NULL, camada_esperada_id bigint NOT NULL,
+    categoria_dado_id bigint, empresa_id bigint NOT NULL);
+CREATE TABLE catalogo_categoria_documento (id bigint PRIMARY KEY, arquivada_em timestamptz, arquivamento uuid, nome varchar NOT NULL,
+    validade_usual_dias integer, criada_em timestamptz NOT NULL, arquivada_por_id bigint, empresa_id bigint NOT NULL);
+CREATE TABLE catalogo_documento (id bigint PRIMARY KEY, publico_id uuid NOT NULL, origem varchar NOT NULL, link_url varchar NOT NULL,
+    nome_exibicao varchar NOT NULL, extensao varchar NOT NULL, mime varchar NOT NULL, tamanho_bytes bigint, sha256 varchar NOT NULL,
+    cloud_public_id varchar, cloud_resource_type varchar NOT NULL, cloud_type varchar NOT NULL, cloud_format varchar NOT NULL,
+    cloud_tag varchar NOT NULL, validade_em date, estado varchar NOT NULL, criado_em timestamptz NOT NULL,
+    arquivado_em timestamptz, eliminado_em timestamptz, justificativa_eliminacao text NOT NULL, chave_envio uuid,
+    arquivado_por_id bigint, categoria_dado_id bigint NOT NULL, categoria_documento_id bigint NOT NULL, criado_por_id bigint NOT NULL,
+    eliminado_por_id bigint, empresa_id bigint NOT NULL, estudo_id bigint, fazenda_id bigint NOT NULL, revisao_id bigint);
+CREATE TABLE catalogo_envio_camada (id bigint PRIMARY KEY, arquivo_temporario varchar NOT NULL, expira_em timestamptz NOT NULL,
+    criado_em timestamptz NOT NULL, criado_por_id bigint NOT NULL, empresa_id bigint NOT NULL, fazenda_id bigint NOT NULL,
+    hash_original varchar NOT NULL, publico_id uuid NOT NULL, nome_original varchar, nome_camada varchar, tipo varchar,
+    estudo_id bigint, camada_esperada_id bigint, camada_id bigint);
+-- Tabelas sem dado (zero linhas medidas) e não mapeadas: a importação deve aceitá-las.
+CREATE TABLE catalogo_camada (id bigint PRIMARY KEY, nome varchar NOT NULL);
+-- Framework e segredo: fora da importação por desenho.
+CREATE TABLE django_session (session_key varchar PRIMARY KEY, session_data text NOT NULL, expire_date timestamptz NOT NULL);
+CREATE TABLE rls_segredo (id boolean PRIMARY KEY, segredo bytea NOT NULL);
+
+INSERT INTO pessoa VALUES
+ (1, 'argon2$argon2id$v=19$m=19456,t=2,p=1$7geYNo+Ct8ZRQsDY66gbDQ$WK7lmGH+p9Q6s+XZoWTXVoI3mJr+u9yFWabdyjypYxs',
+  '2026-12-01 10:00+00', 'Pessoa Sintetica Um', 'um@exemplo.invalido', 'busca-origem-1',
+  'gAAAAABrJ_EZSsYvTUk4Ng4GkSfzZGosFDpIM20R-mZ5cbeBgjjtgqzXbXkVHLKMr0ZRk5Rptzwjvpp3qelkyq5KHbRzfxUpxA==',
+  NULL, false, 0, NULL, true, 1),
+ (2, 'argon2$argon2id$v=19$m=19456,t=2,p=1$7geYNo+Ct8ZRQsDY66gbDQ$WK7lmGH+p9Q6s+XZoWTXVoI3mJr+u9yFWabdyjypYxs',
+  NULL, 'Pessoa Sintetica Dois', 'dois@exemplo.invalido', 'busca-origem-2',
+  'gAAAAABrJ_IrJ7IfTD2vCuyiAblaYVb2gWrHBiz-gB4ndIGQMjGF4Alm9xqovhobakd9a4be_bIWLTqR_E8iNqVtkkgHR_KMAg==',
+  '2026-12-05 08:00+00', true, 2, '2026-12-06 08:00+00', false, 2);
+INSERT INTO empresa VALUES
+ (1, 'Empresa Sintetica Um', '2026-01-01 00:00+00', 1, NULL, NULL, NULL),
+ (2, 'Empresa Sintetica Dois', '2026-01-02 00:00+00', 2, NULL, NULL, NULL);
+INSERT INTO categoria_dado VALUES (1, 'Dado Geral', 1, NULL, NULL, NULL, 'geral');
+INSERT INTO fazenda VALUES
+ (1, 'Fazenda Sintetica Um', '2026-01-01 00:00+00', 1, NULL, NULL, NULL),
+ (2, 'Fazenda Sintetica Dois', '2026-01-02 00:00+00', 2, NULL, NULL, NULL);
+INSERT INTO nivel_divisao VALUES (1, 1, 'Fazenda', 1);
+INSERT INTO sub_area VALUES
+ (1, 1, 'Quadra A', 'Quadra A', 1, 1, NULL, NULL, NULL, NULL),
+ (2, 2, 'Talhao A1', 'Quadra A/Talhao A1', 1, 1, 1, NULL, NULL, NULL);
+INSERT INTO cargo VALUES
+ (1, 'Administrador', 'administrador', 1, 1, true),
+ (2, 'Usuario Basico', 'usuario', 1, 1, false),
+ (3, 'Usuario Empresa Dois', 'usuario', 2, 1, false);
+INSERT INTO permissao VALUES ('ver', 'Ver dados', true), ('editar', 'Editar dados', true);
+INSERT INTO cargo_permissao VALUES (1, 1, 'ver'), (2, 1, 'editar'), (3, 3, 'ver');
+INSERT INTO concessao VALUES
+ (1, '2026-01-01 00:00+00', NULL, NULL, 1, 1, 1, 1, 1, NULL, NULL),
+ (2, '2026-01-02 00:00+00', NULL, NULL, 3, 1, 2, 2, 2, NULL, NULL);
+INSERT INTO convite VALUES
+ (1, NULL, NULL, 'Empresa Sintetica Um', 'Usuario Basico', '2026-12-01 09:00+00', '2026-12-08 09:00+00',
+  NULL, NULL, NULL, '2026-12-01 09:00+00', 1, 2, 1, 1, 1, 2, NULL);
+INSERT INTO pedido_redefinicao VALUES (1, repeat('a', 64), '2026-12-10 09:00+00', NULL, 0, 2, NULL);
+INSERT INTO uso_acao VALUES (1, 'acao_sintetica', 1, '2026-12-02 09:00+00', false, false, 1);
+INSERT INTO evento_auditoria VALUES
+ (1, 1, 'empresa_criada', 'Empresa', 1, 1, '{"nome":"Empresa Sintetica Um","senha":"nao-deve-passar"}', '2026-01-01 00:00+00', NULL, NULL),
+ (2, 2, 'conta_bloqueada', 'Pessoa', 2, NULL, '{"segundos":60}', '2026-12-05 08:00+00', NULL, NULL),
+ (3, 1, 'concessao_criada', 'Concessao', 1, 1, '{"pessoa_id":2,"cargo_id":3,"cpf":"52998224725"}', '2026-01-02 00:00+00', 1, NULL),
+ (4, 1, 'documento_enviado', 'Documento', 1, 1, '{}', '2026-12-03 09:00+00', 1, NULL),
+ (5, NULL, 'auditoria_consultada', '', NULL, NULL, '{"acao":"consulta"}', '2026-12-04 09:00+00', NULL, NULL);
+INSERT INTO catalogo_tema VALUES (1, 'Tema Sintetico', 1, NULL, NULL, NULL, 'Descricao sintetica');
+INSERT INTO catalogo_estudo VALUES (1, '0b1c2d3e-0000-4000-8000-000000000001', 'Estudo Sintetico', 1, 1, 1, NULL, NULL, NULL);
+INSERT INTO catalogo_regra VALUES (1, 'R-SINT-1', 1, 'tipo_sintetico', '{}', NULL, 'mensagem sintetica', 1, '2026-01-01 00:00+00', NULL, 1);
+INSERT INTO catalogo_camada_esperada VALUES
+ (1, NULL, NULL, 'SOLO', 'Solo', 'Camada sintetica', ARRAY['Polygon'], 'obrigatoria', 1, 1, 1, 1, NULL);
+INSERT INTO catalogo_esquema_camada VALUES (1, 1, 1, '2026-01-01 00:00+00', 1, 1);
+INSERT INTO catalogo_atributo_esperado VALUES
+ (1, 'ph', 'pH', 'numero', '', 'opcional', NULL, 0, 14, '', '[]', NULL, false, '', '', '', false, 1, NULL, 1, 1);
+INSERT INTO catalogo_marca_atributo VALUES (1, 'ph', true, 1, '2026-01-01 00:00+00', 1, 1, 1);
+INSERT INTO catalogo_categoria_documento VALUES (1, NULL, NULL, 'Contrato', 365, '2026-01-01 00:00+00', NULL, 1);
+INSERT INTO catalogo_documento VALUES
+ (1, '0b1c2d3e-0000-4000-8000-000000000002', 'arquivo', '', 'doc.pdf', 'pdf', 'application/pdf', 10,
+  repeat('b', 64), 'ph/sintetico/1', 'image', 'upload', 'pdf', 'phati-anexo', NULL, 'ativo',
+  '2026-12-03 09:00+00', NULL, NULL, '', NULL, NULL, 1, 1, 1, NULL, 1, 1, 1, NULL);
+INSERT INTO catalogo_envio_camada VALUES
+ (1, 'tmp/sintetico.geojson', '2026-12-30 00:00+00', '2026-12-20 00:00+00', 1, 1, 1, repeat('c', 64),
+  '0b1c2d3e-0000-4000-8000-000000000003', 'sintetico.geojson', 'sintetico', NULL, 1, 1, NULL);
+INSERT INTO rls_segredo VALUES (true, decode('ERERERERERERERERERERERERERERERERERERERERERE=', 'base64'));
+INSERT INTO django_session VALUES ('sessao-sintetica', 'dados', '2026-12-30 00:00+00');
+"##;
+
+// Importação Django → Rust (T5.13): raiz Fernet do Django sintético (0x11 × 32), a mesma do fixture.
+pub const CHAVE_CPF_ORIGEM_TESTE: &str = "ERERERERERERERERERERERERERERERERERERERERERE=";
+pub const SEGREDO_RLS_TESTE: [u8; 32] = [0x5a; 32];
+pub const CPF_SINTETICO_UM: &str = "52998224725";
+pub const CPF_SINTETICO_DOIS: &str = "11144477735";
+pub const SENHA_SINTETICA_ORIGEM: &str = "senha-da-semente-2026";
+
+/// Par de bancos descartáveis da importação: destino Rust migrado e origem Django sintética (fixture).
+pub struct ParImportacao {
+    pub base: String,
+    pub destino_nome: String,
+    pub origem_nome: String,
+    pub destino: PgPool,
+    pub origem: PgPool,
+}
+
+pub async fn par_importacao(nome: &str) -> ParImportacao {
+    let base = std::env::var("PHATI_TEST_DATABASE_URL")
+        .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
+    let destino_nome = format!("phati020_imp_dst_{nome}_{}", std::process::id());
+    let origem_nome = format!("phati020_imp_org_{nome}_{}", std::process::id());
+    criar_banco(&base, &destino_nome).await;
+    criar_banco(&base, &origem_nome).await;
+    let destino = banco::conectar(&url_com_banco(&base, &destino_nome))
+        .await
+        .expect("conecta no destino descartável");
+    banco::migrar(&destino)
+        .await
+        .expect("migra o destino descartável");
+    sqlx::query("INSERT INTO app.rls_segredo (segredo) VALUES ($1) ON CONFLICT DO NOTHING")
+        .bind(SEGREDO_RLS_TESTE.as_slice())
+        .execute(&destino)
+        .await
+        .expect("segredo de teste da RLS");
+    let origem = banco::conectar(&url_com_banco(&base, &origem_nome))
+        .await
+        .expect("conecta na origem descartável");
+    sqlx::raw_sql(DJANGO_SINTETICO_SQL)
+        .execute(&origem)
+        .await
+        .expect("fixture Django sintético");
+    // Hash no formato do Django (`argon2` + PHC) da senha sintética, gerado agora: o fixture não guarda hash pronto.
+    use argon2::PasswordHasher;
+    let phc = argon2::Argon2::default()
+        .hash_password(SENHA_SINTETICA_ORIGEM.as_bytes())
+        .expect("hash argon2 sintético")
+        .to_string();
+    sqlx::query("UPDATE pessoa SET senha = 'argon2' || $1")
+        .bind(phc)
+        .execute(&origem)
+        .await
+        .expect("senha sintética no formato do Django");
+    ParImportacao {
+        base,
+        destino_nome,
+        origem_nome,
+        destino,
+        origem,
+    }
+}
+
+impl ParImportacao {
+    pub fn chave_origem(&self) -> ChaveCpf {
+        ChaveCpf::de_texto(CHAVE_CPF_ORIGEM_TESTE).expect("chave de origem canônica")
+    }
+
+    pub async fn limpar(self) {
+        self.destino.close().await;
+        self.origem.close().await;
+        limpar_banco(&self.base, &self.destino_nome).await;
+        limpar_banco(&self.base, &self.origem_nome).await;
+    }
+}
+
 pub async fn banco() -> PgPool {
     let url = std::env::var("PHATI_TEST_DATABASE_URL")
         .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
@@ -239,6 +455,16 @@ pub fn url_com_banco(url: &str, banco: &str) -> String {
         Some(q) => format!("{base}/{banco}?{q}"),
         None => format!("{base}/{banco}"),
     }
+}
+
+// Como url_com_usuario, com senha própria no papel. A conexão por TCP ao contêiner de teste (host publicado) cai em
+// scram-sha-256 (pg_hba_file_rules, regra `host all all all`): papel sem senha não entra.
+pub fn url_com_credenciais(url: &str, usuario: &str, senha: &str) -> String {
+    url_com_usuario(url, usuario).replacen(
+        &format!("{usuario}@"),
+        &format!("{usuario}:{senha}@"),
+        1,
+    )
 }
 
 pub fn url_com_usuario(url: &str, usuario: &str) -> String {

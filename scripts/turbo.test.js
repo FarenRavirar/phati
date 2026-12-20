@@ -1720,11 +1720,13 @@ test('turbo.json repassa PHATI_CARGO à tarefa de tipos Rust', () => {
 
 // ---- Rust no que mudou (spec 019, T1.9): cargo falso com o metadata do workspace num arquivo e log das chamadas. ----
 
+// `targets` é o que o cargo metadata devolve: o doctest só roda onde há alvo de biblioteca (lib, rlib, dylib, proc-macro).
+const ALVO_LIB = [{ kind: ['lib'], crate_types: ['lib'], name: 'x' }];
 const METADATA_RUST = JSON.stringify({
   packages: [
-    { name: 'dominio', manifest_path: '/x/crates/dominio/Cargo.toml', dependencies: [] },
-    { name: 'app', manifest_path: '/x/crates/app/Cargo.toml', dependencies: [{ name: 'dominio' }] },
-    { name: 'outro', manifest_path: '/x/crates/outro/Cargo.toml', dependencies: [] },
+    { name: 'dominio', manifest_path: '/x/crates/dominio/Cargo.toml', dependencies: [], targets: ALVO_LIB },
+    { name: 'app', manifest_path: '/x/crates/app/Cargo.toml', dependencies: [{ name: 'dominio' }], targets: ALVO_LIB },
+    { name: 'outro', manifest_path: '/x/crates/outro/Cargo.toml', dependencies: [], targets: ALVO_LIB },
   ],
 });
 const FAKE_CARGO = script('#!/usr/bin/env bash', 'if [ "$1" = metadata ]; then cat "$FAKE_METADATA"; exit "${FAKE_SAIDA_METADATA:-0}"; fi', 'printf "cargo %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_CARGO:-0}"');
@@ -2061,9 +2063,9 @@ test('tipos tem .cargo/** nos inputs (a config do cargo muda o resultado do carg
 
 const METADATA_BANCO = JSON.stringify({
   packages: [
-    { name: 'dominio', manifest_path: '/x/crates/dominio/Cargo.toml', dependencies: [] },
-    { name: 'banco', manifest_path: '/x/crates/banco/Cargo.toml', dependencies: [{ name: 'dominio' }] },
-    { name: 'web', manifest_path: '/x/crates/web/Cargo.toml', dependencies: [] },
+    { name: 'dominio', manifest_path: '/x/crates/dominio/Cargo.toml', dependencies: [], targets: ALVO_LIB },
+    { name: 'banco', manifest_path: '/x/crates/banco/Cargo.toml', dependencies: [{ name: 'dominio' }], targets: ALVO_LIB },
+    { name: 'web', manifest_path: '/x/crates/web/Cargo.toml', dependencies: [], targets: [{ kind: ['bin'], crate_types: ['bin'], name: 'web' }] },
   ],
 });
 const BASE_BANCO = {
@@ -2126,7 +2128,30 @@ test('afetados rust execução: migração do banco roda nextest, doctest (banco
   }
 });
 
-test('afetados rust execução: crate sem src/lib.rs roda nextest e não roda doctest', () => {
+// Regressão: ponte_mapa é só cdylib (sem alvo de lib); `cargo test --doc` sai com rc 101 ("no library targets found").
+// Antes da correção o script chamava o doctest por causa do src/lib.rs; agora decide pelo alvo do cargo metadata.
+test('afetados rust execução: crate só cdylib (sem alvo de lib) roda nextest e não roda doctest, rc 0', () => {
+  const metadata = JSON.stringify({
+    packages: [
+      { name: 'dominio', manifest_path: '/x/crates/dominio/Cargo.toml', dependencies: [], targets: ALVO_LIB },
+      { name: 'ponte_mapa', manifest_path: '/x/crates/ponte_mapa/Cargo.toml', dependencies: [], targets: [{ kind: ['cdylib'], crate_types: ['cdylib'], name: 'ponte_mapa' }] },
+    ],
+  });
+  const pasta = repoAfetados({ ...BASE_PAR, 'crates/dominio/Cargo.toml': '[package]\n', 'crates/dominio/src/lib.rs': 'pub fn x() {}\n', 'crates/ponte_mapa/Cargo.toml': '[package]\n', 'crates/ponte_mapa/src/lib.rs': 'pub fn p() {}\n' }, { 'crates/ponte_mapa/src/lib.rs': 'pub fn p() {}\n#[cfg(test)]\nmod tests {}\n' });
+  const ambiente = ambienteRust(metadata);
+  try {
+    const r = executarRust(pasta, ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = linhasLog(ambiente);
+    assert.ok(linhas.includes('cargo nextest run -p ponte_mapa'), linhas.join(' | '));
+    assert.ok(!linhas.some((l) => l.startsWith('cargo test --doc')), linhas.join(' | '));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust execução: crate sem alvo de lib (só bin) roda nextest e não roda doctest', () => {
   const pasta = repoAfetados(BASE_BANCO, { 'crates/web/src/main.rs': '#[cfg(test)]\nfn main() {}\n' });
   const ambiente = ambienteRust(METADATA_BANCO);
   try {
