@@ -27,6 +27,7 @@ export PHATI_BANCO_SUPER_SENHA="$(openssl rand -hex 16)"
 export PHATI_BANCO_DONO_SENHA="$(openssl rand -hex 16)"
 export PHATI_BANCO_APP_SENHA="$(openssl rand -hex 16)"
 export PHATI_BANCO_REPLICADOR_SENHA="$(openssl rand -hex 16)"
+export PHATI_BANCO_PGB_SENHA="$(openssl rand -hex 16)"
 compose=(docker compose -p phati020-rust -f "$raiz/infra/rust/compose.dev.yaml")
 manter_pilha="${PHATI_RUST_MANTER_PILHA:-0}"
 subiu_pilha=0

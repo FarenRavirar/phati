@@ -203,6 +203,39 @@ test('runner de navegador da pilha Rust usa compose.dev.yaml, que define os serv
   assert.match(composeDev, /PHATI_PORTA: "30001"/);
 });
 
+// Bloco de um serviço do compose.dev.yaml (do `  nome:` até o próximo serviço ou seção de topo). Sem bloco, o teste reprova.
+const blocoDev = (nome) => {
+  const m = composeDev.match(new RegExp(`^  ${nome}:\\n((?:(?:    .*|)\\n)*)`, 'm'));
+  assert.ok(m, `compose.dev.yaml sem o serviço ${nome}`);
+  return m[1];
+};
+
+test('compose de desenvolvimento sobe o PgBouncer de teste (modelo de produção, admin só no harness, porta só em 127.0.0.1)', () => {
+  const pgb = blocoDev('pgbouncer');
+  assert.match(pgb, /ports:\n\s+- "127\.0\.0\.1:6432:6432"/, 'porta do PgBouncer fora de 127.0.0.1:6432');
+  assert.doesNotMatch(composeDev, /^\s+- "(?!127\.0\.0\.1:)\d[^"]*"$/m, 'alguma porta publicada fora de 127.0.0.1');
+  assert.match(pgb, /\.\.\/\.\.\/infra\/rust\/pgbouncer\.ini:\/etc\/pgbouncer\/modelo-rust\.ini:ro/, 'modelo de produção não montado');
+  assert.match(pgb, /admin_users = phati_pgb_teste/, 'admin_users ausente no harness');
+  assert.doesNotMatch(fs.readFileSync(path.join(RUST, 'pgbouncer.ini'), 'utf8'), /admin_users/, 'admin_users vazou para o modelo de produção');
+  assert.match(pgb, /PHATI_BANCO_DESTINO: banco/);
+  assert.match(blocoDev('pgbouncer_auth'), /command: auth/, 'pgbouncer_auth precisa gravar o userlist');
+  assert.match(blocoDev('pgbouncer_auth'), /PHATI_BANCO_APP_USUARIO: phati_pgb_teste/);
+  assert.match(blocoDev('pgbouncer_papel'), /CREATE ROLE phati_pgb_teste LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD/, 'papel de login do PgBouncer ausente');
+  assert.match(pgb, /test", "-S", "\/tmp\/pgb\/pgb\/\.s\.PGSQL\.6432"/, 'healthcheck do PgBouncer ausente (como em produção)');
+  assert.doesNotMatch(composeDev, /image: phati-pgb-teste/, 'duas builds não podem dividir a mesma tag');
+  assert.match(composeDev, /up -d --wait banco pgbouncer/, 'cabeçalho sem o comando de subida local');
+  assert.match(composeDev, /export PHATI_TEST_PGBOUNCER_URL=/, 'cabeçalho sem a variável do PgBouncer');
+  assert.match(blocoDev('pgbouncer_papel'), /GRANT app TO phati_pgb_teste/, 'papel de login precisa ser membro de app');
+  assert.match(blocoDev('pgbouncer_papel'), /PHATI_BANCO_PGB_SENHA: \$\{PHATI_BANCO_PGB_SENHA:\?\}/, 'senha do papel sem vir do ambiente');
+  assert.doesNotMatch(composeDev, /PASSWORD '[^$]/, 'senha literal no compose de desenvolvimento');
+  assert.match(composeDev, /^volumes:\n  pgb_cfg:/m, 'volume pgb_cfg ausente');
+});
+
+test('runner de navegador exporta a senha que o compose de dev exige, sem depender da URL do PgBouncer', () => {
+  assert.match(runnerNavegador, /export PHATI_BANCO_PGB_SENHA="\$\(openssl rand -hex 16\)"/, 'compose exige PHATI_BANCO_PGB_SENHA (${:?}); sem ela o runner quebra');
+  assert.doesNotMatch(runnerNavegador, /PHATI_TEST_PGBOUNCER_URL/, 'o runner de navegador não consome a URL do PgBouncer');
+});
+
 test('serviço semente da homologação: one-shot por profile, fora do up, único com PHATI_AMBIENTE=homologacao, senha sem padrão', () => {
   assert.match(compose, /PHATI_SEED_SENHA: \$\{PHATI_SEED_SENHA-\}/, 'senha da semente precisa vir sem padrão');
   assert.doesNotMatch(compose, /PHATI_SEED_SENHA: \$\{PHATI_SEED_SENHA:-/, 'senha da semente não pode ter padrão');
