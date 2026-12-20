@@ -1,6 +1,16 @@
 # Harness de desenvolvimento/navegador da pilha Rust (spec 020 T4.0e): app Rust + banco PostGIS novo + seed,
 # com o código montado e binários de debug, portas no loopback para o Playwright. A pilha de produção fica em
 # `compose.yaml` (imagem, sem porta publicada no host). Este arquivo é usado só por `scripts/turbo/testes-navegador-rust.sh`.
+#
+# Uso local do banco e do PgBouncer de teste (teste pool_timeout do crate banco), sem o app. Todas as senhas são
+# geradas no ambiente; o compose exige as cinco variáveis mesmo subindo só banco e pgbouncer:
+#   export PHATI_BANCO_SUPER_SENHA="$(openssl rand -hex 16)" PHATI_BANCO_DONO_SENHA="$(openssl rand -hex 16)"
+#   export PHATI_BANCO_APP_SENHA="$(openssl rand -hex 16)" PHATI_BANCO_REPLICADOR_SENHA="$(openssl rand -hex 16)"
+#   export PHATI_BANCO_PGB_SENHA="$(openssl rand -hex 16)"
+#   docker compose -p phati020-rust -f infra/rust/compose.dev.yaml up -d --wait banco pgbouncer
+#   export PHATI_TEST_DATABASE_URL="postgres://postgres:${PHATI_BANCO_SUPER_SENHA}@127.0.0.1:55499/phati_teste"
+#   export PHATI_TEST_PGBOUNCER_URL="postgres://phati_pgb_teste:${PHATI_BANCO_PGB_SENHA}@127.0.0.1:6432/phati_teste"
+# Portas só em 127.0.0.1: banco 55499 e PgBouncer 6432. Para derrubar: docker compose -p phati020-rust -f infra/rust/compose.dev.yaml down --volumes
 services:
   banco:
     image: phati-banco_novo:latest
@@ -54,6 +64,68 @@ services:
         ON CONFLICT (id) DO UPDATE SET segredo = EXCLUDED.segredo"
     depends_on:
       migracao: {condition: service_completed_successfully}
+  # PgBouncer de teste (spec 020 T1.8), o mesmo modelo do CI: papel de login membro de app (o helper de teste
+  # crates/banco/tests/common.rs cria app NOLOGIN; o papeis.sql do banco de dev não), consola com admin_users só
+  # neste harness. A porta fica só em 127.0.0.1.
+  pgbouncer_papel:
+    image: phati-banco_novo:latest
+    environment:
+      PGPASSWORD: ${PHATI_BANCO_SUPER_SENHA:?}
+      PHATI_BANCO_PGB_SENHA: ${PHATI_BANCO_PGB_SENHA:?}
+    # Idempotente (repete em up, stop, up) e sem senha no SQL pelo shell: \getenv lê a variável no psql e :'senha' a escapa.
+    command:
+      - sh
+      - -c
+      - |
+        psql -h banco -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+        \getenv senha PHATI_BANCO_PGB_SENHA
+        SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'phati_pgb_teste') AS falta \gset
+        \if :falta
+        CREATE ROLE phati_pgb_teste LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+        \endif
+        ALTER ROLE phati_pgb_teste LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD :'senha';
+        GRANT app TO phati_pgb_teste;
+        SQL
+    depends_on:
+      banco: {condition: service_healthy}
+  pgbouncer_auth:
+    build: ../../servidor/pgbouncer
+    environment:
+      PGHOST: banco
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: ${PHATI_BANCO_SUPER_SENHA:?}
+      PHATI_BANCO_APP_USUARIO: phati_pgb_teste
+    command: auth
+    volumes:
+      - pgb_cfg:/cfg
+    depends_on:
+      pgbouncer_papel: {condition: service_completed_successfully}
+  pgbouncer:
+    build: ../../servidor/pgbouncer
+    # Modelo de produção (infra/rust/pgbouncer.ini) mais admin_users, só neste harness (cópia em /tmp do contêiner).
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        { cat /etc/pgbouncer/modelo-rust.ini; echo 'admin_users = phati_pgb_teste'; } > /tmp/modelo-dev.ini
+        && export PGB_MODELO=/tmp/modelo-dev.ini && exec /entrypoint.sh
+    environment:
+      PGB_INSTANCIA: pgb
+      PHATI_BANCO_NOME: phati_teste
+      PHATI_BANCO_DESTINO: banco
+    volumes:
+      - pgb_cfg:/cfg:ro
+      - ../../infra/rust/pgbouncer.ini:/etc/pgbouncer/modelo-rust.ini:ro
+    ports:
+      - "127.0.0.1:6432:6432"
+    depends_on:
+      pgbouncer_auth: {condition: service_completed_successfully}
+      banco: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "test", "-S", "/tmp/pgb/pgb/.s.PGSQL.6432"]
+      interval: 5s
+      retries: 10
   app:
     image: rust:1.100-bookworm
     working_dir: /workspace
@@ -73,3 +145,5 @@ services:
     ports: []
     depends_on:
       provisionar: {condition: service_completed_successfully}
+volumes:
+  pgb_cfg:

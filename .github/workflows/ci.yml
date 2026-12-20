@@ -510,13 +510,38 @@ jobs:
       - name: Papéis do banco (provisionamento privilegiado)
         run: |
           senha="$(openssl rand -hex 16)"
+          # A URL do PgBouncer descartável (T1.8) usa o papel de login phati_pgb_teste (abaixo); o mascaramento esconde a senha.
+          echo "::add-mask::$senha"
+          echo "PHATI_TEST_PGBOUNCER_URL=postgres://phati_pgb_teste:$senha@127.0.0.1:6432/phati" >> "$GITHUB_ENV"
           PHATI_BANCO_NOME=phati \
           PHATI_BANCO_DONO_USUARIO=dono PHATI_BANCO_DONO_SENHA="$senha" \
           PHATI_BANCO_APP_USUARIO=app PHATI_BANCO_APP_SENHA="$senha" \
           PHATI_BANCO_REPLICADOR_SENHA="" \
             psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -f servidor/banco/papeis.sql
+          # Papel de login do PgBouncer de teste: membro de app (o helper de teste deixa app NOLOGIN), sem BYPASSRLS.
+          psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -v senha="$senha" -f - <<'SQL'
+          CREATE ROLE phati_pgb_teste LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD :'senha';
+          GRANT app TO phati_pgb_teste;
+          SQL
           psql -h 127.0.0.1 -p 5432 -U postgres -d phati -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS postgis; CREATE EXTENSION IF NOT EXISTS pgcrypto;"
           psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE phati OWNER TO dono"
+      # PgBouncer descartável (spec 020 T1.8): a imagem de servidor/pgbouncer (postgres:18 + pgbouncer 1.26.1 fixados) e o
+      # modelo de infra/rust/pgbouncer.ini (pool_mode=transaction), na frente do service postgis. Só o teste pool_timeout
+      # usa; a URL vai ao ambiente por GITHUB_ENV (passo anterior). Falha aqui reprova o job, com o log do contêiner.
+      - name: PgBouncer descartável (imagem e modelo de infra/rust)
+        run: |
+          docker build -t phati-pgb-teste servidor/pgbouncer
+          docker run --rm --network host -e PGHOST=127.0.0.1 -e PGPORT=5432 -e PGUSER=postgres -e PHATI_BANCO_APP_USUARIO=phati_pgb_teste -v pgb_cfg_teste:/cfg phati-pgb-teste auth
+          # Modelo de teste = infra/rust/pgbouncer.ini mais admin_users=phati_pgb_teste (consola do PgBouncer, prova do pooler no
+          # teste pool_timeout). A cópia fica fora do repositório; o modelo de produção não ganha admin.
+          cp infra/rust/pgbouncer.ini "$RUNNER_TEMP/pgbouncer-teste.ini"
+          echo "admin_users = phati_pgb_teste" >> "$RUNNER_TEMP/pgbouncer-teste.ini"
+          docker run -d --name phati-pgb-teste --network host -e PGB_INSTANCIA=pgb -e PGB_MODELO=/etc/pgbouncer/modelo-rust.ini -e PHATI_BANCO_NOME=phati -e PHATI_BANCO_DESTINO=127.0.0.1 -v pgb_cfg_teste:/cfg:ro -v "$RUNNER_TEMP/pgbouncer-teste.ini:/etc/pgbouncer/modelo-rust.ini:ro" phati-pgb-teste
+          for _ in $(seq 30); do (exec 3<>/dev/tcp/127.0.0.1/6432) 2>/dev/null && break; sleep 1; done
+          if ! (exec 3<>/dev/tcp/127.0.0.1/6432) 2>/dev/null; then
+            docker logs phati-pgb-teste
+            exit 1
+          fi
       # A mesma migração de dono que o `migracao` do compose roda antes do app; aqui usa as variáveis PHATI_BANCO_*
       # do ambiente de deploy/teste (sem inventar URL só do crate) e roda antes dos testes que sobem o servidor.
       - name: Migração do banco (banco migrar)

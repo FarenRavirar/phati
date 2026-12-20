@@ -408,3 +408,51 @@ test('ci: a checagem de permissões acusa passo sem GH_TOKEN e job testes sem ac
   assert.notEqual(semActions, TEXTO, 'mutação não aplicou');
   assert.ok(problemasPermissoesCI(semActions).includes('job testes sem actions: read'));
 });
+
+// Bloco de prontidão do PgBouncer de teste (spec 020 T1.8): roda o trecho real do ci.yml com stubs de docker e sleep.
+// A porta 6432 é trocada por uma porta livre (teste paralelo não briga por ela); o resto do trecho é o do workflow.
+test('ci: prontidão do PgBouncer reprova com docker logs quando a porta segue fechada e passa quando abre (controle)', async () => {
+  const net = require('node:net');
+  // Ancora no laço cuja linha seguinte testa /dev/tcp/127.0.0.1/6432 (o primeiro `seq 30` do job é outro laço, do app).
+  const linhas = TEXTO.split('\n');
+  const alvo = linhas.findIndex((l) => l.includes('/dev/tcp/127.0.0.1/6432'));
+  assert.notEqual(alvo, -1, 'linha de prontidão da porta 6432 ausente no ci.yml');
+  const indice = linhas.slice(0, alvo + 1).findLastIndex((l) => /^ +for _ in \$\(seq 30\);/.test(l));
+  assert.notEqual(indice, -1, 'laço de prontidão ausente antes da porta 6432');
+  const recuo = linhas[indice].match(/^ +/)[0].length;
+  const fim = linhas.findIndex((l, i) => i > alvo && l === ' '.repeat(recuo) + 'fi');
+  assert.notEqual(fim, -1, 'fi do laço de prontidão ausente');
+  const trecho = linhas.slice(indice, fim + 1).map((l) => l.slice(recuo)).join('\n');
+  // Afirmado ANTES de executar: o trecho só pode testar a porta, sem curl, psql nem docker inspect.
+  assert.doesNotMatch(trecho, /\bcurl\b|\bpsql\b|docker inspect/, 'trecho extraído tem comando que não é de prontidão');
+  assert.match(trecho, /127\.0\.0\.1\/6432/, 'trecho sem a porta 6432');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pgb-prontidao-'));
+  const log = path.join(dir, 'chamadas.log');
+  try {
+    fs.writeFileSync(path.join(dir, 'docker'), '#!/bin/sh\necho "$*" >> "$LOG_STUB"\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const rodar = (porta) =>
+      spawnSync('bash', ['-c', trecho.replaceAll('127.0.0.1/6432', `127.0.0.1/${porta}`)], {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, LOG_STUB: log },
+      });
+    const escutar = (servidor) => new Promise((resolve) => servidor.listen(0, '127.0.0.1', () => resolve(servidor.address().port)));
+    const livre = net.createServer();
+    const portaFechada = await escutar(livre);
+    await new Promise((resolve) => livre.close(resolve));
+
+    const fechada = rodar(portaFechada);
+    assert.equal(fechada.status, 1, fechada.stderr);
+    assert.match(fs.readFileSync(log, 'utf8'), /^logs phati-pgb-teste$/m, 'docker logs phati-pgb-teste não foi chamado');
+
+    fs.rmSync(log, { force: true });
+    const aberta = net.createServer();
+    const portaAberta = await escutar(aberta);
+    const controle = rodar(portaAberta);
+    await new Promise((resolve) => aberta.close(resolve));
+    assert.equal(controle.status, 0, controle.stderr);
+    assert.equal(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '', '', 'porta aberta não pode acionar docker logs');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
