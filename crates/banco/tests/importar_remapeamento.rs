@@ -1,5 +1,6 @@
 // Spec 020 T5.13 (R33): o importador remapeia as referências do detalhe de auditoria (`de`/`para` de
-// titularidade, `tema_id` de tipo de estudo), recusa destino não vazio e deixa nulo o município ausente na origem.
+// titularidade, `tema_id` de tipo de estudo), recusa destino não vazio, grava o município (vazio vira nulo),
+// reconstrói o caminho da sub-área com os ids do destino e converte a categoria da concessão em texto.
 // Dados sintéticos; origem e destino são bancos descartáveis (common::par_importacao).
 mod common;
 
@@ -7,12 +8,19 @@ use banco::{ErroBanco, importar};
 use serde_json::Value;
 use sqlx::PgPool;
 
+async fn id_destino(destino: &PgPool, tabela: &str, fonte_id: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT destino_id FROM app.importacao_origem WHERE fonte_tabela = $1 AND fonte_id = $2",
+    )
+    .bind(tabela)
+    .bind(fonte_id)
+    .fetch_one(destino)
+    .await
+    .unwrap()
+}
+
 async fn id_destino_pessoa(destino: &PgPool, fonte_id: &str) -> i64 {
-    sqlx::query_scalar("SELECT destino_id FROM app.importacao_origem WHERE fonte_tabela = 'pessoa' AND fonte_id = $1")
-        .bind(fonte_id)
-        .fetch_one(destino)
-        .await
-        .unwrap()
+    id_destino(destino, "pessoa", fonte_id).await
 }
 
 async fn detalhe_da_acao(destino: &PgPool, acao: &str) -> Value {
@@ -57,7 +65,7 @@ async fn titularidade_remapeia_de_e_para_para_ids_de_pessoa_do_destino() {
         &par.destino,
         &par.chave_origem(),
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("importação com titularidade");
@@ -98,7 +106,7 @@ async fn titularidade_com_pessoa_sem_destino_conta_e_remove_a_referencia() {
         &par.destino,
         &par.chave_origem(),
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("importação com referência perdida");
@@ -132,7 +140,7 @@ async fn referencia_nula_no_detalhe_nao_conta_como_perdida() {
         &par.destino,
         &par.chave_origem(),
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("importação com referência nula");
@@ -165,7 +173,7 @@ async fn tipo_de_estudo_remapeia_tema_id_para_o_tema_importado() {
         &par.destino,
         &par.chave_origem(),
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("importação com tipo de estudo");
@@ -191,7 +199,7 @@ async fn destino_com_linha_sem_origem_recusa_antes_de_gravar() {
         &par.destino,
         &par.chave_origem(),
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .unwrap_err();
@@ -216,7 +224,7 @@ async fn reexecucao_sobre_o_proprio_destino_passa() {
         &par.destino,
         &par.chave_origem(),
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("primeira importação");
@@ -225,7 +233,7 @@ async fn reexecucao_sobre_o_proprio_destino_passa() {
         &par.destino,
         &par.chave_origem(),
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("reexecução sem erro");
@@ -233,30 +241,124 @@ async fn reexecucao_sobre_o_proprio_destino_passa() {
 }
 
 #[tokio::test]
-async fn fazenda_sem_municipio_na_origem_fica_nula_no_destino() {
-    // Medido no Django (2026-12-20, information_schema): a tabela `fazenda` não tem coluna `municipio`, então o
-    // importador não a copia e o destino fica nulo (ausente é nulo, não texto vazio). Sem coluna na origem, não há
-    // conversão a testar.
+async fn municipio_da_origem_vai_ao_destino_e_vazio_vira_nulo() {
+    // Feliz: fazenda 1 tem município na origem e segue como está. Infeliz: fazenda 2 tem '' na origem (o Django usa
+    // default vazio) e vai nula ao destino (ausente é nulo, não texto vazio).
     let par = common::par_importacao("municipio").await;
     importar(
         &par.origem,
         &par.destino,
         &par.chave_origem(),
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("importação do fixture");
-    let nulos: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM app.fazenda WHERE municipio IS NULL AND nome IN ('Fazenda Sintetica Um', 'Fazenda Sintetica Dois')",
+    let um: Option<String> =
+        sqlx::query_scalar("SELECT municipio FROM app.fazenda WHERE nome = 'Fazenda Sintetica Um'")
+            .fetch_one(&par.destino)
+            .await
+            .unwrap();
+    let dois: Option<String> = sqlx::query_scalar(
+        "SELECT municipio FROM app.fazenda WHERE nome = 'Fazenda Sintetica Dois'",
     )
     .fetch_one(&par.destino)
     .await
     .unwrap();
+    assert_eq!(um.as_deref(), Some("Cidade Sintetica"));
     assert_eq!(
-        nulos, 2,
-        "município não copiado deveria ficar nulo nas duas fazendas"
+        dois, None,
+        "município vazio na origem deveria ser nulo no destino"
     );
+    par.limpar().await;
+}
+
+#[tokio::test]
+async fn caminho_da_sub_area_usa_os_ids_do_destino() {
+    // Os ids da origem (101, 102) não existem como ids do destino (sequência avançada): o caminho do filho
+    // tem de citar o id do pai no destino, no formato do gatilho do Django (`/` na raiz, `/<pai>/` no filho).
+    let par = common::par_importacao("caminho_sub_area").await;
+    importar(
+        &par.origem,
+        &par.destino,
+        &par.chave_origem(),
+        &common::chave_teste(),
+        &common::segredo_teste(),
+    )
+    .await
+    .expect("importação com sub-áreas");
+    let raiz = id_destino(&par.destino, "sub_area", "101").await;
+    let filho = id_destino(&par.destino, "sub_area", "102").await;
+    assert_ne!(raiz, 101, "id do destino tem de diferir do id da origem");
+    assert_ne!(filho, 102, "id do destino tem de diferir do id da origem");
+    let caminho_raiz: String = sqlx::query_scalar("SELECT caminho FROM app.sub_area WHERE id = $1")
+        .bind(raiz)
+        .fetch_one(&par.destino)
+        .await
+        .unwrap();
+    let caminho_filho: String =
+        sqlx::query_scalar("SELECT caminho FROM app.sub_area WHERE id = $1")
+            .bind(filho)
+            .fetch_one(&par.destino)
+            .await
+            .unwrap();
+    assert_eq!(caminho_raiz, "/");
+    assert_eq!(caminho_filho, format!("/{raiz}/"));
+    par.limpar().await;
+}
+
+#[tokio::test]
+async fn concessao_categoria_grava_a_chave_da_categoria_no_destino() {
+    // Feliz: categoria_id 1 (categoria_dado 'geral') vira o texto 'geral' em concessao_categoria do destino.
+    let par = common::par_importacao("concessao_categoria").await;
+    importar(
+        &par.origem,
+        &par.destino,
+        &par.chave_origem(),
+        &common::chave_teste(),
+        &common::segredo_teste(),
+    )
+    .await
+    .expect("importação com categoria de concessão");
+    let concessao = id_destino(&par.destino, "concessao", "1").await;
+    let categorias: Vec<String> =
+        sqlx::query_scalar("SELECT categoria FROM app.concessao_categoria WHERE concessao_id = $1")
+            .bind(concessao)
+            .fetch_all(&par.destino)
+            .await
+            .unwrap();
+    assert_eq!(categorias, vec!["geral".to_owned()]);
+    par.limpar().await;
+}
+
+#[tokio::test]
+async fn concessao_categoria_sem_categoria_importada_recusa_sem_gravar() {
+    // Infeliz: categoria_id 999 não existe na origem: a importação recusa e nada fica gravado.
+    let par = common::par_importacao("concessao_categoria_sem_destino").await;
+    sqlx::query(
+        "INSERT INTO concessao_categoria (id, concessao_id, categoria_id) VALUES (2, 1, 999)",
+    )
+    .execute(&par.origem)
+    .await
+    .unwrap();
+    let erro = importar(
+        &par.origem,
+        &par.destino,
+        &par.chave_origem(),
+        &common::chave_teste(),
+        &common::segredo_teste(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&erro, ErroBanco::ReferenciaSemDestino(tabela) if tabela == "categoria_dado"),
+        "erro: {erro}"
+    );
+    let gravadas: i64 = sqlx::query_scalar("SELECT count(*) FROM app.importacao_origem")
+        .fetch_one(&par.destino)
+        .await
+        .unwrap();
+    assert_eq!(gravadas, 0, "recusa não pode deixar linha gravada");
     par.limpar().await;
 }
 
@@ -281,7 +383,7 @@ async fn alvo_de_tipo_sem_tabela_mapeada_conta_como_perdido() {
         &par.destino,
         &par.chave_origem(),
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("importação com alvo sem mapa");
@@ -296,5 +398,51 @@ async fn alvo_de_tipo_sem_tabela_mapeada_conta_como_perdido() {
         relatorio.referencias_sem_destino, 1,
         "o alvo perdido precisa ser contado"
     );
+    par.limpar().await;
+}
+
+#[tokio::test]
+async fn concessao_categoria_sem_chave_grava_texto_por_id_como_o_django() {
+    // Feliz (Django): Geral com chave nula e categoria criada pelo Administrador sem chave. A importação não aborta,
+    // e cada uma grava `id:<id do destino>`, textos distintos.
+    let par = common::par_importacao("concessao_categoria_sem_chave").await;
+    sqlx::query("UPDATE categoria_dado SET chave = NULL WHERE id = 1")
+        .execute(&par.origem)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO categoria_dado (id, nome, empresa_id, chave) VALUES (2, 'Criada pelo Administrador', 1, NULL)",
+    )
+    .execute(&par.origem)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO concessao_categoria (id, concessao_id, categoria_id) VALUES (2, 1, 2)",
+    )
+    .execute(&par.origem)
+    .await
+    .unwrap();
+    importar(
+        &par.origem,
+        &par.destino,
+        &par.chave_origem(),
+        &common::chave_teste(),
+        &common::segredo_teste(),
+    )
+    .await
+    .expect("importação com categoria sem chave");
+    let concessao = id_destino(&par.destino, "concessao", "1").await;
+    let textos: Vec<String> = sqlx::query_scalar(
+        "SELECT categoria FROM app.concessao_categoria WHERE concessao_id = $1 ORDER BY categoria",
+    )
+    .bind(concessao)
+    .fetch_all(&par.destino)
+    .await
+    .unwrap();
+    let geral = id_destino(&par.destino, "categoria_dado", "1").await;
+    let criada = id_destino(&par.destino, "categoria_dado", "2").await;
+    let mut esperado = vec![format!("id:{geral}"), format!("id:{criada}")];
+    esperado.sort();
+    assert_eq!(textos, esperado);
     par.limpar().await;
 }

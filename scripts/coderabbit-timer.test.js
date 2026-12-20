@@ -25,5 +25,5 @@ test('instalador grava a raiz calculada e chama systemctl falso no XDG temporár
   assert.match(service, new RegExp(`${raiz.replace(/[.*+?^${}()|[\\]\\]/g, '\\\\$&')}/scripts/coderabbit-revisao\\.js --varrer`));
   assert.doesNotMatch(service, /%h\/phati-dev/);
   assert.match(fs.readFileSync(log, 'utf8'), /--user daemon-reload/);
-  assert.match(fs.readFileSync(log, 'utf8'), /--user enable --now phati-coderabbit-revisao\.timer/);
+  assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /enable/);
 });

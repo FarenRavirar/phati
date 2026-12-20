@@ -326,7 +326,14 @@ CREATE TABLE app.documento (
     FOREIGN KEY (empresa_id, fazenda_id) REFERENCES app.fazenda(empresa_id, id),
     FOREIGN KEY (estudo_id, empresa_id, fazenda_id) REFERENCES app.estudo(id, empresa_id, fazenda_id),
     FOREIGN KEY (categoria_documento_id, empresa_id) REFERENCES app.categoria_documento(id, empresa_id),
-    UNIQUE (empresa_id, id)
+    UNIQUE (empresa_id, id),
+    -- Espelho dos CHECKs do Django (servidor/catalogo/migrations/0007): documento_link_coerente e documento_link_host.
+    CONSTRAINT documento_link_coerente CHECK (
+        (origem = 'link_drive' AND tamanho_bytes IS NULL
+            AND (left(link_url, 8) = 'https://' OR (estado = 'eliminado' AND link_url = '')))
+        OR (link_url = '' AND origem = 'arquivo')),
+    CONSTRAINT documento_link_host CHECK (
+        link_url = '' OR link_url ~ '^https://(docs\.google\.com|drive\.google\.com|forms\.gle)([/?#]|$)')
 );
 
 -- Envio em prévia (Django `catalogo_envio_camada`): metadado e caminho de referência do arquivo temporário.
@@ -443,7 +450,8 @@ REVOKE ALL ON app.convite, app.pedido_redefinicao, app.uso_acao, app.tema, app.e
 -- Pessoa: o app só lê as colunas do login (falhas e bloqueio incluídos). Nome, e-mail, flag de plataforma e
 -- CPF legado ficam sem GRANT; a flag de plataforma é lida por `app.administrador_de_plataforma`.
 REVOKE SELECT ON app.pessoa FROM app;
-GRANT SELECT (id, cpf_busca, senha_hash, ativo, falhas_login, bloqueado_ate) ON app.pessoa TO app;
+-- `deve_trocar_senha`: o login Rust não tem tela de troca; quem deve trocar é recusado (falha fechada, login.rs).
+GRANT SELECT (id, cpf_busca, senha_hash, ativo, falhas_login, bloqueado_ate, deve_trocar_senha) ON app.pessoa TO app;
 
 -- Administrador de plataforma (Django `pode`: `pessoa.administrador_plataforma` passa todo catálogo, sem vínculo;
 -- `servidor/permissao/pode.py:197`). Mesmo mecanismo de RLS: a cláusula entra em `app.autorizado` (única regra de
@@ -458,7 +466,10 @@ RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, app, pg_temp
 AS $$
-    SELECT EXISTS (
+    -- Fazenda do alvo tem de ser da empresa do alvo: sem isso, o ramo de plataforma aceitava fazenda de outra empresa.
+    SELECT (alvo_fazenda IS NULL OR EXISTS (
+        SELECT 1 FROM app.fazenda f WHERE f.id = alvo_fazenda AND f.empresa_id = alvo_empresa
+    )) AND (EXISTS (
         SELECT 1
         FROM app.concessao c
         JOIN app.cargo ca ON ca.id = c.cargo_id
@@ -508,7 +519,7 @@ AS $$
           AND pe.administrador_plataforma
           AND pe.ativo
           AND EXISTS (SELECT 1 FROM app.permissao pm WHERE pm.chave = acao)
-    )
+    ))
 $$;
 ALTER FUNCTION app.autorizado(bigint,bigint,bigint,text,text,integer) OWNER TO phati_migracao;
 

@@ -9,7 +9,7 @@ use banco::{ChaveCpf, ErroBanco, Relatorio, importar};
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgPool};
 
-const ESPERADO: [(&str, i64); 24] = [
+const ESPERADO: [(&str, i64); 25] = [
     ("pessoa", 2),
     ("empresa", 2),
     ("categoria_dado", 1),
@@ -20,6 +20,7 @@ const ESPERADO: [(&str, i64); 24] = [
     ("permissao", 2),
     ("cargo_permissao", 3),
     ("concessao", 2),
+    ("concessao_categoria", 1),
     ("convite", 1),
     ("pedido_redefinicao", 1),
     ("uso_acao", 1),
@@ -45,7 +46,7 @@ async fn importar_com(
         &par.destino,
         chave_origem,
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
 }
@@ -240,8 +241,9 @@ async fn cifra_com_chave_errada_recusa_sem_gravar() {
 #[tokio::test]
 async fn cpf_invalido_na_origem_recusa_sem_gravar() {
     let par = common::par_importacao("cpf_invalido").await;
+    // Token da chave de origem derivada (common::cifra_origem) de um CPF com dígito verificador inválido: decifra, mas não é CPF.
     sqlx::query("UPDATE pessoa SET cpf_cifrado = $1 WHERE id = 2")
-        .bind("gAAAAABrJ_JtDNyx4IhwfGN77rIAmh6_7Lv_-bFTHLd9Sk-Rib1lrZ7L4-SIKlF_RJgawNsr1QDm1BEifHQD5zOUflyXzmDmmQ==")
+        .bind(common::cifra_origem("12345678900"))
         .execute(&par.origem)
         .await
         .unwrap();

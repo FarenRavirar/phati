@@ -112,7 +112,7 @@ fn binario_seed_recusa_pghostaddr_remoto() {
             "postgres://u@127.0.0.1:1/phati_teste",
         )
         .env("PGHOSTADDR", "10.0.0.5")
-        .env("PHATI_CHAVE_CPF", common::CHAVE_CPF_TESTE)
+        .env("PHATI_CHAVE_CPF", common::chave_cpf_teste())
         .output()
         .unwrap();
     assert!(!saida.status.success());
@@ -130,7 +130,7 @@ fn binario_seed_aceita_pghostaddr_local() {
             "postgres://u@127.0.0.1:1/phati_teste",
         )
         .env("PGHOSTADDR", "127.0.0.1")
-        .env("PHATI_CHAVE_CPF", common::CHAVE_CPF_TESTE)
+        .env("PHATI_CHAVE_CPF", common::chave_cpf_teste())
         .output()
         .unwrap();
     assert!(!saida.status.success());
@@ -153,7 +153,7 @@ fn executar_binario(url: &str) -> (std::process::Output, std::process::Output) {
             .env("PHATI_AMBIENTE", "teste")
             .env("PHATI_DADOS", "sinteticos")
             .env("PHATI_TEST_DATABASE_URL", url)
-            .env("PHATI_CHAVE_CPF", common::CHAVE_CPF_TESTE)
+            .env("PHATI_CHAVE_CPF", common::chave_cpf_teste())
             .output()
             .unwrap()
     };

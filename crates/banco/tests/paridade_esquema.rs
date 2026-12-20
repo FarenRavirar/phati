@@ -574,6 +574,7 @@ async fn papel_app_le_so_colunas_do_login_em_pessoa() {
         "ativo",
         "falhas_login",
         "bloqueado_ate",
+        "deve_trocar_senha",
     ] {
         let mut conn = pool.acquire().await.unwrap();
         sqlx::query("SET ROLE app")

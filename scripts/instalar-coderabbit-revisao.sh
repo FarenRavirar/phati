@@ -8,4 +8,5 @@ install -m 0644 "$raiz/scripts/systemd/phati-coderabbit-revisao.timer" "$destino
 sed "s#__PHATI_ROOT__#$raiz#g" "$raiz/scripts/systemd/phati-coderabbit-revisao.service" > "$destino/phati-coderabbit-revisao.service"
 chmod 0644 "$destino/phati-coderabbit-revisao.service"
 systemctl --user daemon-reload
-systemctl --user enable --now phati-coderabbit-revisao.timer
+# Timer desligado por decisão do mantenedor (2026-12-20): o instalador não o liga.
+echo "Unidades gravadas; timer não ligado. Ligar só a pedido: systemctl --user enable --now phati-coderabbit-revisao.timer"

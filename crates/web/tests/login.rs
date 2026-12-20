@@ -320,3 +320,44 @@ fn conversao_recusa_hash_que_nao_e_argon2id_do_django() {
     assert!(banco::hash_django_para_rust("argon2$argon2id$lixo").is_err());
     assert!(banco::hash_django_para_rust("pbkdf2_sha256$1000$sal$hash").is_err());
 }
+
+// Senha temporária (Django `deve_trocar_senha`): o login Rust não tem tela de troca, então recusa com a resposta
+// genérica mesmo com a senha certa (falha fechada). Sem a flag, a mesma senha entra: o caso feliz do controle.
+#[tokio::test]
+async fn deve_trocar_senha_recusa_mesmo_com_senha_certa() {
+    let (pool, base, nome) = common::banco_isolado().await;
+    let convertido = banco::hash_django_para_rust(&hash_django_sintetico(SENHA_IMPORTADA)).unwrap();
+    inserir_pessoa_com_hash(&pool, 8, &convertido).await;
+    sqlx::query("UPDATE app.pessoa SET deve_trocar_senha = true, senha_temporaria_ate = now() + interval '1 day' WHERE id = 8")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        autenticar(
+            &pool,
+            &common::chave_teste(),
+            "111.444.777-35",
+            SENHA_IMPORTADA
+        )
+        .await
+        .unwrap(),
+        ResultadoLogin::CredenciaisInvalidas
+    );
+    sqlx::query("UPDATE app.pessoa SET deve_trocar_senha = false WHERE id = 8")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        autenticar(
+            &pool,
+            &common::chave_teste(),
+            "111.444.777-35",
+            SENHA_IMPORTADA
+        )
+        .await
+        .unwrap(),
+        ResultadoLogin::Sucesso { pessoa_id: 8 }
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

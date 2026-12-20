@@ -89,15 +89,22 @@ async fn concessao_de_empresa_inteira_alcança_todas_as_fazendas_da_empresa() {
     conceder_empresa_inteira(&pool, pessoa, 10).await;
     // Caminho feliz: o escopo é exatamente as fazendas da empresa 10 (fixture, extra e as de outros testes do banco
     // compartilhado). A referência vem do dono da conexão, sem RLS.
+    // Banco compartilhado: outros testes podem criar fazendas da empresa 10 em paralelo. Por isso a referência é
+    // cercada: as fazendas lidas antes e depois da consulta de escopo delimitam o que deveria estar visível.
+    let antes = fazendas_da_empresa(&pool, 10).await;
     let visiveis = fazendas_visiveis(&pool, pessoa, 10).await;
-    let todas = fazendas_da_empresa(&pool, 10).await;
+    let depois = fazendas_da_empresa(&pool, 10).await;
     assert!(
         visiveis.contains(&20) && visiveis.contains(&extra),
         "visíveis: {visiveis:?}"
     );
-    assert_eq!(
-        visiveis, todas,
-        "empresa inteira deveria cobrir exatamente as fazendas da empresa"
+    assert!(
+        antes.iter().all(|f| visiveis.contains(f)),
+        "toda fazenda da empresa já existente antes da consulta deveria estar visível: {antes:?} vs {visiveis:?}"
+    );
+    assert!(
+        visiveis.iter().all(|f| depois.contains(f)),
+        "nenhuma fazenda visível pode ser de outra empresa: {visiveis:?} vs {depois:?}"
     );
     // A autorização da fazenda extra passa pela mesma função que a RLS usa.
     let segredo = common::segredo(&pool).await;

@@ -33,7 +33,7 @@ async fn sem_contexto_de_plataforma_grava_zero() {
             &par.destino,
             &par.chave_origem(),
             &common::chave_teste(),
-            &common::SEGREDO_RLS_TESTE,
+            &common::segredo_teste(),
             plataforma,
         )
         .await
@@ -61,12 +61,12 @@ async fn pessoa_comum_ve_so_a_propria_empresa_depois_da_importacao() {
         &par.destino,
         &par.chave_origem(),
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("importação do fixture");
     let dois = id_pessoa(&par.destino, common::CPF_SINTETICO_DOIS).await;
-    let escopo = escopo_da_pessoa(&par.destino, dois, &common::SEGREDO_RLS_TESTE)
+    let escopo = escopo_da_pessoa(&par.destino, dois, &common::segredo_teste())
         .await
         .expect("escopo da pessoa comum");
     let mut tx = transacao_com_contexto(
@@ -76,7 +76,7 @@ async fn pessoa_comum_ve_so_a_propria_empresa_depois_da_importacao() {
         &escopo.empresas,
         &escopo.empresas_de_fazendas,
         &escopo.fazendas,
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("contexto da pessoa comum");
@@ -100,7 +100,7 @@ async fn administrador_de_plataforma_ve_todas_as_empresas_importadas() {
         &par.destino,
         &par.chave_origem(),
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("importação do fixture");
@@ -112,7 +112,7 @@ async fn administrador_de_plataforma_ve_todas_as_empresas_importadas() {
         "",
         "",
         "",
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("contexto de plataforma assinado");
@@ -136,7 +136,7 @@ async fn papel_app_sem_contexto_ve_zero_empresas() {
         &par.destino,
         &par.chave_origem(),
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("importação do fixture");

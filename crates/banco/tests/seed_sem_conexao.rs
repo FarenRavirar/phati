@@ -1,6 +1,6 @@
-use banco::ErroBanco;
+mod common;
 
-const CHAVE_CPF_TESTE: &str = "Y2hhdmUtZGUtdGVzdGUtY2ktMzItYnl0ZXMtLS0tLS0=";
+use banco::ErroBanco;
 
 // Porta 1 fechada: se a trava deixasse passar, a tentativa de conexão falharia com erro de conexão,
 // não com AmbienteSinteticoAusente. Assim o teste prova que nada é conectado nem migrado.
@@ -18,7 +18,7 @@ async fn seed_com_ambiente_ou_dados_errados_recusa_sem_conectar() {
             ambiente,
             dados,
             Some(URL_INALCANCAVEL),
-            Some(CHAVE_CPF_TESTE),
+            Some(&common::chave_cpf_teste()),
         )
         .await;
         assert!(
@@ -35,7 +35,7 @@ async fn seed_com_ambiente_certo_tenta_conectar() {
         Some("teste"),
         Some("sinteticos"),
         Some(URL_INALCANCAVEL),
-        Some(CHAVE_CPF_TESTE),
+        Some(&common::chave_cpf_teste()),
     )
     .await;
     assert!(

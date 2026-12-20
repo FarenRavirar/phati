@@ -12,7 +12,9 @@ async fn violacao_real_vira_sqlstate_tabela_e_restricao_sem_valor() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    let erro = sqlx::query("INSERT INTO app.pessoa (cpf, cpf_busca, senha_hash) VALUES ('valor-sintetico-do-cpf', $1, 'hash')")
+    // Id explícito e fora da faixa da sequência: a fixture grava ids fixos sem avançar a sequência, então o
+    // INSERT sem id podia colidir na chave primária (pessoa_pkey) antes da restrição de cpf_busca.
+    let erro = sqlx::query("INSERT INTO app.pessoa (id, cpf, cpf_busca, senha_hash) VALUES (900001, 'valor-sintetico-do-cpf', $1, 'hash')")
         .bind(&cpf_busca)
         .execute(&pool)
         .await
@@ -35,13 +37,14 @@ async fn violacao_real_vira_sqlstate_tabela_e_restricao_sem_valor() {
 }
 
 // Erro de migração que carrega erro do banco: o resumo sai como o de `Sqlx`, sem DETAIL (Debug do MigrateError o traria).
-async fn violacao_de_cpf_busca(pool: &sqlx::PgPool) -> sqlx::Error {
+async fn violacao_de_cpf_busca(pool: &sqlx::PgPool, id: i64) -> sqlx::Error {
     let cpf_busca: String = sqlx::query_scalar("SELECT cpf_busca FROM app.pessoa WHERE id = 30")
         .fetch_one(pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO app.pessoa (cpf, cpf_busca, senha_hash) VALUES ('valor-sintetico-da-migracao', $1, 'hash')")
+    sqlx::query("INSERT INTO app.pessoa (id, cpf, cpf_busca, senha_hash) VALUES ($2, 'valor-sintetico-da-migracao', $1, 'hash')")
         .bind(&cpf_busca)
+        .bind(id)
         .execute(pool)
         .await
         .unwrap_err()
@@ -50,7 +53,7 @@ async fn violacao_de_cpf_busca(pool: &sqlx::PgPool) -> sqlx::Error {
 #[tokio::test]
 async fn erro_de_migracao_com_banco_sai_sem_detail() {
     let pool = common::banco().await;
-    let erro = violacao_de_cpf_busca(&pool).await;
+    let erro = violacao_de_cpf_busca(&pool, 900002).await;
     let resumo = resumo_seguro(&ErroBanco::Migracao(sqlx::migrate::MigrateError::Execute(
         erro,
     )));
@@ -65,7 +68,7 @@ async fn erro_de_migracao_com_banco_sai_sem_detail() {
 #[tokio::test]
 async fn erro_de_migracao_em_arquivo_sai_sem_detail() {
     let pool = common::banco().await;
-    let erro = violacao_de_cpf_busca(&pool).await;
+    let erro = violacao_de_cpf_busca(&pool, 900003).await;
     let resumo = resumo_seguro(&ErroBanco::Migracao(
         sqlx::migrate::MigrateError::ExecuteMigration(erro, 3),
     ));
@@ -89,4 +92,18 @@ fn erro_do_banco_sem_codigo_usa_o_display() {
     let resumo = resumo_seguro(&ErroBanco::Sqlx(sqlx::Error::RowNotFound));
     assert!(!resumo.contains("sqlstate="), "resumo: {resumo}");
     assert!(resumo.contains("no rows"), "resumo: {resumo}");
+}
+
+#[test]
+fn acao_desconhecida_de_auditoria_nao_imprime_o_valor_bruto() {
+    // Infeliz: a ação vem da origem (dado); o resumo sai com o nome da variante, sem o valor.
+    let erro = ErroBanco::Auditoria(dominio::auditoria::ErroAuditoria::AcaoDesconhecida(
+        "valor-sintetico-da-acao".to_owned(),
+    ));
+    let resumo = resumo_seguro(&erro);
+    assert_eq!(resumo, "Auditoria(AcaoDesconhecida)");
+    assert!(
+        !resumo.contains("valor-sintetico-da-acao"),
+        "resumo: {resumo}"
+    );
 }

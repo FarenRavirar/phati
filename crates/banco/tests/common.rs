@@ -1,10 +1,22 @@
 #![allow(dead_code)]
 
 use banco::{ChaveCpf, migrar};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, PgPool, Row};
+use std::str::FromStr;
 
-pub const CHAVE_CPF_TESTE: &str = "Y2hhdmUtZGUtdGVzdGUtY2ktMzItYnl0ZXMtLS0tLS0=";
+// Chaves de teste derivadas em tempo de execução (SHA-256 de um rótulo): nenhum literal de chave no código.
+// Chave de teste de 32 bytes no base64url canônico, derivada do rótulo (mesma entrada, mesma chave).
+pub fn chave_derivada(rotulo: &str) -> String {
+    URL_SAFE.encode(Sha256::digest(rotulo.as_bytes()))
+}
+
+pub fn chave_cpf_teste() -> String {
+    chave_derivada("chave-cpf-destino-teste")
+}
 
 // Cobertura do subprocesso instrumentado: `env_clear` não pode apagar o perfil do cargo-llvm-cov.
 pub fn preservar_perfil(comando: &mut tokio::process::Command) {
@@ -18,7 +30,7 @@ pub fn preservar_perfil_std(comando: &mut std::process::Command) {
 }
 
 pub fn chave_teste() -> ChaveCpf {
-    ChaveCpf::de_texto(CHAVE_CPF_TESTE).expect("chave de teste canônica")
+    ChaveCpf::de_texto(&chave_cpf_teste()).expect("chave de teste canônica")
 }
 
 // Mesma chave em todos os chamadores (crates/banco e crates/web) para serializar a criação dos papéis.
@@ -192,8 +204,8 @@ pub fn assert_erro_acao_desconhecida(erro: banco::ErroBanco, acao: &str) {
 // Fixture do banco Django sintético (T5.13/T5.15). Só dado inventado: ver comentário no topo do bloco.
 pub const DJANGO_SINTETICO_SQL: &str = r##"
 -- Banco Django sintético para o teste da importação (spec 020 T5.13/T5.15, R33). Só dado inventado:
--- CPFs de teste, nomes "Sintetica", e-mails em domínio .invalido. Os tokens Fernet foram gerados com a
--- derivação de servidor/identidade/cpf.py (raiz 0x11 × 32); a senha da origem é "senha-da-semente-2026".
+-- CPFs de teste, nomes "Sintetica", e-mails em domínio .invalido. Os tokens `cpf_cifrado` são placeholders
+-- ({CIFRA_UM}, {CIFRA_DOIS}) trocados em `par_importacao` por tokens Fernet da chave de origem derivada em tempo de execução.
 -- Mesma forma (colunas e tipos) das tabelas do Django medidas em 2026-12-20; sem FK, para o fixture ser pequeno.
 
 CREATE TABLE pessoa (id bigint PRIMARY KEY, senha varchar NOT NULL, ultimo_acesso timestamptz, nome varchar NOT NULL,
@@ -205,7 +217,7 @@ CREATE TABLE empresa (id bigint PRIMARY KEY, nome varchar NOT NULL, criada_em ti
 CREATE TABLE categoria_dado (id bigint PRIMARY KEY, nome varchar NOT NULL, empresa_id bigint NOT NULL,
     arquivada_em timestamptz, arquivada_por_id bigint, arquivamento uuid, chave varchar);
 CREATE TABLE fazenda (id bigint PRIMARY KEY, nome varchar NOT NULL, criada_em timestamptz NOT NULL, empresa_id bigint NOT NULL,
-    arquivada_em timestamptz, arquivada_por_id bigint, arquivamento uuid);
+    arquivada_em timestamptz, arquivada_por_id bigint, arquivamento uuid, municipio varchar NOT NULL);
 CREATE TABLE nivel_divisao (id bigint PRIMARY KEY, nivel smallint NOT NULL, nome varchar NOT NULL, empresa_id bigint NOT NULL);
 CREATE TABLE sub_area (id bigint PRIMARY KEY, nivel smallint NOT NULL, nome varchar NOT NULL, caminho text NOT NULL,
     empresa_id bigint NOT NULL, fazenda_id bigint NOT NULL, pai_id bigint, arquivada_em timestamptz,
@@ -222,6 +234,7 @@ CREATE TABLE convite (id bigint PRIMARY KEY, inicio timestamptz, fim timestamptz
     recusado_em timestamptz, cancelado_em timestamptz, enviado_em timestamptz NOT NULL, envios smallint NOT NULL,
     cargo_id bigint NOT NULL, convidado_por_id bigint NOT NULL, empresa_id bigint NOT NULL, fazenda_id bigint,
     pessoa_id bigint NOT NULL, sub_area_id bigint);
+CREATE TABLE concessao_categoria (id bigint PRIMARY KEY, concessao_id bigint NOT NULL, categoria_id bigint NOT NULL);
 CREATE TABLE convite_categoria (id bigint PRIMARY KEY, categoria_id bigint NOT NULL, convite_id bigint NOT NULL);
 CREATE TABLE pedido_redefinicao (id bigint PRIMARY KEY, hash_segredo varchar NOT NULL, expira_em timestamptz NOT NULL,
     usado_em timestamptz, tentativas smallint NOT NULL, pessoa_id bigint NOT NULL, solicitado_por_id bigint);
@@ -273,23 +286,24 @@ CREATE TABLE rls_segredo (id boolean PRIMARY KEY, segredo bytea NOT NULL);
 INSERT INTO pessoa VALUES
  (1, 'argon2$argon2id$v=19$m=19456,t=2,p=1$7geYNo+Ct8ZRQsDY66gbDQ$WK7lmGH+p9Q6s+XZoWTXVoI3mJr+u9yFWabdyjypYxs',
   '2026-12-01 10:00+00', 'Pessoa Sintetica Um', 'um@exemplo.invalido', 'busca-origem-1',
-  'gAAAAABrJ_EZSsYvTUk4Ng4GkSfzZGosFDpIM20R-mZ5cbeBgjjtgqzXbXkVHLKMr0ZRk5Rptzwjvpp3qelkyq5KHbRzfxUpxA==',
+  '{CIFRA_UM}',
   NULL, false, 0, NULL, true, 1),
  (2, 'argon2$argon2id$v=19$m=19456,t=2,p=1$7geYNo+Ct8ZRQsDY66gbDQ$WK7lmGH+p9Q6s+XZoWTXVoI3mJr+u9yFWabdyjypYxs',
   NULL, 'Pessoa Sintetica Dois', 'dois@exemplo.invalido', 'busca-origem-2',
-  'gAAAAABrJ_IrJ7IfTD2vCuyiAblaYVb2gWrHBiz-gB4ndIGQMjGF4Alm9xqovhobakd9a4be_bIWLTqR_E8iNqVtkkgHR_KMAg==',
+  '{CIFRA_DOIS}',
   '2026-12-05 08:00+00', true, 2, '2026-12-06 08:00+00', false, 2);
 INSERT INTO empresa VALUES
  (1, 'Empresa Sintetica Um', '2026-01-01 00:00+00', 1, NULL, NULL, NULL),
  (2, 'Empresa Sintetica Dois', '2026-01-02 00:00+00', 2, NULL, NULL, NULL);
 INSERT INTO categoria_dado VALUES (1, 'Dado Geral', 1, NULL, NULL, NULL, 'geral');
 INSERT INTO fazenda VALUES
- (1, 'Fazenda Sintetica Um', '2026-01-01 00:00+00', 1, NULL, NULL, NULL),
- (2, 'Fazenda Sintetica Dois', '2026-01-02 00:00+00', 2, NULL, NULL, NULL);
+ (1, 'Fazenda Sintetica Um', '2026-01-01 00:00+00', 1, NULL, NULL, NULL, 'Cidade Sintetica'),
+ (2, 'Fazenda Sintetica Dois', '2026-01-02 00:00+00', 2, NULL, NULL, NULL, '');
 INSERT INTO nivel_divisao VALUES (1, 1, 'Fazenda', 1);
+-- Ids de origem diferentes dos do destino (a sequência do destino começa em 1000): o caminho reconstruído prova o remapeamento.
 INSERT INTO sub_area VALUES
- (1, 1, 'Quadra A', 'Quadra A', 1, 1, NULL, NULL, NULL, NULL),
- (2, 2, 'Talhao A1', 'Quadra A/Talhao A1', 1, 1, 1, NULL, NULL, NULL);
+ (101, 1, 'Quadra A', '/', 1, 1, NULL, NULL, NULL, NULL),
+ (102, 2, 'Talhao A1', '/101/', 1, 1, 101, NULL, NULL, NULL);
 INSERT INTO cargo VALUES
  (1, 'Administrador', 'administrador', 1, 1, true),
  (2, 'Usuario Basico', 'usuario', 1, 1, false),
@@ -302,6 +316,7 @@ INSERT INTO concessao VALUES
 INSERT INTO convite VALUES
  (1, NULL, NULL, 'Empresa Sintetica Um', 'Usuario Basico', '2026-12-01 09:00+00', '2026-12-08 09:00+00',
   NULL, NULL, NULL, '2026-12-01 09:00+00', 1, 2, 1, 1, 1, 2, NULL);
+INSERT INTO concessao_categoria VALUES (1, 1, 1);
 INSERT INTO pedido_redefinicao VALUES (1, repeat('a', 64), '2026-12-10 09:00+00', NULL, 0, 2, NULL);
 INSERT INTO uso_acao VALUES (1, 'acao_sintetica', 1, '2026-12-02 09:00+00', false, false, 1);
 INSERT INTO evento_auditoria VALUES
@@ -331,9 +346,22 @@ INSERT INTO rls_segredo VALUES (true, decode('ERERERERERERERERERERERERERERERERER
 INSERT INTO django_session VALUES ('sessao-sintetica', 'dados', '2026-12-30 00:00+00');
 "##;
 
-// Importação Django → Rust (T5.13): raiz Fernet do Django sintético (0x11 × 32), a mesma do fixture.
-pub const CHAVE_CPF_ORIGEM_TESTE: &str = "ERERERERERERERERERERERERERERERERERERERERERE=";
-pub const SEGREDO_RLS_TESTE: [u8; 32] = [0x5a; 32];
+// Importação Django → Rust (T5.13): raiz Fernet da origem sintética, derivada em tempo de execução. Os tokens
+// `cpf_cifrado` do fixture são gerados com ela em `par_importacao` (placeholders `{CIFRA_UM}` e `{CIFRA_DOIS}`).
+pub fn chave_cpf_origem_teste() -> String {
+    chave_derivada("chave-cpf-origem-django-sintetico")
+}
+
+pub fn segredo_teste() -> Vec<u8> {
+    Sha256::digest(b"segredo-rls-teste-sintetico").to_vec()
+}
+
+pub fn cifra_origem(cpf: &str) -> String {
+    let chave = ChaveCpf::de_texto(&chave_cpf_origem_teste()).expect("chave de origem canônica");
+    fernet::Fernet::new(&chave.chave_fernet())
+        .expect("chave Fernet da origem")
+        .encrypt(cpf.as_bytes())
+}
 pub const CPF_SINTETICO_UM: &str = "52998224725";
 pub const CPF_SINTETICO_DOIS: &str = "11144477735";
 pub const SENHA_SINTETICA_ORIGEM: &str = "senha-da-semente-2026";
@@ -361,14 +389,32 @@ pub async fn par_importacao(nome: &str) -> ParImportacao {
         .await
         .expect("migra o destino descartável");
     sqlx::query("INSERT INTO app.rls_segredo (segredo) VALUES ($1) ON CONFLICT DO NOTHING")
-        .bind(SEGREDO_RLS_TESTE.as_slice())
+        .bind(segredo_teste())
         .execute(&destino)
         .await
         .expect("segredo de teste da RLS");
+    // Sequências do destino acima dos ids da origem: a prova de remapeamento precisa de ids diferentes.
+    sqlx::raw_sql(
+        "DO $$ DECLARE r record; seq text; BEGIN
+           FOR r IN SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = 'app' AND c.relkind = 'r'
+                      AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'id' AND NOT a.attisdropped)
+                    LOOP
+             seq := pg_get_serial_sequence('app.' || quote_ident(r.relname), 'id');
+             IF seq IS NOT NULL THEN PERFORM setval(seq::regclass, 1000, false); END IF;
+           END LOOP;
+         END $$",
+    )
+    .execute(&destino)
+    .await
+    .expect("avança sequências do destino de teste");
     let origem = banco::conectar(&url_com_banco(&base, &origem_nome))
         .await
         .expect("conecta na origem descartável");
-    sqlx::raw_sql(DJANGO_SINTETICO_SQL)
+    let sql = DJANGO_SINTETICO_SQL
+        .replace("{CIFRA_UM}", &cifra_origem(CPF_SINTETICO_UM))
+        .replace("{CIFRA_DOIS}", &cifra_origem(CPF_SINTETICO_DOIS));
+    sqlx::raw_sql(AssertSqlSafe(sql))
         .execute(&origem)
         .await
         .expect("fixture Django sintético");
@@ -394,7 +440,7 @@ pub async fn par_importacao(nome: &str) -> ParImportacao {
 
 impl ParImportacao {
     pub fn chave_origem(&self) -> ChaveCpf {
-        ChaveCpf::de_texto(CHAVE_CPF_ORIGEM_TESTE).expect("chave de origem canônica")
+        ChaveCpf::de_texto(&chave_cpf_origem_teste()).expect("chave de origem canônica")
     }
 
     pub async fn limpar(self) {
@@ -583,4 +629,35 @@ pub async fn contexto_bruto(
     .execute(&mut **tx)
     .await
     .unwrap();
+}
+
+// `PgConnectOptions` não expõe getter de senha; extrai o userinfo cru e usa o mesmo decoder do lib.rs
+// (url::Url do sqlx percent-decodifica usuário e senha e não troca `+` por espaço no userinfo).
+fn senha_da_url(url: &str) -> String {
+    let sem_esquema = url.split_once("://").map_or(url, |(_, resto)| resto);
+    let autoridade = sem_esquema
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let credenciais = autoridade
+        .rsplit_once('@')
+        .map_or("", |(credenciais, _)| credenciais);
+    let senha = credenciais.split_once(':').map_or("", |(_, senha)| senha);
+    banco::percent_decodificar(senha)
+}
+
+// Separa a URL sintética do banco de teste nas variáveis de dono do compose (`PHATI_BANCO_*`).
+pub fn aplicar_dono(comando: &mut tokio::process::Command, url: &str) {
+    let opcoes = PgConnectOptions::from_str(url).expect("URL PostgreSQL sintética do teste");
+    let usuario = opcoes.get_username();
+    let host = opcoes.get_host();
+    let porta = opcoes.get_port().to_string();
+    let banco_nome = opcoes.get_database().expect("banco na URL sintética");
+    let senha = senha_da_url(url);
+    comando
+        .env("PHATI_BANCO_HOST", host)
+        .env("PHATI_BANCO_PORTA", porta)
+        .env("PHATI_BANCO_NOME", banco_nome)
+        .env("PHATI_BANCO_DONO_USUARIO", usuario)
+        .env("PHATI_BANCO_DONO_SENHA", senha);
 }

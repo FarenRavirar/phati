@@ -60,13 +60,30 @@ struct Tabela {
     tem_id: bool,
 }
 
-const TABELAS: &[Tabela] = &[
+/// Entrada padrão: id gerado no destino, chave `id`, ordem por `id`, sem coluna de origem sem destino.
+const fn tabela(
+    origem: &'static str,
+    destino: &'static str,
+    copias: &'static [(&'static str, &'static str)],
+    fks: &'static [(&'static str, &'static str)],
+) -> Tabela {
     Tabela {
-        origem: "pessoa",
-        destino: "pessoa",
+        origem,
+        destino,
         chave: "id",
         ordem: "t.id",
-        copias: &[
+        copias,
+        fks,
+        sem_destino: &[],
+        tem_id: true,
+    }
+}
+
+const TABELAS: &[Tabela] = &[
+    tabela(
+        "pessoa",
+        "pessoa",
+        &[
             ("nome", "nome"),
             ("email", "email"),
             ("ultimo_acesso", "ultimo_acesso"),
@@ -76,137 +93,112 @@ const TABELAS: &[Tabela] = &[
             ("bloqueada_ate", "bloqueado_ate"),
             ("administrador_plataforma", "administrador_plataforma"),
         ],
-        fks: &[],
-        sem_destino: &[],
-        tem_id: true,
-    },
-    Tabela {
-        origem: "empresa",
-        destino: "empresa",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+        &[],
+    ),
+    tabela(
+        "empresa",
+        "empresa",
+        &[
             ("nome", "nome"),
             ("criada_em", "criada_em"),
             ("arquivada_em", "arquivada_em"),
             ("arquivamento", "arquivamento"),
         ],
-        fks: &[("titular_id", "pessoa"), ("arquivada_por_id", "pessoa")],
-        sem_destino: &[],
-        tem_id: true,
-    },
-    Tabela {
-        origem: "categoria_dado",
-        destino: "categoria_dado",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+        &[("titular_id", "pessoa"), ("arquivada_por_id", "pessoa")],
+    ),
+    tabela(
+        "categoria_dado",
+        "categoria_dado",
+        &[
             ("nome", "nome"),
             ("chave", "chave"),
             ("arquivada_em", "arquivada_em"),
             ("arquivamento", "arquivamento"),
         ],
-        fks: &[("empresa_id", "empresa"), ("arquivada_por_id", "pessoa")],
-        sem_destino: &[],
-        tem_id: true,
-    },
-    Tabela {
-        origem: "fazenda",
-        destino: "fazenda",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+        &[("empresa_id", "empresa"), ("arquivada_por_id", "pessoa")],
+    ),
+    tabela(
+        "fazenda",
+        "fazenda",
+        &[
             ("nome", "nome"),
+            ("municipio", "municipio"),
             ("criada_em", "criada_em"),
             ("arquivada_em", "arquivada_em"),
             ("arquivamento", "arquivamento"),
         ],
-        fks: &[("empresa_id", "empresa"), ("arquivada_por_id", "pessoa")],
-        sem_destino: &[],
-        tem_id: true,
-    },
+        &[("empresa_id", "empresa"), ("arquivada_por_id", "pessoa")],
+    ),
+    tabela(
+        "nivel_divisao",
+        "nivel_divisao",
+        &[("nivel", "nivel"), ("nome", "nome")],
+        &[("empresa_id", "empresa")],
+    ),
+    // Pai tem nível menor: ordenar por nível garante que o pai já foi gravado (o caminho usa o id do pai no destino).
     Tabela {
-        origem: "nivel_divisao",
-        destino: "nivel_divisao",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[("nivel", "nivel"), ("nome", "nome")],
-        fks: &[("empresa_id", "empresa")],
-        sem_destino: &[],
-        tem_id: true,
-    },
-    Tabela {
-        origem: "sub_area",
-        destino: "sub_area",
-        chave: "id",
-        // Pai tem nível menor: ordenar por nível garante que o pai já foi gravado.
         ordem: "t.nivel, t.id",
-        copias: &[
-            ("nivel", "nivel"),
-            ("nome", "nome"),
-            ("caminho", "caminho"),
-            ("arquivada_em", "arquivada_em"),
-            ("arquivamento", "arquivamento"),
-        ],
-        fks: &[
-            ("empresa_id", "empresa"),
-            ("fazenda_id", "fazenda"),
-            ("pai_id", "sub_area"),
-            ("arquivada_por_id", "pessoa"),
-        ],
-        sem_destino: &[],
-        tem_id: true,
+        ..tabela(
+            "sub_area",
+            "sub_area",
+            &[
+                ("nivel", "nivel"),
+                ("nome", "nome"),
+                ("arquivada_em", "arquivada_em"),
+                ("arquivamento", "arquivamento"),
+            ],
+            &[
+                ("empresa_id", "empresa"),
+                ("fazenda_id", "fazenda"),
+                ("pai_id", "sub_area"),
+                ("arquivada_por_id", "pessoa"),
+            ],
+        )
     },
-    Tabela {
-        origem: "cargo",
-        destino: "cargo",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+    tabela(
+        "cargo",
+        "cargo",
+        &[
             ("nome", "nome"),
             ("base", "base"),
             ("versao", "versao"),
             ("de_base", "de_base"),
         ],
-        fks: &[("empresa_id", "empresa")],
-        sem_destino: &[],
-        tem_id: true,
-    },
+        &[("empresa_id", "empresa")],
+    ),
     Tabela {
-        origem: "permissao",
-        destino: "permissao",
         chave: "codigo",
         ordem: "t.codigo",
-        copias: &[
-            ("codigo", "chave"),
-            ("descricao", "descricao"),
-            ("delegavel", "delegavel"),
-        ],
-        fks: &[],
-        sem_destino: &[],
-        tem_id: true,
+        ..tabela(
+            "permissao",
+            "permissao",
+            &[
+                ("codigo", "chave"),
+                ("descricao", "descricao"),
+                ("delegavel", "delegavel"),
+            ],
+            &[],
+        )
     },
+    // Sem id (PK composta): idempotência pela PK, sem linha em `importacao_origem`.
     Tabela {
-        origem: "cargo_permissao",
-        destino: "cargo_permissao",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[],
-        fks: &[("cargo_id", "cargo"), ("permissao_id", "permissao")],
-        sem_destino: &[],
         tem_id: false,
+        ..tabela(
+            "cargo_permissao",
+            "cargo_permissao",
+            &[],
+            &[("cargo_id", "cargo"), ("permissao_id", "permissao")],
+        )
     },
-    Tabela {
-        origem: "concessao",
-        destino: "concessao",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+    tabela(
+        "concessao",
+        "concessao",
+        &[
             ("inicio", "inicio"),
             ("fim", "fim"),
             ("revogada_em", "revogada_em"),
         ],
-        fks: &[
+        &[
             ("pessoa_id", "pessoa"),
             ("cargo_id", "cargo"),
             ("empresa_id", "empresa"),
@@ -215,15 +207,22 @@ const TABELAS: &[Tabela] = &[
             ("concedida_por_id", "pessoa"),
             ("revogada_por_id", "pessoa"),
         ],
-        sem_destino: &[],
-        tem_id: true,
-    },
+    ),
+    // Categorias da concessão: `categoria_id` (categoria_dado) vira o texto que `app.autorizado` compara: o `chave`
+    // da categoria, ou `id:<id>` quando ela não tem chave (ver `texto_da_categoria`).
     Tabela {
-        origem: "convite",
-        destino: "convite",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+        tem_id: false,
+        ..tabela(
+            "concessao_categoria",
+            "concessao_categoria",
+            &[],
+            &[("concessao_id", "concessao")],
+        )
+    },
+    tabela(
+        "convite",
+        "convite",
+        &[
             ("inicio", "inicio"),
             ("fim", "fim"),
             ("empresa_nome", "empresa_nome"),
@@ -236,7 +235,7 @@ const TABELAS: &[Tabela] = &[
             ("enviado_em", "enviado_em"),
             ("envios", "envios"),
         ],
-        fks: &[
+        &[
             ("pessoa_id", "pessoa"),
             ("convidado_por_id", "pessoa"),
             ("cargo_id", "cargo"),
@@ -244,81 +243,61 @@ const TABELAS: &[Tabela] = &[
             ("fazenda_id", "fazenda"),
             ("sub_area_id", "sub_area"),
         ],
-        sem_destino: &[],
-        tem_id: true,
-    },
-    Tabela {
-        origem: "pedido_redefinicao",
-        destino: "pedido_redefinicao",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+    ),
+    tabela(
+        "pedido_redefinicao",
+        "pedido_redefinicao",
+        &[
             ("hash_segredo", "hash_segredo"),
             ("expira_em", "expira_em"),
             ("usado_em", "usado_em"),
             ("tentativas", "tentativas"),
         ],
-        fks: &[("pessoa_id", "pessoa"), ("solicitado_por_id", "pessoa")],
-        sem_destino: &[],
-        tem_id: true,
-    },
-    Tabela {
-        origem: "uso_acao",
-        destino: "uso_acao",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+        &[("pessoa_id", "pessoa"), ("solicitado_por_id", "pessoa")],
+    ),
+    tabela(
+        "uso_acao",
+        "uso_acao",
+        &[
             ("acao", "acao"),
             ("contagem", "contagem"),
             ("ultimo_uso", "ultimo_uso"),
             ("fixado", "fixado"),
             ("oculto", "oculto"),
         ],
-        fks: &[("pessoa_id", "pessoa")],
-        sem_destino: &[],
-        tem_id: true,
-    },
-    Tabela {
-        origem: "catalogo_tema",
-        destino: "tema",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+        &[("pessoa_id", "pessoa")],
+    ),
+    tabela(
+        "catalogo_tema",
+        "tema",
+        &[
             ("nome", "nome"),
             ("descricao", "descricao"),
             ("arquivada_em", "arquivada_em"),
             ("arquivamento", "arquivamento"),
         ],
-        fks: &[("empresa_id", "empresa"), ("arquivada_por_id", "pessoa")],
-        sem_destino: &[],
-        tem_id: true,
-    },
-    Tabela {
-        origem: "catalogo_estudo",
-        destino: "estudo",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+        &[("empresa_id", "empresa"), ("arquivada_por_id", "pessoa")],
+    ),
+    tabela(
+        "catalogo_estudo",
+        "estudo",
+        &[
             ("publico_id", "publico_id"),
             ("nome", "nome"),
             ("arquivada_em", "arquivada_em"),
             ("arquivamento", "arquivamento"),
         ],
-        fks: &[
+        &[
             ("empresa_id", "empresa"),
             ("fazenda_id", "fazenda"),
             ("tema_id", "catalogo_tema"),
             ("arquivada_por_id", "pessoa"),
         ],
-        sem_destino: &[],
-        tem_id: true,
-    },
-    Tabela {
-        origem: "catalogo_regra",
-        destino: "regra",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+    ),
+    tabela(
+        "catalogo_regra",
+        "regra",
+        &[
             ("codigo", "codigo"),
             ("versao", "versao"),
             ("tipo", "tipo"),
@@ -328,16 +307,12 @@ const TABELAS: &[Tabela] = &[
             ("criado_em", "criado_em"),
             ("arquivada_em", "arquivada_em"),
         ],
-        fks: &[("empresa_id", "empresa"), ("criado_por_id", "pessoa")],
-        sem_destino: &[],
-        tem_id: true,
-    },
-    Tabela {
-        origem: "catalogo_camada_esperada",
-        destino: "camada_esperada",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+        &[("empresa_id", "empresa"), ("criado_por_id", "pessoa")],
+    ),
+    tabela(
+        "catalogo_camada_esperada",
+        "camada_esperada",
+        &[
             ("sigla", "sigla"),
             ("nome", "nome"),
             ("descricao", "descricao"),
@@ -348,34 +323,26 @@ const TABELAS: &[Tabela] = &[
             ("arquivada_em", "arquivada_em"),
             ("arquivamento", "arquivamento"),
         ],
-        fks: &[
+        &[
             ("empresa_id", "empresa"),
             ("tema_id", "catalogo_tema"),
             ("arquivada_por_id", "pessoa"),
         ],
-        sem_destino: &[],
-        tem_id: true,
-    },
-    Tabela {
-        origem: "catalogo_esquema_camada",
-        destino: "esquema_camada",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[("versao", "versao"), ("criado_em", "criado_em")],
-        fks: &[
+    ),
+    tabela(
+        "catalogo_esquema_camada",
+        "esquema_camada",
+        &[("versao", "versao"), ("criado_em", "criado_em")],
+        &[
             ("empresa_id", "empresa"),
             ("camada_esperada_id", "catalogo_camada_esperada"),
             ("criado_por_id", "pessoa"),
         ],
-        sem_destino: &[],
-        tem_id: true,
-    },
-    Tabela {
-        origem: "catalogo_atributo_esperado",
-        destino: "atributo_esperado",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+    ),
+    tabela(
+        "catalogo_atributo_esperado",
+        "atributo_esperado",
+        &[
             ("nome", "nome"),
             ("rotulo", "rotulo"),
             ("tipo", "tipo"),
@@ -395,135 +362,119 @@ const TABELAS: &[Tabela] = &[
             ("ordem", "ordem"),
             ("arquivado_em", "arquivado_em"),
         ],
-        fks: &[
+        &[
             ("empresa_id", "empresa"),
             ("esquema_id", "catalogo_esquema_camada"),
         ],
-        sem_destino: &[],
-        tem_id: true,
-    },
-    Tabela {
-        origem: "catalogo_marca_atributo",
-        destino: "marca_atributo",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+    ),
+    tabela(
+        "catalogo_marca_atributo",
+        "marca_atributo",
+        &[
             ("nome", "nome"),
             ("rotulo_do_mapa", "rotulo_do_mapa"),
             ("definida_em", "definida_em"),
         ],
-        fks: &[
+        &[
             ("empresa_id", "empresa"),
             ("camada_esperada_id", "catalogo_camada_esperada"),
             ("categoria_dado_id", "categoria_dado"),
             ("definida_por_id", "pessoa"),
         ],
-        sem_destino: &[],
-        tem_id: true,
-    },
-    Tabela {
-        origem: "catalogo_categoria_documento",
-        destino: "categoria_documento",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+    ),
+    tabela(
+        "catalogo_categoria_documento",
+        "categoria_documento",
+        &[
             ("nome", "nome"),
             ("validade_usual_dias", "validade_usual_dias"),
             ("criada_em", "criada_em"),
             ("arquivada_em", "arquivada_em"),
             ("arquivamento", "arquivamento"),
         ],
-        fks: &[("empresa_id", "empresa"), ("arquivada_por_id", "pessoa")],
-        sem_destino: &[],
-        tem_id: true,
-    },
+        &[("empresa_id", "empresa"), ("arquivada_por_id", "pessoa")],
+    ),
+    // `revisao_id` não tem destino: revisão de estudo ainda não existe no Rust (0 linhas medidas).
     Tabela {
-        origem: "catalogo_documento",
-        destino: "documento",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
-            ("publico_id", "publico_id"),
-            ("origem", "origem"),
-            ("link_url", "link_url"),
-            ("nome_exibicao", "nome_exibicao"),
-            ("extensao", "extensao"),
-            ("mime", "mime"),
-            ("tamanho_bytes", "tamanho_bytes"),
-            ("sha256", "sha256"),
-            ("cloud_public_id", "cloud_public_id"),
-            ("cloud_resource_type", "cloud_resource_type"),
-            ("cloud_type", "cloud_type"),
-            ("cloud_format", "cloud_format"),
-            ("cloud_tag", "cloud_tag"),
-            ("validade_em", "validade_em"),
-            ("estado", "estado"),
-            ("criado_em", "criado_em"),
-            ("arquivado_em", "arquivado_em"),
-            ("eliminado_em", "eliminado_em"),
-            ("justificativa_eliminacao", "justificativa_eliminacao"),
-            ("chave_envio", "chave_envio"),
-        ],
-        fks: &[
-            ("empresa_id", "empresa"),
-            ("fazenda_id", "fazenda"),
-            ("estudo_id", "catalogo_estudo"),
-            ("categoria_documento_id", "catalogo_categoria_documento"),
-            ("categoria_dado_id", "categoria_dado"),
-            ("criado_por_id", "pessoa"),
-            ("arquivado_por_id", "pessoa"),
-            ("eliminado_por_id", "pessoa"),
-        ],
-        // `revisao_id` não tem destino: revisão de estudo ainda não existe no Rust (0 linhas medidas).
         sem_destino: &["revisao_id"],
-        tem_id: true,
+        ..tabela(
+            "catalogo_documento",
+            "documento",
+            &[
+                ("publico_id", "publico_id"),
+                ("origem", "origem"),
+                ("link_url", "link_url"),
+                ("nome_exibicao", "nome_exibicao"),
+                ("extensao", "extensao"),
+                ("mime", "mime"),
+                ("tamanho_bytes", "tamanho_bytes"),
+                ("sha256", "sha256"),
+                ("cloud_public_id", "cloud_public_id"),
+                ("cloud_resource_type", "cloud_resource_type"),
+                ("cloud_type", "cloud_type"),
+                ("cloud_format", "cloud_format"),
+                ("cloud_tag", "cloud_tag"),
+                ("validade_em", "validade_em"),
+                ("estado", "estado"),
+                ("criado_em", "criado_em"),
+                ("arquivado_em", "arquivado_em"),
+                ("eliminado_em", "eliminado_em"),
+                ("justificativa_eliminacao", "justificativa_eliminacao"),
+                ("chave_envio", "chave_envio"),
+            ],
+            &[
+                ("empresa_id", "empresa"),
+                ("fazenda_id", "fazenda"),
+                ("estudo_id", "catalogo_estudo"),
+                ("categoria_documento_id", "catalogo_categoria_documento"),
+                ("categoria_dado_id", "categoria_dado"),
+                ("criado_por_id", "pessoa"),
+                ("arquivado_por_id", "pessoa"),
+                ("eliminado_por_id", "pessoa"),
+            ],
+        )
     },
+    // `camada_id` aponta para camada/versão, que não são importadas (0 linhas medidas no Django).
     Tabela {
-        origem: "catalogo_envio_camada",
-        destino: "envio_camada",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
-            ("publico_id", "publico_id"),
-            ("arquivo_temporario", "arquivo_temporario"),
-            ("expira_em", "expira_em"),
-            ("criado_em", "criado_em"),
-            ("hash_original", "hash_original"),
-            ("nome_original", "nome_original"),
-            ("nome_camada", "nome_camada"),
-            ("tipo", "tipo"),
-        ],
-        fks: &[
-            ("criado_por_id", "pessoa"),
-            ("empresa_id", "empresa"),
-            ("fazenda_id", "fazenda"),
-            ("estudo_id", "catalogo_estudo"),
-            ("camada_esperada_id", "catalogo_camada_esperada"),
-        ],
-        // `camada_id` aponta para camada/versão, que não são importadas (0 linhas medidas no Django).
         sem_destino: &["camada_id"],
-        tem_id: true,
+        ..tabela(
+            "catalogo_envio_camada",
+            "envio_camada",
+            &[
+                ("publico_id", "publico_id"),
+                ("arquivo_temporario", "arquivo_temporario"),
+                ("expira_em", "expira_em"),
+                ("criado_em", "criado_em"),
+                ("hash_original", "hash_original"),
+                ("nome_original", "nome_original"),
+                ("nome_camada", "nome_camada"),
+                ("tipo", "tipo"),
+            ],
+            &[
+                ("criado_por_id", "pessoa"),
+                ("empresa_id", "empresa"),
+                ("fazenda_id", "fazenda"),
+                ("estudo_id", "catalogo_estudo"),
+                ("camada_esperada_id", "catalogo_camada_esperada"),
+            ],
+        )
     },
     // Auditoria por último: o alvo do evento pode apontar para qualquer tabela já gravada.
-    Tabela {
-        origem: "evento_auditoria",
-        destino: "evento_auditoria",
-        chave: "id",
-        ordem: "t.id",
-        copias: &[
+    tabela(
+        "evento_auditoria",
+        "evento_auditoria",
+        &[
             ("acao", "acao"),
             ("alvo_tipo", "alvo_tipo"),
             ("hora_servidor", "criado_em"),
         ],
-        fks: &[
+        &[
             ("pessoa_id", "pessoa"),
             ("empresa_id", "empresa"),
             ("fazenda_id", "fazenda"),
             ("sub_area_id", "sub_area"),
         ],
-        sem_destino: &[],
-        tem_id: true,
-    },
+    ),
 ];
 
 /// Tabelas do Django que não são dado de usuário: sessão, framework, PostGIS e o segredo da RLS (gerado no Rust).
@@ -547,7 +498,14 @@ fn tabela_do_alvo(alvo_tipo: &str) -> Option<&'static str> {
         "Convite" => "convite",
         "Documento" => "catalogo_documento",
         "CategoriaDocumento" => "catalogo_categoria_documento",
+        "CategoriaDado" => "categoria_dado",
         "Estudo" => "catalogo_estudo",
+        "Tema" => "catalogo_tema",
+        "CamadaEsperada" => "catalogo_camada_esperada",
+        "Regra" => "catalogo_regra",
+        "MarcaAtributo" => "catalogo_marca_atributo",
+        "EsquemaCamada" => "catalogo_esquema_camada",
+        "AtributoEsperado" => "catalogo_atributo_esperado",
         _ => return None,
     })
 }
@@ -655,6 +613,25 @@ struct Importador<'a> {
     rel: Relatorio,
     /// `pessoa.empresa_origem_id`: a empresa ainda não existe quando a pessoa é gravada.
     empresa_origem_pendente: Vec<(i64, String)>,
+    /// Caminho de cada sub-área gravada, por id do destino (o pai precisa estar aqui antes do filho).
+    caminhos: HashMap<i64, String>,
+    /// Chave de texto de cada categoria gravada, por id do destino (`concessao_categoria` grava o texto).
+    categorias: HashMap<i64, String>,
+}
+
+/// Texto da categoria que `concessao_categoria.categoria` grava: a chave de fábrica quando há. Sem chave (Geral e as
+/// criadas pelo Administrador, `servidor/permissao/models.py:75-77`), `id:<id>`: não colide com chave de fábrica e não
+/// depende do nome, que é editável.
+fn texto_da_categoria(id: i64, chave: Option<&str>) -> String {
+    chave.map_or_else(|| format!("id:{id}"), str::to_owned)
+}
+
+/// Município: ausente ou vazio na origem vira nulo no destino (ausente é nulo, não texto vazio).
+fn municipio_destino(valor: Value) -> Value {
+    match valor {
+        Value::String(texto) if texto.is_empty() => Value::Null,
+        outro => outro,
+    }
 }
 
 impl Importador<'_> {
@@ -734,6 +711,66 @@ impl Importador<'_> {
         Ok(filtrado)
     }
 
+    /// Caminho da sub-área no destino (`/` na raiz; filho: caminho do pai + id do pai + `/`), como o gatilho do Django.
+    fn caminho_destino(&self, linha: &Map<String, Value>) -> Result<String, ErroBanco> {
+        let pai = linha.get("pai_id").unwrap_or(&Value::Null);
+        match self.id_de("sub_area", pai)? {
+            None => Ok("/".to_owned()),
+            Some(id_pai) => {
+                let caminho_pai = self
+                    .caminhos
+                    .get(&id_pai)
+                    .ok_or_else(|| ErroBanco::ReferenciaSemDestino("sub_area".to_owned()))?;
+                Ok(format!("{caminho_pai}{id_pai}/"))
+            }
+        }
+    }
+
+    /// Texto da categoria da concessão: o `categoria_id` da origem vira o `chave` da categoria no destino, ou `id:<id>`
+    /// quando a categoria não tem chave (ver `texto_da_categoria`).
+    fn categoria_texto(&self, linha: &Map<String, Value>) -> Result<String, ErroBanco> {
+        let referencia = linha.get("categoria_id").unwrap_or(&Value::Null);
+        let id = self.id_de("categoria_dado", referencia)?.ok_or_else(|| {
+            ErroBanco::CampoOrigemInvalido {
+                tabela: "concessao_categoria".to_owned(),
+                campo: "categoria_id".to_owned(),
+            }
+        })?;
+        self.categorias
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| ErroBanco::ReferenciaSemDestino("categoria_dado".to_owned()))
+    }
+
+    /// Campos de CPF e senha da pessoa de origem: hash, busca cifrada, cifrado e marcador provisório do `cpf`.
+    fn preencher_pessoa(
+        &mut self,
+        linha: &Map<String, Value>,
+        fonte_id: &str,
+        destino: &mut Map<String, Value>,
+    ) -> Result<(), ErroBanco> {
+        let cpf = self.cpf_da_origem(linha)?;
+        destino.insert(
+            "senha_hash".to_owned(),
+            Value::String(Self::hash_para_rust(linha)?),
+        );
+        destino.insert(
+            "cpf_busca".to_owned(),
+            Value::String(self.chave_destino.busca(&cpf)),
+        );
+        let cifrado = self.chave_destino.cifrar(&cpf)?;
+        destino.insert(
+            "cpf_cifrado".to_owned(),
+            Value::String(format!("\\x{}", hex::encode(cifrado))),
+        );
+        // Marcador provisório: a coluna legada recebe `removido:<id>` logo após o INSERT (ver `gravar`).
+        destino.insert(
+            "cpf".to_owned(),
+            Value::String(format!("importado-{fonte_id}")),
+        );
+        Ok(())
+    }
+
     fn preparar(
         &mut self,
         tabela: &Tabela,
@@ -753,26 +790,19 @@ impl Importador<'_> {
             destino.insert((*coluna).to_owned(), id.map_or(Value::Null, Value::from));
         }
         match tabela.origem {
-            "pessoa" => {
-                let cpf = self.cpf_da_origem(linha)?;
-                destino.insert(
-                    "senha_hash".to_owned(),
-                    Value::String(Self::hash_para_rust(linha)?),
-                );
-                destino.insert(
-                    "cpf_busca".to_owned(),
-                    Value::String(self.chave_destino.busca(&cpf)),
-                );
-                let cifrado = self.chave_destino.cifrar(&cpf)?;
-                destino.insert(
-                    "cpf_cifrado".to_owned(),
-                    Value::String(format!("\\x{}", hex::encode(cifrado))),
-                );
-                // Marcador provisório: a coluna legada recebe `removido:<id>` logo após o INSERT (ver `gravar`).
-                destino.insert(
-                    "cpf".to_owned(),
-                    Value::String(format!("importado-{fonte_id}")),
-                );
+            "pessoa" => self.preencher_pessoa(linha, fonte_id, &mut destino)?,
+            "fazenda" => {
+                if let Some(municipio) = destino.get_mut("municipio") {
+                    *municipio = municipio_destino(municipio.take());
+                }
+            }
+            "sub_area" => {
+                let caminho = self.caminho_destino(linha)?;
+                destino.insert("caminho".to_owned(), Value::String(caminho));
+            }
+            "concessao_categoria" => {
+                let texto = self.categoria_texto(linha)?;
+                destino.insert("categoria".to_owned(), Value::String(texto));
             }
             "evento_auditoria" => {
                 let acao = Self::campo_texto(linha, "evento_auditoria", "acao")?.to_owned();
@@ -814,6 +844,25 @@ impl Importador<'_> {
         }
     }
 
+    /// Depois do INSERT da pessoa: troca o `cpf` provisório pelo valor legado do id e guarda a empresa de origem para
+    /// ligar depois (ver `gravar`).
+    async fn finalizar_pessoa(
+        tx: &mut Transaction<'_, Postgres>,
+        id: i64,
+        empresa_origem: Option<String>,
+        pendentes: &mut Vec<(i64, String)>,
+    ) -> Result<(), ErroBanco> {
+        sqlx::query("UPDATE app.pessoa SET cpf = $1 WHERE id = $2")
+            .bind(valor_legado(id))
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        if let Some(empresa) = empresa_origem {
+            pendentes.push((id, empresa));
+        }
+        Ok(())
+    }
+
     /// Grava uma linha. Devolve `false` quando ela já existia (só tabelas sem id: a PK segura a repetição).
     async fn inserir_linha(
         &mut self,
@@ -823,6 +872,14 @@ impl Importador<'_> {
         fonte_id: &str,
     ) -> Result<bool, ErroBanco> {
         let mut destino = self.preparar(tabela, linha, fonte_id)?;
+        let caminho = destino
+            .get("caminho")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let chave_categoria = destino
+            .get("chave")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let empresa_origem = if tabela.origem == "pessoa" {
             destino.remove("empresa_origem_id");
             linha.get("empresa_origem_id").and_then(chave_texto)
@@ -846,15 +903,16 @@ impl Importador<'_> {
             .bind(corpo)
             .fetch_one(&mut **tx)
             .await?;
+        if let Some(caminho) = caminho {
+            self.caminhos.insert(id, caminho);
+        }
+        if tabela.origem == "categoria_dado" {
+            self.categorias
+                .insert(id, texto_da_categoria(id, chave_categoria.as_deref()));
+        }
         if tabela.origem == "pessoa" {
-            sqlx::query("UPDATE app.pessoa SET cpf = $1 WHERE id = $2")
-                .bind(valor_legado(id))
-                .bind(id)
-                .execute(&mut **tx)
+            Self::finalizar_pessoa(tx, id, empresa_origem, &mut self.empresa_origem_pendente)
                 .await?;
-            if let Some(empresa) = empresa_origem {
-                self.empresa_origem_pendente.push((id, empresa));
-            }
         }
         let registrado = sqlx::query(
             "INSERT INTO app.importacao_origem (fonte_tabela, fonte_id, destino_tabela, destino_id)
@@ -929,7 +987,9 @@ async fn ler_origem(
     origem: &PgPool,
 ) -> Result<HashMap<&'static str, Vec<Map<String, Value>>>, ErroBanco> {
     // Transação de leitura: o Postgres recusa qualquer escrita nesta conexão, mesmo se o papel tiver permissão.
-    let mut tx = origem.begin_with("BEGIN READ ONLY").await?;
+    let mut tx = origem
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await?;
     let contagens: Vec<(String, i64)> = sqlx::query_as(
         "SELECT table_name::text, (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM public.%I', table_name), false, true, '')))[1]::text::bigint
          FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
@@ -1038,6 +1098,13 @@ pub async fn importar_com_plataforma(
         sqlx::query_as("SELECT fonte_tabela, fonte_id, destino_id FROM app.importacao_origem")
             .fetch_all(&mut *tx)
             .await?;
+    let caminhos: Vec<(i64, String)> = sqlx::query_as("SELECT id, caminho FROM app.sub_area")
+        .fetch_all(&mut *tx)
+        .await?;
+    let categorias: Vec<(i64, Option<String>)> =
+        sqlx::query_as("SELECT id, chave FROM app.categoria_dado")
+            .fetch_all(&mut *tx)
+            .await?;
     let mut imp = Importador {
         chave_origem,
         chave_destino,
@@ -1047,6 +1114,11 @@ pub async fn importar_com_plataforma(
             .collect(),
         rel: Relatorio::default(),
         empresa_origem_pendente: Vec::new(),
+        caminhos: caminhos.into_iter().collect(),
+        categorias: categorias
+            .into_iter()
+            .map(|(id, chave)| (id, texto_da_categoria(id, chave.as_deref())))
+            .collect(),
     };
     for tabela in TABELAS {
         let linhas_tabela = linhas.remove(tabela.origem).unwrap_or_default();
@@ -1156,10 +1228,39 @@ mod tests {
     }
 
     #[test]
+    fn alvo_de_cada_tipo_do_django_mapeia_para_sua_tabela() {
+        for (tipo, tabela) in [
+            ("Documento", "catalogo_documento"),
+            ("CategoriaDocumento", "catalogo_categoria_documento"),
+            ("CategoriaDado", "categoria_dado"),
+            ("Tema", "catalogo_tema"),
+            ("CamadaEsperada", "catalogo_camada_esperada"),
+            ("Regra", "catalogo_regra"),
+            ("MarcaAtributo", "catalogo_marca_atributo"),
+            ("EsquemaCamada", "catalogo_esquema_camada"),
+            ("AtributoEsperado", "catalogo_atributo_esperado"),
+        ] {
+            assert_eq!(tabela_do_alvo(tipo), Some(tabela), "tipo {tipo}");
+        }
+    }
+
+    #[test]
     fn alvo_desconhecido_nao_mapeia_para_tabela() {
-        assert_eq!(tabela_do_alvo("Documento"), Some("catalogo_documento"));
-        assert_eq!(tabela_do_alvo("Qualquer"), None);
-        assert_eq!(tabela_do_alvo(""), None);
+        // Infeliz: tipo sem mapa, vazio ou com caixa diferente não aponta para tabela nenhuma.
+        for tipo in ["Qualquer", "", "tema"] {
+            assert_eq!(tabela_do_alvo(tipo), None, "tipo {tipo:?}");
+        }
+    }
+
+    #[test]
+    fn municipio_vazio_vira_nulo_e_texto_fica() {
+        // Feliz: texto do município segue. Infeliz: vazio vira nulo; ausente (nulo na origem) continua nulo.
+        assert_eq!(
+            municipio_destino(Value::from("Cidade Sintetica")),
+            Value::from("Cidade Sintetica")
+        );
+        assert_eq!(municipio_destino(Value::from("")), Value::Null);
+        assert_eq!(municipio_destino(Value::Null), Value::Null);
     }
 
     #[tokio::test]

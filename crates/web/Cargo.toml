@@ -28,5 +28,11 @@ time = "0.3"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 leptos = { version = "0.8.14", default-features = false, features = ["ssr"] }
 
+# Dev: o `common.rs` do banco (incluído por caminho) deriva chaves de teste em tempo de execução. Mesmas versões do banco.
+[dev-dependencies]
+base64 = "0.22.1"
+fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
+sha2 = "0.11.3"
+
 [lints]
 workspace = true

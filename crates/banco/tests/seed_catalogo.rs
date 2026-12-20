@@ -132,7 +132,7 @@ async fn verificar_catalogo(url: String) {
         Some("teste"),
         Some("sinteticos"),
         Some(&url),
-        Some(common::CHAVE_CPF_TESTE),
+        Some(&common::chave_cpf_teste()),
     )
     .await
     .unwrap();
@@ -153,7 +153,7 @@ async fn verificar_catalogo(url: String) {
         Some("teste"),
         Some("sinteticos"),
         Some(&url),
-        Some(common::CHAVE_CPF_TESTE),
+        Some(&common::chave_cpf_teste()),
     )
     .await
     .unwrap();

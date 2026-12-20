@@ -1,6 +1,5 @@
 use banco::ChaveCpf;
-use sqlx::{AssertSqlSafe, postgres::PgConnectOptions};
-use std::str::FromStr;
+use sqlx::AssertSqlSafe;
 
 mod common;
 
@@ -17,43 +16,12 @@ async fn banco_com_legado(base: &str, nome: &str) -> String {
     url
 }
 
-// `PgConnectOptions` não expõe getter de senha; extrai o userinfo cru e usa o mesmo decoder do lib.rs
-// (url::Url do sqlx percent-decodifica usuário e senha e não troca `+` por espaço no userinfo).
-fn senha_da_url(url: &str) -> String {
-    let sem_esquema = url.split_once("://").map_or(url, |(_, resto)| resto);
-    let autoridade = sem_esquema
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
-    let credenciais = autoridade
-        .rsplit_once('@')
-        .map_or("", |(credenciais, _)| credenciais);
-    let senha = credenciais.split_once(':').map_or("", |(_, senha)| senha);
-    banco::percent_decodificar(senha)
-}
-
-// Separa a URL sintética do banco de teste nas variáveis de dono do compose (`PHATI_BANCO_*`).
-fn aplicar_dono(comando: &mut tokio::process::Command, url: &str) {
-    let opcoes = PgConnectOptions::from_str(url).expect("URL PostgreSQL sintética do teste");
-    let usuario = opcoes.get_username();
-    let host = opcoes.get_host();
-    let porta = opcoes.get_port().to_string();
-    let banco_nome = opcoes.get_database().expect("banco na URL sintética");
-    let senha = senha_da_url(url);
-    comando
-        .env("PHATI_BANCO_HOST", host)
-        .env("PHATI_BANCO_PORTA", porta)
-        .env("PHATI_BANCO_NOME", banco_nome)
-        .env("PHATI_BANCO_DONO_USUARIO", usuario)
-        .env("PHATI_BANCO_DONO_SENHA", senha);
-}
-
 fn comando_migrar(url: Option<&str>, chave: Option<&str>) -> tokio::process::Command {
     let mut comando = tokio::process::Command::new(env!("CARGO_BIN_EXE_banco"));
     comando.arg("migrar").env_clear();
     common::preservar_perfil(&mut comando);
     if let Some(url) = url {
-        aplicar_dono(&mut comando, url);
+        common::aplicar_dono(&mut comando, url);
     }
     if let Some(chave) = chave {
         comando.env(banco::VARIAVEL_CHAVE_CPF, chave);
@@ -72,7 +40,7 @@ fn aplicar_dono_decodifica_usuario_e_senha_percent_encoded() {
     ]
     .concat();
     let mut comando = tokio::process::Command::new("verdade");
-    aplicar_dono(&mut comando, &url);
+    common::aplicar_dono(&mut comando, &url);
     let valor = |chave: &str| {
         comando
             .as_std()
@@ -142,7 +110,7 @@ async fn conferir_cpf_protegido(pool: &sqlx::PgPool, id: i64) {
     let (cpf, busca, cifrado) = common::ler_cpf_protegido(pool, id).await;
     assert_ne!(cpf, CPF_LEGADO, "CPF continua em claro na coluna legada");
     assert_eq!(cpf, banco::valor_legado(id));
-    let chave = ChaveCpf::de_texto(common::CHAVE_CPF_TESTE).unwrap();
+    let chave = ChaveCpf::de_texto(&common::chave_cpf_teste()).unwrap();
     assert_eq!(
         busca.expect("cpf_busca preenchido"),
         chave.busca(CPF_LEGADO)
@@ -157,7 +125,7 @@ async fn conferir_cpf_protegido(pool: &sqlx::PgPool, id: i64) {
 
 #[tokio::test]
 async fn migrar_sem_url_do_dono_falha_sem_conectar() {
-    let saida = comando_migrar(None, Some(common::CHAVE_CPF_TESTE))
+    let saida = comando_migrar(None, Some(&common::chave_cpf_teste()))
         .output()
         .await
         .unwrap();
@@ -197,7 +165,7 @@ async fn migrar_sem_chave_cpf_falha_e_nao_muda_linha_legada() {
 }
 
 async fn migrar_com_sucesso(url: &str, contexto: &str) {
-    let saida = comando_migrar(Some(url), Some(common::CHAVE_CPF_TESTE))
+    let saida = comando_migrar(Some(url), Some(&common::chave_cpf_teste()))
         .output()
         .await
         .unwrap();

@@ -205,69 +205,56 @@ function anexar(pasta, relativo) {
   fs.appendFileSync(path.join(pasta, relativo), '\n// mutacao\n');
 }
 
-test('mutação: arquivo em servidor/ invalida pytest e Playwright', () => {
+// Fixture descartável por teste: a limpeza roda mesmo quando a asserção falha.
+function comFixture(uso) {
   const pasta = criarFixture();
   try {
-    const antes = hashes(pasta);
-    anexar(pasta, path.join('servidor', 'a.py'));
-    const depois = hashes(pasta);
-    assert.notEqual(depois['@phati/servidor#testes:python'], antes['@phati/servidor#testes:python'], 'pytest não invalidou com servidor/');
-    assert.notEqual(depois['@phati/navegador#testes:navegador'], antes['@phati/navegador#testes:navegador'], 'Playwright não invalidou com servidor/');
+    return uso(pasta);
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }
-});
+}
 
-test('mutação: teste node fora de servidor/ não invalida pytest', () => {
-  const pasta = criarFixture();
-  try {
+// Mutação de um arquivo: mede as chaves de hash antes e depois de anexar, e deixa a asserção ao chamador.
+function comMutacao(relativo, verificar) {
+  comFixture((pasta) => {
     const antes = hashes(pasta);
-    anexar(pasta, path.join('scripts', 'a.test.js'));
-    const depois = hashes(pasta);
-    assert.equal(depois['@phati/servidor#testes:python'], antes['@phati/servidor#testes:python'], 'teste node de scripts invalidou pytest');
-    assert.equal(depois['@phati/navegador#testes:navegador'], antes['@phati/navegador#testes:navegador'], 'teste node de scripts invalidou Playwright');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
-});
+    anexar(pasta, relativo);
+    verificar(antes, hashes(pasta));
+  });
+}
 
-test('mutação: teste node dentro de servidor/ não invalida pytest', () => {
-  const pasta = criarFixture();
-  try {
-    const antes = hashes(pasta);
-    anexar(pasta, path.join('servidor', 'projeto', 'static', 'projeto', 'a.test.js'));
-    const depois = hashes(pasta);
-    assert.equal(depois['@phati/servidor#testes:python'], antes['@phati/servidor#testes:python'], '*.test.js dentro de servidor/ invalidou pytest');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
-});
+const PYTEST = '@phati/servidor#testes:python';
+const PLAYWRIGHT = '@phati/navegador#testes:navegador';
 
-test('mutação: spec do navegador invalida Playwright e não invalida pytest', () => {
-  const pasta = criarFixture();
-  try {
-    const antes = hashes(pasta);
-    anexar(pasta, path.join('navegador', 'a.spec.js'));
-    const depois = hashes(pasta);
-    assert.notEqual(depois['@phati/navegador#testes:navegador'], antes['@phati/navegador#testes:navegador'], 'spec não invalidou Playwright');
-    assert.equal(depois['@phati/servidor#testes:python'], antes['@phati/servidor#testes:python'], 'spec do navegador invalidou pytest');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
-});
+test('mutação: arquivo em servidor/ invalida pytest e Playwright', () =>
+  comMutacao(path.join('servidor', 'a.py'), (antes, depois) => {
+    assert.notEqual(depois[PYTEST], antes[PYTEST], 'pytest não invalidou com servidor/');
+    assert.notEqual(depois[PLAYWRIGHT], antes[PLAYWRIGHT], 'Playwright não invalidou com servidor/');
+  }));
 
-test('mutação: ci.yml invalida pytest (test_ci_portas lê o arquivo) e não invalida Playwright', () => {
-  const pasta = criarFixture();
-  try {
-    const antes = hashes(pasta);
-    anexar(pasta, path.join('.github', 'workflows', 'ci.yml'));
-    const depois = hashes(pasta);
-    assert.notEqual(depois['@phati/servidor#testes:python'], antes['@phati/servidor#testes:python'], 'ci.yml não invalidou pytest');
-    assert.equal(depois['@phati/navegador#testes:navegador'], antes['@phati/navegador#testes:navegador'], 'ci.yml invalidou Playwright');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
-});
+test('mutação: teste node fora de servidor/ não invalida pytest', () =>
+  comMutacao(path.join('scripts', 'a.test.js'), (antes, depois) => {
+    assert.equal(depois[PYTEST], antes[PYTEST], 'teste node de scripts invalidou pytest');
+    assert.equal(depois[PLAYWRIGHT], antes[PLAYWRIGHT], 'teste node de scripts invalidou Playwright');
+  }));
+
+test('mutação: teste node dentro de servidor/ não invalida pytest', () =>
+  comMutacao(path.join('servidor', 'projeto', 'static', 'projeto', 'a.test.js'), (antes, depois) => {
+    assert.equal(depois[PYTEST], antes[PYTEST], '*.test.js dentro de servidor/ invalidou pytest');
+  }));
+
+test('mutação: spec do navegador invalida Playwright e não invalida pytest', () =>
+  comMutacao(path.join('navegador', 'a.spec.js'), (antes, depois) => {
+    assert.notEqual(depois[PLAYWRIGHT], antes[PLAYWRIGHT], 'spec não invalidou Playwright');
+    assert.equal(depois[PYTEST], antes[PYTEST], 'spec do navegador invalidou pytest');
+  }));
+
+test('mutação: ci.yml invalida pytest (test_ci_portas lê o arquivo) e não invalida Playwright', () =>
+  comMutacao(path.join('.github', 'workflows', 'ci.yml'), (antes, depois) => {
+    assert.notEqual(depois[PYTEST], antes[PYTEST], 'ci.yml não invalidou pytest');
+    assert.equal(depois[PLAYWRIGHT], antes[PLAYWRIGHT], 'ci.yml invalidou Playwright');
+  }));
 
 test('afetados: ci.yml mapeia node e pytest, incluindo test_ci_portas', () => {
   const base = {
@@ -296,19 +283,12 @@ test('afetados: ci.yml mapeia node e pytest, incluindo test_ci_portas', () => {
   }
 });
 
-test('mutação: playwright.config.test.js invalida testes:node do navegador e não invalida pytest', () => {
-  const pasta = criarFixture();
-  try {
-    const antes = hashes(pasta);
-    anexar(pasta, 'playwright.config.test.js');
-    const depois = hashes(pasta);
+test('mutação: playwright.config.test.js invalida testes:node do navegador e não invalida pytest', () =>
+  comMutacao('playwright.config.test.js', (antes, depois) => {
     assert.notEqual(depois['@phati/navegador#testes:node'], antes['@phati/navegador#testes:node'], 'playwright.config.test.js não invalidou testes:node');
-    assert.equal(depois['@phati/servidor#testes:python'], antes['@phati/servidor#testes:python'], 'playwright.config.test.js invalidou pytest');
-    assert.equal(depois['@phati/navegador#testes:navegador'], antes['@phati/navegador#testes:navegador'], 'playwright.config.test.js invalidou Playwright');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
-});
+    assert.equal(depois[PYTEST], antes[PYTEST], 'playwright.config.test.js invalidou pytest');
+    assert.equal(depois[PLAYWRIGHT], antes[PLAYWRIGHT], 'playwright.config.test.js invalidou Playwright');
+  }));
 
 // ---- Regressão: falha depois do `docker run` ainda registra o nome, e a limpeza derruba o contêiner. ----
 

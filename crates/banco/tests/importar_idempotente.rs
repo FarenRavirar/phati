@@ -40,7 +40,7 @@ async fn segunda_execucao_nao_duplica_e_mantem_contagens() {
         &par.destino,
         &chave,
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("primeira execução");
@@ -50,7 +50,7 @@ async fn segunda_execucao_nao_duplica_e_mantem_contagens() {
         &par.destino,
         &chave,
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .expect("segunda execução");
@@ -94,7 +94,7 @@ async fn falha_no_meio_desfaz_a_transacao_inteira() {
         &par.destino,
         &par.chave_origem(),
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .unwrap_err();
@@ -132,7 +132,7 @@ async fn origem_registrada_por_outra_gravacao_aborta_com_conflito_sem_gravar() {
         &par.destino,
         &par.chave_origem(),
         &common::chave_teste(),
-        &common::SEGREDO_RLS_TESTE,
+        &common::segredo_teste(),
     )
     .await
     .unwrap_err();

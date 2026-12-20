@@ -12,6 +12,7 @@ const PESSOA_ADMIN: i64 = 9031;
 const PESSOA_COMUM_FLAG_FALSA: i64 = 9032;
 const PESSOA_INATIVA: i64 = 9033;
 const EMPRESA_EXTRA: i64 = 9011;
+const FAZENDA_EXTRA: i64 = 9021;
 
 async fn inserir_pessoa(pool: &PgPool, id: i64, administrador: bool, ativo: bool) {
     sqlx::query(
@@ -29,6 +30,10 @@ async fn inserir_pessoa(pool: &PgPool, id: i64, administrador: bool, ativo: bool
 
 async fn empresa_extra(pool: &PgPool) {
     sqlx::query("INSERT INTO app.empresa (id, nome) VALUES (9011, 'Empresa Sintetica Dois') ON CONFLICT DO NOTHING")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO app.fazenda (id, empresa_id, nome) VALUES (9021, 9011, 'Fazenda Sintetica Dois') ON CONFLICT DO NOTHING")
         .execute(pool)
         .await
         .unwrap();
@@ -77,12 +82,13 @@ async fn administrador_de_plataforma_decide_acao_do_catalogo_em_empresa_sem_conc
         .execute(&mut *tx)
         .await
         .unwrap();
+    // Fazenda da própria empresa extra: a 0003 nega fazenda de outra empresa (a 20 é da empresa 10).
     let ok = banco::pode_na_transacao_com_regra(
         &mut tx,
         PESSOA_ADMIN,
         Acao::Ver,
         EMPRESA_EXTRA,
-        20,
+        FAZENDA_EXTRA,
         None,
         0,
     )

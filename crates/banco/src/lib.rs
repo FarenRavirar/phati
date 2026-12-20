@@ -114,6 +114,10 @@ pub fn resumo_seguro(erro: &ErroBanco) -> String {
         | ErroBanco::Migracao(sqlx::migrate::MigrateError::ExecuteMigration(sqlx_erro, _)) => {
             resumo_sqlx(sqlx_erro)
         }
+        // O Debug da ação desconhecida trazia o valor bruto da ação (dado da origem): sai só o nome da variante.
+        ErroBanco::Auditoria(dominio::auditoria::ErroAuditoria::AcaoDesconhecida(_)) => {
+            "Auditoria(AcaoDesconhecida)".to_owned()
+        }
         outro => format!("{outro:?}"),
     }
 }
