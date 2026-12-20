@@ -196,7 +196,7 @@ async fn acao_fora_do_catalogo_nega_mesmo_para_administrador() {
         PESSOA_ADMIN,
         Acao::Editar,
         EMPRESA_EXTRA,
-        20,
+        FAZENDA_EXTRA,
         None,
         0,
     )

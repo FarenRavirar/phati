@@ -50,10 +50,12 @@ struct Tabela {
     chave: &'static str,
     /// `ORDER BY` da leitura, com o alias `t`.
     ordem: &'static str,
-    /// Colunas copiadas como estão: (coluna de origem, coluna de destino).
-    copias: &'static [(&'static str, &'static str)],
-    /// Colunas de referência (mesmo nome no destino): valor trocado pelo id novo da tabela de origem indicada.
-    fks: &'static [(&'static str, &'static str)],
+    /// Colunas copiadas como estão, em lista compacta (ver `par_da_lista`): `coluna` quando o nome é o mesmo no
+    /// destino, `origem:destino` quando muda.
+    copias: &'static str,
+    /// Colunas de referência em lista compacta `coluna:tabela`: valor trocado pelo id novo da tabela de origem
+    /// indicada.
+    fks: &'static str,
     /// Colunas de origem que precisam estar nulas: sem destino nesta entrega; dado presente recusa a importação.
     sem_destino: &'static [&'static str],
     /// Com id gerado no destino (falso: PK composta, sem linha em `importacao_origem`).
@@ -64,8 +66,8 @@ struct Tabela {
 const fn tabela(
     origem: &'static str,
     destino: &'static str,
-    copias: &'static [(&'static str, &'static str)],
-    fks: &'static [(&'static str, &'static str)],
+    copias: &'static str,
+    fks: &'static str,
 ) -> Tabela {
     Tabela {
         origem,
@@ -79,61 +81,67 @@ const fn tabela(
     }
 }
 
+/// Um token de lista compacta: `a` vira `(a, a)`; `a:b` vira `(a, b)`. Recusa token vazio, com parte vazia ou com
+/// mais de um `:` (erro de digitação na constante, pego pelo teste de `TABELAS`).
+fn par_da_lista(token: &str) -> Option<(&str, &str)> {
+    let mut partes = token.split(':');
+    let primeira = partes.next()?;
+    let segunda = partes.next().unwrap_or(primeira);
+    if partes.next().is_some() || primeira.is_empty() || segunda.is_empty() {
+        return None;
+    }
+    Some((primeira, segunda))
+}
+
+/// Tabela-pai de uma FK da lista: sufixo `?` marca FK opcional (coluna sem FK na origem e anulável no destino;
+/// sem destino vira NULL e conta em `referencias_sem_destino`, em vez de recusar a importação).
+fn fk_da_lista(pai: &'static str) -> (&'static str, bool) {
+    match pai.strip_suffix('?') {
+        Some(tabela) => (tabela, true),
+        None => (pai, false),
+    }
+}
+
+/// Pares de uma lista compacta (tokens separados por espaço), na ordem em que aparecem. Constante inválida
+/// quebra o teste de `TABELAS`, nunca chega aqui em produção.
+fn pares(lista: &'static str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    lista.split_whitespace().map(|token| {
+        par_da_lista(token).expect("token de TABELAS inválido: o teste de TABELAS pega antes")
+    })
+}
+
 const TABELAS: &[Tabela] = &[
     tabela(
         "pessoa",
         "pessoa",
-        &[
-            ("nome", "nome"),
-            ("email", "email"),
-            ("ultimo_acesso", "ultimo_acesso"),
-            ("senha_temporaria_ate", "senha_temporaria_ate"),
-            ("deve_trocar_senha", "deve_trocar_senha"),
-            ("falhas_consecutivas", "falhas_login"),
-            ("bloqueada_ate", "bloqueado_ate"),
-            ("administrador_plataforma", "administrador_plataforma"),
-        ],
-        &[],
+        "nome email ultimo_acesso senha_temporaria_ate deve_trocar_senha \
+            falhas_consecutivas:falhas_login bloqueada_ate:bloqueado_ate \
+            administrador_plataforma",
+        "",
     ),
     tabela(
         "empresa",
         "empresa",
-        &[
-            ("nome", "nome"),
-            ("criada_em", "criada_em"),
-            ("arquivada_em", "arquivada_em"),
-            ("arquivamento", "arquivamento"),
-        ],
-        &[("titular_id", "pessoa"), ("arquivada_por_id", "pessoa")],
+        "nome criada_em arquivada_em arquivamento",
+        "titular_id:pessoa arquivada_por_id:pessoa",
     ),
     tabela(
         "categoria_dado",
         "categoria_dado",
-        &[
-            ("nome", "nome"),
-            ("chave", "chave"),
-            ("arquivada_em", "arquivada_em"),
-            ("arquivamento", "arquivamento"),
-        ],
-        &[("empresa_id", "empresa"), ("arquivada_por_id", "pessoa")],
+        "nome chave arquivada_em arquivamento",
+        "empresa_id:empresa arquivada_por_id:pessoa",
     ),
     tabela(
         "fazenda",
         "fazenda",
-        &[
-            ("nome", "nome"),
-            ("municipio", "municipio"),
-            ("criada_em", "criada_em"),
-            ("arquivada_em", "arquivada_em"),
-            ("arquivamento", "arquivamento"),
-        ],
-        &[("empresa_id", "empresa"), ("arquivada_por_id", "pessoa")],
+        "nome municipio criada_em arquivada_em arquivamento",
+        "empresa_id:empresa arquivada_por_id:pessoa",
     ),
     tabela(
         "nivel_divisao",
         "nivel_divisao",
-        &[("nivel", "nivel"), ("nome", "nome")],
-        &[("empresa_id", "empresa")],
+        "nivel nome",
+        "empresa_id:empresa",
     ),
     // Pai tem nível menor: ordenar por nível garante que o pai já foi gravado (o caminho usa o id do pai no destino).
     Tabela {
@@ -141,30 +149,15 @@ const TABELAS: &[Tabela] = &[
         ..tabela(
             "sub_area",
             "sub_area",
-            &[
-                ("nivel", "nivel"),
-                ("nome", "nome"),
-                ("arquivada_em", "arquivada_em"),
-                ("arquivamento", "arquivamento"),
-            ],
-            &[
-                ("empresa_id", "empresa"),
-                ("fazenda_id", "fazenda"),
-                ("pai_id", "sub_area"),
-                ("arquivada_por_id", "pessoa"),
-            ],
+            "nivel nome arquivada_em arquivamento",
+            "empresa_id:empresa fazenda_id:fazenda pai_id:sub_area arquivada_por_id:pessoa",
         )
     },
     tabela(
         "cargo",
         "cargo",
-        &[
-            ("nome", "nome"),
-            ("base", "base"),
-            ("versao", "versao"),
-            ("de_base", "de_base"),
-        ],
-        &[("empresa_id", "empresa")],
+        "nome base versao de_base",
+        "empresa_id:empresa",
     ),
     Tabela {
         chave: "codigo",
@@ -172,12 +165,8 @@ const TABELAS: &[Tabela] = &[
         ..tabela(
             "permissao",
             "permissao",
-            &[
-                ("codigo", "chave"),
-                ("descricao", "descricao"),
-                ("delegavel", "delegavel"),
-            ],
-            &[],
+            "codigo:chave descricao delegavel",
+            "",
         )
     },
     // Sem id (PK composta): idempotência pela PK, sem linha em `importacao_origem`.
@@ -186,27 +175,16 @@ const TABELAS: &[Tabela] = &[
         ..tabela(
             "cargo_permissao",
             "cargo_permissao",
-            &[],
-            &[("cargo_id", "cargo"), ("permissao_id", "permissao")],
+            "",
+            "cargo_id:cargo permissao_id:permissao",
         )
     },
     tabela(
         "concessao",
         "concessao",
-        &[
-            ("inicio", "inicio"),
-            ("fim", "fim"),
-            ("revogada_em", "revogada_em"),
-        ],
-        &[
-            ("pessoa_id", "pessoa"),
-            ("cargo_id", "cargo"),
-            ("empresa_id", "empresa"),
-            ("fazenda_id", "fazenda"),
-            ("sub_area_id", "sub_area"),
-            ("concedida_por_id", "pessoa"),
-            ("revogada_por_id", "pessoa"),
-        ],
+        "inicio fim revogada_em",
+        "pessoa_id:pessoa cargo_id:cargo empresa_id:empresa fazenda_id:fazenda \
+            sub_area_id:sub_area concedida_por_id:pessoa revogada_por_id:pessoa",
     ),
     // Categorias da concessão: `categoria_id` (categoria_dado) vira o texto que `app.autorizado` compara: o `chave`
     // da categoria, ou `id:<id>` quando ela não tem chave (ver `texto_da_categoria`).
@@ -215,184 +193,84 @@ const TABELAS: &[Tabela] = &[
         ..tabela(
             "concessao_categoria",
             "concessao_categoria",
-            &[],
-            &[("concessao_id", "concessao")],
+            "",
+            "concessao_id:concessao",
         )
     },
     tabela(
         "convite",
         "convite",
-        &[
-            ("inicio", "inicio"),
-            ("fim", "fim"),
-            ("empresa_nome", "empresa_nome"),
-            ("cargo_nome", "cargo_nome"),
-            ("criado_em", "criado_em"),
-            ("expira_em", "expira_em"),
-            ("aceito_em", "aceito_em"),
-            ("recusado_em", "recusado_em"),
-            ("cancelado_em", "cancelado_em"),
-            ("enviado_em", "enviado_em"),
-            ("envios", "envios"),
-        ],
-        &[
-            ("pessoa_id", "pessoa"),
-            ("convidado_por_id", "pessoa"),
-            ("cargo_id", "cargo"),
-            ("empresa_id", "empresa"),
-            ("fazenda_id", "fazenda"),
-            ("sub_area_id", "sub_area"),
-        ],
+        "inicio fim empresa_nome cargo_nome criado_em expira_em aceito_em recusado_em \
+            cancelado_em enviado_em envios",
+        "pessoa_id:pessoa convidado_por_id:pessoa cargo_id:cargo empresa_id:empresa \
+            fazenda_id:fazenda sub_area_id:sub_area",
     ),
     tabela(
         "pedido_redefinicao",
         "pedido_redefinicao",
-        &[
-            ("hash_segredo", "hash_segredo"),
-            ("expira_em", "expira_em"),
-            ("usado_em", "usado_em"),
-            ("tentativas", "tentativas"),
-        ],
-        &[("pessoa_id", "pessoa"), ("solicitado_por_id", "pessoa")],
+        "hash_segredo expira_em usado_em tentativas",
+        "pessoa_id:pessoa solicitado_por_id:pessoa",
     ),
     tabela(
         "uso_acao",
         "uso_acao",
-        &[
-            ("acao", "acao"),
-            ("contagem", "contagem"),
-            ("ultimo_uso", "ultimo_uso"),
-            ("fixado", "fixado"),
-            ("oculto", "oculto"),
-        ],
-        &[("pessoa_id", "pessoa")],
+        "acao contagem ultimo_uso fixado oculto",
+        "pessoa_id:pessoa",
     ),
     tabela(
         "catalogo_tema",
         "tema",
-        &[
-            ("nome", "nome"),
-            ("descricao", "descricao"),
-            ("arquivada_em", "arquivada_em"),
-            ("arquivamento", "arquivamento"),
-        ],
-        &[("empresa_id", "empresa"), ("arquivada_por_id", "pessoa")],
+        "nome descricao arquivada_em arquivamento",
+        "empresa_id:empresa arquivada_por_id:pessoa",
     ),
     tabela(
         "catalogo_estudo",
         "estudo",
-        &[
-            ("publico_id", "publico_id"),
-            ("nome", "nome"),
-            ("arquivada_em", "arquivada_em"),
-            ("arquivamento", "arquivamento"),
-        ],
-        &[
-            ("empresa_id", "empresa"),
-            ("fazenda_id", "fazenda"),
-            ("tema_id", "catalogo_tema"),
-            ("arquivada_por_id", "pessoa"),
-        ],
+        "publico_id nome arquivada_em arquivamento",
+        "empresa_id:empresa fazenda_id:fazenda tema_id:catalogo_tema \
+            arquivada_por_id:pessoa",
     ),
     tabela(
         "catalogo_regra",
         "regra",
-        &[
-            ("codigo", "codigo"),
-            ("versao", "versao"),
-            ("tipo", "tipo"),
-            ("parametros", "parametros"),
-            ("severidade", "severidade"),
-            ("mensagem", "mensagem"),
-            ("criado_em", "criado_em"),
-            ("arquivada_em", "arquivada_em"),
-        ],
-        &[("empresa_id", "empresa"), ("criado_por_id", "pessoa")],
+        "codigo versao tipo parametros severidade mensagem criado_em arquivada_em",
+        // `criado_por_id` sem FK no Django (`servidor/catalogo/models.py`, carga de fábrica sem pessoa).
+        "empresa_id:empresa criado_por_id:pessoa?",
     ),
     tabela(
         "catalogo_camada_esperada",
         "camada_esperada",
-        &[
-            ("sigla", "sigla"),
-            ("nome", "nome"),
-            ("descricao", "descricao"),
-            ("geometrias", "geometrias"),
-            ("obrigatoriedade", "obrigatoriedade"),
-            ("ordem_cadastro", "ordem_cadastro"),
-            ("ordem_desenho", "ordem_desenho"),
-            ("arquivada_em", "arquivada_em"),
-            ("arquivamento", "arquivamento"),
-        ],
-        &[
-            ("empresa_id", "empresa"),
-            ("tema_id", "catalogo_tema"),
-            ("arquivada_por_id", "pessoa"),
-        ],
+        "sigla nome descricao geometrias obrigatoriedade ordem_cadastro ordem_desenho \
+            arquivada_em arquivamento",
+        "empresa_id:empresa tema_id:catalogo_tema arquivada_por_id:pessoa",
     ),
     tabela(
         "catalogo_esquema_camada",
         "esquema_camada",
-        &[("versao", "versao"), ("criado_em", "criado_em")],
-        &[
-            ("empresa_id", "empresa"),
-            ("camada_esperada_id", "catalogo_camada_esperada"),
-            ("criado_por_id", "pessoa"),
-        ],
+        "versao criado_em",
+        "empresa_id:empresa camada_esperada_id:catalogo_camada_esperada \
+            criado_por_id:pessoa?",
     ),
     tabela(
         "catalogo_atributo_esperado",
         "atributo_esperado",
-        &[
-            ("nome", "nome"),
-            ("rotulo", "rotulo"),
-            ("tipo", "tipo"),
-            ("unidade", "unidade"),
-            ("obrigatoriedade", "obrigatoriedade"),
-            ("dominio", "dominio"),
-            ("faixa_minima", "faixa_minima"),
-            ("faixa_maxima", "faixa_maxima"),
-            ("formato", "formato"),
-            ("dependencias", "dependencias"),
-            ("valor_padrao", "valor_padrao"),
-            ("somente_leitura", "somente_leitura"),
-            ("mensagem_erro", "mensagem_erro"),
-            ("fonte", "fonte"),
-            ("metodo", "metodo"),
-            ("derivado", "derivado"),
-            ("ordem", "ordem"),
-            ("arquivado_em", "arquivado_em"),
-        ],
-        &[
-            ("empresa_id", "empresa"),
-            ("esquema_id", "catalogo_esquema_camada"),
-        ],
+        "nome rotulo tipo unidade obrigatoriedade dominio faixa_minima faixa_maxima \
+            formato dependencias valor_padrao somente_leitura mensagem_erro fonte metodo \
+            derivado ordem arquivado_em",
+        "empresa_id:empresa esquema_id:catalogo_esquema_camada",
     ),
     tabela(
         "catalogo_marca_atributo",
         "marca_atributo",
-        &[
-            ("nome", "nome"),
-            ("rotulo_do_mapa", "rotulo_do_mapa"),
-            ("definida_em", "definida_em"),
-        ],
-        &[
-            ("empresa_id", "empresa"),
-            ("camada_esperada_id", "catalogo_camada_esperada"),
-            ("categoria_dado_id", "categoria_dado"),
-            ("definida_por_id", "pessoa"),
-        ],
+        "nome rotulo_do_mapa definida_em",
+        "empresa_id:empresa camada_esperada_id:catalogo_camada_esperada \
+            categoria_dado_id:categoria_dado definida_por_id:pessoa?",
     ),
     tabela(
         "catalogo_categoria_documento",
         "categoria_documento",
-        &[
-            ("nome", "nome"),
-            ("validade_usual_dias", "validade_usual_dias"),
-            ("criada_em", "criada_em"),
-            ("arquivada_em", "arquivada_em"),
-            ("arquivamento", "arquivamento"),
-        ],
-        &[("empresa_id", "empresa"), ("arquivada_por_id", "pessoa")],
+        "nome validade_usual_dias criada_em arquivada_em arquivamento",
+        "empresa_id:empresa arquivada_por_id:pessoa",
     ),
     // `revisao_id` não tem destino: revisão de estudo ainda não existe no Rust (0 linhas medidas).
     Tabela {
@@ -400,38 +278,14 @@ const TABELAS: &[Tabela] = &[
         ..tabela(
             "catalogo_documento",
             "documento",
-            &[
-                ("publico_id", "publico_id"),
-                ("origem", "origem"),
-                ("link_url", "link_url"),
-                ("nome_exibicao", "nome_exibicao"),
-                ("extensao", "extensao"),
-                ("mime", "mime"),
-                ("tamanho_bytes", "tamanho_bytes"),
-                ("sha256", "sha256"),
-                ("cloud_public_id", "cloud_public_id"),
-                ("cloud_resource_type", "cloud_resource_type"),
-                ("cloud_type", "cloud_type"),
-                ("cloud_format", "cloud_format"),
-                ("cloud_tag", "cloud_tag"),
-                ("validade_em", "validade_em"),
-                ("estado", "estado"),
-                ("criado_em", "criado_em"),
-                ("arquivado_em", "arquivado_em"),
-                ("eliminado_em", "eliminado_em"),
-                ("justificativa_eliminacao", "justificativa_eliminacao"),
-                ("chave_envio", "chave_envio"),
-            ],
-            &[
-                ("empresa_id", "empresa"),
-                ("fazenda_id", "fazenda"),
-                ("estudo_id", "catalogo_estudo"),
-                ("categoria_documento_id", "catalogo_categoria_documento"),
-                ("categoria_dado_id", "categoria_dado"),
-                ("criado_por_id", "pessoa"),
-                ("arquivado_por_id", "pessoa"),
-                ("eliminado_por_id", "pessoa"),
-            ],
+            "publico_id origem link_url nome_exibicao extensao mime tamanho_bytes sha256 \
+                cloud_public_id cloud_resource_type cloud_type cloud_format cloud_tag \
+                validade_em estado criado_em arquivado_em eliminado_em justificativa_eliminacao \
+                chave_envio",
+            "empresa_id:empresa fazenda_id:fazenda estudo_id:catalogo_estudo \
+                categoria_documento_id:catalogo_categoria_documento \
+                categoria_dado_id:categoria_dado criado_por_id:pessoa arquivado_por_id:pessoa \
+                eliminado_por_id:pessoa",
         )
     },
     // `camada_id` aponta para camada/versão, que não são importadas (0 linhas medidas no Django).
@@ -440,40 +294,19 @@ const TABELAS: &[Tabela] = &[
         ..tabela(
             "catalogo_envio_camada",
             "envio_camada",
-            &[
-                ("publico_id", "publico_id"),
-                ("arquivo_temporario", "arquivo_temporario"),
-                ("expira_em", "expira_em"),
-                ("criado_em", "criado_em"),
-                ("hash_original", "hash_original"),
-                ("nome_original", "nome_original"),
-                ("nome_camada", "nome_camada"),
-                ("tipo", "tipo"),
-            ],
-            &[
-                ("criado_por_id", "pessoa"),
-                ("empresa_id", "empresa"),
-                ("fazenda_id", "fazenda"),
-                ("estudo_id", "catalogo_estudo"),
-                ("camada_esperada_id", "catalogo_camada_esperada"),
-            ],
+            "publico_id arquivo_temporario expira_em criado_em hash_original nome_original \
+                nome_camada tipo",
+            "criado_por_id:pessoa empresa_id:empresa fazenda_id:fazenda \
+                estudo_id:catalogo_estudo camada_esperada_id:catalogo_camada_esperada",
         )
     },
     // Auditoria por último: o alvo do evento pode apontar para qualquer tabela já gravada.
     tabela(
         "evento_auditoria",
         "evento_auditoria",
-        &[
-            ("acao", "acao"),
-            ("alvo_tipo", "alvo_tipo"),
-            ("hora_servidor", "criado_em"),
-        ],
-        &[
-            ("pessoa_id", "pessoa"),
-            ("empresa_id", "empresa"),
-            ("fazenda_id", "fazenda"),
-            ("sub_area_id", "sub_area"),
-        ],
+        "acao alvo_tipo hora_servidor:criado_em",
+        // Sem FK no Django (`servidor/comum/models.py:9-23`): o registro sobrevive à pessoa/empresa apagadas.
+        "pessoa_id:pessoa? empresa_id:empresa? fazenda_id:fazenda? sub_area_id:sub_area?",
     ),
 ];
 
@@ -592,8 +425,23 @@ fn chave_texto(valor: &Value) -> Option<String> {
     }
 }
 
-fn sql_inserir(destino: &str, colunas: &[&str], tem_id: bool) -> String {
-    let lista = colunas.join(", ");
+/// Chave do corpo JSON que leva o texto cru das colunas `json`/`jsonb` (ver `preparar`). Não é coluna do destino:
+/// `jsonb_populate_record` ignora a chave, e o SQL lê o valor dela com `->`/`->>` e converte com `::jsonb`.
+const CHAVE_JSONB_TEXTO: &str = "__jsonb_texto";
+
+/// `INSERT` a partir do corpo `$1`. Colunas comuns vêm do `jsonb_populate_record`; colunas `textos` (jsonb cru) são
+/// convertidas no SQL, sem passar por `serde_json::Value` (que perderia dígitos de número acima de f64).
+fn sql_inserir(destino: &str, colunas: &[String], textos: &[String], tem_id: bool) -> String {
+    let lista: Vec<&str> = colunas.iter().chain(textos).map(String::as_str).collect();
+    let selecao: Vec<String> = colunas
+        .iter()
+        .cloned()
+        .chain(
+            textos
+                .iter()
+                .map(|t| format!("(($1::jsonb -> '{CHAVE_JSONB_TEXTO}') ->> '{t}')::jsonb")),
+        )
+        .collect();
     let fim = if tem_id {
         "RETURNING id"
     } else {
@@ -601,8 +449,25 @@ fn sql_inserir(destino: &str, colunas: &[&str], tem_id: bool) -> String {
     };
     // Identificadores vêm das constantes `TABELAS` (nunca de dado); os valores vão por parâmetro.
     format!(
-        "INSERT INTO app.{destino} ({lista}) SELECT {lista} FROM jsonb_populate_record(NULL::app.{destino}, $1::jsonb) {fim}"
+        "INSERT INTO app.{destino} ({}) SELECT {} FROM jsonb_populate_record(NULL::app.{destino}, $1::jsonb) {fim}",
+        lista.join(", "),
+        selecao.join(", ")
     )
+}
+
+/// INSERT e corpo JSON de uma linha preparada. Colunas jsonb (chave `CHAVE_JSONB_TEXTO`) saem da lista do populate.
+fn sql_e_corpo(tabela: &Tabela, destino: Map<String, Value>) -> (AssertSqlSafe<String>, String) {
+    let textos: Vec<String> = match destino.get(CHAVE_JSONB_TEXTO) {
+        Some(Value::Object(mapa)) => mapa.keys().cloned().collect(),
+        _ => Vec::new(),
+    };
+    let colunas: Vec<String> = destino
+        .keys()
+        .filter(|coluna| coluna.as_str() != CHAVE_JSONB_TEXTO)
+        .cloned()
+        .collect();
+    let sql = sql_inserir(tabela.destino, &colunas, &textos, tabela.tem_id);
+    (AssertSqlSafe(sql), Value::Object(destino).to_string())
 }
 
 /// Estado de uma execução: chaves de origem já gravadas, pendências e relatório.
@@ -624,6 +489,24 @@ struct Importador<'a> {
 /// depende do nome, que é editável.
 fn texto_da_categoria(id: i64, chave: Option<&str>) -> String {
     chave.map_or_else(|| format!("id:{id}"), str::to_owned)
+}
+
+/// `detalhes` da auditoria chega como texto cru (jsonb, ver `expressao_linha`). Ausente ou nulo é objeto vazio; outro
+/// tipo ou texto que não é objeto recusa. Parse por `Map<String, Value>`: a allowlist da R29 (`dominio::auditoria`,
+/// `CAMPOS_PERMITIDOS`) só tem números de id, contagem, bytes, segundos e nível, sem campo decimal; ids e contagens
+/// cabem em f64 exatos até 2^53.
+/// shortcut: número acima de 2^53 dentro de `detalhes` perderia dígito, upgrade só com `arbitrary_precision`, que é
+/// proibido (unifica o binário web e quebra a sessão PostgresStore/rmp_serde).
+fn detalhes_da_origem(valor: Option<&Value>) -> Result<Map<String, Value>, ErroBanco> {
+    let erro = || ErroBanco::CampoOrigemInvalido {
+        tabela: "evento_auditoria".to_owned(),
+        campo: "detalhes".to_owned(),
+    };
+    match valor {
+        None | Some(Value::Null) => Ok(Map::new()),
+        Some(Value::String(texto)) => serde_json::from_str(texto).map_err(|_| erro()),
+        Some(_) => Err(erro()),
+    }
 }
 
 /// Município: ausente ou vazio na origem vira nulo no destino (ausente é nulo, não texto vazio).
@@ -776,18 +659,35 @@ impl Importador<'_> {
         tabela: &Tabela,
         linha: &Map<String, Value>,
         fonte_id: &str,
+        jsonb: &[String],
     ) -> Result<Map<String, Value>, ErroBanco> {
         let mut destino = Map::new();
-        for (coluna_origem, coluna_destino) in tabela.copias {
-            destino.insert(
-                (*coluna_destino).to_owned(),
-                linha.get(*coluna_origem).cloned().unwrap_or(Value::Null),
-            );
+        let mut textos = Map::new();
+        for (coluna_origem, coluna_destino) in pares(tabela.copias) {
+            let valor = linha.get(coluna_origem).cloned().unwrap_or(Value::Null);
+            // jsonb/json chega como texto cru (ver `expressao_linha`): vai ao SQL, sem Value.
+            if valor.is_string() && jsonb.iter().any(|c| c == coluna_origem) {
+                textos.insert(coluna_destino.to_owned(), valor);
+            } else {
+                destino.insert(coluna_destino.to_owned(), valor);
+            }
         }
-        for (coluna, pai) in tabela.fks {
-            let valor = linha.get(*coluna).cloned().unwrap_or(Value::Null);
-            let id = self.id_de(pai, &valor)?;
-            destino.insert((*coluna).to_owned(), id.map_or(Value::Null, Value::from));
+        if !textos.is_empty() {
+            destino.insert(CHAVE_JSONB_TEXTO.to_owned(), Value::Object(textos));
+        }
+        for (coluna, pai_marcado) in pares(tabela.fks) {
+            let (pai, opcional) = fk_da_lista(pai_marcado);
+            let valor = linha.get(coluna).cloned().unwrap_or(Value::Null);
+            let id = if opcional {
+                // Sem FK na origem e coluna anulável no destino: sem destino vira NULL e conta (valor nulo não conta).
+                self.id_de(pai, &valor).unwrap_or_else(|_| {
+                    self.rel.referencias_sem_destino += 1;
+                    None
+                })
+            } else {
+                self.id_de(pai, &valor)?
+            };
+            destino.insert(coluna.to_owned(), id.map_or(Value::Null, Value::from));
         }
         match tabela.origem {
             "pessoa" => self.preencher_pessoa(linha, fonte_id, &mut destino)?,
@@ -806,11 +706,7 @@ impl Importador<'_> {
             }
             "evento_auditoria" => {
                 let acao = Self::campo_texto(linha, "evento_auditoria", "acao")?.to_owned();
-                let detalhes = linha
-                    .get("detalhes")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
+                let detalhes = detalhes_da_origem(linha.get("detalhes"))?;
                 let detalhe = self.detalhe_destino(&acao, detalhes)?;
                 destino.insert("detalhe".to_owned(), Value::Object(detalhe));
                 let novo = self.alvo_destino(linha)?;
@@ -870,8 +766,9 @@ impl Importador<'_> {
         tabela: &Tabela,
         linha: &Map<String, Value>,
         fonte_id: &str,
+        jsonb: &[String],
     ) -> Result<bool, ErroBanco> {
-        let mut destino = self.preparar(tabela, linha, fonte_id)?;
+        let mut destino = self.preparar(tabela, linha, fonte_id, jsonb)?;
         let caminho = destino
             .get("caminho")
             .and_then(Value::as_str)
@@ -886,10 +783,7 @@ impl Importador<'_> {
         } else {
             None
         };
-        let colunas: Vec<String> = destino.keys().cloned().collect();
-        let colunas_ref: Vec<&str> = colunas.iter().map(String::as_str).collect();
-        let sql = AssertSqlSafe(sql_inserir(tabela.destino, &colunas_ref, tabela.tem_id));
-        let corpo = Value::Object(destino).to_string();
+        let (sql, corpo) = sql_e_corpo(tabela, destino);
         if !tabela.tem_id {
             // Sem id, a idempotência é a PK (ON CONFLICT DO NOTHING): inserida = 1, já existia = 0.
             let inseridas = sqlx::query(sql)
@@ -937,6 +831,7 @@ impl Importador<'_> {
         tx: &mut Transaction<'_, Postgres>,
         tabela: &Tabela,
         linhas: &[Map<String, Value>],
+        jsonb: &[String],
     ) -> Result<Contagem, ErroBanco> {
         let origem = i64::try_from(linhas.len()).unwrap_or(i64::MAX);
         let mut importadas = 0_i64;
@@ -965,7 +860,10 @@ impl Importador<'_> {
                 ja_importadas += 1;
                 continue;
             }
-            if self.inserir_linha(tx, tabela, linha, &fonte_id).await? {
+            if self
+                .inserir_linha(tx, tabela, linha, &fonte_id, jsonb)
+                .await?
+            {
                 importadas += 1;
             } else {
                 ja_importadas += 1;
@@ -982,10 +880,58 @@ impl Importador<'_> {
     }
 }
 
-/// Lê cada tabela de origem em JSON (`row_to_json`), numa transação só de leitura.
-async fn ler_origem(
-    origem: &PgPool,
-) -> Result<HashMap<&'static str, Vec<Map<String, Value>>>, ErroBanco> {
+/// Uma linha do JSON montado na origem. Colunas `numeric` e `json`/`jsonb` chegam como texto (ver `expressao_linha`),
+/// senão `numeric(20,6)` passaria por f64 no serde_json e perderia dígitos. Sem feature `arbitrary_precision`: ela
+/// unificaria no binário web e quebraria a sessão (PostgresStore grava Value com rmp_serde).
+fn linha_de_texto(tabela: &str, texto: &str) -> Result<Map<String, Value>, ErroBanco> {
+    serde_json::from_str::<Map<String, Value>>(texto).map_err(|_| ErroBanco::CampoOrigemInvalido {
+        tabela: tabela.to_owned(),
+        campo: "json_build_object".to_owned(),
+    })
+}
+
+/// Tabela de origem lida: linhas em JSON e as colunas `json`/`jsonb` que vieram como texto cru.
+#[derive(Default)]
+struct Lida {
+    linhas: Vec<Map<String, Value>>,
+    jsonb: Vec<String>,
+}
+
+/// Expressão `json_build_object(...)` com as colunas da tabela de origem, descobertas no `information_schema`.
+/// Coluna `numeric` vai como `::text` (preserva os dígitos); `json`/`jsonb` também, como texto cru, e a lista delas
+/// volta junto (o SQL do destino converte com `::jsonb`, ver `sql_inserir`); as demais, como `row_to_json` as escreveria.
+/// Limite do Postgres: 100 argumentos por função, ou seja, até 50 colunas por tabela (medido no fixture: ≤ 20).
+async fn expressao_linha(
+    tx: &mut Transaction<'_, Postgres>,
+    tabela: &str,
+) -> Result<(String, Vec<String>), ErroBanco> {
+    let colunas: Vec<(String, String)> = sqlx::query_as(
+        "SELECT column_name::text, data_type::text FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position",
+    )
+    .bind(tabela)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut pares: Vec<String> = Vec::with_capacity(colunas.len());
+    let mut jsonb: Vec<String> = Vec::new();
+    for (nome, tipo) in &colunas {
+        // Nomes vêm do catálogo do Postgres (não de dado): aspas duplas e literal escapados por garantia.
+        let chave = nome.replace('\'', "''");
+        let ident = nome.replace('"', "\"\"");
+        if tipo == "json" || tipo == "jsonb" {
+            jsonb.push(nome.clone());
+        }
+        if tipo == "numeric" || tipo == "json" || tipo == "jsonb" {
+            pares.push(format!("'{chave}', t.\"{ident}\"::text"));
+        } else {
+            pares.push(format!("'{chave}', t.\"{ident}\""));
+        }
+    }
+    Ok((format!("json_build_object({})", pares.join(", ")), jsonb))
+}
+
+/// Lê cada tabela de origem em JSON (um objeto por linha), numa transação só de leitura.
+async fn ler_origem(origem: &PgPool) -> Result<HashMap<&'static str, Lida>, ErroBanco> {
     // Transação de leitura: o Postgres recusa qualquer escrita nesta conexão, mesmo se o papel tiver permissão.
     let mut tx = origem
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -1006,8 +952,9 @@ async fn ler_origem(
             None if *total > 0 => return Err(ErroBanco::TabelaSemDestino(nome.clone())),
             None => {}
             Some(tabela) => {
+                let (linha, jsonb) = expressao_linha(&mut tx, tabela.origem).await?;
                 let sql = format!(
-                    "SELECT row_to_json(t)::text FROM public.{} AS t ORDER BY {}",
+                    "SELECT {linha}::text FROM public.{} AS t ORDER BY {}",
                     tabela.origem, tabela.ordem
                 );
                 let textos: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
@@ -1015,16 +962,9 @@ async fn ler_origem(
                     .await?;
                 let linhas = textos
                     .iter()
-                    .map(|texto| {
-                        serde_json::from_str::<Map<String, Value>>(texto).map_err(|_| {
-                            ErroBanco::CampoOrigemInvalido {
-                                tabela: tabela.origem.to_owned(),
-                                campo: "row_to_json".to_owned(),
-                            }
-                        })
-                    })
+                    .map(|texto| linha_de_texto(tabela.origem, texto))
                     .collect::<Result<Vec<_>, _>>()?;
-                por_tabela.insert(tabela.origem, linhas);
+                por_tabela.insert(tabela.origem, Lida { linhas, jsonb });
             }
         }
     }
@@ -1071,7 +1011,7 @@ pub async fn importar_com_plataforma(
     if plataforma != PLATAFORMA {
         return Err(ErroBanco::ImportacaoContextoAusente);
     }
-    let mut linhas = ler_origem(origem).await?;
+    let linhas = ler_origem(origem).await?;
     let mut tx = transacao_com_contexto(destino, 0, plataforma, "", "", "", segredo).await?;
     sqlx::query("SET LOCAL ROLE phati_migracao")
         .execute(&mut *tx)
@@ -1120,14 +1060,24 @@ pub async fn importar_com_plataforma(
             .map(|(id, chave)| (id, texto_da_categoria(id, chave.as_deref())))
             .collect(),
     };
-    for tabela in TABELAS {
-        let linhas_tabela = linhas.remove(tabela.origem).unwrap_or_default();
-        let contagem = imp.gravar(&mut tx, tabela, &linhas_tabela).await?;
-        imp.rel.tabelas.push(contagem);
-    }
+    gravar_tudo(&mut imp, &mut tx, linhas).await?;
     concluir(&mut tx, &mut imp).await?;
     tx.commit().await?;
     Ok(imp.rel)
+}
+
+/// Grava cada tabela de origem na ordem de `TABELAS` (pai antes de filho) e guarda a contagem no relatório.
+async fn gravar_tudo(
+    imp: &mut Importador<'_>,
+    tx: &mut Transaction<'_, Postgres>,
+    mut linhas: HashMap<&'static str, Lida>,
+) -> Result<(), ErroBanco> {
+    for tabela in TABELAS {
+        let lida = linhas.remove(tabela.origem).unwrap_or_default();
+        let contagem = imp.gravar(tx, tabela, &lida.linhas, &lida.jsonb).await?;
+        imp.rel.tabelas.push(contagem);
+    }
+    Ok(())
 }
 
 /// Fecha a importação: empresa de origem das pessoas (as empresas já existem) e contagem do destino por tabela.
@@ -1193,6 +1143,69 @@ mod tests {
     const PHC: &str = "$argon2id$v=19$m=19456,t=2,p=1$7geYNo+Ct8ZRQsDY66gbDQ$WK7lmGH+p9Q6s+XZoWTXVoI3mJr+u9yFWabdyjypYxs";
 
     #[test]
+    fn decimal_de_numeric_chega_ao_destino_com_o_mesmo_texto() {
+        // Feliz: numeric(20,6) sai da origem como texto (`::text`) e chega ao Value com os dígitos inteiros.
+        // Infeliz: texto que não é objeto JSON vira erro de campo, não zero nem valor truncado.
+        // A prova de precisão de ponta a ponta é o teste com banco em tests/importar_paridade.rs.
+        let origem = r#"{"faixa_minima":"12345678901234.123456","faixa_maxima":"-0.000001","n":7}"#;
+        let linha = linha_de_texto("atributo_esperado", origem).unwrap();
+        assert_eq!(
+            linha.get("faixa_minima"),
+            Some(&Value::String("12345678901234.123456".to_owned()))
+        );
+        assert_eq!(
+            linha.get("faixa_maxima"),
+            Some(&Value::String("-0.000001".to_owned()))
+        );
+        assert_eq!(linha.get("n"), Some(&Value::from(7)));
+        let erro = linha_de_texto("atributo_esperado", "[1,2]").unwrap_err();
+        assert!(matches!(erro, ErroBanco::CampoOrigemInvalido { .. }));
+    }
+
+    #[test]
+    fn jsonb_vai_ao_sql_como_texto_e_nao_passa_por_value() {
+        // Feliz: a coluna jsonb entra no SELECT como conversão do texto cru; as comuns seguem pelo populate.
+        let sql = sql_inserir(
+            "catalogo_atributo",
+            &["nome".to_owned()],
+            &["valor_padrao".to_owned()],
+            true,
+        );
+        assert!(
+            sql.contains("(($1::jsonb -> '__jsonb_texto') ->> 'valor_padrao')::jsonb"),
+            "sql: {sql}"
+        );
+        assert!(
+            sql.contains("SELECT nome, ((") && sql.ends_with("RETURNING id"),
+            "sql: {sql}"
+        );
+        // Sem colunas jsonb, o SQL é o mesmo de antes: nada de conversão.
+        let simples = sql_inserir("pessoa", &["nome".to_owned()], &[], false);
+        assert!(!simples.contains("__jsonb_texto"), "sql: {simples}");
+        assert!(
+            simples.ends_with("ON CONFLICT DO NOTHING"),
+            "sql: {simples}"
+        );
+    }
+
+    #[test]
+    fn detalhes_ausentes_ou_nulos_viram_vazio_e_tipo_errado_recusa() {
+        // Feliz: ausente e nulo são objeto vazio; texto de objeto vira mapa.
+        assert!(detalhes_da_origem(None).unwrap().is_empty());
+        assert!(detalhes_da_origem(Some(&Value::Null)).unwrap().is_empty());
+        let texto = Value::String(r#"{"pessoa_id": 7}"#.to_owned());
+        assert_eq!(
+            detalhes_da_origem(Some(&texto)).unwrap().get("pessoa_id"),
+            Some(&Value::from(7))
+        );
+        // Infeliz: texto que não é objeto e valor que não é texto recusam como campo inválido.
+        for ruim in [Value::String("[1]".to_owned()), Value::from(3)] {
+            let erro = detalhes_da_origem(Some(&ruim)).unwrap_err();
+            assert!(matches!(erro, ErroBanco::CampoOrigemInvalido { .. }));
+        }
+    }
+
+    #[test]
     fn hash_do_django_perde_so_o_prefixo_argon2() {
         let saida = Importador::hash_para_rust(&linha_com_senha(&format!("argon2{PHC}"))).unwrap();
         assert_eq!(saida, PHC);
@@ -1253,6 +1266,52 @@ mod tests {
     }
 
     #[test]
+    fn lista_compacta_separa_nome_igual_e_par_renomeado() {
+        // Feliz: `a` é o mesmo nome nos dois lados; `a:b` vira (origem, destino).
+        assert_eq!(par_da_lista("nome"), Some(("nome", "nome")));
+        assert_eq!(
+            par_da_lista("falhas_consecutivas:falhas_login"),
+            Some(("falhas_consecutivas", "falhas_login"))
+        );
+        let lista: Vec<_> = pares("nome codigo:chave  fim").collect();
+        assert_eq!(
+            lista,
+            vec![("nome", "nome"), ("codigo", "chave"), ("fim", "fim")]
+        );
+    }
+
+    #[test]
+    fn lista_compacta_recusa_token_malformado() {
+        // Infeliz: token vazio, com parte vazia ou com mais de um `:` não vira par.
+        for ruim in ["a:b:c", ":x", "x:", ":"] {
+            assert_eq!(par_da_lista(ruim), None, "token {ruim:?}");
+        }
+        assert_eq!(pares("").count(), 0, "lista vazia não tem pares");
+    }
+
+    #[test]
+    fn listas_de_tabelas_sao_validas_e_preservam_renomeados() {
+        // Todo token de TABELAS (copias e fks) é um par válido: constante com erro quebra aqui.
+        for t in TABELAS {
+            for token in t.copias.split_whitespace().chain(t.fks.split_whitespace()) {
+                assert!(
+                    par_da_lista(token).is_some(),
+                    "{}: token {token:?}",
+                    t.origem
+                );
+            }
+            // FK sempre é `coluna:tabela_pai`; sem `:` o nome do pai fica implícito e o teste não pega.
+            for token in t.fks.split_whitespace() {
+                assert!(token.contains(':'), "{}: fk {token:?} sem ':'", t.origem);
+            }
+        }
+        let pessoa = TABELAS.iter().find(|t| t.origem == "pessoa").unwrap();
+        assert!(pares(pessoa.copias).any(|p| p == ("falhas_consecutivas", "falhas_login")));
+        let permissao = TABELAS.iter().find(|t| t.origem == "permissao").unwrap();
+        assert!(pares(permissao.copias).any(|p| p == ("codigo", "chave")));
+    }
+
+    #[test]
     fn municipio_vazio_vira_nulo_e_texto_fica() {
         // Feliz: texto do município segue. Infeliz: vazio vira nulo; ausente (nulo na origem) continua nulo.
         assert_eq!(
@@ -1261,6 +1320,35 @@ mod tests {
         );
         assert_eq!(municipio_destino(Value::from("")), Value::Null);
         assert_eq!(municipio_destino(Value::Null), Value::Null);
+    }
+
+    #[test]
+    fn fk_com_marcador_opcional_separa_o_pai() {
+        // Feliz: `?` marca FK opcional e sai do nome da tabela-pai. Infeliz: sem `?` continua obrigatória.
+        assert_eq!(fk_da_lista("pessoa?"), ("pessoa", true));
+        assert_eq!(fk_da_lista("pessoa"), ("pessoa", false));
+    }
+
+    #[test]
+    fn fks_sem_fk_no_django_sao_opcionais() {
+        // Os *_por_id e *_id sem FK no Django (e anuláveis no destino) têm de estar marcados com `?`.
+        let marcadas = |tabela_origem: &str| {
+            let t = TABELAS.iter().find(|t| t.origem == tabela_origem).unwrap();
+            pares(t.fks)
+                .filter(|(_, pai)| pai.ends_with('?'))
+                .map(|(coluna, _)| coluna)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            marcadas("evento_auditoria"),
+            vec!["pessoa_id", "empresa_id", "fazenda_id", "sub_area_id"]
+        );
+        assert_eq!(marcadas("catalogo_regra"), vec!["criado_por_id"]);
+        assert_eq!(marcadas("catalogo_marca_atributo"), vec!["definida_por_id"]);
+        assert_eq!(marcadas("catalogo_esquema_camada"), vec!["criado_por_id"]);
+        // Com FK no Django, a obrigatoriedade continua: `concedida_por_id` não é opcional.
+        let concessao = TABELAS.iter().find(|t| t.origem == "concessao").unwrap();
+        assert!(pares(concessao.fks).all(|(_, pai)| !pai.ends_with('?')));
     }
 
     #[tokio::test]

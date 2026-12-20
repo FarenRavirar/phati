@@ -337,3 +337,38 @@ async fn origem_fica_intacta_depois_da_importacao() {
     assert_eq!(antes, depois, "a origem não muda com a importação");
     par.limpar().await;
 }
+
+// Precisão (spec 020 R33): `numeric(20,6)` e número dentro de `jsonb` chegam ao destino com os mesmos dígitos.
+// Sem `::text` na origem, o serde_json passa o número por f64 e o destino grava 12345678901234.123.
+#[tokio::test]
+async fn decimal_de_numeric_e_jsonb_chegam_com_os_mesmos_digitos() {
+    let par = common::par_importacao("precisao").await;
+    sqlx::query(
+        "UPDATE catalogo_atributo_esperado SET faixa_minima = 12345678901234.123456, \
+         faixa_maxima = 12345678901235.000000, \
+         valor_padrao = '{\"limite\": 12345678901234.123456}'::jsonb WHERE id = 1",
+    )
+    .execute(&par.origem)
+    .await
+    .unwrap();
+    // O id muda no destino (sequência começa em 1000): a linha é achada pelo `nome`, que é a chave de negócio.
+    let nome: String =
+        sqlx::query_scalar("SELECT nome FROM catalogo_atributo_esperado WHERE id = 1")
+            .fetch_one(&par.origem)
+            .await
+            .unwrap();
+    importar_fixture(&par).await;
+    let (minima, valor_padrao): (String, String) = sqlx::query_as(
+        "SELECT faixa_minima::text, valor_padrao::text FROM app.atributo_esperado WHERE nome = $1",
+    )
+    .bind(&nome)
+    .fetch_one(&par.destino)
+    .await
+    .unwrap();
+    assert_eq!(minima, "12345678901234.123456", "numeric(20,6) sem perda");
+    assert_eq!(
+        valor_padrao, r#"{"limite": 12345678901234.123456}"#,
+        "número dentro de jsonb sem perda"
+    );
+    par.limpar().await;
+}

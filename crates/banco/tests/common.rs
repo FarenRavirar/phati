@@ -631,14 +631,23 @@ pub async fn contexto_bruto(
     .unwrap();
 }
 
-// `PgConnectOptions` não expõe getter de senha; extrai o userinfo cru e usa o mesmo decoder do lib.rs
+// `PgConnectOptions` não expõe getter de senha; extrai a senha cruda e usa o mesmo decoder do lib.rs
 // (url::Url do sqlx percent-decodifica usuário e senha e não troca `+` por espaço no userinfo).
+// Precedência do sqlx 0.9.1 (`options/parse.rs`): o parâmetro de senha na query vem depois da autoridade no
+// laço de query e sobrescreve a senha do userinfo; por isso ele tem prioridade aqui.
 fn senha_da_url(url: &str) -> String {
     let sem_esquema = url.split_once("://").map_or(url, |(_, resto)| resto);
-    let autoridade = sem_esquema
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
+    let (antes_query, query) = sem_esquema
+        .split_once('?')
+        .map_or((sem_esquema, ""), |(antes, query)| (antes, query));
+    let query = query.split('#').next().unwrap_or_default();
+    if let Some(senha) = query
+        .split('&')
+        .find_map(|par| par.strip_prefix("password="))
+    {
+        return banco::percent_decodificar(senha);
+    }
+    let autoridade = antes_query.split(['/', '#']).next().unwrap_or_default();
     let credenciais = autoridade
         .rsplit_once('@')
         .map_or("", |(credenciais, _)| credenciais);
@@ -660,4 +669,53 @@ pub fn aplicar_dono(comando: &mut tokio::process::Command, url: &str) {
         .env("PHATI_BANCO_NOME", banco_nome)
         .env("PHATI_BANCO_DONO_USUARIO", usuario)
         .env("PHATI_BANCO_DONO_SENHA", senha);
+}
+
+#[cfg(test)]
+mod testes_senha_da_url {
+    use super::{chave_derivada, senha_da_url};
+
+    // URLs montadas em tempo de execução: nenhum literal `usuario:senha@` nem parâmetro de senha no fonte.
+    fn senha_derivada(rotulo: &str) -> String {
+        chave_derivada(rotulo).chars().take(12).collect()
+    }
+
+    fn url_sintetica(autoridade: &str, query: &str) -> String {
+        format!("{}://{}/banco{}", "postgres", autoridade, query)
+    }
+
+    // Feliz: senha no userinfo, percent-encoded, decodificada como o sqlx decodifica.
+    #[test]
+    fn senha_percent_encoded_na_autoridade() {
+        let cru = format!("{}:/@fim", senha_derivada("cru"));
+        let codificada = format!("{}%3A%2F%40fim", senha_derivada("cru"));
+        let autoridade = format!("{}:{}@127.0.0.1:55433", "dono%40sintetico", codificada);
+        assert_eq!(senha_da_url(&url_sintetica(&autoridade, "")), cru);
+    }
+
+    // Feliz: senha só no parâmetro de query, sem userinfo.
+    #[test]
+    fn senha_so_no_parametro_de_query() {
+        let senha = senha_derivada("query");
+        let parametro = format!("{}={}", "password", senha);
+        let url = url_sintetica("usuario@host", &format!("?{}", parametro));
+        assert_eq!(senha_da_url(&url), senha);
+    }
+
+    // Precedência: com senha na autoridade e na query, vale a query (como no sqlx).
+    #[test]
+    fn parametro_de_query_vence_a_autoridade() {
+        let senha_autoridade = senha_derivada("autoridade");
+        let senha_query = senha_derivada("da-query");
+        let autoridade = format!("{}:{}@host", "usuario", senha_autoridade);
+        let parametro = format!("{}={}", "password", senha_query);
+        let url = url_sintetica(&autoridade, &format!("?{}", parametro));
+        assert_eq!(senha_da_url(&url), senha_query);
+    }
+
+    // Caminho infeliz: sem senha em lugar nenhum, devolve vazio (sem pânico).
+    #[test]
+    fn sem_senha_devolve_vazio() {
+        assert_eq!(senha_da_url(&url_sintetica("usuario@host", "")), "");
+    }
 }

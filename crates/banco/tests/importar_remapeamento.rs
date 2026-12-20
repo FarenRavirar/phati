@@ -402,6 +402,42 @@ async fn alvo_de_tipo_sem_tabela_mapeada_conta_como_perdido() {
 }
 
 #[tokio::test]
+async fn evento_com_pessoa_apagada_na_origem_importa_com_nulo_e_conta() {
+    // Infeliz: `pessoa_id` sem pessoa importada (o Django não tem FK em evento_auditoria, então o registro sobrevive).
+    // Antes, a referência aborta a importação com ReferenciaSemDestino; agora sai NULL e conta 1.
+    let par = common::par_importacao("evento_pessoa_apagada").await;
+    inserir_evento_origem(&par.origem, 6, "concessao_criada", "Empresa", r#"{}"#).await;
+    sqlx::query("UPDATE evento_auditoria SET pessoa_id = 999 WHERE id = 6")
+        .execute(&par.origem)
+        .await
+        .unwrap();
+    let relatorio = importar(
+        &par.origem,
+        &par.destino,
+        &par.chave_origem(),
+        &common::chave_teste(),
+        &common::segredo_teste(),
+    )
+    .await
+    .expect("importação com pessoa_id sem destino não pode abortar");
+    let pessoa: Option<i64> = sqlx::query_scalar(
+        "SELECT pessoa_id FROM app.evento_auditoria WHERE acao = 'concessao_criada' AND alvo_tipo = 'Empresa' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&par.destino)
+    .await
+    .unwrap();
+    assert_eq!(
+        pessoa, None,
+        "pessoa sem destino vira NULL, não id da origem"
+    );
+    assert_eq!(
+        relatorio.referencias_sem_destino, 1,
+        "a pessoa perdida precisa ser contada"
+    );
+    par.limpar().await;
+}
+
+#[tokio::test]
 async fn concessao_categoria_sem_chave_grava_texto_por_id_como_o_django() {
     // Feliz (Django): Geral com chave nula e categoria criada pelo Administrador sem chave. A importação não aborta,
     // e cada uma grava `id:<id do destino>`, textos distintos.
