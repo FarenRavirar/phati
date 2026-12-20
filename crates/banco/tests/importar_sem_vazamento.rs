@@ -64,12 +64,14 @@ async fn relatorio_e_erros_nao_mostram_cpf_senha_nem_hash() {
 #[tokio::test]
 async fn erros_de_recusa_nao_mostram_dado_da_origem() {
     let par = common::par_importacao("sem_vazamento_erro").await;
-    let proibidos = valores_da_origem(&par.origem).await;
+    let mut proibidos = valores_da_origem(&par.origem).await;
     // Hash fora do formato, cifra com chave errada e CPF inválido: cada recusa é checada contra o vazamento.
     sqlx::query("UPDATE pessoa SET senha = substring(senha from 7) WHERE id = 1")
         .execute(&par.origem)
         .await
         .unwrap();
+    // O hash mutado é o que a importação lê: entra em proibidos depois do UPDATE, junto do valor anterior.
+    proibidos.extend(valores_da_origem(&par.origem).await);
     let erro_hash = importar(
         &par.origem,
         &par.destino,

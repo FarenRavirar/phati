@@ -936,18 +936,31 @@ async fn ler_origem(origem: &PgPool) -> Result<HashMap<&'static str, Lida>, Erro
     let mut tx = origem
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    let contagens: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT table_name::text, (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM public.%I', table_name), false, true, '')))[1]::text::bigint
-         FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
-         ORDER BY 1",
+    let nomes: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.tables
+         WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1",
     )
     .fetch_all(&mut *tx)
     .await?;
+    // Tabelas ignoradas nem são contadas. Mapeada: total exato. Sem destino: só existência (0/1), que basta para recusar.
+    let mut contagens: Vec<(String, i64)> = Vec::new();
+    for nome in nomes.into_iter().filter(|nome| !ignorada(nome)) {
+        let consulta = if TABELAS.iter().any(|t| t.origem == nome.as_str()) {
+            "SELECT count(*) AS c FROM public.%I"
+        } else {
+            "SELECT (EXISTS (SELECT 1 FROM public.%I LIMIT 1))::int AS c"
+        };
+        let total: i64 = sqlx::query_scalar(
+            "SELECT (xpath('/row/c/text()', query_to_xml(format($1, $2::text), false, true, '')))[1]::text::bigint",
+        )
+        .bind(consulta)
+        .bind(&nome)
+        .fetch_one(&mut *tx)
+        .await?;
+        contagens.push((nome, total));
+    }
     let mut por_tabela = HashMap::new();
     for (nome, total) in &contagens {
-        if ignorada(nome) {
-            continue;
-        }
         match TABELAS.iter().find(|t| t.origem == nome.as_str()) {
             None if *total > 0 => return Err(ErroBanco::TabelaSemDestino(nome.clone())),
             None => {}

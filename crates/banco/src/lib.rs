@@ -360,22 +360,21 @@ pub async fn escopo_da_pessoa(
         .bind(pessoa)
         .fetch_one(&mut *tx)
         .await?;
-    let empresas_vinculadas: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT empresa_id FROM app.vinculos_com_base($1, statement_timestamp())",
-    )
-    .bind(pessoa)
-    .fetch_all(&mut *tx)
-    .await?;
-    // Fazenda nula no vínculo (concessão de empresa inteira) entra como todas as fazendas da empresa.
-    let fazendas_vinculadas: Vec<i64> = sqlx::query_scalar(
-        "SELECT fazenda_id FROM app.fazendas_vinculadas($1, statement_timestamp())",
+    // Uma avaliação de vinculos_com_base: linha com fazenda nula é empresa; a expansão de empresa inteira já vem
+    // da função (0004), igual a app.fazendas_vinculadas.
+    let linhas: Vec<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT empresa_id, fazenda_id FROM app.empresas_e_fazendas_vinculadas($1, statement_timestamp())",
     )
     .bind(pessoa)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let empresas: BTreeSet<i64> = empresas_vinculadas.into_iter().collect();
-    let fazendas: BTreeSet<i64> = fazendas_vinculadas.into_iter().collect();
+    let mut empresas: BTreeSet<i64> = BTreeSet::new();
+    let mut fazendas: BTreeSet<i64> = BTreeSet::new();
+    for (empresa, fazenda) in linhas {
+        empresas.insert(empresa);
+        fazendas.extend(fazenda);
+    }
     Ok(EscopoPessoa {
         plataforma: if de_plataforma { "1" } else { "" }.to_string(),
         empresas_de_fazendas: lista_de_ids(empresas.clone()),

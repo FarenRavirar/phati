@@ -270,6 +270,27 @@ async fn tabela_com_linha_sem_destino_recusa_sem_gravar() {
 }
 
 #[tokio::test]
+async fn tabela_ignorada_com_linhas_nao_recusa_nem_conta() {
+    // django_session é ignorada: linhas extras nela não entram na recusa por tabela sem destino.
+    let par = common::par_importacao("ignorada_com_linha").await;
+    sqlx::query(
+        "INSERT INTO django_session VALUES ('sessao-extra', 'dados', '2026-12-30 00:00+00')",
+    )
+    .execute(&par.origem)
+    .await
+    .unwrap();
+    let relatorio = importar_fixture(&par).await;
+    assert!(
+        relatorio
+            .tabelas
+            .iter()
+            .all(|t| t.origem_tabela != "django_session"),
+        "tabela ignorada aparece no relatório"
+    );
+    par.limpar().await;
+}
+
+#[tokio::test]
 async fn coluna_com_dado_sem_destino_recusa_sem_gravar() {
     let par = common::par_importacao("coluna_sem_destino").await;
     sqlx::query("UPDATE catalogo_documento SET revisao_id = 7 WHERE id = 1")
