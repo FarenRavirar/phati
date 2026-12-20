@@ -220,7 +220,7 @@ test('compose de desenvolvimento sobe o PgBouncer de teste (modelo de produção
   assert.match(pgb, /PHATI_BANCO_DESTINO: banco/);
   assert.match(blocoDev('pgbouncer_auth'), /command: auth/, 'pgbouncer_auth precisa gravar o userlist');
   assert.match(blocoDev('pgbouncer_auth'), /PHATI_BANCO_APP_USUARIO: phati_pgb_teste/);
-  assert.match(blocoDev('pgbouncer_papel'), /CREATE ROLE phati_pgb_teste LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD/, 'papel de login do PgBouncer ausente');
+  assert.match(blocoDev('pgbouncer_papel'), /CREATE ROLE phati_pgb_teste LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;/, 'papel de login do PgBouncer ausente');
   assert.match(pgb, /test", "-S", "\/tmp\/pgb\/pgb\/\.s\.PGSQL\.6432"/, 'healthcheck do PgBouncer ausente (como em produção)');
   assert.doesNotMatch(composeDev, /image: phati-pgb-teste/, 'duas builds não podem dividir a mesma tag');
   assert.match(composeDev, /up -d --wait banco pgbouncer/, 'cabeçalho sem o comando de subida local');
@@ -234,6 +234,67 @@ test('compose de desenvolvimento sobe o PgBouncer de teste (modelo de produção
 test('runner de navegador exporta a senha que o compose de dev exige, sem depender da URL do PgBouncer', () => {
   assert.match(runnerNavegador, /export PHATI_BANCO_PGB_SENHA="\$\(openssl rand -hex 16\)"/, 'compose exige PHATI_BANCO_PGB_SENHA (${:?}); sem ela o runner quebra');
   assert.doesNotMatch(runnerNavegador, /PHATI_TEST_PGBOUNCER_URL/, 'o runner de navegador não consome a URL do PgBouncer');
+});
+
+test('pgbouncer_papel é idempotente e alinha a senha por ALTER ROLE, sem senha no SQL montado pelo shell', () => {
+  const bloco = blocoDev('pgbouncer_papel');
+  assert.match(bloco, /\\getenv senha PHATI_BANCO_PGB_SENHA/, 'a senha precisa vir do ambiente pelo psql');
+  assert.match(bloco, /WHERE rolname = 'phati_pgb_teste'\) AS falta \\gset/, 'sem a guarda de existência do papel');
+  assert.match(bloco, /\\if :falta\n/, 'CREATE ROLE precisa ficar sob a guarda');
+  assert.match(bloco, /ALTER ROLE phati_pgb_teste .*PASSWORD :'senha';/, 'segundo up não alinha a senha');
+  assert.doesNotMatch(bloco, /PASSWORD '/, 'senha literal ou interpolada pelo shell');
+  assert.doesNotMatch(bloco, /psql .* -c /, 'SQL com senha não pode passar por -c (o psql não expande variável nele)');
+});
+
+test('pgbouncer_papel roda duas vezes e troca a senha no Postgres descartável (aspas, barra e cifrão; sem senha reprova)', () => {
+  const m = blocoDev('pgbouncer_papel').match(/^ {6}- \|\n((?: {8}.*\n)+)/m);
+  assert.ok(m, 'script do pgbouncer_papel fora do bloco literal');
+  const script = m[1].replace(/^ {8}/gm, '');
+  const imagem = 'postgres:18@sha256:e754b839f447639b7004895f4d8a4bfcb4e9dbe3a1bc035f27f646562a16fd61';
+  const sufixo = `${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
+  const nome = `phati-pgb-papel-${sufixo}`;
+  const rede = `phati-pgb-rede-${sufixo}`;
+  const superSenha = 'superteste';
+  const docker = (args) => spawnSync('docker', args, { encoding: 'utf8' });
+  assert.equal(docker(['network', 'create', rede]).status, 0, 'rede descartável não criada');
+  try {
+    const subir = docker(['run', '-d', '--rm', '--name', nome, '--network', rede, '--network-alias', 'banco', '-e', `POSTGRES_PASSWORD=${superSenha}`, imagem]);
+    assert.equal(subir.status, 0, subir.stderr);
+    const sqlServidor = (sql) =>
+      docker(['exec', '-e', `PGPASSWORD=${superSenha}`, nome, 'psql', '-q', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'postgres', '-Atc', sql]);
+    let pronto = false;
+    for (let i = 0; i < 60 && !pronto; i += 1) {
+      if (sqlServidor('SELECT 1').status === 0) pronto = true;
+      else spawnSync('sleep', ['0.5']);
+    }
+    assert.ok(pronto, 'Postgres descartável não ficou pronto');
+    assert.equal(sqlServidor('CREATE ROLE app NOLOGIN').status, 0, 'papel app não criado');
+
+    // Mesmo script do compose, rodado num contêiner de psql na rede do Postgres (alias banco).
+    const aplicar = (senha) =>
+      docker(['run', '--rm', '--network', rede, '-e', `PGPASSWORD=${superSenha}`, ...(senha === undefined ? [] : ['-e', `PHATI_BANCO_PGB_SENHA=${senha}`]), imagem, 'sh', '-c', script]);
+    const entrar = (senha) => docker(['run', '--rm', '--network', rede, '-e', `PGPASSWORD=${senha}`, imagem, 'psql', '-h', 'banco', '-U', 'phati_pgb_teste', '-d', 'postgres', '-Atc', 'SELECT 1']);
+
+    const senha1 = "ab'cd\\ef$g";
+    const primeira = aplicar(senha1);
+    assert.equal(primeira.status, 0, primeira.stderr);
+    const repetida = aplicar(senha1);
+    assert.equal(repetida.status, 0, repetida.stderr);
+    assert.equal(entrar(senha1).stdout.trim(), '1', 'papel não entra com a senha gravada');
+    assert.equal(sqlServidor("SELECT pg_has_role('phati_pgb_teste', 'app', 'MEMBER')").stdout.trim(), 't', 'papel sem GRANT app');
+
+    const senha2 = 'troca-2';
+    const trocada = aplicar(senha2);
+    assert.equal(trocada.status, 0, trocada.stderr);
+    assert.equal(entrar(senha2).stdout.trim(), '1', 'ALTER ROLE não trocou a senha');
+    assert.notEqual(entrar(senha1).status, 0, 'senha antiga ainda entra');
+
+    const semSenha = aplicar(undefined);
+    assert.notEqual(semSenha.status, 0, 'sem PHATI_BANCO_PGB_SENHA o script precisa falhar');
+  } finally {
+    docker(['rm', '-f', nome]);
+    docker(['network', 'rm', rede]);
+  }
 });
 
 test('serviço semente da homologação: one-shot por profile, fora do up, único com PHATI_AMBIENTE=homologacao, senha sem padrão', () => {

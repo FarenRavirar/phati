@@ -106,6 +106,21 @@ test('senha de conexão como variável de ambiente passa; senha literal, parcial
   assert.ok(regrasDe(sobre(CONEXAO)).includes(regra), 'literal puro');
 });
 
+test('exceção de senha-variável libera só o trecho da URL; literal de parâmetro ou de outra URL na mesma linha segue barrado', () => {
+  const regraParam = 'senha em parâmetro de conexão';
+  const regraConexao = 'string de conexão com senha';
+  const url = juntar('postgres://phati_pgb_teste:', '$', 'SENHA_BANCO', '@h/b');
+  // Caminho infeliz: a URL é variável, mas o resto da linha tem senha literal.
+  assert.ok(regrasDe(sobre(juntar(url, '?password=', 'abcd1234efgh'))).includes(regraParam), '?password= literal ao lado');
+  assert.ok(regrasDe(sobre(juntar(url, '?sslmode=require&senha=', 'abcd1234efgh'))).includes(regraParam), '&senha= literal ao lado');
+  assert.ok(regrasDe(sobre(juntar(url, ' ', CONEXAO))).includes(regraConexao), 'outra URL com senha literal na linha');
+  assert.ok(regrasDe(sobre(juntar('x?password=', '$', 'SENHA_BANCO', '-literal'))).includes(regraParam), 'parâmetro com sufixo literal');
+  assert.ok(regrasDe(sobre(juntar('host=h?password=', 'abcd1234efgh'))).includes(regraParam), 'parâmetro literal sem URL');
+  // Caminho feliz: senha-variável em URL e em parâmetro passa.
+  assert.deepEqual(sobre(juntar(url, '?password=', '$', 'SENHA_BANCO')), []);
+  assert.deepEqual(sobre(juntar('URL=', url)), []);
+});
+
 test('texto limpo passa', () => {
   assert.deepEqual(sobre('const total = somarAreas(camadas);\n// comentário normal'), []);
   assert.deepEqual(sobre('Versão 3.6.0 do PostGIS e 22.04.5 do Ubuntu.'), []);

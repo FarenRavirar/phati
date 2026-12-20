@@ -320,9 +320,16 @@ const LITERAIS_SINTETICOS: &[&str] = &[
 // CPF de exemplo público, com dígitos verificadores válidos: não pertence a pessoa real.
 const CPFS_SINTETICOS: &[&str] = &["52998224725"];
 
-// Literais entre aspas simples do SQL (o seed não usa aspas escapadas).
+// Literais entre aspas simples e em dollar quoting `$$...$$` (o seed não usa aspas escapadas). Dollar quoting com tag
+// (`$tag$...$tag$`) não é suportado: reprova a varredura em vez de deixar o literal de fora.
 fn literais_do_seed(sql: &str) -> Vec<&str> {
-    sql.split('\'').skip(1).step_by(2).collect()
+    assert!(
+        !sql.replace("$$", "").contains('$'),
+        "dollar quoting com tag não é suportado pela varredura do seed"
+    );
+    let mut literais: Vec<&str> = sql.split('\'').skip(1).step_by(2).collect();
+    literais.extend(sql.split("$$").skip(1).step_by(2));
+    literais
 }
 
 fn fora_da_lista<'a>(valores: impl Iterator<Item = &'a str>) -> Vec<String> {
@@ -391,6 +398,25 @@ fn seed_arquivo_so_tem_literais_da_lista_sintetica() {
         fora_da_lista(["Nome Fora Da Lista"].into_iter()),
         vec!["Nome Fora Da Lista".to_owned()]
     );
+    // Caso negativo: o mesmo nome fora da lista em dollar quoting não pode passar sem ser visto.
+    let mutado = sql.replacen("'Empresa Sintetica'", "$$Nome Fora Da Lista$$", 1);
+    assert_ne!(mutado, sql, "mutação não aplicou");
+    assert_eq!(
+        fora_da_lista(literais_do_seed(&mutado).into_iter()),
+        vec!["Nome Fora Da Lista".to_owned()]
+    );
+}
+
+#[test]
+fn literais_do_seed_pega_documento_em_dollar_quoting_e_reprova_tag() {
+    // Documento de `app.feicao.chave` escrito em dollar quoting entra na varredura (CPF de exemplo, não é de pessoa real).
+    let sql = "INSERT INTO app.feicao (chave) VALUES ($$52998224725$$);";
+    assert_eq!(
+        fora_da_lista(literais_do_seed(sql).into_iter()),
+        vec!["52998224725".to_owned()]
+    );
+    // Tag não suportada reprova a varredura, em vez de ignorar o literal.
+    assert!(std::panic::catch_unwind(|| literais_do_seed("SELECT $tag$x$tag$")).is_err());
 }
 
 #[test]

@@ -72,13 +72,20 @@ services:
     environment:
       PGPASSWORD: ${PHATI_BANCO_SUPER_SENHA:?}
       PHATI_BANCO_PGB_SENHA: ${PHATI_BANCO_PGB_SENHA:?}
+    # Idempotente (repete em up, stop, up) e sem senha no SQL pelo shell: \getenv lê a variável no psql e :'senha' a escapa.
     command:
       - sh
       - -c
-      - >-
-        psql -h banco -U postgres -d postgres -v ON_ERROR_STOP=1 -c
-        "CREATE ROLE phati_pgb_teste LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD '$$PHATI_BANCO_PGB_SENHA'"
-        -c "GRANT app TO phati_pgb_teste"
+      - |
+        psql -h banco -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+        \getenv senha PHATI_BANCO_PGB_SENHA
+        SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'phati_pgb_teste') AS falta \gset
+        \if :falta
+        CREATE ROLE phati_pgb_teste LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+        \endif
+        ALTER ROLE phati_pgb_teste LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD :'senha';
+        GRANT app TO phati_pgb_teste;
+        SQL
     depends_on:
       banco: {condition: service_healthy}
   pgbouncer_auth:
