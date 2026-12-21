@@ -11,7 +11,7 @@ async fn verificar_seed(url: String) {
         Some("teste"),
         Some("sinteticos"),
         Some(&url),
-        Some(common::CHAVE_CPF_TESTE),
+        Some(&common::chave_cpf_teste()),
     )
     .await
     .unwrap();
@@ -19,7 +19,7 @@ async fn verificar_seed(url: String) {
         Some("teste"),
         Some("sinteticos"),
         Some(&url),
-        Some(common::CHAVE_CPF_TESTE),
+        Some(&common::chave_cpf_teste()),
     )
     .await
     .unwrap();
@@ -96,7 +96,7 @@ async fn seed_grava_hash_que_valida_senha_correta_e_recusa_incorreta() {
             Some("teste"),
             Some("sinteticos"),
             Some(&url),
-            Some(common::CHAVE_CPF_TESTE),
+            Some(&common::chave_cpf_teste()),
         )
         .await
         .unwrap();
@@ -155,7 +155,7 @@ async fn seed_grava_cpf_protegido_sem_cpf_em_claro_em_arquivo_ou_tabela() {
             Some("teste"),
             Some("sinteticos"),
             Some(&url),
-            Some(common::CHAVE_CPF_TESTE),
+            Some(&common::chave_cpf_teste()),
         )
         .await
         .unwrap();
@@ -465,7 +465,7 @@ async fn seed_banco_gravado_so_tem_nomes_da_lista_sintetica() {
             Some("teste"),
             Some("sinteticos"),
             Some(&url),
-            Some(common::CHAVE_CPF_TESTE),
+            Some(&common::chave_cpf_teste()),
         )
         .await
         .unwrap();

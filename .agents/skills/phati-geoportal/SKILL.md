@@ -1,6 +1,6 @@
 ---
 name: phati-geoportal
-description: Use quando projetar, implementar, revisar ou testar o frontend web (Rust/Leptos) e, quando houver spec, o Android (produto futuro, D177), UX cartográfica, fichas territoriais, camadas, gestão de versões, aprovação e uso offline do Phati. Impõe dados sintéticos e impede mudanças não solicitadas de domínio.
+description: Use quando projetar, implementar, revisar ou testar o frontend web (SvelteKit, D220) e, quando houver spec, o Android (produto futuro, D177), UX cartográfica, fichas territoriais, camadas, gestão de versões, aprovação e uso offline do Phati. Impõe dados sintéticos e impede mudanças não solicitadas de domínio.
 ---
 
 # Phati GeoPortal: skill de contexto e revisão
@@ -9,7 +9,7 @@ description: Use quando projetar, implementar, revisar ou testar o frontend web 
 Antes de modificar interfaces, leia `DESIGN.md` e `DOSSIE_PHATI.md`, se disponíveis no projeto. Releia também rotas, modelos e regras reais; documentação de orientação não prevalece sobre código nem autoriza presumir funcionalidade já implementada.
 
 ## Restrições irrevogáveis de contexto
-- Produto cartográfico multitenant com web administrativa em Rust/Leptos (axum + Leptos SSR) e app Android nativo como produto futuro fora do escopo atual (D177), sem iOS.
+- Produto cartográfico multitenant com web administrativa em SvelteKit (Svelte 5, TypeScript, adapter-static) servida pelo axum (Rust), sem SSR Rust (D220) e app Android nativo como produto futuro fora do escopo atual (D177), sem iOS.
 - Hierarquia Empresa > Fazenda/Imóvel > Tema/Estudo > Camada/Versão > Feições, atributos e documentos.
 - Autorizações por escopo efetivo e perfil, com aprovação cartográfica restrita ao Administrador autorizado ou papel específico.
 - Nunca atribuir ao operador técnico acesso a produção; homologação sempre com dados totalmente sintéticos.
@@ -19,8 +19,8 @@ Antes de modificar interfaces, leia `DESIGN.md` e `DOSSIE_PHATI.md`, se disponí
 - Usuário deve conseguir reconhecer fonte, data, ressalvas, versão e documentos pertinentes a uma feição.
 
 ## Protocolo em cada tarefa
-1. Declare qual experiência será alterada: web de gestão (atual, Rust/Leptos) ou Android de consulta (produto futuro, D177, só quando houver spec).
-2. Inspecione o frontend existente. Preserve a stack (Rust/Leptos no web), o design system e as APIs presentes, salvo pedido explícito.
+1. Declare qual experiência será alterada: web de gestão (atual, SvelteKit) ou Android de consulta (produto futuro, D177, só quando houver spec).
+2. Inspecione o frontend existente. Preserve a stack (SvelteKit no web), o design system e as APIs presentes, salvo pedido explícito.
 3. Resuma as decisões conhecidas e as lacunas. Não converter lacunas em fatos.
 4. Desenhe primeiro a estrutura da informação (tarefas, prioridades, camadas, estados), depois o estilo.
 5. Produza uma mudança pequena e completa, com estados: carregamento, vazio, sem permissão, erro, sem rede e versão desatualizada quando pertinentes.

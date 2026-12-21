@@ -205,69 +205,73 @@ function anexar(pasta, relativo) {
   fs.appendFileSync(path.join(pasta, relativo), '\n// mutacao\n');
 }
 
-test('mutação: arquivo em servidor/ invalida pytest e Playwright', () => {
+// Fixture descartável por teste: a limpeza roda mesmo quando a asserção falha.
+function comFixture(uso) {
   const pasta = criarFixture();
   try {
-    const antes = hashes(pasta);
-    anexar(pasta, path.join('servidor', 'a.py'));
-    const depois = hashes(pasta);
-    assert.notEqual(depois['@phati/servidor#testes:python'], antes['@phati/servidor#testes:python'], 'pytest não invalidou com servidor/');
-    assert.notEqual(depois['@phati/navegador#testes:navegador'], antes['@phati/navegador#testes:navegador'], 'Playwright não invalidou com servidor/');
+    return uso(pasta);
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
   }
-});
+}
 
-test('mutação: teste node fora de servidor/ não invalida pytest', () => {
-  const pasta = criarFixture();
+// Pasta temporária descartável: a limpeza roda mesmo quando o uso lança (asserção falha inclusive). Uso assíncrono
+// devolve promessa e a limpeza só roda quando ela assenta; uso síncrono limpa na hora.
+function comPasta(prefixo, uso) {
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), prefixo));
+  const limpar = () => fs.rmSync(pasta, { recursive: true, force: true });
+  let resultado;
   try {
-    const antes = hashes(pasta);
-    anexar(pasta, path.join('scripts', 'a.test.js'));
-    const depois = hashes(pasta);
-    assert.equal(depois['@phati/servidor#testes:python'], antes['@phati/servidor#testes:python'], 'teste node de scripts invalidou pytest');
-    assert.equal(depois['@phati/navegador#testes:navegador'], antes['@phati/navegador#testes:navegador'], 'teste node de scripts invalidou Playwright');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
+    resultado = uso(pasta);
+  } catch (erro) {
+    limpar();
+    throw erro;
   }
-});
+  if (resultado && typeof resultado.finally === 'function') return resultado.finally(limpar);
+  limpar();
+  return resultado;
+}
 
-test('mutação: teste node dentro de servidor/ não invalida pytest', () => {
-  const pasta = criarFixture();
-  try {
+// Mutação de um arquivo: mede as chaves de hash antes e depois de anexar, e deixa a asserção ao chamador.
+function comMutacao(relativo, verificar) {
+  comFixture((pasta) => {
     const antes = hashes(pasta);
-    anexar(pasta, path.join('servidor', 'projeto', 'static', 'projeto', 'a.test.js'));
-    const depois = hashes(pasta);
-    assert.equal(depois['@phati/servidor#testes:python'], antes['@phati/servidor#testes:python'], '*.test.js dentro de servidor/ invalidou pytest');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
-});
+    anexar(pasta, relativo);
+    verificar(antes, hashes(pasta));
+  });
+}
 
-test('mutação: spec do navegador invalida Playwright e não invalida pytest', () => {
-  const pasta = criarFixture();
-  try {
-    const antes = hashes(pasta);
-    anexar(pasta, path.join('navegador', 'a.spec.js'));
-    const depois = hashes(pasta);
-    assert.notEqual(depois['@phati/navegador#testes:navegador'], antes['@phati/navegador#testes:navegador'], 'spec não invalidou Playwright');
-    assert.equal(depois['@phati/servidor#testes:python'], antes['@phati/servidor#testes:python'], 'spec do navegador invalidou pytest');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
-});
+const PYTEST = '@phati/servidor#testes:python';
+const PLAYWRIGHT = '@phati/navegador#testes:navegador';
 
-test('mutação: ci.yml invalida pytest (test_ci_portas lê o arquivo) e não invalida Playwright', () => {
-  const pasta = criarFixture();
-  try {
-    const antes = hashes(pasta);
-    anexar(pasta, path.join('.github', 'workflows', 'ci.yml'));
-    const depois = hashes(pasta);
-    assert.notEqual(depois['@phati/servidor#testes:python'], antes['@phati/servidor#testes:python'], 'ci.yml não invalidou pytest');
-    assert.equal(depois['@phati/navegador#testes:navegador'], antes['@phati/navegador#testes:navegador'], 'ci.yml invalidou Playwright');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
-});
+test('mutação: arquivo em servidor/ invalida pytest e Playwright', () =>
+  comMutacao(path.join('servidor', 'a.py'), (antes, depois) => {
+    assert.notEqual(depois[PYTEST], antes[PYTEST], 'pytest não invalidou com servidor/');
+    assert.notEqual(depois[PLAYWRIGHT], antes[PLAYWRIGHT], 'Playwright não invalidou com servidor/');
+  }));
+
+test('mutação: teste node fora de servidor/ não invalida pytest', () =>
+  comMutacao(path.join('scripts', 'a.test.js'), (antes, depois) => {
+    assert.equal(depois[PYTEST], antes[PYTEST], 'teste node de scripts invalidou pytest');
+    assert.equal(depois[PLAYWRIGHT], antes[PLAYWRIGHT], 'teste node de scripts invalidou Playwright');
+  }));
+
+test('mutação: teste node dentro de servidor/ não invalida pytest', () =>
+  comMutacao(path.join('servidor', 'projeto', 'static', 'projeto', 'a.test.js'), (antes, depois) => {
+    assert.equal(depois[PYTEST], antes[PYTEST], '*.test.js dentro de servidor/ invalidou pytest');
+  }));
+
+test('mutação: spec do navegador invalida Playwright e não invalida pytest', () =>
+  comMutacao(path.join('navegador', 'a.spec.js'), (antes, depois) => {
+    assert.notEqual(depois[PLAYWRIGHT], antes[PLAYWRIGHT], 'spec não invalidou Playwright');
+    assert.equal(depois[PYTEST], antes[PYTEST], 'spec do navegador invalidou pytest');
+  }));
+
+test('mutação: ci.yml invalida pytest (test_ci_portas lê o arquivo) e não invalida Playwright', () =>
+  comMutacao(path.join('.github', 'workflows', 'ci.yml'), (antes, depois) => {
+    assert.notEqual(depois[PYTEST], antes[PYTEST], 'ci.yml não invalidou pytest');
+    assert.equal(depois[PLAYWRIGHT], antes[PLAYWRIGHT], 'ci.yml invalidou Playwright');
+  }));
 
 test('afetados: ci.yml mapeia node e pytest, incluindo test_ci_portas', () => {
   const base = {
@@ -296,27 +300,19 @@ test('afetados: ci.yml mapeia node e pytest, incluindo test_ci_portas', () => {
   }
 });
 
-test('mutação: playwright.config.test.js invalida testes:node do navegador e não invalida pytest', () => {
-  const pasta = criarFixture();
-  try {
-    const antes = hashes(pasta);
-    anexar(pasta, 'playwright.config.test.js');
-    const depois = hashes(pasta);
+test('mutação: playwright.config.test.js invalida testes:node do navegador e não invalida pytest', () =>
+  comMutacao('playwright.config.test.js', (antes, depois) => {
     assert.notEqual(depois['@phati/navegador#testes:node'], antes['@phati/navegador#testes:node'], 'playwright.config.test.js não invalidou testes:node');
-    assert.equal(depois['@phati/servidor#testes:python'], antes['@phati/servidor#testes:python'], 'playwright.config.test.js invalidou pytest');
-    assert.equal(depois['@phati/navegador#testes:navegador'], antes['@phati/navegador#testes:navegador'], 'playwright.config.test.js invalidou Playwright');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
-});
+    assert.equal(depois[PYTEST], antes[PYTEST], 'playwright.config.test.js invalidou pytest');
+    assert.equal(depois[PLAYWRIGHT], antes[PLAYWRIGHT], 'playwright.config.test.js invalidou Playwright');
+  }));
 
 // ---- Regressão: falha depois do `docker run` ainda registra o nome, e a limpeza derruba o contêiner. ----
 
 test('falha nos papéis do banco descartável ainda permite derrubar o contêiner', () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-banco-'));
+  comPasta('turbo-banco-', (pasta) => {
   const log = path.join(pasta, 'docker.log');
   const docker = path.join(pasta, 'docker');
-  try {
     fs.writeFileSync(docker, `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 case "$1" in
@@ -350,17 +346,14 @@ exit 0
     const chamadas = fs.readFileSync(log, 'utf8').split('\n');
     const remocao = chamadas.find((linha) => /^rm -f phati-teste-turbo-regressao-\S+/.test(linha));
     assert.ok(remocao, `limpeza não derrubou o contêiner: ${chamadas.join(' | ')}`);
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 test('falha de prontidão do banco descartável também derruba o contêiner', () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-banco-pronto-'));
+  comPasta('turbo-banco-pronto-', (pasta) => {
   const log = path.join(pasta, 'docker.log');
   const docker = path.join(pasta, 'docker');
   const dormir = path.join(pasta, 'sleep');
-  try {
     fs.writeFileSync(docker, `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 case "$1" in
@@ -397,9 +390,7 @@ exit 0
     const chamadas = fs.readFileSync(log, 'utf8').split('\n');
     assert.ok(chamadas.find((linha) => /^rm -f phati-teste-turbo-prontidao-\S+/.test(linha)),
       `limpeza não derrubou o contêiner: ${chamadas.join(' | ')}`);
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 test('Playwright e pytest recebem as variáveis de partição, que entram na chave de cache', () => {
@@ -427,11 +418,10 @@ function prepararScripts(pasta) {
 }
 
 test('testes-python.sh usa um diretório temporário por execução e remove só o seu', async () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-tmp-'));
+  await comPasta('turbo-pytest-tmp-', async (pasta) => {
   const bin = path.join(pasta, 'bin');
   const log = path.join(pasta, 'docker.log');
   const temporarios = path.join(pasta, 'tmpdirs.log');
-  try {
     prepararScripts(pasta);
     fs.mkdirSync(bin);
     fs.mkdirSync(path.join(pasta, 'servidor', 'banco'), { recursive: true });
@@ -488,9 +478,7 @@ exit 0
     assert.notEqual(usados[0], usados[1], 'as duas execuções usaram o mesmo diretório temporário');
     for (const dir of usados) assert.equal(fs.existsSync(dir), false, `diretório não foi removido: ${dir}`);
     assert.deepEqual(fs.readdirSync(path.join(pasta, 'tmp')), [], 'arquivo de ambiente temporário ficou para trás');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 function prepararNavegador(pasta) {
@@ -532,10 +520,9 @@ exit "\${FAKE_PLAYWRIGHT_STATUS:-0}"
 }
 
 test('testes-navegador.sh derruba a pilha e apaga os segredos quando a preparação falha', () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-up-'));
+  comPasta('turbo-navegador-up-', (pasta) => {
   const log = path.join(pasta, 'docker.log');
   const playwright = path.join(pasta, 'playwright.log');
-  try {
     const bin = prepararNavegador(pasta);
     const r = spawnSync('bash', ['scripts/turbo/testes-navegador.sh'], {
       cwd: pasta,
@@ -552,16 +539,13 @@ test('testes-navegador.sh derruba a pilha e apaga os segredos quando a preparaç
       `compose down não foi chamado: ${chamadas.join(' | ')}`);
     assert.deepEqual(fs.readdirSync(path.join(pasta, 'tmp')), [], 'TEMP_SEGREDOS ficou no disco');
     assert.equal(fs.existsSync(playwright), false, 'o Playwright não deveria rodar na falha de preparação');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 test('testes-navegador.sh derruba a pilha e apaga os segredos quando o Playwright falha', () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-falha-'));
+  comPasta('turbo-navegador-falha-', (pasta) => {
   const log = path.join(pasta, 'docker.log');
   const playwright = path.join(pasta, 'playwright.log');
-  try {
     const bin = prepararNavegador(pasta);
     const r = spawnSync('bash', ['scripts/turbo/testes-navegador.sh'], {
       cwd: pasta,
@@ -577,16 +561,13 @@ test('testes-navegador.sh derruba a pilha e apaga os segredos quando o Playwrigh
       `compose down não foi chamado: ${chamadas.join(' | ')}`);
     assert.deepEqual(fs.readdirSync(path.join(pasta, 'tmp')), [], 'TEMP_SEGREDOS ficou no disco');
     assert.ok(fs.readFileSync(playwright, 'utf8').includes('test'), 'o Playwright não foi executado');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 test('testes-navegador.sh roda as quatro rodadas em ordem; a dos anexos sai sem armazenamento de teste nem CLOUDINARY_URL', () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-anexos-'));
+  comPasta('turbo-navegador-anexos-', (pasta) => {
   const log = path.join(pasta, 'docker.log');
   const playwright = path.join(pasta, 'playwright.log');
-  try {
     const bin = prepararNavegador(pasta);
     const r = spawnSync('bash', ['scripts/turbo/testes-navegador.sh'], {
       cwd: pasta,
@@ -608,16 +589,13 @@ test('testes-navegador.sh roda as quatro rodadas em ordem; a dos anexos sai sem 
     assert.equal(chamadas.filter((linha) => /up -d app_azul/.test(linha)).length, 3, 'cada prova sobe o app de novo');
     assert.ok(chamadas.some((linha) => /down -v --remove-orphans/.test(linha)), 'compose down não foi chamado');
     assert.deepEqual(fs.readdirSync(path.join(pasta, 'tmp')), [], 'TEMP_SEGREDOS ficou no disco');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 test('testes-navegador.sh: falha só na prova dos anexos preserva o status e apaga os segredos', () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-anexos-falha-'));
+  comPasta('turbo-navegador-anexos-falha-', (pasta) => {
   const log = path.join(pasta, 'docker.log');
   const playwright = path.join(pasta, 'playwright.log');
-  try {
     const bin = prepararNavegador(pasta);
     const r = spawnSync('bash', ['scripts/turbo/testes-navegador.sh'], {
       cwd: pasta,
@@ -634,9 +612,7 @@ test('testes-navegador.sh: falha só na prova dos anexos preserva o status e apa
     const chamadas = fs.readFileSync(log, 'utf8').split('\n');
     assert.ok(chamadas.some((linha) => /down -v --remove-orphans/.test(linha)), 'compose down não foi chamado na falha');
     assert.deepEqual(fs.readdirSync(path.join(pasta, 'tmp')), [], 'TEMP_SEGREDOS ficou no disco após a falha');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 // Alvos de spec: cada rodada recebe só os specs que a config dela admite (playwright.config.js é a fonte).
@@ -662,8 +638,7 @@ test('alvos-navegador: cada rodada admite só os specs da sua config (comum, Goo
 });
 
 function navegadorComAlvos(alvos) {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-alvos-'));
-  try {
+  return comPasta('turbo-navegador-alvos-', (pasta) => {
     const bin = prepararNavegador(pasta);
     const log = path.join(pasta, 'docker.log');
     const playwright = path.join(pasta, 'playwright.log');
@@ -678,9 +653,7 @@ function navegadorComAlvos(alvos) {
     const rodadas = fs.existsSync(playwright) ? fs.readFileSync(playwright, 'utf8').trim().split('\n') : [];
     const chamadas = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n') : [];
     return { r, rodadas, chamadas };
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 }
 
 test('testes-navegador.sh com só um spec da rodada comum roda só essa rodada, sem subir a prova do Google', () => {
@@ -719,11 +692,10 @@ test('testes-navegador.sh recusa com exit 2, antes do Docker, um spec que nenhum
 
 test('testes-navegador.sh ignora PHATI_ALVO_RUST herdado e mantém a seleção Django no Playwright', () => {
   for (const herdado of [undefined, '1']) {
-    const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-rust-herdado-'));
+    comPasta('turbo-navegador-rust-herdado-', (pasta) => {
     const log = path.join(pasta, 'docker.log');
     const playwright = path.join(pasta, 'playwright.log');
     const rustLog = path.join(pasta, 'rust.log');
-    try {
       const bin = prepararNavegador(pasta);
       const ambiente = {
         ...process.env, CI: 'true', PATH: `${bin}:${process.env.PATH}`, TMPDIR: path.join(pasta, 'tmp'),
@@ -740,17 +712,14 @@ test('testes-navegador.sh ignora PHATI_ALVO_RUST herdado e mantém a seleção D
       assert.match(rodadas[0], /^test navegador\/casca\.spec\.js\|/);
       assert.doesNotMatch(rodadas[0], /rust-/);
       assert.equal(fs.readFileSync(rustLog, 'utf8').trim(), 'ausente', `caso ${herdado}: Playwright recebeu PHATI_ALVO_RUST`);
-    } finally {
-      fs.rmSync(pasta, { recursive: true, force: true });
-    }
+    });
   }
 });
 
 test('testes-navegador.sh usa um projeto Compose exclusivo por execução', async () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-navegador-projeto-'));
+  await comPasta('turbo-navegador-projeto-', async (pasta) => {
   const log = path.join(pasta, 'docker.log');
   const playwright = path.join(pasta, 'playwright.log');
-  try {
     const bin = prepararNavegador(pasta);
     const rodar = () => new Promise((resolve) => {
       const filho = spawn('bash', ['scripts/turbo/testes-navegador.sh'], {
@@ -771,16 +740,13 @@ test('testes-navegador.sh usa um projeto Compose exclusivo por execução', asyn
       .map((linha) => /--project-name (\S+)/.exec(linha)?.[1])
       .filter(Boolean));
     assert.equal(projetos.size, 2, `as duas execuções usaram o mesmo projeto: ${[...projetos].join(' | ')}`);
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 test('testes-python.sh encerra no SIGTERM sem iniciar o runner depois da limpeza', async () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-sinal-'));
+  await comPasta('turbo-pytest-sinal-', async (pasta) => {
   const bin = path.join(pasta, 'bin');
   const log = path.join(pasta, 'docker.log');
-  try {
     prepararScripts(pasta);
     fs.mkdirSync(bin);
     fs.mkdirSync(path.join(pasta, 'servidor', 'banco'), { recursive: true });
@@ -815,9 +781,7 @@ exit 0
     assert.equal(status, 143, 'SIGTERM deveria encerrar com 143');
     const chamadas = fs.readFileSync(log, 'utf8');
     assert.doesNotMatch(chamadas, /--name phati-teste-turbo-pytest-runner-/, 'o runner iniciou depois do sinal');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 // Fixture do runner com docker, stat e (opcional) systemd-run falsos: o build dura pouco e o runner não toca o host.
@@ -863,9 +827,8 @@ async function esperarBuild(log, filho, erro) {
 }
 
 test('testes-python.sh encerra no SIGHUP com 129, faz a limpeza por label e não inicia o runner', async () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-hup-'));
+  await comPasta('turbo-pytest-hup-', async (pasta) => {
   const log = path.join(pasta, 'docker.log');
-  try {
     const bin = montarRunnerFalso(pasta);
     let erro = '';
     const filho = iniciarRunnerFalso(pasta, bin, log, { FAKE_BUILD_SLEEP: '0.6' });
@@ -877,16 +840,13 @@ test('testes-python.sh encerra no SIGHUP com 129, faz a limpeza por label e não
     const chamadas = fs.readFileSync(log, 'utf8');
     assert.match(chamadas, /ps -aq --filter label=phati\.teste=/, 'a limpeza por label não rodou');
     assert.doesNotMatch(chamadas, /--name phati-teste-turbo-pytest-runner-/, 'o runner iniciou depois do sinal');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 test('testes-python.sh: sonda systemd-run --user --scope --quiet true falha, e o fallback sem unidade roda o pytest direto', async () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-sonda-'));
+  await comPasta('turbo-pytest-sonda-', async (pasta) => {
   const log = path.join(pasta, 'docker.log');
   const sistema = path.join(pasta, 'systemd.log');
-  try {
     const bin = montarRunnerFalso(pasta);
     // systemd-run falso: registra a chamada e sai 1, como um host sem o gerenciador de usuário.
     executavel(path.join(bin, 'systemd-run'), '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$FAKE_SYSTEMD_LOG"\nexit 1\n');
@@ -901,16 +861,13 @@ test('testes-python.sh: sonda systemd-run --user --scope --quiet true falha, e o
     // Só a sonda foi chamada: nenhuma unidade (--unit) foi criada.
     assert.deepEqual(fs.readFileSync(sistema, 'utf8').trim().split('\n'), ['--user --scope --quiet true']);
     assert.match(fs.readFileSync(log, 'utf8'), /run --rm --name phati-teste-turbo-pytest-runner-/, 'o pytest não foi rodado no fallback');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 test('tipos.sh encaminha --pythonpath e os argumentos ao pyright', () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-tipos-'));
+  comPasta('turbo-tipos-', (pasta) => {
   const log = path.join(pasta, 'pyright.log');
   const pyright = path.join(pasta, 'pyright');
-  try {
     executavel(pyright, `#!/usr/bin/env bash
 printf '%s\\n' "$@" > "$FAKE_PYRIGHT_LOG"
 exit 3
@@ -927,9 +884,7 @@ exit 3
     // Com PHATI_PYTHON, o pyright recebe o config temporário (`--project`) antes do `--pythonpath` e dos argumentos.
     assert.equal(argumentos[0], '--project');
     assert.deepEqual(argumentos.slice(2), ['--pythonpath', pythonComEspaco, '--level', 'error']);
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 // Ambiente de `tipos` com a .venv da raiz: o `tipos.sh` do repo e o pyproject real, em uma pasta temporária.
@@ -1063,42 +1018,33 @@ function rodarPytestFalso(pasta, extra, args = ['projeto/testes/test_x.py']) {
 }
 
 test('testes-python.sh sem variável mantém a cobertura que o CI exige', () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-ci-'));
-  try {
+  comPasta('turbo-pytest-ci-', (pasta) => {
     prepararPytestFalso(pasta);
     const r = rodarPytestFalso(pasta, {});
     assert.equal(r.status, 0, r.erro);
     assert.match(r.log, /--cov=\. --cov-report=xml/);
     assert.doesNotMatch(r.log, /--durations=30/);
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 test('PHATI_TESTES_LOCAL=1 tira a cobertura e mostra os 30 testes mais lentos', () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-local-'));
-  try {
+  comPasta('turbo-pytest-local-', (pasta) => {
     prepararPytestFalso(pasta);
     const r = rodarPytestFalso(pasta, { PHATI_TESTES_LOCAL: '1' });
     assert.equal(r.status, 0, r.erro);
     assert.match(r.log, /--durations=30/);
     assert.doesNotMatch(r.log, /--cov/);
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 test('PHATI_TESTES_LOCAL com valor fora de 0/1 para antes de subir o banco', () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'turbo-pytest-invalido-'));
-  try {
+  comPasta('turbo-pytest-invalido-', (pasta) => {
     prepararPytestFalso(pasta);
     const r = rodarPytestFalso(pasta, { PHATI_TESTES_LOCAL: 'sim' });
     assert.notEqual(r.status, 0);
     assert.match(r.erro, /PHATI_TESTES_LOCAL/);
     assert.equal(r.log, '', 'valor recusado não pode chegar ao Docker');
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 test('PHATI_TESTES_LOCAL entra no env do pytest, para o cache do Turborepo diferenciar os modos', () => {
@@ -1498,8 +1444,7 @@ test('afetados: só documentação alterada não tem código a testar', () => {
 });
 
 test('afetados: pasta sem git recusa, porque não há escopo para ler', () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'afetados-sem-git-'));
-  try {
+  comPasta('afetados-sem-git-', (pasta) => {
     fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
     for (const nome of ['lib.sh', 'limites.js', 'testes-afetados.sh']) {
       fs.copyFileSync(path.join(RAIZ, 'scripts', 'turbo', nome), path.join(pasta, 'scripts', 'turbo', nome));
@@ -1507,9 +1452,7 @@ test('afetados: pasta sem git recusa, porque não há escopo para ler', () => {
     const r = planoAfetados(pasta);
     assert.equal(r.status, 2);
     assert.match(r.stderr, /git não leu/);
-  } finally {
-    fs.rmSync(pasta, { recursive: true, force: true });
-  }
+  });
 });
 
 test('afetados: módulo Python aninhado (management/commands) acha o par na pasta de testes do app', () => {
@@ -1720,11 +1663,13 @@ test('turbo.json repassa PHATI_CARGO à tarefa de tipos Rust', () => {
 
 // ---- Rust no que mudou (spec 019, T1.9): cargo falso com o metadata do workspace num arquivo e log das chamadas. ----
 
+// `targets` é o que o cargo metadata devolve: o doctest só roda onde há alvo de biblioteca (lib, rlib, dylib, proc-macro).
+const ALVO_LIB = [{ kind: ['lib'], crate_types: ['lib'], name: 'x' }];
 const METADATA_RUST = JSON.stringify({
   packages: [
-    { name: 'dominio', manifest_path: '/x/crates/dominio/Cargo.toml', dependencies: [] },
-    { name: 'app', manifest_path: '/x/crates/app/Cargo.toml', dependencies: [{ name: 'dominio' }] },
-    { name: 'outro', manifest_path: '/x/crates/outro/Cargo.toml', dependencies: [] },
+    { name: 'dominio', manifest_path: '/x/crates/dominio/Cargo.toml', dependencies: [], targets: ALVO_LIB },
+    { name: 'app', manifest_path: '/x/crates/app/Cargo.toml', dependencies: [{ name: 'dominio' }], targets: ALVO_LIB },
+    { name: 'outro', manifest_path: '/x/crates/outro/Cargo.toml', dependencies: [], targets: ALVO_LIB },
   ],
 });
 const FAKE_CARGO = script('#!/usr/bin/env bash', 'if [ "$1" = metadata ]; then cat "$FAKE_METADATA"; exit "${FAKE_SAIDA_METADATA:-0}"; fi', 'printf "cargo %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_CARGO:-0}"');
@@ -2061,9 +2006,9 @@ test('tipos tem .cargo/** nos inputs (a config do cargo muda o resultado do carg
 
 const METADATA_BANCO = JSON.stringify({
   packages: [
-    { name: 'dominio', manifest_path: '/x/crates/dominio/Cargo.toml', dependencies: [] },
-    { name: 'banco', manifest_path: '/x/crates/banco/Cargo.toml', dependencies: [{ name: 'dominio' }] },
-    { name: 'web', manifest_path: '/x/crates/web/Cargo.toml', dependencies: [] },
+    { name: 'dominio', manifest_path: '/x/crates/dominio/Cargo.toml', dependencies: [], targets: ALVO_LIB },
+    { name: 'banco', manifest_path: '/x/crates/banco/Cargo.toml', dependencies: [{ name: 'dominio' }], targets: ALVO_LIB },
+    { name: 'web', manifest_path: '/x/crates/web/Cargo.toml', dependencies: [], targets: [{ kind: ['bin'], crate_types: ['bin'], name: 'web' }] },
   ],
 });
 const BASE_BANCO = {
@@ -2126,7 +2071,30 @@ test('afetados rust execução: migração do banco roda nextest, doctest (banco
   }
 });
 
-test('afetados rust execução: crate sem src/lib.rs roda nextest e não roda doctest', () => {
+// Regressão: ponte_mapa é só cdylib (sem alvo de lib); `cargo test --doc` sai com rc 101 ("no library targets found").
+// Antes da correção o script chamava o doctest por causa do src/lib.rs; agora decide pelo alvo do cargo metadata.
+test('afetados rust execução: crate só cdylib (sem alvo de lib) roda nextest e não roda doctest, rc 0', () => {
+  const metadata = JSON.stringify({
+    packages: [
+      { name: 'dominio', manifest_path: '/x/crates/dominio/Cargo.toml', dependencies: [], targets: ALVO_LIB },
+      { name: 'ponte_mapa', manifest_path: '/x/crates/ponte_mapa/Cargo.toml', dependencies: [], targets: [{ kind: ['cdylib'], crate_types: ['cdylib'], name: 'ponte_mapa' }] },
+    ],
+  });
+  const pasta = repoAfetados({ ...BASE_PAR, 'crates/dominio/Cargo.toml': '[package]\n', 'crates/dominio/src/lib.rs': 'pub fn x() {}\n', 'crates/ponte_mapa/Cargo.toml': '[package]\n', 'crates/ponte_mapa/src/lib.rs': 'pub fn p() {}\n' }, { 'crates/ponte_mapa/src/lib.rs': 'pub fn p() {}\n#[cfg(test)]\nmod tests {}\n' });
+  const ambiente = ambienteRust(metadata);
+  try {
+    const r = executarRust(pasta, ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = linhasLog(ambiente);
+    assert.ok(linhas.includes('cargo nextest run -p ponte_mapa'), linhas.join(' | '));
+    assert.ok(!linhas.some((l) => l.startsWith('cargo test --doc')), linhas.join(' | '));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust execução: crate sem alvo de lib (só bin) roda nextest e não roda doctest', () => {
   const pasta = repoAfetados(BASE_BANCO, { 'crates/web/src/main.rs': '#[cfg(test)]\nfn main() {}\n' });
   const ambiente = ambienteRust(METADATA_BANCO);
   try {

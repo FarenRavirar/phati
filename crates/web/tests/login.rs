@@ -212,3 +212,152 @@ async fn login_com_linha_bloqueada_falha_apos_lock_timeout() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+// Senha importada do Django (T5.14): o hash vem com o prefixo `argon2` e passa por `banco::hash_django_para_rust`,
+// a mesma conversão da importação. Só dado sintético: senha inventada e CPF de teste.
+const CPF_IMPORTADO: &str = "11144477735";
+const SENHA_IMPORTADA: &str = "senha-importada-sintetica";
+
+async fn inserir_pessoa_com_hash(pool: &sqlx::PgPool, id: i64, senha_hash: &str) {
+    let chave = common::chave_teste();
+    sqlx::query(
+        "INSERT INTO app.pessoa (id, cpf, cpf_busca, cpf_cifrado, senha_hash)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(id)
+    .bind(banco::valor_legado(id))
+    .bind(chave.busca(CPF_IMPORTADO))
+    .bind(chave.cifrar(CPF_IMPORTADO).unwrap())
+    .bind(senha_hash)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+fn hash_django_sintetico(senha: &str) -> String {
+    use argon2::PasswordHasher;
+    format!(
+        "argon2{}",
+        argon2::Argon2::default()
+            .hash_password(senha.as_bytes())
+            .unwrap()
+    )
+}
+
+#[tokio::test]
+async fn login_com_senha_importada_do_django_entra_com_hash_convertido() {
+    let (pool, base, nome) = common::banco_isolado().await;
+    let convertido = banco::hash_django_para_rust(&hash_django_sintetico(SENHA_IMPORTADA)).unwrap();
+    assert!(
+        convertido.starts_with("$argon2id$"),
+        "sem prefixo argon2: {convertido}"
+    );
+    inserir_pessoa_com_hash(&pool, 8, &convertido).await;
+    assert_eq!(
+        autenticar(
+            &pool,
+            &common::chave_teste(),
+            "111.444.777-35",
+            SENHA_IMPORTADA
+        )
+        .await
+        .unwrap(),
+        ResultadoLogin::Sucesso { pessoa_id: 8 }
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn login_com_senha_importada_errada_recusa_sem_detalhar() {
+    let (pool, base, nome) = common::banco_isolado().await;
+    let convertido = banco::hash_django_para_rust(&hash_django_sintetico(SENHA_IMPORTADA)).unwrap();
+    inserir_pessoa_com_hash(&pool, 8, &convertido).await;
+    assert_eq!(
+        autenticar(
+            &pool,
+            &common::chave_teste(),
+            "111.444.777-35",
+            "senha-errada"
+        )
+        .await
+        .unwrap(),
+        ResultadoLogin::CredenciaisInvalidas
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn hash_importado_sem_conversao_nao_autentica_nem_com_senha_certa() {
+    let (pool, base, nome) = common::banco_isolado().await;
+    // Hash ainda com o prefixo do Django: o login Rust não o lê, então a senha certa também é recusada.
+    inserir_pessoa_com_hash(&pool, 8, &hash_django_sintetico(SENHA_IMPORTADA)).await;
+    assert_eq!(
+        autenticar(
+            &pool,
+            &common::chave_teste(),
+            "111.444.777-35",
+            SENHA_IMPORTADA
+        )
+        .await
+        .unwrap(),
+        ResultadoLogin::CredenciaisInvalidas
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[test]
+fn conversao_recusa_hash_que_nao_e_argon2id_do_django() {
+    let phc = hash_django_sintetico(SENHA_IMPORTADA)
+        .trim_start_matches("argon2")
+        .to_owned();
+    assert!(
+        banco::hash_django_para_rust(&phc).is_err(),
+        "PHC sem prefixo argon2 não converte"
+    );
+    assert!(banco::hash_django_para_rust("argon2$argon2id$lixo").is_err());
+    assert!(banco::hash_django_para_rust("pbkdf2_sha256$1000$sal$hash").is_err());
+}
+
+// Senha temporária (Django `deve_trocar_senha`): o login Rust não tem tela de troca, então recusa com a resposta
+// genérica mesmo com a senha certa (falha fechada). Sem a flag, a mesma senha entra: o caso feliz do controle.
+#[tokio::test]
+async fn deve_trocar_senha_recusa_mesmo_com_senha_certa() {
+    let (pool, base, nome) = common::banco_isolado().await;
+    let convertido = banco::hash_django_para_rust(&hash_django_sintetico(SENHA_IMPORTADA)).unwrap();
+    inserir_pessoa_com_hash(&pool, 8, &convertido).await;
+    sqlx::query("UPDATE app.pessoa SET deve_trocar_senha = true, senha_temporaria_ate = now() + interval '1 day' WHERE id = 8")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        autenticar(
+            &pool,
+            &common::chave_teste(),
+            "111.444.777-35",
+            SENHA_IMPORTADA
+        )
+        .await
+        .unwrap(),
+        ResultadoLogin::CredenciaisInvalidas
+    );
+    sqlx::query("UPDATE app.pessoa SET deve_trocar_senha = false WHERE id = 8")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        autenticar(
+            &pool,
+            &common::chave_teste(),
+            "111.444.777-35",
+            SENHA_IMPORTADA
+        )
+        .await
+        .unwrap(),
+        ResultadoLogin::Sucesso { pessoa_id: 8 }
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

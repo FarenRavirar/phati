@@ -41,7 +41,7 @@ fn comando_web(url: &str, porta: u16) -> tokio::process::Command {
     comando
         .env("DATABASE_URL", url)
         .env("PHATI_PORTA", porta.to_string())
-        .env("PHATI_CHAVE_CPF", common::banco_apoio::CHAVE_CPF_TESTE);
+        .env("PHATI_CHAVE_CPF", common::banco_apoio::chave_cpf_teste());
     comando
 }
 

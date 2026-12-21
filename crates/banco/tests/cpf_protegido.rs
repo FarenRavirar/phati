@@ -16,9 +16,12 @@ fn hmac_estavel_e_distinto_por_cpf_e_bate_com_o_algoritmo_do_python() {
     assert!(a1.bytes().all(|byte| byte.is_ascii_hexdigit()));
     assert_eq!(a1, a2, "HMAC precisa ser estável para o mesmo CPF");
     assert_ne!(a1, b, "HMAC precisa mudar com o CPF");
+    // Vetor do algoritmo do Python (HKDF-SHA256 com salt zero, rótulo `phati/cpf/busca`, HMAC-SHA256 do CPF) com a
+    // raiz `chave_cpf_teste()` (SHA-256 do rótulo `chave-cpf-destino-teste`). Recalculado com python3 -I e conferido:
+    // a mesma conta com a raiz antiga (literal) dá d488fe82…, que era o vetor anterior.
     assert_eq!(
         a1,
-        "d488fe82c77e3ab607aba83a721ba6e673d2c9880dd4ca1d041326e1165844c5"
+        "e22e274e630ccfabd43f7e0caa9e447825e2c505167793bf01d75b337a3ef60e"
     );
 }
 
@@ -54,8 +57,8 @@ fn chave_ausente_ou_fora_da_forma_canonica_e_recusada() {
         ChaveCpf::de_variavel(None),
         Err(ErroBanco::ChaveCpfAusente)
     ));
-    let canonica = common::CHAVE_CPF_TESTE;
-    assert!(ChaveCpf::de_texto(canonica).is_ok());
+    let canonica = common::chave_cpf_teste();
+    assert!(ChaveCpf::de_texto(&canonica).is_ok());
     let sem_ultimo_caractere = &canonica[..canonica.len() - 2];
     let nao_canonica = format!("{}B=", &canonica[..canonica.len().saturating_sub(2)]);
     let curta = "Y2hhdmUtZGUtdGVzdGU=";
@@ -87,7 +90,7 @@ fn chave_do_ambiente_le_variavel_e_ausente_falha() {
         ChaveCpf::do_ambiente(),
         Err(ErroBanco::ChaveCpfAusente)
     ));
-    unsafe { std::env::set_var(banco::VARIAVEL_CHAVE_CPF, common::CHAVE_CPF_TESTE) };
+    unsafe { std::env::set_var(banco::VARIAVEL_CHAVE_CPF, common::chave_cpf_teste()) };
     assert!(ChaveCpf::do_ambiente().is_ok());
     unsafe { std::env::remove_var(banco::VARIAVEL_CHAVE_CPF) };
 }

@@ -24,6 +24,11 @@ allow = [
     # webpki-roots (via sqlx tls-rustls) distribui os certificados raiz da Mozilla/CCADB sob esta licença permissiva de dados.
     "CDLA-Permissive-2.0",
 ]
+# MPL-2.0 só como exceção do crate fernet 0.2.2 (cifra de CPF da importação Django, spec 020 T5.13): copyleft por
+# arquivo, sem modificar o crate. Fora dele, MPL-2.0 reprova. Portão em plan.md §"Decisão: paridade de dados Django → Rust".
+[[licenses.exceptions]]
+name = "fernet"
+allow = ["MPL-2.0"]
 
 [bans]
 # Versões múltiplas de um mesmo crate avisam; não reprovam (a árvore do sqlx e do nextest tem duplicatas).

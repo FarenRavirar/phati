@@ -3,7 +3,7 @@ mod common;
 use sqlx::AssertSqlSafe;
 
 async fn inserir_pessoa(pool: &sqlx::PgPool) {
-    let chave = banco::ChaveCpf::de_texto(common::CHAVE_CPF_TESTE).unwrap();
+    let chave = banco::ChaveCpf::de_texto(&common::chave_cpf_teste()).unwrap();
     sqlx::query("INSERT INTO app.pessoa (id, cpf, cpf_busca, cpf_cifrado, senha_hash) VALUES (30, $1, $2, $3, 'hash')")
         .bind(banco::valor_legado(30))
         .bind(chave.busca("39053344705"))

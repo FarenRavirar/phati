@@ -15,6 +15,7 @@ struct Banco {
     url: String,
     nome: String,
     papel: String,
+    senha: String,
 }
 
 async fn banco_descartavel(sufixo: &str) -> Banco {
@@ -22,6 +23,8 @@ async fn banco_descartavel(sufixo: &str) -> Banco {
     let pid = std::process::id();
     let nome = format!("phati020_seed_semente_{sufixo}_{pid}");
     let papel = format!("phati020_semente_dono_{sufixo}_{pid}");
+    // Senha própria do papel: a conexão por TCP ao contêiner (host publicado) cai em scram-sha-256 (medido).
+    let senha = format!("senha-semente-{sufixo}-{pid}");
     let admin = common::url_com_banco(&base, "postgres");
     common::criar_banco(&base, &nome).await;
     let url = common::url_com_banco(&base, &nome);
@@ -32,7 +35,7 @@ async fn banco_descartavel(sufixo: &str) -> Banco {
         .await
         .unwrap();
     sqlx::raw_sql(AssertSqlSafe(format!(
-        "CREATE ROLE {papel} LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE"
+        "CREATE ROLE {papel} LOGIN PASSWORD '{senha}' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE"
     )))
     .execute(&pool_admin)
     .await
@@ -47,12 +50,13 @@ async fn banco_descartavel(sufixo: &str) -> Banco {
         url,
         nome,
         papel,
+        senha,
     }
 }
 
 impl Banco {
     fn url_dono(&self) -> String {
-        common::url_com_usuario(&self.url, &self.papel)
+        common::url_com_credenciais(&self.url, &self.papel, &self.senha)
     }
 
     async fn descartar(&self) {

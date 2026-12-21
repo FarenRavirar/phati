@@ -70,14 +70,14 @@ pub async fn autenticar(
     let permit = obter_permit(&SEMAFORO_VERIFICACOES).await?;
     let mut tx = pool.begin().await?;
     aplicar_lock_timeout_local(&mut tx).await?;
-    let pessoa = sqlx::query_as::<_, (i64, String, bool, i32, Option<i64>)>(
-        "SELECT id, senha_hash, ativo, falhas_login, EXTRACT(EPOCH FROM (bloqueado_ate - now()))::bigint FROM app.pessoa WHERE cpf_busca = $1 FOR UPDATE",
+    let pessoa = sqlx::query_as::<_, (i64, String, bool, i32, Option<i64>, bool)>(
+        "SELECT id, senha_hash, ativo, falhas_login, EXTRACT(EPOCH FROM (bloqueado_ate - now()))::bigint, deve_trocar_senha FROM app.pessoa WHERE cpf_busca = $1 FOR UPDATE",
     )
     .bind(&cpf_busca)
     .fetch_optional(&mut *tx)
     .await?;
-    let (id, hash, ativo, falhas, bloqueado_ate) =
-        pessoa.unwrap_or((0, HASH_DUMMY.into(), false, 0, None));
+    let (id, hash, ativo, falhas, bloqueado_ate, deve_trocar) =
+        pessoa.unwrap_or((0, HASH_DUMMY.into(), false, 0, None, false));
     let senha_correta =
         executar_bloqueante(permit, move || verificar_senha(&hash, &senha)).await??;
     if id != 0 && bloqueado_ate.is_some_and(|segundos| segundos > 0) {
@@ -104,6 +104,12 @@ pub async fn autenticar(
                 .await?;
             }
         }
+        tx.commit().await?;
+        return Ok(ResultadoLogin::CredenciaisInvalidas);
+    }
+    // Senha temporária: o login Rust ainda não tem a tela de troca. Quem deve trocar é recusado com a mesma
+    // resposta da credencial inválida (falha fechada); não conta como falha nem consome a senha.
+    if deve_trocar {
         tx.commit().await?;
         return Ok(ResultadoLogin::CredenciaisInvalidas);
     }
