@@ -9,6 +9,10 @@ networks:
       config:
         # Sub-rede própria, diferente da pilha Django (172.29.250.0/24) para os dois projetos coexistirem na VM.
         - subnet: 172.29.251.0/24
+  # Rede da origem Django (phati_default). Só o serviço `importar` entra nela (spec 020 T5.16).
+  django_origem:
+    external: true
+    name: phati_default
 services:
   # Banco PostGIS novo: mesma imagem da pilha Django (PostgreSQL 18 + PostGIS, servidor/banco/Dockerfile), instância nova.
   banco:
@@ -141,6 +145,33 @@ services:
     profiles: ["semente"]
     # Só o banco: a pilha já foi migrada e provisionada pelo deploy. Depender de migracao/provisionar faria o
     # `run` escrever (DDL e RLS) antes da guarda da semente. A guarda roda antes de qualquer escrita.
+    depends_on:
+      banco: {condition: service_healthy}
+
+  # Importação do Django de teste (spec 020 T5.16): one-shot fora do `up` (profile `importar`), como a semente. Roda
+  # depois do deploy: `docker compose ... run --build --rm importar`. Lê a origem pela rede `django_origem` (só este
+  # serviço entra nela) e grava pelo nome do contêiner do banco Rust: `banco` existe nas duas redes e resolveria para
+  # o banco Django. A URL de origem não pode usar o host `banco` (ambíguo nas duas redes). Origem (URL e chave) só vem
+  # do .env da VM, por nome; vazio é recusado pelo binário.
+  importar:
+    build:
+      context: ../..
+      dockerfile: infra/rust/Dockerfile
+    environment:
+      PHATI_BANCO_HOST: phati-rust-banco-1
+      PHATI_BANCO_PORTA: "5432"
+      PHATI_BANCO_NOME: ${PHATI_BANCO_NOME:-phati}
+      PHATI_BANCO_DONO_USUARIO: ${PHATI_BANCO_DONO_USUARIO:-dono}
+      PHATI_BANCO_DONO_SENHA: ${PHATI_BANCO_DONO_SENHA:-}
+      PHATI_CHAVE_CPF: ${PHATI_CHAVE_CPF:-}
+      PHATI_SEGREDO_RLS: ${PHATI_SEGREDO_RLS-}
+      PHATI_IMPORTAR_ORIGEM_URL: ${PHATI_IMPORTAR_ORIGEM_URL-}
+      PHATI_CHAVE_CPF_ORIGEM: ${PHATI_CHAVE_CPF_ORIGEM-}
+    command: ["banco", "importar"]
+    profiles: ["importar"]
+    networks:
+      - default
+      - django_origem
     depends_on:
       banco: {condition: service_healthy}
 
