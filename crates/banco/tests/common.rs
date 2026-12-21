@@ -451,6 +451,35 @@ impl ParImportacao {
     }
 }
 
+// Base das sequências de id dos testes. Os testes gravam ids fixos (7, 30, 900001...), e um INSERT com id fixo não
+// avança a sequência: sem este piso, um INSERT sem id pega o id fixo que já existe e colide (23505 pessoa_pkey).
+// Todo id fixo dos testes fica abaixo desta base; a sequência só sobe (nunca desce, o banco é compartilhado).
+pub const BASE_SEQUENCIA_TESTE: i64 = 1_000_000;
+
+// Eleva para a base cada sequência de id do schema app (tabelas com coluna `id`). Só sobe: setval é o único
+// jeito de posicionar e não é desfeito por ROLLBACK, então o piso fica na sequência, não na transação.
+pub async fn avancar_sequencias_de_teste(pool: &PgPool) {
+    // Trava de transação: duas conexões de teste em paralelo não leem e gravam a mesma sequência ao mesmo tempo.
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "DO $$ DECLARE r record; seq text; atual bigint; BEGIN
+           PERFORM pg_advisory_xact_lock(hashtext('phati_avancar_sequencias_teste')::bigint);
+           FOR r IN SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = 'app' AND c.relkind = 'r'
+                      AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'id' AND NOT a.attisdropped)
+                    LOOP
+             seq := pg_get_serial_sequence('app.' || quote_ident(r.relname), 'id');
+             IF seq IS NOT NULL THEN
+               EXECUTE format('SELECT last_value FROM %s', seq) INTO atual;
+               IF atual < {BASE_SEQUENCIA_TESTE} THEN PERFORM setval(seq::regclass, {BASE_SEQUENCIA_TESTE}, false); END IF;
+             END IF;
+           END LOOP;
+         END $$"
+    )))
+    .execute(pool)
+    .await
+    .expect("eleva sequências de id acima dos ids fixos dos testes");
+}
+
 pub async fn banco() -> PgPool {
     let url = std::env::var("PHATI_TEST_DATABASE_URL")
         .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
@@ -459,6 +488,7 @@ pub async fn banco() -> PgPool {
         .expect("conecta no banco descartável");
     provisionar_papeis(&pool).await;
     migrar(&pool).await.expect("migra banco descartável");
+    avancar_sequencias_de_teste(&pool).await;
     sqlx::query("INSERT INTO app.rls_segredo (segredo) VALUES (gen_random_bytes(32)) ON CONFLICT DO NOTHING")
         .execute(&pool)
         .await

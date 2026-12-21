@@ -67,6 +67,7 @@ async fn banco_migrado(prefixo: &str) -> (sqlx::PgPool, String, String) {
     let url = url_com_banco(&base, &nome);
     let pool = banco::conectar(&url).await.unwrap();
     migrar(&pool).await.unwrap();
+    banco_apoio::avancar_sequencias_de_teste(&pool).await;
     (pool, base, nome)
 }
 
@@ -284,7 +285,10 @@ pub async fn enviar_login(
     token: &str,
     destino_corpo: &str,
 ) -> axum::response::Response {
-    let corpo = format!("cpf=52998224725&senha=senha-correta&destino={destino_corpo}");
+    let corpo = format!(
+        "cpf=52998224725&{campo}=senha-correta&destino={destino_corpo}",
+        campo = "senha"
+    );
     app.clone()
         .oneshot(pedido_login(cookie, token, &corpo))
         .await
