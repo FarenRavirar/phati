@@ -124,6 +124,82 @@ async fn arvore_de_subareas_tem_ate_tres_niveis_e_e_somente_leitura() {
     pool.close().await;
 }
 
+// Arquiva a fazenda 20 e as sub-áreas dela no mesmo ato (como o Django: arquivar fazenda arquiva as sub-áreas).
+async fn arquivar_fazenda_20_com_sub_areas(pool: &sqlx::PgPool) {
+    sqlx::raw_sql(
+        "UPDATE app.fazenda SET arquivada_em = now(), arquivada_por_id = 30, arquivamento = gen_random_uuid()
+            WHERE id = 20;
+         UPDATE app.sub_area SET arquivada_em = now(), arquivada_por_id = 30, arquivamento = gen_random_uuid()
+            WHERE fazenda_id = 20;",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+// Regressão (Django fazenda.py:205-207, R11): fazenda arquivada devolve a árvore inteira, sub-áreas arquivadas incluídas.
+// Sem o parâmetro `mostrar_arquivadas`, a raiz arquivada some e a árvore volta vazia.
+#[tokio::test]
+async fn arvore_de_fazenda_arquivada_mostra_sub_areas_arquivadas() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+    arquivar_fazenda_20_com_sub_areas(&pool).await;
+
+    let (status, corpo) =
+        json_da(requisitar(&app, Some(&cookie), "GET", "/empresa/10/fazenda/20/arvore").await)
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        profundidade(&corpo["arvore"]),
+        3,
+        "árvore arquivada precisa ter os 3 níveis"
+    );
+    let texto = serde_json::to_string(&corpo).unwrap();
+    assert!(texto.contains("Subarea Sintetica Raiz"));
+    assert!(texto.contains("Subarea Sintetica Neta"));
+    // Negativo: arquivar a fazenda 20 não dá acesso à fazenda 22, que continua negada.
+    let negado = requisitar(&app, Some(&cookie), "GET", "/empresa/10/fazenda/22/arvore").await;
+    assert_eq!(negado.status(), StatusCode::NOT_FOUND);
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Fazenda ativa continua escondendo sub-área arquivada, e a descendente dela também (a recursão para no pai).
+#[tokio::test]
+async fn arvore_de_fazenda_ativa_esconde_sub_area_arquivada_e_descendentes() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+    sqlx::raw_sql(
+        "UPDATE app.sub_area SET arquivada_em = now(), arquivada_por_id = 30, arquivamento = gen_random_uuid()
+            WHERE id = 101;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, corpo) =
+        json_da(requisitar(&app, Some(&cookie), "GET", "/empresa/10/fazenda/20/arvore").await)
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    let texto = serde_json::to_string(&corpo).unwrap();
+    assert!(
+        texto.contains("Subarea Sintetica Raiz"),
+        "raiz ativa continua"
+    );
+    assert!(
+        !texto.contains("Subarea Sintetica Filha"),
+        "sub-área arquivada some numa fazenda ativa"
+    );
+    assert!(
+        !texto.contains("Subarea Sintetica Neta"),
+        "descendente de arquivada também some"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
 #[tokio::test]
 async fn catalogo_minimo_filtra_atributos_por_perfil_e_categoria() {
     let (pool, base, nome) = common::banco_catalogo_isolado().await;

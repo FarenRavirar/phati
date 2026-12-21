@@ -120,6 +120,8 @@ pub(crate) fn ids_validos(empresa: &str, fazenda: &str) -> Option<(i64, i64)> {
 }
 
 type LinhaFazenda = (i64, i64, String, Option<f64>, Option<String>);
+// Linha de `fazenda_autorizada`: a de `LinhaFazenda` mais o arquivamento (true se arquivada).
+type LinhaFazendaAutorizada = (i64, i64, String, Option<f64>, Option<String>, bool);
 type LinhaAtributoCatalogo = (i64, String, bool, bool, Option<String>, Option<i64>);
 
 struct FazendaBasica {
@@ -128,6 +130,8 @@ struct FazendaBasica {
     nome: String,
     area_ha: Option<f64>,
     municipio: Option<String>,
+    // Fazenda arquivada: a árvore mostra as sub-áreas arquivadas também (Django fazenda.py:205-207, R11).
+    arquivada: bool,
 }
 
 async fn fazenda_autorizada(
@@ -140,23 +144,24 @@ async fn fazenda_autorizada(
     if !permitido {
         return Ok(None);
     }
-    let linha: Option<LinhaFazenda> = sqlx::query_as(
-        "SELECT id, empresa_id, nome, area_ha, municipio FROM app.fazenda
+    let linha: Option<LinhaFazendaAutorizada> = sqlx::query_as(
+        "SELECT id, empresa_id, nome, area_ha, municipio, arquivada_em IS NOT NULL FROM app.fazenda
          WHERE id = $1 AND empresa_id = $2",
     )
     .bind(fazenda_id)
     .bind(empresa_id)
     .fetch_optional(&mut **tx)
     .await?;
-    Ok(
-        linha.map(|(id, empresa_id, nome, area_ha, municipio)| FazendaBasica {
+    Ok(linha.map(
+        |(id, empresa_id, nome, area_ha, municipio, arquivada)| FazendaBasica {
             id,
             empresa_id,
             nome,
             area_ha,
             municipio,
-        }),
-    )
+            arquivada,
+        },
+    ))
 }
 
 pub(crate) async fn fazenda_tem_acesso(
@@ -361,28 +366,28 @@ async fn arvore_impl(
         return Ok(nao_encontrado());
     };
     let mut tx = abrir_transacao(estado, pessoa).await?;
-    if fazenda_autorizada(&mut tx, pessoa, empresa_id, fazenda_id)
-        .await?
-        .is_none()
-    {
+    let Some(fazenda) = fazenda_autorizada(&mut tx, pessoa, empresa_id, fazenda_id).await? else {
         return Ok(nao_encontrado());
-    }
+    };
+    // Sub-áreas arquivadas só aparecem quando a própria fazenda está arquivada (Django `arquivadas=None if arquivada else False`).
+    let mostrar_arquivadas = fazenda.arquivada;
     let linhas: Vec<(i64, Option<i64>, String, i32)> = sqlx::query_as(
         "WITH RECURSIVE arvore AS (
              SELECT id, pai_id, nome, 1 AS nivel
              FROM app.sub_area
-             WHERE empresa_id = $1 AND fazenda_id = $2 AND pai_id IS NULL AND arquivada_em IS NULL
+             WHERE empresa_id = $1 AND fazenda_id = $2 AND pai_id IS NULL AND ($3 OR arquivada_em IS NULL)
              UNION ALL
              SELECT s.id, s.pai_id, s.nome, a.nivel + 1
              FROM app.sub_area s
              JOIN arvore a ON s.pai_id = a.id AND s.empresa_id = $1 AND s.fazenda_id = $2
-             WHERE a.nivel < 3 AND s.arquivada_em IS NULL
+             WHERE a.nivel < 3 AND ($3 OR s.arquivada_em IS NULL)
          )
          SELECT id, pai_id, nome, nivel FROM arvore
          ORDER BY nivel, app.normalizar_texto(nome), id",
     )
     .bind(empresa_id)
     .bind(fazenda_id)
+    .bind(mostrar_arquivadas)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;

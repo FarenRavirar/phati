@@ -89,6 +89,10 @@ pub enum ErroBanco {
     #[error("importação sem contexto de plataforma assinado; nada gravado")]
     ImportacaoContextoAusente,
     #[error(
+        "origem diferente da já importada neste destino, ou destino com importação sem identidade gravada; nada gravado"
+    )]
+    OrigemDiferente,
+    #[error(
         "destino não vazio: há pessoa ou empresa sem origem importada (semente ou dado de teste); esvazie o banco Rust de teste antes de importar; nada gravado"
     )]
     DestinoNaoVazio,

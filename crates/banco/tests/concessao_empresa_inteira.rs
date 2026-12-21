@@ -220,15 +220,46 @@ async fn sub_area_exige_fazenda_na_concessao() {
         .unwrap();
 }
 
+// Prova da FK própria da empresa (0003): existe no catálogo com a definição esperada. Sem fazenda, a FK composta
+// (empresa_id, cargo_id) de 0001 também recusa empresa inexistente; por isso a existência é medida no catálogo, não
+// pelo erro do INSERT.
 #[tokio::test]
-async fn concessao_exige_empresa_existente() {
+async fn concessao_empresa_fk_existe_no_catalogo() {
+    let pool = common::banco().await;
+    let (quantidade, definicao): (i64, Option<String>) = sqlx::query_as(
+        "SELECT count(*), max(pg_get_constraintdef(oid)) FROM pg_constraint
+          WHERE conrelid = 'app.concessao'::regclass AND conname = 'concessao_empresa_fk' AND contype = 'f'
+            AND confrelid = 'app.empresa'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        quantidade, 1,
+        "concessao_empresa_fk precisa existir como FK para app.empresa"
+    );
+    assert_eq!(
+        definicao.as_deref(),
+        Some("FOREIGN KEY (empresa_id) REFERENCES app.empresa(id)"),
+        "definição de concessao_empresa_fk diferente da migration 0003"
+    );
+}
+
+// Comportamento: empresa inexistente com fazenda nula é recusada com 23503 pela FK composta de 0001, que é a
+// constraint que dispara aqui (o nome do erro prova qual FK recusou).
+#[tokio::test]
+async fn concessao_empresa_inexistente_cai_na_fk_composta() {
     let pool = common::banco().await;
     common::inserir_catalogo(&pool).await;
     let pessoa = nova_pessoa(&pool).await;
-    // Infeliz: empresa inexistente com fazenda nula recusada pela FK própria da empresa (23503).
     let recusada = sqlx::query("INSERT INTO app.concessao (pessoa_id, empresa_id, fazenda_id, cargo_id) VALUES ($1, 9999999, NULL, 40)")
         .bind(pessoa)
         .execute(&pool)
         .await;
-    assert_eq!(codigo_de(recusada.unwrap_err()), "23503");
+    let erro = recusada.unwrap_err();
+    let nome = erro
+        .as_database_error()
+        .and_then(|e| e.constraint().map(str::to_owned));
+    assert_eq!(codigo_de(erro), "23503");
+    assert_eq!(nome.as_deref(), Some("concessao_empresa_id_cargo_id_fkey"));
 }

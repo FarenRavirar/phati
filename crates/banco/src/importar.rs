@@ -930,11 +930,27 @@ async fn expressao_linha(
     Ok((format!("json_build_object({})", pares.join(", ")), jsonb))
 }
 
+/// Impressão da origem: sha256 de `system_identifier` (cluster) e nome do banco. `pg_control_system()` é executável
+/// pelo papel de leitura (medido em 2026-12-20 com papel sem privilégio: `has_function_privilege` = t). Só o hash sai.
+async fn identidade_da_origem(origem: &PgPool) -> Result<String, ErroBanco> {
+    Ok(sqlx::query_scalar(
+        "SELECT encode(sha256(convert_to(system_identifier::text || ':' || current_database(), 'UTF8')), 'hex')
+         FROM pg_control_system()",
+    )
+    .fetch_one(origem)
+    .await?)
+}
+
 /// Lê cada tabela de origem em JSON (um objeto por linha), numa transação só de leitura.
 async fn ler_origem(origem: &PgPool) -> Result<HashMap<&'static str, Lida>, ErroBanco> {
     // Transação de leitura: o Postgres recusa qualquer escrita nesta conexão, mesmo se o papel tiver permissão.
     let mut tx = origem
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await?;
+    // RLS desligado: papel sem BYPASSRLS lendo tabela com RLS falha (42501) em vez de importar menos linhas em silêncio.
+    // Exige credencial de origem sem RLS para as tabelas lidas ou com BYPASSRLS (ver ajuda de `banco importar`).
+    sqlx::query("SET LOCAL row_security = off")
+        .execute(&mut *tx)
         .await?;
     let nomes: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables
@@ -942,55 +958,87 @@ async fn ler_origem(origem: &PgPool) -> Result<HashMap<&'static str, Lida>, Erro
     )
     .fetch_all(&mut *tx)
     .await?;
-    // Tabelas ignoradas nem são contadas. Mapeada: total exato. Sem destino: só existência (0/1), que basta para recusar.
-    let mut contagens: Vec<(String, i64)> = Vec::new();
+    // Tabela ignorada nem é olhada. Mapeada: só a presença na lista importa (o total não é usado; a contagem do
+    // relatório vem das linhas lidas). Sem destino: só existência (0/1), que basta para recusar.
+    let mut presentes: Vec<String> = Vec::new();
     for nome in nomes.into_iter().filter(|nome| !ignorada(nome)) {
-        let consulta = if TABELAS.iter().any(|t| t.origem == nome.as_str()) {
-            "SELECT count(*) AS c FROM public.%I"
-        } else {
-            "SELECT (EXISTS (SELECT 1 FROM public.%I LIMIT 1))::int AS c"
-        };
-        let total: i64 = sqlx::query_scalar(
-            "SELECT (xpath('/row/c/text()', query_to_xml(format($1, $2::text), false, true, '')))[1]::text::bigint",
+        if TABELAS.iter().any(|t| t.origem == nome.as_str()) {
+            presentes.push(nome);
+            continue;
+        }
+        let existe: i64 = sqlx::query_scalar(
+            "SELECT (xpath('/row/c/text()', query_to_xml(format('SELECT (EXISTS (SELECT 1 FROM public.%I LIMIT 1))::int AS c', $1::text), false, true, '')))[1]::text::bigint",
         )
-        .bind(consulta)
         .bind(&nome)
         .fetch_one(&mut *tx)
         .await?;
-        contagens.push((nome, total));
-    }
-    let mut por_tabela = HashMap::new();
-    for (nome, total) in &contagens {
-        match TABELAS.iter().find(|t| t.origem == nome.as_str()) {
-            None if *total > 0 => return Err(ErroBanco::TabelaSemDestino(nome.clone())),
-            None => {}
-            Some(tabela) => {
-                let (linha, jsonb) = expressao_linha(&mut tx, tabela.origem).await?;
-                let sql = format!(
-                    "SELECT {linha}::text FROM public.{} AS t ORDER BY {}",
-                    tabela.origem, tabela.ordem
-                );
-                let textos: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
-                    .fetch_all(&mut *tx)
-                    .await?;
-                let linhas = textos
-                    .iter()
-                    .map(|texto| linha_de_texto(tabela.origem, texto))
-                    .collect::<Result<Vec<_>, _>>()?;
-                por_tabela.insert(tabela.origem, Lida { linhas, jsonb });
-            }
+        if existe > 0 {
+            return Err(ErroBanco::TabelaSemDestino(nome));
         }
     }
-    for tabela in TABELAS {
-        if !contagens
+    let mut por_tabela = HashMap::new();
+    for nome in &presentes {
+        let Some(tabela) = TABELAS.iter().find(|t| t.origem == nome.as_str()) else {
+            continue;
+        };
+        let (linha, jsonb) = expressao_linha(&mut tx, tabela.origem).await?;
+        let sql = format!(
+            "SELECT {linha}::text FROM public.{} AS t ORDER BY {}",
+            tabela.origem, tabela.ordem
+        );
+        let textos: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
+            .fetch_all(&mut *tx)
+            .await?;
+        let linhas = textos
             .iter()
-            .any(|(nome, _)| nome.as_str() == tabela.origem)
-        {
+            .map(|texto| linha_de_texto(tabela.origem, texto))
+            .collect::<Result<Vec<_>, _>>()?;
+        por_tabela.insert(tabela.origem, Lida { linhas, jsonb });
+    }
+    for tabela in TABELAS {
+        if !presentes.iter().any(|nome| nome == tabela.origem) {
             return Err(ErroBanco::OrigemIncompleta(tabela.origem.to_owned()));
         }
     }
     tx.rollback().await?;
     Ok(por_tabela)
+}
+
+/// Identidade da origem (migração 0005): a primeira importação grava a impressão; outra origem neste destino recusa
+/// antes de gravar. Destino com importação anterior e sem identidade também recusa (não dá para provar a origem).
+async fn conferir_identidade_origem(
+    tx: &mut Transaction<'_, Postgres>,
+    origem: &PgPool,
+) -> Result<(), ErroBanco> {
+    let identidade = identidade_da_origem(origem).await?;
+    let gravada: Option<String> =
+        sqlx::query_scalar("SELECT identidade FROM app.importacao_identidade_origem WHERE id = 1")
+            .fetch_optional(&mut **tx)
+            .await?;
+    if gravada.is_none() {
+        let com_mapa: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM app.importacao_origem)")
+                .fetch_one(&mut **tx)
+                .await?;
+        if com_mapa {
+            return Err(ErroBanco::OrigemDiferente);
+        }
+        // ON CONFLICT: uma gravação concorrente vence; a releitura abaixo compara com o que ficou.
+        sqlx::query(
+            "INSERT INTO app.importacao_identidade_origem (id, identidade) VALUES (1, $1) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(&identidade)
+        .execute(&mut **tx)
+        .await?;
+    }
+    let gravada: String =
+        sqlx::query_scalar("SELECT identidade FROM app.importacao_identidade_origem WHERE id = 1")
+            .fetch_one(&mut **tx)
+            .await?;
+    if gravada != identidade {
+        return Err(ErroBanco::OrigemDiferente);
+    }
+    Ok(())
 }
 
 /// Importa o Django para o Rust. Recusa sem contexto de plataforma e sem gravar nada em qualquer falha.
@@ -1036,6 +1084,7 @@ pub async fn importar_com_plataforma(
     if !de_plataforma {
         return Err(ErroBanco::ImportacaoContextoAusente);
     }
+    conferir_identidade_origem(&mut tx, origem).await?;
     // Destino com linha que não veio da importação (ex.: semente da homologação) recusa antes de gravar.
     // Reexecução do mesmo Django passa: as linhas já têm origem em `importacao_origem`.
     let (pessoas_sem_origem, empresas_sem_origem): (i64, i64) = sqlx::query_as(
@@ -1359,6 +1408,9 @@ mod tests {
         assert_eq!(marcadas("catalogo_regra"), vec!["criado_por_id"]);
         assert_eq!(marcadas("catalogo_marca_atributo"), vec!["definida_por_id"]);
         assert_eq!(marcadas("catalogo_esquema_camada"), vec!["criado_por_id"]);
+        // categoria_dado: `arquivada_por_id` é obrigatória. Órfão recusa com ReferenciaSemDestino (nomeia a tabela),
+        // em vez de virar NULL com `arquivada_em` copiado e quebrar o CHECK categoria_dado_arquivamento_coerente (0003).
+        assert!(marcadas("categoria_dado").is_empty());
         // Com FK no Django, a obrigatoriedade continua: `concedida_por_id` não é opcional.
         let concessao = TABELAS.iter().find(|t| t.origem == "concessao").unwrap();
         assert!(pares(concessao.fks).all(|(_, pai)| !pai.ends_with('?')));

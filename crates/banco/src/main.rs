@@ -30,7 +30,11 @@ async fn executar_comando(
             Ok(())
         }
         _ => {
-            eprintln!("uso: banco seed|migrar|importar");
+            // `importar` lê a origem com RLS desligada (`SET LOCAL row_security = off`): a credencial da origem precisa
+            // de BYPASSRLS ou de tabelas sem RLS. Sem isso a leitura falha (42501) e nada é gravado.
+            eprintln!(
+                "uso: banco seed|migrar|importar\n  importar: credencial da origem com BYPASSRLS ou tabelas sem RLS (senão falha 42501, nada gravado)"
+            );
             Ok(())
         }
     }
