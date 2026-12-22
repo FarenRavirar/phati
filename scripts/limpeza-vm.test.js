@@ -176,6 +176,7 @@ test('limpeza: roda container, image e builder prune com until=168h, sem volume,
     assert.deepEqual(linhas(d.log), [
       'container prune -f --filter until=168h',
       'image prune -f --filter until=168h',
+      'images --format {{.Repository}}:{{.Tag}}',
       'builder prune -f --filter until=168h',
       'system df',
     ]);
@@ -349,4 +350,433 @@ test('regressão (agendamento): timer sem OnCalendar, sem Persistent ou fora de 
   assert.equal(agendado(alerta.replace('Persistent=true', 'Persistent=false'), 'hourly'), false, 'sem Persistent');
   assert.equal(agendado(alerta.replace('WantedBy=timers.target', ''), 'hourly'), false, 'sem WantedBy');
   assert.equal(agendado(alerta, '*-*-* 04:30:00'), false, 'calendário trocado');
+});
+
+// Limpeza do target/ do Cargo (infra/vm/phati-limpeza-target.sh). O script roda de verdade sobre um target falso em tmpdir;
+// a idade vem de utimes (atime e mtime), não de espera. Nenhum cargo ou rustc pode estar rodando (o script sai sem fazer nada).
+const TARGET_SH = path.join(VM, 'phati-limpeza-target.sh');
+const HASH = '76bd928acfbe767d';
+
+function rodarTarget(args) {
+  return spawnSync('bash', [unix(TARGET_SH), ...args], { encoding: 'utf8' });
+}
+// Cria um target com CACHEDIR.TAG (o que o script exige) e uma unidade de build com fingerprint e saída.
+function alvoFalso(dir) {
+  const alvo = path.join(dir, 'target');
+  fs.mkdirSync(alvo);
+  fs.writeFileSync(path.join(alvo, 'CACHEDIR.TAG'), 'Signature: 8a477f597d28d172789f06886806bc55\n');
+  return alvo;
+}
+function unidade(alvo, pacote, hash = HASH, perfil = 'debug') {
+  const u = path.join(alvo, perfil, 'build', pacote, hash);
+  fs.mkdirSync(path.join(u, 'fingerprint'), { recursive: true });
+  fs.mkdirSync(path.join(u, 'out'), { recursive: true });
+  fs.writeFileSync(path.join(u, 'fingerprint', 'lib-x'), 'x'.repeat(1000));
+  fs.writeFileSync(path.join(u, 'out', 'libx.rlib'), 'y'.repeat(2000));
+  return u;
+}
+function sessao(alvo, crate, nome = 's-abc123-xyz') {
+  const s = path.join(alvo, 'debug', 'incremental', crate, nome);
+  fs.mkdirSync(s, { recursive: true });
+  fs.writeFileSync(path.join(s, 'dep-graph.bin'), 'z'.repeat(500));
+  return s;
+}
+// Põe atime e mtime de todas as entradas (arquivos, pastas e links) em `dias` atrás; `atimeDias` difere quando é o caso de leitura recente.
+function envelhece(raiz, dias, atimeDias = dias) {
+  const agora = Date.now() / 1000;
+  const m = agora - dias * 86400;
+  const a = agora - atimeDias * 86400;
+  const visita = (p) => {
+    const st = fs.lstatSync(p);
+    if (st.isDirectory()) for (const n of fs.readdirSync(p)) visita(path.join(p, n));
+    if (st.isSymbolicLink()) fs.lutimesSync(p, a, m);
+    else fs.utimesSync(p, a, m);
+  };
+  visita(raiz);
+}
+const existe = (p) => fs.existsSync(p);
+
+test('limpeza do target: apaga unidade sem uso há mais de 4 dias e mantém a recente', () => {
+  const dir = pasta('target-feliz-');
+  try {
+    const alvo = alvoFalso(dir);
+    const velha = unidade(alvo, 'velha');
+    const recente = unidade(alvo, 'recente', '0123456789abcdef');
+    envelhece(velha, 5);
+    envelhece(recente, 1);
+    const r = rodarTarget([alvo]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!existe(velha), 'a unidade de 5 dias tinha que sair');
+    assert.ok(existe(recente), 'a unidade de 1 dia tinha que ficar');
+    assert.match(r.stdout, /apagado .*velha/);
+    assert.match(r.stdout, /resumo: prazo=4d itens=1 falhas=0 liberado=\d+ bytes/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limpeza do target: unidade antiga por mtime mas lida há pouco (atime recente) fica', () => {
+  const dir = pasta('target-lida-');
+  try {
+    const alvo = alvoFalso(dir);
+    const lida = unidade(alvo, 'lida');
+    envelhece(lida, 10, 1);
+    const r = rodarTarget([alvo]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(existe(lida), 'uso é o maior entre atime e mtime: atime de 1 dia mantém');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limpeza do target: sessão incremental velha sai e a recente fica', () => {
+  const dir = pasta('target-incr-');
+  try {
+    const alvo = alvoFalso(dir);
+    const velha = sessao(alvo, 'banco-abc', 's-velha-xyz');
+    const nova = sessao(alvo, 'banco-abc', 's-nova-xyz');
+    envelhece(velha, 6);
+    envelhece(nova, 2);
+    const r = rodarTarget([alvo]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!existe(velha));
+    assert.ok(existe(nova));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limpeza do target: pasta que não tem fingerprint/ não é unidade e fica intocada', () => {
+  const dir = pasta('target-semfp-');
+  try {
+    const alvo = alvoFalso(dir);
+    const solta = path.join(alvo, 'debug', 'build', 'solta', HASH);
+    fs.mkdirSync(path.join(solta, 'out'), { recursive: true });
+    fs.writeFileSync(path.join(solta, 'out', 'a'), 'a');
+    envelhece(solta, 9);
+    const r = rodarTarget([alvo]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(existe(solta), 'sem fingerprint/ não é unidade do cargo');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limpeza do target: --dry-run relata e não apaga nada', () => {
+  const dir = pasta('target-dry-');
+  try {
+    const alvo = alvoFalso(dir);
+    const velha = unidade(alvo, 'velha');
+    envelhece(velha, 5);
+    const r = rodarTarget(['--dry-run', alvo]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /\[dry-run\] apagaria .*velha/);
+    assert.match(r.stdout, /estimado \(dry-run\)=\d+ bytes/);
+    assert.ok(existe(velha), 'dry-run não pode apagar');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limpeza do target: symlink dentro da unidade velha não leva o alvo para fora', () => {
+  const dir = pasta('target-link-');
+  const fora = pasta('target-fora-');
+  try {
+    const alvo = alvoFalso(dir);
+    fs.writeFileSync(path.join(fora, 'guardado.txt'), 'não é do target');
+    const velha = unidade(alvo, 'comlink');
+    fs.symlinkSync(fora, path.join(velha, 'out', 'para-fora'));
+    envelhece(velha, 5);
+    const r = rodarTarget([alvo]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!existe(velha), 'a unidade sai');
+    assert.equal(fs.readFileSync(path.join(fora, 'guardado.txt'), 'utf8'), 'não é do target', 'o alvo do link tem que ficar intacto');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(fora, { recursive: true, force: true });
+  }
+});
+
+test('recusa: argumento vazio, diretório inexistente, sem CACHEDIR.TAG, symlink e arquivo sai 2 sem apagar', () => {
+  const dir = pasta('target-recusa-');
+  try {
+    const alvo = alvoFalso(dir);
+    const velha = unidade(alvo, 'velha');
+    envelhece(velha, 5);
+    assert.equal(rodarTarget([]).status, 2);
+    assert.equal(rodarTarget([path.join(dir, 'nao-existe')]).status, 2);
+    const semTag = path.join(dir, 'sem-tag');
+    fs.mkdirSync(semTag);
+    assert.match(rodarTarget([semTag]).stderr, /sem CACHEDIR\.TAG/);
+    const link = path.join(dir, 'link-para-target');
+    fs.symlinkSync(alvo, link);
+    assert.match(rodarTarget([link]).stderr, /é symlink/);
+    const arquivo = path.join(dir, 'arquivo');
+    fs.writeFileSync(arquivo, 'x');
+    assert.equal(rodarTarget([arquivo]).status, 2);
+    assert.ok(existe(velha), 'nenhuma recusa pode apagar');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('falha: unidade que não pode ser apagada (pasta-pai sem escrita) é relatada, sai 1 e não é escondida', () => {
+  const dir = pasta('target-erro-');
+  const pai = () => path.join(dir, 'target', 'debug', 'build', 'travada');
+  try {
+    const alvo = alvoFalso(dir);
+    const velha = unidade(alvo, 'travada');
+    envelhece(velha, 5);
+    fs.chmodSync(pai(), 0o555);
+    const r = rodarTarget([alvo]);
+    assert.equal(r.status, 1, 'erro ao apagar tem que sair 1');
+    assert.match(r.stderr, /ERRO ao apagar .*travada/);
+    assert.match(r.stdout, /resumo: .* falhas=1 /);
+  } finally {
+    fs.chmodSync(pai(), 0o755);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('cargo ativo: o script sai sem apagar nada (processo real chamado cargo: script que espera stdin)', async () => {
+  const dir = pasta('target-ativo-');
+  const falso = path.join(dir, 'cargo');
+  // Script de shell com nome cargo: o processo fica com esse nome (pgrep -x cargo) e só sai quando o stdin fecha.
+  fs.writeFileSync(falso, '#!/bin/sh\nread x\n', { mode: 0o755 });
+  const { spawn } = require('node:child_process');
+  const processo = spawn(falso, [], { stdio: 'pipe' });
+  try {
+    await new Promise((ok) => setTimeout(ok, 200));
+    const alvo = alvoFalso(dir);
+    const velha = unidade(alvo, 'velha');
+    envelhece(velha, 5);
+    const r = rodarTarget([alvo]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /cargo ou rustc ativo: nada feito/);
+    assert.ok(existe(velha), 'com cargo rodando nada pode sair');
+  } finally {
+    // Espera o processo sair de fato: sem isso o pgrep de um teste seguinte ainda acha o "cargo" zumbi (corrida medida).
+    if (processo.exitCode === null && processo.signalCode === null) {
+      const saiu = new Promise((ok) => processo.once('exit', ok));
+      processo.kill();
+      await saiu;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Imagens tagueadas de teste: o dublê de docker responde `images` com a lista, `image inspect` com a data de criação e
+// recusa `rmi` das refs em uso (como o Docker faz). Anota cada chamada em $DOCKER_LOG.
+function dockerImagensDublê(dir) {
+  const log = path.join(dir, 'docker.log');
+  const bin = dublê(
+    dir,
+    'docker-imagens',
+    [
+      'echo "$*" >> "$DOCKER_LOG"',
+      'case "$1" in',
+      '  images) printf "%s\\n" $DOCKER_LISTA ;;',
+      '  image) for r in $DOCKER_CRIADAS; do case "$r" in "$5"=*) echo "${r#*=}" ;; esac; done ;;',
+      '  rmi) for u in $DOCKER_EM_USO; do [[ "$2" == "$u" ]] && { echo "conflict: in use" >&2; exit 1; }; done ;;',
+      'esac',
+      'exit 0',
+    ].join('\n'),
+  );
+  return { bin, log };
+}
+
+test('limpeza: imagem de teste com mais de 168 h e sem uso sai; recente, em uso e fora do padrão ficam; sem rmi -f', () => {
+  const dir = pasta('imagens-teste-');
+  try {
+    const velha = new Date(Date.now() - 200 * 3600e3).toISOString();
+    const nova = new Date(Date.now() - 2 * 3600e3).toISOString();
+    const { bin, log } = dockerImagensDublê(dir);
+    const r = spawnSync('bash', [unix(LIMPEZA)], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        DOCKER: bin,
+        DOCKER_LOG: log,
+        DOCKER_LISTA: 'phati-t1-teste-app:latest phati-t2-teste-app:latest phati-t3-teste-app:latest phati-app_azul:latest phati017-x:latest',
+        DOCKER_CRIADAS: `phati-t1-teste-app:latest=${velha} phati-t2-teste-app:latest=${nova} phati-t3-teste-app:latest=${velha} phati-app_azul:latest=${velha} phati017-x:latest=${velha}`,
+        DOCKER_EM_USO: 'phati-t3-teste-app:latest',
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /removida-teste=phati-t1-teste-app:latest/);
+    assert.match(r.stdout, /mantida-recusada-pelo-docker=phati-t3-teste-app:latest/);
+    const chamadas = linhas(log);
+    assert.ok(chamadas.includes('rmi phati-t1-teste-app:latest'));
+    assert.ok(!chamadas.some((c) => c.startsWith('rmi phati-t2')), 'recente não sai');
+    assert.ok(!chamadas.some((c) => c.includes('phati-app_azul')), 'slot fora do padrão não é tocado');
+    assert.ok(!chamadas.some((c) => /^rmi\b.*\s-f\b/.test(c)), 'sem rmi -f');
+    assert.ok(!chamadas.some((c) => c.includes('volume')), 'nunca volume');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limpeza: falha de listagem de imagens de teste para com erro (sem remoção parcial escondida)', () => {
+  const dir = pasta('imagens-falha-');
+  try {
+    const bin = dublê(dir, 'docker-falha', 'if [[ "$1" == images ]]; then exit 1; fi\nexit 0');
+    const r = spawnSync('bash', [unix(LIMPEZA)], { encoding: 'utf8', env: { ...process.env, DOCKER: bin } });
+    assert.notEqual(r.status, 0, 'listagem que falha tem que parar a limpeza');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Pgrep de mentira na frente do PATH: `corpo` decide o rc (o script chama `pgrep -x cargo` e `pgrep -x rustc`).
+function comPgrep(dir, corpo) {
+  dublê(dir, 'pgrep', corpo);
+  return { ...process.env, PATH: `${dir}:${process.env.PATH}` };
+}
+function rodarTargetCom(args, env) {
+  return spawnSync('bash', [unix(TARGET_SH), ...args], { encoding: 'utf8', env });
+}
+
+test('ativo(): pgrep que falha com rc 2 (não é "não achou") para a limpeza com erro e a unidade velha fica', () => {
+  const dir = pasta('target-pgrep-erro-');
+  try {
+    const alvo = alvoFalso(dir);
+    const velha = unidade(alvo, 'velha');
+    envelhece(velha, 5);
+    const r = rodarTargetCom([alvo], comPgrep(dir, 'exit 2'));
+    assert.equal(r.status, 1, 'rc de pgrep 2 tem que sair 1, não passar como livre');
+    assert.match(r.stderr, /erro: pgrep falhou ao procurar cargo \(rc 2\)/);
+    assert.ok(existe(velha), 'com a verificação quebrada nada pode sair');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ativo(): rustc ativo (pgrep acha só rustc, rc 0) faz a limpeza sair sem apagar', () => {
+  const dir = pasta('target-rustc-');
+  try {
+    const alvo = alvoFalso(dir);
+    const velha = unidade(alvo, 'velha');
+    envelhece(velha, 5);
+    const r = rodarTargetCom([alvo], comPgrep(dir, '[ "$2" = rustc ] && exit 0\nexit 1'));
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /cargo ou rustc ativo: nada feito/);
+    assert.ok(existe(velha), 'com rustc rodando nada pode sair');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ativo(): nenhum cargo nem rustc (pgrep rc 1 para todos) deixa a limpeza seguir e apagar a unidade velha', () => {
+  const dir = pasta('target-livre-');
+  try {
+    const alvo = alvoFalso(dir);
+    const velha = unidade(alvo, 'velha');
+    envelhece(velha, 5);
+    const r = rodarTargetCom([alvo], comPgrep(dir, 'exit 1'));
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!existe(velha), 'sem processo rodando a unidade de 5 dias sai');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('barras finais: link/ e link// são symlink e saem 2 sem apagar; alvo real com barra final é limpo', () => {
+  const dir = pasta('target-barra-');
+  try {
+    const alvo = alvoFalso(dir);
+    const velha = unidade(alvo, 'velha');
+    envelhece(velha, 5);
+    const link = path.join(dir, 'link');
+    fs.symlinkSync(alvo, link);
+    for (const sufixo of ['/', '//']) {
+      const r = rodarTarget([link + sufixo]);
+      assert.equal(r.status, 2, `link${sufixo} tem que ser recusado`);
+      assert.match(r.stderr, /é symlink/);
+    }
+    assert.ok(existe(velha), 'a recusa do link não pode apagar');
+    const ok = rodarTarget([alvo + '/']);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.ok(!existe(velha), 'alvo real com barra final é limpo normalmente');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// date de mentira: 'tudo' falha sempre; 'criada' falha só com data de criação `lixo*` (o resto é date de verdade); 'real' é o date de verdade.
+function dateDublê(dir, modo) {
+  return dublê(
+    dir,
+    'date',
+    `if [[ "${modo}" == tudo ]]; then echo "date quebrou" >&2; exit 1; fi\nif [[ "${modo}" == criada && "$2" == lixo* ]]; then echo "date quebrou" >&2; exit 1; fi\nexec /usr/bin/date "$@"`,
+  );
+}
+
+test('limpeza docker: date que falha não remove imagem de teste, avisa, roda o resto e sai 1 (fail-closed)', () => {
+  const dir = pasta('limpeza-date-');
+  try {
+    const d = dockerImagensDublê(dir);
+    dateDublê(dir, 'tudo');
+    const r = rodarLimpeza({
+      ...comPgrep(dir, 'exit 1'),
+      DOCKER: d.bin,
+      DOCKER_LOG: d.log,
+      DOCKER_LISTA: 'phati-t1-teste-app:latest',
+      DOCKER_CRIADAS: `phati-t1-teste-app:latest=${new Date(Date.now() - 300 * 3600e3).toISOString()}`,
+      DOCKER_EM_USO: '',
+    });
+    assert.equal(r.status, 1, 'date falho tem que sair 1');
+    assert.match(r.stderr, /AVISO: date -d falhou; nenhuma imagem de teste removida/);
+    const chamadas = linhas(d.log);
+    assert.ok(!chamadas.some((c) => c.startsWith('rmi')), 'com date falho nenhum rmi');
+    assert.ok(chamadas.includes('builder prune -f --filter until=168h'), 'o resto da limpeza roda');
+    assert.ok(chamadas.includes('system df'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limpeza docker: data de criação ilegível mantém só aquela imagem e avisa; a legível e velha sai', () => {
+  const dir = pasta('limpeza-criada-');
+  try {
+    const d = dockerImagensDublê(dir);
+    dateDublê(dir, 'criada');
+    const velha = new Date(Date.now() - 300 * 3600e3).toISOString();
+    const r = rodarLimpeza({
+      ...comPgrep(dir, 'exit 1'),
+      DOCKER: d.bin,
+      DOCKER_LOG: d.log,
+      DOCKER_LISTA: 'phati-t1-teste-app:latest phati-t2-teste-app:latest',
+      DOCKER_CRIADAS: `phati-t1-teste-app:latest=lixo-sem-data phati-t2-teste-app:latest=${velha}`,
+      DOCKER_EM_USO: '',
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /AVISO: data de criação ilegível em phati-t1-teste-app:latest/);
+    const chamadas = linhas(d.log);
+    assert.ok(!chamadas.some((c) => c.startsWith('rmi phati-t1')), 'data ilegível não pode virar remoção');
+    assert.ok(chamadas.includes('rmi phati-t2-teste-app:latest'), 'a legível e velha continua saindo');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limpeza docker: a recusa do rmi (imagem em uso) aparece no stderr da limpeza, não é descartada', () => {
+  const dir = pasta('limpeza-rmi-');
+  try {
+    const d = dockerImagensDublê(dir);
+    dateDublê(dir, 'real');
+    const velha = new Date(Date.now() - 300 * 3600e3).toISOString();
+    const r = rodarLimpeza({
+      ...comPgrep(dir, 'exit 1'),
+      DOCKER: d.bin,
+      DOCKER_LOG: d.log,
+      DOCKER_LISTA: 'phati-t3-teste-app:latest',
+      DOCKER_CRIADAS: `phati-t3-teste-app:latest=${velha}`,
+      DOCKER_EM_USO: 'phati-t3-teste-app:latest',
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /mantida-recusada-pelo-docker=phati-t3-teste-app:latest/);
+    assert.match(r.stderr, /conflict: in use/, 'o motivo do Docker tem que aparecer');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

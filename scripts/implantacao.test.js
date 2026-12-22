@@ -108,6 +108,8 @@ function criarVm({ comEnv = true, nomeVm = 'vm' } = {}) {
       '  *"run --rm migracao"*) [[ "${DUBLE_MIGRACAO_FALHA:-0}" == 1 ]] && exit 1 ;;',
       '  *"run --rm --no-deps provisionar"*) [[ "${DUBLE_PROVISIONAR_FALHA:-0}" == 1 ]] && exit 1 ;;',
       '  *"run --rm --no-deps estaticos_"*) [[ "${DUBLE_ESTATICOS_FALHA:-0}" == 1 ]] && exit 1 ;;',
+      // Limpeza Docker ao fim do deploy (infra/vm/phati-limpeza-docker.sh): DUBLE_LIMPEZA_FALHA faz o `container prune` falhar.
+      '  *"container prune"*) [[ "${DUBLE_LIMPEZA_FALHA:-0}" == 1 ]] && exit 1 ;;',
       '  *"ps -q app_azul"*) echo app_azul1 ;;',
       '  *"ps -q app_verde"*) echo app_verde1 ;;',
       '  *"ps -q pgb1"*) [[ "${DUBLE_PGB:-0}" == 1 || -e "$PGB_MARCA" ]] && echo pgb11 ;;',
@@ -3701,6 +3703,84 @@ test('pilha Rust: pilha.conf é lida do SHA pedido, não do clone antigo (clone 
     assert.equal(r.status, 0, r.stderr);
     assert.match(v.registro(), /OK/);
     assert.ok(v.lerChamadas().some((l) => l.includes('infra/rust/compose.yaml')), 'compose da pilha Rust ausente');
+  } finally {
+    v.limpar();
+  }
+});
+
+// Limpeza do Docker ao fim do deploy concluído (pedido do mantenedor, 2026-12-22): sucesso chama, falha do deploy não chama,
+// falha da limpeza mantém o rc 0 e sai em destaque, SHA sem o script avisa e segue.
+const LIMPEZA_REAL = path.join(PASTA, '..', 'infra', 'vm', 'phati-limpeza-docker.sh');
+const instalarLimpeza = (v) => {
+  fs.mkdirSync(path.join(v.repo, 'infra', 'vm'), { recursive: true });
+  fs.copyFileSync(LIMPEZA_REAL, path.join(v.repo, 'infra', 'vm', 'phati-limpeza-docker.sh'));
+};
+
+test('limpeza Docker: deploy normal com sucesso chama a limpeza do checkout', () => {
+  const v = criarVm();
+  try {
+    instalarLimpeza(v);
+    const r = v.rodar(IMPLANTAR, [v.promovido]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /implantado=[0-9a-f]{12} ativa=azul/);
+    assert.ok(v.indice('container prune -f --filter until=168h') >= 0, 'a limpeza roda no sucesso');
+    assert.ok(v.indice('builder prune -f --filter until=168h') >= 0, 'a limpeza chega ao builder prune');
+    assert.equal(r.stderr.includes('LIMPEZA DOCKER FALHOU'), false, 'sem aviso de falha');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('limpeza Docker: rollback rápido com sucesso (exit 0 do rollback) também chama a limpeza', () => {
+  const v = criarVm();
+  try {
+    instalarLimpeza(v);
+    assert.equal(v.rodar(IMPLANTAR, [v.promovido]).status, 0);
+    const b = v.promover();
+    assert.equal(v.rodar(IMPLANTAR, [b]).status, 0);
+    v.zerar();
+    const r = v.rodar(IMPLANTAR, [v.promovido]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(v.registro(), / OK origem=verde destino=azul migracao=pulada\n/, 'é o rollback rápido');
+    assert.ok(v.indice('builder prune -f --filter until=168h') >= 0, 'o rollback também limpa');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('limpeza Docker: deploy que falha não chama a limpeza', () => {
+  const v = criarVm();
+  try {
+    instalarLimpeza(v);
+    const r = v.rodar(IMPLANTAR, [v.promovido], { DUBLE_BUILD_FALHA: '1' });
+    assert.notEqual(r.status, 0, 'o build falhou, o deploy falha');
+    assert.equal(v.indice('container prune'), -1, 'sem limpeza após falha do deploy');
+    assert.equal(v.indice('builder prune'), -1, 'sem limpeza após falha do deploy');
+  } finally {
+    v.limpar();
+  }
+});
+
+test('limpeza Docker: falha da limpeza mantém o rc 0 do deploy e sai em destaque no stderr', () => {
+  const v = criarVm();
+  try {
+    instalarLimpeza(v);
+    const r = v.rodar(IMPLANTAR, [v.promovido], { DUBLE_LIMPEZA_FALHA: '1' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /implantado=[0-9a-f]{12}/, 'o deploy segue concluído');
+    assert.match(r.stderr, /AVISO: LIMPEZA DOCKER FALHOU \(rc=1\)/);
+  } finally {
+    v.limpar();
+  }
+});
+
+test('limpeza Docker: SHA sem o script de limpeza segue com rc 0 e avisa que nada foi limpo', () => {
+  const v = criarVm();
+  try {
+    const r = v.rodar(IMPLANTAR, [v.promovido]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /limpeza Docker ausente neste SHA/);
+    assert.equal(v.indice('builder prune'), -1, 'sem script, sem prune');
   } finally {
     v.limpar();
   }

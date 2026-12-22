@@ -490,6 +490,22 @@ trocar() {
   fi
 }
 
+# Limpeza do Docker ao fim de cada deploy concluído (pedido do mantenedor, 2026-12-22). Roda o script do próprio checkout do SHA
+# (sem sudo; a cópia em /usr/local/sbin é a do cron). Não usa flock: já roda sob a trava de `travar`, e um `flock` aninhado no
+# mesmo `.trava` travaria o deploy. Falha da limpeza não muda o rc do deploy: sai em destaque no stderr.
+limpar_docker() {
+  local script="$dir/repo/infra/vm/phati-limpeza-docker.sh" rc=0
+  if [[ ! -f "$script" ]]; then
+    echo "AVISO: limpeza Docker ausente neste SHA ($script); nada foi limpo" >&2
+    return 0
+  fi
+  DOCKER="$docker" bash "$script" || rc=$?
+  if [[ "$rc" != 0 ]]; then
+    echo "AVISO: LIMPEZA DOCKER FALHOU (rc=$rc): o deploy segue concluído; limpe à mão com $script" >&2
+  fi
+  return 0
+}
+
 # Autocura antes de qualquer build ou troca (o rollback também usa o nginx): sem ela, o bind obsoleto segue até uma reinicialização.
 passo=autocura-nginx
 nginx_autocura || erro "nginx de pé não pôde ser recriado com a config do clone"
@@ -506,6 +522,7 @@ if [[ -n "$ativa" && "$(cat "$dir/pilha-$cand.sha" 2>/dev/null || true)" == "$sh
   trap - ERR
   registrar "OK"
   echo "implantado=${sha:0:12} ativa=$cand anterior=$ativa"
+  limpar_docker
   exit 0
 fi
 
@@ -708,3 +725,4 @@ fi
 trap - ERR
 registrar "OK"
 echo "implantado=${sha:0:12} ativa=$cand anterior=${ativa:-nenhuma}"
+limpar_docker
