@@ -181,23 +181,37 @@ async fn tile_de_raster_sem_acesso_e_negado_mesmo_sem_sessao_valida() {
     let app = app_raster(&pool, Some(&raiz)).await;
     // Sessão de pessoa inexistente no catálogo (id 999): a rota não deve ler nada e não deve dar 500.
     let cookie_inexistente = common::sessao_para(&pool, 999).await;
-    let resposta = get(
-        &app,
-        &rota(10, 20, RASTER_OK),
-        Some(&cookie_inexistente),
-        &[],
+    let negado = status_e_corpo(
+        get(
+            &app,
+            &rota(10, 20, RASTER_OK),
+            Some(&cookie_inexistente),
+            &[],
+        )
+        .await,
     )
     .await;
-    assert_ne!(
-        resposta.status(),
-        StatusCode::OK,
+    // Negação igual à do inexistente (404 e mesmo corpo), não só "diferente de 200".
+    let inexistente = referencia_inexistente(&app, Some(&cookie_inexistente)).await;
+    assert_eq!(
+        negado.0,
+        StatusCode::NOT_FOUND,
         "pessoa inexistente não lê tile"
     );
-    assert_ne!(resposta.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        negado, inexistente,
+        "pessoa inexistente = raster inexistente"
+    );
 
     drop(app);
     common::limpar(&base, &nome).await;
     let _ = std::fs::remove_dir_all(&raiz);
+}
+
+/// Zera o pico de memória do processo (VmHWM) para medir só a janela que vem depois. Premissa: cada teste roda no
+/// próprio processo (cargo nextest); com `cargo test` no mesmo processo, o pico seria o de todos os testes.
+fn zerar_pico_de_memoria() {
+    std::fs::write("/proc/self/clear_refs", "5").expect("zerar VmHWM em /proc/self/clear_refs");
 }
 
 /// Memória de pico do processo (VmHWM, Linux), em KiB.
@@ -217,7 +231,7 @@ async fn tile_medido_p95_memoria_e_bytes_dentro_dos_limites_do_contrato() {
     let cookie = common::sessao_para(&pool, 30).await;
     let uri = rota(10, 20, RASTER_OK);
 
-    let memoria_antes = pico_de_memoria_kib();
+    zerar_pico_de_memoria();
     let mut tempos = Vec::with_capacity(REPETICOES);
     for _ in 0..REPETICOES {
         let inicio = Instant::now();
@@ -226,17 +240,16 @@ async fn tile_medido_p95_memoria_e_bytes_dentro_dos_limites_do_contrato() {
         tempos.push(inicio.elapsed());
         assert_eq!(status, StatusCode::OK);
     }
-    let memoria_depois = pico_de_memoria_kib();
+    let pico_kib = pico_de_memoria_kib();
     tempos.sort();
     let p95 = tempos[(REPETICOES * 95).div_ceil(100) - 1];
-    let delta_memoria_kib = memoria_depois.saturating_sub(memoria_antes);
     eprintln!(
-        "medido: tile p95={p95:?} (limite {P95_MAXIMO:?}); delta de pico de memória={delta_memoria_kib} KiB (limite {MEMORIA_MAXIMA_KIB} KiB) em {REPETICOES} requisições"
+        "medido: tile p95={p95:?} (limite {P95_MAXIMO:?}); pico de memória={pico_kib} KiB (limite {MEMORIA_MAXIMA_KIB} KiB) em {REPETICOES} requisições"
     );
     assert!(p95 <= P95_MAXIMO, "p95 do tile acima do limite: {p95:?}");
     assert!(
-        delta_memoria_kib <= MEMORIA_MAXIMA_KIB,
-        "pico de memória cresceu {delta_memoria_kib} KiB"
+        pico_kib <= MEMORIA_MAXIMA_KIB,
+        "pico de memória {pico_kib} KiB acima do limite"
     );
 
     // Bytes lidos da janela do raster (pixels × 8), medidos pela própria função de renderização.
@@ -325,7 +338,7 @@ async fn tile_de_raster_2048_medido_em_dois_zooms() {
     for z in [6_u32, 10] {
         let (x, y) = tile_de(-44.0, -21.0, z);
         let uri = format!("/empresa/10/fazenda/20/raster/{RASTER_GRANDE}/tile/{z}/{x}/{y}");
-        let memoria_antes = pico_de_memoria_kib();
+        zerar_pico_de_memoria();
         let mut tempos = Vec::new();
         for _ in 0..REPETICOES {
             let inicio = Instant::now();
@@ -333,7 +346,7 @@ async fn tile_de_raster_2048_medido_em_dois_zooms() {
             tempos.push(inicio.elapsed());
             assert_eq!(status, StatusCode::OK);
         }
-        let delta = pico_de_memoria_kib().saturating_sub(memoria_antes);
+        let pico_kib = pico_de_memoria_kib();
         tempos.sort();
         let p95 = tempos[(REPETICOES * 95).div_ceil(100) - 1];
         let caminho = raiz.join("grande/mdt.tif");
@@ -343,15 +356,15 @@ async fn tile_de_raster_2048_medido_em_dois_zooms() {
             panic!("tile do centro deve ser desenhado");
         };
         eprintln!(
-            "medido 2048 z={z}: p95={p95:?} memoria_delta_kib={delta} bytes_janela={bytes_lidos}"
+            "medido 2048 z={z}: p95={p95:?} pico_memoria_kib={pico_kib} bytes_janela={bytes_lidos}"
         );
         assert!(
             p95 <= P95_MAXIMO,
             "p95 acima do limite no zoom {z}: {p95:?}"
         );
         assert!(
-            delta <= MEMORIA_MAXIMA_KIB,
-            "memória cresceu {delta} KiB no zoom {z}"
+            pico_kib <= MEMORIA_MAXIMA_KIB,
+            "pico de memória {pico_kib} KiB no zoom {z}"
         );
     }
     drop(app);

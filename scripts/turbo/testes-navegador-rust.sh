@@ -69,6 +69,16 @@ if curl --fail --silent --show-error http://localhost:30001/saude >/dev/null \
   reusar_pilha=1
 fi
 if [[ "$reusar_pilha" -eq 1 ]]; then
+  # Pilha de outra montagem (target do host, em vez do volume nomeado) ou de outra imagem: o app serviria binário
+  # antigo, e os artefatos novos iriam para o volume. Para antes da compilação e não derruba a pilha (o trap só limpa o
+  # que este ciclo subiu).
+  montagem_target="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/workspace/target"}}{{.Type}}:{{.Name}}{{end}}{{end}}' phati020-rust-app-1 2>/dev/null || true)"
+  imagem_app="$(docker inspect -f '{{.Config.Image}}' phati020-rust-app-1 2>/dev/null || true)"
+  if [[ "$montagem_target" != "volume:phati020-rust-target" || "$imagem_app" != "$imagem_rust" ]]; then
+    printf '%s\n' "pilha reusada incompatível: app com target '$montagem_target' e imagem '$imagem_app'; o esperado é volume:phati020-rust-target e $imagem_rust." >&2
+    printf '%s\n' "Recrie a pilha: docker compose -p phati020-rust -f $raiz/infra/rust/compose.dev.yaml down --remove-orphans --volumes, e rode de novo." >&2
+    exit 1
+  fi
   compilar "$construcao"
 else
   compilar "$construcao"

@@ -150,7 +150,8 @@ pub const SQL_FEICAO_PAGINA: &str = "SELECT f.id, f.chave, f.sub_area_id FROM ap
 /// Parâmetros: $1 empresa, $2 fazenda, $3 texto, $4 chave opcional, $5 pessoa, $6 limite, $7 deslocamento.
 /// Restrito/oculto segue `atributo_visivel` (027 R10, D158): sem restrito/oculto vale; administrador de plataforma,
 /// ou concessão administrador/curador que alcança a sub-área, lê sempre; técnico e usuário só com categoria efetiva.
-/// Limite conhecido: concessão local cobre só a própria sub-área, sem descendentes (fecha o ramo, não mostra a mais).
+/// Alcance igual ao de `app.autorizado` e de `catalogo.rs`: concessão de empresa (fazenda nula) vale para todas as
+/// fazendas; concessão local cobre a própria sub-área e as descendentes.
 pub const SQL_ATRIBUTO_PAGINA: &str = "SELECT val.id, val.chave, val.valor, val.sub_area_id, f.id,
            val.origem, val.unidade, val.fonte, val.data_referencia::text, val.metodo
     FROM app.valor_atributo val
@@ -165,8 +166,20 @@ pub const SQL_ATRIBUTO_PAGINA: &str = "SELECT val.id, val.chave, val.valor, val.
            OR app.administrador_de_plataforma($5)
            OR EXISTS (
                SELECT 1 FROM app.vinculos_com_base($5, now()) vc
-               WHERE vc.empresa_id = val.empresa_id AND vc.fazenda_id = val.fazenda_id
-                 AND (vc.sub_area_id IS NULL OR vc.sub_area_id = val.sub_area_id)
+               WHERE vc.empresa_id = val.empresa_id
+                 AND (vc.fazenda_id IS NULL OR vc.fazenda_id = val.fazenda_id)
+                 AND (vc.sub_area_id IS NULL OR vc.sub_area_id = val.sub_area_id OR EXISTS (
+                       WITH RECURSIVE descendentes(id, caminho) AS (
+                           SELECT s.id, ARRAY[s.id]::bigint[] FROM app.sub_area s
+                           WHERE s.empresa_id = val.empresa_id AND s.fazenda_id = val.fazenda_id
+                             AND s.pai_id = vc.sub_area_id
+                           UNION ALL
+                           SELECT s.id, d.caminho || s.id FROM app.sub_area s
+                           JOIN descendentes d ON s.pai_id = d.id
+                           WHERE s.empresa_id = val.empresa_id AND s.fazenda_id = val.fazenda_id
+                             AND NOT s.id = ANY(d.caminho)
+                       )
+                       SELECT 1 FROM descendentes WHERE id = val.sub_area_id))
                  AND (vc.base IN ('administrador', 'curador')
                       OR (val.categoria IS NOT NULL AND val.categoria = ANY(vc.categorias)))))
     ORDER BY CASE WHEN app.normalizar_texto(val.valor) = app.normalizar_texto($3) THEN 0 ELSE 1 END,
@@ -197,8 +210,20 @@ const SQL_ATRIBUTO_TOTAL: &str = "SELECT count(*) FROM app.valor_atributo val
            OR app.administrador_de_plataforma($5)
            OR EXISTS (
                SELECT 1 FROM app.vinculos_com_base($5, now()) vc
-               WHERE vc.empresa_id = val.empresa_id AND vc.fazenda_id = val.fazenda_id
-                 AND (vc.sub_area_id IS NULL OR vc.sub_area_id = val.sub_area_id)
+               WHERE vc.empresa_id = val.empresa_id
+                 AND (vc.fazenda_id IS NULL OR vc.fazenda_id = val.fazenda_id)
+                 AND (vc.sub_area_id IS NULL OR vc.sub_area_id = val.sub_area_id OR EXISTS (
+                       WITH RECURSIVE descendentes(id, caminho) AS (
+                           SELECT s.id, ARRAY[s.id]::bigint[] FROM app.sub_area s
+                           WHERE s.empresa_id = val.empresa_id AND s.fazenda_id = val.fazenda_id
+                             AND s.pai_id = vc.sub_area_id
+                           UNION ALL
+                           SELECT s.id, d.caminho || s.id FROM app.sub_area s
+                           JOIN descendentes d ON s.pai_id = d.id
+                           WHERE s.empresa_id = val.empresa_id AND s.fazenda_id = val.fazenda_id
+                             AND NOT s.id = ANY(d.caminho)
+                       )
+                       SELECT 1 FROM descendentes WHERE id = val.sub_area_id))
                  AND (vc.base IN ('administrador', 'curador')
                       OR (val.categoria IS NOT NULL AND val.categoria = ANY(vc.categorias)))))";
 

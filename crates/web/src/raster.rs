@@ -177,6 +177,10 @@ struct ChaveTile {
 
 // ETag pela chave (versão+escopo+posição) e pelo conteúdo, calculado só depois da autorização. Cache privado:
 // o navegador revalida (`no-cache`) e o `Vary: Cookie` impede cache compartilhado.
+// shortcut: o 304 exige renderizar o tile antes (leitura GDAL), porque o ETag leva o hash do PNG. Só dá para
+// comparar `If-None-Match` com a chave (sem ler o arquivo) se todo troca do arquivo incrementar `versao`; hoje
+// não há essa garantia: nenhum caminho de escrita em `app.raster_fonte` no código e nenhum trigger nas migrações
+// 0006/0007. Upgrade: garantir o incremento de `versao` na troca do arquivo e, então, ETag só pela `ChaveTile`.
 fn resposta_png(png: Vec<u8>, chave: &ChaveTile, headers: &HeaderMap) -> Response {
     let mut hasher = DefaultHasher::new();
     chave.hash(&mut hasher);

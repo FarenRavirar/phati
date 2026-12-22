@@ -2114,7 +2114,7 @@ test('afetados rust execução: crate sem alvo de lib (só bin) roda nextest e n
 const SCRIPT_NOVEGADOR_RUST = path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador-rust.sh');
 const SCRIPT_NOVEGADOR = path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador.sh');
 
-function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false, falhaCompilacao = false } = {}) {
+function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false, falhaCompilacao = false, montagemHost = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rust-nav-'));
   const bin = path.join(tmp, 'bin');
   fs.mkdirSync(bin);
@@ -2129,7 +2129,8 @@ function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false,
   escrever('curl', `if [ -f "$FAKE_SAUDE_OK" ]; then exit 0; fi; printf 'curl %s\\n' "$*" >>"$FAKE_LOG"; exit 1`);
   escrever('docker', [
     'printf \'docker %s\\n\' "$*" >>"$FAKE_LOG"',
-    'if [ "$1" = inspect ]; then printf \'true\\n\'; exit 0; fi',
+    // Pilha reusada: o app mostra a montagem do target e a imagem (o runner confere antes de compilar).
+    `if [ "$1" = inspect ]; then case "$*" in *Mounts*) printf '${montagemHost ? 'bind:/home/ubuntu/phati-dev/target' : 'volume:phati020-rust-target'}\\n';; *Config.Image*) printf '%s\\n' "$FAKE_IMAGEM";; *) printf 'true\\n';; esac; exit 0; fi`,
     `if [ "$1" = run ]; then ${falhaCompilacao ? 'exit 101' : 'exit 0'}; fi`,
     `if [[ " $* " == *" up -d "* ]]; then ${falhaUp ? 'exit 1' : 'touch "$FAKE_SAUDE_OK"'}; fi`,
     'exit 0',
@@ -2142,6 +2143,7 @@ function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false,
       PATH: `${bin}:${process.env.PATH}`,
       FAKE_LOG: log,
       FAKE_SAUDE_OK: saudeOk,
+      FAKE_IMAGEM: 'rust:1.100-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f',
       TMPDIR: tmp,
       PHATI_RUST_MANTER_PILHA: manter ? '1' : '0',
     },
@@ -2220,6 +2222,22 @@ test('runner Rust de navegador: reuso não sobe nem derruba a pilha, mas reconst
     assert.ok(!linhas.some((l) => l.includes(' down ')), linhas.join(' | '));
     assert.ok(linhas.some((l) => l.includes(' restart app')), linhas.join(' | '));
     assert.ok(!linhas.some((l) => l.includes('exec ') && l.includes('seed')), linhas.join(' | '));
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Rust de navegador: pilha reusada com target do host (transição host → volume) para antes da compilação e não derruba a pilha', () => {
+  const ambiente = ambienteNavegadorRust({ reusa: true, montagemHost: true });
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa-ui.spec.js'], ambiente);
+    assert.notEqual(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    assert.match(r.stderr, /pilha reusada incompatível/);
+    assert.match(r.stderr, /docker compose -p phati020-rust .* down --remove-orphans --volumes/);
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(!linhas.some((l) => l.startsWith('docker run ')), `compilou com pilha incompatível: ${linhas.join(' | ')}`);
+    assert.ok(!linhas.some((l) => l.includes(' down ')), `derrubou a pilha reusada: ${linhas.join(' | ')}`);
+    assert.ok(!linhas.some((l) => l.startsWith('npx ')), 'rodou navegador com pilha incompatível');
   } finally {
     fs.rmSync(ambiente.tmp, { recursive: true, force: true });
   }

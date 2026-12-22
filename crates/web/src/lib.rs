@@ -105,6 +105,20 @@ pub fn marcar_resposta_mapa(mut resposta: Response) -> Response {
     resposta
 }
 
+/// Resposta com dado de uma pessoa (busca, coordenada, catálogo): o navegador revalida (`no-cache`) e o
+/// `Vary: Cookie` impede que cache compartilhado sirva a resposta a outra pessoa. Padrão único de catálogo,
+/// busca e tile; não repetir os dois cabeçalhos à mão.
+pub fn marcar_resposta_privada(mut resposta: Response) -> Response {
+    resposta.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    resposta
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("Cookie"));
+    resposta
+}
+
 pub fn cabecalhos_csp(
     rota_mapa: bool,
     nonce: &str,

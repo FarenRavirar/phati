@@ -177,7 +177,8 @@ pub fn validar_metadado(m: &MetadadoRaster) -> Result<(), ErroRaster> {
     if m.bandas < 1 {
         return Err(ErroRaster::MetadadoIncompleto("bandas"));
     }
-    if m.nodata.is_none() {
+    // Nodata precisa ser um número finito: NaN ou infinito não é sentinela de catálogo (R25).
+    if m.nodata.is_none_or(|n| !n.is_finite()) {
         return Err(ErroRaster::MetadadoIncompleto("nodata"));
     }
     if m.fonte.trim().is_empty() {
@@ -260,7 +261,8 @@ pub fn consultar_celula(
         .read_as::<f64>((coluna as isize, linha as isize), (1, 1), (1, 1), None)
         .map_err(|_| ErroRaster::LeituraFalhou)?;
     let valor = *celula.data().first().ok_or(ErroRaster::LeituraFalhou)?;
-    if valor.is_nan() || valor == nodata {
+    // Não finito (NaN ou ±infinito) não é medição: vira Nodata, como em `faixa_dos_validos` e `pintar_tile`.
+    if !valor.is_finite() || valor == nodata {
         return Ok(ResultadoCelula::Nodata);
     }
     Ok(ResultadoCelula::Valor {

@@ -213,6 +213,59 @@ fn caminho_infeliz_coordenada_nao_finita_nunca_chega_ao_gdal() {
     }
 }
 
+// Célula com +infinito (não é NaN nem o nodata): não é medição, vira Nodata; antes saía como Valor.
+#[test]
+fn caminho_infeliz_celula_infinita_vira_nodata_e_nao_valor() {
+    let raiz = diretorio("infinita");
+    let caminho = raiz.join("mdt.tif");
+    criar_raster(&caminho, false);
+    let driver = DriverManager::get_driver_by_name("GTiff").unwrap();
+    let mut ds = driver
+        .create_with_band_type::<f64, _>(&caminho, 4, 4, 1)
+        .unwrap();
+    ds.set_geo_transform(&[-45.0, 0.5, 0.0, -20.0, 0.0, -0.5])
+        .unwrap();
+    ds.set_spatial_ref(&SpatialRef::from_epsg(4326).unwrap())
+        .unwrap();
+    let mut banda = ds.rasterband(1).unwrap();
+    banda.set_no_data_value(Some(NODATA)).unwrap();
+    // Índice 10 = coluna 2, linha 2: centro em lon -43,75 e lat -21,25.
+    let mut valores = vec![0.0_f64; 16];
+    valores[10] = f64::INFINITY;
+    banda
+        .write((0, 0), (4, 4), &mut Buffer::new((4, 4), valores))
+        .unwrap();
+    drop(ds);
+    assert_eq!(
+        consultar_celula(
+            &caminho,
+            &metadado_completo(),
+            4326,
+            -43.75,
+            -21.25,
+            VIZINHO
+        ),
+        Ok(ResultadoCelula::Nodata)
+    );
+}
+
+#[test]
+fn caminho_infeliz_nodata_nao_finito_no_catalogo_e_metadado_incompleto() {
+    let raiz = diretorio("nodata-nao-finito");
+    let caminho = raiz.join("mdt.tif");
+    criar_raster(&caminho, false);
+    for nodata in [f64::NAN, f64::INFINITY] {
+        let sem_nodata_valido = MetadadoRaster {
+            nodata: Some(nodata),
+            ..metadado_completo()
+        };
+        assert_eq!(
+            consultar_celula(&caminho, &sem_nodata_valido, 4326, -44.25, -21.25, VIZINHO),
+            Err(ErroRaster::MetadadoIncompleto("nodata"))
+        );
+    }
+}
+
 #[test]
 fn caminho_infeliz_arquivo_que_nao_e_raster_e_recusado() {
     let raiz = diretorio("formato");

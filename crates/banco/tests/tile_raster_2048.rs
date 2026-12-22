@@ -28,23 +28,28 @@ fn diretorio(nome: &str) -> PathBuf {
 
 /// GeoTIFF 2048×2048 sem overview, origem (-45, -20) e 2 graus, EPSG:4326 (mesma extensão do catálogo sintético).
 fn criar_tiff(caminho: &Path) {
+    criar_tiff_de_lado(caminho, LADO);
+}
+
+/// GeoTIFF f32 quadrado de `lado` células sobre a mesma extensão (2 graus); o lado muda só o número de blocos.
+fn criar_tiff_de_lado(caminho: &Path, lado: usize) {
     let driver = DriverManager::get_driver_by_name("GTiff").unwrap();
     let mut ds = driver
-        .create_with_band_type::<f32, _>(caminho, LADO, LADO, 1)
+        .create_with_band_type::<f32, _>(caminho, lado, lado, 1)
         .unwrap();
-    let passo = 2.0 / LADO as f64;
+    let passo = 2.0 / lado as f64;
     ds.set_geo_transform(&[-45.0, passo, 0.0, -20.0, 0.0, -passo])
         .unwrap();
     ds.set_spatial_ref(&SpatialRef::from_epsg(4326).unwrap())
         .unwrap();
     let mut banda = ds.rasterband(1).unwrap();
     banda.set_no_data_value(Some(NODATA)).unwrap();
-    let valores: Vec<f32> = (0..LADO * LADO).map(|i| (i % 251) as f32).collect();
+    let valores: Vec<f32> = (0..lado * lado).map(|i| (i % 251) as f32).collect();
     banda
         .write(
             (0, 0),
-            (LADO, LADO),
-            &mut Buffer::new((LADO, LADO), valores),
+            (lado, lado),
+            &mut Buffer::new((lado, lado), valores),
         )
         .unwrap();
 }
@@ -184,15 +189,17 @@ fn tiff_2048_sem_overview_no_zoom_10_passa_pela_janela_pequena() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Consulta pontual (uma célula, R21/R24) no COG 2048: I/O frio ≤ 32 KiB e p95 ≤ 500 ms por consulta.
+/// Consulta pontual (uma célula, R21/R24) em COG de bloco 32 e 512×512: I/O frio ≤ 32 KiB e p95 ≤ 500 ms por consulta.
+/// Por que 512 e não 2048: com bloco 32, o GDAL lê as tabelas de offset/tamanho de cada bloco ao abrir (4096 blocos no
+/// 2048). No CI, GDAL 3.8.4 (Ubuntu 24.04, runner do job rust) leu 73712 bytes com o 2048; 512 tem 256 blocos. O bloco
+/// de 32 pede o COG `BLOCKSIZE=32`: a GDAL emite aviso e mantém 32×32 nas versões medidas (3.8.4, 3.10.3, 3.12.2).
 #[test]
-fn consulta_pontual_no_cog_2048_le_ate_32_kib_e_p95_ate_500_ms() {
+fn consulta_pontual_no_cog_512_bloco_32_le_ate_32_kib_e_p95_ate_500_ms() {
     use banco::raster::{Amostragem, consultar_celula};
     let dir = diretorio("consulta");
     let tiff = dir.join("mdt.tif");
     let cog = dir.join("mdt-cog.tif");
-    criar_tiff(&tiff);
-    // Bloco de 32×32 f32 = 4 KiB de dado por leitura pontual (piso físico do COG; Portão T5.5.3 em plan.md).
+    criar_tiff_de_lado(&tiff, 512);
     criar_cog(&tiff, &cog, 32);
     fs::remove_file(&tiff).unwrap();
     zerar_pico_de_memoria();

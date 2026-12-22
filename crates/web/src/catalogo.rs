@@ -1001,11 +1001,7 @@ fn resposta_camadas(
         header::ETAG,
         HeaderValue::from_str(&etag).map_err(|_| Falha::Servico)?,
     );
-    resposta.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-cache"),
-    );
-    Ok(resposta)
+    Ok(crate::marcar_resposta_privada(resposta))
 }
 
 async fn camadas_impl(

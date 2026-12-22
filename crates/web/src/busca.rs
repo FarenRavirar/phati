@@ -20,7 +20,7 @@ use tower_sessions::Session;
 use crate::{
     EstadoWeb,
     catalogo::{Falha, abrir_transacao, ids_validos, nao_encontrado, sessao_pessoa},
-    pede_json, raster,
+    marcar_resposta_privada, pede_json, raster,
 };
 
 /// Sessão da busca. Cliente que pede JSON recebe 401 (como o tile da T5.5.3); os demais vão ao login.
@@ -120,14 +120,16 @@ fn resposta_pagina(alvo: &str, pedido: &Pedido, pagina: Pagina) -> Response {
             })
         })
         .collect();
-    Json(json!({
-        "alvo": alvo,
-        "pagina": pedido.pagina,
-        "tamanho": pedido.tamanho,
-        "total": total,
-        "itens": itens,
-    }))
-    .into_response()
+    marcar_resposta_privada(
+        Json(json!({
+            "alvo": alvo,
+            "pagina": pedido.pagina,
+            "tamanho": pedido.tamanho,
+            "total": total,
+            "itens": itens,
+        }))
+        .into_response(),
+    )
 }
 
 /// Busca de imóvel: fazendas da empresa visíveis à pessoa (RLS de `fazenda_escopo`).
@@ -316,14 +318,16 @@ fn resposta_coordenada(
     coordenada: &banco::coordenada::Coordenada,
     valor: Value,
 ) -> Response {
-    Json(json!({
-        "estado": estado_busca,
-        "crs": format!("EPSG:{}", coordenada.crs.epsg()),
-        "lon": coordenada.lon,
-        "lat": coordenada.lat,
-        "valor": valor,
-    }))
-    .into_response()
+    marcar_resposta_privada(
+        Json(json!({
+            "estado": estado_busca,
+            "crs": format!("EPSG:{}", coordenada.crs.epsg()),
+            "lon": coordenada.lon,
+            "lat": coordenada.lat,
+            "valor": valor,
+        }))
+        .into_response(),
+    )
 }
 
 /// Leitura pontual do raster autorizado (mesma leitura do tile), com a vaga do limite de leitura GDAL. Erro de

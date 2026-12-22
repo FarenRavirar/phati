@@ -205,6 +205,121 @@ async fn coordenada_de_raster_de_sub_area_irma_nao_vaza() {
     let _ = std::fs::remove_dir_all(&raiz);
 }
 
+/// Feições 95 (sub-área 102, descendente de 101) e 96 (sub-área 105, irmã de 101, sob 100) com atributo restrito,
+/// e as pessoas 39 (curador de empresa inteira, fazenda nula) e 40 (curador só na sub-área 101).
+async fn inserir_descendente_e_irma(pool: &sqlx::PgPool) {
+    sqlx::query(
+        "INSERT INTO app.pessoa (id, cpf, senha_hash) VALUES
+            (39, 'removido:39', 'hash'), (40, 'removido:40', 'hash')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id) VALUES
+            (70, 39, 10, NULL, NULL, 41), (71, 40, 10, 20, 101, 41)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome)
+         VALUES (105, 10, 20, 100, 'Subarea Sintetica Irma')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.feicao (id, empresa_id, fazenda_id, sub_area_id, versao_id, geometria, chave) VALUES
+            (95, 10, 20, 102, 81, ST_GeomFromText('POINT(-47.01 -15.01)',4326), 'feicao-neta'),
+            (96, 10, 20, 105, 81, ST_GeomFromText('POINT(-47.02 -15.02)',4326), 'feicao-irma')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.valor_atributo
+             (id, empresa_id, fazenda_id, sub_area_id, feicao_id, chave, valor, origem, unidade, fonte,
+              data_referencia, metodo, situacao, ressalva, restrito, oculto, categoria) VALUES
+            (209, 10, 20, 102, 95, 'restrito_neta', 'segredo-neta', 'medicao', '%', 'Fonte sintetica',
+             DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', true, false, 'pesquisa'),
+            (210, 10, 20, 105, 96, 'restrito_irma', 'segredo-irma', 'medicao', '%', 'Fonte sintetica',
+             DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', true, false, 'pesquisa')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Cabeçalhos das respostas de busca e de coordenada: dado por pessoa, então `private, no-cache` e `Vary: Cookie`
+/// (mesmo padrão de catálogo, fazenda e tile), para que cache compartilhado não sirva a resposta a outra pessoa.
+#[tokio::test]
+async fn busca_e_coordenada_respondem_privadas_e_variam_por_cookie() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    for uri in [
+        "/empresa/10/busca?texto=Fazenda",
+        "/empresa/10/fazenda/20/busca?alvo=feicao&texto=feicao",
+        "/empresa/10/fazenda/20/coordenada?crs=EPSG%3A4326&lon=-47&lat=-15",
+    ] {
+        let resposta = pedido(&app, uri, Some(&cookie), false).await;
+        assert_eq!(resposta.status(), StatusCode::OK, "{uri}");
+        assert_eq!(
+            resposta.headers()[header::CACHE_CONTROL],
+            "private, no-cache",
+            "{uri}"
+        );
+        assert_eq!(resposta.headers()[header::VARY], "Cookie", "{uri}");
+    }
+
+    drop(app);
+    common::limpar(&base, &nome).await;
+}
+
+#[tokio::test]
+async fn atributo_restrito_de_sub_area_descendente_e_de_empresa_inteira_entra() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    inserir_descendente_e_irma(&pool).await;
+    let app = common::app_catalogo(&pool).await;
+    let busca_segredo = "/empresa/10/fazenda/20/busca?alvo=atributo&texto=segredo";
+
+    // 40 é curadora só da sub-área 101: a descendente 102 (209) entra; a irmã 105 (210) e a ancestral 100
+    // (201 e 202) ficam de fora. Curador lê restrito sem categoria (`atributo_visivel`).
+    let cookie_40 = common::sessao_para(&pool, 40).await;
+    let (status, corpo) = busca(&app, &cookie_40, busca_segredo).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(corpo["total"], 1);
+    assert_eq!(ids(&corpo), vec![209]);
+
+    // 39 tem concessão de empresa inteira (fazenda nula): alcança a fazenda 20 em todas as sub-áreas.
+    let cookie_39 = common::sessao_para(&pool, 39).await;
+    let (status, corpo) = busca(&app, &cookie_39, busca_segredo).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(corpo["total"], 4);
+    assert_eq!(ids(&corpo), vec![201, 202, 209, 210]);
+
+    // Outra empresa: a pessoa 36 tem concessão só na empresa 11; a fazenda 20 da empresa 10 responde 404 igual ao inexistente.
+    let cookie_36 = common::sessao_para(&pool, 36).await;
+    let alheia = texto(pedido(&app, busca_segredo, Some(&cookie_36), false).await).await;
+    let inexistente = texto(
+        pedido(
+            &app,
+            "/empresa/10/fazenda/999/busca?alvo=atributo&texto=segredo",
+            Some(&cookie_36),
+            false,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(alheia.0, StatusCode::NOT_FOUND);
+    assert_eq!(alheia, inexistente);
+
+    drop(app);
+    common::limpar(&base, &nome).await;
+}
+
 #[tokio::test]
 async fn atributo_restrito_e_oculto_so_para_quem_pode_ler() {
     let (pool, base, nome) = common::banco_catalogo_isolado().await;
@@ -212,29 +327,35 @@ async fn atributo_restrito_e_oculto_so_para_quem_pode_ler() {
     // 201 (restrito) e 202 (oculto) têm categoria 'pesquisa' e estão na fazenda 20, sub-área 100.
     let busca_segredo = "/empresa/10/fazenda/20/busca?alvo=atributo&texto=segredo";
 
-    // Usuário sem categoria (33) não vê: nem pelo texto, nem pela chave.
+    // Usuário sem categoria (33) não vê: nem pelo texto, nem pela chave. Status 200 e lista vazia, não só contagem.
     let cookie_33 = common::sessao_para(&pool, 33).await;
-    let (_, sem_categoria) = busca(&app, &cookie_33, busca_segredo).await;
+    let (status, sem_categoria) = busca(&app, &cookie_33, busca_segredo).await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(sem_categoria["total"], 0);
-    let (_, por_chave) = busca(
+    assert_eq!(sem_categoria["itens"], serde_json::json!([]));
+    let (status, por_chave) = busca(
         &app,
         &cookie_33,
         "/empresa/10/fazenda/20/busca?alvo=atributo&chave=restrito",
     )
     .await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(por_chave["total"], 0);
+    assert_eq!(por_chave["itens"], serde_json::json!([]));
 
-    // Quem tem a categoria pesquisa (34, usuário; 32, técnico) vê os dois.
+    // Quem tem a categoria pesquisa (34, usuário; 32, técnico) vê os dois: 201 e 202.
     for pessoa in [32, 34] {
         let cookie = common::sessao_para(&pool, pessoa).await;
         let (_, corpo) = busca(&app, &cookie, busca_segredo).await;
         assert_eq!(corpo["total"], 2, "pessoa {pessoa} tem a categoria");
+        assert_eq!(ids(&corpo), vec![201, 202], "pessoa {pessoa}");
     }
     // Administrador (30) e curador (31) leem sempre (regra de `atributo_visivel`).
     for pessoa in [30, 31] {
         let cookie = common::sessao_para(&pool, pessoa).await;
         let (_, corpo) = busca(&app, &cookie, busca_segredo).await;
         assert_eq!(corpo["total"], 2, "pessoa {pessoa} lê sempre");
+        assert_eq!(ids(&corpo), vec![201, 202], "pessoa {pessoa}");
     }
 
     drop(app);
