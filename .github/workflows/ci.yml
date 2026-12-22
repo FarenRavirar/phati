@@ -441,6 +441,11 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 40
+    # Os passos cargo rodam na imagem de build de produção (infra/rust/Dockerfile, estágio construcao: GDAL 3.10.3, não o
+    # GDAL 3.8.4 do ubuntu-24.04). O wrapper lê a referência da imagem do Dockerfile; passos de host declaram `shell: bash`.
+    defaults:
+      run:
+        shell: bash scripts/ci-rust-imagem.sh {0}
     services:
       postgis:
         image: postgis/postgis:18-3.7
@@ -459,9 +464,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Roda dentro da imagem (root, sem sudo): a imagem rust:trixie não traz os headers do GDAL que o crate gdal exige.
       - name: Dependências de desenvolvimento geoespaciais
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgdal-dev libgeos-dev libproj-dev
+        run: apt-get update && apt-get install -y --no-install-recommends libgdal-dev libgeos-dev libproj-dev pkg-config
       - name: Cliente PostgreSQL (provisionamento de papéis)
+        shell: bash
         run: sudo apt-get install -y --no-install-recommends postgresql-client
       # O rustup instala a toolchain fixada em rust-toolchain.toml (com rustfmt, clippy e rust-analyzer) ao primeiro comando cargo.
       - name: Toolchain Rust (rust-toolchain.toml)
@@ -491,6 +498,7 @@ jobs:
           cache: pip
           cache-dependency-path: servidor/requirements*.txt
       - run: "pip install --only-binary=:all: --require-hashes -r requirements.cobertura.txt"
+        shell: bash
         working-directory: servidor
       - name: Formatação (cargo fmt)
         run: cargo fmt --check
@@ -508,6 +516,7 @@ jobs:
       # Papéis e ALTER ROLE são provisionamento privilegiado (superusuário), separados da migração; o papel dono
       # criado por papeis.sql é NOSUPERUSER/NOCREATEROLE e é quem executa `banco migrar`.
       - name: Papéis do banco (provisionamento privilegiado)
+        shell: bash
         run: |
           senha="$(openssl rand -hex 16)"
           # A URL do PgBouncer descartável (T1.8) usa o papel de login phati_pgb_teste (abaixo); o mascaramento esconde a senha.
@@ -529,6 +538,7 @@ jobs:
       # modelo de infra/rust/pgbouncer.ini (pool_mode=transaction), na frente do service postgis. Só o teste pool_timeout
       # usa; a URL vai ao ambiente por GITHUB_ENV (passo anterior). Falha aqui reprova o job, com o log do contêiner.
       - name: PgBouncer descartável (imagem e modelo de infra/rust)
+        shell: bash
         run: |
           docker build -t phati-pgb-teste servidor/pgbouncer
           docker run --rm --network host -e PGHOST=127.0.0.1 -e PGPORT=5432 -e PGUSER=postgres -e PHATI_BANCO_APP_USUARIO=phati_pgb_teste -v pgb_cfg_teste:/cfg phati-pgb-teste auth
@@ -564,8 +574,10 @@ jobs:
           PHATI_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/phati
         run: cargo llvm-cov nextest --workspace --lcov --output-path lcov-rust.info
       # O piso usa o LCOV que o passo anterior já gerou (PHATI_LCOV_RUST), sem refazer o llvm-cov; confere 90% nas linhas alteradas contra a base.
+      # Roda no host: diff-cover vem do pip do host. Com PHATI_LCOV_RUST o script não chama cargo (o LCOV já existe).
       - name: Piso de cobertura das linhas alteradas (cobertura-rust.sh)
         if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
         env:
           PHATI_BASE: origin/${{ github.base_ref }}
           PHATI_LCOV_RUST: lcov-rust.info
@@ -579,3 +591,8 @@ jobs:
             clippy.json
             lcov-rust.info
           if-no-files-found: ignore
+      # Encerra o contêiner do job (criado no primeiro passo de cargo); roda mesmo com falha de passo anterior.
+      - name: Encerrar o contêiner Rust do job
+        if: ${{ always() }}
+        shell: bash
+        run: bash scripts/ci-rust-imagem.sh --encerrar

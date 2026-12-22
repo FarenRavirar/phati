@@ -368,6 +368,14 @@ test('rust: cobertura-rust.sh e tipos-rust.sh ligam rust além de python, node e
   }
 });
 
+// Shell dos passos cargo (scripts/ci-rust-imagem.sh) e a imagem de produção (infra/rust/Dockerfile): ligam rust e node
+// (ci-rust-imagem.test.js e infra-rust.test.js rodam no node). Sem a regra, o arquivo cairia na falha fechada (tudo roda).
+test('rust: ci-rust-imagem.sh e infra/rust/Dockerfile ligam rust e node, sem os jobs de sempre', () => {
+  for (const arquivo of ['scripts/ci-rust-imagem.sh', 'infra/rust/Dockerfile']) {
+    assert.deepEqual(rustDe([arquivo]), { rust: true, python: false, node: true, docker: false, navegador: false }, arquivo);
+  }
+});
+
 test('rust: misturar documentação com Rust deixa só o job rust', () => {
   assert.deepEqual(rustDe(['README.md', 'crates/dominio/src/lib.rs']), SO_RUST);
 });
