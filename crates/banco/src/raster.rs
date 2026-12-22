@@ -405,6 +405,22 @@ pub fn renderizar_tile(
     let transformacao =
         CoordTransform::new(&mercator, &destino).map_err(|_| ErroRaster::LeituraFalhou)?;
 
+    let gt = ds.geo_transform().map_err(|_| ErroRaster::LeituraFalhou)?;
+    if gt[2] != 0.0 || gt[4] != 0.0 {
+        return Err(ErroRaster::GeoTransformNaoSuportado);
+    }
+    let (largura, altura) = ds.raster_size();
+    // Pré-filtro com os 4 cantos: tile claramente fora não transforma os 65.536 centros.
+    let (mut cantos_x, mut cantos_y) = cantos_do_tile(n, x, y);
+    let mut zs_cantos = vec![0.0; 4];
+    if transformacao
+        .transform_coords(&mut cantos_x, &mut cantos_y, &mut zs_cantos)
+        .is_ok()
+        && fora_com_margem(&pixels_do_tile(&cantos_x, &cantos_y, &gt), largura, altura)
+    {
+        return Ok(ResultadoTile::ForaDaExtensao);
+    }
+
     let total = LADO_TILE * LADO_TILE;
     let (mut xs, mut ys) = centros_do_tile(n, x, y);
     let mut zs = vec![0.0; total];
@@ -412,11 +428,6 @@ pub fn renderizar_tile(
         .transform_coords(&mut xs, &mut ys, &mut zs)
         .map_err(|_| ErroRaster::LeituraFalhou)?;
 
-    let gt = ds.geo_transform().map_err(|_| ErroRaster::LeituraFalhou)?;
-    if gt[2] != 0.0 || gt[4] != 0.0 {
-        return Err(ErroRaster::GeoTransformNaoSuportado);
-    }
-    let (largura, altura) = ds.raster_size();
     let pixels = pixels_do_tile(&xs, &ys, &gt);
     let Some(janela) = janela_do_tile(&pixels, largura, altura) else {
         return Ok(ResultadoTile::ForaDaExtensao);
@@ -490,9 +501,15 @@ fn janela_do_tile(pixels: &[Option<(f64, f64)>], largura: usize, altura: usize) 
     }
     let c0 = c_min.floor().max(0.0) as isize;
     let r0 = r_min.floor().max(0.0) as isize;
-    // Pelo menos uma célula: um centro dentro da extensão garante c0 < largura e r0 < altura.
-    let c1 = (c_max.ceil() as isize).max(c0 + 1).min(largura as isize);
-    let r1 = (r_max.ceil() as isize).max(r0 + 1).min(altura as isize);
+    // Limite exclusivo: a célula que contém o maior centro entra (floor + 1), inclusive quando o centro cai
+    // exatamente na borda de uma célula (valor inteiro). Pelo menos uma célula: um centro dentro da extensão
+    // garante c0 < largura e r0 < altura.
+    let c1 = (c_max.floor() as isize + 1)
+        .max(c0 + 1)
+        .min(largura as isize);
+    let r1 = (r_max.floor() as isize + 1)
+        .max(r0 + 1)
+        .min(altura as isize);
     Some(Janela {
         c0,
         r0,
@@ -517,6 +534,44 @@ fn centros_do_tile(n: u64, x: u32, y: u32) -> (Vec<f64>, Vec<f64>) {
         }
     }
     (xs, ys)
+}
+
+/// Cantos (noroeste, nordeste, sudeste, sudoeste) do tile `z/x/y` em Web Mercator.
+fn cantos_do_tile(n: u64, x: u32, y: u32) -> (Vec<f64>, Vec<f64>) {
+    let lado_mundo = 2.0 * RAIO_WEB_MERCATOR / n as f64;
+    let oeste = -RAIO_WEB_MERCATOR + f64::from(x) * lado_mundo;
+    let norte = RAIO_WEB_MERCATOR - f64::from(y) * lado_mundo;
+    let leste = oeste + lado_mundo;
+    let sul = norte - lado_mundo;
+    (
+        vec![oeste, leste, leste, oeste],
+        vec![norte, norte, sul, sul],
+    )
+}
+
+/// Verdadeiro só quando a caixa dos cantos (em pixels) fica longe do raster pela margem: metade da caixa mais um
+/// pixel, para não recusar tile de borda (a transformação curva as bordas). Canto não finito ou sem coordenada
+/// nunca recusa: a decisão fica para o cálculo completo.
+fn fora_com_margem(cantos: &[Option<(f64, f64)>], largura: usize, altura: usize) -> bool {
+    let Some(pontos) = cantos.iter().copied().collect::<Option<Vec<(f64, f64)>>>() else {
+        return false;
+    };
+    if !pontos.iter().all(|&(c, r)| c.is_finite() && r.is_finite()) {
+        return false;
+    }
+    let (mut c_min, mut c_max, mut r_min, mut r_max) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for &(c, r) in &pontos {
+        c_min = c_min.min(c);
+        c_max = c_max.max(c);
+        r_min = r_min.min(r);
+        r_max = r_max.max(r);
+    }
+    let margem_c = (c_max - c_min) * 0.5 + 1.0;
+    let margem_r = (r_max - r_min) * 0.5 + 1.0;
+    c_max + margem_c < 0.0
+        || c_min - margem_c > largura as f64
+        || r_max + margem_r < 0.0
+        || r_min - margem_r > altura as f64
 }
 
 /// Janela nativa lida da banda: canto superior esquerdo (coluna, linha) e tamanho em pixels.
@@ -553,10 +608,8 @@ fn pintar_tile(
         if c < 0.0 || r < 0.0 || c >= largura as f64 || r >= altura as f64 {
             continue;
         }
-        let bc = ((((c.floor() as isize) - janela.c0) as usize) * LADO_TILE / janela.largura)
-            .min(LADO_TILE - 1);
-        let br = ((((r.floor() as isize) - janela.r0) as usize) * LADO_TILE / janela.altura)
-            .min(LADO_TILE - 1);
+        let bc = indice_no_buffer(c, janela.c0, janela.largura);
+        let br = indice_no_buffer(r, janela.r0, janela.altura);
         let valor = celulas[br * LADO_TILE + bc];
         if !valor.is_finite() || valor == faixa.nodata {
             continue;
@@ -571,6 +624,15 @@ fn pintar_tile(
         rgba[base..base + 4].copy_from_slice(&[cinza, cinza, cinza, 255]);
     }
     rgba
+}
+
+/// Índice (0..LADO_TILE) do pixel do buffer 256x256 que amostra a célula nativa que contém `coord`. O buffer
+/// reamostrado cobre `tamanho_janela` células; o pixel `j` do buffer cobre a faixa `[j, j+1) * tamanho/LADO`, então
+/// a célula `k` vai ao pixel cujo centro cai no centro da célula `k` (não no começo dela).
+fn indice_no_buffer(coord: f64, inicio_janela: isize, tamanho_janela: usize) -> usize {
+    let celula = (coord.floor() as isize - inicio_janela) as f64;
+    let indice = ((celula + 0.5) * LADO_TILE as f64 / tamanho_janela as f64).floor() as usize;
+    indice.min(LADO_TILE - 1)
 }
 
 /// Codifica RGBA 256x256 em PNG pelo driver PNG do GDAL, num arquivo `/vsimem/` que é apagado ao final.
@@ -609,20 +671,111 @@ fn codificar_png(rgba: &[u8]) -> Result<Vec<u8>, ErroRaster> {
     resultado
 }
 
-/// Recusa a leitura de tile que, sem overview, lê mais que `LIMITE_BYTES_TILE` (pixels × 8). Com overview, o GDAL
-/// escolhe o nível pelo buffer 256×256 e a leitura cai para o tamanho do overview.
+/// Recusa a leitura de tile cuja janela passa de `LIMITE_BYTES_TILE` (pixels × 8). Janela pequena passa direto.
+/// Acima do limite, só serve se o nível de overview que o GDAL leria para o buffer 256×256 couber no limite.
+/// Inferência, a confirmar na fonte do GDAL: o nível é o de fator mais próximo da razão janela/buffer.
+/// Pirâmide incompleta (só overview fino, p. ex. fator 2) não libera a leitura: a janela nesse nível conta.
 fn recusar_sem_overview(ds: &gdal::Dataset, janela: Janela) -> Result<(), ErroRaster> {
-    let bytes = (janela.largura * janela.altura * std::mem::size_of::<f64>()) as u64;
-    if bytes <= LIMITE_BYTES_TILE {
+    let limite = LIMITE_BYTES_TILE as f64;
+    let bytes_nativos = (janela.largura * janela.altura * std::mem::size_of::<f64>()) as f64;
+    if bytes_nativos <= limite {
         return Ok(());
     }
     let banda = ds.rasterband(1).map_err(|_| ErroRaster::LeituraFalhou)?;
-    if banda
+    let (largura, _) = ds.raster_size();
+    let desejado = janela.largura.max(janela.altura) as f64 / LADO_TILE as f64;
+    let total = banda
         .overview_count()
-        .map_err(|_| ErroRaster::LeituraFalhou)?
-        > 0
-    {
+        .map_err(|_| ErroRaster::LeituraFalhou)?;
+    let mut fator_escolhido: Option<f64> = None;
+    for indice in 0..total.max(0) as usize {
+        let (ow, _) = banda
+            .overview(indice)
+            .map_err(|_| ErroRaster::LeituraFalhou)?
+            .size();
+        if ow == 0 {
+            continue;
+        }
+        let fator = largura as f64 / ow as f64;
+        let distancia = (fator.ln() - desejado.ln()).abs();
+        let melhor = fator_escolhido.is_none_or(|f| distancia < (f.ln() - desejado.ln()).abs());
+        if melhor {
+            fator_escolhido = Some(fator);
+        }
+    }
+    let Some(fator) = fator_escolhido else {
+        return Err(ErroRaster::SemVisaoGeral);
+    };
+    let bytes_no_nivel = (janela.largura as f64 / fator) * (janela.altura as f64 / fator) * 8.0;
+    if bytes_no_nivel <= limite {
         return Ok(());
     }
     Err(ErroRaster::SemVisaoGeral)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn centro(c: f64, r: f64) -> Option<(f64, f64)> {
+        Some((c, r))
+    }
+
+    // Centro inteiro cai na borda da célula: o limite exclusivo tem de incluir a célula dele (floor + 1).
+    #[test]
+    fn janela_inclui_celula_do_centro_maximo_inteiro_nos_dois_eixos() {
+        let inteiro_c = janela_do_tile(&[centro(0.0, 0.0), centro(3.0, 0.0)], 5, 5).unwrap();
+        assert_eq!((inteiro_c.c0, inteiro_c.largura), (0, 4));
+        let inteiro_r = janela_do_tile(&[centro(0.0, 0.0), centro(0.0, 3.0)], 5, 5).unwrap();
+        assert_eq!((inteiro_r.r0, inteiro_r.altura), (0, 4));
+    }
+
+    #[test]
+    fn janela_preserva_centro_fracionario_nos_dois_eixos() {
+        let frac_c = janela_do_tile(&[centro(0.0, 0.0), centro(2.5, 0.0)], 5, 5).unwrap();
+        assert_eq!(frac_c.largura, 3);
+        let frac_r = janela_do_tile(&[centro(0.0, 0.0), centro(0.0, 2.5)], 5, 5).unwrap();
+        assert_eq!(frac_r.altura, 3);
+    }
+
+    #[test]
+    fn janela_recorta_pelas_dimensoes_do_raster() {
+        let j = janela_do_tile(&[centro(0.0, 0.0), centro(4.0, 0.0)], 5, 5).unwrap();
+        assert_eq!(j.largura, 5);
+        assert!(janela_do_tile(&[centro(-3.0, 0.0), centro(-1.0, 0.0)], 5, 5).is_none());
+    }
+
+    // Célula k do raster (3 células) vai ao pixel do buffer 256 cujo centro cai no centro da célula k.
+    #[test]
+    fn indice_no_buffer_usa_centro_da_celula_nativa() {
+        assert_eq!(indice_no_buffer(0.0, 0, 3), 42);
+        assert_eq!(indice_no_buffer(1.0, 0, 3), 128);
+        assert_eq!(indice_no_buffer(2.9, 0, 3), 213);
+        assert_eq!(indice_no_buffer(12.0, 10, 3), 213);
+        assert_eq!(indice_no_buffer(5.2, 0, LADO_TILE), 5);
+    }
+
+    #[test]
+    fn fora_com_margem_recusa_so_caixa_longe_do_raster() {
+        let longe = [centro(-1000.0, -1000.0); 4];
+        assert!(fora_com_margem(&longe, 10, 10));
+        let sobre = [
+            centro(1.0, 1.0),
+            centro(2.0, 1.0),
+            centro(2.0, 2.0),
+            centro(1.0, 2.0),
+        ];
+        assert!(!fora_com_margem(&sobre, 10, 10));
+        // Encostando na borda (dentro da margem de um pixel) não pode ser recusado.
+        let borda = [centro(10.5, 5.0); 4];
+        assert!(!fora_com_margem(&borda, 10, 10));
+    }
+
+    #[test]
+    fn fora_com_margem_nao_recusa_sem_coordenada_finita() {
+        let ausente = [centro(1.0, 1.0), None, centro(1.0, 1.0), centro(1.0, 1.0)];
+        assert!(!fora_com_margem(&ausente, 10, 10));
+        let nao_numero = [centro(f64::NAN, 1.0); 4];
+        assert!(!fora_com_margem(&nao_numero, 10, 10));
+    }
 }

@@ -8,15 +8,16 @@ use gdal::DriverManager;
 use gdal::raster::Buffer;
 use gdal::spatial_ref::SpatialRef;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+#[path = "support/dir_temp.rs"]
+mod dir_temp;
+use dir_temp::DirTemp;
 
 const NODATA: f64 = -9999.0;
 
-fn diretorio(nome: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("phati020-consulta-{nome}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn diretorio(nome: &str) -> DirTemp {
+    DirTemp::novo(&format!("consulta-{nome}"))
 }
 
 // Origem (-45, -20), célula de 0,5 grau, EPSG:4326. Índice = linha * 4 + coluna.

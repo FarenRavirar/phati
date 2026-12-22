@@ -47,7 +47,7 @@ async fn corpo(resposta: Response) -> (StatusCode, axum::http::HeaderMap, Vec<u8
 #[tokio::test]
 async fn tile_autorizado_devolve_png_com_cache_privado_e_etag() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, 30).await;
     let (x, y) = tile_do_centro();
 
@@ -82,13 +82,12 @@ async fn tile_autorizado_devolve_png_com_cache_privado_e_etag() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn nodata_total_devolve_png_200_e_nao_erro() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, 30).await;
     let (x, y) = tile_do_centro();
 
@@ -99,13 +98,12 @@ async fn nodata_total_devolve_png_200_e_nao_erro() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn fora_da_extensao_inexistente_e_indice_invalido_tem_o_mesmo_404() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, 30).await;
     let (x, y) = tile_do_centro();
 
@@ -131,13 +129,12 @@ async fn fora_da_extensao_inexistente_e_indice_invalido_tem_o_mesmo_404() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn sem_sessao_vai_ao_login_e_json_recebe_401() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let (x, y) = tile_do_centro();
 
     let html = get(&app, &rota(RASTER_OK, 6, x, y), None, &[]).await;
@@ -160,13 +157,12 @@ async fn sem_sessao_vai_ao_login_e_json_recebe_401() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn arquivo_ausente_no_disco_e_erro_interno_distinto_do_404() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, 30).await;
     let (x, y) = tile_do_centro();
 
@@ -177,12 +173,12 @@ async fn arquivo_ausente_no_disco_e_erro_interno_distinto_do_404() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn camadas_dir_nao_configurada_responde_500_sem_caminho() {
-    let (pool, base, nome, raiz) = banco_raster_isolado().await;
+    // `_raiz` (não `_`): a guarda fica viva até o fim do teste e apaga a raiz temporária.
+    let (pool, base, nome, _raiz) = banco_raster_isolado().await;
     let app = app_raster(&pool, None).await;
     let cookie = common::sessao_para(&pool, 30).await;
     let (x, y) = tile_do_centro();
@@ -193,13 +189,12 @@ async fn camadas_dir_nao_configurada_responde_500_sem_caminho() {
     assert_eq!(bytes, b"erro interno");
 
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn raster_de_outra_empresa_pela_url_da_propria_fazenda_e_404() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, 30).await;
     let (x, y) = tile_do_centro();
 
@@ -218,13 +213,12 @@ async fn raster_de_outra_empresa_pela_url_da_propria_fazenda_e_404() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn mudar_a_versao_do_raster_muda_a_chave_do_tile() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, 30).await;
     let (x, y) = tile_do_centro();
 
@@ -253,14 +247,13 @@ async fn mudar_a_versao_do_raster_muda_a_chave_do_tile() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn sem_vaga_de_leitura_responde_503_ocupado_com_retry_after() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
     // Limite 0: o semáforo nasce sem vaga, então a leitura é recusada na hora (sem enfileirar).
-    let app = common::raster::app_raster_com_leituras(&pool, Some(&raiz), 0).await;
+    let app = common::raster::app_raster_com_leituras(&pool, Some(raiz.path()), 0).await;
     let cookie = common::sessao_para(&pool, 30).await;
     let (x, y) = tile_do_centro();
 
@@ -272,14 +265,13 @@ async fn sem_vaga_de_leitura_responde_503_ocupado_com_retry_after() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn vaga_liberada_volta_a_responder_png_depois_da_saturacao() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
     // Limite 1: a vaga volta ao fim de cada leitura, então pedidos seguidos continuam respondendo 200.
-    let app = common::raster::app_raster_com_leituras(&pool, Some(&raiz), 1).await;
+    let app = common::raster::app_raster_com_leituras(&pool, Some(raiz.path()), 1).await;
     let cookie = common::sessao_para(&pool, 30).await;
     let (x, y) = tile_do_centro();
 
@@ -292,14 +284,13 @@ async fn vaga_liberada_volta_a_responder_png_depois_da_saturacao() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn zoom_sem_visao_geral_responde_422_e_zoom_com_janela_pequena_responde_png() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
     common::raster::inserir_raster_sem_overview(&pool, &raiz).await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, 30).await;
 
     // Zoom 6 sobre o GeoTIFF 2048 sem overview: janela de ~32 MB, acima de 1 MiB, então 422.
@@ -334,5 +325,4 @@ async fn zoom_sem_visao_geral_responde_422_e_zoom_com_janela_pequena_responde_pn
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }

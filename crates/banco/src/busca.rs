@@ -150,9 +150,14 @@ pub const SQL_FEICAO_PAGINA: &str = "SELECT f.id, f.chave, f.sub_area_id FROM ap
 /// Parâmetros: $1 empresa, $2 fazenda, $3 texto, $4 chave opcional, $5 pessoa, $6 limite, $7 deslocamento.
 /// Restrito/oculto segue `atributo_visivel` (027 R10, D158): sem restrito/oculto vale; administrador de plataforma,
 /// ou concessão administrador/curador que alcança a sub-área, lê sempre; técnico e usuário só com categoria efetiva.
+/// Vínculos avaliados uma vez por consulta, no instante da consulta (`statement_timestamp`, não o início da
+/// transação), para que concessão temporária que expira depois do BEGIN deixe de valer (regressão em busca_acesso).
 /// Alcance igual ao de `app.autorizado` e de `catalogo.rs`: concessão de empresa (fazenda nula) vale para todas as
 /// fazendas; concessão local cobre a própria sub-área e as descendentes.
-pub const SQL_ATRIBUTO_PAGINA: &str = "SELECT val.id, val.chave, val.valor, val.sub_area_id, f.id,
+pub const SQL_ATRIBUTO_PAGINA: &str = "WITH vinculos AS MATERIALIZED (
+    SELECT * FROM app.vinculos_com_base($5, statement_timestamp())
+)
+SELECT val.id, val.chave, val.valor, val.sub_area_id, f.id,
            val.origem, val.unidade, val.fonte, val.data_referencia::text, val.metodo
     FROM app.valor_atributo val
     JOIN app.feicao f ON f.id = val.feicao_id AND f.empresa_id = val.empresa_id
@@ -165,7 +170,7 @@ pub const SQL_ATRIBUTO_PAGINA: &str = "SELECT val.id, val.chave, val.valor, val.
       AND (NOT (val.restrito OR val.oculto)
            OR app.administrador_de_plataforma($5)
            OR EXISTS (
-               SELECT 1 FROM app.vinculos_com_base($5, now()) vc
+               SELECT 1 FROM vinculos vc
                WHERE vc.empresa_id = val.empresa_id
                  AND (vc.fazenda_id IS NULL OR vc.fazenda_id = val.fazenda_id)
                  AND (vc.sub_area_id IS NULL OR vc.sub_area_id = val.sub_area_id OR EXISTS (
@@ -198,7 +203,10 @@ const SQL_FEICAO_TOTAL: &str = "SELECT count(*) FROM app.feicao f
       AND ($3 = '' OR app.normalizar_texto(f.chave) LIKE
            replace(replace(replace(app.normalizar_texto($3), '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%')";
 
-const SQL_ATRIBUTO_TOTAL: &str = "SELECT count(*) FROM app.valor_atributo val
+const SQL_ATRIBUTO_TOTAL: &str = "WITH vinculos AS MATERIALIZED (
+    SELECT * FROM app.vinculos_com_base($5, statement_timestamp())
+)
+SELECT count(*) FROM app.valor_atributo val
     JOIN app.feicao f ON f.id = val.feicao_id AND f.empresa_id = val.empresa_id
      AND f.fazenda_id = val.fazenda_id
     WHERE val.empresa_id = $1 AND val.fazenda_id = $2 AND val.valor IS NOT NULL
@@ -209,7 +217,7 @@ const SQL_ATRIBUTO_TOTAL: &str = "SELECT count(*) FROM app.valor_atributo val
       AND (NOT (val.restrito OR val.oculto)
            OR app.administrador_de_plataforma($5)
            OR EXISTS (
-               SELECT 1 FROM app.vinculos_com_base($5, now()) vc
+               SELECT 1 FROM vinculos vc
                WHERE vc.empresa_id = val.empresa_id
                  AND (vc.fazenda_id IS NULL OR vc.fazenda_id = val.fazenda_id)
                  AND (vc.sub_area_id IS NULL OR vc.sub_area_id = val.sub_area_id OR EXISTS (

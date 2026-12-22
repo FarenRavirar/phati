@@ -6,17 +6,18 @@ use gdal::DriverManager;
 use gdal::raster::Buffer;
 use gdal::spatial_ref::SpatialRef;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+#[path = "support/dir_temp.rs"]
+mod dir_temp;
+use dir_temp::DirTemp;
 
 const NODATA: f64 = -9999.0;
 const ASSINATURA_PNG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const UM_MIB: u64 = 1024 * 1024;
 
-fn diretorio(nome: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("phati020-tile-{nome}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn diretorio(nome: &str) -> DirTemp {
+    DirTemp::novo(&format!("tile-{nome}"))
 }
 
 // Origem (-45, -20), célula de 0,5 grau, EPSG:4326. Com `todo_nodata`, a banda inteira é nodata.
@@ -68,8 +69,9 @@ fn tile_de(lon: f64, lat: f64, z: u32) -> (u32, u32) {
 }
 
 // Decodifica o PNG pelo GDAL e conta pixels com alfa 0 e alfa 255 (faixa de transparência).
-fn alfas_do_png(png: &[u8], nome: &str) -> (usize, usize) {
-    let caminho = diretorio(nome).join("tile.png");
+// Grava no diretório do próprio teste (dono do guard), que não pode ser apagado aqui.
+fn alfas_do_png(png: &[u8], dir: &Path) -> (usize, usize) {
+    let caminho = dir.join("tile.png");
     fs::write(&caminho, png).unwrap();
     let ds = gdal::Dataset::open(&caminho).unwrap();
     assert_eq!(ds.raster_count(), 4, "PNG deve ter 4 bandas RGBA");
@@ -95,7 +97,7 @@ fn caminho_feliz_gera_png_rgba_com_pixels_do_raster_e_transparencia_fora() {
         panic!("tile que cobre o raster deve ser desenhado");
     };
     assert_eq!(&png[..8], &ASSINATURA_PNG, "assinatura PNG");
-    let (zero, cheio) = alfas_do_png(&png, "feliz");
+    let (zero, cheio) = alfas_do_png(&png, &raiz);
     assert!(cheio > 0, "pixels do raster devem ser opacos");
     assert!(zero > 0, "pixels fora do raster devem ser transparentes");
     assert!(
@@ -116,7 +118,7 @@ fn nodata_total_sai_como_png_transparente_e_nao_como_erro() {
     else {
         panic!("nodata total ainda é tile desenhado");
     };
-    let (_, cheio) = alfas_do_png(&png, "nodata");
+    let (_, cheio) = alfas_do_png(&png, &raiz);
     assert_eq!(cheio, 0, "nodata total não pode ter pixel opaco");
 }
 
@@ -167,4 +169,108 @@ fn caminho_infeliz_srid_divergente_e_metadado_incompleto_nao_desenham() {
         renderizar_tile(&caminho, &sem_nodata, 6, x, y).unwrap_err(),
         ErroRaster::MetadadoIncompleto("nodata")
     );
+}
+
+const RAIO_MERCATOR: f64 = 20_037_508.342_789_244;
+
+// GeoTIFF quadrado em EPSG:3857 cobrindo o mundo inteiro: o tile 0/0/0 cobre o raster todo, sem recorte.
+fn criar_mundo_3857(caminho: &Path, lado: usize, valores: Vec<f64>, overviews: &[i32]) {
+    let driver = DriverManager::get_driver_by_name("GTiff").unwrap();
+    let mut ds = driver
+        .create_with_band_type::<f64, _>(caminho, lado, lado, 1)
+        .unwrap();
+    let passo = 2.0 * RAIO_MERCATOR / lado as f64;
+    ds.set_geo_transform(&[-RAIO_MERCATOR, passo, 0.0, RAIO_MERCATOR, 0.0, -passo])
+        .unwrap();
+    ds.set_spatial_ref(&SpatialRef::from_epsg(3857).unwrap())
+        .unwrap();
+    {
+        let mut banda = ds.rasterband(1).unwrap();
+        banda.set_no_data_value(Some(NODATA)).unwrap();
+        banda
+            .write(
+                (0, 0),
+                (lado, lado),
+                &mut Buffer::new((lado, lado), valores),
+            )
+            .unwrap();
+    }
+    if !overviews.is_empty() {
+        ds.build_overviews("NEAREST", overviews, &[]).unwrap();
+    }
+}
+
+fn metadado_3857() -> MetadadoRaster {
+    MetadadoRaster {
+        srid: 3857,
+        ..metadado()
+    }
+}
+
+// Decodifica o PNG pelo GDAL e devolve os tons de cinza da banda 1 (256×256, linha a linha).
+fn cinza_do_png(png: &[u8], nome: &str) -> Vec<u8> {
+    let dir = diretorio(nome);
+    let caminho = dir.join("tile.png");
+    fs::write(&caminho, png).unwrap();
+    let ds = gdal::Dataset::open(&caminho).unwrap();
+    ds.rasterband(1)
+        .unwrap()
+        .read_as::<u8>((0, 0), (256, 256), (256, 256), None)
+        .unwrap()
+        .data()
+        .to_vec()
+}
+
+// Raster 3×3 com valores 10..90 (linha a linha). Cada célula ocupa uma faixa de tile; o centro dela no
+// tile 256 é o pixel (2k+1)·256/6. Tons esperados: (valor − 10) / 80 × 255, arredondado.
+#[test]
+fn tile_grava_o_tom_de_cada_celula_do_raster_3x3_no_centro_da_sua_faixa() {
+    let raiz = diretorio("mosaico");
+    let caminho = raiz.join("mosaico.tif");
+    let valores: Vec<f64> = (1..=9).map(|i| f64::from(i) * 10.0).collect();
+    criar_mundo_3857(&caminho, 3, valores, &[]);
+
+    let ResultadoTile::Desenhado { png, .. } =
+        renderizar_tile(&caminho, &metadado_3857(), 0, 0, 0).unwrap()
+    else {
+        panic!("tile que cobre o raster deve ser desenhado");
+    };
+    let cinza = cinza_do_png(&png, "mosaico-png");
+    const ESPERADO: [u8; 9] = [0, 32, 64, 96, 128, 159, 191, 223, 255];
+    for linha in 0..3 {
+        for coluna in 0..3 {
+            let pixel_linha = (2 * linha + 1) * 256 / 6;
+            let pixel_coluna = (2 * coluna + 1) * 256 / 6;
+            assert_eq!(
+                cinza[pixel_linha * 256 + pixel_coluna],
+                ESPERADO[linha * 3 + coluna],
+                "tom da célula ({linha},{coluna})"
+            );
+        }
+    }
+}
+
+// Pirâmide incompleta (só fator 2) não libera tile de 2048 px: a janela no nível 2 tem 1024×1024 f64 (8 MiB).
+// Com fator 8 (o nível que o buffer 256 pede), a janela é 256×256 e cabe no limite.
+#[test]
+fn tile_com_pirâmide_incompleta_e_recusado_e_pirâmide_que_cabe_e_desenhada() {
+    let valores = || {
+        (0..2048 * 2048)
+            .map(|i| (i % 251) as f64)
+            .collect::<Vec<f64>>()
+    };
+    let raiz = diretorio("piramide");
+    let incompleta = raiz.join("so_fator_2.tif");
+    criar_mundo_3857(&incompleta, 2048, valores(), &[2]);
+    assert_eq!(
+        renderizar_tile(&incompleta, &metadado_3857(), 0, 0, 0).unwrap_err(),
+        ErroRaster::SemVisaoGeral
+    );
+
+    let completa = raiz.join("fatores_2_4_8.tif");
+    criar_mundo_3857(&completa, 2048, valores(), &[2, 4, 8]);
+    assert!(matches!(
+        renderizar_tile(&completa, &metadado_3857(), 0, 0, 0).unwrap(),
+        ResultadoTile::Desenhado { .. }
+    ));
 }

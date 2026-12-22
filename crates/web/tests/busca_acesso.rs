@@ -175,7 +175,7 @@ async fn sub_area_irma_nao_aparece_na_busca_da_sub_area_concedida() {
 #[tokio::test]
 async fn coordenada_de_raster_de_sub_area_irma_nao_vaza() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, PESSOA_SUB_AREA).await;
     let uri = "/empresa/10/fazenda/20/coordenada?crs=EPSG%3A4326&lon=-44.1&lat=-21.1";
 
@@ -202,7 +202,6 @@ async fn coordenada_de_raster_de_sub_area_irma_nao_vaza() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 /// Feições 95 (sub-área 102, descendente de 101) e 96 (sub-área 105, irmã de 101, sob 100) com atributo restrito,
@@ -359,5 +358,100 @@ async fn atributo_restrito_e_oculto_so_para_quem_pode_ler() {
     }
 
     drop(app);
+    common::limpar(&base, &nome).await;
+}
+
+/// Pessoa 44: técnico comum (mantido, sem categoria) e curador temporário na fazenda 20, que expira 2 s depois de
+/// inserido. Pessoa 45: curador com concessão sem fim. Ambas mantêm a concessão de técnico, que não lê o restrito.
+async fn inserir_curadores_de_vigencia(pool: &sqlx::PgPool) {
+    sqlx::query(
+        "INSERT INTO app.pessoa (id, cpf, senha_hash) VALUES (44, 'removido:44', 'hash'), (45, 'removido:45', 'hash')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id, inicio, fim) VALUES
+            (74, 44, 10, 20, NULL, 42, now(), NULL),
+            (75, 44, 10, 20, NULL, 41, now(), now() + interval '2 seconds'),
+            (76, 45, 10, 20, NULL, 41, now(), NULL),
+            (77, 45, 10, 20, NULL, 42, now(), NULL)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Busca de atributo como o handler faz (transação REPEATABLE READ com contexto e `SET LOCAL ROLE app`), com uma
+/// pausa opcional depois do BEGIN: simula a concessão que expira entre o início da transação e a consulta.
+async fn atributos_com_pausa(
+    pool: &sqlx::PgPool,
+    pessoa: i64,
+    pausa_s: Option<f64>,
+) -> (i64, Vec<i64>) {
+    let segredo: Vec<u8> =
+        sqlx::query_scalar("SELECT segredo FROM app.rls_segredo ORDER BY id LIMIT 1")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let escopo = banco::escopo_da_pessoa(pool, pessoa, &segredo)
+        .await
+        .unwrap();
+    let mut tx = banco::transacao_com_contexto_repetivel(
+        pool,
+        pessoa,
+        &escopo.plataforma,
+        &escopo.empresas,
+        &escopo.empresas_de_fazendas,
+        &escopo.fazendas,
+        &segredo,
+    )
+    .await
+    .unwrap();
+    sqlx::query("SET LOCAL ROLE app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    if let Some(segundos) = pausa_s {
+        sqlx::query("SELECT pg_sleep($1)")
+            .bind(segundos)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    let pedido = banco::busca::Pedido {
+        texto: "segredo".to_owned(),
+        chave: None,
+        pagina: 1,
+        tamanho: 25,
+    };
+    let pagina = banco::busca::buscar_atributos(&mut tx, 10, 20, pessoa, &pedido)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    let mut ids: Vec<i64> = pagina.itens.iter().map(|item| item.identificador).collect();
+    ids.sort_unstable();
+    (pagina.total, ids)
+}
+
+/// Regressão (CodeRabbit, busca.rs): `vinculos_com_base` usa o instante da consulta. Com `now()`, a concessão
+/// temporária de curador que expira depois do BEGIN ainda contava e o restrito 201/202 vazava. Caminho feliz: curador
+/// com concessão válida lê 201 e 202; caminho infeliz: depois da expiração, a concessão comum não lê o restrito.
+#[tokio::test]
+async fn concessao_de_curador_que_expira_depois_do_begin_nao_libera_restrito() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    inserir_curadores_de_vigencia(&pool).await;
+
+    let (total, ids_validos) = atributos_com_pausa(&pool, 45, None).await;
+    assert_eq!(total, 2, "curador com concessão válida lê o restrito");
+    assert_eq!(ids_validos, vec![201, 202]);
+
+    let (total, ids_expiradas) = atributos_com_pausa(&pool, 44, Some(3.0)).await;
+    assert_eq!(
+        total, 0,
+        "concessão de curador expirada não libera o restrito"
+    );
+    assert_eq!(ids_expiradas, Vec::<i64>::new());
+
     common::limpar(&base, &nome).await;
 }

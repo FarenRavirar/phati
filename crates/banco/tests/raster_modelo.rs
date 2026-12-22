@@ -8,14 +8,15 @@ use banco::raster::{
 use gdal::DriverManager;
 use gdal::spatial_ref::SpatialRef;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-// Diretório próprio por teste (nome + pid), apagado no começo e no fim.
-fn diretorio(nome: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("phati020-raster-{nome}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+#[path = "support/dir_temp.rs"]
+mod dir_temp;
+use dir_temp::DirTemp;
+
+// Diretório próprio por teste, removido no Drop (inclusive em falha de asserção).
+fn diretorio(nome: &str) -> DirTemp {
+    DirTemp::novo(&format!("raster-{nome}"))
 }
 
 // GeoTIFF sintético 4x4, 1 banda, nodata explícito e EPSG:4326.

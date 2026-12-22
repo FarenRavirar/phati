@@ -108,7 +108,7 @@ async fn atributo_devolve_valor_feicao_e_escopo() {
 #[tokio::test]
 async fn coordenada_devolve_valor_com_rastreabilidade() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, 30).await;
 
     // (-44.1, -21.1) cai na célula (linha 2, coluna 1) do raster 4x4: valor 9.
@@ -148,7 +148,6 @@ async fn coordenada_devolve_valor_com_rastreabilidade() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
@@ -159,7 +158,7 @@ async fn coordenada_nodata_e_distinta_de_valor_zero() {
         .execute(&pool)
         .await
         .unwrap();
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, 30).await;
 
     let (status, corpo) = busca(
@@ -174,13 +173,12 @@ async fn coordenada_nodata_e_distinta_de_valor_zero() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn coordenada_sem_raster_com_feicao_e_ausente_e_sem_nada_e_fora() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, 30).await;
 
     // (-47, -15) está dentro da feição 90 (polígono vigente) e fora do raster: ausente, sem valor.
@@ -206,7 +204,6 @@ async fn coordenada_sem_raster_com_feicao_e_ausente_e_sem_nada_e_fora() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 // R24 (spec 020, T5.5.5): ponto dentro da extensão das feições autorizadas e fora de qualquer feição é `ausente`;
@@ -221,7 +218,7 @@ async fn coordenada_dentro_da_extensao_sem_feicao_e_ausente_e_fora_da_caixa_e_fo
     .execute(&pool)
     .await
     .unwrap();
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, 30).await;
 
     // (-46.7, -14.7): dentro da caixa das feições (x -47.1..-46.5, y -15.1..-14.5) e fora de todas: ausente.
@@ -247,13 +244,12 @@ async fn coordenada_dentro_da_extensao_sem_feicao_e_ausente_e_fora_da_caixa_e_fo
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn coordenada_invalida_e_400_e_fora_do_alcance_e_404() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, 30).await;
 
     let invalidas = [
@@ -295,7 +291,6 @@ async fn coordenada_invalida_e_400_e_fora_do_alcance_e_404() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 // T5.5.5 (R8, R16, R25): texto hostil sai literal no JSON (sem HTML interpretado) e estimativa sem método não
@@ -344,7 +339,7 @@ async fn atributo_hostil_sai_literal_e_estimativa_sem_metodo_vira_sem_informacao
 async fn coordenada_sem_vaga_de_leitura_responde_503_ocupado_e_fora_da_extensao_nao_le() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
     // Limite 0: a leitura do raster é recusada; o caminho sem leitura (fora da extensão) não toca o semáforo.
-    let app = common::raster::app_raster_com_leituras(&pool, Some(&raiz), 0).await;
+    let app = common::raster::app_raster_com_leituras(&pool, Some(raiz.path()), 0).await;
     let cookie = common::sessao_para(&pool, 30).await;
 
     let resposta = common::busca::pedido(
@@ -370,5 +365,4 @@ async fn coordenada_sem_vaga_de_leitura_responde_503_ocupado_e_fora_da_extensao_
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }

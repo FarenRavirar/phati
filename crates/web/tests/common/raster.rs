@@ -4,6 +4,7 @@ use axum::Router;
 use gdal::{DriverManager, raster::Buffer, spatial_ref::SpatialRef};
 use std::{
     fs,
+    ops::Deref,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -23,15 +24,45 @@ pub const RASTER_OUTRA_EMPRESA: i64 = 504;
 
 static CONTADOR: AtomicU64 = AtomicU64::new(0);
 
-/// Diretório temporário único para os arquivos de raster do teste.
-pub fn diretorio(nome: &str) -> PathBuf {
+/// Guarda de diretório temporário: criado vazio e removido no Drop, inclusive em falha de asserção.
+/// Deref para `Path`, então `raiz.join(..)` e `&raiz` (onde se espera `&Path`) funcionam. Para `Option<&Path>`, use `path()`.
+pub struct DirTemp(PathBuf);
+
+impl DirTemp {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Deref for DirTemp {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for DirTemp {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for DirTemp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Diretório temporário único para os arquivos de raster do teste (removido quando a guarda sai do escopo).
+pub fn diretorio(nome: &str) -> DirTemp {
     let dir = std::env::temp_dir().join(format!(
         "phati020-web-{nome}-{}-{}",
         std::process::id(),
         CONTADOR.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(&dir).unwrap();
-    dir
+    DirTemp(dir)
 }
 
 /// GeoTIFF 4x4 EPSG:4326 com origem (-45, -20) e célula de 0,5 grau. Com `todo_nodata`, a banda inteira é nodata.
@@ -134,7 +165,8 @@ async fn inserir_sub_area_e_pessoa(pool: &sqlx::PgPool) {
 
 /// Banco isolado com o catálogo sintético, os rasters acima e a raiz privada (`CAMADAS_DIR` do teste).
 /// O caminho `ausente/mdt.tif` está no catálogo mas não existe no disco.
-pub async fn banco_raster_isolado() -> (sqlx::PgPool, String, String, PathBuf) {
+/// A guarda da raiz é devolvida junto: o teste a mantém viva até o fim (limpeza também em falha).
+pub async fn banco_raster_isolado() -> (sqlx::PgPool, String, String, DirTemp) {
     let (pool, base, nome) = banco_catalogo_isolado().await;
     let raiz = diretorio("raiz");
     criar_geotiff(&raiz.join("ok/mdt.tif"), false);

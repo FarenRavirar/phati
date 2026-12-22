@@ -344,6 +344,8 @@ async fn etag_e_cache_privados_304_so_apos_acesso_e_sem_escrita_ou_download() {
     let cookie = common::sessao_para(&pool, 30).await;
     let resposta = get(&app, Some(&cookie), ROTA, None).await;
     let headers = resposta.headers().clone();
+    assert_eq!(resposta.status(), StatusCode::OK, "200 {ROTA}");
+    assert_eq!(headers[header::VARY], "Cookie", "200 {ROTA}");
     let cache = headers[header::CACHE_CONTROL].to_str().unwrap();
     assert!(
         cache.contains("private") && cache.contains("no-cache"),
@@ -357,7 +359,8 @@ async fn etag_e_cache_privados_304_so_apos_acesso_e_sem_escrita_ou_download() {
     assert!(etag.starts_with('"') && etag.ends_with('"'));
 
     let igual = get(&app, Some(&cookie), ROTA, Some(("if-none-match", &etag))).await;
-    assert_eq!(igual.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(igual.status(), StatusCode::NOT_MODIFIED, "304 {ROTA}");
+    assert_eq!(igual.headers()[header::VARY], "Cookie", "304 {ROTA}");
     assert_eq!(igual.headers()[header::ETAG], etag.as_str());
     assert!(
         igual.headers()[header::CACHE_CONTROL]

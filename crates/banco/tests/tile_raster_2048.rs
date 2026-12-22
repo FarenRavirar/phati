@@ -10,8 +10,12 @@ use gdal::cpl::CslStringList;
 use gdal::raster::Buffer;
 use gdal::spatial_ref::SpatialRef;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
+
+#[path = "support/dir_temp.rs"]
+mod dir_temp;
+use dir_temp::DirTemp;
 
 const LADO: usize = 2048;
 const NODATA: f64 = -9999.0;
@@ -19,11 +23,8 @@ const REPETICOES: usize = 20;
 const P95_MAXIMO: Duration = Duration::from_millis(1000);
 const MEMORIA_MAXIMA_KIB: u64 = 256 * 1024;
 
-fn diretorio(nome: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("phati020-io-{nome}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn diretorio(nome: &str) -> DirTemp {
+    DirTemp::novo(&format!("io-{nome}"))
 }
 
 /// GeoTIFF 2048×2048 sem overview, origem (-45, -20) e 2 graus, EPSG:4326 (mesma extensão do catálogo sintético).
@@ -150,7 +151,6 @@ fn medir_cog(nome: &str, z: u32) {
         memoria <= MEMORIA_MAXIMA_KIB,
         "pico de memória {memoria} KiB no zoom {z}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -175,7 +175,6 @@ fn tiff_2048_sem_overview_no_zoom_6_e_recusado_e_nao_le_a_janela_inteira() {
     assert_eq!(resultado.unwrap_err(), ErroRaster::SemVisaoGeral);
     // Recusa antes do buffer: o processo não lê a janela de ~32 MB.
     assert!(io < 1024 * 1024, "recusa sem overview leu {io} bytes");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -186,7 +185,6 @@ fn tiff_2048_sem_overview_no_zoom_10_passa_pela_janela_pequena() {
     let (x, y) = tile_de(-44.0, -21.0, 10);
     let resultado = renderizar_tile(&tiff, &metadado(), 10, x, y).unwrap();
     assert!(matches!(resultado, ResultadoTile::Desenhado { .. }));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Consulta pontual (uma célula, R21/R24) em COG de bloco 32 e 512×512: I/O frio ≤ 32 KiB e p95 ≤ 500 ms por consulta.
@@ -238,7 +236,6 @@ fn consulta_pontual_no_cog_512_bloco_32_le_ate_32_kib_e_p95_ate_500_ms() {
         p95 <= Duration::from_millis(500),
         "p95 da consulta: {p95:?}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// CRS da coordenada diferente do raster (4674 sobre raster 4326): o caminho com transformação continua, o valor
@@ -277,5 +274,4 @@ fn crs_diferente_do_raster_transforma_e_da_o_mesmo_valor() {
         io > 32 * 1024,
         "CRS diferente não carregou a transformação: {io} bytes"
     );
-    let _ = fs::remove_dir_all(&dir);
 }

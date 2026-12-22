@@ -59,7 +59,7 @@ async fn referencia_inexistente(app: &Router, cookie: Option<&str>) -> (StatusCo
 #[tokio::test]
 async fn outra_empresa_e_fazenda_sem_concessao_recebem_a_mesma_negacao_do_inexistente() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
 
     // Pessoa 36 existe e tem acesso só à empresa 11: a fazenda 20 da empresa 10 é de outra empresa.
     let cookie_outra = common::sessao_para(&pool, 36).await;
@@ -92,13 +92,12 @@ async fn outra_empresa_e_fazenda_sem_concessao_recebem_a_mesma_negacao_do_inexis
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn raster_de_outra_fazenda_pela_url_de_fazenda_sem_concessao_e_404() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie_31 = common::sessao_para(&pool, 31).await;
     let cookie_30 = common::sessao_para(&pool, 30).await;
 
@@ -144,13 +143,12 @@ async fn raster_de_outra_fazenda_pela_url_de_fazenda_sem_concessao_e_404() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn etag_de_quem_tem_acesso_nao_vira_304_para_quem_nao_tem() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie_30 = common::sessao_para(&pool, 30).await;
     let cookie_35 = common::sessao_para(&pool, 35).await;
 
@@ -172,13 +170,12 @@ async fn etag_de_quem_tem_acesso_nao_vira_304_para_quem_nao_tem() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn tile_de_raster_sem_acesso_e_negado_mesmo_sem_sessao_valida() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     // Sessão de pessoa inexistente no catálogo (id 999): a rota não deve ler nada e não deve dar 500.
     let cookie_inexistente = common::sessao_para(&pool, 999).await;
     let negado = status_e_corpo(
@@ -205,7 +202,6 @@ async fn tile_de_raster_sem_acesso_e_negado_mesmo_sem_sessao_valida() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 /// Zera o pico de memória do processo (VmHWM) para medir só a janela que vem depois. Premissa: cada teste roda no
@@ -227,7 +223,7 @@ fn pico_de_memoria_kib() -> u64 {
 #[tokio::test]
 async fn tile_medido_p95_memoria_e_bytes_dentro_dos_limites_do_contrato() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, 30).await;
     let uri = rota(10, 20, RASTER_OK);
 
@@ -274,13 +270,12 @@ async fn tile_medido_p95_memoria_e_bytes_dentro_dos_limites_do_contrato() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 #[tokio::test]
 async fn sub_area_irma_e_negada_e_a_propria_sub_area_e_lida() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, PESSOA_SUB_AREA).await;
 
     let propria = get(&app, &rota(10, 20, RASTER_SUB_AREA), Some(&cookie), &[]).await;
@@ -316,7 +311,6 @@ async fn sub_area_irma_e_negada_e_a_propria_sub_area_e_lida() {
 
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
 
 /// Medição do tile em raster 2048×2048: p95, memória do processo e bytes da janela, em dois zooms.
@@ -324,7 +318,7 @@ async fn sub_area_irma_e_negada_e_a_propria_sub_area_e_lida() {
 async fn tile_de_raster_2048_medido_em_dois_zooms() {
     let (pool, base, nome, raiz) = banco_raster_isolado().await;
     inserir_raster_grande(&pool, &raiz, 2048).await;
-    let app = app_raster(&pool, Some(&raiz)).await;
+    let app = app_raster(&pool, Some(raiz.path())).await;
     let cookie = common::sessao_para(&pool, 30).await;
     let metadado = banco::raster::MetadadoRaster {
         srid: 4326,
@@ -369,5 +363,4 @@ async fn tile_de_raster_2048_medido_em_dois_zooms() {
     }
     drop(app);
     common::limpar(&base, &nome).await;
-    let _ = std::fs::remove_dir_all(&raiz);
 }
