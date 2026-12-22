@@ -1,7 +1,9 @@
+pub mod busca;
 pub mod catalogo;
 pub mod fazenda;
 pub mod log_global;
 pub mod login;
+pub mod raster;
 
 use async_trait::async_trait;
 use axum::{
@@ -103,6 +105,20 @@ pub fn marcar_resposta_mapa(mut resposta: Response) -> Response {
     resposta
 }
 
+/// Resposta com dado de uma pessoa (busca, coordenada, catálogo): o navegador revalida (`no-cache`) e o
+/// `Vary: Cookie` impede que cache compartilhado sirva a resposta a outra pessoa. Padrão único de catálogo,
+/// busca e tile; não repetir os dois cabeçalhos à mão.
+pub fn marcar_resposta_privada(mut resposta: Response) -> Response {
+    resposta.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    resposta
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("Cookie"));
+    resposta
+}
+
 pub fn cabecalhos_csp(
     rota_mapa: bool,
     nonce: &str,
@@ -178,6 +194,10 @@ pub struct EstadoWeb {
     pub confiar_proxy: bool,
     pub segredo_rls: Vec<u8>,
     pub configuracao_csp_mapa: ConfiguracaoCspMapa,
+    /// Raiz privada dos rasters (`CAMADAS_DIR`). `None` = não configurada: a rota de tile responde 500.
+    pub camadas_dir: Option<std::path::PathBuf>,
+    /// Vagas de leitura GDAL (tile e consulta pontual). Sem vaga, a leitura responde 503 `ocupado`.
+    pub leitura_raster: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -294,6 +314,50 @@ pub fn roteador_com_segredo(
     confiar_proxy: bool,
     segredo_rls: Vec<u8>,
 ) -> Router {
+    roteador_com_camadas(
+        pool,
+        chave_cpf,
+        origem_publica,
+        confiar_proxy,
+        segredo_rls,
+        std::env::var_os("CAMADAS_DIR").map(std::path::PathBuf::from),
+    )
+}
+
+/// Roteador com a raiz de rasters explícita (testes e composição). `roteador_com_segredo` lê `CAMADAS_DIR`.
+/// O limite de leituras GDAL é o de produção (`LIMITE_LEITURA_RASTER`); testes de saturação usam
+/// `roteador_com_leituras`.
+pub fn roteador_com_camadas(
+    pool: PgPool,
+    chave_cpf: ChaveCpf,
+    origem_publica: impl Into<String>,
+    confiar_proxy: bool,
+    segredo_rls: Vec<u8>,
+    camadas_dir: Option<std::path::PathBuf>,
+) -> Router {
+    roteador_com_leituras(
+        pool,
+        chave_cpf,
+        origem_publica,
+        confiar_proxy,
+        segredo_rls,
+        camadas_dir,
+        raster::LIMITE_LEITURA_RASTER,
+    )
+}
+
+/// Igual a `roteador_com_camadas`, com o limite de leituras GDAL simultâneas explícito. Com `0`, toda leitura
+/// raster responde 503 `ocupado` (testes de saturação).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn roteador_com_leituras(
+    pool: PgPool,
+    chave_cpf: ChaveCpf,
+    origem_publica: impl Into<String>,
+    confiar_proxy: bool,
+    segredo_rls: Vec<u8>,
+    camadas_dir: Option<std::path::PathBuf>,
+    limite_leituras: usize,
+) -> Router {
     let estado = EstadoWeb {
         pool,
         chave_cpf,
@@ -301,6 +365,8 @@ pub fn roteador_com_segredo(
         confiar_proxy,
         segredo_rls,
         configuracao_csp_mapa: ConfiguracaoCspMapa::do_ambiente(),
+        camadas_dir,
+        leitura_raster: std::sync::Arc::new(tokio::sync::Semaphore::new(limite_leituras)),
     };
     let store = ArmazemSessao::new(estado.pool.clone());
     let sessao_segura = sessao_segura_da_origem(&estado.origem_publica);
@@ -352,6 +418,19 @@ pub fn roteador_com_segredo(
         .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}/camadas.geojson",
             get(catalogo::camadas_geojson),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/raster/{raster_id}/tile/{z}/{x}/{y}",
+            get(raster::tile),
+        )
+        .route("/empresa/{empresa_id}/busca", get(busca::buscar_imoveis))
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/busca",
+            get(busca::buscar_na_fazenda),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/coordenada",
+            get(busca::buscar_coordenada),
         )
         .with_state(estado.clone())
         .layer(middleware::from_fn_with_state(estado.clone(), cabecalhos))
@@ -567,7 +646,7 @@ fn dentro_teto_absoluto(entrada: OffsetDateTime, agora: OffsetDateTime) -> bool 
     agora - entrada <= Duration::hours(12)
 }
 
-fn pede_json(headers: &axum::http::HeaderMap) -> bool {
+pub(crate) fn pede_json(headers: &axum::http::HeaderMap) -> bool {
     headers
         .get(header::ACCEPT)
         .and_then(|valor| valor.to_str().ok())
@@ -787,6 +866,10 @@ mod tests {
             confiar_proxy: false,
             segredo_rls: Vec::new(),
             configuracao_csp_mapa,
+            camadas_dir: None,
+            leitura_raster: std::sync::Arc::new(tokio::sync::Semaphore::new(
+                raster::LIMITE_LEITURA_RASTER,
+            )),
         }
     }
 

@@ -34,7 +34,7 @@ Revisar com atenção a:
 - Critério de desenho: escalável, robusto e dinâmico (regra zero-c).
 - Testes e segurança com IA são pétreas (§Testes, §Segurança com IA). Sem teste, tarefa não concluída.
 - Revisão do revisor-pre-commit antes dos testes; teste durante o trabalho e antes do commit: só os testes dos arquivos alterados e os tipos; a suíte completa roda no CI da PR (decisão do mantenedor, 2026-12-09). Local, só se o CI não cobrir ou se o mantenedor pedir (§Testes).
-- Resposta em caveman ultracave em toda sessão. Exceções da skill: aviso de segurança, ação irreversível, texto que sai do chat (código, commit, doc, PR) em prosa normal.
+- Resposta em caveman ultracave em toda sessão: corpo de 1 linha, mais o fecho do ponytail `Pulei: X. Risco: Y.` na última linha, até 2 linhas no total (decisão do mantenedor, 2026-12-21; detalhe em §Formato da resposta). Exceções da skill: aviso de segurança, ação irreversível, texto que sai do chat (código, commit, doc, PR) em prosa normal.
 - Método: pesquisar, decidir, implementar, verificar; sem preguiça e sem caminho feliz (§Método).
 - Agir por padrão; pausar só na Pausa 1 (aprovação nominal) e na Pausa 2 (decisão de produto) (§Decisão, pausa e dúvida).
 - VM maruko: nunca desligada, reiniciada ou suspensa pelo agente. O agente roda nesta própria VM, a mesma da homologação.
@@ -185,13 +185,13 @@ Atualizar documentação é REESCREVER o bloco existente, nunca anexar. Nunca at
 
 ### Formato da resposta
 
-Resposta no chat: no máximo 1 linha, com poucas palavras (decisão do mantenedor, 2026-12-11; hook sessao-regra-resposta, texto em .agents/skills/hooks-do-projeto/SKILL.md). Vocabulário preferido: "sim", "não", "seguindo", "continuando". Exceções, em prosa normal: aviso de segurança, ação irreversível, pergunta ao mantenedor por AskUserQuestion, falha com o erro, saída de comando ou teste com o rc citado, e texto que sai do chat (código, commit, doc, PR). Quando o relato exigir mais que uma linha, diz só o que foi feito, a medição que importa (comando e resultado), o que ficou sem fazer e o risco, cada um numa linha. Não repete o que o mantenedor já viu nem lista cada achado de bot; o detalhe vive no commit, na PR e nos arquivos. Decisão pendente não entra no relatório: vai em AskUserQuestion (§Decisão, pausa e dúvida). Sem tabela, seção ou bullet, salvo pedido. Sem emoji decorativo. Erro próprio: uma linha, sem análise de causa.
+Resposta no chat: corpo de no máximo 1 linha, com poucas palavras (decisão do mantenedor, 2026-12-11; hook sessao-regra-resposta, texto em .agents/skills/hooks-do-projeto/SKILL.md). Vocabulário preferido: "sim", "não", "seguindo", "continuando". Fecho do ponytail ultra (decisão do mantenedor, 2026-12-21): a última linha é `Pulei: X. Risco: Y.` (ou `Pulei: nada. Risco: nenhum.`); o total é de até 2 linhas. O ponytail sobrepõe a regra de brevidade: em choque, vale o fecho. Hook caveman-resposta-final cobra 3 linhas, ou fecho que não seja a última linha, ou 2 linhas sem fecho. Exceções, em prosa normal: aviso de segurança, ação irreversível, pergunta ao mantenedor por AskUserQuestion, falha com o erro, saída de comando ou teste com o rc citado, e texto que sai do chat (código, commit, doc, PR). Relato que cabe nessas exceções diz só o que foi feito, a medição que importa (comando e resultado), o que ficou sem fazer e o risco. Não repete o que o mantenedor já viu nem lista cada achado de bot; o detalhe vive no commit, na PR e nos arquivos. Decisão pendente não entra no relatório: vai em AskUserQuestion (§Decisão, pausa e dúvida). Sem tabela, seção ou bullet, salvo pedido. Sem emoji decorativo. Erro próprio: corpo de uma linha e o fecho, sem análise de causa.
 
 ## Skills e modo de trabalho obrigatórios
 
 ponytail e humanizer: plugins do Claude Code, hooks incluídos. Sem cópia em .agents/skills/; Codex não os recebe.
 
-- ponytail: nível ultra em toda tarefa de código. Menor mudança que resolve a tarefa inteira; fecha a resposta com o que foi pulado e o risco (formato caveman ultracave).
+- ponytail: nível ultra em toda tarefa de código. Menor mudança que resolve a tarefa inteira; fecha a resposta com `Pulei: X. Risco: Y.` na última linha (decisão do mantenedor, 2026-12-21). Em choque com a regra de brevidade de §Formato da resposta, o ponytail vence.
 - humanizer: em todo texto para humanos (doc, spec, commit, PR), não na resposta de chat. Não acrescenta fato (nome, número, data, versão) que o original não trazia; conferir contra o original. Em português, só os padrões que valem na língua.
 
 Choques:

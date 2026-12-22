@@ -62,6 +62,10 @@
 // Resposta de 1 linha (vocabulário: `sim`, `não`, `seguindo`, `continuando`) ou o
 // que cabe nas exceções. Mais de 1 linha sem exceção: reescrever em 1 linha e
 // perguntar por `AskUserQuestion`.
+// FECHO DO PONYTAIL (decisão do mantenedor, 2026-12-21): o ponytail ultra manda
+// fechar com "o que pulei e o risco". Aceita-se 2 linhas quando a 2ª (a última)
+// começa com `Pulei`; corpo na 1ª linha. Fecho fora da última linha, ou 3 linhas,
+// continua cobrado. O ponytail sobrepõe a regra de brevidade em caso de choque.
 
 const fs = require('node:fs');
 const { lerPayload } = require(require('node:path').join(__dirname, 'ler-payload.js'));
@@ -86,10 +90,10 @@ const RE_EXCECAO = [
 // Mensagem do bloqueio. Mantém a negação e `caveman ultracave` + `ponytail ultra`
 // obrigatórios.
 const MOTIVO =
-  '[resposta-final] Resposta com mais de 1 linha. Reescreva em 1 linha, com poucas palavras: ' +
-  'sim, não, seguindo, continuando (também ok, pronto, aguardo, parado). ' +
-  'O que depende do mantenedor vai em AskUserQuestion. Prosa só para segurança, ' +
-  'irreversível, falha (com o erro e comando, saída ou rc), commit/doc/PR. ' +
+  '[resposta-final] Resposta com mais de 1 linha. Reescreva: corpo em 1 linha (sim, não, seguindo, ' +
+  'continuando; também ok, pronto, aguardo, parado) e fecho "Pulei: X. Risco: Y." na última. ' +
+  'Dúvida do mantenedor: AskUserQuestion. Prosa só para segurança, irreversível, ' +
+  'falha (com o erro e comando, saída ou rc), commit/doc/PR. ' +
   '`caveman ultracave` e `ponytail ultra` obrigatórios. Manter negação.';
 
 /**
@@ -137,7 +141,14 @@ function podeParar(texto) {
   }
   if (!texto.includes('\n')) return true;
   if (RE_EXCECAO.some((re) => re.test(texto))) return true;
-  return RE_FALHA.test(texto) && RE_COMANDO_OU_SAIDA.test(texto);
+  if (RE_FALHA.test(texto) && RE_COMANDO_OU_SAIDA.test(texto)) return true;
+  return cabeComFechoPonytail(texto);
+}
+
+/** 2 linhas, e a última é o fecho do ponytail (`Pulei: ... Risco: ...`). */
+function cabeComFechoPonytail(texto) {
+  const linhas = texto.split('\n');
+  return linhas.length === 2 && /^Pulei\b/.test(linhas[1].trim());
 }
 
 lerPayload((bruto) => {

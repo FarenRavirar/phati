@@ -1,7 +1,4 @@
 {
-  "env": {
-    "PONYTAIL_MAP": "0"
-  },
   "permissions": {
     "defaultMode": "default",
     "disableBypassPermissionsMode": "disable",

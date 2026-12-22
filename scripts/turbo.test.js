@@ -2114,7 +2114,7 @@ test('afetados rust execução: crate sem alvo de lib (só bin) roda nextest e n
 const SCRIPT_NOVEGADOR_RUST = path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador-rust.sh');
 const SCRIPT_NOVEGADOR = path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador.sh');
 
-function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false } = {}) {
+function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false, falhaCompilacao = false, montagemHost = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rust-nav-'));
   const bin = path.join(tmp, 'bin');
   fs.mkdirSync(bin);
@@ -2129,7 +2129,9 @@ function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false 
   escrever('curl', `if [ -f "$FAKE_SAUDE_OK" ]; then exit 0; fi; printf 'curl %s\\n' "$*" >>"$FAKE_LOG"; exit 1`);
   escrever('docker', [
     'printf \'docker %s\\n\' "$*" >>"$FAKE_LOG"',
-    'if [ "$1" = inspect ]; then printf \'true\\n\'; exit 0; fi',
+    // Pilha reusada: o app mostra a montagem do target e a imagem (o runner confere antes de compilar).
+    `if [ "$1" = inspect ]; then case "$*" in *Mounts*) printf '${montagemHost ? 'bind:/home/ubuntu/phati-dev/target' : 'volume:phati020-rust-target'}\\n';; *Config.Image*) printf '%s\\n' "$FAKE_IMAGEM";; *) printf 'true\\n';; esac; exit 0; fi`,
+    `if [ "$1" = run ]; then ${falhaCompilacao ? 'exit 101' : 'exit 0'}; fi`,
     `if [[ " $* " == *" up -d "* ]]; then ${falhaUp ? 'exit 1' : 'touch "$FAKE_SAUDE_OK"'}; fi`,
     'exit 0',
   ].join('\n'));
@@ -2141,6 +2143,7 @@ function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false 
       PATH: `${bin}:${process.env.PATH}`,
       FAKE_LOG: log,
       FAKE_SAUDE_OK: saudeOk,
+      FAKE_IMAGEM: 'rust:1.100-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f',
       TMPDIR: tmp,
       PHATI_RUST_MANTER_PILHA: manter ? '1' : '0',
     },
@@ -2174,9 +2177,15 @@ test('runner Rust de navegador: criação prepara banco/web/wasm, sobe a pilha, 
     const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
     assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
     const linhas = logNavegadorRust(ambiente);
-    assert.ok(linhas.includes('cargo build --locked -p banco -p web'), linhas.join(' | '));
-    assert.ok(linhas.includes('cargo build --locked -p ponte_mapa --target wasm32-unknown-unknown'), linhas.join(' | '));
-    assert.ok(linhas.some((l) => l.startsWith('wasm-bindgen target/wasm32-unknown-unknown/debug/ponte_mapa.wasm --target web')), linhas.join(' | '));
+    const compilacao = linhas.filter((l) => l.startsWith('docker run '));
+    assert.equal(compilacao.length, 1, `compilação deve ser um docker run: ${linhas.join(' | ')}`);
+    assert.ok(compilacao[0].includes('rust:1.100-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f'), compilacao[0]);
+    assert.ok(compilacao[0].includes('cargo build --locked -p banco -p web'), compilacao[0]);
+    assert.ok(compilacao[0].includes('cargo build --locked -p ponte_mapa --target wasm32-unknown-unknown'), compilacao[0]);
+    assert.ok(compilacao[0].includes('wasm-bindgen target/wasm32-unknown-unknown/debug/ponte_mapa.wasm --target web'), compilacao[0]);
+    assert.ok(compilacao[0].includes('apt-get install -y -qq --no-install-recommends libgdal-dev'), compilacao[0]);
+    assert.ok(compilacao[0].includes('phati020-rust-target:/workspace/target'), 'alvo deve ser volume nomeado, não o target/ do host');
+    assert.ok(!linhas.some((l) => l.startsWith('cargo ') || l.startsWith('wasm-bindgen ')), `não compila no host: ${linhas.join(' | ')}`);
     assert.ok(linhas.some((l) => l.startsWith('docker compose -p phati020-rust') && l.includes(' up -d')), linhas.join(' | '));
     const composeDev = path.join(RAIZ, 'infra', 'rust', 'compose.dev.yaml');
     assert.ok(linhas.some((l) => l.startsWith('docker compose -p phati020-rust') && l.includes(`-f ${composeDev}`)), `runner não usa compose.dev.yaml: ${linhas.join(' | ')}`);
@@ -2188,17 +2197,47 @@ test('runner Rust de navegador: criação prepara banco/web/wasm, sobe a pilha, 
   }
 });
 
+test('runner Rust de navegador: falha de compilação na imagem trixie para antes de subir a pilha', () => {
+  const ambiente = ambienteNavegadorRust({ falhaCompilacao: true });
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
+    assert.notEqual(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(linhas.some((l) => l.startsWith('docker run ')), linhas.join(' | '));
+    assert.ok(!linhas.some((l) => l.includes(' up -d')), `subiu pilha após falha: ${linhas.join(' | ')}`);
+    assert.ok(!linhas.some((l) => l.startsWith('npx ')), `rodou navegador após falha: ${linhas.join(' | ')}`);
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
 test('runner Rust de navegador: reuso não sobe nem derruba a pilha, mas reconstrói app e wasm e reinicia app', () => {
   const ambiente = ambienteNavegadorRust({ reusa: true });
   try {
     const r = executarNavegadorRust(['navegador/rust-mapa-ui.spec.js'], ambiente);
     assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
     const linhas = logNavegadorRust(ambiente);
-    assert.ok(linhas.includes('cargo build --locked -p web'), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.startsWith('docker run ') && l.includes('cargo build --locked -p banco -p web')), linhas.join(' | '));
     assert.ok(!linhas.some((l) => l.includes(' up -d')), linhas.join(' | '));
     assert.ok(!linhas.some((l) => l.includes(' down ')), linhas.join(' | '));
     assert.ok(linhas.some((l) => l.includes(' restart app')), linhas.join(' | '));
     assert.ok(!linhas.some((l) => l.includes('exec ') && l.includes('seed')), linhas.join(' | '));
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Rust de navegador: pilha reusada com target do host (transição host → volume) para antes da compilação e não derruba a pilha', () => {
+  const ambiente = ambienteNavegadorRust({ reusa: true, montagemHost: true });
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa-ui.spec.js'], ambiente);
+    assert.notEqual(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    assert.match(r.stderr, /pilha reusada incompatível/);
+    assert.match(r.stderr, /docker compose -p phati020-rust .* down --remove-orphans --volumes/);
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(!linhas.some((l) => l.startsWith('docker run ')), `compilou com pilha incompatível: ${linhas.join(' | ')}`);
+    assert.ok(!linhas.some((l) => l.includes(' down ')), `derrubou a pilha reusada: ${linhas.join(' | ')}`);
+    assert.ok(!linhas.some((l) => l.startsWith('npx ')), 'rodou navegador com pilha incompatível');
   } finally {
     fs.rmSync(ambiente.tmp, { recursive: true, force: true });
   }

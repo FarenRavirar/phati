@@ -30,7 +30,23 @@ const MOTIVO = '[revisao-pedida-gate] regra do mantenedor 2026-12-14: a rotina d
 // Pedido imperativo na mesma frase: verbo + alvo. Pergunta, negação, pré-commit e menção sozinha não contam.
 // Verbo, depois artigo opcional ou "a rotina de", e só então o alvo (ex.: "Rode os testes e ..." não casa).
 const PEDIDO = /\b(?:rode|roda|rodar|faca|execute|executar|dispare|dispara|disparar|chame|chama|chamar|acione|acionar|peca|comente|comentar)\s+(?:(?:o|a|os|as|um|uma)\s+|a\s+rotina\s+de\s+)?(?:rotina de revisao|revisao da pr|revisores|@codex\s+review|@coderabbitai\s+full\s+review)/;
+// Pedido em linguagem natural citando a skill (decisão do mantenedor, 2026-12-22): "use a skill de revisão de PR",
+// "rode a rotina-revisao-pr". Verbo + (a|o) + skill/rotina + alvo. Pergunta e negação continuam fora.
+// Tolerância (decisão do mantenedor, 2026-12-22): até 30 caracteres quaisquer entre o verbo e `revis\w*`, para
+// cobrir o typo "skil lde" e "use a skill de revisão de PR". Objeto alheio (commit, teste, achado...) não entra
+// na janela, senão "Faça o commit com os achados da revisão da PR" liberaria a rotina.
+// shortcut: a lista de objetos alheios é parcial; upgrade se aparecer falso positivo.
+const VERBO_PEDIDO = 'use|usa|usar|rode|roda|rodar|faca|execute|executar|dispare|dispara|disparar|chame|chama|chamar|acione|acionar';
+const OBJETO_ALHEIO = 'commit|push|merge|teste|testes|achados?|bug|corrig\\w*';
+const PEDIDO_SKILL = new RegExp(
+  `\\b(?:${VERBO_PEDIDO})\\b(?:(?!\\b(?:${OBJETO_ALHEIO})\\b)[^.!?\\n]){0,30}?\\brevis\\w*(?:\\s+(?:de|da))?\\s+pr\\b` +
+  `|\\b(?:${VERBO_PEDIDO})\\s+(?:(?:a|o)\\s+)?(?:(?:skill|rotina)\\s+)?rotina-revisao-pr\\b`,
+);
 const NEGACAO = /\b(nao|nunca|jamais|sem|pare|parar|bloque\w*|hook|evit\w*|proib\w*|errad[oa]\w*)\b/;
+// Alvo de revisão para a negação explícita que revoga o pedido.
+const ALVO_REVISAO = /revis\w*|rotina-revisao-pr|codex|coderabbit/;
+// Pedido vale esta janela após o prompt do mantenedor que o deu; depois disso nega (fail-closed).
+const PEDIDO_TTL_MS = 60 * 60 * 1000;
 const PRE_COMMIT = /pre-?commit/;
 const RESPOSTA_CURTA = /^(sim|continue|continua|ok|isso|segue|pode seguir)[.!]?$/;
 const MENCAO_BOT = /@(?:codex|coderabbitai)\b/i;
@@ -41,7 +57,16 @@ function pediuRevisao(prompt) {
   return semAcento(prompt).toLowerCase().split(/(?<=[.!?\n])/).some((frase) => {
     const t = frase.trim();
     if (!t || t.endsWith('?')) return false;
-    return PEDIDO.test(t) && !NEGACAO.test(t) && !PRE_COMMIT.test(t);
+    return (PEDIDO.test(t) || PEDIDO_SKILL.test(t)) && !NEGACAO.test(t) && !PRE_COMMIT.test(t);
+  });
+}
+
+// Frase de negação explícita da revisão (não pergunta, não pré-commit): revoga o pedido anterior.
+function negaRevisao(prompt) {
+  return semAcento(prompt).toLowerCase().split(/(?<=[.!?\n])/).some((frase) => {
+    const t = frase.trim();
+    if (!t || t.endsWith('?')) return false;
+    return NEGACAO.test(t) && ALVO_REVISAO.test(t) && !PRE_COMMIT.test(t);
   });
 }
 
@@ -92,34 +117,42 @@ function arquivoProjeto(home, cwd) {
   return path.join(dirEstado(home), `projeto-${hash(chaveProjeto(cwd))}.json`);
 }
 
-function gravar(arquivo, pedido) {
+function gravar(arquivo, estado) {
   try {
     fs.mkdirSync(path.dirname(arquivo), { recursive: true });
     const tmp = `${arquivo}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ pedido }));
+    fs.writeFileSync(tmp, JSON.stringify(estado));
     fs.renameSync(tmp, arquivo);
   } catch { /* falha de escrita não derruba o hook */ }
 }
 
+// Estado gravado: {pedido: boolean, em?: epoch ms}. Arquivo sem o formato vira null (fail-closed).
 function ler(arquivo) {
   try {
     const dados = JSON.parse(fs.readFileSync(arquivo, 'utf8'));
     return dados && typeof dados === 'object' && !Array.isArray(dados) && typeof dados.pedido === 'boolean'
-      ? dados.pedido
+      ? dados
       : null;
   } catch {
     return null;
   }
 }
 
-function revisaoPedida(entrada, home) {
+// Pedido true só vale com `em` numérico dentro do TTL; arquivo antigo sem `em` já está expirado.
+function pedidoValido(dados, agora = Date.now()) {
+  if (dados.pedido !== true || typeof dados.em !== 'number') return false;
+  const idade = agora - dados.em;
+  return idade >= 0 && idade < PEDIDO_TTL_MS;
+}
+
+function revisaoPedida(entrada, home, agora = Date.now()) {
   if (sessaoValida(entrada.session_id)) {
     const s = ler(arquivoSessao(home, entrada.session_id));
-    if (s !== null) return s;
+    if (s !== null) return pedidoValido(s, agora);
   }
   if (typeof entrada.cwd === 'string' && entrada.cwd) {
     const p = ler(arquivoProjeto(home, entrada.cwd));
-    if (p !== null) return p;
+    if (p !== null) return pedidoValido(p, agora);
   }
   return false;
 }
@@ -156,14 +189,19 @@ function ehAcaoDeRevisao(entrada) {
   return false;
 }
 
-function processarPrompt(entrada, home) {
+// Prompt neutro não toca no estado: o pedido persiste até o TTL ou até negação explícita.
+// Negação vence pedido no mesmo prompt (fail-closed).
+function processarPrompt(entrada, home, agora = Date.now()) {
   if (!entrada || typeof entrada.prompt !== 'string') return;
   if (!ehFalaDoMantenedor(entrada.prompt)) return;
   // Resposta curta ("sim", "continue") confirma o pedido anterior; não o apaga.
   if (RESPOSTA_CURTA.test(semAcento(entrada.prompt).toLowerCase().trim())) return;
-  const pedido = pediuRevisao(entrada.prompt);
-  if (sessaoValida(entrada.session_id)) gravar(arquivoSessao(home, entrada.session_id), pedido);
-  if (typeof entrada.cwd === 'string' && entrada.cwd) gravar(arquivoProjeto(home, entrada.cwd), pedido);
+  let estado;
+  if (negaRevisao(entrada.prompt)) estado = { pedido: false };
+  else if (pediuRevisao(entrada.prompt)) estado = { pedido: true, em: agora };
+  else return;
+  if (sessaoValida(entrada.session_id)) gravar(arquivoSessao(home, entrada.session_id), estado);
+  if (typeof entrada.cwd === 'string' && entrada.cwd) gravar(arquivoProjeto(home, entrada.cwd), estado);
 }
 
 function decidir(entrada, home = os.homedir()) {
@@ -172,7 +210,7 @@ function decidir(entrada, home = os.homedir()) {
   return { motivo: MOTIVO };
 }
 
-module.exports = { pediuRevisao, ehAcaoDeRevisao, revisaoPedida, decidir, chaveProjeto, processarPrompt };
+module.exports = { pediuRevisao, negaRevisao, pedidoValido, PEDIDO_TTL_MS, ehAcaoDeRevisao, revisaoPedida, decidir, chaveProjeto, processarPrompt };
 
 if (require.main === module) {
   lerPayload((raw) => {

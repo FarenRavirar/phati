@@ -153,8 +153,11 @@ test('nginx da pilha Rust monta diretório conf.d (não arquivo: inode obsoleto 
 });
 
 test('Dockerfile da pilha Rust constrói os binários e a ponte wasm, roda como usuário não-root e executa o web', () => {
-  assert.match(dockerfile, /FROM rust:1\.100-bookworm@sha256:[0-9a-f]{64} AS construcao/, 'imagem de build sem digest fixo');
-  assert.match(dockerfile, /FROM debian:bookworm-slim@sha256:[0-9a-f]{64}/, 'imagem final sem digest fixo');
+  assert.match(dockerfile, /FROM rust:1\.100-trixie@sha256:[0-9a-f]{64} AS construcao/, 'imagem de build sem digest fixo');
+  assert.match(dockerfile, /FROM debian:trixie-slim@sha256:[0-9a-f]{64}/, 'imagem final sem digest fixo');
+  // GDAL de sistema (T5.5.1): build com libgdal-dev e runtime com libgdal36; trixie traz 3.10.3, dentro de 3.8-3.13.
+  assert.match(dockerfile, /apt-get install -y --no-install-recommends libgdal-dev/, 'build sem libgdal-dev');
+  assert.match(dockerfile, /libgdal36/, 'runtime sem libgdal36');
   assert.match(dockerfile, /cargo build --locked --release -p banco -p web/);
   assert.match(dockerfile, /cargo build --locked --release -p ponte_mapa --target wasm32-unknown-unknown/);
   assert.match(dockerfile, /wasm-bindgen target\/wasm32-unknown-unknown\/release\/ponte_mapa\.wasm --target web/);
@@ -201,6 +204,18 @@ test('runner de navegador da pilha Rust usa compose.dev.yaml, que define os serv
   assert.match(composeDev, /127\.0\.0\.1:55499:5432/);
   assert.match(composeDev, /network_mode: host/);
   assert.match(composeDev, /PHATI_PORTA: "30001"/);
+});
+
+test('compose de desenvolvimento usa a imagem trixie com o digest do Dockerfile e instala libgdal-dev nos serviços que compilam com gdal', () => {
+  const dockerfileRust = fs.readFileSync(path.join(RUST, 'Dockerfile'), 'utf8');
+  const digest = dockerfileRust.match(/FROM rust:1\.100-trixie@(sha256:[0-9a-f]{64}) AS construcao/)?.[1];
+  assert.ok(digest, 'Dockerfile sem a imagem trixie com digest');
+  assert.doesNotMatch(composeDev, /bookworm/, 'compose de desenvolvimento ainda usa bookworm (GDAL 3.6.2, fora da faixa 3.8-3.13)');
+  for (const servico of ['migracao', 'app']) {
+    const bloco = blocoDev(servico);
+    assert.ok(bloco.includes(`image: rust:1.100-trixie@${digest}`), `${servico} fora da imagem trixie com o digest do Dockerfile`);
+    assert.match(bloco, /apt-get install -y -qq --no-install-recommends libgdal-dev pkg-config/, `${servico} sem libgdal-dev pkg-config`);
+  }
 });
 
 // Bloco de um serviço do compose.dev.yaml (do `  nome:` até o próximo serviço ou seção de topo). Sem bloco, o teste reprova.
@@ -313,4 +328,13 @@ test('serviço semente da homologação: one-shot por profile, fora do up, únic
   for (const [nome, servico] of Object.entries(servicosCfg)) {
     if (nome !== 'semente') assert.notEqual(servico.environment?.PHATI_AMBIENTE, 'homologacao', `${nome} não pode definir PHATI_AMBIENTE=homologacao`);
   }
+});
+
+test('camadas raster: app monta o volume privado só leitura e CAMADAS_DIR aponta para ele (spec 020 T5.5.3)', () => {
+  for (const [nome, texto] of [['compose.yaml', compose], ['compose.dev.yaml', composeDev]]) {
+    assert.match(texto, /camadas_raster:\/camadas:ro/, `${nome} monta camadas_raster só leitura em /camadas`);
+    assert.match(texto, /CAMADAS_DIR: \$\{CAMADAS_DIR:-\/camadas\}/, `${nome} define CAMADAS_DIR`);
+    assert.doesNotMatch(texto, /camadas_raster:\/camadas(?!:ro)/, `${nome} não monta camadas com escrita`);
+  }
+  assert.doesNotMatch(compose, /^\s*ports:/m, 'o volume de camadas não abre porta');
 });

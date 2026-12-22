@@ -122,15 +122,16 @@ function lerTomlTexto(texto) {
 const lerToml = (arquivo) => lerTomlTexto(fs.readFileSync(arquivo, 'utf8'));
 const ignoradosDeToml = (toml) => toml?.advisories?.ignore ?? null;
 
-const IGNORADOS_PERMITIDOS = ['RUSTSEC-2024-0436'];
+// Listas separadas: audit aceita a exceção do paste e a do chrono (RUSTSEC-2026-0543, só via gdal); deny aceita só o paste.
+const IGNORADOS_PERMITIDOS = { audit: ['RUSTSEC-2024-0436', 'RUSTSEC-2026-0543'], deny: ['RUSTSEC-2024-0436'] };
 
 test('políticas Rust permanecem fechadas e com os limites decididos', () => {
   const audit = lerToml(AUDIT);
   const deny = lerToml(DENY);
   const clippy = fs.readFileSync(CLIPPY, 'utf8');
   assert.deepEqual(audit.output?.deny, ['warnings'], 'audit deve negar warnings');
-  assert.deepEqual(ignoradosDeToml(audit), IGNORADOS_PERMITIDOS, 'audit só aceita a exceção documentada');
-  assert.deepEqual(ignoradosDeToml(deny), IGNORADOS_PERMITIDOS, 'deny só aceita a exceção documentada');
+  assert.deepEqual(ignoradosDeToml(audit), IGNORADOS_PERMITIDOS.audit, 'audit só aceita as exceções documentadas');
+  assert.deepEqual(ignoradosDeToml(deny), IGNORADOS_PERMITIDOS.deny, 'deny só aceita a exceção documentada');
   assert.equal(deny.bans?.['multiple-versions'], 'warn');
   assert.equal(deny.bans?.wildcards, 'deny');
   assert.equal(deny.sources?.['unknown-registry'], 'deny');
@@ -140,9 +141,9 @@ test('políticas Rust permanecem fechadas e com os limites decididos', () => {
 
 test('chave ignore comentada não conta como exceção ativa no TOML', () => {
   const soComentada = lerTomlTexto('[advisories]\n# ignore = ["RUSTSEC-0000-0000"]\nignore = ["RUSTSEC-2024-0436"]\n');
-  assert.deepEqual(ignoradosDeToml(soComentada), IGNORADOS_PERMITIDOS);
+  assert.deepEqual(ignoradosDeToml(soComentada), IGNORADOS_PERMITIDOS.deny);
   const extraAtiva = lerTomlTexto('[advisories]\n# ignore = ["RUSTSEC-0000-0000"]\nignore = ["RUSTSEC-2024-0436", "RUSTSEC-0000-0000"]\n');
-  assert.notDeepEqual(ignoradosDeToml(extraAtiva), IGNORADOS_PERMITIDOS);
+  assert.notDeepEqual(ignoradosDeToml(extraAtiva), IGNORADOS_PERMITIDOS.deny);
 });
 
 function ampliarIgnoreAtivo(texto) {
@@ -155,12 +156,13 @@ function ampliarIgnoreAtivo(texto) {
 
 test('exceções de advisory reprovam quando a lista permitida é ampliada (caminho infeliz)', () => {
   for (const [arquivo, nome] of [[AUDIT, 'audit'], [DENY, 'deny']]) {
+    const permitidos = IGNORADOS_PERMITIDOS[nome];
     const texto = fs.readFileSync(arquivo, 'utf8');
     const ampliado = ampliarIgnoreAtivo(texto);
     assert.notEqual(ampliado, texto, `${nome}: mutação não aplicou`);
     const toml = lerTomlTexto(ampliado);
-    assert.notDeepEqual(ignoradosDeToml(toml), IGNORADOS_PERMITIDOS, `${nome}: exceção extra deveria reprovar`);
-    assert.deepEqual(ignoradosDeToml(toml), [...IGNORADOS_PERMITIDOS, 'RUSTSEC-0000-0000']);
+    assert.notDeepEqual(ignoradosDeToml(toml), permitidos, `${nome}: exceção extra deveria reprovar`);
+    assert.deepEqual(ignoradosDeToml(toml), [...permitidos, 'RUSTSEC-0000-0000']);
   }
 });
 
@@ -172,8 +174,8 @@ test('políticas Rust têm testes que detectam remoção ou alteração das regr
   const crate = fs.readFileSync(path.join(RAIZ, 'crates', 'dominio', 'Cargo.toml'), 'utf8');
   const exigeRegra = (texto, expressao, nome) => assert.match(texto, expressao, nome);
   assert.deepEqual(audit.output?.deny, ['warnings'], 'audit deve negar warnings');
-  assert.deepEqual(ignoradosDeToml(audit), IGNORADOS_PERMITIDOS, 'audit deve manter só a exceção documentada');
-  assert.deepEqual(ignoradosDeToml(deny), IGNORADOS_PERMITIDOS, 'deny deve manter só a exceção documentada');
+  assert.deepEqual(ignoradosDeToml(audit), IGNORADOS_PERMITIDOS.audit, 'audit deve manter só as exceções documentadas');
+  assert.deepEqual(ignoradosDeToml(deny), IGNORADOS_PERMITIDOS.deny, 'deny deve manter só a exceção documentada');
   assert.equal(deny.bans?.wildcards, 'deny', 'deny deve bloquear wildcards');
   assert.equal(deny.sources?.['unknown-registry'], 'deny', 'deny deve bloquear registry desconhecido');
   exigeRegra(clippy, /too-many-lines-threshold\s*=\s*60/, 'clippy deve manter o limite');

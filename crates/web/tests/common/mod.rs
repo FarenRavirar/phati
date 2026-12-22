@@ -2,6 +2,8 @@
 
 #[path = "../../../banco/tests/common.rs"]
 pub mod banco_apoio;
+pub mod busca;
+pub mod raster;
 
 pub use banco_apoio::{chave_teste, url_com_banco};
 
@@ -194,9 +196,9 @@ const FIXTURE_CATALOGO_SQL: &str = r#"
             (200, 10, 20, 100, 90, 'argila', '32', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', false, false, NULL),
             (201, 10, 20, 100, 90, 'restrito', 'segredo-restrito', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', true, false, 'pesquisa'),
             (202, 10, 20, 100, 90, 'oculto', 'segredo-oculto', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', false, true, 'pesquisa'),
-            (203, 10, 20, 100, 91, 'acidez', '5.8', 'estimativa', 'pH', 'Fonte sintetica', DATE '2026-01-15', 'Interpolacao sintetica', 'vigente', 'Dado sintetico.', false, false, NULL),
-            (204, 10, 20, 100, 91, 'declividade', NULL, 'estimativa', '%', 'Fonte sintetica', DATE '2026-01-15', 'Interpolacao sintetica', 'em analise', 'Dado sintetico ausente.', false, false, NULL),
-            (205, 10, 20, 100, 91, 'zero', '0', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', false, false, NULL),
+            (203, 10, 20, 101, 91, 'acidez', '5.8', 'estimativa', 'pH', 'Fonte sintetica', DATE '2026-01-15', 'Interpolacao sintetica', 'vigente', 'Dado sintetico.', false, false, NULL),
+            (204, 10, 20, 101, 91, 'declividade', NULL, 'estimativa', '%', 'Fonte sintetica', DATE '2026-01-15', 'Interpolacao sintetica', 'em analise', 'Dado sintetico ausente.', false, false, NULL),
+            (205, 10, 20, 101, 91, 'zero', '0', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', false, false, NULL),
             (206, 10, 20, 100, 94, 'nao_vigente', '999', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', false, false, NULL),
             (207, 10, 21, 104, 92, 'argila', '10', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', false, false, NULL),
             (208, 11, 22, NULL, 93, 'argila', '20', 'medicao', '%', 'Fonte sintetica', DATE '2026-01-15', 'campo', 'vigente', 'Dado sintetico.', false, false, NULL);

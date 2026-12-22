@@ -217,6 +217,56 @@ const CASES = [
     JSON.stringify({ last_assistant_message: 'a'.repeat(100) + '\nAjustei docs/regras.md aqui.' }),
     (r) => r.code === 0,
   ],
+  [
+    'fecho ponytail: corpo em 1 linha e "Pulei" na última permite (2 linhas)',
+    entradaCom([usuario('faz'), assistente(txt('Seguindo.\nPulei: testes de borda. Risco: baixo.'))]),
+    (r) => r.code === 0 && r.stderr === '',
+  ],
+  [
+    'fecho ponytail com last_assistant_message permite (campo tem precedência)',
+    JSON.stringify({ last_assistant_message: 'Pronto.\nPulei: nada. Risco: nenhum.' }),
+    (r) => r.code === 0,
+  ],
+  [
+    'fecho ponytail em 2 blocos de texto do mesmo turno permite',
+    entradaCom([usuario('faz'), assistente(txt('Pronto.'), txt('Pulei: nada. Risco: nenhum.'))]),
+    (r) => r.code === 0,
+  ],
+  [
+    'fecho ponytail sem corpo de 1 linha ainda é 2 linhas e permite',
+    entradaCom([usuario('faz'), assistente(txt('Pulei: nada. Risco: nenhum.'))]),
+    (r) => r.code === 0,
+  ],
+  [
+    '2 linhas sem fecho Pulei cobra (regra de 1 linha continua)',
+    entradaCom([usuario('faz'), assistente(txt('Seguindo.\nDetalhe sem fecho.'))]),
+    (r) => r.code === 2,
+  ],
+  [
+    '3 linhas com fecho Pulei na última cobra',
+    entradaCom([usuario('faz'), assistente(txt('a\nb\nPulei: x. Risco: y.'))]),
+    (r) => r.code === 2,
+  ],
+  [
+    'fecho Pulei fora da última linha cobra',
+    entradaCom([usuario('faz'), assistente(txt('Pulei: x. Risco: y.\nb'))]),
+    (r) => r.code === 2,
+  ],
+  [
+    'palavra Pulei sem ser início da linha cobra (2 linhas)',
+    entradaCom([usuario('faz'), assistente(txt('Seguindo.\nNão pulei nada aqui.'))]),
+    (r) => r.code === 2,
+  ],
+  [
+    'fecho ponytail não libera 3 linhas com Pulei no meio',
+    entradaCom([usuario('faz'), assistente(txt('a\nPulei: x. Risco: y.\nc'))]),
+    (r) => r.code === 2,
+  ],
+  [
+    'mensagem de bloqueio cita o fecho "Pulei"',
+    entradaCom([usuario('faz'), assistente(txt(DUAS_LINHAS))]),
+    (r) => r.stderr.includes('Pulei: X. Risco: Y.'),
+  ],
 ];
 
 let fails = 0;

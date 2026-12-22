@@ -51,6 +51,14 @@ test('evento desconhecido ou ausente não injeta nada e sai com 0', () => {
   assert.equal(rodar(undefined, '{}'), '');
 });
 
+test('regra injetada traz o fecho do ponytail "Pulei: ... Risco: ..." na última linha, até 2 linhas', () => {
+  const texto = contextoDe(rodar('SessionStart', ''));
+  assert.match(texto, /fecho do ponytail, 2026-12-21/);
+  assert.match(texto, /"Pulei: \.\.\. Risco: \.\.\."/);
+  assert.match(texto, /até 2 linhas/);
+  assert.match(texto, /sobrepõe a regra de brevidade/);
+});
+
 test('falha e saída de comando ou teste com rc citado são exceções em prosa normal', () => {
   const texto = contextoDe(rodar('SubagentStart', ''));
   assert.match(texto, /falha \(com o erro\)/);

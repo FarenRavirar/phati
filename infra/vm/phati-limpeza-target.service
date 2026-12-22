@@ -1,0 +1,10 @@
+[Unit]
+Description=Limpeza do target/ do Cargo: unidades de build e sessões incrementais sem uso há 4 dias
+Documentation=file://%h/phati-dev/infra/vm/README.md
+
+[Service]
+Type=oneshot
+# Roda como o usuário da sessão (systemctl --user); sem sudo. O script recusa se cargo ou rustc estiver ativo.
+ExecStart=%h/phati-dev/infra/vm/phati-limpeza-target.sh %h/phati-dev/target
+# Um target grande leva dezenas de segundos só para varrer; o teto evita que o systemd corte no meio do apagar.
+TimeoutStartSec=30min

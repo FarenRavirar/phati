@@ -676,3 +676,65 @@ async fn sub_area_raiz_arquivada_esvazia_a_arvore() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+// Spec 020 T5.5.4 achado (b), medido em 2026-12-21: quem tem só a sub-área 101 (pessoa 38, mesmo com categoria)
+// recebe 404 igual ao inexistente no catálogo da fazenda 20, porque `fazenda_autorizada` não lê a linha da fazenda
+// sob a RLS `fazenda_escopo` (`autorizado(empresa, fazenda, NULL)`), o mesmo predicado de `versao_escopo`. Assim
+// `camadas_do_catalogo` nunca roda para esse caso: a RLS de `versao_camada` não esconde camada nessa rota.
+#[tokio::test]
+async fn catalogo_de_quem_so_tem_sub_area_responde_igual_ao_inexistente() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    sqlx::query("INSERT INTO app.pessoa (id, cpf, senha_hash) VALUES (38, 'removido:38', 'hash')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id)
+         VALUES (69, 38, 10, 20, 101, 43)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.concessao_categoria (concessao_id, categoria) VALUES (69, 'pesquisa')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 38).await;
+    let (status, negado) = corpo_bruto(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "GET",
+            "/empresa/10/fazenda/20/catalogo",
+        )
+        .await,
+    )
+    .await;
+    let (status_inexistente, inexistente) = corpo_bruto(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "GET",
+            "/empresa/10/fazenda/999/catalogo",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status_inexistente, StatusCode::NOT_FOUND);
+    assert_eq!(
+        negado, inexistente,
+        "fora do alcance responde igual ao inexistente"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+async fn corpo_bruto(resposta: Response) -> (StatusCode, Vec<u8>) {
+    let status = resposta.status();
+    let corpo = to_bytes(resposta.into_body(), 256 * 1024).await.unwrap();
+    (status, corpo.to_vec())
+}

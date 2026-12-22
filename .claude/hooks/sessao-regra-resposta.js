@@ -17,9 +17,11 @@
 
 const EVENTOS = new Set(['SessionStart', 'SubagentStart']);
 
-const REGRA = 'Regra de resposta do projeto (decisão do mantenedor, 2026-12-11): no chat, a resposta tem no máximo '
-  + '1 linha, com poucas palavras. Vocabulário preferido: "sim", "não", "seguindo", "continuando" '
-  + '(também aceitos: "ok", "pronto", "aguardo", "parado"). '
+const REGRA = 'Regra de resposta do projeto (decisão do mantenedor, 2026-12-11; fecho do ponytail, 2026-12-21): '
+  + 'no chat, o corpo da resposta tem no máximo 1 linha, com poucas palavras. Vocabulário preferido: "sim", "não", '
+  + '"seguindo", "continuando" (também aceitos: "ok", "pronto", "aguardo", "parado"). '
+  + 'Fecho do ponytail ultra: a última linha começa com "Pulei: ... Risco: ..." (ou "Pulei: nada. Risco: nenhum."); '
+  + 'o total é de até 2 linhas, e o fecho sobrepõe a regra de brevidade. '
   + 'Exceções, em prosa normal: aviso de segurança, ação irreversível, pergunta ao mantenedor por AskUserQuestion, '
   + 'falha (com o erro) e saída de comando ou teste com o rc citado (o orquestrador precisa da evidência), '
   + 'e texto que sai do chat (código, commit, doc, PR).';
