@@ -35,6 +35,9 @@ const REGRAS = [
   // Scripts do Turborepo: o de pytest aciona python; o de navegador e o override do compose acionam navegador.
   // Os dois scripts que o job rust usa (cobertura e tipos do Rust) também acionam rust.
   [/^scripts\/turbo\/(cobertura-rust|tipos-rust)\.sh$/, ['python', 'node', 'navegador', 'rust']],
+  // Shell dos passos cargo do job rust e a imagem que ele usa (infra/rust/Dockerfile): o job rust e os testes node que leem os dois.
+  [/^scripts\/ci-rust-imagem\.sh$/, ['rust', 'node']],
+  [/^infra\/rust\/Dockerfile$/, ['rust', 'node']],
   [/^scripts\/turbo\//, ['python', 'node', 'navegador']],
   [/^(scripts|\.githooks|\.claude)\//, ['node']],
   [/^\.agents\//, []],

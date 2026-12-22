@@ -187,18 +187,19 @@ fn tiff_2048_sem_overview_no_zoom_10_passa_pela_janela_pequena() {
     assert!(matches!(resultado, ResultadoTile::Desenhado { .. }));
 }
 
-/// Consulta pontual (uma célula, R21/R24) em COG de bloco 32 e 512×512: I/O frio ≤ 64 KiB e p95 ≤ 500 ms por consulta.
-/// Por que 512 e não 2048: com bloco 32, o GDAL lê as tabelas de offset/tamanho de cada bloco ao abrir (4096 blocos no
-/// 2048). No CI, GDAL 3.8.4 (Ubuntu 24.04, runner do job rust) leu 73712 bytes com o 2048; 512 tem 256 blocos. O bloco
-/// de 32 pede o COG `BLOCKSIZE=32`: a GDAL emite aviso e mantém 32×32 nas versões medidas (3.8.4, 3.10.3, 3.12.2).
+/// Consulta pontual (uma célula, R21/R24) em COG de bloco 64 e 512×512: I/O frio ≤ 64 KiB e p95 ≤ 500 ms por consulta.
+/// Por que 512 e não 2048: o GDAL lê as tabelas de offset/tamanho de cada bloco ao abrir, e o número de blocos cresce
+/// com o lado. No CI, GDAL 3.8.4 (Ubuntu 24.04, runner do job rust) leu 73712 bytes com o 2048 de bloco 32 (4096 blocos),
+/// medido antes da troca para bloco 64; 512 tem 64 blocos de 64×64. Medição de bloco 64 registrada em 2026-12-22: 28 794
+/// bytes a frio com o PROJ já carregado (rc 0). A exigência de gerar COG de bloco ≤ 64 px é da ingestão (backlog da 023).
 #[test]
-fn consulta_pontual_no_cog_512_bloco_32_le_ate_64_kib_e_p95_ate_500_ms() {
+fn consulta_pontual_no_cog_512_bloco_64_le_ate_64_kib_e_p95_ate_500_ms() {
     use banco::raster::{Amostragem, Origem, ResultadoCelula, consultar_celula};
     let dir = diretorio("consulta");
     let tiff = dir.join("mdt.tif");
     let cog = dir.join("mdt-cog.tif");
     criar_tiff_de_lado(&tiff, 512);
-    criar_cog(&tiff, &cog, 32);
+    criar_cog(&tiff, &cog, 64);
     // Processo aquecido: a primeira consulta de um processo carrega o PROJ (proj.db) para resolver o SRS, uma vez
     // por processo. Medido em processo novo, sem o aquecimento: 558957 bytes na primeira consulta e 16498 na
     // segunda (GDAL 3.12.2, local). No CI (GDAL 3.8.4) a primeira leu 51323. Esse custo é do processo, não da
@@ -251,7 +252,7 @@ fn consulta_pontual_no_cog_512_bloco_32_le_ate_64_kib_e_p95_ate_500_ms() {
     tempos.sort();
     let p95 = tempos[(REPETICOES * 95).div_ceil(100) - 1];
     eprintln!(
-        "medido consulta pontual COG 2048: io_frio_bytes={io_frio} (limite 65536) p95={p95:?} (limite 500ms)"
+        "medido consulta pontual COG 512: io_frio_bytes={io_frio} (limite 65536) p95={p95:?} (limite 500ms)"
     );
     assert!(io_frio <= 64 * 1024, "consulta pontual leu {io_frio} bytes");
     assert!(
