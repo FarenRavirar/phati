@@ -5,7 +5,7 @@ Arquivos versionados, a instalar na VM pelo mantenedor (o agente não escreve em
 | Arquivo | Vai para (na VM) | O que faz |
 |---|---|---|
 | `daemon.json` | `/etc/docker/daemon.json` | Rotação dos logs dos contêineres (`json-file`, 10m x 3) e GC do BuildKit com teto de 20GB. |
-| `phati-limpeza-docker.sh` | `/usr/local/sbin/phati-limpeza-docker` | `container`, `image` (dangling) e `builder prune` com `until=168h`; imagens tagueadas de teste (`phati-t*-teste-*`, `phati017-*`, `phati020-*`) com mais de 168 h e sem contêiner, por `rmi` sem `-f`; depois `system df`. Sem volume. |
+| `phati-limpeza-docker.sh` | `/usr/local/sbin/phati-limpeza-docker` | contêiner parado do phati (`ps` com filtro e `rm` seletivo por nome `^phati` e idade, sem `container prune`), `image` (dangling) e `builder prune` com `until=168h`; imagens tagueadas de teste (`phati-t*-teste-*`, `phati017-*`, `phati020-*`) com mais de 168 h e sem contêiner, por `rmi` sem `-f`; depois `system df`. Sem volume. |
 | `phati-limpeza-docker.service` + `.timer` | `/etc/systemd/system/` | Roda a limpeza todo dia às 04:30 (+ até 10 min), sob `flock -w 3600 -E 75 /opt/phati/.trava`. |
 | `phati-alerta-disco.sh` | `/usr/local/sbin/phati-alerta-disco` | Sai 1 com `ALERTA` quando `/` chega a 80%. |
 | `phati-alerta-disco.service` + `.timer` | `/etc/systemd/system/` | Checa a cada hora. |

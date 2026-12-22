@@ -209,6 +209,20 @@ pub fn validar_metadado(m: &MetadadoRaster) -> Result<(), ErroRaster> {
     Ok(())
 }
 
+/// Transformação afim sem rotação, com origem e escala finitas e escala não nula. NaN ou zero em gt[1]/gt[5] não é
+/// raster georreferenciado: sem essa recusa, a conta de célula dá NaN e o cast para índice lê a célula 0,0. Origem
+/// NaN faz a mesma coisa (x - NaN = NaN), então também recusa.
+fn geotransform_suportado(gt: [f64; 6]) -> bool {
+    gt[0].is_finite()
+        && gt[3].is_finite()
+        && gt[2] == 0.0
+        && gt[4] == 0.0
+        && gt[1].is_finite()
+        && gt[1] != 0.0
+        && gt[5].is_finite()
+        && gt[5] != 0.0
+}
+
 /// Leitura pontual de uma célula (R21, R24, R25). `crs_epsg` é o CRS da coordenada (4326 ou 4674, já validado
 /// pelo módulo `coordenada`); a coordenada vai para o SRS do arquivo com ordem lon/lat, a célula é a que contém
 /// o ponto (vizinho mais próximo, janela de uma célula) e o nodata é o do catálogo, não o do arquivo.
@@ -256,7 +270,7 @@ pub fn consultar_celula(
     }
 
     let gt = ds.geo_transform().map_err(|_| ErroRaster::LeituraFalhou)?;
-    if gt[2] != 0.0 || gt[4] != 0.0 {
+    if !geotransform_suportado(gt) {
         return Err(ErroRaster::GeoTransformNaoSuportado);
     }
     let coluna = ((x - gt[0]) / gt[1]).floor();
@@ -416,7 +430,7 @@ pub fn renderizar_tile(
         CoordTransform::new(&mercator, &destino).map_err(|_| ErroRaster::LeituraFalhou)?;
 
     let gt = ds.geo_transform().map_err(|_| ErroRaster::LeituraFalhou)?;
-    if gt[2] != 0.0 || gt[4] != 0.0 {
+    if !geotransform_suportado(gt) {
         return Err(ErroRaster::GeoTransformNaoSuportado);
     }
     let (largura, altura) = ds.raster_size();
@@ -443,16 +457,29 @@ pub fn renderizar_tile(
         return Ok(ResultadoTile::ForaDaExtensao);
     };
 
-    let nivel = escolher_nivel_de_leitura(&ds, janela)?;
-    let (buffer, janela_lida, escala) = ler_janela(&ds, janela, nivel)?;
-    let celulas = buffer.data();
-    let faixa = faixa_dos_validos(celulas, nodata);
-    let rgba = pintar_tile(&pixels, celulas, janela_lida, escala, faixa, largura, altura);
+    let (rgba, janela_lida) = rgba_do_tile(&ds, janela, &pixels, nodata, (largura, altura))?;
     let png = codificar_png(&rgba)?;
     Ok(ResultadoTile::Desenhado {
         png,
-        bytes_lidos: (janela.largura * janela.altura * std::mem::size_of::<f64>()) as u64,
+        bytes_lidos: (janela_lida.largura * janela_lida.altura * std::mem::size_of::<f64>()) as u64,
     })
+}
+
+/// Lê a janela no nível escolhido e pinta o tile em RGBA. Devolve também a janela efetivamente lida (no overview, em
+/// coordenadas do overview), que é a base de `bytes_lidos`. Tirado de `renderizar_tile` para ficar dentro do limite de linhas.
+fn rgba_do_tile(
+    ds: &gdal::Dataset,
+    janela: Janela,
+    pixels: &[Option<(f64, f64)>],
+    nodata: f64,
+    (largura, altura): (usize, usize),
+) -> Result<(Vec<u8>, Janela), ErroRaster> {
+    let nivel = escolher_nivel_de_leitura(ds, janela)?;
+    let (buffer, janela_lida, escala) = ler_janela(ds, janela, nivel)?;
+    let celulas = buffer.data();
+    let faixa = faixa_dos_validos(celulas, nodata);
+    let rgba = pintar_tile(pixels, celulas, janela_lida, escala, faixa, largura, altura);
+    Ok((rgba, janela_lida))
 }
 
 /// Nível de onde o tile é lido: o raster nativo ou um overview escolhido por `escolher_nivel_de_leitura`.
@@ -741,21 +768,24 @@ const LIMIAR_SOBREAMOSTRAGEM: f64 = 1.3;
 /// Escolhe o nível de leitura do tile. Janela que cabe no limite nativo lê o raster direto. Acima dele, usa o
 /// overview de maior fator aceito (fator < LIMIAR × alvo, com alvo = min(largura, altura)/256) e só se a janela
 /// nesse nível couber no limite; senão recusa com `SemVisaoGeral`.
-fn escolher_nivel_de_leitura(ds: &gdal::Dataset, janela: Janela) -> Result<NivelLeitura, ErroRaster> {
+fn escolher_nivel_de_leitura(
+    ds: &gdal::Dataset,
+    janela: Janela,
+) -> Result<NivelLeitura, ErroRaster> {
     let limite = LIMITE_BYTES_TILE as f64;
     let bytes_nativos = (janela.largura * janela.altura * std::mem::size_of::<f64>()) as f64;
     if bytes_nativos <= limite {
         return Ok(NivelLeitura::Nativo);
     }
     let banda = ds.rasterband(1).map_err(|_| ErroRaster::LeituraFalhou)?;
-    let (largura, _) = ds.raster_size();
+    let (largura, altura_raster) = ds.raster_size();
     let alvo = janela.largura.min(janela.altura) as f64 / LADO_TILE as f64;
     let total = banda
         .overview_count()
         .map_err(|_| ErroRaster::LeituraFalhou)?;
-    let mut escolhido: Option<(usize, f64)> = None;
+    let mut escolhido: Option<(usize, f64, (usize, usize))> = None;
     for indice in 0..total.max(0) as usize {
-        let (ow, _) = banda
+        let (ow, oh) = banda
             .overview(indice)
             .map_err(|_| ErroRaster::LeituraFalhou)?
             .size();
@@ -764,23 +794,33 @@ fn escolher_nivel_de_leitura(ds: &gdal::Dataset, janela: Janela) -> Result<Nivel
         }
         let fator = largura as f64 / ow as f64;
         let aceito = fator < LIMIAR_SOBREAMOSTRAGEM * alvo;
-        if aceito && escolhido.is_none_or(|(_, f)| fator > f) {
-            escolhido = Some((indice, fator));
+        if aceito && escolhido.is_none_or(|(_, f, _)| fator > f) {
+            escolhido = Some((indice, fator, (ow, oh)));
         }
     }
-    let Some((indice, fator)) = escolhido else {
+    let Some((indice, _, tamanho)) = escolhido else {
         return Err(ErroRaster::SemVisaoGeral);
     };
-    let bytes_no_nivel = (janela.largura as f64 / fator) * (janela.altura as f64 / fator) * 8.0;
-    if bytes_no_nivel <= limite {
+    if bytes_no_overview(janela, (largura, altura_raster), tamanho) <= limite {
         return Ok(NivelLeitura::Overview(indice));
     }
     Err(ErroRaster::SemVisaoGeral)
 }
 
+/// Bytes (8 por célula) da janela já convertida para o overview, com as dimensões arredondadas que o GDAL lê.
+/// Conta o arredondamento, então o teto vale para a leitura real e não para a razão janela/fator.
+fn bytes_no_overview(janela: Janela, dimensoes: (usize, usize), overview: (usize, usize)) -> f64 {
+    let ov = janela_no_overview(janela, dimensoes, overview);
+    (ov.largura * ov.altura * std::mem::size_of::<f64>()) as f64
+}
+
 /// Janela do tile no overview de tamanho `(ow, oh)`, a partir da janela no raster de `(largura, altura)`: cobre
 /// todas as células da janela original (arredonda o início para baixo e o fim para cima, sem sair do overview).
-fn janela_no_overview(janela: Janela, (largura, altura): (usize, usize), (ow, oh): (usize, usize)) -> Janela {
+fn janela_no_overview(
+    janela: Janela,
+    (largura, altura): (usize, usize),
+    (ow, oh): (usize, usize),
+) -> Janela {
     let fator_c = ow as f64 / largura as f64;
     let fator_r = oh as f64 / altura as f64;
     let c0 = (janela.c0 as f64 * fator_c).floor().max(0.0) as isize;
@@ -877,6 +917,38 @@ mod testes {
         };
         let ov = janela_no_overview(janela, (2048, 1024), (1024, 512));
         assert_eq!((ov.c0, ov.r0, ov.largura, ov.altura), (1, 2, 501, 201));
+    }
+
+    // Teto pelo arredondado: a razão janela/fator dá 800000 bytes (cabe em 800000), mas a janela do overview é 501×201
+    // e custa 805608. O teto tem de recusar essa borda, não aceitar pela conta sem arredondar.
+    #[test]
+    fn teto_de_bytes_conta_o_arredondado_do_overview_nos_dois_eixos() {
+        let janela = Janela {
+            c0: 1,
+            r0: 5,
+            largura: 1000,
+            altura: 400,
+        };
+        let limite = 800_000.0;
+        let razao = (1000.0 / 2.0) * (400.0 / 2.0) * 8.0;
+        assert!(razao <= limite);
+        let arredondado = bytes_no_overview(janela, (2048, 1024), (1024, 512));
+        assert_eq!(arredondado, (501 * 201 * 8) as f64);
+        assert!(arredondado > limite);
+    }
+
+    // Janela 1024×512 alinhada na origem (0,0) lê 512×256 no overview 1024×512, sem célula extra: 1 MiB exato, cabe.
+    #[test]
+    fn teto_de_bytes_aceita_janela_alinhada_na_origem() {
+        let janela = Janela {
+            c0: 0,
+            r0: 0,
+            largura: 1024,
+            altura: 512,
+        };
+        let bytes = bytes_no_overview(janela, (2048, 1024), (1024, 512));
+        assert_eq!(bytes, (512 * 256 * 8) as f64);
+        assert!(bytes <= LIMITE_BYTES_TILE as f64);
     }
 
     // Overview 2×2 de raster 4×4 (escala 0,5). O centro nativo (1,2; 0,5) cai na célula 0 do overview (0,6), não na 1:

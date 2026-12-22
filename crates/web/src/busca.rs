@@ -279,37 +279,45 @@ async fn coordenada_impl(
         epsg,
     )
     .await?;
-    let (fonte, dentro) = match raster {
-        Some(id) => (
-            banco::raster::buscar_fonte(&mut tx, empresa_id, fazenda_id, id).await?,
-            false,
-        ),
-        None => (
-            None,
-            banco::busca::dentro_da_extensao_de_feicoes(
-                &mut tx,
-                empresa_id,
-                fazenda_id,
-                coordenada.lon,
-                coordenada.lat,
-                epsg,
-            )
-            .await?,
-        ),
+    let fonte = match raster {
+        Some(id) => banco::raster::buscar_fonte(&mut tx, empresa_id, fazenda_id, id).await?,
+        None => None,
+    };
+    // Sem fonte liberada (sem raster, ou autorização caiu entre as consultas): a extensão das feições decide
+    // entre ausente e fora_da_extensao.
+    let dentro = if fonte.is_none() {
+        banco::busca::dentro_da_extensao_de_feicoes(
+            &mut tx,
+            empresa_id,
+            fazenda_id,
+            coordenada.lon,
+            coordenada.lat,
+            epsg,
+        )
+        .await?
+    } else {
+        false
     };
     tx.commit().await?;
     let Some(fonte) = fonte else {
-        // R24: dentro da extensão das feições autorizadas, sem raster: ausente (sem valor). Fora: fora_da_extensao.
-        let estado_busca = if dentro {
-            "ausente"
-        } else {
-            "fora_da_extensao"
-        };
-        return Ok(resposta_coordenada(estado_busca, &coordenada, Value::Null));
+        return Ok(resposta_coordenada(
+            estado_sem_fonte(dentro),
+            &coordenada,
+            Value::Null,
+        ));
     };
     match leitura_do_raster(estado, &fonte, &coordenada).await {
         Ok((estado_busca, valor)) => Ok(resposta_coordenada(estado_busca, &coordenada, valor)),
         Err(resposta) => Ok(resposta),
+    }
+}
+
+/// R24: sem fonte liberada, `ausente` se o ponto está dentro da extensão das feições autorizadas (sem valor); senão `fora_da_extensao`.
+fn estado_sem_fonte(dentro_da_extensao: bool) -> &'static str {
+    if dentro_da_extensao {
+        "ausente"
+    } else {
+        "fora_da_extensao"
     }
 }
 
@@ -394,5 +402,16 @@ async fn leitura_do_raster(
         Ok(ResultadoCelula::Nodata) => Ok(("nodata", Value::Null)),
         Ok(ResultadoCelula::ForaDaExtensao) => Ok(("fora_da_extensao", Value::Null)),
         Err(_) => Err(erro_interno()),
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::estado_sem_fonte;
+
+    #[test]
+    fn sem_fonte_dentro_da_extensao_e_ausente_e_fora_e_fora_da_extensao() {
+        assert_eq!(estado_sem_fonte(true), "ausente");
+        assert_eq!(estado_sem_fonte(false), "fora_da_extensao");
     }
 }

@@ -193,7 +193,7 @@ fn tiff_2048_sem_overview_no_zoom_10_passa_pela_janela_pequena() {
 /// de 32 pede o COG `BLOCKSIZE=32`: a GDAL emite aviso e mantém 32×32 nas versões medidas (3.8.4, 3.10.3, 3.12.2).
 #[test]
 fn consulta_pontual_no_cog_512_bloco_32_le_ate_64_kib_e_p95_ate_500_ms() {
-    use banco::raster::{Amostragem, consultar_celula};
+    use banco::raster::{Amostragem, Origem, ResultadoCelula, consultar_celula};
     let dir = diretorio("consulta");
     let tiff = dir.join("mdt.tif");
     let cog = dir.join("mdt-cog.tif");
@@ -227,11 +227,16 @@ fn consulta_pontual_no_cog_512_bloco_32_le_ate_64_kib_e_p95_ate_500_ms() {
         Amostragem::VizinhoMaisProximo,
     );
     let io_frio = rchar() - antes;
-    assert!(primeira.is_ok());
+    // Coluna 192 e linha 320 do COG 512 (origem -45, passo 2/512): índice 320×512+192 = 164032, 164032 % 251 = 129.
+    let esperado = ResultadoCelula::Valor {
+        valor: 129.0,
+        origem: Origem::Estimativa,
+    };
+    assert_eq!(primeira.unwrap(), esperado);
     let mut tempos = Vec::with_capacity(REPETICOES);
     for _ in 0..REPETICOES {
         let inicio = Instant::now();
-        consultar_celula(
+        let repeticao = consultar_celula(
             &cog,
             &metadado(),
             4326,
@@ -240,6 +245,7 @@ fn consulta_pontual_no_cog_512_bloco_32_le_ate_64_kib_e_p95_ate_500_ms() {
             Amostragem::VizinhoMaisProximo,
         )
         .unwrap();
+        assert_eq!(repeticao, esperado);
         tempos.push(inicio.elapsed());
     }
     tempos.sort();
@@ -290,4 +296,58 @@ fn crs_diferente_do_raster_transforma_e_da_o_mesmo_valor() {
         io > 32 * 1024,
         "CRS diferente não carregou a transformação: {io} bytes"
     );
+}
+
+// Spec 020: escala do geotransform não finita ou zero não é raster georreferenciado. Antes, NaN passava pela
+// faixa e o cast para índice lia a célula 0,0; zero dava divisão por zero. Origem NaN também lia a célula 0,0.
+// Todos têm de recusar com GeoTransformNaoSuportado.
+#[test]
+fn consulta_recusa_geotransform_com_escala_nan_ou_zero() {
+    use banco::raster::{Amostragem, ErroRaster, consultar_celula};
+    for (nome, gt) in [
+        ("nan", [-45.0, f64::NAN, 0.0, -20.0, 0.0, -0.5]),
+        ("zero", [-45.0, 0.5, 0.0, -20.0, 0.0, 0.0]),
+        ("origem-nan", [f64::NAN, 0.5, 0.0, -20.0, 0.0, -0.5]),
+    ] {
+        let dir = diretorio(&format!("gt-{nome}"));
+        let tiff = dir.join("sem-escala.tif");
+        let driver = DriverManager::get_driver_by_name("GTiff").unwrap();
+        let mut ds = driver
+            .create_with_band_type::<f32, _>(&tiff, 4, 4, 1)
+            .unwrap();
+        ds.set_geo_transform(&gt).unwrap();
+        ds.set_spatial_ref(&SpatialRef::from_epsg(4326).unwrap())
+            .unwrap();
+        drop(ds);
+        let resultado = consultar_celula(
+            &tiff,
+            &metadado(),
+            4326,
+            -44.5,
+            -20.5,
+            Amostragem::VizinhoMaisProximo,
+        );
+        assert!(
+            matches!(resultado, Err(ErroRaster::GeoTransformNaoSuportado)),
+            "escala {nome}: {resultado:?}"
+        );
+    }
+}
+
+// Spec 020: `bytes_lidos` reporta a janela efetivamente lida. No overview, é a janela do overview, não a nativa.
+#[test]
+fn tile_com_overview_reporta_bytes_da_janela_lida() {
+    let dir = diretorio("bytes-lidos");
+    let tiff = dir.join("mdt.tif");
+    let cog = dir.join("mdt-cog.tif");
+    criar_tiff(&tiff);
+    criar_cog(&tiff, &cog, 64);
+    let (x, y) = tile_de(-44.0, -21.0, 6);
+    let ResultadoTile::Desenhado { bytes_lidos, .. } =
+        renderizar_tile(&cog, &metadado(), 6, x, y).unwrap()
+    else {
+        panic!("tile esperado desenhado");
+    };
+    // Janela do overview 248×255 (medida), 8 bytes por célula. A nativa daria 32266080 (janela 2000×2000 aprox., medida).
+    assert_eq!(bytes_lidos, (248 * 255 * 8) as u64);
 }

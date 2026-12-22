@@ -108,8 +108,9 @@ function criarVm({ comEnv = true, nomeVm = 'vm' } = {}) {
       '  *"run --rm migracao"*) [[ "${DUBLE_MIGRACAO_FALHA:-0}" == 1 ]] && exit 1 ;;',
       '  *"run --rm --no-deps provisionar"*) [[ "${DUBLE_PROVISIONAR_FALHA:-0}" == 1 ]] && exit 1 ;;',
       '  *"run --rm --no-deps estaticos_"*) [[ "${DUBLE_ESTATICOS_FALHA:-0}" == 1 ]] && exit 1 ;;',
-      // Limpeza Docker ao fim do deploy (infra/vm/phati-limpeza-docker.sh): DUBLE_LIMPEZA_FALHA faz o `container prune` falhar.
-      '  *"container prune"*) [[ "${DUBLE_LIMPEZA_FALHA:-0}" == 1 ]] && exit 1 ;;',
+      // Limpeza Docker ao fim do deploy (infra/vm/phati-limpeza-docker.sh): DUBLE_LIMPEZA_FALHA faz o `builder prune` falhar
+      // (o script não chama `container prune`; a limpeza de contêiner é seletiva, por `ps` e `rm`).
+      '  *"builder prune"*) [[ "${DUBLE_LIMPEZA_FALHA:-0}" == 1 ]] && exit 1 ;;',
       '  *"ps -q app_azul"*) echo app_azul1 ;;',
       '  *"ps -q app_verde"*) echo app_verde1 ;;',
       '  *"ps -q pgb1"*) [[ "${DUBLE_PGB:-0}" == 1 || -e "$PGB_MARCA" ]] && echo pgb11 ;;',
@@ -3723,7 +3724,9 @@ test('limpeza Docker: deploy normal com sucesso chama a limpeza do checkout', ()
     const r = v.rodar(IMPLANTAR, [v.promovido]);
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /implantado=[0-9a-f]{12} ativa=azul/);
-    assert.ok(v.indice('container prune -f --filter until=168h') >= 0, 'a limpeza roda no sucesso');
+    assert.ok(v.indice('ps -a --filter status=exited') >= 0, 'a limpeza lista os contêineres parados (ps) para remover só os do phati');
+    assert.equal(v.indice('container prune'), -1, 'sem container prune: alcançaria contêiner fora do escopo');
+    assert.equal(v.indice('rm -f'), -1, 'sem rm -f: a remoção de contêiner é seletiva e sem força');
     assert.ok(v.indice('builder prune -f --filter until=168h') >= 0, 'a limpeza chega ao builder prune');
     assert.equal(r.stderr.includes('LIMPEZA DOCKER FALHOU'), false, 'sem aviso de falha');
   } finally {
@@ -3754,7 +3757,7 @@ test('limpeza Docker: deploy que falha não chama a limpeza', () => {
     instalarLimpeza(v);
     const r = v.rodar(IMPLANTAR, [v.promovido], { DUBLE_BUILD_FALHA: '1' });
     assert.notEqual(r.status, 0, 'o build falhou, o deploy falha');
-    assert.equal(v.indice('container prune'), -1, 'sem limpeza após falha do deploy');
+    assert.equal(v.indice('ps -a --filter status=exited'), -1, 'sem limpeza após falha do deploy');
     assert.equal(v.indice('builder prune'), -1, 'sem limpeza após falha do deploy');
   } finally {
     v.limpar();

@@ -29,6 +29,7 @@ const linhas = (arquivo) => (fs.existsSync(arquivo) ? fs.readFileSync(arquivo, '
 
 // docker de mentira: anota cada chamada; sai com 1 quando a chamada contém $DOCKER_FALHA (se houver).
 // `ps` devolve $DOCKER_PS (linhas "id|nome"); `inspect` devolve a data de $DOCKER_CRIADO ("id=data", separadas por espaço).
+// `images` devolve $DOCKER_IMAGENS (uma ref por linha); `image inspect` devolve a data de $DOCKER_CRIADO_IMG ("ref=data").
 function dockerDublê(dir) {
   const log = path.join(dir, 'docker.log');
   const bin = dublê(
@@ -38,6 +39,8 @@ function dockerDublê(dir) {
       'echo "$*" >> "$DOCKER_LOG"',
       'if [[ -n "${DOCKER_FALHA:-}" && "$*" == *"$DOCKER_FALHA"* ]]; then exit 1; fi',
       'if [[ "$1" == ps ]]; then printf "%s" "${DOCKER_PS:-}"; exit 0; fi',
+      'if [[ "$1" == images ]]; then printf "%s\\n" "${DOCKER_IMAGENS:-}"; exit 0; fi',
+      'if [[ "$1 $2" == "image inspect" ]]; then for kv in ${DOCKER_CRIADO_IMG:-}; do [[ "${kv%%=*}" == "${@: -1}" ]] && printf "%s" "${kv#*=}"; done; exit 0; fi',
       'if [[ "$1" == inspect ]]; then for kv in ${DOCKER_CRIADO:-}; do [[ "${kv%%=*}" == "$4" ]] && printf "%s" "${kv#*=}"; done; exit 0; fi',
       'exit 0',
     ].join('\n'),
@@ -278,6 +281,89 @@ test('limpeza: docker ausente falha (entrada inválida, nada roda)', () => {
   try {
     const r = rodarLimpeza({ DOCKER: path.join(dir, 'docker-que-nao-existe') });
     assert.notEqual(r.status, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const VELHO = () => new Date(Date.now() - 200 * 3600e3).toISOString();
+
+test('imagem de teste: velha sai com rmi sem -f; a recente e a fora do padrão ficam, sem inspect nelas; sai 0', () => {
+  const dir = pasta('imagem-feliz-');
+  try {
+    const d = dockerDublê(dir);
+    const r = rodarLimpeza({
+      DOCKER: d.bin,
+      DOCKER_LOG: d.log,
+      DOCKER_IMAGENS: 'phati-t1-teste-velha:x\nphati-t2-teste-nova:y\nvalheim-server:latest\n',
+      DOCKER_CRIADO_IMG: `phati-t1-teste-velha:x=${VELHO()} phati-t2-teste-nova:y=${new Date(Date.now() - 2 * 3600e3).toISOString()}`,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const chamadas = linhas(d.log);
+    assert.ok(chamadas.includes('rmi phati-t1-teste-velha:x'), 'imagem de teste velha sai');
+    assert.ok(!chamadas.includes('rmi phati-t2-teste-nova:y'), 'imagem de teste recente fica');
+    assert.ok(!chamadas.some((c) => c.includes('valheim')), 'imagem fora do padrão nem inspecionada nem removida');
+    assert.ok(!chamadas.some((c) => /^rmi\b.*\s-f\b/.test(c)), 'sem rmi -f');
+    assert.match(r.stdout, /removida-teste=phati-t1-teste-velha:x/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('regressão (subshell): data ilegível de uma imagem de teste mantém a imagem, remove a outra válida e sai 1', () => {
+  const dir = pasta('imagem-data-ruim-');
+  try {
+    const d = dockerDublê(dir);
+    const r = rodarLimpeza({
+      DOCKER: d.bin,
+      DOCKER_LOG: d.log,
+      DOCKER_IMAGENS: 'phati-t1-teste-ruim:x\nphati-t2-teste-boa:y\n',
+      DOCKER_CRIADO_IMG: `phati-t1-teste-ruim:x=nao-e-data phati-t2-teste-boa:y=${VELHO()}`,
+    });
+    assert.equal(r.status, 1, 'a falha de data tem que chegar ao rc do script');
+    assert.match(r.stderr, /data de criação ilegível em phati-t1-teste-ruim:x; mantida/);
+    const chamadas = linhas(d.log);
+    assert.ok(!chamadas.includes('rmi phati-t1-teste-ruim:x'), 'imagem de data ruim fica');
+    assert.ok(chamadas.includes('rmi phati-t2-teste-boa:y'), 'a outra imagem válida sai mesmo assim');
+    assert.ok(chamadas.includes('builder prune -f --filter until=168h'), 'a limpeza segue até o fim');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limpeza docker: image inspect que falha mantém a imagem, nada é removido e sai 1', () => {
+  const dir = pasta('imagem-inspect-falha-');
+  try {
+    const d = dockerDublê(dir);
+    const r = rodarLimpeza({
+      DOCKER: d.bin,
+      DOCKER_LOG: d.log,
+      DOCKER_IMAGENS: 'phati-t1-teste-a:x\n',
+      DOCKER_CRIADO_IMG: `phati-t1-teste-a:x=${VELHO()}`,
+      DOCKER_FALHA: 'image inspect',
+    });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /image inspect falhou em phati-t1-teste-a:x; mantida/);
+    assert.ok(!linhas(d.log).some((c) => c.startsWith('rmi ')), 'sem rmi');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limpeza docker: docker images que falha para antes de qualquer rmi (fail-closed) e sai 1', () => {
+  const dir = pasta('imagem-lista-falha-');
+  try {
+    const d = dockerDublê(dir);
+    const r = rodarLimpeza({
+      DOCKER: d.bin,
+      DOCKER_LOG: d.log,
+      DOCKER_IMAGENS: 'phati-t1-teste-a:x\n',
+      DOCKER_CRIADO_IMG: `phati-t1-teste-a:x=${VELHO()}`,
+      DOCKER_FALHA: 'images',
+    });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /ERRO: docker images falhou; nenhuma imagem de teste removida/);
+    assert.ok(!linhas(d.log).some((c) => c.startsWith('rmi ') || c.startsWith('builder prune')), 'sem rmi e sem builder prune');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -866,7 +952,7 @@ test('limpeza docker: date que falha não remove imagem de teste, avisa, roda o 
   }
 });
 
-test('limpeza docker: data de criação ilegível mantém só aquela imagem e avisa; a legível e velha sai', () => {
+test('limpeza docker: data de criação ilegível mantém só aquela imagem, avisa, sai 1 (fail-closed no rc); a legível e velha sai', () => {
   const dir = pasta('limpeza-criada-');
   try {
     const d = dockerImagensDublê(dir);
@@ -880,7 +966,8 @@ test('limpeza docker: data de criação ilegível mantém só aquela imagem e av
       DOCKER_CRIADAS: `phati-t1-teste-app:latest=lixo-sem-data phati-t2-teste-app:latest=${velha}`,
       DOCKER_EM_USO: '',
     });
-    assert.equal(r.status, 0, r.stderr);
+    // Antes o laço rodava num pipe (subshell) e a falha não chegava ao rc: a expectativa era 0. Agora o rc é 1.
+    assert.equal(r.status, 1, 'data ilegível tem que chegar ao rc do script');
     assert.match(r.stderr, /AVISO: data de criação ilegível em phati-t1-teste-app:latest/);
     const chamadas = linhas(d.log);
     assert.ok(!chamadas.some((c) => c.startsWith('rmi phati-t1')), 'data ilegível não pode virar remoção');

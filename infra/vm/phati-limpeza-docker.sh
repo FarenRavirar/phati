@@ -53,10 +53,16 @@ fi
 # Nenhuma remoção forçada; a recusa é anotada, não escondida.
 padrao_teste='^(phati-t[0-9a-z]+-teste-|phati017-|phati020-)'
 if [[ -n "$corte" ]]; then
-  "$docker" images --format '{{.Repository}}:{{.Tag}}' | { grep -E "$padrao_teste" || true; } | while IFS= read -r ref; do
-    criada="$("$docker" image inspect -f '{{.Created}}' "$ref")"
+  # A lista vai para variável antes do laço (here-string, sem pipe): o laço roda no processo principal e pendencia_date chega ao rc.
+  # Falha do `images` para antes de remover qualquer imagem, como o `ps` dos contêineres.
+  lista="$("$docker" images --format '{{.Repository}}:{{.Tag}}')" || { echo "ERRO: docker images falhou; nenhuma imagem de teste removida" >&2; exit 1; }
+  candidatas="$(grep -E "$padrao_teste" <<< "$lista" || true)"
+  while IFS= read -r ref; do
+    [[ -n "$ref" ]] || continue
+    criada="$("$docker" image inspect -f '{{.Created}}' "$ref")" || { echo "AVISO: image inspect falhou em $ref; mantida (fail-closed)" >&2; pendencia_date=1; continue; }
     if ! criada_epoch="$(date -d "$criada" +%s)"; then
       echo "AVISO: data de criação ilegível em $ref; mantida (fail-closed)" >&2
+      pendencia_date=1
       continue
     fi
     [[ "$criada_epoch" -lt "$corte" ]] || continue
@@ -67,7 +73,7 @@ if [[ -n "$corte" ]]; then
       echo "mantida-recusada-pelo-docker=$ref"
       printf '%s\n' "$err" >&2
     fi
-  done
+  done <<< "$candidatas"
 fi
 "$docker" builder prune -f --filter until=168h
 "$docker" system df
