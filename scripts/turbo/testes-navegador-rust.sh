@@ -38,6 +38,7 @@ imagem_rust="rust:1.100-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a
 # Volumes nomeados externos (o compose os declara `external: true`; `down --volumes` não os apaga, o cache sobrevive).
 volumes_rust=(phati020-rust-target phati020-rust-registro phati020-rust-ferramentas phati020-rust-rustup)
 compilar() {
+  local comando="$1"
   for volume in "${volumes_rust[@]}"; do
     docker volume create "$volume" >/dev/null
   done
@@ -50,7 +51,7 @@ compilar() {
     -e 'PATH=/ferramentas/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' \
     -e CARGO_INSTALL_ROOT=/ferramentas \
     -e CARGO_TERM_COLOR=never \
-    "$imagem_rust" sh -c "set -e; $1"
+    "$imagem_rust" sh -c "set -e; $comando"
 }
 limpar() {
   if [[ "$subiu_pilha" -eq 1 && "$manter_pilha" != 1 ]]; then

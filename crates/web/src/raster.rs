@@ -243,6 +243,25 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
+    // Leitura que bloqueia a thread, como o GDAL faz: `sleep` em laço até `liberar`. Fica numa fn síncrona fora do
+    // corpo `async` dos testes de propósito: o bloqueio só existe dentro de `spawn_blocking` (ver `ler_com_limite`).
+    fn leitura_que_bloqueia(
+        iniciadas: Arc<AtomicUsize>,
+        liberar: Arc<AtomicBool>,
+    ) -> impl FnOnce() + Send + 'static {
+        move || {
+            iniciadas.fetch_add(1, Ordering::SeqCst);
+            while !liberar.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    // Leitura lenta de duração fixa, mesmo papel: só roda dentro de `spawn_blocking`.
+    fn leitura_lenta(duracao: Duration) -> impl FnOnce() + Send + 'static {
+        move || std::thread::sleep(duracao)
+    }
+
     #[tokio::test]
     async fn leitura_com_vaga_devolve_o_resultado() {
         let semaforo = Arc::new(Semaphore::new(2));
@@ -282,13 +301,7 @@ mod tests {
             let iniciadas = iniciadas.clone();
             let liberar = liberar.clone();
             em_curso.push(tokio::spawn(async move {
-                ler_com_limite(&semaforo, move || {
-                    iniciadas.fetch_add(1, Ordering::SeqCst);
-                    while !liberar.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                })
-                .await
+                ler_com_limite(&semaforo, leitura_que_bloqueia(iniciadas, liberar)).await
             }));
         }
         while iniciadas.load(Ordering::SeqCst) < 2 {
@@ -321,7 +334,7 @@ mod tests {
                 tokio::task::yield_now().await;
             }
         });
-        ler_com_limite(&semaforo, || std::thread::sleep(Duration::from_millis(100)))
+        ler_com_limite(&semaforo, leitura_lenta(Duration::from_millis(100)))
             .await
             .unwrap();
         parar.store(true, Ordering::SeqCst);
