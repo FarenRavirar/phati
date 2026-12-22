@@ -274,3 +274,55 @@ fn tile_com_pirâmide_incompleta_e_recusado_e_pirâmide_que_cabe_e_desenhada() {
         ResultadoTile::Desenhado { .. }
     ));
 }
+
+// GeoTIFF retangular em EPSG:3857 cobrindo o mundo inteiro (pixel de largura e altura diferentes). Com `largura` e
+// `altura`, o tile 0/0/0 lê a janela inteira: 2048×256 dá janela retangular de 8:1 nos eixos.
+fn criar_mundo_3857_retangular(
+    caminho: &Path,
+    largura: usize,
+    altura: usize,
+    valores: Vec<f64>,
+    overviews: &[i32],
+) {
+    let driver = DriverManager::get_driver_by_name("GTiff").unwrap();
+    let mut ds = driver
+        .create_with_band_type::<f64, _>(caminho, largura, altura, 1)
+        .unwrap();
+    let passo_x = 2.0 * RAIO_MERCATOR / largura as f64;
+    let passo_y = 2.0 * RAIO_MERCATOR / altura as f64;
+    ds.set_geo_transform(&[-RAIO_MERCATOR, passo_x, 0.0, RAIO_MERCATOR, 0.0, -passo_y])
+        .unwrap();
+    ds.set_spatial_ref(&SpatialRef::from_epsg(3857).unwrap())
+        .unwrap();
+    {
+        let mut banda = ds.rasterband(1).unwrap();
+        banda.set_no_data_value(Some(NODATA)).unwrap();
+        banda
+            .write(
+                (0, 0),
+                (largura, altura),
+                &mut Buffer::new((largura, altura), valores),
+            )
+            .unwrap();
+    }
+    if !overviews.is_empty() {
+        ds.build_overviews("NEAREST", overviews, &[]).unwrap();
+    }
+}
+
+// Janela 2048×256 (8:1): o GDAL lê o nível nativo (o eixo mais fino pede fator 1), 4 MiB de f64, acima de 1 MiB.
+// Medido na sonda com pirâmide 2/4/8: 4805658 bytes lidos. A checagem que usava o eixo mais reduzido (fator 8)
+// aprovava com 64 KiB estimados, e o tile lia 4,8 MB.
+#[test]
+fn janela_retangular_2048_por_256_com_piramide_2_4_8_e_recusada() {
+    let raiz = diretorio("retangular-2048x256");
+    let caminho = raiz.join("faixa.tif");
+    let valores = (0..2048 * 256)
+        .map(|i| (i % 251) as f64)
+        .collect::<Vec<f64>>();
+    criar_mundo_3857_retangular(&caminho, 2048, 256, valores, &[2, 4, 8]);
+    assert_eq!(
+        renderizar_tile(&caminho, &metadado_3857(), 0, 0, 0).unwrap_err(),
+        ErroRaster::SemVisaoGeral
+    );
+}

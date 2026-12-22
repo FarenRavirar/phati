@@ -675,6 +675,12 @@ fn codificar_png(rgba: &[u8]) -> Result<Vec<u8>, ErroRaster> {
 /// Acima do limite, só serve se o nível de overview que o GDAL leria para o buffer 256×256 couber no limite.
 /// Inferência, a confirmar na fonte do GDAL: o nível é o de fator mais próximo da razão janela/buffer.
 /// Pirâmide incompleta (só overview fino, p. ex. fator 2) não libera a leitura: a janela nesse nível conta.
+/// Fator de sobreamostragem do GDAL para RasterIO com vizinho mais próximo (padrão): o overview só é usado se
+/// o fator alvo é maior que fator/1,2. Doc de `GDALRasterBand::IRasterIO` (gcore/gdalrasterband.cpp, tag v3.12.2,
+/// https://github.com/OSGeo/gdal/blob/v3.12.2/gcore/gdalrasterband.cpp): a tabela "target_downscaling_factor".
+/// Medido: janela 2048×256 com pirâmide 2/4/8 lê o nível nativo (4,18 MB), alvo min(8,1) = 1.
+const LIMIAR_OVERSAMPLING_GDAL: f64 = 1.2;
+
 fn recusar_sem_overview(ds: &gdal::Dataset, janela: Janela) -> Result<(), ErroRaster> {
     let limite = LIMITE_BYTES_TILE as f64;
     let bytes_nativos = (janela.largura * janela.altura * std::mem::size_of::<f64>()) as f64;
@@ -683,7 +689,8 @@ fn recusar_sem_overview(ds: &gdal::Dataset, janela: Janela) -> Result<(), ErroRa
     }
     let banda = ds.rasterband(1).map_err(|_| ErroRaster::LeituraFalhou)?;
     let (largura, _) = ds.raster_size();
-    let desejado = janela.largura.max(janela.altura) as f64 / LADO_TILE as f64;
+    // Alvo do GDAL: min(largura/256, altura/256). Overview de fator f entra se f < 1,2 × alvo; leva o de maior f.
+    let alvo = janela.largura.min(janela.altura) as f64 / LADO_TILE as f64;
     let total = banda
         .overview_count()
         .map_err(|_| ErroRaster::LeituraFalhou)?;
@@ -697,9 +704,8 @@ fn recusar_sem_overview(ds: &gdal::Dataset, janela: Janela) -> Result<(), ErroRa
             continue;
         }
         let fator = largura as f64 / ow as f64;
-        let distancia = (fator.ln() - desejado.ln()).abs();
-        let melhor = fator_escolhido.is_none_or(|f| distancia < (f.ln() - desejado.ln()).abs());
-        if melhor {
+        let aceito = fator < LIMIAR_OVERSAMPLING_GDAL * alvo;
+        if aceito && fator_escolhido.is_none_or(|f| fator > f) {
             fator_escolhido = Some(fator);
         }
     }

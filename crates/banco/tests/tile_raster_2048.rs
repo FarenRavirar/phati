@@ -199,6 +199,22 @@ fn consulta_pontual_no_cog_512_bloco_32_le_ate_32_kib_e_p95_ate_500_ms() {
     let cog = dir.join("mdt-cog.tif");
     criar_tiff_de_lado(&tiff, 512);
     criar_cog(&tiff, &cog, 32);
+    // Processo aquecido: a primeira consulta de um processo carrega o PROJ (proj.db) para resolver o SRS, uma vez
+    // por processo. Medido em processo novo, sem o aquecimento: 558957 bytes na primeira consulta e 16498 na
+    // segunda (GDAL 3.12.2, local). No CI (GDAL 3.8.4) a primeira leu 51323. Esse custo é do processo, não da
+    // consulta; R21 mede o I/O por consulta com o processo quente e o arquivo frio. O aquecimento lê o TIFF de
+    // origem, não o COG medido.
+    assert!(
+        consultar_celula(
+            &tiff,
+            &metadado(),
+            4326,
+            -44.25,
+            -21.25,
+            Amostragem::VizinhoMaisProximo
+        )
+        .is_ok()
+    );
     fs::remove_file(&tiff).unwrap();
     zerar_pico_de_memoria();
     let antes = rchar();
