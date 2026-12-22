@@ -83,7 +83,7 @@ fn pedido_de(consulta: &ConsultaBusca) -> Result<Pedido, ErroBusca> {
 /// "Sem informação", nunca zero, e "Estimativa" só com unidade, fonte, data e método presentes.
 fn rastreio_json(rastreio: &banco::busca::Rastreio) -> Value {
     let rotulo = origem_para_exibicao(
-        &rastreio.origem,
+        rastreio.origem.as_deref().unwrap_or(""),
         rastreio.metodo.as_deref(),
         rastreio.unidade.as_deref(),
         rastreio.fonte.as_deref(),

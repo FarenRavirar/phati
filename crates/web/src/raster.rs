@@ -198,9 +198,10 @@ fn resposta_png(png: Vec<u8>, chave: &ChaveTile, headers: &HeaderMap) -> Respons
         ),
     ];
     if headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|valor| valor.to_str().ok())
-        == Some(etag.as_str())
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|valor| valor.to_str().ok())
+        .any(|valor| if_none_match_casa(valor, &etag))
     {
         return (StatusCode::NOT_MODIFIED, cabecalhos).into_response();
     }
@@ -210,6 +211,17 @@ fn resposta_png(png: Vec<u8>, chave: &ChaveTile, headers: &HeaderMap) -> Respons
         png,
     )
         .into_response()
+}
+
+/// `If-None-Match` com comparação fraca (RFC 9110, §13.1.2): lista de etags separadas por vírgula, `W/` ignorado
+/// dos dois lados, e `*` casa com qualquer etag atual.
+fn if_none_match_casa(valor: &str, etag: &str) -> bool {
+    let opaco = |tag: &str| tag.trim().trim_start_matches("W/").to_owned();
+    let atual = opaco(etag);
+    valor
+        .split(',')
+        .map(str::trim)
+        .any(|tag| tag == "*" || opaco(tag) == atual)
 }
 
 fn indisponivel() -> Response {
@@ -246,6 +258,25 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
+
+    #[test]
+    fn if_none_match_aceita_lista_weak_e_asterisco() {
+        let etag = "\"abc\"";
+        assert!(if_none_match_casa("\"abc\"", etag));
+        assert!(if_none_match_casa("W/\"abc\"", etag));
+        assert!(if_none_match_casa("\"x\", \"abc\"", etag));
+        assert!(if_none_match_casa("\"x\" ,  W/\"abc\"", etag));
+        assert!(if_none_match_casa("*", etag));
+    }
+
+    #[test]
+    fn if_none_match_recusa_etag_diferente_e_vazio() {
+        let etag = "\"abc\"";
+        assert!(!if_none_match_casa("\"velho\"", etag));
+        assert!(!if_none_match_casa("\"abcd\"", etag));
+        assert!(!if_none_match_casa("", etag));
+        assert!(!if_none_match_casa("\"x\", \"y\"", etag));
+    }
 
     // Leitura que bloqueia a thread, como o GDAL faz: `sleep` em laço até `liberar`. Fica numa fn síncrona fora do
     // corpo `async` dos testes de propósito: o bloqueio só existe dentro de `spawn_blocking` (ver `ler_com_limite`).

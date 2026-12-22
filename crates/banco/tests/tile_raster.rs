@@ -118,8 +118,12 @@ fn nodata_total_sai_como_png_transparente_e_nao_como_erro() {
     else {
         panic!("nodata total ainda é tile desenhado");
     };
-    let (_, cheio) = alfas_do_png(&png, &raiz);
-    assert_eq!(cheio, 0, "nodata total não pode ter pixel opaco");
+    let (zero, _) = alfas_do_png(&png, &raiz);
+    assert_eq!(
+        zero,
+        256 * 256,
+        "nodata total exige alfa zero em todos os pixels"
+    );
 }
 
 #[test]
@@ -325,4 +329,24 @@ fn janela_retangular_2048_por_256_com_piramide_2_4_8_e_recusada() {
         renderizar_tile(&caminho, &metadado_3857(), 0, 0, 0).unwrap_err(),
         ErroRaster::SemVisaoGeral
     );
+}
+
+// Regressão (revisão, raster.rs ~707): raster 1024×426 com overview 2× e tile 0/0/0. A razão 2 / (426/256) = 1,2019
+// ficava de fora com limiar 1,2 e o tile era recusado. Agora o overview é lido explicitamente: o tile cobre o mundo
+// todo, então os 256×256 pixels saem opacos. Antes da correção a chamada devolvia SemVisaoGeral.
+#[test]
+fn janela_retangular_1024_por_426_com_overview_2_e_desenhada_pelo_overview() {
+    let raiz = diretorio("retangular-1024x426");
+    let caminho = raiz.join("faixa.tif");
+    let valores = (0..1024 * 426)
+        .map(|i| (i % 251) as f64)
+        .collect::<Vec<f64>>();
+    criar_mundo_3857_retangular(&caminho, 1024, 426, valores, &[2]);
+    let ResultadoTile::Desenhado { png, .. } =
+        renderizar_tile(&caminho, &metadado_3857(), 0, 0, 0).unwrap()
+    else {
+        panic!("overview 2× de raster 1024×426 cabe no limite e deve desenhar");
+    };
+    let (_, cheio) = alfas_do_png(&png, &raiz);
+    assert_eq!(cheio, 256 * 256, "raster cobre o mundo: todo pixel opaco");
 }

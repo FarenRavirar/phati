@@ -107,6 +107,21 @@ fn ausente_symlink_e_saida_da_raiz_sao_recusados() {
 }
 
 #[test]
+fn diretorio_intermediario_symlink_para_dentro_da_raiz_e_recusado() {
+    let raiz = diretorio("symlink-interno");
+    fs::create_dir_all(raiz.join("real")).unwrap();
+    criar_geotiff(&raiz.join("real").join("mdt.tif"));
+    // Symlink de diretório apontando para dentro da raiz: o alvo fica na raiz, mas o caminho passa por link.
+    std::os::unix::fs::symlink(raiz.join("real"), raiz.join("atalho")).unwrap();
+    assert_eq!(
+        resolver_caminho_privado(&raiz, "atalho/mdt.tif"),
+        Err(ErroRaster::Symlink)
+    );
+    // Caminho direto ao mesmo arquivo, sem link no meio, segue aceito.
+    assert!(resolver_caminho_privado(&raiz, "real/mdt.tif").is_ok());
+}
+
+#[test]
 fn formato_que_nao_e_geotiff_e_recusado() {
     let raiz = diretorio("formato");
     // Texto com extensão .tif: o GDAL não abre como raster.

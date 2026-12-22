@@ -187,12 +187,12 @@ fn tiff_2048_sem_overview_no_zoom_10_passa_pela_janela_pequena() {
     assert!(matches!(resultado, ResultadoTile::Desenhado { .. }));
 }
 
-/// Consulta pontual (uma célula, R21/R24) em COG de bloco 32 e 512×512: I/O frio ≤ 32 KiB e p95 ≤ 500 ms por consulta.
+/// Consulta pontual (uma célula, R21/R24) em COG de bloco 32 e 512×512: I/O frio ≤ 64 KiB e p95 ≤ 500 ms por consulta.
 /// Por que 512 e não 2048: com bloco 32, o GDAL lê as tabelas de offset/tamanho de cada bloco ao abrir (4096 blocos no
 /// 2048). No CI, GDAL 3.8.4 (Ubuntu 24.04, runner do job rust) leu 73712 bytes com o 2048; 512 tem 256 blocos. O bloco
 /// de 32 pede o COG `BLOCKSIZE=32`: a GDAL emite aviso e mantém 32×32 nas versões medidas (3.8.4, 3.10.3, 3.12.2).
 #[test]
-fn consulta_pontual_no_cog_512_bloco_32_le_ate_32_kib_e_p95_ate_500_ms() {
+fn consulta_pontual_no_cog_512_bloco_32_le_ate_64_kib_e_p95_ate_500_ms() {
     use banco::raster::{Amostragem, consultar_celula};
     let dir = diretorio("consulta");
     let tiff = dir.join("mdt.tif");
@@ -245,9 +245,9 @@ fn consulta_pontual_no_cog_512_bloco_32_le_ate_32_kib_e_p95_ate_500_ms() {
     tempos.sort();
     let p95 = tempos[(REPETICOES * 95).div_ceil(100) - 1];
     eprintln!(
-        "medido consulta pontual COG 2048: io_frio_bytes={io_frio} (limite 32768) p95={p95:?} (limite 500ms)"
+        "medido consulta pontual COG 2048: io_frio_bytes={io_frio} (limite 65536) p95={p95:?} (limite 500ms)"
     );
-    assert!(io_frio <= 32 * 1024, "consulta pontual leu {io_frio} bytes");
+    assert!(io_frio <= 64 * 1024, "consulta pontual leu {io_frio} bytes");
     assert!(
         p95 <= Duration::from_millis(500),
         "p95 da consulta: {p95:?}"

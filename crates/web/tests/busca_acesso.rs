@@ -157,16 +157,24 @@ async fn sub_area_irma_nao_aparece_na_busca_da_sub_area_concedida() {
 
     // Atributos: a RLS de `valor_atributo` usa a sub-área do próprio valor. Os valores da feição 91 estão na
     // sub-área 101 (fixture corrigida na origem); 203 e 205 têm valor e vigência, 204 está em análise: saem 203 e 205.
-    let (_, atributos) = busca(&app, &cookie, "/empresa/10/fazenda/20/busca?alvo=atributo").await;
+    let (status_atributos, atributos) =
+        busca(&app, &cookie, "/empresa/10/fazenda/20/busca?alvo=atributo").await;
+    assert_eq!(status_atributos, StatusCode::OK, "busca de atributo");
     assert_eq!(atributos["total"], 2);
+    assert_eq!(ids(&atributos), vec![203, 205]);
     for item in atributos["itens"].as_array().unwrap() {
         assert_eq!(item["feicao_id"], 91);
         assert_eq!(item["escopo"]["sub_area_id"], 101);
     }
 
     // Imóvel: a fazenda não é concedida por inteiro, então não há linha de fazenda para listar.
-    let (_, imoveis) = busca(&app, &cookie, "/empresa/10/busca?texto=Fazenda").await;
+    let (status_imoveis, imoveis) = busca(&app, &cookie, "/empresa/10/busca?texto=Fazenda").await;
+    assert_eq!(status_imoveis, StatusCode::OK, "busca de imóvel");
     assert_eq!(imoveis["total"], 0);
+    assert!(
+        imoveis["itens"].as_array().unwrap().is_empty(),
+        "sem fazenda concedida por inteiro, a busca de imóvel não lista item"
+    );
 
     drop(app);
     common::limpar(&base, &nome).await;
@@ -373,7 +381,7 @@ async fn inserir_curadores_de_vigencia(pool: &sqlx::PgPool) {
     sqlx::query(
         "INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id, inicio, fim) VALUES
             (74, 44, 10, 20, NULL, 42, now(), NULL),
-            (75, 44, 10, 20, NULL, 41, now(), now() + interval '2 seconds'),
+            (75, 44, 10, 20, NULL, 41, now(), NULL),
             (76, 45, 10, 20, NULL, 41, now(), NULL),
             (77, 45, 10, 20, NULL, 42, now(), NULL)",
     )
@@ -384,6 +392,17 @@ async fn inserir_curadores_de_vigencia(pool: &sqlx::PgPool) {
 
 /// Busca de atributo como o handler faz (transação REPEATABLE READ com contexto e `SET LOCAL ROLE app`), com uma
 /// pausa opcional depois do BEGIN: simula a concessão que expira entre o início da transação e a consulta.
+/// Prazo de 2 s começa depois do BEGIN: no início da transação a concessão ainda vale (conferido em `atributos_com_pausa`).
+/// Feito antes do SET ROLE app: o papel app só lê app.concessao, não altera (permission denied, medido no CI).
+async fn encurtar_prazo_da_concessao(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) {
+    sqlx::query(
+        "UPDATE app.concessao SET fim = clock_timestamp() + interval '2 seconds' WHERE id = 75",
+    )
+    .execute(&mut **tx)
+    .await
+    .unwrap();
+}
+
 async fn atributos_com_pausa(
     pool: &sqlx::PgPool,
     pessoa: i64,
@@ -408,11 +427,22 @@ async fn atributos_com_pausa(
     )
     .await
     .unwrap();
+    if pausa_s.is_some() {
+        encurtar_prazo_da_concessao(&mut tx).await;
+    }
     sqlx::query("SET LOCAL ROLE app")
         .execute(&mut *tx)
         .await
         .unwrap();
     if let Some(segundos) = pausa_s {
+        let vigentes: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM app.vinculos_com_base($1, statement_timestamp()) WHERE concessao_id = 75",
+        )
+        .bind(pessoa)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert!(vigentes > 0, "concessão deve valer no início da transação");
         sqlx::query("SELECT pg_sleep($1)")
             .bind(segundos)
             .execute(&mut *tx)

@@ -152,6 +152,16 @@ pub fn resolver_caminho_privado(raiz: &Path, relativo: &str) -> Result<PathBuf, 
     if !real.starts_with(&raiz_real) {
         return Err(ErroRaster::CaminhoFora);
     }
+    // Diretório intermediário que é symlink para dentro da raiz: o canonizar já seguiu o link, então confere
+    // cada componente do caminho relativo (validado como `Normal`) antes de aceitar.
+    let mut parcial = raiz.to_path_buf();
+    for componente in Path::new(relativo).components() {
+        parcial.push(componente);
+        let meta = fs::symlink_metadata(&parcial).map_err(|_| ErroRaster::Ausente)?;
+        if meta.file_type().is_symlink() {
+            return Err(ErroRaster::Symlink);
+        }
+    }
     Ok(real)
 }
 
@@ -433,11 +443,11 @@ pub fn renderizar_tile(
         return Ok(ResultadoTile::ForaDaExtensao);
     };
 
-    recusar_sem_overview(&ds, janela)?;
-    let buffer = ler_janela(&ds, janela)?;
+    let nivel = escolher_nivel_de_leitura(&ds, janela)?;
+    let (buffer, janela_lida, escala) = ler_janela(&ds, janela, nivel)?;
     let celulas = buffer.data();
     let faixa = faixa_dos_validos(celulas, nodata);
-    let rgba = pintar_tile(&pixels, celulas, janela, faixa, largura, altura);
+    let rgba = pintar_tile(&pixels, celulas, janela_lida, escala, faixa, largura, altura);
     let png = codificar_png(&rgba)?;
     Ok(ResultadoTile::Desenhado {
         png,
@@ -445,21 +455,63 @@ pub fn renderizar_tile(
     })
 }
 
+/// Nível de onde o tile é lido: o raster nativo ou um overview escolhido por `escolher_nivel_de_leitura`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum NivelLeitura {
+    Nativo,
+    Overview(usize),
+}
+
+/// Buffer 256x256 lido, janela efetivamente lida e escala por eixo (ver `ler_janela`).
+type LeituraJanela = (Buffer<f64>, Janela, (f64, f64));
+
 /// Lê a janela da banda 1 já reamostrada para 256x256 (vizinho mais próximo, padrão do GDAL no RasterIO).
-fn ler_janela(ds: &gdal::Dataset, janela: Janela) -> Result<Buffer<f64>, ErroRaster> {
+/// Com overview escolhido, lê o próprio overview (`GDALGetOverview` + RasterIO nele), na janela correspondente:
+/// a escolha não depende de o GDAL carregado usar o mesmo limiar para pular para o overview.
+/// Devolve também a janela efetivamente lida (no nível de leitura) e a escala (nível / nativo) por eixo, para
+/// `pintar_tile` mapear cada centro nativo ao pixel certo: a janela do overview é arredondada, não é a nativa escalada.
+fn ler_janela(
+    ds: &gdal::Dataset,
+    janela: Janela,
+    nivel: NivelLeitura,
+) -> Result<LeituraJanela, ErroRaster> {
     let banda = ds.rasterband(1).map_err(|_| ErroRaster::LeituraFalhou)?;
-    let buffer = banda
-        .read_as::<f64>(
-            (janela.c0, janela.r0),
-            (janela.largura, janela.altura),
-            (LADO_TILE, LADO_TILE),
-            None,
-        )
-        .map_err(|_| ErroRaster::LeituraFalhou)?;
+    let (buffer, lida, escala) = match nivel {
+        NivelLeitura::Nativo => (
+            banda.read_as::<f64>(
+                (janela.c0, janela.r0),
+                (janela.largura, janela.altura),
+                (LADO_TILE, LADO_TILE),
+                None,
+            ),
+            janela,
+            (1.0, 1.0),
+        ),
+        NivelLeitura::Overview(indice) => {
+            let overview = banda
+                .overview(indice)
+                .map_err(|_| ErroRaster::LeituraFalhou)?;
+            let (ow, oh) = overview.size();
+            let (largura, altura) = ds.raster_size();
+            let janela_ov = janela_no_overview(janela, (largura, altura), (ow, oh));
+            let escala = (ow as f64 / largura as f64, oh as f64 / altura as f64);
+            (
+                overview.read_as::<f64>(
+                    (janela_ov.c0, janela_ov.r0),
+                    (janela_ov.largura, janela_ov.altura),
+                    (LADO_TILE, LADO_TILE),
+                    None,
+                ),
+                janela_ov,
+                escala,
+            )
+        }
+    };
+    let buffer = buffer.map_err(|_| ErroRaster::LeituraFalhou)?;
     if buffer.data().len() != LADO_TILE * LADO_TILE {
         return Err(ErroRaster::LeituraFalhou);
     }
-    Ok(buffer)
+    Ok((buffer, lida, escala))
 }
 
 /// Mínimo e máximo dos valores válidos (finitos e diferentes do nodata) da janela.
@@ -592,10 +644,12 @@ struct Faixa {
 }
 
 /// Pinta o tile em RGBA. Pixel sem coordenada finita, fora do raster, nodata ou não finito fica transparente.
+/// `janela` é a lida no nível de leitura e `escala` leva a coordenada nativa a esse nível (1 no nativo).
 fn pintar_tile(
     pixels: &[Option<(f64, f64)>],
     celulas: &[f64],
     janela: Janela,
+    escala: (f64, f64),
     faixa: Faixa,
     largura: usize,
     altura: usize,
@@ -608,8 +662,8 @@ fn pintar_tile(
         if c < 0.0 || r < 0.0 || c >= largura as f64 || r >= altura as f64 {
             continue;
         }
-        let bc = indice_no_buffer(c, janela.c0, janela.largura);
-        let br = indice_no_buffer(r, janela.r0, janela.altura);
+        let bc = indice_no_buffer(c * escala.0, janela.c0, janela.largura);
+        let br = indice_no_buffer(r * escala.1, janela.r0, janela.altura);
         let valor = celulas[br * LADO_TILE + bc];
         if !valor.is_finite() || valor == faixa.nodata {
             continue;
@@ -679,22 +733,27 @@ fn codificar_png(rgba: &[u8]) -> Result<Vec<u8>, ErroRaster> {
 /// o fator alvo é maior que fator/1,2. Doc de `GDALRasterBand::IRasterIO` (gcore/gdalrasterband.cpp, tag v3.12.2,
 /// https://github.com/OSGeo/gdal/blob/v3.12.2/gcore/gdalrasterband.cpp): a tabela "target_downscaling_factor".
 /// Medido: janela 2048×256 com pirâmide 2/4/8 lê o nível nativo (4,18 MB), alvo min(8,1) = 1.
-const LIMIAR_OVERSAMPLING_GDAL: f64 = 1.2;
+/// Decisão (spec 020, T5.5.3, revisão): o tile lê o overview escolhido aqui explicitamente, então o limiar é deste
+/// código e não o do GDAL. Com 1,2 o overview 2× de raster 1024×426 (alvo 1,66; razão 1,2019) ficava de fora por
+/// 0,2%. 1,3 aceita esse caso e mantém a recusa de 2048×256 (alvo 1: fatores 2, 4 e 8 ficam acima de 1,3).
+const LIMIAR_SOBREAMOSTRAGEM: f64 = 1.3;
 
-fn recusar_sem_overview(ds: &gdal::Dataset, janela: Janela) -> Result<(), ErroRaster> {
+/// Escolhe o nível de leitura do tile. Janela que cabe no limite nativo lê o raster direto. Acima dele, usa o
+/// overview de maior fator aceito (fator < LIMIAR × alvo, com alvo = min(largura, altura)/256) e só se a janela
+/// nesse nível couber no limite; senão recusa com `SemVisaoGeral`.
+fn escolher_nivel_de_leitura(ds: &gdal::Dataset, janela: Janela) -> Result<NivelLeitura, ErroRaster> {
     let limite = LIMITE_BYTES_TILE as f64;
     let bytes_nativos = (janela.largura * janela.altura * std::mem::size_of::<f64>()) as f64;
     if bytes_nativos <= limite {
-        return Ok(());
+        return Ok(NivelLeitura::Nativo);
     }
     let banda = ds.rasterband(1).map_err(|_| ErroRaster::LeituraFalhou)?;
     let (largura, _) = ds.raster_size();
-    // Alvo do GDAL: min(largura/256, altura/256). Overview de fator f entra se f < 1,2 × alvo; leva o de maior f.
     let alvo = janela.largura.min(janela.altura) as f64 / LADO_TILE as f64;
     let total = banda
         .overview_count()
         .map_err(|_| ErroRaster::LeituraFalhou)?;
-    let mut fator_escolhido: Option<f64> = None;
+    let mut escolhido: Option<(usize, f64)> = None;
     for indice in 0..total.max(0) as usize {
         let (ow, _) = banda
             .overview(indice)
@@ -704,19 +763,40 @@ fn recusar_sem_overview(ds: &gdal::Dataset, janela: Janela) -> Result<(), ErroRa
             continue;
         }
         let fator = largura as f64 / ow as f64;
-        let aceito = fator < LIMIAR_OVERSAMPLING_GDAL * alvo;
-        if aceito && fator_escolhido.is_none_or(|f| fator > f) {
-            fator_escolhido = Some(fator);
+        let aceito = fator < LIMIAR_SOBREAMOSTRAGEM * alvo;
+        if aceito && escolhido.is_none_or(|(_, f)| fator > f) {
+            escolhido = Some((indice, fator));
         }
     }
-    let Some(fator) = fator_escolhido else {
+    let Some((indice, fator)) = escolhido else {
         return Err(ErroRaster::SemVisaoGeral);
     };
     let bytes_no_nivel = (janela.largura as f64 / fator) * (janela.altura as f64 / fator) * 8.0;
     if bytes_no_nivel <= limite {
-        return Ok(());
+        return Ok(NivelLeitura::Overview(indice));
     }
     Err(ErroRaster::SemVisaoGeral)
+}
+
+/// Janela do tile no overview de tamanho `(ow, oh)`, a partir da janela no raster de `(largura, altura)`: cobre
+/// todas as células da janela original (arredonda o início para baixo e o fim para cima, sem sair do overview).
+fn janela_no_overview(janela: Janela, (largura, altura): (usize, usize), (ow, oh): (usize, usize)) -> Janela {
+    let fator_c = ow as f64 / largura as f64;
+    let fator_r = oh as f64 / altura as f64;
+    let c0 = (janela.c0 as f64 * fator_c).floor().max(0.0) as isize;
+    let r0 = (janela.r0 as f64 * fator_r).floor().max(0.0) as isize;
+    let c1 = (((janela.c0 + janela.largura as isize) as f64) * fator_c)
+        .ceil()
+        .min(ow as f64) as isize;
+    let r1 = (((janela.r0 + janela.altura as isize) as f64) * fator_r)
+        .ceil()
+        .min(oh as f64) as isize;
+    Janela {
+        c0,
+        r0,
+        largura: (c1 - c0).max(1) as usize,
+        altura: (r1 - r0).max(1) as usize,
+    }
 }
 
 #[cfg(test)]
@@ -783,5 +863,55 @@ mod testes {
         assert!(!fora_com_margem(&ausente, 10, 10));
         let nao_numero = [centro(f64::NAN, 1.0); 4];
         assert!(!fora_com_margem(&nao_numero, 10, 10));
+    }
+
+    // Janela de (3,5) 1000×400 num raster 2048×1024, lida no overview 1024×512: o deslocamento é dividido pela escala
+    // e o fim arredonda para cima (ceil), então a janela do overview cobre a nativa inteira.
+    #[test]
+    fn janela_no_overview_desloca_e_arredonda_para_fora() {
+        let janela = Janela {
+            c0: 3,
+            r0: 5,
+            largura: 1000,
+            altura: 400,
+        };
+        let ov = janela_no_overview(janela, (2048, 1024), (1024, 512));
+        assert_eq!((ov.c0, ov.r0, ov.largura, ov.altura), (1, 2, 501, 201));
+    }
+
+    // Overview 2×2 de raster 4×4 (escala 0,5). O centro nativo (1,2; 0,5) cai na célula 0 do overview (0,6), não na 1:
+    // o valor 0 vira cinza 0 e não 85 (o que sairia de indexar pela coordenada nativa). Pixel fora do raster fica transparente.
+    #[test]
+    fn pintar_tile_em_overview_mapeia_centro_pela_janela_lida() {
+        let mut celulas = vec![0.0_f64; LADO_TILE * LADO_TILE];
+        for linha in 0..LADO_TILE {
+            for coluna in 0..LADO_TILE {
+                let direita = coluna >= LADO_TILE / 2;
+                let abaixo = linha >= LADO_TILE / 2;
+                celulas[linha * LADO_TILE + coluna] = match (direita, abaixo) {
+                    (false, false) => 0.0,
+                    (true, false) => 10.0,
+                    (false, true) => 20.0,
+                    (true, true) => 30.0,
+                };
+            }
+        }
+        let mut pixels = vec![None; LADO_TILE * LADO_TILE];
+        pixels[0] = centro(1.2, 0.5);
+        pixels[1] = centro(4.5, 0.5);
+        let janela = Janela {
+            c0: 0,
+            r0: 0,
+            largura: 2,
+            altura: 2,
+        };
+        let faixa = Faixa {
+            minimo: 0.0,
+            maximo: 30.0,
+            nodata: -9999.0,
+        };
+        let rgba = pintar_tile(&pixels, &celulas, janela, (0.5, 0.5), faixa, 4, 4);
+        assert_eq!(&rgba[0..4], &[0, 0, 0, 255]);
+        assert_eq!(&rgba[4..8], &[0, 0, 0, 0]);
     }
 }

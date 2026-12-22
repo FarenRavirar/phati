@@ -101,17 +101,28 @@ processa() {
   done
 }
 
+# A descoberta grava em arquivo temporário e confere o status do find: com `< <(find ...)` a falha ficava escondida e o
+# resumo saía como sucesso sobre uma lista incompleta (subpasta sem leitura). Falha de descoberta sai 1 sem apagar nada.
+tmp_unid="$(mktemp)"
+tmp_sess="$(mktemp)"
+trap 'rm -f -- "$tmp_unid" "$tmp_sess"' EXIT
+
+find -P "$ALVO" -type d -regextype posix-extended -regex '.*/build/[^/]+/[0-9a-f]{16}' -print0 > "$tmp_unid" \
+  || { echo "ERRO ao descobrir unidades de build em $ALVO; nada apagado" >&2; exit 1; }
+find -P "$ALVO" -type d -regextype posix-extended -regex '.*/incremental/[^/]+/s-[^/]+' -print0 > "$tmp_sess" \
+  || { echo "ERRO ao descobrir sessões incrementais em $ALVO; nada apagado" >&2; exit 1; }
+
 # Unidades de build: <target>[/<triple>]/<perfil>/build/<pacote>/<16 hex>, só quando têm fingerprint/.
 unidades=()
 while IFS= read -r -d '' d; do
   [ -d "$d/fingerprint" ] && unidades+=("$d")
-done < <(find -P "$ALVO" -type d -regextype posix-extended -regex '.*/build/[^/]+/[0-9a-f]{16}' -print0)
+done < "$tmp_unid"
 
 # Sessões incrementais: <target>[/<triple>]/<perfil>/incremental/<crate>/s-*.
 sessoes=()
 while IFS= read -r -d '' d; do
   sessoes+=("$d")
-done < <(find -P "$ALVO" -type d -regextype posix-extended -regex '.*/incremental/[^/]+/s-[^/]+' -print0)
+done < "$tmp_sess"
 
 processa "${unidades[@]+"${unidades[@]}"}"
 processa "${sessoes[@]+"${sessoes[@]}"}"

@@ -27,13 +27,20 @@ function dublê(dir, nome, corpo) {
 }
 const linhas = (arquivo) => (fs.existsSync(arquivo) ? fs.readFileSync(arquivo, 'utf8').split('\n').filter(Boolean) : []);
 
-// docker de mentira: anota cada chamada; sai com $DOCKER_RC (padrão 0) só quando o subcomando é o de $DOCKER_FALHA (se houver).
+// docker de mentira: anota cada chamada; sai com 1 quando a chamada contém $DOCKER_FALHA (se houver).
+// `ps` devolve $DOCKER_PS (linhas "id|nome"); `inspect` devolve a data de $DOCKER_CRIADO ("id=data", separadas por espaço).
 function dockerDublê(dir) {
   const log = path.join(dir, 'docker.log');
   const bin = dublê(
     dir,
     'docker-duble',
-    'echo "$*" >> "$DOCKER_LOG"\nif [[ -n "${DOCKER_FALHA:-}" && "$*" == *"$DOCKER_FALHA"* ]]; then exit 1; fi\nexit 0',
+    [
+      'echo "$*" >> "$DOCKER_LOG"',
+      'if [[ -n "${DOCKER_FALHA:-}" && "$*" == *"$DOCKER_FALHA"* ]]; then exit 1; fi',
+      'if [[ "$1" == ps ]]; then printf "%s" "${DOCKER_PS:-}"; exit 0; fi',
+      'if [[ "$1" == inspect ]]; then for kv in ${DOCKER_CRIADO:-}; do [[ "${kv%%=*}" == "$4" ]] && printf "%s" "${kv#*=}"; done; exit 0; fi',
+      'exit 0',
+    ].join('\n'),
   );
   return { bin, log };
 }
@@ -167,20 +174,23 @@ test('regressão (limite): cópia de phati-alerta-disco.sh com `>=` trocado por 
   }
 });
 
-test('limpeza: roda container, image e builder prune com until=168h, sem volume, e termina com system df', () => {
+const PS_PARADOS = 'ps -a --filter status=exited --filter status=created --filter status=dead --format {{.ID}}|{{.Names}}';
+
+test('limpeza: roda ps, image e builder prune com until=168h, sem volume, e termina com system df', () => {
   const dir = pasta('limpeza-feliz-');
   try {
     const d = dockerDublê(dir);
     const r = rodarLimpeza({ DOCKER: d.bin, DOCKER_LOG: d.log });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(linhas(d.log), [
-      'container prune -f --filter until=168h',
+      PS_PARADOS,
       'image prune -f --filter until=168h',
       'images --format {{.Repository}}:{{.Tag}}',
       'builder prune -f --filter until=168h',
       'system df',
     ]);
     assert.ok(!linhas(d.log).some((l) => /volume/.test(l)), 'nenhum volume tocado');
+    assert.ok(!linhas(d.log).some((l) => l.startsWith('container prune')), 'container prune não roda: apagaria o valheim');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -192,7 +202,72 @@ test('limpeza: falha de um prune para o script no ato (sem os prunes seguintes)'
     const d = dockerDublê(dir);
     const r = rodarLimpeza({ DOCKER: d.bin, DOCKER_LOG: d.log, DOCKER_FALHA: 'image prune' });
     assert.notEqual(r.status, 0);
-    assert.deepEqual(linhas(d.log), ['container prune -f --filter until=168h', 'image prune -f --filter until=168h']);
+    assert.deepEqual(linhas(d.log), [PS_PARADOS, 'image prune -f --filter until=168h']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Contêiner parado de fora do phati (valheim) é intocável, mesmo velho; o do phati velho sai; o recente fica.
+test('limpeza docker: contêiner parado velho do phati sai com rm; o valheim parado e velho fica (ordem do mantenedor)', () => {
+  const dir = pasta('limpeza-phati-');
+  try {
+    const d = dockerDublê(dir);
+    const velho = new Date(Date.now() - 200 * 3600e3).toISOString();
+    const r = rodarLimpeza({
+      DOCKER: d.bin,
+      DOCKER_LOG: d.log,
+      DOCKER_PS: 'abc|phati-pg18-local\ndef|valheim-server-arm64\nghi|phati-teste-recente\n',
+      DOCKER_CRIADO: `abc=${velho} def=${velho} ghi=${new Date(Date.now() - 2 * 3600e3).toISOString()}`,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const chamadas = linhas(d.log);
+    assert.ok(chamadas.includes('rm abc'), 'phati velho sai');
+    assert.ok(!chamadas.some((c) => c.includes('def')), 'valheim nem inspecionado nem removido');
+    assert.ok(!chamadas.includes('rm ghi'), 'phati recente fica');
+    assert.match(r.stdout, /fora-do-phati=valheim-server-arm64 \(mantido\)/);
+    assert.match(r.stdout, /removido-contêiner=phati-pg18-local/);
+    assert.ok(!chamadas.some((c) => c.startsWith('container prune')), 'container prune não roda');
+    assert.ok(!chamadas.some((c) => /^rm\b.*\s-f\b/.test(c)), 'sem rm -f');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limpeza docker: rm recusado pelo Docker (contêiner em uso) é anotado, sai 1, não some em silêncio', () => {
+  const dir = pasta('limpeza-rm-recusa-');
+  try {
+    const d = dockerDublê(dir);
+    const velho = new Date(Date.now() - 200 * 3600e3).toISOString();
+    const r = rodarLimpeza({ DOCKER: d.bin, DOCKER_LOG: d.log, DOCKER_PS: 'abc|phati-x\n', DOCKER_CRIADO: `abc=${velho}`, DOCKER_FALHA: 'rm abc' });
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /mantido-recusado-pelo-docker=phati-x/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limpeza docker: docker ps que falha para antes de remover qualquer contêiner (fail-closed)', () => {
+  const dir = pasta('limpeza-ps-falha-');
+  try {
+    const d = dockerDublê(dir);
+    const velho = new Date(Date.now() - 200 * 3600e3).toISOString();
+    const r = rodarLimpeza({ DOCKER: d.bin, DOCKER_LOG: d.log, DOCKER_PS: `abc|phati-x\n`, DOCKER_CRIADO: `abc=${velho}`, DOCKER_FALHA: 'ps -a' });
+    assert.notEqual(r.status, 0);
+    assert.deepEqual(linhas(d.log), [PS_PARADOS], 'nada além do ps');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limpeza docker: data de criação ilegível de contêiner do phati mantém o contêiner, avisa e sai 1', () => {
+  const dir = pasta('limpeza-data-ruim-');
+  try {
+    const d = dockerDublê(dir);
+    const r = rodarLimpeza({ DOCKER: d.bin, DOCKER_LOG: d.log, DOCKER_PS: 'abc|phati-x\n', DOCKER_CRIADO: 'abc=nao-e-data' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /data de criação ilegível em phati-x/);
+    assert.ok(!linhas(d.log).some((c) => c.startsWith('rm ')), 'sem rm');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -350,6 +425,38 @@ test('regressão (agendamento): timer sem OnCalendar, sem Persistent ou fora de 
   assert.equal(agendado(alerta.replace('Persistent=true', 'Persistent=false'), 'hourly'), false, 'sem Persistent');
   assert.equal(agendado(alerta.replace('WantedBy=timers.target', ''), 'hourly'), false, 'sem WantedBy');
   assert.equal(agendado(alerta, '*-*-* 04:30:00'), false, 'calendário trocado');
+});
+
+// Unidade do target: ExecStart com o script e o target (%h), teto de 30 min (a varredura de um target grande leva dezenas de
+// segundos) e agendamento diário às 05:15 com Persistent=true.
+const SERVICO_TARGET_EXEC = 'ExecStart=%h/phati-dev/infra/vm/phati-limpeza-target.sh %h/phati-dev/target';
+function servicoTargetOk(texto) {
+  const linhas = texto.split('\n');
+  return linhas.includes(SERVICO_TARGET_EXEC) && linhas.includes('TimeoutStartSec=30min');
+}
+
+test('unidade do target: ExecStart chama o script com o target do usuário e TimeoutStartSec é 30 min', () => {
+  assert.ok(servicoTargetOk(lerUnidade('phati-limpeza-target.service')));
+});
+
+test('regressão (unidade do target): ExecStart ausente, alvo trocado ou TimeoutStartSec removido/alterado é recusado', () => {
+  const servico = lerUnidade('phati-limpeza-target.service');
+  assert.equal(servicoTargetOk(servico.replace(/^ExecStart=.*\n/m, '')), false, 'sem ExecStart');
+  assert.equal(servicoTargetOk(servico.replace('phati-limpeza-target.sh', 'phati-limpeza-docker.sh')), false, 'script trocado');
+  assert.equal(servicoTargetOk(servico.replace(/ %h\/phati-dev\/target$/m, ' /tmp/target')), false, 'target trocado');
+  assert.equal(servicoTargetOk(servico.replace('TimeoutStartSec=30min', '')), false, 'sem TimeoutStartSec');
+  assert.equal(servicoTargetOk(servico.replace('TimeoutStartSec=30min', 'TimeoutStartSec=30s')), false, 'teto curto');
+});
+
+test('timer do target roda às 05:15 todo dia, persistente, e entra em timers.target', () => {
+  assert.ok(agendado(lerUnidade('phati-limpeza-target.timer'), '*-*-* 05:15:00'));
+});
+
+test('regressão (agendamento do target): horário trocado, sem Persistent ou fora de timers.target é recusado', () => {
+  const timer = lerUnidade('phati-limpeza-target.timer');
+  assert.equal(agendado(timer.replace('05:15:00', '04:30:00'), '*-*-* 05:15:00'), false, 'horário trocado');
+  assert.equal(agendado(timer.replace('Persistent=true', 'Persistent=false'), '*-*-* 05:15:00'), false, 'sem Persistent');
+  assert.equal(agendado(timer.replace('WantedBy=timers.target', ''), '*-*-* 05:15:00'), false, 'sem WantedBy');
 });
 
 // Limpeza do target/ do Cargo (infra/vm/phati-limpeza-target.sh). O script roda de verdade sobre um target falso em tmpdir;
@@ -538,6 +645,28 @@ test('falha: unidade que não pode ser apagada (pasta-pai sem escrita) é relata
   }
 });
 
+// Regressão (descoberta): subpasta sem leitura faz o find falhar; a lista seria incompleta. Sai 1, sem resumo de sucesso e sem
+// apagar a unidade velha que estava legível. Exige usuário sem root (root lê pasta 000); a CI roda sem root.
+test('regressão (descoberta): subpasta sem permissão de leitura faz a limpeza sair 1 sem apagar nada e sem resumo de sucesso', () => {
+  const dir = pasta('target-descoberta-');
+  const bloqueada = () => path.join(dir, 'target', 'debug', 'build', 'bloqueada');
+  try {
+    const alvo = alvoFalso(dir);
+    const velha = unidade(alvo, 'velha');
+    envelhece(velha, 5);
+    unidade(alvo, 'bloqueada');
+    fs.chmodSync(bloqueada(), 0o000);
+    const r = rodarTarget([alvo]);
+    assert.equal(r.status, 1, 'descoberta incompleta tem que sair 1');
+    assert.match(r.stderr, /ERRO ao descobrir unidades de build/);
+    assert.doesNotMatch(r.stdout, /resumo:/, 'sem resumo de sucesso');
+    assert.ok(existe(velha), 'nada apagado quando a descoberta falha');
+  } finally {
+    fs.chmodSync(bloqueada(), 0o755);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('cargo ativo: o script sai sem apagar nada (processo real chamado cargo: script que espera stdin)', async () => {
   const dir = pasta('target-ativo-');
   const falso = path.join(dir, 'cargo');
@@ -688,13 +817,15 @@ test('barras finais: link/ e link// são symlink e saem 2 sem apagar; alvo real 
     envelhece(velha, 5);
     const link = path.join(dir, 'link');
     fs.symlinkSync(alvo, link);
+    // pgrep de mentira com rc 1 (nenhum cargo): isola o teste de processos reais na máquina (cargo rodando sai "nada feito").
+    const env = comPgrep(dir, 'exit 1');
     for (const sufixo of ['/', '//']) {
-      const r = rodarTarget([link + sufixo]);
+      const r = rodarTargetCom([link + sufixo], env);
       assert.equal(r.status, 2, `link${sufixo} tem que ser recusado`);
       assert.match(r.stderr, /é symlink/);
     }
     assert.ok(existe(velha), 'a recusa do link não pode apagar');
-    const ok = rodarTarget([alvo + '/']);
+    const ok = rodarTargetCom([alvo + '/'], env);
     assert.equal(ok.status, 0, ok.stderr);
     assert.ok(!existe(velha), 'alvo real com barra final é limpo normalmente');
   } finally {
@@ -725,7 +856,7 @@ test('limpeza docker: date que falha não remove imagem de teste, avisa, roda o 
       DOCKER_EM_USO: '',
     });
     assert.equal(r.status, 1, 'date falho tem que sair 1');
-    assert.match(r.stderr, /AVISO: date -d falhou; nenhuma imagem de teste removida/);
+    assert.match(r.stderr, /AVISO: date -d falhou; nenhum contêiner nem imagem de teste removidos/);
     const chamadas = linhas(d.log);
     assert.ok(!chamadas.some((c) => c.startsWith('rmi')), 'com date falho nenhum rmi');
     assert.ok(chamadas.includes('builder prune -f --filter until=168h'), 'o resto da limpeza roda');

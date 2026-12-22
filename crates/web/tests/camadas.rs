@@ -338,6 +338,41 @@ async fn origem_desconhecida_e_recusada() {
 }
 
 #[tokio::test]
+async fn etag_if_none_match_aceita_comparacao_fraca_lista_e_asterisco() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+    let resposta = get(&app, Some(&cookie), ROTA, None).await;
+    assert_eq!(resposta.status(), StatusCode::OK, "200 {ROTA}");
+    let etag = resposta.headers()[header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    // RFC 9110: comparação fraca, lista de etags e `*` também devolvem 304; lista sem o etag atual não.
+    let fraca = format!("W/{etag}");
+    let lista = format!("\"velho\", {etag}");
+    for valor in [fraca.as_str(), lista.as_str(), "*"] {
+        let igual = get(&app, Some(&cookie), ROTA, Some(("if-none-match", valor))).await;
+        assert_eq!(
+            igual.status(),
+            StatusCode::NOT_MODIFIED,
+            "304 com If-None-Match {valor}"
+        );
+    }
+    let sem_match = get(
+        &app,
+        Some(&cookie),
+        ROTA,
+        Some(("if-none-match", "\"velho\", \"outro\"")),
+    )
+    .await;
+    assert_eq!(sem_match.status(), StatusCode::OK);
+    drop(app);
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn etag_e_cache_privados_304_so_apos_acesso_e_sem_escrita_ou_download() {
     let (pool, base, nome) = common::banco_catalogo_isolado().await;
     let app = common::app_catalogo(&pool).await;
@@ -377,7 +412,6 @@ async fn etag_e_cache_privados_304_so_apos_acesso_e_sem_escrita_ou_download() {
     )
     .await;
     assert_eq!(velho.status(), StatusCode::OK);
-
     let deslogado = get(&app, None, ROTA, Some(("if-none-match", &etag))).await;
     assert_eq!(deslogado.status(), StatusCode::FOUND);
     assert_eq!(
