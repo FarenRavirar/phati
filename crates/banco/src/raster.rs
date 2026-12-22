@@ -1,0 +1,626 @@
+//! Raster COG/GeoTIFF catalogado (spec 020 T5.5.1, R21, R25, R26).
+//!
+//! Regras de caminho e de formato ficam aqui, sem SQL. O arquivo mora sob uma raiz privada
+//! (`CAMADAS_DIR`); a resolução recusa `..`, caminho absoluto, symlink e qualquer arquivo que
+//! saia da raiz depois de canonizado. O formato é lido pelo GDAL: só GeoTIFF e COG (driver `GTiff`).
+
+use gdal::DriverManager;
+use gdal::Metadata;
+use gdal::cpl::CslStringList;
+use gdal::raster::Buffer;
+use gdal::spatial_ref::{AxisMappingStrategy, CoordTransform, SpatialRef};
+use sqlx::{Postgres, Transaction};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Motivo de recusa de um raster. Cada variante é um estado distinto para o teste e para o log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErroRaster {
+    /// Caminho relativo com `..`, absoluto, vazio, com NUL ou fora da extensão `.tif`/`.tiff`.
+    CaminhoInvalido,
+    /// Caminho existe mas é symlink (recusado antes de seguir o alvo).
+    Symlink,
+    /// Caminho canonizado sai da raiz privada.
+    CaminhoFora,
+    /// Arquivo não existe na raiz.
+    Ausente,
+    /// O GDAL não abre o arquivo como GeoTIFF/COG.
+    FormatoNaoSuportado,
+    /// Metadado obrigatório vazio ou ausente (R25); o nome do campo vai junto.
+    MetadadoIncompleto(&'static str),
+    /// SRID do arquivo diferente do catalogado, ou arquivo sem SRS.
+    SridDivergente,
+    /// Transformação afim com rotação ou cisalhamento: a leitura por célula não cobre esse caso.
+    GeoTransformNaoSuportado,
+    /// Amostragem fora da lista aceita (só `nearest`).
+    AmostragemNaoPermitida,
+    /// Coordenada não finita: nunca chega ao GDAL.
+    CoordenadaInvalida,
+    /// Falha do GDAL na leitura ou na transformação (erro interno, não é ausência).
+    LeituraFalhou,
+    /// Tile com z/x/y fora do intervalo do zoom (inexistente): o chamador responde 404 genérico.
+    TileInvalido,
+    /// Raster sem overview cuja janela do tile passa de `LIMITE_BYTES_TILE`: a leitura seria a janela nativa inteira.
+    SemVisaoGeral,
+}
+
+/// Origem do valor exibido (R25): o rótulo da tela sai daqui, nunca de texto digitado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origem {
+    MedicaoCampo,
+    Estimativa,
+}
+
+impl Origem {
+    pub fn rotulo(self) -> &'static str {
+        match self {
+            Origem::MedicaoCampo => "Medição de campo",
+            Origem::Estimativa => "Estimativa",
+        }
+    }
+}
+
+/// Todo valor lido de raster catalogado é derivado (interpolação ou sensoriamento): estimativa, nunca medição de campo.
+/// Decisão em plan.md (§“Decisão: raster, tiles e disco privado”): o catálogo 0006 não tem coluna de origem.
+pub const ORIGEM_DO_RASTER: Origem = Origem::Estimativa;
+
+/// Amostragem aceita. Só o vizinho mais próximo: determinístico e sem mistura de células.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Amostragem {
+    VizinhoMaisProximo,
+}
+
+impl FromStr for Amostragem {
+    type Err = ErroRaster;
+
+    fn from_str(texto: &str) -> Result<Self, ErroRaster> {
+        match texto {
+            "nearest" => Ok(Amostragem::VizinhoMaisProximo),
+            _ => Err(ErroRaster::AmostragemNaoPermitida),
+        }
+    }
+}
+
+/// Estado da leitura pontual. `Valor` e `Nodata` são distintos: zero é valor, não ausência.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResultadoCelula {
+    Valor { valor: f64, origem: Origem },
+    Nodata,
+    ForaDaExtensao,
+}
+
+/// Formato catalogado: COG (layout COG declarado) ou GeoTIFF comum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Formato {
+    Cog,
+    GeoTiff,
+}
+
+impl Formato {
+    /// Valor gravado na coluna `formato` (CHECK da migração 0006).
+    pub fn como_texto(self) -> &'static str {
+        match self {
+            Formato::Cog => "cog",
+            Formato::GeoTiff => "geotiff",
+        }
+    }
+}
+
+/// Metadados que o catálogo exige antes de gravar a linha (R25). `nodata` é `Option` para que a
+/// ausência apareça como `MetadadoIncompleto("nodata")` e nunca vire zero.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetadadoRaster {
+    pub srid: i32,
+    pub bandas: i32,
+    pub nodata: Option<f64>,
+    pub fonte: String,
+    pub data_referencia: Option<String>,
+    pub unidade: String,
+    pub metodo: String,
+}
+
+/// Valida o caminho relativo guardado no banco, sem tocar no disco.
+pub fn validar_caminho_relativo(relativo: &str) -> Result<(), ErroRaster> {
+    if relativo.is_empty() || relativo.contains('\0') || relativo.starts_with('/') {
+        return Err(ErroRaster::CaminhoInvalido);
+    }
+    let extensao_ok = relativo.ends_with(".tif") || relativo.ends_with(".tiff");
+    let componentes_ok = Path::new(relativo)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)));
+    if !extensao_ok || !componentes_ok {
+        return Err(ErroRaster::CaminhoInvalido);
+    }
+    Ok(())
+}
+
+/// Resolve o caminho dentro da raiz privada. Symlink e saída da raiz são recusados.
+pub fn resolver_caminho_privado(raiz: &Path, relativo: &str) -> Result<PathBuf, ErroRaster> {
+    validar_caminho_relativo(relativo)?;
+    let alvo = raiz.join(relativo);
+    let meta = match fs::symlink_metadata(&alvo) {
+        Ok(meta) => meta,
+        Err(_) => return Err(ErroRaster::Ausente),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(ErroRaster::Symlink);
+    }
+    let raiz_real = fs::canonicalize(raiz).map_err(|_| ErroRaster::CaminhoFora)?;
+    let real = fs::canonicalize(&alvo).map_err(|_| ErroRaster::Ausente)?;
+    if !real.starts_with(&raiz_real) {
+        return Err(ErroRaster::CaminhoFora);
+    }
+    Ok(real)
+}
+
+/// Abre o arquivo pelo GDAL e diz se é COG ou GeoTIFF. Qualquer outro driver, ou falha de leitura, recusa.
+pub fn ler_formato(caminho: &Path) -> Result<Formato, ErroRaster> {
+    let ds = gdal::Dataset::open(caminho).map_err(|_| ErroRaster::FormatoNaoSuportado)?;
+    if ds.driver().short_name() != "GTiff" {
+        return Err(ErroRaster::FormatoNaoSuportado);
+    }
+    let layout = ds.metadata_item("LAYOUT", "IMAGE_STRUCTURE");
+    Ok(if layout.as_deref() == Some("COG") {
+        Formato::Cog
+    } else {
+        Formato::GeoTiff
+    })
+}
+
+/// Confere os metadados obrigatórios (R25): nada vazio, nodata explícito, SRID e bandas positivos.
+pub fn validar_metadado(m: &MetadadoRaster) -> Result<(), ErroRaster> {
+    if m.srid <= 0 {
+        return Err(ErroRaster::MetadadoIncompleto("srid"));
+    }
+    if m.bandas < 1 {
+        return Err(ErroRaster::MetadadoIncompleto("bandas"));
+    }
+    if m.nodata.is_none() {
+        return Err(ErroRaster::MetadadoIncompleto("nodata"));
+    }
+    if m.fonte.trim().is_empty() {
+        return Err(ErroRaster::MetadadoIncompleto("fonte"));
+    }
+    if m.data_referencia
+        .as_deref()
+        .is_none_or(|d| d.trim().is_empty())
+    {
+        return Err(ErroRaster::MetadadoIncompleto("data_referencia"));
+    }
+    if m.unidade.trim().is_empty() {
+        return Err(ErroRaster::MetadadoIncompleto("unidade"));
+    }
+    if m.metodo.trim().is_empty() {
+        return Err(ErroRaster::MetadadoIncompleto("metodo"));
+    }
+    Ok(())
+}
+
+/// Leitura pontual de uma célula (R21, R24, R25). `crs_epsg` é o CRS da coordenada (4326 ou 4674, já validado
+/// pelo módulo `coordenada`); a coordenada vai para o SRS do arquivo com ordem lon/lat, a célula é a que contém
+/// o ponto (vizinho mais próximo, janela de uma célula) e o nodata é o do catálogo, não o do arquivo.
+pub fn consultar_celula(
+    caminho: &Path,
+    metadado: &MetadadoRaster,
+    crs_epsg: u32,
+    lon: f64,
+    lat: f64,
+    _amostragem: Amostragem,
+) -> Result<ResultadoCelula, ErroRaster> {
+    validar_metadado(metadado)?;
+    let nodata = metadado
+        .nodata
+        .ok_or(ErroRaster::MetadadoIncompleto("nodata"))?;
+    if !lon.is_finite() || !lat.is_finite() {
+        return Err(ErroRaster::CoordenadaInvalida);
+    }
+    let ds = gdal::Dataset::open(caminho).map_err(|_| ErroRaster::FormatoNaoSuportado)?;
+    if ds.driver().short_name() != "GTiff" {
+        return Err(ErroRaster::FormatoNaoSuportado);
+    }
+    let mut destino = ds.spatial_ref().map_err(|_| ErroRaster::SridDivergente)?;
+    if destino.auth_code().ok() != Some(metadado.srid) {
+        return Err(ErroRaster::SridDivergente);
+    }
+    // Mesmo CRS da coordenada e do raster: nenhuma conversão. Evita carregar o PROJ (41 KB medidos a frio,
+    // Portão T5.5.3 em plan.md). CRS diferente segue pela transformação, com a mesma ordem lon/lat.
+    let (x, y) = if i64::from(crs_epsg) == i64::from(metadado.srid) {
+        (lon, lat)
+    } else {
+        let mut origem = SpatialRef::from_epsg(crs_epsg).map_err(|_| ErroRaster::LeituraFalhou)?;
+        origem.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
+        destino.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
+        let transformacao =
+            CoordTransform::new(&origem, &destino).map_err(|_| ErroRaster::LeituraFalhou)?;
+        let (mut xs, mut ys, mut zs) = (vec![lon], vec![lat], vec![0.0]);
+        transformacao
+            .transform_coords(&mut xs, &mut ys, &mut zs)
+            .map_err(|_| ErroRaster::LeituraFalhou)?;
+        (xs[0], ys[0])
+    };
+    if !x.is_finite() || !y.is_finite() {
+        return Ok(ResultadoCelula::ForaDaExtensao);
+    }
+
+    let gt = ds.geo_transform().map_err(|_| ErroRaster::LeituraFalhou)?;
+    if gt[2] != 0.0 || gt[4] != 0.0 {
+        return Err(ErroRaster::GeoTransformNaoSuportado);
+    }
+    let coluna = ((x - gt[0]) / gt[1]).floor();
+    let linha = ((y - gt[3]) / gt[5]).floor();
+    let (largura, altura) = ds.raster_size();
+    if coluna < 0.0 || linha < 0.0 || coluna >= largura as f64 || linha >= altura as f64 {
+        return Ok(ResultadoCelula::ForaDaExtensao);
+    }
+
+    let banda = ds.rasterband(1).map_err(|_| ErroRaster::LeituraFalhou)?;
+    let celula = banda
+        .read_as::<f64>((coluna as isize, linha as isize), (1, 1), (1, 1), None)
+        .map_err(|_| ErroRaster::LeituraFalhou)?;
+    let valor = *celula.data().first().ok_or(ErroRaster::LeituraFalhou)?;
+    if valor.is_nan() || valor == nodata {
+        return Ok(ResultadoCelula::Nodata);
+    }
+    Ok(ResultadoCelula::Valor {
+        valor,
+        origem: ORIGEM_DO_RASTER,
+    })
+}
+
+/// Lado do tile servido (Web Mercator, 256 px, como o padrão dos mapas de tiles).
+pub const LADO_TILE: usize = 256;
+/// Zoom máximo aceito: 2^22 tiles por eixo é mais que a resolução que o catálogo registra.
+pub const ZOOM_MAXIMO: u32 = 22;
+/// Limite de bytes lidos por tile (contrato R22, 1 MiB). Acima dele, só com overview.
+pub const LIMITE_BYTES_TILE: u64 = 1024 * 1024;
+const RAIO_WEB_MERCATOR: f64 = 20_037_508.342_789_244;
+static CONTADOR_VSI: AtomicU64 = AtomicU64::new(0);
+
+/// Fonte de raster lida do catálogo (linha de `app.raster_fonte`) com o caminho relativo do disco privado.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FonteRaster {
+    pub id: i64,
+    /// Nome do raster no catálogo: é a "camada" do raster no contrato de consulta (T5.5.5).
+    pub nome: String,
+    pub caminho_relativo: String,
+    /// Sub-área do raster (D121); `None` = fazenda inteira.
+    pub sub_area_id: Option<i64>,
+    /// Versão do raster (migração 0007): entra na chave de ETag e cache.
+    pub versao: i64,
+    pub metadado: MetadadoRaster,
+}
+
+/// Lê a fonte pelo id dentro da transação com contexto (RLS valendo). Id de outra empresa ou fazenda
+/// não aparece: devolve `None`, igual a inexistente.
+pub async fn buscar_fonte(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i64,
+    fazenda_id: i64,
+    raster_id: i64,
+) -> Result<Option<FonteRaster>, sqlx::Error> {
+    type Linha = (
+        i64,
+        String,
+        Option<i64>,
+        i64,
+        i32,
+        i32,
+        f64,
+        String,
+        String,
+        String,
+        String,
+        String,
+    );
+    let linha: Option<Linha> = sqlx::query_as(
+        "SELECT id, caminho_relativo, sub_area_id, versao, srid, bandas, nodata, fonte,
+                data_referencia::text, unidade, metodo, nome
+         FROM app.raster_fonte
+         WHERE id = $1 AND empresa_id = $2 AND fazenda_id = $3",
+    )
+    .bind(raster_id)
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(linha.map(
+        |(
+            id,
+            caminho_relativo,
+            sub_area_id,
+            versao,
+            srid,
+            bandas,
+            nodata,
+            fonte,
+            data,
+            unidade,
+            metodo,
+            nome,
+        )| {
+            FonteRaster {
+                id,
+                nome,
+                caminho_relativo,
+                sub_area_id,
+                versao,
+                metadado: MetadadoRaster {
+                    srid,
+                    bandas,
+                    nodata: Some(nodata),
+                    fonte,
+                    data_referencia: Some(data),
+                    unidade,
+                    metodo,
+                },
+            }
+        },
+    ))
+}
+
+/// Resultado do tile: PNG 256x256 RGBA e a quantidade de bytes da janela de leitura (pixels × 8 bytes f64).
+/// Nodata total sai como PNG transparente (200), distinto de erro (500) e de fora da extensão (404).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResultadoTile {
+    Desenhado { png: Vec<u8>, bytes_lidos: u64 },
+    ForaDaExtensao,
+}
+
+/// Gera o tile `z/x/y` (EPSG:3857) a partir do raster catalogado. Lê uma só janela da banda 1 (reamostrada
+/// para 256x256 pelo GDAL), mapeia cada pixel do tile por transformação de coordenadas e codifica PNG.
+/// Paleta: tons de cinza pelo mínimo e máximo válidos da janela (shortcut: a faixa vem do catálogo em T5.5.5/T5.9).
+pub fn renderizar_tile(
+    caminho: &Path,
+    metadado: &MetadadoRaster,
+    z: u32,
+    x: u32,
+    y: u32,
+) -> Result<ResultadoTile, ErroRaster> {
+    validar_metadado(metadado)?;
+    if z > ZOOM_MAXIMO {
+        return Err(ErroRaster::TileInvalido);
+    }
+    let n = 1_u64 << z;
+    if u64::from(x) >= n || u64::from(y) >= n {
+        return Err(ErroRaster::TileInvalido);
+    }
+    let nodata = metadado
+        .nodata
+        .ok_or(ErroRaster::MetadadoIncompleto("nodata"))?;
+    let ds = gdal::Dataset::open(caminho).map_err(|_| ErroRaster::FormatoNaoSuportado)?;
+    if ds.driver().short_name() != "GTiff" {
+        return Err(ErroRaster::FormatoNaoSuportado);
+    }
+    let mut destino = ds.spatial_ref().map_err(|_| ErroRaster::SridDivergente)?;
+    if destino.auth_code().ok() != Some(metadado.srid) {
+        return Err(ErroRaster::SridDivergente);
+    }
+    let mut mercator = SpatialRef::from_epsg(3857).map_err(|_| ErroRaster::LeituraFalhou)?;
+    mercator.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
+    destino.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
+    let transformacao =
+        CoordTransform::new(&mercator, &destino).map_err(|_| ErroRaster::LeituraFalhou)?;
+
+    let total = LADO_TILE * LADO_TILE;
+    let (mut xs, mut ys) = centros_do_tile(n, x, y);
+    let mut zs = vec![0.0; total];
+    transformacao
+        .transform_coords(&mut xs, &mut ys, &mut zs)
+        .map_err(|_| ErroRaster::LeituraFalhou)?;
+
+    let gt = ds.geo_transform().map_err(|_| ErroRaster::LeituraFalhou)?;
+    if gt[2] != 0.0 || gt[4] != 0.0 {
+        return Err(ErroRaster::GeoTransformNaoSuportado);
+    }
+    let (largura, altura) = ds.raster_size();
+    let pixels = pixels_do_tile(&xs, &ys, &gt);
+    let Some(janela) = janela_do_tile(&pixels, largura, altura) else {
+        return Ok(ResultadoTile::ForaDaExtensao);
+    };
+
+    recusar_sem_overview(&ds, janela)?;
+    let buffer = ler_janela(&ds, janela)?;
+    let celulas = buffer.data();
+    let faixa = faixa_dos_validos(celulas, nodata);
+    let rgba = pintar_tile(&pixels, celulas, janela, faixa, largura, altura);
+    let png = codificar_png(&rgba)?;
+    Ok(ResultadoTile::Desenhado {
+        png,
+        bytes_lidos: (janela.largura * janela.altura * std::mem::size_of::<f64>()) as u64,
+    })
+}
+
+/// Lê a janela da banda 1 já reamostrada para 256x256 (vizinho mais próximo, padrão do GDAL no RasterIO).
+fn ler_janela(ds: &gdal::Dataset, janela: Janela) -> Result<Buffer<f64>, ErroRaster> {
+    let banda = ds.rasterband(1).map_err(|_| ErroRaster::LeituraFalhou)?;
+    let buffer = banda
+        .read_as::<f64>(
+            (janela.c0, janela.r0),
+            (janela.largura, janela.altura),
+            (LADO_TILE, LADO_TILE),
+            None,
+        )
+        .map_err(|_| ErroRaster::LeituraFalhou)?;
+    if buffer.data().len() != LADO_TILE * LADO_TILE {
+        return Err(ErroRaster::LeituraFalhou);
+    }
+    Ok(buffer)
+}
+
+/// Mínimo e máximo dos valores válidos (finitos e diferentes do nodata) da janela.
+fn faixa_dos_validos(celulas: &[f64], nodata: f64) -> Faixa {
+    let validos = celulas
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite() && *v != nodata);
+    let (minimo, maximo) = validos.fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+    Faixa {
+        minimo,
+        maximo,
+        nodata,
+    }
+}
+
+/// Coordenadas de pixel (fracionárias) de cada centro finito; centro não finito fica `None` (fora da projeção).
+fn pixels_do_tile(xs: &[f64], ys: &[f64], gt: &[f64; 6]) -> Vec<Option<(f64, f64)>> {
+    xs.iter()
+        .zip(ys.iter())
+        .map(|(&px, &py)| {
+            (px.is_finite() && py.is_finite()).then(|| ((px - gt[0]) / gt[1], (py - gt[3]) / gt[5]))
+        })
+        .collect()
+}
+
+/// Janela mínima que cobre os centros dentro do raster; `None` quando nenhum centro cai dentro dele.
+fn janela_do_tile(pixels: &[Option<(f64, f64)>], largura: usize, altura: usize) -> Option<Janela> {
+    let dentro = |c: f64, r: f64| c >= 0.0 && r >= 0.0 && c < largura as f64 && r < altura as f64;
+    if !pixels.iter().flatten().any(|&(c, r)| dentro(c, r)) {
+        return None;
+    }
+    let (mut c_min, mut c_max, mut r_min, mut r_max) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for &(c, r) in pixels.iter().flatten() {
+        c_min = c_min.min(c);
+        c_max = c_max.max(c);
+        r_min = r_min.min(r);
+        r_max = r_max.max(r);
+    }
+    let c0 = c_min.floor().max(0.0) as isize;
+    let r0 = r_min.floor().max(0.0) as isize;
+    // Pelo menos uma célula: um centro dentro da extensão garante c0 < largura e r0 < altura.
+    let c1 = (c_max.ceil() as isize).max(c0 + 1).min(largura as isize);
+    let r1 = (r_max.ceil() as isize).max(r0 + 1).min(altura as isize);
+    Some(Janela {
+        c0,
+        r0,
+        largura: (c1 - c0) as usize,
+        altura: (r1 - r0) as usize,
+    })
+}
+
+/// Centros dos pixels do tile `z/x/y` em Web Mercator, linha a linha (norte para sul).
+fn centros_do_tile(n: u64, x: u32, y: u32) -> (Vec<f64>, Vec<f64>) {
+    let lado_mundo = 2.0 * RAIO_WEB_MERCATOR / n as f64;
+    let oeste = -RAIO_WEB_MERCATOR + f64::from(x) * lado_mundo;
+    let norte = RAIO_WEB_MERCATOR - f64::from(y) * lado_mundo;
+    let passo = lado_mundo / LADO_TILE as f64;
+    let total = LADO_TILE * LADO_TILE;
+    let mut xs = Vec::with_capacity(total);
+    let mut ys = Vec::with_capacity(total);
+    for linha in 0..LADO_TILE {
+        for coluna in 0..LADO_TILE {
+            xs.push(oeste + (coluna as f64 + 0.5) * passo);
+            ys.push(norte - (linha as f64 + 0.5) * passo);
+        }
+    }
+    (xs, ys)
+}
+
+/// Janela nativa lida da banda: canto superior esquerdo (coluna, linha) e tamanho em pixels.
+#[derive(Clone, Copy)]
+struct Janela {
+    c0: isize,
+    r0: isize,
+    largura: usize,
+    altura: usize,
+}
+
+/// Faixa de cinza: mínimo e máximo válidos da janela e o nodata do catálogo.
+#[derive(Clone, Copy)]
+struct Faixa {
+    minimo: f64,
+    maximo: f64,
+    nodata: f64,
+}
+
+/// Pinta o tile em RGBA. Pixel sem coordenada finita, fora do raster, nodata ou não finito fica transparente.
+fn pintar_tile(
+    pixels: &[Option<(f64, f64)>],
+    celulas: &[f64],
+    janela: Janela,
+    faixa: Faixa,
+    largura: usize,
+    altura: usize,
+) -> Vec<u8> {
+    let mut rgba = vec![0_u8; LADO_TILE * LADO_TILE * 4];
+    for (indice, pixel) in pixels.iter().enumerate() {
+        let Some(&(c, r)) = pixel.as_ref() else {
+            continue;
+        };
+        if c < 0.0 || r < 0.0 || c >= largura as f64 || r >= altura as f64 {
+            continue;
+        }
+        let bc = ((((c.floor() as isize) - janela.c0) as usize) * LADO_TILE / janela.largura)
+            .min(LADO_TILE - 1);
+        let br = ((((r.floor() as isize) - janela.r0) as usize) * LADO_TILE / janela.altura)
+            .min(LADO_TILE - 1);
+        let valor = celulas[br * LADO_TILE + bc];
+        if !valor.is_finite() || valor == faixa.nodata {
+            continue;
+        }
+        let proporcao = if faixa.maximo > faixa.minimo {
+            (valor - faixa.minimo) / (faixa.maximo - faixa.minimo)
+        } else {
+            0.5
+        };
+        let cinza = (proporcao * 255.0).round() as u8;
+        let base = indice * 4;
+        rgba[base..base + 4].copy_from_slice(&[cinza, cinza, cinza, 255]);
+    }
+    rgba
+}
+
+/// Codifica RGBA 256x256 em PNG pelo driver PNG do GDAL, num arquivo `/vsimem/` que é apagado ao final.
+fn codificar_png(rgba: &[u8]) -> Result<Vec<u8>, ErroRaster> {
+    let mem = DriverManager::get_driver_by_name("MEM").map_err(|_| ErroRaster::LeituraFalhou)?;
+    let origem = mem
+        .create_with_band_type::<u8, _>("", LADO_TILE, LADO_TILE, 4)
+        .map_err(|_| ErroRaster::LeituraFalhou)?;
+    for (canal, banda_indice) in (0..4).zip(1..=4) {
+        let valores: Vec<u8> = rgba.iter().skip(canal).step_by(4).copied().collect();
+        let mut banda = origem
+            .rasterband(banda_indice)
+            .map_err(|_| ErroRaster::LeituraFalhou)?;
+        banda
+            .write(
+                (0, 0),
+                (LADO_TILE, LADO_TILE),
+                &mut Buffer::new((LADO_TILE, LADO_TILE), valores),
+            )
+            .map_err(|_| ErroRaster::LeituraFalhou)?;
+    }
+    let png = DriverManager::get_driver_by_name("PNG").map_err(|_| ErroRaster::LeituraFalhou)?;
+    let nome = format!(
+        "/vsimem/phati-tile-{}-{}.png",
+        std::process::id(),
+        CONTADOR_VSI.fetch_add(1, Ordering::Relaxed)
+    );
+    let resultado = origem
+        .create_copy(&png, &nome, &CslStringList::new())
+        .map(drop)
+        .map_err(|_| ErroRaster::LeituraFalhou)
+        .and_then(|()| {
+            gdal::vsi::get_vsi_mem_file_bytes_owned(&nome).map_err(|_| ErroRaster::LeituraFalhou)
+        });
+    let _ = gdal::vsi::unlink_mem_file(&nome);
+    resultado
+}
+
+/// Recusa a leitura de tile que, sem overview, lê mais que `LIMITE_BYTES_TILE` (pixels × 8). Com overview, o GDAL
+/// escolhe o nível pelo buffer 256×256 e a leitura cai para o tamanho do overview.
+fn recusar_sem_overview(ds: &gdal::Dataset, janela: Janela) -> Result<(), ErroRaster> {
+    let bytes = (janela.largura * janela.altura * std::mem::size_of::<f64>()) as u64;
+    if bytes <= LIMITE_BYTES_TILE {
+        return Ok(());
+    }
+    let banda = ds.rasterband(1).map_err(|_| ErroRaster::LeituraFalhou)?;
+    if banda
+        .overview_count()
+        .map_err(|_| ErroRaster::LeituraFalhou)?
+        > 0
+    {
+        return Ok(());
+    }
+    Err(ErroRaster::SemVisaoGeral)
+}

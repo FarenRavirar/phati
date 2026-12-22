@@ -193,6 +193,10 @@ services:
       PHATI_SEGREDO_RLS: ${PHATI_SEGREDO_RLS:-}
       PHATI_PONTE_MAPA_JS: /srv/ponte/ponte_mapa.js
       PHATI_PONTE_MAPA_WASM: /srv/ponte/ponte_mapa_bg.wasm
+      # Raiz privada dos rasters (spec 020 T5.5.3, D114): o volume é só leitura no app e não tem porta publicada.
+      CAMADAS_DIR: ${CAMADAS_DIR:-/camadas}
+    volumes:
+      - camadas_raster:/camadas:ro
     depends_on:
       pgbouncer: {condition: service_healthy}
       migracao: {condition: service_completed_successfully}
@@ -235,3 +239,5 @@ services:
 volumes:
   dados_banco:
   pgb_cfg:
+  # Camadas raster (COG/GeoTIFF) em disco privado: o app lê, nada expõe por URL direta.
+  camadas_raster:

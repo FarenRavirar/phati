@@ -1,5 +1,8 @@
+pub mod busca;
+pub mod coordenada;
 mod cpf;
 pub mod importar;
+pub mod raster;
 
 pub use importar::{
     Relatorio, hash_django_para_rust, importar, importar_com_plataforma, importar_do_ambiente,

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Sobe/reusa a pilha Rust separada e roda somente specs Rust.
 # PHATI_RUST_MANTER_PILHA=1 mantém a pilha que este script subir para o próximo ciclo.
+# Compilação: dentro da mesma imagem trixie do compose (digest fixo, igual a infra/rust/compose.dev.yaml e ao
+# Dockerfile), para o binário ligar à libgdal do contêiner (3.10.3), não à do host. Alvo e caches em volumes nomeados
+# externos: o target/ do host fica intacto (sem dono root) e os caches sobrevivem entre ciclos.
 set -euo pipefail
 export PATH="$PATH:/home/ubuntu/.cargo/bin"
-export RUSTC_WRAPPER="${RUSTC_WRAPPER:-sccache}"
 if [[ "$#" -eq 0 ]]; then
   printf '%s\n' 'exija ao menos um alvo navegador/rust-*.spec.js' >&2
   exit 2
@@ -31,27 +33,48 @@ export PHATI_BANCO_PGB_SENHA="$(openssl rand -hex 16)"
 compose=(docker compose -p phati020-rust -f "$raiz/infra/rust/compose.dev.yaml")
 manter_pilha="${PHATI_RUST_MANTER_PILHA:-0}"
 subiu_pilha=0
+# Imagem de compilação e execução: a mesma do compose.dev.yaml e do Dockerfile (digest fixado).
+imagem_rust="rust:1.100-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f"
+# Volumes nomeados externos (o compose os declara `external: true`; `down --volumes` não os apaga, o cache sobrevive).
+volumes_rust=(phati020-rust-target phati020-rust-registro phati020-rust-ferramentas phati020-rust-rustup)
+compilar() {
+  for volume in "${volumes_rust[@]}"; do
+    docker volume create "$volume" >/dev/null
+  done
+  docker run --rm \
+    -v "$raiz:/workspace" -w /workspace \
+    -v phati020-rust-target:/workspace/target \
+    -v phati020-rust-registro:/usr/local/cargo/registry \
+    -v phati020-rust-ferramentas:/ferramentas \
+    -v phati020-rust-rustup:/usr/local/rustup \
+    -e 'PATH=/ferramentas/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' \
+    -e CARGO_INSTALL_ROOT=/ferramentas \
+    -e CARGO_TERM_COLOR=never \
+    "$imagem_rust" sh -c "set -e; $1"
+}
 limpar() {
   if [[ "$subiu_pilha" -eq 1 && "$manter_pilha" != 1 ]]; then
     "${compose[@]}" down --remove-orphans --volumes >/dev/null 2>&1 || true
   fi
 }
 trap limpar EXIT INT TERM
+# Compila backend e a ponte wasm na imagem trixie. wasm-bindgen 0.2.130 é o de infra/rust/Dockerfile.
+# libgdal-dev e pkg-config antes do cargo: o crate gdal (gdal-sys) exige os headers, como no Dockerfile.
+# shortcut: instala a cada compilação (lento, sem cache de apt), mesma troca de infra/rust/compose.dev.yaml.
+construcao='apt-get update -qq && apt-get install -y -qq --no-install-recommends libgdal-dev pkg-config >/dev/null && cargo build --locked -p banco -p web && rustup target add wasm32-unknown-unknown >/dev/null && (command -v wasm-bindgen >/dev/null || cargo install --locked --version 0.2.130 wasm-bindgen-cli >/dev/null) && cargo build --locked -p ponte_mapa --target wasm32-unknown-unknown && wasm-bindgen target/wasm32-unknown-unknown/debug/ponte_mapa.wasm --target web --out-dir target/wasm32-unknown-unknown/debug'
 reusar_pilha=0
 if curl --fail --silent --show-error http://localhost:30001/saude >/dev/null \
   && docker inspect -f '{{.State.Running}}' phati020-rust-app-1 2>/dev/null | grep -qx true; then
   reusar_pilha=1
 fi
 if [[ "$reusar_pilha" -eq 1 ]]; then
-  cargo build --locked -p web
+  compilar "$construcao"
 else
-  cargo build --locked -p banco -p web
+  compilar "$construcao"
   # Marca antes do up: se a criação falhar no meio, o trap ainda derruba o que subiu. Pilha só reutilizada não é limpa.
   subiu_pilha=1
   "${compose[@]}" up -d
 fi
-cargo build --locked -p ponte_mapa --target wasm32-unknown-unknown
-wasm-bindgen target/wasm32-unknown-unknown/debug/ponte_mapa.wasm --target web --out-dir target/wasm32-unknown-unknown/debug
 if [[ "$reusar_pilha" -eq 1 ]]; then
   "${compose[@]}" restart app
 fi
