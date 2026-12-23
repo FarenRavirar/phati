@@ -38,7 +38,7 @@ test('job web: Node 24, npm ci em web/ e o front roda svelte-check, vitest e bui
   assert.match(job, /node-version: "24"/);
   assert.match(job, /needs: escopo\n/);
   assert.match(job, /if: \$\{\{ !cancelled\(\) && needs\.escopo\.outputs\.node != 'false' \}\}/);
-  assert.match(job, /working-directory: web\n {8}run: npm ci --ignore-scripts && npx svelte-kit sync/);
+  assert.match(job, /working-directory: web\n {8}run: npm ci --ignore-scripts && \.\/node_modules\/\.bin\/svelte-kit sync/);
 });
 
 test('mutação: sem o svelte-check (run: npm run tipos) o teste reprova', () => {
@@ -89,7 +89,7 @@ test('o passo de tipos da raiz tem o web instalado, só na parte 2 com python ou
   assert.ok(passo, 'passo de web/ para tipos ausente');
   assert.match(passo, /if: \$\{\{ matrix\.parte == 2 && \(needs\.escopo\.outputs\.python != 'false' \|\| needs\.escopo\.outputs\.node != 'false'\) \}\}/);
   assert.match(passo, /working-directory: web/);
-  assert.match(passo, /run: npm ci --ignore-scripts && npx svelte-kit sync/);
+  assert.match(passo, /run: npm ci --ignore-scripts && \.\/node_modules\/\.bin\/svelte-kit sync/);
 });
 
 test('mutação: sem o passo de web/ para tipos, a parte 2 não tem .svelte-kit e o teste reprova', () => {

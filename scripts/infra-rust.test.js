@@ -250,6 +250,17 @@ test('compose de desenvolvimento usa a imagem trixie com o digest do Dockerfile 
   }
 });
 
+test('harness de navegador constrói a imagem do banco a partir do repositório, sem depender de imagem local', () => {
+  // Regressão: `image: phati-banco_novo:latest` existia só na VM de desenvolvimento; no CI o pull falhava (run 51262136011).
+  assert.doesNotMatch(composeDev, /^\s+image: phati-/m, 'compose.dev.yaml depende de imagem local phati-*');
+  // A âncora define o contexto uma vez (servidor/banco); os três serviços que usam a imagem só referenciam a âncora.
+  assert.match(composeDev, /^    build: &imagem_banco\n {6}context: \.\.\/\.\.\/servidor\/banco$/m, 'âncora imagem_banco sem context servidor/banco');
+  for (const servico of ['banco', 'provisionar', 'pgbouncer_papel']) {
+    assert.match(blocoDev(servico), /^    build: (&imagem_banco|\*imagem_banco)$/m, `${servico} sem build a partir de servidor/banco`);
+  }
+  assert.match(runnerNavegador, /up -d --build/, 'o harness precisa reconstruir a imagem a partir do repositório a cada subida');
+});
+
 // Bloco de um serviço do compose.dev.yaml (do `  nome:` até o próximo serviço ou seção de topo). Sem bloco, o teste reprova.
 const blocoDev = (nome) => {
   const m = composeDev.match(new RegExp(`^  ${nome}:\\n((?:(?:    .*|)\\n)*)`, 'm'));

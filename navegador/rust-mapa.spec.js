@@ -29,7 +29,7 @@ async function entrarNoMapa(page) {
   await page.locator('#cpf').fill(CPF);
   await page.locator('#senha').fill(SENHA);
   await page.locator('form button').click();
-  await page.waitForURL(new RegExp(`${MAPA.replace(/\//g, '\\/')}$`));
+  await page.waitForURL((url) => url.pathname === MAPA && !url.search && !url.hash);
   await expect(page.locator('#status-mapa')).toHaveText('Mapa pronto.');
 }
 

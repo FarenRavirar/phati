@@ -3,7 +3,7 @@
 export function sessaoVencida(resposta: Pick<Response, 'redirected' | 'url'>): boolean {
 	if (!resposta.redirected) return false;
 	try {
-		return new URL(resposta.url, 'http://local.invalido').pathname === '/entrar';
+		return new URL(resposta.url, 'https://local.invalido').pathname === '/entrar';
 	} catch {
 		return false;
 	}

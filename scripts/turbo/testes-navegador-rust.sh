@@ -87,7 +87,8 @@ else
   compilar "$construcao"
   # Marca antes do up: se a criação falhar no meio, o trap ainda derruba o que subiu. Pilha só reutilizada não é limpa.
   subiu_pilha=1
-  "${compose[@]}" up -d
+  # --build: a imagem do banco vem de servidor/banco (compose.dev.yaml), nunca de uma tag local já existente.
+  "${compose[@]}" up -d --build
 fi
 if [[ "$reusar_pilha" -eq 1 ]]; then
   "${compose[@]}" restart app

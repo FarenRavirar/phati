@@ -13,7 +13,8 @@
 # Portas só em 127.0.0.1: banco 55499 e PgBouncer 6432. Para derrubar: docker compose -p phati020-rust -f infra/rust/compose.dev.yaml down --volumes
 services:
   banco:
-    image: phati-banco_novo:latest
+    build: &imagem_banco
+      context: ../../servidor/banco
     environment:
       POSTGRES_PASSWORD: ${PHATI_BANCO_SUPER_SENHA:?}
       PHATI_BANCO_NOME: phati_teste
@@ -60,7 +61,7 @@ services:
     depends_on:
       banco: {condition: service_healthy}
   provisionar:
-    image: phati-banco_novo:latest
+    build: *imagem_banco
     environment:
       PGPASSWORD: ${PHATI_BANCO_SUPER_SENHA:?}
     command:
@@ -76,7 +77,7 @@ services:
   # crates/banco/tests/common.rs cria app NOLOGIN; o papeis.sql do banco de dev não), consola com admin_users só
   # neste harness. A porta fica só em 127.0.0.1.
   pgbouncer_papel:
-    image: phati-banco_novo:latest
+    build: *imagem_banco
     environment:
       PGPASSWORD: ${PHATI_BANCO_SUPER_SENHA:?}
       PHATI_BANCO_PGB_SENHA: ${PHATI_BANCO_PGB_SENHA:?}

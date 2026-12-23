@@ -120,7 +120,7 @@ jobs:
       - name: Dependências do front para tipos (web/)
         if: ${{ matrix.parte == 2 && (needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false') }}
         working-directory: web
-        run: npm ci --ignore-scripts && npx svelte-kit sync
+        run: npm ci --ignore-scripts && ./node_modules/.bin/svelte-kit sync
       # Uma sessão só do Turborepo orquestra pytest, pyright, node e flock; cada tarefa sobe a própria base descartável.
       - name: Testes via Turborepo (parte ${{ matrix.parte }})
         # Este job não tem toolchain Rust: o tipos-rust.sh sai 0 sem o cargo (o job rust cobre o cargo check).
@@ -253,7 +253,7 @@ jobs:
       - name: Dependências do front (web/)
         if: ${{ needs.escopo.outputs.node != 'false' }}
         working-directory: web
-        run: npm ci --ignore-scripts && npx svelte-kit sync
+        run: npm ci --ignore-scripts && ./node_modules/.bin/svelte-kit sync
       - name: Tipos do front (svelte-check)
         working-directory: web
         run: npm run tipos

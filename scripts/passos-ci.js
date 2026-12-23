@@ -63,7 +63,7 @@ function passoDesabilitado(passo) {
 
 // Passos do front SvelteKit (spec 020, T5.9.9): cada um tem de existir, rodar o comando e não estar desabilitado por `if`.
 const PASSOS_WEB = [
-  { nome: 'Dependências do front (web/)', comando: 'npm ci --ignore-scripts && npx svelte-kit sync' },
+  { nome: 'Dependências do front (web/)', comando: 'npm ci --ignore-scripts && ./node_modules/.bin/svelte-kit sync' },
   { nome: 'Tipos do front (svelte-check)', comando: 'npm run tipos' },
   { nome: 'Testes do front (vitest)', comando: 'npm run testes' },
   { nome: 'Build do front', comando: 'npm run build' },

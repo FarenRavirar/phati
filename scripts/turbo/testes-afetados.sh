@@ -373,12 +373,12 @@ if (( ${#navegador_rust[@]} > 0 )); then
 fi
 # Front (web/): svelte-check do projeto, e vitest só dos pares alterados (ou da suíte do web/ quando muda config ou json).
 if (( front_tipos == 1 )); then
-  (cd "$RAIZ/web" && npx svelte-check --tsconfig ./tsconfig.json) || status=$?
+  (cd "$RAIZ/web" && ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json) || status=$?
 fi
 if (( web_todos == 1 )); then
-  (cd "$RAIZ/web" && npx vitest run) || status=$?
+  (cd "$RAIZ/web" && ./node_modules/.bin/vitest run) || status=$?
 elif (( ${#web_vitest[@]} > 0 )); then
-  (cd "$RAIZ/web" && npx vitest run "${web_vitest[@]#web/}") || status=$?
+  (cd "$RAIZ/web" && ./node_modules/.bin/vitest run "${web_vitest[@]#web/}") || status=$?
 fi
 # Rust: nextest e doctest de cada pacote alterado ou dependente; clippy do workspace, com -D warnings, uma vez.
 if (( ${#rust[@]} > 0 )); then
