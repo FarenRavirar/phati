@@ -50,7 +50,7 @@ Não medido: a leitura do `Glob` e do `Grep` com a regra de escopo (medi só `Re
 
 `montar_diff.py` gera o diff de `base...HEAD` sem lockfiles, assets e builds, e o divide em até 3 partes de 4000 linhas. Um arquivo que cabe inteiro não é cortado. Um arquivo maior que uma parte inteira vai só com o começo, e o texto traz `[arquivo cortado pelo workflow: N de M linhas deste arquivo não foram revisadas]`. O que sobra além de 3 partes fica declarado no manifesto e no aviso `::warning::`.
 
-Cada parte tem três chamadas do CLI, uma por lente (`seguranca_dados`, `qualidade_performance`, `bugs_regressao`). Cada chamada tem prompt próprio (`PROMPT.md` comum + `PROMPT-<lente>.md`), `timeout` de 900 s e `--max-turns 120`, e vê só a lente dela, para não perder foco. Uma chamada que falha não impede as outras. O passo `revisar` tem `timeout-minutes: 180`; o job tem 200. O rc do passo é o pior das chamadas. Chamadas por PR: 3 partes × 3 lentes = até 9 (custo e tempo não medidos).
+Cada parte tem duas chamadas do CLI, uma por lente (`seguranca_dados`, `bugs_regressao`; `qualidade_performance` saiu em 2026-12-23 para cortar gasto, decisão do mantenedor). Cada chamada tem prompt próprio (`PROMPT.md` comum + `PROMPT-<lente>.md`), `timeout` de 900 s e `--max-turns 40` (teto de turnos; 120 antes, valor não medido), e vê só a lente dela, para não perder foco. Uma chamada que falha não impede as outras, salvo falha de saldo ou cota (HTTP 402 ou texto de saldo no log): aí as chamadas restantes não são feitas, o log mostra o motivo sem a chave (a chave sai antes do corte do motivo em 200 caracteres), a linha de parada vai ao `status.txt` do artefato e o publicador a põe no resumo como "Revisão interrompida". O diff exclui docs, config de agente, scripts só de agente e lockfiles aninhados (escopo pedido aos revisores: só código). O passo `revisar` tem `timeout-minutes: 180`; o job tem 200. O rc do passo é o pior das chamadas. Chamadas por PR: 3 partes × 2 lentes = até 6 (custo e tempo não medidos; `--max-budget-usd` não usado: o CLI confere o teto por estimativa do cliente e não está medido para o modelo DeepSeek).
 
 Diff vazio, depois dos filtros: zero partes, o modelo não roda, e o resumo diz que não há nada a revisar.
 
@@ -60,7 +60,7 @@ Cada chamada (parte N, lente L) escreve `review-parte-N-L.json` com:
 
 - `resumo` (texto, obrigatório), `achados` (lista, obrigatória, sem limite de quantidade).
 - Campos estruturados, todos opcionais: `risk_level` (`low|medium|high`), `merge_recommendation` (`approve|approve_with_changes|do_not_merge`), `score` (0 a 100), `relevant_tests` (`Yes|No`), `security_concerns` (`No` ou texto), `failure_modes` (até 3, com `what`, `where`, `trigger`, `detected_by`, `covered_in_this_pr` booleano), `review_priority_files`, `key_issues_to_review`.
-- Cada achado: `severidade` (`CRITICAL|HIGH|MEDIUM`), `arquivo`, `linha`, `titulo`, `evidencia`, e opcionais `lente` (`seguranca_dados|qualidade_performance|bugs_regressao`), `impacto`, `causa`, `cenario`, `correcao`, `verificacao`, `patch`.
+- Cada achado: `severidade` (`CRITICAL|HIGH|MEDIUM`), `arquivo`, `linha`, `titulo`, `evidencia`, e opcionais `lente` (`seguranca_dados|bugs_regressao`; achado de lente retirada fica aberto até ser reavaliado), `impacto`, `causa`, `cenario`, `correcao`, `verificacao`, `patch`.
 
 Validação:
 
@@ -131,5 +131,5 @@ gh variable set DEEPSEEK_BASE_URL --body "https://api.deepseek.com/anthropic"
 - Glob e Grep sob a regra de escopo: não medidos (ver Medições).
 - O workflow da PR que traz esta mudança roda pela versão da própria PR (`pull_request` usa o arquivo do head). Por isso o escopo é só de membros com permissão de escrita, e o secret só entra em PR do próprio repositório.
 - Comentários inline antigos são apagados a cada execução; o código não apaga outra coisa além dos que trazem o marcador do inline.
-- Não medi o custo de três chamadas por PR grande nem o tempo real de uma parte de 4000 linhas.
+- Não medi o custo de seis chamadas por PR grande nem o tempo real de uma parte de 4000 linhas.
 - A verificação de `git diff --name-only` no runner (`mudancas`) depende do head anterior estar no checkout com `fetch-depth: 0`; não rodei com histórico reescrito.

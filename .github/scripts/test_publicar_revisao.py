@@ -539,6 +539,71 @@ class RevertidoEHeadPorAchado(PublicarBase):
         self.assertIn("Estado da revisão anterior com formato inválido", self.corpo())
 
 
+class ValidacaoDaLente(unittest.TestCase):
+    def estado_com_lente(self, lente):
+        obj = {"versao": 1, "head_revisado": None, "achados": [dict(achado_estado("app/a.py", "t"), lente=lente)]}
+        return ("<!-- pr-code-review-deepseek -->\n<!-- pr-code-review-deepseek:estado="
+                + base64.b64encode(json.dumps(obj).encode()).decode() + " -->")
+
+    def test_lente_valida_e_lida_de_volta(self):
+        estado, avisos = pr.ler_estado(self.estado_com_lente("bugs_regressao"))
+        self.assertIsNotNone(estado, avisos)
+        self.assertEqual(estado["achados"][0]["lente"], "bugs_regressao")
+
+    def test_lente_retirada_ainda_e_lida(self):
+        estado, avisos = pr.ler_estado(self.estado_com_lente("qualidade_performance"))
+        self.assertIsNotNone(estado, avisos)
+        self.assertEqual(estado["achados"][0]["lente"], "qualidade_performance")
+
+    def test_lente_invalida_invalida_o_estado_inteiro_com_aviso(self):
+        for lente in ["", 1, "x" * 41]:
+            with self.subTest(lente=lente):
+                estado, avisos = pr.ler_estado(self.estado_com_lente(lente))
+                self.assertIsNone(estado)
+                self.assertTrue(any("formato inválido" in aviso for aviso in avisos), avisos)
+
+
+class LenteRetirada(PublicarBase):
+    def test_achado_de_lente_retirada_fica_aberto_mesmo_com_arquivo_mudado(self):
+        self.manifesto(partes=1, revisados=("app/a.py",))
+        self.mudancas(["app/a.py"])
+        self.parte(1, {"resumo": "R.", "achados": []})
+        antigo = dict(achado_estado("app/a.py", "achado da qualidade"), lente="qualidade_performance")
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(estado_com(antigo))})
+        self.assertEqual(rc, 0, self.stdout)
+        self.assertNotIn("Resolvidos desde a última revisão", self.corpo())
+        self.assertIn("achado da qualidade", self.corpo())
+
+    def test_achado_de_lente_atual_com_arquivo_mudado_ainda_resolve(self):
+        self.manifesto(partes=1, revisados=("app/a.py",))
+        self.mudancas(["app/a.py"])
+        self.parte(1, {"resumo": "R.", "achados": []})
+        atual = dict(achado_estado("app/a.py", "achado de seguranca"), lente="seguranca_dados")
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(estado_com(atual))})
+        self.assertEqual(rc, 0, self.stdout)
+        self.assertIn("Resolvidos desde a última revisão", self.corpo())
+
+
+class ParadaPorSaldo(PublicarBase):
+    def test_parada_no_status_do_artefato_sai_no_resumo_publicado(self):
+        self.manifesto()
+        self.parte(1, {"resumo": "R.", "achados": []})
+        with open(os.path.join(self.revisoes, "status.txt"), "w", encoding="utf-8") as f:
+            f.write("outcome=failure\nparada por saldo ou cota após 1 de 9 chamadas\n")
+        rc, _ = self.rodar()
+        self.assertEqual(rc, 0, self.stdout)
+        self.assertIn("Revisão interrompida: parada por saldo ou cota após 1 de 9 chamadas.", self.corpo())
+
+    def test_sem_parada_no_status_nao_ha_aviso(self):
+        self.manifesto()
+        self.parte(1, {"resumo": "R.", "achados": []})
+        with open(os.path.join(self.revisoes, "status.txt"), "w", encoding="utf-8") as f:
+            f.write("outcome=success\n")
+        rc, _ = self.rodar()
+        self.assertEqual(rc, 0, self.stdout)
+        self.assertNotIn("Revisão interrompida", self.corpo())
+
+
 class EstadoSemCredencial(PublicarBase):
     def test_credencial_no_titulo_nao_vai_ao_estado_publicado(self):
         chave = "sk-" + "x" * 24  # credencial sintética de fixture
@@ -690,14 +755,14 @@ class OrcamentoEstado(PublicarBase):
         self.assertNotIn("Estado da revisão anterior com formato inválido", self.corpo())
 
 
-class LentesTresChamadas(PublicarBase):
-    LENTES = ["seguranca_dados", "qualidade_performance", "bugs_regressao"]
+class LentesDuasChamadas(PublicarBase):
+    LENTES = ["seguranca_dados", "bugs_regressao"]
 
     def escrever_lente(self, lente):
         with open(os.path.join(self.revisoes, f"review-parte-1-{lente}.json"), "w", encoding="utf-8") as f:
             json.dump({"resumo": f"R {lente}.", "achados": [self.achado("HIGH", "app/a.py", 10, f"achado {lente}")]}, f)
 
-    def test_tres_lentes_sao_publicadas_e_o_head_avanca(self):
+    def test_duas_lentes_sao_publicadas_e_o_head_avanca(self):
         self.manifesto(partes=1)
         for lente in self.LENTES:
             self.escrever_lente(lente)
@@ -708,18 +773,30 @@ class LentesTresChamadas(PublicarBase):
             self.assertIn(f"lente `{lente}`", self.corpo())
         self.assertEqual(self.estado_gravado()["head_revisado"], HEAD)
 
-    def test_sem_o_arquivo_de_uma_lente_as_outras_duas_saem_e_o_head_nao_avanca(self):
+    def test_sem_o_arquivo_de_uma_lente_a_outra_sai_e_o_head_nao_avanca(self):
         self.manifesto(partes=1)
-        for lente in ("seguranca_dados", "bugs_regressao"):
-            self.escrever_lente(lente)
+        self.escrever_lente("seguranca_dados")
         estado = {"versao": 1, "head_revisado": HEAD_ANTERIOR, "achados": []}
         rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(estado)}, args_extra=["--lentes", ",".join(self.LENTES)])
         self.assertEqual(rc, 0)
         self.assertIn("achado seguranca_dados", self.corpo())
-        self.assertIn("achado bugs_regressao", self.corpo())
-        self.assertNotIn("achado qualidade_performance", self.corpo())
-        self.assertIn("Parte 1, lente qualidade_performance: o agente não gerou um JSON", self.corpo())
+        self.assertIn("Parte 1, lente bugs_regressao: o agente não gerou um JSON", self.corpo())
         self.assertEqual(self.estado_gravado()["head_revisado"], HEAD_ANTERIOR)
+
+    def test_estado_gravado_guarda_a_lente_de_cada_achado(self):
+        self.manifesto(partes=1)
+        for lente in self.LENTES:
+            self.escrever_lente(lente)
+        rc, _ = self.rodar(args_extra=["--lentes", ",".join(self.LENTES)])
+        self.assertEqual(rc, 0, self.stdout)
+        achados = {e["titulo"]: e.get("lente") for e in self.estado_gravado()["achados"]}
+        self.assertEqual(achados, {f"achado {lente}": lente for lente in self.LENTES})
+
+    def test_lente_retirada_e_recusada_pelo_publicador(self):
+        self.manifesto(partes=1)
+        rc, _ = self.rodar(args_extra=["--lentes", "seguranca_dados,qualidade_performance,bugs_regressao"])
+        self.assertEqual(rc, 1)
+        self.assertIn("lentes inválidas", self.stdout)
 
 
 class Seguranca(PublicarBase):

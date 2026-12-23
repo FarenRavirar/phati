@@ -36,7 +36,7 @@ REDACAO_PADROES = [
 ]
 AUTOR_BOT = "github-actions[bot]"
 SEVERIDADES = ["CRITICAL", "HIGH", "MEDIUM"]
-LENTES = ["seguranca_dados", "qualidade_performance", "bugs_regressao"]
+LENTES = ["seguranca_dados", "bugs_regressao"]  # qualidade_performance saiu do revisor (teto de gasto, 2026-12-23)
 STATUS = ["novo", "aberto", "resolvido"]
 RISCOS = ["low", "medium", "high"]
 RECOMENDACOES = ["approve", "approve_with_changes", "do_not_merge"]
@@ -205,6 +205,12 @@ def validar_estado(obj):
                  "severidade": severidade, "titulo": titulo, "status": status}
         if head_item is not None:
             limpo["head"] = head_item  # head em que o achado foi observado; ausente = usa a lista global de mudanças
+        lente_item = item.get("lente")
+        if lente_item is not None:
+            # Lente que observou o achado. Não se valida contra LENTES: lente retirada continua legível (fica aberta).
+            if not (isinstance(lente_item, str) and 0 < len(lente_item) <= 40):
+                return None
+            limpo["lente"] = lente_item
         limpos.append(limpo)
     head = obj.get("head_revisado")
     if head is not None and not (isinstance(head, str) and RE_SHA.fullmatch(head)):
@@ -559,6 +565,17 @@ def principal_ler_head(repo, pr):
     return 0
 
 
+def avisos_status(revisoes):
+    """Parada por saldo ou cota (linha de status.txt do artefato, gravada pelo passo revisar) vira aviso no resumo."""
+    try:
+        with open(os.path.join(revisoes, "status.txt"), encoding="utf-8") as f:
+            linhas = f.read().splitlines()
+    except OSError:
+        return []
+    return [f"Revisão interrompida: {sanear(linha)}." for linha in linhas
+            if linha.startswith("parada por saldo ou cota")]
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--revisoes", required=True, help="pasta com review-parte-N.json")
@@ -594,7 +611,7 @@ def main(argv=None):
         return aviso_falha(a.repo, a.pr, id_resumo, anteriores,
                            ["O manifesto do diff está ausente ou inválido."], head_anterior)
 
-    avisos = list(avisos) + avisos_manifesto
+    avisos = list(avisos) + avisos_manifesto + avisos_status(a.revisoes)
     total_partes = manifesto["partes"]
     if total_partes == 0:
         texto = ("Nenhuma alteração de código revisável neste PR depois dos filtros; nada a revisar."
@@ -684,6 +701,10 @@ def publicar(a, id_resumo, anteriores, avisos, achados_brutos, campos_ok, resumo
             continue
         # Resolvido: arquivo do diff (revisado) ou fora do diff (revertido à base), com todas as partes válidas e
         # sem sobra no manifesto, e que mudou desde o head do achado. Sem prova de mudança, fica aberto com aviso.
+        if e.get("lente") is not None and e["lente"] not in LENTES:
+            # Lente retirada do revisor não reavalia o achado: sem reavaliação, ele fica aberto.
+            ainda_abertos.append(e)
+            continue
         mudanca = mudou(e) if estado_partes_ok and e["arquivo"] not in nao_revisados else False
         if mudanca is None:
             candidatos_sem_diff = True
@@ -705,7 +726,8 @@ def publicar(a, id_resumo, anteriores, avisos, achados_brutos, campos_ok, resumo
         # Arquivo e título são redigidos (credencial não vai ao estado público); a chave usa os originais.
         estado_gravar.append({"chave": chave, "arquivo": redigir(item["arquivo"]), "linha": item["linha"],
                               "severidade": item["severidade"], "titulo": redigir(item["titulo"])[:200],
-                              "status": status, "head": a.head_sha})
+                              "status": status, "head": a.head_sha,
+                              **({"lente": item["lente"]} if "lente" in item else {})})
     estado_gravar += [dict(e, status="aberto") for e in ainda_abertos]
     # O head só anda com todas as partes válidas e sem arquivo fora da revisão (sobra do manifesto).
     head_gravar = a.head_sha if estado_partes_ok and not nao_revisados else head_anterior

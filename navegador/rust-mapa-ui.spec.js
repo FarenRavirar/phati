@@ -25,7 +25,7 @@ const dados = {
       type: 'Feature', id: 100,
       geometry: { type: 'Polygon', coordinates: [[[-48.1, -15.1], [-47.9, -15.1], [-47.9, -14.9], [-48.1, -14.9], [-48.1, -15.1]]] },
       properties: {
-        camada: 'Poligonos', camada_id: 10, feicao_id: 100, atributo: 'nota', valor: '<script>alert(1)</script>', unidade: 'u', fonte: 'Fonte fixture', data: '18/12/2026', situacao: 'Vigente', ressalva: '<script>alert(1)</script>', origem: 'Medição de campo', metodo: 'Campo', grupo: 'Poligonos',
+        camada: 'Poligonos', camada_id: 10, feicao_id: 100, atributo: 'nota', valor: '<script>alert(1)</script>', unidade: 'u', fonte: 'Fonte fixture', data: '18/12/2026', situacao: 'Ativo', ressalva: '<script>alert(1)</script>', origem: 'Medição de campo', metodo: 'Campo', grupo: 'Poligonos',
       },
     },
     {
@@ -96,6 +96,7 @@ test.describe('Mapa SvelteKit (T5.9.7 e T5.9.14)', () => {
     await expect(page.locator('#ficha')).toBeVisible();
     await expect(page.locator('#ficha dt')).toHaveCount(10);
     await expect(page.locator('#ficha')).toContainText('Medição de campo');
+    await expect(page.locator('#ficha')).toContainText('Ativo');
     await expect(page.locator('#ficha')).toContainText('<script>alert(1)</script>');
     const inseguro = await page.evaluate(() => {
       const campos = {};
