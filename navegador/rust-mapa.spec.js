@@ -26,6 +26,8 @@ function coletarViolacoesDeCsp(page) {
 async function entrarNoMapa(page) {
   await page.goto(new URL(MAPA, base).toString());
   await expect(page).toHaveURL(/\/entrar\?/);
+  // O botão só liga com o token CSRF; esperar aqui evita preencher antes da hidratação.
+  await expect(page.locator('form button')).toBeEnabled();
   await page.locator('#cpf').fill(CPF);
   await page.locator('#senha').fill(SENHA);
   await page.locator('form button').click();

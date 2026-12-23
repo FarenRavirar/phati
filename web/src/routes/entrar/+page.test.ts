@@ -40,4 +40,8 @@ describe('tela de entrar do SvelteKit (T5.9.6, paridade P1)', () => {
 	it('não renderiza erro antes do primeiro envio (caso feliz do estado inicial)', () => {
 		expect(body).not.toContain('role="alert"');
 	});
+
+	it('botão começa desligado até o token CSRF chegar (caso infeliz: envio antes do token)', () => {
+		expect(body).toMatch(/<button[^>]*disabled[^>]*>Entrar<\/button>/);
+	});
 });

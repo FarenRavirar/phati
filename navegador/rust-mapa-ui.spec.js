@@ -197,6 +197,7 @@ test.describe('Mapa SvelteKit (T5.9.7 e T5.9.14)', () => {
       await route.fulfill({ status: 200, contentType: 'application/geo+json', body: JSON.stringify(dados) });
     });
     await page.goto(new URL(MAPA, base).toString());
+    await expect(page.locator('form button')).toBeEnabled();
     await page.locator('#cpf').fill(CPF);
     await page.locator('#senha').fill(SENHA);
     await page.locator('form button').click();

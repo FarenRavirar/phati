@@ -47,9 +47,10 @@ pub async fn pagina(
     let Some(estatico) = estado.estatico.as_ref() else {
         return indisponivel();
     };
-    let (Some(politica), Some(mut resposta)) =
-        (estatico.politica(CASCA_MAPA), estatico.html(CASCA_MAPA))
-    else {
+    let (Some(politica), Some(mut resposta)) = (
+        estatico.politica(CASCA_MAPA),
+        estatico.html(CASCA_MAPA).await,
+    ) else {
         return indisponivel();
     };
     let politica = politica_do_mapa(politica, &estado.configuracao_csp_mapa);

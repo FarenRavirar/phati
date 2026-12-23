@@ -11,7 +11,7 @@ export type Catalogo = {
 	fundo_google?: FundoGoogle;
 };
 
-export type Geometria = { type: string; coordinates: unknown };
+export type Geometria = { type: string; coordinates?: unknown; geometries?: Geometria[] };
 export type PropriedadesFeicao = {
 	camada: string;
 	camada_id: number;
@@ -48,7 +48,15 @@ function objeto(valor: unknown): valor is Record<string, unknown> {
 
 // Dado externo é unknown até passar aqui: forma errada vira exceção, e a tela mostra o erro em vez de desenhar lixo.
 export function lerCatalogo(valor: unknown): Catalogo {
-	if (!objeto(valor) || !objeto(valor.fazenda) || !Array.isArray(valor.camadas)) {
+	const fazenda = objeto(valor) ? valor.fazenda : undefined;
+	if (
+		!objeto(valor) ||
+		!objeto(fazenda) ||
+		typeof fazenda.id !== 'number' ||
+		typeof fazenda.empresa_id !== 'number' ||
+		typeof fazenda.nome !== 'string' ||
+		!Array.isArray(valor.camadas)
+	) {
 		throw new Error('catálogo fora da forma');
 	}
 	const camadas = valor.camadas.map((camada): CamadaCatalogo => {
@@ -70,18 +78,59 @@ export function lerCatalogo(valor: unknown): Catalogo {
 			}
 		: undefined;
 	return {
-		fazenda: valor.fazenda as Catalogo['fazenda'],
+		fazenda: {
+			id: fazenda.id,
+			empresa_id: fazenda.empresa_id,
+			nome: fazenda.nome,
+			area: typeof fazenda.area === 'string' ? fazenda.area : null,
+			municipio: typeof fazenda.municipio === 'string' ? fazenda.municipio : null
+		},
 		camadas,
 		fundo_google: fundoGoogle,
 	};
 }
 
+// Cada feição e cada alerta são checados item a item: um item fora da forma derruba a leitura inteira, sem desenho parcial.
 export function lerDados(valor: unknown): DadosCamadas {
 	if (!objeto(valor) || valor.type !== 'FeatureCollection' || !Array.isArray(valor.features)) {
 		throw new Error('camadas fora da forma');
 	}
-	const alertas = Array.isArray(valor.alertas) ? (valor.alertas as Alerta[]) : [];
-	return { type: 'FeatureCollection', features: valor.features as Feicao[], alertas };
+	const features = valor.features.map((feicao): Feicao => {
+		if (!objeto(feicao) || feicao.type !== 'Feature' || !objeto(feicao.properties) || !geometriaValida(feicao.geometry)) {
+			throw new Error('feição fora da forma');
+		}
+		return feicao as unknown as Feicao;
+	});
+	const brutos = Array.isArray(valor.alertas) ? valor.alertas : [];
+	const alertas = brutos.map((alerta): Alerta => {
+		if (
+			!objeto(alerta) ||
+			typeof alerta.id !== 'number' ||
+			typeof alerta.tipo !== 'string' ||
+			typeof alerta.estado !== 'string' ||
+			typeof alerta.motivo !== 'string' ||
+			typeof alerta.visibilidade !== 'string' ||
+			!geometriaValida(alerta.geometria)
+		) {
+			throw new Error('alerta fora da forma');
+		}
+		return alerta as unknown as Alerta;
+	});
+	return { type: 'FeatureCollection', features, alertas };
+}
+
+// GeometryCollection (RFC 7946) traz `geometries`, não `coordinates`; as filhas passam pela mesma regra.
+function geometriaValida(valor: unknown): valor is Geometria {
+	if (!objeto(valor) || typeof valor.type !== 'string') return false;
+	if (valor.type === 'GeometryCollection') return Array.isArray(valor.geometries) && valor.geometries.every(geometriaValida);
+	return 'coordinates' in valor;
+}
+
+// Coordenadas de uma geometria, inclusive as das partes de uma GeometryCollection.
+function coordenadasDaGeometria(geometria: Geometria | undefined): unknown[] {
+	if (!geometria) return [];
+	if (geometria.type === 'GeometryCollection') return (geometria.geometries ?? []).flatMap((parte) => coordenadasDaGeometria(parte));
+	return [geometria.coordinates];
 }
 
 export const SEM_INFORMACAO = 'Sem informação';
@@ -165,7 +214,7 @@ export function envelope(feicoes: Feicao[]): [[number, number], [number, number]
 	let leste = -Infinity;
 	let norte = -Infinity;
 	for (const feicao of feicoes) {
-		for (const [longitude, latitude] of paresDeCoordenadas(feicao.geometry?.coordinates)) {
+		for (const [longitude, latitude] of coordenadasDaGeometria(feicao.geometry).flatMap((coordenadas) => paresDeCoordenadas(coordenadas))) {
 			if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) continue;
 			oeste = Math.min(oeste, longitude);
 			leste = Math.max(leste, longitude);

@@ -456,11 +456,11 @@ async fn entrar(
         )
             .into_response();
     }
-    match estado
-        .estatico
-        .as_ref()
-        .and_then(|estatico| estatico.html("/entrar/index.html"))
-    {
+    let casca = match estado.estatico.as_ref() {
+        Some(estatico) => estatico.html("/entrar/index.html").await,
+        None => None,
+    };
+    match casca {
         Some(resposta) => resposta,
         None => (StatusCode::SERVICE_UNAVAILABLE, "indisponivel").into_response(),
     }

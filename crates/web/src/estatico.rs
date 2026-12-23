@@ -7,7 +7,7 @@
 //! `Estatico::html`, depois da checagem do servidor; o resto do build sai por `Estatico::servir`.
 
 use axum::body::Body;
-use axum::http::{HeaderValue, Request, header};
+use axum::http::{HeaderValue, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -24,6 +24,10 @@ const POLITICA_SEM_HTML: &str = "default-src 'none'; frame-ancestors 'none'";
 pub const IMG_SRC_PADRAO: &str = "img-src 'self' data: blob:";
 pub const CONNECT_SRC_PADRAO: &str = "connect-src 'self'";
 const MARCA_META: &str = "http-equiv=\"content-security-policy\" content=\"";
+// Cascas que só saem por `html`, depois da checagem do servidor. Pedidas direto pelo `servir` dariam a casca sem sessão.
+const CASCAS_AUTORIZADAS: [&str; 2] = ["/spa.html", "/entrar/index.html"];
+// Teto da leitura do corpo HTML para comparar com as cascas: cascas do build são pequenas.
+const LIMITE_HTML: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoliticaEstatica(pub String);
@@ -33,14 +37,20 @@ pub struct PoliticaEstatica(pub String);
 pub struct Estatico {
     dir: Arc<PathBuf>,
     politicas: Arc<HashMap<String, String>>,
+    cascas: Arc<Vec<Vec<u8>>>,
 }
 
 impl Estatico {
     pub fn novo(dir: PathBuf) -> Self {
         let politicas = politicas(&dir);
+        let cascas = CASCAS_AUTORIZADAS
+            .iter()
+            .filter_map(|casca| std::fs::read(dir.join(casca.trim_start_matches('/'))).ok())
+            .collect();
         Self {
             dir: Arc::new(dir),
             politicas: Arc::new(politicas),
+            cascas: Arc::new(cascas),
         }
     }
 
@@ -50,19 +60,56 @@ impl Estatico {
         if caminho.ends_with('/') {
             caminho.push_str("index.html");
         }
+        // Mesma resposta de arquivo inexistente: a casca não se distingue de um caminho que não existe.
+        if CASCAS_AUTORIZADAS.contains(&caminho.as_str()) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         let politica = self
             .politicas
             .get(&caminho)
             .cloned()
             .unwrap_or_else(|| POLITICA_SEM_HTML.to_owned());
-        let mut resposta = ServeDir::new(self.dir.as_path())
-            .oneshot(request)
+        // Range e If-Range saem do pedido: com eles o ServeDir devolve 206 com trecho da casca, fora do corpo inteiro checado.
+        let (mut partes, corpo) = request.into_parts();
+        partes.headers.remove(header::RANGE);
+        partes.headers.remove(header::IF_RANGE);
+        let resposta = ServeDir::new(self.dir.as_path())
+            .oneshot(Request::from_parts(partes, corpo))
             .await
             .unwrap_or_else(|infalivel: Infallible| match infalivel {})
             .map(Body::new);
+        // O ServeDir decodifica e normaliza o caminho (%73pa, //, /./): a decisão é pelo corpo que ele devolveu.
+        let mut resposta = match self.sem_casca(resposta).await {
+            Ok(resposta) => resposta,
+            Err(status) => return status.into_response(),
+        };
         resposta.extensions_mut().insert(PoliticaEstatica(politica));
         // Cache privado do padrão do crate (cabeçalho e Vary: Cookie), como as demais respostas de uma pessoa.
         crate::marcar_resposta_privada(resposta)
+    }
+
+    /// HTML igual a uma casca autorizada não sai por `servir`, qualquer que seja o caminho que a pediu.
+    async fn sem_casca(&self, resposta: Response) -> Result<Response, StatusCode> {
+        let html = resposta.status() == StatusCode::OK
+            && resposta
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .is_some_and(|tipo| tipo.as_bytes().starts_with(b"text/html"));
+        if !html {
+            return Ok(resposta);
+        }
+        let (partes, corpo) = resposta.into_parts();
+        let bytes = axum::body::to_bytes(corpo, LIMITE_HTML)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if self
+            .cascas
+            .iter()
+            .any(|casca| casca.as_slice() == bytes.as_ref())
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        Ok(Response::from_parts(partes, Body::from(bytes)))
     }
 
     /// Política do HTML `caminho` (a mesma que `html` envia), sem tocar no arquivo.
@@ -72,9 +119,11 @@ impl Estatico {
 
     /// Casca HTML do build, ex. `/spa.html` ou `/entrar/index.html`, com a política dela. Chamada só pelo
     /// servidor, depois da autorização; o caminho vem do código, nunca da URL. Sem o arquivo: `None`.
-    pub fn html(&self, caminho: &str) -> Option<Response> {
+    pub async fn html(&self, caminho: &str) -> Option<Response> {
         let politica = self.politicas.get(caminho)?.clone();
-        let corpo = std::fs::read(self.dir.join(caminho.trim_start_matches('/'))).ok()?;
+        let corpo = tokio::fs::read(self.dir.join(caminho.trim_start_matches('/')))
+            .await
+            .ok()?;
         let resposta = (
             [(
                 header::CONTENT_TYPE,
@@ -213,18 +262,21 @@ mod tests {
         assert!(mapa.contains_key("/sub/entrar.html"));
     }
 
-    #[test]
-    fn html_serve_a_casca_com_a_politica_do_proprio_arquivo() {
+    #[tokio::test]
+    async fn html_serve_a_casca_com_a_politica_do_proprio_arquivo() {
         let dir = std::env::temp_dir().join(format!("phati-estatico-html-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("entrar")).unwrap();
         let meta = "<meta http-equiv=\"content-security-policy\" content=\"default-src 'self'\"><p>casca</p>";
         std::fs::write(dir.join("entrar/index.html"), meta).unwrap();
         let estatico = Estatico::novo(dir.clone());
-        let resposta = estatico.html("/entrar/index.html").expect("casca presente");
+        let resposta = estatico
+            .html("/entrar/index.html")
+            .await
+            .expect("casca presente");
         let cache = resposta.headers()[header::CACHE_CONTROL].to_owned();
         let politica = resposta.extensions().get::<PoliticaEstatica>().cloned();
-        let ausente = estatico.html("/spa.html").is_none();
+        let ausente = estatico.html("/spa.html").await.is_none();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(cache, "private, no-cache", "casca sem cache privado");
         assert_eq!(
@@ -234,5 +286,140 @@ mod tests {
             ))
         );
         assert!(ausente, "casca fora do build não existe");
+    }
+
+    fn build_com_casca_e_asset(sufixo: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("phati-estatico-{sufixo}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("entrar")).unwrap();
+        std::fs::create_dir_all(dir.join("_app")).unwrap();
+        let meta = "<meta http-equiv=\"content-security-policy\" content=\"default-src 'self'\"><p>casca</p>";
+        std::fs::write(dir.join("spa.html"), meta).unwrap();
+        std::fs::write(dir.join("entrar/index.html"), meta).unwrap();
+        std::fs::write(dir.join("_app/app.js"), "console.log(1)").unwrap();
+        dir
+    }
+
+    async fn status_de(estatico: &Estatico, caminho: &str) -> StatusCode {
+        let pedido = Request::builder().uri(caminho).body(Body::empty()).unwrap();
+        estatico.servir(pedido).await.status()
+    }
+
+    #[tokio::test]
+    async fn casca_que_depende_de_autorizacao_nao_sai_pelo_servir() {
+        let dir = build_com_casca_e_asset("cascas-negadas");
+        let estatico = Estatico::novo(dir.clone());
+        let mapa = status_de(&estatico, "/spa.html").await;
+        let entrar = status_de(&estatico, "/entrar/index.html").await;
+        let entrar_barra = status_de(&estatico, "/entrar/").await;
+        let controle = status_de(&estatico, "/_app/app.js").await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Caso infeliz: a casca do mapa e a do login existem no disco, mas só saem por `html` depois da checagem.
+        assert_eq!(mapa, StatusCode::NOT_FOUND, "casca do mapa sem sessão");
+        assert_eq!(
+            entrar,
+            StatusCode::NOT_FOUND,
+            "casca do login por URL direta"
+        );
+        assert_eq!(
+            entrar_barra,
+            StatusCode::NOT_FOUND,
+            "casca do login com barra final"
+        );
+        // Caminho feliz: asset do build segue servido sem sessão, então o controle não foi quebrado.
+        assert_eq!(controle, StatusCode::OK, "asset do build segue servido");
+    }
+
+    #[tokio::test]
+    async fn variantes_codificadas_e_com_segmentos_extras_nao_entregam_a_casca() {
+        let dir = build_com_casca_e_asset("cascas-variantes");
+        let estatico = Estatico::novo(dir.clone());
+        let mut resultados = Vec::new();
+        for caminho in [
+            "/spa%2Ehtml",
+            "/%73pa.html",
+            "//spa.html",
+            "/./spa.html",
+            "/spa.html/",
+            "/entrar%2Findex.html",
+            "/entrar//index.html",
+            "/entrar/./index.html",
+            "/entrar/%69ndex.html",
+        ] {
+            resultados.push((caminho, status_de(&estatico, caminho).await));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        for (caminho, status) in resultados {
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "variante {caminho} entregou a casca"
+            );
+        }
+    }
+
+    async fn status_com_cabecalhos(
+        estatico: &Estatico,
+        caminho: &str,
+        cabecalhos: &[(header::HeaderName, &str)],
+    ) -> StatusCode {
+        let mut construtor = Request::builder().uri(caminho);
+        for (nome, valor) in cabecalhos {
+            construtor = construtor.header(nome, *valor);
+        }
+        estatico
+            .servir(construtor.body(Body::empty()).unwrap())
+            .await
+            .status()
+    }
+
+    #[tokio::test]
+    async fn range_nao_entrega_parte_da_casca_em_nenhuma_variante() {
+        let dir = build_com_casca_e_asset("cascas-range");
+        let estatico = Estatico::novo(dir.clone());
+        let mut resultados = Vec::new();
+        for caminho in [
+            "/spa.html",
+            "/%73pa.html",
+            "//spa.html",
+            "/entrar%2Findex.html",
+        ] {
+            for range in ["bytes=0-", "bytes=1-"] {
+                let status =
+                    status_com_cabecalhos(&estatico, caminho, &[(header::RANGE, range)]).await;
+                resultados.push((caminho, range, status));
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        for (caminho, range, status) in resultados {
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "{caminho} com Range {range} entregou parte da casca"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn if_range_nao_entrega_parte_da_casca() {
+        let dir = build_com_casca_e_asset("cascas-if-range");
+        let estatico = Estatico::novo(dir.clone());
+        let cabecalhos = [
+            (header::RANGE, "bytes=0-"),
+            (header::IF_RANGE, "\"qualquer\""),
+        ];
+        let status = status_com_cabecalhos(&estatico, "/%73pa.html", &cabecalhos).await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(status, StatusCode::NOT_FOUND, "If-Range com casca");
+    }
+
+    #[tokio::test]
+    async fn casca_autorizada_sai_pelo_html_mesmo_com_o_servir_bloqueado() {
+        let dir = build_com_casca_e_asset("cascas-html");
+        let estatico = Estatico::novo(dir.clone());
+        let resposta = estatico.html("/spa.html").await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(resposta.map(|r| r.status()), Some(StatusCode::OK));
     }
 }

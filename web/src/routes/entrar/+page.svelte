@@ -24,6 +24,8 @@
 
 	async function enviar(evento: SubmitEvent) {
 		evento.preventDefault();
+		// Sem o token CSRF o axum recusa o envio: enquanto ele não chega (botão desligado), o envio não sai.
+		if (!token) return;
 		erro = '';
 		enviando = true;
 		const resultado = await entrar(cpf, senha, proximo, token);
@@ -58,7 +60,7 @@
 		<label for="senha">Senha</label>
 		<input id="senha" name="senha" type="password" autocomplete="current-password" bind:value={senha} />
 
-		<button type="submit" disabled={enviando}>{TEXTOS.titulo}</button>
+		<button type="submit" disabled={enviando || token === ''}>{TEXTOS.titulo}</button>
 	</form>
 
 	<!-- Link da paridade (spec 020, linha P1 de "Entrar"). A rota /esqueci-senha ainda não existe no Rust (T6.1): o clique dá 404. -->

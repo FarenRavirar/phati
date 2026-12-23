@@ -76,7 +76,15 @@ describe('lerCatalogo e lerDados (dado externo passa por validação)', () => {
 	it('caso infeliz: catálogo nulo, sem camadas ou com camada sem id é recusado', () => {
 		expect(() => lerCatalogo(null)).toThrow('catálogo fora da forma');
 		expect(() => lerCatalogo({ fazenda: {} })).toThrow('catálogo fora da forma');
-		expect(() => lerCatalogo({ fazenda: {}, camadas: [{ nome: 'sem id', ordem: 1, estilo }] })).toThrow('camada do catálogo fora da forma');
+		expect(() => lerCatalogo({ fazenda: {}, camadas: [{ nome: 'sem id', ordem: 1, estilo }] })).toThrow('catálogo fora da forma');
+		expect(() => lerCatalogo({ fazenda: catalogoValido.fazenda, camadas: [{ nome: 'sem id', ordem: 1, estilo }] })).toThrow('camada do catálogo fora da forma');
+	});
+
+	it('caso infeliz: fazenda sem id, empresa ou nome é recusada; área e município ausentes viram null', () => {
+		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { empresa_id: 1, nome: 'F' } })).toThrow('catálogo fora da forma');
+		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { id: 1, nome: 'F' } })).toThrow('catálogo fora da forma');
+		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { id: 1, empresa_id: 1, nome: 7 } })).toThrow('catálogo fora da forma');
+		expect(lerCatalogo(catalogoValido).fazenda).toEqual({ id: 1, empresa_id: 1, nome: 'Fazenda', area: null, municipio: null });
 	});
 
 	it('caso feliz e infeliz de camadas: FeatureCollection aceita e alertas ausentes viram lista vazia', () => {
@@ -84,6 +92,38 @@ describe('lerCatalogo e lerDados (dado externo passa por validação)', () => {
 		expect(lido.alertas).toEqual([]);
 		expect(() => lerDados({ type: 'Feature', features: [] })).toThrow('camadas fora da forma');
 		expect(() => lerDados('texto')).toThrow('camadas fora da forma');
+	});
+
+	it('caso infeliz: feição fora da forma (sem geometria, sem propriedades ou tipo errado) derruba a leitura', () => {
+		const base = { type: 'Feature', geometry: { type: 'Point', coordinates: [-48, -15] }, properties: {} };
+		expect(lerDados({ type: 'FeatureCollection', features: [base] }).features).toHaveLength(1);
+		expect(() => lerDados({ type: 'FeatureCollection', features: ['x'] })).toThrow('feição fora da forma');
+		expect(() => lerDados({ type: 'FeatureCollection', features: [{ ...base, geometry: null }] })).toThrow('feição fora da forma');
+		expect(() => lerDados({ type: 'FeatureCollection', features: [{ ...base, geometry: { coordinates: [] } }] })).toThrow('feição fora da forma');
+		expect(() => lerDados({ type: 'FeatureCollection', features: [{ ...base, properties: null }] })).toThrow('feição fora da forma');
+		expect(() => lerDados({ type: 'FeatureCollection', features: [{ ...base, type: 'Doc' }] })).toThrow('feição fora da forma');
+	});
+
+	it('caso feliz: GeometryCollection (com partes válidas) passa; partes inválidas ou sem lista derrubam a leitura', () => {
+		const colecao = { type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [-48, -15] }, { type: 'LineString', coordinates: [[-48, -15], [-47, -14]] }] };
+		const feicaoColecao = { type: 'Feature', geometry: colecao, properties: {} };
+		expect(lerDados({ type: 'FeatureCollection', features: [feicaoColecao] }).features).toHaveLength(1);
+		expect(() => lerDados({ type: 'FeatureCollection', features: [{ ...feicaoColecao, geometry: { type: 'GeometryCollection' } }] })).toThrow('feição fora da forma');
+		expect(() => lerDados({ type: 'FeatureCollection', features: [{ ...feicaoColecao, geometry: { type: 'GeometryCollection', geometries: [{ type: 'Point' }] } }] })).toThrow('feição fora da forma');
+	});
+
+	it('caso infeliz: alerta com GeometryCollection malformada é recusado', () => {
+		const alerta = { id: 1, tipo: 'area', estado: 'aberto', motivo: 'm', visibilidade: 'leitura', geometria: { type: 'GeometryCollection', geometries: [] } };
+		expect(lerDados({ type: 'FeatureCollection', features: [], alertas: [alerta] }).alertas).toHaveLength(1);
+		expect(() => lerDados({ type: 'FeatureCollection', features: [], alertas: [{ ...alerta, geometria: { type: 'GeometryCollection', geometries: 'x' } }] })).toThrow('alerta fora da forma');
+	});
+
+	it('caso infeliz: alerta fora da forma derruba a leitura; alerta válido segue', () => {
+		const alerta = { id: 1, tipo: 'ponto', estado: 'aberto', motivo: 'm', visibilidade: 'leitura', geometria: { type: 'Point', coordinates: [-48, -15] } };
+		expect(lerDados({ type: 'FeatureCollection', features: [], alertas: [alerta] }).alertas).toHaveLength(1);
+		expect(() => lerDados({ type: 'FeatureCollection', features: [], alertas: [{ ...alerta, id: '1' }] })).toThrow('alerta fora da forma');
+		expect(() => lerDados({ type: 'FeatureCollection', features: [], alertas: [{ ...alerta, geometria: 'x' }] })).toThrow('alerta fora da forma');
+		expect(() => lerDados({ type: 'FeatureCollection', features: [], alertas: [{ ...alerta, motivo: undefined }] })).toThrow('alerta fora da forma');
 	});
 });
 
@@ -150,6 +190,12 @@ describe('geometria, envelope e seleção', () => {
 	it('envelope cobre as feições e ignora coordenada não finita', () => {
 		const caixa = envelope([feicao(10, 1, 'a', [[-48, -15], [-47, -14], [Number.NaN, 0]])]);
 		expect(caixa).toEqual([[-48, -15], [-47, -14]]);
+	});
+
+	it('envelope inclui as partes de uma GeometryCollection (caso feliz) e fica nulo sem coordenada (caso infeliz)', () => {
+		const colecao: Feicao = { type: 'Feature', geometry: { type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [-50, -16] }, { type: 'Point', coordinates: [-47, -14] }] }, properties: {} as Feicao['properties'] };
+		expect(envelope([colecao])).toEqual([[-50, -16], [-47, -14]]);
+		expect(envelope([{ ...colecao, geometry: { type: 'GeometryCollection', geometries: [] } }])).toBeNull();
 	});
 
 	it('envelope de lista vazia ou sem coordenada é nulo (caso infeliz)', () => {
