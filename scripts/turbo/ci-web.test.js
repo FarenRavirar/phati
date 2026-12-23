@@ -47,6 +47,12 @@ test('mutação: sem o svelte-check (run: npm run tipos) o teste reprova', () =>
   assert.ok(problemasPassosWeb(trocado).includes('passo sem run: Tipos do front (svelte-check)'));
 });
 
+test('mutação: run com prefixo echo (echo npm run tipos) não conta como o comando e reprova', () => {
+  const trocado = CI.replace('        run: npm run tipos\n', '        run: echo npm run tipos\n');
+  assert.notEqual(trocado, CI, 'a troca tem que ocorrer');
+  assert.ok(problemasPassosWeb(trocado).includes('passo sem run: Tipos do front (svelte-check)'));
+});
+
 test('mutação: vitest com if: ${{ false }} reprova', () => {
   const trocado = CI.replace('      - name: Testes do front (vitest)\n', '      - name: Testes do front (vitest)\n        if: ${{ false }}\n');
   assert.notEqual(trocado, CI, 'a troca tem que ocorrer');
@@ -112,9 +118,21 @@ test('job navegador-rust: roda o harness com os specs rust e entra no agregador 
   assert.equal(/navegador-rust\]/.test(sem), false, 'a remoção de navegador-rust do needs deveria ser pega');
 });
 
+// Linha do agregador `navegador` que reprova quando navegador-rust não tem sucesso: tem de sair com exit 1 (lida do ci.yml).
+const LINHA_RUST_REPROVA = /if \[ "\$RUST_NAVEGADOR" != "success" \]; then[^\n]*exit 1; fi/;
+const reprovaQuandoRustFalha = (agregador) => LINHA_RUST_REPROVA.test(agregador);
+
 test('mutação: navegador-rust sem a checagem de resultado no agregador reprova', () => {
   const agregador = trechoDoJob(CI, 'navegador');
+  assert.equal(reprovaQuandoRustFalha(agregador), true, 'o agregador navegador tem que sair com exit 1 quando o rust falha');
   const sem = agregador.replace('if [ "$RUST_NAVEGADOR" != "success" ]', 'if [ "$RUST_ESCOPO" = "x" ]');
   assert.notEqual(sem, agregador, 'a troca tem que ocorrer');
-  assert.equal(/"\$RUST_NAVEGADOR" != "success"/.test(sem), false);
+  assert.equal(reprovaQuandoRustFalha(sem), false);
+});
+
+test('mutação: checagem do rust com exit 0 no agregador navegador reprova (não sai com falha)', () => {
+  const agregador = trechoDoJob(CI, 'navegador');
+  const saidaZero = agregador.replace(/(\$RUST_NAVEGADOR" != "success" \]; then [^\n]*)exit 1; fi/, '$1exit 0; fi');
+  assert.notEqual(saidaZero, agregador, 'a troca tem que ocorrer');
+  assert.equal(reprovaQuandoRustFalha(saidaZero), false, 'exit 0 na checagem do rust deveria ser pego');
 });

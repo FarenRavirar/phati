@@ -345,7 +345,7 @@ pub fn roteador_com_camadas(
 
 /// Igual a `roteador_com_camadas`, com o limite de leituras GDAL simultâneas explícito. Com `0`, toda leitura
 /// raster responde 503 `ocupado` (testes de saturação).
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 pub fn roteador_com_leituras(
     pool: PgPool,
     chave_cpf: ChaveCpf,
@@ -356,13 +356,40 @@ pub fn roteador_com_leituras(
     limite_leituras: usize,
     estatico: Option<std::path::PathBuf>,
 ) -> Router {
+    roteador_com_mapa(
+        pool,
+        chave_cpf,
+        origem_publica,
+        confiar_proxy,
+        segredo_rls,
+        camadas_dir,
+        limite_leituras,
+        estatico,
+        ConfiguracaoCspMapa::do_ambiente(),
+    )
+}
+
+/// Igual a `roteador_com_leituras`, com a configuração do mapa (fundo Google e origem de tiles) explícita:
+/// os testes de `fundo_google` ligam e desligam o fundo sem mutar o ambiente do processo.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn roteador_com_mapa(
+    pool: PgPool,
+    chave_cpf: ChaveCpf,
+    origem_publica: impl Into<String>,
+    confiar_proxy: bool,
+    segredo_rls: Vec<u8>,
+    camadas_dir: Option<std::path::PathBuf>,
+    limite_leituras: usize,
+    estatico: Option<std::path::PathBuf>,
+    configuracao_csp_mapa: ConfiguracaoCspMapa,
+) -> Router {
     let estado = EstadoWeb {
         pool,
         chave_cpf,
         origem_publica: origem_publica.into(),
         confiar_proxy,
         segredo_rls,
-        configuracao_csp_mapa: ConfiguracaoCspMapa::do_ambiente(),
+        configuracao_csp_mapa,
         camadas_dir,
         leitura_raster: std::sync::Arc::new(tokio::sync::Semaphore::new(limite_leituras)),
         estatico: estatico.map(estatico::Estatico::novo),

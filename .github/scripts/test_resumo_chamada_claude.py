@@ -107,6 +107,41 @@ class MotivoSaldo(unittest.TestCase):
         self.assertIsNone(rcc.motivo_saldo(""))
 
 
+class CaminhoPermitido(unittest.TestCase):
+    def test_arquivo_dentro_da_base_e_permitido(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = os.path.realpath(temp)
+            caminho = os.path.join(base, "claude.log")
+            open(caminho, "w").close()
+            self.assertTrue(rcc.caminho_permitido(caminho, base))
+
+    def test_caminho_fora_da_base_e_recusado(self):
+        with tempfile.TemporaryDirectory() as fora, tempfile.TemporaryDirectory() as base:
+            caminho = os.path.join(fora, "segredo.log")
+            open(caminho, "w").close()
+            self.assertFalse(rcc.caminho_permitido(caminho, os.path.realpath(base)))
+
+    def test_traversal_com_dois_pontos_e_recusado(self):
+        with tempfile.TemporaryDirectory() as base:
+            base = os.path.realpath(base)
+            tentativa = os.path.join(base, "..", os.path.basename(base) + "-irmao", "x.log")
+            self.assertFalse(rcc.caminho_permitido(tentativa, base))
+
+    def test_link_simbolico_para_fora_e_recusado(self):
+        with tempfile.TemporaryDirectory() as fora, tempfile.TemporaryDirectory() as base:
+            alvo = os.path.join(fora, "alvo.log")
+            open(alvo, "w").close()
+            link = os.path.join(base, "link.log")
+            os.symlink(alvo, link)
+            self.assertFalse(rcc.caminho_permitido(link, os.path.realpath(base)))
+
+    def test_diretorio_e_inexistente_sao_recusados(self):
+        with tempfile.TemporaryDirectory() as base:
+            base = os.path.realpath(base)
+            self.assertFalse(rcc.caminho_permitido(base, base))
+            self.assertFalse(rcc.caminho_permitido(os.path.join(base, "nao.log"), base))
+
+
 class LinhaSaldo(unittest.TestCase):
     def rodar(self, texto):
         with tempfile.TemporaryDirectory() as temp:
@@ -114,7 +149,17 @@ class LinhaSaldo(unittest.TestCase):
             with open(caminho, "w", encoding="utf-8") as f:
                 f.write(texto)
             return subprocess.run([sys.executable, "-I", SCRIPT, "--saldo", caminho],
-                                  capture_output=True, text=True, timeout=30)
+                                  capture_output=True, text=True, timeout=30, env=ambiente(temp))
+
+    def test_log_fora_da_pasta_de_logs_nao_e_lido(self):
+        with tempfile.TemporaryDirectory() as fora, tempfile.TemporaryDirectory() as temp:
+            caminho = os.path.join(fora, "claude.log")
+            with open(caminho, "w", encoding="utf-8") as f:
+                f.write(linha({"type": "result", "is_error": True, "api_error_status": 402}))
+            r = subprocess.run([sys.executable, "-I", SCRIPT, "--saldo", caminho],
+                               capture_output=True, text=True, timeout=30, env=ambiente(temp))
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout, "")
 
     def test_parada_sai_0_com_motivo(self):
         r = self.rodar(linha({"type": "result", "is_error": True, "api_error_status": 402, "result": "402"}))
@@ -132,19 +177,34 @@ class LinhaSaldo(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
 
 
+def ambiente(pasta_de_logs):
+    """Ambiente do subprocesso com RUNNER_TEMP apontando para a pasta de logs do teste."""
+    return dict(os.environ, RUNNER_TEMP=pasta_de_logs)
+
+
 class LinhaDeComando(unittest.TestCase):
-    def rodar(self, argumentos):
-        return subprocess.run([sys.executable, "-I", SCRIPT, *argumentos], capture_output=True, text=True, timeout=30)
+    def rodar(self, argumentos, pasta=None):
+        return subprocess.run([sys.executable, "-I", SCRIPT, *argumentos], capture_output=True, text=True,
+                              timeout=30, env=ambiente(pasta or tempfile.gettempdir()))
 
     def test_arquivo_de_log_gera_uma_linha(self):
         with tempfile.TemporaryDirectory() as temp:
             caminho = os.path.join(temp, "claude.log")
             with open(caminho, "w", encoding="utf-8") as f:
                 f.write(linha(ERRO_MEDIDO) + "\n")
-            r = self.rodar([caminho])
+            r = self.rodar([caminho], pasta=temp)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(len(r.stdout.strip().splitlines()), 1)
         self.assertIn("terminal_reason=api_error", r.stdout)
+
+    def test_arquivo_fora_da_pasta_de_logs_nao_vaza_conteudo(self):
+        with tempfile.TemporaryDirectory() as fora, tempfile.TemporaryDirectory() as temp:
+            caminho = os.path.join(fora, "claude.log")
+            with open(caminho, "w", encoding="utf-8") as f:
+                f.write(linha(ERRO_MEDIDO) + "\n")
+            r = self.rodar([caminho], pasta=temp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), rcc.SEM_RESULTADO)
 
     def test_arquivo_inexistente_nao_derruba_o_passo(self):
         r = self.rodar(["/nao/existe/claude.log"])

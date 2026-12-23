@@ -24,8 +24,18 @@ describe('versões fixas do front', () => {
 		}
 	});
 
-	it('uma faixa de versão é recusada (caso infeliz)', () => {
-		const faixas = Object.values(todas).filter((v) => /^[\^~<>*]|x$/.test(v));
+	// Versão exata: x.y.z com pré-release opcional. "4.8", "5.62.0 || 5.63.0", "^1.0.0" e "1.x" não passam.
+	const EXATA = /^\d+\.\d+\.\d+(-[\w.]+)?$/;
+
+	it('toda dependência do front é versão exata (caso feliz)', () => {
+		const faixas = Object.entries(todas).filter(([, v]) => !EXATA.test(v));
 		expect(faixas).toEqual([]);
+	});
+
+	it('uma faixa ou versão sem patch é recusada (caso infeliz)', () => {
+		for (const ruim of ['4.8', '5.62.0 || 5.63.0', '^1.0.0', '~1.0.0', '1.x', '>=1.0.0']) {
+			expect(EXATA.test(ruim), ruim).toBe(false);
+		}
+		expect(EXATA.test('5.62.0')).toBe(true);
 	});
 });

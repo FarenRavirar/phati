@@ -4,8 +4,10 @@ Só sai o motivo do fim (subtype, terminal_reason, api_error_status), os turnos,
 (`result`) e o log bruto ficam fora: o log é público e o código da PR não pode vazar por aqui.
 """
 import json
+import os
 import re
 import sys
+import tempfile
 
 CAMPOS = ("subtype", "is_error", "terminal_reason", "api_error_status", "num_turns", "total_cost_usd")
 SEM_RESULTADO = "sem JSON de resultado do CLI"
@@ -53,6 +55,21 @@ def resumo(texto):
     return " ".join(partes)
 
 
+def diretorio_de_logs():
+    """Pasta dos logs do passo: RUNNER_TEMP no CI; fora do CI, a pasta temporária do sistema."""
+    return os.path.realpath(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir())
+
+
+def caminho_permitido(caminho, base):
+    """Caminho resolvido (sem `..` nem link simbólico para fora) que é arquivo regular dentro de `base`."""
+    real = os.path.realpath(caminho)
+    try:
+        dentro = os.path.commonpath([real, base]) == base
+    except ValueError:
+        return False
+    return dentro and os.path.isfile(real)
+
+
 def principal(argv):
     # `--saldo <log>`: imprime o motivo e sai 0 só em parada por saldo ou cota; sai 1 nos demais casos.
     saldo = len(argv) == 3 and argv[1] == "--saldo"
@@ -61,7 +78,11 @@ def principal(argv):
         return 2
     caminho = argv[2] if saldo else argv[1]
     try:
-        with open(caminho, encoding="utf-8", errors="replace") as f:
+        # Fora da pasta de logs o caminho é tratado como ilegível: não se lê arquivo arbitrário do disco.
+        real = os.path.realpath(caminho)
+        if not caminho_permitido(real, diretorio_de_logs()):
+            raise OSError("caminho fora da pasta de logs")
+        with open(real, encoding="utf-8", errors="replace") as f:
             texto = f.read()
     except OSError:
         if saldo:

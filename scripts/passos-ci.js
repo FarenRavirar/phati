@@ -82,7 +82,8 @@ function problemasPassosWeb(ci) {
       problemas.push(`passo ausente: ${nome}`);
       continue;
     }
-    if (!new RegExp(String.raw`^\s*run:.*${escaparRegex(comando)}\s*$`, 'm').test(bloco)) problemas.push(`passo sem run: ${nome}`);
+    // O `run:` tem de ser o comando em si: prefixo como `echo` não conta (o passo não rodaria o comando).
+    if (!new RegExp(String.raw`^\s*run:\s*${escaparRegex(comando)}\s*$`, 'm').test(bloco)) problemas.push(`passo sem run: ${nome}`);
     if (passoDesabilitado(bloco)) problemas.push(`passo desabilitado por if: ${nome}`);
   }
   return problemas;

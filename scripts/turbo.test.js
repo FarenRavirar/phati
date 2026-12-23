@@ -1059,7 +1059,8 @@ function repoAfetados(baseArquivos, alteracoes) {
   const git = (...args) => spawnSync('git', ['-C', pasta, ...args], { encoding: 'utf8', env: ambiente });
   const escrever = (nome, conteudo) => {
     fs.mkdirSync(path.dirname(path.join(pasta, nome)), { recursive: true });
-    fs.writeFileSync(path.join(pasta, nome), conteudo);
+    // Binário falso chamado direto (./node_modules/.bin/...) precisa de bit de execução já no commit da base.
+    fs.writeFileSync(path.join(pasta, nome), conteudo, { mode: nome.includes('/.bin/') ? 0o755 : 0o644 });
   };
   fs.mkdirSync(path.join(pasta, 'scripts', 'turbo'), { recursive: true });
   for (const nome of ['lib.sh', 'limites.js', 'testes-afetados.sh']) {
@@ -1661,6 +1662,63 @@ test('afetados execução: rodada sem alvo não roda (só Python não chama node
   } finally {
     fs.rmSync(pastaSpec, { recursive: true, force: true });
     fs.rmSync(ambienteSpec.tmp, { recursive: true, force: true });
+  }
+});
+
+// Execução dos ramos do front (svelte-check e vitest em web/) e do harness Rust: executáveis falsos no commit da base.
+const FAKE_SVELTE_CHECK = script('#!/usr/bin/env bash', 'printf "svelte-check %s cwd=%s\\n" "$*" "$(basename "$PWD")" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_SVELTE:-0}"');
+const FAKE_VITEST = script('#!/usr/bin/env bash', 'printf "vitest %s cwd=%s\\n" "$*" "$(basename "$PWD")" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_VITEST:-0}"');
+const FAKE_HARNESS_RUST = script('#!/usr/bin/env bash', 'printf "navegador-rust %s\\n" "$*" >>"$FAKE_LOG"', 'exit "${FAKE_SAIDA_NAVEGADOR_RUST:-0}"');
+// Função, não constante: BASE_WEB é definida mais abaixo no arquivo e ainda não existe nesta linha.
+const baseWebExec = () => ({
+  ...BASE_WEB,
+  'web/node_modules/.bin/svelte-check': FAKE_SVELTE_CHECK,
+  'web/node_modules/.bin/vitest': FAKE_VITEST,
+  'scripts/turbo/testes-navegador-rust.sh': FAKE_HARNESS_RUST,
+});
+const ALTERACOES_WEB_RUST = { 'web/src/lib/Mapa.svelte': '<p>mudou</p>\n', 'navegador/rust-mapa.spec.js': '// mudou\n' };
+
+test('afetados execução web e rust: svelte-check e vitest rodam em web/ com alvo relativo, e o harness Rust recebe o spec', () => {
+  const pasta = repoAfetados(baseWebExec(), ALTERACOES_WEB_RUST);
+  const ambiente = ambienteExecucao();
+  try {
+    const r = executarAfetados(pasta, ambiente);
+    assert.equal(r.status, 0, r.stderr);
+    const linhas = linhasLog(ambiente);
+    assert.ok(linhas.includes('navegador-rust navegador/rust-mapa.spec.js'), linhas.join(' | '));
+    assert.ok(linhas.includes('svelte-check --tsconfig ./tsconfig.json cwd=web'), linhas.join(' | '));
+    assert.ok(linhas.includes('vitest run src/lib/Mapa.test.ts cwd=web'), linhas.join(' | '));
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados execução: falha do harness Rust sai com o rc dele e o svelte-check e o vitest continuam', () => {
+  const pasta = repoAfetados(baseWebExec(), ALTERACOES_WEB_RUST);
+  const ambiente = ambienteExecucao();
+  try {
+    const r = executarAfetados(pasta, ambiente, { FAKE_SAIDA_NAVEGADOR_RUST: '5' });
+    assert.equal(r.status, 5, `status final deveria ser a falha do harness Rust: ${r.stderr}`);
+    const linhas = linhasLog(ambiente);
+    assert.ok(linhas.some((l) => l.startsWith('svelte-check ')), 'o svelte-check deveria rodar depois da falha Rust');
+    assert.ok(linhas.some((l) => l.startsWith('vitest ')), 'o vitest deveria rodar depois da falha Rust');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados execução: falha do vitest sai com o rc dele (rc não zero não vira sucesso)', () => {
+  const pasta = repoAfetados(baseWebExec(), ALTERACOES_WEB_RUST);
+  const ambiente = ambienteExecucao();
+  try {
+    const r = executarAfetados(pasta, ambiente, { FAKE_SAIDA_VITEST: '4' });
+    assert.equal(r.status, 4, `status final deveria ser a falha do vitest: ${r.stderr}`);
+    assert.ok(linhasLog(ambiente).includes('navegador-rust navegador/rust-mapa.spec.js'), 'o harness Rust deveria ter rodado');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
   }
 });
 

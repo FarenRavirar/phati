@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buscarTokenCsrf, entrar, lerConsulta, mensagemDeStatus, TEXTOS } from './login';
+import { buscarTokenCsrf, entrar, lerConsulta, mensagemDeStatus, obterToken, TEXTOS } from './login';
 
 // Fetch falso: devolve a resposta pronta e grava os pedidos para conferir cabeçalhos e corpo.
 function fetchFalso(resposta: Response | Error) {
@@ -50,11 +50,47 @@ describe('buscarTokenCsrf', () => {
 		await expect(buscarTokenCsrf(fetcher)).rejects.toThrow('token CSRF ausente');
 	});
 
+	it('corpo JSON que não é objeto (null, número) reprova sem erro de tipo (valor hostil)', async () => {
+		await expect(buscarTokenCsrf(fetchFalso(json(null)).fetcher)).rejects.toThrow('token CSRF ausente');
+		await expect(buscarTokenCsrf(fetchFalso(json(42)).fetcher)).rejects.toThrow('token CSRF ausente');
+	});
+
 	it('token vazio ou status de erro reprovam (caso infeliz)', async () => {
 		await expect(buscarTokenCsrf(fetchFalso(json({ csrf_token: '' })).fetcher)).rejects.toThrow(
 			'token CSRF ausente'
 		);
 		await expect(buscarTokenCsrf(fetchFalso(json({}, 500)).fetcher)).rejects.toThrow('HTTP 500');
+	});
+});
+
+describe('obterToken (botão de nova tentativa)', () => {
+	it('token obtido devolve ok com o token', async () => {
+		await expect(obterToken(async () => 'abc123')).resolves.toEqual({ ok: true, token: 'abc123' });
+	});
+
+	it('falha de rede vira a mensagem de indisponível, sem lançar (caso infeliz)', async () => {
+		await expect(obterToken(async () => { throw new TypeError('network down'); })).resolves.toEqual({
+			ok: false,
+			mensagem: TEXTOS.indisponivel
+		});
+	});
+
+	it('HTTP de erro do /entrar também vira a mensagem (caso infeliz)', async () => {
+		const { fetcher } = fetchFalso(json({}, 500));
+		await expect(obterToken(() => buscarTokenCsrf(fetcher))).resolves.toEqual({
+			ok: false,
+			mensagem: TEXTOS.indisponivel
+		});
+	});
+
+	it('nova tentativa depois de falha obtém o token (recuperação)', async () => {
+		const buscar = vi
+			.fn<() => Promise<string>>()
+			.mockRejectedValueOnce(new TypeError('network down'))
+			.mockResolvedValueOnce('tok-2');
+		expect(await obterToken(buscar)).toEqual({ ok: false, mensagem: TEXTOS.indisponivel });
+		expect(await obterToken(buscar)).toEqual({ ok: true, token: 'tok-2' });
+		expect(buscar).toHaveBeenCalledTimes(2);
 	});
 });
 
@@ -104,7 +140,8 @@ describe('entrar', () => {
 		const semAutenticado = fetchFalso(json({ destino: '/painel' }));
 		const destinoNumero = fetchFalso(json({ autenticado: true, destino: 7 }));
 		const corpoInvalido = fetchFalso(new Response('<html>', { status: 200 }));
-		for (const { fetcher } of [semAutenticado, destinoNumero, corpoInvalido]) {
+		const corpoNulo = fetchFalso(json(null));
+		for (const { fetcher } of [semAutenticado, destinoNumero, corpoInvalido, corpoNulo]) {
 			expect(await entrar('52998224725', 'x', '/', 'tok', fetcher)).toEqual({
 				ok: false,
 				mensagem: 'Não foi possível entrar. Tente novamente.'

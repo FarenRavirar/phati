@@ -78,6 +78,27 @@ test('campo vazio mostra o aviso e não envia', async ({ page }) => {
   await expect(page).toHaveURL(/\/entrar$/);
 });
 
+// Falha só no primeiro GET /entrar com Accept JSON (o token da montagem); a navegação do documento (text/html) passa.
+test('falha ao pegar o token mostra alerta e Tentar de novo; depois dela o envio habilita', async ({ page }) => {
+  let falhas = 0;
+  await page.route('**/entrar', (rota) => {
+    const pedido = rota.request();
+    const json = (pedido.headers().accept ?? '').includes('application/json');
+    if (falhas === 0 && json && pedido.method() === 'GET') {
+      falhas += 1;
+      return rota.abort();
+    }
+    return rota.continue();
+  });
+  await page.goto(TELA);
+  await expect(page.getByRole('alert')).toHaveText('Serviço indisponível. Tente novamente.');
+  await expect(page.getByRole('button', { name: 'Entrar' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Tentar de novo' }).click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Entrar' })).toBeEnabled();
+  expect(falhas, 'uma falha injetada').toBe(1);
+});
+
 test('aviso de sessão vencida aparece na tela (paridade P1)', async ({ page }) => {
   await page.goto(`${TELA}?aviso=sessao_expirada`);
   await expect(page.getByRole('status')).toHaveText('Sua sessão expirou.');

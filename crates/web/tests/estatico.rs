@@ -44,12 +44,21 @@ fn build_falso(nome: &str) -> std::path::PathBuf {
     dir
 }
 
-async fn app_com_estatico(nome: &str) -> (axum::Router, std::path::PathBuf) {
-    let (pool, _base, _nome_banco) = common::banco_catalogo_isolado().await;
+// Devolve o pool e o banco para o teste limpar: `encerrar` remove o banco e fecha o pool.
+async fn app_com_estatico(
+    nome: &str,
+) -> (
+    axum::Router,
+    std::path::PathBuf,
+    sqlx::PgPool,
+    String,
+    String,
+) {
+    let (pool, base, nome_banco) = common::banco_catalogo_isolado().await;
     let dir = build_falso(nome);
     let segredo = common::banco_apoio::segredo(&pool).await;
     let app = roteador_com_leituras(
-        pool,
+        pool.clone(),
         common::chave_teste(),
         "https://exemplo.test",
         false,
@@ -58,7 +67,12 @@ async fn app_com_estatico(nome: &str) -> (axum::Router, std::path::PathBuf) {
         4,
         Some(dir.clone()),
     );
-    (app, dir)
+    (app, dir, pool, base, nome_banco)
+}
+
+async fn encerrar(pool: sqlx::PgPool, base: &str, nome_banco: &str) {
+    common::limpar(base, nome_banco).await;
+    pool.close().await;
 }
 
 fn pedido(uri: &str) -> Request<axum::body::Body> {
@@ -70,7 +84,7 @@ fn pedido(uri: &str) -> Request<axum::body::Body> {
 
 #[tokio::test]
 async fn serve_index_e_asset_do_build() {
-    let (app, dir) = app_com_estatico("feliz").await;
+    let (app, dir, pool, base, nome_banco) = app_com_estatico("feliz").await;
     let resposta = app.clone().oneshot(pedido("/_app/app.js")).await.unwrap();
     assert_eq!(resposta.status(), 200);
     let corpo = to_bytes(resposta.into_body(), 4096).await.unwrap();
@@ -78,11 +92,12 @@ async fn serve_index_e_asset_do_build() {
     let index = app.oneshot(pedido("/index.html")).await.unwrap();
     assert_eq!(index.status(), 200);
     fs::remove_dir_all(dir).unwrap();
+    encerrar(pool, &base, &nome_banco).await;
 }
 
 #[tokio::test]
 async fn csp_do_index_leva_o_hash_do_script_inline_sem_unsafe_inline() {
-    let (app, dir) = app_com_estatico("csp-feliz").await;
+    let (app, dir, pool, base, nome_banco) = app_com_estatico("csp-feliz").await;
     let resposta = app.oneshot(pedido("/index.html")).await.unwrap();
     let csp = resposta.headers()["content-security-policy"]
         .to_str()
@@ -95,12 +110,13 @@ async fn csp_do_index_leva_o_hash_do_script_inline_sem_unsafe_inline() {
     // A diretiva inline proibida fica montada em partes: o teste confere a ausência sem repetir o literal.
     assert!(!csp.contains(concat!("unsafe", "-inline")), "CSP: {csp}");
     fs::remove_dir_all(dir).unwrap();
+    encerrar(pool, &base, &nome_banco).await;
 }
 
 #[tokio::test]
 async fn script_inline_alterado_sem_novo_build_nao_bate_com_o_hash_do_header() {
     // Infeliz: o HTML muda, a meta (e o header) continuam com o hash antigo; a conferência reprova.
-    let (app, dir) = app_com_estatico("csp-mutacao").await;
+    let (app, dir, pool, base, nome_banco) = app_com_estatico("csp-mutacao").await;
     let index = dir.join("index.html");
     let original = fs::read_to_string(&index).unwrap();
     fs::write(&index, original.replace(SCRIPT_BOOT, "alert(1);")).unwrap();
@@ -112,12 +128,13 @@ async fn script_inline_alterado_sem_novo_build_nao_bate_com_o_hash_do_header() {
     assert!(!csp.contains(&hash_csp("alert(1);")));
     assert!(csp.contains(&hash_csp(SCRIPT_BOOT)));
     fs::remove_dir_all(dir).unwrap();
+    encerrar(pool, &base, &nome_banco).await;
 }
 
 #[tokio::test]
 async fn asset_e_html_do_build_levam_cache_privado() {
     // Medido antes da correção: o ServeDir não punha Cache-Control nos assets (o MapLibre saiu do Rust sem o cabeçalho).
-    let (app, dir) = app_com_estatico("cache-privado").await;
+    let (app, dir, pool, base, nome_banco) = app_com_estatico("cache-privado").await;
     for uri in ["/_app/app.js", "/index.html"] {
         let resposta = app.clone().oneshot(pedido(uri)).await.unwrap();
         assert_eq!(resposta.status(), 200, "{uri}");
@@ -129,19 +146,21 @@ async fn asset_e_html_do_build_levam_cache_privado() {
         assert_eq!(resposta.headers()[header::VARY], "Cookie", "{uri}");
     }
     fs::remove_dir_all(dir).unwrap();
+    encerrar(pool, &base, &nome_banco).await;
 }
 
 #[tokio::test]
 async fn arquivo_ausente_responde_404() {
-    let (app, dir) = app_com_estatico("ausente").await;
+    let (app, dir, pool, base, nome_banco) = app_com_estatico("ausente").await;
     let resposta = app.oneshot(pedido("/nao-existe.js")).await.unwrap();
     assert_eq!(resposta.status(), 404);
     fs::remove_dir_all(dir).unwrap();
+    encerrar(pool, &base, &nome_banco).await;
 }
 
 #[tokio::test]
 async fn path_traversal_fora_do_build_responde_404() {
-    let (app, dir) = app_com_estatico("traversal").await;
+    let (app, dir, pool, base, nome_banco) = app_com_estatico("traversal").await;
     let segredo = dir
         .parent()
         .unwrap()
@@ -160,12 +179,13 @@ async fn path_traversal_fora_do_build_responde_404() {
     }
     fs::remove_file(segredo).unwrap();
     fs::remove_dir_all(dir).unwrap();
+    encerrar(pool, &base, &nome_banco).await;
 }
 
 #[tokio::test]
 async fn rota_da_api_nao_e_sobreposta_pelo_build() {
     // Com `Accept: application/json`, `/entrar` é a API (token CSRF), mesmo com o build que tem `entrar/index.html`.
-    let (app, dir) = app_com_estatico("api").await;
+    let (app, dir, pool, base, nome_banco) = app_com_estatico("api").await;
     let pedido_json = Request::builder()
         .uri("/entrar")
         .header(axum::http::header::ACCEPT, "application/json")
@@ -178,16 +198,18 @@ async fn rota_da_api_nao_e_sobreposta_pelo_build() {
     assert!(texto.contains("csrf_token"), "{texto}");
     assert!(!texto.contains("Entrar casca"));
     fs::remove_dir_all(dir).unwrap();
+    encerrar(pool, &base, &nome_banco).await;
 }
 
 #[tokio::test]
 async fn entrar_sem_json_serve_a_casca_do_build() {
-    let (app, dir) = app_com_estatico("casca-entrar").await;
+    let (app, dir, pool, base, nome_banco) = app_com_estatico("casca-entrar").await;
     let resposta = app.oneshot(pedido("/entrar")).await.unwrap();
     assert_eq!(resposta.status(), 200);
     let corpo = to_bytes(resposta.into_body(), 128 * 1024).await.unwrap();
     assert!(String::from_utf8_lossy(&corpo).contains("Entrar casca"));
     fs::remove_dir_all(dir).unwrap();
+    encerrar(pool, &base, &nome_banco).await;
 }
 
 // Resíduo da ponte wasm (T5.9.1): as rotas `/static/ponte-mapa.*` saíram com o SSR Leptos. Sem

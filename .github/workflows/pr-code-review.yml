@@ -71,9 +71,9 @@ jobs:
           REPO: ${{ github.repository }}
           NUMERO: ${{ inputs.pr }}
         run: |
-          # Número vai à URL da API e ao output: só dígitos (entrada manual, não confiável).
-          if [[ ! "$NUMERO" =~ ^[0-9]+$ ]]; then
-            echo "::error::pr precisa ser o número da PR (só dígitos); valor recusado, não ecoado no log"
+          # Número vai à URL da API e ao output: só dígitos, na forma canônica sem zero à esquerda (entrada manual, não confiável).
+          if [[ ! "$NUMERO" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::pr precisa ser o número da PR (só dígitos, sem zero à esquerda); valor recusado, não ecoado no log"
             exit 1
           fi
           # head_ref e head.sha vêm da API, junto com o repositório do head (fork).

@@ -565,8 +565,12 @@ async fn destino_escapado_apos_expiracao_volta_ao_painel_com_busca_de_cem_caract
         .unwrap()
         .to_owned();
     // O destino vai do `proximo` da URL (casca do SvelteKit) para o POST; aqui o mesmo valor decodificado.
+    let consulta = location.split_once('?').map_or("", |(_, q)| q);
+    let parametros: std::collections::HashMap<String, String> =
+        serde_urlencoded::from_str(consulta).unwrap();
+    assert_eq!(parametros["proximo"], caminho, "location {location}");
     let (cookie, token, _) = common::abrir_entrar_em(&app, &location).await;
-    let destino = caminho.clone();
+    let destino = parametros["proximo"].clone();
     assert!(
         destino.len() > 256,
         "destino escapado tem {} bytes",

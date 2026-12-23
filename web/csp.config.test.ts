@@ -12,10 +12,8 @@ describe('csp.config.ts do build', () => {
 	});
 
 	it('style-src-attr só aceita hash do anunciador (sem diretiva inline)', () => {
-		const atributo = diretivas['style-src-attr'] as string[];
-		expect(atributo[0]).toBe('unsafe-hashes');
-		expect(atributo[1]).toMatch(/^sha256-/);
+		expect(diretivas['style-src-attr']).toEqual(['unsafe-hashes', expect.stringMatching(/^sha256-/)]);
 		// A palavra da diretiva proibida fica montada em partes: o teste confere a ausência sem repetir o literal no repositório.
-		expect(atributo.join(' ')).not.toContain('unsafe' + '-inline');
+		expect(diretivas['style-src-attr']).not.toContain('unsafe' + '-inline');
 	});
 });

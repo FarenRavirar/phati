@@ -62,9 +62,14 @@ test('número da PR vem do input e é validado como só dígitos antes da API (e
   assert.match(passo, /NUMERO: \$\{\{ inputs\.pr \}\}/);
   assert.doesNotMatch(WF, /github\.event\.pull_request\.number/, 'sem número vindo de evento de PR');
   const shell = shellDoPasso('pr');
-  assert.match(shell, /\[\[ ! "\$NUMERO" =~ \^\[0-9\]\+\$ \]\]/);
-  // Caso infeliz: texto com comando ou quebra de linha sai com erro antes de qualquer chamada à API.
-  for (const ruim of ['12; touch pwned', '209\n::set-env name=X::1', 'abc', '']) {
+  // A regex sai do próprio workflow e é aplicada aqui: forma canônica, sem zero à esquerda (209 passa, 0209 não).
+  const lida = shell.match(/=~ (\^\S+\$) \]\]/);
+  assert.ok(lida, 'regex do número ausente no passo pr');
+  const padrao = new RegExp(lida[1]);
+  assert.equal(padrao.test('209'), true, '209 devia ser aceito');
+  assert.equal(padrao.test('0209'), false, '0209 devia ser recusado (zero à esquerda)');
+  // Caso infeliz: texto com comando ou quebra de linha, zero e zero à esquerda saem com erro antes de qualquer chamada à API.
+  for (const ruim of ['12; touch pwned', '209\n::set-env name=X::1', 'abc', '', '0209', '0']) {
     const r = spawnSync('bash', ['-c', shell], {
       encoding: 'utf8',
       env: { ...process.env, NUMERO: ruim, REPO: 'o/r', GH_TOKEN: 'x', GITHUB_OUTPUT: '/dev/null' },

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { buscarTokenCsrf, entrar, lerConsulta, TEXTOS } from '../../lib/acesso/login';
+	import { buscarTokenCsrf, entrar, lerConsulta, obterToken, TEXTOS } from '../../lib/acesso/login';
 
 	let cpf = $state('');
 	let senha = $state('');
@@ -9,18 +9,28 @@
 	let aviso = $state('');
 	let erro = $state('');
 	let enviando = $state(false);
+	let buscandoToken = $state(false);
 
 	// Página estática: a query só existe no navegador, então lê em onMount.
-	onMount(async () => {
+	onMount(() => {
 		const lida = lerConsulta(window.location.search);
 		aviso = lida.aviso;
 		proximo = lida.proximo;
-		try {
-			token = await buscarTokenCsrf();
-		} catch {
-			erro = TEXTOS.indisponivel;
-		}
+		void carregarToken();
 	});
+
+	// Chamada na montagem e pelo botão de nova tentativa: enquanto não há token, o envio segue bloqueado.
+	async function carregarToken() {
+		buscandoToken = true;
+		const resultado = await obterToken(() => buscarTokenCsrf());
+		buscandoToken = false;
+		if (resultado.ok) {
+			token = resultado.token;
+			erro = '';
+		} else {
+			erro = resultado.mensagem;
+		}
+	}
 
 	async function enviar(evento: SubmitEvent) {
 		evento.preventDefault();
@@ -50,6 +60,10 @@
 		<p role="alert">{erro}</p>
 	{:else if aviso}
 		<p role="status">{aviso}</p>
+	{/if}
+
+	{#if erro && token === ''}
+		<button type="button" onclick={carregarToken} disabled={buscandoToken}>Tentar de novo</button>
 	{/if}
 
 	<!-- method=post: antes da hidratação o envio nativo não pode levar CPF e senha na URL (GET). Sem JS o POST é negado (CSRF). -->

@@ -32,6 +32,12 @@ export function lerConsulta(consulta: string): { aviso: string; proximo: string 
 	};
 }
 
+// Campo de um corpo JSON ainda não validado (`unknown`): só lê se o corpo for objeto e tiver o campo.
+function campo(corpo: unknown, nome: string): unknown {
+	if (typeof corpo !== 'object' || corpo === null || !(nome in corpo)) return undefined;
+	return corpo[nome as keyof typeof corpo];
+}
+
 // Token CSRF da sessão, pego do próprio axum por JSON (`GET /entrar` com Accept: application/json).
 export async function buscarTokenCsrf(fetcher: typeof fetch = fetch): Promise<string> {
 	const resposta = await fetcher('/entrar', {
@@ -40,9 +46,20 @@ export async function buscarTokenCsrf(fetcher: typeof fetch = fetch): Promise<st
 	});
 	if (!resposta.ok) throw new Error(`token CSRF indisponível: HTTP ${resposta.status}`);
 	const corpo: unknown = await resposta.json();
-	const token = (corpo as Partial<TokenCsrf>).csrf_token;
+	const token: unknown = campo(corpo, 'csrf_token' satisfies keyof TokenCsrf);
 	if (typeof token !== 'string' || token === '') throw new Error('token CSRF ausente na resposta');
 	return token;
+}
+
+// Uma tentativa de pegar o token: falha vira mensagem (a página mostra o botão de nova tentativa), nunca token vazio.
+export async function obterToken(
+	buscar: () => Promise<string>
+): Promise<{ ok: true; token: string } | { ok: false; mensagem: string }> {
+	try {
+		return { ok: true, token: await buscar() };
+	} catch {
+		return { ok: false, mensagem: TEXTOS.indisponivel };
+	}
 }
 
 // A checagem de senha e de acesso é do servidor; aqui só envia e mostra o resultado.
@@ -71,9 +88,10 @@ export async function entrar(
 	}
 	if (!resposta.ok) return { ok: false, mensagem: mensagemDeStatus(resposta.status) };
 	const corpo: unknown = await resposta.json().catch(() => null);
-	const dados = corpo as Partial<RespostaLogin> | null;
-	if (dados?.autenticado === true && typeof dados.destino === 'string') {
-		return { ok: true, destino: dados.destino };
+	const autenticado = campo(corpo, 'autenticado' satisfies keyof RespostaLogin);
+	const destinoDaResposta = campo(corpo, 'destino' satisfies keyof RespostaLogin);
+	if (autenticado === true && typeof destinoDaResposta === 'string') {
+		return { ok: true, destino: destinoDaResposta };
 	}
 	return { ok: false, mensagem: TEXTOS.generico };
 }
