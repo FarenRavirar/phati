@@ -1,7 +1,7 @@
 # Imagem da pilha Rust (spec 019 R9; spec 020 T5.1). Build multi-estágio com a toolchain fixada em
-# `rust-toolchain.toml` (1.100.1) e o `wasm-bindgen-cli` fixado em `ferramentas-rust.toml` (0.2.130).
-# Contexto: a raiz do repositório (`infra/rust/compose.yaml` usa `context: ../..`). Produz um único
-# binário `banco` (migração/seed) e um binário `web` (axum + Leptos), mais a ponte wasm do mapa.
+# `rust-toolchain.toml` (1.100.1). Contexto: a raiz do repositório (`infra/rust/compose.yaml` usa `context: ../..`).
+# Produz um binário `banco` (migração/seed) e um binário `web` (axum), que serve o build do SvelteKit (T5.9.1: sem
+# SSR Leptos nem ponte do mapa).
 # Imagens-base fixadas por versão e digest multi-arquitetura do índice (Docker Hub, conferidos em 2026-12-18;
 # `docker buildx imagetools inspect`): a tag sozinha é mutável e o mesmo commit poderia compilar com toolchain/OS
 # diferentes. Atualizar só com decisão registrada.
@@ -11,21 +11,25 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libgdal-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /workspace
-# Alvo wasm e o CLI do wasm-bindgen: versões do ferramentas-rust.toml, sem CDN nem rede no runtime.
-RUN rustup target add wasm32-unknown-unknown \
-    && cargo install --locked --version 0.2.130 wasm-bindgen-cli
-# `crates/web` embute (include_bytes!) os arquivos do MapLibre e o fundo-google em tempo de compilação,
-# por caminho relativo até a raiz: o contexto precisa trazer `servidor/projeto/static`.
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
-COPY servidor/projeto/static ./servidor/projeto/static
-# Binários nativos em release e a ponte wasm; o wasm-bindgen gera o `.js` e o `_bg.wasm` no mesmo diretório.
-RUN cargo build --locked --release -p banco -p web \
-    && cargo build --locked --release -p ponte_mapa --target wasm32-unknown-unknown \
-    && wasm-bindgen target/wasm32-unknown-unknown/release/ponte_mapa.wasm --target web --out-dir target/wasm32-unknown-unknown/release
+# Binários nativos em release.
+RUN cargo build --locked --release -p banco -p web
+
+# Front SvelteKit (spec 020 T5.9.8, D-fase 5.9): estágio Node só para `npm ci` e `npm run build` de `web/`. Imagem Node 24
+# (a mesma do setup-node do CI, ci.yml) fixada por digest do índice multi-arquitetura (Docker Hub, `docker buildx
+# imagetools inspect node:24-trixie-slim`, medido em 2026-12-22). Só copia o que o build usa: `node_modules`, `build/` e
+# `.svelte-kit/` do host ficam fora do contexto. A saída `build/` vai para a imagem final; o Node não.
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json web/tsconfig.json web/vite.config.ts web/csp.config.ts ./
+COPY web/src ./src
+RUN npm ci --ignore-scripts \
+    && npm run build
 
 # Imagem final: só os artefatos e o que o runtime precisa. `ca-certificates` para o rustls do sqlx
-# (padrão `prefer` de SSL do Postgres); o banco e o web não dependem do toolchain.
+# (padrão `prefer` de SSL do Postgres); o banco e o web não dependem do toolchain. Sem Node e sem npm: o front
+# já vem compilado do estágio `web`.
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl libgdal36 \
@@ -33,8 +37,9 @@ RUN apt-get update \
     && useradd --system --uid 10001 --no-create-home aplicacao
 COPY --from=construcao /workspace/target/release/banco /usr/local/bin/banco
 COPY --from=construcao /workspace/target/release/web /usr/local/bin/web
-COPY --from=construcao /workspace/target/wasm32-unknown-unknown/release/ponte_mapa.js /srv/ponte/ponte_mapa.js
-COPY --from=construcao /workspace/target/wasm32-unknown-unknown/release/ponte_mapa_bg.wasm /srv/ponte/ponte_mapa_bg.wasm
+# Build estático do SvelteKit: o axum serve por `PHATI_WEB_ESTATICO` (crates/web/src/estatico.rs).
+COPY --from=web /web/build /srv/web
+ENV PHATI_WEB_ESTATICO=/srv/web
 USER aplicacao
 # Sonda `/saude` do web (006 R10; spec 020 R9): 200 só com o banco alcançável, na porta de produção (3000).
 EXPOSE 3000

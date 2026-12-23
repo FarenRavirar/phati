@@ -177,11 +177,11 @@ test('ci.yml: sem paths, e cada job tem needs escopo com !cancelled() e a condi�
   // proteção de branch) depende do escopo e das partes e roda sempre, para falhar se alguma parte falhou.
   const grupos = [
     { job: 'testes-parte', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.python != 'false' \|\| needs\.escopo\.outputs\.node != 'false'/ },
-    { job: 'testes', needs: /^    needs: \[escopo, testes-parte, rust\]\s*$/m, if: /^    if: \$\{\{ always\(\) \}\}\s*$/m },
+    { job: 'testes', needs: /^    needs: \[escopo, testes-parte, rust, web\]\s*$/m, if: /^    if: \$\{\{ always\(\) \}\}\s*$/m },
     { job: 'docker', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.docker != 'false'/ },
     { job: 'rust', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.rust != 'false'/ },
     { job: 'navegador-parte', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.navegador != 'false'/ },
-    { job: 'navegador', needs: /^    needs: \[escopo, navegador-parte\]\s*$/m, if: /^    if: \$\{\{ always\(\) \}\}\s*$/m },
+    { job: 'navegador', needs: /^    needs: \[escopo, navegador-parte, navegador-rust\]\s*$/m, if: /^    if: \$\{\{ always\(\) \}\}\s*$/m },
   ];
   for (const { job, needs, if: se, condicao } of grupos) {
     assert.ok(blocos[job], `${job} precisa existir no ci.yml`);
@@ -391,4 +391,16 @@ test('rust: lista vazia e erro do git ligam rust (falha fechada)', () => {
 
 test('rust: push liga rust sem consultar o git', () => {
   assert.equal(decidirRust({ evento: 'push', baseRef: '', listar: () => { throw new Error('não deveria ser chamado'); } }).rust, true);
+});
+
+test('web/: código e config SvelteKit acionam node e navegador, sem python nem docker', () => {
+  const arquivos = ['web/src/routes/+page.svelte', 'web/src/lib/mapa.ts', 'web/src/app.js', 'web/package-lock.json', 'web/vite.config.ts', 'web/svelte.config.js'];
+  for (const arquivo of arquivos) {
+    assert.deepEqual(rodar([arquivo]), { python: false, node: true, docker: false, navegador: true }, arquivo);
+  }
+});
+
+test('web/: arquivo sem classificação segura (imagem, binário) roda tudo', () => {
+  assert.deepEqual(rodar(['web/static/logo.png']), TUDO);
+  assert.deepEqual(rodar(['web/src/mapa.svelte', 'web/build/dados.bin']), TUDO);
 });

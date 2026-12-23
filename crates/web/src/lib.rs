@@ -1,5 +1,7 @@
 pub mod busca;
 pub mod catalogo;
+pub mod contrato;
+mod estatico;
 pub mod fazenda;
 pub mod log_global;
 pub mod login;
@@ -9,7 +11,7 @@ use async_trait::async_trait;
 use axum::{
     Form, Router,
     body::Body,
-    extract::{DefaultBodyLimit, OriginalUri, Query, Request, State},
+    extract::{DefaultBodyLimit, OriginalUri, Request, State},
     http::{HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
@@ -136,14 +138,10 @@ pub fn cabecalhos_csp(
         img_src.push_str(origem);
     }
     let connect_src = origem_tiles.map(|origem| format!("; connect-src 'self' {origem}"));
-    let script_src = if rota_mapa {
-        format!("'self' 'nonce-{nonce}' 'wasm-unsafe-eval'")
-    } else {
-        format!("'self' 'nonce-{nonce}'")
-    };
+    // Sem 'wasm-unsafe-eval': o mapa é SvelteKit/MapLibre, sem módulo wasm (a ponte saiu no T5.9.1).
     CabecalhosCsp {
         politica: format!(
-            "default-src 'self'; script-src {script_src}; style-src 'self' 'nonce-{nonce}'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; img-src {img_src}{}",
+            "default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'nonce-{nonce}'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; img-src {img_src}{}",
             connect_src.as_deref().unwrap_or("")
         ),
         politica_referenciador: if origem_tiles.is_some() {
@@ -198,6 +196,8 @@ pub struct EstadoWeb {
     pub camadas_dir: Option<std::path::PathBuf>,
     /// Vagas de leitura GDAL (tile e consulta pontual). Sem vaga, a leitura responde 503 `ocupado`.
     pub leitura_raster: std::sync::Arc<tokio::sync::Semaphore>,
+    /// Build do SvelteKit (`PHATI_WEB_ESTATICO`). `None` = não configurado: login e mapa respondem 503.
+    pub estatico: Option<estatico::Estatico>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -206,12 +206,6 @@ pub struct EntradaLogin {
     pub senha: String,
     #[serde(default)]
     pub destino: String,
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct ConsultaEntrada {
-    aviso: Option<String>,
-    proximo: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -321,6 +315,7 @@ pub fn roteador_com_segredo(
         confiar_proxy,
         segredo_rls,
         std::env::var_os("CAMADAS_DIR").map(std::path::PathBuf::from),
+        std::env::var_os("PHATI_WEB_ESTATICO").map(std::path::PathBuf::from),
     )
 }
 
@@ -334,6 +329,7 @@ pub fn roteador_com_camadas(
     confiar_proxy: bool,
     segredo_rls: Vec<u8>,
     camadas_dir: Option<std::path::PathBuf>,
+    estatico: Option<std::path::PathBuf>,
 ) -> Router {
     roteador_com_leituras(
         pool,
@@ -343,6 +339,7 @@ pub fn roteador_com_camadas(
         segredo_rls,
         camadas_dir,
         raster::LIMITE_LEITURA_RASTER,
+        estatico,
     )
 }
 
@@ -357,6 +354,7 @@ pub fn roteador_com_leituras(
     segredo_rls: Vec<u8>,
     camadas_dir: Option<std::path::PathBuf>,
     limite_leituras: usize,
+    estatico: Option<std::path::PathBuf>,
 ) -> Router {
     let estado = EstadoWeb {
         pool,
@@ -367,6 +365,7 @@ pub fn roteador_com_leituras(
         configuracao_csp_mapa: ConfiguracaoCspMapa::do_ambiente(),
         camadas_dir,
         leitura_raster: std::sync::Arc::new(tokio::sync::Semaphore::new(limite_leituras)),
+        estatico: estatico.map(estatico::Estatico::novo),
     };
     let store = ArmazemSessao::new(estado.pool.clone());
     let sessao_segura = sessao_segura_da_origem(&estado.origem_publica);
@@ -379,7 +378,7 @@ pub fn roteador_com_leituras(
         // Sem always_save o tower-sessions 0.15 só grava sessão modificada; a leitura não renova a inatividade.
         .with_always_save(true);
 
-    Router::new()
+    let rotas = Router::new()
         .route("/saude", get(saude))
         .route("/entrar", get(entrar).post(entrar_post))
         .route("/painel", get(painel))
@@ -389,24 +388,6 @@ pub fn roteador_com_leituras(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}",
             get(fazenda::pagina),
         )
-        .route(
-            "/static/projeto/terceiros/maplibre/maplibre-gl.mjs",
-            get(fazenda::maplibre_js),
-        )
-        .route(
-            "/static/projeto/terceiros/maplibre/maplibre-gl-worker.mjs",
-            get(fazenda::maplibre_worker),
-        )
-        .route(
-            "/static/projeto/terceiros/maplibre/maplibre-gl.css",
-            get(fazenda::maplibre_css),
-        )
-        .route(
-            "/static/projeto/fundo-google.js",
-            get(fazenda::fundo_google_js),
-        )
-        .route("/static/ponte-mapa.js", get(fazenda::ponte_mapa_js))
-        .route("/static/ponte-mapa.wasm", get(fazenda::ponte_mapa_wasm))
         .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}/catalogo",
             get(catalogo::catalogo_da_fazenda),
@@ -431,7 +412,16 @@ pub fn roteador_com_leituras(
         .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}/coordenada",
             get(busca::buscar_coordenada),
-        )
+        );
+    // Build do SvelteKit (`PHATI_WEB_ESTATICO`) só como fallback: nenhuma rota da API é sobreposta.
+    let rotas = match estado.estatico.clone() {
+        Some(estatico) => rotas.fallback(move |request: Request<Body>| {
+            let estatico = estatico.clone();
+            async move { estatico.servir(request).await }
+        }),
+        None => rotas,
+    };
+    rotas
         .with_state(estado.clone())
         .layer(middleware::from_fn_with_state(estado.clone(), cabecalhos))
         .layer(middleware::from_fn_with_state(estado, proteger_mutacao))
@@ -450,28 +440,30 @@ pub async fn saude(State(estado): State<EstadoWeb>) -> impl IntoResponse {
 }
 
 async fn entrar(
-    Query(consulta): Query<ConsultaEntrada>,
-    axum::Extension(nonce): axum::Extension<String>,
+    State(estado): State<EstadoWeb>,
     session: Session,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let token = match get_or_create_token(&session).await {
         Ok(token) => token,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        format!(
-            "<style nonce=\"{nonce}\"></style><main><h1>Entrar</h1>{}<p id=\"erro-login\" role=\"alert\" aria-live=\"polite\"></p><form method=post action=/entrar><label for=\"cpf\">CPF</label><input id=\"cpf\" name=\"cpf\"><label for=\"senha\">Senha</label><input id=\"senha\" name=\"senha\" type=password><input type=hidden name=destino value=\"{}\"><input type=hidden name=csrf_token value=\"{token}\"><button>Entrar</button></form><script nonce=\"{nonce}\">document.querySelector('form').addEventListener('submit',async(event)=>{{event.preventDefault();const form=event.currentTarget;const mensagem=document.getElementById('erro-login');mensagem.textContent='';try{{const resposta=await fetch(form.action,{{method:'POST',body:new URLSearchParams(new FormData(form)),headers:{{'x-csrf-token':form.elements.csrf_token.value,Accept:'application/json'}}}});if(resposta.ok){{const resultado=await resposta.json();if(resultado.autenticado===true&&typeof resultado.destino==='string'){{window.location.assign(resultado.destino);return;}}mensagem.textContent='Não foi possível entrar. Tente novamente.';return;}}mensagem.textContent=resposta.status===401?'CPF ou senha inválidos.':resposta.status===503?'Serviço indisponível. Tente novamente.':'Não foi possível entrar. Tente novamente.';}}catch(_erro){{mensagem.textContent='Falha de conexão. Tente novamente.';}}}});</script></main>",
-            if consulta.aviso.as_deref() == Some("sessao_expirada") {
-                "<p>Sua sessão expirou.</p>"
-            } else {
-                ""
-            },
-            html_atributo(consulta.proximo.as_deref().unwrap_or("/painel"))
-        ),
-    )
-        .into_response()
+    // O login é a casca do SvelteKit (`web/src/routes/entrar`); o token CSRF vai por JSON, como o SvelteKit pede.
+    if pede_json(&headers) {
+        return (
+            StatusCode::OK,
+            axum::Json(contrato::TokenCsrf { csrf_token: token }),
+        )
+            .into_response();
+    }
+    match estado
+        .estatico
+        .as_ref()
+        .and_then(|estatico| estatico.html("/entrar/index.html"))
+    {
+        Some(resposta) => resposta,
+        None => (StatusCode::SERVICE_UNAVAILABLE, "indisponivel").into_response(),
+    }
 }
 
 async fn entrar_post(
@@ -514,10 +506,10 @@ async fn entrar_post(
             if pede_json(&headers) {
                 return (
                     StatusCode::OK,
-                    axum::Json(serde_json::json!({
-                        "autenticado": true,
-                        "destino": destino,
-                    })),
+                    axum::Json(contrato::RespostaLogin {
+                        autenticado: true,
+                        destino,
+                    }),
                 )
                     .into_response();
             }
@@ -690,19 +682,6 @@ pub(crate) fn percent_encode(valor: &str) -> String {
         .collect()
 }
 
-fn html_atributo(valor: &str) -> String {
-    valor
-        .chars()
-        .flat_map(|caractere| match caractere {
-            '&' => "&amp;".chars().collect(),
-            '"' => "&quot;".chars().collect(),
-            '<' => "&lt;".chars().collect(),
-            '>' => "&gt;".chars().collect(),
-            _ => vec![caractere],
-        })
-        .collect()
-}
-
 fn resposta_login(uri: &axum::http::Uri) -> Response {
     let destino = uri
         .path_and_query()
@@ -818,16 +797,18 @@ async fn cabecalhos(
     let mut resposta = next.run(request).await;
     let rota_mapa = resposta.extensions().get::<PoliticaMapa>().is_some();
     let politica = cabecalhos_csp(rota_mapa, &nonce, &estado.configuracao_csp_mapa);
+    // Build estático leva a política do próprio HTML (hashes do kit); as rotas da API seguem com nonce.
+    let (csp, referenciador) = match resposta.extensions().get::<estatico::PoliticaEstatica>() {
+        Some(estatica) => (estatica.0.clone(), politica.politica_referenciador),
+        None => (politica.politica.clone(), politica.politica_referenciador),
+    };
     let cabecalhos = resposta.headers_mut();
     cabecalhos.insert(
         "content-security-policy",
-        HeaderValue::from_str(&politica.politica).expect("nonce ASCII"),
+        HeaderValue::from_str(&csp).expect("política CSP ASCII"),
     );
     cabecalhos.insert("x-frame-options", HeaderValue::from_static("DENY"));
-    cabecalhos.insert(
-        "referrer-policy",
-        HeaderValue::from_static(politica.politica_referenciador),
-    );
+    cabecalhos.insert("referrer-policy", HeaderValue::from_static(referenciador));
     cabecalhos.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
@@ -870,6 +851,7 @@ mod tests {
             leitura_raster: std::sync::Arc::new(tokio::sync::Semaphore::new(
                 raster::LIMITE_LEITURA_RASTER,
             )),
+            estatico: None,
         }
     }
 
@@ -905,7 +887,8 @@ mod tests {
         let marcado = csp_da_resposta(app.clone(), "/").await;
         assert!(marcado.contains("img-src 'self' data: blob: https://tile.googleapis.com"));
         assert!(marcado.contains("connect-src 'self' https://tile.googleapis.com"));
-        assert!(marcado.contains("'wasm-unsafe-eval'"));
+        assert!(marcado.contains("script-src 'self' 'nonce-"));
+        assert!(!marcado.contains("wasm-unsafe-eval"));
         assert!(!marcado.contains("'unsafe-eval'"));
 
         let sem_marcador = csp_da_resposta(app, "/x/mapa").await;

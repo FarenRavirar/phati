@@ -116,6 +116,11 @@ jobs:
       - name: Imagens de teste com cache de camadas
         if: ${{ needs.escopo.outputs.python != 'false' }}
         run: bash scripts/ci-cache-imagens.sh
+      # O `tipos` da raiz roda `npm --prefix web run tipos` (svelte-check), que precisa do web/ instalado e do .svelte-kit gerado.
+      - name: Dependências do front para tipos (web/)
+        if: ${{ matrix.parte == 2 && (needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false') }}
+        working-directory: web
+        run: npm ci --ignore-scripts && npx svelte-kit sync
       # Uma sessão só do Turborepo orquestra pytest, pyright, node e flock; cada tarefa sobe a própria base descartável.
       - name: Testes via Turborepo (parte ${{ matrix.parte }})
         # Este job não tem toolchain Rust: o tipos-rust.sh sai 0 sem o cargo (o job rust cobre o cargo check).
@@ -153,7 +158,7 @@ jobs:
   # Agregador do job `testes` (nome exigido pela proteção de branch): falha se o escopo falhou, se alguma parte falhou ou
   # foi cancelada, se a união das partes não é a coleta inteira, se a cobertura cai do piso ou se o par arquivo–teste falha.
   testes:
-    needs: [escopo, testes-parte, rust]
+    needs: [escopo, testes-parte, rust, web]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     permissions:
@@ -166,12 +171,14 @@ jobs:
           PARTES: ${{ needs.testes-parte.result }}
           RUST: ${{ needs.rust.result }}
           RUST_ESCOPO: ${{ needs.escopo.outputs.rust }}
+          WEB: ${{ needs.web.result }}
           PYTHON: ${{ needs.escopo.outputs.python }}
           NODE: ${{ needs.escopo.outputs.node }}
         run: |
           if [ "$ESCOPO" != "success" ]; then echo "escopo: $ESCOPO"; exit 1; fi
           # Rust segue o molde dos outros grupos: skipped é aceito quando o escopo não liga o job rust.
           if [ "$RUST_ESCOPO" != "false" ] && [ "$RUST" != "success" ]; then echo "rust: $RUST (fmt, clippy, cargo, cobertura ou piso)"; exit 1; fi
+          if [ "$NODE" != "false" ] && [ "$WEB" != "success" ]; then echo "web: $WEB (svelte-check, vitest ou build do front)"; exit 1; fi
           if [ "$PYTHON" = "false" ] && [ "$NODE" = "false" ]; then echo "testes: nenhuma parte necessária nesta PR"; exit 0; fi
           if [ "$PARTES" != "success" ]; then echo "testes-parte: $PARTES (uma parte falhou ou foi cancelada)"; exit 1; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -226,6 +233,36 @@ jobs:
         run: |
           node .githooks/verificar-par-teste.js "$BASE"
           node .githooks/verificar-migracao.js "$BASE"
+
+  # Front SvelteKit (web/, spec 020, T5.9.9): Node fixo, npm ci, svelte-check (tipos), vitest e build. O drift do contrato
+  # ts-rs não roda aqui: é o teste crates/web/tests/contrato_ts.rs, no job rust.
+  web:
+    needs: escopo
+    if: ${{ !cancelled() && needs.escopo.outputs.node != 'false' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      # Sem scripts de instalação (D072); o `svelte-kit sync` que o `prepare` faria é rodado à mão, para o svelte-check achar o .svelte-kit.
+      - name: Dependências do front (web/)
+        if: ${{ needs.escopo.outputs.node != 'false' }}
+        working-directory: web
+        run: npm ci --ignore-scripts && npx svelte-kit sync
+      - name: Tipos do front (svelte-check)
+        working-directory: web
+        run: npm run tipos
+      - name: Testes do front (vitest)
+        working-directory: web
+        run: npm run testes
+      - name: Build do front
+        working-directory: web
+        run: npm run build
 
   docker:
     needs: escopo
@@ -393,7 +430,7 @@ jobs:
   # Agregador do job `navegador`: falha se o escopo falhou, se alguma parte falhou ou foi cancelada, ou se a união das
   # partes não é a lista completa em algum modo de prova.
   navegador:
-    needs: [escopo, navegador-parte]
+    needs: [escopo, navegador-parte, navegador-rust]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     permissions:
@@ -404,8 +441,13 @@ jobs:
           ESCOPO: ${{ needs.escopo.result }}
           PARTES: ${{ needs.navegador-parte.result }}
           NAVEGADOR: ${{ needs.escopo.outputs.navegador }}
+          RUST_NAVEGADOR: ${{ needs.navegador-rust.result }}
+          RUST_ESCOPO: ${{ needs.escopo.outputs.rust }}
         run: |
           if [ "$ESCOPO" != "success" ]; then echo "escopo: $ESCOPO"; exit 1; fi
+          if [ "$RUST_ESCOPO" != "false" ] || [ "$NAVEGADOR" != "false" ]; then
+            if [ "$RUST_NAVEGADOR" != "success" ]; then echo "navegador-rust: $RUST_NAVEGADOR (testes Playwright da pilha Rust)"; exit 1; fi
+          fi
           if [ "$NAVEGADOR" = "false" ]; then echo "navegador: nada necessário nesta PR"; exit 0; fi
           if [ "$PARTES" != "success" ]; then echo "navegador-parte: $PARTES (uma parte falhou ou foi cancelada)"; exit 1; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -430,6 +472,42 @@ jobs:
             for i in 2 3 4; do cmp "completa-$modo-1.txt" "completa-$modo-$i.txt"; done
             node "$GITHUB_WORKSPACE/scripts/particao.js" "completa-$modo-1.txt" parte-"$modo"-*.txt
           done
+
+  # Testes de navegador da pilha Rust (spec 020, T5.9.9): o harness scripts/turbo/testes-navegador-rust.sh sobe a pilha Rust
+  # (compose de infra/rust) e roda os specs navegador/rust-*.spec.js com PHATI_ALVO_RUST=1. Roda no host, que tem o Docker do
+  # runner; a compilação do backend acontece na imagem trixie dentro do harness, não no job rust.
+  navegador-rust:
+    needs: escopo
+    if: ${{ !cancelled() && (needs.escopo.outputs.rust != 'false' || needs.escopo.outputs.navegador != 'false') }}
+    name: navegador-rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      TURBO_TELEMETRY_DISABLED: "1"
+      DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - run: npm ci --ignore-scripts
+      - run: ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Testes de navegador Rust (pilha Rust efêmera)
+        run: bash scripts/turbo/testes-navegador-rust.sh navegador/rust-*.spec.js
+      - name: Guardar evidência da falha do navegador Rust
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: resultado-navegador-rust
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
 
   # Ferramental Rust (spec 019, R6, T1.11): fmt, clippy, tipos, cadeia de suprimentos, testes, doctests e piso de cobertura
   # das linhas alteradas. Versões das ferramentas: ferramentas-rust.toml (scripts/turbo/ci-rust.test.js confere que batem);
@@ -485,12 +563,10 @@ jobs:
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest@0.9.152,cargo-llvm-cov@0.9.4,cargo-deny@0.22.3,cargo-audit@0.23.0
-      - name: SQLx CLI e wasm-bindgen CLI com versão fixa
+      - name: SQLx CLI com versão fixa
         run: |
           echo "cargo install --locked --version 0.9.1 sqlx-cli --no-default-features --features rustls,postgres"
           cargo install --locked --version 0.9.1 sqlx-cli --no-default-features --features rustls,postgres
-          echo "cargo install --locked --version 0.2.130 wasm-bindgen-cli"
-          cargo install --locked --version 0.2.130 wasm-bindgen-cli
       # diff-cover (do lock do servidor) para o piso de cobertura das linhas alteradas, o mesmo do job testes.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

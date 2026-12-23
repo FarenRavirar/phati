@@ -152,21 +152,53 @@ test('nginx da pilha Rust monta diretório conf.d (não arquivo: inode obsoleto 
   assert.ok(fs.existsSync(path.join(RUST, 'nginx', 'default.conf')), 'infra/rust/nginx/default.conf ausente');
 });
 
-test('Dockerfile da pilha Rust constrói os binários e a ponte wasm, roda como usuário não-root e executa o web', () => {
+test('Dockerfile da pilha Rust constrói os binários sem ponte wasm, roda como usuário não-root e executa o web', () => {
   assert.match(dockerfile, /FROM rust:1\.100-trixie@sha256:[0-9a-f]{64} AS construcao/, 'imagem de build sem digest fixo');
   assert.match(dockerfile, /FROM debian:trixie-slim@sha256:[0-9a-f]{64}/, 'imagem final sem digest fixo');
   // GDAL de sistema (T5.5.1): build com libgdal-dev e runtime com libgdal36; trixie traz 3.10.3, dentro de 3.8-3.13.
   assert.match(dockerfile, /apt-get install -y --no-install-recommends libgdal-dev/, 'build sem libgdal-dev');
   assert.match(dockerfile, /libgdal36/, 'runtime sem libgdal36');
   assert.match(dockerfile, /cargo build --locked --release -p banco -p web/);
-  assert.match(dockerfile, /cargo build --locked --release -p ponte_mapa --target wasm32-unknown-unknown/);
-  assert.match(dockerfile, /wasm-bindgen target\/wasm32-unknown-unknown\/release\/ponte_mapa\.wasm --target web/);
+  // T5.9.1: sem ponte wasm nem alvo wasm32 no Dockerfile; o front vem do build SvelteKit (estágio `web`).
+  assert.doesNotMatch(dockerfile, /wasm|ponte_mapa|\/srv\/ponte/, 'Dockerfile ainda tem ponte wasm (T5.9.1)');
   assert.match(dockerfile, /COPY --from=construcao \/workspace\/target\/release\/banco \/usr\/local\/bin\/banco/);
   assert.match(dockerfile, /COPY --from=construcao \/workspace\/target\/release\/web \/usr\/local\/bin\/web/);
-  assert.match(dockerfile, /COPY --from=construcao .*ponte_mapa\.js \/srv\/ponte\/ponte_mapa\.js/);
-  assert.match(dockerfile, /COPY --from=construcao .*ponte_mapa_bg\.wasm \/srv\/ponte\/ponte_mapa_bg\.wasm/);
+  assert.match(dockerfile, /COPY --from=web \/web\/build \/srv\/web/);
   assert.match(dockerfile, /^USER aplicacao$/m);
   assert.match(dockerfile, /^CMD \["web"\]$/m);
+  // Mesmo passo do job web do CI: npm ci com --ignore-scripts (sem scripts de instalação de terceiros).
+  assert.match(dockerfile, /^RUN npm ci --ignore-scripts \\$/m, 'Dockerfile do front sem --ignore-scripts');
+  assert.doesNotMatch(dockerfile, /RUN npm ci \\$/m, 'Dockerfile do front ainda roda npm ci com scripts');
+});
+
+// Harness do navegador Rust: o front é construído como no CI e o app serve o build. Sem isso, /entrar e o mapa dão 503.
+const PASSO_BUILD_HARNESS = /^\(cd "\$raiz\/web" && npm ci --ignore-scripts && npm run build\)$/m;
+const APP_APONTA_BUILD = /^ {6}PHATI_WEB_ESTATICO: \/workspace\/web\/build$/m;
+
+function harnessConstroiFrontAntesDoBackend(texto) {
+  const passo = texto.search(PASSO_BUILD_HARNESS);
+  const compila = texto.indexOf('compilar "$construcao"');
+  return passo !== -1 && compila !== -1 && passo < compila;
+}
+
+test('harness do navegador Rust constrói o front antes do backend e o app serve esse build', () => {
+  assert.ok(harnessConstroiFrontAntesDoBackend(runnerNavegador), 'harness sem npm ci --ignore-scripts + build de web/ antes de compilar');
+  assert.match(composeDev, APP_APONTA_BUILD, 'app do compose de desenvolvimento sem PHATI_WEB_ESTATICO');
+  // Sem a origem do satélite, a CSP do mapa não libera o tile e os testes de satélite do navegador falham.
+  assert.match(composeDev, /^ {6}PHATI_MAPA_GOOGLE_TILES_ORIGEM: https:\/\/tile\.googleapis\.com$/m, 'app sem a origem do satélite na CSP');
+  // Caso infeliz (o achado original): sem o passo de build, ou sem o apontamento, o verificador reprova.
+  assert.equal(harnessConstroiFrontAntesDoBackend(runnerNavegador.replace(PASSO_BUILD_HARNESS, '')), false);
+  assert.equal(APP_APONTA_BUILD.test(composeDev.replace(APP_APONTA_BUILD, '')), false);
+});
+
+// Satélite ligado no servidor: sem FUNDO_GOOGLE_ATIVO=1 a CSP do mapa fica em 'self' e o createSession é bloqueado (medido no navegador).
+const SATELITE_LIGADO = /^ {6}PHATI_MAPA_FUNDO_GOOGLE_ATIVO: "1"$/m;
+const SATELITE_COM_CHAVE = /^ {6}PHATI_MAPA_GOOGLE_CHAVE: \S+$/m;
+test('app do compose de desenvolvimento liga o satélite no servidor (CSP e chave)', () => {
+  assert.match(composeDev, SATELITE_LIGADO, 'app sem PHATI_MAPA_FUNDO_GOOGLE_ATIVO=1');
+  assert.match(composeDev, SATELITE_COM_CHAVE, 'app sem PHATI_MAPA_GOOGLE_CHAVE');
+  // Caso infeliz: sem a linha de ativo, o verificador reprova.
+  assert.equal(SATELITE_LIGADO.test(composeDev.replace(SATELITE_LIGADO, '')), false);
 });
 
 test('compose de desenvolvimento (harness) segue separado do de produção', () => {
@@ -337,4 +369,40 @@ test('camadas raster: app monta o volume privado só leitura e CAMADAS_DIR apont
     assert.doesNotMatch(texto, /camadas_raster:\/camadas(?!:ro)/, `${nome} não monta camadas com escrita`);
   }
   assert.doesNotMatch(compose, /^\s*ports:/m, 'o volume de camadas não abre porta');
+});
+
+// Front SvelteKit no Dockerfile (spec 020 T5.9.8): o Node fica só no estágio `web` (build); a imagem final não tem node nem npm.
+function estagioFinal(texto) {
+  const linhas = texto.split('\n');
+  const inicio = linhas.reduce((ultimo, linha, i) => (/^FROM /.test(linha) ? i : ultimo), -1);
+  return linhas.slice(inicio);
+}
+
+// Linhas úteis (sem comentário) do estágio final que trazem Node ou npm: instalação, imagem ou binário.
+function nodeNoEstagioFinal(texto) {
+  return estagioFinal(texto).filter((linha) => !linha.trimStart().startsWith('#') && /\b(node|nodejs|npm)\b|FROM node/i.test(linha));
+}
+
+test('Dockerfile: estágio web builda o SvelteKit com Node fixo por digest e copia o build para a imagem final (T5.9.8)', () => {
+  assert.match(dockerfile, /^FROM node:24-trixie-slim@sha256:[0-9a-f]{64} AS web$/m, 'estágio Node sem digest fixo');
+  assert.match(dockerfile, /^RUN npm ci --ignore-scripts \\$/m, 'estágio web sem npm ci --ignore-scripts');
+  assert.match(dockerfile, /^\s+&& npm run build$/m, 'estágio web sem npm run build');
+  assert.match(dockerfile, /^COPY --from=web \/web\/build \/srv\/web$/m, 'imagem final sem o build estático');
+  assert.match(dockerfile, /^ENV PHATI_WEB_ESTATICO=\/srv\/web$/m, 'imagem final sem PHATI_WEB_ESTATICO');
+});
+
+test('Dockerfile: imagem final é debian sem Node nem npm (feliz)', () => {
+  assert.match(estagioFinal(dockerfile)[0], /^FROM debian:trixie-slim@sha256:/);
+  assert.deepEqual(nodeNoEstagioFinal(dockerfile), []);
+});
+
+test('Dockerfile: reprova Node na imagem final (infeliz, mutações em memória)', () => {
+  const comApt = dockerfile.replace('curl libgdal36', 'curl libgdal36 nodejs npm');
+  assert.notEqual(comApt, dockerfile, 'mutação apt não aplicada');
+  assert.ok(nodeNoEstagioFinal(comApt).length > 0, 'apt com nodejs/npm passou');
+  const comImagem = dockerfile.replace(/^FROM debian:trixie-slim@sha256:[0-9a-f]{64}$/m, 'FROM node:24-trixie-slim');
+  assert.notEqual(comImagem, dockerfile, 'mutação de imagem não aplicada');
+  assert.ok(nodeNoEstagioFinal(comImagem).length > 0, 'imagem final node passou');
+  const comBinario = dockerfile.replace('USER aplicacao', 'COPY --from=web /usr/local/bin/node /usr/local/bin/node\nUSER aplicacao');
+  assert.ok(nodeNoEstagioFinal(comBinario).length > 0, 'copia de binário node passou');
 });

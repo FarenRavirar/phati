@@ -226,6 +226,7 @@ pub async fn app_raster(pool: &sqlx::PgPool, raiz: Option<&Path>) -> Router {
         false,
         segredo,
         raiz.map(Path::to_path_buf),
+        None,
     )
 }
 
@@ -282,6 +283,7 @@ pub async fn app_raster_com_leituras(
         segredo,
         raiz.map(Path::to_path_buf),
         limite,
+        None,
     )
 }
 

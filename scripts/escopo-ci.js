@@ -30,6 +30,8 @@ const REGRAS = [
   // Outros arquivos do servidor (compose, nginx, Dockerfile, css, json, html, pmtiles de referência) são lidos por pytest e por testes Node.
   [/^servidor\//, ['python', 'node', 'docker', 'navegador']],
   [/^(navegador\/|playwright\.config\.|package(-lock)?\.json$)/, ['node', 'navegador']],
+  // Front SvelteKit (web/): só as extensões de código e config; qualquer outro arquivo cai no fim e roda tudo.
+  [/^web\/(.*\.(svelte|ts|js|json)|(svelte|vite)\.config\.(js|ts|mjs|cjs|json))$/, ['node', 'navegador']],
   // O turbo.json define as tarefas de pytest (python), node/flock e navegador, e os inputs de cada uma.
   [/^turbo\.jsonc?$/, ['python', 'node', 'navegador']],
   // Scripts do Turborepo: o de pytest aciona python; o de navegador e o override do compose acionam navegador.

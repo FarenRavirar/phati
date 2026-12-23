@@ -82,7 +82,7 @@ const JOB_RUST = trechoDoJob(TEXTO, 'rust');
 function problemasPermissoesCI(texto) {
   const problemas = [];
   if (!/^permissions: \{\}$/m.test(texto)) problemas.push('workflow sem permissions: {}');
-  for (const job of ['escopo', 'testes-parte', 'testes', 'docker', 'navegador-parte', 'navegador', 'rust']) {
+  for (const job of ['escopo', 'testes-parte', 'testes', 'web', 'docker', 'navegador-parte', 'navegador', 'navegador-rust', 'rust']) {
     const trecho = trechoDoJob(texto, job);
     if (!trecho) {
       problemas.push(`job ${job} ausente`);
@@ -122,8 +122,9 @@ function lerTomlTexto(texto) {
 const lerToml = (arquivo) => lerTomlTexto(fs.readFileSync(arquivo, 'utf8'));
 const ignoradosDeToml = (toml) => toml?.advisories?.ignore ?? null;
 
-// Listas separadas: audit aceita a exceção do paste e a do chrono (RUSTSEC-2026-0543, só via gdal); deny aceita só o paste.
-const IGNORADOS_PERMITIDOS = { audit: ['RUSTSEC-2024-0436', 'RUSTSEC-2026-0543'], deny: ['RUSTSEC-2024-0436'] };
+// Listas separadas: audit aceita só a do chrono (RUSTSEC-2026-0543, só via gdal); deny não aceita nenhuma. A antiga
+// RUSTSEC-2024-0436 (paste) saiu com o SSR (T5.9.1): paste não está no Cargo.lock (rg 'name = "paste"' devolve 0).
+const IGNORADOS_PERMITIDOS = { audit: ['RUSTSEC-2026-0543'], deny: [] };
 
 test('políticas Rust permanecem fechadas e com os limites decididos', () => {
   const audit = lerToml(AUDIT);
@@ -140,9 +141,9 @@ test('políticas Rust permanecem fechadas e com os limites decididos', () => {
 });
 
 test('chave ignore comentada não conta como exceção ativa no TOML', () => {
-  const soComentada = lerTomlTexto('[advisories]\n# ignore = ["RUSTSEC-0000-0000"]\nignore = ["RUSTSEC-2024-0436"]\n');
+  const soComentada = lerTomlTexto('[advisories]\n# ignore = ["RUSTSEC-0000-0000"]\nignore = []\n');
   assert.deepEqual(ignoradosDeToml(soComentada), IGNORADOS_PERMITIDOS.deny);
-  const extraAtiva = lerTomlTexto('[advisories]\n# ignore = ["RUSTSEC-0000-0000"]\nignore = ["RUSTSEC-2024-0436", "RUSTSEC-0000-0000"]\n');
+  const extraAtiva = lerTomlTexto('[advisories]\n# ignore = ["RUSTSEC-0000-0000"]\nignore = ["RUSTSEC-0000-0000"]\n');
   assert.notDeepEqual(ignoradosDeToml(extraAtiva), IGNORADOS_PERMITIDOS.deny);
 });
 
@@ -150,7 +151,11 @@ function ampliarIgnoreAtivo(texto) {
   const linhas = texto.split('\n');
   const indice = linhas.findIndex((linha) => /^ignore\s*=\s*\[/.test(linha));
   assert.notEqual(indice, -1, 'linha ignore ativa ausente');
-  linhas[indice] = linhas[indice].replace(/\]\s*$/, ', "RUSTSEC-0000-0000"]');
+  // Lista vazia (`ignore = []`) recebe a entrada sem vírgula; lista com itens recebe a vírgula. TOML válido nos dois casos.
+  const linha = linhas[indice];
+  linhas[indice] = /\[\s*\]\s*$/.test(linha)
+    ? linha.replace(/\[\s*\]\s*$/, '["RUSTSEC-0000-0000"]')
+    : linha.replace(/\]\s*$/, ', "RUSTSEC-0000-0000"]');
   return linhas.join('\n');
 }
 
@@ -307,17 +312,18 @@ test('ci: a versão das ferramentas instaladas é a de ferramentas-rust.toml', (
   const sqlx = /^\s*cargo install --locked --version 0\.9\.1 sqlx-cli/m;
   const wasm = /^\s*cargo install --locked --version 0\.2\.130 wasm-bindgen-cli/m;
   assert.match(trecho, sqlx);
-  assert.match(trecho, wasm);
-  const echoOnly = trecho.replace(/^\s*(cargo install --locked --version (?:0\.9\.1 sqlx-cli|0\.2\.130 wasm-bindgen-cli).*)$/gm, '          echo "$1"');
+  // Sem wasm no CI (spec 020, T5.9.9): o front é SvelteKit, sem ponte wasm.
+  assert.doesNotMatch(trecho, /wasm-bindgen/);
+  const echoOnly = trecho.replace(/^\s*(cargo install --locked --version 0\.9\.1 sqlx-cli.*)$/gm, '          echo "$1"');
   assert.doesNotMatch(echoOnly, sqlx);
   assert.doesNotMatch(echoOnly, wasm);
 });
 
-test('ferramentas-rust.toml mantém sqlx-cli e wasm-bindgen-cli fixados', () => {
+test('ferramentas-rust.toml fixa sqlx-cli e não fixa wasm-bindgen-cli (sem ponte wasm)', () => {
   const texto = fs.readFileSync(FERRAMENTAS, 'utf8');
   const fixas = ferramentasFixas(texto);
   assert.equal(fixas['sqlx-cli'], '0.9.1');
-  assert.equal(fixas['wasm-bindgen-cli'], '0.2.130');
+  assert.equal(fixas['wasm-bindgen-cli'], undefined, 'wasm-bindgen-cli ainda fixado em ferramentas-rust.toml');
 });
 
 test('ci: o job rust roda só com o escopo rust (molde dos outros jobs) e o agregador aceita o skip', () => {
@@ -352,11 +358,11 @@ test('ci: a parte 2 roda tipos sem toolchain Rust no job testes-parte: PHATI_TIP
 
 test('ci: o agregador testes espera o job rust e reprova quando ele falha', () => {
   const agregador = trechoDoJob(TEXTO, 'testes');
-  assert.match(agregador, /needs: \[escopo, testes-parte, rust\]/);
+  assert.match(agregador, /needs: \[escopo, testes-parte, rust, web\]/);
   assert.match(agregador, /RUST: \$\{\{ needs\.rust\.result \}\}/);
   assert.match(agregador, /if \[ "\$RUST_ESCOPO" != "false" \] && \[ "\$RUST" != "success" \]; then[^\n]*exit 1; fi/);
-  const sem = agregador.replace('needs: [escopo, testes-parte, rust]', 'needs: [escopo, testes-parte]');
-  assert.equal(/needs: \[escopo, testes-parte, rust\]/.test(sem), false, 'a remoção de rust do needs deveria ser pega');
+  const sem = agregador.replace('needs: [escopo, testes-parte, rust, web]', 'needs: [escopo, testes-parte, web]');
+  assert.equal(/needs: \[escopo, testes-parte, rust, web\]/.test(sem), false, 'a remoção de rust do needs deveria ser pega');
 });
 
 test('ci: o passo do piso usa o LCOV do passo llvm-cov (PHATI_LCOV_RUST), sem refazer o llvm-cov', () => {

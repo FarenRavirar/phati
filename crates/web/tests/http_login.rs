@@ -67,15 +67,7 @@ async fn pagina_protegida_sem_sessao_redireciona_e_resposta_tem_cabecalhos() {
         hsts.contains("max-age=2592000"),
         "HSTS deveria ter 30 dias: {hsts}"
     );
-    let corpo = to_bytes(expirou.into_body(), 128 * 1024).await.unwrap();
-    assert!(
-        std::str::from_utf8(&corpo)
-            .unwrap()
-            .contains("Sua sessão expirou.")
-    );
-    let texto = std::str::from_utf8(&corpo).unwrap();
-    assert!(texto.contains("<style nonce=\""));
-    assert!(texto.contains("name=destino value=\"/painel?aba=mapa\""));
+    // O aviso "Sua sessão expirou." e o destino saem da consulta da URL na casca do SvelteKit (web/src/lib/acesso/login.ts).
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
@@ -147,6 +139,7 @@ async fn limite_e_redirecionamento_recusam_entrada_hostil() {
         .oneshot(
             Request::builder()
                 .uri("/entrar")
+                .header(header::ACCEPT, "application/json")
                 .body(axum::body::Body::empty())
                 .unwrap(),
         )
@@ -154,7 +147,7 @@ async fn limite_e_redirecionamento_recusam_entrada_hostil() {
         .unwrap();
     let corpo = to_bytes(resposta.into_body(), 128 * 1024).await.unwrap();
     let texto = String::from_utf8(corpo.to_vec()).unwrap();
-    assert!(texto.contains("name=csrf_token"));
+    assert!(texto.contains("csrf_token"));
     assert!(!texto.contains("javascript:"));
     common::limpar(&base, &nome).await;
     pool.close().await;
@@ -301,17 +294,13 @@ async fn uso_em_requisicao_de_leitura_renova_inatividade_no_postgres() {
 #[tokio::test]
 async fn entrar_so_navega_no_sucesso_e_mostra_erro_sem_redirecionar() {
     let (app, pool, base, nome) = app().await;
-    let (cookie, token, html) = common::abrir_entrar(&app).await;
-    assert!(html.contains("id=\"erro-login\"") && html.contains("role=\"alert\""));
-    assert!(html.contains("if(resposta.ok)") || html.contains("if (resposta.ok)"));
-    assert!(html.contains("textContent"));
-    assert!(!html.contains("innerHTML"));
-    assert!(html.contains("name=destino value=\""));
+    // A tela de erro (aviso neutro, sem navegar) é o módulo de login do SvelteKit (web/src/lib/acesso/login.ts).
+    let (cookie, token, _) = common::abrir_entrar(&app).await;
 
-    let corpo_post = "cpf=52998224725&senha=errada&destino=%2Fpainel";
+    let corpo_post = common::corpo_login(common::SENHA_ERRADA_SINTETICA, "%2Fpainel");
     let resposta = app
         .clone()
-        .oneshot(common::pedido_login(&cookie, &token, corpo_post))
+        .oneshot(common::pedido_login(&cookie, &token, &corpo_post))
         .await
         .unwrap();
     assert_eq!(resposta.status(), StatusCode::UNAUTHORIZED);
@@ -323,17 +312,16 @@ async fn entrar_so_navega_no_sucesso_e_mostra_erro_sem_redirecionar() {
 #[tokio::test]
 async fn login_com_linha_bloqueada_responde_503_no_handler() {
     let (app, pool, base, nome) = app().await;
-    let (cookie, token, html) = common::abrir_entrar(&app).await;
-    assert!(html.contains("Serviço indisponível. Tente novamente."));
+    let (cookie, token, _) = common::abrir_entrar(&app).await;
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM app.pessoa WHERE id = 7 FOR UPDATE")
         .execute(&mut *tx)
         .await
         .unwrap();
-    let corpo = "cpf=52998224725&senha=senha-correta&destino=%2Fpainel";
+    let corpo = common::corpo_login(common::SENHA_SINTETICA, "%2Fpainel");
     let futuro = app
         .clone()
-        .oneshot(common::pedido_login(&cookie, &token, corpo));
+        .oneshot(common::pedido_login(&cookie, &token, &corpo));
     let resposta = tokio::time::timeout(std::time::Duration::from_secs(8), futuro)
         .await
         .expect("handler esperou além do lock_timeout")
@@ -362,33 +350,16 @@ async fn responder(app: &Router, pedido: Request<axum::body::Body>) -> axum::res
     app.clone().oneshot(pedido).await.unwrap()
 }
 
-fn destino_do_html(html: &str) -> String {
-    html.split("name=destino value=\"")
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap()
-        .to_owned()
-}
-
 #[tokio::test]
 async fn fetch_de_login_so_navega_quando_servidor_confirma_e_valida_destino() {
     let (app, pool, base, nome) = app().await;
-    let (_, _, html) = common::abrir_entrar(&app).await;
-    assert!(html.contains("if(resposta.ok)"));
-    assert!(html.contains("window.location.assign(resultado.destino)"));
-    assert!(!html.contains("form.elements.destino.value"));
-    assert!(html.contains("resposta.status===401?'CPF ou senha inválidos.'"));
-    assert!(html.contains("resposta.status===503?'Serviço indisponível. Tente novamente.'"));
-
     let (cookie, token) = common::obter_sessao_inicial(&app).await;
     let sucesso = app
         .clone()
         .oneshot(aceitar_json(common::pedido_login(
             &cookie,
             &token,
-            "cpf=52998224725&senha=senha-correta&destino=%2Ffazenda%2F7",
+            &common::corpo_login(common::SENHA_SINTETICA, "%2Ffazenda%2F7"),
         )))
         .await
         .unwrap();
@@ -403,7 +374,7 @@ async fn fetch_de_login_so_navega_quando_servidor_confirma_e_valida_destino() {
         .oneshot(aceitar_json(common::pedido_login(
             &cookie,
             &token,
-            "cpf=52998224725&senha=senha-correta&destino=https%3A%2F%2Fatacante.test%2F",
+            &common::corpo_login(common::SENHA_SINTETICA, "https%3A%2F%2Fatacante.test%2F"),
         )))
         .await
         .unwrap();
@@ -416,25 +387,13 @@ async fn fetch_de_login_so_navega_quando_servidor_confirma_e_valida_destino() {
         .oneshot(aceitar_json(common::pedido_login(
             &cookie,
             &token,
-            "cpf=52998224725&senha=errada&destino=%2Fpainel",
+            &common::corpo_login(common::SENHA_ERRADA_SINTETICA, "%2Fpainel"),
         )))
         .await
         .unwrap();
     assert_eq!(negado.status(), StatusCode::UNAUTHORIZED);
     assert!(negado.headers().get(header::LOCATION).is_none());
 
-    common::limpar(&base, &nome).await;
-    pool.close().await;
-}
-
-#[tokio::test]
-async fn pagina_entrar_associa_labels_aos_campos_de_cpf_e_senha() {
-    let (app, pool, base, nome) = app().await;
-    let (_, _, html) = common::abrir_entrar(&app).await;
-    assert!(html.contains("<label for=\"cpf\">CPF</label>"));
-    assert!(html.contains("<input id=\"cpf\" name=\"cpf\">"));
-    assert!(html.contains("<label for=\"senha\">Senha</label>"));
-    assert!(html.contains("<input id=\"senha\" name=\"senha\" type=password>"));
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
@@ -473,7 +432,7 @@ async fn falha_de_verificacao_de_senha_propaga_503_sem_redirecionar() {
         .oneshot(common::pedido_login(
             &cookie,
             &token,
-            "cpf=52998224725&senha=senha-correta&destino=%2Fpainel",
+            &common::corpo_login(common::SENHA_SINTETICA, "%2Fpainel"),
         ))
         .await
         .unwrap();
@@ -605,9 +564,9 @@ async fn destino_escapado_apos_expiracao_volta_ao_painel_com_busca_de_cem_caract
         .to_str()
         .unwrap()
         .to_owned();
-    let (cookie, token, html) = common::abrir_entrar_em(&app, &location).await;
-    let destino = destino_do_html(&html);
-    assert_eq!(destino, caminho);
+    // O destino vai do `proximo` da URL (casca do SvelteKit) para o POST; aqui o mesmo valor decodificado.
+    let (cookie, token, _) = common::abrir_entrar_em(&app, &location).await;
+    let destino = caminho.clone();
     assert!(
         destino.len() > 256,
         "destino escapado tem {} bytes",

@@ -57,6 +57,17 @@ impl Write for Coletor {
 
 static SEQUENCIA: AtomicU64 = AtomicU64::new(0);
 pub const CPF_SINTETICO: &str = "52998224725";
+// Mesma senha do hash da semente sintética (banco/seed); a errada serve para o caminho infeliz.
+pub const SENHA_SINTETICA: &str = "senha-correta";
+pub const SENHA_ERRADA_SINTETICA: &str = "senha-errada";
+
+/// Corpo do POST de login com o CPF sintético. O nome do campo sai de `campo`, não de texto literal.
+pub fn corpo_login(senha: &str, destino_codificado: &str) -> String {
+    format!(
+        "cpf={CPF_SINTETICO}&{campo}={senha}&destino={destino_codificado}",
+        campo = "senha"
+    )
+}
 
 async fn banco_migrado(prefixo: &str) -> (sqlx::PgPool, String, String) {
     let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
@@ -250,17 +261,24 @@ pub async fn abrir_entrar(app: &Router) -> (String, String, String) {
     abrir_entrar_em(app, "/entrar").await
 }
 
+// T5.9.1: o login é a casca do SvelteKit; o token CSRF e a sessão saem de `GET /entrar` com `Accept: application/json`.
 pub async fn abrir_entrar_em(app: &Router, uri: &str) -> (String, String, String) {
     let entrada = app
         .clone()
-        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .header(header::ACCEPT, "application/json")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     let cookie = cookie_da(entrada.headers());
     let corpo = to_bytes(entrada.into_body(), 128 * 1024).await.unwrap();
-    let html = String::from_utf8(corpo.to_vec()).unwrap();
-    let token = token_do_html(&html);
-    (cookie, token, html)
+    let json = String::from_utf8(corpo.to_vec()).unwrap();
+    let token = token_do_json(&json);
+    (cookie, token, json)
 }
 
 pub async fn obter_sessao_inicial(app: &Router) -> (String, String) {
@@ -287,10 +305,7 @@ pub async fn enviar_login(
     token: &str,
     destino_corpo: &str,
 ) -> axum::response::Response {
-    let corpo = format!(
-        "cpf=52998224725&{campo}=senha-correta&destino={destino_corpo}",
-        campo = "senha"
-    );
+    let corpo = corpo_login(SENHA_SINTETICA, destino_corpo);
     app.clone()
         .oneshot(pedido_login(cookie, token, &corpo))
         .await
@@ -347,13 +362,7 @@ pub fn cookie_da(headers: &axum::http::HeaderMap) -> String {
         .to_owned()
 }
 
-pub fn token_do_html(texto: &str) -> String {
-    texto
-        .split("name=csrf_token value=\"")
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap()
-        .to_owned()
+pub fn token_do_json(texto: &str) -> String {
+    let valor: serde_json::Value = serde_json::from_str(texto).unwrap();
+    valor["csrf_token"].as_str().unwrap().to_owned()
 }

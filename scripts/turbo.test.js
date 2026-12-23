@@ -1091,6 +1091,30 @@ const BASE_PAR = {
   'servidor/projeto/static/projeto/mapa.test.js': '// base\n',
 };
 
+test('afetados: spec Rust alterado vai ao harness da pilha Rust, não ao runner Django (que recusa com rc 2)', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'navegador/rust-mapa.spec.js': '// novo\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^navegador rust: navegador\/rust-mapa\.spec\.js$/m);
+    assert.match(r.stdout, /^navegador: $/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: spec de navegador comum continua no runner Django (caso negativo do roteamento Rust)', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'navegador/tela.spec.js': '// alterado\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^navegador: navegador\/tela\.spec\.js$/m);
+    assert.match(r.stdout, /^navegador rust: $/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
 test('afetados: arquivo Python alterado escolhe o par pelo nome, com o caminho de dentro de servidor/', () => {
   const pasta = repoAfetados(BASE_PAR, { 'servidor/app/modulo.py': 'x = 2\n' });
   try {
@@ -1805,6 +1829,34 @@ test('afetados rust: crate alterado sem pacote no workspace recusa com rc 2', ()
   }
 });
 
+test('afetados rust: crate apagado com a raiz do Cargo alterada não recusa e roda os pacotes que sobram', () => {
+  const pasta = repoAfetados({ ...BASE_RUST, 'Cargo.lock': '# base\n', 'crates/removido/Cargo.toml': '[package]\n', 'crates/removido/src/lib.rs': 'pub fn r() {}\n' }, { 'Cargo.lock': '# mudou\n' });
+  fs.rmSync(path.join(pasta, 'crates', 'removido'), { recursive: true, force: true });
+  const ambiente = ambienteRust();
+  try {
+    const r = planoRust(pasta, ambiente);
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stderr, /sem pacote no workspace/);
+    assert.match(r.stdout, /^rust: .*app.*dominio/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust: crate fantasma (nunca existiu) com raiz do Cargo alterada continua recusado', () => {
+  const pasta = repoAfetados(BASE_RUST, { 'Cargo.lock': '# mudou\n', 'crates/fantasma/src/lib.rs': '#[cfg(test)]\nmod tests {}\n' });
+  const ambiente = ambienteRust();
+  try {
+    const r = executarRust(pasta, ambiente);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /crate alterado sem pacote no workspace: fantasma/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
 test('afetados rust: crate real junto com crate fantasma recusa antes de rodar qualquer crate', () => {
   const pasta = repoAfetados(BASE_RUST, {
     'crates/dominio/src/lib.rs': 'pub fn y() {}\n#[cfg(test)]\nmod tests {}\n',
@@ -2171,7 +2223,7 @@ test('runner Rust de navegador: sem alvo e alvo inválido recusam sem subir nada
   }
 });
 
-test('runner Rust de navegador: criação prepara banco/web/wasm, sobe a pilha, popula e limpa ao fim', () => {
+test('runner Rust de navegador: criação prepara banco/web, sobe a pilha, popula e limpa ao fim', () => {
   const ambiente = ambienteNavegadorRust();
   try {
     const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
@@ -2181,8 +2233,7 @@ test('runner Rust de navegador: criação prepara banco/web/wasm, sobe a pilha, 
     assert.equal(compilacao.length, 1, `compilação deve ser um docker run: ${linhas.join(' | ')}`);
     assert.ok(compilacao[0].includes('rust:1.100-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f'), compilacao[0]);
     assert.ok(compilacao[0].includes('cargo build --locked -p banco -p web'), compilacao[0]);
-    assert.ok(compilacao[0].includes('cargo build --locked -p ponte_mapa --target wasm32-unknown-unknown'), compilacao[0]);
-    assert.ok(compilacao[0].includes('wasm-bindgen target/wasm32-unknown-unknown/debug/ponte_mapa.wasm --target web'), compilacao[0]);
+    assert.ok(!/wasm|ponte_mapa/.test(compilacao[0]), `compilação sem passo wasm: ${compilacao[0]}`);
     assert.ok(compilacao[0].includes('apt-get install -y -qq --no-install-recommends libgdal-dev'), compilacao[0]);
     assert.ok(compilacao[0].includes('phati020-rust-target:/workspace/target'), 'alvo deve ser volume nomeado, não o target/ do host');
     assert.ok(!linhas.some((l) => l.startsWith('cargo ') || l.startsWith('wasm-bindgen ')), `não compila no host: ${linhas.join(' | ')}`);
@@ -2211,7 +2262,7 @@ test('runner Rust de navegador: falha de compilação na imagem trixie para ante
   }
 });
 
-test('runner Rust de navegador: reuso não sobe nem derruba a pilha, mas reconstrói app e wasm e reinicia app', () => {
+test('runner Rust de navegador: reuso não sobe nem derruba a pilha, mas reconstrói app e reinicia app', () => {
   const ambiente = ambienteNavegadorRust({ reusa: true });
   try {
     const r = executarNavegadorRust(['navegador/rust-mapa-ui.spec.js'], ambiente);
@@ -2275,4 +2326,104 @@ test('runner Django recusa spec Rust antes de qualquer Docker', () => {
   const r = spawnSync('bash', [SCRIPT_NOVEGADOR, 'navegador/rust-mapa.spec.js'], { cwd: RAIZ, encoding: 'utf8', env: resto, timeout: 30000 });
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /spec Rust exige o job local infra\/rust/);
+});
+
+// ---- Front SvelteKit (web/, T5.9.12): svelte-check e vitest do par alterado; sem par recusa (rc 2). ----
+
+const BASE_WEB = {
+  'web/src/lib/Mapa.svelte': '<p>base</p>\n',
+  'web/src/lib/Mapa.test.ts': 'export {};\n',
+  'web/package.json': '{}\n',
+  'web/tests/configuracao.test.ts': 'export {};\n',
+};
+
+test('afetados web: componente .svelte com par alterado roda svelte-check e o vitest do par', () => {
+  const pasta = repoAfetados(BASE_WEB, { 'web/src/lib/Mapa.svelte': '<p>mudou</p>\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^web: web\/src\/lib\/Mapa\.test\.ts$/m);
+    assert.match(r.stdout, /^svelte-check: sim$/m);
+    assert.match(r.stdout, /^node: $/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados web: .svelte sem teste irmão é recusado com rc 2 (nunca passa com zero testes)', () => {
+  const pasta = repoAfetados({ 'web/src/lib/Sem.svelte': '<p>base</p>\n' }, { 'web/src/lib/Sem.svelte': '<p>mudou</p>\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: web\/src\/lib\/Sem\.svelte/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados web: arquivo de front sem classificação segura (imagem) é recusado com rc 2', () => {
+  const pasta = repoAfetados(BASE_WEB, { 'web/static/logo.png': 'binario\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: web\/static\/logo\.png/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados web: package.json do web/ roda a suíte do web/ e o svelte-check', () => {
+  const pasta = repoAfetados(BASE_WEB, { 'web/package.json': '{"x":1}\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^web: $/m);
+    assert.match(r.stdout, /^web suíte: sim$/m);
+    assert.match(r.stdout, /^svelte-check: sim$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados web: spec do Playwright em web/tests ainda é recusado (runner vem com T5.9.14)', () => {
+  const pasta = repoAfetados(BASE_WEB, { 'web/tests/configuracao.spec.ts': 'export {};\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /sem par ou mapa para: web\/tests\/configuracao\.spec\.ts/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+// app.html (casca do build, com a CSP que o kit grava) aciona o svelte-check e o teste de CSP do build; .gitignore do web/ não exige teste.
+test('afetados web: app.html alterado roda svelte-check e o teste de CSP do build', () => {
+  const pasta = repoAfetados({ ...BASE_WEB, 'web/tests/csp.test.ts': 'export {};\n', 'web/src/app.html': '<html></html>\n' }, { 'web/src/app.html': '<html>mudou</html>\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^web: web\/tests\/csp\.test\.ts$/m);
+    assert.match(r.stdout, /^svelte-check: sim$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados web: .gitignore do web/ não exige teste (rc 0, sem recusa)', () => {
+  const pasta = repoAfetados(BASE_WEB, { 'web/.gitignore': 'node_modules\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stderr, /sem par ou mapa para/);
+    assert.match(r.stdout, /nada de código a testar/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+// web/ (SvelteKit) não é workspace: o `tipos` da raiz chama o svelte-check do web/ por --prefix (T5.9.11).
+test('npm run tipos da raiz inclui o svelte-check do web/', () => {
+  assert.match(pacote.scripts.tipos, /npm --prefix web run tipos/, 'tipos da raiz sem o web/');
+  const webPacote = lerJson(path.join('web', 'package.json'));
+  assert.match(webPacote.scripts.tipos, /svelte-check/, 'tipos do web/ sem svelte-check');
 });

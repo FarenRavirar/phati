@@ -777,8 +777,8 @@ async fn contar_nao_sinteticos(
     cpf_busca: &str,
 ) -> Result<i64, ErroBanco> {
     let total: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM app.empresa WHERE (id = 1 AND nome = 'Empresa Sintetica') IS NOT TRUE)
-              + (SELECT count(*) FROM app.fazenda WHERE (empresa_id = 1 AND nome IN ('Fazenda Sintetica Um', 'Fazenda Sintetica Dois')) IS NOT TRUE)
+        "SELECT (SELECT count(*) FROM app.empresa WHERE ((id = 1 AND nome = 'Empresa Sintetica') OR (id = 2 AND nome = 'Empresa Sintetica Dois')) IS NOT TRUE)
+              + (SELECT count(*) FROM app.fazenda WHERE ((empresa_id = 1 AND nome IN ('Fazenda Sintetica Um', 'Fazenda Sintetica Dois')) OR (empresa_id = 2 AND nome = 'Fazenda Sintetica Um')) IS NOT TRUE)
               + (SELECT count(*) FROM app.pessoa WHERE (id = 1 AND cpf_busca = $1) IS NOT TRUE)",
     )
     .bind(cpf_busca)

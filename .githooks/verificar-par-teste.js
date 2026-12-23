@@ -51,6 +51,10 @@ function parEsperado(caminho) {
   // Só `terceiros/maplibre/`: biblioteca nova em outra pasta precisa do próprio par ou do próprio teste de hash.
   if (/^servidor\/projeto\/static\/projeto\/terceiros\/(maplibre|pmtiles)\//.test(c)) return null;
   if (PASTAS_TERCEIROS_PSTACK.some((pasta) => c.startsWith(pasta))) return null;
+  // Front SvelteKit (web/, T5.9.13): componente `.svelte` tem o par `<nome>.test.ts` ao lado (vitest); `.ts` cai na regra de JS abaixo.
+  // Spec do Playwright em web/tests/ é o próprio teste.
+  if (/^web\/.+\.svelte$/.test(c)) return c.replace(/\.svelte$/, '.test.ts');
+  if (/^web\/tests\/.+\.spec\.ts$/.test(c)) return null;
   if (EXTENSOES_JS.test(nome) && !/\.test\.[^.]+$/.test(nome) && !nome.endsWith('.d.ts')) {
     return c.replace(EXTENSOES_JS, (ext) => `.test${ext}`);
   }

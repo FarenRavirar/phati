@@ -30,6 +30,9 @@ export PHATI_BANCO_DONO_SENHA="$(openssl rand -hex 16)"
 export PHATI_BANCO_APP_SENHA="$(openssl rand -hex 16)"
 export PHATI_BANCO_REPLICADOR_SENHA="$(openssl rand -hex 16)"
 export PHATI_BANCO_PGB_SENHA="$(openssl rand -hex 16)"
+# Front SvelteKit como o job web do CI (ci.yml): npm ci --ignore-scripts e npm run build em web/. O app serve esse build
+# por PHATI_WEB_ESTATICO (infra/rust/compose.dev.yaml); sem ele /entrar e o mapa respondem 503 e o navegador quebra.
+(cd "$raiz/web" && npm ci --ignore-scripts && npm run build)
 compose=(docker compose -p phati020-rust -f "$raiz/infra/rust/compose.dev.yaml")
 manter_pilha="${PHATI_RUST_MANTER_PILHA:-0}"
 subiu_pilha=0
@@ -59,10 +62,10 @@ limpar() {
   fi
 }
 trap limpar EXIT INT TERM
-# Compila backend e a ponte wasm na imagem trixie. wasm-bindgen 0.2.130 é o de infra/rust/Dockerfile.
+# Compila só o backend na imagem trixie (sem ponte wasm: o front é SvelteKit, spec 020, T5.9.9).
 # libgdal-dev e pkg-config antes do cargo: o crate gdal (gdal-sys) exige os headers, como no Dockerfile.
 # shortcut: instala a cada compilação (lento, sem cache de apt), mesma troca de infra/rust/compose.dev.yaml.
-construcao='apt-get update -qq && apt-get install -y -qq --no-install-recommends libgdal-dev pkg-config >/dev/null && cargo build --locked -p banco -p web && rustup target add wasm32-unknown-unknown >/dev/null && (command -v wasm-bindgen >/dev/null || cargo install --locked --version 0.2.130 wasm-bindgen-cli >/dev/null) && cargo build --locked -p ponte_mapa --target wasm32-unknown-unknown && wasm-bindgen target/wasm32-unknown-unknown/debug/ponte_mapa.wasm --target web --out-dir target/wasm32-unknown-unknown/debug'
+construcao='apt-get update -qq && apt-get install -y -qq --no-install-recommends libgdal-dev pkg-config >/dev/null && cargo build --locked -p banco -p web'
 reusar_pilha=0
 if curl --fail --silent --show-error http://localhost:30001/saude >/dev/null \
   && docker inspect -f '{{.State.Running}}' phati020-rust-app-1 2>/dev/null | grep -qx true; then
@@ -120,4 +123,6 @@ if [[ "$reusar_pilha" -eq 0 ]]; then
 fi
 export PHATI_URL_NAVEGADOR=http://localhost:30001
 export PHATI_ALVO_RUST=1
+# Senha da conta sintética da semente (a mesma de SENHA_SINTETICA em crates/web/tests/common): os specs leem daqui, não de literal.
+export PHATI_SENHA_SINTETICA=senha-correta
 npx playwright test "$@"

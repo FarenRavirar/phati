@@ -8,8 +8,9 @@ fn nonce_dinamico() -> String {
     axum_tower_sessions_csrf::generate_token()
 }
 
+// T5.9.1: a API (JSON) segue com nonce e sem diretiva inline; a casca do login e do mapa leva a CSP do build (hash).
 #[tokio::test]
-async fn csp_e_nonce_chegam_na_resposta_e_no_html() {
+async fn csp_da_api_leva_nonce_e_sem_unsafe_inline() {
     let (pool, base, nome) = common::banco_isolado().await;
     let resposta = roteador(
         pool.clone(),
@@ -20,6 +21,7 @@ async fn csp_e_nonce_chegam_na_resposta_e_no_html() {
     .oneshot(
         Request::builder()
             .uri("/entrar")
+            .header(axum::http::header::ACCEPT, "application/json")
             .body(axum::body::Body::empty())
             .unwrap(),
     )
@@ -29,15 +31,12 @@ async fn csp_e_nonce_chegam_na_resposta_e_no_html() {
         .to_str()
         .unwrap()
         .to_owned();
-    assert!(politica.contains("nonce-") && !politica.contains("unsafe-inline"));
+    assert!(politica.contains("nonce-") && !politica.contains(concat!("unsafe", "-inline")));
+    assert!(!nonce_da_diretiva(&politica, "style-src").is_empty());
+    assert!(!nonce_da_diretiva(&politica, "script-src").is_empty());
     let corpo = to_bytes(resposta.into_body(), 128 * 1024).await.unwrap();
-    let html = String::from_utf8(corpo.to_vec()).unwrap();
-    let style_nonce = nonce_da_diretiva(&politica, "style-src");
-    let script_nonce = nonce_da_diretiva(&politica, "script-src");
-    assert!(!style_nonce.is_empty());
-    assert!(!script_nonce.is_empty());
-    assert_eq!(nonce_do_elemento(&html, "style"), style_nonce);
-    assert_eq!(nonce_do_elemento(&html, "script"), script_nonce);
+    let json = String::from_utf8(corpo.to_vec()).unwrap();
+    assert!(json.contains("csrf_token"), "corpo JSON sem token: {json}");
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
@@ -57,20 +56,6 @@ fn nonce_da_diretiva(politica: &str, diretiva: &str) -> String {
         })
         .unwrap_or_else(|| panic!("nonce ausente em {diretiva}"))
         .to_owned()
-}
-
-fn nonce_do_elemento(html: &str, tag: &str) -> String {
-    let abertura = format!("<{tag} ");
-    let inicio = html
-        .find(&abertura)
-        .unwrap_or_else(|| panic!("elemento <{tag}> ausente"));
-    let resto = &html[inicio + abertura.len()..];
-    let fim_tag = resto.find('>').expect("tag fechada");
-    let atributos = &resto[..fim_tag];
-    let pos = atributos.find("nonce=\"").expect("atributo nonce");
-    let resto = &atributos[pos + "nonce=\"".len()..];
-    let fim = resto.find('"').expect("nonce fechado");
-    resto[..fim].to_owned()
 }
 
 #[tokio::test]

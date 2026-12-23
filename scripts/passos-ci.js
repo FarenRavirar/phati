@@ -1,5 +1,5 @@
 'use strict';
-// Leitura comum dos passos do workflow do CI: usada pelos testes do job rust e da varredura de segurança.
+// Leitura comum dos passos do workflow do CI: usada pelos testes do job rust, do job web e da varredura de segurança.
 
 // Bloco de um passo do workflow: da linha `- name: <nome>` até o próximo item no mesmo recuo ou menos.
 function blocoDoPasso(texto, nome) {
@@ -61,6 +61,43 @@ function passoDesabilitado(passo) {
   return valor !== null && condicaoEhFalsa(valor);
 }
 
+// Passos do front SvelteKit (spec 020, T5.9.9): cada um tem de existir, rodar o comando e não estar desabilitado por `if`.
+const PASSOS_WEB = [
+  { nome: 'Dependências do front (web/)', comando: 'npm ci --ignore-scripts && npx svelte-kit sync' },
+  { nome: 'Tipos do front (svelte-check)', comando: 'npm run tipos' },
+  { nome: 'Testes do front (vitest)', comando: 'npm run testes' },
+  { nome: 'Build do front', comando: 'npm run build' },
+  { nome: 'Testes de navegador Rust (pilha Rust efêmera)', comando: 'bash scripts/turbo/testes-navegador-rust.sh navegador/rust-*.spec.js' },
+];
+
+function escaparRegex(texto) {
+  return texto.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function problemasPassosWeb(ci) {
+  const problemas = [];
+  for (const { nome, comando } of PASSOS_WEB) {
+    const bloco = blocoDoPasso(ci, nome);
+    if (!bloco) {
+      problemas.push(`passo ausente: ${nome}`);
+      continue;
+    }
+    if (!new RegExp(String.raw`^\s*run:.*${escaparRegex(comando)}\s*$`, 'm').test(bloco)) problemas.push(`passo sem run: ${nome}`);
+    if (passoDesabilitado(bloco)) problemas.push(`passo desabilitado por if: ${nome}`);
+  }
+  return problemas;
+}
+
+// Resíduo do wasm (ponte mapa, wasm-bindgen, alvo wasm32) no CI: o front é SvelteKit, sem ponte wasm (spec 020, T5.9).
+const RESIDUO_WASM = /wasm-bindgen|wasm32|ponte_mapa/;
+
+function problemasSemWasm(ci) {
+  return ci
+    .split(/\r?\n/)
+    .filter((linha) => RESIDUO_WASM.test(linha))
+    .map((linha) => `resíduo wasm: ${linha.trim()}`);
+}
+
 function problemasPassosSeguranca(ci) {
   const problemas = [];
   const passos = [
@@ -101,5 +138,7 @@ module.exports = {
   condicaoEhFalsa,
   passoDesabilitado,
   problemasPassosSeguranca,
+  problemasPassosWeb,
+  problemasSemWasm,
   mutarPassosSeguranca,
 };
