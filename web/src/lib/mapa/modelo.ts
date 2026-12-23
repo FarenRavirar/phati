@@ -1,0 +1,287 @@
+// Modelo do mapa da fazenda (T5.9.7): forma dos dados do servidor, ordem das camadas, definições de desenho e ficha.
+// Sem DOM e sem MapLibre aqui: o que é regra vive em funções puras, testadas em modelo.test.ts.
+
+export type Estilo = { cor: string; preenchimento: string; contorno: string; transparencia: number };
+export type TipoCamada = 'ponto' | 'linha' | 'poligono' | 'desconhecido';
+export type CamadaCatalogo = { id: number; nome: string; ordem: number; tipo: TipoCamada; estilo: Estilo };
+export type FundoGoogle = { ativo: boolean; chave: string; origem: string };
+export type Catalogo = {
+	fazenda: { id: number; empresa_id: number; nome: string; area: string | null; municipio: string | null };
+	camadas: CamadaCatalogo[];
+	fundo_google?: FundoGoogle;
+};
+
+export type Geometria = { type: string; coordinates?: unknown; geometries?: Geometria[] };
+export type PropriedadesFeicao = {
+	camada: string;
+	camada_id: number;
+	feicao_id: number;
+	atributo: string;
+	valor: string | null;
+	unidade: string | null;
+	fonte: string | null;
+	data: string | null;
+	situacao: string | null;
+	ressalva: string | null;
+	origem: string | null;
+	metodo: string | null;
+	grupo?: string;
+};
+export type Feicao = { type: 'Feature'; id?: number | string; geometry: Geometria; properties: PropriedadesFeicao };
+export type Alerta = { id: number; tipo: string; estado: string; motivo: string; visibilidade: string; geometria: Geometria };
+export type DadosCamadas = { type: 'FeatureCollection'; features: Feicao[]; alertas: Alerta[] };
+
+export type DefinicaoCamada = {
+	id: string;
+	type: 'fill' | 'line' | 'circle';
+	source: string;
+	layout: { visibility: 'none' };
+	paint: Record<string, unknown>;
+	filter?: unknown[];
+};
+
+const TIPOS_CAMADA: readonly TipoCamada[] = ['ponto', 'linha', 'poligono', 'desconhecido'];
+
+function objeto(valor: unknown): valor is Record<string, unknown> {
+	return typeof valor === 'object' && valor !== null && !Array.isArray(valor);
+}
+
+// Dado externo é unknown até passar aqui: forma errada vira exceção, e a tela mostra o erro em vez de desenhar lixo.
+export function lerCatalogo(valor: unknown): Catalogo {
+	const fazenda = objeto(valor) ? valor.fazenda : undefined;
+	if (
+		!objeto(valor) ||
+		!objeto(fazenda) ||
+		typeof fazenda.id !== 'number' ||
+		typeof fazenda.empresa_id !== 'number' ||
+		typeof fazenda.nome !== 'string' ||
+		!Array.isArray(valor.camadas)
+	) {
+		throw new Error('catálogo fora da forma');
+	}
+	const camadas = valor.camadas.map((camada): CamadaCatalogo => {
+		if (!objeto(camada) || typeof camada.id !== 'number' || typeof camada.nome !== 'string' || typeof camada.ordem !== 'number') {
+			throw new Error('camada do catálogo fora da forma');
+		}
+		const tipo = TIPOS_CAMADA.find((candidato) => candidato === camada.tipo) ?? 'desconhecido';
+		if (!objeto(camada.estilo) || typeof camada.estilo.cor !== 'string' || typeof camada.estilo.transparencia !== 'number') {
+			throw new Error('estilo da camada fora da forma');
+		}
+		return { id: camada.id, nome: camada.nome, ordem: camada.ordem, tipo, estilo: camada.estilo as unknown as Estilo };
+	});
+	const fundo = objeto(valor.fundo_google) ? valor.fundo_google : null;
+	const fundoGoogle: FundoGoogle | undefined = fundo
+		? {
+				ativo: fundo.ativo === true,
+				chave: typeof fundo.chave === 'string' ? fundo.chave : '',
+				origem: typeof fundo.origem === 'string' ? fundo.origem : ''
+			}
+		: undefined;
+	return {
+		fazenda: {
+			id: fazenda.id,
+			empresa_id: fazenda.empresa_id,
+			nome: fazenda.nome,
+			area: typeof fazenda.area === 'string' ? fazenda.area : null,
+			municipio: typeof fazenda.municipio === 'string' ? fazenda.municipio : null
+		},
+		camadas,
+		fundo_google: fundoGoogle,
+	};
+}
+
+// Cada feição e cada alerta são checados item a item: um item fora da forma derruba a leitura inteira, sem desenho parcial.
+export function lerDados(valor: unknown): DadosCamadas {
+	if (!objeto(valor) || valor.type !== 'FeatureCollection' || !Array.isArray(valor.features)) {
+		throw new Error('camadas fora da forma');
+	}
+	const features = valor.features.map((feicao): Feicao => {
+		if (!objeto(feicao) || feicao.type !== 'Feature' || !objeto(feicao.properties) || !geometriaValida(feicao.geometry)) {
+			throw new Error('feição fora da forma');
+		}
+		return feicao as unknown as Feicao;
+	});
+	const brutos = Array.isArray(valor.alertas) ? valor.alertas : [];
+	const alertas = brutos.map((alerta): Alerta => {
+		if (
+			!objeto(alerta) ||
+			typeof alerta.id !== 'number' ||
+			typeof alerta.tipo !== 'string' ||
+			typeof alerta.estado !== 'string' ||
+			typeof alerta.motivo !== 'string' ||
+			typeof alerta.visibilidade !== 'string' ||
+			!geometriaValida(alerta.geometria)
+		) {
+			throw new Error('alerta fora da forma');
+		}
+		return alerta as unknown as Alerta;
+	});
+	return { type: 'FeatureCollection', features, alertas };
+}
+
+// GeometryCollection (RFC 7946) traz `geometries`, não `coordinates`; as filhas passam pela mesma regra.
+function geometriaValida(valor: unknown): valor is Geometria {
+	if (!objeto(valor) || typeof valor.type !== 'string') return false;
+	if (valor.type === 'GeometryCollection') return Array.isArray(valor.geometries) && valor.geometries.every(geometriaValida);
+	return 'coordinates' in valor;
+}
+
+// Coordenadas de uma geometria, inclusive as das partes de uma GeometryCollection.
+function coordenadasDaGeometria(geometria: Geometria | undefined): unknown[] {
+	if (!geometria) return [];
+	if (geometria.type === 'GeometryCollection') return (geometria.geometries ?? []).flatMap((parte) => coordenadasDaGeometria(parte));
+	return [geometria.coordinates];
+}
+
+export const SEM_INFORMACAO = 'Sem informação';
+
+// Ausente ("não informado") não vira zero nem vazio: vira o texto de ausência.
+export function semInformacao(valor: unknown): string {
+	return valor === null || valor === undefined || valor === '' ? SEM_INFORMACAO : String(valor);
+}
+
+export function camadasOrdenadas(camadas: CamadaCatalogo[]): CamadaCatalogo[] {
+	return [...camadas].sort((a, b) => a.ordem - b.ordem || a.id - b.id);
+}
+
+// Renumera de 1 em diante, na ordem dada: a ordem canônica do mapa, da ficha e da legenda sai daqui.
+export function renumerar(camadas: CamadaCatalogo[]): CamadaCatalogo[] {
+	return camadas.map((camada, indice) => ({ ...camada, ordem: indice + 1 }));
+}
+
+// Sobe (-1) ou desce (+1) uma camada. Fora da borda, a ordem não muda.
+export function moverCamada(camadas: CamadaCatalogo[], id: number, deslocamento: -1 | 1): CamadaCatalogo[] {
+	const ordenadas = camadasOrdenadas(camadas);
+	const indice = ordenadas.findIndex((camada) => camada.id === id);
+	const destino = indice + deslocamento;
+	if (indice < 0 || destino < 0 || destino >= ordenadas.length) return renumerar(ordenadas);
+	const [atual] = ordenadas.splice(indice, 1);
+	ordenadas.splice(destino, 0, atual);
+	return renumerar(ordenadas);
+}
+
+export function filtroGeometria(tipos: string[]): unknown[] {
+	return ['in', ['geometry-type'], ['literal', tipos]];
+}
+
+export function definicoesDeCamada(camada: CamadaCatalogo): DefinicaoCamada[] {
+	const id = `camada-${camada.id}`;
+	const source = `origem-${camada.id}`;
+	const e = camada.estilo;
+	const base = { source, layout: { visibility: 'none' as const } };
+	const preenchimento = { 'fill-color': e.preenchimento, 'fill-outline-color': e.contorno, 'fill-opacity': e.transparencia };
+	const linha = { 'line-color': e.contorno, 'line-opacity': e.transparencia, 'line-width': 2 };
+	const ponto = { 'circle-color': e.preenchimento, 'circle-opacity': e.transparencia, 'circle-radius': 5 };
+	if (camada.tipo === 'linha') return [{ ...base, id, type: 'line', paint: linha }];
+	if (camada.tipo === 'ponto') return [{ ...base, id, type: 'circle', paint: ponto }];
+	if (camada.tipo === 'poligono') return [{ ...base, id, type: 'fill', paint: preenchimento }];
+	// Tipo desconhecido ou misto: três definições, cada uma com o filtro da geometria que desenha.
+	return [
+		{ ...base, id: `${id}-poligono`, type: 'fill', filter: filtroGeometria(['Polygon', 'MultiPolygon']), paint: preenchimento },
+		{ ...base, id: `${id}-linha`, type: 'line', filter: filtroGeometria(['LineString', 'MultiLineString']), paint: linha },
+		{ ...base, id: `${id}-ponto`, type: 'circle', filter: filtroGeometria(['Point', 'MultiPoint']), paint: ponto },
+	];
+}
+
+export function idsDaCamada(camada: CamadaCatalogo): string[] {
+	return definicoesDeCamada(camada).map((definicao) => definicao.id);
+}
+
+// Ordem de desenho: a primeira camada da lista fica por cima, então o desenho vai da última para a primeira.
+export function definicoesDeDesenho(camadas: CamadaCatalogo[]): DefinicaoCamada[] {
+	return camadasOrdenadas(camadas).reverse().flatMap((camada) => definicoesDeCamada(camada));
+}
+
+export function chaveDaFeicao(feicao: Feicao): string {
+	const propriedades = feicao.properties ?? ({} as Partial<PropriedadesFeicao>);
+	return [feicao.id ?? '', propriedades.camada_id ?? '', propriedades.feicao_id ?? '', propriedades.atributo ?? ''].join('\u001f');
+}
+
+export function paresDeCoordenadas(valor: unknown, saida: [number, number][] = []): [number, number][] {
+	if (!Array.isArray(valor)) return saida;
+	if (valor.length >= 2 && valor.every((item) => typeof item === 'number')) {
+		saida.push([valor[0] as number, valor[1] as number]);
+		return saida;
+	}
+	for (const item of valor) paresDeCoordenadas(item, saida);
+	return saida;
+}
+
+// Caixa envolvente das feições, em [oeste, sul], [leste, norte]. Sem coordenada finita, não há caixa.
+export function envelope(feicoes: Feicao[]): [[number, number], [number, number]] | null {
+	let oeste = Infinity;
+	let sul = Infinity;
+	let leste = -Infinity;
+	let norte = -Infinity;
+	for (const feicao of feicoes) {
+		for (const [longitude, latitude] of coordenadasDaGeometria(feicao.geometry).flatMap((coordenadas) => paresDeCoordenadas(coordenadas))) {
+			if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) continue;
+			oeste = Math.min(oeste, longitude);
+			leste = Math.max(leste, longitude);
+			sul = Math.min(sul, latitude);
+			norte = Math.max(norte, latitude);
+		}
+	}
+	return Number.isFinite(oeste) ? [[oeste, sul], [leste, norte]] : null;
+}
+
+// Remove duplicatas (mesma feição vinda de mais de uma definição) e ordena pela ordem das camadas.
+export function feicoesDoClique(achadas: Feicao[], camadas: CamadaCatalogo[]): Feicao[] {
+	const vistas = new Set<string>();
+	const unicas = achadas.filter((feicao) => {
+		const chave = chaveDaFeicao(feicao);
+		if (vistas.has(chave)) return false;
+		vistas.add(chave);
+		return true;
+	});
+	const ordem = new Map(camadasOrdenadas(camadas).map((camada, indice) => [camada.id, indice]));
+	return unicas.sort((a, b) => (ordem.get(a.properties?.camada_id) ?? 0) - (ordem.get(b.properties?.camada_id) ?? 0));
+}
+
+// Ficha: uma linha por feição+atributo, agrupada pela ordem atual das camadas. Feição repetida não entra duas vezes.
+export function fichaDasFeicoes(feicoes: Feicao[], camadas: CamadaCatalogo[]): Feicao[] {
+	const porCamada = new Map<number | undefined, Map<string, Feicao>>();
+	for (const feicao of feicoes) {
+		const id = feicao.properties?.camada_id;
+		if (!porCamada.has(id)) porCamada.set(id, new Map());
+		const grupo = porCamada.get(id) as Map<string, Feicao>;
+		const chave = chaveDaFeicao(feicao);
+		if (!grupo.has(chave)) grupo.set(chave, feicao);
+	}
+	const ordem = (id: number | undefined) => camadas.find((camada) => camada.id === id)?.ordem ?? Number.MAX_SAFE_INTEGER;
+	return [...porCamada.entries()]
+		.sort(([a], [b]) => ordem(a) - ordem(b) || (a ?? 0) - (b ?? 0))
+		.flatMap(([, grupo]) => [...grupo.values()]);
+}
+
+export const CAMPOS_FICHA: [keyof PropriedadesFeicao, string][] = [
+	['camada', 'Camada'],
+	['atributo', 'Atributo'],
+	['valor', 'Valor'],
+	['unidade', 'Unidade'],
+	['fonte', 'Fonte'],
+	['data', 'Data'],
+	['situacao', 'Situação'],
+	['ressalva', 'Ressalva'],
+	['origem', 'Origem'],
+	['metodo', 'Método'],
+];
+
+// Camadas ligadas por tipo: polígono (consulta por preenchimento) e linha/ponto (consulta por caixa de toque).
+export function camadasDeConsulta(camadas: CamadaCatalogo[], visiveis: Set<number>): { poligono: string[]; linhaOuPonto: string[] } {
+	const poligono: string[] = [];
+	const linhaOuPonto: string[] = [];
+	for (const camada of camadasOrdenadas(camadas)) {
+		if (!visiveis.has(camada.id)) continue;
+		for (const definicao of definicoesDeCamada(camada)) {
+			if (definicao.type === 'fill') poligono.push(definicao.id);
+			else linhaOuPonto.push(definicao.id);
+		}
+	}
+	return { poligono, linhaOuPonto };
+}
+
+// Alertas no mapa: uma feição por alerta, com o tipo para a cor (área, linha ou ponto).
+export function alertasNoMapa(alertas: Alerta[]): { type: 'Feature'; geometry: Geometria; properties: { id: number; tipo: string } }[] {
+	return alertas.map((alerta) => ({ type: 'Feature', geometry: alerta.geometria, properties: { id: alerta.id, tipo: alerta.tipo } }));
+}

@@ -4,6 +4,8 @@
 # spec de navegador alterado vai ao Playwright como alvo, e `npm run tipos` roda quando há arquivo Python ou Rust alterado.
 # Rust (crates/<c>/, spec 019 T1.9): o crate alterado e os que dependem dele (cargo metadata) rodam nextest e doctest; clippy roda uma vez.
 # `npm run tipos` roda também com .rs (cargo check).
+# Front (web/, spec 020 T5.9.12): svelte-check com código ou config de web/; vitest do par `<nome>.test.ts` (ou da suíte do web/ com json);
+# spec de Playwright em web/tests/ recusa (runner vem com T5.9.14).
 # wrapper scripts/phati-executor-* ↔ .claude/hooks/<nome>.test.js + phati-executor-caminhos.test.js.
 # Sem par ou sem mapa para um arquivo de código (migração, apps.py, __init__, manage, wsgi, asgi, template), recusa (exit 2) e manda ao CI: nunca passa com zero testes.
 # Só roda local; no CI (CI=true) a suíte completa é o que vale, e este comando não é o aceite.
@@ -70,11 +72,28 @@ if [[ -z "$mudancas" ]]; then
   exit 0
 fi
 
-py=(); js=(); spec=(); crates=(); rust=(); libs=(); sem_par=(); codigo=0
+py=(); js=(); spec=(); navegador_rust=(); crates=(); rust=(); libs=(); sem_par=(); codigo=0
+web_vitest=(); front_tipos=0; web_todos=0
 while IFS= read -r arq; do
   [[ -z "$arq" ]] && continue
   case "$arq" in
     *.md | docs/* | .agents/* | .specify/* | sessoes/* | specs/*) continue ;;
+    # Front SvelteKit (web/, T5.9.12): svelte-check roda com qualquer código ou config de web/; vitest roda o par do arquivo
+    # (`<nome>.test.ts`, regra de parEsperado) ou, para config/json, a suíte do web/. Spec do Playwright em web/tests/ ainda
+    # não tem runner local (vem com T5.9.14): recusa em vez de passar em silêncio.
+    # .gitignore do web/ só lista o que o git ignora: não é código nem muda o build, então não exige teste.
+    web/.gitignore) continue ;;
+    # app.html é a casca do build: o kit grava nela a CSP (meta) que o teste de CSP do build confere (web/tests/csp.test.ts).
+    web/src/app.html) codigo=1; front_tipos=1; web_vitest+=("web/tests/csp.test.ts"); continue ;;
+    web/tests/*.spec.ts) codigo=1; sem_par+=("$arq"); continue ;;
+    web/*.test.ts) codigo=1; front_tipos=1; web_vitest+=("$arq"); continue ;;
+    web/*.json) codigo=1; front_tipos=1; web_todos=1; continue ;;
+    web/*.svelte | web/*.ts | web/*.js)
+      codigo=1; front_tipos=1
+      if par="$(par_de "$arq")" && [[ -n "$par" ]]; then web_vitest+=("$par"); else sem_par+=("$arq"); fi
+      continue ;;
+    # Spec Rust (navegador/rust-*.spec.js) vai ao harness da pilha Rust; o runner Django recusa esse nome (rc 2).
+    navegador/rust-*.spec.js) navegador_rust+=("$arq"); codigo=1; continue ;;
     navegador/*.spec.js) spec+=("$arq"); codigo=1; continue ;;
     # Rust: `.rs` dentro de crates/<c>/ tem par pelo critério do pré-commit (CLI --rs-tem-par de verificar-par-teste.js):
     # #[cfg(test)] fora de comentário no próprio arquivo, ou um .rs em tests/ do crate. Um teste em tests/ já é o teste.
@@ -292,8 +311,14 @@ if (( ${#crates[@]} > 0 )); then
     echo "cargo metadata falhou: não há escopo Rust seguro local; rode no CI da PR" >&2
     exit 2
   fi
+  escopo_todos=0
+  for crate in "${crates[@]}"; do
+    [[ "$crate" == "*" ]] && escopo_todos=1
+  done
   for crate in "${crates[@]}"; do
     if [[ "$crate" != "*" ]] && ! grep -Fxq "$crate" <<<"$pacotes_txt"; then
+      # Crate apagado (diretório sumiu) com a raiz do Cargo alterada: os pacotes que sobram já entram por "*", e o apagado não tem o que testar.
+      if [[ "$escopo_todos" == 1 && ! -d "$RAIZ/crates/$crate" ]]; then continue; fi
       echo "crate alterado sem pacote no workspace: $crate" >&2
       exit 2
     fi
@@ -321,7 +346,11 @@ if [[ "${PHATI_AFETADOS_PLANO:-0}" == 1 ]]; then
   printf 'pytest: %s\n' "${py[*]:-}"
   printf 'node: %s\n' "${js[*]:-}"
   printf 'navegador: %s\n' "${spec[*]:-}"
+  printf 'navegador rust: %s\n' "${navegador_rust[*]:-}"
   printf 'rust: %s\n' "${rust[*]:-}"
+  printf 'web: %s\n' "${web_vitest[*]:-}"
+  printf 'web suíte: %s\n' "$([[ $web_todos == 1 ]] && echo sim || echo nao)"
+  printf 'svelte-check: %s\n' "$([[ $front_tipos == 1 ]] && echo sim || echo nao)"
   printf 'tipos: %s\n' "$(printf '%s\n' "$mudancas" | grep -qE "$TIPOS_RE" && echo sim || echo nao)"
   exit 0
 fi
@@ -337,6 +366,19 @@ fi
 if (( ${#spec[@]} > 0 )); then
   # Os specs alterados vão como alvo: a trava (trava-suite.js) libera arquivo e nega a suíte inteira.
   bash "$RAIZ/scripts/turbo/testes-navegador.sh" "${spec[@]}" || status=$?
+fi
+# Specs Rust sobem a pilha Rust separada (testes-navegador-rust.sh), que é o único runner que os admite.
+if (( ${#navegador_rust[@]} > 0 )); then
+  bash "$RAIZ/scripts/turbo/testes-navegador-rust.sh" "${navegador_rust[@]}" || status=$?
+fi
+# Front (web/): svelte-check do projeto, e vitest só dos pares alterados (ou da suíte do web/ quando muda config ou json).
+if (( front_tipos == 1 )); then
+  (cd "$RAIZ/web" && ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json) || status=$?
+fi
+if (( web_todos == 1 )); then
+  (cd "$RAIZ/web" && ./node_modules/.bin/vitest run) || status=$?
+elif (( ${#web_vitest[@]} > 0 )); then
+  (cd "$RAIZ/web" && ./node_modules/.bin/vitest run "${web_vitest[@]#web/}") || status=$?
 fi
 # Rust: nextest e doctest de cada pacote alterado ou dependente; clippy do workspace, com -D warnings, uma vez.
 if (( ${#rust[@]} > 0 )); then

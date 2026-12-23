@@ -12,7 +12,6 @@ argon2 = "0.6.0"
 async-trait = "0.1"
 banco = { path = "../banco", version = "0.0.0" }
 dominio = { path = "../dominio", version = "0.0.0" }
-ponte_mapa = { path = "../ponte_mapa", version = "0.0.0" }
 rmp-serde = "1"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
@@ -22,11 +21,12 @@ thiserror = "2"
 tower = { version = "0.5", features = ["util"] }
 tower-sessions = "0.15.0"
 tower-sessions-sqlx-store = { version = "0.16.0", features = ["postgres"] }
-tokio = { version = "1", features = ["macros", "net", "io-util", "rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["macros", "net", "io-util", "rt-multi-thread", "sync", "fs"] }
 tracing = "0.1"
+tower-http = { version = "0.6.11", features = ["fs"] }
+ts-rs = "12.0.1"
 time = "0.3"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
-leptos = { version = "0.8.14", default-features = false, features = ["ssr"] }
 
 # Dev: o `common.rs` do banco (incluído por caminho) deriva chaves de teste em tempo de execução. Mesmas versões do banco.
 [dev-dependencies]

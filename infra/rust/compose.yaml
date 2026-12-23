@@ -175,8 +175,8 @@ services:
     depends_on:
       banco: {condition: service_healthy}
 
-  # Molde do app Rust: bind 0.0.0.0 no contêiner (o nginx alcança pelo nome do serviço), banco via PgBouncer, ponte wasm
-  # do mapa em disco. As duas cores sobem juntas na implantação (compose.implantacao.yaml zera o profile do verde).
+  # Molde do app Rust: bind 0.0.0.0 no contêiner (o nginx alcança pelo nome do serviço), banco via PgBouncer, build do
+  # SvelteKit em disco (PHATI_WEB_ESTATICO, na imagem). As duas cores sobem juntas na implantação (compose.implantacao.yaml zera o profile do verde).
   x-app-rust: &app-rust
     build:
       context: ../..
@@ -191,8 +191,6 @@ services:
       PHATI_CONFIAR_PROXY: "1"
       PHATI_CHAVE_CPF: ${PHATI_CHAVE_CPF:-}
       PHATI_SEGREDO_RLS: ${PHATI_SEGREDO_RLS:-}
-      PHATI_PONTE_MAPA_JS: /srv/ponte/ponte_mapa.js
-      PHATI_PONTE_MAPA_WASM: /srv/ponte/ponte_mapa_bg.wasm
       # Raiz privada dos rasters (spec 020 T5.5.3, D114): o volume é só leitura no app e não tem porta publicada.
       CAMADAS_DIR: ${CAMADAS_DIR:-/camadas}
     volumes:

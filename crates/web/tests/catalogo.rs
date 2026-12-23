@@ -733,6 +733,57 @@ async fn catalogo_de_quem_so_tem_sub_area_responde_igual_ao_inexistente() {
     pool.close().await;
 }
 
+#[tokio::test]
+async fn catalogo_informa_fundo_google_ativo_e_inativo_pela_rota() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let cookie = common::sessao_para(&pool, 30).await;
+    let rota = "/empresa/10/fazenda/20/catalogo";
+    let origem = "https://tile.googleapis.com";
+    // Chave sintética montada em runtime: não parece segredo no código.
+    let chave = format!("chave-{}-sintetica", "teste");
+    let segredo = common::banco_apoio::segredo(&pool).await;
+
+    // Fundo ligado com chave e origem válidas: a rota real devolve o bloco preenchido.
+    let ativo = web::roteador_com_mapa(
+        pool.clone(),
+        common::chave_teste(),
+        "https://exemplo.test",
+        false,
+        segredo.clone(),
+        None,
+        4,
+        None,
+        web::ConfiguracaoCspMapa::nova_com_chave(true, Some(origem), &chave),
+    );
+    let (status, corpo) = json_da(requisitar(&ativo, Some(&cookie), "GET", rota).await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        corpo["fundo_google"],
+        serde_json::json!({"ativo": true, "chave": chave, "origem": origem})
+    );
+
+    // Fundo desligado: mesma rota, chave e origem vazias (sem vazar a chave configurada).
+    let inativo = web::roteador_com_mapa(
+        pool.clone(),
+        common::chave_teste(),
+        "https://exemplo.test",
+        false,
+        segredo,
+        None,
+        4,
+        None,
+        web::ConfiguracaoCspMapa::nova_com_chave(false, Some(origem), &chave),
+    );
+    let (status, corpo) = json_da(requisitar(&inativo, Some(&cookie), "GET", rota).await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        corpo["fundo_google"],
+        serde_json::json!({"ativo": false, "chave": "", "origem": ""})
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
 async fn corpo_bruto(resposta: Response) -> (StatusCode, Vec<u8>) {
     let status = resposta.status();
     let corpo = to_bytes(resposta.into_body(), 256 * 1024).await.unwrap();

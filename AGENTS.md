@@ -83,6 +83,8 @@ Bloco único. Os outros trechos apontam para cá.
 
 Padrão: agir. Tarefa pedida ou item de spec/tasks.md aprovado vai de ponta a ponta (código, teste, gate, revisão, validação e doc). O passo seguinte começa na mesma mensagem. Parar fora dos casos abaixo é defeito.
 
+Se algo depender do mantenedor, antes esgotar o que a própria mensagem de bloqueio manda fazer; só então dar arquivo, linha e o texto exato a substituir, sem item que ele não vá usar.
+
 Pausa 1 — aprovação nominal, por ação e a cada vez; não acumula. Só três ações (decisão do mantenedor, 2026-11-22; deploy dev incluído em 2026-12-07):
 - commit: cada commit tem sua autorização; "Commite" autoriza só aquele.
 - merge: git merge e gh pr merge, cada um com sua autorização.

@@ -642,6 +642,7 @@ fn resposta_catalogo(
     camadas: Vec<(i64, String, i32, i64, Vec<String>)>,
     atributos: Vec<LinhaAtributoCatalogo>,
     perfis: &PerfisEfetivos,
+    fundo_google: serde_json::Value,
 ) -> Result<Response, Falha> {
     let paleta = paleta_camadas()?;
     let paleta_json = serde_json::to_value(paleta).map_err(|_| Falha::Servico)?;
@@ -696,6 +697,7 @@ fn resposta_catalogo(
         },
         "paleta": paleta_json,
         "camadas": camadas_json,
+        "fundo_google": fundo_google,
     }))
     .into_response())
 }
@@ -718,7 +720,8 @@ async fn catalogo_impl(
     let camadas = camadas_do_catalogo(&mut tx, empresa_id, fazenda_id).await?;
     let atributos = atributos_do_catalogo(&mut tx, empresa_id, fazenda_id).await?;
     tx.commit().await?;
-    resposta_catalogo(fazenda_basica, camadas, atributos, &perfis)
+    let fundo_google = crate::fazenda::fundo_google_do_catalogo(&estado.configuracao_csp_mapa);
+    resposta_catalogo(fazenda_basica, camadas, atributos, &perfis, fundo_google)
 }
 
 struct LinhaAtributo {

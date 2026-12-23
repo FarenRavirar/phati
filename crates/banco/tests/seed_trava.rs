@@ -224,5 +224,6 @@ async fn binario_seed_valido_executa_e_e_idempotente() {
             Err(cancelada) => panic!("verificação do binário cancelada: {cancelada}"),
         },
     };
-    assert_eq!(contagens, (1, 2, 4, 6));
+    // Empresas 2 e fazendas 3: o seed sintético ganhou a segunda empresa e a fazenda dela (sintetico.sql, stage).
+    assert_eq!(contagens, (2, 3, 4, 6));
 }

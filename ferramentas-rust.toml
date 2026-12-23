@@ -10,6 +10,3 @@ cargo-deny = "0.22.3"
 cargo-audit = "0.23.0"
 # instalado no CI com o primeiro crate de banco
 sqlx-cli = "0.9.1"
-
-# wasm-bindgen-cli 0.2.130 (crates.io, max_stable_version) entra com o primeiro crate wasm (fatia web).
-wasm-bindgen-cli = "0.2.130"

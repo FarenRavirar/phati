@@ -534,3 +534,27 @@ test('CLI --rs-tem-par: arquivo que não existe sai com rc 2 (falha, não passa 
     fs.rmSync(pasta, { recursive: true, force: true });
   }
 });
+
+test('web/ (SvelteKit): .svelte exige <nome>.test.ts ao lado; .ts exige .test.ts; spec do Playwright e o próprio teste não', () => {
+  assert.equal(parEsperado('web/src/lib/Mapa.svelte'), 'web/src/lib/Mapa.test.ts');
+  assert.equal(parEsperado('web/src/routes/+page.svelte'), 'web/src/routes/+page.test.ts');
+  assert.equal(parEsperado('web/src/lib/mapa.ts'), 'web/src/lib/mapa.test.ts');
+  assert.equal(parEsperado('web/tests/login.spec.ts'), null);
+  assert.equal(parEsperado('web/src/lib/mapa.test.ts'), null);
+  assert.equal(parEsperado('web/src/app.d.ts'), null);
+});
+
+test('web/: .svelte sem teste irmão reprova; com o .test.ts no índice passa (positivo e negativo)', () => {
+  const sem = verificar({ caminhos: ['web/src/lib/Mapa.svelte'], rastreados: ['web/src/lib/Mapa.svelte'] });
+  assert.deepEqual(sem, [{ arquivo: 'web/src/lib/Mapa.svelte', par: 'web/src/lib/Mapa.test.ts' }]);
+  const com = verificar({
+    caminhos: ['web/src/lib/Mapa.svelte'],
+    rastreados: ['web/src/lib/Mapa.svelte', 'web/src/lib/Mapa.test.ts'],
+  });
+  assert.deepEqual(com, []);
+});
+
+test('web/: .ts de src sem .test.ts irmão reprova (vitest)', () => {
+  const achados = verificar({ caminhos: ['web/src/lib/mapa.ts'], rastreados: ['web/src/lib/mapa.ts'] });
+  assert.deepEqual(achados, [{ arquivo: 'web/src/lib/mapa.ts', par: 'web/src/lib/mapa.test.ts' }]);
+});

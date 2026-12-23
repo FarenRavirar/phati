@@ -13,7 +13,8 @@
 # Portas só em 127.0.0.1: banco 55499 e PgBouncer 6432. Para derrubar: docker compose -p phati020-rust -f infra/rust/compose.dev.yaml down --volumes
 services:
   banco:
-    image: phati-banco_novo:latest
+    build: &imagem_banco
+      context: ../../servidor/banco
     environment:
       POSTGRES_PASSWORD: ${PHATI_BANCO_SUPER_SENHA:?}
       PHATI_BANCO_NOME: phati_teste
@@ -60,7 +61,7 @@ services:
     depends_on:
       banco: {condition: service_healthy}
   provisionar:
-    image: phati-banco_novo:latest
+    build: *imagem_banco
     environment:
       PGPASSWORD: ${PHATI_BANCO_SUPER_SENHA:?}
     command:
@@ -76,7 +77,7 @@ services:
   # crates/banco/tests/common.rs cria app NOLOGIN; o papeis.sql do banco de dev não), consola com admin_users só
   # neste harness. A porta fica só em 127.0.0.1.
   pgbouncer_papel:
-    image: phati-banco_novo:latest
+    build: *imagem_banco
     environment:
       PGPASSWORD: ${PHATI_BANCO_SUPER_SENHA:?}
       PHATI_BANCO_PGB_SENHA: ${PHATI_BANCO_PGB_SENHA:?}
@@ -149,9 +150,16 @@ services:
       PHATI_ORIGEM_PUBLICA: http://localhost:30001
       PHATI_CHAVE_CPF: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
       PHATI_SEGREDO_RLS: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-      PHATI_PONTE_MAPA_JS: /workspace/target/wasm32-unknown-unknown/debug/ponte_mapa.js
-      PHATI_PONTE_MAPA_WASM: /workspace/target/wasm32-unknown-unknown/debug/ponte_mapa_bg.wasm
       CAMADAS_DIR: ${CAMADAS_DIR:-/camadas}
+      # Build do front feito pelo harness (web/build no repositório montado em /workspace).
+      PHATI_WEB_ESTATICO: /workspace/web/build
+      # Origem do satélite que a CSP do mapa libera (connect-src/img-src). Sem ela o satélite some da CSP e
+      # os testes de satélite de navegador/rust-mapa-ui.spec.js falham (medido: "Não foi possível ligar o satélite.").
+      PHATI_MAPA_GOOGLE_TILES_ORIGEM: https://tile.googleapis.com
+      # Satélite ligado no servidor: sem isto a CSP do mapa não libera a origem (lib.rs, `fundo_google_ativo`) e o
+      # createSession cai no connect-src 'self' (medido: "violates the following Content Security Policy directive").
+      PHATI_MAPA_FUNDO_GOOGLE_ATIVO: "1"
+      PHATI_MAPA_GOOGLE_CHAVE: chave-sintetica-harness
     # libgdal-dev e pkg-config antes do binário (mesma razão de `migracao`; shortcut de instalação a cada subida).
     command:
       - sh

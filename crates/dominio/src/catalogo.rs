@@ -81,6 +81,13 @@ pub fn situacao_exibida(situacao: Option<&str>) -> String {
     let Some(situacao) = situacao.filter(|texto| !texto.trim().is_empty()) else {
         return SEM_INFORMACAO.to_owned();
     };
+    // Selo da ficha (R8, D189/D130): só o estado vigente vira "Ativo"; substituída e arquivada, "Inativo".
+    // Estado em análise não entra nesse mapa e segue como texto próprio, nunca como Ativo.
+    match situacao.trim().to_lowercase().as_str() {
+        "vigente" => return "Ativo".to_owned(),
+        "substituída" | "substituida" | "arquivada" => return "Inativo".to_owned(),
+        _ => {}
+    }
     let mut caracteres = situacao.trim().chars();
     let Some(primeiro) = caracteres.next() else {
         return SEM_INFORMACAO.to_owned();
@@ -246,6 +253,12 @@ mod tests {
         assert_eq!(valor_ou_sem_dados(Some("0")), "0");
         assert_eq!(situacao_exibida(Some("em análise")), "Em análise");
         assert_eq!(situacao_exibida(None), "Sem informação");
+        assert_eq!(situacao_exibida(Some("vigente")), "Ativo");
+        assert_eq!(situacao_exibida(Some(" Vigente ")), "Ativo");
+        assert_eq!(situacao_exibida(Some("substituída")), "Inativo");
+        assert_eq!(situacao_exibida(Some("substituida")), "Inativo");
+        assert_eq!(situacao_exibida(Some("arquivada")), "Inativo");
+        assert_ne!(situacao_exibida(Some("em análise")), "Ativo");
     }
 
     #[test]

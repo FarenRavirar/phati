@@ -36,7 +36,7 @@ Achado: escreva o que a pessoa precisa para agir, em 150 a 350 palavras quando o
   "review_priority_files": ["<caminho>", ...],
   "key_issues_to_review": ["<item curto>", ...],
   "achados": [
-    {"severidade": "CRITICAL|HIGH|MEDIUM", "lente": "seguranca_dados|qualidade_performance|bugs_regressao",
+    {"severidade": "CRITICAL|HIGH|MEDIUM", "lente": "seguranca_dados|bugs_regressao",
      "arquivo": "<caminho>", "linha": <inteiro>, "titulo": "<título curto>", "evidencia": "...", "impacto": "...",
      "causa": "...", "cenario": "...", "correcao": "...", "verificacao": "...", "patch": "<opcional>"}
   ]
