@@ -2188,6 +2188,8 @@ function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false,
     'exit 0',
   ].join('\n'));
   escrever('npx', 'printf \'npx %s url=%s alvo=%s\\n\' "$*" "${PHATI_URL_NAVEGADOR:-}" "${PHATI_ALVO_RUST:-}" >>"$FAKE_LOG"');
+  // npm real faria `npm ci` e build do web/ dentro do teste (rede, minutos): o passo usa este substituto.
+  escrever('npm', 'printf \'npm %s\\n\' "$*" >>"$FAKE_LOG"');
   return {
     tmp, log,
     env: {
@@ -2229,6 +2231,9 @@ test('runner Rust de navegador: criação prepara banco/web, sobe a pilha, popul
     const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
     assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
     const linhas = logNavegadorRust(ambiente);
+    // O build do web/ passa pelo npm substituto: nenhum npm de verdade roda no teste.
+    assert.ok(linhas.includes('npm ci --ignore-scripts'), `npm ci deve ser o substituto: ${linhas.join(' | ')}`);
+    assert.ok(linhas.includes('npm run build'), `build do web deve ser o substituto: ${linhas.join(' | ')}`);
     const compilacao = linhas.filter((l) => l.startsWith('docker run '));
     assert.equal(compilacao.length, 1, `compilação deve ser um docker run: ${linhas.join(' | ')}`);
     assert.ok(compilacao[0].includes('rust:1.100-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f'), compilacao[0]);

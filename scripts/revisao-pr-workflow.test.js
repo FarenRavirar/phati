@@ -48,13 +48,35 @@ function shellDoPasso(id) {
   return corpo.join('\n');
 }
 
-test('gatilhos: abertura, reabertura, pronta e a cada commit (synchronize); sem issue_comment', () => {
-  // Só o bloco `on:` conta: o cabeçalho do arquivo fala de synchronize em comentário.
+test('gatilho manual: só workflow_dispatch com o número da PR; push e abertura de PR não disparam', () => {
+  // Só o bloco `on:` conta: o cabeçalho do arquivo fala de push e de synchronize em comentário.
   const bloco = WF.slice(WF.indexOf('\non:'), WF.indexOf('\npermissions:'));
-  assert.match(bloco, /pull_request:\s*\n\s*types: \[opened, reopened, ready_for_review, synchronize\]/);
-  assert.doesNotMatch(bloco, /issue_comment/, 'gatilho por comentário tem TOCTOU (CodeQL untrusted-checkout-toctou)');
-  assert.match(bloco, /synchronize/, 'revisão a cada commit enviado à PR (pedido do mantenedor)');
+  assert.match(bloco, /workflow_dispatch:\s*\n\s*inputs:\s*\n\s*pr:\s*\n\s*description:[^\n]*\n\s*required: true\s*\n\s*type: string/);
+  assert.doesNotMatch(bloco, /pull_request/, 'push ou PR nova não pode gastar token do DeepSeek sem pedido');
+  assert.doesNotMatch(bloco, /synchronize|issue_comment|\bpush:/);
   assert.doesNotMatch(WF, /pull_request_target/, 'pull_request_target daria secret a código de fork');
+});
+
+test('número da PR vem do input e é validado como só dígitos antes da API (entrada manual, não confiável)', () => {
+  const passo = trechoDoPasso('pr');
+  assert.match(passo, /NUMERO: \$\{\{ inputs\.pr \}\}/);
+  assert.doesNotMatch(WF, /github\.event\.pull_request\.number/, 'sem número vindo de evento de PR');
+  const shell = shellDoPasso('pr');
+  assert.match(shell, /\[\[ ! "\$NUMERO" =~ \^\[0-9\]\+\$ \]\]/);
+  // Caso infeliz: texto com comando ou quebra de linha sai com erro antes de qualquer chamada à API.
+  for (const ruim of ['12; touch pwned', '209\n::set-env name=X::1', 'abc', '']) {
+    const r = spawnSync('bash', ['-c', shell], {
+      encoding: 'utf8',
+      env: { ...process.env, NUMERO: ruim, REPO: 'o/r', GH_TOKEN: 'x', GITHUB_OUTPUT: '/dev/null' },
+    });
+    assert.equal(r.status, 1, `entrada ${JSON.stringify(ruim)} devia ser recusada: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /pr precisa ser o número da PR/);
+    assert.doesNotMatch(r.stdout, /touch pwned|set-env/, 'valor recusado não é ecoado');
+  }
+});
+
+test('concorrência do gatilho manual: um grupo por número de PR', () => {
+  assert.match(WF, /group: pr-code-review-\$\{\{ inputs\.pr \}\}/);
 });
 
 test('concorrência não cancela revisão em andamento (cancel-in-progress: false)', () => {
@@ -145,13 +167,25 @@ test('B2: leitura restrita ao checkout e a $RUNNER_TEMP; /proc negado; Write(//)
   assert.doesNotMatch(proibidos, /(^|[ ",])Edit,/, 'Edit proibido bloquearia a própria regra de saída');
 });
 
-test('isolamento do CLI: --safe-mode, --setting-sources user, --strict-mcp-config; sem --bare; 40 turnos', () => {
+test('isolamento do CLI: --safe-mode, --setting-sources user, --strict-mcp-config; sem --bare; 120 turnos', () => {
   const shell = shellDoPasso('revisar');
   assert.match(shell, /--safe-mode/);
   assert.match(shell, /--setting-sources user/, 'não lê .claude/settings.json do checkout da PR');
   assert.match(shell, /--strict-mcp-config/);
   assert.doesNotMatch(shell, /--bare/, '--bare exige ANTHROPIC_API_KEY e o DeepSeek usa Bearer');
-  assert.match(shell, /--max-turns 40/);
+  assert.match(shell, /--max-turns 120/);
+});
+
+test('log por chamada: --output-format json e resumo só com motivo, turnos, custo e tokens (sem texto do modelo)', () => {
+  const shell = shellDoPasso('revisar');
+  assert.match(shell, /--output-format json/);
+  assert.doesNotMatch(shell, /--output-format text/);
+  assert.match(shell, /python3 -I "\$RUNNER_TEMP\/base\/resumo_chamada_claude\.py" "\$log"/);
+  const resumo = fs.readFileSync(path.join(RAIZ, '.github', 'scripts', 'resumo_chamada_claude.py'), 'utf8');
+  // Só a função `resumo` (a linha impressa no log); `motivo_saldo` lê `result` de propósito, sem imprimir o texto.
+  const corpoResumo = resumo.slice(resumo.indexOf('def resumo('), resumo.indexOf('def principal('));
+  assert.doesNotMatch(corpoResumo, /['"]result['"]/, 'o texto do modelo não entra no resumo impresso');
+  assert.match(trechoDoPasso('base'), /resumo_chamada_claude\.py:resumo_chamada_claude\.py/, 'o resumo sai do branch base');
 });
 
 test('segredo: GH_TOKEN nunca no passo do modelo; token da API só nele; publicação sem a chave', () => {
@@ -237,7 +271,9 @@ test('mudanças: nomes saem com NUL (-z), acentuado sem escape e ASCII; head ina
     const repo = path.join(raiz, 'repo');
     const temp = path.join(raiz, 'runner');
     fs.mkdirSync(repo);
-    fs.mkdirSync(temp);
+    fs.mkdirSync(path.join(temp, 'revisao'), { recursive: true });
+    // Filtro do passo de diff (NUL): aqui só exclui docs, para o teste de NUL e acento seguir o caminho feliz.
+    fs.writeFileSync(path.join(temp, 'revisao', 'pathspec.bin'), ':(exclude)*.md\0');
     const git = (...args) => {
       const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
       assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
@@ -372,6 +408,8 @@ test('revisar: shell propaga o pior rc do CLI, uma chamada por parte, descarta c
     fs.mkdirSync(path.join(temp, 'base'), { recursive: true });
     fs.mkdirSync(path.join(temp, 'revisao'), { recursive: true });
     fs.writeFileSync(path.join(temp, 'base', 'PROMPT.md'), 'prompt de teste\n');
+    // Resumo da chamada sai do branch base: o mesmo arquivo do repositório, como o passo copia.
+    fs.copyFileSync(path.join(RAIZ, '.github', 'scripts', 'resumo_chamada_claude.py'), path.join(temp, 'base', 'resumo_chamada_claude.py'));
     // Uma lente por chamada, como o yml (LENTES): cada uma lê seu PROMPT-<lente>.md do fixture.
     const lentes = [...LENTES_REVISOR];
     for (const lente of lentes) fs.writeFileSync(path.join(temp, 'base', `PROMPT-${lente}.md`), `foco ${lente}\n`);
@@ -501,7 +539,12 @@ test('revisar: shell propaga o pior rc do CLI, uma chamada por parte, descarta c
 
 // Teto de gasto (decisão do mantenedor, 2026-12-23): um executor de revisão que falha por saldo ou cota
 // não pode gastar as chamadas restantes. Fixture: `claude` substituto que imprime FAKE_MSG e sai com FAKE_CLAUDE_RC.
-function executarRevisarComFake({ partes, rc, msg, token }) {
+function executarRevisarComFake({ partes, rc, msg, token, status = null, usage = { input_tokens: 0, output_tokens: 0 } }) {
+  // Saída real do CLI com --output-format json: uma linha `type: result` com o texto em `result`.
+  const linhaJson = JSON.stringify({
+    type: 'result', subtype: 'success', is_error: rc !== 0, api_error_status: status, terminal_reason: rc !== 0 ? 'api_error' : 'completed',
+    num_turns: 1, total_cost_usd: 0, usage, result: msg,
+  });
   const shell = shellDoPasso('revisar');
   const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'revisao-teto-'));
   try {
@@ -511,6 +554,7 @@ function executarRevisarComFake({ partes, rc, msg, token }) {
     fs.mkdirSync(path.join(temp, 'base'), { recursive: true });
     fs.mkdirSync(path.join(temp, 'revisao'), { recursive: true });
     fs.writeFileSync(path.join(temp, 'base', 'PROMPT.md'), 'prompt de teste\n');
+    fs.copyFileSync(path.join(RAIZ, '.github', 'scripts', 'resumo_chamada_claude.py'), path.join(temp, 'base', 'resumo_chamada_claude.py'));
     const lentes = [...LENTES_REVISOR];
     for (const lente of lentes) fs.writeFileSync(path.join(temp, 'base', `PROMPT-${lente}.md`), `foco ${lente}\n`);
     fs.writeFileSync(
@@ -534,7 +578,7 @@ function executarRevisarComFake({ partes, rc, msg, token }) {
         ANTHROPIC_AUTH_TOKEN: token || '',
         CHECKOUT: path.join(raiz, 'checkout'),
         FAKE_CLAUDE_RC: String(rc),
-        FAKE_MSG: msg,
+        FAKE_MSG: linhaJson,
       },
     });
     const chamadas = fs.existsSync(path.join(temp, 'args.log'))
@@ -546,34 +590,32 @@ function executarRevisarComFake({ partes, rc, msg, token }) {
   }
 }
 
-test('teto de saldo: 402 do DeepSeek para as chamadas restantes e registra o motivo', () => {
-  const msg = 'API Error: 402 {"error":{"message":"Insufficient Balance"}}';
-  const r = executarRevisarComFake({ partes: 2, rc: 1, msg });
+test('teto de saldo: api_error_status 402 no JSON para as chamadas restantes e registra o motivo fixo', () => {
+  const r = executarRevisarComFake({ partes: 2, rc: 1, msg: 'API Error: 402 {"error":{"message":"Insufficient Balance"}}', status: 402 });
   assert.equal(r.status, 1);
   assert.equal(r.chamadas, 1, 'após a primeira falha de saldo, nenhuma outra chamada é feita');
-  assert.match(r.stdout, /::error::.*saldo ou cota/);
-  assert.match(r.stdout, /Insufficient Balance/, 'o motivo aparece no log');
+  assert.match(r.stdout, /::error::.*saldo ou cota.*Motivo: HTTP 402 \(api_error_status\)/);
+  assert.doesNotMatch(r.stdout, /Insufficient Balance/, 'o texto do erro não sai no log (pode trazer conteúdo do modelo)');
   assert.match(r.stdout, new RegExp(`::notice::chamadas não feitas: ${2 * LENTES_REVISOR.length - 1}`), 'o log diz quantas chamadas foram puladas');
 });
 
-test('teto de saldo: o motivo no log nunca traz a chave da API', () => {
-  const token = SEGREDO_TESTE;
-  const msg = `API Error: 402 Insufficient Balance (chave ${token})`;
-  const r = executarRevisarComFake({ partes: 1, rc: 1, msg, token });
+test('teto de saldo: texto de saldo no result de erro (sem status 402) também para', () => {
+  const r = executarRevisarComFake({ partes: 2, rc: 1, msg: 'Insufficient Balance: recarregue a conta' });
   assert.equal(r.chamadas, 1);
-  assert.doesNotMatch(r.stdout, new RegExp(token), 'a chave não pode aparecer no log');
-  assert.match(r.stdout, /Insufficient Balance/);
+  assert.match(r.stdout, /Motivo: texto de saldo ou cota no erro do CLI/);
 });
 
-test('teto de saldo: chave que atravessa o corte de 200 caracteres não deixa pedaço no log', () => {
-  // Prefixo de 196 caracteres: o início da chave cai na posição 196 e o corte em 200 pegaria só "SEGR".
+test('teto de saldo: o log nunca traz a chave da API, nem no motivo nem no texto do erro', () => {
   const token = SEGREDO_TESTE;
-  const msg = `API Error: 402 Insufficient Balance ${'a'.repeat(160)}${token}`;
-  const r = executarRevisarComFake({ partes: 1, rc: 1, msg, token });
+  const r = executarRevisarComFake({ partes: 1, rc: 1, msg: `Insufficient Balance (chave ${token})`, token });
   assert.equal(r.chamadas, 1);
-  assert.doesNotMatch(r.stdout, /SEGR/, 'pedaço da chave saiu no log');
-  assert.doesNotMatch(r.stdout, new RegExp(token));
-  assert.match(r.stdout, /Motivo: API Error: 402 Insufficient Balance a+\*\*\*/, 'a chave vira *** antes do corte');
+  assert.doesNotMatch(r.stdout, new RegExp(token), 'a chave não pode aparecer no log');
+});
+
+test('teto de saldo: 402 em contagem de tokens de outra falha não para a revisão (só status ou texto de erro contam)', () => {
+  const r = executarRevisarComFake({ partes: 1, rc: 1, msg: 'erro de rede', status: 500, usage: { input_tokens: 402, output_tokens: 0 } });
+  assert.equal(r.chamadas, LENTES_REVISOR.length, 'falha comum segue as outras lentes');
+  assert.doesNotMatch(r.stdout, /saldo ou cota/);
 });
 
 test('teto de saldo: a parada vai ao status do artefato, que o publicador lê', () => {
@@ -609,10 +651,66 @@ test('teto de saldo: falha comum (sem saldo ou cota) segue as outras lentes e pa
   assert.doesNotMatch(r.stdout, /saldo ou cota/);
 });
 
-test('teto de turnos: 40 turnos por chamada (o teto anterior, 120, saiu)', () => {
+test('teto de turnos: 120 por chamada (volta ao valor anterior; o 40 não tinha medição de causa)', () => {
   const shell = shellDoPasso('revisar');
-  assert.match(shell, /--max-turns 40/);
-  assert.doesNotMatch(shell, /--max-turns 120/);
+  assert.match(shell, /--max-turns 120/);
+  assert.doesNotMatch(shell, /--max-turns 40\b/);
+});
+
+test('mudanças usam o mesmo filtro do diff: arquivo excluído (.githooks) não entra e sem filtro o passo para', () => {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'revisao-pr-filtro-'));
+  try {
+    const repo = path.join(raiz, 'repo');
+    const temp = path.join(raiz, 'runner');
+    fs.mkdirSync(repo);
+    fs.mkdirSync(path.join(temp, 'revisao'), { recursive: true });
+    const git = (...args) => {
+      const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+      assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    git('init', '-q');
+    git('config', 'user.email', 'teste@exemplo.invalid');
+    git('config', 'user.name', 'teste');
+    fs.mkdirSync(path.join(repo, '.githooks'));
+    fs.writeFileSync(path.join(repo, '.githooks', 'pre-commit'), 'a\n');
+    fs.writeFileSync(path.join(repo, 'app.py'), 'a\n');
+    fs.writeFileSync(path.join(repo, 'volta.py'), 'a\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'base');
+    const base = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(repo, '.githooks', 'pre-commit'), 'b\n');
+    fs.writeFileSync(path.join(repo, 'app.py'), 'b\n');
+    fs.writeFileSync(path.join(repo, 'volta.py'), 'b\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'mudanças');
+    const novo = git('rev-parse', 'HEAD');
+    // O filtro é o do passo de diff: NUL entre os pathspecs, como o passo grava.
+    const filtro = [':(exclude).githooks/**'];
+    fs.writeFileSync(path.join(temp, 'revisao', 'pathspec.bin'), filtro.map((s) => `${s}\0`).join(''));
+    const r = spawnSync('bash', ['-c', shellDoPasso('mudancas')], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { ...process.env, RUNNER_TEMP: temp, HEAD_SHA: novo, HEAD_ANTERIOR: base, HEADS_ANTERIORES: '' },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const dados = JSON.parse(fs.readFileSync(path.join(temp, 'revisao', 'mudancas.json'), 'utf8'));
+    assert.deepEqual([...dados.arquivos_mudados].sort(), ['app.py', 'volta.py'], 'só o que está no diff revisado');
+
+    // Caso infeliz: sem o filtro gravado pelo passo de diff, a lista não é gerada (não volta a incluir tudo).
+    fs.rmSync(path.join(temp, 'revisao', 'pathspec.bin'));
+    fs.rmSync(path.join(temp, 'revisao', 'mudancas.json'), { force: true });
+    const semFiltro = spawnSync('bash', ['-c', shellDoPasso('mudancas')], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { ...process.env, RUNNER_TEMP: temp, HEAD_SHA: novo, HEAD_ANTERIOR: base, HEADS_ANTERIORES: '' },
+    });
+    assert.notEqual(semFiltro.status, 0, 'sem filtro o passo para');
+    assert.match(semFiltro.stdout, /filtro do diff ausente/);
+    assert.equal(fs.existsSync(path.join(temp, 'revisao', 'mudancas.json')), false);
+  } finally {
+    fs.rmSync(raiz, { recursive: true, force: true });
+  }
 });
 
 test('teto de tamanho: docs, configuração de agente, scripts só de agente e lockfiles saem do diff', () => {
@@ -658,7 +756,8 @@ test('B3: passo de mudanças com python -I: json.py plantado no checkout não é
     const checkout = path.join(raiz, 'checkout');
     const temp = path.join(raiz, 'runner');
     fs.mkdirSync(checkout);
-    fs.mkdirSync(temp);
+    fs.mkdirSync(path.join(temp, 'revisao'), { recursive: true });
+    fs.writeFileSync(path.join(temp, 'revisao', 'pathspec.bin'), ':(exclude)*.md\0');
     const git = (...args) => {
       const r = spawnSync('git', args, { cwd: checkout, encoding: 'utf8' });
       assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);

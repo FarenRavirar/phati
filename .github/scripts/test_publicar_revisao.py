@@ -584,6 +584,56 @@ class LenteRetirada(PublicarBase):
         self.assertIn("Resolvidos desde a última revisão", self.corpo())
 
 
+class ResolucaoDoEscopo(PublicarBase):
+    """Achado sem lente atual não resolve (lente retirada ou versão antiga). O filtro de arquivos excluídos é do passo `mudancas` (testes node)."""
+    LENTES_ATUAIS = "seguranca_dados,bugs_regressao"
+
+    def escrever_lentes_vazias(self):
+        for lente in ("seguranca_dados", "bugs_regressao"):
+            with open(os.path.join(self.revisoes, f"review-parte-1-{lente}.json"), "w", encoding="utf-8") as f:
+                json.dump({"resumo": f"R {lente}.", "achados": []}, f)
+
+    def test_achado_sem_lente_com_lentes_atuais_nao_resolve(self):
+        # Versão antiga gravava achado sem `lente`; a lente atual não o reavaliou, então fica aberto.
+        self.manifesto(partes=1, revisados=("app/a.py",))
+        self.mudancas(["app/a.py"])
+        self.escrever_lentes_vazias()
+        antigo = achado_estado("app/a.py", "achado sem lente")
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(estado_com(antigo))}, ["--lentes", self.LENTES_ATUAIS])
+        self.assertEqual(rc, 0, self.stdout)
+        self.assertNotIn("Resolvidos desde a última revisão", self.corpo())
+        self.assertIn("achado sem lente", self.corpo())
+
+    def test_achado_sem_lente_em_execucao_unica_ainda_resolve(self):
+        # Regressão do legado: a execução `unica` (sem lentes) mantém a resolução dos achados sem lente.
+        self.manifesto(partes=1, revisados=("app/a.py",))
+        self.mudancas(["app/a.py"])
+        self.parte(1, {"resumo": "R.", "achados": []})
+        antigo = achado_estado("app/a.py", "achado legado")
+        rc, _ = self.rodar({"FAKE_RESUMO": resumo_do_bot(estado_com(antigo))})
+        self.assertEqual(rc, 0, self.stdout)
+        self.assertIn("Resolvidos desde a última revisão", self.corpo())
+
+
+class StatusDoArtefato(unittest.TestCase):
+    def test_status_dentro_do_temporario_gera_aviso(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with open(os.path.join(temp, "status.txt"), "w", encoding="utf-8") as f:
+                f.write("parada por saldo ou cota após 1 de 9 chamadas\n")
+            with mock.patch.dict(os.environ, {"RUNNER_TEMP": temp}):
+                avisos = pr.avisos_status(temp)
+        self.assertEqual(avisos, ["Revisão interrompida: parada por saldo ou cota após 1 de 9 chamadas."])
+
+    def test_status_fora_do_temporario_nao_e_lido(self):
+        # Entrada --revisoes apontando para fora do diretório temporário: nada é lido, nada vai ao resumo.
+        with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as fora:
+            with open(os.path.join(fora, "status.txt"), "w", encoding="utf-8") as f:
+                f.write("parada por saldo ou cota após 1 de 9 chamadas\n")
+            with mock.patch.dict(os.environ, {"RUNNER_TEMP": temp}):
+                avisos = pr.avisos_status(fora)
+        self.assertEqual(avisos, [])
+
+
 class ParadaPorSaldo(PublicarBase):
     def test_parada_no_status_do_artefato_sai_no_resumo_publicado(self):
         self.manifesto()

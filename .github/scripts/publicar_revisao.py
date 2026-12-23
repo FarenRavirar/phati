@@ -568,9 +568,10 @@ def principal_ler_head(repo, pr):
 def avisos_status(revisoes):
     """Parada por saldo ou cota (linha de status.txt do artefato, gravada pelo passo revisar) vira aviso no resumo."""
     try:
-        with open(os.path.join(revisoes, "status.txt"), encoding="utf-8") as f:
+        # Caminho de entrada (--revisoes) só é lido dentro do diretório temporário, como as outras entradas.
+        with open(caminho_sob_temporario(os.path.join(revisoes, "status.txt"), "status"), encoding="utf-8") as f:
             linhas = f.read().splitlines()
-    except OSError:
+    except (OSError, ErroPublicacao):
         return []
     return [f"Revisão interrompida: {sanear(linha)}." for linha in linhas
             if linha.startswith("parada por saldo ou cota")]
@@ -701,8 +702,10 @@ def publicar(a, id_resumo, anteriores, avisos, achados_brutos, campos_ok, resumo
             continue
         # Resolvido: arquivo do diff (revisado) ou fora do diff (revertido à base), com todas as partes válidas e
         # sem sobra no manifesto, e que mudou desde o head do achado. Sem prova de mudança, fica aberto com aviso.
-        if e.get("lente") is not None and e["lente"] not in LENTES:
-            # Lente retirada do revisor não reavalia o achado: sem reavaliação, ele fica aberto.
+        lente = e.get("lente")
+        lente_atual = lente in LENTES or (lente is None and "unica" in a.lentes)
+        if not lente_atual:
+            # Lente retirada ou achado sem lente (versão antiga) não é reavaliado pela lente atual: fica aberto.
             ainda_abertos.append(e)
             continue
         mudanca = mudou(e) if estado_partes_ok and e["arquivo"] not in nao_revisados else False

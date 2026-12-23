@@ -14,24 +14,31 @@ name: pr-code-review
 # entrega os JSON como artefato. `publicar` não faz checkout do PR: roda os scripts do SHA base e trata o artefato
 # como entrada não confiável. Só `publicar` tem pull-requests: write.
 #
-# Gatilhos: a PR abre, reabre, sai de rascunho ou recebe commit novo (synchronize: revisão a cada commit, pedido do
-# mantenedor). Não há gatilho por comentário: o checkout do commit resolvido depois do comentário dava TOCTOU (CodeQL
-# untrusted-checkout-toctou). Para revisar sem commit, fecha e reabre a PR.
+# Gatilho manual: só roda quando o mantenedor pede (`gh workflow run pr-code-review.yml -f pr=<número>`, ou pela aba
+# Actions). Um push ou uma PR nova NÃO dispara a revisão, para não gastar tokens do DeepSeek sem pedido (decisão do
+# mantenedor, 2026-12-23). O número é validado como inteiro antes de qualquer chamada. A PR é resolvida pela API no
+# momento da execução, então o head revisado é o commit atual da PR. Não há gatilho por comentário (TOCTOU, CodeQL
+# untrusted-checkout-toctou). Antes do merge, o disparo funciona só se o arquivo existir na branch indicada em --ref.
 
 on:
-  pull_request:
-    types: [opened, reopened, ready_for_review, synchronize]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Número da PR a revisar"
+        required: true
+        type: string
 
 permissions: {}
 
 # Sem cancelar: uma revisão em andamento termina e a próxima espera (o publicador atualiza o mesmo resumo).
 concurrency:
-  group: pr-code-review-${{ github.event.pull_request.number }}
+  group: pr-code-review-${{ inputs.pr }}
   cancel-in-progress: false
 
 jobs:
   revisar:
-    # PR de fork não recebe secret: o passo `pr` também recusa fork, pela API, antes de qualquer checkout.
+    # No disparo manual o secret existe no repositório; a barreira contra fork é o passo `pr`, que recusa PR de fork
+    # pela API antes de qualquer checkout.
     runs-on: ubuntu-24.04
     timeout-minutes: 200
     permissions:
@@ -62,8 +69,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          NUMERO: ${{ github.event.pull_request.number }}
+          NUMERO: ${{ inputs.pr }}
         run: |
+          # Número vai à URL da API e ao output: só dígitos (entrada manual, não confiável).
+          if [[ ! "$NUMERO" =~ ^[0-9]+$ ]]; then
+            echo "::error::pr precisa ser o número da PR (só dígitos); valor recusado, não ecoado no log"
+            exit 1
+          fi
           # head_ref e head.sha vêm da API, junto com o repositório do head (fork).
           dados=$(gh api "repos/$REPO/pulls/$NUMERO" --jq '[.base.sha, .head.sha, .head.repo.full_name] | @tsv')
           IFS=$'\t' read -r base_sha head_sha head_repo <<< "$dados"
@@ -102,7 +114,8 @@ jobs:
             ".github/skills/dsh-code-review/PROMPT-bugs_regressao.md:PROMPT-bugs_regressao.md" \
             ".github/scripts/montar_diff.py:montar_diff.py" \
             ".github/scripts/linhas_validas_diff.py:linhas_validas_diff.py" \
-            ".github/scripts/publicar_revisao.py:publicar_revisao.py"; do
+            ".github/scripts/publicar_revisao.py:publicar_revisao.py" \
+            ".github/scripts/resumo_chamada_claude.py:resumo_chamada_claude.py"; do
             origem="${par%%:*}"
             nome="${par##*:}"
             if git cat-file -e "$BASE_SHA:$origem" 2>/dev/null; then
@@ -132,6 +145,41 @@ jobs:
           echo "head=$(printf '%s\n' "$saida" | head -n 1)" >> "$GITHUB_OUTPUT"
           echo "heads=$(printf '%s\n' "$saida" | tail -n +2 | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
 
+      - name: Montar diff (até 3 partes) e linhas válidas para comentário inline
+        id: diff
+        if: ${{ steps.base.outputs.ok == 'true' }}
+        env:
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/revisao"
+          excluir=(
+            ':(exclude)*.lock' ':(exclude)package-lock.json' ':(exclude)pnpm-lock.yaml' ':(exclude)yarn.lock'
+            ':(exclude)Cargo.lock' ':(exclude)dist/**' ':(exclude)build/**' ':(exclude)target/**'
+            ':(exclude)node_modules/**' ':(exclude)*.min.js' ':(exclude)*.min.css'
+            ':(exclude)*.png' ':(exclude)*.jpg' ':(exclude)*.jpeg' ':(exclude)*.gif' ':(exclude)*.webp'
+            ':(exclude)*.ico' ':(exclude)*.woff' ':(exclude)*.woff2' ':(exclude)*.pdf' ':(exclude)*.zip'
+            ':(exclude)*.gz' ':(exclude)*.wasm'
+            # Escopo pedido aos revisores é só código (AGENTS.md, Review guidelines): docs, config de agente e scripts só
+            # de agente e hook ficam fora do diff, e cada chamada paga só o código. Lockfile aninhado também sai.
+            ':(exclude)*.md' ':(exclude)docs/**' ':(exclude)specs/**' ':(exclude).specify/**' ':(exclude)sessoes/**'
+            ':(exclude).claude/**' ':(exclude).agents/**' ':(exclude).githooks/**' ':(exclude)*package-lock.json'
+            ':(exclude)scripts/revisao-pre-commit.js' ':(exclude)scripts/revisao-pre-commit.test.js'
+            ':(exclude)scripts/revisao-delta.js' ':(exclude)scripts/revisao-delta.test.js'
+            ':(exclude)scripts/fase-sem-pendencia.js' ':(exclude)scripts/fase-sem-pendencia.test.js'
+            ':(exclude)scripts/codex-hooks.json' ':(exclude)scripts/phati-executor-*'
+          )
+          # O mesmo filtro vai ao passo de mudanças (NUL): arquivo excluído do diff nunca resolve achado.
+          printf '%s\0' "${excluir[@]}" > "$RUNNER_TEMP/revisao/pathspec.bin"
+          git diff --no-color --no-ext-diff "$BASE_SHA...$HEAD_SHA" -- . "${excluir[@]}" > "$RUNNER_TEMP/pr-completo.diff"
+          # Divide em até 3 partes de 4000 linhas, sem cortar arquivo que cabe; a sobra vai ao manifesto e ao resumo.
+          python3 "$RUNNER_TEMP/base/montar_diff.py" "$RUNNER_TEMP/pr-completo.diff" "$RUNNER_TEMP/revisao" 4000 3 > "$RUNNER_TEMP/montar.log"
+          cat "$RUNNER_TEMP/montar.log"
+          echo "partes=$(sed -n 's/^partes=//p' "$RUNNER_TEMP/montar.log")" >> "$GITHUB_OUTPUT"
+          # Linhas do lado novo que aceitam comentário inline: arquivo<TAB>número, só linhas adicionadas.
+          python3 "$RUNNER_TEMP/base/linhas_validas_diff.py" "$RUNNER_TEMP/pr-completo.diff" "$RUNNER_TEMP/revisao/linhas-validas.tsv"
+          echo "linhas_validas=$(wc -l < "$RUNNER_TEMP/revisao/linhas-validas.tsv")"
+
       - name: Arquivos alterados desde a revisão anterior
         id: mudancas
         if: ${{ steps.base.outputs.ok == 'true' }}
@@ -143,17 +191,25 @@ jobs:
           # Sem head anterior válido e alcançável, não dá para afirmar que um arquivo mudou: lista fica null.
           # Nomes saem com NUL (-z): o git não escapa caminho acentuado. por_head: mudanças desde cada head dos achados.
           mkdir -p "$RUNNER_TEMP/revisao"
+          # Mesmo filtro do passo de diff: o que ficou fora do diff não entra na lista de mudanças.
+          # Sem o filtro (passo de diff não rodou), para: sem ele a lista voltaria a incluir o que ficou fora da revisão.
+          if [[ ! -f "$RUNNER_TEMP/revisao/pathspec.bin" ]]; then
+            echo "::error::filtro do diff ausente; lista de mudanças não gerada"
+            exit 1
+          fi
+          excluir=()
+          while IFS= read -r -d '' pathspec; do excluir+=("$pathspec"); done < "$RUNNER_TEMP/revisao/pathspec.bin"
           # Global (head anterior) e por_head são independentes: sem global válido, o global fica null e por_head
           # ainda traz os heads dos achados que estão no checkout.
           global=""
           if [[ -n "$HEAD_ANTERIOR" ]] && git cat-file -e "$HEAD_ANTERIOR^{commit}" 2>/dev/null; then
-            git diff --name-only -z "$HEAD_ANTERIOR" "$HEAD_SHA" > "$RUNNER_TEMP/revisao/alterados.bin"
+            git diff --name-only -z "$HEAD_ANTERIOR" "$HEAD_SHA" -- . "${excluir[@]}" > "$RUNNER_TEMP/revisao/alterados.bin"
             global="$RUNNER_TEMP/revisao/alterados.bin"
           fi
           extras=()
           for h in $HEADS_ANTERIORES; do
             if git cat-file -e "$h^{commit}" 2>/dev/null; then
-              git diff --name-only -z "$h" "$HEAD_SHA" > "$RUNNER_TEMP/revisao/desde-$h.bin"
+              git diff --name-only -z "$h" "$HEAD_SHA" -- . "${excluir[@]}" > "$RUNNER_TEMP/revisao/desde-$h.bin"
               extras+=("$h" "$RUNNER_TEMP/revisao/desde-$h.bin")
             fi
           done
@@ -204,38 +260,6 @@ jobs:
           node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs"
           claude --version
 
-      - name: Montar diff (até 3 partes) e linhas válidas para comentário inline
-        id: diff
-        if: ${{ steps.base.outputs.ok == 'true' }}
-        env:
-          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
-          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
-        run: |
-          excluir=(
-            ':(exclude)*.lock' ':(exclude)package-lock.json' ':(exclude)pnpm-lock.yaml' ':(exclude)yarn.lock'
-            ':(exclude)Cargo.lock' ':(exclude)dist/**' ':(exclude)build/**' ':(exclude)target/**'
-            ':(exclude)node_modules/**' ':(exclude)*.min.js' ':(exclude)*.min.css'
-            ':(exclude)*.png' ':(exclude)*.jpg' ':(exclude)*.jpeg' ':(exclude)*.gif' ':(exclude)*.webp'
-            ':(exclude)*.ico' ':(exclude)*.woff' ':(exclude)*.woff2' ':(exclude)*.pdf' ':(exclude)*.zip'
-            ':(exclude)*.gz' ':(exclude)*.wasm'
-            # Escopo pedido aos revisores é só código (AGENTS.md, Review guidelines): docs, config de agente e scripts só
-            # de agente e hook ficam fora do diff, e cada chamada paga só o código. Lockfile aninhado também sai.
-            ':(exclude)*.md' ':(exclude)docs/**' ':(exclude)specs/**' ':(exclude).specify/**' ':(exclude)sessoes/**'
-            ':(exclude).claude/**' ':(exclude).agents/**' ':(exclude).githooks/**' ':(exclude)*package-lock.json'
-            ':(exclude)scripts/revisao-pre-commit.js' ':(exclude)scripts/revisao-pre-commit.test.js'
-            ':(exclude)scripts/revisao-delta.js' ':(exclude)scripts/revisao-delta.test.js'
-            ':(exclude)scripts/fase-sem-pendencia.js' ':(exclude)scripts/fase-sem-pendencia.test.js'
-            ':(exclude)scripts/codex-hooks.json' ':(exclude)scripts/phati-executor-*'
-          )
-          git diff --no-color --no-ext-diff "$BASE_SHA...$HEAD_SHA" -- . "${excluir[@]}" > "$RUNNER_TEMP/pr-completo.diff"
-          # Divide em até 3 partes de 4000 linhas, sem cortar arquivo que cabe; a sobra vai ao manifesto e ao resumo.
-          python3 "$RUNNER_TEMP/base/montar_diff.py" "$RUNNER_TEMP/pr-completo.diff" "$RUNNER_TEMP/revisao" 4000 3 > "$RUNNER_TEMP/montar.log"
-          cat "$RUNNER_TEMP/montar.log"
-          echo "partes=$(sed -n 's/^partes=//p' "$RUNNER_TEMP/montar.log")" >> "$GITHUB_OUTPUT"
-          # Linhas do lado novo que aceitam comentário inline: arquivo<TAB>número, só linhas adicionadas.
-          python3 "$RUNNER_TEMP/base/linhas_validas_diff.py" "$RUNNER_TEMP/pr-completo.diff" "$RUNNER_TEMP/revisao/linhas-validas.tsv"
-          echo "linhas_validas=$(wc -l < "$RUNNER_TEMP/revisao/linhas-validas.tsv")"
-
       - name: Revisar PR com DeepSeek (uma chamada por parte e por lente, sem Bash)
         id: revisar
         if: ${{ steps.base.outputs.ok == 'true' && steps.diff.outputs.partes != '' && steps.diff.outputs.partes != '0' }}
@@ -265,9 +289,8 @@ jobs:
           : > "$RUNNER_TEMP/revisao/status.txt"
           prompt="$(cat "$RUNNER_TEMP/base/PROMPT.md")"
           pior=0
-          # Teto de gasto: falha de saldo ou cota (DeepSeek 402, doc de códigos de erro) para as chamadas restantes.
-          # Padrão a confirmar na primeira falha real do CLI: o log não sai do runner.
-          padrao_saldo='\b402\b|[Ii]nsufficient[ _][Bb]alance|insufficient_quota|quota exceeded|saldo insuficiente'
+          # Teto de gasto: falha de saldo ou cota para as chamadas restantes. A decisão vem dos campos do JSON do CLI
+          # (api_error_status 402, ou texto de saldo no result de um erro), pelo resumo_chamada_claude.py --saldo.
           feitas=0
           set -- $LENTES
           total=$((PARTES * $#))
@@ -291,8 +314,8 @@ jobs:
           - Diff desta parte (leia com a ferramenta Read): $diff_parte
           - Único arquivo que você pode gravar, com a ferramenta Write (a permissão é a de Edit para este caminho): $saida" \
                 --model "$ANTHROPIC_MODEL" \
-                --output-format text \
-                --max-turns 40 \
+                --output-format json \
+                --max-turns 120 \
                 --permission-mode default \
                 --safe-mode \
                 --setting-sources user \
@@ -304,14 +327,12 @@ jobs:
               rc=$?
               feitas=$((feitas + 1))
               echo "parte-$n lente-$lente claude_rc=$rc" | tee -a "$RUNNER_TEMP/revisao/status.txt"
+              # Motivo do fim e gasto da chamada (subtype, terminal_reason, turnos, custo, tokens). Sem texto do modelo.
+              echo "parte-$n lente-$lente $(python3 -I "$RUNNER_TEMP/base/resumo_chamada_claude.py" "$log")"
               # Chamada com erro ou timeout não conta como revisão, mesmo com JSON gravado: o arquivo sai.
               if [[ "$rc" != "0" ]]; then pior=$rc; rm -f "$saida"; fi
-              if [[ "$rc" != "0" ]] && grep -qE "$padrao_saldo" "$log"; then
-                # Motivo: primeira linha do log que casa; a chave da API é trocada antes de sair no log público.
-                # Ordem: a chave sai antes do corte; cortar antes deixaria um pedaço dela no log.
-                motivo="$(grep -E -m1 "$padrao_saldo" "$log")"
-                if [[ -n "${ANTHROPIC_AUTH_TOKEN:-}" ]]; then motivo="${motivo//"$ANTHROPIC_AUTH_TOKEN"/***}"; fi
-                motivo="${motivo:0:200}"
+              # Motivo fixo, vindo do JSON; nenhum texto do erro ou do modelo sai no log.
+              if [[ "$rc" != "0" ]] && motivo="$(python3 -I "$RUNNER_TEMP/base/resumo_chamada_claude.py" --saldo "$log")"; then
                 echo "::error::DeepSeek sem saldo ou cota; as chamadas restantes não foram feitas. Motivo: $motivo"
                 echo "::notice::chamadas não feitas: $((total - feitas))"
                 echo "parada por saldo ou cota após $feitas de $total chamadas" >> "$RUNNER_TEMP/revisao/status.txt"
