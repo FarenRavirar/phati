@@ -25,7 +25,9 @@ pub const IMG_SRC_PADRAO: &str = "img-src 'self' data: blob:";
 pub const CONNECT_SRC_PADRAO: &str = "connect-src 'self'";
 const MARCA_META: &str = "http-equiv=\"content-security-policy\" content=\"";
 // Cascas que só saem por `html`, depois da checagem do servidor. Pedidas direto pelo `servir` dariam a casca sem sessão.
-const CASCAS_AUTORIZADAS: [&str; 2] = ["/spa.html", "/entrar/index.html"];
+// Cada uma sai só pelo handler da rota (login, início, mapa); pedida direto pelo `servir` dá 404. A tela de esqueci a senha
+// não tem dado nem sessão: sai pelo `servir` (também em `/esqueci-senha/`, que o roteador do SvelteKit usa ao navegar).
+const CASCAS_AUTORIZADAS: [&str; 3] = ["/spa.html", "/entrar/index.html", "/inicio/index.html"];
 // Teto da leitura do corpo HTML para comparar com as cascas: cascas do build são pequenas.
 const LIMITE_HTML: usize = 16 * 1024 * 1024;
 

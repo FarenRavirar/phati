@@ -13,7 +13,7 @@ use tower_sessions::Session;
 
 use crate::{
     EstadoWeb,
-    catalogo::{abrir_transacao, fazenda_tem_acesso, ids_validos, nao_encontrado, sessao_pessoa},
+    catalogo::{abrir_transacao, ids_validos, nao_encontrado, sessao_pessoa},
     pede_json,
 };
 use banco::raster::{ErroRaster, ResultadoTile};
@@ -82,10 +82,12 @@ pub async fn tile(
     };
     // Fazenda inteira (pode) ou, para raster de sub-área, a sub-área concedida (D121): a leitura do catálogo já
     // passa pela RLS com a mesma regra; o `pode` da sub-área confere de novo antes de qualquer arquivo.
-    let fazenda_liberada = match fazenda_tem_acesso(&mut tx, pessoa, empresa_id, fazenda_id).await {
-        Ok(liberada) => liberada,
-        Err(_) => return indisponivel(),
-    };
+    // Só a fazenda inteira libera o raster da fazenda (Django: ortofoto não aparece para quem tem só sub-área).
+    let fazenda_liberada =
+        match banco::pode_na_transacao(&mut tx, pessoa, empresa_id, fazenda_id, true).await {
+            Ok(liberada) => liberada,
+            Err(_) => return indisponivel(),
+        };
     let Ok(fonte) = banco::raster::buscar_fonte(&mut tx, empresa_id, fazenda_id, raster_id).await
     else {
         return indisponivel();

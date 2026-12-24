@@ -124,6 +124,44 @@ async fn arvore_de_subareas_tem_ate_tres_niveis_e_e_somente_leitura() {
     pool.close().await;
 }
 
+// Selo "Arquivada" (E1): o catálogo diz se a fazenda está arquivada. Feliz: fazenda 20 arquivada vira true;
+// infeliz: fazenda 21, ativa, vira false (ausência de arquivamento não pode aparecer como arquivada).
+#[tokio::test]
+async fn catalogo_informa_arquivada_so_quando_a_fazenda_esta_arquivada() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    let (status, ativa) = json_da(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "GET",
+            "/empresa/10/fazenda/21/catalogo",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ativa["fazenda"]["arquivada"], false);
+
+    arquivar_fazenda_20_com_sub_areas(&pool).await;
+    let (status, arquivada) = json_da(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "GET",
+            "/empresa/10/fazenda/20/catalogo",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(arquivada["fazenda"]["arquivada"], true);
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
 // Arquiva a fazenda 20 e as sub-áreas dela no mesmo ato (como o Django: arquivar fazenda arquiva as sub-áreas).
 async fn arquivar_fazenda_20_com_sub_areas(pool: &sqlx::PgPool) {
     sqlx::raw_sql(
@@ -677,30 +715,72 @@ async fn sub_area_raiz_arquivada_esvazia_a_arvore() {
     pool.close().await;
 }
 
-// Spec 020 T5.5.4 achado (b), medido em 2026-12-21: quem tem só a sub-área 101 (pessoa 38, mesmo com categoria)
-// recebe 404 igual ao inexistente no catálogo da fazenda 20, porque `fazenda_autorizada` não lê a linha da fazenda
-// sob a RLS `fazenda_escopo` (`autorizado(empresa, fazenda, NULL)`), o mesmo predicado de `versao_escopo`. Assim
-// `camadas_do_catalogo` nunca roda para esse caso: a RLS de `versao_camada` não esconde camada nessa rota.
-#[tokio::test]
-async fn catalogo_de_quem_so_tem_sub_area_responde_igual_ao_inexistente() {
-    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+/// Pessoa 38 com concessão só na sub-área 101 da fazenda 20 (categoria `pesquisa`), sem concessão na fazenda 21.
+async fn concessao_so_sub_area_101(pool: &sqlx::PgPool) {
     sqlx::query("INSERT INTO app.pessoa (id, cpf, senha_hash) VALUES (38, 'removido:38', 'hash')")
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
     sqlx::query(
         "INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id)
          VALUES (69, 38, 10, 20, 101, 43)",
     )
-    .execute(&pool)
+    .execute(pool)
     .await
     .unwrap();
     sqlx::query(
         "INSERT INTO app.concessao_categoria (concessao_id, categoria) VALUES (69, 'pesquisa')",
     )
-    .execute(&pool)
+    .execute(pool)
     .await
     .unwrap();
+}
+
+// Paridade com o Django (D223): quem tem só a sub-área 101 abre a fazenda 20 e recebe só as camadas com feição nela
+// (`servidor/catalogo/alcance.py::_camadas`).
+#[tokio::test]
+async fn catalogo_de_quem_so_tem_sub_area_abre_a_fazenda_so_com_o_alcance() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    concessao_so_sub_area_101(&pool).await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 38).await;
+    let (status_da_sub_area, corpo_da_sub_area) = corpo_bruto(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "GET",
+            "/empresa/10/fazenda/20/catalogo",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        status_da_sub_area,
+        StatusCode::OK,
+        "fazenda 20 abre pela sub-área 101"
+    );
+    let json: serde_json::Value = serde_json::from_slice(&corpo_da_sub_area).unwrap();
+    let ids: Vec<i64> = json["camadas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![71],
+        "só a camada com feição na 101 (Django `_camadas`)"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Paridade com o Django (D223; achado (b) da T5.5.4, de 2026-12-21, revisto em 2026-12-24): fora do alcance da
+// sub-área, a fazenda 21 responde igual à inexistente (999).
+#[tokio::test]
+async fn catalogo_de_quem_so_tem_sub_area_responde_igual_ao_inexistente() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    concessao_so_sub_area_101(&pool).await;
     let app = common::app_catalogo(&pool).await;
     let cookie = common::sessao_para(&pool, 38).await;
     let (status, negado) = corpo_bruto(
@@ -708,7 +788,7 @@ async fn catalogo_de_quem_so_tem_sub_area_responde_igual_ao_inexistente() {
             &app,
             Some(&cookie),
             "GET",
-            "/empresa/10/fazenda/20/catalogo",
+            "/empresa/10/fazenda/21/catalogo",
         )
         .await,
     )
@@ -788,4 +868,150 @@ async fn corpo_bruto(resposta: Response) -> (StatusCode, Vec<u8>) {
     let status = resposta.status();
     let corpo = to_bytes(resposta.into_body(), 256 * 1024).await.unwrap();
     (status, corpo.to_vec())
+}
+
+#[tokio::test]
+async fn catalogo_informa_fonte_e_data_da_area_so_quando_existem() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    // Fonte e data sintéticas só na fazenda 20; a 21 segue sem os dois (0009, "Sem informação" na tela).
+    sqlx::query(
+        "UPDATE app.fazenda SET area_fonte = 'Levantamento sintético', area_data = '2026-01-15' WHERE id = 20",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, com) = json_da(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "GET",
+            "/empresa/10/fazenda/20/catalogo",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(com["fazenda"]["area_fonte"], "Levantamento sintético");
+    assert_eq!(com["fazenda"]["area_data"], "2026-01-15");
+
+    let (status, sem) = json_da(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "GET",
+            "/empresa/10/fazenda/21/catalogo",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        sem["fazenda"]["area_fonte"].is_null(),
+        "ausente precisa ser null"
+    );
+    assert!(
+        sem["fazenda"]["area_data"].is_null(),
+        "ausente precisa ser null"
+    );
+
+    // Caminho infeliz: fonte só com espaço é recusada pelo banco (CHECK da 0009).
+    let recusada = sqlx::query("UPDATE app.fazenda SET area_fonte = '   ' WHERE id = 21")
+        .execute(&pool)
+        .await;
+    assert!(recusada.is_err(), "fonte vazia precisa ser recusada");
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn catalogo_lista_rasters_da_fazenda_e_nao_lista_o_de_fazenda_sem_acesso() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    // Raster sintético só na fazenda 20 (metadados R25 completos). O caminho fica no disco privado; a lista não o expõe.
+    sqlx::query(
+        "INSERT INTO app.raster_fonte
+            (empresa_id, fazenda_id, nome, caminho_relativo, formato, srid, bandas, nodata,
+             fonte, data_referencia, unidade, metodo, extensao)
+         VALUES (10, 20, 'MDT sintetico', 'mdt_sintetico.tif', 'geotiff', 4326, 1, -9999,
+                 'Levantamento sintetico', '2026-01-15', 'm', 'interpolacao',
+                 ST_GeomFromText('POLYGON((0 0,1 0,1 1,0 1,0 0))', 4326))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, com) = json_da(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "GET",
+            "/empresa/10/fazenda/20/catalogo",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rasters = com["rasters"].as_array().unwrap();
+    assert_eq!(rasters.len(), 1);
+    assert_eq!(rasters[0]["nome"], "MDT sintetico");
+    assert_eq!(rasters[0]["fonte"], "Levantamento sintetico");
+    assert_eq!(rasters[0]["data_referencia"], "2026-01-15");
+    assert!(
+        rasters[0].get("caminho_relativo").is_none(),
+        "caminho do disco privado não sai na lista"
+    );
+
+    let (status, sem) = json_da(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "GET",
+            "/empresa/10/fazenda/21/catalogo",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sem["rasters"].as_array().unwrap().len(), 0);
+
+    // Fazenda 22 não é visível a esta pessoa: 404 genérico, sem lista de raster.
+    let status = status_sem_corpo(&app, &cookie, "/empresa/10/fazenda/22/catalogo").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+/// Cabeçalhos das respostas de dado por pessoa (listagem, árvore e catálogo): `private, no-cache` e `Vary: Cookie`,
+/// para que cache compartilhado não sirva a resposta a outra pessoa (mesmo padrão de busca e tile).
+#[tokio::test]
+async fn listagem_arvore_e_catalogo_respondem_privados_e_variam_por_cookie() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    for uri in [
+        "/fazendas",
+        "/empresa/10/fazenda/20/arvore",
+        "/empresa/10/fazenda/21/catalogo",
+    ] {
+        let resposta = requisitar(&app, Some(&cookie), "GET", uri).await;
+        assert_eq!(resposta.status(), StatusCode::OK, "{uri}");
+        assert_eq!(
+            resposta.headers()[header::CACHE_CONTROL],
+            "private, no-cache",
+            "{uri}"
+        );
+        assert_eq!(resposta.headers()[header::VARY], "Cookie", "{uri}");
+    }
+
+    drop(app);
+    common::limpar(&base, &nome).await;
 }

@@ -10,7 +10,7 @@ test.beforeAll(() => { expect(base, 'PHATI_URL_NAVEGADOR').toBeTruthy();
   expect(SENHA, 'PHATI_SENHA_SINTETICA').toBeTruthy(); });
 
 const catalogo = {
-  fazenda: { id: 1, empresa_id: 1, nome: 'Fazenda Fixture', area: '10 ha', municipio: 'Municipio Fixture' },
+  fazenda: { id: 1, empresa_id: 1, nome: 'Fazenda Fixture', area: '10 ha', municipio: 'Municipio Fixture', arquivada: false },
   camadas: [
     { id: 10, nome: 'Poligonos', ordem: 1, tipo: 'poligono', estilo: { cor: '#438851', preenchimento: '#438851', contorno: '#1f5d31', transparencia: 0.45 } },
     { id: 11, nome: 'Estimativas', ordem: 2, tipo: 'linha', estilo: { cor: '#d97706', preenchimento: '#d97706', contorno: '#92400e', transparencia: 0.45 } },
@@ -88,6 +88,9 @@ test.describe('Mapa SvelteKit (T5.9.7 e T5.9.14)', () => {
     await instalarFixtures(page);
     await entrar(page);
     await expect(page.locator('#fundo-google')).toBeHidden();
+    await expect(page.locator('#fundo-neutro')).toBeHidden();
+    // Controle de opacidade em porcentagem (0 a 100), não transparência de 0 a 1 (E1, telas.md §4).
+    await expect(page.locator('#lista-camadas input[type=range]').first()).toHaveAttribute('max', '100');
     const primeira = page.locator('#lista-camadas input[type=checkbox]').first();
     await primeira.check();
     await expect(page.locator('#legenda [data-camada-id]')).toHaveCount(1);
@@ -356,6 +359,8 @@ test.describe('Mapa SvelteKit (T5.9.7 e T5.9.14)', () => {
     await page.locator('#lista-camadas input[data-camada-id="10"]').check();
     await page.evaluate(() => document.getElementById('mapa').mapa.fitBounds([[-48.1, -15.1], [-47.9, -14.9]], { duration: 0, padding: 0 }));
     const ponto = await page.evaluate(() => { const p = document.getElementById('mapa').mapa.project([-48, -15]); return { x: p.x, y: p.y }; });
+    // Na 320×568 o cabeçalho e a barra empurram o mapa para baixo da dobra: o mapa entra na tela antes de medir o clique.
+    await page.locator('#mapa').scrollIntoViewIfNeeded();
     const caixaMapa = await page.locator('#mapa').boundingBox();
     await page.mouse.click(caixaMapa.x + ponto.x + 4, caixaMapa.y + ponto.y);
     await expect(page.locator('#ficha')).toBeVisible();
@@ -433,6 +438,70 @@ test.describe('Mapa SvelteKit (T5.9.7 e T5.9.14)', () => {
     await page.locator('#fundo-google').click();
     await expect(page.locator('#mensagem-mapa')).toHaveText('Satélite ligado.');
     expect(await estado()).toEqual({ fonte: true, camada: true });
+  });
+
+  // T6.2: a trilha é texto (Empresa / Fazenda, sem link); o nome da empresa vem do /escopo da sessão real.
+  test('trilha mostra empresa e fazenda como texto, sem link', async ({ page }) => {
+    await instalarFixtures(page);
+    await entrar(page);
+    const trilha = page.getByRole('navigation', { name: 'Você está em' });
+    await expect(trilha).toContainText('Empresa Sintetica');
+    await expect(trilha.getByRole('listitem').last()).toHaveText('Fazenda Fixture');
+    await expect(trilha.getByRole('listitem').last()).toHaveAttribute('aria-current', 'page');
+    await expect(trilha.locator('a')).toHaveCount(0);
+  });
+
+  // T6.1 (estilo inicial por tipo): a cor de preenchimento e de contorno sai do catálogo, não de cor fixa do código.
+  test('estilo inicial da camada de polígono vem do catálogo (preenchimento e contorno)', async ({ page }) => {
+    await instalarFixtures(page);
+    await entrar(page);
+    const cores = await page.evaluate(() => {
+      const mapa = document.getElementById('mapa').mapa;
+      return { preenchimento: mapa.getPaintProperty('camada-10', 'fill-color'), contorno: mapa.getPaintProperty('camada-10', 'fill-outline-color') };
+    });
+    expect(cores).toEqual({ preenchimento: '#438851', contorno: '#1f5d31' });
+  });
+
+  // T6.5: nome hostil vindo do servidor aparece literal no título e na trilha; nenhum diálogo, elemento ou atributo nasce dele.
+  test('nome hostil da fazenda aparece como texto no título e na trilha, sem executar', async ({ page }) => {
+    const hostil = '<img src=x onerror="alert(1)">Fazenda <b>X</b>';
+    const disparos = [];
+    page.on('dialog', (dialogo) => { disparos.push(dialogo.message()); void dialogo.dismiss(); });
+    await instalarFixtures(page, { catalogo: { ...catalogo, fazenda: { ...catalogo.fazenda, nome: hostil } } });
+    await entrar(page);
+    await expect(page.locator('#titulo-fazenda')).toHaveText(hostil);
+    await expect(page.getByRole('navigation', { name: 'Você está em' }).getByRole('listitem').last()).toHaveText(hostil);
+    expect(await page.evaluate(() => document.querySelectorAll('img[src="x"], #titulo-fazenda b').length)).toBe(0);
+    expect(disparos, 'diálogo de alerta disparado por texto do servidor').toEqual([]);
+  });
+
+  // T6.2 (telas.md §4, abaixo de 48 rem): a ficha vira folha até a base; "Fechar ficha" e Esc devolvem o painel.
+  // Acima de 48 rem a ficha continua no fluxo (position static) e Esc não fecha nada.
+  test('ficha vira folha abaixo de 48 rem, fecha pelo botão e pelo Esc; acima segue no fluxo', async ({ page }) => {
+    const dadosSemAlertas = { ...dados, alertas: [] };
+    await instalarFixtures(page, { dados: dadosSemAlertas });
+    await page.setViewportSize({ width: 320, height: 568 });
+    await entrar(page);
+    await page.locator('#lista-camadas input[type=checkbox]').first().check();
+    await page.locator('#mapa').click();
+    const ficha = page.locator('#ficha');
+    await expect(ficha).toBeVisible();
+    const folha = await ficha.boundingBox();
+    expect(Math.round(folha.y + folha.height), 'a folha chega à base da janela').toBe(568);
+    expect(Math.abs(folha.y - 568 * 0.25), 'a folha começa a 25% da altura da janela').toBeLessThanOrEqual(1);
+    expect(await ficha.evaluate((el) => getComputedStyle(el).position)).toBe('fixed');
+    await page.locator('#fechar-ficha').click();
+    await expect(ficha).toBeHidden();
+    await page.locator('#mapa').click();
+    await expect(ficha).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(ficha).toBeHidden();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.locator('#mapa').click();
+    await expect(ficha).toBeVisible();
+    expect(await ficha.evaluate((el) => getComputedStyle(el).position), 'acima de 48 rem a ficha segue no fluxo').toBe('static');
+    await page.keyboard.press('Escape');
+    await expect(ficha, 'Esc não fecha a ficha acima de 48 rem').toBeVisible();
   });
 
   for (const viewport of [{ width: 1280, height: 720 }, { width: 320, height: 568 }]) {

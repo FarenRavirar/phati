@@ -50,7 +50,8 @@ async fn app_de_outra_empresa_nao_le_concessao_categoria() {
     app_de_outra_empresa_nao_le("SELECT count(*) FROM app.concessao_categoria").await;
 }
 
-// O papel app só lê tabelas e executa funções: nenhuma sequência do schema app é usável por ele.
+// O papel app só lê tabelas e executa funções: nenhuma sequência do schema app é usável por ele, exceto a do pedido de
+// redefinição (`pedido_redefinicao_id_seq`, GRANT da migração 0009, spec 020 T6.1): o INSERT do pedido precisa dela.
 // CASE: has_sequence_privilege só para relkind 'S' (medido: a ordem do WHERE não garante, e tipo não é sequência).
 #[tokio::test]
 async fn app_nao_tem_uso_de_sequencias() {
@@ -60,9 +61,12 @@ async fn app_nao_tem_uso_de_sequencias() {
         .await
         .unwrap();
     assert!(sequencias > 0, "controle: o schema app tem sequências");
-    let com_uso: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'app' AND c.relkind = 'S' AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege('app', c.oid, 'USAGE') END")
+    let com_uso: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'app' AND c.relkind = 'S' AND c.relname <> 'pedido_redefinicao_id_seq' AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege('app', c.oid, 'USAGE') END")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(com_uso, 0, "papel app tem USAGE em sequência do schema app");
+    assert_eq!(
+        com_uso, 0,
+        "papel app tem USAGE em sequência do schema app, fora a exceção do pedido de redefinição"
+    );
 }

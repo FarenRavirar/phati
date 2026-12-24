@@ -1,7 +1,7 @@
 //! Catálogo mínimo, listagem paginada, árvore de sub-áreas e camadas GeoJSON (spec 020, R5/R6/R10/R16/R18).
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::LazyLock,
 };
 
@@ -68,7 +68,7 @@ impl From<sqlx::Error> for Falha {
     }
 }
 
-fn resposta_falha(falha: Falha) -> Response {
+pub(crate) fn resposta_falha(falha: Falha) -> Response {
     match falha {
         Falha::NaoEncontrada => nao_encontrado(),
         Falha::Servico => (StatusCode::SERVICE_UNAVAILABLE, "indisponivel").into_response(),
@@ -121,7 +121,16 @@ pub(crate) fn ids_validos(empresa: &str, fazenda: &str) -> Option<(i64, i64)> {
 
 type LinhaFazenda = (i64, i64, String, Option<f64>, Option<String>);
 // Linha de `fazenda_autorizada`: a de `LinhaFazenda` mais o arquivamento (true se arquivada).
-type LinhaFazendaAutorizada = (i64, i64, String, Option<f64>, Option<String>, bool);
+type LinhaFazendaAutorizada = (
+    i64,
+    i64,
+    String,
+    Option<f64>,
+    Option<String>,
+    bool,
+    Option<String>,
+    Option<String>,
+);
 type LinhaAtributoCatalogo = (i64, String, bool, bool, Option<String>, Option<i64>);
 
 struct FazendaBasica {
@@ -132,6 +141,9 @@ struct FazendaBasica {
     municipio: Option<String>,
     // Fazenda arquivada: a árvore mostra as sub-áreas arquivadas também (Django fazenda.py:205-207, R11).
     arquivada: bool,
+    // Fonte e data da área (migração 0009, fase 6): ausentes ficam None, e a tela mostra "Sem informação".
+    area_fonte: Option<String>,
+    area_data: Option<String>,
 }
 
 async fn fazenda_autorizada(
@@ -140,28 +152,43 @@ async fn fazenda_autorizada(
     empresa_id: i64,
     fazenda_id: i64,
 ) -> Result<Option<FazendaBasica>, Falha> {
-    let permitido = banco::pode_na_transacao(tx, pessoa, empresa_id, fazenda_id, true).await?;
+    // Fazenda visível pela fazenda inteira ou por uma sub-área concedida (Django `fazendas_das_sub_areas`). O dado da
+    // fazenda inteira (raster) tem checagem própria em raster.rs, e a feição e a camada saem filtradas pela RLS.
+    let permitido =
+        banco::pode_ver_fazenda_na_transacao(tx, pessoa, empresa_id, fazenda_id).await?;
     if !permitido {
         return Ok(None);
     }
     let linha: Option<LinhaFazendaAutorizada> = sqlx::query_as(
-        "SELECT id, empresa_id, nome, area_ha, municipio, arquivada_em IS NOT NULL FROM app.fazenda
+        "SELECT id, empresa_id, nome, area_ha, municipio, arquivada_em IS NOT NULL, area_fonte, area_data::text FROM app.fazenda
          WHERE id = $1 AND empresa_id = $2",
     )
     .bind(fazenda_id)
     .bind(empresa_id)
     .fetch_optional(&mut **tx)
     .await?;
-    Ok(linha.map(
-        |(id, empresa_id, nome, area_ha, municipio, arquivada)| FazendaBasica {
-            id,
-            empresa_id,
-            nome,
-            area_ha,
-            municipio,
-            arquivada,
-        },
-    ))
+    let Some((id, empresa_id, nome, area_ha, municipio, arquivada, area_fonte, area_data)) = linha
+    else {
+        return Ok(None);
+    };
+    // Área, fonte e data só com `ver` na fazenda inteira (Django `areas_das_fazendas`): quem vê só a sub-área recebe "Sem dados".
+    let fazenda_inteira =
+        banco::pode_na_transacao(tx, pessoa, empresa_id, fazenda_id, true).await?;
+    let (area_ha, area_fonte, area_data) = if fazenda_inteira {
+        (area_ha, area_fonte, area_data)
+    } else {
+        (None, None, None)
+    };
+    Ok(Some(FazendaBasica {
+        id,
+        empresa_id,
+        nome,
+        area_ha,
+        municipio,
+        arquivada,
+        area_fonte,
+        area_data,
+    }))
 }
 
 pub(crate) async fn fazenda_tem_acesso(
@@ -247,6 +274,122 @@ pub async fn listar_fazendas(
     }
 }
 
+#[derive(Serialize, Debug, PartialEq)]
+pub(crate) struct FazendaDoEscopo {
+    id: i64,
+    nome: String,
+    municipio: Option<String>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub(crate) struct EmpresaDoEscopo {
+    id: i64,
+    nome: String,
+    fazendas: Vec<FazendaDoEscopo>,
+}
+
+// Linha de empresa com a fazenda ao lado (LEFT JOIN): fazenda `None` é empresa sem fazenda visível.
+type LinhaEscopo = (i64, String, Option<i64>, Option<String>, Option<String>);
+
+/// Seletor de escopo (R11, P4): empresas e fazendas que a pessoa enxerga, pela RLS de `app.empresa` e `app.fazenda`.
+/// A busca do seletor filtra no navegador sobre esta lista já permitida; o servidor não recebe busca.
+// Sem paginação e sem teto, como o Django (`servidor/projeto/escopo.py::seletor_da_pessoa`, lista inteira).
+pub async fn escopo(State(estado): State<EstadoWeb>, session: Session, uri: Uri) -> Response {
+    let pessoa = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match escopo_impl(&estado, pessoa).await {
+        Ok(resposta) => resposta,
+        Err(falha) => resposta_falha(falha),
+    }
+}
+
+async fn escopo_impl(estado: &EstadoWeb, pessoa: i64) -> Result<Response, Falha> {
+    let mut tx = abrir_transacao(estado, pessoa).await?;
+    let linhas: Vec<LinhaEscopo> = sqlx::query_as(
+        "SELECT e.id, e.nome, f.id, f.nome, f.municipio
+         FROM app.empresa e
+         LEFT JOIN app.fazenda f ON f.empresa_id = e.id AND f.arquivada_em IS NULL
+         ORDER BY e.nome, e.id, f.nome, f.id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(crate::marcar_resposta_privada(
+        axum::Json(json!({ "empresas": agrupar_escopo(linhas) })).into_response(),
+    ))
+}
+
+// Linhas ordenadas por empresa: empresas iguais ficam seguidas, então um passe basta.
+fn agrupar_escopo(linhas: Vec<LinhaEscopo>) -> Vec<EmpresaDoEscopo> {
+    let mut empresas: Vec<EmpresaDoEscopo> = Vec::new();
+    for (empresa_id, empresa_nome, fazenda_id, fazenda_nome, municipio) in linhas {
+        if empresas.last().is_none_or(|ultima| ultima.id != empresa_id) {
+            empresas.push(EmpresaDoEscopo {
+                id: empresa_id,
+                nome: empresa_nome,
+                fazendas: Vec::new(),
+            });
+        }
+        if let (Some(id), Some(nome), Some(ultima)) =
+            (fazenda_id, fazenda_nome, empresas.last_mut())
+        {
+            ultima.fazendas.push(FazendaDoEscopo {
+                id,
+                nome,
+                municipio,
+            });
+        }
+    }
+    empresas
+}
+
+#[cfg(test)]
+mod agrupar_escopo_tests {
+    use super::{EmpresaDoEscopo, FazendaDoEscopo, LinhaEscopo, agrupar_escopo};
+
+    fn linha(e: i64, en: &str, f: Option<i64>, fnome: Option<&str>) -> LinhaEscopo {
+        (e, en.to_owned(), f, fnome.map(str::to_owned), None)
+    }
+
+    #[test]
+    fn agrupa_fazendas_sob_a_empresa_na_ordem_recebida() {
+        let grupos = agrupar_escopo(vec![
+            linha(10, "Empresa A", Some(20), Some("Fazenda A")),
+            linha(10, "Empresa A", Some(21), Some("Fazenda B")),
+            linha(11, "Empresa B", Some(22), Some("Fazenda C")),
+        ]);
+        assert_eq!(grupos.len(), 2);
+        assert_eq!(grupos[0].fazendas.len(), 2);
+        assert_eq!(grupos[1].fazendas[0].id, 22);
+    }
+
+    #[test]
+    fn empresa_sem_fazenda_visivel_fica_com_lista_vazia() {
+        let grupos = agrupar_escopo(vec![linha(12, "Empresa Vazia", None, None)]);
+        assert_eq!(
+            grupos,
+            vec![EmpresaDoEscopo {
+                id: 12,
+                nome: "Empresa Vazia".to_owned(),
+                fazendas: Vec::<FazendaDoEscopo>::new(),
+            }]
+        );
+    }
+
+    #[test]
+    fn sem_linhas_nao_ha_empresa() {
+        assert!(agrupar_escopo(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn fazenda_com_nome_ausente_nao_entra_na_lista() {
+        let grupos = agrupar_escopo(vec![linha(10, "Empresa A", Some(20), None)]);
+        assert!(grupos[0].fazendas.is_empty());
+    }
+}
+
 async fn contar_fazendas(
     tx: &mut Transaction<'_, Postgres>,
     empresa_id: Option<i64>,
@@ -321,6 +464,26 @@ fn resposta_listagem(
     .into_response()
 }
 
+// Área só com `ver` na fazenda inteira (Django `areas_das_fazendas`): uma consulta para a página, sem consulta por linha.
+// Mesma chamada de `app.autorizado` que `pode_na_transacao` (sub-área NULL, nível 0), sobre o lote.
+async fn fazendas_com_area_visivel(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa: i64,
+    ids: &[i64],
+) -> Result<HashSet<i64>, sqlx::Error> {
+    let visiveis: Vec<(i64,)> = sqlx::query_as(
+        "SELECT f.id FROM app.fazenda f
+         WHERE f.id = ANY($1)
+           AND app.autorizado(f.empresa_id, f.id, NULL, 'ver', NULL, 0)
+           AND COALESCE((SELECT c.pessoa_id = $2 FROM app.contexto() c), false)",
+    )
+    .bind(ids)
+    .bind(pessoa)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(visiveis.into_iter().map(|(id,)| id).collect())
+}
+
 async fn listar_fazendas_impl(
     estado: &EstadoWeb,
     pessoa: i64,
@@ -335,9 +498,21 @@ async fn listar_fazendas_impl(
     let (total, total_filtrado) = contar_fazendas(&mut tx, empresa_id, &padrao).await?;
     let total_paginas = (total_filtrado + ITENS_POR_PAGINA - 1) / ITENS_POR_PAGINA;
     let pagina = pagina_servivel(consulta.pagina.as_deref(), total_paginas);
-    let linhas = pagina_de_fazendas(&mut tx, empresa_id, &padrao, pagina).await?;
+    let mut linhas = pagina_de_fazendas(&mut tx, empresa_id, &padrao, pagina).await?;
+    let ids: Vec<i64> = linhas.iter().map(|linha| linha.0).collect();
+    let com_area = fazendas_com_area_visivel(&mut tx, pessoa, &ids).await?;
+    for linha in &mut linhas {
+        if !com_area.contains(&linha.0) {
+            linha.3 = None;
+        }
+    }
     tx.commit().await?;
-    Ok(resposta_listagem(total, total_filtrado, pagina, linhas))
+    Ok(crate::marcar_resposta_privada(resposta_listagem(
+        total,
+        total_filtrado,
+        pagina,
+        linhas,
+    )))
 }
 
 pub async fn arvore_de_subareas(
@@ -373,17 +548,25 @@ async fn arvore_impl(
     let mostrar_arquivadas = fazenda.arquivada;
     let linhas: Vec<(i64, Option<i64>, String, i32)> = sqlx::query_as(
         "WITH RECURSIVE arvore AS (
-             SELECT id, pai_id, nome, 1 AS nivel
-             FROM app.sub_area
-             WHERE empresa_id = $1 AND fazenda_id = $2 AND pai_id IS NULL AND ($3 OR arquivada_em IS NULL)
+             -- Raiz da árvore: sem pai, ou com pai que a RLS não mostra (sub-área concedida sem o ancestral).
+             -- Django `sub_areas_da_fazenda`: a sub-área sem pai na lista vira raiz. O pai arquivado conta como visível.
+             SELECT s.id, s.pai_id, s.nome, s.nivel
+             FROM app.sub_area s
+             WHERE s.empresa_id = $1 AND s.fazenda_id = $2 AND ($3 OR s.arquivada_em IS NULL)
+               AND s.nivel <= 3 AND (s.pai_id IS NULL OR NOT EXISTS (
+                   SELECT 1 FROM app.sub_area p
+                   WHERE p.empresa_id = s.empresa_id AND p.fazenda_id = s.fazenda_id AND p.id = s.pai_id
+               ))
              UNION ALL
-             SELECT s.id, s.pai_id, s.nome, a.nivel + 1
+             SELECT s.id, s.pai_id, s.nome, s.nivel
              FROM app.sub_area s
              JOIN arvore a ON s.pai_id = a.id AND s.empresa_id = $1 AND s.fazenda_id = $2
              WHERE a.nivel < 3 AND ($3 OR s.arquivada_em IS NULL)
          )
-         SELECT id, pai_id, nome, nivel FROM arvore
-         ORDER BY nivel, app.normalizar_texto(nome), id",
+         -- Pai fora da árvore (raiz da visão da pessoa) sai como nulo: `montar_arvore` o trata como raiz.
+         SELECT a.id, CASE WHEN EXISTS (SELECT 1 FROM arvore p WHERE p.id = a.pai_id) THEN a.pai_id END, a.nome, a.nivel
+         FROM arvore a
+         ORDER BY a.nivel, app.normalizar_texto(a.nome), a.id",
     )
     .bind(empresa_id)
     .bind(fazenda_id)
@@ -392,18 +575,20 @@ async fn arvore_impl(
     .await?;
     tx.commit().await?;
     let arvore = montar_arvore(&linhas);
-    Ok(Json(json!({
-        "fazenda_id": fazenda_id,
-        "niveis_maximos": 3,
-        "arvore": arvore,
-    }))
-    .into_response())
+    Ok(crate::marcar_resposta_privada(
+        Json(json!({
+            "fazenda_id": fazenda_id,
+            "niveis_maximos": 3,
+            "arvore": arvore,
+        }))
+        .into_response(),
+    ))
 }
 
-type LinhaArvore = (i64, Option<i64>, String, i32);
+pub(crate) type LinhaArvore = (i64, Option<i64>, String, i32);
 type FilhosPorPai<'a> = HashMap<Option<i64>, Vec<&'a LinhaArvore>>;
 
-fn montar_arvore(linhas: &[LinhaArvore]) -> Vec<Value> {
+pub(crate) fn montar_arvore(linhas: &[LinhaArvore]) -> Vec<Value> {
     let mut por_pai: FilhosPorPai<'_> = HashMap::new();
     for linha in linhas {
         por_pai.entry(linha.1).or_default().push(linha);
@@ -560,26 +745,53 @@ pub async fn catalogo_da_fazenda(
     }
 }
 
+// Camada com tipos de geometria, a versão vigente mais recente (número, data e nome de quem enviou, nulos quando ausentes).
+type LinhaCamadaCatalogo = (
+    i64,
+    String,
+    i32,
+    i64,
+    Vec<String>,
+    Option<i32>,
+    Option<String>,
+    Option<String>,
+);
+
 async fn camadas_do_catalogo(
     tx: &mut Transaction<'_, Postgres>,
     empresa_id: i64,
     fazenda_id: i64,
-) -> Result<Vec<(i64, String, i32, i64, Vec<String>)>, sqlx::Error> {
+) -> Result<Vec<LinhaCamadaCatalogo>, sqlx::Error> {
+    // A versão mostrada é a de maior número entre as vigentes da camada (uma por camada, sem duplicar a linha).
+    // A data sai no fuso de `servidor/projeto/settings.py` (TIME_ZONE), como o Django mostra. Quem enviou é o nome da
+    // pessoa em `app.pessoa`: o papel `app` lê só `nome` (GRANT da migração 0009), sem RLS na tabela.
     sqlx::query_as(
         "SELECT c.id, c.nome, c.ordem, count(f.id)::bigint,
                 COALESCE(
                     array_agg(DISTINCT ST_GeometryType(f.geometria))
                         FILTER (WHERE f.id IS NOT NULL),
                     ARRAY[]::text[]
-                ) AS tipos_geometria
+                ) AS tipos_geometria,
+                ult.numero, ult.enviada_em, ult.enviada_por
          FROM app.camada c
          JOIN app.versao_camada v
            ON v.empresa_id = c.empresa_id AND v.fazenda_id = c.fazenda_id
           AND v.camada_id = c.id AND v.vigente
          LEFT JOIN app.feicao f
            ON f.empresa_id = v.empresa_id AND f.fazenda_id = v.fazenda_id AND f.versao_id = v.id
+         LEFT JOIN LATERAL (
+            SELECT u.numero,
+                   (u.criada_em AT TIME ZONE 'America/Sao_Paulo')::date::text AS enviada_em,
+                   NULLIF(btrim(p.nome), '') AS enviada_por
+            FROM app.versao_camada u
+            LEFT JOIN app.pessoa p ON p.id = u.autor_envio_pessoa_id
+            WHERE u.empresa_id = c.empresa_id AND u.fazenda_id = c.fazenda_id
+              AND u.camada_id = c.id AND u.vigente
+            ORDER BY u.numero DESC NULLS LAST, u.id DESC
+            LIMIT 1
+         ) ult ON true
          WHERE c.empresa_id = $1 AND c.fazenda_id = $2
-         GROUP BY c.id, c.nome, c.ordem
+         GROUP BY c.id, c.nome, c.ordem, ult.numero, ult.enviada_em, ult.enviada_por
          ORDER BY c.ordem, c.id",
     )
     .bind(empresa_id)
@@ -613,6 +825,26 @@ fn estilo_camada<'a>(paleta: &'a PaletaCamadas, tipo: &str) -> &'a EstiloCamada 
     paleta.tipos.get(tipo).unwrap_or(&paleta.fallback)
 }
 
+// Raster da fazenda visível à pessoa (RLS de raster_fonte_escopo, migração 0006/0007): só id, nome e metadados para a legenda.
+type LinhaRasterCatalogo = (i64, String, Option<i64>, String, String, String, String);
+
+async fn rasters_do_catalogo(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i64,
+    fazenda_id: i64,
+) -> Result<Vec<LinhaRasterCatalogo>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, nome, sub_area_id, fonte, data_referencia::text, unidade, metodo
+         FROM app.raster_fonte
+         WHERE empresa_id = $1 AND fazenda_id = $2
+         ORDER BY id",
+    )
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .fetch_all(&mut **tx)
+    .await
+}
+
 async fn atributos_do_catalogo(
     tx: &mut Transaction<'_, Postgres>,
     empresa_id: i64,
@@ -637,15 +869,37 @@ async fn atributos_do_catalogo(
     .await
 }
 
-fn resposta_catalogo(
-    fazenda: FazendaBasica,
-    camadas: Vec<(i64, String, i32, i64, Vec<String>)>,
+// Lista de rasters da resposta: id, nome e metadados de R25; o caminho do disco privado nunca sai (R21).
+fn rasters_em_json(rasters: Vec<LinhaRasterCatalogo>) -> Vec<Value> {
+    rasters
+        .into_iter()
+        .map(|(id, nome, sub_area_id, fonte, data, unidade, metodo)| {
+            json!({
+                "id": id,
+                "nome": nome,
+                "sub_area_id": sub_area_id,
+                "fonte": fonte,
+                "data_referencia": data,
+                "unidade": unidade,
+                "metodo": metodo,
+            })
+        })
+        .collect()
+}
+
+// Área em texto; ausente vira "Sem dados" (o front troca por "Sem informação", R8).
+fn area_do_catalogo(fazenda: &FazendaBasica) -> String {
+    fazenda
+        .area_ha
+        .map(formatar_area)
+        .unwrap_or_else(|| SEM_DADOS.to_owned())
+}
+
+// Nomes de atributo visíveis por camada, pelo perfil e pela categoria de cada sub-área (`perfis`), na ordem do catálogo.
+fn atributos_visiveis_por_camada(
     atributos: Vec<LinhaAtributoCatalogo>,
     perfis: &PerfisEfetivos,
-    fundo_google: serde_json::Value,
-) -> Result<Response, Falha> {
-    let paleta = paleta_camadas()?;
-    let paleta_json = serde_json::to_value(paleta).map_err(|_| Falha::Servico)?;
+) -> HashMap<i64, BTreeSet<String>> {
     let mut visiveis: HashMap<i64, BTreeSet<String>> = HashMap::new();
     let mut por_subarea: HashMap<Option<i64>, PerfilEfetivo> = HashMap::new();
     for (camada_id, chave, restrito, oculto, categoria, sub_area_id) in atributos {
@@ -662,31 +916,48 @@ fn resposta_catalogo(
             visiveis.entry(camada_id).or_default().insert(chave);
         }
     }
+    visiveis
+}
+
+fn resposta_catalogo(
+    fazenda: FazendaBasica,
+    camadas: Vec<LinhaCamadaCatalogo>,
+    atributos: Vec<LinhaAtributoCatalogo>,
+    rasters: Vec<LinhaRasterCatalogo>,
+    perfis: &PerfisEfetivos,
+    fundo_google: serde_json::Value,
+) -> Result<Response, Falha> {
+    let paleta = paleta_camadas()?;
+    let paleta_json = serde_json::to_value(paleta).map_err(|_| Falha::Servico)?;
+    let mut visiveis = atributos_visiveis_por_camada(atributos, perfis);
     let camadas_json: Vec<Value> = camadas
         .into_iter()
-        .map(|(id, nome, ordem, total_feicoes, tipos)| {
-            let tipo = tipo_camada(&tipos);
-            let estilo =
-                serde_json::to_value(estilo_camada(paleta, tipo)).map_err(|_| Falha::Servico)?;
-            let atributos = visiveis
-                .remove(&id)
-                .map(|nomes| nomes.into_iter().collect::<Vec<_>>())
-                .unwrap_or_default();
-            Ok(json!({
-                "id": id,
-                "nome": nome,
-                "ordem": ordem,
-                "tipo": tipo,
-                "estilo": estilo,
-                "feicoes": total_feicoes,
-                "atributos": atributos,
-            }))
-        })
+        .map(
+            |(id, nome, ordem, total_feicoes, tipos, numero, enviada_em, enviada_por)| {
+                let tipo = tipo_camada(&tipos);
+                let estilo = serde_json::to_value(estilo_camada(paleta, tipo))
+                    .map_err(|_| Falha::Servico)?;
+                let atributos = visiveis
+                    .remove(&id)
+                    .map(|nomes| nomes.into_iter().collect::<Vec<_>>())
+                    .unwrap_or_default();
+                Ok(json!({
+                    "id": id,
+                    "nome": nome,
+                    "ordem": ordem,
+                    "tipo": tipo,
+                    "estilo": estilo,
+                    "feicoes": total_feicoes,
+                    "versao": numero,
+                    "enviada_em": enviada_em,
+                    "enviada_por": enviada_por,
+                    "atributos": atributos,
+                }))
+            },
+        )
         .collect::<Result<_, Falha>>()?;
-    let area = fazenda
-        .area_ha
-        .map(formatar_area)
-        .unwrap_or_else(|| SEM_DADOS.to_owned());
+    let rasters_json = rasters_em_json(rasters);
+    let area = area_do_catalogo(&fazenda);
     Ok(Json(json!({
         "fazenda": {
             "id": fazenda.id,
@@ -694,9 +965,13 @@ fn resposta_catalogo(
             "nome": fazenda.nome,
             "area": area,
             "municipio": fazenda.municipio,
+            "arquivada": fazenda.arquivada,
+            "area_fonte": fazenda.area_fonte,
+            "area_data": fazenda.area_data,
         },
         "paleta": paleta_json,
         "camadas": camadas_json,
+        "rasters": rasters_json,
         "fundo_google": fundo_google,
     }))
     .into_response())
@@ -719,9 +994,18 @@ async fn catalogo_impl(
     let perfis = perfis_efetivos(&mut tx, pessoa, empresa_id, fazenda_id).await?;
     let camadas = camadas_do_catalogo(&mut tx, empresa_id, fazenda_id).await?;
     let atributos = atributos_do_catalogo(&mut tx, empresa_id, fazenda_id).await?;
+    let rasters = rasters_do_catalogo(&mut tx, empresa_id, fazenda_id).await?;
     tx.commit().await?;
     let fundo_google = crate::fazenda::fundo_google_do_catalogo(&estado.configuracao_csp_mapa);
-    resposta_catalogo(fazenda_basica, camadas, atributos, &perfis, fundo_google)
+    resposta_catalogo(
+        fazenda_basica,
+        camadas,
+        atributos,
+        rasters,
+        &perfis,
+        fundo_google,
+    )
+    .map(crate::marcar_resposta_privada)
 }
 
 struct LinhaAtributo {
@@ -961,14 +1245,14 @@ fn alerta_resposta(alerta: LinhaAlerta, pessoa: i64) -> Result<Option<Value>, Fa
 fn resposta_camadas(
     features: Vec<Value>,
     alertas: Vec<Value>,
-    camadas: Vec<(i64, String, i32, i64, Vec<String>)>,
+    camadas: Vec<LinhaCamadaCatalogo>,
     headers: &HeaderMap,
 ) -> Result<Response, Falha> {
     let paleta = paleta_camadas()?;
     let paleta_json = serde_json::to_value(paleta).map_err(|_| Falha::Servico)?;
     let camadas_json: Vec<Value> = camadas
         .into_iter()
-        .map(|(id, nome, ordem, _, tipos)| {
+        .map(|(id, nome, ordem, _, tipos, _, _, _)| {
             let tipo = tipo_camada(&tipos);
             let estilo =
                 serde_json::to_value(estilo_camada(paleta, tipo)).map_err(|_| Falha::Servico)?;

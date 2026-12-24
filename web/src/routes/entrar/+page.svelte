@@ -77,6 +77,6 @@
 		<button type="submit" disabled={enviando || token === ''}>{TEXTOS.titulo}</button>
 	</form>
 
-	<!-- Link da paridade (spec 020, linha P1 de "Entrar"). A rota /esqueci-senha ainda não existe no Rust (T6.1): o clique dá 404. -->
-	<p><a href="/esqueci-senha" rel="external">{TEXTOS.esqueci}</a></p>
+	<!-- Link da paridade (spec 020, linha P1 de "Entrar"): leva à tela de esqueci a senha (T6.1, SvelteKit + axum). -->
+	<p><a href="/esqueci-senha">{TEXTOS.esqueci}</a></p>
 </main>

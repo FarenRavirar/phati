@@ -44,6 +44,11 @@ pub async fn pagina(
     if tx.commit().await.is_err() {
         return indisponivel();
     }
+    casca_do_mapa(&estado).await
+}
+
+/// Entrega a casca do mapa do build com a CSP dele. Usada pela fazenda e pela sub-área, depois da conferência de acesso.
+pub(crate) async fn casca_do_mapa(estado: &EstadoWeb) -> Response {
     let Some(estatico) = estado.estatico.as_ref() else {
         return indisponivel();
     };
@@ -92,7 +97,7 @@ pub fn fundo_google_do_catalogo(configuracao: &ConfiguracaoCspMapa) -> Value {
     })
 }
 
-fn indisponivel() -> Response {
+pub(crate) fn indisponivel() -> Response {
     (axum::http::StatusCode::SERVICE_UNAVAILABLE, "indisponivel").into_response()
 }
 

@@ -21,6 +21,9 @@ allow = [
     "BSL-1.0", # licença permissiva aprovada pela OSI.
     # webpki-roots (via sqlx tls-rustls) distribui os certificados raiz da Mozilla/CCADB sob esta licença permissiva de dados.
     "CDLA-Permissive-2.0",
+    # quoted_printable (via lettre, envio do link de redefinição, spec 020 T6.1): BSD sem cláusulas, aprovada pela OSI,
+    # tão permissiva quanto MIT (decisão do agente, 2026-12-23; cargo deny reprovou, rc 4, com license = "0BSD").
+    "0BSD",
 ]
 # MPL-2.0 só como exceção do crate fernet 0.2.2 (cifra de CPF da importação Django, spec 020 T5.13): copyleft por
 # arquivo, sem modificar o crate. Fora dele, MPL-2.0 reprova. Portão em plan.md §"Decisão: paridade de dados Django → Rust".

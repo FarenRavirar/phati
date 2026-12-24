@@ -99,8 +99,8 @@ async fn inserir_subareas(pool: &sqlx::PgPool, inicio: i64, quantidade: i64) {
     for deslocamento in 0..quantidade {
         let id = inicio + deslocamento;
         sqlx::query(
-            "INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome)
-             VALUES ($1, 10, 20, 100, $2)",
+            "INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome, nivel)
+             VALUES ($1, 10, 20, 100, $2, 2)",
         )
         .bind(id)
         .bind(format!("Subarea Extra {deslocamento:02}"))

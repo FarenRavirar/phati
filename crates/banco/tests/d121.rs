@@ -20,9 +20,9 @@ async fn concessao_de_no_cobre_so_no_e_descendentes() {
     let pool = common::banco().await;
     common::inserir_catalogo(&pool).await;
     sqlx::query(
-        "INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome) VALUES
-         (100,10,20,99,'No'), (99,10,20,NULL,'Pai'),
-         (101,10,20,100,'Descendente'), (102,10,20,99,'Irma')
+        "INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome,nivel) VALUES
+         (100,10,20,99,'No',2), (99,10,20,NULL,'Pai',1),
+         (101,10,20,100,'Descendente',3), (102,10,20,99,'Irma',2)
          ON CONFLICT DO NOTHING",
     )
     .execute(&pool)

@@ -3,10 +3,31 @@
 
 export type Estilo = { cor: string; preenchimento: string; contorno: string; transparencia: number };
 export type TipoCamada = 'ponto' | 'linha' | 'poligono' | 'desconhecido';
-export type CamadaCatalogo = { id: number; nome: string; ordem: number; tipo: TipoCamada; estilo: Estilo };
+// Feições da camada na versão vigente, já filtradas pelo alcance da pessoa (contagem real; ausente = null, nunca zero).
+// Versão vigente mais recente da camada: número, data de envio (AAAA-MM-DD) e nome de quem enviou; ausente = null (nunca zero).
+export type CamadaCatalogo = {
+	id: number;
+	nome: string;
+	ordem: number;
+	tipo: TipoCamada;
+	estilo: Estilo;
+	feicoes?: number | null;
+	versao?: number | null;
+	enviada_em?: string | null;
+	enviada_por?: string | null;
+};
 export type FundoGoogle = { ativo: boolean; chave: string; origem: string };
 export type Catalogo = {
-	fazenda: { id: number; empresa_id: number; nome: string; area: string | null; municipio: string | null };
+	fazenda: {
+		id: number;
+		empresa_id: number;
+		nome: string;
+		area: string | null;
+		area_fonte: string | null;
+		area_data: string | null;
+		municipio: string | null;
+		arquivada: boolean;
+	};
 	camadas: CamadaCatalogo[];
 	fundo_google?: FundoGoogle;
 };
@@ -41,6 +62,8 @@ export type DefinicaoCamada = {
 };
 
 const TIPOS_CAMADA: readonly TipoCamada[] = ['ponto', 'linha', 'poligono', 'desconhecido'];
+// Texto que o servidor usa para área ausente (crates/web/src/catalogo.rs, SEM_DADOS).
+export const SEM_DADOS_DO_SERVIDOR = 'Sem dados';
 
 function objeto(valor: unknown): valor is Record<string, unknown> {
 	return typeof valor === 'object' && valor !== null && !Array.isArray(valor);
@@ -55,6 +78,7 @@ export function lerCatalogo(valor: unknown): Catalogo {
 		typeof fazenda.id !== 'number' ||
 		typeof fazenda.empresa_id !== 'number' ||
 		typeof fazenda.nome !== 'string' ||
+			typeof fazenda.arquivada !== 'boolean' ||
 		!Array.isArray(valor.camadas)
 	) {
 		throw new Error('catálogo fora da forma');
@@ -67,7 +91,13 @@ export function lerCatalogo(valor: unknown): Catalogo {
 		if (!objeto(camada.estilo) || typeof camada.estilo.cor !== 'string' || typeof camada.estilo.transparencia !== 'number') {
 			throw new Error('estilo da camada fora da forma');
 		}
-		return { id: camada.id, nome: camada.nome, ordem: camada.ordem, tipo, estilo: camada.estilo as unknown as Estilo };
+		// Transparência é fração de 0 a 1 (o servidor manda assim); fora disso o estilo não é confiável.
+			if (!(camada.estilo.transparencia >= 0 && camada.estilo.transparencia <= 1)) throw new Error('estilo da camada fora da forma');
+			const feicoes = typeof camada.feicoes === 'number' ? camada.feicoes : null;
+			const versao = typeof camada.versao === 'number' ? camada.versao : null;
+			const enviadaEm = typeof camada.enviada_em === 'string' && dataDaAreaBr(camada.enviada_em) !== null ? camada.enviada_em : null;
+			const enviadaPor = typeof camada.enviada_por === 'string' && camada.enviada_por.trim() !== '' ? camada.enviada_por : null;
+			return { id: camada.id, nome: camada.nome, ordem: camada.ordem, tipo, estilo: camada.estilo as unknown as Estilo, feicoes, versao, enviada_em: enviadaEm, enviada_por: enviadaPor };
 	});
 	const fundo = objeto(valor.fundo_google) ? valor.fundo_google : null;
 	const fundoGoogle: FundoGoogle | undefined = fundo
@@ -82,8 +112,13 @@ export function lerCatalogo(valor: unknown): Catalogo {
 			id: fazenda.id,
 			empresa_id: fazenda.empresa_id,
 			nome: fazenda.nome,
-			area: typeof fazenda.area === 'string' ? fazenda.area : null,
-			municipio: typeof fazenda.municipio === 'string' ? fazenda.municipio : null
+			// O servidor manda "Sem dados" quando não há área; aqui vira null (ausente), e a tela escreve "Sem informação".
+			area: typeof fazenda.area === 'string' && fazenda.area !== SEM_DADOS_DO_SERVIDOR ? fazenda.area : null,
+			// Fonte e data da área (migração 0009, fase 6): ausentes chegam como null e a tela escreve "Sem informação".
+			area_fonte: typeof fazenda.area_fonte === 'string' && fazenda.area_fonte !== '' ? fazenda.area_fonte : null,
+			area_data: typeof fazenda.area_data === 'string' && fazenda.area_data !== '' ? fazenda.area_data : null,
+			municipio: typeof fazenda.municipio === 'string' ? fazenda.municipio : null,
+			arquivada: fazenda.arquivada
 		},
 		camadas,
 		fundo_google: fundoGoogle,
@@ -140,6 +175,19 @@ export function semInformacao(valor: unknown): string {
 	return valor === null || valor === undefined || valor === '' ? SEM_INFORMACAO : String(valor);
 }
 
+// Data da área (AAAA-MM-DD do banco) na forma dd/mm/aaaa, decisão do mantenedor (2026-12-23) para as telas novas.
+// Qualquer outra forma, ou data que não existe (30/02), vira null: a tela escreve "Sem informação", nunca a data crua.
+export function dataDaAreaBr(iso: string | null | undefined): string | null {
+	const partes = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso ?? '');
+	if (!partes) return null;
+	const [ano, mes, dia] = [Number(partes[1]), Number(partes[2]), Number(partes[3])];
+	// Date.UTC trata ano de 0 a 99 como 19xx; setUTCFullYear mantém o ano como veio.
+	const data = new Date(0);
+	data.setUTCFullYear(ano, mes - 1, dia);
+	const existe = data.getUTCFullYear() === ano && data.getUTCMonth() === mes - 1 && data.getUTCDate() === dia;
+	return existe ? `${partes[3]}/${partes[2]}/${partes[1]}` : null;
+}
+
 export function camadasOrdenadas(camadas: CamadaCatalogo[]): CamadaCatalogo[] {
 	return [...camadas].sort((a, b) => a.ordem - b.ordem || a.id - b.id);
 }
@@ -164,14 +212,25 @@ export function filtroGeometria(tipos: string[]): unknown[] {
 	return ['in', ['geometry-type'], ['literal', tipos]];
 }
 
+// Única conversão de transparência para opacidade (telas.md §4, linha 126): opacidade = 100 − transparência, em fração de 0 a 1.
+export function fracaoDeOpacidade(transparencia: number): number {
+	return 1 - transparencia;
+}
+
+// Percentual do controle de opacidade: 0 a 100, inteiro, derivado da transparência do servidor.
+export function percentualDeOpacidade(transparencia: number): number {
+	return Math.round(fracaoDeOpacidade(transparencia) * 100);
+}
+
 export function definicoesDeCamada(camada: CamadaCatalogo): DefinicaoCamada[] {
 	const id = `camada-${camada.id}`;
 	const source = `origem-${camada.id}`;
 	const e = camada.estilo;
 	const base = { source, layout: { visibility: 'none' as const } };
-	const preenchimento = { 'fill-color': e.preenchimento, 'fill-outline-color': e.contorno, 'fill-opacity': e.transparencia };
-	const linha = { 'line-color': e.contorno, 'line-opacity': e.transparencia, 'line-width': 2 };
-	const ponto = { 'circle-color': e.preenchimento, 'circle-opacity': e.transparencia, 'circle-radius': 5 };
+	const opacidade = fracaoDeOpacidade(e.transparencia);
+	const preenchimento = { 'fill-color': e.preenchimento, 'fill-outline-color': e.contorno, 'fill-opacity': opacidade };
+	const linha = { 'line-color': e.contorno, 'line-opacity': opacidade, 'line-width': 2 };
+	const ponto = { 'circle-color': e.preenchimento, 'circle-opacity': opacidade, 'circle-radius': 5 };
 	if (camada.tipo === 'linha') return [{ ...base, id, type: 'line', paint: linha }];
 	if (camada.tipo === 'ponto') return [{ ...base, id, type: 'circle', paint: ponto }];
 	if (camada.tipo === 'poligono') return [{ ...base, id, type: 'fill', paint: preenchimento }];
@@ -284,4 +343,12 @@ export function camadasDeConsulta(camadas: CamadaCatalogo[], visiveis: Set<numbe
 // Alertas no mapa: uma feição por alerta, com o tipo para a cor (área, linha ou ponto).
 export function alertasNoMapa(alertas: Alerta[]): { type: 'Feature'; geometry: Geometria; properties: { id: number; tipo: string } }[] {
 	return alertas.map((alerta) => ({ type: 'Feature', geometry: alerta.geometria, properties: { id: alerta.id, tipo: alerta.tipo } }));
+}
+
+// Alerta de leitura (qualquer um com acesso ao estudo) e de detalhe técnico (só de quem enviou). Visibilidade desconhecida fica de fora.
+export function alertasPorVisibilidade(alertas: Alerta[]): { leitura: Alerta[]; detalhe: Alerta[] } {
+	return {
+		leitura: alertas.filter((alerta) => alerta.visibilidade === 'leitura'),
+		detalhe: alertas.filter((alerta) => alerta.visibilidade === 'detalhe_tecnico')
+	};
 }

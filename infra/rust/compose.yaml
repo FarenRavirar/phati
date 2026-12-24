@@ -1,4 +1,4 @@
-# Pilha Rust de produção/homologação (spec 019 R9; spec 020 T5.1). Diferente da Django: app Rust (axum + Leptos),
+# Pilha Rust de produção/homologação (spec 019 R9; spec 020 T5.1). Diferente da Django: app Rust (axum + SvelteKit),
 # banco PostGIS novo, um único PgBouncer em `transaction` (T0.2) e o túnel Cloudflare como única entrada. Nenhum serviço
 # publica porta no host. `docker compose config` passa sem segredo: tudo usa `${VAR:-padrao}`; os valores reais vêm do
 # `.env` da VM (fora do repositório), como na pilha Django. O `compose.implantacao.yaml` soma o que a implantação exige
@@ -193,6 +193,14 @@ services:
       PHATI_SEGREDO_RLS: ${PHATI_SEGREDO_RLS:-}
       # Raiz privada dos rasters (spec 020 T5.5.3, D114): o volume é só leitura no app e não tem porta publicada.
       CAMADAS_DIR: ${CAMADAS_DIR:-/camadas}
+      # E-mail do esqueci a senha e da redefinição (spec 020 T6.1). Sem o conjunto completo o canal fica desligado (503).
+      # Valores só no ambiente de implantação (nunca no arquivo); STARTTLS é obrigatório (PHATI_AMBIENTE fora de teste).
+      PHATI_EMAIL_HOST: ${PHATI_EMAIL_HOST:-}
+      PHATI_EMAIL_PORTA: ${PHATI_EMAIL_PORTA:-}
+      PHATI_EMAIL_USUARIO: ${PHATI_EMAIL_USUARIO:-}
+      PHATI_EMAIL_SENHA: ${PHATI_EMAIL_SENHA:-}
+      PHATI_EMAIL_PRAZO: ${PHATI_EMAIL_PRAZO:-}
+      PHATI_EMAIL_REMETENTE: ${PHATI_EMAIL_REMETENTE:-}
     volumes:
       - camadas_raster:/camadas:ro
     depends_on:

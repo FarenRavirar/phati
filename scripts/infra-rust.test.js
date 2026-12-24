@@ -417,3 +417,48 @@ test('Dockerfile: reprova Node na imagem final (infeliz, mutações em memória)
   const comBinario = dockerfile.replace('USER aplicacao', 'COPY --from=web /usr/local/bin/node /usr/local/bin/node\nUSER aplicacao');
   assert.ok(nodeNoEstagioFinal(comBinario).length > 0, 'copia de binário node passou');
 });
+
+// Tokens que web/src importa de servidor/ (`../../../../servidor/...`): no estágio `web` o caminho cai em /servidor, então o
+// Dockerfile tem de copiar o diretório para lá. Sem a cópia o `vite build` falha com UNRESOLVED_IMPORT (achado do CodeRabbit).
+function copiasEsperadas() {
+  const raizWeb = path.join(RAIZ, 'web', 'src');
+  const esperadas = new Set();
+  for (const arquivo of fs.readdirSync(raizWeb, { recursive: true }).filter((f) => /\.(svelte|ts)$/.test(f))) {
+    const relDir = path.posix.dirname(arquivo.split(path.sep).join('/'));
+    const texto = fs.readFileSync(path.join(raizWeb, arquivo), 'utf8');
+    for (const m of texto.matchAll(/^\s*import '(\.\.?\/[^']*servidor\/[^']*)';/gm)) {
+      const destino = path.posix.dirname(path.posix.join('/web/src', relDir, m[1]));
+      esperadas.add(`COPY ${destino.slice(1)} ${destino}`);
+    }
+  }
+  return esperadas;
+}
+
+test('Dockerfile: o estágio web copia os tokens que web/src importa de servidor/', () => {
+  const linhas = dockerfile.split('\n');
+  const esperadas = copiasEsperadas();
+  assert.ok(esperadas.size > 0, 'nenhum import de servidor/ achado em web/src (teste sem alvo)');
+  for (const linha of esperadas) assert.ok(linhas.includes(linha), `Dockerfile sem a cópia: ${linha}`);
+});
+
+test('sem a cópia dos tokens, a checagem reprova (mutação em memória)', () => {
+  const sem = dockerfile.split('\n').filter((l) => !l.startsWith('COPY servidor/projeto/static/projeto/agrion/tokens ')).join('\n');
+  const linhas = sem.split('\n');
+  assert.ok([...copiasEsperadas()].some((linha) => !linhas.includes(linha)));
+});
+
+// Repasse das seis variáveis SMTP do e-mail de redefinição (spec 020 T6.1) ao contêiner do app; sem a linha a recuperação não envia.
+const VARIAVEIS_EMAIL = ['HOST', 'PORTA', 'USUARIO', 'SENHA', 'PRAZO', 'REMETENTE'].map((n) => `PHATI_EMAIL_${n}`);
+const repasse = (nome) => new RegExp(`^ {6}${nome}: \\$\\{${nome}:-\\}$`, 'm');
+
+test('compose da pilha Rust repassa as seis variáveis PHATI_EMAIL_* ao app', () => {
+  for (const nome of VARIAVEIS_EMAIL) assert.match(compose, repasse(nome), `compose.yaml sem o repasse de ${nome}`);
+});
+
+test('sem o repasse de uma variável SMTP, a checagem reprova (mutação em memória)', () => {
+  for (const nome of VARIAVEIS_EMAIL) {
+    const sem = compose.replace(new RegExp(`^ {6}${nome}: .*\\n`, 'm'), '');
+    assert.notEqual(sem, compose, `mutação de ${nome} não aplicada`);
+    assert.doesNotMatch(sem, repasse(nome), `checagem não pegou a falta de ${nome}`);
+  }
+});

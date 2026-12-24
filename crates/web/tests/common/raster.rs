@@ -144,8 +144,8 @@ async fn inserir_fonte(
 /// Sub-área irmã 105 (raiz 100) e pessoa 38 com concessão só na sub-área 101 da fazenda 20.
 async fn inserir_sub_area_e_pessoa(pool: &sqlx::PgPool) {
     sqlx::query(
-        "INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome)
-         VALUES (105, 10, 20, 100, 'Subarea Sintetica Irma')",
+        "INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome, nivel)
+         VALUES (105, 10, 20, 100, 'Subarea Sintetica Irma', 2)",
     )
     .execute(pool)
     .await

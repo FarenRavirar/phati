@@ -1,0 +1,141 @@
+<script lang="ts">
+	import { page } from '$app/state';
+	import { sessaoVencida, urlDeLoginPorSessao } from '../../../../../../../lib/acesso/sessao';
+	import { type NoArvore } from '../../../../../../../lib/mapa/arvore';
+	import {
+		lerDadosSubarea,
+		lerParametrosDaSubarea,
+		rotuloDoNivel,
+		urlDaSubarea,
+		type DadosSubarea
+	} from '../../../../../../../lib/mapa/subarea';
+
+	// Página da sub-área (spec 012 "Sub-área"; Django sub_area.html). Só consulta: a edição e "Mais ações" ficam nas specs 021 e 022.
+	type Estado = 'carregando' | 'pronta' | 'nao_encontrada' | 'erro';
+
+	let estado = $state<Estado>('carregando');
+	let dados = $state<DadosSubarea | null>(null);
+
+	const ids = $derived(lerParametrosDaSubarea(page.params));
+	const urlFazenda = $derived(ids ? `/empresa/${ids.empresa}/fazenda/${ids.fazenda}?aba=divisao` : '/');
+
+	function irParaLoginSeVencida(resposta: Response): boolean {
+		if (!sessaoVencida(resposta)) return false;
+		window.location.assign(urlDeLoginPorSessao(`${window.location.pathname}${window.location.search}`));
+		return true;
+	}
+
+	// Geração: resposta de uma sub-área antiga não sobrescreve a atual quando o kit troca os parâmetros sem recarregar a página.
+	let geracao = 0;
+
+	async function carregar(alvo: ReturnType<typeof lerParametrosDaSubarea>): Promise<void> {
+		const minha = ++geracao;
+		dados = null;
+		estado = 'carregando';
+		if (!alvo) {
+			estado = 'nao_encontrada';
+			return;
+		}
+		try {
+			const resposta = await fetch(`${urlDaSubarea(alvo.empresa, alvo.fazenda, alvo.subArea)}/dados`, {
+				credentials: 'same-origin'
+			});
+			if (minha !== geracao) return;
+			if (irParaLoginSeVencida(resposta)) return;
+			if (resposta.status === 404) {
+				estado = 'nao_encontrada';
+				return;
+			}
+			if (!resposta.ok) throw new Error('indisponível');
+			const corpo = lerDadosSubarea(await resposta.json());
+			if (minha !== geracao) return;
+			dados = corpo;
+			estado = 'pronta';
+		} catch {
+			if (minha === geracao) estado = 'erro';
+		}
+	}
+
+	// Refaz a consulta quando o endereço muda (clique em "Abrir" ou na árvore de dentro, sem recarregar a página).
+	$effect(() => {
+		void carregar(ids);
+	});
+</script>
+
+<svelte:head>
+	<title>{dados ? `${dados.nome} — Sub-área · GeoPortal` : 'Sub-área · GeoPortal'}</title>
+</svelte:head>
+
+{#snippet arvoreDeSubareas(nos: NoArvore[])}
+	<ul class="arvore-subareas">
+		{#each nos as no (no.id)}
+			<li>
+				<a href={urlDaSubarea(ids?.empresa ?? '', ids?.fazenda ?? '', no.id)}>{no.nome}</a>
+				<span class="nivel-no">Nível {no.nivel}</span>
+				{#if no.filhos.length > 0}
+					{@render arvoreDeSubareas(no.filhos)}
+				{/if}
+			</li>
+		{/each}
+	</ul>
+{/snippet}
+
+<main id="pagina-subarea">
+	{#if estado === 'carregando'}
+		<p role="status">Carregando sub-área…</p>
+	{:else if estado === 'nao_encontrada'}
+		<p role="alert" id="subarea-nao-encontrada">Não encontrado.</p>
+	{:else if estado === 'erro' || dados === null}
+		<p role="alert" id="subarea-erro">Não foi possível carregar a sub-área.</p>
+	{:else}
+		<nav aria-label="Você está em" class="trilha">
+			<ol>
+				<li><a href={urlFazenda}>Divisão da fazenda</a></li>
+				<li aria-hidden="true">/</li>
+				<li aria-current="page">{dados.nome}</li>
+			</ol>
+		</nav>
+		<header>
+			<h1>{dados.nome}</h1>
+			{#if dados.arquivada}<span class="selo-arquivada">Arquivada</span>{/if}
+			<p class="meta-subarea">Nível {dados.nivel} · {rotuloDoNivel(dados.nomeNivel)}</p>
+		</header>
+		{#if dados.arquivada}
+			<p id="aviso-arquivada" class="aviso-arquivada">Sub-área arquivada. Só leitura.</p>
+		{/if}
+		<section aria-label="Dentro desta sub-área">
+			<h2>Dentro desta</h2>
+			{#if dados.dentro.length === 0}
+				<p id="sem-subareas-dentro">Nada cadastrado dentro desta sub-área.</p>
+			{:else}
+				{@render arvoreDeSubareas(dados.dentro)}
+			{/if}
+		</section>
+	{/if}
+</main>
+
+<style>
+	#pagina-subarea {
+		padding: 1rem;
+		max-width: 60rem;
+		margin: 0 auto;
+	}
+	.trilha ol {
+		display: flex;
+		gap: 0.5rem;
+		list-style: none;
+		padding: 0;
+		margin: 0 0 1rem;
+	}
+	.selo-arquivada {
+		margin-left: 0.5rem;
+		font-size: 0.875rem;
+	}
+	.nivel-no {
+		margin-left: 0.5rem;
+		font-size: 0.875rem;
+	}
+	.arvore-subareas {
+		padding-left: 1.25rem;
+	}
+</style>
