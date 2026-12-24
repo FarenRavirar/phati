@@ -596,6 +596,153 @@ async fn senha_com_nome_do_produto_recusa_com_codigo_de_contexto() {
 }
 
 #[tokio::test]
+async fn troca_de_senha_derruba_a_sessao_anterior_e_nao_a_nova() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    let cookie_antigo = common::sessao_para(&superusuario, 7).await;
+    assert_eq!(
+        common::status_painel(&app, &cookie_antigo).await,
+        StatusCode::OK
+    );
+    let segredo = pedido_feliz(&app, &superusuario, &recebidas).await;
+    let (status, _) = confirmar(&app, &segredo, SENHA_FORTE).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_ne!(
+        common::status_painel(&app, &cookie_antigo).await,
+        StatusCode::OK,
+        "o cookie de antes da troca deixa de valer"
+    );
+    let cookie_novo = common::sessao_para(&superusuario, 7).await;
+    assert_eq!(
+        common::status_painel(&app, &cookie_novo).await,
+        StatusCode::OK,
+        "sessão aberta depois da troca segue valendo"
+    );
+    common::limpar(&base, &nome).await;
+}
+
+// (a) Login que começou antes do corte: a trava da linha da pessoa segura o login no `FOR UPDATE`; a troca grava o
+// `senha_alterada_em` com o hash antigo ainda valendo, e depois o login termina. A sessão que ele devolve já nasce morta.
+#[tokio::test]
+async fn login_que_comecou_antes_do_corte_nao_sobrevive() {
+    let (app, superusuario, _como_app, base, nome) = app_com(None).await;
+    let (cookie, token, _) = common::abrir_entrar(&app).await;
+    let mut trava = superusuario.begin().await.unwrap();
+    sqlx::query("SELECT id FROM app.pessoa WHERE id = 7 FOR UPDATE")
+        .execute(&mut *trava)
+        .await
+        .unwrap();
+    let login = {
+        let app = app.clone();
+        let corpo = common::corpo_login(common::SENHA_SINTETICA, "");
+        tokio::spawn(async move {
+            app.oneshot(common::pedido_login(&cookie, &token, &corpo))
+                .await
+                .unwrap()
+        })
+    };
+    common::esperar_bloqueio_de_trava(&superusuario).await;
+    // Corte com o hash antigo: só o instante muda, a senha segue a mesma.
+    sqlx::query("UPDATE app.pessoa SET senha_alterada_em = clock_timestamp() WHERE id = 7")
+        .execute(&mut *trava)
+        .await
+        .unwrap();
+    trava.commit().await.unwrap();
+    let resposta = login.await.unwrap();
+    assert!(
+        resposta.status().is_redirection(),
+        "login com a senha antiga entra: {}",
+        resposta.status()
+    );
+    let sessao = common::cookie_da(resposta.headers());
+    assert_ne!(
+        common::status_painel(&app, &sessao).await,
+        StatusCode::OK,
+        "a sessão de um login iniciado antes do corte não pode valer"
+    );
+    common::limpar(&base, &nome).await;
+}
+
+// (b) Instante do corte: a troca espera a trava da linha e só grava depois que o teste anota o relógio do banco. O
+// `senha_alterada_em` tem de ser posterior a essa anotação (clock_timestamp no momento da gravação, não o início da transação).
+#[tokio::test]
+async fn senha_alterada_em_e_do_instante_da_gravacao_nao_do_inicio_da_transacao() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    let segredo = pedido_feliz(&app, &superusuario, &recebidas).await;
+    let mut trava = superusuario.begin().await.unwrap();
+    sqlx::query("SELECT id FROM app.pessoa WHERE id = 7 FOR UPDATE")
+        .execute(&mut *trava)
+        .await
+        .unwrap();
+    let troca = {
+        let app = app.clone();
+        tokio::spawn(async move { confirmar(&app, &segredo, SENHA_FORTE).await })
+    };
+    common::esperar_bloqueio_de_trava(&superusuario).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let marca: f64 = sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM clock_timestamp())::float8")
+        .fetch_one(&mut *trava)
+        .await
+        .unwrap();
+    trava.commit().await.unwrap();
+    assert_eq!(troca.await.unwrap().0, StatusCode::NO_CONTENT);
+    let gravado: f64 = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM senha_alterada_em)::float8 FROM app.pessoa WHERE id = 7",
+    )
+    .fetch_one(&superusuario)
+    .await
+    .unwrap();
+    assert!(
+        gravado > marca,
+        "gravado {gravado} deve ser posterior à marca {marca}"
+    );
+    common::limpar(&base, &nome).await;
+}
+
+#[tokio::test]
+async fn senha_de_128_caracteres_de_3_bytes_recusa_e_a_de_256_bytes_entra() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    let segredo = pedido_feliz(&app, &superusuario, &recebidas).await;
+    // 128 caracteres de 3 bytes são 384 bytes: recusa como o login, sem gastar o link.
+    let (status, corpo) = confirmar(&app, &segredo, &"€".repeat(128)).await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"senha_longa"}"#)
+    );
+    // 128 caracteres de 2 bytes são 256 bytes: passa na redefinição e no login.
+    let (status, _) = confirmar(&app, &segredo, &"é".repeat(128)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (cookie, token) = sessao_e_token(&app, "/entrar").await;
+    let corpo_login = common::corpo_login(&"%C3%A9".repeat(128), "");
+    let resposta = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/entrar")
+                .header(header::ACCEPT, "application/json")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::CONTENT_LENGTH, corpo_login.len().to_string())
+                .header("x-csrf-token", token)
+                .header(header::COOKIE, cookie)
+                .header(header::ORIGIN, ORIGEM)
+                .body(Body::from(corpo_login))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (status, corpo) = resposta_de(resposta).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        corpo.contains(r#""autenticado":true"#),
+        "login aceita a senha de 256 bytes: {corpo}"
+    );
+    common::limpar(&base, &nome).await;
+}
+
+#[tokio::test]
 async fn link_inexistente_recusa_com_link_invalido_sem_mexer_em_pedido() {
     let (porta, recebidas) = servidor_smtp(Duration::ZERO);
     let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;

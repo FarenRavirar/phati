@@ -53,11 +53,10 @@ export function lerEscopo(corpo: unknown): EmpresaEscopo[] | null {
 	return lidas;
 }
 
-// Busca sem acento e sem caixa; a busca vai aparada e com o mesmo teto do servidor (100 caracteres).
+// Busca sem acento e sem caixa; a busca vai aparada. O teto de 100 caracteres vale só para o termo digitado (filtrarEscopo), não para nomes.
 export function normalizarBusca(bruta: string): string {
 	return bruta
 		.replace(/\0/g, '')
-		.slice(0, TAMANHO_MAXIMO_BUSCA)
 		.trim()
 		.normalize('NFD')
 		.replace(/[\u0300-\u036f]/g, '')
@@ -66,7 +65,7 @@ export function normalizarBusca(bruta: string): string {
 
 // Empresa que casa com a busca mostra todas as fazendas dela; senão, só as fazendas que casam.
 export function filtrarEscopo(empresas: EmpresaEscopo[], busca: string): EmpresaEscopo[] {
-	const termo = normalizarBusca(busca);
+	const termo = normalizarBusca(busca).slice(0, TAMANHO_MAXIMO_BUSCA);
 	if (termo === '') return empresas;
 	const casa = (texto: string) => normalizarBusca(texto).includes(termo);
 	const resultado: EmpresaEscopo[] = [];

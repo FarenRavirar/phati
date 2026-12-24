@@ -51,14 +51,12 @@ impl ConfigEmail {
         ler: impl Fn(&str) -> Option<String>,
         ambiente: Option<&str>,
     ) -> Option<Self> {
-        let texto = |nome: &str| {
-            ler(nome)
-                .map(|valor| valor.trim().to_owned())
-                .filter(|valor| !valor.is_empty())
-        };
+        // Vazio ou só espaço é ausente. Usuário e senha SMTP saem como vieram: aparar mudaria a credencial.
+        let bruto = |nome: &str| ler(nome).filter(|valor| !valor.trim().is_empty());
+        let texto = |nome: &str| bruto(nome).map(|valor| valor.trim().to_owned());
         let host = texto("PHATI_EMAIL_HOST")?;
-        let usuario = texto("PHATI_EMAIL_USUARIO")?;
-        let senha = texto("PHATI_EMAIL_SENHA")?;
+        let usuario = bruto("PHATI_EMAIL_USUARIO")?;
+        let senha = bruto("PHATI_EMAIL_SENHA")?;
         let remetente = texto("PHATI_EMAIL_REMETENTE")?;
         let porta = match texto("PHATI_EMAIL_PORTA") {
             Some(valor) => valor.parse::<u16>().ok()?,
@@ -265,6 +263,23 @@ mod tests {
                 "{nome}={valor}"
             );
         }
+    }
+
+    #[test]
+    fn usuario_e_senha_smtp_nao_sao_aparados() {
+        let mut pares = COMPLETO.to_vec();
+        pares[1] = ("PHATI_EMAIL_USUARIO", " conta ");
+        pares[2] = ("PHATI_EMAIL_SENHA", " segredo-de-teste ");
+        let config = ConfigEmail::de_variaveis(ambiente(&pares), None).expect("configurado");
+        assert_eq!(config.usuario, " conta ");
+        assert_eq!(config.senha, " segredo-de-teste ");
+    }
+
+    #[test]
+    fn usuario_ou_senha_so_com_espacos_desliga_o_canal() {
+        let mut pares = COMPLETO.to_vec();
+        pares[2] = ("PHATI_EMAIL_SENHA", "   ");
+        assert!(ConfigEmail::de_variaveis(ambiente(&pares), None).is_none());
     }
 
     #[test]

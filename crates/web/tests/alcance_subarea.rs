@@ -210,6 +210,127 @@ async fn arvore_mostra_a_sub_area_concedida_e_as_descendentes_nao_a_raiz() {
     pool.close().await;
 }
 
+// Nível 4 concedido sem o pai visível: a árvore não pode trazer essa raiz (o front monta só até o nível 3).
+#[tokio::test]
+async fn arvore_nao_traz_raiz_de_nivel_4() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    sqlx::query(
+        "INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome, nivel)
+         VALUES (9103, 10, 20, 102, 'Subarea Sintetica Quarta', 4)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id)
+         VALUES (7001, 35, 10, 20, 9103, 43)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, PESSOA_SO_SUB_AREA).await;
+    let (status, corpo) =
+        corpo_de(requisitar(&app, Some(&cookie), "/empresa/10/fazenda/20/arvore").await).await;
+    assert_eq!(status, StatusCode::OK, "{corpo}");
+    assert!(
+        !corpo.contains("Subarea Sintetica Quarta"),
+        "raiz de nível 4 não entra: {corpo}"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Nome do nível sai para quem só alcança a sub-área de nível 2 (a sub-área 101), sem concessão na empresa.
+#[tokio::test]
+async fn nome_do_nivel_sai_para_quem_so_tem_sub_area() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    concessao_so_na_sub_area_101(&pool).await;
+    sqlx::query(
+        "INSERT INTO app.nivel_divisao (empresa_id, nivel, nome) VALUES (10, 2, 'Setor Sintetico')
+         ON CONFLICT (empresa_id, nivel) DO UPDATE SET nome = EXCLUDED.nome",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, PESSOA_SO_SUB_AREA).await;
+    let (status, corpo) = corpo_de(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "/empresa/10/fazenda/20/sub-area/101/dados",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{corpo}");
+    let json: Value = serde_json::from_str(&corpo).unwrap();
+    assert_eq!(json["nome_nivel"], "Setor Sintetico", "{corpo}");
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Só alcança a sub-área de nível 2: a ficha mostra o nome do nível pai (Django `nome_do_nivel`, sem filtro de alcance)
+// e o pai sai sem nome, porque não é alcançado.
+#[tokio::test]
+async fn ficha_da_area_mostra_o_nome_do_nivel_pai_sem_alcancar_o_pai() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    concessao_so_na_sub_area_101(&pool).await;
+    sqlx::query(
+        "INSERT INTO app.nivel_divisao (empresa_id, nivel, nome) VALUES (10, 1, 'Gleba Sintetica')
+         ON CONFLICT (empresa_id, nivel) DO UPDATE SET nome = EXCLUDED.nome",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, PESSOA_SO_SUB_AREA).await;
+    let (status, corpo) =
+        corpo_de(requisitar(&app, Some(&cookie), "/empresa/10/fazenda/20/area/101").await).await;
+    assert_eq!(status, StatusCode::OK, "{corpo}");
+    let json: Value = serde_json::from_str(&corpo).unwrap();
+    assert_eq!(json["rotulo_pai"], "Gleba Sintetica", "{corpo}");
+    assert!(
+        json["pai"].is_null(),
+        "pai não alcançado não tem nome: {corpo}"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Nível sem nome cadastrado: o Django mostra "Nível N" (`niveis.nome_do_nivel`), não "Sem informação".
+#[tokio::test]
+async fn nivel_sem_nome_sai_como_nivel_n_como_no_django() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    concessao_so_na_sub_area_101(&pool).await;
+    sqlx::query("DELETE FROM app.nivel_divisao WHERE empresa_id = 10")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, PESSOA_SO_SUB_AREA).await;
+    let (status, corpo) = corpo_de(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "/empresa/10/fazenda/20/sub-area/101/dados",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{corpo}");
+    let json: Value = serde_json::from_str(&corpo).unwrap();
+    assert_eq!(json["nome_nivel"], "Nível 2", "{corpo}");
+    let (status, corpo) =
+        corpo_de(requisitar(&app, Some(&cookie), "/empresa/10/fazenda/20/area/101").await).await;
+    assert_eq!(status, StatusCode::OK, "{corpo}");
+    let json: Value = serde_json::from_str(&corpo).unwrap();
+    assert_eq!(json["rotulo_pai"], "Nível 1", "{corpo}");
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
 #[tokio::test]
 async fn busca_da_fazenda_so_devolve_feicao_do_alcance() {
     let (pool, base, nome) = common::banco_catalogo_isolado().await;

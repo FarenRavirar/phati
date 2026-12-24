@@ -169,6 +169,68 @@ async fn homologacao_repetida_atualiza_senha_e_teste_nao_atualiza() {
     assert_eq!(depois_teste, HASH_DA_HOMOLOGACAO);
 }
 
+// Migrações antes da 0009 (a ordem do sqlx) e a própria 0009, lidas do disco pelo compilador.
+const MIGRACOES_ANTES_DA_0009: [&str; 8] = [
+    include_str!("../migrations/0001_base.sql"),
+    include_str!("../migrations/0002_catalogo.sql"),
+    include_str!("../migrations/0003_paridade_django.sql"),
+    include_str!("../migrations/0004_escopo_empresas_fazendas.sql"),
+    include_str!("../migrations/0005_identidade_origem.sql"),
+    include_str!("../migrations/0006_raster_busca.sql"),
+    include_str!("../migrations/0007_raster_sub_area_versao.sql"),
+    include_str!("../migrations/0008_busca_indices_vigente.sql"),
+];
+const MIGRACAO_0009: &str =
+    include_str!("../migrations/0009_fase6_acesso_redefinicao_sub_area.sql");
+
+// Semente antiga (coluna `nivel` das sub-áreas filhas omitida, padrão 1) + 0009 + nova semente de homologação. A 0009
+// corrige o nível gravado antes da constraint; sem a correção a migração falha, e a semente recusa por divergência.
+#[tokio::test]
+async fn semente_antiga_com_filhas_em_nivel_1_passa_na_0009_e_na_homologacao() {
+    let banco = banco_descartavel("nivel_antigo").await;
+    let url = banco.url.clone();
+    let url_dono = banco.url_dono();
+    let tarefa = tokio::spawn(async move {
+        let chave = common::chave_teste();
+        let pool_su = banco::conectar(&url).await.unwrap();
+        for migracao in MIGRACOES_ANTES_DA_0009 {
+            sqlx::raw_sql(migracao).execute(&pool_su).await.unwrap();
+        }
+        banco::semear(&pool_su, &chave, HASH_DO_MODO_TESTE, false)
+            .await
+            .unwrap();
+        // Reproduz a semente antiga: filhas gravadas com nível 1.
+        sqlx::query("UPDATE app.sub_area SET nivel = 1 WHERE pai_id IS NOT NULL")
+            .execute(&pool_su)
+            .await
+            .unwrap();
+        sqlx::raw_sql(MIGRACAO_0009)
+            .execute(&pool_su)
+            .await
+            .expect("0009 aplica sobre semente antiga");
+        let niveis: Vec<(i64, i32)> = sqlx::query_as(
+            "SELECT id, nivel FROM app.sub_area WHERE pai_id IS NOT NULL ORDER BY id",
+        )
+        .fetch_all(&pool_su)
+        .await
+        .unwrap();
+        let pool_dono = banco::conectar(&url_dono).await.unwrap();
+        let homologacao = banco::semear(&pool_dono, &chave, HASH_DA_HOMOLOGACAO, true).await;
+        pool_dono.close().await;
+        pool_su.close().await;
+        (niveis, homologacao.is_ok())
+    });
+    let resultado = tarefa.await;
+    banco.descartar().await;
+    let (niveis, homologacao_ok) = resultado_da_tarefa(resultado);
+    // Filha da raiz sobe para 2; neta da filha sobe para 3 (a correção segue até não mudar mais).
+    assert_eq!(niveis, vec![(2, 2), (4, 3)]);
+    assert!(
+        homologacao_ok,
+        "semente de homologação recusou banco semeado pela antiga"
+    );
+}
+
 // Cada caso põe um dado fora do sintético. A semente de homologação recusa e não grava nada.
 #[tokio::test]
 async fn homologacao_recusa_banco_com_empresa_real_sem_escrever() {

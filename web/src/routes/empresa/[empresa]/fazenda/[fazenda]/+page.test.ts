@@ -92,10 +92,18 @@ describe('página do mapa da fazenda (T5.9.7)', () => {
 		expect(rota.trailingSlash).toBe('never');
 	});
 
-	it('lista de camadas sem marcador de lista (list-style: none, como na página Django)', () => {
+	it('aba Camadas é tabela com as colunas Camada, Versão, Feições, Enviada em e Por do Django (sem Situação, sem lista solta)', () => {
 		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+		expect(fonte).toContain('<th scope="col">Camada</th>');
+		expect(fonte).toContain('<th scope="col" class="alinhar-direita">Feições</th>');
+			expect(fonte).toContain('<th scope="col">Versão</th>');
+			expect(fonte).toContain('<th scope="col">Enviada em</th>');
+			expect(fonte).toContain('<th scope="col">Por</th>');
+			expect(fonte).not.toContain('>Situação<');
+		expect(fonte).not.toContain('lista-camadas-fazenda');
 		const { css } = compile(fonte, { filename: '+page.svelte' });
-		expect(css?.code).toMatch(/#lista-camadas[^{]*\{[^}]*list-style:\s*none/);
+		// Estilo com escopo do Svelte: o seletor leva o hash da classe, então o teste casa a regra por partes.
+		expect(css?.code).toMatch(/\.tabela-camadas[^{]*\.alinhar-direita[^{]*\{[^}]*text-align:\s*right/);
 	});
 });
 
@@ -173,6 +181,20 @@ describe('abas da fazenda (R21, T6.1)', () => {
 		expect(abertura(corpo, 'id="link-aba-camadas"')).toContain('aria-current="page"');
 	});
 
+	// Ficha da área (`?area=`): sem área válida, a orientação do Django; área válida só desenha o quadro e espera o fetch.
+	it('?aba=divisao sem área ou com área hostil mostra a orientação, sem ficha', () => {
+		for (const endereco of [`${base}?aba=divisao`, `${base}?aba=divisao&area=abc`, `${base}?aba=divisao&area=-1`, `${base}?aba=divisao&area=0`]) {
+			const corpo = renderizarEm(endereco);
+			expect(corpo).toContain('id="ficha-area-vazia"');
+		}
+	});
+
+	it('?aba=divisao&area=101 não mostra a orientação e espera a ficha do servidor', () => {
+		const corpo = renderizarEm(`${base}?aba=divisao&area=101`);
+		expect(corpo).not.toContain('id="ficha-area-vazia"');
+		expect(corpo).not.toContain('Subarea');
+	});
+
 	it('os links são ?aba= e nenhum contador aparece antes de os dados chegarem (ausente não vira zero)', () => {
 		const corpo = renderizarEm(base);
 		for (const aba of ['mapa', 'divisao', 'camadas']) {
@@ -180,5 +202,15 @@ describe('abas da fazenda (R21, T6.1)', () => {
 		}
 		expect(corpo).not.toContain('contador-aba');
 		expect(corpo).not.toMatch(/contador-aba">0</);
+	});
+
+	// A ficha da área lê a sessão antes de tratar o 404: sessão vencida leva ao login, não a "sem ficha" (conferido na fonte).
+	it('ficha da área manda sessão vencida ao login antes de tratar o 404', () => {
+		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+		const inicio = fonte.indexOf('async function carregarFichaDaArea');
+		const trecho = fonte.slice(inicio, fonte.indexOf('$effect(() => {', inicio));
+		const posLogin = trecho.indexOf('if (irParaLoginSeVencida(resposta)) return;');
+		expect(posLogin).toBeGreaterThan(-1);
+		expect(posLogin).toBeLessThan(trecho.indexOf('resposta.status === 404'));
 	});
 });

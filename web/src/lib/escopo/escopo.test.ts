@@ -69,9 +69,19 @@ describe('filtrarEscopo (busca do seletor)', () => {
 });
 
 describe('normalizarBusca', () => {
-	it('limita a 100 caracteres e tira NUL', () => {
-		expect(normalizarBusca('a'.repeat(150))).toHaveLength(100);
+	it('tira NUL e apara; não corta nome (o teto é só do termo digitado)', () => {
 		expect(normalizarBusca('ab\0c')).toBe('abc');
+		expect(normalizarBusca('a'.repeat(150))).toHaveLength(150);
+	});
+
+	it('termo digitado acima de 100 caracteres é cortado em 100 na busca', () => {
+		const empresa: EmpresaEscopo = { id: 13, nome: 'Empresa Longa', fazendas: [{ id: 23, nome: 'x'.repeat(100) + 'fim', municipio: null }] };
+		expect(filtrarEscopo([empresa], 'x'.repeat(100) + 'zzz')).toEqual([empresa]);
+	});
+
+	it('nome com mais de 100 caracteres casa o trecho depois do centésimo caractere', () => {
+		const empresa: EmpresaEscopo = { id: 14, nome: 'Empresa Longa', fazendas: [{ id: 24, nome: 'a'.repeat(100) + 'zz', municipio: null }] };
+		expect(filtrarEscopo([empresa], 'zz')[0].fazendas.map((f) => f.id)).toEqual([24]);
 	});
 });
 

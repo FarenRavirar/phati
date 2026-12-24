@@ -9,14 +9,17 @@ export const TEXTOS = {
 	vazio: 'Informe o CPF.',
 	indisponivel: TEXTOS_LOGIN.indisponivel,
 	conexao: TEXTOS_LOGIN.conexao,
-	generico: 'Não foi possível enviar o pedido. Tente novamente.'
+	generico: 'Não foi possível enviar o pedido. Tente novamente.',
+	// 403 é a recusa de CSRF (token ou Origin): não é falha do CPF nem do envio, e o token recusado não pode ser reenviado.
+	recusaCsrf: 'Sua sessão de envio expirou. Tente de novo.'
 } as const;
 
-export type ResultadoPedido = { ok: true } | { ok: false; mensagem: string };
+export type ResultadoPedido = { ok: true } | { ok: false; mensagem: string; tokenRecusado: boolean };
 
 // Mensagem por status. 200 é o aviso neutro (o CPF pode ou não existir); 503 é o envio indisponível do servidor.
 export function mensagemDePedido(status: number): string {
 	if (status === 503) return TEXTOS.indisponivel;
+	if (status === 403) return TEXTOS.recusaCsrf;
 	return TEXTOS.generico;
 }
 
@@ -26,7 +29,7 @@ export async function pedirLink(
 	token: string,
 	fetcher: typeof fetch = fetch
 ): Promise<ResultadoPedido> {
-	if (cpf.trim() === '') return { ok: false, mensagem: TEXTOS.vazio };
+	if (cpf.trim() === '') return { ok: false, mensagem: TEXTOS.vazio, tokenRecusado: false };
 	let resposta: Response;
 	try {
 		resposta = await fetcher('/esqueci-senha', {
@@ -40,10 +43,10 @@ export async function pedirLink(
 			credentials: 'same-origin'
 		});
 	} catch {
-		return { ok: false, mensagem: TEXTOS.conexao };
+		return { ok: false, mensagem: TEXTOS.conexao, tokenRecusado: false };
 	}
 	if (resposta.ok) return { ok: true };
-	return { ok: false, mensagem: mensagemDePedido(resposta.status) };
+	return { ok: false, mensagem: mensagemDePedido(resposta.status), tokenRecusado: resposta.status === 403 };
 }
 
 // Token CSRF da sessão desta tela (`GET /esqueci-senha` com Accept: application/json), com a mesma falha neutra do login.

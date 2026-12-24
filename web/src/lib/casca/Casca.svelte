@@ -3,9 +3,13 @@
 	import { buscarTokenCsrf, obterToken } from '../acesso/login';
 	import { sair, TEXTOS_SAIR } from '../acesso/sair';
 	import { buscarEscopo, filtrarEscopo, type EmpresaEscopo } from '../escopo/escopo';
+	import { page } from '$app/state';
 
 	// Casca de navegação das telas autenticadas (P3, P4 e P2). Os itens vêm do /escopo, já filtrados pelo servidor.
 	let { children }: { children: Snippet } = $props();
+
+	// Trocar de empresa ou fazenda pelo seletor reaproveita a rota: a chave recria a tela e o onMount dela roda de novo.
+	const chaveDaTela = $derived(`${page.params.empresa ?? ''}/${page.params.fazenda ?? ''}`);
 
 	let empresas = $state<EmpresaEscopo[]>([]);
 	let carregando = $state(true);
@@ -58,7 +62,7 @@
 <div class="casca">
 	<aside class="gaveta" data-aberta={gavetaAberta} aria-label="Navegação">
 		<button type="button" class="botao-gaveta" aria-expanded={gavetaAberta} aria-controls="gaveta-conteudo" onclick={() => (gavetaAberta = !gavetaAberta)}>
-			<span class="so-leitor">Menu</span>
+			Menu
 		</button>
 		<div id="gaveta-conteudo" class="gaveta-conteudo">
 			<label for="busca-escopo">Buscar fazenda</label>
@@ -90,7 +94,9 @@
 		</div>
 	</aside>
 	<main class="conteudo">
-		{@render children()}
+		{#key chaveDaTela}
+			{@render children()}
+		{/key}
 	</main>
 </div>
 
@@ -103,13 +109,6 @@
 	.gaveta {
 		padding: var(--espaco-3, 0.75rem);
 		border-right: 1px solid var(--cor-borda, #d0d7de);
-	}
-	.so-leitor {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip: rect(0 0 0 0);
 	}
 	.botao-gaveta {
 		display: none;

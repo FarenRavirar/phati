@@ -23,9 +23,10 @@ describe('casca das telas autenticadas (P2, P3 e P4)', () => {
 		expect(body).not.toContain('<h2>');
 	});
 
-	it('a gaveta traz o estado e o rótulo de leitor de tela do botão de menu', () => {
+	it('a gaveta traz o estado e o texto visível do botão de menu (até 600 px o botão é o único acesso)', () => {
 		expect(body).toContain('aria-expanded="false"');
-		expect(body).toContain('so-leitor');
+		expect(body).toMatch(/<button[^>]*class="botao-gaveta[^"]*"[^>]*>\s*Menu\s*<\/button>/);
+		expect(body).not.toContain('so-leitor');
 	});
 
 	it('nenhuma marcação de HTML cru: sem {@html} e sem estilo inline', () => {

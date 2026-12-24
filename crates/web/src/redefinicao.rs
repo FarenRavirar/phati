@@ -20,6 +20,8 @@ pub const TETO_POR_HORA: i64 = 5;
 pub const TENTATIVAS_POR_PEDIDO: i16 = 5;
 pub const COMPRIMENTO_MINIMO: usize = 15;
 pub const COMPRIMENTO_MAXIMO: usize = 128;
+/// Teto em bytes, o mesmo do login (`entrar_post`): 128 caracteres de 3 bytes passariam de 256 e o login recusaria.
+pub const LIMITE_BYTES_SENHA: usize = 256;
 /// Palavras do produto que a senha não pode conter (Django `NOMES_DO_PRODUTO`).
 const NOMES_DO_PRODUTO: [&str; 2] = ["agrion", "phati"];
 
@@ -151,7 +153,7 @@ pub fn validar_senha(senha: &str, nome: &str) -> Result<(), &'static str> {
     if tamanho < COMPRIMENTO_MINIMO {
         return Err("senha_curta");
     }
-    if tamanho > COMPRIMENTO_MAXIMO {
+    if tamanho > COMPRIMENTO_MAXIMO || senha.len() > LIMITE_BYTES_SENHA {
         return Err("senha_longa");
     }
     let minuscula = senha.to_lowercase();
@@ -211,7 +213,7 @@ async fn gravar_senha(
     novo_hash: String,
 ) -> Result<(), ErroRedefinicao> {
     sqlx::query(
-        "UPDATE app.pessoa SET senha_hash = $1, deve_trocar_senha = false, senha_temporaria_ate = NULL, falhas_login = 0, bloqueado_ate = NULL WHERE id = $2",
+        "UPDATE app.pessoa SET senha_hash = $1, senha_alterada_em = clock_timestamp(), deve_trocar_senha = false, senha_temporaria_ate = NULL, falhas_login = 0, bloqueado_ate = NULL WHERE id = $2",
     )
     .bind(novo_hash)
     .bind(pessoa_id)
@@ -340,6 +342,13 @@ mod tests {
         // 15 letras acentuadas são 30 bytes: passa pelo mínimo de caracteres, como o `len` do Python.
         assert_eq!(validar_senha(&"ç".repeat(15), "Maria"), Ok(()));
         assert_eq!(validar_senha(&"ç".repeat(14), "Maria"), Err("senha_curta"));
+    }
+
+    #[test]
+    fn senha_acima_de_256_bytes_recusa_como_o_login() {
+        // 128 caracteres de 3 bytes são 384 bytes: o login recusa acima de 256, então a redefinição também recusa.
+        assert_eq!(validar_senha(&"€".repeat(128), "Maria"), Err("senha_longa"));
+        assert_eq!(validar_senha(&"é".repeat(128), "Maria"), Ok(()));
     }
 
     #[test]

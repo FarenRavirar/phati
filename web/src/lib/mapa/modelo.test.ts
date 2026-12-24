@@ -70,6 +70,24 @@ describe('lerCatalogo e lerDados (dado externo passa por validação)', () => {
 		expect(omitido.fazenda.area_fonte).toBeNull();
 	});
 
+	it('contagem de feições da camada: número passa; ausente ou fora da forma vira null, nunca zero', () => {
+const com = lerCatalogo({ ...catalogoValido, camadas: [{ ...catalogoValido.camadas[0], feicoes: 7 }] });
+expect(com.camadas[0].feicoes).toBe(7);
+const sem = lerCatalogo(catalogoValido);
+expect(sem.camadas[0].feicoes).toBeNull();
+const texto = lerCatalogo({ ...catalogoValido, camadas: [{ ...catalogoValido.camadas[0], feicoes: '7' }] });
+expect(texto.camadas[0].feicoes).toBeNull();
+});
+
+it('versão, data de envio e quem enviou: presentes passam; ausentes, em branco ou fora da forma viram null', () => {
+		const com = lerCatalogo({ ...catalogoValido, camadas: [{ ...catalogoValido.camadas[0], versao: 3, enviada_em: '2026-01-14', enviada_por: 'Pessoa' }] });
+		expect(com.camadas[0]).toMatchObject({ versao: 3, enviada_em: '2026-01-14', enviada_por: 'Pessoa' });
+		const vazio = lerCatalogo({ ...catalogoValido, camadas: [{ ...catalogoValido.camadas[0], versao: '3', enviada_em: '14/01/2026', enviada_por: '   ' }] });
+		expect(vazio.camadas[0]).toMatchObject({ versao: null, enviada_em: null, enviada_por: null });
+		const omitido = lerCatalogo(catalogoValido);
+		expect(omitido.camadas[0]).toMatchObject({ versao: null, enviada_em: null, enviada_por: null });
+	});
+
 	it('caso feliz: catálogo com camada e fundo ausente vira catálogo sem fundo', () => {
 		const lido = lerCatalogo(catalogoValido);
 		expect(lido.camadas[0].tipo).toBe('poligono');

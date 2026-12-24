@@ -55,7 +55,8 @@ describe('mensagemDeRecusa', () => {
 		expect(mensagemDeRecusa(400, { erro: 'link_invalido' })).toEqual({
 			ok: false,
 			mensagem: TEXTOS.invalido,
-			definitivo: true
+			definitivo: true,
+			tokenRecusado: false
 		});
 	});
 
@@ -63,15 +64,24 @@ describe('mensagemDeRecusa', () => {
 		expect(mensagemDeRecusa(400, { erro: 'senha_curta' })).toEqual({
 			ok: false,
 			mensagem: 'A senha é curta demais.',
-			definitivo: false
+			definitivo: false,
+			tokenRecusado: false
 		});
 		expect(mensagemDeRecusa(400, { erro: 'senha_contexto' }).mensagem).toContain('nome do produto');
 	});
 
-	it('código desconhecido, corpo sem código ou 403 caem na mensagem genérica', () => {
+	it('403 (CSRF) não encerra a tela, tem mensagem própria e marca o token como recusado', () => {
+		expect(mensagemDeRecusa(403, {})).toEqual({
+			ok: false,
+			mensagem: TEXTOS.recusaCsrf,
+			definitivo: false,
+			tokenRecusado: true
+		});
+	});
+
+	it('código desconhecido ou corpo sem código caem na mensagem genérica', () => {
 		expect(mensagemDeRecusa(500, { erro: 'qualquer' }).mensagem).toBe(TEXTOS.falhaGenerica);
 		expect(mensagemDeRecusa(500, null).mensagem).toBe(TEXTOS.falhaGenerica);
-		expect(mensagemDeRecusa(403, {})).toEqual({ ok: false, mensagem: TEXTOS.falhaGenerica, definitivo: true });
 	});
 });
 
@@ -92,12 +102,12 @@ describe('confirmarRedefinicao (caminho feliz e infeliz)', () => {
 	it('recusa do servidor vira mensagem e segue o código', async () => {
 		const { fetcher } = fetchFalso(json(400, { erro: 'senha_comum' }));
 		const resultado = await confirmarRedefinicao('s', 'senha', 't', fetcher);
-		expect(resultado).toEqual({ ok: false, mensagem: 'Essa senha é comum demais. Escolha outra.', definitivo: false });
+		expect(resultado).toEqual({ ok: false, mensagem: 'Essa senha é comum demais. Escolha outra.', definitivo: false, tokenRecusado: false });
 	});
 
 	it('queda de conexão mostra a mensagem de conexão, sem encerrar a tela', async () => {
 		const { fetcher } = fetchFalso(new TypeError('rede caiu'));
 		const resultado = await confirmarRedefinicao('s', 'senha', 't', fetcher);
-		expect(resultado).toEqual({ ok: false, mensagem: TEXTOS.conexao, definitivo: false });
+		expect(resultado).toEqual({ ok: false, mensagem: TEXTOS.conexao, definitivo: false, tokenRecusado: false });
 	});
 });

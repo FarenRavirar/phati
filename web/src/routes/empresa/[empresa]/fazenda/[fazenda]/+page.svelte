@@ -3,6 +3,7 @@
 	import type { GeoJSONSourceSpecification, LayerSpecification, Map as MapLibreMapa, MapMouseEvent, RasterSourceSpecification } from 'maplibre-gl';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import { page } from '$app/state';
+	import { goto } from '$app/navigation';
 	import {
 		alertasNoMapa,
 		fracaoDeOpacidade,
@@ -22,6 +23,7 @@
 		moverCamada,
 		renumerar,
 		semInformacao,
+		SEM_INFORMACAO,
 		type Alerta,
 		type Catalogo,
 		type CamadaCatalogo,
@@ -32,6 +34,7 @@
 	import { alternarAberto, contarSubareas, lerArvore, type NoArvore } from '../../../../../lib/mapa/arvore';
 	import { abasDaFazenda, lerAba } from '../../../../../lib/mapa/abas';
 	import { urlDaSubarea } from '../../../../../lib/mapa/subarea';
+	import { lerAreaDaUrl, lerFichaDaArea, linhasDaFicha, urlDaFichaDaArea, type FichaDaArea } from '../../../../../lib/mapa/ficha-area';
 	import {
 		lerPaginaBusca,
 		paginasDaBusca,
@@ -55,7 +58,7 @@
 	import { lerParametrosDaFazenda } from '../../../../../lib/mapa/rota';
 	import { textoDaCoordenadaDoPonteiro } from '../../../../../lib/mapa/ponteiro';
 	import type { FundoOnline, MapaFundo } from '../../../../../lib/mapa/fundo-google';
-	import { ligarUmaVez } from '../../../../../lib/mapa/satelite';
+	import { ancoraDosDados, criarLigacaoDoSatelite } from '../../../../../lib/mapa/satelite';
 	import { sessaoVencida, urlDeLoginPorSessao } from '../../../../../lib/acesso/sessao';
 	import { buscarEscopo } from '../../../../../lib/escopo/escopo';
 
@@ -81,13 +84,19 @@
 	let arvore = $state<NoArvore[]>([]);
 	let estadoArvore = $state<'carregando' | 'pronta' | 'erro'>('carregando');
 	let abertos = $state<Set<number>>(new Set());
-	let subareaEscolhida = $state<number | null>(null);
+	// Ficha da área da Divisão (`?area=`, Django `fazenda_ficha_corpo`): a escolha vive na URL; a ficha vem de /area/{id}.
+	let fichaArea = $state<FichaDaArea | null>(null);
+	let estadoFichaArea = $state<'vazia' | 'carregando' | 'pronta' | 'erro'>('vazia');
 	// Fundo do mapa: neutro por padrão; o satélite só entra com a chave no catálogo e o clique do usuário.
 	let satelite = $state(false);
 	let idsDoSatelite: { fontes: string[]; camadas: string[] } = { fontes: [], camadas: [] };
 
-	// Busca, coordenada e raster (fatia C, R21 a R27). Os ids numéricos vêm da rota já validada por lerParametrosDaFazenda.
-	let ids = $state<{ empresa: number; fazenda: number } | null>(null);
+	// Busca, coordenada e raster (fatia C, R21 a R27). Os ids ficam como texto, já validados por lerParametrosDaFazenda (sem Number).
+	let ids = $state<{ empresa: string; fazenda: string } | null>(null);
+	// Cada consulta guarda a sua geração: resposta de uma consulta antiga não sobrescreve a mais nova (corrida entre cliques).
+	let geracaoBusca = 0;
+	let geracaoCoordenada = 0;
+	let geracaoPonto = 0;
 	let rasters = $state<RasterCatalogo[]>([]);
 	let rastersLigados = $state<number[]>([]);
 	let alvoBusca = $state<AlvoBusca>('feicao');
@@ -116,6 +125,8 @@
 	// Aba pela URL (?aba=): desconhecida ou ausente cai no Mapa, como o Django (fazenda.py:102). Contadores só quando conhecidos.
 	const aba = $derived(lerAba(page.url?.searchParams.get('aba')));
 	const idsDaFazenda = $derived(lerParametrosDaFazenda(page.params));
+	// Área escolhida na Divisão pela URL (?area=): sem número positivo, não há escolha e não há ficha.
+	const areaEscolhida = $derived(lerAreaDaUrl(page.url?.searchParams.get('area')));
 	const barraDeAbas = $derived(
 		abasDaFazenda(aba, {
 			divisao: estadoArvore === 'pronta' ? totalSubareas : null,
@@ -199,20 +210,23 @@
 			return;
 		}
 		if (!ids) return;
+		const geracao = ++geracaoBusca;
 		erroBusca = '';
 		carregandoBusca = true;
 		try {
 			const url = urlDaBusca(ids.empresa, ids.fazenda, alvoBusca, textoBusca, pagina);
 			const resposta = await fetch(url, { credentials: 'same-origin' });
+			if (geracao !== geracaoBusca) return;
 			if (irParaLoginSeVencida(resposta)) return;
 			if (resposta.status === 403) throw new Error(TEXTO_SEM_PERMISSAO);
 			if (!resposta.ok) throw new Error('Não foi possível buscar agora.');
 			resultadoBusca = lerPaginaBusca(await resposta.json());
 		} catch (falha) {
+			if (geracao !== geracaoBusca) return;
 			resultadoBusca = null;
 			erroBusca = falha instanceof Error && falha.message === TEXTO_SEM_PERMISSAO ? TEXTO_SEM_PERMISSAO : 'Não foi possível buscar agora.';
 		} finally {
-			carregandoBusca = false;
+			if (geracao === geracaoBusca) carregandoBusca = false;
 		}
 	}
 
@@ -225,12 +239,14 @@
 			return;
 		}
 		if (!ids) return;
+		const geracao = ++geracaoCoordenada;
 		erroCoordenada = '';
 		carregandoCoordenada = true;
 		try {
 			const lon = Number(lonCoordenada);
 			const lat = Number(latCoordenada);
 			const resposta = await fetch(urlCoordenada(ids.empresa, ids.fazenda, crsCoordenada, lon, lat), { credentials: 'same-origin' });
+			if (geracao !== geracaoCoordenada) return;
 			if (irParaLoginSeVencida(resposta)) return;
 			if (resposta.status === 400) throw new Error('Coordenada inválida.');
 			if (resposta.status === 404) throw new Error('Ponto fora do alcance desta fazenda.');
@@ -238,24 +254,28 @@
 			resultadoCoordenada = lerRespostaCoordenada(await resposta.json());
 			mapa?.flyTo({ center: [lon, lat], zoom: 15 });
 		} catch (falha) {
+			if (geracao !== geracaoCoordenada) return;
 			resultadoCoordenada = null;
 			erroCoordenada = falha instanceof Error ? falha.message : 'Não foi possível consultar a coordenada.';
 		} finally {
-			carregandoCoordenada = false;
+			if (geracao === geracaoCoordenada) carregandoCoordenada = false;
 		}
 	}
 
 	// Consulta por clique: só quando a fazenda tem raster; sem raster não há valor de raster a mostrar.
 	async function consultarPonto(lon: number, lat: number) {
 		if (!ids || rasters.length === 0) {
+			geracaoPonto++;
 			resultadoPonto = null;
 			return;
 		}
+		const geracao = ++geracaoPonto;
 		try {
 			const resposta = await fetch(urlCoordenada(ids.empresa, ids.fazenda, 'EPSG:4326', lon, lat), { credentials: 'same-origin' });
-			resultadoPonto = resposta.ok ? lerRespostaCoordenada(await resposta.json()) : null;
+			const lida = resposta.ok ? lerRespostaCoordenada(await resposta.json()) : null;
+			if (geracao === geracaoPonto) resultadoPonto = lida;
 		} catch {
-			resultadoPonto = null;
+			if (geracao === geracaoPonto) resultadoPonto = null;
 		}
 	}
 
@@ -273,8 +293,7 @@
 		// Tile por URL absoluta da origem atual: as chaves {z}/{x}/{y} ficam intactas.
 		const tile = `${window.location.origin}${urlDoTileRaster(ids.empresa, ids.fazenda, raster.id)}`;
 		mapa.addSource(identificador, { type: 'raster', tiles: [tile], tileSize: 256 } as RasterSourceSpecification);
-		const primeiraDeDados = (mapa.getStyle().layers ?? []).find((camada) => camada.id.startsWith('camada-'))?.id;
-		mapa.addLayer({ id: identificador, type: 'raster', source: identificador, paint: { 'raster-opacity': 0.8 } } as LayerSpecification, primeiraDeDados);
+		mapa.addLayer({ id: identificador, type: 'raster', source: identificador, paint: { 'raster-opacity': 0.8 } } as LayerSpecification, ancoraDosDadosNoMapa());
 	}
 
 	function feicoesNoPonto(evento: MapMouseEvent): Feicao[] {
@@ -293,9 +312,9 @@
 	}
 
 	// Falha no /escopo deixa "Sem informação" na trilha: o nome vem de outra rota e não derruba a página.
-	async function carregarNomeEmpresa(empresaId: number) {
+	async function carregarNomeEmpresa(empresaId: string) {
 		const resultado = await buscarEscopo();
-		const empresa = resultado.ok ? resultado.empresas.find((item) => item.id === empresaId) : undefined;
+		const empresa = resultado.ok ? resultado.empresas.find((item) => String(item.id) === empresaId) : undefined;
 		nomeEmpresa = empresa ? empresa.nome : '';
 	}
 
@@ -328,8 +347,14 @@ function opacidade(camada: CamadaCatalogo, percentual: number) {
 		sincronizarOrdemNoMapa();
 	}
 
-	// Devolve true só quando o satélite ficou ligado: o ligarUmaVez tenta de novo nas falhas.
-	async function ligarSatelite(): Promise<boolean> {
+	// Âncora da ordem no mapa de agora (fundo, rasters, vetores, alertas): satélite e raster entram por ela.
+	function ancoraDosDadosNoMapa(): string | undefined {
+		return ancoraDosDados((mapa?.getStyle().layers ?? []).map((camada) => camada.id));
+	}
+
+	// Devolve true só quando o satélite ficou ligado: a ligação tenta de novo nas falhas. Pedido de fundo neutro no meio
+	// da ligação cancela: o satélite criado é parado e nada entra no mapa.
+	async function ligarSatelite(aindaValido: () => boolean): Promise<boolean> {
 		if (fundo) return true;
 		if (!mapa || !catalogo?.fundo_google?.chave || !catalogo.fundo_google.origem) return false;
 		const mapaAtual = mapa;
@@ -340,13 +365,16 @@ function opacidade(camada: CamadaCatalogo, percentual: number) {
 		try {
 			const modulo = await import('../../../../../lib/mapa/fundo-google');
 			criado = await modulo.criarFundo({ chave: catalogo.fundo_google.chave, origem: catalogo.fundo_google.origem });
+			if (!aindaValido()) {
+				criado.parar?.();
+				return false;
+			}
 			for (const [id, fonte] of Object.entries(criado.fontes)) {
 				mapaAtual.addSource(id, fonte as RasterSourceSpecification);
 				fontesAdicionadas.push(id);
 			}
-			// Satélite entra abaixo das camadas de dados; os alertas seguem por cima (sincronizarOrdemNoMapa).
-			const primeiraDeDados = (mapaAtual.getStyle().layers ?? []).find((camada) => camada.id.startsWith('camada-'))?.id;
-			const antesDoFundo = primeiraDeDados ?? (mapaAtual.getLayer('alertas-destaque') ? 'alertas-destaque' : undefined);
+			// Satélite entra abaixo dos rasters e das camadas de dados; os alertas seguem por cima (sincronizarOrdemNoMapa).
+			const antesDoFundo = ancoraDosDadosNoMapa();
 			for (const camada of criado.camadas) {
 				mapaAtual.addLayer(camada as LayerSpecification, antesDoFundo);
 				camadasAdicionadas.push(camada.id);
@@ -372,6 +400,8 @@ function opacidade(camada: CamadaCatalogo, percentual: number) {
 
 	// Fundo neutro: para o satélite, tira as camadas e fontes dele do mapa e limpa o crédito. Sem satélite ligado, não faz nada.
 function fundoNeutro() {
+	// Registra a escolha antes de tudo: uma ligação do satélite ainda em curso não pode ligá-lo depois.
+	ligacaoSatelite.cancelar();
 	if (!fundo || !mapa) return;
 	fundo.parar?.();
 	for (const id of idsDoSatelite.camadas) if (mapa.getLayer(id)) mapa.removeLayer(id);
@@ -384,7 +414,7 @@ function fundoNeutro() {
 }
 
 // Um clique por ligação: o segundo clique enquanto criarFundo roda não cria outra sessão nem outra fonte.
-	const ligarSateliteUmaVez = ligarUmaVez(ligarSatelite);
+	const ligacaoSatelite = criarLigacaoDoSatelite(ligarSatelite);
 
 	function minhaLocalizacao() {
 		if (!navigator.geolocation) {
@@ -396,6 +426,49 @@ function fundoNeutro() {
 			() => (mensagem = 'Não foi possível obter sua localização.')
 		);
 	}
+
+	// Escolher uma área na árvore grava `?area=` (e fica na aba Divisão), como o link do Django (`_destino_da_escolha`).
+	// `noScroll` e `keepFocus` não existem no tipo de goto desta versão do SvelteKit: a rolagem volta à posição de antes da troca.
+	function escolherArea(id: number) {
+		const posicao = window.scrollY;
+		void goto(`?aba=divisao&area=${id}`, { replaceState: true }).then(() => window.scrollTo(0, posicao));
+	}
+
+	// Carrega só a ficha da área escolhida. 404 é área que a pessoa não alcança ou que não existe: sem ficha e sem erro, como o Django.
+	let versaoFicha = 0;
+	async function carregarFichaDaArea(alvo: { empresa: string; fazenda: string }, area: number) {
+		const versao = ++versaoFicha;
+		estadoFichaArea = 'carregando';
+		try {
+			const resposta = await fetch(urlDaFichaDaArea(alvo.empresa, alvo.fazenda, area), { credentials: 'same-origin' });
+			if (versao !== versaoFicha) return;
+			if (irParaLoginSeVencida(resposta)) return;
+			if (resposta.status === 404) {
+				fichaArea = null;
+				estadoFichaArea = 'vazia';
+				return;
+			}
+			if (!resposta.ok) throw new Error('ficha indisponivel');
+			fichaArea = lerFichaDaArea(await resposta.json());
+			estadoFichaArea = 'pronta';
+		} catch {
+			if (versao !== versaoFicha) return;
+			fichaArea = null;
+			estadoFichaArea = 'erro';
+		}
+	}
+
+	$effect(() => {
+		const alvo = ids;
+		const area = aba === 'divisao' ? areaEscolhida : null;
+		if (alvo === null || area === null) {
+			versaoFicha++;
+			fichaArea = null;
+			estadoFichaArea = 'vazia';
+			return;
+		}
+		void carregarFichaDaArea(alvo, area);
+	});
 
 	async function carregarArvore(empresa: string, fazenda: string) {
 		try {
@@ -410,6 +483,8 @@ function fundoNeutro() {
 	}
 
 	async function carregar(empresa: string, fazenda: string, mapaAtual: MapLibreMapa) {
+		// A Divisão carrega por conta própria: falha no catálogo ou nas camadas não deixa a aba presa em "Carregando".
+		void carregarArvore(empresa, fazenda);
 		const [respostaCatalogo, respostaCamadas] = await Promise.all([
 			fetch(`/empresa/${empresa}/fazenda/${fazenda}/catalogo`, { credentials: 'same-origin' }),
 			fetch(`/empresa/${empresa}/fazenda/${fazenda}/camadas.geojson`, { credentials: 'same-origin' })
@@ -430,12 +505,12 @@ function fundoNeutro() {
 		const catalogoLido = lerCatalogo(corpoCatalogo);
 		const dadosLidos = lerDados(await respostaCamadas.json());
 		rasters = lerRasters(corpoCatalogo && typeof corpoCatalogo === 'object' ? (corpoCatalogo as { rasters?: unknown }).rasters : undefined);
-		ids = { empresa: Number(empresa), fazenda: Number(fazenda) };
+		ids = { empresa, fazenda };
 		catalogo = catalogoLido;
 		dados = dadosLidos;
 		camadas = renumerar(camadasOrdenadas(catalogoLido.camadas));
 		titulo = catalogoLido.fazenda.nome;
-		void carregarNomeEmpresa(Number(empresa));
+		void carregarNomeEmpresa(empresa);
 		instalarCamadas(mapaAtual);
 		instalarAlertasNoMapa(mapaAtual, dadosLidos.alertas);
 		mapaAtual.on('click', (evento) => {
@@ -449,7 +524,6 @@ function fundoNeutro() {
 		});
 		enquadrarExtensao();
 		texto('Mapa pronto.');
-		void carregarArvore(empresa, fazenda);
 	}
 
 	onMount(() => {
@@ -530,7 +604,7 @@ function fundoNeutro() {
 					{:else}
 						<span class="arvore-seta" aria-hidden="true"></span>
 					{/if}
-					<button type="button" class="arvore-nome" aria-pressed={subareaEscolhida === no.id} onclick={() => (subareaEscolhida = no.id)}>{no.nome}</button>
+					<button type="button" class="arvore-nome" aria-pressed={areaEscolhida === no.id} onclick={() => escolherArea(no.id)}>{no.nome}</button>
 						{#if idsDaFazenda}
 							<a class="abrir-subarea" href={urlDaSubarea(idsDaFazenda.empresa, idsDaFazenda.fazenda, no.id)} aria-label={`Abrir a sub-área ${no.nome}`}>Abrir</a>
 						{/if}
@@ -588,7 +662,7 @@ function fundoNeutro() {
 		</div>
 		<div class="fundo-mapa" role="group" aria-label="Fundo do mapa" hidden={!googleAtivo}>
 			<button id="fundo-neutro" type="button" aria-pressed={!satelite} onclick={fundoNeutro}>Fundo neutro</button>
-				<button id="fundo-google" type="button" aria-label="Satélite" aria-pressed={satelite} onclick={ligarSateliteUmaVez}>Satélite</button>
+				<button id="fundo-google" type="button" aria-label="Satélite" aria-pressed={satelite} onclick={() => ligacaoSatelite.clicar()}>Satélite</button>
 		</div>
 		<p id="mensagem-mapa" role="alert" aria-live="polite">{mensagem}</p>
 	</div>
@@ -696,7 +770,8 @@ function fundoNeutro() {
 								<li>
 									<strong>{rotuloDoAlvo(item.tipo as AlvoBusca)}</strong>
 									<span>{` ${item.identificador} · ${item.nome}`}</span>
-									<small>{` ${item.origem}`}</small>
+									{#if item.valor !== null}<span>{` · valor ${item.valor}`}</span>{/if}
+									<small>{` ${item.origem} · unidade: ${semInformacao(item.unidade)} · fonte: ${semInformacao(item.fonte)} · data: ${semInformacao(dataDaAreaBr(item.dataReferencia))} · método: ${semInformacao(item.metodo)}`}</small>
 								</li>
 							{/each}
 						</ul>
@@ -756,6 +831,24 @@ function fundoNeutro() {
 			<p class="estado-divisao">{totalSubareas} áreas</p>
 			{@render arvoreDeNos(arvore)}
 		{/if}
+		<section id="ficha-area" aria-label="Ficha da área" class="ficha-area">
+			{#if areaEscolhida === null}
+				<p id="ficha-area-vazia">Escolha uma área na árvore para ver a ficha, as fontes e as ressalvas.</p>
+			{:else if estadoFichaArea === 'carregando'}
+				<p class="estado-divisao">Carregando ficha…</p>
+			{:else if estadoFichaArea === 'erro'}
+				<p class="estado-divisao erro-divisao" role="alert">Não foi possível carregar a ficha da área.</p>
+			{:else if fichaArea !== null}
+				<h3>{fichaArea.nome}</h3>
+				{#if fichaArea.arquivada}<span class="selo-arquivada">Arquivada</span>{/if}
+				<dl>
+					{#each linhasDaFicha(fichaArea) as [rotulo, valor], indice (indice)}
+						<dt>{rotulo}</dt>
+						<dd>{valor}</dd>
+					{/each}
+				</dl>
+			{/if}
+		</section>
 	</section>
 	<section id="aba-camadas" aria-label="Camadas da fazenda" hidden={aba !== 'camadas'}>
 		<h2>Camadas da fazenda</h2>
@@ -765,11 +858,32 @@ function fundoNeutro() {
 			<p id="sem-camadas">Sem camadas ainda</p>
 			<p>Envie um shapefile, KML ou GeoJSON para a fazenda.</p>
 		{:else}
-			<ul id="lista-camadas-fazenda">
-				{#each camadas as camada (camada.id)}
-					<li>{semInformacao(camada.nome)}</li>
-				{/each}
-			</ul>
+			<!-- Colunas do Django (fazenda.py COLUNAS_CAMADAS), menos Situação: ela vem da revisão vigente (spec 015/024), que o Rust ainda não tem. -->
+			<!-- Versão, Enviada em e Por: "Sem informação" quando ausentes (nunca zero). -->
+
+			<table id="tabela-camadas-fazenda" class="tabela-camadas">
+				<caption>Camadas da fazenda</caption>
+				<thead>
+					<tr>
+						<th scope="col">Camada</th>
+						<th scope="col">Versão</th>
+						<th scope="col" class="alinhar-direita">Feições</th>
+						<th scope="col">Enviada em</th>
+						<th scope="col">Por</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each camadas as camada (camada.id)}
+						<tr>
+							<td>{semInformacao(camada.nome)}</td>
+							<td>{camada.versao === null || camada.versao === undefined ? SEM_INFORMACAO : `v${camada.versao}`}</td>
+							<td class="alinhar-direita">{camada.feicoes ?? SEM_INFORMACAO}</td>
+							<td>{semInformacao(dataDaAreaBr(camada.enviada_em))}</td>
+							<td>{semInformacao(camada.enviada_por)}</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
 		{/if}
 	</section>
 	<section id="ficha" aria-label="Ficha da feição" hidden={ficha.length === 0}>
@@ -840,6 +954,28 @@ function fundoNeutro() {
 	}
 	.abrir-subarea {
 		margin-left: 8px;
+	}
+	.ficha-area dl {
+		display: grid;
+		grid-template-columns: max-content minmax(0, 1fr);
+		gap: 4px 12px;
+	}
+	.ficha-area dd {
+		margin: 0;
+		overflow-wrap: anywhere;
+	}
+	.tabela-camadas {
+		width: 100%;
+		border-collapse: collapse;
+	}
+	.tabela-camadas th,
+	.tabela-camadas td {
+		padding: 6px 8px;
+		border-bottom: 1px solid var(--cinza-200, #e0e3e0);
+		text-align: left;
+	}
+	.tabela-camadas .alinhar-direita {
+		text-align: right;
 	}
 	.estrutura-mapa {
 		display: grid;

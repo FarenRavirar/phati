@@ -43,7 +43,7 @@ describe('pedirLink (caminho feliz e infeliz)', () => {
 	it('CPF vazio não chega a enviar nada (caso infeliz)', async () => {
 		const { fetcher, pedidos } = fetchFalso(vazia(200));
 		const resultado = await pedirLink('   ', 'token', fetcher);
-		expect(resultado).toEqual({ ok: false, mensagem: TEXTOS.vazio });
+		expect(resultado).toEqual({ ok: false, mensagem: TEXTOS.vazio, tokenRecusado: false });
 		expect(pedidos).toHaveLength(0);
 	});
 
@@ -51,24 +51,36 @@ describe('pedirLink (caminho feliz e infeliz)', () => {
 		const { fetcher } = fetchFalso(vazia(503));
 		expect(await pedirLink('52998224725', 'token', fetcher)).toEqual({
 			ok: false,
-			mensagem: TEXTOS.indisponivel
+			mensagem: TEXTOS.indisponivel,
+			tokenRecusado: false
 		});
 	});
 
-	it('403 (CSRF recusado) e status inesperado viram a mensagem genérica', async () => {
+	it('403 (CSRF recusado) tem mensagem própria e marca o token como recusado, para não reenviá-lo', async () => {
 		const { fetcher } = fetchFalso(vazia(403));
 		expect(await pedirLink('52998224725', 'token', fetcher)).toEqual({
 			ok: false,
-			mensagem: TEXTOS.generico
+			mensagem: TEXTOS.recusaCsrf,
+			tokenRecusado: true
 		});
 		expect(mensagemDePedido(500)).toBe(TEXTOS.generico);
+	});
+
+	it('status inesperado vira a mensagem genérica, sem marcar o token', async () => {
+		const { fetcher } = fetchFalso(vazia(500));
+		expect(await pedirLink('52998224725', 'token', fetcher)).toEqual({
+			ok: false,
+			mensagem: TEXTOS.generico,
+			tokenRecusado: false
+		});
 	});
 
 	it('falha de rede vira mensagem de conexão, nunca exceção', async () => {
 		const { fetcher } = fetchFalso(new TypeError('offline'));
 		expect(await pedirLink('52998224725', 'token', fetcher)).toEqual({
 			ok: false,
-			mensagem: TEXTOS.conexao
+			mensagem: TEXTOS.conexao,
+			tokenRecusado: false
 		});
 	});
 });

@@ -4,7 +4,8 @@
 export type AlvoBusca = 'feicao' | 'atributo' | 'imovel';
 export type ItemBusca = {
 	tipo: string;
-	identificador: string;
+	// Inteiro do servidor (i64, crates/banco/src/busca.rs): número, não texto.
+	identificador: number;
 	nome: string;
 	feicaoId: number | null;
 	valor: string | null;
@@ -34,7 +35,7 @@ export function lerPaginaBusca(valor: unknown): PaginaBusca {
 		throw new Error('busca fora da forma');
 	}
 	const itens = valor.itens.map((item): ItemBusca => {
-		if (!objeto(item) || typeof item.tipo !== 'string' || typeof item.identificador !== 'string' || typeof item.nome !== 'string') {
+		if (!objeto(item) || typeof item.tipo !== 'string' || typeof item.identificador !== 'number' || !Number.isInteger(item.identificador) || typeof item.nome !== 'string') {
 			throw new Error('item da busca fora da forma');
 		}
 		const rastreio = objeto(item.rastreabilidade) ? item.rastreabilidade : {};
@@ -69,7 +70,8 @@ export function rotuloDoAlvo(alvo: AlvoBusca): string {
 }
 
 // Imóvel busca na empresa; feição e atributo, dentro da fazenda. Parâmetros codificados, nunca concatenados cruos.
-export function urlDaBusca(empresa: number, fazenda: number | null, alvo: AlvoBusca, texto: string, pagina: number): string {
+// Ids vêm da URL já validada como texto: seguem como texto, sem Number (ids acima de 2^53 perderiam precisão).
+export function urlDaBusca(empresa: string, fazenda: string | null, alvo: AlvoBusca, texto: string, pagina: number): string {
 	const parametros = new URLSearchParams({ texto: texto.trim(), pagina: String(pagina), tamanho: String(TAMANHO_PADRAO_PAGINA) });
 	if (alvo === 'imovel' || fazenda === null) return `/empresa/${empresa}/busca?${parametros}`;
 	parametros.set('alvo', alvo);

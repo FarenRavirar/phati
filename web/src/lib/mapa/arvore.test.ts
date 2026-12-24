@@ -9,6 +9,11 @@ describe('lerArvore (R5, P5)', () => {
 		expect(arvore).toEqual([{ id: 1, nome: 'Área 1', nivel: 1, filhos: [{ id: 2, nome: 'Área 2', nivel: 2, filhos: [{ id: 3, nome: 'Área 3', nivel: 3, filhos: [] }] }] }]);
 	});
 
+	it('nível 4 (descendente de sub-área) é aceito: o teto de 3 níveis é do servidor, não do parser', () => {
+		const [raiz] = lerArvore({ arvore: [no(1, 1, [no(2, 2, [no(3, 3, [no(4, 4)])])])] });
+		expect(raiz.filhos[0].filhos[0].filhos[0].nivel).toBe(4);
+	});
+
 	it('sem sub-áreas devolve lista vazia, não erro', () => {
 		expect(lerArvore({ arvore: [] })).toEqual([]);
 	});
@@ -17,7 +22,7 @@ describe('lerArvore (R5, P5)', () => {
 		expect(() => lerArvore(null)).toThrow('árvore fora da forma');
 		expect(() => lerArvore({})).toThrow('árvore fora da forma');
 		expect(() => lerArvore({ arvore: [{ id: 'x', nome: 'A', nivel: 1, filhos: [] }] })).toThrow('sub-área fora da forma');
-		expect(() => lerArvore({ arvore: [{ id: 1, nome: 'A', nivel: 4, filhos: [] }] })).toThrow('sub-área fora da forma');
+		expect(() => lerArvore({ arvore: [{ id: 1, nome: 'A', nivel: 0, filhos: [] }] })).toThrow('sub-área fora da forma');
 		expect(() => lerArvore({ arvore: [{ id: 1, nome: 'A', nivel: 1.5, filhos: [] }] })).toThrow('sub-área fora da forma');
 		expect(() => lerArvore({ arvore: [{ id: 1, nome: 'A', nivel: 1 }] })).toThrow('sub-área fora da forma');
 	});

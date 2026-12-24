@@ -60,7 +60,7 @@ export function lerRasters(valor: unknown): RasterCatalogo[] {
 }
 
 // Tile sempre pelo servidor (R22): a URL é a rota da fazenda, nunca um arquivo do disco.
-export function urlDoTileRaster(empresa: number, fazenda: number, rasterId: number): string {
+export function urlDoTileRaster(empresa: string, fazenda: string, rasterId: number): string {
 	return `/empresa/${empresa}/fazenda/${fazenda}/raster/${rasterId}/tile/{z}/{x}/{y}`;
 }
 
@@ -121,7 +121,7 @@ export function textoDoEstadoCoordenada(estado: EstadoCoordenada): string {
 }
 
 // Consulta por clique: o mapa manda longitude e latitude em graus WGS84, com o mesmo limite de casas da entrada.
-export function urlCoordenada(empresa: number, fazenda: number, crs: CrsEntrada, lon: number, lat: number): string {
+export function urlCoordenada(empresa: string, fazenda: string, crs: CrsEntrada, lon: number, lat: number): string {
 	const p = new URLSearchParams({ crs, lon: lon.toFixed(CASAS_MAXIMAS), lat: lat.toFixed(CASAS_MAXIMAS) });
 	return `/empresa/${empresa}/fazenda/${fazenda}/coordenada?${p}`;
 }

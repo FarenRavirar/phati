@@ -51,6 +51,29 @@ test('busca do seletor filtra as fazendas e, sem resultado, mostra o vazio', asy
   await expect(page.getByRole('link', { name: /Fazenda Sintetica/ })).toHaveCount(0);
 });
 
+// Achado 2 da PR 211: trocar de fazenda pelo seletor mostra a fazenda escolhida, não a anterior (a tela é recriada).
+test('trocar de fazenda pelo seletor mostra a fazenda escolhida', async ({ page }) => {
+  await entrar(page);
+  await expect(page.locator('#titulo-fazenda')).toHaveText('Fazenda Sintetica Um');
+  await abrirGaveta(page);
+  await page.getByRole('link', { name: 'Fazenda Sintetica Dois' }).click();
+  await page.waitForURL((url) => url.pathname === '/empresa/1/fazenda/2');
+  await expect(page.locator('#titulo-fazenda')).toHaveText('Fazenda Sintetica Dois');
+});
+
+// Achado 19 da PR 211: até 600 px o botão Menu tem texto visível (não só para leitor de tela).
+test('até 600 px o botão Menu mostra o texto e abre a gaveta', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await entrar(page);
+  const menu = page.getByRole('button', { name: 'Menu', exact: true });
+  await expect(menu).toBeVisible();
+  // Só o rótulo visível dá largura ao botão: sem texto, sobra só o preenchimento (medido em 320 px).
+  const caixa = await menu.boundingBox();
+  expect(caixa.width, 'largura do botão Menu sem texto visível').toBeGreaterThan(40);
+  await menu.click();
+  await expect(page.getByRole('link', { name: 'Fazenda Sintetica Um' })).toBeVisible();
+});
+
 test('POST /sair sem o token CSRF é recusado (403) e a sessão segue válida', async ({ page }) => {
   await entrar(page);
   const semToken = await page.request.post(new URL('/sair', base).toString(), { maxRedirects: 0 });
@@ -163,6 +186,35 @@ test('POST /esqueci-senha sem token CSRF e sem Origin é recusado (403)', async 
   expect(semToken.status()).toBe(403);
 });
 
+// Achado 30 da PR 211: estado de sucesso de Esqueci a senha (200 neutro) mostra o aviso, sem dizer se o CPF existe.
+test('Esqueci a senha com envio aceito (200) mostra o aviso neutro', async ({ page }) => {
+  await page.route('**/esqueci-senha', (route) => (route.request().method() === 'POST' ? route.fulfill({ status: 200, body: '' }) : route.continue()));
+  await page.goto(new URL('/esqueci-senha', base).toString());
+  await expect(page.locator('form button')).toBeEnabled();
+  await page.locator('#cpf').fill(CPF);
+  await page.getByRole('button', { name: 'Enviar link' }).click();
+  await expect(page.getByRole('status')).toHaveText('Se o CPF estiver cadastrado, enviamos um link de redefinição para o e-mail da conta.');
+});
+
+// Achado 31 da PR 211: 403 de CSRF tem mensagem própria, não reenvia o token recusado e "Tentar de novo" pega outro.
+test('Esqueci a senha com CSRF recusado (403) mostra o motivo e Tentar de novo volta a enviar', async ({ page }) => {
+  let recusas = 0;
+  await page.route('**/esqueci-senha', (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    recusas += 1;
+    return route.fulfill({ status: 403, body: '' });
+  });
+  await page.goto(new URL('/esqueci-senha', base).toString());
+  await expect(page.locator('form button')).toBeEnabled();
+  await page.locator('#cpf').fill(CPF);
+  await page.getByRole('button', { name: 'Enviar link' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Sua sessão de envio expirou. Tente de novo.');
+  await expect(page.getByRole('button', { name: 'Enviar link' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Tentar de novo' }).click();
+  await expect(page.getByRole('button', { name: 'Enviar link' })).toBeEnabled();
+  expect(recusas).toBe(1);
+});
+
 // T6.1 fatia B (spec 020, P5 a P7; telas.md "Fazenda" e "Aba Mapa"): página da fazenda com os textos do Django, árvore de
 // sub-áreas, painel de camadas recolhível e estados de erro, sem permissão e vazio. Dado sintético: fazenda 1 com
 // "Subarea Sintetica Raiz" e a filha "Subarea Sintetica Filha" (crates/banco/seed/sintetico.sql).
@@ -268,10 +320,12 @@ test('Compartilhar sem permissão do navegador mostra a falha e não some com a 
 });
 
 // Fonte e data da área (migração 0009, decisão do mantenedor de 2026-12-23): dado real do servidor, sem fixture.
-test('meta da fazenda mostra fonte e data da área; fazenda sem fonte mostra "Sem informação"', async ({ page }) => {
+// A semente não grava fonte nem data da área: banco semeado antes da 0009 teria de mudar linha existente (semente de homologação
+// recusa). Por isso a fazenda 1 também sai "Sem informação"; o caminho com fonte é coberto pelos testes Rust e vitest.
+test('meta da fazenda mostra fonte e data da área; sem fonte na semente, "Sem informação"', async ({ page }) => {
   await entrar(page);
   await expect(page.locator('#status-mapa')).toHaveText('Mapa pronto.');
-  await expect(page.locator('.meta-fazenda')).toContainText('fonte: Fonte sintetica · atualizado em 15/01/2026');
+  await expect(page.locator('.meta-fazenda')).toContainText('fonte: Sem informação · atualizado em Sem informação');
   await page.goto(new URL('/empresa/1/fazenda/2', base).toString());
   await expect(page.locator('#status-mapa')).toHaveText('Mapa pronto.');
   await expect(page.locator('.meta-fazenda')).toContainText('fonte: Sem informação · atualizado em Sem informação');
@@ -305,6 +359,87 @@ test('abas da fazenda: sem aba ou aba desconhecida cai no Mapa; ?aba=camadas mos
   await expect(page.locator('#mapa')).toBeHidden();
   await expect(page.locator('#aba-camadas')).toHaveCount(1);
   await expect(page.locator('#link-aba-mapa')).not.toHaveAttribute('aria-current', 'page');
+});
+
+// Ficha da área da Divisão (`?area=`, Django fazenda_ficha_corpo; T6.1 "ficha ?area="). Fazenda 1 do seed: raiz 1, filha 2.
+// Área e Fonte não existem no esquema Rust para sub-área: "Sem dados" e "Sem informação", nunca zero.
+for (const viewport of [
+  { width: 1280, height: 720 },
+  { width: 320, height: 568 }
+]) {
+  test.describe(`ficha da área ${viewport.width}×${viewport.height}`, () => {
+    test.use({ viewport });
+
+    test('feliz: ?area= da filha mostra a ficha com o pai visível e Área sem dado', async ({ page }) => {
+      await entrar(page);
+      await page.goto(new URL('/empresa/1/fazenda/1?aba=divisao&area=2', base).toString());
+      const ficha = page.locator('#ficha-area');
+      await expect(ficha.getByRole('heading', { name: 'Subarea Sintetica Filha' })).toBeVisible();
+      await expect(ficha.locator('dt', { hasText: 'Área' }).locator('xpath=following-sibling::dd[1]')).toHaveText('Sem dados');
+      await expect(ficha.locator('dt', { hasText: 'Cultura' }).locator('xpath=following-sibling::dd[1]')).toHaveText('Sem informação');
+      await expect(ficha.locator('dt', { hasText: 'Fonte' }).locator('xpath=following-sibling::dd[1]')).toHaveText('Sem informação');
+      await expect(ficha.locator('dd', { hasText: 'Subarea Sintetica Raiz' })).toHaveCount(1);
+      const medidas = await page.evaluate(() => ({ rolagem: document.documentElement.scrollWidth, janela: window.innerWidth }));
+      expect(medidas.rolagem, 'rolagem horizontal').toBeLessThanOrEqual(medidas.janela);
+    });
+
+    test('feliz: ?area= da raiz tem a fazenda como nível pai', async ({ page }) => {
+      await entrar(page);
+      await page.goto(new URL('/empresa/1/fazenda/1?aba=divisao&area=1', base).toString());
+      const ficha = page.locator('#ficha-area');
+      await expect(ficha.getByRole('heading', { name: 'Subarea Sintetica Raiz' })).toBeVisible();
+      await expect(ficha.locator('dt', { hasText: 'Fazenda' })).toHaveCount(1);
+      await expect(ficha.locator('dd', { hasText: 'Fazenda Sintetica Um' })).toHaveCount(1);
+    });
+
+    test('feliz: escolher a área pela árvore grava ?area= e mostra a ficha', async ({ page }) => {
+      await entrar(page);
+      await page.goto(new URL('/empresa/1/fazenda/1?aba=divisao', base).toString());
+      await expect(page.locator('#ficha-area-vazia')).toBeVisible();
+      await page.getByRole('button', { name: 'Abrir Subarea Sintetica Raiz' }).click();
+      await page.getByRole('button', { name: 'Subarea Sintetica Filha', exact: true }).click();
+      await expect(page).toHaveURL(/[?&]area=2(&|$)/);
+      await expect(page.locator('#ficha-area').getByRole('heading', { name: 'Subarea Sintetica Filha' })).toBeVisible();
+    });
+
+    test('negativo: área de outra fazenda ou inexistente não mostra ficha nem erro, como o Django', async ({ page }) => {
+      await entrar(page);
+      for (const area of ['3', '999999']) {
+        await page.goto(new URL(`/empresa/1/fazenda/1?aba=divisao&area=${area}`, base).toString());
+        await expect(page.locator('#aba-divisao')).toBeVisible();
+        await expect(page.locator('#ficha-area h3')).toHaveCount(0);
+        await expect(page.locator('#ficha-area [role="alert"]')).toHaveCount(0);
+      }
+    });
+
+    test('infeliz: id hostil na URL não pede a ficha e mostra a orientação', async ({ page }) => {
+      const pedidosDeArea = [];
+      page.on('request', (pedido) => {
+        if (pedido.url().includes('/area/')) pedidosDeArea.push(pedido.url());
+      });
+      await entrar(page);
+      for (const area of ['abc', '-1', '0', '1%20OR%201%3D1']) {
+        await page.goto(new URL(`/empresa/1/fazenda/1?aba=divisao&area=${area}`, base).toString());
+        await expect(page.locator('#ficha-area-vazia')).toBeVisible();
+      }
+      expect(pedidosDeArea, 'id hostil não chega ao servidor').toEqual([]);
+    });
+
+    test('infeliz: falha do servidor na ficha mostra o erro da ficha, sem quebrar a divisão', async ({ page }) => {
+      await page.route('**/empresa/1/fazenda/1/area/2', (rota) => rota.fulfill({ status: 500, body: 'erro' }));
+      await entrar(page);
+      await page.goto(new URL('/empresa/1/fazenda/1?aba=divisao&area=2', base).toString());
+      await expect(page.getByRole('alert').filter({ hasText: 'Não foi possível carregar a ficha da área.' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Subarea Sintetica Raiz', exact: true })).toBeVisible();
+    });
+  });
+}
+
+// Acesso negado (R10): a ficha não responde dado sem sessão, nem por URL direta.
+test('ficha da área sem sessão não devolve o nome da sub-área', async ({ request }) => {
+  const resposta = await request.get(new URL('/empresa/1/fazenda/1/area/2', base).toString(), { maxRedirects: 0 });
+  expect(resposta.status()).not.toBe(200);
+  expect(await resposta.text()).not.toContain('Subarea Sintetica Filha');
 });
 
 test('sub-área: página própria mostra nome, nível e a árvore de dentro, com links', async ({ page }) => {

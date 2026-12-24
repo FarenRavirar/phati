@@ -38,6 +38,8 @@
 			return;
 		}
 		erro = resultado.mensagem;
+		// Token recusado (CSRF) não é reenviado: sai de uso, e "Tentar de novo" pega um novo.
+		if (resultado.tokenRecusado) token = '';
 	}
 </script>
 

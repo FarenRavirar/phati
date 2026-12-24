@@ -3,8 +3,6 @@
 
 export type NoArvore = { id: number; nome: string; nivel: number; filhos: NoArvore[] };
 
-const NIVEL_MAXIMO = 3;
-
 function objeto(valor: unknown): valor is Record<string, unknown> {
 	return typeof valor === 'object' && valor !== null && !Array.isArray(valor);
 }
@@ -17,7 +15,6 @@ function lerNo(valor: unknown): NoArvore {
 		typeof valor.nivel !== 'number' ||
 		!Number.isInteger(valor.nivel) ||
 		valor.nivel < 1 ||
-		valor.nivel > NIVEL_MAXIMO ||
 		!Array.isArray(valor.filhos)
 	) {
 		throw new Error('sub-área fora da forma');

@@ -178,3 +178,53 @@ async fn id_nao_inteiro_recebe_a_casca_com_404() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+// Saturação de leitura pedida pelo navegador: 503 com Retry-After sai como página própria, sem a casca do SvelteKit
+// (a casca abriria a página normal e os dados chegariam depois).
+#[tokio::test]
+async fn saturacao_pedida_pelo_navegador_sai_como_pagina_de_erro_com_retry_after() {
+    let (pool, base, nome, raiz) = common::raster::banco_raster_isolado().await;
+    let casca = build_com_casca("saturacao");
+    let segredo = common::banco_apoio::segredo(&pool).await;
+    // Limite 0: a leitura do tile é recusada na hora com 503 `ocupado` e Retry-After.
+    let app = web::roteador_com_leituras(
+        pool.clone(),
+        common::chave_teste(),
+        "https://exemplo.test",
+        false,
+        segredo,
+        Some(raiz.path().to_path_buf()),
+        0,
+        Some(casca),
+    );
+    let cookie = common::sessao_para(&pool, 30).await;
+    let (x, y) = common::raster::tile_do_centro();
+    let uri = format!(
+        "/empresa/10/fazenda/20/raster/{}/tile/6/{x}/{y}",
+        common::raster::RASTER_OK
+    );
+    let resposta = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header(header::COOKIE, cookie)
+                .header(header::ACCEPT, "text/html,application/xhtml+xml")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resposta.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(resposta.headers()[header::RETRY_AFTER], "1");
+    let corpo = to_bytes(resposta.into_body(), 64 * 1024).await.unwrap();
+    let texto = String::from_utf8_lossy(&corpo);
+    assert!(texto.contains("<h1>Erro no servidor</h1>"), "{texto}");
+    assert!(
+        !texto.contains("CASCA-SPA"),
+        "a casca do SvelteKit não entra no erro do servidor: {texto}"
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

@@ -293,7 +293,7 @@ type LinhaEscopo = (i64, String, Option<i64>, Option<String>, Option<String>);
 
 /// Seletor de escopo (R11, P4): empresas e fazendas que a pessoa enxerga, pela RLS de `app.empresa` e `app.fazenda`.
 /// A busca do seletor filtra no navegador sobre esta lista já permitida; o servidor não recebe busca.
-// shortcut: sem paginação e com teto de 1000 linhas, paginar quando uma pessoa passar disso.
+// Sem paginação e sem teto, como o Django (`servidor/projeto/escopo.py::seletor_da_pessoa`, lista inteira).
 pub async fn escopo(State(estado): State<EstadoWeb>, session: Session, uri: Uri) -> Response {
     let pessoa = match sessao_pessoa(&session, &uri).await {
         Ok(pessoa) => pessoa,
@@ -311,8 +311,7 @@ async fn escopo_impl(estado: &EstadoWeb, pessoa: i64) -> Result<Response, Falha>
         "SELECT e.id, e.nome, f.id, f.nome, f.municipio
          FROM app.empresa e
          LEFT JOIN app.fazenda f ON f.empresa_id = e.id AND f.arquivada_em IS NULL
-         ORDER BY e.nome, e.id, f.nome, f.id
-         LIMIT 1000",
+         ORDER BY e.nome, e.id, f.nome, f.id",
     )
     .fetch_all(&mut *tx)
     .await?;
@@ -554,7 +553,7 @@ async fn arvore_impl(
              SELECT s.id, s.pai_id, s.nome, s.nivel
              FROM app.sub_area s
              WHERE s.empresa_id = $1 AND s.fazenda_id = $2 AND ($3 OR s.arquivada_em IS NULL)
-               AND (s.pai_id IS NULL OR NOT EXISTS (
+               AND s.nivel <= 3 AND (s.pai_id IS NULL OR NOT EXISTS (
                    SELECT 1 FROM app.sub_area p
                    WHERE p.empresa_id = s.empresa_id AND p.fazenda_id = s.fazenda_id AND p.id = s.pai_id
                ))
@@ -746,26 +745,53 @@ pub async fn catalogo_da_fazenda(
     }
 }
 
+// Camada com tipos de geometria, a versão vigente mais recente (número, data e nome de quem enviou, nulos quando ausentes).
+type LinhaCamadaCatalogo = (
+    i64,
+    String,
+    i32,
+    i64,
+    Vec<String>,
+    Option<i32>,
+    Option<String>,
+    Option<String>,
+);
+
 async fn camadas_do_catalogo(
     tx: &mut Transaction<'_, Postgres>,
     empresa_id: i64,
     fazenda_id: i64,
-) -> Result<Vec<(i64, String, i32, i64, Vec<String>)>, sqlx::Error> {
+) -> Result<Vec<LinhaCamadaCatalogo>, sqlx::Error> {
+    // A versão mostrada é a de maior número entre as vigentes da camada (uma por camada, sem duplicar a linha).
+    // A data sai no fuso de `servidor/projeto/settings.py` (TIME_ZONE), como o Django mostra. Quem enviou é o nome da
+    // pessoa em `app.pessoa`: o papel `app` lê só `nome` (GRANT da migração 0009), sem RLS na tabela.
     sqlx::query_as(
         "SELECT c.id, c.nome, c.ordem, count(f.id)::bigint,
                 COALESCE(
                     array_agg(DISTINCT ST_GeometryType(f.geometria))
                         FILTER (WHERE f.id IS NOT NULL),
                     ARRAY[]::text[]
-                ) AS tipos_geometria
+                ) AS tipos_geometria,
+                ult.numero, ult.enviada_em, ult.enviada_por
          FROM app.camada c
          JOIN app.versao_camada v
            ON v.empresa_id = c.empresa_id AND v.fazenda_id = c.fazenda_id
           AND v.camada_id = c.id AND v.vigente
          LEFT JOIN app.feicao f
            ON f.empresa_id = v.empresa_id AND f.fazenda_id = v.fazenda_id AND f.versao_id = v.id
+         LEFT JOIN LATERAL (
+            SELECT u.numero,
+                   (u.criada_em AT TIME ZONE 'America/Sao_Paulo')::date::text AS enviada_em,
+                   NULLIF(btrim(p.nome), '') AS enviada_por
+            FROM app.versao_camada u
+            LEFT JOIN app.pessoa p ON p.id = u.autor_envio_pessoa_id
+            WHERE u.empresa_id = c.empresa_id AND u.fazenda_id = c.fazenda_id
+              AND u.camada_id = c.id AND u.vigente
+            ORDER BY u.numero DESC NULLS LAST, u.id DESC
+            LIMIT 1
+         ) ult ON true
          WHERE c.empresa_id = $1 AND c.fazenda_id = $2
-         GROUP BY c.id, c.nome, c.ordem
+         GROUP BY c.id, c.nome, c.ordem, ult.numero, ult.enviada_em, ult.enviada_por
          ORDER BY c.ordem, c.id",
     )
     .bind(empresa_id)
@@ -869,16 +895,11 @@ fn area_do_catalogo(fazenda: &FazendaBasica) -> String {
         .unwrap_or_else(|| SEM_DADOS.to_owned())
 }
 
-fn resposta_catalogo(
-    fazenda: FazendaBasica,
-    camadas: Vec<(i64, String, i32, i64, Vec<String>)>,
+// Nomes de atributo visíveis por camada, pelo perfil e pela categoria de cada sub-área (`perfis`), na ordem do catálogo.
+fn atributos_visiveis_por_camada(
     atributos: Vec<LinhaAtributoCatalogo>,
-    rasters: Vec<LinhaRasterCatalogo>,
     perfis: &PerfisEfetivos,
-    fundo_google: serde_json::Value,
-) -> Result<Response, Falha> {
-    let paleta = paleta_camadas()?;
-    let paleta_json = serde_json::to_value(paleta).map_err(|_| Falha::Servico)?;
+) -> HashMap<i64, BTreeSet<String>> {
     let mut visiveis: HashMap<i64, BTreeSet<String>> = HashMap::new();
     let mut por_subarea: HashMap<Option<i64>, PerfilEfetivo> = HashMap::new();
     for (camada_id, chave, restrito, oculto, categoria, sub_area_id) in atributos {
@@ -895,26 +916,45 @@ fn resposta_catalogo(
             visiveis.entry(camada_id).or_default().insert(chave);
         }
     }
+    visiveis
+}
+
+fn resposta_catalogo(
+    fazenda: FazendaBasica,
+    camadas: Vec<LinhaCamadaCatalogo>,
+    atributos: Vec<LinhaAtributoCatalogo>,
+    rasters: Vec<LinhaRasterCatalogo>,
+    perfis: &PerfisEfetivos,
+    fundo_google: serde_json::Value,
+) -> Result<Response, Falha> {
+    let paleta = paleta_camadas()?;
+    let paleta_json = serde_json::to_value(paleta).map_err(|_| Falha::Servico)?;
+    let mut visiveis = atributos_visiveis_por_camada(atributos, perfis);
     let camadas_json: Vec<Value> = camadas
         .into_iter()
-        .map(|(id, nome, ordem, total_feicoes, tipos)| {
-            let tipo = tipo_camada(&tipos);
-            let estilo =
-                serde_json::to_value(estilo_camada(paleta, tipo)).map_err(|_| Falha::Servico)?;
-            let atributos = visiveis
-                .remove(&id)
-                .map(|nomes| nomes.into_iter().collect::<Vec<_>>())
-                .unwrap_or_default();
-            Ok(json!({
-                "id": id,
-                "nome": nome,
-                "ordem": ordem,
-                "tipo": tipo,
-                "estilo": estilo,
-                "feicoes": total_feicoes,
-                "atributos": atributos,
-            }))
-        })
+        .map(
+            |(id, nome, ordem, total_feicoes, tipos, numero, enviada_em, enviada_por)| {
+                let tipo = tipo_camada(&tipos);
+                let estilo = serde_json::to_value(estilo_camada(paleta, tipo))
+                    .map_err(|_| Falha::Servico)?;
+                let atributos = visiveis
+                    .remove(&id)
+                    .map(|nomes| nomes.into_iter().collect::<Vec<_>>())
+                    .unwrap_or_default();
+                Ok(json!({
+                    "id": id,
+                    "nome": nome,
+                    "ordem": ordem,
+                    "tipo": tipo,
+                    "estilo": estilo,
+                    "feicoes": total_feicoes,
+                    "versao": numero,
+                    "enviada_em": enviada_em,
+                    "enviada_por": enviada_por,
+                    "atributos": atributos,
+                }))
+            },
+        )
         .collect::<Result<_, Falha>>()?;
     let rasters_json = rasters_em_json(rasters);
     let area = area_do_catalogo(&fazenda);
@@ -1205,14 +1245,14 @@ fn alerta_resposta(alerta: LinhaAlerta, pessoa: i64) -> Result<Option<Value>, Fa
 fn resposta_camadas(
     features: Vec<Value>,
     alertas: Vec<Value>,
-    camadas: Vec<(i64, String, i32, i64, Vec<String>)>,
+    camadas: Vec<LinhaCamadaCatalogo>,
     headers: &HeaderMap,
 ) -> Result<Response, Falha> {
     let paleta = paleta_camadas()?;
     let paleta_json = serde_json::to_value(paleta).map_err(|_| Falha::Servico)?;
     let camadas_json: Vec<Value> = camadas
         .into_iter()
-        .map(|(id, nome, ordem, _, tipos)| {
+        .map(|(id, nome, ordem, _, tipos, _, _, _)| {
             let tipo = tipo_camada(&tipos);
             let estilo =
                 serde_json::to_value(estilo_camada(paleta, tipo)).map_err(|_| Falha::Servico)?;

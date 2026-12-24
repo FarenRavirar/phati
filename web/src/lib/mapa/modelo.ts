@@ -3,7 +3,19 @@
 
 export type Estilo = { cor: string; preenchimento: string; contorno: string; transparencia: number };
 export type TipoCamada = 'ponto' | 'linha' | 'poligono' | 'desconhecido';
-export type CamadaCatalogo = { id: number; nome: string; ordem: number; tipo: TipoCamada; estilo: Estilo };
+// Feições da camada na versão vigente, já filtradas pelo alcance da pessoa (contagem real; ausente = null, nunca zero).
+// Versão vigente mais recente da camada: número, data de envio (AAAA-MM-DD) e nome de quem enviou; ausente = null (nunca zero).
+export type CamadaCatalogo = {
+	id: number;
+	nome: string;
+	ordem: number;
+	tipo: TipoCamada;
+	estilo: Estilo;
+	feicoes?: number | null;
+	versao?: number | null;
+	enviada_em?: string | null;
+	enviada_por?: string | null;
+};
 export type FundoGoogle = { ativo: boolean; chave: string; origem: string };
 export type Catalogo = {
 	fazenda: {
@@ -81,7 +93,11 @@ export function lerCatalogo(valor: unknown): Catalogo {
 		}
 		// Transparência é fração de 0 a 1 (o servidor manda assim); fora disso o estilo não é confiável.
 			if (!(camada.estilo.transparencia >= 0 && camada.estilo.transparencia <= 1)) throw new Error('estilo da camada fora da forma');
-			return { id: camada.id, nome: camada.nome, ordem: camada.ordem, tipo, estilo: camada.estilo as unknown as Estilo };
+			const feicoes = typeof camada.feicoes === 'number' ? camada.feicoes : null;
+			const versao = typeof camada.versao === 'number' ? camada.versao : null;
+			const enviadaEm = typeof camada.enviada_em === 'string' && dataDaAreaBr(camada.enviada_em) !== null ? camada.enviada_em : null;
+			const enviadaPor = typeof camada.enviada_por === 'string' && camada.enviada_por.trim() !== '' ? camada.enviada_por : null;
+			return { id: camada.id, nome: camada.nome, ordem: camada.ordem, tipo, estilo: camada.estilo as unknown as Estilo, feicoes, versao, enviada_em: enviadaEm, enviada_por: enviadaPor };
 	});
 	const fundo = objeto(valor.fundo_google) ? valor.fundo_google : null;
 	const fundoGoogle: FundoGoogle | undefined = fundo

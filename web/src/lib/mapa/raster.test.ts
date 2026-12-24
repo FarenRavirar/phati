@@ -71,8 +71,9 @@ describe('validarCoordenadaDigitada (R24)', () => {
 
 describe('urlDoTileRaster e urlCoordenada (R22, R24)', () => {
 	it('tile e consulta vão pela rota da fazenda, com CRS e coordenada no formato do contrato', () => {
-		expect(urlDoTileRaster(10, 20, 3)).toBe('/empresa/10/fazenda/20/raster/3/tile/{z}/{x}/{y}');
-		expect(urlCoordenada(10, 20, 'EPSG:4326', -48, -15.5)).toBe(
+		expect(urlDoTileRaster('10', '20', 3)).toBe('/empresa/10/fazenda/20/raster/3/tile/{z}/{x}/{y}');
+		expect(urlDoTileRaster('9007199254740993', '20', 3)).toBe('/empresa/9007199254740993/fazenda/20/raster/3/tile/{z}/{x}/{y}');
+		expect(urlCoordenada('10', '20', 'EPSG:4326', -48, -15.5)).toBe(
 			'/empresa/10/fazenda/20/coordenada?crs=EPSG%3A4326&lon=-48.0000000&lat=-15.5000000'
 		);
 	});

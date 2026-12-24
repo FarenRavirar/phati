@@ -41,7 +41,7 @@ ALTER TABLE app.fazenda
 
 -- Fonte preenchida não pode ser só espaço (texto vazio não é fonte).
 ALTER TABLE app.fazenda
-    ADD CONSTRAINT fazenda_area_fonte_nao_vazia CHECK (area_fonte IS NULL OR btrim(area_fonte) <> '');
+    ADD CONSTRAINT fazenda_area_fonte_nao_vazia CHECK (area_fonte IS NULL OR btrim(area_fonte) IS DISTINCT FROM '');
 
 -- ===== Acesso para quem tem concessão só de sub-área (spec 020 Fase 6; AGENTS.md, regra de paridade) =====
 -- Só CREATE POLICY ... FOR SELECT, somadas por OR às políticas de escopo já existentes.
@@ -96,10 +96,44 @@ CREATE POLICY empresa_visivel_por_sub_area ON app.empresa FOR SELECT
           AND app.autorizado(s.empresa_id, s.fazenda_id, s.id, 'ver')
     ));
 
+-- ===== Versão e data de envio na aba Camadas (spec 020 T6.1; Django `VersaoCamada.numero` e `criada_em`) =====
+-- Colunas nulas: versão antiga sem número ou data fica NULL, e a tela mostra "Sem informação", nunca zero.
+-- "Por" já existe: `autor_envio_pessoa_id` (migração 0002). A leitura segue pelo GRANT de tabela de `versao_camada` (0001).
+ALTER TABLE app.versao_camada
+    ADD COLUMN numero integer,
+    ADD COLUMN criada_em timestamptz;
+
+-- Número começa em 1 (Django: PositiveIntegerField, sem zero); zero ou negativo não é versão.
+ALTER TABLE app.versao_camada
+    ADD CONSTRAINT versao_camada_numero_positivo CHECK (numero IS NULL OR numero >= 1);
+
 -- ===== Sub-área: raiz sem pai e nível coerente com o pai (paridade com o Django) =====
 -- Paridade com o Django (servidor/territorio/models.py: `sub_area_raiz_sem_pai`; servidor/territorio/migrations/0001_initial.py:
 -- gatilho `sub_area_validar`, parte nível×pai). Uma constraint e um gatilho novos, nada removido.
 -- Raiz tem nível 1 e nenhum pai; filho tem pai e nível acima do pai, na mesma fazenda.
+-- Semente antiga gravou filhas com nível 1 (coluna omitida, padrão 1): antes da constraint, o nível gravado é corrigido
+-- aqui (raiz = 1; filho = pai + 1, em voltas até não mudar mais). Sem isso a constraint falha em banco já semeado.
+-- O dono não tem BYPASSRLS e app.sub_area tem FORCE RLS: o reparo roda como phati_migracao (BYPASSRLS, como em
+-- `servidor/banco/papeis.sql`), com o GRANT de SELECT e UPDATE na tabela (aditivo; não se revoga: o RI de FK usa FOR KEY SHARE,
+-- que exige UPDATE), e volta ao dono logo depois.
+-- Sem isso o reparo não alcança as linhas (medido: 0 linhas e 23514 em `sub_area_raiz_sem_pai`, teste migracao_0009_dono).
+GRANT SELECT, UPDATE ON app.sub_area TO phati_migracao;
+SET LOCAL ROLE phati_migracao;
+UPDATE app.sub_area SET nivel = 1 WHERE pai_id IS NULL AND nivel <> 1;
+DO $$
+DECLARE
+    corrigidas integer;
+BEGIN
+    LOOP
+        UPDATE app.sub_area f SET nivel = p.nivel + 1
+          FROM app.sub_area p
+         WHERE f.pai_id = p.id AND f.nivel <> p.nivel + 1;
+        GET DIAGNOSTICS corrigidas = ROW_COUNT;
+        EXIT WHEN corrigidas = 0;
+    END LOOP;
+END $$;
+RESET ROLE;
+
 ALTER TABLE app.sub_area
     ADD CONSTRAINT sub_area_raiz_sem_pai CHECK (
         (nivel = 1 AND pai_id IS NULL) OR (nivel > 1 AND pai_id IS NOT NULL));
@@ -128,3 +162,21 @@ ALTER FUNCTION app.sub_area_validar_nivel_pai() OWNER TO phati_migracao;
 -- O teste de INSERT de várias linhas (crates/banco/tests/sub_area_raiz_nivel_pai.rs) cobre o caso.
 CREATE TRIGGER sub_area_validar_nivel_pai AFTER INSERT OR UPDATE ON app.sub_area
     FOR EACH ROW EXECUTE FUNCTION app.sub_area_validar_nivel_pai();
+
+-- ===== Troca de senha derruba as sessões anteriores (spec 020 Fase 6; Django `definir_senha` e `_encerrar_credenciais_antigas`) =====
+-- Momento da última troca de senha. A sessão aberta antes dele deixa de valer (`ArmazemSessao::load` em crates/web).
+-- Coluna nula: pessoa que nunca trocou não tem corte. Só o app lê e grava esta coluna, nada mais.
+ALTER TABLE app.pessoa ADD COLUMN senha_alterada_em timestamptz;
+GRANT SELECT (senha_alterada_em) ON app.pessoa TO app;
+GRANT UPDATE (senha_alterada_em) ON app.pessoa TO app;
+
+-- ===== Nome do nível para quem vê só sub-área (spec 020 Fase 6; Django `nivel_divisao` lido com a sub-área) =====
+-- `nivel_divisao_escopo` (0001) só aceita a empresa inteira. Esta política soma, por OR, a leitura do nome dos níveis
+-- da empresa quando a pessoa vê alguma sub-área dela. Django (`servidor/projeto/fazenda.py::_ficha_da_area`) mostra o nome
+-- do nível pai mesmo sem alcançar o pai (`nome_do_nivel` não filtra por alcance); a checagem continua sendo `app.autorizado`.
+CREATE POLICY nivel_divisao_visivel_por_sub_area ON app.nivel_divisao FOR SELECT
+    USING (EXISTS (
+        SELECT 1 FROM app.sub_area s
+        WHERE s.empresa_id = nivel_divisao.empresa_id
+          AND app.autorizado(s.empresa_id, s.fazenda_id, s.id, 'ver')
+    ));

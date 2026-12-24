@@ -21,6 +21,22 @@ use crate::{
     fazenda::casca_do_mapa,
 };
 
+/// Nome configurado do nível, ou "Nível N" se não há (Django `niveis.nome_do_nivel`): nunca "Sem informação" aqui.
+async fn nome_do_nivel(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i64,
+    nivel: i32,
+) -> Result<String, Falha> {
+    let nome: Option<String> = sqlx::query_scalar(
+        "SELECT nome FROM app.nivel_divisao WHERE empresa_id = $1 AND nivel = $2",
+    )
+    .bind(empresa_id)
+    .bind(nivel)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(nome.unwrap_or_else(|| format!("Nível {nivel}")))
+}
+
 /// `Ok(None)` quando a fazenda, a sub-área ou o acesso não existem para a pessoa (a resposta é a mesma: 404).
 async fn carregar(
     estado: &EstadoWeb,
@@ -52,14 +68,8 @@ async fn carregar(
     let Some((id, nome, pai_id, nivel, arquivada)) = linha else {
         return Ok(None);
     };
-    // Nome configurado do nível (app.nivel_divisao); sem nome cadastrado, a tela mostra "Sem informação".
-    let nome_nivel: Option<String> = sqlx::query_scalar(
-        "SELECT nome FROM app.nivel_divisao WHERE empresa_id = $1 AND nivel = $2",
-    )
-    .bind(empresa_id)
-    .bind(nivel)
-    .fetch_optional(&mut *tx)
-    .await?;
+    // Nome configurado do nível (app.nivel_divisao); sem nome cadastrado sai "Nível N", como no Django (`nome_do_nivel`).
+    let nome_nivel = nome_do_nivel(&mut tx, empresa_id, nivel).await?;
     let linhas = dentro_da_subarea(&mut tx, empresa_id, fazenda_id, id).await?;
     tx.commit().await?;
     Ok(Some(json!({
@@ -132,6 +142,88 @@ pub async fn dados(
         Err(resposta) => return resposta,
     };
     match carregar(&estado, pessoa, &empresa, &fazenda, &sub_area).await {
+        Ok(Some(corpo)) => crate::marcar_resposta_privada(Json(corpo).into_response()),
+        Ok(None) => nao_encontrado(),
+        Err(falha) => resposta_falha(falha),
+    }
+}
+
+/// Ficha da área escolhida na Divisão (Django `fazenda_ficha_corpo`, `?area=` da fazenda). Nível pai e nome do pai, só se
+/// a pessoa alcança o pai (RLS de `sub_area`); sem o pai visível, o nome sai `null` e a tela mostra "Sem informação".
+/// Área, cultura e fonte da divisão vigente não existem no esquema Rust (só `fazenda.area_ha`), por isso saem `null`
+/// e a tela mostra "Sem dados". Área e fazenda que a pessoa não alcança: `None`, o mesmo 404 do inexistente.
+async fn carregar_ficha(
+    estado: &EstadoWeb,
+    pessoa: i64,
+    empresa: &str,
+    fazenda: &str,
+    area: &str,
+) -> Result<Option<Value>, Falha> {
+    let (Some((empresa_id, fazenda_id)), Some(area_id)) =
+        (ids_validos(empresa, fazenda), crate::id_url_valido(area))
+    else {
+        return Ok(None);
+    };
+    let mut tx = abrir_transacao(estado, pessoa).await?;
+    if !fazenda_tem_acesso(&mut tx, pessoa, empresa_id, fazenda_id).await? {
+        return Ok(None);
+    }
+    let linha: Option<(String, Option<i64>, i32, bool, String)> = sqlx::query_as(
+        "SELECT s.nome, s.pai_id, s.nivel, s.arquivada_em IS NOT NULL, f.nome
+         FROM app.sub_area s
+         JOIN app.fazenda f ON f.empresa_id = s.empresa_id AND f.id = s.fazenda_id
+         WHERE s.id = $1 AND s.empresa_id = $2 AND s.fazenda_id = $3",
+    )
+    .bind(area_id)
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((nome, pai_id, nivel, arquivada, nome_da_fazenda)) = linha else {
+        return Ok(None);
+    };
+    let (rotulo_pai, pai) = match pai_id {
+        None => (Some("Fazenda".to_string()), Some(nome_da_fazenda)),
+        Some(pai_id) => {
+            let nome_do_pai: Option<String> = sqlx::query_scalar(
+                "SELECT nome FROM app.sub_area WHERE id = $1 AND empresa_id = $2 AND fazenda_id = $3",
+            )
+            .bind(pai_id)
+            .bind(empresa_id)
+            .bind(fazenda_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            (
+                Some(nome_do_nivel(&mut tx, empresa_id, nivel - 1).await?),
+                nome_do_pai,
+            )
+        }
+    };
+    tx.commit().await?;
+    Ok(Some(json!({
+        "id": area_id,
+        "nome": nome,
+        "arquivada": arquivada,
+        "rotulo_pai": rotulo_pai,
+        "pai": pai,
+        "area": null,
+        "cultura": null,
+        "fonte": null,
+    })))
+}
+
+/// JSON da ficha da área (`/…/area/{id}`). Mesmo 404 para quem não alcança a área ou a fazenda.
+pub async fn ficha(
+    State(estado): State<EstadoWeb>,
+    session: Session,
+    uri: Uri,
+    Path((empresa, fazenda, area)): Path<(String, String, String)>,
+) -> Response {
+    let pessoa = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match carregar_ficha(&estado, pessoa, &empresa, &fazenda, &area).await {
         Ok(Some(corpo)) => crate::marcar_resposta_privada(Json(corpo).into_response()),
         Ok(None) => nao_encontrado(),
         Err(falha) => resposta_falha(falha),

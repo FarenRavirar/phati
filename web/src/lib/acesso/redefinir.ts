@@ -10,6 +10,8 @@ export const TEXTOS = {
 	invalido: 'Este link não vale mais. Peça um novo link de redefinição.',
 	diferentes: 'As senhas não são iguais.',
 	falhaGenerica: 'Não foi possível salvar a senha. Tente de novo.',
+	// 403 é a recusa de CSRF: o token local sai de uso e "Tentar de novo" pega outro. Não encerra a tela.
+	recusaCsrf: 'Sua sessão de envio expirou. Tente de novo.',
 	conexao: 'Sem conexão com o servidor. A senha pode não ter sido alterada; tente de novo.',
 	indisponivel: TEXTOS_LOGIN.indisponivel
 } as const;
@@ -23,7 +25,7 @@ const MENSAGEM_POR_CODIGO: Record<string, string> = {
 	senha_contexto: 'A senha não pode conter seu nome, e-mail ou CPF, nem o nome do produto.'
 };
 
-export type Falha = { ok: false; mensagem: string; definitivo: boolean };
+export type Falha = { ok: false; mensagem: string; definitivo: boolean; tokenRecusado: boolean };
 export type ResultadoRedefinicao = { ok: true } | Falha;
 
 // O segredo vem no fragmento `#segredo=`: nunca na URL do servidor nem no log. Vazio quando o link não tem segredo.
@@ -35,11 +37,12 @@ export function validarSenhas(senha: string, repeticao: string): string {
 	return senha === repeticao ? '' : TEXTOS.diferentes;
 }
 
-// Link inválido e vencido encerram a tela (o segredo não vale mais); recusa de senha deixa tentar de novo.
+// Link inválido encerra a tela (o segredo não vale mais); recusa de senha e de CSRF (403) deixam tentar de novo.
 export function mensagemDeRecusa(status: number, corpo: unknown): Falha {
 	const codigo = corpo && typeof corpo === 'object' && 'erro' in corpo ? String((corpo as { erro: unknown }).erro) : '';
+	if (status === 403) return { ok: false, mensagem: TEXTOS.recusaCsrf, definitivo: false, tokenRecusado: true };
 	const mensagem = MENSAGEM_POR_CODIGO[codigo] ?? TEXTOS.falhaGenerica;
-	return { ok: false, mensagem, definitivo: codigo === 'link_invalido' || status === 403 };
+	return { ok: false, mensagem, definitivo: codigo === 'link_invalido', tokenRecusado: false };
 }
 
 // O segredo vai no corpo do POST com o token CSRF; a senha nunca vai na URL.
@@ -62,7 +65,7 @@ export async function confirmarRedefinicao(
 			credentials: 'same-origin'
 		});
 	} catch {
-		return { ok: false, mensagem: TEXTOS.conexao, definitivo: false };
+		return { ok: false, mensagem: TEXTOS.conexao, definitivo: false, tokenRecusado: false };
 	}
 	if (resposta.status === 204) return { ok: true };
 	const corpo = await resposta.json().catch(() => ({}));

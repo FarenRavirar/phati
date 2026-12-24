@@ -258,7 +258,33 @@ impl SessionStore for ArmazemSessao {
     }
 
     async fn load(&self, session_id: &Id) -> session_store::Result<Option<Record>> {
-        self.store.load(session_id).await
+        let Some(registro) = self.store.load(session_id).await? else {
+            return Ok(None);
+        };
+        // Troca de senha depois do login derruba a sessão anterior (Django `definir_senha`, `_encerrar_credenciais_antigas`).
+        let pessoa = registro
+            .data
+            .get(SESSAO_PESSOA)
+            .and_then(|valor| valor.as_i64());
+        let entrada = registro
+            .data
+            .get(SESSAO_ENTRADA)
+            .and_then(|valor| serde_json::from_value::<OffsetDateTime>(valor.clone()).ok());
+        if let (Some(pessoa), Some(entrada)) = (pessoa, entrada) {
+            let trocada: Option<f64> = sqlx::query_scalar(
+                "SELECT EXTRACT(EPOCH FROM senha_alterada_em)::float8 FROM app.pessoa WHERE id = $1",
+            )
+            .bind(pessoa)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|erro| session_store::Error::Backend(erro.to_string()))?
+            .flatten();
+            let entrada_em = entrada.unix_timestamp_nanos() as f64 / 1e9;
+            if trocada.is_some_and(|momento| momento > entrada_em) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(registro))
     }
 
     async fn delete(&self, session_id: &Id) -> session_store::Result<()> {
@@ -471,6 +497,10 @@ pub fn roteador_com_envio(
             get(subarea::dados),
         )
         .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/area/{area_id}",
+            get(subarea::ficha),
+        )
+        .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}/catalogo",
             get(catalogo::catalogo_da_fazenda),
         )
@@ -573,11 +603,15 @@ async fn entrar_post(
     headers: axum::http::HeaderMap,
     Form(entrada): Form<EntradaLogin>,
 ) -> Response {
-    if entrada.cpf.len() > 32 || entrada.senha.len() > 256 || entrada.destino.len() > LIMITE_DESTINO
+    if entrada.cpf.len() > 32
+        || entrada.senha.len() > redefinicao::LIMITE_BYTES_SENHA
+        || entrada.destino.len() > LIMITE_DESTINO
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
     logar_tentativa_login(&entrada, &headers);
+    // Instante anterior à leitura do hash: a troca de senha que comitar depois desta leitura corta esta sessão.
+    let entrada_em = OffsetDateTime::now_utc();
     let resultado = match autenticar(
         &estado.pool,
         &estado.chave_cpf,
@@ -596,10 +630,7 @@ async fn entrar_post(
         ResultadoLogin::Sucesso { pessoa_id } => {
             if session.cycle_id().await.is_err()
                 || session.insert(SESSAO_PESSOA, pessoa_id).await.is_err()
-                || session
-                    .insert(SESSAO_ENTRADA, OffsetDateTime::now_utc())
-                    .await
-                    .is_err()
+                || session.insert(SESSAO_ENTRADA, entrada_em).await.is_err()
             {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
@@ -896,22 +927,81 @@ async fn paginas_de_erro(
     if !troca_por_casca_de_erro(status, json, quer_html) {
         return resposta;
     }
+    // Erro do servidor sai como página própria: a casca do SvelteKit abriria a página normal, e os dados chegariam depois.
+    if status.is_server_error() {
+        return com_retry_after(resposta.headers(), pagina_de_erro_servidor(status));
+    }
     let Some(estatico) = estado.estatico.as_ref() else {
         return resposta;
     };
     match estatico.html("/spa.html").await {
         Some(mut casca) => {
             *casca.status_mut() = status;
-            casca
+            com_retry_after(resposta.headers(), casca)
         }
         None => resposta,
     }
 }
 
+/// Página de erro do servidor, com o texto de `web/src/lib/erro/textos.ts` (ramo 5xx). Texto fixo: nada do pedido entra.
+fn pagina_de_erro_servidor(status: StatusCode) -> Response {
+    const CORPO: &str = "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Erro no servidor · GeoPortal</title></head><body><main><h1>Erro no servidor</h1><p role=\"alert\">Algo deu errado do nosso lado. Tente de novo em instantes.</p><p><a href=\"/\">Voltar ao início</a></p></main></body></html>";
+    (
+        status,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        CORPO,
+    )
+        .into_response()
+}
+
+/// `Retry-After` do erro original segue na resposta que o substitui: o cliente continua sabendo quando voltar.
+fn com_retry_after(de: &axum::http::HeaderMap, mut para: Response) -> Response {
+    if let Some(valor) = de.get(header::RETRY_AFTER) {
+        para.headers_mut()
+            .insert(header::RETRY_AFTER, valor.clone());
+    }
+    para
+}
+
 #[cfg(test)]
 mod paginas_de_erro_tests {
-    use super::{pede_html, troca_por_casca_de_erro};
+    use super::{com_retry_after, pagina_de_erro_servidor, pede_html, troca_por_casca_de_erro};
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+
+    #[tokio::test]
+    async fn erro_do_servidor_sai_como_pagina_propria_html_com_o_status() {
+        let resposta = pagina_de_erro_servidor(StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(resposta.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            resposta.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+        let corpo = axum::body::to_bytes(resposta.into_body(), 4096)
+            .await
+            .unwrap();
+        let texto = String::from_utf8(corpo.to_vec()).unwrap();
+        assert!(texto.contains("<h1>Erro no servidor</h1>"), "{texto}");
+        assert!(
+            !texto.contains("spa"),
+            "a casca do SvelteKit não entra: {texto}"
+        );
+    }
+
+    #[test]
+    fn retry_after_do_erro_original_segue_na_resposta_que_o_troca() {
+        let mut de = HeaderMap::new();
+        de.insert(header::RETRY_AFTER, HeaderValue::from_static("120"));
+        let com = com_retry_after(
+            &de,
+            pagina_de_erro_servidor(StatusCode::SERVICE_UNAVAILABLE),
+        );
+        assert_eq!(com.headers().get(header::RETRY_AFTER).unwrap(), "120");
+        let sem = com_retry_after(
+            &HeaderMap::new(),
+            pagina_de_erro_servidor(StatusCode::SERVICE_UNAVAILABLE),
+        );
+        assert!(sem.headers().get(header::RETRY_AFTER).is_none());
+    }
 
     fn com_accept(valor: &'static str) -> HeaderMap {
         let mut headers = HeaderMap::new();

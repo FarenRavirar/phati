@@ -42,7 +42,7 @@ const dados = {
   ],
 };
 
-const pagina = (overrides = {}) => ({ alvo: 'feicao', pagina: 1, tamanho: 25, total: 1, itens: [{ tipo: 'feicao', identificador: '7', nome: 'feicao-sintetica-um', feicao_id: 7, valor: null, rastreabilidade: { origem: 'Medição de campo', unidade: 'ha', fonte: 'Fonte fixture', data_referencia: '2026-01-15', metodo: 'Campo' } }], ...overrides });
+const pagina = (overrides = {}) => ({ alvo: 'feicao', pagina: 1, tamanho: 25, total: 1, itens: [{ tipo: 'feicao', identificador: 7,nome: 'feicao-sintetica-um', feicao_id: 7, valor: null, rastreabilidade: { origem: 'Medição de campo', unidade: 'ha', fonte: 'Fonte fixture', data_referencia: '2026-01-15', metodo: 'Campo' } }], ...overrides });
 
 const valorRaster = { raster_id: 3, camada: 'MDT sintetico', atributo: 'banda 1', sub_area_id: null, valor: 412.5, unidade: 'm', fonte: 'Levantamento sintetico', data_referencia: '2026-01-15', metodo: 'interpolacao', origem: 'Estimativa' };
 
@@ -107,12 +107,33 @@ test.describe('Busca, coordenada e raster da fazenda (T6.1, fatia C)', () => {
   });
 
   test('texto hostil do servidor aparece literal na lista, sem virar elemento', async ({ page }) => {
-    await instalarFixtures(page, { busca: pagina({ itens: [{ tipo: 'feicao', identificador: '9', nome: '<img src=x onerror=alert(1)>', feicao_id: 9, valor: null, rastreabilidade: {} }] }) });
+    await instalarFixtures(page, { busca: pagina({ itens: [{ tipo: 'feicao', identificador: 9, nome: '<img src=x onerror=alert(1)>',feicao_id: 9, valor: null, rastreabilidade: {} }] }) });
     await entrar(page);
     await page.getByLabel('Texto').fill('img');
     await page.getByRole('button', { name: 'Buscar', exact: true }).click();
     await expect(page.locator('#resultados-busca')).toContainText('<img src=x onerror=alert(1)>');
     await expect(page.locator('#resultados-busca img')).toHaveCount(0);
+  });
+
+  // T6.5: a busca hostil vai ao servidor como texto (codificado, sem virar alvo), volta literal e não executa script.
+  test('busca hostil: texto com HTML e SQL vai como texto, volta literal e não executa script nem escolhe outro alvo', async ({ page }) => {
+    const hostil = `<script>alert(1)</script>' OR 1=1 --`;
+    let dialogos = 0;
+    page.on('dialog', (dialogo) => {
+      dialogos += 1;
+      dialogo.dismiss();
+    });
+    const pedidos = await instalarFixtures(page, { busca: pagina({ itens: [{ tipo: 'feicao', identificador: 9, nome: hostil,feicao_id: 9, valor: null, rastreabilidade: {} }] }) });
+    await entrar(page);
+    await page.getByLabel('Texto').fill(hostil);
+    await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+    await expect(page.locator('#resultados-busca')).toContainText(hostil);
+    await expect(page.locator('#resultados-busca script')).toHaveCount(0);
+    expect(pedidos.busca.length).toBe(1);
+    const pedido = new URL(pedidos.busca[0]);
+    expect(pedido.searchParams.get('texto')).toBe(hostil);
+    expect(pedido.searchParams.get('alvo')).toBe('feicao');
+    expect(dialogos, 'script da busca não pode rodar').toBe(0);
   });
 
   test('infeliz: texto vazio e texto acima de 100 caracteres são recusados sem chamar o servidor', async ({ page }) => {
@@ -141,6 +162,88 @@ test.describe('Busca, coordenada e raster da fazenda (T6.1, fatia C)', () => {
     await page.getByRole('button', { name: 'Buscar', exact: true }).click();
     await expect(page.locator('#busca .erro-campo')).toHaveText('Você não tem permissão para ver esta região.');
     await expect(page.locator('#resultados-busca')).toHaveCount(0);
+  });
+
+  // Achado 9 da PR 211: a lista mostra o valor e o rastreio (unidade, fonte, data e método) que a API entrega.
+  test('lista da busca mostra valor, unidade, fonte, data e método do item, com "Sem informação" onde faltar', async ({ page }) => {
+    const item = { tipo: 'atributo', identificador: 11, nome: 'area-sintetica', feicao_id: 100, valor: '12.5', rastreabilidade: { origem: 'Medição de campo', unidade: 'ha', fonte: 'Fonte fixture', data_referencia: '2026-01-15', metodo: null } };
+    await instalarFixtures(page, { busca: pagina({ itens: [item] }) });
+    await entrar(page);
+    await page.getByLabel('Texto').fill('area');
+    await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+    const lista = page.locator('#resultados-busca');
+    await expect(lista).toContainText('valor 12.5');
+    await expect(lista).toContainText('unidade: ha');
+    await expect(lista).toContainText('fonte: Fonte fixture');
+    await expect(lista).toContainText('data: 15/01/2026');
+    await expect(lista).toContainText('método: Sem informação');
+  });
+
+  // Achado 8 da PR 211: resposta antiga da busca não sobrescreve a busca mais nova.
+  test('corrida: a resposta lenta de uma busca antiga não sobrescreve a busca mais nova', async ({ page }) => {
+    await instalarFixtures(page);
+    await page.route((url) => url.pathname === `${MAPA}/busca` && new URL(url).searchParams.get('texto') === 'lenta', async (route) => {
+      await new Promise((resolver) => setTimeout(resolver, 1500));
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(pagina({ itens: [{ tipo: 'feicao', identificador: 1, nome: 'resposta-lenta', feicao_id: 1, valor: null, rastreabilidade: {} }] })) });
+    });
+    await entrar(page);
+    await page.getByLabel('Texto').fill('lenta');
+    await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+    await page.getByLabel('Texto').fill('rapida');
+    await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+    await expect(page.locator('#resultados-busca')).toContainText('feicao-sintetica-um');
+    await new Promise((resolver) => setTimeout(resolver, 2000));
+    await expect(page.locator('#resultados-busca')).toContainText('feicao-sintetica-um');
+    await expect(page.locator('#resultados-busca')).not.toContainText('resposta-lenta');
+  });
+
+  // Achado 8 da PR 211: resposta antiga da coordenada não sobrescreve a consulta mais nova.
+  test('corrida: a resposta lenta de uma coordenada antiga não sobrescreve a consulta mais nova', async ({ page }) => {
+    await instalarFixtures(page);
+    await page.route((url) => url.pathname === `${MAPA}/coordenada` && new URL(url).searchParams.get('lon') === '-40.0000000', async (route) => {
+      await new Promise((resolver) => setTimeout(resolver, 1500));
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ estado: 'nodata', crs: 'EPSG:4326', lon: -40, lat: -15, valor: null }) });
+    });
+    await entrar(page);
+    await page.getByLabel('Longitude').fill('-40');
+    await page.getByLabel('Latitude').fill('-15');
+    await page.getByRole('button', { name: 'Consultar coordenada' }).click();
+    await page.getByLabel('Longitude').fill('-47');
+    await page.getByRole('button', { name: 'Consultar coordenada' }).click();
+    await expect(page.locator('#coordenada [data-estado="ausente"]')).toHaveText('Sem informação neste ponto.');
+    await new Promise((resolver) => setTimeout(resolver, 2000));
+    await expect(page.locator('#coordenada [data-estado="ausente"]')).toHaveText('Sem informação neste ponto.');
+    await expect(page.locator('#coordenada [data-estado="nodata"]')).toHaveCount(0);
+  });
+
+  // Achado 28 da PR 211: falha no catálogo não deixa a aba Divisão presa em "Carregando divisão…".
+  test('Divisão carrega mesmo com o catálogo em erro (a aba não fica presa em "Carregando")', async ({ page }) => {
+    await instalarFixtures(page);
+    await entrar(page);
+    await page.route((url) => url.pathname === `${MAPA}/catalogo`, (route) => route.fulfill({ status: 500, contentType: 'text/plain', body: 'erro' }));
+    await page.goto(new URL(`${MAPA}?aba=divisao`, base).toString());
+    await expect(page.locator('#aba-divisao')).toContainText('Subarea Sintetica Raiz');
+    await expect(page.locator('#aba-divisao')).not.toContainText('Carregando divisão');
+  });
+
+  // Achado 27 da PR 211: id acima de 2^53 chega inteiro às URLs da busca (Number perderia dígitos).
+  test('id da fazenda acima de 2^53 vai inteiro nas URLs da busca', async ({ page }) => {
+    const grande = '9007199254740993';
+    const pedidos = [];
+    await page.route((url) => url.pathname.startsWith(`/empresa/${grande}/fazenda/1/`), (route) => {
+      const caminho = new URL(route.request().url()).pathname;
+      pedidos.push(caminho);
+      if (caminho.endsWith('/catalogo')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(catalogo) });
+      if (caminho.endsWith('/camadas.geojson')) return route.fulfill({ status: 200, contentType: 'application/geo+json', body: JSON.stringify(dados) });
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(pagina()) });
+    });
+    await entrar(page);
+    await page.goto(new URL(`/empresa/${grande}/fazenda/1`, base).toString());
+    await expect(page.locator('#status-mapa')).toHaveText('Mapa pronto.');
+    await page.getByLabel('Texto').fill('feicao');
+    await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+    await expect(page.locator('#total-busca')).toHaveText('1 resultado(s) · página 1 de 1');
+    expect(pedidos.some((caminho) => caminho === `/empresa/${grande}/fazenda/1/busca`)).toBe(true);
   });
 
   test('coordenada feliz: valor do raster mostra unidade, origem Estimativa, fonte, data e método', async ({ page }) => {
