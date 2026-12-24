@@ -912,6 +912,11 @@ pub(crate) fn troca_por_casca_de_erro(status: StatusCode, json: bool, quer_html:
     quer_html && !json && (status.is_client_error() || status.is_server_error())
 }
 
+/// Casca do SvelteKit que já sai com o status de erro (sub-área não encontrada): ela mostra o "Não encontrado." da
+/// própria página, por isso `paginas_de_erro` não a troca pela página fixa.
+#[derive(Clone, Copy)]
+pub(crate) struct CascaComErro;
+
 async fn paginas_de_erro(
     State(estado): State<EstadoWeb>,
     request: Request<Body>,
@@ -919,6 +924,9 @@ async fn paginas_de_erro(
 ) -> Response {
     let quer_html = pede_html(request.headers());
     let resposta = next.run(request).await;
+    if resposta.extensions().get::<CascaComErro>().is_some() {
+        return resposta;
+    }
     let status = resposta.status();
     let json = resposta
         .headers()
@@ -960,14 +968,18 @@ fn pagina_de_erro_servidor(status: StatusCode) -> Response {
 }
 
 /// Página 404 com o texto de `web/src/lib/erro/textos.ts`. Inexistente e sem acesso saem iguais: o corpo não diz qual é.
+/// Sem acesso e inexistente compartilham a URL com a fazenda liberada: 404 é cacheável por padrão, então sai como
+/// resposta privada (`marcar_resposta_privada`), como a casca que substitui.
 fn pagina_de_erro_nao_encontrado() -> Response {
     const CORPO: &str = "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Página não encontrada · GeoPortal</title></head><body><main><h1>Página não encontrada</h1><p>Esta página não existe ou você não tem acesso a ela.</p><p><a href=\"/\">Voltar ao início</a></p></main></body></html>";
-    (
-        StatusCode::NOT_FOUND,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        CORPO,
+    marcar_resposta_privada(
+        (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            CORPO,
+        )
+            .into_response(),
     )
-        .into_response()
 }
 
 /// `Retry-After` do erro original segue na resposta que o substitui: o cliente continua sabendo quando voltar.

@@ -252,6 +252,13 @@ test.describe('Busca, coordenada e raster da fazenda (T6.1, fatia C)', () => {
       if (caminho.endsWith('/camadas.geojson')) return route.fulfill({ status: 200, contentType: 'application/geo+json', body: JSON.stringify(dados) });
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(pagina()) });
     });
+    // A fazenda grande não existe no banco: o servidor responde 404 ao documento (correto). O teste entrega a casca da
+    // fazenda 1 para o documento, para o SvelteKit rodar com os id grandes e as respostas mockadas acima.
+    await page.route((url) => url.pathname === `/empresa/${grande}/fazenda/1`, async (route) => {
+      if (route.request().resourceType() !== 'document') return route.continue();
+      const casca = await page.request.get(new URL('/empresa/1/fazenda/1', base).toString(), { headers: { Accept: 'text/html' } });
+      return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: await casca.text() });
+    });
     await entrar(page);
     await page.goto(new URL(`/empresa/${grande}/fazenda/1`, base).toString());
     await expect(page.locator('#status-mapa')).toHaveText('Mapa pronto.');

@@ -83,6 +83,63 @@ async fn navegador_em_rota_inexistente_recebe_a_pagina_404_sem_casca() {
     pool.close().await;
 }
 
+// Sub-área inexistente ou fora do alcance sai com a casca do SvelteKit em 404 (o "Não encontrado." é dela), não com a
+// página fixa. Mesmo corpo para as duas causas (D063), e privada como o 404 fixo.
+#[tokio::test]
+async fn sub_area_nao_encontrada_sai_com_a_casca_em_404_privada() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = app_com_casca(&pool, build_com_casca("subarea-404")).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    for caminho in [
+        "/empresa/11/fazenda/22/sub-area/999999",
+        "/empresa/99/fazenda/99/sub-area/1",
+    ] {
+        let resposta = requisitar(&app, Some(&cookie), Some("text/html"), caminho).await;
+        assert_eq!(resposta.status(), StatusCode::NOT_FOUND, "{caminho}");
+        assert_eq!(
+            resposta.headers().get(header::CACHE_CONTROL).unwrap(),
+            "private, no-cache",
+            "{caminho}"
+        );
+        let (_, corpo) = status_e_corpo(resposta).await;
+        let texto = String::from_utf8(corpo).unwrap();
+        assert!(texto.contains("CASCA-SPA"), "{caminho}: {texto}");
+        assert!(
+            !texto.contains("Página não encontrada"),
+            "{caminho}: {texto}"
+        );
+    }
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// O 404 de navegador é resposta privada: cache compartilhado não serve a negativa de uma pessoa a outra.
+#[tokio::test]
+async fn pagina_404_do_navegador_sai_como_resposta_privada() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = app_com_casca(&pool, build_com_casca("cache-404")).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    let resposta = requisitar(
+        &app,
+        Some(&cookie),
+        Some("text/html"),
+        "/rota-que-nao-existe",
+    )
+    .await;
+    assert_eq!(resposta.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        resposta.headers().get(header::CACHE_CONTROL).unwrap(),
+        "private, no-cache"
+    );
+    assert_eq!(resposta.headers().get(header::VARY).unwrap(), "Cookie");
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
 // Raiz sem sessão leva ao login com destino `/`, não ao painel.
 #[tokio::test]
 async fn raiz_sem_sessao_vai_ao_login_com_destino_inicio() {

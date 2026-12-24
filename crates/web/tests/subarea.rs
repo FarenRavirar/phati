@@ -258,7 +258,7 @@ async fn ids_fora_da_forma_viram_404() {
 }
 
 #[tokio::test]
-async fn pagina_da_sub_area_entrega_a_casca_so_com_acesso() {
+async fn pagina_da_sub_area_entrega_a_casca_e_404_com_a_mesma_casca() {
     let (pool, base, nome) = common::banco_catalogo_isolado().await;
     let (app, dir) = app_com_casca(&pool, "casca").await;
     let cookie = common::sessao_para(&pool, 30).await;
@@ -267,11 +267,12 @@ async fn pagina_da_sub_area_entrega_a_casca_so_com_acesso() {
             .await;
     assert_eq!(status, StatusCode::OK);
     assert!(String::from_utf8_lossy(&corpo).contains("casca-subarea"));
+    // Fora do alcance sai a mesma casca com 404: a página mostra o "Não encontrado." dela, e não a página fixa de erro.
     let (status, corpo) =
         corpo_de(requisitar(&app, Some(&cookie), "/empresa/10/fazenda/20/sub-area/104").await)
             .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(!String::from_utf8_lossy(&corpo).contains("casca-subarea"));
+    assert!(String::from_utf8_lossy(&corpo).contains("casca-subarea"));
     fs::remove_dir_all(dir).unwrap();
     common::limpar(&base, &nome).await;
     pool.close().await;

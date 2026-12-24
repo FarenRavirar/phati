@@ -222,7 +222,10 @@
 			if (irParaLoginSeVencida(resposta)) return;
 			if (resposta.status === 403) throw new Error(TEXTO_SEM_PERMISSAO);
 			if (!resposta.ok) throw new Error('Não foi possível buscar agora.');
-			resultadoBusca = lerPaginaBusca(await resposta.json());
+			const lida = lerPaginaBusca(await resposta.json());
+			// Depois do corpo: a busca trocada enquanto o corpo chegava não pode ser sobrescrita pela antiga.
+			if (geracao !== geracaoBusca) return;
+			resultadoBusca = lida;
 		} catch (falha) {
 			if (geracao !== geracaoBusca) return;
 			resultadoBusca = null;
@@ -253,7 +256,10 @@
 			if (resposta.status === 400) throw new Error('Coordenada inválida.');
 			if (resposta.status === 404) throw new Error('Ponto fora do alcance desta fazenda.');
 			if (!resposta.ok) throw new Error('Não foi possível consultar a coordenada.');
-			resultadoCoordenada = lerRespostaCoordenada(await resposta.json());
+			const coordenada = lerRespostaCoordenada(await resposta.json());
+			// Depois do corpo: uma coordenada trocada enquanto o corpo chegava não pode voltar a centralizar o mapa.
+			if (geracao !== geracaoCoordenada) return;
+			resultadoCoordenada = coordenada;
 			mapa?.flyTo({ center: [lon, lat], zoom: 15 });
 		} catch (falha) {
 			if (geracao !== geracaoCoordenada) return;

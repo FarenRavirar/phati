@@ -36,6 +36,14 @@ fn url_do_banco_troca_so_o_nome_mesmo_com_barra_na_query() {
         url_do_banco("postgres://usuario@host:5432/base", "mig"),
         "postgres://usuario@host:5432/mig"
     );
+    // Barra no caminho do certificado (sslrootcert) não pode virar o nome do banco.
+    assert_eq!(
+        url_do_banco(
+            "postgres://usuario@localhost/phati?sslrootcert=/tmp/ca-sintetica.pem",
+            "postgres"
+        ),
+        "postgres://usuario@localhost/postgres?sslrootcert=/tmp/ca-sintetica.pem"
+    );
 }
 
 /// Cria o banco e os papéis (idempotente no cluster). Devolve o pool do admin (postgres), usado na limpeza.

@@ -111,7 +111,7 @@ describe('página do mapa da fazenda (T5.9.7)', () => {
 describe('load da fazenda: id da URL (T6.1, id não inteiro)', () => {
 	const sairDoLoad = (params: Record<string, string>): unknown => {
 		try {
-			rota.load({ params } as never);
+			rota.load({ params });
 		} catch (erro) {
 			return erro;
 		}
@@ -131,9 +131,11 @@ describe('load da fazenda: id da URL (T6.1, id não inteiro)', () => {
 			{ empresa: '10', fazenda: '' },
 			{ empresa: '10', fazenda: '%20' }
 		]) {
-			const erro = sairDoLoad(params) as { status?: number } | null;
+			const erro = sairDoLoad(params);
 			expect(erro, JSON.stringify(params)).not.toBeNull();
-			expect(erro?.status, JSON.stringify(params)).toBe(404);
+			// O erro chega como unknown: o status só se lê depois de conferir a forma.
+			const status = typeof erro === 'object' && erro !== null && 'status' in erro ? erro.status : undefined;
+			expect(status, JSON.stringify(params)).toBe(404);
 		}
 	});
 });
@@ -237,6 +239,23 @@ describe('rodada 3 da PR 211 (corrida da ficha, ficha fora do mapa, falha da aba
 		expect(posJson).toBeGreaterThan(-1);
 		expect(posGeracao).toBeGreaterThan(posJson);
 		expect(posGeracao).toBeLessThan(trecho.indexOf('fichaArea = lerFichaDaArea(corpo);'));
+	});
+
+	it('busca e coordenada conferem a geração depois do json, antes de gravar (mutação: tirar a conferência pós-corpo falha aqui)', () => {
+		const fonte = fonteDaPagina();
+		const casos = [
+			{ de: 'async function buscar', ate: 'async function consultarCoordenada', geracao: 'geracaoBusca', atribuicao: 'resultadoBusca = lida;' },
+			{ de: 'async function consultarCoordenada', ate: '// Consulta por clique', geracao: 'geracaoCoordenada', atribuicao: 'resultadoCoordenada = coordenada;' }
+		];
+		for (const { de, ate, geracao, atribuicao } of casos) {
+			const inicio = fonte.indexOf(de);
+			const trecho = fonte.slice(inicio, fonte.indexOf(ate, inicio));
+			const posJson = trecho.indexOf('await resposta.json()');
+			const posGeracao = trecho.indexOf(`if (geracao !== ${geracao}) return;`, posJson);
+			expect(posJson, de).toBeGreaterThan(-1);
+			expect(posGeracao, de).toBeGreaterThan(posJson);
+			expect(posGeracao, de).toBeLessThan(trecho.indexOf(atribuicao));
+		}
 	});
 
 	it('a ficha da feição sai de cena quando a aba não é o Mapa (mutação: tirar "aba !== mapa" falha aqui)', () => {

@@ -112,6 +112,19 @@ async fn dentro_da_subarea(
     Ok(linhas)
 }
 
+/// Casca com status 404 para sub-área fora do alcance ou inexistente: a página mostra o "Não encontrado." do Django
+/// (mesma casca para as duas causas, D063). Privada como o 404 da página fixa, e marcada para não ser trocada por ela.
+async fn casca_nao_encontrada(estado: &EstadoWeb) -> Response {
+    let mut resposta = casca_do_mapa(estado).await;
+    // Sem casca no build, `casca_do_mapa` responde 503: a negativa segue como 404 de texto, igual ao da API.
+    if resposta.status() != axum::http::StatusCode::OK {
+        return nao_encontrado();
+    }
+    *resposta.status_mut() = axum::http::StatusCode::NOT_FOUND;
+    resposta.extensions_mut().insert(crate::CascaComErro);
+    crate::marcar_resposta_privada(resposta)
+}
+
 /// Casca do mapa para `/empresa/…/fazenda/…/sub-area/…`; o SvelteKit lê os ids da URL e chama `dados`.
 pub async fn pagina(
     State(estado): State<EstadoWeb>,
@@ -125,7 +138,7 @@ pub async fn pagina(
     };
     match carregar(&estado, pessoa, &empresa, &fazenda, &sub_area).await {
         Ok(Some(_)) => casca_do_mapa(&estado).await,
-        Ok(None) => nao_encontrado(),
+        Ok(None) => casca_nao_encontrada(&estado).await,
         Err(falha) => resposta_falha(falha),
     }
 }
