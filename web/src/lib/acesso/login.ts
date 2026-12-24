@@ -38,9 +38,9 @@ function campo(corpo: unknown, nome: string): unknown {
 	return corpo[nome as keyof typeof corpo];
 }
 
-// Token CSRF da sessão, pego do próprio axum por JSON (`GET /entrar` com Accept: application/json).
-export async function buscarTokenCsrf(fetcher: typeof fetch = fetch): Promise<string> {
-	const resposta = await fetcher('/entrar', {
+// Token CSRF da sessão, pego do próprio axum por JSON (`GET /entrar` ou `GET /esqueci-senha` com Accept: application/json).
+export async function buscarTokenCsrf(fetcher: typeof fetch = fetch, caminho = '/entrar'): Promise<string> {
+	const resposta = await fetcher(caminho, {
 		headers: { Accept: 'application/json' },
 		credentials: 'same-origin'
 	});

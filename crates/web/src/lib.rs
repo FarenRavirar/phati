@@ -1,11 +1,16 @@
 pub mod busca;
 pub mod catalogo;
 pub mod contrato;
+pub mod envio;
+mod esqueci;
 mod estatico;
 pub mod fazenda;
 pub mod log_global;
 pub mod login;
 pub mod raster;
+mod redefinicao;
+mod redefinir;
+pub mod subarea;
 
 use async_trait::async_trait;
 use axum::{
@@ -198,6 +203,8 @@ pub struct EstadoWeb {
     pub leitura_raster: std::sync::Arc<tokio::sync::Semaphore>,
     /// Build do SvelteKit (`PHATI_WEB_ESTATICO`). `None` = não configurado: login e mapa respondem 503.
     pub estatico: Option<estatico::Estatico>,
+    /// Canal de e-mail (`PHATI_EMAIL_*`). `None` = desligado: o POST de esqueci a senha responde 503.
+    pub envio: Option<envio::ConfigEmail>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -371,7 +378,7 @@ pub fn roteador_com_leituras(
 
 /// Igual a `roteador_com_leituras`, com a configuração do mapa (fundo Google e origem de tiles) explícita:
 /// os testes de `fundo_google` ligam e desligam o fundo sem mutar o ambiente do processo.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 pub fn roteador_com_mapa(
     pool: PgPool,
     chave_cpf: ChaveCpf,
@@ -383,6 +390,34 @@ pub fn roteador_com_mapa(
     estatico: Option<std::path::PathBuf>,
     configuracao_csp_mapa: ConfiguracaoCspMapa,
 ) -> Router {
+    roteador_com_envio(
+        pool,
+        chave_cpf,
+        origem_publica,
+        confiar_proxy,
+        segredo_rls,
+        camadas_dir,
+        limite_leituras,
+        estatico,
+        configuracao_csp_mapa,
+        envio::ConfigEmail::do_ambiente(),
+    )
+}
+
+/// Igual a `roteador_com_mapa`, com o canal de e-mail explícito (testes do envio do link usam um SMTP falso local).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn roteador_com_envio(
+    pool: PgPool,
+    chave_cpf: ChaveCpf,
+    origem_publica: impl Into<String>,
+    confiar_proxy: bool,
+    segredo_rls: Vec<u8>,
+    camadas_dir: Option<std::path::PathBuf>,
+    limite_leituras: usize,
+    estatico: Option<std::path::PathBuf>,
+    configuracao_csp_mapa: ConfiguracaoCspMapa,
+    envio: Option<envio::ConfigEmail>,
+) -> Router {
     let estado = EstadoWeb {
         pool,
         chave_cpf,
@@ -393,6 +428,7 @@ pub fn roteador_com_mapa(
         camadas_dir,
         leitura_raster: std::sync::Arc::new(tokio::sync::Semaphore::new(limite_leituras)),
         estatico: estatico.map(estatico::Estatico::novo),
+        envio,
     };
     let store = ArmazemSessao::new(estado.pool.clone());
     let sessao_segura = sessao_segura_da_origem(&estado.origem_publica);
@@ -406,14 +442,33 @@ pub fn roteador_com_mapa(
         .with_always_save(true);
 
     let rotas = Router::new()
+        .route("/", get(inicio))
         .route("/saude", get(saude))
         .route("/entrar", get(entrar).post(entrar_post))
+        .route(
+            "/esqueci-senha",
+            get(esqueci::get_esqueci).post(esqueci::post_esqueci),
+        )
+        .route("/redefinir-senha", get(redefinir::get_redefinir))
+        .route(
+            "/redefinir-senha/confirmar",
+            post(redefinir::post_confirmar),
+        )
         .route("/painel", get(painel))
         .route("/sair", post(sair))
         .route("/fazendas", get(catalogo::listar_fazendas))
+        .route("/escopo", get(catalogo::escopo))
         .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}",
             get(fazenda::pagina),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/sub-area/{sub_area_id}",
+            get(subarea::pagina),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/sub-area/{sub_area_id}/dados",
+            get(subarea::dados),
         )
         .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}/catalogo",
@@ -450,6 +505,11 @@ pub fn roteador_com_mapa(
     };
     rotas
         .with_state(estado.clone())
+        // Antes de `cabecalhos` (camada de dentro): a casca de erro recebe a política CSP do próprio HTML.
+        .layer(middleware::from_fn_with_state(
+            estado.clone(),
+            paginas_de_erro,
+        ))
         .layer(middleware::from_fn_with_state(estado.clone(), cabecalhos))
         .layer(middleware::from_fn_with_state(estado, proteger_mutacao))
         .layer(DefaultBodyLimit::max(LIMITE_CORPO as usize))
@@ -483,14 +543,28 @@ async fn entrar(
         )
             .into_response();
     }
+    casca_do_build(&estado, "/entrar/index.html").await
+}
+
+/// Casca HTML do build (`PHATI_WEB_ESTATICO`) para uma rota que checa a sessão antes. Sem build: 503 `indisponivel`.
+pub(crate) async fn casca_do_build(estado: &EstadoWeb, caminho: &str) -> Response {
     let casca = match estado.estatico.as_ref() {
-        Some(estatico) => estatico.html("/entrar/index.html").await,
+        Some(estatico) => estatico.html(caminho).await,
         None => None,
     };
     match casca {
         Some(resposta) => resposta,
         None => (StatusCode::SERVICE_UNAVAILABLE, "indisponivel").into_response(),
     }
+}
+
+/// `/`: com sessão, a tela de início (casca com o seletor de escopo); sem sessão, o login. Nunca vira a casca sem
+/// checar a sessão, por isso `/inicio/index.html` fica fora do `servir`.
+async fn inicio(State(estado): State<EstadoWeb>, session: Session) -> Response {
+    if !sessao_valida(&session).await {
+        return Redirect::to("/entrar").into_response();
+    }
+    casca_do_build(&estado, "/inicio/index.html").await
 }
 
 async fn entrar_post(
@@ -793,6 +867,102 @@ fn comparacao_constante(a: &[u8], b: &[u8]) -> bool {
             == 0
 }
 
+// Pedido de navegador (Accept com text/html) recebe a casca do build com o status real, em vez do texto curto.
+// Inexistente e fora do escopo saem iguais (mesmo status, mesma casca): a casca não traz dado. JSON segue com o corpo que já tinha.
+pub(crate) fn pede_html(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|valor| valor.to_str().ok())
+        .is_some_and(|valor| valor.contains("text/html"))
+}
+
+pub(crate) fn troca_por_casca_de_erro(status: StatusCode, json: bool, quer_html: bool) -> bool {
+    quer_html && !json && (status.is_client_error() || status.is_server_error())
+}
+
+async fn paginas_de_erro(
+    State(estado): State<EstadoWeb>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let quer_html = pede_html(request.headers());
+    let resposta = next.run(request).await;
+    let status = resposta.status();
+    let json = resposta
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|valor| valor.to_str().ok())
+        .is_some_and(|valor| valor.starts_with("application/json"));
+    if !troca_por_casca_de_erro(status, json, quer_html) {
+        return resposta;
+    }
+    let Some(estatico) = estado.estatico.as_ref() else {
+        return resposta;
+    };
+    match estatico.html("/spa.html").await {
+        Some(mut casca) => {
+            *casca.status_mut() = status;
+            casca
+        }
+        None => resposta,
+    }
+}
+
+#[cfg(test)]
+mod paginas_de_erro_tests {
+    use super::{pede_html, troca_por_casca_de_erro};
+    use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+
+    fn com_accept(valor: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT, HeaderValue::from_static(valor));
+        headers
+    }
+
+    #[test]
+    fn navegador_com_text_html_pede_html() {
+        assert!(pede_html(&com_accept(
+            "text/html,application/xhtml+xml,*/*;q=0.8"
+        )));
+    }
+
+    #[test]
+    fn pedido_json_ou_sem_accept_nao_pede_html() {
+        assert!(!pede_html(&com_accept("application/json")));
+        assert!(!pede_html(&HeaderMap::new()));
+    }
+
+    #[test]
+    fn erro_de_navegador_troca_pela_casca_com_o_mesmo_status() {
+        assert!(troca_por_casca_de_erro(StatusCode::NOT_FOUND, false, true));
+        assert!(troca_por_casca_de_erro(StatusCode::FORBIDDEN, false, true));
+        assert!(troca_por_casca_de_erro(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn sucesso_nunca_troca_a_resposta() {
+        assert!(!troca_por_casca_de_erro(StatusCode::OK, false, true));
+    }
+
+    #[test]
+    fn erro_json_fica_como_esta_mesmo_para_navegador() {
+        assert!(!troca_por_casca_de_erro(StatusCode::NOT_FOUND, true, true));
+    }
+
+    #[test]
+    fn erro_sem_pedido_de_html_fica_como_esta() {
+        assert!(!troca_por_casca_de_erro(
+            StatusCode::NOT_FOUND,
+            false,
+            false
+        ));
+    }
+}
+
 async fn cabecalhos(
     State(estado): State<EstadoWeb>,
     mut request: Request<Body>,
@@ -879,6 +1049,7 @@ mod tests {
                 raster::LIMITE_LEITURA_RASTER,
             )),
             estatico: None,
+            envio: None,
         }
     }
 

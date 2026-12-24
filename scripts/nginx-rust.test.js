@@ -64,6 +64,15 @@ test('nginx Rust: mapa da chave de limitação só para POST /entrar, por origem
   assert.ok(post, 'POST /entrar precisa receber a chave de limitação');
   assert.equal(post.valor, '$binary_remote_addr', 'POST /entrar precisa limitar por origem');
   assert.equal(entradas.some((e) => e.padrao.test('GET /entrar')), false, 'GET /entrar não pode casar o mapa');
+  const esqueci = entradas.find((e) => e.padrao.test('POST /esqueci-senha'));
+  assert.ok(esqueci, 'POST /esqueci-senha precisa receber a chave de limitação (T6.1, paridade com o Django)');
+  assert.equal(esqueci.valor, '$binary_remote_addr', 'POST /esqueci-senha precisa limitar por origem');
+  assert.equal(entradas.some((e) => e.padrao.test('GET /esqueci-senha')), false, 'GET /esqueci-senha não pode casar o mapa');
+  assert.equal(entradas.some((e) => e.padrao.test('POST /esqueci-senha/x')), false, 'caminho a mais não pode casar o mapa');
+  const confirmar = entradas.find((e) => e.padrao.test('POST /redefinir-senha/confirmar'));
+  assert.ok(confirmar, 'POST /redefinir-senha/confirmar precisa receber a chave de limitação (T6.1, tentativas do link)');
+  assert.equal(confirmar.valor, '$binary_remote_addr', 'POST /redefinir-senha/confirmar precisa limitar por origem');
+  assert.equal(entradas.some((e) => e.padrao.test('GET /redefinir-senha/confirmar')), false, 'GET /redefinir-senha/confirmar não pode casar o mapa');
 });
 
 test('nginx Rust: server_tokens off, 429 encaminhado para @taxa_pagina com Retry-After (ignora comentário)', () => {

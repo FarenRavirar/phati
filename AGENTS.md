@@ -102,6 +102,8 @@ Pausa 2 — decisão de produto. Do mantenedor: o que o produto faz, o que o usu
 
 Não é pausa: o já decidido (resposta do mantenedor, .specify/memory/decisions.md, este arquivo) não se reconfirma, e item da Pausa 1 nunca entra aqui; dúvida técnica (implementação, padrão, nome, teste, ferramenta, doc interna) se mede ou pesquisa; escolha técnica e ordem entre passos são do agente, relatadas pelo Portão.
 
+Paridade com o Django (decisão do mantenedor, 2026-12-23): na reescrita Rust, o que o Django tem de tela e comportamento é o piso. O Rust faz igual ou mais, nunca menos. Não se pergunta se mantém, corta ou simplifica paridade: mede-se o Django (servidor/) e a spec 012, e implementa. Só se pergunta o que o Django não tem ou algo a mais. O que já tem spec dona (021 Pessoas/senha/Termos, 021/022 Mais ações e menu, 023 Enviar camada e grupos, 024 Estudos) segue nela e conta como feito só quando a spec dona entregar. Barreira: `.claude/hooks/lembrete-paridade-django.js` injeta esta regra em toda AskUserQuestion que cita Django, 012, paridade, tela, página, aba ou botão.
+
 Dúvida de produto chega pesquisada (doc oficial, mercado, código aberto, literatura): uma pergunta, 2 a 4 opções medidas com fonte (link), recomendação marcada "inferência a confirmar" e o que a pesquisa não confirmou. Pergunta seca é defeito. Toda decisão pendente vai em AskUserQuestion, nunca enterrada no relatório; o agente não a trata como resolvida nem a aplica sozinho. Até 4 perguntas por chamada, recomendação primeiro; o resto na chamada seguinte. Número de prática de mercado cita a referência e fica "a confirmar".
 
 Pedido de aprovação: uma mensagem, com o feito e medido: o que foi feito, a medição, a ação pedida pelo nome (skill pedir-aprovacao).
@@ -217,7 +219,7 @@ Aprendizado validado vira barreira executável no mesmo trabalho: teste no CI, p
 
 Ordem de uso: 1. LSP (workspaceSymbol/goToDefinition, findReferences, hover; checar diagnostics depois de editar); em Rust, o LSP é o rust-analyzer (plugin `rust-analyzer-lsp`). 2. rtk rg, rtk read, rtk git, validação CLI.
 
-- Context7 (MCP context7): consultar antes de usar API de biblioteca ou framework (Django, DRF, PostGIS, MapLibre, axum, sqlx, Leptos); a versão da doc casa com a do requirements ou do Cargo.lock. Para crates, vale também docs.rs na versão do Cargo.lock. Substitui memória do modelo (§Evidência, regra 4).
+- Context7 (MCP context7): consultar antes de usar API de biblioteca ou framework (Django, DRF, PostGIS, MapLibre, axum, sqlx, SvelteKit); a versão da doc casa com a do requirements ou do Cargo.lock. Para crates, vale também docs.rs na versão do Cargo.lock. Substitui memória do modelo (§Evidência, regra 4).
 - 21st.dev Magic (MCP magic, chave API_KEY_21ST no ambiente do usuário): só interface web; saída é rascunho, passa por revisão e teste.
 - Skills agent-skills (plugin): apoio de processo; em choque com este arquivo, este vence.
 

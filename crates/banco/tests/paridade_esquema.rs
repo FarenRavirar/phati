@@ -145,7 +145,12 @@ async fn papel_app_sem_grant_nas_tabelas_sem_rota() {
         .copied()
         .chain([TABELA_PLATAFORMA])
         .collect();
-    for tabela in todas {
+    // `pedido_redefinicao` tem rota desde a 0009 (esqueci e redefinir a senha): o papel `app` lê só com o contexto
+    // da própria pessoa, com RLS. Essa prova fica em `crates/web/tests/redefinicao_envio.rs`, fora desta lista.
+    for tabela in todas
+        .into_iter()
+        .filter(|tabela| *tabela != "pedido_redefinicao")
+    {
         let mut conn = pool.acquire().await.unwrap();
         sqlx::query("SET ROLE app")
             .execute(&mut *conn)
@@ -562,8 +567,9 @@ async fn importacao_origem_nao_duplica_destino() {
     assert_eq!(codigo_erro(duplicado), "23505");
 }
 
-// Pessoa: o papel app lê só as colunas do login. Nome, e-mail, CPF legado e flag de plataforma ficam sem GRANT
-// (42501 negado). Mutação: voltar ao `GRANT SELECT` de tabela inteira faz este teste falhar.
+// Pessoa: o papel app lê só as colunas do login, mais nome e e-mail (GRANT da 0009, envio do link). CPF legado,
+// CPF cifrado e flag de plataforma ficam sem GRANT (42501 negado). Mutação: voltar ao `GRANT SELECT` de tabela inteira
+// faz este teste falhar.
 #[tokio::test]
 async fn papel_app_le_so_colunas_do_login_em_pessoa() {
     let pool = common::banco().await;
@@ -575,6 +581,8 @@ async fn papel_app_le_so_colunas_do_login_em_pessoa() {
         "falhas_login",
         "bloqueado_ate",
         "deve_trocar_senha",
+        "nome",
+        "email",
     ] {
         let mut conn = pool.acquire().await.unwrap();
         sqlx::query("SET ROLE app")
@@ -589,13 +597,8 @@ async fn papel_app_le_so_colunas_do_login_em_pessoa() {
         assert!(lida.is_ok(), "app deveria ler {coluna}: {lida:?}");
         sqlx::query("RESET ROLE").execute(&mut *conn).await.unwrap();
     }
-    for coluna in [
-        "nome",
-        "email",
-        "cpf",
-        "administrador_plataforma",
-        "ultimo_acesso",
-    ] {
+    // `nome` e `email` ganharam GRANT na 0009 (envio do link de redefinição, spec 020 T6.1): saem desta lista.
+    for coluna in ["cpf", "administrador_plataforma", "ultimo_acesso"] {
         let mut conn = pool.acquire().await.unwrap();
         sqlx::query("SET ROLE app")
             .execute(&mut *conn)

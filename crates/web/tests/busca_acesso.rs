@@ -167,13 +167,20 @@ async fn sub_area_irma_nao_aparece_na_busca_da_sub_area_concedida() {
         assert_eq!(item["escopo"]["sub_area_id"], 101);
     }
 
-    // Imóvel: a fazenda não é concedida por inteiro, então não há linha de fazenda para listar.
+    // Imóvel: a fazenda que contém a sub-área concedida aparece (Django `_consulta_fazendas`, com
+    // `fazendas_das_sub_areas`; servidor/territorio/testes/test_listagem.py::test_concessao_de_sub_area_acha_so_ela_e_a_descendente_e_nao_a_irma).
+    // A fazenda 21 (outra, sem sub-área concedida) continua de fora.
     let (status_imoveis, imoveis) = busca(&app, &cookie, "/empresa/10/busca?texto=Fazenda").await;
     assert_eq!(status_imoveis, StatusCode::OK, "busca de imóvel");
-    assert_eq!(imoveis["total"], 0);
+    assert_eq!(imoveis["total"], 1, "só a fazenda 20: {imoveis}");
+    let texto_imoveis = imoveis.to_string();
     assert!(
-        imoveis["itens"].as_array().unwrap().is_empty(),
-        "sem fazenda concedida por inteiro, a busca de imóvel não lista item"
+        texto_imoveis.contains("Fazenda Sintetica A"),
+        "fazenda 20 aparece: {imoveis}"
+    );
+    assert!(
+        !texto_imoveis.contains("Fazenda Sintetica B"),
+        "fazenda 21 fica de fora: {imoveis}"
     );
 
     drop(app);
@@ -230,8 +237,8 @@ async fn inserir_descendente_e_irma(pool: &sqlx::PgPool) {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome)
-         VALUES (105, 10, 20, 100, 'Subarea Sintetica Irma')",
+        "INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome, nivel)
+         VALUES (105, 10, 20, 100, 'Subarea Sintetica Irma', 2)",
     )
     .execute(pool)
     .await

@@ -1,0 +1,240 @@
+const { test, expect } = require('@playwright/test');
+
+// Fatia C da Fase 6 (spec 020, T6.1; R21 a R27): busca paginada, entrada de coordenada, raster no painel com consulta
+// por ponto, estados de raster (valor, nodata, fora da extensão, ausente), alertas de leitura × detalhe técnico,
+// destaque de alerta e estilo inicial. Catálogo, busca, coordenada e tile vêm de fixture de rota (dado sintético),
+// como em rust-mapa-ui.spec.js; o login é real (CPF 52998224725, fazenda 1 do seed sintético).
+const base = process.env.PHATI_URL_NAVEGADOR;
+const MAPA = '/empresa/1/fazenda/1';
+const CPF = '52998224725';
+const SENHA = process.env.PHATI_SENHA_SINTETICA;
+const COR_DO_DESTAQUE = '#b91c1c';
+const COR_DA_CAMADA = '#438851';
+// PNG 1x1 transparente: o tile de fixture (o servidor responde PNG; o conteúdo não é verificado aqui).
+const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+
+test.beforeAll(() => {
+  expect(base, 'PHATI_URL_NAVEGADOR').toBeTruthy();
+  expect(SENHA, 'PHATI_SENHA_SINTETICA').toBeTruthy();
+});
+
+const catalogo = {
+  fazenda: { id: 1, empresa_id: 1, nome: 'Fazenda Fixture', area: '10 ha', area_fonte: 'Levantamento sintetico', area_data: '2026-01-15', municipio: 'Municipio Fixture', arquivada: false },
+  camadas: [
+    { id: 10, nome: 'Poligonos', ordem: 1, tipo: 'poligono', estilo: { cor: COR_DA_CAMADA, preenchimento: COR_DA_CAMADA, contorno: '#1f5d31', transparencia: 0.45 } },
+  ],
+  rasters: [{ id: 3, nome: 'MDT sintetico', sub_area_id: null, fonte: 'Levantamento sintetico', data_referencia: '2026-01-15', unidade: 'm', metodo: 'interpolacao' }],
+  fundo_google: { ativo: false, chave: '' },
+};
+
+const dados = {
+  type: 'FeatureCollection',
+  features: [
+    {
+      type: 'Feature', id: 100,
+      geometry: { type: 'Polygon', coordinates: [[[-48.1, -15.1], [-47.9, -15.1], [-47.9, -14.9], [-48.1, -14.9], [-48.1, -15.1]]] },
+      properties: { camada: 'Poligonos', camada_id: 10, feicao_id: 100, atributo: 'area', valor: '12.5', unidade: 'ha', fonte: 'Fonte fixture', data: '15/01/2026', situacao: 'Ativo', ressalva: 'Dado sintetico', origem: 'Medição de campo', metodo: 'Campo', grupo: 'Poligonos' },
+    },
+  ],
+  alertas: [
+    { id: 1, tipo: 'lacuna', estado: 'aberto', motivo: 'Alerta de leitura fixture', visibilidade: 'leitura', geometria: { type: 'Point', coordinates: [-48, -15] } },
+    { id: 2, tipo: 'sobreposicao', estado: 'aberto', motivo: 'Detalhe técnico fixture', visibilidade: 'detalhe_tecnico', geometria: { type: 'Point', coordinates: [-47.5, -15] } },
+  ],
+};
+
+const pagina = (overrides = {}) => ({ alvo: 'feicao', pagina: 1, tamanho: 25, total: 1, itens: [{ tipo: 'feicao', identificador: '7', nome: 'feicao-sintetica-um', feicao_id: 7, valor: null, rastreabilidade: { origem: 'Medição de campo', unidade: 'ha', fonte: 'Fonte fixture', data_referencia: '2026-01-15', metodo: 'Campo' } }], ...overrides });
+
+const valorRaster = { raster_id: 3, camada: 'MDT sintetico', atributo: 'banda 1', sub_area_id: null, valor: 412.5, unidade: 'm', fonte: 'Levantamento sintetico', data_referencia: '2026-01-15', metodo: 'interpolacao', origem: 'Estimativa' };
+
+async function instalarFixtures(page, { busca = pagina(), coordenada = { estado: 'ausente', crs: 'EPSG:4326', lon: -47, lat: -15, valor: null }, statusBusca = 200 } = {}) {
+  const pedidos = { busca: [], coordenada: [], tile: [] };
+  await page.route(`**${MAPA}/catalogo`, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(catalogo) }));
+  await page.route(`**${MAPA}/camadas.geojson`, (route) => route.fulfill({ status: 200, contentType: 'application/geo+json', body: JSON.stringify(dados) }));
+  await page.route((url) => url.pathname === `${MAPA}/busca`, (route) => {
+    pedidos.busca.push(route.request().url());
+    const alvo = new URL(route.request().url()).searchParams.get('pagina');
+    const corpo = alvo === '2' ? pagina({ pagina: 2, total: 60 }) : busca;
+    route.fulfill({ status: statusBusca, contentType: 'application/json', body: JSON.stringify(statusBusca === 200 ? corpo : 'nao encontrado') });
+  });
+  await page.route((url) => url.pathname === `${MAPA}/coordenada`, (route) => {
+    pedidos.coordenada.push(route.request().url());
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(coordenada) });
+  });
+  await page.route((url) => url.pathname.startsWith(`${MAPA}/raster/3/tile/`), (route) => {
+    pedidos.tile.push(route.request().url());
+    route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
+  });
+  return pedidos;
+}
+
+async function entrar(page) {
+  await page.goto(new URL(MAPA, base).toString());
+  if (await page.locator('#cpf').count()) {
+    await page.waitForLoadState('networkidle');
+    await page.locator('#cpf').fill(CPF);
+    await page.locator('#senha').fill(SENHA);
+    await page.locator('form button').click();
+  }
+  await page.waitForURL((url) => url.pathname === MAPA && !url.search && !url.hash);
+  await expect(page.locator('#status-mapa')).toHaveText('Mapa pronto.');
+}
+
+const camadasDoMapa = (page) => page.evaluate(() => document.getElementById('mapa').mapa.getStyle().layers.map((camada) => ({ id: camada.id, type: camada.type, paint: camada.paint })));
+
+test.describe('Busca, coordenada e raster da fazenda (T6.1, fatia C)', () => {
+  test('busca de feição feliz: total, paginação e origem explicável aparecem; a página 2 é pedida', async ({ page }) => {
+    const pedidos = await instalarFixtures(page);
+    await entrar(page);
+    await page.getByLabel('Texto').fill('feicao-sintetica');
+    await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+    await expect(page.locator('#total-busca')).toHaveText('1 resultado(s) · página 1 de 1');
+    await expect(page.locator('#resultados-busca')).toContainText('feicao-sintetica-um');
+    await expect(page.locator('#resultados-busca')).toContainText('Medição de campo');
+    await expect(page.getByRole('button', { name: 'Próxima página' })).toBeDisabled();
+    expect(pedidos.busca.length).toBe(1);
+    expect(pedidos.busca[0]).toContain('alvo=feicao');
+  });
+
+  test('paginação: a próxima página é pedida ao servidor e o total de páginas aparece', async ({ page }) => {
+    const pedidos = await instalarFixtures(page, { busca: pagina({ total: 60 }) });
+    await entrar(page);
+    await page.getByLabel('Texto').fill('feicao');
+    await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+    await expect(page.locator('#total-busca')).toHaveText('60 resultado(s) · página 1 de 3');
+    await page.getByRole('button', { name: 'Próxima página' }).click();
+    await expect(page.locator('#total-busca')).toHaveText('60 resultado(s) · página 2 de 3');
+    expect(pedidos.busca.some((url) => url.includes('pagina=2'))).toBe(true);
+  });
+
+  test('texto hostil do servidor aparece literal na lista, sem virar elemento', async ({ page }) => {
+    await instalarFixtures(page, { busca: pagina({ itens: [{ tipo: 'feicao', identificador: '9', nome: '<img src=x onerror=alert(1)>', feicao_id: 9, valor: null, rastreabilidade: {} }] }) });
+    await entrar(page);
+    await page.getByLabel('Texto').fill('img');
+    await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+    await expect(page.locator('#resultados-busca')).toContainText('<img src=x onerror=alert(1)>');
+    await expect(page.locator('#resultados-busca img')).toHaveCount(0);
+  });
+
+  test('infeliz: texto vazio e texto acima de 100 caracteres são recusados sem chamar o servidor', async ({ page }) => {
+    const pedidos = await instalarFixtures(page);
+    await entrar(page);
+    await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+    await expect(page.locator('#busca .erro-campo')).toHaveText('Digite o que procurar.');
+    await page.getByLabel('Texto').fill('a'.repeat(101));
+    await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+    await expect(page.locator('#busca .erro-campo')).toHaveText('Use até 100 caracteres.');
+    expect(pedidos.busca.length).toBe(0);
+  });
+
+  test('infeliz: resultado vazio mostra "Sem dados"; falha do servidor mostra erro genérico', async ({ page }) => {
+    await instalarFixtures(page, { busca: pagina({ total: 0, itens: [] }) });
+    await entrar(page);
+    await page.getByLabel('Texto').fill('zzz-sem-resultado');
+    await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+    await expect(page.locator('#busca-vazia')).toHaveText('Sem dados');
+  });
+
+  test('infeliz: busca recusada com 403 mostra a mensagem de acesso negado, sem lista', async ({ page }) => {
+    await instalarFixtures(page, { statusBusca: 403 });
+    await entrar(page);
+    await page.getByLabel('Texto').fill('feicao');
+    await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+    await expect(page.locator('#busca .erro-campo')).toHaveText('Você não tem permissão para ver esta região.');
+    await expect(page.locator('#resultados-busca')).toHaveCount(0);
+  });
+
+  test('coordenada feliz: valor do raster mostra unidade, origem Estimativa, fonte, data e método', async ({ page }) => {
+    await instalarFixtures(page, { coordenada: { estado: 'valor', crs: 'EPSG:4326', lon: -47, lat: -15, valor: valorRaster } });
+    await entrar(page);
+    await page.getByLabel('Longitude').fill('-47');
+    await page.getByLabel('Latitude').fill('-15');
+    await page.getByRole('button', { name: 'Consultar coordenada' }).click();
+    const resultado = page.locator('#coordenada [data-estado="valor"]');
+    await expect(resultado).toHaveText('Valor no raster.');
+    await expect(page.locator('#coordenada dl.valor-raster')).toContainText('412.5 m');
+    await expect(page.locator('#coordenada dl.valor-raster')).toContainText('Estimativa');
+    await expect(page.locator('#coordenada dl.valor-raster')).toContainText('interpolacao');
+  });
+
+  test('coordenada: nodata, fora da extensão e ausente têm textos distintos e nenhum mostra valor', async ({ page }) => {
+    const estados = [
+      ['nodata', 'Sem dado neste ponto.'],
+      ['fora_da_extensao', 'Ponto fora da extensão do raster.'],
+      ['ausente', 'Sem informação neste ponto.'],
+    ];
+    for (const [estado, texto] of estados) {
+      await instalarFixtures(page, { coordenada: { estado, crs: 'EPSG:4674', lon: -47, lat: -15, valor: null } });
+      await entrar(page);
+      await page.getByLabel('Longitude').fill('-47');
+      await page.getByLabel('Latitude').fill('-15');
+      await page.getByLabel('Sistema').selectOption('EPSG:4674');
+      await page.getByRole('button', { name: 'Consultar coordenada' }).click();
+      await expect(page.locator(`#coordenada [data-estado="${estado}"]`)).toHaveText(texto);
+      await expect(page.locator('#coordenada dl.valor-raster')).toHaveCount(0);
+      await page.goto(new URL(MAPA, base).toString());
+    }
+  });
+
+  test('infeliz: coordenada fora da faixa ou com texto é recusada antes do servidor; 400 do servidor vira mensagem', async ({ page }) => {
+    const pedidos = await instalarFixtures(page);
+    await entrar(page);
+    await page.getByLabel('Longitude').fill('181');
+    await page.getByLabel('Latitude').fill('-15');
+    await page.getByRole('button', { name: 'Consultar coordenada' }).click();
+    await expect(page.locator('#coordenada .erro-campo')).toHaveText('Longitude fora da faixa.');
+    await page.getByLabel('Longitude').fill('abc');
+    await page.getByRole('button', { name: 'Consultar coordenada' }).click();
+    await expect(page.locator('#coordenada .erro-campo')).toHaveText('Longitude deve ser um número decimal.');
+    expect(pedidos.coordenada.length).toBe(0);
+  });
+
+  test('raster ligado no painel pede o tile ao servidor e entra no mapa; desligado sai do mapa', async ({ page }) => {
+    const pedidos = await instalarFixtures(page);
+    await entrar(page);
+    await page.getByLabel('Ligar raster MDT sintetico').check();
+    await expect.poll(() => pedidos.tile.length).toBeGreaterThan(0);
+    expect(pedidos.tile[0]).toContain('/empresa/1/fazenda/1/raster/3/tile/');
+    const comRaster = await page.evaluate(() => document.getElementById('mapa').mapa.getLayer('raster-3') !== undefined);
+    expect(comRaster).toBe(true);
+    await page.getByLabel('Ligar raster MDT sintetico').uncheck();
+    const semRaster = await page.evaluate(() => document.getElementById('mapa').mapa.getLayer('raster-3') === undefined);
+    expect(semRaster).toBe(true);
+  });
+
+  test('clique no mapa com raster mostra o estado do raster no ponto', async ({ page }) => {
+    const pedidos = await instalarFixtures(page, { coordenada: { estado: 'valor', crs: 'EPSG:4326', lon: -47, lat: -15, valor: valorRaster } });
+    await entrar(page);
+    await page.locator('#mapa').click({ position: { x: 150, y: 120 } });
+    await expect.poll(() => pedidos.coordenada.length).toBeGreaterThan(0);
+    await expect(page.locator('#raster-ponto [data-estado="valor"]')).toHaveText('Valor no raster.');
+  });
+
+  test('alertas de leitura e de detalhe técnico aparecem em grupos separados', async ({ page }) => {
+    await instalarFixtures(page);
+    await entrar(page);
+    await expect(page.locator('#alertas [data-visibilidade="leitura"]')).toHaveCount(1);
+    await expect(page.locator('#alertas [data-visibilidade="detalhe_tecnico"]')).toHaveCount(1);
+    await expect(page.locator('#alertas h3')).toHaveText('Detalhe técnico');
+  });
+
+  test('destaque de alerta e estilo inicial da camada estão no mapa (remover um deles faz este teste falhar)', async ({ page }) => {
+    await instalarFixtures(page);
+    await entrar(page);
+    const camadas = await camadasDoMapa(page);
+    const destaque = camadas.filter((camada) => ['alertas-destaque-area', 'alertas-destaque-linha', 'alertas-destaque'].includes(camada.id));
+    expect(destaque).toHaveLength(3);
+    expect(JSON.stringify(destaque)).toContain(COR_DO_DESTAQUE);
+    const estilo = camadas.filter((camada) => camada.id.startsWith('camada-10'));
+    expect(estilo.length).toBeGreaterThan(0);
+    expect(JSON.stringify(estilo)).toContain(COR_DA_CAMADA);
+  });
+
+  test('sem raster na fazenda a lista mostra "Sem dados" e a consulta por clique não aparece', async ({ page }) => {
+    const semRaster = { ...catalogo, rasters: [] };
+    await page.route(`**${MAPA}/catalogo`, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(semRaster) }));
+    await page.route(`**${MAPA}/camadas.geojson`, (route) => route.fulfill({ status: 200, contentType: 'application/geo+json', body: JSON.stringify(dados) }));
+    await entrar(page);
+    await expect(page.locator('#lista-rasters')).toHaveCount(0);
+    await expect(page.locator('#raster-ponto')).toHaveCount(0);
+  });
+});

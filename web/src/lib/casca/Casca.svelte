@@ -1,0 +1,141 @@
+<script lang="ts">
+	import { onMount, type Snippet } from 'svelte';
+	import { buscarTokenCsrf, obterToken } from '../acesso/login';
+	import { sair, TEXTOS_SAIR } from '../acesso/sair';
+	import { buscarEscopo, filtrarEscopo, type EmpresaEscopo } from '../escopo/escopo';
+
+	// Casca de navegação das telas autenticadas (P3, P4 e P2). Os itens vêm do /escopo, já filtrados pelo servidor.
+	let { children }: { children: Snippet } = $props();
+
+	let empresas = $state<EmpresaEscopo[]>([]);
+	let carregando = $state(true);
+	let falha = $state('');
+	let busca = $state('');
+	let gavetaAberta = $state(false);
+	let saindo = $state(false);
+	let erroSair = $state('');
+
+	const visiveis = $derived(filtrarEscopo(empresas, busca));
+
+	onMount(() => {
+		void carregar();
+	});
+
+	async function carregar() {
+		carregando = true;
+		const resultado = await buscarEscopo();
+		carregando = false;
+		if (resultado.ok) {
+			empresas = resultado.empresas;
+			falha = '';
+		} else if (resultado.motivo === 'sessao') {
+			// Sessão vencida: volta ao login, com o mesmo aviso do servidor.
+			window.location.assign('/entrar?aviso=sessao_expirada');
+		} else {
+			falha = 'Não foi possível carregar as fazendas.';
+		}
+	}
+
+	async function sairDaConta() {
+		saindo = true;
+		erroSair = '';
+		const token = await obterToken(() => buscarTokenCsrf());
+		if (!token.ok) {
+			saindo = false;
+			erroSair = TEXTOS_SAIR.falha;
+			return;
+		}
+		const resultado = await sair(token.token);
+		saindo = false;
+		if (resultado.ok) {
+			window.location.assign('/entrar');
+		} else {
+			erroSair = resultado.mensagem;
+		}
+	}
+</script>
+
+<div class="casca">
+	<aside class="gaveta" data-aberta={gavetaAberta} aria-label="Navegação">
+		<button type="button" class="botao-gaveta" aria-expanded={gavetaAberta} aria-controls="gaveta-conteudo" onclick={() => (gavetaAberta = !gavetaAberta)}>
+			<span class="so-leitor">Menu</span>
+		</button>
+		<div id="gaveta-conteudo" class="gaveta-conteudo">
+			<label for="busca-escopo">Buscar fazenda</label>
+			<input id="busca-escopo" type="search" maxlength="100" autocomplete="off" bind:value={busca} />
+
+			{#if carregando}
+				<p role="status">Carregando fazendas.</p>
+			{:else if falha}
+				<p role="alert">{falha}</p>
+			{:else if visiveis.length === 0}
+				<p>Sem dados</p>
+			{:else}
+				{#each visiveis as empresa (empresa.id)}
+					<section>
+						<h2>{empresa.nome}</h2>
+						<ul>
+							{#each empresa.fazendas as fazenda (fazenda.id)}
+								<li><a href="/empresa/{empresa.id}/fazenda/{fazenda.id}">{fazenda.nome}</a></li>
+							{/each}
+						</ul>
+					</section>
+				{/each}
+			{/if}
+
+			<button type="button" class="sair" onclick={sairDaConta} disabled={saindo}>Sair</button>
+			{#if erroSair}
+				<p role="alert">{erroSair}</p>
+			{/if}
+		</div>
+	</aside>
+	<main class="conteudo">
+		{@render children()}
+	</main>
+</div>
+
+<style>
+	.casca {
+		display: grid;
+		grid-template-columns: minmax(12rem, 18rem) 1fr;
+		min-height: 100vh;
+	}
+	.gaveta {
+		padding: var(--espaco-3, 0.75rem);
+		border-right: 1px solid var(--cor-borda, #d0d7de);
+	}
+	.so-leitor {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
+	}
+	.botao-gaveta {
+		display: none;
+	}
+	/* Alvo de toque de 24 px (WCAG 2.2 AA, target-size, axe): sem isto o link da fazenda fica baixo demais. */
+	.gaveta-conteudo a {
+		display: inline-flex;
+		align-items: center;
+		min-height: 1.5rem;
+		min-width: 1.5rem;
+	}
+	.conteudo {
+		padding: var(--espaco-4, 1rem);
+	}
+	@media (max-width: 600px) {
+		.casca {
+			grid-template-columns: 1fr;
+		}
+		.gaveta {
+			border-right: 0;
+		}
+		.botao-gaveta {
+			display: inline-block;
+		}
+		.gaveta[data-aberta='false'] .gaveta-conteudo {
+			display: none;
+		}
+	}
+</style>

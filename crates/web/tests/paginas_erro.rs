@@ -1,0 +1,180 @@
+mod common;
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode, header},
+    response::Response,
+};
+use std::path::PathBuf;
+use tower::ServiceExt;
+
+// Build mínimo: só a casca do SvelteKit (spa.html com a meta CSP que o axum lê). Sem o arquivo, a casca não sai.
+const CASCA: &str = "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'\"><title>GeoPortal</title></head><body>CASCA-SPA</body></html>";
+
+fn build_com_casca(nome: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("phati-casca-{nome}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("spa.html"), CASCA).unwrap();
+    dir
+}
+
+async fn app_com_casca(pool: &sqlx::PgPool, dir: PathBuf) -> Router {
+    let segredo = common::banco_apoio::segredo(pool).await;
+    web::roteador_com_camadas(
+        pool.clone(),
+        common::chave_teste(),
+        "https://exemplo.test",
+        false,
+        segredo,
+        None,
+        Some(dir),
+    )
+}
+
+async fn requisitar(
+    app: &Router,
+    cookie: Option<&str>,
+    accept: Option<&str>,
+    uri: &str,
+) -> Response {
+    let mut pedido = Request::builder().method("GET").uri(uri);
+    if let Some(cookie) = cookie {
+        pedido = pedido.header(header::COOKIE, cookie);
+    }
+    if let Some(accept) = accept {
+        pedido = pedido.header(header::ACCEPT, accept);
+    }
+    app.clone()
+        .oneshot(pedido.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn status_e_corpo(resposta: Response) -> (StatusCode, Vec<u8>) {
+    let status = resposta.status();
+    let corpo = to_bytes(resposta.into_body(), 256 * 1024).await.unwrap();
+    (status, corpo.to_vec())
+}
+
+// Navegador recebe a casca com o status real (404), não o texto curto.
+#[tokio::test]
+async fn navegador_em_rota_inexistente_recebe_a_casca_com_404() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = app_com_casca(&pool, build_com_casca("inexistente")).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    let (status, corpo) = status_e_corpo(
+        requisitar(
+            &app,
+            Some(&cookie),
+            Some("text/html"),
+            "/rota-que-nao-existe",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(corpo, CASCA.as_bytes());
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Inexistente e fora do escopo: mesmo status e mesmo corpo, para não revelar que a fazenda existe.
+#[tokio::test]
+async fn inexistente_e_fora_do_escopo_saem_iguais_para_o_navegador() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = app_com_casca(&pool, build_com_casca("igualdade")).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    let (status_fora, corpo_fora) = status_e_corpo(
+        requisitar(
+            &app,
+            Some(&cookie),
+            Some("text/html"),
+            "/empresa/11/fazenda/22",
+        )
+        .await,
+    )
+    .await;
+    let (status_nao_existe, corpo_nao_existe) = status_e_corpo(
+        requisitar(
+            &app,
+            Some(&cookie),
+            Some("text/html"),
+            "/empresa/99/fazenda/99",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status_fora, StatusCode::NOT_FOUND);
+    assert_eq!(status_fora, status_nao_existe);
+    assert_eq!(corpo_fora, corpo_nao_existe);
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Pedido JSON mantém o corpo de antes (o texto curto), mesmo com o status de erro.
+#[tokio::test]
+async fn pedido_json_continua_com_o_corpo_de_antes() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = app_com_casca(&pool, build_com_casca("json")).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    let (status, corpo) = status_e_corpo(
+        requisitar(
+            &app,
+            Some(&cookie),
+            Some("application/json"),
+            "/empresa/11/fazenda/22",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(corpo, b"nao encontrado");
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Sem Accept (cliente que não é navegador) o corpo também fica como estava.
+#[tokio::test]
+async fn sem_accept_html_o_corpo_continua_o_texto_curto() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = app_com_casca(&pool, build_com_casca("sem-accept")).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    let (status, corpo) =
+        status_e_corpo(requisitar(&app, Some(&cookie), None, "/empresa/11/fazenda/22").await).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(corpo, b"nao encontrado");
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Id que não é inteiro (letra, sinal, espaço, decimal) não tem fazenda: o navegador recebe a casca com 404, igual ao inexistente.
+#[tokio::test]
+async fn id_nao_inteiro_recebe_a_casca_com_404() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = app_com_casca(&pool, build_com_casca("id-nao-inteiro")).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    for uri in [
+        "/empresa/abc/fazenda/22",
+        "/empresa/11/fazenda/-1",
+        "/empresa/11/fazenda/2.5",
+        "/empresa/11/fazenda/%20",
+    ] {
+        let (status, corpo) =
+            status_e_corpo(requisitar(&app, Some(&cookie), Some("text/html"), uri).await).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "status de {uri}");
+        assert_eq!(corpo, CASCA.as_bytes(), "casca de {uri}");
+    }
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

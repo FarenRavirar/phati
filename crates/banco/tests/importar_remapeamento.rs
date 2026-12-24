@@ -23,6 +23,14 @@ async fn id_destino_pessoa(destino: &PgPool, fonte_id: &str) -> i64 {
     id_destino(destino, "pessoa", fonte_id).await
 }
 
+async fn nivel_sub_area(destino: &PgPool, id: i64) -> i32 {
+    sqlx::query_scalar("SELECT nivel FROM app.sub_area WHERE id = $1")
+        .bind(id)
+        .fetch_one(destino)
+        .await
+        .unwrap()
+}
+
 async fn detalhe_da_acao(destino: &PgPool, acao: &str) -> Value {
     sqlx::query_scalar("SELECT detalhe FROM app.evento_auditoria WHERE acao = $1 ORDER BY id")
         .bind(acao)
@@ -304,6 +312,35 @@ async fn caminho_da_sub_area_usa_os_ids_do_destino() {
             .unwrap();
     assert_eq!(caminho_raiz, "/");
     assert_eq!(caminho_filho, format!("/{raiz}/"));
+    par.limpar().await;
+}
+
+#[tokio::test]
+async fn nivel_da_sub_area_vai_da_origem_ao_destino_em_raiz_e_filha() {
+    // O Django grava `sub_area.nivel` (raiz 1, filha 2); o importador copia o valor, não o recalcula. A filha tem de sair
+    // com nível 2 e com o pai do destino, não com o padrão 1 do esquema.
+    let par = common::par_importacao("nivel_sub_area").await;
+    importar(
+        &par.origem,
+        &par.destino,
+        &par.chave_origem(),
+        &common::chave_teste(),
+        &common::segredo_teste(),
+    )
+    .await
+    .expect("importação com sub-áreas de níveis 1 e 2");
+    let raiz = id_destino(&par.destino, "sub_area", "101").await;
+    let filho = id_destino(&par.destino, "sub_area", "102").await;
+    assert_eq!(
+        nivel_sub_area(&par.destino, raiz).await,
+        1,
+        "raiz tem de sair com nível 1"
+    );
+    assert_eq!(
+        nivel_sub_area(&par.destino, filho).await,
+        2,
+        "filha tem de sair com nível 2, como na origem"
+    );
     par.limpar().await;
 }
 

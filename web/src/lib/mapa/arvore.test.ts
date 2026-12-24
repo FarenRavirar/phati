@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest';
+import { alternarAberto, contarSubareas, lerArvore } from './arvore';
+
+const no = (id: number, nivel: number, filhos: unknown[] = [], nome = `Área ${id}`) => ({ id, nome, nivel, filhos });
+
+describe('lerArvore (R5, P5)', () => {
+	it('caminho feliz: lê a árvore com filhos aninhados na ordem recebida', () => {
+		const arvore = lerArvore({ fazenda_id: 20, niveis_maximos: 3, arvore: [no(1, 1, [no(2, 2, [no(3, 3)])])] });
+		expect(arvore).toEqual([{ id: 1, nome: 'Área 1', nivel: 1, filhos: [{ id: 2, nome: 'Área 2', nivel: 2, filhos: [{ id: 3, nome: 'Área 3', nivel: 3, filhos: [] }] }] }]);
+	});
+
+	it('sem sub-áreas devolve lista vazia, não erro', () => {
+		expect(lerArvore({ arvore: [] })).toEqual([]);
+	});
+
+	it('forma errada lança erro (caminho infeliz)', () => {
+		expect(() => lerArvore(null)).toThrow('árvore fora da forma');
+		expect(() => lerArvore({})).toThrow('árvore fora da forma');
+		expect(() => lerArvore({ arvore: [{ id: 'x', nome: 'A', nivel: 1, filhos: [] }] })).toThrow('sub-área fora da forma');
+		expect(() => lerArvore({ arvore: [{ id: 1, nome: 'A', nivel: 4, filhos: [] }] })).toThrow('sub-área fora da forma');
+		expect(() => lerArvore({ arvore: [{ id: 1, nome: 'A', nivel: 1.5, filhos: [] }] })).toThrow('sub-área fora da forma');
+		expect(() => lerArvore({ arvore: [{ id: 1, nome: 'A', nivel: 1 }] })).toThrow('sub-área fora da forma');
+	});
+
+	it('texto hostil fica como texto puro, sem interpretação', () => {
+		const [raiz] = lerArvore({ arvore: [no(1, 1, [], '<script>alert(1)</script>')] });
+		expect(raiz.nome).toBe('<script>alert(1)</script>');
+	});
+});
+
+describe('contarSubareas e alternarAberto', () => {
+	it('conta todos os níveis', () => {
+		expect(contarSubareas(lerArvore({ arvore: [no(1, 1, [no(2, 2), no(3, 2)]), no(4, 1)] }))).toBe(4);
+		expect(contarSubareas([])).toBe(0);
+	});
+
+	it('alterna sem mutar o conjunto anterior', () => {
+		const inicial = new Set<number>();
+		const aberto = alternarAberto(inicial, 7);
+		expect([...aberto]).toEqual([7]);
+		expect(inicial.size).toBe(0);
+		expect([...alternarAberto(aberto, 7)]).toEqual([]);
+	});
+});

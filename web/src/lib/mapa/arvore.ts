@@ -1,0 +1,44 @@
+// Árvore de sub-áreas da fazenda (R5, P5; telas.md "Aba Divisão"). O servidor já filtra por pode()/RLS e limita a 3 níveis;
+// aqui só se confere a forma recebida, sem regra de acesso no cliente.
+
+export type NoArvore = { id: number; nome: string; nivel: number; filhos: NoArvore[] };
+
+const NIVEL_MAXIMO = 3;
+
+function objeto(valor: unknown): valor is Record<string, unknown> {
+	return typeof valor === 'object' && valor !== null && !Array.isArray(valor);
+}
+
+function lerNo(valor: unknown): NoArvore {
+	if (
+		!objeto(valor) ||
+		typeof valor.id !== 'number' ||
+		typeof valor.nome !== 'string' ||
+		typeof valor.nivel !== 'number' ||
+		!Number.isInteger(valor.nivel) ||
+		valor.nivel < 1 ||
+		valor.nivel > NIVEL_MAXIMO ||
+		!Array.isArray(valor.filhos)
+	) {
+		throw new Error('sub-área fora da forma');
+	}
+	return { id: valor.id, nome: valor.nome, nivel: valor.nivel, filhos: valor.filhos.map(lerNo) };
+}
+
+// Lê a resposta de /arvore. Forma errada lança erro: a página mostra o estado de erro, sem desenhar nada.
+export function lerArvore(valor: unknown): NoArvore[] {
+	if (!objeto(valor) || !Array.isArray(valor.arvore)) throw new Error('árvore fora da forma');
+	return valor.arvore.map(lerNo);
+}
+
+export function contarSubareas(nos: NoArvore[]): number {
+	return nos.reduce((total, no) => total + 1 + contarSubareas(no.filhos), 0);
+}
+
+// Devolve um conjunto novo: o estado da página troca de referência e o Svelte percebe a mudança.
+export function alternarAberto(abertos: ReadonlySet<number>, id: number): Set<number> {
+	const proximo = new Set(abertos);
+	if (proximo.has(id)) proximo.delete(id);
+	else proximo.add(id);
+	return proximo;
+}

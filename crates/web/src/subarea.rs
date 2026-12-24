@@ -1,0 +1,139 @@
+//! Página da sub-área (Django `sub_area`, telas.md "Sub-área"). Só consulta: a fazenda passa por `fazenda_tem_acesso` e
+//! a sub-área pela RLS `sub_area_escopo` (`app.autorizado(..., 'ver')`). Fora disso, 404 igual ao inexistente (D063).
+//! Edição, "Mais ações" e "Cadastrar dentro" ficam nas specs 021 e 022.
+
+use axum::{
+    Json,
+    extract::{OriginalUri, Path, State},
+    http::Uri,
+    response::{IntoResponse, Response},
+};
+use serde_json::{Value, json};
+use sqlx::{Postgres, Transaction};
+use tower_sessions::Session;
+
+use crate::{
+    EstadoWeb,
+    catalogo::{
+        Falha, LinhaArvore, abrir_transacao, fazenda_tem_acesso, ids_validos, montar_arvore,
+        nao_encontrado, resposta_falha, sessao_pessoa,
+    },
+    fazenda::casca_do_mapa,
+};
+
+/// `Ok(None)` quando a fazenda, a sub-área ou o acesso não existem para a pessoa (a resposta é a mesma: 404).
+async fn carregar(
+    estado: &EstadoWeb,
+    pessoa: i64,
+    empresa: &str,
+    fazenda: &str,
+    sub_area: &str,
+) -> Result<Option<Value>, Falha> {
+    let (Some((empresa_id, fazenda_id)), Some(sub_area_id)) = (
+        ids_validos(empresa, fazenda),
+        crate::id_url_valido(sub_area),
+    ) else {
+        return Ok(None);
+    };
+    let mut tx = abrir_transacao(estado, pessoa).await?;
+    if !fazenda_tem_acesso(&mut tx, pessoa, empresa_id, fazenda_id).await? {
+        return Ok(None);
+    }
+    let linha: Option<(i64, String, Option<i64>, i32, bool)> = sqlx::query_as(
+        "SELECT id, nome, pai_id, nivel, arquivada_em IS NOT NULL FROM app.sub_area
+         WHERE id = $1 AND empresa_id = $2 AND fazenda_id = $3",
+    )
+    .bind(sub_area_id)
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    // Nível gravado (`sub_area.nivel`, como o Django): não depende do que a pessoa vê de ancestrais.
+    let Some((id, nome, pai_id, nivel, arquivada)) = linha else {
+        return Ok(None);
+    };
+    // Nome configurado do nível (app.nivel_divisao); sem nome cadastrado, a tela mostra "Sem informação".
+    let nome_nivel: Option<String> = sqlx::query_scalar(
+        "SELECT nome FROM app.nivel_divisao WHERE empresa_id = $1 AND nivel = $2",
+    )
+    .bind(empresa_id)
+    .bind(nivel)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let linhas = dentro_da_subarea(&mut tx, empresa_id, fazenda_id, id).await?;
+    tx.commit().await?;
+    Ok(Some(json!({
+        "id": id,
+        "nome": nome,
+        "nivel": nivel,
+        "nome_nivel": nome_nivel,
+        "pai_id": pai_id,
+        "arquivada": arquivada,
+        "fazenda_id": fazenda_id,
+        "arvore": montar_arvore(&linhas),
+    })))
+}
+
+/// Tudo que está dentro desta sub-área, inclusive arquivado (Django `sub_areas_da_fazenda(arquivadas=None)`), em linhas
+/// de árvore com o nível gravado de cada sub-área (`sub_area.nivel`, absoluto da fazenda).
+async fn dentro_da_subarea(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i64,
+    fazenda_id: i64,
+    sub_area_id: i64,
+) -> Result<Vec<LinhaArvore>, Falha> {
+    let linhas: Vec<LinhaArvore> = sqlx::query_as(
+        "WITH RECURSIVE dentro AS (
+             SELECT id, pai_id, nome, nivel FROM app.sub_area
+             WHERE empresa_id = $1 AND fazenda_id = $2 AND pai_id = $3
+             UNION ALL
+             SELECT s.id, s.pai_id, s.nome, s.nivel FROM app.sub_area s
+             JOIN dentro d ON s.pai_id = d.id
+             WHERE s.empresa_id = $1 AND s.fazenda_id = $2
+         )
+         SELECT id, CASE WHEN pai_id = $3 THEN NULL ELSE pai_id END, nome, nivel FROM dentro
+         ORDER BY nivel, app.normalizar_texto(nome), id",
+    )
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .bind(sub_area_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(linhas)
+}
+
+/// Casca do mapa para `/empresa/…/fazenda/…/sub-area/…`; o SvelteKit lê os ids da URL e chama `dados`.
+pub async fn pagina(
+    State(estado): State<EstadoWeb>,
+    session: Session,
+    OriginalUri(uri): OriginalUri,
+    Path((empresa, fazenda, sub_area)): Path<(String, String, String)>,
+) -> Response {
+    let pessoa = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match carregar(&estado, pessoa, &empresa, &fazenda, &sub_area).await {
+        Ok(Some(_)) => casca_do_mapa(&estado).await,
+        Ok(None) => nao_encontrado(),
+        Err(falha) => resposta_falha(falha),
+    }
+}
+
+/// JSON da sub-área e da árvore dentro dela (`/…/sub-area/{id}/dados`). Mesmo 404 da casca para quem não alcança.
+pub async fn dados(
+    State(estado): State<EstadoWeb>,
+    session: Session,
+    uri: Uri,
+    Path((empresa, fazenda, sub_area)): Path<(String, String, String)>,
+) -> Response {
+    let pessoa = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match carregar(&estado, pessoa, &empresa, &fazenda, &sub_area).await {
+        Ok(Some(corpo)) => crate::marcar_resposta_privada(Json(corpo).into_response()),
+        Ok(None) => nao_encontrado(),
+        Err(falha) => resposta_falha(falha),
+    }
+}

@@ -527,6 +527,29 @@ pub async fn pode_na_transacao(
     .await
 }
 
+// Fazenda visível para a leitura: a fazenda inteira ou alguma sub-área dela concedida (Django `fazendas_das_sub_areas`,
+// `servidor/territorio/listagem.py`). Usa só `app.autorizado` (a regra única), sem predicado paralelo. Não serve para
+// dado da fazenda inteira (raster, camada sem feição no alcance): quem precisa da fazenda inteira usa `pode_na_transacao`.
+pub async fn pode_ver_fazenda_na_transacao(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa: i64,
+    empresa: i64,
+    fazenda: i64,
+) -> Result<bool, ErroBanco> {
+    let (permitido,): (bool,) = sqlx::query_as(
+        "SELECT (app.autorizado($1, $2, NULL, 'ver') OR EXISTS (
+             SELECT 1 FROM app.sub_area s
+             WHERE s.empresa_id = $1 AND s.fazenda_id = $2 AND app.autorizado($1, $2, s.id, 'ver')
+         )) AND COALESCE((SELECT c.pessoa_id = $3 FROM app.contexto() c), false)",
+    )
+    .bind(empresa)
+    .bind(fazenda)
+    .bind(pessoa)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(permitido)
+}
+
 // Decide pela função SECURITY DEFINER app.autorizado (única regra de acesso do banco), sem
 // SELECT direto em tabela de permissão. O último termo exige que a pessoa pedida seja a do contexto.
 pub async fn pode_na_transacao_com_regra(

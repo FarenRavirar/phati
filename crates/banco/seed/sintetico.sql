@@ -1,8 +1,8 @@
 INSERT INTO app.rls_segredo (segredo) VALUES (gen_random_bytes(32)) ON CONFLICT DO NOTHING;
 INSERT INTO app.empresa (id,nome) VALUES (1, 'Empresa Sintetica') ON CONFLICT DO NOTHING;
 INSERT INTO app.empresa (id,nome) VALUES (2, 'Empresa Sintetica Dois') ON CONFLICT DO NOTHING;
-INSERT INTO app.fazenda (id,empresa_id,nome,area_ha,municipio) VALUES (1,1,'Fazenda Sintetica Um',0,'Municipio Sintetico'),(2,1,'Fazenda Sintetica Dois',NULL,'Outro Municipio Sintetico'),(3,2,'Fazenda Sintetica Um',NULL,'Municipio Sintetico') ON CONFLICT (id) DO UPDATE SET area_ha = EXCLUDED.area_ha, municipio = EXCLUDED.municipio;
-INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome) VALUES (1,1,1,NULL,'Subarea Sintetica Raiz'),(2,1,1,1,'Subarea Sintetica Filha'),(3,1,2,NULL,'Subarea Sintetica Dois'),(4,1,1,2,'Subarea Sintetica Neta') ON CONFLICT DO NOTHING;
+INSERT INTO app.fazenda (id,empresa_id,nome,area_ha,municipio,area_fonte,area_data) VALUES (1,1,'Fazenda Sintetica Um',0,'Municipio Sintetico','Fonte sintetica',DATE '2026-01-15'),(2,1,'Fazenda Sintetica Dois',NULL,'Outro Municipio Sintetico',NULL,NULL),(3,2,'Fazenda Sintetica Um',NULL,'Municipio Sintetico',NULL,NULL) ON CONFLICT (id) DO UPDATE SET area_ha = EXCLUDED.area_ha, municipio = EXCLUDED.municipio, area_fonte = EXCLUDED.area_fonte, area_data = EXCLUDED.area_data;
+INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome,nivel) VALUES (1,1,1,NULL,'Subarea Sintetica Raiz',1),(2,1,1,1,'Subarea Sintetica Filha',2),(3,1,2,NULL,'Subarea Sintetica Dois',1),(4,1,1,2,'Subarea Sintetica Neta',3) ON CONFLICT DO NOTHING;
 INSERT INTO app.cargo (id,empresa_id,nome,nivel,base) VALUES (1,1,'Leitura',0,'usuario') ON CONFLICT DO NOTHING;
 INSERT INTO app.permissao (id,chave) VALUES (1,'ver') ON CONFLICT DO NOTHING;
 INSERT INTO app.cargo_permissao (cargo_id,permissao_id) SELECT 1,id FROM app.permissao WHERE chave='ver' ON CONFLICT DO NOTHING;

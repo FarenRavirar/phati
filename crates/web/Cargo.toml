@@ -8,11 +8,13 @@ publish = false
 [dependencies]
 axum = "0.8"
 axum-tower-sessions-csrf = "0.1.4"
+lettre = { version = "=0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 argon2 = "0.6.0"
 async-trait = "0.1"
 banco = { path = "../banco", version = "0.0.0" }
 dominio = { path = "../dominio", version = "0.0.0" }
 rmp-serde = "1"
+rand = "0.9"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 serde_urlencoded = "0.7"

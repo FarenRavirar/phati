@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	alertasNoMapa,
+	alertasPorVisibilidade,
 	camadasDeConsulta,
 	camadasOrdenadas,
 	CAMPOS_FICHA,
@@ -10,6 +11,8 @@ import {
 	envelope,
 	feicoesDoClique,
 	fichaDasFeicoes,
+	fracaoDeOpacidade,
+	percentualDeOpacidade,
 	filtroGeometria,
 	lerCatalogo,
 	lerDados,
@@ -17,6 +20,7 @@ import {
 	paresDeCoordenadas,
 	renumerar,
 	semInformacao,
+	dataDaAreaBr,
 	type CamadaCatalogo,
 	type Feicao
 } from './modelo';
@@ -53,7 +57,18 @@ function feicao(camadaId: number, feicaoId: number, atributo = 'nota', coordenad
 }
 
 describe('lerCatalogo e lerDados (dado externo passa por validação)', () => {
-	const catalogoValido = { fazenda: { id: 1, empresa_id: 1, nome: 'Fazenda' }, camadas: [{ id: 10, nome: 'P', ordem: 1, tipo: 'poligono', estilo }] };
+	const catalogoValido = { fazenda: { id: 1, empresa_id: 1, nome: 'Fazenda', arquivada: false }, camadas: [{ id: 10, nome: 'P', ordem: 1, tipo: 'poligono', estilo }] };
+
+	it('fonte e data da área: presentes passam; ausentes e vazios viram null (Sem informação na tela)', () => {
+		const com = lerCatalogo({ ...catalogoValido, fazenda: { ...catalogoValido.fazenda, area_fonte: 'Levantamento', area_data: '2026-01-15' } });
+		expect(com.fazenda.area_fonte).toBe('Levantamento');
+		expect(com.fazenda.area_data).toBe('2026-01-15');
+		const sem = lerCatalogo({ ...catalogoValido, fazenda: { ...catalogoValido.fazenda, area_fonte: null, area_data: '' } });
+		expect(sem.fazenda.area_fonte).toBeNull();
+		expect(sem.fazenda.area_data).toBeNull();
+		const omitido = lerCatalogo(catalogoValido);
+		expect(omitido.fazenda.area_fonte).toBeNull();
+	});
 
 	it('caso feliz: catálogo com camada e fundo ausente vira catálogo sem fundo', () => {
 		const lido = lerCatalogo(catalogoValido);
@@ -84,7 +99,7 @@ describe('lerCatalogo e lerDados (dado externo passa por validação)', () => {
 		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { empresa_id: 1, nome: 'F' } })).toThrow('catálogo fora da forma');
 		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { id: 1, nome: 'F' } })).toThrow('catálogo fora da forma');
 		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { id: 1, empresa_id: 1, nome: 7 } })).toThrow('catálogo fora da forma');
-		expect(lerCatalogo(catalogoValido).fazenda).toEqual({ id: 1, empresa_id: 1, nome: 'Fazenda', area: null, municipio: null });
+		expect(lerCatalogo(catalogoValido).fazenda).toEqual({ id: 1, empresa_id: 1, nome: 'Fazenda', area: null, area_fonte: null, area_data: null, municipio: null, arquivada: false });
 	});
 
 	it('caso feliz e infeliz de camadas: FeatureCollection aceita e alertas ausentes viram lista vazia', () => {
@@ -259,5 +274,84 @@ describe('alertas no mapa', () => {
 		const alerta = { id: 7, tipo: 'lacuna', estado: 'aberto', motivo: 'x', visibilidade: 'leitura', geometria: { type: 'Point', coordinates: [-48, -15] } };
 		expect(alertasNoMapa([alerta])).toEqual([{ type: 'Feature', geometry: alerta.geometria, properties: { id: 7, tipo: 'lacuna' } }]);
 		expect(alertasNoMapa([])).toEqual([]);
+	});
+});
+
+describe('opacidade, área, arquivada e transparência (E1)', () => {
+	const base = { fazenda: { id: 1, empresa_id: 1, nome: 'Fazenda', arquivada: false }, camadas: [{ id: 10, nome: 'P', ordem: 1, tipo: 'poligono', estilo }] };
+
+	it('caso feliz: transparência inicial 40 vira opacidade 60; extremos 0 e 1 viram 100 e 0', () => {
+		expect(percentualDeOpacidade(0.4)).toBe(60);
+		expect(percentualDeOpacidade(0)).toBe(100);
+		expect(percentualDeOpacidade(1)).toBe(0);
+		expect(fracaoDeOpacidade(0.4)).toBeCloseTo(0.6);
+	});
+
+	it('caso feliz: o desenho do MapLibre recebe a opacidade (100 − transparência), não a transparência', () => {
+		const [definicao] = definicoesDeCamada({ ...camada(10, 1), estilo: { ...estilo, transparencia: 0.4 } });
+		expect(definicao.paint['fill-opacity']).toBeCloseTo(0.6);
+	});
+
+	it('caso infeliz: transparência total deixa a camada invisível (opacidade 0), sem percentual negativo', () => {
+		const [definicao] = definicoesDeCamada({ ...camada(10, 1), estilo: { ...estilo, transparencia: 1 } });
+		expect(definicao.paint['fill-opacity']).toBe(0);
+		expect(percentualDeOpacidade(1)).toBe(0);
+	});
+
+	it('caso infeliz: transparência fora de 0 a 1 é recusada, e 0 é aceita', () => {
+		const com = (transparencia: number) => ({ ...base, camadas: [{ ...base.camadas[0], estilo: { ...estilo, transparencia } }] });
+		expect(() => lerCatalogo(com(1.5))).toThrow('estilo da camada fora da forma');
+		expect(() => lerCatalogo(com(-0.1))).toThrow('estilo da camada fora da forma');
+		expect(() => lerCatalogo(com(NaN))).toThrow('estilo da camada fora da forma');
+		expect(lerCatalogo(com(0)).camadas[0].estilo.transparencia).toBe(0);
+	});
+
+	it('caso feliz: área do servidor é texto e "Sem dados" vira null (ausente, não zero)', () => {
+		const com = lerCatalogo({ ...base, fazenda: { ...base.fazenda, area: '0 ha', municipio: 'Cidade' } });
+		expect(com.fazenda.area).toBe('0 ha');
+		expect(com.fazenda.municipio).toBe('Cidade');
+		expect(lerCatalogo({ ...base, fazenda: { ...base.fazenda, area: 'Sem dados' } }).fazenda.area).toBeNull();
+	});
+
+	it('caso feliz e infeliz: arquivada vem como true; ausente ou não booleano é recusado', () => {
+		expect(lerCatalogo({ ...base, fazenda: { ...base.fazenda, arquivada: true } }).fazenda.arquivada).toBe(true);
+		expect(() => lerCatalogo({ ...base, fazenda: { id: 1, empresa_id: 1, nome: 'F' } })).toThrow('catálogo fora da forma');
+		expect(() => lerCatalogo({ ...base, fazenda: { ...base.fazenda, arquivada: 'sim' } })).toThrow('catálogo fora da forma');
+	});
+});
+
+describe('alertasPorVisibilidade (leitura × detalhe técnico)', () => {
+	const base = { tipo: 'sobreposicao', estado: 'aberto', motivo: 'm', geometria: { type: 'Point', coordinates: [0, 0] } };
+
+	it('caso feliz: separa leitura e detalhe; visibilidade desconhecida não aparece em nenhum grupo', () => {
+		const grupos = alertasPorVisibilidade([
+			{ ...base, id: 1, visibilidade: 'leitura' },
+			{ ...base, id: 2, visibilidade: 'detalhe_tecnico' },
+			{ ...base, id: 3, visibilidade: 'outra' }
+		]);
+		expect(grupos.leitura.map((a) => a.id)).toEqual([1]);
+		expect(grupos.detalhe.map((a) => a.id)).toEqual([2]);
+	});
+
+	it('infeliz: lista vazia gera dois grupos vazios', () => {
+		expect(alertasPorVisibilidade([])).toEqual({ leitura: [], detalhe: [] });
+	});
+});
+
+describe('dataDaAreaBr (data da área em dd/mm/aaaa, decisão do mantenedor, 2026-12-23)', () => {
+	it('caso feliz: AAAA-MM-DD vira dd/mm/aaaa', () => {
+		expect(dataDaAreaBr('2026-01-15')).toBe('15/01/2026');
+	});
+
+	it('ausente, vazio e forma diferente viram null (nunca a data crua)', () => {
+		for (const bruto of [null, undefined, '', '15/01/2026', '2026-1-5', '2026-01-15T00:00:00', '<b>2026-01-15</b>']) {
+			expect(dataDaAreaBr(bruto), String(bruto)).toBeNull();
+		}
+	});
+
+	it('data que não existe no calendário vira null (30/02 e 29/02 de ano comum)', () => {
+		expect(dataDaAreaBr('2026-02-30')).toBeNull();
+		expect(dataDaAreaBr('2026-02-29')).toBeNull();
+		expect(dataDaAreaBr('2028-02-29')).toBe('29/02/2028');
 	});
 });

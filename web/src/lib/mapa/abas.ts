@@ -1,0 +1,27 @@
+// Abas da fazenda (spec 012 R21; Django `servidor/projeto/fazenda.py:102,195-230`): Mapa, Divisão e Camadas, como links
+// `?aba=`. Aba desconhecida ou ausente cai na primeira (Mapa), como o Django. A aba Estudos fica na spec 024.
+
+export const ABAS_DA_FAZENDA = ['mapa', 'divisao', 'camadas'] as const;
+export type AbaDaFazenda = (typeof ABAS_DA_FAZENDA)[number];
+
+const ROTULOS: Record<AbaDaFazenda, string> = { mapa: 'Mapa', divisao: 'Divisão', camadas: 'Camadas' };
+
+export function lerAba(valor: string | null | undefined): AbaDaFazenda {
+	return ABAS_DA_FAZENDA.find((aba) => aba === valor) ?? ABAS_DA_FAZENDA[0];
+}
+
+export type AbaNaBarra = { valor: AbaDaFazenda; rotulo: string; href: string; atual: boolean; contador: number | null };
+
+// Contador só aparece quando o número é conhecido (ausente não vira zero): a Divisão conta sub-áreas, a Camadas conta camadas.
+export function abasDaFazenda(
+	atual: AbaDaFazenda,
+	contadores: { divisao: number | null; camadas: number | null }
+): AbaNaBarra[] {
+	return ABAS_DA_FAZENDA.map((valor) => ({
+		valor,
+		rotulo: ROTULOS[valor],
+		href: `?aba=${valor}`,
+		atual: valor === atual,
+		contador: valor === 'divisao' ? contadores.divisao : valor === 'camadas' ? contadores.camadas : null
+	}));
+}

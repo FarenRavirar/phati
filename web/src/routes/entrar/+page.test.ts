@@ -10,7 +10,7 @@ describe('tela de entrar do SvelteKit (T5.9.6, paridade P1)', () => {
 		expect(body).toContain('<h1>Entrar</h1>');
 		expect(body).toContain('Use seu CPF e a senha da sua conta AgriOn.');
 		expect(body).toContain('href="/esqueci-senha"');
-		expect(body).toContain('rel="external"');
+		expect(body).not.toContain('rel="external"');
 		expect(body).toContain('Esqueci a senha');
 	});
 
