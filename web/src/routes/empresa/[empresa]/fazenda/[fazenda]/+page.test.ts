@@ -213,4 +213,40 @@ describe('abas da fazenda (R21, T6.1)', () => {
 		expect(posLogin).toBeGreaterThan(-1);
 		expect(posLogin).toBeLessThan(trecho.indexOf('resposta.status === 404'));
 	});
+
+	// Se só o GeoJSON falha, `ids` nunca é preenchido: a ficha da área tem de sair dos ids da rota (mutação: voltar a `ids` falha aqui).
+	it('o efeito da ficha lê os ids da rota (idsDaFazenda), não ids, que só chega com o catálogo e as camadas', () => {
+		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+		const inicio = fonte.indexOf('$effect(() => {', fonte.indexOf('async function carregarFichaDaArea'));
+		const efeito = fonte.slice(inicio, fonte.indexOf('});', inicio));
+		expect(efeito).toContain('const alvo = idsDaFazenda;');
+		expect(efeito).not.toContain('const alvo = ids;');
+	});
+});
+
+// Achados da PR 211 (rodada 3): corrida da ficha da área, ficha da feição fora do mapa e falha da aba Camadas.
+describe('rodada 3 da PR 211 (corrida da ficha, ficha fora do mapa, falha da aba Camadas)', () => {
+	const fonteDaPagina = () => readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+
+	it('a ficha da área confere a geração depois do json: a resposta de uma área antiga não sobrescreve a nova', () => {
+		const fonte = fonteDaPagina();
+		const inicio = fonte.indexOf('async function carregarFichaDaArea');
+		const trecho = fonte.slice(inicio, fonte.indexOf('$effect(() => {', inicio));
+		const posJson = trecho.indexOf('await resposta.json()');
+		const posGeracao = trecho.indexOf('if (versao !== versaoFicha) return;', posJson);
+		expect(posJson).toBeGreaterThan(-1);
+		expect(posGeracao).toBeGreaterThan(posJson);
+		expect(posGeracao).toBeLessThan(trecho.indexOf('fichaArea = lerFichaDaArea(corpo);'));
+	});
+
+	it('a ficha da feição sai de cena quando a aba não é o Mapa (mutação: tirar "aba !== mapa" falha aqui)', () => {
+		expect(fonteDaPagina()).toContain(`hidden={ficha.length === 0 || aba !== 'mapa'}`);
+	});
+
+	it('falha no carregamento mostra erro na aba Camadas, não "Carregando camadas…" (mutação: sem falhaCarga falha aqui)', () => {
+		const fonte = fonteDaPagina();
+		expect(fonte).toContain('falhaCarga = true;');
+		expect(fonte).toContain('{#if catalogo === null && falhaCarga}');
+		expect(fonte).toContain('Não foi possível carregar as camadas da fazenda.');
+	});
 });

@@ -60,6 +60,39 @@ describe('criarLigacaoDoSatelite (satélite)', () => {
 		expect(chamadas).toBe(2);
 	});
 
+	it('satélite, neutro e satélite de novo com a criação em curso: a última escolha (satélite) liga ao fim', async () => {
+		const espera = adiada<boolean>();
+		const validos: (() => boolean)[] = [];
+		const satelite = criarLigacaoDoSatelite((valido) => {
+			validos.push(valido);
+			return validos.length === 1 ? espera.promessa : Promise.resolve(true);
+		});
+		const primeiro = satelite.clicar();
+		satelite.cancelar();
+		const segundo = satelite.clicar();
+		espera.resolver(false);
+		await Promise.all([primeiro, segundo]);
+		expect(validos).toHaveLength(2);
+		expect(validos[0]()).toBe(false);
+		expect(validos[1]()).toBe(true);
+	});
+
+	it('neutro pedido durante a ligação descarta o clique pendente anterior (não liga o satélite)', async () => {
+		const espera = adiada<boolean>();
+		const validos: (() => boolean)[] = [];
+		const satelite = criarLigacaoDoSatelite((valido) => {
+			validos.push(valido);
+			return espera.promessa;
+		});
+		const primeiro = satelite.clicar();
+		void satelite.clicar();
+		satelite.cancelar();
+		espera.resolver(true);
+		await Promise.all([primeiro]);
+		expect(validos).toHaveLength(1);
+		expect(validos[0]()).toBe(false);
+	});
+
 	it('fundo neutro pedido durante a ligação faz aindaValido virar falso (a ligação não liga o satélite)', async () => {
 		const espera = adiada<boolean>();
 		let aindaValido: (() => boolean) | undefined;

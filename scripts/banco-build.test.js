@@ -9,9 +9,10 @@ const path = require('node:path');
 const BUILD = path.join(__dirname, '..', 'crates', 'banco', 'build.rs');
 const AVISO = 'cargo:rerun-if-changed=migrations';
 
-// Verdadeiro só se o build script emite o aviso de recompilação (linha de código, não comentário).
+// Verdadeiro só se o build script emite o aviso de recompilação (fora de comentário de linha `//` e de bloco `/* */`).
 function emiteAvisoDeMigracoes(fonte) {
-  return fonte.split('\n').some((linha) => !linha.trim().startsWith('//') && linha.includes(AVISO));
+  const semComentarios = fonte.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  return semComentarios.includes(AVISO);
 }
 
 test('build.rs de banco emite rerun-if-changed=migrations', () => {
@@ -25,4 +26,13 @@ test('sem a linha do aviso, a checagem reprova (mutação: a barreira pega o err
 
 test('aviso só em comentário não conta', () => {
   assert.equal(emiteAvisoDeMigracoes(`// ${AVISO}\nfn main() {}\n`), false);
+});
+
+test('aviso dentro de comentário de bloco /* */ não conta (achado do CodeRabbit)', () => {
+  assert.equal(emiteAvisoDeMigracoes(`/* ${AVISO} */\nfn main() {}\n`), false);
+  assert.equal(emiteAvisoDeMigracoes(`/*\n  ${AVISO}\n*/\nfn main() {}\n`), false);
+});
+
+test('aviso de verdade depois de um comentário de bloco fechado conta', () => {
+  assert.equal(emiteAvisoDeMigracoes(`/* nota */ println!("${AVISO}");`), true);
 });

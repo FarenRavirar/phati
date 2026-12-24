@@ -66,7 +66,9 @@ export function validarTextoBusca(texto: string): string | null {
 }
 
 export function rotuloDoAlvo(alvo: AlvoBusca): string {
-	return alvo === 'feicao' ? 'Feição' : alvo === 'atributo' ? 'Atributo' : 'Imóvel';
+	if (alvo === 'feicao') return 'Feição';
+	if (alvo === 'atributo') return 'Atributo';
+	return 'Imóvel';
 }
 
 // Imóvel busca na empresa; feição e atributo, dentro da fazenda. Parâmetros codificados, nunca concatenados cruos.

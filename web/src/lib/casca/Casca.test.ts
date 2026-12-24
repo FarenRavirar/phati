@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createRawSnippet } from 'svelte';
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
@@ -27,6 +28,19 @@ describe('casca das telas autenticadas (P2, P3 e P4)', () => {
 		expect(body).toContain('aria-expanded="false"');
 		expect(body).toMatch(/<button[^>]*class="botao-gaveta[^"]*"[^>]*>\s*Menu\s*<\/button>/);
 		expect(body).not.toContain('so-leitor');
+	});
+
+	// Sessão vencida leva ao login com o caminho atual (proximo); o load só roda no navegador, então confere-se a fonte.
+	it('sessão vencida manda ao login com proximo (mutação: voltar ao /entrar sem proximo falha aqui)', () => {
+		const fonte = readFileSync(new URL('./Casca.svelte', import.meta.url), 'utf8');
+		expect(fonte).toContain('urlDeLoginPorSessao(`${page.url.pathname}${page.url.search}`)');
+		expect(fonte).not.toContain("'/entrar?aviso=sessao_expirada'");
+	});
+
+	// Link da fazenda com recarga: a CSP do satélite vem do documento, então a troca de tela não pode ser client-side.
+	it('o link da fazenda força recarga completa (data-sveltekit-reload), para a CSP do satélite valer', () => {
+		const fonte = readFileSync(new URL('./Casca.svelte', import.meta.url), 'utf8');
+		expect(fonte).toMatch(/<a href="\/empresa\/\{empresa\.id\}\/fazenda\/\{fazenda\.id\}" data-sveltekit-reload>/);
 	});
 
 	it('nenhuma marcação de HTML cru: sem {@html} e sem estilo inline', () => {

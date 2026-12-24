@@ -3,6 +3,7 @@
 	import { buscarTokenCsrf, obterToken } from '../acesso/login';
 	import { sair, TEXTOS_SAIR } from '../acesso/sair';
 	import { buscarEscopo, filtrarEscopo, type EmpresaEscopo } from '../escopo/escopo';
+	import { urlDeLoginPorSessao } from '../acesso/sessao';
 	import { page } from '$app/state';
 
 	// Casca de navegação das telas autenticadas (P3, P4 e P2). Os itens vêm do /escopo, já filtrados pelo servidor.
@@ -33,8 +34,8 @@
 			empresas = resultado.empresas;
 			falha = '';
 		} else if (resultado.motivo === 'sessao') {
-			// Sessão vencida: volta ao login, com o mesmo aviso do servidor.
-			window.location.assign('/entrar?aviso=sessao_expirada');
+			// Sessão vencida: volta ao login com o mesmo aviso do servidor e o caminho atual (proximo), para não perder fazenda e consulta.
+			window.location.assign(urlDeLoginPorSessao(`${page.url.pathname}${page.url.search}`));
 		} else {
 			falha = 'Não foi possível carregar as fazendas.';
 		}
@@ -80,7 +81,8 @@
 						<h2>{empresa.nome}</h2>
 						<ul>
 							{#each empresa.fazendas as fazenda (fazenda.id)}
-								<li><a href="/empresa/{empresa.id}/fazenda/{fazenda.id}">{fazenda.nome}</a></li>
+								<!-- data-sveltekit-reload: a CSP vem do documento (fazenda.rs, connect-src do satélite); sem recarga o documento de /inicio segue sem o satélite. -->
+								<li><a href="/empresa/{empresa.id}/fazenda/{fazenda.id}" data-sveltekit-reload>{fazenda.nome}</a></li>
 							{/each}
 						</ul>
 					</section>

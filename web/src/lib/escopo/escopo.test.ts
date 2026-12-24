@@ -29,6 +29,12 @@ describe('lerEscopo (validação do dado do servidor)', () => {
 		expect(lerEscopo({ empresas: [{ id: 1, nome: 'X', fazendas: [{ id: 2 }] }] })).toBeNull();
 		expect(lerEscopo({ empresas: [{ id: 1.5, nome: 'X', fazendas: [] }] })).toBeNull();
 	});
+
+	it('caminho infeliz: id acima de 2^53 (arredondado no JSON) derruba o corpo, sem navegar para o id errado', () => {
+		expect(lerEscopo({ empresas: [{ id: 2 ** 53, nome: 'X', fazendas: [] }] })).toBeNull();
+		expect(lerEscopo({ empresas: [{ id: 1, nome: 'X', fazendas: [{ id: 2 ** 53 + 2, nome: 'F', municipio: null }] }] })).toBeNull();
+		expect(lerEscopo({ empresas: [{ id: 2 ** 53 - 1, nome: 'X', fazendas: [] }] })).toEqual([{ id: 2 ** 53 - 1, nome: 'X', fazendas: [] }]);
+	});
 });
 
 describe('filtrarEscopo (busca do seletor)', () => {

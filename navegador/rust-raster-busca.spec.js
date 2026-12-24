@@ -182,8 +182,11 @@ test.describe('Busca, coordenada e raster da fazenda (T6.1, fatia C)', () => {
   // Achado 8 da PR 211: resposta antiga da busca não sobrescreve a busca mais nova.
   test('corrida: a resposta lenta de uma busca antiga não sobrescreve a busca mais nova', async ({ page }) => {
     await instalarFixtures(page);
+    // A resposta antiga só sai quando o teste libera: sem temporizador, a ordem das respostas é a que o teste escolhe.
+    let liberarLenta;
+    const lenta = new Promise((resolver) => (liberarLenta = resolver));
     await page.route((url) => url.pathname === `${MAPA}/busca` && new URL(url).searchParams.get('texto') === 'lenta', async (route) => {
-      await new Promise((resolver) => setTimeout(resolver, 1500));
+      await lenta;
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(pagina({ itens: [{ tipo: 'feicao', identificador: 1, nome: 'resposta-lenta', feicao_id: 1, valor: null, rastreabilidade: {} }] })) });
     });
     await entrar(page);
@@ -192,7 +195,12 @@ test.describe('Busca, coordenada e raster da fazenda (T6.1, fatia C)', () => {
     await page.getByLabel('Texto').fill('rapida');
     await page.getByRole('button', { name: 'Buscar', exact: true }).click();
     await expect(page.locator('#resultados-busca')).toContainText('feicao-sintetica-um');
-    await new Promise((resolver) => setTimeout(resolver, 2000));
+    const respostaLenta = page.waitForResponse((resposta) => resposta.url().includes('texto=lenta'));
+    liberarLenta();
+    const resposta = await respostaLenta;
+    // A resposta só vale depois de terminar de chegar, e o front precisa pintar um quadro antes da afirmação.
+    await resposta.finished();
+    await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => ok(null))));
     await expect(page.locator('#resultados-busca')).toContainText('feicao-sintetica-um');
     await expect(page.locator('#resultados-busca')).not.toContainText('resposta-lenta');
   });
@@ -200,8 +208,10 @@ test.describe('Busca, coordenada e raster da fazenda (T6.1, fatia C)', () => {
   // Achado 8 da PR 211: resposta antiga da coordenada não sobrescreve a consulta mais nova.
   test('corrida: a resposta lenta de uma coordenada antiga não sobrescreve a consulta mais nova', async ({ page }) => {
     await instalarFixtures(page);
+    let liberarLenta;
+    const lenta = new Promise((resolver) => (liberarLenta = resolver));
     await page.route((url) => url.pathname === `${MAPA}/coordenada` && new URL(url).searchParams.get('lon') === '-40.0000000', async (route) => {
-      await new Promise((resolver) => setTimeout(resolver, 1500));
+      await lenta;
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ estado: 'nodata', crs: 'EPSG:4326', lon: -40, lat: -15, valor: null }) });
     });
     await entrar(page);
@@ -211,7 +221,12 @@ test.describe('Busca, coordenada e raster da fazenda (T6.1, fatia C)', () => {
     await page.getByLabel('Longitude').fill('-47');
     await page.getByRole('button', { name: 'Consultar coordenada' }).click();
     await expect(page.locator('#coordenada [data-estado="ausente"]')).toHaveText('Sem informação neste ponto.');
-    await new Promise((resolver) => setTimeout(resolver, 2000));
+    const respostaLenta = page.waitForResponse((resposta) => resposta.url().includes('lon=-40'));
+    liberarLenta();
+    const resposta = await respostaLenta;
+    // A resposta só vale depois de terminar de chegar, e o front precisa pintar um quadro antes da afirmação.
+    await resposta.finished();
+    await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => ok(null))));
     await expect(page.locator('#coordenada [data-estado="ausente"]')).toHaveText('Sem informação neste ponto.');
     await expect(page.locator('#coordenada [data-estado="nodata"]')).toHaveCount(0);
   });

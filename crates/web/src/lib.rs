@@ -592,7 +592,8 @@ pub(crate) async fn casca_do_build(estado: &EstadoWeb, caminho: &str) -> Respons
 /// checar a sessão, por isso `/inicio/index.html` fica fora do `servir`.
 async fn inicio(State(estado): State<EstadoWeb>, session: Session) -> Response {
     if !sessao_valida(&session).await {
-        return Redirect::to("/entrar").into_response();
+        // Sem `proximo`, o login cai em /painel; a raiz leva o usuário de volta ao início.
+        return Redirect::to("/entrar?proximo=/").into_response();
     }
     casca_do_build(&estado, "/inicio/index.html").await
 }
@@ -898,8 +899,8 @@ fn comparacao_constante(a: &[u8], b: &[u8]) -> bool {
             == 0
 }
 
-// Pedido de navegador (Accept com text/html) recebe a casca do build com o status real, em vez do texto curto.
-// Inexistente e fora do escopo saem iguais (mesmo status, mesma casca): a casca não traz dado. JSON segue com o corpo que já tinha.
+// Pedido de navegador (Accept com text/html) recebe a casca do build com o status real, em vez do texto curto; o 404 sai como página fixa (`paginas_de_erro`).
+// Inexistente e fora do escopo saem iguais (mesmo status, mesma página 404): nada do pedido entra no corpo. JSON segue com o corpo que já tinha.
 pub(crate) fn pede_html(headers: &axum::http::HeaderMap) -> bool {
     headers
         .get(header::ACCEPT)
@@ -931,6 +932,10 @@ async fn paginas_de_erro(
     if status.is_server_error() {
         return com_retry_after(resposta.headers(), pagina_de_erro_servidor(status));
     }
+    // 404 sai como página fixa, sem casca: a casca abriria a fazenda, que pede o catálogo e mostra erro de carga.
+    if status == StatusCode::NOT_FOUND {
+        return pagina_de_erro_nao_encontrado();
+    }
     let Some(estatico) = estado.estatico.as_ref() else {
         return resposta;
     };
@@ -948,6 +953,17 @@ fn pagina_de_erro_servidor(status: StatusCode) -> Response {
     const CORPO: &str = "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Erro no servidor · GeoPortal</title></head><body><main><h1>Erro no servidor</h1><p role=\"alert\">Algo deu errado do nosso lado. Tente de novo em instantes.</p><p><a href=\"/\">Voltar ao início</a></p></main></body></html>";
     (
         status,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        CORPO,
+    )
+        .into_response()
+}
+
+/// Página 404 com o texto de `web/src/lib/erro/textos.ts`. Inexistente e sem acesso saem iguais: o corpo não diz qual é.
+fn pagina_de_erro_nao_encontrado() -> Response {
+    const CORPO: &str = "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>Página não encontrada · GeoPortal</title></head><body><main><h1>Página não encontrada</h1><p>Esta página não existe ou você não tem acesso a ela.</p><p><a href=\"/\">Voltar ao início</a></p></main></body></html>";
+    (
+        StatusCode::NOT_FOUND,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         CORPO,
     )

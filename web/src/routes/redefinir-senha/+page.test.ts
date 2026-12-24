@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 import Pagina from './+page.svelte';
@@ -31,5 +32,14 @@ describe('tela de redefinição da senha no SvelteKit (T6.1, paridade com redefi
 	it('não mostra aviso nem o segredo antes de a página montar', () => {
 		expect(body).not.toContain('role="alert"');
 		expect(body).not.toContain('segredo');
+	});
+});
+
+// Achado da PR 211: o replaceState que tira o fragmento precisa manter history.state do SvelteKit (null o apagaria).
+describe('redefinir a senha: limpeza do fragmento preserva history.state', () => {
+	it('o replaceState usa history.state, não null (mutação: voltar a null falha aqui)', () => {
+		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+		expect(fonte).toContain("history.replaceState(history.state, '', window.location.pathname);");
+		expect(fonte).not.toContain("history.replaceState(null,");
 	});
 });

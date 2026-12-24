@@ -1,6 +1,6 @@
 //! Nome dos níveis da divisão (migração 0009, `nivel_divisao_visivel_por_sub_area`; Django `nome_do_nivel`, sem filtro de
 //! alcance): quem vê uma sub-área da empresa lê os nomes dela, inclusive o do nível pai que não alcança. Quem não vê nada
-//! da empresa, ou vê só outra empresa, não lê. Ids próprios: pessoas 332 e 333, sub-áreas 1110/1111, concessão 6171.
+//! da empresa, ou vê só outra empresa, não lê. Ids próprios (faixa 2311–2316, fora dos ids fixos de fk_composta e common): empresa 2311, pessoas 2312 e 2313, sub-áreas 2314/2315, concessão 2316.
 mod common;
 
 use banco::{EscopoPessoa, escopo_da_pessoa, transacao_com_contexto};
@@ -8,13 +8,13 @@ use sqlx::PgPool;
 
 async fn preparar(pool: &PgPool) {
     common::inserir_catalogo(pool).await;
-    sqlx::query("INSERT INTO app.empresa (id, nome) VALUES (11, 'Empresa Outra Sintetica') ON CONFLICT DO NOTHING")
+    sqlx::query("INSERT INTO app.empresa (id, nome) VALUES (2311, 'Empresa Outra Sintetica') ON CONFLICT DO NOTHING")
         .execute(pool)
         .await
         .unwrap();
     sqlx::query(
         "INSERT INTO app.nivel_divisao (empresa_id, nivel, nome) VALUES
-            (10, 1, 'Gleba Sintetica'), (10, 2, 'Talhao Sintetico'), (11, 1, 'Gleba Outra')
+            (10, 1, 'Gleba Sintetica'), (10, 2, 'Talhao Sintetico'), (2311, 1, 'Gleba Outra')
          ON CONFLICT (empresa_id, nivel) DO UPDATE SET nome = EXCLUDED.nome",
     )
     .execute(pool)
@@ -22,13 +22,13 @@ async fn preparar(pool: &PgPool) {
     .unwrap();
     sqlx::query(
         "INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome, nivel) VALUES
-            (1110, 10, 20, NULL, 'Raiz niveis', 1), (1111, 10, 20, 1110, 'Filha niveis', 2)
+            (2314, 10, 20, NULL, 'Raiz niveis', 1), (2315, 10, 20, 2314, 'Filha niveis', 2)
          ON CONFLICT DO NOTHING",
     )
     .execute(pool)
     .await
     .unwrap();
-    for pessoa in [332, 333] {
+    for pessoa in [2312, 2313] {
         sqlx::query(
             "INSERT INTO app.pessoa (id, cpf, senha_hash) VALUES ($1, $2, 'hash') ON CONFLICT DO NOTHING",
         )
@@ -38,10 +38,10 @@ async fn preparar(pool: &PgPool) {
         .await
         .unwrap();
     }
-    // Pessoa 332: concessão só na filha (nível 2). O pai (nível 1) não é alcançado.
+    // Pessoa 2312: concessão só na filha (nível 2). O pai (nível 1) não é alcançado.
     sqlx::query(
         "INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id)
-         VALUES (6171, 332, 10, 20, 1111, 40) ON CONFLICT DO NOTHING",
+         VALUES (2316, 2312, 10, 20, 2315, 40) ON CONFLICT DO NOTHING",
     )
     .execute(pool)
     .await
@@ -89,7 +89,7 @@ async fn quem_ve_sub_area_le_os_nomes_dos_niveis_inclusive_o_do_pai() {
     preparar(&pool).await;
     // Nível 1 (pai) não alcançado, nível 2 alcançado: os dois nomes saem, como no Django.
     assert_eq!(
-        nomes_lidos(&pool, 332, 10).await,
+        nomes_lidos(&pool, 2312, 10).await,
         vec!["Gleba Sintetica".to_owned(), "Talhao Sintetico".to_owned()]
     );
 }
@@ -99,13 +99,13 @@ async fn pessoa_sem_sub_area_na_empresa_nao_le_os_nomes() {
     let pool = common::banco().await;
     preparar(&pool).await;
     // Negativo: sem nenhuma concessão, a RLS de nível não abre nada.
-    assert!(nomes_lidos(&pool, 333, 10).await.is_empty());
+    assert!(nomes_lidos(&pool, 2313, 10).await.is_empty());
 }
 
 #[tokio::test]
 async fn sub_area_de_uma_empresa_nao_le_os_nomes_de_outra() {
     let pool = common::banco().await;
     preparar(&pool).await;
-    // Negativo: pessoa 332 vê sub-áreas só da empresa 10; os níveis da empresa 11 ficam fora.
-    assert!(nomes_lidos(&pool, 332, 11).await.is_empty());
+    // Negativo: pessoa 2312 vê sub-áreas só da empresa 10; os níveis da empresa 2311 ficam fora.
+    assert!(nomes_lidos(&pool, 2312, 2311).await.is_empty());
 }

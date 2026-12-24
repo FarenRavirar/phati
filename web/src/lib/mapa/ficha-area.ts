@@ -4,7 +4,7 @@
 
 import { SEM_INFORMACAO } from './modelo';
 
-const AREA_POSITIVA = /^[1-9][0-9]{0,17}$/;
+const AREA_POSITIVA = /^[1-9]\d{0,17}$/;
 export const SEM_DADOS = 'Sem dados';
 
 export function lerAreaDaUrl(bruto: string | null | undefined): number | null {

@@ -30,6 +30,8 @@
 		evento.preventDefault();
 		if (!token) return;
 		erro = '';
+		// Envio novo zera o aviso de sucesso: um erro depois não pode deixar "enviamos um link" na tela.
+		enviado = false;
 		enviando = true;
 		const resultado = await pedirLink(cpf, token);
 		enviando = false;

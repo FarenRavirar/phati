@@ -1,7 +1,7 @@
 const { test, expect } = require('@playwright/test');
 
 // Fatia A da Fase 6 (spec 020, T6.1): casca de navegação, seletor de escopo com busca, Sair por POST com CSRF,
-// página de erro pela casca com o status real, acesso negado e 320×568 sem rolagem horizontal.
+// página de erro com o status real, acesso negado e 320×568 sem rolagem horizontal.
 // Dado sintético do banco descartável (CPF 52998224725; empresa 1 com fazendas 1 e 2; a empresa 2, fazenda 3, é de outra empresa).
 const base = process.env.PHATI_URL_NAVEGADOR;
 const CPF = '52998224725';
@@ -92,22 +92,23 @@ test('Sair pela casca encerra a sessão e a página protegida volta ao login', a
   expect(depois.headers()['location']).toMatch(/\/entrar/);
 });
 
-// T6.5: id hostil na URL não escolhe alvo nem executa nada: o servidor recusa o id não inteiro com 404 pela casca.
-test('id hostil na URL da fazenda responde 404 pela casca e não executa nada', async ({ page }) => {
+// T6.5: id hostil na URL não escolhe alvo nem executa nada: o servidor recusa o id não inteiro com a página 404.
+test('id hostil na URL da fazenda responde 404 com a página própria e não executa nada', async ({ page }) => {
   await entrar(page);
   const disparos = [];
   page.on('dialog', (dialogo) => { disparos.push(dialogo.message()); void dialogo.dismiss(); });
   const hostil = encodeURIComponent('1"><img src=x onerror="alert(1)">');
   const navegacao = await page.goto(new URL(`/empresa/1/fazenda/${hostil}`, base).toString());
   expect(navegacao.status()).toBe(404);
-  // Medido: o id não inteiro não chega à tela de erro da casca (sem o heading "Página não encontrada"); o teste prova só o 404 e a ausência de efeito.
+  // A página 404 é fixa (sem casca nem dado do pedido): o id hostil não aparece nela e não roda nada.
+  await expect(page.getByRole('heading', { name: 'Página não encontrada' })).toBeVisible();
   expect(await page.locator('img[src="x"]').count(), 'elemento nascido do id hostil').toBe(0);
   expect(disparos, 'diálogo disparado pelo id hostil').toEqual([]);
 });
 
-test('rota inexistente com sessão responde 404 pela casca, com o texto do status', async ({ page }) => {
+test('rota inexistente com sessão responde 404 com a página própria', async ({ page }) => {
   await entrar(page);
-  // O axum devolve a casca com o 404 real; o texto sai do +error.svelte no navegador, então a prova é a tela renderizada.
+  // O axum devolve a página 404 fixa (sem casca) com o status real; a prova é o status e a tela renderizada.
   const resposta = await page.request.get(new URL('/rota-que-nao-existe-xyz', base).toString(), {
     maxRedirects: 0,
     headers: { accept: 'text/html' }

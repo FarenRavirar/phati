@@ -24,6 +24,8 @@ FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd
 WORKDIR /web
 COPY web/package.json web/package-lock.json web/tsconfig.json web/vite.config.ts web/csp.config.ts ./
 COPY web/src ./src
+# Tokens da 012 importados por `web/src` (`../../../../servidor/...` resolve para `/servidor` neste estágio): só o diretório de tokens.
+COPY servidor/projeto/static/projeto/agrion/tokens /servidor/projeto/static/projeto/agrion/tokens
 RUN npm ci --ignore-scripts \
     && npm run build
 

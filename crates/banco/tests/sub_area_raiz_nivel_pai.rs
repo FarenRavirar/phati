@@ -123,3 +123,34 @@ async fn update_que_tira_o_pai_de_filho_e_recusado() {
         banco.message()
     );
 }
+
+#[tokio::test]
+async fn pai_que_vira_raiz_com_neta_de_nivel_incoerente_e_recusado_pelo_gatilho() {
+    // Caminho infeliz (achado do CodeRabbit): o pai 9405 (nível 2) passa a raiz (nível 1) e a neta 9406 continua no nível 3.
+    // A constraint aceita o pai (raiz de nível 1 sem pai); só o gatilho, no UPDATE do pai, pega a filha incoerente.
+    let pool = preparar().await;
+    sqlx::query("INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome, nivel) VALUES (9405, 10, 20, 9401, 'Pai a promover', 2), (9406, 10, 20, 9405, 'Neta', 3) ON CONFLICT DO NOTHING")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let msg = recusa(
+        &pool,
+        "UPDATE app.sub_area SET pai_id = NULL, nivel = 1 WHERE id = 9405",
+    )
+    .await;
+    assert!(msg.contains("nivel incoerente"), "mensagem: {msg}");
+}
+
+#[tokio::test]
+async fn renomear_pai_com_filha_coerente_e_aceito() {
+    // Caminho feliz: UPDATE sem mudar nível nem pai não dispara a checagem das filhas.
+    let pool = preparar().await;
+    sqlx::query("INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome, nivel) VALUES (9407, 10, 20, 9401, 'Filha estavel', 2) ON CONFLICT DO NOTHING")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE app.sub_area SET nome = 'Raiz renomeada' WHERE id = 9401")
+        .execute(&pool)
+        .await
+        .expect("renomear o pai com filha coerente deve ser aceito");
+}

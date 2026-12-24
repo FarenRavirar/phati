@@ -12,7 +12,7 @@ use base64::Engine;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -31,6 +31,61 @@ struct Recebida {
     dados: String,
 }
 
+/// Lê o corpo do DATA até a linha `.` (fim da mensagem).
+fn ler_dados<R: BufRead>(leitor: &mut R) -> String {
+    let mut dados = String::new();
+    loop {
+        let mut parte = String::new();
+        if leitor.read_line(&mut parte).unwrap_or(0) == 0 || parte == ".\r\n" {
+            break;
+        }
+        dados.push_str(&parte);
+    }
+    dados
+}
+
+/// Uma conexão do SMTP falso: responde cada comando e grava as mensagens em `guarda`. `atraso` pausa no fim do DATA.
+fn atender_conexao(mut fluxo: TcpStream, guarda: &Mutex<Vec<Recebida>>, atraso: Duration) {
+    let mut leitor = BufReader::new(fluxo.try_clone().unwrap());
+    let _ = fluxo.write_all(b"220 falso ESMTP\r\n");
+    let mut destinatario = String::new();
+    loop {
+        let mut linha = String::new();
+        if leitor.read_line(&mut linha).unwrap_or(0) == 0 {
+            break;
+        }
+        let comando = linha.trim_end().to_ascii_uppercase();
+        let resposta: &[u8] = if comando.starts_with("RCPT TO") {
+            destinatario = linha
+                .split_once(':')
+                .map(|(_, v)| v.trim().trim_matches(|c| c == '<' || c == '>').to_owned())
+                .unwrap_or_default();
+            b"250 ok\r\n"
+        } else if comando.starts_with("DATA") {
+            let _ = fluxo.write_all(b"354 envie\r\n");
+            let dados = ler_dados(&mut leitor);
+            std::thread::sleep(atraso);
+            guarda.lock().unwrap().push(Recebida {
+                destinatario: destinatario.clone(),
+                dados,
+            });
+            b"250 ok\r\n"
+        } else if comando.starts_with("QUIT") {
+            let _ = fluxo.write_all(b"221 tchau\r\n");
+            break;
+        } else if comando.starts_with("EHLO") || comando.starts_with("HELO") {
+            b"250-localhost\r\n250 AUTH PLAIN LOGIN\r\n"
+        } else if comando.starts_with("AUTH") {
+            b"235 autenticado\r\n"
+        } else {
+            b"250 ok\r\n"
+        };
+        if fluxo.write_all(resposta).is_err() {
+            break;
+        }
+    }
+}
+
 /// SMTP falso: aceita EHLO, AUTH, MAIL, RCPT, DATA e QUIT; grava cada mensagem. `atraso` simula servidor lento no DATA.
 fn servidor_smtp(atraso: Duration) -> (u16, Arc<Mutex<Vec<Recebida>>>) {
     let escuta = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -39,53 +94,8 @@ fn servidor_smtp(atraso: Duration) -> (u16, Arc<Mutex<Vec<Recebida>>>) {
     let guarda = Arc::clone(&recebidas);
     std::thread::spawn(move || {
         for conexao in escuta.incoming() {
-            let Ok(mut fluxo) = conexao else { continue };
-            let mut leitor = BufReader::new(fluxo.try_clone().unwrap());
-            let _ = fluxo.write_all(b"220 falso ESMTP\r\n");
-            let mut destinatario = String::new();
-            loop {
-                let mut linha = String::new();
-                if leitor.read_line(&mut linha).unwrap_or(0) == 0 {
-                    break;
-                }
-                let comando = linha.trim_end().to_ascii_uppercase();
-                let resposta: &[u8] = if comando.starts_with("EHLO") || comando.starts_with("HELO")
-                {
-                    b"250-localhost\r\n250 AUTH PLAIN LOGIN\r\n"
-                } else if comando.starts_with("AUTH") {
-                    b"235 autenticado\r\n"
-                } else if comando.starts_with("RCPT TO") {
-                    destinatario = linha
-                        .split_once(':')
-                        .map(|(_, v)| v.trim().trim_matches(|c| c == '<' || c == '>').to_owned())
-                        .unwrap_or_default();
-                    b"250 ok\r\n"
-                } else if comando.starts_with("DATA") {
-                    let _ = fluxo.write_all(b"354 envie\r\n");
-                    let mut dados = String::new();
-                    loop {
-                        let mut parte = String::new();
-                        if leitor.read_line(&mut parte).unwrap_or(0) == 0 || parte == ".\r\n" {
-                            break;
-                        }
-                        dados.push_str(&parte);
-                    }
-                    std::thread::sleep(atraso);
-                    guarda.lock().unwrap().push(Recebida {
-                        destinatario: destinatario.clone(),
-                        dados,
-                    });
-                    b"250 ok\r\n"
-                } else if comando.starts_with("QUIT") {
-                    let _ = fluxo.write_all(b"221 tchau\r\n");
-                    break;
-                } else {
-                    b"250 ok\r\n"
-                };
-                if fluxo.write_all(resposta).is_err() {
-                    break;
-                }
-            }
+            let Ok(fluxo) = conexao else { continue };
+            atender_conexao(fluxo, &guarda, atraso);
         }
     });
     (porta, recebidas)
@@ -386,7 +396,8 @@ async fn cpf_inexistente_ou_malformado_responde_igual_e_nao_envia_nem_grava() {
     let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
     let existente = pedir(&app, common::CPF_SINTETICO, None).await;
     esperar_mensagens(&recebidas, 1).await;
-    let inexistente = pedir(&app, "11111111111", None).await;
+    // CPF sintético válido e inexistente (dígitos verificadores certos): `11111111111` é recusado antes da consulta.
+    let inexistente = pedir(&app, "11144477735", None).await;
     let malformado = pedir(&app, "abc-nao-e-cpf", None).await;
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(

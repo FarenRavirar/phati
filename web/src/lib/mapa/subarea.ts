@@ -4,7 +4,7 @@
 import { lerArvore, type NoArvore } from './arvore';
 import { SEM_INFORMACAO } from './modelo';
 
-const ID_POSITIVO = /^[1-9][0-9]{0,18}$/;
+const ID_POSITIVO = /^[1-9]\d{0,18}$/;
 
 export function lerParametrosDaSubarea(
 	parametros: Partial<Record<'empresa' | 'fazenda' | 'sub_area', string>>

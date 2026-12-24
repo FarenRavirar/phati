@@ -120,16 +120,25 @@ ALTER TABLE app.versao_camada
 GRANT SELECT, UPDATE ON app.sub_area TO phati_migracao;
 SET LOCAL ROLE phati_migracao;
 UPDATE app.sub_area SET nivel = 1 WHERE pai_id IS NULL AND nivel <> 1;
+-- Cada volta leva o nível um degrau abaixo do pai; uma cadeia acíclica converge em no máximo uma volta por linha. Se ainda
+-- muda depois disso, há ciclo em pai_id (o nível subiria sem parar): a migração recusa, sem laço infinito.
 DO $$
 DECLARE
     corrigidas integer;
+    voltas integer := 0;
+    limite integer;
 BEGIN
+    SELECT count(*) INTO limite FROM app.sub_area;
     LOOP
         UPDATE app.sub_area f SET nivel = p.nivel + 1
           FROM app.sub_area p
          WHERE f.pai_id = p.id AND f.nivel <> p.nivel + 1;
         GET DIAGNOSTICS corrigidas = ROW_COUNT;
         EXIT WHEN corrigidas = 0;
+        voltas := voltas + 1;
+        IF voltas > limite THEN
+            RAISE EXCEPTION 'sub_area: pai_id em ciclo, reparo de nivel nao termina' USING ERRCODE = 'check_violation';
+        END IF;
     END LOOP;
 END $$;
 RESET ROLE;
@@ -150,6 +159,13 @@ BEGIN
         SELECT * INTO p FROM app.sub_area WHERE id = NEW.pai_id;
         IF p.id IS NULL OR p.fazenda_id <> NEW.fazenda_id OR p.nivel <> NEW.nivel - 1 THEN
             RAISE EXCEPTION 'sub_area: pai de outra fazenda ou de nivel incoerente' USING ERRCODE = 'check_violation';
+        END IF;
+    END IF;
+    -- Mudança de nível ou de pai do registro: as filhas dele continuam coerentes (nível = nível dele + 1, mesma fazenda).
+    IF TG_OP = 'UPDATE' AND (NEW.nivel IS DISTINCT FROM OLD.nivel OR NEW.pai_id IS DISTINCT FROM OLD.pai_id) THEN
+        IF EXISTS (SELECT 1 FROM app.sub_area f WHERE f.pai_id = NEW.id
+                    AND (f.fazenda_id <> NEW.fazenda_id OR f.nivel <> NEW.nivel + 1)) THEN
+            RAISE EXCEPTION 'sub_area: filha de outra fazenda ou de nivel incoerente com o pai alterado' USING ERRCODE = 'check_violation';
         END IF;
     END IF;
     RETURN NEW;

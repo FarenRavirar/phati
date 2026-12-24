@@ -12,6 +12,16 @@ export function lerAba(valor: string | null | undefined): AbaDaFazenda {
 
 export type AbaNaBarra = { valor: AbaDaFazenda; rotulo: string; href: string; atual: boolean; contador: number | null };
 
+// Divisão conta sub-áreas; Camadas conta camadas; a Mapa não tem contador.
+function contadorDe(
+	valor: AbaDaFazenda,
+	contadores: { divisao: number | null; camadas: number | null }
+): number | null {
+	if (valor === 'divisao') return contadores.divisao;
+	if (valor === 'camadas') return contadores.camadas;
+	return null;
+}
+
 // Contador só aparece quando o número é conhecido (ausente não vira zero): a Divisão conta sub-áreas, a Camadas conta camadas.
 export function abasDaFazenda(
 	atual: AbaDaFazenda,
@@ -22,6 +32,6 @@ export function abasDaFazenda(
 		rotulo: ROTULOS[valor],
 		href: `?aba=${valor}`,
 		atual: valor === atual,
-		contador: valor === 'divisao' ? contadores.divisao : valor === 'camadas' ? contadores.camadas : null
+		contador: contadorDe(valor, contadores)
 	}));
 }

@@ -15,7 +15,8 @@
 	onMount(() => {
 		// O segredo sai do fragmento e a barra de endereço perde o fragmento antes de qualquer envio (como o script Django).
 		segredo = segredoDoFragmento(window.location.hash);
-		history.replaceState(null, '', window.location.pathname);
+		// Mantém history.state: o SvelteKit guarda ali a navegação; null apagaria.
+		history.replaceState(history.state, '', window.location.pathname);
 		if (segredo === '') {
 			erro = TEXTOS.invalido;
 			encerrado = true;

@@ -16,8 +16,9 @@ function ehObjeto(valor: unknown): valor is Record<string, unknown> {
 	return typeof valor === 'object' && valor !== null && !Array.isArray(valor);
 }
 
+// Id acima de 2^53 chega arredondado no JSON (Number): recusa, para não navegar para o id errado. A API mandar texto é outra correção.
 function ehIdValido(valor: unknown): valor is number {
-	return typeof valor === 'number' && Number.isInteger(valor) && valor > 0;
+	return typeof valor === 'number' && Number.isSafeInteger(valor) && valor > 0;
 }
 
 function lerFazenda(valor: unknown): FazendaEscopo | null {
@@ -56,7 +57,7 @@ export function lerEscopo(corpo: unknown): EmpresaEscopo[] | null {
 // Busca sem acento e sem caixa; a busca vai aparada. O teto de 100 caracteres vale só para o termo digitado (filtrarEscopo), não para nomes.
 export function normalizarBusca(bruta: string): string {
 	return bruta
-		.replace(/\0/g, '')
+		.replaceAll('\0', '')
 		.trim()
 		.normalize('NFD')
 		.replace(/[\u0300-\u036f]/g, '')

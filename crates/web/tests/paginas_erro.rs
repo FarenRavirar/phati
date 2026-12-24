@@ -57,9 +57,9 @@ async fn status_e_corpo(resposta: Response) -> (StatusCode, Vec<u8>) {
     (status, corpo.to_vec())
 }
 
-// Navegador recebe a casca com o status real (404), não o texto curto.
+// Navegador recebe a página 404 própria (sem casca), com o status real.
 #[tokio::test]
-async fn navegador_em_rota_inexistente_recebe_a_casca_com_404() {
+async fn navegador_em_rota_inexistente_recebe_a_pagina_404_sem_casca() {
     let (pool, base, nome) = common::banco_catalogo_isolado().await;
     let app = app_com_casca(&pool, build_com_casca("inexistente")).await;
     let cookie = common::sessao_para(&pool, 30).await;
@@ -75,7 +75,30 @@ async fn navegador_em_rota_inexistente_recebe_a_casca_com_404() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(corpo, CASCA.as_bytes());
+    let texto = String::from_utf8(corpo).unwrap();
+    assert!(texto.contains("<h1>Página não encontrada</h1>"), "{texto}");
+    assert!(!texto.contains("CASCA-SPA"), "{texto}");
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Raiz sem sessão leva ao login com destino `/`, não ao painel.
+#[tokio::test]
+async fn raiz_sem_sessao_vai_ao_login_com_destino_inicio() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = app_com_casca(&pool, build_com_casca("raiz")).await;
+
+    let resposta = requisitar(&app, None, Some("text/html"), "/").await;
+    assert!(
+        resposta.status().is_redirection(),
+        "status {}",
+        resposta.status()
+    );
+    assert_eq!(
+        resposta.headers().get(header::LOCATION).unwrap(),
+        "/entrar?proximo=/"
+    );
 
     common::limpar(&base, &nome).await;
     pool.close().await;
@@ -156,9 +179,9 @@ async fn sem_accept_html_o_corpo_continua_o_texto_curto() {
     pool.close().await;
 }
 
-// Id que não é inteiro (letra, sinal, espaço, decimal) não tem fazenda: o navegador recebe a casca com 404, igual ao inexistente.
+// Id que não é inteiro (letra, sinal, espaço, decimal) não tem fazenda: o navegador recebe a página 404, igual ao inexistente.
 #[tokio::test]
-async fn id_nao_inteiro_recebe_a_casca_com_404() {
+async fn id_nao_inteiro_recebe_a_pagina_404() {
     let (pool, base, nome) = common::banco_catalogo_isolado().await;
     let app = app_com_casca(&pool, build_com_casca("id-nao-inteiro")).await;
     let cookie = common::sessao_para(&pool, 30).await;
@@ -172,7 +195,11 @@ async fn id_nao_inteiro_recebe_a_casca_com_404() {
         let (status, corpo) =
             status_e_corpo(requisitar(&app, Some(&cookie), Some("text/html"), uri).await).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "status de {uri}");
-        assert_eq!(corpo, CASCA.as_bytes(), "casca de {uri}");
+        let texto = String::from_utf8(corpo).unwrap();
+        assert!(
+            texto.contains("<h1>Página não encontrada</h1>"),
+            "página de {uri}: {texto}"
+        );
     }
 
     common::limpar(&base, &nome).await;

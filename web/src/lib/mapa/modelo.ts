@@ -181,7 +181,9 @@ export function dataDaAreaBr(iso: string | null | undefined): string | null {
 	const partes = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso ?? '');
 	if (!partes) return null;
 	const [ano, mes, dia] = [Number(partes[1]), Number(partes[2]), Number(partes[3])];
-	const data = new Date(Date.UTC(ano, mes - 1, dia));
+	// Date.UTC trata ano de 0 a 99 como 19xx; setUTCFullYear mantém o ano como veio.
+	const data = new Date(0);
+	data.setUTCFullYear(ano, mes - 1, dia);
 	const existe = data.getUTCFullYear() === ano && data.getUTCMonth() === mes - 1 && data.getUTCDate() === dia;
 	return existe ? `${partes[3]}/${partes[2]}/${partes[1]}` : null;
 }

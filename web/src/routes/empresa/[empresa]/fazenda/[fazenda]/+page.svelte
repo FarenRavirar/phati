@@ -74,6 +74,8 @@
 	// Nome da empresa da trilha: vem do /escopo (o catálogo da fazenda não traz o nome da empresa). Vazio = "Sem informação".
 	let nomeEmpresa = $state('');
 	let catalogo = $state<Catalogo | null>(null);
+	// Falha no carregamento do catálogo ou das camadas: a aba Camadas mostra o erro em vez de "Carregando camadas…".
+	let falhaCarga = $state(false);
 	let dados = $state<DadosCamadas | null>(null);
 	let camadas = $state<CamadaCatalogo[]>([]);
 	let visiveis = $state<number[]>([]);
@@ -449,7 +451,10 @@ function fundoNeutro() {
 				return;
 			}
 			if (!resposta.ok) throw new Error('ficha indisponivel');
-			fichaArea = lerFichaDaArea(await resposta.json());
+			const corpo: unknown = await resposta.json();
+			// Depois do await: a área trocada enquanto o corpo chegava não pode ser sobrescrita pela antiga.
+			if (versao !== versaoFicha) return;
+			fichaArea = lerFichaDaArea(corpo);
 			estadoFichaArea = 'pronta';
 		} catch {
 			if (versao !== versaoFicha) return;
@@ -458,8 +463,9 @@ function fundoNeutro() {
 		}
 	}
 
+	// Os ids vêm da rota, não de `ids` (preenchido só quando catálogo e camadas carregam): se só o GeoJSON falha, a ficha segue.
 	$effect(() => {
-		const alvo = ids;
+		const alvo = idsDaFazenda;
 		const area = aba === 'divisao' ? areaEscolhida : null;
 		if (alvo === null || area === null) {
 			versaoFicha++;
@@ -554,9 +560,10 @@ function fundoNeutro() {
 			mapaAtual.on('load', () => {
 				if (carregado) return;
 				carregado = true;
-				carregar(parametros.empresa, parametros.fazenda, mapaAtual).catch((erro: unknown) =>
-					texto(erro instanceof Error ? erro.message : 'Não foi possível carregar o mapa.')
-				);
+				carregar(parametros.empresa, parametros.fazenda, mapaAtual).catch((erro: unknown) => {
+					falhaCarga = true;
+					texto(erro instanceof Error ? erro.message : 'Não foi possível carregar o mapa.');
+				});
 			});
 		})();
 		return () => {
@@ -852,7 +859,9 @@ function fundoNeutro() {
 	</section>
 	<section id="aba-camadas" aria-label="Camadas da fazenda" hidden={aba !== 'camadas'}>
 		<h2>Camadas da fazenda</h2>
-		{#if catalogo === null}
+		{#if catalogo === null && falhaCarga}
+			<p class="estado-raster erro-divisao" role="alert">Não foi possível carregar as camadas da fazenda.</p>
+		{:else if catalogo === null}
 			<p class="estado-raster">Carregando camadas…</p>
 		{:else if camadas.length === 0}
 			<p id="sem-camadas">Sem camadas ainda</p>
@@ -886,7 +895,8 @@ function fundoNeutro() {
 			</table>
 		{/if}
 	</section>
-	<section id="ficha" aria-label="Ficha da feição" hidden={ficha.length === 0}>
+	<!-- Ficha da feição fica com o mapa (no Django é flutuante dentro do componente do mapa): sai de cena com a aba. -->
+	<section id="ficha" aria-label="Ficha da feição" hidden={ficha.length === 0 || aba !== 'mapa'}>
 		<div class="cabecalho-ficha">
 			<h2>Ficha</h2>
 			<button id="fechar-ficha" type="button" onclick={fecharFicha}>Fechar ficha</button>

@@ -10,7 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use tower::ServiceExt;
 use web::contrato::TokenCsrf;
-use web::roteador_com_camadas;
+use web::{ConfiguracaoCspMapa, roteador_com_envio};
 
 const ORIGEM: &str = "https://exemplo.test";
 const CASCA_ESQUECI: &str = "<!doctype html><meta http-equiv=\"content-security-policy\" content=\"default-src 'self'; script-src 'self' 'sha256-esqueci'\"><title>Esqueci casca</title>";
@@ -33,14 +33,18 @@ fn dir_de_teste(nome: &str) -> std::path::PathBuf {
 
 async fn app(pool: &sqlx::PgPool, build: Option<std::path::PathBuf>) -> Router {
     let segredo = common::banco_apoio::segredo(pool).await;
-    roteador_com_camadas(
+    // Canal de e-mail passado como `None` (desligado): não lê `PHATI_EMAIL_*` do ambiente, senão o 503 do teste some.
+    roteador_com_envio(
         pool.clone(),
         common::chave_teste(),
         ORIGEM,
         false,
         segredo,
         None,
+        4,
         build,
+        ConfiguracaoCspMapa::do_ambiente(),
+        None,
     )
 }
 
@@ -299,7 +303,7 @@ async fn raiz_sem_sessao_vai_ao_login_e_com_sessao_entrega_o_inicio() {
 
     let sem = app.clone().oneshot(get("/", None, false)).await.unwrap();
     assert_eq!(sem.status(), StatusCode::SEE_OTHER);
-    assert_eq!(sem.headers()[header::LOCATION], "/entrar");
+    assert_eq!(sem.headers()[header::LOCATION], "/entrar?proximo=/");
 
     let cookie = common::sessao_para(&pool, 30).await;
     let com = app

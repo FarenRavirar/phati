@@ -114,9 +114,9 @@ it('versão, data de envio e quem enviou: presentes passam; ausentes, em branco 
 	});
 
 	it('caso infeliz: fazenda sem id, empresa ou nome é recusada; área e município ausentes viram null', () => {
-		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { empresa_id: 1, nome: 'F' } })).toThrow('catálogo fora da forma');
-		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { id: 1, nome: 'F' } })).toThrow('catálogo fora da forma');
-		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { id: 1, empresa_id: 1, nome: 7 } })).toThrow('catálogo fora da forma');
+		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { ...catalogoValido.fazenda, id: undefined } })).toThrow('catálogo fora da forma');
+		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { ...catalogoValido.fazenda, empresa_id: undefined } })).toThrow('catálogo fora da forma');
+		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { ...catalogoValido.fazenda, nome: 7 } })).toThrow('catálogo fora da forma');
 		expect(lerCatalogo(catalogoValido).fazenda).toEqual({ id: 1, empresa_id: 1, nome: 'Fazenda', area: null, area_fonte: null, area_data: null, municipio: null, arquivada: false });
 	});
 
@@ -371,5 +371,10 @@ describe('dataDaAreaBr (data da área em dd/mm/aaaa, decisão do mantenedor, 202
 		expect(dataDaAreaBr('2026-02-30')).toBeNull();
 		expect(dataDaAreaBr('2026-02-29')).toBeNull();
 		expect(dataDaAreaBr('2028-02-29')).toBe('29/02/2028');
+	});
+
+	it('ano de 0 a 99 não vira 19xx: 0099-01-15 sai como 15/01/0099 (mutação: voltar a Date.UTC falha aqui)', () => {
+		expect(dataDaAreaBr('0099-01-15')).toBe('15/01/0099');
+		expect(dataDaAreaBr('0000-03-01')).toBe('01/03/0000');
 	});
 });
