@@ -51,7 +51,13 @@
     "ask": [
       "Bash(git commit:*)",
       "Bash(git merge:*)",
-      "Bash(gh pr merge:*)"
+      "Bash(gh pr merge:*)",
+      "Bash(gh workflow run promover-dev-para-main.yml:*)",
+      "Bash(rtk gh workflow run promover-dev-para-main.yml:*)",
+      "Bash(gh workflow run implantar-rust.yml:*)",
+      "Bash(rtk gh workflow run implantar-rust.yml:*)",
+      "Bash(gh api -X POST *pending_deployments*)",
+      "Bash(rtk gh api -X POST *pending_deployments*)"
     ],
     "deny": [
       "Bash(shutdown*)",

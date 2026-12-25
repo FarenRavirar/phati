@@ -361,3 +361,33 @@ async fn deve_trocar_senha_recusa_mesmo_com_senha_certa() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+// A13/R17: a quinta falha grava `conta_bloqueada` na auditoria; as quatro anteriores não gravam.
+#[tokio::test]
+async fn quinta_falha_grava_conta_bloqueada_na_auditoria() {
+    let (pool, base, nome) = common::banco_isolado().await;
+    for _ in 0..4 {
+        autenticar(&pool, &common::chave_teste(), "52998224725", "errada")
+            .await
+            .unwrap();
+    }
+    let antes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app.evento_auditoria WHERE pessoa_id = 7 AND acao = 'conta_bloqueada'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(antes, 0, "quatro falhas não bloqueiam");
+    autenticar(&pool, &common::chave_teste(), "52998224725", "errada")
+        .await
+        .unwrap();
+    let depois: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app.evento_auditoria WHERE pessoa_id = 7 AND acao = 'conta_bloqueada'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(depois, 1, "a quinta falha precisa gravar conta_bloqueada");
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

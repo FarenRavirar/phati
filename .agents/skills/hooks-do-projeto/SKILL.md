@@ -34,7 +34,12 @@ Regra dos wrappers: Luna só passa por `phati-executor-hermes --luna`. DeepSeek 
 - **Gate de fase fechada** (`PreToolUse` Bash, `fase-sem-pendencia-gate.js`, testes em `fase-sem-pendencia-gate.test.js`; script `scripts/fase-sem-pendencia.js`, testes em `scripts/fase-sem-pendencia.test.js`): nega `git commit`, `gh pr create` e `gh pr merge` quando o script reprova (rc 1) ou quebra (qualquer rc fora de 0 e 1, erro de execução, script ausente). O script lê `specs/*/tasks.md`: fase com a linha `Fase N: fechada` não aceita `[ ]` sem `ORDEM-DO-MANTENEDOR: AAAA-MM-DD` ou `MOVIDA: T<fase>.<n>` (tarefa existente no mesmo arquivo) nem token de pendência ("pergunta aberta", "decisão pendente", "Não alterado", "PENDENTE", "a decidir", "TODO"); fase sem a linha não é julgada. Sem o diretório `specs` (CI público) passa com aviso. Limite: só julga fase que traz o marcador; o marcador é obrigação do AGENTS §Conclusão e das skills `relatorio` e `pedir-aprovacao`.
 - **Permissões** (`.claude/settings.json`): `deny` no que não tem exceção (desligar
   máquina, `--amend`, `push --force`); `ask` no que exige autorização por ação
-  (commit, merge, `gh pr merge`). `allow` com uma única forma exata:
+  (commit, merge, `gh pr merge`; deploy dev, decisão do mantenedor 2026-12-25: `gh workflow run
+  promover-dev-para-main.yml` e `gh workflow run implantar-rust.yml`, com e sem `rtk`, e o POST
+  `gh api -X POST …/pending_deployments`, com `rtk`). Doc oficial (`code.claude.com/docs/en/permission-modes`,
+  conferida em 2026-12-25): "If an explicit ask rule matches the command, Claude Code asks you instead, even in
+  auto mode". Cada deploy segue pedindo autorização nominal; nenhum deles está em `allow`. Teste de config:
+  bloco de `DEVE_PERGUNTAR` e `NAO_LIBERAR` em `.claude/hooks/autorizacao-gate.test.js`. `allow` com uma única forma exata:
   `bash scripts/consulta-homologacao.sh revisoes_com_datas_divergentes` (consulta de leitura à
   homologação, só contagens; o script recusa nome fora da lista e argumento extra).
 

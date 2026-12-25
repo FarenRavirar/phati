@@ -267,11 +267,26 @@ const DECISOES = [
 // .claude/settings.json. Checagem de presenca na lista, nao simulacao do casamento de
 // wildcard do Claude Code: prova que a entrada existe, nao que casa o comando.
 const PERMISSOES = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'settings.json'), 'utf8')).permissions;
-const DEVE_PERGUNTAR = ['Bash(git commit:*)', 'Bash(git merge:*)', 'Bash(gh pr merge:*)'];
+// Deploy dev (decisão do mantenedor, 2026-12-25): promoção e implantação pedem autorização nominal por ask,
+// com e sem `rtk`; o POST de pending_deployments (aprovação do Environment) também. Sem o ask, o auto mode
+// classifica e nega mesmo com a autorização dada no chat.
+const DEVE_PERGUNTAR = [
+  'Bash(git commit:*)',
+  'Bash(git merge:*)',
+  'Bash(gh pr merge:*)',
+  'Bash(gh workflow run promover-dev-para-main.yml:*)',
+  'Bash(rtk gh workflow run promover-dev-para-main.yml:*)',
+  'Bash(gh workflow run implantar-rust.yml:*)',
+  'Bash(rtk gh workflow run implantar-rust.yml:*)',
+  'Bash(gh api -X POST *pending_deployments*)',
+  'Bash(rtk gh api -X POST *pending_deployments*)',
+];
+// Deploy não pode estar no allow: allow sem prompt contorna a autorização nominal.
+const NAO_LIBERAR = DEVE_PERGUNTAR.slice(3);
 // push saiu do ask (decisão do mantenedor, 2026-12-05): o `allow` de `git *` o libera; o hook segue negando o proibido.
 const NAO_PERGUNTAR = ['Bash(git push:*)'];
 const DEVE_NEGAR = ['Bash(*commit --amend*)', 'Bash(*push --force*)', 'Bash(*ssh maruko*shutdown*)', 'Bash(*poweroff*)', 'Bash(*reboot*)'];
-const total = CASOS.length + DECISOES.length + DEVE_PERGUNTAR.length + NAO_PERGUNTAR.length + DEVE_NEGAR.length;
+const total = CASOS.length + DECISOES.length + DEVE_PERGUNTAR.length + NAO_PERGUNTAR.length + DEVE_NEGAR.length + NAO_LIBERAR.length;
 
 for (const [cmd, esperada] of DECISOES) {
   let obtida = null;
@@ -296,6 +311,10 @@ for (const p of DEVE_PERGUNTAR) {
 for (const p of NAO_PERGUNTAR) {
   if (!PERMISSOES.ask.includes(p)) ok += 1;
   else falhas.push(`FALHA config: ask indevido ${p}`);
+}
+for (const p of NAO_LIBERAR) {
+  if (!PERMISSOES.allow.includes(p)) ok += 1;
+  else falhas.push(`FALHA config: allow libera sem prompt ${p}`);
 }
 for (const p of DEVE_NEGAR) {
   if (PERMISSOES.deny.includes(p)) ok += 1;
