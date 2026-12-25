@@ -4,90 +4,9 @@
 //! como superusuário e não pegavam isso. Banco próprio (`grupo_dono_<pid>`), criado e removido aqui.
 mod common;
 
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::{AssertSqlSafe, PgPool};
 
 const DONO: &str = "dono_grupo_teste";
-
-/// Troca o nome do banco da URL, preservando a query string (mesma regra de `migracao_0009_dono.rs`).
-fn url_do_banco(base: &str, nome: &str) -> String {
-    common::url_com_banco(base, nome)
-}
-
-async fn criar_banco(base: &str, nome: &str) -> PgPool {
-    let admin = PgPool::connect(&url_do_banco(base, "postgres"))
-        .await
-        .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "DROP DATABASE IF EXISTS \"{nome}\" WITH (FORCE)"
-    )))
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{nome}\"")))
-        .execute(&admin)
-        .await
-        .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "DO $$ BEGIN
-           BEGIN
-             CREATE ROLE {DONO} NOLOGIN NOSUPERUSER NOBYPASSRLS;
-           EXCEPTION WHEN duplicate_object OR unique_violation THEN
-             NULL;
-           END;
-         END $$"
-    )))
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "ALTER DATABASE \"{nome}\" OWNER TO {DONO}"
-    )))
-    .execute(&admin)
-    .await
-    .unwrap();
-    admin
-}
-
-async fn pool_do_dono(base: &str, nome: &str) -> PgPool {
-    PgPoolOptions::new()
-        .max_connections(2)
-        .after_connect(|conexao, _| {
-            Box::pin(async move {
-                sqlx::query(sqlx::AssertSqlSafe(format!("SET ROLE {DONO}")))
-                    .execute(&mut *conexao)
-                    .await?;
-                Ok(())
-            })
-        })
-        .connect(&url_do_banco(base, nome))
-        .await
-        .unwrap()
-}
-
-/// Dono sem BYPASSRLS, membro de phati_migracao (como `servidor/banco/papeis.sql`), dono do schema public.
-async fn preparar_banco(base: &str, nome: &str) -> (PgPool, PgPool, PgPool) {
-    let admin = criar_banco(base, nome).await;
-    let su = PgPool::connect(&url_do_banco(base, nome)).await.unwrap();
-    common::provisionar_papeis(&su).await;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "GRANT phati_migracao TO {DONO}"
-    )))
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query("CREATE EXTENSION IF NOT EXISTS postgis")
-        .execute(&su)
-        .await
-        .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "ALTER SCHEMA public OWNER TO {DONO}"
-    )))
-    .execute(&su)
-    .await
-    .unwrap();
-    let dono = pool_do_dono(base, nome).await;
-    (admin, su, dono)
-}
 
 /// Semente mínima como superusuário: empresa, fazenda, pessoa com a fazenda inteira, tema, estudo e camada com grupo.
 async fn semear(su: &PgPool) {
@@ -132,7 +51,7 @@ async fn grupo_da_camada_com_dono_nobypassrls_le_o_tema_so_para_quem_tem_acesso(
     let base = std::env::var("PHATI_TEST_DATABASE_URL")
         .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
     let nome = format!("grupo_dono_{}", std::process::id());
-    let (admin, su, dono) = preparar_banco(&base, &nome).await;
+    let (admin, su, dono) = common::preparar_banco_dono(&base, &nome, DONO).await;
 
     // Migrações inteiras pelo dono, como em produção.
     sqlx::migrate!()
@@ -167,7 +86,7 @@ async fn grupo_da_camada_com_dono_nobypassrls_le_o_tema_so_para_quem_tem_acesso(
 
     dono.close().await;
     su.close().await;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    sqlx::query(AssertSqlSafe(format!(
         "DROP DATABASE \"{nome}\" WITH (FORCE)"
     )))
     .execute(&admin)

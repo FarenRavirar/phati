@@ -570,7 +570,7 @@ test.describe('Mapa SvelteKit (T5.9.7 e T5.9.14)', () => {
 
   // Seletor de fundo sobre o botão Camadas (agrion-proprio.css, tela estreita): com o painel recolhido, o botão Camadas e o
   // seletor de fundo não podem se cobrir em 320×568. Sem a regra de `right` do seletor, o centro do seletor cai sobre o botão.
-  test('seletor de fundo não cobre o botão Camadas em 320×568', async ({ page }) => {
+  test('seletor de fundo não cobre o botão Camadas nem a atribuição em 320×568', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 568 });
     // Com fundo Google ligado o seletor (Neutro e Satélite) aparece; sem ele fica hidden e não cobre nada.
     await instalarFixtures(page, { catalogo: catalogoComGoogle });
@@ -595,6 +595,11 @@ test.describe('Mapa SvelteKit (T5.9.7 e T5.9.14)', () => {
     const fundoLigado = await fundo.boundingBox();
     const cobreCredito = !(credito.x + credito.width <= fundoLigado.x || fundoLigado.x + fundoLigado.width <= credito.x || credito.y + credito.height <= fundoLigado.y || fundoLigado.y + fundoLigado.height <= credito.y);
     expect(cobreCredito, `crédito ${JSON.stringify(credito)} e fundo ${JSON.stringify(fundoLigado)} não podem se cobrir`).toBe(false);
+    // Botão de atribuição do MapLibre (24 px, WCAG 2.5.8): o seletor de fundo não pode cobri-lo em 320×568 (axe target-size).
+    const atribuicao = await page.locator('.maplibregl-ctrl-attrib-button').boundingBox();
+    const seletorComSatelite = await fundo.boundingBox();
+    const cobreAtribuicao = !(atribuicao.x + atribuicao.width <= seletorComSatelite.x || seletorComSatelite.x + seletorComSatelite.width <= atribuicao.x || atribuicao.y + atribuicao.height <= seletorComSatelite.y || seletorComSatelite.y + seletorComSatelite.height <= atribuicao.y);
+    expect(cobreAtribuicao, `atribuição ${JSON.stringify(atribuicao)} e fundo ${JSON.stringify(seletorComSatelite)} não podem se cobrir`).toBe(false);
   });
 
   // T6.2 (telas.md §4, abaixo de 48 rem): a ficha vira folha até a base; "Fechar ficha" e Esc devolvem o painel.

@@ -5,6 +5,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgConnectOptions;
+use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::str::FromStr;
 
@@ -133,6 +134,86 @@ pub async fn limpar_banco(base: &str, nome: &str) {
     .await
     .unwrap();
     admin.close().await;
+}
+
+/// Cria o banco e os papéis (idempotente no cluster) e torna `dono` o dono do banco. Devolve o pool do admin (postgres), usado na limpeza.
+pub async fn criar_banco_dono(base: &str, nome: &str, dono: &str) -> PgPool {
+    let admin = PgPool::connect(&url_com_banco(base, "postgres"))
+        .await
+        .unwrap();
+    sqlx::query(AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS \"{nome}\" WITH (FORCE)"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE \"{nome}\"")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query(AssertSqlSafe(format!(
+        "DO $$ BEGIN
+           -- Testes do mesmo binário rodam em paralelo: a checagem de existência sozinha corre (duas criações ao mesmo tempo).
+           BEGIN
+             CREATE ROLE {dono} NOLOGIN NOSUPERUSER NOBYPASSRLS;
+           EXCEPTION WHEN duplicate_object OR unique_violation THEN
+             NULL;
+           END;
+         END $$"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+    // Como em produção, o dono é dono do banco (e do schema public, abaixo), senão não cria objetos.
+    sqlx::query(AssertSqlSafe(format!(
+        "ALTER DATABASE \"{nome}\" OWNER TO {dono}"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+    admin
+}
+
+/// Pool do papel dono: cada conexão faz SET ROLE e não tem BYPASSRLS, como o runner de migrações em produção.
+pub async fn pool_do_dono(base: &str, nome: &str, dono: &str) -> PgPool {
+    let dono = dono.to_owned();
+    PgPoolOptions::new()
+        .max_connections(2)
+        .after_connect(move |conexao, _| {
+            let dono = dono.clone();
+            Box::pin(async move {
+                sqlx::query(AssertSqlSafe(format!("SET ROLE {dono}")))
+                    .execute(&mut *conexao)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&url_com_banco(base, nome))
+        .await
+        .unwrap()
+}
+
+/// Banco próprio com o papel dono, o superusuário e o admin (usado na limpeza). Dono sem BYPASSRLS, membro de phati_migracao (como `servidor/banco/papeis.sql`), dono do schema public.
+pub async fn preparar_banco_dono(base: &str, nome: &str, dono: &str) -> (PgPool, PgPool, PgPool) {
+    let admin = criar_banco_dono(base, nome, dono).await;
+    // Superusuário só para a extensão (a 0001 usa IF NOT EXISTS) e para gravar a semente, que ignora RLS.
+    let su = PgPool::connect(&url_com_banco(base, nome)).await.unwrap();
+    provisionar_papeis(&su).await;
+    // O dono é membro de phati_migracao (a 0001 põe a posse nesse papel).
+    sqlx::query(AssertSqlSafe(format!("GRANT phati_migracao TO {dono}")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query("CREATE EXTENSION IF NOT EXISTS postgis")
+        .execute(&su)
+        .await
+        .unwrap();
+    sqlx::query(AssertSqlSafe(format!("ALTER SCHEMA public OWNER TO {dono}")))
+        .execute(&su)
+        .await
+        .unwrap();
+    let pool_dono = pool_do_dono(base, nome, dono).await;
+    (admin, su, pool_dono)
 }
 
 pub fn objeto(valor: Value) -> Map<String, Value> {
