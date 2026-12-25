@@ -414,6 +414,18 @@ describe('painel de camadas com olho, grupo e logo (paridade com o Django)', () 
 		expect(lista).toMatch(/<label class="ag-camada-opacidade" hidden=\{!ligada\(camada\.id\)\}>/);
 	});
 
+	it('o hidden do rótulo de opacidade vence o display:flex de #lista-camadas label (regra com id e [hidden])', () => {
+		const { css } = compile(fonte, { filename: '+page.svelte' });
+		// Mutação: sem esta regra, `#lista-camadas label {display:flex}` ganha do UA `[hidden]{display:none}` e o rótulo aparece desligado.
+		expect(css?.code).toMatch(/#lista-camadas[^{]*label\[hidden\][^{]*\{[^}]*display:\s*none/);
+	});
+
+	it('a atribuição do MapLibre usa a classe regiao-mapa do quadro, como o Django (agrion-proprio.css:55, global no layout)', () => {
+		expect(fonte).toContain('<div class="ag-mapa-quadro regiao-mapa">');
+		const cssDjango = readFileSync(new URL('../../../../../../../servidor/projeto/static/projeto/agrion-proprio.css', import.meta.url), 'utf8');
+		expect(cssDjango).toMatch(/\.regiao-mapa \.maplibregl-ctrl-bottom-right \{ top: var\(--espaco-4\); bottom: auto; \}/);
+	});
+
 	it('o grupo da camada vira cabeçalho quando muda (camadas_sinteticas: grupo = tema do estudo)', () => {
 		expect(lista).toContain('<li class="ag-camadas-grupo">{camada.grupo}</li>');
 			// Regressão do axe (rust-mapa.spec.js, regras `list` e `color-contrast`): li com role=presentation dentro da ul reprova,

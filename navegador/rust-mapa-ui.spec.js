@@ -432,8 +432,9 @@ test.describe('Mapa SvelteKit (T5.9.7 e T5.9.14)', () => {
         { type: 'Feature', id: 301, geometry: { type: 'Point', coordinates: [-48, -15] }, properties: { ...dados.features[0].properties, camada: 'Ponto', camada_id: 10, feicao_id: 301, atributo: 'ponto', valor: 'p' } },
         {
           type: 'Feature', id: 302,
-          // Polígono em L: o canto (-48.1,-14.9) está na caixa envolvente, mas fora da área preenchida.
-          geometry: { type: 'Polygon', coordinates: [[[-48.1, -15.1], [-47.9, -15.1], [-47.9, -14.95], [-47.95, -14.95], [-47.95, -14.9], [-48.1, -14.9], [-48.1, -15.1]]] },
+          // Polígono em L: a quina do topo à esquerda (-48.02,-14.92) está na caixa envolvente, mas fora da área preenchida.
+          // A quina fica à esquerda porque a atribuição do MapLibre agora fica no topo à direita (paridade com o Django, agrion-proprio.css:55).
+          geometry: { type: 'Polygon', coordinates: [[[-48.1, -15.1], [-47.9, -15.1], [-47.9, -14.9], [-47.95, -14.9], [-47.95, -14.95], [-48.1, -14.95], [-48.1, -15.1]]] },
           properties: { ...dados.features[0].properties, camada: 'Recorte', camada_id: 11, feicao_id: 302, atributo: 'area', valor: 'a' },
         },
       ],
@@ -457,7 +458,7 @@ test.describe('Mapa SvelteKit (T5.9.7 e T5.9.14)', () => {
     await desligarOlho(page.locator('#lista-camadas button[data-olho][data-camada-id="10"]'));
     await ligarOlho(page.locator('#lista-camadas button[data-olho][data-camada-id="11"]'));
     // Mesma busca de clicarNaFeicao: em 320 a página rola e o cabeçalho fixo cobre o topo do mapa (medido: HEADER.ag-topo em y 42).
-    const fora = await acharPontoNoCanvas(page, [[-47.92, -14.92]]);
+    const fora = await acharPontoNoCanvas(page, [[-48.02, -14.92]]);
     await page.mouse.click(fora.x, fora.y);
     // Toque sem feição abre a folha com "Sem informação" (mapa.js:462-468, como o teste de consulta da folha): o polígono fora da forma não entra.
     await expect(page.locator('#ficha')).toBeVisible();
@@ -600,6 +601,39 @@ test.describe('Mapa SvelteKit (T5.9.7 e T5.9.14)', () => {
     const seletorComSatelite = await fundo.boundingBox();
     const cobreAtribuicao = !(atribuicao.x + atribuicao.width <= seletorComSatelite.x || seletorComSatelite.x + seletorComSatelite.width <= atribuicao.x || atribuicao.y + atribuicao.height <= seletorComSatelite.y || seletorComSatelite.y + seletorComSatelite.height <= atribuicao.y);
     expect(cobreAtribuicao, `atribuição ${JSON.stringify(atribuicao)} e fundo ${JSON.stringify(seletorComSatelite)} não podem se cobrir`).toBe(false);
+  });
+
+  // Atribuição do MapLibre (Django: agrion-proprio.css:55, `.regiao-mapa .maplibregl-ctrl-bottom-right`): em 320×568 sai do canto
+  // de baixo e fica no topo do mapa, fora do painel de Camadas e da folha da ficha. Sem a classe regiao-mapa no quadro, a regra não casa.
+  test('atribuição fica no topo do mapa em 320×568, fora do painel de Camadas e da ficha', async ({ page }) => {
+    const sobrepoe = (a, b) => !(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
+    await page.setViewportSize({ width: 320, height: 568 });
+    await instalarFixtures(page, { dados: { ...dados, alertas: [] } });
+    await entrar(page);
+    const mapa = await page.locator('#mapa').boundingBox();
+    const atribuicao = await page.locator('.maplibregl-ctrl-attrib-button').boundingBox();
+    expect(atribuicao.y, `atribuição ${JSON.stringify(atribuicao)} fora do topo do mapa ${JSON.stringify(mapa)}`).toBeLessThan(mapa.y + mapa.height * 0.25);
+    expect(sobrepoe(atribuicao, await page.locator('.ag-camadas').boundingBox()), 'atribuição coberta pelo painel de Camadas').toBe(false);
+    await ligarOlho(page.locator('#lista-camadas button[data-olho]').first());
+    await clicarNaAreaLivre(page);
+    await expect(page.locator('#ficha')).toBeVisible();
+    // A página rola ao abrir a folha: a posição da atribuição é medida de novo, não a de antes da ficha (senão a comparação é com coordenadas velhas).
+    const atribuicaoComFicha = await page.locator('.maplibregl-ctrl-attrib-button').boundingBox();
+    expect(sobrepoe(atribuicaoComFicha, await page.locator('#ficha').boundingBox()), 'atribuição coberta pela folha da ficha').toBe(false);
+  });
+
+  // Controle de opacidade: label.ag-camada-opacidade vem com hidden quando a camada está desligada. A regra `#lista-camadas label`
+  // (display:flex) não pode anular o hidden. Mutação: sem `.ag-camada-opacidade[hidden]` o rótulo aparece com a camada desligada.
+  test('controle de opacidade some com a camada desligada e aparece ao ligar', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await instalarFixtures(page, {});
+    await entrar(page);
+    const rotulo = page.locator('#lista-camadas .ag-camada-opacidade').first();
+    await expect(rotulo).toBeHidden();
+    expect(await rotulo.evaluate((el) => getComputedStyle(el).display)).toBe('none');
+    await ligarOlho(page.locator('#lista-camadas button[data-olho]').first());
+    await expect(rotulo).toBeVisible();
+    expect(await rotulo.evaluate((el) => getComputedStyle(el).display)).toBe('flex');
   });
 
   // T6.2 (telas.md §4, abaixo de 48 rem): a ficha vira folha até a base; "Fechar ficha" e Esc devolvem o painel.

@@ -721,7 +721,7 @@ function fundoNeutro() {
 			<div class="ag-aviso" data-tipo="aviso" id="aviso-arquivada"><div class="ag-aviso-corpo"><p class="ag-aviso-titulo">Fazenda arquivada</p><p class="ag-aviso-texto">Só leitura. Desarquive para editar.</p></div></div>
 		{/if}
 		<div class="ag-mapa-area-aba" hidden={aba !== 'mapa'}>
-		<div class="ag-mapa-quadro">
+		<div class="ag-mapa-quadro regiao-mapa">
 		{#if !camadasAbertas}
 			<button id="reabrir-camadas" class="ag-botao ag-mapa-flutuante ag-mapa-reabrir" data-variante="secundario" data-tamanho="md" type="button" onclick={() => (camadasAbertas = true)}><Icone nome="layers" />Camadas</button>
 		{/if}
@@ -1039,6 +1039,10 @@ function fundoNeutro() {
 		display: flex;
 		gap: 6px;
 		align-items: center;
+	}
+	/* Com id na frente, `.ag-camada-opacidade[hidden]` perderia para `#lista-camadas label` (display:flex): o id entra no seletor. */
+	#lista-camadas label[hidden] {
+		display: none;
 	}
 	/* Camada oculta: o Django esmaecia o nome com opacity 0.45 (servidor/.../styles/mapa.css:12), que dá 2,59:1 sobre o branco
 	   (axe color-contrast, WCAG 1.4.3). Aqui só a amostra segue esmaecida (é decorativa, aria-hidden); o nome vira texto secundário (5,99:1). */
