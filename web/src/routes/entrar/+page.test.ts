@@ -15,8 +15,8 @@ describe('tela de entrar do SvelteKit (T5.9.6, paridade P1)', () => {
 	});
 
 	it('associa os rótulos aos campos de CPF e senha (equivalente ao teste de marcação do SSR removido, T5.9.1)', () => {
-		expect(body).toContain('<label for="cpf">CPF</label>');
-		expect(body).toContain('<label for="senha">Senha</label>');
+		expect(body).toContain('<label class="ag-rotulo" for="cpf">CPF</label>');
+		expect(body).toContain('<label class="ag-rotulo" for="senha">Senha</label>');
 	});
 
 	it('o formulário é POST: antes da hidratação, CPF e senha nunca vão na URL', () => {

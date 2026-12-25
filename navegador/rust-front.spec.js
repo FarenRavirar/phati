@@ -21,10 +21,27 @@ async function entrar(page) {
   await page.locator('#senha').fill(SENHA);
   await page.locator('form button').click();
   await page.waitForURL((url) => url.pathname === INICIO && !url.search && !url.hash);
-  await expect(page.getByRole('complementary', { name: 'Navegação' })).toBeVisible();
+  // Abaixo de 1024 px (casca.css) a gaveta fica fechada com visibility:hidden, e getByRole ignora esse elemento: usa o seletor da aside.
+  const barra = page.locator('aside[aria-label="Navegação"]');
+  if ((page.viewportSize()?.width ?? 1280) > 1024) await expect(barra).toBeVisible();
+  else {
+    await expect(barra).toBeAttached();
+    await expect(barra).toBeHidden();
+  }
 }
 
-// Abaixo de 600 px a gaveta sai fechada: abre pelo botão Menu (aria-expanded) antes de tocar no conteúdo dela.
+// Age como o usuário: leva o alvo para o centro da janela, longe do header (o topo fica sobre a dobra no celular).
+async function noCentro(alvo) {
+  await alvo.evaluate((e) => e.scrollIntoView({ block: 'center', inline: 'nearest' }));
+}
+
+// Os painéis do Django cobrem parte do mapa (camadas, à esquerda no computador; faixa de baixo no celular): recolhe antes de apontar.
+async function recolherSeCobre(page) {
+  const recolher = page.getByRole('button', { name: 'Recolher camadas', exact: true });
+  if (await recolher.isVisible()) await recolher.click();
+}
+
+// Abaixo de 1024 px (casca.css) a gaveta sai fechada: abre pelo botão Menu (aria-expanded) antes de tocar no conteúdo dela.
 async function abrirGaveta(page) {
   const botao = page.locator('button[aria-controls="gaveta-conteudo"]');
   if ((await botao.isVisible()) && (await botao.getAttribute('aria-expanded')) === 'false') await botao.click();
@@ -152,6 +169,38 @@ test('casca cabe na largura do viewport (sem rolagem horizontal) em 1280×720 e 
   expect(medidas.rolagem, 'rolagem horizontal').toBeLessThanOrEqual(medidas.janela);
 });
 
+// T7.1 (R15, A11): cabeçalhos da pilha Rust nas páginas sem sessão (entrar e 404) e no mapa com sessão. CSP sem
+// unsafe-inline, DENY, nosniff e Referrer-Policy: same-origin nas páginas comuns; o mapa com fundo Google ligado usa
+// strict-origin-when-cross-origin (variante do R15, lib.rs cabecalhos_csp). Remover um cabeçalho ou pôr unsafe-inline reprova.
+// A página de 404 não tem script: a política dela é `default-src 'none'`, sem hash (mais restrita que a da tela de entrar).
+function conferirCabecalhosDeSeguranca(resposta, referenciador, { comScript = true } = {}) {
+  const csp = resposta.headers()['content-security-policy'] ?? '';
+  expect(csp, 'CSP ausente').not.toBe('');
+  if (comScript) expect(csp).toContain("script-src 'self' 'sha256-");
+  expect(csp).not.toContain('unsafe-inline');
+  expect(csp).toContain("frame-ancestors 'none'");
+  expect(resposta.headers()['x-frame-options']).toBe('DENY');
+  expect(resposta.headers()['x-content-type-options']).toBe('nosniff');
+  expect(resposta.headers()['referrer-policy']).toBe(referenciador);
+}
+
+test('sem sessão: entrar e rota inexistente levam CSP sem unsafe-inline, DENY, nosniff e same-origin', async ({ page }) => {
+  const entrar = await page.request.get(new URL('/entrar', base).toString(), { maxRedirects: 0 });
+  expect(entrar.status()).toBe(200);
+  conferirCabecalhosDeSeguranca(entrar, 'same-origin');
+  const inexistente = await page.request.get(new URL('/rota-que-nao-existe-t71', base).toString(), { maxRedirects: 0 });
+  expect(inexistente.status()).toBe(404);
+  conferirCabecalhosDeSeguranca(inexistente, 'same-origin', { comScript: false });
+});
+
+test('com sessão: o mapa leva CSP sem unsafe-inline e strict-origin-when-cross-origin (fundo Google ligado)', async ({ page }) => {
+  await abrirFazenda(page);
+  const mapa = await page.request.get(new URL(INICIO, base).toString(), { maxRedirects: 0 });
+  expect(mapa.status()).toBe(200);
+  conferirCabecalhosDeSeguranca(mapa, 'strict-origin-when-cross-origin');
+  expect(mapa.headers()['content-security-policy']).toContain('blob:');
+});
+
 // T6.1 (decisão do mantenedor, 2026-12-23): "/" leva ao início para quem tem sessão e ao login para quem não tem.
 test('/ sem sessão vai ao login; com sessão abre o início com o seletor', async ({ page }) => {
   const sem = await page.request.get(new URL('/', base).toString(), { maxRedirects: 0 });
@@ -261,8 +310,8 @@ for (const viewport of [
       const forma = /^-?\d+,\d{5}, -?\d+,\d{5}$/;
       await expect(coordenada).toHaveText(forma);
       const inicial = await coordenada.textContent();
-      // No celular o mapa fica abaixo da dobra: sem rolar, o mouse vai para fora da janela e o evento não chega.
-      await page.locator('#mapa').scrollIntoViewIfNeeded();
+      await recolherSeCobre(page);
+      await noCentro(page.locator('#mapa'));
       const caixa = await page.locator('#mapa').boundingBox();
       await page.mouse.move(caixa.x + caixa.width * 0.2, caixa.y + caixa.height * 0.2);
       await expect.poll(() => coordenada.textContent()).not.toBe(inicial);
@@ -272,9 +321,13 @@ for (const viewport of [
     test('Recolher camadas esconde o painel e o botão Camadas o reabre', async ({ page }) => {
       await abrirFazenda(page);
       await expect(page.locator('#lista-camadas')).toBeVisible();
-      await page.getByRole('button', { name: 'Recolher camadas', exact: true }).click();
+      const recolher = page.getByRole('button', { name: 'Recolher camadas', exact: true });
+      await noCentro(recolher);
+      await recolher.click();
       await expect(page.locator('#lista-camadas')).toBeHidden();
-      await page.getByRole('button', { name: 'Camadas', exact: true }).click();
+      const reabrir = page.getByRole('button', { name: 'Camadas', exact: true });
+      await noCentro(reabrir);
+      await reabrir.click();
       await expect(page.locator('#lista-camadas')).toBeVisible();
     });
 
@@ -326,14 +379,14 @@ test('Compartilhar sem permissão do navegador mostra a falha e não some com a 
 test('meta da fazenda mostra fonte e data da área; sem fonte na semente, "Sem informação"', async ({ page }) => {
   await entrar(page);
   await expect(page.locator('#status-mapa')).toHaveText('Mapa pronto.');
-  await expect(page.locator('.meta-fazenda')).toContainText('fonte: Sem informação · atualizado em Sem informação');
+  await expect(page.locator('.ag-fazenda-meta')).toContainText(/fonte: Sem informação · Sem informação · atualizado em \d{2}\/\d{2}\/\d{4}/);
   await page.goto(new URL('/empresa/1/fazenda/2', base).toString());
   await expect(page.locator('#status-mapa')).toHaveText('Mapa pronto.');
-  await expect(page.locator('.meta-fazenda')).toContainText('fonte: Sem informação · atualizado em Sem informação');
+  await expect(page.locator('.ag-fazenda-meta')).toContainText(/fonte: Sem informação · Sem informação · atualizado em \d{2}\/\d{2}\/\d{4}/);
 });
 
 // Abas e sub-área (T6.1, spec 012 R21; Django fazenda.py:102 e urls.py:9). Sub-áreas do seed: 1 (raiz), 2 (filha de 1),
-// 4 (neta de 2) na fazenda 1; 3 na fazenda 2. Acesso negativo: sub-área de outra fazenda ou inexistente vira "Não encontrado.".
+// 4 (neta de 2) na fazenda 1; 3 na fazenda 2. Acesso negativo: sub-área de outra fazenda ou inexistente vira "Página não encontrada" (404 do Django).
 test('abas da fazenda: ?aba=divisao mostra a divisão com "Abrir" e esconde o mapa', async ({ page }) => {
   await entrar(page);
   await page.goto(new URL('/empresa/1/fazenda/1?aba=divisao', base).toString());
@@ -456,11 +509,11 @@ test('sub-área: página própria mostra nome, nível e a árvore de dentro, com
   await expect(page.getByRole('button', { name: /Renomear|Arquivar|Cadastrar/ })).toHaveCount(0);
 });
 
-test('sub-área de outra fazenda ou inexistente responde "Não encontrado." (acesso negado, sem vazar dado)', async ({ page }) => {
+test('sub-área de outra fazenda ou inexistente responde "Página não encontrada" (acesso negado, sem vazar dado)', async ({ page }) => {
   await entrar(page);
   for (const caminho of ['/empresa/1/fazenda/1/sub-area/3', '/empresa/1/fazenda/1/sub-area/999999']) {
     await page.goto(new URL(caminho, base).toString());
-    await expect(page.locator('#subarea-nao-encontrada')).toHaveText('Não encontrado.');
+    await expect(page.locator('#subarea-nao-encontrada')).toContainText('Página não encontrada');
     await expect(page.locator('#pagina-subarea')).not.toContainText('Subarea Sintetica Dois');
   }
 });

@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// Nome configurado do nível, ou "Nível N" se não há (Django `niveis.nome_do_nivel`): nunca "Sem informação" aqui.
-async fn nome_do_nivel(
+pub(crate) async fn nome_do_nivel(
     tx: &mut Transaction<'_, Postgres>,
     empresa_id: i64,
     nivel: i32,
@@ -112,8 +112,8 @@ async fn dentro_da_subarea(
     Ok(linhas)
 }
 
-/// Casca com status 404 para sub-área fora do alcance ou inexistente: a página mostra o "Não encontrado." do Django
-/// (mesma casca para as duas causas, D063). Privada como o 404 da página fixa, e marcada para não ser trocada por ela.
+/// Casca com status 404 para sub-área fora do alcance ou inexistente: a página mostra o 404 do Django ("Página não
+/// encontrada", `404.html`), com o mesmo texto para as duas causas (mesma casca, D063). Privada como o 404 da página fixa, e marcada para não ser trocada por ela.
 async fn casca_nao_encontrada(estado: &EstadoWeb) -> Response {
     let mut resposta = casca_do_mapa(estado).await;
     // Sem casca no build, `casca_do_mapa` responde 503: a negativa segue como 404 de texto, igual ao da API.

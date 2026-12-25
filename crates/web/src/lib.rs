@@ -540,8 +540,12 @@ pub fn roteador_com_envio(
             estado.clone(),
             paginas_de_erro,
         ))
-        .layer(middleware::from_fn_with_state(estado.clone(), cabecalhos))
-        .layer(middleware::from_fn_with_state(estado, proteger_mutacao))
+        // `proteger_mutacao` fica de dentro de `cabecalhos`: a página "Formulário vencido" (403 de CSRF) sai com a política de cabeçalhos.
+        .layer(middleware::from_fn_with_state(
+            estado.clone(),
+            proteger_mutacao,
+        ))
+        .layer(middleware::from_fn_with_state(estado, cabecalhos))
         .layer(DefaultBodyLimit::max(LIMITE_CORPO as usize))
         .layer(sessoes)
 }
@@ -610,7 +614,7 @@ async fn entrar_post(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    logar_tentativa_login(&entrada, &headers);
+    logar_tentativa_login(&headers);
     // Instante anterior à leitura do hash: a troca de senha que comitar depois desta leitura corta esta sessão.
     let entrada_em = OffsetDateTime::now_utc();
     let resultado = match autenticar(
@@ -623,7 +627,7 @@ async fn entrar_post(
     {
         Ok(resultado) => resultado,
         Err(erro) => {
-            logar_falha_login(&entrada, &headers, &erro);
+            logar_falha_login(&headers, &erro);
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
@@ -670,21 +674,16 @@ fn cabecalhos_sensiveis(headers: &axum::http::HeaderMap) -> (&str, &str, &str) {
     (token, cookie, chave_api)
 }
 
-// A camada global redige os valores sensíveis antes de qualquer formatação de log.
-fn logar_tentativa_login(entrada: &EntradaLogin, headers: &axum::http::HeaderMap) {
+// A camada global redige os valores sensíveis antes de qualquer formatação de log. CPF e senha não entram no log nem
+// como campo: a redação só cobre o que chega a ela, e o campo que nunca é emitido não depende dela.
+fn logar_tentativa_login(headers: &axum::http::HeaderMap) {
     let (token, cookie, chave_api) = cabecalhos_sensiveis(headers);
-    #[rustfmt::skip]
-    tracing::info!(cpf = %entrada.cpf, senha = %entrada.senha, token = %token, cookie = %cookie, chave_api = %chave_api, "tentativa de login");
+    tracing::info!(token = %token, cookie = %cookie, chave_api = %chave_api, "tentativa de login");
 }
 
-fn logar_falha_login(
-    entrada: &EntradaLogin,
-    headers: &axum::http::HeaderMap,
-    erro: &login::ErroLogin,
-) {
+fn logar_falha_login(headers: &axum::http::HeaderMap, erro: &login::ErroLogin) {
     let (token, cookie, chave_api) = cabecalhos_sensiveis(headers);
-    #[rustfmt::skip]
-    tracing::error!(cpf = %entrada.cpf, senha = %entrada.senha, token = %token, cookie = %cookie, chave_api = %chave_api, erro = %erro, "falha ao autenticar");
+    tracing::error!(token = %token, cookie = %cookie, chave_api = %chave_api, erro = %erro, "falha ao autenticar");
 }
 
 async fn painel(OriginalUri(uri): OriginalUri, session: Session) -> Response {
@@ -869,10 +868,10 @@ async fn proteger_mutacao(
             .get(header::ORIGIN)
             .and_then(|v| v.to_str().ok())
         else {
-            return StatusCode::FORBIDDEN.into_response();
+            return recusa_csrf(&estado, request.headers()).await;
         };
         if origem != estado.origem_publica {
-            return StatusCode::FORBIDDEN.into_response();
+            return recusa_csrf(&estado, request.headers()).await;
         }
         let Ok(token) = get_or_create_token(&session).await else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -882,10 +881,10 @@ async fn proteger_mutacao(
             .get(TOKEN_HEADER)
             .and_then(|v| v.to_str().ok())
         else {
-            return StatusCode::FORBIDDEN.into_response();
+            return recusa_csrf(&estado, request.headers()).await;
         };
         if !comparacao_constante(recebido.as_bytes(), token.as_bytes()) {
-            return StatusCode::FORBIDDEN.into_response();
+            return recusa_csrf(&estado, request.headers()).await;
         }
     }
     next.run(request).await
@@ -938,11 +937,18 @@ async fn paginas_de_erro(
     }
     // Erro do servidor sai como página própria: a casca do SvelteKit abriria a página normal, e os dados chegariam depois.
     if status.is_server_error() {
-        return com_retry_after(resposta.headers(), pagina_de_erro_servidor(status));
+        let pagina = match pagina_de_erro_no_molde(&estado, status, TEXTO_ERRO_SERVIDOR).await {
+            Some(pagina) => pagina,
+            None => pagina_de_erro_servidor(status),
+        };
+        return com_retry_after(resposta.headers(), pagina);
     }
-    // 404 sai como página fixa, sem casca: a casca abriria a fazenda, que pede o catálogo e mostra erro de carga.
+    // 404 sai como página própria, sem o corpo do app: a casca abriria a fazenda, que pede o catálogo e mostra erro de carga.
     if status == StatusCode::NOT_FOUND {
-        return pagina_de_erro_nao_encontrado();
+        return match pagina_de_erro_no_molde(&estado, status, TEXTO_NAO_ENCONTRADO).await {
+            Some(pagina) => pagina,
+            None => pagina_de_erro_nao_encontrado(),
+        };
     }
     let Some(estatico) = estado.estatico.as_ref() else {
         return resposta;
@@ -954,6 +960,54 @@ async fn paginas_de_erro(
         }
         None => resposta,
     }
+}
+
+/// Texto de uma página de erro no molde do Django: título e aviso, iguais aos templates `404.html`, `500.html` e `403_csrf.html`.
+#[derive(Clone, Copy)]
+pub(crate) struct TextoDeErro {
+    pub titulo: &'static str,
+    pub aviso: &'static str,
+}
+
+const TEXTO_NAO_ENCONTRADO: TextoDeErro = TextoDeErro {
+    titulo: "Página não encontrada",
+    aviso: "Esta página não existe ou você não tem acesso a ela.",
+};
+const TEXTO_ERRO_SERVIDOR: TextoDeErro = TextoDeErro {
+    titulo: "Erro no servidor",
+    aviso: "Algo deu errado do nosso lado. Tente de novo em instantes.",
+};
+const TEXTO_CSRF_VENCIDO: TextoDeErro = TextoDeErro {
+    titulo: "Formulário vencido",
+    aviso: "A página ficou aberta por muito tempo ou o navegador bloqueou o cookie. Volte, recarregue a página e envie de novo.",
+};
+
+/// Página de erro com a identidade do Django, no build do SvelteKit (`estatico::pagina_de_erro`), com o status pedido.
+/// Sem build: `None`, e o chamador usa a página fixa de antes.
+async fn pagina_de_erro_no_molde(
+    estado: &EstadoWeb,
+    status: StatusCode,
+    texto: TextoDeErro,
+) -> Option<Response> {
+    let mut pagina = estado
+        .estatico
+        .as_ref()?
+        .pagina_de_erro(texto.titulo, texto.aviso)
+        .await?;
+    *pagina.status_mut() = status;
+    Some(pagina)
+}
+
+/// 403 de CSRF (origem ou token recusados). Pedido de navegador recebe a página "Formulário vencido" (`403_csrf.html`);
+/// o resto (JSON, sem Accept de navegador) segue com o 403 vazio de antes.
+async fn recusa_csrf(estado: &EstadoWeb, headers: &axum::http::HeaderMap) -> Response {
+    if pede_html(headers)
+        && let Some(pagina) =
+            pagina_de_erro_no_molde(estado, StatusCode::FORBIDDEN, TEXTO_CSRF_VENCIDO).await
+    {
+        return pagina;
+    }
+    StatusCode::FORBIDDEN.into_response()
 }
 
 /// Página de erro do servidor, com o texto de `web/src/lib/erro/textos.ts` (ramo 5xx). Texto fixo: nada do pedido entra.

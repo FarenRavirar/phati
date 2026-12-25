@@ -64,3 +64,62 @@ describe('load da sub-área: ids da URL', () => {
 		}
 	});
 });
+
+// Painel "Dentro desta" e "Voltar à fazenda" (spec 012, telas.md "Sub-área"; Django sub_area.html:14-15), pelo fonte:
+// a consulta roda no navegador (navegador/rust-*.spec.js), então aqui se confere a estrutura sem executar o fetch.
+describe('painel "Dentro desta" da sub-área (Django sub_area.html:14)', () => {
+	const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+	const markup = fonte.slice(fonte.indexOf('<main id="pagina-subarea">'));
+
+	it('caso feliz: a seção é painel (ag-painel) com título h2 "Dentro desta" e corpo ag-painel-corpo', () => {
+		expect(markup).toMatch(/<section aria-label="Dentro desta sub-área" class="ag-painel">/);
+		expect(markup).toContain('<header class="ag-painel-topo"><div><h2>Dentro desta</h2></div></header>');
+		expect(markup).toContain('<div class="ag-painel-corpo">');
+	});
+
+	it('caso feliz: mantém os ids que o navegador usa (pagina-subarea, sem-subareas-dentro, subarea-nao-encontrada, subarea-erro, aviso-arquivada)', () => {
+		for (const id of ['pagina-subarea', 'sem-subareas-dentro', 'subarea-nao-encontrada', 'subarea-erro', 'aviso-arquivada']) {
+			expect(markup).toContain(`id="${id}"`);
+		}
+		expect(markup).toContain('Nada cadastrado dentro desta sub-área.');
+	});
+
+	it('caso feliz: "Voltar à fazenda" aponta à fazenda sem ?aba= (como o Django, que cai na aba Mapa)', () => {
+		expect(markup).toMatch(/href=\{urlFazendaBase\}>Voltar à fazenda<\/a>/);
+		expect(fonte).toContain("const urlFazendaBase = $derived(ids ? `/empresa/${ids.empresa}/fazenda/${ids.fazenda}` : '/');");
+	});
+
+	it('caso infeliz: o botão de volta não usa o endereço da divisão (urlFazenda), que levaria à aba errada', () => {
+		expect(markup).not.toMatch(/href=\{urlFazenda\}>Voltar/);
+	});
+});
+
+// Rótulo do nível no cabeçalho: uma só fonte (`rotuloDoNivel`), como o Django `sub_area.html` (`{{ nivel }}`). Antes saía
+// "Nível 1 · Nível 1" quando o nível não tem nome cadastrado (Django `nome_do_nivel` já devolve "Nível N").
+describe('cabeçalho da sub-área: rótulo do nível (Django sub_area.html:8)', () => {
+	const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+
+	it('caso feliz: o cabeçalho mostra só rotuloDoNivel(nomeNivel), sem repetir o número do nível', () => {
+		expect(fonte).toContain('<p class="ag-fazenda-meta">{rotuloDoNivel(dados.nomeNivel)}</p>');
+		expect(fonte).not.toContain('Nível {dados.nivel}');
+	});
+
+	it('caso infeliz: nível sem nome (null) cai em "Sem informação", nunca em "Nível N · Nível N" (subarea.test.ts)', () => {
+		expect(fonte).not.toMatch(/Nível \{dados\.nivel\} ·/);
+	});
+});
+
+// "Não encontrado." saiu: a sub-área fora do alcance mostra o 404 do Django (404.html), com o mesmo texto de +error.svelte.
+describe('sub-área fora do alcance: texto do 404 do Django (404.html)', () => {
+	const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+	const bloco = fonte.slice(fonte.indexOf('id="subarea-nao-encontrada"'), fonte.indexOf('id="subarea-erro"'));
+
+	it('caso feliz: o bloco id="subarea-nao-encontrada" traz o título e o aviso do 404 do Django', () => {
+		expect(bloco).toContain('<h1>Página não encontrada</h1>');
+		expect(bloco).toContain('Esta página não existe ou você não tem acesso a ela.');
+	});
+
+	it('caso infeliz: o texto antigo "Não encontrado." não volta (mutação: restaurar o texto antigo falha aqui)', () => {
+		expect(fonte).not.toContain('Não encontrado.');
+	});
+});

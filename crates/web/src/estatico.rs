@@ -40,6 +40,7 @@ pub struct Estatico {
     dir: Arc<PathBuf>,
     politicas: Arc<HashMap<String, String>>,
     cascas: Arc<Vec<Vec<u8>>>,
+    logo: Arc<Option<String>>,
 }
 
 impl Estatico {
@@ -49,10 +50,12 @@ impl Estatico {
             .iter()
             .filter_map(|casca| std::fs::read(dir.join(casca.trim_start_matches('/'))).ok())
             .collect();
+        let logo = logo_horizontal(&dir);
         Self {
             dir: Arc::new(dir),
             politicas: Arc::new(politicas),
             cascas: Arc::new(cascas),
+            logo: Arc::new(logo),
         }
     }
 
@@ -114,6 +117,27 @@ impl Estatico {
         Ok(Response::from_parts(partes, Body::from(bytes)))
     }
 
+    /// Página de erro no molde do Django (`publica.html`): o `<head>` da casca `/spa.html` (CSS do build e meta CSP), com
+    /// o título e o aviso do erro. Sem o corpo do app, então nenhum script sobe e o mapa não abre. Sem build: `None`.
+    pub async fn pagina_de_erro(&self, titulo: &str, aviso: &str) -> Option<Response> {
+        let politica = self.politicas.get("/spa.html")?.clone();
+        let casca = tokio::fs::read_to_string(self.dir.join("spa.html"))
+            .await
+            .ok()?;
+        let html = html_de_erro(&casca, titulo, aviso, self.logo.as_deref())?;
+        let resposta = (
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            )],
+            html,
+        )
+            .into_response();
+        let mut resposta = crate::marcar_resposta_privada(resposta);
+        resposta.extensions_mut().insert(PoliticaEstatica(politica));
+        Some(resposta)
+    }
+
     /// Política do HTML `caminho` (a mesma que `html` envia), sem tocar no arquivo.
     pub fn politica(&self, caminho: &str) -> Option<&str> {
         self.politicas.get(caminho).map(String::as_str)
@@ -138,6 +162,48 @@ impl Estatico {
         resposta.extensions_mut().insert(PoliticaEstatica(politica));
         Some(resposta)
     }
+}
+
+const FIM_HEAD: &str = "</head>";
+const TITULO_ABERTO: &str = "<title>";
+const TITULO_FECHADO: &str = "</title>";
+
+/// Caminho do logo horizontal do build (`/_app/immutable/assets/agrion-horizontal.<hash>.svg`): o nome tem hash, então
+/// é achado no diretório do build na subida. Sem o arquivo: `None`, e a página mostra só o texto da marca.
+pub fn logo_horizontal(dir: &Path) -> Option<String> {
+    let assets = dir.join("_app/immutable/assets");
+    let nome = std::fs::read_dir(assets)
+        .ok()?
+        .filter_map(Result::ok)
+        .find_map(|entrada| {
+            let nome = entrada.file_name().into_string().ok()?;
+            (nome.starts_with("agrion-horizontal.") && nome.ends_with(".svg")).then_some(nome)
+        })?;
+    Some(format!("/_app/immutable/assets/{nome}"))
+}
+
+/// Monta a página de erro: o `<head>` da casca até `</head>`, com o `<title>` trocado por `titulo · AgriOn`, e o molde
+/// público de `servidor/projeto/templates/publica.html` com o texto do erro. `None` se a casca não tem `</head>`.
+/// Os textos são constantes do código (nunca dado do pedido). A marca vai em texto: o logo do build tem nome com hash.
+pub fn html_de_erro(casca: &str, titulo: &str, aviso: &str, logo: Option<&str>) -> Option<String> {
+    let fim = casca.find(FIM_HEAD)?;
+    let cabeca = &casca[..fim];
+    let titulo_novo = format!("{TITULO_ABERTO}{titulo} · AgriOn{TITULO_FECHADO}");
+    let cabeca = match (cabeca.find(TITULO_ABERTO), cabeca.find(TITULO_FECHADO)) {
+        (Some(ini), Some(fim_titulo)) if ini < fim_titulo => format!(
+            "{}{titulo_novo}{}",
+            &cabeca[..ini],
+            &cabeca[fim_titulo + TITULO_FECHADO.len()..]
+        ),
+        _ => format!("{cabeca}{titulo_novo}"),
+    };
+    let marca = match logo {
+        Some(src) => format!("<img src=\"{src}\" alt=\"AgriOn\" width=\"146\" height=\"40\">"),
+        None => "<span>AgriOn</span>".to_owned(),
+    };
+    Some(format!(
+        "{cabeca}{FIM_HEAD}<body><div class=\"ag-publica\"><div class=\"ag-publica-form\"><header>{marca}</header><main class=\"ag-publica-caixa\"><div class=\"ag-cabecalho\"><div class=\"ag-cabecalho-texto\"><div class=\"ag-cabecalho-titulo\"><h1>{titulo}</h1></div></div></div><div class=\"ag-aviso\" data-tipo=\"erro\" role=\"alert\"><div class=\"ag-aviso-corpo\"><p class=\"ag-aviso-texto\">{aviso}</p></div></div><a class=\"ag-botao\" data-variante=\"primario\" data-tamanho=\"md\" href=\"/\">Voltar ao início</a></main><footer class=\"ag-publica-pe\"><span>© AgriOn</span></footer></div><aside class=\"ag-publica-marca\" aria-hidden=\"true\"><div class=\"ag-publica-marca-texto\"><h2>Gestão e inteligência territorial para o agro.</h2><p>Fazendas, talhões, camadas e pessoas num só lugar — com a permissão certa para cada um.</p></div></aside></div></body></html>"
+    ))
 }
 
 /// Política do cabeçalho de um HTML do build: a meta do kit sem `img-src` e `connect-src` (que o axum define), mais as
@@ -301,6 +367,102 @@ mod tests {
         std::fs::write(dir.join("entrar/index.html"), meta).unwrap();
         std::fs::write(dir.join("_app/app.js"), "console.log(1)").unwrap();
         dir
+    }
+
+    const CASCA_COM_CSS: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><title>GeoPortal</title><meta http-equiv=\"content-security-policy\" content=\"default-src 'self'\"><link href=\"/_app/immutable/assets/0.css\" rel=\"stylesheet\"></head><body><script>app()</script>CASCA-SPA</body></html>";
+
+    #[test]
+    fn pagina_de_erro_leva_o_css_do_build_e_o_molde_sem_o_corpo_do_app() {
+        let html = super::html_de_erro(
+            CASCA_COM_CSS,
+            "Página não encontrada",
+            "Esta página não existe.",
+            None,
+        )
+        .expect("casca com </head>");
+        assert!(
+            html.contains("<link href=\"/_app/immutable/assets/0.css\" rel=\"stylesheet\">"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<title>Página não encontrada · AgriOn</title>"),
+            "{html}"
+        );
+        assert!(html.contains("<div class=\"ag-publica\">"), "{html}");
+        assert!(html.contains("<h1>Página não encontrada</h1>"), "{html}");
+        assert!(html.contains("Esta página não existe."), "{html}");
+        assert!(html.contains("© AgriOn"), "{html}");
+        // Caso infeliz: o corpo do app (e o script de boot) não entra; o título do kit não sobra.
+        assert!(!html.contains("CASCA-SPA"), "{html}");
+        assert!(!html.contains("<script"), "{html}");
+        assert!(!html.contains("<title>GeoPortal</title>"), "{html}");
+    }
+
+    #[test]
+    fn pagina_de_erro_usa_o_logo_do_build_quando_existe() {
+        let html = super::html_de_erro(
+            CASCA_COM_CSS,
+            "Erro",
+            "Aviso",
+            Some("/_app/immutable/assets/agrion-horizontal.x.svg"),
+        )
+        .unwrap();
+        assert!(
+            html.contains(
+                "<img src=\"/_app/immutable/assets/agrion-horizontal.x.svg\" alt=\"AgriOn\""
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("<span>AgriOn</span>"), "{html}");
+    }
+
+    #[test]
+    fn pagina_de_erro_sem_logo_no_build_mostra_so_o_texto_da_marca() {
+        let html = super::html_de_erro(CASCA_COM_CSS, "Erro", "Aviso", None).unwrap();
+        assert!(html.contains("<span>AgriOn</span>"), "{html}");
+        assert!(!html.contains("<img src"), "{html}");
+    }
+
+    #[test]
+    fn logo_horizontal_acha_o_svg_com_hash_e_ignora_o_resto() {
+        let dir = std::env::temp_dir().join(format!("phati-logo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let assets = dir.join("_app/immutable/assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join("agrion-simbolo-branco.Ab.svg"), "<svg/>").unwrap();
+        assert_eq!(
+            super::logo_horizontal(&dir),
+            None,
+            "sem o horizontal não há logo"
+        );
+        std::fs::write(assets.join("agrion-horizontal.Cku-bKQN.svg"), "<svg/>").unwrap();
+        assert_eq!(
+            super::logo_horizontal(&dir).as_deref(),
+            Some("/_app/immutable/assets/agrion-horizontal.Cku-bKQN.svg")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            super::logo_horizontal(&dir),
+            None,
+            "build sem diretório de assets"
+        );
+    }
+
+    #[test]
+    fn pagina_de_erro_sem_head_fechado_nao_monta_nada() {
+        assert!(
+            super::html_de_erro("<html><body>sem head</body></html>", "x", "y", None).is_none()
+        );
+    }
+
+    #[test]
+    fn pagina_de_erro_sem_title_na_casca_ainda_leva_o_titulo() {
+        let casca = "<html><head><meta charset=\"utf-8\"></head><body>x</body></html>";
+        let html = super::html_de_erro(casca, "Formulário vencido", "Recarregue.", None).unwrap();
+        assert!(
+            html.contains("<title>Formulário vencido · AgriOn</title>"),
+            "{html}"
+        );
     }
 
     async fn status_de(estatico: &Estatico, caminho: &str) -> StatusCode {

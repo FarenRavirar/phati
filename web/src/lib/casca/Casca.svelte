@@ -5,6 +5,10 @@
 	import { buscarEscopo, filtrarEscopo, type EmpresaEscopo } from '../escopo/escopo';
 	import { urlDeLoginPorSessao } from '../acesso/sessao';
 	import { page } from '$app/state';
+	import Icone from '../icones/Icone.svelte';
+	import { trilhaDoTopo } from './trilha.svelte';
+	// Logo do próprio build do Django (sem cópia), como na casca do Django (`servidor/projeto/templates/casca.html`).
+	import logoHorizontal from '../../../../servidor/projeto/static/projeto/agrion/logo/agrion-horizontal.svg?url';
 
 	// Casca de navegação das telas autenticadas (P3, P4 e P2). Os itens vêm do /escopo, já filtrados pelo servidor.
 	let { children }: { children: Snippet } = $props();
@@ -17,6 +21,7 @@
 	let falha = $state('');
 	let busca = $state('');
 	let gavetaAberta = $state(false);
+	let botaoMenu: HTMLButtonElement | undefined = $state();
 	let saindo = $state(false);
 	let erroSair = $state('');
 
@@ -58,16 +63,23 @@
 			erroSair = resultado.mensagem;
 		}
 	}
+	// Escape fecha a gaveta e devolve o foco ao botão Menu, como casca.js (teclado: fecharGaveta(true)).
+	function aoPressionarTecla(evento: KeyboardEvent) {
+		if (evento.key !== 'Escape' || !gavetaAberta) return;
+		gavetaAberta = false;
+		botaoMenu?.focus();
+	}
 </script>
 
-<div class="casca">
-	<aside class="gaveta" data-aberta={gavetaAberta} aria-label="Navegação">
-		<button type="button" class="botao-gaveta" aria-expanded={gavetaAberta} aria-controls="gaveta-conteudo" onclick={() => (gavetaAberta = !gavetaAberta)}>
-			Menu
-		</button>
-		<div id="gaveta-conteudo" class="gaveta-conteudo">
-			<label for="busca-escopo">Buscar fazenda</label>
-			<input id="busca-escopo" type="search" maxlength="100" autocomplete="off" bind:value={busca} />
+<svelte:window onkeydown={aoPressionarTecla} />
+<div class="ag-casca" data-js data-gaveta={gavetaAberta ? '' : undefined}>
+	<aside class="ag-sidebar" aria-label="Navegação">
+		<div class="ag-sidebar-marca"><img src={logoHorizontal} alt="AgriOn" width="95" height="26" /></div>
+		<div id="gaveta-conteudo" class="ag-sidebar-conteudo">
+			<label class="ag-rotulo" for="busca-escopo">Buscar fazenda</label>
+			<div class="ag-controle-wrap">
+				<input class="ag-controle" id="busca-escopo" type="search" maxlength="100" autocomplete="off" bind:value={busca} />
+			</div>
 
 			{#if carregando}
 				<p role="status">Carregando fazendas.</p>
@@ -76,67 +88,64 @@
 			{:else if visiveis.length === 0}
 				<p>Sem dados</p>
 			{:else}
-				{#each visiveis as empresa (empresa.id)}
-					<section>
-						<h2>{empresa.nome}</h2>
-						<ul>
+				<nav class="ag-nav-principal" aria-label="Fazendas">
+					{#each visiveis as empresa (empresa.id)}
+						<div class="ag-nav-grupo">
+							<h2 class="ag-nav-titulo">{empresa.nome}</h2>
 							{#each empresa.fazendas as fazenda (fazenda.id)}
 								<!-- data-sveltekit-reload: a CSP vem do documento (fazenda.rs, connect-src do satélite); sem recarga o documento de /inicio segue sem o satélite. -->
-								<li><a href="/empresa/{empresa.id}/fazenda/{fazenda.id}" data-sveltekit-reload>{fazenda.nome}</a></li>
+								<a class="ag-nav-item" href="/empresa/{empresa.id}/fazenda/{fazenda.id}" data-sveltekit-reload>{fazenda.nome}</a>
 							{/each}
-						</ul>
-					</section>
-				{/each}
+						</div>
+					{/each}
+				</nav>
 			{/if}
+		</div>
 
-			<button type="button" class="sair" onclick={sairDaConta} disabled={saindo}>Sair</button>
+		<!-- Avatar, nome e cargo do Django (casca.html:52-53) ficam de fora: a API não entrega o nome da pessoa nem o cargo (/escopo traz só empresas e fazendas). -->
+		<div class="ag-sidebar-pe">
+			<button type="button" class="ag-botao" data-variante="fantasma" data-tamanho="sm" onclick={sairDaConta} disabled={saindo}><Icone nome="log-out" />Sair</button>
 			{#if erroSair}
 				<p role="alert">{erroSair}</p>
 			{/if}
 		</div>
 	</aside>
-	<main class="conteudo">
-		{#key chaveDaTela}
-			{@render children()}
-		{/key}
-	</main>
+	{#if gavetaAberta}
+		<button type="button" class="ag-gaveta-fundo" tabindex="-1" aria-label="Fechar menu" onclick={() => (gavetaAberta = false)}></button>
+	{/if}
+	<div class="ag-principal">
+		<header class="ag-topo">
+			<button bind:this={botaoMenu} type="button" class="botao-gaveta ag-botao ag-topo-menu" data-variante="fantasma" data-tamanho="sm" aria-expanded={gavetaAberta} aria-controls="gaveta-conteudo" onclick={() => (gavetaAberta = !gavetaAberta)}>
+				<Icone nome="menu" />Menu
+			</button>
+			{#if trilhaDoTopo.partes.length > 0}
+				<div class="ag-topo-trilha">
+					<nav aria-label="Você está em">
+						<ol class="ag-trilha">
+							{#each trilhaDoTopo.partes as parte, indice (indice)}
+								<li aria-current={indice === trilhaDoTopo.partes.length - 1 ? 'page' : undefined}>{parte}</li>
+								{#if indice < trilhaDoTopo.partes.length - 1}<li aria-hidden="true">/</li>{/if}
+							{/each}
+						</ol>
+					</nav>
+				</div>
+			{/if}
+		</header>
+		<main class="ag-conteudo">
+			{#key chaveDaTela}
+				{@render children()}
+			{/key}
+		</main>
+	</div>
 </div>
 
 <style>
-	.casca {
+	/* Só o que o casca.css do Django não cobre: a lista de fazendas rola dentro da barra lateral. */
+	.ag-sidebar-conteudo {
 		display: grid;
-		grid-template-columns: minmax(12rem, 18rem) 1fr;
-		min-height: 100vh;
-	}
-	.gaveta {
-		padding: var(--espaco-3, 0.75rem);
-		border-right: 1px solid var(--cor-borda, #d0d7de);
-	}
-	.botao-gaveta {
-		display: none;
-	}
-	/* Alvo de toque de 24 px (WCAG 2.2 AA, target-size, axe): sem isto o link da fazenda fica baixo demais. */
-	.gaveta-conteudo a {
-		display: inline-flex;
-		align-items: center;
-		min-height: 1.5rem;
-		min-width: 1.5rem;
-	}
-	.conteudo {
-		padding: var(--espaco-4, 1rem);
-	}
-	@media (max-width: 600px) {
-		.casca {
-			grid-template-columns: 1fr;
-		}
-		.gaveta {
-			border-right: 0;
-		}
-		.botao-gaveta {
-			display: inline-block;
-		}
-		.gaveta[data-aberta='false'] .gaveta-conteudo {
-			display: none;
-		}
+		align-content: start;
+		gap: var(--espaco-2);
+		min-height: 0;
+		overflow-y: auto;
 	}
 </style>

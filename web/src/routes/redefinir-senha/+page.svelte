@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { confirmarRedefinicao, obterTokenRedefinir, segredoDoFragmento, TEXTOS, validarSenhas } from '../../lib/acesso/redefinir';
+	import Publica from '../../lib/molde/Publica.svelte';
 
 	let segredo = $state('');
 	let senha = $state('');
@@ -66,33 +67,45 @@
 	<title>{TEXTOS.titulo} · GeoPortal</title>
 </svelte:head>
 
-<main>
-	<h1>{TEXTOS.titulo}</h1>
+<Publica>
+	<div class="ag-cabecalho">
+		<div class="ag-cabecalho-texto">
+			<div class="ag-cabecalho-titulo"><h1>{TEXTOS.titulo}</h1></div>
+		</div>
+	</div>
 
 	{#if erro}
-		<p role="alert">{erro}</p>
+		<div class="ag-aviso" data-tipo="erro" role="alert"><div class="ag-aviso-corpo"><p class="ag-aviso-texto">{erro}</p></div></div>
 	{:else if sucesso}
-		<p role="status">{TEXTOS.sucesso}</p>
+		<div class="ag-aviso" data-tipo="sucesso" role="status"><div class="ag-aviso-corpo"><p class="ag-aviso-texto">{TEXTOS.sucesso}</p></div></div>
 	{/if}
 
 	{#if erro && token === '' && !encerrado}
-		<button type="button" onclick={carregarToken} disabled={buscandoToken}>Tentar de novo</button>
+		<button class="ag-botao" data-variante="secundario" data-tamanho="md" type="button" onclick={carregarToken} disabled={buscandoToken}>Tentar de novo</button>
 	{/if}
 
 	{#if !encerrado && !sucesso}
 		<!-- method=post: o segredo e a senha nunca vão na URL. Sem JS o POST é negado (CSRF), como no login. -->
-		<form method="post" action="/redefinir-senha/confirmar" onsubmit={enviar}>
-			<label for="senha_nova">{TEXTOS.senha}</label>
-			<input id="senha_nova" name="senha_nova" type="password" autocomplete="new-password" required bind:value={senha} />
+		<form method="post" action="/redefinir-senha/confirmar" onsubmit={enviar} class="ag-publica-formulario">
+			<div class="ag-campo" data-tamanho="lg">
+				<label class="ag-rotulo" for="senha_nova">{TEXTOS.senha}</label>
+				<div class="ag-controle-wrap">
+					<input class="ag-controle" id="senha_nova" name="senha_nova" type="password" autocomplete="new-password" required bind:value={senha} />
+				</div>
+			</div>
 
-			<label for="repeticao">{TEXTOS.repeticao}</label>
-			<input id="repeticao" name="repeticao" type="password" autocomplete="new-password" required bind:value={repeticao} />
+			<div class="ag-campo" data-tamanho="lg">
+				<label class="ag-rotulo" for="repeticao">{TEXTOS.repeticao}</label>
+				<div class="ag-controle-wrap">
+					<input class="ag-controle" id="repeticao" name="repeticao" type="password" autocomplete="new-password" required bind:value={repeticao} />
+				</div>
+			</div>
 
-			<button type="submit" disabled={enviando || token === ''}>{TEXTOS.botao}</button>
+			<button class="ag-botao" data-variante="primario" data-tamanho="lg" data-bloco type="submit" disabled={enviando || token === ''}>{TEXTOS.botao}</button>
 		</form>
 	{/if}
 
 	{#if sucesso || encerrado}
-		<p><a href="/entrar">Entrar</a></p>
+		<p class="ag-publica-esqueci"><a href="/entrar">Entrar</a></p>
 	{/if}
-</main>
+</Publica>

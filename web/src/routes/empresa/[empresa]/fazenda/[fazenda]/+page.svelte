@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import type { GeoJSONSourceSpecification, LayerSpecification, Map as MapLibreMapa, MapMouseEvent, RasterSourceSpecification } from 'maplibre-gl';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import { page } from '$app/state';
@@ -23,6 +23,7 @@
 		moverCamada,
 		renumerar,
 		semInformacao,
+		areaComRotulo,
 		SEM_INFORMACAO,
 		type Alerta,
 		type Catalogo,
@@ -31,8 +32,12 @@
 		type Feicao
 	} from '../../../../../lib/mapa/modelo';
 	import { alertasPorVisibilidade, dataDaAreaBr } from '../../../../../lib/mapa/modelo';
-	import { alternarAberto, contarSubareas, lerArvore, type NoArvore } from '../../../../../lib/mapa/arvore';
+	import { alternarAberto, contarSubareas, lerArvore, lerNivelUm, textoDoSubtituloDivisao, type NoArvore } from '../../../../../lib/mapa/arvore';
+	import { geolocalizacaoDisponivel, MENSAGEM_SEM_POSICAO, pedirPosicao } from '../../../../../lib/mapa/posicao';
+	import { LOGO_GOOGLE } from '../../../../../lib/mapa/logo';
 	import { abasDaFazenda, lerAba } from '../../../../../lib/mapa/abas';
+	import Icone from '../../../../../lib/icones/Icone.svelte';
+	import { definirTrilhaDoTopo } from '../../../../../lib/casca/trilha.svelte';
 	import { urlDaSubarea } from '../../../../../lib/mapa/subarea';
 	import { lerAreaDaUrl, lerFichaDaArea, linhasDaFicha, urlDaFichaDaArea, type FichaDaArea } from '../../../../../lib/mapa/ficha-area';
 	import {
@@ -57,6 +62,8 @@
 	} from '../../../../../lib/mapa/raster';
 	import { lerParametrosDaFazenda } from '../../../../../lib/mapa/rota';
 	import { textoDaCoordenadaDoPonteiro } from '../../../../../lib/mapa/ponteiro';
+	import { ajustarMargemDaCamera, centralizarNoToque, enquadrarFazenda } from '../../../../../lib/mapa/camera';
+		import { TEXTO_FICHA_VAZIA, textoDasCoordenadasDaConsulta } from '../../../../../lib/mapa/consulta';
 	import type { FundoOnline, MapaFundo } from '../../../../../lib/mapa/fundo-google';
 	import { ancoraDosDados, criarLigacaoDoSatelite } from '../../../../../lib/mapa/satelite';
 	import { sessaoVencida, urlDeLoginPorSessao } from '../../../../../lib/acesso/sessao';
@@ -73,6 +80,11 @@
 	let titulo = $state('Mapa da fazenda');
 	// Nome da empresa da trilha: vem do /escopo (o catálogo da fazenda não traz o nome da empresa). Vazio = "Sem informação".
 	let nomeEmpresa = $state('');
+	// Trilha do topo da casca (texto, sem link, como casca.html:60): empresa e fazenda. Sem nome da empresa, "Sem informação".
+	$effect(() => {
+		definirTrilhaDoTopo([semInformacao(nomeEmpresa), titulo]);
+		return () => definirTrilhaDoTopo([]);
+	});
 	let catalogo = $state<Catalogo | null>(null);
 	// Falha no carregamento do catálogo ou das camadas: a aba Camadas mostra o erro em vez de "Carregando camadas…".
 	let falhaCarga = $state(false);
@@ -85,6 +97,10 @@
 	let avisoCopia = $state('');
 	let arvore = $state<NoArvore[]>([]);
 	let estadoArvore = $state<'carregando' | 'pronta' | 'erro'>('carregando');
+	// Nível 1 da Divisão (Django fazenda.py:130): nome configurado e quantas sub-áreas são desse nível. Vem de /arvore.
+	let nivelUm = $state<{ nome: string; quantidade: number } | null>(null);
+	// Opacidade escolhida por camada (percentual): o rótulo "N%" acompanha o controle sem voltar ao valor da origem.
+	let opacidadePct = $state<Record<number, number>>({});
 	let abertos = $state<Set<number>>(new Set());
 	// Ficha da área da Divisão (`?area=`, Django `fazenda_ficha_corpo`): a escolha vive na URL; a ficha vem de /area/{id}.
 	let fichaArea = $state<FichaDaArea | null>(null);
@@ -143,6 +159,11 @@
 	let carregado = false;
 	let desmontado = false;
 
+	// Camada ligada no painel: o olho e a legenda seguem esta lista.
+	function ligada(id: number): boolean {
+		return visiveis.includes(id);
+	}
+
 	function texto(valor: string) {
 		status = valor;
 	}
@@ -173,10 +194,30 @@
 		mapaAtual.addLayer({ id: 'alertas-destaque', type: 'circle', source: 'origem-alertas', filter: ['in', ['geometry-type'], ['literal', ['Point', 'MultiPoint']]], paint: { 'circle-color': '#b91c1c', 'circle-radius': 8, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
 	}
 
+	// Mapa da tela para a margem acompanhar a ficha (mapa.js: mapaDaTela). Nasce nulo: antes do mapa não há câmera.
+	let mapaDaTela: MapLibreMapa | null = null;
+	// Consulta aberta por qualquer toque (mapa.js mostrarFlutuante); com feição, a ficha mostra a seleção. Derivada: a margem acompanha.
+	let consultaAberta = $state(false);
+	let pontoDaConsulta = $state<{ lat: number; lng: number } | null>(null);
+	const fichaAberta = $derived((ficha.length > 0 || consultaAberta) && aba === 'mapa');
+		// Tela estreita (até 48 rem) medida no cliente. Com a folha aberta, painel de camadas e controles ficam inertes (mapa.js:422-424).
+		let telaEstreita = $state(false);
+		function medirTelaEstreita() {
+			telaEstreita = window.matchMedia('(max-width: 48rem)').matches;
+		}
+	// A margem recebe `aberta` como argumento: o $effect lê fichaAberta antes da guarda de mapaDaTela (1ª execução sem mapa).
+	function ajustarMargemDaTela(aberta: boolean) {
+		if (mapaDaTela) ajustarMargemDaCamera(mapaDaTela, window.innerWidth, mapaDaTela.getContainer().clientHeight, aberta);
+	}
+	$effect(() => {
+		ajustarMargemDaTela(fichaAberta);
+	});
+
 	function enquadrarExtensao() {
 		const caixa = envelope(dados?.features ?? []);
 		if (!caixa || !mapa) return;
-		mapa.fitBounds(caixa, { padding: 40, maxZoom: 16 });
+		// Mesma margem do Django (mapa.js:572 e :640): o painel de camadas e a ficha aberta em tela estreita não cobrem a extensão.
+		enquadrarFazenda(mapa, caixa, window.innerWidth, mapa.getContainer().clientHeight, fichaAberta);
 	}
 
 	function aproximar() {
@@ -329,17 +370,21 @@
 	// Ficha em folha (abaixo de 48 rem): fechar limpa a seleção; a ficha é derivada de fichaBruta.
 	function fecharFicha() {
 		fichaBruta = [];
+		consultaAberta = false;
+		pontoDaConsulta = null;
 	}
 
 	function aoPressionarTecla(evento: KeyboardEvent) {
-		if (evento.key !== 'Escape' || ficha.length === 0) return;
+		// Esc fecha a folha de qualquer consulta (com ou sem feição), só em tela estreita (mapa.js:576).
+		if (evento.key !== 'Escape' || !fichaAberta) return;
 		if (window.matchMedia('(max-width: 48rem)').matches) fecharFicha();
 	}
 
 	function ligarCamada(camada: CamadaCatalogo, ligada: boolean) {
 		visiveis = ligada ? [...visiveis.filter((id) => id !== camada.id), camada.id] : visiveis.filter((id) => id !== camada.id);
 		for (const id of idsDaCamada(camada)) mapa?.setLayoutProperty(id, 'visibility', ligada ? 'visible' : 'none');
-		fichaBruta = [];
+		// Ligar ou desligar uma camada limpa a consulta (mapa.js limparConsulta :267-269): o resultado antigo não vale mais.
+		fecharFicha();
 	}
 
 	// O controle mostra opacidade em porcentagem (0 a 100); o MapLibre recebe a fração.
@@ -424,14 +469,17 @@ function fundoNeutro() {
 // Um clique por ligação: o segundo clique enquanto criarFundo roda não cria outra sessão nem outra fonte.
 	const ligacaoSatelite = criarLigacaoDoSatelite(ligarSatelite);
 
+	// Posição só depois do toque, no navegador (R24): opções e mensagens por código em lib/mapa/posicao.ts (mapa.js:190-205).
 	function minhaLocalizacao() {
-		if (!navigator.geolocation) {
-			mensagem = 'Geolocalização não disponível.';
+		mensagem = '';
+		if (!geolocalizacaoDisponivel(window)) {
+			mensagem = MENSAGEM_SEM_POSICAO;
 			return;
 		}
-		navigator.geolocation.getCurrentPosition(
-			(posicao) => mapa?.flyTo({ center: [posicao.coords.longitude, posicao.coords.latitude], zoom: 15 }),
-			() => (mensagem = 'Não foi possível obter sua localização.')
+		pedirPosicao(
+			navigator.geolocation,
+			(centro) => mapa?.flyTo({ center: centro, zoom: 15 }),
+			(texto) => (mensagem = texto)
 		);
 	}
 
@@ -486,7 +534,9 @@ function fundoNeutro() {
 		try {
 			const resposta = await fetch(`/empresa/${empresa}/fazenda/${fazenda}/arvore`, { credentials: 'same-origin' });
 			if (!resposta.ok) throw new Error('arvore indisponivel');
-			arvore = lerArvore(await resposta.json());
+			const corpo: unknown = await resposta.json();
+			arvore = lerArvore(corpo);
+			nivelUm = lerNivelUm(corpo);
 			estadoArvore = 'pronta';
 		} catch {
 			// A divisão falha sozinha: o mapa segue, e o painel mostra o próprio erro.
@@ -495,6 +545,9 @@ function fundoNeutro() {
 	}
 
 	async function carregar(empresa: string, fazenda: string, mapaAtual: MapLibreMapa) {
+		mapaDaTela = mapaAtual;
+		// Troca de fazenda reaproveita o componente: a consulta da fazenda anterior não vale para esta.
+		fecharFicha();
 		// A Divisão carrega por conta própria: falha no catálogo ou nas camadas não deixa a aba presa em "Carregando".
 		void carregarArvore(empresa, fazenda);
 		const [respostaCatalogo, respostaCamadas] = await Promise.all([
@@ -506,8 +559,8 @@ function fundoNeutro() {
 			window.location.assign(urlDeLoginPorSessao(`${window.location.pathname}${window.location.search}`));
 			return;
 		}
-		// Sem permissão (403) mostra o texto do Django; inexistente e fora do escopo chegam como 404 e caem no erro genérico.
-		if (respostaCatalogo.status === 403 || respostaCamadas.status === 403) {
+		// Sem permissão (403 ou 404) é o texto do Django (mapa.js estadoDaResposta: 403 e 404 são "sem permissão").
+		if ([respostaCatalogo.status, respostaCamadas.status].some((status) => status === 403 || status === 404)) {
 			semPermissao = true;
 			throw new Error(TEXTO_SEM_PERMISSAO);
 		}
@@ -525,9 +578,14 @@ function fundoNeutro() {
 		void carregarNomeEmpresa(empresa);
 		instalarCamadas(mapaAtual);
 		instalarAlertasNoMapa(mapaAtual, dadosLidos.alertas);
-		mapaAtual.on('click', (evento) => {
+		mapaAtual.on('click', async (evento) => {
 			fichaBruta = feicoesNoPonto(evento);
+			consultaAberta = true;
+			pontoDaConsulta = { lat: evento.lngLat.lat, lng: evento.lngLat.lng };
 			void consultarPonto(evento.lngLat.lng, evento.lngLat.lat);
+			// Depois do efeito da margem: um easeTo de padding depois dele cancelaria o centro do toque (mapa.js:665).
+			await tick();
+			centralizarNoToque(mapaAtual, evento.lngLat, window.innerWidth, mapaAtual.getContainer().clientHeight, fichaAberta);
 		});
 		const centro = mapaAtual.getCenter();
 		coordenadaDoPonteiro = textoDaCoordenadaDoPonteiro(centro.lat, centro.lng) ?? '';
@@ -539,7 +597,8 @@ function fundoNeutro() {
 	}
 
 	onMount(() => {
-		const parametros = lerParametrosDaFazenda(page.params);
+		medirTelaEstreita();
+			const parametros = lerParametrosDaFazenda(page.params);
 		if (!parametros) {
 			texto('Endereço da fazenda inválido.');
 			return;
@@ -558,8 +617,7 @@ function fundoNeutro() {
 				center: [-48, -15],
 				zoom: 3,
 				style: { version: 8, sources: {}, layers: [] },
-				attributionControl: false
-			});
+				});
 			mapa = mapaAtual;
 			(elementoMapa as HTMLElement & { mapa?: MapLibreMapa }).mapa = mapaAtual;
 			removerMapa = () => mapaAtual.remove();
@@ -593,7 +651,7 @@ function fundoNeutro() {
 		<dl class="valor-raster">
 			<dt>Valor</dt>
 			<dd>{`${resposta.valor.valor} ${semInformacao(resposta.valor.unidade)}`}</dd>
-			<dt>Origem</dt>
+			<dt>Origem do valor</dt>
 			<dd>{resposta.valor.origem}</dd>
 			<dt>Camada</dt>
 			<dd>{semInformacao(resposta.valor.camada)}</dd>
@@ -630,87 +688,82 @@ function fundoNeutro() {
 	</ul>
 {/snippet}
 
-<svelte:window onkeydown={aoPressionarTecla} />
+<svelte:window onkeydown={aoPressionarTecla} onresize={() => { medirTelaEstreita(); ajustarMargemDaTela(fichaAberta); }} />
 
 <main id="aplicacao-mapa">
-	<header class="cabecalho-mapa">
-		<nav class="trilha" aria-label="Você está em">
-			<ol>
-				<li>{semInformacao(nomeEmpresa)}</li>
-				<li aria-hidden="true">/</li>
-				<li aria-current="page">{titulo}</li>
-			</ol>
-		</nav>
-		<div class="identidade-fazenda">
-			<h1 id="titulo-fazenda">{titulo}</h1>
-				{#if catalogo?.fazenda.arquivada}<span class="selo-arquivada">Arquivada</span>{/if}
-			<p class="meta-fazenda">{semInformacao(catalogo?.fazenda.municipio)} · {semInformacao(catalogo?.fazenda.area)} · fonte: {semInformacao(catalogo?.fazenda.area_fonte)} · atualizado em {semInformacao(dataDaAreaBr(catalogo?.fazenda.area_data))}</p>
-		</div>
-		<div class="acoes-fazenda">
-			<button id="compartilhar" type="button" onclick={copiarLink}>Compartilhar</button>
-			<p id="aviso-copia" role="status" aria-live="polite">{avisoCopia}</p>
+	<header class="ag-fazenda-cabecalho">
+		<div class="ag-fazenda-cabecalho-linha">
+			<div class="ag-fazenda-identidade">
+				<div class="ag-fazenda-titulo">
+					<h1 id="titulo-fazenda">{titulo}</h1>
+					{#if catalogo?.fazenda.arquivada}<span class="ag-selo" data-tom="neutro"><span class="ag-selo-ponto" aria-hidden="true"></span>Arquivada</span>{:else if catalogo}<span class="ag-selo" data-tom="sucesso"><span class="ag-selo-ponto" aria-hidden="true"></span>Ativa</span>{/if}
+				</div>
+				<p class="ag-fazenda-meta">{semInformacao(catalogo?.fazenda.municipio)} · {areaComRotulo(catalogo?.fazenda.area)} · fonte: {semInformacao(catalogo?.fazenda.area_fonte)} · {semInformacao(dataDaAreaBr(catalogo?.fazenda.area_data))} · atualizado em {semInformacao(dataDaAreaBr(catalogo?.fazenda.atualizado))}</p>
+			</div>
+			<div class="ag-fazenda-acoes">
+				<button id="compartilhar" class="ag-botao" data-variante="secundario" data-tamanho="md" type="button" onclick={copiarLink}><Icone nome="share-2" />Compartilhar</button>
+				<p id="aviso-copia" role="status" aria-live="polite">{avisoCopia}</p>
+			</div>
 		</div>
 		<p id="status-mapa" role="status" aria-live="polite">{status}</p>
-	</header>
-	<nav class="abas-fazenda" aria-label="Seções da fazenda">
-		<ul>
+		<nav class="ag-abas" aria-label="Seções da fazenda">
 			{#each barraDeAbas as item (item.valor)}
-				<li>
-					<a id={`link-aba-${item.valor}`} href={item.href} aria-current={item.atual ? 'page' : undefined} data-sveltekit-noscroll>
-						{item.rotulo}{#if item.contador !== null}<span class="contador-aba">{item.contador}</span>{/if}
-					</a>
-				</li>
+				<a class="ag-aba" id={`link-aba-${item.valor}`} href={item.href} aria-current={item.atual ? 'page' : undefined} data-sveltekit-noscroll>
+					<Icone nome={item.icone} />{item.rotulo}{#if item.contador !== null}<span class="ag-aba-contador">{item.contador}</span>{/if}
+				</a>
 			{/each}
-		</ul>
-	</nav>
+		</nav>
+	</header>
 	{#if semPermissao}
 		<p id="sem-permissao" role="alert" class="aviso-permissao">{TEXTO_SEM_PERMISSAO}</p>
 	{/if}
-	<div class="barra-mapa" hidden={aba !== 'mapa'}>
-		<button id="minha-localizacao" type="button" onclick={minhaLocalizacao}>Centralizar na minha posição</button>
-		<div class="zoom-mapa" role="group" aria-label="Zoom do mapa">
-			<button id="zoom-mais" type="button" onclick={aproximar}>Aproximar</button>
-			<button id="zoom-menos" type="button" onclick={afastar}>Afastar</button>
-			<button id="enquadrar" type="button" onclick={enquadrarExtensao}>Enquadrar a fazenda</button>
-		</div>
-		<div class="fundo-mapa" role="group" aria-label="Fundo do mapa" hidden={!googleAtivo}>
-			<button id="fundo-neutro" type="button" aria-pressed={!satelite} onclick={fundoNeutro}>Fundo neutro</button>
-				<button id="fundo-google" type="button" aria-label="Satélite" aria-pressed={satelite} onclick={() => ligacaoSatelite.clicar()}>Satélite</button>
-		</div>
-		<p id="mensagem-mapa" role="alert" aria-live="polite">{mensagem}</p>
-	</div>
-	<div class="estrutura-mapa" data-camadas-abertas={camadasAbertas} hidden={aba !== 'mapa'}>
-		<aside aria-label="Camadas" class="painel-camadas" hidden={!camadasAbertas}>
-			<div class="cabecalho-painel">
+		{#if catalogo?.fazenda.arquivada}
+			<div class="ag-aviso" data-tipo="aviso" id="aviso-arquivada"><div class="ag-aviso-corpo"><p class="ag-aviso-titulo">Fazenda arquivada</p><p class="ag-aviso-texto">Só leitura. Desarquive para editar.</p></div></div>
+		{/if}
+		<div class="ag-mapa-area-aba" hidden={aba !== 'mapa'}>
+		<div class="ag-mapa-quadro">
+		{#if !camadasAbertas}
+			<button id="reabrir-camadas" class="ag-botao ag-mapa-flutuante ag-mapa-reabrir" data-variante="secundario" data-tamanho="md" type="button" onclick={() => (camadasAbertas = true)}><Icone nome="layers" />Camadas</button>
+		{/if}
+		<aside aria-label="Camadas" class="ag-mapa-flutuante ag-camadas" hidden={!camadasAbertas} inert={fichaAberta && telaEstreita}>
+			<div class="ag-camadas-topo">
 				<h2>Camadas</h2>
-				<button id="recolher-camadas" type="button" onclick={() => (camadasAbertas = false)}>Recolher camadas</button>
+				<div class="ag-camadas-acoes">
+					<button id="recolher-camadas" class="ag-botao" data-variante="fantasma" data-tamanho="sm" data-icone="" type="button" onclick={() => (camadasAbertas = false)}><span class="so-leitor">Recolher camadas</span><Icone nome="panel-left-close" tamanho={16} /></button>
+				</div>
 			</div>
-			<ul id="lista-camadas">
-				{#each camadas as camada (camada.id)}
-					<li>
-						<label>
-							<input
-								type="checkbox"
-								data-camada-id={camada.id}
-								aria-label={`Ligar ${camada.nome}`}
-								checked={visiveis.includes(camada.id)}
-								onchange={(evento) => ligarCamada(camada, evento.currentTarget.checked)}
-							/>
-							<span>{semInformacao(camada.nome)}</span>
-						</label>
-						<input
-							type="range"
-							min="0"
-							max="100"
-							step="5"
-							value={percentualDeOpacidade(camada.estilo.transparencia)}
-							aria-label={`Opacidade de ${camada.nome}, em porcentagem`}
-							oninput={(evento) => opacidade(camada, Number(evento.currentTarget.value))}
-						/>
-						<button type="button" onclick={() => reordenar(camada.id, -1)}>Subir</button>
-						<button type="button" onclick={() => reordenar(camada.id, 1)}>Descer</button>
-					</li>
-				{/each}
+			<div class="ag-camadas-lista">
+				<ul id="lista-camadas">
+				{#each camadas as camada, posicao (camada.id)}
+						{#if posicao === 0 || camadas[posicao - 1].grupo !== camada.grupo}
+							<li class="ag-camadas-grupo">{camada.grupo}</li>
+						{/if}
+						<li class="ag-camada" data-oculta={ligada(camada.id) ? undefined : ''}>
+							<span class="ag-camada-amostra" style:background={camada.estilo.cor} aria-hidden="true"></span>
+							<span class="ag-camada-nome"><b>{semInformacao(camada.nome)}</b></span>
+							<button type="button" class="ag-botao" data-variante="fantasma" data-tamanho="sm" data-olho data-camada-id={camada.id} aria-pressed={ligada(camada.id) ? 'true' : 'false'} onclick={() => ligarCamada(camada, !ligada(camada.id))}>
+								<span class="so-leitor">{ligada(camada.id) ? 'Ocultar' : 'Mostrar'} {semInformacao(camada.nome)}</span>
+								<Icone nome={ligada(camada.id) ? 'eye' : 'eye-off'} tamanho={16} />
+							</button>
+							<label class="ag-camada-opacidade" hidden={!ligada(camada.id)}>
+								<span class="so-leitor">Opacidade de {semInformacao(camada.nome)}</span>
+								<input
+									type="range"
+									min="0"
+									max="100"
+									step="5"
+									value={opacidadePct[camada.id] ?? percentualDeOpacidade(camada.estilo.transparencia)}
+									aria-label={`Opacidade de ${camada.nome}, em porcentagem`}
+									oninput={(evento) => { opacidadePct[camada.id] = Number(evento.currentTarget.value); opacidade(camada, opacidadePct[camada.id]); }}
+								/>
+								<span class="ag-camada-opacidade-valor">{opacidadePct[camada.id] ?? percentualDeOpacidade(camada.estilo.transparencia)}%</span>
+							</label>
+							<div class="ag-camada-ordem">
+								<button type="button" class="ag-botao botao-camada" data-variante="secundario" data-tamanho="md" aria-label={`Subir ${camada.nome} na ordem de desenho`} onclick={() => reordenar(camada.id, -1)}>Subir</button>
+								<button type="button" class="ag-botao botao-camada" data-variante="secundario" data-tamanho="md" aria-label={`Descer ${camada.nome} na ordem de desenho`} onclick={() => reordenar(camada.id, 1)}>Descer</button>
+							</div>
+						</li>
+					{/each}
 			</ul>
 			<h2>Rasters</h2>
 			{#if rasters.length === 0}
@@ -769,7 +822,7 @@ function fundoNeutro() {
 						Texto
 						<input type="search" bind:value={textoBusca} />
 					</label>
-					<button type="submit">Buscar</button>
+					<button type="submit" class="ag-botao" data-variante="secundario" data-tamanho="md">Buscar</button>
 				</form>
 				{#if erroBusca}<p role="alert" class="erro-campo">{erroBusca}</p>{/if}
 				{#if carregandoBusca}<p role="status">Buscando…</p>{/if}
@@ -788,8 +841,8 @@ function fundoNeutro() {
 								</li>
 							{/each}
 						</ul>
-						<button type="button" disabled={paginacaoBusca.anterior === null} onclick={() => paginacaoBusca.anterior !== null && buscar(paginacaoBusca.anterior)}>Página anterior</button>
-						<button type="button" disabled={paginacaoBusca.proxima === null} onclick={() => paginacaoBusca.proxima !== null && buscar(paginacaoBusca.proxima)}>Próxima página</button>
+						<button type="button" class="ag-botao" data-variante="secundario" data-tamanho="md" disabled={paginacaoBusca.anterior === null} onclick={() => paginacaoBusca.anterior !== null && buscar(paginacaoBusca.anterior)}>Página anterior</button>
+						<button type="button" class="ag-botao" data-variante="secundario" data-tamanho="md" disabled={paginacaoBusca.proxima === null} onclick={() => paginacaoBusca.proxima !== null && buscar(paginacaoBusca.proxima)}>Próxima página</button>
 					{/if}
 				{/if}
 			</section>
@@ -811,29 +864,60 @@ function fundoNeutro() {
 						Latitude
 						<input inputmode="decimal" bind:value={latCoordenada} />
 					</label>
-					<button type="submit">Consultar coordenada</button>
+					<button type="submit" class="ag-botao" data-variante="secundario" data-tamanho="md">Consultar coordenada</button>
 				</form>
 				{#if erroCoordenada}<p role="alert" class="erro-campo">{erroCoordenada}</p>{/if}
 				{#if carregandoCoordenada}<p role="status">Consultando…</p>{/if}
 				{#if resultadoCoordenada}{@render estadoRaster(resultadoCoordenada)}{/if}
 			</section>
-		</aside>
-		<div class="coluna-mapa">
-			{#if !camadasAbertas}
-				<button id="reabrir-camadas" type="button" onclick={() => (camadasAbertas = true)}>Camadas</button>
-			{/if}
-			<div class="quadro-mapa">
-				<section bind:this={elementoMapa} id="mapa" aria-label="Mapa da fazenda"></section>
-				<p id="coordenada-ponteiro" data-coordenadas>{coordenadaDoPonteiro}</p>
 			</div>
-			<p id="consulta-vazia" hidden={ficha.length > 0}>{TEXTO_CONSULTA_VAZIA}</p>
-			{#if resultadoPonto}
-				<section id="raster-ponto" aria-label="Raster no ponto">{@render estadoRaster(resultadoPonto)}</section>
-			{/if}
+		</aside>
+		<section bind:this={elementoMapa} id="mapa" class="mapa" aria-label="Mapa da fazenda"></section>
+		<div class="ag-mapa-controles" inert={fichaAberta && telaEstreita}>
+			<p id="coordenada-ponteiro" class="ag-mapa-coordenadas" data-coordenadas>{coordenadaDoPonteiro}</p>
+			<button id="minha-localizacao" class="ag-botao" data-variante="secundario" data-tamanho="md" type="button" onclick={minhaLocalizacao}>Centralizar na minha posição</button>
+			<div class="ag-mapa-flutuante ag-mapa-zoom" role="group" aria-label="Zoom do mapa">
+				<button id="zoom-mais" class="ag-botao ag-mapa-zoom-botao" data-variante="secundario" data-tamanho="md" type="button" onclick={aproximar}><span class="so-leitor">Aproximar</span><Icone nome="plus" /></button>
+				<button id="zoom-menos" class="ag-botao ag-mapa-zoom-botao" data-variante="secundario" data-tamanho="md" type="button" onclick={afastar}><span class="so-leitor">Afastar</span><Icone nome="minus" /></button>
+				<button id="enquadrar" class="ag-botao ag-mapa-zoom-botao" data-variante="secundario" data-tamanho="md" type="button" onclick={enquadrarExtensao}><span class="so-leitor">Enquadrar a fazenda</span><Icone nome="scan" /></button>
+			</div>
 		</div>
-	</div>
-	<section id="aba-divisao" aria-label="Divisão da fazenda" class="painel-divisao" hidden={aba !== 'divisao'}>
-		<h2>Divisão da fazenda</h2>
+		<div class="ag-mapa-flutuante ag-mapa-fundo-seletor" role="group" aria-label="Fundo do mapa" hidden={!googleAtivo}>
+			<button id="fundo-neutro" class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" aria-pressed={!satelite} onclick={fundoNeutro}>Neutro</button>
+			<button id="fundo-google" class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" aria-label="Satélite" aria-pressed={satelite} onclick={() => ligacaoSatelite.clicar()}>Satélite</button>
+		</div>
+		<aside id="ficha" class="ag-mapa-flutuante ag-ficha-flutuante" aria-label="Ficha da feição" hidden={!fichaAberta}>
+			<div class="ag-ficha-flutuante-topo">
+				<div class="ag-ficha-flutuante-texto"><h2 class="ag-ficha-nome">Ficha técnica</h2></div>
+				<button id="fechar-ficha" class="ag-botao" data-variante="fantasma" data-tamanho="sm" type="button" data-fechar-ficha onclick={fecharFicha}><span class="so-leitor">Fechar ficha</span><Icone nome="x" tamanho={16} /></button>
+			</div>
+			<div class="ag-ficha-flutuante-corpo" id="ficha-itens">
+				{#if ficha.length === 0 && pontoDaConsulta}
+					<p data-coordenadas-consulta>{textoDasCoordenadasDaConsulta(pontoDaConsulta.lat, pontoDaConsulta.lng)}</p>
+					<p>Sem informação.</p>
+					<p>{TEXTO_FICHA_VAZIA}</p>
+				{/if}
+				<!-- Chave = a mesma de fichaDasFeicoes (id do valor + camada + feição + atributo): dois valores do mesmo atributo na feição não colidem. -->
+				{#each ficha as feicao (chaveDaFeicao(feicao))}
+					<dl>
+						{#each CAMPOS_FICHA as [chave, rotulo] (chave)}
+							<dt>{rotulo}</dt>
+							<dd>{semInformacao(feicao.properties[chave])}</dd>
+						{/each}
+					</dl>
+				{/each}
+			</div>
+		</aside>
+		</div>
+		<p id="mensagem-mapa" role="alert" aria-live="polite">{mensagem}</p>
+		<p id="consulta-vazia" hidden={fichaAberta}>{TEXTO_CONSULTA_VAZIA}</p>
+		{#if resultadoPonto}
+			<section id="raster-ponto" aria-label="Raster no ponto">{@render estadoRaster(resultadoPonto)}</section>
+		{/if}
+		</div>
+	<section id="aba-divisao" aria-label="Divisão da fazenda" class="ag-painel painel-divisao" hidden={aba !== 'divisao'}>
+		<header class="ag-painel-topo"><div><h2>Divisão da fazenda</h2></div></header>
+		<div class="ag-painel-corpo">
 		{#if estadoArvore === 'carregando'}
 			<p class="estado-divisao">Carregando divisão…</p>
 		{:else if estadoArvore === 'erro'}
@@ -841,7 +925,7 @@ function fundoNeutro() {
 		{:else if totalSubareas === 0}
 			<p class="estado-divisao">Sem sub-áreas cadastradas.</p>
 		{:else}
-			<p class="estado-divisao">{totalSubareas} áreas</p>
+			{#if nivelUm}<p class="estado-divisao">{textoDoSubtituloDivisao(nivelUm.nome, nivelUm.quantidade, totalSubareas)}</p>{/if}
 			{@render arvoreDeNos(arvore)}
 		{/if}
 		<section id="ficha-area" aria-label="Ficha da área" class="ficha-area">
@@ -862,9 +946,11 @@ function fundoNeutro() {
 				</dl>
 			{/if}
 		</section>
+		</div>
 	</section>
-	<section id="aba-camadas" aria-label="Camadas da fazenda" hidden={aba !== 'camadas'}>
-		<h2>Camadas da fazenda</h2>
+	<section id="aba-camadas" aria-label="Camadas da fazenda" class="ag-painel" hidden={aba !== 'camadas'}>
+		<header class="ag-painel-topo"><div><h2>Camadas da fazenda</h2></div></header>
+		<div class="ag-painel-corpo">
 		{#if catalogo === null && falhaCarga}
 			<p class="estado-raster erro-divisao" role="alert">Não foi possível carregar as camadas da fazenda.</p>
 		{:else if catalogo === null}
@@ -900,73 +986,18 @@ function fundoNeutro() {
 				</tbody>
 			</table>
 		{/if}
-	</section>
-	<!-- Ficha da feição fica com o mapa (no Django é flutuante dentro do componente do mapa): sai de cena com a aba. -->
-	<section id="ficha" aria-label="Ficha da feição" hidden={ficha.length === 0 || aba !== 'mapa'}>
-		<div class="cabecalho-ficha">
-			<h2>Ficha</h2>
-			<button id="fechar-ficha" type="button" onclick={fecharFicha}>Fechar ficha</button>
-		</div>
-		<div id="ficha-itens">
-			<!-- Chave = a mesma de fichaDasFeicoes (id do valor + camada + feição + atributo): dois valores do mesmo atributo na feição não colidem. -->
-			{#each ficha as feicao (chaveDaFeicao(feicao))}
-				<dl>
-					{#each CAMPOS_FICHA as [chave, rotulo] (chave)}
-						<dt>{rotulo}</dt>
-						<dd>{semInformacao(feicao.properties[chave])}</dd>
-					{/each}
-				</dl>
-			{/each}
 		</div>
 	</section>
-	<p id="credito-fundo" role="note" aria-label="Crédito do fundo" bind:this={elementoCredito}></p>
+	<p id="credito-fundo" class="credito-fundo" role="note" aria-label="Crédito do fundo" hidden={!satelite}><img class="mapa-logo-google" src={LOGO_GOOGLE} alt="Google Maps" width="98" height="18" /> <span>Google Maps</span> <span bind:this={elementoCredito}></span></p>
 </main>
 
 <style>
-	* {
-		box-sizing: border-box;
-	}
 	main {
 		padding: 12px;
 		max-width: 1600px;
 		margin: auto;
 		font-family: var(--fonte-texto, system-ui, sans-serif);
 		color: var(--cinza-800, #2a2f2b);
-	}
-	.cabecalho-mapa,
-	.barra-mapa,
-	.acoes-fazenda {
-		display: flex;
-		gap: 8px;
-		align-items: center;
-		flex-wrap: wrap;
-	}
-	.cabecalho-mapa {
-		justify-content: space-between;
-	}
-	.meta-fazenda {
-		margin: 0;
-		color: var(--cinza-500, #6b736d);
-	}
-	/* `hidden` tem de vencer o display de cada bloco (grid no mapa); sem isso a aba trocada continua na tela. */
-	[hidden] {
-		display: none !important;
-	}
-	.abas-fazenda ul {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 8px;
-		list-style: none;
-		padding: 0;
-		margin: 8px 0;
-	}
-	.abas-fazenda a[aria-current='page'] {
-		font-weight: 700;
-		text-decoration: underline;
-	}
-	.contador-aba {
-		margin-left: 4px;
-		font-size: 0.875em;
 	}
 	.abrir-subarea {
 		margin-left: 8px;
@@ -993,37 +1024,6 @@ function fundoNeutro() {
 	.tabela-camadas .alinhar-direita {
 		text-align: right;
 	}
-	.estrutura-mapa {
-		display: grid;
-		grid-template-columns: minmax(220px, 260px) minmax(0, 1fr) minmax(180px, 220px);
-		gap: 12px;
-	}
-	.estrutura-mapa[data-camadas-abertas='false'] {
-		grid-template-columns: minmax(0, 1fr) minmax(180px, 220px);
-	}
-	aside {
-		border: 1px solid var(--cinza-200, #e0e3e0);
-		border-radius: 8px;
-		padding: 10px;
-		overflow: auto;
-		max-height: 70vh;
-	}
-	.cabecalho-painel {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 8px;
-	}
-	.coluna-mapa {
-		position: relative;
-		min-width: 0;
-	}
-	#reabrir-camadas {
-		position: absolute;
-		top: 8px;
-		left: 8px;
-		z-index: 2;
-	}
 	#lista-camadas {
 		list-style: none;
 		padding: 0;
@@ -1040,6 +1040,21 @@ function fundoNeutro() {
 		gap: 6px;
 		align-items: center;
 	}
+	/* Camada oculta: o Django esmaecia o nome com opacity 0.45 (servidor/.../styles/mapa.css:12), que dá 2,59:1 sobre o branco
+	   (axe color-contrast, WCAG 1.4.3). Aqui só a amostra segue esmaecida (é decorativa, aria-hidden); o nome vira texto secundário (5,99:1). */
+	.ag-camada[data-oculta] .ag-camada-nome {
+		opacity: 1;
+		color: var(--texto-secundario);
+	}
+	/* Mesmo visual do Django (camadas.css:33 e agrion-proprio.css:260): botões de ordem secundários, de 44 px de toque. */
+	.ag-camada-ordem {
+		grid-column: 1 / -1;
+		display: flex;
+		gap: 6px;
+	}
+	.botao-camada {
+		min-height: 44px;
+	}
 	#legenda {
 		list-style: none;
 		padding: 0;
@@ -1050,27 +1065,11 @@ function fundoNeutro() {
 		padding: 3px 6px;
 		margin: 4px 0;
 	}
+	/* O mapa ocupa o quadro (agrion-proprio.css, .ag-mapa-quadro, 520 px no mínimo): assim os flutuantes do Django se ancoram ao mapa inteiro. */
 	#mapa {
-		height: 70vh;
-		min-height: 320px;
+		flex: 1 1 auto;
+		width: 100%;
 		background: #dfe8df;
-	}
-	/* Sobre o mapa, canto inferior direito: não recebe toque, para o mapa seguir clicável (telas.md 012, linha 134). */
-	.quadro-mapa {
-		position: relative;
-	}
-	#coordenada-ponteiro {
-		position: absolute;
-		right: 8px;
-		bottom: 8px;
-		z-index: 2;
-		margin: 0;
-		padding: 2px 8px;
-		border-radius: 4px;
-		background: rgba(255, 255, 255, 0.85);
-		font-family: monospace;
-		font-size: 12px;
-		pointer-events: none;
 	}
 	#consulta-vazia {
 		margin: 8px 0 0;
@@ -1113,20 +1112,10 @@ function fundoNeutro() {
 		color: var(--vermelho-500, #d93a26);
 	}
 	.selo-arquivada {
-			border: 1px solid var(--cinza-300, #cbd0cc);
-			border-radius: 999px;
-			padding: 2px 10px;
-			color: var(--cinza-500, #6b736d);
-		}
-		#ficha {
-		border: 1px solid var(--cinza-200, #e0e3e0);
-		margin-top: 12px;
-		padding: 10px;
-	}
-	#ficha-itens {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-		gap: 12px;
+		border: 1px solid var(--cinza-300, #cbd0cc);
+		border-radius: 999px;
+		padding: 2px 10px;
+		color: var(--cinza-500, #6b736d);
 	}
 	dl {
 		margin: 0;
@@ -1143,72 +1132,14 @@ function fundoNeutro() {
 	#mensagem-mapa {
 		color: var(--vermelho-500, #d93a26);
 	}
-	button {
-		min-height: 44px;
-		min-width: 44px;
-		padding: 6px 12px;
-		border: 1px solid var(--cinza-300, #cbd0cc);
-		border-radius: 6px;
-		background: var(--cinza-0, #fff);
-		color: var(--cinza-800, #2a2f2b);
-		cursor: pointer;
-	}
-	@media (max-width: 64rem) {
-		.estrutura-mapa,
-		.estrutura-mapa[data-camadas-abertas='false'] {
-			grid-template-columns: 1fr;
-		}
-		/* No celular o mapa vem primeiro (enquadramento acima do painel, como telas.md); camadas e divisão descem. */
-		.coluna-mapa {
-			order: 1;
-		}
-		.painel-camadas {
-			order: 2;
-			max-height: none;
-		}
-		.painel-divisao {
-			order: 3;
-			max-height: none;
-		}
-	}
-	.trilha ol {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-		list-style: none;
-		padding: 0;
-		margin: 0;
-		color: var(--cinza-500, #6b736d);
-	}
-	.cabecalho-ficha {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 8px;
-	}
-	/* Abaixo de 48 rem a ficha é uma folha na largura toda, do topo de 25% da janela até a base (aproximação: a
-	   referência do telas.md é 25% da altura do mapa; inferência a confirmar). Cobre o painel; fechar devolve os controles. */
-	@media (max-width: 48rem) {
-		#ficha {
-			position: fixed;
-			top: 25vh;
-			right: 0;
-			bottom: 0;
-			left: 0;
-			z-index: 5;
-			margin: 0;
-			overflow: auto;
-			border-radius: 12px 12px 0 0;
-			background: var(--cinza-0, #fff);
-		}
-	}
 	@media (max-width: 600px) {
 		main {
 			padding: 8px;
 		}
-		#mapa {
-			height: 55vh;
-			min-height: 280px;
-		}
 	}
+	.credito-fundo { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; padding: 10px 10px 5px; font-size: 0.875rem; color: var(--texto-secundario); }
+	.credito-fundo[hidden] { display: none; }
+	.mapa-logo-google { height: 18px; width: auto; }
+	.ag-camadas-grupo { list-style: none; font-size: 0.75rem; color: var(--texto-secundario); margin: 8px 0 2px; }
+	.ag-camada-amostra { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
 </style>

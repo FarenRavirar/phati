@@ -18,6 +18,8 @@
 
 	const ids = $derived(lerParametrosDaSubarea(page.params));
 	const urlFazenda = $derived(ids ? `/empresa/${ids.empresa}/fazenda/${ids.fazenda}?aba=divisao` : '/');
+	// "Voltar à fazenda" abre a fazenda como o Django (`url 'fazenda'`, sem `?aba=`): cai na aba Mapa.
+	const urlFazendaBase = $derived(ids ? `/empresa/${ids.empresa}/fazenda/${ids.fazenda}` : '/');
 
 	function irParaLoginSeVencida(resposta: Response): boolean {
 		if (!sessaoVencida(resposta)) return false;
@@ -84,7 +86,11 @@
 	{#if estado === 'carregando'}
 		<p role="status">Carregando sub-área…</p>
 	{:else if estado === 'nao_encontrada'}
-		<p role="alert" id="subarea-nao-encontrada">Não encontrado.</p>
+		<!-- Texto do 404 do Django (404.html), igual à página de erro de +error.svelte. -->
+		<div role="alert" id="subarea-nao-encontrada">
+			<h1>Página não encontrada</h1>
+			<p>Esta página não existe ou você não tem acesso a ela.</p>
+		</div>
 	{:else if estado === 'erro' || dados === null}
 		<p role="alert" id="subarea-erro">Não foi possível carregar a sub-área.</p>
 	{:else}
@@ -95,22 +101,31 @@
 				<li aria-current="page">{dados.nome}</li>
 			</ol>
 		</nav>
-		<header>
-			<h1>{dados.nome}</h1>
-			{#if dados.arquivada}<span class="selo-arquivada">Arquivada</span>{/if}
-			<p class="meta-subarea">Nível {dados.nivel} · {rotuloDoNivel(dados.nomeNivel)}</p>
+		<header class="ag-fazenda-cabecalho">
+			<div class="ag-fazenda-cabecalho-linha">
+				<div class="ag-fazenda-identidade">
+					<div class="ag-fazenda-titulo">
+						<h1>{dados.nome}</h1>
+						{#if dados.arquivada}<span class="ag-selo" data-tom="neutro"><span class="ag-selo-ponto" aria-hidden="true"></span>Arquivada</span>{:else}<span class="ag-selo" data-tom="sucesso"><span class="ag-selo-ponto" aria-hidden="true"></span>Ativa</span>{/if}
+					</div>
+					<p class="ag-fazenda-meta">{rotuloDoNivel(dados.nomeNivel)}</p>
+				</div>
+			</div>
 		</header>
 		{#if dados.arquivada}
-			<p id="aviso-arquivada" class="aviso-arquivada">Sub-área arquivada. Só leitura.</p>
+			<div id="aviso-arquivada" class="ag-aviso" data-tipo="aviso"><div class="ag-aviso-corpo"><p class="ag-aviso-texto">Sub-área arquivada. Só leitura.</p></div></div>
 		{/if}
-		<section aria-label="Dentro desta sub-área">
-			<h2>Dentro desta</h2>
-			{#if dados.dentro.length === 0}
-				<p id="sem-subareas-dentro">Nada cadastrado dentro desta sub-área.</p>
-			{:else}
-				{@render arvoreDeSubareas(dados.dentro)}
-			{/if}
+		<section aria-label="Dentro desta sub-área" class="ag-painel">
+			<header class="ag-painel-topo"><div><h2>Dentro desta</h2></div></header>
+			<div class="ag-painel-corpo">
+				{#if dados.dentro.length === 0}
+					<p id="sem-subareas-dentro">Nada cadastrado dentro desta sub-área.</p>
+				{:else}
+					{@render arvoreDeSubareas(dados.dentro)}
+				{/if}
+			</div>
 		</section>
+		<div class="ag-painel-acoes ag-acoes-corpo"><a class="ag-botao" data-variante="secundario" data-tamanho="md" href={urlFazendaBase}>Voltar à fazenda</a></div>
 	{/if}
 </main>
 
@@ -126,10 +141,6 @@
 		list-style: none;
 		padding: 0;
 		margin: 0 0 1rem;
-	}
-	.selo-arquivada {
-		margin-left: 0.5rem;
-		font-size: 0.875rem;
 	}
 	.nivel-no {
 		margin-left: 0.5rem;

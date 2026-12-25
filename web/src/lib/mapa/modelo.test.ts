@@ -20,6 +20,7 @@ import {
 	paresDeCoordenadas,
 	renumerar,
 	semInformacao,
+	areaComRotulo,
 	dataDaAreaBr,
 	type CamadaCatalogo,
 	type Feicao
@@ -31,7 +32,8 @@ const camada = (id: number, ordem: number, tipo: CamadaCatalogo['tipo'] = 'polig
 	nome: `Camada ${id}`,
 	ordem,
 	tipo,
-	estilo
+	estilo,
+	grupo: 'Talhões'
 });
 
 function feicao(camadaId: number, feicaoId: number, atributo = 'nota', coordenadas: unknown = [-48, -15]): Feicao {
@@ -66,6 +68,12 @@ describe('lerCatalogo e lerDados (dado externo passa por validação)', () => {
 		const sem = lerCatalogo({ ...catalogoValido, fazenda: { ...catalogoValido.fazenda, area_fonte: null, area_data: '' } });
 		expect(sem.fazenda.area_fonte).toBeNull();
 		expect(sem.fazenda.area_data).toBeNull();
+		expect(lerCatalogo({ ...catalogoValido, fazenda: { ...catalogoValido.fazenda, atualizado: '2026-02-03' } }).fazenda.atualizado).toBe('2026-02-03');
+		expect(lerCatalogo({ ...catalogoValido, fazenda: { ...catalogoValido.fazenda, atualizado: '' } }).fazenda.atualizado).toBeNull();
+		// Grupo do painel (Django camadas_sinteticas): vem do tema do estudo; sem valor, "Sem informação" (nunca um grupo inventado).
+		expect(lerCatalogo({ ...catalogoValido, camadas: [{ id: 10, nome: 'P', ordem: 1, tipo: 'poligono', estilo, grupo: 'Talhões' }] }).camadas[0].grupo).toBe('Talhões');
+		expect(lerCatalogo({ ...catalogoValido, camadas: [{ id: 10, nome: 'P', ordem: 1, tipo: 'poligono', estilo }] }).camadas[0].grupo).toBe('Sem informação');
+		expect(lerCatalogo({ ...catalogoValido, camadas: [{ id: 10, nome: 'P', ordem: 1, tipo: 'poligono', estilo, grupo: '' }] }).camadas[0].grupo).toBe('Sem informação');
 		const omitido = lerCatalogo(catalogoValido);
 		expect(omitido.fazenda.area_fonte).toBeNull();
 	});
@@ -106,6 +114,13 @@ it('versão, data de envio e quem enviou: presentes passam; ausentes, em branco 
 		expect(lido.camadas[0].tipo).toBe('desconhecido');
 	});
 
+	it('cor de camada em #rrggbb passa; cor fora desse formato é recusada (mutação: sem a checagem, o valor vai ao estilo)', () => {
+		expect(lerCatalogo(catalogoValido).camadas[0].estilo.cor).toBe('#438851');
+		for (const cor of ['red; background: url(x)', '#12345', '#GGGGGG', '', '438851']) {
+			expect(() => lerCatalogo({ ...catalogoValido, camadas: [{ ...catalogoValido.camadas[0], estilo: { ...estilo, cor } }] })).toThrow('estilo da camada fora da forma');
+		}
+	});
+
 	it('caso infeliz: catálogo nulo, sem camadas ou com camada sem id é recusado', () => {
 		expect(() => lerCatalogo(null)).toThrow('catálogo fora da forma');
 		expect(() => lerCatalogo({ fazenda: {} })).toThrow('catálogo fora da forma');
@@ -117,7 +132,7 @@ it('versão, data de envio e quem enviou: presentes passam; ausentes, em branco 
 		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { ...catalogoValido.fazenda, id: undefined } })).toThrow('catálogo fora da forma');
 		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { ...catalogoValido.fazenda, empresa_id: undefined } })).toThrow('catálogo fora da forma');
 		expect(() => lerCatalogo({ ...catalogoValido, fazenda: { ...catalogoValido.fazenda, nome: 7 } })).toThrow('catálogo fora da forma');
-		expect(lerCatalogo(catalogoValido).fazenda).toEqual({ id: 1, empresa_id: 1, nome: 'Fazenda', area: null, area_fonte: null, area_data: null, municipio: null, arquivada: false });
+		expect(lerCatalogo(catalogoValido).fazenda).toEqual({ id: 1, empresa_id: 1, nome: 'Fazenda', area: null, area_fonte: null, area_data: null, atualizado: null, municipio: null, arquivada: false });
 	});
 
 	it('caso feliz e infeliz de camadas: FeatureCollection aceita e alertas ausentes viram lista vazia', () => {
@@ -166,6 +181,14 @@ describe('texto de ausência e ordem das camadas', () => {
 		expect(semInformacao(undefined)).toBe('Sem informação');
 		expect(semInformacao('')).toBe('Sem informação');
 		expect(semInformacao(0)).toBe('0');
+	});
+
+	it('área do cabeçalho sai como estimativa calculada; ausente vira "Sem informação", nunca zero', () => {
+		expect(areaComRotulo('123 ha')).toBe('123 ha (calculada)');
+		expect(areaComRotulo(null)).toBe('Sem informação');
+		expect(areaComRotulo(undefined)).toBe('Sem informação');
+		expect(areaComRotulo('')).toBe('Sem informação');
+		expect(areaComRotulo('0 ha')).toBe('0 ha (calculada)');
 	});
 
 	it('camadas ordenam por ordem e depois por id', () => {

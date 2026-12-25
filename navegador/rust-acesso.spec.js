@@ -94,6 +94,19 @@ test.describe('rotas de dado com sessão de outra empresa', () => {
   });
 });
 
+// T7.4: fazenda 3 pertence à empresa 2; pedida pelo caminho da empresa 1 (sem concessão nem vínculo) responde como fazenda inexistente.
+test('fazenda de outra empresa pedida pelo caminho da empresa 1 responde igual à inexistente, sem dado', async ({ page }) => {
+  await entrar(page);
+  const cruzada = await page.request.get(url('/empresa/1/fazenda/3'), { maxRedirects: 0 });
+  const inexistente = await page.request.get(url('/empresa/1/fazenda/999999'), { maxRedirects: 0 });
+  expect(cruzada.status()).toBe(404);
+  expect(cruzada.status()).toBe(inexistente.status());
+  const corpo = await cruzada.text();
+  expect(corpo).toBe(await inexistente.text());
+  expect(corpo).not.toContain('Fazenda Sintetica');
+  expect(corpo).not.toContain('Empresa Sintetica Dois');
+});
+
 // T6.4: o menu só mostra o que a permissão efetiva dá. A empresa 2 não tem concessão desta pessoa e não aparece.
 test('menu mostra só a empresa e as fazendas com permissão, e o /escopo não traz a empresa alheia', async ({ page }) => {
   await entrar(page);
@@ -103,7 +116,12 @@ test('menu mostra só a empresa e as fazendas com permissão, e o /escopo não t
   expect(corpo).toContain('Empresa Sintetica');
   expect(corpo).not.toContain('Empresa Sintetica Dois');
   const gaveta = page.locator('aside[aria-label="Navegação"]');
-  await page.setViewportSize({ width: 1280, height: 720 });
+  // Cada projeto roda no próprio viewport (1280×720 e 320×568); abaixo de 1024 px a gaveta abre pelo botão Menu.
+  if ((page.viewportSize()?.width ?? 1280) <= 1024) {
+    const botaoMenu = page.getByRole('button', { name: 'Menu', exact: true });
+    await expect(botaoMenu).toBeVisible();
+    if ((await botaoMenu.getAttribute('aria-expanded')) === 'false') await botaoMenu.click();
+  }
   await expect(gaveta.getByRole('heading', { name: 'Empresa Sintetica' })).toBeVisible();
   await expect(gaveta.getByRole('heading', { name: 'Empresa Sintetica Dois' })).toHaveCount(0);
   await expect(gaveta.getByRole('link', { name: 'Fazenda Sintetica Um' })).toHaveAttribute('href', '/empresa/1/fazenda/1');

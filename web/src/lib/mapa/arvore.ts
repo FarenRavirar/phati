@@ -39,3 +39,17 @@ export function alternarAberto(abertos: ReadonlySet<number>, id: number): Set<nu
 	else proximo.add(id);
 	return proximo;
 }
+
+// Subtítulo da aba Divisão (Django fazenda.py:130): "N <nome do nível 1> · M áreas"; M singular quando é 1.
+export function textoDoSubtituloDivisao(nomeNivelUm: string, quantidadeNivelUm: number, totalSubareas: number): string {
+	return `${quantidadeNivelUm} ${nomeNivelUm} · ${totalSubareas} ${totalSubareas === 1 ? 'área' : 'áreas'}`;
+}
+
+// Nome e quantidade do nível 1 vindos de /arvore (`nome_nivel_um`, `quantidade_nivel_um`). Forma errada lança erro: sem número inventado.
+export function lerNivelUm(valor: unknown): { nome: string; quantidade: number } {
+	if (!objeto(valor) || typeof valor.nome_nivel_um !== 'string' || valor.nome_nivel_um === '') throw new Error('nivel um fora da forma');
+	if (typeof valor.quantidade_nivel_um !== 'number' || !Number.isInteger(valor.quantidade_nivel_um) || valor.quantidade_nivel_um < 0) {
+		throw new Error('nivel um fora da forma');
+	}
+	return { nome: valor.nome_nivel_um, quantidade: valor.quantidade_nivel_um };
+}

@@ -15,6 +15,8 @@ export type CamadaCatalogo = {
 	versao?: number | null;
 	enviada_em?: string | null;
 	enviada_por?: string | null;
+	// Grupo do painel (Django camadas_sinteticas): nome do tema do estudo, "Sem informação" sem estudo.
+	grupo: string;
 };
 export type FundoGoogle = { ativo: boolean; chave: string; origem: string };
 export type Catalogo = {
@@ -25,6 +27,7 @@ export type Catalogo = {
 		area: string | null;
 		area_fonte: string | null;
 		area_data: string | null;
+		atualizado: string | null;
 		municipio: string | null;
 		arquivada: boolean;
 	};
@@ -70,6 +73,9 @@ function objeto(valor: unknown): valor is Record<string, unknown> {
 }
 
 // Dado externo é unknown até passar aqui: forma errada vira exceção, e a tela mostra o erro em vez de desenhar lixo.
+// Cor de camada: #rrggbb (o servidor manda assim; ver `paleta_camadas_v1.json`). Fora disso o estilo não é confiável.
+const COR_HEX = /^#[0-9a-fA-F]{6}$/;
+
 export function lerCatalogo(valor: unknown): Catalogo {
 	const fazenda = objeto(valor) ? valor.fazenda : undefined;
 	if (
@@ -88,7 +94,8 @@ export function lerCatalogo(valor: unknown): Catalogo {
 			throw new Error('camada do catálogo fora da forma');
 		}
 		const tipo = TIPOS_CAMADA.find((candidato) => candidato === camada.tipo) ?? 'desconhecido';
-		if (!objeto(camada.estilo) || typeof camada.estilo.cor !== 'string' || typeof camada.estilo.transparencia !== 'number') {
+		// Cor em #rrggbb, o formato que a paleta do servidor (crates/web/src/catalogo.rs) manda; o valor vai a `border-left-color` da legenda.
+		if (!objeto(camada.estilo) || typeof camada.estilo.cor !== 'string' || !COR_HEX.test(camada.estilo.cor) || typeof camada.estilo.transparencia !== 'number') {
 			throw new Error('estilo da camada fora da forma');
 		}
 		// Transparência é fração de 0 a 1 (o servidor manda assim); fora disso o estilo não é confiável.
@@ -97,7 +104,7 @@ export function lerCatalogo(valor: unknown): Catalogo {
 			const versao = typeof camada.versao === 'number' ? camada.versao : null;
 			const enviadaEm = typeof camada.enviada_em === 'string' && dataDaAreaBr(camada.enviada_em) !== null ? camada.enviada_em : null;
 			const enviadaPor = typeof camada.enviada_por === 'string' && camada.enviada_por.trim() !== '' ? camada.enviada_por : null;
-			return { id: camada.id, nome: camada.nome, ordem: camada.ordem, tipo, estilo: camada.estilo as unknown as Estilo, feicoes, versao, enviada_em: enviadaEm, enviada_por: enviadaPor };
+			return { id: camada.id, nome: camada.nome, ordem: camada.ordem, tipo, estilo: camada.estilo as unknown as Estilo, feicoes, versao, enviada_em: enviadaEm, enviada_por: enviadaPor, grupo: typeof camada.grupo === 'string' && camada.grupo !== '' ? camada.grupo : SEM_INFORMACAO };
 	});
 	const fundo = objeto(valor.fundo_google) ? valor.fundo_google : null;
 	const fundoGoogle: FundoGoogle | undefined = fundo
@@ -117,6 +124,7 @@ export function lerCatalogo(valor: unknown): Catalogo {
 			// Fonte e data da área (migração 0009, fase 6): ausentes chegam como null e a tela escreve "Sem informação".
 			area_fonte: typeof fazenda.area_fonte === 'string' && fazenda.area_fonte !== '' ? fazenda.area_fonte : null,
 			area_data: typeof fazenda.area_data === 'string' && fazenda.area_data !== '' ? fazenda.area_data : null,
+			atualizado: typeof fazenda.atualizado === 'string' && fazenda.atualizado !== '' ? fazenda.atualizado : null,
 			municipio: typeof fazenda.municipio === 'string' ? fazenda.municipio : null,
 			arquivada: fazenda.arquivada
 		},
@@ -173,6 +181,11 @@ export const SEM_INFORMACAO = 'Sem informação';
 // Ausente ("não informado") não vira zero nem vazio: vira o texto de ausência.
 export function semInformacao(valor: unknown): string {
 	return valor === null || valor === undefined || valor === '' ? SEM_INFORMACAO : String(valor);
+}
+
+// Área do cabeçalho é estimativa calculada (Django fazenda.html: "ha (calculada)"): ausente segue "Sem informação".
+export function areaComRotulo(area: string | null | undefined): string {
+	return area === null || area === undefined || area === '' ? SEM_INFORMACAO : `${area} (calculada)`;
 }
 
 // Data da área (AAAA-MM-DD do banco) na forma dd/mm/aaaa, decisão do mantenedor (2026-12-23) para as telas novas.

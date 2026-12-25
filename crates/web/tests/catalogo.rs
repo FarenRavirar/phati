@@ -83,6 +83,11 @@ async fn arvore_de_subareas_tem_ate_tres_niveis_e_e_somente_leitura() {
     let (pool, base, nome) = common::banco_catalogo_isolado().await;
     let app = common::app_catalogo(&pool).await;
     let cookie = common::sessao_para(&pool, 30).await;
+    // Segunda sub-área de nível 1: sem ela, a contagem de nível 1 e a de nível 2 coincidem no cenário e o teste não distingue.
+    sqlx::query("INSERT INTO app.sub_area (empresa_id, fazenda_id, nome, nivel) VALUES (10, 20, 'Talhao extra', 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let (status, corpo) =
         json_da(requisitar(&app, Some(&cookie), "GET", "/empresa/10/fazenda/20/arvore").await)
@@ -90,6 +95,20 @@ async fn arvore_de_subareas_tem_ate_tres_niveis_e_e_somente_leitura() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(profundidade(&corpo["arvore"]), 3);
     assert_eq!(corpo["niveis_maximos"], 3);
+    // Subtítulo da Divisão (Django fazenda.py:130): nome do nível 1 e quantas sub-áreas são de nível 1.
+    let nivel_um = corpo["arvore"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|no| no["nivel"] == 1)
+        .count();
+    assert_eq!(nivel_um, 2);
+    assert_eq!(corpo["quantidade_nivel_um"], nivel_um);
+    assert!(
+        corpo["nome_nivel_um"]
+            .as_str()
+            .is_some_and(|nome| !nome.is_empty())
+    );
     let texto = serde_json::to_string(&corpo).unwrap();
     assert!(texto.contains("Subarea Sintetica Neta"));
     assert!(
@@ -120,6 +139,96 @@ async fn arvore_de_subareas_tem_ate_tres_niveis_e_e_somente_leitura() {
         sem_sessao.headers()[header::LOCATION],
         "/entrar?aviso=sessao_expirada&proximo=/empresa/10/fazenda/20/arvore"
     );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Grupo do painel (Django `camadas_sinteticas`: o tema do estudo). Feliz: camada 70 ligada a um estudo com tema "Talhões"
+// sai com esse grupo; infeliz: camada 71 sem estudo sai "Sem informação", sem chutar um grupo.
+#[tokio::test]
+async fn camada_de_estudo_leva_o_tema_como_grupo_e_sem_estudo_fica_sem_informacao() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    let tema: i64 = sqlx::query_scalar(
+        "INSERT INTO app.tema (empresa_id, nome) VALUES (10, 'Talhões') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let estudo: i64 = sqlx::query_scalar(
+        "INSERT INTO app.estudo (empresa_id, fazenda_id, tema_id, nome)
+         VALUES (10, 20, $1, 'Estudo sintetico') RETURNING id",
+    )
+    .bind(tema)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE app.camada SET estudo_id = $1 WHERE id = 70")
+        .bind(estudo)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, corpo) = json_da(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "GET",
+            "/empresa/10/fazenda/20/catalogo",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let camadas = corpo["camadas"].as_array().unwrap();
+    let com_estudo = camadas.iter().find(|c| c["id"] == 70).unwrap();
+    let sem_estudo = camadas.iter().find(|c| c["id"] == 71).unwrap();
+    assert_eq!(com_estudo["grupo"], "Talhões");
+    assert_eq!(sem_estudo["grupo"], "Sem informação");
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Data de atualização do cabeçalho (Django `listagem.py:228`): feliz, a fazenda 21 traz AAAA-MM-DD; infeliz, fazenda
+// inexistente vira 404 sem corpo de catálogo (nada de data inventada).
+#[tokio::test]
+async fn catalogo_informa_data_de_atualizacao_e_inexistente_nao_traz_catalogo() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    let (status, corpo) = json_da(
+        requisitar(
+            &app,
+            Some(&cookie),
+            "GET",
+            "/empresa/10/fazenda/21/catalogo",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let atualizado = corpo["fazenda"]["atualizado"].as_str().unwrap();
+    assert_eq!(
+        atualizado.len(),
+        10,
+        "data no formato AAAA-MM-DD: {atualizado}"
+    );
+    assert!(atualizado.chars().enumerate().all(|(i, c)| match i {
+        4 | 7 => c == '-',
+        _ => c.is_ascii_digit(),
+    }));
+
+    let inexistente = requisitar(
+        &app,
+        Some(&cookie),
+        "GET",
+        "/empresa/10/fazenda/999999/catalogo",
+    )
+    .await;
+    assert_eq!(inexistente.status(), StatusCode::NOT_FOUND);
     common::limpar(&base, &nome).await;
     pool.close().await;
 }

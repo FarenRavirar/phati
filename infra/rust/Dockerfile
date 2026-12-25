@@ -24,8 +24,13 @@ FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd
 WORKDIR /web
 COPY web/package.json web/package-lock.json web/tsconfig.json web/vite.config.ts web/csp.config.ts ./
 COPY web/src ./src
-# Tokens da 012 importados por `web/src` (`../../../../servidor/...` resolve para `/servidor` neste estágio): só o diretório de tokens.
+# Arquivos da 012 importados por `web/src` (`../../../../servidor/...` resolve para `/servidor` neste estágio): tokens, estilos, logos, kit e ajustes.
 COPY servidor/projeto/static/projeto/agrion/tokens /servidor/projeto/static/projeto/agrion/tokens
+# Visual da 012 (spec 012, R1 e R2; layout raiz, molde público e casca): estilos, kit, logos e ajustes próprios (o diretório
+# `projeto` inteiro, 2,8 MB, leva `agrion-proprio.css` e as logos; só o estágio de build usa).
+COPY servidor/projeto/static/projeto/agrion/styles /servidor/projeto/static/projeto/agrion/styles
+COPY servidor/projeto/static/projeto/agrion/ui_kits/web /servidor/projeto/static/projeto/agrion/ui_kits/web
+COPY servidor/projeto/static/projeto /servidor/projeto/static/projeto
 RUN npm ci --ignore-scripts \
     && npm run build
 

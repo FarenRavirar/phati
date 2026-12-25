@@ -267,7 +267,7 @@ async fn pagina_da_sub_area_entrega_a_casca_e_404_com_a_mesma_casca() {
             .await;
     assert_eq!(status, StatusCode::OK);
     assert!(String::from_utf8_lossy(&corpo).contains("casca-subarea"));
-    // Fora do alcance sai a mesma casca com 404: a página mostra o "Não encontrado." dela, e não a página fixa de erro.
+    // Fora do alcance sai a mesma casca com 404: a página mostra o 404 do Django dela, e não a página fixa de erro.
     let (status, corpo) =
         corpo_de(requisitar(&app, Some(&cookie), "/empresa/10/fazenda/20/sub-area/104").await)
             .await;

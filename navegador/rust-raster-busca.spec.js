@@ -329,6 +329,9 @@ test.describe('Busca, coordenada e raster da fazenda (T6.1, fatia C)', () => {
   test('clique no mapa com raster mostra o estado do raster no ponto', async ({ page }) => {
     const pedidos = await instalarFixtures(page, { coordenada: { estado: 'valor', crs: 'EPSG:4326', lon: -47, lat: -15, valor: valorRaster } });
     await entrar(page);
+    // O painel de camadas cobre o canto superior esquerdo do mapa no computador (como no Django): recolhe antes de clicar.
+    const recolher = page.getByRole('button', { name: 'Recolher camadas', exact: true });
+    if (await recolher.isVisible()) await recolher.click();
     await page.locator('#mapa').click({ position: { x: 150, y: 120 } });
     await expect.poll(() => pedidos.coordenada.length).toBeGreaterThan(0);
     await expect(page.locator('#raster-ponto [data-estado="valor"]')).toHaveText('Valor no raster.');
