@@ -294,7 +294,7 @@ def test_painel_em_tela_estreita_cabe_a_primeira_camada_e_a_atribuicao_sai_dele(
     estreita = ''.join(_todos_os_blocos(texto, '(max-width: 48rem)'))
     assert '.ag-camadas-topo { padding-block: var(--espaco-2); }' in estreita
     assert '.ag-camadas-lista > .ag-camadas-grupo { margin: 0; padding-top: var(--espaco-2); }' in estreita
-    assert '.regiao-mapa .maplibregl-ctrl-bottom-right { top: var(--espaco-16); bottom: auto; }' in estreita
+    assert '.regiao-mapa .maplibregl-ctrl-bottom-right { top: var(--espaco-4); bottom: auto; }' in estreita
 
 
 def test_ficha_encolhe_ate_a_folga_do_painel_e_nao_cobre_as_camadas():

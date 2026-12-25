@@ -15,7 +15,7 @@ describe('tela de esqueci a senha do SvelteKit (T6.1, paridade P1)', () => {
 	});
 
 	it('o CPF tem rótulo associado e autocomplete de usuário, como no login', () => {
-		expect(body).toContain('<label for="cpf">CPF</label>');
+		expect(body).toContain('<label class="ag-rotulo" for="cpf">CPF</label>');
 		expect(body).toContain('id="cpf"');
 		expect(body).toContain('autocomplete="username"');
 	});
@@ -41,5 +41,20 @@ describe('esqueci a senha: aviso de sucesso não sobrevive a um envio novo', () 
 		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
 		const trecho = fonte.slice(fonte.indexOf('async function enviar'), fonte.indexOf('await pedirLink'));
 		expect(trecho).toContain('enviado = false;');
+	});
+});
+
+// Paridade com o Django (esqueci_senha.html:3 e :9): o aviso neutro é tipo info, e o link de volta usa ag-publica-links.
+describe('esqueci a senha: classes e tipo do aviso iguais ao Django', () => {
+	const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+
+	it('caso feliz: o link "Voltar ao login" fica em ag-publica-links, como no Django', () => {
+		expect(fonte).toContain('<p class="ag-publica-links"><a href="/entrar">{TEXTOS.voltar}</a></p>');
+		expect(fonte).not.toContain('ag-publica-esqueci"><a href="/entrar"');
+	});
+
+	it('caso feliz: o aviso de envio é tipo info (não sucesso), como o Django', () => {
+		expect(fonte).toMatch(/data-tipo="info" role="status"[^>]*>[\s\S]*\{TEXTOS\.aviso\}/);
+		expect(fonte).not.toMatch(/data-tipo="sucesso"[^>]*>[\s\S]*\{TEXTOS\.aviso\}/);
 	});
 });

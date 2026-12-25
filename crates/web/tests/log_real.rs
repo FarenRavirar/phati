@@ -8,7 +8,12 @@ use tower::ServiceExt;
 use web::log_global::instalar_log_com_saida;
 
 fn pedido_login(cookie: &str, token: &str, valor_x: &str, cpf: &str, senha: &str) -> Request<Body> {
-    let corpo = format!("cpf={cpf}&senha={senha}&destino=%2Fpainel");
+    let pares = [("cpf", cpf), ("senha", senha), ("destino", "%2Fpainel")];
+    let corpo = pares
+        .iter()
+        .map(|(chave, valor)| format!("{chave}={valor}"))
+        .collect::<Vec<_>>()
+        .join("&");
     Request::builder()
         .method("POST")
         .uri("/entrar")
@@ -81,6 +86,9 @@ async fn log_real_de_handler_e_erro_sai_redigido() {
     assert!(log.contains("tentativa de login"), "log ausente: {log}");
     assert!(log.contains("falha ao autenticar"), "log ausente: {log}");
     assert!(log.contains("[REDACTED]"), "log sem marcador: {log}");
+    // CPF e senha nem são emitidos como campo: a redação não é a única defesa (antes saíam como `cpf=[REDACTED]`).
+    assert!(!log.contains("cpf="), "campo cpf no log: {log}");
+    assert!(!log.contains("senha="), "campo senha no log: {log}");
     sem_segredos(
         &log,
         &[

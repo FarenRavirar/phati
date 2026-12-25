@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use tower::ServiceExt;
 
 // Build mínimo: só a casca do SvelteKit (spa.html com a meta CSP que o axum lê). Sem o arquivo, a casca não sai.
-const CASCA: &str = "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'\"><title>GeoPortal</title></head><body>CASCA-SPA</body></html>";
+const CASCA: &str = "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'\"><title>GeoPortal</title><link href=\"/_app/immutable/assets/0.css\" rel=\"stylesheet\"></head><body>CASCA-SPA</body></html>";
 
 fn build_com_casca(nome: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("phati-casca-{nome}-{}", std::process::id()));
@@ -78,12 +78,19 @@ async fn navegador_em_rota_inexistente_recebe_a_pagina_404_sem_casca() {
     let texto = String::from_utf8(corpo).unwrap();
     assert!(texto.contains("<h1>Página não encontrada</h1>"), "{texto}");
     assert!(!texto.contains("CASCA-SPA"), "{texto}");
+    // Identidade do Django (publica.html): o molde público e o CSS do build, com o título "· AgriOn".
+    assert!(texto.contains("<div class=\"ag-publica\">"), "{texto}");
+    assert!(
+        texto.contains("<title>Página não encontrada · AgriOn</title>"),
+        "{texto}"
+    );
+    assert!(texto.contains("/_app/immutable/assets/0.css"), "{texto}");
 
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
 
-// Sub-área inexistente ou fora do alcance sai com a casca do SvelteKit em 404 (o "Não encontrado." é dela), não com a
+// Sub-área inexistente ou fora do alcance sai com a casca do SvelteKit em 404 (o texto do 404 é dela), não com a
 // página fixa. Mesmo corpo para as duas causas (D063), e privada como o 404 fixo.
 #[tokio::test]
 async fn sub_area_nao_encontrada_sai_com_a_casca_em_404_privada() {
@@ -191,6 +198,43 @@ async fn inexistente_e_fora_do_escopo_saem_iguais_para_o_navegador() {
     assert_eq!(status_fora, StatusCode::NOT_FOUND);
     assert_eq!(status_fora, status_nao_existe);
     assert_eq!(corpo_fora, corpo_nao_existe);
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// A página "Formulário vencido" é resposta de navegador como as outras: sai com CSP, XFO, nosniff e Referrer-Policy.
+// Antes, `proteger_mutacao` ficava por fora de `cabecalhos` e o 403 de CSRF saía sem esses cabeçalhos.
+#[tokio::test]
+async fn formulario_vencido_sai_com_cabecalhos_de_seguranca() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = app_com_casca(&pool, build_com_casca("csrf-cabecalhos")).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    let resposta = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/esqueci-senha")
+                .header(header::COOKIE, cookie.clone())
+                .header(header::ORIGIN, "https://exemplo.test")
+                .header(header::CONTENT_LENGTH, "0")
+                .header(header::ACCEPT, "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resposta.status(), StatusCode::FORBIDDEN);
+    let cabecalhos = resposta.headers();
+    assert!(
+        cabecalhos.get(header::CONTENT_SECURITY_POLICY).is_some(),
+        "CSP ausente na página de formulário vencido"
+    );
+    assert_eq!(cabecalhos.get("x-frame-options").unwrap(), "DENY");
+    assert_eq!(cabecalhos.get("x-content-type-options").unwrap(), "nosniff");
+    assert!(cabecalhos.get("referrer-policy").is_some());
 
     common::limpar(&base, &nome).await;
     pool.close().await;
@@ -305,10 +349,65 @@ async fn saturacao_pedida_pelo_navegador_sai_como_pagina_de_erro_com_retry_after
     let corpo = to_bytes(resposta.into_body(), 64 * 1024).await.unwrap();
     let texto = String::from_utf8_lossy(&corpo);
     assert!(texto.contains("<h1>Erro no servidor</h1>"), "{texto}");
+    assert!(texto.contains("<div class=\"ag-publica\">"), "{texto}");
     assert!(
         !texto.contains("CASCA-SPA"),
         "a casca do SvelteKit não entra no erro do servidor: {texto}"
     );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Form de navegador com token vencido (sem X-CSRF-Token): 403 com a página "Formulário vencido" do Django (403_csrf.html),
+// não "Acesso negado" nem a casca. Sem Accept de navegador, o 403 segue vazio (cliente de API).
+#[tokio::test]
+async fn form_de_navegador_sem_token_csrf_recebe_formulario_vencido() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = app_com_casca(&pool, build_com_casca("csrf-vencido")).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    let pedido = |accept: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/esqueci-senha")
+            .header(header::COOKIE, cookie.clone())
+            .header(header::ORIGIN, "https://exemplo.test")
+            .header(header::CONTENT_LENGTH, "0")
+            .header(header::ACCEPT, accept)
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let resposta = app.clone().oneshot(pedido("text/html")).await.unwrap();
+    assert_eq!(resposta.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        resposta.headers().get(header::CACHE_CONTROL).unwrap(),
+        "private, no-cache"
+    );
+    let (_, corpo) = status_e_corpo(resposta).await;
+    let texto = String::from_utf8(corpo).unwrap();
+    assert!(texto.contains("<h1>Formulário vencido</h1>"), "{texto}");
+    assert!(
+        texto.contains("<title>Formulário vencido · AgriOn</title>"),
+        "{texto}"
+    );
+    assert!(!texto.contains("Acesso negado"), "{texto}");
+    assert!(!texto.contains("CASCA-SPA"), "{texto}");
+
+    // Caso infeliz: quem pede JSON segue com o 403 vazio de antes (o front mostra a mensagem própria).
+    let resposta_json = app
+        .clone()
+        .oneshot(pedido("application/json"))
+        .await
+        .unwrap();
+    assert_eq!(resposta_json.status(), StatusCode::FORBIDDEN);
+    let (_, corpo_json) = status_e_corpo(resposta_json).await;
+    assert!(
+        corpo_json.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&corpo_json)
+    );
+
     common::limpar(&base, &nome).await;
     pool.close().await;
 }

@@ -48,9 +48,14 @@ a { text-decoration: underline; text-underline-offset: 0.2em; }
   /* Painel de 45% (234 px em 320×568): topo e cabeçalho do grupo mais justos, para a primeira camada caber inteira (medido: sobrava 20 px). */
   .ag-camadas-topo { padding-block: var(--espaco-2); }
   .ag-camadas-lista > .ag-camadas-grupo { margin: 0; padding-top: var(--espaco-2); }
-  /* A atribuição do MapLibre sai do canto de baixo (ali ficam o painel e a folha, que a cobrem) e vai para o topo à direita, abaixo do
-     seletor de fundo e acima da folha, que começa a 25%. Medido em 320×568: no canto de baixo ela tocava o botão "Descer" do painel. */
-  .regiao-mapa .maplibregl-ctrl-bottom-right { top: var(--espaco-16); bottom: auto; }
+  /* A atribuição do MapLibre sai do canto de baixo (ali ficam o painel e a folha, que a cobrem) e vai para o topo à direita, acima da
+     folha, que começa a 25%. Fica no topo (espaço-4), e não mais abaixo do seletor: o seletor de fundo desce para baixo dela (linha abaixo).
+     Medido em 320×568 com o satélite ligado: com a atribuição em espaço-16 (y 507 a 551), o seletor (y 511 a 549, right 16) cobria 18 px do
+     botão (x 253 a 271, y 517 a 541), e o axe reprovava target-size. Medido no canto de baixo: tocava o botão "Descer" do painel. */
+  .regiao-mapa .maplibregl-ctrl-bottom-right { top: var(--espaco-4); bottom: auto; }
+  /* Seletor de fundo à direita em tela estreita: centrado (mapa.css:20) cobria o botão Camadas, que fica no canto superior esquerdo (.ag-mapa-reabrir). Mesma CSS no Django: sobreposição medida pela regra, não pela tela. */
+  /* 52 px = 44 px do botão Camadas (.ag-mapa-reabrir, medido: y 471 a 515 com o mapa em y 455) + 8 de folga; o seletor (y 523) fica abaixo dele. Confirmado por rust-mapa-ui.spec.js ("Camadas e fundo não podem se cobrir"). */
+  .ag-mapa-fundo-seletor { left: auto; right: var(--espaco-4); top: calc(var(--espaco-4) + 52px); transform: none; }
 }
 
 /* Estilos inline do protótipo que viram classe (spec 012, R12). */

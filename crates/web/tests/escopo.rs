@@ -83,6 +83,38 @@ async fn escopo_de_outra_empresa_nao_mostra_empresa_sem_concessao() {
     pool.close().await;
 }
 
+// Regressão (Django `seletor_da_pessoa`, empresas_autorizadas sem `arquivadas`): empresa arquivada sai do seletor,
+// com as fazendas dela; a empresa ativa da mesma pessoa continua. Arquivar usa o superusuário, como no catálogo.
+#[tokio::test]
+async fn empresa_arquivada_sai_do_escopo_e_a_ativa_continua() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    sqlx::raw_sql(
+        "UPDATE app.empresa SET arquivada_em = now(), arquivada_por_id = 30, arquivamento = gen_random_uuid()
+            WHERE id = 10",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Pessoa 30 só tem a empresa 10 e as fazendas dela: com a empresa arquivada, o seletor fica vazio.
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+    let (status, corpo) =
+        corpo_de(requisitar(&app, Some(&cookie), Some("application/json"), "/escopo").await).await;
+    assert_eq!(status, StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_slice(&corpo).unwrap();
+    assert_eq!(json["empresas"], serde_json::json!([]), "{json}");
+
+    // Controle: a pessoa 36 segue com a empresa 11 ativa, e ela aparece.
+    let outra = common::sessao_para(&pool, 36).await;
+    let (_, corpo) =
+        corpo_de(requisitar(&app, Some(&outra), Some("application/json"), "/escopo").await).await;
+    let json: serde_json::Value = serde_json::from_slice(&corpo).unwrap();
+    assert_eq!(json["empresas"][0]["id"], 11, "{json}");
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
 // Negativo: sem sessão, o escopo não entrega dado; a resposta é o login, nunca a lista.
 #[tokio::test]
 async fn escopo_sem_sessao_nao_entrega_lista() {

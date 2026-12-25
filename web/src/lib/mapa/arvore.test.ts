@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alternarAberto, contarSubareas, lerArvore } from './arvore';
+import { alternarAberto, contarSubareas, lerArvore, lerNivelUm, textoDoSubtituloDivisao } from './arvore';
 
 const no = (id: number, nivel: number, filhos: unknown[] = [], nome = `Área ${id}`) => ({ id, nome, nivel, filhos });
 
@@ -45,5 +45,29 @@ describe('contarSubareas e alternarAberto', () => {
 		expect([...aberto]).toEqual([7]);
 		expect(inicial.size).toBe(0);
 		expect([...alternarAberto(aberto, 7)]).toEqual([]);
+	});
+});
+
+describe('subtítulo da Divisão (paridade com fazenda.py:130)', () => {
+	it('mostra o nível 1 configurado e o plural de áreas', () => {
+		expect(textoDoSubtituloDivisao('Talhão', 2, 5)).toBe('2 Talhão · 5 áreas');
+	});
+
+	it('singular quando há uma área; zero continua sendo número', () => {
+		expect(textoDoSubtituloDivisao('Setor', 1, 1)).toBe('1 Setor · 1 área');
+		expect(textoDoSubtituloDivisao('Setor', 0, 0)).toBe('0 Setor · 0 áreas');
+	});
+});
+
+describe('lerNivelUm (nome e quantidade do nível 1 vindos de /arvore)', () => {
+	it('lê o nome configurado e a quantidade', () => {
+		expect(lerNivelUm({ nome_nivel_um: 'Talhão', quantidade_nivel_um: 3 })).toEqual({ nome: 'Talhão', quantidade: 3 });
+	});
+
+	it('negativo: nome vazio, ausente ou quantidade não inteira não viram valor', () => {
+		expect(() => lerNivelUm({ nome_nivel_um: '', quantidade_nivel_um: 1 })).toThrow('nivel um fora da forma');
+		expect(() => lerNivelUm({ quantidade_nivel_um: 1 })).toThrow('nivel um fora da forma');
+		expect(() => lerNivelUm({ nome_nivel_um: 'Talhão', quantidade_nivel_um: 1.5 })).toThrow('nivel um fora da forma');
+		expect(() => lerNivelUm({ nome_nivel_um: 'Talhão', quantidade_nivel_um: '2' })).toThrow('nivel um fora da forma');
 	});
 });

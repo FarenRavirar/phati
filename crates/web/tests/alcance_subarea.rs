@@ -145,6 +145,8 @@ async fn catalogo_de_quem_so_tem_sub_area_nao_mostra_a_area_da_fazenda() {
     assert_eq!(json["fazenda"]["area"], "Sem dados", "{corpo}");
     assert!(json["fazenda"]["area_fonte"].is_null(), "{corpo}");
     assert!(json["fazenda"]["area_data"].is_null(), "{corpo}");
+    // A data de atualização cruza versões de todas as sub-áreas: quem só tem a sub-área não a recebe.
+    assert!(json["fazenda"]["atualizado"].is_null(), "{corpo}");
 
     let inteira = common::sessao_para(&pool, 30).await;
     let (status, corpo) =
@@ -153,6 +155,8 @@ async fn catalogo_de_quem_so_tem_sub_area_nao_mostra_a_area_da_fazenda() {
     let json: Value = serde_json::from_str(&corpo).unwrap();
     assert_eq!(json["fazenda"]["area"], "12.5 ha", "{corpo}");
     assert_eq!(json["fazenda"]["area_fonte"], "Fonte sintetica", "{corpo}");
+    // Controle positivo: com a fazenda inteira a data de atualização sai preenchida.
+    assert!(json["fazenda"]["atualizado"].is_string(), "{corpo}");
     common::limpar(&base, &nome).await;
     pool.close().await;
 }

@@ -24,6 +24,7 @@ describe('abasDaFazenda', () => {
 		expect(abas.map((aba) => aba.href)).toEqual(['?aba=mapa', '?aba=divisao', '?aba=camadas']);
 		expect(abas.map((aba) => aba.rotulo)).toEqual(['Mapa', 'Divisão', 'Camadas']);
 		expect(abas.map((aba) => aba.contador)).toEqual([null, 3, 2]);
+		expect(abas.map((aba) => aba.icone)).toEqual(['map', 'git-fork', 'layers']);
 		expect(abas.filter((aba) => aba.atual).map((aba) => aba.valor)).toEqual(['divisao']);
 	});
 

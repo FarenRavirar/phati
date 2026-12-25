@@ -6,7 +6,7 @@ mod common;
 
 use std::borrow::Cow;
 
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::PgPool;
 
 const DONO: &str = "dono_migracao_teste";
 
@@ -44,61 +44,6 @@ fn url_do_banco_troca_so_o_nome_mesmo_com_barra_na_query() {
         ),
         "postgres://usuario@localhost/postgres?sslrootcert=/tmp/ca-sintetica.pem"
     );
-}
-
-/// Cria o banco e os papéis (idempotente no cluster). Devolve o pool do admin (postgres), usado na limpeza.
-async fn criar_banco(base: &str, nome: &str) -> PgPool {
-    let admin = PgPool::connect(&url_do_banco(base, "postgres"))
-        .await
-        .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "DROP DATABASE IF EXISTS \"{nome}\" WITH (FORCE)"
-    )))
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{nome}\"")))
-        .execute(&admin)
-        .await
-        .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "DO $$ BEGIN
-           -- Testes do mesmo binário rodam em paralelo: a checagem de existência sozinha corre (duas criações ao mesmo tempo).
-           BEGIN
-             CREATE ROLE {DONO} NOLOGIN NOSUPERUSER NOBYPASSRLS;
-           EXCEPTION WHEN duplicate_object OR unique_violation THEN
-             NULL;
-           END;
-         END $$"
-    )))
-    .execute(&admin)
-    .await
-    .unwrap();
-    // Como em produção, o dono é dono do banco (e do schema public, abaixo), senão não cria objetos.
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "ALTER DATABASE \"{nome}\" OWNER TO {DONO}"
-    )))
-    .execute(&admin)
-    .await
-    .unwrap();
-    admin
-}
-
-/// Pool do papel dono: cada conexão faz SET ROLE e não tem BYPASSRLS, como o runner de migrações em produção.
-async fn pool_do_dono(base: &str, nome: &str) -> PgPool {
-    PgPoolOptions::new()
-        .max_connections(2)
-        .after_connect(|conexao, _| {
-            Box::pin(async move {
-                sqlx::query(sqlx::AssertSqlSafe(format!("SET ROLE {DONO}")))
-                    .execute(&mut *conexao)
-                    .await?;
-                Ok(())
-            })
-        })
-        .connect(&url_do_banco(base, nome))
-        .await
-        .unwrap()
 }
 
 /// Semente antiga: filhas e netas gravadas com nível 1 (coluna omitida), como o seed anterior à 0009.
@@ -162,34 +107,6 @@ async fn aplicar_0009(dono: &PgPool) {
         .expect("0009 aplicada pelo dono repara o nível da semente antiga");
 }
 
-/// Banco próprio com o papel dono, o superusuário e o admin (usado na limpeza). Papéis e extensões como nos outros testes.
-async fn preparar_banco(base: &str, nome: &str) -> (PgPool, PgPool, PgPool) {
-    let admin = criar_banco(base, nome).await;
-    // Superusuário só para a extensão (a 0001 usa IF NOT EXISTS) e para gravar a semente antiga, que ignora RLS.
-    let su = PgPool::connect(&url_do_banco(base, nome)).await.unwrap();
-    // Papéis e extensões pelo mesmo provisionamento dos outros testes (trava e EXCEPTION de duplicidade).
-    common::provisionar_papeis(&su).await;
-    // O dono é membro de phati_migracao, como em `servidor/banco/papeis.sql` (a 0001 põe a posse nesse papel).
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "GRANT phati_migracao TO {DONO}"
-    )))
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query("CREATE EXTENSION IF NOT EXISTS postgis")
-        .execute(&su)
-        .await
-        .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "ALTER SCHEMA public OWNER TO {DONO}"
-    )))
-    .execute(&su)
-    .await
-    .unwrap();
-    let dono = pool_do_dono(base, nome).await;
-    (admin, su, dono)
-}
-
 async fn descartar(admin: &PgPool, nome: &str) {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "DROP DATABASE \"{nome}\" WITH (FORCE)"
@@ -204,7 +121,7 @@ async fn migracao_0009_pelo_dono_repara_nivel_de_semente_antiga() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL")
         .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
     let nome = format!("mig0009_{}", std::process::id());
-    let (admin, su, dono) = preparar_banco(&base, &nome).await;
+    let (admin, su, dono) = common::preparar_banco_dono(&base, &nome, DONO).await;
 
     aplicar_ate_0008(&dono).await;
 
@@ -231,7 +148,7 @@ async fn ciclo_em_pai_id_recusa_a_0009_sem_laco_infinito() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL")
         .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
     let nome = format!("mig0009c_{}", std::process::id());
-    let (admin, su, dono) = preparar_banco(&base, &nome).await;
+    let (admin, su, dono) = common::preparar_banco_dono(&base, &nome, DONO).await;
 
     aplicar_ate_0008(&dono).await;
     sqlx::query("INSERT INTO app.empresa (id, nome) VALUES (10, 'Empresa Sintetica Ciclo')")

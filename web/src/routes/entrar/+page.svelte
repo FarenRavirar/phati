@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { buscarTokenCsrf, entrar, lerConsulta, obterToken, TEXTOS } from '../../lib/acesso/login';
+	import Publica from '../../lib/molde/Publica.svelte';
 
 	let cpf = $state('');
 	let senha = $state('');
@@ -52,31 +53,43 @@
 	<title>{TEXTOS.titulo} · GeoPortal</title>
 </svelte:head>
 
-<main>
-	<h1>{TEXTOS.titulo}</h1>
-	<p>{TEXTOS.subtitulo}</p>
+<Publica>
+	<div class="ag-cabecalho">
+		<div class="ag-cabecalho-texto">
+			<div class="ag-cabecalho-titulo"><h1>{TEXTOS.titulo}</h1></div>
+			<p class="ag-cabecalho-descricao">{TEXTOS.subtitulo}</p>
+		</div>
+	</div>
 
 	{#if erro}
-		<p role="alert">{erro}</p>
+		<div class="ag-aviso" data-tipo="erro" role="alert"><div class="ag-aviso-corpo"><p class="ag-aviso-texto">{erro}</p></div></div>
 	{:else if aviso}
-		<p role="status">{aviso}</p>
+		<div class="ag-aviso" data-tipo="aviso" role="status"><div class="ag-aviso-corpo"><p class="ag-aviso-texto">{aviso}</p></div></div>
 	{/if}
 
 	{#if erro && token === ''}
-		<button type="button" onclick={carregarToken} disabled={buscandoToken}>Tentar de novo</button>
+		<button class="ag-botao" data-variante="secundario" data-tamanho="md" type="button" onclick={carregarToken} disabled={buscandoToken}>Tentar de novo</button>
 	{/if}
 
 	<!-- method=post: antes da hidratação o envio nativo não pode levar CPF e senha na URL (GET). Sem JS o POST é negado (CSRF). -->
-	<form method="post" action="/entrar" onsubmit={enviar}>
-		<label for="cpf">CPF</label>
-		<input id="cpf" name="cpf" autocomplete="username" inputmode="numeric" placeholder="000.000.000-00" bind:value={cpf} />
+	<form method="post" action="/entrar" onsubmit={enviar} class="ag-publica-formulario">
+		<div class="ag-campo" data-tamanho="lg">
+			<label class="ag-rotulo" for="cpf">CPF</label>
+			<div class="ag-controle-wrap">
+				<input class="ag-controle" id="cpf" name="cpf" autocomplete="username" inputmode="numeric" placeholder="000.000.000-00" bind:value={cpf} />
+			</div>
+		</div>
 
-		<label for="senha">Senha</label>
-		<input id="senha" name="senha" type="password" autocomplete="current-password" bind:value={senha} />
+		<div class="ag-campo" data-tamanho="lg">
+			<label class="ag-rotulo" for="senha">Senha</label>
+			<div class="ag-controle-wrap">
+				<input class="ag-controle" id="senha" name="senha" type="password" autocomplete="current-password" bind:value={senha} />
+			</div>
+		</div>
 
-		<button type="submit" disabled={enviando || token === ''}>{TEXTOS.titulo}</button>
+		<!-- Link da paridade (spec 020, linha P1 de "Entrar"): leva à tela de esqueci a senha (T6.1, SvelteKit + axum). -->
+		<p class="ag-publica-esqueci"><a href="/esqueci-senha">{TEXTOS.esqueci}</a></p>
+
+		<button class="ag-botao" data-variante="primario" data-tamanho="lg" data-bloco type="submit" disabled={enviando || token === ''}>{TEXTOS.titulo}</button>
 	</form>
-
-	<!-- Link da paridade (spec 020, linha P1 de "Entrar"): leva à tela de esqueci a senha (T6.1, SvelteKit + axum). -->
-	<p><a href="/esqueci-senha">{TEXTOS.esqueci}</a></p>
-</main>
+</Publica>

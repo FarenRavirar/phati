@@ -45,7 +45,29 @@ struct PaletaCamadas {
 }
 
 static PALETA_CAMADAS: LazyLock<Result<PaletaCamadas, String>> =
-    LazyLock::new(|| serde_json::from_str(PALETA_CAMADAS_V1).map_err(|erro| erro.to_string()));
+    LazyLock::new(|| carregar_paleta(PALETA_CAMADAS_V1));
+
+// Cor em `#rrggbb`: é o que o front põe em `border-left-color` (web/src/lib/mapa/modelo.ts). Fora desse formato a paleta
+// não carrega, e o catálogo responde falha de serviço, sem mandar valor não confiável ao navegador.
+fn cor_hex_valida(cor: &str) -> bool {
+    cor.len() == 7 && cor.starts_with('#') && cor[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn carregar_paleta(json: &str) -> Result<PaletaCamadas, String> {
+    let paleta: PaletaCamadas = serde_json::from_str(json).map_err(|erro| erro.to_string())?;
+    for estilo in paleta
+        .tipos
+        .values()
+        .chain(std::iter::once(&paleta.fallback))
+    {
+        for cor in [&estilo.cor, &estilo.preenchimento, &estilo.contorno] {
+            if !cor_hex_valida(cor) {
+                return Err(format!("cor de camada fora de #rrggbb: {cor}"));
+            }
+        }
+    }
+    Ok(paleta)
+}
 
 #[derive(Debug)]
 pub(crate) enum Falha {
@@ -130,6 +152,7 @@ type LinhaFazendaAutorizada = (
     bool,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 type LinhaAtributoCatalogo = (i64, String, bool, bool, Option<String>, Option<i64>);
 
@@ -144,6 +167,8 @@ struct FazendaBasica {
     // Fonte e data da área (migração 0009, fase 6): ausentes ficam None, e a tela mostra "Sem informação".
     area_fonte: Option<String>,
     area_data: Option<String>,
+    // Data da última atualização da linha (Django `listagem.py:228`): a criação da fazenda ou a versão vigente mais nova.
+    atualizado: Option<String>,
 }
 
 async fn fazenda_autorizada(
@@ -160,24 +185,40 @@ async fn fazenda_autorizada(
         return Ok(None);
     }
     let linha: Option<LinhaFazendaAutorizada> = sqlx::query_as(
-        "SELECT id, empresa_id, nome, area_ha, municipio, arquivada_em IS NOT NULL, area_fonte, area_data::text FROM app.fazenda
-         WHERE id = $1 AND empresa_id = $2",
+        "SELECT f.id, f.empresa_id, f.nome, f.area_ha, f.municipio, f.arquivada_em IS NOT NULL, f.area_fonte, f.area_data::text,
+                (GREATEST(f.criada_em, (
+                    SELECT max(v.criada_em) FROM app.versao_camada v
+                    WHERE v.empresa_id = f.empresa_id AND v.fazenda_id = f.id AND v.vigente
+                )) AT TIME ZONE 'America/Sao_Paulo')::date::text
+         FROM app.fazenda f
+         WHERE f.id = $1 AND f.empresa_id = $2",
     )
     .bind(fazenda_id)
     .bind(empresa_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((id, empresa_id, nome, area_ha, municipio, arquivada, area_fonte, area_data)) = linha
+    let Some((
+        id,
+        empresa_id,
+        nome,
+        area_ha,
+        municipio,
+        arquivada,
+        area_fonte,
+        area_data,
+        atualizado,
+    )) = linha
     else {
         return Ok(None);
     };
     // Área, fonte e data só com `ver` na fazenda inteira (Django `areas_das_fazendas`): quem vê só a sub-área recebe "Sem dados".
     let fazenda_inteira =
         banco::pode_na_transacao(tx, pessoa, empresa_id, fazenda_id, true).await?;
-    let (area_ha, area_fonte, area_data) = if fazenda_inteira {
-        (area_ha, area_fonte, area_data)
+    // A data de atualização cruza versões de todas as sub-áreas: quem só alcança uma sub-área não a recebe (sem vazar a versão alheia).
+    let (area_ha, area_fonte, area_data, atualizado) = if fazenda_inteira {
+        (area_ha, area_fonte, area_data, atualizado)
     } else {
-        (None, None, None)
+        (None, None, None, None)
     };
     Ok(Some(FazendaBasica {
         id,
@@ -188,6 +229,7 @@ async fn fazenda_autorizada(
         arquivada,
         area_fonte,
         area_data,
+        atualizado,
     }))
 }
 
@@ -311,6 +353,7 @@ async fn escopo_impl(estado: &EstadoWeb, pessoa: i64) -> Result<Response, Falha>
         "SELECT e.id, e.nome, f.id, f.nome, f.municipio
          FROM app.empresa e
          LEFT JOIN app.fazenda f ON f.empresa_id = e.id AND f.arquivada_em IS NULL
+         WHERE e.arquivada_em IS NULL
          ORDER BY e.nome, e.id, f.nome, f.id",
     )
     .fetch_all(&mut *tx)
@@ -573,12 +616,17 @@ async fn arvore_impl(
     .bind(mostrar_arquivadas)
     .fetch_all(&mut *tx)
     .await?;
-    tx.commit().await?;
     let arvore = montar_arvore(&linhas);
+    // Subtítulo da Divisão (Django `fazenda.py:130`): quantas sub-áreas são de nível 1 e o nome configurado do nível.
+    let quantidade_nivel_um = linhas.iter().filter(|linha| linha.3 == 1).count();
+    let nome_nivel_um = crate::subarea::nome_do_nivel(&mut tx, empresa_id, 1).await?;
+    tx.commit().await?;
     Ok(crate::marcar_resposta_privada(
         Json(json!({
             "fazenda_id": fazenda_id,
             "niveis_maximos": 3,
+            "nome_nivel_um": nome_nivel_um,
+            "quantidade_nivel_um": quantidade_nivel_um,
             "arvore": arvore,
         }))
         .into_response(),
@@ -755,6 +803,7 @@ type LinhaCamadaCatalogo = (
     Option<i32>,
     Option<String>,
     Option<String>,
+    String,
 );
 
 async fn camadas_do_catalogo(
@@ -772,7 +821,8 @@ async fn camadas_do_catalogo(
                         FILTER (WHERE f.id IS NOT NULL),
                     ARRAY[]::text[]
                 ) AS tipos_geometria,
-                ult.numero, ult.enviada_em, ult.enviada_por
+                ult.numero, ult.enviada_em, ult.enviada_por,
+                COALESCE(app.grupo_da_camada(c.id), 'Sem informação') AS grupo
          FROM app.camada c
          JOIN app.versao_camada v
            ON v.empresa_id = c.empresa_id AND v.fazenda_id = c.fazenda_id
@@ -933,7 +983,7 @@ fn resposta_catalogo(
     let camadas_json: Vec<Value> = camadas
         .into_iter()
         .map(
-            |(id, nome, ordem, total_feicoes, tipos, numero, enviada_em, enviada_por)| {
+            |(id, nome, ordem, total_feicoes, tipos, numero, enviada_em, enviada_por, grupo)| {
                 let tipo = tipo_camada(&tipos);
                 let estilo = serde_json::to_value(estilo_camada(paleta, tipo))
                     .map_err(|_| Falha::Servico)?;
@@ -951,6 +1001,7 @@ fn resposta_catalogo(
                     "versao": numero,
                     "enviada_em": enviada_em,
                     "enviada_por": enviada_por,
+                    "grupo": grupo,
                     "atributos": atributos,
                 }))
             },
@@ -968,6 +1019,7 @@ fn resposta_catalogo(
             "arquivada": fazenda.arquivada,
             "area_fonte": fazenda.area_fonte,
             "area_data": fazenda.area_data,
+            "atualizado": fazenda.atualizado,
         },
         "paleta": paleta_json,
         "camadas": camadas_json,
@@ -1252,7 +1304,7 @@ fn resposta_camadas(
     let paleta_json = serde_json::to_value(paleta).map_err(|_| Falha::Servico)?;
     let camadas_json: Vec<Value> = camadas
         .into_iter()
-        .map(|(id, nome, ordem, _, tipos, _, _, _)| {
+        .map(|(id, nome, ordem, _, tipos, _, _, _, _)| {
             let tipo = tipo_camada(&tipos);
             let estilo =
                 serde_json::to_value(estilo_camada(paleta, tipo)).map_err(|_| Falha::Servico)?;
@@ -1362,6 +1414,41 @@ fn etag_confere(headers: &HeaderMap, etag: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cor_hex_aceita_rrggbb_e_recusa_o_resto() {
+        assert!(cor_hex_valida("#438851"));
+        assert!(cor_hex_valida("#ABCDEF"));
+        for ruim in [
+            "",
+            "438851",
+            "#12345",
+            "#1234567",
+            "#GGGGGG",
+            "red",
+            "red; background: url(x)",
+            "#438851 ",
+        ] {
+            assert!(!cor_hex_valida(ruim), "{ruim:?} não é #rrggbb");
+        }
+    }
+
+    #[test]
+    fn paleta_da_fixture_passa_na_validacao_de_cor() {
+        assert!(carregar_paleta(PALETA_CAMADAS_V1).is_ok());
+    }
+
+    #[test]
+    fn cor_fora_do_formato_em_tipo_ou_fallback_recusa_a_paleta() {
+        // Primeira ocorrência é ponto.cor; a do fallback é o `#6b7280` da fixture.
+        let cor_ruim_no_tipo =
+            PALETA_CAMADAS_V1.replacen("\"#2563eb\"", "\"red; background: url(x)\"", 1);
+        assert!(carregar_paleta(&cor_ruim_no_tipo).is_err());
+        let cor_ruim_no_fallback = PALETA_CAMADAS_V1.replacen("\"#6b7280\"", "\"#6b72\"", 1);
+        assert!(carregar_paleta(&cor_ruim_no_fallback).is_err());
+        let json_quebrado = PALETA_CAMADAS_V1.replacen("\"versao\"", "\"versão\"", 1);
+        assert!(carregar_paleta(&json_quebrado).is_err());
+    }
 
     #[test]
     fn paleta_versionada_tem_tipos_e_quatro_campos_por_estilo() {
