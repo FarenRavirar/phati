@@ -100,6 +100,21 @@ test('--todos sai rc 1 quando há entrada sem Barreira e rc 0 quando todas têm'
   assert.match(ruim.stdout, /1 sem Barreira/);
 });
 
+test('--todos reprova entrada antiga com caminho de barreira inexistente, e aceita a mesma com caminho existente', () => {
+  const repo = repoComErrors(`# Erros\n\n${ANTIGA}\n${COM_BARREIRA}\n`);
+  const arquivo = path.join(repo, '.specify', 'memory', 'errors.md');
+  const inexistente = '- `E040` — x · sintoma · causa · solução · Barreira: servidor/nao_existe/teste.py';
+  fs.writeFileSync(arquivo, `# Erros\n\n${ANTIGA}\n${inexistente}\n`, 'utf8');
+  const ruim = spawnSync(process.execPath, [HOOK, '--todos', arquivo], { encoding: 'utf8' });
+  assert.equal(ruim.status, 1);
+  assert.match(ruim.stdout, /E040/);
+  assert.match(ruim.stdout, /servidor\/nao_existe\/teste\.py, que não existe/);
+  fs.writeFileSync(arquivo, `# Erros\n\n${ANTIGA}\n${COM_BARREIRA}\n`, 'utf8');
+  const bom = spawnSync(process.execPath, [HOOK, '--todos', arquivo], { encoding: 'utf8' });
+  assert.equal(bom.status, 0);
+  assert.match(bom.stdout, /0 sem Barreira/);
+});
+
 test('decidir: arquivo que não é errors.md não é cobrado', () => {
   assert.equal(decidir({ tool_name: 'Edit', tool_input: { file_path: '/tmp/outro.md' } }), null);
   assert.equal(decidir({ tool_name: 'Edit', tool_input: {} }), null);

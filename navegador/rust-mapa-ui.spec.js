@@ -233,6 +233,41 @@ test.describe('Mapa SvelteKit (T5.9.7 e T5.9.14)', () => {
     }
   });
 
+  // J027 (jornadas.md): o mapa abre enquadrado na extensão das feições da fazenda (enquadrarExtensao, +page.svelte).
+  test('abre enquadrado na extensão da fazenda: os limites contêm a caixa das feições e não são o mundo', async ({ page }) => {
+    await instalarFixtures(page);
+    await entrar(page);
+    await esperarMapaOcioso(page);
+    const limites = await page.evaluate(() => {
+      const mapa = document.getElementById('mapa').mapa;
+      const b = mapa.getBounds();
+      return { oeste: b.getWest(), leste: b.getEast(), sul: b.getSouth(), norte: b.getNorth() };
+    });
+    // Caixa das feições da fixture: polígono de (-48.1,-15.1) a (-47.9,-14.9); a linha e o alerta ficam dentro dela.
+    expect(limites.oeste).toBeLessThanOrEqual(-48.1);
+    expect(limites.leste).toBeGreaterThanOrEqual(-47.9);
+    expect(limites.sul).toBeLessThanOrEqual(-15.1);
+    expect(limites.norte).toBeGreaterThanOrEqual(-14.9);
+    expect(limites.leste - limites.oeste).toBeLessThan(1);
+  });
+
+  // J032 (jornadas.md): o botão "Centralizar na minha posição" leva o centro do mapa à posição do aparelho (flyTo, zoom 15).
+  test('Centralizar na minha posição leva o centro do mapa à posição do aparelho', async ({ page }) => {
+    await instalarFixtures(page);
+    await page.context().grantPermissions(['geolocation']);
+    await page.context().setGeolocation({ latitude: -14.97, longitude: -47.97 });
+    await entrar(page);
+    await esperarMapaOcioso(page);
+    await page.locator('#minha-localizacao').click();
+    await page.waitForFunction(() => {
+      const mapa = document.getElementById('mapa').mapa;
+      const centro = mapa.getCenter();
+      return Math.abs(centro.lng + 47.97) < 0.001 && Math.abs(centro.lat + 14.97) < 0.001 && !mapa.isMoving();
+    }, null, { timeout: 15000 });
+    const zoom = await page.evaluate(() => document.getElementById('mapa').mapa.getZoom());
+    expect(zoom).toBeCloseTo(15, 0);
+  });
+
   test('satélite não é pedido antes do clique e só carrega sob demanda', async ({ page }) => {
     await instalarFixtures(page, { catalogo: catalogoComGoogle });
     const pedidos = await instalarGoogle(page);

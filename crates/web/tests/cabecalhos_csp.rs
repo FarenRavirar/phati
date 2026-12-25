@@ -162,3 +162,39 @@ async fn proxy_controlado_redireciona_http_mas_deixa_saude_publica() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+// Com o fundo Google ligado, /entrar (casca de login, não o mapa) sai same-origin: a política strict só vale no mapa.
+// O pool é preguiçoso e aponta para um endereço fechado: o cabeçalho sai no middleware, sem consultar o banco.
+// Sem build (estático None), /entrar responde 503 sem casca e este teste prova só o cabeçalho. A casca com 200 e o
+// cabeçalho na página real ficam com navegador/rust-front.spec.js ("sem sessão: entrar e rota inexistente levam CSP...").
+#[tokio::test]
+async fn entrar_com_fundo_google_segue_same_origin() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://sem-banco@127.0.0.1:1/nada")
+        .unwrap();
+    let app = web::roteador_com_mapa(
+        pool,
+        common::chave_teste(),
+        "https://exemplo.test",
+        true,
+        b"segredo-sintetico-de-teste-0123456789".to_vec(),
+        None,
+        1000,
+        None,
+        web::ConfiguracaoCspMapa::nova_com_chave(
+            true,
+            Some("https://tile.googleapis.com"),
+            "chave-fixture",
+        ),
+    );
+    let resposta = app
+        .oneshot(
+            Request::builder()
+                .uri("/entrar")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resposta.headers()["referrer-policy"], "same-origin");
+}
