@@ -230,8 +230,13 @@ pub async fn conectar_migracao() -> Result<PgPool, ErroBanco> {
     conectar_com_opcoes(opcoes_migracao_de(|nome| std::env::var(nome).ok())?).await
 }
 
+// Versão ausente (aplicada no banco por uma versão mais nova do código) não recusa: as migrações são aditivas
+// (AGENTS §Código), então o código antigo roda sobre o esquema novo. Checksum divergente continua recusado
+// (VersionMismatch). Sem isso, a implantação do SHA anterior na pilha Rust falha em `banco migrar` (T8.2a).
 pub async fn migrar(pool: &PgPool) -> Result<(), ErroBanco> {
-    sqlx::migrate!().run(pool).await?;
+    let mut migrador = sqlx::migrate!();
+    migrador.set_ignore_missing(true);
+    migrador.run(pool).await?;
     Ok(())
 }
 
