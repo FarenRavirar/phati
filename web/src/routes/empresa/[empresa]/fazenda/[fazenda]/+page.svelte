@@ -23,7 +23,6 @@
 		moverCamada,
 		renumerar,
 		semInformacao,
-		areaComRotulo,
 		SEM_INFORMACAO,
 		type Alerta,
 		type Catalogo,
@@ -31,7 +30,9 @@
 		type DadosCamadas,
 		type Feicao
 	} from '../../../../../lib/mapa/modelo';
-	import { alertasPorVisibilidade, dataDaAreaBr } from '../../../../../lib/mapa/modelo';
+	import { alertasPorVisibilidade, dataDaAreaBr, detalheDaCamada, textoDaMetaDaFazenda } from '../../../../../lib/mapa/modelo';
+	import { comPrazo, FALHA_CAMADAS, TEMPO_LIMITE_CAMADAS_MS } from '../../../../../lib/mapa/prazo';
+	import { erroDoMapaEhFatal } from '../../../../../lib/mapa/erro';
 	import { alternarAberto, contarSubareas, lerArvore, lerNivelUm, textoDoSubtituloDivisao, type NoArvore } from '../../../../../lib/mapa/arvore';
 	import { geolocalizacaoDisponivel, MENSAGEM_SEM_POSICAO, pedirPosicao } from '../../../../../lib/mapa/posicao';
 	import { LOGO_GOOGLE } from '../../../../../lib/mapa/logo';
@@ -74,6 +75,8 @@
 	// Textos do Django (servidor/projeto/templates/componentes/mapa.html, P6 e P7 da spec 020).
 	const TEXTO_SEM_PERMISSAO = 'Você não tem permissão para ver esta região.';
 	const TEXTO_CONSULTA_VAZIA = 'Escolha um ponto no mapa para consultar.';
+	// Só estas duas mensagens de 400/404 da consulta de coordenada chegam à tela; o resto vira o texto genérico.
+	const MENSAGENS_COORDENADA_PROPRIAS = ['Coordenada inválida.', 'Ponto fora do alcance desta fazenda.'];
 
 	let status = $state('Mapa carregando.');
 	let mensagem = $state('');
@@ -88,8 +91,14 @@
 	let catalogo = $state<Catalogo | null>(null);
 	// Falha no carregamento do catálogo ou das camadas: a aba Camadas mostra o erro em vez de "Carregando camadas…".
 	let falhaCarga = $state(false);
+	// Texto da falha mostrado no painel Camadas da aba Mapa (mesma frase do status, como o Django).
+	let textoFalhaCarga = $state('');
+	// Falha ao abrir o mapa (import do MapLibre ou WebGL): mostra o aviso do Django (componentes/mapa.html:31).
+	let mapaIndisponivel = $state(false);
 	let dados = $state<DadosCamadas | null>(null);
 	let camadas = $state<CamadaCatalogo[]>([]);
+	// Detalhe de cada camada no painel (mapa.js:313): "N polígonos · situação", das feições da própria camada.
+	const detalhesDasCamadas = $derived(new Map(camadas.map((c) => [c.id, detalheDaCamada((dados?.features ?? []).filter((f) => f.properties.camada_id === c.id))])));
 	let visiveis = $state<number[]>([]);
 	let fichaBruta = $state<Feicao[]>([]);
 	let camadasAbertas = $state(true);
@@ -294,8 +303,8 @@
 			const resposta = await fetch(urlCoordenada(ids.empresa, ids.fazenda, crsCoordenada, lon, lat), { credentials: 'same-origin' });
 			if (geracao !== geracaoCoordenada) return;
 			if (irParaLoginSeVencida(resposta)) return;
-			if (resposta.status === 400) throw new Error('Coordenada inválida.');
-			if (resposta.status === 404) throw new Error('Ponto fora do alcance desta fazenda.');
+			if (resposta.status === 400) throw new Error(MENSAGENS_COORDENADA_PROPRIAS[0]);
+			if (resposta.status === 404) throw new Error(MENSAGENS_COORDENADA_PROPRIAS[1]);
 			if (!resposta.ok) throw new Error('Não foi possível consultar a coordenada.');
 			const coordenada = lerRespostaCoordenada(await resposta.json());
 			// Depois do corpo: uma coordenada trocada enquanto o corpo chegava não pode voltar a centralizar o mapa.
@@ -305,7 +314,8 @@
 		} catch (falha) {
 			if (geracao !== geracaoCoordenada) return;
 			resultadoCoordenada = null;
-			erroCoordenada = falha instanceof Error ? falha.message : 'Não foi possível consultar a coordenada.';
+			// Só as mensagens próprias de 400/404 passam; rede caída e demais falhas viram o texto genérico (sem "Failed to fetch").
+			erroCoordenada = falha instanceof Error && MENSAGENS_COORDENADA_PROPRIAS.includes(falha.message) ? falha.message : 'Não foi possível consultar a coordenada.';
 		} finally {
 			if (geracao === geracaoCoordenada) carregandoCoordenada = false;
 		}
@@ -550,10 +560,24 @@ function fundoNeutro() {
 		fecharFicha();
 		// A Divisão carrega por conta própria: falha no catálogo ou nas camadas não deixa a aba presa em "Carregando".
 		void carregarArvore(empresa, fazenda);
-		const [respostaCatalogo, respostaCamadas] = await Promise.all([
-			fetch(`/empresa/${empresa}/fazenda/${fazenda}/catalogo`, { credentials: 'same-origin' }),
-			fetch(`/empresa/${empresa}/fazenda/${fazenda}/camadas.geojson`, { credentials: 'same-origin' })
-		]);
+		// O prazo cobre os dois pedidos e a leitura dos corpos (como o Django, mapa.js:694-705). Corpo só é lido de resposta boa:
+		// erro e sessão vencida seguem pelo status e pelo redirect, como antes.
+		const { respostaCatalogo, respostaCamadas, corpoCatalogo, corpoCamadas } = await comPrazo(async (sinal) => {
+			const opcoes: RequestInit = { credentials: 'same-origin', signal: sinal };
+			// Rede caída e JSON quebrado viram o texto do Django (mapa.js:727-728); o erro cru do navegador ("Failed to fetch") não chega à tela.
+			try {
+				const [respostaCatalogo, respostaCamadas] = await Promise.all([
+					fetch(`/empresa/${empresa}/fazenda/${fazenda}/catalogo`, opcoes),
+					fetch(`/empresa/${empresa}/fazenda/${fazenda}/camadas.geojson`, opcoes)
+				]);
+				const boas = [respostaCatalogo, respostaCamadas].every((resposta) => resposta.ok && !sessaoVencida(resposta));
+				const corpoCatalogo: unknown = boas ? await respostaCatalogo.json() : undefined;
+				const corpoCamadas: unknown = boas ? await respostaCamadas.json() : undefined;
+				return { respostaCatalogo, respostaCamadas, corpoCatalogo, corpoCamadas };
+			} catch {
+				throw new Error(FALHA_CAMADAS);
+			}
+		}, TEMPO_LIMITE_CAMADAS_MS, FALHA_CAMADAS);
 		// Sessão vencida: o fetch segue o redirect para /entrar e recebe HTML 200. Vai ao login, como o SSR antigo.
 		if (sessaoVencida(respostaCatalogo) || sessaoVencida(respostaCamadas)) {
 			window.location.assign(urlDeLoginPorSessao(`${window.location.pathname}${window.location.search}`));
@@ -566,9 +590,8 @@ function fundoNeutro() {
 		}
 		if (!respostaCatalogo.ok) throw new Error('Não foi possível carregar o catálogo.');
 		if (!respostaCamadas.ok) throw new Error('Não foi possível carregar as camadas.');
-		const corpoCatalogo: unknown = await respostaCatalogo.json();
 		const catalogoLido = lerCatalogo(corpoCatalogo);
-		const dadosLidos = lerDados(await respostaCamadas.json());
+		const dadosLidos = lerDados(corpoCamadas);
 		rasters = lerRasters(corpoCatalogo && typeof corpoCatalogo === 'object' ? (corpoCatalogo as { rasters?: unknown }).rasters : undefined);
 		ids = { empresa, fazenda };
 		catalogo = catalogoLido;
@@ -600,6 +623,8 @@ function fundoNeutro() {
 		medirTelaEstreita();
 			const parametros = lerParametrosDaFazenda(page.params);
 		if (!parametros) {
+			falhaCarga = true;
+			textoFalhaCarga = 'Endereço da fazenda inválido.';
 			texto('Endereço da fazenda inválido.');
 			return;
 		}
@@ -621,15 +646,27 @@ function fundoNeutro() {
 			mapa = mapaAtual;
 			(elementoMapa as HTMLElement & { mapa?: MapLibreMapa }).mapa = mapaAtual;
 			removerMapa = () => mapaAtual.remove();
-			mapaAtual.on('load', () => {
+			// Erro fatal do motor (sem tile) mostra o aviso do Django (mapa.js:938); erro de tile não derruba o mapa.
+				mapaAtual.on('error', (evento) => {
+					if (erroDoMapaEhFatal(evento)) mapaIndisponivel = true;
+				});
+				mapaAtual.on('load', () => {
 				if (carregado) return;
 				carregado = true;
 				carregar(parametros.empresa, parametros.fazenda, mapaAtual).catch((erro: unknown) => {
 					falhaCarga = true;
-					texto(erro instanceof Error ? erro.message : 'Não foi possível carregar o mapa.');
+					// Sem permissão mostra o próprio texto; forma errada e erro ao desenhar mostram o do Django (mapa.js:728).
+					textoFalhaCarga = erro instanceof Error && erro.message === TEXTO_SEM_PERMISSAO ? TEXTO_SEM_PERMISSAO : FALHA_CAMADAS;
+					texto(textoFalhaCarga);
 				});
 			});
-		})();
+		})().catch(() => {
+			mapaIndisponivel = true;
+			// Sem mapa, a aba Camadas não tem o que carregar: mostra o erro em vez de ficar em "Carregando camadas…".
+			falhaCarga = true;
+			textoFalhaCarga = 'Não foi possível abrir o mapa neste navegador.';
+			texto(textoFalhaCarga);
+		});
 		return () => {
 			desmontado = true;
 			removerMapa?.();
@@ -698,14 +735,15 @@ function fundoNeutro() {
 					<h1 id="titulo-fazenda">{titulo}</h1>
 					{#if catalogo?.fazenda.arquivada}<span class="ag-selo" data-tom="neutro"><span class="ag-selo-ponto" aria-hidden="true"></span>Arquivada</span>{:else if catalogo}<span class="ag-selo" data-tom="sucesso"><span class="ag-selo-ponto" aria-hidden="true"></span>Ativa</span>{/if}
 				</div>
-				<p class="ag-fazenda-meta">{semInformacao(catalogo?.fazenda.municipio)} · {areaComRotulo(catalogo?.fazenda.area)} · fonte: {semInformacao(catalogo?.fazenda.area_fonte)} · {semInformacao(dataDaAreaBr(catalogo?.fazenda.area_data))} · atualizado em {semInformacao(dataDaAreaBr(catalogo?.fazenda.atualizado))}</p>
+				<p class="ag-fazenda-meta">{textoDaMetaDaFazenda(catalogo)}</p>
 			</div>
 			<div class="ag-fazenda-acoes">
 				<button id="compartilhar" class="ag-botao" data-variante="secundario" data-tamanho="md" type="button" onclick={copiarLink}><Icone nome="share-2" />Compartilhar</button>
 				<p id="aviso-copia" role="status" aria-live="polite">{avisoCopia}</p>
 			</div>
 		</div>
-		<p id="status-mapa" role="status" aria-live="polite">{status}</p>
+		<!-- Só para leitor de tela: o Django não mostra esta linha ("Mapa pronto." ficava visível sob o título, fora do desenho). -->
+		<p id="status-mapa" class="so-leitor" role="status" aria-live="polite">{status}</p>
 		<nav class="ag-abas" aria-label="Seções da fazenda">
 			{#each barraDeAbas as item (item.valor)}
 				<a class="ag-aba" id={`link-aba-${item.valor}`} href={item.href} aria-current={item.atual ? 'page' : undefined} data-sveltekit-noscroll>
@@ -733,6 +771,14 @@ function fundoNeutro() {
 				</div>
 			</div>
 			<div class="ag-camadas-lista">
+				<!-- Estado da carga no painel, como o Django (definirEstado em mapa.js): carregando ou a falha, visíveis na aba Mapa. -->
+				{#if catalogo === null}
+					{#if falhaCarga}
+						<p id="estado-camadas-mapa" class="estado-raster erro-divisao" role="alert">{textoFalhaCarga}</p>
+					{:else}
+						<p id="estado-camadas-mapa" class="estado-raster" role="status">Carregando camadas…</p>
+					{/if}
+				{/if}
 				<ul id="lista-camadas">
 				{#each camadas as camada, posicao (camada.id)}
 						{#if posicao === 0 || camadas[posicao - 1].grupo !== camada.grupo}
@@ -740,7 +786,7 @@ function fundoNeutro() {
 						{/if}
 						<li class="ag-camada" data-oculta={ligada(camada.id) ? undefined : ''}>
 							<span class="ag-camada-amostra" style:background={camada.estilo.cor} aria-hidden="true"></span>
-							<span class="ag-camada-nome"><b>{semInformacao(camada.nome)}</b></span>
+							<span class="ag-camada-nome"><b>{semInformacao(camada.nome)}</b><span class="ag-camada-detalhe">{detalhesDasCamadas.get(camada.id)}</span></span>
 							<button type="button" class="ag-botao" data-variante="fantasma" data-tamanho="sm" data-olho data-camada-id={camada.id} aria-pressed={ligada(camada.id) ? 'true' : 'false'} onclick={() => ligarCamada(camada, !ligada(camada.id))}>
 								<span class="so-leitor">{ligada(camada.id) ? 'Ocultar' : 'Mostrar'} {semInformacao(camada.nome)}</span>
 								<Icone nome={ligada(camada.id) ? 'eye' : 'eye-off'} tamanho={16} />
@@ -872,6 +918,7 @@ function fundoNeutro() {
 			</section>
 			</div>
 		</aside>
+		{#if mapaIndisponivel}<div id="aviso-mapa-indisponivel" class="ag-aviso" data-tipo="aviso"><div class="ag-aviso-corpo"><p class="ag-aviso-texto">Não foi possível abrir o mapa neste navegador.</p></div></div>{/if}
 		<section bind:this={elementoMapa} id="mapa" class="mapa" aria-label="Mapa da fazenda"></section>
 		<div class="ag-mapa-controles" inert={fichaAberta && telaEstreita}>
 			<p id="coordenada-ponteiro" class="ag-mapa-coordenadas" data-coordenadas>{coordenadaDoPonteiro}</p>
@@ -1001,6 +1048,17 @@ function fundoNeutro() {
 	}
 	.abrir-subarea {
 		margin-left: 8px;
+	}
+	.so-leitor {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		margin: -1px;
+		padding: 0;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
+		white-space: nowrap;
+		border: 0;
 	}
 	.ficha-area dl {
 		display: grid;

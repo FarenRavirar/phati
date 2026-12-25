@@ -379,10 +379,11 @@ test('Compartilhar sem permissão do navegador mostra a falha e não some com a 
 test('meta da fazenda mostra fonte e data da área; sem fonte na semente, "Sem informação"', async ({ page }) => {
   await entrar(page);
   await expect(page.locator('#status-mapa')).toHaveText('Mapa pronto.');
-  await expect(page.locator('.ag-fazenda-meta')).toContainText(/fonte: Sem informação · Sem informação · atualizado em \d{2}\/\d{2}\/\d{4}/);
+  // Fazenda 1 da semente: área 0 (calculada), sem fonte nem data; fazenda 2: área NULL, então "área sem dados" (fazenda.html:9).
+  await expect(page.locator('.ag-fazenda-meta')).toContainText(/Municipio Sintetico · .*\(calculada\) · Sem informação · Sem informação · atualizado em \d{2}\/\d{2}\/\d{4}/);
   await page.goto(new URL('/empresa/1/fazenda/2', base).toString());
   await expect(page.locator('#status-mapa')).toHaveText('Mapa pronto.');
-  await expect(page.locator('.ag-fazenda-meta')).toContainText(/fonte: Sem informação · Sem informação · atualizado em \d{2}\/\d{2}\/\d{4}/);
+  await expect(page.locator('.ag-fazenda-meta')).toContainText(/Outro Municipio Sintetico · área sem dados · atualizado em \d{2}\/\d{2}\/\d{4}/);
 });
 
 // Abas e sub-área (T6.1, spec 012 R21; Django fazenda.py:102 e urls.py:9). Sub-áreas do seed: 1 (raiz), 2 (filha de 1),

@@ -331,13 +331,37 @@ export const CAMPOS_FICHA: [keyof PropriedadesFeicao, string][] = [
 	['atributo', 'Atributo'],
 	['valor', 'Valor'],
 	['unidade', 'Unidade'],
+	['origem', 'Origem do valor'],
+	['metodo', 'Método'],
 	['fonte', 'Fonte'],
 	['data', 'Data'],
 	['situacao', 'Situação'],
 	['ressalva', 'Ressalva'],
-	['origem', 'Origem'],
-	['metodo', 'Método'],
 ];
+
+// Detalhe do item do painel (mapa.js detalheDaCamada, mapa.js:105-115): quantidade e as situações que não são "vigente".
+const TIPO_DE_FEICAO: Record<string, [string, string]> = {
+	Polygon: ['polígono', 'polígonos'], MultiPolygon: ['polígono', 'polígonos'],
+	LineString: ['linha', 'linhas'], MultiLineString: ['linha', 'linhas'],
+	Point: ['ponto', 'pontos'], MultiPoint: ['ponto', 'pontos'],
+};
+export function detalheDaCamada(feicoes: Feicao[]): string {
+	const tipos = [...new Set(feicoes.map((f) => TIPO_DE_FEICAO[f.geometry.type]?.[1] ?? 'feições'))];
+	const plural = tipos.length === 1 ? tipos[0] : 'feições';
+	const quantidade = feicoes.length === 1 ? `1 ${TIPO_DE_FEICAO[feicoes[0].geometry.type]?.[0] ?? 'feição'}` : `${feicoes.length} ${plural}`;
+	// Situação ausente (null) não vira texto: o Django juntaria um separador vazio.
+	const situacoes = [...new Set(feicoes.map((f) => f.properties.situacao))].filter((s): s is string => typeof s === 'string' && s !== '' && s.toLowerCase() !== 'vigente');
+	return [quantidade, ...situacoes].join(' · ');
+}
+
+// Meta do cabeçalho da fazenda (fazenda.html:9): município, área, fonte, data e atualização. Sem catálogo ainda, "Sem informação".
+export function textoDaMetaDaFazenda(catalogo: Catalogo | null): string {
+	if (!catalogo) return `${SEM_INFORMACAO} · ${SEM_INFORMACAO} · atualizado em ${SEM_INFORMACAO}`;
+	const f = catalogo.fazenda;
+	const municipio = f.municipio ? f.municipio : 'município sem dados';
+	const area = f.area === null || f.area === '' ? 'área sem dados' : `${areaComRotulo(f.area)} · ${semInformacao(f.area_fonte)} · ${semInformacao(dataDaAreaBr(f.area_data))}`;
+	return `${municipio} · ${area} · atualizado em ${semInformacao(dataDaAreaBr(f.atualizado))}`;
+}
 
 // Camadas ligadas por tipo: polígono (consulta por preenchimento) e linha/ponto (consulta por caixa de toque).
 export function camadasDeConsulta(camadas: CamadaCatalogo[], visiveis: Set<number>): { poligono: string[]; linhaOuPonto: string[] } {
