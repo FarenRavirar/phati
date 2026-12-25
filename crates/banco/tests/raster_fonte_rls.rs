@@ -40,8 +40,22 @@ async fn inserir_fixtures(pool: &sqlx::PgPool) {
     .execute(pool)
     .await
     .unwrap();
-    inserir_raster(pool, RASTER_ALHEIO, OUTRA_EMPRESA, OUTRA_FAZENDA, "Raster da outra empresa").await;
-    inserir_raster(pool, RASTER_PROPRIO, 10, 20, "Raster da fazenda da pessoa 30").await;
+    inserir_raster(
+        pool,
+        RASTER_ALHEIO,
+        OUTRA_EMPRESA,
+        OUTRA_FAZENDA,
+        "Raster da outra empresa",
+    )
+    .await;
+    inserir_raster(
+        pool,
+        RASTER_PROPRIO,
+        10,
+        20,
+        "Raster da fazenda da pessoa 30",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -52,12 +66,13 @@ async fn raster_de_outra_empresa_nao_aparece_para_pessoa_sem_concessao_la() {
     let segredo = common::segredo(&pool).await;
 
     // Controle do dono: as duas fontes existem no catálogo.
-    let do_dono: i64 = sqlx::query_scalar("SELECT count(*) FROM app.raster_fonte WHERE id IN ($1, $2)")
-        .bind(RASTER_ALHEIO)
-        .bind(RASTER_PROPRIO)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let do_dono: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM app.raster_fonte WHERE id IN ($1, $2)")
+            .bind(RASTER_ALHEIO)
+            .bind(RASTER_PROPRIO)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(do_dono, 2, "controle positivo: o dono vê as duas fontes");
 
     // Pessoa 30 tem concessão só em 10/20. Ela não pode ver a fonte da outra empresa, nem por id direto.
@@ -68,14 +83,13 @@ async fn raster_de_outra_empresa_nao_aparece_para_pessoa_sem_concessao_la() {
         .execute(&mut *tx)
         .await
         .unwrap();
-    let visiveis: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM app.raster_fonte WHERE id IN ($1, $2) ORDER BY id",
-    )
-    .bind(RASTER_ALHEIO)
-    .bind(RASTER_PROPRIO)
-    .fetch_all(&mut *tx)
-    .await
-    .unwrap();
+    let visiveis: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM app.raster_fonte WHERE id IN ($1, $2) ORDER BY id")
+            .bind(RASTER_ALHEIO)
+            .bind(RASTER_PROPRIO)
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
     assert_eq!(
         visiveis,
         vec![RASTER_PROPRIO],
@@ -107,11 +121,12 @@ async fn contexto_de_outra_empresa_nao_le_raster_alheio_nem_sem_contexto() {
         .execute(&mut *tx)
         .await
         .unwrap();
-    let alheios: i64 = sqlx::query_scalar("SELECT count(*) FROM app.raster_fonte WHERE empresa_id = $1")
-        .bind(OUTRA_EMPRESA)
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
+    let alheios: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM app.raster_fonte WHERE empresa_id = $1")
+            .bind(OUTRA_EMPRESA)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
     assert_eq!(alheios, 0, "pessoa 30 não vê raster da empresa alheia");
     tx.rollback().await.unwrap();
 
@@ -121,12 +136,13 @@ async fn contexto_de_outra_empresa_nao_le_raster_alheio_nem_sem_contexto() {
         .execute(&mut *sem_contexto)
         .await
         .unwrap();
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM app.raster_fonte WHERE id IN ($1, $2)")
-        .bind(RASTER_ALHEIO)
-        .bind(RASTER_PROPRIO)
-        .fetch_one(&mut *sem_contexto)
-        .await
-        .unwrap();
+    let total: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM app.raster_fonte WHERE id IN ($1, $2)")
+            .bind(RASTER_ALHEIO)
+            .bind(RASTER_PROPRIO)
+            .fetch_one(&mut *sem_contexto)
+            .await
+            .unwrap();
     assert_eq!(total, 0, "sem contexto, nenhuma fonte raster aparece");
     sem_contexto.rollback().await.unwrap();
 }
