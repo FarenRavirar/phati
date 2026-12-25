@@ -208,10 +208,12 @@ pub async fn preparar_banco_dono(base: &str, nome: &str, dono: &str) -> (PgPool,
         .execute(&su)
         .await
         .unwrap();
-    sqlx::query(AssertSqlSafe(format!("ALTER SCHEMA public OWNER TO {dono}")))
-        .execute(&su)
-        .await
-        .unwrap();
+    sqlx::query(AssertSqlSafe(format!(
+        "ALTER SCHEMA public OWNER TO {dono}"
+    )))
+    .execute(&su)
+    .await
+    .unwrap();
     let pool_dono = pool_do_dono(base, nome, dono).await;
     (admin, su, pool_dono)
 }
