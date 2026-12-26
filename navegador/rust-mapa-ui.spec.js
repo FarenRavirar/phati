@@ -870,6 +870,10 @@ test.describe('Falhas de abertura do mapa (paridade Django: mapa.js erro fatal e
     await irAoMapaSemEsperar(page);
     await expect(page.locator('#status-mapa')).toHaveText('Mapa carregando.');
     await pedidoChegou;
+    // `install()` só instala os relógios falsos: o tempo continua correndo e os prazos disparam sozinhos (doc de clock.install
+    // e de clock.pauseAt, playwright-core 1.64.1). `pauseAt` congela o tempo; alvo no passado recusa ("Cannot fast-forward
+    // to the past", medido), então o alvo é 500 ms à frente: ainda abaixo dos 14 s do primeiro passo, que segue dentro do prazo.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500);
     await page.clock.runFor(14000);
     await expect(page.locator('#status-mapa')).toHaveText('Mapa carregando.');
     await page.clock.runFor(1000);

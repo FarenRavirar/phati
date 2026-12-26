@@ -186,5 +186,5 @@ test('job ensaio-restauracao no ci.yml roda o script, com permissão de leitura 
   assert.match(bloco, /persist-credentials: false/);
   assert.match(texto, /\n    needs: \[escopo, testes-parte, rust, web, ensaio-restauracao\]\n/);
   assert.match(texto, /ENSAIO: \$\{\{ needs\.ensaio-restauracao\.result \}\}/);
-  assert.match(texto, /\[ "\$ENSAIO" != "success" \]/);
+  assert.match(texto, /\[ "\$ENSAIO" != "\$SUCESSO" \]/);
 });

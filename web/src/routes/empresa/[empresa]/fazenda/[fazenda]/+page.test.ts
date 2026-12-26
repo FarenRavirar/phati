@@ -468,10 +468,19 @@ describe('painel de camadas com olho, grupo e logo (paridade com o Django)', () 
 	});
 
 	// Aviso do motor (componentes/mapa.html:31, mapa.js:938): a regra de erro fatal está em erro.test.ts; aqui, só a ligação.
-	it('falha ao abrir ou erro fatal liga o aviso do Django, e a falha tira o painel de "Carregando camadas…" (mapa.html:31)', () => {
-		expect(fonte).toContain('if (erroDoMapaEhFatal(evento)) mapaIndisponivel = true;');
-		expect(fonte).toMatch(/mapaIndisponivel = true;[\s\S]{0,200}falhaCarga = true;/);
-		expect(fonte).toContain('Não foi possível abrir o mapa neste navegador.');
+	it('erro fatal do motor liga o aviso do Django, e só o listener de error decide isso (mapa.html:31)', () => {
+		// Isola o bloco do listener `mapaAtual.on('error', ...)`: a checagem não pode casar com o catch de abertura.
+		const listener = fonte.match(/mapaAtual\.on\('error', \(evento\) => \{[\s\S]*?\n\t*\}\);/)?.[0] ?? '';
+		expect(listener).toContain('if (erroDoMapaEhFatal(evento)) mapaIndisponivel = true;');
+		// Negativo: erro de tile (não fatal) não tira o painel de carregando. Mutação: pôr falhaCarga no listener reprova aqui.
+		expect(listener).not.toContain('falhaCarga');
 		expect(fonte).toContain('{#if mapaIndisponivel}');
+	});
+
+	it('falha ao abrir o mapa liga o aviso e tira o painel de "Carregando camadas…" (mapa.svelte catch de abertura)', () => {
+		const abertura = fonte.match(/\}\)\(\)\.catch\(\(\) => \{[\s\S]*?\n\t*\}\);/)?.[0] ?? '';
+		expect(abertura).toContain('mapaIndisponivel = true;');
+		expect(abertura).toContain('falhaCarga = true;');
+		expect(abertura).toContain('Não foi possível abrir o mapa neste navegador.');
 	});
 });

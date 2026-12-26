@@ -3,7 +3,11 @@
 //
 // Regra do mantenedor (2026-12-14): a Skill `rotina-revisao-pr` e os comentários `@codex review` /
 // `@coderabbitai full review` (`gh pr comment`) só rodam quando ELE pede no chat; abrir ou atualizar
-// PR nunca dispara. O estado vem do UserPromptSubmit (fala do mantenedor), nunca de texto do agente.
+// PR nunca dispara. O estado vem da fala do mantenedor, nunca de texto do agente: UserPromptSubmit
+// (prompt digitado) e PostToolUse de AskUserQuestion (resposta escolhida ou digitada na pergunta).
+// Na resposta conta só o valor de `tool_response.answers`; pergunta, descrição de opção e chave não contam.
+// Decisão do mantenedor (2026-12-25, pedido no chat): o pedido também vale quando vem por AskUserQuestion,
+// e a regra é tolerante: a frase que cita o alvo (ALVO_PEDIDO) conta, sem exigir verbo nem ordem fixa.
 // Vale também para o executor: o estado do repositório cobre a sessão sem prompt próprio (adaptadores
 // externos só rodam PreToolUse). Sem estado legível = nega (fail-closed).
 //
@@ -27,21 +31,13 @@ const { percorrer } = require(path.join(__dirname, 'shell-analise.js'));
 
 const SKILL_ALVO = 'rotina-revisao-pr';
 const MOTIVO = '[revisao-pedida-gate] regra do mantenedor 2026-12-14: a rotina de revisão (skill rotina-revisao-pr, @codex review, @coderabbitai full review) só roda quando o mantenedor pede no prompt do chat.';
-// Pedido imperativo na mesma frase: verbo + alvo. Pergunta, negação, pré-commit e menção sozinha não contam.
-// Verbo, depois artigo opcional ou "a rotina de", e só então o alvo (ex.: "Rode os testes e ..." não casa).
-const PEDIDO = /\b(?:rode|roda|rodar|faca|execute|executar|dispare|dispara|disparar|chame|chama|chamar|acione|acionar|peca|comente|comentar)\s+(?:(?:o|a|os|as|um|uma)\s+|a\s+rotina\s+de\s+)?(?:rotina de revisao|revisao da pr|revisores|@codex\s+review|@coderabbitai\s+full\s+review)/;
-// Pedido em linguagem natural citando a skill (decisão do mantenedor, 2026-12-22): "use a skill de revisão de PR",
-// "rode a rotina-revisao-pr". Verbo + (a|o) + skill/rotina + alvo. Pergunta e negação continuam fora.
-// Tolerância (decisão do mantenedor, 2026-12-22): até 30 caracteres quaisquer entre o verbo e `revis\w*`, para
-// cobrir o typo "skil lde" e "use a skill de revisão de PR". Objeto alheio (commit, teste, achado...) não entra
-// na janela, senão "Faça o commit com os achados da revisão da PR" liberaria a rotina.
-// shortcut: a lista de objetos alheios é parcial; upgrade se aparecer falso positivo.
-const VERBO_PEDIDO = 'use|usa|usar|rode|roda|rodar|faca|execute|executar|dispare|dispara|disparar|chame|chama|chamar|acione|acionar';
-const OBJETO_ALHEIO = 'commit|push|merge|teste|testes|achados?|bug|corrig\\w*';
-const PEDIDO_SKILL = new RegExp(
-  `\\b(?:${VERBO_PEDIDO})\\b(?:(?!\\b(?:${OBJETO_ALHEIO})\\b)[^.!?\\n]){0,30}?\\brevis\\w*(?:\\s+(?:de|da))?\\s+pr\\b` +
-  `|\\b(?:${VERBO_PEDIDO})\\s+(?:(?:a|o)\\s+)?(?:(?:skill|rotina)\\s+)?rotina-revisao-pr\\b`,
-);
+// Regra tolerante (decisão do mantenedor, 2026-12-25): a fala do mantenedor pede a revisão quando cita o alvo
+// (codex, coderabbit/coderabbitai, revisores, rotina de revisão, revisão de PR, rotina-revisao-pr), em qualquer
+// ordem de palavras, com ou sem verbo, com ou sem pergunta. Falso positivo libera um comentário por 1 h;
+// falso negativo custa o tempo do mantenedor.
+const ALVO_PEDIDO = /codex|coderabbit\w*|revisores|rotina de revisao|revisao\s+(?:de|da|do)\s+pr\b|rotina-revisao-pr/;
+// Frase que não é pedido mesmo citando o alvo: codex como executor ou ferramenta de trabalho.
+const FORA_DO_PEDIDO = /\b(fallback|executor|executores|wrapper|padrao)\b|\bteste\w*\s+com\s+o\s+codex\b/;
 const NEGACAO = /\b(nao|nunca|jamais|sem|pare|parar|bloque\w*|hook|evit\w*|proib\w*|errad[oa]\w*)\b/;
 // Alvo de revisão para a negação explícita que revoga o pedido.
 const ALVO_REVISAO = /revis\w*|rotina-revisao-pr|codex|coderabbit/;
@@ -52,12 +48,16 @@ const RESPOSTA_CURTA = /^(sim|continue|continua|ok|isso|segue|pode seguir)[.!]?$
 const MENCAO_BOT = /@(?:codex|coderabbitai)\b/i;
 const GH_PR_COMMENT = /\bgh\s+pr\s+comment\b/i;
 
-// Frases do prompt; pergunta (terminada em ?) nunca conta.
-function pediuRevisao(prompt) {
-  return semAcento(prompt).toLowerCase().split(/(?<=[.!?\n])/).some((frase) => {
+// Frase do mantenedor que pede a revisão: cita o alvo, sem negação, sem pré-commit, sem executor.
+function pedeFrase(t) {
+  return ALVO_PEDIDO.test(t) && !NEGACAO.test(t) && !PRE_COMMIT.test(t) && !FORA_DO_PEDIDO.test(t);
+}
+
+// Texto do prompt ou da resposta de AskUserQuestion, frase a frase.
+function pediuRevisao(texto) {
+  return semAcento(texto).toLowerCase().split(/(?<=[.!?\n])/).some((frase) => {
     const t = frase.trim();
-    if (!t || t.endsWith('?')) return false;
-    return (PEDIDO.test(t) || PEDIDO_SKILL.test(t)) && !NEGACAO.test(t) && !PRE_COMMIT.test(t);
+    return t !== '' && pedeFrase(t);
   });
 }
 
@@ -200,8 +200,34 @@ function processarPrompt(entrada, home, agora = Date.now()) {
   if (negaRevisao(entrada.prompt)) estado = { pedido: false };
   else if (pediuRevisao(entrada.prompt)) estado = { pedido: true, em: agora };
   else return;
+  gravarEstado(entrada, home, estado);
+}
+
+function gravarEstado(entrada, home, estado) {
   if (sessaoValida(entrada.session_id)) gravar(arquivoSessao(home, entrada.session_id), estado);
   if (typeof entrada.cwd === 'string' && entrada.cwd) gravar(arquivoProjeto(home, entrada.cwd), estado);
+}
+
+// PostToolUse de AskUserQuestion: a resposta do mantenedor vale como o prompt. Só os valores de
+// tool_response.answers contam (texto escolhido ou digitado); chaves, perguntas e descrições não.
+// Resposta ausente ou malformada não grava. Negação revoga, igual ao prompt.
+function processarRespostaPergunta(entrada, home, agora = Date.now()) {
+  if (!entrada || typeof entrada !== 'object' || entrada.tool_name !== 'AskUserQuestion') return;
+  const resposta = entrada.tool_response;
+  if (!resposta || typeof resposta !== 'object' || Array.isArray(resposta)) return;
+  const answers = resposta.answers;
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers)) return;
+  const textos = [];
+  for (const valor of Object.values(answers)) {
+    if (typeof valor === 'string') textos.push(valor);
+    else if (Array.isArray(valor)) textos.push(...valor.filter((v) => typeof v === 'string'));
+  }
+  const juntos = textos.join('\n');
+  let estado;
+  if (negaRevisao(juntos)) estado = { pedido: false };
+  else if (pediuRevisao(juntos)) estado = { pedido: true, em: agora };
+  else return;
+  gravarEstado(entrada, home, estado);
 }
 
 function decidir(entrada, home = os.homedir()) {
@@ -210,7 +236,7 @@ function decidir(entrada, home = os.homedir()) {
   return { motivo: MOTIVO };
 }
 
-module.exports = { pediuRevisao, negaRevisao, pedidoValido, PEDIDO_TTL_MS, ehAcaoDeRevisao, revisaoPedida, decidir, chaveProjeto, processarPrompt };
+module.exports = { pediuRevisao, negaRevisao, pedidoValido, PEDIDO_TTL_MS, ehAcaoDeRevisao, revisaoPedida, decidir, chaveProjeto, processarPrompt, processarRespostaPergunta };
 
 if (require.main === module) {
   lerPayload((raw) => {
@@ -220,6 +246,10 @@ if (require.main === module) {
     const home = process.env.HOME || os.homedir();
     if (typeof entrada.prompt === 'string') {
       processarPrompt(entrada, home);
+      process.exit(0);
+    }
+    if (entrada.tool_name === 'AskUserQuestion') {
+      processarRespostaPergunta(entrada, home);
       process.exit(0);
     }
     if (entrada.tool_name) {

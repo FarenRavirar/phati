@@ -332,8 +332,8 @@ test('ci: o job rust roda só com o escopo rust (molde dos outros jobs) e o agre
   assert.match(TEXTO, /\n {6}rust: \$\{\{ steps\.escopo\.outputs\.rust \}\}\n/);
   const agregador = trechoDoJob(TEXTO, 'testes');
   assert.match(agregador, /RUST_ESCOPO: \$\{\{ needs\.escopo\.outputs\.rust \}\}/);
-  assert.match(agregador, /if \[ "\$RUST_ESCOPO" != "false" \] && \[ "\$RUST" != "success" \]; then[^\n]*exit 1; fi/);
-  const semSkip = agregador.replace('if [ "$RUST_ESCOPO" != "false" ] && [ "$RUST" != "success" ]', 'if [ "$RUST" != "success" ]');
+  assert.match(agregador, /if \[ "\$RUST_ESCOPO" != "false" \] && \[ "\$RUST" != "\$SUCESSO" \]; then[^\n]*exit 1; fi/);
+  const semSkip = agregador.replace('if [ "$RUST_ESCOPO" != "false" ] && [ "$RUST" != "$SUCESSO" ]', 'if [ "$RUST" != "$SUCESSO" ]');
   assert.equal(/if \[ "\$RUST_ESCOPO" != "false" \] && \[ "\$RUST" /.test(semSkip), false, 'a checagem deveria pegar o agregador sem o escopo rust');
 });
 
@@ -360,7 +360,7 @@ test('ci: o agregador testes espera o job rust e reprova quando ele falha', () =
   const agregador = trechoDoJob(TEXTO, 'testes');
   assert.match(agregador, /needs: \[escopo, testes-parte, rust, web, ensaio-restauracao\]/);
   assert.match(agregador, /RUST: \$\{\{ needs\.rust\.result \}\}/);
-  assert.match(agregador, /if \[ "\$RUST_ESCOPO" != "false" \] && \[ "\$RUST" != "success" \]; then[^\n]*exit 1; fi/);
+  assert.match(agregador, /if \[ "\$RUST_ESCOPO" != "false" \] && \[ "\$RUST" != "\$SUCESSO" \]; then[^\n]*exit 1; fi/);
   const sem = agregador.replace('needs: [escopo, testes-parte, rust, web, ensaio-restauracao]', 'needs: [escopo, testes-parte, web, ensaio-restauracao]');
   assert.equal(/needs: \[escopo, testes-parte, rust, web, ensaio-restauracao\]/.test(sem), false, 'a remoção de rust do needs deveria ser pega');
 });

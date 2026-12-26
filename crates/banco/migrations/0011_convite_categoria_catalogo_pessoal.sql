@@ -50,12 +50,18 @@ ON CONFLICT (chave) DO NOTHING;
 -- Usuário só recebem por concessão, com categoria. Cargo personalizado de base curador não herda por base.
 -- app.cargo tem FORCE RLS: o dono sem contexto lê zero cargos e a concessão some em silêncio (medido em
 -- migracao_0011_dono). Mesmo recurso da 0009: phati_migracao (BYPASSRLS) só nesta instrução.
+-- Função da concessão: a importação (`banco importar`, instalação nova) a chama de novo depois de gravar os cargos do
+-- Django, que não trazem a ação. Sem isso o cargo importado de Administrador ou Curador de fábrica ficaria sem a ação.
 SET LOCAL ROLE phati_migracao;
-INSERT INTO app.cargo_permissao (cargo_id, permissao_id)
-SELECT c.id, 900
-  FROM app.cargo c
- WHERE c.base = 'administrador' OR (c.base = 'curador' AND c.de_base)
-ON CONFLICT (cargo_id, permissao_id) DO NOTHING;
+CREATE OR REPLACE FUNCTION app.conceder_ver_tabela_atributos() RETURNS void LANGUAGE sql AS $$
+    INSERT INTO app.cargo_permissao (cargo_id, permissao_id)
+    SELECT c.id, 900
+      FROM app.cargo c
+     WHERE c.base = 'administrador' OR (c.base = 'curador' AND c.de_base)
+    ON CONFLICT (cargo_id, permissao_id) DO NOTHING;
+$$;
+REVOKE EXECUTE ON FUNCTION app.conceder_ver_tabela_atributos() FROM PUBLIC;
+SELECT app.conceder_ver_tabela_atributos();
 RESET ROLE;
 
 -- ===== Categoria de fábrica "Dado pessoal" (Django `CATEGORIAS_DE_FABRICA`, chave 'pessoal') =====
@@ -66,17 +72,31 @@ RESET ROLE;
 -- migracao_0011_dono). Mesmo recurso da 0009: SET LOCAL ROLE e RESET ROLE logo depois.
 GRANT SELECT, INSERT, UPDATE ON app.categoria_dado TO phati_migracao;
 GRANT SELECT ON app.empresa TO phati_migracao;
+-- Nome e chave aparecem uma vez (DECLARE), o que o Sonar cobra como literal repetido. Empresa com mais de uma
+-- "Dado pessoal" sem chave: só a de menor id ganha a chave, porque (empresa_id, chave) é único (0003) e a segunda
+-- faria a migração falhar (medido em migracao_0011_dono).
 SET LOCAL ROLE phati_migracao;
-UPDATE app.categoria_dado c
-   SET chave = 'pessoal'
- WHERE c.nome = 'Dado pessoal'
-   AND c.chave IS NULL
-   AND NOT EXISTS (SELECT 1 FROM app.categoria_dado o WHERE o.empresa_id = c.empresa_id AND o.chave = 'pessoal');
+DO $$
+DECLARE
+    nome_pessoal CONSTANT text := 'Dado pessoal';
+    chave_pessoal CONSTANT text := 'pessoal';
+BEGIN
+    UPDATE app.categoria_dado c
+       SET chave = chave_pessoal
+     WHERE c.id IN (
+               SELECT min(o.id)
+                 FROM app.categoria_dado o
+                WHERE o.nome = nome_pessoal AND o.chave IS NULL
+                GROUP BY o.empresa_id)
+       AND c.empresa_id NOT IN (
+               SELECT p.empresa_id FROM app.categoria_dado p WHERE p.chave = chave_pessoal);
 
-INSERT INTO app.categoria_dado (empresa_id, nome, chave)
-SELECT e.id, 'Dado pessoal', 'pessoal'
-  FROM app.empresa e
- WHERE NOT EXISTS (
-     SELECT 1 FROM app.categoria_dado c
-      WHERE c.empresa_id = e.id AND (c.chave = 'pessoal' OR c.nome = 'Dado pessoal'));
+    INSERT INTO app.categoria_dado (empresa_id, nome, chave)
+    SELECT e.id, nome_pessoal, chave_pessoal
+      FROM app.empresa e
+      LEFT JOIN app.categoria_dado c
+        ON c.empresa_id = e.id AND (c.chave = chave_pessoal OR c.nome = nome_pessoal)
+     WHERE c.id IS NULL;
+END
+$$;
 RESET ROLE;

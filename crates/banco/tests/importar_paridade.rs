@@ -38,7 +38,9 @@ const ESPERADO: [(&str, i64); 25] = [
 ];
 
 // Linhas que a migração grava no destino e a origem Django não tem: a 0011 cria `ver_tabela_atributos` (spec 021 R5).
-const EXTRA_DESTINO_MIGRACAO: &[(&str, i64)] = &[("permissao", 1)];
+// `cargo_permissao`: a concessão de ver_tabela_atributos ao cargo de Administrador da origem (um, na fixture), feita pela
+// função da migração 0011 que a importação chama (importar_ver_tabela_atributos.rs).
+const EXTRA_DESTINO_MIGRACAO: &[(&str, i64)] = &[("permissao", 1), ("cargo_permissao", 1)];
 
 async fn importar_com(
     par: &common::ParImportacao,

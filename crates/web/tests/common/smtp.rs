@@ -197,6 +197,15 @@ pub async fn app_com_envio(
     envio: ConfigEmail,
     estatico: Option<PathBuf>,
 ) -> (Router, PgPool, String, String) {
+    let (app, _pool_app, superusuario, base, nome) = app_com_envio_e_pool(envio, estatico).await;
+    (app, superusuario, base, nome)
+}
+
+/// Igual a `app_com_envio`, e devolve também o pool do app: fechá-lo faz o banco do app "indisponível" para o roteador.
+pub async fn app_com_envio_e_pool(
+    envio: ConfigEmail,
+    estatico: Option<PathBuf>,
+) -> (Router, PgPool, PgPool, String, String) {
     let (superusuario, base, nome) = super::banco_isolado().await;
     sqlx::query("UPDATE app.pessoa SET nome = 'Maria Teste', email = $1 WHERE id = 7")
         .bind(EMAIL_PESSOA)
@@ -210,7 +219,7 @@ pub async fn app_com_envio(
         .unwrap();
     let segredo = super::banco_apoio::segredo(&superusuario).await;
     let app = web::roteador_com_envio(
-        como_app,
+        como_app.clone(),
         super::chave_teste(),
         ORIGEM,
         false,
@@ -221,7 +230,7 @@ pub async fn app_com_envio(
         web::ConfiguracaoCspMapa::do_ambiente(),
         Some(envio),
     );
-    (app, superusuario, base, nome)
+    (app, como_app, superusuario, base, nome)
 }
 
 /// Sessão e token CSRF de uma visita JSON à página `caminho`.

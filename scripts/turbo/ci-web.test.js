@@ -83,7 +83,7 @@ test('o job web entra no agregador testes, que reprova quando ele falha', () => 
   const agregador = trechoDoJob(CI, 'testes');
   assert.match(agregador, /needs: \[escopo, testes-parte, rust, web, ensaio-restauracao\]/);
   assert.match(agregador, /WEB: \$\{\{ needs\.web\.result \}\}/);
-  assert.match(agregador, /if \[ "\$NODE" != "false" \] && \[ "\$WEB" != "success" \]; then[^\n]*exit 1; fi/);
+  assert.match(agregador, /if \[ "\$NODE" != "false" \] && \[ "\$WEB" != "\$SUCESSO" \]; then[^\n]*exit 1; fi/);
   const sem = agregador.replace('needs: [escopo, testes-parte, rust, web, ensaio-restauracao]', 'needs: [escopo, testes-parte, rust, ensaio-restauracao]');
   assert.notEqual(sem, agregador, 'a remoção tem que ocorrer');
   assert.equal(/needs: \[escopo, testes-parte, rust, web, ensaio-restauracao\]/.test(sem), false, 'a remoção de web do needs deveria ser pega');

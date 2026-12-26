@@ -2557,6 +2557,7 @@ dependencies = [
  "fernet",
  "gdal",
  "lettre",
+ "percent-encoding",
  "rand 0.9.5",
  "rmp-serde",
  "serde",

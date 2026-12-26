@@ -1123,6 +1123,11 @@ pub async fn importar_com_plataforma(
             .collect(),
     };
     gravar_tudo(&mut imp, &mut tx, linhas).await?;
+    // A ação ver_tabela_atributos (migração 0011) não existe no Django: os cargos de Administrador e Curador de fábrica
+    // importados agora recebem a concessão pela mesma função da migração (idempotente, ON CONFLICT DO NOTHING).
+    sqlx::query("SELECT app.conceder_ver_tabela_atributos()")
+        .execute(&mut *tx)
+        .await?;
     concluir(&mut tx, &mut imp).await?;
     tx.commit().await?;
     Ok(imp.rel)

@@ -417,8 +417,10 @@ describe('ordem e rótulos da ficha (componentes/ficha.html)', () => {
 	});
 });
 
-const feicaoDoTipo = (tipo: string, situacao: string | null = null, camadaId = 10) =>
-	({ type: 'Feature', geometry: { type: tipo }, properties: { camada_id: camadaId, situacao } }) as unknown as Feicao;
+// Cada chamada é uma feição nova (feicao_id próprio), salvo se o teste passar o id: a API manda uma linha por atributo.
+let proximaFeicao = 1000;
+const feicaoDoTipo = (tipo: string, situacao: string | null = null, camadaId = 10, feicaoId = (proximaFeicao += 1)) =>
+	({ type: 'Feature', geometry: { type: tipo }, properties: { camada_id: camadaId, feicao_id: feicaoId, situacao } }) as unknown as Feicao;
 
 // Detalhe do item do painel (mapa.js detalheDaCamada): quantidade e situação que não seja vigente.
 describe('detalhe da camada no painel (mapa.js detalheDaCamada)', () => {
@@ -436,6 +438,12 @@ describe('detalhe da camada no painel (mapa.js detalheDaCamada)', () => {
 	it('caso feliz: situação diferente de vigente entra depois da quantidade; "Vigente" em qualquer caixa fica de fora', () => {
 		expect(detalheDaCamada([feicaoDoTipo('Polygon', 'Rascunho'), feicaoDoTipo('Polygon', 'Vigente')])).toBe('2 polígonos · Rascunho');
 		expect(detalheDaCamada([feicaoDoTipo('Polygon', 'vigente')])).toBe('1 polígono');
+	});
+
+	it('caso feliz: linhas de atributos da mesma feição contam uma vez (a API manda uma feição por atributo)', () => {
+		// Mutação: voltar a contar feicoes.length dá "2 polígonos" aqui.
+		expect(detalheDaCamada([feicaoDoTipo('Polygon', null, 10, 7), feicaoDoTipo('Polygon', null, 10, 7)])).toBe('1 polígono');
+		expect(detalheDaCamada([feicaoDoTipo('Polygon', null, 10, 7), feicaoDoTipo('Polygon', null, 10, 7), feicaoDoTipo('Polygon', null, 10, 8)])).toBe('2 polígonos');
 	});
 
 	it('caso infeliz: lista vazia vira "0 feições"; geometria desconhecida não quebra e vira "feição"', () => {

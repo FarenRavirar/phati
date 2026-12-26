@@ -346,9 +346,13 @@ const TIPO_DE_FEICAO: Record<string, [string, string]> = {
 	Point: ['ponto', 'pontos'], MultiPoint: ['ponto', 'pontos'],
 };
 export function detalheDaCamada(feicoes: Feicao[]): string {
-	const tipos = [...new Set(feicoes.map((f) => TIPO_DE_FEICAO[f.geometry.type]?.[1] ?? 'feições'))];
+	// A API manda uma feição por atributo (chaveDaFeicao): a quantidade conta feições distintas por feicao_id, como o Django (uma por feição).
+	const porFeicao = new Map<number | string | undefined, Feicao>();
+	for (const f of feicoes) if (!porFeicao.has(f.properties.feicao_id)) porFeicao.set(f.properties.feicao_id, f);
+	const distintas = [...porFeicao.values()];
+	const tipos = [...new Set(distintas.map((f) => TIPO_DE_FEICAO[f.geometry.type]?.[1] ?? 'feições'))];
 	const plural = tipos.length === 1 ? tipos[0] : 'feições';
-	const quantidade = feicoes.length === 1 ? `1 ${TIPO_DE_FEICAO[feicoes[0].geometry.type]?.[0] ?? 'feição'}` : `${feicoes.length} ${plural}`;
+	const quantidade = distintas.length === 1 ? `1 ${TIPO_DE_FEICAO[distintas[0].geometry.type]?.[0] ?? 'feição'}` : `${distintas.length} ${plural}`;
 	// Situação ausente (null) não vira texto: o Django juntaria um separador vazio.
 	const situacoes = [...new Set(feicoes.map((f) => f.properties.situacao))].filter((s): s is string => typeof s === 'string' && s !== '' && s.toLowerCase() !== 'vigente');
 	return [quantidade, ...situacoes].join(' · ');
