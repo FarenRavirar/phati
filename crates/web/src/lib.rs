@@ -126,6 +126,45 @@ pub fn marcar_resposta_privada(mut resposta: Response) -> Response {
     resposta
 }
 
+/// Páginas e rotas de identidade desta fatia (início, login, senha, sair e painel). Sai com `no-store` como o
+/// `never_cache` do Django (`servidor/projeto/paginas_acesso.py:34,76`; `paginas.py:10`). Lista única, usada só por
+/// `sem_cache_identidade`.
+const ROTAS_IDENTIDADE: &[&str] = &[
+    "/",
+    "/entrar",
+    "/esqueci-senha",
+    "/redefinir-senha",
+    "/redefinir-senha/confirmar",
+    "/sair",
+    "/painel",
+];
+
+/// Caminho canônico para a comparação: sem barra final e sem `/index.html` de uma pasta (`/esqueci-senha/` e
+/// `/redefinir-senha/index.html` são a mesma página que o `servir` do build entrega). O `/index.html` da raiz não
+/// vira `/`: é o arquivo do build, não a página de identidade (estatico.rs, `private, no-cache`).
+fn caminho_de_identidade(caminho: &str) -> &str {
+    let sem_index = match caminho.strip_suffix("/index.html") {
+        Some(pasta) if !pasta.is_empty() => pasta,
+        _ => caminho,
+    };
+    let sem_barra = sem_index.trim_end_matches('/');
+    if sem_barra.is_empty() { "/" } else { sem_barra }
+}
+
+/// Camada mais interna do roteador (depois das rotas e do fallback do build): sobrescreve o cabeçalho de cache das
+/// páginas de identidade, inclusive o `private, no-cache` da casca do build. As negativas de CSRF e o limite de corpo
+/// saem antes desta camada e ficam como estão: a página "Formulário vencido" segue `private, no-cache` (paginas_erro).
+async fn sem_cache_identidade(request: Request, next: Next) -> Response {
+    let identidade = ROTAS_IDENTIDADE.contains(&caminho_de_identidade(request.uri().path()));
+    let mut resposta = next.run(request).await;
+    if identidade {
+        resposta
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    resposta
+}
+
 pub fn cabecalhos_csp(
     rota_mapa: bool,
     nonce: &str,
@@ -535,6 +574,8 @@ pub fn roteador_com_envio(
     };
     rotas
         .with_state(estado.clone())
+        // Mais interna de todas: pega rotas e fallback do build, e as camadas de fora (CSRF, cabeçalhos) não passam por ela.
+        .layer(middleware::from_fn(sem_cache_identidade))
         // Antes de `cabecalhos` (camada de dentro): a casca de erro recebe a política CSP do próprio HTML.
         .layer(middleware::from_fn_with_state(
             estado.clone(),

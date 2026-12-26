@@ -4,6 +4,7 @@
 pub mod banco_apoio;
 pub mod busca;
 pub mod raster;
+pub mod smtp;
 
 pub use banco_apoio::{chave_teste, url_com_banco};
 
