@@ -301,6 +301,38 @@ test('ci: o job rust tem PostGIS efêmero sem senha literal e bibliotecas GDAL/G
   assert.match(JOB_RUST, /PHATI_TEST_DATABASE_URL: postgres:\/\/postgres@127\.0\.0\.1:5432\/phati/);
 });
 
+// T0A.11 (spec 021): sem o ecossistema cargo no Dependabot, as dependências Rust novas não recebem PR de atualização.
+function blocoEcossistema(texto, nome) {
+  const inicio = texto.indexOf(`  - package-ecosystem: ${nome}\n`);
+  if (inicio === -1) return null;
+  const proximo = texto.slice(inicio + 1).indexOf('\n  - package-ecosystem:');
+  return proximo === -1 ? texto.slice(inicio) : texto.slice(inicio, inicio + 1 + proximo);
+}
+
+function problemasDependabotCargo(texto) {
+  const bloco = blocoEcossistema(texto, 'cargo');
+  if (!bloco) return ['ecossistema cargo ausente em .github/dependabot.yml'];
+  const problemas = [];
+  if (!/^ {4}directory: "\/"$/m.test(bloco)) problemas.push('cargo sem directory "/"');
+  if (!/^ {6}interval: weekly$/m.test(bloco)) problemas.push('cargo sem interval weekly');
+  return problemas;
+}
+
+test('dependabot: o ecossistema cargo está presente, na raiz e semanal (T0A.11)', () => {
+  const texto = fs.readFileSync(path.join(RAIZ, '.github', 'dependabot.yml'), 'utf8');
+  assert.deepEqual(problemasDependabotCargo(texto), []);
+});
+
+test('dependabot: a checagem acusa o ecossistema cargo removido ou renomeado (caminho infeliz)', () => {
+  const texto = fs.readFileSync(path.join(RAIZ, '.github', 'dependabot.yml'), 'utf8');
+  const semCargo = texto.replace(blocoEcossistema(texto, 'cargo'), '');
+  assert.notEqual(semCargo, texto, 'mutação de remoção não aplicou');
+  assert.deepEqual(problemasDependabotCargo(semCargo), ['ecossistema cargo ausente em .github/dependabot.yml']);
+  const renomeado = texto.replace('  - package-ecosystem: cargo\n', '  - package-ecosystem: cargo-x\n');
+  assert.notEqual(renomeado, texto, 'mutação de renomeação não aplicou');
+  assert.deepEqual(problemasDependabotCargo(renomeado), ['ecossistema cargo ausente em .github/dependabot.yml']);
+});
+
 test('ci: a versão das ferramentas instaladas é a de ferramentas-rust.toml', () => {
   const trecho = trechoDoJob(TEXTO, 'rust');
   const instaladas = ferramentasDoInstalador(trecho);

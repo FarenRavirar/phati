@@ -1,14 +1,12 @@
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use banco::{ChaveCpf, aplicar_lock_timeout_local};
+use dominio::bloqueio::{bloqueio_vigente, registrar_falha};
 use dominio::cpf_normalizado;
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-const MAX_BLOQUEIO: i64 = 15 * 60;
-const PRIMEIRO_BLOQUEIO: i64 = 30;
 const LIMITE_VERIFICACOES_SENHA: usize = 2;
 const HASH_DUMMY: &str = "$argon2id$v=19$m=19456,t=2,p=1$7geYNo+Ct8ZRQsDY66gbDQ$WK7lmGH+p9Q6s+XZoWTXVoI3mJr+u9yFWabdyjypYxs";
 
@@ -80,26 +78,25 @@ pub async fn autenticar(
         pessoa.unwrap_or((0, HASH_DUMMY.into(), false, 0, None, false));
     let senha_correta =
         executar_bloqueante(permit, move || verificar_senha(&hash, &senha)).await??;
-    if id != 0 && bloqueado_ate.is_some_and(|segundos| segundos > 0) {
-        return Ok(ResultadoLogin::ContaBloqueada {
-            segundos: bloqueado_ate.unwrap().max(1),
-        });
+    // Regra de bloqueio em `dominio::bloqueio` (espelha login.py:62); aqui só se lê a conta.
+    if let Some(segundos) = bloqueio_vigente(bloqueado_ate) {
+        return Ok(ResultadoLogin::ContaBloqueada { segundos });
     }
     if id == 0 || !ativo || !senha_correta {
         if id != 0 {
-            let novas_falhas = falhas.saturating_add(1);
-            sqlx::query("UPDATE app.pessoa SET falhas_login = $1, bloqueado_ate = CASE WHEN $1 >= 5 THEN now() + make_interval(secs => $2) ELSE NULL END WHERE id = $3")
-                .bind(novas_falhas)
-                .bind(duracao_bloqueio(novas_falhas))
+            let registro = registrar_falha(falhas);
+            sqlx::query("UPDATE app.pessoa SET falhas_login = $1, bloqueado_ate = CASE WHEN $2 > 0 THEN now() + make_interval(secs => $2) ELSE NULL END WHERE id = $3")
+                .bind(registro.falhas)
+                .bind(registro.segundos_de_bloqueio)
                 .bind(id)
                 .execute(&mut *tx).await?;
             registrar_auditoria(&mut tx, Some(id), AcaoAuditoria::LoginFalha, None).await?;
-            if novas_falhas >= 5 {
+            if registro.bloqueou() {
                 registrar_auditoria(
                     &mut tx,
                     Some(id),
                     AcaoAuditoria::ContaBloqueada,
-                    Some(duracao_bloqueio(novas_falhas)),
+                    Some(registro.segundos_de_bloqueio),
                 )
                 .await?;
             }
@@ -150,15 +147,6 @@ fn verificar_senha(hash: &str, senha: &str) -> Result<bool, ErroLogin> {
     }
 }
 
-fn duracao_bloqueio(falhas: i32) -> i64 {
-    if falhas < 5 {
-        return 0;
-    }
-    PRIMEIRO_BLOQUEIO
-        .saturating_mul(2_i64.saturating_pow((falhas - 5) as u32))
-        .min(MAX_BLOQUEIO)
-}
-
 pub async fn registrar_auditoria(
     tx: &mut Transaction<'_, Postgres>,
     pessoa: Option<i64>,
@@ -192,29 +180,11 @@ pub fn redigir_log(campos: &[(&str, &str)]) -> String {
         .join(" ")
 }
 
-pub fn duracao_bloqueio_publica(falhas: i32) -> Duration {
-    Duration::from_secs(duracao_bloqueio(falhas) as u64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[test]
-    fn bloqueio_cresce_e_tem_teto() {
-        assert_eq!(duracao_bloqueio(4), 0);
-        assert_eq!(duracao_bloqueio(5), 30);
-        assert_eq!(duracao_bloqueio(6), 60);
-        assert_eq!(duracao_bloqueio(20), 900);
-    }
-
-    #[test]
-    fn duracao_publica_antes_do_limiar_no_primeiro_bloqueio_e_no_teto() {
-        assert_eq!(duracao_bloqueio_publica(4), Duration::from_secs(0));
-        assert_eq!(duracao_bloqueio_publica(5), Duration::from_secs(30));
-        assert_eq!(duracao_bloqueio_publica(20), Duration::from_secs(900));
-    }
+    use std::time::Duration;
 
     #[test]
     fn log_redige_campos_sensiveis() {
