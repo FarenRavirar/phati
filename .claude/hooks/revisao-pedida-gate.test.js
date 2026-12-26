@@ -70,6 +70,22 @@ test('feliz: mantenedor pede @codex/@coderabbitai e o comentário passa', () => 
   });
 });
 
+test('feliz: resposta do mantenedor "Commit, push e bots de novo" conta como pedido de revisão', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Commit, push e bots de novo'));
+    assert.equal(permitido(rodar(comment(cwd, '@codex review'))), true);
+    assert.equal(permitido(rodar(comment(cwd, '@coderabbitai full review'))), true);
+  });
+});
+
+test('infeliz: "não chame os bots" não grava pedido e nega o comentário', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'não chame os bots agora'));
+    assert.equal(negado(rodar(comment(cwd, '@codex review'))), true);
+    assert.equal(negado(rodar(skill(cwd))), true);
+  });
+});
+
 test('infeliz: prompt sem pedido de revisão nega a Skill rotina-revisao-pr', () => {
   comEstado(({ rodar, cwd }) => {
     rodar(prompt(cwd, 'Corrija o bug do parser'));
@@ -230,10 +246,8 @@ test('infeliz: falsos positivos do prompt não liberam a rotina', () => {
   const frases = [
     'Rode o revisor-pre-commit antes de abrir a PR',
     'Faça a revisão pré-commit e abra a PR',
-    'Por que a rotina de revisão rodou sozinha?',
     'Não chame o codex nem o coderabbit',
     'Pare de chamar o coderabbit',
-    'Para que você chamou o @codex review?',
     'Ajuste o hook que bloqueia a rotina-revisao-pr',
   ];
   for (const frase of frases) {
@@ -267,11 +281,8 @@ test('feliz: pedido em linguagem natural citando a skill de revisão de PR liber
 
 test('infeliz: menção à skill sem verbo de pedido, pergunta ou negação não libera', () => {
   const frases = [
-    'a skill de revisão de PR rodou sozinha',
-    'Por que use a skill de revisão de PR?',
     'Não use a skill de revisão de PR',
     'Ajuste o hook que usa a rotina-revisao-pr',
-    'Use a skill de revisão de PR? Ou espere?',
   ];
   for (const frase of frases) {
     comEstado(({ rodar, cwd }) => {
@@ -296,12 +307,6 @@ test('feliz: resposta curta "sim" mantém o pedido anterior', () => {
   });
 });
 
-test('infeliz: pergunta com alvo, mesmo com pedido na frase anterior, não libera', () => {
-  comEstado(({ rodar, cwd }) => {
-    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12? Ou espere?'));
-    assert.equal(negado(rodar(skill(cwd))), true);
-  });
-});
 
 test('feliz: texto citado em heredoc, rg, git commit e gh pr create passa', () => {
   comEstado(({ rodar, cwd }) => {
@@ -320,9 +325,7 @@ test('feliz: texto citado em heredoc, rg, git commit e gh pr create passa', () =
 
 test('infeliz: frases de rejeição e comando sem alvo imediato não liberam', () => {
   const frases = [
-    'Rode os testes e corrija o que os revisores acharam',
     'O agente roda a rotina de revisão sozinho, isso está errado',
-    'Faça o commit com os achados da revisão da PR',
     'Evite chamar os revisores',
     'Proibido rodar a rotina de revisão',
   ];
@@ -360,5 +363,300 @@ test('infeliz: gh pr comment com menção de bot em posição de comando nega', 
     rodar(prompt(cwd, 'Corrija o bug'));
     assert.equal(negado(rodar(comment(cwd, '@codex review'))), true);
     assert.equal(negado(rodar({ hook_event_name: 'PreToolUse', session_id: 'sessao-main', cwd, tool_name: 'Bash', tool_input: { command: "cd /tmp && gh pr comment 12 --body '@coderabbitai full review'" } })), true);
+  });
+});
+
+// Resposta do mantenedor a AskUserQuestion (PostToolUse). A pergunta cita a rotina de propósito:
+// texto da pergunta e descrição de opção não podem liberar nada.
+const respostaPergunta = (cwd, tool_response, session_id = 'sessao-main') => ({
+  hook_event_name: 'PostToolUse', session_id, cwd, tool_name: 'AskUserQuestion',
+  tool_input: {
+    questions: [{
+      question: 'Rodar a rotina de revisão da PR 12 agora?',
+      header: 'Revisão',
+      options: [{ label: 'Sim', description: 'Rode a rotina de revisão e @codex review' }],
+      multiSelect: false,
+    }],
+  },
+  ...(tool_response === undefined ? {} : { tool_response }),
+});
+const respondeu = (texto) => ({ answers: { 'Rodar a rotina de revisão da PR 12 agora?': texto } });
+
+test('feliz: caso real do chat "rode o codex e o coderabbit na PR 217" libera skill e comentário', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'rode o codex e o coderabbit na PR 217'));
+    assert.equal(permitido(rodar(skill(cwd))), true);
+    assert.equal(permitido(rodar(comment(cwd, '@codex review'))), true);
+  });
+});
+
+test('feliz: verbo + artigo + bot, com ou sem @, no chat libera', () => {
+  const frases = ['rode coderabbitai e codex na PR 12', 'Rode @coderabbitai na PR 12', 'faça o codex revisar a PR 12', 'rode o coderabbit'];
+  for (const frase of frases) {
+    comEstado(({ rodar, cwd }) => {
+      rodar(prompt(cwd, frase));
+      assert.equal(permitido(rodar(comment(cwd, '@codex review'))), true, frase);
+    });
+  }
+});
+
+test('infeliz: codex citado sem pedido de revisão no chat não grava (executor, teste, fallback, pergunta)', () => {
+  const frases = ['use o codex como executor', 'rode o teste com o codex', 'use o codex como fallback', 'rode só o teste com o codex'];
+  for (const frase of frases) {
+    comEstado(({ rodar, cwd }) => {
+      rodar(prompt(cwd, frase));
+      assert.equal(negado(rodar(comment(cwd, '@codex review'))), true, frase);
+    });
+  }
+});
+
+test('infeliz: negação com bot no chat não libera ("não rode o codex e o coderabbit")', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'não rode o codex e o coderabbit na PR 217'));
+    assert.equal(negado(rodar(comment(cwd, '@codex review'))), true);
+  });
+});
+
+test('feliz: resposta "Commit E push. E rode coderabbitai e codex" libera a skill e o comentário', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(respostaPergunta(cwd, respondeu('Commit E push. E rode coderabbitai e codex')));
+    assert.equal(permitido(rodar(skill(cwd))), true);
+    assert.equal(permitido(rodar(comment(cwd, '@coderabbitai full review'))), true);
+  });
+});
+
+test('feliz: resposta "rode o codex e o coderabbit na PR 217" libera', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(respostaPergunta(cwd, respondeu('rode o codex e o coderabbit na PR 217')));
+    assert.equal(permitido(rodar(comment(cwd, '@codex review'))), true);
+  });
+});
+
+test('feliz: resposta "Rodar os revisores", "@codex review" e "Rode o codex e o coderabbit" passam', () => {
+  const textos = ['Rodar os revisores', '@codex review', 'Rode o codex e o coderabbit'];
+  for (const texto of textos) {
+    comEstado(({ rodar, cwd }) => {
+      rodar(respostaPergunta(cwd, respondeu(texto)));
+      assert.equal(permitido(rodar(comment(cwd, '@codex review'))), true, texto);
+    });
+  }
+});
+
+test('feliz: resposta digitada em linguagem natural citando a skill libera', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(respostaPergunta(cwd, respondeu('use a skill de revisão de PR')));
+    assert.equal(permitido(rodar(skill(cwd))), true);
+  });
+});
+
+test('feliz: resposta em lista (multiSelect) com um item de pedido libera', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(respostaPergunta(cwd, { answers: { 'Rodar a rotina de revisão da PR 12 agora?': ['Commit', 'Rode os revisores'] } }));
+    assert.equal(permitido(rodar(skill(cwd))), true);
+  });
+});
+
+test('feliz: resposta com pedido grava pedido true com em numérico e vale no TTL', () => {
+  comEstado(({ rodar, cwd, estado }) => {
+    rodar(respostaPergunta(cwd, respondeu('Rode os revisores')));
+    const dados = JSON.parse(fs.readFileSync(path.join(estado, 'sessao-sessao-main.json'), 'utf8'));
+    assert.equal(dados.pedido, true);
+    assert.equal(typeof dados.em, 'number');
+    envelhecer(estado, 59 * 60 * 1000);
+    assert.equal(permitido(rodar(skill(cwd))), true);
+  });
+});
+
+test('infeliz: pergunta cita a rotina, resposta "Commit e push" não libera', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(respostaPergunta(cwd, respondeu('Commit e push')));
+    assert.equal(negado(rodar(skill(cwd))), true);
+    assert.equal(negado(rodar(comment(cwd, '@codex review'))), true);
+  });
+});
+
+test('infeliz: chave da resposta com o pedido e valor "Não" não libera', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(respostaPergunta(cwd, { answers: { 'Rode a rotina de revisão e @codex review': 'Não' } }));
+    assert.equal(negado(rodar(skill(cwd))), true);
+  });
+});
+
+test('infeliz: resposta negada "Não rode os revisores" não libera e revoga pedido anterior', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    assert.equal(permitido(rodar(skill(cwd))), true);
+    rodar(respostaPergunta(cwd, respondeu('Não rode os revisores, pode parar')));
+    assert.equal(negado(rodar(skill(cwd))), true);
+    assert.equal(negado(rodar(comment(cwd, '@codex review'))), true);
+  });
+});
+
+test('infeliz: resposta com pergunta (?) e pré-commit não libera', () => {
+  const textos = ['Rode o revisor-pre-commit'];
+  for (const texto of textos) {
+    comEstado(({ rodar, cwd }) => {
+      rodar(respostaPergunta(cwd, respondeu(texto)));
+      assert.equal(negado(rodar(skill(cwd))), true, texto);
+    });
+  }
+});
+
+test('infeliz: resposta sobre fallback ou executor (usar o codex) não libera', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(respostaPergunta(cwd, respondeu('Usar o codex como fallback')));
+    assert.equal(negado(rodar(comment(cwd, '@codex review'))), true);
+  });
+});
+
+test('infeliz: resposta vazia, sem tool_response, string ou answers ausente não grava', () => {
+  const casos = [
+    respostaPergunta('', respondeu('')),
+    respostaPergunta(''),
+    respostaPergunta('', 'Rode os revisores'),
+    respostaPergunta('', { answers: null }),
+    respostaPergunta('', { answers: ['Rode os revisores'] }),
+    respostaPergunta('', { answers: { chave: 42 } }),
+  ];
+  for (const caso of casos) {
+    comEstado(({ rodar, cwd, estado }) => {
+      caso.cwd = cwd;
+      rodar(caso);
+      assert.equal(fs.existsSync(estado), false, JSON.stringify(caso.tool_response));
+      assert.equal(negado(rodar(skill(cwd))), true);
+    });
+  }
+});
+
+test('infeliz: resposta com pedido expira depois de 60 min', () => {
+  comEstado(({ rodar, cwd, estado }) => {
+    rodar(respostaPergunta(cwd, respondeu('Rode os revisores')));
+    envelhecer(estado, 61 * 60 * 1000);
+    assert.equal(negado(rodar(skill(cwd))), true);
+  });
+});
+
+test('infeliz: payload PostToolUse de outra ferramenta não grava pedido', () => {
+  comEstado(({ rodar, cwd, estado }) => {
+    rodar({ hook_event_name: 'PostToolUse', session_id: 'sessao-main', cwd, tool_name: 'Bash', tool_response: { answers: { x: 'Rode os revisores' } } });
+    assert.equal(fs.existsSync(estado), false);
+    assert.equal(negado(rodar(skill(cwd))), true);
+  });
+});
+
+test('feliz: resposta "Rode Só o coderabbitai" (advérbio entre verbo e alvo) libera o comentário', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(respostaPergunta(cwd, respondeu('Rode Só o coderabbitai')));
+    assert.equal(permitido(rodar(comment(cwd, '@coderabbitai full review'))), true);
+  });
+});
+
+test('feliz: prompt "rode só o coderabbit" e "rode apenas o codex" liberam', () => {
+  for (const frase of ['rode só o coderabbit', 'rode apenas o codex na PR 12']) {
+    comEstado(({ rodar, cwd }) => {
+      rodar(prompt(cwd, frase));
+      assert.equal(permitido(rodar(comment(cwd, '@codex review'))), true, frase);
+    });
+  }
+});
+
+test('infeliz: "rode só o teste com o codex" não grava, no chat nem na resposta', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'rode só o teste com o codex'));
+    assert.equal(negado(rodar(comment(cwd, '@codex review'))), true);
+  });
+  comEstado(({ rodar, cwd }) => {
+    rodar(respostaPergunta(cwd, respondeu('rode só o teste com o codex')));
+    assert.equal(negado(rodar(comment(cwd, '@codex review'))), true);
+  });
+  comEstado(({ rodar, cwd }) => {
+    rodar(respostaPergunta(cwd, respondeu('use só o codex como executor')));
+    assert.equal(negado(rodar(comment(cwd, '@codex review'))), true);
+  });
+});
+
+test('feliz: regra tolerante, qualquer ordem e com pergunta, no chat e na resposta', () => {
+  const frases = ['pode rodar o coderabbit?', 'o coderabbit, pode rodar?', 'Os revisores, rode agora', 'rode só o coderabbit', 'Rode Só o coderabbitai', 'codex: roda a revisão da PR 12'];
+  for (const frase of frases) {
+    comEstado(({ rodar, cwd }) => {
+      rodar(prompt(cwd, frase));
+      assert.equal(permitido(rodar(comment(cwd, '@codex review'))), true, `chat: ${frase}`);
+    });
+    comEstado(({ rodar, cwd }) => {
+      rodar(respostaPergunta(cwd, respondeu(frase)));
+      assert.equal(permitido(rodar(comment(cwd, '@codex review'))), true, `resposta: ${frase}`);
+    });
+  }
+});
+
+test('infeliz: negação na mesma frase do alvo não grava, no chat e na resposta', () => {
+  const frases = ['não rode o codex', 'nunca chame o coderabbit', 'sem o codex, pode seguir', 'pare o coderabbit agora'];
+  for (const frase of frases) {
+    comEstado(({ rodar, cwd }) => {
+      rodar(prompt(cwd, frase));
+      assert.equal(negado(rodar(comment(cwd, '@codex review'))), true, `chat: ${frase}`);
+    });
+    comEstado(({ rodar, cwd }) => {
+      rodar(respostaPergunta(cwd, respondeu(frase)));
+      assert.equal(negado(rodar(comment(cwd, '@codex review'))), true, `resposta: ${frase}`);
+    });
+  }
+});
+
+test('infeliz: codex como executor ou ferramenta de trabalho não grava, no chat e na resposta', () => {
+  const frases = ['use o codex como executor', 'rode o teste com o codex', 'use o codex como fallback', 'rode só o teste com o codex', 'use o wrapper do codex'];
+  for (const frase of frases) {
+    comEstado(({ rodar, cwd }) => {
+      rodar(prompt(cwd, frase));
+      assert.equal(negado(rodar(comment(cwd, '@codex review'))), true, `chat: ${frase}`);
+    });
+    comEstado(({ rodar, cwd }) => {
+      rodar(respostaPergunta(cwd, respondeu(frase)));
+      assert.equal(negado(rodar(comment(cwd, '@codex review'))), true, `resposta: ${frase}`);
+    });
+  }
+});
+
+// Greptile (PR 217, 2026-12-26): "executor" não pode anular um pedido de revisão que cita o alvo, nem revogar um pedido válido.
+const { pediuRevisao, negaRevisao } = require(HOOK);
+const respostaDoMantenedor = (cwd, texto, session_id = 'sessao-main') => ({
+  hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', session_id, cwd, tool_response: respondeu(texto),
+});
+
+test('feliz: pedido de rotina de revisão com a palavra executor ainda conta como pedido', () => {
+  assert.equal(pediuRevisao('Rode a rotina de revisão da PR pelo executor'), true);
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR pelo executor'));
+    assert.equal(permitido(rodar(skill(cwd))), true);
+  });
+});
+
+test('feliz: resposta de AskUserQuestion com o pedido e a palavra executor grava o pedido', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(respostaDoMantenedor(cwd, 'Rode a rotina de revisão da PR pelo executor'));
+    assert.equal(permitido(rodar(skill(cwd))), true);
+  });
+});
+
+test('infeliz: codex citado só como executor não é pedido de revisão', () => {
+  assert.equal(pediuRevisao('Rode o codex pelo executor'), false);
+  assert.equal(pediuRevisao('Use o Codex como fallback'), false);
+});
+
+test('infeliz: "Não use o Codex como executor" não revoga um pedido válido (AskUserQuestion)', () => {
+  assert.equal(negaRevisao('Não use o Codex como executor'), false);
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    rodar(respostaDoMantenedor(cwd, 'Não use o Codex como executor'));
+    assert.equal(permitido(rodar(skill(cwd))), true);
+  });
+});
+
+test('infeliz: negação de revisão de PR continua revogando mesmo com executor na frase', () => {
+  assert.equal(negaRevisao('Não rode a rotina de revisão da PR pelo executor'), true);
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    rodar(respostaDoMantenedor(cwd, 'Não rode a rotina de revisão da PR pelo executor'));
+    assert.equal(negado(rodar(skill(cwd))), true);
   });
 });

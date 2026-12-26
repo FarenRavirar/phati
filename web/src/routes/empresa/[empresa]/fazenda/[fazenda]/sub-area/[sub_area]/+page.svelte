@@ -113,7 +113,7 @@
 			</div>
 		</header>
 		{#if dados.arquivada}
-			<div id="aviso-arquivada" class="ag-aviso" data-tipo="aviso"><div class="ag-aviso-corpo"><p class="ag-aviso-texto">Sub-área arquivada. Só leitura.</p></div></div>
+			<div id="aviso-arquivada" class="ag-aviso" data-tipo="aviso"><div class="ag-aviso-corpo"><p class="ag-aviso-texto">Esta sub-área está arquivada: só leitura.</p></div></div>
 		{/if}
 		<section aria-label="Dentro desta sub-área" class="ag-painel">
 			<header class="ag-painel-topo"><div><h2>Dentro desta</h2></div></header>

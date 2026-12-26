@@ -122,4 +122,13 @@ describe('sub-área fora do alcance: texto do 404 do Django (404.html)', () => {
 	it('caso infeliz: o texto antigo "Não encontrado." não volta (mutação: restaurar o texto antigo falha aqui)', () => {
 		expect(fonte).not.toContain('Não encontrado.');
 	});
+
+	// Django sub_area.html:13: o aviso de arquivada é a frase do Django, e a frase antiga da Rust não volta.
+	it('caso feliz: o aviso de sub-área arquivada usa a frase do Django (sub_area.html:13)', () => {
+		expect(fonte).toContain('Esta sub-área está arquivada: só leitura.');
+	});
+
+	it('caso infeliz: a frase antiga "Sub-área arquivada. Só leitura." não volta (mutação: restaurar a frase antiga falha aqui)', () => {
+		expect(fonte).not.toContain('Sub-área arquivada. Só leitura.');
+	});
 });

@@ -158,7 +158,7 @@ jobs:
   # Agregador do job `testes` (nome exigido pela proteção de branch): falha se o escopo falhou, se alguma parte falhou ou
   # foi cancelada, se a união das partes não é a coleta inteira, se a cobertura cai do piso ou se o par arquivo–teste falha.
   testes:
-    needs: [escopo, testes-parte, rust, web]
+    needs: [escopo, testes-parte, rust, web, ensaio-restauracao]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     permissions:
@@ -167,20 +167,23 @@ jobs:
     steps:
       - name: Decidir pelo resultado das partes
         env:
+          SUCESSO: success
           ESCOPO: ${{ needs.escopo.result }}
           PARTES: ${{ needs.testes-parte.result }}
           RUST: ${{ needs.rust.result }}
           RUST_ESCOPO: ${{ needs.escopo.outputs.rust }}
+          ENSAIO: ${{ needs.ensaio-restauracao.result }}
           WEB: ${{ needs.web.result }}
           PYTHON: ${{ needs.escopo.outputs.python }}
           NODE: ${{ needs.escopo.outputs.node }}
         run: |
-          if [ "$ESCOPO" != "success" ]; then echo "escopo: $ESCOPO"; exit 1; fi
+          if [ "$ESCOPO" != "$SUCESSO" ]; then echo "escopo: $ESCOPO"; exit 1; fi
           # Rust segue o molde dos outros grupos: skipped é aceito quando o escopo não liga o job rust.
-          if [ "$RUST_ESCOPO" != "false" ] && [ "$RUST" != "success" ]; then echo "rust: $RUST (fmt, clippy, cargo, cobertura ou piso)"; exit 1; fi
-          if [ "$NODE" != "false" ] && [ "$WEB" != "success" ]; then echo "web: $WEB (svelte-check, vitest ou build do front)"; exit 1; fi
+          if [ "$RUST_ESCOPO" != "false" ] && [ "$RUST" != "$SUCESSO" ]; then echo "rust: $RUST (fmt, clippy, cargo, cobertura ou piso)"; exit 1; fi
+          if [ "$RUST_ESCOPO" != "false" ] && [ "$ENSAIO" != "$SUCESSO" ]; then echo "ensaio-restauracao: $ENSAIO (restauração da pilha Rust)"; exit 1; fi
+          if [ "$NODE" != "false" ] && [ "$WEB" != "$SUCESSO" ]; then echo "web: $WEB (svelte-check, vitest ou build do front)"; exit 1; fi
           if [ "$PYTHON" = "false" ] && [ "$NODE" = "false" ]; then echo "testes: nenhuma parte necessária nesta PR"; exit 0; fi
-          if [ "$PARTES" != "success" ]; then echo "testes-parte: $PARTES (uma parte falhou ou foi cancelada)"; exit 1; fi
+          if [ "$PARTES" != "$SUCESSO" ]; then echo "testes-parte: $PARTES (uma parte falhou ou foi cancelada)"; exit 1; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ needs.escopo.outputs.python != 'false' || needs.escopo.outputs.node != 'false' || needs.escopo.outputs.rust != 'false' }}
         with:
@@ -672,3 +675,19 @@ jobs:
         if: ${{ always() }}
         shell: bash
         run: bash scripts/ci-rust-imagem.sh --encerrar
+
+  # Ensaio da restauração da pilha Rust (spec 020 T8.2a): sobe a pilha num runner efêmero com ambiente sintético gerado ali,
+  # faz o dump, cria um marcador, roda o restaurar.sh real e confere o marcador, as contagens e o app. Entra no agregador `testes`.
+  ensaio-restauracao:
+    needs: escopo
+    if: ${{ !cancelled() && needs.escopo.outputs.rust != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ensaio de restauração da pilha Rust
+        run: bash scripts/ensaio-restauracao.sh

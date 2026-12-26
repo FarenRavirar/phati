@@ -245,7 +245,7 @@ while IFS= read -r arq; do
     scripts/implantar.sh | scripts/backup.sh | scripts/restaurar.sh)
       codigo=1
       faltou=0
-      for par in scripts/implantacao.test.js scripts/banco-ativo-destino.test.js scripts/implantar-comando-forcado.test.js; do
+      for par in scripts/implantacao.test.js scripts/banco-ativo-destino.test.js scripts/implantar-comando-forcado.test.js scripts/ensaio-restauracao.test.js; do
         if [[ -f "$RAIZ/$par" ]]; then js+=("$par"); else faltou=1; fi
       done
       if [[ "$faltou" == 1 ]]; then sem_par+=("$arq"); fi
@@ -253,6 +253,11 @@ while IFS= read -r arq; do
     scripts/smoke-implantacao.sh | scripts/guardar-implantacao.sh)
       codigo=1
       if [[ -f "$RAIZ/scripts/implantacao.test.js" ]]; then js+=("scripts/implantacao.test.js"); else sem_par+=("$arq"); fi
+      continue ;;
+    # Ensaio da restauração da pilha Rust (spec 020 T8.2a): teste próprio, que roda o script com um dublê do Docker.
+    scripts/ensaio-restauracao.sh)
+      codigo=1
+      if [[ -f "$RAIZ/scripts/ensaio-restauracao.test.js" ]]; then js+=("scripts/ensaio-restauracao.test.js"); else sem_par+=("$arq"); fi
       continue ;;
     # estado-implantacao.sh tem teste próprio (estado-implantacao.test.js), que o executa.
     scripts/estado-implantacao.sh)

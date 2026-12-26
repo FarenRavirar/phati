@@ -126,6 +126,145 @@ pub fn marcar_resposta_privada(mut resposta: Response) -> Response {
     resposta
 }
 
+/// Páginas e rotas de identidade desta fatia (início, login, senha, sair e painel). Sai com `no-store` como o
+/// `never_cache` do Django (`servidor/projeto/paginas_acesso.py:34,76`; `paginas.py:10`). Lista única, usada só por
+/// `sem_cache_identidade`.
+const ROTAS_IDENTIDADE: &[&str] = &[
+    "/",
+    "/entrar",
+    "/esqueci-senha",
+    "/redefinir-senha",
+    "/redefinir-senha/confirmar",
+    "/sair",
+    "/painel",
+];
+
+/// Caminho canônico para a comparação: sem barra final e sem `/index.html` de uma pasta (`/esqueci-senha/` e
+/// `/redefinir-senha/index.html` são a mesma página que o `servir` do build entrega). O `/index.html` da raiz não
+/// vira `/`: é o arquivo do build, não a página de identidade (estatico.rs, `private, no-cache`).
+fn caminho_de_identidade(caminho: &str) -> &str {
+    let sem_index = match caminho.strip_suffix("/index.html") {
+        Some(pasta) if !pasta.is_empty() => pasta,
+        _ => caminho,
+    };
+    let sem_barra = sem_index.trim_end_matches('/');
+    if sem_barra.is_empty() { "/" } else { sem_barra }
+}
+
+/// Forma canônica do caminho para a comparação de identidade: decodifica `%XX` (como o `ServeDir`, `/%65ntrar` é
+/// `/entrar`) e colapsa barras repetidas e segmentos `.` (`//entrar/` e `/./entrar/` são `/entrar`). Sequência que não é
+/// `%` seguido de dois hexadecimais fica como está (crate `percent-encoding`, já no Cargo.lock).
+fn caminho_canonico(bruto: &str) -> String {
+    let decodificado = percent_encoding::percent_decode_str(bruto).decode_utf8_lossy();
+    let segmentos: Vec<&str> = decodificado
+        .split('/')
+        .filter(|segmento| !segmento.is_empty() && *segmento != ".")
+        .collect();
+    format!("/{}", segmentos.join("/"))
+}
+
+/// Página de erro que troca a resposta original mantém o `no-store` dela (a troca não pode perder a política de identidade).
+fn com_no_store_da(original: &axum::http::HeaderMap, mut nova: Response) -> Response {
+    if original
+        .get(header::CACHE_CONTROL)
+        .is_some_and(|valor| valor == "no-store")
+    {
+        nova.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    nova
+}
+
+#[cfg(test)]
+mod testes_no_store_de_identidade {
+    use super::{caminho_canonico, com_no_store_da};
+    use axum::body::Body;
+    use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, header};
+
+    #[test]
+    fn caminho_com_percent_encoding_decodifica_como_o_servedir() {
+        assert_eq!(caminho_canonico("/%65ntrar"), "/entrar");
+        assert_eq!(caminho_canonico("/%65sq%75eci-senha/"), "/esqueci-senha");
+        assert_eq!(caminho_canonico("/a%2Fb"), "/a/b");
+        assert_eq!(caminho_canonico("/%C3%A9"), "/é");
+    }
+
+    #[test]
+    fn barras_repetidas_e_segmento_ponto_viram_o_caminho_limpo() {
+        assert_eq!(caminho_canonico("//entrar/"), "/entrar");
+        assert_eq!(caminho_canonico("/./entrar/"), "/entrar");
+        assert_eq!(caminho_canonico("/%2F%2Fentrar"), "/entrar");
+        assert_eq!(
+            caminho_canonico("/redefinir-senha/./index.html"),
+            "/redefinir-senha/index.html"
+        );
+    }
+
+    #[test]
+    fn sequencia_que_nao_e_percent_hex_fica_como_esta() {
+        // Negativos: `%` sem dois dígitos, `%` no fim, dígito inválido e sinal `+` depois do `%` não são decodificados.
+        assert_eq!(caminho_canonico("/100%"), "/100%");
+        assert_eq!(caminho_canonico("/%4"), "/%4");
+        assert_eq!(caminho_canonico("/%zz"), "/%zz");
+        assert_eq!(caminho_canonico("/%+5"), "/%+5");
+        assert_eq!(caminho_canonico("/"), "/");
+    }
+
+    #[test]
+    fn troca_de_pagina_mantem_no_store_so_quando_a_original_tinha() {
+        let mut com_no_store = HeaderMap::new();
+        com_no_store.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        let mut privada = HeaderMap::new();
+        privada.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-cache"),
+        );
+
+        // A página de erro nova sai com o cache privado do próprio molde.
+        let nova = || {
+            Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .header(header::CACHE_CONTROL, "private, no-cache")
+                .body(Body::empty())
+                .unwrap()
+        };
+        // Caso feliz: a original de identidade (no-store) passa para a página de erro.
+        assert_eq!(
+            com_no_store_da(&com_no_store, nova()).headers()[header::CACHE_CONTROL],
+            "no-store"
+        );
+        // Negativo: fora da identidade a página nova mantém o próprio cache privado.
+        assert_eq!(
+            com_no_store_da(&privada, nova()).headers()[header::CACHE_CONTROL],
+            "private, no-cache"
+        );
+        assert_eq!(
+            com_no_store_da(&HeaderMap::new(), nova()).headers()[header::CACHE_CONTROL],
+            "private, no-cache"
+        );
+    }
+}
+
+/// Rota de identidade pela forma canônica do caminho (uma só checagem, usada pelas duas camadas de `no-store`).
+fn e_rota_de_identidade(uri: &axum::http::Uri) -> bool {
+    ROTAS_IDENTIDADE.contains(&caminho_de_identidade(&caminho_canonico(uri.path())))
+}
+
+/// Camada mais interna do roteador (depois das rotas e do fallback do build): sobrescreve o cabeçalho de cache das
+/// páginas de identidade, inclusive o `private, no-cache` da casca do build. As negativas de CSRF e o limite de corpo
+/// saem antes desta camada e ficam como estão: a página "Formulário vencido" segue `private, no-cache` (paginas_erro).
+/// Camada de dentro: sobrescreve o cache de tudo que sai de uma rota de identidade (inclusive a casca do build).
+async fn sem_cache_identidade(request: Request, next: Next) -> Response {
+    let identidade = e_rota_de_identidade(request.uri());
+    let mut resposta = next.run(request).await;
+    if identidade {
+        resposta
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    resposta
+}
+
 pub fn cabecalhos_csp(
     rota_mapa: bool,
     nonce: &str,
@@ -535,6 +674,8 @@ pub fn roteador_com_envio(
     };
     rotas
         .with_state(estado.clone())
+        // Mais interna de todas: pega rotas e fallback do build, e as camadas de fora (CSRF, cabeçalhos) não passam por ela.
+        .layer(middleware::from_fn(sem_cache_identidade))
         // Antes de `cabecalhos` (camada de dentro): a casca de erro recebe a política CSP do próprio HTML.
         .layer(middleware::from_fn_with_state(
             estado.clone(),
@@ -548,6 +689,20 @@ pub fn roteador_com_envio(
         .layer(middleware::from_fn_with_state(estado, cabecalhos))
         .layer(DefaultBodyLimit::max(LIMITE_CORPO as usize))
         .layer(sessoes)
+        // Mais externa: pega o que sai fora do roteador (erro da sessão no banco, por exemplo), sem cabeçalho de cache.
+        // Não sobrescreve o que já tem: a página "Formulário vencido" segue `private, no-cache` (paginas_erro.rs).
+        .layer(middleware::from_fn(no_store_sem_cabecalho_em_identidade))
+}
+
+async fn no_store_sem_cabecalho_em_identidade(request: Request, next: Next) -> Response {
+    let identidade = e_rota_de_identidade(request.uri());
+    let mut resposta = next.run(request).await;
+    if identidade && !resposta.headers().contains_key(header::CACHE_CONTROL) {
+        resposta
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    resposta
 }
 
 pub async fn saude(State(estado): State<EstadoWeb>) -> impl IntoResponse {
@@ -941,14 +1096,18 @@ async fn paginas_de_erro(
             Some(pagina) => pagina,
             None => pagina_de_erro_servidor(status),
         };
-        return com_retry_after(resposta.headers(), pagina);
+        return com_no_store_da(
+            resposta.headers(),
+            com_retry_after(resposta.headers(), pagina),
+        );
     }
     // 404 sai como página própria, sem o corpo do app: a casca abriria a fazenda, que pede o catálogo e mostra erro de carga.
     if status == StatusCode::NOT_FOUND {
-        return match pagina_de_erro_no_molde(&estado, status, TEXTO_NAO_ENCONTRADO).await {
+        let pagina = match pagina_de_erro_no_molde(&estado, status, TEXTO_NAO_ENCONTRADO).await {
             Some(pagina) => pagina,
             None => pagina_de_erro_nao_encontrado(),
         };
+        return com_no_store_da(resposta.headers(), pagina);
     }
     let Some(estatico) = estado.estatico.as_ref() else {
         return resposta;
@@ -956,7 +1115,10 @@ async fn paginas_de_erro(
     match estatico.html("/spa.html").await {
         Some(mut casca) => {
             *casca.status_mut() = status;
-            com_retry_after(resposta.headers(), casca)
+            com_no_store_da(
+                resposta.headers(),
+                com_retry_after(resposta.headers(), casca),
+            )
         }
         None => resposta,
     }

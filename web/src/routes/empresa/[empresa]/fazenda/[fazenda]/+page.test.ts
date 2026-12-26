@@ -86,7 +86,9 @@ describe('página do mapa da fazenda (T5.9.7)', () => {
 	});
 
 	it('sem catálogo a meta mostra "Sem informação" no lugar de área e município, e sem selo Arquivada', () => {
-		expect(body).toContain('Sem informação · Sem informação · fonte: Sem informação · Sem informação · atualizado em Sem informação');
+		expect(body).toContain('Sem informação · Sem informação · atualizado em Sem informação');
+		expect(body).not.toContain('fonte: Sem informação');
+		// Com o catálogo carregado é que vale o texto do Django (fazenda.html:9); sem catálogo ainda não há ausência para afirmar.
 		expect(body).not.toContain('área sem dados');
 		expect(body).not.toContain('Arquivada</span>');
 		expect(body).not.toContain('>Arquivada<');
@@ -110,6 +112,15 @@ describe('página do mapa da fazenda (T5.9.7)', () => {
 
 	it('ficha começa escondida e o status começa em carregando', () => {
 		expect(body).toMatch(/id="ficha"[^>]*hidden/);
+		expect(body).toContain('Mapa carregando.');
+	});
+
+	// Paridade visual: o status do mapa é só para leitor de tela (o Django não mostra "Mapa pronto." na tela).
+	// Caminho infeliz: se a classe sair do elemento ou a regra sumir do CSS, este teste falha.
+	it('o status do mapa fica fora da tela (so-leitor), mas continua no DOM para leitor de tela', () => {
+		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+		expect(fonte).toMatch(/<p id="status-mapa" class="so-leitor" role="status" aria-live="polite">/);
+		expect(fonte).toMatch(/\.so-leitor \{[^}]*position: absolute;[^}]*clip: rect\(0 0 0 0\);/);
 		expect(body).toContain('Mapa carregando.');
 	});
 
@@ -359,7 +370,9 @@ describe('paridade do cabeçalho, do painel e da atribuição com o Django', () 
 	});
 
 	it('cabeçalho mostra a data da área e "atualizado em" com a data da linha, não com a da área (fazenda.html:9)', () => {
-		expect(fonte).toContain('dataDaAreaBr(catalogo?.fazenda.area_data))} · atualizado em {semInformacao(dataDaAreaBr(catalogo?.fazenda.atualizado))}');
+		// A data da área e a atualização vêm do mesmo helper (modelo.test.ts confere cada posição: area_data na área, atualizado no fim).
+		expect(fonte).toContain('{textoDaMetaDaFazenda(catalogo)}');
+		expect(fonte).not.toContain('atualizado em {semInformacao');
 	});
 
 	it('rótulos "Origem do valor" na ficha do raster e "Ficha técnica" no título da ficha (componentes/ficha.html:6; mapa.js:450)', () => {
@@ -438,5 +451,36 @@ describe('painel de camadas com olho, grupo e logo (paridade com o Django)', () 
 	it('o crédito do Google usa o logo do Django (mapa.html:35)', () => {
 		expect(fonte).toContain('import { LOGO_GOOGLE } from');
 		expect(fonte).toContain('src={LOGO_GOOGLE} alt="Google Maps"');
+	});
+
+	// Painel de camadas (mapa.js:313): cada camada mostra o detalhe ("N polígonos · situação") ao lado do nome.
+	it('o painel mostra o detalhe de cada camada (mapa.js detalheDaCamada, mapa.js:313)', () => {
+		expect(fonte).toContain('detalheDaCamada(');
+		expect(fonte).toContain('<span class="ag-camada-detalhe">{detalhesDasCamadas.get(camada.id)}</span>');
+	});
+
+	// Carregamento com prazo de 15 s (mapa.js:694-705): os dois pedidos e a leitura dos corpos passam pelo comPrazo.
+	// O comportamento do prazo (corpo travado, abort, rede) está em prazo.test.ts.
+	it('o carregamento da fazenda passa pelo comPrazo de 15 s, com o sinal nos pedidos e a mensagem de camadas (mapa.html:7)', () => {
+		expect(fonte).toContain('comPrazo(async (sinal) => {');
+		expect(fonte).toContain('signal: sinal');
+		expect(fonte).toContain('TEMPO_LIMITE_CAMADAS_MS, FALHA_CAMADAS);');
+	});
+
+	// Aviso do motor (componentes/mapa.html:31, mapa.js:938): a regra de erro fatal está em erro.test.ts; aqui, só a ligação.
+	it('erro fatal do motor liga o aviso do Django, e só o listener de error decide isso (mapa.html:31)', () => {
+		// Isola o bloco do listener `mapaAtual.on('error', ...)`: a checagem não pode casar com o catch de abertura.
+		const listener = fonte.match(/mapaAtual\.on\('error', \(evento\) => \{[\s\S]*?\n\t*\}\);/)?.[0] ?? '';
+		expect(listener).toContain('if (erroDoMapaEhFatal(evento)) mapaIndisponivel = true;');
+		// Negativo: erro de tile (não fatal) não tira o painel de carregando. Mutação: pôr falhaCarga no listener reprova aqui.
+		expect(listener).not.toContain('falhaCarga');
+		expect(fonte).toContain('{#if mapaIndisponivel}');
+	});
+
+	it('falha ao abrir o mapa liga o aviso e tira o painel de "Carregando camadas…" (mapa.svelte catch de abertura)', () => {
+		const abertura = fonte.match(/\}\)\(\)\.catch\(\(\) => \{[\s\S]*?\n\t*\}\);/)?.[0] ?? '';
+		expect(abertura).toContain('mapaIndisponivel = true;');
+		expect(abertura).toContain('falhaCarga = true;');
+		expect(abertura).toContain('Não foi possível abrir o mapa neste navegador.');
 	});
 });

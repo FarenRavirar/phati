@@ -321,15 +321,65 @@ test.describe('Mapa SvelteKit (T5.9.7 e T5.9.14)', () => {
     await page.locator('form button').click();
     await page.waitForURL((url) => url.pathname === MAPA && !url.search && !url.hash);
     await expect(page.locator('#status-mapa')).toHaveText('Mapa carregando.');
+    await expect(page.locator('#estado-camadas-mapa')).toBeVisible();
+    await expect(page.locator('#estado-camadas-mapa')).toHaveText('Carregando camadas…');
     liberar();
     await expect(page.locator('#status-mapa')).toHaveText('Mapa pronto.');
   });
 
-  test('catálogo ou camadas fora da forma mostram erro e não desenham', async ({ page }) => {
+  // Forma errada não vaza a mensagem interna do leitor (lerCatalogo): mostra o texto do Django, como o mapa.js:728.
+  test('catálogo ou camadas fora da forma mostram o texto do Django e não desenham', async ({ page }) => {
     await page.route(`**${MAPA}/catalogo`, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '{"fazenda":{}}' }));
     await page.route(`**${MAPA}/camadas.geojson`, (route) => route.fulfill({ status: 200, contentType: 'application/geo+json', body: JSON.stringify(dados) }));
     await entrar(page).catch(() => undefined);
-    await expect(page.locator('#status-mapa')).toHaveText('catálogo fora da forma');
+    await expect(page.locator('#status-mapa')).toHaveText('Não foi possível carregar as camadas.');
+    await expect(page.locator('#estado-camadas-mapa')).toBeVisible();
+    await expect(page.locator('#estado-camadas-mapa')).toHaveText('Não foi possível carregar as camadas.');
+    await expect(page.locator('#lista-camadas button[data-olho]')).toHaveCount(0);
+    await expect(page.locator('body')).not.toContainText('fora da forma');
+  });
+
+  // Consulta de coordenada: só a mensagem própria de 400/404 aparece; rede caída e demais falhas viram o texto genérico.
+  test('rede abortada na coordenada mostra o texto genérico, não o erro cru', async ({ page }) => {
+    await instalarFixtures(page);
+    await page.route((url) => url.pathname === `${MAPA}/coordenada`, (route) => route.abort());
+    await entrar(page);
+    await page.locator('#coordenada input').nth(0).fill('-48');
+    await page.locator('#coordenada input').nth(1).fill('-15');
+    await page.locator('#coordenada form button').click();
+    await expect(page.locator('#coordenada [role="alert"]')).toHaveText('Não foi possível consultar a coordenada.');
+    await expect(page.locator('body')).not.toContainText('Failed to fetch');
+  });
+
+  test('404 na coordenada mostra a mensagem própria do fora do alcance', async ({ page }) => {
+    await instalarFixtures(page);
+    await page.route((url) => url.pathname === `${MAPA}/coordenada`, (route) => route.fulfill({ status: 404, contentType: 'application/json', body: '{}' }));
+    await entrar(page);
+    await page.locator('#coordenada input').nth(0).fill('-48');
+    await page.locator('#coordenada input').nth(1).fill('-15');
+    await page.locator('#coordenada form button').click();
+    await expect(page.locator('#coordenada [role="alert"]')).toHaveText('Ponto fora do alcance desta fazenda.');
+  });
+
+  // Rede abortada e JSON quebrado mostram o texto próprio do Django (mapa.js:727-728), nunca o erro cru do navegador ("Failed to fetch").
+  test('rede abortada nas camadas mostra o texto do Django, não o erro cru', async ({ page }) => {
+    await page.route(`**${MAPA}/catalogo`, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(catalogo) }));
+    await page.route(`**${MAPA}/camadas.geojson`, (route) => route.abort());
+    await entrar(page).catch(() => undefined);
+    await expect(page.locator('#status-mapa')).toHaveText('Não foi possível carregar as camadas.');
+    await expect(page.locator('#estado-camadas-mapa')).toHaveText('Não foi possível carregar as camadas.');
+    await expect(page.locator('#lista-camadas button[data-olho]')).toHaveCount(0);
+    await expect(page.locator('body')).not.toContainText('Failed to fetch');
+  });
+
+  test('JSON quebrado nas camadas mostra o texto do Django, não o erro cru', async ({ page }) => {
+    await page.route(`**${MAPA}/catalogo`, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(catalogo) }));
+    await page.route(`**${MAPA}/camadas.geojson`, (route) => route.fulfill({ status: 200, contentType: 'application/geo+json', body: '{"type": "FeatureCollection", "features": [' }));
+    await entrar(page).catch(() => undefined);
+    await expect(page.locator('#status-mapa')).toHaveText('Não foi possível carregar as camadas.');
+    await expect(page.locator('#estado-camadas-mapa')).toHaveText('Não foi possível carregar as camadas.');
+    await expect(page.locator('#lista-camadas button[data-olho]')).toHaveCount(0);
+    await expect(page.locator('body')).not.toContainText('Unexpected end');
   });
 
   test('camadas de alerta cobrem ponto, linha e área e o texto segue disponível', async ({ page }) => {
@@ -776,5 +826,73 @@ test.describe('consulta da folha no mapa', () => {
     }
     await page.locator('#lista-camadas button[data-olho]').first().click();
     await expect(page.locator('#ficha')).toBeHidden();
+  });
+});
+
+// Falhas de abertura do mapa (paridade com o Django): sem WebGL o motor não sobe, e o aviso aparece em vez do mapa;
+// camadas que não chegam no prazo de 15 s mostram a falha, não "Carregando…" para sempre. Login sem esperar "Mapa pronto.".
+async function irAoMapaSemEsperar(page) {
+  await page.goto(new URL(MAPA, base).toString());
+  if (await page.locator('#cpf').count()) {
+    await page.waitForLoadState('networkidle');
+    await page.locator('#cpf').fill(CPF);
+    await page.locator('#senha').fill(SENHA);
+    await page.locator('form button').click();
+  }
+  await page.waitForURL((url) => url.pathname === MAPA && !url.search && !url.hash);
+}
+
+test.describe('Falhas de abertura do mapa (paridade Django: mapa.js erro fatal e prazo)', () => {
+  test('sem WebGL o aviso "Não foi possível abrir o mapa neste navegador." aparece e o mapa não sobe', async ({ page }) => {
+    // Bloqueia só os contextos WebGL: o MapLibre não consegue criar o motor e lança na construção (caminho infeliz do navegador).
+    await page.addInitScript(() => {
+      const original = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (tipo, ...resto) {
+        if (/webgl/.test(String(tipo))) return null;
+        return original.call(this, tipo, ...resto);
+      };
+    });
+    await instalarFixtures(page);
+    await irAoMapaSemEsperar(page);
+    await expect(page.locator('#status-mapa')).toHaveText('Não foi possível abrir o mapa neste navegador.');
+    await expect(page.locator('#aviso-mapa-indisponivel')).toContainText('Não foi possível abrir o mapa neste navegador.');
+    await expect(page.locator('#mapa canvas')).toHaveCount(0);
+  });
+
+  test('camadas que não chegam no prazo mostram "Não foi possível carregar as camadas." e não ficam em carregando', async ({ page }) => {
+    await page.clock.install();
+    // O pedido de camadas nunca responde: só o prazo de 15 s (TEMPO_LIMITE_CAMADAS_MS) pode encerrar a espera.
+    await page.route(`**${MAPA}/catalogo`, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(catalogo) }));
+    // O relógio do prazo só começa quando o pedido sai: espera o pedido chegar ao servidor de fixture antes de avançar.
+    let chegouAoPedido;
+    const pedidoChegou = new Promise((resolve) => { chegouAoPedido = resolve; });
+    await page.route(`**${MAPA}/camadas.geojson`, () => { chegouAoPedido(); return new Promise(() => {}); });
+    await irAoMapaSemEsperar(page);
+    await expect(page.locator('#status-mapa')).toHaveText('Mapa carregando.');
+    await pedidoChegou;
+    // `install()` só instala os relógios falsos: o tempo continua correndo e os prazos disparam sozinhos (doc de clock.install
+    // e de clock.pauseAt, playwright-core 1.64.1). `pauseAt` congela o tempo em E, depois de o prazo armar em A (A <= E).
+    // Alvo no passado recusa ("Cannot fast-forward to the past", medido), então o alvo é 500 ms à frente de E.
+    // Com a folga de 500 ms, o passo de 12 s fica dentro do prazo enquanto E - A < 2,5 s; o passo de 3 s depois dispara o
+    // prazo sempre, porque P >= A. Antes o passo era de 14 s + 1 s, e um atraso de 500 ms entre armar e pausar disparava
+    // o prazo cedo (CodeRabbit, PR 217, 2026-12-26).
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500);
+    await page.clock.runFor(12000);
+    await expect(page.locator('#status-mapa')).toHaveText('Mapa carregando.');
+    await page.clock.runFor(3000);
+    await expect(page.locator('#status-mapa')).toHaveText('Não foi possível carregar as camadas.');
+    await expect(page.locator('#estado-camadas-mapa')).toBeVisible();
+    await expect(page.locator('#estado-camadas-mapa')).toHaveText('Não foi possível carregar as camadas.');
+    await expect(page.locator('#lista-camadas button[data-olho]')).toHaveCount(0);
+  });
+
+  test('o status do mapa não aparece na tela (leitor de tela só), como no Django', async ({ page }) => {
+    await instalarFixtures(page);
+    await entrar(page);
+    // Fora da tela: caixa de 1 px ou menos e sem texto visível. O texto continua no DOM para o leitor de tela.
+    const caixa = await page.locator('#status-mapa').boundingBox();
+    expect(caixa.width).toBeLessThanOrEqual(1);
+    expect(caixa.height).toBeLessThanOrEqual(1);
+    await expect(page.locator('#status-mapa')).toHaveText('Mapa pronto.');
   });
 });

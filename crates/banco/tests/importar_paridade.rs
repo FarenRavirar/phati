@@ -37,6 +37,11 @@ const ESPERADO: [(&str, i64); 25] = [
     ("evento_auditoria", 5),
 ];
 
+// Linhas que a migração grava no destino e a origem Django não tem: a 0011 cria `ver_tabela_atributos` (spec 021 R5).
+// `cargo_permissao`: a concessão de ver_tabela_atributos ao cargo de Administrador da origem (um, na fixture), feita pela
+// função da migração 0011 que a importação chama (importar_ver_tabela_atributos.rs).
+const EXTRA_DESTINO_MIGRACAO: &[(&str, i64)] = &[("permissao", 1), ("cargo_permissao", 1)];
+
 async fn importar_com(
     par: &common::ParImportacao,
     chave_origem: &ChaveCpf,
@@ -87,7 +92,12 @@ async fn importacao_copia_cada_tabela_com_contagem_igual() {
             .unwrap_or_else(|| panic!("sem contagem de {tabela}"));
         assert_eq!(contagem.origem, total, "origem de {tabela}");
         assert_eq!(contagem.importadas, total, "importadas de {tabela}");
-        assert_eq!(contagem.destino, total, "destino de {tabela}");
+        // O destino tem mais as linhas que a própria migração grava (fora da origem Django), como ver_tabela_atributos.
+        let extra = EXTRA_DESTINO_MIGRACAO
+            .iter()
+            .find(|(t, _)| *t == tabela)
+            .map_or(0, |(_, n)| *n);
+        assert_eq!(contagem.destino, total + extra, "destino de {tabela}");
     }
     // Chaves do detalhe fora da allowlist (senha e cpf do evento de teste) saem e são contadas.
     assert!(

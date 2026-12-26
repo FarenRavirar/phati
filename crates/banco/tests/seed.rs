@@ -316,6 +316,8 @@ const LITERAIS_SINTETICOS: &[&str] = &[
     "teor_argila",
     "usuario",
     "ver",
+    "ver_tabela_atributos",
+    "Ver a tabela de atributos da fazenda, como dado estratégico",
     "vigente",
 ];
 

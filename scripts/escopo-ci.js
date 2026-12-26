@@ -23,6 +23,9 @@ const REGRAS = [
   // ferramentas-rust.toml também liga node: ci-rust.test.js confere a versão dela contra o ci.yml, e roda no node.
   [/^ferramentas-rust\.toml$/, ['rust', 'node']],
   [/^(crates\/|\.cargo\/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|rustfmt\.toml$|deny\.toml$)/, ['rust']],
+  // Banco e PgBouncer entram na pilha Rust (imagens do compose de infra/rust): o job rust sobe e migra com eles. Os jobs
+  // de hoje da pasta seguem; o rust soma. Vem antes das regras de servidor/, que casam antes do rust.
+  [/^servidor\/(banco|pgbouncer)\//, ['python', 'node', 'docker', 'navegador', 'rust']],
   [/^servidor\/.*\.md$/, ['python', 'docker']],
   [/^servidor\/.*\.py$/, ['python', 'docker']],
   // JS de static é lido por pytest (test_paginas, test_pmtiles_terceiros) e por node (mapa.test.js e cia.).
@@ -40,6 +43,9 @@ const REGRAS = [
   // Shell dos passos cargo do job rust e a imagem que ele usa (infra/rust/Dockerfile): o job rust e os testes node que leem os dois.
   [/^scripts\/ci-rust-imagem\.sh$/, ['rust', 'node']],
   [/^infra\/rust\/Dockerfile$/, ['rust', 'node']],
+  // Restauração que o ensaio da pilha Rust roda (spec 020 T8.2a): o restaurar.sh também serve à Django, então o escopo
+  // rust entra junto ao node; o ensaio sobe a pilha Rust, então muda o job rust.
+  [/^scripts\/(restaurar|ensaio-restauracao)\.sh$/, ['rust', 'node']],
   [/^scripts\/turbo\//, ['python', 'node', 'navegador']],
   [/^(scripts|\.githooks|\.claude)\//, ['node']],
   [/^\.agents\//, []],

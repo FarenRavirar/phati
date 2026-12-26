@@ -8,11 +8,9 @@ mod common;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
-use base64::Engine;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -22,96 +20,9 @@ use web::roteador_com_envio;
 const ORIGEM: &str = "https://exemplo.test";
 const EMAIL_PESSOA: &str = "maria@exemplo.test";
 const SENHA_FORTE: &str = "senha-nova-muito-segura-2026";
-/// Marca do fragmento do link no corpo do e-mail (constante para não virar atribuição de segredo no texto).
-const MARCA_SEGREDO: &str = "#segredo=";
-
-#[derive(Clone, Debug)]
-struct Recebida {
-    destinatario: String,
-    dados: String,
-}
-
-/// Lê o corpo do DATA até a linha `.` (fim da mensagem).
-fn ler_dados<R: BufRead>(leitor: &mut R) -> String {
-    let mut dados = String::new();
-    loop {
-        let mut parte = String::new();
-        if leitor.read_line(&mut parte).unwrap_or(0) == 0 || parte == ".\r\n" {
-            break;
-        }
-        dados.push_str(&parte);
-    }
-    dados
-}
-
-/// Uma conexão do SMTP falso: responde cada comando e grava as mensagens em `guarda`. `atraso` pausa no fim do DATA.
-fn atender_conexao(mut fluxo: TcpStream, guarda: &Mutex<Vec<Recebida>>, atraso: Duration) {
-    let mut leitor = BufReader::new(fluxo.try_clone().unwrap());
-    let _ = fluxo.write_all(b"220 falso ESMTP\r\n");
-    let mut destinatario = String::new();
-    loop {
-        let mut linha = String::new();
-        if leitor.read_line(&mut linha).unwrap_or(0) == 0 {
-            break;
-        }
-        let comando = linha.trim_end().to_ascii_uppercase();
-        let resposta: &[u8] = if comando.starts_with("RCPT TO") {
-            destinatario = linha
-                .split_once(':')
-                .map(|(_, v)| v.trim().trim_matches(|c| c == '<' || c == '>').to_owned())
-                .unwrap_or_default();
-            b"250 ok\r\n"
-        } else if comando.starts_with("DATA") {
-            let _ = fluxo.write_all(b"354 envie\r\n");
-            let dados = ler_dados(&mut leitor);
-            std::thread::sleep(atraso);
-            guarda.lock().unwrap().push(Recebida {
-                destinatario: destinatario.clone(),
-                dados,
-            });
-            b"250 ok\r\n"
-        } else if comando.starts_with("QUIT") {
-            let _ = fluxo.write_all(b"221 tchau\r\n");
-            break;
-        } else if comando.starts_with("EHLO") || comando.starts_with("HELO") {
-            b"250-localhost\r\n250 AUTH PLAIN LOGIN\r\n"
-        } else if comando.starts_with("AUTH") {
-            b"235 autenticado\r\n"
-        } else {
-            b"250 ok\r\n"
-        };
-        if fluxo.write_all(resposta).is_err() {
-            break;
-        }
-    }
-}
-
-/// SMTP falso: aceita EHLO, AUTH, MAIL, RCPT, DATA e QUIT; grava cada mensagem. `atraso` simula servidor lento no DATA.
-fn servidor_smtp(atraso: Duration) -> (u16, Arc<Mutex<Vec<Recebida>>>) {
-    let escuta = TcpListener::bind("127.0.0.1:0").unwrap();
-    let porta = escuta.local_addr().unwrap().port();
-    let recebidas = Arc::new(Mutex::new(Vec::new()));
-    let guarda = Arc::clone(&recebidas);
-    std::thread::spawn(move || {
-        for conexao in escuta.incoming() {
-            let Ok(fluxo) = conexao else { continue };
-            atender_conexao(fluxo, &guarda, atraso);
-        }
-    });
-    (porta, recebidas)
-}
-
-fn config_para(porta: u16) -> ConfigEmail {
-    ConfigEmail {
-        host: "127.0.0.1".to_owned(),
-        porta,
-        usuario: "conta".to_owned(),
-        senha: "smtp-1".to_owned(),
-        prazo: Duration::from_secs(5),
-        remetente: "AgriOn <nao-responder@exemplo.test>".to_owned(),
-        tls_obrigatorio: false,
-    }
-}
+use common::smtp::{
+    Recebida, config_para, corpo_decodificado, esperar_mensagens, segredo_do_link, servidor_smtp,
+};
 
 /// Pool como o papel `app` de produção (`SET ROLE app` em cada conexão).
 async fn pool_como_app(base: &str, nome: &str) -> PgPool {
@@ -227,68 +138,6 @@ async fn pedir(app: &Router, cpf: &str, cabecalho_host: Option<&str>) -> (Status
     .body(Body::from(corpo))
     .unwrap();
     resposta_de(app.clone().oneshot(pedido).await.unwrap()).await
-}
-
-/// Decodifica o corpo da mensagem (quoted-printable ou base64, como o lettre escolhe).
-fn corpo_decodificado(bruto: &str) -> String {
-    let (cabecalhos, corpo) = bruto
-        .split_once("\r\n\r\n")
-        .expect("mensagem com cabeçalhos");
-    let codificacao = cabecalhos
-        .lines()
-        .find_map(|linha| linha.strip_prefix("Content-Transfer-Encoding:"))
-        .map(|valor| valor.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    match codificacao.as_str() {
-        "quoted-printable" => {
-            let sem_quebra = corpo.replace("=\r\n", "");
-            let bytes = sem_quebra.as_bytes();
-            let mut saida = Vec::new();
-            let mut i = 0;
-            while i < bytes.len() {
-                if bytes[i] == b'=' && i + 2 < bytes.len() {
-                    let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap();
-                    saida.push(u8::from_str_radix(hex, 16).unwrap());
-                    i += 3;
-                } else {
-                    saida.push(bytes[i]);
-                    i += 1;
-                }
-            }
-            String::from_utf8_lossy(&saida).into_owned()
-        }
-        "base64" => {
-            let limpo: String = corpo.chars().filter(|c| !c.is_whitespace()).collect();
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(limpo)
-                .unwrap();
-            String::from_utf8_lossy(&bytes).into_owned()
-        }
-        _ => corpo.to_owned(),
-    }
-}
-
-/// Espera até `quantas` mensagens chegarem ao SMTP falso (ou 5 s).
-async fn esperar_mensagens(recebidas: &Arc<Mutex<Vec<Recebida>>>, quantas: usize) -> Vec<Recebida> {
-    let inicio = Instant::now();
-    loop {
-        let atual = recebidas.lock().unwrap().clone();
-        if atual.len() >= quantas || inicio.elapsed() > Duration::from_secs(5) {
-            return atual;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-}
-
-/// Segredo do link do primeiro e-mail (pelo fragmento `#segredo=` do corpo decodificado).
-fn segredo_do_link(mensagem: &Recebida) -> String {
-    let corpo = corpo_decodificado(&mensagem.dados);
-    let inicio = corpo.find(MARCA_SEGREDO).expect("link com segredo") + MARCA_SEGREDO.len();
-    corpo[inicio..]
-        .split(|c: char| c.is_whitespace())
-        .next()
-        .unwrap()
-        .to_owned()
 }
 
 async fn contar_pedidos(superusuario: &PgPool) -> i64 {

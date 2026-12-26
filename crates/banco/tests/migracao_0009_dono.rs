@@ -70,7 +70,7 @@ async fn semear_legado(su: &PgPool) {
 }
 
 /// Aplica as migrações 0001 a 0008 pelo dono (o runner de produção).
-async fn aplicar_ate_0008(dono: &PgPool) {
+async fn aplicar_ate_0008(dono: &mut sqlx::PgConnection) {
     let migracoes = sqlx::migrate!();
     let mut ate_0008 = sqlx::migrate!();
     ate_0008.migrations = Cow::Owned(
@@ -81,13 +81,16 @@ async fn aplicar_ate_0008(dono: &PgPool) {
             .collect(),
     );
     ate_0008
-        .run(dono)
+        .run(&mut *dono)
         .await
         .expect("0001 a 0008 aplicadas pelo dono");
 }
 
 /// Aplica só a 0009 pelo dono, sobre a semente antiga.
-async fn rodar_0009(dono: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
+async fn rodar_0009(dono: &mut sqlx::PgConnection) -> Result<(), sqlx::migrate::MigrateError> {
+    // A 0009 do disco termina com RESET ROLE: o papel volta à sessão. Reafirma o dono antes de rodar, para o teste
+    // provar o recurso da 0009 como dono (sem isso passa como superusuário).
+    common::reafirmar_dono(&mut *dono, DONO).await;
     let migracoes = sqlx::migrate!();
     let mut so_0009 = sqlx::migrate!();
     so_0009.migrations = Cow::Owned(
@@ -98,11 +101,11 @@ async fn rodar_0009(dono: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
             .collect(),
     );
     so_0009.set_ignore_missing(true);
-    so_0009.run(dono).await
+    so_0009.run(&mut *dono).await
 }
 
-async fn aplicar_0009(dono: &PgPool) {
-    rodar_0009(dono)
+async fn aplicar_0009(dono: &mut sqlx::PgConnection) {
+    rodar_0009(&mut *dono)
         .await
         .expect("0009 aplicada pelo dono repara o nível da semente antiga");
 }
@@ -122,12 +125,13 @@ async fn migracao_0009_pelo_dono_repara_nivel_de_semente_antiga() {
         .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
     let nome = format!("mig0009_{}", std::process::id());
     let (admin, su, dono) = common::preparar_banco_dono(&base, &nome, DONO).await;
+    let mut conexao = common::conexao_do_dono(&dono, DONO).await;
 
-    aplicar_ate_0008(&dono).await;
+    aplicar_ate_0008(&mut conexao).await;
 
     semear_legado(&su).await;
 
-    aplicar_0009(&dono).await;
+    aplicar_0009(&mut conexao).await;
 
     let niveis: Vec<(i64, i32)> = sqlx::query_as(
         "SELECT id, nivel FROM app.sub_area WHERE id IN (9301, 9302, 9303) ORDER BY id",
@@ -137,6 +141,7 @@ async fn migracao_0009_pelo_dono_repara_nivel_de_semente_antiga() {
     .unwrap();
     assert_eq!(niveis, vec![(9301, 1), (9302, 2), (9303, 3)]);
 
+    drop(conexao);
     dono.close().await;
     su.close().await;
     descartar(&admin, &nome).await;
@@ -149,8 +154,9 @@ async fn ciclo_em_pai_id_recusa_a_0009_sem_laco_infinito() {
         .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
     let nome = format!("mig0009c_{}", std::process::id());
     let (admin, su, dono) = common::preparar_banco_dono(&base, &nome, DONO).await;
+    let mut conexao = common::conexao_do_dono(&dono, DONO).await;
 
-    aplicar_ate_0008(&dono).await;
+    aplicar_ate_0008(&mut conexao).await;
     sqlx::query("INSERT INTO app.empresa (id, nome) VALUES (10, 'Empresa Sintetica Ciclo')")
         .execute(&su)
         .await
@@ -170,7 +176,7 @@ async fn ciclo_em_pai_id_recusa_a_0009_sem_laco_infinito() {
     .await
     .expect("semente com ciclo gravada");
 
-    let erro = rodar_0009(&dono)
+    let erro = rodar_0009(&mut conexao)
         .await
         .expect_err("ciclo em pai_id precisa recusar a 0009");
     assert!(
@@ -178,6 +184,7 @@ async fn ciclo_em_pai_id_recusa_a_0009_sem_laco_infinito() {
         "mensagem: {erro}"
     );
 
+    drop(conexao);
     dono.close().await;
     su.close().await;
     descartar(&admin, &nome).await;

@@ -22,6 +22,9 @@ import {
 	semInformacao,
 	areaComRotulo,
 	dataDaAreaBr,
+		detalheDaCamada,
+		textoDaMetaDaFazenda,
+		type Catalogo,
 	type CamadaCatalogo,
 	type Feicao
 } from './modelo';
@@ -79,13 +82,13 @@ describe('lerCatalogo e lerDados (dado externo passa por validação)', () => {
 	});
 
 	it('contagem de feições da camada: número passa; ausente ou fora da forma vira null, nunca zero', () => {
-const com = lerCatalogo({ ...catalogoValido, camadas: [{ ...catalogoValido.camadas[0], feicoes: 7 }] });
-expect(com.camadas[0].feicoes).toBe(7);
-const sem = lerCatalogo(catalogoValido);
-expect(sem.camadas[0].feicoes).toBeNull();
-const texto = lerCatalogo({ ...catalogoValido, camadas: [{ ...catalogoValido.camadas[0], feicoes: '7' }] });
-expect(texto.camadas[0].feicoes).toBeNull();
-});
+		const com = lerCatalogo({ ...catalogoValido, camadas: [{ ...catalogoValido.camadas[0], feicoes: 7 }] });
+		expect(com.camadas[0].feicoes).toBe(7);
+		const sem = lerCatalogo(catalogoValido);
+		expect(sem.camadas[0].feicoes).toBeNull();
+		const texto = lerCatalogo({ ...catalogoValido, camadas: [{ ...catalogoValido.camadas[0], feicoes: '7' }] });
+		expect(texto.camadas[0].feicoes).toBeNull();
+	});
 
 it('versão, data de envio e quem enviou: presentes passam; ausentes, em branco ou fora da forma viram null', () => {
 		const com = lerCatalogo({ ...catalogoValido, camadas: [{ ...catalogoValido.camadas[0], versao: 3, enviada_em: '2026-01-14', enviada_por: 'Pessoa' }] });
@@ -305,7 +308,7 @@ describe('ficha', () => {
 
 	it('ficha tem dez campos na ordem do Django', () => {
 		expect(CAMPOS_FICHA.map(([, rotulo]) => rotulo)).toEqual([
-			'Camada', 'Atributo', 'Valor', 'Unidade', 'Fonte', 'Data', 'Situação', 'Ressalva', 'Origem', 'Método'
+			'Camada', 'Atributo', 'Valor', 'Unidade', 'Origem do valor', 'Método', 'Fonte', 'Data', 'Situação', 'Ressalva'
 		]);
 	});
 });
@@ -399,5 +402,83 @@ describe('dataDaAreaBr (data da área em dd/mm/aaaa, decisão do mantenedor, 202
 	it('ano de 0 a 99 não vira 19xx: 0099-01-15 sai como 15/01/0099 (mutação: voltar a Date.UTC falha aqui)', () => {
 		expect(dataDaAreaBr('0099-01-15')).toBe('15/01/0099');
 		expect(dataDaAreaBr('0000-03-01')).toBe('01/03/0000');
+	});
+});
+
+// Ficha da feição na ordem do Django (componentes/ficha.html): Origem do valor vem antes de Método, e Método antes de Fonte.
+describe('ordem e rótulos da ficha (componentes/ficha.html)', () => {
+	it('caso feliz: rótulos na ordem Camada, Atributo, Valor, Unidade, Origem do valor, Método, Fonte, Data, Situação, Ressalva', () => {
+		expect(CAMPOS_FICHA.map(([, rotulo]) => rotulo)).toEqual(['Camada', 'Atributo', 'Valor', 'Unidade', 'Origem do valor', 'Método', 'Fonte', 'Data', 'Situação', 'Ressalva']);
+	});
+
+	it('caso feliz: a chave de Origem do valor é origem (o dado do Django), não metodo', () => {
+		expect(CAMPOS_FICHA.find(([, rotulo]) => rotulo === 'Origem do valor')?.[0]).toBe('origem');
+		expect(CAMPOS_FICHA.find(([, rotulo]) => rotulo === 'Método')?.[0]).toBe('metodo');
+	});
+});
+
+// Cada chamada é uma feição nova (feicao_id próprio), salvo se o teste passar o id: a API manda uma linha por atributo.
+let proximaFeicao = 1000;
+const feicaoDoTipo = (tipo: string, situacao: string | null = null, camadaId = 10, feicaoId = (proximaFeicao += 1)) =>
+	({ type: 'Feature', geometry: { type: tipo }, properties: { camada_id: camadaId, feicao_id: feicaoId, situacao } }) as unknown as Feicao;
+
+// Detalhe do item do painel (mapa.js detalheDaCamada): quantidade e situação que não seja vigente.
+describe('detalhe da camada no painel (mapa.js detalheDaCamada)', () => {
+	it('caso feliz: um polígono sai como "1 polígono" e vários como "N polígonos"', () => {
+		expect(detalheDaCamada([feicaoDoTipo('Polygon')])).toBe('1 polígono');
+		expect(detalheDaCamada([feicaoDoTipo('Polygon'), feicaoDoTipo('MultiPolygon')])).toBe('2 polígonos');
+	});
+
+	it('caso feliz: linha e ponto têm o próprio plural; tipos misturados viram "N feições"', () => {
+		expect(detalheDaCamada([feicaoDoTipo('LineString')])).toBe('1 linha');
+		expect(detalheDaCamada([feicaoDoTipo('Point'), feicaoDoTipo('MultiPoint')])).toBe('2 pontos');
+		expect(detalheDaCamada([feicaoDoTipo('Polygon'), feicaoDoTipo('Point')])).toBe('2 feições');
+	});
+
+	it('caso feliz: situação diferente de vigente entra depois da quantidade; "Vigente" em qualquer caixa fica de fora', () => {
+		expect(detalheDaCamada([feicaoDoTipo('Polygon', 'Rascunho'), feicaoDoTipo('Polygon', 'Vigente')])).toBe('2 polígonos · Rascunho');
+		expect(detalheDaCamada([feicaoDoTipo('Polygon', 'vigente')])).toBe('1 polígono');
+	});
+
+	it('caso feliz: linhas de atributos da mesma feição contam uma vez (a API manda uma feição por atributo)', () => {
+		// Mutação: voltar a contar feicoes.length dá "2 polígonos" aqui.
+		expect(detalheDaCamada([feicaoDoTipo('Polygon', null, 10, 7), feicaoDoTipo('Polygon', null, 10, 7)])).toBe('1 polígono');
+		expect(detalheDaCamada([feicaoDoTipo('Polygon', null, 10, 7), feicaoDoTipo('Polygon', null, 10, 7), feicaoDoTipo('Polygon', null, 10, 8)])).toBe('2 polígonos');
+	});
+
+	it('caso infeliz: lista vazia vira "0 feições"; geometria desconhecida não quebra e vira "feição"', () => {
+		expect(detalheDaCamada([])).toBe('0 feições');
+		expect(detalheDaCamada([feicaoDoTipo('GeometryCollection')])).toBe('1 feição');
+	});
+
+	it('caso infeliz: situação ausente (null) não vira texto nem separador sobrando', () => {
+		expect(detalheDaCamada([feicaoDoTipo('Polygon', null)])).toBe('1 polígono');
+	});
+});
+
+// Cabeçalho da fazenda (componentes fazenda.html:9): "município sem dados" e "área sem dados"; sem prefixo "fonte:".
+describe('meta do cabeçalho da fazenda (fazenda.html:9)', () => {
+	const fazenda = (extra: Partial<Catalogo['fazenda']> = {}): Catalogo => ({
+		fazenda: { id: 1, empresa_id: 1, nome: 'F', area: null, area_fonte: null, area_data: null, atualizado: null, municipio: null, arquivada: false, ...extra },
+		camadas: []
+	});
+
+	it('caso feliz: com dados sai município · área (calculada) · fonte · data · atualizado, sem "fonte:"', () => {
+		const texto = textoDaMetaDaFazenda(fazenda({ municipio: 'Ilhéus', area: '123,4 ha', area_fonte: 'Levantamento', area_data: '2026-01-15', atualizado: '2026-02-01' }));
+		expect(texto).toBe('Ilhéus · 123,4 ha (calculada) · Levantamento · 15/01/2026 · atualizado em 01/02/2026');
+		expect(texto).not.toContain('fonte:');
+	});
+
+	it('caso infeliz: município ausente ou vazio vira "município sem dados"; área ausente vira "área sem dados" e some fonte e data', () => {
+		expect(textoDaMetaDaFazenda(fazenda())).toBe('município sem dados · área sem dados · atualizado em Sem informação');
+		expect(textoDaMetaDaFazenda(fazenda({ municipio: '' }))).toMatch(/^município sem dados · /);
+	});
+
+	it('caso infeliz: área com fonte e data ausentes mostra Sem informação nesses campos, nunca zero', () => {
+		expect(textoDaMetaDaFazenda(fazenda({ municipio: 'Ilhéus', area: '10 ha' }))).toBe('Ilhéus · 10 ha (calculada) · Sem informação · Sem informação · atualizado em Sem informação');
+	});
+
+	it('caso infeliz: sem catálogo (ainda carregando) escreve Sem informação, sem afirmar que o dado não existe', () => {
+		expect(textoDaMetaDaFazenda(null)).toBe('Sem informação · Sem informação · atualizado em Sem informação');
 	});
 });

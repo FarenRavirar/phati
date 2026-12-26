@@ -174,7 +174,8 @@ pub async fn criar_banco_dono(base: &str, nome: &str, dono: &str) -> PgPool {
     admin
 }
 
-/// Pool do papel dono: cada conexão faz SET ROLE e não tem BYPASSRLS, como o runner de migrações em produção.
+/// Pool do papel dono: cada conexão faz SET ROLE e não tem BYPASSRLS. Não basta para migrar: uma migração com RESET ROLE
+/// devolve a sessão ao superusuário. Para migrar como dono, use `conexao_do_dono` e reafirme antes de cada migração.
 pub async fn pool_do_dono(base: &str, nome: &str, dono: &str) -> PgPool {
     let dono = dono.to_owned();
     PgPoolOptions::new()
@@ -191,6 +192,30 @@ pub async fn pool_do_dono(base: &str, nome: &str, dono: &str) -> PgPool {
         .connect(&url_com_banco(base, nome))
         .await
         .unwrap()
+}
+
+/// Conexão do papel dono com o SET ROLE conferido agora. O SET ROLE do `after_connect` de `pool_do_dono` não basta:
+/// as migrações 0009 e 0011 terminam com RESET ROLE, que devolve o papel à sessão (superusuário, com BYPASSRLS).
+pub async fn conexao_do_dono(
+    pool: &PgPool,
+    dono: &str,
+) -> sqlx::pool::PoolConnection<sqlx::Postgres> {
+    let mut conexao = pool.acquire().await.unwrap();
+    reafirmar_dono(&mut conexao, dono).await;
+    conexao
+}
+
+/// Reafirma o papel dono numa conexão já aberta e confere o `current_user`: sem isso o teste pode passar como superusuário.
+pub async fn reafirmar_dono(conexao: &mut sqlx::PgConnection, dono: &str) {
+    sqlx::query(AssertSqlSafe(format!("SET ROLE {dono}")))
+        .execute(&mut *conexao)
+        .await
+        .unwrap();
+    let quem: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(&mut *conexao)
+        .await
+        .unwrap();
+    assert_eq!(quem, dono, "a conexão de migração precisa ser o papel dono");
 }
 
 /// Banco próprio com o papel dono, o superusuário e o admin (usado na limpeza). Dono sem BYPASSRLS, membro de phati_migracao (como `servidor/banco/papeis.sql`), dono do schema public.

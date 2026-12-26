@@ -37,6 +37,23 @@ test('scripts do Turborepo acionam python e navegador, sem docker', () => {
   }
 });
 
+test('restauração e ensaio da pilha Rust acionam rust e node, sem docker nem navegador', () => {
+  for (const arquivo of ['scripts/restaurar.sh', 'scripts/ensaio-restauracao.sh']) {
+    const r = decidirRust({ evento: 'pull_request', baseRef: 'dev', listar: () => [arquivo] });
+    assert.equal(r.rust, true, arquivo);
+    assert.equal(r.node, true, arquivo);
+    assert.equal(r.docker, false, arquivo);
+    assert.equal(r.navegador, false, arquivo);
+  }
+});
+
+test('servidor/banco e servidor/pgbouncer acionam rust; outro arquivo de servidor/ não', () => {
+  for (const arquivo of ['servidor/banco/papeis.sql', 'servidor/pgbouncer/pgbouncer.ini']) {
+    assert.equal(decidirRust({ evento: 'pull_request', baseRef: 'dev', listar: () => [arquivo] }).rust, true, arquivo);
+  }
+  assert.equal(decidirRust({ evento: 'pull_request', baseRef: 'dev', listar: () => ['servidor/projeto/views.py'] }).rust, false);
+});
+
 test('só view Python do servidor: navegador false, backend e docker true', () => {
   const r = rodar(['servidor/projeto/views.py']);
   assert.equal(r.navegador, false);
@@ -177,7 +194,7 @@ test('ci.yml: sem paths, e cada job tem needs escopo com !cancelled() e a condi�
   // proteção de branch) depende do escopo e das partes e roda sempre, para falhar se alguma parte falhou.
   const grupos = [
     { job: 'testes-parte', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.python != 'false' \|\| needs\.escopo\.outputs\.node != 'false'/ },
-    { job: 'testes', needs: /^    needs: \[escopo, testes-parte, rust, web\]\s*$/m, if: /^    if: \$\{\{ always\(\) \}\}\s*$/m },
+    { job: 'testes', needs: /^    needs: \[escopo, testes-parte, rust, web, ensaio-restauracao\]\s*$/m, if: /^    if: \$\{\{ always\(\) \}\}\s*$/m },
     { job: 'docker', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.docker != 'false'/ },
     { job: 'rust', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.rust != 'false'/ },
     { job: 'navegador-parte', needs: /^    needs: escopo\s*$/m, if: /^    if: \$\{\{ !cancelled\(\) && .*\}\}\s*$/m, condicao: /needs\.escopo\.outputs\.navegador != 'false'/ },
