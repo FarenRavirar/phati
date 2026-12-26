@@ -17,9 +17,14 @@ use tower::ServiceExt;
 // Build mínimo: cada casca tem a meta CSP que o axum lê. Sem o arquivo, a casca não sai.
 const CASCA: &str = "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'\"><title>GeoPortal</title></head><body>CASCA-SPA</body></html>";
 
+/// Cada chamada ganha um diretório próprio (pid e contador): os testes do mesmo processo rodam em paralelo, e um
+/// diretório compartilhado deixaria um teste ler a casca truncada que outro está regravando (CodeRabbit, PR 217).
+static PROXIMO_BUILD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn build_com_cascas() -> PathBuf {
-    let dir =
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("no-store-{}", std::process::id()));
+    let n = PROXIMO_BUILD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("no-store-{}-{n}", std::process::id()));
     // O `index.html` da raiz tem corpo próprio: igual a uma casca, o `servir` devolve 404 e o caso negativo não provaria nada.
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -77,6 +82,22 @@ fn exige_no_store(resposta: &axum::response::Response, quem: &str) {
         Some("no-store"),
         "{quem} (status {}) sem no-store",
         resposta.status()
+    );
+}
+
+#[test]
+fn build_com_cascas_da_um_diretorio_por_chamada() {
+    // Regressão: com diretório só por pid, duas chamadas no mesmo processo caíam no mesmo lugar e se regravavam.
+    let primeiro = build_com_cascas();
+    let segundo = build_com_cascas();
+    assert_ne!(
+        primeiro, segundo,
+        "duas chamadas do build de teste não podem compartilhar o diretório"
+    );
+    assert!(
+        std::fs::read_to_string(primeiro.join("entrar/index.html"))
+            .unwrap()
+            .contains("CASCA-SPA")
     );
 }
 

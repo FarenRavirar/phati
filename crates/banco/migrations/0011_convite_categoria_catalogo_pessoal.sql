@@ -44,6 +44,9 @@ CREATE POLICY convite_categoria_escopo ON app.convite_categoria USING (app.autor
 INSERT INTO app.permissao (id, chave, descricao, delegavel)
 VALUES (900, 'ver_tabela_atributos', 'Ver a tabela de atributos da fazenda, como dado estratégico', true)
 ON CONFLICT (chave) DO NOTHING;
+-- A sequência não sabe do 900 gravado acima: avança para ele (nunca recua), para a próxima inserção sem id não colidir.
+SELECT setval(pg_get_serial_sequence('app.permissao', 'id'),
+              GREATEST(900, COALESCE(pg_sequence_last_value(pg_get_serial_sequence('app.permissao', 'id')), 0)));
 
 -- Concessão aos cargos de base que a spec 021 R5 manda ler a tabela sempre: Administrador (todo cargo de base
 -- administrador, como a 0014) e Curador de fábrica (de_base, como a 0017 faz com ver_resultado_conferencia). Técnico e

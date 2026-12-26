@@ -871,12 +871,15 @@ test.describe('Falhas de abertura do mapa (paridade Django: mapa.js erro fatal e
     await expect(page.locator('#status-mapa')).toHaveText('Mapa carregando.');
     await pedidoChegou;
     // `install()` só instala os relógios falsos: o tempo continua correndo e os prazos disparam sozinhos (doc de clock.install
-    // e de clock.pauseAt, playwright-core 1.64.1). `pauseAt` congela o tempo; alvo no passado recusa ("Cannot fast-forward
-    // to the past", medido), então o alvo é 500 ms à frente: ainda abaixo dos 14 s do primeiro passo, que segue dentro do prazo.
+    // e de clock.pauseAt, playwright-core 1.64.1). `pauseAt` congela o tempo em E, depois de o prazo armar em A (A <= E).
+    // Alvo no passado recusa ("Cannot fast-forward to the past", medido), então o alvo é 500 ms à frente de E.
+    // Com a folga de 500 ms, o passo de 12 s fica dentro do prazo enquanto E - A < 2,5 s; o passo de 3 s depois dispara o
+    // prazo sempre, porque P >= A. Antes o passo era de 14 s + 1 s, e um atraso de 500 ms entre armar e pausar disparava
+    // o prazo cedo (CodeRabbit, PR 217, 2026-12-26).
     await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500);
-    await page.clock.runFor(14000);
+    await page.clock.runFor(12000);
     await expect(page.locator('#status-mapa')).toHaveText('Mapa carregando.');
-    await page.clock.runFor(1000);
+    await page.clock.runFor(3000);
     await expect(page.locator('#status-mapa')).toHaveText('Não foi possível carregar as camadas.');
     await expect(page.locator('#estado-camadas-mapa')).toBeVisible();
     await expect(page.locator('#estado-camadas-mapa')).toHaveText('Não foi possível carregar as camadas.');

@@ -35,12 +35,16 @@ const MOTIVO = '[revisao-pedida-gate] regra do mantenedor 2026-12-14: a rotina d
 // (codex, coderabbit/coderabbitai, revisores, rotina de revisão, revisão de PR, rotina-revisao-pr), em qualquer
 // ordem de palavras, com ou sem verbo, com ou sem pergunta. Falso positivo libera um comentário por 1 h;
 // falso negativo custa o tempo do mantenedor.
-const ALVO_PEDIDO = /codex|coderabbit\w*|revisores|rotina de revisao|revisao\s+(?:de|da|do)\s+pr\b|rotina-revisao-pr/;
-// Frase que não é pedido mesmo citando o alvo: codex como executor ou ferramenta de trabalho.
-const FORA_DO_PEDIDO = /\b(fallback|executor|executores|wrapper|padrao)\b|\bteste\w*\s+com\s+o\s+codex\b/;
+const ALVO_PEDIDO = /codex|coderabbit\w*|revisores|\bbots\b|rotina de revisao|revisao\s+(?:de|da|do)\s+pr\b|rotina-revisao-pr/;
+// Frase que não é pedido mesmo citando o alvo: codex como executor ou ferramenta de trabalho. "executor" e
+// "fallback" só vetam quando a frase não cita um alvo explícito de revisão de PR: "Rode a rotina de revisão da PR
+// pelo executor" é pedido (Greptile, 2026-12-26); "Não use o Codex como executor" não revoga o pedido.
+const FORA_DO_PEDIDO = /\b(fallback|executor|executores|wrapper|padrao)\b/;
+const TESTE_COM_CODEX = /\bteste\w*\s+com\s+o\s+codex\b/;
+const ALVO_EXPLICITO = /coderabbit\w*|revisores|\bbots\b|rotina de revisao|revisao\s+(?:de|da|do)\s+pr\b|rotina-revisao-pr/;
 const NEGACAO = /\b(nao|nunca|jamais|sem|pare|parar|bloque\w*|hook|evit\w*|proib\w*|errad[oa]\w*)\b/;
 // Alvo de revisão para a negação explícita que revoga o pedido.
-const ALVO_REVISAO = /revis\w*|rotina-revisao-pr|codex|coderabbit/;
+const ALVO_REVISAO = /revis\w*|rotina-revisao-pr|codex|coderabbit|\bbots\b/;
 // Pedido vale esta janela após o prompt do mantenedor que o deu; depois disso nega (fail-closed).
 const PEDIDO_TTL_MS = 60 * 60 * 1000;
 const PRE_COMMIT = /pre-?commit/;
@@ -48,9 +52,14 @@ const RESPOSTA_CURTA = /^(sim|continue|continua|ok|isso|segue|pode seguir)[.!]?$
 const MENCAO_BOT = /@(?:codex|coderabbitai)\b/i;
 const GH_PR_COMMENT = /\bgh\s+pr\s+comment\b/i;
 
-// Frase do mantenedor que pede a revisão: cita o alvo, sem negação, sem pré-commit, sem executor.
+// Menção ao executor ou ao teste com codex que não cita alvo explícito de revisão: não é pedido nem revogação.
+function foraDoPedido(t) {
+  return TESTE_COM_CODEX.test(t) || (FORA_DO_PEDIDO.test(t) && !ALVO_EXPLICITO.test(t));
+}
+
+// Frase do mantenedor que pede a revisão: cita o alvo, sem negação, sem pré-commit, sem executor solto.
 function pedeFrase(t) {
-  return ALVO_PEDIDO.test(t) && !NEGACAO.test(t) && !PRE_COMMIT.test(t) && !FORA_DO_PEDIDO.test(t);
+  return ALVO_PEDIDO.test(t) && !NEGACAO.test(t) && !PRE_COMMIT.test(t) && !foraDoPedido(t);
 }
 
 // Texto do prompt ou da resposta de AskUserQuestion, frase a frase.
@@ -66,7 +75,7 @@ function negaRevisao(prompt) {
   return semAcento(prompt).toLowerCase().split(/(?<=[.!?\n])/).some((frase) => {
     const t = frase.trim();
     if (!t || t.endsWith('?')) return false;
-    return NEGACAO.test(t) && ALVO_REVISAO.test(t) && !PRE_COMMIT.test(t);
+    return NEGACAO.test(t) && ALVO_REVISAO.test(t) && !PRE_COMMIT.test(t) && !foraDoPedido(t);
   });
 }
 

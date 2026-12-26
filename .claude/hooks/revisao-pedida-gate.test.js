@@ -70,6 +70,22 @@ test('feliz: mantenedor pede @codex/@coderabbitai e o comentário passa', () => 
   });
 });
 
+test('feliz: resposta do mantenedor "Commit, push e bots de novo" conta como pedido de revisão', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Commit, push e bots de novo'));
+    assert.equal(permitido(rodar(comment(cwd, '@codex review'))), true);
+    assert.equal(permitido(rodar(comment(cwd, '@coderabbitai full review'))), true);
+  });
+});
+
+test('infeliz: "não chame os bots" não grava pedido e nega o comentário', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'não chame os bots agora'));
+    assert.equal(negado(rodar(comment(cwd, '@codex review'))), true);
+    assert.equal(negado(rodar(skill(cwd))), true);
+  });
+});
+
 test('infeliz: prompt sem pedido de revisão nega a Skill rotina-revisao-pr', () => {
   comEstado(({ rodar, cwd }) => {
     rodar(prompt(cwd, 'Corrija o bug do parser'));
@@ -599,4 +615,48 @@ test('infeliz: codex como executor ou ferramenta de trabalho não grava, no chat
       assert.equal(negado(rodar(comment(cwd, '@codex review'))), true, `resposta: ${frase}`);
     });
   }
+});
+
+// Greptile (PR 217, 2026-12-26): "executor" não pode anular um pedido de revisão que cita o alvo, nem revogar um pedido válido.
+const { pediuRevisao, negaRevisao } = require(HOOK);
+const respostaDoMantenedor = (cwd, texto, session_id = 'sessao-main') => ({
+  hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', session_id, cwd, tool_response: respondeu(texto),
+});
+
+test('feliz: pedido de rotina de revisão com a palavra executor ainda conta como pedido', () => {
+  assert.equal(pediuRevisao('Rode a rotina de revisão da PR pelo executor'), true);
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR pelo executor'));
+    assert.equal(permitido(rodar(skill(cwd))), true);
+  });
+});
+
+test('feliz: resposta de AskUserQuestion com o pedido e a palavra executor grava o pedido', () => {
+  comEstado(({ rodar, cwd }) => {
+    rodar(respostaDoMantenedor(cwd, 'Rode a rotina de revisão da PR pelo executor'));
+    assert.equal(permitido(rodar(skill(cwd))), true);
+  });
+});
+
+test('infeliz: codex citado só como executor não é pedido de revisão', () => {
+  assert.equal(pediuRevisao('Rode o codex pelo executor'), false);
+  assert.equal(pediuRevisao('Use o Codex como fallback'), false);
+});
+
+test('infeliz: "Não use o Codex como executor" não revoga um pedido válido (AskUserQuestion)', () => {
+  assert.equal(negaRevisao('Não use o Codex como executor'), false);
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    rodar(respostaDoMantenedor(cwd, 'Não use o Codex como executor'));
+    assert.equal(permitido(rodar(skill(cwd))), true);
+  });
+});
+
+test('infeliz: negação de revisão de PR continua revogando mesmo com executor na frase', () => {
+  assert.equal(negaRevisao('Não rode a rotina de revisão da PR pelo executor'), true);
+  comEstado(({ rodar, cwd }) => {
+    rodar(prompt(cwd, 'Rode a rotina de revisão da PR 12'));
+    rodar(respostaDoMantenedor(cwd, 'Não rode a rotina de revisão da PR pelo executor'));
+    assert.equal(negado(rodar(skill(cwd))), true);
+  });
 });

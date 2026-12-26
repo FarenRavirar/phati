@@ -78,6 +78,20 @@ async fn assumir_sessao_do_dono(conexao: &mut sqlx::PgConnection) {
     assert_eq!(sessao, DONO, "a sessão da migração precisa ser o dono");
 }
 
+/// O id 900 é fixo: a sequência de app.permissao tem de ter passado dele, senão a próxima inserção sem id colide com a
+/// linha gravada pela 0011 (CodeRabbit, PR 217, 2026-12-26). Antes do setval da 0011, o próximo valor era 1.
+async fn conferir_sequencia_da_permissao(su: &PgPool) {
+    let proximo_id: i64 =
+        sqlx::query_scalar("SELECT nextval(pg_get_serial_sequence('app.permissao', 'id'))")
+            .fetch_one(su)
+            .await
+            .unwrap();
+    assert!(
+        proximo_id > 900,
+        "a sequência de app.permissao entregaria {proximo_id}, e a próxima inserção sem id colide com o 900 fixo"
+    );
+}
+
 /// Cargo gravado depois da migração (o caso da importação em instalação nova): a função da concessão o alcança, e o
 /// técnico não recebe. A importação chama esta mesma função (importar.rs); sem a chamada, o importado ficaria sem a ação.
 async fn conferir_funcao_da_importacao(su: &PgPool) {
@@ -174,6 +188,7 @@ async fn migracao_0011_pelo_dono_da_chave_pessoal_e_cria_onde_falta() {
     .unwrap();
     assert_eq!(com_acao, vec![9662, 9663]);
 
+    conferir_sequencia_da_permissao(&su).await;
     conferir_funcao_da_importacao(&su).await;
     conferir_revoke_da_concessao(&su).await;
 
