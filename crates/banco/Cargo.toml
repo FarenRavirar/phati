@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 argon2 = "0.6.0"
-base64 = "0.22.1"
+base64 = "0.23.1"
 chacha20poly1305 = "0.11.0"
 dominio = { path = "../dominio", version = "0.0.0" }
 fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
@@ -22,7 +22,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["macros", "process", "rt-multi-thread"] }
 
 [dev-dependencies]
-serial_test = "3"
+serial_test = "4"
 
 [[bin]]
 name = "banco"
