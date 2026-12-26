@@ -938,8 +938,8 @@ fn consultas_da_semente() -> impl Iterator<Item = &'static str> {
 
 // Conteúdo de cada tabela depois de uma semente em tabelas vazias. Roda dentro de um SAVEPOINT: as tabelas são
 // esvaziadas, a semente é refeita, lê-se o conteúdo para o Rust, e o ROLLBACK TO devolve o estado real. TRUNCATE é
-// transacional no Postgres. Não há INSERT de migração nas tabelas da semente (medido: grep em crates/banco/migrations
-// sem resultado).
+// transacional no Postgres. A migração 0011 grava em `app.permissao` e `app.cargo_permissao` (ver_tabela_atributos), que são
+// tabelas da semente: a linha da migração tem o mesmo id e o mesmo texto da semente (sintetico.sql), então a comparação fecha.
 async fn conteudos_de_referencia(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tabelas: &[&str],
