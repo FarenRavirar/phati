@@ -258,30 +258,23 @@ fn resposta_de_erro(solicitante: i64, erro_convite: ErroConvidar) -> Response {
 /// já-tem não mandam nada. O envio em si (e o que vai para o log) é de `envio::enviar_depois_do_commit`.
 fn enviar_depois_do_commit(estado: &EstadoWeb, segredo: &str, resultado: &ResultadoConvite) {
     let url_base = estado.origem_publica.trim_end_matches('/');
-    let (modelo, mensagem) = match &resultado.situacao {
-        Situacao::Nova { .. } => (
-            "criacao",
-            envio::mensagem_criacao_de_senha(
-                &resultado.destino_nome,
-                &redefinicao::link(&estado.origem_publica, segredo),
-            ),
+    let mensagem = match &resultado.situacao {
+        Situacao::Nova { .. } => envio::mensagem_criacao_de_senha(
+            &resultado.destino_nome,
+            &redefinicao::link(&estado.origem_publica, segredo),
         ),
-        Situacao::Convite { validade, .. } => (
-            "convite",
-            envio::mensagem_convite(
-                &resultado.destino_nome,
-                &resultado.empresa_nome,
-                &resultado.cargo_nome,
-                url_base,
-                validade,
-            ),
+        Situacao::Convite { validade, .. } => envio::mensagem_convite(
+            &resultado.destino_nome,
+            &resultado.empresa_nome,
+            &resultado.cargo_nome,
+            url_base,
+            validade,
         ),
         Situacao::Repetido { .. } | Situacao::JaTem { .. } => return,
     };
     envio::enviar_depois_do_commit(
         estado.envio.as_ref(),
         resultado.destino_email.as_deref(),
-        modelo,
         mensagem,
         resultado.pessoa_id(),
     );
