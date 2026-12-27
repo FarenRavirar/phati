@@ -8,6 +8,9 @@ const os = require('node:os');
 const path = require('node:path');
 
 const SCRIPT = path.join(__dirname, 'rust-pub-sem-uso.js');
+const USA = 'pub fn usa() -> u8 {\n    1\n}\n';
+const A = 'crates/dominio/src/a.rs';
+const B = 'crates/dominio/src/b.rs';
 
 function git(dir, ...args) {
   return execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
@@ -41,10 +44,28 @@ function stage(arquivos) {
   return { dir, ...rodar(dir) };
 }
 
+// Repositório com um commit base que contém `conteudo` em `caminho`; devolve o diretório.
+function repoComBase(caminho, conteudo) {
+  const dir = repo();
+  escreve(dir, caminho, conteudo);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'base');
+  return dir;
+}
+
+// Espera rc 0 (passa) ou rc 1 (reprova); padrão opcional sobre a saída.
+function esperaRc(r, rc, padrao) {
+  assert.equal(r.rc, rc, r.saida);
+  if (padrao) assert.match(r.saida, padrao);
+}
+
+// `usa()` sem uso em produção: reprova quando o outro arquivo só o usa em `b`.
+function reprovaUsa(caminhoB, conteudoB) {
+  esperaRc(stage({ [A]: USA, [caminhoB]: conteudoB }), 1, /pub fn usa sem uso/);
+}
+
 test('item pub sem uso em produção reprova com arquivo, linha e nome', () => {
-  const r = stage({ 'crates/dominio/src/a.rs': 'pub fn sobra() -> u8 {\n    1\n}\n' });
-  assert.equal(r.rc, 1, r.saida);
-  assert.match(r.saida, /crates\/dominio\/src\/a\.rs:1: pub fn sobra sem uso/);
+  esperaRc(stage({ [A]: 'pub fn sobra() -> u8 {\n    1\n}\n' }), 1, /crates\/dominio\/src\/a\.rs:1: pub fn sobra sem uso/);
 });
 
 test('todos os tipos de item pub são checados', () => {
@@ -61,137 +82,90 @@ test('todos os tipos de item pub são checados', () => {
       '',
     ].join('\n'),
   });
-  assert.equal(r.rc, 1, r.saida);
+  esperaRc(r, 1);
   for (const nome of ['f1', 'f2', 'C1', 'S1', 'S2', 'E1', 'T1', 'Ty1']) {
     assert.match(r.saida, new RegExp(`pub \\w+ ${nome} sem uso`), nome);
   }
 });
 
 test('item usado em código de produção de outro arquivo passa', () => {
-  const r = stage({
-    'crates/dominio/src/a.rs': 'pub fn usa() -> u8 {\n    1\n}\n',
-    'crates/dominio/src/b.rs': 'pub(crate) fn chama() -> u8 {\n    usa()\n}\n',
-  });
-  assert.equal(r.rc, 0, r.saida);
+  esperaRc(stage({ [A]: USA, [B]: 'pub(crate) fn chama() -> u8 {\n    usa()\n}\n' }), 0);
 });
 
 test('uso só em #[cfg(test)] reprova', () => {
-  const r = stage({
-    'crates/dominio/src/a.rs': 'pub fn usa() -> u8 {\n    1\n}\n',
-    'crates/dominio/src/b.rs': '#[cfg(test)]\nmod testes {\n    use crate::a::usa;\n    fn t() {\n        usa();\n    }\n}\n',
-  });
-  assert.equal(r.rc, 1, r.saida);
-  assert.match(r.saida, /pub fn usa sem uso/);
+  reprovaUsa(B, '#[cfg(test)]\nmod testes {\n    use crate::a::usa;\n    fn t() {\n        usa();\n    }\n}\n');
 });
 
 test('uso só em crates/*/tests reprova', () => {
-  const r = stage({
-    'crates/dominio/src/a.rs': 'pub fn usa() -> u8 {\n    1\n}\n',
-    'crates/dominio/tests/t.rs': 'fn t() {\n    usa();\n}\n',
-  });
-  assert.equal(r.rc, 1, r.saida);
-  assert.match(r.saida, /pub fn usa sem uso/);
+  reprovaUsa('crates/dominio/tests/t.rs', 'fn t() {\n    usa();\n}\n');
 });
 
 test('uso só em comentário ou string reprova', () => {
-  const r = stage({
-    'crates/dominio/src/a.rs': 'pub fn usa() -> u8 {\n    1\n}\n',
-    'crates/dominio/src/b.rs': '// usa()\npub(crate) fn x() -> &\'static str {\n    "usa() aqui"\n}\n',
-  });
-  assert.equal(r.rc, 1, r.saida);
-  assert.match(r.saida, /pub fn usa sem uso/);
+  reprovaUsa(B, '// usa()\npub(crate) fn x() -> &\'static str {\n    "usa() aqui"\n}\n');
 });
 
 test('item antigo, não mexido no diff, passa', () => {
-  const dir = repo();
-  escreve(dir, 'crates/dominio/src/a.rs', 'pub fn antigo() -> u8 {\n    1\n}\n');
+  const dir = repoComBase(A, 'pub fn antigo() -> u8 {\n    1\n}\n');
+  escreve(dir, B, 'pub(crate) fn y() {}\n');
   git(dir, 'add', '-A');
-  git(dir, 'commit', '-q', '-m', 'base');
-  escreve(dir, 'crates/dominio/src/b.rs', 'pub(crate) fn y() {}\n');
-  git(dir, 'add', '-A');
-  const r = rodar(dir);
-  assert.equal(r.rc, 0, r.saida);
+  esperaRc(rodar(dir), 0);
 });
 
 test('pub(crate) e arquivo fora de crates/*/src passam', () => {
-  const r = stage({
-    'crates/dominio/src/a.rs': 'pub(crate) fn sobra() {}\n',
-    'scripts/x.rs': 'pub fn sobra() {}\n',
-  });
-  assert.equal(r.rc, 0, r.saida);
+  esperaRc(stage({ [A]: 'pub(crate) fn sobra() {}\n', 'scripts/x.rs': 'pub fn sobra() {}\n' }), 0);
 });
 
 test('exceção com ORDEM-DO-MANTENEDOR e data real passa', () => {
-  const r = stage({
-    'crates/dominio/src/a.rs': '// ORDEM-DO-MANTENEDOR: 2026-12-26\npub fn sobra() {}\n',
-  });
-  assert.equal(r.rc, 0, r.saida);
+  esperaRc(stage({ [A]: '// ORDEM-DO-MANTENEDOR: 2026-12-26\npub fn sobra() {}\n' }), 0);
 });
 
 test('exceção sem data, ou com data inexistente, reprova', () => {
-  const semData = stage({
-    'crates/dominio/src/a.rs': '// ORDEM-DO-MANTENEDOR: depois\npub fn sobra() {}\n',
-  });
-  assert.equal(semData.rc, 1, semData.saida);
-  const dataFalsa = stage({
-    'crates/dominio/src/a.rs': '// ORDEM-DO-MANTENEDOR: 2026-02-30\npub fn sobra() {}\n',
-  });
-  assert.equal(dataFalsa.rc, 1, dataFalsa.saida);
+  esperaRc(stage({ [A]: '// ORDEM-DO-MANTENEDOR: depois\npub fn sobra() {}\n' }), 1);
+  esperaRc(stage({ [A]: '// ORDEM-DO-MANTENEDOR: 2026-02-30\npub fn sobra() {}\n' }), 1);
 });
 
 test('modo base (CI): item novo sem uso reprova contra <base>...HEAD', () => {
-  const dir = repo();
-  escreve(dir, 'crates/dominio/src/a.rs', 'pub(crate) fn x() {}\n');
-  git(dir, 'add', '-A');
-  git(dir, 'commit', '-q', '-m', 'base');
+  const dir = repoComBase(A, 'pub(crate) fn x() {}\n');
   const base = git(dir, 'rev-parse', 'HEAD').trim();
-  escreve(dir, 'crates/dominio/src/b.rs', 'pub fn sobra() {}\n');
+  escreve(dir, B, 'pub fn sobra() {}\n');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'item novo');
-  const r = rodar(dir, base);
-  assert.equal(r.rc, 1, r.saida);
-  assert.match(r.saida, /crates\/dominio\/src\/b\.rs:1: pub fn sobra sem uso/);
+  esperaRc(rodar(dir, base), 1, /crates\/dominio\/src\/b\.rs:1: pub fn sobra sem uso/);
+});
+
+test('base inválida (opção do git ou espaço) falha fechada com rc 2 e não roda o diff', () => {
+  const dir = repoComBase(A, 'pub(crate) fn x() {}\n');
+  for (const base of ['--output=/tmp/pub-sem-uso-vazado', 'dev main', '-p']) {
+    const r = rodar(dir, base);
+    assert.equal(r.rc, 2, r.saida);
+    assert.match(r.saida, /rust-pub-sem-uso: base inválida/);
+  }
 });
 
 test('impl X e impl T for X não contam como uso', () => {
   const r = stage({
-    'crates/dominio/src/a.rs': 'pub struct X;\nimpl X {\n    pub fn n() {}\n}\n',
-    'crates/dominio/src/b.rs': 'pub struct Y;\npub trait T {}\nimpl T for Y {}\n',
+    [A]: 'pub struct X;\nimpl X {\n    pub fn n() {}\n}\n',
+    [B]: 'pub struct Y;\npub trait T {}\nimpl T for Y {}\n',
   });
-  assert.equal(r.rc, 1, r.saida);
+  esperaRc(r, 1);
   assert.match(r.saida, /pub struct X sem uso/);
   assert.match(r.saida, /pub struct Y sem uso/);
 });
 
 test('recursão dentro do próprio corpo não conta como uso', () => {
-  const r = stage({
-    'crates/dominio/src/a.rs': 'pub fn fat(n: u8) -> u8 {\n    if n == 0 { 1 } else { n * fat(n - 1) }\n}\n',
-  });
-  assert.equal(r.rc, 1, r.saida);
-  assert.match(r.saida, /pub fn fat sem uso/);
+  esperaRc(stage({ [A]: 'pub fn fat(n: u8) -> u8 {\n    if n == 0 { 1 } else { n * fat(n - 1) }\n}\n' }), 1, /pub fn fat sem uso/);
 });
 
 test('uso de tipo em função comum conta (caminho feliz do impl)', () => {
-  const r = stage({
-    'crates/dominio/src/a.rs': 'pub struct X;\n',
-    'crates/dominio/src/b.rs': 'pub(crate) fn usa() -> X {\n    X\n}\n',
-  });
-  assert.equal(r.rc, 0, r.saida);
+  esperaRc(stage({ [A]: 'pub struct X;\n', [B]: 'pub(crate) fn usa() -> X {\n    X\n}\n' }), 0);
 });
 
 test('#[cfg(all(test, ...))] é código de teste: uso só ali reprova', () => {
-  const r = stage({
-    'crates/dominio/src/a.rs': 'pub fn usa() -> u8 {\n    1\n}\n',
-    'crates/dominio/src/b.rs': '#[cfg(all(test, feature = "x"))]\nmod testes {\n    fn t() {\n        usa();\n    }\n}\n',
-  });
-  assert.equal(r.rc, 1, r.saida);
-  assert.match(r.saida, /pub fn usa sem uso/);
+  reprovaUsa(B, '#[cfg(all(test, feature = "x"))]\nmod testes {\n    fn t() {\n        usa();\n    }\n}\n');
 });
 
 test('union pub sem uso reprova', () => {
-  const r = stage({ 'crates/dominio/src/a.rs': 'pub union U {\n    a: u32,\n}\n' });
-  assert.equal(r.rc, 1, r.saida);
-  assert.match(r.saida, /pub union U sem uso/);
+  esperaRc(stage({ [A]: 'pub union U {\n    a: u32,\n}\n' }), 1, /pub union U sem uso/);
 });
 
 test('erro de git falha fechado com rc 2', () => {
@@ -202,14 +176,13 @@ test('erro de git falha fechado com rc 2', () => {
 });
 
 test('nome como argumento de bloco impl conta como uso (impl Into, impl Iterator, impl From)', () => {
-  const base = 'pub struct X;\n';
   const casos = [
     'pub(crate) fn f(a: impl Into<X>) {\n    let _ = a.into();\n}\n',
     'pub(crate) fn f() -> impl Iterator<Item = X> {\n    std::iter::empty()\n}\n',
     'pub(crate) struct E;\nimpl From<X> for E {\n    fn from(_: X) -> Self {\n        E\n    }\n}\n',
   ];
   for (const b of casos) {
-    const r = stage({ 'crates/dominio/src/a.rs': base, 'crates/dominio/src/b.rs': b });
+    const r = stage({ [A]: 'pub struct X;\n', [B]: b });
     assert.equal(r.rc, 0, `${b}\n${r.saida}`);
   }
 });
@@ -222,39 +195,25 @@ test('bloco impl cujo tipo é o nome não conta como uso (impl X, impl<T> X<T>, 
     'unsafe impl<T> Send for X<T> {}\n',
   ];
   for (const b of casos) {
-    const r = stage({
-      'crates/dominio/src/a.rs': 'pub struct X<T>(pub T);\n',
-      'crates/dominio/src/b.rs': 'pub(crate) trait Tr {}\n' + b,
-    });
+    const r = stage({ [A]: 'pub struct X<T>(pub T);\n', [B]: 'pub(crate) trait Tr {}\n' + b });
     assert.equal(r.rc, 1, `${b}\n${r.saida}`);
     assert.match(r.saida, /pub struct X sem uso/, b);
   }
 });
 
 test('cfg: só #[cfg(test)] e #[cfg(all(...))] com test são teste; o resto é produção', () => {
-  const usa = 'pub fn usa() -> u8 {\n    1\n}\n';
   const teste = ['#[cfg(test)]', '#[cfg(all(unix, test))]', '#[cfg(all(test, unix))]'];
   const producao = ['#[cfg(any(test, unix))]', '#[cfg(not(test))]', '#[cfg(not(windows))]', '#[cfg(all(unix, not(test)))]', '#[cfg(feature = "test")]'];
   for (const atributo of teste) {
-    const r = stage({
-      'crates/dominio/src/a.rs': usa,
-      'crates/dominio/src/b.rs': `${atributo}\nmod t {\n    fn x() {\n        usa();\n    }\n}\n`,
-    });
+    const r = stage({ [A]: USA, [B]: `${atributo}\nmod t {\n    fn x() {\n        usa();\n    }\n}\n` });
     assert.equal(r.rc, 1, `${atributo}\n${r.saida}`);
   }
   for (const atributo of producao) {
-    const r = stage({
-      'crates/dominio/src/a.rs': usa,
-      'crates/dominio/src/b.rs': `${atributo}\nmod p {\n    pub(crate) fn x() {\n        usa();\n    }\n}\n`,
-    });
+    const r = stage({ [A]: USA, [B]: `${atributo}\nmod p {\n    pub(crate) fn x() {\n        usa();\n    }\n}\n` });
     assert.equal(r.rc, 0, `${atributo}\n${r.saida}`);
   }
 });
 
 test('; dentro de [u8; 4] na assinatura não encerra o bloco: recursão não conta como uso', () => {
-  const r = stage({
-    'crates/dominio/src/a.rs': 'pub fn recursivo(_: [u8; 4]) -> u8 {\n    recursivo([0; 4])\n}\n',
-  });
-  assert.equal(r.rc, 1, r.saida);
-  assert.match(r.saida, /pub fn recursivo sem uso/);
+  esperaRc(stage({ [A]: 'pub fn recursivo(_: [u8; 4]) -> u8 {\n    recursivo([0; 4])\n}\n' }), 1, /pub fn recursivo sem uso/);
 });

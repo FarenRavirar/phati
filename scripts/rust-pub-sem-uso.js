@@ -22,6 +22,12 @@
 // (scripts/rust-pub-sem-uso.test.js) · dinâmico: o uso vem do próprio código do stage, não de constante.
 
 const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+
+// git por caminho fixo do sistema (Sonar S4036: sem depender do PATH); sem ele, falha fechada (rc 2).
+const GIT = ['/usr/bin/git', '/usr/local/bin/git'].find((caminho) => fs.existsSync(caminho));
+// Base vem da linha de comando: não pode virar opção do git (`--...`) nem ter espaço.
+const RE_BASE = /^[A-Za-z0-9_][A-Za-z0-9._/~^-]*$/;
 
 const PATHSPEC = ':(glob)crates/*/src/**/*.rs';
 const RE_CAMINHO_PROD = /^crates\/[^/]+\/src\/(?:.*\/)?[^/]+\.rs$/;
@@ -33,7 +39,8 @@ const RE_CFG_TESTE = /#\s*\[\s*cfg\s*\(\s*(?:test|all\s*\((?:[^()]*,\s*)?test(?:
 const RE_DEF_ANTES = /\b(fn|const|static|struct|enum|trait|type|union)\s+$/;
 
 function git(args, opcoes = {}) {
-  return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...opcoes });
+  if (!GIT) throw new Error('git não achado em /usr/bin nem em /usr/local/bin');
+  return execFileSync(GIT, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...opcoes });
 }
 
 // Troca comentário e string por espaço, mantendo as quebras de linha (os números de linha não mudam).
@@ -155,6 +162,7 @@ function ordemValida(linhaTexto) {
 }
 
 function main(base) {
+  if (base !== undefined && !RE_BASE.test(base)) throw new Error(`base inválida: ${base}`);
   const diffArgs = base
     ? ['diff', '--no-renames', '--unified=0', `${base}...HEAD`, '--', PATHSPEC]
     : ['diff', '--cached', '--no-renames', '--unified=0', '--', PATHSPEC];
