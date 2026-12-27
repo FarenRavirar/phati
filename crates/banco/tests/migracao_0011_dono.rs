@@ -4,8 +4,6 @@
 //! superusuário e não pegavam isto. Banco próprio (`mig0011_<pid>`), criado e removido aqui.
 mod common;
 
-use std::borrow::Cow;
-
 use sqlx::PgPool;
 
 const DONO: &str = "dono_migracao_0011_teste";
@@ -30,56 +28,8 @@ async fn semear_antes_da_0011(su: &PgPool) {
     }
 }
 
-/// Aplica pelo dono só as migrações de versão menor que `limite` (o runner de produção, em ordem).
-async fn aplicar_ate(conexao: &mut sqlx::PgConnection, limite: i64) {
-    let migracoes = sqlx::migrate!();
-    let mut ate = sqlx::migrate!();
-    ate.migrations = Cow::Owned(
-        migracoes
-            .iter()
-            .filter(|m| m.version < limite)
-            .cloned()
-            .collect(),
-    );
-    ate.run(conexao)
-        .await
-        .expect("migrações anteriores à 0011 aplicadas pelo dono");
-}
-
-/// Aplica só a 0011 pelo dono, sobre a semente anterior.
-async fn aplicar_0011(conexao: &mut sqlx::PgConnection) -> Result<(), sqlx::migrate::MigrateError> {
-    let migracoes = sqlx::migrate!();
-    let mut so_0011 = sqlx::migrate!();
-    so_0011.migrations = Cow::Owned(
-        migracoes
-            .iter()
-            .filter(|m| m.version == 11)
-            .cloned()
-            .collect(),
-    );
-    so_0011.set_ignore_missing(true);
-    so_0011.run(conexao).await
-}
-
-/// Faz a sessão ser o próprio dono (`session_user` e `current_user`), como o serviço `migracao` roda em produção
-/// (`DATABASE_URL` com `dono`). Só `SET ROLE` deixaria o `session_user` no superusuário, e o RESET ROLE da 0009
-/// devolveria a 0011 a ele: o teste passaria sem provar o dono.
-async fn assumir_sessao_do_dono(conexao: &mut sqlx::PgConnection) {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SET SESSION AUTHORIZATION {DONO}"
-    )))
-    .execute(&mut *conexao)
-    .await
-    .unwrap();
-    let sessao: String = sqlx::query_scalar("SELECT session_user::text")
-        .fetch_one(&mut *conexao)
-        .await
-        .unwrap();
-    assert_eq!(sessao, DONO, "a sessão da migração precisa ser o dono");
-}
-
-/// O id 900 é fixo: a sequência de app.permissao tem de ter passado dele, senão a próxima inserção sem id colide com a
-/// linha gravada pela 0011 (CodeRabbit, PR 217, 2026-12-26). Antes do setval da 0011, o próximo valor era 1.
+// O id 900 é fixo: a sequência de app.permissao tem de ter passado dele, senão a próxima inserção sem id colide com a
+// linha gravada pela 0011 (CodeRabbit, PR 217, 2026-12-26). Antes do setval da 0011, o próximo valor era 1.
 async fn conferir_sequencia_da_permissao(su: &PgPool) {
     let proximo_id: i64 =
         sqlx::query_scalar("SELECT nextval(pg_get_serial_sequence('app.permissao', 'id'))")
@@ -92,8 +42,8 @@ async fn conferir_sequencia_da_permissao(su: &PgPool) {
     );
 }
 
-/// Cargo gravado depois da migração (o caso da importação em instalação nova): a função da concessão o alcança, e o
-/// técnico não recebe. A importação chama esta mesma função (importar.rs); sem a chamada, o importado ficaria sem a ação.
+// Cargo gravado depois da migração (o caso da importação em instalação nova): a função da concessão o alcança, e o
+// técnico não recebe. A importação chama esta mesma função (importar.rs); sem a chamada, o importado ficaria sem a ação.
 async fn conferir_funcao_da_importacao(su: &PgPool) {
     sqlx::query(
         "INSERT INTO app.cargo (id, empresa_id, nome, nivel, base, de_base) VALUES
@@ -120,13 +70,26 @@ async fn conferir_funcao_da_importacao(su: &PgPool) {
     );
 }
 
-async fn descartar(admin: &PgPool, nome: &str) {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "DROP DATABASE \"{nome}\" WITH (FORCE)"
-    )))
-    .execute(admin)
+// A função da concessão não pode ser executada pelo papel do app (REVOKE FROM PUBLIC na 0011). O dono e o
+// phati_migracao executam. Sem o REVOKE, o PUBLIC herda EXECUTE e o `app` passa a ter a função: esta conferência reprova.
+async fn conferir_revoke_da_concessao(su: &PgPool) {
+    let app: bool = sqlx::query_scalar(
+        "SELECT has_function_privilege('app', 'app.conceder_ver_tabela_atributos()', 'EXECUTE')",
+    )
+    .fetch_one(su)
     .await
     .unwrap();
+    assert!(!app, "o papel app não pode executar a concessão");
+    let migracao: bool = sqlx::query_scalar(
+        "SELECT has_function_privilege('phati_migracao', 'app.conceder_ver_tabela_atributos()', 'EXECUTE')",
+    )
+    .fetch_one(su)
+    .await
+    .unwrap();
+    assert!(
+        migracao,
+        "o phati_migracao (dono da função) tem de executar"
+    );
 }
 
 #[tokio::test]
@@ -137,14 +100,14 @@ async fn migracao_0011_pelo_dono_da_chave_pessoal_e_cria_onde_falta() {
     let (admin, su, dono) = common::preparar_banco_dono(&base, &nome, DONO).await;
 
     let mut conexao = common::conexao_do_dono(&dono, DONO).await;
-    assumir_sessao_do_dono(&mut conexao).await;
-    aplicar_ate(&mut conexao, 11).await;
+    common::assumir_sessao_do_dono(&mut conexao, DONO).await;
+    common::aplicar_ate_versao(&mut conexao, sqlx::migrate!(), 11).await;
     // A 0009 termina com RESET ROLE, que devolve o papel à sessão (postgres, com BYPASSRLS). Sem reafirmar o dono aqui,
     // a 0011 rodaria como superusuário e o teste passaria com o SET LOCAL ROLE retirado (mutação medida).
     common::reafirmar_dono(&mut conexao, DONO).await;
     semear_antes_da_0011(&su).await;
 
-    aplicar_0011(&mut conexao)
+    common::aplicar_so_versao(&mut conexao, sqlx::migrate!(), 11)
         .await
         .expect("0011 aplicada inteira pelo dono");
     drop(conexao);
@@ -194,27 +157,5 @@ async fn migracao_0011_pelo_dono_da_chave_pessoal_e_cria_onde_falta() {
 
     dono.close().await;
     su.close().await;
-    descartar(&admin, &nome).await;
-}
-
-/// A função da concessão não pode ser executada pelo papel do app (REVOKE FROM PUBLIC na 0011). O dono e o
-/// phati_migracao executam. Sem o REVOKE, o PUBLIC herda EXECUTE e o `app` passa a ter a função: esta conferência reprova.
-async fn conferir_revoke_da_concessao(su: &PgPool) {
-    let app: bool = sqlx::query_scalar(
-        "SELECT has_function_privilege('app', 'app.conceder_ver_tabela_atributos()', 'EXECUTE')",
-    )
-    .fetch_one(su)
-    .await
-    .unwrap();
-    assert!(!app, "o papel app não pode executar a concessão");
-    let migracao: bool = sqlx::query_scalar(
-        "SELECT has_function_privilege('phati_migracao', 'app.conceder_ver_tabela_atributos()', 'EXECUTE')",
-    )
-    .fetch_one(su)
-    .await
-    .unwrap();
-    assert!(
-        migracao,
-        "o phati_migracao (dono da função) tem de executar"
-    );
+    common::descartar_banco(&admin, &nome).await;
 }

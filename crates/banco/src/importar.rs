@@ -60,6 +60,9 @@ struct Tabela {
     sem_destino: &'static [&'static str],
     /// Com id gerado no destino (falso: PK composta, sem linha em `importacao_origem`).
     tem_id: bool,
+    /// Coluna única do destino que já pode ter linha (ex.: `chave` de `permissao`, do catálogo da migração). Vazia: o
+    /// INSERT falha se a linha existir. Preenchida: a linha existente é reaproveitada e o id dela vai para `importacao_origem`.
+    conflito: &'static str,
 }
 
 /// Entrada padrão: id gerado no destino, chave `id`, ordem por `id`, sem coluna de origem sem destino.
@@ -78,6 +81,7 @@ const fn tabela(
         fks,
         sem_destino: &[],
         tem_id: true,
+        conflito: "",
     }
 }
 
@@ -162,6 +166,7 @@ const TABELAS: &[Tabela] = &[
     Tabela {
         chave: "codigo",
         ordem: "t.codigo",
+        conflito: "chave",
         ..tabela(
             "permissao",
             "permissao",
@@ -431,7 +436,13 @@ const CHAVE_JSONB_TEXTO: &str = "__jsonb_texto";
 
 /// `INSERT` a partir do corpo `$1`. Colunas comuns vêm do `jsonb_populate_record`; colunas `textos` (jsonb cru) são
 /// convertidas no SQL, sem passar por `serde_json::Value` (que perderia dígitos de número acima de f64).
-fn sql_inserir(destino: &str, colunas: &[String], textos: &[String], tem_id: bool) -> String {
+fn sql_inserir(
+    destino: &str,
+    colunas: &[String],
+    textos: &[String],
+    tem_id: bool,
+    conflito: &str,
+) -> String {
     let lista: Vec<&str> = colunas.iter().chain(textos).map(String::as_str).collect();
     let selecao: Vec<String> = colunas
         .iter()
@@ -442,10 +453,12 @@ fn sql_inserir(destino: &str, colunas: &[String], textos: &[String], tem_id: boo
                 .map(|t| format!("(($1::jsonb -> '{CHAVE_JSONB_TEXTO}') ->> '{t}')::jsonb")),
         )
         .collect();
-    let fim = if tem_id {
-        "RETURNING id"
-    } else {
-        "ON CONFLICT DO NOTHING"
+    let fim = match (tem_id, conflito) {
+        (true, "") => "RETURNING id".to_owned(),
+        (true, coluna) => format!(
+            "ON CONFLICT ({coluna}) DO UPDATE SET {coluna} = EXCLUDED.{coluna} RETURNING id"
+        ),
+        (false, _) => "ON CONFLICT DO NOTHING".to_owned(),
     };
     // Identificadores vêm das constantes `TABELAS` (nunca de dado); os valores vão por parâmetro.
     format!(
@@ -466,7 +479,13 @@ fn sql_e_corpo(tabela: &Tabela, destino: Map<String, Value>) -> (AssertSqlSafe<S
         .filter(|coluna| coluna.as_str() != CHAVE_JSONB_TEXTO)
         .cloned()
         .collect();
-    let sql = sql_inserir(tabela.destino, &colunas, &textos, tabela.tem_id);
+    let sql = sql_inserir(
+        tabela.destino,
+        &colunas,
+        &textos,
+        tabela.tem_id,
+        tabela.conflito,
+    );
     (AssertSqlSafe(sql), Value::Object(destino).to_string())
 }
 
@@ -1237,6 +1256,7 @@ mod tests {
             &["nome".to_owned()],
             &["valor_padrao".to_owned()],
             true,
+            "",
         );
         assert!(
             sql.contains("(($1::jsonb -> '__jsonb_texto') ->> 'valor_padrao')::jsonb"),
@@ -1247,7 +1267,7 @@ mod tests {
             "sql: {sql}"
         );
         // Sem colunas jsonb, o SQL é o mesmo de antes: nada de conversão.
-        let simples = sql_inserir("pessoa", &["nome".to_owned()], &[], false);
+        let simples = sql_inserir("pessoa", &["nome".to_owned()], &[], false, "");
         assert!(!simples.contains("__jsonb_texto"), "sql: {simples}");
         assert!(
             simples.ends_with("ON CONFLICT DO NOTHING"),

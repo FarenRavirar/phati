@@ -1,0 +1,305 @@
+//! Criar empresa com o Administrador titular (spec 021 Fase 2, F1, T2.1; Django `territorio.cadastro.criar_empresa` e a
+//! rota `POST empresas` de `servidor/territorio/api.py:112`). Só o Administrador da plataforma cria: quem não pode recebe
+//! a mesma resposta de rota inexistente (404 sem corpo, como o roteador do axum; decisão 2026-12-26), e não há autocadastro.
+//!
+//! Ordem da rota (decisão da revisão, 2026-12-26): sessão, autoridade de plataforma (consulta ao banco), só então o corpo,
+//! a validação e o hash da senha. Quem não é da plataforma não gasta Argon2 nem recebe erro de validação.
+//!
+//! A senha temporária sai uma vez, na resposta de quem criou (16 símbolos, 72 h, só o hash no banco). O e-mail sai depois
+//! do commit; falha de SMTP só vai para o log e não desfaz a empresa. CPF, senha e link nunca entram em log.
+
+use crate::catalogo::sessao_pessoa;
+use crate::{EstadoWeb, envio, redefinicao};
+use axum::{
+    Json,
+    body::Bytes,
+    extract::{OriginalUri, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use banco::empresa::{ErroCriarEmpresa, NovaEmpresa};
+use rand::RngCore;
+use serde::Deserialize;
+use serde_json::json;
+use tower_sessions::Session;
+
+/// Alfabeto da senha temporária (Django `senha.ALFABETO_TEMPORARIA`): 32 símbolos, então `byte & 31` não tem viés.
+const ALFABETO_TEMPORARIA: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const TAMANHO_TEMPORARIA: usize = 16;
+const LIMITE_NOME: usize = 200;
+/// Teto de bytes do CPF digitado (o formato completo tem 14 com máscara); acima disso nem chega à checagem.
+const LIMITE_CPF: usize = 32;
+
+// Sem `Debug`: a entrada leva CPF e não pode aparecer em log nem em erro de depuração.
+#[derive(Deserialize)]
+struct EntradaEmpresa {
+    nome: String,
+    nome_administrador: String,
+    email_administrador: String,
+    cpf_administrador: String,
+}
+
+/// Entrada já validada: nome aparado, e-mail aceito e CPF com os 11 dígitos.
+struct Validada {
+    nome: String,
+    nome_administrador: String,
+    email_administrador: String,
+    cpf: String,
+}
+
+/// Regra de entrada da criação (Django `nome_valido`, `validate_email` e `normalizar_cpf`). Devolve o código do erro.
+fn validar(entrada: &EntradaEmpresa) -> Result<Validada, &'static str> {
+    let nome = dominio::nome_valido(&entrada.nome, LIMITE_NOME).ok_or("nome_invalido")?;
+    let nome_administrador =
+        dominio::nome_valido(&entrada.nome_administrador, LIMITE_NOME).ok_or("nome_invalido")?;
+    if !envio::endereco_valido(&entrada.email_administrador) {
+        return Err("email_invalido");
+    }
+    if entrada.cpf_administrador.len() > LIMITE_CPF {
+        return Err("cpf_invalido");
+    }
+    let cpf = dominio::cpf_normalizado(&entrada.cpf_administrador).ok_or("cpf_invalido")?;
+    Ok(Validada {
+        nome,
+        nome_administrador,
+        email_administrador: entrada.email_administrador.clone(),
+        cpf,
+    })
+}
+
+/// Senha temporária de 16 símbolos do alfabeto do Django, com o gerador criptográfico do processo.
+pub(crate) fn senha_temporaria() -> String {
+    let mut bytes = [0u8; TAMANHO_TEMPORARIA];
+    rand::rng().fill_bytes(&mut bytes);
+    bytes
+        .iter()
+        .map(|byte| char::from(ALFABETO_TEMPORARIA[usize::from(byte & 31)]))
+        .collect()
+}
+
+/// Hash da senha com o mesmo limite de verificações simultâneas do login (Argon2 é CPU-bound, `login.rs`).
+pub(crate) async fn hash_com_limite(senha: String) -> Option<String> {
+    let permit = crate::login::obter_permit(&crate::login::SEMAFORO_VERIFICACOES)
+        .await
+        .ok()?;
+    let hash = redefinicao::hash_senha(senha).await.ok();
+    drop(permit);
+    hash
+}
+
+pub async fn criar(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    corpo: Bytes,
+) -> Response {
+    let solicitante = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    // Autoridade antes do corpo: sem plataforma, 404 igual ao inexistente, sem validar a entrada nem gastar hash.
+    match banco::empresa::pode_criar_empresa(&estado.pool, solicitante, &estado.segredo_rls).await {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => {
+            tracing::error!(
+                evento = "criar_empresa",
+                motivo = "banco",
+                pessoa = solicitante
+            );
+            return erro(StatusCode::INTERNAL_SERVER_ERROR, "interno");
+        }
+    }
+    let entrada: EntradaEmpresa = match serde_json::from_slice(&corpo) {
+        Ok(entrada) => entrada,
+        Err(_) => return erro(StatusCode::BAD_REQUEST, "entrada_invalida"),
+    };
+    let validada = match validar(&entrada) {
+        Ok(validada) => validada,
+        Err(codigo) => return erro(StatusCode::BAD_REQUEST, codigo),
+    };
+    let senha = senha_temporaria();
+    let Some(senha_hash) = hash_com_limite(senha.clone()).await else {
+        return erro(StatusCode::INTERNAL_SERVER_ERROR, "interno");
+    };
+    gravar(&estado, solicitante, &validada, &senha, &senha_hash).await
+}
+
+// Grava a empresa com o titular e manda a senha por e-mail depois do commit.
+async fn gravar(
+    estado: &EstadoWeb,
+    solicitante: i64,
+    validada: &Validada,
+    senha: &str,
+    senha_hash: &str,
+) -> Response {
+    let busca = estado.chave_cpf.busca(&validada.cpf);
+    let Ok(cifrado) = estado.chave_cpf.cifrar(&validada.cpf) else {
+        return erro(StatusCode::INTERNAL_SERVER_ERROR, "interno");
+    };
+    let nova = NovaEmpresa {
+        nome: &validada.nome,
+        nome_titular: &validada.nome_administrador,
+        email_titular: &validada.email_administrador,
+        cpf_busca: &busca,
+        cpf_cifrado: &cifrado,
+        senha_hash,
+    };
+    let criada = match banco::empresa::criar_empresa_com_titular(
+        &estado.pool,
+        solicitante,
+        &nova,
+        &estado.segredo_rls,
+    )
+    .await
+    {
+        Ok(criada) => criada,
+        // Corrida com a troca de permissão entre a consulta e a gravação: a função recusa e nada fica gravado.
+        Err(ErroCriarEmpresa::SemAutoridade) => return StatusCode::NOT_FOUND.into_response(),
+        Err(ErroCriarEmpresa::CpfDuplicado) => {
+            return erro(StatusCode::BAD_REQUEST, "cpf_duplicado");
+        }
+        Err(ErroCriarEmpresa::NomeDuplicado) => {
+            return erro(StatusCode::BAD_REQUEST, "nome_duplicado");
+        }
+        Err(ErroCriarEmpresa::Banco(_)) => {
+            // Só o tipo: o erro do banco pode citar SQL ou dado.
+            tracing::error!(
+                evento = "criar_empresa",
+                motivo = "banco",
+                pessoa = solicitante
+            );
+            return erro(StatusCode::INTERNAL_SERVER_ERROR, "interno");
+        }
+    };
+    tracing::info!(
+        evento = "empresa_criada",
+        empresa = criada.empresa_id,
+        pessoa = solicitante
+    );
+    enviar_senha_depois_do_commit(estado, validada, senha, criada.titular_id);
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "id": criada.empresa_id,
+            "nome": validada.nome,
+            "administrador_id": criada.titular_id,
+            "senha_temporaria": senha,
+        })),
+    )
+        .into_response()
+}
+
+/// E-mail da senha temporária, depois do commit e fora da resposta: falha só vai para o log, com o tipo do erro.
+fn enviar_senha_depois_do_commit(
+    estado: &EstadoWeb,
+    validada: &Validada,
+    senha: &str,
+    titular_id: i64,
+) {
+    envio::enviar_depois_do_commit(
+        estado.envio.as_ref(),
+        Some(&validada.email_administrador),
+        "senha_temporaria",
+        envio::mensagem_senha_temporaria(&validada.nome_administrador, senha),
+        titular_id,
+    );
+}
+
+pub(crate) fn erro(status: StatusCode, codigo: &str) -> Response {
+    (status, Json(json!({ "erro": codigo }))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn erro_de(entrada: &EntradaEmpresa) -> Option<&'static str> {
+        validar(entrada).err()
+    }
+
+    fn entrada(nome: &str, admin: &str, email: &str, cpf: &str) -> EntradaEmpresa {
+        EntradaEmpresa {
+            nome: nome.to_owned(),
+            nome_administrador: admin.to_owned(),
+            email_administrador: email.to_owned(),
+            cpf_administrador: cpf.to_owned(),
+        }
+    }
+
+    #[test]
+    fn senha_temporaria_tem_16_simbolos_do_alfabeto_e_muda() {
+        let (primeira, segunda) = (senha_temporaria(), senha_temporaria());
+        assert_eq!(primeira.len(), 16);
+        assert!(primeira.bytes().all(|b| ALFABETO_TEMPORARIA.contains(&b)));
+        assert_ne!(primeira, segunda);
+    }
+
+    #[test]
+    fn entrada_valida_sai_aparada_e_com_cpf_normalizado() {
+        let validada = validar(&entrada(
+            " Empresa Sintetica ",
+            "Admin Sintetico",
+            "admin@exemplo.test",
+            "529.982.247-25",
+        ))
+        .expect("válida");
+        assert_eq!(validada.nome, "Empresa Sintetica");
+        assert_eq!(validada.email_administrador, "admin@exemplo.test");
+        assert_eq!(validada.cpf, "52998224725");
+    }
+
+    // Limite exato de nome (200 passa, 201 recusa) e o caminho infeliz de nome vazio ou com NUL.
+    #[test]
+    fn nome_no_limite_de_200_passa_e_201_ou_vazio_ou_com_nul_recusa() {
+        assert!(
+            erro_de(&entrada(
+                &"a".repeat(200),
+                "Admin",
+                "a@exemplo.test",
+                "52998224725"
+            ))
+            .is_none()
+        );
+        assert_eq!(
+            erro_de(&entrada(
+                &"a".repeat(201),
+                "Admin",
+                "a@exemplo.test",
+                "52998224725"
+            )),
+            Some("nome_invalido")
+        );
+        assert_eq!(
+            erro_de(&entrada("  ", "Admin", "a@exemplo.test", "52998224725")),
+            Some("nome_invalido")
+        );
+        assert_eq!(
+            erro_de(&entrada(
+                "Emp\0resa",
+                "Admin",
+                "a@exemplo.test",
+                "52998224725"
+            )),
+            Some("nome_invalido")
+        );
+    }
+
+    #[test]
+    fn cpf_com_digito_verificador_errado_ou_longo_e_recusado() {
+        assert_eq!(
+            erro_de(&entrada(
+                "Empresa",
+                "Admin",
+                "a@exemplo.test",
+                "52998224726"
+            )),
+            Some("cpf_invalido")
+        );
+        let longo = "5".repeat(LIMITE_CPF + 1);
+        assert_eq!(
+            erro_de(&entrada("Empresa", "Admin", "a@exemplo.test", &longo)),
+            Some("cpf_invalido")
+        );
+    }
+}

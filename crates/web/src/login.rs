@@ -11,7 +11,7 @@ const LIMITE_VERIFICACOES_SENHA: usize = 2;
 const HASH_DUMMY: &str = "$argon2id$v=19$m=19456,t=2,p=1$7geYNo+Ct8ZRQsDY66gbDQ$WK7lmGH+p9Q6s+XZoWTXVoI3mJr+u9yFWabdyjypYxs";
 
 // Argon2 é CPU-bound: roda fora do runtime async e com teto de tarefas simultâneas (docs.rs/tokio 1.54.2).
-static SEMAFORO_VERIFICACOES: LazyLock<Arc<Semaphore>> =
+pub(crate) static SEMAFORO_VERIFICACOES: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(LIMITE_VERIFICACOES_SENHA)));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,7 +119,9 @@ pub async fn autenticar(
     Ok(ResultadoLogin::Sucesso { pessoa_id: id })
 }
 
-async fn obter_permit(semaforo: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, ErroLogin> {
+pub(crate) async fn obter_permit(
+    semaforo: &Arc<Semaphore>,
+) -> Result<OwnedSemaphorePermit, ErroLogin> {
     semaforo.clone().acquire_owned().await.map_err(|erro| {
         ErroLogin::Verificacao(format!("semáforo de verificação indisponível: {erro}"))
     })

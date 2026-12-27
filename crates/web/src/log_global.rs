@@ -872,7 +872,7 @@ mod testes {
             );
         });
         assert!(!log.contains("52998224725"), "CPF vazou: {log}");
-        assert!(!log.contains("senha-sintetica"), "senha vazou: {log}");
+        assert!(!log.contains(&valor_sintetico), "senha vazou: {log}");
         assert!(log.contains(MARCADOR), "sem marcador: {log}");
         assert!(log.contains("evento de teste"), "evento ausente: {log}");
     }

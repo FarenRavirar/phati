@@ -2,7 +2,6 @@
 pub mod auditoria;
 pub mod bloqueio;
 pub mod catalogo;
-pub mod convite;
 
 /// Área informada, em hectares, já validada. Só existe com valor finito e não negativo.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,6 +35,15 @@ pub fn area_informada(valor: Option<f64>) -> Result<Area, ErroArea> {
         return Err(ErroArea::Negativa);
     }
     Ok(Area(valor))
+}
+
+/// Nome sem espaços nas pontas, com 1 a `maximo` caracteres e sem NUL (Django `cadastro.nome_valido`). `None` quando não serve.
+pub fn nome_valido(valor: &str, maximo: usize) -> Option<String> {
+    let limpo = valor.trim();
+    if limpo.is_empty() || limpo.chars().count() > maximo || limpo.contains('\0') {
+        return None;
+    }
+    Some(limpo.to_owned())
 }
 
 /// Normaliza e valida CPF como `servidor/identidade/cpf.py:29-41`: aparam as bordas, tiram `.` e `-` em qualquer
@@ -187,6 +195,30 @@ fn empresa_do_alvo(alvo: Alvo) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nome_valido_aparada_e_nos_limites() {
+        assert_eq!(
+            nome_valido("  Fazenda Sintetica  ", 200).as_deref(),
+            Some("Fazenda Sintetica")
+        );
+        assert_eq!(
+            nome_valido(&"a".repeat(200), 200).map(|n| n.len()),
+            Some(200)
+        );
+        assert_eq!(
+            nome_valido(&"é".repeat(200), 200).map(|n| n.chars().count()),
+            Some(200)
+        );
+    }
+
+    #[test]
+    fn nome_invalido_vazio_longo_ou_com_nul_e_recusado() {
+        assert_eq!(nome_valido("", 200), None);
+        assert_eq!(nome_valido("   ", 200), None);
+        assert_eq!(nome_valido(&"a".repeat(201), 200), None);
+        assert_eq!(nome_valido("ab\0cd", 200), None);
+    }
+
     #[test]
     fn ausente_nao_vira_zero() {
         assert_eq!(area_informada(None), Err(ErroArea::Ausente));
