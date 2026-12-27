@@ -316,6 +316,88 @@ async fn convite_pendente_nao_bloqueia_o_esqueci_senha() {
     common::limpar(&base, &nome).await;
 }
 
+/// Pedido de criação pendente (convite ou titular novo, 24 h) com segredo que o teste conhece.
+async fn inserir_criacao_pendente(superusuario: &PgPool, segredo: &str) {
+    sqlx::query(
+        "INSERT INTO app.pedido_redefinicao (pessoa_id, hash_segredo, solicitado_por_id, expira_em, finalidade)
+         VALUES (7, $1, NULL, now() + interval '24 hours', 'criacao')",
+    )
+    .bind(banco::sha256_hex(segredo.as_bytes()))
+    .execute(superusuario)
+    .await
+    .unwrap();
+}
+
+async fn criacao_foi_gasta(superusuario: &PgPool, segredo: &str) -> bool {
+    sqlx::query_scalar(
+        "SELECT usado_em IS NOT NULL FROM app.pedido_redefinicao WHERE hash_segredo = $1",
+    )
+    .bind(banco::sha256_hex(segredo.as_bytes()))
+    .fetch_one(superusuario)
+    .await
+    .unwrap()
+}
+
+// Esqueci com link de criação pendente: o pedido de redefinição não pode gastar o link de 24 h.
+#[tokio::test]
+async fn esqueci_nao_gasta_link_de_criacao_pendente() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    inserir_criacao_pendente(&superusuario, "criacao-pendente-sintetico-a").await;
+    let (status, _) = pedir(&app, common::CPF_SINTETICO, None).await;
+    assert_eq!(status, StatusCode::OK);
+    esperar_mensagens(&recebidas, 1).await;
+    assert!(
+        !criacao_foi_gasta(&superusuario, "criacao-pendente-sintetico-a").await,
+        "o esqueci não marca o link de criação como usado"
+    );
+    let (status, corpo) = confirmar(&app, "criacao-pendente-sintetico-a", SENHA_FORTE).await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::NO_CONTENT, ""),
+        "o link de criação segue válido"
+    );
+    common::limpar(&base, &nome).await;
+}
+
+// Senha gravada pelo link de criação gasta o pedido de redefinição pendente.
+#[tokio::test]
+async fn criacao_gravada_recusa_o_esqueci_pendente() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    inserir_criacao_pendente(&superusuario, "criacao-pendente-sintetico-b").await;
+    let (status, _) = pedir(&app, common::CPF_SINTETICO, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let segredo_esqueci = segredo_do_link(&esperar_mensagens(&recebidas, 1).await[0]);
+    let (status, _) = confirmar(&app, "criacao-pendente-sintetico-b", SENHA_FORTE).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, corpo) = confirmar(&app, &segredo_esqueci, SENHA_FORTE).await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"link_invalido"}"#)
+    );
+    common::limpar(&base, &nome).await;
+}
+
+// Senha gravada pelo esqueci gasta o link de criação pendente.
+#[tokio::test]
+async fn esqueci_gravado_recusa_o_link_de_criacao_pendente() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    inserir_criacao_pendente(&superusuario, "criacao-pendente-sintetico-c").await;
+    let (status, _) = pedir(&app, common::CPF_SINTETICO, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let segredo_esqueci = segredo_do_link(&esperar_mensagens(&recebidas, 1).await[0]);
+    let (status, _) = confirmar(&app, &segredo_esqueci, SENHA_FORTE).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, corpo) = confirmar(&app, "criacao-pendente-sintetico-c", SENHA_FORTE).await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"link_invalido"}"#)
+    );
+    common::limpar(&base, &nome).await;
+}
+
 #[tokio::test]
 async fn teto_de_cinco_pedidos_por_hora_recusa_o_sexto() {
     let (porta, recebidas) = servidor_smtp(Duration::ZERO);

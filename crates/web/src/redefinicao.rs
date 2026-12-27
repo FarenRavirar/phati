@@ -137,7 +137,8 @@ pub async fn registrar_pedido(
         .bind((VALIDADE_SEGUNDOS - JANELA_TETO_SEGUNDOS) as f64)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE app.pedido_redefinicao SET usado_em = now() WHERE pessoa_id = $1 AND usado_em IS NULL")
+    // Só pedidos de redefinição: o link de criação (24 h) de convite ou titular novo segue válido até ser usado.
+    sqlx::query("UPDATE app.pedido_redefinicao SET usado_em = now() WHERE pessoa_id = $1 AND usado_em IS NULL AND finalidade = 'redefinicao'")
         .bind(pessoa_id)
         .execute(&mut *tx)
         .await?;
