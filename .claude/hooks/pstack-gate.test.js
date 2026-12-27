@@ -220,6 +220,47 @@ test('infeliz: gh pr merge e origin pr merge sem pedido de merge são negados', 
   });
 });
 
+test('merge: formas de ordem em português liberam gh pr merge', () => {
+  comEstado(({ rodar, cwd }) => {
+    const pedidos = [
+      'Pode mergear a pr 222',
+      'mergeie a 222',
+      'Mergeia a PR 222',
+      'Merge-a 222',
+      'Faça merge da PR 12',
+      'Mergear a PR 222',
+      'Mesclar a PR 222',
+      'Mescle a 222',
+      'Mescla a PR 222',
+      'Land a PR 222',
+    ];
+    for (const texto of pedidos) {
+      rodar(prompt(cwd, texto));
+      assert.equal(permitido(rodar(bash(cwd, 'gh pr merge 222 --squash'))), true, texto);
+    }
+  });
+});
+
+test('merge: pergunta, negação e relato de fato não liberam gh pr merge', () => {
+  comEstado(({ rodar, cwd }) => {
+    const nao = [
+      'Você pode mergear a PR 222?',
+      'Não mergeie a PR 222',
+      'Não faça merge da PR 222',
+      'Nunca mesclar a 222',
+      'Já foi mergeado o PR 222',
+      'A PR 222 mergeada ontem',
+      'A branch mergeada já foi apagada',
+    ];
+    for (const texto of nao) {
+      rodar(prompt(cwd, texto));
+      const saida = rodar(bash(cwd, 'gh pr merge 222 --squash'));
+      assert.equal(negado(saida), true, texto);
+      assert.match(saida.permissionDecisionReason, /merge/);
+    }
+  });
+});
+
 test('infeliz: remoção forçada de worktree e worktree-audit.sh sem pedido são negados', () => {
   comEstado(({ rodar, cwd }) => {
     rodar(prompt(cwd, 'Corrija o bug'));

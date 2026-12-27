@@ -89,7 +89,7 @@ function classificarPedido(prompt) {
     itens,
     acoes: {
       comentarioPr: contem(/(?:coment\w*|respond\w*|repl\w*)/) && contem(/\b(?:pr|pull request|review|revis\w*)\b/),
-      merge: contem(/\b(?:merge|mescl\w*|land\w*)\b/),
+      merge: contem(/\b(?:merge|mergear|mergeie|mergeia|mesclar|mescle|mescla|land)\b/),
       transcriptExplicito: contem(/\b(?:transcript|transcricao|sessao|sessoes|historico)\b/),
     },
   };
