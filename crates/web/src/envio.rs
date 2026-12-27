@@ -127,12 +127,13 @@ pub fn mensagem_redefinicao(nome: &str, link: &str) -> Mensagem {
     }
 }
 
-/// Senha temporária da conta nova (Django `enviar_senha_temporaria`, `identidade/email.py:60-67`): mesmo assunto e texto.
-pub fn mensagem_senha_temporaria(nome: &str, senha: &str) -> Mensagem {
+/// Link de criar a senha da conta nova (convite por CPF novo e titular de empresa): 24 h, uso único. Substitui a senha
+/// temporária do Django (`enviar_senha_temporaria`, `identidade/email.py:60-67`); quem convida não vê mais a senha.
+pub fn mensagem_criacao_de_senha(nome: &str, link: &str) -> Mensagem {
     Mensagem {
         assunto: "Seu acesso ao AgriOn".to_owned(),
         corpo: format!(
-            "Olá, {nome}.\n\nSua senha temporária é: {senha}\n\nEla vale por 72 horas e só pode ser usada uma vez. No primeiro acesso o sistema pede que você escolha uma senha nova."
+            "Olá, {nome}.\n\nVocê tem acesso ao AgriOn. Para criar sua senha, abra o link abaixo em até 24 horas. Ele só funciona uma vez.\n\n{link}\n\nSe você não esperava este acesso, ignore esta mensagem."
         ),
     }
 }
@@ -479,20 +480,21 @@ mod tests {
         );
     }
 
+    // Link de criar senha: 24 h, uso único, sem senha no texto (quem convida não a vê, e ela nunca sai por e-mail).
     #[test]
-    fn mensagem_de_senha_temporaria_segue_o_texto_do_django() {
-        let mensagem = mensagem_senha_temporaria("Maria", "ABCD2345EFGH6789");
+    fn mensagem_de_criacao_de_senha_leva_o_link_por_24_horas_e_nenhuma_senha() {
+        let mensagem =
+            mensagem_criacao_de_senha("Maria", "https://exemplo.test/redefinir-senha#segredo=abc");
         assert_eq!(mensagem.assunto, "Seu acesso ao AgriOn");
+        assert!(mensagem.corpo.starts_with(
+            "Olá, Maria.\n\nVocê tem acesso ao AgriOn. Para criar sua senha, abra o link abaixo em até 24 horas."
+        ));
         assert!(
             mensagem
                 .corpo
-                .starts_with("Olá, Maria.\n\nSua senha temporária é: ABCD2345EFGH6789\n\n")
+                .contains("\n\nhttps://exemplo.test/redefinir-senha#segredo=abc\n\n")
         );
-        assert!(
-            mensagem
-                .corpo
-                .contains("vale por 72 horas e só pode ser usada uma vez")
-        );
+        assert!(!mensagem.corpo.contains("senha temporária"));
     }
 
     #[test]

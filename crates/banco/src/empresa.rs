@@ -11,14 +11,15 @@ use crate::{
 };
 use sqlx::{PgPool, Postgres, Transaction};
 
-/// Dados já validados pela camada web. O CPF chega como `cpf_busca` (HMAC) e `cpf_cifrado` (AEAD); a senha, como hash.
+/// Dados já validados pela camada web. O CPF chega como `cpf_busca` (HMAC) e `cpf_cifrado` (AEAD); o segredo do link de
+/// criar senha, só como SHA-256 (`hash_segredo`, 64 hex). O titular não recebe senha.
 pub struct NovaEmpresa<'a> {
     pub nome: &'a str,
     pub nome_titular: &'a str,
     pub email_titular: &'a str,
     pub cpf_busca: &'a str,
     pub cpf_cifrado: &'a [u8],
-    pub senha_hash: &'a str,
+    pub hash_segredo: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +101,7 @@ pub async fn criar_empresa_com_titular(
         .bind(nova.email_titular)
         .bind(nova.cpf_busca)
         .bind(nova.cpf_cifrado)
-        .bind(nova.senha_hash)
+        .bind(nova.hash_segredo)
         .fetch_one(&mut *tx)
         .await
         .map_err(traduzir)?;

@@ -137,16 +137,27 @@ where
         .map_err(ErroLogin::Tarefa)
 }
 
+// Hash vazio (conta sem senha) ou inválido gasta o mesmo Argon2 do dummy; o login Django faz igual (login.py:57-60).
+fn hash_a_verificar(hash: &str) -> &str {
+    if PasswordHash::new(hash).is_ok() {
+        hash
+    } else {
+        HASH_DUMMY
+    }
+}
+
 fn verificar_senha(hash: &str, senha: &str) -> Result<bool, ErroLogin> {
-    let Ok(hash) = PasswordHash::new(hash) else {
-        // Hash legado inválido não transforma uma tentativa em erro 500.
+    // Hash legado inválido não transforma uma tentativa em erro 500: recusa sem confirmar.
+    let utilizavel = PasswordHash::new(hash).is_ok();
+    let Ok(parseado) = PasswordHash::new(hash_a_verificar(hash)) else {
         return Ok(false);
     };
-    match Argon2::default().verify_password(senha.as_bytes(), &hash) {
-        Ok(()) => Ok(true),
-        Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
-        Err(erro) => Err(ErroLogin::Verificacao(erro.to_string())),
-    }
+    let confere = match Argon2::default().verify_password(senha.as_bytes(), &parseado) {
+        Ok(()) => true,
+        Err(argon2::password_hash::Error::PasswordInvalid) => false,
+        Err(erro) => return Err(ErroLogin::Verificacao(erro.to_string())),
+    };
+    Ok(utilizavel && confere)
 }
 
 pub async fn registrar_auditoria(
@@ -204,6 +215,20 @@ mod tests {
         assert!(verificar_senha(HASH_DUMMY, "senha-correta").unwrap());
         assert!(HASH_DUMMY.contains("m=19456,t=2,p=1"));
         assert!(!verificar_senha(HASH_DUMMY, "senha-errada").unwrap());
+    }
+
+    #[test]
+    fn hash_vazio_ou_invalido_e_trocado_pelo_dummy_antes_de_verificar() {
+        // Sem hash utilizável, o Argon2 roda contra o dummy, como o Django (login.py:57-60).
+        assert_eq!(hash_a_verificar(""), HASH_DUMMY);
+        assert_eq!(hash_a_verificar("hash-lixo"), HASH_DUMMY);
+        assert_eq!(hash_a_verificar(HASH_DUMMY), HASH_DUMMY);
+    }
+
+    #[test]
+    fn hash_vazio_recusa_qualquer_senha() {
+        assert!(!verificar_senha("", "senha-correta").unwrap());
+        assert!(!verificar_senha("hash-lixo", "senha-correta").unwrap());
     }
 
     #[test]

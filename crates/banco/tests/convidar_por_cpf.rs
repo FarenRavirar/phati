@@ -196,7 +196,7 @@ async fn voltar_envio(pool: &PgPool, convite: i64) {
 // --- Gravação e convite ---------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn cpf_novo_cria_pessoa_com_senha_de_72_h_e_concessao() {
+async fn cpf_novo_cria_pessoa_sem_senha_com_link_de_24_h_e_concessao() {
     let (pool, e, curador, tecnico) = montar().await;
     let r = convidar(
         &pool,
@@ -207,15 +207,31 @@ async fn cpf_novo_cria_pessoa_com_senha_de_72_h_e_concessao() {
     .await
     .expect("convida");
     assert!(matches!(r.situacao, Situacao::Nova { .. }));
-    let (deve_trocar, horas): (bool, f64) = sqlx::query_as(
-        "SELECT deve_trocar_senha, EXTRACT(EPOCH FROM (senha_temporaria_ate - now()))::float8 / 3600 FROM app.pessoa WHERE id = $1",
+    let (deve_trocar, sem_senha, sem_validade_de_senha): (bool, bool, bool) = sqlx::query_as(
+        "SELECT deve_trocar_senha, senha_hash = '', senha_temporaria_ate IS NULL FROM app.pessoa WHERE id = $1",
     )
     .bind(r.pessoa_id())
     .fetch_one(&pool)
     .await
     .unwrap();
     assert!(deve_trocar, "troca obrigatória");
-    assert!((71.99..=72.01).contains(&horas), "72 h, medido {horas}");
+    assert!(
+        sem_senha,
+        "senha_hash vazio: a pessoa não entra antes do link"
+    );
+    assert!(sem_validade_de_senha, "sem senha temporária com validade");
+    let horas: f64 = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM (expira_em - now()))::float8 / 3600 FROM app.pedido_redefinicao
+          WHERE pessoa_id = $1 AND finalidade = 'criacao'",
+    )
+    .bind(r.pessoa_id())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        (23.99..=24.01).contains(&horas),
+        "link de 24 h, medido {horas}"
+    );
     assert_eq!(
         contar(
             &pool,
@@ -560,6 +576,69 @@ async fn cota_de_50_por_hora_passa_no_limite_e_recusa_o_51() {
     let r = convidar(&pool, e.admin, &esc, &cpf(20)).await;
     assert!(matches!(r, Err(ErroConvidar::CotaEsgotada)), "51º: {r:?}");
     assert_eq!(pessoas_do_cpf(&pool, &cpf(20)).await, 0);
+}
+
+// Leitura da cota antes do hash: abaixo do limite é falso; no limite (50) é verdadeiro. Mesma regra da gravação.
+#[tokio::test]
+async fn cota_esgotada_e_falsa_abaixo_de_50_e_verdadeira_no_limite() {
+    let (pool, e, _curador, tec) = montar().await;
+    let segredo = common::segredo(&pool).await;
+    preencher_cota(&pool, e.admin, e.id, tec, 49).await;
+    assert!(
+        !banco::convite::cota_esgotada(&pool, e.admin, &segredo)
+            .await
+            .unwrap()
+    );
+    preencher_cota(&pool, e.admin, e.id, tec, 1).await;
+    assert!(
+        banco::convite::cota_esgotada(&pool, e.admin, &segredo)
+            .await
+            .unwrap()
+    );
+}
+
+// Sem contexto assinado a leitura recusa (42501) e o papel app não ganha nada além do EXECUTE da função.
+#[tokio::test]
+async fn cota_sem_contexto_recusa_no_papel_app() {
+    let (pool, _e, _curador, _tec) = montar().await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let erro = sqlx::query_scalar::<_, bool>("SELECT app.cota_convites_esgotada()")
+        .fetch_one(&mut *tx)
+        .await
+        .err()
+        .and_then(|e| {
+            e.as_database_error()
+                .and_then(|b| b.code().map(|c| c.into_owned()))
+        });
+    assert_eq!(erro.as_deref(), Some("42501"));
+    tx.rollback().await.unwrap();
+}
+
+// Duas requisições do mesmo remetente na última vaga (49 + 1): uma cabe, a outra recebe `CotaEsgotada`.
+#[tokio::test]
+async fn duas_requisicoes_na_ultima_vaga_deixam_passar_so_uma() {
+    let (pool, e, _curador, tec) = montar().await;
+    preencher_cota(&pool, e.admin, e.id, tec, 49).await;
+    let esc = esc_fazenda(tec, &e);
+    let (cpf_a, cpf_b) = (cpf(40), cpf(41));
+    let (a, b) = tokio::join!(
+        convidar(&pool, e.admin, &esc, &cpf_a),
+        convidar(&pool, e.admin, &esc, &cpf_b)
+    );
+    assert_eq!(
+        [a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(),
+        1,
+        "só uma cabe na última vaga"
+    );
+    let recusado = if a.is_err() { a } else { b };
+    assert!(
+        matches!(recusado, Err(ErroConvidar::CotaEsgotada)),
+        "{recusado:?}"
+    );
 }
 
 #[tokio::test]

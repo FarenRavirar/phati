@@ -103,13 +103,14 @@ async fn criar_com(
     let chave = common::chave_teste();
     let busca = chave.busca(cpf);
     let cifrado = chave.cifrar(cpf).unwrap();
+    let hash_segredo = banco::sha256_hex(format!("{nome}{cpf}").as_bytes());
     let nova = banco::empresa::NovaEmpresa {
         nome,
         nome_titular: "Titular Sintetico",
         email_titular: "titular@exemplo.test",
         cpf_busca: &busca,
         cpf_cifrado: &cifrado,
-        senha_hash: "hash",
+        hash_segredo: &hash_segredo,
     };
     criar_empresa_com_titular(pool, solicitante, &nova, segredo).await
 }
@@ -268,21 +269,35 @@ async fn conferir_categorias(pool: &PgPool, empresa: i64) {
     );
 }
 
-// Titular com senha temporária, CPF só como busca e cifra, concessão da empresa inteira e auditoria com alvo.
+// Link de criar senha do titular: finalidade 'criacao' e 24 h de validade (só o hash no banco).
+async fn conferir_link_de_criacao(pool: &PgPool, titular: i64) {
+    let (finalidade, horas_do_link): (String, f64) = sqlx::query_as(
+        "SELECT finalidade, EXTRACT(EPOCH FROM (expira_em - now()))::float8 / 3600
+           FROM app.pedido_redefinicao WHERE pessoa_id = $1",
+    )
+    .bind(titular)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(finalidade, "criacao");
+    assert!(
+        (23.9..=24.1).contains(&horas_do_link),
+        "link de criar senha de 24 h, medido {horas_do_link}"
+    );
+}
+
+// Titular sem senha, com link de criar senha de 24 h, CPF só como busca e cifra, concessão da empresa inteira e auditoria.
 async fn conferir_titular(pool: &PgPool, criada: EmpresaCriada, cpf: &str) {
-    let (cpf_legado, deve_trocar, senha_ate_horas): (String, bool, f64) = sqlx::query_as(
-        "SELECT cpf, deve_trocar_senha, (extract(epoch FROM senha_temporaria_ate - now()) / 3600.0)::float8
-           FROM app.pessoa WHERE id = $1",
+    let (cpf_legado, deve_trocar, sem_senha): (String, bool, bool) = sqlx::query_as(
+        "SELECT cpf, deve_trocar_senha, senha_hash = '' FROM app.pessoa WHERE id = $1",
     )
     .bind(criada.titular_id)
     .fetch_one(pool)
     .await
     .unwrap();
-    assert!(deve_trocar, "senha temporária obriga a troca");
-    assert!(
-        (71.9..=72.1).contains(&senha_ate_horas),
-        "validade de 72 h, medida {senha_ate_horas}"
-    );
+    assert!(deve_trocar, "titular troca a senha no primeiro acesso");
+    assert!(sem_senha, "titular nasce sem senha: o link é que a cria");
+    conferir_link_de_criacao(pool, criada.titular_id).await;
     assert_eq!(
         cpf_legado,
         format!("removido:{}", criada.titular_id),
@@ -439,7 +454,7 @@ async fn chamar_funcao_como_app(
     .bind("t@exemplo.test")
     .bind(busca)
     .bind(cifrado)
-    .bind("hash")
+    .bind(banco::sha256_hex(b"segredo-sintetico"))
     .fetch_one(&mut *tx)
     .await
     .expect_err("a função não cria empresa sem autoridade");

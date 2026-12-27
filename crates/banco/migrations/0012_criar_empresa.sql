@@ -75,11 +75,18 @@ ALTER FUNCTION app.pode_criar_empresa() OWNER TO phati_migracao;
 REVOKE ALL ON FUNCTION app.pode_criar_empresa() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.pode_criar_empresa() TO app;
 
+-- ===== Finalidade do pedido de senha (coluna nova, aditiva) =====
+-- 'redefinicao': esqueci a senha, 10 min. 'criacao': link de criar a senha de pessoa nova (convite por CPF novo e titular de
+-- empresa), 24 h. O intervalo e o teto de esqueci-senha contam só 'redefinicao': convite pendente não bloqueia o esqueci.
+ALTER TABLE app.pedido_redefinicao ADD COLUMN finalidade text NOT NULL DEFAULT 'redefinicao'
+    CHECK (finalidade IN ('redefinicao', 'criacao'));
+
 -- ===== Criação de empresa (Django `criar_empresa`, `cadastro.py:66-106`) =====
 -- SECURITY DEFINER com dono phati_migracao (BYPASSRLS), no molde da 0009: search_path fixo, REVOKE de PUBLIC, EXECUTE só
 -- para app. O papel app não ganha INSERT em nenhuma tabela: a empresa nasce só por esta função. A autoridade é a de
 -- `app.pode_criar_empresa()`, checada aqui dentro: sem ela, `insufficient_privilege` e nada é gravado.
--- Parâmetros de identidade chegam já como texto de busca e cifra (CPF nunca em claro); a senha chega como hash Argon2.
+-- Parâmetros de identidade chegam já como texto de busca e cifra (CPF nunca em claro). O titular não recebe senha: nasce
+-- com senha_hash vazio (login recusa) e com um link de criar senha, 24 h, uso único; chega aqui só o SHA-256 do segredo.
 -- Nomes das saídas com sufixo, porque RETURNS TABLE vira variável de PL/pgSQL e colidiria com as colunas das tabelas.
 CREATE OR REPLACE FUNCTION app.criar_empresa_com_titular(
     nome_empresa text,
@@ -87,7 +94,7 @@ CREATE OR REPLACE FUNCTION app.criar_empresa_com_titular(
     email_titular text,
     cpf_busca_titular text,
     cpf_cifrado_titular bytea,
-    senha_hash_titular text
+    hash_segredo_titular text
 )
 RETURNS TABLE (id_empresa bigint, id_titular bigint, id_cargo_administrador bigint, id_concessao bigint)
 LANGUAGE plpgsql SECURITY DEFINER
@@ -169,8 +176,11 @@ BEGIN
     novo_titular := nextval(pg_get_serial_sequence('app.pessoa', 'id'));
     INSERT INTO app.pessoa (id, cpf, senha_hash, cpf_busca, cpf_cifrado, nome, email,
                             deve_trocar_senha, senha_temporaria_ate, empresa_origem_id)
-    VALUES (novo_titular, 'removido:' || novo_titular, senha_hash_titular, cpf_busca_titular, cpf_cifrado_titular,
-            nome_titular, email_titular, true, statement_timestamp() + interval '72 hours', nova_empresa);
+    VALUES (novo_titular, 'removido:' || novo_titular, '', cpf_busca_titular, cpf_cifrado_titular,
+            nome_titular, email_titular, true, NULL, nova_empresa);
+    -- Link de criar senha: uso único, 24 h, preso à pessoa. Quem criou a empresa não recebe nada disto.
+    INSERT INTO app.pedido_redefinicao (pessoa_id, hash_segredo, solicitado_por_id, expira_em, finalidade)
+    VALUES (novo_titular, hash_segredo_titular, quem, now() + interval '24 hours', 'criacao');
     UPDATE app.empresa SET titular_id = novo_titular WHERE id = nova_empresa;
 
     -- Concessão do Administrador na empresa inteira (fazenda e sub-área nulas), concedida por quem criou.

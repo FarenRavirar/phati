@@ -23,20 +23,21 @@ pub struct Escopo<'a> {
     pub categorias: &'a [i64],
 }
 
-/// Pessoa a convidar. A senha chega só como hash; o texto dela fica com a camada web, para o e-mail.
+/// Pessoa a convidar. O segredo do link de criar senha chega só como SHA-256 (64 hex); o texto dele fica com a camada web,
+/// para o e-mail. CPF novo grava um pedido de criação com esse hash, na mesma transação.
 #[derive(Debug, Clone, Copy)]
 pub struct NovoConvite<'a> {
     pub nome: &'a str,
     pub email: &'a str,
     pub cpf_busca: &'a str,
     pub cpf_cifrado: &'a [u8],
-    pub senha_hash: &'a str,
+    pub hash_segredo: &'a str,
 }
 
 /// O que aconteceu, com os ids de cada caso. Sem texto de CPF nem senha. `Repetido` e `JaTem` não mandam e-mail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Situacao {
-    /// CPF novo: pessoa criada com senha temporária e concessão gravada.
+    /// CPF novo: pessoa criada sem senha, com o link de criar senha gravado, e concessão gravada.
     Nova { pessoa: i64, concessao: i64 },
     /// CPF já cadastrado: convite pendente gravado, sem concessão. `validade` é o texto do e-mail (`DD/MM/AAAA`).
     Convite {
@@ -148,6 +149,21 @@ pub async fn pode_convidar(
     Ok(pode)
 }
 
+/// Pergunta ao banco se quem convida já estourou a cota por hora, antes do hash. A função de gravação confere de novo,
+/// sob trava, e é ela que vale.
+pub async fn cota_esgotada(
+    pool: &PgPool,
+    solicitante: i64,
+    segredo: &[u8],
+) -> Result<bool, ErroBanco> {
+    let mut tx = transacao_do_solicitante(pool, solicitante, segredo).await?;
+    let esgotada: bool = sqlx::query_scalar("SELECT app.cota_convites_esgotada()")
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(esgotada)
+}
+
 /// Convida pelo CPF. Grava e audita numa transação; o e-mail é responsabilidade de quem chama, depois do commit.
 /// Se o CPF virou pessoa entre a consulta e a gravação, refaz uma vez: a segunda tentativa trava a pessoa primeiro
 /// (`convite.py:149-156`).
@@ -187,7 +203,7 @@ async fn tentar(
     .bind(pessoa.email)
     .bind(pessoa.cpf_busca)
     .bind(pessoa.cpf_cifrado)
-    .bind(pessoa.senha_hash)
+    .bind(pessoa.hash_segredo)
     .fetch_one(&mut *tx)
     .await
     .map_err(traduzir)?;

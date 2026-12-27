@@ -362,6 +362,55 @@ async fn deve_trocar_senha_recusa_mesmo_com_senha_certa() {
     pool.close().await;
 }
 
+// Convite de CPF novo e titular de empresa nascem sem senha (`senha_hash` vazio) e com a troca obrigatória: o login
+// recusa com a resposta genérica, mesmo com uma senha forte. Quem entra é a pessoa que criou a senha pelo link.
+#[tokio::test]
+async fn cpf_novo_sem_senha_nao_entra_com_nenhuma_senha() {
+    let (pool, base, nome) = common::banco_isolado().await;
+    inserir_pessoa_com_hash(&pool, 8, "").await;
+    sqlx::query("UPDATE app.pessoa SET deve_trocar_senha = true WHERE id = 8")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        autenticar(
+            &pool,
+            &common::chave_teste(),
+            "111.444.777-35",
+            "senha-forte-de-teste-2026"
+        )
+        .await
+        .unwrap(),
+        ResultadoLogin::CredenciaisInvalidas
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Sem a troca obrigatória, o `senha_hash` vazio sozinho precisa recusar: nenhuma senha entra sem hash utilizável.
+#[tokio::test]
+async fn senha_hash_vazio_recusa_mesmo_sem_troca_obrigatoria() {
+    let (pool, base, nome) = common::banco_isolado().await;
+    inserir_pessoa_com_hash(&pool, 8, "").await;
+    sqlx::query("UPDATE app.pessoa SET deve_trocar_senha = false WHERE id = 8")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        autenticar(
+            &pool,
+            &common::chave_teste(),
+            "111.444.777-35",
+            "senha-forte-de-teste-2026"
+        )
+        .await
+        .unwrap(),
+        ResultadoLogin::CredenciaisInvalidas
+    );
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
 // A13/R17: a quinta falha grava `conta_bloqueada` na auditoria; as quatro anteriores não gravam.
 #[tokio::test]
 async fn quinta_falha_grava_conta_bloqueada_na_auditoria() {

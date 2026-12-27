@@ -5,8 +5,9 @@
 //! Ordem da rota (decisão da revisão, 2026-12-26): sessão, autoridade de plataforma (consulta ao banco), só então o corpo,
 //! a validação e o hash da senha. Quem não é da plataforma não gasta Argon2 nem recebe erro de validação.
 //!
-//! A senha temporária sai uma vez, na resposta de quem criou (16 símbolos, 72 h, só o hash no banco). O e-mail sai depois
-//! do commit; falha de SMTP só vai para o log e não desfaz a empresa. CPF, senha e link nunca entram em log.
+//! O titular não recebe senha: recebe por e-mail, depois do commit, um link de criar senha (24 h, uso único, só o hash no
+//! banco). A resposta não traz senha nem segredo. Falha de SMTP só vai para o log e não desfaz a empresa. CPF, senha e link
+//! nunca entram em log.
 
 use crate::catalogo::sessao_pessoa;
 use crate::{EstadoWeb, envio, redefinicao};
@@ -23,7 +24,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tower_sessions::Session;
 
-/// Alfabeto da senha temporária (Django `senha.ALFABETO_TEMPORARIA`): 32 símbolos, então `byte & 31` não tem viés.
+/// Alfabeto do valor de 16 símbolos (Django `senha.ALFABETO_TEMPORARIA`): 32 símbolos, então `byte & 31` não tem viés.
 const ALFABETO_TEMPORARIA: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const TAMANHO_TEMPORARIA: usize = 16;
 const LIMITE_NOME: usize = 200;
@@ -68,7 +69,8 @@ fn validar(entrada: &EntradaEmpresa) -> Result<Validada, &'static str> {
     })
 }
 
-/// Senha temporária de 16 símbolos do alfabeto do Django, com o gerador criptográfico do processo.
+/// Valor de 16 símbolos do alfabeto do Django. O convite só o passa ao hash, para gastar o mesmo custo nos dois casos
+/// (R6); não é guardado nem enviado, a senha de quem entra nasce pelo link.
 pub(crate) fn senha_temporaria() -> String {
     let mut bytes = [0u8; TAMANHO_TEMPORARIA];
     rand::rng().fill_bytes(&mut bytes);
@@ -119,32 +121,29 @@ pub async fn criar(
         Ok(validada) => validada,
         Err(codigo) => return erro(StatusCode::BAD_REQUEST, codigo),
     };
-    let senha = senha_temporaria();
-    let Some(senha_hash) = hash_com_limite(senha.clone()).await else {
-        return erro(StatusCode::INTERNAL_SERVER_ERROR, "interno");
-    };
-    gravar(&estado, solicitante, &validada, &senha, &senha_hash).await
+    let segredo = redefinicao::gerar_segredo();
+    gravar(&estado, solicitante, &validada, &segredo).await
 }
 
-// Grava a empresa com o titular e manda a senha por e-mail depois do commit.
+// Grava a empresa com o titular e manda o link de criar senha por e-mail depois do commit.
 async fn gravar(
     estado: &EstadoWeb,
     solicitante: i64,
     validada: &Validada,
-    senha: &str,
-    senha_hash: &str,
+    segredo: &str,
 ) -> Response {
     let busca = estado.chave_cpf.busca(&validada.cpf);
     let Ok(cifrado) = estado.chave_cpf.cifrar(&validada.cpf) else {
         return erro(StatusCode::INTERNAL_SERVER_ERROR, "interno");
     };
+    let hash_segredo = redefinicao::hash_do_segredo(segredo);
     let nova = NovaEmpresa {
         nome: &validada.nome,
         nome_titular: &validada.nome_administrador,
         email_titular: &validada.email_administrador,
         cpf_busca: &busca,
         cpf_cifrado: &cifrado,
-        senha_hash,
+        hash_segredo: &hash_segredo,
     };
     let criada = match banco::empresa::criar_empresa_com_titular(
         &estado.pool,
@@ -178,31 +177,33 @@ async fn gravar(
         empresa = criada.empresa_id,
         pessoa = solicitante
     );
-    enviar_senha_depois_do_commit(estado, validada, senha, criada.titular_id);
+    enviar_link_depois_do_commit(estado, validada, segredo, criada.titular_id);
     (
         StatusCode::CREATED,
         Json(json!({
             "id": criada.empresa_id,
             "nome": validada.nome,
             "administrador_id": criada.titular_id,
-            "senha_temporaria": senha,
         })),
     )
         .into_response()
 }
 
-/// E-mail da senha temporária, depois do commit e fora da resposta: falha só vai para o log, com o tipo do erro.
-fn enviar_senha_depois_do_commit(
+/// E-mail do link de criar senha, depois do commit e fora da resposta: falha só vai para o log, com o tipo do erro.
+fn enviar_link_depois_do_commit(
     estado: &EstadoWeb,
     validada: &Validada,
-    senha: &str,
+    segredo: &str,
     titular_id: i64,
 ) {
     envio::enviar_depois_do_commit(
         estado.envio.as_ref(),
         Some(&validada.email_administrador),
-        "senha_temporaria",
-        envio::mensagem_senha_temporaria(&validada.nome_administrador, senha),
+        "criacao",
+        envio::mensagem_criacao_de_senha(
+            &validada.nome_administrador,
+            &redefinicao::link(&estado.origem_publica, segredo),
+        ),
         titular_id,
     );
 }

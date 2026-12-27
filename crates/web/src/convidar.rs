@@ -1,14 +1,14 @@
 //! Convidar pelo CPF (spec 021 Fase 2, F2; Django `permissao.convite.convidar_por_cpf`, `convite.py:118-184`, e a rota
 //! `api.py:116-130` e `240-252`). Rota `POST convites`. Ordem: sessão, formato do corpo, categorias e período (400 antes
 //! de qualquer consulta), autoridade (negado responde 404 sem corpo, igual à rota inexistente), valores (nome, e-mail e
-//! CPF), hash da senha temporária, gravação, e-mail depois do commit, resposta.
-//! Resposta 201 nos dois casos: CPF novo traz id, concessão e a senha temporária, mostrada uma vez (D022, R4); CPF que já
-//! existe, repetido e já-tem trazem só `pendente`, sem dado da pessoa (R24). Piso de 500 ms (`CONVITE_PISO_DE_TEMPO_MS`).
-//! Nada de CPF, e-mail ou link em log; a senha vai à resposta e ao e-mail, nunca ao log nem à auditoria.
+//! CPF), hash (custo igual nos dois casos, R6), gravação, e-mail depois do commit, resposta.
+//! Resposta 201 nos dois casos: CPF novo traz id e concessão, sem senha nem segredo; quem recebe o acesso cria a senha pelo
+//! link que vai por e-mail (24 h, uso único, só o hash no banco). CPF que já existe, repetido e já-tem trazem só `pendente`,
+//! sem dado da pessoa (R24). Piso de 500 ms (`CONVITE_PISO_DE_TEMPO_MS`). Nada de CPF, e-mail ou link em log nem em auditoria.
 
 use crate::catalogo::sessao_pessoa;
 use crate::criar_empresa::{erro, hash_com_limite, senha_temporaria};
-use crate::{EstadoWeb, envio};
+use crate::{EstadoWeb, envio, redefinicao};
 use axum::{
     Json,
     body::Bytes,
@@ -108,6 +108,14 @@ async fn convidar_depois_da_sessao(estado: &EstadoWeb, solicitante: i64, corpo: 
         Ok(valores) => valores,
         Err(codigo) => return erro(StatusCode::BAD_REQUEST, codigo),
     };
+    // Cota antes do hash: quem estourou não gasta vaga do semáforo do Argon2. A gravação confere de novo, sob trava.
+    match banco::convite::cota_esgotada(&estado.pool, solicitante, &estado.segredo_rls).await {
+        Ok(false) => {}
+        Ok(true) => return resposta_de_erro(solicitante, ErroConvidar::CotaEsgotada),
+        Err(erro_banco) => {
+            return resposta_de_erro(solicitante, ErroConvidar::Banco(erro_banco));
+        }
+    }
     gravar(estado, solicitante, &escopo, &entrada.email, &nome, &cpf).await
 }
 
@@ -124,7 +132,7 @@ fn valores(entrada: &EntradaConvite) -> Result<(String, String), &'static str> {
     Ok((nome, cpf))
 }
 
-// Hash da senha, cifra do CPF, gravação e, depois do commit, o e-mail. Só CPF novo devolve a senha na resposta.
+// Hash, cifra do CPF, gravação e, depois do commit, o e-mail com o link de criar senha (CPF novo) ou o convite.
 async fn gravar(
     estado: &EstadoWeb,
     solicitante: i64,
@@ -133,11 +141,13 @@ async fn gravar(
     nome: &str,
     cpf: &str,
 ) -> Response {
-    // O hash roda nos dois casos (CPF novo e existente), então o custo não revela se a pessoa já existe.
-    let senha = senha_temporaria();
-    let Some(senha_hash) = hash_com_limite(senha.clone()).await else {
+    // O hash roda nos dois casos (CPF novo e existente), então o custo não revela se a pessoa já existe (R6). O valor
+    // não é guardado: a senha de quem entra nasce pelo link.
+    if hash_com_limite(senha_temporaria()).await.is_none() {
         return erro(StatusCode::INTERNAL_SERVER_ERROR, "interno");
-    };
+    }
+    let segredo = redefinicao::gerar_segredo();
+    let hash_segredo = redefinicao::hash_do_segredo(&segredo);
     let busca = estado.chave_cpf.busca(cpf);
     let Ok(cifrado) = estado.chave_cpf.cifrar(cpf) else {
         return erro(StatusCode::INTERNAL_SERVER_ERROR, "interno");
@@ -147,7 +157,7 @@ async fn gravar(
         email,
         cpf_busca: &busca,
         cpf_cifrado: &cifrado,
-        senha_hash: &senha_hash,
+        hash_segredo: &hash_segredo,
     };
     let resultado = match banco::convite::convidar_por_cpf(
         &estado.pool,
@@ -166,8 +176,8 @@ async fn gravar(
         situacao = resultado.situacao.nome(),
         pessoa = resultado.pessoa_id()
     );
-    enviar_depois_do_commit(estado, &senha, &resultado);
-    resposta(&resultado, &senha)
+    enviar_depois_do_commit(estado, &segredo, &resultado);
+    resposta(&resultado)
 }
 
 /// Período informado (RFC 3339, com fuso). Vai ao banco em UTC, na faixa de anos `ANO_MINIMO..=ANO_MAXIMO`. Fim tem de
@@ -209,14 +219,13 @@ fn formatar(data: OffsetDateTime) -> Result<String, &'static str> {
     data.format(&Rfc3339).map_err(|_| PERIODO_INVALIDO)
 }
 
-// Resposta do Django (`api.py:122-128`): CPF novo mostra a senha uma vez; os demais só dizem que o convite ficou pendente.
-fn resposta(resultado: &ResultadoConvite, senha: &str) -> Response {
+// CPF novo devolve id e concessão, sem senha nem segredo (o link vai por e-mail); os demais só dizem que ficou pendente.
+fn resposta(resultado: &ResultadoConvite) -> Response {
     let corpo = match resultado.situacao {
         Situacao::Nova { pessoa, concessao } => json!({
             "pendente": false,
             "id": pessoa,
             "concessao_id": concessao,
-            "senha_temporaria": senha,
         }),
         Situacao::Convite { .. } | Situacao::Repetido { .. } | Situacao::JaTem { .. } => {
             json!({ "pendente": true })
@@ -245,14 +254,17 @@ fn resposta_de_erro(solicitante: i64, erro_convite: ErroConvidar) -> Response {
     }
 }
 
-/// E-mail depois do commit e fora da resposta. Senha temporária para CPF novo; convite para CPF existente. Repetido e
+/// E-mail depois do commit e fora da resposta. Link de criar senha para CPF novo; convite para CPF existente. Repetido e
 /// já-tem não mandam nada. O envio em si (e o que vai para o log) é de `envio::enviar_depois_do_commit`.
-fn enviar_depois_do_commit(estado: &EstadoWeb, senha: &str, resultado: &ResultadoConvite) {
+fn enviar_depois_do_commit(estado: &EstadoWeb, segredo: &str, resultado: &ResultadoConvite) {
     let url_base = estado.origem_publica.trim_end_matches('/');
     let (modelo, mensagem) = match &resultado.situacao {
         Situacao::Nova { .. } => (
-            "senha_temporaria",
-            envio::mensagem_senha_temporaria(&resultado.destino_nome, senha),
+            "criacao",
+            envio::mensagem_criacao_de_senha(
+                &resultado.destino_nome,
+                &redefinicao::link(&estado.origem_publica, segredo),
+            ),
         ),
         Situacao::Convite { validade, .. } => (
             "convite",

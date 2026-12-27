@@ -213,19 +213,43 @@ ALTER FUNCTION app.tem_concessao_igual(bigint, bigint, bigint, bigint, bigint, t
 REVOKE ALL ON FUNCTION app.tem_concessao_igual(bigint, bigint, bigint, bigint, bigint, timestamptz, timestamptz, bigint[])
     FROM PUBLIC;
 
+-- ===== Cota de convites de quem convida (Django `convite.py:70-81`) =====
+-- 50 convites ou pessoas criadas na última hora. Lê a pessoa do contexto assinado, sem id de parâmetro. Sem contexto,
+-- recusa (42501). A rota web chama antes do hash (para não gastar vaga do semáforo); a gravação chama de novo, sob trava.
+CREATE OR REPLACE FUNCTION app.cota_convites_esgotada()
+RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, app, pg_temp
+AS $$
+DECLARE
+    quem bigint;
+BEGIN
+    SELECT c.pessoa_id INTO quem FROM app.contexto() c LIMIT 1;
+    IF quem IS NULL THEN
+        RAISE EXCEPTION 'cota_convites_esgotada: sem contexto de pessoa' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN (SELECT count(*) FROM app.convite cv WHERE cv.convidado_por_id = quem AND cv.criado_em > now() - interval '1 hour')
+         + (SELECT count(*) FROM app.evento_auditoria ea
+             WHERE ea.acao = 'pessoa_criada' AND ea.pessoa_id = quem AND ea.criado_em > now() - interval '1 hour') >= 50;
+END
+$$;
+ALTER FUNCTION app.cota_convites_esgotada() OWNER TO phati_migracao;
+REVOKE ALL ON FUNCTION app.cota_convites_esgotada() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.cota_convites_esgotada() TO app;
+
 -- ===== Convidar por CPF (Django `_convidar_numa_transacao`, `_registrar` e `criar_pessoa_e_conceder`) =====
 -- Ordem de travas do Django: pessoa existente, escopo, cargo (compartilhada), autoridade de novo, categoria, cota.
 -- Limites (`convite.py:34-41`): validade 7 dias; reenvio com 60 s e no máximo 4 e-mails; 50 convites por hora por quem convida,
 -- contando convite e pessoa criada na última hora. A auditoria não entra aqui: a camada Rust grava na mesma transação,
 -- com o contrato da allowlist (`dominio::auditoria`). A exceção é `pessoa_criada`, gravada aqui: a cota conta por ela e
 -- não pode depender de a camada Rust auditar. Devolve `substituidos` para a auditoria de cancelamento.
--- Situações: 'nova' (CPF novo: pessoa, concessão e senha temporária), 'convite' (CPF já existe: convite pendente),
+-- Situações: 'nova' (CPF novo: pessoa, concessão e link de criar senha, 24 h), 'convite' (CPF já existe: convite pendente),
 -- 'repetido' (mesmo convite pendente: nada muda) e 'ja_tem' (a pessoa já tem o acesso: nada a enviar).
 CREATE OR REPLACE FUNCTION app.convidar_por_cpf(
     cargo_alvo bigint, empresa_alvo bigint, fazenda_alvo bigint, sub_area_alvo bigint,
     inicio_alvo timestamptz, fim_alvo timestamptz, categorias_alvo bigint[],
     nome_destino text, email_destino text, cpf_busca_destino text, cpf_cifrado_destino bytea,
-    senha_hash_destino text
+    hash_segredo_destino text
 )
 RETURNS TABLE (
     situacao text, id_pessoa bigint, id_convite bigint, id_concessao bigint, substituidos bigint[],
@@ -297,23 +321,24 @@ BEGIN
 
     -- Cota por quem convida (`convite.py:70-81`): trava consultiva por remetente, depois a contagem.
     PERFORM pg_advisory_xact_lock(5301, quem::integer);
-    IF (SELECT count(*) FROM app.convite cv WHERE cv.convidado_por_id = quem AND cv.criado_em > now() - interval '1 hour')
-     + (SELECT count(*) FROM app.evento_auditoria ea
-         WHERE ea.acao = 'pessoa_criada' AND ea.pessoa_id = quem AND ea.criado_em > now() - interval '1 hour') >= 50 THEN
+    IF app.cota_convites_esgotada() THEN
         RAISE EXCEPTION 'convites_demais' USING ERRCODE = 'check_violation';
     END IF;
 
-    -- CPF novo: pessoa com senha temporária, auditoria `pessoa_criada` (conta na cota de quem convida, `convite.py:70-81`)
+    -- CPF novo: pessoa sem senha com link de criar senha, auditoria `pessoa_criada` (conta na cota de quem convida, `convite.py:70-81`)
     -- e concessão do cargo (aceite implícito, `delegacao.py:179-191`). Colisão de CPF (outra transação criou a pessoa):
     -- o unique_violation sai sem tratar aqui. A transação aborta, solta escopo e cargo, e a camada Rust refaz uma vez com
     -- a pessoa travada primeiro (`convite.py:149-156`, Sourcery PR #32). Tratar aqui segurava escopo e cargo enquanto
     -- esperava a pessoa, o ciclo que o Django evitou.
     IF pessoa_existente IS NULL THEN
         pessoa_nova := nextval(pg_get_serial_sequence('app.pessoa', 'id'));
+        -- Sem senha: senha_hash vazio (login recusa), e o link de criar senha (24 h, uso único) vai por e-mail.
         INSERT INTO app.pessoa (id, cpf, senha_hash, cpf_busca, cpf_cifrado, nome, email,
                                 deve_trocar_senha, senha_temporaria_ate, empresa_origem_id)
-        VALUES (pessoa_nova, 'removido:' || pessoa_nova, senha_hash_destino, cpf_busca_destino, cpf_cifrado_destino,
-                nome_destino, email_destino, true, statement_timestamp() + interval '72 hours', empresa_alvo);
+        VALUES (pessoa_nova, 'removido:' || pessoa_nova, '', cpf_busca_destino, cpf_cifrado_destino,
+                nome_destino, email_destino, true, NULL, empresa_alvo);
+        INSERT INTO app.pedido_redefinicao (pessoa_id, hash_segredo, solicitado_por_id, expira_em, finalidade)
+        VALUES (pessoa_nova, hash_segredo_destino, quem, now() + interval '24 hours', 'criacao');
         INSERT INTO app.evento_auditoria (pessoa_id, acao, detalhe, alvo_tipo, alvo_id, empresa_id)
         VALUES (quem, 'pessoa_criada', '{}'::jsonb, 'Pessoa', pessoa_nova, empresa_alvo);
         INSERT INTO app.concessao (pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id, inicio, fim, concedida_por_id)

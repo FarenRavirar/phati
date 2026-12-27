@@ -292,6 +292,30 @@ async fn segundo_pedido_dentro_do_minuto_nao_envia_nem_grava() {
     common::limpar(&base, &nome).await;
 }
 
+// Convite pendente (finalidade 'criacao', 24 h) não pode bloquear o esqueci: o pedido de redefinição sai com e-mail.
+#[tokio::test]
+async fn convite_pendente_nao_bloqueia_o_esqueci_senha() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    sqlx::query(
+        "INSERT INTO app.pedido_redefinicao (pessoa_id, hash_segredo, solicitado_por_id, expira_em, finalidade)
+         VALUES (7, $1, NULL, now() + interval '24 hours', 'criacao')",
+    )
+    .bind(banco::sha256_hex(b"convite-pendente-sintetico"))
+    .execute(&superusuario)
+    .await
+    .unwrap();
+    let (status, _) = pedir(&app, common::CPF_SINTETICO, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let mensagens = esperar_mensagens(&recebidas, 1).await;
+    assert_eq!(
+        mensagens.len(),
+        1,
+        "convite pendente não bloqueia o esqueci-senha"
+    );
+    common::limpar(&base, &nome).await;
+}
+
 #[tokio::test]
 async fn teto_de_cinco_pedidos_por_hora_recusa_o_sexto() {
     let (porta, recebidas) = servidor_smtp(Duration::ZERO);
@@ -710,5 +734,106 @@ async fn papel_app_nao_le_cpf_cifrado_nem_pedido_sem_contexto() {
         .unwrap();
     assert_eq!(email, EMAIL_PESSOA, "app lê e-mail para o envio");
     let _ = recebidas;
+    common::limpar(&base, &nome).await;
+}
+
+// Link de criar senha (convite por CPF novo ou titular, finalidade 'criacao'): a pessoa 7 nasce sem senha, como o banco
+// deixa, e o segredo é conhecido aqui. `segundos` é o quanto falta para o link vencer (negativo: já venceu).
+const SEGREDO_DE_CRIACAO: &str = "segredo-de-criacao-sintetico";
+
+async fn pessoa_sem_senha_com_link(superusuario: &PgPool, finalidade: &str, segundos: f64) {
+    sqlx::query("UPDATE app.pessoa SET senha_hash = '', deve_trocar_senha = true WHERE id = 7")
+        .execute(superusuario)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO app.pedido_redefinicao (pessoa_id, hash_segredo, solicitado_por_id, expira_em, finalidade)
+         VALUES (7, $1, NULL, now() + make_interval(secs => $2), $3)",
+    )
+    .bind(banco::sha256_hex(SEGREDO_DE_CRIACAO.as_bytes()))
+    .bind(segundos)
+    .bind(finalidade)
+    .execute(superusuario)
+    .await
+    .unwrap();
+}
+
+async fn senha_gravada(superusuario: &PgPool) -> String {
+    sqlx::query_scalar("SELECT senha_hash FROM app.pessoa WHERE id = 7")
+        .fetch_one(superusuario)
+        .await
+        .unwrap()
+}
+
+// Dentro de 24 h (aqui, 23 h 59 min): a senha é gravada, a troca obrigatória sai e o link é gasto.
+#[tokio::test]
+async fn link_de_criar_senha_dentro_de_24_horas_grava_a_senha() {
+    let (porta, _recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    pessoa_sem_senha_com_link(&superusuario, "criacao", 86340.0).await;
+    let (status, corpo) = confirmar(&app, SEGREDO_DE_CRIACAO, SENHA_FORTE).await;
+    assert_eq!((status, corpo.as_str()), (StatusCode::NO_CONTENT, ""));
+    assert_ne!(senha_gravada(&superusuario).await, "", "a senha foi criada");
+    let deve_trocar: bool =
+        sqlx::query_scalar("SELECT deve_trocar_senha FROM app.pessoa WHERE id = 7")
+            .fetch_one(&superusuario)
+            .await
+            .unwrap();
+    assert!(!deve_trocar, "criar a senha tira a troca obrigatória");
+    let (status_de_novo, _) = confirmar(&app, SEGREDO_DE_CRIACAO, SENHA_FORTE).await;
+    assert_eq!(status_de_novo, StatusCode::BAD_REQUEST, "uso único");
+    common::limpar(&base, &nome).await;
+}
+
+// Vencido (24 h mais 1 s, aqui: já venceu): recusa e não grava senha.
+#[tokio::test]
+async fn link_de_criar_senha_vencido_recusa_e_nao_grava() {
+    let (porta, _recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    pessoa_sem_senha_com_link(&superusuario, "criacao", -1.0).await;
+    let (status, corpo) = confirmar(&app, SEGREDO_DE_CRIACAO, SENHA_FORTE).await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"link_invalido"}"#)
+    );
+    assert_eq!(senha_gravada(&superusuario).await, "", "nada gravado");
+    common::limpar(&base, &nome).await;
+}
+
+// Cinco senhas recusadas gastam as tentativas do link: a sexta, mesmo certa, responde link inválido.
+#[tokio::test]
+async fn link_de_criar_senha_recusa_a_sexta_tentativa() {
+    let (porta, _recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    pessoa_sem_senha_com_link(&superusuario, "criacao", 86340.0).await;
+    for _ in 0..5 {
+        let (status, corpo) = confirmar(&app, SEGREDO_DE_CRIACAO, "curta-demais").await;
+        assert_eq!(
+            (status, corpo.as_str()),
+            (StatusCode::BAD_REQUEST, r#"{"erro":"senha_curta"}"#)
+        );
+    }
+    let (status, corpo) = confirmar(&app, SEGREDO_DE_CRIACAO, SENHA_FORTE).await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"link_invalido"}"#),
+        "a sexta tentativa não vale"
+    );
+    assert_eq!(senha_gravada(&superusuario).await, "", "nada gravado");
+    common::limpar(&base, &nome).await;
+}
+
+// Esqueci-senha continua com 10 min: um link de redefinição vencido não grava senha.
+#[tokio::test]
+async fn link_de_redefinicao_vencido_recusa() {
+    let (porta, _recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    pessoa_sem_senha_com_link(&superusuario, "redefinicao", -1.0).await;
+    let (status, corpo) = confirmar(&app, SEGREDO_DE_CRIACAO, SENHA_FORTE).await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"link_invalido"}"#)
+    );
+    assert_eq!(senha_gravada(&superusuario).await, "", "nada gravado");
     common::limpar(&base, &nome).await;
 }

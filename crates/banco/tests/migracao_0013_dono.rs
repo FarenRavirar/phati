@@ -1,7 +1,8 @@
 //! Migração 0013 aplicada pelo papel dono (NOSUPERUSER NOBYPASSRLS, como `servidor/banco/papeis.sql`), sobre um banco que
-//! já tem a 0012. Confere o dono de cada uma das dez funções (sete da 0013 e três da 0014), o REVOKE de PUBLIC e o EXECUTE:
-//! o papel app executa cinco, as duas de entrada da 0013 (`pode_convidar` e `convidar_por_cpf`) e as três da 0014
-//! (`convites_recebidos`, `aceitar_convite`, `recusar_convite`); as cinco auxiliares da 0013 rodam dentro delas, com o dono.
+//! já tem a 0012. Confere o dono de cada uma das onze funções (oito da 0013 e três da 0014), o REVOKE de PUBLIC e o EXECUTE:
+//! o papel app executa seis, as três de entrada da 0013 (`pode_convidar`, `cota_convites_esgotada` e `convidar_por_cpf`)
+//! e as três da 0014 (`convites_recebidos`, `aceitar_convite`, `recusar_convite`); as cinco auxiliares da 0013 rodam
+//! dentro delas, com o dono.
 //! Mesmo molde de `migracao_0012_dono.rs`. Banco próprio, criado e removido aqui.
 mod common;
 
@@ -10,7 +11,8 @@ use sqlx::PgPool;
 const DONO: &str = "dono_migracao_0013_teste";
 
 // (função, o papel app executa?). As de entrada são as duas que o app chama; as demais rodam dentro delas.
-const FUNCOES: [(&str, bool); 10] = [
+const FUNCOES: [(&str, bool); 11] = [
+    ("app.cota_convites_esgotada()", true),
     (
         "app.pode_convidar(bigint, bigint, bigint, bigint, timestamptz, bigint[])",
         true,

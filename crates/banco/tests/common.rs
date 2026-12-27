@@ -888,6 +888,8 @@ pub async fn empresa(pool: &PgPool) -> Empresa {
     let chave = chave_teste();
     let cpf = cpf_de(base_cpf(), 1);
     let nome = format!("Empresa Convite {}", nanos());
+    // O hash do segredo é único no banco: cada criação leva o seu.
+    let hash_segredo = banco::sha256_hex(format!("segredo-{}", nanos()).as_bytes());
     let criada = criar_empresa_com_titular(
         pool,
         plataforma,
@@ -897,7 +899,7 @@ pub async fn empresa(pool: &PgPool) -> Empresa {
             email_titular: "admin@exemplo.test",
             cpf_busca: &chave.busca(&cpf),
             cpf_cifrado: &chave.cifrar(&cpf).unwrap(),
-            senha_hash: "hash",
+            hash_segredo: &hash_segredo,
         },
         &segredo,
     )
@@ -1017,12 +1019,13 @@ pub async fn convidar(
     let busca = chave.busca(cpf);
     let cifrado = chave.cifrar(cpf).unwrap();
     let segredo = segredo(pool).await;
+    let hash_segredo = banco::sha256_hex(format!("segredo-{}", nanos()).as_bytes());
     let pessoa = NovoConvite {
         nome: "Convidado Sintetico",
         email: "convidado@exemplo.test",
         cpf_busca: &busca,
         cpf_cifrado: &cifrado,
-        senha_hash: "hash",
+        hash_segredo: &hash_segredo,
     };
     convidar_por_cpf(pool, quem, esc, &pessoa, &segredo).await
 }
