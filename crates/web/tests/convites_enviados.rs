@@ -8,10 +8,9 @@ use axum::{
     body::Body,
     http::{HeaderMap, Request, StatusCode, header},
 };
-use common::convite::{Cenario, ORIGEM, cenario, texto};
+use common::convite::{Cenario, ORIGEM, cenario, pedido_sem_corpo as pedido, resposta_de};
 use common::nova_pessoa;
 use common::smtp::{Recebida, corpo_decodificado, esperar_mensagens, servidor_smtp_que_recusa};
-use tower::ServiceExt;
 
 // A pessoa logada no cenário é a 7, Administradora da empresa: ela convida e vê os próprios convites.
 const LOGADA: i64 = 7;
@@ -41,24 +40,6 @@ async fn ajustar(c: &Cenario, convite: i64, sql: &str) {
     .execute(&c.superusuario)
     .await
     .unwrap();
-}
-
-// Pedido com a sessão da logada, origem do próprio site, corpo vazio e, quando dado, o token CSRF.
-fn pedido(c: &Cenario, metodo: &str, uri: &str, token: Option<&str>) -> Request<Body> {
-    let mut pedido = Request::builder()
-        .method(metodo)
-        .uri(uri)
-        .header(header::COOKIE, c.cookie.as_str())
-        .header(header::ORIGIN, ORIGEM)
-        .header(header::CONTENT_LENGTH, "0");
-    if let Some(valor) = token {
-        pedido = pedido.header("x-csrf-token", valor);
-    }
-    pedido.body(Body::empty()).unwrap()
-}
-
-async fn resposta_de(c: &Cenario, pedido: Request<Body>) -> Resposta {
-    texto(c.app.clone().oneshot(pedido).await.unwrap()).await
 }
 
 fn tem_no_store(cabecalhos: &HeaderMap) -> bool {
@@ -194,6 +175,59 @@ async fn cancelar_alheio_inexistente_e_id_ruim_respondem_404() {
         (ruim.0, tem_no_store(&ruim.1), ruim.2.as_str()),
         (StatusCode::NOT_FOUND, true, "")
     );
+    assert_eq!(
+        situacao(&c, alheio).await,
+        (false, 1),
+        "convite alheio intacto"
+    );
+    c.fechar().await;
+}
+
+// DELETE de navegador vem sem Content-Length: com sessão, origem e token, cancela (204); sem origem, 403 e nada muda.
+#[tokio::test]
+async fn cancelar_aceita_delete_sem_content_length_e_mantem_origem_e_csrf() {
+    let c = cenario(0).await;
+    let meu = convite_de(&c, LOGADA).await;
+    let sem_corpo = |origem: bool| {
+        let mut pedido = Request::builder()
+            .method("DELETE")
+            .uri(format!("/convites-enviados/{meu}"))
+            .header(header::COOKIE, c.cookie.as_str())
+            .header("x-csrf-token", c.token.as_str());
+        if origem {
+            pedido = pedido.header(header::ORIGIN, ORIGEM);
+        }
+        pedido.body(Body::empty()).unwrap()
+    };
+    let sem_origem = resposta_de(&c, sem_corpo(false)).await;
+    assert_eq!(sem_origem.0, StatusCode::FORBIDDEN);
+    assert_eq!(situacao(&c, meu).await, (false, 1));
+
+    let (status, cabecalhos, _) = resposta_de(&c, sem_corpo(true)).await;
+    assert_eq!(
+        (status, tem_no_store(&cabecalhos)),
+        (StatusCode::NO_CONTENT, true)
+    );
+    assert_eq!(situacao(&c, meu).await, (true, 1));
+    c.fechar().await;
+}
+
+// Reenviar convite alheio pela URL direta, com sessão, origem e token válidos: 404 sem corpo e o contador fica como está.
+#[tokio::test]
+async fn reenviar_alheio_por_url_direta_responde_404_e_nao_conta_envio() {
+    let c = cenario(0).await;
+    let alheio = convite_de(&c, nova_pessoa(&c.superusuario, false, None).await).await;
+    let (status, _, corpo) = resposta_de(
+        &c,
+        pedido(
+            &c,
+            "POST",
+            &format!("/convites-enviados/{alheio}/reenviar"),
+            Some(&c.token),
+        ),
+    )
+    .await;
+    assert_eq!((status, corpo.as_str()), (StatusCode::NOT_FOUND, ""));
     assert_eq!(
         situacao(&c, alheio).await,
         (false, 1),

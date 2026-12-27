@@ -1038,19 +1038,23 @@ async fn proteger_mutacao(
         &Method::POST | &Method::PUT | &Method::PATCH | &Method::DELETE
     ) && !rota_somente_leitura(request.uri().path())
     {
-        let Some(comprimento) = request.headers().get(header::CONTENT_LENGTH) else {
-            return StatusCode::LENGTH_REQUIRED.into_response();
-        };
-        let Ok(comprimento) = comprimento
-            .to_str()
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .ok_or(())
-        else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        if comprimento > LIMITE_CORPO {
-            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        // DELETE sem corpo vem do navegador sem Content-Length: vale como corpo vazio. Origem e CSRF seguem exigidos.
+        match request.headers().get(header::CONTENT_LENGTH) {
+            None if *request.method() == Method::DELETE => {}
+            None => return StatusCode::LENGTH_REQUIRED.into_response(),
+            Some(comprimento) => {
+                let Ok(comprimento) = comprimento
+                    .to_str()
+                    .ok()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .ok_or(())
+                else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                if comprimento > LIMITE_CORPO {
+                    return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+                }
+            }
         }
         let Some(origem) = request
             .headers()

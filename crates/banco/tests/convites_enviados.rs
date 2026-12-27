@@ -6,66 +6,9 @@ mod common;
 use banco::convite::{
     ErroResposta as E, Escopo, Situacao, cancelar, listar_enviados, recusar, reenviar,
 };
-use common::{Empresa, base_cpf, cargo_base, convidador, convidar, cpf_de};
-use common::{empresa, nova_pessoa, segredo};
-use sqlx::{AssertSqlSafe, PgPool, Postgres};
-
-// Comando sem resultado. Só entram no SQL ids e números do próprio teste.
-async fn exec<'c>(executor: impl sqlx::Executor<'c, Database = Postgres>, sql: String) {
-    sqlx::raw_sql(AssertSqlSafe(sql))
-        .execute(executor)
-        .await
-        .unwrap();
-}
-
-async fn um<T>(pool: &PgPool, sql: String) -> T
-where
-    T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
-{
-    sqlx::query_as(AssertSqlSafe(sql))
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-// CPF sintético: a base é sorteada por processo; `n` distingue as pessoas do teste.
-fn cpf(n: u128) -> String {
-    static BASE: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
-    cpf_de(*BASE.get_or_init(base_cpf), n)
-}
-
-async fn montar() -> (PgPool, Empresa, i64) {
-    let pool = common::banco().await;
-    let e = empresa(&pool).await;
-    let tec = cargo_base(&pool, e.id, "tecnico").await;
-    (pool, e, tec)
-}
-
-// Escopo da fazenda A, sem categoria, sem período (período aberto).
-fn esc<'a>(cargo: i64, e: &Empresa, cats: &'a [i64]) -> Escopo<'a> {
-    Escopo {
-        cargo_id: cargo,
-        empresa_id: e.id,
-        fazenda_id: Some(e.fazenda_a),
-        sub_area_id: None,
-        inicio: None,
-        fim: None,
-        categorias: cats,
-    }
-}
-
-// Pessoa nova (CPF `n`) com convite pendente de `quem` no escopo dado. Devolve (pessoa, convite).
-async fn pessoa_com_convite(pool: &PgPool, quem: i64, escopo: Escopo<'_>, n: u128) -> (i64, i64) {
-    let pessoa = nova_pessoa(pool, false, Some(&cpf(n))).await;
-    match convidar(pool, quem, &escopo, &cpf(n))
-        .await
-        .expect("convite gravado")
-        .situacao
-    {
-        Situacao::Convite { convite, .. } => (pessoa, convite),
-        outra => panic!("devia gravar convite: {outra:?}"),
-    }
-}
+use common::{Empresa, cargo_base, convidador, convidar};
+use common::{cpf, esc, exec, montar, nova_pessoa, pessoa_com_convite, segredo, um};
+use sqlx::PgPool;
 
 async fn convite_de(pool: &PgPool, quem: i64, e: &Empresa, cargo: i64, n: u128) -> (i64, i64) {
     pessoa_com_convite(pool, quem, esc(cargo, e, &[]), n).await
@@ -334,6 +277,47 @@ async fn reenviar_renova_conta_o_envio_e_audita_com_reenvio() {
         .await
         .expect("vencido por prazo também renova");
     assert_eq!(envios(&pool, c).await, 3);
+}
+
+// Nome nulo do destinatário (`app.pessoa.nome` aceita NULL) não quebra o reenvio: sai com destino vazio, como na criação.
+#[tokio::test]
+async fn reenviar_com_destinatario_sem_nome_devolve_nome_vazio() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    let (p, c) = convite_de(&pool, e.admin, &e, tec, 533).await;
+    exec(
+        &pool,
+        format!("UPDATE app.pessoa SET nome = NULL WHERE id = {p}"),
+    )
+    .await;
+    ajustar(&pool, c, "enviado_em = now() - interval '2 minutes'").await;
+    let r = reenviar(&pool, e.admin, c, &s)
+        .await
+        .expect("reenvia sem nome");
+    assert_eq!(r.destino_nome, "");
+    assert_eq!(envios(&pool, c).await, 2);
+}
+
+// Trava de envio: o reenvio espera a trava consultiva de `convidar_por_cpf` (5301, quem) e só depois conta o envio.
+#[tokio::test]
+async fn reenviar_espera_a_trava_de_envio_do_convidador() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    let (_, c) = convite_de(&pool, e.admin, &e, tec, 534).await;
+    ajustar(&pool, c, "enviado_em = now() - interval '2 minutes'").await;
+    let mut segurando = pool.begin().await.unwrap();
+    exec(
+        &mut *segurando,
+        format!("SELECT pg_advisory_xact_lock(5301, {}::integer)", e.admin),
+    )
+    .await;
+    let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
+    let tarefa = tokio::spawn(async move { reenviar(&pool2, admin, c, &s2).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!tarefa.is_finished(), "o reenvio tem de esperar a trava");
+    segurando.commit().await.unwrap();
+    tarefa.await.unwrap().expect("reenvia depois da trava");
+    assert_eq!(envios(&pool, c).await, 2);
 }
 
 // Recusas: cedo (60 s), teto de 4 envios, período encerrado (`convite_vencido`), respondido, de outro e inexistente.

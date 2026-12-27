@@ -9,9 +9,8 @@ use axum::{
 };
 use common::Coletor;
 use common::banco_apoio::{cargo_base, conceder};
-use common::convite::{Cenario, ORIGEM, cenario, texto};
+use common::convite::{Cenario, cenario, pedido_sem_corpo, resposta_de};
 use common::nova_pessoa;
-use tower::ServiceExt;
 use web::log_global::instalar_log_com_saida;
 
 const CPF_CONVIDADOR: &str = "98765432100";
@@ -55,20 +54,7 @@ fn get(cookie: Option<&str>) -> Request<Body> {
 
 // POST de pedido: sessão, origem do próprio site, corpo vazio com tamanho e, quando dado, o token.
 fn pedido_post(c: &Cenario, uri: &str, token: Option<&str>) -> Request<Body> {
-    let mut pedido = Request::builder()
-        .method("POST")
-        .uri(uri)
-        .header(header::COOKIE, c.cookie.as_str())
-        .header(header::ORIGIN, ORIGEM)
-        .header(header::CONTENT_LENGTH, "0");
-    if let Some(valor) = token {
-        pedido = pedido.header("x-csrf-token", valor);
-    }
-    pedido.body(Body::empty()).unwrap()
-}
-
-async fn resposta_de(c: &Cenario, pedido: Request<Body>) -> Resposta {
-    texto(c.app.clone().oneshot(pedido).await.unwrap()).await
+    pedido_sem_corpo(c, "POST", uri, token)
 }
 
 async fn responder(c: &Cenario, convite: i64, acao: &str) -> Resposta {

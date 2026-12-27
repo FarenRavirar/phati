@@ -4,8 +4,6 @@
 //! `migracao_0013_dono.rs`. Banco próprio, criado e removido aqui.
 mod common;
 
-use sqlx::PgPool;
-
 const DONO: &str = "dono_migracao_0015_teste";
 
 // (função, o papel app executa?). As três de entrada são chamadas pelo app; `convida_no_lugar` só pelas de entrada.
@@ -18,40 +16,6 @@ const FUNCOES: [(&str, bool); 4] = [
         false,
     ),
 ];
-
-async fn consulta_bool(su: &PgPool, sql: String) -> bool {
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-        .fetch_one(su)
-        .await
-        .unwrap()
-}
-
-async fn conferir_funcoes(su: &PgPool) {
-    for (funcao, app_executa) in FUNCOES {
-        let dono_da_funcao: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT pg_get_userbyid(p.proowner)::text FROM pg_proc p WHERE p.oid = '{funcao}'::regprocedure"
-        )))
-        .fetch_one(su)
-        .await
-        .unwrap();
-        assert_eq!(
-            dono_da_funcao, "phati_migracao",
-            "{funcao} com o dono da migração"
-        );
-        let publico = consulta_bool(
-            su,
-            format!("SELECT has_function_privilege('public', '{funcao}', 'EXECUTE')"),
-        )
-        .await;
-        assert!(!publico, "{funcao}: PUBLIC não executa");
-        let app = consulta_bool(
-            su,
-            format!("SELECT has_function_privilege('app', '{funcao}', 'EXECUTE')"),
-        )
-        .await;
-        assert_eq!(app, app_executa, "{funcao}: o papel app executa");
-    }
-}
 
 #[tokio::test]
 async fn migracao_0015_pelo_dono_cria_as_funcoes_com_dono_e_execute_certo() {
@@ -76,7 +40,7 @@ async fn migracao_0015_pelo_dono_cria_as_funcoes_com_dono_e_execute_certo() {
         .expect("0015 aplicada inteira pelo dono");
     drop(conexao);
 
-    conferir_funcoes(&su).await;
+    common::conferir_funcoes_dono(&su, &FUNCOES).await;
 
     dono.close().await;
     su.close().await;

@@ -6,8 +6,6 @@
 //! Mesmo molde de `migracao_0012_dono.rs`. Banco próprio, criado e removido aqui.
 mod common;
 
-use sqlx::PgPool;
-
 const DONO: &str = "dono_migracao_0013_teste";
 
 // (função, o papel app executa?). As de entrada são as duas que o app chama; as demais rodam dentro delas.
@@ -37,41 +35,6 @@ const FUNCOES: [(&str, bool); 11] = [
     ("app.recusar_convite(bigint)", true),
 ];
 
-async fn consulta_bool(su: &PgPool, sql: String) -> bool {
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-        .fetch_one(su)
-        .await
-        .unwrap()
-}
-
-// As funções da 0013: dono phati_migracao, PUBLIC sem EXECUTE, e o papel app executa só as de entrada.
-async fn conferir_funcoes(su: &PgPool) {
-    for (funcao, app_executa) in FUNCOES {
-        let dono_da_funcao: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT pg_get_userbyid(p.proowner)::text FROM pg_proc p WHERE p.oid = '{funcao}'::regprocedure"
-        )))
-        .fetch_one(su)
-        .await
-        .unwrap();
-        assert_eq!(
-            dono_da_funcao, "phati_migracao",
-            "{funcao} com o dono da migração"
-        );
-        let publico = consulta_bool(
-            su,
-            format!("SELECT has_function_privilege('public', '{funcao}', 'EXECUTE')"),
-        )
-        .await;
-        assert!(!publico, "{funcao}: PUBLIC não executa");
-        let app = consulta_bool(
-            su,
-            format!("SELECT has_function_privilege('app', '{funcao}', 'EXECUTE')"),
-        )
-        .await;
-        assert_eq!(app, app_executa, "{funcao}: o papel app executa");
-    }
-}
-
 #[tokio::test]
 async fn migracao_0013_e_0014_pelo_dono_criam_as_funcoes_com_dono_e_execute_certos() {
     let base = std::env::var("PHATI_TEST_DATABASE_URL")
@@ -99,7 +62,7 @@ async fn migracao_0013_e_0014_pelo_dono_criam_as_funcoes_com_dono_e_execute_cert
         .expect("0014 aplicada inteira pelo dono");
     drop(conexao);
 
-    conferir_funcoes(&su).await;
+    common::conferir_funcoes_dono(&su, &FUNCOES).await;
 
     dono.close().await;
     su.close().await;

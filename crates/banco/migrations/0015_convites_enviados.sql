@@ -119,6 +119,9 @@ BEGIN
         RAISE EXCEPTION 'convite_nao_encontrado' USING ERRCODE = 'no_data_found';
     END IF;
     PERFORM 1 FROM app.pessoa p WHERE p.id = quem FOR NO KEY UPDATE;
+    -- Mesma trava consultiva de `app.convidar_por_cpf` (0013): a substituição lê `envios` e `enviado_em` sem travar o convite,
+    -- então o reenvio tem de esperá-la, senão os dois gravam e enviam juntos (cinco envios, dois dentro de 60 s).
+    PERFORM pg_advisory_xact_lock(5301, quem::integer);
     SELECT x.* INTO cv FROM app.convite x WHERE x.id = convite_id AND x.convidado_por_id = quem FOR UPDATE;
     IF NOT FOUND OR NOT app.convida_no_lugar(quem, cv.empresa_id, cv.fazenda_id, cv.sub_area_id)
        OR app.escopo_arquivado_de(cv.empresa_id, cv.fazenda_id, cv.sub_area_id) THEN
@@ -138,7 +141,8 @@ BEGIN
     END IF;
     UPDATE app.convite x SET expira_em = expira, enviado_em = now(), envios = (cv.envios + 1)::smallint WHERE x.id = cv.id;
     RETURN QUERY
-        SELECT cv.empresa_id, cv.pessoa_id, p.nome, p.email, cv.empresa_nome, cv.cargo_nome,
+        -- Nome nulo (`app.pessoa.nome` aceita NULL) vira vazio, como na criação do convite (`de_linha`, `unwrap_or_default`).
+        SELECT cv.empresa_id, cv.pessoa_id, COALESCE(p.nome, ''), p.email, cv.empresa_nome, cv.cargo_nome,
                to_char(expira AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY')
           FROM app.pessoa p
          WHERE p.id = cv.pessoa_id;

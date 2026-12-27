@@ -124,6 +124,29 @@ pub async fn texto(resposta: Response) -> (StatusCode, HeaderMap, String) {
     )
 }
 
+// Pedido com a sessão de `c`, origem do próprio site, corpo vazio (`Content-Length: 0`) e, quando dado, o token CSRF.
+pub fn pedido_sem_corpo(
+    c: &Cenario,
+    metodo: &str,
+    uri: &str,
+    token: Option<&str>,
+) -> Request<Body> {
+    let mut pedido = Request::builder()
+        .method(metodo)
+        .uri(uri)
+        .header(header::COOKIE, c.cookie.as_str())
+        .header(header::ORIGIN, ORIGEM)
+        .header(header::CONTENT_LENGTH, "0");
+    if let Some(valor) = token {
+        pedido = pedido.header("x-csrf-token", valor);
+    }
+    pedido.body(Body::empty()).unwrap()
+}
+
+pub async fn resposta_de(c: &Cenario, pedido: Request<Body>) -> (StatusCode, HeaderMap, String) {
+    texto(c.app.clone().oneshot(pedido).await.unwrap()).await
+}
+
 pub async fn convites_do_cpf(pool: &PgPool, cpf: &str) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM app.convite cv JOIN app.pessoa p ON p.id = cv.pessoa_id WHERE p.cpf_busca = $1")
         .bind(chave_teste().busca(cpf))
