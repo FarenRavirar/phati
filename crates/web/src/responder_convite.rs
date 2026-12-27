@@ -83,7 +83,7 @@ pub async fn recusar(
 }
 
 // Id que não é inteiro de 64 bits não existe como convite: mesma resposta 404 do convite inexistente.
-fn id_do_convite(texto: &str) -> Option<i64> {
+pub(crate) fn id_do_convite(texto: &str) -> Option<i64> {
     texto.parse::<i64>().ok()
 }
 
@@ -100,7 +100,7 @@ fn de_convite(convite: &ConviteRecebido) -> Value {
     })
 }
 
-fn resposta_de_erro(pessoa: i64, erro_resposta: ErroResposta) -> Response {
+pub(crate) fn resposta_de_erro(pessoa: i64, erro_resposta: ErroResposta) -> Response {
     match erro_resposta {
         // Convite de outra pessoa e inexistente: a mesma resposta vazia, sem dizer qual dos dois.
         ErroResposta::NaoEncontrado => StatusCode::NOT_FOUND.into_response(),
@@ -111,6 +111,8 @@ fn resposta_de_erro(pessoa: i64, erro_resposta: ErroResposta) -> Response {
         ErroResposta::CategoriaIncompativel => {
             erro(StatusCode::BAD_REQUEST, "categoria_incompativel")
         }
+        ErroResposta::ReenvioEsgotado => erro(StatusCode::BAD_REQUEST, "reenvio_esgotado"),
+        ErroResposta::ReenvioCedo => erro(StatusCode::BAD_REQUEST, "reenvio_cedo"),
         ErroResposta::Banco(_) => {
             // Só o tipo: o erro do banco pode citar SQL ou dado.
             tracing::error!(

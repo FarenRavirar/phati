@@ -376,6 +376,12 @@ pub enum ErroResposta {
     /// Cargo virou Curador depois do envio e o convite tem categoria: Django `categoria_incompativel`.
     #[error("categoria não aceita neste cargo")]
     CategoriaIncompativel,
+    /// Quatro envios já feitos (Django `reenvio_esgotado`).
+    #[error("limite de reenvios do convite")]
+    ReenvioEsgotado,
+    /// Menos de 60 s desde o último envio (Django `reenvio_cedo`).
+    #[error("aguarde antes de reenviar")]
+    ReenvioCedo,
     #[error(transparent)]
     Banco(#[from] ErroBanco),
 }
@@ -491,6 +497,103 @@ pub async fn recusar(
     Ok(())
 }
 
+/// Convite enviado por quem chama (Django `convites_enviados`, `permissao/api.py:343-350`). Datas em UTC, RFC 3339.
+/// Não traz a pessoa convidada: quem convida não vê dado de quem já existe (R24).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct ConviteEnviado {
+    pub id: i64,
+    pub cargo_nome: String,
+    pub empresa_nome: String,
+    pub criado_em: String,
+    pub expira_em: String,
+    pub vencido: bool,
+}
+
+/// Reenvio feito: o que a camada web precisa para mandar o e-mail de convite, depois do commit.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct Reenvio {
+    pub empresa_id: i64,
+    pub pessoa_id: i64,
+    pub destino_nome: String,
+    pub destino_email: Option<String>,
+    pub empresa_nome: String,
+    pub cargo_nome: String,
+    /// Validade nova em `DD/MM/AAAA` (fuso de São Paulo), como o e-mail de convite de CPF já existente.
+    pub validade: String,
+}
+
+/// Convites enviados por quem chama, na ordem do id. Só os lugares onde ele ainda convida (a função confere).
+pub async fn listar_enviados(
+    pool: &PgPool,
+    quem: i64,
+    segredo: &[u8],
+) -> Result<Vec<ConviteEnviado>, ErroBanco> {
+    let mut tx = transacao_do_solicitante(pool, quem, segredo).await?;
+    let lista = sqlx::query_as("SELECT * FROM app.convites_enviados()")
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(lista)
+}
+
+/// Cancela o convite de quem chama e audita `convite_cancelado` na mesma transação.
+pub async fn cancelar(
+    pool: &PgPool,
+    quem: i64,
+    convite: i64,
+    segredo: &[u8],
+) -> Result<(), ErroResposta> {
+    let mut tx = transacao_do_solicitante(pool, quem, segredo).await?;
+    let (empresa_id, pessoa_id): (i64, i64) =
+        sqlx::query_as("SELECT empresa_id, pessoa_id FROM app.cancelar_convite($1)")
+            .bind(convite)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(traduzir_resposta)?;
+    let detalhe = objeto(json!({"pessoa_id": pessoa_id}));
+    evento(
+        &mut tx,
+        quem,
+        "convite_cancelado",
+        detalhe,
+        "Convite",
+        convite,
+        empresa_id,
+    )
+    .await?;
+    tx.commit().await.map_err(ErroBanco::from)?;
+    Ok(())
+}
+
+/// Reenvia o convite de quem chama (renova 7 dias e soma um envio) e audita `convite_criado` com `reenvio: true` na
+/// mesma transação. O e-mail não sai aqui: é da camada web, depois do commit.
+pub async fn reenviar(
+    pool: &PgPool,
+    quem: i64,
+    convite: i64,
+    segredo: &[u8],
+) -> Result<Reenvio, ErroResposta> {
+    let mut tx = transacao_do_solicitante(pool, quem, segredo).await?;
+    let reenvio: Reenvio = sqlx::query_as("SELECT * FROM app.reenviar_convite($1)")
+        .bind(convite)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(traduzir_resposta)?;
+    let detalhe = objeto(json!({"pessoa_id": reenvio.pessoa_id, "reenvio": true}));
+    evento(
+        &mut tx,
+        quem,
+        "convite_criado",
+        detalhe,
+        "Convite",
+        convite,
+        reenvio.empresa_id,
+    )
+    .await?;
+    tx.commit().await.map_err(ErroBanco::from)?;
+    Ok(reenvio)
+}
+
 // Código de erro das funções de resposta. Só `convite_nao_encontrado` (P0002) vira 404; um GRANT perdido (42501)
 // e os demais erros do banco são `Banco`, que a camada web responde 500 com log.
 fn traduzir_resposta(erro: sqlx::Error) -> ErroResposta {
@@ -508,6 +611,8 @@ fn traduzir_resposta(erro: sqlx::Error) -> ErroResposta {
         (Some(CODIGO_CHECAGEM), "convite_sem_autoridade") => ErroResposta::SemAutoridade,
         (Some(CODIGO_CHECAGEM), "categoria_arquivada") => ErroResposta::CategoriaArquivada,
         (Some(CODIGO_CHECAGEM), "categoria_incompativel") => ErroResposta::CategoriaIncompativel,
+        (Some(CODIGO_CHECAGEM), "reenvio_esgotado") => ErroResposta::ReenvioEsgotado,
+        (Some(CODIGO_CHECAGEM), "reenvio_cedo") => ErroResposta::ReenvioCedo,
         _ => ErroResposta::Banco(ErroBanco::from(erro)),
     }
 }

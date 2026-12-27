@@ -4,48 +4,14 @@
 mod common;
 
 use banco::convite::{
-    ErroConvidar, ErroResposta as E, Escopo, ResultadoAceite, Situacao, aceitar, listar_recebidos,
-    recusar,
+    ErroConvidar, ErroResposta as E, Escopo, ResultadoAceite, aceitar, listar_recebidos, recusar,
 };
-use common::{
-    Empresa, base_cpf, cargo_base, categoria, conceder, contar, convidador, convidar, cpf_de,
-};
-use common::{empresa, nova_pessoa, segredo};
-use sqlx::{AssertSqlSafe, PgPool, Postgres};
+use common::{Empresa, cargo_base, categoria, conceder, contar, convidador, convidar};
+use common::{cpf, empresa, esc, exec, montar, nova_pessoa, pessoa_com_convite, segredo, um};
+use sqlx::{AssertSqlSafe, PgPool};
 use std::time::{Duration, Instant};
 
 type Aceite = Result<ResultadoAceite, E>;
-
-// Comando sem resultado. Só entram no SQL ids e números do próprio teste.
-async fn exec<'c>(executor: impl sqlx::Executor<'c, Database = Postgres>, sql: String) {
-    sqlx::raw_sql(AssertSqlSafe(sql))
-        .execute(executor)
-        .await
-        .unwrap();
-}
-
-async fn um<T>(pool: &PgPool, sql: String) -> T
-where
-    T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
-{
-    sqlx::query_as(AssertSqlSafe(sql))
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-// CPF sintético: a base é sorteada por processo; `n` distingue as pessoas do teste.
-fn cpf(n: u128) -> String {
-    static BASE: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
-    cpf_de(*BASE.get_or_init(base_cpf), n)
-}
-
-async fn montar() -> (PgPool, Empresa, i64) {
-    let pool = common::banco().await;
-    let e = empresa(&pool).await;
-    let tec = cargo_base(&pool, e.id, "tecnico").await;
-    (pool, e, tec)
-}
 
 async fn sub_area(pool: &PgPool, e: &Empresa) -> i64 {
     let sql = format!(
@@ -53,32 +19,6 @@ async fn sub_area(pool: &PgPool, e: &Empresa) -> i64 {
         e.id, e.fazenda_a
     );
     um::<(i64,)>(pool, sql).await.0
-}
-
-// Escopo da fazenda A, com cargo, categorias e período (RFC 3339).
-fn esc<'a>(cargo: i64, e: &Empresa, cats: &'a [i64]) -> Escopo<'a> {
-    Escopo {
-        cargo_id: cargo,
-        empresa_id: e.id,
-        fazenda_id: Some(e.fazenda_a),
-        sub_area_id: None,
-        inicio: None,
-        fim: None,
-        categorias: cats,
-    }
-}
-
-// Pessoa nova (CPF `n`) com convite pendente de `quem` no escopo dado. Devolve (pessoa, convite).
-async fn pessoa_com_convite(pool: &PgPool, quem: i64, escopo: Escopo<'_>, n: u128) -> (i64, i64) {
-    let pessoa = nova_pessoa(pool, false, Some(&cpf(n))).await;
-    match convidar(pool, quem, &escopo, &cpf(n))
-        .await
-        .expect("convite gravado")
-        .situacao
-    {
-        Situacao::Convite { convite, .. } => (pessoa, convite),
-        outra => panic!("devia gravar convite: {outra:?}"),
-    }
 }
 
 async fn pessoa_convidada(
