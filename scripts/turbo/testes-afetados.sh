@@ -94,6 +94,8 @@ while IFS= read -r arq; do
       continue ;;
     # Spec Rust (navegador/rust-*.spec.js) vai ao harness da pilha Rust; o runner Django recusa esse nome (rc 2).
     navegador/rust-*.spec.js) navegador_rust+=("$arq"); codigo=1; continue ;;
+    # Seed do spec rust-convites (dado sintético, semeado antes do spec pelo testes-navegador-rust.sh): mapa para o spec que o usa.
+    navegador/rust-convites-seed.sql) codigo=1; navegador_rust+=("navegador/rust-convites.spec.js"); continue ;;
     navegador/*.spec.js) spec+=("$arq"); codigo=1; continue ;;
     # Rust: `.rs` dentro de crates/<c>/ tem par pelo critério do pré-commit (CLI --rs-tem-par de verificar-par-teste.js):
     # #[cfg(test)] fora de comentário no próprio arquivo, ou um .rs em tests/ do crate. Um teste em tests/ já é o teste.

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, type Snippet } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import { buscarTokenCsrf, obterToken } from '../acesso/login';
 	import { sair, TEXTOS_SAIR } from '../acesso/sair';
 	import { buscarEscopo, filtrarEscopo, type EmpresaEscopo } from '../escopo/escopo';
@@ -7,6 +7,7 @@
 	import { page } from '$app/state';
 	import Icone from '../icones/Icone.svelte';
 	import { trilhaDoTopo } from './trilha.svelte';
+	import { versaoDoEscopo } from '../escopo/versao.svelte';
 	// Logo do próprio build do Django (sem cópia), como na casca do Django (`servidor/projeto/templates/casca.html`).
 	import logoHorizontal from '../../../../servidor/projeto/static/projeto/agrion/logo/agrion-horizontal.svg?url';
 
@@ -27,8 +28,10 @@
 
 	const visiveis = $derived(filtrarEscopo(empresas, busca));
 
-	onMount(() => {
-		void carregar();
+	// Lê o /escopo na montagem e de novo quando a versão muda (convite aceito no Início); untrack: carregar não vira dependência.
+	$effect(() => {
+		void versaoDoEscopo.valor;
+		untrack(() => void carregar());
 	});
 
 	async function carregar() {
