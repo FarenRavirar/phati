@@ -3,6 +3,7 @@
 #[path = "../../../banco/tests/common.rs"]
 pub mod banco_apoio;
 pub mod busca;
+pub mod convite;
 pub mod raster;
 pub mod smtp;
 
@@ -178,9 +179,8 @@ const FIXTURE_CATALOGO_SQL: &str = r#"
             (43, 10, 'Usuario Sintetico', 1, 'usuario'),
             (44, 10, 'Sem Ver Sintetico', 2, 'tecnico'),
             (45, 11, 'Administrador Outra Sintetico', 4, 'administrador');
-        INSERT INTO app.permissao (id, chave) VALUES (50, 'ver');
         INSERT INTO app.cargo_permissao (cargo_id, permissao_id) VALUES
-            (40, 50), (41, 50), (42, 50), (43, 50), (45, 50);
+            (40, 1), (41, 1), (42, 1), (43, 1), (45, 1);
         INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id) VALUES
             (60, 30, 10, 20, NULL, 40), (61, 31, 10, 20, NULL, 41),
             (62, 32, 10, 20, NULL, 42), (63, 33, 10, 20, NULL, 43),
@@ -367,3 +367,6 @@ pub fn token_do_json(texto: &str) -> String {
     let valor: serde_json::Value = serde_json::from_str(texto).unwrap();
     valor["csrf_token"].as_str().unwrap().to_owned()
 }
+
+// Pessoa nova, cargo e contagem de CPF: as mesmas de `banco_apoio` (o mesmo arquivo de `crates/banco/tests/common.rs`).
+pub use banco_apoio::nova_pessoa;

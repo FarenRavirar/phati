@@ -21,12 +21,12 @@ function fetchFalso(resposta: Response | Error) {
 const json = (status: number, corpo: unknown) =>
 	new Response(JSON.stringify(corpo), { status, headers: { 'content-type': 'application/json' } });
 
-describe('textos da paridade com a web Django (redefinir-senha.js)', () => {
-	it('usa os textos exatos do Django', () => {
-		expect(TEXTOS.titulo).toBe('Escolher uma senha nova');
+describe('textos neutros: criar e redefinir pela mesma tela', () => {
+	it('fixa os textos da tela de senha', () => {
+		expect(TEXTOS.titulo).toBe('Escolher sua senha');
 		expect(TEXTOS.botao).toBe('Salvar senha');
-		expect(TEXTOS.sucesso).toBe('Senha alterada. Entre no aplicativo com a senha nova.');
-		expect(TEXTOS.invalido).toBe('Este link não vale mais. Peça um novo link de redefinição.');
+		expect(TEXTOS.sucesso).toBe('Senha salva. Entre com seu CPF e a senha nova.');
+		expect(TEXTOS.invalido).toBe('Este link não vale mais. Use "Esqueci minha senha" para receber um novo.');
 		expect(TEXTOS.diferentes).toBe('As senhas não são iguais.');
 	});
 });

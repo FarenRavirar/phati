@@ -234,6 +234,14 @@ const REGRAS = [
     porque: 'AGENTS.md §Decisao, pausa e duvida: merge (git merge, gh pr merge) exige autorizacao nominal do mantenedor, por acao. "pode seguir"/"corrija" NAO autorizam merge.',
   },
   {
+    // Apagar branch local à força (`branch -D`, `--delete --force`, `-d -f`) perde commit que não foi integrado.
+    // `git branch -d` (só branch já integrada), listar, criar e renomear não casam.
+    nome: 'branch-forca-sem-confirmacao',
+    decisao: 'ask',
+    test: /\bgit\s+(?:-C\s+\S+\s+)?branch\b[^;&|]*(?:(?:^|\s)-[a-zA-Z]*D(?=\s|$)|--delete\b[^;&|]*--force\b|--force\b[^;&|]*--delete\b|(?:^|\s)-d\b[^;&|]*(?:^|\s)-f\b|(?:^|\s)-f\b[^;&|]*(?:^|\s)-d\b)/,
+    porque: 'Apagar branch local à força (git branch -D, --delete --force, -d -f) pode perder commits que não foram integrados. Confirme na tela se a branch pode ir. `git branch -d` (só branch já integrada) não pede.',
+  },
+  {
     nome: 'pacote-novo',
     decisao: 'ask',
     test: /(?:^|[\s;&|(`])(?:sudo\s+)?apt(?:-get)?\s+install\b/,

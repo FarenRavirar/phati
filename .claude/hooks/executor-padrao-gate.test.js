@@ -217,7 +217,7 @@ test('Agent executor é negado com padrão deepseek', () => {
   const home = homeTemp();
   prompt(home, ID, 'use deepseek como padrão');
 
-  const razao = motivo(pre(home, ID, 'Agent', { subagent_type: 'executor' }));
+  const razao = motivo(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK }));
   assert.match(razao, /deepseek/);
   assert.match(razao, /phati-executor-deepseek/);
   assert.doesNotMatch(razao, /phati-executor-hermes/, 'o wrapper citado é o do DeepSeek, não o Hermes');
@@ -634,7 +634,7 @@ test('continuação de linha com barra não esconde a chamada do wrapper', () =>
 test('padrão haiku nega wrappers; padrão luna nega Codex direto sem fallback', () => {
   const homeHaiku = homeTemp();
   prompt(homeHaiku, ID, 'use haiku como padrão');
-  permitido(pre(homeHaiku, ID, 'Agent', { subagent_type: 'executor' }));
+  permitido(pre(homeHaiku, ID, 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK }));
   assert.match(motivo(pre(homeHaiku, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "t"' })), /haiku/);
   assert.match(motivo(pre(homeHaiku, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' })), /fallback/);
   // Hermes sem perfil é o canal entre os bots: passa em qualquer padrão.
@@ -643,7 +643,7 @@ test('padrão haiku nega wrappers; padrão luna nega Codex direto sem fallback',
   const homeLuna = homeTemp();
   prompt(homeLuna, ID, 'use codex como padrão');
   assert.equal(ler(homeLuna, ID).padrao, 'luna', 'Codex é o fallback de Luna, não um padrão próprio');
-  const agente = motivo(pre(homeLuna, ID, 'Agent', { subagent_type: 'executor' }));
+  const agente = motivo(pre(homeLuna, ID, 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK }));
   assert.match(agente, /luna/);
   assert.match(agente, /phati-executor-hermes --luna/);
   assert.match(motivo(pre(homeLuna, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "t"' })), /--luna/);
@@ -801,12 +801,12 @@ test('pedido "use haiku" vale na tarefa e some no prompt seguinte', () => {
   prompt(home, ID, 'use haiku');
   assert.deepEqual(ler(home, ID), { padrao: 'deepseek', pedido_tarefa: 'haiku', espera: false });
 
-  permitido(pre(home, ID, 'Agent', { subagent_type: 'executor' }));
+  permitido(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK }));
 
   prompt(home, ID, 'faça a outra tarefa');
   assert.deepEqual(ler(home, ID), { padrao: 'deepseek', pedido_tarefa: null, espera: false });
 
-  motivo(pre(home, ID, 'Agent', { subagent_type: 'executor' }));
+  motivo(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK }));
 });
 
 test('"use Tati" e "use Haiku" gravam o pedido da tarefa, nessa ordem', () => {
@@ -889,7 +889,7 @@ test('session_id hostil não grava nem bloqueia', () => {
   assert.equal(fs.existsSync(path.join(home, '.claude', 'state', 'executor-padrao')), false);
 
   prompt(home, ID, 'use deepseek como padrão');
-  permitido(pre(home, '../x', 'Agent', { subagent_type: 'executor' }));
+  permitido(pre(home, '../x', 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK }));
 });
 
 test('session_id ausente não grava nem bloqueia', () => {
@@ -899,7 +899,7 @@ test('session_id ausente não grava nem bloqueia', () => {
   assert.equal(r.stdout, '');
   assert.equal(fs.existsSync(path.join(home, '.claude', 'state', 'executor-padrao')), false);
 
-  permitido(rodar({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { subagent_type: 'executor' } }, home));
+  permitido(rodar({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { subagent_type: 'executor', prompt: CONTRATO_OK } }, home));
 });
 
 test('JSON quebrado e stdin vazio permitem, sem exceção', () => {
@@ -1196,17 +1196,17 @@ test('janela recusada libera Agent executor com padrão deepseek; sem recusa ou 
   const recusada = homeTemp();
   prompt(recusada, ID, 'use deepseek como padrão');
   gravarPico(recusada, '2026-12-02T06', RECUSA_06);
-  permitido(pre(recusada, ID, 'Agent', { subagent_type: 'executor' }, PICO_06));
+  permitido(pre(recusada, ID, 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK }, PICO_06));
   permitido(pre(recusada, ID, 'Agent', { subagent_type: 'ajudante-haiku' }, PICO_06));
 
   const semRecusa = homeTemp();
   prompt(semRecusa, ID, 'use deepseek como padrão');
-  motivo(pre(semRecusa, ID, 'Agent', { subagent_type: 'executor' }, PICO_06));
+  motivo(pre(semRecusa, ID, 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK }, PICO_06));
 
   const luna = homeTemp();
   prompt(luna, ID, 'use luna como padrão');
   gravarPico(luna, '2026-12-02T06', RECUSA_06);
-  assert.match(motivo(pre(luna, ID, 'Agent', { subagent_type: 'executor' }, PICO_06)), /luna/);
+  assert.match(motivo(pre(luna, ID, 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK }, PICO_06)), /luna/);
 });
 
 // --- Wrapper só conta quando é o comando executado do segmento -------------
@@ -1429,7 +1429,7 @@ test('pergunta de pico com resposta "Esperar" não liga a espera (vai para a jan
 test('Agent executor e ajudante-haiku são negados em espera, sem executor padrão', () => {
   const home = homeTemp();
   prompt(home, ID, 'esperar');
-  assert.equal(motivo(pre(home, ID, 'Agent', { subagent_type: 'executor' })), gate.ESPERA_MSG);
+  assert.equal(motivo(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK })), gate.ESPERA_MSG);
   assert.equal(motivo(pre(home, ID, 'Agent', { subagent_type: 'ajudante-haiku' })), gate.ESPERA_MSG);
 });
 
@@ -1459,7 +1459,7 @@ test('subagente em andamento (agent_id) não é afetado pela espera', () => {
   const home = homeTemp();
   prompt(home, ID, 'esperar');
   permitido(rodar({
-    hook_event_name: 'PreToolUse', session_id: ID, agent_id: 'sub-1', tool_name: 'Agent', tool_input: { subagent_type: 'executor' },
+    hook_event_name: 'PreToolUse', session_id: ID, agent_id: 'sub-1', tool_name: 'Agent', tool_input: { subagent_type: 'executor', prompt: CONTRATO_OK },
   }, home));
 });
 
@@ -1473,7 +1473,7 @@ test('espera com pico DeepSeek nega pela espera, não pela janela', () => {
 test('fora da espera nada muda: Agent executor sem padrão é permitido', () => {
   const home = homeTemp();
   prompt(home, ID, 'bom dia');
-  permitido(pre(home, ID, 'Agent', { subagent_type: 'executor' }));
+  permitido(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK }));
   // O canal do Hermes segue livre; o wrapper direto de fallback pede autorização (outro teste).
   permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes /dir "tarefa"' }));
 });
@@ -1492,7 +1492,7 @@ test('session_id hostil não grava espera nem bloqueia', () => {
   const r = prompt(home, '../x', 'esperar');
   assert.equal(r.status, 0);
   assert.equal(fs.existsSync(path.join(home, '.claude', 'state', 'executor-padrao')), false);
-  permitido(pre(home, '../x', 'Agent', { subagent_type: 'executor' }));
+  permitido(pre(home, '../x', 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK }));
   permitido(rodar({ hook_event_name: 'PostToolUse', session_id: '../x', tool_name: 'AskUserQuestion', tool_input: perguntaComOpcoes('Ok?', ['Sim']), tool_response: { answers: { 'Ok?': 'Esperar' } } }, home));
   assert.equal(fs.existsSync(path.join(home, '.claude', 'state', 'executor-padrao')), false);
 });
@@ -1510,7 +1510,7 @@ function gravarBruto(home, conteudo) {
 test('estado existente e inválido nega chamada a executor (fail-closed), com mensagem clara', () => {
   const home = homeTemp();
   gravarBruto(home, '{quebrado');
-  assert.match(motivo(pre(home, ID, 'Agent', { subagent_type: 'executor' })), /ilegível/);
+  assert.match(motivo(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK })), /ilegível/);
   motivo(pre(home, ID, 'Agent', { subagent_type: 'ajudante-haiku' }));
   motivo(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "tarefa"' }));
   permitido(pre(home, ID, 'Agent', { subagent_type: 'general-purpose' }));
@@ -1526,7 +1526,7 @@ test('estado existente e inválido não é tratado como vazio: o prompt de padr�
 
 test('arquivo de estado ausente é sem padrão e não nega', () => {
   const home = homeTemp();
-  permitido(pre(home, ID, 'Agent', { subagent_type: 'executor' }));
+  permitido(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK }));
   permitido(pre(home, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "tarefa"' }));
 });
 
@@ -1597,4 +1597,77 @@ test('duas atualizações simultâneas de processos diferentes não perdem campo
   // 200 inversões de espera e 200 de pedido: os dois campos voltam ao valor inicial só sem perda.
   assert.deepEqual(gate.lerEstado(caminho), { padrao: null, pedido_tarefa: null, espera: false });
   assert.equal(fs.existsSync(`${caminho}.lock`), false);
+});
+
+// Contrato de pedido a executor de código (2026-12-27): quatro linhas com conteúdo, ou Sem código.
+const CONTRATO_OK = [
+  'Regras: só leitura de entrada; recusa sem contrato.',
+  'Reaproveitar: .claude/hooks/executor-padrao-gate.js:868 (recusaPedidoDeCodigo)',
+  'Assinaturas novas: faltaNoContrato(pedido)',
+  'Testes: contrato completo passa; cada linha faltando recusa.',
+].join('\n');
+
+function trocarLinha(texto, rotulo, novaLinha) {
+  return texto.split('\n').map((l) => (l.startsWith(rotulo) ? novaLinha : l)).join('\n');
+}
+
+test('pedido a executor com contrato completo passa', () => {
+  const home = homeTemp();
+  permitido(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK }));
+});
+
+test('pedido a executor sem contrato é recusado, com a linha que falta', () => {
+  const casos = [
+    ['sem Regras', trocarLinha(CONTRATO_OK, 'Regras:', 'Sem nada aqui.'), 'Regras:'],
+    ['sem Reaproveitar', trocarLinha(CONTRATO_OK, 'Reaproveitar:', 'x'), 'Reaproveitar:'],
+    ['sem Assinaturas novas', trocarLinha(CONTRATO_OK, 'Assinaturas novas:', 'y'), 'Assinaturas novas:'],
+    ['sem Testes', trocarLinha(CONTRATO_OK, 'Testes:', 'z'), 'Testes:'],
+    ['Regras vazia', trocarLinha(CONTRATO_OK, 'Regras:', 'Regras:'), 'Regras:'],
+    ['prompt vazio', '', 'Regras:'],
+  ];
+  for (const [nome, texto, linhaFaltando] of casos) {
+    const home = homeTemp();
+    const msg = motivo(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: texto }));
+    assert.match(msg, /Faltam:/, nome);
+    assert.match(msg, new RegExp(linhaFaltando.replace(':', '')), nome);
+  }
+});
+
+test('Reaproveitar sem caminho:linha nem nada medido é recusado', () => {
+  const home = homeTemp();
+  const texto = trocarLinha(CONTRATO_OK, 'Reaproveitar:', 'Reaproveitar: vi uns helpers por aí');
+  const msg = motivo(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: texto }));
+  assert.match(msg, /caminho:linha/);
+});
+
+test('Reaproveitar com "nada, medido por" passa', () => {
+  const home = homeTemp();
+  const texto = trocarLinha(CONTRATO_OK, 'Reaproveitar:', 'Reaproveitar: nada, medido por rtk rg -n faltaNoContrato');
+  permitido(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: texto }));
+});
+
+test('Assinaturas novas: nenhuma passa', () => {
+  const home = homeTemp();
+  const texto = trocarLinha(CONTRATO_OK, 'Assinaturas novas:', 'Assinaturas novas: nenhuma');
+  permitido(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: texto }));
+});
+
+test('Sem código com motivo passa; sem motivo recusa', () => {
+  const home = homeTemp();
+  permitido(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: 'Sem código: só leitura de log.' }));
+  const msg = motivo(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: 'Sem código:' }));
+  assert.match(msg, /Sem código: <motivo>/);
+});
+
+test('ajudante-haiku, revisor-pre-commit e web-fetch passam sem contrato', () => {
+  for (const sub of ['ajudante-haiku', 'revisor-pre-commit', 'web-fetch']) {
+    const home = homeTemp();
+    permitido(pre(home, ID, 'Agent', { subagent_type: sub, prompt: 'sem nada' }));
+  }
+});
+
+test('faltaNoContrato devolve lista vazia só com contrato válido', () => {
+  assert.deepEqual(gate.faltaNoContrato(CONTRATO_OK), []);
+  assert.equal(gate.faltaNoContrato('').length, 4);
+  assert.equal(gate.faltaNoContrato(trocarLinha(CONTRATO_OK, 'Testes:', 'Testes:')).length, 1);
 });

@@ -124,10 +124,7 @@ async fn pedir_em_segundo_plano(estado: EstadoWeb, config: ConfigEmail, cpf: Str
         );
         return;
     };
-    let link = format!(
-        "{}/redefinir-senha#segredo={segredo}",
-        estado.origem_publica.trim_end_matches('/')
-    );
+    let link = redefinicao::link(&estado.origem_publica, &segredo);
     let mensagem = envio::mensagem_redefinicao(&nome, &link);
     if let Err(erro) = envio::enviar(&config, &email, &mensagem).await {
         // Falha só no log, com o tipo do erro: o link e o endereço não saem.

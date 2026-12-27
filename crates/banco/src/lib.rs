@@ -1,6 +1,8 @@
 pub mod busca;
+pub mod convite;
 pub mod coordenada;
 mod cpf;
+pub mod empresa;
 pub mod importar;
 pub mod raster;
 
@@ -143,6 +145,13 @@ fn resumo_sqlx(erro: &sqlx::Error) -> String {
     }
 }
 
+/// Alvo de um evento de auditoria: tipo (nome da entidade, como o Django grava `alvo_tipo`), id e empresa do evento.
+pub struct AlvoAuditoria<'a> {
+    pub tipo: &'a str,
+    pub id: i64,
+    pub empresa_id: i64,
+}
+
 /// Grava o evento na transação da ação, aplicando o contrato único de ações/allowlist.
 pub async fn registrar_auditoria(
     tx: &mut Transaction<'_, Postgres>,
@@ -150,13 +159,46 @@ pub async fn registrar_auditoria(
     acao: &str,
     detalhes: serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), ErroBanco> {
+    inserir_evento(tx, pessoa_id, acao, detalhes, None).await
+}
+
+/// Como `registrar_auditoria`, com alvo: `alvo_tipo`, `alvo_id` e `empresa_id` (Django
+/// `comum.auditoria.auditar`, `servidor/comum/auditoria.py:142-159`).
+pub async fn registrar_auditoria_com_alvo(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa_id: Option<i64>,
+    acao: &str,
+    detalhes: serde_json::Map<String, serde_json::Value>,
+    alvo: AlvoAuditoria<'_>,
+) -> Result<(), ErroBanco> {
+    inserir_evento(tx, pessoa_id, acao, detalhes, Some(alvo)).await
+}
+
+// Único INSERT de auditoria: alvo opcional, para os dois caminhos públicos acima.
+async fn inserir_evento(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa_id: Option<i64>,
+    acao: &str,
+    detalhes: serde_json::Map<String, serde_json::Value>,
+    alvo: Option<AlvoAuditoria<'_>>,
+) -> Result<(), ErroBanco> {
     let detalhe = dominio::auditoria::detalhe_filtrado(acao, detalhes)?;
-    sqlx::query("INSERT INTO app.evento_auditoria (pessoa_id, acao, detalhe) VALUES ($1, $2, $3)")
-        .bind(pessoa_id)
-        .bind(acao)
-        .bind(serde_json::Value::Object(detalhe))
-        .execute(&mut **tx)
-        .await?;
+    let (tipo, id, empresa_id) = match alvo {
+        Some(alvo) => (alvo.tipo.to_owned(), Some(alvo.id), Some(alvo.empresa_id)),
+        None => (String::new(), None, None),
+    };
+    sqlx::query(
+        "INSERT INTO app.evento_auditoria (pessoa_id, acao, detalhe, alvo_tipo, alvo_id, empresa_id)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(pessoa_id)
+    .bind(acao)
+    .bind(serde_json::Value::Object(detalhe))
+    .bind(tipo)
+    .bind(id)
+    .bind(empresa_id)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -951,8 +993,8 @@ fn consultas_da_semente() -> impl Iterator<Item = &'static str> {
 
 // Conteúdo de cada tabela depois de uma semente em tabelas vazias. Roda dentro de um SAVEPOINT: as tabelas são
 // esvaziadas, a semente é refeita, lê-se o conteúdo para o Rust, e o ROLLBACK TO devolve o estado real. TRUNCATE é
-// transacional no Postgres. A migração 0011 grava em `app.permissao` e `app.cargo_permissao` (ver_tabela_atributos), que são
-// tabelas da semente: a linha da migração tem o mesmo id e o mesmo texto da semente (sintetico.sql), então a comparação fecha.
+// transacional no Postgres. `app.permissao` não entra na comparação (saiu de `tabelas_da_semente`): as migrações a gravam com
+// ids fixos. `app.cargo_permissao` entra; a 0011 também grava nela `ver_tabela_atributos`.
 async fn conteudos_de_referencia(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tabelas: &[&str],
@@ -1034,6 +1076,10 @@ fn tabelas_da_semente() -> Vec<&'static str> {
                 .next()
         })
         .filter(|tabela| *tabela != "rls_segredo")
+        // O catálogo `app.permissao` é gravado pelas migrações (0011 e 0012, com 44 ações do Django e 'ver_tabela_atributos').
+        // A semente só acrescenta 'ver' e 900 com ON CONFLICT: comparar a tabela com a referência da semente daria
+        // BancoNaoSintetico em toda homologação migrada. Fonte única: a migração, sem repetir as linhas no sintetico.sql.
+        .filter(|tabela| *tabela != "permissao")
         .collect();
     tabelas.sort_unstable();
     tabelas.dedup();

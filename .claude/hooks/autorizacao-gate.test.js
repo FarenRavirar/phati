@@ -58,6 +58,18 @@ const CASOS = [
   ['sudo reboot', 'vm-desligamento'],
   ['ssh maruko sudo poweroff', 'vm-desligamento'],
   ['systemctl reboot', 'vm-desligamento'],
+  // --- PERGUNTA: apagar branch local à força (`branch -D` e formas equivalentes) ---
+  ['git branch -D feat/x', 'branch-forca-sem-confirmacao'],
+  ['rtk git branch -D feat/x', 'branch-forca-sem-confirmacao'],
+  ['git -C /tmp/x branch --delete --force feat/x', 'branch-forca-sem-confirmacao'],
+  ['git branch -d -f feat/x', 'branch-forca-sem-confirmacao'],
+  ['git branch -D feat/x && git push origin main', 'push-proibido'],
+  // --- PASSA: `branch -d`, listar e busca/mensagem com o texto "branch -D" ---
+  ['git branch -d feat/x', null],
+  ['git branch --list', null],
+  ['git log --grep="branch -D"', null],
+  ['rtk rg "branch -D" scripts', null],
+  ['git commit -m "remove o uso de branch -D"', 'commit-sem-autorizacao'],
 
   // --- BLOQUEIA: evasoes que as regras declarativas NAO pegam ---
   // Sao a razao de este hook existir; cada uma foi medida escapando em 2026-09-10.

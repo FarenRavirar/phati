@@ -109,7 +109,9 @@ test('payload quebrado sai com 0 e não grava', () => {
 });
 
 function preAgent(home, subagent_type) {
-  return rodar({ hook_event_name: 'PreToolUse', session_id: ID, tool_name: 'Agent', tool_input: { subagent_type } }, home);
+  // Com contrato de código (2026-12-27): a trava do pedido de código não é o que este teste mede.
+  const prompt = 'Regras: só leitura.\nReaproveitar: nada, medido por rtk rg preAgent\nAssinaturas novas: nenhuma\nTestes: lê o estado.';
+  return rodar({ hook_event_name: 'PreToolUse', session_id: ID, tool_name: 'Agent', tool_input: { subagent_type, prompt } }, home);
 }
 
 function preBash(home, command) {

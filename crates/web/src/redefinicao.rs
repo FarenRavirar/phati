@@ -1,6 +1,6 @@
 //! Redefinição de senha por link (spec 020 T6.1; Django `identidade/redefinicao.py` e `senha.py:validar_senha`).
 //!
-//! Só o SHA-256 do segredo fica no banco. O link vale 10 minutos, é de uso único, preso ao pedido, com 5 tentativas.
+//! Só o SHA-256 do segredo fica no banco. O link de redefinição vale 10 minutos e o de criação (convite e titular novo), 24 horas; ambos são de uso único, preso ao pedido, com 5 tentativas.
 //! Pedido anônimo: intervalo de 1 minuto entre pedidos da mesma pessoa e teto de 5 pedidos por hora. Quem recusa por
 //! intervalo ou teto sai sem erro e sem e-mail, como o pedido aceito, para a resposta não virar oráculo de CPF.
 //! A confirmação não abre sessão. O aviso de troca sai depois do commit (quem chama o envia).
@@ -73,6 +73,14 @@ pub fn hash_do_segredo(segredo: &str) -> String {
     banco::sha256_hex(segredo.as_bytes())
 }
 
+/// Link de redefinir ou criar a senha, com o segredo no fragmento. Serve ao esqueci, ao convite e ao titular de empresa.
+pub fn link(origem_publica: &str, segredo: &str) -> String {
+    format!(
+        "{}/redefinir-senha#segredo={segredo}",
+        origem_publica.trim_end_matches('/')
+    )
+}
+
 /// Pessoa de um CPF (chave de busca). `None` quando não existe: o chamador responde igual.
 pub async fn pessoa_do_cpf(
     pool: &sqlx::PgPool,
@@ -101,8 +109,9 @@ pub async fn registrar_pedido(
         .bind(pessoa_id)
         .execute(&mut *tx)
         .await?;
+    // Só os pedidos de redefinição contam: um convite pendente (finalidade 'criacao', 24 h) não bloqueia o esqueci.
     let recente: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM app.pedido_redefinicao WHERE pessoa_id = $1 AND expira_em > now() + make_interval(secs => $2))",
+        "SELECT EXISTS (SELECT 1 FROM app.pedido_redefinicao WHERE pessoa_id = $1 AND finalidade = 'redefinicao' AND expira_em > now() + make_interval(secs => $2))",
     )
     .bind(pessoa_id)
     .bind((VALIDADE_SEGUNDOS - INTERVALO_SEGUNDOS) as f64)
@@ -113,7 +122,7 @@ pub async fn registrar_pedido(
     }
     // Teto por hora: só os pedidos que a própria pessoa fez pela rota pública (solicitado_por = alvo).
     let pedidos_na_hora: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM app.pedido_redefinicao WHERE pessoa_id = $1 AND solicitado_por_id = $1 AND expira_em > now() + make_interval(secs => $2)",
+        "SELECT COUNT(*) FROM app.pedido_redefinicao WHERE pessoa_id = $1 AND solicitado_por_id = $1 AND finalidade = 'redefinicao' AND expira_em > now() + make_interval(secs => $2)",
     )
     .bind(pessoa_id)
     .bind((VALIDADE_SEGUNDOS - JANELA_TETO_SEGUNDOS) as f64)
@@ -128,13 +137,14 @@ pub async fn registrar_pedido(
         .bind((VALIDADE_SEGUNDOS - JANELA_TETO_SEGUNDOS) as f64)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE app.pedido_redefinicao SET usado_em = now() WHERE pessoa_id = $1 AND usado_em IS NULL")
+    // Só pedidos de redefinição: o link de criação (24 h) de convite ou titular novo segue válido até ser usado.
+    sqlx::query("UPDATE app.pedido_redefinicao SET usado_em = now() WHERE pessoa_id = $1 AND usado_em IS NULL AND finalidade = 'redefinicao'")
         .bind(pessoa_id)
         .execute(&mut *tx)
         .await?;
     let segredo = gerar_segredo();
     sqlx::query(
-        "INSERT INTO app.pedido_redefinicao (pessoa_id, hash_segredo, solicitado_por_id, expira_em) VALUES ($1, $2, $1, now() + make_interval(secs => $3))",
+        "INSERT INTO app.pedido_redefinicao (pessoa_id, hash_segredo, solicitado_por_id, expira_em, finalidade) VALUES ($1, $2, $1, now() + make_interval(secs => $3), 'redefinicao')",
     )
     .bind(pessoa_id)
     .bind(hash_do_segredo(&segredo))

@@ -865,6 +865,49 @@ function bloqueadaPelaEspera(entrada, input) {
   return chamadaDeExecutor(entrada, input);
 }
 
+// Contrato antes da fatia (decisão do mantenedor, 2026-12-27): pedido a executor de código
+// (subagent_type executor) traz as quatro linhas com conteúdo, ou `Sem código: <motivo>`.
+// Fontes: arXiv 2612.04613 (menor mudança), 2609.35357 (listar interfaces), 2606.08135
+// (planejar com testes), 2603.24755 (planejar custou 12% a mais). Regex com [ \t], não \s,
+// para não casar a linha seguinte.
+const SUBAGENTES_DE_CODIGO = new Set(['executor']);
+const LINHA = (rotulo) => new RegExp(`^[ \\t]*(?:[-*][ \\t]*)?${rotulo}[ \\t]*(\\S.*)$`, 'im');
+const SEM_CODIGO = /^[ \t]*(?:[-*][ \t]*)?Sem c[oó]digo:[ \t]*(.*)$/im;
+const CAMPOS_DE_CODIGO = [
+  { rotulo: 'Regras:', re: LINHA('Regras:'), oQue: '`Regras:` com as regras do pedido, uma por linha' },
+  { rotulo: 'Reaproveitar:', re: LINHA('Reaproveitar:'), oQue: '`Reaproveitar:` com `caminho:linha` de função ou arquivo já existente, ou `nada, medido por <comando>`' },
+  { rotulo: 'Assinaturas novas:', re: LINHA('Assinaturas novas:'), oQue: '`Assinaturas novas:` com a assinatura de cada função nova, ou `nenhuma`' },
+  { rotulo: 'Testes:', re: LINHA('Testes:'), oQue: '`Testes:` com a lista de casos, um por regra, caminho feliz e infeliz' },
+];
+const CAMINHO_LINHA = /[\w./-]+:\d+/;
+const NADA_MEDIDO = /^nada,\s*medido por\s+\S/i;
+
+// Devolve o que falta no contrato do pedido; lista vazia = pedido aceito.
+function faltaNoContrato(pedido) {
+  const texto = typeof pedido === 'string' ? pedido : '';
+  const sem = SEM_CODIGO.exec(texto);
+  if (sem) return sem[1].trim() ? [] : ['`Sem código: <motivo>`, com o motivo na mesma linha'];
+  const falta = [];
+  for (const campo of CAMPOS_DE_CODIGO) {
+    const m = campo.re.exec(texto);
+    if (!m) {
+      falta.push(campo.oQue);
+    } else if (campo.rotulo === 'Reaproveitar:' && !CAMINHO_LINHA.test(m[1]) && !NADA_MEDIDO.test(m[1].trim())) {
+      falta.push(campo.oQue);
+    }
+  }
+  return falta;
+}
+
+function recusaPedidoDeCodigo(input) {
+  if (!SUBAGENTES_DE_CODIGO.has(input.subagent_type)) return null;
+  const falta = faltaNoContrato(typeof input.prompt === 'string' ? input.prompt : '');
+  if (falta.length === 0) return null;
+  return 'pedido de código sem o contrato. Faltam: ' + falta.join('; ')
+    + '. Ponha as linhas antes do código, ou `Sem código: <motivo>` se o pedido não escreve código. '
+    + 'Depois de duas correções falhas no mesmo ponto, executor novo com o pedido reescrito.';
+}
+
 // Estado existente e ilegível: não se sabe o padrão, então nega acionar executor até o
 // mantenedor gravar de novo (um prompt com "X como padrão"). Fail-closed.
 const MSG_ESTADO_INVALIDO = 'o arquivo de estado desta sessão está ilegível, então não dá para saber o executor padrão; '
@@ -898,17 +941,17 @@ function decidirPreToolUse(entrada, estado, home, agora) {
     return decidirBash(input.command, efetivo, estado);
   }
 
-  if (!efetivo) return null;
-
   if (entrada.tool_name === 'Agent') {
     const sub = input.subagent_type;
-    if ((sub === 'executor' || sub === 'ajudante-haiku') && efetivo !== 'haiku') {
-      // Mantenedor recusou o DeepSeek nesta janela de pico: o Haiku é o caminho.
-      if (efetivo === 'deepseek' && janelaPicoRecusada(base, janela)) return null;
+    // Mantenedor recusou o DeepSeek nesta janela de pico: o Haiku é o caminho.
+    const liberadoPeloPico = efetivo === 'deepseek' && janelaPicoRecusada(base, janela);
+    if (efetivo && efetivo !== 'haiku' && (sub === 'executor' || sub === 'ajudante-haiku') && !liberadoPeloPico) {
       return motivoExecutor(efetivo);
     }
-    return null;
+    return recusaPedidoDeCodigo(input);
   }
+
+  if (!efetivo) return null;
 
   if (entrada.tool_name === 'AskUserQuestion') {
     return decidirAskUserQuestion(input, efetivo, janela, base);
@@ -1064,6 +1107,7 @@ module.exports = {
   interpretarPrompt,
   decidirPreToolUse,
   decidirBash,
+  faltaNoContrato,
   wrapperDeepseekLiberado,
   WRAPPER_DEEPSEEK,
   analisarInvocacoes,

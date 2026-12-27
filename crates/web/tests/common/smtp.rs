@@ -43,7 +43,12 @@ fn ler_dados<R: BufRead>(leitor: &mut R) -> String {
 }
 
 /// Uma conexão do SMTP falso: responde cada comando e grava as mensagens em `guarda`. `atraso` pausa no fim do DATA.
-fn atender_conexao(mut fluxo: TcpStream, guarda: &Mutex<Vec<Recebida>>, atraso: Duration) {
+fn atender_conexao(
+    mut fluxo: TcpStream,
+    guarda: &Mutex<Vec<Recebida>>,
+    atraso: Duration,
+    recusar: bool,
+) {
     let mut leitor = BufReader::new(fluxo.try_clone().unwrap());
     let _ = fluxo.write_all(b"220 falso ESMTP\r\n");
     let mut destinatario = String::new();
@@ -67,7 +72,11 @@ fn atender_conexao(mut fluxo: TcpStream, guarda: &Mutex<Vec<Recebida>>, atraso: 
                 destinatario: destinatario.clone(),
                 dados,
             });
-            b"250 ok\r\n"
+            if recusar {
+                b"554 recusada\r\n"
+            } else {
+                b"250 ok\r\n"
+            }
         } else if comando.starts_with("QUIT") {
             let _ = fluxo.write_all(b"221 tchau\r\n");
             break;
@@ -86,6 +95,15 @@ fn atender_conexao(mut fluxo: TcpStream, guarda: &Mutex<Vec<Recebida>>, atraso: 
 
 /// SMTP falso: aceita EHLO, AUTH, MAIL, RCPT, DATA e QUIT; grava cada mensagem. `atraso` simula servidor lento no DATA.
 pub fn servidor_smtp(atraso: Duration) -> (u16, Arc<Mutex<Vec<Recebida>>>) {
+    servidor(atraso, false)
+}
+
+/// SMTP falso que grava a mensagem e depois recusa o DATA (554): o envio falha, e o log leva `email_falhou`.
+pub fn servidor_smtp_que_recusa() -> (u16, Arc<Mutex<Vec<Recebida>>>) {
+    servidor(Duration::ZERO, true)
+}
+
+fn servidor(atraso: Duration, recusar: bool) -> (u16, Arc<Mutex<Vec<Recebida>>>) {
     let escuta = TcpListener::bind("127.0.0.1:0").unwrap();
     let porta = escuta.local_addr().unwrap().port();
     let recebidas = Arc::new(Mutex::new(Vec::new()));
@@ -93,7 +111,7 @@ pub fn servidor_smtp(atraso: Duration) -> (u16, Arc<Mutex<Vec<Recebida>>>) {
     std::thread::spawn(move || {
         for conexao in escuta.incoming() {
             let Ok(fluxo) = conexao else { continue };
-            atender_conexao(fluxo, &guarda, atraso);
+            atender_conexao(fluxo, &guarda, atraso, recusar);
         }
     });
     (porta, recebidas)

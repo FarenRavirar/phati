@@ -11,7 +11,7 @@ const LIMITE_VERIFICACOES_SENHA: usize = 2;
 const HASH_DUMMY: &str = "$argon2id$v=19$m=19456,t=2,p=1$7geYNo+Ct8ZRQsDY66gbDQ$WK7lmGH+p9Q6s+XZoWTXVoI3mJr+u9yFWabdyjypYxs";
 
 // Argon2 é CPU-bound: roda fora do runtime async e com teto de tarefas simultâneas (docs.rs/tokio 1.54.2).
-static SEMAFORO_VERIFICACOES: LazyLock<Arc<Semaphore>> =
+pub(crate) static SEMAFORO_VERIFICACOES: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(LIMITE_VERIFICACOES_SENHA)));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,7 +119,9 @@ pub async fn autenticar(
     Ok(ResultadoLogin::Sucesso { pessoa_id: id })
 }
 
-async fn obter_permit(semaforo: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, ErroLogin> {
+pub(crate) async fn obter_permit(
+    semaforo: &Arc<Semaphore>,
+) -> Result<OwnedSemaphorePermit, ErroLogin> {
     semaforo.clone().acquire_owned().await.map_err(|erro| {
         ErroLogin::Verificacao(format!("semáforo de verificação indisponível: {erro}"))
     })
@@ -135,16 +137,27 @@ where
         .map_err(ErroLogin::Tarefa)
 }
 
+// Hash vazio (conta sem senha) ou inválido gasta o mesmo Argon2 do dummy; o login Django faz igual (login.py:57-60).
+fn hash_a_verificar(hash: &str) -> &str {
+    if PasswordHash::new(hash).is_ok() {
+        hash
+    } else {
+        HASH_DUMMY
+    }
+}
+
 fn verificar_senha(hash: &str, senha: &str) -> Result<bool, ErroLogin> {
-    let Ok(hash) = PasswordHash::new(hash) else {
-        // Hash legado inválido não transforma uma tentativa em erro 500.
+    // Hash legado inválido não transforma uma tentativa em erro 500: recusa sem confirmar.
+    let utilizavel = PasswordHash::new(hash).is_ok();
+    let Ok(parseado) = PasswordHash::new(hash_a_verificar(hash)) else {
         return Ok(false);
     };
-    match Argon2::default().verify_password(senha.as_bytes(), &hash) {
-        Ok(()) => Ok(true),
-        Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
-        Err(erro) => Err(ErroLogin::Verificacao(erro.to_string())),
-    }
+    let confere = match Argon2::default().verify_password(senha.as_bytes(), &parseado) {
+        Ok(()) => true,
+        Err(argon2::password_hash::Error::PasswordInvalid) => false,
+        Err(erro) => return Err(ErroLogin::Verificacao(erro.to_string())),
+    };
+    Ok(utilizavel && confere)
 }
 
 pub async fn registrar_auditoria(
@@ -202,6 +215,20 @@ mod tests {
         assert!(verificar_senha(HASH_DUMMY, "senha-correta").unwrap());
         assert!(HASH_DUMMY.contains("m=19456,t=2,p=1"));
         assert!(!verificar_senha(HASH_DUMMY, "senha-errada").unwrap());
+    }
+
+    #[test]
+    fn hash_vazio_ou_invalido_e_trocado_pelo_dummy_antes_de_verificar() {
+        // Sem hash utilizável, o Argon2 roda contra o dummy, como o Django (login.py:57-60).
+        assert_eq!(hash_a_verificar(""), HASH_DUMMY);
+        assert_eq!(hash_a_verificar("hash-lixo"), HASH_DUMMY);
+        assert_eq!(hash_a_verificar(HASH_DUMMY), HASH_DUMMY);
+    }
+
+    #[test]
+    fn hash_vazio_recusa_qualquer_senha() {
+        assert!(!verificar_senha("", "senha-correta").unwrap());
+        assert!(!verificar_senha("hash-lixo", "senha-correta").unwrap());
     }
 
     #[test]

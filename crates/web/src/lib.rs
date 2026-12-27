@@ -1,6 +1,8 @@
 pub mod busca;
 pub mod catalogo;
 pub mod contrato;
+mod convidar;
+mod criar_empresa;
 pub mod envio;
 mod esqueci;
 mod estatico;
@@ -10,6 +12,7 @@ pub mod login;
 pub mod raster;
 mod redefinicao;
 mod redefinir;
+mod responder_convite;
 pub mod subarea;
 
 use async_trait::async_trait;
@@ -137,6 +140,8 @@ const ROTAS_IDENTIDADE: &[&str] = &[
     "/redefinir-senha/confirmar",
     "/sair",
     "/painel",
+    "/empresas",
+    "/convites",
 ];
 
 /// Caminho canônico para a comparação: sem barra final e sem `/index.html` de uma pasta (`/esqueci-senha/` e
@@ -247,7 +252,10 @@ mod testes_no_store_de_identidade {
 
 /// Rota de identidade pela forma canônica do caminho (uma só checagem, usada pelas duas camadas de `no-store`).
 fn e_rota_de_identidade(uri: &axum::http::Uri) -> bool {
-    ROTAS_IDENTIDADE.contains(&caminho_de_identidade(&caminho_canonico(uri.path())))
+    let canonico = caminho_canonico(uri.path());
+    let caminho = caminho_de_identidade(&canonico);
+    // Todas as rotas de convite são de identidade, inclusive o id que não é número (que responde 404).
+    caminho.starts_with("/convites/") || ROTAS_IDENTIDADE.contains(&caminho)
 }
 
 /// Camada mais interna do roteador (depois das rotas e do fallback do build): sobrescreve o cabeçalho de cache das
@@ -621,6 +629,19 @@ pub fn roteador_com_envio(
         )
         .route("/painel", get(painel))
         .route("/sair", post(sair))
+        .route("/empresas", post(criar_empresa::criar))
+        .route(
+            "/convites",
+            get(responder_convite::listar).post(convidar::convidar),
+        )
+        .route(
+            "/convites/{convite_id}/aceitar",
+            post(responder_convite::aceitar),
+        )
+        .route(
+            "/convites/{convite_id}/recusar",
+            post(responder_convite::recusar),
+        )
         .route("/fazendas", get(catalogo::listar_fazendas))
         .route("/escopo", get(catalogo::escopo))
         .route(

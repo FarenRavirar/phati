@@ -75,6 +75,23 @@ test('nginx Rust: mapa da chave de limitação só para POST /entrar, por origem
   assert.equal(entradas.some((e) => e.padrao.test('GET /redefinir-senha/confirmar')), false, 'GET /redefinir-senha/confirmar não pode casar o mapa');
 });
 
+test('nginx Rust: POST /convites e POST /empresas na mesma zona do login, sem casar GET nem subcaminho', () => {
+  const bloco = CONFIG.match(/map\s+"\$request_method \$uri"\s+\$chave_rotas_publicas\s*\{([\s\S]*?)\}/);
+  assert.ok(bloco, 'map $chave_rotas_publicas ausente');
+  const entradas = [...bloco[1].matchAll(/^\s*"~([^"]+)"\s+([^;]+);/gm)].map((m) => ({
+    padrao: new RegExp(m[1]),
+    valor: m[2].trim(),
+  }));
+  for (const pedido of ['POST /convites', 'POST /empresas']) {
+    const entrada = entradas.find((e) => e.padrao.test(pedido));
+    assert.ok(entrada, `${pedido} precisa receber a chave de limitação (Argon2 sem limite de taxa)`);
+    assert.equal(entrada.valor, '$binary_remote_addr', `${pedido} precisa limitar por origem`);
+  }
+  for (const fora of ['GET /convites', 'GET /empresas', 'POST /convites/9/aceitar', 'POST /empresas/9']) {
+    assert.equal(entradas.some((e) => e.padrao.test(fora)), false, `${fora} não pode casar o mapa`);
+  }
+});
+
 test('nginx Rust: server_tokens off, 429 encaminhado para @taxa_pagina com Retry-After (ignora comentário)', () => {
   const tokens = [...CONFIG.matchAll(/^\s*server_tokens\s+([^;]+);/gm)].map((m) => m[1].trim());
   assert.deepEqual(tokens, ['off'], 'server_tokens precisa ser exatamente off');

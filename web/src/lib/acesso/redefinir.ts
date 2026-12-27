@@ -1,13 +1,14 @@
 import { buscarTokenCsrf, obterToken, TEXTOS as TEXTOS_LOGIN } from './login';
 
-// Textos iguais à web Django (servidor/projeto/static/projeto/redefinir-senha.js e templates/redefinir_senha.html).
+// Texto neutro: a mesma tela cria a senha de quem recebeu o acesso (convite, titular) e redefine a de quem esqueceu.
+// Desvio do Django (que só redefine): decisão do mantenedor de 2026-12-27, "Link já na PR 222".
 export const TEXTOS = {
-	titulo: 'Escolher uma senha nova',
+	titulo: 'Escolher sua senha',
 	senha: 'Senha nova',
 	repeticao: 'Repita a senha',
 	botao: 'Salvar senha',
-	sucesso: 'Senha alterada. Entre no aplicativo com a senha nova.',
-	invalido: 'Este link não vale mais. Peça um novo link de redefinição.',
+	sucesso: 'Senha salva. Entre com seu CPF e a senha nova.',
+	invalido: 'Este link não vale mais. Use "Esqueci minha senha" para receber um novo.',
 	diferentes: 'As senhas não são iguais.',
 	falhaGenerica: 'Não foi possível salvar a senha. Tente de novo.',
 	// 403 é a recusa de CSRF: o token local sai de uso e "Tentar de novo" pega outro. Não encerra a tela.
