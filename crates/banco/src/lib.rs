@@ -532,27 +532,40 @@ pub async fn pode_na_transacao(
     .await
 }
 
-// Fazenda visível para a leitura: a fazenda inteira ou alguma sub-área dela concedida (Django `fazendas_das_sub_areas`,
-// `servidor/territorio/listagem.py`). Usa só `app.autorizado` (a regra única), sem predicado paralelo. Não serve para
-// dado da fazenda inteira (raster, camada sem feição no alcance): quem precisa da fazenda inteira usa `pode_na_transacao`.
-pub async fn pode_ver_fazenda_na_transacao(
+/// Alcance de leitura de uma fazenda: `visivel` (a fazenda inteira ou alguma sub-área concedida, Django
+/// `fazendas_das_sub_areas`, `servidor/territorio/listagem.py`) e `inteira` (a fazenda toda, dado que é só dela).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlcanceFazenda {
+    pub visivel: bool,
+    pub inteira: bool,
+}
+
+// Usa só `app.autorizado`, sem predicado paralelo. A CTE é MATERIALIZED: a fazenda inteira é decidida uma vez, e a
+// sub-área só é consultada quando ela não basta.
+pub async fn alcance_da_fazenda_na_transacao(
     tx: &mut Transaction<'_, Postgres>,
     pessoa: i64,
     empresa: i64,
     fazenda: i64,
-) -> Result<bool, ErroBanco> {
-    let (permitido,): (bool,) = sqlx::query_as(
-        "SELECT (app.autorizado($1, $2, NULL, 'ver') OR EXISTS (
-             SELECT 1 FROM app.sub_area s
-             WHERE s.empresa_id = $1 AND s.fazenda_id = $2 AND app.autorizado($1, $2, s.id, 'ver')
-         )) AND COALESCE((SELECT c.pessoa_id = $3 FROM app.contexto() c), false)",
+) -> Result<AlcanceFazenda, ErroBanco> {
+    let (visivel, inteira): (bool, bool) = sqlx::query_as(
+        "WITH base AS MATERIALIZED (
+             SELECT app.autorizado($1, $2, NULL, 'ver') AS fazenda_inteira,
+                    COALESCE((SELECT c.pessoa_id = $3 FROM app.contexto() c), false) AS mesma_pessoa
+         )
+         SELECT (CASE WHEN b.fazenda_inteira THEN true ELSE EXISTS (
+                     SELECT 1 FROM app.sub_area s
+                     WHERE s.empresa_id = $1 AND s.fazenda_id = $2 AND app.autorizado($1, $2, s.id, 'ver')
+                 ) END) AND b.mesma_pessoa,
+                b.fazenda_inteira AND b.mesma_pessoa
+         FROM base b",
     )
     .bind(empresa)
     .bind(fazenda)
     .bind(pessoa)
     .fetch_one(&mut **tx)
     .await?;
-    Ok(permitido)
+    Ok(AlcanceFazenda { visivel, inteira })
 }
 
 // Decide pela função SECURITY DEFINER app.autorizado (única regra de acesso do banco), sem

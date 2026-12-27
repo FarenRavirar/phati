@@ -214,7 +214,7 @@ test('ci: o último passo do job rust encerra o contêiner, mesmo com falha (if:
 });
 
 test('ci: passos do job rust que tocam o host (sudo, psql, docker, pip, diff-cover) declaram shell: bash', () => {
-  const doHost = PASSOS_RUST.filter((p) => /\b(sudo |psql |docker build|docker run|pip install|cobertura-rust\.sh)/.test(p));
+  const doHost = PASSOS_RUST.filter((p) => /\b(sudo |psql |docker build|docker run|pip install|cobertura-rust\.sh|node )/.test(p));
   assert.ok(doHost.length >= 5, 'esperava ao menos 5 passos de host no job rust');
   for (const passo of doHost) {
     assert.match(passo, /\n {8}shell: bash\n/, `passo de host sem shell: bash:\n${passo.slice(0, 120)}`);

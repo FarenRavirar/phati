@@ -179,9 +179,9 @@ async fn fazenda_autorizada(
 ) -> Result<Option<FazendaBasica>, Falha> {
     // Fazenda visível pela fazenda inteira ou por uma sub-área concedida (Django `fazendas_das_sub_areas`). O dado da
     // fazenda inteira (raster) tem checagem própria em raster.rs, e a feição e a camada saem filtradas pela RLS.
-    let permitido =
-        banco::pode_ver_fazenda_na_transacao(tx, pessoa, empresa_id, fazenda_id).await?;
-    if !permitido {
+    let alcance =
+        banco::alcance_da_fazenda_na_transacao(tx, pessoa, empresa_id, fazenda_id).await?;
+    if !alcance.visivel {
         return Ok(None);
     }
     let linha: Option<LinhaFazendaAutorizada> = sqlx::query_as(
@@ -212,8 +212,7 @@ async fn fazenda_autorizada(
         return Ok(None);
     };
     // Área, fonte e data só com `ver` na fazenda inteira (Django `areas_das_fazendas`): quem vê só a sub-área recebe "Sem dados".
-    let fazenda_inteira =
-        banco::pode_na_transacao(tx, pessoa, empresa_id, fazenda_id, true).await?;
+    let fazenda_inteira = alcance.inteira;
     // A data de atualização cruza versões de todas as sub-áreas: quem só alcança uma sub-área não a recebe (sem vazar a versão alheia).
     let (area_ha, area_fonte, area_data, atualizado) = if fazenda_inteira {
         (area_ha, area_fonte, area_data, atualizado)

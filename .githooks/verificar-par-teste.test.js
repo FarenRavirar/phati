@@ -156,6 +156,23 @@ function criarRepositorio() {
   return { repositorio, git, escrever, executar, executarHook, limpar };
 }
 
+// Copia o pre-commit real e os verificadores que ele chama (molde único dos testes de ponta a ponta).
+// Qualquer script novo que o pre-commit chame entra aqui, senão o hook copiado quebra com MODULE_NOT_FOUND.
+function copiarPreCommit(repositorio) {
+  for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js', 'branch-mergeada.js']) {
+    fs.mkdirSync(path.join(repositorio, '.githooks'), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, arquivo), path.join(repositorio, '.githooks', arquivo));
+  }
+  fs.mkdirSync(path.join(repositorio, 'scripts'), { recursive: true });
+  for (const arquivo of ['revisao-pre-commit.js', 'rust-pub-sem-uso.js']) {
+    fs.copyFileSync(path.join(__dirname, '..', 'scripts', arquivo), path.join(repositorio, 'scripts', arquivo));
+  }
+  fs.mkdirSync(path.join(repositorio, '.claude', 'hooks'), { recursive: true });
+  for (const arquivo of ['lembrete-migracao.js', 'ler-payload.js']) {
+    fs.copyFileSync(path.join(__dirname, '..', '.claude', 'hooks', arquivo), path.join(repositorio, '.claude', 'hooks', arquivo));
+  }
+}
+
 test('de ponta a ponta: par só no disco (fora do stage) bloqueia; par no stage passa', () => {
   const { git, escrever, executarHook, limpar } = criarRepositorio();
   try {
@@ -238,16 +255,7 @@ test('o pre-commit propaga a falha de cada verificador (vazamento e par)', () =>
   process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'par-home-'));
   try {
     git('init', '-q');
-    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js', 'branch-mergeada.js']) {
-      fs.mkdirSync(path.join(repositorio, '.githooks'), { recursive: true });
-      fs.copyFileSync(path.join(__dirname, arquivo), path.join(repositorio, '.githooks', arquivo));
-    }
-    fs.mkdirSync(path.join(repositorio, 'scripts'), { recursive: true });
-    fs.copyFileSync(path.join(__dirname, '..', 'scripts', 'revisao-pre-commit.js'), path.join(repositorio, 'scripts', 'revisao-pre-commit.js'));
-    fs.mkdirSync(path.join(repositorio, '.claude', 'hooks'), { recursive: true });
-    for (const arquivo of ['lembrete-migracao.js', 'ler-payload.js']) {
-      fs.copyFileSync(path.join(__dirname, '..', '.claude', 'hooks', arquivo), path.join(repositorio, '.claude', 'hooks', arquivo));
-    }
+    copiarPreCommit(repositorio);
     const executarPreCommit = () => executar('sh', '.githooks/pre-commit');
     escrever('servidor/x/y.py');
     escrever('servidor/x/testes/test_y.py');
@@ -285,16 +293,7 @@ test('pre-commit real bloqueia branch com PR mergeada e passa sem PR mergeada', 
   const bin = path.join(repositorio, 'bin');
   fs.mkdirSync(bin);
   try {
-    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js', 'branch-mergeada.js']) {
-      fs.mkdirSync(path.join(repositorio, '.githooks'), { recursive: true });
-      fs.copyFileSync(path.join(__dirname, arquivo), path.join(repositorio, '.githooks', arquivo));
-    }
-    fs.mkdirSync(path.join(repositorio, 'scripts'), { recursive: true });
-    fs.copyFileSync(path.join(__dirname, '..', 'scripts', 'revisao-pre-commit.js'), path.join(repositorio, 'scripts', 'revisao-pre-commit.js'));
-    fs.mkdirSync(path.join(repositorio, '.claude', 'hooks'), { recursive: true });
-    for (const arquivo of ['lembrete-migracao.js', 'ler-payload.js']) {
-      fs.copyFileSync(path.join(__dirname, '..', '.claude', 'hooks', arquivo), path.join(repositorio, '.claude', 'hooks', arquivo));
-    }
+    copiarPreCommit(repositorio);
     git('init', '-q', '-b', 'dev');
     git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base', '--no-verify');
     git('switch', '-q', '-c', 'fix/reuso');
@@ -330,16 +329,7 @@ test('o pre-commit não exige marcador em repositório sem skills-lock.json (ex.
   const { git, escrever, executar, limpar, repositorio } = criarRepositorio();
   try {
     git('init', '-q');
-    for (const arquivo of ['pre-commit', 'verificar-vazamento.js', 'verificar-par-teste.js', 'verificar-migracao.js', 'branch-mergeada.js']) {
-      fs.mkdirSync(path.join(repositorio, '.githooks'), { recursive: true });
-      fs.copyFileSync(path.join(__dirname, arquivo), path.join(repositorio, '.githooks', arquivo));
-    }
-    fs.mkdirSync(path.join(repositorio, 'scripts'), { recursive: true });
-    fs.copyFileSync(path.join(__dirname, '..', 'scripts', 'revisao-pre-commit.js'), path.join(repositorio, 'scripts', 'revisao-pre-commit.js'));
-    fs.mkdirSync(path.join(repositorio, '.claude', 'hooks'), { recursive: true });
-    for (const arquivo of ['lembrete-migracao.js', 'ler-payload.js']) {
-      fs.copyFileSync(path.join(__dirname, '..', '.claude', 'hooks', arquivo), path.join(repositorio, '.claude', 'hooks', arquivo));
-    }
+    copiarPreCommit(repositorio);
     escrever('docs/nota.md', '# nota\n');
     git('add', 'docs/nota.md');
     assert.equal(executar('sh', '.githooks/pre-commit'), 0, 'sem skills-lock.json o último passo não se aplica');

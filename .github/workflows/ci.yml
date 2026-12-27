@@ -581,6 +581,13 @@ jobs:
         working-directory: servidor
       - name: Formatação (cargo fmt)
         run: cargo fmt --check
+      # Código público sem uso (scripts/rust-pub-sem-uso.js): item pub novo em crates/*/src precisa de uso em produção contra a base.
+      - name: Item pub sem uso em produção
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: node scripts/rust-pub-sem-uso.js "$BASE"
       # O relatório JSON é gravado antes da checagem que reprova: o artefato sai mesmo quando o clippy falha.
       - name: Clippy (relatório JSON)
         run: cargo clippy --all-targets --message-format=json > clippy.json

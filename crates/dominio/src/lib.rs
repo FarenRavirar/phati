@@ -1,5 +1,6 @@
 //! Regras de domínio puras, sem IO (spec 019, plan.md §"Molde da fatia (R1)").
 pub mod auditoria;
+pub mod bloqueio;
 pub mod catalogo;
 pub mod convite;
 
@@ -37,23 +38,18 @@ pub fn area_informada(valor: Option<f64>) -> Result<Area, ErroArea> {
     Ok(Area(valor))
 }
 
-/// Normaliza e valida CPF sem aceitar pontuação parcial ou dígitos repetidos.
+/// Normaliza e valida CPF como `servidor/identidade/cpf.py:29-41`: aparam as bordas, tiram `.` e `-` em qualquer
+/// posição e exigem 11 dígitos ASCII, não todos iguais, com os dois dígitos verificadores certos.
 pub fn cpf_normalizado(valor: &str) -> Option<String> {
-    let bytes = valor.as_bytes();
-    let cpf: String = if bytes.len() == 11 && bytes.iter().all(u8::is_ascii_digit) {
-        valor.to_owned()
-    } else if bytes.len() == 14
-        && bytes.iter().enumerate().all(|(i, b)| match i {
-            3 | 7 => *b == b'.',
-            11 => *b == b'-',
-            _ => b.is_ascii_digit(),
-        })
-    {
-        valor.chars().filter(char::is_ascii_digit).collect()
-    } else {
+    let cpf: String = valor
+        .trim()
+        .chars()
+        .filter(|c| *c != '.' && *c != '-')
+        .collect();
+    if cpf.len() != 11 || !cpf.bytes().all(|b| b.is_ascii_digit()) {
         return None;
-    };
-    if cpf.len() != 11 || cpf.chars().all(|c| c == cpf.chars().next().unwrap()) {
+    }
+    if cpf.bytes().all(|b| b == cpf.as_bytes()[0]) {
         return None;
     }
     let digitos: Vec<u32> = cpf.bytes().map(|b| u32::from(b - b'0')).collect();
@@ -239,18 +235,37 @@ mod tests {
     }
 
     #[test]
-    fn cpf_recusa_forma_parcial_ou_pontuacao_fora_da_mascara() {
+    fn cpf_aceita_pontuacao_em_qualquer_posicao_e_bordas_como_o_python() {
+        // Python: `re.sub(r'[.\-]', '', texto.strip())` (cpf.py:33). Mesma regra aqui.
         for valor in [
-            "529.982247-25",
             "529982247-25",
+            "529.982247-25",
             "529.982.24725",
+            "  529.982.247-25  ",
+            "52998224725",
+        ] {
+            assert_eq!(
+                cpf_normalizado(valor),
+                Some("52998224725".into()),
+                "{valor:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cpf_recusa_espaco_interno_letra_barra_e_digito_nao_ascii() {
+        for valor in [
             "529 982 247 25",
             "5299822472a5",
+            "529/982.247-25",
+            "５２９９８２２４７２５",
+            "",
+            "529.982.247-2",
         ] {
             assert_eq!(cpf_normalizado(valor), None, "forma aceita: {valor:?}");
         }
-        assert_eq!(cpf_normalizado("52998224725"), Some("52998224725".into()));
     }
+
     fn vinculo() -> Autorizacao {
         Autorizacao {
             pessoa_id: 7,
