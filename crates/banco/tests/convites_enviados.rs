@@ -311,13 +311,110 @@ async fn reenviar_espera_a_trava_de_envio_do_convidador() {
         format!("SELECT pg_advisory_xact_lock(5301, {}::integer)", e.admin),
     )
     .await;
+    let pid = pid_da_conexao(&mut segurando).await;
     let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
     let tarefa = tokio::spawn(async move { reenviar(&pool2, admin, c, &s2).await });
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    espera_trava(&pool, pid, &tarefa).await;
     assert!(!tarefa.is_finished(), "o reenvio tem de esperar a trava");
     segurando.commit().await.unwrap();
     tarefa.await.unwrap().expect("reenvia depois da trava");
     assert_eq!(envios(&pool, c).await, 2);
+}
+
+// Pid da sessão que segura a transação (para ver quem espera por ela).
+async fn pid_da_conexao(conexao: &mut sqlx::PgConnection) -> i32 {
+    sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(conexao)
+        .await
+        .unwrap()
+}
+
+// Espera até alguma sessão ficar presa na trava de `pid`, ou até `tarefa` acabar (aí o teste reprova pelo resultado).
+// Limite de 20 s: se ninguém espera nunca, o teste falha em vez de travar.
+async fn espera_trava<T>(pool: &PgPool, pid: i32, tarefa: &tokio::task::JoinHandle<T>) {
+    let limite = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let sql =
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))";
+    loop {
+        let preso: bool = sqlx::query_scalar(sql)
+            .bind(pid)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        if preso || tarefa.is_finished() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < limite,
+            "nenhuma sessão esperou a trava do pid {pid}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+// Mesma corrida no cancelar: arquivamento em curso segura a empresa; o cancelar espera o commit e nega como inexistente,
+// sem marcar o convite como cancelado. Sem as travas da 0016, o cancelar terminaria antes do commit.
+#[tokio::test]
+async fn cancelar_espera_arquivamento_em_curso_e_nega_depois() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    let (_, c) = convite_de(&pool, e.admin, &e, tec, 545).await;
+    let mut arquivando = pool.begin().await.unwrap();
+    exec(
+        &mut *arquivando,
+        format!(
+            "UPDATE app.empresa SET arquivada_em = now(), arquivada_por_id = {}, \
+             arquivamento = gen_random_uuid() WHERE id = {}",
+            e.admin, e.id
+        ),
+    )
+    .await;
+    let pid = pid_da_conexao(&mut arquivando).await;
+    let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
+    let tarefa = tokio::spawn(async move { cancelar(&pool2, admin, c, &s2).await });
+    espera_trava(&pool, pid, &tarefa).await;
+    assert!(
+        !tarefa.is_finished(),
+        "o cancelar tem de esperar o arquivamento"
+    );
+    arquivando.commit().await.unwrap();
+    assert!(matches!(tarefa.await.unwrap(), Err(E::NaoEncontrado)));
+    assert!(!cancelado(&pool, c).await, "escopo arquivado não cancela");
+}
+
+// Arquivamento de empresa em curso segura a linha da empresa: o reenvio espera o commit e, depois, nega como
+// inexistente (escopo arquivado), sem gravar envio. Sem a trava da 0016, o reenvio terminaria antes do commit.
+#[tokio::test]
+async fn reenviar_espera_arquivamento_em_curso_e_nega_depois() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    let (_, c) = convite_de(&pool, e.admin, &e, tec, 544).await;
+    ajustar(&pool, c, "enviado_em = now() - interval '2 minutes'").await;
+    let mut arquivando = pool.begin().await.unwrap();
+    exec(
+        &mut *arquivando,
+        format!(
+            "UPDATE app.empresa SET arquivada_em = now(), arquivada_por_id = {}, \
+             arquivamento = gen_random_uuid() WHERE id = {}",
+            e.admin, e.id
+        ),
+    )
+    .await;
+    let pid = pid_da_conexao(&mut arquivando).await;
+    let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
+    let tarefa = tokio::spawn(async move { reenviar(&pool2, admin, c, &s2).await });
+    espera_trava(&pool, pid, &tarefa).await;
+    assert!(
+        !tarefa.is_finished(),
+        "o reenvio tem de esperar o arquivamento"
+    );
+    arquivando.commit().await.unwrap();
+    assert!(matches!(tarefa.await.unwrap(), Err(E::NaoEncontrado)));
+    assert_eq!(
+        envios(&pool, c).await,
+        1,
+        "escopo arquivado não grava envio"
+    );
 }
 
 // Recusas: cedo (60 s), teto de 4 envios, período encerrado (`convite_vencido`), respondido, de outro e inexistente.
@@ -538,5 +635,199 @@ async fn escopo_arquivado_lista_mas_cancelar_e_reenviar_dao_nao_encontrado() {
         envios(&pool, convite).await,
         1,
         "reenvio negado não gasta envio"
+    );
+}
+
+// Sub-área sem pai na fazenda A (como `responder_convite`).
+async fn sub_area_da_fazenda(pool: &PgPool, e: &Empresa) -> i64 {
+    um::<(i64,)>(
+        pool,
+        format!(
+            "INSERT INTO app.sub_area (empresa_id, fazenda_id, pai_id, nome, nivel) \
+             VALUES ({}, {}, NULL, 'Talhão', 1) RETURNING id",
+            e.id, e.fazenda_a
+        ),
+    )
+    .await
+    .0
+}
+
+// Segura a linha do escopo (fazenda A) numa transação aberta, como `convidar_por_cpf` (0013) faz antes da trava consultiva.
+async fn segurar_fazenda(
+    e: &Empresa,
+    pool: &PgPool,
+) -> (sqlx::Transaction<'static, sqlx::Postgres>, i32) {
+    let mut segurando = pool.begin().await.unwrap();
+    exec(
+        &mut *segurando,
+        format!(
+            "SELECT 1 FROM app.fazenda WHERE id = {} FOR NO KEY UPDATE",
+            e.fazenda_a
+        ),
+    )
+    .await;
+    let pid = pid_da_conexao(&mut segurando).await;
+    (segurando, pid)
+}
+
+// Arquivamento em curso: a transação que arquiva `tabela` (fazenda ou sub_area) fica aberta, sem commit, e segura a linha.
+async fn arquivar_em_curso(
+    pool: &PgPool,
+    tabela: &str,
+    id: i64,
+    admin: i64,
+) -> (sqlx::Transaction<'static, sqlx::Postgres>, i32) {
+    let mut arquivando = pool.begin().await.unwrap();
+    exec(
+        &mut *arquivando,
+        format!(
+            "UPDATE app.{tabela} SET arquivada_em = now(), arquivada_por_id = {admin}, \
+             arquivamento = gen_random_uuid() WHERE id = {id}"
+        ),
+    )
+    .await;
+    let pid = pid_da_conexao(&mut arquivando).await;
+    (arquivando, pid)
+}
+
+// A função tem de esperar o arquivamento em curso; depois do commit, nega como inexistente.
+async fn espera_e_nega_apos_arquivar(
+    pool: &PgPool,
+    arquivando: sqlx::Transaction<'static, sqlx::Postgres>,
+    pid: i32,
+    tarefa: tokio::task::JoinHandle<Result<(), E>>,
+) {
+    espera_trava(pool, pid, &tarefa).await;
+    assert!(
+        !tarefa.is_finished(),
+        "a função tem de esperar o arquivamento em curso"
+    );
+    arquivando.commit().await.unwrap();
+    assert!(matches!(tarefa.await.unwrap(), Err(E::NaoEncontrado)));
+}
+
+// Deadlock do cancelar: quem segura o escopo (como `convidar_por_cpf`) e depois grava o convite tem de passar. Com o
+// convite travado antes do escopo, o cancelar espera o escopo com a linha do convite presa, e os dois se esperam.
+#[tokio::test]
+async fn cancelar_nao_entra_em_deadlock_com_quem_segura_o_escopo() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    let (_, c) = convite_de(&pool, e.admin, &e, tec, 560).await;
+    let (mut segurando, pid) = segurar_fazenda(&e, &pool).await;
+    let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
+    let tarefa = tokio::spawn(async move { cancelar(&pool2, admin, c, &s2).await });
+    espera_trava(&pool, pid, &tarefa).await;
+    let gravou = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE app.convite SET expira_em = expira_em WHERE id = {c}"
+    )))
+    .execute(&mut *segurando)
+    .await;
+    assert!(
+        gravou.is_ok(),
+        "gravar o convite não pode dar deadlock: {gravou:?}"
+    );
+    segurando.commit().await.unwrap();
+    tarefa
+        .await
+        .unwrap()
+        .expect("cancela depois de soltar o escopo");
+    assert!(cancelado(&pool, c).await);
+}
+
+// Deadlock do reenviar: quem segura o escopo e depois pede a trava consultiva do convidador tem de passar. Com a trava
+// antes do escopo, o reenviar segura a trava e espera o escopo, e os dois se esperam.
+#[tokio::test]
+async fn reenviar_nao_entra_em_deadlock_com_quem_segura_o_escopo() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    let (_, c) = convite_de(&pool, e.admin, &e, tec, 561).await;
+    ajustar(&pool, c, "enviado_em = now() - interval '2 minutes'").await;
+    let (mut segurando, pid) = segurar_fazenda(&e, &pool).await;
+    let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
+    let tarefa = tokio::spawn(async move { reenviar(&pool2, admin, c, &s2).await });
+    espera_trava(&pool, pid, &tarefa).await;
+    let trava = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT pg_advisory_xact_lock(5301, {}::integer)",
+        e.admin
+    )))
+    .execute(&mut *segurando)
+    .await;
+    assert!(
+        trava.is_ok(),
+        "a trava do convidador não pode dar deadlock: {trava:?}"
+    );
+    segurando.commit().await.unwrap();
+    tarefa
+        .await
+        .unwrap()
+        .expect("reenvia depois de soltar o escopo");
+    assert_eq!(envios(&pool, c).await, 2);
+}
+
+// Arquivamento de fazenda em curso: o cancelar espera o commit e nega. Sem o bloqueio da fazenda no cancelar, termina antes.
+#[tokio::test]
+async fn cancelar_espera_arquivamento_de_fazenda_em_curso_e_nega_depois() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    let (_, c) = convite_de(&pool, e.admin, &e, tec, 562).await;
+    let (arquivando, pid) = arquivar_em_curso(&pool, "fazenda", e.fazenda_a, e.admin).await;
+    let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
+    let tarefa = tokio::spawn(async move { cancelar(&pool2, admin, c, &s2).await.map(|_| ()) });
+    espera_e_nega_apos_arquivar(&pool, arquivando, pid, tarefa).await;
+    assert!(!cancelado(&pool, c).await, "escopo arquivado não cancela");
+}
+
+// Arquivamento de sub-área em curso: o cancelar espera o commit e nega. Sem o bloqueio da sub-área, termina antes.
+#[tokio::test]
+async fn cancelar_espera_arquivamento_de_sub_area_em_curso_e_nega_depois() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    let sub = sub_area_da_fazenda(&pool, &e).await;
+    let mut no_sub = esc(tec, &e, &[]);
+    no_sub.sub_area_id = Some(sub);
+    let (_, c) = pessoa_com_convite(&pool, e.admin, no_sub, 563).await;
+    let (arquivando, pid) = arquivar_em_curso(&pool, "sub_area", sub, e.admin).await;
+    let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
+    let tarefa = tokio::spawn(async move { cancelar(&pool2, admin, c, &s2).await.map(|_| ()) });
+    espera_e_nega_apos_arquivar(&pool, arquivando, pid, tarefa).await;
+    assert!(!cancelado(&pool, c).await, "escopo arquivado não cancela");
+}
+
+// Arquivamento de fazenda em curso: o reenviar espera o commit e nega, sem gastar envio.
+#[tokio::test]
+async fn reenviar_espera_arquivamento_de_fazenda_em_curso_e_nega_depois() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    let (_, c) = convite_de(&pool, e.admin, &e, tec, 564).await;
+    ajustar(&pool, c, "enviado_em = now() - interval '2 minutes'").await;
+    let (arquivando, pid) = arquivar_em_curso(&pool, "fazenda", e.fazenda_a, e.admin).await;
+    let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
+    let tarefa = tokio::spawn(async move { reenviar(&pool2, admin, c, &s2).await.map(|_| ()) });
+    espera_e_nega_apos_arquivar(&pool, arquivando, pid, tarefa).await;
+    assert_eq!(
+        envios(&pool, c).await,
+        1,
+        "escopo arquivado não gasta envio"
+    );
+}
+
+// Arquivamento de sub-área em curso: o reenviar espera o commit e nega, sem gastar envio.
+#[tokio::test]
+async fn reenviar_espera_arquivamento_de_sub_area_em_curso_e_nega_depois() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    let sub = sub_area_da_fazenda(&pool, &e).await;
+    let mut no_sub = esc(tec, &e, &[]);
+    no_sub.sub_area_id = Some(sub);
+    let (_, c) = pessoa_com_convite(&pool, e.admin, no_sub, 565).await;
+    ajustar(&pool, c, "enviado_em = now() - interval '2 minutes'").await;
+    let (arquivando, pid) = arquivar_em_curso(&pool, "sub_area", sub, e.admin).await;
+    let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
+    let tarefa = tokio::spawn(async move { reenviar(&pool2, admin, c, &s2).await.map(|_| ()) });
+    espera_e_nega_apos_arquivar(&pool, arquivando, pid, tarefa).await;
+    assert_eq!(
+        envios(&pool, c).await,
+        1,
+        "escopo arquivado não gasta envio"
     );
 }
