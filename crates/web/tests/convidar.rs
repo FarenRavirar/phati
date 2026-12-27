@@ -117,6 +117,16 @@ async fn piso_de_500_ms_vale_para_resposta_negada_e_entrada_invalida() {
 }
 
 #[tokio::test]
+async fn corpo_acima_do_teto_recusa_413_no_convite() {
+    let (porta, _) = servidor_smtp(Duration::ZERO);
+    let c = cenario(porta).await;
+    let grande = "x".repeat(64 * 1024 + 1);
+    let (status, _, _) = c.enviar(&grande).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    c.fechar().await;
+}
+
+#[tokio::test]
 async fn sem_sessao_sem_csrf_e_origem_estrangeira_nao_convidam() {
     let (porta, _) = servidor_smtp(Duration::ZERO);
     let c = cenario(porta).await;

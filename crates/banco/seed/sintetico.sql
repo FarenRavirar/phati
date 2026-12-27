@@ -4,7 +4,7 @@ INSERT INTO app.empresa (id,nome) VALUES (2, 'Empresa Sintetica Dois') ON CONFLI
 INSERT INTO app.fazenda (id,empresa_id,nome,area_ha,municipio) VALUES (1,1,'Fazenda Sintetica Um',0,'Municipio Sintetico'),(2,1,'Fazenda Sintetica Dois',NULL,'Outro Municipio Sintetico'),(3,2,'Fazenda Sintetica Um',NULL,'Municipio Sintetico') ON CONFLICT (id) DO UPDATE SET area_ha = EXCLUDED.area_ha, municipio = EXCLUDED.municipio;
 INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome,nivel) VALUES (1,1,1,NULL,'Subarea Sintetica Raiz',1),(2,1,1,1,'Subarea Sintetica Filha',2),(3,1,2,NULL,'Subarea Sintetica Dois',1),(4,1,1,2,'Subarea Sintetica Neta',3) ON CONFLICT DO NOTHING;
 INSERT INTO app.cargo (id,empresa_id,nome,nivel,base) VALUES (1,1,'Leitura',0,'usuario') ON CONFLICT DO NOTHING;
-INSERT INTO app.permissao (id,chave) VALUES (1,'ver') ON CONFLICT DO NOTHING;
+INSERT INTO app.permissao (id,chave,descricao,delegavel) VALUES (1,'ver','Ver o território e seus dados',true) ON CONFLICT (chave) DO UPDATE SET descricao = EXCLUDED.descricao, delegavel = EXCLUDED.delegavel;
 INSERT INTO app.permissao (id,chave,descricao,delegavel) VALUES (900,'ver_tabela_atributos','Ver a tabela de atributos da fazenda, como dado estratégico',true) ON CONFLICT DO NOTHING;
 INSERT INTO app.cargo_permissao (cargo_id,permissao_id) SELECT 1,id FROM app.permissao WHERE chave='ver' ON CONFLICT DO NOTHING;
 INSERT INTO app.concessao (id,pessoa_id,empresa_id,fazenda_id,sub_area_id,cargo_id) VALUES (1,1,1,1,NULL,1),(2,1,1,2,NULL,1) ON CONFLICT DO NOTHING;

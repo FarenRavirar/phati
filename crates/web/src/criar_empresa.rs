@@ -32,6 +32,7 @@ const LIMITE_CPF: usize = 32;
 
 // Sem `Debug`: a entrada leva CPF e não pode aparecer em log nem em erro de depuração.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EntradaEmpresa {
     nome: String,
     nome_administrador: String,
@@ -283,6 +284,14 @@ mod tests {
             )),
             Some("nome_invalido")
         );
+    }
+
+    #[test]
+    fn campo_fora_do_contrato_recusa_a_entrada_e_o_corpo_certo_passa() {
+        let com_extra = r#"{"nome":"Empresa","nome_administrador":"Admin","email_administrador":"a@exemplo.test","cpf_administrador":"52998224725","extra":1}"#;
+        assert!(serde_json::from_str::<EntradaEmpresa>(com_extra).is_err());
+        let certo = r#"{"nome":"Empresa","nome_administrador":"Admin","email_administrador":"a@exemplo.test","cpf_administrador":"52998224725"}"#;
+        assert!(serde_json::from_str::<EntradaEmpresa>(certo).is_ok());
     }
 
     #[test]

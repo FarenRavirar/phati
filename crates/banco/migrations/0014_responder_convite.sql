@@ -93,7 +93,7 @@ BEGIN
     END IF;
     PERFORM pg_advisory_xact_lock_shared((49344::bigint << 32) | (cv.cargo_id & 4294967295::bigint));
     categorias_ids := ARRAY(SELECT x.categoria_id FROM app.convite_categoria x WHERE x.convite_id = cv.id
-                             ORDER BY x.categoria_id);
+                             ORDER BY x.categoria_id ASC);
     PERFORM 1 FROM app.categoria_dado cd WHERE cd.id = ANY (categorias_ids) FOR SHARE;
 
     -- Autoridade de quem convidou, com a mesma regra do convite (`pode_conceder`, D225): se ele perdeu o poder, recusa.

@@ -5,8 +5,9 @@
 -- São 44 ações novas que o Django dá a algum cargo de base. O Administrador leva o catálogo inteiro menos as de
 -- plataforma (`ACOES_DA_PLATAFORMA`: criar_empresa, ver_monitor_google, ver_armazenamento_plataforma), que ficam de fora.
 -- 'ver' (id 1, texto do Django `0001_initial.py:9`) entra junto: a composição de todo cargo precisa dela. A semente
--- (seed/sintetico.sql) grava a mesma linha com ON CONFLICT DO NOTHING. Ids fixos a partir de 901 (como a 0011).
--- ON CONFLICT (chave): chave que já existe mantém o id que tem.
+-- (seed/sintetico.sql) grava a mesma linha com ON CONFLICT (chave) DO UPDATE. Ids fixos a partir de 901 (como a 0011).
+-- ON CONFLICT (chave): chave que já existe mantém o id que tem e recebe a descrição e o delegável desta linha (banco semeado
+-- antes trazia 'ver' com delegavel=false, o default da 0003, e DO NOTHING deixava o Curador sem poder convidar).
 INSERT INTO app.permissao (id, chave, descricao, delegavel) VALUES
     (1, 'ver', 'Ver o território e seus dados', true),
     (901, 'baixar_pacote_offline', 'Baixar o pacote offline', true),
@@ -53,7 +54,7 @@ INSERT INTO app.permissao (id, chave, descricao, delegavel) VALUES
     (942, 'ver_resultado_conferencia', 'Ver o resultado de conferência de regras do estudo', false),
     (943, 'exportar_dados', 'Exportar a lista de fazendas em CSV (só o Administrador e o Curador de base)', false),
     (944, 'ver_auditoria', 'Ler a auditoria da empresa (só o Administrador)', false)
-ON CONFLICT (chave) DO NOTHING;
+ON CONFLICT (chave) DO UPDATE SET descricao = EXCLUDED.descricao, delegavel = EXCLUDED.delegavel;
 -- A sequência não viu os ids fixos acima: avança para o maior (nunca recua), para a próxima inserção sem id não colidir.
 SELECT setval(pg_get_serial_sequence('app.permissao', 'id'),
               GREATEST(944, COALESCE(pg_sequence_last_value(pg_get_serial_sequence('app.permissao', 'id')), 0)));

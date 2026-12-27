@@ -318,6 +318,7 @@ const LITERAIS_SINTETICOS: &[&str] = &[
     "ver",
     "ver_tabela_atributos",
     "Ver a tabela de atributos da fazenda, como dado estratégico",
+    "Ver o território e seus dados",
     "vigente",
 ];
 

@@ -19,6 +19,14 @@ async fn semear_antes_da_0012(su: &PgPool) {
     .unwrap();
 }
 
+/// Semente antiga de 'ver' (`seed/sintetico.sql` antes da correção): sem descrição e com delegavel=false, o default da 0003.
+async fn semear_ver_antiga(su: &PgPool) {
+    sqlx::query("INSERT INTO app.permissao (id, chave) VALUES (1, 'ver')")
+        .execute(su)
+        .await
+        .unwrap();
+}
+
 // Funções: dono phati_migracao, EXECUTE só para app (e não para PUBLIC).
 async fn conferir_funcoes(su: &PgPool) {
     for funcao in [
@@ -50,6 +58,50 @@ async fn conferir_funcoes(su: &PgPool) {
         .unwrap();
         assert!(!publico, "{funcao}: PUBLIC não executa");
     }
+}
+
+#[tokio::test]
+async fn ver_semeada_sem_delegavel_vira_delegavel_e_mantem_o_id() {
+    let base = std::env::var("PHATI_TEST_DATABASE_URL")
+        .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
+    let nome = format!("mig0012v_{}", std::process::id());
+    let (admin, su, dono) = common::preparar_banco_dono(&base, &nome, DONO).await;
+
+    let mut conexao = common::conexao_do_dono(&dono, DONO).await;
+    common::assumir_sessao_do_dono(&mut conexao, DONO).await;
+    common::aplicar_ate_versao(&mut conexao, sqlx::migrate!(), 12).await;
+    common::reafirmar_dono(&mut conexao, DONO).await;
+    semear_ver_antiga(&su).await;
+    let antes: bool = sqlx::query_scalar("SELECT delegavel FROM app.permissao WHERE chave = 'ver'")
+        .fetch_one(&su)
+        .await
+        .unwrap();
+    assert!(!antes, "semente antiga grava 'ver' sem delegável");
+
+    common::aplicar_so_versao(&mut conexao, sqlx::migrate!(), 12)
+        .await
+        .expect("0012 aplicada inteira pelo dono");
+    drop(conexao);
+
+    let (id, descricao, delegavel): (i64, Option<String>, bool) =
+        sqlx::query_as("SELECT id, descricao, delegavel FROM app.permissao WHERE chave = 'ver'")
+            .fetch_one(&su)
+            .await
+            .unwrap();
+    assert_eq!(id, 1, "'ver' mantém o id que já tinha");
+    assert_eq!(
+        descricao.as_deref(),
+        Some("Ver o território e seus dados"),
+        "o DO UPDATE grava a descrição da 0012 na linha semeada"
+    );
+    assert!(
+        delegavel,
+        "a 0012 corrige 'ver' para delegável, senão o Curador não convida"
+    );
+
+    dono.close().await;
+    su.close().await;
+    common::descartar_banco(&admin, &nome).await;
 }
 
 #[tokio::test]
