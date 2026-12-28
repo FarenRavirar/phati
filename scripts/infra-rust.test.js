@@ -462,3 +462,21 @@ test('sem o repasse de uma variável SMTP, a checagem reprova (mutação em mem�
     assert.doesNotMatch(sem, repasse(nome), `checagem não pegou a falta de ${nome}`);
   }
 });
+
+// Healthcheck do banco por TCP (`-h 127.0.0.1`): sem ele, o pg_isready por socket aceita o servidor temporário do initdb
+// e o papel do PgBouncer roda antes do banco estar pronto (medido: pgbouncer_papel saiu com rc 2 no compose.dev.yaml).
+const pgIsReady = (yaml) => yaml.split('\n').filter((l) => l.includes('pg_isready'));
+
+test('healthcheck pg_isready dos composes da pilha Rust checa por TCP (-h 127.0.0.1)', () => {
+  for (const [nome, yaml] of [['compose.yaml', compose], ['compose.dev.yaml', composeDev]]) {
+    const linhas = pgIsReady(yaml);
+    assert.ok(linhas.length > 0, `${nome} sem pg_isready (teste sem alvo)`);
+    for (const linha of linhas) assert.match(linha, /pg_isready -h 127\.0\.0\.1 /, `${nome} com pg_isready por socket: ${linha.trim()}`);
+  }
+});
+
+test('sem -h 127.0.0.1 no pg_isready, a checagem reprova (mutação em memória)', () => {
+  const sem = compose.replace('pg_isready -h 127.0.0.1 ', 'pg_isready ');
+  assert.notEqual(sem, compose, 'mutação não aplicada');
+  assert.ok(pgIsReady(sem).some((l) => !/pg_isready -h 127\.0\.0\.1 /.test(l)), 'checagem não pegou pg_isready sem TCP');
+});

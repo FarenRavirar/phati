@@ -25,6 +25,20 @@ describe('tela /pessoas/convites (convites pendentes)', () => {
 		expect(fonte).toContain('urlDeLoginPorSessao(`${page.url.pathname}${page.url.search}`)');
 	});
 
+	// Teste de fonte (sem DOM no vitest): o bloqueio dos botões sai só depois da releitura, em sucesso e falha.
+	it('mantém o bloqueio até a releitura terminar (sucesso e falha)', () => {
+		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+		expect(fonte).toMatch(/await carregar\(\);\s*\}\s*finally\s*\{\s*ocupado = null;\s*\}/);
+		expect(fonte).not.toMatch(/ocupado = null;\s*\n\s*if \(resultado\.ok\)/);
+	});
+
+	// O foco vai para o cabeçalho fixo (fora da lista que some na releitura), não se perde no botão desabilitado.
+	it('não perde o foco após recarregar: foca o cabeçalho depois da releitura', () => {
+		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+		expect(fonte).toContain('bind:this={cabecalho}');
+		expect(fonte).toMatch(/finally\s*\{\s*ocupado = null;\s*\}\s*\n\s*\/\/[^\n]*\n\s*await tick\(\);\s*\n\s*cabecalho\?\.focus\(\);/);
+	});
+
 	it('paginação de 25 por página e mensagem de falha separada do vazio', () => {
 		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
 		expect(fonte).toContain('paginar(itens, pagina)');

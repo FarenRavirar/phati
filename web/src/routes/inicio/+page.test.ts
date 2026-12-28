@@ -31,6 +31,16 @@ describe('convites no Início (painel e link de pendentes)', () => {
 		expect(fonte).toContain("if (acao === 'aceitar') pedirRecarregarEscopo();");
 	});
 
+	// Teste de fonte (sem DOM no vitest): o bloqueio sai só no finally, depois da releitura, em sucesso e falha.
+	it('mantém o bloqueio até a releitura terminar (sucesso e falha), sem liberar antes do carregarConvites', () => {
+		expect(fonte).toMatch(/await carregarConvites\(\);\s*\}\s*finally\s*\{\s*ocupado = null;\s*\}/);
+		expect(fonte).not.toMatch(/ocupado = null;\s*\n\s*const resultado/);
+	});
+
+	it('o caminho de sessão expirada também libera o bloqueio (finally), sem reler a lista', () => {
+		expect(fonte).toMatch(/irParaLogin\(\);\s*return;\s*\}[\s\S]*finally\s*\{\s*ocupado = null;/);
+	});
+
 	it('link de pendentes só com 1 ou mais, para /pessoas/convites/', () => {
 		expect(fonte).toContain('{#if pendentes > 0}');
 		expect(fonte).toContain('href="/pessoas/convites/"');
