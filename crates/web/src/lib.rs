@@ -2,6 +2,7 @@ pub mod busca;
 pub mod catalogo;
 pub mod contrato;
 mod convidar;
+mod convites_enviados;
 mod criar_empresa;
 pub mod envio;
 mod esqueci;
@@ -23,7 +24,7 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use axum_tower_sessions_csrf::{TOKEN_HEADER, get_or_create_token};
 use banco::ChaveCpf;
@@ -142,6 +143,7 @@ const ROTAS_IDENTIDADE: &[&str] = &[
     "/painel",
     "/empresas",
     "/convites",
+    "/convites-enviados",
 ];
 
 /// Caminho canônico para a comparação: sem barra final e sem `/index.html` de uma pasta (`/esqueci-senha/` e
@@ -255,7 +257,9 @@ fn e_rota_de_identidade(uri: &axum::http::Uri) -> bool {
     let canonico = caminho_canonico(uri.path());
     let caminho = caminho_de_identidade(&canonico);
     // Todas as rotas de convite são de identidade, inclusive o id que não é número (que responde 404).
-    caminho.starts_with("/convites/") || ROTAS_IDENTIDADE.contains(&caminho)
+    caminho.starts_with("/convites/")
+        || caminho.starts_with("/convites-enviados/")
+        || ROTAS_IDENTIDADE.contains(&caminho)
 }
 
 /// Camada mais interna do roteador (depois das rotas e do fallback do build): sobrescreve o cabeçalho de cache das
@@ -642,6 +646,15 @@ pub fn roteador_com_envio(
             "/convites/{convite_id}/recusar",
             post(responder_convite::recusar),
         )
+        .route("/convites-enviados", get(convites_enviados::listar))
+        .route(
+            "/convites-enviados/{convite_id}",
+            delete(convites_enviados::cancelar),
+        )
+        .route(
+            "/convites-enviados/{convite_id}/reenviar",
+            post(convites_enviados::reenviar),
+        )
         .route("/fazendas", get(catalogo::listar_fazendas))
         .route("/escopo", get(catalogo::escopo))
         .route(
@@ -1025,19 +1038,23 @@ async fn proteger_mutacao(
         &Method::POST | &Method::PUT | &Method::PATCH | &Method::DELETE
     ) && !rota_somente_leitura(request.uri().path())
     {
-        let Some(comprimento) = request.headers().get(header::CONTENT_LENGTH) else {
-            return StatusCode::LENGTH_REQUIRED.into_response();
-        };
-        let Ok(comprimento) = comprimento
-            .to_str()
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .ok_or(())
-        else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        if comprimento > LIMITE_CORPO {
-            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        // DELETE sem corpo vem do navegador sem Content-Length: vale como corpo vazio. Origem e CSRF seguem exigidos.
+        match request.headers().get(header::CONTENT_LENGTH) {
+            None if *request.method() == Method::DELETE => {}
+            None => return StatusCode::LENGTH_REQUIRED.into_response(),
+            Some(comprimento) => {
+                let Ok(comprimento) = comprimento
+                    .to_str()
+                    .ok()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .ok_or(())
+                else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                if comprimento > LIMITE_CORPO {
+                    return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+                }
+            }
         }
         let Some(origem) = request
             .headers()

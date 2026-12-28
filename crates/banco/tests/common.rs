@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use banco::convite::{
-    ErroConvidar, Escopo, NovoConvite, ResultadoConvite, convidar_por_cpf, pode_convidar,
+    ErroConvidar, Escopo, NovoConvite, ResultadoConvite, Situacao, convidar_por_cpf, pode_convidar,
 };
 use banco::empresa::{NovaEmpresa, criar_empresa_com_titular};
 use banco::{ChaveCpf, migrar};
@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{AssertSqlSafe, PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Postgres, Row};
 use std::borrow::Cow;
 use std::str::FromStr;
 
@@ -111,6 +111,36 @@ pub async fn provisionar_papeis(pool: &PgPool) {
     resultado.expect("provisiona papéis de teste");
     extensoes.expect("provisiona extensões de teste");
     desbloqueio.expect("libera trava de provisionamento de papéis");
+}
+
+// Funções de uma migração, com dono `phati_migracao`: PUBLIC sem EXECUTE, e o papel app executa só o que `app_executa` diz.
+pub async fn conferir_funcoes_dono(su: &PgPool, funcoes: &[(&str, bool)]) {
+    for (funcao, app_executa) in funcoes {
+        let dono_da_funcao: String = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT pg_get_userbyid(p.proowner)::text FROM pg_proc p WHERE p.oid = '{funcao}'::regprocedure"
+        )))
+        .fetch_one(su)
+        .await
+        .unwrap();
+        assert_eq!(
+            dono_da_funcao, "phati_migracao",
+            "{funcao} com o dono da migração"
+        );
+        let publico: bool = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT has_function_privilege('public', '{funcao}', 'EXECUTE')"
+        )))
+        .fetch_one(su)
+        .await
+        .unwrap();
+        assert!(!publico, "{funcao}: PUBLIC não executa");
+        let app: bool = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT has_function_privilege('app', '{funcao}', 'EXECUTE')"
+        )))
+        .fetch_one(su)
+        .await
+        .unwrap();
+        assert_eq!(app, *app_executa, "{funcao}: o papel app executa");
+    }
 }
 
 pub async fn criar_banco(base: &str, nome: &str) {
@@ -1006,6 +1036,69 @@ pub fn escopo(cargo: i64, empresa: i64, fazenda: i64, categorias: &[i64]) -> Esc
         inicio: None,
         fim: None,
         categorias,
+    }
+}
+
+// Comando sem resultado. Só entram no SQL ids e números do próprio teste.
+pub async fn exec<'c>(executor: impl sqlx::Executor<'c, Database = Postgres>, sql: String) {
+    sqlx::raw_sql(AssertSqlSafe(sql))
+        .execute(executor)
+        .await
+        .unwrap();
+}
+
+pub async fn um<T>(pool: &PgPool, sql: String) -> T
+where
+    T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+{
+    sqlx::query_as(AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+// CPF sintético: a base é sorteada por processo; `n` distingue as pessoas do teste.
+pub fn cpf(n: u128) -> String {
+    static BASE: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    cpf_de(*BASE.get_or_init(base_cpf), n)
+}
+
+// Empresa sintética com a fazenda A e um cargo técnico base.
+pub async fn montar() -> (PgPool, Empresa, i64) {
+    let pool = banco().await;
+    let e = empresa(&pool).await;
+    let tec = cargo_base(&pool, e.id, "tecnico").await;
+    (pool, e, tec)
+}
+
+// Escopo da fazenda A, sem categoria, sem período (período aberto).
+pub fn esc<'a>(cargo: i64, e: &Empresa, cats: &'a [i64]) -> Escopo<'a> {
+    Escopo {
+        cargo_id: cargo,
+        empresa_id: e.id,
+        fazenda_id: Some(e.fazenda_a),
+        sub_area_id: None,
+        inicio: None,
+        fim: None,
+        categorias: cats,
+    }
+}
+
+// Pessoa nova (CPF `n`) com convite pendente de `quem` no escopo dado. Devolve (pessoa, convite).
+pub async fn pessoa_com_convite(
+    pool: &PgPool,
+    quem: i64,
+    escopo: Escopo<'_>,
+    n: u128,
+) -> (i64, i64) {
+    let pessoa = nova_pessoa(pool, false, Some(&cpf(n))).await;
+    match convidar(pool, quem, &escopo, &cpf(n))
+        .await
+        .expect("convite gravado")
+        .situacao
+    {
+        Situacao::Convite { convite, .. } => (pessoa, convite),
+        outra => panic!("devia gravar convite: {outra:?}"),
     }
 }
 
