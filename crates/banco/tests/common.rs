@@ -919,7 +919,7 @@ pub async fn empresa(pool: &PgPool) -> Empresa {
     let cpf = cpf_de(base_cpf(), 1);
     let nome = format!("Empresa Convite {}", nanos());
     // O hash do segredo é único no banco: cada criação leva o seu.
-    let hash_segredo = banco::sha256_hex(format!("segredo-{}", nanos()).as_bytes());
+    let hash_segredo = hash_segredo_unico();
     let criada = criar_empresa_com_titular(
         pool,
         plataforma,
@@ -1112,7 +1112,7 @@ pub async fn convidar(
     let busca = chave.busca(cpf);
     let cifrado = chave.cifrar(cpf).unwrap();
     let segredo = segredo(pool).await;
-    let hash_segredo = banco::sha256_hex(format!("segredo-{}", nanos()).as_bytes());
+    let hash_segredo = hash_segredo_unico();
     let pessoa = NovoConvite {
         nome: "Convidado Sintetico",
         email: "convidado@exemplo.test",
@@ -1159,6 +1159,16 @@ pub fn nanos() -> u128 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos()
+}
+
+static CONTADOR_SEGREDO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+// Hash de segredo único no banco (pedido_redefinicao.hash_segredo é UNIQUE). Só nanos() colide: processos paralelos
+// de nextest leem o relógio no mesmo ns (medido: 8 processos em laço repetiram valores). Entram nanos (execuções
+// repetidas no banco reaproveitado), pid (processos vivos ao mesmo tempo) e contador (chamadas do mesmo processo).
+pub fn hash_segredo_unico() -> String {
+    let n = CONTADOR_SEGREDO.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    banco::sha256_hex(format!("segredo-{}-{}-{}", nanos(), std::process::id(), n).as_bytes())
 }
 
 // CPF válido de 11 dígitos a partir de 9 dígitos-base: calcula os dois verificadores.
@@ -1267,6 +1277,38 @@ pub async fn nova_pessoa(pool: &PgPool, plataforma: bool, cpf: Option<&str>) -> 
     .await
     .unwrap();
     id
+}
+
+#[cfg(test)]
+mod testes_hash_segredo_unico {
+    use super::hash_segredo_unico;
+    use std::collections::HashSet;
+
+    // Feliz: threads disputando o relógio não geram hash repetido (a chave do pedido é UNIQUE).
+    #[test]
+    fn hashes_de_threads_paralelas_sao_todos_distintos() {
+        let lotes: Vec<Vec<String>> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| (0..2000).map(|_| hash_segredo_unico()).collect::<Vec<_>>())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+        let todos: HashSet<String> = lotes.iter().flatten().cloned().collect();
+        assert_eq!(todos.len(), 8 * 2000);
+    }
+
+    // Infeliz: o hash tem forma de SHA-256 (64 hex minúsculos), não o texto cru do segredo.
+    #[test]
+    fn hash_tem_forma_sha256_hex() {
+        let h = hash_segredo_unico();
+        assert_eq!(h.len(), 64);
+        assert!(
+            h.chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+    }
 }
 
 #[cfg(test)]
