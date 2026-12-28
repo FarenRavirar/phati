@@ -48,7 +48,7 @@ BEGIN
     IF cv.aceito_em IS NOT NULL OR cv.recusado_em IS NOT NULL OR cv.cancelado_em IS NOT NULL THEN
         RAISE EXCEPTION 'convite_encerrado' USING ERRCODE = 'check_violation';
     END IF;
-    UPDATE app.convite x SET cancelado_em = now() WHERE x.id = cv.id;
+    UPDATE app.convite x SET cancelado_em = clock_timestamp() WHERE x.id = cv.id;
     RETURN QUERY SELECT cv.empresa_id, cv.pessoa_id;
 END
 $$;
@@ -70,7 +70,8 @@ AS $$
 DECLARE
     quem bigint;
     cv record;
-    expira timestamptz := now() + interval '7 days';
+    agora timestamptz;
+    expira timestamptz;
 BEGIN
     SELECT c.pessoa_id INTO quem FROM app.contexto() c LIMIT 1;
     IF quem IS NULL THEN
@@ -100,6 +101,10 @@ BEGIN
     PERFORM pg_advisory_xact_lock(5301, quem::integer);
     -- Relê o convite travado: as checagens e a gravação usam esta linha.
     SELECT x.* INTO cv FROM app.convite x WHERE x.id = convite_id AND x.convidado_por_id = quem FOR UPDATE;
+    -- Relógio depois das travas, não o início da transação (`now()`): o convite pode vencer ou o intervalo de 60 s
+    -- passar enquanto o reenvio espera a trava. Vale para as checagens, `enviado_em` e o novo `expira_em`.
+    agora := clock_timestamp();
+    expira := agora + interval '7 days';
     IF NOT FOUND OR NOT app.convida_no_lugar(quem, cv.empresa_id, cv.fazenda_id, cv.sub_area_id) THEN
         RAISE EXCEPTION 'convite_nao_encontrado' USING ERRCODE = 'no_data_found';
     END IF;
@@ -109,16 +114,16 @@ BEGIN
     IF cv.aceito_em IS NOT NULL OR cv.recusado_em IS NOT NULL OR cv.cancelado_em IS NOT NULL THEN
         RAISE EXCEPTION 'convite_encerrado' USING ERRCODE = 'check_violation';
     END IF;
-    IF cv.fim IS NOT NULL AND cv.fim <= now() THEN
+    IF cv.fim IS NOT NULL AND cv.fim <= agora THEN
         RAISE EXCEPTION 'convite_vencido' USING ERRCODE = 'check_violation';
     END IF;
     IF cv.envios >= 4 THEN
         RAISE EXCEPTION 'reenvio_esgotado' USING ERRCODE = 'check_violation';
     END IF;
-    IF now() - cv.enviado_em < interval '60 seconds' THEN
+    IF agora - cv.enviado_em < interval '60 seconds' THEN
         RAISE EXCEPTION 'reenvio_cedo' USING ERRCODE = 'check_violation';
     END IF;
-    UPDATE app.convite x SET expira_em = expira, enviado_em = now(), envios = (cv.envios + 1)::smallint WHERE x.id = cv.id;
+    UPDATE app.convite x SET expira_em = expira, enviado_em = agora, envios = (cv.envios + 1)::smallint WHERE x.id = cv.id;
     RETURN QUERY
         -- Nome nulo (`app.pessoa.nome` aceita NULL) vira vazio, como na criação do convite (`de_linha`, `unwrap_or_default`).
         SELECT cv.empresa_id, cv.pessoa_id, COALESCE(p.nome, ''), p.email, cv.empresa_nome, cv.cargo_nome,

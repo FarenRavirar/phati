@@ -417,6 +417,74 @@ async fn reenviar_espera_arquivamento_em_curso_e_nega_depois() {
     );
 }
 
+// Relógio depois da trava: o convite vence enquanto o reenvio espera a trava do convidador. As checagens usam o relógio
+// de depois da espera (clock_timestamp após travar o convite), então recusam como `convite_vencido` e não gravam envio.
+// Com `now()` (início da transação), o reenvio veria o fim ainda no futuro e gravaria o envio.
+#[tokio::test]
+async fn reenviar_recusa_fim_que_venceu_enquanto_espera_a_trava() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    let (_, c) = convite_de(&pool, e.admin, &e, tec, 546).await;
+    ajustar(
+        &pool,
+        c,
+        "enviado_em = now() - interval '2 minutes', fim = now() + interval '2 seconds'",
+    )
+    .await;
+    let mut segurando = pool.begin().await.unwrap();
+    exec(
+        &mut *segurando,
+        format!("SELECT pg_advisory_xact_lock(5301, {}::integer)", e.admin),
+    )
+    .await;
+    let pid = pid_da_conexao(&mut segurando).await;
+    let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
+    let tarefa = tokio::spawn(async move { reenviar(&pool2, admin, c, &s2).await });
+    espera_trava(&pool, pid, &tarefa).await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    segurando.commit().await.unwrap();
+    assert!(matches!(tarefa.await.unwrap(), Err(E::Vencido)));
+    assert_eq!(
+        envios(&pool, c).await,
+        1,
+        "período vencido na espera não grava envio"
+    );
+}
+
+// Relógio do cancelamento: `cancelado_em` é a hora da gravação, não a do início da transação. O cancelar espera a
+// trava da pessoa 2 s; com `now()` a data ficaria 2 s antes da gravação real.
+#[tokio::test]
+async fn cancelar_grava_cancelado_em_na_hora_da_gravacao_e_nao_no_inicio() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    let (_, c) = convite_de(&pool, e.admin, &e, tec, 547).await;
+    let mut segurando = pool.begin().await.unwrap();
+    exec(
+        &mut *segurando,
+        format!(
+            "SELECT 1 FROM app.pessoa WHERE id = {} FOR NO KEY UPDATE",
+            e.admin
+        ),
+    )
+    .await;
+    let pid = pid_da_conexao(&mut segurando).await;
+    let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
+    let tarefa = tokio::spawn(async move { cancelar(&pool2, admin, c, &s2).await });
+    espera_trava(&pool, pid, &tarefa).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    segurando.commit().await.unwrap();
+    tarefa.await.unwrap().expect("cancela depois da trava");
+    let na_hora = um::<(bool,)>(
+        &pool,
+        format!(
+            "SELECT cancelado_em > now() - interval '1 second' FROM app.convite WHERE id = {c}"
+        ),
+    )
+    .await
+    .0;
+    assert!(na_hora, "cancelado_em tem de ser a hora da gravação");
+}
+
 // Recusas: cedo (60 s), teto de 4 envios, período encerrado (`convite_vencido`), respondido, de outro e inexistente.
 #[tokio::test]
 async fn reenviar_recusa_cedo_teto_periodo_encerrado_respondido_e_alheio() {
@@ -460,7 +528,7 @@ async fn reenviar_recusa_cedo_teto_periodo_encerrado_respondido_e_alheio() {
         Err(E::Vencido)
     ));
 
-    let (p_resp, resp) = convite_de(&pool, e.admin, &e, tec, 544).await;
+    let (p_resp, resp) = convite_de(&pool, e.admin, &e, tec, 548).await;
     recusar(&pool, p_resp, resp, &s).await.unwrap();
     ajustar(&pool, resp, "enviado_em = now() - interval '2 minutes'").await;
     assert!(matches!(
@@ -468,7 +536,7 @@ async fn reenviar_recusa_cedo_teto_periodo_encerrado_respondido_e_alheio() {
         Err(E::Encerrado)
     ));
 
-    let (_, alheio) = convite_de(&pool, curador, &e, tec, 545).await;
+    let (_, alheio) = convite_de(&pool, curador, &e, tec, 549).await;
     ajustar(&pool, alheio, "enviado_em = now() - interval '2 minutes'").await;
     assert!(matches!(
         reenviar(&pool, e.admin, alheio, &s).await,
@@ -740,7 +808,7 @@ async fn cancelar_nao_entra_em_deadlock_com_quem_segura_o_escopo() {
 async fn reenviar_nao_entra_em_deadlock_com_quem_segura_o_escopo() {
     let (pool, e, tec) = montar().await;
     let s = segredo(&pool).await;
-    let (_, c) = convite_de(&pool, e.admin, &e, tec, 561).await;
+    let (_, c) = convite_de(&pool, e.admin, &e, tec, 590).await;
     ajustar(&pool, c, "enviado_em = now() - interval '2 minutes'").await;
     let (mut segurando, pid) = segurar_fazenda(&e, &pool).await;
     let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
