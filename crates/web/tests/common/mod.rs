@@ -65,8 +65,13 @@ pub const SENHA_ERRADA_SINTETICA: &str = "senha-errada";
 
 /// Corpo do POST de login com o CPF sintético. O nome do campo sai de `campo`, não de texto literal.
 pub fn corpo_login(senha: &str, destino_codificado: &str) -> String {
+    corpo_login_com_cpf(CPF_SINTETICO, senha, destino_codificado)
+}
+
+/// Como `corpo_login`, com o CPF do chamador (caso de CPF ausente ou de outra pessoa).
+pub fn corpo_login_com_cpf(cpf: &str, senha: &str, destino_codificado: &str) -> String {
     format!(
-        "cpf={CPF_SINTETICO}&{campo}={senha}&destino={destino_codificado}",
+        "cpf={cpf}&{campo}={senha}&destino={destino_codificado}",
         campo = "senha"
     )
 }

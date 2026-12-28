@@ -9,16 +9,17 @@ use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::BTreeSet;
 
-const MIGRACOES: [&str; 5] = [
+const MIGRACOES: [&str; 6] = [
     include_str!("../migrations/0012_criar_empresa.sql"),
     include_str!("../migrations/0013_convidar_por_cpf.sql"),
     include_str!("../migrations/0014_responder_convite.sql"),
     include_str!("../migrations/0015_convites_enviados.sql"),
     include_str!("../migrations/0017_acervo_de_fabrica.sql"),
+    include_str!("../migrations/0019_convites_enviados_onde.sql"),
 ];
 
 // Assinatura no formato de `regprocedure`. Os argumentos viram `NULL::tipo` na chamada, sem nenhum valor real.
-const FUNCOES: [&str; 17] = [
+const FUNCOES: [&str; 26] = [
     "app.pode_criar_empresa()",
     "app.criar_empresa_com_titular(text,text,text,text,bytea,text)",
     "app.sub_area_no_ramo(bigint,bigint)",
@@ -33,6 +34,15 @@ const FUNCOES: [&str; 17] = [
     "app.recusar_convite(bigint)",
     "app.convida_no_lugar(bigint,bigint,bigint,bigint)",
     "app.convites_enviados()",
+    "app.convites_enviados_com_onde()",
+    "app.plataforma_de_quem()",
+    "app.lugares_de_quem(text[])",
+    "app.concessao_coberta(text[],bigint,bigint,bigint)",
+    "app.alcance_pessoas(bigint)",
+    "app.ve_ultimo_acesso(bigint)",
+    "app.pessoas_da_empresa(bigint,bigint)",
+    "app.pessoas_concediveis(bigint,bigint[])",
+    "app.concessoes_da_pagina(bigint,bigint[])",
     "app.cancelar_convite(bigint)",
     "app.reenviar_convite(bigint)",
     "app.carregar_acervo_de_fabrica(bigint)",

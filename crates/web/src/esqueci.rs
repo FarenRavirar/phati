@@ -5,7 +5,7 @@
 //! trabalho (busca, pedido e envio) sai depois da resposta, como `pedir_redefinicao_anonimo` do Django. Sem canal de
 //! e-mail configurado (`PHATI_EMAIL_*`), o POST responde 503 `indisponivel`.
 
-use crate::envio::{self, ConfigEmail};
+use crate::envio::ConfigEmail;
 use crate::{EstadoWeb, casca_do_build, pede_json, redefinicao};
 use axum::{
     Form,
@@ -95,43 +95,22 @@ async fn pedir_em_segundo_plano(estado: EstadoWeb, config: ConfigEmail, cpf: Str
     let Some(cpf) = dominio::cpf_normalizado(&cpf) else {
         return;
     };
-    let pessoa = match redefinicao::pessoa_do_cpf(&estado.pool, &estado.chave_cpf, &cpf).await {
-        Ok(Some(pessoa)) => pessoa,
+    let pessoa_id = match redefinicao::pessoa_do_cpf(&estado.pool, &estado.chave_cpf, &cpf).await {
+        Ok(Some(pessoa_id)) => pessoa_id,
         Ok(None) => return,
         Err(_) => {
             tracing::warn!(evento = "esqueci_senha", motivo = "consulta_falhou");
             return;
         }
     };
-    let (pessoa_id, nome, email) = pessoa;
-    let segredo = match redefinicao::registrar_pedido(&estado, pessoa_id).await {
-        Ok(Some(segredo)) => segredo,
-        Ok(None) => return,
-        Err(_) => {
-            tracing::warn!(
-                evento = "esqueci_senha",
-                motivo = "pedido_falhou",
-                pessoa = pessoa_id
-            );
-            return;
-        }
-    };
-    let Some(email) = email else {
+    // Mesmo caminho do Administrador (`pessoas_redefinir`): sem solicitante, o pedido é anônimo.
+    if redefinicao::pedir_e_enviar(&estado, &config, pessoa_id, None)
+        .await
+        .is_err()
+    {
         tracing::warn!(
             evento = "esqueci_senha",
-            motivo = "sem_email",
-            pessoa = pessoa_id
-        );
-        return;
-    };
-    let link = redefinicao::link(&estado.origem_publica, &segredo);
-    let mensagem = envio::mensagem_redefinicao(&nome, &link);
-    if let Err(erro) = envio::enviar(&config, &email, &mensagem).await {
-        // Falha só no log, com o tipo do erro: o link e o endereço não saem.
-        tracing::warn!(
-            evento = "email_falhou",
-            modelo = "redefinicao",
-            motivo = erro.nome(),
+            motivo = "pedido_falhou",
             pessoa = pessoa_id
         );
     }

@@ -18,7 +18,7 @@ export const TEXTOS = {
 } as const;
 
 // Mensagem por código de recusa do servidor (`{"erro": codigo}`), como o `TEXTOS` do script Django.
-const MENSAGEM_POR_CODIGO: Record<string, string> = {
+export const MENSAGEM_POR_CODIGO: Record<string, string> = {
 	link_invalido: TEXTOS.invalido,
 	senha_curta: 'A senha é curta demais.',
 	senha_longa: 'A senha é longa demais.',

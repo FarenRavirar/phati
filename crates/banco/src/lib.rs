@@ -4,7 +4,9 @@ pub mod coordenada;
 mod cpf;
 pub mod empresa;
 pub mod importar;
+pub mod pessoas;
 pub mod raster;
+pub mod redefinicao;
 
 pub use importar::{
     Relatorio, hash_django_para_rust, importar, importar_com_plataforma, importar_do_ambiente,
@@ -42,6 +44,7 @@ pub const CONNECT_TIMEOUT_SECS: u64 = 5;
 pub const ACQUIRE_TIMEOUT_SECS: u64 = 5;
 pub const REQUEST_TIMEOUT_SECS: u64 = 30;
 pub const LOCK_TIMEOUT_MS: u64 = 5_000;
+const STATEMENT_TIMEOUT_MS: u64 = REQUEST_TIMEOUT_SECS * 1_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ErroBanco {
@@ -149,7 +152,8 @@ fn resumo_sqlx(erro: &sqlx::Error) -> String {
 pub struct AlvoAuditoria<'a> {
     pub tipo: &'a str,
     pub id: i64,
-    pub empresa_id: i64,
+    /// Empresa do evento; `None` quando o alvo não tem empresa. Alvo pessoa leva a `empresa_origem_id` dela (Django `auditar(..., pessoa.empresa_origem_id)`, `login.py:38`).
+    pub empresa_id: Option<i64>,
 }
 
 /// Grava o evento na transação da ação, aplicando o contrato único de ações/allowlist.
@@ -184,7 +188,7 @@ async fn inserir_evento(
 ) -> Result<(), ErroBanco> {
     let detalhe = dominio::auditoria::detalhe_filtrado(acao, detalhes)?;
     let (tipo, id, empresa_id) = match alvo {
-        Some(alvo) => (alvo.tipo.to_owned(), Some(alvo.id), Some(alvo.empresa_id)),
+        Some(alvo) => (alvo.tipo.to_owned(), Some(alvo.id), alvo.empresa_id),
         None => (String::new(), None, None),
     };
     sqlx::query(
@@ -358,13 +362,17 @@ pub fn validar_contexto(
     }
 }
 
-// Um único caminho para o `lock_timeout` local (set_config(..., true)) onde há trava; sem
-// `statement_timeout` global para não cortar migração ou consulta longa legítima.
+// Um único caminho para o `lock_timeout` e o `statement_timeout` locais (set_config(..., true)) da transação com
+// contexto (spec 022, Fases 1 e 2). Sem timeout global: migração e consulta longa fora da transação seguem sem corte.
 pub async fn aplicar_lock_timeout_local(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT set_config('lock_timeout', $1, true)")
         .bind(format!("{LOCK_TIMEOUT_MS}ms"))
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(format!("{STATEMENT_TIMEOUT_MS}ms"))
         .execute(&mut **tx)
         .await?;
     Ok(())

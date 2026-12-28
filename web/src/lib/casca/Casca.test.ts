@@ -56,6 +56,13 @@ describe('casca das telas autenticadas (P2, P3 e P4)', () => {
 		expect(fonte).not.toContain("'/entrar?aviso=sessao_expirada'");
 	});
 
+	// Convite aceito no Início pede nova leitura do /escopo: a casca observa a versão e relê sem remontar a tela.
+	it('a casca relê o /escopo quando a versão do escopo muda (convite aceito)', () => {
+		const fonte = readFileSync(new URL('./Casca.svelte', import.meta.url), 'utf8');
+		expect(fonte).toContain('versaoDoEscopo.valor');
+		expect(fonte).toContain('untrack(() => void carregar())');
+	});
+
 	// Link da fazenda com recarga: a CSP do satélite vem do documento, então a troca de tela não pode ser client-side.
 	it('o link da fazenda força recarga completa (data-sveltekit-reload), para a CSP do satélite valer', () => {
 		const fonte = readFileSync(new URL('./Casca.svelte', import.meta.url), 'utf8');
@@ -84,5 +91,14 @@ describe('casca das telas autenticadas (P2, P3 e P4)', () => {
 		expect(fonte).toContain('<svelte:window onkeydown={aoPressionarTecla} />');
 		expect(fonte).toMatch(/if \(evento\.key !== 'Escape' \|\| !gavetaAberta\) return;\s*gavetaAberta = false;\s*botaoMenu\?\.focus\(\);/);
 		expect(fonte).toContain('bind:this={botaoMenu}');
+	});
+
+	// O link "Cadastrar empresa" só aparece se o servidor disser que pode (`podeCriarEmpresa`); no SSR ele não existe ainda.
+	it('o link Cadastrar empresa depende da permissão do servidor, não de papel fixo', () => {
+		const fonte = readFileSync(new URL('./Casca.svelte', import.meta.url), 'utf8');
+		expect(body).not.toContain('Cadastrar empresa');
+		expect(fonte).toContain('void podeCriarEmpresa().then((pode) => (podeCriar = pode));');
+		expect(fonte).toContain('{#if podeCriar}');
+		expect(fonte).toContain('href="/empresas/nova"');
 	});
 });

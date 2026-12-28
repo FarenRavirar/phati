@@ -7,6 +7,8 @@ export const TEXTOS = {
 	esqueci: 'Esqueci a senha',
 	falha: 'CPF ou senha incorretos.',
 	sessaoExpirada: 'Sua sessão expirou.',
+	// Aviso de `/entrar?trocada=1`, depois da troca de senha (entrar.html do Django).
+	trocada: 'Senha alterada. Entre de novo com a senha nova.',
 	vazio: 'Informe CPF e senha para entrar.',
 	indisponivel: 'Serviço indisponível. Tente novamente.',
 	conexao: 'Falha de conexão. Tente novamente.',
@@ -27,7 +29,12 @@ export function mensagemDeStatus(status: number): string {
 export function lerConsulta(consulta: string): { aviso: string; proximo: string } {
 	const parametros = new URLSearchParams(consulta);
 	return {
-		aviso: parametros.get('aviso') === 'sessao_expirada' ? TEXTOS.sessaoExpirada : '',
+		aviso:
+			parametros.get('aviso') === 'sessao_expirada'
+				? TEXTOS.sessaoExpirada
+				: parametros.get('trocada') === '1'
+					? TEXTOS.trocada
+					: '',
 		proximo: parametros.get('proximo') ?? '/painel'
 	};
 }

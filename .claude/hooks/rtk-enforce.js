@@ -312,10 +312,131 @@ const RULES = [
   },
 ];
 
+// Subagente (decisão do mantenedor, 2026-12-27): o harness manda `agent_id` só quando
+// o PreToolUse dispara dentro de um subagente (doc oficial, code.claude.com/docs/en/hooks.md,
+// seção "agent_id and agent_type", conferida em 2026-12-27). Nele, cada comando Bash começa
+// com rtk, salvo as exceções abaixo. Sessão principal e PowerShell não passam por esta regra.
+const COMANDOS_LIVRES = new Set(['cd', 'echo', 'printf', 'true', 'exit']);
+const FILTROS_APOS_PIPE = new Set(['head', 'tail', 'grep', 'wc', 'cut', 'sort']);
+const ATRIBUICAO = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+// Divide o comando nos separadores de topo (`;`, `&`, `&&`, `|`, `||`, `|&`, quebra de linha).
+// Fora de aspa, escape, `( )` e crase nada divide. Corpo de here-doc (`<<EOF` até a linha só
+// com EOF; `<<-` aceita tabs antes) não vira comando. `2>&1`, `&>` não separam.
+// shortcut: `( )` e `$( )` ficam dentro do segmento de fora; só o primeiro comando deles é
+// olhado. Subir se um caso real passar por aí.
+function dividirComandos(cmd) {
+  const segs = [];
+  let atual = '';
+  let sepAnterior = '';
+  let aspa = null;
+  let profundidade = 0;
+  let crase = false;
+  let heredocs = [];
+  const fecha = (sep) => {
+    segs.push({ texto: atual, sep: sepAnterior });
+    atual = '';
+    sepAnterior = sep;
+  };
+  let i = 0;
+  while (i < cmd.length) {
+    const c = cmd[i];
+    if (aspa) {
+      atual += c;
+      if (c === aspa) aspa = null;
+      else if (c === '\\' && aspa === '"' && i + 1 < cmd.length) { atual += cmd[i + 1]; i++; }
+      i++;
+      continue;
+    }
+    if (c === '\\' && i + 1 < cmd.length) { atual += c + cmd[i + 1]; i += 2; continue; }
+    if (c === '"' || c === "'") { aspa = c; atual += c; i++; continue; }
+    if (c === '`') { crase = !crase; atual += c; i++; continue; }
+    if (crase) { atual += c; i++; continue; }
+    if (c === '(') { profundidade++; atual += c; i++; continue; }
+    if (c === ')') { profundidade = Math.max(0, profundidade - 1); atual += c; i++; continue; }
+    if (c === '<' && cmd[i + 1] === '<' && cmd[i + 2] !== '<') {
+      let j = i + 2;
+      const tabs = cmd[j] === '-';
+      if (tabs) j++;
+      while (cmd[j] === ' ' || cmd[j] === '\t') j++;
+      let delim = '';
+      const q = cmd[j] === '"' || cmd[j] === "'" ? cmd[j] : null;
+      if (q) j++;
+      while (j < cmd.length && (q ? cmd[j] !== q : !/[\s;&|<>()]/.test(cmd[j]))) delim += cmd[j++];
+      if (q) j++;
+      if (delim) heredocs.push({ delim, tabs });
+      atual += cmd.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (c === '\n') {
+      if (profundidade === 0) fecha('\n');
+      else atual += c;
+      i++;
+      for (const h of heredocs) { // corpo do here-doc: pula até o delimitador
+        let fim = false;
+        while (!fim && i < cmd.length) {
+          let nl = cmd.indexOf('\n', i);
+          if (nl === -1) nl = cmd.length;
+          const linha = h.tabs ? cmd.slice(i, nl).replace(/^\t+/, '') : cmd.slice(i, nl);
+          i = nl + 1;
+          fim = linha === h.delim;
+        }
+      }
+      heredocs = [];
+      continue;
+    }
+    if (c === ';' || c === '&' || c === '|') {
+      const redirecao = c === '&' && (cmd[i - 1] === '>' || cmd[i - 1] === '<' || cmd[i + 1] === '>');
+      if (profundidade > 0 || redirecao) { atual += c; i++; continue; }
+      let j = i;
+      while (j < cmd.length && ';&|'.includes(cmd[j])) j++;
+      fecha(cmd.slice(i, j));
+      i = j;
+      continue;
+    }
+    atual += c;
+    i++;
+  }
+  segs.push({ texto: atual, sep: sepAnterior });
+  return segs;
+}
+
+// Segmento permitido: vazio, só atribuições (`VAR=x`), ou o primeiro comando depois das
+// atribuições é rtk, cd/echo/printf/true/exit, ou filtro depois de pipe.
+function segmentoSubagentePermitido(texto, aposPipe) {
+  const tokens = tokenizar(texto);
+  let k = 0;
+  while (k < tokens.length && ATRIBUICAO.test(tokens[k].valor)) k++;
+  if (k === tokens.length) return true;
+  const palavra = tokens[k].valor;
+  if (palavra === 'rtk' || COMANDOS_LIVRES.has(palavra)) return true;
+  return aposPipe && FILTROS_APOS_PIPE.has(palavra);
+}
+
+// Devolve o primeiro segmento negado (texto), ou null se o comando passa. Entrada que não
+// é string passa (hook não bloqueia o que não entende).
+function avaliarSubagente(cmd) {
+  if (typeof cmd !== 'string') return null;
+  for (const seg of dividirComandos(cmd)) {
+    const aposPipe = seg.sep === '|' || seg.sep === '|&';
+    if (!segmentoSubagentePermitido(seg.texto, aposPipe)) return seg.texto.trim();
+  }
+  return null;
+}
+
+// Sugestão: `rtk` depois das atribuições de variável (`FOO=1 rtk curl x`).
+function reemitirSubagente(segmento) {
+  const prefixo = /^((?:[A-Za-z_]\w*=\S*\s+)*)/.exec(segmento)[1];
+  return `${prefixo}rtk ${segmento.slice(prefixo.length)}`;
+}
+
 if (require.main === module) lerPayload((raw) => {
+  let entrada = null;
   let command = '';
   try {
-    command = JSON.parse(raw)?.tool_input?.command ?? '';
+    entrada = JSON.parse(raw);
+    command = entrada?.tool_input?.command ?? '';
   } catch {
     process.exit(0); // payload ilegível nunca bloqueia trabalho
   }
@@ -340,7 +461,30 @@ if (require.main === module) lerPayload((raw) => {
     process.exit(0);
   }
 
+  // Só subagente (agent_id) e só Bash. Erro aqui libera: rtk é economia, não segurança.
+  let negado = null;
+  try {
+    if (entrada?.agent_id && entrada.tool_name === 'Bash') negado = avaliarSubagente(command);
+  } catch {
+    negado = null;
+  }
+  if (negado !== null) {
+    console.log(JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason:
+          `[rtk-enforce/subagente-sem-rtk] Subagente: cada comando Bash começa com rtk (ou cd, echo, printf, true, exit; `
+          + `depois de pipe, também head, tail, grep, wc, cut, sort). Sem filtro do rtk: rtk bypass <comando>.\n`
+          + `AGENTS.md exige rtk no lugar do comando cru equivalente.\n\n`
+          + `Segmento negado: ${negado}\n`
+          + `Reemita como:\n  ${reemitirSubagente(negado)}`,
+      },
+    }));
+    process.exit(0);
+  }
+
   process.exit(0);
 });
 
-module.exports = { grepPermitido };
+module.exports = { grepPermitido, dividirComandos, avaliarSubagente };

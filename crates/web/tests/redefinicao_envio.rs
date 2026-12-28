@@ -205,6 +205,31 @@ async fn pedido_envia_link_com_segredo_e_grava_so_o_hash() {
 }
 
 #[tokio::test]
+async fn confirmacao_grava_redefinicao_confirmada_com_a_empresa_de_origem() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    sqlx::query("INSERT INTO app.empresa (id, nome) VALUES (10, 'Empresa Sintetica') ON CONFLICT DO NOTHING")
+        .execute(&superusuario)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE app.pessoa SET empresa_origem_id = 10 WHERE id = 7")
+        .execute(&superusuario)
+        .await
+        .unwrap();
+    let segredo = pedido_feliz(&app, &superusuario, &recebidas).await;
+    let _ = confirmar(&app, &segredo, SENHA_FORTE).await;
+    // Django `redefinicao_confirmada` (redefinicao.py:157) grava a empresa de origem da pessoa, não None.
+    let empresa: Option<i64> = sqlx::query_scalar(
+        "SELECT empresa_id FROM app.evento_auditoria WHERE acao = 'redefinicao_confirmada' AND alvo_id = 7",
+    )
+    .fetch_one(&superusuario)
+    .await
+    .unwrap();
+    assert_eq!(empresa, Some(10));
+    common::limpar(&base, &nome).await;
+}
+
+#[tokio::test]
 async fn validade_do_link_e_de_dez_minutos() {
     let (porta, recebidas) = servidor_smtp(Duration::ZERO);
     let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
@@ -549,6 +574,29 @@ async fn senha_curta_gasta_tentativa_e_responde_o_codigo_do_django() {
 }
 
 #[tokio::test]
+async fn senha_comum_com_espacos_nas_pontas_recusa_com_codigo_do_django() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    let segredo = pedido_feliz(&app, &superusuario, &recebidas).await;
+    // 16 caracteres; o strip do Django deixa "123456", que está na lista.
+    let (status, corpo) = confirmar(&app, &segredo, "          123456").await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"senha_comum"}"#)
+    );
+    let tentativas: i16 =
+        sqlx::query_scalar("SELECT tentativas FROM app.pedido_redefinicao WHERE pessoa_id = 7")
+            .fetch_one(&superusuario)
+            .await
+            .unwrap();
+    assert_eq!(
+        tentativas, 1,
+        "a recusa por senha comum gasta uma tentativa"
+    );
+    common::limpar(&base, &nome).await;
+}
+
+#[tokio::test]
 async fn senha_com_nome_do_produto_recusa_com_codigo_de_contexto() {
     let (porta, recebidas) = servidor_smtp(Duration::ZERO);
     let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
@@ -819,6 +867,31 @@ async fn papel_app_nao_le_cpf_cifrado_nem_pedido_sem_contexto() {
     common::limpar(&base, &nome).await;
 }
 
+// CPF da pessoa no contexto da senha (spec 021 F3): puro e formatado recusam como `senha_contexto`, pela função
+// `app.cpf_cifrado_proprio()` (0018). O papel app segue sem SELECT em `cpf_cifrado`.
+#[tokio::test]
+async fn confirmar_recusa_cpf_puro_e_formatado_no_contexto_da_senha() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    let segredo = pedido_feliz(&app, &superusuario, &recebidas).await;
+    let hash_antes: String = sqlx::query_scalar("SELECT senha_hash FROM app.pessoa WHERE id = 7")
+        .fetch_one(&superusuario)
+        .await
+        .unwrap();
+    let (status, corpo) = confirmar(&app, &segredo, "minha-52998224725-senha-forte-2026").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "CPF puro: {corpo}");
+    assert_eq!(corpo, r#"{"erro":"senha_contexto"}"#);
+    let (status, corpo) = confirmar(&app, &segredo, "minha-529.982.247-25-senha-forte-2026").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "CPF formatado: {corpo}");
+    assert_eq!(corpo, r#"{"erro":"senha_contexto"}"#);
+    let hash_depois: String = sqlx::query_scalar("SELECT senha_hash FROM app.pessoa WHERE id = 7")
+        .fetch_one(&superusuario)
+        .await
+        .unwrap();
+    assert_eq!(hash_antes, hash_depois, "nenhuma senha gravada");
+    common::limpar(&base, &nome).await;
+}
+
 // Link de criar senha (convite por CPF novo ou titular, finalidade 'criacao'): a pessoa 7 nasce sem senha, como o banco
 // deixa, e o segredo é conhecido aqui. `segundos` é o quanto falta para o link vencer (negativo: já venceu).
 const SEGREDO_DE_CRIACAO: &str = "segredo-de-criacao-sintetico";
@@ -917,5 +990,46 @@ async fn link_de_redefinicao_vencido_recusa() {
         (StatusCode::BAD_REQUEST, r#"{"erro":"link_invalido"}"#)
     );
     assert_eq!(senha_gravada(&superusuario).await, "", "nada gravado");
+    common::limpar(&base, &nome).await;
+}
+
+// O link confirmado troca a senha e não abre sessão: nem o cookie da visita nem o que a resposta devolve acessam /painel.
+#[tokio::test]
+async fn link_confirmado_nao_abre_sessao_nem_a_resposta_devolve_cookie_de_acesso() {
+    let (porta, recebidas) = servidor_smtp(Duration::ZERO);
+    let (app, superusuario, _como_app, base, nome) = app_com(Some(config_para(porta))).await;
+    let segredo = pedido_feliz(&app, &superusuario, &recebidas).await;
+    let (cookie, token) = sessao_e_token(&app, "/redefinir-senha").await;
+    let corpo = format!("segredo={segredo}&senha_nova={SENHA_FORTE}");
+    let resposta = app
+        .clone()
+        .oneshot(formulario(
+            "/redefinir-senha/confirmar",
+            Some(&cookie),
+            Some(&token),
+            &corpo,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resposta.status(), StatusCode::NO_CONTENT);
+    let mut cookies = vec![cookie.clone()];
+    if let Some(valor) = resposta.headers().get(header::SET_COOKIE) {
+        cookies.push(
+            valor
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned(),
+        );
+    }
+    for c in &cookies {
+        assert_ne!(
+            common::status_painel(&app, c).await,
+            StatusCode::OK,
+            "cookie {c} não pode abrir o painel depois do link"
+        );
+    }
     common::limpar(&base, &nome).await;
 }

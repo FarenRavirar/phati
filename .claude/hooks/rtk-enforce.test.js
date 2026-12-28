@@ -133,6 +133,63 @@ const CASES = [
   { cmd: `rtk git diff --stat`, deny: false },
   // Falso-positivo a evitar: mencionar a regra nao dispara a regra.
   { cmd: `rtk rg "rtk diff" AGENTS.md`, deny: false },
+
+  // --- sessão principal: a regra de subagente NÃO vale (sem agent_id) ---
+  { cmd: `curl -s https://exemplo.invalido`, deny: false },
+  { cmd: `ls | sort`, deny: false },
+  { cmd: `pnpm test`, deny: true, rule: 'pnpm-script-sem-run' },
+
+  // --- subagente (agent_id): todo comando Bash começa com rtk ---
+  { agente: true, cmd: `curl -s https://exemplo.invalido`, deny: true, rule: 'subagente-sem-rtk', sugestao: `rtk curl -s https://exemplo.invalido` },
+  { agente: true, cmd: `rtk git status`, deny: false },
+  { agente: true, cmd: `rtk bypass curl -s https://exemplo.invalido`, deny: false },
+  // Negadas gerais continuam valendo para subagente (regra existente vem antes).
+  { agente: true, cmd: `pnpm test`, deny: true, rule: 'pnpm-script-sem-run' },
+  // Liberados sem rtk: cd, echo, printf, true, exit.
+  { agente: true, cmd: `cd specs && rtk git diff`, deny: false },
+  { agente: true, cmd: `echo ok; rtk ls`, deny: false },
+  { agente: true, cmd: `printf 'a' > saida.txt`, deny: false },
+  { agente: true, cmd: `true`, deny: false },
+  { agente: true, cmd: `exit 0`, deny: false },
+  // Filtro depois de pipe passa; comando cru antes do pipe não.
+  { agente: true, cmd: `rtk git status | head -5`, deny: false },
+  { agente: true, cmd: `printf 'a' | sort`, deny: false },
+  { agente: true, cmd: `cat arquivo.md | head -5`, deny: true, rule: 'subagente-sem-rtk', sugestao: `rtk cat arquivo.md` },
+  { agente: true, cmd: `echo x | python`, deny: true, rule: 'subagente-sem-rtk', sugestao: `rtk python` },
+  // Filtro só vale depois de pipe: no começo do comando é comando cru.
+  { agente: true, cmd: `sort arquivo.md`, deny: true, rule: 'subagente-sem-rtk', sugestao: `rtk sort arquivo.md` },
+  // Encadeamento: cada segmento é olhado, não só o primeiro.
+  { agente: true, cmd: `rtk git status && git push`, deny: true, rule: 'subagente-sem-rtk', sugestao: `rtk git push` },
+  { agente: true, cmd: `rtk test || curl x`, deny: true, rule: 'subagente-sem-rtk', sugestao: `rtk curl x` },
+  { agente: true, cmd: `rtk git status; ls`, deny: true, rule: 'subagente-sem-rtk', sugestao: `rtk ls` },
+  { agente: true, cmd: `rtk git status\ncurl x`, deny: true, rule: 'subagente-sem-rtk', sugestao: `rtk curl x` },
+  { agente: true, cmd: `rtk git status\nrtk git log`, deny: false },
+  // Atribuição de variável antes de rtk passa; antes de comando cru, não.
+  { agente: true, cmd: `FOO=1 rtk git status`, deny: false },
+  { agente: true, cmd: `FOO=1 BAR=2 rtk git status`, deny: false },
+  { agente: true, cmd: `FOO=1 curl x`, deny: true, rule: 'subagente-sem-rtk', sugestao: `FOO=1 rtk curl x` },
+  { agente: true, cmd: `FOO=1`, deny: false },
+  // Separadores dentro de aspa ou escapados não dividem.
+  { agente: true, cmd: `rtk git commit -m "feat; curl x"`, deny: false },
+  { agente: true, cmd: `echo "a && curl x"`, deny: false },
+  { agente: true, cmd: `rtk rg "a|b" arquivo.md`, deny: false },
+  { agente: true, cmd: `rtk rg a\\;b arquivo.md`, deny: false },
+  // Corpo de here-doc não é comando, mesmo com ';' e nome de comando cru dentro.
+  { agente: true, cmd: `rtk git commit -F - <<'EOF'\nfeat: x; curl y\nEOF`, deny: false },
+  { agente: true, cmd: `rtk git commit -F - <<-EOF\n\tcurl y\n\tEOF\nrtk git status`, deny: false },
+  // Mas o comando da linha do here-doc é olhado.
+  { agente: true, cmd: `cat <<EOF\nrtk x\nEOF`, deny: true, rule: 'subagente-sem-rtk', sugestao: `rtk cat <<EOF` },
+  // Substituição de comando: separador dentro de $( ) não divide; o segmento de fora começa com rtk.
+  { agente: true, cmd: `rtk git log $(git rev-parse HEAD)`, deny: false },
+  { agente: true, cmd: `echo $(date)`, deny: false },
+  // `2>&1` e `&>` não são separador.
+  { agente: true, cmd: `rtk git status 2>&1 | head`, deny: false },
+  { agente: true, cmd: `rtk git status &>/dev/null`, deny: false },
+  { agente: true, cmd: `curl x 2>&1`, deny: true, rule: 'subagente-sem-rtk', sugestao: `rtk curl x 2>&1` },
+  // Comando vazio ou sem comando passa.
+  { agente: true, cmd: ``, deny: false },
+  // PowerShell não passa por esta regra (só Bash).
+  { agente: true, tool: 'PowerShell', cmd: `curl x`, deny: false },
 ];
 
 let failed = 0;
@@ -141,7 +198,11 @@ for (const testCase of CASES) {
   let out = '';
   try {
     out = execFileSync(process.execPath, [HOOK], {
-      input: JSON.stringify({ tool_input: { command: testCase.cmd } }),
+      input: JSON.stringify({
+        tool_name: testCase.tool ?? 'Bash',
+        tool_input: { command: testCase.cmd },
+        ...(testCase.agente ? { agent_id: 'sub-1', agent_type: 'executor' } : {}),
+      }),
       encoding: 'utf8',
       cwd: FIXTURE,
     });
@@ -236,4 +297,57 @@ test('alvo que é diretório na checagem é bloqueado', () => {
   const statSync = () => ({ isDirectory: () => true });
 
   assert.equal(grepPermitido([arg('-n'), arg('X'), arg('specs')], false, '/projeto', statSync), false);
+});
+
+// --- Regra de subagente: divisor de comandos e avaliação direta (sem processo filho). ---
+const { dividirComandos, avaliarSubagente } = require('./rtk-enforce.js');
+
+// cwd é a pasta do hook: o FIXTURE já foi apagado acima.
+const rodarHook = (texto) => execFileSync(process.execPath, [HOOK], { input: texto, encoding: 'utf8', cwd: __dirname });
+
+test('divisor: && ; | || viram segmentos com o separador certo', () => {
+  const segs = dividirComandos('a && b; c | d || e');
+  assert.deepEqual(segs.map((s) => [s.texto.trim(), s.sep]), [
+    ['a', ''], ['b', '&&'], ['c', ';'], ['d', '|'], ['e', '||'],
+  ]);
+});
+
+test('divisor: 2>&1 e &> não separam; aspa e escape não separam', () => {
+  assert.equal(dividirComandos('a 2>&1 b').length, 1);
+  assert.equal(dividirComandos('a &>/dev/null').length, 1);
+  assert.equal(dividirComandos(`a "b; c" 'd|e'`).length, 1);
+  assert.equal(dividirComandos('a \\; b').length, 1);
+});
+
+test('divisor: corpo de here-doc não vira segmento; a linha do comando continua', () => {
+  const segs = dividirComandos('cat <<EOF | rtk x\ncurl y; z\nEOF\nrtk w');
+  assert.deepEqual(segs.map((s) => s.texto.trim()), ['cat <<EOF', 'rtk x', 'rtk w']);
+});
+
+test('divisor: quebra de linha separa; quebra dentro de aspa não', () => {
+  assert.equal(dividirComandos('a\nb').length, 2);
+  assert.equal(dividirComandos('a "x\ny"').length, 1);
+});
+
+test('avaliarSubagente: devolve o primeiro segmento negado e null quando passa', () => {
+  assert.equal(avaliarSubagente('rtk git status && curl x'), 'curl x');
+  assert.equal(avaliarSubagente('rtk git status && rtk git log'), null);
+  assert.equal(avaliarSubagente('FOO=1 rtk ls'), null);
+});
+
+test('avaliarSubagente: entrada que não é string passa (hook não bloqueia o que não entende)', () => {
+  assert.equal(avaliarSubagente(undefined), null);
+  assert.equal(avaliarSubagente(123), null);
+  assert.equal(avaliarSubagente(null), null);
+});
+
+test('hook quebrado libera: payload inválido e tool_input ausente saem sem veredito', () => {
+  assert.equal(rodarHook('nao-e-json'), '');
+  assert.equal(rodarHook(JSON.stringify({ agent_id: 'sub-1', tool_name: 'Bash' })), '');
+  assert.equal(rodarHook(JSON.stringify({ agent_id: 'sub-1', tool_name: 'Bash', tool_input: { command: 123 } })), '');
+});
+
+test('subagente sem tool_name Bash não entra na regra nova', () => {
+  const saida = rodarHook(JSON.stringify({ agent_id: 'sub-1', tool_name: 'Read', tool_input: { command: 'curl x' } }));
+  assert.equal(saida, '');
 });

@@ -9,7 +9,11 @@
 //       * sudo, curl/wget com pipe para shell, escrita em ~/.claude/rules, ~/.cursor/rules,
 //         ~/.agents/pstack-models.md e pastas de skills do usuário, e gh api POST/PATCH/DELETE
 //         em comentário de PR/issue, sempre negados;
-//       * gh pr merge / origin pr merge sem pedido de merge no prompt;
+//       * gh pr merge / origin pr merge sem pedido de merge no prompt; o pedido digitado pelo
+//         mantenedor com número de PR ("merge das PRs 224, 225") vale por PR, 24 h, até mergear ou
+//         mudar de head (commit novo cancela; merge da base por update-branch não). Guardado em
+//         merges-<projeto>.json, protegido contra escrita por ferramenta (raizesProibidasEscrita);
+//         o head é consultado com gh pr view / gh api; falha do gh nega;
 //       * remoção forçada de worktree, xcrun simctl delete, worktree-audit.sh e statechart sem pedido;
 //       * leitura de transcript fora do workspace ativo (e de Codex/OpenCode sem pedido explícito).
 //
@@ -20,6 +24,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -29,6 +34,11 @@ const { palavrasDe } = require(path.join(__dirname, 'nome-do-segmento.js'));
 const { chaveProjeto } = require(path.join(__dirname, 'revisao-pedida-gate.js'));
 
 const PRAZO_MS_PADRAO = 2000;
+// Pedido de merge por número de PR (decisão do mantenedor, 2026-12-28): vale 24 h, até a PR
+// mergear, fechar ou mudar de conteúdo (commit novo cancela; merge da base por update-branch não).
+const VALIDADE_MERGE_MS = 24 * 60 * 60 * 1000;
+const PRAZO_GH_MS = 1500;
+const SHA_RE = /^[0-9a-f]{7,64}$/i;
 const RESPOSTA_CURTA = /^(sim|continue|continua|ok|isso|segue|pode seguir)[.!]?$/;
 const NEGACAO = /\b(?:nao|nunca|jamais|sem|pare|parar|proib\w*|evit\w*|bloque\w*)\b/;
 
@@ -150,7 +160,7 @@ function lerPedido(entrada, home) {
   return pedidoVazio();
 }
 
-function processarPrompt(entrada, home = os.homedir()) {
+function processarPrompt(entrada, home = os.homedir(), consulta = CONSULTA_GH) {
   if (!entrada || typeof entrada !== 'object') return;
   if (typeof entrada.prompt !== 'string') return;
   if (!ehFalaDoMantenedor(entrada.prompt)) return;
@@ -158,7 +168,114 @@ function processarPrompt(entrada, home = os.homedir()) {
   const pedido = classificarPedido(entrada.prompt);
   if (sessaoValida(entrada.session_id)) gravar(arquivoSessao(home, entrada.session_id), pedido);
   if (typeof entrada.cwd === 'string' && entrada.cwd) gravar(arquivoProjeto(home, entrada.cwd), pedido);
+  gravarMergesPedidos(entrada.prompt, entrada.cwd, home, consulta);
 }
+
+// Números de PR citados em frase de merge do prompt (ex.: "faça o merge das PRs 224, 225 e 227").
+function numerosDeMergePedidos(prompt) {
+  const numeros = new Set();
+  for (const frase of frasesValidas(prompt)) {
+    if (!/\b(?:merge|mergear|mergeie|mergeia|mesclar|mescle|mescla|land)\b/.test(frase)) continue;
+    if (!/\b(?:pr|prs|pull request)\b|#/.test(frase)) continue;
+    for (const m of frase.matchAll(/(?<![\w.])(\d{1,6})(?![\w.])/g)) numeros.add(m[1]);
+  }
+  return [...numeros];
+}
+
+function arquivoMerges(home, cwd) {
+  return path.join(dirEstado(home), `merges-${hash(chaveProjeto(cwd))}.json`);
+}
+
+// Estado ilegível vira vazio: falha fechada, nenhum merge por número fica liberado.
+function lerMerges(arquivo) {
+  try {
+    const dados = JSON.parse(fs.readFileSync(arquivo, 'utf8'));
+    if (dados && typeof dados === 'object' && dados.prs && typeof dados.prs === 'object' && !Array.isArray(dados.prs)) return dados.prs;
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+function gravarMergesPedidos(prompt, cwd, home, consulta) {
+  const numeros = numerosDeMergePedidos(prompt);
+  if (numeros.length === 0 || typeof cwd !== 'string' || !cwd) return;
+  const arquivo = arquivoMerges(home, cwd);
+  const prs = lerMerges(arquivo);
+  const agora = Date.now();
+  for (const numero of numeros) {
+    const atual = consulta.pr(numero, cwd);
+    const aberta = atual && atual.state === 'OPEN' && SHA_RE.test(atual.headRefOid);
+    prs[numero] = { sha: aberta ? atual.headRefOid : null, em: agora };
+  }
+  gravar(arquivo, { prs });
+}
+
+// Pedido por número vale se a PR segue aberta com o mesmo head do prompt, ou se o head novo é um
+// merge cujo primeiro pai é o head aprovado (update-branch). Commit novo cancela. Falha fechada.
+function mergeLembrado(numero, cwd, home, agora, consulta) {
+  const entrada = lerMerges(arquivoMerges(home, cwd))[String(numero)];
+  if (!entrada || typeof entrada !== 'object') return false;
+  if (typeof entrada.sha !== 'string' || !SHA_RE.test(entrada.sha)) return false;
+  if (typeof entrada.em !== 'number' || agora - entrada.em > VALIDADE_MERGE_MS || agora < entrada.em) return false;
+  const atual = consulta.pr(numero, cwd);
+  if (!atual || atual.state !== 'OPEN' || !SHA_RE.test(atual.headRefOid)) return false;
+  if (atual.headRefOid === entrada.sha) return true;
+  const pais = consulta.pais(atual.headRefOid, cwd);
+  if (!Array.isArray(pais) || pais.length !== 2 || !pais.includes(entrada.sha)) return false;
+  const segundo = pais.find((p) => p !== entrada.sha);
+  // Update-branch traz a base: o segundo pai tem de estar na base atual da PR.
+  return ['identical', 'ahead'].includes(consulta.ancestral(segundo, atual.baseRefOid, cwd));
+}
+
+function numeroDoMerge(cmd) {
+  const palavras = palavrasDoComando(cmd);
+  const inicio = palavras.indexOf('merge');
+  if (inicio < 0) return null;
+  for (const p of palavras.slice(inicio + 1)) {
+    const m = p.match(/^(?:https?:\/\/\S*\/pull\/)?#?(\d{1,6})\/?$/);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+// Consulta ao GitHub via gh (argumentos em array, sem shell). Qualquer falha devolve null.
+function ghSaida(args, cwd) {
+  try {
+    return execFileSync('gh', args, { cwd, encoding: 'utf8', timeout: PRAZO_GH_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return null;
+  }
+}
+
+function consultaPrPadrao(numero, cwd) {
+  try {
+    const d = JSON.parse(ghSaida(['pr', 'view', String(numero), '--json', 'headRefOid,state,baseRefOid'], cwd));
+    return d && typeof d.headRefOid === 'string' && typeof d.state === 'string' && typeof d.baseRefOid === 'string'
+      ? { headRefOid: d.headRefOid, state: d.state, baseRefOid: d.baseRefOid } : null;
+  } catch {
+    return null;
+  }
+}
+
+function paisPadrao(sha, cwd) {
+  if (!SHA_RE.test(sha)) return null;
+  try {
+    const d = JSON.parse(ghSaida(['api', `repos/:owner/:repo/commits/${sha}`, '--jq', '[.parents[].sha]'], cwd));
+    return Array.isArray(d) && d.every((s) => typeof s === 'string') ? d : null;
+  } catch {
+    return null;
+  }
+}
+
+// Segundo pai é ancestral da base atual da PR (compare: identical ou ahead). Falha devolve null.
+function ancestralPadrao(sha, base, cwd) {
+  if (!SHA_RE.test(sha) || !SHA_RE.test(base)) return null;
+  const saida = ghSaida(['api', `repos/:owner/:repo/compare/${sha}...${base}`, '--jq', '.status'], cwd);
+  return typeof saida === 'string' && saida.trim() !== '' ? saida.trim() : null;
+}
+
+const CONSULTA_GH = { pr: consultaPrPadrao, pais: paisPadrao, ancestral: ancestralPadrao };
 
 function normalizarSkill(valor) {
   if (typeof valor !== 'string') return null;
@@ -182,6 +299,7 @@ function expandir(caminho, home, cwd) {
 
 function raizesProibidasEscrita(home) {
   return [
+    dirEstado(home),
     path.join(home, '.claude', 'rules'),
     path.join(home, '.cursor', 'rules'),
     path.join(home, '.agents', 'pstack-models.md'),
@@ -482,6 +600,8 @@ function decidir(entrada, opcoes = {}) {
   const home = opcoes.home || process.env.HOME || os.homedir();
   const cwd = (typeof entrada.cwd === 'string' && entrada.cwd) || opcoes.cwd || process.cwd();
   const pedido = lerPedido(entrada, home);
+  const consulta = opcoes.consulta || CONSULTA_GH;
+  const agora = Number.isFinite(opcoes.agora) ? opcoes.agora : Date.now();
   const input = entrada.tool_input;
   const ferramenta = entrada.tool_name;
 
@@ -520,12 +640,15 @@ function decidir(entrada, opcoes = {}) {
     percorrer(comando, [cwd], (cmd) => {
       if (cmd.profundidade) return;
       if (ehGhApiComentarioPost(cmd)) apiComentario = true;
-      if (ehGhPrMerge(cmd) && !pedido.acoes.merge) mergeSemPedido = true;
+      if (ehGhPrMerge(cmd) && !pedido.acoes.merge) {
+        const numero = numeroDoMerge(cmd);
+        if (!numero || !mergeLembrado(numero, cwd, home, agora, consulta)) mergeSemPedido = true;
+      }
       if (ehRemocaoWorktree(cmd) && !pedido.itens['worktree-cleanup']) remocaoSemPedido = true;
       if (ehStatechart(cmd, comando) && !pedido.itens.statechart) statechartSemPedido = true;
     });
     if (apiComentario && !pedido.acoes.comentarioPr) return negar('gh-api-comentario', 'gh api POST/PATCH/DELETE em comentário de PR/issue só com pedido de comentário do mantenedor no prompt.');
-    if (mergeSemPedido) return negar('merge', 'gh pr merge/origin pr merge só com pedido de merge do mantenedor no prompt.');
+    if (mergeSemPedido) return negar('merge', 'gh pr merge/origin pr merge só com pedido de merge do mantenedor no prompt (ou PR citada em pedido recente, com o mesmo conteúdo).');
     if ((/\bworktree-audit\.sh\b/.test(comando) || remocaoSemPedido) && !pedido.itens['worktree-cleanup']) {
       return negar('worktree-cleanup', 'remoção forçada de worktree, xcrun simctl delete e worktree-audit.sh só com pedido do mantenedor.');
     }
@@ -635,6 +758,10 @@ module.exports = {
   decidir,
   classificarPedido,
   processarPrompt,
+  numerosDeMergePedidos,
+  mergeLembrado,
+  arquivoMerges,
+  CONSULTA_GH,
   normalizarSkill,
   comandoSudo,
   curlPipeShell,

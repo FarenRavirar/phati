@@ -1,12 +1,14 @@
 <script lang="ts">
-	import { onMount, type Snippet } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import { buscarTokenCsrf, obterToken } from '../acesso/login';
 	import { sair, TEXTOS_SAIR } from '../acesso/sair';
 	import { buscarEscopo, filtrarEscopo, type EmpresaEscopo } from '../escopo/escopo';
+	import { podeCriarEmpresa } from '../empresas/empresa-nova';
 	import { urlDeLoginPorSessao } from '../acesso/sessao';
 	import { page } from '$app/state';
 	import Icone from '../icones/Icone.svelte';
 	import { trilhaDoTopo } from './trilha.svelte';
+	import { versaoDoEscopo } from '../escopo/versao.svelte';
 	// Logo do próprio build do Django (sem cópia), como na casca do Django (`servidor/projeto/templates/casca.html`).
 	import logoHorizontal from '../../../../servidor/projeto/static/projeto/agrion/logo/agrion-horizontal.svg?url';
 
@@ -22,17 +24,22 @@
 	let busca = $state('');
 	let gavetaAberta = $state(false);
 	let botaoMenu: HTMLButtonElement | undefined = $state();
+	let podeCriar = $state(false);
 	let saindo = $state(false);
 	let erroSair = $state('');
 
 	const visiveis = $derived(filtrarEscopo(empresas, busca));
 
-	onMount(() => {
-		void carregar();
+	// Lê o /escopo na montagem e de novo quando a versão muda (convite aceito no Início); untrack: carregar não vira dependência.
+	$effect(() => {
+		void versaoDoEscopo.valor;
+		untrack(() => void carregar());
 	});
 
 	async function carregar() {
 		carregando = true;
+		// Link "Cadastrar empresa" do seletor (atalhos_seletor.html): a permissão vem do servidor, nunca de papel fixo.
+		void podeCriarEmpresa().then((pode) => (podeCriar = pode));
 		const resultado = await buscarEscopo();
 		carregando = false;
 		if (resultado.ok) {
@@ -99,6 +106,9 @@
 						</div>
 					{/each}
 				</nav>
+			{/if}
+			{#if podeCriar}
+				<a class="ag-botao" data-variante="fantasma" data-tamanho="sm" href="/empresas/nova" data-sveltekit-reload>Cadastrar empresa</a>
 			{/if}
 		</div>
 

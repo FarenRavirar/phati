@@ -146,7 +146,7 @@ async fn auditar_criacao(
         AlvoAuditoria {
             tipo: "Empresa",
             id: empresa_id,
-            empresa_id,
+            empresa_id: Some(empresa_id),
         },
     )
     .await?;
@@ -158,7 +158,7 @@ async fn auditar_criacao(
         AlvoAuditoria {
             tipo: "Pessoa",
             id: titular_id,
-            empresa_id,
+            empresa_id: Some(empresa_id),
         },
     )
     .await?;
@@ -175,7 +175,7 @@ async fn auditar_criacao(
         AlvoAuditoria {
             tipo: "Concessao",
             id: concessao_id,
-            empresa_id,
+            empresa_id: Some(empresa_id),
         },
     )
     .await?;

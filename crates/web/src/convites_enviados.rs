@@ -4,6 +4,13 @@
 //! é número, inexistente ou sem essa autoridade dão 404 sem corpo. Convite já respondido dá 400 `convite_encerrado`.
 //! Sessão, CSRF e `no-store` vêm das camadas gerais e da lista de identidade. O e-mail do reenvio sai depois do commit,
 //! e falha de envio não desfaz o reenvio. Nada de CPF nem nome de pessoa no log.
+//!
+//! Contrato de `GET /convites-enviados` (fatia 1 da Fase 4, paridade com o Django): lista JSON de objetos com `id`,
+//! `cargo_nome`, `empresa_nome`, `criado_em` e `expira_em` (UTC, RFC 3339), `vencido`, mais `empresa_id` (número, a
+//! empresa do convite) e `onde` (texto): "Empresa inteira" sem fazenda, "<Fazenda>" com fazenda, ou
+//! "<Fazenda> › <Sub-área>" com sub-área (`_onde` do Django, `servidor/projeto/pessoas_paginas.py:115-119`). Lista de
+//! todas as empresas em que quem chama ainda convida, como a API do Django (`permissao/api.py:343-350`, sem filtro de
+//! empresa). Sem sessão, a rota responde o redirecionamento de login de todas as rotas protegidas.
 
 use crate::EstadoWeb;
 use crate::catalogo::sessao_pessoa;
@@ -89,7 +96,8 @@ pub async fn reenviar(
     }
 }
 
-// Forma da lista do Django (`SaidaConviteEnviado`, `permissao/api.py`), com as datas em UTC. Sem dado da pessoa.
+// Forma da lista do Django (`SaidaConviteEnviado`, `permissao/api.py`), com as datas em UTC, `empresa_id` e `onde`.
+// Sem dado da pessoa.
 fn de_convite(convite: &ConviteEnviado) -> Value {
     json!({
         "id": convite.id,
@@ -98,6 +106,8 @@ fn de_convite(convite: &ConviteEnviado) -> Value {
         "criado_em": convite.criado_em,
         "expira_em": convite.expira_em,
         "vencido": convite.vencido,
+        "empresa_id": convite.empresa_id,
+        "onde": convite.onde,
     })
 }
 
@@ -133,6 +143,8 @@ mod tests {
             criado_em: "2999-01-01T00:00:00Z".to_owned(),
             expira_em: "2999-01-08T00:00:00Z".to_owned(),
             vencido: false,
+            empresa_id: 3,
+            onde: "Fazenda A › Sub-área Norte".to_owned(),
         };
         let valor = de_convite(&convite);
         let mut chaves: Vec<&str> = valor
@@ -147,12 +159,34 @@ mod tests {
             vec![
                 "cargo_nome",
                 "criado_em",
+                "empresa_id",
                 "empresa_nome",
                 "expira_em",
                 "id",
+                "onde",
                 "vencido"
             ]
         );
         assert_eq!(valor["vencido"], json!(false));
+        assert_eq!(valor["empresa_id"], json!(3));
+        assert_eq!(valor["onde"], json!("Fazenda A › Sub-área Norte"));
+    }
+
+    // Negativo: o `onde` e o `empresa_id` do banco saem como vieram, sem trocar por rótulo fixo.
+    #[test]
+    fn onde_vazio_do_banco_nao_vira_rotulo_inventado() {
+        let convite = ConviteEnviado {
+            id: 1,
+            cargo_nome: "Cargo".to_owned(),
+            empresa_nome: "Empresa".to_owned(),
+            criado_em: "2999-01-01T00:00:00Z".to_owned(),
+            expira_em: "2999-01-08T00:00:00Z".to_owned(),
+            vencido: true,
+            empresa_id: 0,
+            onde: String::new(),
+        };
+        let valor = de_convite(&convite);
+        assert_eq!(valor["onde"], json!(""));
+        assert_eq!(valor["vencido"], json!(true));
     }
 }
