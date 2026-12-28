@@ -3,7 +3,7 @@
 use banco::convite::{
     ErroConvidar, Escopo, NovoConvite, ResultadoConvite, Situacao, convidar_por_cpf, pode_convidar,
 };
-use banco::empresa::{NovaEmpresa, criar_empresa_com_titular};
+use banco::empresa::{EmpresaCriada, ErroCriarEmpresa, NovaEmpresa, criar_empresa_com_titular};
 use banco::{ChaveCpf, migrar};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE};
 use serde_json::{Map, Value};
@@ -1153,6 +1153,7 @@ pub async fn convidador(pool: &PgPool, e: &Empresa, base: &str) -> i64 {
 
 // Auxiliares de convite (spec 021 F2): CPF sintético, sempre gerado com os verificadores certos, e pessoa com id da
 // sequência (nada de id fixo, para o teste não colidir com outro que roda na mesma base).
+// Execuções repetidas reaproveitam o banco de teste: nome e CPF saem únicos por execução.
 pub fn nanos() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1177,6 +1178,42 @@ pub fn cpf_valido(base: &str) -> String {
     completos.push(primeiro);
     let segundo = verificador(&completos, 11);
     format!("{base}{primeiro}{segundo}")
+}
+
+// Monta a `NovaEmpresa` (titular, e-mail e segredo sintéticos) e chama a criação. `empresa()` também monta uma, com dados sintéticos próprios.
+pub async fn criar_com(
+    pool: &PgPool,
+    segredo: &[u8],
+    solicitante: i64,
+    nome: &str,
+    cpf: &str,
+) -> Result<EmpresaCriada, ErroCriarEmpresa> {
+    let chave = chave_teste();
+    let busca = chave.busca(cpf);
+    let cifrado = chave.cifrar(cpf).unwrap();
+    let hash_segredo = banco::sha256_hex(format!("{nome}{cpf}").as_bytes());
+    let nova = banco::empresa::NovaEmpresa {
+        nome,
+        nome_titular: "Titular Sintetico",
+        email_titular: "titular@exemplo.test",
+        cpf_busca: &busca,
+        cpf_cifrado: &cifrado,
+        hash_segredo: &hash_segredo,
+    };
+    criar_empresa_com_titular(pool, solicitante, &nova, segredo).await
+}
+
+pub async fn pessoa(pool: &PgPool, id: i64, plataforma: bool) {
+    sqlx::query(
+        "INSERT INTO app.pessoa (id, cpf, senha_hash, administrador_plataforma, ativo)
+         VALUES ($1, $2, 'hash-sintetico', $3, true) ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(format!("removido:{id}"))
+    .bind(plataforma)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 // CPF sintético distinto por `n` dentro de uma base sorteada na execução.

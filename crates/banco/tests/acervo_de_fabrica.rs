@@ -7,7 +7,8 @@
 // Cada caminho infeliz compara o efeito: sem autoridade, empresa inexistente e falha da carga não deixam nada gravado.
 mod common;
 
-use banco::empresa::{EmpresaCriada, ErroCriarEmpresa, criar_empresa_com_titular};
+use banco::empresa::ErroCriarEmpresa;
+use common::{cpf_valido, criar_com, nanos, pessoa};
 use sqlx::PgPool;
 
 const PLATAFORMA: i64 = 2701;
@@ -101,74 +102,12 @@ const ATRIBUTOS_AEF: [&str; 5] = [
     "condicionantes",
 ];
 
-// Execuções repetidas reaproveitam o banco de teste: nome e CPF saem únicos por execução.
-fn nanos() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos()
-}
-
 fn unico(prefixo: &str) -> String {
     format!("{prefixo} {}", nanos())
 }
 
 fn cpf_unico() -> String {
     cpf_valido(&format!("{:09}", nanos() % 1_000_000_000))
-}
-
-// CPF válido de 11 dígitos a partir de 9 dígitos-base (sintético): calcula os dois verificadores.
-fn cpf_valido(base: &str) -> String {
-    let digitos: Vec<u32> = base.bytes().map(|b| u32::from(b - b'0')).collect();
-    let verificador = |itens: &[u32], peso_inicial: u32| {
-        let soma: u32 = itens
-            .iter()
-            .enumerate()
-            .map(|(i, d)| d * (peso_inicial - i as u32))
-            .sum();
-        let resto = (soma * 10) % 11;
-        if resto == 10 { 0 } else { resto }
-    };
-    let primeiro = verificador(&digitos, 10);
-    let mut completos = digitos.clone();
-    completos.push(primeiro);
-    let segundo = verificador(&completos, 11);
-    format!("{base}{primeiro}{segundo}")
-}
-
-async fn criar_com(
-    pool: &PgPool,
-    segredo: &[u8],
-    solicitante: i64,
-    nome: &str,
-    cpf: &str,
-) -> Result<EmpresaCriada, ErroCriarEmpresa> {
-    let chave = common::chave_teste();
-    let busca = chave.busca(cpf);
-    let cifrado = chave.cifrar(cpf).unwrap();
-    let hash_segredo = banco::sha256_hex(format!("{nome}{cpf}").as_bytes());
-    let nova = banco::empresa::NovaEmpresa {
-        nome,
-        nome_titular: "Titular Sintetico",
-        email_titular: "titular@exemplo.test",
-        cpf_busca: &busca,
-        cpf_cifrado: &cifrado,
-        hash_segredo: &hash_segredo,
-    };
-    criar_empresa_com_titular(pool, solicitante, &nova, segredo).await
-}
-
-async fn pessoa(pool: &PgPool, id: i64, plataforma: bool) {
-    sqlx::query(
-        "INSERT INTO app.pessoa (id, cpf, senha_hash, administrador_plataforma, ativo)
-         VALUES ($1, $2, 'hash-sintetico', $3, true) ON CONFLICT DO NOTHING",
-    )
-    .bind(id)
-    .bind(format!("removido:{id}"))
-    .bind(plataforma)
-    .execute(pool)
-    .await
-    .unwrap();
 }
 
 // Chama a carga de fábrica com o contexto assinado da pessoa, como a camada web faria (escopo calculado pelo banco).

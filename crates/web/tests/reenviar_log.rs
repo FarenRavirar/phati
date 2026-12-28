@@ -20,6 +20,21 @@ const CPF_CONVIDADA: &str = "12345678909";
 const EMAIL_DESTINO: &str = "convidada-log@exemplo.test";
 const CORPO_DO_CONVITE: &str = "O convite vale até";
 
+// Pede o reenvio do convite `convite` pela sessão da pessoa logada e devolve só o status.
+async fn reenviar(c: &Cenario, convite: i64) -> StatusCode {
+    let (status, _, _) = resposta_de(
+        c,
+        pedido(
+            c,
+            "POST",
+            &format!("/convites-enviados/{convite}/reenviar"),
+            Some(&c.token),
+        ),
+    )
+    .await;
+    status
+}
+
 // Convite pendente de `quem` para uma pessoa com CPF sintético (entra com a busca e a cifra).
 async fn convite_de(c: &Cenario, quem: i64) -> i64 {
     let pessoa = nova_pessoa(&c.superusuario, false, Some(CPF_CONVIDADA)).await;
@@ -62,31 +77,11 @@ async fn log_do_reenvio_nao_leva_cpf_email_nem_link_nem_corpo_do_convite() {
 
     // Caminho infeliz: reenvio cedo demais, 400, sem e-mail.
     ajustar(&c, meu, "enviado_em = now()").await;
-    let (cedo, _, _) = resposta_de(
-        &c,
-        pedido(
-            &c,
-            "POST",
-            &format!("/convites-enviados/{meu}/reenviar"),
-            Some(&c.token),
-        ),
-    )
-    .await;
-    assert_eq!(cedo, StatusCode::BAD_REQUEST);
+    assert_eq!(reenviar(&c, meu).await, StatusCode::BAD_REQUEST);
 
     // Caminho feliz: prazo cumprido, 204 e um e-mail de convite.
     ajustar(&c, meu, "enviado_em = now() - interval '2 minutes'").await;
-    let (status, _, _) = resposta_de(
-        &c,
-        pedido(
-            &c,
-            "POST",
-            &format!("/convites-enviados/{meu}/reenviar"),
-            Some(&c.token),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(reenviar(&c, meu).await, StatusCode::NO_CONTENT);
     let mensagens = esperar_mensagens(&recebidas, 1).await;
     assert_eq!(mensagens.len(), 1, "um e-mail de convite no reenvio");
 
