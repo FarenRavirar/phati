@@ -277,6 +277,27 @@ test('migração SQL do sqlx staged: aditiva passa e destrutiva bloqueia pelo pr
   assert.match(destrutiva.stderr, /0002_fazenda\.sql: DROP COLUMN/);
 });
 
+test('migração SQL do sqlx staged: DROP TABLE e RENAME reprovam no arquivo; migração só aditiva passa (T0A.7)', () => {
+  const casos = [
+    ['DROP TABLE', 'DROP TABLE fazenda;\n', /0002_fazenda\.sql: DROP TABLE/],
+    ['RENAME', 'ALTER TABLE fazenda RENAME TO propriedade;\n', /0002_fazenda\.sql: RENAME/],
+  ];
+  for (const [nome, sql, achado] of casos) {
+    const repo = criarRepositorio();
+    gravar(repo, 'crates/banco/migrations/0002_fazenda.sql', sql);
+    adicionar(repo, ['crates/banco/migrations/0002_fazenda.sql']);
+    const resultado = rodar(repo);
+    assert.equal(resultado.status, 1, `${nome} deveria bloquear`);
+    assert.match(resultado.stderr, /COMMIT BLOQUEADO: migração SQL destrutiva/, nome);
+    assert.match(resultado.stderr, achado, nome);
+  }
+  const repo = criarRepositorio();
+  gravar(repo, 'crates/banco/migrations/0002_fazenda.sql', SQL_ADITIVO);
+  adicionar(repo, ['crates/banco/migrations/0002_fazenda.sql']);
+  const aditiva = rodar(repo);
+  assert.equal(aditiva.status, 0, aditiva.stderr);
+});
+
 test('migração SQL já existente modificada, apagada ou renomeada bloqueia', () => {
   const casos = [
     ['modificada', (repo) => {

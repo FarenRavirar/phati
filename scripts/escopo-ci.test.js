@@ -364,9 +364,25 @@ const rustDe = (arquivos) => decidirRust({ evento: 'pull_request', baseRef: 'dev
 const SO_RUST = { rust: true, python: false, node: false, docker: false, navegador: false };
 
 test('rust: código Rust e configs da cadeia ligam só o job rust', () => {
-  for (const arquivo of ['crates/dominio/src/lib.rs', 'crates/dominio/Cargo.toml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'clippy.toml', 'rustfmt.toml', 'deny.toml', '.cargo/audit.toml']) {
+  for (const arquivo of ['crates/dominio/src/lib.rs', 'rust-toolchain.toml', 'clippy.toml', 'rustfmt.toml', 'deny.toml', '.cargo/audit.toml']) {
     assert.deepEqual(rustDe([arquivo]), SO_RUST, arquivo);
   }
+});
+
+// Manifests de dependência ligam rust e node: a pinagem (ci-rust.test.js, T0A.11) roda no testes:node. Sem a regra,
+// PR que só mexe em Cargo.toml/Cargo.lock/crates/*/Cargo.toml pulava o teste (escopo só rust). Caminho infeliz: crates/**/*.rs
+// e Cargo.toml de outro nível não entram.
+test('rust: Cargo.toml raiz, Cargo.lock e crates/*/Cargo.toml ligam rust e node (pinagem roda no node)', () => {
+  const RUST_NODE = { rust: true, python: false, node: true, docker: false, navegador: false };
+  for (const arquivo of ['Cargo.toml', 'Cargo.lock', 'crates/dominio/Cargo.toml']) {
+    assert.deepEqual(rustDe([arquivo]), RUST_NODE, arquivo);
+    assert.deepEqual(rodar([arquivo]).node, true, arquivo);
+  }
+});
+
+test('rust: PR só com Cargo.lock roda testes:node (escopo node ligado)', () => {
+  assert.equal(rodar(['Cargo.lock']).node, true);
+  assert.equal(rodar(['crates/dominio/src/lib.rs']).node, false, 'código Rust puro não liga node');
 });
 
 // ferramentas-rust.toml liga também node: ci-rust.test.js confere a versão dela contra o ci.yml, teste do node.

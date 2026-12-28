@@ -496,3 +496,172 @@ test('ci: prontidão do PgBouncer reprova com docker logs quando a porta segue f
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// T0A.11 (spec 022): dependência nova entra com versão exata. A base é congelada: nome -> versões que existem SEM "="
+// hoje (união de crates/*/Cargo.toml deste worktree, de phati-dev e de phati-dev-f2, lida em 2026-12-27). Mudar a versão
+// de uma entrada desta base é permitido só atualizando a base aqui, no mesmo commit. `lettre` já está com "=" e não entra.
+const BASE_SEM_IGUAL = {
+  argon2: ['0.6.0'],
+  base64: ['0.22.1'],
+  chacha20poly1305: ['0.11.0'],
+  fernet: ['0.2.2'],
+  gdal: ['0.19.0'],
+  hkdf: ['0.13.0'],
+  hmac: ['0.13.0'],
+  hex: ['0.4'],
+  sha2: ['0.11.3'],
+  serde_json: ['1'],
+  sqlx: ['0.9.1'],
+  thiserror: ['2'],
+  tokio: ['1'],
+  serial_test: ['3'],
+  axum: ['0.8'],
+  'axum-tower-sessions-csrf': ['0.1.4'],
+  'async-trait': ['0.1'],
+  'percent-encoding': ['2.3.2'],
+  'rmp-serde': ['1'],
+  rand: ['0.9'],
+  serde: ['1'],
+  serde_urlencoded: ['0.7'],
+  tower: ['0.5'],
+  'tower-sessions': ['0.15.0'],
+  'tower-sessions-sqlx-store': ['0.16.0'],
+  'tower-http': ['0.6.11'],
+  'ts-rs': ['12.0.1'],
+  time: ['0.3'],
+  tracing: ['0.1'],
+  'tracing-subscriber': ['0.3.24'],
+};
+
+const SECOES_DEPENDENCIA = ['dependencies', 'dev-dependencies', 'build-dependencies'];
+
+// Função pura: lista as dependências de um manifesto já lido (objeto do tomllib): seções raiz, `target.*`,
+// `workspace.dependencies`, `patch.*` e `replace`. As de patch/replace vêm com `emendada`: a base não as isenta.
+function dependenciasDoManifesto(toml) {
+  const lista = [];
+  const coletar = (tabela) => {
+    for (const secao of SECOES_DEPENDENCIA) {
+      for (const [nome, valor] of Object.entries(tabela?.[secao] ?? {})) lista.push({ nome, valor, emendada: false });
+    }
+  };
+  coletar(toml);
+  for (const alvo of Object.values(toml?.target ?? {})) coletar(alvo);
+  coletar(toml?.workspace);
+  for (const fonte of Object.values(toml?.patch ?? {})) {
+    for (const [nome, valor] of Object.entries(fonte)) lista.push({ nome, valor, emendada: true });
+  }
+  for (const [nome, valor] of Object.entries(toml?.replace ?? {})) lista.push({ nome, valor, emendada: true });
+  return lista;
+}
+
+// Função pura: problemas de uma dependência contra a base. Path e workspace não são externas; git só passa com rev.
+// A base é consultada pelo nome real da crate: `package = "..."` (renomeação) vale sobre a chave, nunca a chave sozinha.
+function problemasDeDependencia({ nome, valor, emendada = false }, base) {
+  const referencia = emendada ? {} : base;
+  if (typeof valor === 'string') return problemaDeVersao(nome, valor, referencia, nome);
+  if (valor.path !== undefined || valor.workspace === true) return [];
+  if (valor.package !== undefined && typeof valor.package !== 'string') return [`${nome}: package não é texto`];
+  if (valor.git !== undefined) return valor.rev === undefined ? [`${nome}: dependência git sem rev`] : [];
+  if (typeof valor.version !== 'string') return [`${nome}: sem versão`];
+  return problemaDeVersao(nome, valor.version, referencia, valor.package ?? nome);
+}
+
+// Exata = `=I.J.K`, com pré-release e build opcionais. `=1` e `=1.2` são faixas, não versão exata.
+const VERSAO_EXATA = /^=\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
+const SUGESTAO_CARGO_LOCK = 'fixe com "=I.J.K" da versão que está no Cargo.lock';
+
+function problemaDeVersao(nome, versao, base, crate) {
+  if (versao.startsWith('=')) {
+    return VERSAO_EXATA.test(versao) ? [] : [`${nome} ${versao}: "=" sem versão exata (${SUGESTAO_CARGO_LOCK})`];
+  }
+  return (base[crate] ?? []).includes(versao) ? [] : [`${nome} ${versao}: versão nova sem "=" (${SUGESTAO_CARGO_LOCK})`];
+}
+
+// Função pura: pacotes de registro (registry ou sparse) do Cargo.lock, como `nome@versão`, com o checksum que têm.
+function pacotesDeRegistro(lock) {
+  return (lock?.package ?? []).filter((p) => /^(registry|sparse)\+/.test(p.source ?? ''));
+}
+
+// Função pura: pacotes de registro do Cargo.lock sem checksum, como `nome@versão`.
+function pacotesDeRegistroSemChecksum(lock) {
+  return pacotesDeRegistro(lock)
+    .filter((p) => typeof p.checksum !== 'string')
+    .map((p) => `${p.name}@${p.version}`);
+}
+
+// Raiz (workspace e patch) e crates/*: o mesmo filtro de regra para os dois.
+const MANIFESTOS_RUST = [
+  path.join(RAIZ, 'Cargo.toml'),
+  ...fs
+    .readdirSync(path.join(RAIZ, 'crates'))
+    .map((crate) => path.join(RAIZ, 'crates', crate, 'Cargo.toml'))
+    .filter((arquivo) => fs.existsSync(arquivo)),
+];
+
+test('dependência nova entra com versão exata: toda dependência externa de Cargo.toml (raiz e crates/*) tem "=" ou está na base (T0A.11)', () => {
+  const lidas = MANIFESTOS_RUST.flatMap((arquivo) => dependenciasDoManifesto(lerToml(arquivo)));
+  assert.ok(lidas.length > 0, 'nenhuma dependência lida de Cargo.toml');
+  const problemas = lidas.flatMap((dep) => problemasDeDependencia(dep, BASE_SEM_IGUAL));
+  assert.deepEqual(problemas, []);
+});
+
+test('dependência nova entra com versão exata: a análise reprova o que sai da regra (caminho infeliz, incl. raiz, patch, replace e a crate nova ponytail-x)', () => {
+  const problemas = (texto) => dependenciasDoManifesto(lerTomlTexto(texto)).flatMap((dep) => problemasDeDependencia(dep, BASE_SEM_IGUAL));
+
+  assert.equal(dependenciasDoManifesto(lerTomlTexto('[dependencies]\nx = "1"\n')).length, 1, 'não leu a dependência sintética');
+  assert.deepEqual(problemas('[dependencies]\nponytail-x = "1"\n'), [`ponytail-x 1: versão nova sem "=" (${SUGESTAO_CARGO_LOCK})`]);
+  assert.equal(problemas('[dependencies]\nx = "1"\n').length, 1, 'x = "1" devia reprovar');
+  assert.equal(problemas('[dependencies]\nx = "=1.2.3"\n').length, 0, 'x = "=1.2.3" devia passar');
+  assert.equal(problemas('[dependencies]\nx = { version = "1", features = [] }\n').length, 1, 'versão em tabela sem "=" devia reprovar');
+  assert.equal(problemas('[dependencies.x]\nversion = "=1.2.3"\n').length, 0, 'tabela [dependencies.x] com "=" devia passar');
+  assert.equal(problemas('[dev-dependencies]\ny = "2"\n').length, 1, 'dev-dependency sem "=" devia reprovar');
+  assert.equal(problemas('[build-dependencies]\ny = "2"\n').length, 1, 'build-dependency sem "=" devia reprovar');
+  assert.equal(problemas('[target.\'cfg(unix)\'.dependencies]\ny = "2"\n').length, 1, 'dependência de target sem "=" devia reprovar');
+  assert.equal(problemas('[dependencies]\nx = { git = "https://example.invalid/x.git" }\n').length, 1, 'git sem rev devia reprovar');
+  assert.equal(problemas('[dependencies]\nx = { git = "https://example.invalid/x.git", rev = "abc1234" }\n').length, 0, 'git com rev devia passar');
+  assert.equal(problemas('[dependencies]\nx = { path = "../x" }\n').length, 0, 'path não é externa');
+  assert.equal(problemas('[dependencies]\nx = { workspace = true }\n').length, 0, 'workspace = true não é externa');
+  assert.equal(problemas('[dependencies]\nargon2 = "0.6.0"\n').length, 0, 'versão na base devia passar');
+  assert.equal(problemas('[dependencies]\nargon2 = "0.7.0"\n').length, 1, 'mesma crate com versão fora da base devia reprovar');
+  assert.equal(problemas('[dependencies]\nx = { features = [] }\n').length, 1, 'dependência sem versão devia reprovar');
+  assert.equal(problemas('[workspace.dependencies]\nnovadep3 = "9"\n').length, 1, 'workspace.dependencies sem "=" devia reprovar');
+  assert.equal(problemas('[workspace.dependencies]\nx = { version = "=9.0.0" }\n').length, 0, 'workspace.dependencies com "=" devia passar');
+  assert.equal(problemas('[patch.crates-io]\nargon2 = { git = "https://example.invalid/argon2.git" }\n').length, 1, 'patch com git sem rev devia reprovar');
+  assert.equal(problemas('[patch.crates-io]\nargon2 = { git = "https://example.invalid/argon2.git", rev = "abc1234" }\n').length, 0, 'patch com git e rev devia passar');
+  assert.equal(problemas('[patch.crates-io]\nargon2 = { version = "0.6.0" }\n').length, 1, 'patch não é isento pela base: versão sem "=" devia reprovar');
+  assert.equal(problemas('[patch.crates-io]\nargon2 = { path = "../argon2" }\n').length, 0, 'patch com path não é externa');
+  assert.equal(problemas('[replace]\n"argon2:0.6.0" = { git = "https://example.invalid/argon2.git" }\n').length, 1, 'replace com git sem rev devia reprovar');
+  assert.equal(problemas('[replace]\n"argon2:0.6.0" = { version = "=0.6.0" }\n').length, 0, 'replace com "=" devia passar');
+});
+
+test('dependência nova entra com versão exata: "=" exige I.J.K e a base vale pelo nome real da crate (package = "...") (caminho infeliz)', () => {
+  const problemas = (texto) => dependenciasDoManifesto(lerTomlTexto(texto)).flatMap((dep) => problemasDeDependencia(dep, BASE_SEM_IGUAL));
+  assert.equal(problemas('[dependencies]\nx = "=1"\n').length, 1, '"=1" é faixa, devia reprovar');
+  assert.equal(problemas('[dependencies]\nx = "=1.2"\n').length, 1, '"=1.2" é faixa, devia reprovar');
+  assert.equal(problemas('[dependencies]\nx = { version = "=1", features = [] }\n').length, 1, 'tabela com "=1" devia reprovar');
+  assert.equal(problemas('[dependencies]\nx = "=1.2.3-rc.1"\n').length, 0, 'pré-release com "=I.J.K" devia passar');
+  assert.equal(problemas('[dependencies]\nx = "=1.2.3+build.5"\n').length, 0, 'build com "=I.J.K" devia passar');
+  assert.equal(problemas('[dependencies]\nx = ">=1.2.3"\n').length, 1, 'requisito de faixa devia reprovar');
+  assert.equal(problemas('[dependencies]\nminha = { package = "argon2", version = "0.6.0" }\n').length, 0, 'renomeação para crate na base devia passar');
+  assert.equal(problemas('[dependencies]\nminha = { package = "argon2", version = "0.7.0" }\n').length, 1, 'renomeação para crate com versão fora da base devia reprovar');
+  assert.equal(problemas('[dependencies]\nminha = { package = "argon2", version = "=0.7.0" }\n').length, 0, 'renomeação com "=I.J.K" devia passar');
+  assert.equal(problemas('[dependencies]\nserde_json = { package = "evil-crate", version = "1" }\n').length, 1, 'chave na base não isenta crate renomeada fora da base');
+  assert.equal(problemas('[dependencies]\nx = { package = 1, version = "=1.2.3" }\n').length, 1, 'package que não é texto devia reprovar');
+});
+
+test('todo pacote de registro no Cargo.lock tem checksum', () => {
+  const lock = lerToml(path.join(RAIZ, 'Cargo.lock'));
+  assert.ok(pacotesDeRegistro(lock).length > 0, 'Cargo.lock sem pacote de registro');
+  assert.deepEqual(pacotesDeRegistroSemChecksum(lock), []);
+});
+
+test('todo pacote de registro no Cargo.lock tem checksum: a análise reprova registro sem checksum (caminho infeliz)', () => {
+  const sem = lerTomlTexto('[[package]]\nname = "x"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n');
+  assert.deepEqual(pacotesDeRegistroSemChecksum(sem), ['x@1.0.0']);
+  const com = lerTomlTexto(
+    '[[package]]\nname = "x"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "abc"\n',
+  );
+  assert.deepEqual(pacotesDeRegistroSemChecksum(com), []);
+  const git = lerTomlTexto('[[package]]\nname = "x"\nversion = "1.0.0"\nsource = "git+https://example.invalid/x.git#abc"\n');
+  assert.deepEqual(pacotesDeRegistroSemChecksum(git), [], 'pacote git não é de registro');
+});

@@ -22,7 +22,10 @@ const REGRAS = [
   // Cadeia e código Rust: só o job rust; sem Python, navegador nem docker.
   // ferramentas-rust.toml também liga node: ci-rust.test.js confere a versão dela contra o ci.yml, e roda no node.
   [/^ferramentas-rust\.toml$/, ['rust', 'node']],
-  [/^(crates\/|\.cargo\/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|rustfmt\.toml$|deny\.toml$)/, ['rust']],
+  // Manifests de dependência (Cargo.toml raiz e crates/*/Cargo.toml, Cargo.lock) também ligam node: ci-rust.test.js
+  // confere a pinagem (T0A.11, checksum no lock) e roda no testes:node, que só o escopo node executa.
+  [/^(Cargo\.(toml|lock)$|crates\/[^/]+\/Cargo\.toml$)/, ['rust', 'node']],
+  [/^(crates\/|\.cargo\/|rust-toolchain\.toml$|clippy\.toml$|rustfmt\.toml$|deny\.toml$)/, ['rust']],
   // Banco e PgBouncer entram na pilha Rust (imagens do compose de infra/rust): o job rust sobe e migra com eles. Os jobs
   // de hoje da pasta seguem; o rust soma. Vem antes das regras de servidor/, que casam antes do rust.
   [/^servidor\/(banco|pgbouncer)\//, ['python', 'node', 'docker', 'navegador', 'rust']],

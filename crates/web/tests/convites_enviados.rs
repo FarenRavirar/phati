@@ -292,6 +292,65 @@ async fn reenviar_cedo_400_sem_email_e_depois_204_com_email_de_convite() {
     c.fechar().await;
 }
 
+// Teto de 4 envios: com 4 o reenvio responde 400 `reenvio_esgotado`, sem gastar envio e sem e-mail; com 3 ainda sai (204).
+#[tokio::test]
+async fn reenviar_esgotado_400_sem_gastar_envio_nem_email_e_com_3_envios_ainda_sai() {
+    let (porta, recebidas) = servidor_smtp_que_recusa();
+    let c = cenario(porta).await;
+    let esgotado = convite_de(&c, LOGADA).await;
+    ajustar(
+        &c,
+        esgotado,
+        "envios = 4, enviado_em = now() - interval '2 minutes'",
+    )
+    .await;
+    let (status, _, corpo) = resposta_de(
+        &c,
+        pedido(
+            &c,
+            "POST",
+            &format!("/convites-enviados/{esgotado}/reenviar"),
+            Some(&c.token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        (status, corpo.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"reenvio_esgotado"}"#)
+    );
+    assert_eq!(
+        situacao(&c, esgotado).await,
+        (false, 4),
+        "recusa não gasta envio"
+    );
+    assert!(
+        recebidas.lock().unwrap().is_empty(),
+        "recusa não manda e-mail"
+    );
+
+    let ainda = convite_de(&c, LOGADA).await;
+    ajustar(
+        &c,
+        ainda,
+        "envios = 3, enviado_em = now() - interval '2 minutes'",
+    )
+    .await;
+    let (status, _, _) = resposta_de(
+        &c,
+        pedido(
+            &c,
+            "POST",
+            &format!("/convites-enviados/{ainda}/reenviar"),
+            Some(&c.token),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(situacao(&c, ainda).await, (false, 4));
+    esperar_mensagens(&recebidas, 1).await;
+    c.fechar().await;
+}
+
 // O e-mail do reenvio vai para o destinatário do convite e traz a validade nova (a gravada no banco, `DD/MM/AAAA`).
 async fn conferir_email_do_reenvio(c: &Cenario, convite: i64, mensagem: &Recebida) {
     let (email, validade): (String, String) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
