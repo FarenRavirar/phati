@@ -130,3 +130,23 @@ test('Bash: a negação de docker aponta a barreira e cita o comando', () => {
   assert.match(motivo, /segredos-gate/);
   assert.match(motivo, /docker inspect/);
 });
+
+// Payload sintético: nenhum arquivo real é lido. Antes da correção estes casos devolviam
+// null (medido em 2026-12-28: `cat ~/.ssh/id_ed25519`, `cat x.pem`, `python3 -c open(...ssh...)`).
+test('Bash: nega cat de chave SSH, .pem e .key, e leitura por python -c', () => {
+  assert.match(pre('Bash', { command: 'cat ~/.ssh/id_ed25519' }), /segredos-gate/);
+  assert.match(pre('Bash', { command: 'cat /x/y/servidor.pem' }), /segredos-gate/);
+  assert.match(pre('Bash', { command: 'head -1 chave-ficticia.key' }), /segredos-gate/);
+  assert.match(pre('Bash', { command: 'rtk read ~/.ssh/config' }), /segredos-gate/);
+  assert.match(pre('Bash', { command: "python3 -c \"print(open('/home/usuario-ficticio/.ssh/id_ed25519').read())\"" }), /segredos-gate/);
+  assert.match(pre('Bash', { command: 'ls -la ~/.ssh' }), /segredos-gate/);
+});
+
+test('Bash e Read: arquivo comum, regex com \\.key e nome com .pem no meio passam', () => {
+  assert.equal(pre('Bash', { command: 'rg "\\.key" scripts' }), null);
+  assert.equal(pre('Bash', { command: 'cat docs/leia-me.md' }), null);
+  assert.equal(pre('Bash', { command: 'cat servidor.pem.md' }), null);
+  assert.equal(pre('Read', { file_path: '/projeto/docs/chave.keyboard' }), null);
+  assert.match(pre('Read', { file_path: '/home/usuario-ficticio/.ssh/id_ed25519' }), /segredos-gate/);
+  assert.match(pre('Edit', { file_path: '/projeto/certificado.pem' }), /segredos-gate/);
+});

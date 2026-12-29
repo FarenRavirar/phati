@@ -15,11 +15,14 @@ const LEITORES_DE_ARQUIVO = new Set(['cat', 'head', 'tail', 'less', 'more', 'gre
 // Git e gh recebem texto livre (mensagem de commit, corpo de PR): só caminho com barra ou til conta.
 const TEXTO_LIVRE = new Set(['git', 'gh']);
 
+// Chave SSH (~/.ssh/*), certificado e chave privada (*.pem, *.key) são segredo. A base sem
+// ponto inicial deixa de fora o token `\.key` de um regex, que não é arquivo.
 function ehSegredo(alvo) {
   if (typeof alvo !== 'string' || alvo === '') return false;
   const partes = alvo.split(/[\\/]/);
   const base = partes[partes.length - 1];
-  if (partes.includes('.secrets')) return true;
+  if (partes.includes('.secrets') || partes.includes('.ssh')) return true;
+  if (/^[^.].*\.(pem|key)$/.test(base)) return true;
   if (base === 'auth.json') return true;
   if (base === '.env') return true;
   return base.startsWith('.env.') && !base.startsWith('.env.example');

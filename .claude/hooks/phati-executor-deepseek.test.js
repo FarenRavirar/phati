@@ -25,6 +25,12 @@ const NO_PICO = '2026-12-08T02:00:00Z';
 // registra o diretório de trabalho (o wrapper deve entrar em alvo com cd).
 const FALSO_OPENCODE = `#!/usr/bin/env bash
 if [ "$FAKE_MODO" = limite ]; then echo '{"type":"error","error":{"message":"quota exceeded"}}'; exit 0; fi
+if [ "$FAKE_MODO" = aprovados ]; then printf "%s\n" "$PHATI_APROVADOS" >> "$FAKE_LOG"; echo '{"type":"text","part":{"text":"ok"}}'; exit 0; fi
+if [ "$FAKE_MODO" = prompt ]; then for ultimo; do :; done; printf '%s\n' "$ultimo" >> "$FAKE_LOG"; echo '{"type":"text","part":{"text":"ok"}}'; exit 0; fi
+if [ "$FAKE_MODO" = argumentos ]; then echo "args:$*" >> "$FAKE_LOG"; echo '{"type":"text","part":{"text":"ok"}}'; exit 0; fi
+if [ "$FAKE_MODO" = modelo ]; then echo '{"type":"error","error":{"message":"Model unavailable: openai/gpt-6-luna"}}'; exit 0; fi
+if [ "$FAKE_MODO" = aprovacao ]; then echo '{"type":"text","part":{"text":"APROVACAO_PENDENTE: commit"}}'; exit 0; fi
+if [ "$FAKE_MODO" = ocupado ]; then echo 'resource busy' >&2; exit 1; fi
 if [ "$FAKE_MODO" = ambiente ]; then printf 'gh:%s\ngit:%s\n' "$GH_CONFIG_DIR" "$GIT_TERMINAL_PROMPT" >> "$FAKE_LOG"; echo '{"type":"text","part":{"text":"ok"}}'; exit 0; fi
 for arg in "$@"; do
   if [ "$arg" = "--dir" ]; then
@@ -157,6 +163,92 @@ test('infeliz: cota esgotada vira status limite (código 7)', () => {
   assert.match(r.stdout, /status: limite/);
 });
 
+test('--aprovado leva gh pr merge exato ao adaptador, que pede ask nativo', () => {
+  const amb = ambiente();
+  const comando = 'gh pr merge 78 --squash';
+  const r = rodar(['--aprovado', comando, REPO, 'tarefa'], amb, { FAKE_MODO: 'aprovados' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(logDe(amb), comando + '\n');
+});
+
+const PREAMBULO_EXECUTOR = 'Você é o executor final. As regras de delegar, pesquisar e perguntar valem só para a sessão principal: não chame wrapper, skill nem subagent; execute direto com bash, read e edit.';
+
+test('preâmbulo: sem --aprovado, a tarefa chega ao opencode com o preâmbulo fixo e sem bloco de comandos', () => {
+  const amb = ambiente();
+  const r = rodar([REPO, 'tarefa do luna'], amb, { FAKE_MODO: 'prompt' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const recebido = logDe(amb);
+  assert.ok(recebido.startsWith(PREAMBULO_EXECUTOR + '\n\n'), recebido);
+  assert.ok(recebido.endsWith('tarefa do luna\n'), recebido);
+  assert.doesNotMatch(recebido, /Comandos já autorizados/);
+});
+
+test('preâmbulo: com --aprovado, o bloco de comandos autorizados vem antes da tarefa, um por linha', () => {
+  const amb = ambiente();
+  const comando = 'gh pr merge 78 --squash';
+  const r = rodar(['--aprovado', comando, REPO, 'tarefa do luna'], amb, { FAKE_MODO: 'prompt' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const recebido = logDe(amb);
+  const bloco = 'Comandos já autorizados pelo mantenedor, rode um por chamada, exatamente como escritos, sem pedir aprovação:\n' + comando;
+  assert.ok(recebido.startsWith(PREAMBULO_EXECUTOR + '\n\n' + bloco + '\n\n'), recebido);
+  assert.ok(recebido.endsWith('tarefa do luna\n'), recebido);
+});
+
+test('feliz: opencode sai com --standalone (serviço privado, com o plugin de gates)', () => {
+  const amb = ambiente();
+  const r = rodar([REPO, 'tarefa'], amb, { FAKE_MODO: 'argumentos' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(logDe(amb), /^args:run --standalone --format json /);
+});
+
+test('infeliz: modelo indisponível (Model unavailable) vira status indisponivel (código 3), não falha', () => {
+  const amb = ambiente();
+  const r = rodar([REPO, 'tarefa'], amb, { FAKE_MODO: 'modelo' });
+  assert.equal(r.status, 3);
+  assert.match(r.stdout, /status: indisponivel/);
+  assert.equal(motivoDe(r), 'modelo_indisponivel');
+});
+
+// Luna: só falha recuperável pode mandar chamar o DeepSeek (linha `proximo:`). Aprovação, ocupado,
+// cancelado e entrada inválida não podem.
+function rodarLuna(amb, modo) {
+  return rodar(['--luna', REPO, 'tarefa'], amb, {
+    FAKE_MODO: modo,
+    PHATI_LUNA_PERFIL: path.join(amb.dir, 'opencode.json'),
+    PHATI_LUNA_PLUGIN: amb.base.PHATI_DEEPSEEK_PLUGIN,
+  });
+}
+
+test('Luna com aprovação pendente (rc 8) não imprime o próximo passo do DeepSeek', () => {
+  const amb = ambiente();
+  const r = rodarLuna(amb, 'aprovacao');
+  assert.equal(r.status, 8, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: aprovacao/);
+  assert.doesNotMatch(r.stdout, /proximo:/);
+});
+
+test('Luna ocupado (rc 5) não imprime o próximo passo do DeepSeek', () => {
+  const amb = ambiente();
+  const r = rodarLuna(amb, 'ocupado');
+  assert.equal(r.status, 5, r.stdout + r.stderr);
+  assert.match(r.stdout, /status: ocupado/);
+  assert.doesNotMatch(r.stdout, /proximo:/);
+});
+
+test('Luna com cota esgotada (falha recuperável) imprime o próximo passo do DeepSeek', () => {
+  const amb = ambiente();
+  const r = rodarLuna(amb, 'limite');
+  assert.equal(r.status, 7, r.stdout + r.stderr);
+  assert.match(r.stdout, /^proximo: chame phati-executor-deepseek --deepseek /m);
+});
+
+test('Luna com modelo indisponível (falha recuperável) imprime o próximo passo do DeepSeek', () => {
+  const amb = ambiente();
+  const r = rodarLuna(amb, 'modelo');
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.match(r.stdout, /^proximo: chame phati-executor-deepseek --deepseek /m);
+});
+
 test('feliz: GH_CONFIG_DIR e GIT_TERMINAL_PROMPT=0 chegam ao opencode como variáveis separadas', () => {
   const amb = ambiente();
   // GIT_TERMINAL_PROMPT=1 no pai: o wrapper tem de sobrescrever para 0 no filho.
@@ -257,4 +349,41 @@ test('corte por parada: prazo zero, negativo ou não numérico é recusado antes
     assert.equal(motivoDe(r), 'prazo_sem_saida_invalido', valor);
     assert.equal(logDe(amb), null, valor);
   }
+});
+
+// Cópia instalada (~/.local/bin): o caminho do script não aponta para o repositório. Sem PHATI_REPO,
+// o wrapper tem de falhar fechado também no Luna (antes: só o DeepSeek checava o módulo de horário).
+// Antes da correção, o Luna chegava até o binário e o motivo era outro (medido em 2026-12-28).
+test('cópia sem repositório: sem PHATI_REPO falha fechado com repo_phati_ausente, no Luna e no DeepSeek', () => {
+  const amb = ambiente();
+  const copia = path.join(amb.dir, 'instalado', 'bin');
+  fs.mkdirSync(copia, { recursive: true });
+  const wrapperCopiado = path.join(copia, 'phati-executor-deepseek');
+  fs.copyFileSync(WRAPPER, wrapperCopiado);
+  fs.chmodSync(wrapperCopiado, 0o755);
+  const env = { ...process.env, ...amb.base, FAKE_LOG: amb.log };
+  delete env.PHATI_REPO;
+  delete env.PHATI_EXECUTOR_ATIVO;
+  for (const perfil of ['--luna', '--deepseek']) {
+    const r = spawnSync('bash', [wrapperCopiado, perfil, REPO, 'tarefa'], { env, encoding: 'utf8', timeout: 20000 });
+    assert.equal(r.status, 3, perfil + ': ' + r.stdout + r.stderr);
+    assert.equal(motivoDe(r), 'repo_phati_ausente', perfil);
+    assert.equal(logDe(amb), null, perfil + ': o opencode não pode ser chamado');
+  }
+});
+
+test('cópia sem repositório: com PHATI_REPO definido o wrapper passa do módulo de horário', () => {
+  const amb = ambiente();
+  const copia = path.join(amb.dir, 'instalado', 'bin');
+  fs.mkdirSync(copia, { recursive: true });
+  const wrapperCopiado = path.join(copia, 'phati-executor-deepseek');
+  fs.copyFileSync(WRAPPER, wrapperCopiado);
+  fs.chmodSync(wrapperCopiado, 0o755);
+  const env = { ...process.env, ...amb.base, FAKE_LOG: amb.log };
+  delete env.PHATI_EXECUTOR_ATIVO;
+  // Sem PHATI_OPENCODE_BIN o wrapper para em binario_inexistente, que vem depois do módulo de horário.
+  delete env.PHATI_OPENCODE_BIN;
+  const r = spawnSync('bash', [wrapperCopiado, '--luna', REPO, 'tarefa'], { env, encoding: 'utf8', timeout: 20000 });
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.equal(motivoDe(r), 'binario_inexistente');
 });

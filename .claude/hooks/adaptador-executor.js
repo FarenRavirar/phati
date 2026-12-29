@@ -77,6 +77,8 @@ function adaptar(entrada, { settingsPath = SETTINGS, marcaExecutor = true, aprov
     ambienteDoHook[MARCA_BOT_B] = '1';
   }
   let atual = { ...entrada, tool_input: { ...entrada.tool_input } };
+  const comandoOriginal = entrada.tool_input?.command;
+  const reescritasRtk = new Set();
   let reescrito;
   let pendente;
   let aprovacaoUtilizada = false;
@@ -98,7 +100,9 @@ function adaptar(entrada, { settingsPath = SETTINGS, marcaExecutor = true, aprov
         // Como no Claude Code, `deny` de qualquer hook vence `ask`: o ask fica pendente e
         // o laço segue até um deny ou o fim. Parar no primeiro ask deixava um deny posterior sem efeito.
         const comando = atual.tool_input?.command;
-        if (typeof comando === 'string' && aprovadosDaChamada.has(comando)) {
+        const aprovadoOriginal = typeof comandoOriginal === 'string' && aprovadosDaChamada.has(comandoOriginal);
+        const aprovadoReescritoPeloRtk = typeof comando === 'string' && reescritasRtk.has(comando) && aprovadosDaChamada.has(comando);
+        if (aprovadoOriginal || aprovadoReescritoPeloRtk) {
           // Quem consome a aprovação é o chamador (o adaptador do Hermes apaga a linha): aqui só
           // se registra que o `ask` foi coberto pela aprovação da sessão.
           aprovacaoUtilizada = true;
@@ -108,7 +112,12 @@ function adaptar(entrada, { settingsPath = SETTINGS, marcaExecutor = true, aprov
         continue;
       }
       if (decisao === 'allow' && veredito.updatedInput && typeof veredito.updatedInput === 'object') {
+        const comandoAntes = atual.tool_input?.command;
         atual = { ...atual, tool_input: { ...atual.tool_input, ...veredito.updatedInput } };
+        const comandoDepois = atual.tool_input?.command;
+        if (typeof comandoAntes === 'string' && typeof comandoDepois === 'string'
+          && /(?:^|[\/])rtk-enforce\.js(?:\s|$)/.test(hook.command)
+          && comandoDepois === `rtk ${comandoAntes}`) reescritasRtk.add(comandoDepois);
         reescrito = atual.tool_input;
       }
     }

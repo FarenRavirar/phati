@@ -28,10 +28,10 @@ test('sessão principal + Edit em servidor/ é negada e manda ao executor', () =
   const motivo = decidir(sessaoPrincipal('Edit', { file_path: arq('servidor', 'comum', 'x.py') }), RAIZ);
   assert.ok(motivo, 'deveria negar');
   assert.match(motivo, /executor/);
-  assert.match(motivo, /phati-executor-hermes --luna/);
+  assert.match(motivo, /phati-executor-deepseek --luna/);
   assert.match(motivo, /phati-executor-hermes --deepseek/);
-  assert.doesNotMatch(motivo, /phati-executor-codex|phati-executor-deepseek/,
-    'a mensagem não manda usar os wrappers diretos, que são só fallback autorizado');
+  assert.doesNotMatch(motivo, /phati-executor-codex/,
+    'a mensagem não manda usar o Codex direto, que é só fallback autorizado');
 });
 
 test('sessão principal + Write em navegador/ e scripts/ é negada', () => {
@@ -199,7 +199,7 @@ test('wrapper direto de fallback exige autorização separada por executor', () 
   assert.equal(decidir(entrada, RAIZ, home), null, 'autorização própria libera o fallback');
 
   const editar = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: 'sessao' };
-  assert.match(decidir(editar, RAIZ, home), /phati-executor-hermes --luna/);
+  assert.match(decidir(editar, RAIZ, home), /phati-executor-deepseek --luna/);
 });
 
 test('argumento entre aspas do wrapper é opaco: texto hostil não é negado', () => {
@@ -226,6 +226,16 @@ test('bashPermitido e ehWrapperUnico reconhecem os casos de borda', () => {
   assert.equal(ehWrapperUnico("phati-executor-codex /projeto 'x' && ls"), false);
   assert.equal(bashPermitido('git status'), true);
   assert.equal(bashPermitido('git commit -m x'), false);
+});
+
+test('scripts/phati-executor-deepseek --luna passa como wrapper único (Luna é decidido no executor-padrao-gate)', () => {
+  assert.equal(ehWrapperUnico('scripts/phati-executor-deepseek --luna /projeto "tarefa"'), true);
+  assert.equal(ehWrapperUnico('phati-executor-deepseek --luna /projeto "tarefa"'), true);
+  assert.equal(bashPermitido('scripts/phati-executor-deepseek --luna /projeto "tarefa"'), true);
+  // Sem --luna e sem DeepSeek como fallback/efetivo, o wrapper direto segue negado.
+  assert.equal(ehWrapperUnico('scripts/phati-executor-deepseek /projeto "tarefa"'), false);
+  // Encadeamento depois do wrapper continua negado.
+  assert.equal(bashPermitido('scripts/phati-executor-deepseek --luna /projeto "t" && git commit -m x'), false);
 });
 
 // --- Bot B (Hermes sem marca de executor): `claude -p` como subagente -------
@@ -374,14 +384,14 @@ test('wrapper direto do DeepSeek com redirecionamento segue negado, com a mensag
   assert.match(motivo, /phati-executor-deepseek \/projeto/);
 });
 
-test('sem estado cita os wrappers do Hermes, não os diretos de fallback', () => {
+test('sem estado cita o wrapper Luna do OpenCode e o Hermes do DeepSeek, não o Codex direto', () => {
   const home = homeTemp();
   const entrada = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: 'sessao-sem-estado' };
   const motivo = decidir(entrada, RAIZ, home);
   assert.ok(motivo, 'deveria negar');
-  assert.match(motivo, /phati-executor-hermes --luna/);
+  assert.match(motivo, /phati-executor-deepseek --luna/);
   assert.match(motivo, /phati-executor-hermes --deepseek/);
-  assert.doesNotMatch(motivo, /phati-executor-codex\b|phati-executor-deepseek\b/);
+  assert.doesNotMatch(motivo, /phati-executor-codex\b/);
 });
 
 test('session_id hostil cai na mensagem padrão', () => {
@@ -390,7 +400,7 @@ test('session_id hostil cai na mensagem padrão', () => {
   const entrada = { ...sessaoPrincipal('Edit', { file_path: arq('servidor', 'x.py') }), session_id: '../x' };
   const motivo = decidir(entrada, RAIZ, home);
   assert.ok(motivo, 'deveria negar');
-  assert.match(motivo, /phati-executor-hermes --luna/);
+  assert.match(motivo, /phati-executor-deepseek --luna/);
 });
 
 // --- Entrada malformada ------------------------------------------------------
@@ -460,4 +470,15 @@ test('ponta a ponta: stdin vazio sai 0 sem saída', () => {
   const r = rodar('');
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
+});
+
+test('substituição ativa dentro de aspas duplas no wrapper é negada (phati-executor-deepseek --luna "$(id)")', () => {
+  // Antes da correção: bashPermitido devolvia true (medido em 2026-12-28), o shell executava `id`.
+  assert.equal(bashPermitido('phati-executor-deepseek --luna /tmp/x "$(id)"'), false);
+  assert.equal(bashPermitido('phati-executor-deepseek --luna /tmp/x "`id`"'), false);
+  assert.ok(decidir(bash('phati-executor-deepseek --luna /tmp/x "$(id)"'), RAIZ));
+  // Dentro de aspas simples o texto é literal: continua opaco, como antes.
+  assert.equal(bashPermitido("phati-executor-deepseek --luna /tmp/x '$(id)'"), true);
+  // Substituição fora de aspas já era negada e segue negada.
+  assert.equal(bashPermitido('phati-executor-deepseek --luna /tmp/x $(id)'), false);
 });

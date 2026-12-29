@@ -82,7 +82,7 @@ function executorDoChat(entrada, home) {
 function instrucaoDelegar(executor, dir) {
   if (executor === 'haiku') return 'Agent subagent_type=executor (Haiku)';
   if (executor) return `${chamadaDoExecutor(executor)} ${dir} '<tarefa>' (sem timeout)`;
-  return `phati-executor-hermes --luna ${dir} '<tarefa>' (sem timeout) (ou phati-executor-hermes --deepseek ${dir} '<tarefa>' (sem timeout), ou phati-executor-gemini ph|tati ${dir} '<tarefa>' (sem timeout))`;
+  return `phati-executor-deepseek --luna ${dir} '<tarefa>' (sem timeout) (ou phati-executor-hermes --deepseek ${dir} '<tarefa>' (sem timeout), ou phati-executor-gemini ph|tati ${dir} '<tarefa>' (sem timeout))`;
 }
 
 function ehScratchpad(alvo) {
@@ -192,17 +192,19 @@ function comandoPermitido(cmd) {
   return false;
 }
 
-// Wrapper só passa como comando único. O argumento entre aspas é opaco: o
+// Wrapper só passa como comando único. O argumento entre aspas simples é opaco: o
 // texto dele pode ser qualquer coisa (inclusive `npm test; sed -i`) e não é
-// inspecionado nem negado.
+// inspecionado nem negado. Substituição ativa ($( ) ou crase) é negada também dentro de
+// aspas duplas: o shell a executa antes do wrapper (`"$(id)"`, medido 2026-12-28).
 function ehWrapperUnico(texto, fallbacks = []) {
   const v = varrer(texto);
-  if (v.separadores !== 0 || v.redir || v.subForaDeAspas || v.aspaAberta) return false;
+  if (v.separadores !== 0 || v.redir || v.sub || v.aspaAberta) return false;
   const primeiro = v.tokens[0];
   if (typeof primeiro !== 'string' || !WRAPPERS.has(path.basename(primeiro))) return false;
   const wrapper = path.basename(primeiro);
   if (wrapper === 'phati-executor-codex' && !fallbacks.includes('codex')) return false;
-  if (wrapper === 'phati-executor-deepseek' && !fallbacks.includes('deepseek')) return false;
+  // `--luna` passa aqui; quem decide se o Luna é o executor efetivo é o executor-padrao-gate.
+  if (wrapper === 'phati-executor-deepseek' && v.tokens[1] !== '--luna' && !fallbacks.includes('deepseek')) return false;
   return true;
 }
 
@@ -277,7 +279,7 @@ function decidir(entrada, raiz, home) {
     const fallbacks = Array.isArray(estado.fallbacks) ? estado.fallbacks : [];
     // DeepSeek é executor efetivo do chat: o wrapper direto dele passa sem fallback.
     const efetivo = estado.pedido_tarefa || estado.padrao || null;
-    const liberados = wrapperDeepseekLiberado(efetivo, fallbacks) ? [...fallbacks, 'deepseek'] : fallbacks;
+    const liberados = wrapperDeepseekLiberado(efetivo, fallbacks, estado.falha_luna === true) ? [...fallbacks, 'deepseek'] : fallbacks;
     if (bashPermitido(comando, { botB: vemDoBotB(), fallbacks: liberados })) return null;
     return mensagem(entrada, home, 'Bash', null, comando);
   }
