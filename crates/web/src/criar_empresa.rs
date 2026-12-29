@@ -125,6 +125,31 @@ pub async fn criar(
     gravar(&estado, solicitante, &validada, &segredo).await
 }
 
+// `GET /empresas/pode-criar` (fatia 1 da Fase 4): `{"pode_criar": bool}` pela mesma função do banco que o `POST` usa
+// antes de validar o corpo. Só leitura, sem corpo, com `no-store` pela lista de identidade. Sem sessão, o redirecionamento
+// de login de qualquer rota protegida. Não diz nada além do booleano: quem não pode criar não recebe motivo.
+pub async fn pode_criar(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+) -> Response {
+    let solicitante = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match banco::empresa::pode_criar_empresa(&estado.pool, solicitante, &estado.segredo_rls).await {
+        Ok(pode) => (StatusCode::OK, Json(json!({"pode_criar": pode}))).into_response(),
+        Err(_) => {
+            tracing::error!(
+                evento = "pode_criar_empresa",
+                motivo = "banco",
+                pessoa = solicitante
+            );
+            erro(StatusCode::INTERNAL_SERVER_ERROR, "interno")
+        }
+    }
+}
+
 // Grava a empresa com o titular e manda o link de criar senha por e-mail depois do commit.
 async fn gravar(
     estado: &EstadoWeb,

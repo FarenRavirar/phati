@@ -341,7 +341,7 @@ async fn evento(
         AlvoAuditoria {
             tipo,
             id,
-            empresa_id,
+            empresa_id: Some(empresa_id),
         },
     )
     .await
@@ -498,7 +498,8 @@ pub async fn recusar(
 }
 
 /// Convite enviado por quem chama (Django `convites_enviados`, `permissao/api.py:343-350`). Datas em UTC, RFC 3339.
-/// Não traz a pessoa convidada: quem convida não vê dado de quem já existe (R24).
+/// `onde` é o lugar do convite no formato do Django (`_onde`, `pessoas_paginas.py:115`). Não traz a pessoa convidada:
+/// quem convida não vê dado de quem já existe (R24).
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct ConviteEnviado {
     pub id: i64,
@@ -507,6 +508,8 @@ pub struct ConviteEnviado {
     pub criado_em: String,
     pub expira_em: String,
     pub vencido: bool,
+    pub empresa_id: i64,
+    pub onde: String,
 }
 
 /// Reenvio feito: o que a camada web precisa para mandar o e-mail de convite, depois do commit.
@@ -529,7 +532,7 @@ pub async fn listar_enviados(
     segredo: &[u8],
 ) -> Result<Vec<ConviteEnviado>, ErroBanco> {
     let mut tx = transacao_do_solicitante(pool, quem, segredo).await?;
-    let lista = sqlx::query_as("SELECT * FROM app.convites_enviados()")
+    let lista = sqlx::query_as("SELECT * FROM app.convites_enviados_com_onde()")
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;

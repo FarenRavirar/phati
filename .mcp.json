@@ -3,19 +3,17 @@
     "context7": {
       "type": "stdio",
       "command": "node",
-      "args": [
-        ".claude/mcp/servidor-mcp.js",
-        "context7"
-      ],
+      "args": [".claude/mcp/servidor-mcp.js", "context7"],
       "env": {}
     },
     "magic": {
       "type": "stdio",
       "command": "node",
-      "args": [
-        ".claude/mcp/servidor-mcp.js",
-        "magic"
-      ]
+      "args": [".claude/mcp/servidor-mcp.js", "magic"]
+    },
+    "phati-executor": {
+      "command": "node",
+      "args": ["scripts/phati-executor-mcp.js"]
     }
   }
 }

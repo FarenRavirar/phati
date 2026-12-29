@@ -9,7 +9,6 @@
 //       * sudo, curl/wget com pipe para shell, escrita em ~/.claude/rules, ~/.cursor/rules,
 //         ~/.agents/pstack-models.md e pastas de skills do usuário, e gh api POST/PATCH/DELETE
 //         em comentário de PR/issue, sempre negados;
-//       * gh pr merge / origin pr merge sem pedido de merge no prompt;
 //       * remoção forçada de worktree, xcrun simctl delete, worktree-audit.sh e statechart sem pedido;
 //       * leitura de transcript fora do workspace ativo (e de Codex/OpenCode sem pedido explícito).
 //
@@ -70,7 +69,7 @@ const MOTIVO_PAYLOAD = '[pstack-gate/payload] payload inválido; negado por falh
 function pedidoVazio() {
   const itens = {};
   for (const nome of Object.keys(RESTRITOS)) itens[nome] = false;
-  return { itens, acoes: { comentarioPr: false, merge: false, transcriptExplicito: false } };
+  return { itens, acoes: { comentarioPr: false, transcriptExplicito: false } };
 }
 
 function frasesValidas(prompt) {
@@ -89,7 +88,6 @@ function classificarPedido(prompt) {
     itens,
     acoes: {
       comentarioPr: contem(/(?:coment\w*|respond\w*|repl\w*)/) && contem(/\b(?:pr|pull request|review|revis\w*)\b/),
-      merge: contem(/\b(?:merge|mergear|mergeie|mergeia|mesclar|mescle|mescla|land)\b/),
       transcriptExplicito: contem(/\b(?:transcript|transcricao|sessao|sessoes|historico)\b/),
     },
   };
@@ -182,6 +180,7 @@ function expandir(caminho, home, cwd) {
 
 function raizesProibidasEscrita(home) {
   return [
+    dirEstado(home),
     path.join(home, '.claude', 'rules'),
     path.join(home, '.cursor', 'rules'),
     path.join(home, '.agents', 'pstack-models.md'),
@@ -311,16 +310,6 @@ function curlPipeShell(texto) {
 
 function palavrasDoComando(cmd) {
   return cmd.palavras.map((p) => p.v);
-}
-
-function ehGhPrMerge(cmd) {
-  if (cmd.nome !== 'gh' && cmd.nome !== 'origin') return false;
-  const palavras = palavrasDoComando(cmd);
-  if (cmd.nome === 'origin') return palavras[0] === 'pr' && palavras[1] === 'merge';
-  for (let i = 0; i < palavras.length - 1; i += 1) {
-    if (palavras[i] === 'pr' && palavras[i + 1] === 'merge') return true;
-  }
-  return false;
 }
 
 function ehGhApiComentarioPost(cmd) {
@@ -513,19 +502,16 @@ function decidir(entrada, opcoes = {}) {
       return negar('skill-restrita', `${itemArquivo} só roda com pedido explícito do mantenedor no prompt.`);
     }
 
-    let mergeSemPedido = false;
     let apiComentario = false;
     let remocaoSemPedido = false;
     let statechartSemPedido = false;
     percorrer(comando, [cwd], (cmd) => {
       if (cmd.profundidade) return;
       if (ehGhApiComentarioPost(cmd)) apiComentario = true;
-      if (ehGhPrMerge(cmd) && !pedido.acoes.merge) mergeSemPedido = true;
       if (ehRemocaoWorktree(cmd) && !pedido.itens['worktree-cleanup']) remocaoSemPedido = true;
       if (ehStatechart(cmd, comando) && !pedido.itens.statechart) statechartSemPedido = true;
     });
     if (apiComentario && !pedido.acoes.comentarioPr) return negar('gh-api-comentario', 'gh api POST/PATCH/DELETE em comentário de PR/issue só com pedido de comentário do mantenedor no prompt.');
-    if (mergeSemPedido) return negar('merge', 'gh pr merge/origin pr merge só com pedido de merge do mantenedor no prompt.');
     if ((/\bworktree-audit\.sh\b/.test(comando) || remocaoSemPedido) && !pedido.itens['worktree-cleanup']) {
       return negar('worktree-cleanup', 'remoção forçada de worktree, xcrun simctl delete e worktree-audit.sh só com pedido do mantenedor.');
     }

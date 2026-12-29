@@ -21,6 +21,13 @@ describe('ListaConvitesEnviados (Convites pendentes de Pessoas)', () => {
 		expect(body).toContain('aria-label="Cancelar o convite de Técnico"');
 	});
 
+	it('com onde do contrato, a linha mostra cargo · onde (como o Django), não a empresa', () => {
+		const item = { ...enviado('Técnico', false), onde: 'Fazenda A › Sub-área Norte' };
+		const { body } = render(ListaConvitesEnviados, { props: { itens: [item], ocupado: null, onacao: noop } });
+		expect(body).toContain('Técnico · Fazenda A › Sub-área Norte');
+		expect(body).not.toContain('Empresa Sintetica');
+	});
+
 	it('convite vencido diz "venceu em"', () => {
 		const { body } = render(ListaConvitesEnviados, { props: { itens: [enviado('Técnico', true)], ocupado: null, onacao: noop } });
 		expect(body).toContain('venceu em 08/12/2026');

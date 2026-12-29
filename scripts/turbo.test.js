@@ -1200,6 +1200,17 @@ test('afetados: seed do spec rust-convites vai ao harness Rust pelo spec que o u
   }
 });
 
+test('afetados: seed do spec rust-empresa-nova vai ao harness Rust pelo spec que o usa', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'navegador/rust-empresa-nova-seed.sql': '-- novo\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^navegador rust: navegador\/rust-empresa-nova\.spec\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
 test('afetados: sql desconhecido em navegador/ continua recusado (sem mapa, sem afrouxar)', () => {
   const pasta = repoAfetados(BASE_PAR, { 'navegador/outro-seed.sql': '-- novo\n' });
   try {
@@ -2180,6 +2191,20 @@ test('afetados rust: migração SQL do banco escolhe só o pacote banco, sem tip
   }
 });
 
+test('afetados rust: lista de dado embutida (src/*.txt, include_str!) escolhe o crate dono, sem recusa', () => {
+  const pasta = repoAfetados(BASE_BANCO, { 'crates/web/src/senhas_comuns.txt': 'senha\n' });
+  const ambiente = ambienteRust(METADATA_BANCO);
+  try {
+    const r = planoRust(pasta, ambiente);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^rust: web$/m);
+    assert.doesNotMatch(r.stderr, /sem par ou mapa/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
 test('afetados rust: seed SQL e pgbouncer.ini escolhem o pacote banco', () => {
   for (const arquivo of ['crates/banco/seed/sintetico.sql', 'infra/rust/pgbouncer.ini']) {
     const pasta = repoAfetados(BASE_BANCO, { [arquivo]: 'mudou\n' });
@@ -2256,7 +2281,7 @@ test('afetados rust execução: crate sem alvo de lib (só bin) roda nextest e n
 const SCRIPT_NOVEGADOR_RUST = path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador-rust.sh');
 const SCRIPT_NOVEGADOR = path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador.sh');
 
-function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false, falhaCompilacao = false, montagemHost = false } = {}) {
+function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false, falhaCompilacao = false, montagemHost = false, bancoSemTcp = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rust-nav-'));
   const bin = path.join(tmp, 'bin');
   fs.mkdirSync(bin);
@@ -2274,9 +2299,13 @@ function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false,
     // Pilha reusada: o app mostra a montagem do target e a imagem (o runner confere antes de compilar).
     `if [ "$1" = inspect ]; then case "$*" in *Mounts*) printf '${montagemHost ? 'bind:/home/ubuntu/phati-dev/target' : 'volume:phati020-rust-target'}\\n';; *Config.Image*) printf '%s\\n' "$FAKE_IMAGEM";; *) printf 'true\\n';; esac; exit 0; fi`,
     `if [ "$1" = run ]; then ${falhaCompilacao ? 'exit 101' : 'exit 0'}; fi`,
+    // Prontidão do banco por TCP: o pg_isready do laço falha sempre quando o banco não responde no TCP.
+    `if [[ " $* " == *" exec "* && " $* " == *" pg_isready "* ]]; then ${bancoSemTcp ? 'exit 1' : 'exit 0'}; fi`,
     `if [[ " $* " == *" up -d "* ]]; then ${falhaUp ? 'exit 1' : 'touch "$FAKE_SAUDE_OK"'}; fi`,
     'exit 0',
   ].join('\n'));
+  // A espera do laço (1 s por tentativa, 60 tentativas) não pode demorar no teste.
+  if (bancoSemTcp) escrever('sleep', 'exit 0');
   escrever('npx', 'printf \'npx %s url=%s alvo=%s\\n\' "$*" "${PHATI_URL_NAVEGADOR:-}" "${PHATI_ALVO_RUST:-}" >>"$FAKE_LOG"');
   // npm real faria `npm ci` e build do web/ dentro do teste (rede, minutos): o passo usa este substituto.
   escrever('npm', 'printf \'npm %s\\n\' "$*" >>"$FAKE_LOG"');
@@ -2338,6 +2367,37 @@ test('runner Rust de navegador: criação prepara banco/web, sobe a pilha, popul
     assert.ok(linhas.some((l) => l.includes(' exec ') && l.endsWith(' app target/debug/banco seed')), linhas.join(' | '));
     assert.ok(linhas.some((l) => l.startsWith('npx playwright test navegador/rust-mapa.spec.js') && l.includes('url=http://localhost:30001') && l.includes('alvo=1')), linhas.join(' | '));
     assert.ok(linhas.some((l) => l.startsWith('docker compose -p phati020-rust') && l.includes(' down ')), `limpeza ausente: ${linhas.join(' | ')}`);
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Rust de navegador: espera o TCP do banco (pg_isready -h 127.0.0.1) antes do up completo', () => {
+  const ambiente = ambienteNavegadorRust();
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    const linhas = logNavegadorRust(ambiente);
+    const prontidao = linhas.findIndex((l) => l.includes(' exec ') && l.includes('pg_isready -h 127.0.0.1'));
+    const upBanco = linhas.findIndex((l) => l.includes(' up -d --build banco'));
+    const upCompleto = linhas.findIndex((l) => l.startsWith('docker compose -p phati020-rust') && l.endsWith(' up -d --build'));
+    assert.ok(upBanco >= 0 && prontidao > upBanco, `pg_isready deve vir depois do up do banco: ${linhas.join(' | ')}`);
+    assert.ok(upCompleto > prontidao, `o up completo deve vir depois do pg_isready: ${linhas.join(' | ')}`);
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Rust de navegador: banco sem TCP em 60 s para com rc 1, sem subir o restante da pilha', () => {
+  const ambiente = ambienteNavegadorRust({ bancoSemTcp: true });
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
+    assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
+    assert.match(r.stderr, /banco sem TCP em 60 s/);
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(linhas.filter((l) => l.includes(' pg_isready -h 127.0.0.1')).length === 60, `o laço devia tentar 60 vezes: ${linhas.join(' | ')}`);
+    assert.ok(!linhas.some((l) => l.startsWith('docker compose -p phati020-rust') && l.endsWith(' up -d --build')), `subiu o restante da pilha sem TCP: ${linhas.join(' | ')}`);
+    assert.ok(!linhas.some((l) => l.startsWith('npx ')), `rodou navegador sem banco: ${linhas.join(' | ')}`);
   } finally {
     fs.rmSync(ambiente.tmp, { recursive: true, force: true });
   }

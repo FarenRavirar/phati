@@ -18,7 +18,11 @@ function comEstado(fn) {
   const estado = path.join(base, 'estado');
   const cwd = path.join(base, 'repo');
   fs.mkdirSync(cwd, { recursive: true });
-  const env = { ...process.env, HOME: base, PHATI_ESTADO_PSTACK_DIR: estado };
+  // gh falso na frente do PATH: consulta de PR sem rede; a saída vem de FAKE_GH_PR e FAKE_GH_PAIS.
+  const bin = path.join(base, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\ncase "$1" in\n  pr) printf \'%s\' "$FAKE_GH_PR" ;;\n  api) case "$2" in *compare*) printf \'%s\' "$FAKE_GH_COMPARE" ;; *) printf \'%s\' "$FAKE_GH_PAIS" ;; esac ;;\nesac\n', { mode: 0o755 });
+  const env = { ...process.env, HOME: base, PHATI_ESTADO_PSTACK_DIR: estado, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
   const rodar = (payload, extra = {}) => {
     const entrada = typeof payload === 'string' ? payload : JSON.stringify(payload);
     const r = spawnSync(process.execPath, [HOOK], {
@@ -79,10 +83,8 @@ test('feliz: prompt do mantenedor libera cada skill restrita', () => {
   });
 });
 
-test('feliz: pedido de merge e de comentário no prompt passam para os gates seguintes', () => {
+test('feliz: pedido de comentário no prompt passa para os gates seguintes', () => {
   comEstado(({ rodar, cwd }) => {
-    rodar(prompt(cwd, 'Faça merge da PR 12 quando o CI ficar verde'));
-    assert.equal(permitido(rodar(bash(cwd, 'gh pr merge 12 --squash'))), true);
     rodar(prompt(cwd, 'Comente na PR 12 que o teste passou'));
     assert.equal(permitido(rodar(bash(cwd, "gh api --method POST repos/o/r/pulls/12/comments -f body='ok'"))), true);
   });
@@ -161,8 +163,9 @@ test('infeliz: curl/wget com pipe para shell é negado, inclusive com sudo e bas
 });
 
 test('infeliz: escrita em ~/.claude/rules, ~/.cursor/rules e pastas de skills do usuário é negada', () => {
-  comEstado(({ rodar, cwd, base }) => {
+  comEstado(({ rodar, cwd, base, estado }) => {
     const alvos = [
+      path.join(estado, 'sessao-sessao-main.json'),
       path.join(base, '.claude', 'rules', 'pstack-models.md'),
       path.join(base, '.cursor', 'rules', 'pstack-models.mdc'),
       path.join(base, '.agents', 'pstack-models.md'),
@@ -207,56 +210,10 @@ test('infeliz: gh api POST/PATCH/DELETE em comentário de PR/issue é negado; GE
   });
 });
 
-test('infeliz: gh pr merge e origin pr merge sem pedido de merge são negados', () => {
+test('merge: pstack não exige pedido digitado; autorização fica no gate próprio', () => {
   comEstado(({ rodar, cwd }) => {
-    rodar(prompt(cwd, 'Corrija o bug e abra a PR'));
     for (const command of ['gh pr merge 12 --squash', 'rtk gh pr merge 12', 'origin pr merge 12']) {
-      const saida = rodar(bash(cwd, command));
-      assert.equal(negado(saida), true, command);
-      assert.match(saida.permissionDecisionReason, /merge/);
-    }
-    rodar(prompt(cwd, 'Faça merge da PR 12'));
-    assert.equal(permitido(rodar(bash(cwd, 'gh pr merge 12 --squash'))), true);
-  });
-});
-
-test('merge: formas de ordem em português liberam gh pr merge', () => {
-  comEstado(({ rodar, cwd }) => {
-    const pedidos = [
-      'Pode mergear a pr 222',
-      'mergeie a 222',
-      'Mergeia a PR 222',
-      'Merge-a 222',
-      'Faça merge da PR 12',
-      'Mergear a PR 222',
-      'Mesclar a PR 222',
-      'Mescle a 222',
-      'Mescla a PR 222',
-      'Land a PR 222',
-    ];
-    for (const texto of pedidos) {
-      rodar(prompt(cwd, texto));
-      assert.equal(permitido(rodar(bash(cwd, 'gh pr merge 222 --squash'))), true, texto);
-    }
-  });
-});
-
-test('merge: pergunta, negação e relato de fato não liberam gh pr merge', () => {
-  comEstado(({ rodar, cwd }) => {
-    const nao = [
-      'Você pode mergear a PR 222?',
-      'Não mergeie a PR 222',
-      'Não faça merge da PR 222',
-      'Nunca mesclar a 222',
-      'Já foi mergeado o PR 222',
-      'A PR 222 mergeada ontem',
-      'A branch mergeada já foi apagada',
-    ];
-    for (const texto of nao) {
-      rodar(prompt(cwd, texto));
-      const saida = rodar(bash(cwd, 'gh pr merge 222 --squash'));
-      assert.equal(negado(saida), true, texto);
-      assert.match(saida.permissionDecisionReason, /merge/);
+      assert.equal(permitido(rodar(bash(cwd, command))), true, command);
     }
   });
 });
@@ -416,7 +373,8 @@ test('falha fechada: estado corrompido ou ilegível nega skill restrita', () => 
 
 test('settings.json religa analise-antes-gate na ordem e registra pstack-gate', () => {
   const settings = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'settings.json'), 'utf8'));
-  const bashHooks = settings.hooks.PreToolUse.find((e) => e.matcher === 'Bash').hooks.map((h) => h.command);
+  // O matcher do bloco de Bash também cobre a chamada MCP do executor (Bash|mcp__phati-executor__...).
+  const bashHooks = settings.hooks.PreToolUse.find((e) => e.matcher.split('|').includes('Bash')).hooks.map((h) => h.command);
   const pos = (nome) => bashHooks.findIndex((c) => c.includes(`${nome}.js`));
   assert.ok(pos('revisao-pre-commit-gate') >= 0);
   assert.ok(pos('analise-antes-gate') > pos('revisao-pre-commit-gate'));

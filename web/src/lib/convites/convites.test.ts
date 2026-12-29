@@ -72,6 +72,12 @@ describe('leitura da forma (dado externo é unknown até validar)', () => {
 		expect(lerEnviado({ ...enviado, cargo_nome: null })).toBeNull();
 		expect(lerEnviado(enviado)).toEqual(enviado);
 	});
+
+	it('enviado: onde, quando vier, é texto; número ou null viram recusa (valor hostil)', () => {
+		expect(lerEnviado({ ...enviado, onde: 'Fazenda A › Sub-área Norte' })?.onde).toBe('Fazenda A › Sub-área Norte');
+		expect(lerEnviado({ ...enviado, onde: 7 })).toBeNull();
+		expect(lerEnviado({ ...enviado, onde: null })).toBeNull();
+	});
 });
 
 describe('datas no fuso de TIME_ZONE (America/Sao_Paulo)', () => {

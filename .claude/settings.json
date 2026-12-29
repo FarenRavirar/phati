@@ -167,7 +167,7 @@
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/rtk-read-gate.js\"" }]
       },
       {
-        "matcher": "Bash",
+        "matcher": "Bash|mcp__phati-executor__phati_executor",
         "hooks": [
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/regra-negada-explicada.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/rtk-enforce.js\"" },
@@ -190,11 +190,11 @@
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pstack-gate.js\"" }]
       },
       {
-        "matcher": "Bash|Edit|Write|NotebookEdit",
+        "matcher": "Bash|mcp__phati-executor__phati_executor|Edit|Write|NotebookEdit",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/delegar-executor-gate.js\"" }]
       },
       {
-        "matcher": "Read|Grep|Glob|Edit|Write|Bash",
+        "matcher": "Read|Grep|Glob|Edit|Write|Bash|mcp__phati-executor__phati_executor",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/segredos-gate.js\"" }]
       },
       {
@@ -210,11 +210,11 @@
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-paridade-django.js\"" }]
       },
       {
-        "matcher": "Agent|Bash|AskUserQuestion",
+        "matcher": "Agent|Bash|mcp__phati-executor__phati_executor|AskUserQuestion",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" }]
       },
       {
-        "matcher": "Skill|Bash",
+        "matcher": "Skill|Bash|mcp__phati-executor__phati_executor",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pedida-gate.js\"" }]
       }
     ],
@@ -228,7 +228,11 @@
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pedida-gate.js\"" }]
       },
       {
-        "matcher": "Edit|Write|Bash",
+        "matcher": "Bash|mcp__phati-executor__phati_executor",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" }]
+      },
+      {
+        "matcher": "Edit|Write|Bash|mcp__phati-executor__phati_executor",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-migracao.js\"" }]
       },
       {

@@ -38,6 +38,8 @@ export type ConviteEnviado = {
 	criado_em: string;
 	expira_em: string;
 	vencido: boolean;
+	// Onde o convite vale (cargo · onde, como o Django). Vem do contrato novo de `convites_enviados.rs`; ausente, a lista cai na empresa.
+	onde?: string;
 };
 
 export type ResultadoLista<T> = { ok: true; itens: T[] } | { ok: false; motivo: 'sessao' | 'falha' };
@@ -86,10 +88,13 @@ export function lerRecebido(valor: unknown): ConviteRecebido | null {
 
 export function lerEnviado(valor: unknown): ConviteEnviado | null {
 	if (!ehObjeto(valor)) return null;
-	const { id, cargo_nome, empresa_nome, criado_em, expira_em, vencido } = valor;
+	const { id, cargo_nome, empresa_nome, criado_em, expira_em, vencido, onde } = valor;
 	if (!ehId(id) || typeof cargo_nome !== 'string' || typeof empresa_nome !== 'string') return null;
 	if (typeof criado_em !== 'string' || typeof expira_em !== 'string' || typeof vencido !== 'boolean') return null;
-	return { id, cargo_nome, empresa_nome, criado_em, expira_em, vencido };
+	if (onde !== undefined && typeof onde !== 'string') return null;
+	const lido: ConviteEnviado = { id, cargo_nome, empresa_nome, criado_em, expira_em, vencido };
+	if (onde !== undefined) lido.onde = onde;
+	return lido;
 }
 
 // Data no fuso de TIME_ZONE do Django (America/Sao_Paulo), em dd/mm/aaaa. Data inválida vira null (sem informação).

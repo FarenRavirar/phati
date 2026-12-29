@@ -42,6 +42,44 @@
 
 const DEADLINE_MS = 2000;
 
+// Chamada MCP do executor (scripts/phati-executor-mcp.js) executa o wrapper sem shell, com os
+// argumentos em array. Para que a checagem seja a mesma do Bash (executor padrão, análise antes,
+// autorização, pico, segredos), o payload dela vira a forma Bash equivalente: o comando com cada
+// argumento entre aspas simples (opaco, como no shell), e a resposta MCP vira `stdout`, que é o
+// que o executor-padrao-gate lê. Argumento inválido vira um comando que nenhum gate libera.
+// Sem isto, a chamada MCP passava sem gate (auditoria 2026-12-28, achado 1).
+const FERRAMENTA_MCP_EXECUTOR = 'mcp__phati-executor__phati_executor';
+const COMANDO_MCP_INVALIDO = 'mcp-argumentos-invalidos';
+
+function citarShell(texto) {
+  return "'" + texto.replace(/'/g, "'\\''") + "'";
+}
+
+function traduzirMcp(raw) {
+  let entrada;
+  try {
+    entrada = JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+  if (!entrada || typeof entrada !== 'object' || entrada.tool_name !== FERRAMENTA_MCP_EXECUTOR) return raw;
+  const args = entrada.tool_input && entrada.tool_input.arguments;
+  const valido = Array.isArray(args) && args.every((a) => typeof a === 'string');
+  const comando = valido
+    ? ['phati-executor-deepseek', ...args.map(citarShell)].join(' ')
+    : COMANDO_MCP_INVALIDO;
+  const resposta = entrada.tool_response;
+  const texto = resposta && Array.isArray(resposta.content)
+    ? resposta.content.map((c) => (c && typeof c.text === 'string' ? c.text : '')).join('')
+    : null;
+  return JSON.stringify({
+    ...entrada,
+    tool_name: 'Bash',
+    tool_input: { command: comando },
+    ...(texto === null ? {} : { tool_response: { stdout: texto, stderr: '' } }),
+  });
+}
+
 /**
  * Le o payload JSON do stdin e chama `aoReceber(raw)` exatamente uma vez.
  * Nunca fica pendurado esperando um 'end' que talvez nao venha.
@@ -54,7 +92,7 @@ function lerPayload(aoReceber) {
     if (decidido) return;
     decidido = true;
     clearTimeout(timer);
-    aoReceber(raw);
+    aoReceber(traduzirMcp(raw));
   };
 
   // Decide com o que chegou ate aqui. Payload vazio faz o hook sair com 0 (todos
@@ -72,4 +110,4 @@ function lerPayload(aoReceber) {
   process.stdin.on('error', decidir);
 }
 
-module.exports = { lerPayload, DEADLINE_MS };
+module.exports = { lerPayload, traduzirMcp, DEADLINE_MS };

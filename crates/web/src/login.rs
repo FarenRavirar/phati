@@ -16,9 +16,15 @@ pub(crate) static SEMAFORO_VERIFICACOES: LazyLock<Arc<Semaphore>> =
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultadoLogin {
-    Sucesso { pessoa_id: i64 },
+    /// `deve_trocar`: a pessoa entra com senha temporária vigente e a sessão só alcança a troca (spec 021 F3).
+    Sucesso {
+        pessoa_id: i64,
+        deve_trocar: bool,
+    },
     CredenciaisInvalidas,
-    ContaBloqueada { segundos: i64 },
+    ContaBloqueada {
+        segundos: i64,
+    },
     CpfInvalido,
 }
 
@@ -68,14 +74,14 @@ pub async fn autenticar(
     let permit = obter_permit(&SEMAFORO_VERIFICACOES).await?;
     let mut tx = pool.begin().await?;
     aplicar_lock_timeout_local(&mut tx).await?;
-    let pessoa = sqlx::query_as::<_, (i64, String, bool, i32, Option<i64>, bool)>(
-        "SELECT id, senha_hash, ativo, falhas_login, EXTRACT(EPOCH FROM (bloqueado_ate - now()))::bigint, deve_trocar_senha FROM app.pessoa WHERE cpf_busca = $1 FOR UPDATE",
+    let pessoa = sqlx::query_as::<_, (i64, String, bool, i32, Option<i64>, bool, bool)>(
+        "SELECT id, senha_hash, ativo, falhas_login, EXTRACT(EPOCH FROM (bloqueado_ate - now()))::bigint, deve_trocar_senha, senha_temporaria_ate IS NOT NULL AND senha_temporaria_ate > now() FROM app.pessoa WHERE cpf_busca = $1 FOR UPDATE",
     )
     .bind(&cpf_busca)
     .fetch_optional(&mut *tx)
     .await?;
-    let (id, hash, ativo, falhas, bloqueado_ate, deve_trocar) =
-        pessoa.unwrap_or((0, HASH_DUMMY.into(), false, 0, None, false));
+    let (id, hash, ativo, falhas, bloqueado_ate, deve_trocar, temporaria_vigente) =
+        pessoa.unwrap_or((0, HASH_DUMMY.into(), false, 0, None, false, false));
     let senha_correta =
         executar_bloqueante(permit, move || verificar_senha(&hash, &senha)).await??;
     // Regra de bloqueio em `dominio::bloqueio` (espelha login.py:62); aqui só se lê a conta.
@@ -84,29 +90,15 @@ pub async fn autenticar(
     }
     if id == 0 || !ativo || !senha_correta {
         if id != 0 {
-            let registro = registrar_falha(falhas);
-            sqlx::query("UPDATE app.pessoa SET falhas_login = $1, bloqueado_ate = CASE WHEN $2 > 0 THEN now() + make_interval(secs => $2) ELSE NULL END WHERE id = $3")
-                .bind(registro.falhas)
-                .bind(registro.segundos_de_bloqueio)
-                .bind(id)
-                .execute(&mut *tx).await?;
-            registrar_auditoria(&mut tx, Some(id), AcaoAuditoria::LoginFalha, None).await?;
-            if registro.bloqueou() {
-                registrar_auditoria(
-                    &mut tx,
-                    Some(id),
-                    AcaoAuditoria::ContaBloqueada,
-                    Some(registro.segundos_de_bloqueio),
-                )
-                .await?;
-            }
+            registrar_falha_de_senha(&mut tx, id, falhas).await?;
         }
         tx.commit().await?;
         return Ok(ResultadoLogin::CredenciaisInvalidas);
     }
-    // Senha temporária: o login Rust ainda não tem a tela de troca. Quem deve trocar é recusado com a mesma
-    // resposta da credencial inválida (falha fechada); não conta como falha nem consome a senha.
-    if deve_trocar {
+    // Senha temporária (Django `deve_trocar_senha`): vencida ou sem prazo, recusa com a resposta genérica e sem contar
+    // falha. Vigente, entra só para a troca (o middleware da sessão barra o resto). Não consome a senha temporária,
+    // como o web do Django (`consumir=False`); a troca é que grava a senha nova.
+    if deve_trocar && !temporaria_vigente {
         tx.commit().await?;
         return Ok(ResultadoLogin::CredenciaisInvalidas);
     }
@@ -116,7 +108,38 @@ pub async fn autenticar(
         .await?;
     registrar_auditoria(&mut tx, Some(id), AcaoAuditoria::LoginSucesso, None).await?;
     tx.commit().await?;
-    Ok(ResultadoLogin::Sucesso { pessoa_id: id })
+    Ok(ResultadoLogin::Sucesso {
+        pessoa_id: id,
+        deve_trocar,
+    })
+}
+
+/// Conta uma senha errada: grava falhas e bloqueio, a `login_falha` e, ao atingir o limite, a `conta_bloqueada`, tudo
+/// na transação do chamador. Login e troca de senha usam esta regra só (`dominio::bloqueio`). O chamador faz o commit
+/// antes de devolver a recusa, senão o rollback desfaz a contagem.
+pub(crate) async fn registrar_falha_de_senha(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    falhas: i32,
+) -> Result<(), ErroLogin> {
+    let registro = registrar_falha(falhas);
+    sqlx::query("UPDATE app.pessoa SET falhas_login = $1, bloqueado_ate = CASE WHEN $2 > 0 THEN now() + make_interval(secs => $2) ELSE NULL END WHERE id = $3")
+        .bind(registro.falhas)
+        .bind(registro.segundos_de_bloqueio)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    registrar_auditoria(tx, Some(id), AcaoAuditoria::LoginFalha, None).await?;
+    if registro.bloqueou() {
+        registrar_auditoria(
+            tx,
+            Some(id),
+            AcaoAuditoria::ContaBloqueada,
+            Some(registro.segundos_de_bloqueio),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn obter_permit(
@@ -127,7 +150,10 @@ pub(crate) async fn obter_permit(
     })
 }
 
-async fn executar_bloqueante<F, T>(_permit: OwnedSemaphorePermit, tarefa: F) -> Result<T, ErroLogin>
+pub(crate) async fn executar_bloqueante<F, T>(
+    _permit: OwnedSemaphorePermit,
+    tarefa: F,
+) -> Result<T, ErroLogin>
 where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
@@ -146,7 +172,7 @@ fn hash_a_verificar(hash: &str) -> &str {
     }
 }
 
-fn verificar_senha(hash: &str, senha: &str) -> Result<bool, ErroLogin> {
+pub(crate) fn verificar_senha(hash: &str, senha: &str) -> Result<bool, ErroLogin> {
     // Hash legado inválido não transforma uma tentativa em erro 500: recusa sem confirmar.
     let utilizavel = PasswordHash::new(hash).is_ok();
     let Ok(parseado) = PasswordHash::new(hash_a_verificar(hash)) else {
@@ -180,7 +206,28 @@ pub async fn registrar_auditoria(
             }
         }
     }
-    banco::registrar_auditoria(tx, pessoa, acao.nome(), detalhes).await?;
+    if let (AcaoAuditoria::ContaBloqueada, Some(id)) = (acao, pessoa) {
+        // Django `conta_bloqueada` (login.py:38): sem ator, alvo é a própria pessoa, com a empresa de origem dela.
+        let empresa_id: Option<i64> =
+            sqlx::query_scalar("SELECT empresa_origem_id FROM app.pessoa WHERE id = $1")
+                .bind(id)
+                .fetch_one(&mut **tx)
+                .await?;
+        banco::registrar_auditoria_com_alvo(
+            tx,
+            None,
+            acao.nome(),
+            detalhes,
+            banco::AlvoAuditoria {
+                tipo: "Pessoa",
+                id,
+                empresa_id,
+            },
+        )
+        .await?;
+    } else {
+        banco::registrar_auditoria(tx, pessoa, acao.nome(), detalhes).await?;
+    }
     Ok(())
 }
 

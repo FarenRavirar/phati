@@ -1,8 +1,19 @@
 #!/usr/bin/env node
-// Lembra, no PreToolUse de AskUserQuestion, a regra de paridade com o Django na reescrita Rust.
+// PreToolUse de AskUserQuestion: injeta duas regras de contexto, sem nunca negar nem pedir confirmação.
+// 1) Sempre: a pergunta-guia do Portão (decisão do mantenedor, 2026-12-28), antes de toda pergunta.
+// 2) Quando a pergunta cita Django, 012, paridade, tela, página, aba ou botão: a regra de paridade (2026-12-23).
 'use strict';
 
 const { lerPayload } = require('./ler-payload.js');
+
+// Mantenedor, 2026-12-28: pesquisar e responder esta frase antes de toda pergunta e decisão.
+const FRASE_DEV_SENIOR = 'Como um dev sênior, após pesquisar as melhores práticas na Internet, e pensando em algo dinâmico, escalonável e robusto, decidiria?';
+
+const MENSAGEM_DEV_SENIOR = [
+  '[lembrete-decisao-dev-senior] Regra do mantenedor (2026-12-28), permanente e obrigatória: antes desta pergunta, pesquise na Internet e responda:',
+  `"${FRASE_DEV_SENIOR}"`,
+  'A recomendação da pergunta é a resposta a essa frase, com fonte (link e data). Sem fonte: "não pesquisei", e não vira decisão.',
+].join('\n');
 
 // Mantenedor, 2026-12-23: o Django é o piso; pergunta de paridade não se faz.
 const MENSAGEM = [
@@ -31,15 +42,16 @@ function textos(input) {
   return saida.filter((t) => typeof t === 'string');
 }
 
-// Devolve o objeto de saída ou null. Só injeta contexto; nunca nega nem pede confirmação.
+// Devolve o objeto de saída ou null. Toda AskUserQuestion recebe a regra dev sênior; paridade só quando o gatilho casa.
 function decidir(entrada) {
   if (!entrada || typeof entrada !== 'object') return null;
   if (entrada.tool_name !== 'AskUserQuestion') return null;
-  if (!textos(entrada.tool_input).some((t) => GATILHO.test(t))) return null;
+  const partes = [MENSAGEM_DEV_SENIOR];
+  if (textos(entrada.tool_input).some((t) => GATILHO.test(t))) partes.push(MENSAGEM);
   return {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
-      additionalContext: MENSAGEM,
+      additionalContext: partes.join('\n\n'),
     },
   };
 }
@@ -54,4 +66,4 @@ if (require.main === module) lerPayload((raw) => {
   process.exit(0);
 });
 
-module.exports = { decidir, textos, GATILHO, MENSAGEM };
+module.exports = { decidir, textos, GATILHO, MENSAGEM, MENSAGEM_DEV_SENIOR, FRASE_DEV_SENIOR };

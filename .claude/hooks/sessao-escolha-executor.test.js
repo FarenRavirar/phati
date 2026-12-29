@@ -40,7 +40,7 @@ function rodar(entrada, home) {
 test('sem padrão gravado, pede a pergunta de executor com os rótulos na ordem certa', () => {
   const contexto = rodar(JSON.stringify({ session_id: 'sess-a', source: 'startup' }), homeTemp());
   assert.match(contexto, /Qual executor usar neste chat\?/);
-  const ordem = ['Haiku (Recomendado)', 'DeepSeek', 'Luna', 'Gemini'].map((r) => contexto.indexOf(r));
+  const ordem = ['Luna (Recomendado)', 'Haiku', 'DeepSeek', 'Gemini'].map((r) => contexto.indexOf(r));
   ordem.forEach((pos) => assert.ok(pos >= 0, 'rótulo ausente'));
   assert.deepEqual(ordem, [...ordem].sort((a, b) => a - b));
   assert.match(contexto, /AskUserQuestion/);

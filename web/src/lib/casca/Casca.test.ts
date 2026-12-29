@@ -92,4 +92,13 @@ describe('casca das telas autenticadas (P2, P3 e P4)', () => {
 		expect(fonte).toMatch(/if \(evento\.key !== 'Escape' \|\| !gavetaAberta\) return;\s*gavetaAberta = false;\s*botaoMenu\?\.focus\(\);/);
 		expect(fonte).toContain('bind:this={botaoMenu}');
 	});
+
+	// O link "Cadastrar empresa" só aparece se o servidor disser que pode (`podeCriarEmpresa`); no SSR ele não existe ainda.
+	it('o link Cadastrar empresa depende da permissão do servidor, não de papel fixo', () => {
+		const fonte = readFileSync(new URL('./Casca.svelte', import.meta.url), 'utf8');
+		expect(body).not.toContain('Cadastrar empresa');
+		expect(fonte).toContain('void podeCriarEmpresa().then((pode) => (podeCriar = pode));');
+		expect(fonte).toContain('{#if podeCriar}');
+		expect(fonte).toContain('href="/empresas/nova"');
+	});
 });

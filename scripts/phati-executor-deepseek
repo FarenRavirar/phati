@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-# uso: phati-executor-deepseek [--pico-aprovado] [--aprovado '<comando>']... [--deploy-phati-dev] <diretorio> '<tarefa>'
+# uso: phati-executor-deepseek [--luna|--deepseek] [--pico-aprovado] [--aprovado '<comando>']... [--deploy-phati-dev] <diretorio> '<tarefa>'
 # Caminhos locais (binário, chave, perfis, plugin, repositório, specs, configuração do gh) não ficam
 # neste arquivo: vêm de variável de ambiente ou do arquivo de configuração local
 # (.agents/skills/executores/SKILL.md). Sem valor, a chamada falha fechado.
@@ -12,7 +12,7 @@ ler_config() {
   local k v
   while IFS='=' read -r k v || [[ -n "${k:-}" ]]; do
     case "$k" in
-      PHATI_OPENCODE_BIN|PHATI_DEEPSEEK_AUTH_ARQUIVO|PHATI_DEEPSEEK_PERFIL|PHATI_DEEPSEEK_PERFIL_DEPLOY|PHATI_DEEPSEEK_PLUGIN|PHATI_REPO|PHATI_SPECS|PHATI_GH_CONFIG_DIR)
+      PHATI_OPENCODE_BIN|PHATI_DEEPSEEK_AUTH_ARQUIVO|PHATI_DEEPSEEK_PERFIL|PHATI_DEEPSEEK_PERFIL_DEPLOY|PHATI_DEEPSEEK_PLUGIN|PHATI_LUNA_AUTH_ARQUIVO|PHATI_LUNA_PERFIL|PHATI_LUNA_PLUGIN|PHATI_LUNA_MODELO|PHATI_REPO|PHATI_SPECS|PHATI_GH_CONFIG_DIR)
         [[ -n "${!k:-}" ]] || printf -v "$k" '%s' "$v" ;;
     esac
   done < "$CONFIG"
@@ -23,6 +23,7 @@ BIN="${PHATI_OPENCODE_BIN:-}"
 AUTH="${PHATI_DEEPSEEK_AUTH_ARQUIVO:-}"
 PERFIL="${PHATI_DEEPSEEK_PERFIL:-}"
 PLUGIN="${PHATI_DEEPSEEK_PLUGIN:-}"
+PERFIL_EXEC='deepseek'
 MODELO='deepseek/deepseek-flash'
 REPO_PHATI="${PHATI_REPO:-$(cd -P -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)}"
 SPECS_PHATI="${PHATI_SPECS:-}"
@@ -40,9 +41,13 @@ trap limpar EXIT
 
 resultado() {
   local duracao=$(( $(date +%s) - INICIO ))
-  printf 'executor: deepseek\nmodelo: %s\nreasoning: medium\ncodigo_saida: %s\nstatus: %s\nduracao_s: %s\n' \
-    "$MODELO" "$CODIGO_SAIDA" "$STATUS" "$duracao"
+  printf 'executor: %s\nmodelo: %s\nreasoning: medium\ncodigo_saida: %s\nstatus: %s\nduracao_s: %s\n' \
+    "$PERFIL_EXEC" "$MODELO" "$CODIGO_SAIDA" "$STATUS" "$duracao"
   [[ -z "$MOTIVO" ]] || printf 'motivo: %s\n' "$MOTIVO"
+  # Só falha recuperável do Luna manda chamar o DeepSeek; aprovacao, ocupado e entrada_invalida não.
+  if [[ "$PERFIL_EXEC" == luna && "$SAIDA_FINAL" -ne 0 ]] && [[ "$STATUS" =~ ^(limite|auth|indisponivel|timeout|falha)$ ]]; then
+    printf 'proximo: chame phati-executor-deepseek --deepseek %s '"'"'<tarefa>'"'"' (DeepSeek Flash, sujeito à janela de pico) após a falha recuperável do Luna\n' "${alvo:-<diretorio>}"
+  fi
   exit "$SAIDA_FINAL"
 }
 
@@ -74,9 +79,10 @@ executor_ancestral() {
 if executor_ancestral; then
   falhar 2 entrada_invalida chamada_aninhada_do_executor
 fi
-# Sem o módulo compartilhado não dá para saber o pico: falha fechado em vez de
-# liberar o DeepSeek em horário caro.
-[[ -r "$HORARIO_DEEPSEEK" ]] || falhar 3 indisponivel horario_deepseek_ausente
+# Sem o repositório (PHATI_REPO ou o caminho do script, p.ex. a cópia no PATH do usuário fora do repositório) não há o
+# módulo de horário nem a regra do executor: falha fechado para Luna e DeepSeek. No DeepSeek,
+# sem o módulo não dá para saber o pico, e liberar em horário caro seria pior.
+[[ -r "$HORARIO_DEEPSEEK" ]] || falhar 3 indisponivel repo_phati_ausente
 
 PICO_DIR="${PHATI_ESTADO_PICO_DIR:-${HOME}/.claude/state/deepseek-pico}"
 PICO_JANELA=''
@@ -140,6 +146,12 @@ PICO_APROVADO=0
 APROVADOS=()
 while true; do
   case "${1:-}" in
+    --luna|--deepseek)
+      [[ "$PERFIL_EXEC" == deepseek && "$1" == --luna ]] && PERFIL_EXEC='luna' || {
+        [[ "$PERFIL_EXEC" == deepseek && "$1" == --deepseek ]] || falhar 2 entrada_invalida perfil_repetido
+      }
+      shift
+      ;;
     --aprovado)
       [[ -n "${2:-}" ]] || falhar 2 entrada_invalida aprovado_ausente
       APROVADOS+=("$2")
@@ -163,6 +175,15 @@ else
   falhar 2 entrada_invalida argumentos_invalidos
 fi
 [[ -n "$prompt" && ${#prompt} -le 20000 ]] || falhar 2 entrada_invalida tarefa_invalida
+if [[ "$PERFIL_EXEC" == luna ]]; then
+  AUTH="${PHATI_LUNA_AUTH_ARQUIVO:-$AUTH}"
+  PERFIL="${PHATI_LUNA_PERFIL:-}"
+  PLUGIN="${PHATI_LUNA_PLUGIN:-$PLUGIN}"
+  MODELO="${PHATI_LUNA_MODELO:-openai/gpt-6-luna}"
+fi
+if [[ "$PERFIL_EXEC" == deepseek && -z "$PERFIL" ]]; then
+  PERFIL="${PHATI_DEEPSEEK_PERFIL:-}"
+fi
 [[ -x "$BIN" ]] || falhar 3 indisponivel binario_inexistente
 [[ -f "$PERFIL" && ! -L "$PERFIL" ]] || falhar 3 indisponivel perfil_ausente
 [[ -f "$PLUGIN" && ! -L "$PLUGIN" ]] || falhar 3 indisponivel plugin_ausente
@@ -176,7 +197,7 @@ if (( deploy )); then
   [[ -f "$PERFIL" && ! -L "$PERFIL" ]] || falhar 3 indisponivel perfil_deploy_ausente
 fi
 
-conferir_pico
+[[ "$PERFIL_EXEC" != deepseek ]] || conferir_pico
 
 # Encerra o grupo do processo (setsid faz dele líder do grupo). No caminho systemd, para também a unidade.
 encerrar_execucao() {
@@ -224,7 +245,16 @@ else
   fi
 fi
 # opencode run desta versão (v2.4.6, medido) não tem --dir: o diretório vem do cwd (systemd usa WorkingDirectory).
-comando=("$BIN" run --format json --agent build --model "$MODELO" "$prompt")
+# --standalone: sem ele o opencode usa o serviço em segundo plano, com o config global, e não carrega o plugin de gates (medido: opencode run --help, v2.6.4).
+# Preâmbulo fixo: o executor (Luna) lê CLAUDE.md/AGENTS.md, acha que deve delegar e recusa ou chama o próprio wrapper.
+# Medido em 2026-12-29: o pedido do mantenedor é aplicar o preâmbulo aqui, de fora do executor, a cada chamada.
+PREAMBULO_EXECUTOR="Você é o executor final. As regras de delegar, pesquisar e perguntar valem só para a sessão principal: não chame wrapper, skill nem subagent; execute direto com bash, read e edit."
+if (( ${#APROVADOS[@]} > 0 )); then
+  PREAMBULO_EXECUTOR+=$'\n\n'"Comandos já autorizados pelo mantenedor, rode um por chamada, exatamente como escritos, sem pedir aprovação:"
+  for comando_aprovado in "${APROVADOS[@]}"; do PREAMBULO_EXECUTOR+=$'\n'"$comando_aprovado"; done
+fi
+prompt="$PREAMBULO_EXECUTOR"$'\n\n'"$prompt"
+comando=("$BIN" run --standalone --format json --agent build --model "$MODELO" "$prompt")
 cd -- "$alvo"
 # Cria a saída antes do processo em segundo plano: a vigia lê o tamanho dos arquivos e não pode correr antes da redireção.
 : >"$JSON_FILE"; : >"$STDERR_FILE"
@@ -285,6 +315,7 @@ elif [[ -s "$PARSED.error" ]]; then
   shopt -s nocasematch
   if [[ "$erro_json" =~ rate|quota|limit ]]; then STATUS='limite'; SAIDA_FINAL=7; MOTIVO='limite_api'
   elif [[ "$erro_json" =~ auth|unauthorized|401|login ]]; then STATUS='auth'; SAIDA_FINAL=4; MOTIVO='autenticacao'
+  elif [[ "$erro_json" =~ model[^a-z]*unavailable|model.*not.?found ]]; then STATUS='indisponivel'; SAIDA_FINAL=3; MOTIVO='modelo_indisponivel'
   else STATUS='falha'; SAIDA_FINAL=1; MOTIVO='evento_error'; fi
   shopt -u nocasematch
 elif [[ "$CODIGO_SAIDA" -eq 124 || "$CODIGO_SAIDA" -eq 137 ]]; then
@@ -299,6 +330,7 @@ else
   erro_texto="$(cat -- "$STDERR_FILE")"; shopt -s nocasematch
   if [[ "$erro_texto" =~ rate|quota|limit ]]; then STATUS='limite'; SAIDA_FINAL=7; MOTIVO='limite_api'
   elif [[ "$erro_texto" =~ auth|unauthorized|401|login ]]; then STATUS='auth'; SAIDA_FINAL=4; MOTIVO='autenticacao'
+  elif [[ "$erro_texto" =~ model[^a-z]*unavailable|model.*not.?found ]]; then STATUS='indisponivel'; SAIDA_FINAL=3; MOTIVO='modelo_indisponivel'
   elif [[ "$erro_texto" =~ busy|locked|resource.unavailable ]]; then STATUS='ocupado'; SAIDA_FINAL=5; MOTIVO='executor_ocupado'
   else STATUS='falha'; SAIDA_FINAL=1; MOTIVO='erro_execucao'; fi
   shopt -u nocasematch

@@ -53,6 +53,30 @@ test('Bash commit pede aprovação exata e depois passa', () => {
   }
 });
 
+test('merge aprovado no wrapper cobre ask nativo após reescrita rtk exata, não outro comando', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-rtk-aprovado-'));
+  try {
+    const settingsPath = path.join(dir, 'settings.json');
+    const rewriter = path.join(dir, 'rtk-enforce.js');
+    const autorizacao = path.join(__dirname, 'autorizacao-gate.js');
+    fs.writeFileSync(rewriter, `process.stdout.write(JSON.stringify({hookSpecificOutput:{permissionDecision:'allow',updatedInput:{command:'rtk ' + JSON.parse(require('node:fs').readFileSync(0,'utf8')).tool_input.command}}}));`);
+    const settings = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [
+      { type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(rewriter)}` },
+      { type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(autorizacao)}` },
+    ] }] } };
+    fs.writeFileSync(settingsPath, JSON.stringify(settings));
+    const original = 'gh pr merge 78 --squash';
+    const aceito = comEnv(ambiente(original), () => adaptar(entrada('Bash', { command: original }), { settingsPath }));
+    assert.equal(aceito.decisao, 'allow');
+    assert.deepEqual(aceito.updatedInput, { command: `rtk ${original}` });
+    const diferente = comEnv(ambiente('gh pr merge 79 --squash'), () => adaptar(entrada('Bash', { command: original }), { settingsPath }));
+    assert.equal(diferente.decisao, 'deny');
+    assert.match(diferente.motivo, /^APROVACAO_PENDENTE:/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('adaptar aceita a lista de aprovação da sessão (aprovados) no lugar do ambiente', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-aprovados-sessao-'));
   try {
@@ -69,6 +93,25 @@ test('adaptar aceita a lista de aprovação da sessão (aprovados) no lugar do a
     // O conjunto explícito vence o ambiente: lista vazia não herda o PHATI_APROVADOS.
     const ambienteComLista = comEnv(ambiente(comando), () => adaptar(entrada('Bash', { command: comando }), { settingsPath, aprovados: new Set() }));
     assert.equal(ambienteComLista.decisao, 'deny');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('payload sintético de agente principal e subagente nega commit proibido', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-adaptador-agentes-'));
+  try {
+    const autorizacao = path.join(__dirname, 'autorizacao-gate.js');
+    const settingsPath = path.join(dir, 'settings.json');
+    const comandoHook = JSON.stringify(process.execPath) + ' ' + JSON.stringify(autorizacao);
+    fs.writeFileSync(settingsPath, JSON.stringify({
+      hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: comandoHook }] }] },
+    }));
+    for (const extras of [{}, { agent_id: 'subagente-2-6-4' }]) {
+      const veredito = comEnv(ambiente(), () => adaptar(entrada('Bash', { command: 'git commit --allow-empty -m teste' }, extras), { settingsPath }));
+      assert.equal(veredito.decisao, 'deny');
+      assert.match(veredito.motivo, /^APROVACAO_PENDENTE:/);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

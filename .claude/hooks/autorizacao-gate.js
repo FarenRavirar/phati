@@ -230,7 +230,7 @@ const REGRAS = [
     nome: 'merge-sem-autorizacao',
     decisao: 'ask',
     // `(?![\w-])` deixa passar `git merge-base`; `git log --merges` e `gh pr view` não casam.
-    test: /\bgit\s+merge(?![\w-])|\bgh\s+pr\s+merge(?![\w-])/,
+    test: /\bgit\s+merge(?![\w-])|\bgh\s+(?:(?:--repo(?:=|\s+)|-R(?:=|\s*))\S+\s+)*pr\s+(?:(?:--repo(?:=|\s+)|-R(?:=|\s*))\S+\s+)*merge(?![\w-])|\borigin\s+pr\s+merge(?![\w-])|\brtk\s+origin\s+pr\s+merge(?![\w-])|\b(?:bash|sh)\s+-[lc]+\s+['\"]?origin\s+pr\s+merge(?![\w-])|\b(?:bash|sh)\s+-[lc]+\s+['\"]?gh\s+(?:(?:--repo(?:=|\s+)|-R(?:=|\s*))\S+\s+)*pr\s+(?:(?:--repo(?:=|\s+)|-R(?:=|\s*))\S+\s+)*merge(?![\w-])/,
     porque: 'AGENTS.md §Decisao, pausa e duvida: merge (git merge, gh pr merge) exige autorizacao nominal do mantenedor, por acao. "pode seguir"/"corrija" NAO autorizam merge.',
   },
   {

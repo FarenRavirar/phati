@@ -226,6 +226,100 @@ test('Agent executor é negado com padrão deepseek', () => {
   motivo(pre(home, ID, 'Agent', { subagent_type: 'ajudante-haiku' }));
 });
 
+test('após falha recuperável do Luna, o Haiku não é liberado: o texto do prompt não libera nada', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use luna como padrão');
+  motivo(pre(home, ID, 'Agent', { subagent_type: 'executor' }));
+  motivo(pre(home, ID, 'Agent', {
+    subagent_type: 'executor',
+    prompt: 'proximo: chame phati-executor-deepseek --deepseek (DeepSeek Flash) após a falha recuperável do Luna',
+  }));
+});
+
+function posBash(home, id, command, stdout) {
+  return rodar({ hook_event_name: 'PostToolUse', session_id: id, tool_name: 'Bash', tool_input: { command }, tool_response: { stdout } }, home);
+}
+
+const LUNA_OPENCODE = 'phati-executor-deepseek --luna /tmp/repo "tarefa"';
+
+test('Luna pelo wrapper OpenCode passa só com o Luna como executor efetivo', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use luna como padrão');
+  permitido(pre(home, ID, 'Bash', { command: LUNA_OPENCODE }));
+  prompt(home, ID, 'use haiku como padrão');
+  motivo(pre(home, ID, 'Bash', { command: LUNA_OPENCODE }));
+});
+
+const DEEPSEEK_OPENCODE = 'phati-executor-deepseek --deepseek /tmp/repo "tarefa"';
+
+test('falha recuperável do Luna (status indisponivel no Bash) libera o DeepSeek, não o Haiku, até o próximo prompt', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use luna como padrão');
+  motivo(pre(home, ID, 'Bash', { command: DEEPSEEK_OPENCODE }));
+  posBash(home, ID, LUNA_OPENCODE, 'executor: luna\nstatus: indisponivel\nmotivo: luna_wrapper_ausente\n');
+  permitido(pre(home, ID, 'Bash', { command: DEEPSEEK_OPENCODE }));
+  motivo(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: 'tarefa' }));
+  prompt(home, ID, 'tarefa seguinte');
+  motivo(pre(home, ID, 'Bash', { command: DEEPSEEK_OPENCODE }));
+});
+
+test('falha do Luna sem o formato real (status concluido, ou falha de outro comando) não libera o DeepSeek', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use luna como padrão');
+  posBash(home, ID, LUNA_OPENCODE, 'executor: luna\nstatus: concluido\n');
+  motivo(pre(home, ID, 'Bash', { command: DEEPSEEK_OPENCODE }));
+  posBash(home, ID, 'ls', 'status: indisponivel\n');
+  motivo(pre(home, ID, 'Bash', { command: DEEPSEEK_OPENCODE }));
+});
+
+test('Luna em aprovação pendente (status aprovacao, rc 8) não libera o DeepSeek nem o Haiku', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use luna como padrão');
+  motivo(pre(home, ID, 'Bash', { command: DEEPSEEK_OPENCODE }));
+  posBash(home, ID, LUNA_OPENCODE, 'executor: luna\nmodelo: openai/gpt-6-luna\ncodigo_saida: 0\nstatus: aprovacao\nmotivo: aprovacao_pendente\n');
+  motivo(pre(home, ID, 'Bash', { command: DEEPSEEK_OPENCODE }));
+  motivo(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: 'tarefa' }));
+});
+
+test('wrapper Luna que falha imprime o próximo passo com DeepSeek, não com Haiku (formato real da saída)', () => {
+  const repo = path.join(__dirname, '..', '..');
+  const r = spawnSync('bash', [path.join(repo, 'scripts', 'phati-executor-deepseek'), '--luna', repo, 'tarefa'], {
+    encoding: 'utf8',
+    env: { ...process.env, PHATI_EXECUTORES_CONFIG: path.join(repo, 'scripts', 'sem-configuracao-teste.env'), PHATI_OPENCODE_BIN: '/nao/existe/opencode' },
+  });
+  assert.equal(r.status, 3);
+  assert.match(r.stdout, /^status: indisponivel$/m);
+  assert.match(r.stdout, /^proximo: chame phati-executor-deepseek --deepseek /m);
+  assert.doesNotMatch(r.stdout, /Haiku/);
+});
+
+test('escolha "Luna (Recommended)" e "Luna (Recomendado)" gravam luna; rótulo fora da lista não grava', () => {
+  const Q = gate.PERGUNTA_EXECUTOR_CHAT;
+  const padrao = (resposta) => gate.padraoDaEscolha([{ question: Q }], { [Q]: resposta });
+  assert.equal(padrao('Luna (Recommended)'), 'luna');
+  assert.equal(padrao('Luna (Recomendado)'), 'luna');
+  assert.equal(padrao('Luna'), 'luna');
+  assert.equal(padrao('Haiku (Recomendado)'), 'haiku');
+  assert.equal(padrao('DeepSeek'), 'deepseek');
+  assert.equal(padrao('Gemini'), null);
+  assert.equal(padrao('Qualquer coisa'), null);
+});
+
+test('AskUserQuestion com "Luna (Recommended)" grava o padrão luna no estado da sessão', () => {
+  const home = homeTemp();
+  posAskUser(home, ID, 'Luna (Recommended)', {}, gate.PERGUNTA_EXECUTOR_CHAT);
+  assert.equal(gate.lerEstado(gate.caminhoEstado(home, ID)).padrao, 'luna');
+});
+
+test('Luna que sai com sucesso não libera o Haiku; saída de outro comando também não', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use luna como padrão');
+  posBash(home, ID, LUNA_OPENCODE, 'executor: luna\nstatus: concluido\n');
+  motivo(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: 'tarefa' }));
+  posBash(home, ID, 'ls', 'status: indisponivel\n');
+  motivo(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: 'tarefa' }));
+});
+
 test('Agent de outros subagentes é permitido', () => {
   const home = homeTemp();
   prompt(home, ID, 'use deepseek como padrão');
@@ -645,10 +739,10 @@ test('padrão haiku nega wrappers; padrão luna nega Codex direto sem fallback',
   assert.equal(ler(homeLuna, ID).padrao, 'luna', 'Codex é o fallback de Luna, não um padrão próprio');
   const agente = motivo(pre(homeLuna, ID, 'Agent', { subagent_type: 'executor', prompt: CONTRATO_OK }));
   assert.match(agente, /luna/);
-  assert.match(agente, /phati-executor-hermes --luna/);
+  assert.match(agente, /phati-executor-deepseek --luna/);
   assert.match(motivo(pre(homeLuna, ID, 'Bash', { command: 'phati-executor-hermes --deepseek /dir "t"' })), /--luna/);
   assert.match(motivo(pre(homeLuna, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' })), /fallback/);
-  permitido(pre(homeLuna, ID, 'Bash', { command: 'phati-executor-hermes --luna /dir "t"' }));
+  permitido(pre(homeLuna, ID, 'Bash', { command: 'phati-executor-deepseek --luna /dir "t"' }));
 
   prompt(homeLuna, ID, 'autorizo fallback codex');
   permitido(pre(homeLuna, ID, 'Bash', { command: 'phati-executor-codex /dir "t"' }));

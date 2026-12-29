@@ -155,6 +155,84 @@ async fn lista_so_os_enviados_de_quem_chama_sem_resposta_e_no_prazo() {
     );
 }
 
+// Fatia 1 da Fase 4 (paridade Django `_onde`): `onde` nos três formatos (empresa inteira, fazenda, fazenda › sub-área) e
+// `empresa_id`. Quem não convidou não vê o convite de outro, nem no `onde`.
+#[tokio::test]
+async fn onde_tem_tres_formatos_e_empresa_id_e_nao_mostra_convite_alheio() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    let sub: i64 = sqlx::query_scalar(
+        "INSERT INTO app.sub_area (empresa_id, fazenda_id, nome) VALUES ($1, $2, 'Sub-área Norte') RETURNING id",
+    )
+    .bind(e.id)
+    .bind(e.fazenda_a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (_, da_empresa) = pessoa_com_convite(
+        &pool,
+        e.admin,
+        Escopo {
+            fazenda_id: None,
+            ..esc(tec, &e, &[])
+        },
+        521,
+    )
+    .await;
+    let (_, da_fazenda) = convite_de(&pool, e.admin, &e, tec, 522).await;
+    let (_, da_sub) = pessoa_com_convite(
+        &pool,
+        e.admin,
+        Escopo {
+            sub_area_id: Some(sub),
+            ..esc(tec, &e, &[])
+        },
+        523,
+    )
+    .await;
+    let lista = listar_enviados(&pool, e.admin, &s).await.unwrap();
+    let onde_de = |id: i64| {
+        lista
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| (c.onde.clone(), c.empresa_id))
+    };
+    assert_eq!(
+        onde_de(da_empresa),
+        Some(("Empresa inteira".to_owned(), e.id))
+    );
+    assert_eq!(onde_de(da_fazenda), Some(("Fazenda A".to_owned(), e.id)));
+    assert_eq!(
+        onde_de(da_sub),
+        Some(("Fazenda A › Sub-área Norte".to_owned(), e.id))
+    );
+}
+
+// Negativo do `onde`: o convite do curador (outro convidador) não aparece na lista do admin, nem com `onde`.
+#[tokio::test]
+async fn convite_alheio_nao_aparece_no_onde_do_admin() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    let admin_lista = listar_enviados(&pool, e.admin, &s).await.unwrap();
+    let curador = convidador(&pool, &e, "curador").await;
+    let (_, do_curador) = convite_de(&pool, curador, &e, tec, 524).await;
+    let onde_admin = listar_enviados(&pool, e.admin, &s).await.unwrap();
+    assert!(
+        onde_admin.iter().all(|c| c.id != do_curador),
+        "convite alheio fora da lista"
+    );
+    assert_eq!(admin_lista.len(), onde_admin.len());
+    let do_curador_lista = listar_enviados(&pool, curador, &s).await.unwrap();
+    assert_eq!(
+        do_curador_lista
+            .iter()
+            .map(|c| (c.id, c.onde.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(do_curador, "Fazenda A")],
+        "o curador vê só o próprio, com o lugar dele"
+    );
+}
+
 // Plataforma vê o que enviou em qualquer empresa. Quem perdeu o poder no lugar não vê mais o convite dali.
 #[tokio::test]
 async fn plataforma_ve_o_proprio_e_quem_perde_o_poder_deixa_de_listar() {

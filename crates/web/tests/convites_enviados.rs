@@ -83,14 +83,24 @@ async fn lista_so_os_enviados_pela_logada_com_no_store() {
         vec![
             "cargo_nome",
             "criado_em",
+            "empresa_id",
             "empresa_nome",
             "expira_em",
             "id",
+            "onde",
             "vencido"
         ],
         "sem dado da pessoa convidada"
     );
     assert_eq!(lista[0]["vencido"], serde_json::json!(false));
+    assert_eq!(lista[0]["empresa_id"], serde_json::json!(c.empresa));
+    // `onde` com fazenda é o nome dela no banco (formato "<Fazenda>", sem sub-área).
+    let nome_da_fazenda: String = sqlx::query_scalar("SELECT nome FROM app.fazenda WHERE id = $1")
+        .bind(c.fazenda)
+        .fetch_one(&c.superusuario)
+        .await
+        .unwrap();
+    assert_eq!(lista[0]["onde"], serde_json::json!(nome_da_fazenda));
     c.fechar().await;
 }
 

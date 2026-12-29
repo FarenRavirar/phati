@@ -3,6 +3,7 @@
 	import { buscarTokenCsrf, obterToken } from '../acesso/login';
 	import { sair, TEXTOS_SAIR } from '../acesso/sair';
 	import { buscarEscopo, filtrarEscopo, type EmpresaEscopo } from '../escopo/escopo';
+	import { podeCriarEmpresa } from '../empresas/empresa-nova';
 	import { urlDeLoginPorSessao } from '../acesso/sessao';
 	import { page } from '$app/state';
 	import Icone from '../icones/Icone.svelte';
@@ -23,6 +24,7 @@
 	let busca = $state('');
 	let gavetaAberta = $state(false);
 	let botaoMenu: HTMLButtonElement | undefined = $state();
+	let podeCriar = $state(false);
 	let saindo = $state(false);
 	let erroSair = $state('');
 
@@ -36,6 +38,8 @@
 
 	async function carregar() {
 		carregando = true;
+		// Link "Cadastrar empresa" do seletor (atalhos_seletor.html): a permissão vem do servidor, nunca de papel fixo.
+		void podeCriarEmpresa().then((pode) => (podeCriar = pode));
 		const resultado = await buscarEscopo();
 		carregando = false;
 		if (resultado.ok) {
@@ -102,6 +106,9 @@
 						</div>
 					{/each}
 				</nav>
+			{/if}
+			{#if podeCriar}
+				<a class="ag-botao" data-variante="fantasma" data-tamanho="sm" href="/empresas/nova" data-sveltekit-reload>Cadastrar empresa</a>
 			{/if}
 		</div>
 

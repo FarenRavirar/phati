@@ -17,7 +17,7 @@
 	{#each itens as convite (convite.id)}
 		<li class="ag-convite">
 			<div class="ag-convite-texto">
-				<span class="ag-convite-titulo">{convite.cargo_nome} · {convite.empresa_nome}</span>
+				<span class="ag-convite-titulo">{convite.cargo_nome} · {convite.onde ?? convite.empresa_nome}</span>
 				<span class="ag-convite-detalhe">{textoDataDoEnviado(convite)}</span>
 			</div>
 			<div class="ag-convite-acoes">
