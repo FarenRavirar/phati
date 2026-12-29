@@ -110,15 +110,52 @@ impl ErroEnvio {
     }
 }
 
+/// Modelo fechado de e-mail (021 R15, A10): só estes quatro existem. `nome` é o que sai no log, igual ao de antes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Modelo {
+    Redefinicao,
+    AvisoDeTroca,
+    CriacaoDeSenha,
+    Convite,
+}
+
+impl Modelo {
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Redefinicao => "redefinicao",
+            Self::AvisoDeTroca => "aviso_de_troca",
+            Self::CriacaoDeSenha => "criacao",
+            Self::Convite => "convite",
+        }
+    }
+}
+
+/// Mensagem pronta para envio. Os campos são privados: só os quatro construtores abaixo a montam.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mensagem {
-    pub assunto: String,
-    pub corpo: String,
+    modelo: Modelo,
+    assunto: String,
+    corpo: String,
+}
+
+impl Mensagem {
+    pub fn modelo(&self) -> Modelo {
+        self.modelo
+    }
+
+    pub fn assunto(&self) -> &str {
+        &self.assunto
+    }
+
+    pub fn corpo(&self) -> &str {
+        &self.corpo
+    }
 }
 
 /// Link de redefinição: mesmo assunto e corpo de `enviar_link_de_redefinicao` do Django.
 pub fn mensagem_redefinicao(nome: &str, link: &str) -> Mensagem {
     Mensagem {
+        modelo: Modelo::Redefinicao,
         assunto: "Redefinição de senha do AgriOn".to_owned(),
         corpo: format!(
             "Olá, {nome}.\n\nPara escolher uma senha nova, abra o link abaixo em até 10 minutos. Ele só funciona uma vez.\n\n{link}\n\n\
@@ -131,6 +168,7 @@ pub fn mensagem_redefinicao(nome: &str, link: &str) -> Mensagem {
 /// temporária do Django (`enviar_senha_temporaria`, `identidade/email.py:60-67`); quem convida não vê mais a senha.
 pub fn mensagem_criacao_de_senha(nome: &str, link: &str) -> Mensagem {
     Mensagem {
+        modelo: Modelo::CriacaoDeSenha,
         assunto: "Seu acesso ao AgriOn".to_owned(),
         corpo: format!(
             "Olá, {nome}.\n\nVocê tem acesso ao AgriOn. Para criar sua senha, abra o link abaixo em até 24 horas. Ele só funciona uma vez.\n\n{link}\n\nSe você não esperava este acesso, ignore esta mensagem."
@@ -173,6 +211,7 @@ fn dominio_como_django(texto: &str) -> bool {
 /// Aviso de troca: mesmo texto de `enviar_aviso_de_troca` do Django.
 pub fn mensagem_aviso_de_troca(nome: &str) -> Mensagem {
     Mensagem {
+        modelo: Modelo::AvisoDeTroca,
         assunto: "Sua senha do AgriOn foi alterada".to_owned(),
         corpo: format!(
             "Olá, {nome}.\n\nA senha da sua conta foi alterada. Se não foi você, avise o administrador da sua empresa."
@@ -190,6 +229,7 @@ pub fn mensagem_convite(
     validade: &str,
 ) -> Mensagem {
     Mensagem {
+        modelo: Modelo::Convite,
         assunto: "Você recebeu um convite no AgriOn".to_owned(),
         corpo: format!(
             "Olá, {nome}.\n\nA empresa {empresa} convidou você para participar com o cargo {cargo}. Entre no AgriOn em {url_base} para aceitar ou recusar. O convite vale até {validade}. Se você não conhece essa empresa, recuse o convite."
@@ -211,8 +251,8 @@ pub async fn enviar(
     let email = Message::builder()
         .from(de)
         .to(para)
-        .subject(mensagem.assunto.as_str())
-        .body(mensagem.corpo.clone())
+        .subject(mensagem.assunto())
+        .body(mensagem.corpo().to_owned())
         .map_err(|_| ErroEnvio::Configuracao)?;
     let credenciais = Credentials::new(config.usuario.clone(), config.senha.clone());
     let base = if config.tls_obrigatorio {
@@ -245,14 +285,14 @@ fn destino_do_envio<'a>(
 
 /// E-mail depois do commit e fora da resposta (criar empresa e convidar). Sem destinatário ou sem configuração só vai
 /// para o log, com o motivo; falha do envio também só vai para o log, com o tipo do erro (sem endereço nem link).
-/// `pessoa` é sempre o destinatário, nunca quem pediu.
+/// `pessoa` é sempre o destinatário, nunca quem pediu. O modelo vem da própria mensagem (`Mensagem::modelo`).
 pub fn enviar_depois_do_commit(
     config: Option<&ConfigEmail>,
     destinatario: Option<&str>,
-    modelo: &'static str,
     mensagem: Mensagem,
     pessoa: i64,
 ) {
+    let modelo = mensagem.modelo().nome();
     let (config, destinatario) = match destino_do_envio(config, destinatario) {
         Ok(par) => par,
         Err(motivo) => {
@@ -561,5 +601,44 @@ mod tests {
         .await;
         assert_eq!(resultado, Err(ErroEnvio::Transporte));
         assert_eq!(ErroEnvio::Transporte.nome(), "transporte");
+    }
+
+    // Modelos fechados (021 R15, A10): o `match` sem `_` faz um quinto modelo quebrar a compilação deste teste e o de `nome`.
+    #[test]
+    fn modelos_de_email_sao_quatro_e_cada_construtor_leva_o_seu() {
+        fn nome_esperado(modelo: Modelo) -> &'static str {
+            match modelo {
+                Modelo::Redefinicao => "redefinicao",
+                Modelo::AvisoDeTroca => "aviso_de_troca",
+                Modelo::CriacaoDeSenha => "criacao",
+                Modelo::Convite => "convite",
+            }
+        }
+        let todos = [
+            (
+                mensagem_redefinicao("Maria", "https://exemplo.test"),
+                Modelo::Redefinicao,
+            ),
+            (mensagem_aviso_de_troca("Maria"), Modelo::AvisoDeTroca),
+            (
+                mensagem_criacao_de_senha("Maria", "https://exemplo.test"),
+                Modelo::CriacaoDeSenha,
+            ),
+            (
+                mensagem_convite(
+                    "Maria",
+                    "Empresa",
+                    "Técnico",
+                    "https://exemplo.test",
+                    "10/01/2027",
+                ),
+                Modelo::Convite,
+            ),
+        ];
+        assert_eq!(todos.len(), 4);
+        for (mensagem, esperado) in todos {
+            assert_eq!(mensagem.modelo(), esperado);
+            assert_eq!(mensagem.modelo().nome(), nome_esperado(esperado));
+        }
     }
 }

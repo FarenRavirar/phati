@@ -199,7 +199,6 @@ fn enviar_link_depois_do_commit(
     envio::enviar_depois_do_commit(
         estado.envio.as_ref(),
         Some(&validada.email_administrador),
-        "criacao",
         envio::mensagem_criacao_de_senha(
             &validada.nome_administrador,
             &redefinicao::link(&estado.origem_publica, segredo),
