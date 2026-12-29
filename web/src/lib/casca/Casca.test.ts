@@ -56,6 +56,13 @@ describe('casca das telas autenticadas (P2, P3 e P4)', () => {
 		expect(fonte).not.toContain("'/entrar?aviso=sessao_expirada'");
 	});
 
+	// Convite aceito no Início pede nova leitura do /escopo: a casca observa a versão e relê sem remontar a tela.
+	it('a casca relê o /escopo quando a versão do escopo muda (convite aceito)', () => {
+		const fonte = readFileSync(new URL('./Casca.svelte', import.meta.url), 'utf8');
+		expect(fonte).toContain('versaoDoEscopo.valor');
+		expect(fonte).toContain('untrack(() => void carregar())');
+	});
+
 	// Link da fazenda com recarga: a CSP do satélite vem do documento, então a troca de tela não pode ser client-side.
 	it('o link da fazenda força recarga completa (data-sveltekit-reload), para a CSP do satélite valer', () => {
 		const fonte = readFileSync(new URL('./Casca.svelte', import.meta.url), 'utf8');

@@ -122,6 +122,9 @@ if [[ "$reusar_pilha" -eq 0 ]]; then
     -e PGPASSWORD="$PGPASSWORD" \
     app target/debug/banco seed
 fi
+# Convites do spec rust-convites (dado sintético, idempotente): roda a cada execução, com ou sem pilha reusada.
+"${compose[@]}" exec -T -e PGPASSWORD="$PHATI_BANCO_SUPER_SENHA" banco \
+  psql -U postgres -d phati_teste -v ON_ERROR_STOP=1 -q < "$raiz/navegador/rust-convites-seed.sql"
 export PHATI_URL_NAVEGADOR=http://localhost:30001
 export PHATI_ALVO_RUST=1
 # Senha da conta sintética da semente (a mesma de SENHA_SINTETICA em crates/web/tests/common): os specs leem daqui, não de literal.
