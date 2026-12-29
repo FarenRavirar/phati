@@ -79,7 +79,7 @@ executor_ancestral() {
 if executor_ancestral; then
   falhar 2 entrada_invalida chamada_aninhada_do_executor
 fi
-# Sem o repositório (PHATI_REPO ou o caminho do script, p.ex. a cópia em ~/.local/bin) não há o
+# Sem o repositório (PHATI_REPO ou o caminho do script, p.ex. a cópia no PATH do usuário fora do repositório) não há o
 # módulo de horário nem a regra do executor: falha fechado para Luna e DeepSeek. No DeepSeek,
 # sem o módulo não dá para saber o pico, e liberar em horário caro seria pior.
 [[ -r "$HORARIO_DEEPSEEK" ]] || falhar 3 indisponivel repo_phati_ausente

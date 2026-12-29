@@ -351,7 +351,7 @@ test('corte por parada: prazo zero, negativo ou não numérico é recusado antes
   }
 });
 
-// Cópia instalada (~/.local/bin): o caminho do script não aponta para o repositório. Sem PHATI_REPO,
+// Cópia instalada fora do repositório (no PATH do usuário): o caminho do script não aponta para o repositório. Sem PHATI_REPO,
 // o wrapper tem de falhar fechado também no Luna (antes: só o DeepSeek checava o módulo de horário).
 // Antes da correção, o Luna chegava até o binário e o motivo era outro (medido em 2026-12-28).
 test('cópia sem repositório: sem PHATI_REPO falha fechado com repo_phati_ausente, no Luna e no DeepSeek', () => {
