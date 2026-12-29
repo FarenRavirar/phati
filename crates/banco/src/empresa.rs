@@ -1,7 +1,8 @@
 //! Criação de empresa com o Administrador titular (spec 021 Fase 2, F1, T2.1; Django `territorio.cadastro.criar_empresa`).
 //!
 //! Uma transação: a função `app.criar_empresa_com_titular` (SECURITY DEFINER, migração 0012) grava empresa, níveis,
-//! cargos-base, categorias, titular e concessão; a auditoria entra na mesma transação, com alvo (`alvo_tipo`, `alvo_id`,
+//! cargos-base, categorias, titular e concessão; em seguida `app.carregar_acervo_de_fabrica` (migração 0017) grava o
+//! acervo de fábrica (tipos, camadas, regras e esquemas); a auditoria entra na mesma transação, com alvo (`alvo_tipo`, `alvo_id`,
 //! `empresa_id`, como o Django); o commit fecha tudo. Sem autoridade de plataforma, a função recusa e nada fica gravado.
 //! CPF chega só como busca e cifra, nunca em claro.
 
@@ -103,6 +104,12 @@ pub async fn criar_empresa_com_titular(
         .bind(nova.cpf_cifrado)
         .bind(nova.hash_segredo)
         .fetch_one(&mut *tx)
+        .await
+        .map_err(traduzir)?;
+    // Acervo de fábrica (Django `cadastro.py:87-91`): tipos, camadas, regras e esquemas, na mesma transação da empresa.
+    sqlx::query("SELECT app.carregar_acervo_de_fabrica($1)")
+        .bind(empresa_id)
+        .execute(&mut *tx)
         .await
         .map_err(traduzir)?;
     auditar_criacao(

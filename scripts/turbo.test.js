@@ -105,6 +105,11 @@ test('tarefas de node e flock têm cache e o node cobre os arquivos que os teste
   assert.ok(inputs.includes('$TURBO_ROOT$/ferramentas-rust.toml'), 'testes:node sem ferramentas-rust.toml (ci-rust.test.js lê o arquivo)');
   assert.ok(inputs.includes('$TURBO_ROOT$/.agents/**'), 'testes:node sem .agents (testes de skills leem os arquivos)');
   assert.ok(inputs.includes('$TURBO_ROOT$/skills-lock.json'), 'testes:node sem skills-lock.json (testes de skills leem o lock)');
+  // ci-rust.test.js confere a pinagem de Cargo.toml (raiz e crates/*) e o checksum do Cargo.lock: mudar esses arquivos tem de
+  // invalidar o cache do node, senão a pinagem deixa de rodar sem aviso.
+  for (const esperado of ['$TURBO_ROOT$/Cargo.toml', '$TURBO_ROOT$/Cargo.lock', '$TURBO_ROOT$/crates/**']) {
+    assert.ok(inputs.includes(esperado), `testes:node sem ${esperado} (pinagem de dependências do ci-rust.test.js)`);
+  }
 });
 
 // Regressão: o acerto de cache de testes:navegador repetia o log sem gerar navegador/dados.json, e o passo de listas quebrava (ENOENT).

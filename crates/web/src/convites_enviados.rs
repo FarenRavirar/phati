@@ -114,7 +114,6 @@ fn enviar_depois_do_commit(estado: &EstadoWeb, reenvio: &Reenvio) {
     envio::enviar_depois_do_commit(
         estado.envio.as_ref(),
         reenvio.destino_email.as_deref(),
-        "convite",
         mensagem,
         reenvio.pessoa_id,
     );
