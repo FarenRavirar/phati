@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import Casca from '../../../lib/casca/Casca.svelte';
 	import { definirTrilhaDoTopo } from '../../../lib/casca/trilha.svelte';
 	import { urlDeLoginPorSessao } from '../../../lib/acesso/sessao';
@@ -21,6 +21,7 @@
 	let ocupado = $state<number | null>(null);
 	let aviso = $state('');
 	let erro = $state('');
+	let cabecalho = $state<HTMLElement | undefined>();
 
 	// Paginação no cliente (paginar): a API devolve a lista inteira; a página atual vem do estado.
 	const visivel = $derived(paginar(itens, pagina));
@@ -53,18 +54,25 @@
 		ocupado = convite.id;
 		aviso = '';
 		erro = '';
-		const resultado = await acaoConviteEnviado(convite.id, tipo);
-		ocupado = null;
-		if (resultado.ok) {
-			aviso = tipo === 'cancelar' ? TEXTOS.cancelado : TEXTOS.reenviado;
-		} else if (resultado.motivo === 'sessao') {
-			irParaLogin();
-			return;
-		} else {
-			erro = mensagemDeFalha(resultado, 'enviado');
+		// O bloqueio dura até a releitura terminar (sucesso ou falha): senão os botões reativam sobre a lista velha.
+		try {
+			const resultado = await acaoConviteEnviado(convite.id, tipo);
+			if (resultado.ok) {
+				aviso = tipo === 'cancelar' ? TEXTOS.cancelado : TEXTOS.reenviado;
+			} else if (resultado.motivo === 'sessao') {
+				irParaLogin();
+				return;
+			} else {
+				erro = mensagemDeFalha(resultado, 'enviado');
+			}
+			// Depois da ação, a lista é lida de novo (o convite cancelado sai dela).
+			await carregar();
+		} finally {
+			ocupado = null;
 		}
-		// Depois da ação, a lista é lida de novo (o convite cancelado sai dela).
-		await carregar();
+		// A lista some e volta na releitura: o foco vai para o cabeçalho fixo, que não se perde com ela.
+		await tick();
+		cabecalho?.focus();
 	}
 </script>
 
@@ -73,7 +81,7 @@
 </svelte:head>
 
 <Casca>
-	<div class="ag-cabecalho">
+	<div class="ag-cabecalho" tabindex="-1" bind:this={cabecalho}>
 		<div class="ag-cabecalho-texto">
 			<div class="ag-cabecalho-titulo"><h1>Pessoas</h1></div>
 		</div>

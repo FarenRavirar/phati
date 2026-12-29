@@ -1189,6 +1189,39 @@ test('afetados: código sem par recusa (exit 2) e manda ao CI, sem passar com ze
   }
 });
 
+test('afetados: seed do spec rust-convites vai ao harness Rust pelo spec que o usa', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'navegador/rust-convites-seed.sql': '-- novo\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^navegador rust: navegador\/rust-convites\.spec\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: seed do spec rust-empresa-nova vai ao harness Rust pelo spec que o usa', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'navegador/rust-empresa-nova-seed.sql': '-- novo\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^navegador rust: navegador\/rust-empresa-nova\.spec\.js$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
+test('afetados: sql desconhecido em navegador/ continua recusado (sem mapa, sem afrouxar)', () => {
+  const pasta = repoAfetados(BASE_PAR, { 'navegador/outro-seed.sql': '-- novo\n' });
+  try {
+    const r = planoAfetados(pasta);
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /sem par ou mapa para: navegador\/outro-seed\.sql/);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});
+
 test('afetados: provisionamento de papéis do banco vai ao teste estático papeis_banco', () => {
   const pasta = repoAfetados(
     {
@@ -2152,6 +2185,20 @@ test('afetados rust: migração SQL do banco escolhe só o pacote banco, sem tip
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /^rust: banco$/m);
     assert.match(r.stdout, /^tipos: nao$/m);
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('afetados rust: lista de dado embutida (src/*.txt, include_str!) escolhe o crate dono, sem recusa', () => {
+  const pasta = repoAfetados(BASE_BANCO, { 'crates/web/src/senhas_comuns.txt': 'senha\n' });
+  const ambiente = ambienteRust(METADATA_BANCO);
+  try {
+    const r = planoRust(pasta, ambiente);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^rust: web$/m);
+    assert.doesNotMatch(r.stderr, /sem par ou mapa/);
   } finally {
     fs.rmSync(pasta, { recursive: true, force: true });
     fs.rmSync(ambiente.tmp, { recursive: true, force: true });

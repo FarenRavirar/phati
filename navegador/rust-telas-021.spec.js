@@ -1,7 +1,8 @@
 const { test, expect } = require('@playwright/test');
 
-// Telas da spec 021 (trocar senha, Pessoas aba Todas, redefinir senha, convites com onde, link Cadastrar empresa) com as
-// rotas de API interceptadas (page.route): roda sem o backend Rust novo. Os contratos vêm de crates/web (i e k).
+// Telas da spec 021 (trocar senha, Pessoas aba Todas, redefinir senha, convites com onde, link Cadastrar empresa).
+// Faz login real com a conta sintética da semente (exige o backend Rust no ar); só as chamadas de API que a tela
+// pede ficam interceptadas (page.route). Os contratos vêm de crates/web (i e k).
 // Só o que a própria tela pede é simulado; nada de dado real. Os dois tamanhos (projetos 1280x720 e 320x568 da config) rodam tudo.
 
 const base = process.env.PHATI_URL_NAVEGADOR;
@@ -44,7 +45,27 @@ const pessoaAna = {
   ultimo_acesso: null
 };
 
+// Sessão real antes de cada tela: o servidor Rust redireciona /trocar-senha e /pessoas sem sessão (para /entrar), e a
+// navegação HTML não é interceptada. Só as chamadas de API ficam simuladas. Conta sintética da semente (pessoa 9020,
+// administrador de plataforma), a mesma de navegador/rust-empresa-nova.spec.js; a senha vem do harness.
+const CPF_SINTETICO = '11144477735';
+const SENHA_SINTETICA = process.env.PHATI_SENHA_SINTETICA;
+
+async function entrar(page) {
+  expect(SENHA_SINTETICA, 'PHATI_SENHA_SINTETICA').toBeTruthy();
+  await page.goto('/entrar');
+  await page.waitForLoadState('networkidle'); // hidratação antes do submit, como em rust-empresa-nova
+  await page.getByLabel('CPF', { exact: true }).fill(CPF_SINTETICO);
+  await page.getByLabel('Senha', { exact: true }).fill(SENHA_SINTETICA);
+  await page.getByRole('button', { name: 'Entrar' }).click();
+  await page.waitForURL(/\/painel$/);
+}
+
 test.describe('trocar senha (/trocar-senha)', () => {
+  test.beforeEach(async ({ page }) => {
+    await entrar(page);
+  });
+
   test('caminho feliz: troca com 204 leva ao login com o aviso de senha alterada', async ({ page }) => {
     await page.route('**/trocar-senha', async (route) => {
       const req = route.request();
@@ -90,6 +111,10 @@ test.describe('trocar senha (/trocar-senha)', () => {
 });
 
 test.describe('pessoas (aba Todas)', () => {
+  test.beforeEach(async ({ page }) => {
+    await entrar(page);
+  });
+
   test('caminho feliz: lista, coluna de último acesso com "Nunca entrou" e redefinir com confirmação', async ({ page }) => {
     await page.route(/\/pessoas\?/, async (route) => {
       if (!ehApi(route.request())) return route.continue();

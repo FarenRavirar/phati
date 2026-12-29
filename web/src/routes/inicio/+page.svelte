@@ -54,20 +54,24 @@
 		ocupado = convite.id;
 		aviso = '';
 		erro = '';
-		const resultado = await responderConvite(convite.id, acao);
-		ocupado = null;
-		if (resultado.ok) {
-			aviso = acao === 'aceitar' ? TEXTOS.aceito(convite.empresa_nome) : TEXTOS.recusado;
-			// Convite aceito cria acesso: o seletor da casca lê o /escopo de novo, sem perder este aviso.
-			if (acao === 'aceitar') pedirRecarregarEscopo();
-		} else if (resultado.motivo === 'sessao') {
-			irParaLogin();
-			return;
-		} else {
-			erro = mensagemDeFalha(resultado, 'recebido');
+		// O bloqueio dura até a releitura terminar (sucesso ou falha): senão os botões reativam sobre a lista velha.
+		try {
+			const resultado = await responderConvite(convite.id, acao);
+			if (resultado.ok) {
+				aviso = acao === 'aceitar' ? TEXTOS.aceito(convite.empresa_nome) : TEXTOS.recusado;
+				// Convite aceito cria acesso: o seletor da casca lê o /escopo de novo, sem perder este aviso.
+				if (acao === 'aceitar') pedirRecarregarEscopo();
+			} else if (resultado.motivo === 'sessao') {
+				irParaLogin();
+				return;
+			} else {
+				erro = mensagemDeFalha(resultado, 'recebido');
+			}
+			// Depois de responder, a lista é lida de novo: o convite respondido sai dela.
+			await carregarConvites();
+		} finally {
+			ocupado = null;
 		}
-		// Depois de responder, a lista é lida de novo: o convite respondido sai dela.
-		await carregarConvites();
 	}
 </script>
 
