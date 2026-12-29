@@ -573,6 +573,47 @@ async fn aceite_trava_as_pessoas_por_id_crescente() {
     assert!(tarefa.await.unwrap().is_ok());
 }
 
+// Relógio depois da trava: a concessão idêntica gravada enquanto o aceite espera a trava da pessoa é reaproveitada.
+// Com `now()` (início da transação, como na 0014), o aceite veria o `inicio` gravado como futuro e duplicaria; com
+// `clock_timestamp()` (redefinido na 0023, depois das travas), acha a linha e devolve `criada = false`.
+#[tokio::test]
+async fn aceite_nao_duplica_concessao_gravada_enquanto_espera_a_trava() {
+    let (pool, e, tec) = montar().await;
+    let (p, c) = pessoa_convidada(&pool, e.admin, &e, tec, 433).await;
+    let mut segura = pool.begin().await.unwrap();
+    exec(
+        &mut *segura,
+        format!("SELECT 1 FROM app.pessoa WHERE id = {p} FOR NO KEY UPDATE"),
+    )
+    .await;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *segura)
+        .await
+        .unwrap();
+    let p2 = pool.clone();
+    let tarefa = tokio::spawn(async move { tentar_aceite(&p2, p, c).await });
+    espera(&pool, pid).await;
+    // Garante que o relógio da gravação fique depois do início da transação do aceite.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let existente: i64 = sqlx::query_scalar(
+        "INSERT INTO app.concessao (pessoa_id, empresa_id, fazenda_id, cargo_id, inicio, concedida_por_id)
+         VALUES ($1, $2, $3, $4, clock_timestamp(), $5) RETURNING id",
+    )
+    .bind(p)
+    .bind(e.id)
+    .bind(e.fazenda_a)
+    .bind(tec)
+    .bind(e.admin)
+    .fetch_one(&mut *segura)
+    .await
+    .unwrap();
+    segura.commit().await.unwrap();
+    let r = tarefa.await.unwrap().expect("aceite depois da trava");
+    assert!(!r.criada, "reaproveita a concessão gravada na espera");
+    assert_eq!(r.concessao, existente);
+    assert_eq!(concessoes_da_pessoa(&pool, p).await, 1, "uma concessão só");
+}
+
 // Falha na auditoria no meio do aceite desfaz o aceite inteiro. Banco próprio: o trigger é DDL e não toca o banco
 // compartilhado. A falha vem só de `convite_aceito`.
 #[tokio::test]

@@ -6,6 +6,23 @@ mod common;
 use banco::concessoes::{ErroConcessao, NovaConcessao, conceder};
 use common::{cargo_base, montar, nova_pessoa, segredo};
 use sqlx::PgPool;
+use std::time::{Duration, Instant};
+
+// Espera até uma sessão ficar presa na trava de `pid` (pelo pid de quem a segura); falha se nunca ficar.
+async fn espera_trava(pool: &PgPool, pid: i32) {
+    let limite = Instant::now() + Duration::from_secs(20);
+    let sql =
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))";
+    while !sqlx::query_scalar::<_, bool>(sql)
+        .bind(pid)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    {
+        assert!(Instant::now() < limite, "nenhuma sessão esperou a trava");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
 
 async fn pessoa_de(pool: &PgPool, empresa_id: i64) -> i64 {
     let id = nova_pessoa(pool, false, None).await;
@@ -78,6 +95,58 @@ async fn dois_conceder_iguais_simultaneos_gravam_uma_concessao() {
         1,
         "só uma criada"
     );
+    assert_eq!(contar_concessoes(&pool, pessoa, tec).await, 1);
+}
+
+// Relógio depois da trava: a concessão idêntica gravada enquanto o conceder espera a trava da pessoa é reaproveitada.
+// Com `now()` (início da transação), o conceder veria o `inicio` gravado como futuro e duplicaria; com
+// `clock_timestamp()` (depois das travas), acha a linha e devolve `criada = false`.
+#[tokio::test]
+async fn conceder_nao_duplica_concessao_gravada_enquanto_espera_a_trava() {
+    let (pool, e, _) = montar().await;
+    let s = segredo(&pool).await;
+    let pessoa = pessoa_de(&pool, e.id).await;
+    let tec = cargo_base(&pool, e.id, "tecnico").await;
+    let (admin, empresa, fazenda) = (e.admin, e.id, e.fazenda_a);
+    let mut segura = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM app.pessoa WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(pessoa)
+        .execute(&mut *segura)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *segura)
+        .await
+        .unwrap();
+    let (pool2, s2) = (pool.clone(), s.clone());
+    let tarefa = tokio::spawn(async move {
+        conceder(
+            &pool2,
+            admin,
+            nova(pessoa, tec, empresa, Some(fazenda), &[]),
+            &s2,
+        )
+        .await
+    });
+    espera_trava(&pool, pid).await;
+    // Garante que o relógio da gravação fique depois do início da transação do conceder.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let existente: i64 = sqlx::query_scalar(
+        "INSERT INTO app.concessao (pessoa_id, empresa_id, fazenda_id, cargo_id, inicio, concedida_por_id)
+         VALUES ($1, $2, $3, $4, clock_timestamp(), $5) RETURNING id",
+    )
+    .bind(pessoa)
+    .bind(empresa)
+    .bind(fazenda)
+    .bind(tec)
+    .bind(admin)
+    .fetch_one(&mut *segura)
+    .await
+    .unwrap();
+    segura.commit().await.unwrap();
+    let r = tarefa.await.unwrap().expect("concessão depois da trava");
+    assert!(!r.criada, "reaproveita a concessão gravada na espera");
+    assert_eq!(r.concessao, existente);
     assert_eq!(contar_concessoes(&pool, pessoa, tec).await, 1);
 }
 

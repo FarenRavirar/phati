@@ -21,9 +21,42 @@ use serde::Deserialize;
 use serde_json::json;
 use tower_sessions::Session;
 
+/// Teto de caracteres do nome de cargo ou categoria (Django `Cargo.nome` e `NOME_MAXIMO` das categorias: 100).
+const LIMITE_NOME: usize = 100;
+/// Teto de permissões no pedido: o catálogo tem menos, e isto barra a lista gigante antes do banco.
+const LIMITE_PERMISSOES: usize = 100;
+/// Teto de caracteres de uma chave de permissão (Django `Permissao.codigo`, `max_length=64`).
+const LIMITE_CHAVE_PERMISSAO: usize = 64;
+
 #[derive(Debug, Deserialize, Default)]
 pub struct Parametros {
     pub empresa: Option<String>,
+}
+
+// Nome de cargo ou categoria pela regra do Django (`dominio::nome_valido`): aparado, 1 a 100 caracteres e sem NUL.
+fn validar_nome(nome: &str) -> Result<String, &'static str> {
+    dominio::nome_valido(nome, LIMITE_NOME).ok_or("nome_invalido")
+}
+
+// Base do cargo: só as do catálogo; `administrador` segue ao banco para responder `cargo_fixo` pela autoridade.
+fn validar_base(base: &str) -> Result<(), &'static str> {
+    match base {
+        "administrador" | "curador" | "tecnico" | "usuario" => Ok(()),
+        _ => Err("base_invalida"),
+    }
+}
+
+// Permissões do cargo: lista limitada e chaves dentro do formato do catálogo (sem NUL, vazia ou acima de 64).
+fn validar_permissoes(permissoes: &[String]) -> Result<(), &'static str> {
+    if permissoes.len() > LIMITE_PERMISSOES {
+        return Err("entrada_invalida");
+    }
+    if permissoes.iter().any(|chave| {
+        chave.is_empty() || chave.chars().count() > LIMITE_CHAVE_PERMISSAO || chave.contains('\0')
+    }) {
+        return Err("permissao_invalida");
+    }
+    Ok(())
 }
 
 pub async fn listar_cargos(
@@ -198,11 +231,21 @@ pub async fn criar_cargo(
         Ok(entrada) => entrada,
         Err(_) => return crate::criar_empresa::erro(StatusCode::BAD_REQUEST, "entrada_invalida"),
     };
+    let nome = match validar_nome(&entrada.nome) {
+        Ok(nome) => nome,
+        Err(codigo) => return crate::criar_empresa::erro(StatusCode::BAD_REQUEST, codigo),
+    };
+    if let Err(codigo) = validar_base(&entrada.base) {
+        return crate::criar_empresa::erro(StatusCode::BAD_REQUEST, codigo);
+    }
+    if let Err(codigo) = validar_permissoes(&entrada.permissoes) {
+        return crate::criar_empresa::erro(StatusCode::BAD_REQUEST, codigo);
+    }
     let resultado = banco::cargos::criar_cargo(
         &estado.pool,
         quem,
         entrada.empresa,
-        &entrada.nome,
+        &nome,
         &entrada.base,
         &entrada.permissoes,
         &estado.segredo_rls,
@@ -240,10 +283,17 @@ pub async fn alterar_cargo(
         Ok(entrada) => entrada,
         Err(_) => return crate::criar_empresa::erro(StatusCode::BAD_REQUEST, "entrada_invalida"),
     };
+    let nome = match validar_nome(&entrada.nome) {
+        Ok(nome) => nome,
+        Err(codigo) => return crate::criar_empresa::erro(StatusCode::BAD_REQUEST, codigo),
+    };
+    if let Err(codigo) = validar_permissoes(&entrada.permissoes) {
+        return crate::criar_empresa::erro(StatusCode::BAD_REQUEST, codigo);
+    }
     let alteracao = banco::cargos::AlteracaoCargo {
         empresa: entrada.empresa,
         cargo,
-        nome: &entrada.nome,
+        nome: &nome,
         permissoes: &entrada.permissoes,
         versao_lida: entrada.versao,
     };
@@ -283,11 +333,15 @@ pub async fn criar_categoria(
         Ok(entrada) => entrada,
         Err(_) => return crate::criar_empresa::erro(StatusCode::BAD_REQUEST, "entrada_invalida"),
     };
+    let nome = match validar_nome(&entrada.nome) {
+        Ok(nome) => nome,
+        Err(codigo) => return crate::criar_empresa::erro(StatusCode::BAD_REQUEST, codigo),
+    };
     let resultado = banco::cargos::criar_categoria(
         &estado.pool,
         quem,
         entrada.empresa,
-        &entrada.nome,
+        &nome,
         &estado.segredo_rls,
     )
     .await;
@@ -329,12 +383,19 @@ pub async fn renomear_categoria(
         Ok(entrada) => entrada,
         Err(_) => return crate::criar_empresa::erro(StatusCode::BAD_REQUEST, "entrada_invalida"),
     };
+    let nome = match validar_nome(&entrada.nome) {
+        Ok(nome) => nome,
+        Err(codigo) => return crate::criar_empresa::erro(StatusCode::BAD_REQUEST, codigo),
+    };
+    if entrada.nome_visto.contains('\0') {
+        return crate::criar_empresa::erro(StatusCode::BAD_REQUEST, "entrada_invalida");
+    }
     let resultado = banco::cargos::renomear_categoria(
         &estado.pool,
         quem,
         entrada.empresa,
         categoria,
-        &entrada.nome,
+        &nome,
         &entrada.nome_visto,
         &estado.segredo_rls,
     )

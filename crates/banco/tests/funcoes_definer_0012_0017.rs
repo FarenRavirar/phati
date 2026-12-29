@@ -347,7 +347,8 @@ async fn entradas_0021_de_convite_executam_pelo_app_e_nao_devolvem_dado_sem_cont
 // (alcance falso e nome nulo), para distinguir 403 de 404. Mutação: devolver `e.nome` sem o CASE WHEN do alcance faz a
 // asserção de nome nulo falhar.
 #[tokio::test]
-async fn entradas_0021_com_empresa_existente_nao_devolvem_dado_sem_contexto_nem_de_pessoa_sem_convite() {
+async fn entradas_0021_com_empresa_existente_nao_devolvem_dado_sem_contexto_nem_de_pessoa_sem_convite()
+ {
     let (pool, e, _tec) = common::montar().await;
     let segredo = common::segredo(&pool).await;
     let sem_convite = common::nova_pessoa(&pool, false, None).await;
@@ -384,13 +385,12 @@ async fn entradas_0021_com_empresa_existente_nao_devolvem_dado_sem_contexto_nem_
             .unwrap();
             assert_eq!(total, 0, "{rotulo}: {funcao} sem linha");
         }
-        let linhas: Vec<(bool, Option<String>)> = sqlx::query_as(
-            "SELECT alcance, empresa_nome FROM app.alcance_pessoas_com_empresa($1)",
-        )
-        .bind(e.id)
-        .fetch_all(&mut *tx)
-        .await
-        .unwrap();
+        let linhas: Vec<(bool, Option<String>)> =
+            sqlx::query_as("SELECT alcance, empresa_nome FROM app.alcance_pessoas_com_empresa($1)")
+                .bind(e.id)
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
         assert_eq!(
             linhas.len(),
             1,

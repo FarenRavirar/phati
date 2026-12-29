@@ -149,6 +149,40 @@ async fn conceder_campo_desconhecido_e_400() {
     assert!(texto.contains("entrada_invalida"), "{texto}");
 }
 
+// Hostil: lista de categorias acima do teto, tipo errado no id e corpo acima de 64 KiB são entrada inválida/recusa, sem gravar.
+#[tokio::test]
+async fn conceder_entrada_hostil_e_recusada_sem_gravar() {
+    let c = cenario(0).await;
+    let uri = format!("/pessoas/{PESSOA}/concessoes");
+    let acima = json!({
+        "cargo_id": c.cargo_tecnico,
+        "empresa_id": c.empresa,
+        "categorias": vec![1_i64; 101],
+    })
+    .to_string();
+    let (status, _, texto) =
+        resposta_de(&c, escrita(&c, "POST", &uri, &acima, Some(&c.token))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{texto}");
+    assert!(texto.contains("entrada_invalida"), "{texto}");
+
+    let tipo_errado = json!({"cargo_id": "tecnico", "empresa_id": c.empresa}).to_string();
+    let (status, _, texto) =
+        resposta_de(&c, escrita(&c, "POST", &uri, &tipo_errado, Some(&c.token))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{texto}");
+    assert!(texto.contains("entrada_invalida"), "{texto}");
+
+    let grande = format!(
+        r#"{{"cargo_id":{},"empresa_id":{},"lixo":"{}"}}"#,
+        c.cargo_tecnico,
+        c.empresa,
+        "a".repeat(64 * 1024)
+    );
+    let (status, _, texto) =
+        resposta_de(&c, escrita(&c, "POST", &uri, &grande, Some(&c.token))).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{texto}");
+    assert_eq!(concessoes_de(&c, c.cargo_tecnico).await, 0);
+}
+
 // Infeliz: categoria em cargo de base Curador é recusada pelo banco e volta como 400 com código.
 #[tokio::test]
 async fn conceder_categoria_em_curador_e_400() {

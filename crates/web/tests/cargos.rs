@@ -224,6 +224,45 @@ async fn alteracao_com_versao_velha_responde_409_e_nao_grava() {
     assert_eq!(versao_do_cargo(&c, tecnico).await, antes);
 }
 
+// Hostil na alteração: nome com NUL ou acima de 100, permissão vazia ou lista acima do teto dão 400 e a versão não muda.
+#[tokio::test]
+async fn alteracao_hostil_da_400_e_nao_muda_a_versao() {
+    let c = cenario(0).await;
+    let tecnico = c.cargo_tecnico;
+    let versao = versao_do_cargo(&c, tecnico).await;
+    let empresa = c.empresa;
+    let casos = [
+        (
+            serde_json::json!({"empresa": empresa, "nome": "Nome\u{0}Hostil", "permissoes": [], "versao": versao}),
+            "nome_invalido",
+        ),
+        (
+            serde_json::json!({"empresa": empresa, "nome": "a".repeat(101), "permissoes": [], "versao": versao}),
+            "nome_invalido",
+        ),
+        (
+            serde_json::json!({"empresa": empresa, "nome": "Cargo Novo", "permissoes": [""], "versao": versao}),
+            "permissao_invalida",
+        ),
+        (
+            serde_json::json!({"empresa": empresa, "nome": "Cargo Novo", "permissoes": vec!["ver"; 101], "versao": versao}),
+            "entrada_invalida",
+        ),
+    ];
+    let uri = format!("/cargos/{tecnico}/alterar");
+    for (corpo, codigo) in casos {
+        let (status, _, resp) =
+            resposta_de(&c, escrita(&c, &uri, &corpo.to_string(), Some(&c.token))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{corpo}: {resp}");
+        assert!(resp.contains(codigo), "{codigo}: {resp}");
+        assert_eq!(
+            versao_do_cargo(&c, tecnico).await,
+            versao,
+            "versão mudou em {corpo}"
+        );
+    }
+}
+
 // Cargo de base Administrador não se cria nem se altera: 400 `cargo_fixo` para quem tem a ação.
 #[tokio::test]
 async fn cargo_administrador_e_recusado_na_criacao_e_na_alteracao() {
@@ -361,6 +400,111 @@ async fn corpo_sem_empresa_valida_da_404() {
             resposta_de(&c, escrita(&c, "/cargos", corpo, Some(&c.token))).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{corpo}: {resp}");
     }
+    assert_eq!(total_de_cargos(&c).await, cargos);
+}
+
+// Hostil: NUL ou acima do limite no nome, base fora do catálogo, permissão vazia/com NUL/longa ou lista acima do teto dão
+// 400 com o código, sem gravar nada; a validação fica na web antes do banco (NUL não chega ao PostgreSQL).
+#[tokio::test]
+async fn cargo_hostil_com_nul_ou_limite_da_400_sem_gravar() {
+    let c = cenario(0).await;
+    let cargos = total_de_cargos(&c).await;
+    let empresa = c.empresa;
+    let casos = [
+        (
+            serde_json::json!({"empresa": empresa, "nome": "ab\u{0}cd", "base": "tecnico", "permissoes": []}),
+            "nome_invalido",
+        ),
+        (
+            serde_json::json!({"empresa": empresa, "nome": "a".repeat(101), "base": "tecnico", "permissoes": []}),
+            "nome_invalido",
+        ),
+        (
+            serde_json::json!({"empresa": empresa, "nome": "Cargo", "base": "rei", "permissoes": []}),
+            "base_invalida",
+        ),
+        (
+            serde_json::json!({"empresa": empresa, "nome": "Cargo", "base": "tecnico\u{0}", "permissoes": []}),
+            "base_invalida",
+        ),
+        (
+            serde_json::json!({"empresa": empresa, "nome": "Cargo", "base": "tecnico", "permissoes": [""]}),
+            "permissao_invalida",
+        ),
+        (
+            serde_json::json!({"empresa": empresa, "nome": "Cargo", "base": "tecnico", "permissoes": ["ver\u{0}"]}),
+            "permissao_invalida",
+        ),
+        (
+            serde_json::json!({"empresa": empresa, "nome": "Cargo", "base": "tecnico", "permissoes": ["a".repeat(65)]}),
+            "permissao_invalida",
+        ),
+        (
+            serde_json::json!({"empresa": empresa, "nome": "Cargo", "base": "tecnico", "permissoes": vec!["ver"; 101]}),
+            "entrada_invalida",
+        ),
+    ];
+    for (corpo, codigo) in casos {
+        let (status, _, resp) = resposta_de(
+            &c,
+            escrita(&c, "/cargos", &corpo.to_string(), Some(&c.token)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{corpo}: {resp}");
+        assert!(resp.contains(codigo), "{codigo}: {resp}");
+    }
+    assert_eq!(total_de_cargos(&c).await, cargos);
+}
+
+// Hostil: nome de categoria com NUL ou acima de 100 e `nome_visto` com NUL dão 400, sem gravar nem chegar ao PostgreSQL.
+#[tokio::test]
+async fn categoria_hostil_com_nul_ou_limite_da_400_sem_gravar() {
+    let c = cenario(0).await;
+    let categorias = total_de_categorias(&c).await;
+    let empresa = c.empresa;
+    let casos = [
+        (
+            "/categorias-dado",
+            serde_json::json!({"empresa": empresa, "nome": "Cat\u{0}Hostil"}),
+            "nome_invalido",
+        ),
+        (
+            "/categorias-dado",
+            serde_json::json!({"empresa": empresa, "nome": "a".repeat(101)}),
+            "nome_invalido",
+        ),
+        (
+            "/categorias-dado/1/renomear",
+            serde_json::json!({"empresa": empresa, "nome": "Nova\u{0}", "nome_visto": "Geral"}),
+            "nome_invalido",
+        ),
+        (
+            "/categorias-dado/1/renomear",
+            serde_json::json!({"empresa": empresa, "nome": "Nova", "nome_visto": "Geral\u{0}"}),
+            "entrada_invalida",
+        ),
+    ];
+    for (uri, corpo, codigo) in casos {
+        let (status, _, resp) =
+            resposta_de(&c, escrita(&c, uri, &corpo.to_string(), Some(&c.token))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {corpo}: {resp}");
+        assert!(resp.contains(codigo), "{uri} {codigo}: {resp}");
+    }
+    assert_eq!(total_de_categorias(&c).await, categorias);
+}
+
+// Corpo acima do teto de 64 KiB é recusado pelo limite da pilha antes de qualquer leitura JSON.
+#[tokio::test]
+async fn corpo_acima_do_teto_recusa_413_nos_cargos() {
+    let c = cenario(0).await;
+    let cargos = total_de_cargos(&c).await;
+    let grande = format!(
+        r#"{{"empresa":{},"nome":"Cargo Grande","base":"tecnico","permissoes":[],"lixo":"{}"}}"#,
+        c.empresa,
+        "a".repeat(64 * 1024)
+    );
+    let (status, _, resp) = resposta_de(&c, escrita(&c, "/cargos", &grande, Some(&c.token))).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{resp}");
     assert_eq!(total_de_cargos(&c).await, cargos);
 }
 
