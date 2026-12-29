@@ -9,17 +9,49 @@ use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::BTreeSet;
 
-const MIGRACOES: [&str; 6] = [
+const MIGRACOES: [&str; 7] = [
     include_str!("../migrations/0012_criar_empresa.sql"),
     include_str!("../migrations/0013_convidar_por_cpf.sql"),
     include_str!("../migrations/0014_responder_convite.sql"),
     include_str!("../migrations/0015_convites_enviados.sql"),
     include_str!("../migrations/0017_acervo_de_fabrica.sql"),
     include_str!("../migrations/0019_convites_enviados_onde.sql"),
+    include_str!("../migrations/0021_cargo_categoria_escrita.sql"),
 ];
 
 // Assinatura no formato de `regprocedure`. Os argumentos viram `NULL::tipo` na chamada, sem nenhum valor real.
-const FUNCOES: [&str; 26] = [
+// As da 0021 (escrita de cargo e categoria, auxiliares de autoridade, leitura do alcance de pessoas e candidatos das
+// opções de convite) entram aqui: a 0021 redefine também `vinculos_da_pessoa`, `vinculos_com_base`, `autorizado` e
+// `pode_redefinir_senha_de`, que são SECURITY DEFINER desde as 0001, 0003 e 0018.
+const FUNCOES: [&str; 46] = [
+    "app.de_plataforma_de_quem()",
+    "app.convida_na_empresa(bigint)",
+    "app.alcance_pessoas_com_empresa(bigint)",
+    "app.cargos_para_convite(bigint)",
+    "app.categorias_para_convite(bigint)",
+    "app.fazendas_para_convite(bigint)",
+    "app.sub_areas_para_convite(bigint)",
+    "app.pode_redefinir_senha_de(bigint,bigint,bigint)",
+    "app.vinculos_da_pessoa(bigint,timestamptz)",
+    "app.vinculos_com_base(bigint,timestamptz)",
+    "app.autorizado(bigint,bigint,bigint,text,text,integer)",
+    "app.autorizado_empresa_inteira(bigint,text)",
+    "app.exigir_acao_empresa(bigint,text)",
+    "app.exigir_escrita_empresa(bigint)",
+    "app.exigir_permissoes_delegaveis(bigint,text[],integer)",
+    "app.criar_cargo(bigint,text,text,text[])",
+    "app.alterar_cargo(bigint,bigint,text,text[],integer)",
+    "app.criar_categoria_dado(bigint,text)",
+    "app.renomear_categoria_dado(bigint,bigint,text,text)",
+    "app.cargos_com_permissoes(bigint)",
+    "app.alcance_pessoas(bigint)",
+    "app.concessao_coberta(text[],bigint,bigint,bigint)",
+    "app.concessoes_da_pagina(bigint,bigint[])",
+    "app.lugares_de_quem(text[])",
+    "app.pessoas_concediveis(bigint,bigint[])",
+    "app.pessoas_da_empresa(bigint,bigint)",
+    "app.plataforma_de_quem()",
+    "app.ve_ultimo_acesso(bigint)",
     "app.pode_criar_empresa()",
     "app.criar_empresa_com_titular(text,text,text,text,bytea,text)",
     "app.sub_area_no_ramo(bigint,bigint)",
@@ -35,14 +67,6 @@ const FUNCOES: [&str; 26] = [
     "app.convida_no_lugar(bigint,bigint,bigint,bigint)",
     "app.convites_enviados()",
     "app.convites_enviados_com_onde()",
-    "app.plataforma_de_quem()",
-    "app.lugares_de_quem(text[])",
-    "app.concessao_coberta(text[],bigint,bigint,bigint)",
-    "app.alcance_pessoas(bigint)",
-    "app.ve_ultimo_acesso(bigint)",
-    "app.pessoas_da_empresa(bigint,bigint)",
-    "app.pessoas_concediveis(bigint,bigint[])",
-    "app.concessoes_da_pagina(bigint,bigint[])",
     "app.cancelar_convite(bigint)",
     "app.reenviar_convite(bigint)",
     "app.carregar_acervo_de_fabrica(bigint)",
@@ -285,4 +309,95 @@ fn sem_dado_aceita_so_falso_ou_nulo_e_recusa_valor_real() {
     assert!(!sem_dado_linha(r#"{"pode_criar_empresa":true}"#));
     assert!(!sem_dado_linha(r#"{"id":7,"vencido":false}"#));
     assert!(!sem_dado_linha("linha que não é objeto JSON"));
+}
+
+// Entradas da 0021 que o app chama (`de_plataforma_de_quem`, `convida_na_empresa`, `alcance_pessoas_com_empresa` e os
+// candidatos das opções de convite): o app executa por GRANT, PUBLIC não, e sem contexto assinado não devolvem dado.
+// Mutação: remover o GRANT da 0021 faz a primeira asserção falhar.
+#[tokio::test]
+async fn entradas_0021_de_convite_executam_pelo_app_e_nao_devolvem_dado_sem_contexto() {
+    let pool = common::banco().await;
+    for assinatura in [
+        "app.de_plataforma_de_quem()",
+        "app.convida_na_empresa(bigint)",
+        "app.alcance_pessoas_com_empresa(bigint)",
+        "app.cargos_para_convite(bigint)",
+        "app.categorias_para_convite(bigint)",
+        "app.fazendas_para_convite(bigint)",
+        "app.sub_areas_para_convite(bigint)",
+    ] {
+        assert!(
+            papel_app_tem_execute(&pool, assinatura).await,
+            "{assinatura}: o papel app executa"
+        );
+        assert!(
+            !public_tem_execute(&pool, assinatura).await,
+            "{assinatura}: PUBLIC não executa"
+        );
+        assert_eq!(
+            chamar_como_app(&pool, assinatura).await,
+            None,
+            "{assinatura}: sem contexto, sem dado"
+        );
+    }
+}
+
+// Regressão (0021): com id de empresa existente, o papel app sem contexto e com pessoa sem convite não lê nenhuma das
+// quatro listas de opções de convite e não recebe o nome da empresa no alcance, mas a linha do alcance continua voltando
+// (alcance falso e nome nulo), para distinguir 403 de 404. Mutação: devolver `e.nome` sem o CASE WHEN do alcance faz a
+// asserção de nome nulo falhar.
+#[tokio::test]
+async fn entradas_0021_com_empresa_existente_nao_devolvem_dado_sem_contexto_nem_de_pessoa_sem_convite() {
+    let (pool, e, _tec) = common::montar().await;
+    let segredo = common::segredo(&pool).await;
+    let sem_convite = common::nova_pessoa(&pool, false, None).await;
+    sqlx::query(
+        "INSERT INTO app.sub_area (empresa_id, fazenda_id, nome) VALUES ($1, $2, 'Sub-área Sintetica')",
+    )
+    .bind(e.id)
+    .bind(e.fazenda_a)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for (rotulo, com_contexto) in [("sem contexto", false), ("pessoa sem convite", true)] {
+        let mut tx = pool.begin().await.unwrap();
+        if com_contexto {
+            common::contexto_bruto(&mut tx, &segredo, sem_convite, "", "", "", "").await;
+        }
+        sqlx::query("SET LOCAL ROLE app")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for funcao in [
+            "cargos_para_convite",
+            "categorias_para_convite",
+            "fazendas_para_convite",
+            "sub_areas_para_convite",
+        ] {
+            let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM app.{funcao}($1)"
+            )))
+            .bind(e.id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(total, 0, "{rotulo}: {funcao} sem linha");
+        }
+        let linhas: Vec<(bool, Option<String>)> = sqlx::query_as(
+            "SELECT alcance, empresa_nome FROM app.alcance_pessoas_com_empresa($1)",
+        )
+        .bind(e.id)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            linhas.len(),
+            1,
+            "{rotulo}: empresa existente mantém a linha do alcance (403 != 404)"
+        );
+        assert!(!linhas[0].0, "{rotulo}: alcance negado");
+        assert_eq!(linhas[0].1, None, "{rotulo}: nome da empresa oculto");
+        tx.rollback().await.unwrap();
+    }
 }

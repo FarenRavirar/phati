@@ -322,15 +322,36 @@ pub(crate) struct FazendaDoEscopo {
     municipio: Option<String>,
 }
 
+/// Itens de menu que a pessoa vê nesta empresa (spec 021, aditivo). `pessoas` vem de `app.alcance_pessoas`, a mesma
+/// checagem da lista de pessoas (qualquer ação de pessoas em qualquer escopo). `cargos` e `categorias` vêm de
+/// `app.autorizado_empresa_inteira` (0021): só concessão da empresa inteira; concessão de fazenda esconde o item.
+#[derive(Serialize, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MenuDaEmpresa {
+    pessoas: bool,
+    cargos: bool,
+    categorias: bool,
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 pub(crate) struct EmpresaDoEscopo {
     id: i64,
     nome: String,
+    menu: MenuDaEmpresa,
     fazendas: Vec<FazendaDoEscopo>,
 }
 
-// Linha de empresa com a fazenda ao lado (LEFT JOIN): fazenda `None` é empresa sem fazenda visível.
-type LinhaEscopo = (i64, String, Option<i64>, Option<String>, Option<String>);
+// Linha de empresa com a fazenda ao lado (LEFT JOIN) e as flags de menu da empresa: fazenda `None` é empresa sem
+// fazenda visível.
+type LinhaEscopo = (
+    i64,
+    String,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    bool,
+    bool,
+    bool,
+);
 
 /// Seletor de escopo (R11, P4): empresas e fazendas que a pessoa enxerga, pela RLS de `app.empresa` e `app.fazenda`.
 /// A busca do seletor filtra no navegador sobre esta lista já permitida; o servidor não recebe busca.
@@ -349,7 +370,9 @@ pub async fn escopo(State(estado): State<EstadoWeb>, session: Session, uri: Uri)
 async fn escopo_impl(estado: &EstadoWeb, pessoa: i64) -> Result<Response, Falha> {
     let mut tx = abrir_transacao(estado, pessoa).await?;
     let linhas: Vec<LinhaEscopo> = sqlx::query_as(
-        "SELECT e.id, e.nome, f.id, f.nome, f.municipio
+        "SELECT e.id, e.nome, f.id, f.nome, f.municipio, app.alcance_pessoas(e.id),
+                app.autorizado_empresa_inteira(e.id, 'gerenciar_cargo'),
+                app.autorizado_empresa_inteira(e.id, 'gerenciar_categoria_dado')
          FROM app.empresa e
          LEFT JOIN app.fazenda f ON f.empresa_id = e.id AND f.arquivada_em IS NULL
          WHERE e.arquivada_em IS NULL
@@ -366,11 +389,26 @@ async fn escopo_impl(estado: &EstadoWeb, pessoa: i64) -> Result<Response, Falha>
 // Linhas ordenadas por empresa: empresas iguais ficam seguidas, então um passe basta.
 fn agrupar_escopo(linhas: Vec<LinhaEscopo>) -> Vec<EmpresaDoEscopo> {
     let mut empresas: Vec<EmpresaDoEscopo> = Vec::new();
-    for (empresa_id, empresa_nome, fazenda_id, fazenda_nome, municipio) in linhas {
+    for (
+        empresa_id,
+        empresa_nome,
+        fazenda_id,
+        fazenda_nome,
+        municipio,
+        pessoas,
+        cargos,
+        categorias,
+    ) in linhas
+    {
         if empresas.last().is_none_or(|ultima| ultima.id != empresa_id) {
             empresas.push(EmpresaDoEscopo {
                 id: empresa_id,
                 nome: empresa_nome,
+                menu: MenuDaEmpresa {
+                    pessoas,
+                    cargos,
+                    categorias,
+                },
                 fazendas: Vec::new(),
             });
         }
@@ -389,10 +427,79 @@ fn agrupar_escopo(linhas: Vec<LinhaEscopo>) -> Vec<EmpresaDoEscopo> {
 
 #[cfg(test)]
 mod agrupar_escopo_tests {
-    use super::{EmpresaDoEscopo, FazendaDoEscopo, LinhaEscopo, agrupar_escopo};
+    use super::{EmpresaDoEscopo, FazendaDoEscopo, LinhaEscopo, MenuDaEmpresa, agrupar_escopo};
 
     fn linha(e: i64, en: &str, f: Option<i64>, fnome: Option<&str>) -> LinhaEscopo {
-        (e, en.to_owned(), f, fnome.map(str::to_owned), None)
+        (
+            e,
+            en.to_owned(),
+            f,
+            fnome.map(str::to_owned),
+            None,
+            false,
+            false,
+            false,
+        )
+    }
+
+    // Cada flag de menu sai do banco pela linha da empresa: a da primeira linha vale para o grupo inteiro.
+    #[test]
+    fn flags_de_menu_seguem_a_linha_da_empresa() {
+        let grupos = agrupar_escopo(vec![
+            (
+                10,
+                "Empresa A".to_owned(),
+                Some(20),
+                Some("Fazenda A".to_owned()),
+                None,
+                true,
+                false,
+                true,
+            ),
+            (
+                10,
+                "Empresa A".to_owned(),
+                Some(21),
+                Some("Fazenda B".to_owned()),
+                None,
+                true,
+                false,
+                true,
+            ),
+            (
+                11,
+                "Empresa B".to_owned(),
+                None,
+                None,
+                None,
+                false,
+                true,
+                false,
+            ),
+        ]);
+        assert_eq!(
+            grupos[0].menu,
+            MenuDaEmpresa {
+                pessoas: true,
+                cargos: false,
+                categorias: true
+            }
+        );
+        assert_eq!(
+            grupos[1].menu,
+            MenuDaEmpresa {
+                pessoas: false,
+                cargos: true,
+                categorias: false
+            }
+        );
+    }
+
+    // Negativo: sem nenhuma flag, o menu da empresa vem tudo falso, nunca ausente.
+    #[test]
+    fn sem_flag_o_menu_vem_tudo_falso() {
+        let grupos = agrupar_escopo(vec![linha(12, "Empresa Vazia", None, None)]);
+        assert_eq!(grupos[0].menu, MenuDaEmpresa::default());
     }
 
     #[test]
@@ -415,6 +522,7 @@ mod agrupar_escopo_tests {
             vec![EmpresaDoEscopo {
                 id: 12,
                 nome: "Empresa Vazia".to_owned(),
+                menu: MenuDaEmpresa::default(),
                 fazendas: Vec::<FazendaDoEscopo>::new(),
             }]
         );

@@ -98,7 +98,11 @@
 	<div class="ag-cabecalho">
 		<div class="ag-cabecalho-texto">
 			<div class="ag-cabecalho-titulo"><h1>{TEXTOS.titulo}</h1></div>
+			{#if lista}<p class="ag-cabecalho-descricao">{TEXTOS.descricao(lista.empresa_nome)}</p>{/if}
 		</div>
+		{#if lista?.pode_convidar}
+			<a class="ag-botao" data-variante="primario" data-tamanho="md" href="/pessoas/convidar?empresa={empresa}">{TEXTOS.convidar}</a>
+		{/if}
 	</div>
 
 	{#if empresa === null}
@@ -195,7 +199,7 @@
 											{#if ultimo?.datetime}<time datetime={ultimo.datetime} title={ultimo.titulo}>{ultimo.rotulo}</time>{:else}{ultimo?.rotulo ?? ''}{/if}
 										</td>
 									{/if}
-									<td>
+									<td class="ag-celula-acoes">
 										{#if pessoa.redefinir}
 											<button class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" aria-label="{TEXTOS.redefinir} de {pessoa.nome ?? ''}" onclick={() => (confirmando = pessoa)}>{TEXTOS.redefinir}</button>
 										{/if}
@@ -208,12 +212,14 @@
 				<div class="ag-fazendas-rodape">
 					<span>{lista.total} {lista.total === 1 ? 'pessoa' : 'pessoas'}</span>
 					<span class="ag-fazendas-paginas">
-						<button class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" disabled={pagina <= 1} onclick={() => trocarPagina(pagina - 1)}>Anterior</button>
-						<button class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" disabled={pagina >= paginas} onclick={() => trocarPagina(pagina + 1)}>Próxima</button>
+						<button class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" disabled={carregando || pagina <= 1} onclick={() => trocarPagina(pagina - 1)}>Anterior</button>
+						<button class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" disabled={carregando || pagina >= paginas} onclick={() => trocarPagina(pagina + 1)}>Próxima</button>
 					</span>
 				</div>
 			{:else if lista}
-				<div class="ag-vazio"><p class="ag-vazio-texto">{TEXTOS.vazio}</p></div>
+				<div class="ag-vazio">
+					<p class="ag-vazio-texto">{TEXTOS.vazio}</p>
+				</div>
 			{/if}
 		</section>
 	{/if}

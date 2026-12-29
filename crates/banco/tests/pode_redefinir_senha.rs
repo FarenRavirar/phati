@@ -240,3 +240,38 @@ async fn administrador_sem_redefinir_senha_no_cargo_nao_redefine_e_com_ela_redef
         "cargo com redefinir_senha pode"
     );
 }
+
+// Regressão (papel app, RLS ligada): permissão `redefinir_senha` retirada do cargo (`revogada_em`) deixa de autorizar
+// (`app.pode_redefinir_senha_de` na 0021 filtra a linha revogada). Sem o filtro, a pessoa continua redefinindo.
+#[tokio::test]
+async fn permissao_redefinir_senha_revogada_nao_autoriza_como_app() {
+    let pool = common::banco().await;
+    let app = common::pool_como_app().await;
+    let e = empresa(&pool).await;
+    let alvo = pessoa_de_origem(&pool, Some(e.id)).await;
+    let chave = segredo(&pool).await;
+    let cargo = cargo_proprio(&pool, e.id, "administrador", &["ver", "redefinir_senha"]).await;
+    let pessoa = nova_pessoa(&pool, false, None).await;
+    conceder(&pool, pessoa, cargo, e.id, None, &[]).await;
+    assert!(
+        pode_redefinir_senha(&app, pessoa, e.id, alvo, &chave)
+            .await
+            .expect("consulta de autoridade como app"),
+        "com a permissão vigente, redefine"
+    );
+    sqlx::query(
+        "UPDATE app.cargo_permissao cp SET revogada_em = now()
+           FROM app.permissao p
+          WHERE cp.cargo_id = $1 AND p.id = cp.permissao_id AND p.chave = 'redefinir_senha'",
+    )
+    .bind(cargo)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !pode_redefinir_senha(&app, pessoa, e.id, alvo, &chave)
+            .await
+            .expect("consulta de autoridade como app"),
+        "permissão revogada não redefine"
+    );
+}

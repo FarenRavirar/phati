@@ -173,3 +173,113 @@ async fn escopo_responde_privado_e_varia_por_cookie() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+// Cargo novo da empresa 10 com só as ações de `chaves`; a pessoa 37 passa a usá-lo na concessão 66 (fazenda 20).
+async fn cargo_da_pessoa_37(pool: &sqlx::PgPool, chaves: &[&str]) {
+    sqlx::query("INSERT INTO app.cargo (id, empresa_id, nome, nivel, base) VALUES (46, 10, 'Menu Sintetico', 2, 'tecnico')")
+        .execute(pool)
+        .await
+        .unwrap();
+    // `ver` sempre: sem ele a RLS de `empresa` esconde a empresa e o menu nem chega a ser decidido.
+    let mut chaves: Vec<String> = chaves.iter().map(|c| c.to_string()).collect();
+    chaves.push("ver".to_owned());
+    sqlx::query("INSERT INTO app.cargo_permissao (cargo_id, permissao_id) SELECT 46, id FROM app.permissao WHERE chave = ANY($1)")
+        .bind(&chaves)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE app.concessao SET cargo_id = 46 WHERE id = 66")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+// Concessão da pessoa 37 na empresa inteira (sem fazenda), com o cargo 46.
+async fn concessao_na_empresa_inteira(pool: &sqlx::PgPool) {
+    sqlx::query("INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id) VALUES (68, 37, 10, NULL, NULL, 46)")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+// `menu` da empresa 10 na resposta de `/escopo`.
+async fn menu_da_empresa_10(app: &Router, cookie: &str) -> serde_json::Value {
+    let (status, corpo) =
+        corpo_de(requisitar(app, Some(cookie), Some("application/json"), "/escopo").await).await;
+    assert_eq!(status, StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_slice(&corpo).unwrap();
+    json["empresas"][0]["menu"].clone()
+}
+
+// Pessoas (alcance, qualquer escopo): `convidar_pessoa` só numa fazenda já mostra o item; sem ação de pessoas, não.
+#[tokio::test]
+async fn menu_pessoas_vale_por_alcance_em_qualquer_escopo() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 37).await;
+
+    cargo_da_pessoa_37(&pool, &["convidar_pessoa"]).await;
+    let menu = menu_da_empresa_10(&app, &cookie).await;
+    assert_eq!(menu["pessoas"], true, "{menu}");
+    assert_eq!(menu["cargos"], false, "{menu}");
+    assert_eq!(menu["categorias"], false, "{menu}");
+
+    sqlx::query("DELETE FROM app.cargo_permissao WHERE cargo_id = 46")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO app.cargo_permissao (cargo_id, permissao_id) SELECT 46, id FROM app.permissao WHERE chave = 'ver'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let menu = menu_da_empresa_10(&app, &cookie).await;
+    assert_eq!(menu["pessoas"], false, "{menu}");
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Cargos: `gerenciar_cargo` só vale na empresa inteira. Na fazenda o item fica escondido; com a concessão da empresa, aparece.
+#[tokio::test]
+async fn menu_cargos_so_na_empresa_inteira() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 37).await;
+
+    cargo_da_pessoa_37(&pool, &["gerenciar_cargo"]).await;
+    let menu = menu_da_empresa_10(&app, &cookie).await;
+    assert_eq!(menu["cargos"], false, "só fazenda não vê Cargos: {menu}");
+
+    concessao_na_empresa_inteira(&pool).await;
+    let menu = menu_da_empresa_10(&app, &cookie).await;
+    assert_eq!(menu["cargos"], true, "empresa inteira vê Cargos: {menu}");
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Categorias (em "Mais ações"): mesma regra de Cargos, com `gerenciar_categoria_dado` na empresa inteira.
+#[tokio::test]
+async fn menu_categorias_so_na_empresa_inteira() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 37).await;
+
+    cargo_da_pessoa_37(&pool, &["gerenciar_categoria_dado"]).await;
+    let menu = menu_da_empresa_10(&app, &cookie).await;
+    assert_eq!(
+        menu["categorias"], false,
+        "só fazenda não vê Categorias: {menu}"
+    );
+
+    concessao_na_empresa_inteira(&pool).await;
+    let menu = menu_da_empresa_10(&app, &cookie).await;
+    assert_eq!(
+        menu["categorias"], true,
+        "empresa inteira vê Categorias: {menu}"
+    );
+    assert_eq!(menu["cargos"], false, "{menu}");
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

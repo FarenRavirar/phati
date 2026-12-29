@@ -1,8 +1,7 @@
 const { test, expect } = require('@playwright/test');
 
-// Telas da spec 021 (trocar senha, Pessoas aba Todas, redefinir senha, convites com onde, link Cadastrar empresa).
-// Faz login real com a conta sintética da semente (exige o backend Rust no ar); só as chamadas de API que a tela
-// pede ficam interceptadas (page.route). Os contratos vêm de crates/web (i e k).
+// Telas da spec 021 (trocar senha, Pessoas aba Todas, redefinir senha, convites com onde, link Cadastrar empresa) com as
+// rotas de API interceptadas (page.route): roda sem o backend Rust novo. Os contratos vêm de crates/web (i e k).
 // Só o que a própria tela pede é simulado; nada de dado real. Os dois tamanhos (projetos 1280x720 e 320x568 da config) rodam tudo.
 
 const base = process.env.PHATI_URL_NAVEGADOR;
@@ -45,9 +44,9 @@ const pessoaAna = {
   ultimo_acesso: null
 };
 
-// Sessão real antes de cada tela: o servidor Rust redireciona /trocar-senha e /pessoas sem sessão (para /entrar), e a
-// navegação HTML não é interceptada. Só as chamadas de API ficam simuladas. Conta sintética da semente (pessoa 9020,
-// administrador de plataforma), a mesma de navegador/rust-empresa-nova.spec.js; a senha vem do harness.
+// Sessão real antes de cada tela: o servidor Rust redireciona /trocar-senha, /pessoas e /pessoas/convidar sem sessão (para
+// /entrar), e a navegação HTML não é interceptada. Só as chamadas de API ficam simuladas. Conta sintética da semente
+// (pessoa 9020, administrador de plataforma), a mesma de navegador/rust-empresa-nova.spec.js; a senha vem do harness.
 const CPF_SINTETICO = '11144477735';
 const SENHA_SINTETICA = process.env.PHATI_SENHA_SINTETICA;
 
@@ -69,7 +68,7 @@ test.describe('trocar senha (/trocar-senha)', () => {
   test('caminho feliz: troca com 204 leva ao login com o aviso de senha alterada', async ({ page }) => {
     await page.route('**/trocar-senha', async (route) => {
       const req = route.request();
-      if (req.method() === 'GET' && ehApi(req)) return json(route, 200, { csrf_token: 'tok-sintetico' });
+      if (req.method() === 'GET' && ehApi(req)) return json(route, 200, { csrf_token: 'tok-sintetico', temporaria: true });
       if (req.method() === 'POST') return route.fulfill({ status: 204 });
       return route.continue();
     });
@@ -79,6 +78,7 @@ test.describe('trocar senha (/trocar-senha)', () => {
     });
     await page.goto('/trocar-senha');
     await page.waitForLoadState('networkidle');
+    await expect(page.getByText('Sua senha é temporária. Escolha uma senha nova para continuar.', { exact: true })).toBeVisible();
     await page.getByLabel('Senha atual', { exact: true }).fill('senha-antiga-sintetica-1');
     await page.getByLabel('Senha nova', { exact: true }).fill('senha-nova-sintetica-muito-forte-1');
     await page.getByLabel('Repita a senha nova').fill('senha-nova-sintetica-muito-forte-1');
@@ -91,12 +91,13 @@ test.describe('trocar senha (/trocar-senha)', () => {
   test('infeliz: senha atual errada mostra o texto do Django e senhas diferentes param antes do envio', async ({ page }) => {
     await page.route('**/trocar-senha', async (route) => {
       const req = route.request();
-      if (req.method() === 'GET' && ehApi(req)) return json(route, 200, { csrf_token: 'tok-sintetico' });
+      if (req.method() === 'GET' && ehApi(req)) return json(route, 200, { csrf_token: 'tok-sintetico', temporaria: false });
       if (req.method() === 'POST') return json(route, 400, { erro: 'senha_atual_incorreta' });
       return route.continue();
     });
     await page.goto('/trocar-senha');
     await page.waitForLoadState('networkidle');
+    await expect(page.getByText('Sua senha é temporária. Escolha uma senha nova para continuar.', { exact: true })).toHaveCount(0);
     await page.getByLabel('Senha atual', { exact: true }).fill('errada-sintetica-123456');
     await page.getByLabel('Senha nova', { exact: true }).fill('senha-nova-sintetica-muito-forte-1');
     await page.getByLabel('Repita a senha nova').fill('outra-senha-sintetica-diferente');
@@ -118,7 +119,7 @@ test.describe('pessoas (aba Todas)', () => {
   test('caminho feliz: lista, coluna de último acesso com "Nunca entrou" e redefinir com confirmação', async ({ page }) => {
     await page.route(/\/pessoas\?/, async (route) => {
       if (!ehApi(route.request())) return route.continue();
-      return json(route, 200, { itens: [pessoaAna], pagina: 1, limite: 25, total: 1 });
+      return json(route, 200, { itens: [pessoaAna], pagina: 1, limite: 25, total: 1, pode_convidar: false, empresa_nome: 'Empresa Sintetica' });
     });
     await page.route('**/entrar', (route) => {
       if (ehApi(route.request())) return json(route, 200, { csrf_token: 'tok-sintetico' });
@@ -149,5 +150,188 @@ test.describe('pessoas (aba Todas)', () => {
     await expect(page.getByRole('table')).toHaveCount(0);
     await semRolagemHorizontal(page);
     await capturar(page, 'pessoas-negado');
+  });
+});
+
+// Convidar pessoa (/pessoas/convidar): o botão de entrada e o formulário dependem do `pode_convidar` do servidor, e o
+// POST /convites é simulado. Dado sintético: nomes, CPF e e-mail fictícios (.test/.invalid), sem dado de cliente.
+const convidarLista = (podeConvidar) => ({
+  itens: [pessoaAna],
+  pagina: 1,
+  limite: 25,
+  total: 1,
+  pode_convidar: podeConvidar,
+  empresa_nome: 'Empresa Sintetica'
+});
+
+const cargosSinteticos = [
+  { id: 2, nome: 'Técnico', nivel: 2, de_base: true, versao: 1 },
+  { id: 3, nome: 'Curador', nivel: 3, de_base: true, versao: 1 }
+];
+const categoriasSinteticas = [{ id: 21, nome: 'Categoria sintetica' }];
+
+// Rotas comuns à tela de convite: pessoas (autoridade), opções do servidor e token CSRF.
+async function rotasDoConvite(page, { podeConvidar, convite }) {
+  await page.route(/\/pessoas\?/, (route) => {
+    if (!ehApi(route.request())) return route.continue();
+    return json(route, 200, convidarLista(podeConvidar));
+  });
+  await page.route(/\/convites\/opcoes\?empresa=3/, (route) => json(route, 200, {
+    cargos: cargosSinteticos.map((cargo) => ({ id: cargo.id, nome: cargo.nome, base: cargo.nome })),
+    lugares: [
+      { fazenda_id: null, sub_area_id: null, onde: "Empresa inteira" },
+      { fazenda_id: 11, sub_area_id: null, onde: "Fazenda Sintetica" }
+    ],
+    categorias: categoriasSinteticas
+  }));
+  await page.route('**/entrar**', (route) => {
+    if (ehApi(route.request())) return json(route, 200, { csrf_token: 'tok-sintetico' });
+    return route.continue();
+  });
+  await page.route('**/convites', (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    return convite(route);
+  });
+}
+
+function preencherFormulario(page, { nome = 'Ana Sintetica', cpf = '00000000000' } = {}) {
+  return (async () => {
+    await page.getByLabel('Nome', { exact: true }).fill(nome);
+    await page.getByLabel('E-mail', { exact: true }).fill('ana.sintetica@exemplo.test');
+    await page.getByLabel('CPF', { exact: true }).fill(cpf);
+    await page.getByLabel('Cargo', { exact: true }).selectOption({ label: 'Técnico' });
+    await page.getByLabel('Onde vale', { exact: true }).selectOption({ label: 'Fazenda Sintetica' });
+    await page.getByLabel('Último dia do acesso', { exact: true }).fill('2027-05-20');
+  })();
+}
+
+test.describe('convidar pessoa (/pessoas/convidar)', () => {
+  test.beforeEach(async ({ page }) => {
+    await entrar(page);
+  });
+
+  test('caminho feliz: o botão aparece com pode_convidar, o POST leva o corpo certo e a tela confirma o convite', async ({ page }) => {
+    let corpoEnviado = null;
+    await rotasDoConvite(page, {
+      podeConvidar: true,
+      convite: async (route) => {
+        corpoEnviado = route.request().postDataJSON();
+        return json(route, 201, { pendente: false, id: 90, concessao_id: 91 });
+      }
+    });
+    await page.goto('/pessoas?empresa=3');
+    await expect(page.getByRole('link', { name: 'Convidar pessoa' })).toBeVisible();
+    await page.getByRole('link', { name: 'Convidar pessoa' }).click();
+    await page.waitForURL(/\/pessoas\/convidar\/?\?empresa=3/);
+    await expect(page.getByRole('heading', { name: 'Convidar pessoa' })).toBeVisible();
+    await preencherFormulario(page);
+    await page.getByRole('button', { name: 'Enviar convite' }).click();
+    await expect(page.getByRole('status')).toContainText('Convite enviado. A pessoa recebe por e-mail o link para criar a senha.');
+    expect(corpoEnviado).toMatchObject({
+      nome: 'Ana Sintetica',
+      cargo_id: 2,
+      empresa_id: 3,
+      fazenda_id: 11,
+      fim: '2027-05-21T00:00:00-03:00'
+    });
+    await semRolagemHorizontal(page);
+    await capturar(page, 'convidar-ok');
+  });
+
+  test('infeliz: sem pode_convidar não há botão na lista e a URL direta mostra acesso negado, sem formulário', async ({ page }) => {
+    await rotasDoConvite(page, { podeConvidar: false, convite: (route) => route.fulfill({ status: 500 }) });
+    await page.goto('/pessoas?empresa=3');
+    await expect(page.getByText('Ana Sintetica')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Convidar pessoa' })).toHaveCount(0);
+    await page.goto('/pessoas/convidar?empresa=3');
+    await expect(page.getByText('Acesso negado')).toBeVisible();
+    await expect(page.getByLabel('CPF', { exact: true })).toHaveCount(0);
+    await semRolagemHorizontal(page);
+    await capturar(page, 'convidar-negado');
+  });
+
+  test('infeliz: 404 do servidor mostra o texto do Django e o formulário fica com os valores digitados', async ({ page }) => {
+    await rotasDoConvite(page, { podeConvidar: true, convite: (route) => json(route, 404, {}) });
+    await page.goto('/pessoas/convidar?empresa=3');
+    await preencherFormulario(page);
+    await page.getByRole('button', { name: 'Enviar convite' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'Você não pode conceder este cargo neste lugar.' })).toBeVisible();
+    await expect(page.getByLabel('Nome', { exact: true })).toHaveValue('Ana Sintetica');
+    await semRolagemHorizontal(page);
+  });
+
+  test('infeliz: validação antes do envio (CPF vazio e fim antes do início) não manda POST', async ({ page }) => {
+    let envios = 0;
+    await rotasDoConvite(page, {
+      podeConvidar: true,
+      convite: (route) => {
+        envios += 1;
+        return json(route, 201, { pendente: true });
+      }
+    });
+    await page.goto('/pessoas/convidar?empresa=3');
+    await page.getByRole('button', { name: 'Enviar convite' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'Informe o CPF.' })).toBeVisible();
+    await page.getByLabel('CPF', { exact: true }).fill('00000000000');
+    await page.getByLabel('Início do acesso', { exact: true }).fill('2027-05-10');
+    await page.getByLabel('Último dia do acesso', { exact: true }).fill('2027-05-09');
+    await page.getByLabel('Cargo', { exact: true }).selectOption({ label: 'Técnico' });
+    await page.getByRole('button', { name: 'Enviar convite' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'O fim precisa ser depois do início.' })).toBeVisible();
+    expect(envios).toBe(0);
+    await semRolagemHorizontal(page);
+  });
+
+  test('infeliz: falha de rede mostra o aviso genérico; o texto de erro não some sozinho', async ({ page }) => {
+    await rotasDoConvite(page, { podeConvidar: true, convite: (route) => route.abort() });
+    await page.goto('/pessoas/convidar?empresa=3');
+    await preencherFormulario(page);
+    await page.getByRole('button', { name: 'Enviar convite' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'Não foi possível enviar o convite. Tente de novo.' })).toBeVisible();
+    await semRolagemHorizontal(page);
+  });
+
+  test('infeliz: duplo envio manda um POST só e o botão fica desabilitado durante o envio', async ({ page }) => {
+    let envios = 0;
+    await rotasDoConvite(page, {
+      podeConvidar: true,
+      convite: async (route) => {
+        envios += 1;
+        await new Promise((liberar) => setTimeout(liberar, 400));
+        return json(route, 201, { pendente: true });
+      }
+    });
+    await page.goto('/pessoas/convidar?empresa=3');
+    await preencherFormulario(page);
+    const enviar = page.getByRole('button', { name: 'Enviar convite' });
+    await enviar.click();
+    await expect(enviar).toBeDisabled();
+    await enviar.click({ force: true });
+    await expect(page.getByRole('status')).toContainText('Convite enviado.');
+    expect(envios).toBe(1);
+  });
+
+  test('valor hostil: nome com HTML vai como texto, nunca como elemento, e nenhum diálogo de script abre', async ({ page }) => {
+    let corpoEnviado = null;
+    let dialogo = false;
+    page.on('dialog', (d) => {
+      dialogo = true;
+      return d.dismiss();
+    });
+    await rotasDoConvite(page, {
+      podeConvidar: true,
+      convite: async (route) => {
+        corpoEnviado = route.request().postDataJSON();
+        return json(route, 201, { pendente: true });
+      }
+    });
+    await page.goto('/pessoas/convidar?empresa=3');
+    await preencherFormulario(page, { nome: '<img src=x onerror=alert(1)>' });
+    await page.getByRole('button', { name: 'Enviar convite' }).click();
+    await expect(page.getByRole('status')).toContainText('Convite enviado.');
+    expect(corpoEnviado.nome).toBe('<img src=x onerror=alert(1)>');
+    await expect(page.locator('img[src="x"]')).toHaveCount(0);
+    expect(dialogo).toBe(false);
+    await semRolagemHorizontal(page);
   });
 });

@@ -4,7 +4,7 @@
 mod common;
 
 use banco::convite::{
-    ErroResposta as E, Escopo, Situacao, cancelar, listar_enviados, recusar, reenviar,
+    ErroResposta as E, Escopo, Situacao, cancelar, listar_enviados_pagina, recusar, reenviar,
 };
 use common::{Empresa, cargo_base, convidador, convidar};
 use common::{cpf, esc, exec, montar, nova_pessoa, pessoa_com_convite, segredo, um};
@@ -12,6 +12,14 @@ use sqlx::PgPool;
 
 async fn convite_de(pool: &PgPool, quem: i64, e: &Empresa, cargo: i64, n: u128) -> (i64, i64) {
     pessoa_com_convite(pool, quem, esc(cargo, e, &[]), n).await
+}
+
+// Itens da primeira página de convites enviados (`listar_enviados_pagina`), para os testes de regra da lista.
+async fn enviados(pool: &PgPool, quem: i64, s: &[u8]) -> Vec<banco::convite::ConviteEnviado> {
+    listar_enviados_pagina(pool, quem, 1, s)
+        .await
+        .unwrap()
+        .itens
 }
 
 // Ajusta datas e situação de um convite do teste (`sql` é a atribuição, só com literais do próprio teste).
@@ -82,11 +90,43 @@ async fn cpf_novo_nao_grava_convite_nem_aparece_na_lista() {
     assert_eq!(convites_da_nova, 0, "CPF novo não grava convite pendente");
 
     assert!(
-        listar_enviados(&pool, e.admin, &s)
+        listar_enviados_pagina(&pool, e.admin, 1, &s)
             .await
             .unwrap()
+            .itens
             .is_empty()
     );
+}
+
+// Paginação dos convites enviados (Django `ITENS_POR_PAGINA = 25`): 26 convites dão 25 na página 1 e 1 na 2; página
+// acima da última vira a última; zero vira a primeira; quem não convidou tem total 0. Sem o `LIMIT` do banco, a página 1
+// traria os 26 (mutação que reprova).
+#[tokio::test]
+async fn pagina_de_convites_enviados_tem_25_e_recorta_a_ultima() {
+    let (pool, e, tec) = montar().await;
+    let s = segredo(&pool).await;
+    for n in 800..826 {
+        convite_de(&pool, e.admin, &e, tec, n).await;
+    }
+    let primeira = listar_enviados_pagina(&pool, e.admin, 1, &s).await.unwrap();
+    assert_eq!(
+        (primeira.total, primeira.pagina, primeira.limite),
+        (26, 1, 25)
+    );
+    assert_eq!(primeira.itens.len(), 25);
+    let ultima = listar_enviados_pagina(&pool, e.admin, 2, &s).await.unwrap();
+    assert_eq!((ultima.pagina, ultima.itens.len()), (2, 1));
+    let alem = listar_enviados_pagina(&pool, e.admin, 99, &s)
+        .await
+        .unwrap();
+    assert_eq!((alem.pagina, alem.itens.len()), (2, 1));
+    let zero = listar_enviados_pagina(&pool, e.admin, 0, &s).await.unwrap();
+    assert_eq!((zero.pagina, zero.itens.len()), (1, 25));
+    let sem_envio = convidador(&pool, &e, "usuario").await;
+    let vazia = listar_enviados_pagina(&pool, sem_envio, 1, &s)
+        .await
+        .unwrap();
+    assert_eq!((vazia.total, vazia.pagina, vazia.itens.len()), (0, 1, 0));
 }
 
 // Só os convites de quem chama: sem resposta, com fim no futuro ou aberto, vencidos há menos de 30 dias (`vencido` marca
@@ -126,7 +166,7 @@ async fn lista_so_os_enviados_de_quem_chama_sem_resposta_e_no_prazo() {
         507,
     )
     .await;
-    let lista = listar_enviados(&pool, e.admin, &s).await.unwrap();
+    let lista = enviados(&pool, e.admin, &s).await;
     let ids: Vec<(i64, bool)> = lista.iter().map(|c| (c.id, c.vencido)).collect();
     assert_eq!(
         ids,
@@ -140,19 +180,14 @@ async fn lista_so_os_enviados_de_quem_chama_sem_resposta_e_no_prazo() {
             .any(|c| c.id == de_outro || c.id == vencido_antigo)
     );
 
-    let do_curador = listar_enviados(&pool, curador, &s).await.unwrap();
+    let do_curador = enviados(&pool, curador, &s).await;
     assert_eq!(
         do_curador.iter().map(|c| c.id).collect::<Vec<_>>(),
         vec![de_outro],
         "o curador vê só o que enviou"
     );
     let sem_convites = nova_pessoa(&pool, false, None).await;
-    assert!(
-        listar_enviados(&pool, sem_convites, &s)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(enviados(&pool, sem_convites, &s).await.is_empty());
 }
 
 // Fatia 1 da Fase 4 (paridade Django `_onde`): `onde` nos três formatos (empresa inteira, fazenda, fazenda › sub-área) e
@@ -190,7 +225,10 @@ async fn onde_tem_tres_formatos_e_empresa_id_e_nao_mostra_convite_alheio() {
         523,
     )
     .await;
-    let lista = listar_enviados(&pool, e.admin, &s).await.unwrap();
+    let lista = listar_enviados_pagina(&pool, e.admin, 1, &s)
+        .await
+        .unwrap()
+        .itens;
     let onde_de = |id: i64| {
         lista
             .iter()
@@ -213,16 +251,25 @@ async fn onde_tem_tres_formatos_e_empresa_id_e_nao_mostra_convite_alheio() {
 async fn convite_alheio_nao_aparece_no_onde_do_admin() {
     let (pool, e, tec) = montar().await;
     let s = segredo(&pool).await;
-    let admin_lista = listar_enviados(&pool, e.admin, &s).await.unwrap();
+    let admin_lista = listar_enviados_pagina(&pool, e.admin, 1, &s)
+        .await
+        .unwrap()
+        .itens;
     let curador = convidador(&pool, &e, "curador").await;
     let (_, do_curador) = convite_de(&pool, curador, &e, tec, 524).await;
-    let onde_admin = listar_enviados(&pool, e.admin, &s).await.unwrap();
+    let onde_admin = listar_enviados_pagina(&pool, e.admin, 1, &s)
+        .await
+        .unwrap()
+        .itens;
     assert!(
         onde_admin.iter().all(|c| c.id != do_curador),
         "convite alheio fora da lista"
     );
     assert_eq!(admin_lista.len(), onde_admin.len());
-    let do_curador_lista = listar_enviados(&pool, curador, &s).await.unwrap();
+    let do_curador_lista = listar_enviados_pagina(&pool, curador, 1, &s)
+        .await
+        .unwrap()
+        .itens;
     assert_eq!(
         do_curador_lista
             .iter()
@@ -240,9 +287,10 @@ async fn plataforma_ve_o_proprio_e_quem_perde_o_poder_deixa_de_listar() {
     let s = segredo(&pool).await;
     let plataforma = nova_pessoa(&pool, true, None).await;
     let (_, da_plataforma) = convite_de(&pool, plataforma, &e, tec, 511).await;
-    let ids: Vec<i64> = listar_enviados(&pool, plataforma, &s)
+    let ids: Vec<i64> = listar_enviados_pagina(&pool, plataforma, 1, &s)
         .await
         .unwrap()
+        .itens
         .iter()
         .map(|c| c.id)
         .collect();
@@ -250,16 +298,24 @@ async fn plataforma_ve_o_proprio_e_quem_perde_o_poder_deixa_de_listar() {
 
     let curador = convidador(&pool, &e, "curador").await;
     let (p, c) = convite_de(&pool, curador, &e, tec, 512).await;
-    assert_eq!(listar_enviados(&pool, curador, &s).await.unwrap().len(), 1);
+    assert_eq!(
+        listar_enviados_pagina(&pool, curador, 1, &s)
+            .await
+            .unwrap()
+            .itens
+            .len(),
+        1
+    );
     exec(
         &pool,
         format!("UPDATE app.concessao SET revogada_em = now() WHERE pessoa_id = {curador}"),
     )
     .await;
     assert!(
-        listar_enviados(&pool, curador, &s)
+        listar_enviados_pagina(&pool, curador, 1, &s)
             .await
             .unwrap()
+            .itens
             .is_empty()
     );
     assert!(matches!(
@@ -643,9 +699,10 @@ async fn pessoa_inativa_nao_lista_nem_mexe() {
     )
     .await;
     assert!(
-        listar_enviados(&pool, curador, &s)
+        listar_enviados_pagina(&pool, curador, 1, &s)
             .await
             .unwrap()
+            .itens
             .is_empty()
     );
     assert!(matches!(
@@ -658,9 +715,10 @@ async fn pessoa_inativa_nao_lista_nem_mexe() {
     ));
     assert!(!cancelado(&pool, c).await);
     assert!(
-        listar_enviados(&pool, inativo, &s)
+        listar_enviados_pagina(&pool, inativo, 1, &s)
             .await
             .unwrap()
+            .itens
             .is_empty()
     );
 }
@@ -682,9 +740,10 @@ async fn autor_rebaixado_a_curador_ainda_lista_cancela_e_reenvia_convite_de_cura
     )
     .await;
 
-    let ids: Vec<i64> = listar_enviados(&pool, autor, &s)
+    let ids: Vec<i64> = listar_enviados_pagina(&pool, autor, 1, &s)
         .await
         .unwrap()
+        .itens
         .iter()
         .map(|c| c.id)
         .collect();
@@ -718,9 +777,10 @@ async fn autor_com_fim_menor_que_o_do_convite_ainda_lista_cancela_e_reenvia() {
     )
     .await;
 
-    let ids: Vec<i64> = listar_enviados(&pool, autor, &s)
+    let ids: Vec<i64> = listar_enviados_pagina(&pool, autor, 1, &s)
         .await
         .unwrap()
+        .itens
         .iter()
         .map(|c| c.id)
         .collect();
@@ -756,9 +816,10 @@ async fn escopo_arquivado_lista_mas_cancelar_e_reenviar_dao_nao_encontrado() {
     )
     .await;
 
-    let ids: Vec<i64> = listar_enviados(&pool, e.admin, &s)
+    let ids: Vec<i64> = listar_enviados_pagina(&pool, e.admin, 1, &s)
         .await
         .unwrap()
+        .itens
         .iter()
         .map(|c| c.id)
         .collect();

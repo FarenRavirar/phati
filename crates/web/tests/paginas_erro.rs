@@ -411,3 +411,59 @@ async fn form_de_navegador_sem_token_csrf_recebe_formulario_vencido() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+// Rotas SvelteKit com ssr=false não podem cair no fallback estático: o axum entrega spa.html só com sessão.
+#[tokio::test]
+async fn paginas_de_gestao_entregam_casca_spa_com_sessao_e_redirecionam_sem_sessao() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = app_com_casca(&pool, build_com_casca("gestao")).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    for caminho in ["/empresa/3/cargos", "/empresa/3/categorias-de-dado"] {
+        let resposta = requisitar(&app, Some(&cookie), Some("text/html"), caminho).await;
+        assert_eq!(resposta.status(), StatusCode::OK, "{caminho}");
+        assert_eq!(
+            resposta.headers().get(header::CACHE_CONTROL).unwrap(),
+            "private, no-cache"
+        );
+        let (_, corpo) = status_e_corpo(resposta).await;
+        assert!(
+            String::from_utf8(corpo).unwrap().contains("CASCA-SPA"),
+            "{caminho}"
+        );
+
+        let uri = format!("{caminho}?aba=permissoes");
+        let sem_sessao = requisitar(&app, None, Some("text/html"), &uri).await;
+        assert_eq!(sem_sessao.status(), StatusCode::SEE_OTHER, "{caminho}");
+        assert_eq!(
+            sem_sessao
+                .headers()
+                .get(header::LOCATION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            format!("/entrar?aviso=sessao_expirada&proximo={caminho}?aba=permissoes"),
+            "{caminho}"
+        );
+    }
+
+    let externo = requisitar(
+        &app,
+        None,
+        Some("text/html"),
+        "/empresa/3/cargos?proximo=%2F%2Fevil.test",
+    )
+    .await;
+    assert_eq!(
+        externo
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "/entrar?aviso=sessao_expirada&proximo=/empresa/3/cargos?proximo=%252F%252Fevil.test"
+    );
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

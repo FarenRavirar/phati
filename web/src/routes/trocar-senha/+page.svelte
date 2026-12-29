@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { confirmarTroca, ehTemporaria, obterTokenTroca, TEXTOS, validarTroca } from '../../lib/acesso/trocar-senha';
+	import { confirmarTroca, obterTokenTroca, TEXTOS, validarTroca } from '../../lib/acesso/trocar-senha';
 	import { urlDeLoginPorSessao } from '../../lib/acesso/sessao';
 	import Publica from '../../lib/molde/Publica.svelte';
 
@@ -17,7 +17,6 @@
 	onMount(() => {
 		// O destino vem da URL (`?proximo=`), como no formulário Django; o servidor confere de novo ao entrar.
 		proximo = new URLSearchParams(window.location.search).get('proximo') ?? '';
-		void ehTemporaria().then((valor) => (temporaria = valor));
 		void carregarToken();
 	});
 
@@ -28,8 +27,10 @@
 		buscandoToken = false;
 		if (resultado.ok) {
 			token = resultado.token;
+			temporaria = resultado.temporaria;
 			erro = '';
 		} else {
+			temporaria = false;
 			erro = resultado.mensagem;
 		}
 	}
@@ -71,12 +72,12 @@
 		</div>
 	</div>
 
-	{#if temporaria}
-		<div class="ag-aviso" data-tipo="aviso" role="status"><div class="ag-aviso-corpo"><p class="ag-aviso-texto">{TEXTOS.temporaria}</p></div></div>
-	{/if}
-
 	{#if erro}
 		<div class="ag-aviso" data-tipo="erro" role="alert"><div class="ag-aviso-corpo"><p class="ag-aviso-texto">{erro}</p></div></div>
+	{/if}
+
+	{#if temporaria}
+		<div class="ag-aviso" data-tipo="info" role="status"><div class="ag-aviso-corpo"><p class="ag-aviso-texto">{TEXTOS.temporaria}</p></div></div>
 	{/if}
 
 	{#if erro && token === ''}

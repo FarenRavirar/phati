@@ -209,7 +209,7 @@ pub const CAMPOS_PERMITIDOS: &[(&str, &[&str])] = &[
         "concessao_criada",
         &["pessoa_id", "cargo_id", "fazenda_id", "sub_area_id"],
     ),
-    ("concessao_revogada", &["pessoa_id"]),
+    ("concessao_revogada", &["pessoa_id", "motivo"]),
     (
         "titularidade_transferida",
         &["de", "para", "pessoa_id", "justificativa"],

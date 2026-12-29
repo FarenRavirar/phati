@@ -5,7 +5,9 @@
 //! Sessão, CSRF e `no-store` vêm das camadas gerais e da lista de identidade. O e-mail do reenvio sai depois do commit,
 //! e falha de envio não desfaz o reenvio. Nada de CPF nem nome de pessoa no log.
 //!
-//! Contrato de `GET /convites-enviados` (fatia 1 da Fase 4, paridade com o Django): lista JSON de objetos com `id`,
+//! Contrato de `GET /convites-enviados` (fatia 1 da Fase 4, paridade com o Django): objeto JSON
+//! `{"itens", "pagina", "limite", "total"}`, com 25 convites por página (`?pagina=`, inválida vira 1, acima da última
+//! vale a última; `ITENS_POR_PAGINA` do Django). Cada item é um objeto com `id`,
 //! `cargo_nome`, `empresa_nome`, `criado_em` e `expira_em` (UTC, RFC 3339), `vencido`, mais `empresa_id` (número, a
 //! empresa do convite) e `onde` (texto): "Empresa inteira" sem fazenda, "<Fazenda>" com fazenda, ou
 //! "<Fazenda> › <Sub-área>" com sub-área (`_onde` do Django, `servidor/projeto/pessoas_paginas.py:115-119`). Lista de
@@ -18,26 +20,43 @@ use crate::envio;
 use crate::responder_convite::{id_do_convite, resposta_de_erro};
 use axum::{
     Json,
-    extract::{OriginalUri, Path, State},
+    extract::{OriginalUri, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use banco::busca::pagina_da_busca;
 use banco::convite::{ConviteEnviado, Reenvio};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_sessions::Session;
+
+#[derive(Debug, Deserialize, Default)]
+pub struct Parametros {
+    pub pagina: Option<String>,
+}
 
 pub async fn listar(
     State(estado): State<EstadoWeb>,
     OriginalUri(uri): OriginalUri,
     session: Session,
+    Query(parametros): Query<Parametros>,
 ) -> Response {
     let quem = match sessao_pessoa(&session, &uri).await {
         Ok(pessoa) => pessoa,
         Err(resposta) => return resposta,
     };
-    match banco::convite::listar_enviados(&estado.pool, quem, &estado.segredo_rls).await {
-        Ok(convites) => {
-            let corpo: Vec<Value> = convites.iter().map(de_convite).collect();
+    let pagina = pagina_da_busca(parametros.pagina.as_deref());
+    match banco::convite::listar_enviados_pagina(&estado.pool, quem, pagina, &estado.segredo_rls)
+        .await
+    {
+        Ok(pagina) => {
+            let itens: Vec<Value> = pagina.itens.iter().map(de_convite).collect();
+            let corpo = json!({
+                "itens": itens,
+                "pagina": pagina.pagina,
+                "limite": pagina.limite,
+                "total": pagina.total,
+            });
             (StatusCode::OK, Json(corpo)).into_response()
         }
         Err(_) => {

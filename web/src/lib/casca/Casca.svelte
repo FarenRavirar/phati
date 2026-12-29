@@ -2,7 +2,7 @@
 	import { untrack, type Snippet } from 'svelte';
 	import { buscarTokenCsrf, obterToken } from '../acesso/login';
 	import { sair, TEXTOS_SAIR } from '../acesso/sair';
-	import { buscarEscopo, filtrarEscopo, type EmpresaEscopo } from '../escopo/escopo';
+	import { buscarEscopo, filtrarEscopo, linksDoMenu, type EmpresaEscopo } from '../escopo/escopo';
 	import { podeCriarEmpresa } from '../empresas/empresa-nova';
 	import { urlDeLoginPorSessao } from '../acesso/sessao';
 	import { page } from '$app/state';
@@ -102,6 +102,10 @@
 							{#each empresa.fazendas as fazenda (fazenda.id)}
 								<!-- data-sveltekit-reload: a CSP vem do documento (fazenda.rs, connect-src do satélite); sem recarga o documento de /inicio segue sem o satélite. -->
 								<a class="ag-nav-item" href="/empresa/{empresa.id}/fazenda/{fazenda.id}" data-sveltekit-reload>{fazenda.nome}</a>
+							{/each}
+							<!-- Gestão da empresa: os links vêm do menu do servidor (linksDoMenu), nunca de papel fixo. -->
+							{#each linksDoMenu(empresa) as link (link.href)}
+								<a class="ag-nav-item" href={link.href}>{link.rotulo}</a>
 							{/each}
 						</div>
 					{/each}

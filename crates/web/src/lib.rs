@@ -1,7 +1,10 @@
 pub mod busca;
+mod cargos;
 pub mod catalogo;
+mod concessoes;
 pub mod contrato;
 mod convidar;
+mod convite_opcoes;
 mod convites_enviados;
 mod criar_empresa;
 pub mod envio;
@@ -152,6 +155,9 @@ const ROTAS_IDENTIDADE: &[&str] = &[
     "/convites",
     "/convites-enviados",
     "/pessoas",
+    "/cargos",
+    "/permissoes-cargo",
+    "/categorias-dado",
 ];
 
 /// Caminho canônico para a comparação: sem barra final e sem `/index.html` de uma pasta (`/esqueci-senha/` e
@@ -267,6 +273,9 @@ fn e_rota_de_identidade(uri: &axum::http::Uri) -> bool {
     // Todas as rotas de convite são de identidade, inclusive o id que não é número (que responde 404).
     caminho.starts_with("/convites/")
         || caminho.starts_with("/convites-enviados/")
+        || caminho.starts_with("/cargos/")
+        || caminho.starts_with("/categorias-dado/")
+        || caminho.starts_with("/pessoas/")
         || ROTAS_IDENTIDADE.contains(&caminho)
 }
 
@@ -673,7 +682,39 @@ pub fn roteador_com_envio(
             "/convites/{convite_id}/recusar",
             post(responder_convite::recusar),
         )
+        .route(
+            "/cargos",
+            get(cargos::listar_cargos).post(cargos::criar_cargo),
+        )
+        .route("/cargos/{cargo_id}", get(cargos::detalhar_cargo))
+        .route("/cargos/{cargo_id}/alterar", post(cargos::alterar_cargo))
+        .route("/permissoes-cargo", get(cargos::catalogo_permissoes))
+        .route(
+            "/categorias-dado",
+            get(cargos::listar_categorias).post(cargos::criar_categoria),
+        )
+        .route(
+            "/categorias-dado/{categoria_id}/renomear",
+            post(cargos::renomear_categoria),
+        )
+        .route(
+            "/categorias-dado/{categoria_id}/arquivar",
+            post(cargos::arquivar_categoria),
+        )
+        .route(
+            "/categorias-dado/{categoria_id}/desarquivar",
+            post(cargos::desarquivar_categoria),
+        )
         .route("/pessoas", get(pessoas::listar))
+        .route(
+            "/pessoas/{pessoa_id}/concessoes",
+            post(concessoes::conceder),
+        )
+        .route(
+            "/pessoas/{pessoa_id}/concessoes/{concessao_id}/revogar",
+            get(concessoes::confirmar_revogacao).post(concessoes::revogar),
+        )
+        .route("/convites/opcoes", get(convite_opcoes::opcoes))
         .route("/convites-enviados", get(convites_enviados::listar))
         .route(
             "/convites-enviados/{convite_id}",
@@ -685,6 +726,11 @@ pub fn roteador_com_envio(
         )
         .route("/fazendas", get(catalogo::listar_fazendas))
         .route("/escopo", get(catalogo::escopo))
+        .route("/empresa/{empresa_id}/cargos", get(pagina_gestao))
+        .route(
+            "/empresa/{empresa_id}/categorias-de-dado",
+            get(pagina_gestao),
+        )
         .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}",
             get(fazenda::pagina),
@@ -872,6 +918,27 @@ async fn inicio(State(estado): State<EstadoWeb>, session: Session) -> Response {
         return Redirect::to("/entrar?proximo=/").into_response();
     }
     casca_do_build(&estado, "/inicio/index.html").await
+}
+
+/// Páginas de gestão são rotas SPA: o servidor só entrega a casca depois de validar a sessão. As APIs da tela
+/// verificam novamente a permissão efetiva antes de devolver ou alterar dados.
+async fn pagina_gestao(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+) -> Response {
+    if !sessao_valida(&session).await {
+        let destino = uri
+            .path_and_query()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "/painel".to_owned());
+        return Redirect::to(&format!(
+            "/entrar?aviso=sessao_expirada&proximo={}",
+            percent_encode(&destino_interna(&destino))
+        ))
+        .into_response();
+    }
+    casca_do_build(&estado, "/spa.html").await
 }
 
 async fn entrar_post(

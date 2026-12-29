@@ -13,6 +13,17 @@ import {
 	ultimoAcessoVisivel
 } from './pessoas';
 
+// Subtítulo do cabeçalho: texto do Django (pessoas_paginas.py). O botão Convidar pessoa só existe com pode_convidar do servidor (tela de convite em routes/pessoas/convidar).
+describe('cabeçalho de Pessoas (subtítulo, como o Django)', () => {
+	it('caminho feliz: subtítulo com o nome da empresa', () => {
+		expect(TEXTOS.descricao('Empresa Sintetica')).toBe('Quem acessa a Empresa Sintetica, com qual cargo e onde.');
+	});
+
+	it('caminho infeliz: nome vazio mantém o texto sem inventar empresa', () => {
+		expect(TEXTOS.descricao('')).toBe('Quem acessa a , com qual cargo e onde.');
+	});
+});
+
 const json = (status: number, corpo: unknown) =>
 	new Response(JSON.stringify(corpo), { status, headers: { 'content-type': 'application/json' } });
 
@@ -43,7 +54,7 @@ const pessoaBase = {
 
 describe('lerPessoa e lerLista (forma da API, valor externo como unknown)', () => {
 	it('caminho feliz: lista com pessoa completa e a página de 25', () => {
-		const lista = lerLista({ itens: [{ ...pessoaBase, ultimo_acesso: null }], pagina: 1, limite: 25, total: 1 });
+		const lista = lerLista({ itens: [{ ...pessoaBase, ultimo_acesso: null }], pagina: 1, limite: 25, total: 1, pode_convidar: true, empresa_nome: 'Empresa Sintetica' });
 		expect(lista?.total).toBe(1);
 		expect(lista?.itens[0].ultimo_acesso).toBeNull();
 	});
@@ -55,10 +66,23 @@ describe('lerPessoa e lerLista (forma da API, valor externo como unknown)', () =
 	});
 
 	it('infeliz: item quebrado derruba a lista inteira (nunca lista parcial)', () => {
-		expect(lerLista({ itens: [{ ...pessoaBase, id: 0 }], pagina: 1, limite: 25, total: 1 })).toBeNull();
-		expect(lerLista({ itens: [{ ...pessoaBase, ultimo_acesso: 42 }], pagina: 1, limite: 25, total: 1 })).toBeNull();
-		expect(lerLista({ itens: [], pagina: 1, limite: 25, total: -1 })).toBeNull();
+		expect(lerLista({ itens: [{ ...pessoaBase, id: 0 }], pagina: 1, limite: 25, total: 1, pode_convidar: true, empresa_nome: 'Empresa Sintetica' })).toBeNull();
+		expect(lerLista({ itens: [{ ...pessoaBase, ultimo_acesso: 42 }], pagina: 1, limite: 25, total: 1, pode_convidar: true, empresa_nome: 'Empresa Sintetica' })).toBeNull();
+		expect(lerLista({ itens: [], pagina: 1, limite: 25, total: -1, pode_convidar: true, empresa_nome: 'Empresa Sintetica' })).toBeNull();
 		expect(lerLista('texto')).toBeNull();
+	});
+
+	it('pode_convidar e empresa_nome: sem um dos dois, ou com tipo errado, a lista falha (não presume "não pode")', () => {
+		const base = { itens: [], pagina: 1, limite: 25, total: 0 };
+		expect(lerLista({ ...base, empresa_nome: 'Empresa Sintetica' })).toBeNull();
+		expect(lerLista({ ...base, pode_convidar: true })).toBeNull();
+		expect(lerLista({ ...base, pode_convidar: 'sim', empresa_nome: 'Empresa Sintetica' })).toBeNull();
+		expect(lerLista({ ...base, pode_convidar: true, empresa_nome: null })).toBeNull();
+	});
+
+	it('pode_convidar false e empresa_nome vêm na lista tipada, como a API entrega', () => {
+		const lista = lerLista({ itens: [], pagina: 1, limite: 25, total: 0, pode_convidar: false, empresa_nome: 'Empresa Sintetica' });
+		expect(lista).toEqual({ itens: [], pagina: 1, limite: 25, total: 0, pode_convidar: false, empresa_nome: 'Empresa Sintetica' });
 	});
 
 	it('valor hostil em nome não quebra a leitura (é texto, quem exibe escapa)', () => {
@@ -125,9 +149,9 @@ describe('textos do prazo', () => {
 
 describe('buscarPessoas (GET /pessoas?empresa=)', () => {
 	it('caminho feliz: manda empresa, página e limite; devolve a lista', async () => {
-		const { fetcher, pedidos } = fetchFalso(json(200, { itens: [], pagina: 2, limite: 25, total: 0 }));
+		const { fetcher, pedidos } = fetchFalso(json(200, { itens: [], pagina: 2, limite: 25, total: 0, pode_convidar: false, empresa_nome: 'Empresa Sintetica' }));
 		const r = await buscarPessoas(3, 2, fetcher);
-		expect(r).toEqual({ ok: true, lista: { itens: [], pagina: 2, limite: 25, total: 0 } });
+		expect(r).toEqual({ ok: true, lista: { itens: [], pagina: 2, limite: 25, total: 0, pode_convidar: false, empresa_nome: 'Empresa Sintetica' } });
 		expect(pedidos[0].url).toBe('/pessoas?empresa=3&pagina=2&limite=25');
 		expect((pedidos[0].init?.headers as Record<string, string>).Accept).toBe('application/json');
 	});

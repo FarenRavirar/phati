@@ -6,15 +6,15 @@ import {
 	dataCurta,
 	iniciais,
 	lerEnviado,
-	lerLista,
+	lerListaEnviados,
 	lerRecebido,
 	mensagemDeFalha,
-	paginar,
 	responderConvite,
 	textoDataDoEnviado,
 	textoDoRecebido,
 	TEXTOS
 } from './convites';
+import { lerLista } from '../validacao';
 
 const json = (corpo: unknown, status = 200) =>
 	new Response(JSON.stringify(corpo), { status, headers: { 'content-type': 'application/json' } });
@@ -97,25 +97,25 @@ describe('datas no fuso de TIME_ZONE (America/Sao_Paulo)', () => {
 	});
 });
 
-describe('iniciais e paginação', () => {
+describe('iniciais', () => {
 	it('caminho feliz: iniciais das duas primeiras palavras; vazio não quebra', () => {
 		expect(iniciais('Fazenda Santa Maria Ltda')).toBe('FS');
 		expect(iniciais('')).toBe('');
 	});
+});
 
-	it('26 itens paginam em 25 + 1, e a segunda página traz só o último', () => {
-		const itens = Array.from({ length: 26 }, (_, i) => i + 1);
-		const primeira = paginar(itens, 1);
-		expect(primeira.itens).toHaveLength(25);
-		expect(primeira.paginas).toBe(2);
-		expect(paginar(itens, 2).itens).toEqual([26]);
+// Página do servidor: {itens, pagina, limite, total} (convites_enviados.rs). Qualquer campo fora da forma recusa a página.
+describe('lerListaEnviados (paginação do servidor, 25 por página)', () => {
+	it('caminho feliz: página com itens, número da página, limite e total', () => {
+		expect(lerListaEnviados({ itens: [enviado], pagina: 2, limite: 25, total: 26 })).toEqual({ itens: [enviado], pagina: 2, limite: 25, total: 26 });
 	});
 
-	it('página fora da faixa é levada para a última; lista vazia tem uma página vazia', () => {
-		const itens = Array.from({ length: 26 }, (_, i) => i + 1);
-		expect(paginar(itens, 9).pagina).toBe(2);
-		expect(paginar(itens, 0).pagina).toBe(1);
-		expect(paginar([], 1)).toEqual({ itens: [], pagina: 1, paginas: 1, total: 0 });
+	it('caminho infeliz: corpo que é lista (sem paginação), item quebrado ou campo ausente recusa a página', () => {
+		expect(lerListaEnviados([enviado])).toBeNull();
+		expect(lerListaEnviados({ itens: [enviado], limite: 25, total: 1 })).toBeNull();
+		expect(lerListaEnviados({ itens: [enviado], pagina: 1, limite: 25 })).toBeNull();
+		expect(lerListaEnviados({ itens: [{ ...enviado, vencido: 'não' }], pagina: 1, limite: 25, total: 1 })).toBeNull();
+		expect(lerListaEnviados({ itens: [], pagina: 1, limite: 25, total: -1 })).toBeNull();
 	});
 });
 
@@ -132,18 +132,23 @@ describe('buscarRecebidos e buscarEnviados', () => {
 	it('falha de rede, 500 e JSON de formato errado viram falha (não "sem convites")', async () => {
 		expect(await buscarRecebidos(fetchComRota(() => new TypeError('rede')).fetcher)).toEqual({ ok: false, motivo: 'falha' });
 		expect(await buscarRecebidos(fetchComRota(() => json({ erro: 'interno' }, 500)).fetcher)).toEqual({ ok: false, motivo: 'falha' });
-		expect(await buscarEnviados(fetchComRota(() => json({ itens: [] })).fetcher)).toEqual({ ok: false, motivo: 'falha' });
-		expect(await buscarEnviados(fetchComRota(() => new Response('não é json', { status: 200 })).fetcher)).toEqual({ ok: false, motivo: 'falha' });
+		// Lista pura (formato antigo, sem paginação) é falha: a tela não mostra convites sem o total da página.
+		expect(await buscarEnviados(1, fetchComRota(() => json([enviado])).fetcher)).toEqual({ ok: false, motivo: 'falha' });
+		expect(await buscarEnviados(1, fetchComRota(() => json({ itens: [] })).fetcher)).toEqual({ ok: false, motivo: 'falha' });
+		expect(await buscarEnviados(1, fetchComRota(() => new Response('não é json', { status: 200 })).fetcher)).toEqual({ ok: false, motivo: 'falha' });
+		expect(await buscarEnviados(1, fetchComRota(() => json({ erro: 'interno' }, 500)).fetcher)).toEqual({ ok: false, motivo: 'falha' });
 	});
 
 	it('sessão vencida (redirect para o login) vira motivo sessao, não lista', async () => {
 		expect(await buscarRecebidos(fetchComRota(() => redirecionada()).fetcher)).toEqual({ ok: false, motivo: 'sessao' });
-		expect(await buscarEnviados(fetchComRota(() => redirecionada()).fetcher)).toEqual({ ok: false, motivo: 'sessao' });
+		expect(await buscarEnviados(1, fetchComRota(() => redirecionada()).fetcher)).toEqual({ ok: false, motivo: 'sessao' });
 	});
 
-	it('enviados: lista válida sai tipada', async () => {
-		const r = await buscarEnviados(fetchComRota(() => json([enviado])).fetcher);
-		expect(r.ok && r.itens).toEqual([enviado]);
+	it('enviados: pede a página na URL e devolve a página tipada (itens, pagina, limite, total)', async () => {
+		const { fetcher, pedidos } = fetchComRota(() => json({ itens: [enviado], pagina: 2, limite: 25, total: 26 }));
+		const r = await buscarEnviados(2, fetcher);
+		expect(pedidos[0].url).toBe('/convites-enviados?pagina=2');
+		expect(r).toEqual({ ok: true, lista: { itens: [enviado], pagina: 2, limite: 25, total: 26 } });
 	});
 });
 

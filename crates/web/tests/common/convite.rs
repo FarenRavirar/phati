@@ -32,8 +32,13 @@ pub struct Cenario {
 
 // Empresa com a pessoa 7 de Administrador da empresa inteira, uma fazenda e sessão logada. `porta` é o SMTP do envio.
 pub async fn cenario(porta: u16) -> Cenario {
+    cenario_com_build(porta, None).await
+}
+
+/// Cenário com o build de casca (`estatico`) no caminho dado; `cenario` passa `None`.
+pub async fn cenario_com_build(porta: u16, estatico: Option<std::path::PathBuf>) -> Cenario {
     let (app, como_app, superusuario, base, nome) =
-        app_com_envio_e_pool(config_para(porta), None).await;
+        app_com_envio_e_pool(config_para(porta), estatico).await;
     let e = empresa(&superusuario).await;
     let admin = cargo_base(&superusuario, e.id, "administrador").await;
     conceder(&superusuario, PESSOA_LOGIN, admin, e.id, None, &[]).await;
