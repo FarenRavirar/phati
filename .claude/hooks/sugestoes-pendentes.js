@@ -26,7 +26,7 @@ function textoNatural(valor) {
 }
 function extrair(valor) {
   const limpo = textoNatural(valor);
-  return limpo.split(/(?<=[.!?])\s+|\n(?=\s*[*+-]\s+)/).map((s) => s.trim().replace(/^[*+-]\s+/, '')).filter((s) => s && PISTAS.test(s)).slice(0, MAX);
+  return limpo.split(/(?<=[.!?])\s+|\n(?=\s*(?:[*+-]\s*)?(?:sugest[aã]o\s*:|sugiro\b|recomendo\b|achado\s+n[aã]o\s+bloqueante\b|melhoria\s+sugerida\b|update\s+available\b))/i).map((s) => s.trim().replace(/^[*+-]\s+/, '')).filter((s) => s && PISTAS.test(s)).slice(0, MAX);
 }
 function diretório(home) { return process.env.PHATI_SUGESTOES_DIR || path.join(home, '.claude', 'state', 'sugestoes-pendentes'); }
 function arquivo(home, id) { return path.join(diretório(home), `${id}.json`); }
@@ -50,7 +50,7 @@ function cita(pergunta, sugestao) {
     .replace(/^\s*(?:sugest[aã]o\s*:|sugiro\b|recomendo\b|achado\s+n[aã]o\s+bloqueante\s*:|melhoria\s+sugerida\s*:|update\s+available\s*:)\s*/i, '')
     .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const texto = normalizar(pergunta).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  return proposta.length >= 8 && texto.includes(proposta);
+  return proposta.length >= 8 && ` ${texto} `.includes(` ${proposta} `);
 }
 function processar(input, home = os.homedir()) {
   if (!input || typeof input.session_id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(input.session_id)) return null;
@@ -63,7 +63,11 @@ function processar(input, home = os.homedir()) {
     if (input.tool_name === 'AskUserQuestion') {
       const perguntas = input?.tool_input?.questions;
       const respostas = JSON.stringify(input.tool_response?.answers || {});
-      estado.pendentes = estado.pendentes.filter((item) => !(Array.isArray(perguntas) && perguntas.some((q) => typeof q?.question === 'string' && cita(q.question, item)) && respostas.length > 2));
+      estado.pendentes = estado.pendentes.filter((item) => !(Array.isArray(perguntas) && perguntas.some((q) => {
+        if (typeof q?.question !== 'string') return false;
+        const textos = [q.question, ...(Array.isArray(q.options) ? q.options.flatMap((o) => [o?.label, o?.description]) : [])];
+        return textos.some((texto) => typeof texto === 'string' && cita(texto, item));
+      }) && respostas.length > 2));
     } else {
       for (const item of extrair(textosResposta(input.tool_response).join('\n'))) if (!estado.pendentes.includes(item)) estado.pendentes.push(item);
       estado.pendentes = estado.pendentes.slice(-MAX);

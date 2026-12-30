@@ -80,6 +80,22 @@ test('infeliz: perguntas diferentes não combinam para baixar pendência', () =>
   run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Como usar isso?', options: [] }, { question: 'Qual API?', options: [] }] }, tool_response: { answers: { x: 'Sim' } } });
   assert.equal(ler().pendentes.length, 1);
 }));
+test('feliz: sugestões consecutivas em prosa ficam separadas', () => {
+  assert.deepEqual(extrair('Sugestão: restringir concorrência\nSugestão: registrar métricas.'), [
+    'Sugestão: restringir concorrência',
+    'Sugestão: registrar métricas.',
+  ]);
+});
+test('infeliz: palavra-alvo parcial dentro de outra palavra não baixa pendência', () => caso((run, ler) => {
+  run(prompt('Sugestão: usar Redis.'));
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Devemos usar RedisCluster?', options: [] }] }, tool_response: { answers: { x: 'Sim' } } });
+  assert.equal(ler().pendentes.length, 1);
+}));
+test('feliz: opção escolhida da pergunta pode citar a sugestão', () => caso((run, ler) => {
+  run(prompt('Sugestão: reduzir o timeout da fila.'));
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Qual ajuste devemos aplicar à fila?', options: [{ label: 'Reduzir o timeout da fila', description: 'Recomendado' }] }] }, tool_response: { answers: { x: 'Reduzir o timeout da fila' } } });
+  assert.equal(ler().pendentes.length, 0);
+}));
 test('infeliz: Stop ativo não entra em laço; teto libera e pendência volta no turno seguinte', () => caso((run, ler) => {
   run(prompt('Achado não bloqueante: revisar timeout da fila.'));
   assert.equal(run(stop(true)), null);
