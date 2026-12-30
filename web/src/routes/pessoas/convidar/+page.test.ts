@@ -41,11 +41,6 @@ describe('tela /pessoas/convidar (Convidar pessoa)', () => {
 		expect(fonte).toContain("estado = opcoes.motivo === 'negado' ? 'negado' : opcoes.motivo === 'nao_encontrado' ? 'nao_encontrado' : 'falha';");
 	});
 
-	it('escopo inicial usa o primeiro lugar autorizado, não presume empresa inteira', () => {
-		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
-		expect(fonte).toContain('formulario.escopo = lugares[0] ? valorDoLugar(lugares[0])');
-	});
-
 	it('duplo envio: o segundo envio não sai enquanto o primeiro está em voo, e o botão fica desabilitado', () => {
 		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
 		expect(fonte).toContain('if (enviando) return;');
@@ -57,6 +52,13 @@ describe('tela /pessoas/convidar (Convidar pessoa)', () => {
 		expect(fonte).toContain("estado = 'negado'");
 		expect(fonte).toContain("'nao_encontrado'");
 		expect(fonte).toContain('urlDeLoginPorSessao(');
+	});
+
+	it('paridade Django: não pré-seleciona o lugar e lugar não permitido pelo novo cargo volta a vazio', () => {
+		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+		expect(fonte).toContain("formulario.escopo = ''");
+		expect(fonte).not.toContain('lugares[0]');
+		expect(fonte).not.toContain('const novo =');
 	});
 
 	it('categorias são filtradas pelo cargo e lugar escolhidos, e o limite de fim entra na validação', () => {

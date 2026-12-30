@@ -8,6 +8,7 @@ import {
 	enviarConvite,
 	hojeEmSaoPaulo,
 	limiteDeFim,
+	lugaresDoCargo,
 	mensagemDeFalha,
 	montarCorpo,
 	selecaoCategoriaPermitida,
@@ -157,6 +158,15 @@ describe('combinações por cargo e lugar (categorias e limite de fim)', () => {
 		expect(categoriasDoCargoELugar(opcoes, 2, 'sub-11-41').map((c) => c.id)).toEqual([22]);
 		expect(categoriasDoCargoELugar(opcoes, 3, 'fazenda-11')).toEqual([]);
 		expect(combinacoesDoCargoELugar(opcoes, 2, 'empresa')).toEqual([]);
+	});
+
+	it('lugares exibidos são os autorizados para o cargo; cargo sem combinação não oferece lugares', () => {
+		expect(lugaresDoCargo(opcoes, 2).map((lugar) => valorDoLugar(lugar))).toEqual([
+			'fazenda-11',
+			'sub-11-41'
+		]);
+		expect(lugaresDoCargo(opcoes, 3).map((lugar) => valorDoLugar(lugar))).toEqual(['fazenda-11']);
+		expect(lugaresDoCargo(opcoes, 99)).toEqual([]);
 	});
 
 	it('seleção precisa caber inteira numa concessão; limite de fim sai da concessão compatível', () => {

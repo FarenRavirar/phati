@@ -244,6 +244,48 @@ test.describe('convidar pessoa (/pessoas/convidar)', () => {
     await entrar(page);
   });
 
+  test('sem cargo escolhido: "Onde vale" mostra o vazio e todos os lugares, como no Django, sem laço no $effect', async ({ page }) => {
+    const erros = [];
+    let envios = 0;
+    page.on('pageerror', (erro) => erros.push(erro.message));
+    await rotasDoConvite(page, {
+      podeConvidar: true,
+      convite: (route) => {
+        envios += 1;
+        return json(route, 201, { pendente: true });
+      }
+    });
+    await page.goto('/pessoas/convidar?empresa=3');
+    const onde = page.getByLabel('Onde vale', { exact: true });
+    const cargo = page.getByLabel('Cargo', { exact: true });
+    await expect(onde).toBeVisible();
+    await expect(cargo).toHaveValue('');
+    await expect(onde).toHaveValue('');
+    await expect(onde.locator('option')).toHaveText([
+      'Escolha uma opção',
+      'Empresa inteira',
+      'Fazenda Sintetica',
+      'Subárea Sintética'
+    ]);
+    await cargo.selectOption({ label: 'Técnico' });
+    await onde.selectOption({ label: 'Subárea Sintética' });
+    await expect(onde).toHaveValue('sub-11-111');
+    await cargo.selectOption({ label: 'Curador' });
+    await expect(onde.locator('option')).toHaveText([
+      'Escolha uma opção',
+      'Empresa inteira',
+      'Fazenda Sintetica'
+    ]);
+    await expect(onde).toHaveValue('');
+    await page.getByLabel('Nome', { exact: true }).fill('Ana Sintetica');
+    await page.getByLabel('E-mail', { exact: true }).fill('ana.sintetica@exemplo.test');
+    await page.getByLabel('CPF', { exact: true }).fill('00000000000');
+    await page.getByRole('button', { name: 'Enviar convite' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'Escolha onde o acesso vale.' })).toBeVisible();
+    expect(envios).toBe(0);
+    expect(erros).toEqual([]);
+  });
+
   test('caminho feliz: o botão aparece com pode_convidar, o POST leva o corpo certo e a tela confirma o convite', async ({ page }) => {
     let corpoEnviado = null;
     await rotasDoConvite(page, {
@@ -303,6 +345,7 @@ test.describe('convidar pessoa (/pessoas/convidar)', () => {
     page.on('request', (request) => { if (request.url().includes('/convites/opcoes?empresa=3')) chamadasOpcoes += 1; });
     await page.goto('/pessoas/convidar?empresa=3');
     await page.getByLabel('Cargo', { exact: true }).selectOption({ label: 'Técnico' });
+    await page.getByLabel('Onde vale', { exact: true }).selectOption({ label: 'Empresa inteira' });
     await page.getByLabel('Categoria sintetica', { exact: true }).check();
     await expect(page.getByLabel('Categoria sintetica', { exact: true })).toBeChecked();
     await expect(page.getByLabel('Categoria sintetica B', { exact: true })).toBeDisabled();

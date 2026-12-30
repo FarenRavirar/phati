@@ -10,6 +10,7 @@
 		buscarOpcoes,
 	categoriaPodeSerSelecionada,
 		categoriasDoCargoELugar,
+		lugaresDoCargo,
 		combinacoesDoCargoELugar,
 		enviarConvite,
 		hojeEmSaoPaulo,
@@ -37,7 +38,7 @@
 		email: '',
 		cpf: '',
 		cargo: '',
-		escopo: 'empresa',
+		escopo: '',
 		categorias: [],
 		inicio: '',
 		fim: ''
@@ -50,8 +51,9 @@
 	let nomeEmpresa = $state('');
 
 	const cargos = $derived(dadosOpcoes?.cargos ?? []);
-	const lugares = $derived(dadosOpcoes?.lugares ?? []);
 	const cargoSelecionado = $derived(/^[1-9]\d*$/.test(formulario.cargo) ? Number(formulario.cargo) : 0);
+	// Sem cargo escolhido, "Onde vale" mostra todos os lugares (Django: Escolha uma opção + lugares da empresa); com cargo, só os autorizados.
+	const lugares = $derived(dadosOpcoes ? (cargoSelecionado > 0 ? lugaresDoCargo(dadosOpcoes, cargoSelecionado) : dadosOpcoes.lugares) : []);
 	const categoriasVisiveis = $derived(
 		dadosOpcoes ? categoriasDoCargoELugar(dadosOpcoes, cargoSelecionado, formulario.escopo) : []
 	);
@@ -73,7 +75,7 @@
 		empresa = nova;
 		nomeEmpresa = '';
 		dadosOpcoes = null;
-		formulario = { nome: '', email: '', cpf: '', cargo: '', escopo: 'empresa', categorias: [], inicio: '', fim: '' };
+		formulario = { nome: '', email: '', cpf: '', cargo: '', escopo: '', categorias: [], inicio: '', fim: '' };
 		erros = {};
 		erroGeral = '';
 		avisoCategorias = '';
@@ -81,9 +83,14 @@
 		void abrir(nova);
 	});
 
-	// Cargo ou lugar mudou: categorias que deixaram de ser permitidas (ou seleção que não cabe numa concessão) saem.
+	// Cargo ou lugar mudou: lugar que o novo cargo não permite volta a vazio (Django: "Escolha uma opção" até a pessoa
+	// escolher), e categorias que deixaram de ser permitidas (ou seleção que não cabe numa concessão) saem.
 	$effect(() => {
 		if (!dadosOpcoes) return;
+		if (formulario.escopo !== '' && !lugares.some((lugar) => valorDoLugar(lugar) === formulario.escopo)) {
+			formulario.escopo = '';
+			if (formulario.categorias.length > 0) formulario.categorias = [];
+		}
 		const permitidas = new Set(categoriasVisiveis.map((categoria) => categoria.id));
 		const filtradas = formulario.categorias.filter((id) => permitidas.has(id));
 		const grupos = combinacoesDoCargoELugar(dadosOpcoes, cargoSelecionado, formulario.escopo);
@@ -143,7 +150,6 @@
 		}
 		// Sem a lista o formulário não sai: campo que some em silêncio mudaria o convite.
 		dadosOpcoes = opcoes.opcoes;
-		formulario.escopo = lugares[0] ? valorDoLugar(lugares[0]) : '';
 		estado = 'formulario';
 	}
 
@@ -233,6 +239,7 @@
 					<label class="ag-rotulo" for="escopo">Onde vale</label>
 					<div class="ag-controle-wrap">
 						<select class="ag-controle" id="escopo" name="escopo" bind:value={formulario.escopo} onchange={() => (avisoCategorias = '')} aria-describedby="ajuda-escopo" aria-invalid={erros.escopo ? 'true' : undefined}>
+							<option value="">{TEXTOS.escolhaVazia}</option>
 							{#each lugares as lugar (valorDoLugar(lugar))}<option value={valorDoLugar(lugar)}>{lugar.onde}</option>{/each}
 						</select>
 					</div>

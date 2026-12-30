@@ -179,6 +179,12 @@ export function combinacoesDoCargoELugar(opcoes: Opcoes, cargoId: number, escopo
 	return opcoes.combinacoes.filter((c) => c.cargo_id === cargoId && chaveDoLugar(c) === escopo);
 }
 
+// Lugares em que o cargo escolhido aparece em ao menos uma combinação permitida.
+export function lugaresDoCargo(opcoes: Opcoes, cargoId: number): Lugar[] {
+	const permitidos = new Set(opcoes.combinacoes.filter((c) => c.cargo_id === cargoId).map(chaveDoLugar));
+	return opcoes.lugares.filter((lugar) => permitidos.has(valorDoLugar(lugar)));
+}
+
 // Categorias que o cargo/lugar escolhido aceita (união dos grupos das concessões que cobrem o par). Cargo que não aceita
 // categoria (Curador/Administrador) sai sem nenhuma; mudar o cargo ou o lugar muda a lista.
 export function categoriasDoCargoELugar(opcoes: Opcoes, cargoId: number, escopo: string): Categoria[] {
