@@ -749,9 +749,13 @@ async fn periodo_invertido_ou_inteiro_no_passado_e_recusado_sem_gravar() {
 }
 
 // Falha no meio da auditoria: a linha que falha desfaz o convite inteiro, na mesma transação.
+// Banco próprio: CREATE/DROP TRIGGER toma trava exclusiva em `app.evento_auditoria` e não pode tocar o compartilhado.
 #[tokio::test]
 async fn falha_da_auditoria_desfaz_o_convite() {
-    let (pool, e, cur, tec) = montar().await;
+    let (pool, base, banco_nome) = common::banco_isolado("convite_auditoria").await;
+    let e = empresa(&pool).await;
+    let cur = convidador(&pool, &e, "curador").await;
+    let tec = cargo_base(&pool, e.id, "tecnico").await;
     let pessoa = nova_pessoa(&pool, false, Some(&cpf(27))).await;
     let n = nanos();
     sqlx::raw_sql(AssertSqlSafe(format!(
@@ -775,6 +779,8 @@ async fn falha_da_auditoria_desfaz_o_convite() {
     .unwrap();
     assert!(matches!(r, Err(ErroConvidar::Banco(_))), "{r:?}");
     assert_eq!(convites_de(&pool, pessoa).await, 0);
+    pool.close().await;
+    common::limpar_banco(&base, &banco_nome).await;
 }
 
 // Papel app: sem contexto a autoridade nega, e o app não insere convite direto.

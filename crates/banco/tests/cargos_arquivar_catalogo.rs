@@ -230,9 +230,11 @@ async fn desarquivar_volta_a_categoria_e_recusa_a_ativa() {
 }
 
 // Atomicidade: se a auditoria falha, o arquivamento não fica gravado (mesma transação, como em convidar_por_cpf).
+// Banco próprio: CREATE/DROP TRIGGER toma trava exclusiva em `app.evento_auditoria` e não pode tocar o compartilhado.
 #[tokio::test]
 async fn falha_da_auditoria_desfaz_o_arquivamento() {
-    let (pool, e, _) = montar().await;
+    let (pool, base, banco_nome) = common::banco_isolado("cargos_auditoria").await;
+    let e = empresa(&pool).await;
     let s = segredo(&pool).await;
     let _ativa = categoria(&pool, e.admin, e.id, "Ativa de teste E").await;
     let alvo = categoria(&pool, e.admin, e.id, "Alvo de teste E").await;
@@ -258,6 +260,8 @@ async fn falha_da_auditoria_desfaz_o_arquivamento() {
     .unwrap();
     assert!(matches!(r, Err(ErroEscrita::Banco(_))), "{r:?}");
     assert!(!arquivada(&pool, e.admin, e.id, alvo).await);
+    pool.close().await;
+    common::limpar_banco(&base, &banco_nome).await;
 }
 
 // Situação gravada no banco (sem a listagem): `true` se a categoria está arquivada.

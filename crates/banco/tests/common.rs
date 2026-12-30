@@ -704,6 +704,25 @@ pub async fn pool_app() -> PgPool {
         .expect("conecta como o papel app")
 }
 
+/// Banco descartável próprio deste teste, migrado e com segredo da RLS: para DDL de teste (gatilho, função) que
+/// tomaria trava exclusiva sobre tabela do banco compartilhado. Devolve também base e nome para `limpar_banco`.
+pub async fn banco_isolado(prefixo: &str) -> (PgPool, String, String) {
+    let base = std::env::var("PHATI_TEST_DATABASE_URL")
+        .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
+    let nome = format!("phati020_{prefixo}_{}_{}", std::process::id(), nanos());
+    criar_banco(&base, &nome).await;
+    let pool = banco::conectar(&url_com_banco(&base, &nome))
+        .await
+        .expect("conecta no banco isolado");
+    migrar(&pool).await.expect("migra o banco isolado");
+    avancar_sequencias_de_teste(&pool).await;
+    sqlx::query("INSERT INTO app.rls_segredo (segredo) VALUES (gen_random_bytes(32)) ON CONFLICT DO NOTHING")
+        .execute(&pool)
+        .await
+        .expect("provisiona segredo de teste no banco isolado");
+    (pool, base, nome)
+}
+
 pub async fn banco() -> PgPool {
     let url = std::env::var("PHATI_TEST_DATABASE_URL")
         .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
