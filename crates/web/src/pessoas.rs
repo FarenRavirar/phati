@@ -1,6 +1,6 @@
 //! Pessoas da empresa (spec 021 Fase 4, fatia 2; Django `servidor/projeto/pessoas_paginas.py`, `pessoas`, aba "Todas").
 //! Rota `GET /pessoas?empresa=<id>&pagina=<n>&limite=<n>&pessoa=<id>`. Decisão de alcance no banco
-//! (`banco::pessoas::listar`, funções `app.*` da migração 0020); esta camada só traduz.
+//! (`banco::pessoas::listar`, funções `app.*` das migrações 0019 e 0021); esta camada só traduz.
 //!
 //! Contrato (fatia 2 da Fase 4):
 //! - `empresa`: obrigatório, número positivo. Ausente ou inválido, ou sem concessão vigente na empresa: 404 sem corpo
@@ -8,7 +8,7 @@
 //!   403 sem corpo (o `_com_alcance` do Django). Sem sessão: o redirecionamento de login das rotas protegidas.
 //! - `pagina`: número a partir de 1; ausente, vazio, não numérico ou menor que 1 vira 1. Acima da última página vale a
 //!   última (o `Paginator.get_page` do Django).
-//! - `limite`: ausente é 25 (a tela); de 1 a 100 é aceito (teto da API). Zero, acima de 100 ou não numérico: 400
+//! - `limite`: ausente ou vazio é 30 (padrão da API, T4.7); a tela manda 25; de 1 a 100 é aceito (teto da API). Zero, acima de 100 ou não numérico: 400
 //!   `{"erro": "limite_invalido"}`.
 //! - `pessoa`: id da busca do topo. Id que não existe, não numérico ou zero dá lista vazia, nunca erro.
 //! - Resposta 200, `no-store` pela lista de identidade: `{"itens": [...], "pagina", "limite", "total"}`. Cada item tem
@@ -24,7 +24,7 @@ use crate::{EstadoWeb, casca_do_build, pede_json};
 use axum::{
     Json,
     extract::{OriginalUri, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use banco::busca::{pagina_da_busca, tamanho_da_busca};
@@ -71,27 +71,29 @@ pub struct SaidaLista {
     pub pagina: i64,
     pub limite: i64,
     pub total: i64,
+    pub pode_convidar: bool,
+    pub empresa_nome: String,
 }
 
 pub async fn listar(
     State(estado): State<EstadoWeb>,
     OriginalUri(uri): OriginalUri,
     session: Session,
-    headers: HeaderMap,
+    headers: axum::http::HeaderMap,
     Query(parametros): Query<Parametros>,
 ) -> Response {
     let quem = match sessao_pessoa(&session, &uri).await {
         Ok(pessoa) => pessoa,
         Err(resposta) => return resposta,
     };
-    // Navegação HTML (sem `Accept: application/json`) é a tela: a casca do build, como `trocar_senha::get_trocar`.
+    // Navegação da tela (sem `Accept: application/json`) recebe a casca do SvelteKit; a lista vem por JSON, depois da sessão.
     if !pede_json(&headers) {
         return casca_do_build(&estado, "/pessoas/index.html").await;
     }
     let Some(empresa) = parametros.empresa.as_deref().and_then(id_positivo) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let limite = match tamanho_da_busca(parametros.limite.as_deref()) {
+    let limite = match limite_da_api(parametros.limite.as_deref()) {
         Ok(limite) => limite,
         Err(_) => return crate::criar_empresa::erro(StatusCode::BAD_REQUEST, "limite_invalido"),
     };
@@ -122,6 +124,17 @@ pub async fn listar(
     }
 }
 
+// Tamanho de página da API de pessoas (T4.7, decisão do mantenedor de 2026-12-17): ausente ou vazio vale 30; o resto
+// segue `tamanho_da_busca` (1 a 100; zero, acima de 100 ou não numérico são recusados). A tela manda 25 explicitamente.
+const LIMITE_PADRAO_API: i64 = 30;
+
+fn limite_da_api(bruto: Option<&str>) -> Result<i64, banco::busca::ErroBusca> {
+    match bruto.map(str::trim) {
+        None | Some("") => Ok(LIMITE_PADRAO_API),
+        outro => tamanho_da_busca(outro),
+    }
+}
+
 // Número de empresa ou pessoa em texto: positivo, ou `None` (o chamador decide o que isso quer dizer).
 fn id_positivo(bruto: &str) -> Option<i64> {
     bruto
@@ -141,6 +154,8 @@ fn de_lista(lista: &Lista) -> SaidaLista {
         pagina: lista.pagina,
         limite: lista.limite,
         total: lista.total,
+        pode_convidar: lista.pode_convidar,
+        empresa_nome: lista.empresa_nome.clone(),
     }
 }
 
@@ -255,6 +270,8 @@ mod tests {
             limite: 25,
             redefinir: true,
             ver_ultimo: false,
+            pode_convidar: true,
+            empresa_nome: "Empresa de teste".to_owned(),
             itens: vec![pessoa(None, vec![concessao("tecnico", false)])],
         };
         let valor = serde_json::to_value(de_lista(&lista)).unwrap();
@@ -262,6 +279,8 @@ mod tests {
         assert!(!texto.contains("cpf"), "{texto}");
         assert!(!texto.contains("senha_hash"), "{texto}");
         assert_eq!(valor["total"], 1);
+        assert_eq!(valor["pode_convidar"], true);
+        assert_eq!(valor["empresa_nome"], "Empresa de teste");
         assert_eq!(valor["itens"][0]["tem_menu"], true);
         assert_eq!(valor["itens"][0]["redefinir"], true);
     }

@@ -69,6 +69,15 @@ describe('casca das telas autenticadas (P2, P3 e P4)', () => {
 		expect(fonte).toMatch(/<a class="ag-nav-item" href="\/empresa\/\{empresa\.id\}\/fazenda\/\{fazenda\.id\}" data-sveltekit-reload>/);
 	});
 
+	// Gestão da empresa vem do `menu` do /escopo (linksDoMenu), e não de uma lista fixa no componente (mutação: chumbar o link falha aqui).
+	it('os links de gestão saem de linksDoMenu, dado do servidor', () => {
+		const fonte = readFileSync(new URL('./Casca.svelte', import.meta.url), 'utf8');
+		expect(fonte).toContain('{#each linksDoMenu(empresa) as link (link.href)}');
+		const linkGestao = /<a class="ag-nav-item" href=\{link\.href\} data-sveltekit-reload>/;
+		expect(fonte).toMatch(linkGestao);
+		expect(fonte).not.toContain('href="/pessoas?empresa=');
+	});
+
 	// Molde visual da 012 (R15): a casca usa as classes do Django. A gaveta nasce fechada (sem data-gaveta); o estado vem do botão Menu.
 	it('caminho feliz: a casca usa as classes do molde da 012 e a logo AgriOn', () => {
 		expect(body).toMatch(/class="ag-casca" data-js/);

@@ -1,9 +1,14 @@
 import { buscarTokenCsrf, obterToken, TEXTOS as TEXTOS_LOGIN } from '../acesso/login';
 import { sessaoVencida } from '../acesso/sessao';
+import { ehId, ehObjeto, lerLista as lerListaTipada } from '../validacao';
 
 // Textos iguais aos do Django (pessoas.html, pessoas_paginas.py, redefinicao_pedida.html e a confirmação de redefinir).
 export const TEXTOS = {
 	titulo: 'Pessoas',
+	// Botão de entrada para a tela de convite: só aparece com `pode_convidar` do servidor (pessoas.svelte).
+	convidar: 'Convidar pessoa',
+	// Subtítulo igual ao do Django (pessoas_paginas.py `_cabecalho_da_lista`).
+	descricao: (empresa: string) => `Quem acessa a ${empresa}, com qual cargo e onde.`,
 	vazio: 'Nenhuma pessoa com acesso a esta empresa.',
 	carregando: 'Carregando pessoas.',
 	falhaCarregar: 'Não foi possível carregar as pessoas.',
@@ -44,20 +49,13 @@ export type Pessoa = {
 	// `undefined`: sem permissão de ver (a chave não veio). `null`: nunca entrou. Texto: a data em RFC 3339 UTC.
 	ultimo_acesso?: string | null;
 };
-export type Lista = { itens: Pessoa[]; pagina: number; limite: number; total: number };
+// `pode_convidar` e `empresa_nome` vêm da lista (`crates/web/src/pessoas.rs`, SaidaLista): a ação de convidar só aparece com `pode_convidar`.
+export type Lista = { itens: Pessoa[]; pagina: number; limite: number; total: number; pode_convidar: boolean; empresa_nome: string };
 
 export type ResultadoLista = { ok: true; lista: Lista } | { ok: false; motivo: 'sessao' | 'negado' | 'nao_encontrado' | 'falha' };
 export type ResultadoRedefinir = { ok: true } | { ok: false; motivo: 'sessao' | 'nao_encontrado' | 'indisponivel' | 'csrf' | 'falha' };
 
 export const TAMANHO_PAGINA = 25;
-
-function ehObjeto(valor: unknown): valor is Record<string, unknown> {
-	return typeof valor === 'object' && valor !== null && !Array.isArray(valor);
-}
-
-function ehId(valor: unknown): valor is number {
-	return typeof valor === 'number' && Number.isSafeInteger(valor) && valor > 0;
-}
 
 function ehTextoOuNulo(valor: unknown): valor is string | null {
 	return valor === null || typeof valor === 'string';
@@ -78,13 +76,8 @@ export function lerPessoa(valor: unknown): Pessoa | null {
 	if (!ehId(id) || !ehTextoOuNulo(nome) || !ehTextoOuNulo(email)) return null;
 	if (typeof deve_trocar_senha !== 'boolean' || typeof situacao !== 'string') return null;
 	if (typeof redefinir !== 'boolean' || typeof conceder !== 'boolean' || typeof tem_menu !== 'boolean') return null;
-	if (!Array.isArray(concessoes)) return null;
-	const lidas: Concessao[] = [];
-	for (const item of concessoes) {
-		const lida = lerConcessao(item);
-		if (lida === null) return null;
-		lidas.push(lida);
-	}
+	const lidas = lerListaTipada(concessoes, lerConcessao);
+	if (lidas === null) return null;
 	// Chave ausente (sem permissão) fica `undefined`; `null` e texto passam; qualquer outro tipo recusa a lista.
 	if (ultimo_acesso !== undefined && !ehTextoOuNulo(ultimo_acesso)) return null;
 	const pessoa: Pessoa = { id, nome, email, deve_trocar_senha, concessoes: lidas, situacao, redefinir, conceder, tem_menu };
@@ -93,16 +86,14 @@ export function lerPessoa(valor: unknown): Pessoa | null {
 }
 
 export function lerLista(corpo: unknown): Lista | null {
-	if (!ehObjeto(corpo) || !Array.isArray(corpo.itens)) return null;
-	const { pagina, limite, total } = corpo;
+	if (!ehObjeto(corpo)) return null;
+	const { pagina, limite, total, pode_convidar, empresa_nome } = corpo;
 	if (!ehId(pagina) || !ehId(limite) || typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) return null;
-	const itens: Pessoa[] = [];
-	for (const item of corpo.itens) {
-		const lida = lerPessoa(item);
-		if (lida === null) return null;
-		itens.push(lida);
-	}
-	return { itens, pagina, limite, total };
+	// Sem `pode_convidar` ou `empresa_nome` a lista inteira falha: nunca se presume "não pode convidar" nem nome vazio.
+	if (typeof pode_convidar !== 'boolean' || typeof empresa_nome !== 'string') return null;
+	const itens = lerListaTipada(corpo.itens, lerPessoa);
+	if (itens === null) return null;
+	return { itens, pagina, limite, total, pode_convidar, empresa_nome };
 }
 
 // Partes de data e hora no fuso do Django (America/Sao_Paulo). Data inválida não entra aqui.

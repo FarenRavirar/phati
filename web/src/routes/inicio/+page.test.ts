@@ -46,6 +46,12 @@ describe('convites no Início (painel e link de pendentes)', () => {
 		expect(fonte).toContain('href="/pessoas/convites/"');
 	});
 
+	// A contagem vem do total da resposta paginada (GET /convites-enviados), não do tamanho da página 1.
+	it('a contagem de pendentes usa o total da resposta paginada, não o tamanho da página', () => {
+		expect(fonte).toContain('pendentes = resultado.lista.total;');
+		expect(fonte).not.toContain('resultado.itens.length');
+	});
+
 	it('título e subtítulo do painel vêm do texto do Django', () => {
 		expect(fonte).toContain('TEXTOS.tituloInicio');
 		expect(fonte).toContain('TEXTOS.subtituloInicio(convites.length)');

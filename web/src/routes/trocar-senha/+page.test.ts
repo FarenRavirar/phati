@@ -15,6 +15,15 @@ describe('tela /trocar-senha', () => {
 		expect(body).toContain('Salvar senha');
 	});
 
+	it('o aviso de senha temporária usa o booleano validado do GET', () => {
+		const fonte = readFileSync(new URL('../../lib/acesso/trocar-senha.ts', import.meta.url), 'utf8');
+		expect(fonte).toContain("'temporaria' in corpo");
+		const pagina = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+		expect(pagina).toContain('{#if temporaria}');
+		expect(pagina).toContain('{TEXTOS.temporaria}');
+		expect(body).not.toContain('Sua senha é temporária.');
+	});
+
 	it('o envio vai ao formulário de POST /trocar-senha, sem senha na URL', () => {
 		expect(body).toContain('method="post" action="/trocar-senha"');
 	});
@@ -33,12 +42,5 @@ describe('tela /trocar-senha', () => {
 		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
 		expect(fonte).toContain('validarTroca(');
 		expect(fonte).toContain('obterTokenTroca()');
-	});
-
-	it('senha temporária mostra o aviso (ehTemporaria); a voluntária não', () => {
-		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
-		expect(fonte).toContain('ehTemporaria(');
-		expect(fonte).toContain('{#if temporaria}');
-		expect(fonte).toContain('{TEXTOS.temporaria}');
 	});
 });

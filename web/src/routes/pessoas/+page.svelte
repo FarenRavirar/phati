@@ -44,11 +44,23 @@
 	// Coluna "Último acesso" só existe quando a API a manda (quem pode ver o último acesso).
 	const mostrarUltimo = $derived(lista?.itens.some((p) => p.ultimo_acesso !== undefined) ?? false);
 
+	// Trocar só `?empresa=` no menu reaproveita a página: relê a URL, limpa o estado da empresa antiga e carrega a nova.
+	$effect(() => {
+		const bruta = page.url.searchParams.get('empresa') ?? '';
+		const nova = /^\d+$/.test(bruta) && Number(bruta) > 0 ? Number(bruta) : 0;
+		if (nova === empresa) return;
+		empresa = nova;
+		pagina = 1;
+		resultado = null;
+		aviso = '';
+		erro = '';
+		confirmando = null;
+		carregando = true;
+		void carregar();
+	});
+
 	onMount(() => {
 		definirTrilhaDoTopo(['Gestão', 'Pessoas']);
-		const bruta = new URLSearchParams(window.location.search).get('empresa') ?? '';
-		empresa = /^\d+$/.test(bruta) && Number(bruta) > 0 ? Number(bruta) : 0;
-		void carregar();
 		return () => definirTrilhaDoTopo([]);
 	});
 
@@ -61,6 +73,8 @@
 		if (!id) return;
 		carregando = true;
 		const r = await buscarPessoas(id, pagina);
+		// Resposta atrasada de outra empresa não sobrepõe a empresa escolhida agora.
+		if (empresa !== id) return;
 		carregando = false;
 		resultado = r;
 		if (!r.ok && r.motivo === 'sessao') irParaLogin();
@@ -98,7 +112,11 @@
 	<div class="ag-cabecalho">
 		<div class="ag-cabecalho-texto">
 			<div class="ag-cabecalho-titulo"><h1>{TEXTOS.titulo}</h1></div>
+			{#if lista}<p class="ag-cabecalho-descricao">{TEXTOS.descricao(lista.empresa_nome)}</p>{/if}
 		</div>
+		{#if lista?.pode_convidar}
+			<a class="ag-botao" data-variante="primario" data-tamanho="md" href="/pessoas/convidar?empresa={empresa}">{TEXTOS.convidar}</a>
+		{/if}
 	</div>
 
 	{#if empresa === null}
@@ -195,7 +213,7 @@
 											{#if ultimo?.datetime}<time datetime={ultimo.datetime} title={ultimo.titulo}>{ultimo.rotulo}</time>{:else}{ultimo?.rotulo ?? ''}{/if}
 										</td>
 									{/if}
-									<td>
+									<td class="ag-celula-acoes">
 										{#if pessoa.redefinir}
 											<button class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" aria-label="{TEXTOS.redefinir} de {pessoa.nome ?? ''}" onclick={() => (confirmando = pessoa)}>{TEXTOS.redefinir}</button>
 										{/if}
@@ -208,12 +226,14 @@
 				<div class="ag-fazendas-rodape">
 					<span>{lista.total} {lista.total === 1 ? 'pessoa' : 'pessoas'}</span>
 					<span class="ag-fazendas-paginas">
-						<button class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" disabled={pagina <= 1} onclick={() => trocarPagina(pagina - 1)}>Anterior</button>
-						<button class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" disabled={pagina >= paginas} onclick={() => trocarPagina(pagina + 1)}>Próxima</button>
+						<button class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" disabled={carregando || pagina <= 1} onclick={() => trocarPagina(pagina - 1)}>Anterior</button>
+						<button class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" disabled={carregando || pagina >= paginas} onclick={() => trocarPagina(pagina + 1)}>Próxima</button>
 					</span>
 				</div>
 			{:else if lista}
-				<div class="ag-vazio"><p class="ag-vazio-texto">{TEXTOS.vazio}</p></div>
+				<div class="ag-vazio">
+					<p class="ag-vazio-texto">{TEXTOS.vazio}</p>
+				</div>
 			{/if}
 		</section>
 	{/if}

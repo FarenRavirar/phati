@@ -45,8 +45,9 @@
 
 	// Link "Convites pendentes (n)": só aparece com 1 ou mais; falha desse GET não derruba a tela.
 	async function carregarPendentes() {
+		// O total da API (paginada) é a contagem: a página 1 sozinha não serve para o número.
 		const resultado = await buscarEnviados();
-		if (resultado.ok) pendentes = resultado.itens.length;
+		if (resultado.ok) pendentes = resultado.lista.total;
 		else if (resultado.motivo === 'sessao') irParaLogin();
 	}
 

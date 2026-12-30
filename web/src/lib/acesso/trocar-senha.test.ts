@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { confirmarTroca, destinoAposTroca, destinoSeguro, ehTemporaria, mensagemDeRecusaTroca, TEXTOS, validarTroca } from './trocar-senha';
+import { confirmarTroca, destinoAposTroca, destinoSeguro, mensagemDeRecusaTroca, obterTokenTroca, TEXTOS, validarTroca } from './trocar-senha';
 
 // Fetch falso: devolve a resposta pronta e grava os pedidos para conferir método, cabeçalhos e corpo.
 function fetchFalso(resposta: Response | Error) {
@@ -16,6 +16,32 @@ const json = (status: number, corpo: unknown) =>
 	new Response(JSON.stringify(corpo), { status, headers: { 'content-type': 'application/json' } });
 
 const dados = { atual: 'senha-antiga-123', nova: 'senha-nova-muito-forte-1', repeticao: 'senha-nova-muito-forte-1', proximo: '/painel' };
+
+describe('obterTokenTroca (GET /trocar-senha)', () => {
+	it('caminho feliz: valida token e flag de senha temporária', async () => {
+		const anterior = globalThis.fetch;
+		const fetcher = vi.fn(async () => json(200, { csrf_token: 'tok', temporaria: true }));
+		globalThis.fetch = fetcher as unknown as typeof fetch;
+		try {
+			expect(await obterTokenTroca()).toEqual({ ok: true, token: 'tok', temporaria: true });
+			expect(fetcher).toHaveBeenCalledWith('/trocar-senha', expect.objectContaining({ credentials: 'same-origin' }));
+		} finally {
+			globalThis.fetch = anterior;
+		}
+	});
+
+	it('infeliz: flag ausente ou tipo inválido não libera formulário', async () => {
+		const anterior = globalThis.fetch;
+		for (const corpo of [{ csrf_token: 'tok' }, { csrf_token: 'tok', temporaria: 'sim' }]) {
+			globalThis.fetch = (async () => json(200, corpo)) as typeof fetch;
+			try {
+				expect(await obterTokenTroca()).toMatchObject({ ok: false });
+			} finally {
+				globalThis.fetch = anterior;
+			}
+		}
+	});
+});
 
 describe('confirmarTroca (POST /trocar-senha)', () => {
 	it('caminho feliz: 204 leva ao login com trocada=1 e o destino interno', async () => {
@@ -58,25 +84,6 @@ describe('confirmarTroca (POST /trocar-senha)', () => {
 		expect(mensagemDeRecusaTroca(400, { erro: 'senha_longa' })).toMatchObject({
 			mensagem: 'A senha pode ter no máximo 128 caracteres.'
 		});
-	});
-});
-
-describe('ehTemporaria (aviso da senha temporária)', () => {
-	it('caminho feliz: temporaria true no GET em JSON mostra o aviso', async () => {
-		const { fetcher, pedidos } = fetchFalso(json(200, { csrf_token: 't', temporaria: true }));
-		expect(await ehTemporaria(fetcher)).toBe(true);
-		expect(pedidos[0].url).toBe('/trocar-senha');
-	});
-
-	it('caminho da troca voluntária: temporaria false não mostra o aviso', async () => {
-		expect(await ehTemporaria(fetchFalso(json(200, { csrf_token: 't', temporaria: false })).fetcher)).toBe(false);
-	});
-
-	it('infeliz: sem sessão, falha de rede, corpo fora da forma ou temporaria não booleano não mostram o aviso', async () => {
-		expect(await ehTemporaria(fetchFalso(json(401, {})).fetcher)).toBe(false);
-		expect(await ehTemporaria(fetchFalso(new TypeError('offline')).fetcher)).toBe(false);
-		expect(await ehTemporaria(fetchFalso(json(200, { temporaria: 'sim' })).fetcher)).toBe(false);
-		expect(await ehTemporaria(fetchFalso(json(200, null)).fetcher)).toBe(false);
 	});
 });
 

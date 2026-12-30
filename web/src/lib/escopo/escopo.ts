@@ -3,7 +3,9 @@ import { sessaoVencida } from '../acesso/sessao';
 // Seletor de escopo (R11, P4): o servidor manda só empresas e fazendas que a pessoa enxerga (RLS em /escopo).
 // Aqui só se valida a forma, se filtra pela busca e se entrega a lista agrupada por empresa.
 export type FazendaEscopo = { id: number; nome: string; municipio: string | null };
-export type EmpresaEscopo = { id: number; nome: string; fazendas: FazendaEscopo[] };
+// Itens do menu da empresa, dados pelo servidor (`menu` do /escopo, `crates/web/src/catalogo.rs`): o front não tem papel fixo.
+export type MenuEmpresa = { pessoas: boolean; cargos: boolean; categorias: boolean };
+export type EmpresaEscopo = { id: number; nome: string; menu: MenuEmpresa; fazendas: FazendaEscopo[] };
 
 export type ResultadoEscopo =
 	| { ok: true; empresas: EmpresaEscopo[] }
@@ -29,17 +31,27 @@ function lerFazenda(valor: unknown): FazendaEscopo | null {
 	return { id, nome, municipio: typeof municipio === 'string' ? municipio : null };
 }
 
+// Menu sem uma das três flags vira null: sem o dado, a casca falha em vez de mostrar ou esconder item por palpite.
+function lerMenu(valor: unknown): MenuEmpresa | null {
+	if (!ehObjeto(valor)) return null;
+	const { pessoas, cargos, categorias } = valor;
+	if (typeof pessoas !== 'boolean' || typeof cargos !== 'boolean' || typeof categorias !== 'boolean') return null;
+	return { pessoas, cargos, categorias };
+}
+
 function lerEmpresa(valor: unknown): EmpresaEscopo | null {
 	if (!ehObjeto(valor)) return null;
-	const { id, nome, fazendas } = valor;
+	const { id, nome, fazendas, menu } = valor;
 	if (!ehIdValido(id) || typeof nome !== 'string' || !Array.isArray(fazendas)) return null;
+	const menuLido = lerMenu(menu);
+	if (menuLido === null) return null;
 	const lidas: FazendaEscopo[] = [];
 	for (const item of fazendas) {
 		const fazenda = lerFazenda(item);
 		if (fazenda === null) return null;
 		lidas.push(fazenda);
 	}
-	return { id, nome, fazendas: lidas };
+	return { id, nome, menu: menuLido, fazendas: lidas };
 }
 
 // Corpo inválido (forma errada ou um item quebrado) vira null: a casca mostra falha, não lista parcial.
@@ -79,6 +91,17 @@ export function filtrarEscopo(empresas: EmpresaEscopo[], busca: string): Empresa
 		if (fazendas.length > 0) resultado.push({ ...empresa, fazendas });
 	}
 	return resultado;
+}
+
+export type LinkDoMenu = { rotulo: string; href: string };
+
+// Links de gestão da empresa, só os que o `menu` do servidor marca. Cada flag vem da mesma checagem da tela (catalogo.rs).
+export function linksDoMenu(empresa: EmpresaEscopo): LinkDoMenu[] {
+	const links: LinkDoMenu[] = [];
+	if (empresa.menu.pessoas) links.push({ rotulo: 'Pessoas', href: `/pessoas?empresa=${empresa.id}` });
+	if (empresa.menu.cargos) links.push({ rotulo: 'Cargos', href: `/empresa/${empresa.id}/cargos` });
+	if (empresa.menu.categorias) links.push({ rotulo: 'Categorias de dado', href: `/empresa/${empresa.id}/categorias-de-dado` });
+	return links;
 }
 
 export async function buscarEscopo(fetcher: typeof fetch = fetch): Promise<ResultadoEscopo> {

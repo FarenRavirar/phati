@@ -68,7 +68,14 @@ async fn lista_so_os_enviados_pela_logada_com_no_store() {
     let (status, cabecalhos, corpo) =
         resposta_de(&c, pedido(&c, "GET", "/convites-enviados", None)).await;
     assert_eq!((status, tem_no_store(&cabecalhos)), (StatusCode::OK, true));
-    let lista: serde_json::Value = serde_json::from_str(&corpo).unwrap();
+    let pagina: serde_json::Value = serde_json::from_str(&corpo).unwrap();
+    assert_eq!(
+        (pagina["pagina"].as_i64(), pagina["limite"].as_i64()),
+        (Some(1), Some(25)),
+        "{corpo}"
+    );
+    assert_eq!(pagina["total"].as_i64(), Some(1), "{corpo}");
+    let lista = pagina["itens"].clone();
     assert_eq!(lista.as_array().map(Vec::len), Some(1), "{corpo}");
     assert_eq!(lista[0]["id"].as_i64(), Some(meu));
     let mut chaves: Vec<&str> = lista[0]

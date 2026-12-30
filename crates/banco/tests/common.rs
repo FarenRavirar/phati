@@ -719,6 +719,24 @@ pub async fn banco() -> PgPool {
     pool
 }
 
+// Pool em que cada conexão faz `SET ROLE app`: mesma condição do servidor em produção, com RLS e sem bypass. O pool
+// de `banco()` é superusuário e serve ao provisionamento; o teste de regra de acesso precisa rodar como app.
+pub async fn pool_como_app() -> PgPool {
+    let url = std::env::var("PHATI_TEST_DATABASE_URL")
+        .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
+    PgPoolOptions::new()
+        .max_connections(2)
+        .after_connect(|conexao, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE app").execute(&mut *conexao).await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .expect("conecta como papel app")
+}
+
 fn separar_query(url: &str) -> (&str, Option<&str>) {
     match url.split_once('?') {
         Some((parte, q)) => (parte, Some(q)),

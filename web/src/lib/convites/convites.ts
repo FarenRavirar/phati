@@ -1,5 +1,6 @@
 import { buscarTokenCsrf, obterToken } from '../acesso/login';
 import { sessaoVencida } from '../acesso/sessao';
+import { ehId, ehObjeto, lerLista } from '../validacao';
 
 // Textos iguais aos do Django (inicio_convites.html, convites_enviados.html, inicio.py e pessoas_paginas.py).
 export const TEXTOS = {
@@ -43,38 +44,17 @@ export type ConviteEnviado = {
 };
 
 export type ResultadoLista<T> = { ok: true; itens: T[] } | { ok: false; motivo: 'sessao' | 'falha' };
+// `GET /convites-enviados` é paginado no servidor (`crates/web/src/convites_enviados.rs`): {itens, pagina, limite, total}.
+export type ListaEnviados = { itens: ConviteEnviado[]; pagina: number; limite: number; total: number };
+export type ResultadoListaEnviados = { ok: true; lista: ListaEnviados } | { ok: false; motivo: 'sessao' | 'falha' };
 export type ResultadoAcao =
 	| { ok: true }
 	| { ok: false; motivo: 'sessao' | 'falha' | 'nao_encontrado' | 'codigo'; codigo?: string };
-
-// Shortcut: a API não pagina; a lista inteira vem de uma vez e a página fatia 25 por vez, como o Django.
-// Paginar no servidor quando a lista de convites crescer e a API ganhar ?pagina=.
-export const TAMANHO_PAGINA = 25;
 
 // Campo de um corpo JSON ainda não validado (`unknown`): só lê se o corpo for objeto e tiver o campo.
 function campo(corpo: unknown, nome: string): unknown {
 	if (typeof corpo !== 'object' || corpo === null || !(nome in corpo)) return undefined;
 	return corpo[nome as keyof typeof corpo];
-}
-
-function ehObjeto(valor: unknown): valor is Record<string, unknown> {
-	return typeof valor === 'object' && valor !== null && !Array.isArray(valor);
-}
-
-function ehId(valor: unknown): valor is number {
-	return typeof valor === 'number' && Number.isSafeInteger(valor) && valor > 0;
-}
-
-// Corpo que não é lista ou que traz item quebrado vira null: a tela mostra falha, nunca lista parcial.
-export function lerLista<T>(corpo: unknown, lerItem: (item: unknown) => T | null): T[] | null {
-	if (!Array.isArray(corpo)) return null;
-	const lidos: T[] = [];
-	for (const item of corpo) {
-		const lido = lerItem(item);
-		if (lido === null) return null;
-		lidos.push(lido);
-	}
-	return lidos;
 }
 
 export function lerRecebido(valor: unknown): ConviteRecebido | null {
@@ -134,22 +114,21 @@ export function iniciais(nome: string): string {
 		.join('');
 }
 
-export function paginar<T>(itens: T[], pagina: number, tamanho = TAMANHO_PAGINA) {
-	const paginas = Math.max(1, Math.ceil(itens.length / tamanho));
-	const atual = Math.min(Math.max(1, pagina), paginas);
-	return {
-		itens: itens.slice((atual - 1) * tamanho, atual * tamanho),
-		pagina: atual,
-		paginas,
-		total: itens.length
-	};
+// Página {itens, pagina, limite, total}: qualquer campo fora da forma recusa a página inteira (nunca lista parcial).
+export function lerListaEnviados(corpo: unknown): ListaEnviados | null {
+	if (!ehObjeto(corpo) || !Array.isArray(corpo.itens)) return null;
+	const { pagina, limite, total } = corpo;
+	if (!ehId(pagina) || !ehId(limite) || typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) return null;
+	const itens = lerLista(corpo.itens, lerEnviado);
+	return itens === null ? null : { itens, pagina, limite, total };
 }
 
+// Lê o corpo da resposta com a forma dada; sessão vencida e falha de rede, de status ou de forma viram motivo próprio.
 async function listar<T>(
 	caminho: string,
-	lerItem: (item: unknown) => T | null,
+	lerCorpo: (corpo: unknown) => T | null,
 	fetcher: typeof fetch
-): Promise<ResultadoLista<T>> {
+): Promise<{ ok: true; dado: T } | { ok: false; motivo: 'sessao' | 'falha' }> {
 	let resposta: Response;
 	try {
 		resposta = await fetcher(caminho, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
@@ -159,16 +138,19 @@ async function listar<T>(
 	if (sessaoVencida(resposta)) return { ok: false, motivo: 'sessao' };
 	if (!resposta.ok) return { ok: false, motivo: 'falha' };
 	const corpo: unknown = await resposta.json().catch(() => null);
-	const itens = lerLista(corpo, lerItem);
-	return itens === null ? { ok: false, motivo: 'falha' } : { ok: true, itens };
+	const dado = lerCorpo(corpo);
+	return dado === null ? { ok: false, motivo: 'falha' } : { ok: true, dado };
 }
 
-export function buscarRecebidos(fetcher: typeof fetch = fetch): Promise<ResultadoLista<ConviteRecebido>> {
-	return listar('/convites', lerRecebido, fetcher);
+export async function buscarRecebidos(fetcher: typeof fetch = fetch): Promise<ResultadoLista<ConviteRecebido>> {
+	const r = await listar('/convites', (corpo) => lerLista(corpo, lerRecebido), fetcher);
+	return r.ok ? { ok: true, itens: r.dado } : r;
 }
 
-export function buscarEnviados(fetcher: typeof fetch = fetch): Promise<ResultadoLista<ConviteEnviado>> {
-	return listar('/convites-enviados', lerEnviado, fetcher);
+// Pedido da página `pagina` (a API recusa o que não é número e vira a primeira página; a tela só manda número positivo).
+export async function buscarEnviados(pagina = 1, fetcher: typeof fetch = fetch): Promise<ResultadoListaEnviados> {
+	const r = await listar(`/convites-enviados?pagina=${pagina}`, lerListaEnviados, fetcher);
+	return r.ok ? { ok: true, lista: r.dado } : r;
 }
 
 // Mutação com CSRF: um token novo por ação (nada guardado, então um 403 não deixa token velho para trás).

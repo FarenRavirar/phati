@@ -23,10 +23,28 @@ describe('tela /pessoas (aba Todas)', () => {
 		expect(fonte).toContain('href="/pessoas/convites"');
 	});
 
-	it('a rota segue o SSR padrão e lê a empresa da URL, sem papel fixo', () => {
+	// O botão de entrada só existe com `pode_convidar` do servidor (nunca por papel fixo no front); negativo: sem o flag, sem botão.
+	it('botão Convidar pessoa aponta para a tela de convite e só aparece com lista.pode_convidar', () => {
+		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+		expect(fonte).toContain('{#if lista?.pode_convidar}');
+		expect(fonte).toContain('href="/pessoas/convidar?empresa={empresa}"');
+		expect(fonte).toContain('{TEXTOS.convidar}');
+		expect(body).not.toContain('Convidar pessoa');
+	});
+
+	it('a rota segue o SSR padrão e relê a empresa da URL quando ?empresa= muda, limpando o estado antigo', () => {
 		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
 		expect(fonte).not.toContain('ssr');
-		expect(fonte).toContain("new URLSearchParams(window.location.search).get('empresa')");
+		expect(fonte).toContain("page.url.searchParams.get('empresa')");
+		expect(fonte).toContain('$effect(() =>');
+		expect(fonte).toContain('resultado = null;');
+		expect(fonte).toContain('pagina = 1;');
+	});
+
+	it('paginação fica bloqueada durante qualquer carga', () => {
+		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+		expect(fonte).toContain('disabled={carregando || pagina <= 1}');
+		expect(fonte).toContain('disabled={carregando || pagina >= paginas}');
 	});
 
 	it('acesso negado (403) e não encontrado (404) viram texto de erro, e sessão vencida vai ao login', () => {
@@ -50,10 +68,25 @@ describe('tela /pessoas (aba Todas)', () => {
 		expect(fonte).toContain('{#if mostrarUltimo}\n										<td>');
 	});
 
+	// Defeito medido em 1280x720: sem nowrap, o botão da coluna de 56 px quebrava letra por letra. A célula leva a classe que segura o botão numa linha.
+	it('a célula de ações segura o botão Redefinir senha numa linha (classe ag-celula-acoes)', () => {
+		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+		expect(fonte).toContain('<td class="ag-celula-acoes">\n\t\t\t\t\t\t\t\t\t\t{#if pessoa.redefinir}');
+	});
+
 	it('a ação Redefinir senha só existe quando o item traz redefinir, e pede confirmação antes do POST', () => {
 		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
 		expect(fonte).toContain('{#if pessoa.redefinir}');
 		expect(fonte).toContain('confirmando = pessoa');
 		expect(fonte).toContain('pedirRedefinicao(empresa, alvo.id)');
+	});
+
+	// Sem tela de convite na web, a página não tem link para /convidar (nem no cabeçalho, nem no vazio), com ou sem pode_convidar.
+	// Antes da tela de convite não havia link; agora o link existe, mas só com `pode_convidar` do servidor (ver o teste do botão).
+	it('o subtítulo traz a empresa e não há link de convidar fora da condição do servidor', () => {
+		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+		expect(fonte).not.toContain('urlConvidar');
+		expect(fonte).toContain('TEXTOS.descricao(lista.empresa_nome)');
+		expect(body).not.toContain('Convidar pessoa');
 	});
 });

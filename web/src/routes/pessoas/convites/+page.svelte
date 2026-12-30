@@ -7,14 +7,15 @@
 		acaoConviteEnviado,
 		buscarEnviados,
 		mensagemDeFalha,
-		paginar,
 		TEXTOS,
-		type ConviteEnviado
+		type ConviteEnviado,
+		type ListaEnviados
 	} from '../../../lib/convites/convites';
 	import ListaConvitesEnviados from '../../../lib/convites/ListaConvitesEnviados.svelte';
 	import { page } from '$app/state';
 
-	let itens = $state<ConviteEnviado[]>([]);
+	// Paginação no servidor: `GET /convites-enviados?pagina=N` devolve 25 por página e o total (Django ITENS_POR_PAGINA).
+	let lista = $state<ListaEnviados | null>(null);
 	let pagina = $state(1);
 	let carregando = $state(true);
 	let falha = $state(false);
@@ -23,8 +24,8 @@
 	let erro = $state('');
 	let cabecalho = $state<HTMLElement | undefined>();
 
-	// Paginação no cliente (paginar): a API devolve a lista inteira; a página atual vem do estado.
-	const visivel = $derived(paginar(itens, pagina));
+	const paginas = $derived(lista ? Math.max(1, Math.ceil(lista.total / lista.limite)) : 1);
+	const total = $derived(lista?.total ?? 0);
 
 	onMount(() => {
 		definirTrilhaDoTopo(['Gestão', 'Pessoas']);
@@ -38,16 +39,23 @@
 
 	async function carregar() {
 		carregando = true;
-		const resultado = await buscarEnviados();
+		const resultado = await buscarEnviados(pagina);
 		carregando = false;
 		if (resultado.ok) {
-			itens = resultado.itens;
+			lista = resultado.lista;
+			// A API leva a última página quando a pedida passou dela: a tela segue a página que veio.
+			pagina = resultado.lista.pagina;
 			falha = false;
 		} else if (resultado.motivo === 'sessao') {
 			irParaLogin();
 		} else {
 			falha = true;
 		}
+	}
+
+	async function trocarPagina(nova: number) {
+		pagina = nova;
+		await carregar();
 	}
 
 	async function acao(convite: ConviteEnviado, tipo: 'cancelar' | 'reenviar') {
@@ -95,23 +103,23 @@
 	{/if}
 
 	<nav class="ag-abas abas-convites" aria-label="Seções de pessoas">
-		<span aria-current="page">Convites pendentes ({itens.length})</span>
+		<span aria-current="page">Convites pendentes ({total})</span>
 	</nav>
 
 	<section class="ag-painel" data-sem-margem="">
-		{#if carregando}
+		{#if carregando && !lista}
 			<p class="ag-painel-corpo" role="status">{TEXTOS.carregandoPendentes}</p>
 		{:else if falha}
 			<p class="ag-painel-corpo" role="alert">{TEXTOS.falhaCarregar}</p>
-		{:else if itens.length === 0}
+		{:else if lista && lista.itens.length === 0}
 			<div class="ag-vazio"><p class="ag-vazio-texto">{TEXTOS.vazioPendentes}</p></div>
-		{:else}
-			<ListaConvitesEnviados itens={visivel.itens} {ocupado} onacao={acao} />
+		{:else if lista}
+			<ListaConvitesEnviados itens={lista.itens} {ocupado} onacao={acao} />
 			<div class="ag-fazendas-rodape">
-				<span>{visivel.total} {visivel.total === 1 ? 'convite' : 'convites'}</span>
+				<span>{total} {total === 1 ? 'convite' : 'convites'}</span>
 				<span class="ag-fazendas-paginas">
-					<button class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" disabled={visivel.pagina <= 1} onclick={() => (pagina = visivel.pagina - 1)}>Anterior</button>
-					<button class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" disabled={visivel.pagina >= visivel.paginas} onclick={() => (pagina = visivel.pagina + 1)}>Próxima</button>
+					<button class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" disabled={pagina <= 1 || carregando} onclick={() => trocarPagina(pagina - 1)}>Anterior</button>
+					<button class="ag-botao" data-variante="secundario" data-tamanho="sm" type="button" disabled={pagina >= paginas || carregando} onclick={() => trocarPagina(pagina + 1)}>Próxima</button>
 				</span>
 			</div>
 		{/if}

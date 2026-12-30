@@ -411,3 +411,164 @@ async fn form_de_navegador_sem_token_csrf_recebe_formulario_vencido() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+const META_CSP: &str =
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'\">";
+
+fn build_spa_com_paginas(nome: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("phati-spa-{nome}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let arquivos = [
+        ("spa.html", "CASCA-SPA"),
+        ("trocar-senha/index.html", "CASCA-TROCAR-SENHA"),
+        ("pessoas/index.html", "CASCA-PESSOAS"),
+        ("pessoas/convidar/index.html", "CASCA-CONVIDAR"),
+        ("pessoas/convites/index.html", "CASCA-CONVITES"),
+        ("empresas/nova/index.html", "CASCA-EMPRESA-NOVA"),
+    ];
+    for (caminho, marca) in arquivos {
+        let arquivo = dir.join(caminho);
+        std::fs::create_dir_all(arquivo.parent().unwrap()).unwrap();
+        std::fs::write(
+            arquivo,
+            format!("<!doctype html><html><head>{META_CSP}<title>{marca}</title></head><body>{marca}</body></html>"),
+        )
+        .unwrap();
+    }
+    dir
+}
+
+const CASOS_SPA: [(&str, &str); 14] = [
+    ("/trocar-senha", "CASCA-TROCAR-SENHA"),
+    ("/trocar-senha/", "CASCA-TROCAR-SENHA"),
+    ("/pessoas", "CASCA-PESSOAS"),
+    ("/pessoas/", "CASCA-PESSOAS"),
+    ("/pessoas/convidar", "CASCA-CONVIDAR"),
+    ("/pessoas/convidar/", "CASCA-CONVIDAR"),
+    ("/pessoas/convites", "CASCA-CONVITES"),
+    ("/pessoas/convites/", "CASCA-CONVITES"),
+    ("/empresas/nova", "CASCA-EMPRESA-NOVA"),
+    ("/empresas/nova/", "CASCA-EMPRESA-NOVA"),
+    ("/empresa/3/cargos", "CASCA-SPA"),
+    ("/empresa/3/cargos/", "CASCA-SPA"),
+    ("/empresa/3/categorias-de-dado", "CASCA-SPA"),
+    ("/empresa/3/categorias-de-dado/", "CASCA-SPA"),
+];
+
+const ARQUIVOS_CRUS_SPA: [&str; 6] = [
+    "/spa.html",
+    "/trocar-senha/index.html",
+    "/pessoas/index.html",
+    "/pessoas/convidar/index.html",
+    "/pessoas/convites/index.html",
+    "/empresas/nova/index.html",
+];
+
+// Todas as páginas SPA autenticadas: com e sem barra final (o kit usa `trailingSlash = always`) entregam a casca só com
+// sessão; sem sessão redirecionam ao login; o HTML cru do build não sai pelo `servir`.
+#[tokio::test]
+async fn paginas_spa_respondem_com_e_sem_barra_e_bloqueiam_o_html_cru() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let dir = build_spa_com_paginas("todas");
+    let app = app_com_casca(&pool, dir.clone()).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    for (caminho, marca) in CASOS_SPA {
+        let com_sessao = requisitar(&app, Some(&cookie), Some("text/html"), caminho).await;
+        assert_eq!(com_sessao.status(), StatusCode::OK, "{caminho}");
+        let (_, corpo) = status_e_corpo(com_sessao).await;
+        let texto = String::from_utf8(corpo).unwrap();
+        assert!(texto.contains(marca), "{caminho}: {texto}");
+
+        let sem_sessao = requisitar(&app, None, Some("text/html"), caminho).await;
+        assert!(
+            sem_sessao.status().is_redirection(),
+            "{caminho} sem sessão: {}",
+            sem_sessao.status()
+        );
+        assert!(
+            sem_sessao
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("/entrar")),
+            "{caminho} sem sessão sem destino de login"
+        );
+        let (_, corpo) = status_e_corpo(sem_sessao).await;
+        assert!(
+            !String::from_utf8(corpo).unwrap().contains(marca),
+            "{caminho} entregou a casca sem sessão"
+        );
+    }
+
+    for caminho in ARQUIVOS_CRUS_SPA {
+        let resposta = requisitar(&app, Some(&cookie), Some("text/html"), caminho).await;
+        assert_eq!(resposta.status(), StatusCode::NOT_FOUND, "{caminho}");
+        let (_, corpo) = status_e_corpo(resposta).await;
+        assert!(
+            !String::from_utf8(corpo).unwrap().contains("CASCA-"),
+            "{caminho} entregou HTML cru do build"
+        );
+    }
+
+    std::fs::remove_dir_all(dir).unwrap();
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Rotas SvelteKit com ssr=false não podem cair no fallback estático: o axum entrega spa.html só com sessão.
+#[tokio::test]
+async fn paginas_de_gestao_entregam_casca_spa_com_sessao_e_redirecionam_sem_sessao() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = app_com_casca(&pool, build_com_casca("gestao")).await;
+    let cookie = common::sessao_para(&pool, 30).await;
+
+    for caminho in ["/empresa/3/cargos", "/empresa/3/categorias-de-dado"] {
+        let resposta = requisitar(&app, Some(&cookie), Some("text/html"), caminho).await;
+        assert_eq!(resposta.status(), StatusCode::OK, "{caminho}");
+        assert_eq!(
+            resposta.headers().get(header::CACHE_CONTROL).unwrap(),
+            "private, no-cache"
+        );
+        let (_, corpo) = status_e_corpo(resposta).await;
+        assert!(
+            String::from_utf8(corpo).unwrap().contains("CASCA-SPA"),
+            "{caminho}"
+        );
+
+        let uri = format!("{caminho}?aba=permissoes");
+        let sem_sessao = requisitar(&app, None, Some("text/html"), &uri).await;
+        assert_eq!(sem_sessao.status(), StatusCode::SEE_OTHER, "{caminho}");
+        assert_eq!(
+            sem_sessao
+                .headers()
+                .get(header::LOCATION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            format!("/entrar?aviso=sessao_expirada&proximo={caminho}?aba=permissoes"),
+            "{caminho}"
+        );
+    }
+
+    let externo = requisitar(
+        &app,
+        None,
+        Some("text/html"),
+        "/empresa/3/cargos?proximo=%2F%2Fevil.test",
+    )
+    .await;
+    assert_eq!(
+        externo
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "/entrar?aviso=sessao_expirada&proximo=/empresa/3/cargos?proximo=%252F%252Fevil.test"
+    );
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

@@ -1,6 +1,7 @@
 import { buscarTokenCsrf, obterToken } from '../acesso/login';
 import { sessaoVencida } from '../acesso/sessao';
 import { textosDeErro } from '../erro/textos';
+import { ehId, ehObjeto } from '../validacao';
 
 // Textos iguais aos do Django: `servidor/territorio/cadastro.py` (criar_empresa) e `servidor/identidade/cpf.py`.
 // `entrada_invalida` não tem texto próprio no Django; cai no aviso genérico de pedido inválido (textos.ts, 400).
@@ -54,13 +55,9 @@ export function aberturaDaSondagem(resultado: ResultadoEmpresa): Abertura {
 }
 
 // Resposta 201 vem da rede: `unknown` até conferir a forma. Forma fora do contrato vira falha, nunca tela com dado parcial.
-function ehId(valor: unknown): valor is number {
-	return typeof valor === 'number' && Number.isSafeInteger(valor) && valor > 0;
-}
-
 function lerEmpresaCriada(corpo: unknown): EmpresaCriada | null {
-	if (typeof corpo !== 'object' || corpo === null) return null;
-	const { id, nome, administrador_id } = corpo as Record<string, unknown>;
+	if (!ehObjeto(corpo)) return null;
+	const { id, nome, administrador_id } = corpo;
 	if (!ehId(id) || typeof nome !== 'string' || nome === '' || !ehId(administrador_id)) return null;
 	return { id, nome, administrador_id };
 }

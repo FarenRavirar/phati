@@ -1,9 +1,10 @@
 //! Lista de pessoas da empresa (spec 021 Fase 4, fatia 2; Django `servidor/projeto/pessoas_paginas.py`: `pessoas`,
 //! `_da_empresa`, `_concessoes_visiveis`, `_itens_da_pagina`, `_situacao`, e `_com_alcance`). Uma transação com um número
-//! fixo de consultas: alcance, contagem, página, flags da empresa, concessões da página e quem pode conceder. Quem decide
-//! o alcance é o banco (funções `app.*` da migração 0020, SECURITY DEFINER, porque a RLS de `concessao` só mostra a própria
-//! pessoa). Esta camada só pagina e monta a forma; sem CPF nem hash de senha. Devolve `None` quando quem chama não tem
-//! alcance de pessoas na empresa (o 403 do Django) e `SemAcesso` quando não tem concessão nenhuma nela (o 404 do Django).
+//! fixo de consultas: alcance e nome da empresa, contagem, página, flags da empresa, concessões da página e quem pode
+//! conceder. Quem decide o alcance é o banco (funções `app.*` das migrações 0019 e 0021, SECURITY DEFINER, porque a RLS
+//! de `concessao` só mostra a própria pessoa e a de `empresa` pede `ver`). Esta camada só pagina e monta a forma; sem CPF
+//! nem hash de senha. Devolve `None` quando quem chama não tem alcance de pessoas na empresa (o 403 do Django) e
+//! `SemAcesso` quando não tem concessão nenhuma nela (o 404 do Django).
 
 use crate::ErroBanco;
 use crate::empresa::transacao_do_solicitante;
@@ -44,6 +45,10 @@ pub struct Lista {
     pub limite: i64,
     pub redefinir: bool,
     pub ver_ultimo: bool,
+    /// Quem chama pode convidar na empresa (`convidar_pessoa`): a tela mostra a aba Convites pendentes e o contador.
+    pub pode_convidar: bool,
+    /// Nome da empresa, para o cabeçalho da tela.
+    pub empresa_nome: String,
     pub itens: Vec<PessoaLinha>,
 }
 
@@ -90,14 +95,67 @@ async fn tem_concessao_vigente(
     .await?)
 }
 
-// Último acesso visível e botão de redefinir têm a mesma regra (Django `ver_ultimo` e `permissoes_efetivas`):
-// plataforma ou Administrador da empresa inteira. `app.autorizado(empresa, NULL, …)` não serve: aceita concessão só de
-// fazenda.
-async fn administra_a_empresa(
+// Flags da empresa: último acesso visível e redefinição de senha. As duas seguem `app.ve_ultimo_acesso`: só plataforma
+// ou Administrador da empresa (Django `ver_ultimo`, Q19, e `redefinir` na mesma regra). Permissão `redefinir_senha` de
+// outro cargo não basta.
+async fn flags_da_empresa(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa: i64,
+) -> Result<(bool, bool), ErroBanco> {
+    let ver_ultimo: bool = sqlx::query_scalar("SELECT app.ve_ultimo_acesso($1)")
+        .bind(empresa)
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok((ver_ultimo, ver_ultimo))
+}
+
+// Quem pode conceder entre as pessoas da página, e as concessões visíveis dela (duas consultas, mesmo `ids`).
+async fn concediveis_e_concessoes(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa: i64,
+    ids: &[i64],
+) -> Result<(Vec<i64>, Vec<LinhaConcessao>), ErroBanco> {
+    let concediveis: Vec<i64> = sqlx::query_scalar("SELECT * FROM app.pessoas_concediveis($1, $2)")
+        .bind(empresa)
+        .bind(ids)
+        .fetch_all(&mut **tx)
+        .await?;
+    let concessoes: Vec<LinhaConcessao> = sqlx::query_as(
+        "SELECT pessoa_id, cargo_nome, cargo_base, onde, inicio_utc, inicio_local, comeca, fim_utc \
+         FROM app.concessoes_da_pagina($1, $2)",
+    )
+    .bind(empresa)
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok((concediveis, concessoes))
+}
+
+// Alcance de pessoas na empresa e nome dela (cabeçalho da tela), lidos na mesma função SECURITY DEFINER: a RLS de
+// `app.empresa` pede `ver`, e quem tem só sub-área ou `convidar_pessoa` sem `ver` ainda tem alcance de pessoas.
+// `None` quando a empresa não existe (id ausente: a web responde 404, não 500); com a empresa existente sem alcance a
+// linha volta com nome nulo (`Option<String>`), para distinguir 403 de 404.
+async fn alcance_e_nome(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa: i64,
+) -> Result<Option<(bool, Option<String>)>, ErroBanco> {
+    Ok(
+        sqlx::query_as("SELECT alcance, empresa_nome FROM app.alcance_pessoas_com_empresa($1)")
+            .bind(empresa)
+            .fetch_optional(&mut **tx)
+            .await?,
+    )
+}
+
+// Quem chama pode convidar na empresa.
+async fn convida_na_empresa(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     empresa: i64,
 ) -> Result<bool, ErroBanco> {
-    Ok(sqlx::query_scalar("SELECT app.ve_ultimo_acesso($1)")
+    // Convida em algum lugar da empresa, não só na empresa inteira (Django `pessoas`, pessoas_paginas.py:224-225): mesma
+    // regra de `pessoas_concediveis` (`app.pode_convidar` na lista). Entrada `app.convida_na_empresa` (0021): o papel app
+    // não tem EXECUTE em `app.plataforma_de_quem` nem em `app.lugares_de_quem`.
+    Ok(sqlx::query_scalar("SELECT app.convida_na_empresa($1)")
         .bind(empresa)
         .fetch_one(&mut **tx)
         .await?)
@@ -165,10 +223,10 @@ pub async fn listar(
     segredo: &[u8],
 ) -> Result<Resposta, ErroBanco> {
     let mut tx = transacao_do_solicitante(pool, quem, segredo).await?;
-    let alcance: bool = sqlx::query_scalar("SELECT app.alcance_pessoas($1)")
-        .bind(empresa)
-        .fetch_one(&mut *tx)
-        .await?;
+    let Some((alcance, empresa_nome)) = alcance_e_nome(&mut tx, empresa).await? else {
+        tx.commit().await?;
+        return Ok(Resposta::SemAcesso);
+    };
     if !alcance {
         let concessao = tem_concessao_vigente(&mut tx, quem, empresa).await?;
         tx.commit().await?;
@@ -178,6 +236,9 @@ pub async fn listar(
             Resposta::SemAcesso
         });
     }
+    let Some(empresa_nome) = empresa_nome else {
+        return Err(sqlx::Error::RowNotFound.into());
+    };
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM app.pessoas_da_empresa($1, $2)")
         .bind(empresa)
         .bind(pessoa)
@@ -186,7 +247,8 @@ pub async fn listar(
     let ultima = ((total + limite - 1) / limite).max(1);
     let pagina = pagina.clamp(1, ultima);
     let deslocamento = (pagina - 1) * limite;
-    let ver_ultimo = administra_a_empresa(&mut tx, empresa).await?;
+    let (ver_ultimo, redefinir) = flags_da_empresa(&mut tx, empresa).await?;
+    let pode_convidar = convida_na_empresa(&mut tx, empresa).await?;
     let linhas: Vec<LinhaPessoa> = sqlx::query_as(
         "SELECT id, nome, email, deve_trocar_senha, ultimo_acesso FROM app.pessoas_da_empresa($1, $2) \
          ORDER BY id LIMIT $3 OFFSET $4",
@@ -198,26 +260,16 @@ pub async fn listar(
     .fetch_all(&mut *tx)
     .await?;
     let ids: Vec<i64> = linhas.iter().map(|linha| linha.0).collect();
-    let concediveis: Vec<i64> = sqlx::query_scalar("SELECT * FROM app.pessoas_concediveis($1, $2)")
-        .bind(empresa)
-        .bind(&ids)
-        .fetch_all(&mut *tx)
-        .await?;
-    let concessoes: Vec<LinhaConcessao> = sqlx::query_as(
-        "SELECT pessoa_id, cargo_nome, cargo_base, onde, inicio_utc, inicio_local, comeca, fim_utc \
-             FROM app.concessoes_da_pagina($1, $2)",
-    )
-    .bind(empresa)
-    .bind(&ids)
-    .fetch_all(&mut *tx)
-    .await?;
+    let (concediveis, concessoes) = concediveis_e_concessoes(&mut tx, empresa, &ids).await?;
     tx.commit().await?;
     Ok(Resposta::Lista(Lista {
         total,
         pagina,
         limite,
-        redefinir: ver_ultimo,
+        redefinir,
         ver_ultimo,
+        pode_convidar,
+        empresa_nome,
         itens: montar_itens(linhas, &concessoes, &concediveis),
     }))
 }

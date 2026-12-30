@@ -1,5 +1,8 @@
 pub mod busca;
+pub mod cargos;
+pub mod concessoes;
 pub mod convite;
+pub mod convite_opcoes;
 pub mod coordenada;
 mod cpf;
 pub mod empresa;

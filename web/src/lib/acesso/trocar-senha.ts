@@ -1,4 +1,4 @@
-import { buscarTokenCsrf, obterToken, TEXTOS as TEXTOS_LOGIN } from './login';
+import { TEXTOS as TEXTOS_LOGIN } from './login';
 import { MENSAGEM_POR_CODIGO } from './redefinir';
 
 // Textos iguais aos do Django (templates/trocar_senha.html e paginas_acesso.py, TEXTOS_DA_SENHA).
@@ -59,20 +59,21 @@ export function mensagemDeRecusaTroca(status: number, corpo: unknown): Falha {
 }
 
 // Token CSRF desta tela (`GET /trocar-senha` com Accept: application/json), com a falha neutra do login.
-export function obterTokenTroca() {
-	return obterToken(() => buscarTokenCsrf(fetch, '/trocar-senha'));
-}
-
-// `temporaria` do mesmo GET em JSON: true só quando a troca é obrigatória (senha temporária). Falha ou corpo fora da forma
-// contam como "não temporária": o aviso não aparece por engano.
-export async function ehTemporaria(fetcher: typeof fetch = fetch): Promise<boolean> {
+export async function obterTokenTroca(): Promise<{ ok: true; token: string; temporaria: boolean } | { ok: false; mensagem: string }> {
 	try {
-		const resposta = await fetcher('/trocar-senha', { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
-		if (!resposta.ok) return false;
+		const resposta = await fetch('/trocar-senha', {
+			headers: { Accept: 'application/json' },
+			credentials: 'same-origin'
+		});
+		if (!resposta.ok) throw new Error(`token CSRF indisponível: HTTP ${resposta.status}`);
 		const corpo: unknown = await resposta.json();
-		return typeof corpo === 'object' && corpo !== null && 'temporaria' in corpo && corpo.temporaria === true;
+		if (typeof corpo !== 'object' || corpo === null) throw new Error('resposta inválida');
+		const csrfToken = 'csrf_token' in corpo ? corpo.csrf_token : undefined;
+		const temporaria = 'temporaria' in corpo ? corpo.temporaria : undefined;
+		if (typeof csrfToken !== 'string' || csrfToken === '' || typeof temporaria !== 'boolean') throw new Error('resposta inválida');
+		return { ok: true, token: csrfToken, temporaria };
 	} catch {
-		return false;
+		return { ok: false, mensagem: TEXTOS_LOGIN.indisponivel };
 	}
 }
 

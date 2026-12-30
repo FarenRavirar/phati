@@ -525,18 +525,49 @@ pub struct Reenvio {
     pub validade: String,
 }
 
-/// Convites enviados por quem chama, na ordem do id. Só os lugares onde ele ainda convida (a função confere).
-pub async fn listar_enviados(
+/// Tamanho da página dos convites enviados (Django `pessoas_paginas.py:39`, `ITENS_POR_PAGINA = 25`).
+pub const CONVITES_POR_PAGINA: i64 = 25;
+
+/// Uma página de convites enviados. `pagina` já vem limitada à última (`Paginator.get_page`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaginaConvites {
+    pub itens: Vec<ConviteEnviado>,
+    pub total: i64,
+    pub pagina: i64,
+    pub limite: i64,
+}
+
+/// Página de convites enviados por quem chama, na ordem do id. Só os convites de quem chama, sem resposta, no prazo de 30
+/// dias, com fim aberto ou no futuro e só nos lugares onde ele ainda convida (a função do banco confere). Conta o total,
+/// limita a página pedida à última (pedido acima dela vira a última, como o `get_page` do Django) e pagina com
+/// `LIMIT`/`OFFSET`, sem trazer a lista inteira.
+pub async fn listar_enviados_pagina(
     pool: &PgPool,
     quem: i64,
+    pagina: i64,
     segredo: &[u8],
-) -> Result<Vec<ConviteEnviado>, ErroBanco> {
+) -> Result<PaginaConvites, ErroBanco> {
     let mut tx = transacao_do_solicitante(pool, quem, segredo).await?;
-    let lista = sqlx::query_as("SELECT * FROM app.convites_enviados_com_onde()")
-        .fetch_all(&mut *tx)
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM app.convites_enviados_com_onde()")
+        .fetch_one(&mut *tx)
         .await?;
+    let ultima = ((total + CONVITES_POR_PAGINA - 1) / CONVITES_POR_PAGINA).max(1);
+    let pagina = pagina.clamp(1, ultima);
+    let deslocamento = (pagina - 1) * CONVITES_POR_PAGINA;
+    let itens = sqlx::query_as(
+        "SELECT * FROM app.convites_enviados_com_onde() ORDER BY id LIMIT $1 OFFSET $2",
+    )
+    .bind(CONVITES_POR_PAGINA)
+    .bind(deslocamento)
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
-    Ok(lista)
+    Ok(PaginaConvites {
+        itens,
+        total,
+        pagina,
+        limite: CONVITES_POR_PAGINA,
+    })
 }
 
 /// Cancela o convite de quem chama e audita `convite_cancelado` na mesma transação.

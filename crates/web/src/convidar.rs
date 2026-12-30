@@ -183,7 +183,7 @@ async fn gravar(
 /// Período informado (RFC 3339, com fuso). Vai ao banco em UTC, na faixa de anos `ANO_MINIMO..=ANO_MAXIMO`. Fim tem de
 /// ser depois do início, e o início nunca fica antes de agora: `GREATEST(inicio, now())` no banco, a mesma regra aqui
 /// (sem início, o começo é agora; Django `api.py:46-51`). Sem período, o acesso é aberto.
-fn periodos(
+pub(crate) fn periodos(
     inicio: Option<&str>,
     fim: Option<&str>,
 ) -> Result<(Option<String>, Option<String>), &'static str> {

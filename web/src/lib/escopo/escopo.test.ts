@@ -1,16 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { buscarEscopo, filtrarEscopo, lerEscopo, normalizarBusca, type EmpresaEscopo } from './escopo';
+import { buscarEscopo, filtrarEscopo, lerEscopo, linksDoMenu, normalizarBusca, type EmpresaEscopo } from './escopo';
+
+const MENU_PESSOAS = { pessoas: true, cargos: false, categorias: false };
 
 const lista: EmpresaEscopo[] = [
 	{
 		id: 10,
 		nome: 'Empresa Sintetica',
+		menu: MENU_PESSOAS,
 		fazendas: [
 			{ id: 20, nome: 'Fazenda Açucena', municipio: 'Municipio A' },
 			{ id: 21, nome: 'Fazenda Boa Vista', municipio: null }
 		]
 	},
-	{ id: 11, nome: 'Outra Empresa', fazendas: [{ id: 22, nome: 'Fazenda Cerrado', municipio: null }] }
+	{ id: 11, nome: 'Outra Empresa', menu: { pessoas: false, cargos: true, categorias: true }, fazendas: [{ id: 22, nome: 'Fazenda Cerrado', municipio: null }] }
 ];
 
 describe('lerEscopo (validação do dado do servidor)', () => {
@@ -25,15 +28,29 @@ describe('lerEscopo (validação do dado do servidor)', () => {
 	});
 
 	it('caminho infeliz: id inválido ou fazenda sem nome derruba o corpo inteiro, sem lista parcial', () => {
-		expect(lerEscopo({ empresas: [{ id: 0, nome: 'X', fazendas: [] }] })).toBeNull();
-		expect(lerEscopo({ empresas: [{ id: 1, nome: 'X', fazendas: [{ id: 2 }] }] })).toBeNull();
-		expect(lerEscopo({ empresas: [{ id: 1.5, nome: 'X', fazendas: [] }] })).toBeNull();
+		expect(lerEscopo({ empresas: [{ id: 0, nome: 'X', menu: MENU_PESSOAS, fazendas: [] }] })).toBeNull();
+		expect(lerEscopo({ empresas: [{ id: 1, nome: 'X', menu: MENU_PESSOAS, fazendas: [{ id: 2 }] }] })).toBeNull();
+		expect(lerEscopo({ empresas: [{ id: 1.5, nome: 'X', menu: MENU_PESSOAS, fazendas: [] }] })).toBeNull();
 	});
 
 	it('caminho infeliz: id acima de 2^53 (arredondado no JSON) derruba o corpo, sem navegar para o id errado', () => {
-		expect(lerEscopo({ empresas: [{ id: 2 ** 53, nome: 'X', fazendas: [] }] })).toBeNull();
-		expect(lerEscopo({ empresas: [{ id: 1, nome: 'X', fazendas: [{ id: 2 ** 53 + 2, nome: 'F', municipio: null }] }] })).toBeNull();
-		expect(lerEscopo({ empresas: [{ id: 2 ** 53 - 1, nome: 'X', fazendas: [] }] })).toEqual([{ id: 2 ** 53 - 1, nome: 'X', fazendas: [] }]);
+		expect(lerEscopo({ empresas: [{ id: 2 ** 53, nome: 'X', menu: MENU_PESSOAS, fazendas: [] }] })).toBeNull();
+		expect(lerEscopo({ empresas: [{ id: 1, nome: 'X', menu: MENU_PESSOAS, fazendas: [{ id: 2 ** 53 + 2, nome: 'F', municipio: null }] }] })).toBeNull();
+		expect(lerEscopo({ empresas: [{ id: 2 ** 53 - 1, nome: 'X', menu: MENU_PESSOAS, fazendas: [] }] })).toEqual([
+			{ id: 2 ** 53 - 1, nome: 'X', menu: MENU_PESSOAS, fazendas: [] }
+		]);
+	});
+
+	it('caminho feliz: menu traz as três flags como booleanos da empresa', () => {
+		const lido = lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: { pessoas: true, cargos: false, categorias: true }, fazendas: [] }] });
+		expect(lido?.[0].menu).toEqual({ pessoas: true, cargos: false, categorias: true });
+	});
+
+	it('caminho infeliz: empresa sem menu, ou com flag que não é booleano, derruba o corpo (sem item por palpite)', () => {
+		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', fazendas: [] }] })).toBeNull();
+		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: { pessoas: true, cargos: false }, fazendas: [] }] })).toBeNull();
+		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: { pessoas: 'sim', cargos: false, categorias: false }, fazendas: [] }] })).toBeNull();
+		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: null, fazendas: [] }] })).toBeNull();
 	});
 });
 
@@ -59,7 +76,7 @@ describe('filtrarEscopo (busca do seletor)', () => {
 	});
 
 	// Decisão do mantenedor (2026-12-23): empresa com acesso e sem fazenda visível aparece no seletor.
-	const semFazenda: EmpresaEscopo[] = [{ id: 12, nome: 'Empresa Vazia', fazendas: [] }];
+	const semFazenda: EmpresaEscopo[] = [{ id: 12, nome: 'Empresa Vazia', menu: MENU_PESSOAS, fazendas: [] }];
 
 	it('empresa sem fazenda visível aparece sem busca, com a lista vazia', () => {
 		expect(filtrarEscopo(semFazenda, '')).toEqual(semFazenda);
@@ -81,13 +98,35 @@ describe('normalizarBusca', () => {
 	});
 
 	it('termo digitado acima de 100 caracteres é cortado em 100 na busca', () => {
-		const empresa: EmpresaEscopo = { id: 13, nome: 'Empresa Longa', fazendas: [{ id: 23, nome: 'x'.repeat(100) + 'fim', municipio: null }] };
+		const empresa: EmpresaEscopo = { id: 13, nome: 'Empresa Longa', menu: MENU_PESSOAS, fazendas: [{ id: 23, nome: 'x'.repeat(100) + 'fim', municipio: null }] };
 		expect(filtrarEscopo([empresa], 'x'.repeat(100) + 'zzz')).toEqual([empresa]);
 	});
 
 	it('nome com mais de 100 caracteres casa o trecho depois do centésimo caractere', () => {
-		const empresa: EmpresaEscopo = { id: 14, nome: 'Empresa Longa', fazendas: [{ id: 24, nome: 'a'.repeat(100) + 'zz', municipio: null }] };
+		const empresa: EmpresaEscopo = { id: 14, nome: 'Empresa Longa', menu: MENU_PESSOAS, fazendas: [{ id: 24, nome: 'a'.repeat(100) + 'zz', municipio: null }] };
 		expect(filtrarEscopo([empresa], 'zz')[0].fazendas.map((f) => f.id)).toEqual([24]);
+	});
+});
+
+describe('linksDoMenu (itens de gestão dados pelo servidor)', () => {
+	const tudo: EmpresaEscopo = { id: 5, nome: 'E', menu: { pessoas: true, cargos: true, categorias: true }, fazendas: [] };
+	const nada: EmpresaEscopo = { id: 6, nome: 'F', menu: { pessoas: false, cargos: false, categorias: false }, fazendas: [] };
+
+	it('caminho feliz: com as três flags, mostra Pessoas, Cargos e Categorias com o id da empresa', () => {
+		expect(linksDoMenu(tudo)).toEqual([
+			{ rotulo: 'Pessoas', href: '/pessoas?empresa=5' },
+			{ rotulo: 'Cargos', href: '/empresa/5/cargos' },
+			{ rotulo: 'Categorias de dado', href: '/empresa/5/categorias-de-dado' }
+		]);
+	});
+
+	it('caminho infeliz: sem nenhuma flag, o menu não traz link nenhum', () => {
+		expect(linksDoMenu(nada)).toEqual([]);
+	});
+
+	it('acesso negado: flag falsa esconde o link correspondente (só Cargos aparece)', () => {
+		const soCargos: EmpresaEscopo = { ...nada, menu: { ...nada.menu, cargos: true } };
+		expect(linksDoMenu(soCargos)).toEqual([{ rotulo: 'Cargos', href: '/empresa/6/cargos' }]);
 	});
 });
 

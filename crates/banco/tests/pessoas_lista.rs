@@ -1,4 +1,4 @@
-// Lista de pessoas da empresa no banco (`banco::pessoas::listar`, migração 0020): alcance, escopo por fazenda, outra empresa,
+// Lista de pessoas da empresa no banco (`banco::pessoas::listar`, migração 0019): alcance, escopo por fazenda, outra empresa,
 // paginação com recorte na última página, `?pessoa=`, último acesso oculto, quem pode conceder e situação. Cada regra tem o
 // caso feliz ao lado do infeliz. Dados sintéticos (common::banco).
 mod common;
