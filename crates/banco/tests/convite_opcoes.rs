@@ -599,7 +599,10 @@ async fn combinacoes_de_convite_equivalem_a_pode_convidar_para_admin_e_convidant
         cargos.contains(&alvo_sem_delegacao),
         "cargo alvo sem permissão delegável precisa estar entre candidatos"
     );
-    assert!(cargos.contains(&alvo_usuario), "cargo Usuário sem permissão precisa ser candidato");
+    assert!(
+        cargos.contains(&alvo_usuario),
+        "cargo Usuário sem permissão precisa ser candidato"
+    );
     assert!(
         cargos.contains(&alvo_nao_delegavel),
         "cargo alvo com permissão não delegável precisa ser candidato"
