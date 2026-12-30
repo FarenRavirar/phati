@@ -105,6 +105,16 @@ test('infeliz: estado corrompido não é substituído por estado vazio', () => {
     assert.equal(fs.readFileSync(arquivoEstado, 'utf8'), '{corrompido');
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+test('regressão: Stop ativo ignora falha de leitura do estado', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'phati-stop-estado-'));
+  const arquivoEstado = path.join(home, '.claude/state/sugestoes-pendentes/sessao.json');
+  fs.mkdirSync(path.dirname(arquivoEstado), { recursive: true });
+  fs.writeFileSync(arquivoEstado, '{corrompido');
+  try {
+    assert.equal(processar(stop(true), home), null);
+    assert.equal(fs.readFileSync(arquivoEstado, 'utf8'), '{corrompido');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
 test('infeliz: perguntas independentes não combinam para baixar a mesma pendência', () => caso((run, ler) => {
   const linha = 'Sugestão: usar API X'; run(prompt(linha));
   const q1 = 'Como usar isso?'; const q2 = 'Qual API?';

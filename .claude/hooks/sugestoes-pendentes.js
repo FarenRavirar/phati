@@ -79,6 +79,7 @@ function textosResposta(valor) {
 function processar(input, home = os.homedir()) {
   if (!input || typeof input.session_id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(input.session_id)) return null;
   const id = input.session_id;
+  if (input.hook_event_name === 'Stop' && input.stop_hook_active === true) return null;
   return comTrava(home, id, (f) => {
     const estado = ler(f);
     if (input.hook_event_name === 'UserPromptSubmit') {
