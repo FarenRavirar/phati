@@ -44,11 +44,23 @@
 	// Coluna "Último acesso" só existe quando a API a manda (quem pode ver o último acesso).
 	const mostrarUltimo = $derived(lista?.itens.some((p) => p.ultimo_acesso !== undefined) ?? false);
 
+	// Trocar só `?empresa=` no menu reaproveita a página: relê a URL, limpa o estado da empresa antiga e carrega a nova.
+	$effect(() => {
+		const bruta = page.url.searchParams.get('empresa') ?? '';
+		const nova = /^\d+$/.test(bruta) && Number(bruta) > 0 ? Number(bruta) : 0;
+		if (nova === empresa) return;
+		empresa = nova;
+		pagina = 1;
+		resultado = null;
+		aviso = '';
+		erro = '';
+		confirmando = null;
+		carregando = true;
+		void carregar();
+	});
+
 	onMount(() => {
 		definirTrilhaDoTopo(['Gestão', 'Pessoas']);
-		const bruta = new URLSearchParams(window.location.search).get('empresa') ?? '';
-		empresa = /^\d+$/.test(bruta) && Number(bruta) > 0 ? Number(bruta) : 0;
-		void carregar();
 		return () => definirTrilhaDoTopo([]);
 	});
 
@@ -61,6 +73,8 @@
 		if (!id) return;
 		carregando = true;
 		const r = await buscarPessoas(id, pagina);
+		// Resposta atrasada de outra empresa não sobrepõe a empresa escolhida agora.
+		if (empresa !== id) return;
 		carregando = false;
 		resultado = r;
 		if (!r.ok && r.motivo === 'sessao') irParaLogin();

@@ -28,7 +28,8 @@ describe('tela /pessoas/convidar (Convidar pessoa)', () => {
 	it('a rota é estática, segue o SSR padrão e lê a empresa da URL', () => {
 		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
 		expect(fonte).not.toContain('ssr');
-		expect(fonte).toContain("new URLSearchParams(window.location.search).get('empresa')");
+		expect(fonte).toContain("page.url.searchParams.get('empresa')");
+		expect(fonte).toContain("estado = 'nao_encontrado'");
 		expect(fonte).toContain("definirTrilhaDoTopo(['Gestão', 'Pessoas'])");
 	});
 
@@ -56,5 +57,13 @@ describe('tela /pessoas/convidar (Convidar pessoa)', () => {
 		expect(fonte).toContain("estado = 'negado'");
 		expect(fonte).toContain("'nao_encontrado'");
 		expect(fonte).toContain('urlDeLoginPorSessao(');
+	});
+
+	it('categorias são filtradas pelo cargo e lugar escolhidos, e o limite de fim entra na validação', () => {
+		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+		expect(fonte).toContain('categoriasDoCargoELugar(');
+		expect(fonte).toContain('{#each categoriasVisiveis as categoria');
+		expect(fonte).toContain('combinacoesDoCargoELugar(');
+		expect(fonte).toContain('validarFormulario(formulario, hojeEmSaoPaulo(), limiteFim)');
 	});
 });

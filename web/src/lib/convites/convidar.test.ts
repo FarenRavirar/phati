@@ -1,17 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
 	buscarOpcoes,
+	categoriaPodeSerSelecionada,
+	categoriasDoCargoELugar,
+	combinacoesDoCargoELugar,
 	diaSeguinte,
 	enviarConvite,
 	hojeEmSaoPaulo,
+	limiteDeFim,
 	mensagemDeFalha,
 	montarCorpo,
+	selecaoCategoriaPermitida,
 	TEXTOS,
 	type ResultadoEnvio,
 	validarFormulario,
 	valorDoLugar,
 	type CorpoConvite,
-	type Formulario
+	type Formulario,
+	type Opcoes
 } from './convidar';
 
 const HOJE = '2027-03-10';
@@ -105,6 +111,15 @@ describe('validarFormulario (formato no cliente, o servidor decide o resto)', ()
 		const erros = validarFormulario(formularioValido({ nome: '<img src=x onerror=alert(1)>' }), HOJE);
 		expect(erros.nome).toBeUndefined();
 	});
+
+	it('com limite de fim (convidante temporário): fim vazio recusa e fim que passa do limite recusa', () => {
+		const limite = '2027-05-20T03:00:00Z'; // fim exclusivo de 2027-05-19 no fuso da tela (-03:00)
+		expect(validarFormulario(formularioValido(), HOJE, limite).fim).toBe(TEXTOS.fimObrigatorio);
+		expect(validarFormulario(formularioValido({ fim: '2027-05-20' }), HOJE, limite).fim).toBe(
+			TEXTOS.fimAcimaDoLimite
+		);
+		expect(validarFormulario(formularioValido({ fim: '2027-05-19' }), HOJE, limite).fim).toBeUndefined();
+	});
 });
 
 describe('valorDoLugar (opções de "Onde vale" vindas de /convites/opcoes)', () => {
@@ -112,6 +127,52 @@ describe('valorDoLugar (opções de "Onde vale" vindas de /convites/opcoes)', ()
 		expect(valorDoLugar({ fazenda_id: null, sub_area_id: null, onde: 'Empresa inteira' })).toBe('empresa');
 		expect(valorDoLugar({ fazenda_id: 9, sub_area_id: null, onde: 'Fazenda A' })).toBe('fazenda-9');
 		expect(valorDoLugar({ fazenda_id: 9, sub_area_id: 41, onde: 'Fazenda A › Sub B' })).toBe('sub-9-41');
+	});
+});
+
+describe('combinações por cargo e lugar (categorias e limite de fim)', () => {
+	const opcoes: Opcoes = {
+		cargos: [
+			{ id: 2, nome: 'Técnico', base: 'tecnico' },
+			{ id: 3, nome: 'Curador', base: 'curador' }
+		],
+		categorias: [
+			{ id: 21, nome: 'Categoria X', arquivada: false },
+			{ id: 22, nome: 'Categoria Y', arquivada: false }
+		],
+		lugares: [
+			{ fazenda_id: null, sub_area_id: null, onde: 'Empresa inteira' },
+			{ fazenda_id: 11, sub_area_id: null, onde: 'Fazenda A' },
+			{ fazenda_id: 11, sub_area_id: 41, onde: 'Fazenda A › Norte' }
+		],
+		combinacoes: [
+			{ cargo_id: 2, fazenda_id: 11, sub_area_id: null, fim_limite: null, categorias: [21] },
+			{ cargo_id: 2, fazenda_id: 11, sub_area_id: 41, fim_limite: '2027-05-20T03:00:00Z', categorias: [22] },
+			{ cargo_id: 3, fazenda_id: 11, sub_area_id: null, fim_limite: null, categorias: [] }
+		]
+	};
+
+	it('categorias mudam com o lugar e o cargo, e cargo sem categoria fica sem lista', () => {
+		expect(categoriasDoCargoELugar(opcoes, 2, 'fazenda-11').map((c) => c.id)).toEqual([21]);
+		expect(categoriasDoCargoELugar(opcoes, 2, 'sub-11-41').map((c) => c.id)).toEqual([22]);
+		expect(categoriasDoCargoELugar(opcoes, 3, 'fazenda-11')).toEqual([]);
+		expect(combinacoesDoCargoELugar(opcoes, 2, 'empresa')).toEqual([]);
+	});
+
+	it('seleção precisa caber inteira numa concessão; limite de fim sai da concessão compatível', () => {
+		const sub = combinacoesDoCargoELugar(opcoes, 2, 'sub-11-41');
+		expect(selecaoCategoriaPermitida([22], sub)).toBe(true);
+		expect(selecaoCategoriaPermitida([21], sub)).toBe(false);
+		const grupos = [
+			{ cargo_id: 2, fazenda_id: 11, sub_area_id: null, fim_limite: null, categorias: [21] },
+			{ cargo_id: 2, fazenda_id: 11, sub_area_id: null, fim_limite: null, categorias: [22] }
+		];
+		expect(categoriaPodeSerSelecionada(21, [], grupos)).toBe(true);
+		expect(categoriaPodeSerSelecionada(22, [21], grupos)).toBe(false);
+		expect(categoriaPodeSerSelecionada(22, [], grupos)).toBe(true);
+		expect(limiteDeFim(opcoes, 2, 'sub-11-41', [])).toBe('2027-05-20T03:00:00Z');
+		expect(limiteDeFim(opcoes, 2, 'sub-11-41', [22])).toBe('2027-05-20T03:00:00Z');
+		expect(limiteDeFim(opcoes, 2, 'fazenda-11', [21])).toBeNull();
 	});
 });
 
@@ -243,17 +304,21 @@ describe('buscarOpcoes (GET /convites/opcoes)', () => {
 			{ fazenda_id: null, sub_area_id: null, onde: 'Empresa inteira' },
 			{ fazenda_id: 9, sub_area_id: null, onde: 'Fazenda A' },
 			{ fazenda_id: 9, sub_area_id: 41, onde: 'Fazenda A › Sub B' }
+		],
+		combinacoes: [
+			{ cargo_id: 2, fazenda_id: 9, sub_area_id: null, fim_limite: null, categorias: [4] },
+			{ cargo_id: 2, fazenda_id: 9, sub_area_id: 41, fim_limite: '2999-01-01T00:00:00Z', categorias: [] }
 		]
 	};
 
-	it('caminho feliz: lê cargos, categorias e lugares e manda empresa na URL', async () => {
+	it('caminho feliz: lê cargos, categorias, lugares e combinações e manda empresa na URL', async () => {
 		const { fetcher, pedidos } = fetchFalso(() => json(200, opcoes));
 		expect(await buscarOpcoes(3, fetcher)).toEqual({ ok: true, opcoes });
 		expect(pedidos.find((p) => p.url !== '/entrar')?.url).toBe('/convites/opcoes?empresa=3');
 	});
 
 	it('infeliz: lista vazia é válida (sem o que conceder); item fora da forma derruba tudo', async () => {
-		const vazias = { cargos: [], categorias: [], lugares: [] };
+		const vazias = { cargos: [], categorias: [], lugares: [], combinacoes: [] };
 		expect(await buscarOpcoes(3, fetchFalso(() => json(200, vazias)).fetcher)).toEqual({ ok: true, opcoes: vazias });
 		const cargoRuim = { ...opcoes, cargos: [{ id: 'x', nome: 'A', base: 'a' }] };
 		expect(await buscarOpcoes(3, fetchFalso(() => json(200, cargoRuim)).fetcher)).toEqual({ ok: false, motivo: 'falha' });
@@ -264,6 +329,10 @@ describe('buscarOpcoes (GET /convites/opcoes)', () => {
 	it('infeliz: sub-área sem fazenda não vira empresa inteira: a lista inteira falha', async () => {
 		const lugarRuim = { ...opcoes, lugares: [{ fazenda_id: null, sub_area_id: 41, onde: 'Sub B' }] };
 		expect(await buscarOpcoes(3, fetchFalso(() => json(200, lugarRuim)).fetcher)).toEqual({ ok: false, motivo: 'falha' });
+		const combinacaoRuim = { ...opcoes, combinacoes: [{ ...opcoes.combinacoes[0], categorias: [999] }] };
+		expect(await buscarOpcoes(3, fetchFalso(() => json(200, combinacaoRuim)).fetcher)).toEqual({ ok: false, motivo: 'falha' });
+		const semCombinacoes = { cargos: [], categorias: [], lugares: [] };
+		expect(await buscarOpcoes(3, fetchFalso(() => json(200, semCombinacoes)).fetcher)).toEqual({ ok: false, motivo: 'falha' });
 	});
 
 	it('infeliz: 403 é negado (com acesso, sem convidar), 404 é não encontrado, sessão vencida é sessão, rede caída é falha', async () => {

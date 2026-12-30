@@ -875,3 +875,68 @@ async fn pessoa_vazia_ou_malformada_nao_quebra_a_consulta() {
         tx.rollback().await.unwrap();
     }
 }
+
+// A política empresa_gestao deixa o gestor de cargos ver apenas a empresa onde tem concessão; outra empresa continua oculta.
+#[tokio::test]
+async fn empresa_gestao_exige_gerenciar_cargo_e_limita_a_segunda_empresa() {
+    let pool = common::banco().await;
+    let primeira = common::empresa(&pool).await;
+    let segunda = common::empresa(&pool).await;
+    let gerente = common::cargo_proprio(&pool, primeira.id, "curador", &["gerenciar_cargo"]).await;
+    let pessoa = common::nova_pessoa(&pool, false, None).await;
+    common::conceder(&pool, pessoa, gerente, primeira.id, None, &[]).await;
+    let segredo = common::segredo(&pool).await;
+    let mut tx = banco::transacao_com_contexto(
+        &pool,
+        pessoa,
+        "",
+        &primeira.id.to_string(),
+        "",
+        "",
+        &segredo,
+    )
+    .await
+    .unwrap();
+    sqlx::query("SET LOCAL ROLE app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let empresas: Vec<i64> = sqlx::query_scalar("SELECT id FROM app.empresa ORDER BY id")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        empresas,
+        vec![primeira.id],
+        "gerenciar_cargo abre a empresa própria, não a segunda"
+    );
+    tx.rollback().await.unwrap();
+
+    let sem_permissao = common::cargo_proprio(&pool, primeira.id, "curador", &[]).await;
+    let outra_pessoa = common::nova_pessoa(&pool, false, None).await;
+    common::conceder(&pool, outra_pessoa, sem_permissao, primeira.id, None, &[]).await;
+    let mut tx = banco::transacao_com_contexto(
+        &pool,
+        outra_pessoa,
+        "",
+        &format!("{},{}", primeira.id, segunda.id),
+        "",
+        "",
+        &segredo,
+    )
+    .await
+    .unwrap();
+    sqlx::query("SET LOCAL ROLE app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let empresas: Vec<i64> = sqlx::query_scalar("SELECT id FROM app.empresa ORDER BY id")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    assert!(
+        empresas.is_empty(),
+        "sem gerenciar_cargo não vê empresas de gestão: {empresas:?}"
+    );
+    tx.rollback().await.unwrap();
+}

@@ -32,10 +32,13 @@ describe('tela /pessoas (aba Todas)', () => {
 		expect(body).not.toContain('Convidar pessoa');
 	});
 
-	it('a rota segue o SSR padrão e lê a empresa da URL, sem papel fixo', () => {
+	it('a rota segue o SSR padrão e relê a empresa da URL quando ?empresa= muda, limpando o estado antigo', () => {
 		const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
 		expect(fonte).not.toContain('ssr');
-		expect(fonte).toContain("new URLSearchParams(window.location.search).get('empresa')");
+		expect(fonte).toContain("page.url.searchParams.get('empresa')");
+		expect(fonte).toContain('$effect(() =>');
+		expect(fonte).toContain('resultado = null;');
+		expect(fonte).toContain('pagina = 1;');
 	});
 
 	it('paginação fica bloqueada durante qualquer carga', () => {

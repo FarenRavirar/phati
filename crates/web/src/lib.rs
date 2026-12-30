@@ -663,6 +663,10 @@ pub fn roteador_com_envio(
             "/trocar-senha",
             get(trocar_senha::get_trocar).post(trocar_senha::post_trocar),
         )
+        .route(
+            "/trocar-senha/",
+            get(trocar_senha::get_trocar).post(trocar_senha::post_trocar),
+        )
         .route("/sair", post(sair))
         .route(
             "/empresa/{empresa_id}/pessoas/{pessoa_id}/redefinir-senha",
@@ -706,6 +710,13 @@ pub fn roteador_com_envio(
             post(cargos::desarquivar_categoria),
         )
         .route("/pessoas", get(pessoas::listar))
+        .route("/pessoas/", get(pessoas::listar))
+        .route("/pessoas/convidar", get(pagina_convidar))
+        .route("/pessoas/convidar/", get(pagina_convidar))
+        .route("/pessoas/convites", get(pagina_convites))
+        .route("/pessoas/convites/", get(pagina_convites))
+        .route("/empresas/nova", get(pagina_empresa_nova))
+        .route("/empresas/nova/", get(pagina_empresa_nova))
         .route(
             "/pessoas/{pessoa_id}/concessoes",
             post(concessoes::conceder),
@@ -727,8 +738,13 @@ pub fn roteador_com_envio(
         .route("/fazendas", get(catalogo::listar_fazendas))
         .route("/escopo", get(catalogo::escopo))
         .route("/empresa/{empresa_id}/cargos", get(pagina_gestao))
+        .route("/empresa/{empresa_id}/cargos/", get(pagina_gestao))
         .route(
             "/empresa/{empresa_id}/categorias-de-dado",
+            get(pagina_gestao),
+        )
+        .route(
+            "/empresa/{empresa_id}/categorias-de-dado/",
             get(pagina_gestao),
         )
         .route(
@@ -920,14 +936,15 @@ async fn inicio(State(estado): State<EstadoWeb>, session: Session) -> Response {
     casca_do_build(&estado, "/inicio/index.html").await
 }
 
-/// Páginas de gestão são rotas SPA: o servidor só entrega a casca depois de validar a sessão. As APIs da tela
-/// verificam novamente a permissão efetiva antes de devolver ou alterar dados.
-async fn pagina_gestao(
-    State(estado): State<EstadoWeb>,
-    OriginalUri(uri): OriginalUri,
-    session: Session,
+/// Páginas SPA autenticadas: o servidor só entrega a casca depois de validar a sessão. A rota com barra final também
+/// entra (`trailingSlash = always` do SvelteKit); o `servir` direto desses HTML continua bloqueado (`estatico.rs`).
+async fn pagina_do_build(
+    estado: &EstadoWeb,
+    uri: &Uri,
+    session: &Session,
+    caminho: &str,
 ) -> Response {
-    if !sessao_valida(&session).await {
+    if !sessao_valida(session).await {
         let destino = uri
             .path_and_query()
             .map(ToString::to_string)
@@ -938,7 +955,41 @@ async fn pagina_gestao(
         ))
         .into_response();
     }
-    casca_do_build(&estado, "/spa.html").await
+    casca_do_build(estado, caminho).await
+}
+
+/// Páginas de gestão são rotas SPA: o servidor só entrega a casca depois de validar a sessão. As APIs da tela
+/// verificam novamente a permissão efetiva antes de devolver ou alterar dados.
+async fn pagina_gestao(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+) -> Response {
+    pagina_do_build(&estado, &uri, &session, "/spa.html").await
+}
+
+async fn pagina_convidar(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+) -> Response {
+    pagina_do_build(&estado, &uri, &session, "/pessoas/convidar/index.html").await
+}
+
+async fn pagina_convites(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+) -> Response {
+    pagina_do_build(&estado, &uri, &session, "/pessoas/convites/index.html").await
+}
+
+async fn pagina_empresa_nova(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+) -> Response {
+    pagina_do_build(&estado, &uri, &session, "/empresas/nova/index.html").await
 }
 
 async fn entrar_post(

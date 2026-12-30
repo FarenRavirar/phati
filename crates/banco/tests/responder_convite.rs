@@ -151,6 +151,45 @@ async fn listar_e_responder_so_o_que_e_da_propria_pessoa() {
 
 // --- Aceite: linha da concessão, auditoria, reaproveitamento -----------------------------------------------------
 
+// Regressão: o fim do convite vence enquanto o aceite espera a trava da pessoa. Antes, o INSERT batia no CHECK e virava
+// erro de banco (500 na API); agora o prazo é revalidado depois das travas e recusa como `Vencido`.
+#[tokio::test]
+async fn fim_que_vence_durante_a_espera_da_trava_recusa_como_vencido() {
+    let (pool, e, tec) = montar().await;
+    let (p, c) = pessoa_convidada(&pool, e.admin, &e, tec, 412).await;
+    exec(
+        &pool,
+        format!(
+            "UPDATE app.convite SET inicio = clock_timestamp(), fim = clock_timestamp() + interval '1 second' WHERE id = {c}"
+        ),
+    )
+    .await;
+    let mut segura = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT 1 FROM app.pessoa WHERE id = ANY (ARRAY[$1, $2]) ORDER BY id FOR NO KEY UPDATE",
+    )
+    .bind(p)
+    .bind(e.admin)
+    .execute(&mut *segura)
+    .await
+    .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *segura)
+        .await
+        .unwrap();
+    let p2 = pool.clone();
+    let tarefa = tokio::spawn(async move { tentar_aceite(&p2, p, c).await });
+    espera(&pool, pid).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    segura.commit().await.unwrap();
+    let r = tarefa.await.unwrap();
+    assert!(
+        matches!(r, Err(E::Vencido)),
+        "fim vencido na espera do aceite vira convite_vencido: {r:?}"
+    );
+    assert_eq!(concessoes_da_pessoa(&pool, p).await, 0, "nada gravado");
+}
+
 // A concessão é a linha do convite (cargo, empresa, fazenda, sub-área, início, fim, categoria), e a categoria
 // renomeada depois não muda nada. A auditoria: convite_aceito em nome de quem aceita, concessao_criada em nome de
 // quem convidou.

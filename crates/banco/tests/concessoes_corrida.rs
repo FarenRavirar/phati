@@ -150,6 +150,59 @@ async fn conceder_nao_duplica_concessao_gravada_enquanto_espera_a_trava() {
     assert_eq!(contar_concessoes(&pool, pessoa, tec).await, 1);
 }
 
+// Regressão: o fim vence enquanto a concessão espera a trava da pessoa. Antes, o INSERT batia no CHECK e virava erro de
+// banco (500 na API); agora o período é revalidado com o mesmo instante do início efetivo e vira `PeriodoInvalido`.
+#[tokio::test]
+async fn fim_que_vence_durante_a_espera_da_trava_e_periodo_invalido() {
+    let (pool, e, _) = montar().await;
+    let s = segredo(&pool).await;
+    let pessoa = pessoa_de(&pool, e.id).await;
+    let tec = cargo_base(&pool, e.id, "tecnico").await;
+    let fim: String = sqlx::query_scalar(
+        "SELECT to_char((clock_timestamp() + interval '1 second') AT TIME ZONE 'UTC', \
+                         'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut segura = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM app.pessoa WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(pessoa)
+        .execute(&mut *segura)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *segura)
+        .await
+        .unwrap();
+    let (pool2, s2, fim2, admin, empresa, fazenda) = (
+        pool.clone(),
+        s.clone(),
+        fim.clone(),
+        e.admin,
+        e.id,
+        e.fazenda_a,
+    );
+    let tarefa = tokio::spawn(async move {
+        let mut n = nova(pessoa, tec, empresa, Some(fazenda), &[]);
+        n.fim = Some(&fim2);
+        conceder(&pool2, admin, n, &s2).await
+    });
+    espera_trava(&pool, pid).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    segura.commit().await.unwrap();
+    let r = tarefa.await.unwrap();
+    assert!(
+        matches!(r, Err(ErroConcessao::PeriodoInvalido)),
+        "fim vencido na espera vira periodo_invalido: {r:?}"
+    );
+    assert_eq!(
+        contar_concessoes(&pool, pessoa, tec).await,
+        0,
+        "nada gravado"
+    );
+}
+
 // Infeliz: categoria arquivada é recusada, e nada é gravado (sem concessão nem categoria vinculada).
 #[tokio::test]
 async fn categoria_arquivada_e_recusada_sem_gravar() {

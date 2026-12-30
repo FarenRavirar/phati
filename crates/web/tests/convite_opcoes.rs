@@ -62,6 +62,51 @@ async fn opcoes_de_quem_convida_com_no_store_e_forma_do_contrato() {
     );
 }
 
+// Convidante com concessão temporária continua recebendo 200, e a combinação traz o limite de fim para a tela.
+#[tokio::test]
+async fn convidante_temporario_recebe_200_com_limite_na_combinacao() {
+    let c = cenario(0).await;
+    let cargo: i64 = sqlx::query_scalar(
+        "INSERT INTO app.cargo (empresa_id, nome, nivel, base, de_base, versao) \
+         VALUES ($1, 'Curador temporario', 3, 'curador', false, 1) RETURNING id",
+    )
+    .bind(c.empresa)
+    .fetch_one(&c.superusuario)
+    .await
+    .unwrap();
+    let alvo: i64 = sqlx::query_scalar(
+        "INSERT INTO app.cargo (empresa_id, nome, nivel, base, de_base, versao) \
+         VALUES ($1, 'Usuario sem permissao', 1, 'usuario', false, 1) RETURNING id",
+    )
+    .bind(c.empresa)
+    .fetch_one(&c.superusuario)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE app.concessao SET cargo_id = $1, fim = '2999-06-01T00:00:00Z' \
+          WHERE pessoa_id = 7 AND empresa_id = $2",
+    )
+    .bind(cargo)
+    .bind(c.empresa)
+    .execute(&c.superusuario)
+    .await
+    .unwrap();
+    let uri = format!("/convites/opcoes?empresa={}", c.empresa);
+    let (status, _, corpo) = resposta_de(&c, pedido(&c, "GET", &uri, None)).await;
+    assert_eq!(status, StatusCode::OK, "{corpo}");
+    let opcoes: serde_json::Value = serde_json::from_str(&corpo).unwrap();
+    let combinacoes = opcoes["combinacoes"].as_array().unwrap();
+    assert!(
+        combinacoes.iter().any(|k| {
+            k["cargo_id"].as_i64() == Some(alvo)
+                && k["fazenda_id"].as_i64() == Some(c.fazenda)
+                && k["fim_limite"] == "2999-06-01T00:00:00Z"
+        }),
+        "limite de fim na combinação da fazenda: {corpo}"
+    );
+    c.fechar().await;
+}
+
 // Quem tem concessão mas nenhum convite possível: 403 sem corpo, com `no-store`.
 #[tokio::test]
 async fn sem_permissao_de_convite_recebe_403() {

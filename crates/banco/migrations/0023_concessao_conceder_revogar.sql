@@ -82,6 +82,11 @@ BEGIN
     -- Hora real depois das travas (não o `now()` do início da transação): duas concessões simultâneas podem iniciar a
     -- transação em ordem diferente da trava; com `now()`, a segunda veria o `inicio` da primeira como futuro e duplicaria.
     inicio_efetivo := COALESCE(inicio_alvo, clock_timestamp());
+    -- O fim pode ter passado enquanto a concessão esperava a trava: revalida com o mesmo instante do início efetivo, em
+    -- vez de deixar o INSERT bater no CHECK e virar 500.
+    IF fim_alvo IS NOT NULL AND fim_alvo <= inicio_efetivo THEN
+        RAISE EXCEPTION 'periodo_invalido' USING ERRCODE = 'check_violation';
+    END IF;
     existente := app.tem_concessao_igual(pessoa_alvo, cargo_alvo, empresa_alvo, fazenda_alvo, sub_area_alvo,
                                          inicio_efetivo, fim_alvo, COALESCE(categorias_alvo, '{}'));
     IF existente IS NOT NULL THEN
@@ -120,6 +125,7 @@ DECLARE
     base_cargo text;
     concessao_nova bigint;
     inicio_efetivo timestamptz;
+    agora timestamptz;
     nova boolean := false;
 BEGIN
     SELECT c.pessoa_id INTO quem FROM app.contexto() c LIMIT 1;
@@ -166,6 +172,14 @@ BEGIN
                              ORDER BY x.categoria_id ASC);
     PERFORM 1 FROM app.categoria_dado cd WHERE cd.id = ANY (categorias_ids) FOR SHARE;
 
+    -- O prazo do convite pode ter vencido enquanto o aceite esperava a trava: recusa como vencido, sem deixar o INSERT
+    -- bater no CHECK (que virava 500) e antes da autoridade do convidante, que também depende do fim.
+    agora := clock_timestamp();
+    inicio_efetivo := COALESCE(cv.inicio, agora);
+    IF cv.expira_em <= agora OR (cv.fim IS NOT NULL AND cv.fim <= agora) THEN
+        RAISE EXCEPTION 'convite_vencido' USING ERRCODE = 'check_violation';
+    END IF;
+
     -- Autoridade de quem convidou, com a mesma regra do convite (`pode_conceder`, D225): se ele perdeu o poder, recusa.
     IF NOT app.pode_convidar_de(dono, cv.cargo_id, cv.empresa_id, cv.fazenda_id, cv.sub_area_id,
                                 cv.fim, categorias_ids) THEN
@@ -180,7 +194,6 @@ BEGIN
 
     -- Concessão igual reaproveitada (Django `concessao_igual or _gravar`). Só a gravação nova confere categoria ativa.
     -- A hora real vem depois das travas: com `now()`, o aceite que espera veria como futuro o `inicio` gravado na espera.
-    inicio_efetivo := COALESCE(cv.inicio, clock_timestamp());
     concessao_igual_id := app.tem_concessao_igual(quem, cv.cargo_id, cv.empresa_id, cv.fazenda_id, cv.sub_area_id,
                                                   inicio_efetivo, cv.fim, categorias_ids);
     IF concessao_igual_id IS NULL THEN

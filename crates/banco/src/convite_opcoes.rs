@@ -1,6 +1,6 @@
 //! Opções de convite de quem chama (spec 021 Fase 4): cargos, categorias e lugares (empresa inteira, fazenda, sub-área)
-//! em que a pessoa pode convidar. A decisão é do banco, com `app.pode_convidar` (migração 0013, a mesma regra do convite
-//! por CPF e do aceite) e a pessoa do contexto da transação. Sem concessão vigente na empresa a resposta é `SemAcesso`
+//! em que a pessoa pode convidar. A decisão é do banco, com `app.combinacoes_de_convite` (migração 0021, a mesma regra
+//! de `app.pode_convidar`) e a pessoa do contexto da transação. Sem concessão vigente na empresa a resposta é `SemAcesso`
 //! (404 na web, igual ao de fora do escopo); com concessão, mas sem nenhum convite possível, `SemAlcance` (403). Sem CPF
 //! nem dado de pessoa.
 
@@ -33,11 +33,26 @@ pub struct LugarOpcao {
     pub onde: String,
 }
 
+/// Uma combinação permitida (cargo, lugar) e o grupo de categorias que uma concessão de quem convida aceita nela.
+/// `fim_limite` é o prazo máximo do convite (`None` = convite aberto permitido). Várias linhas para o mesmo par/cargo
+/// representam concessões diferentes; o convite passa se couber em qualquer uma delas.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct CombinacaoOpcao {
+    pub cargo_id: i64,
+    pub fazenda_id: Option<i64>,
+    pub sub_area_id: Option<i64>,
+    /// Instante máximo em RFC 3339 UTC, quando a concessão de quem convida tem prazo; `None` quando aceita convite aberto.
+    pub fim_limite: Option<String>,
+    /// Ids das categorias ativas que essa concessão aceita para o cargo/lugar; vazio quando o cargo não aceita categoria.
+    pub categorias: Vec<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opcoes {
     pub cargos: Vec<CargoOpcao>,
     pub categorias: Vec<CategoriaOpcao>,
     pub lugares: Vec<LugarOpcao>,
+    pub combinacoes: Vec<CombinacaoOpcao>,
 }
 
 /// Resultado de `opcoes_de_convite`: as opções, ou a recusa que a web traduz (404 sem concessão, 403 sem convite possível).
@@ -48,9 +63,9 @@ pub enum Resposta {
     SemAlcance,
 }
 
-/// Opções de convite de `quem` na `empresa`. Uma transação; `app.pode_convidar` decide cada par (cargo, lugar) e cada
-/// categoria. Custo: cargos × lugares consultas, aceitável para a empresa atual (dezenas de lugares).
-// shortcut: uma consulta por par (cargo, lugar), subir para função SQL quando a empresa passar de algumas centenas de lugares
+/// Opções de convite de `quem` na `empresa`. Uma transação; os candidatos saem das leituras SECURITY DEFINER e as
+/// combinações permitidas de `app.combinacoes_de_convite`, numa consulta só, independente do número de cargos, lugares e
+/// categorias. A regra de prazo e de categorias por combinação espelha `app.pode_convidar_de`.
 pub async fn opcoes_de_convite(
     pool: &PgPool,
     quem: i64,
@@ -77,40 +92,100 @@ pub async fn opcoes_de_convite(
     // Leituras pela função SECURITY DEFINER, coerentes com `app.pode_convidar`: a RLS dessas tabelas pede `ver` na
     // empresa inteira, e o convidante sem `ver` lia zero linha e recebia 403. A categoria arquivada é filtrada na função
     // (`arquivada_em IS NULL`), como a ativa_para_nova_opcao do Django.
-    let cargos: Vec<CargoOpcao> =
-        sqlx::query_as("SELECT id, nome, base FROM app.cargos_para_convite($1)")
-            .bind(empresa)
-            .fetch_all(&mut *tx)
-            .await?;
-    let categorias: Vec<CategoriaOpcao> =
-        sqlx::query_as("SELECT id, nome FROM app.categorias_para_convite($1)")
-            .bind(empresa)
-            .fetch_all(&mut *tx)
-            .await?;
-    let fazendas: Vec<(i64, String)> =
-        sqlx::query_as("SELECT id, nome FROM app.fazendas_para_convite($1)")
-            .bind(empresa)
-            .fetch_all(&mut *tx)
-            .await?;
-    let subs: Vec<(i64, i64, String)> =
-        sqlx::query_as("SELECT id, fazenda_id, nome FROM app.sub_areas_para_convite($1)")
-            .bind(empresa)
-            .fetch_all(&mut *tx)
-            .await?;
-
-    let lugares = lugares_candidatos(&fazendas, &subs);
-    let (cargos_ok, lugares_ok) = cargos_e_lugares(&mut tx, &cargos, empresa, &lugares).await?;
-    let categorias_ok =
-        categorias_pedidas(&mut tx, &categorias, &cargos, empresa, &lugares).await?;
+    let (cargos, categorias, fazendas, subs) = candidatos(&mut tx, empresa).await?;
+    // Uma consulta só para todas as combinações permitidas: o prazo e o grupo de categorias de cada concessão de quem
+    // convida. Antes era uma chamada de `app.pode_convidar` por (cargo, lugar) e por (categoria, lugar, cargo).
+    let combinacoes = combinacoes(&mut tx, empresa).await?;
     tx.commit().await?;
-    if lugares_ok.is_empty() {
+
+    let Some(opcoes) = montar(cargos, categorias, &fazendas, &subs, combinacoes) else {
         return Ok(Resposta::SemAlcance);
+    };
+    Ok(Resposta::Opcoes(opcoes))
+}
+
+type Candidatos = (
+    Vec<CargoOpcao>,
+    Vec<CategoriaOpcao>,
+    Vec<(i64, String)>,
+    Vec<(i64, i64, String)>,
+);
+
+async fn candidatos(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa: i64,
+) -> Result<Candidatos, ErroBanco> {
+    let cargos = sqlx::query_as("SELECT id, nome, base FROM app.cargos_para_convite($1)")
+        .bind(empresa)
+        .fetch_all(&mut **tx)
+        .await?;
+    let categorias = sqlx::query_as("SELECT id, nome FROM app.categorias_para_convite($1)")
+        .bind(empresa)
+        .fetch_all(&mut **tx)
+        .await?;
+    let fazendas = sqlx::query_as("SELECT id, nome FROM app.fazendas_para_convite($1)")
+        .bind(empresa)
+        .fetch_all(&mut **tx)
+        .await?;
+    let subs = sqlx::query_as("SELECT id, fazenda_id, nome FROM app.sub_areas_para_convite($1)")
+        .bind(empresa)
+        .fetch_all(&mut **tx)
+        .await?;
+    Ok((cargos, categorias, fazendas, subs))
+}
+
+async fn combinacoes(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa: i64,
+) -> Result<Vec<CombinacaoOpcao>, ErroBanco> {
+    Ok(sqlx::query_as(
+        "SELECT DISTINCT cargo_id, fazenda_id, sub_area_id, \
+                to_char(fim_limite AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS fim_limite, \
+                categorias \
+           FROM app.combinacoes_de_convite($1) \
+          ORDER BY cargo_id, fazenda_id NULLS FIRST, sub_area_id NULLS FIRST, fim_limite NULLS FIRST, categorias",
+    )
+    .bind(empresa)
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
+fn montar(
+    cargos: Vec<CargoOpcao>,
+    categorias: Vec<CategoriaOpcao>,
+    fazendas: &[(i64, String)],
+    subs: &[(i64, i64, String)],
+    combinacoes: Vec<CombinacaoOpcao>,
+) -> Option<Opcoes> {
+    let cargos_ok = cargos
+        .into_iter()
+        .filter(|cargo| combinacoes.iter().any(|c| c.cargo_id == cargo.id))
+        .collect();
+    let lugares_ok = lugares_candidatos(fazendas, subs)
+        .into_iter()
+        .filter(|lugar| {
+            combinacoes
+                .iter()
+                .any(|c| c.fazenda_id == lugar.fazenda_id && c.sub_area_id == lugar.sub_area_id)
+        })
+        .collect::<Vec<_>>();
+    if lugares_ok.is_empty() {
+        return None;
     }
-    Ok(Resposta::Opcoes(Opcoes {
+    let categorias_ok = categorias
+        .into_iter()
+        .filter(|categoria| {
+            combinacoes
+                .iter()
+                .any(|c| c.categorias.contains(&categoria.id))
+        })
+        .collect();
+    Some(Opcoes {
         cargos: cargos_ok,
         categorias: categorias_ok,
         lugares: lugares_ok,
-    }))
+        combinacoes,
+    })
 }
 
 // Lugares candidatos: empresa inteira, cada fazenda não arquivada e cada sub-área de fazenda visível. Sub-área de fazenda
@@ -138,78 +213,6 @@ fn lugares_candidatos(fazendas: &[(i64, String)], subs: &[(i64, i64, String)]) -
         }
     }
     lugares
-}
-
-// Cargos concedíveis (em algum lugar) e os lugares com algum cargo concedível, sem categoria pedida.
-async fn cargos_e_lugares(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    cargos: &[CargoOpcao],
-    empresa: i64,
-    lugares: &[LugarOpcao],
-) -> Result<(Vec<CargoOpcao>, Vec<LugarOpcao>), ErroBanco> {
-    let mut cargos_ok: Vec<CargoOpcao> = Vec::new();
-    let mut lugares_ok: Vec<LugarOpcao> = Vec::new();
-    for lugar in lugares {
-        let mut algum_cargo = false;
-        for cargo in cargos {
-            if pode(tx, cargo.id, empresa, lugar, &[]).await? {
-                algum_cargo = true;
-                if !cargos_ok.iter().any(|c| c.id == cargo.id) {
-                    cargos_ok.push(cargo.clone());
-                }
-            }
-        }
-        if algum_cargo {
-            lugares_ok.push(lugar.clone());
-        }
-    }
-    Ok((cargos_ok, lugares_ok))
-}
-
-// Categoria pedível se algum (cargo, lugar) aceita o convite com ela. Sem cargo ou lugar, nenhuma.
-async fn categorias_pedidas(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    categorias: &[CategoriaOpcao],
-    cargos: &[CargoOpcao],
-    empresa: i64,
-    lugares: &[LugarOpcao],
-) -> Result<Vec<CategoriaOpcao>, ErroBanco> {
-    let mut categorias_ok: Vec<CategoriaOpcao> = Vec::new();
-    for categoria in categorias {
-        let mut pedivel = false;
-        'busca: for lugar in lugares {
-            for cargo in cargos {
-                if pode(tx, cargo.id, empresa, lugar, &[categoria.id]).await? {
-                    pedivel = true;
-                    break 'busca;
-                }
-            }
-        }
-        if pedivel {
-            categorias_ok.push(categoria.clone());
-        }
-    }
-    Ok(categorias_ok)
-}
-
-// `app.pode_convidar` (contexto da transação) para um cargo, lugar e categorias. Sem prazo: o convite aberto.
-async fn pode(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    cargo: i64,
-    empresa: i64,
-    lugar: &LugarOpcao,
-    categorias: &[i64],
-) -> Result<bool, ErroBanco> {
-    Ok(sqlx::query_scalar(
-        "SELECT app.pode_convidar($1, $2, $3, $4, NULL::timestamptz, $5::bigint[])",
-    )
-    .bind(cargo)
-    .bind(empresa)
-    .bind(lugar.fazenda_id)
-    .bind(lugar.sub_area_id)
-    .bind(categorias)
-    .fetch_one(&mut **tx)
-    .await?)
 }
 
 #[cfg(test)]

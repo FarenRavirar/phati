@@ -422,7 +422,7 @@ BEGIN
                 SELECT 1 FROM app.cargo_permissao cp JOIN app.permissao p ON p.id = cp.permissao_id
                  WHERE cp.cargo_id = k.id AND cp.revogada_em IS NULL AND p.chave = 'gerenciar_cargo')
            AND (k.base = 'administrador' OR (
-                k.nivel > nivel_novo
+                app.nivel_da_base(k.base) > nivel_novo
                 AND NOT EXISTS (
                     SELECT 1 FROM unnest(codigos) AS u(chave)
                      WHERE NOT EXISTS (
@@ -463,7 +463,8 @@ BEGIN
     IF permissoes_novas && ARRAY['publicar_camada', 'conferir_revisao_enviada', 'tornar_revisao_vigente']::text[] THEN
         permissoes_novas := permissoes_novas || ARRAY['ver_revisao_em_analise']::text[];
     END IF;
-    PERFORM app.exigir_permissoes_delegaveis(empresa_ref, permissoes_novas, nivel_novo);
+    -- Hierarquia pela base (Django `NIVEL_DA_BASE`): o `nivel` gravado fica 0 em cargo importado do Django.
+    PERFORM app.exigir_permissoes_delegaveis(empresa_ref, permissoes_novas, app.nivel_da_base(base_nova));
     -- Trava por empresa: o nome é conferido e gravado sem corrida com outro cadastro da mesma empresa.
     PERFORM pg_advisory_xact_lock(empresa_ref);
     IF EXISTS (SELECT 1 FROM app.cargo WHERE empresa_id = empresa_ref AND nome = nome_limpo) THEN
@@ -506,7 +507,7 @@ BEGIN
     IF permissoes_novas && ARRAY['publicar_camada', 'conferir_revisao_enviada', 'tornar_revisao_vigente']::text[] THEN
         permissoes_novas := permissoes_novas || ARRAY['ver_revisao_em_analise']::text[];
     END IF;
-    PERFORM app.exigir_permissoes_delegaveis(empresa_ref, permissoes_novas, cv.nivel);
+    PERFORM app.exigir_permissoes_delegaveis(empresa_ref, permissoes_novas, app.nivel_da_base(cv.base));
     IF versao_lida IS DISTINCT FROM cv.versao THEN
         RAISE EXCEPTION 'cargo_alterado_por_outra_pessoa';
     END IF;
@@ -798,3 +799,139 @@ GRANT EXECUTE ON FUNCTION app.cargos_para_convite(bigint), app.categorias_para_c
 -- escrita (empresa inteira, plataforma ou Administrador; concessão só de fazenda não vale).
 CREATE POLICY categoria_gestao ON app.categoria_dado FOR SELECT
     USING (app.autorizado_empresa_inteira(empresa_id, 'gerenciar_categoria_dado'));
+
+-- Seletor de escopo (`/escopo`): a RLS `empresa_escopo` só cobre `ver`, e quem gerencia cargo ou categoria na empresa
+-- inteira sem `ver` não via a empresa no menu nem chegava ao link da tela de gestão. Soma por OR, sem ampliar fazendas.
+CREATE POLICY empresa_gestao ON app.empresa FOR SELECT
+    USING (app.autorizado_empresa_inteira(id, 'gerenciar_cargo')
+        OR app.autorizado_empresa_inteira(id, 'gerenciar_categoria_dado'));
+
+-- Combinações permitidas de convite (cargo, lugar, fim máximo e grupo de categorias) numa consulta só. Espelha
+-- `app.pode_convidar_de`: cada linha é uma concessão vigente do contexto que cobre o cargo e o lugar, com o `fim`
+-- da concessão como limite (NULL = convite aberto) e o grupo de categorias que essa concessão permite pedir (vazio
+-- para cargo que não aceita categoria). Para o Administrador de plataforma, todas as combinações, sem limite.
+CREATE OR REPLACE FUNCTION app.combinacoes_de_convite(empresa_alvo bigint)
+RETURNS TABLE (
+    cargo_id bigint,
+    fazenda_id bigint,
+    sub_area_id bigint,
+    fim_limite timestamptz,
+    categorias bigint[]
+)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, app, pg_temp
+AS $$
+WITH ctx AS (
+    SELECT p.id AS pessoa_id, COALESCE(p.ativo, false) AS ativo,
+           COALESCE(p.administrador_plataforma, false) AS admin
+      FROM app.contexto() c
+      JOIN app.pessoa p ON p.id = c.pessoa_id
+     LIMIT 1
+),
+cargos AS (
+    SELECT ca.id, ca.base,
+           ARRAY(
+               SELECT p.chave
+                 FROM app.cargo_permissao cp
+                 JOIN app.permissao p ON p.id = cp.permissao_id
+                WHERE cp.cargo_id = ca.id AND cp.revogada_em IS NULL
+                ORDER BY p.chave) AS permissoes
+      FROM app.cargo ca
+     WHERE ca.empresa_id = empresa_alvo
+),
+lugares AS (
+    SELECT NULL::bigint AS fazenda_id, NULL::bigint AS sub_area_id
+    UNION ALL
+    SELECT f.id, NULL::bigint
+      FROM app.fazenda f
+     WHERE f.empresa_id = empresa_alvo AND f.arquivada_em IS NULL
+    UNION ALL
+    SELECT s.fazenda_id, s.id
+      FROM app.sub_area s
+      JOIN app.fazenda f ON f.id = s.fazenda_id AND f.empresa_id = empresa_alvo
+     WHERE s.empresa_id = empresa_alvo AND s.arquivada_em IS NULL AND f.arquivada_em IS NULL
+),
+ativos AS (
+    SELECT cd.id, COALESCE(cd.chave, 'id:' || cd.id) AS texto
+      FROM app.categoria_dado cd
+     WHERE cd.empresa_id = empresa_alvo AND cd.arquivada_em IS NULL
+),
+categorias_todas AS (
+    SELECT COALESCE(array_agg(id ORDER BY id), '{}'::bigint[]) AS ids FROM ativos
+),
+concessoes AS (
+    SELECT c.id, c.fazenda_id, c.sub_area_id, c.fim,
+           ca.base AS base_quem,
+           (ca.base IN ('administrador', 'curador') OR EXISTS (
+               SELECT 1
+                 FROM app.cargo_permissao cp
+                 JOIN app.permissao p ON p.id = cp.permissao_id
+                WHERE cp.cargo_id = c.cargo_id AND cp.revogada_em IS NULL
+                  AND p.chave = 'convidar_pessoa')) AS convida,
+           ARRAY(
+               SELECT p.chave
+                 FROM app.cargo_permissao cp
+                 JOIN app.permissao p ON p.id = cp.permissao_id
+                WHERE cp.cargo_id = c.cargo_id AND cp.revogada_em IS NULL
+                ORDER BY p.chave) AS permissoes,
+           ARRAY(
+               SELECT cc.categoria
+                 FROM app.concessao_categoria cc
+                WHERE cc.concessao_id = c.id) AS cats_texto
+      FROM app.concessao c
+      JOIN app.cargo ca ON ca.id = c.cargo_id AND ca.empresa_id = c.empresa_id
+     WHERE c.pessoa_id = (SELECT pessoa_id FROM ctx)
+       AND c.empresa_id = empresa_alvo
+       AND c.revogada_em IS NULL
+       AND c.inicio <= now()
+       AND (c.fim IS NULL OR c.fim > now())
+)
+SELECT k.id AS cargo_id,
+       l.fazenda_id,
+       l.sub_area_id,
+       NULL::timestamptz AS fim_limite,
+       CASE
+           WHEN k.base IN ('tecnico', 'usuario') THEN ct.ids
+           ELSE '{}'::bigint[]
+       END AS categorias
+  FROM ctx
+  CROSS JOIN cargos k
+  CROSS JOIN lugares l
+  CROSS JOIN categorias_todas ct
+ WHERE ctx.ativo AND ctx.admin
+   AND NOT app.escopo_arquivado_de(empresa_alvo, l.fazenda_id, l.sub_area_id)
+UNION ALL
+SELECT k.id AS cargo_id,
+       l.fazenda_id,
+       l.sub_area_id,
+       v.fim AS fim_limite,
+       CASE
+           WHEN k.base NOT IN ('tecnico', 'usuario') THEN '{}'::bigint[]
+           WHEN v.base_quem IN ('tecnico', 'usuario') THEN ARRAY(
+               SELECT a.id
+                 FROM ativos a
+                WHERE a.texto = ANY (v.cats_texto)
+                ORDER BY a.id)
+           ELSE (SELECT ids FROM categorias_todas)
+       END AS categorias
+  FROM ctx
+  JOIN concessoes v ON v.convida
+  JOIN cargos k ON (
+       v.base_quem = 'administrador'
+       OR app.nivel_da_base(v.base_quem) > app.nivel_da_base(k.base))
+  JOIN lugares l ON (
+       (v.fazenda_id IS NULL OR v.fazenda_id = l.fazenda_id)
+       AND (v.sub_area_id IS NULL
+            OR (l.sub_area_id IS NOT NULL
+                AND app.sub_area_no_ramo(l.sub_area_id, v.sub_area_id))))
+ WHERE ctx.ativo AND NOT ctx.admin
+   AND NOT app.escopo_arquivado_de(empresa_alvo, l.fazenda_id, l.sub_area_id)
+   AND (v.base_quem = 'administrador'
+        OR (NOT EXISTS (
+                SELECT 1 FROM app.permissao p
+                 WHERE p.chave = ANY (k.permissoes) AND NOT p.delegavel)
+            AND k.permissoes <@ v.permissoes))
+$$;
+ALTER FUNCTION app.combinacoes_de_convite(bigint) OWNER TO phati_migracao;
+REVOKE ALL ON FUNCTION app.combinacoes_de_convite(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.combinacoes_de_convite(bigint) TO app;

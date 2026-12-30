@@ -258,6 +258,52 @@ async fn menu_cargos_so_na_empresa_inteira() {
     pool.close().await;
 }
 
+// Quem gerencia cargo ou categoria na empresa inteira, sem `ver`, vê a empresa no seletor e o link da gestão; as
+// fazendas continuam filtradas pela RLS de `ver` (lista vazia). A política `empresa_gestao` (0021) é o que faz a
+// empresa passar pela RLS de `app.empresa`.
+#[tokio::test]
+async fn gestor_sem_ver_ve_a_empresa_no_escopo_com_o_menu_da_gestao() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 37).await;
+
+    let cargo: i64 = sqlx::query_scalar(
+        "INSERT INTO app.cargo (empresa_id, nome, nivel, base) VALUES (10, 'Gestor sem ver', 0, 'tecnico') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.cargo_permissao (cargo_id, permissao_id) SELECT $1, id FROM app.permissao WHERE chave = 'gerenciar_categoria_dado'",
+    )
+    .bind(cargo)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO app.concessao (pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id) VALUES (37, 10, NULL, NULL, $1)",
+    )
+    .bind(cargo)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, corpo) =
+        corpo_de(requisitar(&app, Some(&cookie), Some("application/json"), "/escopo").await).await;
+    assert_eq!(status, StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_slice(&corpo).unwrap();
+    let empresas = json["empresas"].as_array().unwrap();
+    assert_eq!(empresas.len(), 1, "{json}");
+    assert_eq!(empresas[0]["id"], 10, "{json}");
+    assert_eq!(empresas[0]["menu"]["categorias"], true, "{json}");
+    assert_eq!(empresas[0]["menu"]["cargos"], false, "{json}");
+    assert_eq!(empresas[0]["menu"]["pessoas"], false, "{json}");
+    assert_eq!(empresas[0]["fazendas"], serde_json::json!([]), "{json}");
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
 // Categorias (em "Mais ações"): mesma regra de Cargos, com `gerenciar_categoria_dado` na empresa inteira.
 #[tokio::test]
 async fn menu_categorias_so_na_empresa_inteira() {

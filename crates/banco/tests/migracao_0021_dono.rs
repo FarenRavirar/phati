@@ -8,7 +8,8 @@ mod common;
 const DONO: &str = "dono_migracao_0021_teste";
 
 // (função, o papel app executa?). As de entrada são chamadas pelo app; as auxiliares só pelas funções com o dono.
-const FUNCOES: [(&str, bool); 21] = [
+const FUNCOES: [(&str, bool); 22] = [
+    ("app.combinacoes_de_convite(bigint)", true),
     ("app.de_plataforma_de_quem()", true),
     ("app.convida_na_empresa(bigint)", true),
     ("app.alcance_pessoas_com_empresa(bigint)", true),

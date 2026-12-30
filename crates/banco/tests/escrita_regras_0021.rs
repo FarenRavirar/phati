@@ -22,25 +22,15 @@ fn chaves(lista: &[&str]) -> Vec<String> {
     lista.iter().map(|c| (*c).to_owned()).collect()
 }
 
-async fn nivel(pool: &sqlx::PgPool, cargo: i64, valor: i32) {
-    sqlx::query("UPDATE app.cargo SET nivel = $2 WHERE id = $1")
-        .bind(cargo)
-        .bind(valor)
-        .execute(pool)
-        .await
-        .unwrap();
-}
-
-// (2) Nível: uma concessão com `gerenciar_cargo` no nível 0 e outra no nível 3 (sem gerenciar) não somam. Criar cargo de
-// base Técnico (nível 2) exige que a MESMA concessão tenha gerenciar_cargo e nível acima de 2. Feliz: a mesma concessão
-// com nível 3 cria.
+// (2) Nível pela base (Django `NIVEL_DA_BASE`): uma concessão de base Usuário com `gerenciar_cargo` e outra de base
+// Curador sem gerenciar não somam. Criar cargo de base Técnico (nível 2) exige que a MESMA concessão tenha
+// gerenciar_cargo e base acima de Técnico. Feliz: a concessão de base Curador com gerenciar cria.
 #[tokio::test]
 async fn nivel_de_outra_concessao_nao_escala_privilegio() {
     let (pool, e, _) = montar().await;
     let s = segredo(&pool).await;
     let gerente = cargo_proprio(&pool, e.id, "usuario", &["gerenciar_cargo", "ver"]).await;
     let alto = cargo_proprio(&pool, e.id, "curador", &["ver"]).await;
-    nivel(&pool, alto, 3).await;
     let pessoa = nova_pessoa(&pool, false, None).await;
     conceder(&pool, pessoa, gerente, e.id, None, &[]).await;
     conceder(&pool, pessoa, alto, e.id, None, &[]).await;
@@ -55,7 +45,8 @@ async fn nivel_de_outra_concessao_nao_escala_privilegio() {
     )
     .await;
     assert_eq!(recusado(escalada), Recusa::SemAlcance);
-    nivel(&pool, gerente, 3).await;
+    let gerente_curador = cargo_proprio(&pool, e.id, "curador", &["gerenciar_cargo", "ver"]).await;
+    conceder(&pool, pessoa, gerente_curador, e.id, None, &[]).await;
     criar_cargo(
         &pool,
         pessoa,
@@ -66,18 +57,83 @@ async fn nivel_de_outra_concessao_nao_escala_privilegio() {
         &s,
     )
     .await
-    .expect("mesma concessão com nível 3 cria");
+    .expect("mesma concessão de base Curador com gerenciar cria");
 }
 
-// (2b) Nível só conta na concessão da empresa inteira: concessão de fazenda com nível 3 e `gerenciar_cargo` não cria cargo
-// de empresa (Técnico). Feliz: a mesma função com concessão da empresa inteira cria.
+// (2a) Cargo importado do Django não tem `nivel` preenchido (o destino guarda o padrão 0): a hierarquia é pela base.
+// Curador importado (nivel 0) com `gerenciar_cargo` cria cargo de base Usuário; no sentido oposto, um Técnico novo
+// (nivel 2) não altera um Curador importado (nivel 0). Sem derivar o nível da base, os dois casos invertem.
+#[tokio::test]
+async fn hierarquia_de_cargo_importado_usa_a_base_e_nao_o_nivel_gravado() {
+    use banco::cargos::{AlteracaoCargo, alterar_cargo};
+    let (pool, e, _) = montar().await;
+    let s = segredo(&pool).await;
+
+    let curador_importado =
+        cargo_proprio(&pool, e.id, "curador", &["gerenciar_cargo", "ver"]).await;
+    let nivel_gravado: i32 = sqlx::query_scalar("SELECT nivel FROM app.cargo WHERE id = $1")
+        .bind(curador_importado)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(nivel_gravado, 0, "simula o cargo importado do Django");
+    let gestor = nova_pessoa(&pool, false, None).await;
+    conceder(&pool, gestor, curador_importado, e.id, None, &[]).await;
+    criar_cargo(
+        &pool,
+        gestor,
+        e.id,
+        "Do importado",
+        "usuario",
+        &chaves(&["ver"]),
+        &s,
+    )
+    .await
+    .expect("curador importado (nivel 0) cria cargo de base Usuário");
+
+    let alvo_curador = cargo_proprio(&pool, e.id, "curador", &["ver"]).await;
+    let tecnico_novo = criar_cargo(
+        &pool,
+        e.admin,
+        e.id,
+        "Tecnico novo",
+        "tecnico",
+        &chaves(&["gerenciar_cargo", "ver"]),
+        &s,
+    )
+    .await
+    .expect("administrador cria técnico com gerenciar_cargo");
+    let tecnico = nova_pessoa(&pool, false, None).await;
+    conceder(&pool, tecnico, tecnico_novo, e.id, None, &[]).await;
+    let permissoes = chaves(&["ver"]);
+    let alteracao = alterar_cargo(
+        &pool,
+        tecnico,
+        AlteracaoCargo {
+            empresa: e.id,
+            cargo: alvo_curador,
+            nome: "Tentativa",
+            permissoes: &permissoes,
+            versao_lida: 1,
+        },
+        &s,
+    )
+    .await;
+    assert_eq!(
+        recusado(alteracao),
+        Recusa::SemAlcance,
+        "técnico não altera curador importado (nivel 0)"
+    );
+}
+
+// (2b) Nível só conta na concessão da empresa inteira: concessão de fazenda com `gerenciar_cargo` e base Curador não cria
+// cargo de empresa (Técnico). Feliz: a mesma função com concessão da empresa inteira cria.
 #[tokio::test]
 async fn concessao_de_fazenda_nao_conta_para_nivel_da_empresa() {
     let (pool, e, _) = montar().await;
     let s = segredo(&pool).await;
     let basica = cargo_proprio(&pool, e.id, "usuario", &["gerenciar_cargo", "ver"]).await;
     let gerente = cargo_proprio(&pool, e.id, "curador", &["gerenciar_cargo", "ver"]).await;
-    nivel(&pool, gerente, 3).await;
     let pessoa = nova_pessoa(&pool, false, None).await;
     conceder(&pool, pessoa, basica, e.id, None, &[]).await;
     conceder(&pool, pessoa, gerente, e.id, Some(e.fazenda_a), &[]).await;
@@ -113,7 +169,6 @@ async fn concessao_futura_nao_conta_para_nivel() {
     let s = segredo(&pool).await;
     let basica = cargo_proprio(&pool, e.id, "usuario", &["gerenciar_cargo", "ver"]).await;
     let gerente = cargo_proprio(&pool, e.id, "curador", &["gerenciar_cargo", "ver"]).await;
-    nivel(&pool, gerente, 3).await;
     let pessoa = nova_pessoa(&pool, false, None).await;
     conceder(&pool, pessoa, basica, e.id, None, &[]).await;
     conceder(&pool, pessoa, gerente, e.id, None, &[]).await;
@@ -266,7 +321,6 @@ async fn acao_de_revisao_grava_ver_revisao_junto() {
         &["gerenciar_cargo", "ver", "publicar_camada"],
     )
     .await;
-    nivel(&pool, sem_revisao, 3).await;
     let pessoa = nova_pessoa(&pool, false, None).await;
     conceder(&pool, pessoa, sem_revisao, e.id, None, &[]).await;
     let r = criar_cargo(
@@ -306,7 +360,6 @@ async fn permissao_nao_delegavel_so_o_administrador_concede() {
         &["gerenciar_cargo", "ver", "aprovar_geometria"],
     )
     .await;
-    nivel(&pool, gerente, 3).await;
     let pessoa = nova_pessoa(&pool, false, None).await;
     conceder(&pool, pessoa, gerente, e.id, None, &[]).await;
     let r = criar_cargo(

@@ -148,6 +148,22 @@ async fn sem_sessao_nao_lista_cargos_nem_categorias() {
     }
 }
 
+// Autenticada com concessão na empresa, mas sem `gerenciar_cargo` nem `gerenciar_categoria_dado`: as duas listagens
+// respondem 403 sem corpo (nada de dado parcial), com `no-store`.
+#[tokio::test]
+async fn sem_a_acao_listar_cargos_e_categorias_da_403_sem_corpo() {
+    let c = cenario(0).await;
+    tirar_acoes_da_pessoa(&c).await;
+    for rota in ["/cargos", "/categorias-dado"] {
+        let uri = format!("{rota}?empresa={}", c.empresa);
+        let (status, cabecalhos, corpo) = resposta_de(&c, pedido(&c, "GET", &uri, None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {corpo}");
+        assert!(corpo.is_empty(), "{uri}: {corpo}");
+        assert!(tem_no_store(&cabecalhos), "{uri}");
+    }
+    c.fechar().await;
+}
+
 // Feliz: cria cargo, altera com a versão lida (vira 2), cria e renomeia categoria; 201 na criação, 200 na alteração.
 #[tokio::test]
 async fn escrita_feliz_cria_e_altera_cargo_e_categoria() {

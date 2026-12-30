@@ -12,7 +12,9 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use banco::convite_opcoes::{CargoOpcao, CategoriaOpcao, LugarOpcao, Opcoes, Resposta};
+use banco::convite_opcoes::{
+    CargoOpcao, CategoriaOpcao, CombinacaoOpcao, LugarOpcao, Opcoes, Resposta,
+};
 use serde::Deserialize;
 use serde_json::json;
 use tower_sessions::Session;
@@ -52,13 +54,15 @@ pub async fn opcoes(
     }
 }
 
-// Forma do JSON: `cargos` (id, nome, base), `categorias` (id, nome) e `lugares` (fazenda_id, sub_area_id, onde); os ids
-// de fazenda e sub-área são nulos quando o lugar é a empresa inteira ou a fazenda inteira.
+// Forma do JSON: `cargos` (id, nome, base), `categorias` (id, nome), `lugares` (fazenda_id, sub_area_id, onde) e
+// `combinacoes` (cargo_id, fazenda_id, sub_area_id, fim_limite, categorias); os ids de fazenda e sub-área são nulos
+// quando o lugar é a empresa inteira ou a fazenda inteira.
 fn de_opcoes(opcoes: &Opcoes) -> serde_json::Value {
     json!({
         "cargos": opcoes.cargos.iter().map(de_cargo).collect::<Vec<_>>(),
         "categorias": opcoes.categorias.iter().map(de_categoria).collect::<Vec<_>>(),
         "lugares": opcoes.lugares.iter().map(de_lugar).collect::<Vec<_>>(),
+        "combinacoes": opcoes.combinacoes.iter().map(de_combinacao).collect::<Vec<_>>(),
     })
 }
 
@@ -72,6 +76,16 @@ fn de_categoria(categoria: &CategoriaOpcao) -> serde_json::Value {
 
 fn de_lugar(lugar: &LugarOpcao) -> serde_json::Value {
     json!({"fazenda_id": lugar.fazenda_id, "sub_area_id": lugar.sub_area_id, "onde": lugar.onde})
+}
+
+fn de_combinacao(combinacao: &CombinacaoOpcao) -> serde_json::Value {
+    json!({
+        "cargo_id": combinacao.cargo_id,
+        "fazenda_id": combinacao.fazenda_id,
+        "sub_area_id": combinacao.sub_area_id,
+        "fim_limite": combinacao.fim_limite,
+        "categorias": combinacao.categorias,
+    })
 }
 
 #[cfg(test)]
@@ -92,11 +106,21 @@ mod tests {
                 sub_area_id: None,
                 onde: "Empresa inteira".into(),
             }],
+            combinacoes: vec![CombinacaoOpcao {
+                cargo_id: 7,
+                fazenda_id: None,
+                sub_area_id: None,
+                fim_limite: Some("2999-06-01T00:00:00Z".into()),
+                categorias: vec![21],
+            }],
         };
         let json = de_opcoes(&opcoes);
         assert_eq!(json["cargos"][0]["base"], "curador");
         assert!(json["lugares"][0]["fazenda_id"].is_null());
         assert_eq!(json["lugares"][0]["onde"], "Empresa inteira");
         assert_eq!(json["categorias"].as_array().map(Vec::len), Some(0));
+        assert_eq!(json["combinacoes"][0]["cargo_id"], 7);
+        assert_eq!(json["combinacoes"][0]["fim_limite"], "2999-06-01T00:00:00Z");
+        assert_eq!(json["combinacoes"][0]["categorias"], json!([21]));
     }
 }

@@ -139,6 +139,30 @@ test.describe('pessoas (aba Todas)', () => {
     await capturar(page, 'pessoas-ok');
   });
 
+  test('resposta atrasada de outra empresa não substitui a lista da empresa escolhida', async ({ page }) => {
+    let liberarEmpresa3;
+    await page.route(/\/pessoas\?/, async (route) => {
+      if (!ehApi(route.request())) return route.continue();
+      const empresa = new URL(route.request().url()).searchParams.get('empresa');
+      if (empresa === '3') {
+        await new Promise((resolver) => { liberarEmpresa3 = resolver; });
+        return json(route, 200, { ...convidarLista(false), itens: [{ ...pessoaAna, nome: 'Resposta Empresa Antiga' }], empresa_nome: 'Empresa Antiga' });
+      }
+      return json(route, 200, { ...convidarLista(false), itens: [{ ...pessoaAna, nome: 'Resposta Empresa Atual' }], empresa_nome: 'Empresa Atual' });
+    });
+    await page.route('**/escopo', (route) => json(route, 200, []));
+    await page.goto('/pessoas?empresa=3');
+    await expect.poll(() => Boolean(liberarEmpresa3)).toBe(true);
+    const respostaAntiga = page.waitForResponse((resposta) => new URL(resposta.url()).searchParams.get('empresa') === '3');
+    await page.evaluate(() => { window.history.pushState({}, '', '/pessoas?empresa=4'); window.dispatchEvent(new PopStateEvent('popstate')); });
+    await expect(page.getByText('Resposta Empresa Atual')).toBeVisible();
+    liberarEmpresa3();
+    await respostaAntiga;
+    await expect(page.getByText('Resposta Empresa Antiga')).toHaveCount(0);
+    await expect(page.getByText('Resposta Empresa Atual')).toBeVisible();
+    await semRolagemHorizontal(page);
+  });
+
   test('infeliz: acesso negado (403) mostra a tela de acesso negado, sem lista; 320 px sem rolagem', async ({ page }) => {
     await page.route(/\/pessoas\?/, (route) => {
       if (!ehApi(route.request())) return route.continue();
@@ -155,34 +179,44 @@ test.describe('pessoas (aba Todas)', () => {
 
 // Convidar pessoa (/pessoas/convidar): o botão de entrada e o formulário dependem do `pode_convidar` do servidor, e o
 // POST /convites é simulado. Dado sintético: nomes, CPF e e-mail fictícios (.test/.invalid), sem dado de cliente.
-const convidarLista = (podeConvidar) => ({
+const convidarLista = (podeConvidar, empresaNome = 'Empresa Sintetica') => ({
   itens: [pessoaAna],
   pagina: 1,
   limite: 25,
   total: 1,
   pode_convidar: podeConvidar,
-  empresa_nome: 'Empresa Sintetica'
+  empresa_nome: empresaNome
 });
 
 const cargosSinteticos = [
   { id: 2, nome: 'Técnico', nivel: 2, de_base: true, versao: 1 },
   { id: 3, nome: 'Curador', nivel: 3, de_base: true, versao: 1 }
 ];
-const categoriasSinteticas = [{ id: 21, nome: 'Categoria sintetica' }];
+const categoriasSinteticas = [{ id: 21, nome: 'Categoria sintetica' }, { id: 22, nome: 'Categoria sintetica B' }];
 
 // Rotas comuns à tela de convite: pessoas (autoridade), opções do servidor e token CSRF.
 async function rotasDoConvite(page, { podeConvidar, convite }) {
   await page.route(/\/pessoas\?/, (route) => {
     if (!ehApi(route.request())) return route.continue();
-    return json(route, 200, convidarLista(podeConvidar));
+    const empresa = new URL(route.request().url()).searchParams.get('empresa');
+    return json(route, 200, convidarLista(podeConvidar, `Empresa ${empresa} sintetica`));
   });
-  await page.route(/\/convites\/opcoes\?empresa=3/, (route) => json(route, 200, {
+  await page.route(/\/convites\/opcoes\?empresa=\d+/, (route) => json(route, 200, {
     cargos: cargosSinteticos.map((cargo) => ({ id: cargo.id, nome: cargo.nome, base: cargo.nome })),
     lugares: [
       { fazenda_id: null, sub_area_id: null, onde: "Empresa inteira" },
-      { fazenda_id: 11, sub_area_id: null, onde: "Fazenda Sintetica" }
+      { fazenda_id: 11, sub_area_id: null, onde: "Fazenda Sintetica" },
+      { fazenda_id: 11, sub_area_id: 111, onde: "Subárea Sintética" }
     ],
-    categorias: categoriasSinteticas
+    categorias: categoriasSinteticas,
+    combinacoes: [
+      { cargo_id: 2, fazenda_id: null, sub_area_id: null, fim_limite: null, categorias: [21] },
+      { cargo_id: 2, fazenda_id: null, sub_area_id: null, fim_limite: null, categorias: [22] },
+      { cargo_id: 2, fazenda_id: 11, sub_area_id: null, fim_limite: null, categorias: [21] },
+      { cargo_id: 2, fazenda_id: 11, sub_area_id: 111, fim_limite: null, categorias: [21, 22] },
+      { cargo_id: 3, fazenda_id: null, sub_area_id: null, fim_limite: null, categorias: [] },
+      { cargo_id: 3, fazenda_id: 11, sub_area_id: null, fim_limite: null, categorias: [] }
+    ]
   }));
   await page.route('**/entrar**', (route) => {
     if (ehApi(route.request())) return json(route, 200, { csrf_token: 'tok-sintetico' });
@@ -225,17 +259,143 @@ test.describe('convidar pessoa (/pessoas/convidar)', () => {
     await page.waitForURL(/\/pessoas\/convidar\/?\?empresa=3/);
     await expect(page.getByRole('heading', { name: 'Convidar pessoa' })).toBeVisible();
     await preencherFormulario(page);
+    await page.getByLabel('Categoria sintetica', { exact: true }).check();
+    await page.getByLabel('Onde vale', { exact: true }).selectOption({ label: 'Empresa inteira' });
+    await expect(page.getByLabel('Categoria sintetica', { exact: true })).toBeChecked();
     await page.getByRole('button', { name: 'Enviar convite' }).click();
     await expect(page.getByRole('status')).toContainText('Convite enviado. A pessoa recebe por e-mail o link para criar a senha.');
     expect(corpoEnviado).toMatchObject({
       nome: 'Ana Sintetica',
       cargo_id: 2,
       empresa_id: 3,
-      fazenda_id: 11,
+      fazenda_id: null,
+      categorias: [21],
       fim: '2027-05-21T00:00:00-03:00'
     });
     await semRolagemHorizontal(page);
     await capturar(page, 'convidar-ok');
+  });
+
+  test('trocar cargo remove categorias incompatíveis com aviso e o POST reflete o novo cargo e lugar', async ({ page }) => {
+    let corpoEnviado = null;
+    await rotasDoConvite(page, {
+      podeConvidar: true,
+      convite: async (route) => {
+        corpoEnviado = route.request().postDataJSON();
+        return json(route, 201, { pendente: true });
+      }
+    });
+    await page.goto('/pessoas/convidar?empresa=3');
+    await preencherFormulario(page);
+    await page.getByLabel('Categoria sintetica', { exact: true }).check();
+    await page.getByLabel('Cargo', { exact: true }).selectOption({ label: 'Curador' });
+    await expect(page.getByRole('status')).toContainText('removeu categorias');
+    await expect(page.getByLabel('Categoria sintetica', { exact: true })).toHaveCount(0);
+    await page.getByLabel('Onde vale', { exact: true }).selectOption({ label: 'Empresa inteira' });
+    await page.getByRole('button', { name: 'Enviar convite' }).click();
+    await expect(page.getByRole('status')).toContainText('Convite enviado.');
+    expect(corpoEnviado).toMatchObject({ cargo_id: 3, empresa_id: 3, fazenda_id: null, categorias: [] });
+  });
+
+  test('concessões distintas: preserva seleção permitida e desabilita combinação incompatível; troca de empresa limpa o aviso', async ({ page }) => {
+    await rotasDoConvite(page, { podeConvidar: true, convite: (route) => json(route, 201, { pendente: true }) });
+    let chamadasOpcoes = 0;
+    page.on('request', (request) => { if (request.url().includes('/convites/opcoes?empresa=3')) chamadasOpcoes += 1; });
+    await page.goto('/pessoas/convidar?empresa=3');
+    await page.getByLabel('Cargo', { exact: true }).selectOption({ label: 'Técnico' });
+    await page.getByLabel('Categoria sintetica', { exact: true }).check();
+    await expect(page.getByLabel('Categoria sintetica', { exact: true })).toBeChecked();
+    await expect(page.getByLabel('Categoria sintetica B', { exact: true })).toBeDisabled();
+    await expect(page.getByText('Uma categoria fica desabilitada quando ela não pode ser concedida junto com as já marcadas.')).toBeVisible();
+    await page.getByLabel('Categoria sintetica', { exact: true }).uncheck();
+    await page.getByLabel('Categoria sintetica B', { exact: true }).check();
+    await expect(page.getByLabel('Categoria sintetica B', { exact: true })).toBeChecked();
+    await page.getByLabel('Onde vale', { exact: true }).selectOption({ label: 'Subárea Sintética' });
+    await expect(page.getByText('Uma categoria fica desabilitada quando ela não pode ser concedida junto com as já marcadas.')).toBeVisible();
+    await page.getByLabel('Categoria sintetica', { exact: true }).check();
+    await expect(page.getByLabel('Categoria sintetica B', { exact: true })).toBeChecked();
+    await page.getByLabel('Onde vale', { exact: true }).selectOption({ label: 'Fazenda Sintetica' });
+    await expect(page.getByLabel('Categoria sintetica', { exact: true })).toBeChecked();
+    await expect(page.getByLabel('Categoria sintetica B', { exact: true })).toHaveCount(0);
+    expect(chamadasOpcoes).toBe(1);
+    await page.getByLabel('Cargo', { exact: true }).selectOption({ label: 'Curador' });
+    await expect(page.getByRole('status')).toContainText('removeu categorias');
+    await page.evaluate(() => { window.history.pushState({}, '', '/pessoas/convidar?empresa=4'); window.dispatchEvent(new PopStateEvent('popstate')); });
+    await expect(page.getByText('Empresa 4 sintetica')).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'removeu categorias' })).toHaveCount(0);
+  });
+
+  test('empresa ausente ou inválida mostra não encontrado sem chamar APIs', async ({ page }) => {
+    let chamadas = 0;
+    page.on('request', (request) => {
+      if (request.url().includes('/pessoas?') || request.url().includes('/convites/opcoes?')) chamadas += 1;
+    });
+    await page.goto('/pessoas/convidar?empresa=0');
+    await expect(page.getByText('Página não encontrada. Esta página não existe ou você não tem acesso a ela.')).toBeVisible();
+    expect(chamadas).toBe(0);
+  });
+
+  test('abrir descarta opções atrasadas de outra empresa', async ({ page }) => {
+    let liberarEmpresa3;
+    await page.route(/\/pessoas\?/, async (route) => {
+      if (!ehApi(route.request())) return route.continue();
+      const id = new URL(route.request().url()).searchParams.get('empresa');
+      return json(route, 200, convidarLista(true, `Empresa ${id} sintetica`));
+    });
+    await page.route(/\/convites\/opcoes\?empresa=\d+/, async (route) => {
+      const id = new URL(route.request().url()).searchParams.get('empresa');
+      if (id === '3') await new Promise((resolver) => { liberarEmpresa3 = resolver; });
+      return json(route, 200, {
+        cargos: cargosSinteticos.map((cargo) => ({ id: cargo.id, nome: cargo.nome, base: cargo.nome })),
+        lugares: [{ fazenda_id: null, sub_area_id: null, onde: `Empresa ${id}` }],
+        categorias: categoriasSinteticas,
+        combinacoes: []
+      });
+    });
+    await page.goto('/pessoas/convidar?empresa=3');
+    await expect.poll(() => Boolean(liberarEmpresa3)).toBe(true);
+    await page.evaluate(() => { window.history.pushState({}, '', '/pessoas/convidar?empresa=4'); window.dispatchEvent(new PopStateEvent('popstate')); });
+    await expect(page.getByText('Empresa 4 sintetica')).toBeVisible();
+    const respostaOpcoes3 = page.waitForResponse((resposta) => new URL(resposta.url()).pathname === '/convites/opcoes' && new URL(resposta.url()).searchParams.get('empresa') === '3');
+    liberarEmpresa3();
+    await respostaOpcoes3;
+    await page.evaluate(() => new Promise((resolver) => requestAnimationFrame(() => resolver())));
+    await expect(page.getByRole('option', { name: 'Empresa 4' })).toHaveCount(1);
+    await expect(page.getByRole('option', { name: 'Empresa 3' })).toHaveCount(0);
+    await expect(page.getByRole('option', { name: 'Empresa 4' })).toHaveCount(1);
+    await expect(page.getByRole('option', { name: 'Empresa 3' })).toHaveCount(0);
+    await expect(page.getByText('Empresa 3 sintetica')).toHaveCount(0);
+  });
+
+  test('resposta atrasada de pessoas não abre opções da empresa antiga', async ({ page }) => {
+    let liberarPessoasEmpresa3;
+    let chamadasOpcoesEmpresa3 = 0;
+    await page.route(/\/pessoas\?/, async (route) => {
+      if (!ehApi(route.request())) return route.continue();
+      const id = new URL(route.request().url()).searchParams.get('empresa');
+      if (id === '3') await new Promise((resolver) => { liberarPessoasEmpresa3 = resolver; });
+      return json(route, 200, convidarLista(true, `Empresa ${id} sintetica`));
+    });
+    await page.route(/\/convites\/opcoes\?empresa=\d+/, (route) => {
+      if (new URL(route.request().url()).searchParams.get('empresa') === '3') chamadasOpcoesEmpresa3 += 1;
+      return json(route, 200, {
+      cargos: cargosSinteticos.map((cargo) => ({ id: cargo.id, nome: cargo.nome, base: cargo.nome })),
+      lugares: [{ fazenda_id: null, sub_area_id: null, onde: `Empresa ${new URL(route.request().url()).searchParams.get('empresa')}` }],
+      categorias: categoriasSinteticas,
+      combinacoes: []
+    });
+    });
+    await page.goto('/pessoas/convidar?empresa=3');
+    await expect.poll(() => Boolean(liberarPessoasEmpresa3)).toBe(true);
+    const respostaPessoas3 = page.waitForResponse((resposta) => new URL(resposta.url()).pathname === '/pessoas' && new URL(resposta.url()).searchParams.get('empresa') === '3');
+    await page.evaluate(() => { window.history.pushState({}, '', '/pessoas/convidar?empresa=4'); window.dispatchEvent(new PopStateEvent('popstate')); });
+    await expect(page.getByText('Empresa 4 sintetica')).toBeVisible();
+    liberarPessoasEmpresa3();
+    await respostaPessoas3;
+    await page.evaluate(() => new Promise((resolver) => requestAnimationFrame(() => resolver())));
+    await expect(page.getByRole('option', { name: 'Empresa 4' })).toHaveCount(1);
+    await expect(page.getByRole('option', { name: 'Empresa 3' })).toHaveCount(0);
+    expect(chamadasOpcoesEmpresa3).toBe(0);
   });
 
   test('infeliz: sem pode_convidar não há botão na lista e a URL direta mostra acesso negado, sem formulário', async ({ page }) => {

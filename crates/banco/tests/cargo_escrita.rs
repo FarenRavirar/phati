@@ -429,12 +429,7 @@ async fn acao_na_empresa_inteira_lista_e_cria_cargo_e_categoria() {
         &["ver", "gerenciar_cargo", "gerenciar_categoria_dado"],
     )
     .await;
-    // Nível 3 (Curador): só quem tem nível acima do novo cargo (1) concede a permissão (`_nivel_permite`).
-    sqlx::query("UPDATE app.cargo SET nivel = 3 WHERE id = $1")
-        .bind(cargo)
-        .execute(&pool)
-        .await
-        .unwrap();
+    // Base Técnico (nível 2) fica acima do novo cargo Usuário (1): `_nivel_permite` pela base, como no Django.
     let pessoa = nova_pessoa(&pool, false, None).await;
     conceder(&pool, pessoa, cargo, e.id, None, &[]).await;
     assert!(matches!(

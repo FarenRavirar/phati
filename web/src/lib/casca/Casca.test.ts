@@ -73,6 +73,8 @@ describe('casca das telas autenticadas (P2, P3 e P4)', () => {
 	it('os links de gestão saem de linksDoMenu, dado do servidor', () => {
 		const fonte = readFileSync(new URL('./Casca.svelte', import.meta.url), 'utf8');
 		expect(fonte).toContain('{#each linksDoMenu(empresa) as link (link.href)}');
+		const linkGestao = /<a class="ag-nav-item" href=\{link\.href\} data-sveltekit-reload>/;
+		expect(fonte).toMatch(linkGestao);
 		expect(fonte).not.toContain('href="/pessoas?empresa=');
 	});
 

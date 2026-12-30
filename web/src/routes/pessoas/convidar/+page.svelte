@@ -5,11 +5,15 @@
 	import { urlDeLoginPorSessao } from '../../../lib/acesso/sessao';
 	import { textosDeErro } from '../../../lib/erro/textos';
 	import { buscarPessoas } from '../../../lib/pessoas/pessoas';
-	import { empresaValida, type Categoria } from '../../../lib/cargos/cargos';
+	import { empresaValida } from '../../../lib/cargos/cargos';
 	import {
 		buscarOpcoes,
+	categoriaPodeSerSelecionada,
+		categoriasDoCargoELugar,
+		combinacoesDoCargoELugar,
 		enviarConvite,
 		hojeEmSaoPaulo,
+		limiteDeFim,
 		mensagemDeFalha,
 		montarCorpo,
 		TEXTOS,
@@ -17,8 +21,7 @@
 		validarFormulario,
 		type ErrosConvite,
 		type Formulario,
-		type Lugar,
-		type OpcaoCargo
+		type Opcoes
 	} from '../../../lib/convites/convidar';
 	import { page } from '$app/state';
 
@@ -28,9 +31,7 @@
 	// só existem quando `GET /pessoas` devolve `pode_convidar: true`; o POST /convites confere de novo.
 	let estado = $state<Estado>('carregando');
 	let empresa = $state(0);
-	let cargos = $state<OpcaoCargo[]>([]);
-	let lugares = $state<Lugar[]>([]);
-	let categorias = $state<Categoria[]>([]);
+	let dadosOpcoes = $state<Opcoes | null>(null);
 	let formulario = $state<Formulario>({
 		nome: '',
 		email: '',
@@ -43,22 +44,74 @@
 	});
 	let erros = $state<ErrosConvite>({});
 	let erroGeral = $state('');
+	let avisoCategorias = $state('');
 	let enviando = $state(false);
 	let pendente = $state(false);
 	let nomeEmpresa = $state('');
+
+	const cargos = $derived(dadosOpcoes?.cargos ?? []);
+	const lugares = $derived(dadosOpcoes?.lugares ?? []);
+	const cargoSelecionado = $derived(/^[1-9]\d*$/.test(formulario.cargo) ? Number(formulario.cargo) : 0);
+	const categoriasVisiveis = $derived(
+		dadosOpcoes ? categoriasDoCargoELugar(dadosOpcoes, cargoSelecionado, formulario.escopo) : []
+	);
+	const limiteFim = $derived(
+		dadosOpcoes ? limiteDeFim(dadosOpcoes, cargoSelecionado, formulario.escopo, formulario.categorias) : null
+	);
+
+	$effect(() => {
+		const bruta = page.url.searchParams.get('empresa') ?? '';
+		const nova = empresaValida(bruta);
+		if (nova === null) {
+			empresa = 0;
+			nomeEmpresa = '';
+			dadosOpcoes = null;
+			estado = 'nao_encontrado';
+			return;
+		}
+		if (nova === empresa) return;
+		empresa = nova;
+		nomeEmpresa = '';
+		dadosOpcoes = null;
+		formulario = { nome: '', email: '', cpf: '', cargo: '', escopo: 'empresa', categorias: [], inicio: '', fim: '' };
+		erros = {};
+		erroGeral = '';
+		avisoCategorias = '';
+		estado = 'carregando';
+		void abrir(nova);
+	});
+
+	// Cargo ou lugar mudou: categorias que deixaram de ser permitidas (ou seleção que não cabe numa concessão) saem.
+	$effect(() => {
+		if (!dadosOpcoes) return;
+		const permitidas = new Set(categoriasVisiveis.map((categoria) => categoria.id));
+		const filtradas = formulario.categorias.filter((id) => permitidas.has(id));
+		const grupos = combinacoesDoCargoELugar(dadosOpcoes, cargoSelecionado, formulario.escopo);
+		const concessao = grupos.reduce(
+			(melhor, grupo) =>
+				grupo.categorias.filter((id) => filtradas.includes(id)).length >
+				(melhor?.categorias.filter((id) => filtradas.includes(id)).length ?? -1)
+					? grupo
+					: melhor,
+			null as (typeof grupos)[number] | null
+		);
+		const atuais = filtradas.filter((id) => concessao?.categorias.includes(id));
+		if (
+			atuais.length !== formulario.categorias.length ||
+			atuais.some((id, indice) => id !== formulario.categorias[indice])
+		) {
+			if (formulario.categorias.length > atuais.length) {
+				avisoCategorias = TEXTOS.avisoCategorias;
+			}
+			formulario.categorias = atuais;
+		}
+	});
 
 	const negado = textosDeErro(403);
 	const naoEncontrado = textosDeErro(404);
 
 	onMount(() => {
 		definirTrilhaDoTopo(['Gestão', 'Pessoas']);
-		const id = empresaValida(new URLSearchParams(window.location.search).get('empresa') ?? undefined);
-		if (id === null) {
-			estado = 'nao_encontrado';
-		} else {
-			empresa = id;
-			void abrir(id);
-		}
 		return () => definirTrilhaDoTopo([]);
 	});
 
@@ -68,6 +121,7 @@
 
 	async function abrir(id: number) {
 		const pessoas = await buscarPessoas(id, 1);
+		if (empresa !== id) return;
 		if (!pessoas.ok) {
 			if (pessoas.motivo === 'sessao') return irParaLogin();
 			estado = pessoas.motivo === 'negado' ? 'negado' : pessoas.motivo === 'nao_encontrado' ? 'nao_encontrado' : 'falha';
@@ -78,18 +132,18 @@
 			return;
 		}
 		nomeEmpresa = pessoas.lista.empresa_nome;
-		// Cargos, categorias e lugares vêm de uma só consulta (`/convites/opcoes`): o que a pessoa pode conceder, decidido pelo banco.
+		// Cargos, categorias, lugares e combinações vêm de uma só consulta (`/convites/opcoes`): o que a pessoa pode
+		// conceder, decidido pelo banco.
 		const opcoes = await buscarOpcoes(id);
+		if (empresa !== id) return;
 		if (!opcoes.ok) {
 			if (opcoes.motivo === 'sessao') return irParaLogin();
 			estado = opcoes.motivo === 'negado' ? 'negado' : opcoes.motivo === 'nao_encontrado' ? 'nao_encontrado' : 'falha';
 			return;
 		}
 		// Sem a lista o formulário não sai: campo que some em silêncio mudaria o convite.
-		cargos = opcoes.opcoes.cargos;
-		lugares = opcoes.opcoes.lugares;
+		dadosOpcoes = opcoes.opcoes;
 		formulario.escopo = lugares[0] ? valorDoLugar(lugares[0]) : '';
-		categorias = opcoes.opcoes.categorias;
 		estado = 'formulario';
 	}
 
@@ -98,7 +152,7 @@
 		// Duplo envio: enquanto um POST está em voo, o segundo clique não manda nada.
 		if (enviando) return;
 		erroGeral = '';
-		erros = validarFormulario(formulario, hojeEmSaoPaulo());
+		erros = validarFormulario(formulario, hojeEmSaoPaulo(), limiteFim);
 		if (Object.keys(erros).length > 0) return;
 		enviando = true;
 		const resultado = await enviarConvite(montarCorpo(formulario, empresa));
@@ -142,6 +196,9 @@
 			</div>
 		</div></section>
 	{:else}
+		{#if avisoCategorias}
+			<div class="ag-aviso-resultado"><div class="ag-aviso" data-tipo="aviso" role="status"><div class="ag-aviso-corpo"><p class="ag-aviso-texto">{avisoCategorias}</p></div></div></div>
+		{/if}
 		{#if erroGeral}
 			<div class="ag-aviso-resultado"><div class="ag-aviso" data-tipo="erro" role="alert"><div class="ag-aviso-corpo"><p class="ag-aviso-texto">{erroGeral}</p></div></div></div>
 		{/if}
@@ -165,7 +222,7 @@
 				<div class="ag-campo" data-tamanho="md">
 					<label class="ag-rotulo" for="cargo">Cargo</label>
 					<div class="ag-controle-wrap">
-						<select class="ag-controle" id="cargo" name="cargo" bind:value={formulario.cargo} aria-invalid={erros.cargo ? 'true' : undefined}>
+						<select class="ag-controle" id="cargo" name="cargo" bind:value={formulario.cargo} onchange={() => (avisoCategorias = '')} aria-invalid={erros.cargo ? 'true' : undefined}>
 							<option value="">{TEXTOS.escolhaVazia}</option>
 							{#each cargos as cargo (cargo.id)}<option value={String(cargo.id)}>{cargo.nome}</option>{/each}
 						</select>
@@ -175,20 +232,21 @@
 				<div class="ag-campo" data-tamanho="md">
 					<label class="ag-rotulo" for="escopo">Onde vale</label>
 					<div class="ag-controle-wrap">
-						<select class="ag-controle" id="escopo" name="escopo" bind:value={formulario.escopo} aria-describedby="ajuda-escopo" aria-invalid={erros.escopo ? 'true' : undefined}>
+						<select class="ag-controle" id="escopo" name="escopo" bind:value={formulario.escopo} onchange={() => (avisoCategorias = '')} aria-describedby="ajuda-escopo" aria-invalid={erros.escopo ? 'true' : undefined}>
 							{#each lugares as lugar (valorDoLugar(lugar))}<option value={valorDoLugar(lugar)}>{lugar.onde}</option>{/each}
 						</select>
 					</div>
 					<p id="ajuda-escopo">{TEXTOS.ajudaOnde}</p>
 					{#if erros.escopo}<p role="alert" data-tipo="erro">{erros.escopo}</p>{/if}
 				</div>
-				{#if categorias.length > 0}
+				{#if categoriasVisiveis.length > 0}
 					<fieldset class="ag-campo" data-tamanho="md">
 						<legend class="ag-rotulo">Categorias</legend>
-						{#each categorias as categoria (categoria.id)}
-							<label><input type="checkbox" name="categorias" value={categoria.id} bind:group={formulario.categorias} /> {categoria.nome}</label>
+						{#each categoriasVisiveis as categoria (categoria.id)}
+							<label><input type="checkbox" name="categorias" value={categoria.id} bind:group={formulario.categorias} disabled={!categoriaPodeSerSelecionada(categoria.id, formulario.categorias, (dadosOpcoes ? combinacoesDoCargoELugar(dadosOpcoes, cargoSelecionado, formulario.escopo) : []))} /> {categoria.nome}</label>
 						{/each}
 						<p>{TEXTOS.ajudaCategorias}</p>
+						<p>{TEXTOS.ajudaCategoriaDesabilitada}</p>
 					</fieldset>
 				{/if}
 				<div class="ag-campo" data-tamanho="md">
@@ -200,7 +258,7 @@
 				<div class="ag-campo" data-tamanho="md">
 					<label class="ag-rotulo" for="fim">Último dia do acesso</label>
 					<div class="ag-controle-wrap"><input class="ag-controle" id="fim" name="fim" type="date" bind:value={formulario.fim} aria-describedby="ajuda-fim" aria-invalid={erros.fim ? 'true' : undefined} /></div>
-					<p id="ajuda-fim">{TEXTOS.ajudaFim}</p>
+					<p id="ajuda-fim">{limiteFim ? TEXTOS.ajudaFimComLimite : TEXTOS.ajudaFim}</p>
 					{#if erros.fim}<p role="alert" data-tipo="erro">{erros.fim}</p>{/if}
 				</div>
 				<div class="ag-painel-acoes ag-acoes-corpo">

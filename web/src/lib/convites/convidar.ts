@@ -12,8 +12,11 @@ export const TEXTOS = {
 	escolhaVazia: 'Escolha uma opção',
 	ajudaOnde: 'O cargo vale só neste lugar e nas áreas abaixo dele.',
 	ajudaCategorias: 'Só vale para Técnico e Usuário. Sem marcar, a pessoa não vê nenhuma categoria.',
+	ajudaCategoriaDesabilitada: 'Uma categoria fica desabilitada quando ela não pode ser concedida junto com as já marcadas.',
+	avisoCategorias: 'A mudança de cargo ou lugar removeu categorias que não podem ser concedidas nessa combinação.',
 	ajudaInicio: 'Em branco, começa agora.',
 	ajudaFim: 'Em branco, sem prazo. O acesso vale até o fim deste dia.',
+	ajudaFimComLimite: 'Seu acesso tem prazo: informe o último dia do convite dentro dele.',
 	enviar: 'Enviar convite',
 	enviando: 'Enviando o convite.',
 	cancelar: 'Cancelar',
@@ -33,7 +36,9 @@ export const TEXTOS = {
 	cargoInvalido: 'Escolha um cargo da lista.',
 	escopoInvalido: 'Escolha onde o acesso vale.',
 	dataInvalida: 'Use uma data válida.',
-	periodoInvalido: 'O fim precisa ser depois do início.'
+	periodoInvalido: 'O fim precisa ser depois do início.',
+	fimObrigatorio: 'Informe o último dia do acesso: seu acesso tem prazo.',
+	fimAcimaDoLimite: 'O acesso não pode passar do prazo de quem convida.'
 } as const;
 
 // Limites do Django e do servidor: nome 200 e e-mail 254 (TAMANHO_DO_EMAIL).
@@ -72,7 +77,16 @@ export type CorpoConvite = {
 // `GET /convites/opcoes` (crates/web/src/convite_opcoes.rs): só o que a pessoa pode conceder, já decidido pelo banco.
 export type OpcaoCargo = { id: number; nome: string; base: string };
 export type Lugar = { fazenda_id: number | null; sub_area_id: number | null; onde: string };
-export type Opcoes = { cargos: OpcaoCargo[]; categorias: Categoria[]; lugares: Lugar[] };
+// Uma concessão de quem convida: o que ela permite pedir para o cargo/lugar. `fim_limite` nulo aceita convite aberto;
+// com valor, o fim do convite tem de caber nele.
+export type Combinacao = {
+	cargo_id: number;
+	fazenda_id: number | null;
+	sub_area_id: number | null;
+	fim_limite: string | null;
+	categorias: number[];
+};
+export type Opcoes = { cargos: OpcaoCargo[]; categorias: Categoria[]; lugares: Lugar[]; combinacoes: Combinacao[] };
 export type ResultadoOpcoes = { ok: true; opcoes: Opcoes } | { ok: false; motivo: 'sessao' | 'negado' | 'nao_encontrado' | 'falha' };
 
 export type ResultadoEnvio =
@@ -114,7 +128,9 @@ export function diaSeguinte(texto: string): string | null {
 
 // Conferência de formato no cliente, para dar retorno antes do envio. Quem decide é o servidor (autoridade, CPF, cota).
 // `hoje` é `AAAA-MM-DD` no fuso da tela; sem início, o acesso começa agora, então o fim não pode ser antes de hoje.
-export function validarFormulario(f: Formulario, hoje: string): ErrosConvite {
+// `limiteFim` é o instante máximo (RFC 3339 UTC) da combinação escolhida: com limite, o fim é obrigatório e o fim
+// exclusivo do último dia não pode passar dele.
+export function validarFormulario(f: Formulario, hoje: string, limiteFim: string | null = null): ErrosConvite {
 	const erros: ErrosConvite = {};
 	const nome = f.nome.trim();
 	if (nome === '' || f.nome.length > LIMITE_NOME) erros.nome = TEXTOS.nomeInvalido;
@@ -131,6 +147,18 @@ export function validarFormulario(f: Formulario, hoje: string): ErrosConvite {
 		const de = f.inicio !== '' ? f.inicio : hoje;
 		if (f.fim < de) erros.fim = TEXTOS.periodoInvalido;
 	}
+	if (limiteFim !== null) {
+		if (f.fim === '') {
+			if (!erros.fim) erros.fim = TEXTOS.fimObrigatorio;
+		} else if (!erros.fim) {
+			const seguinte = diaSeguinte(f.fim);
+			const fimExclusivo = seguinte === null ? NaN : Date.parse(`${seguinte}T00:00:00${DESLOCAMENTO}`);
+			const limite = Date.parse(limiteFim);
+			if (Number.isFinite(limite) && Number.isFinite(fimExclusivo) && fimExclusivo > limite) {
+				erros.fim = TEXTOS.fimAcimaDoLimite;
+			}
+		}
+	}
 	return erros;
 }
 
@@ -139,6 +167,58 @@ export function valorDoLugar(lugar: Lugar): string {
 	if (lugar.fazenda_id === null) return 'empresa';
 	if (lugar.sub_area_id === null) return `fazenda-${lugar.fazenda_id}`;
 	return `sub-${lugar.fazenda_id}-${lugar.sub_area_id}`;
+}
+
+// Chave de lugar para uma combinação (só tem fazenda e sub-área, sem `onde`).
+function chaveDoLugar(combinacao: Pick<Combinacao, 'fazenda_id' | 'sub_area_id'>): string {
+	return valorDoLugar({ ...combinacao, onde: '' });
+}
+
+// Concessões de quem convida que cobrem exatamente este cargo e lugar escolhidos.
+export function combinacoesDoCargoELugar(opcoes: Opcoes, cargoId: number, escopo: string): Combinacao[] {
+	return opcoes.combinacoes.filter((c) => c.cargo_id === cargoId && chaveDoLugar(c) === escopo);
+}
+
+// Categorias que o cargo/lugar escolhido aceita (união dos grupos das concessões que cobrem o par). Cargo que não aceita
+// categoria (Curador/Administrador) sai sem nenhuma; mudar o cargo ou o lugar muda a lista.
+export function categoriasDoCargoELugar(opcoes: Opcoes, cargoId: number, escopo: string): Categoria[] {
+	const permitidas = new Set(combinacoesDoCargoELugar(opcoes, cargoId, escopo).flatMap((c) => c.categorias));
+	return opcoes.categorias.filter((categoria) => permitidas.has(categoria.id));
+}
+
+// A seleção só é aceita pelo servidor se couber inteira numa mesma concessão (as regras não se somam entre concessões).
+export function selecaoCategoriaPermitida(selecionadas: number[], combinacoes: Combinacao[]): boolean {
+	return combinacoes.some((c) => selecionadas.every((id) => c.categorias.includes(id)));
+}
+
+// Checkbox habilitado só quando a seleção resultante cabe inteira numa concessão.
+export function categoriaPodeSerSelecionada(id: number, selecionadas: number[], combinacoes: Combinacao[]): boolean {
+	return selecaoCategoriaPermitida([...selecionadas.filter((atual) => atual !== id), id], combinacoes);
+}
+
+// Limite de fim (RFC 3339 UTC) para a combinação e a seleção atuais: nulo quando alguma concessão compatível aceita
+// convite aberto; com prazo, o maior limite entre as concessões compatíveis (dentro do que qualquer uma aceita).
+export function limiteDeFim(
+	opcoes: Opcoes,
+	cargoId: number,
+	escopo: string,
+	selecionadas: number[]
+): string | null {
+	const grupos = combinacoesDoCargoELugar(opcoes, cargoId, escopo).filter((c) =>
+		selecionadas.every((id) => c.categorias.includes(id))
+	);
+	if (grupos.length === 0 || grupos.some((c) => c.fim_limite === null)) return null;
+	let maior = grupos[0].fim_limite as string;
+	let maiorMs = Date.parse(maior);
+	for (const grupo of grupos) {
+		const limite = grupo.fim_limite as string;
+		const ms = Date.parse(limite);
+		if (Number.isFinite(ms) && (!Number.isFinite(maiorMs) || ms > maiorMs)) {
+			maior = limite;
+			maiorMs = ms;
+		}
+	}
+	return maior;
 }
 
 // Escopo do formulário → fazenda e sub-área do corpo. 'empresa' são nulos; o formato já foi validado em validarFormulario.
@@ -240,7 +320,33 @@ function lerOpcoes(corpo: unknown): Opcoes | null {
 		if (fazenda === null && sub !== null) return null;
 		return { fazenda_id: fazenda, sub_area_id: sub, onde: item.onde };
 	});
-	return cargos === null || categorias === null || lugares === null ? null : { cargos, categorias, lugares };
+	const combinacoes = lerLista(corpo.combinacoes, (item): Combinacao | null => {
+		if (!ehObjeto(item)) return null;
+		const { cargo_id, fazenda_id: fazenda, sub_area_id: sub, fim_limite, categorias: ids } = item;
+		if (!ehId(cargo_id)) return null;
+		if (fazenda !== null && !ehId(fazenda)) return null;
+		if (sub !== null && !ehId(sub)) return null;
+		if (fazenda === null && sub !== null) return null;
+		if (fim_limite !== null && (typeof fim_limite !== 'string' || Number.isNaN(Date.parse(fim_limite)))) return null;
+		const lidas = lerLista(ids, (id): number | null => (ehId(id) ? id : null));
+		if (lidas === null || new Set(lidas).size !== lidas.length) return null;
+		return { cargo_id, fazenda_id: fazenda, sub_area_id: sub, fim_limite, categorias: lidas };
+	});
+	if (cargos === null || categorias === null || lugares === null || combinacoes === null) return null;
+	const idsDeCargo = new Set(cargos.map((cargo) => cargo.id));
+	const idsDeCategoria = new Set(categorias.map((categoria) => categoria.id));
+	const chavesDeLugar = new Set(lugares.map(valorDoLugar));
+	if (
+		combinacoes.some(
+			(c) =>
+				!idsDeCargo.has(c.cargo_id) ||
+				!chavesDeLugar.has(chaveDoLugar(c)) ||
+				c.categorias.some((id) => !idsDeCategoria.has(id))
+		)
+	) {
+		return null;
+	}
+	return { cargos, categorias, lugares, combinacoes };
 }
 
 // Opções de convite da empresa (`GET /convites/opcoes`): 404 é sem acesso, 403 é com acesso sem poder convidar.

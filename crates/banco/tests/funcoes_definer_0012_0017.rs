@@ -23,7 +23,8 @@ const MIGRACOES: [&str; 7] = [
 // As da 0021 (escrita de cargo e categoria, auxiliares de autoridade, leitura do alcance de pessoas e candidatos das
 // opções de convite) entram aqui: a 0021 redefine também `vinculos_da_pessoa`, `vinculos_com_base`, `autorizado` e
 // `pode_redefinir_senha_de`, que são SECURITY DEFINER desde as 0001, 0003 e 0018.
-const FUNCOES: [&str; 46] = [
+const FUNCOES: [&str; 47] = [
+    "app.combinacoes_de_convite(bigint)",
     "app.de_plataforma_de_quem()",
     "app.convida_na_empresa(bigint)",
     "app.alcance_pessoas_com_empresa(bigint)",

@@ -105,7 +105,7 @@
 							{/each}
 							<!-- Gestão da empresa: os links vêm do menu do servidor (linksDoMenu), nunca de papel fixo. -->
 							{#each linksDoMenu(empresa) as link (link.href)}
-								<a class="ag-nav-item" href={link.href}>{link.rotulo}</a>
+								<a class="ag-nav-item" href={link.href} data-sveltekit-reload>{link.rotulo}</a>
 							{/each}
 						</div>
 					{/each}
