@@ -12,10 +12,17 @@ const codigo = (linha) => /^\s*(?:```|~~~|[+-]{1,3} |@@ |diff --git |index [0-9a
 function textoNatural(valor) {
   if (typeof valor !== 'string') return '';
   let bloco = false;
+  let diff = false;
   return valor.split(/\r?\n/).filter((linha) => {
     if (/^\s*(?:```|~~~)/.test(linha)) { bloco = !bloco; return false; }
-    return !bloco && !codigo(linha) && !/^\s*(?:\/\/|\*|#include\b)/.test(linha);
-  }).join('\n');
+    if (/^diff --git /.test(linha)) diff = true;
+    else if (diff && !/^(?:index |--- |\+\+\+ |@@ |\\|[ +-])/.test(linha)) diff = false;
+    if (bloco || /^\s*(?:\/\/|#include\b)/.test(linha)) return false;
+    if (diff && /^\s*[+-]{1,3} /.test(linha)) return false;
+    const prosa = linha.replace(/^(\s*)[*+-]\s+/, '$1');
+    if (codigo(prosa)) return false;
+    return true;
+  }).map((linha) => linha.replace(/^(\s*)[*+-]\s+/, '$1')).join('\n');
 }
 function extrair(valor) {
   const limpo = textoNatural(valor);
@@ -45,7 +52,9 @@ function textosResposta(valor) {
 function cita(pergunta, sugestao) {
   const termos = sugestao.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').match(/[a-z0-9]{5,}/g) || [];
   const p = pergunta.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  return termos.some((termo) => p.includes(termo));
+  const distintivos = [...new Set(termos.filter((termo) => !['sugestao', 'sugiro', 'recomendo', 'melhoria', 'achado', 'bloqueante', 'update', 'available', 'instalar', 'atualizar', 'plugin', 'skill'].includes(termo)))];
+  const citados = distintivos.filter((termo) => p.includes(termo));
+  return citados.length >= 2 || citados.some((termo) => termo.length >= 8);
 }
 function processar(input, home = os.homedir()) {
   if (!input || typeof input.session_id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(input.session_id)) return null;

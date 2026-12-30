@@ -29,8 +29,21 @@ test('feliz: captura sugestão dentro do retorno de agente em content estruturad
   assert.match(ler().pendentes[0], /limitar a repetição/);
 }));
 test('infeliz: código e diff com palavras-gatilho não geram pendência', () => {
-  assert.deepEqual(extrair('```js\n// Sugestão: refatorar\n```\n+ Sugestão: mudar arquivo\ndiff --git x y\nconst sugiro = true;'), []);
+  assert.deepEqual(extrair('```js\n// Sugestão: refatorar\n```\ndiff --git x y\n+ Sugestão: mudar arquivo\nconst sugiro = true;'), []);
 });
+test('feliz: itens Markdown com sugestões são coletados sem confundir com diff', () => {
+  assert.deepEqual(extrair('- Sugestão: reduzir o timeout da fila.\n* Sugiro registrar métricas.'), [
+    'Sugestão: reduzir o timeout da fila.',
+    'Sugiro registrar métricas.',
+  ]);
+  assert.deepEqual(extrair('diff --git a/x b/x\n+ Sugestão: mudar arquivo\n- Sugiro outra coisa.'), []);
+});
+test('infeliz: pergunta com palavra genérica não remove outra sugestão', () => caso((run, ler) => {
+  run(prompt('Sugestão: reduzir o timeout da fila.'));
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Qual sugestão de layout prefere?', options: [] }] }, tool_response: { answers: { x: 'A primeira' } } });
+  assert.equal(ler().pendentes.length, 1);
+  assert.equal(run(stop()).decision, 'block');
+}));
 test('infeliz: Stop ativo não entra em laço; teto libera e pendência volta no turno seguinte', () => caso((run, ler) => {
   run(prompt('Achado não bloqueante: revisar timeout da fila.'));
   assert.equal(run(stop(true)), null);
