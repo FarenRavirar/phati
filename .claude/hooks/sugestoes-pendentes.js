@@ -22,11 +22,11 @@ function textoNatural(valor) {
     const prosa = linha.replace(/^(\s*)[*+-]\s+/, '$1');
     if (codigo(prosa)) return false;
     return true;
-  }).map((linha) => linha.replace(/^(\s*)[*+-]\s+/, '$1')).join('\n');
+  }).join('\n');
 }
 function extrair(valor) {
   const limpo = textoNatural(valor);
-  return limpo.split(/(?<=[.!?])\s+|(?<=\n)/).map((s) => s.trim()).filter((s) => s && PISTAS.test(s)).slice(0, MAX);
+  return limpo.split(/(?<=[.!?])\s+|\n(?=\s*[*+-]\s+)/).map((s) => s.trim().replace(/^[*+-]\s+/, '')).filter((s) => s && PISTAS.test(s)).slice(0, MAX);
 }
 function diretório(home) { return process.env.PHATI_SUGESTOES_DIR || path.join(home, '.claude', 'state', 'sugestoes-pendentes'); }
 function arquivo(home, id) { return path.join(diretório(home), `${id}.json`); }
@@ -37,11 +37,6 @@ function ler(home, id) {
 function gravar(home, id, estado) {
   try { const f = arquivo(home, id); fs.mkdirSync(path.dirname(f), { recursive: true }); const tmp = `${f}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(estado)); fs.renameSync(tmp, f); } catch { /* o hook não derruba a sessão */ }
 }
-function textoPerguntas(input) {
-  const qs = input?.tool_input?.questions;
-  if (!Array.isArray(qs)) return '';
-  return qs.map((q) => [q?.question, ...(Array.isArray(q?.options) ? q.options.flatMap((o) => [o?.label, o?.description]) : [])].join(' ')).join('\n');
-}
 function textosResposta(valor) {
   if (typeof valor === 'string') return [valor];
   if (Array.isArray(valor)) return valor.flatMap(textosResposta);
@@ -51,10 +46,11 @@ function textosResposta(valor) {
 }
 function cita(pergunta, sugestao) {
   const normalizar = (texto) => texto.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const ignorar = new Set(['sugestao', 'sugiro', 'recomendo', 'melhoria', 'achado', 'bloqueante', 'available', 'para', 'com', 'uma', 'dos', 'das', 'que', 'the', 'and']);
-  const termos = [...new Set((normalizar(sugestao).match(/[a-z0-9]{3,}/g) || []).filter((termo) => !ignorar.has(termo)))];
-  const p = normalizar(pergunta);
-  return termos.length >= 2 && termos.every((termo) => new RegExp(`\\b${termo}\\b`).test(p));
+  const proposta = normalizar(sugestao)
+    .replace(/^\s*(?:sugest[aã]o\s*:|sugiro\b|recomendo\b|achado\s+n[aã]o\s+bloqueante\s*:|melhoria\s+sugerida\s*:|update\s+available\s*:)\s*/i, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const texto = normalizar(pergunta).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  return proposta.length >= 8 && texto.includes(proposta);
 }
 function processar(input, home = os.homedir()) {
   if (!input || typeof input.session_id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(input.session_id)) return null;
@@ -65,9 +61,9 @@ function processar(input, home = os.homedir()) {
     estado.pendentes = estado.pendentes.slice(-MAX);
   } else if (input.hook_event_name === 'PostToolUse') {
     if (input.tool_name === 'AskUserQuestion') {
-      const perguntas = textoPerguntas(input);
+      const perguntas = input?.tool_input?.questions;
       const respostas = JSON.stringify(input.tool_response?.answers || {});
-      estado.pendentes = estado.pendentes.filter((item) => !(cita(perguntas, item) && respostas.length > 2));
+      estado.pendentes = estado.pendentes.filter((item) => !(Array.isArray(perguntas) && perguntas.some((q) => typeof q?.question === 'string' && cita(q.question, item)) && respostas.length > 2));
     } else {
       for (const item of extrair(textosResposta(input.tool_response).join('\n'))) if (!estado.pendentes.includes(item)) estado.pendentes.push(item);
       estado.pendentes = estado.pendentes.slice(-MAX);

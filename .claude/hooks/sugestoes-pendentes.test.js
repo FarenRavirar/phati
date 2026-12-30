@@ -60,6 +60,26 @@ test('infeliz: pergunta que só repete parte da ação mantém a sugestão', () 
   run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Atualizar o plugin?', options: [] }] }, tool_response: { answers: { x: 'Sim' } } });
   assert.equal(ler().pendentes.length, 1);
 }));
+test('feliz: continuação em prosa permanece parte da sugestão', () => {
+  assert.deepEqual(extrair('Sugestão: reduzir o timeout da fila\nsomente para tarefas em segundo plano.'), [
+    'Sugestão: reduzir o timeout da fila\nsomente para tarefas em segundo plano.',
+  ]);
+});
+test('feliz: rótulo não bloqueante não vira requisito de citação', () => caso((run, ler) => {
+  run(prompt('Achado não bloqueante: reduzir o timeout da fila.'));
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Reduzir o timeout da fila?', options: [] }] }, tool_response: { answers: { x: 'Sim' } } });
+  assert.equal(ler().pendentes.length, 0);
+}));
+test('infeliz: citação do alvo errado mantém pendência', () => caso((run, ler) => {
+  run(prompt('Sugestão: atualizar o plugin MCP.'));
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Devemos atualizar a documentação do plugin MCP?', options: [] }] }, tool_response: { answers: { x: 'Sim' } } });
+  assert.equal(ler().pendentes.length, 1);
+}));
+test('infeliz: perguntas diferentes não combinam para baixar pendência', () => caso((run, ler) => {
+  run(prompt('Sugestão: usar API X.'));
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Como usar isso?', options: [] }, { question: 'Qual API?', options: [] }] }, tool_response: { answers: { x: 'Sim' } } });
+  assert.equal(ler().pendentes.length, 1);
+}));
 test('infeliz: Stop ativo não entra em laço; teto libera e pendência volta no turno seguinte', () => caso((run, ler) => {
   run(prompt('Achado não bloqueante: revisar timeout da fila.'));
   assert.equal(run(stop(true)), null);
