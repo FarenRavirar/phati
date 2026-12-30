@@ -47,4 +47,9 @@ describe('molde de escrita do território', () => {
 		expect(corpo).toContain('<span>campo</span>');
 		expect(corpo).toContain('href="/"');
 	});
+
+	it('o cancelar força recarga completa (data-sveltekit-reload): a CSP do satélite vem do documento', () => {
+		const corpo = montar({ pronto: true, enviando: false, erro: '' });
+		expect(corpo).toMatch(/<a[^>]*href="\/"[^>]*data-sveltekit-reload[^>]*>Cancelar<\/a>/);
+	});
 });

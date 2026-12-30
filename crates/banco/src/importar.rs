@@ -536,6 +536,47 @@ fn municipio_destino(valor: Value) -> Value {
     }
 }
 
+/// Regra única de território no domínio: nome aparado com 1 a 200 caracteres e sem marcação HTML, nível de 1 a 3.
+/// O importador é caminho de escrita como a web: dado fora da regra recusa a importação sem gravar.
+fn validar_territorio(tabela: &str, destino: &mut Map<String, Value>) -> Result<(), ErroBanco> {
+    if matches!(tabela, "empresa" | "fazenda" | "sub_area" | "nivel_divisao") {
+        let bruto = destino.get("nome").and_then(Value::as_str).ok_or_else(|| {
+            ErroBanco::CampoOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "nome".to_owned(),
+            }
+        })?;
+        let nome = dominio::territorio::nome_de_territorio(bruto).map_err(|_| {
+            ErroBanco::ValorOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "nome".to_owned(),
+            }
+        })?;
+        destino.insert("nome".to_owned(), Value::String(nome));
+    }
+    if matches!(tabela, "sub_area" | "nivel_divisao") {
+        let bruto = destino
+            .get("nivel")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| ErroBanco::CampoOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "nivel".to_owned(),
+            })?;
+        let nivel = i32::try_from(bruto).map_err(|_| ErroBanco::ValorOrigemInvalido {
+            tabela: tabela.to_owned(),
+            campo: "nivel".to_owned(),
+        })?;
+        let nivel = dominio::territorio::nivel_valido(nivel).map_err(|_| {
+            ErroBanco::ValorOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "nivel".to_owned(),
+            }
+        })?;
+        destino.insert("nivel".to_owned(), Value::from(i64::from(nivel)));
+    }
+    Ok(())
+}
+
 impl Importador<'_> {
     fn id_de(&self, tabela_origem: &str, valor: &Value) -> Result<Option<i64>, ErroBanco> {
         if valor.is_null() {
@@ -708,6 +749,7 @@ impl Importador<'_> {
             };
             destino.insert(coluna.to_owned(), id.map_or(Value::Null, Value::from));
         }
+        validar_territorio(tabela.origem, &mut destino)?;
         match tabela.origem {
             "pessoa" => self.preencher_pessoa(linha, fonte_id, &mut destino)?,
             "fazenda" => {

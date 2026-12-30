@@ -10,13 +10,6 @@ CREATE UNIQUE INDEX fazenda_nome_ativo_unico ON app.fazenda (empresa_id, lower(n
 CREATE UNIQUE INDEX sub_area_nome_ativo_unico ON app.sub_area (fazenda_id, pai_id, lower(nome)) NULLS NOT DISTINCT
     WHERE arquivada_em IS NULL;
 
--- Limites do cadastro: nome até 200 (domínio: nome_valido); nível de 1 a 3 (Django NIVEL_MAXIMO).
-ALTER TABLE app.empresa ADD CONSTRAINT empresa_nome_ate_200 CHECK (char_length(nome) <= 200);
-ALTER TABLE app.fazenda ADD CONSTRAINT fazenda_nome_ate_200 CHECK (char_length(nome) <= 200);
-ALTER TABLE app.sub_area ADD CONSTRAINT sub_area_nome_ate_200 CHECK (char_length(nome) <= 200);
-ALTER TABLE app.sub_area ADD CONSTRAINT sub_area_nivel_de_1_a_3 CHECK (nivel BETWEEN 1 AND 3);
-ALTER TABLE app.nivel_divisao ADD CONSTRAINT nivel_divisao_de_1_a_3 CHECK (nivel BETWEEN 1 AND 3);
-
 -- Listagem de fazendas da empresa (ativas primeiro, por nome).
 CREATE INDEX fazenda_listagem_idx ON app.fazenda (empresa_id, arquivada_em, nome);
 

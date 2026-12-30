@@ -1231,3 +1231,78 @@ async fn lista_de_cartorios_nega_sem_permissao_outra_empresa_e_sem_sessao() {
     pool.close().await;
     common::limpar(&base, &nome).await;
 }
+
+#[tokio::test]
+async fn todos_os_caminhos_de_escrita_de_territorio_recusam_nome_acima_de_200() {
+    let (pool, base, nome) = banco_territorio().await;
+    semear_acoes(&pool).await;
+    let app = app_rls(&pool, &base, &nome).await;
+    let longo = "x".repeat(201);
+    for (uri, corpo) in [
+        ("/empresa/10/renomear", format!(r#"{{"nome":"{longo}"}}"#)),
+        ("/empresa/10/fazendas", format!(r#"{{"nome":"{longo}"}}"#)),
+        (
+            "/fazenda/20/renomear",
+            format!(r#"{{"nome":"{longo}","municipio":""}}"#),
+        ),
+        (
+            "/fazenda/20/sub-areas",
+            format!(r#"{{"nome":"{longo}","pai_id":null}}"#),
+        ),
+        ("/sub-area/100/renomear", format!(r#"{{"nome":"{longo}"}}"#)),
+    ] {
+        let (status, resposta) = mutar_como(&app, &pool, ADMIN, uri, &corpo).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{uri}: {}",
+            String::from_utf8_lossy(&resposta)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&resposta).unwrap();
+        assert_eq!(json["erro"], "nome_invalido", "{uri}: {json}");
+    }
+    pool.close().await;
+    common::limpar(&base, &nome).await;
+}
+
+#[tokio::test]
+async fn sub_area_recusa_nivel_acima_de_3_pelo_dominio() {
+    let (pool, base, nome) = banco_territorio().await;
+    semear_acoes(&pool).await;
+    let app = app_rls(&pool, &base, &nome).await;
+    // Nível 4: raiz 100 (1) -> 105 (2) -> 106 (3); filha da 106 passaria do nível 3.
+    sqlx::raw_sql(
+        "INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome, nivel) VALUES
+             (105, 10, 20, 100, 'Subarea Nivel Dois', 2),
+             (106, 10, 20, 105, 'Subarea Nivel Tres', 3);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, corpo) = mutar_como(
+        &app,
+        &pool,
+        ADMIN,
+        "/fazenda/20/sub-areas",
+        r#"{"nome":"Subarea Nivel Quatro","pai_id":106}"#,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        String::from_utf8_lossy(&corpo)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&corpo).unwrap();
+    assert_eq!(json["erro"], "nivel_maximo", "{json}");
+    assert_eq!(
+        contar(
+            &pool,
+            "SELECT count(*) FROM app.sub_area WHERE nome = 'Subarea Nivel Quatro'"
+        )
+        .await,
+        0
+    );
+    pool.close().await;
+    common::limpar(&base, &nome).await;
+}

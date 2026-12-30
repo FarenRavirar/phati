@@ -417,51 +417,27 @@ async fn nome_duplicado_de_sub_area_raiz_e_recusado_mas_nao_entre_pais_diferente
 }
 
 #[tokio::test]
-async fn nivel_acima_de_3_e_nome_acima_de_200_sao_recusados() {
+async fn migracao_0025_nao_estreita_nome_ou_nivel_com_check() {
     let pool = common::banco().await;
-    semear(&pool).await;
-    // Nível 4 sob uma filha de nível 2: só a CHECK de 1 a 3 recusa (a constraint de raiz e a do gatilho passam).
-    let mut tx = como_app(&pool, Some(PESSOA_CRIA)).await;
-    let quatro = sqlx::query("INSERT INTO app.sub_area (empresa_id,fazenda_id,pai_id,nome,nivel) VALUES (9701,9711,$1,'Nivel Quatro J022',4)")
-        .bind(SUB_RAIZ_A + 1)
-        .execute(&mut *tx)
-        .await
-        .expect_err("nível 4 recusado");
-    assert_eq!(
-        restricao(&quatro).as_deref(),
-        Some("sub_area_nivel_de_1_a_3")
-    );
-    tx.rollback().await.unwrap();
-
-    let nivel_divisao = sqlx::query(
-        "INSERT INTO app.nivel_divisao (empresa_id,nivel,nome) VALUES (9701,4,'Nivel J022')",
+    let checks: Vec<String> = sqlx::query_scalar(
+        "SELECT conname::text FROM pg_constraint
+          WHERE conrelid = ANY (ARRAY[
+                'app.empresa'::regclass, 'app.fazenda'::regclass,
+                'app.sub_area'::regclass, 'app.nivel_divisao'::regclass])
+            AND contype = 'c'
+            AND conname IN (
+                'empresa_nome_ate_200', 'fazenda_nome_ate_200',
+                'sub_area_nome_ate_200', 'sub_area_nivel_de_1_a_3',
+                'nivel_divisao_de_1_a_3')
+          ORDER BY 1",
     )
-    .execute(&pool)
+    .fetch_all(&pool)
     .await
-    .expect_err("nível de divisão 4 recusado");
-    assert_eq!(
-        restricao(&nivel_divisao).as_deref(),
-        Some("nivel_divisao_de_1_a_3")
+    .unwrap();
+    assert!(
+        checks.is_empty(),
+        "migração aditiva não acrescenta CHECK em tabela existente: {checks:?}"
     );
-
-    let mut tx = como_app(&pool, Some(PESSOA_CRIA)).await;
-    let cento_e_noventa_e_nove = "x".repeat(199);
-    let limite = sqlx::query("INSERT INTO app.fazenda (empresa_id,nome) VALUES ($1,$2)")
-        .bind(EMPRESA_A)
-        .bind(format!("{cento_e_noventa_e_nove}y"))
-        .execute(&mut *tx)
-        .await
-        .unwrap()
-        .rows_affected();
-    assert_eq!(limite, 1);
-    let longo = sqlx::query("INSERT INTO app.fazenda (empresa_id,nome) VALUES ($1,$2)")
-        .bind(EMPRESA_A)
-        .bind("x".repeat(201))
-        .execute(&mut *tx)
-        .await
-        .expect_err("nome de 201 caracteres recusado");
-    assert_eq!(restricao(&longo).as_deref(), Some("fazenda_nome_ate_200"));
-    tx.rollback().await.unwrap();
 }
 
 #[tokio::test]

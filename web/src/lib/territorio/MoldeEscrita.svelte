@@ -34,7 +34,8 @@
 			{@render children()}
 			<div class="ag-painel-rodape">
 				<button class="ag-botao" data-variante="primario" data-tamanho="md" type="submit" disabled={!pronto || enviando}>{rotuloEnvio}</button>
-				<a class="ag-botao" data-variante="secundario" data-tamanho="md" href={cancelarHref}>Cancelar</a>
+				<!-- data-sveltekit-reload: o cancelar volta à página do mapa; a CSP do satélite vem do documento (fazenda.rs, connect-src). -->
+				<a class="ag-botao" data-variante="secundario" data-tamanho="md" href={cancelarHref} data-sveltekit-reload>Cancelar</a>
 			</div>
 		</form>
 	</div>

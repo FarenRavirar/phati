@@ -385,6 +385,77 @@ async fn origem_fica_intacta_depois_da_importacao() {
     par.limpar().await;
 }
 
+#[tokio::test]
+async fn nome_de_territorio_acima_de_200_recusa_a_importacao_sem_gravar() {
+    for (tabela, sql) in [
+        (
+            "empresa",
+            "UPDATE empresa SET nome = repeat('x', 201) WHERE id = 1",
+        ),
+        (
+            "fazenda",
+            "UPDATE fazenda SET nome = repeat('x', 201) WHERE id = 1",
+        ),
+        (
+            "sub_area",
+            "UPDATE sub_area SET nome = repeat('x', 201) WHERE id = 101",
+        ),
+        (
+            "nivel_divisao",
+            "UPDATE nivel_divisao SET nome = repeat('x', 201) WHERE id = 1",
+        ),
+    ] {
+        let par = common::par_importacao("nome_territorio_longo").await;
+        sqlx::query(sql).execute(&par.origem).await.unwrap();
+        let erro = importar_com(&par, &par.chave_origem())
+            .await
+            .expect_err("nome de 201 caracteres recusado");
+        assert!(
+            matches!(
+                &erro,
+                ErroBanco::ValorOrigemInvalido { tabela: t, campo } if t == tabela && campo == "nome"
+            ),
+            "{tabela}: {erro}"
+        );
+        assert_eq!(
+            total_pessoas(&par.destino).await,
+            0,
+            "{tabela}: nada gravado"
+        );
+        par.limpar().await;
+    }
+}
+
+#[tokio::test]
+async fn nivel_fora_de_1_a_3_recusa_a_importacao_sem_gravar() {
+    for (tabela, sql) in [
+        ("sub_area", "UPDATE sub_area SET nivel = 4 WHERE id = 102"),
+        (
+            "nivel_divisao",
+            "UPDATE nivel_divisao SET nivel = 4 WHERE id = 1",
+        ),
+    ] {
+        let par = common::par_importacao("nivel_territorio_invalido").await;
+        sqlx::query(sql).execute(&par.origem).await.unwrap();
+        let erro = importar_com(&par, &par.chave_origem())
+            .await
+            .expect_err("nível 4 recusado");
+        assert!(
+            matches!(
+                &erro,
+                ErroBanco::ValorOrigemInvalido { tabela: t, campo } if t == tabela && campo == "nivel"
+            ),
+            "{tabela}: {erro}"
+        );
+        assert_eq!(
+            total_pessoas(&par.destino).await,
+            0,
+            "{tabela}: nada gravado"
+        );
+        par.limpar().await;
+    }
+}
+
 // Precisão (spec 020 R33): `numeric(20,6)` e número dentro de `jsonb` chegam ao destino com os mesmos dígitos.
 // Sem `::text` na origem, o serde_json passa o número por f64 e o destino grava 12345678901234.123.
 #[tokio::test]

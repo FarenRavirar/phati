@@ -558,6 +558,33 @@ async fn nome_vazio_nul_ou_longo_e_recusado_pela_funcao() {
 }
 
 #[tokio::test]
+async fn todo_caminho_de_escrita_recusa_nome_acima_de_200_com_erro_do_dominio() {
+    let pool = common::banco().await;
+    let app = common::pool_app().await;
+    semear(&pool).await;
+    let segredo = common::segredo(&pool).await;
+    let longo = "x".repeat(201);
+    let erros = [
+        renomear_empresa(&app, PESSOA_RENOMEIA, &segredo, EMPRESA_A, &longo).await,
+        criar_fazenda(&app, PESSOA_CRIA, &segredo, EMPRESA_A, &longo, "")
+            .await
+            .map(|_| ()),
+        renomear_fazenda(&app, PESSOA_RENOMEIA, &segredo, FAZENDA_A, &longo, "").await,
+        criar_sub_area(&app, PESSOA_CRIA, &segredo, FAZENDA_A, None, &longo)
+            .await
+            .map(|_| ()),
+        renomear_sub_area(&app, PESSOA_RENOMEIA, &segredo, SUB_RAIZ_A, &longo).await,
+    ];
+    for erro in erros {
+        let erro = erro.expect_err("nome com 201 caracteres recusado");
+        assert!(
+            matches!(erro, ErroCadastro::Dominio(ErroTerritorio::NomeInvalido)),
+            "{erro:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn limite_de_200_no_nome_e_no_municipio() {
     let pool = common::banco().await;
     let app = common::pool_app().await;

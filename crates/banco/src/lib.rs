@@ -89,6 +89,10 @@ pub enum ErroBanco {
     ColunaSemDestino { tabela: String, coluna: String },
     #[error("tabela {tabela}, campo {campo} ausente ou fora do tipo esperado")]
     CampoOrigemInvalido { tabela: String, campo: String },
+    #[error(
+        "tabela {tabela}, campo {campo}: valor fora da regra do domínio; importação recusada sem gravar"
+    )]
+    ValorOrigemInvalido { tabela: String, campo: String },
     #[error("senha da origem sem o prefixo argon2id do Django; importação recusada sem gravar")]
     HashSemPrefixoArgon2,
     #[error("CPF da origem inválido; importação recusada sem gravar")]
