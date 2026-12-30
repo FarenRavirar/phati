@@ -20,7 +20,7 @@ test('feliz: coleta sugestão em prosa e Stop bloqueia listando-a como dado', ()
 }));
 test('feliz: pergunta que cita sugestão e recebe resposta remove pendência', () => caso((run, ler) => {
   run(prompt('Recomendo atualizar plugin alfa para resolver compatibilidade.'));
-  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Atualizar plugin alfa para resolver compatibilidade?', options: [] }] }, tool_response: { answers: { x: 'Não agora' } } });
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Atualizar plugin alfa para resolver compatibilidade?', options: [] }] }, tool_response: { answers: { 'Atualizar plugin alfa para resolver compatibilidade?': 'Não agora' } } });
   assert.equal(ler().pendentes.length, 0); assert.equal(run(stop()), null);
 }));
 test('feliz: captura sugestão dentro do retorno de agente em content estruturado', () => caso((run, ler) => {
@@ -52,12 +52,12 @@ test('feliz: sugestões Markdown consecutivas sem pontuação ficam separadas', 
 });
 test('feliz: pergunta que repete ação e alvo completos baixa a sugestão', () => caso((run, ler) => {
   run(prompt('Recomendo atualizar o plugin MCP do GitHub.'));
-  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Atualizar o plugin MCP do GitHub?', options: [] }] }, tool_response: { answers: { x: 'Sim' } } });
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Atualizar o plugin MCP do GitHub?', options: [] }] }, tool_response: { answers: { 'Atualizar o plugin MCP do GitHub?': 'Sim' } } });
   assert.equal(ler().pendentes.length, 0);
 }));
 test('infeliz: pergunta que só repete parte da ação mantém a sugestão', () => caso((run, ler) => {
   run(prompt('Recomendo atualizar o plugin MCP do GitHub.'));
-  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Atualizar o plugin?', options: [] }] }, tool_response: { answers: { x: 'Sim' } } });
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Atualizar o plugin?', options: [] }] }, tool_response: { answers: { 'Atualizar o plugin MCP do GitHub?': 'Sim' } } });
   assert.equal(ler().pendentes.length, 1);
 }));
 test('feliz: continuação em prosa permanece parte da sugestão', () => {
@@ -67,12 +67,12 @@ test('feliz: continuação em prosa permanece parte da sugestão', () => {
 });
 test('feliz: rótulo não bloqueante não vira requisito de citação', () => caso((run, ler) => {
   run(prompt('Achado não bloqueante: reduzir o timeout da fila.'));
-  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Reduzir o timeout da fila?', options: [] }] }, tool_response: { answers: { x: 'Sim' } } });
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Reduzir o timeout da fila?', options: [] }] }, tool_response: { answers: { 'Reduzir o timeout da fila?': 'Sim' } } });
   assert.equal(ler().pendentes.length, 0);
 }));
 test('infeliz: citação do alvo errado mantém pendência', () => caso((run, ler) => {
   run(prompt('Sugestão: atualizar o plugin MCP.'));
-  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Devemos atualizar a documentação do plugin MCP?', options: [] }] }, tool_response: { answers: { x: 'Sim' } } });
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Devemos atualizar a documentação do plugin MCP?', options: [] }] }, tool_response: { answers: { 'Qual ajuste devemos aplicar à fila?': 'Reduzir o timeout da fila' } } });
   assert.equal(ler().pendentes.length, 1);
 }));
 test('infeliz: perguntas diferentes não combinam para baixar pendência', () => caso((run, ler) => {
@@ -93,8 +93,13 @@ test('infeliz: palavra-alvo parcial dentro de outra palavra não baixa pendênci
 }));
 test('feliz: opção escolhida da pergunta pode citar a sugestão', () => caso((run, ler) => {
   run(prompt('Sugestão: reduzir o timeout da fila.'));
-  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Qual ajuste devemos aplicar à fila?', options: [{ label: 'Reduzir o timeout da fila', description: 'Recomendado' }] }] }, tool_response: { answers: { x: 'Reduzir o timeout da fila' } } });
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Qual ajuste devemos aplicar à fila?', options: [{ label: 'Reduzir o timeout da fila', description: 'Recomendado' }] }] }, tool_response: { answers: { 'Qual ajuste devemos aplicar à fila?': 'Reduzir o timeout da fila' } } });
   assert.equal(ler().pendentes.length, 0);
+}));
+test('infeliz: resposta de outra pergunta não baixa sugestão citada por opção', () => caso((run, ler) => {
+  run(prompt('Sugestão: reduzir o timeout da fila.'));
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Qual ajuste da fila?', options: [{ label: 'Reduzir o timeout da fila', description: 'Recomendado' }] }, { question: 'Quando publicar?', options: [] }] }, tool_response: { answers: { 'Quando publicar?': 'Amanhã' } } });
+  assert.equal(ler().pendentes.length, 1);
 }));
 test('infeliz: Stop ativo não entra em laço; teto libera e pendência volta no turno seguinte', () => caso((run, ler) => {
   run(prompt('Achado não bloqueante: revisar timeout da fila.'));

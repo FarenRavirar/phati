@@ -63,8 +63,11 @@ function processar(input, home = os.homedir()) {
     if (input.tool_name === 'AskUserQuestion') {
       const perguntas = input?.tool_input?.questions;
       const respostas = JSON.stringify(input.tool_response?.answers || {});
+      const answers = input.tool_response?.answers;
       estado.pendentes = estado.pendentes.filter((item) => !(Array.isArray(perguntas) && perguntas.some((q) => {
         if (typeof q?.question !== 'string') return false;
+        const resposta = answers?.[q.question];
+        if (typeof resposta !== 'string' || !resposta.trim()) return false;
         const textos = [q.question, ...(Array.isArray(q.options) ? q.options.flatMap((o) => [o?.label, o?.description]) : [])];
         return textos.some((texto) => typeof texto === 'string' && cita(texto, item));
       }) && respostas.length > 2));
