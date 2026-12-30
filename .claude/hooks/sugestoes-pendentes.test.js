@@ -44,6 +44,22 @@ test('infeliz: pergunta com palavra genérica não remove outra sugestão', () =
   assert.equal(ler().pendentes.length, 1);
   assert.equal(run(stop()).decision, 'block');
 }));
+test('feliz: sugestões Markdown consecutivas sem pontuação ficam separadas', () => {
+  assert.deepEqual(extrair('- Sugestão: restringir concorrência\n- Sugestão: registrar métricas'), [
+    'Sugestão: restringir concorrência',
+    'Sugestão: registrar métricas',
+  ]);
+});
+test('feliz: pergunta que repete ação e alvo completos baixa a sugestão', () => caso((run, ler) => {
+  run(prompt('Recomendo atualizar o plugin MCP do GitHub.'));
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Atualizar o plugin MCP do GitHub?', options: [] }] }, tool_response: { answers: { x: 'Sim' } } });
+  assert.equal(ler().pendentes.length, 0);
+}));
+test('infeliz: pergunta que só repete parte da ação mantém a sugestão', () => caso((run, ler) => {
+  run(prompt('Recomendo atualizar o plugin MCP do GitHub.'));
+  run({ hook_event_name: 'PostToolUse', session_id: 'sessao', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Atualizar o plugin?', options: [] }] }, tool_response: { answers: { x: 'Sim' } } });
+  assert.equal(ler().pendentes.length, 1);
+}));
 test('infeliz: Stop ativo não entra em laço; teto libera e pendência volta no turno seguinte', () => caso((run, ler) => {
   run(prompt('Achado não bloqueante: revisar timeout da fila.'));
   assert.equal(run(stop(true)), null);

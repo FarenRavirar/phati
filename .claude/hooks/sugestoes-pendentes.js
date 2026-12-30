@@ -26,7 +26,7 @@ function textoNatural(valor) {
 }
 function extrair(valor) {
   const limpo = textoNatural(valor);
-  return limpo.split(/(?<=[.!?\n])\s+/).map((s) => s.trim()).filter((s) => s && PISTAS.test(s)).slice(0, MAX);
+  return limpo.split(/(?<=[.!?])\s+|(?<=\n)/).map((s) => s.trim()).filter((s) => s && PISTAS.test(s)).slice(0, MAX);
 }
 function diretório(home) { return process.env.PHATI_SUGESTOES_DIR || path.join(home, '.claude', 'state', 'sugestoes-pendentes'); }
 function arquivo(home, id) { return path.join(diretório(home), `${id}.json`); }
@@ -50,11 +50,11 @@ function textosResposta(valor) {
     .flatMap((chave) => textosResposta(valor[chave]));
 }
 function cita(pergunta, sugestao) {
-  const termos = sugestao.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').match(/[a-z0-9]{5,}/g) || [];
-  const p = pergunta.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const distintivos = [...new Set(termos.filter((termo) => !['sugestao', 'sugiro', 'recomendo', 'melhoria', 'achado', 'bloqueante', 'update', 'available', 'instalar', 'atualizar', 'plugin', 'skill'].includes(termo)))];
-  const citados = distintivos.filter((termo) => p.includes(termo));
-  return citados.length >= 2 || citados.some((termo) => termo.length >= 8);
+  const normalizar = (texto) => texto.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const ignorar = new Set(['sugestao', 'sugiro', 'recomendo', 'melhoria', 'achado', 'bloqueante', 'available', 'para', 'com', 'uma', 'dos', 'das', 'que', 'the', 'and']);
+  const termos = [...new Set((normalizar(sugestao).match(/[a-z0-9]{3,}/g) || []).filter((termo) => !ignorar.has(termo)))];
+  const p = normalizar(pergunta);
+  return termos.length >= 2 && termos.every((termo) => new RegExp(`\\b${termo}\\b`).test(p));
 }
 function processar(input, home = os.homedir()) {
   if (!input || typeof input.session_id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(input.session_id)) return null;
