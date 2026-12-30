@@ -256,9 +256,11 @@ async fn cargo_inexistente_e_cargo_administrador_sao_recusados() {
 async fn cargo_gravado_tem_auditoria_e_recusado_nao_tem() {
     let (pool, e, _) = montar().await;
     let s = segredo(&pool).await;
+    // Conta só a empresa deste teste: os testes de outras empresas rodam em paralelo no mesmo banco.
     let antes: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM app.evento_auditoria WHERE acao = 'cargo_alterado'",
+        "SELECT count(*) FROM app.evento_auditoria WHERE acao = 'cargo_alterado' AND empresa_id = $1",
     )
+    .bind(e.id)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -285,8 +287,9 @@ async fn cargo_gravado_tem_auditoria_e_recusado_nao_tem() {
     .await
     .unwrap();
     let depois: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM app.evento_auditoria WHERE acao = 'cargo_alterado'",
+        "SELECT count(*) FROM app.evento_auditoria WHERE acao = 'cargo_alterado' AND empresa_id = $1",
     )
+    .bind(e.id)
     .fetch_one(&pool)
     .await
     .unwrap();
