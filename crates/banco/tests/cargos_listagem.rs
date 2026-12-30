@@ -24,6 +24,33 @@ async fn administrador_lista_cargos_da_propria_empresa() {
     assert!(lista.iter().any(|cargo| cargo.de_base), "{lista:?}");
 }
 
+// Regressão: cargo importado do Django guarda `nivel = 0`, e o Django mostra o nível pela base (`NOMES[c['base']]` em
+// `cargos_paginas.py`). A listagem devolve o nível efetivo pela base, como a hierarquia já faz; sem isso a tela diz
+// "Sem informação" para todo cargo importado.
+#[tokio::test]
+async fn cargo_importado_com_nivel_zero_sai_com_nivel_efetivo_da_base() {
+    let (pool, e, _) = montar().await;
+    let s = segredo(&pool).await;
+    let importado = cargo_proprio(&pool, e.id, "curador", &["ver"]).await;
+    let gravado: i32 = sqlx::query_scalar("SELECT nivel FROM app.cargo WHERE id = $1")
+        .bind(importado)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(gravado, 0, "simula o cargo importado do Django");
+    let Resposta::Lista(lista) = listar_cargos(&pool, e.admin, e.id, &s).await.unwrap() else {
+        panic!("administrador pode gerenciar cargo");
+    };
+    let linha = lista
+        .iter()
+        .find(|cargo| cargo.id == importado)
+        .expect("cargo importado na lista");
+    assert_eq!(
+        linha.nivel, 3,
+        "Curador importado (nivel 0) mostra o nível efetivo pela base"
+    );
+}
+
 // Técnico tem concessão na empresa, mas não a ação de cargo nem de categoria: `SemAlcance` (a web dá 403).
 #[tokio::test]
 async fn tecnico_com_concessao_sem_acao_recebe_sem_alcance() {

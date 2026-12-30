@@ -240,7 +240,7 @@ async fn falha_da_auditoria_desfaz_o_arquivamento() {
     sqlx::raw_sql(AssertSqlSafe(format!(
         "CREATE FUNCTION app.teste_falha_auditoria_arquivar_{n}() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
-           IF NEW.acao = 'categoria_dado_arquivada' THEN RAISE EXCEPTION 'falha de teste'; END IF;
+           IF NEW.acao = 'categoria_dado_arquivada' AND NEW.detalhe->>'categoria_dado_id' = '{alvo}' THEN RAISE EXCEPTION 'falha de teste'; END IF;
            RETURN NEW;
          END $$;
          CREATE TRIGGER teste_falha_auditoria_arquivar_{n} BEFORE INSERT ON app.evento_auditoria

@@ -37,7 +37,7 @@ export const TEXTOS = {
 	falhaSalvarCategoria: 'Não foi possível salvar a categoria de dado. Tente de novo.'
 } as const;
 
-// Nível da API (`nivel`, `crates/banco/migrations/0012_criar_empresa.sql`) → nome da base, como o Django mostra em "Nível".
+// Nível efetivo da API (`nivel`, `app.cargos_com_permissoes` por `app.nivel_da_base`) → nome da base, como o Django mostra em "Nível".
 // Número fora da tabela não é zero nem chute: vira "Sem informação".
 const NOMES_DE_NIVEL = new Map<number, string>([
 	[4, 'Administrador'],
