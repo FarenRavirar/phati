@@ -159,7 +159,8 @@
     ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/caveman-resposta-final.js\"" }] },
-      { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/recursos-locais-gate.js\"" }] }
+      { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/recursos-locais-gate.js\"" }] },
+      { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/sugestoes-pendentes.js\"" }] }
     ],
     "PreToolUse": [
       {
@@ -242,6 +243,10 @@
       {
         "matcher": "Edit|Write",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/formatar-rust.js\"" }]
+      },
+      {
+        "matcher": "AskUserQuestion|Bash|mcp__phati-executor__phati_executor|Edit|Write|Agent|WebFetch|WebSearch",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/sugestoes-pendentes.js\"" }]
       }
     ],
     "Notification": [
@@ -256,7 +261,8 @@
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/executor-padrao-gate.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/lembrete-suite-sessao.js\"" },
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/revisao-pedida-gate.js\"" },
-          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pstack-gate.js\"" }
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pstack-gate.js\"" },
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/sugestoes-pendentes.js\"" }
         ]
       }
     ]
