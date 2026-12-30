@@ -4,7 +4,7 @@
 	import Casca from '../../../../lib/casca/Casca.svelte';
 	import Escrita from '../../../../lib/territorio/MoldeEscrita.svelte';
 	import { enviarEscrita, lerId, obterTokenEscrita, podeEnviar } from '../../../../lib/territorio/escrita';
-	import { lerIdPositivo, LIMITES } from '../../../../lib/territorio/matricula';
+	import { buscarPodeAprovar, lerIdPositivo, LIMITES } from '../../../../lib/territorio/matricula';
 	import { montarCorpoVigencia, type Montagem } from '../../../../lib/territorio/corpos';
 
 	const matricula = lerId((page.params as Record<string, string>).matricula) ?? '';
@@ -15,17 +15,26 @@
 	let token = $state('');
 	let enviando = $state(false);
 	let erro = $state('');
+	let podeAprovar = $state<boolean | null>(null);
+	let motivoFalha = $state<'' | 'sessao' | 'falha'>('');
 	let vigente = $state<number | null>(null);
 	const pronto = $derived(token !== '');
 
 	onMount(() => {
-		void carregarToken();
+		void carregar();
 	});
 
-	async function carregarToken() {
-		const resultado = await obterTokenEscrita();
-		if (resultado.ok) token = resultado.token;
-		else erro = resultado.mensagem;
+	async function carregar() {
+		motivoFalha = '';
+		podeAprovar = null;
+		const [tokenLido, resultado] = await Promise.all([
+			obterTokenEscrita(),
+			buscarPodeAprovar(matricula)
+		]);
+		if (tokenLido.ok) token = tokenLido.token;
+		else erro = tokenLido.mensagem;
+		if (resultado.ok) podeAprovar = resultado.pode;
+		else motivoFalha = resultado.motivo;
 	}
 
 	function validar(): Montagem {
@@ -56,7 +65,48 @@
 </svelte:head>
 
 <Casca>
-	{#if vigente === null}
+	{#if podeAprovar === null}
+		<section class="ag-painel">
+			<div class="ag-painel-topo"><h1>Tornar vigente</h1></div>
+			<div class="ag-painel-corpo">
+				{#if motivoFalha === 'sessao'}
+					<div class="ag-aviso" data-tipo="aviso" role="status">
+						<div class="ag-aviso-corpo">
+							<p class="ag-aviso-texto">Sua sessão venceu. <a href="/entrar" data-sveltekit-reload>Entre de novo</a>.</p>
+						</div>
+					</div>
+					<div class="ag-painel-acoes">
+						<button class="ag-botao" data-variante="secundario" data-tamanho="md" type="button" onclick={() => carregar()}>Tentar de novo</button>
+					</div>
+				{:else if motivoFalha === 'falha'}
+					<div class="ag-aviso" data-tipo="erro" role="alert">
+						<div class="ag-aviso-corpo">
+							<p class="ag-aviso-texto">Não foi possível verificar a permissão. Tente novamente.</p>
+						</div>
+					</div>
+					<div class="ag-painel-acoes">
+						<button class="ag-botao" data-variante="secundario" data-tamanho="md" type="button" onclick={() => carregar()}>Tentar de novo</button>
+					</div>
+				{:else}
+					<p>Verificando permissão…</p>
+				{/if}
+			</div>
+		</section>
+	{:else if !podeAprovar}
+		<section class="ag-painel">
+			<div class="ag-painel-topo"><h1>Tornar vigente</h1></div>
+			<div class="ag-painel-corpo">
+				<div class="ag-aviso" data-tipo="erro" role="alert">
+					<div class="ag-aviso-corpo">
+						<p class="ag-aviso-texto">Você não tem permissão para tornar vigente nesta matrícula.</p>
+					</div>
+				</div>
+				<div class="ag-painel-acoes">
+					<a class="ag-botao" data-variante="secundario" data-tamanho="md" href="/lista-fazendas">Voltar</a>
+				</div>
+			</div>
+		</section>
+	{:else if vigente === null}
 		<Escrita
 			titulo="Tornar vigente"
 			rotuloEnvio="Tornar vigente"

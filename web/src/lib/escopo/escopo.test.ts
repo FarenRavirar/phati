@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buscarEscopo, filtrarEscopo, lerEscopo, linksDoMenu, normalizarBusca, type EmpresaEscopo } from './escopo';
+import { buscarEscopo, filtrarEscopo, lerEscopo, linksDoMenu, normalizarBusca, podeTornarVigenteNoEscopo, type EmpresaEscopo } from './escopo';
 
 const MENU_PESSOAS = {
 	pessoas: true,
@@ -9,7 +9,7 @@ const MENU_PESSOAS = {
 	editar_empresa: false,
 	novo_cartorio: false
 };
-const MENU_FAZENDA = { renomear_fazenda: false, nova_sub_area: false, lancar_matricula: false };
+const MENU_FAZENDA = { renomear_fazenda: false, nova_sub_area: false, lancar_matricula: false, tornar_revisao_vigente: false };
 
 const lista: EmpresaEscopo[] = [
 	{
@@ -64,6 +64,17 @@ describe('lerEscopo (validação do dado do servidor)', () => {
 		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: { pessoas: true, cargos: false, categorias: false }, fazendas: [] }] })).toBeNull();
 		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: { ...MENU_PESSOAS, pessoas: 'sim', cargos: false, categorias: false }, fazendas: [] }] })).toBeNull();
 		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: null, fazendas: [] }] })).toBeNull();
+		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: MENU_PESSOAS, fazendas: [{ id: 20, nome: 'F', municipio: null, menu: { renomear_fazenda: false, nova_sub_area: false, lancar_matricula: false } }] }] })).toBeNull();
+	});
+
+	it('podeTornarVigenteNoEscopo só libera com a flag verdadeira do servidor na fazenda', () => {
+		const comFlag = { ...MENU_FAZENDA, tornar_revisao_vigente: true };
+		const liberado: EmpresaEscopo[] = [{ id: 10, nome: 'E', menu: MENU_PESSOAS, fazendas: [{ id: 20, nome: 'F', municipio: null, menu: comFlag }] }];
+		const negado: EmpresaEscopo[] = [{ id: 10, nome: 'E', menu: MENU_PESSOAS, fazendas: [{ id: 20, nome: 'F', municipio: null, menu: MENU_FAZENDA }] }];
+		expect(podeTornarVigenteNoEscopo({ ok: true, empresas: liberado }, 10, 20)).toBe(true);
+		expect(podeTornarVigenteNoEscopo({ ok: true, empresas: negado }, 10, 20)).toBe(false);
+		expect(podeTornarVigenteNoEscopo({ ok: true, empresas: negado }, 10, 99)).toBe(false);
+		expect(podeTornarVigenteNoEscopo({ ok: false, motivo: 'falha' }, 10, 20)).toBe(false);
 	});
 });
 

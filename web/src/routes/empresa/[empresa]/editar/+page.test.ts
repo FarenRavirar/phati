@@ -3,17 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import Pagina from './+page.svelte';
 import * as rota from './+page';
 
-const estado = vi.hoisted(() => ({ params: { empresa: '10' } as Record<string, string> }));
-vi.mock('$app/state', () => ({
-	page: {
-		get url() {
-			return new URL('https://local.invalido/empresa/10/editar');
-		},
-		get params() {
-			return estado.params;
-		}
-	}
+import { estado, sairDoLoad } from '../../../../lib/territorio/apoio-teste';
+vi.mock('$app/state', async () => ({
+	page: (await import('../../../../lib/territorio/apoio-teste')).paginaFalsa
 }));
+estado.params = { empresa: '10' } as Record<string, string>;
+estado.url = 'https://local.invalido/empresa/10/editar';
 
 describe('renomear empresa: tela', () => {
 	it('antes do token e do nome, mostra carregando e o botão de salvar desligado', () => {
@@ -30,22 +25,13 @@ describe('renomear empresa: tela', () => {
 });
 
 describe('renomear empresa: load dos ids da URL', () => {
-	const sairDoLoad = (params: Partial<Record<string, string>>): { status?: number } | null => {
-		try {
-			rota.load({ params } as never);
-		} catch (erro) {
-			return erro as { status?: number };
-		}
-		return null;
-	};
-
 	it('id positivo carrega sem erro', () => {
-		expect(sairDoLoad({ empresa: '10' })).toBeNull();
+		expect(sairDoLoad(rota.load, { empresa: '10' })).toBeNull();
 	});
 
 	it('id fora da forma sai 404 (caminho infeliz)', () => {
 		for (const empresa of ['0', 'abc', '-3', '1/../x', '']) {
-			expect(sairDoLoad({ empresa })?.status).toBe(404);
+			expect(sairDoLoad(rota.load, { empresa })?.status).toBe(404);
 		}
 	});
 });

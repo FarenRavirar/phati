@@ -4,35 +4,48 @@ import { describe, expect, it, vi } from 'vitest';
 import Pagina from './+page.svelte';
 import * as rota from './+page';
 
-const estado = vi.hoisted(() => ({
-	params: { matricula: '30' } as Record<string, string>,
-	busca: '' as string
+import { estado, sairDoLoad } from '../../../../lib/territorio/apoio-teste';
+vi.mock('$app/state', async () => ({
+	page: (await import('../../../../lib/territorio/apoio-teste')).paginaFalsa
 }));
-vi.mock('$app/state', () => ({
-	page: {
-		get url() {
-			return new URL(`https://local.invalido/matricula/30/tornar-vigente${estado.busca}`);
-		},
-		get params() {
-			return estado.params;
-		}
-	}
-}));
+estado.params = { matricula: '30' } as Record<string, string>;
+estado.url = 'https://local.invalido/matricula/30/tornar-vigente';
 
 describe('tornar vigente: tela', () => {
-	it('?versao=9 pré-preenche a versão e mostra o aviso de troca da vigente', () => {
-		estado.busca = '?versao=9';
+	const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+
+	it('antes da resposta da permissão mostra carregando, sem o formulário', () => {
 		const { body } = render(Pagina);
-		expect(body).toMatch(/id="versao"[^>]*value="9"/);
-		expect(body).toContain('Esta ação troca a versão vigente da matrícula');
-		expect(body).toContain('Justificativa');
+		expect(body).toContain('Tornar vigente');
+		expect(body).toContain('Verificando permissão');
+		expect(body).not.toContain('name="justificativa"');
 	});
 
-	it('sem ?versao, o campo fica vazio; versão fora da forma não é pré-preenchida', () => {
-		estado.busca = '';
-		expect(render(Pagina).body).not.toMatch(/id="versao"[^>]*value="\d/);
-		estado.busca = '?versao=0';
-		expect(render(Pagina).body).not.toMatch(/id="versao"[^>]*value="0"/);
+	it('a permissão vem do servidor por matrícula; sem pode_aprovar mostra negado sem o formulário', () => {
+		expect(fonte).toContain('buscarPodeAprovar(matricula)');
+		expect(fonte).toContain('{:else if !podeAprovar}');
+		expect(fonte).toContain('Você não tem permissão para tornar vigente nesta matrícula.');
+		expect(fonte).toMatch(/\{:else if vigente === null\}\s*<Escrita/);
+		expect(fonte).toMatch(/\{#if podeAprovar === null\}[\s\S]*\{:else if !podeAprovar\}[\s\S]*\{:else if vigente === null\}/);
+	});
+
+	it('falha de rede, 500 ou sessão vencida não viram sem permissão: mostra erro com tentar de novo', () => {
+		expect(fonte).toContain("let motivoFalha = $state<'' | 'sessao' | 'falha'>('');");
+		expect(fonte).toContain('if (resultado.ok) podeAprovar = resultado.pode;');
+		expect(fonte).toContain('else motivoFalha = resultado.motivo;');
+		expect(fonte).toContain('Não foi possível verificar a permissão. Tente novamente.');
+		expect(fonte).toContain('Tentar de novo');
+		expect(fonte).toContain('onclick={() => carregar()}');
+		expect(fonte).toContain('Sua sessão venceu.');
+		expect(fonte).toContain('motivoFalha ===');
+	});
+
+	it('?versao=9 pré-preenche a versão e mostra o aviso de troca da vigente', () => {
+		expect(fonte).toContain('const versaoInicial = lerIdPositivo(page.url.searchParams.get(\'versao\'));');
+		expect(fonte).toContain('id="versao"');
+		expect(fonte).toContain('bind:value={versao}');
+		expect(fonte).toContain('Esta ação troca a versão vigente da matrícula');
+		expect(fonte).toContain('Justificativa');
 	});
 });
 
@@ -53,17 +66,8 @@ describe('tornar vigente: a versão mostrada como vigente é a enviada', () => {
 });
 
 describe('tornar vigente: load do id de URL', () => {
-	const sairDoLoad = (params: Partial<Record<string, string>>): { status?: number } | null => {
-		try {
-			rota.load({ params } as never);
-		} catch (erro) {
-			return erro as { status?: number };
-		}
-		return null;
-	};
-
 	it('matrícula válida carrega; fora da forma sai 404', () => {
-		expect(sairDoLoad({ matricula: '30' })).toBeNull();
-		expect(sairDoLoad({ matricula: 'abc' })?.status).toBe(404);
+		expect(sairDoLoad(rota.load, { matricula: '30' })).toBeNull();
+		expect(sairDoLoad(rota.load, { matricula: 'abc' })?.status).toBe(404);
 	});
 });

@@ -147,6 +147,7 @@ fn traduzir(erro_cadastro: ErroCadastro, solicitante: i64) -> Response {
 fn codigo_do_dominio(motivo: ErroTerritorio) -> &'static str {
     match motivo {
         ErroTerritorio::NomeInvalido => "nome_invalido",
+        ErroTerritorio::NomeComMarcacao => "nome_com_marcacao",
         ErroTerritorio::MunicipioInvalido => "municipio_invalido",
         ErroTerritorio::PaiDeOutraFazenda => "pai_de_outra_fazenda",
         ErroTerritorio::NivelMaximo => "nivel_maximo",
@@ -320,6 +321,41 @@ pub async fn renomear_sub_area(
     }
 }
 
+pub async fn listar_cartorios(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    Path(empresa): Path<String>,
+) -> Response {
+    let Some(empresa_id) = id(&empresa) else {
+        return nao_encontrado();
+    };
+    let pessoa = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match banco::matricula::listar_cartorios(&estado.pool, pessoa, &estado.segredo_rls, empresa_id)
+        .await
+    {
+        Ok(cartorios) => {
+            let lista: Vec<_> = cartorios
+                .into_iter()
+                .map(|cartorio| {
+                    json!({
+                        "id": cartorio.id,
+                        "nome": cartorio.nome,
+                        "cns": cartorio.cns,
+                    })
+                })
+                .collect();
+            crate::marcar_resposta_privada(
+                (StatusCode::OK, Json(json!({ "cartorios": lista }))).into_response(),
+            )
+        }
+        Err(erro_cadastro) => traduzir(erro_cadastro, pessoa),
+    }
+}
+
 pub async fn cadastrar_cartorio(
     State(estado): State<EstadoWeb>,
     OriginalUri(uri): OriginalUri,
@@ -428,6 +464,29 @@ pub async fn ajustar_perimetro(
         Ok(versao_id) => {
             (StatusCode::CREATED, Json(json!({ "versao_id": versao_id }))).into_response()
         }
+        Err(erro_cadastro) => traduzir(erro_cadastro, pessoa),
+    }
+}
+
+pub async fn pode_aprovar(
+    State(estado): State<EstadoWeb>,
+    OriginalUri(uri): OriginalUri,
+    session: Session,
+    Path(matricula): Path<String>,
+) -> Response {
+    let Some(matricula_id) = id(&matricula) else {
+        return nao_encontrado();
+    };
+    let pessoa = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match banco::matricula::pode_aprovar(&estado.pool, pessoa, &estado.segredo_rls, matricula_id)
+        .await
+    {
+        Ok(pode) => crate::marcar_resposta_privada(
+            (StatusCode::OK, Json(json!({ "pode_aprovar": pode }))).into_response(),
+        ),
         Err(erro_cadastro) => traduzir(erro_cadastro, pessoa),
     }
 }

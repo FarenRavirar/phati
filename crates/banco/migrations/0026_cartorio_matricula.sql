@@ -7,11 +7,11 @@
 -- escrita desta entrega estão implementados em tabelas e em crates/banco.
 
 -- ===== Permissão nova (catálogo no molde da 0012): cadastrar cartório, lançar, desmembrar, remembrar e ajustar =====
-INSERT INTO app.permissao (id, chave, descricao, delegavel) VALUES
-    (945, 'lancar_matricula', 'Cadastrar cartório e lançar, desmembrar, remembrar ou ajustar matrícula', true)
+-- Sem id fixo: a importação do Django insere permissões sem id e pode já ter ocupado o 945; a sequência aloca o id e
+-- o conflito pela chave natural aproveita linha importada, sem colidir com a chave primária.
+INSERT INTO app.permissao (chave, descricao, delegavel) VALUES
+    ('lancar_matricula', 'Cadastrar cartório e lançar, desmembrar, remembrar ou ajustar matrícula', true)
 ON CONFLICT (chave) DO UPDATE SET descricao = EXCLUDED.descricao, delegavel = EXCLUDED.delegavel;
-SELECT setval(pg_get_serial_sequence('app.permissao', 'id'),
-              GREATEST(945, COALESCE(pg_sequence_last_value(pg_get_serial_sequence('app.permissao', 'id')), 0)));
 
 -- Concessão aos cargos de base Técnico, Curador e Administrador já existentes.
 INSERT INTO app.cargo_permissao (cargo_id, permissao_id)
@@ -26,8 +26,9 @@ ON CONFLICT DO NOTHING;
 SET LOCAL ROLE phati_migracao;
 CREATE OR REPLACE FUNCTION app.conceder_lancar_matricula() RETURNS void LANGUAGE sql AS $$
     INSERT INTO app.cargo_permissao (cargo_id, permissao_id)
-    SELECT c.id, 945
+    SELECT c.id, p.id
       FROM app.cargo c
+      JOIN app.permissao p ON p.chave = 'lancar_matricula'
      WHERE c.de_base AND c.base IN ('administrador', 'tecnico', 'curador')
     ON CONFLICT (cargo_id, permissao_id) DO NOTHING;
 $$;

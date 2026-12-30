@@ -37,6 +37,15 @@ describe('montarCorpoCartorio', () => {
 		const resultado = montarCorpoCartorio({ ...cartorioOk, nome: 'A\u0000B' });
 		expect(resultado.ok).toBe(false);
 	});
+
+	it('nome com menor ou maior legítimo é preservado; tag HTML é recusada com erro claro', () => {
+		const legitimo = montarCorpoCartorio({ ...cartorioOk, nome: 'Área < 5 ha' });
+		expect(legitimo.ok && legitimo.corpo.nome).toBe('Área < 5 ha');
+		expect(montarCorpoCartorio({ ...cartorioOk, nome: 'Cartório <b>Boa</b>' })).toEqual({
+			ok: false,
+			mensagem: 'O nome não pode conter marcação HTML (tags).'
+		});
+	});
 });
 
 describe('montarCorpoMatricula', () => {
@@ -65,7 +74,7 @@ describe('montarCorpoMatricula', () => {
 	it('infeliz: cartório fora da forma e campos obrigatórios vazios são recusados na ordem', () => {
 		expect(montarCorpoMatricula({ ...matriculaOk, cartorio: '0' })).toEqual({
 			ok: false,
-			mensagem: 'Cartório: informe o número (ex.: 12).'
+			mensagem: 'Cartório: selecione um cartório da lista.'
 		});
 		expect(montarCorpoMatricula({ ...matriculaOk, numero: ' ', area: '' })).toEqual({
 			ok: false,

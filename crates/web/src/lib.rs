@@ -697,11 +697,15 @@ pub fn roteador_com_envio(
         )
         .route(
             "/empresa/{empresa_id}/cartorios",
-            post(territorio_escrita::cadastrar_cartorio),
+            get(territorio_escrita::listar_cartorios).post(territorio_escrita::cadastrar_cartorio),
         )
         .route(
             "/fazenda/{fazenda_id}/matriculas",
             post(territorio_escrita::lancar_matricula),
+        )
+        .route(
+            "/matricula/{matricula_id}/pode-aprovar",
+            get(territorio_escrita::pode_aprovar),
         )
         .route(
             "/matricula/{matricula_id}/versoes",

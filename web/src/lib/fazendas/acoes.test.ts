@@ -14,7 +14,8 @@ const MENU_EMPRESA_VAZIO = {
 const MENU_FAZENDA_VAZIO = {
 	renomear_fazenda: false,
 	nova_sub_area: false,
-	lancar_matricula: false
+	lancar_matricula: false,
+	tornar_revisao_vigente: false
 };
 
 function empresa(menu: Partial<EmpresaEscopo['menu']> = {}, fazendas: FazendaEscopo[] = []): EmpresaEscopo {

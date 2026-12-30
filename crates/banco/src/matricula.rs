@@ -113,6 +113,78 @@ async fn inserir_versao(
     Ok(versao_id)
 }
 
+/// Cartório visível à empresa, para a escolha do campo no lançamento de matrícula (nome e CNS visíveis; id é o valor).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct CartorioDaEmpresa {
+    pub id: i64,
+    pub nome: String,
+    pub cns: String,
+}
+
+/// Cartórios da empresa visíveis a quem tem `ver` nela (RLS de `app.cartorio`). Sem acesso: `NaoEncontrado`.
+pub async fn listar_cartorios(
+    pool: &PgPool,
+    solicitante: i64,
+    segredo: &[u8],
+    empresa_id: i64,
+) -> Result<Vec<CartorioDaEmpresa>, ErroCadastro> {
+    let mut tx = transacao_do_solicitante(pool, solicitante, segredo).await?;
+    let (alvo, autorizacao) = carregar_alvo(
+        &mut tx,
+        solicitante,
+        Alvo::Empresa {
+            empresa_id,
+            arquivado: false,
+        },
+    )
+    .await?;
+    decidir(solicitante, Acao::Ver, alvo, &autorizacao)?;
+    let cartorios = sqlx::query_as(
+        "SELECT id, nome, cns FROM app.cartorio WHERE empresa_id = $1 ORDER BY nome, id",
+    )
+    .bind(empresa_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(cartorios)
+}
+
+/// Permissão de aprovação cartográfica na matrícula: true só se a pessoa vê a fazenda da matrícula e pode
+/// `tornar_revisao_vigente` nela (mesma decisão de `tornar_vigente`). Sem acesso: `NaoEncontrado`.
+pub async fn pode_aprovar(
+    pool: &PgPool,
+    solicitante: i64,
+    segredo: &[u8],
+    matricula_id: i64,
+) -> Result<bool, ErroCadastro> {
+    let mut tx = transacao_do_solicitante(pool, solicitante, segredo).await?;
+    let (empresa_id, fazenda_id): (i64, i64) = linha_travada(
+        sqlx::query_as("SELECT empresa_id, fazenda_id FROM app.matricula WHERE id=$1")
+            .bind(matricula_id)
+            .fetch_optional(&mut *tx)
+            .await?,
+    )?;
+    let (alvo, autorizacao) = carregar_alvo(
+        &mut tx,
+        solicitante,
+        Alvo::Fazenda {
+            empresa_id,
+            fazenda_id,
+            arquivado: false,
+        },
+    )
+    .await?;
+    decidir(solicitante, Acao::Ver, alvo, &autorizacao)?;
+    let pode = dominio::pode(
+        solicitante,
+        Acao::TornarRevisaoVigente,
+        alvo,
+        std::slice::from_ref(&autorizacao),
+    );
+    tx.commit().await?;
+    Ok(pode)
+}
+
 /// Dados do cartório (nome, comarca, UF e CNS), ainda sem validação.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DadosCartorio<'a> {

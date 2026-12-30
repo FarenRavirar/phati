@@ -536,6 +536,25 @@ async fn nome_vazio_nul_ou_longo_e_recusado_pela_funcao() {
         matches!(erro, ErroCadastro::Dominio(ErroTerritorio::NomeInvalido)),
         "{erro:?}"
     );
+    let erro = criar_fazenda(
+        &app,
+        PESSOA_CRIA,
+        &segredo,
+        EMPRESA_A,
+        "Fazenda <b>Boa</b>",
+        "",
+    )
+    .await
+    .expect_err("tag HTML recusada");
+    assert!(
+        matches!(erro, ErroCadastro::Dominio(ErroTerritorio::NomeComMarcacao)),
+        "{erro:?}"
+    );
+    let legitimo = format!("Área < 5 ha {}", sufixo());
+    let id = criar_fazenda(&app, PESSOA_CRIA, &segredo, EMPRESA_A, &legitimo, "")
+        .await
+        .expect("menor e maior legítimos passam");
+    assert_eq!(nome_de(&pool, "fazenda", id).await, legitimo);
 }
 
 #[tokio::test]

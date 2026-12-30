@@ -1,19 +1,15 @@
+import { readFileSync } from 'node:fs';
 import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
 import Pagina from './+page.svelte';
 import * as rota from './+page';
 
-const estado = vi.hoisted(() => ({ params: { matricula: '30' } as Record<string, string> }));
-vi.mock('$app/state', () => ({
-	page: {
-		get url() {
-			return new URL('https://local.invalido/matricula/30/ajustar');
-		},
-		get params() {
-			return estado.params;
-		}
-	}
+import { estado, sairDoLoad } from '../../../../lib/territorio/apoio-teste';
+vi.mock('$app/state', async () => ({
+	page: (await import('../../../../lib/territorio/apoio-teste')).paginaFalsa
 }));
+estado.params = { matricula: '30' } as Record<string, string>;
+estado.url = 'https://local.invalido/matricula/30/ajustar';
 
 describe('ajustar matrícula: tela', () => {
 	it('mostra o formulário de nova versão com o botão desligado até ter token', () => {
@@ -24,22 +20,29 @@ describe('ajustar matrícula: tela', () => {
 	});
 });
 
-describe('ajustar matrícula: load do id de URL', () => {
-	const sairDoLoad = (params: Partial<Record<string, string>>): { status?: number } | null => {
-		try {
-			rota.load({ params } as never);
-		} catch (erro) {
-			return erro as { status?: number };
-		}
-		return null;
-	};
+describe('ajustar matrícula: Tornar vigente depende do servidor por matrícula', () => {
+	const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
 
+	it('a tela busca pode_aprovar da matrícula e só mostra o botão quando é true', () => {
+		expect(fonte).toContain('buscarPodeAprovar(matricula)');
+		expect(fonte).toMatch(/\{#if podeAprovar\}\s*<a[^>]*tornar-vigente/);
+		expect(fonte).toMatch(/\{#if podeAprovar\}\s*<p>Para tornar esta versão vigente/);
+	});
+
+	it('negativo: o link Tornar vigente não fica fora do bloco condicional', () => {
+		const acao = fonte.slice(fonte.indexOf('Versão registrada'));
+		const bloco = acao.slice(acao.indexOf('<div class="ag-painel-acoes">'));
+		expect(bloco).toMatch(/^<div class="ag-painel-acoes">\s*\{#if podeAprovar\}\s*<a/);
+	});
+});
+
+describe('ajustar matrícula: load do id de URL', () => {
 	it('matrícula válida carrega', () => {
-		expect(sairDoLoad({ matricula: '30' })).toBeNull();
+		expect(sairDoLoad(rota.load, { matricula: '30' })).toBeNull();
 	});
 
 	it('matrícula fora da forma sai 404', () => {
-		expect(sairDoLoad({ matricula: 'x' })?.status).toBe(404);
-		expect(sairDoLoad({ matricula: '-1' })?.status).toBe(404);
+		expect(sairDoLoad(rota.load, { matricula: 'x' })?.status).toBe(404);
+		expect(sairDoLoad(rota.load, { matricula: '-1' })?.status).toBe(404);
 	});
 });

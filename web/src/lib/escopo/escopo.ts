@@ -3,7 +3,7 @@ import { sessaoVencida } from '../acesso/sessao';
 // Seletor de escopo (R11, P4): o servidor manda só empresas e fazendas que a pessoa enxerga (RLS em /escopo).
 // Aqui só se valida a forma, se filtra pela busca e se entrega a lista agrupada por empresa.
 // Menu da fazenda (`menu` do /escopo, `crates/web/src/catalogo.rs`): flags das ações de cadastro conferidas no alvo.
-export type MenuFazenda = { renomear_fazenda: boolean; nova_sub_area: boolean; lancar_matricula: boolean };
+export type MenuFazenda = { renomear_fazenda: boolean; nova_sub_area: boolean; lancar_matricula: boolean; tornar_revisao_vigente: boolean };
 export type FazendaEscopo = { id: number; nome: string; municipio: string | null; menu: MenuFazenda };
 // Itens do menu da empresa, dados pelo servidor (`menu` do /escopo, `crates/web/src/catalogo.rs`): o front não tem papel fixo.
 export type MenuEmpresa = {
@@ -32,18 +32,27 @@ function ehIdValido(valor: unknown): valor is number {
 	return typeof valor === 'number' && Number.isSafeInteger(valor) && valor > 0;
 }
 
-// Menu sem uma das três flags vira null: sem o dado, a casca falha em vez de mostrar ou esconder item por palpite.
+// Menu sem uma das flags vira null: sem o dado, a casca falha em vez de mostrar ou esconder item por palpite.
 function lerMenuFazenda(valor: unknown): MenuFazenda | null {
 	if (!ehObjeto(valor)) return null;
-	const { renomear_fazenda, nova_sub_area, lancar_matricula } = valor;
+	const { renomear_fazenda, nova_sub_area, lancar_matricula, tornar_revisao_vigente } = valor;
 	if (
 		typeof renomear_fazenda !== 'boolean' ||
 		typeof nova_sub_area !== 'boolean' ||
-		typeof lancar_matricula !== 'boolean'
+		typeof lancar_matricula !== 'boolean' ||
+		typeof tornar_revisao_vigente !== 'boolean'
 	) {
 		return null;
 	}
-	return { renomear_fazenda, nova_sub_area, lancar_matricula };
+	return { renomear_fazenda, nova_sub_area, lancar_matricula, tornar_revisao_vigente };
+}
+
+// Permissão de aprovação cartográfica na fazenda, vinda do /escopo: ausente, falha ou flag falsa nega por padrão.
+export function podeTornarVigenteNoEscopo(resultado: ResultadoEscopo, empresaId: number, fazendaId: number): boolean {
+	if (!resultado.ok) return false;
+	const empresa = resultado.empresas.find((item) => item.id === empresaId);
+	const fazenda = empresa?.fazendas.find((item) => item.id === fazendaId);
+	return fazenda?.menu.tornar_revisao_vigente === true;
 }
 
 function lerFazenda(valor: unknown): FazendaEscopo | null {

@@ -2,6 +2,7 @@ import { buscarTokenCsrf, obterToken } from '../acesso/login';
 import { sessaoVencida } from '../acesso/sessao';
 import type { ResultadoEscopo } from '../escopo/escopo';
 import { lerArvore, type NoArvore } from '../mapa/arvore';
+import { temMarcacaoHtml } from './matricula';
 
 // Escrita do cadastro de território (spec 022, Fase 7 T7.1): criar e renomear empresa, fazenda e sub-área.
 // Contrato: crates/web/src/territorio_escrita.rs. Sucesso devolve `{ id }`; erro de domínio devolve `{ erro, mensagem }`;
@@ -14,6 +15,7 @@ const ID_PAI = /^[1-9][0-9]{0,14}$/;
 
 export const TEXTOS_ESCRITA = {
 	nomeVazio: 'Informe um nome.',
+	nomeComMarcacao: 'O nome não pode conter marcação HTML (tags).',
 	paiInvalido: 'Informe o número da sub-área pai ou deixe em branco.',
 	naoEncontrado: 'Não encontrado.',
 	indisponivel: 'Serviço indisponível. Tente novamente.',
@@ -36,8 +38,12 @@ export function lerId(valor: string | undefined): string | null {
 }
 
 // Nome com espaço nas pontas não conta. Mensagem ou null quando válido para enviar.
+// Tag HTML é recusada; `<` e `>` soltos (ex.: "Área < 5 ha") passam como digitados.
 export function validarNome(nome: string): string | null {
-	return nome.trim() === '' ? TEXTOS_ESCRITA.nomeVazio : null;
+	const limpo = nome.trim();
+	if (limpo === '') return TEXTOS_ESCRITA.nomeVazio;
+	if (temMarcacaoHtml(limpo)) return TEXTOS_ESCRITA.nomeComMarcacao;
+	return null;
 }
 
 // Pai em branco é "sem pai" (null, raiz da fazenda). Texto fora da forma é recusado aqui, sem chegar ao servidor.

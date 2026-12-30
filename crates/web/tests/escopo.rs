@@ -404,3 +404,36 @@ async fn menu_de_territorio_so_mostra_acao_com_permissao_no_alvo() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+// A permissão de aprovação cartográfica (`tornar_revisao_vigente`) no alvo fazenda é a mesma que a tela usa para
+// oferecer "Tornar vigente"; sem ela, a flag é falsa (nunca ausente).
+#[tokio::test]
+async fn menu_de_fazenda_so_mostra_tornar_vigente_com_permissao_de_aprovacao() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 37).await;
+
+    cargo_da_pessoa_37(&pool, &[]).await;
+    let empresa = primeira_empresa_do_escopo(&app, &cookie).await;
+    assert_eq!(
+        empresa["fazendas"][0]["menu"]["tornar_revisao_vigente"], false,
+        "{empresa}"
+    );
+
+    sqlx::query(
+        "INSERT INTO app.cargo_permissao (cargo_id, permissao_id)
+         SELECT 46, id FROM app.permissao WHERE chave = 'tornar_revisao_vigente'
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let empresa = primeira_empresa_do_escopo(&app, &cookie).await;
+    assert_eq!(
+        empresa["fazendas"][0]["menu"]["tornar_revisao_vigente"], true,
+        "{empresa}"
+    );
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

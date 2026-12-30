@@ -98,7 +98,7 @@
 						<p class="ag-aviso-texto">Cartório número {criado} cadastrado.</p>
 					</div>
 				</div>
-				<p>Para lançar a matrícula, escolha a fazenda na lista e informe o número {criado} no campo Número do cartório.</p>
+				<p>Para lançar a matrícula, escolha a fazenda na lista e selecione este cartório no campo Cartório.</p>
 				<div class="ag-painel-acoes">
 					<a class="ag-botao" data-variante="primario" data-tamanho="md" href="/lista-fazendas">Escolher fazenda</a>
 				</div>

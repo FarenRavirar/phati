@@ -21,7 +21,7 @@ const escopo = {
 			id: 10,
 			nome: 'Empresa <b>x</b>',
 			menu: { pessoas: false, cargos: false, categorias: false, nova_fazenda: false, editar_empresa: false, novo_cartorio: false },
-			fazendas: [{ id: 20, nome: 'Fazenda A', municipio: null, menu: { renomear_fazenda: false, nova_sub_area: false, lancar_matricula: false } }]
+			fazendas: [{ id: 20, nome: 'Fazenda A', municipio: null, menu: { renomear_fazenda: false, nova_sub_area: false, lancar_matricula: false, tornar_revisao_vigente: false } }]
 		},
 		{
 			id: 11,
@@ -56,6 +56,14 @@ describe('validação de nome e de pai', () => {
 	it('nome só com espaço é vazio', () => {
 		expect(validarNome('   ')).toBe(TEXTOS_ESCRITA.nomeVazio);
 		expect(validarNome(' Sede ')).toBeNull();
+	});
+
+	it('tag HTML é recusada com erro claro; menor e maior legítimos passam como digitados', () => {
+		expect(validarNome('Área < 5 ha')).toBeNull();
+		expect(validarNome('Lote > 2')).toBeNull();
+		expect(validarNome('<script>alert(1)</script>')).toBe(TEXTOS_ESCRITA.nomeComMarcacao);
+		expect(validarNome('Fazenda <b>Boa</b>')).toBe(TEXTOS_ESCRITA.nomeComMarcacao);
+		expect(validarNome('<>')).toBe(TEXTOS_ESCRITA.nomeComMarcacao);
 	});
 
 	it('pai em branco é sem pai; pai na forma vira número; texto hostil é recusado', () => {

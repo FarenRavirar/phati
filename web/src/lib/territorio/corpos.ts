@@ -1,4 +1,4 @@
-import { lerArea, lerCartorioId, lerIdPositivo, lerMotivo, LIMITES, validarCns, validarTexto, validarUf } from './matricula';
+import { lerArea, lerCartorioId, lerIdPositivo, lerMotivo, LIMITES, temMarcacaoHtml, validarCns, validarTexto, validarUf } from './matricula';
 
 // Validação e montagem do corpo das telas de cartório, matrícula, versão e vigência (spec 022, Fase 7).
 // Primeiro erro na ordem dos campos, sem converter nada: ausente nunca vira zero, motivo em branco vira null.
@@ -12,6 +12,9 @@ export type EntradaCartorio = { nome: string; comarca: string; uf: string; cns: 
 export function montarCorpoCartorio(entrada: EntradaCartorio): Montagem {
 	const nome = validarTexto(entrada.nome, 'O nome', LIMITES.nomeCartorio);
 	if (nome) return { ok: false, mensagem: nome };
+	if (temMarcacaoHtml(entrada.nome)) {
+		return { ok: false, mensagem: 'O nome não pode conter marcação HTML (tags).' };
+	}
 	const comarca = validarTexto(entrada.comarca, 'A comarca', LIMITES.comarca);
 	if (comarca) return { ok: false, mensagem: comarca };
 	const uf = validarUf(entrada.uf);
@@ -21,6 +24,31 @@ export function montarCorpoCartorio(entrada: EntradaCartorio): Montagem {
 	return {
 		ok: true,
 		corpo: { nome: entrada.nome.trim(), comarca: entrada.comarca.trim(), uf: entrada.uf.trim(), cns: entrada.cns.trim() }
+	};
+}
+
+export type EntradaVersao = { perimetro: string; area: string; titularidade: string; motivo: string };
+
+type CamposVersao = { perimetro: string; area_ha: number; titularidade: string; motivo: string | null };
+
+// Campos comuns de uma versão (matrícula nova e ajuste): perímetro, área, titularidade e motivo, na ordem do contrato.
+function montarCamposVersao(entrada: EntradaVersao): { ok: true; campos: CamposVersao } | { ok: false; mensagem: string } {
+	const perimetro = validarTexto(entrada.perimetro, 'O perímetro', LIMITES.perimetro);
+	if (perimetro) return { ok: false, mensagem: perimetro };
+	const area = lerArea(entrada.area);
+	if (!area.ok) return area;
+	const titularidade = validarTexto(entrada.titularidade, 'A titularidade', LIMITES.titularidade);
+	if (titularidade) return { ok: false, mensagem: titularidade };
+	const motivo = lerMotivo(entrada.motivo);
+	if (!motivo.ok) return motivo;
+	return {
+		ok: true,
+		campos: {
+			perimetro: entrada.perimetro.trim(),
+			area_ha: area.valor,
+			titularidade: entrada.titularidade.trim(),
+			motivo: motivo.valor
+		}
 	};
 }
 
@@ -39,48 +67,23 @@ export function montarCorpoMatricula(entrada: EntradaMatricula): Montagem {
 	if (!cartorio.ok) return cartorio;
 	const numero = validarTexto(entrada.numero, 'O número da matrícula', LIMITES.numero);
 	if (numero) return { ok: false, mensagem: numero };
-	const perimetro = validarTexto(entrada.perimetro, 'O perímetro', LIMITES.perimetro);
-	if (perimetro) return { ok: false, mensagem: perimetro };
-	const area = lerArea(entrada.area);
-	if (!area.ok) return area;
-	const titularidade = validarTexto(entrada.titularidade, 'A titularidade', LIMITES.titularidade);
-	if (titularidade) return { ok: false, mensagem: titularidade };
-	const motivo = lerMotivo(entrada.motivo);
-	if (!motivo.ok) return motivo;
+	const versao = montarCamposVersao(entrada);
+	if (!versao.ok) return versao;
 	return {
 		ok: true,
 		corpo: {
 			cartorio_id: cartorio.valor,
 			numero: entrada.numero.trim(),
-			perimetro: entrada.perimetro.trim(),
-			area_ha: area.valor,
-			titularidade: entrada.titularidade.trim(),
-			motivo: motivo.valor
+			...versao.campos
 		}
 	};
 }
 
-export type EntradaVersao = { perimetro: string; area: string; titularidade: string; motivo: string };
-
 // Nova versão da matrícula (ajustar): sem número nem cartório, que já são da matrícula.
 export function montarCorpoVersao(entrada: EntradaVersao): Montagem {
-	const perimetro = validarTexto(entrada.perimetro, 'O perímetro', LIMITES.perimetro);
-	if (perimetro) return { ok: false, mensagem: perimetro };
-	const area = lerArea(entrada.area);
-	if (!area.ok) return area;
-	const titularidade = validarTexto(entrada.titularidade, 'A titularidade', LIMITES.titularidade);
-	if (titularidade) return { ok: false, mensagem: titularidade };
-	const motivo = lerMotivo(entrada.motivo);
-	if (!motivo.ok) return motivo;
-	return {
-		ok: true,
-		corpo: {
-			perimetro: entrada.perimetro.trim(),
-			area_ha: area.valor,
-			titularidade: entrada.titularidade.trim(),
-			motivo: motivo.valor
-		}
-	};
+	const versao = montarCamposVersao(entrada);
+	if (!versao.ok) return versao;
+	return { ok: true, corpo: { ...versao.campos } };
 }
 
 export type EntradaVigencia = { versao: string; justificativa: string };

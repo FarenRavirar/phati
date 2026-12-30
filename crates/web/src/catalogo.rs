@@ -321,6 +321,7 @@ pub(crate) struct MenuDaFazenda {
     renomear_fazenda: bool,
     nova_sub_area: bool,
     lancar_matricula: bool,
+    tornar_revisao_vigente: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -370,6 +371,7 @@ type LinhaEscopo = (
     bool,
     bool,
     bool,
+    bool,
 );
 
 /// Seletor de escopo (R11, P4): empresas e fazendas que a pessoa enxerga, pela RLS de `app.empresa` e `app.fazenda`.
@@ -397,7 +399,8 @@ async fn escopo_impl(estado: &EstadoWeb, pessoa: i64) -> Result<Response, Falha>
                 app.autorizado(e.id, NULL, NULL, 'lancar_matricula'),
                 CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'renomear') ELSE false END,
                 CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'criar_sub_area') ELSE false END,
-                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'lancar_matricula') ELSE false END
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'lancar_matricula') ELSE false END,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'tornar_revisao_vigente') ELSE false END
          FROM app.empresa e
          LEFT JOIN app.fazenda f ON f.empresa_id = e.id AND f.arquivada_em IS NULL
          WHERE e.arquivada_em IS NULL
@@ -429,6 +432,7 @@ fn agrupar_escopo(linhas: Vec<LinhaEscopo>) -> Vec<EmpresaDoEscopo> {
         renomear_fazenda,
         nova_sub_area,
         lancar_matricula,
+        tornar_revisao_vigente,
     ) in linhas
     {
         if empresas.last().is_none_or(|ultima| ultima.id != empresa_id) {
@@ -457,6 +461,7 @@ fn agrupar_escopo(linhas: Vec<LinhaEscopo>) -> Vec<EmpresaDoEscopo> {
                     renomear_fazenda,
                     nova_sub_area,
                     lancar_matricula,
+                    tornar_revisao_vigente,
                 },
             });
         }
@@ -475,6 +480,7 @@ mod agrupar_escopo_tests {
             f,
             fnome.map(str::to_owned),
             None,
+            false,
             false,
             false,
             false,

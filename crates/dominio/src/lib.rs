@@ -38,6 +38,17 @@ pub fn area_informada(valor: Option<f64>) -> Result<Area, ErroArea> {
     Ok(Area(valor))
 }
 
+/// Texto pronto para persistir e auditar: aparado, sem caracteres de controle e sem `<` nem `>` (nada de tag HTML),
+/// mesma regra de `servidor/catalogo/conteudo_documento.py::nome_sanitizado` e de `banco::concessoes::sanitizar_motivo`.
+pub fn sanitizar_texto(bruto: &str) -> String {
+    bruto
+        .chars()
+        .filter(|c| !c.is_control() && *c != '<' && *c != '>')
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
 /// Nome sem espaços nas pontas, com 1 a `maximo` caracteres e sem NUL (Django `cadastro.nome_valido`). `None` quando não serve.
 pub fn nome_valido(valor: &str, maximo: usize) -> Option<String> {
     let limpo = valor.trim();
@@ -281,6 +292,19 @@ mod tests {
             nome_valido(&"é".repeat(200), 200).map(|n| n.chars().count()),
             Some(200)
         );
+    }
+
+    #[test]
+    fn sanitizar_texto_tira_controle_e_marcas_de_html() {
+        assert_eq!(
+            sanitizar_texto("  <b>Saiu</b> da equipe\u{0}  "),
+            "bSaiu/b da equipe"
+        );
+        assert_eq!(
+            sanitizar_texto("<script>alert(1)</script>"),
+            "scriptalert(1)/script"
+        );
+        assert_eq!(sanitizar_texto(" <> \u{7} "), "");
     }
 
     #[test]

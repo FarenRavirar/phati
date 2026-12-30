@@ -4,7 +4,7 @@
 	import Casca from '../../../../lib/casca/Casca.svelte';
 	import Escrita from '../../../../lib/territorio/MoldeEscrita.svelte';
 	import { enviarEscritaCampos, lerId, obterTokenEscrita, podeEnviar } from '../../../../lib/territorio/escrita';
-	import { LIMITES } from '../../../../lib/territorio/matricula';
+	import { buscarPodeAprovar, LIMITES } from '../../../../lib/territorio/matricula';
 	import { montarCorpoVersao, type Montagem } from '../../../../lib/territorio/corpos';
 
 	const matricula = lerId((page.params as Record<string, string>).matricula) ?? '';
@@ -15,17 +15,22 @@
 	let token = $state('');
 	let enviando = $state(false);
 	let erro = $state('');
+	let podeAprovar = $state(false);
 	let versaoId = $state<number | null>(null);
 	const pronto = $derived(token !== '');
 
 	onMount(() => {
-		void carregarToken();
+		void carregar();
 	});
 
-	async function carregarToken() {
-		const resultado = await obterTokenEscrita();
-		if (resultado.ok) token = resultado.token;
-		else erro = resultado.mensagem;
+	async function carregar() {
+		const [tokenLido, resultado] = await Promise.all([
+			obterTokenEscrita(),
+			buscarPodeAprovar(matricula)
+		]);
+		if (tokenLido.ok) token = tokenLido.token;
+		else erro = tokenLido.mensagem;
+		podeAprovar = resultado.ok && resultado.pode;
 	}
 
 	function validar(): Montagem {
@@ -103,9 +108,13 @@
 						<p class="ag-aviso-texto">Versão número {versaoId} registrada.</p>
 					</div>
 				</div>
-				<p>Para tornar esta versão vigente, informe a justificativa na próxima tela.</p>
+				{#if podeAprovar}
+					<p>Para tornar esta versão vigente, informe a justificativa na próxima tela.</p>
+				{/if}
 				<div class="ag-painel-acoes">
-					<a class="ag-botao" data-variante="primario" data-tamanho="md" href={`/matricula/${matricula}/tornar-vigente?versao=${versaoId}`}>Tornar vigente</a>
+					{#if podeAprovar}
+						<a class="ag-botao" data-variante="primario" data-tamanho="md" href={`/matricula/${matricula}/tornar-vigente?versao=${versaoId}`}>Tornar vigente</a>
+					{/if}
 				</div>
 			</div>
 		</section>

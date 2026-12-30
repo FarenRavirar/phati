@@ -4,17 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import Pagina from './+page.svelte';
 import * as rota from './+page';
 
-const estado = vi.hoisted(() => ({ params: { empresa: '10', fazenda: '20', sub_area: '101' } as Record<string, string> }));
-vi.mock('$app/state', () => ({
-	page: {
-		get url() {
-			return new URL('https://local.invalido/empresa/10/fazenda/20/sub-area/101/renomear');
-		},
-		get params() {
-			return estado.params;
-		}
-	}
+import { estado, sairDoLoad } from '../../../../../../../../lib/territorio/apoio-teste';
+vi.mock('$app/state', async () => ({
+	page: (await import('../../../../../../../../lib/territorio/apoio-teste')).paginaFalsa
 }));
+estado.params = { empresa: '10', fazenda: '20', sub_area: '101' } as Record<string, string>;
+estado.url = 'https://local.invalido/empresa/10/fazenda/20/sub-area/101/renomear';
 
 describe('renomear sub-área: tela', () => {
 	it('antes da carga, mostra carregando e o botão desligado', () => {
@@ -26,22 +21,13 @@ describe('renomear sub-área: tela', () => {
 });
 
 describe('renomear sub-área: load dos ids da URL', () => {
-	const sairDoLoad = (params: Partial<Record<string, string>>): { status?: number } | null => {
-		try {
-			rota.load({ params } as never);
-		} catch (erro) {
-			return erro as { status?: number };
-		}
-		return null;
-	};
-
 	it('três ids válidos carregam', () => {
-		expect(sairDoLoad({ empresa: '10', fazenda: '20', sub_area: '101' })).toBeNull();
+		expect(sairDoLoad(rota.load, { empresa: '10', fazenda: '20', sub_area: '101' })).toBeNull();
 	});
 
 	it('sub-área fora da forma sai 404 (letra, zero, caminho)', () => {
 		for (const sub_area of ['abc', '0', '1/../x', '']) {
-			expect(sairDoLoad({ empresa: '10', fazenda: '20', sub_area })?.status).toBe(404);
+			expect(sairDoLoad(rota.load, { empresa: '10', fazenda: '20', sub_area })?.status).toBe(404);
 		}
 	});
 });

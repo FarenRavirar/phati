@@ -9,7 +9,8 @@
 		obterTokenEscrita,
 		podeEnviar
 	} from '../../../../../../lib/territorio/escrita';
-	import { LIMITES } from '../../../../../../lib/territorio/matricula';
+	import { buscarCartorios, LIMITES, type Cartorio } from '../../../../../../lib/territorio/matricula';
+	import { buscarEscopo, podeTornarVigenteNoEscopo } from '../../../../../../lib/escopo/escopo';
 	import { montarCorpoMatricula, type Montagem } from '../../../../../../lib/territorio/corpos';
 
 	const empresa = lerId(page.params.empresa) ?? '';
@@ -23,17 +24,28 @@
 	let token = $state('');
 	let enviando = $state(false);
 	let erro = $state('');
+	let cartorios = $state<Cartorio[]>([]);
+	let cartoriosCarregados = $state(false);
+	let podeTornarVigente = $state(false);
 	let lancada = $state<{ id: number; versaoId: number } | null>(null);
 	const pronto = $derived(token !== '');
 
 	onMount(() => {
-		void carregarToken();
+		void carregar();
 	});
 
-	async function carregarToken() {
-		const resultado = await obterTokenEscrita();
-		if (resultado.ok) token = resultado.token;
-		else erro = resultado.mensagem;
+	async function carregar() {
+		const [tokenLido, escopo, lista] = await Promise.all([
+			obterTokenEscrita(),
+			buscarEscopo(),
+			buscarCartorios(empresa)
+		]);
+		if (tokenLido.ok) token = tokenLido.token;
+		else erro = tokenLido.mensagem;
+		podeTornarVigente = podeTornarVigenteNoEscopo(escopo, Number(empresa), Number(fazenda));
+		if (lista === null) erro = erro || 'Não foi possível carregar os cartórios.';
+		else cartorios = lista;
+		cartoriosCarregados = true;
 	}
 
 	function validar(): Montagem {
@@ -83,11 +95,23 @@
 			{erro}
 			aoEnviar={enviar}
 		>
-			<div class="ag-campo" data-tamanho="sm">
-				<label class="ag-rotulo" for="cartorio">Número do cartório</label>
+			<div class="ag-campo" data-tamanho="lg">
+				<label class="ag-rotulo" for="cartorio">Cartório</label>
 				<div class="ag-controle-wrap">
-					<input class="ag-controle" id="cartorio" name="cartorio" inputmode="numeric" autocomplete="off" bind:value={cartorio} />
+					<select class="ag-controle" id="cartorio" name="cartorio" autocomplete="off" disabled={cartorios.length === 0} bind:value={cartorio}>
+						<option value="">Selecione o cartório</option>
+						{#each cartorios as item (item.id)}
+							<option value={String(item.id)}>{item.nome} — CNS {item.cns}</option>
+						{/each}
+					</select>
 				</div>
+				{#if cartoriosCarregados && cartorios.length === 0 && !erro}
+					<div class="ag-aviso" data-tipo="aviso" role="note">
+						<div class="ag-aviso-corpo">
+							<p class="ag-aviso-texto">Nenhum cartório cadastrado nesta empresa. Cadastre um cartório antes de lançar a matrícula.</p>
+						</div>
+					</div>
+				{/if}
 			</div>
 			<div class="ag-campo" data-tamanho="md">
 				<label class="ag-rotulo" for="numero">Número da matrícula</label>
@@ -129,10 +153,14 @@
 						<p class="ag-aviso-texto">Matrícula número {lancada.id}, versão {lancada.versaoId}, registrada.</p>
 					</div>
 				</div>
-				<p>Para tornar esta versão vigente, informe a justificativa na próxima tela.</p>
+				{#if podeTornarVigente}
+					<p>Para tornar esta versão vigente, informe a justificativa na próxima tela.</p>
+				{/if}
 				<div class="ag-painel-acoes">
-					<a class="ag-botao" data-variante="primario" data-tamanho="md" href={`/matricula/${lancada.id}/tornar-vigente?versao=${lancada.versaoId}`}>Tornar vigente</a>
-						<a class="ag-botao" data-variante="secundario" data-tamanho="md" href={`/matricula/${lancada.id}/ajustar`}>Ajustar matrícula</a>
+					{#if podeTornarVigente}
+						<a class="ag-botao" data-variante="primario" data-tamanho="md" href={`/matricula/${lancada.id}/tornar-vigente?versao=${lancada.versaoId}`}>Tornar vigente</a>
+					{/if}
+					<a class="ag-botao" data-variante="secundario" data-tamanho="md" href={`/matricula/${lancada.id}/ajustar`}>Ajustar matrícula</a>
 				</div>
 			</div>
 		</section>

@@ -15,6 +15,8 @@ pub const NIVEL_MAXIMO: u8 = 3;
 pub enum ErroTerritorio {
     /// Nome vazio, só espaços, com NUL ou acima de 200 caracteres.
     NomeInvalido,
+    /// Nome com marcação HTML (tag): recusado; `<` e `>` soltos (ex.: "Área < 5 ha") são preservados.
+    NomeComMarcacao,
     /// Município com NUL ou acima de 200 caracteres. Vazio é válido.
     MunicipioInvalido,
     /// O pai da sub-área é de outra fazenda.
@@ -25,9 +27,39 @@ pub enum ErroTerritorio {
     NivelInvalido,
 }
 
-/// Nome de empresa, fazenda ou sub-área: a mesma regra de `nome_valido`, recusada aqui e não só na tela.
+/// Indica se o texto contém uma tag HTML reconhecível (`<tag>`, `</tag>`, `<!-- -->`, `<? ?>` ou `<>`).
+/// Menor e maior soltos, como em "Área < 5 ha", não são marcação e passam como digitados.
+fn contem_tag(texto: &str) -> bool {
+    let bytes = texto.as_bytes();
+    for inicio in 0..bytes.len() {
+        if bytes[inicio] != b'<' {
+            continue;
+        }
+        let mut j = inicio + 1;
+        if j < bytes.len() && bytes[j] == b'/' {
+            j += 1;
+        }
+        let marcacao = j < bytes.len()
+            && (bytes[j].is_ascii_alphabetic()
+                || bytes[j] == b'!'
+                || bytes[j] == b'?'
+                || bytes[j] == b'>');
+        if marcacao && bytes[j..].contains(&b'>') {
+            return true;
+        }
+    }
+    false
+}
+
+/// Nome de empresa, fazenda, sub-área e cartório: aparado, com 1 a 200 caracteres, sem NUL e sem tag HTML.
+/// `<` e `>` soltos são legítimos e ficam como digitados (o Django também guarda como digitado; a saída escapa).
+/// Recusado aqui, não só na tela (spec 022 R1 e R11; `AGENTS.md` §Código).
 pub fn nome_de_territorio(valor: &str) -> Result<String, ErroTerritorio> {
-    nome_valido(valor, LIMITE_NOME).ok_or(ErroTerritorio::NomeInvalido)
+    let limpo = nome_valido(valor, LIMITE_NOME).ok_or(ErroTerritorio::NomeInvalido)?;
+    if contem_tag(&limpo) {
+        return Err(ErroTerritorio::NomeComMarcacao);
+    }
+    Ok(limpo)
 }
 
 /// Município aparado. Vazio é válido (a tela mostra "Sem dados"); NUL e mais de 200 caracteres são recusados.
@@ -51,6 +83,7 @@ impl std::fmt::Display for ErroTerritorio {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NomeInvalido => write!(f, "nome de território inválido"),
+            Self::NomeComMarcacao => write!(f, "nome com marcação HTML (tag): remova as tags"),
             Self::MunicipioInvalido => write!(f, "município inválido"),
             Self::PaiDeOutraFazenda => write!(f, "o pai da sub-área é de outra fazenda"),
             Self::NivelMaximo => write!(f, "a sub-área passaria do nível {NIVEL_MAXIMO}"),
@@ -99,6 +132,36 @@ mod tests {
             nome_de_territorio(&"a".repeat(200)).map(|n| n.len()),
             Ok(200)
         );
+    }
+
+    #[test]
+    fn nome_com_menor_ou_maior_legitimo_e_preservado_como_digitado() {
+        assert_eq!(
+            nome_de_territorio("Área < 5 ha").as_deref(),
+            Ok("Área < 5 ha")
+        );
+        assert_eq!(nome_de_territorio("Lote > 2").as_deref(), Ok("Lote > 2"));
+        assert_eq!(
+            nome_de_territorio("  x < y > z  ").as_deref(),
+            Ok("x < y > z")
+        );
+    }
+
+    #[test]
+    fn nome_com_tag_html_e_recusado_com_erro_claro() {
+        for nome in [
+            "  <script>alert(1)</script>  ",
+            "Fazenda <b>Boa</b>",
+            "Fim </span>",
+            "<!-- comentario -->",
+            "<>",
+        ] {
+            assert_eq!(
+                nome_de_territorio(nome),
+                Err(ErroTerritorio::NomeComMarcacao),
+                "{nome:?}"
+            );
+        }
     }
 
     #[test]

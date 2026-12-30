@@ -4,24 +4,32 @@ import { readFileSync } from 'node:fs';
 import Pagina from './+page.svelte';
 import * as rota from './+page';
 
-const estado = vi.hoisted(() => ({
-	params: { empresa: '10', fazenda: '20' } as Record<string, string>,
+import { estado, sairDoLoad } from '../../../../../../lib/territorio/apoio-teste';
+vi.mock('$app/state', async () => ({
+	page: (await import('../../../../../../lib/territorio/apoio-teste')).paginaFalsa
 }));
-vi.mock('$app/state', () => ({
-	page: {
-		get params() {
-			return estado.params;
-		}
-	}
-}));
+estado.params = { empresa: '10', fazenda: '20' } as Record<string, string>;
+estado.url = 'https://local.invalido/empresa/10/fazenda/20/lancar-matricula';
 
 describe('lançar matrícula: tela', () => {
 	const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
-	it('o campo do cartório começa vazio, sem ler parâmetros de URL', () => {
+	it('o cartório é uma lista do servidor, com nome e CNS visíveis e id como valor', () => {
 		const { body } = render(Pagina);
 		expect(body).toContain('Lançar matrícula');
-		expect(body).toMatch(/<input[^>]*id="cartorio"[^>]*>/);
-		expect(body).not.toMatch(/id="cartorio"[^>]*value="\d/);
+		expect(body).toMatch(/<select[^>]*id="cartorio"[^>]*>/);
+		expect(body).not.toContain('Número do cartório');
+		expect(fonte).toContain('{#each cartorios as item (item.id)}');
+		expect(fonte).toContain('value={String(item.id)}');
+		expect(fonte).toContain('{item.nome} — CNS {item.cns}');
+	});
+
+	it('lista vazia avisa que falta cadastrar cartório só depois da resposta, nunca carregando', () => {
+		const { body } = render(Pagina);
+		expect(body).not.toContain('Nenhum cartório cadastrado nesta empresa');
+		expect(fonte).toContain('Nenhum cartório cadastrado nesta empresa');
+		expect(fonte).toContain('Cadastre um cartório antes de lançar a matrícula.');
+		expect(fonte).toContain('{#if cartoriosCarregados && cartorios.length === 0 && !erro}');
+		expect(fonte).toContain('cartoriosCarregados = true;');
 	});
 
 	it('não tem estilo inline', () => {
@@ -35,24 +43,22 @@ describe('lançar matrícula: tela', () => {
 		expect(fonte).toContain('Tornar vigente');
 		expect(fonte).toContain('Ajustar matrícula');
 	});
+
+	it('Tornar vigente só aparece com a permissão de aprovação vinda do servidor', () => {
+		expect(fonte).toContain('buscarEscopo()');
+		expect(fonte).toContain('podeTornarVigenteNoEscopo(escopo, Number(empresa), Number(fazenda))');
+		expect(fonte).toMatch(/\{#if podeTornarVigente\}\s*<p>Para tornar esta versão vigente/);
+		expect(fonte).toMatch(/\{#if podeTornarVigente\}\s*<a[^>]*tornar-vigente/);
+	});
 });
 
 describe('lançar matrícula: load dos ids de URL', () => {
-	const sairDoLoad = (params: Partial<Record<string, string>>): { status?: number } | null => {
-		try {
-			rota.load({ params } as never);
-		} catch (erro) {
-			return erro as { status?: number };
-		}
-		return null;
-	};
-
 	it('empresa e fazenda válidas carregam', () => {
-		expect(sairDoLoad({ empresa: '10', fazenda: '20' })).toBeNull();
+		expect(sairDoLoad(rota.load, { empresa: '10', fazenda: '20' })).toBeNull();
 	});
 
 	it('empresa ou fazenda fora da forma sai 404', () => {
-		expect(sairDoLoad({ empresa: '10', fazenda: 'x' })?.status).toBe(404);
-		expect(sairDoLoad({ empresa: 'x', fazenda: '20' })?.status).toBe(404);
+		expect(sairDoLoad(rota.load, { empresa: '10', fazenda: 'x' })?.status).toBe(404);
+		expect(sairDoLoad(rota.load, { empresa: 'x', fazenda: '20' })?.status).toBe(404);
 	});
 });

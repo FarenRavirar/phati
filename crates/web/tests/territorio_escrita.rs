@@ -1,6 +1,6 @@
 // Spec 022 Fase 2 (T2.2 a T2.4): rotas de criar fazenda e sub-área e de renomear empresa, fazenda e sub-área.
-// Caminho feliz, negativos de acesso (D063: 404 byte a byte), CSRF, limite de corpo (411/413 da 020), HTML hostil
-// gravado como digitado, erro do domínio e log sem segredo. Dados sintéticos do catálogo de teste (`banco_catalogo_isolado`).
+// Caminho feliz, negativos de acesso (D063: 404 byte a byte), CSRF, limite de corpo (411/413 da 020), tag HTML recusada
+// com `<>` legítimos preservados, erro do domínio e log sem segredo. Dados sintéticos do catálogo de teste (`banco_catalogo_isolado`).
 mod common;
 
 use axum::{
@@ -766,31 +766,63 @@ async fn sub_area_com_nome_duplicado_no_mesmo_pai_sai_400_com_codigo_do_dominio(
 }
 
 #[tokio::test]
-async fn nome_com_script_fica_como_digitado_e_a_resposta_nao_ecoa() {
+async fn nome_com_tag_e_recusado_com_erro_claro_e_menor_maior_legitimos_sao_preservados() {
     let (pool, base, nome) = banco_territorio().await;
     semear_acoes(&pool).await;
     let app = app_rls(&pool, &base, &nome).await;
-    const HOSTIL: &str = "<script>alert(1)</script>";
 
     let (status, corpo) = mutar_como(
         &app,
         &pool,
         ADMIN,
         "/empresa/10/renomear",
-        &format!(r#"{{"nome":"{HOSTIL}"}}"#),
+        r#"{"nome":"<script>alert(1)</script>"}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        String::from_utf8_lossy(&corpo)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&corpo).unwrap();
+    assert_eq!(json["erro"], "nome_com_marcacao", "{json}");
+    assert!(
+        json["mensagem"]
+            .as_str()
+            .is_some_and(|m| m.contains("marcação HTML")),
+        "erro claro: {json}"
+    );
     assert_eq!(
         nome_da_empresa(&pool, 10).await,
-        HOSTIL,
-        "o banco guarda o texto digitado"
+        "Empresa Sintetica",
+        "nome com tag não grava nada"
     );
-    let texto = String::from_utf8_lossy(&corpo);
-    assert!(
-        !texto.contains("<script>"),
-        "a resposta não ecoa o nome cru: {texto}"
+
+    // Menor e maior soltos, como em "Área < 5 ha", passam como digitados (o Django também guarda como digitado).
+    let (status, corpo) = mutar_como(
+        &app,
+        &pool,
+        ADMIN,
+        "/empresa/10/renomear",
+        r#"{"nome":"  Área < 5 ha  "}"#,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&corpo)
     );
+    assert_eq!(nome_da_empresa(&pool, 10).await, "Área < 5 ha");
+    let auditado: String = sqlx::query_scalar(
+        "SELECT detalhe->>'nome_novo' FROM app.evento_auditoria
+          WHERE acao = 'empresa_renomeada' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(auditado, "Área < 5 ha");
 
     pool.close().await;
     common::limpar(&base, &nome).await;
@@ -1026,6 +1058,175 @@ async fn matricula_com_area_acima_do_numeric_14_4_responde_400() {
         );
     }
     assert_eq!(contar(&pool, "SELECT count(*) FROM app.matricula").await, 0);
+
+    pool.close().await;
+    common::limpar(&base, &nome).await;
+}
+
+async fn ler(app: &Router, uri: &str, cookie: Option<&str>) -> (StatusCode, Vec<u8>) {
+    let mut pedido = Request::builder()
+        .method("GET")
+        .uri(uri)
+        .header(header::ACCEPT, "application/json");
+    if let Some(cookie) = cookie {
+        pedido = pedido.header(header::COOKIE, cookie);
+    }
+    let resposta = app
+        .clone()
+        .oneshot(pedido.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resposta.status();
+    let bytes = to_bytes(resposta.into_body(), LIMITE * 2).await.unwrap();
+    (status, bytes.to_vec())
+}
+
+#[tokio::test]
+async fn lista_de_cartorios_da_empresa_traz_nome_cns_e_preserva_menor_maior_legitimos() {
+    let (pool, base, nome) = banco_territorio().await;
+    semear_matricula(&pool).await;
+    let app = app_rls(&pool, &base, &nome).await;
+
+    let (status, corpo) = mutar_como(
+        &app,
+        &pool,
+        ADMIN,
+        "/empresa/10/cartorios",
+        r#"{"nome":"Cartorio < 5","comarca":"Comarca","uf":"PR","cns":"654321"}"#,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&corpo)
+    );
+    let cartorio = id_de(&corpo, "id");
+    let (_, corpo) = mutar_como(&app, &pool, ADMIN, "/empresa/10/cartorios", CARTORIO).await;
+    let outro = id_de(&corpo, "id");
+    let gravado: String = sqlx::query_scalar("SELECT nome FROM app.cartorio WHERE id = $1")
+        .bind(cartorio)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(gravado, "Cartorio < 5");
+
+    let cookie = common::sessao_para(&pool, TECNICO).await;
+    let (status, corpo) = ler(&app, "/empresa/10/cartorios", Some(&cookie)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&corpo)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&corpo).unwrap();
+    let itens = json["cartorios"].as_array().unwrap();
+    assert_eq!(itens.len(), 2, "{json}");
+    let primeiro = itens
+        .iter()
+        .find(|item| item["id"].as_i64() == Some(cartorio))
+        .expect("cartório na lista");
+    assert_eq!(primeiro["nome"], "Cartorio < 5");
+    assert_eq!(primeiro["cns"], "654321");
+    assert!(itens.iter().any(|item| item["id"].as_i64() == Some(outro)));
+
+    pool.close().await;
+    common::limpar(&base, &nome).await;
+}
+
+#[tokio::test]
+async fn cartorio_com_tag_html_e_recusado_com_erro_claro() {
+    let (pool, base, nome) = banco_territorio().await;
+    semear_matricula(&pool).await;
+    let app = app_rls(&pool, &base, &nome).await;
+    let (status, corpo) = mutar_como(
+        &app,
+        &pool,
+        ADMIN,
+        "/empresa/10/cartorios",
+        r#"{"nome":"Cartorio <b>Sintetico</b>","comarca":"Comarca","uf":"PR","cns":"654321"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let json: serde_json::Value = serde_json::from_slice(&corpo).unwrap();
+    assert_eq!(json["erro"], "nome_com_marcacao", "{json}");
+    assert_eq!(contar(&pool, "SELECT count(*) FROM app.cartorio").await, 0);
+
+    pool.close().await;
+    common::limpar(&base, &nome).await;
+}
+
+#[tokio::test]
+async fn pode_aprovar_da_matricula_vem_do_servidor_por_matricula() {
+    let (pool, base, nome) = banco_territorio().await;
+    semear_matricula(&pool).await;
+    let app = app_rls(&pool, &base, &nome).await;
+    let (_, corpo) = mutar_como(&app, &pool, ADMIN, "/empresa/10/cartorios", CARTORIO).await;
+    let cartorio = id_de(&corpo, "id");
+    let nova = format!(
+        r#"{{"cartorio_id":{cartorio},"numero":"M-PERM","perimetro":"Perimetro","area_ha":10,"titularidade":"Titular"}}"#
+    );
+    let (_, corpo) = mutar_como(&app, &pool, ADMIN, "/fazenda/20/matriculas", &nova).await;
+    let matricula = id_de(&corpo, "id");
+    let uri = format!("/matricula/{matricula}/pode-aprovar");
+
+    // Quem aprova (Administrador) vê true; quem só vê ou lança vê false; quem não vê a fazenda recebe 404.
+    for (pessoa, esperado) in [
+        (ADMIN, Some(true)),
+        (TECNICO, Some(false)),
+        (USUARIO, Some(false)),
+    ] {
+        let cookie = common::sessao_para(&pool, pessoa).await;
+        let (status, corpo) = ler(&app, &uri, Some(&cookie)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "pessoa {pessoa}: {}",
+            String::from_utf8_lossy(&corpo)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&corpo).unwrap();
+        assert_eq!(json["pode_aprovar"], esperado.unwrap(), "{pessoa} {json}");
+    }
+    for (pessoa, uri_pedido) in [
+        (SEM_ACAO, uri.as_str()),
+        (ADMIN_OUTRA, uri.as_str()),
+        (ADMIN, "/matricula/abc/pode-aprovar"),
+    ] {
+        let cookie = common::sessao_para(&pool, pessoa).await;
+        let (status, corpo) = ler(&app, uri_pedido, Some(&cookie)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{pessoa} {uri_pedido}");
+        assert_eq!(corpo, NAO_ENCONTRADO);
+    }
+    let (status, corpo) = ler(&app, &uri, None).await;
+    assert!(status.is_redirection(), "sem sessão vai ao login: {status}");
+    assert!(!String::from_utf8_lossy(&corpo).contains("pode_aprovar"));
+
+    pool.close().await;
+    common::limpar(&base, &nome).await;
+}
+
+#[tokio::test]
+async fn lista_de_cartorios_nega_sem_permissao_outra_empresa_e_sem_sessao() {
+    let (pool, base, nome) = banco_territorio().await;
+    semear_matricula(&pool).await;
+    let app = app_rls(&pool, &base, &nome).await;
+    let (_, corpo) = mutar_como(&app, &pool, ADMIN, "/empresa/10/cartorios", CARTORIO).await;
+    let _ = id_de(&corpo, "id");
+
+    // Sem `ver`, de outra empresa e id hostil saem com o mesmo 404 do inexistente.
+    for (pessoa, uri) in [
+        (SEM_ACAO, "/empresa/10/cartorios"),
+        (ADMIN_OUTRA, "/empresa/10/cartorios"),
+        (ADMIN, "/empresa/abc/cartorios"),
+    ] {
+        let cookie = common::sessao_para(&pool, pessoa).await;
+        let (status, corpo) = ler(&app, uri, Some(&cookie)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{pessoa} {uri}");
+        assert_eq!(corpo, NAO_ENCONTRADO);
+    }
+    let (status, corpo) = ler(&app, "/empresa/10/cartorios", None).await;
+    assert!(status.is_redirection(), "sem sessão vai ao login: {status}");
+    assert!(!String::from_utf8_lossy(&corpo).contains("cartorios"));
 
     pool.close().await;
     common::limpar(&base, &nome).await;
