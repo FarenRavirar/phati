@@ -132,3 +132,21 @@ describe('sub-área fora do alcance: texto do 404 do Django (404.html)', () => {
 		expect(fonte).not.toContain('Sub-área arquivada. Só leitura.');
 	});
 });
+
+// "Cadastrar dentro desta" (Django sub_area.html / territorio_paginas.py:70): só com a permissão efetiva na própria
+// sub-área que o servidor manda no /dados, com o pai preenchido no endereço.
+describe('ação "Cadastrar dentro desta" na sub-área', () => {
+	const fonte = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
+	const markup = fonte.slice(fonte.indexOf('<main id="pagina-subarea">'));
+
+	it('caso feliz: oferece o link com ?pai=<sub-área> quando o menu do servidor libera', () => {
+		expect(fonte).toContain(
+			"const urlNovaSubarea = $derived(ids ? `/empresa/${ids.empresa}/fazenda/${ids.fazenda}/nova-sub-area?pai=${ids.subArea}` : '/');"
+		);
+		expect(markup).toContain('{#if dados.menu.cadastrarDentro}<a class="ag-botao" data-variante="primario" data-tamanho="md" href={urlNovaSubarea}>Cadastrar dentro desta</a> {/if}');
+	});
+
+	it('caso negado: sem a flag do servidor, o link não aparece (o {#if} cerca o texto)', () => {
+		expect(markup).toMatch(/\{#if dados\.menu\.cadastrarDentro\}<a[^>]*href=\{urlNovaSubarea\}>Cadastrar dentro desta<\/a>/);
+	});
+});

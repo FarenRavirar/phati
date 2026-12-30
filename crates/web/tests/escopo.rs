@@ -329,3 +329,78 @@ async fn menu_categorias_so_na_empresa_inteira() {
     common::limpar(&base, &nome).await;
     pool.close().await;
 }
+
+async fn primeira_empresa_do_escopo(app: &Router, cookie: &str) -> serde_json::Value {
+    let (status, corpo) =
+        corpo_de(requisitar(app, Some(cookie), Some("application/json"), "/escopo").await).await;
+    assert_eq!(status, StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_slice(&corpo).unwrap();
+    json["empresas"][0].clone()
+}
+
+// Ações de cadastro no /escopo: a flag de cada ação sai da mesma permissão do alvo que a rota confere. Empresa exige
+// concessão da empresa inteira; fazenda exige a ação na fazenda. Sem permissão, a flag é falsa (nunca ausente).
+#[tokio::test]
+async fn menu_de_territorio_so_mostra_acao_com_permissao_no_alvo() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 37).await;
+
+    // Só `ver`: nenhuma ação de cadastro aparece, nem na empresa nem na fazenda.
+    cargo_da_pessoa_37(&pool, &[]).await;
+    let empresa = primeira_empresa_do_escopo(&app, &cookie).await;
+    assert_eq!(empresa["menu"]["nova_fazenda"], false, "{empresa}");
+    assert_eq!(empresa["menu"]["editar_empresa"], false, "{empresa}");
+    assert_eq!(empresa["menu"]["novo_cartorio"], false, "{empresa}");
+    assert_eq!(
+        empresa["fazendas"][0]["menu"]["renomear_fazenda"], false,
+        "{empresa}"
+    );
+    assert_eq!(
+        empresa["fazendas"][0]["menu"]["nova_sub_area"], false,
+        "{empresa}"
+    );
+    assert_eq!(
+        empresa["fazendas"][0]["menu"]["lancar_matricula"], false,
+        "{empresa}"
+    );
+
+    // Ações concedidas ao cargo, mas com concessão só na fazenda 20: valem na fazenda, não na empresa inteira.
+    sqlx::query("INSERT INTO app.cargo_permissao (cargo_id, permissao_id) SELECT 46, id FROM app.permissao WHERE chave = ANY($1)")
+        .bind(vec![
+            "criar_fazenda",
+            "renomear",
+            "criar_sub_area",
+            "lancar_matricula",
+        ])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let empresa = primeira_empresa_do_escopo(&app, &cookie).await;
+    assert_eq!(empresa["menu"]["nova_fazenda"], false, "{empresa}");
+    assert_eq!(empresa["menu"]["editar_empresa"], false, "{empresa}");
+    assert_eq!(empresa["menu"]["novo_cartorio"], false, "{empresa}");
+    assert_eq!(empresa["fazendas"][0]["id"], 20, "{empresa}");
+    assert_eq!(
+        empresa["fazendas"][0]["menu"]["renomear_fazenda"], true,
+        "{empresa}"
+    );
+    assert_eq!(
+        empresa["fazendas"][0]["menu"]["nova_sub_area"], true,
+        "{empresa}"
+    );
+    assert_eq!(
+        empresa["fazendas"][0]["menu"]["lancar_matricula"], true,
+        "{empresa}"
+    );
+
+    // Concessão da empresa inteira: as três ações de empresa aparecem.
+    concessao_na_empresa_inteira(&pool).await;
+    let empresa = primeira_empresa_do_escopo(&app, &cookie).await;
+    assert_eq!(empresa["menu"]["nova_fazenda"], true, "{empresa}");
+    assert_eq!(empresa["menu"]["editar_empresa"], true, "{empresa}");
+    assert_eq!(empresa["menu"]["novo_cartorio"], true, "{empresa}");
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}

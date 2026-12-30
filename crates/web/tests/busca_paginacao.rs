@@ -141,10 +141,10 @@ async fn texto_com_nul_ou_mais_de_100_caracteres_e_400_e_100_passa() {
 #[tokio::test]
 async fn exato_vem_antes_do_prefixo_e_empate_sai_por_identificador() {
     let (pool, base, nome) = common::banco_catalogo_isolado().await;
-    // Nomes de teste: "Alfa" exato, "ALFA" exato com id maior (empate), "Alfa Norte" e "Alfa Sul" por prefixo.
+    // Nomes de teste: "Alfa" exato, "Álfa" exato sem o acento, com id maior (empate; o índice de nome ativo único recusa "ALFA"), "Alfa Norte" e "Alfa Sul" por prefixo.
     sqlx::query(
         "INSERT INTO app.fazenda (id, empresa_id, nome) VALUES
-            (340, 10, 'Alfa Sul'), (341, 10, 'Alfa'), (342, 10, 'ALFA'), (343, 10, 'Alfa Norte')",
+            (340, 10, 'Alfa Sul'), (341, 10, 'Alfa'), (342, 10, 'Álfa'), (343, 10, 'Alfa Norte')",
     )
     .execute(&pool)
     .await

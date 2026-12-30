@@ -1322,3 +1322,38 @@ async fn colisao_de_cpf_com_pessoa_travada_por_outra_transacao_nao_da_deadlock()
     );
     assert_eq!(pessoas_do_cpf(&pool, &c).await, 1, "uma pessoa só");
 }
+
+// Decisão do mantenedor (2026-12-28, "Curador também lança"): o Curador de fábrica leva `lancar_matricula` e, por isso,
+// convida Técnico, que a leva. Quem não tem a ação no cargo não concede o Técnico (regra única de concessão).
+#[tokio::test]
+async fn curador_de_fabrica_lanca_matricula_e_convida_tecnico() {
+    let (pool, e, curador, tec) = montar().await;
+    let leva: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM app.cargo_permissao cp
+           JOIN app.cargo c ON c.id = cp.cargo_id JOIN app.permissao p ON p.id = cp.permissao_id
+          WHERE c.empresa_id = $1 AND c.base = 'curador' AND c.de_base AND p.chave = 'lancar_matricula')",
+    )
+    .bind(e.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(leva, "Curador de fábrica sem lancar_matricula");
+    convidar(
+        &pool,
+        curador,
+        &escopo(tec, e.id, e.fazenda_a, &[]),
+        &cpf(30),
+    )
+    .await
+    .expect("curador com lancar_matricula convida técnico");
+}
+
+#[tokio::test]
+async fn cargo_sem_lancar_matricula_nao_concede_tecnico() {
+    let (pool, e, _curador, tec) = montar().await;
+    let sem_lancar = cargo_proprio(&pool, e.id, "curador", &["ver", "convidar_pessoa"]).await;
+    let quem = nova_pessoa(&pool, false, None).await;
+    conceder(&pool, quem, sem_lancar, e.id, Some(e.fazenda_a), &[]).await;
+    let r = convidar(&pool, quem, &escopo(tec, e.id, e.fazenda_a, &[]), &cpf(31)).await;
+    nega(&r, "cargo sem lancar_matricula concede técnico");
+}

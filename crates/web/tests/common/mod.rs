@@ -194,7 +194,7 @@ const FIXTURE_CATALOGO_SQL: &str = r#"
         INSERT INTO app.concessao_categoria (concessao_id, categoria) VALUES (62, 'pesquisa'), (64, 'pesquisa');
         INSERT INTO app.sub_area (id, empresa_id, fazenda_id, pai_id, nome, nivel) VALUES
             (100, 10, 20, NULL, 'Subarea Sintetica Raiz', 1), (101, 10, 20, 100, 'Subarea Sintetica Filha', 2),
-            (102, 10, 20, 101, 'Subarea Sintetica Neta', 3), (103, 10, 20, 102, 'Subarea Sintetica Quarta', 4),
+            (102, 10, 20, 101, 'Subarea Sintetica Neta', 3), (103, 10, 20, 101, 'Subarea Sintetica Sobrinha', 3),
             (104, 10, 21, NULL, 'Subarea Sintetica B', 1);
         INSERT INTO app.camada (id, empresa_id, fazenda_id, nome, ordem) VALUES
             (70, 10, 20, 'Camada Sintetica A', 1), (71, 10, 20, 'Camada Sintetica B', 2),

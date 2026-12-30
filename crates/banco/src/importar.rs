@@ -1142,14 +1142,22 @@ pub async fn importar_com_plataforma(
             .collect(),
     };
     gravar_tudo(&mut imp, &mut tx, linhas).await?;
-    // A ação ver_tabela_atributos (migração 0011) não existe no Django: os cargos de Administrador e Curador de fábrica
-    // importados agora recebem a concessão pela mesma função da migração (idempotente, ON CONFLICT DO NOTHING).
-    sqlx::query("SELECT app.conceder_ver_tabela_atributos()")
-        .execute(&mut *tx)
-        .await?;
+    // As ações ver_tabela_atributos (0011) e lancar_matricula (0026) não vêm do Django; as funções reaplicam as
+    // concessões aos cargos importados de forma idempotente.
+    conceder_permissoes_cargos_importados(&mut tx).await?;
     concluir(&mut tx, &mut imp).await?;
     tx.commit().await?;
     Ok(imp.rel)
+}
+
+/// Reaplica ações de catálogo que não vêm do Django aos cargos gravados pela importação.
+async fn conceder_permissoes_cargos_importados(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT app.conceder_ver_tabela_atributos(), app.conceder_lancar_matricula()")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// Grava cada tabela de origem na ordem de `TABELAS` (pai antes de filho) e guarda a contagem no relatório.

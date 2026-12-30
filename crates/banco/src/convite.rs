@@ -342,6 +342,8 @@ async fn evento(
             tipo,
             id,
             empresa_id: Some(empresa_id),
+            fazenda_id: None,
+            sub_area_id: None,
         },
     )
     .await

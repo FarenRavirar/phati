@@ -2,9 +2,18 @@ import { sessaoVencida } from '../acesso/sessao';
 
 // Seletor de escopo (R11, P4): o servidor manda só empresas e fazendas que a pessoa enxerga (RLS em /escopo).
 // Aqui só se valida a forma, se filtra pela busca e se entrega a lista agrupada por empresa.
-export type FazendaEscopo = { id: number; nome: string; municipio: string | null };
+// Menu da fazenda (`menu` do /escopo, `crates/web/src/catalogo.rs`): flags das ações de cadastro conferidas no alvo.
+export type MenuFazenda = { renomear_fazenda: boolean; nova_sub_area: boolean; lancar_matricula: boolean };
+export type FazendaEscopo = { id: number; nome: string; municipio: string | null; menu: MenuFazenda };
 // Itens do menu da empresa, dados pelo servidor (`menu` do /escopo, `crates/web/src/catalogo.rs`): o front não tem papel fixo.
-export type MenuEmpresa = { pessoas: boolean; cargos: boolean; categorias: boolean };
+export type MenuEmpresa = {
+	pessoas: boolean;
+	cargos: boolean;
+	categorias: boolean;
+	nova_fazenda: boolean;
+	editar_empresa: boolean;
+	novo_cartorio: boolean;
+};
 export type EmpresaEscopo = { id: number; nome: string; menu: MenuEmpresa; fazendas: FazendaEscopo[] };
 
 export type ResultadoEscopo =
@@ -23,20 +32,45 @@ function ehIdValido(valor: unknown): valor is number {
 	return typeof valor === 'number' && Number.isSafeInteger(valor) && valor > 0;
 }
 
-function lerFazenda(valor: unknown): FazendaEscopo | null {
+// Menu sem uma das três flags vira null: sem o dado, a casca falha em vez de mostrar ou esconder item por palpite.
+function lerMenuFazenda(valor: unknown): MenuFazenda | null {
 	if (!ehObjeto(valor)) return null;
-	const { id, nome, municipio } = valor;
-	if (!ehIdValido(id) || typeof nome !== 'string') return null;
-	// Município ausente é "sem informação", nunca vazio nem zero: chega como null e fica null.
-	return { id, nome, municipio: typeof municipio === 'string' ? municipio : null };
+	const { renomear_fazenda, nova_sub_area, lancar_matricula } = valor;
+	if (
+		typeof renomear_fazenda !== 'boolean' ||
+		typeof nova_sub_area !== 'boolean' ||
+		typeof lancar_matricula !== 'boolean'
+	) {
+		return null;
+	}
+	return { renomear_fazenda, nova_sub_area, lancar_matricula };
 }
 
-// Menu sem uma das três flags vira null: sem o dado, a casca falha em vez de mostrar ou esconder item por palpite.
+function lerFazenda(valor: unknown): FazendaEscopo | null {
+	if (!ehObjeto(valor)) return null;
+	const { id, nome, municipio, menu } = valor;
+	if (!ehIdValido(id) || typeof nome !== 'string') return null;
+	const menuLido = lerMenuFazenda(menu);
+	if (menuLido === null) return null;
+	// Município ausente é "sem informação", nunca vazio nem zero: chega como null e fica null.
+	return { id, nome, municipio: typeof municipio === 'string' ? municipio : null, menu: menuLido };
+}
+
+// Menu sem uma das flags vira null: sem o dado, a casca falha em vez de mostrar ou esconder item por palpite.
 function lerMenu(valor: unknown): MenuEmpresa | null {
 	if (!ehObjeto(valor)) return null;
-	const { pessoas, cargos, categorias } = valor;
-	if (typeof pessoas !== 'boolean' || typeof cargos !== 'boolean' || typeof categorias !== 'boolean') return null;
-	return { pessoas, cargos, categorias };
+	const { pessoas, cargos, categorias, nova_fazenda, editar_empresa, novo_cartorio } = valor;
+	if (
+		typeof pessoas !== 'boolean' ||
+		typeof cargos !== 'boolean' ||
+		typeof categorias !== 'boolean' ||
+		typeof nova_fazenda !== 'boolean' ||
+		typeof editar_empresa !== 'boolean' ||
+		typeof novo_cartorio !== 'boolean'
+	) {
+		return null;
+	}
+	return { pessoas, cargos, categorias, nova_fazenda, editar_empresa, novo_cartorio };
 }
 
 function lerEmpresa(valor: unknown): EmpresaEscopo | null {

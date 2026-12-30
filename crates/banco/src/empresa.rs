@@ -50,6 +50,8 @@ pub(crate) const CODIGO_UNICIDADE: &str = "23505";
 pub(crate) const RESTRICAO_CPF: &str = "pessoa_cpf_busca_idx";
 // Mensagem que a função levanta para nome repetido (código de unicidade, sem restrição nomeada).
 const MENSAGEM_NOME_DUPLICADO: &str = "nome_duplicado";
+// Índice único de nome ativo (0025): a corrida com renomear/outra criação chega sem a mensagem da função.
+const RESTRICAO_NOME_ATIVO: &str = "empresa_nome_ativo_unico";
 
 /// Transação com o contexto assinado da pessoa (escopo calculado pelo banco). Único caminho de abertura desta área.
 pub(crate) async fn transacao_do_solicitante<'a>(
@@ -147,6 +149,8 @@ async fn auditar_criacao(
             tipo: "Empresa",
             id: empresa_id,
             empresa_id: Some(empresa_id),
+            fazenda_id: None,
+            sub_area_id: None,
         },
     )
     .await?;
@@ -159,6 +163,8 @@ async fn auditar_criacao(
             tipo: "Pessoa",
             id: titular_id,
             empresa_id: Some(empresa_id),
+            fazenda_id: None,
+            sub_area_id: None,
         },
     )
     .await?;
@@ -176,6 +182,8 @@ async fn auditar_criacao(
             tipo: "Concessao",
             id: concessao_id,
             empresa_id: Some(empresa_id),
+            fazenda_id: None,
+            sub_area_id: None,
         },
     )
     .await?;
@@ -195,7 +203,8 @@ fn traduzir(erro: sqlx::Error) -> ErroCriarEmpresa {
         }
         Some(banco)
             if banco.code().as_deref() == Some(CODIGO_UNICIDADE)
-                && banco.message() == MENSAGEM_NOME_DUPLICADO =>
+                && (banco.message() == MENSAGEM_NOME_DUPLICADO
+                    || banco.constraint() == Some(RESTRICAO_NOME_ATIVO)) =>
         {
             ErroCriarEmpresa::NomeDuplicado
         }

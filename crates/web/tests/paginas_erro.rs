@@ -11,6 +11,21 @@ use tower::ServiceExt;
 
 // Build mínimo: só a casca do SvelteKit (spa.html com a meta CSP que o axum lê). Sem o arquivo, a casca não sai.
 const CASCA: &str = "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'\"><title>GeoPortal</title><link href=\"/_app/immutable/assets/0.css\" rel=\"stylesheet\"></head><body>CASCA-SPA</body></html>";
+// Páginas SPA que o axum serve depois de conferir a sessão (gestão e território); a mesma lista para o caminho feliz e o negativo.
+const PAGINAS_DE_GESTAO: [&str; 12] = [
+    "/empresa/3/cargos",
+    "/empresa/3/categorias-de-dado",
+    "/lista-fazendas",
+    "/empresa/3/editar",
+    "/empresa/3/nova-fazenda",
+    "/empresa/3/novo-cartorio",
+    "/empresa/3/fazenda/4/renomear",
+    "/empresa/3/fazenda/4/nova-sub-area",
+    "/empresa/3/fazenda/4/lancar-matricula",
+    "/empresa/3/fazenda/4/sub-area/5/renomear",
+    "/matricula/6/ajustar",
+    "/matricula/6/tornar-vigente",
+];
 
 fn build_com_casca(nome: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("phati-casca-{nome}-{}", std::process::id()));
@@ -524,7 +539,7 @@ async fn paginas_de_gestao_entregam_casca_spa_com_sessao_e_redirecionam_sem_sess
     let app = app_com_casca(&pool, build_com_casca("gestao")).await;
     let cookie = common::sessao_para(&pool, 30).await;
 
-    for caminho in ["/empresa/3/cargos", "/empresa/3/categorias-de-dado"] {
+    for caminho in PAGINAS_DE_GESTAO {
         let resposta = requisitar(&app, Some(&cookie), Some("text/html"), caminho).await;
         assert_eq!(resposta.status(), StatusCode::OK, "{caminho}");
         assert_eq!(
