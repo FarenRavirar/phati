@@ -40,7 +40,8 @@ test('MCP encaminha os argumentos do wrapper em array e propaga rc e saída', ()
     chamadaWrapper = args;
     return { stdout: 'saída sintética', stderr: 'aviso sintético', status: 3 };
   }));
-  assert.equal(chamadaWrapper[1].join('|'), '--luna|/nao/existe/phati|tarefa');
+  assert.equal(chamadaWrapper[0], path.join(__dirname, 'phati-executor-deepseek'));
+  assert.deepEqual(chamadaWrapper[1], ['--luna', '/nao/existe/phati', 'tarefa']);
   assert.equal(chamadaWrapper[2].encoding, 'utf8');
   assert.equal(resposta.result.isError, true);
   assert.equal(resposta.result.content[0].text, 'saída sintéticaaviso sintético');

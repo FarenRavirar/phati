@@ -2281,7 +2281,7 @@ test('afetados rust execução: crate sem alvo de lib (só bin) roda nextest e n
 const SCRIPT_NOVEGADOR_RUST = path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador-rust.sh');
 const SCRIPT_NOVEGADOR = path.join(RAIZ, 'scripts', 'turbo', 'testes-navegador.sh');
 
-function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false, falhaCompilacao = false, montagemHost = false } = {}) {
+function ambienteNavegadorRust({ reusa = false, falhaUp = false, bancoTcpIndisponivel = false, manter = false, falhaCompilacao = false, montagemHost = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rust-nav-'));
   const bin = path.join(tmp, 'bin');
   fs.mkdirSync(bin);
@@ -2299,7 +2299,7 @@ function ambienteNavegadorRust({ reusa = false, falhaUp = false, manter = false,
     // Pilha reusada: o app mostra a montagem do target e a imagem (o runner confere antes de compilar).
     `if [ "$1" = inspect ]; then case "$*" in *Mounts*) printf '${montagemHost ? 'bind:/home/ubuntu/phati-dev/target' : 'volume:phati020-rust-target'}\\n';; *Config.Image*) printf '%s\\n' "$FAKE_IMAGEM";; *) printf 'true\\n';; esac; exit 0; fi`,
     `if [ "$1" = run ]; then ${falhaCompilacao ? 'exit 101' : 'exit 0'}; fi`,
-    `if [[ " $* " == *" up -d "* ]]; then ${falhaUp ? 'exit 1' : 'touch "$FAKE_SAUDE_OK"'}; fi`,
+    `if [[ " $* " == *" up -d "* ]]; then ${bancoTcpIndisponivel ? 'printf \"banco unhealthy: pg_isready TCP indisponivel\\n\" >&2; exit 1' : falhaUp ? 'exit 1' : 'touch \"$FAKE_SAUDE_OK\"'}; fi`,
     'exit 0',
   ].join('\n'));
   escrever('npx', 'printf \'npx %s url=%s alvo=%s\\n\' "$*" "${PHATI_URL_NAVEGADOR:-}" "${PHATI_ALVO_RUST:-}" >>"$FAKE_LOG"');
@@ -2378,7 +2378,9 @@ test('runner Rust de navegador: delega a prontidão TCP ao healthcheck do banco 
     assert.ok(!linhas.some((l) => l.includes('pg_isready -h 127.0.0.1')), `runner repete o healthcheck TCP: ${linhas.join(' | ')}`);
     const compose = fs.readFileSync(path.join(RAIZ, 'infra', 'rust', 'compose.dev.yaml'), 'utf8');
     assert.match(compose, /healthcheck:[\s\S]*?pg_isready -h 127\.0\.0\.1/);
-    assert.match(compose, /depends_on:[\s\S]*?condition: service_healthy/);
+    const dependenciaMigracao = /\n  migracao:\n(?:    .*\n)*?    depends_on:\n      banco: \{condition: service_healthy\}/;
+    assert.match(compose, dependenciaMigracao);
+    assert.doesNotMatch(compose.replace('banco: {condition: service_healthy}', 'banco: {condition: service_started}'), dependenciaMigracao);
   } finally {
     fs.rmSync(ambiente.tmp, { recursive: true, force: true });
   }
@@ -2425,6 +2427,21 @@ test('runner Rust de navegador: pilha reusada com target do host (transição ho
     assert.ok(!linhas.some((l) => l.startsWith('docker run ')), `compilou com pilha incompatível: ${linhas.join(' | ')}`);
     assert.ok(!linhas.some((l) => l.includes(' down ')), `derrubou a pilha reusada: ${linhas.join(' | ')}`);
     assert.ok(!linhas.some((l) => l.startsWith('npx ')), 'rodou navegador com pilha incompatível');
+  } finally {
+    fs.rmSync(ambiente.tmp, { recursive: true, force: true });
+  }
+});
+
+test('runner Rust de navegador: banco sem prontidão TCP interrompe o up antes do seed e do Playwright', () => {
+  const ambiente = ambienteNavegadorRust({ bancoTcpIndisponivel: true });
+  try {
+    const r = executarNavegadorRust(['navegador/rust-mapa.spec.js'], ambiente);
+    assert.notEqual(r.status, 0, 'banco sem prontidão TCP deve reprovar o runner');
+    assert.match(r.stderr, /banco unhealthy: pg_isready TCP indisponivel/);
+    const linhas = logNavegadorRust(ambiente);
+    assert.ok(linhas.some((l) => l.includes(' up -d --build')), linhas.join(' | '));
+    assert.ok(linhas.some((l) => l.includes(' down ')), `trap não limpou após falha TCP: ${linhas.join(' | ')}`);
+    assert.ok(!linhas.some((l) => l.includes(' exec ')), `executou seed com banco indisponível: ${linhas.join(' | ')}`);
   } finally {
     fs.rmSync(ambiente.tmp, { recursive: true, force: true });
   }
