@@ -281,16 +281,16 @@ test('Luna em aprovação pendente (status aprovacao, rc 8) não libera o DeepSe
   motivo(pre(home, ID, 'Agent', { subagent_type: 'executor', prompt: 'tarefa' }));
 });
 
-test('wrapper Luna que falha imprime o próximo passo com DeepSeek, não com Haiku (formato real da saída)', () => {
-  const repo = path.join(__dirname, '..', '..');
-  const r = spawnSync('bash', [path.join(repo, 'scripts', 'phati-executor-deepseek'), '--luna', repo, 'tarefa'], {
-    encoding: 'utf8',
-    env: { ...process.env, PHATI_EXECUTORES_CONFIG: path.join(repo, 'scripts', 'sem-configuracao-teste.env'), PHATI_OPENCODE_BIN: '/nao/existe/opencode' },
-  });
-  assert.equal(r.status, 3);
-  assert.match(r.stdout, /^status: indisponivel$/m);
-  assert.match(r.stdout, /^proximo: chame phati-executor-deepseek --deepseek /m);
-  assert.doesNotMatch(r.stdout, /Haiku/);
+test('status indisponivel do wrapper Luna grava fallback DeepSeek até o próximo prompt', () => {
+  const home = homeTemp();
+  prompt(home, ID, 'use luna como padrão');
+  gate.processarPostToolUse({
+    tool_name: 'Bash',
+    session_id: ID,
+    tool_input: { command: LUNA_OPENCODE },
+    tool_response: { stdout: 'status: indisponivel\nproximo: chame phati-executor-deepseek --deepseek /tmp/repo tarefa\n' },
+  }, home);
+  assert.equal(gate.lerEstado(gate.caminhoEstado(home, ID)).falha_luna, true);
 });
 
 test('escolha "Luna (Recommended)" e "Luna (Recomendado)" gravam luna; rótulo fora da lista não grava', () => {
@@ -1351,6 +1351,21 @@ test('ls do wrapper não dispara negação, nem com padrão haiku nem no pico se
 });
 
 // --- Janela recusada e pergunta sobre o pico do DeepSeek -------------------
+
+test('no pico, texto que só cita o wrapper Luna não aciona a trava do DeepSeek', () => {
+  const home = homeTemp();
+  const pico = '2026-12-02T02:00:00Z';
+  for (const command of [
+    "echo 'phati-executor-deepseek --luna /dir tarefa'",
+    "printf '%s' 'phati-executor-deepseek --luna /dir tarefa'",
+    'git commit -m "phati-executor-deepseek --luna"',
+  ]) permitido(pre(home, ID, 'Bash', { command }, { PHATI_AGORA_UTC: pico }));
+  // A chamada real ao DeepSeek segue bloqueada sem aprovação do pico.
+  assert.equal(
+    motivo(pre(home, ID, 'Bash', { command: 'phati-executor-deepseek /dir tarefa' }, { PHATI_AGORA_UTC: pico })),
+    gate.PICO_DEEPSEEK_MSG,
+  );
+});
 
 test('janela recusada nega AskUserQuestion que cita o pico do DeepSeek, com ou sem padrão', () => {
   const pergunta = { questions: [{ question: PERGUNTA_PICO, options: [{ label: 'Sim', description: 'continuar' }] }] };
