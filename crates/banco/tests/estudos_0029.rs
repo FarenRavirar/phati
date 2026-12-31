@@ -4,6 +4,8 @@
 // descartável (common::banco). Cada caminho infeliz compara o efeito: a linha recusada não fica no banco.
 mod common;
 
+use dominio::catalogo::camada_esperada_valida;
+use dominio::catalogo::nome_de_estudo_disponivel;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 
 // Migração 0029 embutida: o teste executa o bloco de concessão real do arquivo, não uma cópia dele.
@@ -414,95 +416,196 @@ async fn administrador_cria_tipo_camada_e_estudo() {
     assert!(tipo_novo > 0 && camada_nova > 0 && estudo_novo > 0);
 }
 
+// Nome único entre ativos da fazenda, sem caixa: regra do servidor/domínio (spec 024 R5), sem índice único novo em
+// tabela existente (spec 009 R4 e R5). Antes da correção o índice estudo_nome_ativo_unico existia e o segundo INSERT
+// falhava com unique_violation.
 #[tokio::test]
-async fn nome_de_estudo_ativo_repetido_na_fazenda_e_recusado_sem_caixa() {
+async fn nome_de_estudo_unico_fica_no_dominio_sem_estreitar_estudo() {
     let pool = common::banco().await;
     let a = common::empresa(&pool).await;
     let tipo_a = tipo(&pool, a.id, &nome_unico("Tipo indice")).await;
-    let nome = nome_unico("Estudo Repetido");
-    let primeiro = estudo(&pool, a.id, a.fazenda_a, tipo_a, &nome).await;
 
-    let erro = sqlx::query(
-        "INSERT INTO app.estudo (empresa_id, fazenda_id, tema_id, nome) VALUES ($1, $2, $3, $4)",
+    let indice: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM pg_indexes
+             WHERE schemaname = 'app' AND indexname = 'estudo_nome_ativo_unico')",
     )
-    .bind(a.id)
-    .bind(a.fazenda_a)
-    .bind(tipo_a)
-    .bind(nome.to_uppercase())
-    .execute(&pool)
+    .fetch_one(&pool)
     .await
-    .expect_err("nome repetido sem caixa, entre ativos da fazenda, é recusado");
+    .unwrap();
     assert!(
-        erro.to_string().contains("estudo_nome_ativo_unico"),
-        "erro inesperado: {erro}"
+        !indice,
+        "migração aditiva não cria índice único novo em app.estudo"
     );
 
-    // Outra fazenda da mesma empresa aceita o mesmo nome.
-    estudo(&pool, a.id, a.fazenda_b, tipo_a, &nome).await;
+    let nome = nome_unico("Estudo Repetido");
+    assert!(!nome_de_estudo_disponivel(
+        &nome.to_uppercase(),
+        std::slice::from_ref(&nome)
+    ));
+    let outro = nome_unico("Estudo Novo");
+    assert!(nome_de_estudo_disponivel(
+        &outro,
+        std::slice::from_ref(&nome)
+    ));
 
-    // Arquivado sai do índice parcial: o nome volta a valer na mesma fazenda.
-    sqlx::query("UPDATE app.estudo SET arquivada_em = now(), arquivada_por_id = $2, arquivamento = gen_random_uuid() WHERE id = $1")
-        .bind(primeiro)
-        .bind(a.admin)
-        .execute(&pool)
-        .await
-        .unwrap();
+    // O banco não estreita a tabela existente: dois ativos com o mesmo nome entram; o domínio é a barreira.
     estudo(&pool, a.id, a.fazenda_a, tipo_a, &nome).await;
+    estudo(&pool, a.id, a.fazenda_a, tipo_a, &nome.to_uppercase()).await;
+    // Outra fazenda da mesma empresa também aceita o mesmo nome.
+    estudo(&pool, a.id, a.fazenda_b, tipo_a, &nome).await;
 }
 
 #[tokio::test]
 async fn indices_da_0029_existem_no_catalogo() {
     let pool = common::banco().await;
     let existentes: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pg_indexes WHERE schemaname = 'app' AND indexname IN ('estudo_nome_ativo_unico', 'camada_esperada_sigla_ativa_unica', 'tema_nome_ativo_unico')",
+        "SELECT count(*) FROM pg_indexes WHERE schemaname = 'app' AND indexname IN ('camada_esperada_sigla_ativa_unica', 'tema_nome_ativo_unico')",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(existentes, 3);
+    assert_eq!(existentes, 2);
+    let estreita: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM pg_indexes
+             WHERE schemaname = 'app' AND indexname = 'estudo_nome_ativo_unico')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !estreita,
+        "0029 não pode criar índice único novo em app.estudo (migração aditiva)"
+    );
 }
 
-const CASOS_CAMADA_RECUSADA: [(&str, &str, &str, &str, i16, &str); 4] = [
-    (
-        "geometria desconhecida",
-        "{linha,xyz}",
-        "obrigatoria",
-        "#2E7D6B",
-        0,
+#[tokio::test]
+async fn geometrias_e_obrigatoriedade_ficam_no_dominio_sem_check_em_coluna_existente() {
+    let pool = common::banco().await;
+    for nome in [
         "camada_esperada_geometrias_conhecidas",
-    ),
-    (
-        "obrigatoriedade fora da lista",
-        "{ponto}",
+        "camada_esperada_obrigatoriedade_conhecida",
+    ] {
+        let existe: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM pg_constraint
+                 WHERE conrelid = 'app.camada_esperada'::regclass AND conname = $1)",
+        )
+        .bind(nome)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            !existe,
+            "migração aditiva não cria CHECK em coluna existente: {nome}"
+        );
+    }
+    assert!(!camada_esperada_valida(
+        &["ponto".to_owned(), "xyz".to_owned()],
+        "obrigatoria"
+    ));
+    assert!(!camada_esperada_valida(&["ponto".to_owned()], "talvez"));
+    assert!(camada_esperada_valida(
+        &["ponto".to_owned(), "raster".to_owned()],
+        "quando_aplicavel"
+    ));
+
+    // O banco não estreita a tabela existente: grava valor fora da lista que o domínio recusa; o domínio é a barreira.
+    let a = common::empresa(&pool).await;
+    let tipo_a = tipo(&pool, a.id, &nome_unico("Tipo dominio")).await;
+    inserir_camada_checada(
+        &pool,
+        a.id,
+        tipo_a,
+        "{ponto,xyz}",
         "talvez",
         "#2E7D6B",
-        0,
-        "camada_esperada_obrigatoriedade_conhecida",
-    ),
+        "#2E7D6B",
+        "#2E7D6B",
+        Some(0),
+    )
+    .await
+    .expect("coluna existente sem CHECK novo aceita a linha; o domínio recusa");
+}
+
+type CasoCamada = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<i16>,
+    &'static str,
+);
+const CASOS_CAMADA_RECUSADA: [CasoCamada; 5] = [
     (
         "cor sem #",
         "{ponto}",
         "opcional",
         "vermelho",
-        0,
+        "#2E7D6B",
+        "#2E7D6B",
+        Some(0),
         "camada_esperada_cor_check",
+    ),
+    (
+        "preenchimento sem #",
+        "{ponto}",
+        "opcional",
+        "#2E7D6B",
+        "verde",
+        "#2E7D6B",
+        Some(0),
+        "camada_esperada_preenchimento_check",
+    ),
+    (
+        "contorno sem #",
+        "{ponto}",
+        "opcional",
+        "#2E7D6B",
+        "#2E7D6B",
+        "azul",
+        Some(0),
+        "camada_esperada_contorno_check",
     ),
     (
         "transparência acima de 100",
         "{ponto}",
         "opcional",
         "#2E7D6B",
-        101,
+        "#2E7D6B",
+        "#2E7D6B",
+        Some(101),
+        "camada_esperada_transparencia_check",
+    ),
+    (
+        "transparência abaixo de zero",
+        "{ponto}",
+        "opcional",
+        "#2E7D6B",
+        "#2E7D6B",
+        "#2E7D6B",
+        Some(-1),
         "camada_esperada_transparencia_check",
     ),
 ];
 #[tokio::test]
-async fn camada_esperada_recusa_geometria_obrigatoriedade_cor_e_transparencia_fora_da_lista() {
+async fn camada_esperada_recusa_cor_preenchimento_contorno_e_transparencia_fora_da_faixa() {
     let pool = common::banco().await;
     let a = common::empresa(&pool).await;
     let tipo_a = tipo(&pool, a.id, &nome_unico("Tipo checks")).await;
-    for (rotulo, geometrias, obrigatoriedade, cor, transparencia, restricao) in
-        CASOS_CAMADA_RECUSADA
+    for (
+        rotulo,
+        geometrias,
+        obrigatoriedade,
+        cor,
+        preenchimento,
+        contorno,
+        transparencia,
+        restricao,
+    ) in CASOS_CAMADA_RECUSADA
     {
         let erro = inserir_camada_checada(
             &pool,
@@ -511,13 +614,15 @@ async fn camada_esperada_recusa_geometria_obrigatoriedade_cor_e_transparencia_fo
             geometrias,
             obrigatoriedade,
             cor,
+            preenchimento,
+            contorno,
             transparencia,
         )
         .await
         .expect_err(rotulo);
         assert!(erro.to_string().contains(restricao), "{rotulo}: {erro}");
     }
-    // Controle positivo: a mesma linha com valores da lista entra.
+    // Controle positivo: a mesma linha com valores válidos entra.
     inserir_camada_checada(
         &pool,
         a.id,
@@ -525,13 +630,57 @@ async fn camada_esperada_recusa_geometria_obrigatoriedade_cor_e_transparencia_fo
         "{ponto,raster}",
         "quando_aplicavel",
         "#2e7d6b",
-        100,
+        "#2e7d6b",
+        "#2e7d6b",
+        Some(100),
     )
     .await
     .expect("valores válidos entram");
 }
 
+#[tokio::test]
+async fn transparencia_ausente_fica_nula_sem_zero_inferido() {
+    let pool = common::banco().await;
+    let (is_nullable, default): (String, Option<String>) = sqlx::query_as(
+        "SELECT is_nullable::text, column_default FROM information_schema.columns
+         WHERE table_schema = 'app' AND table_name = 'camada_esperada' AND column_name = 'transparencia'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(is_nullable, "YES", "transparência ausente é NULL, não zero");
+    assert!(
+        default.is_none(),
+        "D195 em aberto: nenhum valor é inferido como padrão: {default:?}"
+    );
+
+    let a = common::empresa(&pool).await;
+    let tipo_a = tipo(&pool, a.id, &nome_unico("Tipo transparencia")).await;
+    let sem_valor = camada_esperada(&pool, a.id, tipo_a, &nome_unico("SemTransp")).await;
+    let lido: Option<i16> =
+        sqlx::query_scalar("SELECT transparencia FROM app.camada_esperada WHERE id = $1")
+            .bind(sem_valor)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(lido, None, "ausente não vira zero");
+
+    sqlx::query("UPDATE app.camada_esperada SET transparencia = 0 WHERE id = $1")
+        .bind(sem_valor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let zero: Option<i16> =
+        sqlx::query_scalar("SELECT transparencia FROM app.camada_esperada WHERE id = $1")
+            .bind(sem_valor)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(zero, Some(0), "zero explícito é distinto de ausente");
+}
+
 // Insere uma camada esperada com os campos checados pelo banco; a sigla sai única a cada chamada.
+#[allow(clippy::too_many_arguments)]
 async fn inserir_camada_checada(
     pool: &PgPool,
     empresa: i64,
@@ -539,11 +688,13 @@ async fn inserir_camada_checada(
     geometrias: &str,
     obrigatoriedade: &str,
     cor: &str,
-    transparencia: i16,
+    preenchimento: &str,
+    contorno: &str,
+    transparencia: Option<i16>,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
     sqlx::query(
         "INSERT INTO app.camada_esperada (empresa_id, tema_id, sigla, nome, geometrias, obrigatoriedade, ordem_cadastro, ordem_desenho, cor, preenchimento, contorno, transparencia)
-         VALUES ($1, $2, $3, 'Camada', $4::text[], $5, 1, 1, $6, '#2E7D6B', '#2E7D6B', $7)",
+         VALUES ($1, $2, $3, 'Camada', $4::text[], $5, 1, 1, $6, $7, $8, $9)",
     )
     .bind(empresa)
     .bind(tipo)
@@ -551,6 +702,8 @@ async fn inserir_camada_checada(
     .bind(geometrias)
     .bind(obrigatoriedade)
     .bind(cor)
+    .bind(preenchimento)
+    .bind(contorno)
     .bind(transparencia)
     .execute(pool)
     .await

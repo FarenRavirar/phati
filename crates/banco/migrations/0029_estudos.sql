@@ -2,25 +2,21 @@
 -- Sem CREATE TABLE, sem remoção, sem renomeação e sem estreitamento (AGENTS §Código; spec 009 R4 e R5). Não cria src_exigido
 -- (é da 023 T1.5) nem publico_id nem as colunas da 0027 da 023.
 
--- (a) camada_esperada: configuração inicial de simbologia por tipo de camada (R2, D195). Valores provisórios: as cores
--- --camada-1..6 de servidor/projeto/static/projeto/agrion/tokens/colors.css, com --camada-1 como padrão da coluna.
--- Transparência não tem fonte no Django: 0 (opaco) é valor provisório, inferência a confirmar com a Tati (D195).
+-- (a) camada_esperada: configuração inicial de simbologia por tipo de camada (R2, D195; D227 para as cores). Valores
+-- provisórios: as cores --camada-1..6 de servidor/projeto/static/projeto/agrion/tokens/colors.css, com --camada-1 como
+-- padrão da coluna. Transparência não tem fonte no Django nem na decisão D227: a paleta definitiva da Tati (D195) segue
+-- em aberto. Ausente não é zero: coluna nula e sem default; nenhum valor é inferido.
 ALTER TABLE app.camada_esperada
     ADD COLUMN cor text NOT NULL DEFAULT '#2E7D6B' CHECK (cor ~ '^#[0-9A-Fa-f]{6}$'),
     ADD COLUMN preenchimento text NOT NULL DEFAULT '#2E7D6B' CHECK (preenchimento ~ '^#[0-9A-Fa-f]{6}$'),
     ADD COLUMN contorno text NOT NULL DEFAULT '#2E7D6B' CHECK (contorno ~ '^#[0-9A-Fa-f]{6}$'),
-    ADD COLUMN transparencia smallint NOT NULL DEFAULT 0 CHECK (transparencia BETWEEN 0 AND 100);
+    ADD COLUMN transparencia smallint CHECK (transparencia BETWEEN 0 AND 100);
 
--- (a) camada_esperada: valores fechados, os mesmos do Django (servidor/catalogo/models.py GEOMETRIAS e OBRIGATORIEDADES).
-ALTER TABLE app.camada_esperada
-    ADD CONSTRAINT camada_esperada_geometrias_conhecidas
-        CHECK (geometrias <@ ARRAY['ponto', 'linha', 'poligono', 'raster']::text[]),
-    ADD CONSTRAINT camada_esperada_obrigatoriedade_conhecida
-        CHECK (obrigatoriedade IN ('obrigatoria', 'opcional', 'quando_aplicavel'));
+-- (a) camada_esperada: geometrias e obrigatoriedade já existem na tabela (0003); os valores fechados ficam no
+-- servidor/domínio (dominio::catalogo::camada_esperada_valida), sem CHECK em coluna de tabela existente (spec 009 R4 e R5).
 
--- (b) estudo: nome único entre os ativos da fazenda, sem diferenciar maiúscula (Django `_nome_ativo_unico('catalogo_estudo', 'fazenda')`, R5).
-CREATE UNIQUE INDEX estudo_nome_ativo_unico ON app.estudo (empresa_id, fazenda_id, lower(nome))
-    WHERE arquivada_em IS NULL;
+-- (b) estudo: nome único entre ativos da fazenda, sem diferenciar maiúscula (R5), fica no servidor/domínio
+-- (dominio::catalogo::nome_de_estudo_disponivel), sem índice único novo em tabela existente (spec 009 R4 e R5).
 
 -- (d) envio_camada: camada informada exige camada esperada (R7). A regra fica no servidor
 -- (dominio::catalogo::camada_do_envio_valida), não em CHECK na tabela existente: migração aditiva não estreita

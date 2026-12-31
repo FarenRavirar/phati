@@ -1,7 +1,6 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/state';
-	import Casca from '../../../../../../lib/casca/Casca.svelte';
 	import { lerId } from '../../../../../../lib/territorio/escrita';
 	import {
 		buscarPendencias,
@@ -11,11 +10,17 @@
 	} from '../../../../../../lib/territorio/pendencias';
 	import { formatarUtc } from '../../../../../../lib/territorio/matricula';
 
+	type Motivo = '' | 'sessao' | 'nao_encontrado' | 'acesso_negado' | 'falha';
+	type EstadoInicial = { carregando?: boolean; motivo?: Motivo; dados?: Pendencias | null };
+
+	// A Casca é do layout empresa/+layout.svelte: a página não duplica a navegação.
+	// `estadoInicial` existe só para o teste renderizar os estados sem DOM; em produção fica o padrão (carregando).
+	let { estadoInicial }: { estadoInicial?: EstadoInicial } = $props();
 	const empresa = lerId(page.params.empresa) ?? '';
 	const fazenda = lerId(page.params.fazenda) ?? '';
-	let dados = $state<Pendencias | null>(null);
-	let carregando = $state(true);
-	let motivo = $state<'' | 'sessao' | 'nao_encontrado' | 'acesso_negado' | 'falha'>('');
+	let dados = $state<Pendencias | null>(untrack(() => estadoInicial?.dados ?? null));
+	let carregando = $state(untrack(() => estadoInicial?.carregando ?? true));
+	let motivo = $state<Motivo>(untrack(() => estadoInicial?.motivo ?? ''));
 	// Pedido mais novo vence: clique rápido não mostra resposta de página antiga.
 	let pedido = 0;
 
@@ -42,8 +47,7 @@
 	<title>Camadas · GeoPortal</title>
 </svelte:head>
 
-<Casca>
-	<section class="ag-painel">
+<section class="ag-painel">
 		<div class="ag-painel-topo">
 			<div>
 				<h1>Camadas</h1>
@@ -114,5 +118,4 @@
 				{/if}
 			{/if}
 		</div>
-	</section>
-</Casca>
+</section>

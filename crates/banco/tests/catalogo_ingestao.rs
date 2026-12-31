@@ -371,9 +371,31 @@ async fn srid_detectado_zero_e_recusado() {
         .expect("SRID positivo é aceito");
 }
 
+// Spec 023 R6 e spec 009 R4/R5: número único por camada é regra do servidor/domínio, não índice único novo em tabela
+// existente. Antes da correção o índice versao_camada_numero_por_camada_idx existia e o INSERT repetido dava 23505.
 #[tokio::test]
-async fn numero_de_versao_duplicado_na_camada_e_recusado() {
+async fn numero_de_versao_unico_fica_no_dominio_sem_indice_unico_novo() {
+    use dominio::catalogo::numero_de_versao_disponivel;
+
+    assert!(numero_de_versao_disponivel(None, &[1, 2]));
+    assert!(numero_de_versao_disponivel(Some(3), &[1, 2]));
+    assert!(!numero_de_versao_disponivel(Some(1), &[1, 2]));
+    assert!(numero_de_versao_disponivel(Some(1), &[2]));
+
     let pool = common::banco().await;
+    let indice: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM pg_indexes
+             WHERE schemaname = 'app' AND indexname = 'versao_camada_numero_por_camada_idx')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !indice,
+        "migração aditiva não cria índice único novo em app.versao_camada"
+    );
+
     let e = common::empresa(&pool).await;
     let c = camada(
         &pool,
@@ -400,12 +422,9 @@ async fn numero_de_versao_duplicado_na_camada_e_recusado() {
     inserir(Some(1), c)
         .await
         .expect("primeira versão 1 é aceita");
-    let erro = inserir(Some(1), c).await.unwrap_err();
-    assert_eq!(
-        codigo_erro(erro),
-        "23505",
-        "número repetido na mesma camada deve dar unique_violation"
-    );
+    inserir(Some(1), c)
+        .await
+        .expect("o banco não estreita a tabela existente; o domínio recusa o repetido");
     inserir(Some(1), outra)
         .await
         .expect("mesmo número em outra camada é aceito");

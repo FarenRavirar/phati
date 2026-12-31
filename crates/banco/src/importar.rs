@@ -821,6 +821,105 @@ impl Importador<'_> {
     }
 
     /// Grava uma linha. Devolve `false` quando ela já existia (só tabelas sem id: a PK segura a repetição).
+    /// Regras de catálogo sem CHECK/índice único novo nas migrações aditivas (spec 009 R4/R5): a escrita do
+    /// importador aplica a mesma função de domínio da regra.
+    async fn conferir_regras_do_catalogo(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        tabela: &Tabela,
+        linha: &Map<String, Value>,
+    ) -> Result<(), ErroBanco> {
+        match tabela.origem {
+            "catalogo_camada_esperada" => Self::conferir_camada_esperada(linha)?,
+            "catalogo_estudo" => self.conferir_nome_de_estudo(tx, linha).await?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn conferir_camada_esperada(linha: &Map<String, Value>) -> Result<(), ErroBanco> {
+        let tabela = "catalogo_camada_esperada";
+        let geometrias = linha
+            .get("geometrias")
+            .and_then(Value::as_array)
+            .and_then(|itens| {
+                itens
+                    .iter()
+                    .map(|item| item.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<String>>>()
+            })
+            .ok_or_else(|| ErroBanco::ValorOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "geometrias".to_owned(),
+            })?;
+        let obrigatoriedade = linha
+            .get("obrigatoriedade")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ErroBanco::ValorOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "obrigatoriedade".to_owned(),
+            })?;
+        if !dominio::catalogo::camada_esperada_valida(&geometrias, obrigatoriedade) {
+            let campo = if dominio::catalogo::geometrias_conhecidas(&geometrias) {
+                "obrigatoriedade"
+            } else {
+                "geometrias"
+            };
+            return Err(ErroBanco::ValorOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: campo.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Nome de estudo compara com os ativos da fazenda no destino, incluindo linhas já gravadas nesta transação;
+    /// estudo arquivado só precisa de nome não vazio.
+    async fn conferir_nome_de_estudo(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        linha: &Map<String, Value>,
+    ) -> Result<(), ErroBanco> {
+        let tabela = "catalogo_estudo";
+        let nome = Self::campo_texto(linha, tabela, "nome")?;
+        let arquivado = linha
+            .get("arquivada_em")
+            .is_some_and(|valor| !valor.is_null());
+        let ativos = if arquivado {
+            Vec::new()
+        } else {
+            let empresa_origem = linha.get("empresa_id").cloned().unwrap_or(Value::Null);
+            let empresa = self.id_de("empresa", &empresa_origem)?.ok_or_else(|| {
+                ErroBanco::CampoOrigemInvalido {
+                    tabela: tabela.to_owned(),
+                    campo: "empresa_id".to_owned(),
+                }
+            })?;
+            let fazenda_origem = linha.get("fazenda_id").cloned().unwrap_or(Value::Null);
+            let fazenda = self.id_de("fazenda", &fazenda_origem)?.ok_or_else(|| {
+                ErroBanco::CampoOrigemInvalido {
+                    tabela: tabela.to_owned(),
+                    campo: "fazenda_id".to_owned(),
+                }
+            })?;
+            sqlx::query_scalar(
+                "SELECT nome FROM app.estudo
+                  WHERE empresa_id = $1 AND fazenda_id = $2 AND arquivada_em IS NULL",
+            )
+            .bind(empresa)
+            .bind(fazenda)
+            .fetch_all(&mut **tx)
+            .await?
+        };
+        if !dominio::catalogo::nome_de_estudo_disponivel(nome, &ativos) {
+            return Err(ErroBanco::ValorOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "nome".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     async fn inserir_linha(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
@@ -932,6 +1031,7 @@ impl Importador<'_> {
                 ja_importadas += 1;
                 continue;
             }
+            self.conferir_regras_do_catalogo(tx, tabela, linha).await?;
             if self
                 .inserir_linha(tx, tabela, linha, &fonte_id, jsonb)
                 .await?
@@ -1195,12 +1295,38 @@ pub async fn importar_com_plataforma(
             .collect(),
     };
     gravar_tudo(&mut imp, &mut tx, linhas).await?;
+    conferir_numeros_de_versao_do_destino(&mut tx).await?;
     // As ações ver_tabela_atributos (0011), lancar_matricula (0026), criar_estudo e gerenciar_tipo_estudo (0029) não
     // vêm do Django; as funções reaplicam as concessões aos cargos importados de forma idempotente.
     conceder_permissoes_cargos_importados(&mut tx).await?;
     concluir(&mut tx, &mut imp).await?;
     tx.commit().await?;
     Ok(imp.rel)
+}
+
+/// Versão de camada não é importada (0 linhas medidas no Django), mas a transação de escrita não pode confirmar um
+/// destino com número repetido na mesma camada: a regra vive no domínio (spec 023 R6; sem índice único novo na 0027).
+async fn conferir_numeros_de_versao_do_destino(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(), ErroBanco> {
+    let linhas: Vec<(i64, Option<i32>)> =
+        sqlx::query_as("SELECT camada_id, numero FROM app.versao_camada ORDER BY camada_id, id")
+            .fetch_all(&mut **tx)
+            .await?;
+    let mut usados: HashMap<i64, Vec<i32>> = HashMap::new();
+    for (camada_id, numero) in linhas {
+        let lista = usados.entry(camada_id).or_default();
+        if !dominio::catalogo::numero_de_versao_disponivel(numero, lista) {
+            return Err(ErroBanco::ValorOrigemInvalido {
+                tabela: "versao_camada".to_owned(),
+                campo: "numero".to_owned(),
+            });
+        }
+        if let Some(numero) = numero {
+            lista.push(numero);
+        }
+    }
+    Ok(())
 }
 
 /// Reaplica ações de catálogo que não vêm do Django aos cargos gravados pela importação.

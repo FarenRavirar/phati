@@ -175,6 +175,25 @@ async fn papel_app_sem_grant_nas_tabelas_sem_rota() {
 #[tokio::test]
 async fn app_le_envio_camada_so_nas_colunas_da_lista() {
     let pool = common::banco().await;
+    // Linha semeada: sem ela o zero seria tabela vazia, não RLS; e o controle positivo prova que a linha existe.
+    let envio: i64 = sqlx::query_scalar(
+        "INSERT INTO app.envio_camada (criado_por_id, empresa_id, fazenda_id, arquivo_temporario, hash_original, expira_em)
+         VALUES (30, 10, 20, 'tmp/semeado', repeat('a', 64), now() + interval '1 day') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let total_sem_rls: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM app.envio_camada WHERE id = $1")
+            .bind(envio)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        total_sem_rls, 1,
+        "controle positivo: a linha existe no banco"
+    );
+
     let mut conn = pool.acquire().await.unwrap();
     sqlx::query("SET ROLE app")
         .execute(&mut *conn)
@@ -186,7 +205,7 @@ async fn app_le_envio_camada_so_nas_colunas_da_lista() {
         .unwrap();
     assert_eq!(
         lista, 0,
-        "sem contexto, a RLS de envio_camada devolve zero linhas"
+        "sem contexto, a RLS de envio_camada devolve zero linhas mesmo com linha semeada"
     );
     for coluna in ["arquivo_temporario", "hash_original"] {
         let negada = sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
@@ -198,6 +217,11 @@ async fn app_le_envio_camada_so_nas_colunas_da_lista() {
         assert_eq!(codigo_de(negada), "42501", "app não pode ler {coluna}");
     }
     sqlx::query("RESET ROLE").execute(&mut *conn).await.unwrap();
+    sqlx::query("DELETE FROM app.envio_camada WHERE id = $1")
+        .bind(envio)
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

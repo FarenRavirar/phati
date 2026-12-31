@@ -1236,7 +1236,9 @@ async fn catalogo_impl(
 }
 
 // Camadas aguardando publicação da fazenda (Django `servidor/catalogo/pendencias.py`): não publicadas, não vencidas e
-// de qualquer autor. Só com `publicar_camada` na fazenda inteira; quem não tem recebe o 404 da fazenda inexistente.
+// de qualquer autor. Exige `publicar_camada` na fazenda inteira, a mesma ação do menu e do Django; a fazenda precisa
+// estar visível para a pessoa (ver na fazenda ou em sub-área, como `fazendas_autorizadas` do Django). A RLS de
+// `app.envio_camada` soma `ver` e `publicar_camada` (0030), então quem vê o link vê os dados; sem isso, 404 de inexistente.
 #[derive(Debug, Deserialize, Default)]
 pub struct ConsultaPendencias {
     pagina: Option<String>,

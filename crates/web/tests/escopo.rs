@@ -60,9 +60,10 @@ async fn escopo_lista_so_a_empresa_e_as_fazendas_da_pessoa() {
     pool.close().await;
 }
 
-// Camadas pendentes: só com `publicar_camada` na fazenda inteira (a mesma ação da lista e da tela); sem ela, flag falsa.
+// Camadas pendentes: exige `publicar_camada` na fazenda inteira e `ver` na fazenda ou em sub-área (a mesma regra da
+// lista, da tela e da RLS de envio_camada; quem vê o link vê os dados). Sem `publicar_camada` ou sem `ver`, flag falsa.
 #[tokio::test]
-async fn menu_de_fazenda_so_mostra_camadas_pendentes_com_publicar_camada() {
+async fn menu_de_fazenda_so_mostra_camadas_pendentes_com_publicar_camada_e_ver() {
     let (pool, base, nome) = common::banco_catalogo_isolado().await;
     let app = common::app_catalogo(&pool).await;
     let cookie = common::sessao_para(&pool, 37).await;
@@ -86,6 +87,25 @@ async fn menu_de_fazenda_so_mostra_camadas_pendentes_com_publicar_camada() {
     assert_eq!(
         empresa["fazendas"][0]["menu"]["camadas_pendentes"], true,
         "{empresa}"
+    );
+
+    // Negativo isolado: `publicar_camada` sem `ver` esconde a fazenda do escopo (RLS de fazenda exige ver), então o
+    // link não aparece; o endpoint também responde 404. Quem vê o link (ver na fazenda ou em sub-área) vê os dados.
+    sqlx::query(
+        "DELETE FROM app.cargo_permissao
+          WHERE cargo_id = 46 AND permissao_id IN (SELECT id FROM app.permissao WHERE chave = 'ver')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, corpo) =
+        corpo_de(requisitar(&app, Some(&cookie), Some("application/json"), "/escopo").await).await;
+    assert_eq!(status, StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_slice(&corpo).unwrap();
+    assert_eq!(
+        json["empresas"],
+        serde_json::json!([]),
+        "publicar_camada sem ver não pode mostrar o link: {json}"
     );
 
     common::limpar(&base, &nome).await;

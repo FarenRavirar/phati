@@ -4,20 +4,46 @@
 -- publico_id (estudo) ou não têm tema_id; versao_camada não tinha restrição única em numero (0009 criou a coluna sem UNIQUE).
 
 -- ===== Identificador público (R1): UUID aleatório, único, para as tabelas que a URL e a API expõem =====
-ALTER TABLE app.tema
-    ADD COLUMN publico_id uuid NOT NULL DEFAULT gen_random_uuid();
+-- Em tabela existente, ADD COLUMN com DEFAULT gen_random_uuid() reescreve a tabela inteira sob bloqueio (app.feicao sob
+-- lock). Por isso: coluna nula, preenche as linhas antigas, define o default para linhas novas e garante NOT NULL com
+-- constraint nomeada NOT VALID + VALIDATE (PostgreSQL 18), sem reescrita da tabela.
+-- As tabelas têm FORCE RLS: o UPDATE como dono (NOBYPASSRLS) alcança 0 linhas e o VALIDATE seguinte falha em banco com
+-- dados. Mesmo recurso da 0011 e da 0029: phati_migracao (BYPASSRLS) só no preenchimento (medido em
+-- migracao_0027_publico_id).
+ALTER TABLE app.tema ADD COLUMN publico_id uuid;
+SET LOCAL ROLE phati_migracao;
+UPDATE app.tema SET publico_id = gen_random_uuid() WHERE publico_id IS NULL;
+RESET ROLE;
+ALTER TABLE app.tema ALTER COLUMN publico_id SET DEFAULT gen_random_uuid();
+ALTER TABLE app.tema ADD CONSTRAINT tema_publico_id_not_null NOT NULL publico_id NOT VALID;
+ALTER TABLE app.tema VALIDATE CONSTRAINT tema_publico_id_not_null;
 CREATE UNIQUE INDEX tema_publico_id_idx ON app.tema (publico_id);
 
-ALTER TABLE app.camada
-    ADD COLUMN publico_id uuid NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE app.camada ADD COLUMN publico_id uuid;
+SET LOCAL ROLE phati_migracao;
+UPDATE app.camada SET publico_id = gen_random_uuid() WHERE publico_id IS NULL;
+RESET ROLE;
+ALTER TABLE app.camada ALTER COLUMN publico_id SET DEFAULT gen_random_uuid();
+ALTER TABLE app.camada ADD CONSTRAINT camada_publico_id_not_null NOT NULL publico_id NOT VALID;
+ALTER TABLE app.camada VALIDATE CONSTRAINT camada_publico_id_not_null;
 CREATE UNIQUE INDEX camada_publico_id_idx ON app.camada (publico_id);
 
-ALTER TABLE app.versao_camada
-    ADD COLUMN publico_id uuid NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE app.versao_camada ADD COLUMN publico_id uuid;
+SET LOCAL ROLE phati_migracao;
+UPDATE app.versao_camada SET publico_id = gen_random_uuid() WHERE publico_id IS NULL;
+RESET ROLE;
+ALTER TABLE app.versao_camada ALTER COLUMN publico_id SET DEFAULT gen_random_uuid();
+ALTER TABLE app.versao_camada ADD CONSTRAINT versao_camada_publico_id_not_null NOT NULL publico_id NOT VALID;
+ALTER TABLE app.versao_camada VALIDATE CONSTRAINT versao_camada_publico_id_not_null;
 CREATE UNIQUE INDEX versao_camada_publico_id_idx ON app.versao_camada (publico_id);
 
-ALTER TABLE app.feicao
-    ADD COLUMN publico_id uuid NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE app.feicao ADD COLUMN publico_id uuid;
+SET LOCAL ROLE phati_migracao;
+UPDATE app.feicao SET publico_id = gen_random_uuid() WHERE publico_id IS NULL;
+RESET ROLE;
+ALTER TABLE app.feicao ALTER COLUMN publico_id SET DEFAULT gen_random_uuid();
+ALTER TABLE app.feicao ADD CONSTRAINT feicao_publico_id_not_null NOT NULL publico_id NOT VALID;
+ALTER TABLE app.feicao VALIDATE CONSTRAINT feicao_publico_id_not_null;
 CREATE UNIQUE INDEX feicao_publico_id_idx ON app.feicao (publico_id);
 
 -- ===== Sistema de referência exigido pelo estudo (R2, D202): padrão SIRGAS 2000 (EPSG 4674) =====
@@ -35,9 +61,9 @@ ALTER TABLE app.camada
 ALTER TABLE app.versao_camada
     ADD COLUMN compoe_area boolean;
 
--- ===== Número de versão único por camada (0009 criou `numero` sem restrição única) =====
--- NULL é distinto no índice único: versão antiga sem número não conflita entre si.
-CREATE UNIQUE INDEX versao_camada_numero_por_camada_idx ON app.versao_camada (camada_id, numero);
+-- ===== Número de versão único por camada (R6): regra do servidor/domínio, sem índice único novo em tabela existente =====
+-- Migração aditiva não estreita esquema existente (spec 009 R4 e R5): a unicidade fica em
+-- dominio::catalogo::numero_de_versao_disponivel (None nunca conflita; dois Some iguais na mesma camada são recusados).
 
 -- ===== Envio de camada: tema, sistema original, SRID detectado e publicação (R2, R5, R9) =====
 -- Tema corrigível na publicação: FK composta com a empresa, então tema de outra empresa é recusado pelo banco.

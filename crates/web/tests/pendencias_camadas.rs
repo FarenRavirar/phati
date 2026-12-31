@@ -122,6 +122,60 @@ async fn infeliz_acesso_negado_pendentes_recebe_o_mesmo_404_da_fazenda_inexisten
     pool.close().await;
 }
 
+// Alinhamento com o menu e a RLS: `publicar_camada` sem `ver` não recebe o link nem os dados (mesmo 404 da
+// fazenda inexistente). O cargo 44 da fixture não tem `ver`; a permissão publicar_camada sozinha não abre a lista.
+#[tokio::test]
+async fn infeliz_publicar_camada_sem_ver_nao_lista_pendencias() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    preparar(&pool).await;
+    sqlx::query("INSERT INTO app.cargo_permissao (cargo_id, permissao_id) VALUES (44, 913)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 37).await;
+    let resposta = pedir(&app, Some(&cookie), ROTA).await;
+    assert_eq!(resposta.status(), StatusCode::NOT_FOUND);
+    let corpo = to_bytes(resposta.into_body(), 1024).await.unwrap();
+    assert!(!String::from_utf8_lossy(&corpo).contains("de-outro-autor"));
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
+// Paridade Django: `publicar_camada` na fazenda inteira e `ver` só numa sub-área mostram o link no menu e os dados
+// na lista. Antes da policy `envio_camada_publicar` (0030), a RLS exigia ver na fazenda inteira e a lista vinha vazia.
+#[tokio::test]
+async fn feliz_publicar_na_fazenda_com_ver_so_em_subarea_ve_link_e_dados() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    preparar(&pool).await;
+    sqlx::raw_sql(
+        "INSERT INTO app.pessoa (id, cpf, senha_hash) VALUES (39, 'removido:39', 'hash');
+         INSERT INTO app.cargo (id, empresa_id, nome, nivel, base) VALUES (47, 10, 'Publica na fazenda', 2, 'tecnico');
+         INSERT INTO app.cargo_permissao (cargo_id, permissao_id) VALUES (47, 913);
+         INSERT INTO app.concessao (id, pessoa_id, empresa_id, fazenda_id, sub_area_id, cargo_id) VALUES
+             (70, 39, 10, 20, NULL, 47),
+             (71, 39, 10, 20, 100, 43);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 39).await;
+    let escopo = pedir(&app, Some(&cookie), "/escopo").await;
+    assert_eq!(escopo.status(), StatusCode::OK);
+    let json = json_de(escopo).await;
+    assert_eq!(
+        json["empresas"][0]["fazendas"][0]["menu"]["camadas_pendentes"], true,
+        "{json}"
+    );
+    let resposta = pedir(&app, Some(&cookie), ROTA).await;
+    assert_eq!(resposta.status(), StatusCode::OK);
+    let corpo = json_de(resposta).await;
+    assert_eq!(corpo["total"], 2, "quem vê o link vê os dados: {corpo}");
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
 #[tokio::test]
 async fn infeliz_acesso_negado_pendentes_sem_sessao_vai_ao_login() {
     let (pool, base, nome) = common::banco_catalogo_isolado().await;
