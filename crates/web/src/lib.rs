@@ -784,8 +784,7 @@ pub fn roteador_com_envio(
             "/empresa/{empresa_id}/categorias-de-dado",
             get(pagina_gestao),
         )
-        // Páginas SPA de território (spec 022, Fase 7): mesma casca e mesma barreira de sessão das demais.
-        // A tela, a rota e o link de camadas pendentes entram na junção m, com o backend de phati-dev-m.
+        // Páginas SPA de território (spec 022, Fase 7) e camadas pendentes (spec 023): mesma casca e barreira de sessão.
         .route("/lista-fazendas", get(pagina_gestao))
         .route("/empresa/{empresa_id}/editar", get(pagina_gestao))
         .route("/empresa/{empresa_id}/nova-fazenda", get(pagina_gestao))
@@ -800,6 +799,10 @@ pub fn roteador_com_envio(
         )
         .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}/lancar-matricula",
+            get(pagina_gestao),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/camadas-pendentes",
             get(pagina_gestao),
         )
         .route(
@@ -834,6 +837,10 @@ pub fn roteador_com_envio(
         .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}/catalogo",
             get(catalogo::catalogo_da_fazenda),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/pendencias-camadas",
+            get(catalogo::pendencias_de_camadas),
         )
         .route(
             "/empresa/{empresa_id}/fazenda/{fazenda_id}/arvore",

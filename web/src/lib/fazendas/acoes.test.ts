@@ -15,7 +15,8 @@ const MENU_FAZENDA_VAZIO = {
 	renomear_fazenda: false,
 	nova_sub_area: false,
 	lancar_matricula: false,
-	tornar_revisao_vigente: false
+	tornar_revisao_vigente: false,
+	camadas_pendentes: false
 };
 
 function empresa(menu: Partial<EmpresaEscopo['menu']> = {}, fazendas: FazendaEscopo[] = []): EmpresaEscopo {
@@ -71,6 +72,15 @@ describe('ações da fazenda na lista de fazendas', () => {
 		expect(acoesDaFazenda(empresas, 10, 20)).toEqual([
 			{ rotulo: 'Nova sub-área', href: '/empresa/10/fazenda/20/nova-sub-area' }
 		]);
+	});
+
+	it('caminho feliz: mostra Camadas pendentes só quando o servidor libera publicar_camada', () => {
+		const liberado = [empresa({}, [fazenda(20, { camadas_pendentes: true })])];
+		expect(acoesDaFazenda(liberado, 10, 20)).toEqual([
+			{ rotulo: 'Camadas pendentes', href: '/empresa/10/fazenda/20/camadas-pendentes' }
+		]);
+		const negado = [empresa({}, [fazenda(20)])];
+		expect(acoesDaFazenda(negado, 10, 20)).toEqual([]);
 	});
 
 	it('caminho infeliz: fazenda fora do /escopo não ganha ação por palpite', () => {

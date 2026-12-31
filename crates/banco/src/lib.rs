@@ -640,6 +640,25 @@ pub async fn alcance_da_fazenda_na_transacao(
     Ok(AlcanceFazenda { visivel, inteira })
 }
 
+// Publicar camada (chave `publicar_camada`, catálogo da 0012): fazenda inteira, sem sub-área (alvo sem sub-área não
+// alcança concessão de sub-área). Mesma app.autorizado de pode_na_transacao_com_regra, sem lista de papéis.
+pub async fn pode_publicar_na_transacao(
+    tx: &mut Transaction<'_, Postgres>,
+    pessoa: i64,
+    empresa: i64,
+    fazenda: i64,
+) -> Result<bool, ErroBanco> {
+    let (permitido,): (bool,) = sqlx::query_as(
+        "SELECT app.autorizado($1, $2, NULL, 'publicar_camada') AND COALESCE((SELECT c.pessoa_id = $3 FROM app.contexto() c), false)",
+    )
+    .bind(empresa)
+    .bind(fazenda)
+    .bind(pessoa)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(permitido)
+}
+
 // Decide pela função SECURITY DEFINER app.autorizado (única regra de acesso do banco), sem
 // SELECT direto em tabela de permissão. O último termo exige que a pessoa pedida seja a do contexto.
 pub async fn pode_na_transacao_com_regra(

@@ -147,9 +147,11 @@ async fn papel_app_sem_grant_nas_tabelas_sem_rota() {
         .collect();
     // `pedido_redefinicao` tem rota desde a 0009 (esqueci e redefinir a senha): o papel `app` lê só com o contexto
     // da própria pessoa, com RLS. Essa prova fica em `crates/web/tests/redefinicao_envio.rs`, fora desta lista.
+    // `envio_camada` tem rota desde a 0028 (lista de pendências): o GRANT é por coluna, provado em
+    // `app_le_envio_camada_so_nas_colunas_da_lista` abaixo.
     for tabela in todas
         .into_iter()
-        .filter(|tabela| *tabela != "pedido_redefinicao")
+        .filter(|tabela| !matches!(*tabela, "pedido_redefinicao" | "envio_camada"))
     {
         let mut conn = pool.acquire().await.unwrap();
         sqlx::query("SET ROLE app")
@@ -165,6 +167,61 @@ async fn papel_app_sem_grant_nas_tabelas_sem_rota() {
         assert_eq!(codigo_de(negada), "42501", "app não pode ler {tabela}");
         sqlx::query("RESET ROLE").execute(&mut *conn).await.unwrap();
     }
+}
+
+// Spec 023 R9 (migração 0028): o papel `app` lê `app.envio_camada` só nas colunas que a lista usa. Caminho do arquivo
+// temporário e hash ficam negados (42501), mesmo com a tabela liberada por coluna. Mutação: um GRANT de tabela inteira
+// faz a segunda parte falhar.
+#[tokio::test]
+async fn app_le_envio_camada_so_nas_colunas_da_lista() {
+    let pool = common::banco().await;
+    // Linha semeada: sem ela o zero seria tabela vazia, não RLS; e o controle positivo prova que a linha existe.
+    let envio: i64 = sqlx::query_scalar(
+        "INSERT INTO app.envio_camada (criado_por_id, empresa_id, fazenda_id, arquivo_temporario, hash_original, expira_em)
+         VALUES (30, 10, 20, 'tmp/semeado', repeat('a', 64), now() + interval '1 day') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let total_sem_rls: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM app.envio_camada WHERE id = $1")
+            .bind(envio)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        total_sem_rls, 1,
+        "controle positivo: a linha existe no banco"
+    );
+
+    let mut conn = pool.acquire().await.unwrap();
+    sqlx::query("SET ROLE app")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let lista: i64 = sqlx::query_scalar("SELECT count(publico_id) FROM app.envio_camada")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        lista, 0,
+        "sem contexto, a RLS de envio_camada devolve zero linhas mesmo com linha semeada"
+    );
+    for coluna in ["arquivo_temporario", "hash_original"] {
+        let negada = sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
+            "SELECT {coluna} FROM app.envio_camada"
+        )))
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap_err();
+        assert_eq!(codigo_de(negada), "42501", "app não pode ler {coluna}");
+    }
+    sqlx::query("RESET ROLE").execute(&mut *conn).await.unwrap();
+    sqlx::query("DELETE FROM app.envio_camada WHERE id = $1")
+        .bind(envio)
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -428,7 +485,7 @@ async fn inserir_linhas_novas(
         .bind(eo).fetch_one(pool).await.unwrap();
     let estudo: i64 = sqlx::query_scalar("INSERT INTO app.estudo (empresa_id, fazenda_id, tema_id, nome) VALUES ($1, $2, $3, 'Estudo outro') RETURNING id")
         .bind(eo).bind(fo).bind(tema).fetch_one(pool).await.unwrap();
-    let camada_esperada: i64 = sqlx::query_scalar("INSERT INTO app.camada_esperada (empresa_id, tema_id, sigla, nome, geometrias, obrigatoriedade, ordem_cadastro, ordem_desenho) VALUES ($1, $2, 'S' || gen_random_uuid()::text, 'Camada outra', ARRAY['Polygon'], 'obrigatoria', 1, 1) RETURNING id")
+    let camada_esperada: i64 = sqlx::query_scalar("INSERT INTO app.camada_esperada (empresa_id, tema_id, sigla, nome, geometrias, obrigatoriedade, ordem_cadastro, ordem_desenho) VALUES ($1, $2, 'S' || gen_random_uuid()::text, 'Camada outra', ARRAY['poligono'], 'obrigatoria', 1, 1) RETURNING id")
         .bind(eo).bind(tema).fetch_one(pool).await.unwrap();
     let regra: i64 = sqlx::query_scalar("INSERT INTO app.regra (empresa_id, codigo, tipo) VALUES ($1, 'R-' || gen_random_uuid()::text, 'tipo_outro') RETURNING id")
         .bind(eo).fetch_one(pool).await.unwrap();
@@ -520,7 +577,7 @@ async fn checks_recusam_dado_invalido() {
     let tema = inserir_tema(&pool, 10).await;
     let camada: i64 = sqlx::query_scalar(
         "INSERT INTO app.camada_esperada (empresa_id, tema_id, sigla, nome, geometrias, obrigatoriedade, ordem_cadastro, ordem_desenho)
-         VALUES (10, $1, 'S' || gen_random_uuid()::text, 'Camada sintetica', ARRAY['Polygon'], 'obrigatoria', 1, 1) RETURNING id",
+         VALUES (10, $1, 'S' || gen_random_uuid()::text, 'Camada sintetica', ARRAY['poligono'], 'obrigatoria', 1, 1) RETURNING id",
     )
     .bind(tema)
     .fetch_one(&pool)

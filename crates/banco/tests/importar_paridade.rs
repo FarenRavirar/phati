@@ -39,8 +39,9 @@ const ESPERADO: [(&str, i64); 25] = [
 
 // Linhas que a migração grava no destino e a origem Django não tem: a 0011 cria `ver_tabela_atributos` (spec 021 R5) e a
 // 0012 cria as 44 ações que o Django dá aos cargos de base (spec 021 Fase 2, F1): 45 permissões no total.
-// `cargo_permissao`: ver_tabela_atributos e lancar_matricula concedidas ao cargo de Administrador importado.
-const EXTRA_DESTINO_MIGRACAO: &[(&str, i64)] = &[("permissao", 46), ("cargo_permissao", 2)];
+// `cargo_permissao`: ver_tabela_atributos, lancar_matricula, criar_estudo e gerenciar_tipo_estudo concedidas ao cargo
+// de Administrador importado.
+const EXTRA_DESTINO_MIGRACAO: &[(&str, i64)] = &[("permissao", 46), ("cargo_permissao", 4)];
 
 async fn importar_com(
     par: &common::ParImportacao,
@@ -326,6 +327,24 @@ async fn coluna_com_dado_sem_destino_recusa_sem_gravar() {
     let erro = importar_com(&par, &par.chave_origem()).await.unwrap_err();
     assert!(
         matches!(&erro, ErroBanco::ColunaSemDestino { tabela, coluna } if tabela == "catalogo_documento" && coluna == "revisao_id"),
+        "erro: {erro}"
+    );
+    assert_eq!(total_pessoas(&par.destino).await, 0, "nada gravado");
+    par.limpar().await;
+}
+
+#[tokio::test]
+async fn envio_com_camada_sem_esperada_recusa_no_servidor_sem_gravar() {
+    let par = common::par_importacao("envio_camada_sem_esperada").await;
+    sqlx::query(
+        "UPDATE catalogo_envio_camada SET camada_id = 1, camada_esperada_id = NULL WHERE id = 1",
+    )
+    .execute(&par.origem)
+    .await
+    .unwrap();
+    let erro = importar_com(&par, &par.chave_origem()).await.unwrap_err();
+    assert!(
+        matches!(&erro, ErroBanco::ValorOrigemInvalido { tabela, campo } if tabela == "catalogo_envio_camada" && campo == "camada_id"),
         "erro: {erro}"
     );
     assert_eq!(total_pessoas(&par.destino).await, 0, "nada gravado");

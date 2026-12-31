@@ -21,6 +21,7 @@ const AREA_NA_FORMA = /^[0-9]+([.,][0-9]+)?$/;
 const INTEIRO_POSITIVO = /^[1-9][0-9]{0,14}$/;
 const UF = /^[A-Z]{2}$/;
 const CNS = /^[0-9]{6}$/;
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
 export type Resultado<T> = { ok: true; valor: T } | { ok: false; mensagem: string };
 
@@ -28,6 +29,14 @@ export type Resultado<T> = { ok: true; valor: T } | { ok: false; mensagem: strin
 export function lerIdPositivo(texto: string | null | undefined): number | null {
 	const limpo = texto?.trim() ?? '';
 	return INTEIRO_POSITIVO.test(limpo) ? Number(limpo) : null;
+}
+
+// Data UTC do servidor (`YYYY-MM-DDTHH:MM:SSZ`) no formato da tela, sem converter de fuso. Fora da forma = null.
+export function formatarUtc(iso: string): string | null {
+	if (!ISO_UTC.test(iso)) return null;
+	const [data, hora] = iso.slice(0, -1).split('T');
+	const [ano, mes, dia] = data.split('-');
+	return `${dia}/${mes}/${ano} ${hora.slice(0, 5)} UTC`;
 }
 
 // Marcação HTML (tag) é recusada; `<` e `>` soltos (ex.: "Área < 5 ha") são legítimos e ficam como digitados.

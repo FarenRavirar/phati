@@ -9,7 +9,7 @@ const MENU_PESSOAS = {
 	editar_empresa: false,
 	novo_cartorio: false
 };
-const MENU_FAZENDA = { renomear_fazenda: false, nova_sub_area: false, lancar_matricula: false, tornar_revisao_vigente: false };
+const MENU_FAZENDA = { renomear_fazenda: false, nova_sub_area: false, lancar_matricula: false, tornar_revisao_vigente: false, camadas_pendentes: false };
 
 const lista: EmpresaEscopo[] = [
 	{
@@ -57,6 +57,19 @@ describe('lerEscopo (validação do dado do servidor)', () => {
 	it('caminho feliz: menu traz as três flags como booleanos da empresa', () => {
 		const lido = lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: { ...MENU_PESSOAS, cargos: false, categorias: true }, fazendas: [] }] });
 		expect(lido?.[0].menu).toEqual({ ...MENU_PESSOAS, cargos: false, categorias: true });
+	});
+
+	it('caminho feliz: menu da fazenda com camadas_pendentes true é aceito', () => {
+		const comCamadas = { ...MENU_FAZENDA, camadas_pendentes: true };
+		const lido = lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: MENU_PESSOAS, fazendas: [{ id: 20, nome: 'F', municipio: null, menu: comCamadas }] }] });
+		expect(lido?.[0].fazendas[0].menu.camadas_pendentes).toBe(true);
+	});
+
+	it('caminho infeliz: camadas_pendentes não booleana, isolada, derruba o corpo', () => {
+		for (const camadas of ['sim', 1, null, undefined]) {
+			const menu = { ...MENU_FAZENDA, camadas_pendentes: camadas };
+			expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: MENU_PESSOAS, fazendas: [{ id: 20, nome: 'F', municipio: null, menu }] }] })).toBeNull();
+		}
 	});
 
 	it('caminho infeliz: empresa sem menu, ou com flag que não é booleano, derruba o corpo (sem item por palpite)', () => {

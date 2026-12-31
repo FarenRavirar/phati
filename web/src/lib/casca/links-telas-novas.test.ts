@@ -22,7 +22,8 @@ const SEGMENTOS_TELAS_NOVAS = [
 	'/nova-sub-area',
 	'/nova-fazenda',
 	'/novo-cartorio',
-	'/editar'
+	'/editar',
+	'/camadas-pendentes'
 ];
 
 // Abertura de cada <a ...> do arquivo. Sem isso, o teste passaria em branco.
