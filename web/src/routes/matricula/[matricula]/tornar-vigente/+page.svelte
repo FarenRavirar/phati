@@ -4,7 +4,13 @@
 	import Casca from '../../../../lib/casca/Casca.svelte';
 	import Escrita from '../../../../lib/territorio/MoldeEscrita.svelte';
 	import { enviarEscrita, lerId, obterTokenEscrita, podeEnviar } from '../../../../lib/territorio/escrita';
-	import { buscarPodeAprovar, lerIdPositivo, LIMITES } from '../../../../lib/territorio/matricula';
+	import {
+		buscarPodeAprovar,
+		carregarAcesso,
+		lerIdPositivo,
+		LIMITES,
+		type EstadoCarregarAcesso
+	} from '../../../../lib/territorio/matricula';
 	import { montarCorpoVigencia, type Montagem } from '../../../../lib/territorio/corpos';
 
 	const matricula = lerId((page.params as Record<string, string>).matricula) ?? '';
@@ -19,23 +25,39 @@
 	let motivoFalha = $state<'' | 'sessao' | 'falha'>('');
 	let vigente = $state<number | null>(null);
 	const pronto = $derived(token !== '');
+	const estadoCarregar: EstadoCarregarAcesso = {
+		get erro() {
+			return erro;
+		},
+		set erro(valor) {
+			erro = valor;
+		},
+		get motivoFalha() {
+			return motivoFalha;
+		},
+		set motivoFalha(valor) {
+			motivoFalha = valor;
+		},
+		get podeAprovar() {
+			return podeAprovar;
+		},
+		set podeAprovar(valor) {
+			podeAprovar = valor;
+		},
+		get token() {
+			return token;
+		},
+		set token(valor) {
+			token = valor;
+		}
+	};
 
 	onMount(() => {
 		void carregar();
 	});
 
 	async function carregar() {
-		erro = '';
-		motivoFalha = '';
-		podeAprovar = null;
-		const [tokenLido, resultado] = await Promise.all([
-			obterTokenEscrita(),
-			buscarPodeAprovar(matricula)
-		]);
-		if (tokenLido.ok) token = tokenLido.token;
-		else erro = tokenLido.mensagem;
-		if (resultado.ok) podeAprovar = resultado.pode;
-		else motivoFalha = resultado.motivo;
+		await carregarAcesso(estadoCarregar, obterTokenEscrita, () => buscarPodeAprovar(matricula));
 	}
 
 	function validar(): Montagem {

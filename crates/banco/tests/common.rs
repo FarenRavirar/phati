@@ -1357,10 +1357,13 @@ pub async fn concessoes_da_pessoa(pool: &PgPool, pessoa: i64) -> i64 {
 }
 
 pub async fn situacao_do_convite(pool: &PgPool, convite: i64) -> (bool, bool) {
-    let sql = format!(
-        "SELECT aceito_em IS NOT NULL, recusado_em IS NOT NULL FROM app.convite WHERE id = {convite}"
-    );
-    um(pool, sql).await
+    sqlx::query_as(
+        "SELECT aceito_em IS NOT NULL, recusado_em IS NOT NULL FROM app.convite WHERE id = $1",
+    )
+    .bind(convite)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 // Pessoa nova (CPF `n`) com convite pendente de `quem` no escopo dado. Devolve (pessoa, convite).

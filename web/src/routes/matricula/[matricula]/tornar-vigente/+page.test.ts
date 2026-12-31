@@ -3,6 +3,7 @@ import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
 import Pagina from './+page.svelte';
 import * as rota from './+page';
+import { carregarAcesso, type EstadoCarregarAcesso } from '../../../../lib/territorio/matricula';
 
 import { estado, sairDoLoad } from '../../../../lib/territorio/apoio-teste';
 vi.mock('$app/state', async () => ({
@@ -29,19 +30,48 @@ describe('tornar vigente: tela', () => {
 		expect(fonte).toMatch(/\{#if podeAprovar === null\}[\s\S]*\{:else if !podeAprovar\}[\s\S]*\{:else if vigente === null\}/);
 	});
 
-	it('tentar de novo zera o erro anterior antes de recarregar', () => {
-		expect(fonte).toMatch(/async function carregar\(\) \{\s*erro = '';/);
+	it('tentar de novo zera o erro anterior antes de recarregar', async () => {
+		let liberaToken!: (valor: { ok: true; token: string }) => void;
+		const tokenPendente = new Promise<{ ok: true; token: string }>((resolve) => {
+			liberaToken = resolve;
+		});
+		const estado: EstadoCarregarAcesso = {
+			erro: 'Falha de conexão. Tente novamente.',
+			motivoFalha: 'falha',
+			podeAprovar: null,
+			token: ''
+		};
+		const recarga = carregarAcesso(
+			estado,
+			() => tokenPendente,
+			async () => ({ ok: true, pode: true })
+		);
+		expect(estado.erro).toBe('');
+		expect(estado.motivoFalha).toBe('');
+		expect(estado.podeAprovar).toBeNull();
+		liberaToken({ ok: true, token: 'abc' });
+		await recarga;
+		expect(estado.erro).toBe('');
+		expect(estado.token).toBe('abc');
+		expect(estado.podeAprovar).toBe(true);
 	});
 
-	it('falha de rede, 500 ou sessão vencida não viram sem permissão: mostra erro com tentar de novo', () => {
+	it('falha de rede, 500 ou sessão vencida não viram sem permissão: mostra erro com tentar de novo', async () => {
 		expect(fonte).toContain("let motivoFalha = $state<'' | 'sessao' | 'falha'>('');");
-		expect(fonte).toContain('if (resultado.ok) podeAprovar = resultado.pode;');
-		expect(fonte).toContain('else motivoFalha = resultado.motivo;');
 		expect(fonte).toContain('Não foi possível verificar a permissão. Tente novamente.');
 		expect(fonte).toContain('Tentar de novo');
 		expect(fonte).toContain('onclick={() => carregar()}');
 		expect(fonte).toContain('Sua sessão venceu.');
 		expect(fonte).toContain('motivoFalha ===');
+		const estado: EstadoCarregarAcesso = { erro: '', motivoFalha: '', podeAprovar: null, token: '' };
+		await carregarAcesso(
+			estado,
+			async () => ({ ok: false, mensagem: 'Sua sessão venceu. Entre de novo.' }),
+			async () => ({ ok: false, motivo: 'sessao' })
+		);
+		expect(estado.podeAprovar).toBeNull();
+		expect(estado.motivoFalha).toBe('sessao');
+		expect(estado.erro).toBe('Sua sessão venceu. Entre de novo.');
 	});
 
 	it('?versao=9 pré-preenche a versão e mostra o aviso de troca da vigente', () => {

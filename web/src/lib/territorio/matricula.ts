@@ -151,3 +151,27 @@ export async function buscarPodeAprovar(
 	if (typeof pode !== 'boolean') return { ok: false, motivo: 'falha' };
 	return { ok: true, pode };
 }
+
+export type EstadoCarregarAcesso = {
+	erro: string;
+	motivoFalha: '' | 'sessao' | 'falha';
+	podeAprovar: boolean | null;
+	token: string;
+};
+
+// Recarga da tela de tornar vigente: limpa erro, motivo e veredito antigos antes de reler token e permissão em paralelo.
+// Assim o erro anterior não fica na tela durante a nova tentativa nem sobrevive a uma recarga bem-sucedida.
+export async function carregarAcesso(
+	estado: EstadoCarregarAcesso,
+	lerToken: () => Promise<{ ok: true; token: string } | { ok: false; mensagem: string }>,
+	buscarPode: () => Promise<ResultadoPodeAprovar>
+): Promise<void> {
+	estado.erro = '';
+	estado.motivoFalha = '';
+	estado.podeAprovar = null;
+	const [tokenLido, resultado] = await Promise.all([lerToken(), buscarPode()]);
+	if (tokenLido.ok) estado.token = tokenLido.token;
+	else estado.erro = tokenLido.mensagem;
+	if (resultado.ok) estado.podeAprovar = resultado.pode;
+	else estado.motivoFalha = resultado.motivo;
+}
