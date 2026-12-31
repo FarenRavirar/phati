@@ -456,6 +456,28 @@ async fn nivel_fora_de_1_a_3_recusa_a_importacao_sem_gravar() {
     }
 }
 
+#[tokio::test]
+async fn nome_aparado_na_origem_nao_colide_no_indice_ao_importar() {
+    let par = common::par_importacao("nome_territorio_aparado").await;
+    sqlx::query("UPDATE empresa SET nome = 'Boa Vista' WHERE id = 1")
+        .execute(&par.origem)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE empresa SET nome = 'Boa Vista ' WHERE id = 2")
+        .execute(&par.origem)
+        .await
+        .unwrap();
+    importar_fixture(&par).await;
+    let nomes: Vec<String> = sqlx::query_scalar(
+        "SELECT nome FROM app.empresa WHERE nome IN ('Boa Vista', 'Boa Vista ') ORDER BY nome",
+    )
+    .fetch_all(&par.destino)
+    .await
+    .unwrap();
+    assert_eq!(nomes, vec!["Boa Vista".to_owned(), "Boa Vista ".to_owned()]);
+    par.limpar().await;
+}
+
 // Precisão (spec 020 R33): `numeric(20,6)` e número dentro de `jsonb` chegam ao destino com os mesmos dígitos.
 // Sem `::text` na origem, o serde_json passa o número por f64 e o destino grava 12345678901234.123.
 #[tokio::test]

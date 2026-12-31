@@ -537,7 +537,8 @@ fn municipio_destino(valor: Value) -> Value {
 }
 
 /// Regra única de território no domínio: nome aparado com 1 a 200 caracteres e sem marcação HTML, nível de 1 a 3.
-/// O importador é caminho de escrita como a web: dado fora da regra recusa a importação sem gravar.
+/// O importador valida pela mesma regra, mas grava o nome como veio da origem: aparar aqui faria nomes distintos
+/// na origem (ex.: "Boa Vista" e "Boa Vista ") colidirem no índice único do destino e derrubar a importação.
 fn validar_territorio(tabela: &str, destino: &mut Map<String, Value>) -> Result<(), ErroBanco> {
     if matches!(tabela, "empresa" | "fazenda" | "sub_area" | "nivel_divisao") {
         let bruto = destino.get("nome").and_then(Value::as_str).ok_or_else(|| {
@@ -546,13 +547,12 @@ fn validar_territorio(tabela: &str, destino: &mut Map<String, Value>) -> Result<
                 campo: "nome".to_owned(),
             }
         })?;
-        let nome = dominio::territorio::nome_de_territorio(bruto).map_err(|_| {
+        dominio::territorio::nome_de_territorio(bruto).map_err(|_| {
             ErroBanco::ValorOrigemInvalido {
                 tabela: tabela.to_owned(),
                 campo: "nome".to_owned(),
             }
         })?;
-        destino.insert("nome".to_owned(), Value::String(nome));
     }
     if matches!(tabela, "sub_area" | "nivel_divisao") {
         let bruto = destino

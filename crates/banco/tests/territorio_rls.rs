@@ -226,6 +226,41 @@ async fn criar_sub_area_insere_raiz_e_filha() {
 }
 
 #[tokio::test]
+async fn criar_sub_area_fora_de_nivel_1_a_3_e_recusado_pela_politica_do_papel_app() {
+    let pool = common::banco().await;
+    semear(&pool).await;
+    // Pai de nível 3 (superusuário): a filha de nível 4 passa pelas CHECK e pelo gatilho de nível, então só a política barra.
+    sqlx::query("INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome,nivel) VALUES (9723,9701,9711,9722,'Nivel J022 3',3) ON CONFLICT DO NOTHING")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = como_app(&pool, Some(PESSOA_CRIA)).await;
+    let erro = sqlx::query(
+        "INSERT INTO app.sub_area (empresa_id,fazenda_id,pai_id,nome,nivel) VALUES ($1,$2,9723,'Nivel J022 4',4)",
+    )
+    .bind(EMPRESA_A)
+    .bind(FAZENDA_A)
+    .execute(&mut *tx)
+    .await
+    .expect_err("nível 4 recusado pela política");
+    assert_eq!(codigo(&erro).as_deref(), Some("42501"), "{erro}");
+    tx.rollback().await.unwrap();
+
+    let mut tx = como_app(&pool, Some(PESSOA_CRIA)).await;
+    let valido = sqlx::query(
+        "INSERT INTO app.sub_area (empresa_id,fazenda_id,pai_id,nome,nivel) VALUES ($1,$2,9722,'Nivel J022 3 Valido',3)",
+    )
+    .bind(EMPRESA_A)
+    .bind(FAZENDA_A)
+    .execute(&mut *tx)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert_eq!(valido, 1);
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
 async fn criar_trava_o_pai_mas_quem_so_cria_nao_renomeia() {
     let pool = common::banco().await;
     semear(&pool).await;

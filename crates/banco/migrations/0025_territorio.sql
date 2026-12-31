@@ -34,7 +34,8 @@ CREATE POLICY fazenda_criar_restritiva ON app.fazenda AS RESTRICTIVE FOR INSERT
 
 -- Criar sub-área: permissão no pai (ou na fazenda, se raiz). pai_id nulo cai no nível da fazenda.
 CREATE POLICY sub_area_criar_restritiva ON app.sub_area AS RESTRICTIVE FOR INSERT
-    WITH CHECK (app.autorizado(empresa_id, fazenda_id, pai_id, 'criar_sub_area'));
+    WITH CHECK (app.autorizado(empresa_id, fazenda_id, pai_id, 'criar_sub_area')
+        AND nivel BETWEEN 1 AND 3);
 
 -- Atualizar: o WITH CHECK exige `renomear` no alvo. O USING aceita também a ação de criar, porque a criação trava a
 -- linha do pai (Django `_travar`: empresa para fazenda; fazenda ou pai para sub-área). Quem só cria trava, não renomeia.
