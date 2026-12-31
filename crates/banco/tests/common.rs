@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use banco::concessoes::NovaConcessao;
 use banco::convite::{
     ErroConvidar, Escopo, NovoConvite, ResultadoConvite, Situacao, convidar_por_cpf, pode_convidar,
 };
@@ -41,6 +42,9 @@ pub fn chave_teste() -> ChaveCpf {
 
 // Mesma chave em todos os chamadores (crates/banco e crates/web) para serializar a criação dos papéis.
 pub const CHAVE_LOCK_PROVISIONAMENTO: i64 = 0x5048_4154_4930_3138;
+
+// Serializa a instalação da barreira de CREATE TRIGGER no banco compartilhado (chamadas paralelas de common::banco).
+const CHAVE_LOCK_BARREIRA_GATILHO: i64 = 0x5048_4154_4930_3232;
 
 // Extensões da migração: também são provisionamento privilegiado (superusuário), como os papéis.
 // A migração usa CREATE EXTENSION IF NOT EXISTS e roda com o dono NOSUPERUSER/NOCREATEROLE.
@@ -770,6 +774,68 @@ pub async fn banco_isolado(prefixo: &str) -> (PgPool, String, String) {
     (pool, base, nome)
 }
 
+// As migrações usam CREATE TRIGGER (0009 e 0026) e produzem DDL de teste legítimo: a sessão de migração da barreira
+// compartilhada fica isenta pelo GUC, e a conexão é própria (o GUC não vaza para as conexões dos testes).
+async fn migrar_banco_compartilhado(url: &str) {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|conexao, _| {
+            Box::pin(async move {
+                sqlx::query("SET phati.migracao_teste = 'on'")
+                    .execute(&mut *conexao)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(url)
+        .await
+        .expect("conecta para migrar o banco compartilhado");
+    migrar(&pool).await.expect("migra banco descartável");
+    pool.close().await;
+}
+
+// Barreira no banco de teste compartilhado: CREATE TRIGGER é DDL de teste que toma trava exclusiva na tabela e
+// interfere nos testes paralelos; o gatilho de evento recusa antes da execução e manda usar banco_isolado. Event
+// trigger exige superusuário (o papel de teste é superusuário no CI e no harness); nunca entra em migração de produção.
+async fn instalar_barreira_gatilho(pool: &PgPool) {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(CHAVE_LOCK_BARREIRA_GATILHO)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE OR REPLACE FUNCTION public.phati_recusar_create_trigger_teste()
+         RETURNS event_trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF current_setting('phati.migracao_teste', true) = 'on' THEN
+             RETURN;
+           END IF;
+           RAISE EXCEPTION 'CREATE TRIGGER no banco de teste compartilhado: use common::banco_isolado (gatilho de teste toma trava exclusiva e atrapalha os testes paralelos)';
+         END $$",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let existe: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_event_trigger WHERE evtname = 'phati_recusar_create_trigger_teste')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    if !existe {
+        sqlx::raw_sql(
+            "CREATE EVENT TRIGGER phati_recusar_create_trigger_teste ON ddl_command_start
+             WHEN TAG IN ('CREATE TRIGGER')
+             EXECUTE FUNCTION public.phati_recusar_create_trigger_teste()",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+}
+
 pub async fn banco() -> PgPool {
     let url = std::env::var("PHATI_TEST_DATABASE_URL")
         .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
@@ -777,7 +843,8 @@ pub async fn banco() -> PgPool {
         .await
         .expect("conecta no banco descartável");
     provisionar_papeis(&pool).await;
-    migrar(&pool).await.expect("migra banco descartável");
+    migrar_banco_compartilhado(&url).await;
+    instalar_barreira_gatilho(&pool).await;
     avancar_sequencias_de_teste(&pool).await;
     sqlx::query("INSERT INTO app.rls_segredo (segredo) VALUES (gen_random_bytes(32)) ON CONFLICT DO NOTHING")
         .execute(&pool)
@@ -1184,6 +1251,116 @@ pub fn esc<'a>(cargo: i64, e: &Empresa, cats: &'a [i64]) -> Escopo<'a> {
         fim: None,
         categorias: cats,
     }
+}
+
+// Pessoa ativa com origem na empresa: é o que a lista de pessoas mostra, e o alcance de `conceder` a inclui.
+pub async fn pessoa_de(pool: &PgPool, empresa_id: i64) -> i64 {
+    let id = nova_pessoa(pool, false, None).await;
+    sqlx::query("UPDATE app.pessoa SET empresa_origem_id = $1 WHERE id = $2")
+        .bind(empresa_id)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    id
+}
+
+// Pedido de concessão com o escopo e o período do teste.
+pub fn nova<'a>(
+    pessoa: i64,
+    cargo: i64,
+    empresa: i64,
+    fazenda: Option<i64>,
+    categorias: &'a [i64],
+) -> NovaConcessao<'a> {
+    NovaConcessao {
+        pessoa,
+        cargo_id: cargo,
+        empresa_id: empresa,
+        fazenda_id: fazenda,
+        sub_area_id: None,
+        inicio: None,
+        fim: None,
+        categorias,
+    }
+}
+
+pub async fn contar_concessoes(pool: &PgPool, pessoa: i64, cargo: i64) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM app.concessao WHERE pessoa_id = $1 AND cargo_id = $2")
+        .bind(pessoa)
+        .bind(cargo)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+pub async fn concessao_de(pool: &PgPool, pessoa: i64, cargo: i64) -> i64 {
+    sqlx::query_scalar("SELECT id FROM app.concessao WHERE pessoa_id = $1 AND cargo_id = $2 ORDER BY id DESC LIMIT 1")
+        .bind(pessoa)
+        .bind(cargo)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+// (revogada, revogada_por_id) da concessão.
+pub async fn estado_revogacao(pool: &PgPool, concessao: i64) -> (bool, Option<i64>) {
+    sqlx::query_as(
+        "SELECT revogada_em IS NOT NULL, revogada_por_id FROM app.concessao WHERE id = $1",
+    )
+    .bind(concessao)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+// Escopo de fazenda, ou de sub-área dentro dela.
+pub fn escopo_de(
+    cargo: i64,
+    e: &Empresa,
+    fazenda: Option<i64>,
+    sub: Option<i64>,
+) -> Escopo<'static> {
+    Escopo {
+        cargo_id: cargo,
+        empresa_id: e.id,
+        fazenda_id: fazenda,
+        sub_area_id: sub,
+        inicio: None,
+        fim: None,
+        categorias: &[],
+    }
+}
+
+// Pedido com o escopo de fazenda inteira, sem categoria e sem período.
+pub fn esc_fazenda(cargo: i64, e: &Empresa) -> Escopo<'static> {
+    escopo_de(cargo, e, Some(e.fazenda_a), None)
+}
+
+// Convites de uma pessoa, pendentes ou não.
+pub async fn convites_de(pool: &PgPool, pessoa: i64) -> i64 {
+    contar(
+        pool,
+        "SELECT count(*) FROM app.convite WHERE pessoa_id = $1",
+        pessoa,
+    )
+    .await
+}
+
+pub async fn concessoes_da_pessoa(pool: &PgPool, pessoa: i64) -> i64 {
+    contar(
+        pool,
+        "SELECT count(*) FROM app.concessao WHERE pessoa_id = $1",
+        pessoa,
+    )
+    .await
+}
+
+pub async fn situacao_do_convite(pool: &PgPool, convite: i64) -> (bool, bool) {
+    let sql = format!(
+        "SELECT aceito_em IS NOT NULL, recusado_em IS NOT NULL FROM app.convite WHERE id = {convite}"
+    );
+    um(pool, sql).await
 }
 
 // Pessoa nova (CPF `n`) com convite pendente de `quem` no escopo dado. Devolve (pessoa, convite).

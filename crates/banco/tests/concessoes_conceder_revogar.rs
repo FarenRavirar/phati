@@ -3,61 +3,12 @@
 // motivo de revogação sai sanitizado na auditoria; o titular é protegido; a revogação não apaga a linha.
 mod common;
 
-use banco::concessoes::{ErroConcessao, NovaConcessao, conceder, descrever_revogacao, revogar};
+use banco::concessoes::{ErroConcessao, conceder, descrever_revogacao, revogar};
 use common::{
-    cargo_base, cargo_proprio, conceder as conceder_fixture, empresa, montar, nova_pessoa, segredo,
+    cargo_base, cargo_proprio, conceder as conceder_fixture, concessao_de, contar_concessoes,
+    empresa, estado_revogacao, montar, nova, pessoa_de, segredo,
 };
 use sqlx::PgPool;
-
-// Pessoa ativa com origem na empresa: é o que a lista de pessoas mostra, e o alcance de `conceder` a inclui (o
-// `conceder` da lista, `app.pessoas_concediveis`). Sem origem nem concessão na empresa, a pessoa é de fora.
-async fn pessoa_de(pool: &PgPool, empresa_id: i64) -> i64 {
-    let id = nova_pessoa(pool, false, None).await;
-    sqlx::query("UPDATE app.pessoa SET empresa_origem_id = $1 WHERE id = $2")
-        .bind(empresa_id)
-        .bind(id)
-        .execute(pool)
-        .await
-        .unwrap();
-    id
-}
-
-fn nova<'a>(
-    pessoa: i64,
-    cargo: i64,
-    empresa: i64,
-    fazenda: Option<i64>,
-    categorias: &'a [i64],
-) -> NovaConcessao<'a> {
-    NovaConcessao {
-        pessoa,
-        cargo_id: cargo,
-        empresa_id: empresa,
-        fazenda_id: fazenda,
-        sub_area_id: None,
-        inicio: None,
-        fim: None,
-        categorias,
-    }
-}
-
-async fn contar_concessoes(pool: &PgPool, pessoa: i64, cargo: i64) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM app.concessao WHERE pessoa_id = $1 AND cargo_id = $2")
-        .bind(pessoa)
-        .bind(cargo)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-async fn concessao_de(pool: &PgPool, pessoa: i64, cargo: i64) -> i64 {
-    sqlx::query_scalar("SELECT id FROM app.concessao WHERE pessoa_id = $1 AND cargo_id = $2 ORDER BY id DESC LIMIT 1")
-        .bind(pessoa)
-        .bind(cargo)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
 
 // Último evento de auditoria da concessão, como JSON (detalhe).
 async fn detalhe_da_concessao(pool: &PgPool, concessao: i64, acao: &str) -> serde_json::Value {
@@ -71,17 +22,6 @@ async fn detalhe_da_concessao(pool: &PgPool, concessao: i64, acao: &str) -> serd
     .await
     .unwrap();
     serde_json::from_str(&texto).unwrap()
-}
-
-// (revogada, revogada_por_id) da concessão.
-async fn estado_revogacao(pool: &PgPool, concessao: i64) -> (bool, Option<i64>) {
-    sqlx::query_as(
-        "SELECT revogada_em IS NOT NULL, revogada_por_id FROM app.concessao WHERE id = $1",
-    )
-    .bind(concessao)
-    .fetch_one(pool)
-    .await
-    .unwrap()
 }
 
 async fn primeira_categoria(pool: &PgPool, empresa: i64) -> i64 {

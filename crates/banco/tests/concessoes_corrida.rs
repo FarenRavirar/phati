@@ -3,49 +3,9 @@
 // FOR NO KEY UPDATE, como 0013); categoria arquivada é recusada sem gravar nada.
 mod common;
 
-use banco::concessoes::{ErroConcessao, NovaConcessao, conceder};
-use common::{cargo_base, montar, nova_pessoa, segredo};
-use sqlx::PgPool;
+use banco::concessoes::{ErroConcessao, conceder};
+use common::{cargo_base, contar_concessoes, montar, nova, pessoa_de, segredo};
 use std::time::Duration;
-
-async fn pessoa_de(pool: &PgPool, empresa_id: i64) -> i64 {
-    let id = nova_pessoa(pool, false, None).await;
-    sqlx::query("UPDATE app.pessoa SET empresa_origem_id = $1 WHERE id = $2")
-        .bind(empresa_id)
-        .bind(id)
-        .execute(pool)
-        .await
-        .unwrap();
-    id
-}
-
-async fn contar_concessoes(pool: &PgPool, pessoa: i64, cargo: i64) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM app.concessao WHERE pessoa_id = $1 AND cargo_id = $2")
-        .bind(pessoa)
-        .bind(cargo)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-fn nova<'a>(
-    pessoa: i64,
-    cargo: i64,
-    empresa: i64,
-    fazenda: Option<i64>,
-    categorias: &'a [i64],
-) -> NovaConcessao<'a> {
-    NovaConcessao {
-        pessoa,
-        cargo_id: cargo,
-        empresa_id: empresa,
-        fazenda_id: fazenda,
-        sub_area_id: None,
-        inicio: None,
-        fim: None,
-        categorias,
-    }
-}
 
 // Feliz: duas concessões iguais ao mesmo tempo gravam uma linha só; uma volta criada e a outra, a vigente.
 #[tokio::test]

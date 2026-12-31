@@ -2,67 +2,12 @@
 // gatilho: CREATE/DROP TRIGGER toma trava exclusiva em `app.evento_auditoria`.
 mod common;
 
-use banco::concessoes::{ErroConcessao, NovaConcessao, conceder, revogar};
-use common::{Empresa, cargo_base, conceder as conceder_fixture, empresa, nova_pessoa, segredo};
+use banco::concessoes::{ErroConcessao, conceder, revogar};
+use common::{
+    Empresa, cargo_base, conceder as conceder_fixture, concessao_de, contar_concessoes, empresa,
+    estado_revogacao, nova, pessoa_de, segredo,
+};
 use sqlx::{AssertSqlSafe, PgPool};
-
-async fn pessoa_de(pool: &PgPool, empresa_id: i64) -> i64 {
-    let id = nova_pessoa(pool, false, None).await;
-    sqlx::query("UPDATE app.pessoa SET empresa_origem_id = $1 WHERE id = $2")
-        .bind(empresa_id)
-        .bind(id)
-        .execute(pool)
-        .await
-        .unwrap();
-    id
-}
-
-fn nova<'a>(
-    pessoa: i64,
-    cargo: i64,
-    empresa: i64,
-    fazenda: Option<i64>,
-    categorias: &'a [i64],
-) -> NovaConcessao<'a> {
-    NovaConcessao {
-        pessoa,
-        cargo_id: cargo,
-        empresa_id: empresa,
-        fazenda_id: fazenda,
-        sub_area_id: None,
-        inicio: None,
-        fim: None,
-        categorias,
-    }
-}
-
-async fn contar_concessoes(pool: &PgPool, pessoa: i64, cargo: i64) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM app.concessao WHERE pessoa_id = $1 AND cargo_id = $2")
-        .bind(pessoa)
-        .bind(cargo)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-async fn concessao_de(pool: &PgPool, pessoa: i64, cargo: i64) -> i64 {
-    sqlx::query_scalar("SELECT id FROM app.concessao WHERE pessoa_id = $1 AND cargo_id = $2 ORDER BY id DESC LIMIT 1")
-        .bind(pessoa)
-        .bind(cargo)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-async fn estado_revogacao(pool: &PgPool, concessao: i64) -> (bool, Option<i64>) {
-    sqlx::query_as(
-        "SELECT revogada_em IS NOT NULL, revogada_por_id FROM app.concessao WHERE id = $1",
-    )
-    .bind(concessao)
-    .fetch_one(pool)
-    .await
-    .unwrap()
-}
 
 async fn montar_para_gatilho() -> (PgPool, Empresa, i64, String, String) {
     let (pool, base, nome) = common::banco_isolado("concessoes_gatilho").await;

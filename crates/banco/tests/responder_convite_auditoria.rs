@@ -3,7 +3,10 @@
 mod common;
 
 use banco::convite::{ErroResposta as E, aceitar};
-use common::{Empresa, cargo_base, contar, empresa, esc, exec, pessoa_com_convite, segredo, um};
+use common::{
+    Empresa, cargo_base, concessoes_da_pessoa, empresa, esc, exec, pessoa_com_convite, segredo,
+    situacao_do_convite,
+};
 use sqlx::PgPool;
 
 async fn pessoa_convidada(
@@ -14,22 +17,6 @@ async fn pessoa_convidada(
     n: u128,
 ) -> (i64, i64) {
     pessoa_com_convite(pool, quem, esc(cargo, e, &[]), n).await
-}
-
-async fn concessoes_da_pessoa(pool: &PgPool, pessoa: i64) -> i64 {
-    contar(
-        pool,
-        "SELECT count(*) FROM app.concessao WHERE pessoa_id = $1",
-        pessoa,
-    )
-    .await
-}
-
-async fn situacao_do_convite(pool: &PgPool, convite: i64) -> (bool, bool) {
-    let sql = format!(
-        "SELECT aceito_em IS NOT NULL, recusado_em IS NOT NULL FROM app.convite WHERE id = {convite}"
-    );
-    um(pool, sql).await
 }
 
 async fn tentar_aceite(

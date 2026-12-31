@@ -6,7 +6,11 @@ mod common;
 use banco::convite::{
     ErroConvidar, ErroResposta as E, Escopo, ResultadoAceite, aceitar, listar_recebidos, recusar,
 };
-use common::{Empresa, cargo_base, categoria, conceder, contar, convidador, convidar};
+use common::Empresa;
+use common::{
+    cargo_base, categoria, conceder, concessoes_da_pessoa, convidador, convidar,
+    situacao_do_convite,
+};
 use common::{cpf, esc, exec, montar, nova_pessoa, pessoa_com_convite, segredo, um};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::time::Duration;
@@ -31,28 +35,12 @@ async fn pessoa_convidada(
     pessoa_com_convite(pool, quem, esc(cargo, e, &[]), n).await
 }
 
-async fn concessoes_da_pessoa(pool: &PgPool, pessoa: i64) -> i64 {
-    contar(
-        pool,
-        "SELECT count(*) FROM app.concessao WHERE pessoa_id = $1",
-        pessoa,
-    )
-    .await
-}
-
 async fn auditoria(pool: &PgPool, acao: &str, tipo: &str, alvo: i64, pessoa: i64) -> i64 {
     let sql = format!(
         "SELECT count(*) FROM app.evento_auditoria WHERE acao = '{acao}' AND alvo_tipo = '{tipo}' \
          AND alvo_id = {alvo} AND pessoa_id = {pessoa}"
     );
     um::<(i64,)>(pool, sql).await.0
-}
-
-async fn situacao_do_convite(pool: &PgPool, convite: i64) -> (bool, bool) {
-    let sql = format!(
-        "SELECT aceito_em IS NOT NULL, recusado_em IS NOT NULL FROM app.convite WHERE id = {convite}"
-    );
-    um(pool, sql).await
 }
 
 async fn tentar_aceite(pool: &PgPool, pessoa: i64, convite: i64) -> Aceite {

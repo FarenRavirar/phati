@@ -5,8 +5,9 @@ mod common;
 
 use banco::convite::{ErroConvidar, Escopo, Situacao};
 use common::{
-    Empresa, base_cpf, cargo_base, cargo_proprio, categoria, conceder, conceder_base, contar,
-    convidador, convidar, cpf_de, empresa, escopo, nova_pessoa, pessoas_do_cpf, pode,
+    Empresa, cargo_base, cargo_proprio, categoria, conceder, conceder_base, contar, convidador,
+    convidar, convites_de, cpf, empresa, esc_fazenda, escopo, escopo_de, nova_pessoa,
+    pessoas_do_cpf, pode,
 };
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
@@ -29,45 +30,11 @@ fn nega<T: std::fmt::Debug>(r: &Result<T, ErroConvidar>, rotulo: &str) {
     );
 }
 
-// Convites de uma pessoa, pendentes ou não.
-async fn convites_de(pool: &PgPool, pessoa: i64) -> i64 {
-    contar(
-        pool,
-        "SELECT count(*) FROM app.convite WHERE pessoa_id = $1",
-        pessoa,
-    )
-    .await
-}
-
 // Id do convite gravado; falha se a situação não for de convite.
 fn id_do_convite(r: &banco::convite::ResultadoConvite) -> i64 {
     match r.situacao {
         Situacao::Convite { convite, .. } => convite,
         ref outra => panic!("devia gravar convite: {outra:?}"),
-    }
-}
-
-// CPF sintético do teste: a base é sorteada uma vez por processo, então o mesmo `n` dá o mesmo CPF em todo o teste.
-fn cpf(n: u128) -> String {
-    static BASE: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
-    cpf_de(*BASE.get_or_init(base_cpf), n)
-}
-
-// Pedido com o escopo de fazenda inteira, sem categoria e sem período.
-fn esc_fazenda(cargo: i64, e: &Empresa) -> Escopo<'static> {
-    escopo_de(cargo, e, Some(e.fazenda_a), None)
-}
-
-// Escopo de fazenda, ou de sub-área dentro dela.
-fn escopo_de(cargo: i64, e: &Empresa, fazenda: Option<i64>, sub: Option<i64>) -> Escopo<'static> {
-    Escopo {
-        cargo_id: cargo,
-        empresa_id: e.id,
-        fazenda_id: fazenda,
-        sub_area_id: sub,
-        inicio: None,
-        fim: None,
-        categorias: &[],
     }
 }
 

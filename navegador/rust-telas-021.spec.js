@@ -163,7 +163,7 @@ test.describe('pessoas (aba Todas)', () => {
     await page.evaluate(() => { window.history.pushState({}, '', '/pessoas?empresa=4'); window.dispatchEvent(new PopStateEvent('popstate')); });
     await expect(page.getByText('Resposta Empresa Atual')).toBeVisible();
     liberarEmpresa3();
-    await respostaAntiga;
+    await esperarProcessar(page, respostaAntiga);
     await expect(page.getByText('Resposta Empresa Antiga')).toHaveCount(0);
     await expect(page.getByText('Resposta Empresa Atual')).toBeVisible();
     await semRolagemHorizontal(page);
