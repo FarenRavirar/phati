@@ -20,13 +20,9 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use banco::migrar;
 use std::{
     io::Write,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
@@ -57,7 +53,6 @@ impl Write for Coletor {
     }
 }
 
-static SEQUENCIA: AtomicU64 = AtomicU64::new(0);
 pub const CPF_SINTETICO: &str = "52998224725";
 // Mesma senha do hash da semente sintética (banco/seed); a errada serve para o caminho infeliz.
 pub const SENHA_SINTETICA: &str = "senha-correta";
@@ -77,18 +72,7 @@ pub fn corpo_login_com_cpf(cpf: &str, senha: &str, destino_codificado: &str) -> 
 }
 
 async fn banco_migrado(prefixo: &str) -> (sqlx::PgPool, String, String) {
-    let base = std::env::var("PHATI_TEST_DATABASE_URL").expect("URL sintética do teste");
-    let nome = format!(
-        "{prefixo}_{}_{}",
-        std::process::id(),
-        SEQUENCIA.fetch_add(1, Ordering::Relaxed)
-    );
-    banco_apoio::criar_banco(&base, &nome).await;
-    let url = url_com_banco(&base, &nome);
-    let pool = banco::conectar(&url).await.unwrap();
-    migrar(&pool).await.unwrap();
-    banco_apoio::avancar_sequencias_de_teste(&pool).await;
-    (pool, base, nome)
+    banco_apoio::banco_isolado(prefixo).await
 }
 
 pub async fn banco_isolado() -> (sqlx::PgPool, String, String) {

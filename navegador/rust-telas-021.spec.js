@@ -31,6 +31,12 @@ async function capturar(page, nome) {
   await page.screenshot({ path: `${pasta}/${test.info().project.name}-${nome}.png`, fullPage: true });
 }
 
+// Depois do waitForResponse: corpo terminado e um quadro renderizado, para a tela processar a resposta antes da conferência.
+async function esperarProcessar(page, resposta) {
+  await (await resposta).finished();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(null))));
+}
+
 const pessoaAna = {
   id: 7,
   nome: 'Ana Sintetica',
@@ -66,7 +72,7 @@ test.describe('trocar senha (/trocar-senha)', () => {
   });
 
   test('caminho feliz: troca com 204 leva ao login com o aviso de senha alterada', async ({ page }) => {
-    await page.route('**/trocar-senha', async (route) => {
+    await page.route('**/trocar-senha', (route) => {
       const req = route.request();
       if (req.method() === 'GET' && ehApi(req)) return json(route, 200, { csrf_token: 'tok-sintetico', temporaria: true });
       if (req.method() === 'POST') return route.fulfill({ status: 204 });
@@ -89,7 +95,7 @@ test.describe('trocar senha (/trocar-senha)', () => {
   });
 
   test('infeliz: senha atual errada mostra o texto do Django e senhas diferentes param antes do envio', async ({ page }) => {
-    await page.route('**/trocar-senha', async (route) => {
+    await page.route('**/trocar-senha', (route) => {
       const req = route.request();
       if (req.method() === 'GET' && ehApi(req)) return json(route, 200, { csrf_token: 'tok-sintetico', temporaria: false });
       if (req.method() === 'POST') return json(route, 400, { erro: 'senha_atual_incorreta' });
@@ -117,7 +123,7 @@ test.describe('pessoas (aba Todas)', () => {
   });
 
   test('caminho feliz: lista, coluna de último acesso com "Nunca entrou" e redefinir com confirmação', async ({ page }) => {
-    await page.route(/\/pessoas\?/, async (route) => {
+    await page.route(/\/pessoas\?/, (route) => {
       if (!ehApi(route.request())) return route.continue();
       return json(route, 200, { itens: [pessoaAna], pagina: 1, limite: 25, total: 1, pode_convidar: false, empresa_nome: 'Empresa Sintetica' });
     });
@@ -157,7 +163,7 @@ test.describe('pessoas (aba Todas)', () => {
     await page.evaluate(() => { window.history.pushState({}, '', '/pessoas?empresa=4'); window.dispatchEvent(new PopStateEvent('popstate')); });
     await expect(page.getByText('Resposta Empresa Atual')).toBeVisible();
     liberarEmpresa3();
-    await respostaAntiga;
+    await esperarProcessar(page, respostaAntiga);
     await expect(page.getByText('Resposta Empresa Antiga')).toHaveCount(0);
     await expect(page.getByText('Resposta Empresa Atual')).toBeVisible();
     await semRolagemHorizontal(page);
@@ -290,7 +296,7 @@ test.describe('convidar pessoa (/pessoas/convidar)', () => {
     let corpoEnviado = null;
     await rotasDoConvite(page, {
       podeConvidar: true,
-      convite: async (route) => {
+      convite: (route) => {
         corpoEnviado = route.request().postDataJSON();
         return json(route, 201, { pendente: false, id: 90, concessao_id: 91 });
       }
@@ -322,7 +328,7 @@ test.describe('convidar pessoa (/pessoas/convidar)', () => {
     let corpoEnviado = null;
     await rotasDoConvite(page, {
       podeConvidar: true,
-      convite: async (route) => {
+      convite: (route) => {
         corpoEnviado = route.request().postDataJSON();
         return json(route, 201, { pendente: true });
       }
@@ -380,7 +386,7 @@ test.describe('convidar pessoa (/pessoas/convidar)', () => {
 
   test('abrir descarta opções atrasadas de outra empresa', async ({ page }) => {
     let liberarEmpresa3;
-    await page.route(/\/pessoas\?/, async (route) => {
+    await page.route(/\/pessoas\?/, (route) => {
       if (!ehApi(route.request())) return route.continue();
       const id = new URL(route.request().url()).searchParams.get('empresa');
       return json(route, 200, convidarLista(true, `Empresa ${id} sintetica`));
@@ -401,10 +407,7 @@ test.describe('convidar pessoa (/pessoas/convidar)', () => {
     await expect(page.getByText('Empresa 4 sintetica')).toBeVisible();
     const respostaOpcoes3 = page.waitForResponse((resposta) => new URL(resposta.url()).pathname === '/convites/opcoes' && new URL(resposta.url()).searchParams.get('empresa') === '3');
     liberarEmpresa3();
-    await respostaOpcoes3;
-    await page.evaluate(() => new Promise((resolver) => requestAnimationFrame(() => resolver())));
-    await expect(page.getByRole('option', { name: 'Empresa 4' })).toHaveCount(1);
-    await expect(page.getByRole('option', { name: 'Empresa 3' })).toHaveCount(0);
+    await esperarProcessar(page, respostaOpcoes3);
     await expect(page.getByRole('option', { name: 'Empresa 4' })).toHaveCount(1);
     await expect(page.getByRole('option', { name: 'Empresa 3' })).toHaveCount(0);
     await expect(page.getByText('Empresa 3 sintetica')).toHaveCount(0);
@@ -434,8 +437,7 @@ test.describe('convidar pessoa (/pessoas/convidar)', () => {
     await page.evaluate(() => { window.history.pushState({}, '', '/pessoas/convidar?empresa=4'); window.dispatchEvent(new PopStateEvent('popstate')); });
     await expect(page.getByText('Empresa 4 sintetica')).toBeVisible();
     liberarPessoasEmpresa3();
-    await respostaPessoas3;
-    await page.evaluate(() => new Promise((resolver) => requestAnimationFrame(() => resolver())));
+    await esperarProcessar(page, respostaPessoas3);
     await expect(page.getByRole('option', { name: 'Empresa 4' })).toHaveCount(1);
     await expect(page.getByRole('option', { name: 'Empresa 3' })).toHaveCount(0);
     expect(chamadasOpcoesEmpresa3).toBe(0);
@@ -496,20 +498,23 @@ test.describe('convidar pessoa (/pessoas/convidar)', () => {
 
   test('infeliz: duplo envio manda um POST só e o botão fica desabilitado durante o envio', async ({ page }) => {
     let envios = 0;
+    let liberarEnvio;
     await rotasDoConvite(page, {
       podeConvidar: true,
-      convite: async (route) => {
+      convite: (route) => new Promise((resolver) => {
         envios += 1;
-        await new Promise((liberar) => setTimeout(liberar, 400));
-        return json(route, 201, { pendente: true });
-      }
+        liberarEnvio = () => resolver(json(route, 201, { pendente: true }));
+      })
     });
     await page.goto('/pessoas/convidar?empresa=3');
     await preencherFormulario(page);
     const enviar = page.getByRole('button', { name: 'Enviar convite' });
     await enviar.click();
     await expect(enviar).toBeDisabled();
+    await expect.poll(() => Boolean(liberarEnvio)).toBe(true);
     await enviar.click({ force: true });
+    expect(envios).toBe(1);
+    liberarEnvio();
     await expect(page.getByRole('status')).toContainText('Convite enviado.');
     expect(envios).toBe(1);
   });
@@ -523,7 +528,7 @@ test.describe('convidar pessoa (/pessoas/convidar)', () => {
     });
     await rotasDoConvite(page, {
       podeConvidar: true,
-      convite: async (route) => {
+      convite: (route) => {
         corpoEnviado = route.request().postDataJSON();
         return json(route, 201, { pendente: true });
       }

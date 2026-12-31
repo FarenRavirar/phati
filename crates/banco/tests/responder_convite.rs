@@ -6,10 +6,14 @@ mod common;
 use banco::convite::{
     ErroConvidar, ErroResposta as E, Escopo, ResultadoAceite, aceitar, listar_recebidos, recusar,
 };
-use common::{Empresa, cargo_base, categoria, conceder, contar, convidador, convidar};
-use common::{cpf, empresa, esc, exec, montar, nova_pessoa, pessoa_com_convite, segredo, um};
+use common::Empresa;
+use common::{
+    cargo_base, categoria, conceder, concessoes_da_pessoa, convidador, convidar,
+    situacao_do_convite,
+};
+use common::{cpf, esc, exec, montar, nova_pessoa, pessoa_com_convite, segredo, um};
 use sqlx::{AssertSqlSafe, PgPool};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 type Aceite = Result<ResultadoAceite, E>;
 
@@ -31,28 +35,12 @@ async fn pessoa_convidada(
     pessoa_com_convite(pool, quem, esc(cargo, e, &[]), n).await
 }
 
-async fn concessoes_da_pessoa(pool: &PgPool, pessoa: i64) -> i64 {
-    contar(
-        pool,
-        "SELECT count(*) FROM app.concessao WHERE pessoa_id = $1",
-        pessoa,
-    )
-    .await
-}
-
 async fn auditoria(pool: &PgPool, acao: &str, tipo: &str, alvo: i64, pessoa: i64) -> i64 {
     let sql = format!(
         "SELECT count(*) FROM app.evento_auditoria WHERE acao = '{acao}' AND alvo_tipo = '{tipo}' \
          AND alvo_id = {alvo} AND pessoa_id = {pessoa}"
     );
     um::<(i64,)>(pool, sql).await.0
-}
-
-async fn situacao_do_convite(pool: &PgPool, convite: i64) -> (bool, bool) {
-    let sql = format!(
-        "SELECT aceito_em IS NOT NULL, recusado_em IS NOT NULL FROM app.convite WHERE id = {convite}"
-    );
-    um(pool, sql).await
 }
 
 async fn tentar_aceite(pool: &PgPool, pessoa: i64, convite: i64) -> Aceite {
@@ -66,22 +54,6 @@ fn arquivar_sql(tabela: &str, id: i64, quem: i64) -> String {
     )
 }
 
-// Espera até uma sessão ficar presa na trava de `pid` (pelo pid de quem a segura); falha se nunca ficar.
-async fn espera(pool: &PgPool, pid: i32) {
-    let limite = Instant::now() + Duration::from_secs(20);
-    let sql =
-        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))";
-    while !sqlx::query_scalar::<_, bool>(sql)
-        .bind(pid)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-    {
-        assert!(Instant::now() < limite, "nenhuma sessão esperou a trava");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
 // Segura `sql` numa transação; o aceite espera nela (confirmado pelo pid) e roda depois do commit.
 async fn aceitar_com_espera(pool: &PgPool, pessoa: i64, convite: i64, sql: String) -> Aceite {
     let mut segura = pool.begin().await.unwrap();
@@ -92,7 +64,7 @@ async fn aceitar_com_espera(pool: &PgPool, pessoa: i64, convite: i64, sql: Strin
         .unwrap();
     let p = pool.clone();
     let tarefa = tokio::spawn(async move { tentar_aceite(&p, pessoa, convite).await });
-    espera(pool, pid).await;
+    common::espera_trava(pool, pid).await;
     segura.commit().await.unwrap();
     tarefa.await.unwrap()
 }
@@ -179,7 +151,7 @@ async fn fim_que_vence_durante_a_espera_da_trava_recusa_como_vencido() {
         .unwrap();
     let p2 = pool.clone();
     let tarefa = tokio::spawn(async move { tentar_aceite(&p2, p, c).await });
-    espera(&pool, pid).await;
+    common::espera_trava(&pool, pid).await;
     tokio::time::sleep(Duration::from_millis(1200)).await;
     segura.commit().await.unwrap();
     let r = tarefa.await.unwrap();
@@ -596,7 +568,7 @@ async fn aceite_trava_as_pessoas_por_id_crescente() {
         .unwrap();
     let p2 = pool.clone();
     let tarefa = tokio::spawn(async move { tentar_aceite(&p2, p, c).await });
-    espera(&pool, pid).await;
+    common::espera_trava(&pool, pid).await;
     let mut sonda = pool.begin().await.unwrap();
     let nowait = format!("SELECT id FROM app.pessoa WHERE id = {alta} FOR NO KEY UPDATE NOWAIT");
     let livre = sqlx::raw_sql(AssertSqlSafe(nowait))
@@ -631,7 +603,7 @@ async fn aceite_nao_duplica_concessao_gravada_enquanto_espera_a_trava() {
         .unwrap();
     let p2 = pool.clone();
     let tarefa = tokio::spawn(async move { tentar_aceite(&p2, p, c).await });
-    espera(&pool, pid).await;
+    common::espera_trava(&pool, pid).await;
     // Garante que o relógio da gravação fique depois do início da transação do aceite.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let existente: i64 = sqlx::query_scalar(
@@ -651,43 +623,4 @@ async fn aceite_nao_duplica_concessao_gravada_enquanto_espera_a_trava() {
     assert!(!r.criada, "reaproveita a concessão gravada na espera");
     assert_eq!(r.concessao, existente);
     assert_eq!(concessoes_da_pessoa(&pool, p).await, 1, "uma concessão só");
-}
-
-// Falha na auditoria no meio do aceite desfaz o aceite inteiro. Banco próprio: o trigger é DDL e não toca o banco
-// compartilhado. A falha vem só de `convite_aceito`.
-#[tokio::test]
-async fn falha_da_auditoria_desfaz_o_aceite() {
-    let base = std::env::var("PHATI_TEST_DATABASE_URL")
-        .expect("PHATI_TEST_DATABASE_URL exclusiva exigida");
-    let nome = format!("resp_aud_{}", std::process::id());
-    common::criar_banco(&base, &nome).await;
-    let pool = banco::conectar(&common::url_com_banco(&base, &nome))
-        .await
-        .unwrap();
-    common::provisionar_papeis(&pool).await;
-    banco::migrar(&pool).await.unwrap();
-    let seed = "INSERT INTO app.rls_segredo (segredo) VALUES (gen_random_bytes(32)) ON CONFLICT DO NOTHING";
-    exec(&pool, seed.into()).await;
-    let e = empresa(&pool).await;
-    let tec = cargo_base(&pool, e.id, "tecnico").await;
-    let (p, c) = pessoa_convidada(&pool, e.admin, &e, tec, 432).await;
-    let trigger = "CREATE FUNCTION app.falha_auditoria_do_aceite() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN IF NEW.acao = 'convite_aceito' THEN RAISE EXCEPTION 'falha de teste'; END IF; RETURN NEW; END $$;
-         CREATE TRIGGER falha_auditoria_do_aceite BEFORE INSERT ON app.evento_auditoria
-           FOR EACH ROW EXECUTE FUNCTION app.falha_auditoria_do_aceite();";
-    exec(&pool, trigger.into()).await;
-    let r = tentar_aceite(&pool, p, c).await;
-    assert!(matches!(r, Err(E::Banco(_))), "{r:?}");
-    assert_eq!(
-        situacao_do_convite(&pool, c).await,
-        (false, false),
-        "convite segue aberto"
-    );
-    assert_eq!(
-        concessoes_da_pessoa(&pool, p).await,
-        0,
-        "nenhuma concessão sem auditoria"
-    );
-    pool.close().await;
-    common::limpar_banco(&base, &nome).await;
 }

@@ -3,65 +3,9 @@
 // FOR NO KEY UPDATE, como 0013); categoria arquivada é recusada sem gravar nada.
 mod common;
 
-use banco::concessoes::{ErroConcessao, NovaConcessao, conceder};
-use common::{cargo_base, montar, nova_pessoa, segredo};
-use sqlx::PgPool;
-use std::time::{Duration, Instant};
-
-// Espera até uma sessão ficar presa na trava de `pid` (pelo pid de quem a segura); falha se nunca ficar.
-async fn espera_trava(pool: &PgPool, pid: i32) {
-    let limite = Instant::now() + Duration::from_secs(20);
-    let sql =
-        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))";
-    while !sqlx::query_scalar::<_, bool>(sql)
-        .bind(pid)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-    {
-        assert!(Instant::now() < limite, "nenhuma sessão esperou a trava");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
-async fn pessoa_de(pool: &PgPool, empresa_id: i64) -> i64 {
-    let id = nova_pessoa(pool, false, None).await;
-    sqlx::query("UPDATE app.pessoa SET empresa_origem_id = $1 WHERE id = $2")
-        .bind(empresa_id)
-        .bind(id)
-        .execute(pool)
-        .await
-        .unwrap();
-    id
-}
-
-async fn contar_concessoes(pool: &PgPool, pessoa: i64, cargo: i64) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM app.concessao WHERE pessoa_id = $1 AND cargo_id = $2")
-        .bind(pessoa)
-        .bind(cargo)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-fn nova<'a>(
-    pessoa: i64,
-    cargo: i64,
-    empresa: i64,
-    fazenda: Option<i64>,
-    categorias: &'a [i64],
-) -> NovaConcessao<'a> {
-    NovaConcessao {
-        pessoa,
-        cargo_id: cargo,
-        empresa_id: empresa,
-        fazenda_id: fazenda,
-        sub_area_id: None,
-        inicio: None,
-        fim: None,
-        categorias,
-    }
-}
+use banco::concessoes::{ErroConcessao, conceder};
+use common::{cargo_base, contar_concessoes, montar, nova, pessoa_de, segredo};
+use std::time::Duration;
 
 // Feliz: duas concessões iguais ao mesmo tempo gravam uma linha só; uma volta criada e a outra, a vigente.
 #[tokio::test]
@@ -128,7 +72,7 @@ async fn conceder_nao_duplica_concessao_gravada_enquanto_espera_a_trava() {
         )
         .await
     });
-    espera_trava(&pool, pid).await;
+    common::espera_trava(&pool, pid).await;
     // Garante que o relógio da gravação fique depois do início da transação do conceder.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let existente: i64 = sqlx::query_scalar(
@@ -188,7 +132,7 @@ async fn fim_que_vence_durante_a_espera_da_trava_e_periodo_invalido() {
         n.fim = Some(&fim2);
         conceder(&pool2, admin, n, &s2).await
     });
-    espera_trava(&pool, pid).await;
+    common::espera_trava(&pool, pid).await;
     tokio::time::sleep(Duration::from_millis(1200)).await;
     segura.commit().await.unwrap();
     let r = tarefa.await.unwrap();

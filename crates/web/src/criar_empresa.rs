@@ -49,9 +49,14 @@ struct Validada {
     cpf: String,
 }
 
-/// Regra de entrada da criação (Django `nome_valido`, `validate_email` e `normalizar_cpf`). Devolve o código do erro.
+/// Regra de entrada da criação: nome da empresa pela regra única de território (`nome_de_territorio`), nome da pessoa
+/// e demais campos pela regra do Django (`nome_valido`, `validate_email`, `normalizar_cpf`). Devolve o código do erro.
 fn validar(entrada: &EntradaEmpresa) -> Result<Validada, &'static str> {
-    let nome = dominio::nome_valido(&entrada.nome, LIMITE_NOME).ok_or("nome_invalido")?;
+    let nome =
+        dominio::territorio::nome_de_territorio(&entrada.nome).map_err(|erro| match erro {
+            dominio::territorio::ErroTerritorio::NomeComMarcacao => "nome_com_marcacao",
+            _ => "nome_invalido",
+        })?;
     let nome_administrador =
         dominio::nome_valido(&entrada.nome_administrador, LIMITE_NOME).ok_or("nome_invalido")?;
     if !envio::endereco_valido(&entrada.email_administrador) {
@@ -309,6 +314,27 @@ mod tests {
             )),
             Some("nome_invalido")
         );
+    }
+
+    #[test]
+    fn nome_de_empresa_com_tag_html_recusa_e_menor_solto_passa() {
+        assert_eq!(
+            erro_de(&entrada(
+                "Empresa <b>Sintetica</b>",
+                "Admin",
+                "a@exemplo.test",
+                "52998224725"
+            )),
+            Some("nome_com_marcacao")
+        );
+        let validada = validar(&entrada(
+            "  Área < 5 ha  ",
+            "Admin",
+            "a@exemplo.test",
+            "52998224725",
+        ))
+        .expect("menor e maior soltos passam");
+        assert_eq!(validada.nome, "Área < 5 ha");
     }
 
     #[test]

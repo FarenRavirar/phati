@@ -54,7 +54,7 @@ describe('enviarEmpresa (POST /empresas)', () => {
 	});
 
 	it('cada código de erro da API chega como código', async () => {
-		for (const codigo of ['nome_invalido', 'email_invalido', 'cpf_invalido', 'cpf_duplicado', 'nome_duplicado']) {
+		for (const codigo of ['nome_invalido', 'nome_com_marcacao', 'email_invalido', 'cpf_invalido', 'cpf_duplicado', 'nome_duplicado']) {
 			const { fetcher } = fetchFalso(() => json(400, { erro: codigo }));
 			expect(await enviarEmpresa(DADOS, fetcher)).toEqual({ ok: false, motivo: 'codigo', codigo });
 		}
@@ -124,6 +124,7 @@ describe('aberturaDaSondagem (estado inicial da tela)', () => {
 describe('mensagemDeErroDaEmpresa (textos do Django)', () => {
 	it('caminho feliz: cada código tem o texto do Django', () => {
 		expect(mensagemDeErroDaEmpresa('nome_invalido')).toBe('Informe um nome de 1 a 200 caracteres.');
+		expect(mensagemDeErroDaEmpresa('nome_com_marcacao')).toBe('O nome não pode conter marcação HTML. Remova as tags.');
 		expect(mensagemDeErroDaEmpresa('email_invalido')).toBe('Informe um e-mail válido.');
 		expect(mensagemDeErroDaEmpresa('cpf_invalido')).toBe('CPF inválido.');
 		expect(mensagemDeErroDaEmpresa('cpf_duplicado')).toBe('CPF já cadastrado.');

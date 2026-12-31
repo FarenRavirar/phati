@@ -448,7 +448,7 @@ async fn reenviar_espera_a_trava_de_envio_do_convidador() {
     let pid = pid_da_conexao(&mut segurando).await;
     let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
     let tarefa = tokio::spawn(async move { reenviar(&pool2, admin, c, &s2).await });
-    espera_trava(&pool, pid, &tarefa).await;
+    common::espera_trava_ou_fim(&pool, pid, &tarefa).await;
     assert!(!tarefa.is_finished(), "o reenvio tem de esperar a trava");
     segurando.commit().await.unwrap();
     tarefa.await.unwrap().expect("reenvia depois da trava");
@@ -461,29 +461,6 @@ async fn pid_da_conexao(conexao: &mut sqlx::PgConnection) -> i32 {
         .fetch_one(conexao)
         .await
         .unwrap()
-}
-
-// Espera até alguma sessão ficar presa na trava de `pid`, ou até `tarefa` acabar (aí o teste reprova pelo resultado).
-// Limite de 20 s: se ninguém espera nunca, o teste falha em vez de travar.
-async fn espera_trava<T>(pool: &PgPool, pid: i32, tarefa: &tokio::task::JoinHandle<T>) {
-    let limite = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    let sql =
-        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))";
-    loop {
-        let preso: bool = sqlx::query_scalar(sql)
-            .bind(pid)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-        if preso || tarefa.is_finished() {
-            return;
-        }
-        assert!(
-            std::time::Instant::now() < limite,
-            "nenhuma sessão esperou a trava do pid {pid}"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
 }
 
 // Mesma corrida no cancelar: arquivamento em curso segura a empresa; o cancelar espera o commit e nega como inexistente,
@@ -506,7 +483,7 @@ async fn cancelar_espera_arquivamento_em_curso_e_nega_depois() {
     let pid = pid_da_conexao(&mut arquivando).await;
     let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
     let tarefa = tokio::spawn(async move { cancelar(&pool2, admin, c, &s2).await });
-    espera_trava(&pool, pid, &tarefa).await;
+    common::espera_trava_ou_fim(&pool, pid, &tarefa).await;
     assert!(
         !tarefa.is_finished(),
         "o cancelar tem de esperar o arquivamento"
@@ -537,7 +514,7 @@ async fn reenviar_espera_arquivamento_em_curso_e_nega_depois() {
     let pid = pid_da_conexao(&mut arquivando).await;
     let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
     let tarefa = tokio::spawn(async move { reenviar(&pool2, admin, c, &s2).await });
-    espera_trava(&pool, pid, &tarefa).await;
+    common::espera_trava_ou_fim(&pool, pid, &tarefa).await;
     assert!(
         !tarefa.is_finished(),
         "o reenvio tem de esperar o arquivamento"
@@ -574,7 +551,7 @@ async fn reenviar_recusa_fim_que_venceu_enquanto_espera_a_trava() {
     let pid = pid_da_conexao(&mut segurando).await;
     let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
     let tarefa = tokio::spawn(async move { reenviar(&pool2, admin, c, &s2).await });
-    espera_trava(&pool, pid, &tarefa).await;
+    common::espera_trava_ou_fim(&pool, pid, &tarefa).await;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     segurando.commit().await.unwrap();
     assert!(matches!(tarefa.await.unwrap(), Err(E::Vencido)));
@@ -604,7 +581,7 @@ async fn cancelar_grava_cancelado_em_na_hora_da_gravacao_e_nao_no_inicio() {
     let pid = pid_da_conexao(&mut segurando).await;
     let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
     let tarefa = tokio::spawn(async move { cancelar(&pool2, admin, c, &s2).await });
-    espera_trava(&pool, pid, &tarefa).await;
+    common::espera_trava_ou_fim(&pool, pid, &tarefa).await;
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     segurando.commit().await.unwrap();
     tarefa.await.unwrap().expect("cancela depois da trava");
@@ -904,7 +881,7 @@ async fn espera_e_nega_apos_arquivar(
     pid: i32,
     tarefa: tokio::task::JoinHandle<Result<(), E>>,
 ) {
-    espera_trava(pool, pid, &tarefa).await;
+    common::espera_trava_ou_fim(pool, pid, &tarefa).await;
     assert!(
         !tarefa.is_finished(),
         "a função tem de esperar o arquivamento em curso"
@@ -923,7 +900,7 @@ async fn cancelar_nao_entra_em_deadlock_com_quem_segura_o_escopo() {
     let (mut segurando, pid) = segurar_fazenda(&e, &pool).await;
     let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
     let tarefa = tokio::spawn(async move { cancelar(&pool2, admin, c, &s2).await });
-    espera_trava(&pool, pid, &tarefa).await;
+    common::espera_trava_ou_fim(&pool, pid, &tarefa).await;
     let gravou = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE app.convite SET expira_em = expira_em WHERE id = {c}"
     )))
@@ -952,7 +929,7 @@ async fn reenviar_nao_entra_em_deadlock_com_quem_segura_o_escopo() {
     let (mut segurando, pid) = segurar_fazenda(&e, &pool).await;
     let (pool2, s2, admin) = (pool.clone(), s.clone(), e.admin);
     let tarefa = tokio::spawn(async move { reenviar(&pool2, admin, c, &s2).await });
-    espera_trava(&pool, pid, &tarefa).await;
+    common::espera_trava_ou_fim(&pool, pid, &tarefa).await;
     let trava = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT pg_advisory_xact_lock(5301, {}::integer)",
         e.admin
