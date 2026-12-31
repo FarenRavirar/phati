@@ -42,10 +42,10 @@ const TABELAS: [(&str, &str); 7] = [
 // `WHERE false`: a permissão é checada antes de qualquer linha, então nenhuma linha muda se a escrita for negada.
 const ESCRITAS_NEGADAS: [&str; 21] = [
     "INSERT INTO app.empresa DEFAULT VALUES",
-    "UPDATE app.empresa SET nome = nome WHERE false",
+    "UPDATE app.empresa SET titular_id = titular_id WHERE false",
     "DELETE FROM app.empresa WHERE false",
     "INSERT INTO app.fazenda DEFAULT VALUES",
-    "UPDATE app.fazenda SET nome = nome WHERE false",
+    "UPDATE app.fazenda SET area_ha = area_ha WHERE false",
     "DELETE FROM app.fazenda WHERE false",
     "INSERT INTO app.cargo DEFAULT VALUES",
     "UPDATE app.cargo SET nome = nome WHERE false",

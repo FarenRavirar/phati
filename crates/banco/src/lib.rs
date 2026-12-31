@@ -7,9 +7,11 @@ pub mod coordenada;
 mod cpf;
 pub mod empresa;
 pub mod importar;
+pub mod matricula;
 pub mod pessoas;
 pub mod raster;
 pub mod redefinicao;
+pub mod territorio;
 
 pub use importar::{
     Relatorio, hash_django_para_rust, importar, importar_com_plataforma, importar_do_ambiente,
@@ -87,6 +89,10 @@ pub enum ErroBanco {
     ColunaSemDestino { tabela: String, coluna: String },
     #[error("tabela {tabela}, campo {campo} ausente ou fora do tipo esperado")]
     CampoOrigemInvalido { tabela: String, campo: String },
+    #[error(
+        "tabela {tabela}, campo {campo}: valor fora da regra do domínio; importação recusada sem gravar"
+    )]
+    ValorOrigemInvalido { tabela: String, campo: String },
     #[error("senha da origem sem o prefixo argon2id do Django; importação recusada sem gravar")]
     HashSemPrefixoArgon2,
     #[error("CPF da origem inválido; importação recusada sem gravar")]
@@ -157,6 +163,10 @@ pub struct AlvoAuditoria<'a> {
     pub id: i64,
     /// Empresa do evento; `None` quando o alvo não tem empresa. Alvo pessoa leva a `empresa_origem_id` dela (Django `auditar(..., pessoa.empresa_origem_id)`, `login.py:38`).
     pub empresa_id: Option<i64>,
+    /// Lugar do alvo (Django `comum.auditoria._lugar_do_alvo`): fazenda do evento, quando o alvo é de fazenda/sub-área.
+    pub fazenda_id: Option<i64>,
+    /// Sub-área do alvo; `Some` só quando o alvo é sub-área.
+    pub sub_area_id: Option<i64>,
 }
 
 /// Grava o evento na transação da ação, aplicando o contrato único de ações/allowlist.
@@ -190,13 +200,20 @@ async fn inserir_evento(
     alvo: Option<AlvoAuditoria<'_>>,
 ) -> Result<(), ErroBanco> {
     let detalhe = dominio::auditoria::detalhe_filtrado(acao, detalhes)?;
-    let (tipo, id, empresa_id) = match alvo {
-        Some(alvo) => (alvo.tipo.to_owned(), Some(alvo.id), alvo.empresa_id),
-        None => (String::new(), None, None),
+    let (tipo, id, empresa_id, fazenda_id, sub_area_id) = match alvo {
+        Some(alvo) => (
+            alvo.tipo.to_owned(),
+            Some(alvo.id),
+            alvo.empresa_id,
+            alvo.fazenda_id,
+            alvo.sub_area_id,
+        ),
+        None => (String::new(), None, None, None, None),
     };
     sqlx::query(
-        "INSERT INTO app.evento_auditoria (pessoa_id, acao, detalhe, alvo_tipo, alvo_id, empresa_id)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO app.evento_auditoria
+             (pessoa_id, acao, detalhe, alvo_tipo, alvo_id, empresa_id, fazenda_id, sub_area_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(pessoa_id)
     .bind(acao)
@@ -204,6 +221,8 @@ async fn inserir_evento(
     .bind(tipo)
     .bind(id)
     .bind(empresa_id)
+    .bind(fazenda_id)
+    .bind(sub_area_id)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -635,6 +654,11 @@ pub async fn pode_na_transacao_com_regra(
     let chave = match acao {
         Acao::Ver => "ver",
         Acao::Editar => "editar",
+        Acao::CriarFazenda => "criar_fazenda",
+        Acao::CriarSubArea => "criar_sub_area",
+        Acao::Renomear => "renomear",
+        Acao::LancarMatricula => "lancar_matricula",
+        Acao::TornarRevisaoVigente => "tornar_revisao_vigente",
     };
     let (permitido,): (bool,) = sqlx::query_as(
         "SELECT app.autorizado($1, $2, $3, $4, NULL, $5) AND COALESCE((SELECT c.pessoa_id = $6 FROM app.contexto() c), false)",

@@ -112,6 +112,8 @@ fn alvo_da_pessoa(pessoa_id: i64, empresa_id: Option<i64>) -> banco::AlvoAuditor
         tipo: "Pessoa",
         id: pessoa_id,
         empresa_id,
+        fazenda_id: None,
+        sub_area_id: None,
     }
 }
 

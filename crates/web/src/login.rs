@@ -222,6 +222,8 @@ pub async fn registrar_auditoria(
                 tipo: "Pessoa",
                 id,
                 empresa_id,
+                fazenda_id: None,
+                sub_area_id: None,
             },
         )
         .await?;

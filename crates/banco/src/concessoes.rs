@@ -189,11 +189,7 @@ pub async fn descrever_revogacao(
 /// Motivo pronto para a auditoria: sem caracteres de controle, sem `<` nem `>` (nada de tag HTML), aparado e limitado a
 /// `MOTIVO_MAXIMO` caracteres. Devolve `None` quando não sobra texto.
 pub fn sanitizar_motivo(bruto: &str) -> Option<String> {
-    let limpo: String = bruto
-        .chars()
-        .filter(|c| !c.is_control() && *c != '<' && *c != '>')
-        .collect();
-    let aparado = limpo.trim();
+    let aparado = dominio::sanitizar_texto(bruto);
     if aparado.is_empty() {
         return None;
     }
@@ -242,6 +238,8 @@ async fn evento(
             tipo: "Concessao",
             id: concessao,
             empresa_id: Some(empresa),
+            fazenda_id: None,
+            sub_area_id: None,
         },
     )
     .await

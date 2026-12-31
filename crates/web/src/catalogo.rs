@@ -315,21 +315,35 @@ pub async fn listar_fazendas(
     }
 }
 
+/// Ações de cadastro da fazenda, com a mesma decisão de `app.autorizado` no alvo fazenda (spec 022).
+#[derive(Serialize, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MenuDaFazenda {
+    renomear_fazenda: bool,
+    nova_sub_area: bool,
+    lancar_matricula: bool,
+    tornar_revisao_vigente: bool,
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 pub(crate) struct FazendaDoEscopo {
     id: i64,
     nome: String,
     municipio: Option<String>,
+    menu: MenuDaFazenda,
 }
 
 /// Itens de menu que a pessoa vê nesta empresa (spec 021, aditivo). `pessoas` vem de `app.alcance_pessoas`, a mesma
 /// checagem da lista de pessoas (qualquer ação de pessoas em qualquer escopo). `cargos` e `categorias` vêm de
 /// `app.autorizado_empresa_inteira` (0021): só concessão da empresa inteira; concessão de fazenda esconde o item.
+/// As ações de cadastro (022) vêm de `app.autorizado` no alvo: empresa inteira para nova fazenda, editar e cartório.
 #[derive(Serialize, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MenuDaEmpresa {
     pessoas: bool,
     cargos: bool,
     categorias: bool,
+    nova_fazenda: bool,
+    editar_empresa: bool,
+    novo_cartorio: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -348,6 +362,13 @@ type LinhaEscopo = (
     Option<i64>,
     Option<String>,
     Option<String>,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
     bool,
     bool,
     bool,
@@ -372,7 +393,14 @@ async fn escopo_impl(estado: &EstadoWeb, pessoa: i64) -> Result<Response, Falha>
     let linhas: Vec<LinhaEscopo> = sqlx::query_as(
         "SELECT e.id, e.nome, f.id, f.nome, f.municipio, app.alcance_pessoas(e.id),
                 app.autorizado_empresa_inteira(e.id, 'gerenciar_cargo'),
-                app.autorizado_empresa_inteira(e.id, 'gerenciar_categoria_dado')
+                app.autorizado_empresa_inteira(e.id, 'gerenciar_categoria_dado'),
+                app.autorizado(e.id, NULL, NULL, 'criar_fazenda'),
+                app.autorizado(e.id, NULL, NULL, 'renomear'),
+                app.autorizado(e.id, NULL, NULL, 'lancar_matricula'),
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'renomear') ELSE false END,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'criar_sub_area') ELSE false END,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'lancar_matricula') ELSE false END,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'tornar_revisao_vigente') ELSE false END
          FROM app.empresa e
          LEFT JOIN app.fazenda f ON f.empresa_id = e.id AND f.arquivada_em IS NULL
          WHERE e.arquivada_em IS NULL
@@ -398,6 +426,13 @@ fn agrupar_escopo(linhas: Vec<LinhaEscopo>) -> Vec<EmpresaDoEscopo> {
         pessoas,
         cargos,
         categorias,
+        nova_fazenda,
+        editar_empresa,
+        novo_cartorio,
+        renomear_fazenda,
+        nova_sub_area,
+        lancar_matricula,
+        tornar_revisao_vigente,
     ) in linhas
     {
         if empresas.last().is_none_or(|ultima| ultima.id != empresa_id) {
@@ -408,6 +443,9 @@ fn agrupar_escopo(linhas: Vec<LinhaEscopo>) -> Vec<EmpresaDoEscopo> {
                     pessoas,
                     cargos,
                     categorias,
+                    nova_fazenda,
+                    editar_empresa,
+                    novo_cartorio,
                 },
                 fazendas: Vec::new(),
             });
@@ -419,6 +457,12 @@ fn agrupar_escopo(linhas: Vec<LinhaEscopo>) -> Vec<EmpresaDoEscopo> {
                 id,
                 nome,
                 municipio,
+                menu: MenuDaFazenda {
+                    renomear_fazenda,
+                    nova_sub_area,
+                    lancar_matricula,
+                    tornar_revisao_vigente,
+                },
             });
         }
     }
@@ -439,50 +483,65 @@ mod agrupar_escopo_tests {
             false,
             false,
             false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
         )
+    }
+
+    fn linha_com_menu(
+        e: i64,
+        en: &str,
+        f: Option<i64>,
+        fnome: Option<&str>,
+        pessoas: bool,
+        cargos: bool,
+        categorias: bool,
+    ) -> LinhaEscopo {
+        let mut linha = linha(e, en, f, fnome);
+        linha.5 = pessoas;
+        linha.6 = cargos;
+        linha.7 = categorias;
+        linha
     }
 
     // Cada flag de menu sai do banco pela linha da empresa: a da primeira linha vale para o grupo inteiro.
     #[test]
     fn flags_de_menu_seguem_a_linha_da_empresa() {
         let grupos = agrupar_escopo(vec![
-            (
+            linha_com_menu(
                 10,
-                "Empresa A".to_owned(),
+                "Empresa A",
                 Some(20),
-                Some("Fazenda A".to_owned()),
-                None,
+                Some("Fazenda A"),
                 true,
                 false,
                 true,
             ),
-            (
+            linha_com_menu(
                 10,
-                "Empresa A".to_owned(),
+                "Empresa A",
                 Some(21),
-                Some("Fazenda B".to_owned()),
-                None,
+                Some("Fazenda B"),
                 true,
                 false,
                 true,
             ),
-            (
-                11,
-                "Empresa B".to_owned(),
-                None,
-                None,
-                None,
-                false,
-                true,
-                false,
-            ),
+            linha_com_menu(11, "Empresa B", None, None, false, true, false),
         ]);
         assert_eq!(
             grupos[0].menu,
             MenuDaEmpresa {
                 pessoas: true,
                 cargos: false,
-                categorias: true
+                categorias: true,
+                nova_fazenda: false,
+                editar_empresa: false,
+                novo_cartorio: false
             }
         );
         assert_eq!(
@@ -490,7 +549,10 @@ mod agrupar_escopo_tests {
             MenuDaEmpresa {
                 pessoas: false,
                 cargos: true,
-                categorias: false
+                categorias: false,
+                nova_fazenda: false,
+                editar_empresa: false,
+                novo_cartorio: false
             }
         );
     }

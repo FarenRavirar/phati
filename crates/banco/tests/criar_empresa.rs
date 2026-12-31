@@ -23,13 +23,15 @@ const CHAVES_DE_PLATAFORMA: [&str; 3] = [
 
 // Composição dos cargos de base (Django `servidor/permissao/cargos_base.py:12-34`, mais `ver_tabela_atributos` do Curador
 // de fábrica pela regra da 0011). O Administrador leva o catálogo inteiro menos as de plataforma.
-const TECNICO: [&str; 6] = [
+// `lancar_matricula` entra no Técnico pela 0026 (D231, R15): empresa criada depois da 0026 já nasce com ela.
+const TECNICO: [&str; 7] = [
     "ver",
     "baixar_pacote_offline",
     "baixar_documento",
     "criar_registro_campo",
     "propor_alteracao_atributo",
     "revisar_trabalho_de_outro",
+    "lancar_matricula",
 ];
 const CURADOR_EXTRA: [&str; 14] = [
     "validar_registro",
@@ -170,6 +172,7 @@ async fn conferir_acoes(pool: &PgPool, empresa: i64) {
         "Administrador"
     );
 
+    // O Curador de fábrica leva `lancar_matricula` como o Técnico (decisão do mantenedor, 2026-12-28): a base dele é o Técnico mais as ações extras.
     let mut curador: Vec<&str> = TECNICO.to_vec();
     curador.extend(CURADOR_EXTRA);
     assert_eq!(
@@ -568,4 +571,81 @@ async fn corrida_com_o_mesmo_cpf_cria_uma_empresa_e_recusa_a_outra() {
 fn codigo(erro: &sqlx::Error) -> Option<String> {
     erro.as_database_error()
         .and_then(|e| e.code().map(|c| c.into_owned()))
+}
+
+async fn esperar_criacao_bloqueada_no_indice(pool: &PgPool) {
+    for _ in 0..200 {
+        let bloqueadas: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+              WHERE datname = current_database()
+                AND wait_event_type = 'Lock'
+                AND query ILIKE '%criar_empresa_com_titular%'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if bloqueadas > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("a criação deveria aguardar a renomeação aberta no índice único");
+}
+
+// Corrida criar x renomear: a renomeação de outra empresa para o nome alvo está aberta (não commitada) quando a
+// criação chega ao INSERT. O índice `empresa_nome_ativo_unico` barra a criação, e o erro sai `NomeDuplicado`, não erro
+// genérico do banco (500). Antes do ajuste, a restrição não era traduzida e virava `Banco`.
+#[tokio::test]
+async fn corrida_de_criar_com_renomear_sai_como_nome_duplicado() {
+    let pool = common::banco().await;
+    let segredo = common::segredo(&pool).await;
+    pessoa(&pool, PLATAFORMA, true).await;
+    let base = base_cpf();
+    let cpf_existente = cpf_de(base, 0);
+    let cpf_novo = cpf_de(base, 1);
+    let cpf_novo_tarefa = cpf_novo.clone();
+    let existente = unico("Empresa Corrida Renomear Existente");
+    let alvo = unico("Empresa Corrida Renomear Alvo");
+
+    let empresa = criar_com(&pool, &segredo, PLATAFORMA, &existente, &cpf_existente)
+        .await
+        .expect("empresa existente para renomear");
+
+    // Renomear em transação aberta, ainda sem commit: simula a renomeação concorrente que venceu a checagem da criação.
+    let mut renomear = pool.begin().await.unwrap();
+    sqlx::query("UPDATE app.empresa SET nome = $1 WHERE id = $2")
+        .bind(&alvo)
+        .bind(empresa.empresa_id)
+        .execute(&mut *renomear)
+        .await
+        .unwrap();
+
+    let pool_tarefa = pool.clone();
+    let segredo_tarefa = segredo.clone();
+    let alvo_tarefa = alvo.clone();
+    let tarefa = tokio::spawn(async move {
+        criar_com(
+            &pool_tarefa,
+            &segredo_tarefa,
+            PLATAFORMA,
+            &alvo_tarefa,
+            &cpf_novo_tarefa,
+        )
+        .await
+    });
+
+    esperar_criacao_bloqueada_no_indice(&pool).await;
+    renomear.commit().await.unwrap();
+
+    let resultado = tarefa.await.unwrap();
+    assert!(
+        matches!(resultado, Err(ErroCriarEmpresa::NomeDuplicado)),
+        "corrida criar x renomear deve sair como nome duplicado: {resultado:?}"
+    );
+    assert_eq!(contar_empresas(&pool, &alvo).await, 1);
+    assert_eq!(
+        contar_pessoas_do_cpf(&pool, &cpf_novo).await,
+        0,
+        "a recusa pelo nome não cria a pessoa"
+    );
 }

@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { buscarEscopo, filtrarEscopo, lerEscopo, linksDoMenu, normalizarBusca, type EmpresaEscopo } from './escopo';
+import { buscarEscopo, filtrarEscopo, lerEscopo, linksDoMenu, normalizarBusca, podeTornarVigenteNoEscopo, type EmpresaEscopo } from './escopo';
 
-const MENU_PESSOAS = { pessoas: true, cargos: false, categorias: false };
+const MENU_PESSOAS = {
+	pessoas: true,
+	cargos: false,
+	categorias: false,
+	nova_fazenda: false,
+	editar_empresa: false,
+	novo_cartorio: false
+};
+const MENU_FAZENDA = { renomear_fazenda: false, nova_sub_area: false, lancar_matricula: false, tornar_revisao_vigente: false };
 
 const lista: EmpresaEscopo[] = [
 	{
@@ -9,11 +17,16 @@ const lista: EmpresaEscopo[] = [
 		nome: 'Empresa Sintetica',
 		menu: MENU_PESSOAS,
 		fazendas: [
-			{ id: 20, nome: 'Fazenda Açucena', municipio: 'Municipio A' },
-			{ id: 21, nome: 'Fazenda Boa Vista', municipio: null }
+			{ id: 20, nome: 'Fazenda Açucena', municipio: 'Municipio A', menu: MENU_FAZENDA },
+			{ id: 21, nome: 'Fazenda Boa Vista', municipio: null, menu: MENU_FAZENDA }
 		]
 	},
-	{ id: 11, nome: 'Outra Empresa', menu: { pessoas: false, cargos: true, categorias: true }, fazendas: [{ id: 22, nome: 'Fazenda Cerrado', municipio: null }] }
+	{
+		id: 11,
+		nome: 'Outra Empresa',
+		menu: { ...MENU_PESSOAS, pessoas: false, cargos: true, categorias: true },
+		fazendas: [{ id: 22, nome: 'Fazenda Cerrado', municipio: null, menu: MENU_FAZENDA }]
+	}
 ];
 
 describe('lerEscopo (validação do dado do servidor)', () => {
@@ -42,15 +55,26 @@ describe('lerEscopo (validação do dado do servidor)', () => {
 	});
 
 	it('caminho feliz: menu traz as três flags como booleanos da empresa', () => {
-		const lido = lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: { pessoas: true, cargos: false, categorias: true }, fazendas: [] }] });
-		expect(lido?.[0].menu).toEqual({ pessoas: true, cargos: false, categorias: true });
+		const lido = lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: { ...MENU_PESSOAS, cargos: false, categorias: true }, fazendas: [] }] });
+		expect(lido?.[0].menu).toEqual({ ...MENU_PESSOAS, cargos: false, categorias: true });
 	});
 
 	it('caminho infeliz: empresa sem menu, ou com flag que não é booleano, derruba o corpo (sem item por palpite)', () => {
 		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', fazendas: [] }] })).toBeNull();
-		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: { pessoas: true, cargos: false }, fazendas: [] }] })).toBeNull();
-		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: { pessoas: 'sim', cargos: false, categorias: false }, fazendas: [] }] })).toBeNull();
+		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: { pessoas: true, cargos: false, categorias: false }, fazendas: [] }] })).toBeNull();
+		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: { ...MENU_PESSOAS, pessoas: 'sim', cargos: false, categorias: false }, fazendas: [] }] })).toBeNull();
 		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: null, fazendas: [] }] })).toBeNull();
+		expect(lerEscopo({ empresas: [{ id: 3, nome: 'X', menu: MENU_PESSOAS, fazendas: [{ id: 20, nome: 'F', municipio: null, menu: { renomear_fazenda: false, nova_sub_area: false, lancar_matricula: false } }] }] })).toBeNull();
+	});
+
+	it('podeTornarVigenteNoEscopo só libera com a flag verdadeira do servidor na fazenda', () => {
+		const comFlag = { ...MENU_FAZENDA, tornar_revisao_vigente: true };
+		const liberado: EmpresaEscopo[] = [{ id: 10, nome: 'E', menu: MENU_PESSOAS, fazendas: [{ id: 20, nome: 'F', municipio: null, menu: comFlag }] }];
+		const negado: EmpresaEscopo[] = [{ id: 10, nome: 'E', menu: MENU_PESSOAS, fazendas: [{ id: 20, nome: 'F', municipio: null, menu: MENU_FAZENDA }] }];
+		expect(podeTornarVigenteNoEscopo({ ok: true, empresas: liberado }, 10, 20)).toBe(true);
+		expect(podeTornarVigenteNoEscopo({ ok: true, empresas: negado }, 10, 20)).toBe(false);
+		expect(podeTornarVigenteNoEscopo({ ok: true, empresas: negado }, 10, 99)).toBe(false);
+		expect(podeTornarVigenteNoEscopo({ ok: false, motivo: 'falha' }, 10, 20)).toBe(false);
 	});
 });
 
@@ -98,19 +122,19 @@ describe('normalizarBusca', () => {
 	});
 
 	it('termo digitado acima de 100 caracteres é cortado em 100 na busca', () => {
-		const empresa: EmpresaEscopo = { id: 13, nome: 'Empresa Longa', menu: MENU_PESSOAS, fazendas: [{ id: 23, nome: 'x'.repeat(100) + 'fim', municipio: null }] };
+		const empresa: EmpresaEscopo = { id: 13, nome: 'Empresa Longa', menu: MENU_PESSOAS, fazendas: [{ id: 23, nome: 'x'.repeat(100) + 'fim', municipio: null, menu: MENU_FAZENDA }] };
 		expect(filtrarEscopo([empresa], 'x'.repeat(100) + 'zzz')).toEqual([empresa]);
 	});
 
 	it('nome com mais de 100 caracteres casa o trecho depois do centésimo caractere', () => {
-		const empresa: EmpresaEscopo = { id: 14, nome: 'Empresa Longa', menu: MENU_PESSOAS, fazendas: [{ id: 24, nome: 'a'.repeat(100) + 'zz', municipio: null }] };
+		const empresa: EmpresaEscopo = { id: 14, nome: 'Empresa Longa', menu: MENU_PESSOAS, fazendas: [{ id: 24, nome: 'a'.repeat(100) + 'zz', municipio: null, menu: MENU_FAZENDA }] };
 		expect(filtrarEscopo([empresa], 'zz')[0].fazendas.map((f) => f.id)).toEqual([24]);
 	});
 });
 
 describe('linksDoMenu (itens de gestão dados pelo servidor)', () => {
-	const tudo: EmpresaEscopo = { id: 5, nome: 'E', menu: { pessoas: true, cargos: true, categorias: true }, fazendas: [] };
-	const nada: EmpresaEscopo = { id: 6, nome: 'F', menu: { pessoas: false, cargos: false, categorias: false }, fazendas: [] };
+	const tudo: EmpresaEscopo = { id: 5, nome: 'E', menu: { ...MENU_PESSOAS, cargos: true, categorias: true }, fazendas: [] };
+	const nada: EmpresaEscopo = { id: 6, nome: 'F', menu: { ...MENU_PESSOAS, pessoas: false }, fazendas: [] };
 
 	it('caminho feliz: com as três flags, mostra Pessoas, Cargos e Categorias com o id da empresa', () => {
 		expect(linksDoMenu(tudo)).toEqual([

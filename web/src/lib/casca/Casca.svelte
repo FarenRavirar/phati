@@ -88,6 +88,11 @@
 				<input class="ag-controle" id="busca-escopo" type="search" maxlength="100" autocomplete="off" bind:value={busca} />
 			</div>
 
+			<nav class="ag-nav-principal" aria-label="Cadastro">
+				<!-- Sem data-sveltekit-reload: /lista-fazendas é página SPA servida pelo axum (GET, lib.rs) e a navegação do cliente chega a ela sem recarga. -->
+				<a class="ag-nav-item" href="/lista-fazendas">Lista de fazendas</a>
+			</nav>
+
 			{#if carregando}
 				<p role="status">Carregando fazendas.</p>
 			{:else if falha}

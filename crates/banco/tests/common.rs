@@ -686,6 +686,43 @@ pub async fn avancar_sequencias_de_teste(pool: &PgPool) {
     .expect("eleva sequências de id acima dos ids fixos dos testes");
 }
 
+/// Pool como o papel `app` de produção (`SET ROLE app` em cada conexão), no mesmo banco de `banco()`: a RLS vale.
+/// O pool de `banco()` é de superusuário (ignora RLS) e serve só para semear e conferir.
+pub async fn pool_app() -> PgPool {
+    let url = std::env::var("PHATI_TEST_DATABASE_URL")
+        .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
+    PgPoolOptions::new()
+        .max_connections(5)
+        .after_connect(|conexao, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE app").execute(&mut *conexao).await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .expect("conecta como o papel app")
+}
+
+/// Banco descartável próprio deste teste, migrado e com segredo da RLS: para DDL de teste (gatilho, função) que
+/// tomaria trava exclusiva sobre tabela do banco compartilhado. Devolve também base e nome para `limpar_banco`.
+pub async fn banco_isolado(prefixo: &str) -> (PgPool, String, String) {
+    let base = std::env::var("PHATI_TEST_DATABASE_URL")
+        .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
+    let nome = format!("phati020_{prefixo}_{}_{}", std::process::id(), nanos());
+    criar_banco(&base, &nome).await;
+    let pool = banco::conectar(&url_com_banco(&base, &nome))
+        .await
+        .expect("conecta no banco isolado");
+    migrar(&pool).await.expect("migra o banco isolado");
+    avancar_sequencias_de_teste(&pool).await;
+    sqlx::query("INSERT INTO app.rls_segredo (segredo) VALUES (gen_random_bytes(32)) ON CONFLICT DO NOTHING")
+        .execute(&pool)
+        .await
+        .expect("provisiona segredo de teste no banco isolado");
+    (pool, base, nome)
+}
+
 pub async fn banco() -> PgPool {
     let url = std::env::var("PHATI_TEST_DATABASE_URL")
         .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
@@ -1295,6 +1332,40 @@ pub async fn nova_pessoa(pool: &PgPool, plataforma: bool, cpf: Option<&str>) -> 
     .await
     .unwrap();
     id
+}
+
+/// Seed sintético do território (spec 022 T1.7): empresa 9901, fazendas 9911 e 9912, sub-áreas de nível 1 a 3
+/// (9921 a 9923), os nomes dos níveis (9931 a 9933) e duas pessoas: 9941 vê a fazenda (cargo 9961, concessão 9951) e
+/// 9942 não tem concessão. A pessoa usa o CPF legado de `banco::valor_legado`, nunca CPF em claro. Ids próprios.
+pub async fn semear_territorio_sintetico(pool: &PgPool) {
+    let comandos = [
+        "INSERT INTO app.empresa (id,nome) VALUES (9901,'Seed J022 Empresa') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.fazenda (id,empresa_id,nome) VALUES (9911,9901,'Seed J022 Fazenda') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.fazenda (id,empresa_id,nome) VALUES (9912,9901,'Seed J022 Fazenda Livre') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome,nivel,caminho) VALUES (9921,9901,9911,NULL,'Seed J022 Gleba',1,'/') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome,nivel,caminho) VALUES (9922,9901,9911,9921,'Seed J022 Quadra',2,'/9921/') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.sub_area (id,empresa_id,fazenda_id,pai_id,nome,nivel,caminho) VALUES (9923,9901,9911,9922,'Seed J022 Lote',3,'/9921/9922/') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.nivel_divisao (id,empresa_id,nivel,nome) VALUES (9931,9901,1,'Gleba') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.nivel_divisao (id,empresa_id,nivel,nome) VALUES (9932,9901,2,'Quadra') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.nivel_divisao (id,empresa_id,nivel,nome) VALUES (9933,9901,3,'Lote') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.cargo (id,empresa_id,nome) VALUES (9961,9901,'Seed J022 Ver') ON CONFLICT DO NOTHING",
+        "INSERT INTO app.cargo_permissao (cargo_id,permissao_id) SELECT 9961,id FROM app.permissao WHERE chave='ver' ON CONFLICT DO NOTHING",
+    ];
+    for comando in comandos {
+        sqlx::query(comando).execute(pool).await.unwrap();
+    }
+    for pessoa in [9941_i64, 9942] {
+        sqlx::query("INSERT INTO app.pessoa (id,cpf,senha_hash) VALUES ($1,$2,'hash') ON CONFLICT DO NOTHING")
+            .bind(pessoa)
+            .bind(banco::valor_legado(pessoa))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO app.concessao (id,pessoa_id,empresa_id,fazenda_id,cargo_id) VALUES (9951,9941,9901,NULL,9961) ON CONFLICT DO NOTHING")
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 #[cfg(test)]

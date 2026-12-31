@@ -749,9 +749,13 @@ async fn periodo_invertido_ou_inteiro_no_passado_e_recusado_sem_gravar() {
 }
 
 // Falha no meio da auditoria: a linha que falha desfaz o convite inteiro, na mesma transação.
+// Banco próprio: CREATE/DROP TRIGGER toma trava exclusiva em `app.evento_auditoria` e não pode tocar o compartilhado.
 #[tokio::test]
 async fn falha_da_auditoria_desfaz_o_convite() {
-    let (pool, e, cur, tec) = montar().await;
+    let (pool, base, banco_nome) = common::banco_isolado("convite_auditoria").await;
+    let e = empresa(&pool).await;
+    let cur = convidador(&pool, &e, "curador").await;
+    let tec = cargo_base(&pool, e.id, "tecnico").await;
     let pessoa = nova_pessoa(&pool, false, Some(&cpf(27))).await;
     let n = nanos();
     sqlx::raw_sql(AssertSqlSafe(format!(
@@ -775,6 +779,8 @@ async fn falha_da_auditoria_desfaz_o_convite() {
     .unwrap();
     assert!(matches!(r, Err(ErroConvidar::Banco(_))), "{r:?}");
     assert_eq!(convites_de(&pool, pessoa).await, 0);
+    pool.close().await;
+    common::limpar_banco(&base, &banco_nome).await;
 }
 
 // Papel app: sem contexto a autoridade nega, e o app não insere convite direto.
@@ -1321,4 +1327,39 @@ async fn colisao_de_cpf_com_pessoa_travada_por_outra_transacao_nao_da_deadlock()
         "o convite é da pessoa que já existia"
     );
     assert_eq!(pessoas_do_cpf(&pool, &c).await, 1, "uma pessoa só");
+}
+
+// Decisão do mantenedor (2026-12-28, "Curador também lança"): o Curador de fábrica leva `lancar_matricula` e, por isso,
+// convida Técnico, que a leva. Quem não tem a ação no cargo não concede o Técnico (regra única de concessão).
+#[tokio::test]
+async fn curador_de_fabrica_lanca_matricula_e_convida_tecnico() {
+    let (pool, e, curador, tec) = montar().await;
+    let leva: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM app.cargo_permissao cp
+           JOIN app.cargo c ON c.id = cp.cargo_id JOIN app.permissao p ON p.id = cp.permissao_id
+          WHERE c.empresa_id = $1 AND c.base = 'curador' AND c.de_base AND p.chave = 'lancar_matricula')",
+    )
+    .bind(e.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(leva, "Curador de fábrica sem lancar_matricula");
+    convidar(
+        &pool,
+        curador,
+        &escopo(tec, e.id, e.fazenda_a, &[]),
+        &cpf(30),
+    )
+    .await
+    .expect("curador com lancar_matricula convida técnico");
+}
+
+#[tokio::test]
+async fn cargo_sem_lancar_matricula_nao_concede_tecnico() {
+    let (pool, e, _curador, tec) = montar().await;
+    let sem_lancar = cargo_proprio(&pool, e.id, "curador", &["ver", "convidar_pessoa"]).await;
+    let quem = nova_pessoa(&pool, false, None).await;
+    conceder(&pool, quem, sem_lancar, e.id, Some(e.fazenda_a), &[]).await;
+    let r = convidar(&pool, quem, &escopo(tec, e.id, e.fazenda_a, &[]), &cpf(31)).await;
+    nega(&r, "cargo sem lancar_matricula concede técnico");
 }

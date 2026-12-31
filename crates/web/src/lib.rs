@@ -20,6 +20,7 @@ mod redefinicao;
 mod redefinir;
 mod responder_convite;
 pub mod subarea;
+mod territorio_escrita;
 mod trocar_senha;
 
 use async_trait::async_trait;
@@ -675,6 +676,46 @@ pub fn roteador_com_envio(
         .route("/empresas", post(criar_empresa::criar))
         .route("/empresas/pode-criar", get(criar_empresa::pode_criar))
         .route(
+            "/empresa/{empresa_id}/renomear",
+            post(territorio_escrita::renomear_empresa),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazendas",
+            post(territorio_escrita::criar_fazenda),
+        )
+        .route(
+            "/fazenda/{fazenda_id}/renomear",
+            post(territorio_escrita::renomear_fazenda),
+        )
+        .route(
+            "/fazenda/{fazenda_id}/sub-areas",
+            post(territorio_escrita::criar_sub_area),
+        )
+        .route(
+            "/sub-area/{sub_area_id}/renomear",
+            post(territorio_escrita::renomear_sub_area),
+        )
+        .route(
+            "/empresa/{empresa_id}/cartorios",
+            get(territorio_escrita::listar_cartorios).post(territorio_escrita::cadastrar_cartorio),
+        )
+        .route(
+            "/fazenda/{fazenda_id}/matriculas",
+            post(territorio_escrita::lancar_matricula),
+        )
+        .route(
+            "/matricula/{matricula_id}/pode-aprovar",
+            get(territorio_escrita::pode_aprovar),
+        )
+        .route(
+            "/matricula/{matricula_id}/versoes",
+            post(territorio_escrita::ajustar_perimetro),
+        )
+        .route(
+            "/matricula/{matricula_id}/vigencia",
+            post(territorio_escrita::tornar_vigente),
+        )
+        .route(
             "/convites",
             get(responder_convite::listar).post(convidar::convidar),
         )
@@ -741,6 +782,33 @@ pub fn roteador_com_envio(
         .route("/empresa/{empresa_id}/cargos/", get(pagina_gestao))
         .route(
             "/empresa/{empresa_id}/categorias-de-dado",
+            get(pagina_gestao),
+        )
+        // Páginas SPA de território (spec 022, Fase 7): mesma casca e mesma barreira de sessão das demais.
+        // A tela, a rota e o link de camadas pendentes entram na junção m, com o backend de phati-dev-m.
+        .route("/lista-fazendas", get(pagina_gestao))
+        .route("/empresa/{empresa_id}/editar", get(pagina_gestao))
+        .route("/empresa/{empresa_id}/nova-fazenda", get(pagina_gestao))
+        .route("/empresa/{empresa_id}/novo-cartorio", get(pagina_gestao))
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/renomear",
+            get(pagina_gestao),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/nova-sub-area",
+            get(pagina_gestao),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/lancar-matricula",
+            get(pagina_gestao),
+        )
+        .route(
+            "/empresa/{empresa_id}/fazenda/{fazenda_id}/sub-area/{sub_area_id}/renomear",
+            get(pagina_gestao),
+        )
+        .route("/matricula/{matricula_id}/ajustar", get(pagina_gestao))
+        .route(
+            "/matricula/{matricula_id}/tornar-vigente",
             get(pagina_gestao),
         )
         .route(

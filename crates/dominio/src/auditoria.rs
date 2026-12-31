@@ -87,6 +87,10 @@ pub const ACOES: &[&str] = &[
     "data_referencia_alterada",
     "login_sucesso",
     "login_falha",
+    "cartorio_cadastrado",
+    "matricula_lancada",
+    "matricula_ajustada",
+    "matricula_vigente",
 ];
 
 /// Chaves que cada ação pode gravar no detalhe. Ação sem entrada aqui grava `{}`.

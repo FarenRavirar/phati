@@ -310,6 +310,8 @@ pub async fn criar_cargo(
             tipo: "Cargo",
             id: cargo,
             empresa_id: Some(empresa),
+            fazenda_id: None,
+            sub_area_id: None,
         },
     )
     .await?;
@@ -360,6 +362,8 @@ pub async fn alterar_cargo(
             tipo: "Cargo",
             id: cargo,
             empresa_id: Some(empresa),
+            fazenda_id: None,
+            sub_area_id: None,
         },
     )
     .await?;
@@ -391,6 +395,8 @@ pub async fn criar_categoria(
             tipo: "CategoriaDado",
             id: categoria,
             empresa_id: Some(empresa),
+            fazenda_id: None,
+            sub_area_id: None,
         },
     )
     .await?;
@@ -427,6 +433,8 @@ pub async fn renomear_categoria(
             tipo: "CategoriaDado",
             id: categoria,
             empresa_id: Some(empresa),
+            fazenda_id: None,
+            sub_area_id: None,
         },
     )
     .await?;
@@ -514,6 +522,8 @@ async fn alternar_arquivamento(
             tipo: "CategoriaDado",
             id: categoria,
             empresa_id: Some(empresa),
+            fazenda_id: None,
+            sub_area_id: None,
         },
     )
     .await?;

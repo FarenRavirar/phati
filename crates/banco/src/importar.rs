@@ -536,6 +536,47 @@ fn municipio_destino(valor: Value) -> Value {
     }
 }
 
+/// Regra única de território no domínio: nome aparado com 1 a 200 caracteres e sem marcação HTML, nível de 1 a 3.
+/// O importador valida pela mesma regra, mas grava o nome como veio da origem: aparar aqui faria nomes distintos
+/// na origem (ex.: "Boa Vista" e "Boa Vista ") colidirem no índice único do destino e derrubar a importação.
+fn validar_territorio(tabela: &str, destino: &mut Map<String, Value>) -> Result<(), ErroBanco> {
+    if matches!(tabela, "empresa" | "fazenda" | "sub_area" | "nivel_divisao") {
+        let bruto = destino.get("nome").and_then(Value::as_str).ok_or_else(|| {
+            ErroBanco::CampoOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "nome".to_owned(),
+            }
+        })?;
+        dominio::territorio::nome_de_territorio(bruto).map_err(|_| {
+            ErroBanco::ValorOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "nome".to_owned(),
+            }
+        })?;
+    }
+    if matches!(tabela, "sub_area" | "nivel_divisao") {
+        let bruto = destino
+            .get("nivel")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| ErroBanco::CampoOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "nivel".to_owned(),
+            })?;
+        let nivel = i32::try_from(bruto).map_err(|_| ErroBanco::ValorOrigemInvalido {
+            tabela: tabela.to_owned(),
+            campo: "nivel".to_owned(),
+        })?;
+        let nivel = dominio::territorio::nivel_valido(nivel).map_err(|_| {
+            ErroBanco::ValorOrigemInvalido {
+                tabela: tabela.to_owned(),
+                campo: "nivel".to_owned(),
+            }
+        })?;
+        destino.insert("nivel".to_owned(), Value::from(i64::from(nivel)));
+    }
+    Ok(())
+}
+
 impl Importador<'_> {
     fn id_de(&self, tabela_origem: &str, valor: &Value) -> Result<Option<i64>, ErroBanco> {
         if valor.is_null() {
@@ -708,6 +749,7 @@ impl Importador<'_> {
             };
             destino.insert(coluna.to_owned(), id.map_or(Value::Null, Value::from));
         }
+        validar_territorio(tabela.origem, &mut destino)?;
         match tabela.origem {
             "pessoa" => self.preencher_pessoa(linha, fonte_id, &mut destino)?,
             "fazenda" => {
@@ -1142,14 +1184,22 @@ pub async fn importar_com_plataforma(
             .collect(),
     };
     gravar_tudo(&mut imp, &mut tx, linhas).await?;
-    // A ação ver_tabela_atributos (migração 0011) não existe no Django: os cargos de Administrador e Curador de fábrica
-    // importados agora recebem a concessão pela mesma função da migração (idempotente, ON CONFLICT DO NOTHING).
-    sqlx::query("SELECT app.conceder_ver_tabela_atributos()")
-        .execute(&mut *tx)
-        .await?;
+    // As ações ver_tabela_atributos (0011) e lancar_matricula (0026) não vêm do Django; as funções reaplicam as
+    // concessões aos cargos importados de forma idempotente.
+    conceder_permissoes_cargos_importados(&mut tx).await?;
     concluir(&mut tx, &mut imp).await?;
     tx.commit().await?;
     Ok(imp.rel)
+}
+
+/// Reaplica ações de catálogo que não vêm do Django aos cargos gravados pela importação.
+async fn conceder_permissoes_cargos_importados(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT app.conceder_ver_tabela_atributos(), app.conceder_lancar_matricula()")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// Grava cada tabela de origem na ordem de `TABELAS` (pai antes de filho) e guarda a contagem no relatório.

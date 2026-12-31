@@ -9,7 +9,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::BTreeSet;
 
-const MIGRACOES: [&str; 7] = [
+const MIGRACOES: [&str; 9] = [
     include_str!("../migrations/0012_criar_empresa.sql"),
     include_str!("../migrations/0013_convidar_por_cpf.sql"),
     include_str!("../migrations/0014_responder_convite.sql"),
@@ -17,13 +17,15 @@ const MIGRACOES: [&str; 7] = [
     include_str!("../migrations/0017_acervo_de_fabrica.sql"),
     include_str!("../migrations/0019_convites_enviados_onde.sql"),
     include_str!("../migrations/0021_cargo_categoria_escrita.sql"),
+    include_str!("../migrations/0025_territorio.sql"),
+    include_str!("../migrations/0026_cartorio_matricula.sql"),
 ];
 
 // Assinatura no formato de `regprocedure`. Os argumentos viram `NULL::tipo` na chamada, sem nenhum valor real.
 // As da 0021 (escrita de cargo e categoria, auxiliares de autoridade, leitura do alcance de pessoas e candidatos das
 // opções de convite) entram aqui: a 0021 redefine também `vinculos_da_pessoa`, `vinculos_com_base`, `autorizado` e
 // `pode_redefinir_senha_de`, que são SECURITY DEFINER desde as 0001, 0003 e 0018.
-const FUNCOES: [&str; 47] = [
+const FUNCOES: [&str; 49] = [
     "app.combinacoes_de_convite(bigint)",
     "app.de_plataforma_de_quem()",
     "app.convida_na_empresa(bigint)",
@@ -71,6 +73,8 @@ const FUNCOES: [&str; 47] = [
     "app.cancelar_convite(bigint)",
     "app.reenviar_convite(bigint)",
     "app.carregar_acervo_de_fabrica(bigint)",
+    "app.cartorio_validar_alias()",
+    "app.principal_do_cns(text)",
 ];
 
 // Nomes de função `CREATE [OR REPLACE] FUNCTION app.<nome>(` presentes nas migrações 0012 a 0017.

@@ -1,6 +1,7 @@
 //! Página da sub-área (Django `sub_area`, telas.md "Sub-área"). Só consulta: a fazenda passa por `fazenda_tem_acesso` e
 //! a sub-área pela RLS `sub_area_escopo` (`app.autorizado(..., 'ver')`). Fora disso, 404 igual ao inexistente (D063).
-//! Edição, "Mais ações" e "Cadastrar dentro" ficam nas specs 021 e 022.
+//! "Cadastrar dentro desta" sai da permissão efetiva na própria sub-área, em nível abaixo do máximo e sem arquivamento
+//! (Django `territorio_paginas.py:70` e `_oferecida`).
 
 use axum::{
     Json,
@@ -70,6 +71,20 @@ async fn carregar(
     };
     // Nome configurado do nível (app.nivel_divisao); sem nome cadastrado sai "Nível N", como no Django (`nome_do_nivel`).
     let nome_nivel = nome_do_nivel(&mut tx, empresa_id, nivel).await?;
+    // Permissão efetiva na própria sub-área (cobre descendentes pela concessão) e nível abaixo do máximo; escopo
+    // arquivado (ela ou ancestral) não oferece escrita, como `permissoes_efetivas` do Django.
+    let pode_criar_dentro: bool = sqlx::query_scalar(
+        "SELECT app.autorizado($1::bigint, $2::bigint, $3::bigint, 'criar_sub_area')
+            AND $4 < $5
+            AND NOT app.escopo_arquivado_de($1::bigint, $2::bigint, $3::bigint)",
+    )
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .bind(id)
+    .bind(nivel)
+    .bind(i32::from(dominio::territorio::NIVEL_MAXIMO))
+    .fetch_one(&mut *tx)
+    .await?;
     let linhas = dentro_da_subarea(&mut tx, empresa_id, fazenda_id, id).await?;
     tx.commit().await?;
     Ok(Some(json!({
@@ -80,6 +95,7 @@ async fn carregar(
         "pai_id": pai_id,
         "arquivada": arquivada,
         "fazenda_id": fazenda_id,
+        "menu": { "cadastrar_dentro": pode_criar_dentro },
         "arvore": montar_arvore(&linhas),
     })))
 }

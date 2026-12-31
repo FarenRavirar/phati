@@ -39,9 +39,8 @@ const ESPERADO: [(&str, i64); 25] = [
 
 // Linhas que a migração grava no destino e a origem Django não tem: a 0011 cria `ver_tabela_atributos` (spec 021 R5) e a
 // 0012 cria as 44 ações que o Django dá aos cargos de base (spec 021 Fase 2, F1): 45 permissões no total.
-// `cargo_permissao`: a concessão de ver_tabela_atributos ao cargo de Administrador da origem (um, na fixture), feita pela
-// função da migração 0011 que a importação chama (importar_ver_tabela_atributos.rs).
-const EXTRA_DESTINO_MIGRACAO: &[(&str, i64)] = &[("permissao", 45), ("cargo_permissao", 1)];
+// `cargo_permissao`: ver_tabela_atributos e lancar_matricula concedidas ao cargo de Administrador importado.
+const EXTRA_DESTINO_MIGRACAO: &[(&str, i64)] = &[("permissao", 46), ("cargo_permissao", 2)];
 
 async fn importar_com(
     par: &common::ParImportacao,
@@ -84,6 +83,22 @@ async fn id_pessoa_por_cpf(pool: &PgPool, cpf: &str) -> i64 {
 async fn importacao_copia_cada_tabela_com_contagem_igual() {
     let par = common::par_importacao("paridade").await;
     let relatorio = importar_fixture(&par).await;
+    let cargo_importado_com_acao: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1
+               FROM app.cargo c
+               JOIN app.cargo_permissao cp ON cp.cargo_id = c.id
+               JOIN app.permissao p ON p.id = cp.permissao_id
+              WHERE c.nome = 'Administrador' AND p.chave = 'lancar_matricula'
+         )",
+    )
+    .fetch_one(&par.destino)
+    .await
+    .unwrap();
+    assert!(
+        cargo_importado_com_acao,
+        "cargo Administrador importado recebe lancar_matricula"
+    );
     assert_eq!(relatorio.tabelas.len(), ESPERADO.len());
     for (tabela, total) in ESPERADO {
         let contagem = relatorio
@@ -367,6 +382,99 @@ async fn origem_fica_intacta_depois_da_importacao() {
         depois.push(checksum(tabela).await);
     }
     assert_eq!(antes, depois, "a origem não muda com a importação");
+    par.limpar().await;
+}
+
+#[tokio::test]
+async fn nome_de_territorio_acima_de_200_recusa_a_importacao_sem_gravar() {
+    for (tabela, sql) in [
+        (
+            "empresa",
+            "UPDATE empresa SET nome = repeat('x', 201) WHERE id = 1",
+        ),
+        (
+            "fazenda",
+            "UPDATE fazenda SET nome = repeat('x', 201) WHERE id = 1",
+        ),
+        (
+            "sub_area",
+            "UPDATE sub_area SET nome = repeat('x', 201) WHERE id = 101",
+        ),
+        (
+            "nivel_divisao",
+            "UPDATE nivel_divisao SET nome = repeat('x', 201) WHERE id = 1",
+        ),
+    ] {
+        let par = common::par_importacao("nome_territorio_longo").await;
+        sqlx::query(sql).execute(&par.origem).await.unwrap();
+        let erro = importar_com(&par, &par.chave_origem())
+            .await
+            .expect_err("nome de 201 caracteres recusado");
+        assert!(
+            matches!(
+                &erro,
+                ErroBanco::ValorOrigemInvalido { tabela: t, campo } if t == tabela && campo == "nome"
+            ),
+            "{tabela}: {erro}"
+        );
+        assert_eq!(
+            total_pessoas(&par.destino).await,
+            0,
+            "{tabela}: nada gravado"
+        );
+        par.limpar().await;
+    }
+}
+
+#[tokio::test]
+async fn nivel_fora_de_1_a_3_recusa_a_importacao_sem_gravar() {
+    for (tabela, sql) in [
+        ("sub_area", "UPDATE sub_area SET nivel = 4 WHERE id = 102"),
+        (
+            "nivel_divisao",
+            "UPDATE nivel_divisao SET nivel = 4 WHERE id = 1",
+        ),
+    ] {
+        let par = common::par_importacao("nivel_territorio_invalido").await;
+        sqlx::query(sql).execute(&par.origem).await.unwrap();
+        let erro = importar_com(&par, &par.chave_origem())
+            .await
+            .expect_err("nível 4 recusado");
+        assert!(
+            matches!(
+                &erro,
+                ErroBanco::ValorOrigemInvalido { tabela: t, campo } if t == tabela && campo == "nivel"
+            ),
+            "{tabela}: {erro}"
+        );
+        assert_eq!(
+            total_pessoas(&par.destino).await,
+            0,
+            "{tabela}: nada gravado"
+        );
+        par.limpar().await;
+    }
+}
+
+#[tokio::test]
+async fn nome_aparado_na_origem_nao_colide_no_indice_ao_importar() {
+    let par = common::par_importacao("nome_territorio_aparado").await;
+    sqlx::query("UPDATE empresa SET nome = 'Boa Vista' WHERE id = 1")
+        .execute(&par.origem)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE empresa SET nome = 'Boa Vista ' WHERE id = 2")
+        .execute(&par.origem)
+        .await
+        .unwrap();
+    importar_fixture(&par).await;
+    let nomes: Vec<String> = sqlx::query_scalar(
+        "SELECT nome FROM app.empresa WHERE nome IN ('Boa Vista', 'Boa Vista ') ORDER BY nome",
+    )
+    .fetch_all(&par.destino)
+    .await
+    .unwrap();
+    assert_eq!(nomes, vec!["Boa Vista".to_owned(), "Boa Vista ".to_owned()]);
     par.limpar().await;
 }
 
