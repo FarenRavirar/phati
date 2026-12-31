@@ -66,7 +66,7 @@ function excecoesSemPagina(paginas: string[], excecoes: readonly string[]): stri
 
 // Origem: `.route(...)` do roteador principal em crates/web/src/lib.rs (repo phati-dev-j, linhas 623 a 718, lido em 2026-12-28).
 // As rotas de cartório, matrícula, versão e vigência (POST) vêm de phati-dev-j (linhas 659 a 672).
-// A rota de pendências de camadas, a tela e o link entram na junção m, com o backend de phati-dev-m.
+// A rota de pendências de camadas (API), a tela SPA e o link entram na junção com o backend de phati-dev-m (spec 023).
 // As páginas SPA de território (GET) foram acrescentadas na junção (spec 022, Fase 7).
 // Lista literal de propósito: se o servidor ganhar rota, entra aqui no mesmo commit.
 const ROTAS_DO_SERVIDOR: RotaDoServidor[] = [
@@ -117,7 +117,9 @@ const ROTAS_DO_SERVIDOR: RotaDoServidor[] = [
 	{ caminho: '/empresa/{empresa_id}/fazenda/{fazenda_id}/lancar-matricula', metodos: 'GET' },
 	{ caminho: '/empresa/{empresa_id}/fazenda/{fazenda_id}/sub-area/{sub_area_id}/renomear', metodos: 'GET' },
 	{ caminho: '/matricula/{matricula_id}/ajustar', metodos: 'GET' },
-	{ caminho: '/matricula/{matricula_id}/tornar-vigente', metodos: 'GET' }
+	{ caminho: '/matricula/{matricula_id}/tornar-vigente', metodos: 'GET' },
+	{ caminho: '/empresa/{empresa_id}/fazenda/{fazenda_id}/pendencias-camadas', metodos: 'GET' },
+	{ caminho: '/empresa/{empresa_id}/fazenda/{fazenda_id}/camadas-pendentes', metodos: 'GET' }
 ];
 
 // Páginas que o Rust serve de propósito (a casca do build, com acesso conferido no servidor), iguais em origin/dev.
@@ -136,7 +138,8 @@ const EXCECOES_DE_PROPOSITO = [
 	'/empresa/[empresa]/fazenda/[fazenda]/lancar-matricula',
 	'/empresa/[empresa]/fazenda/[fazenda]/sub-area/[sub_area]/renomear',
 	'/matricula/[matricula]/ajustar',
-	'/matricula/[matricula]/tornar-vigente'
+	'/matricula/[matricula]/tornar-vigente',
+	'/empresa/[empresa]/fazenda/[fazenda]/camadas-pendentes'
 ];
 
 const RAIZ_DAS_ROTAS = fileURLToPath(new URL('../../routes', import.meta.url));

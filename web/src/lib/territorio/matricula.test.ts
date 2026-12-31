@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	buscarCartorios,
 	buscarPodeAprovar,
+	formatarUtc,
 	lerArea,
 	lerCartorioId,
 	lerCartorios,
@@ -148,5 +149,16 @@ describe('pode_aprovar por matrícula vindo do servidor', () => {
 		Object.defineProperty(redirecionada, 'redirected', { value: true });
 		Object.defineProperty(redirecionada, 'url', { value: 'https://geo.local/entrar?aviso=sessao_expirada' });
 		expect(await buscarPodeAprovar('30', (async () => redirecionada) as typeof fetch)).toEqual({ ok: false, motivo: 'sessao' });
+	});
+});
+
+describe('data UTC do servidor', () => {
+	it('feliz: formata YYYY-MM-DDTHH:MM:SSZ sem converter de fuso', () => {
+		expect(formatarUtc('2026-12-28T14:30:05Z')).toBe('28/12/2026 14:30 UTC');
+	});
+
+	it('infeliz: formato fora de UTC vira null', () => {
+		expect(formatarUtc('2026-12-28 14:30')).toBeNull();
+		expect(formatarUtc('')).toBeNull();
 	});
 });

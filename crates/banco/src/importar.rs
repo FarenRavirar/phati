@@ -898,6 +898,17 @@ impl Importador<'_> {
         let mut importadas = 0_i64;
         let mut ja_importadas = 0_i64;
         for linha in linhas {
+            if tabela.origem == "catalogo_envio_camada"
+                && !dominio::catalogo::camada_do_envio_valida(
+                    linha.get("camada_id").and_then(Value::as_i64),
+                    linha.get("camada_esperada_id").and_then(Value::as_i64),
+                )
+            {
+                return Err(ErroBanco::ValorOrigemInvalido {
+                    tabela: tabela.origem.to_owned(),
+                    campo: "camada_id".to_owned(),
+                });
+            }
             for coluna in tabela.sem_destino {
                 if !linha.get(*coluna).is_none_or(Value::is_null) {
                     return Err(ErroBanco::ColunaSemDestino {
@@ -1184,8 +1195,8 @@ pub async fn importar_com_plataforma(
             .collect(),
     };
     gravar_tudo(&mut imp, &mut tx, linhas).await?;
-    // As ações ver_tabela_atributos (0011) e lancar_matricula (0026) não vêm do Django; as funções reaplicam as
-    // concessões aos cargos importados de forma idempotente.
+    // As ações ver_tabela_atributos (0011), lancar_matricula (0026), criar_estudo e gerenciar_tipo_estudo (0029) não
+    // vêm do Django; as funções reaplicam as concessões aos cargos importados de forma idempotente.
     conceder_permissoes_cargos_importados(&mut tx).await?;
     concluir(&mut tx, &mut imp).await?;
     tx.commit().await?;
@@ -1196,9 +1207,12 @@ pub async fn importar_com_plataforma(
 async fn conceder_permissoes_cargos_importados(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT app.conceder_ver_tabela_atributos(), app.conceder_lancar_matricula()")
-        .execute(&mut **tx)
-        .await?;
+    sqlx::query(
+        "SELECT app.conceder_ver_tabela_atributos(), app.conceder_lancar_matricula(),
+                app.conceder_criar_estudo_e_gerenciar_tipo_estudo()",
+    )
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 

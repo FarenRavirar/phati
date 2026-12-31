@@ -9,7 +9,7 @@ const MENU_PESSOAS = {
 	editar_empresa: false,
 	novo_cartorio: false
 };
-const MENU_FAZENDA = { renomear_fazenda: false, nova_sub_area: false, lancar_matricula: false, tornar_revisao_vigente: false };
+const MENU_FAZENDA = { renomear_fazenda: false, nova_sub_area: false, lancar_matricula: false, tornar_revisao_vigente: false, camadas_pendentes: false };
 
 const lista: EmpresaEscopo[] = [
 	{

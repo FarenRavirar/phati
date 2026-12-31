@@ -60,6 +60,38 @@ async fn escopo_lista_so_a_empresa_e_as_fazendas_da_pessoa() {
     pool.close().await;
 }
 
+// Camadas pendentes: só com `publicar_camada` na fazenda inteira (a mesma ação da lista e da tela); sem ela, flag falsa.
+#[tokio::test]
+async fn menu_de_fazenda_so_mostra_camadas_pendentes_com_publicar_camada() {
+    let (pool, base, nome) = common::banco_catalogo_isolado().await;
+    let app = common::app_catalogo(&pool).await;
+    let cookie = common::sessao_para(&pool, 37).await;
+
+    cargo_da_pessoa_37(&pool, &[]).await;
+    let empresa = primeira_empresa_do_escopo(&app, &cookie).await;
+    assert_eq!(
+        empresa["fazendas"][0]["menu"]["camadas_pendentes"], false,
+        "{empresa}"
+    );
+
+    sqlx::query(
+        "INSERT INTO app.cargo_permissao (cargo_id, permissao_id)
+         SELECT 46, id FROM app.permissao WHERE chave = 'publicar_camada'
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let empresa = primeira_empresa_do_escopo(&app, &cookie).await;
+    assert_eq!(
+        empresa["fazendas"][0]["menu"]["camadas_pendentes"], true,
+        "{empresa}"
+    );
+
+    common::limpar(&base, &nome).await;
+    pool.close().await;
+}
+
 // Negativo: a empresa 11 e a fazenda 22 não aparecem para quem não tem concessão nelas.
 #[tokio::test]
 async fn escopo_de_outra_empresa_nao_mostra_empresa_sem_concessao() {

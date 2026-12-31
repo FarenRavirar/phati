@@ -535,7 +535,7 @@ INSERT INTO catalogo_tema VALUES (1, 'Tema Sintetico', 1, NULL, NULL, NULL, 'Des
 INSERT INTO catalogo_estudo VALUES (1, '0b1c2d3e-0000-4000-8000-000000000001', 'Estudo Sintetico', 1, 1, 1, NULL, NULL, NULL);
 INSERT INTO catalogo_regra VALUES (1, 'R-SINT-1', 1, 'tipo_sintetico', '{}', NULL, 'mensagem sintetica', 1, '2026-01-01 00:00+00', NULL, 1);
 INSERT INTO catalogo_camada_esperada VALUES
- (1, NULL, NULL, 'SOLO', 'Solo', 'Camada sintetica', ARRAY['Polygon'], 'obrigatoria', 1, 1, 1, 1, NULL);
+ (1, NULL, NULL, 'SOLO', 'Solo', 'Camada sintetica', ARRAY['poligono'], 'obrigatoria', 1, 1, 1, 1, NULL);
 INSERT INTO catalogo_esquema_camada VALUES (1, 1, 1, '2026-01-01 00:00+00', 1, 1);
 INSERT INTO catalogo_atributo_esperado VALUES
  (1, 'ph', 'pH', 'numero', '', 'opcional', NULL, 0, 14, '', '[]', NULL, false, '', '', '', false, 1, NULL, 1, 1);

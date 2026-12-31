@@ -322,6 +322,7 @@ pub(crate) struct MenuDaFazenda {
     nova_sub_area: bool,
     lancar_matricula: bool,
     tornar_revisao_vigente: bool,
+    camadas_pendentes: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -372,6 +373,7 @@ type LinhaEscopo = (
     bool,
     bool,
     bool,
+    bool,
 );
 
 /// Seletor de escopo (R11, P4): empresas e fazendas que a pessoa enxerga, pela RLS de `app.empresa` e `app.fazenda`.
@@ -400,7 +402,8 @@ async fn escopo_impl(estado: &EstadoWeb, pessoa: i64) -> Result<Response, Falha>
                 CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'renomear') ELSE false END,
                 CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'criar_sub_area') ELSE false END,
                 CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'lancar_matricula') ELSE false END,
-                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'tornar_revisao_vigente') ELSE false END
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'tornar_revisao_vigente') ELSE false END,
+                CASE WHEN f.id IS NOT NULL THEN app.autorizado(e.id, f.id, NULL, 'publicar_camada') ELSE false END
          FROM app.empresa e
          LEFT JOIN app.fazenda f ON f.empresa_id = e.id AND f.arquivada_em IS NULL
          WHERE e.arquivada_em IS NULL
@@ -433,6 +436,7 @@ fn agrupar_escopo(linhas: Vec<LinhaEscopo>) -> Vec<EmpresaDoEscopo> {
         nova_sub_area,
         lancar_matricula,
         tornar_revisao_vigente,
+        camadas_pendentes,
     ) in linhas
     {
         if empresas.last().is_none_or(|ultima| ultima.id != empresa_id) {
@@ -462,6 +466,7 @@ fn agrupar_escopo(linhas: Vec<LinhaEscopo>) -> Vec<EmpresaDoEscopo> {
                     nova_sub_area,
                     lancar_matricula,
                     tornar_revisao_vigente,
+                    camadas_pendentes,
                 },
             });
         }
@@ -480,6 +485,7 @@ mod agrupar_escopo_tests {
             f,
             fnome.map(str::to_owned),
             None,
+            false,
             false,
             false,
             false,
@@ -1227,6 +1233,156 @@ async fn catalogo_impl(
         fundo_google,
     )
     .map(crate::marcar_resposta_privada)
+}
+
+// Camadas aguardando publicação da fazenda (Django `servidor/catalogo/pendencias.py`): não publicadas, não vencidas e
+// de qualquer autor. Só com `publicar_camada` na fazenda inteira; quem não tem recebe o 404 da fazenda inexistente.
+#[derive(Debug, Deserialize, Default)]
+pub struct ConsultaPendencias {
+    pagina: Option<String>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub(crate) struct PendenciaCamada {
+    publico_id: String,
+    nome_original: Option<String>,
+    nome_camada: Option<String>,
+    tipo: Option<String>,
+    criado_em: String,
+    expira_em: String,
+    criado_por: Option<String>,
+}
+
+type LinhaPendencia = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+);
+
+pub async fn pendencias_de_camadas(
+    State(estado): State<EstadoWeb>,
+    session: Session,
+    uri: Uri,
+    Path((empresa, fazenda)): Path<(String, String)>,
+    Query(consulta): Query<ConsultaPendencias>,
+) -> Response {
+    let pessoa = match sessao_pessoa(&session, &uri).await {
+        Ok(pessoa) => pessoa,
+        Err(resposta) => return resposta,
+    };
+    match pendencias_impl(
+        &estado,
+        pessoa,
+        &empresa,
+        &fazenda,
+        consulta.pagina.as_deref(),
+    )
+    .await
+    {
+        Ok(resposta) => resposta,
+        Err(falha) => resposta_falha(falha),
+    }
+}
+
+// Empresa ou fazenda arquivada não tem pendência, como o Django (`_arquivada`). Sob RLS, empresa ausente conta como
+// arquivada (falha fechado).
+async fn arquivada_na_transacao(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i64,
+    fazenda_arquivada: bool,
+) -> Result<bool, Falha> {
+    let empresa_ativa: Option<bool> =
+        sqlx::query_scalar("SELECT arquivada_em IS NULL FROM app.empresa WHERE id = $1")
+            .bind(empresa_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    Ok(fazenda_arquivada || !empresa_ativa.unwrap_or(false))
+}
+
+async fn pendencias_impl(
+    estado: &EstadoWeb,
+    pessoa: i64,
+    empresa: &str,
+    fazenda: &str,
+    pagina: Option<&str>,
+) -> Result<Response, Falha> {
+    let Some((empresa_id, fazenda_id)) = ids_validos(empresa, fazenda) else {
+        return Ok(nao_encontrado());
+    };
+    let mut tx = abrir_transacao(estado, pessoa).await?;
+    let Some(fazenda_basica) = fazenda_autorizada(&mut tx, pessoa, empresa_id, fazenda_id).await?
+    else {
+        return Ok(nao_encontrado());
+    };
+    if !banco::pode_publicar_na_transacao(&mut tx, pessoa, empresa_id, fazenda_id).await? {
+        return Ok(nao_encontrado());
+    }
+    // A checagem de `publicar_camada` já foi feita acima, na mesma transação: não se repete por linha.
+    let arquivada = arquivada_na_transacao(&mut tx, empresa_id, fazenda_basica.arquivada).await?;
+    // Pendente (sem publicação), não vencida, da fazenda, de qualquer autor. Fazenda ou empresa arquivada (`$3`) não
+    // tem pendência. SQL literal: sem texto montado.
+    let (total,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM app.envio_camada e
+         WHERE e.empresa_id = $1 AND e.fazenda_id = $2 AND NOT $3
+           AND e.publicado_em IS NULL AND e.expira_em > now()",
+    )
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .bind(arquivada)
+    .fetch_one(&mut *tx)
+    .await?;
+    let total_paginas = (total + ITENS_POR_PAGINA - 1) / ITENS_POR_PAGINA;
+    let pagina = pagina_servivel(pagina, total_paginas);
+    let deslocamento = (pagina - 1) * ITENS_POR_PAGINA;
+    // Ordem estável: criação e id. A lista não traz caminho do arquivo nem hash (a RLS e o GRANT da 0028 limitam as colunas).
+    // Datas em UTC no molde de 0015 (convites enviados): `YYYY-MM-DDTHH:MM:SSZ`.
+    let linhas: Vec<LinhaPendencia> = sqlx::query_as(
+        r#"SELECT e.publico_id::text, e.nome_original, e.nome_camada, e.tipo,
+                to_char(e.criado_em AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+                to_char(e.expira_em AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+                NULLIF(btrim(p.nome), '')
+         FROM app.envio_camada e
+         LEFT JOIN app.pessoa p ON p.id = e.criado_por_id
+         WHERE e.empresa_id = $1 AND e.fazenda_id = $2 AND NOT $3
+           AND e.publicado_em IS NULL AND e.expira_em > now()
+         ORDER BY e.criado_em, e.id
+         LIMIT $4 OFFSET $5"#,
+    )
+    .bind(empresa_id)
+    .bind(fazenda_id)
+    .bind(arquivada)
+    .bind(ITENS_POR_PAGINA)
+    .bind(deslocamento)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let itens: Vec<PendenciaCamada> = linhas.into_iter().map(pendencia_da_linha).collect();
+    Ok(crate::marcar_resposta_privada(
+        axum::Json(json!({
+            "total": total,
+            "pagina": pagina,
+            "total_paginas": total_paginas,
+            "itens": itens,
+        }))
+        .into_response(),
+    ))
+}
+
+fn pendencia_da_linha(linha: LinhaPendencia) -> PendenciaCamada {
+    let (publico_id, nome_original, nome_camada, tipo, criado_em, expira_em, criado_por) = linha;
+    PendenciaCamada {
+        publico_id,
+        nome_original,
+        nome_camada,
+        tipo,
+        criado_em,
+        expira_em,
+        criado_por,
+    }
 }
 
 struct LinhaAtributo {

@@ -43,5 +43,11 @@ export function acoesDaFazenda(
 			href: `/empresa/${empresaId}/fazenda/${fazendaId}/lancar-matricula`
 		});
 	}
+	if (fazenda.menu.camadas_pendentes) {
+		acoes.push({
+			rotulo: 'Camadas pendentes',
+			href: `/empresa/${empresaId}/fazenda/${fazendaId}/camadas-pendentes`
+		});
+	}
 	return acoes;
 }

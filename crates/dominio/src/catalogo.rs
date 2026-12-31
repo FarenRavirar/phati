@@ -161,6 +161,12 @@ pub fn alerta_visivel(visibilidade: &str, autor_envio_pessoa_id: i64, pessoa_id:
     }
 }
 
+/// Regra do envio de camada (spec 014 R7; spec 024 R7): camada informada exige camada esperada.
+/// Validada no servidor, não por CHECK na 0029: `app.envio_camada` já existe e migração aditiva não estreita tabela.
+pub fn camada_do_envio_valida(camada_id: Option<i64>, camada_esperada_id: Option<i64>) -> bool {
+    camada_id.is_none() || camada_esperada_id.is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,5 +313,13 @@ mod tests {
         assert!(alerta_visivel("detalhe_tecnico", 7, 7));
         assert!(!alerta_visivel("detalhe_tecnico", 7, 9));
         assert!(!alerta_visivel("desconhecida", 7, 7));
+    }
+
+    #[test]
+    fn envio_com_camada_exige_camada_esperada() {
+        assert!(!camada_do_envio_valida(Some(42), None));
+        assert!(camada_do_envio_valida(None, None));
+        assert!(camada_do_envio_valida(None, Some(7)));
+        assert!(camada_do_envio_valida(Some(42), Some(7)));
     }
 }
