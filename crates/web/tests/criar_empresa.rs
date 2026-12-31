@@ -378,6 +378,35 @@ async fn cpf_invalido_e_cpf_repetido_respondem_400_com_o_codigo_do_django() {
 }
 
 #[tokio::test]
+async fn nome_com_marcacao_responde_400_nome_com_marcacao() {
+    let (app, _como_app, superusuario, base, nome_banco) =
+        app_com_envio_e_pool(config_para(1), None).await;
+    let (cookie, token) = logada(&app, &superusuario, true).await;
+    let nome = "Empresa <script>alert(1)</script>";
+
+    let (status, _, corpo_resposta) = enviar(
+        &app,
+        &cookie,
+        &token,
+        &corpo(nome, "Titular", "marcacao@exemplo.test", CPFS[0]),
+    )
+    .await;
+
+    assert_eq!(
+        (status, corpo_resposta.as_str()),
+        (StatusCode::BAD_REQUEST, r#"{"erro":"nome_com_marcacao"}"#)
+    );
+    assert_eq!(
+        empresas_com_nome(&superusuario, nome).await,
+        0,
+        "nome com marcação não grava empresa"
+    );
+
+    superusuario.close().await;
+    common::limpar(&base, &nome_banco).await;
+}
+
+#[tokio::test]
 async fn corpo_acima_do_teto_recusa_413_e_sem_content_length_411() {
     let (app, _como_app, superusuario, base, nome_banco) =
         app_com_envio_e_pool(config_para(1), None).await;

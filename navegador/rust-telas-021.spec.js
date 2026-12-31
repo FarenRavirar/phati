@@ -31,6 +31,12 @@ async function capturar(page, nome) {
   await page.screenshot({ path: `${pasta}/${test.info().project.name}-${nome}.png`, fullPage: true });
 }
 
+// Depois do waitForResponse: corpo terminado e um quadro renderizado, para a tela processar a resposta antes da conferência.
+async function esperarProcessar(page, resposta) {
+  await (await resposta).finished();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(null))));
+}
+
 const pessoaAna = {
   id: 7,
   nome: 'Ana Sintetica',
@@ -401,7 +407,7 @@ test.describe('convidar pessoa (/pessoas/convidar)', () => {
     await expect(page.getByText('Empresa 4 sintetica')).toBeVisible();
     const respostaOpcoes3 = page.waitForResponse((resposta) => new URL(resposta.url()).pathname === '/convites/opcoes' && new URL(resposta.url()).searchParams.get('empresa') === '3');
     liberarEmpresa3();
-    await respostaOpcoes3;
+    await esperarProcessar(page, respostaOpcoes3);
     await expect(page.getByRole('option', { name: 'Empresa 4' })).toHaveCount(1);
     await expect(page.getByRole('option', { name: 'Empresa 3' })).toHaveCount(0);
     await expect(page.getByText('Empresa 3 sintetica')).toHaveCount(0);
@@ -431,7 +437,7 @@ test.describe('convidar pessoa (/pessoas/convidar)', () => {
     await page.evaluate(() => { window.history.pushState({}, '', '/pessoas/convidar?empresa=4'); window.dispatchEvent(new PopStateEvent('popstate')); });
     await expect(page.getByText('Empresa 4 sintetica')).toBeVisible();
     liberarPessoasEmpresa3();
-    await respostaPessoas3;
+    await esperarProcessar(page, respostaPessoas3);
     await expect(page.getByRole('option', { name: 'Empresa 4' })).toHaveCount(1);
     await expect(page.getByRole('option', { name: 'Empresa 3' })).toHaveCount(0);
     expect(chamadasOpcoesEmpresa3).toBe(0);

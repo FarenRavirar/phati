@@ -17,6 +17,7 @@ export const TEXTOS = {
 
 const ERROS_DA_EMPRESA = new Map<string, string>([
 	['nome_invalido', 'Informe um nome de 1 a 200 caracteres.'],
+	['nome_com_marcacao', 'O nome não pode conter marcação HTML. Remova as tags.'],
 	['email_invalido', 'Informe um e-mail válido.'],
 	['cpf_invalido', 'CPF inválido.'],
 	['cpf_duplicado', 'CPF já cadastrado.'],

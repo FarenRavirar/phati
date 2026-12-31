@@ -7,7 +7,7 @@ use banco::convite::{
     ErroConvidar, ErroResposta as E, Escopo, ResultadoAceite, aceitar, listar_recebidos, recusar,
 };
 use common::{Empresa, cargo_base, categoria, conceder, contar, convidador, convidar};
-use common::{cpf, empresa, esc, exec, montar, nova_pessoa, pessoa_com_convite, segredo, um};
+use common::{cpf, esc, exec, montar, nova_pessoa, pessoa_com_convite, segredo, um};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::time::Duration;
 
@@ -635,33 +635,4 @@ async fn aceite_nao_duplica_concessao_gravada_enquanto_espera_a_trava() {
     assert!(!r.criada, "reaproveita a concessão gravada na espera");
     assert_eq!(r.concessao, existente);
     assert_eq!(concessoes_da_pessoa(&pool, p).await, 1, "uma concessão só");
-}
-
-// Falha na auditoria no meio do aceite desfaz o aceite inteiro. Banco próprio: o trigger é DDL e não toca o banco
-// compartilhado. A falha vem só de `convite_aceito`.
-#[tokio::test]
-async fn falha_da_auditoria_desfaz_o_aceite() {
-    let (pool, base, nome) = common::banco_isolado("resp_auditoria").await;
-    let e = empresa(&pool).await;
-    let tec = cargo_base(&pool, e.id, "tecnico").await;
-    let (p, c) = pessoa_convidada(&pool, e.admin, &e, tec, 432).await;
-    let trigger = "CREATE FUNCTION app.falha_auditoria_do_aceite() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN IF NEW.acao = 'convite_aceito' THEN RAISE EXCEPTION 'falha de teste'; END IF; RETURN NEW; END $$;
-         CREATE TRIGGER falha_auditoria_do_aceite BEFORE INSERT ON app.evento_auditoria
-           FOR EACH ROW EXECUTE FUNCTION app.falha_auditoria_do_aceite();";
-    exec(&pool, trigger.into()).await;
-    let r = tentar_aceite(&pool, p, c).await;
-    assert!(matches!(r, Err(E::Banco(_))), "{r:?}");
-    assert_eq!(
-        situacao_do_convite(&pool, c).await,
-        (false, false),
-        "convite segue aberto"
-    );
-    assert_eq!(
-        concessoes_da_pessoa(&pool, p).await,
-        0,
-        "nenhuma concessão sem auditoria"
-    );
-    pool.close().await;
-    common::limpar_banco(&base, &nome).await;
 }

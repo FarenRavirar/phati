@@ -53,7 +53,10 @@ struct Validada {
 /// e demais campos pela regra do Django (`nome_valido`, `validate_email`, `normalizar_cpf`). Devolve o código do erro.
 fn validar(entrada: &EntradaEmpresa) -> Result<Validada, &'static str> {
     let nome =
-        dominio::territorio::nome_de_territorio(&entrada.nome).map_err(|_| "nome_invalido")?;
+        dominio::territorio::nome_de_territorio(&entrada.nome).map_err(|erro| match erro {
+            dominio::territorio::ErroTerritorio::NomeComMarcacao => "nome_com_marcacao",
+            _ => "nome_invalido",
+        })?;
     let nome_administrador =
         dominio::nome_valido(&entrada.nome_administrador, LIMITE_NOME).ok_or("nome_invalido")?;
     if !envio::endereco_valido(&entrada.email_administrador) {
@@ -322,7 +325,7 @@ mod tests {
                 "a@exemplo.test",
                 "52998224725"
             )),
-            Some("nome_invalido")
+            Some("nome_com_marcacao")
         );
         let validada = validar(&entrada(
             "  Área < 5 ha  ",
