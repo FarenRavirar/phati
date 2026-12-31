@@ -566,13 +566,10 @@ fn validar_territorio(tabela: &str, destino: &mut Map<String, Value>) -> Result<
             tabela: tabela.to_owned(),
             campo: "nivel".to_owned(),
         })?;
-        let nivel = dominio::territorio::nivel_valido(nivel).map_err(|_| {
-            ErroBanco::ValorOrigemInvalido {
-                tabela: tabela.to_owned(),
-                campo: "nivel".to_owned(),
-            }
+        dominio::territorio::nivel_valido(nivel).map_err(|_| ErroBanco::ValorOrigemInvalido {
+            tabela: tabela.to_owned(),
+            campo: "nivel".to_owned(),
         })?;
-        destino.insert("nivel".to_owned(), Value::from(i64::from(nivel)));
     }
     Ok(())
 }

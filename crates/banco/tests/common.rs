@@ -704,12 +704,59 @@ pub async fn pool_app() -> PgPool {
         .expect("conecta como o papel app")
 }
 
+/// Espera até uma sessão ficar presa na trava de `pid` (pelo pid de quem a segura); falha depois de 20 s.
+pub async fn espera_trava(pool: &PgPool, pid: i32) {
+    let limite = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let sql =
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))";
+    while !sqlx::query_scalar::<_, bool>(sql)
+        .bind(pid)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    {
+        assert!(
+            std::time::Instant::now() < limite,
+            "nenhuma sessão esperou a trava do pid {pid}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// Como `espera_trava`, mas retorna também se `tarefa` acabar antes (o teste reprova pelo resultado).
+pub async fn espera_trava_ou_fim<T>(pool: &PgPool, pid: i32, tarefa: &tokio::task::JoinHandle<T>) {
+    let limite = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let sql =
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))";
+    loop {
+        let preso: bool = sqlx::query_scalar(sql)
+            .bind(pid)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        if preso || tarefa.is_finished() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < limite,
+            "nenhuma sessão esperou a trava do pid {pid}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 /// Banco descartável próprio deste teste, migrado e com segredo da RLS: para DDL de teste (gatilho, função) que
 /// tomaria trava exclusiva sobre tabela do banco compartilhado. Devolve também base e nome para `limpar_banco`.
 pub async fn banco_isolado(prefixo: &str) -> (PgPool, String, String) {
+    static SEQUENCIA_ISOLADO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let base = std::env::var("PHATI_TEST_DATABASE_URL")
         .expect("PHATI_TEST_DATABASE_URL exclusiva exigida para teste de banco descartável");
-    let nome = format!("phati020_{prefixo}_{}_{}", std::process::id(), nanos());
+    let nome = format!(
+        "phati020_{prefixo}_{}_{}_{}",
+        std::process::id(),
+        nanos(),
+        SEQUENCIA_ISOLADO.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     criar_banco(&base, &nome).await;
     let pool = banco::conectar(&url_com_banco(&base, &nome))
         .await

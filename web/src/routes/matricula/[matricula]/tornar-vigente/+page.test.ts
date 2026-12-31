@@ -29,6 +29,10 @@ describe('tornar vigente: tela', () => {
 		expect(fonte).toMatch(/\{#if podeAprovar === null\}[\s\S]*\{:else if !podeAprovar\}[\s\S]*\{:else if vigente === null\}/);
 	});
 
+	it('tentar de novo zera o erro anterior antes de recarregar', () => {
+		expect(fonte).toMatch(/async function carregar\(\) \{\s*erro = '';/);
+	});
+
 	it('falha de rede, 500 ou sessão vencida não viram sem permissão: mostra erro com tentar de novo', () => {
 		expect(fonte).toContain("let motivoFalha = $state<'' | 'sessao' | 'falha'>('');");
 		expect(fonte).toContain('if (resultado.ok) podeAprovar = resultado.pode;');

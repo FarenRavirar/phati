@@ -25,6 +25,7 @@
 	});
 
 	async function carregar() {
+		erro = '';
 		motivoFalha = '';
 		podeAprovar = null;
 		const [tokenLido, resultado] = await Promise.all([
