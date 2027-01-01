@@ -31,8 +31,10 @@ function gitCommonDir(cwd) {
   }
 }
 
+// Chave do projeto: git common dir do cwd; sem .git subindo do cwd, usa o repositório onde o hook mora
+// (sessões externas, como as do Orca com cwd fora de repositório, compartilham a chave do projeto).
 function chaveProjeto(cwd) {
-  return gitCommonDir(cwd) || path.resolve(cwd);
+  return gitCommonDir(cwd) || gitCommonDir(__dirname) || path.resolve(cwd);
 }
 
 // true só para diretório existente dentro do checkout do projeto ou de um worktree dele (mesmo git common dir).

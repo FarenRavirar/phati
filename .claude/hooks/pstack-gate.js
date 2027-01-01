@@ -25,7 +25,7 @@ const path = require('node:path');
 const { ehFalaDoMantenedor, semAcento } = require(path.join(__dirname, 'executor-padrao-gate.js'));
 const { percorrer, desmontarGit, segmentos } = require(path.join(__dirname, 'shell-analise.js'));
 const { palavrasDe } = require(path.join(__dirname, 'nome-do-segmento.js'));
-const { chaveProjeto } = require(path.join(__dirname, 'revisao-pedida-gate.js'));
+const { chaveProjeto } = require(path.join(__dirname, 'escopo-projeto.js'));
 
 const PRAZO_MS_PADRAO = 2000;
 const RESPOSTA_CURTA = /^(sim|continue|continua|ok|isso|segue|pode seguir)[.!]?$/;

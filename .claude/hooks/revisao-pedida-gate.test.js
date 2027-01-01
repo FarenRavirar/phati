@@ -794,3 +794,23 @@ test('infeliz: comentário na PR de outro repositório bloqueia pela identidade 
     assert.match(saida.hookSpecificOutput.permissionDecisionReason, /outro\/repo/);
   });
 });
+
+test('feliz: pedido gravado com cwd fora de repo git é lido com cwd dentro do repo do hook', () => {
+  comEstado(({ rodar, base }) => {
+    const fora = path.join(base, 'fora-de-repo');
+    fs.mkdirSync(fora, { recursive: true });
+    const repoHook = path.resolve(__dirname, '..', '..');
+    rodar(prompt(fora, 'Rode a rotina de revisão da PR 12', 'sessao-fora'));
+    assert.equal(permitido(rodar(skill(repoHook, 'rotina-revisao-pr', 'sessao-dentro'))), true);
+  });
+});
+
+test('infeliz: sem pedido, cwd fora de repo git continua negando leitura dentro do repo do hook', () => {
+  comEstado(({ rodar, base }) => {
+    const fora = path.join(base, 'fora-de-repo');
+    fs.mkdirSync(fora, { recursive: true });
+    const repoHook = path.resolve(__dirname, '..', '..');
+    rodar(prompt(fora, 'Corrija o parser', 'sessao-fora'));
+    assert.equal(negado(rodar(skill(repoHook, 'rotina-revisao-pr', 'sessao-dentro'))), true);
+  });
+});

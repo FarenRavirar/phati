@@ -28,6 +28,7 @@ const path = require('node:path');
 const { lerPayload } = require(path.join(__dirname, 'ler-payload.js'));
 const { ehFalaDoMantenedor, semAcento } = require(path.join(__dirname, 'executor-padrao-gate.js'));
 const { percorrer } = require(path.join(__dirname, 'shell-analise.js'));
+const { chaveProjeto } = require(path.join(__dirname, 'escopo-projeto.js'));
 const { spawnSync } = require('node:child_process');
 
 const SKILL_ALVO = 'rotina-revisao-pr';
@@ -155,33 +156,6 @@ function sessaoValida(id) {
 
 function hash(texto) {
   return crypto.createHash('sha1').update(texto).digest('hex');
-}
-
-// Chave do repositório: git common dir, igual em todos os worktrees (main chat e executor).
-function chaveProjeto(cwd) {
-  let dir = path.resolve(cwd);
-  for (;;) {
-    const g = path.join(dir, '.git');
-    let st;
-    try { st = fs.statSync(g); } catch { st = null; }
-    if (st && st.isDirectory()) return g;
-    if (st && st.isFile()) {
-      try {
-        const m = fs.readFileSync(g, 'utf8').match(/^gitdir:\s*(.+)$/m);
-        if (m) {
-          const gitdir = path.resolve(dir, m[1].trim());
-          try {
-            const comum = fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim();
-            if (comum) return path.resolve(gitdir, comum);
-          } catch { /* sem commondir: usa o próprio gitdir */ }
-          return gitdir;
-        }
-      } catch { /* .git ilegível: cai no caminho do diretório */ }
-    }
-    const pai = path.dirname(dir);
-    if (pai === dir) return path.resolve(cwd);
-    dir = pai;
-  }
 }
 
 function arquivoSessao(home, sessionId) {
